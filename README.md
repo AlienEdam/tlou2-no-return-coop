@@ -1,6 +1,8 @@
-# No Return Standalone: two-PC co-op for TLOU Part II
+# No Return online co-op for TLOU Part II
 
 An unofficial plugin that lets two PCs play one **No Return** run of *The Last of Us Part II Remastered* together, each on their own screen. P1 hosts the run and the enemies; P2 joins with their own character over LAN or a private VPN.
+
+Inside the code, the plugin and its files are called "Standalone" (`NoReturnStandalone.asi`), because it began as the version that runs without the local co-op mod. The name is kept so existing installs and saved test data still work.
 
 **Status:** experimental. Current revision **r215**. Joining, movement, player animation and infected fights work, and the open problems are being worked on. See [docs/STATUS.md](docs/STATUS.md). Humans are not yet in scope.
 

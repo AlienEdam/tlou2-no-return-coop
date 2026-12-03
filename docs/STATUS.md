@@ -1,4 +1,4 @@
-# Live status (Claude + Codex, Standalone infected parity)
+# Live status (Claude + Codex, infected parity)
 
 Every Codex chat reads this first. Whoever starts or finishes a step updates it (newest first, times in UTC).
 

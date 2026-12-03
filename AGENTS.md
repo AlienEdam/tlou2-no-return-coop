@@ -4,7 +4,9 @@ Read this file before changing anything. Then read [docs/STATUS.md](docs/STATUS.
 
 ## What this is
 
-`NoReturnStandalone.asi` is an ASI plugin, loaded by Ultimate ASI Loader (`winmm.dll`), for *The Last of Us Part II Remastered* on PC. Two PCs play one **No Return** run together, each with its own screen, camera and controls. It does not need the local co-op mod. The current revision is **r215**.
+This is an online co-op plugin, loaded by Ultimate ASI Loader (`winmm.dll`), for *The Last of Us Part II Remastered* on PC. Two PCs play one **No Return** run together, each with its own screen, camera and controls. The current revision is **r215**.
+
+**Naming:** the code, plugin, status files and notes call it **Standalone** (`NoReturnStandalone.asi`, `NoReturnStandalone.status.json`, `standalone-r215`). It began as the version that runs without the local co-op mod, unlike the earlier online builds. Keep these names: installers, peers and saved test data depend on them.
 
 - **Pinned game build:** 1.6.10721.105, `tlou-ii.exe` SHA-256 `5bab2dccf313b1b89f41957aab679a618be8a135e65cff9bfd40ce0069ec8d31`. Every address (RVA) and byte pattern in `src/` belongs to that binary. Never guess one: confirm it in the retail executable. `Build.ps1 -RetailExecutable` checks the hook sites against your copy.
 - **Network:** P1 hosts and P2 joins with JOIN RUN over LAN or a private VPN, on UDP 28772 and 28773. The two channels are authenticated with a per-attempt key (`src/session.inl`).

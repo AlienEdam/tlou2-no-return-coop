@@ -1,4 +1,4 @@
-# Standalone history
+# Revision history
 
 One entry per revision or finding, newest first, as recorded during development (mostly by Claude and Codex). Dates are 2026. "PC1" is the usual host, "LAN" the usual guest. Evidence paths point to the private workspace and are not in this repository.
 
