@@ -1,0 +1,60 @@
+// Included in standalone::guest_combat, on the native script thread.
+inline void InvokeWoundDebit(HealthDamage debit,void* component,float amount){
+    __try{debit(component,amount,0,0,1,0);}
+    __except(NR_FREEZE_FILTER(74, r15_context::NativeException(GetExceptionCode()))){++nativeFaults;}
+}
+struct GuestWoundWorld {
+    void* context{};
+    bool Current(const hits::Event& e)const{
+        const auto l=enemies::CurrentLink();
+        return context&&!l.host&&l.Fresh(GetTickCount64())&&Scope(l)==e.scope&&enemies::worldActive&&native_join::shared.actorAllowed;
+    }
+    nr_enemy::View Row(const hits::Target& t)const{return enemies::book.TrialView(t.spawner,t.occurrence);}
+    nr_enemy::Binding Find(std::uint64_t id)const{return nr_enemy::Adapter(enemies::base,context).IdentityBinding(id);}
+};
+template<class World> struct GuestWoundTarget {
+    World& world;
+    std::uintptr_t image;
+    HealthDamage debit;
+    host_wounds::Reading Read(const hits::Event& e,const hits::Stamp& prior,bool rosterOnly=false)const{
+        using S=host_wounds::State;
+        if(!world.Current(e))return {};
+        const auto row=world.Row(e.target);
+        if(!row.key||!row.sampled||!row.paired)return {};
+        if(row.key.run!=e.scope.run||row.key.encounter!=e.scope.encounter||row.key.spawner!=e.target.spawner||
+           row.key.occurrence!=e.target.occurrence||row.key.id!=e.target.guestId||
+           row.peerId!=e.target.hostId||row.friendly||(prior&&row.key.book!=prior.book))return {S::Stale};
+        const bool terminalReceipt=prior&&e.health.after==0;
+        const host_wounds::Reading retired{S::Retired,prior,0,row.peerKilled,row.killed};
+        if(rosterOnly)return terminalReceipt?retired:host_wounds::Reading{S::Stale};
+        if(prior&&NativeHost::Recycled(prior,e.target.guestId))
+            return terminalReceipt?retired:host_wounds::Reading{S::Stale};
+        if(row.killed)return {S::Dead,prior,0,row.peerKilled,true};
+        if(!row.alive||(!row.peerAlive&&!row.peerKilled))return {};
+        const auto bound=world.Find(row.key.id);
+        if(!bound)return {};
+        const auto actor=Identify(bound.actor);
+        if(actor.handle==native::Seat(0)||actor.handle==native::Seat(1))return {S::Stale};
+        if(bound.id!=row.key.id||actor.id!=row.key.id||actor.handle.generation!=bound.generation)
+            return terminalReceipt?retired:host_wounds::Reading{S::Stale};
+        std::uintptr_t component{};float hp{};
+        if(!ReadHealth(image,actor,bound.actor,0,component,hp))return {};
+        const hits::Stamp stamp{row.key.book,actor.handle.generation,actor.handle.slot,component};
+        if(practice::Exact(actor.id,component))return {S::Stale};
+        if(prior&&stamp!=prior)return terminalReceipt?retired:host_wounds::Reading{S::Stale};
+        return {S::Alive,stamp,hp,row.peerKilled};
+    }
+    bool Lower(const hits::Event& e,const host_wounds::Reading& measured)const{
+        const auto fresh=Read(e,measured.victim);
+        if(fresh.state!=host_wounds::State::Alive||fresh.victim!=measured.victim||fresh.hp!=measured.hp||
+           e.health.after<=0||fresh.hp<=e.health.after)return false;
+        if(!debit)return false;
+        const enemies::HealthScope owner(e.target.guestId);
+        const ScopedDebit signedHit(fresh.victim.component);
+        // The retail component accepts fractional damage. The requested difference
+        // is strictly nonlethal and uses the same component checked above.
+        InvokeWoundDebit(debit,reinterpret_cast<void*>(fresh.victim.component),fresh.hp-e.health.after);
+        // A guarded native can fault after entering. Only readback can settle this call.
+        return true;
+    }
+};

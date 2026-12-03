@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Twelve Weeks shot_resolve_hook identifies the initiating ordinary firearm at shot+0x110 / +0x1c0.
+#pragma once
+#include "player_shot_events.hpp"
+#include "player_shot_surface_fields.hpp"
+#include "player_shot_surface_outputs.hpp"
+#include "tw_player_inputs.hpp"
+#include <cstddef>
+#include <intrin.h>
+
+namespace standalone::player_shot_surface {
+namespace shot=player_shots;
+namespace id=r15_audio::identity;
+using Id=std::uint64_t;
+using Ptr=std::uintptr_t;
+using Pin=tw_player_inputs::detail::Pin;
+using Result=shot::Presentation;
+inline constexpr Ptr Core=0x11a7d00,Prepare=0x11a27c0,Resolved=0x11a4a40;
+inline constexpr Ptr BulletReturn=0x1155d97,SurfaceReturn=0x11a826b,QueryReturn=0x11a49d0;
+inline constexpr std::array Pins{
+    Pin{"ordinary bullet per-pellet collision dispatch",0x1155d0e,0x89,0x182ccdac4bdab026ULL},
+    Pin{"validated original shooter and weapon",Core,0xd0,0x907412c25ede65e4ULL},
+    Pin{"original pellet contact and normalized travel",0x11a7f15,0xf9,0x7b85e9efd527296eULL},
+    Pin{"ordinary world material query branch",0x11a8104,0x167,0x2a69b29c33ed3b42ULL},
+    Pin{"GenerateHitEffects and copied query context",Prepare,0x41d,0x19f43718ab00b830ULL},
+    Pin{"material ray resolves one surface",0x11a4870,0x1c6,0xf6bb358764eaa7aaULL},
+    Pin{"resolved material and hit target",Resolved,0x500,0x8d67350648641c14ULL},
+    Pin{"attached hit geometry",0x11a4f40,0x500,0x089caae584e59087ULL},
+    Pin{"stationary hit skips actor branches",0x11a5440,0x500,0x7ee7dedbf606b610ULL},
+    Pin{"world decal and gated target reaction",0x11a5940,0x500,0x34d7f64d95616e16ULL},
+    Pin{"final presentation dispatch",0x11a5e40,0x101,0x80d69697cfb76f6bULL},
+    Pin{"authored surface sound and particle dispatch",0x11a7410,0x45c,0x1d7d1140eedc7c28ULL},
+    Pin{"world surface particle manager",0x11a8990,0x44c,0x50d861d7b2afb3e8ULL},
+    Pin{"typed physics material dictionary",0x1650490,0x13b,0x907bb02782a05d4bULL},
+    Pin{"material response and matching authored class",0x11a4770,0xf7,0x5e43b607ced74f12ULL},
+    Pin{"empty stationary transform handle",0x15f8e90,0x24,0x08c52daefff60103ULL},
+    Pin{"decal presentation manager",0x1d042e0,0x370,0x8d7a652d05f9c704ULL},
+    Pin{"stock per-particle uniform roll",0x124d840,0x9b,0xca1b101ff12e3600ULL},
+    Pin{"actual submitted decal world pose",0x133db30,0x112,0xa7fb8a0de78cd044ULL},
+    Pin{"actual decal frame parent check",0x133e2e0,0x18,0x3fc3c1effe818ff1ULL}
+};
+inline bool Verify(Ptr base){
+    return base&&std::all_of(Pins.begin(),Pins.end(),[base](const Pin& p){return tw_player_inputs::detail::Matches(base,p);});
+}
+using CoreFn=void(__fastcall*)(Ptr,const Quad*,const Quad*,const Id*,Id,Ptr);
+using PrepareFn=void(__fastcall*)(Ptr,Id,Id,int,const Quad*,bool);
+using ResolveFn=void(__fastcall*)(Ptr,Id,bool,Id,const Quad*,const Quad*,bool,const Quad*,const float*,const Quad*);
+inline CoreFn core{};
+inline PrepareFn prepare{};
+inline ResolveFn resolve{};
+inline Ptr image{};
+inline std::atomic<Id> ownerRays{},ownerQueries{},matched{},passiveCalls{},faults{},overflow{};
+struct NativeHandle {Ptr entry{};unsigned generation{},padding{};};
+struct alignas(16) NativeHit {
+    NativeHandle shooter{},victim{},target{};
+    Id parent{};
+    std::array<std::byte,0x48> actorGeometry{};
+    Quad basis{},travel{},point{};
+    Id weapon{},tick{};
+    int effectClass{};std::uint8_t suppress{};
+    std::array<std::byte,11> reservedTail{};
+};
+static_assert(offsetof(NativeHit,parent)==0x30&&offsetof(NativeHit,basis)==0x80&&offsetof(NativeHit,weapon)==0xb0&&
+              offsetof(NativeHit,travel)==0x90&&offsetof(NativeHit,point)==0xa0&&offsetof(NativeHit,effectClass)==0xc0&&
+              offsetof(NativeHit,suppress)==0xc4&&sizeof(NativeHit)==0xd0);
+inline bool Static(NativeHandle victim,NativeHandle target,Id parent,bool suppressed){
+    return !victim.entry&&!victim.generation&&!target.entry&&!target.generation&&!parent&&!suppressed;
+}
+struct Source {
+    shot::Context ctx{};
+    shot::BodyPair pair{};
+    Quad point{},travel{};
+    Id weapon{},at{};
+    int effectClass{};
+    explicit operator bool() const{return at&&pair&&weapon;}
+};
+inline bool Current(const Source& q,Id now){
+    const auto ctx=shot::channel.Current(now);
+    return q&&q.ctx.Same(ctx)&&q.ctx.binding==ctx.binding&&ctx.Fresh(now)&&q.pair==shot::channel.Bodies(now)&&
+           id::Resolve(q.pair.local)&&id::Resolve(q.pair.remote);
+}
+class Queries {
+    // Only unconsumed, real local pellet contacts are kept. Material jobs may finish on another thread.
+    std::mutex lock_;
+    std::array<Source,128> records_{};
+public:
+    bool Add(const Source& q){
+        if(!q)return false;
+        std::lock_guard guard(lock_);
+        for(auto& row:records_){
+            if(row&&LocalObservationAge(q.at,row.at)<=shot::Life)continue;
+            row=q;return true;
+        }
+        return false;
+    }
+    bool Take(const Source& sample,Id now,Source& out){
+        if(!sample)return false;
+        std::lock_guard guard(lock_);
+        Source* oldest{};
+        for(auto& row:records_){
+            if(!row||LocalObservationAge(now,row.at)>shot::Life||!row.ctx.Same(sample.ctx)||row.ctx.binding!=sample.ctx.binding||
+               row.pair!=sample.pair||row.weapon!=sample.weapon||row.effectClass!=sample.effectClass||
+               row.point!=sample.point||row.travel!=sample.travel)continue;
+            if(!oldest||row.at<oldest->at)oldest=&row;
+        }
+        if(!oldest)return false;
+        out=*oldest;*oldest={};return true;
+    }
+};
+inline Queries pending;
+inline thread_local const Source* activePellet{};
+inline bool Blank(Ptr at,NativeHandle& h){return id::Read(at,h)&&!h.entry&&!h.generation;}
+inline Source LocalSource(Ptr handle,Id weapon,Id now){
+    Source q;
+    if(!Firearm(weapon)||!shot::channel.Enabled())return q;
+    q.ctx=shot::channel.Current(now);q.pair=shot::channel.Bodies(now);
+    if(!q.ctx.Fresh(now)||!q.pair||id::Handle(handle)!=q.pair.local)return {};
+    q.weapon=weapon;q.at=now;return q;
+}
+inline void __fastcall CoreHook(Ptr source,const Quad* point,const Quad* normal,const Id* flags,Id parent,Ptr frame){
+    const auto saved=GetLastError();
+    Source q;
+    const auto site=reinterpret_cast<Ptr>(_ReturnAddress());
+    if(site==image+BulletReturn&&!parent&&shot::channel.Enabled()){
+        Id w{},bits{};
+        if(id::Read(source+0xb0,w)&&id::Read(reinterpret_cast<Ptr>(flags),bits)&&!(bits&0x4000u)){
+            q=LocalSource(source,w,GetTickCount64());
+            if(!q||!id::Read(reinterpret_cast<Ptr>(point),q.point))q={};
+        }
+    }
+    auto* previous=activePellet;activePellet=q?&q:nullptr;
+    if(q)++ownerRays;
+    SetLastError(saved);
+    __try{core(source,point,normal,flags,parent,frame);}
+    __finally{activePellet=previous;}
+}
+inline void __fastcall PrepareHook(Ptr params,Id effect,Id gun,int kind,const Quad* normal,bool suppress){
+    const auto saved=GetLastError();
+    if(activePellet&&reinterpret_cast<Ptr>(_ReturnAddress())==image+SurfaceReturn&&gun==activePellet->weapon&&
+       kind>=0&&kind<=63&&!suppress){
+        Source sample=*activePellet;
+        NativeHandle victim{},target{};Id parent{};Quad point{};
+        const auto now=GetTickCount64();
+        if(id::Handle(params+0x58)==sample.pair.local&&Blank(params+0x48,victim)&&Blank(params+0x68,target)&&
+           id::Read(params+0x78,parent)&&!parent&&id::Read(params+0x10,point)&&point==sample.point&&
+           id::Read(params+0x30,sample.travel)&&Current(sample,now)){
+            sample.effectClass=kind;
+            if(pending.Add(sample))++ownerQueries;else ++overflow;
+        }
+    }
+    SetLastError(saved);prepare(params,effect,gun,kind,normal,suppress);
+}
+inline shot::Vec XYZ(const Quad& v){return {v[0],v[1],v[2]};}
+inline Quad WithLane(const shot::Vec& v,float w){return {v[0],v[1],v[2],w};}
+struct SurfaceCall {
+    Id material{},mesh{};
+    Quad point{},normal{},face{};
+    std::array<float,2> uv{};
+    bool noMesh{},option{};
+};
+inline shot::Event Event(const NativeHit& hit,const SurfaceCall& args){
+    shot::Event e;
+    e.kind=shot::Kind::Surface;e.cue=args.material;e.joint=hit.weapon;e.objectId=args.mesh;
+    e.start=XYZ(args.point);e.direction=XYZ(args.normal);e.destination=XYZ(hit.point);e.rotation=hit.basis;
+    e.style=static_cast<std::uint8_t>(hit.effectClass);e.origin=(args.noMesh?1u:0u)|(args.option?2u:0u);
+    e.surface.travel=XYZ(hit.travel);e.surface.face=args.face;e.surface.uv=args.uv;
+    e.surface.lanes={args.point[3],args.normal[3],hit.point[3],hit.travel[3]};
+    return e;
+}
+inline bool Capture(Ptr params,Id material,bool noMesh,Id mesh,const Quad* point,const Quad* normal,bool option,
+                    const Quad* face,const float* uv,const Quad* tangent,Id now,Source& delivered,shot::Event& event){
+    if(tangent||!material||!shot::channel.Enabled())return false;
+    NativeHit h{};SurfaceCall args{};
+    std::array<std::byte,0xc5> meaningful{};
+    if(!id::Read(params,meaningful))return false;
+    std::memcpy(&h,meaningful.data(),meaningful.size());
+    if(!Static(h.victim,h.target,h.parent,h.suppress)||h.effectClass<0||h.effectClass>63)return false;
+    auto q=LocalSource(params,h.weapon,now);if(!q)return false;
+    q.point=h.point;q.travel=h.travel;q.effectClass=h.effectClass;
+    if(!pending.Take(q,now,delivered))return false;
+    args.material=material;args.noMesh=noMesh;args.mesh=mesh;args.option=option;
+    if(!id::Read(reinterpret_cast<Ptr>(point),args.point)||!id::Read(reinterpret_cast<Ptr>(normal),args.normal)||
+       !id::Read(reinterpret_cast<Ptr>(face),args.face)||!id::Read(reinterpret_cast<Ptr>(uv),args.uv))return false;
+    event=Event(h,args);return Geometry(event);
+}
+inline void ObserveSound(Ptr caller,const void* process){effects::ObserveSound(caller,process);}
+inline void ScopedResolve(effects::Observation* observation,Ptr params,Id material,bool noMesh,Id mesh,const Quad* point,
+                          const Quad* normal,bool option,const Quad* face,const float* uv,const Quad* tangent){
+    auto* previous=effects::active;effects::active=observation;
+    __try{resolve(params,material,noMesh,mesh,point,normal,option,face,uv,tangent);}
+    __finally{effects::active=previous;}
+}
+inline void __fastcall ResolvedHook(Ptr params,Id material,bool noMesh,Id mesh,const Quad* point,const Quad* normal,bool option,
+                                    const Quad* face,const float* uv,const Quad* tangent){
+    const auto saved=GetLastError();
+    Source q;shot::Event event;
+    const bool captured=reinterpret_cast<Ptr>(_ReturnAddress())==image+QueryReturn&&
+        Capture(params,material,noMesh,mesh,point,normal,option,face,uv,tangent,GetTickCount64(),q,event);
+    effects::Observation observed{};observed.mesh=mesh;observed.originalFace=&event.surface.face;
+    SetLastError(saved);ScopedResolve(captured?&observed:nullptr,params,material,noMesh,mesh,point,normal,option,face,uv,tangent);
+    const auto after=GetLastError();
+    if(captured){
+        const auto now=GetTickCount64();
+        event.surface.outputs=observed.invalid?(observed.outputs&Decal):observed.outputs;
+        if(event.surface.outputs&Decal)event.surface.decal=observed.stamp;
+        if(!observed.invalid&&((observed.outputs&~Decal)||observed.selected)){
+            event.surface.tableHash=observed.tableHash;event.surface.selected=observed.selected;
+        }
+        if(ValidFields(event)&&Current(q,now)&&LocalObservationAge(now,q.at)<=shot::Life&&shot::channel.Publish(q.ctx,event,now))++matched;
+    }
+    SetLastError(after);
+}
+inline bool MaterialLoaded(Id material){
+    using Find=Ptr(__fastcall*)(Id);
+    __try{return image&&reinterpret_cast<Find>(image+0x1650490)(material)!=0;}
+    __except(NR_FREEZE_FILTER(128, EXCEPTION_EXECUTE_HANDLER)){return false;}
+}
+struct alignas(16) Replay {
+    NativeHit hit{};
+    Quad point{},normal{},face{};
+    alignas(16) std::array<float,4> uv{};
+};
+inline Replay Rebuild(const shot::Event& e,id::Body peer){
+    Replay r{};
+    r.hit.shooter.entry=peer.entry;r.hit.shooter.generation=peer.generation;
+    r.hit.basis=e.rotation;r.hit.travel=WithLane(e.surface.travel,e.surface.lanes[3]);
+    r.hit.point=WithLane(e.destination,e.surface.lanes[2]);r.hit.weapon=e.joint;r.hit.effectClass=e.style;
+    r.point=WithLane(e.start,e.surface.lanes[0]);r.normal=WithLane(e.direction,e.surface.lanes[1]);r.face=e.surface.face;
+    std::copy(e.surface.uv.begin(),e.surface.uv.end(),r.uv.begin());return r;
+}
+inline bool Issue(const shot::Event& e,Replay& r){
+    effects::Observation observed{};observed.expected=&e.surface;observed.mesh=e.objectId;observed.originalFace=&e.surface.face;
+    __try{
+        ScopedResolve(&observed,reinterpret_cast<Ptr>(&r.hit),e.cue,(e.origin&1u)!=0,e.objectId,
+                      &r.point,&r.normal,(e.origin&2u)!=0,&r.face,r.uv.data(),nullptr);
+        return effects::Commit(observed);
+    }__except(NR_FREEZE_FILTER(129, EXCEPTION_EXECUTE_HANDLER)){return false;}
+}
+template<class Loaded,class CurrentPair,class Submit> inline Result Apply(const shot::Event& e,const shot::BodyPair& pair,
+        Loaded materialLoaded,CurrentPair current,Submit submit){
+    if(e.kind!=shot::Kind::Surface||!ValidFields(e))return Result::Dropped;
+    if(!pair||!current()||!materialLoaded(e.cue))return Result::Pending;
+    auto replay=Rebuild(e,pair.remote);
+    if(!current())return Result::Pending;
+    return submit(replay)?Result::Played:Result::Dropped;
+}
+inline Result Present(const shot::Event& e,const shot::BodyPair& bodies,Id now){
+    if(!image||!resolve)return Result::Dropped;
+    const auto expected=shot::channel.Current(now);
+    const auto current=[&]{
+        const auto tick=GetTickCount64();const auto live=shot::channel.Current(tick);
+        return expected.Fresh(tick)&&expected.Same(live)&&expected.binding==live.binding&&
+               shot::channel.Bodies(tick)==bodies&&id::Resolve(bodies.local)&&id::Resolve(bodies.remote);
+    };
+    const auto saved=GetLastError();
+    const auto result=Apply(e,bodies,MaterialLoaded,current,[&](Replay& replay){
+        const bool returned=Issue(e,replay);if(returned)++passiveCalls;else ++faults;return returned;
+    });
+    SetLastError(saved);return result;
+}
+inline bool Install(Ptr base){
+    if(image)return image==base&&core&&prepare&&resolve&&effects::bundle&&effects::particle&&effects::decal;
+    if(!Verify(base))return false;
+    struct Hook {Ptr offset;void* replacement;void** original;};
+    const std::array hooks{
+        Hook{Core,reinterpret_cast<void*>(&CoreHook),reinterpret_cast<void**>(&core)},
+        Hook{Prepare,reinterpret_cast<void*>(&PrepareHook),reinterpret_cast<void**>(&prepare)},
+        Hook{Resolved,reinterpret_cast<void*>(&ResolvedHook),reinterpret_cast<void**>(&resolve)},
+        Hook{0x11a7410,reinterpret_cast<void*>(&effects::BundleHook),reinterpret_cast<void**>(&effects::bundle)},
+        Hook{0x11a8990,reinterpret_cast<void*>(&effects::ParticleHook),reinterpret_cast<void**>(&effects::particle)},
+        Hook{0x1d042e0,reinterpret_cast<void*>(&effects::DecalHook),reinterpret_cast<void**>(&effects::decal)}
+    };
+    for(std::size_t i=0;i<hooks.size();++i){
+        if(MH_CreateHook(reinterpret_cast<void*>(base+hooks[i].offset),hooks[i].replacement,hooks[i].original)==MH_OK)continue;
+        while(i){--i;MH_RemoveHook(reinterpret_cast<void*>(base+hooks[i].offset));*hooks[i].original=nullptr;}
+        return false;
+    }
+    effects::image=base;image=base;return true;
+}
+inline std::string Status(){
+    const auto n=[](const auto& v){return std::to_string(v.load(std::memory_order_relaxed));};
+    return "{\"ownerPellets\":"+n(ownerRays)+",\"staticQueries\":"+n(ownerQueries)+",\"resolvedSurfaceSent\":"+n(matched)+
+           ",\"passiveCommandsReturned\":"+n(passiveCalls)+",\"nativeFaults\":"+n(faults)+",\"queryTableFull\":"+n(overflow)+"}";
+}
+} // namespace standalone::player_shot_surface

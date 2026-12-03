@@ -1,0 +1,57 @@
+#pragma once
+#include <cstdint>
+#include <span>
+
+namespace standalone::stalker_swings {
+using Id=std::uint64_t;
+inline constexpr Id Spawner=0x4bb38fba3a18cf80ULL;
+// The stalker's six authored three-metre sweeps and the two stages of each follow-up.
+struct Sweep {Id idle,approach,strike,tell,combo;};
+inline constexpr Sweep LeftDownward{0x314cfeff650b5efcULL,0x5d377598f0f227fcULL,0x33716d16b7d55bf4ULL,0x0d49db421a8a7f49ULL,0x2c64be24ae99b940ULL};
+inline constexpr Sweep LeftAcross{0x3dbf2ea3590b5b4cULL,0x6e0bf92fefed1e6cULL,0xc4430a53e32aa624ULL,0x03afa6e5d7513579ULL,0x2326b6658db2a8f0ULL};
+inline constexpr Sweep LeftUp{0x84aeb0379eb760a3ULL,0x853a3c012fd776ddULL,0x4028f377411fb699ULL,0xede89f61f3563ffaULL,0x393339ca89654531ULL};
+inline constexpr Sweep RightDown{0xc67a280704ac2862ULL,0x23dc86d5924c4e36ULL,0x4c1158076d819e56ULL,0x58ad2b358e56b413ULL,0x876487bc46c87b0eULL};
+inline constexpr Sweep RightAcross{0xadf8f715b08c0fb6ULL,0x30d7a88a715780eaULL,0x69def8e42d3d0aa2ULL,0x116dcf63997fdcc7ULL,0x16e3fcb48484dd92ULL};
+inline constexpr Sweep RightUp{0xee38594e36115ff5ULL,0x3eeffabdefe3b1f3ULL,0x67550b2064b61befULL,0x457f11048388d920ULL,0x45d2e2489f6ba583ULL};
+inline constexpr Sweep Sweeps[]={LeftDownward,LeftAcross,LeftUp,RightDown,RightAcross,RightUp};
+constexpr Id FirstStrike(Id root){
+    for(const auto& s:Sweeps)if(root==s.idle||root==s.approach)return s.strike;
+    return 0;
+}
+constexpr Id ComboSwing(Id tell){
+    for(const auto& s:Sweeps)if(tell==s.tell)return s.combo;
+    return 0;
+}
+constexpr bool ComboTell(Id name){return ComboSwing(name)!=0;}
+constexpr bool Matches(Id root,unsigned stage,Id prior,Id name){
+    const auto first=FirstStrike(root);
+    if(!first||!name)return false;
+    if(!stage)return !prior&&name==root;
+    if(stage==1)return prior==root&&name==first;
+    if(stage%2)return name==ComboSwing(prior);
+    if(!ComboTell(name))return false;
+    if(stage==2)return prior==first;
+    for(const auto& s:Sweeps)if(prior==s.combo)return true;
+    return false;
+}
+// R108 receivers accept these four exact sequences when P2 is the physical victim.
+inline constexpr Id LeftDown[]={LeftDownward.idle,LeftDownward.strike};
+inline constexpr Id RightHorizontal[]={RightAcross.idle,RightAcross.strike};
+inline constexpr Id LeftHorizontal[]={LeftAcross.idle,LeftAcross.strike};
+inline constexpr Id RightUpCombo[]={RightUp.idle,RightUp.strike,RightDown.tell,RightDown.combo,LeftUp.tell,LeftUp.combo};
+constexpr std::span<const Id> Sequence(Id root){
+    if(root==LeftDown[0])return LeftDown;
+    if(root==RightHorizontal[0])return RightHorizontal;
+    if(root==LeftHorizontal[0])return LeftHorizontal;
+    if(root==RightUpCombo[0])return RightUpCombo;
+    return {};
+}
+constexpr bool LegacyStage(Id root,unsigned stage,Id prior,Id name){
+    const auto sequence=Sequence(root);
+    return stage<sequence.size()&&sequence[stage]==name&&(!stage?!prior:sequence[stage-1]==prior);
+}
+// In these two transitions the observer's engine had already ended its preceding action.
+constexpr bool RecordedIdle(Id root,unsigned stage,Id previous,Id name){
+    return LegacyStage(root,stage,previous,name)&&((root==LeftDown[0]&&stage==1)||(root==RightUpCombo[0]&&stage==3));
+}
+}

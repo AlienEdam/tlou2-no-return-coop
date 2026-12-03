@@ -1,0 +1,260 @@
+#pragma once
+#include "r97_commands.hpp"
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <mutex>
+#include <limits>
+#include <map>
+#include <optional>
+#include <sstream>
+#include <vector>
+
+namespace standalone::ordinary_transition {
+using Id=std::uint64_t;
+using XYZ=std::array<float,3>;
+using Clock=Id(*)();
+inline std::atomic<Clock> frameClock{};
+inline Id Frame(){const auto read=frameClock.load();return read?read():0;}
+inline float Distance(const XYZ& a,const XYZ& b){
+    float n=0;for(unsigned i=0;i<3;++i)n+=(a[i]-b[i])*(a[i]-b[i]);return std::sqrt(n);
+}
+template<class V> XYZ Position(const V& v){return {v[0],v[1],v[2]};}
+struct FrameRow {
+    Id frame{},epoch{},limbUs{},rootUs{};
+    Id postTick{};
+    unsigned sequence{};
+    const char* producer{};const char* caller{};const char* owner{};const char* draw{};const char* root{};
+    std::optional<XYZ> stock,wire,chosen,body,rig;
+    std::array<std::optional<XYZ>,4> posePass{}; // around stock 0x10, after placement, after actual WriteLocals
+    const char* rigWriter{};
+    bool advancedHeldPose{},postObserved{};const char* navigation{};Id navigationUs{},wireUs{};
+    bool StockNavigation()const{return navigation&&std::string_view(navigation)=="stock navigation";}
+    bool Good()const{return draw&&sequence&&epoch&&chosen&&rig&&Distance(*chosen,*rig)<=.3f&&
+        (!StockNavigation()||!wire||Distance(*wire,*rig)<=.3f);}
+};
+struct Row {
+    r97_commands::Actor actor{};
+    const char* decision{};const char* caller{};const char* owner{};
+    Id touched{},epoch{},latestFrame{};
+    std::array<FrameRow,4> pending{};
+    FrameRow good{},last{},before{},divergent{},after{};
+    FrameRow previousPost{};
+    float maxDrift{};Id driftFrames{};
+};
+class Journal {
+    std::mutex lock_;
+    std::array<Row,128> rows_{};
+    Id serial_{};
+    std::atomic<Id> busy_{};
+    using Occurrence=std::array<Id,7>;
+    struct Summary {
+        Id host{},guest{},lastFrame{},lease{},handle{},generation{},streak{},longest{},driftSamples{};
+        std::array<Id,8> decisions{};
+        float drift{},step{};
+        FrameRow from{},to{};
+        Id stepId{},stepHandle{},stepGeneration{};
+    };
+    using Summaries=std::map<Occurrence,Summary>;
+    Summaries summaries_;
+    Id overflow_{};
+    static Occurrence Key(Id scope,Id hostBoot,Id guestBoot,Id run,Id encounter,Id spawner,Id occurrence){
+        return {scope,hostBoot,guestBoot,run,encounter,spawner,occurrence};
+    }
+    static Occurrence Key(const r97_commands::Actor& a){
+        return Key(a.key.scope,a.room.hostBoot,a.room.guestBoot,a.room.run,a.room.encounter,a.key.spawner,a.key.occurrence);
+    }
+    Summary* Enroll(const Occurrence& key,Id host,Id guest){
+        if(!key[0]||!key[1]||!key[2]||!key[3]||!key[4]||!key[5])return nullptr;
+        if(summaries_.size()>=4096&&!summaries_.contains(key)){++overflow_;return nullptr;}
+        auto& s=summaries_[key];if(host)s.host=host;if(guest)s.guest=guest;return &s;
+    }
+    static bool Same(const r97_commands::Actor& a,const r97_commands::Actor& b){
+        return a.key==b.key&&a.actor==b.actor&&a.id==b.id&&a.peerId==b.peerId&&a.room==b.room&&
+            a.look==b.look&&a.nativeHandle==b.nativeHandle&&a.generation==b.generation;
+    }
+    static void Finish(Row& r,FrameRow f,Summaries& summaries){
+        if(!f.postObserved)return;
+        auto it=summaries.find(Key(r.actor));
+        const auto& previous=r.previousPost;
+        const auto moved=[](const std::optional<XYZ>& a,const std::optional<XYZ>& b){return a&&b&&*a!=*b;};
+        const auto& pass=f.posePass;
+        if(moved(pass[3],f.rig))f.rigWriter="after evaluated core replay";
+        else if(moved(pass[2],pass[3]))f.rigWriter="evaluated core replay";
+        else if(!pass[3]&&moved(pass[2],f.rig))f.rigWriter="after ordinary placement";
+        else if(moved(pass[1],pass[2]))f.rigWriter="ordinary body placement";
+        else if(!pass[2]&&moved(pass[1],f.rig))f.rigWriter="other post-job presentation";
+        else if(moved(pass[0],pass[1]))f.rigWriter="retail animation job 0x10";
+        else if(previous.frame+1==f.frame&&moved(previous.rig,pass[0]))f.rigWriter="between evaluated jobs";
+        if(it!=summaries.end()&&previous.rig&&f.rig&&previous.frame+1==f.frame){
+            const float delta=Distance(*previous.rig,*f.rig);
+            auto& s=it->second;
+            if(!s.to.frame||delta>s.step){
+                s.step=delta;s.from=previous;s.to=f;s.stepId=r.actor.id;
+                s.stepHandle=r.actor.nativeHandle;s.stepGeneration=r.actor.generation;
+            }
+        }
+        r.previousPost=f;
+        const auto frame=f.frame;
+        if(r.divergent.frame){if(frame>r.divergent.frame&&!r.after.frame)r.after=f;return;}
+        if(f.Good())r.good=f;
+        else if(r.good.frame&&frame>r.good.frame){
+            const auto& expected=f.StockNavigation()?(f.wire?f.wire:r.good.chosen):(f.chosen?f.chosen:r.good.chosen);
+            const bool spatial=f.rig&&expected&&Distance(*f.rig,*expected)>.3f;
+            const bool stock=f.draw&&std::string_view(f.draw)=="stock job";
+            if(spatial||stock){r.before=r.last.frame?r.last:r.good;r.divergent=f;}
+        }
+        r.last=f;
+    }
+    // The job, navigation output and evaluated rig can arrive in either order on one frame.
+    static void FinishThrough(Row& r,Id through,Summaries& summaries){
+        for(;;){
+            FrameRow* next=nullptr;
+            for(auto& f:r.pending)if(f.frame&&f.frame<=through&&(!next||f.frame<next->frame))next=&f;
+            if(!next)return;
+            Finish(r,*next,summaries);*next={};
+        }
+    }
+    FrameRow& At(Row& r,Id frame){
+        if(frame>r.latestFrame){
+            r.latestFrame=frame;if(frame>=r.pending.size())FinishThrough(r,frame-r.pending.size(),summaries_);
+        }
+        auto& f=r.pending[frame%r.pending.size()];
+        if(f.frame!=frame){f={};f.frame=frame;f.epoch=r.epoch;f.producer=r.decision;f.caller=r.caller;f.owner=r.owner;}
+        return f;
+    }
+    template<class Update> void Note(Id scope,std::uintptr_t body,Id id,unsigned gen,Id frame,Update update){
+        if(!frame||!body)return;
+        std::unique_lock guard(lock_,std::try_to_lock);if(!guard){++busy_;return;}
+        Row* found=nullptr;
+        for(auto& r:rows_)if(r.actor.key.scope==scope&&r.actor.actor==body&&r.actor.id==id&&r.actor.generation==gen&&(!found||r.touched>found->touched))found=&r;
+        if(found&&(frame>=found->latestFrame||found->latestFrame-frame<found->pending.size()))update(*found,At(*found,frame));
+    }
+    static void Write(std::ostream& o,const FrameRow& f){
+        if(!f.frame){o<<"null";return;}
+        const auto xyz=[&](const std::optional<XYZ>& p){if(!p)o<<"null";else o<<'['<<(*p)[0]<<','<<(*p)[1]<<','<<(*p)[2]<<']';};
+        const char* draw=f.draw?f.draw:"no ordinary job observed";
+        o<<"{\"frame\":"<<f.frame<<",\"producer\":\""<<(f.producer?f.producer:"unobserved")
+         <<"\",\"caller\":\""<<(f.caller?f.caller:"unobserved")<<"\",\"owner\":\""<<(f.owner?f.owner:"unknown")
+         <<"\",\"epoch\":"<<f.epoch<<",\"commandSequence\":"<<f.sequence<<",\"limbDisplayUs\":"<<f.limbUs
+         <<",\"draw\":\""<<draw<<"\",\"rootBranch\":\""<<(f.root?f.root:"no ordinary root observed")
+         <<"\",\"rootSourceUs\":"<<f.rootUs<<",\"heldPoseRootAdvanced\":"<<(f.advancedHeldPose?"true":"false")
+         <<",\"navigationBranch\":\""<<(f.navigation?f.navigation:"unobserved")<<"\",\"navigationSourceUs\":"<<f.navigationUs<<",\"wireSourceUs\":"<<f.wireUs
+         <<",\"stockXYZ\":";xyz(f.stock);o<<",\"wireXYZ\":";xyz(f.wire);o<<",\"chosenXYZ\":";xyz(f.chosen);
+        o<<",\"beforeNativeRigXYZ\":";xyz(f.posePass[0]);o<<",\"afterNativeRigXYZ\":";xyz(f.posePass[1]);
+        o<<",\"afterBodyPlacementRigXYZ\":";xyz(f.posePass[2]);o<<",\"afterCoreRigXYZ\":";xyz(f.posePass[3]);
+        o<<",\"lastRigWriter\":\""<<(f.rigWriter?f.rigWriter:"unresolved or stationary")<<'"';
+        o<<",\"postBodyXYZ\":";xyz(f.body);o<<",\"postRigXYZ\":";xyz(f.rig);o<<'}';
+    }
+public:
+    template<class Link> void Member(Id scope,const Link& link,Id spawner,Id occurrence,Id host,Id guest){
+        std::lock_guard g(lock_);Enroll(Key(scope,link.hostBoot,link.joinBoot,link.run,link.encounter,spawner,occurrence),host,guest);
+    }
+    template<class Link,class M> void Admission(const Link& link,const M& m,Id pass,Id lease,ordinary_binding::Decision d){
+        const auto key=Key(m.scope,link.hostBoot,link.joinBoot,link.run,link.encounter,m.spawner,m.occurrence);
+        std::lock_guard g(lock_);auto* s=Enroll(key,m.peerId,m.id);if(!s)return;
+        ++s->decisions[static_cast<unsigned>(d)];
+        const bool continued=s->lastFrame+1==pass&&s->lease==lease&&s->handle==m.handle&&s->generation==m.generation;
+        s->streak=ordinary_binding::Held(d)?(continued?s->streak+1:1):0;
+        s->longest=(std::max)(s->longest,s->streak);
+        s->lastFrame=pass;s->lease=lease;s->handle=m.handle;s->generation=m.generation;
+    }
+    void Publish(std::span<const r97_commands::Actor> actors,Id scope,std::span<const ordinary_animation::Slot> roster,const char* unavailable){
+        std::lock_guard guard(lock_);
+        for(const auto& a:actors){
+            if(!a.ordinaryTwin||a.human||!a.room||!a.nativeHandle)continue;
+            Enroll(Key(a),a.peerId,a.id);
+            auto it=std::find_if(rows_.begin(),rows_.end(),[&](const Row& r){return Same(r.actor,a);});
+            if(it==rows_.end()){
+                it=std::min_element(rows_.begin(),rows_.end(),[](const auto& x,const auto& y){return x.touched<y.touched;});
+                FinishThrough(*it,(std::numeric_limits<Id>::max)(),summaries_);
+                *it={};it->actor=a;
+            }
+            it->touched=++serial_;
+        }
+        for(auto& r:rows_)if(r.actor.actor&&r.actor.key.scope==scope){
+            const auto& a=r.actor;
+            const auto it=std::find_if(roster.begin(),roster.end(),[&](const auto& s){return s.spawner==a.key.spawner&&s.ordinal==a.key.occurrence;});
+            const bool mapped=std::any_of(actors.begin(),actors.end(),[&](const auto& live){return Same(live,a);});
+            const bool local=it!=roster.end()&&it->state.life==ordinary_animation::Life::Local;
+            r.decision=unavailable?unavailable:it!=roster.end()?it->state.cause:"absent from producer roster";
+            r.caller=local?"Group::Tick/GuestVictim":mapped?"enemies::Script/HostRootFamily":"enemies::Script/SetActors omission";
+            r.owner=local?"local":mapped&&!unavailable?"host ordinary":"unmapped";
+            const auto frame=Frame();
+            if(frame&&(frame>=r.latestFrame||r.latestFrame-frame<r.pending.size())){auto& f=At(r,frame);f.producer=r.decision;f.caller=r.caller;f.owner=r.owner;}
+        }
+    }
+    void Job(Id scope,std::uintptr_t actor,Id id,unsigned generation,Id frame,Id epoch,unsigned seq,Id time,const char* path){
+        Note(scope,actor,id,generation,frame,[&](Row& r,FrameRow& f){r.epoch=f.epoch=epoch;f.sequence=seq;f.limbUs=time;f.draw=path;});
+    }
+    template<class M> void Root(const M& m,Id frame,const char* branch,Id source,XYZ chosen,
+                                std::optional<XYZ> stock={},std::optional<XYZ> wire={},bool advanced=false,Id wireUs=0){
+        Note(m.scope,m.actor,m.id,m.generation,frame,[&](Row& r,FrameRow& f){
+            f.root=branch;f.rootUs=source;f.chosen=chosen;f.advancedHeldPose=advanced;
+            if(stock){f.stock=stock;f.navigation=branch;f.navigationUs=source;f.wire=wire;f.wireUs=wireUs;}
+            else if(wire&&!f.wire){f.wire=wire;f.wireUs=wireUs;}
+            if(stock&&wire){
+                const float distance=Distance(*stock,*wire);++r.driftFrames;r.maxDrift=(std::max)(r.maxDrift,distance);
+                auto it=summaries_.find(Key(r.actor));
+                if(it!=summaries_.end()){++it->second.driftSamples;it->second.drift=(std::max)(it->second.drift,distance);}
+            }
+        });
+    }
+    r97_commands::Actor Retained(Id scope,std::uintptr_t actor){
+        std::unique_lock g(lock_,std::try_to_lock);if(!g){++busy_;return {};}
+        const Row* result=nullptr;
+        for(const auto& r:rows_)if(r.actor.key.scope==scope&&r.actor.actor==actor&&(!result||r.touched>result->touched))result=&r;
+        return result?result->actor:r97_commands::Actor{};
+    }
+    bool Watching(Id scope,std::uintptr_t actor,std::uintptr_t handle,unsigned gen,Id id){
+        std::unique_lock g(lock_,std::try_to_lock);if(!g){++busy_;return false;}
+        return std::any_of(rows_.begin(),rows_.end(),[&](const Row& r){const auto& a=r.actor;
+            return a.key.scope==scope&&a.actor==actor&&a.nativeHandle==handle&&a.generation==gen&&a.id==id;});
+    }
+    void PosePass(Id scope,std::uintptr_t actor,Id id,unsigned gen,Id frame,unsigned pass,XYZ point){
+        if(pass<4)Note(scope,actor,id,gen,frame,[&](Row&,FrameRow& f){f.posePass[pass]=point;});
+    }
+    void Post(Id scope,std::uintptr_t actor,Id id,unsigned gen,Id frame,std::optional<XYZ> body,std::optional<XYZ> rig){
+        Note(scope,actor,id,gen,frame,[&](Row&,FrameRow& f){f.body=body;f.rig=rig;f.postTick=GetTickCount64();f.postObserved=true;});
+    }
+    std::string Json(){
+        std::vector<Row> copy;Summaries summaries;Id overflow;
+        {std::lock_guard guard(lock_);for(const auto& r:rows_)if(r.touched)copy.push_back(r);summaries=summaries_;overflow=overflow_;}
+        std::ostringstream o;o.imbue(std::locale::classic());o.precision(9);
+        o<<"{\"busy\":"<<busy_.load()<<",\"actors\":[";bool comma=false;
+        for(auto& r:copy){
+            FinishThrough(r,(std::numeric_limits<Id>::max)(),summaries);
+            if(comma)o<<',';comma=true;const auto& a=r.actor;
+            o<<"{\"scope\":"<<a.key.scope<<",\"hostBoot\":"<<a.room.hostBoot<<",\"guestBoot\":"<<a.room.guestBoot
+             <<",\"run\":"<<a.room.run<<",\"encounter\":"<<a.room.encounter<<",\"spawner\":"<<a.key.spawner
+             <<",\"occurrence\":"<<a.key.occurrence<<",\"hostId\":"<<a.peerId<<",\"guestId\":"<<a.id
+             <<",\"handle\":"<<a.nativeHandle<<",\"generation\":"<<a.generation<<",\"driftSamples\":"<<r.driftFrames
+             <<",\"maxStockToHostMetres\":"<<r.maxDrift<<",\"lastGood\":";Write(o,r.good);
+            o<<",\"before\":";Write(o,r.before);o<<",\"divergent\":";Write(o,r.divergent);o<<",\"after\":";Write(o,r.after);o<<'}';
+        }
+        o<<"],\"occurrenceOverflow\":"<<overflow<<",\"leaseOccurrences\":[";comma=false;
+        for(const auto& [k,s]:summaries){
+            if(comma)o<<',';comma=true;
+            o<<"{\"scope\":"<<k[0]<<",\"hostBoot\":"<<k[1]<<",\"guestBoot\":"<<k[2]<<",\"run\":"<<k[3]
+             <<",\"encounter\":"<<k[4]<<",\"spawner\":"<<k[5]<<",\"occurrence\":"<<k[6]
+             <<",\"hostId\":"<<s.host<<",\"guestId\":"<<s.guest<<",\"admissions\":{";
+            for(unsigned i=0;i<s.decisions.size();++i){
+                if(i)o<<',';o<<'"'<<ordinary_binding::Name(static_cast<ordinary_binding::Decision>(i))<<"\":"<<s.decisions[i];
+            }
+            o<<"},\"longestHoldStreak\":"<<s.longest<<",\"driftSamples\":"<<s.driftSamples<<",\"maxStockToHostMetres\":";
+            if(s.driftSamples)o<<s.drift;else o<<"null";
+            o<<",\"largestRigStep\":";
+            if(!s.to.frame)o<<"null";else{
+                const auto& f=s.to;const char* writer=f.root?f.root:f.draw?f.draw:"unobserved";
+                o<<"{\"metres\":"<<s.step<<",\"writer\":\""<<writer<<"\",\"rigWriter\":\""<<(f.rigWriter?f.rigWriter:"unresolved or stationary")<<"\",\"fromTick\":"<<s.from.postTick<<",\"toTick\":"<<f.postTick
+                 <<",\"actorId\":"<<s.stepId<<",\"handle\":"<<s.stepHandle<<",\"generation\":"<<s.stepGeneration<<",\"from\":";
+                Write(o,s.from);o<<",\"to\":";Write(o,f);o<<'}';
+            }
+            o<<'}';
+        }
+        o<<"]}";return o.str();
+    }
+};
+inline Journal journal;
+}

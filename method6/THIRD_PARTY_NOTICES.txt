@@ -1,0 +1,118 @@
+TLOU2 No Return Online r93 license and notices
+
+This build is distributed under the GNU General Public License, version 3 (LICENSE.txt), and includes code ported from Twelve Weeks. The complete source of both ASIs and the scripts that build them is in
+NoReturn-r93-source.zip. See SOURCE-README.txt inside for build instructions.
+
+Twelve Weeks - https://twelve-weeks.com - GPL-3.0
+  pose_snapshots.hpp and anim_replay.hpp adapt the two local pose stores, capture, restore and blend from winmm/src/net/anim/anim-rx.cpp.
+  anim_replay.hpp and player_replay.hpp keep re-drawing the last good list through a stream gap for up to kAnimStaleMs, as winmm/src/net/anim/anim-hooks.cpp does.
+  Ported (world-sync/native-enemy-candidate-v15):
+    anim_census_core.hpp  the AnimCmdList translation rules of winmm/src/net/anim/anim-tx.cpp (CaptureLocalList) and the
+                          opcode / plugin constants of winmm/src/net/anim/anim-internal.hpp
+    anim_replay_core.hpp  ListValid = AnimListValid of winmm/src/net/anim/anim-codec.cpp; the feather -> blend downgrade
+    anim_replay.hpp       the replay into CreateAnimCmds (ReplayOntoNpc in winmm/src/net/anim/anim-rx.cpp: clip resolve with
+                          LookupAnimExact, empty-pose substitution, buffer epilogue), adapted to P1-owned enemies
+    replay_guards.hpp     the leg-IK mode and foot-plant puppet guards and the teleport hook of
+                          winmm/src/net/game/net-hooks.cpp (PUPPET GUARDS), applied only while a copy draws P1's list;
+                          teleports are counted here, not blocked
+  Re-implemented from their design (no code copied): the stall watchdog (tools/ext/stall_diag.c), the hook overlap registry
+  (tools/ext/hookreg.h) and the dead puppet guard (tools/ext/t2r-ext.c dc_call), in diagnostics_r43.hpp. The replay wire
+  format and the list interpolation are ours.
+  r53 (world-sync/native-enemy-candidate-v15): player_replay.hpp and anim_census.hpp PlayerHook apply the same replay to the
+  two players, following Twelve Weeks' player path (CaptureLocalList on the local player, ReplayOntoNpc on the remote
+  puppet; feathers sent as blends, unsupported in-place plugins dropped); the NPLR wire, epochs and playback clock are ours.
+  melee_journal.hpp (crash-safe melee journal) and net_sim.hpp / stall_machine.hpp (diagnostics kit) are ours.
+
+The r73 revive phase sequence follows tools/ext/revive2013.c and tools/ext/paired.c from Twelve Weeks. The No Return implementation uses the base co-op health rules and resolves available retail character animations on each PC.
+
+MinHook and Hacker Disassembler Engine 64 - compiled into both ASIs - BSD 2-Clause:
+
+MinHook - The Minimalistic API Hooking Library for x64/x86
+Copyright (C) 2009-2017 Tsuda Kageyu.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+ 1. Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+ 2. Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in the
+    documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
+PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER
+OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+================================================================================
+Portions of this software are Copyright (c) 2008-2009, Vyacheslav Patkov.
+================================================================================
+Hacker Disassembler Engine 32 C
+Copyright (c) 2008-2009, Vyacheslav Patkov.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+ 1. Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+ 2. Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in the
+    documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
+PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE REGENTS OR
+CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+-------------------------------------------------------------------------------
+Hacker Disassembler Engine 64 C
+Copyright (c) 2008-2009, Vyacheslav Patkov.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+ 1. Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+ 2. Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in the
+    documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
+PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE REGENTS OR
+CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+
+Used alongside this package, not part of it: the TLOU2 co-op mod 0.5.0 (T2R.ModClient.asi, MIT, PlatinumLegend0) and
+NdGameSdk (MIT, ChartedClickers), both GPL-3.0 compatible.
+
+Player playback in world-sync/native-owner-candidate-v37 uses the clip and blend conventions of Twelve Weeks winmm/src/net/anim/anim-tx.cpp and anim-rx.cpp, and the owner weapon IK measurement from winmm/src/net/game/net-engine.cpp. The receiver runs the local Player weapon solver.
+
+r53 adapts the Twelve Weeks anim-tx.cpp and anim-rx.cpp implementation of portable foot placement, same-character clip lookup and named feather masks.

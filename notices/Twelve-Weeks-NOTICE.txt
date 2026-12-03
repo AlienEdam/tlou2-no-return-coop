@@ -1,0 +1,6 @@
+Twelve Weeks, GPL version 3.
+Source revision 461f22bc9aca88eb16309c7da2a91f1b9a1687d0.
+Player movement, native animation capture, encoding, replay, and effects are adapted for No Return co-op.
+The accompanying r81 source ZIP contains the corresponding source. See Twelve-Weeks-LICENSE.txt.
+Player FX S2 adapts the equipped-weapon firing, throwable motion and explosion playback methods.
+The upstream reference files are winmm/src/net/game/net-hooks.cpp, winmm/src/net/game/net-replication.cpp, tools/ext/t2r-ext.c, tools/ext/expbow2013.c, tools/ext/placedbomb2013.c and tools/ext/flame2013.c.

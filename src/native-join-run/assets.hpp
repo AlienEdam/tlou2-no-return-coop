@@ -1,0 +1,206 @@
+#pragma once
+#include "ui.hpp"
+#include "../action-follow/appearance_assets.hpp"
+
+namespace native_join::appearance {
+// Matches the string-list ABI used by LookDependenciesReady -> CollectLook.
+// The engine bounds both arrays. Give names more room than its 2 KiB scratch
+// buffer, and reject capacity saturation rather than accepting truncated output.
+struct NameList {
+    char* bytes{};
+    std::int32_t used{},byteCapacity{};
+    const char** names{};
+    std::int32_t count{},nameCapacity{};
+};
+static_assert(sizeof(NameList)==32&&offsetof(NameList,names)==16&&offsetof(NameList,count)==24);
+struct Dependencies {
+    std::array<char,16384> bytes{};
+    std::array<const char*,128> names{};
+    NameList list;
+    Dependencies():list{bytes.data(),0,static_cast<int>(bytes.size()),names.data(),0,static_cast<int>(names.size())}{}
+    Dependencies(const Dependencies&)=delete;
+    Dependencies& operator=(const Dependencies&)=delete;
+    bool Valid() const {
+        if(list.bytes!=bytes.data()||list.names!=names.data()||list.byteCapacity!=static_cast<int>(bytes.size())||
+            list.nameCapacity!=static_cast<int>(names.size())||list.used<0||list.used>=list.byteCapacity||list.count<0||list.count>=list.nameCapacity)return false;
+        const auto begin=reinterpret_cast<std::uintptr_t>(bytes.data());
+        for(int i=0;i<list.count;++i){
+            const auto at=reinterpret_cast<std::uintptr_t>(names[i]);
+            if(at<begin||at>=begin+static_cast<unsigned>(list.used))return false;
+            const auto size=std::min<std::size_t>(128,begin+static_cast<unsigned>(list.used)-at);
+            const auto* end=static_cast<const char*>(std::memchr(names[i],0,size));
+            if(!end||end==names[i])return false;
+            for(const char* p=names[i];p!=end;++p)
+                if(!((*p>='a'&&*p<='z')||(*p>='0'&&*p<='9')||*p=='-'||*p=='_'))return false;
+        }
+        return true;
+    }
+};
+inline void CopyName(std::array<char,128>& out,const char* name){out.fill(0);std::memcpy(out.data(),name,std::strlen(name));}
+inline bool InBasePlan(const nr::AppearanceAssetPlan& plan,const char* name){
+    for(unsigned i=0;i<plan.count;++i)if(std::strcmp(nr::AppearancePackages[plan.packages[i]],name)==0)return true;
+    return false;
+}
+// All requests originate in the game's collector for the exact remote look.
+// Retain at most 128 additional type-2 wants for the entire process, alongside
+// the baseline loader's 384-entry pool. No level wants or asset eviction.
+template<class Backend> class Supplemental {
+    Backend& backend_;
+    std::array<std::array<char,128>,128> held_{};
+    unsigned count_{};
+public:
+    explicit Supplemental(Backend& backend):backend_(backend){}
+    int Poll(const Dependencies& deps,const nr::AppearanceAssetPlan& plan,AssetDetail& detail){
+        if(!deps.Valid()){detail.check="invalid_native_dependency_list";return -1;}
+        unsigned additions=0;bool ready=true;detail.missing.fill(0);detail.missingState=0;
+        for(int i=0;i<deps.list.count;++i){
+            const char* name=deps.names[i];const int state=backend_.State(name);
+            if(state<0){detail.check="native_dependency_query_fault";CopyName(detail.missing,name);return -1;}
+            if(state==5)continue; // Same non-package state skipped by LookDependenciesReady.
+            if(state!=2){ready=false;if(!detail.missing[0]){CopyName(detail.missing,name);detail.missingState=static_cast<unsigned>(state);}}
+            if(InBasePlan(plan,name))continue;
+            bool held=false;for(unsigned h=0;h<count_;++h)if(std::strcmp(held_[h].data(),name)==0){held=true;break;}
+            if(held)continue;
+            if(count_==held_.size()){detail.check="supplemental_asset_budget_reached";return -1;}
+            if(additions==4){ready=false;continue;}
+            CopyName(held_[count_],name);
+            if(backend_.WantName(held_[count_].data())!=1){detail.check="native_dependency_request_refused";CopyName(detail.missing,name);return -1;}
+            ++count_;++additions;CopyName(detail.lastRequested,name);
+        }
+        detail.extraWants=count_;
+        if(!ready)detail.check="loading_native_dependencies";
+        return ready?1:0;
+    }
+};
+// Loader deadlines restart for each local-player generation. Native retained
+// wants do not: reacquiring them on every encounter would leak references.
+class RetainedBaseWants {
+    std::array<std::uint16_t,384> held_{};
+    std::size_t count_{};
+public:
+    template<class Acquire> int Want(std::uint16_t index,Acquire acquire) {
+        if(index>=std::size(nr::AppearancePackages))return -1;
+        if(std::find(held_.begin(),held_.begin()+count_,index)!=held_.begin()+count_)return 1;
+        if(count_==held_.size()||acquire(index)!=1)return -1;
+        held_[count_++]=index;return 1;
+    }
+    std::size_t Count()const{return count_;}
+};
+inline constexpr auto PlayableDinaBaseIndex=[]{
+    for(std::size_t i=0;i<std::size(nr::AppearancePackages);++i)
+        if(std::string_view(nr::AppearancePackages[i])==PlayableDinaFace)return i;
+    return std::size(nr::AppearancePackages);
+}();
+static_assert(PlayableDinaBaseIndex<std::size(nr::AppearancePackages));
+
+template<class Indexed,class Named>
+int WantPartnerBank(const char* name,Indexed indexed,Named named){
+    // The playable facial clips are in this base-plan package and its stream.
+    // Both the outfit loader and the bank poll must share one retained want.
+    if(name&&std::string_view(name)==PlayableDinaFace)
+        return indexed(static_cast<std::uint16_t>(PlayableDinaBaseIndex));
+    return named(name);
+}
+class NativeAssets:public nr::NativeAppearanceAssets {
+    std::uintptr_t game_,registry_{};
+    Supplemental<NativeAssets> supplemental_;
+    RetainedBaseWants baseWants_;
+    bool Systems(std::uintptr_t& registry,std::uintptr_t& manager)const{
+        std::uintptr_t cache{};std::uint32_t buckets{};
+        return native::Read(game_+nr::profile::AssetRegistry,registry)&&registry>=0x10000&&!(registry&7)&&
+            (!registry_||registry==registry_)&&native::Read(game_+nr::profile::AssetManager,manager)&&manager>=0x10000&&!(manager&7)&&
+            native::Read(game_+nr::profile::AssetStringCache,cache)&&cache>=0x10000&&!(cache&7)&&
+            native::Read(manager+0x108,buckets)&&buckets&&buckets<0x1000000;
+    }
+    bool Resolve(std::uint64_t look,std::array<std::uint64_t,4>& ref){
+        __try{reinterpret_cast<void*(__fastcall*)(void*,std::uint64_t)>(game_+pin::ResolveLook.rva)(ref.data(),look);return true;}
+        __except(NR_FREEZE_FILTER(75, EXCEPTION_EXECUTE_HANDLER)){return false;}
+    }
+    bool Collect(std::array<std::uint64_t,4>& ref,NameList& list){
+        __try{reinterpret_cast<void(__fastcall*)(void*,void*)>(game_+pin::CollectLook.rva)(ref.data(),&list);return true;}
+        __except(NR_FREEZE_FILTER(76, EXCEPTION_EXECUTE_HANDLER)){return false;}
+    }
+    int NativeReady(std::array<std::uint64_t,4>& ref){
+        using Fn=bool(__fastcall*)(void*,void*,bool,void*,void*,void*,bool);
+        detail.nativeLoaded=detail.nativeTotal=0;
+        __try{return reinterpret_cast<Fn>(game_+pin::LookReady.rva)(reinterpret_cast<void*>(game_+nr::profile::LookManager),
+            ref.data(),true,nullptr,&detail.nativeLoaded,&detail.nativeTotal,false)?1:0;}
+        __except(NR_FREEZE_FILTER(77, EXCEPTION_EXECUTE_HANDLER)){return -1;}
+    }
+    bool Definition(std::uint64_t look,std::uint64_t context,std::uint32_t variant){
+        using Fn=void*(__fastcall*)(void*,std::uint64_t,std::uint64_t,std::uint32_t);
+        __try{reinterpret_cast<Fn>(game_+pin::CharacterDefinition.rva)(&detail.definition,look,context,variant);return true;}
+        __except(NR_FREEZE_FILTER(78, EXCEPTION_EXECUTE_HANDLER)){return false;}
+    }
+public:
+    AssetDetail detail;
+    PartnerAnimationBanks partnerBanks;
+    explicit NativeAssets(std::uintptr_t game):nr::NativeAppearanceAssets(game),game_(game),supplemental_(*this){}
+    int Want(std::uint16_t index){
+        std::uintptr_t registry{},manager{};if(!Systems(registry,manager))return -1;
+        return baseWants_.Want(index,[&](std::uint16_t package){return nr::NativeAppearanceAssets::Want(package);});
+    }
+    int WantNamed(const char* name){
+        return WantPartnerBank(name,[&](std::uint16_t index){return Want(index);},
+            [&](const char* bank){return nr::NativeAppearanceAssets::WantNamed(bank);});
+    }
+    template<class Current>
+    bool PollPartnerBanks(std::uint64_t look,std::uint64_t now,std::uintptr_t partner,Current current){
+        return partnerBanks.Poll(look,now,*this,current,[&](std::string_view family){
+            const auto read=[](std::uintptr_t at,auto& value){return native::Read(at,value);};
+            if(partner){
+                const auto rig=FaceFromBoundActor(look,family,partner,read);
+                if(rig!=FaceRig::Unresolved)return rig;
+            }
+            std::array<std::uint64_t,4> reference{};
+            return Resolve(look,reference)?FaceFromLookRecord(look,family,reference[0],read):FaceRig::Unresolved;
+        });
+    }
+    int State(const char* name)const{
+        std::uintptr_t registry{},manager{};if(!Systems(registry,manager))return -1;
+        std::array<std::uint64_t,4> state{};
+        using Fn=void*(__fastcall*)(void*,void*,std::uint64_t);
+        __try{reinterpret_cast<Fn>(game_+pin::QueryAsset.rva)(reinterpret_cast<void*>(manager),state.data(),nr::AppearancePackageId(name));}
+        __except(NR_FREEZE_FILTER(79, EXCEPTION_EXECUTE_HANDLER)){return -1;}
+        const auto value=static_cast<std::uint32_t>(state[1]);return value<=5?static_cast<int>(value):-1;
+    }
+    int WantName(const char* name){
+        int bankResult{};if(partnerBanks.KnownWant(name,*this,bankResult))return bankResult;
+        std::uintptr_t registry{},manager{};if(!Systems(registry,manager))return -1;
+        alignas(16) std::array<std::uint8_t,64> info{};
+        using Construct=void*(__fastcall*)(void*,std::uint16_t,const char*);
+        using Add=void(__fastcall*)(void*,const void*,bool);
+        __try{
+            reinterpret_cast<Construct>(game_+pin::ConstructWant.rva)(info.data(),2,name);
+            std::uint16_t kind{};std::uint64_t id{},definition{};
+            std::memcpy(&kind,info.data()+0x20,2);std::memcpy(&id,info.data()+8,8);std::memcpy(&definition,info.data()+0x10,8);
+            if(kind!=2||id!=nr::AppearancePackageId(name)||!definition)return -1;
+            info[0x22]=static_cast<std::uint8_t>((info[0x22]&0xfc)|2);
+            std::uintptr_t current{},other{};if(!Systems(current,other)||current!=registry)return -1;
+            reinterpret_cast<Add>(game_+pin::AddWant.rva)(reinterpret_cast<void*>(registry),info.data(),true);
+            registry_=registry;return 1;
+        }__except(NR_FREEZE_FILTER(80, EXCEPTION_EXECUTE_HANDLER)){return -1;}
+    }
+    int Ready(std::uint64_t look,std::uintptr_t actor){
+        if(detail.look!=look){detail={};detail.look=look;}
+        detail.definition=0;detail.type=0;
+        const auto* plan=nr::FindAppearanceAssets(look);if(!plan){detail.check="missing_base_asset_plan";return -1;}
+        std::uint64_t context{};std::uint32_t variant{};
+        if(!native::Read(actor+0xc0,context)||!native::Read(actor+0x190,variant)){detail.check="local_character_context_unavailable";return 0;}
+        std::array<std::uint64_t,4> reference{};
+        if(!Resolve(look,reference)){detail.check="look_resolver_fault";return -1;}
+        if(reference[0]<0x10008||(reference[0]&7)||!native::Read(reference[0]-8,detail.type)||detail.type!=0xbf24e1b6bade9dccull){
+            detail.check="look_record_unavailable_or_wrong_type";return 0;
+        }
+        Dependencies deps;auto collectedReference=reference;
+        if(!Collect(collectedReference,deps.list)){detail.check="native_dependency_collection_fault";return -1;}
+        const int extra=supplemental_.Poll(deps,*plan,detail);if(extra<0)return -1;
+        const int ready=NativeReady(reference);
+        if(ready<0){detail.check="native_dependency_readiness_fault";return -1;}
+        if(!extra||!ready){if(extra)detail.check="native_dependencies_not_ready";return 0;}
+        if(!Definition(look,context,variant)){detail.check="character_definition_fault";return -1;}
+        if(!detail.definition){detail.check="character_definition_unavailable";return 0;}
+        detail.check="character_and_native_dependencies_ready";return 1;
+    }
+};
+}

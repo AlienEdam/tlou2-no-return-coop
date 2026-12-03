@@ -1,0 +1,21 @@
+# build output
+build/
+__pycache__/
+*.obj
+*.pdb
+*.asi
+*.exe
+*.zip
+
+# fetched by fetch-minhook.ps1
+src/third_party/minhook/LICENSE.txt
+src/third_party/minhook/src/buffer.*
+src/third_party/minhook/src/trampoline.h
+src/third_party/minhook/src/hde/
+
+# local evidence and settings
+private-evidence/
+*.ini
+*.log
+*.jsonl
+*.dmp

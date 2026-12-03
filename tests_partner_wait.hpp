@@ -1,0 +1,202 @@
+#pragma once
+#include "src/encounter_wait.hpp"
+#include "src/script_clock.hpp"
+#include "tests_r15_script_context.hpp"
+#include <intrin.h>
+
+namespace entry_fixture {
+namespace wait=standalone::entry_wait;
+namespace ej=encounter_join;
+namespace nj=native_join;
+namespace sc=standalone::script_clock;
+struct ClockVm {
+    std::uint64_t received{},response{};
+    unsigned calls{};
+    bool returnPointer=true;
+};
+inline std::uint64_t* __fastcall ClockWrapper(std::uint64_t* out,std::uint64_t count,const std::uint64_t* args,void* vm){
+    auto& call=*static_cast<ClockVm*>(vm);
+    if(count!=1||!args||!out)return nullptr;
+    ++call.calls;call.received=args[0];out[0]=call.response;return call.returnPointer?out:nullptr;
+}
+__declspec(noinline) inline std::uint64_t* __fastcall IllegalClock(std::uint64_t* out,std::uint64_t,const std::uint64_t*,void*){
+    __ud2();return out;
+}
+inline void ClockDispatch(){
+    sc::Dispatch calls;
+    const std::uintptr_t base=0x10000000;
+    unsigned matched{};
+    auto exact=[&](const sc::Wrapper& w){
+        ++matched;
+        return (w.entry==0xd3afb0&&w.length==0xa5&&w.fingerprint==0xbde95a0ca5e66cc5ULL)||
+               (w.entry==0x423f00&&w.length==0x13b&&w.fingerprint==0x40277ab60535b0fbULL);
+    };
+    Check(calls.Bind(base,exact)&&matched==2&&reinterpret_cast<std::uintptr_t>(calls.current)==base+0xd3afb0&&
+          reinterpret_cast<std::uintptr_t>(calls.multiplier)==base+0x423f00,"dispatch uses each full registered wrapper, including the current-time prologue");
+    Check(!calls.Bind(base,[](const sc::Wrapper& w){return w.entry==0xd3afc0||w.entry==0x423f00;})&&
+          !calls.current&&!calls.multiplier,"an r9 body-only clock match rejects and clears both callable addresses");
+    calls={ClockWrapper,ClockWrapper};ClockVm vm;float seconds=8.f;
+    Check(calls.Read(&vm,seconds)&&seconds==0.f&&vm.received==1&&vm.calls==1,"current-time uses one integer selector and zero seconds is valid");
+    vm.response=std::bit_cast<std::uint32_t>(12.75f);
+    Check(calls.Read(&vm,seconds)&&seconds==12.75f,"current-time decodes the float from retail's result slot");
+    vm.response=1;
+    Check(calls.Set(&vm,ej::HoldClock)&&vm.received==std::bit_cast<std::uint32_t>(ej::HoldClock)&&
+          calls.Set(&vm,ej::TrimClock)&&vm.received==std::bit_cast<std::uint32_t>(ej::TrimClock),"the multiplier receives one float argument and native acknowledgement");
+    vm.response=0;
+    Check(!calls.Set(&vm,ej::HoldClock),"a multiplier refusal cannot count as a native hold");
+    vm.returnPointer=false;
+    Check(!calls.Read(&vm,seconds)&&seconds==12.75f,"a refused native leaves the last output untouched");
+    r15_context_fixture::TestFiber owner;
+    standalone::r15_context::Scope admission;
+    Check(bool(admission),"injected clock runs in the same idle fiber admitted by the real script service");
+    EXCEPTION_RECORD record{};EXCEPTION_POINTERS exception{&record,nullptr};
+    record.ExceptionCode=EXCEPTION_ILLEGAL_INSTRUCTION;record.ExceptionAddress=reinterpret_cast<void*>(&ClockWrapper);
+    Check(sc::ClockException(&exception,&IllegalClock)==EXCEPTION_CONTINUE_SEARCH,"a callee's illegal instruction retains its fault location");
+    record.ExceptionAddress=reinterpret_cast<void*>(&IllegalClock);
+    {r15_context_fixture::TestFiber foreign;Check(sc::ClockException(&exception,&IllegalClock)==EXCEPTION_CONTINUE_SEARCH,"a foreign idle fiber cannot refuse the clock's illegal instruction");}
+    owner.SetDepth(0);
+    Check(sc::ClockException(&exception,&IllegalClock)==EXCEPTION_CONTINUE_SEARCH,"a populated SsArgs stack keeps the original illegal instruction");
+    owner.SetDepth(-1);record.ExceptionCode=EXCEPTION_BREAKPOINT;
+    Check(sc::ClockException(&exception,&IllegalClock)==EXCEPTION_CONTINUE_SEARCH,"an actual breakpoint at the clock entry is still a stock assertion");
+    calls={IllegalClock,IllegalClock};
+    Check(!calls.Read(&vm,seconds)&&!calls.Set(&vm,ej::HoldClock),"illegal instructions inside a correctly entered leaf are refused");
+    struct FailedReader {
+        sc::Dispatch& dispatch;ClockVm& context;unsigned reads{},sets{};
+        bool ReadClock(float& out){++reads;return dispatch.Read(&context,out);}
+        bool SetClock(float rate){++sets;return dispatch.Set(&context,rate);}
+    } game{calls,vm};
+    wait::ClockLease lease;lease.Set(11,100,wait::Mode::Hold);
+    lease.Script(game,100,11);lease.Script(game,101,11);
+    Check(lease.Failed(11)&&lease.nativeFailures==1&&game.reads==1&&!game.sets&&!lease.Sample(11,101).key,
+          "a failed clock read ends the encounter lease before a multiplier call or retry");
+}
+struct GameClock {
+    std::uint64_t prior{};
+    double seconds{};
+    float frameRate=1.f;
+    bool refuse{};
+    unsigned reads{},holds{},trims{};
+    void Frame(std::uint64_t now){
+        if(prior)seconds+=static_cast<double>(now-prior)*frameRate/1000.;
+        prior=now;frameRate=1.f;
+    }
+    bool ReadClock(float& out){out=static_cast<float>(seconds);++reads;return true;}
+    bool SetClock(float rate){
+        Check(rate==ej::HoldClock||rate==ej::TrimClock,"retail receives a nonzero, known per-frame multiplier");
+        if(refuse)return false;
+        frameRate=rate;
+        if(rate==ej::HoldClock)++holds;else ++trims;
+        return true;
+    }
+};
+inline nj::Presence Ready(std::uint32_t seq,std::uint64_t now){
+    nj::Presence p;p.scene=nj::Scene::Encounter;p.place={41,51,seq};p.rules=17;
+    p.boardKnown=p.spawned=p.bodyReady=true;p.board[0]=11;p.body=Sample(16);
+    p.replicaReadyAt=now;p.replicaReadyStart=seq;return p;
+}
+inline nj::Presence Send(nj::Control& sender,nj::Control& receiver,nj::Presence here,std::uint64_t now){
+    nj::ControlMessage msg;
+    Check(receiver.Receive(sender.Encode(nj::ControlKind::State,here),now,msg),"signed encounter report accepted");
+    return msg.presence;
+}
+inline void Wire(){
+    nj::Control a,b;join_flow::Bytes32 key{};key[1]=93;a.Start(key,false);b.Start(key,true);
+    auto p=Ready(7,10);p.clockStart=7;p.entryElapsedMs=0;p.partnerSeenStart=7;
+    auto packet=a.Encode(nj::ControlKind::State,p);
+    auto changed=packet;changed[18]^=32;nj::ControlMessage read;
+    Check(!b.Receive(changed,10,read),"readiness acknowledgement is authenticated");
+    changed=packet;changed[132]^=4;
+    Check(!b.Receive(changed,10,read),"elapsed clock is authenticated");
+    Check(b.Receive(packet,10,read)&&read.presence.partnerSeenStart==7&&read.presence.replicaReadyStart==7&&
+          read.presence.clockStart==7&&read.presence.entryElapsedMs==0,"zero elapsed game time and both scoped readiness flags survive encoding");
+    p.place.start=8;const auto next=Send(a,b,p,20);
+    Check(!next.partnerSeenStart&&!next.replicaReadyStart&&!next.clockStart&&next.entryElapsedMs==nj::UnknownElapsed,
+          "old encounter data cannot be advertised under the next start");
+    p.place.start=7;p.scene=nj::Scene::Hub;const auto hub=Send(a,b,p,30);
+    Check(!hub.replicaReadyStart&&!hub.clockStart,"hideout cannot advertise encounter readiness or elapsed time");
+    p.scene=nj::Scene::Encounter;p.bodyReady=false;const auto missingBody=Send(a,b,p,40);
+    Check(!missingBody.partnerSeenStart&&!missingBody.replicaReadyStart,"a missing primary body withdraws the replica acknowledgement");
+    Check(!b.Receive(packet,41,read),"stale ready packet cannot re-arm the barrier");
+    auto slow=hub,fast=Ready(9,60);fast.readyStart=slow.readyStart=9;
+    Check(nj::WaitingForLevel(fast,slow,9)&&nj::WaitingForLevel(slow,fast,9),
+          "same signed departure gets streaming grace when a stalled loader's last scene is the hideout");
+    slow.scene=nj::Scene::Encounter;
+    Check(nj::WaitingForLevel(fast,slow,9)&&!nj::WaitingForLevel(fast,slow,0)&&!nj::WaitingForLevel(fast,slow,10),
+          "the normal disconnect timeout returns after entry release or a different start");
+}
+inline void WaitingAndCleanup(){
+    wait::Controller ctrl;
+    wait::Observation x;x.epoch=3;x.seq=1;x.authorized=x.following=x.fresh=true;x.now=100;
+    x.here=Ready(x.seq,x.now);x.peer=x.here;
+    x.peer.scene=nj::Scene::Loading;
+    Check(ctrl.Step(x,{}).mode==wait::Mode::Settling&&ctrl.State()==wait::Reason::PeerLoad,"fast PC keeps retail setup time while awaiting the slow loader");
+    x.now+=ej::SettleMs;
+    Check(ctrl.Step(x,{}).mode==wait::Mode::Hold,"first PC holds its game clock during partner loading");
+    x.peer=Ready(x.seq,x.now);x.here=x.peer;
+    x.peer.place.sub++;
+    Check(ctrl.Step(x,{}).mode==wait::Mode::Hold&&ctrl.State()==wait::Reason::Place,"a different level never releases entry");
+    x.peer.place=x.here.place;x.peer.rules++;
+    Check(ctrl.Step(x,{}).mode==wait::Mode::Hold&&ctrl.State()==wait::Reason::Run,"a different ruleset never releases entry");
+    x.peer=x.here;x.fresh=false;
+    Check(ctrl.Step(x,{}).mode==wait::Mode::Hold&&ctrl.State()==wait::Reason::PeerControl,"stale control never releases entry");
+    x.fresh=true;x.peer.replicaReadyStart=0;
+    x.now+=ej::ReadyMaxMs+10;x.here.replicaReadyAt=x.now;
+    Check(ctrl.Step(x,{}).mode==wait::Mode::Hold&&ctrl.State()==wait::Reason::PeerReplica,"scene arrival alone cannot exhaust r97's outfit timeout");
+    x.peer.replicaReadyStart=x.seq;
+    const auto partial=ctrl.Step(x,{});
+    Check(partial.mode==wait::Mode::Hold&&partial.seenStart==1&&ctrl.State()==wait::Reason::Acknowledgement,
+          "a local observation of both replicas must be acknowledged");
+    x.here.replicaReadyAt=x.now-nj::ReplicaReportMs-1;
+    Check(ctrl.Step(x,{}).seenStart==0&&ctrl.State()==wait::Reason::LocalReplica,"stale attachment verification withdraws readiness");
+    x.authorized=false;x.failure=nj::Failure::Disconnected;
+    Check(ctrl.Step(x,{}).mode==wait::Mode::Idle&&ctrl.Json(x.now).find("peer_disconnected")!=std::string::npos,
+          "authenticated session loss immediately releases the game");
+    x.authorized=true;x.failure=nj::Failure::None;x.epoch++;
+    x.here.replicaReadyAt=x.now;x.peer.partnerSeenStart=0;
+    Check(ctrl.Step(x,{}).mode==wait::Mode::Settling,"new pairing can reuse a start sequence from a disconnected run");
+    x.now+=ej::MaxHoldMs;
+    const auto timeout=ctrl.Step(x,{});
+    Check(timeout.mode==wait::Mode::Idle&&timeout.fail==nj::Failure::EncounterWait&&ctrl.State()==wait::Reason::TimedOut&&
+          ctrl.Step(x,{}).fail==nj::Failure::None,"a missing partner terminates the encounter wait exactly once");
+    x.seq++;x.now+=20;x.here=Ready(x.seq,x.now);x.peer=x.here;x.peer.partnerSeenStart=x.seq;
+    Check(ctrl.Step(x,{}).mode==wait::Mode::Observe&&ctrl.State()==wait::Reason::Released,"new encounter accepts only its own ready pair");
+    x.peer.replicaReadyStart=0;x.here.scene=nj::Scene::Hub;
+    Check(ctrl.Step(x,{}).mode==wait::Mode::Idle,"returning to the hideout gives up the encounter clock");
+    x.here.scene=nj::Scene::Encounter;
+    Check(ctrl.Step(x,{}).mode==wait::Mode::Idle,"a completed old sequence cannot rehold after leaving");
+    x.seq++;x.now+=20;x.here=Ready(x.seq,x.now);x.peer=x.here;x.peer.scene=nj::Scene::Loading;
+    Check(ctrl.Step(x,{}).mode==wait::Mode::Settling,"the next board encounter starts a new loading barrier");
+    x.clockFault=true;
+    Check(ctrl.Step(x,{}).fail==nj::Failure::EncounterClock&&ctrl.State()==wait::Reason::ClockFailure,"a refused retail hold ends the wait without reporting both players ready");
+}
+inline void Lease(){
+    wait::ClockLease lease;GameClock game;
+    const auto key=(std::uint64_t{17}<<32)|2u;
+    lease.Script(game,10,2);Check(!game.reads,"solo leaves the game clock alone");
+    lease.Set(key,100,wait::Mode::Hold);lease.Script(game,100,1);
+    Check(!game.reads,"a script from a previous encounter cannot drive the multiplier");
+    for(std::uint64_t now=100;now<=1100;now+=50){
+        game.Frame(now);lease.Set(key,now,wait::Mode::Hold);lease.Script(game,now,2);
+    }
+    Check(game.holds==21&&lease.Sample(key,1100).key==key&&game.seconds>.009&&game.seconds<.011,
+          "one wall-clock second advances the waiting game roughly ten milliseconds");
+    Check(!lease.Held(1600),"a stalled worker cannot hold the retail clock beyond 500 ms");
+    lease.Script(game,1600,2);Check(game.holds==21,"an expired native hold never gets renewed by the script");
+    lease.Set(key,1610,wait::Mode::Trim);lease.Script(game,1610,2);Check(game.trims==1&&!lease.Held(1610),"post-release clock trim does not block enemies");
+    lease.Set(0,1611,wait::Mode::Idle);lease.Script(game,1611,2);Check(game.trims==1,"leaving never writes an explicit normal-rate override");
+    lease.Set(key+1,1612,wait::Mode::Hold);game.refuse=true;lease.Script(game,1612,3);
+    Check(lease.Failed(key+1)&&lease.nativeFailures==1&&lease.Sample(key+1,1612).key==key+1,
+          "multiplier refusal is recorded against the requesting encounter");
+    const auto reads=game.reads;lease.Script(game,1613,3);
+    Check(game.reads==reads&&lease.nativeFailures==1,"a faulted clock is not called again");
+    const bool wasAllowed=nj::shared.actorAllowed.exchange(true);
+    wait::ObserveScene(true,3,2000);
+    Check(wait::WorldHeld(2000)&&!wait::WorldHeld(2500),"first script waits for a fresh worker decision even before its first poll");
+    nj::shared.actorAllowed=false;
+    Check(!wait::WorldHeld(2000),"leave or failure withdraws clock ownership within the same frame");
+    wait::ObserveScene(false,3,2001);nj::shared.actorAllowed=wasAllowed;
+}
+}
+inline void PartnerEntryWaitUnits(){
+    entry_fixture::ClockDispatch();entry_fixture::Wire();entry_fixture::WaitingAndCleanup();entry_fixture::Lease();
+}

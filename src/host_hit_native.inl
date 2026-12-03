@@ -1,0 +1,260 @@
+// Included in standalone::guest_combat. All world calls run on the script thread.
+inline hits::HostResolver hostResolver;
+inline bool MakeBulletLocator(void* frame,float* position){
+    using Init=void*(__fastcall*)(void*);
+    using Set=void*(__fastcall*)(void*,void*);
+    __try{
+        reinterpret_cast<Init>(native::game+nr_feedback::pins::LocatorInit.rva)(frame);
+        reinterpret_cast<Set>(native::game+nr_feedback::pins::LocatorSet.rva)(frame,position);
+        return true;
+    }__except(NR_FREEZE_FILTER(73, EXCEPTION_EXECUTE_HANDLER)){return false;}
+}
+inline std::atomic<unsigned long long> finishCalls{},hostDeaths{},finishReachWaits{},healthOnlyWrites{},healthOnlyReceipts{},healthOnlySettledReceipts{};
+
+struct NativeHost {
+    void* context{};
+    nr_enemy::View row{};
+    Actor victim{};
+    std::uintptr_t address{};
+    encounter_join::EnemyReading reading{};
+    hits::Observation lastObservation{};
+    hits::BulletApplication bulletApplication{};
+    hits::MeleeApplication meleeApplication{};
+    hits::Source issuedSource{};
+    const char* bulletWaitReason{};
+    bool Current(const hits::Event& hit)const{
+        const auto l=enemies::CurrentLink();
+        return context&&l.host&&l.Fresh(GetTickCount64())&&Scope(l)==hit.scope&&enemies::worldActive.load()&&native_join::shared.actorAllowed;
+    }
+    static bool Recycled(const hits::Stamp& prior,std::uint64_t expected){
+        std::uintptr_t current{};unsigned generation{};std::uint64_t id{};
+        return native::Read(prior.entry+8,current)&&current&&native::Read(current+0x94,generation)&&
+               native::Read(current+0xc0,id)&&(generation!=prior.generation||id!=expected);
+    }
+    static hits::Health PriorState(const hits::Progress& p,std::uint64_t id,bool confirmedDead){
+        if(!p.victim)return hits::Health::Wait;
+        if(Recycled(p.victim,id))return hits::Health::Refused;
+        return p.issued&&confirmedDead?hits::Health::Killed:hits::Health::Wait;
+    }
+    hits::Observation Inspect(const hits::Event& e,const hits::Progress& p){
+        lastObservation=Read(e,p);
+        if(e.cause==hits::Cause::Bullet){
+            using H=hits::Health;
+            const auto state=lastObservation.state;
+            const bool observingIssued=p.issued&&(state==H::Alive||state==H::Killed);
+            const bool observingGuestDeath=hits::HasMeasuredImpact(e)&&(state==H::GuestReportedZero||state==H::MirroredGuestKill);
+            const bool liveTerminal=!p.issued&&state==H::Alive&&hits::TerminalImpact(e);
+            if(observingIssued||observingGuestDeath||liveTerminal)
+                lastObservation.mirroredGuestShot=enemies::book.MirroredGuestShot(row,e.target.guestId);
+        }else if(e.cause==hits::Cause::SwitchbladeFinishHealth&&lastObservation.state==hits::Health::MirroredGuestKill){
+            lastObservation.mirroredGuestShot=enemies::book.MirroredGuestShot(row,e.target.guestId);
+        }
+        return lastObservation;
+    }
+    hits::Observation Read(const hits::Event& e,const hits::Progress& p){
+        using H=hits::Health;
+        if(!Current(e))return {};
+        row=enemies::book.TrialView(e.target.spawner,e.target.occurrence);
+        if(!row.key||!row.sampled||(!row.paired&&!p.issued))return {};
+        const auto wrongRoster=[&](const char* reason){return hits::Observation{H::Refused,{},0,0,0,0,{},
+            hits::Measured(e.cause)?reason:"different enemy or roster generation"};};
+        if(row.key.id!=e.target.hostId)return wrongRoster("host entity differs from signed target");
+        if(row.key.run!=e.scope.run)return wrongRoster("roster run differs from signed hit");
+        if(row.key.encounter!=e.scope.encounter)return wrongRoster("roster encounter differs from signed hit");
+        if(row.paired&&row.peerId!=e.target.guestId)return wrongRoster("guest entity differs from signed target");
+        if(row.friendly)return wrongRoster("target is friendly");
+        if(row.slot>=hostWrites.size())return wrongRoster("target is outside the host health ledger");
+        if(p.victim&&p.victim.book!=row.key.book)return wrongRoster("victim roster generation changed");
+        const bool acceptsReportedHealth=hits::HealthWrite(e.cause)||(!p.issued&&hits::HasMeasuredImpact(e));
+        const bool pendingImpact=!p.issued&&hits::TerminalImpact(e);
+        if((e.cause==hits::Cause::Finisher||acceptsReportedHealth)&&row.killed&&enemies::book.MirroredGuestKill(row,e.target.guestId)){
+            // A retired body can supply only its original roster's numbered death receipt.
+            // Other hit types still need the live actor-generation check.
+            if(!pendingImpact&&p.victim&&Recycled(p.victim,e.target.hostId))return {H::Refused,{},0,0,0,0,{},"retired roster actor was recycled"};
+            return {H::MirroredGuestKill};
+        }
+        if(pendingImpact&&row.killed)return {H::Refused,{},0,0,0,0,{},"host confirmed another death"};
+        if(pendingImpact&&p.bullet.confirmationOnly)return {};
+        auto& watch=hostWrites[row.slot];
+        const auto prior=PriorState(p,e.target.hostId,row.killed);
+        if(prior!=H::Wait){
+            if(pendingImpact&&prior==H::Refused)
+                return {H::TerminalUnconfirmed,{},0,0,0,0,{},"original actor binding retired"};
+            return {prior,p.victim,row.slot,0.f,watch.other.load(),watch.ours.load(),{},prior==H::Refused?"original actor stamp recycled":nullptr};
+        }
+        enemies::Game game{context};
+        // A dying process can lose its locator or AI components before it
+        // leaves the alive list. Its native kill flag is a separate query.
+        if(p.issued){
+            const bool killed=game.Call(encounter_join_pin::NpcKilled,1,&row.key.id)!=0;
+            if(game.Faulted())return {};
+            if(killed)return {H::Killed,p.victim,row.slot,0.f,watch.other.load(),watch.ours.load()};
+        }
+        reading=game.ReadEnemy(row.key.id);
+        if(game.Faulted())return {};
+        if(reading.killed){
+            if(pendingImpact)return {H::TerminalUnconfirmed,{},0,0,0,0,{},"native death preceded numbered confirmation"};
+            if(!p.issued&&acceptsReportedHealth&&row.guestDeathReported&&!row.killed)return {};
+            if(!p.issued)return {H::Refused,{},0,0,0,0,{},"native enemy reported killed before issue"};
+            return {H::Killed,p.victim,row.slot,0.f,watch.other.load(),watch.ours.load()};
+        }
+        if(!reading.alive)return {};
+        if(!p.issued&&!row.alive)return {};
+        if(p.victim){address=native::Resolve({p.victim.entry,p.victim.generation});victim=Identify(address);}
+        else{
+            const auto bound=nr_enemy::Adapter(enemies::base,context).IdentityBinding(row.key.id);
+            address=bound.actor;victim=Identify(address);
+            if(!bound||victim.handle.generation!=bound.generation)return {};
+        }
+        std::uintptr_t component{};float hp{};
+        if(victim.id!=row.key.id||!ReadHealth(native::game,victim,address,0,component,hp))return {};
+        if(e.cause==hits::Cause::SwitchbladeFinishHealth&&!InfectedHealthTarget(native::game,address))return {H::Refused,{},0,0,0,0,{},"switchblade target is not a live infected"};
+        if((e.cause==hits::Cause::Finisher||hits::HealthWrite(e.cause))&&practice::Exact(victim.id,component))return {H::Refused,{},0,0,0,0,{},"practice owns the health component"};
+        const hits::Stamp stamp{row.key.book,victim.handle.generation,victim.handle.slot,component};
+        if(p.victim&&p.victim!=stamp)
+            return {pendingImpact?H::TerminalUnconfirmed:H::Refused,{},0,0,0,0,{},"original actor or health binding changed"};
+        watch.component.store(component,std::memory_order_release);
+        if(hp==0){
+            if((e.cause==hits::Cause::Bullet||e.cause==hits::Cause::WeaponMelee)&&p.issued)
+                return {H::Alive,stamp,row.slot,0.f,watch.other.load(),watch.ours.load()};
+            if(!acceptsReportedHealth||(!p.issued&&!row.guestDeathReported))return {};
+            return {row.guestDeathReported?H::GuestReportedZero:H::Alive,stamp,row.slot,0.f,watch.other.load(),watch.ours.load()};
+        }
+        return {H::Alive,stamp,row.slot,hp,watch.other.load(),watch.ours.load()};
+    }
+    bool Issue(const hits::Event& e,const hits::Observation& obs,unsigned amount){
+        if(hits::HealthWrite(e.cause)){
+            // This event has no reaction descriptor. Set only this object's HP.
+            // The independent death message still waits for the receiver's paired move.
+            const auto target=enemies::book.TrialView(e.target.spawner,e.target.occurrence);
+            std::uintptr_t component{};float currentHp{};
+            if(!Current(e)||target.key!=row.key||!target.paired||target.peerId!=e.target.guestId||!target.alive||target.friendly||
+               !ReadHealth(native::game,victim,address,obs.victim.component,component,currentHp)||currentHp!=obs.health||
+               practice::Exact(victim.id,component))return false;
+            enemies::Game health{context};
+            if(e.cause==hits::Cause::SwitchbladeFinishHealth&&!InfectedHealthTarget(native::game,address))return false;
+            const auto scope=enemies::scopeVersion.load(),now=GetTickCount64();
+            if(e.health.after==0.f&&r97_melee::playerDodges.SupportsDebitFinishers(scope)&&InfectedHealthTarget(native::game,address))
+                infected_finisher_order::observer.ReserveDebit(scope,now,row,victim,e,currentHp);
+            if(!infected_finisher_order::observer.AllowsHealthWrite(scope,now,row,victim,e,currentHp,
+                [&]{return health.PeerDeathState(victim.id)==encounter_join::PeerDeath::Ready;}))return false;
+            const ScopedDebit replay(component);
+            health.SetHealth(victim.id,(std::max)(0.f,currentHp-e.amount));
+            if(!health.Faulted()){
+                if(e.cause==hits::Cause::MeasuredMelee||e.cause==hits::Cause::SwitchbladeFinishHealth)
+                    rendered_stage::journal.Debit(e.scope,e.target,e.serial,0,0,0,GetTickCount64(),true);
+                lethal_timing::history.DebitEvent(lethal_timing::Event::HealthWrite,e,GetTickCount64(),victim.handle.generation);
+                ++hostWrites[row.slot].ours;
+                if(e.cause==hits::Cause::MeasuredBullet&&e.health.after==0.f)
+                    NoteBullet(row.key,e.target.guestId,e.serial,GetTickCount64(),encounter_join::BulletPhase::HostApplied);
+            }
+            ++healthOnlyWrites;
+            // A native may have entered before a fault. Its measured readback determines the receipt.
+            return true;
+        }
+        const bool worldShot=e.cause==hits::Cause::Bullet&&e.bullet.world.has_value();
+        const bool needsSource=!worldShot||e.bullet.world->kind!=0;
+        const auto seat=native::Seat(1);const auto sourcePtr=native::Resolve(seat);const auto source=Identify(sourcePtr);
+        bulletWaitReason="partner or victim unavailable";
+        if((needsSource&&(!source.id||source.id==victim.id))||
+           (!reading.located&&e.cause!=hits::Cause::Bullet&&e.cause!=hits::Cause::WeaponMelee))return false;
+        alignas(16) const std::array<float,4> point{reading.x,reading.y,reading.z,1.f};
+        if(!worldShot&&e.cause!=hits::Cause::WeaponMelee)
+            for(const auto x:point)if(!std::isfinite(x)||std::abs(x)>100000.f)return false;
+        const auto current=[&]{
+            const auto target=enemies::book.TrialView(e.target.spawner,e.target.occurrence);
+            std::uintptr_t component{};
+            return Current(e)&&target.key==row.key&&target.paired&&target.peerId==e.target.guestId&&target.alive&&!target.friendly&&
+                (!needsSource||(animation::OwnedEncounterPartner(seat,sourcePtr,e.scope.run)&&source.Matches(sourcePtr)))&&victim.Matches(address)&&
+                native::Read(address+0x610,component)&&component==obs.victim.component;
+        };
+        if(!current())return false;
+        // A lethal health report and a separately confirmed guest death may arrive
+        // in either order. Both defer to this PC's current paired action.
+        const float requested=e.cause==hits::Cause::WeaponMelee||worldShot?hits::DebitAmount(e):static_cast<float>(amount);
+        const bool terminal=e.cause==hits::Cause::Finisher||
+            (requested>=obs.health&&!practice::Exact(victim.id,obs.victim.component));
+        enemies::Game game{context};
+        if(terminal&&game.PeerDeathState(victim.id)!=encounter_join::PeerDeath::Ready){
+            bulletWaitReason="waiting for local paired action";return false;
+        }
+        issuedSource={source.handle.slot,source.handle.generation,source.id};
+        // Leave the receipt pending until the immortal runner has refilled enough to measure this hit.
+        if(practice::Exact(victim.id,obs.victim.component)&&obs.health<2.f)return false;
+        std::uint64_t out[2]{};
+        if(e.cause==hits::Cause::Finisher){
+            if(practice::Exact(victim.id,obs.victim.component))return false;
+            native_join::Body body{};
+            if(!animation::ReadWorldBody(sourcePtr,body)||!native_join::ValidBody(body))return false;
+            if(!HostReach::Within(body,{point[0],point[1],point[2]})&&!hostReach.Verified(e,obs,seat,GetTickCount64())){
+                ++finishReachWaits;return false;
+            }
+            if(!current()||!enemies::book.ReserveHostHitDeath(row,e.target.guestId,GetTickCount64()))return false;
+            const std::uint64_t args[]{victim.id,0,0,0,1};
+            const ScopedDebit replay(obs.victim.component);
+            if(Invoke(reinterpret_cast<Native>(native::game+encounter_join_pin::NpcDie.rva),context,out,5,args))++hostWrites[row.slot].ours;
+            ++dispatches;++finishCalls;return true;
+        }
+        if(e.cause==hits::Cause::Opening){
+            native_join::Body body{};
+            if(!animation::ReadWorldBody(sourcePtr,body)||!native_join::ValidBody(body)||
+               !HostReach::Within(body,{point[0],point[1],point[2]})||!current())return false;
+        }
+        if(e.cause==hits::Cause::WeaponMelee||worldShot){
+            const bool reactionOnly=worldShot&&hits::TerminalImpact(e)&&obs.mirroredGuestShot==e.serial;
+            const auto hp=obs.victim.component;
+            if(practice::Exact(victim.id,hp))return false;
+            bulletWaitReason="weapon response or exact damage reservation unavailable";
+            const auto methods=WeaponMethods(native::game,address);
+            const auto bound=[&]{return current()&&WeaponMethods(native::game,address)==methods&&
+                (!reactionOnly||enemies::book.MirroredGuestShot(row,e.target.guestId)==e.serial);};
+            const auto reserve=[&]{
+                std::uintptr_t component{};float health{};
+                return ReadHealth(native::game,victim,address,hp,component,health)&&health==obs.health&&
+                    (reactionOnly||!terminal||enemies::book.ReserveHostHitDeath(row,e.target.guestId,GetTickCount64(),worldShot?e.serial:0));
+            };
+            const ScopedDebit replay(hp);
+            auto& applied=worldShot?bulletApplication.nativeAttack:meleeApplication;
+            const bool issued=ApplyWeaponAttack(native::game,e,seat,reinterpret_cast<void*>(address),methods,bound,reserve,applied,
+                                               worldShot?&bulletApplication:nullptr,reactionOnly);
+            if(issued&&worldShot){
+                ++hostBulletDispatches;
+                if(applied.debitReturned&&(terminal||row.guestDeathReported))
+                    NoteBullet(row.key,e.target.guestId,e.serial,GetTickCount64(),encounter_join::BulletPhase::HostApplied);
+            }
+            if(issued)++dispatches;
+            return issued;
+        }
+        if(e.cause==hits::Cause::Bullet){
+            nr_impact::Root root;
+            if(!BulletRoot(address,root))return false;
+            return hits::ApplyBullet(e.bullet,root,MakeBulletLocator,[&](std::uintptr_t frame,const float* impact){
+                if(!ValidLocator(frame,sourcePtr,source.id)||!current())return false;
+                if(terminal&&!enemies::book.ReserveHostHitDeath(row,e.target.guestId,GetTickCount64(),e.serial))return false;
+                const std::uint64_t args[]{victim.id,frame,amount,0,0,reinterpret_cast<std::uintptr_t>(impact)};
+                const ScopedDebit replay(obs.victim.component);
+                bulletApplication.Geometry(frame,impact);
+                const HostBulletResponse response(bulletApplication,e,row.key,source,victim,address,obs.victim.component);
+                ++hostBulletDispatches;
+                bulletApplication.returned=Invoke(reinterpret_cast<Native>(native::game+retail::npcTakeDamage),context,out,6,args);
+                if(!bulletApplication.withheld&&bulletApplication.returned&&(terminal||row.guestDeathReported))
+                    NoteBullet(row.key,e.target.guestId,e.serial,GetTickCount64(),encounter_join::BulletPhase::HostApplied);
+                ++dispatches;return true;
+            });
+        }
+        const auto locator=reinterpret_cast<Native>(native::game+retail::objectLocator);
+        if(!Invoke(locator,context,out,1,&source.id)||!ValidLocator(out[0],sourcePtr,source.id)||!current())return false;
+        if(terminal&&!enemies::book.ReserveHostHitDeath(row,e.target.guestId,GetTickCount64()))return false;
+        // This scratch locator lives only until the next script native. All
+        // identity checks above use direct reads after the locator is returned.
+        const std::uint64_t args[]{victim.id,out[0],amount,0,0,reinterpret_cast<std::uintptr_t>(point.data())};
+        const ScopedDebit replay(obs.victim.component);
+        Invoke(reinterpret_cast<Native>(native::game+retail::npcTakeDamage),context,out,6,args);
+        ++dispatches;return true;
+    }
+    bool Confirm(const hits::Event& e,const hits::Observation& obs)const{
+        if(!Current(e)||row.key.book!=obs.victim.book||row.key.id!=e.target.hostId||!enemies::book.ConfirmHostDeath(row.key,GetTickCount64()))return false;
+        lethal_timing::history.DebitEvent(lethal_timing::Event::DeathCredit,e,GetTickCount64(),obs.victim.generation);
+        ++hostDeaths;return true;
+    }
+};

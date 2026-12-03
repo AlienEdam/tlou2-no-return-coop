@@ -1,0 +1,78 @@
+// The game's two controller allocations and authored role rows are the evidence for a signed pair.
+using PairHasClip=std::uint8_t(__fastcall*)(void*,Id,const void*,std::uint8_t);
+inline PairHasClip pairHasClip{};
+inline Pair NativeOrder(Pair pair,bool infectedFirst){
+    if(infectedFirst){
+        std::swap(pair.attacker,pair.defender);
+        std::swap(pair.attackerBody,pair.defenderBody);
+    }
+    return pair;
+}
+inline bool InfectedFirst(const melee::Move& m){return m.performers&&m.performers->player.role==1;}
+inline bool PairRoles(const Action& a,const Pair& p){
+    std::array<mem::Handle,4> slots{};
+    return a.instance&&a.generation&&mem::Read(a.instance+0x1108,slots)&&
+           vr::SameHandle(slots[0],p.attacker.handle)&&vr::SameHandle(slots[1],p.defender.handle)&&
+           vr::NoActor(slots[2])&&vr::NoActor(slots[3]);
+}
+inline bool RoleClip(std::uintptr_t def,unsigned role,Id& clip){
+    std::uintptr_t track{};
+    return def&&role<2&&mem::Read(def+0x68+role*8,track)&&track&&mem::Read(track+0x20,clip)&&clip;
+}
+inline std::optional<melee::NativePair> ObservePerformers(const Pair& p,const Action& player,unsigned seat,const Action* sampledEnemy=nullptr){
+    if(seat>1||mem::Player(seat)!=p.attackerBody||mem::Player(1-seat)==p.defenderBody||
+       !r20_off_guard::Infected(p.defenderBody))return {};
+    const bool reversed=!PairRoles(player,p);
+    const auto ordered=NativeOrder(p,reversed);
+    if(!PairRoles(player,ordered))return {};
+    const auto infected=sampledEnemy?std::optional<Action>{*sampledEnemy}:StageController(p.defender,p.defenderBody);
+    if(!infected||!PairRoles(*infected,ordered)||(player!=*infected&&(!player.lineage.Valid()||player.lineage!=infected->lineage)))return {};
+    const auto a=tw_player_dodge_root::CurrentDefinition(player),b=tw_player_dodge_root::CurrentDefinition(*infected);
+    melee::NativePair signedPair{{player.name,0,player.generation,static_cast<std::uint8_t>(reversed)},{infected->name,0,infected->generation,static_cast<std::uint8_t>(!reversed)}};
+    if(!RoleClip(a,reversed,signedPair.player.clip)||!RoleClip(b,!reversed,signedPair.infected.clip)||
+       StageController(p.attacker,p.attackerBody)!=player||StageController(p.defender,p.defenderBody)!=infected||
+       !p.attacker.Matches(p.attackerBody)||!p.defender.Matches(p.defenderBody)||!PairRoles(player,ordered)||!PairRoles(*infected,ordered)||
+       tw_player_dodge_root::CurrentDefinition(player)!=a||tw_player_dodge_root::CurrentDefinition(*infected)!=b)return {};
+    return signedPair;
+}
+template<class HasClip>
+inline const char* CheckPairResources(const melee::NativePair& signedPair,const Pair& p,std::uintptr_t first,std::uintptr_t second,HasClip loaded){
+    const std::array defs{first,second};
+    const std::array bodies{p.attackerBody,p.defenderBody};
+    unsigned i=0;
+    for(const auto& role:{signedPair.player,signedPair.infected}){
+        Id name{},clip{};
+        if(!defs[i]||!mem::Read(defs[i],name)||name!=role.move||!RoleClip(defs[i],role.role,clip)||clip!=role.clip)
+            return i?"infected move definition or authored track unavailable":"player move definition or authored track unavailable";
+        if(!loaded(bodies[i],clip,defs[i],role.role==0))
+            return i?"infected animation clip unavailable":"player animation clip unavailable";
+        ++i;
+    }
+    return nullptr;
+}
+inline const char* ReadyPerformers(Replay& r,void* args){
+    const auto& signedPair=*r.move.performers;
+    if(!r.link.host||!args||r.selectedOpening!=args||!Allowed(r)||
+       !r20_off_guard::Infected(r.pair.defenderBody))return "signed native pair or selection changed";
+    const auto ordered=NativeOrder(r.pair,InfectedFirst(r.move));
+    const auto at=reinterpret_cast<std::uintptr_t>(args);
+    std::uintptr_t a{};std::array<mem::Handle,4> roles{};
+    if(!mem::Read(at,a)||!mem::Read(at+8,roles)||!vr::SameHandle(roles[0],ordered.attacker.handle)||
+       !vr::SameHandle(roles[1],ordered.defender.handle)||!vr::NoActor(roles[2])||!vr::NoActor(roles[3]))
+        return "selected native roles differ from the signed pair";
+    auto b=a;
+    if(signedPair.infected.move!=signedPair.player.move){
+        const auto local=StageController(ordered.defender,ordered.defenderBody);
+        b=local&&local->name==(InfectedFirst(r.move)?signedPair.player.move:signedPair.infected.move)&&PairRoles(*local,ordered)?tw_player_dodge_root::CurrentDefinition(*local):0;
+    }
+    if(InfectedFirst(r.move))std::swap(a,b);
+    if(!pairHasClip)return "stock animation residency check unavailable";
+    return CheckPairResources(signedPair,r.pair,a,b,[](auto body,Id clip,auto def,bool attacker){
+        return pairHasClip(reinterpret_cast<void*>(body),clip,reinterpret_cast<const void*>(def),attacker?1:0)!=0;
+    });
+}
+inline bool SameLocalPerformers(const melee::NativePair& signedPair,const melee::NativePair& local){
+    // Allocation generations are scoped to each process. Verify local allocations independently.
+    return melee::ValidPerformers(local,signedPair.player.move)&&signedPair.player.role==local.player.role&&signedPair.player.clip==local.player.clip&&
+           signedPair.infected.move==local.infected.move&&signedPair.infected.clip==local.infected.clip;
+}

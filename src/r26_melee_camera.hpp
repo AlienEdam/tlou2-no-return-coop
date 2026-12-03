@@ -1,0 +1,152 @@
+#pragma once
+#include "melee_camera_events.hpp"
+#include <MinHook.h>
+
+namespace standalone::r26_melee_camera {
+namespace mem=native_join::native;
+namespace eval=r21_enemy_evaluation;
+using Pin=encounter_start_pin::Target;
+using Id=std::uint64_t;
+inline constexpr std::uintptr_t OwnerCall=0xeb9e78,Helper=0xeb8120,ActiveCall=0xeb828b,ResetCall=0xeb82e1,CameraSet=0x1b25190;
+inline constexpr std::array Pins{
+    Pin{"Melee camera passes its physical player to its only update call",0xeb9e72,18,0x78b6b6cdd0dcaf2cULL},
+    Pin{"Melee camera update, both selections and reset notification",Helper,0x1f5,0xd79c713e35540eefULL},
+    Pin{"Active melee camera selection",ActiveCall,40,0x8e5cac51472c5d05ULL},
+    Pin{"Reset melee camera selection and controller notification",ResetCall,40,0xc0f2703003b47503ULL},
+    Pin{"Player camera index and melee selector before C248E2",0xc24392,0x21,0x120ee18f3610a310ULL},
+    Pin{"Player camera C248E2 selection and blend",0xc248bc,0x2b,0xa6b840c90ff1bc73ULL},
+    Pin{"Player camera index and melee selector before CB83C0",0xcb874b,0x2b,0x7430bd19d3c8e65cULL},
+    Pin{"Player camera CB83C0 selection and blend",0xcb83a4,0x21,0x0507ca02db6281d0ULL},
+    Pin{"Player camera CE95B4 owner, melee selector and call",0xce9574,0x45,0x047f4e8f3533d928ULL},
+    Pin{"Controller player, melee selector and EC8CA9 call",0xec8c32,0x7c,0x976099f84186fbeeULL},
+    Pin{"Stock camera selection entry",CameraSet,64,0x80e3f17f6f7281bdULL},
+    Pin{"Melee camera asks for the current player",0xedd32d,39,0x48ea7d359568cae1ULL},
+    Pin{"Melee camera's four-participant lookup",0xedcb90,0x65,0xe957e7654ec1161fULL},
+    Pin{"Melee camera samples the requested participant",0xedd010,0xc8,0xd3b019aaa997278cULL}
+};
+using UpdateFn=void(__fastcall*)(void*,std::uintptr_t);
+using SetFn=void*(__fastcall*)(void*,const char*,unsigned,const char*,const void*,const void*,const void*);
+inline constexpr std::uintptr_t MeleeSelector=0x358bd20;
+using DirectSetFn=void*(__fastcall*)(void*,const char*,unsigned,const char*,const void*,const void*,const void*,std::uintptr_t,unsigned);
+extern "C" DirectSetFn NrDirectMeleeCameraDispatch;
+extern "C" void NrMeleeCameraC248E2();
+extern "C" void NrMeleeCameraCB83C0();
+extern "C" void NrMeleeCameraCE95B4();
+extern "C" void NrMeleeCameraEC8CA9();
+struct DirectCall {std::uintptr_t rva;void(*entry)();};
+inline const std::array<DirectCall,4> directCalls{{
+    {0xc248e2,&NrMeleeCameraC248E2},{0xcb83c0,&NrMeleeCameraCB83C0},
+    {0xce95b4,&NrMeleeCameraCE95B4},{0xec8ca9,&NrMeleeCameraEC8CA9}
+}};
+inline UpdateFn nativeUpdate{};
+inline SetFn nativeSet{};
+struct Request {std::uintptr_t player{};bool remote{};};
+inline eval::FiberValues<Request> remoteUpdates;
+inline std::atomic<Id> setSkipped{},resetSkipped{},stockSet{},stockReset{};
+
+inline std::atomic<Id> seatOnlyUpdates{},lastSeatOnlyAt{};
+inline std::array<std::atomic<Id>,4> directSkipped{},lastDirectAt{};
+inline bool IsRemoteRequester(std::uintptr_t player,bool* seatOnly=nullptr){
+    if(!player||!enemies::worldActive.load(std::memory_order_acquire)||
+       !native_join::shared.actorAllowed.load(std::memory_order_acquire))return false;
+    const auto localSeat=mem::Seat(0),partnerSeat=mem::Seat(1);
+    const auto local=mem::Resolve(localSeat);
+    if(!local||local==player||localSeat==partnerSeat||mem::Resolve(partnerSeat)!=player)return false;
+    const auto localActor=guest_combat::Identify(local),remoteActor=guest_combat::Identify(player);
+    std::uintptr_t type{};
+    if(localActor.id!=eval::PlayerId||remoteActor.id!=eval::PartnerId||
+       !mem::Read(player,type)||type!=mem::game+0x2cfc988||
+       !localActor.Matches(local)||!remoteActor.Matches(player)||
+       mem::Seat(0)!=localSeat||mem::Seat(1)!=partnerSeat||
+       mem::Resolve(localSeat)!=local||mem::Resolve(partnerSeat)!=player||
+       !native_join::shared.actorAllowed.load(std::memory_order_acquire)||!enemies::worldActive.load(std::memory_order_acquire))return false;
+    if(seatOnly){
+        const auto lease=animation::publishedBinding.load(std::memory_order_acquire);
+        *seatOnly=!lease||!lease->ticket||!lease->place.start||!lease->look||lease->local!=localSeat||lease->partner!=partnerSeat;
+    }
+    return true;
+}
+struct UpdateCall {void* controller;std::uintptr_t player;DWORD error;};
+inline void __fastcall StockUpdate(void* data){
+    const auto& call=*static_cast<UpdateCall*>(data);
+    SetLastError(call.error);nativeUpdate(call.controller,call.player);
+}
+inline void __fastcall Update(void* controller,std::uintptr_t player){
+    UpdateCall call{controller,player,GetLastError()};
+    // The pending camera request belongs to the player that began this update.
+    // A nested local update masks that ownership, including after a seat change.
+    bool seatOnly=false;
+    const bool remote=IsRemoteRequester(player,&seatOnly);
+    if(seatOnly){++seatOnlyUpdates;lastSeatOnlyAt=GetTickCount64();}
+    const Request request{player,remote};
+    remoteUpdates.Within(&request,&StockUpdate,&call);
+}
+template<bool Reset>
+inline void* __fastcall Select(void* camera,const char* file,unsigned line,const char* caller,
+                               const void* selector,const void* blend,const void* start){
+    const auto error=GetLastError();
+    const auto* request=remoteUpdates.Any()?remoteUpdates.Current():nullptr;
+    const auto site=Reset?melee_camera_events::Site::Reset:melee_camera_events::Site::Set;
+    auto decision=melee_camera_events::Begin(site,request?request->player:0);
+    if(request&&request->remote){
+        (Reset?resetSkipped:setSkipped).fetch_add(1,std::memory_order_relaxed);
+        melee_camera_events::Finish(decision,true);
+        SetLastError(error);return nullptr;
+    }
+    (Reset?stockReset:stockSet).fetch_add(1,std::memory_order_relaxed);
+    SetLastError(error);
+    auto* result=nativeSet(camera,file,line,caller,selector,blend,start);
+    melee_camera_events::Finish(decision,false);
+    return result;
+}
+inline void* __fastcall SelectDirect(void* camera,const char* file,unsigned line,const char* caller,
+                                    const void* selector,const void* blend,const void* start,
+                                    std::uintptr_t source,unsigned site){
+    const auto error=GetLastError();
+    std::uintptr_t choice{},player=source;
+    if(site<directCalls.size()&&mem::Read(reinterpret_cast<std::uintptr_t>(selector),choice)&&choice==mem::game+MeleeSelector){
+        // The EC8CA9 caller holds its requesting player on the controller. The other three supply the player directly.
+        if(directCalls[site].rva==0xec8ca9&&(!source||!mem::Read(source+0x118,player)))player=0;
+        const bool skip=IsRemoteRequester(player);
+        const auto sourceSite=static_cast<melee_camera_events::Site>(static_cast<unsigned>(melee_camera_events::Site::Direct0)+site);
+        auto decision=melee_camera_events::Begin(sourceSite,player);
+        if(skip){
+            ++directSkipped[site];lastDirectAt[site]=GetTickCount64();
+            melee_camera_events::Finish(decision,true);
+            SetLastError(error);return nullptr;
+        }
+        SetLastError(error);
+        auto* result=nativeSet(camera,file,line,caller,selector,blend,start);
+        melee_camera_events::Finish(decision,false);
+        return result;
+    }
+    SetLastError(error);return nativeSet(camera,file,line,caller,selector,blend,start);
+}
+inline bool Prepare(std::uintptr_t base){
+    if(!base||!remoteUpdates.Prepare())return false;
+    nativeUpdate=reinterpret_cast<UpdateFn>(base+Helper);
+    nativeSet=reinterpret_cast<SetFn>(base+CameraSet);
+    NrDirectMeleeCameraDispatch=&SelectDirect;
+    const auto stock=reinterpret_cast<void*>(nativeSet);
+    if(MH_CreateCallHook(reinterpret_cast<void*>(base+OwnerCall),reinterpret_cast<void*>(nativeUpdate),
+                         reinterpret_cast<void*>(&Update))==MH_OK&&
+       MH_CreateCallHook(reinterpret_cast<void*>(base+ActiveCall),stock,reinterpret_cast<void*>(&Select<false>))==MH_OK&&
+       MH_CreateCallHook(reinterpret_cast<void*>(base+ResetCall),stock,reinterpret_cast<void*>(&Select<true>))==MH_OK&&
+       std::all_of(directCalls.begin(),directCalls.end(),[&](const DirectCall& site){
+           return MH_CreateCallHook(reinterpret_cast<void*>(base+site.rva),stock,reinterpret_cast<void*>(site.entry))==MH_OK;
+       }))return true;
+    remoteUpdates.Close();return false;
+}
+inline std::string Stats(){
+    std::ostringstream out;
+    out<<"{\"remoteSetSkipped\":"<<setSkipped<<",\"remoteResetSkipped\":"<<resetSkipped
+       <<",\"stockSet\":"<<stockSet<<",\"stockReset\":"<<stockReset
+       <<",\"seatOnlyCameraUpdates\":"<<seatOnlyUpdates<<",\"lastSeatOnlyTick\":"<<lastSeatOnlyAt<<",\"directMeleeSelections\":[";
+    for(std::size_t i=0;i<directCalls.size();++i){
+        if(i)out<<',';
+        out<<"{\"siteRva\":"<<directCalls[i].rva<<",\"skipped\":"<<directSkipped[i]<<",\"lastTick\":"<<lastDirectAt[i]<<"}";
+    }
+    out<<"],\"meleeCameraDecisions\":"<<melee_camera_events::journal.Json()<<'}';
+    return out.str();
+}
+}

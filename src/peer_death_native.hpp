@@ -1,0 +1,142 @@
+#pragma once
+#include "victim_roots_native.hpp"
+#include "peer_death_damage.hpp"
+#include "r20_off_guard.hpp"
+#include "r17_melee_start.hpp"
+
+namespace standalone::enemies {
+inline std::optional<EnemyReading> Game::ReadHeldEnemyLife(std::uint64_t id,std::uint32_t generation){
+    if(!context||!worldActive||!native_join::shared.actorAllowed)return {};
+    return peer_death_damage::ReadHeldLife(id,generation,
+        [](std::uint64_t enemy){return peer_death_damage::Resolve(base,enemy);},
+        [&](std::uint64_t enemy){return ReadEnemyLife(enemy);});
+}
+// Resolve the seats locally on the receiving script thread. A zero handle is a
+// missing seat. A nonzero handle that no longer resolves is an unstable sample.
+inline bool ReadDeathSeat(unsigned slot, native_join::native::Handle& out){
+    namespace mem=native_join::native;
+    if(slot>1 || !mem::Read(mem::game+0x41227b0+slot*16,out))return false;
+    out.reserved=0;
+    return (!out.slot&&!out.generation)||mem::Resolve(out);
+}
+template<class Bound,class ReadSeat>
+std::optional<encounter_join::NativeDeathObservation> InfectedDeathObservation(
+        const guest_combat::Actor& victim, std::uintptr_t victimBody, Bound bound, ReadSeat seat){
+    namespace mem=native_join::native;
+    std::array<mem::Handle,2> seats{};
+    if(!seat(0,seats[0])||!seat(1,seats[1])||!seats[0].slot)return {};
+    const std::array<std::uintptr_t,3> bodies{victimBody,mem::Resolve(seats[0]),mem::Resolve(seats[1])};
+    const std::array<guest_combat::Actor,3> actors{victim,guest_combat::Identify(bodies[1]),guest_combat::Identify(bodies[2])};
+    const auto stable=[&]{
+        if(!bound()||!victim.Matches(victimBody))return false;
+        for(unsigned i=0;i<2;++i){
+            mem::Handle same{};
+            if(!seat(i,same)||same!=seats[i])return false;
+            if(!same.slot)continue;
+            const auto& a=actors[i+1];
+            if(!a.id||a.id==victim.id||a.handle!=same||!a.Matches(bodies[i+1]))return false;
+        }
+        return !seats[1].slot || actors[1].id!=actors[2].id;
+    };
+    return encounter_join::ReadNativeDeathObservation([&](unsigned index,encounter_join::NativeMeleeAction& action){
+        if(index==2 && !seats[1].slot){action={};return true;}
+        if(index){
+            if(!victim_roots::ReadCurrentInstance(actors[index],bodies[index],action.instance))return false;
+            return !action.instance||mem::Read(action.instance+0x94,action.generation);
+        }
+        victim_roots::Action native{};
+        if(!victim_roots::ReadCurrent(actors[index],bodies[index],native))return false;
+        action={native.instance,native.name,native.generation};
+        return true;
+    },stable,r97_melee::StandingStruggle);
+}
+template<class Current>
+encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_t peer,
+    const encounter_join::DeathAction& previous,Current current){
+    namespace ej=encounter_join;
+    namespace mem=native_join::native;
+    const auto row=book.Local(id);
+    const auto initial=CurrentLink();
+    const auto version=scopeVersion.load();
+    guest_combat::Actor subject{};
+    std::uintptr_t subjectBody{};
+    if(!context||practice::Exact(id)||!row.key||!row.paired||!row.alive||row.friendly||row.peerId!=peer||
+       initial.run!=row.key.run||initial.encounter!=row.key.encounter)return {};
+    const bool ordinary=!native_join::practiceProfile.load();
+    peer_death_damage::Target target{};
+    bool infected{};
+    if(ordinary){
+        if(!worldActive||!native_join::shared.actorAllowed||!initial.Fresh(GetTickCount64()))return {};
+        target=peer_death_damage::Identify(peer_death_damage::Resolve(base,id),id);
+        if(!target.actor.id)return {};
+        subject=target.actor;subjectBody=target.body;
+        infected=r20_off_guard::Infected(subjectBody);
+        if(!infected&&infected_finisher_order::observer.Holds(version,GetTickCount64(),row.key,peer,subject))return {true};
+    }
+    const auto inspect=[&]()->ej::DeathReading {
+        const auto link=CurrentLink();
+        if(!link.Fresh(GetTickCount64())||!link.Same(initial)||version!=scopeVersion.load()||!worldActive||!native_join::shared.actorAllowed)return {};
+        if(infected){
+            const auto bound=[&]{
+                const auto live=CurrentLink();
+                return version==scopeVersion.load()&&worldActive&&native_join::shared.actorAllowed&&
+                       live.Same(initial)&&live.Fresh(GetTickCount64())&&target.Same()&&current(false,subject.handle.generation);
+            };
+            const auto observed=InfectedDeathObservation(subject,subjectBody,bound,ReadDeathSeat);
+            const auto now=GetTickCount64();
+            return ej::ClassifyNativeDeath(subjectBody,subject.handle.generation,observed,[&](const auto& sample){
+                return book.ObserveNativeDeath(row,subject.handle.generation,sample,now);
+            },[&]{return infected_finisher_order::observer.Holds(version,now,row.key,peer,subject);});
+        }
+        const auto localSeat=mem::Seat(0),partnerSeat=mem::Seat(1);
+        const auto localBody=mem::Resolve(localSeat),partnerBody=mem::Resolve(partnerSeat);
+        const auto local=guest_combat::Identify(localBody),partner=guest_combat::Identify(partnerBody);
+        if(!local.id||id==local.id||id==partner.id||local.handle!=localSeat||local.id==partner.id)return {};
+        Game query{context};
+        const auto npc=melee_query::Read(query,id);
+        const auto player=melee_query::Read(query,local.id);
+        const auto relation=melee_query::DeathRelation(npc,player,id,local.id,partner.id);
+        if(!local.Matches(localBody)||mem::Seat(0)!=localSeat||mem::Seat(1)!=partnerSeat)return {};
+        if(subjectBody&&!subject.Matches(subjectBody))return {};
+        if(ordinary&&(!target.Same()||!current(false,subject.handle.generation)))return {};
+        if(relation==ej::MeleeAtDeath::LocalPair||relation==ej::MeleeAtDeath::Unavailable)return {relation};
+        if(relation!=ej::MeleeAtDeath::ReplicaPair)
+            return {relation,{subjectBody,0,0,0,subject.handle.generation,0}};
+        if(!partner.Matches(partnerBody)||partner.handle!=partnerSeat||
+           !animation::OwnedEncounterPartner(partnerSeat,partnerBody,link.run))return {};
+        if(!ordinary){
+            const auto binding=nr_enemy::Adapter(base,context).IdentityBinding(id);
+            const auto actor=guest_combat::Identify(binding.actor);
+            if(!binding||actor.id!=id||actor.handle.generation!=binding.generation||!actor.Matches(binding.actor)||
+               (subjectBody&&(subjectBody!=binding.actor||subject!=actor)))return {};
+            subject=actor;subjectBody=binding.actor;
+        }
+        victim_roots::Action action{};
+        if(!victim_roots::ReadCurrent(subject,subjectBody,action)||!action.instance||action.name!=npc.move)return {};
+        return {relation,{subjectBody,partnerBody,action.instance,action.name,subject.handle.generation,partner.handle.generation}};
+    };
+    ej::PeerDeathDamage damage{};
+    ej::DeathReading accepted{};
+    bool observationChanged{};
+    auto result=ej::SettlePeerDeath(previous,[&]{accepted=inspect();return accepted;},[&](const ej::DeathAction& action){
+        const auto again=inspect();
+        if(!ej::NeedsRelease(again.state)||again.action!=action||!current(false)){
+            observationChanged=true;return false;
+        }
+        return victim_roots::AbortExact(subject,subjectBody,{action.instance,action.move,{},action.actionGeneration});
+    },[&]{
+        const auto stillEligible=[&]{
+            const auto reading=inspect();
+            const bool ready=reading.state==ej::MeleeAtDeath::Free||
+                             (ej::NeedsRelease(reading.state)&&reading==accepted);
+            if(!ready)observationChanged=true;
+            return ready;
+        };
+        if(!ordinary||!peer_death_damage::Supported(base,target))return (!infected||stillEligible())&&Die(id);
+        return peer_death_damage::Apply(base,target,stillEligible,damage);
+    },current);
+    result.recheckBeforeDamage=infected&&!result.issued&&(result.recheckBeforeDamage||observationChanged);
+    result.damage=damage;
+    return result;
+}
+}

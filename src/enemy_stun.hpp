@@ -1,0 +1,133 @@
+#pragma once
+#include "guest_hit_owners.hpp"
+#include "r17_perception_native.hpp"
+#include "r20_awareness_state.hpp"
+#include <array>
+#include <mutex>
+#include <sstream>
+
+namespace standalone::enemy_stun {
+using Id=std::uint64_t;
+using Stun=r20_awareness::Stun;
+using Actor=guest_combat::Actor;
+using Target=r20_awareness::Target;
+using Pin=encounter_start_pin::Target;
+inline constexpr Pin HostStunned{"npc-is-stunned?",0x640210,40,0x44e4694bb180d3a9ULL};
+inline constexpr Pin Exists{"fact-exists?",0x210a0e0,40,0x2924bc0e67b15154ULL};
+inline constexpr Pin Dictionary{"fact-get-dictionary",0x210a370,40,0x99c73c77bfa18dd3ULL};
+inline constexpr Pin Lookup{"fact-lookup-bool",0x210a850,40,0x703ba068e54e8742ULL};
+inline constexpr Pin Box{"new-boxed-value",0xd52500,40,0x2170a839ff9fc9ebULL};
+inline constexpr Pin Set{"fact-set",0x210b190,40,0x93786485018948d5ULL};
+inline constexpr std::array Pins{HostStunned,Exists,Dictionary,Lookup,Box,Set};
+inline constexpr Id RemoteFact=0x821e14d325402eb1ULL;
+
+inline Stun Boolean(Id value){return value==0?Stun::Clear:value==1?Stun::Active:Stun::Unknown;}
+template<class Game> Stun ReadHost(Game& game,Id id){
+    Id value{};
+    return id&&r17_perception::Query(game,HostStunned,{id},value)?Boolean(value):Stun::Unknown;
+}
+template<class Game> struct Facts {
+    Game& game;
+    static bool Same(const Actor& actor){
+        return actor.id&&actor.Matches(native_join::native::Resolve(actor.handle));
+    }
+    Stun Read(const Actor& actor){
+        Id dictionary{},exists{},value{};
+        if(!Same(actor)||!r17_perception::Query(game,Dictionary,{actor.id},dictionary)||!dictionary||
+           !r17_perception::Query(game,Exists,{actor.id,RemoteFact},exists)||exists>1)return Stun::Unknown;
+        if(!exists)return Stun::Clear;
+        return r17_perception::Query(game,Lookup,{dictionary,RemoteFact,0},value)?Boolean(value):Stun::Unknown;
+    }
+    template<class Current> bool Write(const Actor& actor,bool active,Current current){
+        Id boxed{},ignored{};
+        // The stock melee-fact-set-bool script passes a boxed type-1 boolean as its third argument.
+        return Same(actor)&&current()&&r17_perception::Query(game,Box,{1,Id(active)},boxed)&&boxed&&
+            Same(actor)&&current()&&r17_perception::Query(game,Set,{actor.id,RemoteFact,boxed},ignored);
+    }
+};
+
+struct Subject {
+    Target target{};Id hostBoot{},guestBoot{};std::uint32_t run{},encounter{};
+    bool operator==(const Subject&)const=default;
+};
+inline Subject SubjectOf(const Target& target,const nr_enemy::Link& link){
+    return {target,link.hostBoot,link.joinBoot,link.run,link.encounter};
+}
+struct Note {Subject subject{};const char* event{};};
+class Journal {
+    std::mutex mutex_;std::array<Note,64> notes_{};Id total_{};
+public:
+    void Put(const Subject& subject,const char* event){
+        std::lock_guard guard(mutex_);notes_[total_++%notes_.size()]={subject,event};
+    }
+    std::string Json(){
+        std::array<Note,64> notes{};Id end{};
+        {std::lock_guard guard(mutex_);notes=notes_;end=total_;}
+        std::ostringstream out;out<<"{\"total\":"<<end<<",\"history\":[";
+        const Id first=end>notes.size()?end-notes.size():0;
+        for(Id i=first;i<end;++i){
+            const auto& n=notes[i%notes.size()];const auto& s=n.subject;
+            if(i!=first)out<<',';
+            out<<"{\"hostBoot\":"<<s.hostBoot<<",\"guestBoot\":"<<s.guestBoot<<",\"run\":"<<s.run
+               <<",\"encounter\":"<<s.encounter<<",\"spawner\":"<<s.target.spawner<<",\"occurrence\":"<<s.target.ordinal
+               <<",\"hostId\":"<<s.target.hostId<<",\"guestId\":"<<s.target.guestId<<",\"event\":\""<<n.event<<"\"}";
+        }
+        return out.str()+"]}";
+    }
+};
+inline Journal journal;
+
+struct Lease {Actor actor{};Subject subject{};Id scope{},origin{},until{};};
+class GuestFacts {
+    std::array<Lease,r20_awareness::Capacity> leases_{};
+    template<class Api,class Log> static bool Release(Lease& lease,Api& api,Log& log,bool hostCleared=false){
+        if(!lease.actor.id)return true;
+        if(!api.Same(lease.actor)){lease={};return true;} // this physical actor is gone
+        auto value=api.Read(lease.actor);
+        if(value==Stun::Active){
+            api.Write(lease.actor,false,[&]{return api.Same(lease.actor);});
+            value=api.Read(lease.actor);
+        }
+        if(value!=Stun::Clear)return false;
+        log(lease.subject,hostCleared?"guest-clear-readback":"guest-cleanup-readback");lease={};return true;
+    }
+public:
+    bool Pending()const{
+        return std::any_of(leases_.begin(),leases_.end(),[](const auto& lease){return lease.actor.id!=0;});
+    }
+    void Retire(unsigned index){if(index<leases_.size())leases_[index].until=0;}
+    template<class Api,class Log> void Sweep(Id scope,Id now,bool guest,Api& api,Log log){
+        for(auto& lease:leases_)
+            if(lease.actor.id&&(!guest||lease.scope!=scope||lease.until<=now))Release(lease,api,log);
+    }
+    template<class Api,class Current,class Log> void Follow(unsigned index,Id scope,const Subject& subject,
+        const Actor& actor,const r20_awareness::State* state,Id now,Api& api,Current current,Log log){
+        if(index>=leases_.size()||!actor.id)return;
+        auto& lease=leases_[index];
+        if(lease.actor.id&&(lease.actor!=actor||lease.subject!=subject||lease.scope!=scope||
+            (state&&state->origin!=lease.origin))){
+            lease.until=0;
+            if(!Release(lease,api,log))return;
+        }
+        if(!state||!state->origin||state->expiresAt<=now||state->stun==Stun::Unknown||!current())return;
+        if(state->stun==Stun::Clear){
+            if(lease.actor.id){lease.until=0;Release(lease,api,log,true);}
+            return;
+        }
+        // Don't take ownership of an already-set fact. Only our earlier write permits a later clear.
+        if(!api.Same(actor))return;
+        const auto before=api.Read(actor);
+        if(before==Stun::Unknown||!current())return;
+        if(before==Stun::Active){if(lease.actor.id)lease.until=state->expiresAt;return;}
+        for(unsigned i=0;i<leases_.size();++i)
+            if(i!=index&&leases_[i].actor==actor)return;
+        lease={actor,subject,scope,state->origin,state->expiresAt};
+        api.Write(actor,true,current);
+        const auto after=api.Read(actor);
+        if(after==Stun::Active)log(subject,"guest-stun-readback");
+        else if(after==Stun::Clear)lease={};
+        // A failed readback could follow a successful write. Keep responsibility for cleanup.
+    }
+};
+inline GuestFacts guestFacts;
+}

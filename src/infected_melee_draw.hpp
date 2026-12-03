@@ -1,0 +1,348 @@
+#pragma once
+#include "tw_player_dodge_root.hpp"
+#include "tw_player_paired.hpp"
+#include "r20_off_guard.hpp"
+#include <iomanip>
+#include <shared_mutex>
+#include <sstream>
+#include <unordered_map>
+
+namespace standalone::infected_melee_draw {
+namespace mem=native_join::native;
+namespace vr=victim_roots;
+using Id=std::uint64_t;
+constexpr std::uintptr_t InfectedGetter=0x4d1c90,ControllerTable=0x2bc2c70,ActionGetter=0x623810;
+constexpr encounter_start_pin::Target Pins[]{
+    {"infected current melee controller",InfectedGetter,33,0x4bdf129177db03daULL},
+    {"NPC current melee action handle",ActionGetter,43,0xc5bfc72874cb7e39ULL},
+    {"NPC controller installs the selected action",0x624984,51,0x6d77b7639fda9bb3ULL},
+    {"NPC controller clears the finished action",0x62419a,28,0xae6da56720373a01ULL}
+};
+enum class Kind : unsigned { Flinch, Finisher, Impact };
+// Retail's wall and low-cover hit definitions have two authored performers.
+// Their one-player approach animations have a different type.
+inline constexpr Id ContextualImpactKind=0x28b55e5402d2c47cULL;
+inline bool ImpactDefinition(std::uintptr_t definition,Id name){
+    Id kind{},declaredName{};
+    std::array<std::uintptr_t,3> tracks{};
+    std::uintptr_t expanded{};
+    if(!definition||!mem::Read(definition+0x10,kind))return false;
+    // The recorded stun-breaker bash has two authored performers under the
+    // retail "unsorted" type. The ordinary club and knife hits use synced-hit.
+    const bool impact=kind==nr_runner::Sid("melee-player-synced-hit")||
+        (kind==ContextualImpactKind&&name&&mem::Read(definition,declaredName)&&declaredName==name)||
+        (kind==nr_runner::Sid("unsorted")&&name==nr_runner::Sid("switchblade-stun-breaker-bash-hit"));
+    return impact&&mem::Read(definition+0x68,tracks)&&tracks[0]&&tracks[1]&&!tracks[2]&&
+           mem::Read(definition+0x120,expanded)&&!expanded;
+}
+struct Proof {
+    Id scope{},episode{};
+    unsigned seat{};
+    vr::Pair pair{};
+    vr::Action action{};
+    Kind kind{};
+    bool host{};
+    unsigned phase{};
+    std::uintptr_t impactDefinition{};
+    bool operator==(const Proof&)const=default;
+};
+
+// The stock getter marks the process used. Animation workers only need the
+// result of its handle comparison. All reads here are observational.
+inline std::uintptr_t ControllerActionSlot(std::uintptr_t base,std::uintptr_t body){
+    std::uintptr_t table{},getter{},agent{},data{},controller{};
+    if(!base||!mem::Read(body,table)||table!=base+r20_off_guard::InfectedTable||
+       !mem::Read(table+0xe90,getter)||getter!=base+InfectedGetter||
+       !mem::Read(body+0x1bc8,agent)||!agent||!mem::Read(agent+8,data)||!data||
+       !mem::Read(data+0x28,controller)||!controller||!mem::Read(controller,table)||table!=base+ControllerTable||
+       !mem::Read(table+0xe8,getter)||getter!=base+ActionGetter)return 0;
+    return controller+0x18;
+}
+inline mem::Handle CurrentHandle(std::uintptr_t base,std::uintptr_t body){
+    const auto slot=ControllerActionSlot(base,body);
+    mem::Handle handle{};
+    if(!slot||!mem::Read(slot,handle))return {};
+    handle.reserved=0;
+    return handle;
+}
+// The near-guest runner remains ordinary AI. Both player controllers can acquire
+// a two-character action, including when the other PC initiated the finisher.
+inline runner_guest_position::Action IndependentAction(std::uintptr_t body,Id id,std::uint32_t generation,
+                                                      bool runnerSwingOnly,bool protectSelectedTarget=false){
+    using Stage=runner_guest_position::Action;
+    const auto base=mem::game;
+    const auto slot=ControllerActionSlot(base,body);
+    tw_player_paired::detail::Process action{};
+    const auto identity=guest_combat::Identify(body);
+    if(!slot||!id||identity.id!=id||identity.handle.generation!=generation||!identity.Matches(body)||
+       !tw_player_paired::detail::Resolve(slot,action))return Stage::Unreadable;
+    if(action.live){
+        std::uintptr_t def{};Id name{};
+        if(!mem::Read(action.live+0xe90,def)||!def||!mem::Read(def,name)||!name)return Stage::Unreadable;
+        if(runnerSwingOnly&&!runner_guest_position::SoloSwing(name))return Stage::Engaged;
+    }
+    for(unsigned seat=0;seat<2;++seat){
+        const auto handle=mem::Seat(seat);
+        const auto player=mem::Resolve(handle);
+        if(!player||player==body)return Stage::Unreadable;
+        const auto view=tw_player_paired::detail::Observe(base,player,true);
+        if(view.state==tw_player_paired::State::Unverified||mem::Seat(seat)!=handle)return Stage::Unreadable;
+        if(action.live&&view.action.live==action.live)return Stage::Engaged;
+        for(const auto& row:view.rows)if(row.process.live==body)return Stage::Engaged;
+        // Protect the local player's target before the paired animation begins.
+        // On the guest the host's solo lead-in can still follow the host clicker.
+        if(protectSelectedTarget&&seat==0&&view.action.live){
+            mem::Handle defender{};
+            if(!mem::Read(view.action.live+0x1118,defender))return Stage::Unreadable;
+            if(vr::SameHandle(defender,identity.handle))return Stage::Engaged;
+        }
+    }
+    tw_player_paired::detail::Process after{};
+    if(!identity.Matches(body)||ControllerActionSlot(base,body)!=slot||
+       !tw_player_paired::detail::Resolve(slot,after)||after!=action)return Stage::Unreadable;
+    return action.live?Stage::Swing:Stage::Chase;
+}
+inline runner_guest_position::Action IndependentRunner(std::uintptr_t body,Id id,std::uint32_t generation){
+    return IndependentAction(body,id,generation,true);
+}
+inline runner_guest_position::Action NavigationAction(std::uintptr_t body,Id id,std::uint32_t generation){
+    return IndependentAction(body,id,generation,false);
+}
+inline runner_guest_position::Action NavigationForSpawner(std::uintptr_t body,Id id,std::uint32_t generation,Id spawner){
+    return IndependentAction(body,id,generation,false,spawner==infected_navigation::ClickerSpawner);
+}
+// Compare the two game-owned current actions at the guest's position writer.
+inline enemies::SharedAction PhysicalAction(const enemy_animation::Map& map){
+    if(!native_join::shared.actorAllowed.load(std::memory_order_relaxed))return {};
+    const auto base=mem::game;
+    const auto npc=CurrentHandle(base,map.actor);
+    const auto action=mem::Resolve(npc);
+    if(!action)return {};
+    const auto seat=mem::Seat(0);
+    const auto player=mem::Resolve(seat);
+    const auto victim=guest_combat::Identify(map.actor);
+    if(!player||!victim.id||victim.id!=map.id||victim.handle.generation!=map.generation)return {};
+    const auto view=tw_player_paired::detail::Observe(base,player);
+    if(view.state==tw_player_paired::State::Unverified||view.action.live!=action)return {};
+    const bool performing=std::any_of(view.rows.begin(),view.rows.end(),[&](const auto& row){
+        return row.table==base+tw_player_paired::PlayerRow&&row.process.live==player&&
+               row.process.slot==seat.slot&&row.process.generation==seat.generation;
+    });
+    if(!performing)return {};
+    std::uintptr_t def{};Id name{};
+    if(mem::Read(action+0xe90,def)&&def)mem::Read(def,name);
+    if(CurrentHandle(base,map.actor)!=npc||mem::Resolve(npc)!=action||mem::Seat(0)!=seat||
+       !victim.Matches(map.actor)||tw_player_paired::detail::Observe(base,player)!=view)return {};
+    return {true,name};
+}
+// Only the confirmed two-actor stock impact can keep drawing through a
+// native allocation change. Both controllers, authored tracks and current
+// performer identities are checked again at the guest's actual draw.
+inline bool ImpactAttached(std::uintptr_t base,const Proof& p,std::uintptr_t body,mem::Handle npc,bool allowReplacement){
+    const auto& pair=p.pair;
+    const auto instance=mem::Resolve(npc);
+    if(!instance||!npc.generation)return false;
+    const bool original=instance==p.action.instance;
+    if(original?npc.generation!=p.action.generation:(!allowReplacement||!p.action.lineage.Valid()))return false;
+    std::uintptr_t slot{};
+    vr::Action action{instance,p.action.name,{},npc.generation};
+    if(!mem::Read(instance+0x80,slot)||slot!=npc.slot||!mem::Read(instance+0xd18,action.lineage)||
+       action.lineage!=p.action.lineage||!p.impactDefinition)return false;
+    const auto player=mem::Player(p.seat);
+    if(!pair.attacker.Matches(player))return false;
+    const auto obs=tw_player_paired::detail::Observe(base,player,true);
+    if(obs.state==tw_player_paired::State::Unverified||obs.action.live!=instance||
+       obs.action.slot!=npc.slot||obs.action.generation!=npc.generation)return false;
+    bool sawPlayer=false,sawEnemy=false;
+    for(const auto& row:obs.rows){
+        if(!row.address)continue;
+        if(row.process.live==player&&!sawPlayer&&row.id==pair.attacker.id&&
+           row.process.generation==pair.attacker.handle.generation)sawPlayer=true;
+        else if(row.process.live==body&&!sawEnemy&&row.id==pair.defender.id&&
+                row.process.generation==pair.defender.handle.generation)sawEnemy=true;
+        else return false;
+    }
+    if(!original&&(!sawPlayer||!sawEnemy))return false;
+    const auto selected=[&]{
+        std::array<mem::Handle,3> roles{};
+        return tw_player_dodge_root::CurrentDefinition(action)==p.impactDefinition&&ImpactDefinition(p.impactDefinition,action.name)&&
+               mem::Read(instance+0x1108,roles)&&roles[0].generation==pair.attacker.handle.generation&&
+               roles[1].generation==pair.defender.handle.generation&&mem::Resolve(roles[0])==player&&
+               mem::Resolve(roles[1])==body&&vr::NoActor(roles[2]);
+    };
+    return selected()&&CurrentHandle(base,body)==npc&&mem::Resolve(npc)==instance&&
+           mem::Player(p.seat)==player&&pair.attacker.Matches(player)&&pair.defender.Matches(body)&&
+           tw_player_paired::detail::Observe(base,player,true)==obs&&selected();
+}
+inline bool Attached(std::uintptr_t base,const Proof& p,std::uintptr_t body,bool allowReplacement=false){
+    const auto& pair=p.pair;
+    if(!p.scope||!p.episode||p.seat>1||!p.action.instance||!p.action.generation||
+       !pair.defender.Matches(body)||!pair.attacker.Matches(mem::Player(p.seat)))return false;
+    const auto handle=CurrentHandle(base,body);
+    if(p.kind==Kind::Impact)return ImpactAttached(base,p,body,handle,allowReplacement);
+    std::uintptr_t slot{};
+    if(handle.generation!=p.action.generation||mem::Resolve(handle)!=p.action.instance||
+       !mem::Read(p.action.instance+0x80,slot)||slot!=handle.slot)return false;
+    const auto def=tw_player_dodge_root::CurrentDefinition(p.action);
+    std::array<mem::Handle,2> roles{};
+    if(!def||!mem::Read(p.action.instance+0x1108,roles)||!vr::SameHandle(roles[1],pair.defender.handle)||
+       (!vr::SameHandle(roles[0],pair.attacker.handle)&&(p.kind==Kind::Finisher||!vr::NoActor(roles[0]))))return false;
+    return CurrentHandle(base,body)==handle&&mem::Resolve(handle)==p.action.instance&&
+           tw_player_dodge_root::CurrentDefinition(p.action)==def&&pair.defender.Matches(body);
+}
+
+struct Stage {
+    Proof proof{};
+    vr::Move move{};
+    nr_enemy::Link link{};
+    bool evaluated{},allowReplacement{};
+};
+struct Plays {std::array<Stage,2> recent{};};
+inline std::shared_mutex lock;
+inline std::unordered_map<Id,Plays> plays;
+inline Id tableScope{};
+inline std::atomic<Id> activeScope{};
+#include "infected_cover_trace.inl"
+struct Counts {std::atomic<Id> accepted{},commands{},core{};};
+inline std::array<Counts,6> counts;
+inline Counts& Count(const Proof& p){return counts[p.seat*3+static_cast<unsigned>(p.kind)];}
+
+// The selected native allocation may finish naturally. A later allocation
+// can inherit its draw only while the signed impact is still the active stage.
+inline void AdvanceImpact(Id scope,unsigned seat,const vr::Move& m,const nr_enemy::Link& link){
+    if(!m.witnessedPair||!m.episode||!scope||activeScope.load(std::memory_order_acquire)!=scope)return;
+    coverTrace.Advance(scope,seat,m,link,GetTickCount64());
+    const auto id=link.host?m.hostId:m.guestId,peer=link.host?m.guestId:m.hostId;
+    std::unique_lock guard(lock);
+    const auto found=plays.find(id);
+    if(tableScope!=scope||found==plays.end())return;
+    for(auto& stage:found->second.recent){
+        const auto& p=stage.proof;
+        if(!stage.allowReplacement||p.seat!=seat||p.host!=link.host||p.pair.peer!=peer||
+           p.pair.enemy.spawner!=m.spawner||p.pair.enemy.occurrence!=m.ordinal)continue;
+        const bool ended=m.episode==p.episode&&m.phase.index==p.phase&&m.ended&&m.name==p.action.name;
+        if(ended||m.episode>p.episode||(m.episode==p.episode&&m.phase.index>p.phase))stage.allowReplacement=false;
+    }
+}
+
+inline void Remember(const Proof& p,const vr::Move& move,const nr_enemy::Link& link){
+    if(!p.scope||!p.episode||p.seat>1||!p.pair.enemy||!p.pair.peer||!p.pair.attacker.id||
+       !p.pair.defender.id||p.pair.defender.id!=p.pair.enemy.id||p.pair.attacker.id==p.pair.defender.id||
+       !p.action.instance||!p.action.generation||!r20_off_guard::Infected(p.pair.defenderBody))return;
+    std::unique_lock guard(lock);
+    if(p.scope!=enemies::scopeVersion.load(std::memory_order_acquire))return;
+    if(tableScope!=p.scope){plays.clear();tableScope=p.scope;activeScope.store(p.scope,std::memory_order_release);}
+    if(plays.size()>=encounter_join::MaxEnemies&&!plays.contains(p.pair.defender.id)){
+        std::erase_if(plays,[](const auto& row){
+            for(const auto& stage:row.second.recent){
+                const auto& candidate=stage.proof;
+                if(!candidate.episode)continue;
+                const auto body=mem::Resolve(candidate.pair.defender.handle);
+                if(body&&Attached(mem::game,candidate,body,stage.allowReplacement))return false;
+            }
+            return true;
+        });
+        if(plays.size()>=encounter_join::MaxEnemies)return;
+    }
+    auto& recent=plays[p.pair.defender.id].recent;
+    if(recent[0].proof==p||recent[1].proof==p)return;
+    recent[1]=recent[0];recent[0]={p,move,link,false,p.kind==Kind::Impact};++Count(p).accepted;
+    if(p.kind==Kind::Impact)coverTrace.Begin(p,move,link,GetTickCount64());
+}
+// The actor controllers can detach before the network END arrives. Keep the
+// identity of the stage we actually accepted separate from its current attachment.
+inline std::optional<Proof> RecordedImpact(Id scope,unsigned seat,const nr_enemy::Link& link,
+                                          const vr::Move& m,const vr::Pair& pair,const vr::Action& action){
+    if(!scope||scope!=activeScope.load()||scope!=enemies::scopeVersion.load()||
+       !enemies::worldActive.load()||!native_join::shared.actorAllowed.load()||
+       !action.instance||!action.generation||action.name!=m.name)return {};
+    std::shared_lock guard(lock);
+    const auto found=plays.find(pair.enemy.id);
+    if(tableScope!=scope||found==plays.end())return {};
+    for(const auto& stage:found->second.recent){
+        const auto& p=stage.proof;
+        if(p.kind!=Kind::Impact||p.scope!=scope||p.seat!=seat||p.host!=link.host||p.episode!=m.episode||
+           p.action!=action||!p.impactDefinition||p.pair.enemy!=pair.enemy||p.pair.peer!=pair.peer||
+           p.pair.attacker!=pair.attacker||p.pair.defender!=pair.defender||stage.move.phase!=m.phase||
+           !r97_melee::ValidContactFrames(stage.move)||!r97_melee::SameVictimEpisode(stage.move,m)||
+           (seat==1&&stage.move.contactFrames!=m.contactFrames)||
+           stage.link.hostBoot!=link.hostBoot||stage.link.joinBoot!=link.joinBoot||
+           stage.link.run!=link.run||stage.link.encounter!=link.encounter)continue;
+        auto proof=p;
+        proof.pair=pair;
+        return proof;
+    }
+    return {};
+}
+template<class Visit> inline bool WithAttached(const r97_roots::Key& key,std::uintptr_t body,Id id,Id peer,
+                                              std::uint32_t generation,bool host,bool firstFrame,Visit visit){
+    const auto scope=key.scope;
+    if(!scope||scope!=activeScope.load(std::memory_order_acquire)||scope!=enemies::scopeVersion.load()||
+       !enemies::worldActive.load()||!native_join::shared.actorAllowed.load())return false;
+    Plays candidates{};
+    {
+        std::shared_lock guard(lock);
+        const auto found=plays.find(id);
+        if(tableScope!=scope||found==plays.end())return false;
+        candidates=found->second;
+    }
+    for(const auto& stage:candidates.recent){
+        const auto& p=stage.proof;
+        if((firstFrame&&stage.evaluated)||p.host!=host||p.scope!=scope||p.pair.enemy.spawner!=key.spawner||p.pair.enemy.occurrence!=key.occurrence||
+           p.pair.peer!=peer||p.pair.defender.handle.generation!=generation||
+           !Attached(mem::game,p,body,stage.allowReplacement)||enemies::scopeVersion.load()!=scope)continue;
+        if(stage.allowReplacement){
+            std::shared_lock guard(lock);
+            const auto found=plays.find(id);
+            if(tableScope!=scope||found==plays.end()||std::none_of(found->second.recent.begin(),found->second.recent.end(),
+               [&](const Stage& live){return live.proof==p&&live.allowReplacement;}))continue;
+        }
+        visit(stage);
+        return true;
+    }
+    return false;
+}
+inline bool Owns(const r97_roots::Key& key,std::uintptr_t body,Id id,Id peer,std::uint32_t generation,bool core){
+    return WithAttached(key,body,id,peer,generation,false,false,[&](const Stage& stage){
+        auto& counter=Count(stage.proof);
+        if(core)++counter.core;else ++counter.commands;
+    });
+}
+inline void Evaluated(const r97_roots::Key& key,std::uintptr_t body,Id id,Id peer,std::uint32_t generation,bool host){
+    WithAttached(key,body,id,peer,generation,host,true,[&](const Stage& sample){
+        const auto& proof=sample.proof;
+        const auto selected=CurrentHandle(mem::game,body);
+        const auto bound=[&]{
+            return enemies::worldActive.load()&&enemies::scopeVersion.load()==key.scope&&
+                native_join::shared.actorAllowed.load()&&selected.generation&&
+                vr::SameHandle(selected,CurrentHandle(mem::game,body))&&
+                proof.pair.attackerBody==mem::Player(proof.seat)&&proof.pair.attacker.Matches(proof.pair.attackerBody)&&
+                Attached(mem::game,proof,body,sample.allowReplacement);
+        };
+        const auto positions=vr::MeasureBodies(sample.link,proof.seat,body,proof.pair.attackerBody,
+                                                bound,enemies::PlayerPosition,GetTickCount64);
+        {
+            std::unique_lock guard(lock);
+            const auto row=plays.find(id);
+            if(row==plays.end()||tableScope!=key.scope)return;
+            auto& entries=row->second.recent;
+            const auto match=std::find_if(entries.begin(),entries.end(),[&](const Stage& e){return e.proof==sample.proof;});
+            if(match==entries.end()||match->evaluated||(sample.allowReplacement&&!match->allowReplacement))return;
+            match->evaluated=true;
+        }
+        player_dodge::playerMeleeJournal.Note(sample.move,proof.seat?"copy-infected-action-evaluated":"owner-infected-action-evaluated",
+                                              sample.link,0,nullptr,0,positions);
+    });
+}
+inline std::string Status(){
+    std::string out="{";
+    constexpr const char* labels[]{"physicalFlinch","physicalFinisher","physicalImpact","partnerFlinch","partnerFinisher","partnerImpact"};
+    for(unsigned i=0;i<counts.size();++i){
+        const auto& c=counts[i];
+        if(i)out+=",";
+        out+="\""+std::string(labels[i])+"\":{\"accepted\":"+std::to_string(c.accepted.load())+
+             ",\"nativeCommandJobs\":"+std::to_string(c.commands.load())+",\"withheldSkeletonWrites\":"+std::to_string(c.core.load())+"}";
+    }
+    return out+",\"contextualImpacts\":true,\"coverContactTrace\":"+coverTrace.Json()+"}";
+}
+}

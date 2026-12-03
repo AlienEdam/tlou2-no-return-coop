@@ -1,0 +1,349 @@
+// Signed order is observed on the encounter callback. Only native readback publishes a played stage.
+inline bool SignedSuccessor(const Move& previous,const Move& next){
+    return previous.episode&&!previous.ended&&previous.witnessedPair==next.witnessedPair&&next.serial>previous.serial&&
+        previous.phase.index!=UINT32_MAX&&next.phase.index==previous.phase.index+1&&next.phase.previous==previous.name&&
+        melee::SameVictimEpisode(previous,next);
+}
+struct ReceivedStage {Id scope{};Move move{};Pair pair{};Id arrival{};};
+inline ReceivedStage receivedStage,unplayedStage;
+inline constexpr char ConfirmedSuccessor[]="newer signed stage confirmed by native readback";
+inline constexpr char ChangedDefenderBody[]="defender body changed";
+
+inline const char* PairChange(const Pair& expected,const Pair& actual){
+    if(expected.enemy!=actual.enemy)return "enemy key changed";
+    if(expected.peer!=actual.peer)return "peer changed";
+    if(expected.attacker!=actual.attacker)return "attacker identity changed";
+    if(expected.defender!=actual.defender)return "defender identity changed";
+    if(expected.attackerBody!=actual.attackerBody)return "attacker body changed";
+    if(expected.defenderBody!=actual.defenderBody)return ChangedDefenderBody;
+    return nullptr;
+}
+inline bool OnlyDefenderMoved(const Pair& saved,const Pair& fresh){
+    return saved.defenderBody&&fresh.defenderBody&&PairChange(saved,fresh)==ChangedDefenderBody;
+}
+// Compare the occurrence's current script actor with the saved native handle.
+// An address, generation or entity ID on its own cannot identify a relocation.
+inline bool ResolvedSignedDefender(const Pair& p,const Move& m,const nr_enemy::Link& link,const nr_enemy::View& v,
+                                   const nr_enemy::Binding& mapped,std::uintptr_t physical){
+    return vr::SameEnemy(m,v,link.host)&&!v.killed&&!v.peerKilled&&v.key==p.enemy&&v.peerId==p.peer&&
+           v.key.run==link.run&&v.key.encounter==link.encounter&&v.key.id==p.defender.id&&
+           mapped.id==p.defender.id&&mapped.actor==p.defenderBody&&mapped.generation==p.defender.handle.generation&&
+           physical&&physical!=p.defenderBody&&physical!=p.attackerBody&&p.attackerBody!=p.defenderBody&&
+           p.attacker.id!=p.defender.id&&p.defender.Matches(mapped.actor);
+}
+inline bool LiveSignedDefender(void* context,const nr_enemy::Link& link,Id scope,const Move& m,const Pair& p){
+    if(!context||!melee::SameRoute(link,scope,GetTickCount64()))return false;
+    const auto v=enemies::book.TrialView(m.spawner,m.ordinal);
+    if(v.key!=p.enemy||!vr::SameEnemy(m,v,link.host))return false;
+    const auto mapped=enemies::Resolve(context,v.key);
+    return ResolvedSignedDefender(p,m,link,v,mapped,mem::Player(0))&&r20_off_guard::Infected(p.defenderBody)&&
+           PlayerBound(p,1,link,scope,GetTickCount64(),&m,context);
+}
+inline bool VerifyStageRelocation(const Replay& r,Id arrival){
+    return signed_stage::InWindow(arrival,GetTickCount64())&&
+           LiveSignedDefender(r.context,r.link,r.scope,r.move,r.pair)&&signed_stage::InWindow(arrival,GetTickCount64());
+}
+template<class Verify>
+inline bool RefreshPlayingDefender(Mirror& play,Id scope,const Pair& fresh,Verify verify){
+    if(!scope||play.scope!=scope||!play.lastSignedPlayback||play.lastSignedPlayback!=play.last.serial||
+       !OnlyDefenderMoved(play.pair,fresh)||!verify())return false;
+    play.pair.defenderBody=fresh.defenderBody;
+    return true;
+}
+inline bool SignedPredecessor(const Move& prior,const Move& next){
+    return SignedSuccessor(prior,next)||(prior.phase==next.phase&&melee::RedundantSample(prior,next));
+}
+template<class Verify=decltype(&VerifyStageRelocation)>
+inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedStage& received,
+                               const ReceivedStage& skipped={},Verify verify=VerifyStageRelocation){
+    const auto first=melee::FirstSample(r.move,h.first);
+    const bool sameScope=play.scope==r.scope;
+    const bool sameEpisode=sameScope&&play.episode==first.episode;
+    const bool haveReceipt=received.scope==r.scope&&received.move.serial;
+    const bool receivedEpisode=haveReceipt&&received.move.episode==first.episode;
+    auto& trace=h.trace;
+    trace.orderChecked=true;
+    trace.lastReceivedSerial=haveReceipt?received.move.serial:0;
+    trace.lastPlayedSerial=sameScope?play.lastSignedPlayback:0;
+    trace.previousEpisode=sameScope?play.last.episode:0;trace.previousIndex=sameScope?play.last.phase.index:0;
+    trace.previousSerial=sameScope?play.last.serial:0;trace.previousMove=sameScope?play.last.name:0;
+    const bool skippedEdge=skipped.scope==r.scope&&SignedSuccessor(skipped.move,first);
+    trace.skippedEpisode=skippedEdge?skipped.move.episode:0;trace.skippedIndex=skippedEdge?skipped.move.phase.index:0;
+    trace.skippedSerial=skippedEdge?skipped.move.serial:0;
+    const auto& expected=h.binding.scope?h.binding.pair:receivedEpisode?received.pair:sameEpisode?play.pair:r.pair;
+    trace.expectedBody=expected.defenderBody;trace.expectedGeneration=expected.defender.handle.generation;
+    trace.resolvedBody=r.pair.defenderBody;trace.resolvedGeneration=r.pair.defender.handle.generation;
+    const auto fail=[&](const char* why){trace.predicate=why;return false;};
+    bool relocated=false;
+    const auto samePair=[&](const Pair& expected){
+        const auto* why=PairChange(expected,r.pair);
+        if(!why)return true;
+        const bool attacker=expected.attacker!=r.pair.attacker||expected.attackerBody!=r.pair.attackerBody;
+        trace.expectedBody=attacker?expected.attackerBody:expected.defenderBody;
+        trace.expectedGeneration=attacker?expected.attacker.handle.generation:expected.defender.handle.generation;
+        trace.resolvedBody=attacker?r.pair.attackerBody:r.pair.defenderBody;
+        trace.resolvedGeneration=attacker?r.pair.attacker.handle.generation:r.pair.defender.handle.generation;
+        if(why==ChangedDefenderBody&&expected.defenderBody&&r.pair.defenderBody){
+            relocated=true;return true;
+        }
+        return fail(why);
+    };
+    if(!r.scope||!first.serial||!first.episode||first.ended||!melee::ValidPlayerAction(first))return fail("invalid signed action");
+    if(first.partnerRelative&&!h.binding.scope){
+        const auto& prior=receivedEpisode?received.move:play.last;
+        if((receivedEpisode||sameEpisode)&&prior.serial<first.serial&&prior.partnerRelative){
+            if(prior.partnerRelative->playerBodyGeneration!=first.partnerRelative->playerBodyGeneration||
+               prior.partnerRelative->infectedBodyGeneration!=first.partnerRelative->infectedBodyGeneration)
+                return fail("signed owner body generation changed");
+            const auto anchor=first.partnerRelative->firstPhase,previous=prior.partnerRelative->firstPhase;
+            if(anchor<previous||(anchor==previous&&(prior.partnerRelative!=first.partnerRelative||
+               !prior.performers||!first.performers||!melee::SamePerformerTracks(*prior.performers,*first.performers))))
+                return fail("signed body placement no longer matches its first stage");
+        }
+    }
+    if(h.binding.scope&&h.binding.scope!=r.scope)return fail("pending encounter scope changed");
+    if(h.binding.scope&&!samePair(h.binding.pair))return false;
+    if(h.returnedDodge.action.instance&&!samePair(h.returnedDodge.pair))return false;
+    if(sameScope&&h.binding.scope&&play.lastSignedPlayback>r.move.serial)return fail(ConfirmedSuccessor);
+    if(sameScope&&(first.episode<play.episode||r.move.serial<=play.last.serial))return fail("stage precedes or duplicates playback");
+    if(sameEpisode){
+        if(play.terminal.ended)return fail("mirror terminal ended");
+        if(play.closed&&!play.bindingInterrupted)return fail("closed without binding interruption");
+        if(!samePair(play.pair))return false;
+    }
+    Id arrival=h.arrival;
+    bool opensPlacement=h.opensPlacement;
+    if(!h.binding.scope){
+        // Freeze this edge once. Later receipts, including the current stage itself,
+        // cannot substitute for its predecessor when an approach or returned action is retried.
+        if(haveReceipt&&(first.serial<=received.move.serial||first.episode<received.move.episode))
+            return fail("signed receipt is out of order");
+        if(receivedEpisode&&!samePair(received.pair))return false;
+        if(first.phase.index||receivedEpisode||(sameEpisode&&play.last.serial)){
+            if(haveReceipt&&SignedPredecessor(received.move,first)){
+                trace.receivedPredecessorSerial=received.move.serial;
+            }else if(!receivedEpisode&&sameEpisode&&SignedPredecessor(play.last,first)){
+                trace.receivedPredecessorSerial=play.last.serial;
+            }else if(skippedEdge){
+                // A pre-script expiry has no local bodies. Only an already bound,
+                // consecutive edge of this episode can identify that wire receipt.
+                if(receivedEpisode&&skipped.move.serial<=received.move.serial)return fail("skipped predecessor precedes received order");
+                if(skipped.pair.attacker.id||skipped.pair.defender.id){
+                    if(!samePair(skipped.pair))return false;
+                }else if(!(receivedEpisode&&SignedSuccessor(received.move,skipped.move))&&
+                         !(sameEpisode&&SignedSuccessor(play.last,skipped.move))){
+                    return fail("skipped predecessor has no matching bound pair");
+                }
+                trace.receivedPredecessorSerial=skipped.move.serial;
+            }else return fail("missing signed predecessor on the bound pair");
+        }
+        if(first.partnerRelative){
+            const auto& anchor=*first.partnerRelative;
+            opensPlacement=first.phase.index==anchor.firstPhase&&
+                !(receivedEpisode&&received.move.partnerRelative==first.partnerRelative);
+            if(opensPlacement&&anchor.proofOf){
+                if(!receivedEpisode||received.move.serial!=anchor.proofOf||received.move.name!=first.name||
+                   !received.arrival||!samePair(received.pair))
+                    return fail("late body proof lacks the original bound stage receipt");
+                arrival=(std::min)(arrival,received.arrival);
+            }
+        }
+    }
+    // Commit only after every saved identity, signed edge and inherited deadline
+    // has passed. A relocation cannot publish a native start or reset a clock.
+    if(relocated){
+        if(!verify(r,arrival))return fail(ChangedDefenderBody);
+        if(sameEpisode)play.pair.defenderBody=r.pair.defenderBody;
+        if(receivedEpisode&&OnlyDefenderMoved(received.pair,r.pair))received.pair.defenderBody=r.pair.defenderBody;
+        if(h.returnedDodge.action.instance)h.returnedDodge.pair.defenderBody=r.pair.defenderBody;
+    }
+    h.arrival=arrival;h.opensPlacement=opensPlacement;h.binding={r.scope,r.pair};
+    // A coalesced waiting entry can receive a newer tail while retaining its original edge and clock.
+    if(!haveReceipt||r.move.serial>received.move.serial)received={r.scope,r.move,r.pair,h.arrival};
+    const bool leftEpisode=sameScope&&first.episode>play.episode&&play.signedEvasionAt;
+    const bool leftEvasion=sameEpisode&&((!first.witnessedPair&&first.name==melee::DodgeBackCounter)||
+        (melee::EnemyDirectedDodge(play.last.name)&&!melee::EnemyDirectedDodge(first.name)));
+    if(!play.witnessedLocatorEnded&&(leftEpisode||leftEvasion)){
+        play.witnessedLocatorEnded=true;play.signedEvasionAt=0;tw_player_dodge_root::Clear();
+    }
+    return true;
+}
+template<class Verify>
+inline bool PendingSignedEnd(const Waiting& pending,Id scope,const Move& end,const Pair& pair,Verify verify){
+    const auto& start=pending.move;
+    return scope&&pending.binding.scope==scope&&end.ended&&!start.ended&&end.serial>start.serial&&
+        start.witnessedPair==end.witnessedPair&&start.name==end.name&&start.phase==end.phase&&
+        melee::SameVictimEpisode(start,end)&&(pending.binding.pair==pair||(OnlyDefenderMoved(pending.binding.pair,pair)&&verify()));
+}
+inline bool PendingSignedEnd(const Waiting& pending,Id scope,const Move& end,const Pair& pair){
+    return PendingSignedEnd(pending,scope,end,pair,[]{return false;});
+}
+template<class Verify>
+inline bool EndSignedInfected(Mirror& play,Id scope,const Move& end,const Pair& pair,Verify verify){
+    if(play.episode!=end.episode)return false;
+    if(play.pair==pair)return play.End(scope,end,pair);
+    if(play.scope!=scope||!play.lastSignedPlayback||end.serial<=play.last.serial||
+       !OnlyDefenderMoved(play.pair,pair)||!verify()||!play.End(scope,end,play.pair))return false;
+    play.pair.defenderBody=pair.defenderBody;
+    return true;
+}
+inline void RecordStage(Waiting& h,const signed_stage::Decision& d,Id now,const char* outcome,const char* reason=nullptr){
+    host_frame::Timer cost(host_frame::Part::Journal192);
+    h.trace.Observe(d,now);
+    h.reason=reason?reason:d.reason;
+    signed_stage::history.Put(h.link,h.move,h.arrival,now,h.trace,outcome,h.reason);
+}
+inline void PriorEndWhileWaiting(Waiting& h,const Replay& r,const StageSample& s){
+    const auto& q=s.reads;
+    if(!q.copy.valid||q.copy.attacker!=r.pair.attacker.id||!q.copy.defender||q.copy.defender==r.pair.defender.id)return;
+    vr::SwingPositions proof{};proof.occupancy=q;
+    if(priorSignedPair.successor!=r.move.episode){
+        if(h.priorReported||!h.priorFailure||!h.priorEpisode)return;
+        proof.priorEpisode=h.priorEpisode;h.priorReported=true;
+        HistoryFor(r.move).Note(r.move,"copy-prior-signed-proof-failed",r.link,0,h.priorFailure,q.copy.move,proof);
+        return;
+    }
+    if(priorSignedPair.attempted)return;
+    const char* failure=nullptr;
+    const auto result=ReleasePriorOnObserver(r.context,r.link,r.scope,r.move,r.pair,h.arrival,q,&failure);
+    proof.priorEpisode=priorSignedPair.last.episode;proof.priorTarget=priorSignedPair.pair.defender.id;
+    proof.priorGeneration=priorSignedPair.action.generation;
+    if(result==PriorRelease::Unproved){
+        if(!failure||priorSignedPair.failureRecorded)return;
+        priorSignedPair.failureRecorded=true;
+        HistoryFor(r.move).Note(r.move,"copy-prior-signed-proof-failed",r.link,0,failure,q.copy.move,proof);
+    }else{
+        HistoryFor(r.move).Note(r.move,result==PriorRelease::Released?"copy-prior-signed-end-applied":"copy-prior-signed-end-declined",
+                               r.link,0,"exact older signed partner action",priorSignedPair.action.name,proof);
+    }
+}
+inline Result AcceptSignedStage(Mirror& play,const Replay& r,const StageSample& s,StageBranch path,Id now,Id since){
+    const auto& m=r.move;const auto& a=s.playing;
+    if(play.scope!=r.scope||play.episode!=m.episode||play.closed){
+        const bool reopened=play.scope==r.scope&&play.episode==m.episode&&play.bindingInterrupted;
+        play={r.scope,m.episode};play.pair=r.pair;play.witnessedLocatorEnded=reopened;
+    }
+    const bool victim=m.witnessedPair&&!m.performers&&melee::RecordedInfectedReaction(m.name);
+    if(victim){
+        if(s.player.instance&&s.player!=a&&s.player.generation&&
+           (s.player==play.accepted||InChain(play.root,s.player))){
+            play.flinchParent=s.player;play.flinchSerial=m.serial;
+        }
+        play.lastVictimReaction=a;play.victimReactionSerial=m.serial;
+    }else{
+        if(!play.accepted.instance)play.startedAt=since?since:now;
+        if(!InChain(play.root,a))play.root=a;
+        play.accepted=a;
+        if(!m.phase.index||!play.endRoot.instance)play.endRoot=a;
+    }
+    if(r.link.host&&a.instance&&a.generation)lethal_timing::history.Add({lethal_timing::Event::ConfirmedStart,
+        guest_combat::Scope(r.link),{m.spawner,m.ordinal,m.guestId,m.hostId},now,m.serial,m.name,m.episode,m.phase.index,
+        r.pair.defender.handle.generation});
+    play.last=m;play.lastSignedPlayback=m.serial;
+    play.confirmedPairSerial=m.performers?m.serial:0;
+    play.confirmedPairEnemy=m.performers?s.enemy:Action{};
+    if(m.witnessedPair)play.signedEvasionAt=melee::EnemyDirectedDodge(m.name)?now:0;
+    else if(!m.phase.index)play.signedEvasionAt=now;
+    play.independentlySeen={};
+    if(victim)return path==StageBranch::A?Result::VictimReacting:Result::VictimStarted;
+    if(path==StageBranch::A)return Result::AlreadyPlaying;
+    if(!m.phase.index)return Result::Started;
+    return path==StageBranch::B&&r.previous.instance?Result::Advanced:Result::FreshPhase;
+}
+// Sample and submit are injected into the same state machine in the archived-row and timing fixtures.
+template<class Sample,class Submit,class Clock,class EndPrior,class Commit=decltype(&CommitStageCopy)>
+inline Result PlaySignedStage(Mirror& play,Waiting& h,Replay& r,Sample sample,Submit submit,Clock clock,EndPrior endPrior,
+                              Commit commit=CommitStageCopy){
+    const auto& move=r.move;
+    freeze::Span stage(freeze::Op::Stage,{move.spawner,move.ordinal,move.episode,move.phase.index,move.serial});
+    const auto terminal=[&](signed_stage::Decision d,const char* fate,Result result){
+        RecordStage(h,d,clock(),fate);
+        if(result==Result::Refused)r.refusal=d.reason;
+        if(play.scope==r.scope&&play.episode==r.move.episode)play.signedEvasionAt=0;
+        return result;
+    };
+    const auto expired=[&]{return terminal({StageBranch::Expired,"original stage deadline expired"},"expired",Result::Refused);};
+    if(!signed_stage::InWindow(h.arrival,clock()))return expired();
+    const bool previouslyReturned=h.submitted.returned.instance!=0;
+    r.confirmInPlace=previouslyReturned||h.returnedDodge.action.instance;
+    auto s=freeze::Call(r.confirmInPlace?freeze::Op::Post:freeze::Op::Controller,[&]{
+        return sample(h.submitted.returned.instance?h.submitted.returned:h.returnedDodge.action);
+    });
+    const auto journalSample=[&]{
+        host_frame::Timer cost(host_frame::Part::Journal192);
+        const auto& reach=s.reach;
+        h.trace.Sampled({s.diagnosticRead?s.diagnostic.roles:s.rolesVerified?s.reads:melee_query::FightReadings{},s.rolesVerified||s.diagnostic.verified,
+            s.diagnosticRead?s.diagnostic.playerGeneration:s.player.generation,s.diagnosticRead?s.diagnostic.enemyGeneration:s.enemy.generation,reach.horizontal,reach.rise,reach.primaryToInfected,reach.secondaryToInfected,reach.partnerDistance,reach.physicalDistance});
+    };
+    journalSample();
+    auto d=s.decision;
+    const auto preserve=[&]{return terminal(d,"preserved",d.physicalRole?Result::Occupied:Result::Refused);};
+    if(!signed_stage::InWindow(h.arrival,clock()))return expired();
+    if(s.rolesVerified)h.trace.Read(s.reads,clock());
+    if(d.branch==StageBranch::Preserve){r.refusal=d.reason;return preserve();}
+    if(d.branch==StageBranch::Wait&&!h.returnedDodge.action.instance){
+        RecordStage(h,d,clock(),"waited");
+        if(d.actor)endPrior(s);
+        return Result::Wait;
+    }
+    if(!h.submitted.returned.instance){
+        if(d.branch==StageBranch::A&&!h.returnedDodge.action.instance){
+            h.submitted={s.playing,clock()};h.submittedAs=StageBranch::A;
+        }else{
+            // A saved dodge is only re-read by SubmitOrConfirmReturned. Its constructor cannot run twice.
+            if(!h.returnedDodge.action.instance){
+                h.submittedAs=d.branch;r.submitBranch=d.branch;r.submitPlayer=s.player;r.submitEnemy=s.enemy;
+                h.nativeParent=s.parent;
+                if(s.rootFromPredecessor)r.rootPredecessor=s.player;
+                h.trace.Observe(d,clock());
+            }
+            const auto attempt=freeze::Call(freeze::Op::Submit,[&]{return submit(h.nativeParent);});
+            if(!attempt.action.instance||!attempt.action.generation||attempt.action.name!=r.move.name){
+                if(r.changedAtSubmit){
+                    d=*r.changedAtSubmit;
+                    if(d.branch==StageBranch::Preserve){r.refusal=d.reason;return preserve();}
+                    if(d.branch!=StageBranch::Wait)d={StageBranch::Wait,"stage changed before guarded submission"};
+                    RecordStage(h,d,clock(),"waited");
+                    return Result::Wait;
+                }
+                const auto* why=r.refusal?r.refusal:"guarded native selection has no action yet";
+                if(!signed_stage::InWindow(h.arrival,clock()))return expired();
+                if(!attempt.retryable){
+                    d={h.submittedAs,why};return terminal(d,"native-refused",Result::Refused);
+                }
+                RecordStage(h,h.trace.last.branch==StageBranch::Wait?h.trace.last:d,clock(),"waited",why);
+                return Result::Wait;
+            }
+            if(h.nativeParent.lineage.Valid()&&!vr::Follows(attempt.action.lineage,h.nativeParent.lineage)){
+                r.refusal="returned action did not follow the signed predecessor";
+                return terminal({h.submittedAs,r.refusal},"native-refused",Result::Refused);
+            }
+            h.submitted={attempt.action,r.acceptedAt};
+        }
+    }
+    // Every case, including an adopted opening, re-reads the exact returned allocation.
+    // Pending readback never invokes the selector again.
+    // An already-confirmed continuation has just revalidated both exact local
+    // allocations, the signed tracks, scope and P1 on this same stable sample.
+    if(!previouslyReturned&&!(h.submittedAs==StageBranch::A&&s.confirmedContinuation)){
+        s=freeze::Call(freeze::Op::Post,[&]{return sample(h.submitted.returned);});journalSample();
+    }
+    d=s.decision;
+    const auto now=clock();
+    if(!signed_stage::InWindow(h.arrival,now))return expired();
+    if(s.rolesVerified)h.trace.Read(s.reads,now);
+    if(d.branch==StageBranch::Preserve){r.refusal=d.reason;return preserve();}
+    if(d.branch!=StageBranch::A||s.playing!=h.submitted.returned){
+        if(signed_stage::Start(d.branch))d={StageBranch::Wait,"waiting for exact signed native readback"};
+        RecordStage(h,d,now,"waited");
+        return Result::Wait;
+    }
+    d.branch=h.submittedAs;d.reason="confirmed by native readback";
+    r.previous=h.nativeParent;
+    // From this point the stage has started. No selector, wait, refusal or
+    // deadline check can undo this acceptance after the seat-one write.
+    const auto result=AcceptSignedStage(play,r,s,h.submittedAs,now,h.submitted.startedAt);
+    if(r.placement&&r.opensPlacement&&!r.confirmInPlace)commit(r,s);
+    RecordStage(h,d,now,"started");
+    return result;
+}

@@ -1,0 +1,277 @@
+param([string]$Python='python',[string]$RetailExecutable='C:\Games\The Last of Us Part II Remastered\tlou-ii.exe',
+      [string]$HardwareRootReplay='', [switch]$PlayerShotChecksOnly, [switch]$PlayerShotSyntaxOnly)
+$ErrorActionPreference='Stop'
+$root=$PSScriptRoot
+$out=Join-Path $root 'build'
+$src=Join-Path $root 'src'
+function CheckGame {
+    # The user allows builds during play (2026-12-03). Yield to the game: idle CPU priority, inherited by every compiler process.
+    if(@(Get-Process tlou-ii -ErrorAction SilentlyContinue | Where-Object {$_.Threads.Count -gt 0}).Count){$self=[Diagnostics.Process]::GetCurrentProcess();if($self.PriorityClass -ne 'Idle'){$self.PriorityClass='Idle'}}
+}
+CheckGame
+New-Item -ItemType Directory -Force -Path $out | Out-Null
+$vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+$vc=$null
+foreach($instance in ((& $vswhere -all -products * -format json | ConvertFrom-Json) | Sort-Object installationVersion -Descending)){
+    $toolsRoot=Join-Path $instance.installationPath 'VC\Tools\MSVC'
+    if(-not (Test-Path -LiteralPath $toolsRoot)){continue}
+    foreach($candidate in (Get-ChildItem -LiteralPath $toolsRoot -Directory | Sort-Object Name -Descending)){
+        if((Test-Path -LiteralPath (Join-Path $candidate.FullName 'include\vector')) -and (Test-Path -LiteralPath (Join-Path $candidate.FullName 'lib\x64\libcmt.lib'))){$vc=$candidate.FullName;break}}
+    if($vc){break}
+}
+if(-not $vc){throw 'Complete MSVC x64 toolset required.'}
+$kit=(Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots').KitsRoot10
+$ver=Get-ChildItem -LiteralPath (Join-Path $kit 'Include') -Directory | Where-Object {
+    (Test-Path -LiteralPath (Join-Path $_.FullName 'um\Windows.h')) -and (Test-Path -LiteralPath (Join-Path $kit "Lib\$($_.Name)\um\x64\bcrypt.lib"))
+} | Sort-Object Name -Descending | Select-Object -First 1 -ExpandProperty Name
+if(-not $ver){throw 'Windows SDK required.'}
+$cl=Join-Path $vc 'bin\Hostx64\x64\cl.exe'
+$link=Join-Path $vc 'bin\Hostx64\x64\link.exe'
+$oldPath=$env:PATH
+$oldInclude=$env:INCLUDE
+$oldLib=$env:LIB
+try {
+    $env:PATH=(Join-Path $vc 'bin\Hostx64\x64')+';'+$oldPath
+    $env:INCLUDE=((Join-Path $vc 'include'),(Join-Path $kit "Include\$ver\ucrt"),(Join-Path $kit "Include\$ver\um"),(Join-Path $kit "Include\$ver\shared"),(Join-Path $kit "Include\$ver\winrt")) -join ';'
+    $env:LIB=((Join-Path $vc 'lib\x64'),(Join-Path $kit "Lib\$ver\ucrt\x64"),(Join-Path $kit "Lib\$ver\um\x64")) -join ';'
+    $common=@('/nologo','/c','/O2','/MT','/DUNICODE','/D_UNICODE','/DWIN32_LEAN_AND_MEAN','/DNOMINMAX','/DNR_NATIVE_JOIN_RUN','/D_WIN32_WINNT=0x0A00',"/I$src","/I$src\third_party\minhook\include","/I$src\third_party\minhook\src")
+    function Compile([string]$file,[string]$name) {
+        CheckGame
+        $extra=if($file.EndsWith('.cpp')){@('/std:c++20','/EHsc','/W4','/WX','/utf-8','/permissive-')}else{@()}
+        if($name -eq 'tests'){$extra+='/bigobj'}
+        if($name -in @('jackson-ground-tests','hideout-ground-tests')){$extra+=@('/Gy','/Gw')}
+        if($name -like 'tw-vendor-*'){$extra=@('/std:c++20','/EHsc','/utf-8','/permissive-','/W0')}
+        if($name -eq 'tw-vendor-anim-fx-fixture'){$extra+='/DNR_PARTNER_FOOTSTEP_FIXTURE'}
+        if($name -eq 'r40-wave-fixture'){$extra+='/DNR_WAVE_CONSTRUCTOR_FIXTURE'}
+        if($name -eq 'tw-oracle'){$extra=@('/std:c11','/utf-8')}
+        if($name -in @('r97-census','r97-replay','r97-r96')){$extra+="/I$root\method6\src\online-multiplayer"}
+        if($name -eq 'r97-r96'){$extra+=@('/DNR_NATIVE_COMBAT_R1','/DNR_NATIVE_COMBAT_R2','/DNR_POSE_PERMISSIONS_SYNCHRONOUS_FIXTURE','/wd4127')}
+        if($file.EndsWith('.cpp')){$extra+="/FI$src\freeze_telemetry.hpp"}
+        & $cl @common @extra "/Fo$out\$name.obj" $file
+        if($LASTEXITCODE){throw "Compile failed for $name"}
+    }
+    if($PlayerShotSyntaxOnly){
+        foreach($unit in 'r15_audio.cpp','standalone.cpp'){
+            CheckGame
+            & $cl @common "/FI$src\freeze_telemetry.hpp" /Zs /std:c++20 /EHsc /W4 /WX /utf-8 /permissive- (Join-Path $src $unit)
+            if($LASTEXITCODE){throw "Presentation C++ syntax failed for $unit"}
+        }
+        return
+    }
+    Compile "$root\tests_player_shot_fx.cpp" 'player-shot-fx-tests'
+    CheckGame
+    & $link /nologo /INCREMENTAL:NO "/OUT:$out\player-shot-fx-tests.exe" "$out\player-shot-fx-tests.obj" bcrypt.lib ws2_32.lib user32.lib kernel32.lib
+    if($LASTEXITCODE){throw 'Player shot fixture link failed'}
+    & "$out\player-shot-fx-tests.exe"
+    if($LASTEXITCODE){throw 'Player shot presentation fixture failed'}
+    & $Python -B "$root\tools\test_player_shot_fx.py" "$out\player-shot-fx-tests.exe" "$out\player-shot-loopback.json"
+    if($LASTEXITCODE){throw 'Player shot loopback failed'}
+    if($PlayerShotChecksOnly){return}
+    foreach($name in 'hook','buffer'){Compile "$src\third_party\minhook\src\$name.c" $name}
+    Compile "$src\third_party\minhook\src\hde\hde64.c" 'hde64'
+    Compile "$src\action-follow\minhook_trampoline.c" 'trampoline'
+    Compile "$root\tools\freeze_capture.cpp" 'freeze-capture'
+    CheckGame
+    & $link /nologo /INCREMENTAL:NO "/OUT:$out\NoReturnFreezeCapture-r206.exe" "$out\freeze-capture.obj" dbghelp.lib kernel32.lib
+    if($LASTEXITCODE){throw 'Freeze capture helper link failed'}
+    Compile "$src\r15_audio.cpp" 'r15_audio'
+    Compile "$src\r97_melee.cpp" 'r97_melee'
+    Compile "$src\r97_look.cpp" 'r97_look'
+    Compile "$src\r97_commands.cpp" 'r97_commands'
+    Compile "$src\r97_roots.cpp" 'r97_roots'
+    $twObjects=@()
+    foreach($unit in 'anim-codec','anim-tx','anim-rx','anim-fx'){
+        Compile "$src\third_party\twelve_weeks_anim\$unit.cpp" "tw-vendor-$unit"
+        $twObjects+=Join-Path $out "tw-vendor-$unit.obj"
+    }
+    Compile "$src\tw_player_animation.cpp" 'tw-player-animation'
+    $twObjects+=Join-Path $out 'tw-player-animation.obj'
+    Compile "$src\r21_combat_coordinator.cpp" 'r21-coordinator'
+    Compile "$src\standalone.cpp" 'standalone'
+    $assembler=Join-Path $vc 'bin\Hostx64\x64\ml64.exe'
+    & $assembler /nologo /c "/Fo$out\tw-player-frame.obj" "$src\tw_player_frame.asm"
+    if($LASTEXITCODE){throw 'Movement frame hook assembly failed'}
+    $twObjects+=Join-Path $out 'tw-player-frame.obj'
+    Compile "$src\player_dodge_callback.cpp" 'player-dodge-callback-native'
+    $twObjects+=Join-Path $out 'player-dodge-callback-native.obj'
+    & $assembler /nologo /c "/Fo$out\player-dodge-callback.obj" "$src\player_dodge_callback.asm"
+    if($LASTEXITCODE){throw 'Dodge callback assembly failed'}
+    $twObjects+=Join-Path $out 'player-dodge-callback.obj'
+    & $assembler /nologo /c "/Fo$out\finisher-camera.obj" "$src\finisher_camera.asm"
+    if($LASTEXITCODE){throw 'Finisher camera adapter assembly failed'}
+    $twObjects+=Join-Path $out 'finisher-camera.obj'
+    & $assembler /nologo /c "/Fo$out\stunned-prompt.obj" "$src\stunned_prompt.asm"
+    if($LASTEXITCODE){throw 'Stunned runner prompt adapter assembly failed'}
+    $twObjects+=Join-Path $out 'stunned-prompt.obj'
+    & $assembler /nologo /c "/Fo$out\interaction_prompt.obj" "$src\interaction_prompt.asm"
+    if($LASTEXITCODE){throw 'Interaction prompt guard assembly failed'}
+    & $assembler /nologo /c "/Fo$out\r21-coordinator-call.obj" "$src\r21_combat_coordinator.asm"
+    if($LASTEXITCODE){throw 'Combat coordinator assembly failed'}
+    $libs=@('bcrypt.lib','ws2_32.lib','user32.lib','iphlpapi.lib','comctl32.lib','gdi32.lib','advapi32.lib','kernel32.lib','mswsock.lib')
+    $objs=@('standalone','r15_audio','r97_melee','r97_look','r97_commands','r97_roots','hook','buffer','trampoline','hde64','interaction_prompt','r21-coordinator','r21-coordinator-call') | ForEach-Object {Join-Path $out ($_+'.obj')}
+    $objs+=$twObjects
+    CheckGame
+    & $link /nologo /DLL /INCREMENTAL:NO /OPT:REF /OPT:ICF "/OUT:$out\NoReturnStandalone.asi" @objs @libs
+    if($LASTEXITCODE){throw 'Standalone link failed'}
+    & $Python -B "$root\tools\check_player_presentation.py" "$out\NoReturnStandalone.asi"
+    if($LASTEXITCODE){throw 'Combined player presentation is missing from the linked ASI'}
+    # Exercise the actual delivered Method6 translator and codec using their original fixtures.
+    $suiteResults=[ordered]@{}
+    $censusFolder=Join-Path (Split-Path -Parent $root) 'method6-state-receiver-20261117-r43\private-evidence'
+    foreach($suite in 'census','replay','r96'){
+        $name='r97-'+$suite
+        Compile (Join-Path $root ("method6\"+$suite+"_tests.cpp")) $name
+        $fixtureLibs=@('kernel32.lib')
+        if($suite -eq 'r96'){
+            $fixtureLibs=$libs+@("$out\hook.obj","$out\buffer.obj","$out\hde64.obj","$out\trampoline.obj")
+        }
+        & $link /nologo /INCREMENTAL:NO /STACK:8388608 "/OUT:$out\$name.exe" "$out\$name.obj" @fixtureLibs
+        if($LASTEXITCODE){throw "Cannot link original $suite fixtures"}
+        $arguments=@()
+        if($suite -eq 'replay' -and (Test-Path -LiteralPath $censusFolder)){
+            $arguments=@(Get-ChildItem -LiteralPath $censusFolder -Filter 'NoReturnAnimCensus-*.bin' -Recurse -File | ForEach-Object FullName)
+        }
+        CheckGame
+        $result=& "$out\$name.exe" @arguments
+        if($LASTEXITCODE){throw ("Original $suite fixtures failed: "+($result -join ' '))}
+        $suiteResults[$suite]=$result | Select-Object -Last 1 | ConvertFrom-Json
+        if(!$suiteResults[$suite].passed){throw "Original $suite fixtures refused the samples"}
+    }
+    [IO.File]::WriteAllText((Join-Path $out 'r97-animation-fixtures.json'),($suiteResults|ConvertTo-Json -Depth 5),[Text.UTF8Encoding]::new($false))
+    & $assembler /nologo /c "/Fo$out\r21-coordinator-fixture.obj" "$src\r21_combat_coordinator_fixture.asm"
+    if($LASTEXITCODE){throw 'Combat coordinator fixture assembly failed'}
+    & $assembler /nologo /c "/Fo$out\tw-frame-fixture.obj" "$root\tools\tw_player_frame_fixture.asm"
+    if($LASTEXITCODE){throw 'Movement frame ABI fixture assembly failed'}
+    & $assembler /nologo /c "/Fo$out\finisher-camera-fixture.obj" "$root\tools\finisher_camera_fixture.asm"
+    if($LASTEXITCODE){throw 'Finisher camera fixture assembly failed'}
+    & $assembler /nologo /c "/Fo$out\stunned-prompt-fixture.obj" "$root\tools\stunned_prompt_fixture.asm"
+    if($LASTEXITCODE){throw 'Stunned runner prompt fixture assembly failed'}
+    Compile "$root\tools\tw_movement_oracle.c" 'tw-oracle'
+    Compile "$src\r97_look.cpp" 'r40-wave-fixture'
+    Compile "$root\tests.cpp" 'tests'
+    Compile "$root\tests_r17_victim_native.cpp" 'tests-r17-victim'
+    & $link /nologo /INCREMENTAL:NO "/OUT:$out\standalone-tests.exe" "$out\tests.obj" "$out\tw-oracle.obj" "$out\tw-frame-fixture.obj" "$out\finisher-camera-fixture.obj" "$out\stunned-prompt-fixture.obj" @twObjects "$out\r21-coordinator-fixture.obj" "$out\r21-coordinator-call.obj" "$out\r21-coordinator.obj" "$out\tests-r17-victim.obj" "$out\r15_audio.obj" "$out\r97_melee.obj" "$out\r40-wave-fixture.obj" "$out\r97_roots.obj" "$out\r97_commands.obj" "$out\hook.obj" "$out\buffer.obj" "$out\trampoline.obj" "$out\hde64.obj" @libs
+    if($LASTEXITCODE){throw 'Fixture link failed'}
+    CheckGame
+    & "$out\standalone-tests.exe"
+    if($LASTEXITCODE){throw 'Standalone fixtures failed'}
+    CheckGame
+    & "$out\standalone-tests.exe" player-dodge-motion
+    if($LASTEXITCODE){throw 'Partner dodge movement fixtures failed'}
+    CheckGame
+    & "$out\standalone-tests.exe" runner-host-target
+    if($LASTEXITCODE){throw 'Runner host target checks failed'}
+    CheckGame
+    & "$out\standalone-tests.exe" runner-strike-continuity
+    if($LASTEXITCODE){throw 'Runner strike continuation checks failed'}
+    & "$out\standalone-tests.exe" runner-contacts
+    if($LASTEXITCODE){throw 'Runner contact branch fixtures failed'}
+    CheckGame
+    & "$out\standalone-tests.exe" infected-finisher-owner-clock
+    if($LASTEXITCODE){throw 'Infected finisher owner clock checks failed'}
+    CheckGame
+    & "$out\standalone-tests.exe" infected-position-recovery
+    if($LASTEXITCODE){throw 'Runner position recovery checks failed'}
+    $savedDeathImage=$env:NR_DEATH_TEST_RETAIL
+    try {
+        $env:NR_DEATH_TEST_RETAIL=$RetailExecutable
+        & "$out\standalone-tests.exe" dodge-callback-retail
+        if($LASTEXITCODE){throw 'Dodge callback retail site fixture failed'}
+        & "$out\standalone-tests.exe" infected-root-life
+        if($LASTEXITCODE){throw 'Infected movement after local death checks failed'}
+        CheckGame
+        & "$out\standalone-tests.exe" infected-navigation
+        if($LASTEXITCODE){throw 'Infected navigation output checks failed'}
+    } finally { $env:NR_DEATH_TEST_RETAIL=$savedDeathImage }
+    CheckGame
+    & "$out\standalone-tests.exe" guest-throw-reactions
+    if($LASTEXITCODE){throw 'Guest thrown-item reaction fixtures failed'}
+    CheckGame
+    & "$out\standalone-tests.exe" clicker-frenzy-controls
+    if($LASTEXITCODE){throw 'Clicker frenzy timing fixtures failed'}
+    CheckGame
+    & "$out\standalone-tests.exe" infected-clip-banks
+    if($LASTEXITCODE){throw 'Infected clip acquisition or animation replay failed'}
+    CheckGame
+    & "$out\standalone-tests.exe" infected-clip-resolver
+    if($LASTEXITCODE){throw 'Matched infected clip resolver checks failed'}
+    CheckGame
+    & "$out\standalone-tests.exe" infected-core-pose
+    if($LASTEXITCODE){throw 'Infected evaluated joint playback failed'}
+    if($HardwareRootReplay){
+        CheckGame
+        $recordedRows=(Get-Item -LiteralPath $HardwareRootReplay -ErrorAction Stop).FullName
+        & "$out\standalone-tests.exe" tw-root-hardware $recordedRows "$out\hardware-root-output.tsv"
+        if($LASTEXITCODE){throw 'Recorded two-direction player root replay failed'}
+    }
+    # Each PC owns its enemy roster, render bindings and native observation clocks.
+    foreach($seat in 'host','guest'){
+        foreach($thrower in 'local','partner'){
+            CheckGame
+            & "$out\standalone-tests.exe" throw-explosion-health $seat $thrower
+            if($LASTEXITCODE){throw "Shared explosive damage failed for $seat observing the $thrower throw"}
+        }
+    }
+    Write-Output 'PASS S2 mapped throw contacts on host and guest, both throw owners, stock reactions, single-authority HP'
+    foreach($machine in 'pc1','p2'){
+        $timing=Join-Path $root "private-evidence\tw-receiver-$machine.trace"
+        if(Test-Path -LiteralPath $timing){
+            CheckGame
+            & "$out\standalone-tests.exe" tw-movement-capture $timing
+            if($LASTEXITCODE){throw "Recorded $machine timing diverged from the reference"}
+        }
+    }
+    & "$out\standalone-tests.exe" tw-duplex-trace $out
+    if($LASTEXITCODE){throw 'Duplex timeline/recorder simulation failed'}
+    & $Python -B "$root\tools\tw_player_trace.py" --host "$out\tw-duplex-host.json" --guest "$out\tw-duplex-guest.json" --output "$out\tw-duplex-comparison.json" | Out-Null
+    if($LASTEXITCODE){throw 'Two independent game-frame timelines did not produce matching movement and facing in both directions'}
+    & $Python -B "$root\tools\test_tw_player_trace.py"
+    if($LASTEXITCODE){throw 'Role-specific player transform analyzer fixtures failed'}
+    Compile "$root\tests_partner_footsteps.cpp" 'partner-footsteps-tests'
+    Compile "$src\third_party\twelve_weeks_anim\anim-fx.cpp" 'tw-vendor-anim-fx-fixture'
+    $footstepObjects=@('partner-footsteps-tests','tw-vendor-anim-fx-fixture','tw-vendor-anim-rx','tw-vendor-anim-tx',
+        'tw-vendor-anim-codec','tw-player-animation','r97_commands','r97_roots','hook','buffer','trampoline','hde64') |
+        ForEach-Object {Join-Path $out ($_.ToString()+'.obj')}
+    CheckGame
+    & $link /nologo /INCREMENTAL:NO /OPT:REF /STACK:8388608 "/OUT:$out\partner-footsteps-tests.exe" @footstepObjects @libs
+    if($LASTEXITCODE){throw 'Partner footstep fixture link failed'}
+    & "$out\partner-footsteps-tests.exe"
+    if($LASTEXITCODE){throw 'Partner footstep phase and blend checks failed'}
+    foreach($location in 'jackson','hideout'){
+        $name="$location-ground-tests"
+        Compile "$root\tests_${location}_ground.cpp" $name
+        CheckGame
+        & $link /nologo /INCREMENTAL:NO /OPT:REF "/OUT:$out\$name.exe" "$out\$name.obj" "$out\hook.obj" "$out\buffer.obj" "$out\trampoline.obj" "$out\hde64.obj" @libs
+        if($LASTEXITCODE){throw "$location ground sound fixture link failed"}
+        CheckGame
+        & "$out\$name.exe"
+        if($LASTEXITCODE){throw "$location ground sound matching failed"}
+    }
+    if(Test-Path -LiteralPath $RetailExecutable){
+        $dataRoot=Split-Path -LiteralPath $RetailExecutable
+        if((Test-Path -LiteralPath (Join-Path $dataRoot 'build/pc/main/sp-common.psarc')) -and
+           (Test-Path -LiteralPath (Join-Path $dataRoot 'build/pc/main/world-flashback-guitar.psarc'))){
+            CheckGame
+            & "$out\standalone-tests.exe" player-idle-face $dataRoot
+            if($LASTEXITCODE){throw 'Player idle facial stream replay failed'}
+        }
+        CheckGame
+        Compile "$root\offline_pe.cpp" 'offline_pe'
+        & $assembler /nologo /c "/Fo$out\prompt_fixture.obj" "$root\tools\prompt_fixture.asm"
+        if($LASTEXITCODE){throw 'Prompt dispatch fixture assembly failed'}
+        & $link /nologo /INCREMENTAL:NO "/OUT:$out\standalone-retail-map.exe" "$out\offline_pe.obj" "$out\prompt_fixture.obj" @objs @libs
+        if($LASTEXITCODE){throw 'Retail mapping fixture link failed'}
+        CheckGame
+        & "$out\standalone-retail-map.exe" $RetailExecutable "$out\retail-map.json"
+        if($LASTEXITCODE){throw "Retail image hook check failed at stage $LASTEXITCODE"}
+        CheckGame
+        & "$out\standalone-retail-map.exe" $RetailExecutable "$out\ordinary-map.json" --ordinary
+        if($LASTEXITCODE){throw "Ordinary profile image check failed at stage $LASTEXITCODE"}
+    }
+    & $Python -B "$root\tools\loopback.py" "$out\standalone-tests.exe" "$out\offline-tests.json" $RetailExecutable
+    if($LASTEXITCODE){throw 'Two-process loopback failed'}
+} finally {
+    $env:INCLUDE=$oldInclude
+    $env:LIB=$oldLib
+    $env:PATH=$oldPath
+}

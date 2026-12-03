@@ -1,0 +1,951 @@
+#include <winsock2.h>
+#include <windows.h>
+#include <bit>
+#include <charconv>
+#include <filesystem>
+#include <fstream>
+#include <intrin.h>
+#include <mutex>
+#include <optional>
+#include "run-join/native-encounter-join/join_net.hpp"
+#include "run-join/native-encounter-join/pins.hpp"
+#include "script_clock.hpp"
+#include "frame_cost.hpp"
+#include "host_hang_watchdog.hpp"
+#include "freeze_client.hpp"
+#include "run-join/native-run-settings/settings_core.hpp"
+#include "run-join/native-run-settings/pins.hpp"
+#include "run-join/native-world-import/board_import.hpp"
+#include "run-join/start-boundary-probe/boundary_core.hpp"
+#include "run-join/start-boundary-probe/support.hpp"
+#include "native-join-run/network.hpp"
+#include "actors.hpp"
+#include "tw_player_native.hpp"
+#include "tw_player_frame.hpp"
+#include "player_throw_arrow.hpp"
+#include "player_throw_mine.hpp"
+#include "player_fire_twelve_weeks.hpp"
+#include "player_fire_flame.hpp"
+#include "player_shot_surface.hpp"
+#include "level_listener.hpp"
+#include "retail_pins.hpp"
+#include "enemies.hpp"
+#include "enemy_death_native.hpp"
+#include "guest_combat.hpp"
+#include "paired_melee_script.hpp"
+#include "r97_melee_script.hpp"
+#include "victim_roots_native.hpp"
+#include "player_dodge_native.hpp"
+#include "bystander_native.hpp"
+#include "rendered_stage_native.hpp"
+#include "player_hit_feedback_native.hpp"
+#include "assault_waves.hpp"
+#include "assault_clock_native.hpp"
+#include "assault_director_script.hpp"
+#include "peer_death_native.hpp"
+#include "r15_awareness_script.hpp"
+#include "enemy_shots_native.hpp"
+#include "r21_combat_coordinator.hpp"
+#include "r22_enemy_candidates.hpp"
+#include "r23_enemy_clip_checks.hpp"
+#include "r24_enemy_events.hpp"
+#include "r25_defender_snapshot.hpp"
+#include "r25_partner_probe.hpp"
+#include "r26_melee_camera.hpp"
+#include "partner_melee_camera.hpp"
+#include "partner_grab_prompt.hpp"
+#include "stunned_runner_prompt.hpp"
+#include "dodge_challenge_journal.hpp"
+#include "r24_enemy_leaves.hpp"
+#include "r17_contact_script.hpp"
+#include "r16_active_difficulty.hpp"
+#include "r16_lobby_report.hpp"
+#include "runner_trace.hpp"
+
+extern "C" {
+    void NrLandingSelectionEntry();
+    void* NrOriginalLandingCheck{};
+    void* NrLandingWithoutAnimation{};
+    alignas(8) std::uint64_t emptyLandingSelections{};
+    void NrNoteEmptyLanding(void*){std::atomic_ref(emptyLandingSelections).fetch_add(1,std::memory_order_relaxed);}
+    void StandalonePromptDispatch();
+    void* StandalonePromptResume{};
+    void* StandalonePromptSkip{};
+    alignas(8) std::uint64_t StandaloneMissingPrompts{};
+    void StandaloneCheckActorEntry();
+    void* StandaloneActorLookupResume{};
+    void* StandaloneActorLookupNext{};
+    alignas(8) std::uint64_t StandaloneEmptyActorEntries{};
+    void StandaloneCheckLayerPlayback();
+    void* StandaloneLayerPlaybackResume{};
+    void* StandaloneLayerQueryFalse{};
+    alignas(8) std::uint64_t StandaloneEmptyLayerPlaybacks{};
+}
+
+namespace standalone {
+using namespace encounter_join;
+static_assert(r21_combat_coordinator::PeerLostMs==encounter_join::PeerLostMs);
+namespace nj=native_join;
+using nj::native::Read;
+using Native=std::uint64_t*(__fastcall*)(std::uint64_t*,std::uint64_t,const std::uint64_t*,void*);
+inline std::uintptr_t gameBase{};
+inline std::atomic<Role> joinRole{Role::Host};
+inline std::atomic<Native> originalSeed{},originalSymbol{},originalBroadcast{};
+inline Native originalHudEvent{},originalBannerCipher{},originalOutcomeInt{};
+inline bool assaultEventLayout{};
+inline constexpr settings_pin::Range PotentialMeleeTarget{0xe70be0,40,0x5ada4e0eb70365e0ULL};
+inline constexpr settings_pin::Range CurrentMeleeTarget{0xe70b90,40,0xdcda0d9f6002e13fULL};
+inline Native originalPotentialTarget{},originalCurrentTarget{};
+inline std::atomic<std::shared_ptr<const HostRules>> activeRules{};
+inline HookState hooks;
+inline std::atomic<unsigned> boardImport{}, boardReason{};
+inline lobby_report::LastComparison lobbyComparison;
+inline std::mutex postedMutex;
+inline BoardState postedBoard;
+#include "run_operations.inl"
+#include "run_view.inl"
+#include "hub.inl"
+
+inline start_boundary::Setter originalSetter{};
+inline void (__fastcall* originalPage)(int){};
+inline void (__fastcall* originalStep)(int){};
+inline void (__fastcall* originalFrameCall)(void*){};
+using NameFn=std::uintptr_t(__fastcall*)(std::uintptr_t,std::uint64_t,std::uintptr_t,std::uint64_t);
+inline NameFn originalName{};
+inline std::atomic<bool> callbacksReady{};
+inline std::filesystem::path statusPath;
+inline void Save(const std::string& json){SaveFile(statusPath,json);}
+inline void State(const char* label) {
+    Save(std::string("{\"build\":\"standalone-r215\",\"state\":\"")+label+"\",\"nativeGameplayValidated\":false}");
+}
+void __fastcall MovementFrame() noexcept {
+    if(!callbacksReady)return;
+    try{tw_player_native::Frame(GetTickCount64(),nj::shared.frames.load());}
+    catch(...){++animation::captureRefused;}
+}
+void __fastcall GameFrame(void* component) {
+    originalFrameCall(component);
+    static thread_local bool busy{};
+    if(!callbacksReady||busy)return;
+    const auto error=GetLastError();busy=true;
+    const auto beat=GetTickCount64();freeze::Frame(beat);
+    host_hang::journal.frameBeat.store(beat,std::memory_order_relaxed);
+    try {
+        const auto now=GetTickCount64();actors::PublishScene(now);
+        nj::ui::Frame();
+    }
+    catch(...) {std::lock_guard lock(nj::shared.mutex);nj::shared.Fail(nj::Failure::NativeRefused);}
+    busy=false;SetLastError(error);
+}
+std::uintptr_t __fastcall PlayerName(std::uintptr_t actor,std::uint64_t id,std::uintptr_t flags,std::uint64_t name) {
+    constexpr auto first=Sid("player"),partner=Sid("player-2");
+    std::uintptr_t expected{};
+    if(actors::spawningPartner && actor && actor!=nj::native::Player(0) && id==first && name==first &&
+       actors::registeringActor.compare_exchange_strong(expected,actor)) {
+        navigation::BeginConstruction(actor);
+        actors::cameraPartner=actor;
+        return originalName(actor,partner,flags,partner);
+    }
+    return originalName(actor,id,flags,name);
+}
+using AssistFn=void(__fastcall*)(void*,std::uintptr_t,int,const void*,void*,const void*,float*);
+using PickFn=std::uint64_t*(__fastcall*)(std::uintptr_t,std::uint64_t*);
+using LinkFn=std::uintptr_t(__fastcall*)(std::uintptr_t,std::uintptr_t);
+inline AssistFn originalAssist{};
+inline PickFn originalPick{};
+inline LinkFn originalAdd{},originalRemove{};
+inline std::mutex listenerMutex;
+inline LevelListener listener;
+// The engine can move the partner after we spawn it. Its handle still identifies it.
+inline bool IsCameraPartner(std::uintptr_t player) {
+    const auto partner=actors::cameraPartner.load();
+    return player&&partner&&(player==partner||navigation::IsPartner(player));
+}
+void __fastcall Assist(void* camera,std::uintptr_t player,int pad,const void* instance,void* joy,const void* settings,float* scale) {
+    if(IsCameraPartner(player))return;
+    originalAssist(camera,player,pad,instance,joy,settings,scale);
+}
+std::uint64_t* __fastcall Pick(std::uintptr_t state,std::uint64_t* out) {
+    std::uintptr_t player{},controller{};
+    if(actors::cameraPartner && out && Read(state+8,player) && IsCameraPartner(player) &&
+       Read(state+0xe0,controller)&&!controller){*out=0;return out;}
+    return originalPick(state,out);
+}
+std::uintptr_t __fastcall LinkListener(std::uintptr_t manager,std::uintptr_t node) {
+    std::lock_guard lock(listenerMutex);
+    nj::native::Handle recipient{};std::uintptr_t next{},prev{},back{},front{};
+    if(node==gameBase+retail::listenerNode && Read(node+24,recipient) && Read(node+8,next) && Read(node+16,prev)) {
+        recipient.reserved=0;
+        const bool linked=next&&prev&&Read(next+16,back)&&Read(prev+8,front)&&back==node&&front==node;
+        if(!listener.Add(recipient,linked)) {
+            if(listener.recipient.slot)nj::native::Write(node+24,listener.recipient);
+            return manager+0x481568;
+        }
+    }
+    return originalAdd(manager,node);
+}
+std::uintptr_t __fastcall UnlinkListener(std::uintptr_t manager,std::uintptr_t node) {
+    if(node==gameBase+retail::listenerNode) {
+        std::lock_guard lock(listenerMutex);
+        if(!listener.Remove(nj::native::Resolve(listener.recipient)!=0)) {
+            nj::native::Write(node+24,listener.recipient);
+            return 0;
+        }
+        std::uintptr_t next{},prev{};
+        if(Read(node+8,next)&&Read(node+16,prev)&&(!next||!prev))return 0;
+        return originalRemove(manager,node);
+    }
+    return originalRemove(manager,node);
+}
+struct ActorUpdateLock {~ActorUpdateLock(){actors::updating.clear();}};
+inline Departure departure; // Accessed only while holding actors::updating.
+inline std::atomic<unsigned> startWaits{},startReady{},startIssued{},startTimeouts{},startRevision{},travelRemovalWaits{};
+inline std::atomic<std::uint32_t> readySequence{},peerReadySequence{};
+std::uintptr_t __fastcall PlayerInitName(std::uintptr_t actor,std::uint64_t id,std::uintptr_t flags,std::uint64_t name) {
+    // Retail initializes its two-entry name table to [player, 0].
+    // Select only the partner whose constructor ran for our spawn.
+    std::uint32_t seat{};
+    auto expected=actor;
+    if(actor&&id==0&&name==0&&actors::registeringActor.load()==actor&&
+       nj::native::Read(actor+0x5528,seat)&&seat==1&&actors::registeringActor.compare_exchange_strong(expected,0)) {
+        navigation::ConfirmName(actor);
+        constexpr auto partner=Sid("player-2");
+        return originalName(actor,partner,flags,partner);
+    }
+    return originalName(actor,id,flags,name);
+}
+void __fastcall Page(int page) {
+    if(page==1) {
+        nj::ui::RestoreDifficulty();
+        std::lock_guard lock(nj::shared.mutex);nj::shared.NewRun();
+        joinRole=Role::Host;activeRules.store({});hooks.latch.Cancel();
+    }
+    originalPage(page);
+}
+void __fastcall Step(int step) {
+    if(step==9) {
+        std::lock_guard lock(nj::shared.mutex);
+        if(nj::shared.flow.Client()) {
+            const auto mode=nj::shared.hostType;
+            if(mode<0||mode>1||!nj::shared.flow.Paired()||!activeRules.load()||
+               nj::shared.flow.State()!=nj::Stage::ConfirmingRun)return;
+            if(!nj::native::Write(gameBase+0x4144614,static_cast<std::uint32_t>(mode))||!nj::shared.flow.StartRun()) {
+                nj::shared.Fail(nj::Failure::NativeRefused);return;
+            }
+        }
+    }
+    originalStep(step);
+}
+void __fastcall RunInfo(void* manager,std::uint64_t runTemplate,std::uint64_t structure) {
+    const auto caller=reinterpret_cast<std::uintptr_t>(_ReturnAddress())-gameBase;
+    const auto rules=activeRules.load();
+    const auto target=nj::network.PendingBoard();
+    if((joinRole==Role::Join&&rules&&target)||practice::room.enabled) {
+        const auto before=NowContext();world_import::Settings live{};
+        if(world_runtime::Eligibility(before,reinterpret_cast<std::uintptr_t>(manager),gameBase+start_boundary::ManagerRva,caller,runTemplate,live)==world_runtime::Gate::Eligible) {
+            static world_import::BoardWork work;
+            static std::atomic_flag busy;
+            if(!busy.test_and_set()) {
+                struct Release {std::atomic_flag& flag;~Release(){flag.clear();}} release{busy};
+                auto read=BytesRead;auto set=SetField;auto create=NewModifiers;
+                std::uint8_t resumed=1;
+                const bool practiceFresh=practice::room.enabled&&Read(gameBase+run_settings::ResumedRva,resumed)&&!resumed;
+                if(joinRole==Role::Host&&practice::room.enabled)practice::room.Bind(0);
+                const auto status=[](const world_import::BoardOutcome& outcome){
+                    boardImport=static_cast<unsigned>(outcome.state);boardReason=static_cast<unsigned>(outcome.reason);
+                    return outcome.state==world_import::BoardResult::Applied||outcome.state==world_import::BoardResult::AlreadyMatched;
+                };
+                if(joinRole==Role::Join&&rules&&target){
+                    const auto id=RulesId(*rules);
+                    // Flow cancellation changes its ticket before the network thread clears its retained board.
+                    const auto ownsLocked=[&](std::uint64_t ticket){
+                        return nj::shared.flow.LoadingGuest(ticket)&&joinRole==Role::Join&&activeRules.load()==rules
+                            &&nj::network.PendingBoard()==target&&nj::shared.rulesMatch&&nj::shared.other.rules==id;
+                    };
+                    std::uint64_t ticket{};
+                    {std::lock_guard lock(nj::shared.mutex);
+                        const auto active=nj::shared.flow.Attempt();if(ownsLocked(active))ticket=active;}
+                    if(ticket){
+                        auto current=[&]{
+                            {std::lock_guard lock(nj::shared.mutex);if(!ownsLocked(ticket))return false;}
+                            return NowContext()==before;
+                        };
+                        if(practice::room.enabled)practice::room.Bind(0);
+                        const auto outcome=world_import::ImportBoard(read,set,create,current,gameBase,structure,live,*target,work);
+                        std::lock_guard lock(nj::shared.mutex);
+                        if(ownsLocked(ticket)){
+                            lobbyComparison.Note(ticket,live,target->settings,outcome);
+                            if(!status(outcome))nj::shared.Fail(nj::Failure::Incompatible);
+                            else if(practiceFresh&&practice::Gas(target->encounters[0]))practice::room.Bind(structure);
+                        }
+                    }
+                }else if(joinRole==Role::Host&&practiceFresh){
+                    auto current=[&]{return joinRole==Role::Host&&NowContext()==before;};
+                    static boundary_graph::Graph graph;static world_import::Target candidate;run_settings::Board board;
+                    run_settings::Inspect(read,gameBase,structure,live,graph,candidate,board);
+                    if(board.portable&&practice::GasBoard(candidate)&&
+                        status(world_import::ImportBoard(read,set,create,current,gameBase,structure,live,candidate,work)))practice::room.Bind(structure);
+                }
+            }
+        }
+    }
+    originalSetter(manager,runTemplate,structure);
+}
+struct GameNatives {
+    void* context;
+    bool ReadClock(float& seconds) {
+        return script_clock::native.Read(context,seconds);
+    }
+    bool SetClock(float rate) {
+        return script_clock::native.Set(context,rate);
+    }
+    Run Capture() {auto read=[](std::uint64_t at,auto& v){return Read(at,v);};return encounter_start::CaptureRun(read,gameBase);}
+    bool Ask(std::uintptr_t rva) {
+        std::uint64_t out[2]{};
+        reinterpret_cast<Native>(gameBase+rva)(out,0,nullptr,context);return out[0]!=0;
+    }
+    bool Paused(){return Ask(encounter_start_pin::Paused.rva);}
+    bool InHub(){return Ask(encounter_start_pin::InHub.rva);}
+    void Send(const std::array<std::uint64_t,3>& args){
+        std::uint64_t out[2]{};originalBroadcast.load()(out,args.size(),args.data(),context);
+    }
+    std::uint64_t Tick(){return GetTickCount64();}
+    unsigned Thread(){return GetCurrentThreadId();}
+};
+#include "practice_room.inl"
+void ServiceDeparture(void* context,std::uint64_t caller,std::uint64_t symbol,std::uint64_t now,std::uint64_t serial) {
+    std::uint64_t ticket{};nj::Scene scene{};bool authorized{},fresh{};
+    std::uint32_t advertised{},remote{};
+    {
+        std::lock_guard lock(nj::shared.mutex);
+        ticket=nj::shared.flow.Attempt();scene=nj::shared.local.scene;
+        authorized=nj::shared.actorAllowed&&nj::shared.flow.Paired();
+        fresh=nj::shared.sessionPresent&&nj::shared.peerFresh&&nj::shared.otherAt&&
+            now>=nj::shared.otherAt&&now-nj::shared.otherAt<=1000;
+        advertised=nj::shared.local.readyStart;remote=nj::shared.other.readyStart;
+    }
+    if(!authorized||(departure.stage!=Departure::Stage::Idle&&departure.ticket!=ticket)){
+        departure={};actors::departing=false;readySequence=peerReadySequence=0;return;
+    }
+    if(departure.stage==Departure::Stage::Issued&&scene==nj::Scene::Encounter){
+        departure={};actors::departing=false;return;
+    }
+    const auto seq=actors::encounterStart.load();
+    const bool guest=joinRole==Role::Join;
+    if(guest&&departure.stage==Departure::Stage::Idle&&scene==nj::Scene::Hub&&seq&&seq!=advertised&&
+       hooks.latch.Now()==Phase::Armed){
+        departure.Begin(ticket,advertised,seq,now,hooks.latch.Index(),hooks.latch.Reroute(),3);
+        actors::departing=true;animation::Bind({});++startWaits;++startRevision;
+    }
+    if(departure.stage!=Departure::Stage::Draining)return;
+    // The SDK tick and script callback share the actor update lock. Unbinding also
+    // waits for any in-flight render write before the first quiet frame is counted.
+    // Frame() releases our partner while departing. The quiet-frame count restarts until the
+    // engine has freed it, so neither PC lets the level loader inherit a partner.
+    const bool partnerOwned=actors::owned.slot!=0;
+    if(partnerOwned)++travelRemovalWaits;
+    const auto ready=departure.Observe(seq,now,serial,ReadyToTravel(animation::Suspended(),partnerOwned));
+    {
+        std::lock_guard lock(nj::shared.mutex);
+        if(!nj::shared.actorAllowed||ticket!=nj::shared.flow.Attempt())return;
+        if(nj::shared.local.readyStart!=ready){nj::shared.local.readyStart=ready;if(ready)++startReady;++startRevision;}
+        readySequence=ready;peerReadySequence=remote;
+        if(departure.stage==Departure::Stage::TimedOut){
+            ++startTimeouts;++startRevision;nj::shared.Fail(nj::Failure::TimedOut);return;
+        }
+    }
+    if(!fresh||!departure.MayIssue(ready,remote))return;
+    GameNatives natives{context};
+    if(guest) {
+        if(hooks.latch.Now()!=Phase::Armed||!Attempt(hooks,natives,caller,symbol))return;
+    }else{
+        if(RunGate(caller,natives.Capture())!=Gate::Eligible||!natives.InHub())return;
+        EventArgs event(departure.index);event.reroute.payload=departure.reroute?1:0;
+        std::uint64_t out[2]{};originalBroadcast.load()(out,departure.argc,event.argv.data(),context);
+    }
+    departure.stage=Departure::Stage::Issued;++startIssued;++startRevision;
+}
+bool WorldHeld(std::uint64_t now){return entry_wait::WorldHeld(now);}
+void PublishEntryReplica(std::uint64_t now) {
+    if(!nj::shared.actorAllowed||!entry_wait::encounterScene)return;
+    const auto seq=actors::encounterStart.load();
+    const auto place=actors::ownedPlace;
+    const auto ticket=actors::ownedTicket;
+    std::uint64_t confirmedAt{};
+    const bool verified=seq&&place.start==seq&&!actors::retiring&&!actors::departing&&
+        animation::VerifiedPartner(actors::ownerLife,actors::owned,place,ticket,now,&confirmedAt);
+    std::lock_guard guard(nj::shared.mutex);
+    auto& here=nj::shared.local;
+    if(verified&&nj::shared.flow.Paired()&&nj::shared.flow.Attempt()==ticket&&here.spawned&&
+       here.scene==nj::Scene::Encounter&&here.place==place&&here.bodyReady){
+        here.replicaReadyStart=seq;here.replicaReadyAt=confirmedAt;
+    }else{
+        here.replicaReadyStart=here.partnerSeenStart=0;here.replicaReadyAt=0;
+    }
+}
+void ServiceEntryClock(void* context,std::uint64_t symbol,std::uint64_t serial) {
+    if(!symbol||!nj::shared.actorAllowed||!entry_wait::encounterScene||!entry_wait::clock.Requested())return;
+    static std::atomic<std::uint64_t> serviced{~0ULL};
+    static std::atomic_flag active=ATOMIC_FLAG_INIT;
+    if(serviced.load()==serial||active.test_and_set())return;
+    struct Release{std::atomic_flag& flag;~Release(){flag.clear();}} release{active};
+    if(serviced.exchange(serial)==serial)return;
+    if(nj::native::Paused())return;
+    GameNatives natives{context};
+    entry_wait::clock.Script(natives,GetTickCount64(),actors::encounterStart.load());
+}
+void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std::uint64_t serial) {
+    if(!symbol||caller!=VmCallSite)return;
+    static std::atomic_flag processing=ATOMIC_FLAG_INIT;
+    static std::atomic<std::uint64_t> serviced{~0ULL};
+    if(serviced.load(std::memory_order_relaxed)==serial)return;
+    if(processing.test_and_set(std::memory_order_acquire))return;
+    struct Release {std::atomic_flag& flag;~Release(){flag.clear(std::memory_order_release);}} release{processing};
+    if(serial!=nj::shared.frames.load(std::memory_order_relaxed)||serviced.exchange(serial,std::memory_order_relaxed)==serial)return;
+    host_hang::Step service(host_hang::Scope::EnemyService);
+    const auto now=GetTickCount64();
+    const auto frameScope=joinRole==Role::Host&&nj::shared.actorAllowed&&enemies::worldActive?
+        enemies::scopeVersion.load():0;
+    host_frame::Frame frame(serial,frameScope,now);
+    if(host_frame::current)player_dodge::SampleQueueDepth(frameScope,now);
+    using host_frame::Part;
+    const bool held=WorldHeld(now);
+    if(practice::room.token)PracticeFrame(context,symbol,held,now);
+    host_frame::Measure(Part::Queue,[&]{
+        host_hang::Step watching(host_hang::Scope::SignedStages);
+        freeze::Span invocation(freeze::Op::Collect);
+        player_dodge::Collect(context,now,held);
+    });
+    host_frame::Measure(Part::Enemies,[&]{
+        host_hang::Step watching(host_hang::Scope::EnemyScript);
+        enemies::Script(context,caller,symbol,held,[](wave_spawns::Scope scope){
+            const auto place=actors::CurrentPlace(nj::Scene::Encounter);
+            return place.start==scope.run&&assault_waves::journal.MayBackfill(place.node,{scope,place.sub,false});
+        });
+    });
+    bystander::native::Script(context,GetTickCount64(),held);
+    host_frame::Measure(Part::VictimRoots,[&]{victim_roots::Script(context,now,held);});
+    host_frame::Measure(Part::Melee,[&]{r97_melee::Script(context,now,held);});
+    host_frame::Measure(Part::Queue,[&]{
+        host_hang::Step watching(host_hang::Scope::SignedStages);
+        freeze::Span invocation(freeze::Op::Service);
+        player_dodge::Script(context,GetTickCount64(),held);
+    });
+    host_frame::Measure(Part::Hits,[&]{guest_combat::Script(context,now,held);});
+    host_frame::Measure(Part::Paired,[&]{paired_melee::ObserveScript(context,now,held);});
+    host_frame::Measure(Part::Contact,[&]{r17_contact::Script(context,now,held);});
+    host_frame::Measure(Part::Awareness,[&]{r15_awareness::Script(context,now,held);});
+    host_frame::Timer effects(host_frame::Part::Effects);
+    player_throw_mine::Frame mineFrame(context);
+    player_fire_flame::Pump(now,context,!held&&nj::shared.actorAllowed);
+    if(context&&!held){
+        enemy_shots::Pump(now);
+        player_throw_impact::Pump(now);
+    }
+    if(context&&!held&&nj::shared.actorAllowed&&player_shots::channel.Enabled()){
+        player_throw_native::Pump(now,serial);
+        r15_audio::PumpPlayerShotSources(now);
+        const auto verifiedEmitter=[&](const player_shots::Context& ctx,const player_shots::BodyPair& b)->std::uintptr_t{
+            const auto lease=animation::publishedBinding.load();
+            const auto partner=r15_audio::identity::Resolve(b.remote);
+            if(!lease||!partner||!ctx.Fresh(now)||lease->place!=ctx.place||lease->look!=ctx.remoteLook||
+               r15_audio::identity::Resolve(b.local)!=nj::native::Player(0)||partner!=nj::native::Player(1)||
+               !animation::VerifiedPartner(lease->local,lease->partner,lease->place,lease->ticket,now))return 0;
+            return partner;
+        };
+        if(r15_audio::HideoutPending()){
+            const auto hub=player_shots::channel.HideoutGround(now);
+            if(hub.Ready(now)&&verifiedEmitter(hub.context,hub.bodies))r15_audio::PresentHideout(context,now,hub);
+        }
+        player_shots::channel.Present(now,[&](const player_shots::Event& e,player_shots::BodyPair b,player_shots::SoundAttempt& pending){
+            using Result=player_shots::Presentation;
+            const auto partner=verifiedEmitter(player_shots::channel.Current(now),b);if(!partner)return Result::Pending;
+            if(e.kind==player_shots::Kind::Sound)return r15_audio::PresentPlayerShot(e,partner,pending);
+            if(e.kind==player_shots::Kind::Throw)return player_throw_native::Present(e,b,pending,now);
+            if(e.kind==player_shots::Kind::ThrowEnd)return player_throw_impact::Present(e,b,now);
+            if(e.kind==player_shots::Kind::ThrowTrack)return player_throw_native::PresentTrack(e,b,pending,now);
+            if(e.kind==player_shots::Kind::ArrowBurst)return player_throw_arrow::Present(e,b,context,now);
+            if(e.kind==player_shots::Kind::Fire)return player_fire_twelve_weeks::Present(e,b,pending,now);
+            if(e.kind==player_shots::Kind::Flame)return player_fire_flame::Present(e,b,pending,context,now);
+            if(e.kind==player_shots::Kind::Surface)return player_shot_surface::Present(e,b,now);
+            if(player_shots::IsMine(e.kind))return player_throw_mine::Present(e,b,pending,now);
+            return r15_audio::PresentPlayerVisual(e,partner);
+        });
+    }
+    if(!held&&nj::shared.actorAllowed&&enemies::worldActive.load()&&enemies::CurrentLink().Fresh(now)){
+        r15_audio::Present(context,now,[](void* vm,std::uint64_t spawner,std::uint16_t ordinal)->std::uintptr_t{
+            const auto row=enemies::book.TrialView(spawner,ordinal);
+            if(!r97_melee::Bound(row))return 0;
+            const auto bound=enemies::Resolve(vm,row.key);
+            const auto who=guest_combat::Identify(bound.actor);
+            return who.id==row.key.id&&who.handle.generation==bound.generation&&who.Matches(bound.actor)?bound.actor:0;
+        });
+    }
+    if(runner_trace::Enabled()){
+        const auto session=enemies::CurrentLink();
+        runner_trace::State(practice::ActiveRoom(),practice::RunnerId(),session.host,
+                            session.hostBoot,session.joinBoot,session.run,session.encounter);
+    }
+}
+std::uint64_t* __fastcall Symbol(std::uint64_t* out,std::uint64_t count,const std::uint64_t* argv,void* context) {
+    const auto caller=reinterpret_cast<std::uintptr_t>(_ReturnAddress())-gameBase;
+    auto* result=originalSymbol.load()(out,count,argv,context);
+    const auto error=GetLastError();
+    static std::atomic<std::uint64_t> servicedFrame{~0ULL},servicedSymbol{~0ULL};
+    if(result&&callbacksReady&&context&&caller==VmCallSite){
+        const auto serial=nj::shared.frames.load();
+        if(servicedFrame.load(std::memory_order_relaxed)==serial&&
+           (!*result||servicedSymbol.load(std::memory_order_relaxed)==serial)){SetLastError(error);return result;}
+        // r97 serialized injected VM work. The retail argument stack is owned
+        // by the current fiber, and a stock native may synchronously run a script.
+        r15_context::Scope nativeWork;
+        if(!nativeWork){SetLastError(error);return result;}
+        freeze::Span callback(freeze::Op::Callback,{},serial,*result);
+        host_hang::Callback watching(serial);
+        if(nj::shared.actorAllowed)tw_player_inputs::Script(context,nj::native::Player(0),serial);
+        try{ServiceEnemies(context,caller,*result,serial);}
+        catch(...){std::lock_guard lock(nj::shared.mutex);nj::shared.Fail(nj::Failure::NativeRefused);}
+        try{ServiceEntryClock(context,*result,serial);}
+        catch(...){std::lock_guard lock(nj::shared.mutex);nj::shared.Fail(nj::Failure::EncounterClock);}
+        if(*result)servicedSymbol.store(serial,std::memory_order_relaxed);
+        if(servicedFrame.load()!=serial&&!actors::updating.test_and_set()){
+            ActorUpdateLock release;
+            if(servicedFrame.exchange(serial)!=serial){
+                try{
+                    const auto now=GetTickCount64();ServiceDeparture(context,caller,*result,now,serial);
+                    actors::Frame(now,context);PublishEntryReplica(now);
+                }
+                catch(...){std::lock_guard lock(nj::shared.mutex);nj::shared.Fail(nj::Failure::NativeRefused);}
+            }
+        }
+    }
+    SetLastError(error);return result;
+}
+template<bool activeSwing>
+std::uint64_t* __fastcall MeleeTarget(std::uint64_t* out,std::uint64_t count,const std::uint64_t* args,void* vm){
+    const auto caller=reinterpret_cast<std::uintptr_t>(_ReturnAddress())-gameBase;
+    const auto original=activeSwing?originalCurrentTarget:originalPotentialTarget;
+    auto* result=original(out,count,args,vm);
+    const auto error=GetLastError();
+    if(result&&!*result&&!count&&vm&&caller==VmCallSite&&callbacksReady&&joinRole==Role::Join&&nj::shared.actorAllowed){
+        const auto seat=nj::native::Seat(0);const auto local=nj::native::Resolve(seat);
+        std::uintptr_t contextPlayer{};
+        if(local&&equipment::Context{}.Read(contextPlayer)&&contextPlayer==local){
+            const auto candidate=r17_contact::OpeningCandidate(activeSwing,GetTickCount64());
+            if(candidate&&nj::native::Seat(0)==seat&&nj::native::Resolve(seat)==local)*result=candidate;
+        }
+    }
+    SetLastError(error);return result;
+}
+// The local assault manager submits the wave boundary before entering the next state.
+// Capture its arguments before the stock callback can synchronously dispatch another event.
+std::uintptr_t AssaultEventFiber(){
+    if(!r15_context::hasSlot||!r15_context::readSlot)return 0;
+    __try{
+        if(!r15_context::hasSlot(5))return gameBase+assault_waves::DefaultScriptFiber;
+        std::uintptr_t fiber{};r15_context::readSlot(5,&fiber);return fiber;
+    }__except(NR_FREEZE_FILTER(174, EXCEPTION_EXECUTE_HANDLER)){return 0;}
+}
+std::uint8_t __fastcall WriteDodgeCount(std::uintptr_t object,std::uint64_t property,int amount){
+    namespace dc=dodge_challenge;
+    if(!dc::installed||property!=dc::Counter)return dc::originalWrite(object,property,amount);
+    const auto incoming=GetLastError();
+    dc::Change row{};row.tick=GetTickCount64();
+    if(callbacksReady&&enemies::worldActive&&nj::shared.actorAllowed&&!actors::departing){
+        const auto link=enemies::CurrentLink();const auto place=actors::CurrentPlace(nj::Scene::Encounter);
+        if(link.Fresh(row.tick)&&place.node==assault_waves::Mode&&place.start==link.run&&place.sub){
+            row.scope=enemies::scopeVersion.load();row.run=link.run;row.encounter=link.encounter;
+            row.seat=link.host?1:2;row.object=object;row.after=amount;
+            row.physicalId=guest_combat::Identify(nj::native::Player(0)).id;
+            row.partnerId=guest_combat::Identify(nj::native::Player(1)).id;
+            if(assaultEventLayout)dc::EventSource(row,AssaultEventFiber(),[](auto at,auto& value){return Read(at,value);});
+        }
+    }
+    const auto prior=dc::sampling;dc::sampling=row.scope?&row:nullptr;
+    SetLastError(incoming);const auto answer=dc::originalWrite(object,property,amount);const auto outgoing=GetLastError();
+    dc::sampling=prior;dc::credits.Applied(row,answer!=0);
+    SetLastError(outgoing);return answer;
+}
+void __fastcall AssaultTimerTick(assault_clock::Id instance){
+    namespace clock=assault_clock;
+    namespace timer=assault_clock::retail;
+    timer::Owner before{};
+    const auto incoming=GetLastError();
+    const bool eligible=callbacksReady&&enemies::worldActive&&nj::shared.actorAllowed&&!actors::departing&&timer::OwnerOf(instance,before);
+    SetLastError(incoming);timer::original(instance);
+    if(!eligible)return;
+    const auto error=GetLastError();
+    const auto observe=[&]{
+        const auto now=GetTickCount64();const auto version=enemies::scopeVersion.load();const auto link=enemies::CurrentLink();
+        if(!link.Fresh(now)||!enemies::worldActive||actors::departing||!nj::shared.actorAllowed)return;
+        const auto place=actors::CurrentPlace(nj::Scene::Encounter);
+        if(place.node!=assault_waves::Mode||place.start!=link.run||!place.sub)return;
+        timer::Owner actual{};timer::Services services{};timer::Sample sample;
+        if(!timer::OwnerOf(instance,actual)||actual!=before||!timer::ReadServices(gameBase,actual,services))return;
+        static thread_local std::array<timer::Layout,2> layouts;
+        auto& layout=layouts[actual.script==clock::Manager?1:0];
+        if(!timer::SampleFields(actual,services.schema,services.delta,layout,sample)||version!=enemies::scopeVersion.load())return;
+        clock::clocks.Tick(link,version,place.sub,now,sample.frame,[&](unsigned field,float prior,float value){
+            return version==enemies::scopeVersion.load()&&nj::shared.actorAllowed&&!actors::departing&&timer::Commit(sample,field,prior,value);
+        });
+    };
+    observe();SetLastError(error);
+}
+void ObserveOutcome(encounter_outcome::Event event,std::uint64_t symbol=0,std::uint64_t argument=0){
+    if(event==encounter_outcome::Event::Count||!encounter_outcome::journal.Active())return;
+    std::uint64_t issuingEvent{};
+    if(assaultEventLayout){
+        const auto current=assault_waves::CurrentEvent(AssaultEventFiber(),[](auto a,auto& v){return Read(a,v);});
+        if(current)Read(current,issuingEvent);
+    }
+    encounter_outcome::Observe(event,actors::encounterStart.load(),symbol,argument,issuingEvent);
+}
+std::uint64_t* __fastcall BannerCipher(std::uint64_t* out,std::uint64_t count,const std::uint64_t* argv,void* vm){
+    const auto caller=reinterpret_cast<std::uintptr_t>(_ReturnAddress())-gameBase;
+    const auto saved=GetLastError();
+    std::array<std::uint64_t,2> args{};
+    if(callbacksReady&&vm&&count==2&&caller==VmCallSite&&argv&&nj::native::ReadBytes(reinterpret_cast<std::uintptr_t>(argv),args.data(),sizeof(args)))
+        ObserveOutcome(encounter_outcome::Banner(args[1]),args[1],args[0]);
+    SetLastError(saved);return originalBannerCipher(out,count,argv,vm);
+}
+std::uint64_t* __fastcall OutcomeInt(std::uint64_t* out,std::uint64_t count,const std::uint64_t* argv,void* vm){
+    const auto caller=reinterpret_cast<std::uintptr_t>(_ReturnAddress())-gameBase;
+    const auto saved=GetLastError();
+    std::uint64_t field{},score{};
+    if(callbacksReady&&vm&&count>=2&&caller==VmCallSite&&argv&&Read(reinterpret_cast<std::uintptr_t>(argv),field)&&
+       field==encounter_start::Sid("current-encounter-score")&&Read(reinterpret_cast<std::uintptr_t>(argv+1),score))
+        ObserveOutcome(encounter_outcome::Event::Score,field,static_cast<std::uint32_t>(score));
+    SetLastError(saved);return originalOutcomeInt(out,count,argv,vm);
+}
+void RecordAssault(assault_waves::Event event){
+    if(event.kind==assault_waves::Kind::None||actors::departing)return;
+    const auto raw=enemies::channel.Raw();const auto scope=enemies::DirectorScope(raw);
+    const auto place=actors::CurrentPlace(nj::Scene::Encounter);
+    if(!scope||place.node!=assault_waves::Mode||place.start!=raw.run||!place.sub)return;
+    if(assaultEventLayout&&event.kind==assault_waves::Kind::Population)
+        event.npcDiedVictim=assault_waves::DeathVictim(AssaultEventFiber(),[](auto address,auto& value){return Read(address,value);});
+    const auto now=GetTickCount64();
+    assault_director::director.Hud(scope,place.sub,event,now);
+    if(event.npcDiedVictim){
+        enemies::waveMembers.Death(scope,assault_director::director.Ordinal(scope),event.npcDiedVictim,now);
+        enemies::waveMembers.Service(scope,enemies::book,now,&enemies::waveOrders);
+    }
+    const auto link=enemies::CurrentLink();
+    if(!enemies::worldActive||!nj::shared.actorAllowed||!link.Fresh(GetTickCount64())||enemies::DirectorScope(link)!=scope)return;
+    assault_waves::journal.Add({{link.hostBoot,link.joinBoot,link.run,link.encounter},place.sub,link.host},event);
+}
+std::uint64_t* __fastcall HudEvent(std::uint64_t* out,std::uint64_t count,const std::uint64_t* argv,void* context){
+    if((count==2||count==3)&&out&&argv&&context&&reinterpret_cast<std::uintptr_t>(_ReturnAddress())-gameBase==VmCallSite){
+        namespace director=assault_director;
+        const auto saved=GetLastError();
+        std::array<std::uint64_t,3> args{};
+        if(nj::native::ReadBytes(reinterpret_cast<std::uintptr_t>(argv),args.data(),static_cast<std::size_t>(count)*8)){
+            ObserveOutcome(encounter_outcome::Message(args[0]),args[0],args[1]);
+            if(count==2&&args[0]==director::ScopeCommand){
+                *out=director::director.Token(enemies::DirectorScope(enemies::channel.Raw()));SetLastError(saved);return out;
+            }
+            const auto it=std::find(director::Commands.begin(),director::Commands.end(),args[0]);
+            if(count==3&&it!=director::Commands.end()){
+                const auto link=enemies::channel.Raw();const auto scope=enemies::DirectorScope(link);
+                const auto place=actors::CurrentPlace(nj::Scene::Encounter);
+                const auto map=place.start==link.run&&place.node==assault_waves::Mode?place.sub:0;
+                const auto site=static_cast<director::Site>(it-director::Commands.begin());
+                if(r97_melee::playerDodges.SupportsAssaultDirector(enemies::scopeVersion.load()))director::director.Negotiate(scope);
+                if(site==director::Site::InSuccess&&args[2]&&args[2]==director::director.Token(scope))
+                    ObserveOutcome(encounter_outcome::Event::DirectorSuccess,args[0],args[1]);
+                const auto ordinal=args[1]<=director::Limit?static_cast<unsigned>(args[1]):0u;
+                *out=static_cast<unsigned>(director::director.Gate(scope,map,site,ordinal,enemies::waveOrders.Contiguous(scope),GetTickCount64(),args[2]));
+                SetLastError(saved);return out;
+            }
+        }
+        SetLastError(saved);
+    }
+    if(callbacksReady&&out&&context&&argv&&(count==4||count==5)&&
+       reinterpret_cast<std::uintptr_t>(_ReturnAddress())-gameBase==VmCallSite){
+        const auto error=GetLastError();
+        std::array<std::uint64_t,5> args{};
+        if(nj::native::ReadBytes(reinterpret_cast<std::uintptr_t>(argv),args.data(),static_cast<std::size_t>(count)*8))
+            RecordAssault(assault_waves::DecodeHud(std::span(args).first(static_cast<std::size_t>(count)),
+                [](std::uintptr_t address,Box& box){return Read(address,box);}));
+        SetLastError(error);
+    }
+    return originalHudEvent(out,count,argv,context);
+}
+std::uint64_t* __fastcall Broadcast(std::uint64_t* out,std::uint64_t count,const std::uint64_t* argv,void* context) {
+    const auto caller=reinterpret_cast<std::uintptr_t>(_ReturnAddress())-gameBase;
+    if(out&&context&&callbacksReady&&caller==VmCallSite&&count>=1&&argv&&!nj::practiceProfile){
+        const auto error=GetLastError();std::uint64_t symbol{};
+        if(Read(reinterpret_cast<std::uintptr_t>(argv),symbol)){
+            ObserveOutcome(encounter_outcome::Message(symbol),symbol);
+            if(count==1)RecordAssault(assault_waves::Broadcast(symbol));
+        }
+        SetLastError(error);
+    }
+    if(out&&context&&callbacksReady&&caller==VmCallSite&&count==1&&argv&&practice::ActiveRoom()){
+        std::uint64_t event{};if(Read(reinterpret_cast<std::uintptr_t>(argv),event)&&event==practice::Sid("encounter-complete")&&PracticeMatches(context)){
+            ++practice::room.heldCompletions;*out=0;return out;}}
+    if(out&&context&&callbacksReady&&nj::shared.actorAllowed&&caller==VmCallSite&&(count==2||count==3)&&argv) {
+        std::array<std::uint64_t,3> args{};
+        if(nj::native::ReadBytes(reinterpret_cast<std::uintptr_t>(argv),args.data(),static_cast<std::size_t>(count)*8)&&args[0]==PlayerNextTask) {
+            // The mouse photo supplies only the index. The menu-select path also supplies a reroute boolean.
+            const Box normal{0,0,encounter_start::BoolTag,0};
+            if(count==2)args[2]=reinterpret_cast<std::uintptr_t>(&normal);
+            const auto decoded=DecodeStart(3,args,[](std::uintptr_t p,Box& b){return Read(p,b);});
+            if(decoded.valid) {
+                if(practice::room.token&&(decoded.index!=0||decoded.reroute))practice::room.Bind(0);
+                if(joinRole==Role::Join){*out=0;return out;}
+                GameNatives n{context};const auto run=n.Capture();
+                if(RunGate(caller,run)==Gate::Eligible){
+                    if(actors::departing||actors::updating.test_and_set()){*out=0;return out;}
+                    ActorUpdateLock release;
+                    {
+                        std::scoped_lock lock(postedMutex,nj::shared.mutex);
+                        if(!nj::shared.flow.Paired()||!nj::shared.local.boardKnown||!nj::shared.boardsMatch||
+                           !departure.Begin(nj::shared.flow.Attempt(),actors::encounterStart,0,GetTickCount64(),
+                                            decoded.index,decoded.reroute,static_cast<std::uint32_t>(count))){*out=0;return out;}
+                        actors::departing=true;nj::shared.local.readyStart=0;
+                        postedBoard.known=true;postedBoard.digest=nj::shared.local.board;
+                        ObserveStart(hooks,decoded,caller,run,GetTickCount64(),0);
+                    }
+                    animation::Bind({});++startWaits;++startRevision;
+                    *out=0;return out;
+                }
+            }
+        }
+    }
+    return originalBroadcast.load()(out,count,argv,context);
+}
+template<class Fn> bool Hook(std::uintptr_t rva,Fn callback,Fn& original) {
+    return MH_CreateHook(reinterpret_cast<void*>(gameBase+rva),reinterpret_cast<void*>(callback),reinterpret_cast<void**>(&original))==MH_OK;
+}
+bool VerifyPlayerLocator(std::uintptr_t base){return tw_player_locator::Verify(base);}
+bool VerifyEnemyHealthMethods(std::uintptr_t base){return guest_combat::HealthMethodsMatch(base);}
+bool VerifyPlayerRootCommit(std::uintptr_t base){return tw_player_root_commit::Verify(base)&&tw_player_root_owner::Verify(base);}
+bool VerifyPeerDeathDamage(std::uintptr_t base){return peer_death_damage::Verify(base);}
+bool VerifyEnemyDeathPresentation(std::uintptr_t base){return enemy_death::retail::Verify(base);}
+bool VerifyAssaultClocks(std::uintptr_t base){return std::all_of(assault_clock::retail::Pins.begin(),assault_clock::retail::Pins.end(),[&](const auto& p){return enemies::Matches(base,p);});}
+bool VerifyAssaultHud(std::uintptr_t base){return enemies::Matches(base,assault_waves::SendEvent);}
+bool VerifyEnemyShots(std::uintptr_t base){return enemy_shots::Verify(base);}
+bool VerifyThrowableRanges(std::uintptr_t base){
+    return tw_player_inputs::detail::Matches(base,player_throw_mine::FloorQuery)&&
+           tw_player_inputs::detail::Matches(base,player_throw_impact::Detonate);
+}
+bool VerifyFlamethrower(std::uintptr_t base){return player_fire_flame::Verify(base);}
+bool VerifyStaticBulletSurface(std::uintptr_t base){return player_shot_surface::Verify(base);}
+bool VerifyEnemyWeapons(std::uintptr_t base){return enemy_weapons::Verify(base);}
+bool VerifyPlayerFeedback(std::uintptr_t base){return player_feedback::Verify(base);}
+bool VerifyPlayerMeleeParticipants(std::uintptr_t base){
+    return std::all_of(player_melee_participants::Pins.begin(),player_melee_participants::Pins.end(),
+        [base](const auto& pin){return enemies::Matches(base,pin);});
+}
+bool PhysicalMeleePlacementReady(){
+    return enemies::readPhysicalAction.load(std::memory_order_acquire)==&infected_melee_draw::PhysicalAction&&
+           enemies::readIndependentRunner.load(std::memory_order_acquire)==&infected_melee_draw::IndependentRunner&&
+           enemies::readNavigationAction.load(std::memory_order_acquire)==&infected_melee_draw::NavigationForSpawner;
+}
+bool VerifyPlayerDodge(std::uintptr_t base){
+    return enemies::Matches(base,victim_roots::Pins[2])&&enemies::Matches(base,victim_roots::Pins[1])&&
+        enemies::Matches(base,encounter_join_pin::ObjectLocator);
+}
+bool VerifyEnemyContinuation(std::uintptr_t base){
+    return enemies::Matches(base,victim_roots::Pins[6])&&enemies::Matches(base,victim_roots::Pins[7]);
+}
+bool VerifyEnemyAwareness(std::uintptr_t base){
+    return std::all_of(enemy_awareness::RetailPins.begin(),enemy_awareness::RetailPins.end(),
+        [base](const auto& pin){return enemies::Matches(base,pin);});
+}
+bool VerifyEnemyStuns(std::uintptr_t base){
+    return std::all_of(enemy_stun::Pins.begin(),enemy_stun::Pins.end(),
+        [base](const auto& pin){return enemies::Matches(base,pin);});
+}
+bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
+    practice::SetEnabled(withPractice);
+    practice::onVmFunction=&runner_trace::Vm;
+    practice::onStockStun=withPractice?&r20_off_guard::ObserveStockStun:nullptr;
+    practice::matchesRoom=&PracticeMatches;
+    gameBase=base;
+    nj::native::game=gameBase;
+    for(const auto& pin:nj::pin::All)if(!nj::native::Match(pin))return false;
+    for(const auto& pin:retail::pins)if(!retail::Matches(gameBase,pin))return false;
+    if(!withPractice&&(!VerifyEnemyAwareness(base)||!VerifyEnemyStuns(base)||!VerifyEnemyDeathPresentation(base)||!VerifyPeerDeathDamage(base)||!VerifyAssaultHud(base)||!VerifyAssaultClocks(base)))return false;
+    for(const auto& pin:r15_awareness::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return false;
+    for(const auto& pin:r22_enemy_candidates::ProductionPins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return false;
+    for(const auto& pin:r24_enemy_events::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return false;
+    for(const auto& pin:r25_defender_snapshot::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return false;
+    for(const auto& pin:r25_partner_probe::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return false;
+    for(const auto& pin:partner_melee_camera::Pins)if(!enemies::Matches(base,pin))return false;
+    for(const auto& pin:r26_melee_camera::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return false;
+    for(const auto& pin:r21_enemy_evaluation::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return false;
+    if(withPractice){
+        for(const auto& pin:r22_enemy_candidates::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return false;
+        for(const auto& pin:r24_enemy_leaves::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return false;
+        for(const auto& pin:r23_enemy_clip_checks::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return false;
+    }
+    if(!r21_combat_coordinator::Verify([](const auto& pin){
+        return RangePinned({pin.rva,pin.length,pin.fingerprint});
+    }))return false;
+    const auto& offGuard=r20_off_guard::Predicate;
+    if(!RangePinned({offGuard.rva,offGuard.length,offGuard.fingerprint}))return false;
+    const auto& flinch=r17_contact::Flinch;
+    if(!RangePinned({flinch.rva,flinch.length,flinch.fingerprint})||!RangePinned(PotentialMeleeTarget)||!RangePinned(CurrentMeleeTarget))return false;
+    if(!RemovalPinned()||!ModifierPins()||!ActiveDifficultyPinned()||!RangePinned(settings_pin::SeedNative))return false;
+    if(!equipment::Verify([](const auto& pin){return RangePinned({pin.rva,pin.length,pin.fingerprint});}))return false;
+    if(!script_clock::native.Bind(gameBase,[](const script_clock::Wrapper& w){
+        return RangePinned({w.entry,w.length,w.fingerprint});
+    }))return false;
+    if(!tw_player_root_owner::Verify(base)||!tw_player_locator::Prepare(base)||!tw_player_weapon::Verify(base)||MH_Initialize()!=MH_OK||!nj::ui::Prepare()||
+       !tw_player_root_commit::Prepare(base,&tw_player_root_owner::Select)||
+       !tw_player_inputs::Prepare(base)||!tw_player_frame::Prepare(base,&MovementFrame))return false;
+    if(!r21_combat_coordinator::Install(base,withPractice))return false;
+    if(!rendered_native::Prepare(base,[](std::uintptr_t rva,auto callback,auto& original){return Hook(rva,callback,original);}))return false;
+    if(!r21_enemy_evaluation::Prepare(base,[](std::uintptr_t rva,auto callback,auto& original){return Hook(rva,callback,original);}))return false;
+    if(!player_fire_flame::Verify(base)||!Hook(player_fire_flame::PhysicalAdd,&player_fire_flame::PhysicalHook,player_fire_flame::stockPhysical)||
+       !enemies::Matches(base,enemy_shots::EmitSite)||
+       !Hook(enemy_shots::EmitSite.rva,&enemy_shots::Emit,enemy_shots::stockEmit)||!player_throw_arrow::Install(base)||
+       !player_throw_mine::Install(base)||!player_shot_surface::Install(base))return false;
+    player_fire_twelve_weeks::projectileGuardInstalled=true;
+    if(!withPractice){
+        for(const auto& pin:victim_roots::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return false;
+        assaultEventLayout=std::all_of(assault_waves::DeathEventPins.begin(),assault_waves::DeathEventPins.end(),[&](const auto& p){return enemies::Matches(base,p);});
+        const auto prepareDodgeCredit=[&]{
+            for(const auto& pin:dodge_challenge::Pins)if(!enemies::Matches(base,pin))return false;
+            dodge_challenge::originalWrite=reinterpret_cast<dodge_challenge::Write>(base+dodge_challenge::Pins[2].rva);
+            dodge_challenge::originalLookup=reinterpret_cast<dodge_challenge::Lookup>(base+dodge_challenge::Pins[4].rva);
+            for(const unsigned site:{0u,1u})if(MH_CreateCallHook(reinterpret_cast<void*>(base+dodge_challenge::Pins[site].rva),
+                reinterpret_cast<void*>(dodge_challenge::originalWrite),reinterpret_cast<void*>(&WriteDodgeCount))!=MH_OK)return false;
+            return MH_CreateCallHook(reinterpret_cast<void*>(base+dodge_challenge::Pins[3].rva),reinterpret_cast<void*>(dodge_challenge::originalLookup),
+                reinterpret_cast<void*>(&dodge_challenge::Field))==MH_OK;
+        };
+        dodge_challenge::installed=prepareDodgeCredit();
+        if(!RangePinned({0x1e8e960,48,0xa1804b7a7697952cULL})||!RangePinned({0x1ffd540,48,0xa448c41411403283ULL})||
+           !Hook(0x1e8e960,&BannerCipher,originalBannerCipher)||!Hook(0x1ffd540,&OutcomeInt,originalOutcomeInt))return false;
+        if(!Hook(assault_clock::retail::SchemaSite,&assault_director::script::ResolveManager,assault_director::script::originalResolve)||
+           !Hook(assault_waves::SendEvent.rva,&HudEvent,originalHudEvent)||
+           !Hook(assault_clock::retail::TickSite,&AssaultTimerTick,assault_clock::retail::original))return false;
+        if(!enemy_shots::Verify(base)||!enemy_shots::replay.Prepare()||
+           !Hook(enemy_shots::AttemptSite.rva,&enemy_shots::Attempt,enemy_shots::stockAttempt))return false;
+        guest_combat::localEnemyBullet=&enemy_shots::LocalCollision;
+        if(!enemy_weapons::Verify(base)||!Hook(enemy_weapons::SwitchMethod.rva,&enemy_weapons::Select,enemy_weapons::stockSwitch))return false;
+        const auto& clipPin=r23_enemy_clip_checks::Pins[5];
+        if(RangePinned({clipPin.rva,clipPin.length,clipPin.fingerprint}))
+            player_dodge::pairHasClip=reinterpret_cast<player_dodge::PairHasClip>(base+clipPin.rva);
+        if(!bystander::clips::Verify(base)||!bystander::combat::Prepare(base))return false;
+        bystander::returnBodyAlive=&bystander::native::ReturnBodyAlive;
+        bystander::scopeLive=[](std::uint64_t scope){return scope==enemies::scopeVersion.load()&&enemies::worldActive&&nj::shared.actorAllowed&&!actors::departing;};
+        if(!VerifyPlayerMeleeParticipants(base)||!VerifyPlayerDodge(base)||!victim_roots::Prepare(base)||!player_dodge::Prepare(base,imageHash)||!player_feedback::Prepare(base))return false;
+        if(!partner_grab_prompt::Prepare(base)||!stunned_runner_prompt::Prepare(base))return false;
+    }
+    if(!r24_enemy_events::Prepare(base))return false;
+    if(!r25_defender_snapshot::Prepare(base))return false;
+    if(!r25_partner_probe::Prepare(base))return false;
+    if(!r26_melee_camera::Prepare(base))return false;
+    if(!r22_enemy_candidates::Prepare(base,withPractice))return false;
+    if(withPractice&&(!r23_enemy_clip_checks::Prepare(base)||!r24_enemy_leaves::Prepare(base)))return false;
+    if(!Hook(offGuard.rva,&r20_off_guard::Eligibility,r20_off_guard::original))return false;
+    if(!RangePinned({0xe08ccf,33,0x038b23f84698e3afULL})||!RangePinned({0xe093e9,177,0x5e6a54e9778274f5ULL}))return false;
+    NrLandingWithoutAnimation=reinterpret_cast<void*>(base+0xe093e9);
+    if(MH_CreateHook(reinterpret_cast<void*>(base+0xe08ce4),reinterpret_cast<void*>(&NrLandingSelectionEntry),&NrOriginalLandingCheck)!=MH_OK)return false;
+    if(!r15_audio::Install(base)||!enemies::Install(base)||!guest_combat::Install(base)||!practice::Install(base)||!r97_look::SetGate(practice::original,&enemies::WaitForLook))return false;
+    r97_players::InstallFrames(base);
+    r97_players::BindFrameSeats(&animation::CurrentSeat);
+    practice::dispatchStock=&partner_melee_camera::Dispatch<&r97_look::Dispatch>;
+    Native seed{},symbol{},broadcast{};FirstHubFn first{};StoreHubFn store{};
+    originalFrameCall=reinterpret_cast<decltype(originalFrameCall)>(gameBase+retail::frameCallee);
+    originalName=reinterpret_cast<NameFn>(gameBase+retail::nameCallee);
+    originalAssist=reinterpret_cast<AssistFn>(gameBase+retail::cameraAssist);
+    originalAdd=reinterpret_cast<LinkFn>(gameBase+retail::addListener);
+    StandalonePromptSkip=reinterpret_cast<void*>(gameBase+retail::promptSkip);
+    StandaloneActorLookupNext=reinterpret_cast<void*>(gameBase+retail::actorLookupNext);
+    StandaloneLayerQueryFalse=reinterpret_cast<void*>(gameBase+retail::layerQueryFalse);
+    hud::originalFirstChild=reinterpret_cast<hud::FirstChild>(gameBase+retail::widgetFirstChild);
+    hud::originalQuery=reinterpret_cast<hud::CameraQuery>(gameBase+retail::cameraHudQuery);
+    hud::originalCleanup=reinterpret_cast<decltype(hud::originalCleanup)>(gameBase+retail::hudCleanup);
+    navigation::originalBuddy=reinterpret_cast<navigation::Update>(gameBase+retail::buddyPathUpdate);
+    navigation::originalPlayer=reinterpret_cast<navigation::Update>(gameBase+retail::playerPathUpdate);
+    if(MH_CreateHook(reinterpret_cast<void*>(gameBase+retail::promptDispatch),reinterpret_cast<void*>(&StandalonePromptDispatch),&StandalonePromptResume)!=MH_OK||
+       MH_CreateHook(reinterpret_cast<void*>(gameBase+retail::actorLookupCompare),reinterpret_cast<void*>(&StandaloneCheckActorEntry),&StandaloneActorLookupResume)!=MH_OK||
+       MH_CreateHook(reinterpret_cast<void*>(gameBase+retail::layerPlaybackDispatch),reinterpret_cast<void*>(&StandaloneCheckLayerPlayback),&StandaloneLayerPlaybackResume)!=MH_OK||
+       MH_CreateCallHook(reinterpret_cast<void*>(gameBase+retail::widgetFirstChildCall),reinterpret_cast<void*>(hud::originalFirstChild),reinterpret_cast<void*>(&hud::FirstChildIfPresent))!=MH_OK||
+       MH_CreateCallHook(reinterpret_cast<void*>(gameBase+retail::buddyPathUpdateCall),reinterpret_cast<void*>(navigation::originalBuddy),reinterpret_cast<void*>(&navigation::UpdateBuddy))!=MH_OK||
+       MH_CreateCallHook(reinterpret_cast<void*>(gameBase+retail::playerPathUpdateCall),reinterpret_cast<void*>(navigation::originalPlayer),reinterpret_cast<void*>(&navigation::UpdatePlayer))!=MH_OK||
+       MH_CreateCallHook(reinterpret_cast<void*>(gameBase+retail::cameraHudQueryCall),reinterpret_cast<void*>(hud::originalQuery),reinterpret_cast<void*>(&hud::CameraQueryIfPresent))!=MH_OK||
+       MH_CreateCallHook(reinterpret_cast<void*>(gameBase+retail::conditionalHudCleanupCall),reinterpret_cast<void*>(hud::originalCleanup),reinterpret_cast<void*>(&hud::CleanupIfLocalPlayerGone))!=MH_OK||
+       !Hook(retail::attachments,&animation::Attachments,animation::original)||
+       MH_CreateCallHook(reinterpret_cast<void*>(gameBase+retail::frameCall),reinterpret_cast<void*>(originalFrameCall),reinterpret_cast<void*>(&GameFrame))!=MH_OK||
+       MH_CreateCallHook(reinterpret_cast<void*>(gameBase+retail::nameCall),reinterpret_cast<void*>(originalName),reinterpret_cast<void*>(&PlayerName))!=MH_OK||
+       MH_CreateCallHook(reinterpret_cast<void*>(gameBase+retail::initNameCall),reinterpret_cast<void*>(originalName),reinterpret_cast<void*>(&PlayerInitName))!=MH_OK||
+       MH_CreateCallHook(reinterpret_cast<void*>(gameBase+retail::assistCall),reinterpret_cast<void*>(originalAssist),reinterpret_cast<void*>(&Assist))!=MH_OK||
+       MH_CreateCallHook(reinterpret_cast<void*>(gameBase+retail::addListenerCall),reinterpret_cast<void*>(originalAdd),reinterpret_cast<void*>(&LinkListener))!=MH_OK||
+       !Hook(retail::removeListener,&UnlinkListener,originalRemove)||!Hook(retail::pickCamera,&Pick,originalPick)||
+       !Hook(nj::pin::NewRunPage.rva,&Page,originalPage)||!Hook(nj::pin::NewRunStep.rva,&Step,originalStep)||
+       !Hook(start_boundary::SetterRva,&RunInfo,originalSetter)||!Hook(settings_pin::SeedNative.rva,&SeedHook,seed)||
+       !Hook(encounter_start_pin::CurrentSymbol.rva,&Symbol,symbol)||!Hook(encounter_start_pin::Send.rva,&Broadcast,broadcast)||
+       !Hook(PotentialMeleeTarget.rva,&MeleeTarget<false>,originalPotentialTarget)||!Hook(CurrentMeleeTarget.rva,&MeleeTarget<true>,originalCurrentTarget)||
+       !Hook(0x104ce50,&ChooseFirstHub,first)||!Hook(0x104be10,&StorePairedHub,store))return false;
+    originalFirstHub=first;originalStoreHub=store;originalSymbol=symbol;originalBroadcast=broadcast;originalSeed=seed;
+    nj::ui::pageFunction=originalPage;
+    nj::ui::readJoinDifficulty=[](std::uint64_t ticket,nj::lobby_difficulty::Values& out){
+        std::lock_guard lock(nj::shared.mutex);
+        const auto& flow=nj::shared.flow;
+        if(!flow.Client()||!flow.Paired()||flow.Attempt()!=ticket||flow.State()!=nj::Stage::ConfirmingRun)return false;
+        const auto rules=activeRules.load();
+        const auto board=nj::network.PendingBoard();
+        if(!rules||!board||!nj::shared.rulesMatch||RulesId(*rules)!=nj::shared.other.rules)return false;
+        return nj::lobby_difficulty::FromHost(nj::shared.hostType,rules.get(),&board->settings,out);
+    };
+    return true;
+}
+#include "session.inl"
+DWORD WINAPI RunWorker(void* module) {
+    try {
+        const auto folder=std::filesystem::path(boundary_support::ModulePath(static_cast<HMODULE>(module))).parent_path();
+        statusPath=folder/L"NoReturnStandalone.status.json";
+        tw_player_root_commit::ReadCopyPassOption((folder/L"NoReturnStandalone.ini").c_str());
+        const auto game=GetModuleHandleW(nullptr);
+        gameBase=reinterpret_cast<std::uintptr_t>(game);
+        const auto imageHash=boundary_support::FileHash(boundary_support::ModulePath(game));
+        if(imageHash!=retail::gameHash){State("unsupported_game");return 0;}
+        // File presence also covers competing ASIs that the loader has not initialized yet.
+        const auto gameDir=std::filesystem::path(boundary_support::ModulePath(game)).parent_path();
+        for(const auto* conflict:{L"T2R.ModClient.asi",L"NoReturnOnline.asi",L"NoReturnEncounterJoin.asi",L"CoopControl.asi"}) {
+            if(GetModuleHandleW(conflict)){State("use_standalone_game_profile");return 0;}
+            for(const auto* dir:{L"",L"scripts",L"plugins",L"update"})
+                if(std::filesystem::exists(gameDir/dir/conflict)){State("use_standalone_game_profile");return 0;}
+        }
+        const auto captureError=freeze::Start(folder,folder/freeze::HelperName,static_cast<HMODULE>(module));
+        if(captureError)host_hang::watchdog.WorkerError(captureError);
+        WSADATA sockets{};
+        if(WSAStartup(MAKEWORD(2,2),&sockets)){State("winsock_failed");return 0;}
+        const auto marker=folder/L"NoReturnStandalone.practice";
+        std::ifstream profile(marker,std::ios::binary);std::string flag;std::getline(profile,flag);
+        if(!flag.empty()&&flag.back()=='\r')flag.pop_back();
+        const bool withPractice=flag=="gas-station-single-runner-v1"||flag=="gas-station-single-runner-r13";
+        nj::practiceProfile=withPractice;
+        std::error_code packError;
+        runner_approach::enabled.store(!withPractice && std::filesystem::is_regular_file(
+            gameDir/L"mods"/L"NoReturn-Standalone-Jackson-One-Runner-v0.1.psarc",packError),std::memory_order_relaxed);
+        const auto dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(gameBase);
+        const auto nt=reinterpret_cast<const IMAGE_NT_HEADERS64*>(gameBase+dos->e_lfanew);
+        runner_trace::Configure(folder/L"NoReturnStandalone.diagnostics",nt->OptionalHeader.SizeOfImage,withPractice);
+        join_flow::WindowConfig cfg;cfg.window=true;cfg.codeOff=true;cfg.host=true;cfg.bridgePort=28771;
+        auto bind=MakeAddress(L"0.0.0.0",static_cast<unsigned>(cfg.bridgePort)+1);
+        Udp udp(bind);
+        if(!nj::network.Start(cfg)){State("join_port_unavailable");return 0;}
+        if(!Prepare(gameBase,withPractice,imageHash)){State("retail_binding_refused");return 0;}
+        r97_players::InitializeFaceStreams(gameDir);
+        if(MH_EnableHook(MH_ALL_HOOKS)!=MH_OK){MH_DisableHook(MH_ALL_HOOKS);State("hook_enable_failed");return 0;}
+        nj::shared.menuHooks=true;nj::shared.prepared=true;nj::shared.ready=true;callbacksReady=true;
+        NetworkLoop(udp);
+    } catch(const std::exception&) {
+        r21_combat_coordinator::admission.Clear();callbacksReady=false;State("standalone_runtime_error");
+    }
+    return 0;
+}
+}
+BOOL APIENTRY DllMain(HMODULE self,DWORD reason,LPVOID) {
+    if(reason==DLL_PROCESS_ATTACH){
+        DisableThreadLibraryCalls(self);
+        if(const auto worker=CreateThread(nullptr,0,&standalone::RunWorker,self,0,nullptr))CloseHandle(worker);
+    }
+    return TRUE;
+}

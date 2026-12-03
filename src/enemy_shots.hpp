@@ -1,0 +1,164 @@
+#pragma once
+#include "r20_awareness_state.hpp"
+#include <deque>
+#include <sstream>
+
+namespace standalone::enemy_shots {
+using Id=std::uint64_t;
+using Binding=r20_awareness::Binding;
+using Target=r20_awareness::Target;
+using Link=nr_enemy::Link;
+using Vec=std::array<float,3>;
+enum class Player : unsigned { Host, Guest, World };
+struct Shot {
+    Id weapon{};
+    Player player{Player::World};
+    Vec aim{},anchor{},direction{};
+    bool hasAim{},hasAnchor{},hasDirection{},trackTarget{};
+    std::array<std::uint32_t,2> counts{};
+    std::array<float,7> tuning{};
+    std::uint32_t flags{};
+    bool Valid()const{
+        const auto finite=[](const auto& values){
+            return std::all_of(values.begin(),values.end(),[](float v){return std::isfinite(v)&&std::abs(v)<=1000000.f;});
+        };
+        return weapon&&player<=Player::World&&finite(aim)&&finite(anchor)&&finite(direction)&&finite(tuning)&&
+            (!hasAnchor||(player==Player::Guest&&hasAim))&&(!trackTarget||player!=Player::World)&&
+            (hasAim||aim==Vec{})&&(hasAnchor||anchor==Vec{})&&(hasDirection||direction==Vec{})&&!(flags&0xfffe0000u);
+    }
+};
+inline Vec Aim(const Shot& shot,const std::optional<Vec>& here,float& moved){
+    moved=0;
+    if(!shot.hasAim||shot.player!=Player::Guest||!shot.hasAnchor||!here||(!shot.anchor[0]&&!shot.anchor[2]))return shot.aim;
+    Vec adjusted{};float distance2{};
+    for(unsigned i=0;i<3;++i){const float delta=(*here)[i]-shot.anchor[i];distance2+=delta*delta;adjusted[i]=shot.aim[i]+delta;}
+    if(!std::isfinite(distance2)||distance2>=16.f)return shot.aim;
+    moved=std::sqrt(distance2);return adjusted;
+}
+struct Note {
+    Link link{};Target enemy{};Id shot{},weapon{},order{};
+    Player player{};const char* action{};float moved{};bool emitted{};unsigned nativeCalls{};
+};
+class Journal {
+    std::mutex mutex_;std::array<Note,160> rows_{};Id count_{};
+public:
+    void Add(Note r){
+        std::lock_guard lock(mutex_);r.order=++count_;rows_[(count_-1)%rows_.size()]=r;
+    }
+    std::string Json(){
+        std::array<Note,160> copy;Id end{};
+        {std::lock_guard lock(mutex_);copy=rows_;end=count_;}
+        const Id begin=end>copy.size()?end-copy.size():0;
+        std::ostringstream out;out<<"{\"total\":"<<end<<",\"events\":[";
+        for(auto i=begin;i<end;++i){
+            const auto& r=copy[i%copy.size()];if(i!=begin)out<<',';
+            out<<"{\"order\":"<<r.order<<",\"hostBoot\":"<<r.link.hostBoot<<",\"guestBoot\":"<<r.link.joinBoot
+               <<",\"run\":"<<r.link.run<<",\"encounter\":"<<r.link.encounter<<",\"spawner\":"<<r.enemy.spawner
+               <<",\"occurrence\":"<<r.enemy.ordinal<<",\"hostId\":"<<r.enemy.hostId<<",\"guestId\":"<<r.enemy.guestId
+               <<",\"shot\":"<<r.shot<<",\"weapon\":"<<r.weapon<<",\"targetPlayer\":"<<static_cast<unsigned>(r.player)
+               <<",\"event\":\""<<r.action<<"\",\"aimMovedM\":"<<r.moved<<",\"emitted\":"<<(r.emitted?"true":"false")<<",\"nativeCalls\":"<<r.nativeCalls<<"}";
+        }
+        out<<"]}";return out.str();
+    }
+};
+inline Journal journal;
+using Ticket=r20_awareness::ShotTicket;
+struct Event {Id serial{},at{};Binding binding{};Ticket proof{};Shot shot{};};
+inline constexpr Id LifeMs=1500,RetryMs=65;
+inline constexpr unsigned Header=40,Body=130,Mac=32;
+inline bool Marker(std::span<const std::uint8_t> data){return data.size()>=4&&std::memcmp(data.data(),"NES1",4)==0;}
+inline void Write(nr_enemy::pose::Out& out,const Event& e,Id age){
+    const auto& target=e.binding.target;const auto& s=e.shot;
+    out.Put(target.spawner,8);out.Put(target.ordinal,2);out.Put(target.hostId,8);out.Put(target.guestId,8);
+    out.Put(e.proof.origin,8);out.Put(e.proof.ticket,8);out.Put(age,2);out.Put(s.weapon,8);out.Put(static_cast<unsigned>(s.player),1);
+    out.Put(unsigned(s.hasAim)|(unsigned(s.hasAnchor)<<1)|(unsigned(s.hasDirection)<<2)|(unsigned(s.trackTarget)<<3),1);
+    for(const auto& vec:{s.aim,s.anchor,s.direction})for(float v:vec)out.F32(v);
+    for(auto v:s.counts)out.Put(v,4);
+    for(float v:s.tuning)out.F32(v);
+    out.Put(s.flags,4);
+}
+inline bool Read(nr_enemy::pose::In& in,Event& e,Id now){
+    auto& t=e.binding.target;auto& s=e.shot;
+    t.spawner=in.Get(8);t.ordinal=static_cast<std::uint16_t>(in.Get(2));t.hostId=in.Get(8);t.guestId=in.Get(8);
+    e.proof={in.Get(8),in.Get(8)};const auto age=in.Get(2);if(age>=LifeMs||age>=now)return false;e.at=now-age;
+    s.weapon=in.Get(8);s.player=static_cast<Player>(in.Get(1));const auto bits=in.Get(1);
+    s.hasAim=(bits&1)!=0;s.hasAnchor=(bits&2)!=0;s.hasDirection=(bits&4)!=0;s.trackTarget=(bits&8)!=0;
+    for(auto* vec:{&s.aim,&s.anchor,&s.direction})for(auto& v:*vec)v=in.F32();
+    for(auto& v:s.counts)v=static_cast<std::uint32_t>(in.Get(4));
+    for(auto& v:s.tuning)v=in.F32();
+    s.flags=static_cast<std::uint32_t>(in.Get(4));
+    return bits<16&&t&&e.proof.origin&&e.proof.ticket&&s.Valid()&&in.ok;
+}
+class Channel {
+    std::mutex mutex_;Link route_{};Id scope_{},next_{},accepted_{},ack_{},lastSent_{};
+    std::deque<Event> pending_;
+    bool Select(const Link& link,Id scope,Id now){
+        if(!scope||scope<scope_||!link.Fresh(now))return false;
+        if(scope!=scope_){
+            route_=link;scope_=scope;pending_.clear();accepted_=ack_=lastSent_=0;
+        }
+        return route_.Same(link)&&route_.host==link.host;
+    }
+    void Expire(const Link& l,Id now){
+        while(!pending_.empty()&&LocalObservationAge(now,pending_.front().at)>=LifeMs){
+            const auto& e=pending_.front();
+            journal.Add({l,e.binding.target,e.serial,e.shot.weapon,0,e.shot.player,"shot-expired"});
+            pending_.pop_front();lastSent_=0;
+        }
+    }
+public:
+    Id Publish(const Link& l,Id scope,Id now,const Binding& b,const Shot& s,Ticket proof={}){
+        if(!l.host||!b.Valid(true)||!s.Valid())return 0;
+        std::lock_guard lock(mutex_);if(!Select(l,scope,now))return 0;Expire(l,now);
+        if(pending_.size()>=128||next_==UINT64_MAX)return 0;
+        pending_.push_back({++next_,now,b,proof,s});return next_;
+    }
+    template<class Sign,class Tx,class Lookup> void Send(const Link& l,Id scope,Id now,Sign sign,Tx tx,Lookup lookup){
+        Event e{};Id serial{},age{};
+        {
+            std::lock_guard lock(mutex_);if(!Select(l,scope,now))return;Expire(l,now);
+            if(l.host){
+                if(pending_.empty()||(lastSent_&&LocalObservationAge(now,lastSent_)<RetryMs))return;
+                auto& first=pending_.front();if(!first.proof.ticket)first.proof=lookup(first.binding);
+                if(!first.proof.ticket)return;
+                lastSent_=now;e=first;serial=e.serial;age=LocalObservationAge(now,e.at);
+            }else{serial=std::exchange(ack_,0);if(!serial)return;}
+        }
+        nr_enemy::pose::Out out;out.Put(0x3153454e,4);out.Put(1,1);out.Put(l.host,1);out.Put(0,2);
+        out.Put(l.hostBoot,8);out.Put(l.joinBoot,8);out.Put(l.run,4);out.Put(l.encounter,4);out.Put(serial,8);
+        if(l.host)Write(out,e,age);
+        auto mac=sign(std::span<const std::uint8_t>(out.bytes));out.bytes.insert(out.bytes.end(),mac.begin(),mac.end());
+        tx(std::span<const std::uint8_t>(out.bytes));
+    }
+    template<class Verify,class Lookup> bool Receive(std::span<const std::uint8_t> data,const Link& l,Id scope,Id now,Verify verify,Lookup lookup){
+        if(!Marker(data))return false;
+        if(!l.Fresh(now)||data.size()!=Header+Mac+(l.host?0:Body))return true;
+        const auto payload=data.first(data.size()-Mac);
+        if(!verify(payload,data.last(Mac)))return true;
+        nr_enemy::pose::In in{payload};in.Get(4);
+        if(in.Get(1)!=1||in.Get(1)!=unsigned(!l.host)||in.Get(2)||in.Get(8)!=l.hostBoot||in.Get(8)!=l.joinBoot||
+           in.Get(4)!=l.run||in.Get(4)!=l.encounter)return true;
+        Event e;e.serial=in.Get(8);if(!e.serial||(!l.host&&!Read(in,e,now))||!in.ok||in.at!=payload.size())return true;
+        std::lock_guard lock(mutex_);if(!Select(l,scope,now))return true;Expire(l,now);
+        if(l.host){
+            if(!pending_.empty()&&pending_.front().serial==e.serial){pending_.pop_front();lastSent_=0;}
+        }else if(e.serial==accepted_)ack_=e.serial;
+        else if(e.serial>accepted_&&pending_.size()<128){
+            const auto local=lookup(e.binding.target,e.proof);
+            if(!local||!local->Valid(false)||local->target!=e.binding.target)return true;
+            e.binding=*local;pending_.push_back(e);ack_=accepted_=e.serial;
+        }
+        return true;
+    }
+    std::optional<Event> Front(const Link& l,Id scope,Id now){
+        std::lock_guard lock(mutex_);if(l.host||!Select(l,scope,now))return {};Expire(l,now);
+        return pending_.empty()?std::nullopt:std::optional<Event>(pending_.front());
+    }
+    bool Consume(const Link& l,Id scope,Id serial,Id now){
+        std::lock_guard lock(mutex_);if(l.host||!Select(l,scope,now))return false;Expire(l,now);
+        if(pending_.empty()||pending_.front().serial!=serial)return false;
+        pending_.pop_front();return true;
+    }
+};
+inline Channel channel;
+}

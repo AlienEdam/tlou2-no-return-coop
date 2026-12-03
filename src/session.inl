@@ -1,0 +1,311 @@
+// Two channels share the authenticated, per-attempt key. The control channel
+// owns character selection and board pages. The run channel owns rules and starts.
+struct BoardReader {
+    boundary_graph::Graph graph{};
+    world_import::Target target{};
+    std::string canonical;
+    Digest digest{};
+    BoardState Inspect(const LiveRun& run) {
+        BoardState state{};run_settings::Board board;
+        auto read=BytesRead;
+        run_settings::Inspect(read,gameBase,run.structure,run.settings,graph,target,board);
+        if(board.capture==boundary_graph::Error::None&&board.portable&&DigestFromHex(board.sha256,state.digest)) {
+            state.known=true;state.encounters=board.encounters;
+            canonical=std::move(board.text);digest=state.digest;
+        }
+        return state;
+    }
+};
+std::shared_ptr<const HostRules> HostOffer(const LiveRun& run) {
+    const auto before=NowContext();
+    if(!before.readable||before.installedStructure!=run.structure)return {};
+    run_settings::CustomReport report;auto read=BytesRead;
+    run_settings::ReadCustom(read,gameBase,report);
+    auto rules=std::make_shared<HostRules>();
+    if(!report.region||NowContext()!=before||!BuildRules(run.settings.seed,run.settings.mode,run.key[1],before.preset,before.axes,
+        report.regionBytes,report.choiceBytes,report.choiceCount,*rules))return {};
+    return rules;
+}
+void NetworkLoop(Udp& udp) {
+    freeze::Thread(freeze::Role::Network);
+    NetCounters counters;
+    FrameCost frameCost;
+    entry_wait::Controller entryBarrier;
+    auto reader=std::make_unique<BoardReader>();
+    BoardCache cache;BoardKey offerKey{};
+    std::shared_ptr<const HostRules> offer,received;
+    std::optional<Signer> signer;
+    std::unique_ptr<Session> session;
+    Address peer{};
+    std::uint32_t epoch{},seenStart{};
+    std::uint64_t lastReport{},offerAt{},offerId{},receivedId{};
+    unsigned reportedStart{};
+    Role role=Role::Host;
+    bool traceWasPresent=false,lastTraceHost=false;
+    std::jthread diagnosticWorker;
+    try {
+        diagnosticWorker=std::jthread([folder=statusPath.parent_path()](std::stop_token stop){
+            try {host_hang::watchdog.Run(stop,folder,nj::native::PauseState);}
+            catch(const std::exception&){host_hang::watchdog.WorkerError(ERROR_UNHANDLED_EXCEPTION);}
+        });
+    } catch(const std::system_error& error) {
+        host_hang::watchdog.WorkerError(static_cast<DWORD>(error.code().value()));
+    }
+    for(;;) {
+        const auto now=GetTickCount64();
+        host_hang::journal.networkBeat.store(now,std::memory_order_relaxed);
+        nj::network.Before(now);
+        join_flow::PairingView view;
+        const auto nextRole=nj::network.Client()?Role::Join:Role::Host;
+        const bool readPairing=join_flow::ReadPairing(&NoReturnJoinPairing,view);
+        if(!readPairing||!view.paired)r21_combat_coordinator::admission.Clear();
+        if(readPairing&&(!session||view.epoch!=epoch||role!=nextRole)) {
+            freeze::Encounter(0,now);
+            host_hang::journal.SetEncounter(0,now);
+            r21_combat_coordinator::admission.Clear();
+            epoch=view.epoch;role=nextRole;joinRole=role;signer.reset();peer={};
+            guest_combat::Clear();enemies::Clear();enemies::Configure(role==Role::Host);
+            received.reset();activeRules.store({});offer.reset();offerKey={};offerAt=offerId=receivedId=0;
+            seenStart=hooks.posted.count.load();hooks.latch.Cancel();actors::encounterStart=0;
+            session=std::make_unique<Session>(role,RandomBoot());
+            if(view.paired&&view.peerIp&&view.peerBridgePort&&view.peerBridgePort<=65533) {
+                peer.value.sin_family=AF_INET;peer.value.sin_port=htons(static_cast<u_short>(view.peerBridgePort+1));
+                peer.value.sin_addr.s_addr=htonl(view.peerIp);
+                if(peer.Private()){signer.emplace(view.key);enemies::Pair(view.key);guest_combat::channel.Pair(view.key);host_wounds::channel.Pair(view.key);}
+            }
+        }
+        const bool shotPair=readPairing&&view.paired&&signer&&session&&session->PeerPresent(now)&&!session->SameRole();
+        const bool shotHost=role==Role::Host;
+        player_shots::channel.SetContext(shotPair?nj::network.PlayerShotContext(shotHost?session->Boot():session->PeerBoot(),
+            shotHost?session->PeerBoot():session->Boot(),shotHost,now):player_shots::Context{},now);
+        if(!session){Sleep(20);continue;}
+        const auto run=ReadRun();
+        auto inspect=[&]{return reader->Inspect(run);};
+        auto fresh=[&]{return cache.Update(now,run.live,run.key,true,inspect);};
+        cache.Update(now,run.live,run.key,false,inspect);
+        if(role==Role::Host) {
+            if(!run.live){offer.reset();offerKey={};offerAt=offerId=0;}
+            else if((!offer||offerKey!=run.key)&&now-offerAt>=250){
+                offerAt=now;offer=HostOffer(run);offerId=offer?RulesId(*offer):0;offerKey=run.key;
+            }
+            if(session->RulesId()!=offerId)session->OfferRules(offerId);
+        }
+        if(signer) {
+            const auto posted=hooks.posted.count.load();
+            if(role==Role::Host&&posted!=seenStart) {
+                std::lock_guard lock(postedMutex);
+                seenStart=posted;
+                session->BeginStart(hooks.posted.index.load(),hooks.posted.reroute.load(),postedBoard,hooks.posted.tick.load());
+            }
+            auto send=[&](std::span<const std::uint8_t> data){return udp.Send(peer,data);};
+            auto rules=[&](const HostRules& r){
+                // A signed retransmission belongs to the same in-flight board import.
+                if(!received||*received!=r){received=std::make_shared<HostRules>(r);receivedId=RulesId(r);}
+            };
+            hooks.latch.SignedSession(nj::shared.signedStartRequired.load());
+            const auto seq=session->CurrentSeq();
+            Progress progress{seq,seq!=0&&nj::network.LocalScene()==nj::Scene::Encounter,0};
+            enemies::Link(*session,now,run.live);guest_combat::Link(now);
+            auto extra=[&](std::span<const std::uint8_t> wire,const sockaddr_in& from){
+                return guest_combat::channel.Receive(wire,now)||host_wounds::channel.Receive(wire,now)||enemies::Receive(wire,from,peer,now);
+            };
+            Pump(udp,*signer,peer,*session,role==Role::Join?&hooks.latch:nullptr,counters,now,run.live,cache.Now(),fresh,send,progress,offer.get(),rules,&enemies::book,nullptr,extra);
+            enemies::Link(*session,now,run.live);guest_combat::Link(now);
+            enemies::Send(now,send);guest_combat::channel.Flush(now,send);host_wounds::channel.Flush(now,send);
+            if(role==Role::Join)activeRules.store(session->RulesCurrent()?received:nullptr);
+            actors::encounterStart=session->CurrentSeq();
+        } else {
+            std::array<std::uint8_t,2048> discard{};sockaddr_in sender{};
+            for(unsigned n=0;n<32&&udp.Receive(sender,discard)>=0;++n){}
+        }
+        const auto current=role==Role::Host?offer:activeRules.load();
+        const bool present=signer&&session->PeerPresent(now)&&!session->SameRole();
+        const bool tracePresent=readPairing&&view.paired&&present;
+        tw_player_native::TraceSession(tracePresent,role==Role::Host,role==Role::Host?session->Boot():session->PeerBoot(),
+                                      role==Role::Host?session->PeerBoot():session->Boot());
+        if(tracePresent)lastTraceHost=role==Role::Host;
+        // Timestamp the genuine peer message and identify the local encounter independently of startup capacity.
+        const bool inEncounter=session->CurrentSeq()!=0&&nj::shared.actorAllowed.load(std::memory_order_acquire)&&
+            nj::network.LocalScene()==nj::Scene::Encounter;
+        const auto hostEncounter=inEncounter&&role==Role::Host&&readPairing&&view.paired&&signer?
+            (static_cast<std::uint64_t>(epoch)<<32)|session->CurrentSeq():0;
+        if(readPairing||!inEncounter||role!=Role::Host){
+            freeze::Encounter(hostEncounter,now);
+            host_hang::journal.SetEncounter(hostEncounter,now);
+        }
+        r21_combat_coordinator::admission.Observe(role==Role::Host,readPairing&&view.paired&&present,
+            role==Role::Host?session->Boot():session->PeerBoot(),role==Role::Host?session->PeerBoot():session->Boot(),
+            session->PeerSeen(),now,inEncounter?session->CurrentSeq():0u);
+        join_flow::pairing.Friend(present,now);
+        const auto currentId=role==Role::Host?offerId:receivedId;
+        nj::network.After(now,run.live,current!=nullptr,current?static_cast<int>(current->mode):-1,current?currentId:0,
+            cache.Now().known,cache.Now().digest,present,cache.Now().known&&reader->digest==cache.Now().digest?reader->canonical:std::string_view{});
+        entry_wait::Service(entryBarrier,now,epoch,*session,signer.has_value());
+        if(now-lastReport>=1000||reportedStart!=startRevision.load()||(traceWasPresent&&!tracePresent)) {
+            reportedStart=startRevision.load();
+            lastReport=now;
+            runner_trace::Flush(now);
+            freeze::Thread(freeze::Role::Status);
+            host_hang::journal.statusBegin.store(GetTickCount64(),std::memory_order_relaxed);
+            if(role==Role::Host)host_frame::journal.Status(true,host_frame::Now);
+            std::ostringstream out;
+            const auto coordinator=r21_combat_coordinator::Counts();
+            auto writeRows=[&out](const auto& rows){
+                out<<"{\"first\":"<<rows.first<<",\"second\":"<<rows.second
+                   <<",\"firstWithPartner\":"<<rows.firstWithPartner<<",\"secondIsPartner\":"<<rows.secondIsPartner
+                   <<",\"secondEligible\":"<<rows.secondEligible<<",\"widthOne\":"<<rows.widthOne
+                   <<",\"widthTwo\":"<<rows.widthTwo<<",\"width64\":"<<rows.width64<<"}";
+            };
+            frameCost.Observe(now,nj::shared.frames.load(),present&&nj::shared.actorAllowed.load());
+            out<<"{\"build\":\"standalone-r215\",\"state\":\"running\",\"nativeGameplayValidated\":false,\"join\":"<<nj::network.Status()
+               <<",\"role\":\""<<(role==Role::Host?"host":"guest")<<"\",\"runLive\":"<<(run.live?"true":"false")
+               <<",\"encounterSequence\":"<<session->CurrentSeq()<<",\"startsSeen\":"<<hooks.posted.count
+               <<",\"startsSentToGame\":"<<hooks.latch.Sends()<<",\"boardImport\":"<<boardImport<<",\"boardReason\":"<<boardReason
+               <<",\"seedRules\":{\"forced\":"<<hooks.rules.seedForced<<",\"applied\":"<<hooks.rules.applied
+               <<",\"refused\":"<<hooks.rules.notApplied<<",\"reason\":\""<<ApplyReasonName(hooks.rules.reason.load())
+               <<"\",\"requestedSeed\":"<<hooks.rules.lastSeedAsked<<",\"usedSeed\":"<<hooks.rules.lastSeedUsed<<"}"
+               <<",\"activeDifficulty\":{\"changes\":"<<r16_difficulty::changes<<",\"refusals\":"<<r16_difficulty::refusals
+               <<",\"previous\":"<<r16_difficulty::previous<<",\"requested\":"<<r16_difficulty::requested
+               <<",\"observed\":"<<r16_difficulty::observed<<"},\"lobbySettings\":";
+            lobbyComparison.Write(out);
+            out<<",\"actorScriptFrames\":"<<actors::scripts<<",\"posesApplied\":"<<actors::posesApplied<<",\"actorRefusals\":"<<actors::refused
+               <<",\"cleanupRequests\":"<<actors::cleanupRequests<<",\"startWaits\":"<<startWaits<<",\"readyLocal\":"<<readySequence
+               <<",\"readyPeer\":"<<peerReadySequence<<",\"startsAfterPosePause\":"<<startIssued<<",\"startTimeouts\":"<<startTimeouts<<",\"travelRemovalWaits\":"<<travelRemovalWaits
+               <<",\"partnerRebinds\":"<<actors::travelRebinds<<",\"levelReleasedPartners\":"<<actors::engineReleases
+               <<",\"partnerBuddyNavigationSkipped\":"<<navigation::buddySkipped<<",\"partnerNavigationSkipped\":"<<navigation::playerSkipped
+               <<",\"entryBarrier\":"<<entryBarrier.Json(now)
+               <<",\"partnerWait\":"<<partner_wait::counters.Json()<<",\"localBody\":"<<body_read::local.Json()
+               <<",\"nativePlayerSecondary\":"<<animation::native_secondary::Status()
+               <<",\"playerMovement\":"<<animation::MovementStatus()<<",\"enemies\":"<<enemies::Status()
+               <<",\"guestEnemyHits\":"<<guest_combat::Status()<<",\"meleeContacts\":"<<r17_contact::Status()
+               <<",\"guestOffGuard\":"<<r20_off_guard::Status()
+               <<",\"hostEnemyEvaluation\":"<<r21_enemy_evaluation::Stats()
+               <<",\"hostCandidateSearch\":"<<r22_enemy_candidates::Stats()
+               <<",\"hostCandidateClips\":"<<r23_enemy_clip_checks::Stats()
+               <<",\"hostEnemyMeleeEvents\":"<<r24_enemy_events::Stats()
+               <<",\"hostDefenderPreparation\":"<<r25_defender_snapshot::Stats()
+               <<",\"hostPartnerMeleeProbe\":"<<r25_partner_probe::Stats()
+               <<",\"physicalMeleePlacementReady\":"<<(PhysicalMeleePlacementReady()?"true":"false")
+               <<",\"infectedNativeMeleeDraw\":"<<infected_melee_draw::Status()
+               <<",\"dodgeTargetsReplaced\":"<<player_dodge::dodgeTargetsReplaced.load()
+               <<",\"dodgeTargetReplacementRefusals\":"<<player_dodge::dodgeTargetReplacementRefusals.load()
+               <<",\"lastDodgeTargetReplacementRefusal\":\""
+               <<([]{const auto reason=player_dodge::lastDodgeTargetReplacementRefusal.load();return reason?reason:"";})()<<'"'
+               <<",\"dodgeCallbackTargetsKept\":"<<player_dodge::dodge_callback::dodgeCallbackTargetsKept.load()
+               <<",\"dodgeCallbackAgreed\":"<<player_dodge::dodge_callback::dodgeCallbackAgreed.load()
+               <<",\"dodgeCallbackNull\":"<<player_dodge::dodge_callback::dodgeCallbackNull.load()
+               <<",\"dodgeEventRetargetsInScope\":"<<player_dodge::dodge_callback::dodgeEventRetargetsInScope.load()
+               <<",\"dodgeScopeRefusals\":"<<player_dodge::dodge_callback::dodgeScopeRefusals.load()
+               <<",\"lastDodgeScopeRefusal\":\""<<player_dodge::dodge_callback::LastRefusal()<<'"'
+               <<",\"unsignedInfectedFinishersDeferred\":"<<player_dodge::unsignedInfectedFinishersDeferred.load()
+               <<",\"partnerContinuationRepairs\":"<<player_dodge::continuationsRepaired.load()
+               <<",\"partnerContinuationRefusals\":"<<player_dodge::continuationsRefused.load()
+               <<",\"partnerContinuationsAfterDeath\":"<<player_dodge::deadTargetContinuations.load()
+               <<",\"remoteMeleeCamera\":"<<r26_melee_camera::Stats()
+               <<",\"partnerMeleeLookLock\":"<<partner_melee_camera::Stats()
+               <<",\"partnerGrabPrompt\":"<<partner_grab_prompt::Stats()
+               <<",\"stunnedRunnerPrompt\":"<<stunned_runner_prompt::Stats()
+               <<",\"playerHitFeedback\":"<<player_feedback::journal.Json()
+               <<",\"bystanderPairFrames\":"<<bystander::native::Status()
+               <<",\"absorbedExceptionSites\":"<<freeze::SiteTotalsJson()
+        <<",\"runnerOwnerContactSelections\":"<<victim_roots::ownerContactDecisions.Json()
+               <<",\"runnerStrikeBindings\":"<<victim_roots::runnerBindings.Json()
+               <<",\"enemyWeapons\":"<<enemy_weapons::journal.Json()
+               <<",\"enemyGunfire\":"<<enemy_shots::journal.Json()
+               <<",\"playerGunfire\":"<<player_shots::channel.Status()<<player_throw_native::StatusFields()
+               <<",\"molotovImpacts\":"<<player_throw_impact::Status()
+               <<",\"flamethrower\":"<<player_fire_flame::Status()
+               <<",\"staticBulletImpacts\":"<<player_shot_surface::Status()
+               <<",\"dodgeChallengeObservationReady\":"<<(dodge_challenge::installed?"true":"false")
+               <<",\"dodgeChallengeCredits\":"<<dodge_challenge::credits.Json()
+               <<",\"assaultTimers\":"<<assault_clock::clocks.Json()
+               <<",\"assaultWaves\":"<<assault_waves::journal.Json()
+               <<",\"encounterOutcome\":"<<encounter_outcome::journal.Json()
+        <<",\"assaultDirector\":"<<assault_director::director.Json()
+               <<",\"assaultManagerBindings\":"<<assault_director::script::overlay.activated.load()
+               <<",\"assaultManagerRefusals\":"<<assault_director::script::overlay.refused.load()
+               <<",\"assaultManagerReady\":"<<(assault_director::managerReady.load()?"true":"false")
+               <<",\"hostCandidateLeaves\":"<<r24_enemy_leaves::Stats()
+               <<",\"combatCoordinator\":{\"stockDefaultObserved\":"<<coordinator.stockOne<<",\"hostTwo\":"<<coordinator.hostTwo
+               <<",\"beforePairTwo\":"<<coordinator.beforePairTwo<<",\"guestTwo\":"<<coordinator.guestTwo
+               <<",\"afterPairTwo\":"<<coordinator.afterPairTwo<<",\"alternateModeObserved\":"<<coordinator.stockAlternate
+               <<",\"cursorTwo\":"<<coordinator.cursorTwo<<",\"cursorWidth\":"<<coordinator.cursorWidth
+               <<",\"cursorMissing\":"<<coordinator.cursorMissing<<",\"cursorAccessor\":"<<coordinator.cursorAccessor
+               <<",\"cursorChanged\":"<<coordinator.cursorChanged<<",\"cursorUnknownGame\":"<<coordinator.cursorUnknownGame
+               <<",\"indexTwoValidated\":"<<coordinator.indexTwoValidated<<",\"indexTwoRefused\":"<<coordinator.indexTwoRefused
+               <<",\"cursorOwnership\":"<<coordinator.cursorOwnership<<",\"startupRegistry\":{\"readable\":"
+               <<(coordinator.startupRegistry.readable?"true":"false")<<",\"managerPresent\":"<<(coordinator.startupRegistry.managerPresent?"true":"false")
+               <<",\"declared\":"<<coordinator.startupRegistry.declared<<",\"inspected\":"<<coordinator.startupRegistry.inspected
+               <<",\"one\":"<<coordinator.startupRegistry.one<<",\"two\":"<<coordinator.startupRegistry.two
+               <<",\"extended\":"<<coordinator.startupRegistry.extended<<",\"unresolved\":"<<coordinator.startupRegistry.unresolved<<"}"
+               <<",\"hostRows\":";writeRows(coordinator.hostRows);out<<",\"guestRows\":";writeRows(coordinator.guestRows);
+            out<<"},\"pairedMelee\":"<<paired_melee::channel.Status()
+               <<",\"runnerPractice\":"<<practice::Status()
+               <<",\"runnerTrace\":"<<runner_trace::Status()
+               <<",\"equipment\":{\"lastResult\":"<<static_cast<unsigned>(equipment::lastResult.load())<<",\"confirmed\":"<<equipment::confirmed
+               <<",\"grants\":"<<equipment::grants<<",\"draws\":"<<equipment::draws<<",\"holsters\":"<<equipment::holsters
+               <<",\"contextFault\":"<<(equipment::contextFault.load()?"true":"false")<<"}"
+               <<",\"partnerMovesFollowed\":"<<navigation::partnerMoves<<",\"partnerNavigationCachesDropped\":"<<navigation::cachesDropped
+               <<",\"missingCameraHudRoots\":"<<hud::missingCameraRoots<<",\"localHudCleanupsPrevented\":"<<hud::cleanupPreserved
+               <<",\"emptyLandingSelections\":"<<std::atomic_ref(emptyLandingSelections).load()
+               <<",\"missingInteractionReceivers\":"<<std::atomic_ref(StandaloneMissingPrompts).load()
+               <<",\"emptyLayerPlaybackQueries\":"<<std::atomic_ref(StandaloneEmptyLayerPlaybacks).load(std::memory_order_relaxed)
+               <<",\"emptyEncounterActorEntries\":"<<std::atomic_ref(StandaloneEmptyActorEntries).load()<<",\"missingWidgetRoots\":"<<hud::missingWidgetRoots
+               <<",\"movementStateFramesSent\":"<<tw_state::frames.stateSent<<",\"movementCmdFramesSent\":"<<tw_state::frames.commandsSent
+               <<",\"movementStateFramesReceived\":"<<tw_state::frames.stateReceived<<",\"movementCmdFramesReceived\":"<<tw_state::frames.commandsReceived
+               <<",\"movementFramesEvicted\":"<<tw_state::frames.dropped<<",\"movementOneWayMs\":"<<tw_state::frames.oneWayMs.load()
+               <<",\"animationCaptured\":"<<tw_state::frames.submitted<<",\"animationSent\":"<<tw_state::frames.commandsSent
+               <<",\"animationReceived\":"<<tw_state::frames.commandsReceived<<",\"animationApplied\":"<<animation::applied
+               <<",\"animationRigRefusals\":"<<animation::rigRejected<<",\"animationCaptureRefusals\":"<<animation::captureRefused<<",\"frameCost\":";
+            frameCost.Write(out);
+            if(role==Role::Host){out<<",\"hostFrameCosts\":";host_frame::journal.Write(out,GetTickCount64());}
+            if(role==Role::Host){out<<",\"hostHangWatchdog\":";host_hang::watchdog.WriteStatus(out);}
+            if(runner_approach::enabled.load(std::memory_order_relaxed))out<<",\"runnerApproach\":"<<runner_approach::journal.Json();
+            out<<",\"playerFaceStreams\":"<<r97_players::FaceStreamStatus();
+            out<<",\"playerRootOwnership\":"<<tw_player_root_owner::Status()<<",\"playerMovementTraceSummary\":"<<tw_trace::tape.Summary()<<"}";
+            const auto statusText=out.str();
+            if(role==Role::Host)host_frame::journal.Status(false,host_frame::Now);
+            host_hang::journal.statusEnd.store(GetTickCount64(),std::memory_order_relaxed);
+            Save(statusText);
+            std::string trace;
+            if(tw_trace::tape.TakeJson(trace,now,traceWasPresent&&!tracePresent)){
+                const std::string header=lastTraceHost?"host":"guest";
+                if(!SaveFile(statusPath.parent_path()/L"NoReturnStandalone.movement.json",
+                         "{\"build\":\"standalone-r215\",\"role\":\""+header+"\",\"playerMovementTrace\":"+trace+"}"))tw_trace::tape.RetrySave();
+            }
+        }
+        traceWasPresent=tracePresent;
+        const bool enemyActive=signer&&enemy_animation::nativeCommands&&enemies::worldActive.load(std::memory_order_relaxed);
+        // Use r97's per-frame publish/FD_READ wait. Keep board and encounter work on the normal pass.
+        const HANDLE published=enemyActive?r97_roots::FrameEvent():nullptr,readable=enemyActive?udp.ReadEvent():nullptr;
+        const HANDLE playerFrame=tw_state::Published(),playerSocket=nj::network.MovementReadEvent();
+        static const HANDLE timer=CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);
+        static bool armed=false;
+        const auto began=enemy_animation::Micros();
+        for(;;){
+            const auto elapsed=(enemy_animation::Micros()-began)/1000;
+            if(elapsed>=15)break;
+            HANDLE events[4]{};DWORD size{};
+            if(playerFrame)events[size++]=playerFrame;
+            if(playerSocket)events[size++]=playerSocket;
+            if(readable)events[size++]=readable;
+            if(published)events[size++]=armed&&timer?timer:published;
+            const auto left=static_cast<DWORD>(15-elapsed);
+            if(!size){Sleep(left);break;}
+            const auto wake=WaitForMultipleObjects(size,events,FALSE,left);
+            if(wake>=WAIT_OBJECT_0+size)break;
+            const auto signal=events[wake-WAIT_OBJECT_0];const auto at=GetTickCount64();
+            if(signal==playerFrame||signal==playerSocket){
+                nj::network.Before(at);
+            }else if(signal==readable){
+                udp.DrainFast([&](auto bytes,const sockaddr_in& from){return enemies::Receive(bytes,from,peer,at);});
+            }else{
+                if(signal==published&&timer){
+                    LARGE_INTEGER due{};due.QuadPart=-20000; // original r97 batches one frame for 2 ms
+                    if(SetWaitableTimer(timer,&due,0,nullptr,nullptr,FALSE)){armed=true;continue;}
+                }
+                armed=false;enemies::Send(at,[&](auto bytes){return udp.Send(peer,bytes);});
+            }
+        }
+    }
+}

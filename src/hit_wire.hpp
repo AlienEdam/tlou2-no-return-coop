@@ -1,0 +1,477 @@
+#pragma once
+#include "hit_types.hpp"
+#include "run-join/native-encounter-join/join_net.hpp"
+#include <variant>
+
+// Each stream authenticates a single direction for one paired spawn. The receiving
+// script thread settles the native outcome before sending an acknowledgment.
+namespace standalone::hits {
+using encounter_join::Digest;
+using Bytes=std::span<const std::uint8_t>;
+constexpr unsigned Payload=84;
+using Datagram=std::array<std::uint8_t,Payload+32>;
+using BulletDatagram=std::array<std::uint8_t,Payload+32+32>;
+using MeleeDatagram=std::array<std::uint8_t,Payload+40+32>;
+using WorldBulletDatagram=std::array<std::uint8_t,Payload+48+32>;
+using MeasuredImpactDatagram=std::array<std::uint8_t,Payload+56+32>;
+using HealthDatagram=std::array<std::uint8_t,Payload+8+32>;
+using HostWoundDatagram=std::array<std::uint8_t,Payload+20+32>;
+inline bool IsHostWound(Bytes w){return w.size()>=4&&w[0]=='N'&&w[1]=='H'&&w[2]=='H'&&w[3]=='9';}
+inline bool IsWire(Bytes w) {
+    return IsHostWound(w)||(w.size()>=4&&w[0]=='N'&&w[1]=='G'&&w[2]=='H'&&w[3]>='4'&&w[3]<='9');
+}
+template<class Packet=Datagram> inline Packet Encode(const Digest& key,Kind kind,const Event& e,unsigned age) {
+    constexpr bool shot=std::is_same_v<Packet,BulletDatagram>;
+    constexpr bool melee=std::is_same_v<Packet,MeleeDatagram>;
+    constexpr bool measuredImpact=std::is_same_v<Packet,MeasuredImpactDatagram>;
+    constexpr bool world=measuredImpact||std::is_same_v<Packet,WorldBulletDatagram>;
+    constexpr bool wound=std::is_same_v<Packet,HostWoundDatagram>;
+    constexpr bool health=wound||std::is_same_v<Packet,HealthDatagram>;
+    constexpr std::uint8_t version=wound||measuredImpact?9:health?8:world?7:melee?6:shot?5:4;
+    constexpr unsigned body=std::tuple_size_v<Packet>-32;
+    Packet w{'N',wound?'H':'G','H',static_cast<std::uint8_t>('0'+version),static_cast<std::uint8_t>(kind),version,static_cast<std::uint8_t>(e.cause)};
+    auto put=[&](unsigned offset,std::uint64_t v,unsigned bytes){for(unsigned i=0;i<bytes;++i)w[offset+i]=static_cast<std::uint8_t>(v>>(8*i));};
+    put(8,e.scope.hostBoot,8);put(16,e.scope.guestBoot,8);put(24,e.scope.run,4);put(28,e.scope.encounter,4);
+    put(32,e.serial,8);put(40,e.target.spawner,8);put(48,e.target.occurrence,2);
+    put(52,std::bit_cast<std::uint32_t>(e.amount),4);put(56,age,4);
+    put(60,e.target.guestId,8);put(68,e.target.hostId,8);put(76,e.move,8);
+    if constexpr(health){
+        put(84,std::bit_cast<std::uint32_t>(e.health.before),4);
+        put(88,std::bit_cast<std::uint32_t>(e.health.after),4);
+    }
+    if constexpr(wound){put(92,e.hostContact.weapon,8);put(100,std::bit_cast<std::uint32_t>(e.hostContact.raw),4);}
+    if constexpr(shot){
+        put(84,e.bullet.weapon,8);
+        for(unsigned i=0;i<3;++i){
+            put(92+4*i,std::bit_cast<std::uint32_t>(e.bullet.localPoint[i]),4);
+            put(104+4*i,std::bit_cast<std::uint32_t>(e.bullet.direction[i]),4);
+        }
+    }
+    if constexpr(melee){
+        put(84,e.melee.weapon,8);
+        for(unsigned i=0;i<4;++i){
+            put(92+4*i,std::bit_cast<std::uint32_t>(e.melee.worldPoint[i]),4);
+            put(108+4*i,std::bit_cast<std::uint32_t>(e.melee.direction[i]),4);
+        }
+    }
+    if constexpr(world){
+        const auto& info=e.bullet.world.value();
+        put(84,e.bullet.weapon,8);const auto ray=e.bullet.WorldRay();
+        for(unsigned i=0;i<4;++i){
+            put(92+4*i,std::bit_cast<std::uint32_t>(info.point[i]),4);
+            put(108+4*i,std::bit_cast<std::uint32_t>(ray[i]),4);
+        }
+        put(124,info.kind,4);put(128,info.zone,4);
+        if constexpr(measuredImpact){
+            put(132,std::bit_cast<std::uint32_t>(e.health.before),4);
+            put(136,std::bit_cast<std::uint32_t>(e.health.after),4);
+        }
+    }
+    const auto mac=encounter_join::Hmac(key,Bytes(w).first(body));
+    std::copy(mac.begin(),mac.end(),w.begin()+body);return w;
+}
+inline bool Decode(const Digest& key,Bytes w,Kind& kind,Event& e,unsigned& age) {
+    if(!IsWire(w))return false;
+    const bool measuredImpact=w[1]=='G'&&w[3]=='9';
+    const bool shot=w[3]=='5',melee=w[3]=='6',world=w[3]=='7'||measuredImpact;
+    const bool wound=IsHostWound(w),health=wound||w[3]=='8';
+    const auto size=measuredImpact?MeasuredImpactDatagram{}.size():wound?HostWoundDatagram{}.size():health?HealthDatagram{}.size():world?WorldBulletDatagram{}.size():melee?MeleeDatagram{}.size():shot?BulletDatagram{}.size():Datagram{}.size();
+    if(w.size()!=size||w[4]<1||w[4]>3||w[5]!=w[3]-'0'||w[7]||w[50]||w[51])return false;
+    if(health?!Measured(static_cast<Cause>(w[6])):melee?w[6]!=static_cast<unsigned>(Cause::WeaponMelee):(shot||world)?w[6]!=static_cast<unsigned>(Cause::Bullet):
+       w[6]<1||w[6]>static_cast<unsigned>(Cause::HealthOnly))return false;
+    const auto body=w.size()-32;
+    const auto mac=encounter_join::Hmac(key,w.first(body));
+    unsigned diff{};for(unsigned i=0;i<mac.size();++i)diff|=mac[i]^w[body+i];
+    if(diff)return false;
+    auto get=[&](unsigned offset,unsigned bytes){std::uint64_t v{};for(unsigned i=0;i<bytes;++i)v|=std::uint64_t(w[offset+i])<<(8*i);return v;};
+    kind=static_cast<Kind>(w[4]);e={};
+    e.scope={get(8,8),get(16,8),static_cast<unsigned>(get(24,4)),static_cast<unsigned>(get(28,4))};
+    e.serial=get(32,8);e.cause=static_cast<Cause>(w[6]);e.move=get(76,8);
+    e.target={get(40,8),static_cast<std::uint16_t>(get(48,2)),get(60,8),get(68,8)};
+    e.amount=std::bit_cast<float>(static_cast<std::uint32_t>(get(52,4)));age=static_cast<unsigned>(get(56,4));
+    if(health)e.health={std::bit_cast<float>(static_cast<std::uint32_t>(get(84,4))),std::bit_cast<float>(static_cast<std::uint32_t>(get(88,4)))};
+    if(wound){e.hostContact={get(92,8),std::bit_cast<float>(static_cast<std::uint32_t>(get(100,4)))};if(!e.hostContact)return false;}
+    if(shot){
+        e.bullet.weapon=get(84,8);
+        for(unsigned i=0;i<3;++i){
+            e.bullet.localPoint[i]=std::bit_cast<float>(static_cast<std::uint32_t>(get(92+4*i,4)));
+            e.bullet.direction[i]=std::bit_cast<float>(static_cast<std::uint32_t>(get(104+4*i,4)));
+        }
+    }
+    if(melee){
+        e.melee.weapon=get(84,8);
+        for(unsigned i=0;i<4;++i){
+            e.melee.worldPoint[i]=std::bit_cast<float>(static_cast<std::uint32_t>(get(92+4*i,4)));
+            e.melee.direction[i]=std::bit_cast<float>(static_cast<std::uint32_t>(get(108+4*i,4)));
+        }
+    }
+    if(world){
+        auto& info=e.bullet.world.emplace();
+        e.bullet.weapon=get(84,8);
+        for(unsigned i=0;i<4;++i)info.point[i]=std::bit_cast<float>(static_cast<std::uint32_t>(get(92+4*i,4)));
+        for(unsigned i=0;i<3;++i)e.bullet.direction[i]=std::bit_cast<float>(static_cast<std::uint32_t>(get(108+4*i,4)));
+        info.directionW=std::bit_cast<float>(static_cast<std::uint32_t>(get(120,4)));
+        info.kind=static_cast<std::uint32_t>(get(124,4));info.zone=static_cast<std::uint32_t>(get(128,4));
+        if(measuredImpact){
+            e.health={std::bit_cast<float>(static_cast<std::uint32_t>(get(132,4))),std::bit_cast<float>(static_cast<std::uint32_t>(get(136,4)))};
+            if(!HasMeasuredImpact(e))return false;
+        }
+    }
+    return Valid(e)&&age<ReceiptLife(e);
+}
+enum class Origin {Guest,Host};
+class Channel {
+    struct Slot {Event event{};Time at{},sent{},due{};Kind kind{Kind::Request};bool busy{};Progress progress{};unsigned originAge{};
+        BulletOrigin origin{};bool dispatched{},healthSeen{};HealthChange pendingBulletHealth{};};
+    struct Receipt {Event event{};Kind kind{Kind::Refused};};
+    struct HealthReceipt {Event event{};Time at{};Kind kind{};bool host{};BulletApplication application{};MeleeApplication melee{};bool expired{};WoundReadback wound{};ReceiverService service{};bool issued{};const char* firstRefusal{};};
+    std::array<HealthReceipt,16> healthHistory_{};
+    std::array<HealthReceipt,16> bulletHistory_{};
+    std::array<HealthReceipt,16> meleeHistory_{};
+    std::array<HealthReceipt,16> measuredHistory_{};
+    unsigned measuredCount_{};
+    unsigned healthHistoryCount_{},bulletHistoryCount_{},meleeHistoryCount_{};
+    std::array<Slot,96> slots_{};
+    std::array<Receipt,256> receipts_{};
+    std::uint64_t highest_{},next_{},generation_{};
+    mutable std::mutex mutex_;
+    Digest key_{};
+    Scope scope_{};
+    Time linkedAt_{},lastReady_{};
+    const Origin origin_;
+    bool receiver_{},paired_{},ready_{};
+    bool LocalHost()const{return origin_==Origin::Host?!receiver_:receiver_;}
+    void RecordHealthReceipt(const Event& e,Kind kind,Time now,const Progress& progress={},bool timedOut=false){
+        if(Measured(e.cause))measuredHistory_[measuredCount_++%measuredHistory_.size()]={e,now,kind,LocalHost(),{},{},timedOut,progress.wound,progress.service,progress.issued,progress.firstRefusal};
+        if(e.cause==Cause::HealthOnly)healthHistory_[healthHistoryCount_++%healthHistory_.size()]={e,now,kind,LocalHost()};
+        if(e.cause==Cause::Bullet)bulletHistory_[bulletHistoryCount_++%bulletHistory_.size()]={e,now,kind,LocalHost(),progress.bullet,{},timedOut};
+        if(e.cause==Cause::WeaponMelee)meleeHistory_[meleeHistoryCount_++%meleeHistory_.size()]={e,now,kind,LocalHost(),{},progress.melee,timedOut};
+    }
+    void Reset() {slots_={};receipts_={};highest_=next_=lastReady_=0;++generation_;}
+    bool Fresh(Time now) const {return paired_&&ready_&&scope_&&now>=linkedAt_&&now-linkedAt_<=500;}
+    Slot* Empty() {for(auto& s:slots_)if(!s.event.serial)return &s;return nullptr;}
+    Slot* Find(std::uint64_t serial) {for(auto& s:slots_)if(s.event.serial==serial)return &s;return nullptr;}
+    static Time Age(const Slot& slot,Time now){
+        const auto limit=ReceiptLife(slot.event);
+        return now<slot.at?limit:(std::min)(now-slot.at,limit)+slot.originAge;
+    }
+    void Mark(const Event& event,Kind kind){
+        highest_=(std::max)(highest_,event.serial);
+        if(highest_-event.serial<receipts_.size())receipts_[event.serial%receipts_.size()]={event,kind};
+    }
+    std::uint64_t Enqueue(Scope scope,Target target,Cause cause,float amount,Time now,std::uint64_t move=0,Time observed=0,BulletImpact bullet={},MeleeImpact melee={},BulletOrigin origin={},HealthChange health={},HostContact contact={}){
+        std::lock_guard lock(mutex_);
+        Event e{scope,next_+1,target,amount,cause,move,bullet,melee,health,contact};
+        // now is the native contact time. The network thread can refresh this same
+        // connection before the contact returns. Preserve the contact's original age.
+        const Time born=observed?observed:now;
+        const Time latest=(std::max)(now,linkedAt_);
+        if((origin_==Origin::Host)!=bool(contact)||receiver_||!paired_||scope_!=scope||!lastReady_||
+           latest<lastReady_||latest-lastReady_>=LifeMs||!now||born>now||latest-born>=LifeMs||!Valid(e))return false;
+        if(auto s=Empty()){++next_;*s={e,born};s->origin=origin;++queued;return e.serial;}
+        ++overflow;return false;
+    }
+public:
+    explicit Channel(Origin origin=Origin::Guest):origin_(origin){}
+    std::atomic<std::uint64_t> queued{},applied{},refused{},acknowledged{},expired{},overflow{},duplicates{},retried{};
+    std::string ReceiptsJson(Cause cause)const{
+        std::lock_guard lock(mutex_);
+        std::string out="[";
+        const bool bullets=cause==Cause::Bullet,melee=cause==Cause::WeaponMelee;
+        const auto& history=Measured(cause)?measuredHistory_:melee?meleeHistory_:bullets?bulletHistory_:healthHistory_;
+        const auto used=Measured(cause)?measuredCount_:melee?meleeHistoryCount_:bullets?bulletHistoryCount_:healthHistoryCount_;
+        const auto size=static_cast<unsigned>(history.size());
+        const auto count=(std::min)(used,size);
+        for(unsigned i=0;i<count;++i){
+            const auto& r=history[(used-count+i)%size];
+            const auto& e=r.event;
+            if(i)out+=',';
+            out+="{\"host\":"+std::string(r.host?"true":"false")+",\"tick\":"+std::to_string(r.at)+
+                ",\"hostBoot\":"+std::to_string(e.scope.hostBoot)+",\"guestBoot\":"+std::to_string(e.scope.guestBoot)+
+                ",\"run\":"+std::to_string(e.scope.run)+",\"encounter\":"+std::to_string(e.scope.encounter)+",\"serial\":"+std::to_string(e.serial)+
+                ",\"spawner\":"+std::to_string(e.target.spawner)+",\"occurrence\":"+std::to_string(e.target.occurrence)+
+                ",\"hostId\":"+std::to_string(e.target.hostId)+",\"guestId\":"+std::to_string(e.target.guestId)+",\"amount\":"+std::to_string(e.amount)+
+                ",\"result\":\""+(r.expired?"expired":r.kind==Kind::Applied?"applied":"refused")+"\"";
+            if(e.hostContact){
+                const char* state="waiting";
+                switch(r.wound.state){
+                    case WoundState::Changed:state="changed";break;
+                    case WoundState::AlreadyIncluded:state="already-included";break;
+                    case WoundState::DeathObserved:state="death-observed";break;
+                    case WoundState::DeathReported:state="awaiting-local-death";break;
+                    default:break;
+                }
+                out+=",\"attack\":\""+std::string(e.cause==Cause::MeasuredBullet?"bullet":"melee")+"\",\"weaponId\":\""+std::to_string(e.hostContact.weapon)+"\""+
+                     ",\"rawAmount\":"+std::to_string(e.hostContact.raw)+",\"hostBeforeHp\":"+std::to_string(e.health.before)+",\"hostAfterHp\":"+std::to_string(e.health.after);
+                if(!r.host)out+=",\"guestOutcome\":\""+std::string(state)+"\",\"guestBeforeHp\":"+(r.wound.observed?std::to_string(r.wound.before):"null")+
+                                ",\"guestAfterHp\":"+(r.wound.observed?std::to_string(r.wound.after):"null")+
+                                ",\"guestRosterOnly\":"+(r.wound.rosterOnly?"true":"false");
+            }else if(Measured(e.cause))out+=",\"attack\":\""+std::string(e.cause==Cause::MeasuredBullet?"bullet":"melee")+"\",\"guestBeforeHp\":"+std::to_string(e.health.before)+",\"guestAfterHp\":"+std::to_string(e.health.after);
+            if(r.service.received){
+                if(r.firstRefusal)out+=",\"firstRefusal\":\""+std::string(r.firstRefusal)+"\"";
+                const auto& service=r.service;
+                out+=",\"receiverService\":{\"receivedTick\":"+std::to_string(service.received)+
+                     ",\"senderAgeMs\":"+std::to_string(service.senderAge)+",\"checks\":"+std::to_string(service.checks)+
+                     ",\"firstCheckTick\":"+std::to_string(service.firstCheck)+",\"lastCheckTick\":"+std::to_string(service.lastCheck)+
+                     ",\"waitedForSerial\":"+std::to_string(service.waitedForSerial)+",\"issueAttempted\":"+(r.issued?"true}":"false}");
+            }
+            if(e.cause==Cause::SwitchbladeFinishHealth)
+                out+=",\"knifeFinisherHealth\":true";
+            if(!e.hostContact&&Measured(e.cause)&&r.host&&r.wound.observed)
+                out+=",\"hostBeforeHp\":"+std::to_string(r.wound.before)+",\"hostAfterHp\":"+std::to_string(r.wound.after);
+            if(bullets){
+                if(HasMeasuredImpact(e))out+=",\"guestBeforeHp\":"+std::to_string(e.health.before)+",\"guestAfterHp\":"+std::to_string(e.health.after)+",\"effectiveDamage\":"+std::to_string(DebitAmount(e));
+                const auto vec=[](const auto& v){return "["+std::to_string(v[0])+","+std::to_string(v[1])+","+std::to_string(v[2])+"]";};
+                const auto vec4=[](const auto& v){return "["+std::to_string(v[0])+","+std::to_string(v[1])+","+std::to_string(v[2])+","+std::to_string(v[3])+"]";};
+                out+=",\"weapon\":"+std::to_string(e.bullet.weapon)+",\"direction\":"+vec(e.bullet.direction);
+                if(e.bullet.world){
+                    const auto& info=*e.bullet.world;
+                    out+=",\"worldPoint\":"+vec4(info.point)+",\"worldRay\":"+vec4(e.bullet.WorldRay())+
+                        ",\"attackType\":0,\"reactionKind\":"+std::to_string(info.kind)+",\"reactionZone\":"+std::to_string(info.zone);
+                }else out+=",\"localPoint\":"+vec(e.bullet.localPoint);
+                if(r.host){
+                    const auto& a=r.application;
+                    const auto flag=[](bool v){return v?"true":"false";};
+                    out+=",\"dispatch\":{\"entered\":"+std::string(flag(a.entered))+",\"returned\":"+flag(a.returned)+
+                        ",\"point\":"+vec(a.point)+",\"direction\":"+vec(a.direction)+",\"beforeHp\":"+std::to_string(a.before)+
+                        ",\"afterHp\":"+(a.readHealth?std::to_string(a.after):"null")+",\"nativeKilled\":"+flag(a.killed)+
+                        ",\"mirroredDeathShot\":"+(a.sawMirroredDeath?std::to_string(a.mirroredDeathShot):"null")+
+                        ",\"healthAlreadySettled\":"+flag(a.healthAlreadySettled)+
+                        ",\"responseAfterDeathOrder\":"+flag(a.reactionOnly)+",\"damageWindowClosed\":"+flag(a.damageWindowClosed)+",\"confirmationOnly\":"+flag(a.confirmationOnly)+",\"waitReason\":"+(a.waitReason?"\""+std::string(a.waitReason)+"\"":"null")+
+                        ",\"stockEventObserved\":"+flag(a.stockEvent)+",\"anonymousAtEntry\":"+flag(a.anonymousAtEntry)+
+                        ",\"withheld\":"+flag(a.withheld)+",\"stockWeapon\":"+(a.stockEvent?std::to_string(a.stockWeapon):"null")+
+                        ",\"stockAmount\":"+(a.stockEvent?std::to_string(a.stockAmount):"null")+
+                        ",\"stockPoint\":"+(a.stockEvent?vec(a.stockPoint):"null")+
+                        ",\"stockDirection\":"+(a.stockEvent?vec(a.stockDirection):"null")+
+                        ",\"stockSourceWasGuest\":"+(a.stockEvent?flag(a.guestSource):"null");
+                    if(e.bullet.world){
+                        const auto& call=a.nativeAttack;
+                        out+=",\"debitEntered\":"+std::string(flag(call.debitEntered))+",\"debitReturned\":"+flag(call.debitReturned)+
+                            ",\"responseEntered\":"+flag(call.responseEntered)+",\"responseReturned\":"+flag(call.responseReturned)+
+                            ",\"reactionDebitsBlocked\":"+std::to_string(call.reactionDebitsBlocked)+
+                            ",\"responsePoint\":"+(a.stockEvent?vec4(a.responsePoint):"null")+
+                            ",\"responseRay\":"+(a.stockEvent?vec4(a.responseRay):"null")+
+                            ",\"responseKind\":"+(a.stockEvent?std::to_string(a.responseKind):"null")+
+                            ",\"responseZone\":"+(a.stockEvent?std::to_string(a.responseZone):"null");
+                    }
+                    out+="}";
+                }
+            }
+            if(melee){
+                const auto vec=[](const auto& v){return "["+std::to_string(v[0])+","+std::to_string(v[1])+","+std::to_string(v[2])+","+std::to_string(v[3])+"]";};
+                out+=",\"attackType\":1,\"weapon\":"+std::to_string(e.melee.weapon)+",\"worldPoint\":"+vec(e.melee.worldPoint)+",\"direction\":"+vec(e.melee.direction);
+                if(r.host){
+                    const auto flag=[](bool b){return b?"true":"false";};
+                    const auto& a=r.melee;
+                    out+=",\"debitEntered\":"+std::string(flag(a.debitEntered))+",\"debitReturned\":"+flag(a.debitReturned)+
+                        ",\"responseEntered\":"+flag(a.responseEntered)+",\"responseReturned\":"+flag(a.responseReturned)+
+                        ",\"guestSource\":"+flag(a.guestSource)+",\"beforeHp\":"+(a.debitEntered?std::to_string(a.before):"null")+
+                        ",\"afterHp\":"+(a.readHealth?std::to_string(a.after):"null")+",\"nativeKilled\":"+flag(a.killed)+
+                        ",\"reactionDebitsBlocked\":"+std::to_string(a.reactionDebitsBlocked);
+                }
+            }
+            out+="}";
+        }
+        return out+"]";
+    }
+    std::string HealthReceiptsJson(bool bullets=false)const{return ReceiptsJson(bullets?Cause::Bullet:Cause::HealthOnly);}
+    void Clear() {std::lock_guard lock(mutex_);Reset();SecureZeroMemory(key_.data(),key_.size());scope_={};paired_=false;linkedAt_=0;}
+    void Pair(const Digest& key) {
+        const std::string_view label=origin_==Origin::Host?"Standalone-r41-host-enemy-hit":"Standalone-r23-guest-enemy-hit";
+        std::lock_guard lock(mutex_);Reset();scope_={};linkedAt_=0;
+        key_=encounter_join::Hmac(key,{reinterpret_cast<const std::uint8_t*>(label.data()),label.size()});paired_=true;
+    }
+    void Link(Scope scope,bool host,Time now,bool ready=true) {
+        std::lock_guard lock(mutex_);
+        ready_=ready&&static_cast<bool>(scope);
+        const bool receive=origin_==Origin::Host?!host:host;
+        if(scope){if(scope!=scope_||receive!=receiver_)Reset();scope_=scope;receiver_=receive;}
+        if(ready_&&paired_)lastReady_=now;
+        linkedAt_=now;
+    }
+    bool Queue(Scope scope,Target target,float amount,Time now,std::uint64_t move=0,bool stockMelee=false){
+        const auto cause=move?Cause::Melee:(stockMelee?Cause::StockMelee:Cause::Contact);
+        return Enqueue(scope,target,cause,amount,now,move)!=0;
+    }
+    bool QueueOpening(Scope scope,Target target,Time now,std::uint64_t move){
+        return Enqueue(scope,target,Cause::Opening,12.f,now,move)!=0;
+    }
+    bool QueueFinisher(Scope scope,Target target,Time now,std::uint64_t move=0){return Enqueue(scope,target,Cause::Finisher,0.f,now,move)!=0;}
+    bool QueueHealthOnly(Scope scope,Target target,float amount,Time observed,Time now){
+        return Enqueue(scope,target,Cause::HealthOnly,amount,now,0,observed)!=0;
+    }
+    std::uint64_t QueueMeasured(Scope scope,Target target,Cause cause,HealthChange change,Time now){
+        const float amount=cause==Cause::SwitchbladeFinishHealth?SwitchbladeFinishAmount:change.before-change.after;
+        return Measured(cause)?Enqueue(scope,target,cause,amount,now,0,0,{},{},{},change):0;
+    }
+    std::uint64_t QueueMeasuredImpact(Scope scope,Target target,float raw,const BulletImpact& response,HealthChange change,Time now){
+        if(!change.Valid()||!response.world||response.world->kind!=1)return 0;
+        return Enqueue(scope,target,Cause::Bullet,raw,now,0,0,response,{},{},change);
+    }
+    std::uint64_t QueueHostWound(Scope scope,Target target,Cause cause,HealthChange change,HostContact contact,Time now){
+        return Measured(cause)&&contact?Enqueue(scope,target,cause,change.before-change.after,now,0,0,{},{},{},change,contact):0;
+    }
+    std::uint64_t QueueBullet(Scope scope,Target target,float amount,Time now,const BulletImpact& bullet,BulletOrigin origin={}){
+        if(bullet.world&&(!origin||bullet.world->kind))return 0;
+        return Enqueue(scope,target,Cause::Bullet,amount,now,0,0,bullet,{},origin);
+    }
+    // The authenticated hit number exists before local death can be observed.
+    // Attach only the measured NPC response for this shooter, victim generation and contact.
+    bool AttachBullet(Scope scope,Target target,BulletOrigin origin,float amount,const BulletImpact& observed,
+                      Time now,std::uint64_t activeSerial){
+        if(!origin||!observed||!observed.world||observed.world->kind!=1)return false;
+        std::lock_guard lock(mutex_);
+        if(receiver_||scope!=scope_||!Fresh(now))return false;
+        Slot* match{};
+        for(auto& s:slots_){
+            const auto& e=s.event;
+            if(s.origin!=origin||s.sent||e.target!=target||e.amount!=amount||e.bullet.weapon!=observed.weapon||
+               !e.bullet.world||e.bullet.world->kind||Age(s,now)>=LifeMs||(activeSerial&&e.serial!=activeSerial))continue;
+            if(!activeSerial&&(e.bullet.world->point!=observed.world->point||e.bullet.direction!=observed.direction||
+                e.bullet.world->directionW!=observed.world->directionW))continue;
+            if(match)return false;
+            match=&s;
+        }
+        if(!match)return false;
+        match->event.bullet=observed;
+        if(match->pendingBulletHealth.Valid())match->event.health=match->pendingBulletHealth;
+        return true;
+    }
+    void FinishBullet(Scope scope,std::uint64_t serial,BulletOrigin origin,bool healthSeen,HealthChange change={},bool unknownReaction=false,
+                      const BulletImpact& observed={},float raw=0.f){
+        std::lock_guard lock(mutex_);
+        auto* s=Find(serial);
+        if(receiver_||scope!=scope_||!s||!origin||s->origin!=origin)return;
+        auto& e=s->event;
+        if(!s->sent&&e.bullet.world&&change.Valid()){
+            if(e.bullet.world->kind==1){
+                // The NPC response attached to this shot before the damage callback returned.
+                e.health=change;
+            }else if(observed&&observed.world&&observed.world->kind==1&&observed.weapon==e.bullet.weapon&&
+                     std::isfinite(raw)&&raw>0.f&&raw<=MaxAmount){
+                e.bullet=observed;e.health=change;e.amount=raw;
+            }else if(unknownReaction||std::fabs(change.after-(std::max)(0.f,change.before-e.amount))>.001f){
+                e.bullet={};e.cause=Cause::MeasuredBullet;e.health=change;e.amount=change.before-change.after;
+                s->origin={};
+            }else{
+                // A uniquely matching NPC response can still arrive before the first transmission.
+                s->pendingBulletHealth=change;
+            }
+        }
+        s->dispatched=true;s->healthSeen|=healthSeen;
+    }
+    std::uint64_t QueueWeaponMelee(Scope scope,Target target,float amount,Time now,const MeleeImpact& melee){
+        return Enqueue(scope,target,Cause::WeaponMelee,amount,now,0,0,{},melee);
+    }
+    bool Receive(Bytes wire,Time now) {
+        if(!IsWire(wire)||IsHostWound(wire)!=(origin_==Origin::Host))return false;
+        std::lock_guard lock(mutex_);
+        Kind kind{};Event e{};unsigned age{};
+        if(!Fresh(now)||!Decode(key_,wire,kind,e,age)||e.scope!=scope_||(kind==Kind::Request)!=receiver_)return true;
+        auto slot=Find(e.serial);
+        if(!receiver_){
+            if(slot&&slot->event==e&&((!slot->origin&&origin_!=Origin::Host)||slot->sent)){
+                RecordHealthReceipt(e,kind,now);if(kind==Kind::Refused)++refused;++acknowledged;*slot={};
+            }
+            return true;
+        }
+        if(slot){++duplicates;return true;}
+        slot=Empty();if(!slot){++overflow;return true;}
+        *slot={e,now};slot->originAge=age;
+        if(Measured(e.cause)){
+            slot->progress.service.received=now;
+            slot->progress.service.senderAge=age;
+        }
+        if(e.serial<=highest_){
+            const auto delta=highest_-e.serial;
+            const auto& saved=receipts_[e.serial%receipts_.size()];
+            if(delta>=receipts_.size()){slot->kind=Kind::Refused;++duplicates;}
+            else if(saved.event.serial==e.serial){slot->kind=saved.event==e?saved.kind:Kind::Refused;++duplicates;}
+        }
+        return true;
+    }
+    template<class Apply> void Drain(Time now,Apply&& apply) {
+        DrainCurrent([now]{return now;},apply);
+    }
+    template<class Clock,class Apply> void DrainCurrent(Clock&& uptime,Apply&& apply) {
+        for(unsigned i=0;i<8;++i){
+            Event work{};Progress progress{};std::uint64_t generation{};
+            Time now{};
+            {
+                // Read the process clock after locking the same state that Link updates.
+                // A script-frame timestamp may predate a refresh even on a healthy connection.
+                std::lock_guard lock(mutex_);
+                now=uptime();
+                if(!receiver_||!Fresh(now))return;
+                for(auto& s:slots_)if(s.event.serial&&!s.busy&&s.kind==Kind::Request&&now>=s.at&&Age(s,now)<ReceiptLife(s.event)&&now>=s.due){
+                    // Distinct targets can progress independently. On one target,
+                    // resolve an earlier write before observing the next debit.
+                    if(!s.progress.issued){
+                        const auto earlier=std::find_if(slots_.begin(),slots_.end(),[&](const Slot& old){
+                            return old.kind==Kind::Request&&old.event.serial&&old.event.serial!=s.event.serial&&old.event.target==s.event.target&&
+                                (old.busy||((old.progress.issued||old.event.serial<s.event.serial)&&Age(old,now)<LifeMs));
+                        });
+                        if(earlier!=slots_.end()){
+                            if(s.progress.service.received)s.progress.service.waitedForSerial=earlier->event.serial;
+                            continue;
+                        }
+                    }
+                    auto& service=s.progress.service;
+                    if(service.received){
+                        if(!service.checks)service.firstCheck=now;
+                        service.lastCheck=now;
+                        ++service.checks;
+                    }
+                    if(s.event.cause==Cause::SwitchbladeFinishHealth&&!s.progress.issued&&Age(s,now)>=LifeMs)
+                        s.progress.knifeReadbackOnly=true;
+                    if(TerminalImpact(s.event)&&!s.progress.issued&&Age(s,now)>=LifeMs){
+                        s.progress.bullet.damageWindowClosed=true;
+                        if(!s.progress.bullet.waitReason)s.progress.bullet.waitReason="native damage window elapsed";
+                    }
+                    s.busy=true;work=s.event;progress=s.progress;generation=generation_;break;
+                }
+            }
+            if(!work.serial)return;
+            const Result result=apply(work,progress);
+            std::lock_guard lock(mutex_);
+            auto* s=Find(work.serial);
+            if(generation==generation_&&s&&s->event==work&&s->busy){
+                s->busy=false;s->progress=progress;
+                const Time completed=(std::max)(now,static_cast<Time>(uptime()));
+                if(result==Result::Retry){s->due=completed+ObserveMs;++retried;continue;}
+                s->kind=result==Result::Applied?Kind::Applied:Kind::Refused;Mark(work,s->kind);
+                RecordHealthReceipt(work,s->kind,completed,s->progress);
+                if(result==Result::Applied)++applied;else ++refused;
+            }
+        }
+    }
+    template<class Send> void Flush(Time now,Send&& send) {
+        std::array<std::variant<Datagram,BulletDatagram,MeleeDatagram,WorldBulletDatagram,MeasuredImpactDatagram,HealthDatagram,HostWoundDatagram>,24> batch{};unsigned n{};
+        {
+            std::lock_guard lock(mutex_);if(!Fresh(now))return;
+            for(auto& s:slots_){
+                if(!s.event.serial||s.busy||now<s.at)continue;
+                const auto age=Age(s,now);
+                if(age>=ReceiptLife(s.event)){
+                    if((Measured(s.event.cause)||s.event.cause==Cause::WeaponMelee||s.event.bullet.world)&&s.kind==Kind::Request)
+                        RecordHealthReceipt(s.event,Kind::Refused,now,s.progress,true);
+                    if(receiver_&&s.kind==Kind::Request)Mark(s.event,Kind::Refused);
+                    s={};++expired;continue;
+                }
+                if(n==batch.size()||(receiver_&&s.kind==Kind::Request)||(s.sent&&now-s.sent<RetryMs))continue;
+                if(s.origin&&(!s.dispatched||(!s.event.bullet.world->kind&&(!s.healthSeen||age<RetryMs))))continue;
+                if(s.event.hostContact)batch[n++]=Encode<HostWoundDatagram>(key_,s.kind,s.event,static_cast<unsigned>(age));
+                else if(HasMeasuredImpact(s.event))batch[n++]=Encode<MeasuredImpactDatagram>(key_,s.kind,s.event,static_cast<unsigned>(age));
+                else if(Measured(s.event.cause))batch[n++]=Encode<HealthDatagram>(key_,s.kind,s.event,static_cast<unsigned>(age));
+                else if(s.event.bullet.world)batch[n++]=Encode<WorldBulletDatagram>(key_,s.kind,s.event,static_cast<unsigned>(age));
+                else if(s.event.cause==Cause::Bullet)batch[n++]=Encode<BulletDatagram>(key_,s.kind,s.event,static_cast<unsigned>(age));
+                else if(s.event.cause==Cause::WeaponMelee)batch[n++]=Encode<MeleeDatagram>(key_,s.kind,s.event,static_cast<unsigned>(age));
+                else batch[n++]=Encode(key_,s.kind,s.event,static_cast<unsigned>(age));
+                s.sent=now;
+                if(receiver_)s={}; // Duplicate requests can always regenerate their receipt.
+            }
+        }
+        for(unsigned i=0;i<n;++i)std::visit([&](const auto& packet){send(Bytes(packet));},batch[i]);
+    }
+};
+}

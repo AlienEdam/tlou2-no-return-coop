@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+#include "tw_player_root_commit.hpp"
+#include "tw_player_paired.hpp"
+#include "tw_player_dodge_root.hpp"
+#include "tw_player_dodge_world.hpp"
+#include "player_dodge_placements.hpp"
+#include "native-join-run/shared.hpp"
+#include "r97_players.hpp"
+
+namespace standalone::tw_player_root_owner {
+namespace commit=tw_player_root_commit;
+namespace mem=native_join::native;
+using native_join::Body;
+using Id=std::uint64_t;
+using Pin=tw_player_locator::Pin;
+
+// Per-class character-is-dead? and the concrete down-state component getter.
+inline constexpr Pin CharacterDead{"playable character death predicate",0xb0dde0,0x6f,0x5844f7cca36c3d4bULL};
+inline constexpr Pin DownState{"playable down-state health accessor",0x90a110,8,0xd68b8de0b387fd44ULL};
+inline constexpr std::uintptr_t HealthTable=0x2fc1050;
+inline constexpr Pin LifePins[]{CharacterDead,DownState,
+    {"component death compares signed health with zero",0x1feca60,0x17,0xcc16436e6599df0dULL},
+    {"current health reads base and caps it at maximum",0x1fec030,0x2d,0x7bc525079140e18bULL},
+    {"maximum health sums the three components",0x1fec2c0,10,0xf97e1b226db3544cULL}
+};
+inline bool HealthSlots(std::uintptr_t base,std::uintptr_t pointers){
+    constexpr tw_player_locator::Slot slots[]{
+        {tw_player_locator::PlayerVtable+0xce0,CharacterDead.rva},{tw_player_locator::PlayerVtable+0x1178,DownState.rva},
+        {HealthTable+0x28,0x1feca60},{HealthTable+0xb8,0x1fec030},{HealthTable+0xc8,0x1fec2c0}
+    };
+    for(const auto& item:slots){
+        std::uintptr_t entry{};
+        if(!mem::Read(base+item.offset,entry)||entry!=pointers+item.rva)return false;
+    }
+    return true;
+}
+inline bool Verify(Id base){
+    if(!base||!tw_player_paired::Verify(base))return false;
+    for(const auto& pin:LifePins)if(!tw_player_inputs::detail::Matches(base,pin))return false;
+    for(const auto& pin:tw_player_dodge_root::DefinitionPins)if(!tw_player_inputs::detail::Matches(base,pin))return false;
+    return tw_player_locator::MatchImagePointers(base,[base](auto pointers){return HealthSlots(base,pointers);});
+}
+struct Health {
+    std::array<std::uintptr_t,2> component{};
+    bool operator==(const Health&)const=default;
+};
+inline bool PositiveHealth(std::uintptr_t object,std::uintptr_t& component){
+    std::uintptr_t vt{};
+    std::int32_t integer{};
+    std::array<std::int32_t,3> parts{};
+    if(!mem::Read(object,component)||!component||!mem::Read(component,vt)||vt!=mem::game+HealthTable||
+       !mem::Read(component+0x40,integer)||integer<=0||!mem::Read(component+0x4c,parts))return false;
+    const std::int64_t maximum=static_cast<std::int64_t>(parts[0])+parts[1]+parts[2];
+    return maximum>0&&maximum<=INT32_MAX;
+}
+inline bool HasLife(std::uintptr_t actor,Health& state){
+    const bool main=PositiveHealth(actor+0x610,state.component[0]);
+    const bool down=PositiveHealth(actor+0x2010,state.component[1]);
+    return main||down;
+}
+inline bool NativeAlive(std::uintptr_t actor){
+    using IsDead=bool(__fastcall*)(std::uintptr_t);
+    __try{return !reinterpret_cast<IsDead>(mem::game+CharacterDead.rva)(actor);}
+    __except(NR_FREEZE_FILTER(192, EXCEPTION_EXECUTE_HANDLER)){return false;}
+}
+inline bool AliveAtFrame(std::uintptr_t actor,mem::Handle expected){
+    std::uintptr_t table{};
+    return actor&&mem::Resolve(expected)==actor&&mem::Read(actor,table)&&table==mem::game+tw_player_locator::PlayerVtable&&
+           NativeAlive(actor)&&mem::Resolve(expected)==actor;
+}
+enum class RootMode {Blocked,Ordinary,ContextualDodge,CoverImpact,KnifeImpact};
+struct RootAccess {
+    RootMode mode{RootMode::Blocked};
+    Id epoch{};
+    tw_player_dodge_root::Episode dodge{};
+    bool afterImpactDeath{};
+    bool operator==(const RootAccess&)const=default;
+    template<class Fn> void ApplyOrdinary(Fn&& fn)const{if(mode==RootMode::Ordinary)fn();}
+};
+using PartnerImpactReader=RootAccess(*)(std::uintptr_t,Id,Id,bool) noexcept;
+inline std::atomic<PartnerImpactReader> readPartnerImpact{};
+inline std::atomic<Id> coverImpactPlacements{},knifeImpactPlacements{},afterDeathImpactPlacements{};
+struct Target {
+    Id serial{},expires{},look{};
+    std::uintptr_t actor{};
+    mem::Handle local{},partner{};
+    Health life{};
+    commit::Frame frame{};
+    RootAccess access{};
+    std::uint32_t lowerSeq{},upperSeq{};
+};
+inline std::atomic<std::uintptr_t> passActor{};
+inline Target target{};
+// Both fields and the target share the commit lock. The local attempt can be
+// observed on two different connections; the session serial fences old frames.
+inline Id activeTicket{},activeSession{};
+inline std::atomic<Id> sessionForDodge{},dodgePlacements{};
+inline Id Session(Id ticket){
+    Id session{};
+    commit::Change([&]{
+        target={};passActor.store(0,std::memory_order_release);activeTicket=ticket;session=++activeSession;
+        sessionForDodge.store(ticket?session:0,std::memory_order_release);
+    });
+    return session;
+}
+inline bool MatchesSession(Id ticket,Id session){
+    return ticket&&session&&ticket==activeTicket&&session==activeSession;
+}
+inline std::atomic<Id> published{},rejected{},expired{};
+inline bool Fresh(Id now,Id received){
+    return received&&now>=received&&now-received<=native_join::ReplicaReportMs;
+}
+inline void Release(){commit::Change([]{target={};passActor.store(0,std::memory_order_release);});}
+// The last accepted placement stays in force through the next observation.
+// Revoke it before starting a new SET, or as we leave an ineligible frame.
+class PreviousPlacement {
+    bool pending_=true;
+public:
+    PreviousPlacement()=default;
+    PreviousPlacement(const PreviousPlacement&)=delete;
+    PreviousPlacement& operator=(const PreviousPlacement&)=delete;
+    void Retire(){if(pending_){Release();pending_=false;}}
+    ~PreviousPlacement(){Retire();}
+};
+inline bool StillOrdinary(std::uintptr_t actor,Id now){
+    return !r97_players::Held(actor,now)&&tw_player_paired::Ordinary(actor);
+}
+inline RootAccess Access(std::uintptr_t actor,Id now,bool newFrame=false){
+    if(r97_players::NonDodgeHeld(actor,now)){tw_player_dodge_world::Clear();return {};}
+    const bool held=r97_players::Held(actor,now);
+    tw_player_dodge_root::Episode dodge{};
+    const auto session=sessionForDodge.load(std::memory_order_acquire);
+    if(session){
+        const auto read=readPartnerImpact.load(std::memory_order_acquire);
+        const auto contact=read?read(actor,now,session,held):RootAccess{};
+        if(contact.epoch){
+            commit::Parent parent{};
+            if(mem::Read(actor+0x100,parent)&&commit::Unparented(parent))
+                return contact;
+            return {};
+        }
+    }
+    auto epoch=tw_player_dodge_root::Current(actor,now,session,&dodge);
+    if(!held&&(!epoch||dodge.participants!=tw_player_dodge_root::Participants::IndependentSolo)){
+        if(tw_player_paired::Ordinary(actor))return {RootMode::Ordinary,0};
+        epoch=0;
+    }
+    if(!epoch)epoch=tw_player_dodge_world::Current(actor,now,session,dodge,newFrame);
+    commit::Parent parent{};
+    if(!epoch)return {};
+    if(!mem::Read(actor+0x100,parent)||!commit::Unparented(parent)){
+        if(dodge.participants==tw_player_dodge_root::Participants::OwnerWorld)
+            tw_player_dodge_world::Revoke(epoch,tw_player_dodge_world::Gate::Attachment);
+        else tw_player_dodge_world::ParentChanged(actor,session,dodge);
+        return {};
+    }
+    return {RootMode::ContextualDodge,epoch,dodge};
+}
+inline RootMode Mode(std::uintptr_t actor,Id now){return Access(actor,now).mode;}
+inline bool __fastcall Select(std::uintptr_t actor,std::uint32_t generation,commit::Selection& selected) noexcept{
+    // Called with the adapter's nonblocking reader lock inside the stock cache update.
+    // Only direct memory reads and atomics belong here. Never call a game method.
+    const auto& current=target;
+    if(!current.serial||current.actor!=actor||current.partner.generation!=generation)return false;
+    const auto now=GetTickCount64();
+    if(now>current.expires){++expired;return false;}
+    Health live{};
+    std::uint64_t look{},pending{};std::uint8_t changing{};
+    if(!native_join::shared.actorAllowed.load(std::memory_order_acquire)||Access(actor,now)!=current.access||
+       current.local==current.partner||mem::Seat(1)!=current.partner||mem::Seat(0)!=current.local||
+       mem::Resolve(current.partner)!=actor||!mem::Resolve(current.local)||mem::Resolve(current.local)==actor||
+       !mem::Read(actor+0x180,look)||look!=current.look||!mem::Read(actor+0x5230,pending)||pending||
+       !mem::Read(actor+0x5239,changing)||changing||!HasLife(actor,live)||live!=current.life)return false;
+    selected={current.serial,current.frame,current.lowerSeq,current.upperSeq};return true;
+}
+inline void Publish(Id ticket,Id session,Id serial,Id now,Id received,Id look,std::uintptr_t actor,mem::Handle local,
+                    mem::Handle partner,const Health& life,const Body& desired,RootAccess access={RootMode::Ordinary,0},std::uint32_t lower=0,std::uint32_t upper=0){
+    if(!Fresh(now,received)||!serial||!look||access.mode==RootMode::Blocked||Access(actor,now)!=access)return;
+    Target update{serial,received+native_join::ReplicaReportMs,look,actor,local,partner,life,{},access,lower,upper};
+    if(!commit::ReadAccepted(actor,desired,update.frame)){++rejected;return;}
+    commit::Change([&]{
+        if(MatchesSession(ticket,session)&&native_join::shared.actorAllowed.load()&&local!=partner&&mem::Seat(0)==local&&
+           mem::Resolve(partner)==actor&&mem::Seat(1)==partner){
+            target=update;passActor.store(actor,std::memory_order_release);++published;
+            if(access.mode==RootMode::CoverImpact)++coverImpactPlacements;
+            if(access.mode==RootMode::KnifeImpact)++knifeImpactPlacements;
+            if(access.afterImpactDeath)++afterDeathImpactPlacements;
+            if(access.mode==RootMode::ContextualDodge){
+                ++dodgePlacements;
+                player_dodge_placements::Note(session,access.dodge,now,update.frame.local);
+            }
+        }
+    });
+}
+inline std::string Status(){
+    return "{\"admittedFrames\":"+std::to_string(published.load())+",\"admissionReadbackMisses\":"+std::to_string(rejected.load())+
+        ",\"nativeCorrections\":"+std::to_string(commit::corrected.load())+",\"nativeAlreadyMatched\":"+std::to_string(commit::same.load())+
+        ",\"foreignParentPasses\":"+std::to_string(commit::foreignParent.load())+",\"staleRechecks\":"+std::to_string(commit::stale.load())+
+        ",\"networkSetPasses\":"+std::to_string(commit::ownSet.load())+",\"busyPasses\":"+std::to_string(commit::busy.load())+
+        ",\"expiredPasses\":"+std::to_string(expired.load())+",\"contextualDodgeLocatorFrames\":"+std::to_string(dodgePlacements.load())+
+        ",\"coverImpactPartnerPlacements\":"+std::to_string(coverImpactPlacements.load())+
+        ",\"knifeImpactPartnerPlacements\":"+std::to_string(knifeImpactPlacements.load())+
+        ",\"postDeathImpactPartnerPlacements\":"+std::to_string(afterDeathImpactPlacements.load())+
+        player_dodge_placements::Status()+tw_player_dodge_world::Status()+"}";
+}
+}

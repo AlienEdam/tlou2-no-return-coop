@@ -1,0 +1,263 @@
+#pragma once
+#include "native-join-run/assets.hpp"
+#include "native-join-run/body.hpp"
+#include "animation_native.hpp"
+#include "equipment_native.hpp"
+#include "encounter_departure.hpp"
+#include "encounter_outcome_native.hpp"
+#include "encounter_wait.hpp"
+#include "local_hud.hpp"
+#include "partner_navigation.hpp"
+#include "partner_wait.hpp"
+#include "body_read.hpp"
+#include "../method6/src/online-multiplayer/world-sync/native-enemy-candidate-v15/infected_clip_banks.hpp"
+
+namespace standalone::actors {
+using namespace native_join;
+using native::Handle;
+inline Handle owned{}, ownerLife{};
+inline Place ownedPlace{};
+inline std::uint64_t ownedTicket{}, ownedLook{}, triedTicket{}, triedLook{}, firstTry{};
+inline Handle triedLife{};
+inline Place triedPlace{};
+inline bool attempted{}, retiring{};
+inline std::unique_ptr<appearance::NativeAssets> assets;
+inline std::unique_ptr<nr::AppearanceAssetLoader<appearance::NativeAssets>> loader;
+inline auto& posesApplied=animation::rootApplied;
+inline std::atomic<unsigned long long> refused{}, cleanupRequests{};
+inline std::atomic<std::uint32_t> encounterStart{};
+inline thread_local bool spawningPartner{};
+inline std::atomic<std::uintptr_t> registeringActor{};
+inline std::atomic<std::uintptr_t> cameraPartner{};
+inline std::atomic<bool> departing{};
+inline std::atomic_flag updating=ATOMIC_FLAG_INIT;
+inline std::atomic<std::uint64_t> scripts{};
+inline std::atomic<unsigned> travelRebinds{},engineReleases{};
+
+inline Place CurrentPlace(Scene scene) {
+    if(scene!=Scene::Hub && scene!=Scene::Encounter)return {};
+    using Select=std::uintptr_t(__fastcall*)(void*,bool,bool);
+    Place place{};
+    __try {
+        const auto task=reinterpret_cast<Select>(native::game+0x1b73b10)(reinterpret_cast<void*>(native::game+0x933c850),false,false);
+        std::uintptr_t def{};unsigned phase{};
+        if(!task||!native::Read(task+0x120,def)||!def||!native::Read(def+0x6c,phase)||
+           phase!=(scene==Scene::Encounter?1u:2u)||!native::Read(def+8,place.node)||!native::Read(task+8,place.sub))return {};
+        place.start=scene==Scene::Encounter?encounterStart.load():0;
+        return place;
+    } __except(NR_FREEZE_FILTER(39, EXCEPTION_EXECUTE_HANDLER)) {return {};}
+}
+inline bool BodyOf(Handle h,Body& body) {
+    namespace br=body_read;
+    br::local.Read();
+    const auto who=native::Resolve(h);
+    if(!who){br::local.Fail(br::Unresolved);return false;}
+    alignas(16) Body frame{};
+    if(!animation::ReadNativeBody(who,frame)){br::local.Fail(br::Exception);return false;}
+    if(native::Resolve(h)!=who){br::local.Fail(br::Moved);return false;}
+    if(br::LaneNeedsFix(frame))br::local.Lane(frame);
+    br::FixLane(frame);
+    if(const auto fault=br::Classify(frame);fault!=br::FaultCount){br::local.Fail(fault,&frame);return false;}
+    br::local.Ok();body=frame;
+    return ValidBody(body);
+}
+inline void ForgetOwned() {
+    if(owned.slot)encounter_outcome::Observe(encounter_outcome::Event::Removed,encounterStart.load(),owned.slot,owned.generation);
+    animation::Bind({});registeringActor=0;cameraPartner=0;
+    owned={};ownerLife={};ownedPlace={};ownedTicket=ownedLook=0;retiring=false;shared.actorPresent=false;
+}
+inline bool SeatAvailable() {
+    Handle seat{};
+    return native::Read(native::game+0x41227c0,seat)&&
+        GenerationGone(seat,[](auto at,auto& v){return native::Read(at,v);});
+}
+inline void RemoveOwned() {
+    animation::Bind({});
+    if(!owned.slot)return;
+    registeringActor=0;
+    if(!native::Resolve(owned)||native::Seat(1)!=owned){ForgetOwned();return;}
+    if(retiring||native::Seat(0)==owned)return;
+    encounter_outcome::Observe(encounter_outcome::Event::Retirement,encounterStart.load(),owned.slot,owned.generation);
+    retiring=true;
+    __try {
+        // Retail deferred process removal consumes a generation-checked handle.
+        using Remove=void(__fastcall*)(const Handle*);
+        reinterpret_cast<Remove>(native::game+0x1341480)(&owned);
+        ++cleanupRequests;++shared.removals;
+    } __except(NR_FREEZE_FILTER(40, EXCEPTION_EXECUTE_HANDLER)) {++refused;}
+}
+inline bool Create(Handle owner,Place place,std::uint64_t ticket,std::uint64_t look,const Body& body) {
+    if(!look||!nr::FindLook(look)||!ValidBody(body)||!native::Resolve(owner)||
+       native::Seat(0)!=owner||!SeatAvailable())return false;
+    struct alignas(16) Extra { std::array<std::uint64_t,8> words{}; };
+    using Spawn=Handle*(__fastcall*)(Handle*,int,const Body*,const Body*,std::uint64_t,Extra*);
+    Extra extra;Handle result{};alignas(16) const Body frame=body;
+    const auto lookField=native::game+0x4162d10;
+    std::uint64_t localSelection{};
+    if(!native::Read(lookField,localSelection)||!native::Write(lookField,look))return false;
+    // The retail spawner accepts two current frames and a 64-byte option block.
+    // Use only locally constructed data. No peer-supplied handle or script address.
+    registeringActor=0;
+    __try {
+        spawningPartner=true;
+        __try {reinterpret_cast<Spawn>(native::game+pin::SpawnPlayer.rva)(&result,1,&frame,&frame,look,&extra);}
+        __finally {spawningPartner=false;native::Write(lookField,localSelection);}
+    } __except(NR_FREEZE_FILTER(41, EXCEPTION_EXECUTE_HANDLER)) {navigation::EndConstruction(0,{});registeringActor=0;cameraPartner=0;return false;}
+    result.reserved=0;
+    const auto actor=native::Resolve(result);
+    if(!actor||result!=native::Seat(1)||result==owner){navigation::EndConstruction(0,{});registeringActor=0;cameraPartner=0;return false;}
+    navigation::EndConstruction(actor,result);
+    owned=result;ownerLife=owner;ownedPlace=place;ownedTicket=ticket;ownedLook=look;retiring=false;
+    std::uint64_t actual{};
+    if(native::Seat(0)!=owner||!native::Read(actor+0x180,actual)||actual!=look) {
+        RemoveOwned();return false;
+    }
+    ++shared.spawns;shared.actorPresent=true;return true;
+}
+inline void PublishScene(std::uint64_t now) {
+    const auto scene=native::CurrentScene();
+    entry_wait::ObserveScene(scene==Scene::Encounter,encounterStart.load(),now);
+    const auto hub=scene==Scene::Hub?native::LoadedHub():Hub::Unknown;
+    std::lock_guard lock(shared.mutex);
+    ++shared.frames;
+    auto reported=scene;
+    if(shared.flow.ActorAllowed() && scene==Scene::Menu) {
+        if(!shared.transitionSince)shared.transitionSince=now;
+        if(now-shared.transitionSince<90000)reported=Scene::Loading;
+    } else shared.transitionSince=0;
+    if(scene!=Scene::Encounter && scene!=Scene::Hub){
+        shared.local.place={};shared.local.bodyReady=false;shared.local.held={};shared.local.heldAt=0;
+    }
+    shared.local.scene=reported;shared.local.hub=hub;
+}
+inline void Frame(std::uint64_t now,void* vm) {
+    ++scripts;
+    const auto scene=native::CurrentScene();
+    const auto place=CurrentPlace(scene);
+    const auto owner=native::Seat(0);
+    const auto local=native::Resolve(owner);
+    std::uint64_t look{};std::uint32_t character{};
+    if(local)native::Read(local+0x180,look);
+    native::Read(native::game+0x4162d0c,character);
+    Body body{};const bool hasBody=place.node&&place.sub&&BodyOf(owner,body);
+    const auto sample=shared.actorAllowed&&hasBody&&!departing&&nr::FindLook(look)?
+        equipment::Capture(owner,look,place,now):equipment::Sample{};
+    Presence other;std::uint64_t ticket{},received{};bool paired{},boards{};
+    bool hereBoard{},peerBoard{},boardEqual{},rulesEqual{};
+    {
+        std::lock_guard lock(shared.mutex);
+        auto& here=shared.local;
+        here.character=character<=11?character:0;here.look=PublishedLook(look,shared.selectedLook,here.look,shared.flow.ActorAllowed());
+        here.spawned=shared.actorPresent;here.place=place;here.body=body;here.bodyReady=hasBody&&!departing;
+        here.held=sample.held;here.heldAt=sample.at;
+        other=shared.other;received=shared.otherAt;ticket=shared.flow.Attempt();
+        hereBoard=here.boardKnown;peerBoard=other.boardKnown;boardEqual=here.board==other.board;
+        rulesEqual=here.rules&&here.rules==other.rules;
+        paired=shared.actorAllowed;boards=hereBoard&&peerBoard&&boardEqual&&rulesEqual;
+    }
+    hud::Track((paired||owned.slot)&&local&&(scene==Scene::Hub||scene==Scene::Encounter)?owner:Handle{});
+    // The actor update lock serializes these scene and seat transitions.
+    static Place previousEncounter{};
+    static std::uint64_t previousTicket{};
+    static bool inHideout{};
+    static Handle returned{};
+    if(!paired||(previousTicket&&ticket!=previousTicket)){
+        encounter_outcome::journal.Suspend();previousEncounter={};previousTicket=0;returned={};inHideout=false;
+    }
+    if(paired&&scene==Scene::Encounter&&place.start&&place.sub&&(previousEncounter!=place||previousTicket!=ticket)){
+        previousEncounter=place;previousTicket=ticket;
+        encounter_outcome::journal.Begin(ticket,place.start,place.sub,encounter_outcome::Snapshot(place.start));
+    }
+    if(scene!=Scene::Hub){inHideout=false;returned={};}
+    else if(paired&&encounter_outcome::journal.Active()){
+        if(!inHideout){
+            encounter_outcome::Observe(encounter_outcome::Event::Hideout,encounterStart.load(),place.node,place.sub);
+            inHideout=true;
+        }
+        const auto seat=native::Seat(1);
+        if(seat.slot&&seat!=returned&&seat==owned&&!retiring){
+            const auto token=encounter_outcome::journal.Active();
+            const auto arrival=encounter_outcome::Snapshot(encounterStart.load());
+            if(arrival.partner.id&&arrival.partner.dead>=0&&arrival.partner.handle==seat.slot&&arrival.partner.generation==seat.generation){
+                encounter_outcome::journal.Note(token,encounter_outcome::Event::Returned,arrival);returned=seat;
+            }
+        }
+    }
+    if(owned.slot&&(!native::Resolve(owned)||native::Seat(1)!=owned)){
+        if(!retiring)++engineReleases;
+        ForgetOwned();
+    }
+    const bool peerLook=nr::FindLook(other.look)!=nullptr,fresh=received&&now>=received&&now-received<=1000;
+    const bool samePlace=SamePlace(scene,place,other.scene,other.place),paused=native::Paused();
+    const bool present=local&&hasBody&&boards&&peerLook&&fresh&&other.bodyReady&&samePlace&&!paused;
+    if(paired&&!owned.slot&&!departing) {
+        partner_wait::Inputs in{};
+        in.local=local!=0;in.place=place.node&&place.sub;in.body=hasBody;in.hereBoard=hereBoard;in.peerBoard=peerBoard;
+        in.boardEqual=boardEqual;in.rulesEqual=rulesEqual;in.peerLook=peerLook;in.fresh=fresh;in.peerBody=other.bodyReady;
+        in.sceneEqual=scene==other.scene;in.nodeEqual=place.node==other.place.node;in.subEqual=place.sub==other.place.sub;
+        in.startEqual=place.start==other.place.start;in.samePlace=samePlace;in.paused=paused;
+        partner_wait::counters.Record(partner_wait::Missing(in),static_cast<unsigned>(scene),static_cast<unsigned>(other.scene));
+    }
+    switch(PlanPartner(owned.slot!=0,paired,ownedTicket==ticket,departing,retiring,present,ownedLook==other.look)){
+        case PartnerAction::Hold:animation::Bind({});return;
+        case PartnerAction::Release:RemoveOwned();return;
+        case PartnerAction::Present:break;
+    }
+    if(owned.slot) {
+        if(ownedPlace!=place||ownerLife!=owner){
+            // Reuse only the same actor we spawned, on its original seat, after both scenes agree.
+            const auto actor=native::Resolve(owned);std::uint64_t actualLook{};std::uint32_t seat{};
+            if(!actor||!native::Read(actor+0x5528,seat)||!native::Read(actor+0x180,actualLook)||
+               !IsRetainedPartner(owner,owned,native::Seat(0),native::Seat(1),seat,ownedLook,actualLook)){
+                animation::Bind({});return;
+            }
+            ownedPlace=place;ownerLife=owner;cameraPartner=actor;++travelRebinds;
+            if(assets){assets->partnerBanks.BeginAttempt();assets->detail.faceReadyAtSpawn=false;}
+        }
+        const auto actor=native::Resolve(owned);
+        if(owned!=owner&&native::Seat(0)==owner&&native::Seat(1)==owned&&actor){
+            if(assets)nr_infected_clips::banks.Poll(paired&&present&&scene==Scene::Encounter&&!other.client&&
+                !departing&&!native_join::practiceProfile.load(),now,*assets);
+            if(assets&&assets->PollPartnerBanks(other.look,now,actor,[&]{
+                return native::Seat(0)==owner&&native::Seat(1)==owned&&native::Resolve(owned)==actor&&animation::ReplicaReady(actor,other.look);
+            })){
+                assets->detail.partnerBanks=assets->partnerBanks.Status();
+                std::lock_guard lock(shared.mutex);shared.RecordPartnerAssets(scene,ticket,owned.generation,assets->detail);
+            }
+            animation::Bind({owner,owned,place,ticket,other.look,received,other.body});
+            equipment::Present(other.held,vm,now);
+        }else animation::Bind({});
+        return;
+    }
+    if(triedLife!=owner||triedPlace!=place||triedTicket!=ticket||triedLook!=other.look) {
+        triedLife=owner;triedPlace=place;triedTicket=ticket;triedLook=other.look;attempted=false;firstTry=now;
+        if(!assets)assets=std::make_unique<appearance::NativeAssets>(native::game);
+        assets->partnerBanks.BeginAttempt();
+        loader=std::make_unique<nr::AppearanceAssetLoader<appearance::NativeAssets>>(*assets);
+        shared.assetFault=false;shared.assetsReady=0;assets->detail={};assets->detail.look=other.look;
+    }
+    if(attempted)return;
+    if(!SeatAvailable()){shared.spawnCheck="second_player_slot_occupied";return;}
+    assets->PollPartnerBanks(other.look,now,0,[&]{return native::Seat(0)==owner&&native::Resolve(owner)==local;});
+    const bool ready=loader->Step(other.look,local,now);
+    assets->detail.partnerBanks=assets->partnerBanks.Status();
+    ++shared.assetSteps;shared.assetLoaded=loader->loaded;shared.assetTotal=loader->total;
+    shared.assetState=nr::AssetLoadResultName(loader->result);
+    {std::lock_guard lock(shared.mutex);shared.assetDetail=assets->detail;}
+    if(!ready) {
+        shared.spawnCheck="loading_partner_character";
+        if(now-firstTry>=35000) {attempted=true;++refused;std::lock_guard lock(shared.mutex);shared.Fail(Failure::NativeRefused);}
+        return;
+    }
+    if(assets->partnerBanks.WaitingForFace(other.look,now)){shared.spawnCheck="loading_partner_face";return;}
+    attempted=true;shared.assetsReady=other.look;++shared.spawnAttempts;
+    if(Create(owner,place,ticket,other.look,other.body)) {
+        const auto& banks=assets->detail.partnerBanks;
+        assets->detail.faceReadyAtSpawn=banks.faceTotal&&banks.faceReady==banks.faceTotal;
+        {std::lock_guard lock(shared.mutex);shared.RecordPartnerAssets(scene,ticket,owned.generation,assets->detail);}
+        animation::Bind({owner,owned,place,ticket,other.look,received,other.body});shared.spawnCheck="partner_created";return;
+    }
+    ++refused;shared.spawnCheck="retail_partner_spawn_refused";
+    std::lock_guard lock(shared.mutex);shared.Fail(Failure::NativeRefused);
+}
+}

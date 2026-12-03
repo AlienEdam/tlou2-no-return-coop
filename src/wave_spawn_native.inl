@@ -1,0 +1,419 @@
+// Used by the VM spawn hook and the existing game-thread repair pass, under spawnCalls.
+inline wave_spawns::LocalBody WaveBody(std::uintptr_t actor){
+    const auto who=guest_combat::Identify(actor);
+    if(who.id)return {who.id,actor,who.handle.generation,who.handle.slot};
+    // The stock wave reads get-process-user-id immediately after creation. A body
+    // can already have that ID before its native handle is available for adoption.
+    std::uint64_t id{};
+    if(actor&&!(actor&7)&&nr_enemy::Read(actor+0xc0,id)&&id)return {id,actor,0,0};
+    return {};
+}
+inline bool SameWaveBody(wave_spawns::LocalBody body){
+    if(!body)return false;
+    const auto who=guest_combat::Identify(body.actor);
+    return who.id==body.id&&(!body.generation||who.handle.generation==body.generation)&&
+           (!body.handle||who.handle.slot==body.handle);
+}
+inline wave_spawns::LocalBody VmWaveBody(std::uintptr_t actor){
+    auto body=WaveBody(actor);if(body||!actor)return body;
+    body.actor=actor;
+    native_join::native::Handle handle{};
+    if(native_join::native::Read(actor+0x80,handle.slot)&&native_join::native::Read(actor+0x94,handle.generation)&&
+       handle.slot&&handle.generation&&native_join::native::Resolve(handle)==actor){
+        body.handle=handle.slot;body.generation=handle.generation;
+    }
+    return body;
+}
+inline bool RecycledWaveBody(wave_spawns::LocalBody body){
+    const auto who=guest_combat::Identify(body.actor);
+    if(who.id&&(who.id!=body.id||(body.generation&&who.handle.generation!=body.generation)))return true;
+    std::uintptr_t occupant{};
+    if(!body.handle||!native_join::native::Read(body.handle+8,occupant)||!occupant||occupant==body.actor)return false;
+    const auto replacement=guest_combat::Identify(occupant);
+    return replacement.id&&replacement.handle.slot==body.handle&&replacement.handle.generation!=body.generation;
+}
+inline std::uint32_t WaveClass(std::uintptr_t actor){
+    std::uintptr_t table{};const auto& classes=enemy_death::retail::Classes;
+    if(!base||!actor||!nr_enemy::Read(actor,table)||std::find(classes.begin(),classes.end(),table-base)==classes.end())return 0;
+    return static_cast<std::uint32_t>(table-base);
+}
+inline wave_spawns::Signature WaveSignature(wave_spawns::LocalBody body){
+    using namespace wave_spawns;
+    if(!SameWaveBody(body))return {};
+    std::uintptr_t marker{},descriptor{};Signature signature{};
+    signature.npcClass=WaveClass(body.actor);
+    if(!signature.npcClass||!nr_enemy::Read(body.actor+0x48,signature.sourceId))return {};
+    if(!(nr_enemy::Read(body.actor+0x3da0,marker)&&marker&&nr_enemy::Read(body.actor+0x3d98,signature.archetype))&&
+       !(nr_enemy::Read(body.actor+0x35d0,descriptor)&&descriptor&&nr_enemy::Read(descriptor+0x18,signature.archetype)))return {};
+    return signature&&SameWaveBody(body)?signature:Signature{};
+}
+inline bool OrderedWave(const nr_enemy::Link& link,std::uint64_t spawner){
+    return !practice::ActiveRoom()&&wave_spawns::WaveTemplate(spawner)&&waveOrders.Active(WaveScope(link),link.host);
+}
+inline encounter_join::EnemyBook::SpawnReservation WaveKey(wave_spawns::Scope s,const wave_spawns::Birth& b){
+    return book.OrderedKey(s.run,s.encounter,b.spawner,b.occurrence);
+}
+inline bool SameWave(wave_spawns::Scope s,bool host){
+    const auto link=channel.Raw();return WaveScope(link)==s&&waveOrders.Active(s,host);
+}
+inline wave_spawns::Placement HostWavePlacement(const nr_enemy::Link& link,std::uint64_t spawner,bool ordered){
+    wave_spawns::Placement placement{};placement.spawner=spawner;
+    if(ordered&&link.host)placement.impose=waveOrders.GuestPoint(WaveScope(link),spawner,GetTickCount64(),placement.point);
+    return placement;
+}
+inline unsigned PublishWaveBirth(const encounter_join::EnemyBook::SpawnReservation& key,wave_spawns::Scope scope,
+                             std::uint64_t location,std::uint64_t id,std::uintptr_t actor,const wave_spawns::Placement& placement){
+    if(!key.run||!id||key.run!=scope.run||key.encounter!=scope.encounter||!SameWave(scope,true))return 0;
+    wave_spawns::Birth birth{key.spawner,location,id,0,key.occurrence};
+    nr_enemy::pose::NativePose initial{};wave_spawns::Point observed{};
+    const bool readBack=enemy_animation::ReadRoot(actor,initial)&&guest_combat::Identify(actor).id==id;
+    if(readBack)std::copy_n(initial.position.begin(),3,observed.begin());
+    if((placement.captured||placement.applied)&&placement.result==actor){birth.point=placement.point;birth.hasPoint=true;}
+    else if(readBack){birth.point=observed;birth.hasPoint=true;}
+    const auto body=WaveBody(actor);
+    const auto signature=body.id==id?WaveSignature(body):wave_spawns::Signature{};
+    unsigned slot{};
+    const auto now=GetTickCount64();
+    if(waveOrders.Publish(scope,birth,readBack?&observed:nullptr,placement.applied&&placement.result==actor,signature,!signature&&WaveClass(actor)!=0,&slot)){
+        assault_director::director.Birth(scope,slot,id,now);
+        birth.slot=static_cast<std::uint16_t>(slot);waveMembers.Born(scope,birth,false,now);
+    }
+    return slot;
+}
+inline bool HostClosedSlot(wave_spawns::Scope scope,const wave_spawns::Choice& choice){
+    if(choice.terminal)return true;
+    const auto key=WaveKey(scope,choice.birth);
+    return book.WaveTerminal(key,choice.birth.hostId,true)&&waveOrders.Terminal(scope,choice.birth);
+}
+inline std::optional<wave_spawns::Point> WaveCombatPosition(wave_spawns::Scope scope,const wave_spawns::Birth& birth,std::uint64_t now){
+    const auto row=book.HostWave(WaveKey(scope,birth),now,false);
+    if(!row||row->id!=birth.hostId)return {};
+    const auto sample=channel.IncomingFor(birth.spawner,birth.occurrence);
+    wave_spawns::Point point{};
+    if(sample&&sample->poseReady&&sample->hostBoot==scope.host&&sample->joinBoot==scope.guest&&sample->run==scope.run&&
+       sample->encounter==scope.encounter&&nr_enemy::Fresh(*sample,now)){
+        std::copy_n(sample->pose.position.begin(),3,point.begin());
+    }else{
+        point={row->x,row->y,row->z};
+        if(point==wave_spawns::Point{})return {}; // The ordinary roster uses all zeros when it has no placement.
+    }
+    if(!wave_spawns::ValidPoint(point))return {};
+    return point;
+}
+enum class Resolution {Missing,Waiting,Bound};
+template<class Natives>
+Resolution ResolveEarly(Natives& game,wave_spawns::Scope s,const wave_spawns::Choice& choice,std::uint64_t now,bool repairDue=false){
+    using namespace wave_spawns;
+    std::array<LocalBody,Capacity> bodies{};
+    LocalBody reserved{};
+    const auto exact=waveOrders.ReserveExact(s,choice.birth);
+    const unsigned count=waveOrders.Candidates(s,choice,bodies,&reserved);
+    if(!count)return exact?Resolution::Waiting:Resolution::Missing;
+    const auto key=WaveKey(s,choice.birth);
+    const auto position=WaveCombatPosition(s,choice.birth,now);
+    if(!position&&!reserved)reserved=waveOrders.ReserveNominal(s,choice);
+    if(reserved){
+        const auto live=WaveBody(reserved.actor);
+        if(waveOrders.ConfirmClaim(s,choice,reserved,live,WaveSignature(live))&&live!=reserved){
+            std::replace(bodies.begin(),bodies.begin()+count,reserved,live);
+            reserved=live;
+        }
+    }
+    if(!position)return Resolution::Waiting;
+    const auto player=game.Faction(encounter_join::PlayerSymbol);
+    if(!player||game.Faulted())return Resolution::Waiting;
+    Rank best{};LocalBody winner{};bool uncertain=false;
+    for(unsigned i=0;i<count;++i){
+        const auto body=bodies[i];
+        if(exact&&body.id!=exact.id)continue;
+        const auto note=[&](const char* reason){waveOrders.NoteCandidate(s,choice,body,now,reason);};
+        if(book.Local(body.id).key){note("already in combat roster");continue;}
+        const auto who=guest_combat::Identify(body.actor);
+        const LocalBody observed{who.id,body.actor,who.handle.generation,who.handle.slot};
+        const char* mismatch=observed.id!=body.id?"stock id unresolved":
+            body.generation&&observed.generation!=body.generation?"stock generation differs":
+            body.handle&&observed.handle!=body.handle?"stock slot differs":nullptr;
+        if(mismatch){
+            waveOrders.NoteCandidate(s,choice,body,now,mismatch,&observed);
+            if(RecycledWaveBody(body)){note("generation recycled");waveOrders.Forget(s,body,false);}
+            else {
+                uncertain=true;
+            }
+            continue;
+        }
+        const auto local=WaveSignature(body);
+        if(!local){note("signature unreadable");uncertain=true;continue;}
+        if(local.npcClass!=choice.signature.npcClass||local.archetype!=choice.signature.archetype){note("class or archetype differs");continue;}
+        nr_enemy::pose::NativePose pose{};
+        if(!enemy_animation::ReadRoot(body.actor,pose)){note("position unreadable");uncertain=true;continue;}
+        Rank rank=CompareBody(choice.signature,*position,local,{pose.position[0],pose.position[1],pose.position[2]});
+        if(body==reserved&&rank.kind==Match::Archetype)rank.kind=Match::Indexed;
+        if(!Better(rank,best)){note(rank.kind==Match::None?"position outside match":"another candidate ranks higher");continue;}
+        const auto enemy=game.ReadEnemy(body.id);
+        if(game.Faulted())return Resolution::Waiting;
+        if(!enemy.alive){note(enemy.killed?"stock body killed":"liveness unknown");if(enemy.killed)waveOrders.Forget(s,body,false);else uncertain=true;continue;}
+        const auto faction=game.Faction(body.id);
+        if(game.Faulted())return Resolution::Waiting;
+        if(!faction){note("faction unreadable");uncertain=true;continue;}
+        if(faction==player||!SameWaveBody(body)){note("friendly or body changed");continue;}
+        if(winner)waveOrders.NoteCandidate(s,choice,winner,now,"another candidate ranks higher");
+        note("eligible for combat binding");
+        best=rank;winner=body;
+    }
+    if(!winner)return exact||(uncertain&&!repairDue)?Resolution::Waiting:Resolution::Missing;
+    if(!SameWaveBody(winner)||!SameWave(s,false))return Resolution::Waiting;
+    const bool bound=waveOrders.Bind(s,choice,winner,best,[&]{
+        return book.RecordSpawn(key,choice.birth.location,winner.id,encounter_join::WaveSpawnRecipe,false,now,true,choice.birth.hostId);
+    });
+    return bound?Resolution::Bound:Resolution::Waiting;
+}
+inline wave_spawns::Choice DirectorChoice(wave_spawns::Scope s,unsigned after=0){
+    const auto members=assault_director::director.GuestMembers(s);
+    auto choice=waveOrders.Peek(s,after);
+    while(members&&choice&&!members->Has(choice.birth.slot))choice=waveOrders.Peek(s,choice.birth.slot);
+    return choice;
+}
+inline std::uint64_t* GuestDirectorWave(Game& game,Native original,std::uint64_t* out,std::uint64_t count,
+        const std::array<std::uint64_t,5>& stock,const nr_enemy::Link& link,unsigned ordinal){
+    const auto scope=WaveScope(link);
+    const auto state=assault_director::director.Current(scope);
+    const auto pick=waveMembers.Next(scope,ordinal,state,true);
+    if(pick.exhausted){*out=0;return out;}
+    // A VM/native call can re-enter on the same thread under the recursive spawn lock.
+    struct FinishCall {
+        wave_spawns::Scope scope;unsigned wave;const assault_members::Pick& pick;
+        ~FinishCall(){const auto saved=GetLastError();waveMembers.EndNative(scope,wave,pick);SetLastError(saved);}
+    } finish{scope,ordinal,pick};
+    const auto& birth=pick.choice.birth;
+    auto args=birth.slot?wave_spawns::ConstructorArgs(stock,birth):stock;
+    wave_spawns::Placement placement{};placement.spawner=args[0];
+    if(birth.hasPoint){placement.impose=true;placement.point=birth.point;}
+    const auto key=birth.slot?WaveKey(scope,birth):encounter_join::EnemyBook::SpawnReservation{};
+    r97_look::Spawn look;r97_look::Begin(look,LookKey(key,link,scopeVersion.load()),&placement);
+    auto* result=r97_look::Call(&look,original,out,count,args.data(),game.context);
+    const auto error=GetLastError();const auto body=result&&*result?VmWaveBody(*result):wave_spawns::LocalBody{};
+    const auto now=game.Tick();bool registered=false;
+    if(!body.actor)waveMembers.NativeMiss(scope,ordinal,pick.slot,now);
+    if(body.actor&&SameWave(scope,false)){
+        const auto* point=(placement.captured||placement.applied)&&placement.result==body.actor?&placement.point:nullptr;
+        waveMembers.Returned(scope,ordinal,pick.slot,args[0],body,now,point);
+        waveMembers.Service(scope,book,now,&waveOrders);
+        registered=key.run&&book.SpawnRecorded(key,body.id);
+        assault_director::director.LocalMember(scope,body);
+    }
+    r97_look::Commit(look,registered,registered?body.id:0,body.actor!=0);
+    SetLastError(error);return result;
+}
+inline void ProbeDirectorMember(wave_spawns::Scope scope,std::uint64_t now){
+    const auto saved=waveMembers.Probe(scope,now);if(!saved)return;
+    const auto& body=saved->vm;
+    auto actor=body.actor;
+    if(body.handle&&body.generation){
+        // Read the current occupant of the original handle. The old address may now belong to an unrelated process.
+        if(!native_join::native::Read(body.handle+8,actor)||!actor)return;
+    }
+    const auto seen=WaveBody(actor);
+    if(waveMembers.Observed(scope,*saved,seen,now))
+        assault_director::director.LocalMember(scope,{seen.id,body.actor,seen.generation,seen.handle},saved->wave);
+}
+// Keep a separate argument array for the synchronous native. The interpreter still owns
+// all five VM registers and receives the returned actor from its original wave call.
+inline std::uint64_t* GuestWave(Game& game,Native original,std::uint64_t* out,std::uint64_t count,
+                                const std::array<std::uint64_t,5>& stock,const nr_enemy::Link& link,
+                                wave_spawns::Choice choice,bool repair){
+    using Use=wave_spawns::Ledger::Use;
+    const auto s=WaveScope(link);const auto version=scopeVersion.load();
+    if(!SameWave(s,false)){*out=0;return out;}
+    if(!repair){
+        // Earlier physical wave calls have already returned their actors to the VM. A new call must receive its own actor.
+        Game probe{game.context};
+        while(choice&&!HostClosedSlot(s,choice)){
+            if(choice.body){
+                const auto key=WaveKey(s,choice.birth);
+                if(!key.run){*out=0;return out;}
+                const bool ended=book.WaveTerminal(key,choice.body.id,false);
+                if(!ended&&SameWaveBody(choice.body)&&book.SpawnRecorded(key,choice.body.id)&&
+                   waveOrders.Finish(s,choice.birth,choice.body,Use::Natural,stock[0])){
+                    *out=choice.body.actor;++adopted;return out;
+                }
+                waveOrders.Unavailable(s,choice,ended);
+                // A temporarily unreadable actor must not consume another
+                // signed birth or keep this call from adopting a later actor.
+                choice=DirectorChoice(s,choice.birth.slot);
+                if(!choice){*out=0;return out;}
+                continue;
+            }
+            if(!choice.signature){if(waveOrders.AwaitingSignature(s,choice,game.Tick()))choice={};break;}
+            const auto result=ResolveEarly(probe,s,choice,game.Tick());
+            if(result==Resolution::Missing)break;
+            if(result==Resolution::Waiting){choice={};break;}
+            choice=DirectorChoice(s,choice.birth.slot);
+        }
+    }
+    if(choice&&HostClosedSlot(s,choice)){
+        if(!repair)waveOrders.Finish(s,choice.birth,{},Use::Terminal);
+        *out=0;return out;
+    }
+    const auto key=choice?WaveKey(s,choice.birth):encounter_join::EnemyBook::SpawnReservation{};
+    if(choice&&!key.run){*out=0;return out;}
+    if(choice&&waveOrders.ReserveExact(s,choice.birth)){*out=0;return out;}
+    if(choice&&choice.body){*out=0;return out;}
+    auto args=choice?wave_spawns::ConstructorArgs(stock,choice.birth):stock;
+    wave_spawns::Placement placement{};placement.spawner=args[0];
+    if(choice&&choice.birth.hasPoint){placement.impose=true;placement.point=choice.birth.point;}
+    r97_look::Spawn look;r97_look::Begin(look,LookKey(key,link,version),&placement);
+    std::uint64_t* result{};
+    if(repair){
+        if(r97_look::Guarded(look,original,out,count,args.data(),game.context))result=out;
+    }else result=r97_look::Call(&look,original,out,count,args.data(),game.context);
+    const auto error=GetLastError();
+    const auto actor=result?*result:0;
+    const auto body=actor?WaveBody(actor):wave_spawns::LocalBody{};
+    bool recorded=false;
+    if(body&&SameWave(s,false)){
+        if(choice){
+            const bool prePlaced=placement.applied&&placement.result==actor;
+            nr_enemy::pose::NativePose observed{};wave_spawns::Point point{};
+            const bool readBack=SameWaveBody(body)&&enemy_animation::ReadRoot(body.actor,observed);
+            if(readBack)std::copy_n(observed.position.begin(),3,point.begin());
+            wave_spawns::Rank checked{};
+            if(repair&&readBack&&choice.signature){
+                const auto pos=WaveCombatPosition(s,choice.birth,game.Tick());
+                if(pos)checked=wave_spawns::CompareBody(choice.signature,*pos,WaveSignature(body),point);
+            }
+            recorded=waveOrders.FinishAndRecord(s,choice.birth,body,repair?Use::Backfill:Use::Natural,[&]{
+                return book.RecordSpawn(key,args[1],body.id,encounter_join::WaveSpawnRecipe,repair,game.Tick(),true,choice.birth.hostId,false);
+            },stock[0],prePlaced,readBack?&point:nullptr,checked);
+            if(recorded){
+                if(repair)++repaired;
+                // For an already moving backfill or a constructor without an explicit frame, retain r39's live placement.
+                if(repair||!prePlaced){r15_context::Scope allow;if(allow)PlaceNewWave(game,key,body.id);}
+            }else{
+                if(!book.Local(body.id).key)waveOrders.RetireUnassigned(s,body,args[0],game.Tick());
+                *result=0;
+            }
+        }else{
+            const auto* point=placement.captured&&placement.result==actor?&placement.point:nullptr;
+            nr_enemy::pose::NativePose pose{};wave_spawns::Point observed{};
+            const bool readBack=enemy_animation::ReadRoot(actor,pose)&&SameWaveBody(body);
+            if(readBack)std::copy_n(pose.position.begin(),3,observed.begin());
+            waveOrders.RememberEarly(s,stock[0],body,game.Tick(),point,readBack?&observed:nullptr);
+        }
+    }
+    r97_look::Commit(look,recorded,recorded?body.id:0,actor!=0);
+    SetLastError(error);return result;
+}
+inline void SettleDirectorMember(Game& game,wave_spawns::Scope scope,std::uint64_t now){
+    auto& director=assault_director::director;
+    const auto item=director.Due(scope,now);if(!item)return;
+    const auto& body=item->body;
+    auto note=[&](const char* reason,bool ordered=false,bool done=false){director.Settled(*item,reason,ordered,done,now);};
+    if(!body.handle||!body.generation){note("unverified native handle");return;}
+    const native_join::native::Handle handle{body.handle,body.generation,0};
+    const auto actor=native_join::native::Resolve(handle);
+    if(!actor||!SameWaveBody({body.id,actor,body.generation,body.handle})){
+        if(RecycledWaveBody(body))note("generation retired",false,true);
+        else note("awaiting same native handle");
+        return;
+    }
+    if(actor==native_join::native::Player(0)||actor==native_join::native::Player(1))return;
+    const auto reading=game.ReadEnemy(body.id);
+    if(game.Faulted())return;
+    auto current=[&]{return native_join::native::Resolve(handle)==actor&&SameWaveBody({body.id,actor,body.generation,body.handle})&&
+                            SameWave(scope,false)&&director.GuestEnabled(scope);};
+    auto livePair=[&]{return waveMembers.ProtectsFromSettlement(scope,body,book,now);};
+    auto ready=[&]{
+        const auto faction=game.Faction(body.id),player=game.Faction(encounter_join::PlayerSymbol);
+        if(game.Faulted()||!faction||!player||faction==player||game.PeerDeathState(body.id)!=encounter_join::PeerDeath::Ready)return false;
+        const auto partner=guest_combat::Identify(native_join::native::Player(1));
+        if(!partner.id)return true;
+        const auto action=melee_query::Read(game,body.id),copy=melee_query::Read(game,partner.id);
+        return action.valid&&copy.valid&&!melee_query::Pairs(action,partner.id,body.id)&&!melee_query::Pairs(copy,partner.id,body.id);
+    };
+    const auto result=assault_director::OrderOrphan(*item,now,reading.alive,reading.killed,current,livePair,ready,[&]{
+        waveMembers.SettlementOrder(scope,body,book,true);
+        const bool issued=game.Die(body.id);
+        if(!issued)waveMembers.SettlementOrder(scope,body,book,false);
+        return issued;
+    });
+    note(result.reason,result.submitted,result.done);
+}
+using CanBackfill=bool(*)(wave_spawns::Scope);
+inline bool FirstDirectorBody(Game& game,const nr_enemy::Link& link,wave_spawns::Scope s,std::uint64_t now){
+    auto& director=assault_director::director;
+    const auto state=director.Current(s);
+    if(!state||!link.Fresh(now))return false;
+    const auto birth=waveMembers.FirstBodyCandidate(*state,book,now);
+    if(!birth.slot||!waveOrders.EmptyForFirstBody(s,birth)||book.TrialView(birth.spawner,birth.occurrence).key)return false;
+    const auto point=WaveCombatPosition(s,birth,now);
+    const auto original=originalSpawn.load();
+    const auto key=WaveKey(s,birth);
+    if(!point||!original||!key.run||(!birth.hasPoint&&(!birth.location||!game.Locator(birth.location))))return false;
+    // The constructor receives the host's current point. There is no post-spawn move.
+    const std::array<std::uint64_t,5> args{birth.spawner,birth.location,0,0,1};
+    wave_spawns::Placement placement{};placement.spawner=birth.spawner;placement.impose=true;placement.point=*point;
+    const auto latest=director.Current(s);
+    if(!latest||!SameWave(s,false)||!director.GuestEnabled(s)||!waveMembers.BeginFirstBody(*latest,birth,book,game.Tick()))return false;
+    r97_look::Spawn look;r97_look::Begin(look,LookKey(key,link,scopeVersion.load()),&placement);
+    std::uint64_t out[2]{};
+    const bool returned=r97_look::Guarded(look,original,out,args.size(),args.data(),game.context);
+    const auto body=VmWaveBody(returned?out[0]:0);bool recorded=false;
+    if(body.actor&&SameWave(s,false)){
+        const auto at=game.Tick();
+        if(waveMembers.Returned(s,latest->ordinal,birth.slot,birth.spawner,body,at,nullptr,false,true)){
+            director.LocalMember(s,body,latest->ordinal);
+            waveMembers.Service(s,book,at,&waveOrders);
+            recorded=body.id&&book.SpawnRecorded(key,body.id);++repaired;
+        }
+    }
+    r97_look::Commit(look,recorded,recorded?body.id:0,body.actor!=0);
+    return true;
+}
+inline void MaintainWave(Game& game,const nr_enemy::Link& link,std::uint64_t now,CanBackfill canBackfill){
+    using namespace wave_spawns;
+    const auto s=WaveScope(link);
+    const bool managed=assault_director::director.GuestEnabled(s)&&assault_director::director.Ordinal(s);
+    if(managed&&FirstDirectorBody(game,link,s,now))return;
+    const auto ordinary=waveMembers.OrdinarySlots(s);
+    const auto work=waveOrders.Maintain(s,now,managed?&ordinary:nullptr);
+    if(work.job==Job::None)return;
+    if(work.job==Job::Resolve){
+        if(HostClosedSlot(s,work.choice))return;
+        const bool mayCreate=work.repairDue&&canBackfill(s);
+        if(ResolveEarly(game,s,work.choice,now,mayCreate)!=Resolution::Missing||!mayCreate)return;
+    }
+    if(work.job==Job::Backfill||work.job==Job::Resolve){
+        if(work.job==Job::Backfill&&!canBackfill(s))return;
+        if(HostClosedSlot(s,work.choice))return;
+        const auto key=WaveKey(s,work.choice.birth);
+        if(!key.run)return;
+        // The signed point can supply a placement even if this PC has no corresponding location marker.
+        if(!work.choice.birth.hasPoint&&(!work.choice.birth.location||!game.Locator(work.choice.birth.location)))return;
+        const std::array<std::uint64_t,5> args{work.choice.birth.spawner,work.choice.birth.location,0,0,1};
+        std::uint64_t out[2]{};
+        if(SameWave(s,false))GuestWave(game,originalSpawn.load(),out,5,args,link,work.choice,true);
+        return;
+    }
+    const auto body=work.pending.body;
+    if(!SameWaveBody(body)){
+        // Native resolution can be briefly unavailable while the engine is constructing a process.
+        // A verified later generation at the same address proves this record retired.
+        if(RecycledWaveBody(body))waveOrders.Forget(s,body,false);
+        return;
+    }
+    const auto reading=game.ReadEnemy(body.id);if(game.Faulted())return;
+    if(!reading.alive){if(reading.killed)waveOrders.Forget(s,body,false);return;}
+    const auto faction=game.Faction(body.id),player=game.Faction(encounter_join::PlayerSymbol);
+    if(game.Faulted()||!faction||!player||faction==player||!SameWaveBody(body)||!SameWave(s,false))return;
+    if(work.job==Job::Pair){
+        if(HostClosedSlot(s,work.choice))return;
+        const auto key=WaveKey(s,work.choice.birth);
+        waveOrders.BindOrdinal(s,work.choice,body,now,[&]{
+            return book.RecordSpawn(key,work.choice.birth.location,body.id,encounter_join::WaveSpawnRecipe,false,now,true);
+        });
+        return;
+    }
+    if(book.Local(body.id).key||game.PeerDeathState(body.id)!=encounter_join::PeerDeath::Ready)return;
+    if(SameWaveBody(body)&&SameWave(s,false)&&waveOrders.MayRetire(s,body,game.Tick())&&game.Die(body.id))
+        waveOrders.Forget(s,body,true);
+}

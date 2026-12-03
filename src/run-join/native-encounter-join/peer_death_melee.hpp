@@ -1,0 +1,79 @@
+#pragma once
+#include <cstdint>
+#include <optional>
+#include "native_death_delay.hpp"
+
+namespace encounter_join {
+struct DeathAction {
+    std::uintptr_t body{}, partnerBody{}, instance{};
+    std::uint64_t move{};
+    std::uint32_t generation{}, partnerGeneration{}, actionGeneration{};
+    bool operator==(const DeathAction&) const = default;
+};
+enum class MeleeAtDeath {Unavailable, Free, LocalPair, ReplicaPair, NativeAction};
+inline bool NeedsRelease(MeleeAtDeath state){return state==MeleeAtDeath::ReplicaPair || state==MeleeAtDeath::NativeAction;}
+struct DeathReading {
+    MeleeAtDeath state{};
+    DeathAction action{};
+    bool operator==(const DeathReading&) const = default;
+};
+inline DeathReading NativeDeathReading(std::uintptr_t body,std::uint32_t generation,const NativeMeleeAction& action){
+    return {action.instance?MeleeAtDeath::NativeAction:MeleeAtDeath::Free,
+            {body,0,action.instance,action.move,generation,0,action.generation}};
+}
+// The waiting reservation covers the gap between signed finisher stages. Once
+// native playback starts, also track the exact allocation independently.
+template<class Observe, class Reserved>
+DeathReading ClassifyNativeDeath(std::uintptr_t body,std::uint32_t generation,
+        const std::optional<NativeDeathObservation>& observed,Observe observe,Reserved reserved){
+    if(!observed)return {};
+    const auto delay=observe(*observed);
+    if(!delay)return {};
+    if(delay->wait||reserved())return {MeleeAtDeath::LocalPair};
+    return NativeDeathReading(body,generation,observed->victim);
+}
+struct PeerDeathDamage {
+    float amount{};
+    int before{-1};
+    std::optional<int> after;
+    bool CanConfirmDeath()const{
+        // A legacy script-only request still relies on the subsequent native death check.
+        return amount==0.f||(after&&*after<=0);
+    }
+};
+struct DeathAttempt {
+    bool held{}, issued{};
+    DeathAction released{};
+    PeerDeathDamage damage{};
+    bool recheckBeforeDamage{};
+};
+
+// The roster has already received a positive peer death for this exact spawn.
+// Re-read the two seats and the enemy action after reserving the native call.
+// A new action or recycled actor must never inherit the previous cancellation.
+template<class Read, class Cancel, class Die, class Current>
+DeathAttempt SettlePeerDeath(const DeathAction& previous, Read read, Cancel cancel, Die die, Current current) {
+    DeathAttempt result;
+    const auto before=read();
+    const auto canProceed=[&](const DeathReading& r) {
+        result.held=r.state==MeleeAtDeath::LocalPair;
+        return r.state==MeleeAtDeath::Free || NeedsRelease(r.state);
+    };
+    if(!canProceed(before)||!current(false))return result;
+    const auto checked=read();
+    if(!canProceed(checked)||checked!=before||!current(true))return result;
+    if(NeedsRelease(checked.state) && checked.action!=previous){
+        if(!cancel(checked.action))return result;
+        result.released=checked.action;
+    }
+    const auto after=read();
+    if(!canProceed(after)||after.action.body!=checked.action.body||after.action.generation!=checked.action.generation||
+       (NeedsRelease(after.state)&&(before.state!=after.state||after.action!=checked.action))||
+       (after.state==MeleeAtDeath::Free&&after.action.instance&&after.action!=checked.action)||!current(false)){
+        result.recheckBeforeDamage=true;
+        return result;
+    }
+    result.issued=die();
+    return result;
+}
+}

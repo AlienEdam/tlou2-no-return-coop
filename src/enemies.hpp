@@ -1,0 +1,1436 @@
+#pragma once
+#include "runner_trace.hpp"
+#include <MinHook.h>
+#include <mutex>
+#include "enemy_transport.hpp"
+#include "enemy_death_native.hpp"
+#include "enemy_root_follow.hpp"
+#include "infected_position_recovery.hpp"
+#include "infected_navigation.hpp"
+#include "ordinary_locator.hpp"
+#include "host_hit_reach.hpp"
+#include "retail_pins.hpp"
+#include "run-join/native-encounter-join/pins.hpp"
+#include "world-sync/native-enemy-candidate-v15/group.hpp"
+#include "world-sync/native-enemy-candidate-v15/native.hpp"
+#include "world-sync/native-enemy-candidate-v15/pins.hpp"
+#include "practice_room.hpp"
+#include "r28_victim_dodge.hpp"
+#include "melee_query.hpp"
+#include "victim_roots.hpp"
+#include "player_dodge.hpp"
+#include "infected_finisher_order.hpp"
+
+namespace standalone::enemies {
+inline void Configure(bool host){
+    book.Configure(host?encounter_join::Role::Host:encounter_join::Role::Join,true,encounter_join::EnemyFollow::On,
+        [](const nr_enemy::Key& key,unsigned slot,std::uint64_t peer,std::uint32_t generation,std::uint64_t now){
+            return infected_finisher_order::NoticeVisual(r97_melee::playerDodges,infected_finisher_order::observer,
+                                                        scopeVersion.load(),now,key,slot,peer,generation);
+        });
+    book.HostAuthority(true);
+    channel.SetCapabilities(nr_enemy::CapAuthority|nr_enemy::CapHits);
+}
+namespace ep=encounter_join_pin;
+using nr_enemy::Native;
+using encounter_join::EnemyReading;
+inline std::uintptr_t base{};
+inline std::atomic<Native> originalSpawn{};
+inline std::atomic<bool> installed{},worldActive{};
+inline std::atomic<std::uint64_t> repaired{},repairRefused{},adopted{},missingTerminal{},rootsApplied{},rootRefused{};
+inline std::atomic<unsigned> owned{},parked{},activePairs{};
+inline nr_enemy::Group group;
+inline std::recursive_mutex spawnCalls;
+struct RepairedBody {nr_enemy::Key key{};std::uintptr_t actor{};guest_combat::Actor identity{};};
+inline std::array<RepairedBody,encounter_join::MaxEnemies> repairedBodies{}; // accessed under spawnCalls
+inline thread_local std::uint64_t applyingHostHealth{};
+struct HealthScope{
+    std::uint64_t previous{applyingHostHealth};
+    explicit HealthScope(std::uint64_t id){applyingHostHealth=id;}
+    ~HealthScope(){applyingHostHealth=previous;}
+};
+
+struct Game {
+    void* context{};
+    bool held{},faulted{};
+    std::span<const std::uint64_t> rootCandidates{};
+    bool Faulted()const{return faulted;}
+    bool HostWillDriveRoot(std::uint64_t id,std::uint64_t now);
+    std::uint64_t Tick()const{return GetTickCount64();}
+    std::uint64_t Call(const encounter_start_pin::Target& target,std::uint64_t count,const std::uint64_t* args){
+        std::uint64_t out[2]{};
+        if(!context||!nr_enemy::GuardedNative(reinterpret_cast<Native>(base+target.rva),out,count,args,context))faulted=true;
+        return out[0];
+    }
+    bool Paused(){return held||Call(encounter_start_pin::Paused,0,nullptr)!=0;}
+    bool InHub(){return Call(encounter_start_pin::InHub,0,nullptr)!=0;}
+    std::uint64_t Faction(std::uint64_t id){return Call(ep::ObjectFaction,1,&id);}
+    std::optional<EnemyReading> ReadHeldEnemyLife(std::uint64_t id,std::uint32_t generation);
+    EnemyReading ReadEnemyLife(std::uint64_t id){
+        EnemyReading reading;
+        reading.alive=Call(ep::NpcAlive,1,&id)!=0;
+        if(!reading.alive)reading.killed=Call(ep::NpcKilled,1,&id)!=0;
+        return reading;
+    }
+    EnemyReading ReadEnemy(std::uint64_t id){
+        auto reading=ReadEnemyLife(id);
+        if(!reading.alive)return reading;
+        const auto pointer=Call(ep::ObjectPosition,1,&id);
+        std::array<float,3> point{};
+        if(nr_enemy::Read(pointer,point)&&std::isfinite(point[0])&&std::isfinite(point[1])&&std::isfinite(point[2])){
+            reading.located=true;reading.x=point[0];reading.y=point[1];reading.z=point[2];
+        }
+        const auto health=std::bit_cast<float>(static_cast<std::uint32_t>(Call(ep::ObjectHealth,1,&id)));
+        reading.health=std::isfinite(health)?health:0.0f;
+        return reading;
+    }
+    encounter_join::PeerDeath PeerDeathState(std::uint64_t id)const{
+        using State=encounter_join::PeerDeath;
+        namespace mem=native_join::native;
+        const auto seat=mem::Seat(0);
+        const auto player=guest_combat::Identify(mem::Resolve(seat));
+        if(!context||!id||!player.id||player.id==id)return State::Unavailable;
+        // A transient query failure postpones this enemy only. It must not stop roster polling.
+        Game query{context};
+        const auto enemyAction=melee_query::Read(query,id);
+        if(melee_query::Pairs(enemyAction,player.id,id))return State::Paired;
+        if(!enemyAction.valid)return State::Unavailable;
+        const auto playerAction=melee_query::Read(query,player.id);
+        if(!playerAction.valid||!player.Matches(mem::Resolve(mem::Seat(0))))return State::Unavailable;
+        return melee_query::Pairs(playerAction,player.id,id)?State::Paired:State::Ready;
+    }
+    template<class Current> encounter_join::DeathAttempt MirrorPeerDeath(std::uint64_t id,std::uint64_t peer,
+        const encounter_join::DeathAction& previous,Current current);
+    bool Die(std::uint64_t id){
+        if(practice::Exact(id))return false;
+        const HealthScope scope(id);
+        const std::uint64_t args[5]={id,0,0,0,1};Call(ep::NpcDie,5,args);
+        return !Faulted();
+    }
+    void SetHealth(std::uint64_t id,float health){
+        const HealthScope scope(id);const std::uint64_t args[2]={id,std::bit_cast<std::uint32_t>(health)};Call(ep::SetHealth,2,args);
+    }
+    std::uint64_t Locator(std::uint64_t location){
+        const std::uint64_t args[2]={location,1};
+        const auto frame=Call(ep::SpawnerLocator,2,args);
+        std::array<float,3> point{};
+        if(!frame||!nr_enemy::Read(frame+0x30,point)||point==std::array<float,3>{})return 0;
+        for(float value:point)if(!std::isfinite(value)||std::fabs(value)>100000)return 0;
+        return frame;
+    }
+    bool MoveTo(std::uint64_t id,std::uint64_t location){
+        const auto frame=Locator(location);if(!frame)return false;
+        const std::uint64_t args[2]={id,frame};Call(ep::TeleportTo,2,args);return !faulted;
+    }
+    std::uint64_t Place(std::uint64_t id,float x,float y,float z){
+        const auto frame=Call(ep::ObjectLocator,1,&id);if(!frame)return 0;
+        alignas(16) const float point[4]={x,y,z,1.0f};
+        const std::uint64_t args[2]={frame,reinterpret_cast<std::uintptr_t>(point)};Call(ep::SetLocatorPosition,2,args);return frame;
+    }
+    bool WalkTo(std::uint64_t id,float x,float y,float z){
+        const auto frame=Place(id,x,y,z);if(!frame)return false;
+        const std::uint64_t args[8]={id,frame,0,0,0,0,0,0};Call(ep::NpcMoveTo,8,args);return !faulted;
+    }
+    bool LeashTo(std::uint64_t id,float x,float y,float z){
+        const auto frame=Place(id,x,y,z);if(!frame)return false;
+        const std::uint64_t args[2]={id,frame};Call(ep::TeleportTo,2,args);return !faulted;
+    }
+    bool OnScreen(float x,float y,float z){
+        alignas(16) const float point[4]={x,y,z,1.0f};
+        const std::uint64_t args[2]={reinterpret_cast<std::uintptr_t>(point),0};return Call(ep::IsOnScreen,2,args)!=0;
+    }
+};
+
+inline void PlaceNewWave(Game&,const encounter_join::EnemyBook::SpawnReservation&,std::uint64_t);
+inline std::atomic<std::uint64_t> initialRoots{},hostLocators{},commandRoots{},drawTimedRoots{},projectionReads{};
+inline std::atomic<std::uint64_t> hostRootSequence{};
+inline nr_enemy::View FindLocal(std::uint64_t id){return book.Local(id);}
+inline nr_enemy::Binding Resolve(void* context,const nr_enemy::Key& key){
+    const auto view=book.TrialView(key.spawner,key.occurrence);
+    if(!context||!key||view.key!=key||!view.paired||!view.alive||view.friendly)return {};
+    return nr_enemy::Adapter(base,context).IdentityBinding(key.id);
+}
+inline bool World(Game& game){
+    std::uint8_t mode{},run{};
+    return nr_enemy::Read(base+0x4169f98,mode)&&mode==1&&nr_enemy::Read(base+0x4162d50,run)&&run==1&&!game.InHub()&&!game.Faulted();
+}
+inline r97_look::Key LookKey(const encounter_join::EnemyBook::SpawnReservation& k,const nr_enemy::Link& link,std::uint64_t version){
+    const bool active=link.connected&&link.enabled&&k.run==link.run&&(!link.encounter||k.encounter==link.encounter);
+    return {k.run,k.encounter,k.generation,k.spawner,k.occurrence,{version,link.hostBoot,link.joinBoot,k.run,k.encounter,active,link.host}};
+}
+#include "wave_spawn_native.inl"
+inline bool WaitForLook(std::uint64_t spawner){
+    const auto version=scopeVersion.load();
+    auto link=channel.Raw();
+    if(link.host||!link.connected||!link.enabled||!link.hostBoot||!link.joinBoot||!link.run)return false;
+    const auto now=GetTickCount64();
+    if(!link.at||LocalObservationAge(now,link.at)>nr_enemy::LinkFreshMs)return false;
+    book.EnterStandaloneEncounter();
+    if(OrderedWave(link,spawner)){
+        if(!worldActive.load())return false;
+        const auto s=WaveScope(link);
+        const auto ordinal=assault_director::director.Ordinal(s);
+        if(ordinal&&assault_director::director.GuestEnabled(s)){
+            const auto pick=waveMembers.Next(s,ordinal,assault_director::director.Current(s));
+            return pick.choice&&r97_look::Wait(LookKey(WaveKey(s,pick.choice.birth),link,version),true);
+        }
+        const auto choice=waveOrders.Peek(s);
+        const bool open=choice&&!HostClosedSlot(s,choice);
+        const bool missingLook=open&&!choice.body&&
+            r97_look::Wait(LookKey(WaveKey(s,choice.birth),link,version),true);
+        const bool awaitingBody=open&&choice.body&&!SameWaveBody(choice.body)&&
+            !book.WaveTerminal(WaveKey(s,choice.birth),choice.body.id,false);
+        return waveOrders.Wait(s,now,missingLook,awaitingBody?choice.body:wave_spawns::LocalBody{});
+    }
+    const auto key=book.PeekNaturalSpawn(spawner);
+    if(key.run!=link.run||!key.encounter||(link.encounter&&key.encounter!=link.encounter)||scopeVersion.load()!=version)return false;
+    const bool expected=(practice::ActiveRoom()&&spawner==practice::Runner&&!key.occurrence)||book.HostWave(key,now).has_value();
+    return r97_look::Wait(LookKey(key,link,version),expected);
+}
+inline std::uint64_t* __fastcall Spawn(std::uint64_t* out,std::uint64_t count,const std::uint64_t* argv,void* context){
+    const auto original=originalSpawn.load(std::memory_order_acquire);
+    const auto caller=reinterpret_cast<std::uintptr_t>(_ReturnAddress())-base;
+    const auto n=static_cast<std::uint32_t>(count);
+    const auto version=scopeVersion.load();const auto scope=channel.Raw();
+    if(caller==encounter_join::VmCallSite&&out&&argv&&context&&n==5&&practice::ActiveRoom()&&(!scope.connected||!scope.enabled)){
+        std::array<std::uint64_t,5> request{};const bool wave=nr_enemy::Read(reinterpret_cast<std::uintptr_t>(argv),request)&&
+            request[0]==practice::Runner&&!request[2]&&!request[3]&&request[4]==1;
+        auto* result=r97_look::Call(nullptr,original,out,count,argv,context);const auto error=GetLastError();
+        if(wave&&result&&*result){const auto actor=*result;const auto identity=guest_combat::Identify(actor);
+            practice::room.Remember(request[0],actor,identity.id,base);}
+        SetLastError(error);return result;
+    }
+    if(caller!=encounter_join::VmCallSite||!out||!argv||!context||n<2||!scope.connected||!scope.enabled)
+        return r97_look::Call(nullptr,original,out,count,argv,context);
+    std::array<std::uint64_t,2> initial{};
+    if(!nr_enemy::Read(reinterpret_cast<std::uintptr_t>(argv),initial)||!initial[0])return r97_look::Call(nullptr,original,out,count,argv,context);
+    Game game{context};
+    if(!World(game))return r97_look::Call(nullptr,original,out,count,argv,context);
+    book.EnterStandaloneEncounter();
+    // c-spawn-npc itself returns synchronously. The wave script yields after
+    // this native. Serialize same-key repairs and retail requests across VM threads.
+    std::lock_guard guard(spawnCalls);
+    std::array<std::uint64_t,5> args{};
+    const bool wave=n==args.size()&&nr_enemy::Read(reinterpret_cast<std::uintptr_t>(argv),args)&&!args[2]&&!args[3]&&args[4]==1;
+    const bool ordered=wave&&OrderedWave(scope,initial[0]);
+    if(ordered&&!scope.host){
+        const auto s=WaveScope(scope);
+        const auto ordinal=assault_director::director.Ordinal(s);
+        if(ordinal&&assault_director::director.GuestEnabled(s))
+            return GuestDirectorWave(game,original,out,count,args,scope,ordinal);
+        auto* result=GuestWave(game,original,out,count,args,scope,DirectorChoice(s),false);
+        const auto error=GetLastError();
+        if(result&&*result){
+            const auto body=WaveBody(*result);assault_director::director.LocalMember(s,body);
+            if(ordinal){
+                const auto now=game.Tick();waveMembers.Returned(s,ordinal,0,args[0],body,now);
+                waveMembers.Service(s,book,now,&waveOrders);
+            }
+        }
+        SetLastError(error);return result;
+    }
+    const auto request=book.NaturalSpawn(initial[0]);
+    if(!scope.host&&wave&&request.key.run){
+        if(request.terminal){*out=0;++missingTerminal;return out;}
+        if(request.existingId){
+            const auto row=book.Local(request.existingId);
+            nr_enemy::Binding b{};
+            if(row.key&&row.slot<repairedBodies.size()){
+                const auto& saved=repairedBodies[row.slot];
+                if(saved.key==row.key&&saved.identity.id==request.existingId&&saved.identity.Matches(saved.actor))
+                    nr_enemy::RawBinding(saved.actor,b);
+            }
+            if(!b){r15_context::Scope nativeWork;if(nativeWork)b=nr_enemy::Adapter(base,context).IdentityBinding(request.existingId);}
+            if(b&&b.id==request.existingId){*out=b.actor;if(practice::ActiveRoom())practice::room.Remember(initial[0],b.actor,b.id,base);++adopted;return out;}
+            // An unreadable copy might have moved between native updates. A
+            // second successful allocation here would create a second enemy.
+            *out=0;++repairRefused;return out;
+        }
+    }
+    // Just as in r97, the wave script retains its own VM argument storage.
+    // Reconcile a different guest location against the host's actual live body.
+    auto placement=HostWavePlacement(scope,initial[0],ordered);
+    r97_look::Spawn look;r97_look::Begin(look,LookKey(request.key,scope,version),ordered?&placement:nullptr);
+    auto* result=r97_look::Call(&look,original,out,count,argv,context);
+    const auto error=GetLastError();std::uint64_t recordedId{};unsigned hostSlot{};
+    if(result&&*result&&request.key.run){
+        const auto process=*result;
+        // The original get-process-user-id returns +0xc0. A resolved native
+        // handle authenticates that value without pushing another script frame.
+        const auto identity=guest_combat::Identify(process);
+        auto id=identity.id;
+        if(!id){r15_context::Scope nativeWork;if(nativeWork)id=game.Call(ep::UserId,1,&process);}
+        if(id&&!game.faulted&&book.RecordSpawn(request.key,initial[1],id,wave?encounter_join::WaveSpawnRecipe:0,
+                false,game.Tick(),false,0,true,identity.id==id?identity.handle.generation:0,
+                ordered&&scope.host&&assault_director::director.Ordinal(WaveScope(scope)))){
+            recordedId=id;
+            if(ordered&&scope.host)hostSlot=PublishWaveBirth(request.key,WaveScope(scope),initial[1],id,process,placement);
+            if(wave&&!scope.host){r15_context::Scope nativeWork;if(nativeWork)PlaceNewWave(game,request.key,id);}
+        }
+        if(wave&&practice::ActiveRoom())practice::room.Remember(initial[0],process,game.faulted?0:id,base);
+    }
+    if(ordered&&scope.host&&result&&*result){
+        const auto s=WaveScope(scope);const auto state=assault_director::director.Current(s);
+        if(state&&state->ordinal)waveMembers.Returned(s,state->ordinal,hostSlot,initial[0],VmWaveBody(*result),game.Tick(),
+                                                      nullptr,hostSlot&&!state->members.Has(hostSlot));
+    }
+    r97_look::Commit(look,recordedId&&book.SpawnRecorded(request.key,recordedId),recordedId,result&&*result);
+    SetLastError(error);
+    return result;
+}
+inline void RepairMissing(Game& game,std::uint64_t now,CanBackfill canBackfill){
+    const auto version=scopeVersion.load();const auto link=channel.Raw();
+    std::unique_lock guard(spawnCalls,std::try_to_lock);if(!guard.owns_lock())return;
+    // The VM also calls the symbol native from ProcessMgr::WalkTree while
+    // holding this lock. Never create another native process from that pass.
+    std::uintptr_t manager{};std::uint64_t owner{};
+    if(!nr_enemy::Read(base+0x4250bb0+0x13*8,manager)||!manager||!nr_enemy::Read(manager+0x180,owner)||owner)return;
+    const bool ordered=!practice::ActiveRoom()&&waveOrders.Active(WaveScope(link),false);
+    if(ordered){SettleDirectorMember(game,WaveScope(link),now);MaintainWave(game,link,now,canBackfill);}
+    if(game.Faulted())return;
+    const auto request=book.MissingWave(now,ordered?&wave_spawns::WaveTemplate:nullptr);
+    if(!request.key.run)return;
+    if(practice::ActiveRoom()&&(request.key.spawner!=practice::Runner||request.key.occurrence||practice::room.HasSpawn()))return;
+    // Look up both names on this PC. The signed host process id and any host
+    // memory address never enter the native spawn call.
+    // The stock native checks its own schema lookup for null before using it.
+    // Templates may sit at the origin, but the actual destination may not.
+    if(!game.Locator(request.location)){++repairRefused;return;}
+    const std::uint64_t args[5]={request.key.spawner,request.location,0,0,1};
+    std::uint64_t out[2]{};
+    if(link.host||!link.Fresh(now)||link.run!=request.key.run||link.encounter!=request.key.encounter||scopeVersion.load()!=version)return;
+    const auto key=LookKey(request.key,link,version);
+    if(r97_look::Wait(key,true))return;
+    r97_look::Spawn look;r97_look::Begin(look,key);
+    if(!r97_look::Guarded(look,originalSpawn.load(std::memory_order_acquire),out,5,args,game.context)||!out[0]){
+        r97_look::Commit(look,false,0,false);++repairRefused;return;
+    }
+    const auto id=game.Call(ep::UserId,1,out);
+    if(practice::ActiveRoom())practice::room.Remember(request.key.spawner,out[0],game.faulted?0:id,base);
+    if(!game.faulted&&id&&book.RecordSpawn(request.key,request.location,id,encounter_join::WaveSpawnRecipe,true,now)){
+        const auto row=book.Local(id);
+        if(row.key&&row.slot<repairedBodies.size())repairedBodies[row.slot]={row.key,out[0],guest_combat::Identify(out[0])};
+        ++repaired;PlaceNewWave(game,request.key,id);
+    }
+    else ++repairRefused;
+    r97_look::Commit(look,id&&book.SpawnRecorded(request.key,id),id,true);
+}
+
+struct Track {
+    nr_enemy::Binding binding{};
+    nr_enemy::Sample prior{},current{};
+    nr_enemy::Key key{};
+    std::uint64_t version{},observed{},ownership{},boundAt{},firstMotionSequence{};
+    std::uint32_t firstMotionUs{};
+    unsigned rosterSlot{};
+    nr_enemy::Group::Acquisition acquisition{};
+    ordinary_binding::Ticket admission{};
+    std::uint64_t peerId{};
+    bool ordinaryInfected{};
+
+    const Track* BindFrom(std::span<const Track> active,std::uint64_t now,std::uint64_t& nextOwnership){
+        for(const auto& priorTrack:active){
+            if(version!=priorTrack.version||key!=priorTrack.key||peerId!=priorTrack.peerId||
+               acquisition!=priorTrack.acquisition)continue;
+            if(binding!=priorTrack.binding){
+                // Group has re-resolved this leased actor by ID. Keep the host sample times
+                // only while both observations refer to the same ordinary infected.
+                if(!ordinaryInfected||!priorTrack.ordinaryInfected||!acquisition.serial||!peerId||
+                   !binding||!priorTrack.binding||binding.actor==priorTrack.binding.actor||
+                   binding.id!=priorTrack.binding.id||binding.generation!=priorTrack.binding.generation||
+                   binding.look!=priorTrack.binding.look||!observed||!priorTrack.observed||
+                   observed<priorTrack.observed||observed-priorTrack.observed>nr_enemy::LinkFreshMs)continue;
+            }
+            ownership=priorTrack.ownership;
+            boundAt=priorTrack.boundAt;
+            firstMotionSequence=priorTrack.firstMotionSequence;
+            firstMotionUs=priorTrack.firstMotionUs;
+            return &priorTrack;
+        }
+        ownership=++nextOwnership;
+        boundAt=now;
+        return nullptr;
+    }
+};
+inline nr_enemy::Pose Interpolate(const Track& t,std::uint64_t now){
+    const auto& a=t.prior;const auto& b=t.current;
+    if(!a.sequence||b.received<=a.received||b.received-a.received>300||now<b.received||nr_enemy::Distance2(a.pose,b.pose)>36.0f)return b.pose;
+    const float alpha=(std::min)(1.f,float(now-b.received)/float(b.received-a.received));
+    nr_enemy::Pose pose{};
+    float dot{},norm{};
+    for(unsigned i=0;i<4;++i)dot+=a.pose.rotation[i]*b.pose.rotation[i];
+    for(unsigned i=0;i<3;++i)pose.position[i]=a.pose.position[i]+alpha*(b.pose.position[i]-a.pose.position[i]);
+    for(unsigned i=0;i<4;++i){
+        const auto q=dot<0?-b.pose.rotation[i]:b.pose.rotation[i];
+        pose.rotation[i]=a.pose.rotation[i]+alpha*(q-a.pose.rotation[i]);norm+=pose.rotation[i]*pose.rotation[i];
+    }
+    if(!std::isfinite(norm)||norm<.00001f)return b.pose;
+    const auto inv=1.f/std::sqrt(norm);for(auto& v:pose.rotation)v*=inv;
+    return pose;
+}
+inline SRWLOCK tracksLock=SRWLOCK_INIT;
+inline std::array<Track,encounter_join::MaxEnemies> tracks{};
+inline unsigned trackCount{};
+inline std::atomic<unsigned> publishedRoots{};
+struct OrdinaryLease {
+    enemy_animation::Map identity{};
+    nr_enemy::Key key{};
+    enemy_animation::Map original{};nr_enemy::Key occurrence{};
+    std::uint64_t acquisition{},pass{};
+    unsigned rig{},originalRig{},serial{};
+    ordinary_binding::Gate gate;
+    ordinary_binding::Ticket Ticket(){return {&gate,serial};}
+    void Close(){gate.Close();identity={};rig=0;}
+};
+inline std::array<OrdinaryLease,encounter_join::MaxEnemies> ordinaryLeases{};
+inline void PublishRoots(const nr_enemy::Link& link,std::uint64_t now,bool observing){
+    static std::array<Track,encounter_join::MaxEnemies> next{};
+    static std::uint64_t nextOwnership{};
+    const auto version=scopeVersion.load();
+    unsigned n{},waiting{};
+    if(!link.host&&worldActive.load())group.ForPreparedBindings([&](const nr_enemy::Key& key,const nr_enemy::Binding& binding,nr_enemy::Group::Acquisition acquisition){
+        const auto view=book.TrialView(key.spawner,key.occurrence);
+        if(view.key!=key||!view.paired||!view.alive||!view.peerAlive||view.friendly)return;
+        auto& target=next[n++];target={};target.binding=binding;target.key=key;target.version=version;
+        target.rosterSlot=view.slot;target.acquisition=acquisition;target.peerId=view.peerId;target.observed=observing?now:0;
+        auto& lease=ordinaryLeases[view.slot];
+        const bool enrolled=lease.identity.actor==binding.actor&&lease.key==key&&lease.identity.scope==version&&
+                            lease.acquisition==acquisition.serial&&lease.gate.word.load();
+        if(enrolled)target.admission=lease.Ticket();
+        target.ordinaryInfected=observing&&enemy_animation::nativeCommands&&!native_join::practiceProfile&&
+                                (enrolled||enemy_animation::Family(binding.actor)==1);
+        const auto* previous=target.BindFrom(std::span(tracks).first(trackCount),now,nextOwnership);
+        if(!observing)return;
+        const auto sample=channel.IncomingFor(key.spawner,key.occurrence);
+        if(!sample||!sample->poseReady||!nr_enemy::Fits(*sample,link)||!nr_enemy::Fresh(*sample,now)){++waiting;return;}
+        target.current=*sample;
+        if(!target.firstMotionSequence&&sample->received>=target.boundAt){
+            target.firstMotionSequence=sample->sequence;target.firstMotionUs=sample->capturedUs;
+        }
+        if(previous)target.prior=sample->sequence==previous->current.sequence?previous->prior:previous->current;
+    });
+    AcquireSRWLockExclusive(&tracksLock);
+    std::copy_n(next.begin(),n,tracks.begin());trackCount=n;
+    ReleaseSRWLockExclusive(&tracksLock);
+    publishedRoots.store(observing?n:0);parked.store(waiting);
+}
+using RootPose=nr_enemy::pose::NativePose;
+using RootWriter=void(__fastcall*)(void*,const RootPose*);
+inline RootWriter writeNativeRoot{};
+inline bool SetRoot(std::uintptr_t actor,const RootPose& pose){
+    if(!writeNativeRoot||!actor)return false;
+    __try{writeNativeRoot(reinterpret_cast<void*>(actor),&pose);return true;}
+    __except(NR_FREEZE_FILTER(52, EXCEPTION_EXECUTE_HANDLER)){return false;}
+}
+inline std::atomic<std::uint64_t> deadPlacementRefusals{},unknownLifePlacementRefusals{};
+// A native death can precede the next roster observation on this PC.
+inline bool SetOrdinaryRoot(std::uint64_t spawner,const nr_enemy::Binding& binding,const RootPose& pose){
+    if(infected_recovery::Supported(spawner)){
+        const auto life=enemy_death::retail::ReadBound(enemy_animation::game,binding.actor,binding.id,binding.generation);
+        if(life!=enemy_death::Life::Alive){
+            auto& refused=life==enemy_death::Life::Dead?deadPlacementRefusals:unknownLifePlacementRefusals;
+            refused.fetch_add(1,std::memory_order_relaxed);
+            return false;
+        }
+    }
+    return SetRoot(binding.actor,pose);
+}
+// A transient family read cannot revoke an enrolled runner. Check its pinned death predicate
+// against the same live handle and health component before using the last committed locator.
+inline bool LiveHeldBody(const enemy_animation::Map& m,const nr_enemy::Binding& b,const ordinary_binding::Ticket& ticket){
+    const auto current=[&]{
+        bool readable{};const auto family=enemy_animation::ReadFamily(m.actor,readable);
+        return ticket.Holding()&&(!readable||family==1)&&m.handle&&native_join::native::Resolve({m.handle,m.generation,0})==m.actor&&
+               worldActive&&scopeVersion.load()==m.scope&&enemy_animation::GuestControls(m,b);
+    };
+    std::uintptr_t hp{},same{};
+    if(!current()||!native_join::native::Read(m.actor+0x610,hp)||!hp)return false;
+    const auto dead=enemy_death::retail::Invoke(enemy_animation::game,m.actor);
+    return dead&&!*dead&&current()&&native_join::native::Read(m.actor+0x610,same)&&same==hp;
+}
+inline bool RootMatches(const RootPose& a,const RootPose& b){
+    float distance{},dot{},aa{},bb{};
+    for(unsigned i=0;i<3;++i){const auto d=a.position[i]-b.position[i];distance+=d*d;}
+    for(unsigned i=0;i<4;++i){dot+=a.rotation[i]*b.rotation[i];aa+=a.rotation[i]*a.rotation[i];bb+=b.rotation[i]*b.rotation[i];}
+    return distance<=.000001f&&dot*dot>=.99999f*aa*bb;
+}
+// Called on a newly allocated stock body before the spawn native returns to its caller.
+inline void PlaceNewWave(Game& game,const encounter_join::EnemyBook::SpawnReservation& key,std::uint64_t id){
+    if(!enemy_animation::nativeCommands||!id||!book.SpawnRecorded(key,id))return;
+    const auto now=game.Tick(),version=scopeVersion.load();
+    const auto link=channel.Context(now);
+    if(link.host||!link.Fresh(now)||key.run!=link.run||key.encounter!=link.encounter)return;
+    auto native=nr_enemy::Adapter(base,game.context);
+    const auto binding=native.IdentityBinding(id);
+    if(!binding||binding.id!=id||!enemy_animation::Family(binding.actor))return;
+    RootPose nativePose{};
+    if(!enemy_animation::ReadRoot(binding.actor,nativePose))return;
+    RootPose target=nativePose;
+    r97_roots::Display display{};bool usedLocator=false;
+    if(r97_roots::Sample({version,key.spawner,key.occurrence},enemy_animation::Micros(),display)){
+        target.position=display.pose.position;target.rotation=display.pose.rotation;
+    }else{
+        const auto wave=book.HostWave(key,now);if(!wave)return;
+        if(wave->x||wave->y||wave->z)target.position={wave->x,wave->y,wave->z,1};
+        else{
+            const auto locator=game.Locator(wave->location);std::array<float,3> point{};
+            if(!locator||!nr_enemy::Read(locator+0x30,point))return;
+            target.position={point[0],point[1],point[2],1};usedLocator=true;
+        }
+    }
+    if(!nr_enemy::pose::Finite(target)||version!=scopeVersion.load()||!book.SpawnRecorded(key,id)||
+       native.IdentityBinding(id)!=binding)return;
+    RootPose actual{};
+    if(SetRoot(binding.actor,target)&&enemy_animation::ReadRoot(binding.actor,actual)&&RootMatches(actual,target)){
+        ++initialRoots;if(usedLocator)++hostLocators;
+    }
+}
+inline void CaptureHostMotion(const enemy_animation::Map& map,const RootPose& root,std::uint64_t now,std::uint32_t us,
+                              const nr_enemy::AttackRoot& attack){
+    const auto link=channel.Raw();
+    if(!link.host||!link.Fresh(now)||map.scope!=scopeVersion.load())return;
+    nr_enemy::Sample sample{};sample.hostBoot=link.hostBoot;sample.joinBoot=link.joinBoot;sample.run=link.run;
+    sample.encounter=link.encounter;sample.spawner=map.spawner;sample.occurrence=map.occurrence;sample.look=map.look;
+    sample.sequence=++hostRootSequence;sample.capturedUs=us;sample.poseReady=true;sample.attack=attack;
+    sample.pose.position={root.position[0],root.position[1],root.position[2]};sample.pose.rotation=root.rotation;
+    channel.Capture(sample,now);++projectionReads;r97_roots::Wake();
+}
+inline void CaptureCommandRoot(const enemy_animation::Map& map,const RootPose& root,std::uint64_t now,std::uint32_t us){
+    CaptureHostMotion(map,root,now,us,{});
+}
+inline void CaptureAttackRoot(const enemy_animation::Map& map,const RootPose& body,const r97_melee::VisualPhase& phase,
+                              const r97_roots::Pose& relative,std::uint64_t now,std::uint32_t us){
+    if(!phase.host||!map.actor||phase.enemyActor!=map.actor||phase.enemyGeneration!=map.generation||
+       phase.scope!=map.scope||phase.spawner!=map.spawner||phase.ordinal!=map.occurrence||
+       phase.hostId!=map.id||phase.guestId!=map.peerId||!worldActive.load()||!pair_alignment::Valid(relative))return;
+    const nr_enemy::AttackRoot attack{phase.episode,phase.name,phase.hostId,phase.guestId,map.generation,us,
+        {{relative.position[0],relative.position[1],relative.position[2]},relative.rotation}};
+    if(attack.episode&&nr_enemy::Valid(attack))CaptureHostMotion(map,body,now,us,attack);
+}
+inline bool CurrentTrack(const Track& track,const enemy_animation::Map& map,std::uint64_t now){
+    return track.key&&track.binding&&track.version==map.scope&&track.key.spawner==map.spawner&&track.key.occurrence==map.occurrence&&track.key.id==map.id&&
+        track.binding.actor==map.actor&&track.binding.id==map.id&&track.binding.generation==map.generation&&track.binding.look==map.look&&
+        track.peerId==map.peerId&&
+        track.rosterSlot<encounter_join::MaxEnemies&&track.observed&&now>=track.observed&&now-track.observed<=nr_enemy::LinkFreshMs;
+}
+inline bool SelectRoot(const Track& track,const enemy_animation::Map& map,const RootPose* visual,std::uint64_t now,RootPose& out){
+    if(!CurrentTrack(track,map,now))return false;
+    if(visual){if(!nr_enemy::pose::Finite(*visual))return false;out=*visual;return true;}
+    if(!track.current.poseReady||!nr_enemy::Fresh(track.current,now))return false;
+    const auto p=Interpolate(track,now);if(!nr_enemy::Valid(p))return false;
+    out={{p.position[0],p.position[1],p.position[2],1},p.rotation};return true;
+}
+inline std::atomic<std::uint64_t> visualRoots{},fallbackRoots{},rootWrites{},rootBoundaries{};
+inline std::atomic<std::uint64_t> boundedRoots{},hostRelocations{},nativeHandoffs{},shortRootHolds{},maxCorrectionMm{},defenseRoots{};
+inline std::atomic<std::uint64_t> infectedPlacementCarries{};
+// A physical two-character action may start between network or script polls.
+struct SharedAction { bool attached{}; std::uint64_t name{}; };
+using PhysicalActionReader=SharedAction(*)(const enemy_animation::Map&);
+inline std::atomic<PhysicalActionReader> readPhysicalAction{};
+struct RootHistory {
+    SRWLOCK lock=SRWLOCK_INIT;
+    enemy_animation::Map actor{};nr_enemy::Key key{};std::uint64_t ownership{};enemy_roots::Follow follow{};
+    infected_navigation::Playback navigation{};
+    ordinary_locator::Entrance bufferedNavigation{};
+    RootPose lastCommitted{};
+    bool navigationShared{};
+    bool committed{};std::uint32_t committedSource{};ordinary_binding::Id committedAdmission{};
+    ordinary_binding::Ticket admission{};
+    void Committed(const RootPose& root,std::uint32_t stamp,ordinary_binding::Id accepted=0){
+        lastCommitted=root;committedSource=stamp;committedAdmission=accepted;committed=true;
+    }
+    bool PresentationFor(const enemy_animation::Map& map,const ordinary_binding::Ticket& ticket,ordinary_binding::Id word)const{
+        return committed&&word&&actor==map&&admission==ticket&&committedAdmission==word&&
+               ordinary_binding::Gate::State(word)==ordinary_binding::Mode::Ready&&ticket.Read()==word;
+    }
+    bool HeldFor(const ordinary_binding::Ticket& ticket)const{return committed&&ticket==admission&&ticket.Holding();}
+    std::uint64_t sharedSince{},lastPhysicalDraw{};
+    // Vestige gives continuous ordinary shared melee ten seconds of native placement.
+    // Explicit grab/defense ownership has its own release conditions.
+    SharedAction Physical(const Track& track,const enemy_animation::Map& map,std::uint64_t now){
+        const auto read=readPhysicalAction.load(std::memory_order_acquire);
+        const auto action=track.ordinaryInfected&&read?read(map):SharedAction{};
+        if(!action.attached){sharedSince=0;return {};}
+        if(!sharedSince||now<sharedSince)sharedSince=now;
+        return now-sharedSince<10000?action:SharedAction{};
+    }
+    void YieldPhysical(const enemy_animation::Map& map,const RootPose& native,SharedAction action,std::uint64_t now){
+        follow.Local(native,now);navigation.Released(native,now);bufferedNavigation.Stock(now);lastPhysicalDraw=now;
+        infected_playback_trace::journal.Note(map,false,infected_playback_trace::Stage::SharedMeleeRoot,{now,0},action.name);
+    }
+    void Select(const Track& track,const enemy_animation::Map& map,std::uint64_t now){
+        if(key==track.key&&actor==map&&ownership==track.ownership&&admission==track.admission)return;
+        admission=track.admission;committed=false;
+        sharedSince=lastPhysicalDraw=0;navigation={};bufferedNavigation={};navigationShared=false;
+        auto relocated=actor;
+        relocated.actor=map.actor;
+        if(track.ordinaryInfected&&track.ownership&&ownership==track.ownership&&key==track.key&&
+           actor.actor&&map.actor&&actor.actor!=map.actor&&relocated==map&&follow.RecentlyShown(now)){
+            ++infectedPlacementCarries;
+        }else follow={};
+        key=track.key;actor=map;ownership=track.ownership;
+    }
+};
+inline std::array<RootHistory,encounter_join::MaxEnemies> rootHistory{};
+struct ReleaseRoot {SRWLOCK* lock;~ReleaseRoot(){ReleaseSRWLockExclusive(lock);}};
+inline bool LookupTrack(const enemy_animation::Map& map,std::uint64_t now,Track& chosen){
+    if(!publishedRoots.load(std::memory_order_relaxed)||!map.actor||!worldActive.load(std::memory_order_relaxed))return false;
+    if(!TryAcquireSRWLockShared(&tracksLock))return false;
+    for(unsigned i=0;i<trackCount;++i)if(tracks[i].binding.actor==map.actor){chosen=tracks[i];break;}
+    ReleaseSRWLockShared(&tracksLock);
+    return map.scope==scopeVersion.load()&&CurrentTrack(chosen,map,now);
+}
+inline void ObserveLocalRoot(const enemy_animation::Map& map,std::uint64_t now){
+    Track track;RootPose actual{};
+    if(!LookupTrack(map,now,track)||!enemy_animation::CurrentMap(map))return;
+    auto& h=rootHistory[track.rosterSlot];if(!TryAcquireSRWLockExclusive(&h.lock))return;
+    const ReleaseRoot release{&h.lock};
+    if(!enemy_animation::ReadRoot(map.actor,actual)||!enemy_animation::CurrentMap(map))return;
+    h.Select(track,map,now);
+    if(h.Physical(track,map,now).attached){h.navigation.Released(actual,now);h.lastPhysicalDraw=now;}
+    h.follow.Local(actual,now);++nativeHandoffs;
+    if(runner_trace::Runner(map.id))runner_trace::Push(runner_trace::Kind::Root,4,map.id,map.spawner,map.occurrence,
+        {actual.position[0],actual.position[1],actual.position[2],actual.position[0],actual.position[1],actual.position[2],0.f,actual.rotation[3]});
+}
+inline bool DefenseSample(const Track& t,const enemy_animation::Map& m,const nr_enemy::Link& link,std::uint64_t now){
+    const auto& s=t.current;
+    return !link.host&&link.Fresh(now)&&CurrentTrack(t,m,now)&&t.firstMotionSequence&&s.sequence>=t.firstMotionSequence&&
+        s.received>=t.boundAt&&s.poseReady&&s.spawner==m.spawner&&s.occurrence==m.occurrence&&nr_enemy::Fits(s,link)&&
+        nr_enemy::Fresh(s,now)&&s.age+now-s.received<=150&&nr_enemy::Valid(s.pose);
+}
+inline enemy_roots::Sample HostMotionSample(const Track& t,const enemy_animation::Map& m,std::uint64_t now){
+    const auto& s=t.current;
+    if(!t.firstMotionSequence||s.sequence<t.firstMotionSequence||s.received<t.boundAt||!s.poseReady||
+       s.spawner!=m.spawner||s.occurrence!=m.occurrence||!nr_enemy::Fresh(s,now)||!nr_enemy::Valid(s.pose))return {};
+    return {{{s.pose.position[0],s.pose.position[1],s.pose.position[2],1},s.pose.rotation},s.spawner,s.occurrence,
+            static_cast<std::uint32_t>(s.sequence),s.capturedUs};
+}
+inline std::atomic<std::uint64_t> defensePrepared{},defenseHandoffs{},defenseAnimated{};
+inline bool PresentDefenseRoot(enemy_animation::Slot& slot,const enemy_animation::Map& m,std::uintptr_t handle,
+                               std::uint64_t now,void* job,bool before){
+    auto& d=slot.defense;
+    if(r97_melee::OwnsGrabRoot(m.scope,m.id,m.actor,m.generation,now)){
+        d={};
+        return false;
+    }
+    r97_melee::VisualPhase phase{};std::uint64_t observed{};bool carry{};
+    if(!enemy_animation::DefensePhase(slot,m,now,phase,observed,carry)){
+        if(d.observed&&now>=d.observed&&now-d.observed>enemy_animation::DefenseReleaseMs)d={};
+        return false;
+    }
+    Track track{};nr_enemy::Binding physical{};
+    if(!LookupTrack(m,now,track)||!DefenseSample(track,m,channel.Raw(),now)||
+       (carry&&d.ownership!=track.ownership)||!enemy_animation::Family(m.actor)||
+       !nr_enemy::RawBinding(m.actor,physical)||physical!=track.binding||nr_enemy::lookup.Foreign(physical))return false;
+    auto& h=rootHistory[track.rosterSlot];if(!TryAcquireSRWLockExclusive(&h.lock))return false;
+    const ReleaseRoot release{&h.lock};
+    RootPose actual{};
+    if(!enemy_animation::ReadRoot(m.actor,actual))return false;
+    const r97_roots::Key key{m.scope,m.spawner,m.occurrence};const auto& s=track.current;
+    r97_roots::Display display{};
+    const bool timed=r97_roots::Sample(key,enemy_animation::Micros(),display)&&
+        static_cast<std::int32_t>(static_cast<std::uint32_t>(display.sourceUs)-track.firstMotionUs)>=0;
+    const auto us=timed?static_cast<std::uint32_t>(display.sourceUs):s.capturedUs;
+    const RootPose target=timed?RootPose{display.pose.position,display.pose.rotation}:
+        RootPose{{s.pose.position[0],s.pose.position[1],s.pose.position[2],1},s.pose.rotation};
+    h.Select(track,m,now);auto next=h.follow;bool warped{};
+    if(!next.AcceptsSource(us,now,true))return false;
+    const auto desired=next.Next(actual,target,HostMotionSample(track,m,now),now,warped,true,us,true);
+    const auto stillOwnsDefense=[&](){
+        r97_melee::VisualPhase current{};std::uint64_t stamp{};bool releasing{};
+        return worldActive.load()&&native_join::shared.actorAllowed.load()&&scopeVersion.load()==m.scope&&enemy_animation::StillMapped(m,handle)&&
+            enemy_animation::DefensePhase(slot,m,now,current,stamp,releasing)&&current==phase&&carry==releasing;
+    };
+    if(!stillOwnsDefense())return false;
+    if(!RootMatches(actual,desired)&&(!SetRoot(m.actor,desired)||!enemy_animation::ReadRoot(m.actor,actual)||
+       !RootMatches(actual,desired)||!stillOwnsDefense()))return false;
+    next.Verified(actual);h.follow=next;
+    if(d.ownership!=track.ownership||d.phase!=phase)d={};
+    d.ownership=track.ownership;d.phase=phase;
+    if(d.sourceLook!=s.look||d.lookSinceSequence!=s.lookSinceSequence)d.authoredAt=0;
+    d.sourceLook=s.look;d.lookSinceSequence=s.lookSinceSequence;
+    if(!carry){d.observed=observed;enemy_animation::defenseReleaseUntil.store(observed+enemy_animation::DefenseReleaseMs,std::memory_order_relaxed);}
+    if(before){d.preparedJob=job;d.preparedAt=now;++defensePrepared;return true;}
+    const bool prepared=job==d.preparedJob&&now>=d.preparedAt&&now-d.preparedAt<100;
+    d.preparedJob=nullptr;
+    const auto body=pair_alignment::FromNative(actual.position,actual.rotation);
+    r97_roots::Pose joint{};bool measured{};
+    // The host appearance and this local rig have independent lifetimes. A source-time
+    // hold may not reach back across either the local binding or the host look change.
+    const auto firstJointUs=s.lookSinceSequence>track.firstMotionSequence?s.lookSinceUs:track.firstMotionUs;
+    const bool authored=enemy_animation::DrawAttackJoint(slot,m,handle,phase,carry,body,s.look,us,firstJointUs,now,joint,measured);
+    ++defenseRoots;if(carry)++defenseHandoffs;if(authored)++defenseAnimated;
+    if(runner_trace::Runner(m.id)){
+        const auto flags=64u|128u|(timed?16u:0u)|(warped?2u:0u)|(carry?256u:0u)|(authored?512u:0u);
+        const auto residual=enemy_roots::Distance(actual,target);
+        runner_trace::Push(runner_trace::Kind::Root,flags,m.id,m.spawner,m.occurrence,
+            {actual.position[0],actual.position[1],actual.position[2],target.position[0],target.position[1],target.position[2],residual,actual.rotation[3]});
+        runner_trace::Push(runner_trace::Kind::Orientation,flags,m.id,m.spawner,m.occurrence,
+            {actual.rotation[0],actual.rotation[1],actual.rotation[2],actual.rotation[3],target.rotation[0],target.rotation[1],target.rotation[2],target.rotation[3]});
+        if(measured&&now>=d.traceAt&&now-d.traceAt>=30){
+            float dot{},a{},b{};for(unsigned i=0;i<4;++i){dot+=actual.rotation[i]*target.rotation[i];a+=actual.rotation[i]*actual.rotation[i];b+=target.rotation[i]*target.rotation[i];}
+            const auto mode=(carry?2u:1u)|(prepared?4u:0u)|(authored?8u:0u);
+            if(runner_trace::Push(runner_trace::Kind::RunnerMotion,mode,m.spawner,phase.episode,us,
+               {actual.position[0],actual.position[1],actual.position[2],joint.position[0],joint.position[1],joint.position[2],residual,std::clamp(std::fabs(dot)/std::sqrt(a*b),0.f,1.f)}))d.traceAt=now;
+        }
+        RootPose local{};r97_melee::VisualPhase current{};std::array<float,8> spacing{};
+        if(!carry&&now>=slot.spacingAt&&now-slot.spacingAt>=30&&enemy_animation::ReadRoot(phase.playerActor,local)&&
+           enemy_animation::CurrentDefense(m,now,current)&&current==phase&&
+           victim_root::Spacing(pair_alignment::FromNative(local.position,local.rotation),body,spacing)&&
+           runner_trace::Push(runner_trace::Kind::PairSpacing,2,m.spawner,phase.episode,us,spacing))slot.spacingAt=now;
+    }
+    return true;
+}
+inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,std::uint64_t now,const nr_enemy::pose::Frame* source=nullptr){
+    ++rootBoundaries;Track chosen;
+    if(r97_melee::Owns(map.scope,map.id,now)||paired_melee::channel.Protect(map,now)||!LookupTrack(map,now,chosen))return false;
+    auto& h=rootHistory[chosen.rosterSlot];if(!TryAcquireSRWLockExclusive(&h.lock))return false;
+    const ReleaseRoot release{&h.lock};
+    RootPose target{},actual{};
+    if(!enemy_animation::GuestControls(map,chosen.binding)||!enemy_animation::ReadRoot(map.actor,actual)){++rootRefused;return false;}
+    if(!enemy_animation::GuestControls(map,chosen.binding)||paired_melee::channel.Protect(map,now))return false;
+    h.Select(chosen,map,now);
+    if(const auto action=h.Physical(chosen,map,now);action.attached){
+        h.YieldPhysical(map,actual,action,now);
+        return false;
+    }
+    const auto admission=chosen.admission.Read();
+    if(chosen.admission.gate&&!admission)return false;
+    if(chosen.admission.Holding()){
+        h.bufferedNavigation.Stock(now);
+        if(!h.HeldFor(chosen.admission)||!LiveHeldBody(map,chosen.binding,chosen.admission))return false;
+        const bool placed=RootMatches(actual,h.lastCommitted)||SetRoot(map.actor,h.lastCommitted);
+        if(placed)ordinary_transition::journal.Root(map,ordinary_transition::Frame(),"held committed root",h.committedSource,
+            ordinary_transition::Position(h.lastCommitted.position));
+        return placed;
+    }
+    if(!admission&&chosen.ordinaryInfected&&h.navigation.Recent(now)&&RootMatches(actual,h.navigation.last)){
+        ordinary_transition::journal.Root(map,ordinary_transition::Frame(),"recent navigation",h.navigation.sourceUs,
+            ordinary_transition::Position(actual.position));
+        return true;
+    }
+    if(h.lastPhysicalDraw){
+        h.follow.Local(actual,(std::min)(h.lastPhysicalDraw,now));
+        h.lastPhysicalDraw=0;
+    }
+    auto next=h.follow;bool warped{};
+    r97_roots::Display display{};
+    const r97_roots::Key timeline{map.scope,map.spawner,map.occurrence};r97_roots::Draw draw{};
+    const auto floor=chosen.admission.gate?chosen.admission.gate->Floor(chosen.admission.lease):0;
+    const bool firstAfterFence=floor&&h.committedAdmission!=admission;
+    const bool drawn=enemy_animation::nativeCommands&&!visual&&r97_commands::Drawn(timeline,map.actor,map.id,map.generation,now,draw)&&
+                     ordinary_binding::AfterFloor(draw.sequence,floor)&&r97_roots::AtDraw(timeline,draw,now,display,draw.heldPose&&!native_join::practiceProfile&&enemy_animation::Family(map.actor)==1?
+                                       enemy_animation::Micros():0)&&next.AcceptsSource(static_cast<std::uint32_t>(display.sourceUs),now,true);
+    if(firstAfterFence&&!drawn)return false;
+    const bool timed=drawn||(enemy_animation::nativeCommands&&!visual&&r97_roots::Sample(timeline,enemy_animation::Micros(),display)&&
+                            next.AcceptsSource(static_cast<std::uint32_t>(display.sourceUs),now,true));
+    if(timed){target.position=display.pose.position;target.rotation=display.pose.rotation;}
+    const auto sourceUs=timed?static_cast<std::uint32_t>(display.sourceUs):visual&&source?source->capturedUs:chosen.current.capturedUs;
+    const bool fresh=timed||(next.AcceptsSource(sourceUs,now,true)&&SelectRoot(chosen,map,visual,now,target));
+    RootPose desired{};
+    if(fresh){
+        const auto sample=source&&visual&&source->spawner==map.spawner&&source->occurrence==map.occurrence?
+            enemy_roots::Capture(source):HostMotionSample(chosen,map,now);
+        desired=next.Next(actual,target,sample,now,warped,timed,sourceUs,true);
+    }
+    else if(!next.Missing(actual,now,desired,true)){h.follow=next;return false;}
+    if(admission){
+        if(!fresh||!timed)h.bufferedNavigation.Stock(now);
+        else{
+            auto entrance=h.bufferedNavigation;
+            const auto shown=entrance.Draw({actual.position,actual.rotation},{desired.position,desired.rotation},now);
+            desired={shown.position,shown.rotation};
+            if(chosen.admission.Read()!=admission)return false;
+            h.bufferedNavigation=entrance;
+        }
+    }
+    if(!RootMatches(actual,desired)){
+        if(!worldActive.load()||scopeVersion.load()!=map.scope||!enemy_animation::GuestControls(map,chosen.binding)||
+           r97_melee::Owns(map.scope,map.id,now)||paired_melee::channel.Protect(map,now))return false;
+        // The game can attach the two actors while the host sample is being selected.
+        if(const auto action=h.Physical(chosen,map,now);action.attached){
+            if(enemy_animation::ReadRoot(map.actor,actual))h.YieldPhysical(map,actual,action,now);
+            return false;
+        }
+        if((admission&&chosen.admission.Read()!=admission)||!SetOrdinaryRoot(map.spawner,chosen.binding,desired)||
+           !enemy_animation::ReadRoot(map.actor,actual)||!RootMatches(actual,desired)){++rootRefused;return false;}
+        ++rootWrites;
+    }
+    if(!worldActive.load()||scopeVersion.load()!=map.scope||!enemy_animation::GuestControls(map,chosen.binding)||
+       (admission&&chosen.admission.Read()!=admission))return false;
+    next.Verified(actual);h.follow=next;
+    if(fresh){
+        h.Committed(actual,sourceUs,admission);
+        ordinary_transition::journal.Root(map,ordinary_transition::Frame(),drawn?"draw clock":timed?"root timeline":"host motion",
+            sourceUs,ordinary_transition::Position(actual.position),{},chosen.current.poseReady?std::optional{chosen.current.pose.position}:std::nullopt,
+            drawn&&draw.heldPose&&static_cast<std::uint32_t>(draw.time)!=sourceUs);
+    }
+    if(timed){++commandRoots;if(drawn)++drawTimedRoots;}
+    if(!fresh){++shortRootHolds;return false;}
+    const auto remaining=enemy_roots::Distance(actual,target);
+    if(enemy_animation::nativeCommands&&!native_join::practiceProfile&&std::isfinite(remaining)&&remaining>=0.f)
+        infected_playback_trace::journal.Note(map,false,infected_playback_trace::Stage::Root,{now,sourceUs},
+                                              static_cast<std::uint64_t>(remaining*1000.f));
+    if(remaining>.01f){++boundedRoots;enemy_animation::Peak(maxCorrectionMm,static_cast<std::uint64_t>(remaining*1000.f));}
+    if(warped)++hostRelocations;
+    if(runner_trace::Runner(map.id)){
+        const auto flags=(visual?1u:0u)|(warped?2u:0u)|(drawn?8u:0u)|(timed?16u:0u);
+        runner_trace::Push(runner_trace::Kind::Root,flags,map.id,map.spawner,map.occurrence,
+            {actual.position[0],actual.position[1],actual.position[2],target.position[0],target.position[1],target.position[2],remaining,actual.rotation[3]});
+        runner_trace::Push(runner_trace::Kind::Orientation,flags,map.id,map.spawner,map.occurrence,
+            {actual.rotation[0],actual.rotation[1],actual.rotation[2],actual.rotation[3],target.rotation[0],target.rotation[1],target.rotation[2],target.rotation[3]});
+    }
+    enemy_animation::Presented(map,now);++rootsApplied;if(visual)++visualRoots;else ++fallbackRoots;return true;
+}
+
+// Twelve Weeks issues the ordinary world locator in the game-frame receiver.
+// The post-animation callback can then replay locals against that locator.
+inline bool AfterOrdinaryRoot(const enemy_animation::Map& m,const RootPose* visual,std::uint64_t now,const nr_enemy::pose::Frame* source){
+    if(visual||!enemy_animation::nativeCommands||native_join::practiceProfile)return PresentRoot(m,visual,now,source);
+    Track track{};if(!LookupTrack(m,now,track))return false;
+    if(!track.admission.gate)return PresentRoot(m,visual,now,source);
+    const auto admission=track.admission.Read();
+    if(ordinary_binding::Gate::State(admission)!=ordinary_binding::Mode::Ready||!enemy_animation::GuestControls(m,track.binding))return false;
+    auto& h=rootHistory[track.rosterSlot];if(!TryAcquireSRWLockShared(&h.lock))return false;
+    RootPose root{};const bool committed=h.PresentationFor(m,track.admission,admission);
+    if(committed)root=h.lastCommitted;
+    ReleaseSRWLockShared(&h.lock);
+    RootPose actual{};
+    return committed&&enemy_animation::ReadRoot(m.actor,actual)&&RootMatches(actual,root)&&track.admission.Read()==admission;
+}
+
+// r97 stops the local navigation goal only after the presentation callback has
+// actually driven this specific guest body. The lease retains this decision
+// across stream gaps, until native restoration or a new ownership cycle.
+inline bool PlayerPosition(std::uintptr_t actor,std::array<float,3>& at);
+namespace guest_position=runner_guest_position;
+inline std::atomic<guest_position::ReadAction> readIndependentRunner{};
+#include "infected_navigation_step.inl"
+inline std::array<guest_position::Follow,encounter_join::MaxEnemies> guestRunnerFollow{}; // serialized script pass
+struct RecentRunnerCheck {
+    nr_enemy::Key key{};
+    nr_enemy::Binding binding{};
+    std::uint64_t scope{},peer{},hostBoot{},joinBoot{},at{};
+    guest_position::Step step{};
+};
+inline infected_recovery::Sweep recoverySweep;
+inline std::array<infected_recovery::BindingHistory,encounter_join::MaxEnemies> infectedRecoverySlots{};
+struct RecoveryRecord {
+    nr_enemy::Key key{};
+    std::uint64_t scope{},hostBoot{},guestBoot{},hostId{},at{},sequence{},age{};
+    std::uint32_t generation{};
+    bool leased{};
+    guest_position::Action stage{};
+    std::array<float,3> before{},target{},after{};
+};
+inline std::mutex recoveryLock;
+inline std::array<RecoveryRecord,32> recoveredInfected{};
+inline std::uint64_t recoveryCount{};
+inline std::atomic<std::uint64_t> recoveryProtected{};
+inline std::string InfectedRecoveryJson(){
+    const auto point=[](const std::array<float,3>& p){return "["+std::to_string(p[0])+","+std::to_string(p[1])+","+std::to_string(p[2])+"]";};
+    std::array<RecoveryRecord,32> snapshot{};std::uint64_t count{};
+    {std::lock_guard lock(recoveryLock);snapshot=recoveredInfected;count=recoveryCount;}
+    std::string out="{\"total\":"+std::to_string(count)+",\"protected\":"+std::to_string(recoveryProtected.load())+
+        ",\"localDeathPlacementRefusals\":"+std::to_string(deadPlacementRefusals.load())+
+        ",\"unknownLifePlacementRefusals\":"+std::to_string(unknownLifePlacementRefusals.load())+",\"rows\":[";
+    const auto start=count>snapshot.size()?count-snapshot.size():0;
+    for(auto i=start;i<count;++i){
+        const auto& r=snapshot[i%snapshot.size()];
+        if(i!=start)out+=",";
+        out+="{\"hostBoot\":"+std::to_string(r.hostBoot)+",\"guestBoot\":"+std::to_string(r.guestBoot)+",\"run\":"+std::to_string(r.key.run)+",\"encounter\":"+std::to_string(r.key.encounter)+
+             ",\"scope\":"+std::to_string(r.scope)+",\"spawner\":"+std::to_string(r.key.spawner)+
+             ",\"occurrence\":"+std::to_string(r.key.occurrence)+",\"guestId\":"+std::to_string(r.key.id)+
+             ",\"hostId\":"+std::to_string(r.hostId)+",\"generation\":"+std::to_string(r.generation)+
+             ",\"at\":"+std::to_string(r.at)+",\"sequence\":"+std::to_string(r.sequence)+",\"ageMs\":"+std::to_string(r.age)+
+             ",\"leased\":"+(r.leased?"true":"false")+",\"action\":\""+(r.stage==guest_position::Action::Swing?"swing":"no melee")+
+             "\",\"before\":"+point(r.before)+",\"host\":"+point(r.target)+",\"after\":"+point(r.after)+"}";
+    }
+    return out+"]}";
+}
+inline std::mutex guestRunnerLock;
+inline std::array<RecentRunnerCheck,encounter_join::MaxEnemies> recentGuestRunner{};
+inline std::atomic<std::uint64_t> guestRunnerWrites{},guestRunnerProtected{},guestRunnerUnreadable{};
+inline std::optional<guest_position::AtSwing> MatchRunnerMotion(const nr_enemy::Link& link,const victim_roots::Pair& pair,
+        std::uint64_t scope,std::uint64_t now,const nr_enemy::View& view,const nr_enemy::Sample& sample,const RecentRunnerCheck& last){
+    if(!scope||view.key!=pair.enemy||!pair.peer||view.peerId!=pair.peer||!view.paired||view.friendly||
+       !guest_position::Source(sample,link,pair.enemy,now))return {};
+    const bool attacks=pair.attacker.id==pair.enemy.id;
+    if(attacks==(pair.defender.id==pair.enemy.id))return {};
+    const auto& actor=attacks?pair.attacker:pair.defender;
+    const auto body=attacks?pair.attackerBody:pair.defenderBody;
+    if(!actor.Matches(body))return {};
+    guest_position::AtSwing result{sample.sequence,sample.age+now-sample.received,0,sample.pose.position};
+    if(last.key==view.key&&last.peer==pair.peer&&last.scope==scope&&last.hostBoot==link.hostBoot&&
+       last.joinBoot==link.joinBoot&&last.binding.id==actor.id&&last.binding.actor==body&&last.binding.generation==actor.handle.generation&&
+       now>=last.at&&now-last.at<=150){
+        result.checked=true;result.checkAge=now-last.at;result.last=last.step;
+    }
+    return result;
+}
+inline std::optional<guest_position::AtSwing> GuestRunnerAtMelee(const nr_enemy::Link& link,const victim_roots::Pair& pair,
+                                                                std::uint64_t scope,std::uint64_t now){
+    if(link.host||pair.enemy.spawner!=runner_swing::Spawner||!scope||scope!=scopeVersion.load())return {};
+    const auto view=book.TrialView(pair.enemy.spawner,pair.enemy.occurrence);
+    if(view.slot>=recentGuestRunner.size())return {};
+    const auto sample=channel.IncomingFor(pair.enemy.spawner,pair.enemy.occurrence);
+    if(!sample)return {};
+    RecentRunnerCheck last{};
+    {std::lock_guard lock(guestRunnerLock);last=recentGuestRunner[view.slot];}
+    auto result=MatchRunnerMotion(link,pair,scope,now,view,*sample,last);
+    if(result){
+        const bool attacks=pair.attacker.id==pair.enemy.id;
+        const auto& actor=attacks?pair.attacker:pair.defender;
+        nr_enemy::Binding binding{};
+        binding.actor=attacks?pair.attackerBody:pair.defenderBody;
+        binding.id=actor.id;
+        binding.generation=actor.handle.generation;
+        result->navigation=RecentRunnerNavigation(view,link,binding,scope,sample->sequence,now);
+    }
+    return result;
+}
+struct PoseAdapter : nr_enemy::Adapter {
+    using nr_enemy::Adapter::Adapter;
+    guest_combat::Actor physical{};
+    std::uintptr_t physicalBody{};
+    std::uint64_t fightingEnemy{};
+    std::uint64_t scriptFrame{};
+    bool recoveryDue{};
+    guest_position::Action RunnerPlacementAction(const nr_enemy::Link& link,const nr_enemy::View& view,
+            const nr_enemy::Binding& b,std::uint64_t scope,bool leased,guest_position::ReadAction reader,RootPose& actual){
+        using Action=guest_position::Action;
+        const auto route=channel.Raw();
+        const auto current=book.TrialView(view.key.spawner,view.key.occurrence);
+        const auto now=GetTickCount64();
+        if(!worldActive||!native_join::shared.actorAllowed||native_join::practiceProfile||scope!=scopeVersion.load()||
+           route.host||!route.Same(link)||!route.Fresh(now)||!(channel.PeerCapabilities()&nr_enemy::CapAuthority)||
+           current.key!=view.key||current.slot!=view.slot||current.peerId!=view.peerId||!current.paired||
+           !current.peerAlive||!current.alive||current.friendly||!physical.Matches(physicalBody)||
+           native_join::native::Seat(0)!=physical.handle||Foreign(b)||
+           !(leased?enemy_animation::GuestControls(enemy_animation::Mapping(b,view.key,scope,view.peerId),b):nr_enemy::Ordinary(Read(b.id,b)))||
+           !enemy_animation::ReadRoot(b.actor,actual))return Action::Unreadable;
+        if(r97_melee::OwnsGrabRoot(scope,b.id,b.actor,b.generation,now))return Action::Engaged;
+        r97_melee::VisualPhase move{};
+        if(r97_melee::visual.MayOwn(b.actor)&&r97_melee::visual.Read(false,scope,now,move)&&
+           move.enemyActor==b.actor&&move.enemyGeneration==b.generation)return Action::Engaged;
+        return reader(b.actor,b.id,b.generation);
+    }
+    void FollowGuestRunner(const nr_enemy::Link& link,const nr_enemy::View& view,std::uint64_t frameStart){
+        if(view.key.spawner!=runner_swing::Spawner||view.slot>=guestRunnerFollow.size()||!physical.id||
+           !enemy_animation::nativeCommands||!writeNativeRoot||native_join::practiceProfile)return;
+        const auto reader=readIndependentRunner.load(std::memory_order_acquire);
+        if(!reader)return;
+        const auto b=IdentityBinding(view.key.id);
+        if(!b||b.actor==physicalBody||enemy_animation::Family(b.actor)!=1)return;
+        const auto scope=scopeVersion.load();
+        const auto motion=guest_position::Follow::ReadForPlacement(channel,view.key,GetTickCount64);
+        const auto check=[&](RootPose& actual){return RunnerPlacementAction(link,view,b,scope,false,reader,actual);};
+        const auto write=[&](const RootPose& before,const RootPose& desired,guest_position::Action stage){
+            RootPose actual{};
+            return check(actual)==stage&&RootMatches(actual,before)&&motion.Current(link,view.key,GetTickCount64())&&
+                   SetOrdinaryRoot(view.key.spawner,b,desired)&&
+                   enemy_animation::ReadRoot(b.actor,actual)&&RootMatches(actual,desired);
+        };
+        const auto step=guestRunnerFollow[view.slot].Apply(link,view,b,scope,scriptFrame,
+                motion.at,motion.sample,check,write,frameStart,motion.bindingAt);
+        PublishChase(view,b,physical,scope,scriptFrame,link,motion,step);
+        if(step.outcome==guest_position::Outcome::Corrected)++guestRunnerWrites;
+        if(step.outcome==guest_position::Outcome::Protected)++guestRunnerProtected;
+        if(step.outcome==guest_position::Outcome::UnknownAction)++guestRunnerUnreadable;
+        std::lock_guard lock(guestRunnerLock);
+        recentGuestRunner[view.slot]={view.key,b,scope,view.peerId,link.hostBoot,link.joinBoot,motion.at,step};
+    }
+    void CheckInfectedRecovery(const nr_enemy::Link& link,const nr_enemy::View& view,const nr_enemy::Binding& leaseBinding){
+        if(!physical.id||!enemy_animation::nativeCommands||!writeNativeRoot||native_join::practiceProfile||
+           !infected_recovery::Supported(view.key.spawner)||view.slot>=infectedRecoverySlots.size()||
+           !view.paired||!view.peerId||!view.alive||!view.peerAlive||view.friendly)return;
+        const auto scope=scopeVersion.load();
+        auto b=leaseBinding;
+        if(!b){
+            if(view.key.spawner==runner_swing::Spawner){
+                const auto& ordinary=guestRunnerFollow[view.slot];
+                if(ordinary.key!=view.key||ordinary.scope!=scope||ordinary.peer!=view.peerId||ordinary.cycle!=scriptFrame)return;
+                b=ordinary.body;
+            }else b=IdentityBinding(view.key.id);
+        }
+        if(!b||b.id!=view.key.id||b.actor==physicalBody)return;
+        auto& history=infectedRecoverySlots[view.slot];
+        history.Observe(view,b,link,scope,scriptFrame,GetTickCount64(),bool(leaseBinding));
+        if(!recoveryDue||enemy_animation::Family(b.actor)!=1)return;
+        const auto reader=readIndependentRunner.load(std::memory_order_acquire);
+        if(!reader)return;
+        const auto map=enemy_animation::Mapping(b,view.key,scope,view.peerId);
+        const auto motion=guest_position::Follow::ReadForPlacement(channel,view.key,GetTickCount64);
+        if(!motion.sample)return;
+        auto& h=rootHistory[view.slot];
+        std::optional<ReleaseRoot> lock;
+        if(leaseBinding){
+            Track track{};
+            if(!LookupTrack(map,motion.at,track)||track.rosterSlot!=view.slot||track.binding!=b||!track.ordinaryInfected||
+               !TryAcquireSRWLockExclusive(&h.lock))return;
+            lock.emplace(&h.lock);h.Select(track,map,motion.at);
+        }
+        const auto read=[&](RootPose& actual){
+            const auto now=GetTickCount64();
+            if(r97_melee::Owns(scope,b.id,now)||paired_melee::channel.Protect(map,now))return guest_position::Action::Engaged;
+            return RunnerPlacementAction(link,view,b,scope,bool(leaseBinding),reader,actual);
+        };
+        const auto current=[&](const nr_enemy::Sample& source){
+            const auto newest=channel.IncomingFor(view.key.spawner,view.key.occurrence);
+            return newest&&nr_enemy::Fits(*newest,link)&&newest->sequence==source.sequence&&newest->capturedUs==source.capturedUs&&
+                   (!leaseBinding||h.follow.AcceptsSource(source.capturedUs,GetTickCount64(),true));
+        };
+        const auto write=[&](const RootPose& target,RootPose& actual){
+            if(!SetOrdinaryRoot(view.key.spawner,b,target)||!enemy_animation::ReadRoot(b.actor,actual)||!RootMatches(actual,target))return false;
+            if(leaseBinding){
+                const auto at=GetTickCount64();
+                h.follow.Recovered(actual,at,motion.sample->capturedUs);
+                h.navigation.Recovered(actual,at,motion.sample->capturedUs);
+                h.lastPhysicalDraw=0;
+            }
+            return true;
+        };
+        const auto r=infected_recovery::Check(history,motion,link,view.key,read,current,write,GetTickCount64);
+        if(r.decision==infected_recovery::Decision::Protected)++recoveryProtected;
+        if(r.decision!=infected_recovery::Decision::Recovered)return;
+        lock.reset();
+        std::lock_guard guard(recoveryLock);
+        const auto xyz=[](const RootPose& p){return std::array{p.position[0],p.position[1],p.position[2]};};
+        recoveredInfected[recoveryCount++%recoveredInfected.size()]={view.key,scope,link.hostBoot,link.joinBoot,view.peerId,GetTickCount64(),
+            motion.sample->sequence,r.age,b.generation,bool(leaseBinding),r.stage,xyz(r.before),xyz(r.host),xyz(r.after)};
+    }
+    static void VictimHandoff(){++victim_roots::guestYields;}
+    bool GuestVictim(const nr_enemy::Link& link,const nr_enemy::View& view,std::uint64_t now){
+        if(!physical.id||view.slot>=victim_roots::Slots)return false;
+        const auto version=scopeVersion.load();
+        const auto& offer=victim_roots::offers[view.slot];
+        const bool offered=offer.OpenFor(view,version,now);
+        const auto& focus=victim_roots::targets[view.slot];
+        const bool selected=focus.Recent(view,version,now,r15_awareness::channel.authority.Revision(view.slot))&&
+            focus.guest==physical&&focus.partner.handle==native_join::native::Seat(1);
+        const bool interested=victim_roots::WantsLocal(view,fightingEnemy,enemy_segments::RunnerSpawner,offered,selected);
+        if(!interested||!physical.Matches(physicalBody)||native_join::native::Seat(0)!=physical.handle)return false;
+        const auto body=IdentityBinding(view.key.id);
+        std::array<float,3> a{},b{};
+        if(!offered&&selected&&(!body||!focus.npc.Matches(body.actor)))return false;
+        // A known target can enter a three-metre running swing before P2 finishes hitting a different enemy.
+        auto reachMove=selected?victim_roots::RunningSwingEntry:victim_roots::IdleTell;
+        if(offered&&offer.move)reachMove=offer.move;
+        if(!body||body.actor==physicalBody||!PlayerPosition(body.actor,a)||!PlayerPosition(physicalBody,b))return false;
+        // Away from contact range, directed moves require P2's own AI to target the physical guest.
+        const bool canSelect=r97_melee::NpcInReach(reachMove,a,b)||
+            victim_roots::OfferedMoveTargetsGuest(offered,reachMove,physical.id,[&](auto& id){return Target(body,id);});
+        return victim_roots::CanYield(link,view,native_join::practiceProfile.load(),now,canSelect,interested);
+    }
+    std::span<const std::uint64_t> rootCandidates{};
+    bool HostRootFamily(const nr_enemy::Binding& binding)const{
+        if(!writeNativeRoot||!enemy_animation::nativeCommands||
+           std::find(rootCandidates.begin(),rootCandidates.end(),binding.id)==rootCandidates.end())return false;
+        bool readable{};const auto family=enemy_animation::ReadFamily(binding.actor,readable);
+        if(readable)return family!=0;
+        // The lease must not issue a stock walk between its family read and render admission.
+        if(native_join::practiceProfile)return false;
+        const auto scope=scopeVersion.load();
+        for(const auto& lease:ordinaryLeases){
+            const auto& m=lease.identity;
+            if(m.actor==binding.actor&&m.scope==scope&&m.generation==binding.generation&&m.id==binding.id&&m.look==binding.look&&
+               lease.gate.word.load()&&m.handle&&native_join::native::Resolve({m.handle,m.generation,0})==m.actor)return true;
+        }
+        return false;
+    }
+    bool PrepareRoot(const nr_enemy::Reading& reading,const nr_enemy::View& view,const nr_enemy::Sample& target,std::uint64_t now){
+        const auto& binding=reading.binding;
+        if(!nr_enemy::Controlled(reading)||Foreign(binding)||LocalVictim(binding,view,now))return false;
+        if(nr_enemy::Distance2(reading.pose,target.pose)<1.f)return true;
+        const auto visible=[&](std::array<float,3> p){
+            if(OnScreen(p))return true;
+            p[1]+=nr_enemy::HeadHeight;return OnScreen(p);
+        };
+        // Visible actors enter the bounded render path from their displayed position.
+        if(visible(reading.pose.position)||visible(target.pose.position))return true;
+        const auto link=channel.Raw();const auto current=book.TrialView(view.key.spawner,view.key.occurrence);
+        if(link.host||!link.Fresh(now)||!nr_enemy::Fits(target,link)||!nr_enemy::Fresh(target,now)||
+           current.key!=view.key||!current.alive||!current.peerAlive||!current.paired||current.peerId!=view.peerId||
+           current.friendly||IdentityBinding(binding.id)!=binding||Foreign(binding)||LocalVictim(binding,current,now))return false;
+        if(Teleport(binding,target.pose.position)){
+            const auto after=Read(binding.id,binding);
+            if(after.valid&&after.binding==binding&&nr_enemy::Distance2(after.pose,target.pose)<.0625f)++initialRoots;
+        }
+        return true;
+    }
+    bool ReplicatedPose(const nr_enemy::Binding& b,std::uint64_t now)const{
+        return worldActive.load()&&enemy_animation::Driving(b,scopeVersion.load(),now);
+    }
+    bool LocalVictim(const nr_enemy::Binding& b,const nr_enemy::View& v,std::uint64_t now)const{
+        return worldActive.load()&&(r97_melee::Owns(scopeVersion.load(),b.id,now)||paired_melee::channel.Protect(enemy_animation::Mapping(b,v.key,scopeVersion.load(),v.peerId),now));
+    }
+};
+inline bool Game::HostWillDriveRoot(std::uint64_t id,std::uint64_t now){
+    const auto link=channel.Raw();
+    if(link.host||!link.Fresh(now)||!(channel.PeerCapabilities()&nr_enemy::CapAuthority))return false;
+    PoseAdapter adapter(base,context);
+    adapter.rootCandidates=rootCandidates;
+    const auto binding=adapter.IdentityBinding(id);
+    return binding&&adapter.HostRootFamily(binding)&&!adapter.Foreign(binding);
+}
+
+using PoseActors=std::array<enemy_animation::Map,enemy_animation::Slots>;
+#include "enemy_player_hits.inl"
+inline void CaptureHost(nr_enemy::Adapter& native,const nr_enemy::Link& link,std::uint64_t now,PoseActors& actors,unsigned& mapped,Sources& observed,unsigned& observedCount,std::uint64_t scope){
+    static std::array<nr_enemy::Sample,encounter_join::MaxEnemies> previous{};
+    unsigned count{};guest_combat::HostReach::Source partner{};bool sampledPartner{};
+    for(unsigned slot=0;slot<encounter_join::MaxEnemies;++slot){
+        const auto view=book.TrialAt(slot);
+        if(!view.key||!view.alive||view.friendly)continue;
+        if(view.paired&&!view.peerAlive){
+            // The guest's dead roster row can precede its independent kill message.
+            // Keep the exact host binding available to identify a duplicate physical hit.
+            if(view.peerKilled||view.guestDeathReported){
+                const auto binding=native.IdentityBinding(view.key.id);
+                if(binding){
+                    if(binding.generation!=view.observedHostGeneration)book.ObserveHostGeneration(view,binding.generation,now);
+                    observed[observedCount++]=SourceOf(view.key,binding);
+                }
+            }
+            continue;
+        }
+        const auto reading=native.Read(view.key.id);if(!reading.valid)continue;
+        if(view.observedHostGeneration!=reading.binding.generation)book.ObserveHostGeneration(view,reading.binding.generation,now);
+        const auto waveScope=WaveScope(link);
+        if(waveOrders.NeedsSignature(waveScope,view.key.id)){
+            const auto body=WaveBody(reading.binding.actor);
+            if(body.id==view.key.id)waveOrders.SupplySignature(waveScope,body.id,WaveSignature(body));
+        }
+        if(view.paired){
+            if(!sampledPartner){partner=guest_combat::HostReach::Player(link,now);sampledPartner=true;}
+            guest_combat::hostReach.Record(link,view,reading,partner,now);
+            observed[observedCount++]=SourceOf(view.key,reading.binding);++count;
+        }
+        if(mapped<actors.size()&&enemy_animation::Family(reading.binding.actor))
+            actors[mapped++]=enemy_animation::Mapping(reading.binding,view.key,scope,view.peerId);
+        nr_enemy::Sample sample;
+        sample.hostBoot=link.hostBoot;sample.joinBoot=link.joinBoot;sample.run=view.key.run;sample.encounter=view.key.encounter;
+        sample.sequence=++hostRootSequence;sample.capturedUs=static_cast<std::uint32_t>(enemy_animation::Micros());sample.spawner=view.key.spawner;sample.occurrence=view.key.occurrence;sample.look=reading.binding.look;
+        sample.pose=reading.pose;sample.poseReady=true;
+        const auto& prev=previous[slot];
+        if(nr_enemy::Fits(prev,link)&&prev.spawner==sample.spawner&&prev.occurrence==sample.occurrence&&prev.look==sample.look&&now>prev.received&&now-prev.received<=150){
+            const auto dt=float(now-prev.received)*.001f;
+            for(unsigned k=0;k<3;++k)sample.velocity[k]=(sample.pose.position[k]-prev.pose.position[k])/dt;
+        }
+        if(!nr_enemy::Valid(sample))sample.velocity={};
+        if(!nr_enemy::Valid(sample))continue;
+        channel.Capture(sample,now);sample.received=now;previous[slot]=sample;
+    }
+    activePairs=count;
+    // Each captured root expires individually while a guest spawn is still pending.
+}
+inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool held,CanBackfill canBackfill){
+    if(!installed||!context||caller!=encounter_join::VmCallSite)return;
+    Game game{context,held};const auto now=game.Tick();
+    static std::uint64_t last{},lastVersion{};static bool previousHold{};
+    const auto version=scopeVersion.load();
+    if(now>=last&&now-last<50&&lastVersion==version&&previousHold==held)return;
+    last=now;lastVersion=version;previousHold=held;
+    const auto raw=channel.Raw();
+    const bool world=raw.enabled&&raw.connected&&symbol&&World(game);
+    if(world)r97_look::Observe();
+    if(world)book.EnterStandaloneEncounter();
+    const bool paused=held||!world||game.Paused()||game.Faulted();
+    worldActive.store(world&&!paused);if(!world||paused)enemy_animation::active=false;
+    if(raw.host)waveOrders.Gameplay(WaveScope(raw),world&&!paused?now:0);
+    std::array<std::uint64_t,enemy_animation::Slots> candidateIds{};
+    if(world&&!paused&&!raw.host)game.rootCandidates=std::span(candidateIds).first(book.RootCandidates(candidateIds));
+    if(world)book.AfterStandaloneFrame(game,caller,symbol);
+    const bool active=world&&!paused;
+    const auto link=channel.Context(now);
+    const bool authority=(channel.PeerCapabilities()&nr_enemy::CapAuthority)!=0;
+    PoseAdapter native(base,context);
+    static std::uint64_t scriptFrame{};
+    native.scriptFrame=++scriptFrame;
+    BeginChaseFrame(native.scriptFrame);
+    native.recoveryDue=recoverySweep.Due(active&&authority&&!native_join::practiceProfile,link,version,now);
+    native.rootCandidates=game.rootCandidates;
+    if(active&&authority&&!link.host&&!native_join::practiceProfile&&link.Fresh(now)){
+        native.physicalBody=native_join::native::Player(0);
+        native.physical=guest_combat::Identify(native.physicalBody);
+        if(native.physical.id){
+            const auto combat=melee_query::Read(game,native.physical.id);
+            if(combat.valid&&combat.move){
+                if(combat.attacker==native.physical.id)native.fightingEnemy=combat.defender;
+                else if(combat.defender==native.physical.id)native.fightingEnemy=combat.attacker;
+            }
+        }
+    }
+    PoseActors actors{};Sources sourceList{};unsigned mapped{},sourceSize{};
+    if(world&&active&&link.Fresh(now)&&authority){
+        ProbeDirectorMember(WaveScope(link),now);
+        if(!link.host)RepairMissing(game,now,canBackfill);
+    }
+    std::array<ordinary_animation::State,encounter_join::MaxEnemies> production{};
+    if(link.host){
+        if(group.Enabled()||group.ownedCount)group.Tick(link,book,channel,now,false,true,true,false,native,true,false);
+        if(active&&authority&&link.Fresh(now))CaptureHost(native,link,now,actors,mapped,sourceList,sourceSize,version);
+        else{channel.ClearCapture();activePairs=0;}
+    }else{
+        // A momentarily stale offer holds existing native leases. A cleared
+        // pairing or a world exit runs their generation-checked restoration.
+        group.Tick(link,book,channel,now,false,true,paused,world,native,true,authority||group.Enabled(),true);
+        activePairs=group.ownedCount;
+        for(unsigned i=0;i<group.rowCount;++i){
+            const auto& row=group.rows[i];const auto v=book.TrialView(row.key.spawner,row.key.occurrence);
+            if(!v.key||v.key!=row.key)continue;
+            if(row.guestHandoff)production[v.slot]={ordinary_animation::Life::Local,"Group::Tick guest AI handoff"};
+            else if(!row.owns)production[v.slot]={ordinary_animation::Life::Removed,row.reason?row.reason:"Group::Tick lease released"};
+        }
+        group.ForOwnedBindings([&](const nr_enemy::Key& key,const nr_enemy::Binding& b,std::uint64_t acquisition){
+            sourceList[sourceSize++]=SourceOf(key,b);
+            const auto v=book.TrialView(key.spawner,key.occurrence);
+            if(!active||!authority||!link.Fresh(now)||v.key!=key||!v.paired||!v.peerAlive||v.friendly||mapped>=actors.size())return;
+            auto m=enemy_animation::Mapping(b,key,version,v.peerId);
+            auto& disposition=production[v.slot];
+            if(!enemy_animation::nativeCommands||native_join::practiceProfile){
+                if(!enemy_animation::nativeCommands?enemy_animation::Family(b.actor):native.HostRootFamily(b))actors[mapped++]=m;
+                return;
+            }
+            if(!writeNativeRoot||std::find(native.rootCandidates.begin(),native.rootCandidates.end(),b.id)==native.rootCandidates.end()){
+                disposition={ordinary_animation::Life::Removed,"HostRootFamily outside root candidates"};return;
+            }
+            auto& lease=ordinaryLeases[v.slot];
+            if(lease.occurrence.run!=key.run||lease.occurrence.encounter!=key.encounter||lease.occurrence.book!=key.book||
+               lease.original.scope!=m.scope||lease.original.spawner!=m.spawner||lease.original.occurrence!=m.occurrence){
+                lease.original={};lease.occurrence={};lease.originalRig=0;
+            }
+            if(lease.original.actor&&(lease.original.id!=m.id||lease.original.peerId!=m.peerId||lease.original.generation!=m.generation||
+               lease.original.handle!=m.handle||lease.original.look!=m.look)){
+                lease.Close();disposition={ordinary_animation::Life::Removed,"HostRootFamily native identity changed"};return;
+            }
+            const bool same=lease.identity==m&&lease.key==key&&lease.acquisition==acquisition;
+            if(!same)lease.Close();
+            if(disposition.life==ordinary_animation::Life::Local||native.fightingEnemy==b.id||native.LocalVictim(b,v,now)){
+                disposition={ordinary_animation::Life::Local,"Group::Tick guest AI or physical fight"};
+                lease.Close();
+                if(native.HostRootFamily(b))actors[mapped++]=m;
+                return;
+            }
+            bool human=false;
+            const auto verify=[&]{
+                const auto live=book.TrialView(key.spawner,key.occurrence);
+                nr_enemy::Binding current{};std::uint8_t script{},priority{},perception{};
+                return live.key==key&&live.alive&&live.peerAlive&&!live.killed&&!live.peerKilled&&!live.guestDeathReported&&
+                    live.paired&&!live.friendly&&live.peerId==m.peerId&&version==scopeVersion.load()&&m.handle&&
+                    nr_enemy::RawBinding(m.actor,current)&&current==b&&native_join::native::Resolve({m.handle,m.generation,0})==m.actor&&
+                    nr_enemy::Read(b.behavior+0x84,script)&&(script&7)==5&&nr_enemy::Read(b.actor+0x4560,priority)&&(priority&12)==4&&
+                    nr_enemy::Read(b.perception+0x38,perception)&&(perception&1)&&!native.Foreign(b)&&!native.LocalVictim(b,live,now);
+            };
+            auto read=[&]()->ordinary_binding::Probe{
+                bool readable{};const auto family=enemy_animation::ReadFamily(b.actor,readable);
+                if(!readable)return {ordinary_binding::Read::MissingFamily};
+                human=family==2;
+                if(family!=1)return {ordinary_binding::Read::Other};
+                const auto rig=r97_commands::ReceiverSkeleton(b.actor);
+                return {rig?ordinary_binding::Read::Infected:ordinary_binding::Read::MissingRig,rig};
+            };
+            if(!same&&enemy_animation::Family(b.actor)==2){actors[mapped++]=m;return;}
+            unsigned rig=lease.rig;
+            auto decision=ordinary_binding::Admit(same?rig:0,verify,read,rig);
+            if(lease.originalRig&&rig&&rig!=lease.originalRig)decision=ordinary_binding::Decision::RigChanged;
+            ordinary_transition::journal.Admission(link,m,scriptFrame,acquisition,decision);
+            const bool heldRead=ordinary_binding::Held(decision);
+            if(!heldRead&&decision!=ordinary_binding::Decision::Ordinary&&decision!=ordinary_binding::Decision::First&&
+               decision!=ordinary_binding::Decision::Rechecked){
+                lease.Close();disposition={ordinary_animation::Life::Removed,ordinary_binding::Name(decision)};
+                if(human)actors[mapped++]=m;
+                return;
+            }
+            if(!lease.identity.actor){
+                ++lease.serial;if(!lease.serial)++lease.serial;
+                const bool reacquiring=lease.original.actor!=0;
+                lease.originalRig=rig;lease.original=lease.identity=m;lease.occurrence=lease.key=key;lease.acquisition=acquisition;lease.gate.Open(lease.serial);
+                if(reacquiring)lease.gate.Publish(true);
+            }
+            lease.rig=rig;lease.pass=scriptFrame;lease.gate.Publish(heldRead);
+            disposition={ordinary_animation::Life::Bound,ordinary_binding::Name(decision)};
+            actors[mapped++]=m;
+        });
+        if(active&&authority)LandPlayerHits(game,link,now);
+    }
+    for(auto& lease:ordinaryLeases)if(lease.identity.actor&&lease.pass!=scriptFrame)lease.Close();
+    PublishSources(sourceList,sourceSize,link.host,version,now);
+    PublishRoots(link,now,active&&!link.host&&link.Fresh(now)&&authority);
+    enemy_animation::MapActors(actors,mapped,link.host);enemy_animation::activeScope=version;enemy_animation::active=mapped!=0&&version==scopeVersion.load();
+    if(enemy_animation::nativeCommands){
+        std::array<r97_commands::Actor,enemy_animation::Slots> jobs{};
+        for(unsigned i=0;i<mapped;++i){
+            const auto& m=actors[i];auto& job=jobs[i];
+            job={{version,m.spawner,m.occurrence},m.actor,m.id,m.look,m.generation,enemy_animation::Family(m.actor)==2,
+                 !link.host&&(paired_melee::channel.Protect(m,now)||r97_melee::Owns(version,m.id,now)),m.peerId};
+            if(!link.host){
+                const auto v=book.TrialView(m.spawner,m.occurrence);
+                if(v.key&&ordinaryLeases[v.slot].identity==m){
+                    job.admission=ordinaryLeases[v.slot].Ticket();job.human=false;
+                }
+                if(v.key&&production[v.slot].life==ordinary_animation::Life::Local)job.ownedHere=true;
+            }
+            job.ordinaryTwin=active&&authority&&m.peerId&&!native_join::practiceProfile;
+            if(link.host&&job.ordinaryTwin&&link.Fresh(now)){
+                const auto view=book.TrialView(m.spawner,m.occurrence);
+                if(view.key.id==m.id&&view.paired&&view.peerId==m.peerId)
+                    job.room={link.hostBoot,link.joinBoot,link.run,link.encounter,view.key.book};
+            }
+        }
+        static enemy_death::Roster<r97_commands::Actor,enemy_animation::Slots> deathRoster;
+        if(active&&authority&&!link.host&&link.Fresh(now)&&!native_join::practiceProfile){
+            for(unsigned i=0;i<mapped;++i){
+                auto& j=jobs[i];const auto view=book.TrialView(j.key.spawner,j.key.occurrence);
+                if(view.key&&view.key.id==j.id&&view.paired&&view.peerId==j.peerId&&view.peerAlive&&view.alive&&!view.friendly)
+                    j.room={link.hostBoot,link.joinBoot,link.run,link.encounter,view.key.book};
+            }
+            deathRoster.Submit(jobs,mapped,version,link.hostBoot,link.joinBoot,link.run,link.encounter,
+                [&](const auto& a){return book.TrialView(a.key.spawner,a.key.occurrence);},
+                [&](const auto& a,const nr_enemy::View& v)->std::uint64_t{
+                    const auto b=native.IdentityBinding(a.id);
+                    if(!b||b.actor!=a.actor||b.generation!=a.generation||b.look!=a.look||!native.physical.id||
+                       native.fightingEnemy==a.id||native.LocalVictim(b,v,now)||native.Foreign(b))return 0;
+                    return r97_commands::DeathBinding(a,now);
+                });
+        }else deathRoster.Clear();
+        if(active&&authority&&!native_join::practiceProfile){
+            for(auto& job:std::span(jobs).first(mapped)){
+                if(job.human)continue;
+                const auto nativeId=guest_combat::Identify(job.actor);
+                if(nativeId.id==job.id&&nativeId.handle.generation==job.generation)job.nativeHandle=nativeId.handle.slot;
+                job.waitForPeer=!job.peerId||!job.room||!job.nativeHandle;
+            }
+        }
+        r97_commands::Participant player{};
+        if(mapped){
+            const auto handle=native_join::native::Seat(link.host?1u:0u);
+            const auto address=native_join::native::Resolve(handle);
+            const auto who=guest_combat::Identify(address);
+            if(who.id&&who.handle==handle)player={who.id,address,handle.generation};
+        }
+        std::array<ordinary_animation::Slot,encounter_join::MaxEnemies> roster{};
+        unsigned rosterCount{};
+        if(!link.host&&!native_join::practiceProfile){
+            using enum ordinary_animation::Life;
+            book.VisitAnimationRoster([&](const nr_enemy::View& v,bool gone){
+                if(v.key.run==link.run&&v.key.encounter==link.encounter)
+                    ordinary_transition::journal.Member(version,link,v.key.spawner,v.key.occurrence,v.peerId,v.key.id);
+                ordinary_animation::State state{Bound,"live paired roster member"};
+                if(v.killed||v.peerKilled||v.guestDeathReported)state={Terminal,v.killed?"local roster death":"peer roster death"};
+                else if(gone)state={Removed,"native roster member gone"};
+                else if(v.key.id==native.fightingEnemy)state={Local,"physical player in local combat"};
+                else if(!v.paired||!v.peerAlive||!v.alive)state={Pending,"awaiting two live paired roster members"};
+                else if(production[v.slot].life!=Pending)state=production[v.slot];
+                const auto& lease=ordinaryLeases[v.slot];
+                const bool eligible=active&&authority&&world&&link.Fresh(now)&&v.paired&&v.alive&&v.peerAlive&&!v.friendly&&!gone;
+                const bool local=state.life==Local&&v.key.id!=native.fightingEnemy;
+                PublishReturn(v,link,lease.original,eligible&&state.life==Bound&&lease.identity.actor,
+                    eligible&&local,scriptFrame,now);
+                roster[rosterCount++]={v.key.spawner,v.key.occurrence,state};
+            });
+        }
+        const char* unavailable=!active?"world inactive or paused":!link.Fresh(now)?"peer link stale":!authority?"authority unavailable":nullptr;
+        r97_commands::SetActors(std::span(jobs).first(mapped),link.host,version,now,player,std::span(roster).first(rosterCount),unavailable);
+        if(!link.host&&!unavailable&&!native_join::practiceProfile){
+            for(unsigned i=0;i<mapped;++i){
+                const auto& job=jobs[i];const auto& m=actors[i];
+                if(job.admission.Read()&&!job.ownedHere&&!job.human&&job.ordinaryTwin&&
+                   !r97_melee::defense.MayOwn(m.actor)&&!r97_melee::visual.MayOwn(m.actor))
+                    PresentRoot(m,nullptr,now);
+            }
+        }
+    }else enemy_segments::Scan(now);
+    owned=group.ownedCount;
+}
+inline bool Matches(std::uintptr_t game,const encounter_start_pin::Target& target){
+    std::uint64_t hash=0xcbf29ce484222325ULL;
+    for(std::size_t i=0;i<target.length;++i){
+        std::uint8_t b{};if(!nr_enemy::Read(game+target.rva+i,b))return false;
+        hash=(hash^b)*0x100000001b3ULL;
+    }
+    return hash==target.fingerprint;
+}
+inline bool Install(std::uintptr_t game){
+    constexpr std::array required={ep::SpawnNpc,ep::UserId,ep::NpcAlive,ep::NpcKilled,ep::NpcDie,
+        ep::ObjectPosition,ep::ObjectHealth,ep::ObjectFaction,ep::TeleportTo,ep::SpawnerLocator,ep::ObjectLocator,
+        ep::SetLocatorPosition,ep::IsOnScreen,ep::SetHealth,ep::NpcMoveTo,encounter_start_pin::InHub,encounter_start_pin::Paused,
+        ep::PlayerHealthEntry,ep::TakeDamageEntry,ep::ContextEnter,ep::ContextLeave,melee_query::ActionName,melee_query::Attacker,
+        melee_query::Defender,encounter_start_pin::Target{"start-melee-action",0xe79ec0,40,0x716ef03ff791eac9ULL}};
+    for(const auto& t:required)if(!Matches(game,t))return false;
+    for(const auto& t:nr_enemy::pin::All)if(!Matches(game,t))return false;
+    constexpr encounter_start_pin::Target animPins[]={{"PerformAnimDataCallback",0x17b9980,0x60,0x0cca54df0f5ed9baULL},
+        {"world-joint",0x1353b80,0x6a,0x9b10fc72963786fbULL}};
+    for(const auto& t:animPins)if(!Matches(game,t))return false;
+    Native spawn{};nr_enemy::Resolver resolver{};
+    if(MH_CreateHook(reinterpret_cast<void*>(game+ep::SpawnNpc.rva),reinterpret_cast<void*>(&Spawn),reinterpret_cast<void**>(&spawn))!=MH_OK||
+       MH_CreateHook(reinterpret_cast<void*>(game+0x402a60),reinterpret_cast<void*>(&nr_enemy::ResolverHook),reinterpret_cast<void**>(&resolver))!=MH_OK||
+       !enemy_animation::Install(game)||!r97_commands::Install(game)||!r97_look::Install(game))return false;
+    if(!native_join::practiceProfile.load()&&MH_CreateHook(reinterpret_cast<void*>(game+retail::infectedNavigationStep),
+       reinterpret_cast<void*>(&InfectedNavigationStep),reinterpret_cast<void**>(&originalNavigationStep))!=MH_OK)return false;
+    r97_commands::EnableDeathPresentation(game,!native_join::practiceProfile.load());
+    r97_roots::EnableFrameClock(!native_join::practiceProfile.load());enemy_animation::nativeCommands=true;
+    base=game;nr_enemy::lookup.game=game;nr_enemy::lookup.original.store(resolver);originalSpawn.store(spawn);
+    writeNativeRoot=reinterpret_cast<RootWriter>(game+retail::setRoot);enemy_animation::presentRoot=&AfterOrdinaryRoot;
+    enemy_animation::localRootShown=&ObserveLocalRoot;
+    enemy_animation::presentDefenseRoot=&PresentDefenseRoot;
+    enemy_animation::localMeleeOwnsRoot=[](const enemy_animation::Map& m,std::uint64_t now){return r97_melee::Owns(m.scope,m.id,now);};
+    enemy_animation::sampleCommandRoot=&CaptureCommandRoot;
+    enemy_animation::sampleAttackRoot=&CaptureAttackRoot;
+    installed=true;return true;
+}
+inline std::string Status(){
+    const auto number=[](const auto& v){return std::to_string(v.load());};
+    const auto order=waveOrders.ReportJson();
+    return "{\"installed\":"+std::string(installed?"true":"false")+",\"authorityPairs\":"+number(activePairs)+",\"owned\":"+number(owned)+
+        ",\"guestVictimRoots\":"+victim_roots::Stats()+",\"playerDodgeHistory\":"+player_dodge::journal.Json()+
+        ",\"lethalStageTiming\":"+lethal_timing::history.Json()+
+        ",\"signedStageDecisions\":"+signed_stage::history.Json()+
+        ",\"wholePairedActions\":"+rendered_stage::journal.WholeJson()+
+        ",\"CopyPassReassert\":"+(tw_player_root_commit::copyPassReassert.load()?"true":"false")+
+        ",\"copyEvaluationPasses\":"+tw_trace::copyPasses.Json()+",\"renderedStageReceipts\":"+rendered_stage::journal.Json()+",\"playerStageTransport\":"+r97_melee::playerDodges.StageReceiptsJson()+
+            ",\"playerMeleeHistory\":"+player_dodge::playerMeleeJournal.Json()+
+        ",\"stockMelee\":{\"sent\":"+number(r97_melee::messages.wireSent)+",\"accepted\":"+number(r97_melee::messages.wireAccepted)+
+        ",\"acked\":"+number(r97_melee::messages.wireAcknowledged)+",\"observed\":"+number(r97_melee::observations)+",\"invoked\":"+number(r97_melee::starts)+
+        ",\"confirmed\":"+number(r97_melee::confirmed)+",\"relativeStarts\":"+number(r97_melee::relativeStarts)+
+        ",\"conflicts\":"+number(r97_melee::conflicts)+",\"unbound\":"+number(r97_melee::unbound)+
+        ",\"hostAttackStages\":"+number(r97_melee::hostAttackStages)+",\"targetsP2\":"+number(r97_melee::targetsP2)+
+        ",\"argumentRefusals\":"+number(r97_melee::argumentRefusals)+",\"processWaits\":"+number(r97_melee::processWaits)+
+        ",\"stageRefusals\":"+number(r97_melee::stageRefusals)+",\"outOfReach\":"+number(r97_melee::outOfReach)+
+        ",\"hostPlayerWindows\":"+number(r97_melee::hostPlayerWindows)+",\"guestPlayerWindows\":"+number(r97_melee::guestPlayerWindows)+",\"signedMoveConflicts\":"+number(r97_melee::signedConflicts)+",\"guestKillWindows\":"+number(r97_melee::guestKillWindows)+",\"visualBegins\":"+number(r97_melee::visualBegins)+",\"verifiedStarts\":"+number(r97_melee::verifiedStarts)+"}"+
+        ",\"sharedAwareness\":"+r15_awareness::Status()+",\"remoteAudio\":"+r15_audio::Status()+
+        ",\"spawnAppearance\":"+r97_look::Status()+",\"nativeEnemyCommands\":"+r97_commands::Status()+",\"commandPacketsSent\":"+number(command_wire::sent)+
+        ",\"commandPacketsAccepted\":"+number(command_wire::received)+",\"commandPacketsStored\":"+std::to_string(r97_commands::StoredLists())+",\"commandPacketsRefused\":"+number(command_wire::refused)+
+        ",\"initialHostRootPlacements\":"+number(initialRoots)+",\"initialStockLocators\":"+number(hostLocators)+
+        ",\"rootsAtNativeDrawTime\":"+number(drawTimedRoots)+",\"r97TimelineRootDraws\":"+number(commandRoots)+",\"hostRenderRootCaptures\":"+number(projectionReads)+",\"parkedPendingHost\":"+number(parked)+",\"hostSamples\":"+number(channel.captures)+",\"motionPacketsSent\":"+number(channel.sent)+
+        ",\"motionPacketsReceived\":"+number(channel.received)+",\"rootApplications\":"+number(rootsApplied)+",\"rootRefusals\":"+number(rootRefused)+
+        ",\"pairedRenderRoots\":"+number(enemy_animation::shownVictimRoots)+",\"pairedRenderRootsRestored\":"+number(enemy_animation::restoredVictimRoots)+
+        ",\"postBlendRoots\":"+number(rootBoundaries)+",\"poseRootsVerified\":"+number(visualRoots)+",\"motionFallbackRoots\":"+number(fallbackRoots)+",\"postBlendRootWrites\":"+number(rootWrites)+
+        ",\"boundedRootCorrections\":"+number(boundedRoots)+",\"hostRelocations\":"+number(hostRelocations)+",\"localRootObservations\":"+number(nativeHandoffs)+",\"guestDefenseRenderRoots\":"+number(defenseRoots)+
+        ",\"guestDefensePhysicalPreparations\":"+number(defensePrepared)+",\"guestDefenseReleaseRoots\":"+number(defenseHandoffs)+",\"guestDefenseAnimatedRoots\":"+number(defenseAnimated)+
+        ",\"infectedNavigation\":"+NavigationJson()+",\"guestInfectedRecovery\":"+InfectedRecoveryJson()+",\"guestRunnerPositionWrites\":"+number(guestRunnerWrites)+",\"guestRunnerNativeActionYields\":"+number(guestRunnerProtected)+
+        ",\"guestRunnerUnreadableActions\":"+number(guestRunnerUnreadable)+
+        ",\"infectedPlacementCarries\":"+number(infectedPlacementCarries)+",\"shortRootHolds\":"+number(shortRootHolds)+",\"maxRemainingRootGapMm\":"+number(maxCorrectionMm)+
+        ",\"scriptWorkAdmitted\":"+number(r15_context::gate.accepted)+",\"scriptWorkOverlapping\":"+number(r15_context::gate.overlap)+
+        ",\"scriptWorkNested\":"+number(r15_context::gate.nested)+",\"scriptWorkWithoutContext\":"+number(r15_context::gate.unavailable)+
+        ",\"waveSpawnOrder\":"+order+",\"assaultWaveMembers\":"+waveMembers.Json()+",\"missingSpawnRepairs\":"+number(repaired)+",\"repairRefusals\":"+number(repairRefused)+",\"stockAdoptions\":"+number(adopted)+
+        ",\"stockTerminalSkipped\":"+number(missingTerminal)+",\"poseCaptures\":"+number(enemy_animation::captures)+
+        ",\"infectedEvaluatedCore\":{\"captured\":"+number(enemy_animation::coreCaptured)+",\"received\":"+number(enemy_animation::coreReceived)+
+        ",\"applied\":"+number(enemy_animation::coreApplied)+",\"interpolated\":"+number(enemy_animation::coreBlended)+
+        ",\"rigRefused\":"+number(enemy_animation::coreRigRefused)+",\"timeRefused\":"+number(enemy_animation::coreTimeRefused)+"}"+
+        ",\"infectedPlaybackTrace\":"+infected_playback_trace::journal.Json()+
+        ",\"poseApplications\":"+number(enemy_animation::plays)+",\"mappedPoseApplications\":"+number(enemy_animation::mappedPlays)+
+        ",\"completeCorePlays\":"+number(enemy_animation::completeCorePlays)+",\"partialCorePlays\":"+number(enemy_animation::partialCorePlays)+
+        ",\"rootOffsetsChanged\":"+number(enemy_animation::changedRootOffsets)+",\"limbOffsetsChanged\":"+number(enemy_animation::changedLimbOffsets)+
+        ",\"renderSegments\":"+enemy_segments::Status()+",\"incompatibleRigs\":"+number(enemy_animation::rigMismatches)+",\"poseBytesSent\":"+number(enemy_animation::sentBytes)+
+        ",\"cachedRigRanges\":"+number(enemy_animation::cachedLayouts)+",\"validatedRigRanges\":"+number(enemy_animation::rangeChecks)+
+        ",\"jointWorldCalls\":"+number(enemy_animation::worldCalls)+",\"jointWorldCallsSaved\":"+number(enemy_animation::worldCallsSaved)+
+        ",\"poseFramesReceived\":"+number(enemy_animation::receivedFrames)+",\"poseFramePeakUs\":"+number(enemy_animation::framePeakUs)+
+        ",\"poseSendPeakUs\":"+number(enemy_animation::networkPeakUs)+",\"enemyHitsQueued\":"+number(channel.hitsQueued)+
+        ",\"runnerPhysicalContacts\":"+number(runnerPhysicalContacts)+",\"runnerMirrorContacts\":"+number(runnerMirrorContacts)+
+        ",\"runnerProposalsDiscarded\":"+number(runnerProposalsDiscarded)+
+        ",\"enemyHitsApplied\":"+number(playerHitsApplied)+",\"enemyHitHealthDrops\":"+number(playerHitHealthDrops)+
+        ",\"enemyHitsRefused\":"+number(playerHitsRefused)+",\"enemyHitsDodged\":"+number(playerHitsDodged)+
+        ",\"enemyGrabHitsOwnedByGuest\":"+number(playerGrabHitsOwned)+",\"roster\":"+book.Json()+"}";
+}
+}

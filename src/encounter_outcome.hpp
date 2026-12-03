@@ -1,0 +1,107 @@
+#pragma once
+#include "run-join/native-encounter-start/start_core.hpp"
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <mutex>
+#include <sstream>
+
+namespace standalone::encounter_outcome {
+using Id=std::uint64_t;
+using encounter_start::Sid;
+enum class Event : unsigned { Encounter, DirectorSuccess, Complete, Credited, PlayerDied, ObjectiveFailed,
+    RunFailed, Abandoned, Score, Statistics, PostFlow, Retirement, Removed, Hideout, Returned,
+    CompleteBanner, FailedBanner, FirstReturnBanner, Count };
+inline constexpr std::array Names{"encounter", "assault success", "encounter complete", "credited encounter",
+    "player died", "player encounter failed", "run failed", "run abandoned", "encounter score",
+    "statistics page", "post flow complete", "partner retirement", "partner removed", "hideout entry",
+    "returned partner", "complete banner", "failed banner", "first return banner"};
+inline Event Message(Id sid){
+    switch(sid){
+    case Sid("encounter-complete"):return Event::Complete;
+    case Sid("rogue-encounter-complete"):return Event::Credited;
+    case Sid("rogue-run-failed"):return Event::RunFailed;
+    case Sid("player-died"):return Event::PlayerDied;
+    case Sid("player-encounter-failed"):return Event::ObjectiveFailed;
+    case Sid("rogue-run-abandoned"):return Event::Abandoned;
+    case Sid("post-flow-complete"):return Event::PostFlow;
+    case Sid("started-animating-post-scores"):return Event::Statistics;
+    default:return Event::Count;
+    }
+}
+inline Event Banner(Id cipher){
+    if(cipher==Sid("ENCOUNTER_MISSION_COMPLETE"))return Event::CompleteBanner;
+    if(cipher==Sid("ENCOUNTER_MISSION_FAILED")||cipher==Sid("ENCOUNTER_MISSION_TIME_EXPIRED"))return Event::FailedBanner;
+    return Event::Count;
+}
+struct Seat { Id handle{},id{},look{}; unsigned generation{}; int dead{-1}; float hp{-1}; };
+struct Sample {
+    Id tick{},liveSequence{},symbol{},argument{},vmEvent{};
+    unsigned scene{};
+    Seat player{},partner{};
+};
+struct Point { Sample first{},last{}; unsigned count{}; };
+struct Encounter {
+    Id sequence{},ticket{},map{};
+    std::array<Point,static_cast<unsigned>(Event::Count)> points{};
+};
+class Journal {
+    mutable std::mutex mutex_;
+    std::array<Encounter,16> records_{};
+    Id count_{};
+    std::atomic<Id> active_{};
+    static Point& At(Encounter& e,Event kind){return e.points[static_cast<unsigned>(kind)];}
+    static void Record(Point& point,const Sample& sample){
+        if(!point.count++)point.first=sample;
+        point.last=sample;
+    }
+    static void WriteSeat(std::ostream& out,const Seat& s){
+        out<<"{\"handle\":"<<s.handle<<",\"generation\":"<<s.generation<<",\"id\":"<<s.id<<",\"look\":"<<s.look<<",\"hp\":";
+        if(s.hp<0)out<<"null";else out<<s.hp;
+        out<<",\"life\":\""<<(s.dead<0?"unknown":s.dead?"dead":"alive")<<"\"}";
+    }
+    static void Write(std::ostream& out,const Sample& s){
+        out<<"{\"tick\":"<<s.tick<<",\"liveSequence\":"<<s.liveSequence<<",\"scene\":"<<s.scene
+           <<",\"symbol\":"<<s.symbol<<",\"argument\":"<<s.argument<<",\"vmEvent\":"<<s.vmEvent<<",\"physical\":";
+        WriteSeat(out,s.player);out<<",\"partner\":";WriteSeat(out,s.partner);out<<'}';
+    }
+public:
+    Id Active()const{return active_.load(std::memory_order_acquire);}
+    void Suspend(){active_.store(0,std::memory_order_release);}
+    void Begin(Id ticket,Id seq,Id map,const Sample& start){
+        if(!ticket||!seq||!map)return;
+        std::lock_guard guard(mutex_);
+        if(count_){auto& last=records_[(count_-1)%records_.size()];
+            if(last.ticket==ticket&&last.sequence==seq&&last.map==map){active_.store(count_,std::memory_order_release);return;}}
+        auto& e=records_[count_++%records_.size()];e={};e.ticket=ticket;e.sequence=seq;e.map=map;
+        Record(At(e,Event::Encounter),start);active_.store(count_,std::memory_order_release);
+    }
+    void Note(Id token,Event kind,const Sample& s){
+        if(!token||kind==Event::Count)return;
+        std::lock_guard guard(mutex_);
+        if(token!=count_||token!=active_.load())return;
+        auto& e=records_[(token-1)%records_.size()];
+        const bool returning=At(e,Event::PostFlow).count||At(e,Event::Hideout).count;
+        if(s.liveSequence&&s.liveSequence!=e.sequence&&!returning)return;
+        if((kind==Event::CompleteBanner||kind==Event::FailedBanner)&&
+           returning&&!At(e,Event::FirstReturnBanner).count)
+            Record(At(e,Event::FirstReturnBanner),s);
+        Record(At(e,kind),s);
+    }
+    std::string Json()const{
+        decltype(records_) copy;Id n;
+        {std::lock_guard g(mutex_);copy=records_;n=count_;}
+        std::ostringstream o;o.imbue(std::locale::classic());o<<"{\"total\":"<<n<<",\"encounters\":[";
+        const auto start=n>copy.size()?n-copy.size():0;
+        for(Id i=start;i<n;++i){const auto& e=copy[i%copy.size()];if(i!=start)o<<',';
+            o<<"{\"sequence\":"<<e.sequence<<",\"attempt\":"<<e.ticket<<",\"map\":"<<e.map<<",\"events\":{";
+            bool comma=false;for(unsigned j=0;j<e.points.size();++j){const auto& p=e.points[j];if(!p.count)continue;
+                if(comma)o<<',';comma=true;o<<'\"'<<Names[j]<<"\":{\"count\":"<<p.count<<",\"first\":";
+                Write(o,p.first);o<<",\"last\":";Write(o,p.last);o<<'}';}
+            o<<"}}";
+        }
+        o<<"]}";return o.str();
+    }
+};
+inline Journal journal;
+}

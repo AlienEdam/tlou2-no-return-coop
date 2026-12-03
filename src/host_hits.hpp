@@ -1,0 +1,185 @@
+#pragma once
+#include "hit_types.hpp"
+#include <array>
+#include <optional>
+
+namespace standalone::hits {
+enum class Health {Wait,Refused,Alive,Killed,MirroredGuestKill,GuestReportedZero,TerminalUnconfirmed};
+struct Observation {
+    Health state{Health::Wait};Stamp victim{};unsigned slot{};float health{};std::uint64_t otherDebits{},ownDebits{};
+    std::optional<std::uint64_t> mirroredGuestShot{};
+    const char* reason{};
+};
+class HostResolver {
+    struct Remainder {Target target{};Stamp victim{};float fraction{};};
+    std::array<Remainder,128> tally_{};
+    Scope scope_{};
+    static Result Refuse(Progress& p,const char* reason){
+        if(!p.firstRefusal)p.firstRefusal=reason;
+        return Result::Refused;
+    }
+    template<class Game> static Result Observe(const Event& e,Progress& p,const Observation& current,Game& game,bool immediate){
+        if(current.state==Health::Wait)return Result::Retry;
+        if(current.state==Health::Refused)return Refuse(p,current.reason?current.reason:"native health observation refused");
+        if(!p.victim)return Refuse(p,"original victim stamp unavailable");
+        if(current.victim!=p.victim)return Refuse(p,"victim stamp changed after issue");
+        if(e.cause==Cause::Bullet&&p.bullet.entered){
+            p.bullet.before=p.before;
+            if(current.state==Health::Alive&&current.health>=0.f&&std::isfinite(current.health)){
+                p.bullet.after=current.health;p.bullet.readHealth=true;
+            }
+            if(current.state==Health::Killed)p.bullet.killed=true;
+        }
+        const bool competing=current.otherDebits!=p.otherBefore;
+        const bool attributable=!competing&&(immediate||current.ownDebits!=p.oursBefore);
+        if(e.cause==Cause::WeaponMelee){
+            auto& a=p.melee;
+            a.before=p.before;
+            if(current.state==Health::Alive&&std::isfinite(current.health)&&current.health>=0.f){
+                a.readHealth=true;a.after=current.health;
+            }
+            if(current.state==Health::Killed){
+                a.killed=true;
+                if(!game.Confirm(e,current))return Result::Retry;
+            }
+            if(competing||!a.debitReturned||!a.responseReturned||!a.guestSource)return Result::Refused;
+            if(a.killed||(a.readHealth&&a.after<p.before))return attributable?Result::Applied:Refuse(p,"native debit could not be attributed to this hit");
+            return Result::Retry;
+        }
+        if(e.cause==Cause::Bullet&&current.mirroredGuestShot&&!p.bullet.sawMirroredDeath){
+            p.bullet.sawMirroredDeath=true;
+            p.bullet.mirroredDeathShot=*current.mirroredGuestShot;
+        }
+        if(p.bullet.sawMirroredDeath){
+            if(current.state!=Health::Killed||!game.Confirm(e,current))return Result::Retry;
+            if(p.bullet.reactionOnly){
+                if(current.mirroredGuestShot!=e.serial||p.bullet.mirroredDeathShot!=e.serial||
+                   !p.bullet.RecordedResponse(e.bullet,e.amount))return Result::Refused;
+                p.bullet.healthAlreadySettled=true;p.bullet.killed=true;
+                return Result::Applied;
+            }
+            // Losing the roster binding during readback cannot transfer a kill.
+            return current.mirroredGuestShot==e.serial&&p.bullet.mirroredDeathShot==e.serial&&
+                p.bullet.ObservedGuestShot(e.bullet,e.amount)
+                ?Result::Applied:Result::Refused;
+        }
+        if(e.cause==Cause::Bullet&&e.bullet.world&&!p.bullet.AcceptedNative(e.bullet,e.amount)){
+            if(current.state==Health::Killed&&!game.Confirm(e,current))return Result::Retry;
+            return Result::Refused;
+        }
+        if(HasMeasuredImpact(e)&&current.state==Health::Alive){
+            if(competing)return Refuse(p,"another actor changed the same health component");
+            const auto expected=(std::max)(0.f,p.before-DebitAmount(e));
+            return attributable&&std::fabs(current.health-expected)<.001f?Result::Applied:Result::Retry;
+        }
+        if(HealthWrite(e.cause)&&(current.state==Health::Alive||current.state==Health::GuestReportedZero)){
+            if(Measured(e.cause)&&std::isfinite(current.health)&&current.health>=0.f)
+                p.wound={p.before,current.health,true};
+            const float expected=(std::max)(0.f,p.before-e.amount);
+            if(competing)return Refuse(p,"another actor changed the same health component");
+            if(attributable&&std::isfinite(current.health)&&std::fabs(current.health-expected)<.001f)return Result::Applied;
+            return Result::Retry;
+        }
+        if(current.state==Health::Killed){
+            if(!game.Confirm(e,current))return Result::Retry;
+            return attributable?Result::Applied:Refuse(p,"native debit could not be attributed to this hit");
+        }
+        if(competing)return Refuse(p,"another actor changed the same health component");
+        if(e.cause==Cause::Bullet&&current.state==Health::Alive&&std::isfinite(current.health)&&current.health>=0&&current.health<p.before)
+            return attributable?Result::Applied:Refuse(p,"native debit could not be attributed to this hit");
+        if(IsContact(e.cause)&&current.state==Health::Alive&&std::isfinite(current.health)&&current.health>0&&current.health<p.before)
+            return attributable?Result::Applied:Refuse(p,"native debit could not be attributed to this hit");
+        return Result::Retry;
+    }
+public:
+    template<class Game> Result Step(const Event& e,Progress& p,Game& game){
+        if(!Valid(e))return Refuse(p,"invalid measured hit event");
+        if(scope_!=e.scope){scope_=e.scope;tally_={};}
+        const auto current=game.Inspect(e,p);
+        // The guest's terminal roster update may already have reached the same target.
+        // Acknowledge the measured result without replaying a reaction on a dead body.
+        if(!p.issued&&TerminalImpact(e)){
+            if(current.reason)p.bullet.waitReason=current.reason;
+            const bool linkedDeath=current.state==Health::Alive||current.state==Health::MirroredGuestKill||current.state==Health::GuestReportedZero;
+            if(linkedDeath&&current.mirroredGuestShot&&*current.mirroredGuestShot!=e.serial){
+                p.bullet.sawMirroredDeath=true;p.bullet.mirroredDeathShot=*current.mirroredGuestShot;
+                p.bullet.killed=current.state==Health::MirroredGuestKill;
+                p.bullet.waitReason="host death order did not name this shot";
+                return Result::Refused;
+            }
+            if(current.state==Health::MirroredGuestKill||current.state==Health::GuestReportedZero){
+                if(current.state==Health::GuestReportedZero&&(!current.victim||current.health!=0.f||(p.victim&&p.victim!=current.victim)))
+                    return Result::Refused;
+                if(current.mirroredGuestShot){
+                    p.bullet.healthAlreadySettled=true;p.bullet.killed=current.state==Health::MirroredGuestKill;
+                    p.bullet.sawMirroredDeath=true;p.bullet.mirroredDeathShot=e.serial;
+                    return Result::Applied;
+                }
+                p.bullet.confirmationOnly=true;
+                if(!p.bullet.waitReason)p.bullet.waitReason="awaiting the numbered guest death";
+            }
+            if(current.state==Health::TerminalUnconfirmed)p.bullet.confirmationOnly=true;
+            if(current.state==Health::Refused)return Result::Refused;
+            if(p.bullet.confirmationOnly)return Result::Retry;
+            if(p.bullet.damageWindowClosed&&(current.state!=Health::Alive||current.mirroredGuestShot!=e.serial))
+                return Result::Retry;
+        }
+        const bool guestTerminal=e.cause==Cause::Finisher||e.cause==Cause::HealthOnly||(Measured(e.cause)&&e.health.after==0.f);
+        if(e.cause==Cause::SwitchbladeFinishHealth){
+            if(current.state==Health::MirroredGuestKill){
+                if(!current.mirroredGuestShot)return Result::Retry;
+                return *current.mirroredGuestShot==0?Result::Applied:Result::Refused;
+            }
+            // Zero HP alone can belong to a different wound while its death order is in flight.
+            if(!p.issued&&current.state==Health::GuestReportedZero)return Result::Retry;
+        }
+        if(current.state==Health::MirroredGuestKill)return guestTerminal?Result::Applied:Refuse(p,"mirrored guest death preceded a nonterminal hit");
+        if(!p.issued&&current.state==Health::GuestReportedZero){
+            if(!HealthWrite(e.cause))return Refuse(p,"zero-health receipt requires a health write");
+            if(!guestTerminal)return Refuse(p,"guest did not report terminal health");
+            if(!current.victim)return Refuse(p,"zero-health victim binding unavailable");
+            if(current.health!=0.f)return Refuse(p,"guest-reported zero disagrees with native health");
+            if(p.victim&&p.victim!=current.victim)return Refuse(p,"zero-health victim binding changed");
+            return Result::Applied;
+        }
+        if(!p.issued&&p.knifeReadbackOnly&&e.cause==Cause::SwitchbladeFinishHealth)
+            return current.state==Health::Refused||current.state==Health::Killed?Result::Refused:Result::Retry;
+        if(p.issued)return Observe(e,p,current,game,false);
+        if(current.state==Health::Wait)return Result::Retry;
+        if(current.state!=Health::Alive)return Refuse(p,current.reason?current.reason:current.state==Health::Killed?
+            "host target already killed before issue":"host target is unavailable for issue");
+        if(!current.victim)return Refuse(p,"native victim stamp unavailable before issue");
+        if(current.slot>=tally_.size())return Refuse(p,"roster slot outside debit ledger");
+        if(!std::isfinite(current.health))return Refuse(p,"native health unreadable before issue");
+        if(current.health<=0)return Refuse(p,"native health already zero before issue");
+        if(p.victim&&p.victim!=current.victim)return Refuse(p,"native victim stamp changed before issue");
+        p.victim=current.victim;
+        auto& tally=tally_[current.slot];
+        if(tally.target!=e.target||tally.victim!=current.victim)tally={e.target,current.victim,0};
+        const auto total=IsContact(e.cause)?e.amount+tally.fraction:DebitAmount(e);
+        const auto amount=static_cast<unsigned>(total);
+        if(IsContact(e.cause)&&!amount){tally.fraction=total;return Result::Applied;}
+        if(!game.Issue(e,current,amount)){
+            if constexpr(requires{game.bulletWaitReason;}){
+                if(TerminalImpact(e)&&game.bulletWaitReason)p.bullet.waitReason=game.bulletWaitReason;
+            }
+            return Result::Retry;
+        }
+        if constexpr(requires{game.meleeApplication;})if(e.cause==Cause::WeaponMelee){
+            p.melee=game.meleeApplication;p.melee.before=current.health;
+        }
+        if constexpr(requires{game.bulletApplication;})if(e.cause==Cause::Bullet){
+            const bool closed=p.bullet.damageWindowClosed;
+            const auto reason=p.bullet.waitReason;
+            p.bullet=game.bulletApplication;
+            p.bullet.damageWindowClosed=closed;p.bullet.waitReason=reason;
+            if(p.bullet.withheld)return Result::Refused;
+        }
+        // Issue returns true as soon as the native call was attempted, even
+        // when it faulted after entry. Only reads may follow for this serial.
+        p.before=current.health;p.issued=true;p.otherBefore=current.otherDebits;p.oursBefore=current.ownDebits;
+        if(IsContact(e.cause))tally.fraction=total-amount;
+        return Observe(e,p,game.Inspect(e,p),game,true);
+    }
+};
+}

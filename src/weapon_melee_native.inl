@@ -1,0 +1,321 @@
+// Included in guest_combat.hpp. Both retail NPC classes share the same response ABI.
+using NpcResponse=void(__fastcall*)(void*,void*,void*,std::uintptr_t,std::uintptr_t);
+inline NpcResponse originalHumanResponse{},originalInfectedResponse{};
+inline std::atomic<std::uint64_t> guestWeaponResponses{},guestWeaponQueueMisses{},replicaResponsesBlocked{};
+inline std::atomic<std::uint64_t> guestBulletResponses{},unmatchedBulletResponses{},replicaBulletResponsesBlocked{};
+inline constexpr std::uintptr_t NpcBaseRva=0x48b990,NpcInfectedRva=0x5a07d0;
+inline constexpr std::uintptr_t AttackInitRva=0x394c10,AttackDestroyRva=0x395010,NpcDebitRva=0x1d4fbb0;
+inline constexpr std::uintptr_t AttackBaseTable=0x2b1c308;
+
+struct NativeWeaponFrame {
+    std::uintptr_t victim{},event{},component{};
+    NativeWeaponFrame* previous{};
+    static inline thread_local NativeWeaponFrame* active{};
+    static bool Owns(std::uintptr_t hp){return hp&&active&&active->component==hp;}
+    static bool Nested(std::uintptr_t victim,std::uintptr_t event){
+        for(auto* frame=active;frame;frame=frame->previous)if(frame->victim==victim&&frame->event==event)return true;
+        return false;
+    }
+    void Run(NpcResponse next,void* scratch,std::uintptr_t a,std::uintptr_t b){
+        previous=active;active=this;
+        __try{next(reinterpret_cast<void*>(victim),reinterpret_cast<void*>(event),scratch,a,b);}
+        __finally{active=previous;}
+    }
+    void RunMeasured(EffectiveContact& probe,NpcResponse next,void* scratch,std::uintptr_t a,std::uintptr_t b){
+        auto* old=currentEffective;currentEffective=&probe;
+        __try{Run(next,scratch,a,b);}
+        __finally{currentEffective=old;}
+    }
+};
+inline bool ReportGuestWeapon(ProtectedCopies& owners,hits::Channel& stream,hits::Scope scope,native::Handle seat,
+                              std::uintptr_t victim,std::uintptr_t event,float amount,const hits::MeleeImpact& impact,
+                              std::uint64_t now,std::uintptr_t& component){
+    native::Handle source{};
+    if(!scope||!seat.slot||!native::Read(event+8,source))return false;
+    source.reserved=0;
+    if(source!=seat)return false;
+    const auto local=Identify(native::Resolve(seat)),target=Identify(victim);
+    if(!local.id||!target.id||target.id==local.id)return false;
+    const auto copy=owners.FindCopy(scope,target);
+    if(!copy.key||!copy.hostId||!copy.component||!native::Read(victim+0x610,component)||component!=copy.component)return false;
+    if(!owners.QueueWeaponMelee(scope,copy,local,amount,impact,now,stream)){++guestWeaponQueueMisses;return false;}
+    ++guestWeaponResponses;return true;
+}
+inline bool GuestWeaponResponse(ProtectedCopies& owners,hits::Channel& stream,hits::Scope scope,native::Handle seat,
+                                std::uintptr_t victim,std::uintptr_t event,float amount,const hits::MeleeImpact& impact,
+                                std::uint64_t now,NpcResponse next,void* scratch,std::uintptr_t a,std::uintptr_t b,DWORD saved){
+    std::uintptr_t hp{};
+    if(!ReportGuestWeapon(owners,stream,scope,seat,victim,event,amount,impact,now,hp))return false;
+    if(currentEffective&&currentEffective->scope==scope&&currentEffective->nativeEvent==event&&
+       currentEffective->victim==victim&&currentEffective->component==hp)currentEffective->described=true;
+    NativeWeaponFrame frame{victim,event,hp};
+    SetLastError(saved);frame.Run(next,scratch,a,b);return true;
+}
+inline bool MeasuredResponse(ProtectedCopies& owners,hits::Channel& stream,hits::Scope scope,native::Handle seat,std::uintptr_t image,
+                             std::uintptr_t victim,std::uintptr_t event,hits::Cause cause,std::uint64_t now,NpcResponse next,
+                             void* scratch,std::uintptr_t a,std::uintptr_t b,DWORD saved){
+    native::Handle source{};
+    if(!scope||!hits::Measured(cause)||!native::Read(event+8,source))return false;
+    source.reserved=0;
+    if(!seat.slot||source!=seat)return false;
+    const auto player=Identify(native::Resolve(seat)),target=Identify(victim);
+    const auto copy=owners.FindCopy(scope,target);
+    if(!player.id||target.id==player.id||!copy.hostId)return false;
+    auto* parent=currentEffective;
+    BulletObservation observation;
+    if(cause==hits::Cause::MeasuredBullet)observation=ReadNpcBullet(event);
+    if(parent&&parent->scope==scope&&parent->copy.key==copy.key&&parent->local==player&&parent->component==copy.component&&
+       parent->nativeEvent==event&&(parent->Measuring()||parent->bulletSerial)){
+        // The enclosing hit will read health after both native callbacks return.
+        if(parent->bulletSerial)parent->unknownReaction=true;
+        if(cause==hits::Cause::MeasuredMelee)parent->meleeResponseSeen=true;
+        parent->measuredWrite=true;parent->responseZone=observation.zone;parent->response=observation;
+        NativeWeaponFrame frame{victim,event,copy.component};
+        SetLastError(saved);frame.Run(next,scratch,a,b);return true;
+    }
+    EffectiveContact probe;probe.Begin(owners,stream,scope,player,source,copy,image,victim,now,false);
+    if(!probe.component)return false;
+    // This call is the local attacker's actual NPC response. Some responses update HP
+    // inside the method without passing through either outer health hook.
+    probe.measuredCause=cause;probe.nativeEvent=event;probe.measuredWrite=true;
+    probe.responseZone=observation.zone;probe.response=observation;native::Read(event+0x20,probe.weapon);native::Read(event+0x40,probe.rawAmount);
+    probe.ObserveMelee(now);
+    NativeWeaponFrame frame{victim,event,probe.component};
+    SetLastError(saved);frame.RunMeasured(probe,next,scratch,a,b);
+    const auto afterError=GetLastError();probe.FinishMeasured(image,now);
+    if(parent&&parent->Measuring()&&parent->scope==scope&&parent->copy.key==copy.key&&parent->component==copy.component){
+        std::uintptr_t hp{};float after{};
+        if(ReadHealth(image,target,victim,copy.component,hp,after))parent->childLoss+=(std::max)(0.f,probe.initialHealth-after);
+    }
+    SetLastError(afterError);return true;
+}
+inline bool AttachGuestBullet(ProtectedCopies& owners,hits::Channel& stream,hits::Scope scope,native::Handle seat,
+                              std::uintptr_t victim,std::uintptr_t event,float amount,const hits::BulletImpact& shot,std::uint64_t now){
+    native::Handle source{};std::uintptr_t hp{};
+    if(!scope||!seat.slot||!native::Read(event+8,source))return false;
+    source.reserved=0;if(source!=seat)return false;
+    const auto local=Identify(native::Resolve(seat)),target=Identify(victim);
+    const auto copy=owners.FindCopy(scope,target);
+    if(!local.id||local.id==target.id||!copy.hostId||!copy.component||!native::Read(victim+0x610,hp)||hp!=copy.component)return false;
+    const auto parent=currentEffective;
+    const auto serial=parent&&parent->scope==scope&&parent->bulletEvent==event&&parent->local==local&&
+        parent->copy.key==copy.key&&parent->component==hp?parent->bulletSerial:0;
+    const bool attached=stream.AttachBullet(scope,copy.Target(),BulletOwner(copy,local),amount,shot,now,serial);
+    if(attached&&serial&&shot.world){parent->responseZone=shot.world->zone;parent->response=ReadNpcBullet(event);}
+    return attached;
+}
+// A constructor claim that lost combat binding is still an ordinary NPC on P2.
+inline bool LocalClaimResponse(const nr_enemy::Link& link,std::uint64_t now,std::uintptr_t image,native::Handle seat,
+        NpcResponse next,void* victim,void* event,void* scratch,std::uintptr_t a,std::uintptr_t b,DWORD saved){
+    if(link.host||!link.Fresh(now))return false;
+    const auto v=reinterpret_cast<std::uintptr_t>(victim),e=reinterpret_cast<std::uintptr_t>(event);
+    const auto body=enemies::WaveBody(v);const auto scope=enemies::WaveScope(link);
+    const auto slot=enemies::waveOrders.SeparateClaim(scope,body);
+    if(!slot||enemies::book.Local(body.id).key)return false;
+    native::Handle origin{};const auto player=Identify(native::Resolve(seat)),target=Identify(v);
+    wave_spawns::ClaimContact note;note.slot=static_cast<std::uint16_t>(slot);
+    if(!target.id||target.id!=body.id||!player.id||player.id==target.id||!native::Read(e+8,origin)||
+       origin.generation!=player.handle.generation||!player.Matches(native::Resolve(origin))||
+       !native::Read(e+0x18,note.attack)||note.attack>1||!native::Read(e+0x20,note.weapon)||!note.weapon||
+       !native::Read(e+0x40,note.nominal)||!std::isfinite(note.nominal)||note.nominal<=0.f)return false;
+    std::uintptr_t hp{};float health{};
+    if(ReadHealth(image,target,v,0,hp,health))note.before=health;
+    NativeWeaponFrame frame{v,e,hp};
+    SetLastError(saved);frame.Run(next,scratch,a,b);
+    const auto returned=GetLastError();
+    std::uintptr_t current{};
+    if(hp&&ReadHealth(image,target,v,hp,current,health))note.after=health;
+    if(!enemies::book.Local(body.id).key)enemies::waveOrders.NoteClaimContact(scope,body,note);
+    SetLastError(returned);return true;
+}
+inline void WeaponResponse(NpcResponse next,void* victim,void* event,void* scratch,std::uintptr_t a,std::uintptr_t b){
+    const auto v=reinterpret_cast<std::uintptr_t>(victim),e=reinterpret_cast<std::uintptr_t>(event);
+    const bool host=activeHost.load(std::memory_order_acquire),guest=activeGuest.load(std::memory_order_acquire);
+    if((!host&&!guest)||NativeWeaponFrame::Nested(v,e)){next(victim,event,scratch,a,b);return;}
+    const auto saved=GetLastError();
+    hits::MeleeImpact impact{};float amount{};
+    const auto now=GetTickCount64();
+    if(replicaDodgeContact&&replicaDodgeContact(e,v,now)){SetLastError(saved);return;}
+    if(guest&&!native_join::practiceProfile&&enemies::worldActive&&native_join::shared.actorAllowed&&
+       LocalClaimResponse(enemies::CurrentLink(),now,native::game,native::Seat(0),next,victim,event,scratch,a,b,saved))return;
+    if(host){
+        // A locally generated partner contact can carry a different weapon or an empty ray.
+        // Its source and matched victim establish who owns it.
+        hits::Cause cause{};
+        if(HostReplicaContact(e,v,now,0,cause,true)){
+            if(cause==hits::Cause::Bullet)++replicaBulletResponsesBlocked;else ++replicaResponsesBlocked;
+            SetLastError(saved);return;
+        }
+        SetLastError(saved);
+        r15_host_audio::Dispatch(event,victim,now,[&](void* hit,void* target){
+            next(target,hit,scratch,a,b);return std::uint8_t{};
+        },true);
+        return;
+    }else if(guest&&ReadWeaponMelee(e,amount,impact)&&!(practice::ActiveRoom()&&Identify(v).id==practice::RunnerId())){
+        const auto scope=ContactScope(e,v,now);
+        const auto link=enemies::CurrentLink();
+        if(!link.host&&link.Fresh(now)&&Scope(link)==scope&&
+           GuestWeaponResponse(copies,channel,scope,native::Seat(0),v,e,amount,impact,now,next,scratch,a,b,saved))return;
+    }else if(guest){
+        const auto shot=WorldBullet(e,true);
+        if(shot&&native::Read(e+0x40,amount)){
+            const auto scope=ContactScope(e,v,now);const auto link=enemies::CurrentLink();
+            if(!link.host&&link.Fresh(now)&&Scope(link)==scope&&scope){
+                if(AttachGuestBullet(copies,channel,scope,native::Seat(0),v,e,amount,shot,now)){
+                    ++guestBulletResponses;
+                    std::uintptr_t hp{};native::Read(v+0x610,hp);NativeWeaponFrame frame{v,e,hp};
+                    SetLastError(saved);frame.Run(next,scratch,a,b);return;
+                }
+                ++unmatchedBulletResponses;
+            }
+        }
+    }
+    if(guest&&!(practice::ActiveRoom()&&Identify(v).id==practice::RunnerId())){
+        const auto cause=NativeCause(native::game,e,true);
+        if(hits::Measured(cause)){
+            const auto scope=ContactScope(e,v,now);const auto link=enemies::CurrentLink();
+            if(!link.host&&link.Fresh(now)&&Scope(link)==scope&&
+               MeasuredResponse(copies,channel,scope,native::Seat(0),native::game,v,e,cause,now,next,scratch,a,b,saved))return;
+        }
+    }
+    SetLastError(saved);next(victim,event,scratch,a,b);
+}
+inline void __fastcall HumanResponse(void* v,void* e,void* out,std::uintptr_t a,std::uintptr_t b){
+    WeaponResponse(originalHumanResponse,v,e,out,a,b);
+}
+inline void __fastcall InfectedResponse(void* v,void* e,void* out,std::uintptr_t a,std::uintptr_t b){
+    WeaponResponse(originalInfectedResponse,v,e,out,a,b);
+}
+inline bool InstallWeaponMelee(std::uintptr_t base){
+    using encounter_start_pin::Target;
+    for(const auto& pin:std::array{Target{"npc-attack-response",NpcBaseRva,32,0x39f4fa6c24c8fb7dULL},
+        Target{"infected-attack-response",NpcInfectedRva,32,0xd53b485861aff055ULL},
+        Target{"attack-info-destroy",AttackDestroyRva,0xb,0xaf7e947a1067fa87ULL}})
+        if(!enemies::Matches(base,pin))return false;
+    return MH_CreateHook(reinterpret_cast<void*>(base+NpcBaseRva),reinterpret_cast<void*>(&HumanResponse),
+                         reinterpret_cast<void**>(&originalHumanResponse))==MH_OK&&
+           MH_CreateHook(reinterpret_cast<void*>(base+NpcInfectedRva),reinterpret_cast<void*>(&InfectedResponse),
+                         reinterpret_cast<void**>(&originalInfectedResponse))==MH_OK;
+}
+
+struct WeaponMeleeMethods {
+    using Init=void(__fastcall*)(void*,int);
+    using Destroy=void(__fastcall*)(void*);
+    using Debit=void(__fastcall*)(void*,float,std::uint8_t,std::uint8_t,std::uint8_t);
+    Init init{};Destroy destroy{};Debit debit{};NpcResponse respond{};
+    bool operator==(const WeaponMeleeMethods&)const=default;
+    explicit operator bool()const{return init&&destroy&&debit&&respond;}
+};
+inline WeaponMeleeMethods WeaponMethods(std::uintptr_t base,std::uintptr_t victim){
+    std::uintptr_t table{},debit{},response{};
+    if(!victim||!native::Read(victim,table)||!table||!native::Read(table+0x12f0,debit)||
+       debit!=base+NpcDebitRva||!native::Read(table+0x18a8,response)||
+       (response!=base+NpcBaseRva&&response!=base+NpcInfectedRva))return {};
+    return {reinterpret_cast<WeaponMeleeMethods::Init>(base+AttackInitRva),
+            reinterpret_cast<WeaponMeleeMethods::Destroy>(base+AttackDestroyRva),
+            reinterpret_cast<WeaponMeleeMethods::Debit>(debit),
+            response==base+NpcBaseRva?originalHumanResponse:originalInfectedResponse};
+}
+struct alignas(16) WeaponAttack {
+    std::array<std::uint8_t,0xa00> data{};
+    template<class T> void Put(std::size_t at,const T& value){std::memcpy(data.data()+at,&value,sizeof(value));}
+    template<class T> T Get(std::size_t at)const{T value{};std::memcpy(&value,data.data()+at,sizeof(value));return value;}
+};
+inline bool ConstructWeapon(WeaponMeleeMethods::Init init,WeaponAttack& attack,int type){
+    __try{init(attack.data.data(),type);return true;}
+    __except(NR_FREEZE_FILTER(197, r15_context::NativeException(GetExceptionCode()))){++nativeFaults;return false;}
+}
+inline void DestroyWeapon(WeaponMeleeMethods::Destroy destroy,WeaponAttack& attack){
+    __try{destroy(attack.data.data());}
+    __except(NR_FREEZE_FILTER(198, r15_context::NativeException(GetExceptionCode()))){++nativeFaults;}
+}
+inline bool DebitWeapon(WeaponMeleeMethods::Debit debit,void* victim,float amount){
+    __try{debit(victim,amount,0,1,0);return true;}
+    __except(NR_FREEZE_FILTER(199, r15_context::NativeException(GetExceptionCode()))){++nativeFaults;return false;}
+}
+struct ReactionDebit {
+    Actor target{};std::uintptr_t body{},component{};
+    hits::MeleeApplication* receipt{};
+    bool reactionOnly{};
+    static inline thread_local ReactionDebit* active{};
+    static bool Owns(std::uintptr_t hp){
+        const auto frame=active;
+        std::uintptr_t component{};
+        return frame&&hp&&hp==issuingComponent&&hp==frame->component&&frame->target.Matches(frame->body)&&
+            native::Read(frame->body+0x610,component)&&component==hp;
+    }
+    static bool BlockSet(std::uintptr_t hp,int amount){
+        int before{};
+        if(!active||!active->reactionOnly||!Owns(hp)||!native::Read(hp+0x40,before)||amount>=before)return false;
+        ++active->receipt->reactionDebitsBlocked;return true;
+    }
+    static bool Block(std::uintptr_t hp,std::uintptr_t caller,float amount){
+        const auto frame=active;
+        if(!frame||(!frame->reactionOnly&&caller!=FinisherReturn)||!std::isfinite(amount)||amount<=0.f||!Owns(hp))return false;
+        ++frame->receipt->reactionDebitsBlocked;return true;
+    }
+};
+inline bool RespondWeapon(NpcResponse respond,void* victim,WeaponAttack& attack,hits::MeleeApplication& outcome,bool reactionOnly=false){
+    alignas(16) std::array<std::uint8_t,0x620> result{};
+    constexpr int empty=-1;
+    for(unsigned i=0;i<32;++i)std::memcpy(result.data()+0x10+0x30*i,&empty,sizeof(empty));
+    const auto body=reinterpret_cast<std::uintptr_t>(victim);
+    ReactionDebit frame{Identify(body),body,issuingComponent,&outcome,reactionOnly};
+    auto* prior=ReactionDebit::active;ReactionDebit::active=&frame;
+    __try{
+        __try{respond(victim,attack.data.data(),result.data(),1,1);return true;}
+        __finally{ReactionDebit::active=prior;}
+    }
+    __except(NR_FREEZE_FILTER(200, r15_context::NativeException(GetExceptionCode()))){++nativeFaults;return false;}
+}
+template<class Current,class Reserve>
+bool ApplyWeaponAttack(std::uintptr_t base,const hits::Event& hit,native::Handle partner,void* victim,
+                       const WeaponMeleeMethods& methods,Current&& current,Reserve&& reserve,hits::MeleeApplication& applied,
+                       hits::BulletApplication* bullet=nullptr,bool reactionOnly=false){
+    const bool shot=hit.cause==hits::Cause::Bullet&&hit.bullet.world.has_value();
+    if((shot?!bullet:hit.cause!=hits::Cause::WeaponMelee||bullet)||!hits::Valid(hit)||!methods||!victim||!current())return false;
+    if(reactionOnly&&(!shot||!hits::TerminalImpact(hit)||hit.bullet.world->kind!=1))return false;
+    const auto debit=[&]{
+        if(!current()||!reserve())return false;
+        applied.debitEntered=true;
+        applied.debitReturned=DebitWeapon(methods.debit,victim,hits::DebitAmount(hit));
+        if(bullet){bullet->entered=true;bullet->returned=applied.debitReturned;}
+        return true;
+    };
+    // A verified damage call without its native response can change only HP.
+    if(shot&&!hit.bullet.world->kind)return debit();
+    if(!partner.slot||!partner.generation)return false;
+    const auto weapon=shot?hit.bullet.weapon:hit.melee.weapon;
+    if(shot?!KnownBulletWeapon(Identify(native::Resolve(partner)),weapon):!encounter_join::FindWeaponArt(weapon))return false;
+    const auto type=shot?0u:1u;
+    // Prepare and validate the retail type before committing damage. The reaction runs after the debit.
+    WeaponAttack attack{};
+    if(!ConstructWeapon(methods.init,attack,static_cast<int>(type)))return false;
+    struct Cleanup {WeaponAttack& info;WeaponMeleeMethods::Destroy destroy;~Cleanup(){DestroyWeapon(destroy,info);}} cleanup{attack,methods.destroy};
+    if(attack.Get<std::uintptr_t>(0)!=base+AttackBaseTable||attack.Get<std::uint32_t>(0x18)!=type)return false;
+    attack.Put(8,partner.slot);attack.Put(0x10,partner.generation);
+    attack.Put(0x20,weapon);attack.Put(0x40,hit.amount);
+    attack.Put(0x110,shot?hit.bullet.world->point:hit.melee.worldPoint);
+    attack.Put(0x120,shot?hit.bullet.WorldRay():hit.melee.direction);
+    attack.Put(0x9a0,shot?hit.bullet.world->kind:std::bit_cast<std::uint32_t>(hit.amount));
+    if(shot)attack.Put(0x9d0,hit.bullet.world->zone);
+    if(reactionOnly){
+        if(!current()||!reserve())return false;
+        bullet->reactionOnly=true;
+    }else if(!debit())return false;
+    if((reactionOnly||applied.debitReturned)&&current()){
+        applied.guestSource=attack.Get<std::uintptr_t>(8)==partner.slot&&attack.Get<std::uint32_t>(0x10)==partner.generation;
+        applied.responseEntered=true;
+        if(bullet){
+            bullet->stockEvent=true;bullet->guestSource=applied.guestSource;
+            bullet->stockWeapon=attack.Get<std::uint64_t>(0x20);bullet->stockAmount=attack.Get<float>(0x40);
+            bullet->responsePoint=attack.Get<std::array<float,4>>(0x110);bullet->responseRay=attack.Get<std::array<float,4>>(0x120);
+            bullet->responseKind=attack.Get<std::uint32_t>(0x9a0);bullet->responseZone=attack.Get<std::uint32_t>(0x9d0);
+            std::copy_n(bullet->responsePoint.begin(),3,bullet->stockPoint.begin());
+            std::copy_n(bullet->responseRay.begin(),3,bullet->stockDirection.begin());
+            bullet->point=bullet->stockPoint;bullet->direction=bullet->stockDirection;
+        }
+        applied.responseReturned=RespondWeapon(methods.respond,victim,attack,applied,reactionOnly);
+    }
+    return !reactionOnly||applied.responseEntered; // A started debit can only be observed from here, even if its target retired during the call.
+}

@@ -1,0 +1,396 @@
+// On the serialized encounter callback, after native playback and resource helpers.
+using StageBranch=signed_stage::Branch;
+struct StageSample {
+    infected_melee_frame::ReachSample reach{};
+    melee_query::FightReadings reads{};
+    signed_stage::Decision decision{};
+    Action player{},enemy{},playing{},parent{};
+    bool rootFromPredecessor{},rolesVerified{};
+    signed_stage::Trace::Sample diagnostic{};
+    bool diagnosticRead{},confirmedContinuation{};
+    Action physical{};
+};
+inline bool PlacementRepeat(const Mirror& play,const Replay& r){
+    const auto& last=play.last;const auto& m=r.move;
+    return r.link.host&&play.scope==r.scope&&!play.closed&&play.pair==r.pair&&
+           play.confirmedPairSerial&&play.confirmedPairSerial==last.serial&&m.serial>last.serial&&
+           m.partnerRelative&&m.partnerRelative==last.partnerRelative&&m.performers&&last.performers&&
+           !last.ended&&!m.ended&&melee::SameVictimEpisode(last,m)&&melee::SameAction(last,m)&&melee::SamePerformerTracks(*last.performers,*m.performers)&&
+           (m.phase==last.phase||(m.phase.index>last.phase.index&&m.phase.previous==last.name));
+}
+inline bool SameConfirmedAllocation(const Mirror& play,const Replay& r,const Action& player,const Action& enemy){
+    return r.link.host&&!play.closed&&play.scope==r.scope&&play.pair==r.pair&&
+        play.confirmedPairSerial&&play.confirmedPairSerial==play.last.serial&&r.move.serial>play.last.serial&&
+        (r.move.phase==play.last.phase||(r.move.phase.index>play.last.phase.index&&r.move.phase.previous==play.last.name))&&
+        (melee::SameBoundAction(play.last,r.move)||PlacementRepeat(play,r))&&player.instance&&enemy.instance&&
+        play.accepted==player&&play.confirmedPairEnemy==enemy;
+}
+inline const char* StageAuthority(const Replay& r,Id now){
+    if(!r.scope||!melee::SameRoute(r.link,r.scope,now))return "signed encounter scope changed";
+    if(!melee::ValidPlayerAction(r.move)||r.move.ended||
+       (r.move.performers&&!melee::playerDodges.SupportsNativePairs(r.scope)))return "signed stage capability or shape changed";
+    if(r.move.partnerRelative&&(!r.link.host||!r.move.performers||!r.move.witnessedPair||
+       !melee::playerDodges.SupportsBodyPlacement(r.scope)))return "paired body placement capability or authority changed";
+    const auto& p=r.pair;
+    const char* why=nullptr;
+    if(!p.attacker.handle.generation||!p.defender.handle.generation||
+       !PlayerBound(p,1,r.link,r.scope,now,&r.move,r.context,&why))return why?why:"signed actor binding changed";
+    if(!r20_off_guard::Infected(p.defenderBody))return "signed target class changed";
+    return nullptr;
+}
+#include "partner_action_wait.inl"
+inline const char* PlayingPairResources(const Replay& r,const Action& player,const Action& enemy){
+    const auto local=ObservePerformers(r.pair,player,1,&enemy);
+    if(!local||!SameLocalPerformers(*r.move.performers,*local))return "playing performers differ from signed pair";
+    if(!pairHasClip)return "stock animation residency check unavailable";
+    return CheckPairResources(*r.move.performers,r.pair,tw_player_dodge_root::CurrentDefinition(player),
+        tw_player_dodge_root::CurrentDefinition(enemy),[](auto body,Id clip,auto def,bool attacker){
+            return pairHasClip(reinterpret_cast<void*>(body),clip,reinterpret_cast<const void*>(def),attacker?1:0)!=0;
+        });
+}
+inline void ObserveWaitRoles(StageSample& s,const Pair& p){
+    host_frame::Timer cost(host_frame::Part::Journal192);
+    const auto body=mem::Player(0);
+    const auto physical=guest_combat::Identify(body);
+    const auto read=[&](const guest_combat::Actor& actor,std::uintptr_t at,melee_query::Reading& out){
+        const auto action=StageController(actor,at);
+        melee_query::Reading reading{};
+        if(!action||!NativeReading(*action,p,physical,reading)||StageController(actor,at)!=action)return Id{};
+        out=reading;return Id(action->generation);
+    };
+    auto& d=s.diagnostic;
+    d.playerGeneration=read(p.attacker,p.attackerBody,d.roles.copy);
+    d.enemyGeneration=read(p.defender,p.defenderBody,d.roles.enemy);
+    read(physical,body,d.roles.local);
+    d.verified=d.roles.copy.valid&&d.roles.enemy.valid&&d.roles.local.valid;
+    s.diagnosticRead=true;
+}
+inline void RebasePlacementInputs(Move& m,const paired_body::Pose& host){
+    const auto& source=*m.inputBasis;
+    if(m.startFrame&&!paired_body::RebaseInput(source,host,*m.startFrame))m.startFrame.reset();
+    if(m.windupFrames&&(!paired_body::RebaseInput(source,host,m.windupFrames->first)||
+                        !paired_body::RebaseInput(source,host,m.windupFrames->second)))m.windupFrames.reset();
+    if(m.contactFrames&&(!paired_body::RebaseInput(source,host,m.contactFrames->primary)||
+                         !paired_body::RebaseInput(source,host,m.contactFrames->secondary)))m.contactFrames.reset();
+}
+template<class Test> inline bool WithStageReach(Test&& test){
+    freeze::Span bracket(freeze::Op::Reach);
+    host_hang::Step watching(host_hang::Scope::Reach);
+    return test();
+}
+inline bool MeasureStageReach(Replay& r,StageSample& s,const paired_body::Pose* proposed){
+    const auto& p=r.pair;const auto& m=r.move;
+    if(m.partnerRelative&&m.inputBasis){
+        paired_body::Pose host{};
+        if(!ReadPlacementBody(p.defenderBody,host)){
+            s.decision={StageBranch::Wait,"waiting for the signed infected body for stock inputs"};return false;
+        }
+        if(r.rebasedInputs&&!pair_alignment::SamePlayerPose(*r.rebasedInputs,host)){
+            s.decision={StageBranch::Wait,"infected input basis changed during submission"};return false;
+        }
+        if(!r.rebasedInputs){RebasePlacementInputs(r.move,host);r.rebasedInputs=host;}
+    }
+    const auto* frames=melee::ValidContactFrames(m)&&m.contactFrames?&*m.contactFrames:nullptr;
+    auto& reach=s.reach;
+    const auto parented=[](std::uintptr_t body)->std::optional<nr_enemy::Pose>{
+        paired_body::Pose world{};
+        if(!ReadPlacementBody(body,world))return {};
+        return nr_enemy::Pose{{world.position[0],world.position[1],world.position[2]},world.rotation};
+    };
+    nr_enemy::Pose projected{};
+    if(proposed)projected={{proposed->position[0],proposed->position[1],proposed->position[2]},proposed->rotation};
+    if(!infected_melee_frame::PrepareContactReach(p.attackerBody,p.defenderBody,mem::Player(0),frames,r.preparedContact,&reach,
+                                                  m.partnerRelative?+parented:nullptr,proposed?&projected:nullptr)){
+        if(r.link.host)lethal_timing::history.Add({lethal_timing::Event::ReachWait,guest_combat::Scope(r.link),
+            {m.spawner,m.ordinal,m.guestId,m.hostId},GetTickCount64(),m.serial,m.name,m.episode,m.phase.index,
+            p.defender.handle.generation,reach});
+        s.decision={StageBranch::Wait,"waiting for bound contact reach"};
+        return false;
+    }
+    return true;
+}
+inline bool StageReach(Replay& r,StageSample& s,const paired_body::Pose* proposed=nullptr){
+    return WithStageReach([&]{return MeasureStageReach(r,s,proposed);});
+}
+inline StageSample StageActors(Replay& r,const Action& returned){
+    freeze::Span bracket(freeze::context.open==freeze::Op::Post?freeze::Op::Post:freeze::Op::Controller);
+    StageSample s{};
+    const auto& p=r.pair;const auto& m=r.move;
+    s.reads=ReadFight(r.context,p);
+    auto& q=s.reads;
+    signed_stage::Proof proof{};
+    s.decision=signed_stage::Decide(q,proof);
+    const auto scriptFight=s.decision;
+    if(scriptFight.branch==StageBranch::Preserve){
+        if(!scriptFight.physicalRole)return s;
+        s.decision={StageBranch::Wait,"verifying the physical performer",scriptFight.actor,scriptFight.action};
+    }
+    const auto body=mem::Player(0);const auto physical=guest_combat::Identify(body);
+    const auto local=StageController(physical,body),player=StageController(p.attacker,p.attackerBody),
+               enemy=StageController(p.defender,p.defenderBody);
+    if(!local||!player||!enemy||!physical.id||physical.id!=q.physical)return s;
+    s.player=*player;s.enemy=*enemy;s.physical=*local;
+    melee_query::FightReadings native{q.physical,q.partner,q.infected};
+    if(!NativeReading(*local,p,physical,native.local)||!NativeReading(*player,p,physical,native.copy)||
+       !NativeReading(*enemy,p,physical,native.enemy))return s;
+    const auto unchanged=[&](const Action& action,const melee_query::Reading& before){
+        melee_query::Reading after{};
+        return NativeReading(action,p,physical,after)&&signed_stage::SameMoveAndRoles(after,before);
+    };
+    const auto stable=[&]{
+        return mem::Player(0)==body&&mem::Player(1)==p.attackerBody&&StageController(physical,body)==local&&
+            StageController(p.attacker,p.attackerBody)==player&&StageController(p.defender,p.defenderBody)==enemy&&
+            unchanged(*player,native.copy)&&unchanged(*enemy,native.enemy)&&unchanged(*local,native.local);
+    };
+    if(!stable())return s;
+    const auto script=q;
+    q=native;
+    s.rolesVerified=true;
+    if(native.enemy.move&&native.enemy.attacker==q.infected&&native.enemy.defender==q.physical){
+        s.decision={StageBranch::Preserve,"infected action targets the physical player",q.infected,native.enemy,"target"};
+        return s;
+    }
+    const auto live=signed_stage::Decide(native,proof);
+    const auto sameTrack=[&](const Action& a){
+        return a.instance&&(a==*local||(a.lineage.Valid()&&local->lineage.Valid()&&a.lineage==local->lineage));
+    };
+    const bool linked=local->instance&&(signed_stage::Names(native.local,q.partner)||signed_stage::Names(native.local,q.infected)||
+        sameTrack(*player)||sameTrack(*enemy));
+    if(live.physicalRole){
+        // A solo attack can retain P1 as its selected target. Preserve a current
+        // native performer proved by P1's controller or by the authored role track.
+        const auto& participant=live.actor==q.partner?*player:*enemy;
+        const unsigned role=live.action.attacker==q.physical?0u:1u;
+        Id clip{};
+        const bool authored=participant.instance&&participant.name==live.action.move&&
+            RoleClip(tw_player_dodge_root::CurrentDefinition(participant),role,clip);
+        s.decision=signed_stage::PhysicalProof(scriptFight,live,linked,authored);
+        if(s.decision.physicalRole){s.reads=native;s.rolesVerified=true;}
+        return s;
+    }
+    if(scriptFight.physicalRole)return s;
+    if(linked){
+        s.decision={StageBranch::Wait,"physical controller shares an unconfirmed action",q.physical,native.local};
+        return s;
+    }
+    // The script can clear before the performer leaves its controller (the
+    // retained native impact and finisher paths). A stable live controller still
+    // owns the actor, including when neither actor is eligible for this stage.
+    const auto compatible=[](const melee_query::Reading& observed,const melee_query::Reading& current){
+        return (observed.valid&&!observed.move&&current.move&&signed_stage::Complete(current))||
+               CompatibleReading(observed,current);
+    };
+    if(!compatible(script.copy,native.copy)||!compatible(script.enemy,native.enemy)||
+       !compatible(script.local,native.local)){
+        s.decision={StageBranch::Wait,"native and script actions have not converged"};
+        return s;
+    }
+    const auto eligible=[&](const Action& action){
+        if(!action.instance)return true;
+        std::array<mem::Handle,2> performers{};
+        if(!mem::Read(action.instance+0x1108,performers))return false;
+        for(const auto handle:performers){
+            if(vr::NoActor(handle)||vr::SameHandle(handle,p.attacker.handle)||vr::SameHandle(handle,p.defender.handle))continue;
+            const auto other=mem::Resolve(handle);
+            if(!other||other==body||!vr::SameHandle(guest_combat::Identify(other).handle,handle)||
+               !r20_off_guard::Infected(other))return false;
+        }
+        return true;
+    };
+    const bool playerEligible=eligible(*player),enemyEligible=eligible(*enemy);
+    if(!playerEligible||!enemyEligible){
+        s.decision={StageBranch::Wait,"unverified performer outside partner fight",
+                    !playerEligible?q.partner:q.infected,!playerEligible?native.copy:native.enemy};
+        return s;
+    }
+    proof.partnerFight=player->instance||enemy->instance;
+    const auto& played=NativePredecessor(mirror,r);
+    const bool owned=EpisodePartner(played,p,q.copy,*player);
+    const bool victim=m.witnessedPair&&!m.performers&&melee::RecordedInfectedReaction(m.name);
+    const bool flinch=StageReaction(p,q.enemy,*enemy);
+    const bool pairedControllers=player->instance&&enemy->instance&&
+        (*player==*enemy||(player->lineage.Valid()&&player->lineage==enemy->lineage))&&
+        (InfectedFirst(m)?native.copy.defender==q.partner&&native.enemy.attacker==q.infected:
+         native.copy.attacker==q.partner&&native.enemy.defender==q.infected);
+    const auto twoTrack=m.performers&&player->name==m.name&&pairedControllers;
+    if(twoTrack){
+        if(const auto* failure=PlayingPairResources(r,*player,*enemy)){
+            s.decision={returned.instance?StageBranch::Wait:StageBranch::Preserve,failure};return s;
+        }
+        if(SameConfirmedAllocation(played,r,*player,*enemy)&&stable()){
+            proof.stable=proof.playing=true;
+            s.decision=signed_stage::Decide(q,proof);
+            if(s.decision.branch==StageBranch::A){
+                if(const auto* why=StageAuthority(r,GetTickCount64()))s.decision={StageBranch::Preserve,why};
+                else{s.playing=*player;s.confirmedContinuation=true;}
+            }
+            return s;
+        }
+    }
+    const bool onPair=player->instance&&StagePair(played,p,*player,&m,q.physical,q.copy,q.enemy,
+        [&]{return StageController(p.attacker,p.attackerBody);},[&]{return *enemy;},nullptr,
+        &r.confirmFlinchImpact,&r.confirmedNativeImpact,&r.confirmedNativeFinisher);
+    const auto previousFlinch=player->instance&&SignedFlinch(played,m,p,r.scope)?
+        FlinchStageFromReadings(played,m,p,r.scope,*player,q,[&]{return player;},[&]{return *enemy;}):FlinchStage::Unconfirmed;
+    const bool priorFree=r.preceding.instance&&*player==r.preceding&&AttachedFreeSwing(p,*player);
+    if(victim){
+        if(enemy->name==m.name&&*enemy!=played.lastVictimReaction&&flinch&&
+           (pairedControllers||*enemy==returned||InChain(played.root,*enemy)||InChain(played.accepted,*enemy)))
+            s.playing=*enemy;
+    }else if(player->name==m.name&&(twoTrack||native.copy.attacker==q.partner)&&(!m.performers||twoTrack)&&
+             (twoTrack||onPair||previousFlinch==FlinchStage::Playing||
+              (melee::EnemyDirectedDodge(m.name)&&(SoleSelectedEvasion(p,*player)||
+               (*player==returned&&!ReturnedDodgeTarget(p,*player).refusal)))||
+              (*player==returned&&native.copy.attacker==q.partner&&FlinchRoles(*player,p,false)))){
+        s.playing=*player;
+    }
+    // Never credit an earlier instance of a repeated stage as a new native start.
+    const bool firstBodyProof=m.partnerRelative&&!played.last.partnerRelative&&twoTrack&&
+        m.partnerRelative->firstPhase==m.phase.index;
+    if(!firstBodyProof&&m.phase.index&&m.name==played.last.name&&s.playing.instance&&s.playing==played.accepted)s.playing={};
+    proof.playing=s.playing.instance!=0;
+    s.rootFromPredecessor=previousFlinch==FlinchStage::StartRoot;
+    const bool previous=m.phase.index&&player->instance&&player->name==m.phase.previous&&owned;
+    proof.predecessor=priorFree||s.rootFromPredecessor||previous;
+    if(previous&&!s.rootFromPredecessor)s.parent=*player;
+    proof.partnerCompatible=!player->instance||s.playing==*player||proof.predecessor||
+        (owned&&native.copy.attacker==q.partner&&(!native.copy.defender||native.copy.defender==q.infected));
+    proof.infectedCompatible=!enemy->instance||s.playing==*enemy||
+        (flinch&&(!q.enemy.attacker||*enemy==played.lastVictimReaction||owned||onPair))||
+        (pairedControllers&&(proof.playing||proof.predecessor||owned));
+    if(CompetingFinisher(*player,m))proof.partnerCompatible=false;
+    proof.stable=stable();
+    s.decision=signed_stage::Decide(q,proof);
+    if(signed_stage::Start(s.decision.branch))
+        if(const auto* why=StageAuthority(r,GetTickCount64()))s.decision={StageBranch::Preserve,why};
+    return s;
+}
+template<class Preview,class Reach>
+inline StageSample PreviewStage(Replay& r,const Mirror& played,StageSample s,Id now,Preview preview,Reach reach){
+    r.placementPlan={};
+    if(!signed_stage::InWindow(r.receivedAt,now)||!r.placement||!r.link.host||!r.move.partnerRelative){
+        s.decision={StageBranch::Preserve,"paired body placement outside signed window"};return s;
+    }
+    if(!s.rolesVerified||!signed_stage::Start(s.decision.branch))return s;
+    if(PlacementRepeat(played,r)){
+        if(!s.confirmedContinuation){
+            s.decision={StageBranch::Wait,"waiting for the confirmed native pair on repeat"};return s;
+        }
+        // Both exact local allocations still play the signed roles and clips.
+        // A repeat observes that attachment without reseating it.
+        r.placement->outcome="retained-native-attachment";
+    }else if(!r.opensPlacement){
+        r.placement->outcome="awaiting-native-attachment";
+        s.decision={StageBranch::Wait,"repeat awaits the first verified paired stage"};return s;
+    }else{
+        r.placementPlan=preview();
+        if(r.confirmInPlace&&r.placementPlan.kind==paired_body::Placement::Proposed){
+            r.placementPlan.kind=paired_body::Placement::InPlace;
+            r.placement->outcome="native start submitted on earlier service";
+        }
+        if(r.placementPlan.kind==paired_body::Placement::Wait){
+            s.decision={StageBranch::Wait,"awaiting verified partner body placement"};return s;
+        }
+    }
+    const auto* projected=r.placementPlan.kind==paired_body::Placement::Proposed?&r.placementPlan.target:nullptr;
+    if(!reach(r,s,projected)&&std::string_view(r.placement->outcome)=="infected-side mismatch")
+        s.decision={StageBranch::Wait,"infected-side mismatch"};
+    return s;
+}
+inline paired_body::Plan PlanStageCopy(Replay& r){
+    using paired_body::Placement;
+    paired_body::Plan plan;
+    auto& c=*r.placement;
+    c.ownerMetres=c.ownerDegrees=c.targetOwnerMetres=c.targetOwnerDegrees=-1;
+    c.ownerSourceUs=0;c.comparisonTickMs=0;
+    if(!ReadPlacementBody(r.pair.attackerBody,plan.before)||!ReadPlacementBody(r.pair.defenderBody,plan.infected)||
+       !pair_alignment::Compose(plan.infected,r.move.partnerRelative->relative,plan.target))return plan;
+    paired_body::Difference(plan.before,plan.target,c.relativeMetres,c.relativeDegrees);
+    plan.kind=Placement::InPlace;
+    if(c.relativeMetres<=.0001f&&c.relativeDegrees<=.01f){c.outcome="already-aligned";return plan;}
+    const auto session=tw_player_native::publicSession.load();
+    const auto movementLease=animation::publishedBinding.load();
+    if(!session||!movementLease||!session->isHost||session->host!=r.link.hostBoot||session->guest!=r.link.joinBoot||
+       session->ticket!=movementLease->ticket||!vr::SameHandle(movementLease->partner,r.pair.attacker.handle)||
+       mem::Seat(0)!=movementLease->local||mem::Seat(1)!=movementLease->partner||
+       mem::Resolve(movementLease->partner)!=r.pair.attackerBody){
+        c.outcome="owner pose unavailable at matching tick";return plan;
+    }
+    const auto& v=plan.before.position;
+    const auto pair=tw_state::frames.PlacementCopy(movementLease->ticket,movementLease->place,movementLease->look,movementLease->traceId,
+        tw_movement::NowMs(),{{v[0],v[1],v[2]},plan.before.rotation},true);
+    if(!pair||session!=tw_player_native::publicSession.load()||movementLease!=animation::publishedBinding.load()){
+        c.outcome="owner pose unavailable at matching tick";return plan;
+    }
+    const auto pose=[](const tw_movement::Locator& l)->paired_body::Pose{
+        return {{l.position[0],l.position[1],l.position[2],1},l.rotation};
+    };
+    const auto copy=pose(pair->copy),ownerPose=pose(pair->owner);
+    if(!r97_commands::ValidRoot(copy)||!r97_commands::ValidRoot(ownerPose)){
+        c.outcome="owner pose unavailable at matching tick";return plan;
+    }
+    c.ownerSourceUs=pair->sourceUs;c.comparisonTickMs=pair->localMs;plan.movementLease=movementLease->traceId;
+    plan.kind=paired_body::Attribute(c,copy,ownerPose,plan.before,plan.target);
+    return plan;
+}
+inline void CommitStageCopy(Replay& r,const StageSample& s){
+    const auto& plan=r.placementPlan;
+    if(plan.kind!=paired_body::Placement::Proposed||!r.placement||r.placement->issued)return;
+    host_hang::Step watching(host_hang::Scope::Placement);
+    const auto& p=r.pair;
+    const auto physicalBody=mem::Player(0);
+    const auto physical=guest_combat::Identify(physicalBody);
+    const auto admitted=[&]{
+        const auto now=GetTickCount64();
+        if(!signed_stage::InWindow(r.receivedAt,now)||StageAuthority(r,now)||
+           mem::Player(0)!=physicalBody||mem::Player(1)!=p.attackerBody||
+           !physical.id||physical.id!=s.reads.physical||!physical.Matches(physicalBody)||
+           StageController(physical,physicalBody)!=s.physical||StageController(p.attacker,p.attackerBody)!=s.player||
+           StageController(p.defender,p.defenderBody)!=s.enemy)return false;
+        const auto same=[&](const Action& a,const melee_query::Reading& before){
+            melee_query::Reading after{};
+            return NativeReading(a,p,physical,after)&&signed_stage::SameMoveAndRoles(after,before);
+        };
+        return same(s.physical,s.reads.local)&&same(s.player,s.reads.copy)&&same(s.enemy,s.reads.enemy)&&
+               signed_stage::InWindow(r.receivedAt,GetTickCount64());
+    };
+    const auto setCopy=[&](const paired_body::Pose& pose,const auto& current,bool& issued){
+        if(!pair_alignment::SamePlayerPose(plan.target,pose))return false;
+        native_join::Body body{};
+        std::copy(pose.position.begin(),pose.position.end(),body.v.begin());
+        std::copy(pose.rotation.begin(),pose.rotation.end(),body.v.begin()+4);
+        tw_player_root_commit::NetworkSetScope ownPlacement;
+        return tw_player_locator::Apply(mem::game,p.attackerBody,body,current,&issued);
+    };
+    const auto current=[&]{
+        paired_body::Pose copy{},infected{};
+        const auto binding=animation::publishedBinding.load();
+        if(!r.placement->issued&&(!binding||binding->traceId!=plan.movementLease||
+           tw_movement::NowMs()-r.placement->comparisonTickMs>50.||
+           !tw_state::frames.PlacementSampleCurrent(binding->ticket,binding->place,binding->look,
+                                                    binding->traceId,r.placement->ownerSourceUs)))return false;
+        return admitted()&&ReadPlacementBody(p.defenderBody,infected)&&pair_alignment::SamePlayerPose(plan.infected,infected)&&
+               (r.placement->issued||(ReadPlacementBody(p.attackerBody,copy)&&pair_alignment::SamePlayerPose(plan.before,copy)));
+    };
+    if(!paired_body::Align(*r.placement,r.move.partnerRelative->relative,physicalBody,p.attackerBody,p.defenderBody,
+                           ReadPlacementBody,setCopy,current)&&!r.placement->issued)
+        r.placement->outcome="placement changed before confirmed start";
+}
+inline StageSample InspectStage(Replay& r,const Action& returned={}){
+    StageSample s{};
+    if(const auto* why=StageAuthority(r,GetTickCount64())){s.decision={StageBranch::Preserve,why};return s;}
+    if(!r.move.partnerRelative){
+        if(!StageReach(r,s))return s;
+        auto actors=StageActors(r,returned);actors.reach=s.reach;
+        return actors;
+    }
+    s=StageActors(r,returned);
+    return PreviewStage(r,NativePredecessor(mirror,r),s,GetTickCount64(),[&]{return PlanStageCopy(r);},StageReach);
+}
+inline bool SignedSubmissionAllowed(Replay& r){
+    const auto s=InspectStage(r);
+    if(!signed_stage::InWindow(r.receivedAt,GetTickCount64()))return false;
+    if(s.decision.branch==r.submitBranch&&s.player==r.submitPlayer&&s.enemy==r.submitEnemy)return true;
+    r.changedAtSubmit=s.decision;
+    return false;
+}

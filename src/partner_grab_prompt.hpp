@@ -1,0 +1,151 @@
+#pragma once
+#include "player_hit_feedback_native.hpp"
+#include "r26_melee_camera.hpp"
+#include "tw_player_dodge_root.hpp"
+
+namespace standalone::partner_grab_prompt {
+namespace mem=native_join::native;
+namespace vr=victim_roots;
+using vr::Id;
+using Pin=encounter_start_pin::Target;
+inline constexpr std::array Pins{
+    Pin{"standing struggle event eligibility",0xef8fe0,0x40,0xf10a55bb35423e41ULL},
+    Pin{"stock tick gates each event before dispatch",0xee10d9,0x38,0x11b78af35df10cd7ULL},
+    Pin{"definition event array count and stride",0xef907c,0x40,0xfe43a444bc111946ULL},
+    Pin{"mash begins on the action defender",0xee15dc,0x50,0x13e89ed0a8bbc167ULL},
+    Pin{"mash registration accepts named input",0xee1652,0x5d,0x8706a232056f3080ULL},
+    Pin{"script eligibility reads action participants",0xef9809,0x43,0xfafa5e9678e53ad1ULL},
+    Pin{"stock mash transition reads callback result",0xef994a,0x2c,0x1fefbcc7bc9c6b6bULL},
+    Pin{"removal supplies both actor names and instance",0xed923a,0xa1,0x7b0ab98eda4ab27bULL},
+    Pin{"removal obtains the authored callback",0xed91f4,0x21,0x77131de5c49ea32fULL},
+    Pin{"removed struggle resets the current player",0xca4de0,0x50,0xe0e198f147f25d2dULL},
+    Pin{"stock networking active predicate",0x9ba9f0,0x12,0xb5f9a8e303f77307ULL}
+};
+inline constexpr Id InfectedModule=0x5335a774901ffd43ULL,GrabType=0x0d6f7368c3a75726ULL,Mash=0x60393826c2169478ULL;
+struct Layout {Id move;unsigned count,begin,hud,escape;};
+inline constexpr std::array Layouts{
+    Layout{0x5338de5a78a316a6ULL,85,5,20,63}, // standing
+    Layout{0x76883cbce76ce9dbULL,73,2,17,59}, // wall
+    Layout{0x8925be554133dbf7ULL,62,2,17,48}  // low cover
+};
+enum class Event {Other,Hud,Sound,Input,Escape};
+inline Event Which(const Layout& l,unsigned i,std::uint8_t kind){
+    if(kind==0x3c&&i==l.hud)return Event::Hud;
+    if(kind==0x3c&&i+2==l.hud)return Event::Sound;
+    if(kind==0x6d&&(i==l.escape||i==l.escape+1))return Event::Escape;
+    if((kind==0x5f&&i==l.begin)||(kind==0x60&&(i==l.begin+1||i==l.begin+3))||
+       (kind==0x61&&(i==l.begin+2||i==l.begin+4))||(kind==0x62&&i==l.begin+7))return Event::Input;
+    return Event::Other;
+}
+struct Grab {
+    const Layout* layout{};
+    std::uintptr_t action{},definition{},rows{};
+    unsigned generation{};
+};
+inline bool ReadGrab(std::uintptr_t action,Grab& grab){
+    std::uintptr_t def{},list{},info{},hud{},constants{};Id name{},module{},type{},command{},hudMove{},hudCommand{};
+    if(!action||!mem::Read(action+0xe90,def)||!def||!mem::Read(def,name))return false;
+    const auto it=std::find_if(Layouts.begin(),Layouts.end(),[&](const Layout& l){return l.move==name;});
+    if(it==Layouts.end())return false;
+    const auto current=vr::AcceptedAction(action,name);
+    if(!current.generation||tw_player_dodge_root::CurrentDefinition(current)!=def||
+       !mem::Read(def+8,module)||module!=InfectedModule||!mem::Read(def+0x10,type)||type!=GrabType||
+       !mem::Read(def+0x188,info)||!info||!mem::Read(info,command)||command!=Mash||
+       !mem::Read(def+0xb0,list)||!list)return false;
+    std::uint32_t count{};std::uintptr_t rows{};
+    if(!mem::Read(list,count)||count!=it->count||!mem::Read(list+8,rows)||!rows||
+       rows>UINTPTR_MAX-count*0x38||!mem::Read(rows+it->hud*0x38,hud)||!hud||
+       !mem::Read(hud+8,constants)||!constants||!mem::Read(constants+5*8,hudMove)||hudMove!=name||
+       !mem::Read(constants+6*8,hudCommand)||hudCommand!=Mash)return false;
+    grab={&*it,action,def,rows,current.generation};
+    return true;
+}
+struct Victim {std::uintptr_t physical{},partner{};Id attackerId{},defenderId{};};
+inline bool CopiedVictim(const Grab& g,Victim& v){
+    std::array<mem::Handle,4> roles{},again{};
+    if(!mem::Read(g.action+0x1108,roles)||!vr::NoActor(roles[2])||!vr::NoActor(roles[3]))return false;
+    const auto physical=mem::Player(0),partner=mem::Resolve(roles[1]),attacker=mem::Resolve(roles[0]);
+    if(!physical||!attacker||attacker==physical||attacker==partner||!r26_melee_camera::IsRemoteRequester(partner))return false;
+    const auto enemy=guest_combat::Identify(attacker),victim=guest_combat::Identify(partner);
+    unsigned generation{};std::uintptr_t currentDef{};
+    if(!enemy.id||!victim.id||enemy.id==victim.id||!enemy.Matches(attacker)||!victim.Matches(partner)||
+       !mem::Read(g.action+0x94,generation)||generation!=g.generation||
+       !mem::Read(g.action+0xe90,currentDef)||currentDef!=g.definition||!mem::Read(g.action+0x1108,again)||
+       roles!=again||mem::Resolve(roles[0])!=attacker||mem::Resolve(roles[1])!=partner||
+       mem::Player(0)!=physical||mem::Player(1)!=partner)return false;
+    v={physical,partner,enemy.id,victim.id};return true;
+}
+using Eligible=bool(__fastcall*)(std::uintptr_t,int,std::uintptr_t,float);
+inline Eligible stockEligible{};
+inline std::atomic<Id> hiddenHud{},hiddenSound{},ignoredInput{},ignoredEscape{},protectedReset{};
+inline bool __fastcall Eligibility(std::uintptr_t action,int index,std::uintptr_t entry,float frame){
+    const auto error=GetLastError();
+    const auto stock=[&]{SetLastError(error);return stockEligible(action,index,entry,frame);};
+    if(!entry||!player_feedback::Active())return stock();
+    std::uint8_t kind{};
+    if(!mem::Read(entry+0x10,kind)||(kind!=0x3c&&kind!=0x6d&&(kind<0x5f||kind>0x62)))return stock();
+    Grab g{};
+    if(!ReadGrab(action,g)||entry<g.rows||entry>=g.rows+g.layout->count*0x38||(entry-g.rows)%0x38)return stock();
+    const auto event=Which(*g.layout,static_cast<unsigned>((entry-g.rows)/0x38),kind);
+    Victim victim{};
+    if(event==Event::Other||!CopiedVictim(g,victim))return stock();
+    if(event==Event::Escape){
+        // These two rows select the engine's network-player result when its network is active.
+        std::uint8_t nativeNetwork{};
+        if(!mem::Read(mem::game+0x4082fbb,nativeNetwork)||nativeNetwork)return stock();
+        ++ignoredEscape;
+    }else if(event==Event::Hud)++hiddenHud;
+    else if(event==Event::Sound)++hiddenSound;
+    else ++ignoredInput;
+    SetLastError(error);return false;
+}
+
+// The first instruction call in the character-removed script resets the current player's
+// mash. Keep the rest of its actor-specific cleanup and the partner's own native reset.
+using Script=Id*(__fastcall*)(Id*,std::uintptr_t,unsigned,const Id*);
+using CurrentPlayer=std::uintptr_t(__fastcall*)();
+inline Script stockRemoval{};inline CurrentPlayer stockCurrent{};
+struct Removal {Grab grab{};Victim victim{};mutable bool awaitingReset{true};};
+inline r21_enemy_evaluation::FiberValues<Removal> removal;
+struct Call {Id* out;std::uintptr_t fn;unsigned count;const Id* args;Id* result;};
+inline void __fastcall Invoke(void* raw){
+    auto& c=*static_cast<Call*>(raw);c.result=stockRemoval(c.out,c.fn,c.count,c.args);
+}
+inline Id* __fastcall Removed(Id* out,std::uintptr_t fn,unsigned count,const Id* args){
+    const auto error=GetLastError();Removal scope{};const Removal* active=nullptr;
+    if(args&&count==7&&player_feedback::Active()&&ReadGrab(args[6],scope.grab)){
+        std::uintptr_t expected{};
+        if(mem::Read(scope.grab.definition+0x98,expected)&&fn&&fn==expected&&CopiedVictim(scope.grab,scope.victim)&&
+           args[1]==scope.victim.attackerId&&args[2]==scope.victim.defenderId&&
+           (args[0]==args[1]||args[0]==args[2]))active=&scope;
+    }
+    Call call{out,fn,count,args,nullptr};SetLastError(error);removal.Within(active,&Invoke,&call);return call.result;
+}
+inline std::uintptr_t __fastcall ResetPlayer(){
+    const auto player=stockCurrent();const auto error=GetLastError();
+    const auto* scope=removal.Any()?removal.Current():nullptr;
+    bool skip=false;
+    if(scope&&scope->awaitingReset){
+        scope->awaitingReset=false;
+        Victim now{};
+        skip=player&&player==scope->victim.physical&&CopiedVictim(scope->grab,now)&&
+             now.physical==player&&now.partner==scope->victim.partner&&now.attackerId==scope->victim.attackerId;
+    }
+    if(skip)++protectedReset;
+    SetLastError(error);return skip?0:player;
+}
+inline bool Prepare(std::uintptr_t base){
+    for(const auto& pin:Pins)if(!enemies::Matches(base,pin))return false;
+    if(!removal.Prepare())return false;
+    const auto at=[base](auto rva){return reinterpret_cast<void*>(base+rva);};
+    stockRemoval=reinterpret_cast<Script>(at(0x1355de0));stockCurrent=reinterpret_cast<CurrentPlayer>(at(0xdabea0));
+    return MH_CreateHook(at(Pins[0].rva),reinterpret_cast<void*>(&Eligibility),reinterpret_cast<void**>(&stockEligible))==MH_OK&&
+           MH_CreateCallHook(at(0xed92d6),at(0x1355de0),reinterpret_cast<void*>(&Removed))==MH_OK&&
+           MH_CreateCallHook(at(0xca4de9),at(0xdabea0),reinterpret_cast<void*>(&ResetPlayer))==MH_OK;
+}
+inline std::string Stats(){
+    std::ostringstream out;out<<"{\"hudSkipped\":"<<hiddenHud<<",\"mashCueSkipped\":"<<hiddenSound
+        <<",\"inputEventsSkipped\":"<<ignoredInput<<",\"localEscapeChecksSkipped\":"<<ignoredEscape
+        <<",\"physicalResetsPrevented\":"<<protectedReset<<"}";return out.str();
+}
+}

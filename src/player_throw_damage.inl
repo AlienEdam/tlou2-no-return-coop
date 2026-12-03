@@ -1,0 +1,50 @@
+// Included in guest_combat.hpp after ReplicaMarker and before DispatchClassified.
+inline bool PlayerThrowDamage(void* event,void* victim,bool host,std::uint64_t now,DWORD saved,std::uint8_t& result){
+    namespace ti=player_throw_impact;
+    if(!event||!victim||(!ti::objects.Recent(now)&&!ti::scriptOrigin)||!enemies::worldActive||!native_join::shared.actorAllowed)return false;
+    const auto e=reinterpret_cast<std::uintptr_t>(event),v=reinterpret_cast<std::uintptr_t>(victim);
+    std::uintptr_t type{};native::Handle source{};std::uint64_t weapon{};
+    if(!native::Read(e,type)||!native::Read(e+8,source))return false;
+    const bool amountType=(type==native::game+HitEvent||type==native::game+HitEvent2);
+    if(amountType)native::Read(e+0x20,weapon);
+    if(!ti::TrackedItem(weapon)&&!ti::scriptOrigin&&(!source.slot||!source.generation))return false;
+    const auto ctx=player_shots::channel.Current(now);
+    if(!ctx.Fresh(now)||ctx.scene!=native_join::Scene::Encounter||ctx.link.host!=host)return false;
+    // A known unrelated equipped weapon is the common case while a patch lingers.
+    if(weapon&&!ti::TrackedItem(weapon)&&!ti::scriptOrigin&&encounter_join::FindWeaponArt(weapon)){
+        const auto pair=player_shots::channel.Bodies(now);
+        if(ti::Registry::Matches(pair.local,source)||ti::Registry::Matches(pair.remote,source))return false;
+    }
+    if(!ti::Attributed(ctx,source,weapon,now))return false;
+    const auto bodies=player_shots::channel.Bodies(now);
+    if(!bodies||v==ti::id::Resolve(bodies.local)||v==ti::id::Resolve(bodies.remote))return false;
+    const auto target=Identify(v);
+    if(!target.id||enemies::applyingHostHealth==target.id)return false;
+    const auto version=enemies::scopeVersion.load(std::memory_order_acquire);
+    const auto l=enemies::CurrentLink();
+    if(!l.Fresh(now)||l.host!=host||l.hostBoot!=ctx.link.hostBoot||l.joinBoot!=ctx.link.joinBoot||l.run!=ctx.place.start||!l.encounter)return false;
+    auto key=enemies::SourceKey(host,v,target.id,target.handle.generation,now,false);
+    if(!key&&!host){
+        const auto scope=ContactScope(e,v,now);
+        if(scope)key=copies.Find(scope,target);
+    }
+    if(!key||key.run!=l.run||key.encounter!=l.encounter)return false;
+    const auto row=enemies::book.TrialView(key.spawner,key.occurrence);
+    std::uintptr_t component{};
+    if(row.key!=key||!row.paired||!row.peerId||row.friendly||!target.Matches(v)||
+       !native::Read(v+0x610,component)||!component||component==issuingComponent||
+       version!=enemies::scopeVersion.load(std::memory_order_acquire)||!enemies::worldActive)return false;
+    SetLastError(saved);
+    if(host){
+        ++ti::counts.hostBurn;
+        // The real host bottle owns every enemy burn debit, including guest throws.
+        // Run the stock impact and retain its authored damage and feedback.
+        result=currentEffective?WithEffective(nullptr,original,event,victim):original(event,victim);
+    }else{
+        ++ti::counts.guestBurn;
+        // Present the guest's native reaction with only THIS enemy's health writes
+        // held. The existing host health mirror can still update the component.
+        ReplicaMarker marker{target,component};result=marker.Run(original,event,victim);
+    }
+    return true;
+}

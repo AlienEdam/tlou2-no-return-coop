@@ -1,0 +1,373 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+#include "native-join-run/control.hpp"
+#include "r97_players.hpp"
+#include "tw_movement.hpp"
+#include "ground_motion.hpp"
+#include "placement_owner_clock.hpp"
+#include <atomic>
+#include <bit>
+#include <deque>
+#include <mutex>
+#include <shared_mutex>
+#include <vector>
+
+namespace standalone::tw_state {
+using native_join::Place;
+using join_flow::Datagram;
+using join_flow::Span;
+using tw_movement::Locator;
+using tw_movement::Vectors;
+using Flags=std::array<std::uint8_t,13>; // PlayerNetState isAiming through aimSideLeft, inclusive.
+enum class Kind:std::uint8_t {State=5,Animation=7,Ping=8,Pong=9};
+struct Identity {
+    Place place{};
+    std::uint64_t look{};
+    std::uint32_t stream{};
+    bool operator==(const Identity&) const=default;
+};
+struct Frame {
+    Identity owner{};
+    std::uint64_t ticket{},at{},sourceUs{},weapon{};
+    std::uint32_t seq{},lifeStartSeq{};
+    Locator locator{};
+    Vectors spine{};
+    Flags flags{};
+    bool spineValid{},ownerAlive{};
+    Datagram commands;
+};
+struct Header {Kind kind{};Identity owner{};std::uint32_t seq{};std::uint64_t sourceUs{};};
+constexpr std::size_t HeaderBytes=52,TagBytes=32,WeaponOffset=28+13,SpineOffset=WeaponOffset+8;
+constexpr std::size_t SpineValidOffset=SpineOffset+80,LifeStartOffset=SpineValidOffset+1;
+constexpr std::size_t StateBytes=LifeStartOffset+4+1,MaxCommands=4079;
+constexpr std::size_t MaxDatagram=HeaderBytes+MaxCommands+TagBytes;
+inline bool Marker(Span b){return b.size()>=4&&!std::memcmp(b.data(),"TWM1",4);}
+inline bool CommandsValid(Span b){
+    if(b.size()<11||b.size()>MaxCommands)return false;
+    const auto bits=native_join::Get(b.data()+9,2);
+    return bits>0&&b.size()==11+(bits+7)/8;
+}
+inline Datagram Wrap(const Header& h,bool guest,const join_flow::Bytes32& key,Span payload){
+    Datagram wire(HeaderBytes+payload.size()+TagBytes);
+    auto* p=wire.data();
+    std::memcpy(p,"TWM1",4);p[4]=static_cast<std::uint8_t>(h.kind);p[5]=guest?1:0;
+    native_join::Put(p+8,h.owner.stream,4);native_join::Put(p+12,h.seq,4);
+    native_join::Put(p+16,h.owner.look,8);native_join::Put(p+24,h.owner.place.node,8);
+    native_join::Put(p+32,h.owner.place.sub,8);native_join::Put(p+40,h.owner.place.start,4);
+    // Paired enemy presentation also needs r97's independent owner microsecond clock.
+    native_join::Put(p+44,h.sourceUs,8);
+    std::copy(payload.begin(),payload.end(),wire.begin()+HeaderBytes);
+    const auto tag=join_flow::Sha(key,{join_flow::Text("standalone-twelve-weeks-r46"),Span(p,wire.size()-TagBytes)});
+    std::copy(tag.begin(),tag.end(),wire.end()-TagBytes);
+    return wire;
+}
+inline bool Open(Span b,bool receiverGuest,const join_flow::Bytes32& key,Header& h,Span& payload){
+    if(!Marker(b)||b.size()<HeaderBytes+TagBytes||b.size()>MaxDatagram||
+       b[5]!=(receiverGuest?0:1)||b[6]||b[7])return false;
+    h.kind=static_cast<Kind>(b[4]);
+    payload=b.subspan(HeaderBytes,b.size()-HeaderBytes-TagBytes);
+    const bool shape=h.kind==Kind::State?payload.size()==StateBytes:h.kind==Kind::Animation?CommandsValid(payload):
+        (h.kind==Kind::Ping||h.kind==Kind::Pong)&&payload.size()==sizeof(double);
+    if(!shape)return false;
+    join_flow::Bytes32 actual{};std::copy_n(b.end()-TagBytes,TagBytes,actual.begin());
+    if(!join_flow::Same(actual,join_flow::Sha(key,{join_flow::Text("standalone-twelve-weeks-r46"),b.first(b.size()-TagBytes)})))return false;
+    const auto read=[&](std::size_t pos,unsigned size){return native_join::Get(b.data()+pos,size);};
+    h.owner={Place{read(24,8),read(32,8),static_cast<std::uint32_t>(read(40,4))},read(16,8),static_cast<std::uint32_t>(read(8,4))};
+    h.seq=static_cast<std::uint32_t>(read(12,4));h.sourceUs=read(44,8);
+    return true;
+}
+inline Datagram Encode(const Frame& f){
+    Datagram b(StateBytes);
+    std::memcpy(b.data(),f.locator.position.data(),12);
+    std::memcpy(b.data()+12,f.locator.rotation.data(),16);
+    std::copy(f.flags.begin(),f.flags.end(),b.begin()+28);
+    native_join::Put(b.data()+WeaponOffset,f.weapon,8);
+    std::memcpy(b.data()+SpineOffset,f.spine.data(),80);b[SpineValidOffset]=f.spineValid?1:0;
+    native_join::Put(b.data()+LifeStartOffset,f.lifeStartSeq,4);b.back()=f.ownerAlive?1:0;
+    return b;
+}
+inline bool Decode(Span b,Frame& f){
+    if(b.size()!=StateBytes||b[SpineValidOffset]>1||b.back()>1)return false;
+    for(std::size_t i=0;i<13;++i)if(i!=11&&b[28+i]>1)return false;
+    std::memcpy(f.locator.position.data(),b.data(),12);std::memcpy(f.locator.rotation.data(),b.data()+12,16);
+    std::copy_n(b.begin()+28,13,f.flags.begin());f.weapon=native_join::Get(b.data()+WeaponOffset,8);
+    std::memcpy(f.spine.data(),b.data()+SpineOffset,80);f.spineValid=b[SpineValidOffset]!=0;
+    f.lifeStartSeq=static_cast<std::uint32_t>(native_join::Get(b.data()+LifeStartOffset,4));f.ownerAlive=b.back()!=0;
+    return tw_movement::detail::Finite(f.locator.position)&&tw_movement::detail::Finite(f.locator.rotation)&&
+        (!f.spineValid||tw_movement::detail::Finite(f.spine));
+}
+inline HANDLE Published(){static const HANDLE event=CreateEventW(nullptr,FALSE,FALSE,nullptr);return event;}
+struct Remote {
+    Identity owner{};Flags flags{};std::uint32_t seq{};std::uint64_t sourceUs{},received{},weapon{};bool ownerAlive{};
+    std::uint32_t lifeStartSeq{};
+};
+class Channel {
+    struct Arrival {Frame frame;Kind kind{};double atMs{};};
+    struct OwnerStamp {std::uint32_t seq{};std::uint64_t us{};};
+    struct Sequence {
+        std::uint32_t last{};
+        bool initialized{};
+        bool Accept(std::uint32_t seq){
+            const auto delta=tw_movement::detail::Step(seq,last);
+            if(initialized&&delta<=0&&delta>-1024)return false;
+            last=seq;initialized=true;return true;
+        }
+    };
+    // A stream change is exclusive with in-flight native decode. Normal receiving
+    // can continue to append the next batch while the game thread decodes this one.
+    std::shared_mutex lifetime_;
+    std::mutex mutex_,render_;
+    std::uint32_t generation_{},sequence_{},lastRemote_{};
+    std::uint64_t ticket_{},lastTicket_{},remoteLook_{};
+    Place place_{};
+    Identity owner_{};
+    Sequence stateSeq_,animationSeq_;
+    Remote remote_{};
+    bool renderedState_{};
+    bool sentLifeKnown_{},sentAlive_{};
+    std::uint32_t sentLifeStart_{},queuedLifeStart_{};
+    std::array<OwnerStamp,64> stamps_{};
+    std::size_t stampCount_{},stampNext_{};
+    std::uint32_t highest_{},cutoff_{};
+    bool haveHighest_{},cut_{};
+    std::deque<Frame> outbound_;
+    std::deque<Arrival> inbound_;
+    ground_motion::Samples footMotion_;
+    placement_clock::Samples placementSamples_;
+    void ClearReceiver(){
+        owner_={};stateSeq_={};animationSeq_={};remote_={};renderedState_=false;
+        queuedLifeStart_=0;stampCount_=stampNext_=0;inbound_.clear();
+        footMotion_.Reset();placementSamples_={};tw_movement::peer.Reset();
+        r97_players::ResetFrames();
+    }
+    bool Matches(const Header& h,std::uint64_t ticket)const{
+        return ticket&&ticket_==ticket&&place_==h.owner.place&&remoteLook_==h.owner.look&&h.owner.stream;
+    }
+    bool Queue(Arrival&& incoming){
+        const auto seq=incoming.frame.seq;
+        if(cut_&&tw_movement::detail::Step(seq,cutoff_)<=0)return false;
+        const bool state=incoming.kind==Kind::State;
+        auto& sequence=state?stateSeq_:animationSeq_;
+        const auto interval=incoming.frame.lifeStartSeq;
+        if(state&&sequence.initialized&&interval!=queuedLifeStart_){
+            // Only a new signed life may retire the current one. In source order its
+            // first frame follows our last accepted state and precedes or equals this packet.
+            if(tw_movement::detail::Step(interval,sequence.last)<=0||tw_movement::detail::Step(seq,interval)<0)return false;
+        }
+        if(!sequence.Accept(seq))return false;
+        const auto& frame=incoming.frame;
+        if(state){
+            if(!frame.ownerAlive||interval!=queuedLifeStart_)placementSamples_={};
+            queuedLifeStart_=interval;
+            footMotion_.State(seq,frame.sourceUs,frame.at,interval,frame.ownerAlive,frame.locator.position,frame.locator.rotation,frame.flags);
+        }else footMotion_.Animation(seq,frame.sourceUs,frame.at);
+        if(!state||frame.ownerAlive)placementSamples_.Packet(seq,frame.sourceUs,incoming.atMs,state?&frame.locator:nullptr);
+        if(!haveHighest_||tw_movement::detail::Step(seq,highest_)>0){highest_=seq;haveHighest_=true;}
+        // Beyond eight seconds at 240 paired packets/s/channel, keep the newest
+        // traffic. Normal draw and execution-hold servicing drain once per frame.
+        if(inbound_.size()==4096){inbound_.pop_front();++dropped;}
+        if(state)++stateReceived;else ++commandsReceived;
+        inbound_.push_back(std::move(incoming));return true;
+    }
+    const OwnerStamp* Source(std::uint32_t seq)const{
+        for(std::size_t i=0;i<stampCount_;++i){
+            const auto& stamp=stamps_[(stampNext_+stamps_.size()-1-i)%stamps_.size()];
+            if(stamp.seq==seq)return &stamp;
+        }
+        return nullptr;
+    }
+    bool Active(std::uint64_t ticket,Place place,std::uint64_t look)const{
+        return ticket&&ticket_==ticket&&place_==place&&look&&owner_.look==look;
+    }
+    bool PresentRemote(double nowMs,double deltaMs,Remote& latest,tw_movement::Display& shown){
+        latest=remote_;
+        if(!renderedState_||!latest.ownerAlive){shown={};return false;}
+        if(!tw_movement::peer.Draw(nowMs,oneWayMs.load(),shown,deltaMs))return false;
+        const auto* a=Source(shown.sourceSeq);
+        if(shown.locatorValid&&a&&a->us){
+            latest.sourceUs=a->us;
+            const auto* b=Source(shown.upperSeq);
+            if(b&&b->us>=a->us)
+                latest.sourceUs+=static_cast<std::uint64_t>(static_cast<double>(b->us-a->us)*shown.fraction);
+        }
+        return true;
+    }
+    template<class DecodeCommands,class DispatchTime,class Present>
+    bool Service(std::uint64_t ticket,Place place,std::uint64_t look,DecodeCommands&& decode,DispatchTime&& stamp,Present&& present){
+        std::shared_lock epoch(lifetime_);
+        std::lock_guard render(render_);
+        std::deque<Arrival> incoming;
+        {
+            std::lock_guard lock(mutex_);
+            if(!Active(ticket,place,look))return false;
+            incoming.swap(inbound_);
+        }
+        // The single LAN receive worker appends in recvfrom order. Two packets
+        // may have identical clocks; the original insertion order breaks ties.
+        for(auto& item:incoming){
+            const auto& f=item.frame;
+            const double arrival=stamp(item.atMs);
+            if(item.kind==Kind::Animation){
+                decode(f.seq,Span(f.commands),arrival);
+                continue;
+            }
+            if(renderedState_&&(remote_.ownerAlive!=f.ownerAlive||remote_.lifeStartSeq!=f.lifeStartSeq)){
+                // The sender repeats this interval's first sequence on every state:
+                // a lost death packet or a whole drained burst still fences the old motion.
+                tw_movement::peer.EndLocatorHistory();
+                stampCount_=stampNext_=0;
+            }
+            if(f.ownerAlive){
+                if(!tw_movement::peer.State(f.seq,f.locator,f.spineValid?&f.spine:nullptr,arrival))continue;
+                if(renderedState_&&tw_movement::detail::Step(f.seq,remote_.seq)<=-1024)stampCount_=stampNext_=0;
+                stamps_[stampNext_]={f.seq,f.sourceUs};
+                stampNext_=(stampNext_+1)%stamps_.size();
+                stampCount_=(std::min)(stampCount_+1,stamps_.size());
+            }
+            remote_={f.owner,f.flags,f.seq,f.sourceUs,f.at,f.weapon,f.ownerAlive,f.lifeStartSeq};
+            renderedState_=true;
+        }
+        return present();
+    }
+public:
+    // Called on the host movement and encounter callbacks. A busy receiver yields no proof.
+    std::optional<placement_clock::Match> PlacementCopy(std::uint64_t ticket,Place place,std::uint64_t look,
+            std::uint64_t lease,double now,const Locator& copy,bool compare){
+        std::unique_lock lock(mutex_,std::try_to_lock);
+        if(!lock||!Active(ticket,place,look))return {};
+        placementSamples_.Observe(lease,now,copy);
+        return compare?placementSamples_.At(lease,now,measuredTransitMs.load(std::memory_order_relaxed)):std::nullopt;
+    }
+    std::atomic<double> measuredTransitMs{};
+    bool PlacementSampleCurrent(std::uint64_t ticket,Place place,std::uint64_t look,std::uint64_t lease,std::uint64_t sourceUs){
+        std::unique_lock lock(mutex_,std::try_to_lock);
+        return lock&&Active(ticket,place,look)&&placementSamples_.Contains(lease,sourceUs);
+    }
+    std::uint64_t FootMotionWitness(std::uint64_t ticket,Place place,std::uint64_t look,std::uint64_t now){
+        std::unique_lock lock(mutex_,std::try_to_lock);
+        return lock&&ticket&&ticket_==ticket&&owner_.place==place&&owner_.look==look&&owner_.stream?footMotion_.Witness(now):0;
+    }
+    std::atomic<std::uint64_t> submitted{},stateSent{},commandsSent{},stateReceived{},commandsReceived{},dropped{};
+    std::atomic<double> oneWayMs{60.};
+    void Bind(std::uint64_t ticket,Place place,std::uint64_t remoteLook){
+        std::unique_lock epoch(lifetime_);
+        std::lock_guard lock(mutex_);
+        if(ticket&&lastTicket_&&ticket!=lastTicket_){
+            lastRemote_=highest_=cutoff_=0;haveHighest_=cut_=false;
+        }else{cutoff_=highest_;cut_=haveHighest_;}
+        if(ticket)lastTicket_=ticket;
+        ticket_=ticket;place_=place;remoteLook_=remoteLook;
+        ++generation_;if(!generation_)++generation_;
+        outbound_.clear();sentLifeKnown_=false;ClearReceiver();
+    }
+    void Disconnect(){
+        std::unique_lock epoch(lifetime_);
+        std::lock_guard lock(mutex_);
+        ticket_=lastTicket_=0;place_={};remoteLook_=0;lastRemote_=highest_=cutoff_=0;haveHighest_=cut_=false;
+        outbound_.clear();sentLifeKnown_=false;ClearReceiver();oneWayMs=60.;
+    }
+    bool Begin(Frame& f,std::uint64_t ticket,Place place,std::uint64_t look){
+        std::lock_guard lock(mutex_);
+        if(!ticket||ticket_!=ticket||place_!=place||!look)return false;
+        f.ticket=ticket;f.owner={place,look,generation_};f.seq=++sequence_;return true;
+    }
+    void Publish(Frame f){
+        {
+            std::lock_guard lock(mutex_);
+            if(ticket_!=f.ticket||generation_!=f.owner.stream)return;
+            if(!sentLifeKnown_||f.ownerAlive!=sentAlive_){
+                sentLifeKnown_=true;sentAlive_=f.ownerAlive;sentLifeStart_=f.seq;
+            }
+            f.lifeStartSeq=sentLifeStart_;
+            if(outbound_.size()==64){outbound_.pop_front();++dropped;}
+            outbound_.push_back(std::move(f));++submitted;
+        }
+        if(const auto event=Published())SetEvent(event);
+    }
+    std::deque<Frame> Take(){
+        std::lock_guard lock(mutex_);std::deque<Frame> batch;batch.swap(outbound_);return batch;
+    }
+    bool Receive(const Header& h,Span payload,std::uint64_t ticket,std::uint64_t now,double arrival){
+        if(!std::isfinite(arrival))return false;
+        Arrival incoming{};
+        incoming.kind=h.kind;incoming.atMs=arrival;
+        auto& frame=incoming.frame;
+        frame.owner=h.owner;frame.seq=h.seq;frame.at=now;frame.sourceUs=h.sourceUs;
+        if(h.kind==Kind::State){
+            if(!Decode(payload,frame))return false;
+        }else if(h.kind==Kind::Animation){
+            if(!CommandsValid(payload))return false;
+            frame.commands.assign(payload.begin(),payload.end());
+        }else return false;
+        {
+            std::shared_lock epoch(lifetime_);
+            std::lock_guard lock(mutex_);
+            if(!Matches(h,ticket))return false;
+            if(owner_==h.owner)return Queue(std::move(incoming));
+        }
+        std::unique_lock epoch(lifetime_);
+        std::lock_guard lock(mutex_);
+        if(!Matches(h,ticket))return false;
+        if(owner_!=h.owner){
+            if(lastRemote_&&h.owner.stream!=lastRemote_&&tw_movement::detail::Step(h.owner.stream,lastRemote_)<=0)return false;
+            if(lastRemote_==h.owner.stream&&cut_&&tw_movement::detail::Step(h.seq,cutoff_)<=0)return false;
+            if(lastRemote_!=h.owner.stream){cut_=haveHighest_=false;}
+            ClearReceiver();owner_=h.owner;lastRemote_=h.owner.stream;
+        }
+        return Queue(std::move(incoming));
+    }
+    template<class DecodeCommands>
+    bool DrawWith(std::uint64_t ticket,Place place,std::uint64_t look,double nowMs,double deltaMs,Remote& latest,
+                  tw_movement::Display& shown,DecodeCommands&& decode){
+        // A trace supplies original NetTick dispatch times for deterministic replay.
+        return Service(ticket,place,look,decode,[](double recorded){return recorded;},
+                       [&]{return PresentRemote(nowMs,deltaMs,latest,shown);});
+    }
+    bool DrawPrepared(std::uint64_t ticket,Place place,std::uint64_t look,double nowMs,double deltaMs,Remote& latest,
+                      tw_movement::Display& shown){
+        std::shared_lock epoch(lifetime_);
+        std::lock_guard render(render_);
+        {
+            std::lock_guard lock(mutex_);
+            if(!Active(ticket,place,look))return false;
+        }
+        return PresentRemote(nowMs,deltaMs,latest,shown);
+    }
+    template<class DecodeCommands,class DispatchTime>
+    bool PumpWith(std::uint64_t ticket,Place place,std::uint64_t look,DecodeCommands&& decode,DispatchTime&& stamp,Remote* latest=nullptr){
+        return Service(ticket,place,look,decode,stamp,[&]{
+            if(latest&&renderedState_)*latest=remote_;
+            return renderedState_;
+        });
+    }
+    bool Pump(std::uint64_t ticket,Place place,std::uint64_t look,std::uintptr_t actor,Remote* latest=nullptr){
+        // In Twelve Weeks the receive pump is on the game frame. ns_on_state
+        // and ns_on_anim each take QPC when that particular packet is dispatched.
+        return PumpWith(ticket,place,look,[actor](auto seq,Span data,double arrival){
+            return r97_players::IngestFrame(actor,seq,data,arrival);
+        },[](double){return tw_movement::NowMs();},latest);
+    }
+    bool Draw(std::uint64_t ticket,Place place,std::uint64_t look,double nowMs,double deltaMs,Remote& latest,
+              tw_movement::Display& shown,std::uintptr_t actor=0){
+        Pump(ticket,place,look,actor);
+        return DrawPrepared(ticket,place,look,(std::max)(nowMs,tw_movement::NowMs()),deltaMs,latest,shown);
+    }
+};
+inline Channel frames;
+class PingClock {
+    double sent_{},rtt_{};
+    bool pending_{};
+    std::atomic<unsigned> measuredOneWay_{};
+public:
+    unsigned MeasuredOneWay() const{return measuredOneWay_.load(std::memory_order_relaxed);}
+    void Reset(){sent_=rtt_=0.;pending_=false;frames.oneWayMs=60.;frames.measuredTransitMs=0.;measuredOneWay_=0;}
+    bool Due(double now){if(sent_&&now-sent_<2000.)return false;sent_=now;pending_=true;return true;}
+    bool Pong(double echo,double now){
+        const auto sample=now-echo;
+        if(!pending_||echo!=sent_||!(sample>0.&&sample<3000.))return false;
+        pending_=false;rtt_=rtt_?rtt_*.75+sample*.25:sample;frames.oneWayMs=rtt_*.5;
+        frames.measuredTransitMs=rtt_*.5;
+        measuredOneWay_=std::max(1u,static_cast<unsigned>(rtt_*.5+.5));return true;
+    }
+};
+}
