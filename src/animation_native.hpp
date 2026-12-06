@@ -1,15 +1,16 @@
 #pragma once
+#include "melee_trace.hpp"
 #include "player_playback.hpp"
-#include "r97_players.hpp"
+#include "players.hpp"
 #include "tw_player_state.hpp"
 #include "tw_player_trace.hpp"
 #include "tw_player_root_owner.hpp"
-#include "r97_commands.hpp"
-#include "r15_audio.hpp"
+#include "commands.hpp"
+#include "audio.hpp"
 #include "player_shot_events.hpp"
 #include "body_read.hpp"
-#include "native-join-run/native_memory.hpp"
-#include "native-join-run/shared.hpp"
+#include "lib/join-run/native_memory.hpp"
+#include "lib/join-run/shared.hpp"
 #include "retail_pins.hpp"
 #include <sstream>
 
@@ -170,7 +171,7 @@ inline bool ReadLayout(unsigned seat,mem::Handle expected,std::uintptr_t actor,s
 using Getter=void*(__fastcall*)(void*,unsigned);
 using NativeWorld=std::array<std::uint8_t,32>;
 #include "player_secondary_native.inl"
-#include "r23_native_player_secondary.inl"
+#include "native_player_secondary.inl"
 inline std::uint64_t CoreWord(unsigned core,unsigned word){
     const unsigned first=word*64;
     if(first>=core)return 0;
@@ -616,10 +617,14 @@ inline std::uintptr_t CurrentSeat(unsigned seat){
     const auto lease=publishedBinding.load(std::memory_order_acquire);
     if(seat>1||!lease||!native_join::shared.actorAllowed.load(std::memory_order_acquire))return 0;
     const auto actor=mem::Resolve(seat?lease->partner:lease->local);
-    return actor&&publishedBinding.load(std::memory_order_acquire)==lease?actor:0;
+    if(!actor||publishedBinding.load(std::memory_order_acquire)!=lease)return 0;
+    melee_trace::Track(seat,actor,0,(seat?lease->partner:lease->local).generation);
+    return actor;
 }
 inline void AtBoundary(std::uintptr_t actor,SeatRole role,bool after,DrawPtr& draw,const LeasePtr& lease){
     if(role==SeatRole::Other||(role==SeatRole::Local&&!after)||!lease||publishedBinding.load()!=lease||!native_join::shared.actorAllowed.load())return;
+    const bool localSeat=role==SeatRole::Local;
+    melee_trace::Track(localSeat?0u:1u,actor,0,(localSeat?lease->local:lease->partner).generation);
     const auto now=GetTickCount64();
     if(role==SeatRole::Local){
         std::unique_lock owner(ownerLock,std::try_to_lock);
@@ -688,16 +693,19 @@ inline bool TraceBody(std::uintptr_t actor,tw_movement::Locator& pose){
     if(!native_join::ValidBody(value))return false;
     pose=BodyPose(value);return true;
 }
-inline bool TraceSkeleton(std::uintptr_t actor,tw_movement::Locator& pose){
+template<class Reader> inline bool TraceSkeletonWith(std::uintptr_t actor,tw_movement::Locator& pose,Reader read){
     std::uintptr_t instance{},resource{},current{},currentResource{};
     Matrix world{},confirmed{};
     player_math::Pose root{};
-    if(!mem::Read(actor+0x1c0,instance)||!instance||!mem::Read(instance+0x28,resource)||!resource||
-       !mem::Read(instance+0x40,world)||!ValidRoot(world)||!player_math::RigidRoot(world,root)||
-       !mem::Read(instance+0x40,confirmed)||world!=confirmed||
-       !mem::Read(actor+0x1c0,current)||current!=instance||!mem::Read(instance+0x28,currentResource)||currentResource!=resource)return false;
+    if(!read(actor+0x1c0,instance)||!instance||!read(instance+0x28,resource)||!resource||
+       !read(instance+0x40,world)||!ValidRoot(world)||!player_math::RigidRoot(world,root)||
+       !read(instance+0x40,confirmed)||world!=confirmed||
+       !read(actor+0x1c0,current)||current!=instance||!read(instance+0x28,currentResource)||currentResource!=resource)return false;
     pose={{root.position[0],root.position[1],root.position[2]},root.rotation};
     return tw_movement::detail::StockSane(pose);
+}
+inline bool TraceSkeleton(std::uintptr_t actor,tw_movement::Locator& pose){
+    return TraceSkeletonWith(actor,pose,[](auto address,auto& value){return mem::Read(address,value);});
 }
 enum class TracePurpose {Placement,Passive};
 inline bool TraceSeat(const LeasePtr& lease,SeatRole role,std::uintptr_t actor,std::uint64_t look,TracePurpose purpose){
@@ -734,14 +742,26 @@ inline std::uintptr_t __fastcall Attachments(void* actor){
     // evaluation consume its accepted locator on this frame. Also bracket the attachment itself.
     copy_evaluation::End(copyEntry,2);
     const auto attachmentEntry=copyEntry.actor?copy_evaluation::Begin(address):copyEntry;
+    if(role==SeatRole::Partner&&lease==publishedBinding.load(std::memory_order_acquire)&&
+       native_join::shared.actorAllowed.load()&&mem::Resolve(lease->partner)==address&&mem::Resolve(lease->local)!=address&&
+       tw_player_root_owner::StillOrdinary(address,GetTickCount64()))
+        r97_players::BeforeInventoryAttachments(address);
     SetLastError(before);const auto result=original(actor);const auto error=GetLastError();
     copy_evaluation::End(attachmentEntry,1);
-    // TW applies only its five spine quaternions after the native attachment
-    // job. The game-frame callback owns the locator and consumes signed state.
+    r97_players::RefreshInventoryProp(address);
+    // Sample the owner's completed head and neck from one animation job.
+    if(owner&&lease==publishedBinding.load(std::memory_order_acquire)&&native_join::shared.actorAllowed.load()&&
+       mem::Resolve(lease->local)==address&&mem::Resolve(lease->partner)!=address){
+        if(tw_player_root_owner::StillOrdinary(address,GetTickCount64())&&!r97_players::ExclusiveFrame(address))
+            r97_players::OwnerPostFrame(address);
+        else r97_players::RetirePostFrame(true);
+    }
     if(role==SeatRole::Partner&&lease==publishedBinding.load(std::memory_order_acquire)&&
        native_join::shared.actorAllowed.load()&&mem::Resolve(lease->partner)==address&&
-       mem::Resolve(lease->local)!=address&&tw_player_root_owner::StillOrdinary(address,GetTickCount64()))
-        r97_players::PostFrame(address);
+       mem::Resolve(lease->local)!=address){
+        if(tw_player_root_owner::StillOrdinary(address,GetTickCount64()))r97_players::PostFrame(address);
+        else r97_players::RetirePostFrame(false);
+    }
     const auto token=entry?tw_trace::tape.ObservePost(entry):tw_trace::Token{};
     if(token){
         tw_trace::Observation pose;

@@ -1,5 +1,5 @@
 #pragma once
-#include "native-join-run/native_memory.hpp"
+#include "lib/join-run/native_memory.hpp"
 #include "retail_pins.hpp"
 #include <atomic>
 #include <string_view>

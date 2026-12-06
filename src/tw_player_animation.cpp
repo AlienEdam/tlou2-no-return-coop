@@ -1,15 +1,19 @@
 // Player-only host for Twelve Weeks 461f22b. The original command generator,
 // bit codec, ring, playback clock and snapshot emitter are compiled alongside it.
-#include "r97_players.hpp"
+#include "players.hpp"
+#include "coop_revive_performers.hpp"
 #include "tw_movement.hpp"
 #include "tw_player_paired.hpp"
 #include "tw_face_stream_cache.hpp"
 #include "tw_player_idle_face.hpp"
-#include "../method6/src/online-multiplayer/world-sync/native-enemy-candidate-v15/player_assets.hpp"
+#include "lib/method6/enemy/player_assets.hpp"
 #include "third_party/twelve_weeks_anim/anim.hpp"
 #include "third_party/twelve_weeks_anim/anim-internal.hpp"
+#include "partner_head_native.hpp"
+#include "partner_hideout_native.hpp"
+#include "partner_backpack.hpp"
 #include "third_party/twelve_weeks_anim/net-debug.hpp"
-#include "../method6/src/online-multiplayer/world-sync/native-enemy-candidate-v15/r23_player_face.hpp"
+#include "lib/method6/enemy/player_face.hpp"
 #include <array>
 #include <mutex>
 #include <sstream>
@@ -19,6 +23,7 @@ bool g_animSyncEnabled=true;
 void TwBeginCapture();
 uintptr_t TwLookupExact(uint32_t source,uint64_t name);
 #include "third_party/twelve_weeks_anim/anim-hooks.inl"
+#include "coop_revive_track_backend.inl"
 
 namespace {
 constexpr int remoteSlot=0;
@@ -271,6 +276,22 @@ std::string FaceStreamStatus(){
     out<<']';
     return out.str();
 }
+std::string HeadPoseStatus(){
+    const auto local=partner_head::physicalRig.load(std::memory_order_relaxed);
+    const auto source=partner_head::lastOwnerRig.load(std::memory_order_relaxed);
+    const auto target=partner_head::lastDisplayRig.load(std::memory_order_relaxed);
+    std::ostringstream out;
+    out<<"{\"captured\":"<<partner_head::captured.load(std::memory_order_relaxed)
+       <<",\"physicalSkeleton\":"<<(local>>32)<<",\"physicalHierarchy\":"<<static_cast<std::uint32_t>(local)
+       <<",\"applied\":"<<partner_head::accepted.load(std::memory_order_relaxed)
+       <<",\"rigRefused\":"<<partner_head::refusedRig.load(std::memory_order_relaxed)
+       <<",\"ownerSkeleton\":"<<(source>>32)<<",\"ownerHierarchy\":"<<static_cast<std::uint32_t>(source)
+       <<",\"displaySkeleton\":"<<(target>>32)<<",\"displayHierarchy\":"<<static_cast<std::uint32_t>(target)
+       <<",\"hideoutOwnerPoseSamples\":"<<partner_hideout::samples.load()
+       <<",\"hideoutObserverPoseWrites\":"<<partner_hideout::writes.load()
+       <<",\"ownerSpecificBackpack\":";partner_backpack::WriteReceipt(out);out<<'}';
+    return out.str();
+}
 void SetFrameResolver(FrameSeat resolver){currentSeat.store(resolver,std::memory_order_release);}
 void ResetFrames(){
     requested.fetch_add(1,std::memory_order_acq_rel);
@@ -289,6 +310,62 @@ void OwnerSpine(uintptr_t actor,float* spine20){
     if(!spine20)return;
     NetCaptureLocalAnim(actor,spine20);
     BindSeat(0,actor);
+}
+void OwnerPostFrame(uintptr_t actor){
+    const auto epoch=applied.load();
+    if(!Current()||!actor||publishedActor[0].load()!=actor)return;
+    const auto generation=publishedGeneration[0].load();
+    if(partner_hideout::collectFor.load(std::memory_order_relaxed)==actor&&
+       revive_tracks::drawing.AllowsOrdinary(0,actor,generation,GetTickCount64())){
+        const auto now=GetTickCount64();
+        const auto look=Rd<std::uint64_t>(actor+0x180);
+        const auto body=partner_hideout::Capture(actor,partner_hideout::inventoryActor.load(std::memory_order_relaxed)==actor);
+        if(partner_hideout::Valid(body)&&revive_tracks::drawing.AllowsOrdinary(0,actor,generation,GetTickCount64())&&publishedActor[0].load()==actor&&Rd<unsigned>(actor+0x94)==generation&&
+           Rd<std::uint64_t>(actor+0x180)==look&&Current()&&epoch==applied.load()){
+            partner_hideout::owner.Put({actor,generation,look,epoch,now,body});++partner_hideout::samples;
+        }
+    }
+    const auto solved=partner_head::ReadSolved(actor,epoch,GetTickCount64());
+    if(solved.actor&&Current()&&applied.load()==epoch&&publishedActor[0].load()==actor&&
+       publishedGeneration[0].load()==solved.generation)partner_head::completed.Set(solved);
+}
+void CollectHideout(uintptr_t actor){
+    if(partner_hideout::collectFor.exchange(actor)!=actor)partner_hideout::owner.Clear();
+}
+partner_hideout::Pose SolvedHideout(uintptr_t actor){
+    return partner_hideout::owner.Get(actor,Rd<unsigned>(actor+0x94),Rd<std::uint64_t>(actor+0x180),applied.load(),GetTickCount64());
+}
+static partner_hideout::Buffer inventoryDisplay;
+void CollectInventory(uintptr_t actor){
+    if(partner_hideout::inventoryActor.exchange(actor)!=actor)partner_hideout::owner.Clear();
+}
+void RefreshInventoryProp(uintptr_t actorOrProp){partner_backpack::RefreshMesh(actorOrProp);}
+void ShowInventory(uintptr_t actor,const partner_hideout::Pose& pose){
+    if(!actor||!partner_hideout::Valid(pose)){inventoryDisplay.Clear();return;}
+    inventoryDisplay.Put({actor,Rd<unsigned>(actor+0x94),Rd<std::uint64_t>(actor+0x180),applied.load(),GetTickCount64(),pose});
+}
+void BeforeInventoryAttachments(uintptr_t actor){
+    if(!actor||publishedActor[1].load()!=actor||ExclusiveFrame(actor))return;
+    const auto gen=publishedGeneration[1].load();
+    if(!revive_tracks::drawing.AllowsOrdinary(1,actor,gen,GetTickCount64()))return;
+    const auto look=Rd<std::uint64_t>(actor+0x180),epoch=applied.load();
+    const auto pose=inventoryDisplay.Get(actor,gen,look,epoch,GetTickCount64());
+    if(pose.rig&&partner_hideout::Apply(actor,pose,[&]{
+        return Current()&&publishedActor[1].load()==actor&&Rd<unsigned>(actor+0x94)==gen&&
+               Rd<std::uint64_t>(actor+0x180)==look&&applied.load()==epoch&&
+               revive_tracks::drawing.AllowsOrdinary(1,actor,gen,GetTickCount64())&&!ExclusiveFrame(actor);
+    }))++partner_backpack::inventoryBodyWrites;
+}
+void ShowHideout(uintptr_t actor,const partner_hideout::Pose& p){
+    if(!partner_hideout::Valid(p)){partner_hideout::observer.Clear();return;}
+    partner_hideout::observer.Put({actor,Rd<unsigned>(actor+0x94),Rd<std::uint64_t>(actor+0x180),applied.load(),GetTickCount64(),p});
+}
+bool SolvedHead(uintptr_t actor,partner_head::Pose& head,float* spine20){
+    head={};
+    if(!Current()||!actor||!spine20||publishedActor[0].load()!=actor)return false;
+    const auto v=partner_head::completed.Get(actor,Rd<unsigned>(actor+0x94),Rd<std::uint64_t>(actor+0x180),applied.load(),GetTickCount64());
+    if(!v.actor)return false;
+    head=v.pose;std::copy(v.spine.begin(),v.spine.end(),spine20);return true;
 }
 std::vector<uint8_t> CaptureFrame(uint32_t sequence,uint32_t rawMs){
     (void)sequence; // the authenticated envelope carries the same sequence as msg5
@@ -323,12 +400,18 @@ bool IngestFrame(uintptr_t actor,uint32_t seq,Span payload,double arrivalMs){
     NetSetRemoteAnimCmds(remoteSlot,payload.data()+head,header.bits,header.skelId,header.dictEpoch,stamp);
     return true;
 }
-void ApplyFrame(uintptr_t actor,const float* spine20,float weaponIk){
+void ApplyFrame(uintptr_t actor,const float* spine20,float weaponIk,const partner_head::Pose* head,bool supportGrip){
     ClearOnGameThread();
     if(!actor||!Current())return;
     NetApplyRemoteAnim(remoteSlot,actor,spine20);
     NetSetPuppetWeaponIk(remoteSlot,weaponIk);
     BindSeat(1,actor);RefreshTables(actor,0);
+    const auto generation=publishedGeneration[1].load();
+    const auto now=GetTickCount64();
+    s_replay[remoteSlot].supportGrip.store({actor,generation,supportGrip?now+100:0});
+    if(head)s_replay[remoteSlot].managedSpine.store(true,std::memory_order_release);
+    if(!head)partner_head::display.Retire();
+    else if(partner_head::Valid(*head))partner_head::display.Set({actor,generation,applied.load(),Rd<std::uint64_t>(actor+0x180),now,*head});
 }
 int __fastcall FrameRole(uintptr_t ac,uintptr_t& actor){
     if(!ac||!Current())return -1;
@@ -347,12 +430,95 @@ int __fastcall FrameRole(uintptr_t ac,uintptr_t& actor){
     }
     return -1;
 }
-uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintptr_t ctx,uintptr_t list,NativeCreate original){
+bool StillDrawingPerformer(uintptr_t actor,uintptr_t ac,const clicker_pose::Demand& previous){
+    clicker_pose::Demand current{};
+    const auto get=performerDemand.load(std::memory_order_acquire);
+    const auto seat=currentSeat.load();
+    return Current()&&actor&&actor==publishedActor[1].load()&&(ac==publishedAC[1].load()||(seat&&seat(1)==actor))&&
+           Rd<uintptr_t>(actor+GO_ANIMCONTROL)==ac&&Rd<uint32_t>(actor+0x94)==publishedGeneration[1].load()&&
+           get&&get(actor,GetTickCount64(),current)&&clicker_pose::SameStage(previous,current);
+}
+struct KnifeReturn {uintptr_t actor{},control{};Id epoch{},at{};unsigned generation{};};
+// The partner's animation job owns this state, like its ordinary replay banks.
+static std::atomic<KnifeReturn> knifeReturn{};
+static uintptr_t CreateBaseFrame(bool remote,uintptr_t actor,uintptr_t ac,uintptr_t ctx,uintptr_t list,NativeCreate original){
     if(!original)return 0;
     const auto s=remote?1u:0u;
     if(!Current()||!actor||Rd<uintptr_t>(actor+GO_ANIMCONTROL)!=ac||
        Rd<uint32_t>(actor+0x94)!=publishedGeneration[s].load(std::memory_order_acquire))return original(ac,ctx,list);
+    bool sharedStanding=false;
+    clicker_pose::Demand demand{};
+    if(remote&&g_animSyncEnabled&&actor==publishedActor[1].load(std::memory_order_acquire)){
+        const auto resolve=performerDemand.load(std::memory_order_acquire);
+        const auto now=GetTickCount64();
+        auto& rep=s_replay[remoteSlot];
+        if(coop_revive_play::performers::drawing.For(actor,publishedGeneration[1].load(),now)){
+            // The current revive explicitly plays both actors on this machine.
+            // Keep the native command list through the hold and its confirmed exit.
+            if(rep.npcObj==actor&&rep.npcAC==ac)rep.ResetEffectHistory();
+            ++coop_revive_play::performers::observedNative;
+            return original(ac,ctx,list);
+        }
+        const bool haveDemand=resolve&&resolve(actor,now,demand);
+        sharedStanding=haveDemand&&demand.role==clicker_pose::Role::GrabbedPlayer&&demand.sharedStandingLayer;
+        if(sharedStanding)knifeReturn.store({});
+        if(haveDemand&&!sharedStanding){
+            const unsigned kind=static_cast<unsigned>(demand.role);
+            if(demand.role==clicker_pose::Role::Finisher)
+                knifeReturn.store({actor,ac,applied.load(),now,publishedGeneration[1].load()});
+            else knifeReturn.store({});
+            if(rep.npcObj==actor&&rep.npcAC==ac){
+                rep.ConsumePendingClear();
+                const long gen=rep.rxGen,bank=rep.rxBank;
+                const long length=(bank==0||bank==1)?rep.rxLenB[bank]:0;
+                if(!(gen&1)&&length>0&&length<=static_cast<long>(kMaxAnimCmdDwords)&&
+                   clicker_pose::Fresh(demand,now,rep.rxAcceptedAt[bank])){
+                    std::memcpy(rep.rxScratch,rep.rxCmd[bank],static_cast<size_t>(length)*4);
+                    _ReadWriteBarrier();
+                    bool unavailable=false;
+                    if(rep.rxGen==gen&&Current()&&rep.npcObj==actor&&rep.npcAC==ac){
+                        // A fresh single sample bypasses ordinary pose interpolation and audio.
+                        const auto result=ReplayOntoNpc(ac,ctx,list,rep.rxScratch,static_cast<int>(length),
+                                                       remoteSlot,nullptr,unavailable,&demand);
+                        if(result){++performerAccepted[kind];return result;}
+                    }
+                }
+            }
+            if((demand.role==clicker_pose::Role::GrabbedPlayer||demand.measured)&&
+               clicker_pose::Sample{demand.phase,demand.seconds}.Valid()){
+                bool missing=false;
+                const auto result=DrawPlayerRole(actor,ac,ctx,list,demand,missing);
+                if(result){++performerRoleDrawn[kind];return result;}
+                if(missing)++performerMissingAsset[kind];
+            }else ++performerNoPhase[kind];
+            ++performerNative[kind];
+            return original(ac,ctx,list);
+        }
+        auto tail=knifeReturn.load();
+        if(tail.at&&tail.actor==actor&&tail.control==ac&&tail.epoch==applied.load()&&
+           tail.generation==publishedGeneration[1].load()&&now>=tail.at&&now-tail.at<=500&&tw_player_paired::Ordinary(actor)){
+            if(rep.npcObj!=actor||rep.npcAC!=ac){++finisherRecoveryNative;return original(ac,ctx,list);}
+            rep.ConsumePendingClear();
+            const long gen=rep.rxGen,bank=rep.rxBank;
+            const long len=(bank==0||bank==1)?rep.rxLenB[bank]:0;
+            if(!(gen&1)&&len>0&&len<=static_cast<long>(kMaxAnimCmdDwords)&&rep.rxAcceptedAt[bank]>tail.at){
+                std::memcpy(rep.rxScratch,rep.rxCmd[bank],static_cast<size_t>(len)*4);
+                _ReadWriteBarrier();
+                bool unavailable=false;
+                if(rep.rxGen==gen&&Current()){
+                    const auto result=ReplayOntoNpc(ac,ctx,list,rep.rxScratch,static_cast<int>(len),remoteSlot,
+                                                    nullptr,unavailable,nullptr,true);
+                    if(result){
+                        rep.storeMs[0]=rep.storeMs[1]=0;rep.snapshotGeneration=0;
+                        knifeReturn.compare_exchange_strong(tail,KnifeReturn{});++finisherRecoveryBody;return result;
+                    }
+                }
+            }
+            ++finisherRecoveryNative;return original(ac,ctx,list);
+        }
+    }
     if(remote&&(NativeDodgePose(actor,GetTickCount64())||!tw_player_paired::Ordinary(actor))){
+        if(sharedStanding)++grabSharedStock;
         if(s_replay[remoteSlot].npcAC==ac)s_replay[remoteSlot].ResetEffectHistory();
         return original(ac,ctx,list);
     }
@@ -366,9 +532,68 @@ uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
         else g_localAC=ac;
     }
     if(!Current())return original(ac,ctx,list);
-    return TwCreateAnimCmds(original,ac,ctx,list);
+    if(sharedStanding)++grabSharedReplay;
+    return TwCreateAnimCmds(original,ac,ctx,list,sharedStanding?&demand:nullptr);
+}
+static coop_revive_play::performers::DrawingLease authoredRemote;
+bool ExclusiveFrame(uintptr_t actor){
+    const auto gen=Rd<unsigned>(actor+0x94);
+    const auto now=GetTickCount64();
+    return (authoredRemote.Active()&&authoredRemote.For(actor,gen,now))||
+           (coop_revive_play::performers::drawing.Active()&&coop_revive_play::performers::drawing.For(actor,gen,now));
+}
+void RetirePostFrame(bool owner){
+    if(owner)partner_hideout::owner.Clear();else{partner_hideout::observer.Clear();inventoryDisplay.Clear();}
+    if(owner)partner_head::completed.Retire();
+    else{partner_head::display.Retire();s_replay[remoteSlot].supportGrip.store({});NetSetPuppetWeaponIk(remoteSlot,0.f);}
+}
+uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintptr_t ctx,uintptr_t list,NativeCreate original){
+    if(!revive_tracks::drawing.active.load(std::memory_order_acquire))return CreateBaseFrame(remote,actor,ac,ctx,list,original);
+    const unsigned seat=remote?1:0,gen=publishedGeneration[seat].load();const auto now=GetTickCount64();
+    const auto f=revive_tracks::drawing.Get(seat,actor,gen,now);
+    if(!f.actor||!Current()||actor!=publishedActor[seat].load()||ac!=Rd<uintptr_t>(actor+GO_ANIMCONTROL))
+        return CreateBaseFrame(remote,actor,ac,ctx,list,original);
+    const auto before=Rd<unsigned>(list+12);
+    // Advance and capture the ordinary graph on both roles. Its pose remains underneath
+    // the temporary full-body track, ready on the first frame of a cancellation.
+    const auto result=CreateBaseFrame(remote,actor,ac,ctx,list,original);
+    const auto skel=Rd<uintptr_t>(ctx);
+    if(result&&f.clip<std::size(revive_tracks::Clips)&&revive_tracks::Renderable(g_base,skel,revive_tracks::Clips[f.clip])){
+        const auto p=revive_tracks::Overlay(revive_tracks::Assets(),f,now,Rd<unsigned>(result),[](unsigned i){return reinterpret_cast<uintptr_t>(&revive_tracks::ArtItems[i]);});
+        const auto fresh=revive_tracks::drawing.Get(seat,actor,gen,GetTickCount64());
+        if(fresh.attempt==f.attempt&&fresh.clip==f.clip&&publishedActor[seat].load()==actor&&
+           Rd<unsigned>(actor+0x94)==gen&&Rd<uintptr_t>(ctx)==skel&&revive_tracks::Append(list,result,before,p)){
+            ++revive_tracks::draws[seat];if(remote)authoredRemote.store({actor,gen,now+100});
+        }
+    }
+    return result;
 }
 void PostFrame(uintptr_t actor){
-    if(Current()&&actor&&publishedActor[1].load(std::memory_order_acquire)==actor)TwPostAnim(actor);
+    if(Current()&&actor&&publishedActor[1].load(std::memory_order_acquire)==actor){
+        if(ExclusiveFrame(actor)){RetirePostFrame(false);return;}
+        const auto fg=Rd<uintptr_t>(actor+0x1c0),art=San(fg)?Rd<uintptr_t>(fg+0x28):0;
+        const auto named=San(art)?Rd<uintptr_t>(art+0x68):0;
+        const auto pose=partner_head::display.Get(actor,Rd<unsigned>(actor+0x94),Rd<std::uint64_t>(actor+0x180),applied.load(),GetTickCount64());
+        const auto& replay=s_replay[remoteSlot];
+        unsigned count=replay.managedSpine.load(std::memory_order_acquire)?4u:5u;
+        if(San(named)){
+            count=4;
+            // Legacy peers can still drive a fifth row after their animation
+            // passes the native same-skeleton gate and that row is the neck.
+            const auto rig=Rd<unsigned>(art+0x34);
+            if(!pose.actor&&rig&&replay.acceptedSkeleton.load(std::memory_order_acquire)==rig&&Rd<unsigned>(art+0x44)>5&&
+               Rd<std::uint64_t>(named+16*5)==native_join::menu::Sid("neck"))count=5;
+        }
+        TwPostAnim(actor,count);
+        const auto generation=publishedGeneration[1].load();
+        const auto look=Rd<std::uint64_t>(actor+0x180),epoch=applied.load();
+        const auto idle=partner_hideout::observer.Get(actor,generation,look,epoch,GetTickCount64());
+        if(idle.rig&&partner_hideout::Apply(actor,idle,[&]{return revive_tracks::drawing.AllowsOrdinary(1,actor,generation,GetTickCount64())&&
+            Current()&&publishedActor[1].load()==actor&&
+            Rd<unsigned>(actor+0x94)==generation&&Rd<std::uint64_t>(actor+0x180)==look&&epoch==applied.load();}))++partner_hideout::writes;
+        BeforeInventoryAttachments(actor);
+        if(pose.actor)partner_head::WriteSolved(actor,pose,[&]{return Current()&&pose.epoch==applied.load()&&
+            publishedActor[1].load()==actor&&publishedGeneration[1].load()==pose.generation;});
+    }
 }
 }

@@ -1,7 +1,7 @@
 #pragma once
 #include "player_shot_events.hpp"
 #include "tw_player_locator.hpp"
-#include "native-join-run/shared.hpp"
+#include "lib/join-run/shared.hpp"
 #include <optional>
 #include <mutex>
 

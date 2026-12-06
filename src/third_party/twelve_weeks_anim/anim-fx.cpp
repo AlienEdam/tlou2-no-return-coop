@@ -374,9 +374,8 @@ void RegenEffects(int slot, const TrackedAnim* cur, int n, uintptr_t effectList,
 // gets wrong:
 //   - the ENGAGE/DISENGAGE test, which is the live distance between the two *_hand_prop_attachment
 //     joints (B+0x8C0) against a 0.1 m band at M+0x34/M+0x38. This is also the engine's real
-//     one-handed/two-handed discriminator: a long gun brings the hands inside 10 cm, a pistol never
-//     does. That is why no weapon-type test of our own is needed - and why widening that
-//     band would be a mistake.
+//     range for the native solver. A moving sidearm draw can also pass inside this band.
+//     The player pose authorizes the supplemental grip before the distance ramp runs.
 //   - the 0.2 s ramp (M+0x24 accumulator over M+0x3C)
 //   - the spring-damper with 5.0/20.0 s time constants (M+0x40/M+0x44) that eases the arm on and
 //     lets it relax, instead of pinning it at full stretch
@@ -394,6 +393,9 @@ void OpenPuppetGripGate(uintptr_t /*a2*/, int slot)
     if (!g_gripGateOn) return;
     const uintptr_t npc = (slot >= 0 && slot < kMaxNetPlayers) ? (uintptr_t)s_replay[slot].npcObj : 0;
     if (!San(npc)) return;
+    const auto support=s_replay[slot].supportGrip.load();
+    if(support.actor!=npc||!support.generation||Rd<uint32_t>(npc+0x94)!=support.generation||
+       GetTickCount64()>=support.until)return;
     const uintptr_t vt = Rd<uintptr_t>(npc);
     if (!San(vt)) return;
     const uintptr_t fn = Rd<uintptr_t>(vt + 0x540);        // GetJointModifiers

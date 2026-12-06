@@ -1,6 +1,6 @@
 #pragma once
-#include "run-join/native-encounter-start/pins.hpp"
-#include "run-join/native-encounter-join/peer_death_melee.hpp"
+#include "lib/run-join/encounter-start/pins.hpp"
+#include "lib/run-join/encounter-join/peer_death_melee.hpp"
 
 namespace standalone::melee_query {
 using encounter_start_pin::Target;

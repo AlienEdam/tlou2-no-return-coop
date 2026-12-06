@@ -4,7 +4,7 @@
 #include "equipment_state.hpp"
 #include "tw_player_locator.hpp"
 #include "equipment_observation.hpp"
-#include "r15_audio.hpp"
+#include "audio.hpp"
 #include "player_fire_twelve_weeks.hpp"
 
 namespace standalone::player_shot_muzzle {

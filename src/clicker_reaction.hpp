@@ -1,0 +1,226 @@
+#pragma once
+#include "hit_types.hpp"
+#include "clicker_stun_layer.hpp"
+#include <array>
+#include <atomic>
+#include <mutex>
+#include <optional>
+#include <sstream>
+#include <type_traits>
+
+namespace standalone::clicker_reaction {
+using Id=std::uint64_t;
+struct Sample {
+    Id body{},controller{},descriptor{},symbol{},onset{};
+    unsigned candidates{},index{UINT32_MAX};
+    bool committed{},hasImpact{};std::array<float,3> impactLocal{};Id fiber{},selectedQpc{};
+};
+inline thread_local Sample* observing{};
+struct Key {
+    hits::Scope scope{};hits::Target target{};Id serial{};bool hostOrigin{};
+    bool operator==(const Key&)const=default;
+};
+struct Witness {
+    Id symbol{},onset{},firstTick{},firstFrame{},endTick{};
+    unsigned generation{},index{UINT32_MAX},candidates{},zone{UINT32_MAX};
+    float firstPhase{-1};
+    unsigned nativeStun{};bool hasImpact{};std::array<float,3> impactLocal{};
+    bool fromLayer{};
+    explicit operator bool()const{
+        return symbol&&onset&&generation&&(fromLayer
+            ? DirectionalStun(symbol)&&index==UINT32_MAX&&!candidates&&firstTick&&firstFrame
+            : index<candidates);
+    }
+    unsigned Stage()const{return endTick?3:firstTick?2:1;}
+};
+enum class Presentation : unsigned {Waiting,Stock,Witness,Ended,Yielded,Unavailable};
+enum class Control { Unchecked, Free, Solo, PhysicalPair, SignedStage, Unreadable, TargetChanged, Superseded };
+struct ControlRead { Control kind{}; Id move{}; };
+inline const char* ControlName(Control c){
+    switch(c){
+    case Control::Free:return "ordinary";
+    case Control::Solo:return "single infected performer";
+    case Control::PhysicalPair:return "occupied action";
+    case Control::SignedStage:return "signed stage owns victim";
+    case Control::Unreadable:return "unverified controller";
+    case Control::TargetChanged:return "victim binding changed";
+    case Control::Superseded:return "newer wound";
+    default:return "unchecked";
+    }
+}
+struct Playback {
+    Presentation state{};Id began{},firstTick{},firstFrame{},exit{};float phase{-1};
+    ControlRead firstControl{},lastControl{};
+    unsigned unreadableWaits{};bool startedOnSolo{};
+};
+struct Row {
+    Key key{};Sample sample{};Witness local{},peer{};
+    Id slot{},body{},at{},sent{};unsigned sends{};bool host{},poll{},superseded{},settled{};Id peerAt{};Playback playback{};
+    StunSearch search{};
+    bool settledBullet{};
+    bool Receiver()const{return host!=key.hostOrigin;}
+};
+class Ledger {
+    std::array<Row,128> rows_{};unsigned next_{};
+    mutable std::mutex mutex_;
+    std::atomic<bool> polling_{},presenting_{};
+    std::array<std::atomic<bool>,2> sending_{};
+    Row& Find(const Key& k){
+        for(auto& r:rows_)if(r.key==k)return r;
+        auto& r=rows_[next_++%rows_.size()];r={};r.key=k;return r;
+    }
+public:
+    void Wound(Key k,bool host,Id slot,unsigned generation,Id body,Sample s,unsigned zone,Id now,bool survivingBullet=false){
+        if(!k.scope||!k.target||!k.serial||!slot||!generation||!body)return;
+        std::lock_guard lock(mutex_);auto& r=Find(k);
+        if(r.body&&(!s.committed||r.local))return;
+        const auto sameBody=[&](const Row& other){
+            return other.body==body&&other.local.generation==generation&&other.key.scope==k.scope&&other.key.target==k.target&&other.key!=k;
+        };
+        // A retransmitted older wound must not displace a newer local action,
+        // even when the other player has an independent serial on this victim.
+        for(const auto& other:rows_)if(sameBody(other)&&other.key.hostOrigin==k.hostOrigin&&other.key.serial>k.serial)r.superseded=true;
+        bool overlap=false;
+        if(!r.superseded)for(auto& other:rows_)if(sameBody(other)){
+            overlap|=other.at>now||now-other.at<=StunSearch::windowMs;
+            other.poll=false;other.superseded=true;
+            if(other.search.Searching())other.search.state=StunSearch::State::Conflict;
+        }
+        r.host=host;r.slot=slot;r.body=body;r.at=now;r.sample=s;r.local.generation=generation;r.local.zone=zone;
+        if(r.Receiver())presenting_=true;
+        r.local.hasImpact=s.hasImpact;r.local.impactLocal=s.impactLocal;
+        r.local.index=s.index;r.local.candidates=s.candidates;r.local.onset=s.onset;
+        if(!r.superseded&&s.committed&&s.body==body&&s.symbol){
+            r.search={};r.local.symbol=s.symbol;r.poll=true;polling_=true;
+            if(!r.Receiver()){
+                // Keep the selected additive while the shooter's standing layers resolve.
+                if(survivingBullet&&!overlap&&AdditiveRecoil(s.symbol))r.search.state=StunSearch::State::Searching;
+                sending_[k.hostOrigin]=true;
+            }
+        }
+        else if(!r.superseded&&survivingBullet&&!r.Receiver()&&s.body==body){
+            r.search.state=overlap?StunSearch::State::Conflict:StunSearch::State::Searching;
+            if(!overlap){r.poll=true;polling_=true;}
+        }
+    }
+    void Peer(Key k,Witness w,Id now=0){
+        if(!k.scope||!k.target||!k.serial||!w)return;
+        std::lock_guard lock(mutex_);auto& r=Find(k);
+        if(r.peer&&(r.peer.symbol!=w.symbol||r.peer.fromLayer!=w.fromLayer||r.peer.generation!=w.generation||r.peer.onset!=w.onset||w.Stage()<=r.peer.Stage()))return;
+        if(w.firstTick&&!r.peer.firstTick)r.peerAt=now;
+        r.peer=w;r.host=!k.hostOrigin;presenting_=true;
+    }
+    void Settled(Key k,bool survivingBullet=false){
+        std::lock_guard lock(mutex_);auto& r=Find(k);r.host=!k.hostOrigin;r.settled=true;
+        r.settledBullet|=survivingBullet;presenting_=true;
+    }
+    bool CanStart(const Key& k,Id symbol,unsigned generation)const{
+        std::lock_guard lock(mutex_);for(const auto& r:rows_)if(r.key==k)return r.Receiver()&&r.settled&&!r.superseded&&
+            r.local.generation==generation&&r.peer.symbol==symbol&&r.peer.firstTick&&!r.peer.endTick&&r.playback.state==Presentation::Waiting;
+        return false;
+    }
+    template<class Update> void Present(const hits::Scope& scope,Id now,Update update){
+        if(!presenting_.load())return;
+        std::array<unsigned,128> slots{};unsigned count{};
+        {std::lock_guard lock(mutex_);for(unsigned i=0;i<rows_.size();++i){
+             auto& r=rows_[i];if(!r.Receiver()||!r.settled||!r.body||!r.peer.firstTick||r.key.scope!=scope||
+                 r.playback.state>=Presentation::Ended)continue;
+             if(r.playback.state==Presentation::Waiting&&(!r.peerAt||now<r.peerAt||now-r.peerAt>500)){
+                 r.playback.state=Presentation::Unavailable;r.playback.exit=now;continue;
+             }
+             slots[count++]=i;
+         }presenting_=count!=0;}
+        for(unsigned n=0;n<count;++n){
+            Row copy;const auto pos=slots[n];
+            {std::lock_guard lock(mutex_);copy=rows_[pos];}
+            if(copy.key.scope!=scope)continue;
+            auto playback=update(copy);
+            std::lock_guard lock(mutex_);if(rows_[pos].key==copy.key)rows_[pos].playback=playback;
+        }
+    }
+    template<class Emit> void Pending(const hits::Scope& scope,Id now,Emit emit,bool hostOrigin=false){
+        if(!sending_[hostOrigin].load())return;
+        std::lock_guard lock(mutex_);bool more=false;
+        for(auto& r:rows_)if(r.key.hostOrigin==hostOrigin&&!r.Receiver()&&(!r.superseded||r.local.endTick)&&r.key.scope==scope&&r.local&&r.sends<8){
+            if(r.search.Searching()){more=true;continue;}
+            if((!r.sent||(now>=r.sent&&now-r.sent>=85))&&emit(r.key,r.local)){r.sent=now;++r.sends;}
+            more|=r.sends<8;
+        }
+        sending_[hostOrigin]=more;
+    }
+    template<class Read,class Recover=std::nullptr_t> void Evaluate(const hits::Scope& scope,Id now,Id frame,Read read,Recover recover=nullptr){
+        // Script natives can reenter the damage path. Never call them under the ledger lock.
+        if(!polling_.load())return;
+        std::array<unsigned,128> active{};unsigned count{};
+        {std::lock_guard lock(mutex_);for(unsigned i=0;i<rows_.size();++i){
+            auto& r=rows_[i];if(!r.poll)continue;
+            if(r.key.scope!=scope||now<r.at||now-r.at>(r.local.firstTick?30000u:3000u)){r.poll=false;continue;}
+            active[count++]=i;
+        }polling_=count!=0;}
+        for(unsigned pos=0;pos<count;++pos){
+            const auto i=active[pos];Row copy;
+            {std::lock_guard lock(mutex_);copy=rows_[i];if(!copy.poll||copy.key.scope!=scope||now<copy.local.onset)continue;}
+            if(copy.search.Searching()){
+                if(now<copy.at||now-copy.at>StunSearch::windowMs)copy.search.state=StunSearch::State::Expired;
+                else if constexpr(!std::is_same_v<Recover,std::nullptr_t>)recover(copy,copy.search,now,frame);
+                std::lock_guard lock(mutex_);auto& r=rows_[i];
+                if(r.key!=copy.key||r.body!=copy.body||r.local.generation!=copy.local.generation||
+                   r.superseded||!r.poll||r.local.symbol!=copy.local.symbol||!r.search.Searching())continue;
+                r.search=copy.search;
+                if(r.search.state==StunSearch::State::Confirmed){
+                    // Only the shooter can reach this branch. The receiver needs the
+                    // phase at confirmation so it can advance from that actual frame.
+                    r.local.fromLayer=true;r.local.symbol=r.search.symbol;r.local.onset=r.search.firstTick;
+                    r.local.candidates=0;r.local.index=UINT32_MAX;
+                    r.local.firstTick=now;r.local.firstFrame=frame;r.local.firstPhase=r.search.confirmedPhase;r.local.nativeStun=r.search.nativeStun;
+                    r.local.endTick=0;r.sends=0;r.sent=0;sending_[r.key.hostOrigin]=true;
+                    continue;
+                }
+                if(!r.local.symbol){if(!r.search.Searching())r.poll=false;continue;}
+                // Preserve the additive's evaluated onset and exit during the bounded search.
+                if(!r.search.Searching())sending_[r.key.hostOrigin]=true;
+            }
+            bool ended{};unsigned stun{};
+            const auto phase=[&]{
+                if constexpr(requires{read(copy,ended,stun);})return read(copy,ended,stun);
+                else return read(copy,ended);
+            }();
+            std::lock_guard lock(mutex_);auto& r=rows_[i];if(!r.poll||r.key!=copy.key||r.sample.descriptor!=copy.sample.descriptor)continue;
+            if(phase&&*phase>0&&*phase<=1&&!r.local.firstTick){
+                r.local.firstPhase=*phase;r.local.nativeStun=stun;r.local.firstFrame=frame;r.local.firstTick=now;r.sent=0;r.sends=0;if(!r.Receiver())sending_[r.key.hostOrigin]=true;
+            }
+            if(!r.local.endTick&&r.local.firstTick&&(ended||(phase&&(*phase==0.f||*phase>=1.f)))){
+                r.local.endTick=now;r.poll=r.search.Searching();r.sent=0;r.sends=0;if(!r.Receiver())sending_[r.key.hostOrigin]=true;
+            }else if(ended||r.local.endTick)r.poll=r.search.Searching();
+        }
+    }
+    std::string Json()const{
+        std::lock_guard lock(mutex_);std::ostringstream out;out<<'[';bool comma=false;
+        for(const auto& r:rows_)if(r.key.serial){
+            if(comma)out<<',';comma=true;
+            out<<"{\"hostBoot\":"<<r.key.scope.hostBoot<<",\"guestBoot\":"<<r.key.scope.guestBoot<<",\"run\":"<<r.key.scope.run
+               <<",\"encounter\":"<<r.key.scope.encounter<<",\"spawner\":"<<r.key.target.spawner<<",\"occurrence\":"<<r.key.target.occurrence
+               <<",\"hostId\":"<<r.key.target.hostId<<",\"guestId\":"<<r.key.target.guestId<<",\"serial\":"<<r.key.serial
+               <<",\"hostSeat\":"<<r.host<<",\"hostOrigin\":"<<r.key.hostOrigin<<",\"localWoundBound\":"<<bool(r.body)<<",\"superseded\":"<<r.superseded;
+            const auto add=[&](const char* name,const Witness& w){
+                out<<",\""<<name<<"\":{\"candidateSymbol\":"<<w.symbol<<",\"candidateIndex\":"<<w.index<<",\"candidates\":"<<w.candidates
+                   <<",\"generation\":"<<w.generation<<",\"impactZone\":"<<w.zone<<",\"onsetTick\":"<<w.onset
+                   <<",\"firstEvaluatedTick\":"<<w.firstTick<<",\"firstEvaluatedFrame\":"<<w.firstFrame
+                   <<",\"hasImpact\":"<<w.hasImpact<<",\"impactVictimLocal\":["<<w.impactLocal[0]<<','<<w.impactLocal[1]<<','<<w.impactLocal[2]<<']'
+                   <<",\"nativeStun\":"<<w.nativeStun<<",\"firstPhase\":"<<w.firstPhase<<",\"exitTick\":"<<w.endTick<<'}';};
+            add("local",r.local);add("witness",r.peer);
+            out<<",\"woundLayerSearch\":\""<<r.search.Reason()<<"\",\"woundLayerFirstFrame\":"<<r.search.firstFrame
+               <<",\"woundLayerFirstPhase\":"<<r.search.firstPhase<<",\"localFromLayer\":"<<r.local.fromLayer
+               <<",\"witnessFromLayer\":"<<r.peer.fromLayer;
+            out<<",\"presentationState\":"<<static_cast<unsigned>(r.playback.state)<<",\"observerFirstFrame\":"<<r.playback.firstFrame
+               <<",\"observerFirstTick\":"<<r.playback.firstTick<<",\"observerExitTick\":"<<r.playback.exit<<",\"observerPhase\":"<<r.playback.phase;
+            out<<",\"firstWoundControl\":\""<<ControlName(r.playback.firstControl.kind)<<"\",\"firstWoundMove\":"<<r.playback.firstControl.move
+               <<",\"lastWoundControl\":\""<<ControlName(r.playback.lastControl.kind)<<"\",\"lastWoundMove\":"<<r.playback.lastControl.move
+               <<",\"woundControlWaits\":"<<r.playback.unreadableWaits<<",\"startedOnSolo\":"<<r.playback.startedOnSolo;
+            out<<",\"sameEvaluatedNativeTrack\":"<<bool(r.body&&r.peer.firstTick&&r.local.firstTick&&r.local.symbol==r.peer.symbol)<<'}';
+        }
+        out<<']';return out.str();
+    }
+};
+inline Ledger ledger;
+}

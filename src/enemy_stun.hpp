@@ -1,7 +1,7 @@
 #pragma once
 #include "guest_hit_owners.hpp"
-#include "r17_perception_native.hpp"
-#include "r20_awareness_state.hpp"
+#include "perception_native.hpp"
+#include "awareness_state.hpp"
 #include <array>
 #include <mutex>
 #include <sstream>

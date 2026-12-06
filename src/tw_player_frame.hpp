@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
-#include "native-join-run/native_memory.hpp"
+#include "lib/join-run/native_memory.hpp"
 #include "retail_pins.hpp"
-#include "MinHook.h"
+#include "third_party/minhook/include/MinHook.h"
 
 namespace standalone::tw_player_frame {
 using Tick=void(__fastcall*)() noexcept;

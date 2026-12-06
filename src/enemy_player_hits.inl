@@ -21,7 +21,7 @@ inline std::atomic<std::uint64_t> playerHitsApplied{},playerHitHealthDrops{},pla
 inline std::atomic<std::uint64_t> playerHitsDodged{},playerGrabHitsOwned{};
 inline std::atomic<std::uint64_t> runnerPhysicalContacts{},runnerMirrorContacts{},runnerProposalsDiscarded{};
 inline bool LocalRunnerPair(const nr_enemy::Link& link,const nr_enemy::View& view,std::uint64_t version,std::uint64_t now){
-    return !native_join::practiceProfile&&view.key&&view.key.spawner==runner_swing::Spawner&&
+    return !native_join::practiceProfile&&view.key&&infected_archetype::Runner(view.key.spawner)&&
            view.key.run==link.run&&view.key.encounter==link.encounter&&view.paired&&view.peerId&&
            view.alive&&view.peerAlive&&!view.friendly&&link.Fresh(now)&&
            version==scopeVersion.load()&&r97_melee::victimRoots.SupportsLocalRunnerHits(version);

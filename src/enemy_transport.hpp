@@ -1,18 +1,22 @@
 #pragma once
-#include "world-sync/native-enemy-candidate-v15/wire.hpp"
+#include "lib/enemy/wire.hpp"
 #include "enemy_animation.hpp"
 #include "wave_spawns.hpp"
-#include "r97_roots.hpp"
-#include "r97_command_wire.hpp"
-#include "r97_look.hpp"
-#include "r97_melee.hpp"
-#include "r97_players.hpp"
-#include "r15_audio.hpp"
-#include "r15_awareness.hpp"
+#include "roots.hpp"
+#include "command_wire.hpp"
+#include "look.hpp"
+#include "melee.hpp"
+#include "players.hpp"
+#include "audio.hpp"
+#include "awareness.hpp"
 #include "enemy_segments.hpp"
 
 #include "enemy_shots.hpp"
 #include "player_shot_events.hpp"
+#include "enemy_ping.hpp"
+#include "enemy_wound_wire.hpp"
+#include "coop_revive.hpp"
+#include "coop_death_scene.hpp"
 #include "assault_clock.hpp"
 #include "assault_director.hpp"
 #include "assault_members.hpp"
@@ -38,8 +42,12 @@ inline std::atomic<std::uint64_t> scopeVersion{1};
 
 inline nr_enemy::Link CurrentLink(){return channel.Context(GetTickCount64());}
 inline void Clear(){
+    coop_revive::channel.Disconnect(GetTickCount64());
+    coop_death::channel.Disconnect();
+    enemy_ping::channel.Set({},GetTickCount64());
+    enemy_wounds::channel.Set({},GetTickCount64());
     player_shots::channel.SetContext({},GetTickCount64());
-    ++scopeVersion;
+    ++scopeVersion;infected_archetype::registry.Begin(scopeVersion.load());melee_trace::RoomState(0,false,0,0,0,0);
     if(enemy_animation::nativeCommands){r97_commands::SetActors({},false,scopeVersion.load(),GetTickCount64());r97_commands::Refresh(scopeVersion.load(),GetTickCount64());}
     enemy_animation::active=false;
     paired_melee::channel.Reset();
@@ -65,8 +73,14 @@ inline void Link(const encounter_join::Session& session,std::uint64_t now,bool n
     book.Link(session.CurrentSeq(),following);
     const nr_enemy::Link link{host?session.Boot():session.PeerBoot(),host?session.PeerBoot():session.Boot(),
         session.CurrentSeq(),book.TrialEpoch(),now,following,host,nativeRun};
-    if(ScopeChanged(prior,link)){++scopeVersion;enemy_animation::active=false;paired_melee::channel.Reset();}
+    if(ScopeChanged(prior,link)){++scopeVersion;infected_archetype::registry.Begin(scopeVersion.load());enemy_animation::active=false;paired_melee::channel.Reset();}
+    if(ScopeChanged(prior,link))melee_trace::RoomState(scopeVersion.load(),host,hostBoot,joinBoot,link.run,link.encounter);
     channel.LinkState(link);
+    player_shots::Body physical{};
+    const enemy_ping::Room encounterBodies{link,scopeVersion.load(),player_shots::channel.EncounterIncarnations(link,now,&physical)};
+    enemy_ping::channel.Set(encounterBodies,now);
+    enemy_wounds::channel.Set(encounterBodies,now);
+    coop_revive::channel.Set(encounterBodies,now,{physical.entry,physical.id,physical.generation});
     waveOrders.Link(WaveScope(link),host);
     assault_director::director.Link(DirectorScope(link),host);
     waveMembers.Link(DirectorScope(link),host);
@@ -82,7 +96,7 @@ inline bool ReceiveWave(const wave_spawns::Message& message,const nr_enemy::Link
     return waveOrders.Receive(message,now,!combat||combat->id!=birth.hostId);
 }
 inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,const encounter_join::Address& peer,std::uint64_t now,std::uint64_t arrivalUs=0){
-    if(bystander::Marker(bytes)||assault_members::Marker(bytes)||assault_director::Marker(bytes)||player_shots::Marker(bytes)||assault_clock::Marker(bytes)||enemy_shots::Marker(bytes)||wave_spawns::Marker(bytes)||r15_audio::Marker(bytes)||r15_awareness::Channel::Marker(bytes)||r97_melee::Messages::Marker(bytes)||r97_melee::Messages::RootMarker(bytes)||r97_melee::Messages::DodgeMarker(bytes)||r97_look::Marker(bytes)||command_wire::Marker(bytes)||nr_enemy::pose::IsPoseDatagram(bytes)||paired_melee::Marker(bytes)||enemy_segments::Marker(bytes)){
+    if(enemy_wounds::Marker(bytes)||coop_death::Marker(bytes)||coop_revive::Marker(bytes)||enemy_ping::Marker(bytes)||bystander::Marker(bytes)||assault_members::Marker(bytes)||assault_director::Marker(bytes)||player_shots::Marker(bytes)||assault_clock::Marker(bytes)||enemy_shots::Marker(bytes)||wave_spawns::Marker(bytes)||r15_audio::Marker(bytes)||r15_awareness::Channel::Marker(bytes)||r97_melee::Messages::Marker(bytes)||r97_melee::Messages::RootMarker(bytes)||r97_melee::Messages::DodgeMarker(bytes)||r97_look::Marker(bytes)||command_wire::Marker(bytes)||nr_enemy::pose::IsPoseDatagram(bytes)||paired_melee::Marker(bytes)||enemy_segments::Marker(bytes)){
         if(!peer.Same(from)||!authentication){++channel.rejectPeer;return true;}
         const auto verify=[&](auto data,auto expected){
             const auto mac=authentication->Mac(data);unsigned difference{};
@@ -90,9 +104,27 @@ inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,
             return !difference;
         };
         const auto scope=scopeVersion.load();const auto link=channel.Context(now);
+        if(enemy_wounds::Marker(bytes)){
+            if(!enemy_wounds::channel.Receive(bytes,now,verify))++channel.rejectPeer;
+            return true;
+        }
+        if(coop_death::Marker(bytes)){
+            if(!coop_death::channel.Receive(bytes,now,verify))++channel.rejectPeer;
+            return true;
+        }
+        if(coop_revive::Marker(bytes)){
+            if(!coop_revive::channel.Receive(bytes,now,verify))++channel.rejectPeer;
+            return true;
+        }
+        if(enemy_ping::Marker(bytes)){
+            if(!enemy_ping::channel.Receive(bytes,now,verify))++channel.rejectPeer;
+            return true;
+        }
         if(bystander::Marker(bytes)){
+            auto& stream=bystander::FromOwner(bystander::HostFormat(bytes[3]));
             if(!r97_melee::playerDodges.SupportsBystander(scope)||
-               !bystander::channel.Receive(bytes,link,scope,now,verify,r97_melee::playerDodges.SupportsBystanderTicket(scope)))++channel.rejectPeer;
+               !stream.Receive(bytes,link,scope,now,verify,r97_melee::playerDodges.SupportsBystanderTicket(scope),
+                               r97_melee::playerDodges.SupportsGrabRoots(scope),r97_melee::playerDodges.SupportsPlayerLayer(scope)))++channel.rejectPeer;
             return true;
         }
         if(player_shots::Marker(bytes)){player_shots::channel.Receive(bytes,now,verify);return true;}
@@ -105,7 +137,7 @@ inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,
             assault_director::Wave accepted{};
             if(!assault_director::director.ReceivePacket(bytes,WaveScope(link),!link.host&&link.Fresh(now),
                r97_melee::playerDodges.SupportsAssaultDirector(scope),verify,&accepted,
-               !r97_melee::playerDodges.SupportsAssaultMembers(scope)))++channel.rejectPeer;
+               !r97_melee::playerDodges.SupportsAssaultMembers(scope),r97_melee::playerDodges.SupportsWaveTest(scope)))++channel.rejectPeer;
             else waveMembers.Wave(accepted);
             return true;
         }
@@ -117,9 +149,17 @@ inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,
         });
         if(wave_spawns::Marker(bytes)){
             wave_spawns::Message msg;
-            if(bytes.size()!=wave_spawns::WireSize||!verify(bytes.first(wave_spawns::PayloadSize),bytes.last(32))||
-               !wave_spawns::Decode(bytes.first(wave_spawns::PayloadSize),msg)||(msg.claim&&(!link.Fresh(now)||!link.host))||!ReceiveWave(msg,link,now))++channel.rejectPeer;
-            else if(!msg.claim&&!link.host){
+            const bool extended=bytes.size()==sizeof(wave_spawns::TransformPayload)+32;
+            // Births can precede grouped motion and the reciprocal capability advertisement.
+            // The signed join session already identifies the host and the encounter.
+            const auto waveLink=extended?channel.Raw():link;
+            if((bytes.size()!=wave_spawns::WireSize&&!extended)||
+               (extended&&(waveLink.host||!waveLink.Fresh(now)))||
+               !verify(bytes.first(bytes.size()-32),bytes.last(32))||
+               !wave_spawns::DecodePayload(bytes.first(bytes.size()-32),extended,msg)||(extended&&msg.scope!=WaveScope(waveLink))||
+               (msg.claim&&(!waveLink.Fresh(now)||!waveLink.host))||!ReceiveWave(msg,waveLink,now))++channel.rejectPeer;
+            else if(!msg.claim&&!waveLink.host){
+                if(msg.signature)infected_archetype::registry.Observe(scope,msg.birth.spawner,msg.signature.archetype);
                 waveMembers.Born(msg.scope,msg.birth,msg.terminal,now);
                 waveMembers.Service(msg.scope,book,now,&waveOrders);
             }
@@ -165,6 +205,10 @@ template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
     if(!authentication)return;
     const auto live=channel.Context(now);const auto version=scopeVersion.load();const auto sign=[&](auto data){return authentication->Mac(data);};
     player_shots::channel.Send(now,sign,transmit);
+    enemy_ping::channel.Send(now,sign,transmit);
+    enemy_wounds::channel.Send(now,sign,transmit);
+    coop_revive::channel.Send(now,sign,transmit);
+    coop_death::channel.Send(now,sign,transmit);
     if(live.Fresh(now)){
         for(unsigned n=0;n<4;++n){
             wave_spawns::Message msg{};
@@ -173,10 +217,16 @@ template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
                 const auto key=book.OrderedKey(msg.scope.run,msg.scope.encounter,msg.birth.spawner,msg.birth.occurrence);
                 msg.terminal=book.WaveTerminal(key,msg.birth.hostId,false);
             }
-            const auto payload=wave_spawns::Encode(msg);const auto mac=sign(payload);
-            std::array<std::uint8_t,wave_spawns::WireSize> packet{};
-            std::copy(payload.begin(),payload.end(),packet.begin());std::copy(mac.begin(),mac.end(),packet.begin()+payload.size());
-            transmit(std::span<const std::uint8_t>(packet));
+            auto sendBirth=[&](const auto& payload){
+                const auto mac=sign(payload);
+                std::array<std::uint8_t,sizeof(payload)+32> packet{};
+                std::copy(payload.begin(),payload.end(),packet.begin());
+                std::copy(mac.begin(),mac.end(),packet.begin()+payload.size());
+                transmit(std::span<const std::uint8_t>(packet));
+            };
+            // The encoding is fixed at publication for the lifetime of this occurrence, including retries.
+            if(wave_spawns::BirthRotation(msg.birth.rotation))sendBirth(wave_spawns::EncodeTransform(msg));
+            else sendBirth(wave_spawns::Encode(msg));
         }
     }
     if(channel.Raw().Fresh(now)){
@@ -192,7 +242,7 @@ template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
     if(live.Fresh(now)&&r97_melee::playerDodges.SupportsAssaultDirector(version)){
         const auto scope=WaveScope(live);
         assault_director::director.Negotiate(scope);
-        assault_director::director.SendPacket(scope,now,sign,transmit);
+        assault_director::director.SendPacket(scope,now,sign,transmit,r97_melee::playerDodges.SupportsWaveTest(version));
         waveMembers.Service(scope,book,now,&waveOrders);
         if(r97_melee::playerDodges.SupportsAssaultMembers(version))waveMembers.SendAudit(scope,now,sign,transmit);
     }
@@ -203,12 +253,17 @@ template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
         return r15_awareness::channel.authority.HostShot(live,version,binding,now);
     });
     const bool ordinary=!native_join::practiceProfile;
-    r97_melee::victimRoots.Send(live,version,now,sign,transmit,true,true,true,true,ordinary,ordinary,ordinary,ordinary,ordinary,ordinary);
+    r97_melee::victimRoots.Send(live,version,now,sign,transmit,true,true,true,true,ordinary,ordinary,ordinary,ordinary,ordinary,ordinary,ordinary);
     if(ordinary)
-        r97_melee::playerDodges.Send<r97_melee::PlayerCatalogue::IncludeBystanderTicket>(live,version,now,sign,transmit,true);
+        r97_melee::playerDodges.Send<r97_melee::PlayerCatalogue::IncludePlayerLayer>(live,version,now,sign,transmit,true);
     else r97_melee::playerDodges.Send<r97_melee::PlayerCatalogue::IncludeBodyPlacement>(live,version,now,sign,transmit,true);
-    if(ordinary&&r97_melee::playerDodges.SupportsBystander(version))
-        bystander::channel.SendFrames(live,version,now,sign,transmit,r97_melee::playerDodges.SupportsBystanderTicket(version));
+    if(ordinary&&r97_melee::playerDodges.SupportsBystander(version)){
+        const bool tickets=r97_melee::playerDodges.SupportsBystanderTicket(version);
+        const bool grabs=r97_melee::playerDodges.SupportsGrabRoots(version);
+        const bool layers=r97_melee::playerDodges.SupportsPlayerLayer(version);
+        bystander::channel.SendFrames(live,version,now,sign,transmit,tickets,grabs,layers);
+        if(grabs)bystander::hostGrabs.SendFrames(live,version,now,sign,transmit,tickets,true,layers);
+    }
     r97_melee::messages.Send(live,version,now,sign,transmit);
     paired_melee::channel.Send(live,version,now,sign,transmit);
     enemy_animation::Send(live,version,now,sign,transmit);

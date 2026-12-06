@@ -1,6 +1,6 @@
 #pragma once
 #include "runner_swing_names.hpp"
-#include "world-sync/native-enemy-candidate-v15/types.hpp"
+#include "lib/enemy/types.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -17,16 +17,16 @@ struct Subject {
     Id hostBoot{}, guestBoot{}, hostId{}, guestId{};
     std::uint32_t run{}, encounter{}, book{};
     std::uint16_t occurrence{};
-    bool host{};
+    bool host{};Id spawner{};
     bool operator==(const Subject&) const = default;
 };
 
 inline std::optional<Subject> Identify(const nr_enemy::Link& link, const nr_enemy::View& v, Id at) {
     if (!link.Fresh(at) || !v.key || v.key.run != link.run || v.key.encounter != link.encounter ||
-        v.key.spawner != runner_swing::Spawner || !v.paired || !v.alive || !v.peerAlive || v.killed || v.peerKilled || v.friendly || !v.peerId)
+        !infected_archetype::Runner(v.key.spawner) || !v.paired || !v.alive || !v.peerAlive || v.killed || v.peerKilled || v.friendly || !v.peerId)
         return {};
     return Subject{link.hostBoot, link.joinBoot, link.host ? v.key.id : v.peerId, link.host ? v.peerId : v.key.id,
-                   v.key.run, v.key.encounter, v.key.book, v.key.occurrence, link.host};
+                   v.key.run, v.key.encounter, v.key.book, v.key.occurrence, link.host,v.key.spawner};
 }
 
 struct Row {
@@ -106,7 +106,7 @@ public:
             if(i) out << ',';
             const auto& s=subjects[i];
             out << "{\"hostBoot\":" << s.hostBoot << ",\"guestBoot\":" << s.guestBoot << ",\"run\":" << s.run
-                << ",\"encounter\":" << s.encounter << ",\"book\":" << s.book << ",\"spawner\":" << runner_swing::Spawner
+                << ",\"encounter\":" << s.encounter << ",\"book\":" << s.book << ",\"spawner\":" << s.spawner
                 << ",\"occurrence\":" << s.occurrence << ",\"hostId\":" << s.hostId << ",\"guestId\":" << s.guestId
                 << ",\"host\":" << (s.host?"true":"false") << '}';
         }

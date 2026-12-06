@@ -1,0 +1,25 @@
+// Verified stock retail ranges for inventory, holster selection and attachment.
+inline constexpr std::array<Target,21> CarryCalls={{
+    {"worn-Lookup",0xbc7ac0,0x98,0xad30af502f6bda21ULL},
+    {"worn-HolsterPoint",0xbc7b60,0x6b,0xbd4450f8fdaa641fULL},
+    {"worn-HolsterPoint",0xbc7bcb,0x132,0xcd591a0b37dace9eULL},
+    {"worn-HolsterPoint",0xbc7cfd,0xaf,0x903d026c3f393e6fULL},
+    {"worn-BuildStow",0x1161f20,0x2a4,0x574c2bc1850a5948ULL},
+    {"worn-ApplyStow",0x1168060,0xdf,0x58d407a3c7bfb55aULL},
+    {"worn-ApplyStow",0x116813f,0x4,0xa597c5cd3f7823a4ULL},
+    {"worn-ApplyStow",0x1168143,0x62,0x3e0181bf4e6d077aULL},
+    {"worn-ApplyStow",0x11681a5,0x16a,0x06d3df03ff56ce74ULL},
+    {"worn-ApplyStow",0x116830f,0x1,0xaf647e4c8602ffd2ULL},
+    {"worn-GetSocket",0x1cd4870,0x99,0xabe32598f004bdf3ULL},
+    {"worn-SelectStow",0xbc2900,0xc1,0x393d7f7b78988108ULL},
+    {"worn-SelectStow",0xbc29c1,0x283,0xfdfd0c731420ae23ULL},
+    {"worn-SelectStow",0xbc2c44,0x21,0x85a4ead3def5c0c1ULL},
+    {"worn-RemoveItem",0xca9f90,0x108,0x601f829a9a33ed46ULL},
+    {"worn-InventoryList",0xbc5b90,0xa8,0x070dbf7f88d3dd2dULL},
+    {"worn-ItemCount",0xab6ed0,0x3,0x7c030c1b0c38f156ULL},
+    {"worn-ItemAt",0xab6d00,0x1a,0x0e2b6ecdd31866a7ULL},
+    {"worn-ItemWeapon",0x1160970,0x2d,0x436f90bb76e6fd03ULL},
+    {"worn-attachment-record",0x15f5610,0xc,0x6a85764a0c550468ULL},
+    {"worn-actor-attachments",0x1b021b0,0x8,0xf77b18d221d0e8a5ULL},
+}};
+inline constexpr Target CarryRemove{"remove-player-weapon",0xca9f90,0x108,0x601f829a9a33ed46ULL};

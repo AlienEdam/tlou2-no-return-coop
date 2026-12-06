@@ -70,6 +70,12 @@ public:
                 "\",\"arrival\":"+std::to_string(r.arrival)+",\"tick\":"+std::to_string(r.tick)+
                 ",\"branch\":"+Quote(r.outcome)+",\"reason\":"+Quote(r.reason)+
                 ",\"startCase\":"+Quote(Start(t.last.branch)?Name(t.last.branch):nullptr);
+            if(t.route){
+                out+=",\"bystanderPlayerAttacks\":"+std::to_string(t.attackMode)+",\"playerRole\":"+
+                     (t.playerRole>=0?std::to_string(t.playerRole):"null")+",\"infectedRole\":"+
+                     (t.playerRole>=0?std::to_string(1-t.playerRole):"null")+",\"route\":"+Quote(t.route)+
+                     ",\"writer\":"+Quote(t.writer?t.writer:"no confirmed stage writer");
+            }
             if(t.orderChecked){
                 out+=",\"receivedPredecessorSerial\":"+std::to_string(t.receivedPredecessorSerial)+
                      ",\"lastReceivedSerial\":"+std::to_string(t.lastReceivedSerial)+

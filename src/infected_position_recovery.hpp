@@ -7,7 +7,7 @@ using namespace runner_guest_position;
 inline constexpr Clock IntervalMs=250, MaxAgeMs=400;
 inline constexpr float MinimumGap=2.f;
 
-inline constexpr bool Supported(Clock spawner){return spawner==runner_swing::Spawner||spawner==stalker_swings::Spawner;}
+inline bool Supported(Clock spawner){return infected_archetype::Runner(spawner)||infected_archetype::Stalker(spawner);}
 
 // One sweep for the guest roster. A new session or a resumed game starts its own clock.
 struct Sweep {
@@ -26,14 +26,17 @@ struct BindingHistory {
     Clock scope{},peer{},hostBoot{},joinBoot{},frame{},since{},sequence{},look{};
     std::uint32_t sourceUs{};
     bool leased{};
+    Clock observedAt{},elapsed{};
+    bool closing{};
     void Observe(const nr_enemy::View& view,const nr_enemy::Binding& b,const nr_enemy::Link& link,
                  Clock version,Clock cycle,Clock now,bool controlled){
         if(cycle!=frame+1||scope!=version||key!=view.key||body!=b||peer!=view.peerId||
            hostBoot!=link.hostBoot||joinBoot!=link.joinBoot||leased!=controlled||now<since){
             key=view.key;body=b;scope=version;peer=view.peerId;hostBoot=link.hostBoot;joinBoot=link.joinBoot;
-            since=now;sequence=look=sourceUs=0;leased=controlled;
+            since=now;sequence=look=sourceUs=0;leased=controlled;observedAt=0;closing=false;
         }
-        frame=cycle;
+        elapsed=observedAt&&now>=observedAt?now-observedAt:16;
+        observedAt=now;frame=cycle;
     }
     bool Accept(const nr_enemy::Sample& sample,Clock now){
         if(!since||sample.received<since||sample.age>sample.received-since||sample.sequence<sequence||
@@ -56,16 +59,20 @@ template<class Read,class Latest,class Write,class Uptime>
 Result Check(BindingHistory& history,const MotionRead& motion,const nr_enemy::Link& link,const nr_enemy::Key& key,
              Read read,Latest latest,Write write,Uptime uptime){
     Result r{};
+    const bool continuing=std::exchange(history.closing,false);
     if(!Supported(key.spawner)||history.key!=key||!history.body||!motion.CurrentInEncounter(link,key,motion.at,MaxAgeMs)||
        !history.Accept(*motion.sample,motion.at))return r;
     r.host=ToPose(motion.sample->pose);
     r.stage=read(r.before);
     // The reference stalkers were all out of melee. Leave their active actions in native control.
-    if(r.stage==Action::Engaged||(key.spawner==stalker_swings::Spawner&&r.stage==Action::Swing)){
+    if(r.stage==Action::Engaged||(infected_archetype::Stalker(key.spawner)&&r.stage==Action::Swing)){
         r.decision=Decision::Protected;return r;
     }
     if(r.stage==Action::Unreadable||!nr_enemy::pose::Finite(r.before)){r.decision=Decision::Unreadable;return r;}
-    if(enemy_roots::Distance(r.before,r.host)<MinimumGap){r.decision=Decision::Near;return r;}
+    const bool stalker=infected_archetype::Stalker(key.spawner);
+    const auto gap=enemy_roots::Distance(r.before,r.host);
+    const float tolerance=stalker&&continuing ? .01f : MinimumGap;
+    if(gap<tolerance){r.decision=Decision::Near;return r;}
     r.decision=Decision::Changed;
     Pose current{};
     if(read(current)!=r.stage||current.position!=r.before.position||current.rotation!=r.before.rotation||
@@ -73,7 +80,11 @@ Result Check(BindingHistory& history,const MotionRead& motion,const nr_enemy::Li
     const auto now=uptime();
     if(!motion.CurrentInEncounter(link,key,now,MaxAgeMs))return r;
     r.age=motion.sample->age+now-motion.sample->received;
-    if(write(r.host,r.after))r.decision=Decision::Recovered;
+    const auto destination=stalker?enemy_roots::Approach(r.before,r.host,history.elapsed):r.host;
+    if(write(destination,r.after)){
+        r.decision=Decision::Recovered;
+        history.closing=stalker&&enemy_roots::Distance(r.after,r.host)>=.01f;
+    }
     return r;
 }
 } // namespace standalone::infected_recovery

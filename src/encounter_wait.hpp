@@ -1,6 +1,6 @@
 #pragma once
-#include "run-join/native-encounter-join/join_core.hpp"
-#include "native-join-run/shared.hpp"
+#include "lib/run-join/encounter-join/join_core.hpp"
+#include "lib/join-run/shared.hpp"
 #include <sstream>
 
 namespace standalone::entry_wait {

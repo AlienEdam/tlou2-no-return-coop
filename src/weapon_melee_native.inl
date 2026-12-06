@@ -23,8 +23,9 @@ struct NativeWeaponFrame {
     }
     void RunMeasured(EffectiveContact& probe,NpcResponse next,void* scratch,std::uintptr_t a,std::uintptr_t b){
         auto* old=currentEffective;currentEffective=&probe;
+        auto* priorWitness=clicker_reaction::observing;clicker_reaction::observing=probe.reaction.body?&probe.reaction:nullptr;
         __try{Run(next,scratch,a,b);}
-        __finally{currentEffective=old;}
+        __finally{currentEffective=old;clicker_reaction::observing=priorWitness;}
     }
 };
 inline bool ReportGuestWeapon(ProtectedCopies& owners,hits::Channel& stream,hits::Scope scope,native::Handle seat,
@@ -64,12 +65,16 @@ inline bool MeasuredResponse(ProtectedCopies& owners,hits::Channel& stream,hits:
     auto* parent=currentEffective;
     BulletObservation observation;
     if(cause==hits::Cause::MeasuredBullet)observation=ReadNpcBullet(event);
+    std::optional<std::array<float,4>> point=observation.point;
+    if(cause==hits::Cause::MeasuredMelee){hits::MeleeImpact impact{};float amount{};
+        if(ReadWeaponMelee(event,amount,impact))point=impact.worldPoint;}
     if(parent&&parent->scope==scope&&parent->copy.key==copy.key&&parent->local==player&&parent->component==copy.component&&
        parent->nativeEvent==event&&(parent->Measuring()||parent->bulletSerial)){
         // The enclosing hit will read health after both native callbacks return.
         if(parent->bulletSerial)parent->unknownReaction=true;
         if(cause==hits::Cause::MeasuredMelee)parent->meleeResponseSeen=true;
         parent->measuredWrite=true;parent->responseZone=observation.zone;parent->response=observation;
+        if(point)parent->MeasureImpact(*point);
         NativeWeaponFrame frame{victim,event,copy.component};
         SetLastError(saved);frame.Run(next,scratch,a,b);return true;
     }
@@ -78,6 +83,7 @@ inline bool MeasuredResponse(ProtectedCopies& owners,hits::Channel& stream,hits:
     // This call is the local attacker's actual NPC response. Some responses update HP
     // inside the method without passing through either outer health hook.
     probe.measuredCause=cause;probe.nativeEvent=event;probe.measuredWrite=true;
+    if(point)probe.MeasureImpact(*point);
     probe.responseZone=observation.zone;probe.response=observation;native::Read(event+0x20,probe.weapon);native::Read(event+0x40,probe.rawAmount);
     probe.ObserveMelee(now);
     NativeWeaponFrame frame{victim,event,probe.component};
@@ -101,7 +107,7 @@ inline bool AttachGuestBullet(ProtectedCopies& owners,hits::Channel& stream,hits
     const auto serial=parent&&parent->scope==scope&&parent->bulletEvent==event&&parent->local==local&&
         parent->copy.key==copy.key&&parent->component==hp?parent->bulletSerial:0;
     const bool attached=stream.AttachBullet(scope,copy.Target(),BulletOwner(copy,local),amount,shot,now,serial);
-    if(attached&&serial&&shot.world){parent->responseZone=shot.world->zone;parent->response=ReadNpcBullet(event);}
+    if(attached&&serial&&shot.world){parent->responseZone=shot.world->zone;parent->response=ReadNpcBullet(event);parent->MeasureImpact(shot.world->point);}
     return attached;
 }
 // A constructor claim that lost combat binding is still an ordinary NPC on P2.
@@ -152,6 +158,10 @@ inline void WeaponResponse(NpcResponse next,void* victim,void* event,void* scrat
         },true);
         return;
     }else if(guest&&ReadWeaponMelee(e,amount,impact)&&!(practice::ActiveRoom()&&Identify(v).id==practice::RunnerId())){
+        const auto& point=impact.worldPoint;const auto& direction=impact.direction;
+        melee_trace::CurrentData(melee_trace::InfectedResponse,melee_trace::Detail,33,{impact.weapon,
+            melee_trace::Bits(point[0],point[1]),melee_trace::Bits(point[2],direction[0]),
+            melee_trace::Bits(direction[1],direction[2]),melee_trace::Bits(amount)});
         const auto scope=ContactScope(e,v,now);
         const auto link=enemies::CurrentLink();
         if(!link.host&&link.Fresh(now)&&Scope(link)==scope&&
@@ -180,11 +190,21 @@ inline void WeaponResponse(NpcResponse next,void* victim,void* event,void* scrat
     }
     SetLastError(saved);next(victim,event,scratch,a,b);
 }
-inline void __fastcall HumanResponse(void* v,void* e,void* out,std::uintptr_t a,std::uintptr_t b){
+inline void HumanResponseImplementation(void* v,void* e,void* out,std::uintptr_t a,std::uintptr_t b){
     WeaponResponse(originalHumanResponse,v,e,out,a,b);
 }
-inline void __fastcall InfectedResponse(void* v,void* e,void* out,std::uintptr_t a,std::uintptr_t b){
+inline void __fastcall HumanResponse(void* v,void* e,void* out,std::uintptr_t a,std::uintptr_t b){
+    namespace mt=::standalone::melee_trace;
+    mt::Call edge(mt::BaseResponse,mt::Word(v),mt::Word(e),mt::Word(out),a,_ReturnAddress(),-1);
+    HumanResponseImplementation(v,e,out,a,b);
+}
+inline void InfectedResponseImplementation(void* v,void* e,void* out,std::uintptr_t a,std::uintptr_t b){
     WeaponResponse(originalInfectedResponse,v,e,out,a,b);
+}
+inline void __fastcall InfectedResponse(void* v,void* e,void* out,std::uintptr_t a,std::uintptr_t b){
+    namespace mt=::standalone::melee_trace;
+    mt::Call edge(mt::InfectedResponse,mt::Word(v),mt::Word(e),mt::Word(out),a,_ReturnAddress(),-1);
+    InfectedResponseImplementation(v,e,out,a,b);
 }
 inline bool InstallWeaponMelee(std::uintptr_t base){
     using encounter_start_pin::Target;

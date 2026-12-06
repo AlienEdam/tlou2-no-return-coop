@@ -1,9 +1,9 @@
 #pragma once
 #include "player_shot_events.hpp"
-#include "r15_audio.hpp"
-#include "world-sync/native-enemy-candidate-v15/pose_wire.hpp"
-#include "../method6/src/online-multiplayer/world-sync/native-enemy-candidate-v15/player_feedback_pins.hpp"
-#include <MinHook.h>
+#include "audio.hpp"
+#include "lib/enemy/pose_wire.hpp"
+#include "lib/method6/enemy/player_feedback_pins.hpp"
+#include "third_party/minhook/include/MinHook.h"
 #include <bit>
 #include <string>
 

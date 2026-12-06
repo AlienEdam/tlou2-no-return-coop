@@ -1,6 +1,6 @@
 #pragma once
 #include "player_throw_impact.hpp"
-#include "world-sync/native-enemy-candidate-v15/native.hpp"
+#include "lib/enemy/native.hpp"
 
 namespace standalone::player_throw_disposal {
 using Id=std::uint64_t;

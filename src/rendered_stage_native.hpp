@@ -128,8 +128,16 @@ inline bool SampleStage(const Request& req,Sample& out,mem::Handle evaluated){
             const auto paired=mem::Resolve(partnerHandle);
             if(paired&&(s.playerChannel?paired==player:(paired==a||paired==b))){
                 const auto other=player_dodge::StageController(guest_combat::Identify(paired),paired);
+                out.tracedParticipant=paired;
                 out.nativePair=other&&other->instance&&(action->name==s.move||other->name==s.move)&&
                     (*action==*other||(action->lineage.Valid()&&action->lineage==other->lineage));
+                if(out.nativePair&&melee_trace::memory.load()){
+                    for(const auto* accepted:{&*action,&*other})
+                        melee_trace::Edge(melee_trace::Binding,15,0,0,{s.wire,s.episode,accepted->instance,accepted->generation,s.playerChannel},s.scope);
+                    for(unsigned role=0;role<2;++role)
+                        melee_trace::Edge(melee_trace::Binding,roles[role]==target?1:0,0,0,
+                            {roles[role]==target?npc.actor:paired,0,roles[role].slot,roles[role].generation,0},s.scope);
+                }
             }
         }
     }
@@ -146,10 +154,28 @@ inline Id RenderFrame(){
     std::uintptr_t manager{};Id frame{};
     return mem::Read(mem::game+0x4250bb0+sizeof(void*),manager)&&manager&&mem::Read(manager+0x48,frame)?frame:0;
 }
+inline void OrdinaryWrite(unsigned role,std::uintptr_t actor,const bystander::Pose& pose,const char* writer){
+    const auto who=guest_combat::Identify(actor);const auto scope=enemies::scopeVersion.load();
+    if(!who.id||!who.Matches(actor)||!native_join::shared.actorAllowed||!enemies::worldActive)return;
+    if(role==1){
+        const auto action=player_dodge::StageController(who,actor);
+        if(!action||action->instance||bystander::Enemy(actor))return;
+    }
+    bystander::evidence::journal.Ordinary(scope,role,{actor,who.id,who.handle.slot,who.handle.generation},RenderFrame(),pose,writer);
+}
 inline void AfterPairPass(unsigned role,std::uintptr_t actor,Id now){
     auto& log=bystander::evidence::journal;
     if(!log.Wants(role)||!actor||!native_join::shared.actorAllowed.load())return;
     const auto scope=enemies::scopeVersion.load(),frame=RenderFrame();
+    // r217 (GOAL 59): animation jobs also run for weapons and props. Only a character body
+    // reaches the native action reads: role 0 is a player seat (AfterSeat), role 1 an NPC.
+    if(bystander::WantsOrdinary(role)&&(role==0?actor==mem::Player(0):!bystander::Enemy(actor)&&enemy_animation::Family(actor)!=0)){
+        const auto who=guest_combat::Identify(actor);
+        const auto native=player_dodge::StageController(who,actor);bystander::Pose shown{};
+        if(native&&!native->instance&&bystander::native::Displayed(who,actor,shown)&&bystander::native::ownerBodies[role].load()!=actor&&
+           player_dodge::StageController(who,actor)==native&&frame==RenderFrame())
+            log.Ordinary(scope,role,{actor,who.id,who.handle.slot,who.handle.generation},frame,shown,"owner native ordinary evaluation");
+    }
     log.After(scope,now,frame,role,actor,[&](const bystander::evidence::Body& b,tw_trace::Pose& out){
         const Binding binding{actor,b.slot,b.generation};
         if(!Current(binding,b.id))return false;
@@ -158,6 +184,47 @@ inline void AfterPairPass(unsigned role,std::uintptr_t actor,Id now){
             mem::Read(actor+0x1c0,again)&&again==rig&&Current(binding,b.id)&&frame==RenderFrame()&&
             scope==enemies::scopeVersion.load()&&native_join::shared.actorAllowed.load();
     });
+}
+inline void ProbeWriter(ordinary_transition::WriterBracket& bracket,bool after){
+    if(!enemies::worldActive||native_join::practiceProfile)return;
+    auto& w=bracket.sample;auto& a=bracket.identity;
+    const auto scope=enemies::scopeVersion.load();
+    if(!after){
+        a=ordinary_transition::journal.Retained(scope,w.actor);
+        if(!a.id)return;
+        bracket.open=ordinary_transition::journal.OpenGap(scope,w.actor,a.id,a.generation);
+        if(!bracket.open)return;
+        w.caller=w.caller>=mem::game&&w.caller-mem::game<0x4000000?w.caller-mem::game:0;
+    }
+    const Binding binding{w.actor,a.nativeHandle,a.generation};Id look{};
+    if(a.key.scope!=scope||!Current(binding,a.id)||!mem::Read(w.actor+0x180,look)||look!=a.look){bracket.open=0;return;}
+    tw_trace::Pose body{},rig{};
+    const auto frame=RenderFrame();
+    if(animation::TraceBody(w.actor,body))(after?w.bodyAfter:w.bodyBefore)=ordinary_transition::Position(body.position);
+    if(animation::TraceSkeleton(w.actor,rig))(after?w.rigAfter:w.rigBefore)=ordinary_transition::Position(rig.position);
+    if(!Current(binding,a.id)||frame!=RenderFrame()||scope!=enemies::scopeVersion.load()){bracket.open=0;return;}
+    if(after){w.tick=GetTickCount64();w.frame=frame;ordinary_transition::journal.Writer(a,bracket.open,w);}
+}
+using TransformWriter=std::uintptr_t(__fastcall*)(std::uintptr_t,const void*);
+inline std::array<TransformWriter,std::size(tw_player_root_commit::Writers)> stockTransform{};
+template<unsigned I> inline std::uintptr_t __fastcall Transform(std::uintptr_t actor,const void* value){
+    const auto* label=I==0&&ordinary_transition::ordinaryFrameSetter?"ordinary frame object locator":tw_player_root_commit::Writers[I].name;
+    ordinary_transition::WriterBracket bracket(actor,label,reinterpret_cast<std::uintptr_t>(_ReturnAddress()));
+    if constexpr(I==1){
+        melee_trace::Call edge(melee_trace::World,actor,melee_trace::Word(value),0,0,_ReturnAddress());
+        return edge.Result(stockTransform[I](actor,value));
+    }
+    return stockTransform[I](actor,value);
+}
+using TeleportFn=std::uint64_t*(__fastcall*)(std::uint64_t*,std::uint64_t,const std::uint64_t*,void*);
+inline TeleportFn stockTeleport{};
+inline std::uint64_t* __fastcall Teleport(std::uint64_t* result,std::uint64_t count,const std::uint64_t* args,void* context){
+    const auto error=GetLastError();Id id{};
+    if(count>=2&&args&&enemies::worldActive&&!native_join::practiceProfile)mem::Read(reinterpret_cast<Id>(args),id);
+    const auto watched=ordinary_transition::journal.ById(enemies::scopeVersion.load(),id);
+    SetLastError(error);
+    ordinary_transition::WriterBracket bracket(watched.actor,"npc-teleport-to",reinterpret_cast<std::uintptr_t>(_ReturnAddress()));
+    return stockTeleport(result,count,args,context);
 }
 inline void OrdinaryPoseBoundary(void* data,unsigned pass){
     if(!data||!enemies::worldActive||native_join::practiceProfile)return;
@@ -168,27 +235,91 @@ inline void OrdinaryPoseBoundary(void* data,unsigned pass){
     if(!retained.id||retained.nativeHandle!=h.slot||retained.generation!=h.generation||
        !mem::Read(actor+0xc0,id)||id!=retained.id||!mem::Read(actor+0x180,look)||look!=retained.look)return;
     const auto frame=RenderFrame();tw_trace::Pose rig{};
+    if(pass==0)ordinary_transition::journal.BeginJob(scope,actor,id,h.generation,frame);
     if(frame&&animation::TraceSkeleton(actor,rig)&&Current({actor,h.slot,h.generation},id)&&mem::Read(actor+0x180,look)&&look==retained.look&&
        scope==enemies::scopeVersion.load()&&frame==RenderFrame())
         ordinary_transition::journal.PosePass(scope,actor,id,h.generation,frame,pass,ordinary_transition::Position(rig.position));
 }
 inline void ObserveOrdinary(mem::Handle h){
-    if(enemy_animation::host||!enemies::worldActive||!h.slot||!h.generation)return;
+    if(!enemies::worldActive||!h.slot||!h.generation)return;
     const auto actor=mem::Resolve(h);Id id{};const auto scope=enemies::scopeVersion.load();
     if(!actor||!mem::Read(actor+0xc0,id)||!ordinary_transition::journal.Watching(scope,actor,h.slot,h.generation,id))return;
     const auto frame=RenderFrame();if(!frame)return;
     tw_trace::Pose body{},rig{};
     const bool b=animation::TraceBody(actor,body),r=animation::TraceSkeleton(actor,rig);
     if(frame!=RenderFrame()||scope!=enemies::scopeVersion.load()||!Current({actor,h.slot,h.generation},id))return;
-    if(b&&r)enemies::ObserveReturn(actor,h.slot,h.generation,id,scope,frame,body,rig);
+    if(r)melee_trace::ExistingDraw(1,scope,actor,id,h.generation,frame,rig,GetTickCount64());
+    if(b&&r&&!enemy_animation::host)enemies::ObserveReturn(actor,h.slot,h.generation,id,scope,frame,body,rig);
     using namespace ordinary_transition;
     ordinary_transition::journal.Post(scope,actor,id,h.generation,frame,b?std::optional{Position(body.position)}:std::nullopt,
         r?std::optional{Position(rig.position)}:std::nullopt);
 }
+// Read evaluated core-local transforms. World and root motion do not enter the fingerprint.
+inline Id CorePoseFingerprint(Id actor){
+    namespace mt=melee_trace;
+    Id instance{},resource{},hier{},locals{},again{};unsigned bones{},offset{};std::uint16_t core{};
+    if(!mt::Argument(actor+0x1c0,instance)||!instance||!mt::Argument(instance+0x28,resource)||!resource||
+       !mt::Argument(resource+0x48,bones)||!bones||bones>animation::MaxBones||
+       !mt::Argument(resource+0x50,hier)||!hier||!mt::Argument(instance+0xd8,again)||again!=hier||
+       !mt::Argument(hier+0x2c,offset)||!offset||offset>=0x1000000||
+       !mt::Argument(hier+offset+0x12,core)||core<2||core>bones||
+       !mt::Argument(instance+0xe0,locals)||!locals)return 0;
+    Id hash=14695981039346656037ull;
+    for(unsigned joint=1;joint<core;++joint){
+        animation::Bone local{};
+        if(!mt::Argument(locals+joint*sizeof(local),local))return 0;
+        for(unsigned lane=0;lane<local.size();++lane){
+            if(lane==3||lane==11)continue;
+            const auto value=local[lane];if(!std::isfinite(value))return 0;
+            hash=(hash^std::bit_cast<std::uint32_t>(value))*1099511628211ull;
+        }
+    }
+    return mt::Argument(actor+0x1c0,again)&&again==instance&&mt::Argument(instance+0xe0,again)&&again==locals&&
+           mt::Argument(instance+0x28,again)&&again==resource?hash:0;
+}
+// Reuse the established post-pass skeleton reader on the validated signed handle.
+inline void TraceWindowPost(unsigned role,Id actor,mem::Handle job,Id now){
+    namespace mt=melee_trace;
+    if(!mt::memory.load(std::memory_order_relaxed))return;
+    mt::View v{};auto& watch=mt::windows[role];
+    if(!watch.Get(v)||v.key.scope!=mt::currentScope.load()||now<v.start||now>v.through||!v.slot)return;
+    if(role==1){if(job.slot!=v.slot||job.generation!=v.generation)return;actor=v.actor;}
+    if(actor!=v.actor||!mt::MaySample())return;
+    mt::Charge charge(mt::frames.load());mt::ErrorState keep;
+    auto valid=[&]{
+        Id body{},slot{},entity{};unsigned generation{};
+        return mt::Argument(v.slot+8,body)&&body==actor&&mt::Argument(actor+0x80,slot)&&slot==v.slot&&
+            mt::Argument(actor+0x94,generation)&&generation==v.generation&&mt::Argument(actor+0xc0,entity)&&entity==v.id;
+    };
+    auto render=[&]{
+        Id manager{},frame{};return mt::Argument(mem::game+0x4250bb0+sizeof(void*),manager)&&manager&&
+            mt::Argument(manager+0x48,frame)?frame:Id{};
+    };
+    if(!valid())return;
+    const auto frame=render();if(!frame)return;
+    if(v.observer&&(v.mask&mt::Evaluated)&&!(v.mask&(mt::Last|mt::Remove|mt::OrdinaryDraw))&&
+       watch.poseRender.exchange(frame)!=frame){
+        const auto hash=CorePoseFingerprint(actor);
+        mt::View live{};
+        if(hash&&frame==render()&&valid()&&watch.Get(live)&&live.key.scope==v.key.scope&&
+           live.key.ticket==v.key.ticket&&live.key.wire==v.key.wire&&live.clip==v.clip&&live.mask==v.mask&&live.observer){
+            const auto& k=v.key;
+            evaluated_pose_runs::journal.Draw({k.scope,k.wire,k.ticket,k.stage,k.move,k.spawner,k.ordinal,k.host,k.guest,
+                v.id,v.generation,v.clip,static_cast<unsigned>(k.channel),role},frame,now,
+                std::bit_cast<float>(static_cast<mt::D>(v.phaseWeight)),hash);
+        }
+    }
+    if(frame==watch.lastRender.load())return;
+    const auto ordinary=watch.firstOrdinary.load();if((v.mask&mt::OrdinaryDraw)&&ordinary&&frame>ordinary+2)return;
+    tw_movement::Locator pose{};
+    if(animation::TraceSkeletonWith(actor,pose,[](auto address,auto& value){return mt::Argument(address,value);})&&
+       frame==render()&&valid())
+        mt::ExistingDraw(role,v.key.scope,actor,v.id,static_cast<unsigned>(v.generation),frame,pose,now);
+}
 inline void AfterJob(void* data){
     const auto now=GetTickCount64();
     if(bystander::evidence::journal.Wants(1))AfterPairPass(1,mem::Resolve(Job(data)),now);
-    if(!enemy_animation::host)ObserveOrdinary(Job(data));
+    const auto postJob=Job(data);TraceWindowPost(1,0,postJob,now);ObserveOrdinary(postJob);
     if(!journal.Hot(now))return;
     const auto h=Job(data);const auto actor=mem::Resolve(h);
     Id id{};if(!actor||enemy_animation::Family(actor)!=1||!mem::Read(actor+0xc0,id)||!id)return;
@@ -196,9 +327,62 @@ inline void AfterJob(void* data){
     journal.Observe(enemies::scopeVersion.load(),now,Pass::Infected,[&](const Stage& s){return id==(host?s.host:s.guest);},
         [&](const auto& r,Sample& sample){return SampleStage(r,sample,h);});
 }
+// A scripted locator places the player body. An authored grab layer can still
+// evaluate its skeleton against a different world reference in the same frame.
+inline void PlaceGrabPartnerRig(std::uintptr_t actor,Id now){
+    namespace by=bystander;
+    namespace anim=animation;
+    if(!actor)return;
+    const auto grab=by::leasedCopy.load(std::memory_order_acquire)==actor?by::drawing.load():nullptr;
+    const bool authored=grab&&by::HasGrabRig(*grab,actor,now);
+    const auto returned=authored?std::nullopt:by::handbacks.GrabReturn(actor,now);
+    if(!authored&&!returned)return;
+    const auto seats=anim::publishedBinding.load();
+    const auto current=[&]{
+        Id id{};
+        if(!seats||seats!=anim::publishedBinding.load()||!native_join::shared.actorAllowed.load()||!mem::Read(actor+0xc0,id))return false;
+        const auto at=GetTickCount64();
+        if(authored)return grab==by::drawing.load()&&by::HasGrabRig(*grab,actor,at)&&seats->partner==grab->playerHandle&&
+            by::Copy(actor)&&id==grab->copyId;
+        return id==returned->entity&&seats->partner==returned->handle&&mem::Seat(1)==returned->handle&&
+            mem::Resolve(returned->handle)==actor&&mem::Player(0)!=actor&&tw_player_root_owner::AliveAtFrame(actor,returned->handle)&&
+            tw_player_root_owner::StillOrdinary(actor,at)&&!by::Copy(actor)&&by::handbacks.GrabReturn(actor,at)==returned;
+    };
+    std::unique_lock lock(anim::renderLock,std::try_to_lock);
+    if(!lock||!current()){++by::grabRigMissed;return;}
+    const auto local=mem::Resolve(seats->local);
+    anim::Layout layout{};
+    anim::Matrix original{},corrected{};
+    player_math::Pose before{};
+    if(!anim::PrivateRig(*seats,local,actor,now,layout)||layout.rig.look!=seats->look||
+       !mem::Read(layout.instance+0x40,original)||!anim::ValidRoot(original)||!player_math::RigidRoot(original,before)){
+        ++by::grabRigMissed;return;
+    }
+    const auto basis=pair_alignment::FromNative(before.position,before.rotation);
+    const auto& desired=authored?*grab->grabbedPlayerRig:returned->pose;
+    if(pair_alignment::SamePlayerPose(basis,desired)){++by::grabRigMatched;return;}
+    const auto sameLayout=[&]{
+        anim::Layout check{};
+        return anim::publishedBinding.load()==seats&&anim::PrivateRig(*seats,local,actor,GetTickCount64(),check)&&check==layout;
+    };
+    if(!victim_root::Rebase(original,basis,desired,corrected)||!sameLayout()||!current()){
+        ++by::grabRigMissed;return;
+    }
+    const victim_root::Buffers buffers{layout.instance,layout.worldMask,layout.rig.total,layout.rig.core};
+    const auto solve=reinterpret_cast<victim_root::GetJoint>(mem::game+retail::worldJoint);
+    if(victim_root::Replace<anim::MaxBones>(buffers,original,corrected,solve)&&current()){
+        ++by::grabRigCorrected;return;
+    }
+    // An overlapping stage may retire during a joint evaluation. Restore only
+    // this exact matrix while both storage ranges still belong to these seats.
+    if(sameLayout())victim_root::Replace<anim::MaxBones>(buffers,corrected,original,solve);
+    ++by::grabRigMissed;
+}
 inline void AfterSeat(std::uintptr_t actor,bool physical){
     const auto now=GetTickCount64();
-    if(bystander::evidence::journal.Wants(0)&&physical!=enemy_animation::host.load()&&actor==mem::Player(physical?0:1))
+    if(!physical)PlaceGrabPartnerRig(actor,now);
+    if(physical!=enemy_animation::host.load())TraceWindowPost(0,actor,{},now);
+    if(bystander::evidence::journal.Wants(0)&&actor==mem::Player(physical?0:1))
         AfterPairPass(0,actor,now);
     if(!journal.Hot(now)||!actor||mem::Player(physical?0:1)!=actor)return;
     journal.Observe(enemies::scopeVersion.load(),now,physical?Pass::Physical:Pass::Partner,[](const Stage&){return true;},
@@ -218,10 +402,33 @@ inline std::uint64_t __fastcall AroundJob(unsigned type,void* data,bool flag){
     animation::copy_evaluation::End(entry.actor?entry:job.writtenCopy,type);
     SetLastError(after);return result;
 }
-template<class Hook> bool Prepare(std::uintptr_t base,Hook hook){
+extern "C" void NR_SelectPinnedLocalLocator(const void* entry);
+template<class Hook> bool Prepare(std::uintptr_t base,bool practice,Hook hook){
     for(const auto& pin:Pins)if(!tw_player_inputs::detail::Matches(base,pin))return false;
     if(!hook(0xd6eac0,&Visible,stockSetVisible)||
        !hook(0xdb7fa0,&animation::copy_evaluation::LocatorChanged,animation::copy_evaluation::stockChanged))return false;
+    if(!practice){
+        constexpr TransformWriter callbacks[]{Transform<0>,Transform<1>,Transform<2>,Transform<3>,Transform<4>,Transform<5>,Transform<6>};
+        static_assert(std::size(callbacks)==std::size(tw_player_root_commit::Writers));
+        for(unsigned i=0;i<std::size(callbacks);++i){
+            const auto& pin=tw_player_root_commit::Writers[i];
+            if(!tw_player_inputs::detail::Matches(base,pin))return false;
+            const bool local=i==2||i==4||i==6;
+            const auto entry=base+pin.rva;
+            if(local)NR_SelectPinnedLocalLocator(reinterpret_cast<const void*>(entry));
+            const bool created=hook(pin.rva,callbacks[i],stockTransform[i]);
+            if(local)NR_SelectPinnedLocalLocator(nullptr);
+            if(!created)return false;
+            if(local){
+                std::array<std::uint8_t,12> original{},copied{};
+                if(!mem::ReadBytes(entry,original.data(),original.size())||
+                   !mem::ReadBytes(reinterpret_cast<std::uintptr_t>(stockTransform[i]),copied.data(),copied.size())||copied!=original)return false;
+            }
+        }
+        if(!enemies::Matches(base,enemies::ep::TeleportTo)||!hook(enemies::ep::TeleportTo.rva,&Teleport,stockTeleport))return false;
+        ordinary_transition::WriterBracket::probe=&ProbeWriter;
+    }
+    bystander::observeOrdinary=&OrdinaryWrite;
     ordinary_transition::frameClock=&RenderFrame;
     enemy_animation::ordinaryPoseBoundary=&OrdinaryPoseBoundary;
     animation::stageAfterAttachment=&AfterSeat;enemy_animation::stageAfterJob=&AfterJob;enemy_animation::observeJob=&AroundJob;

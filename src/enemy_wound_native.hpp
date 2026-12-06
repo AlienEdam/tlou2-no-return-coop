@@ -1,0 +1,302 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+#include "enemy_wound_native_fields.hpp"
+#include "enemy_wound_native_pins.hpp"
+#include "enemy_wound_blood_scope.hpp"
+#include "enemy_wound_wire.hpp"
+#include "player_shot_surface_fields.hpp"
+#include "host_hit_writes.hpp"
+#include "audio_identity.hpp"
+#include "lib/join-run/body.hpp"
+#include "tw_player_locator.hpp"
+#include "enemy_animation.hpp"
+#include <intrin.h>
+#include "third_party/minhook/include/MinHook.h"
+
+namespace standalone::enemy_wound_native {
+namespace ident=r15_audio::identity;
+using Ptr=std::uintptr_t;
+using Decision=enemy_wounds::Decision;
+inline constexpr Ptr Select=0x3c1340,Describe=0x3bca40,Apply=0x3be960,ApplyNamed=0x3c1c90;
+inline constexpr Ptr FromAttack=0x3eefd5,FromSelection=0x3be82c,FromNamed=0x3c201f,PairLookup=0x13b9520;
+using SelectFn=Ptr(__fastcall*)(Ptr,Ptr,Ptr);
+using DescribeFn=bool(__fastcall*)(Id,Ptr,Ptr,Ptr,Ptr,std::uint8_t,std::uint8_t);
+using ApplyFn=Ptr(__fastcall*)(Ptr,Ptr,Ptr,std::uint8_t,Ptr,std::uint8_t,Ptr);
+using NamedFn=void(__fastcall*)(Id,Ptr,std::uint8_t,Ptr,Ptr,std::uint8_t,Ptr,std::uint8_t);
+using PairFn=Ptr(__fastcall*)(Id,Id);
+inline SelectFn selectOriginal{};
+inline DescribeFn describeOriginal{};
+inline ApplyFn applyOriginal{};
+inline PairFn lookupOriginal{};
+inline Ptr image{};
+inline std::atomic<Id> captured{},reconciled{},unresolved{},mismatches{},nativeFaults{},suppressed{},seenAppearance{},appearanceEpoch{};
+
+struct Prepared {Ptr asset{};Id name{},table{};std::uint8_t flags{};};
+struct Owner {
+    Ptr actor{},shooter{},hit{};
+    Fields input{};
+    std::array<Prepared,64> names{};
+    unsigned count{};
+    void Remember(Ptr candidate,Id name,Id table=0,std::uint8_t flags=0){
+        if(!candidate||!name)return;
+        for(unsigned i=0;i<count;++i)if(names[i].asset==candidate&&names[i].name==name&&
+            (!table||!names[i].table||names[i].table==table)){if(table)names[i].table=table;else names[i].flags=flags;return;}
+        if(count<names.size())names[count++]={candidate,name,table,flags};
+    }
+    Prepared Lookup(Ptr candidate,Id sourceTable)const{
+        Prepared found{};
+        for(unsigned i=0;i<count;++i){
+            auto item=names[i];
+            if(item.asset!=candidate||(sourceTable&&item.table&&item.table!=sourceTable))continue;
+            if(sourceTable)item.table=sourceTable;
+            if(!item.table)continue;
+            if(found.asset&&(found.name!=item.name||found.table!=item.table))return {};
+            found=item;
+        }
+        return found;
+    }
+};
+struct Peer {
+    Ptr actor{},asset{},attack{};
+    const Fields* fields{};
+    bool inside{},entered{},matched{},applied{};
+    Id finalEpoch{};
+};
+inline thread_local Owner* observing{};
+inline thread_local Peer* receiving{};
+template<class T> struct Scope {
+    T*& slot;T* prior;
+    Scope(T*& dest,T* value):slot(dest),prior(dest){slot=value;}
+    ~Scope(){slot=prior;}
+};
+
+inline Ptr TypedAsset(Id name,Id table){
+    if(!lookupOriginal||!name||!table)return 0;
+    __try{return lookupOriginal(name,table);}
+    __except(NR_FREEZE_FILTER(153,EXCEPTION_EXECUTE_HANDLER)){++nativeFaults;return 0;}
+}
+inline Id AssetJoint(Ptr definition){
+    unsigned count{};Id region{};
+    if(!definition||!ident::Read(definition+8,count)||!ident::Read(definition+0x10,region))return 0;
+    if(!count)return 0xe5986422566daccfULL;    // stock primary head target
+    return region?region:0x48372f989dc9d75aULL; // stock fallback at 3bebf8
+}
+inline bool ReadPose(Ptr actor,Pose& pose){
+    using Read=native_join::Body*(__fastcall*)(Ptr,native_join::Body*);
+    alignas(16) native_join::Body body{};
+    if(!image||!actor||!enemy_animation::RootParentReadable(actor,image+0x8f0b080))return false;
+    __try{
+        if(reinterpret_cast<Read>(image+0x133db30)(actor+0x100,&body)!=&body||!native_join::ValidBody(body))return false;
+        std::copy_n(body.v.begin(),4,pose.position.begin());std::copy_n(body.v.begin()+4,4,pose.rotation.begin());
+        return Usable(pose);
+    }__except(NR_FREEZE_FILTER(153,EXCEPTION_EXECUTE_HANDLER)){++nativeFaults;return false;}
+}
+inline Ptr Empty(Ptr out){
+    // Retail's "no gore" result is 0x48 bytes. It is separate from Attack damage and the AI response.
+    if(out)std::memset(reinterpret_cast<void*>(out),0,0x48);
+    return out;
+}
+inline bool MeasuredFirearm(Ptr hit,Id& weapon){
+    unsigned type{};return hit&&ident::Read(hit+0x18,type)&&type==0&&ident::Read(hit+0x20,weapon)&&player_shot_surface::Firearm(weapon);
+}
+inline bool MatchingReplayComponent(Ptr component,Ptr victim){
+    Ptr live{};return component&&victim&&ident::Read(victim+0x610,live)&&live==component;
+}
+inline bool MirroredFirearm(bool negotiated,Ptr component,Ptr victim,ident::Body source,ident::Body remote){
+    return negotiated&&source&&source==remote&&MatchingReplayComponent(component,victim);
+}
+inline Ptr __fastcall SelectHook(Ptr out,Ptr hit,Ptr actor){
+    const auto caller=reinterpret_cast<Ptr>(_ReturnAddress());
+    Id weapon{};
+    if(caller!=image+FromAttack||!actor||!MeasuredFirearm(hit,weapon))return selectOriginal(out,hit,actor);
+    const Id now=GetTickCount64();
+    const bool injury=enemy_wounds::PeerCapable(enemy_wounds::Feature::Injury,now);
+    if(!injury&&!enemy_wounds::PeerCapable(enemy_wounds::Feature::Blood,now))return selectOriginal(out,hit,actor);
+    const auto source=ident::Handle(hit+8);
+    if(guest_combat::issuingComponent&&MirroredFirearm(injury,guest_combat::issuingComponent,actor,source,ident::Handle(image+0x41227c0))){
+        ++suppressed;return Empty(out);
+    }
+    if(!source||source!=ident::Handle(image+0x41227b0))return selectOriginal(out,hit,actor);
+    const Ptr shooter=ident::Resolve(source);
+    if(!shooter||shooter==actor)return selectOriginal(out,hit,actor);
+    Owner shot{};shot.actor=actor;shot.shooter=shooter;shot.hit=hit;shot.input.weapon=weapon;
+    Pose pose{};Vec point{},ray{};
+    if(injury&&ident::Read(hit+0x110,point)&&ident::Read(hit+0x120,ray)&&ReadPose(actor,pose))Localize(shot.input,pose,point,ray);
+    Scope ownerScope(observing,injury?&shot:nullptr);
+    enemy_wound_surface::OwnerScope blood(shooter,actor,weapon);
+    return selectOriginal(out,hit,actor);
+}
+inline bool __fastcall DescribeHook(Id name,Ptr previous,Ptr asset,Ptr region,Ptr targets,std::uint8_t first,std::uint8_t second){
+    const bool ok=describeOriginal(name,previous,asset,region,targets,first,second);
+    if(ok&&observing)observing->Remember(asset,name,0,static_cast<std::uint8_t>((first?1:0)|(second?2:0)));
+    return ok;
+}
+inline Ptr __fastcall LookupHook(Id name,Id table){
+    const auto r=lookupOriginal(name,table);
+    if(r&&observing)observing->Remember(r,name,table);
+    return r;
+}
+inline void Differences(const Levels& before,const Levels& after,Fields& f){
+    for(unsigned i=0;i<Regions;++i){
+        f.before[i]=static_cast<std::uint16_t>(before[i]>>16);
+        if(before[i]!=after[i]){
+            f.changedRegions|=static_cast<std::uint16_t>(1u<<i);
+            f.levels[i]=static_cast<std::uint16_t>(after[i]>>16);
+        }
+    }
+}
+inline bool FitsPlan(const Levels& current,const Levels& plan,const Fields& f){
+    if(RegionPlan(plan)!=f.plan)return false;
+    for(unsigned i=0;i<Regions;++i)
+        if(((plan[i]>>16)||(f.changedRegions&(1u<<i)))&&(current[i]>>16)!=f.before[i])return false;
+    return true;
+}
+inline bool MatchesRecordedRegions(const Levels& before,const Levels& after,const Fields& f){
+    for(unsigned i=0;i<Regions;++i){
+        if(f.changedRegions&(1u<<i)){if((after[i]>>16)!=f.levels[i])return false;}
+        else if(before[i]!=after[i])return false;
+    }
+    return true;
+}
+inline bool SelectedFields(const Owner& shot,Ptr record,Fields& fields,const auto& resolve){
+    Ptr selected{},binding{};Id table{};Levels plan{};std::array<std::uint8_t,2> flags{};
+    fields=shot.input;
+    if(!ident::Read(record,selected)||!selected||!ident::Read(record+0x18,table)||
+        !ident::Read(record+0x10,binding)||!ident::Read(record+0x20,plan)||
+        !ident::Read(record+0xe0,fields.distance)||!ident::Read(record+0xe4,flags)||flags[0]>1||flags[1]>1)return false;
+    const auto lookup=shot.Lookup(selected,table);
+    if(!lookup.asset||resolve(lookup.name,lookup.table)!=selected)return false;
+    fields.effect=lookup.name;fields.table=lookup.table;fields.joint=AssetJoint(selected);
+    fields.boundJoint=binding!=0;fields.plan=RegionPlan(plan);fields.selectionFlags=static_cast<std::uint8_t>(lookup.flags|(flags[0]<<2)|(flags[1]<<3));
+    return fields.joint!=0;
+}
+inline bool Observed(Fields& fields,const Levels& before,const Levels& after,std::uint8_t severity,bool secondary){
+    fields.severity=severity;fields.secondary=secondary;Differences(before,after,fields);
+    return (fields.severity||fields.changedRegions)&&Valid(fields);
+}
+inline Ptr ShowSelected(Peer& peer,Ptr out,Ptr record,Ptr actor,Ptr emitted){
+    // ApplyNamed reconstructed a descriptor with this actor's own skeleton, skin and resource tables.
+    // Only allow the exact resource that the shooter actually applied. An unsupported model receives no substitute.
+    peer.entered=true;
+    Ptr selected{},binding{};Id table{};Levels plan{},before{};
+    if(!ident::Read(record,selected)||selected!=peer.asset||!ident::Read(record+0x18,table)||
+       (table&&table!=peer.fields->table)||AssetJoint(selected)!=peer.fields->joint||
+       !ident::Read(record+0x10,binding)||(peer.fields->boundJoint&&!binding)||!ident::Read(record+0x20,plan)||
+       !ident::Read(actor+0x1a40,before)||!FitsPlan(before,plan,*peer.fields))return Empty(out);
+    peer.matched=true;peer.inside=true;
+    alignas(16) std::array<std::byte,0x50> actual{};
+    const auto ret=applyOriginal(reinterpret_cast<Ptr>(actual.data()),record,actor,2,peer.attack,peer.fields->secondary,emitted);
+    peer.inside=false;
+    peer.finalEpoch=appearanceEpoch.load(std::memory_order_acquire);
+    Levels after{};
+    peer.applied=ret==reinterpret_cast<Ptr>(actual.data())&&std::to_integer<unsigned>(actual[0x18])==peer.fields->severity&&
+                  ident::Read(actor+0x1a40,after)&&MatchesRecordedRegions(before,after,*peer.fields);
+    // The nested call has already applied the mesh. Keep the scripted named helper from emitting an additional detach event.
+    return Empty(out);
+}
+inline Ptr __fastcall ApplyHook(Ptr out,Ptr record,Ptr actor,std::uint8_t mode,Ptr hit,std::uint8_t secondary,Ptr emitted){
+    const Ptr from=reinterpret_cast<Ptr>(_ReturnAddress());
+    ++appearanceEpoch;
+    if(receiving&&!receiving->inside&&from==image+FromNamed&&actor==receiving->actor)
+        return receiving->entered?Empty(out):ShowSelected(*receiving,out,record,actor,emitted);
+    Owner* shot=observing;
+    if(!shot||from!=image+FromSelection||shot->actor!=actor||shot->hit!=hit||mode!=2)
+        return applyOriginal(out,record,actor,mode,hit,secondary,emitted);
+    Fields fields{};
+    Levels before{};
+    const bool prepared=SelectedFields(*shot,record,fields,TypedAsset)&&ident::Read(actor+0x1a40,before);
+    const auto ret=applyOriginal(out,record,actor,mode,hit,secondary,emitted);
+    const auto saved=GetLastError();
+    Levels after{};
+    std::uint8_t severity{};
+    if(prepared&&out&&ret==out&&ident::Read(out+0x18,severity)&&ident::Read(actor+0x1a40,after)){
+        if(Observed(fields,before,after,severity,secondary!=0)&&enemy_wounds::Capture(shot->shooter,actor,fields,GetTickCount64()))++captured;
+    }else ++unresolved;
+    SetLastError(saved);return ret;
+}
+struct alignas(16) Attack {std::array<std::byte,0xc00> data{};};
+inline bool LocalAttack(Attack& attack,Ptr victim,const Fields& fields){
+    // The optional attack is used only by the visual applier. Give it no damage or hit list.
+    // The independent blood event owns the detached mark. Use a real world frame for directional emitters.
+    Pose pose{};Vec point{},ray{};
+    if(!ReadPose(victim,pose)||!Project(fields,pose,point,ray))return false;
+    using Init=void(__fastcall*)(Ptr,int);
+    __try{
+        const Ptr at=reinterpret_cast<Ptr>(attack.data.data());
+        reinterpret_cast<Init>(image+0x394c10)(at,0);
+        const auto shooter=ident::Handle(image+0x41227c0);
+        if(shooter){std::memcpy(attack.data.data()+8,&shooter.entry,8);std::memcpy(attack.data.data()+0x10,&shooter.generation,4);}
+        std::memcpy(attack.data.data()+0x20,&fields.weapon,8);
+        const std::array<float,4> position{point[0],point[1],point[2],1.f},travel{ray[0],ray[1],ray[2],0.f};
+        std::memcpy(attack.data.data()+0x110,position.data(),16);std::memcpy(attack.data.data()+0x120,travel.data(),16);
+        tw_player_locator::detail::BoundFrame bound{};
+        if(!ident::Read(victim+0x100,bound))return false;
+        std::memcpy(attack.data.data()+0x8e0,&bound,sizeof(bound));
+        const auto origin=ident::Resolve(shooter);
+        if(origin&&ident::Read(origin+0x100,bound))std::memcpy(attack.data.data()+0x950,&bound,sizeof(bound));
+        return true;
+    }__except(NR_FREEZE_FILTER(153,EXCEPTION_EXECUTE_HANDLER)){++nativeFaults;return false;}
+}
+inline bool InvokeNamed(Ptr victim,const Fields& f){
+    __try{
+        reinterpret_cast<NamedFn>(image+ApplyNamed)(f.effect,victim,2,0,0,f.secondary,0,1);
+        return true;
+    }__except(NR_FREEZE_FILTER(153,EXCEPTION_EXECUTE_HANDLER)){++nativeFaults;return false;}
+}
+#include "enemy_wound_native_descriptor.inl"
+inline Decision Present(Ptr victim,const Fields& f,Id now){
+    if(!image||!victim||!Valid(f)||!player_shot_surface::Firearm(f.weapon)||receiving)return Decision::Refused;
+    const auto body=ident::BodyOf(victim);
+    Ptr model{};Levels before{};
+    if(!body)return Decision::Refused;
+    if(!ident::Read(victim+0x180,model)||!model||!ident::Read(victim+0x1a40,before))return Decision::Pending;
+    const Ptr asset=TypedAsset(f.effect,f.table);
+    if(!asset)return Decision::Pending;
+    if(AssetJoint(asset)!=f.joint)return Decision::Refused;
+    const auto eligible=LocalModel(victim,asset,f);
+    if(eligible!=Decision::Presented)return eligible;
+    if(lastAppearance.Covers(body,model,asset,appearanceEpoch.load(),now,f,before)){++seenAppearance;return Decision::Presented;}
+    alignas(16) Descriptor chosen{};
+    const auto prepared=MakeDescriptor(victim,asset,f,chosen);
+    if(prepared!=Decision::Presented)return prepared;
+    Levels plan{};
+    if(!ident::Read(reinterpret_cast<Ptr>(chosen.program.data()),plan)||!FitsPlan(before,plan,f))return Decision::Refused;
+    Attack attack{};
+    const bool contact=f.contact&&LocalAttack(attack,victim,f);
+    if(f.contact&&!contact)return Decision::Pending;
+    Ptr component{},currentModel{};int hp{};
+    const bool living=ident::Read(victim+0x610,component)&&component&&ident::Read(component+0x40,hp)&&hp>0;
+    if(!ident::Read(victim+0x180,currentModel)||currentModel!=model||ident::BodyOf(victim)!=body)return Decision::Refused;
+    Peer replay{victim,asset,contact?reinterpret_cast<Ptr>(attack.data.data()):0,&f};
+    Scope scope(receiving,&replay);enemy_wound_surface::PeerScope blood(victim);
+    if(living&&!InvokeNamed(victim,f)){++mismatches;return Decision::Refused;}
+    if(!replay.entered){++appearanceEpoch;if(!FromCorpse(replay,chosen)){++mismatches;return Decision::Refused;}}
+    if(!replay.matched||!replay.applied){++mismatches;return Decision::Refused;}
+    Levels after{};
+    if(f.changedRegions&&replay.finalEpoch==appearanceEpoch.load()&&ident::Read(victim+0x1a40,after))
+        lastAppearance={body,model,asset,replay.finalEpoch,now,f,after};
+    ++reconciled;return Decision::Presented;
+}
+inline bool Install(Ptr base){
+    if(image)return image==base&&selectOriginal&&describeOriginal&&applyOriginal&&lookupOriginal;
+    if(!Verify(base))return false;
+    struct Hook{Ptr rva;void* replacement;void** original;};
+    const std::array hooks{
+        Hook{Select,reinterpret_cast<void*>(SelectHook),reinterpret_cast<void**>(&selectOriginal)},
+        Hook{Describe,reinterpret_cast<void*>(DescribeHook),reinterpret_cast<void**>(&describeOriginal)},
+        Hook{PairLookup,reinterpret_cast<void*>(LookupHook),reinterpret_cast<void**>(&lookupOriginal)},
+        Hook{Apply,reinterpret_cast<void*>(ApplyHook),reinterpret_cast<void**>(&applyOriginal)}};
+    for(unsigned i=0;i<hooks.size();++i){
+        if(MH_CreateHook(reinterpret_cast<void*>(base+hooks[i].rva),hooks[i].replacement,hooks[i].original)==MH_OK)continue;
+        while(i){--i;MH_RemoveHook(reinterpret_cast<void*>(base+hooks[i].rva));*hooks[i].original=nullptr;}
+        return false;
+    }
+    image=base;return true;
+}
+inline std::string Status(){
+    return "{\"captured\":"+std::to_string(captured.load())+",\"applied\":"+std::to_string(reconciled.load())+
+        ",\"unresolvedOwnerSelections\":"+std::to_string(unresolved.load())+",\"localOutputMismatch\":"+std::to_string(mismatches.load())+
+        ",\"alreadyVerified\":"+std::to_string(seenAppearance.load())+",\"mirroredSelectionSuppressed\":"+
+        std::to_string(suppressed.load())+",\"nativeFaults\":"+std::to_string(nativeFaults.load())+"}";
+}
+} // namespace standalone::enemy_wound_native

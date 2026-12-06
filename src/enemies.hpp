@@ -1,23 +1,29 @@
 #pragma once
+#include "infected_motion_counts.hpp"
 #include "runner_trace.hpp"
-#include <MinHook.h>
+#include "third_party/minhook/include/MinHook.h"
 #include <mutex>
 #include "enemy_transport.hpp"
+#include "enemy_wound_pins.hpp"
 #include "enemy_death_native.hpp"
 #include "enemy_root_follow.hpp"
 #include "infected_position_recovery.hpp"
 #include "infected_navigation.hpp"
 #include "ordinary_locator.hpp"
+#include "tw_player_locator.hpp"
 #include "host_hit_reach.hpp"
 #include "retail_pins.hpp"
-#include "run-join/native-encounter-join/pins.hpp"
-#include "world-sync/native-enemy-candidate-v15/group.hpp"
-#include "world-sync/native-enemy-candidate-v15/native.hpp"
-#include "world-sync/native-enemy-candidate-v15/pins.hpp"
+#include "lib/run-join/encounter-join/pins.hpp"
+#include "lib/enemy/group.hpp"
+#include "lib/enemy/native.hpp"
+#include "lib/enemy/pins.hpp"
 #include "practice_room.hpp"
-#include "r28_victim_dodge.hpp"
+#include "victim_dodge.hpp"
 #include "melee_query.hpp"
 #include "victim_roots.hpp"
+#include "melee_getter.hpp"
+#include "status_writer.hpp"
+#include "grab.hpp"
 #include "player_dodge.hpp"
 #include "infected_finisher_order.hpp"
 
@@ -28,7 +34,7 @@ inline void Configure(bool host){
             return infected_finisher_order::NoticeVisual(r97_melee::playerDodges,infected_finisher_order::observer,
                                                         scopeVersion.load(),now,key,slot,peer,generation);
         });
-    book.HostAuthority(true);
+    book.HostAuthority(true,encounter_join::GuestDeathAuthority::PlayerLethal);
     channel.SetCapabilities(nr_enemy::CapAuthority|nr_enemy::CapHits);
 }
 namespace ep=encounter_join_pin;
@@ -141,7 +147,20 @@ struct Game {
     }
 };
 
+inline constexpr encounter_start_pin::Target RosterSet{"is-level-set-loaded?",0xd4bb50,190,0xd04f4275aa507004ULL},
+    RosterLevel{"is-level-loaded?",0xd4ba80,197,0xd206f64c1ba9485bULL},
+    RosterSpawner{"spawner-exists?",0xd61720,135,0xa7fa0016f59df788ULL};
+inline std::atomic<bool> rosterPins{};
+inline wave_roster::Proof RosterResidency(Game& game,std::size_t type,std::uint64_t recipe){
+    if(!rosterPins||!base||!game.context)return wave_roster::Proof::Unchecked;
+    auto query=[&](const auto& pin,std::uint64_t arg){return !game.Faulted()&&game.Call(pin,1,&arg)==1;};
+    const auto proof=wave_roster::Resident(type,recipe,[&](auto id){return query(RosterSet,id);},
+        [&](auto id){return query(RosterLevel,id);},[&](auto id){return query(RosterSpawner,id);});
+    return game.Faulted()?wave_roster::Proof::Unchecked:proof;
+}
 inline void PlaceNewWave(Game&,const encounter_join::EnemyBook::SpawnReservation&,std::uint64_t);
+inline void PlaceSignedBirth(Game&,wave_spawns::Scope,const wave_spawns::Birth&,wave_spawns::LocalBody,std::uint64_t);
+inline std::atomic<std::uint64_t> signedBirthReadbacks{},signedBirthCorrections{},ordinaryGapRecoveries{};
 inline std::atomic<std::uint64_t> initialRoots{},hostLocators{},commandRoots{},drawTimedRoots{},projectionReads{};
 inline std::atomic<std::uint64_t> hostRootSequence{};
 inline nr_enemy::View FindLocal(std::uint64_t id){return book.Local(id);}
@@ -213,6 +232,7 @@ inline std::uint64_t* __fastcall Spawn(std::uint64_t* out,std::uint64_t count,co
     std::array<std::uint64_t,5> args{};
     const bool wave=n==args.size()&&nr_enemy::Read(reinterpret_cast<std::uintptr_t>(argv),args)&&!args[2]&&!args[3]&&args[4]==1;
     const bool ordered=wave&&OrderedWave(scope,initial[0]);
+    if(wave&&(scope.host||!ordered)&&!TestConstructorAllowed(game,WaveScope(scope),initial[0],ordered)){*out=0;return out;}
     if(ordered&&!scope.host){
         const auto s=WaveScope(scope);
         const auto ordinal=assault_director::director.Ordinal(s);
@@ -286,7 +306,12 @@ inline void RepairMissing(Game& game,std::uint64_t now,CanBackfill canBackfill){
     std::uintptr_t manager{};std::uint64_t owner{};
     if(!nr_enemy::Read(base+0x4250bb0+0x13*8,manager)||!manager||!nr_enemy::Read(manager+0x180,owner)||owner)return;
     const bool ordered=!practice::ActiveRoom()&&waveOrders.Active(WaveScope(link),false);
-    if(ordered){SettleDirectorMember(game,WaveScope(link),now);MaintainWave(game,link,now,canBackfill);}
+    if(ordered){
+        const auto scope=WaveScope(link);
+        const auto pending=waveOrders.PendingPlacement(scope,now);
+        if(pending)PlaceSignedBirth(game,scope,pending.birth,pending.body,now);
+        SettleDirectorMember(game,scope,now);MaintainWave(game,link,now,canBackfill);
+    }
     if(game.Faulted())return;
     const auto request=book.MissingWave(now,ordered?&wave_spawns::WaveTemplate:nullptr);
     if(!request.key.run)return;
@@ -301,6 +326,7 @@ inline void RepairMissing(Game& game,std::uint64_t now,CanBackfill canBackfill){
     if(link.host||!link.Fresh(now)||link.run!=request.key.run||link.encounter!=request.key.encounter||scopeVersion.load()!=version)return;
     const auto key=LookKey(request.key,link,version);
     if(r97_look::Wait(key,true))return;
+    if(!TestConstructorAllowed(game,WaveScope(link),request.key.spawner,false)){++repairRefused;return;}
     r97_look::Spawn look;r97_look::Begin(look,key);
     if(!r97_look::Guarded(look,originalSpawn.load(std::memory_order_acquire),out,5,args,game.context)||!out[0]){
         r97_look::Commit(look,false,0,false);++repairRefused;return;
@@ -326,7 +352,7 @@ struct Track {
     nr_enemy::Group::Acquisition acquisition{};
     ordinary_binding::Ticket admission{};
     std::uint64_t peerId{};
-    bool ordinaryInfected{};
+    bool ordinaryInfected{},selecting{};
 
     const Track* BindFrom(std::span<const Track> active,std::uint64_t now,std::uint64_t& nextOwnership){
         for(const auto& priorTrack:active){
@@ -383,15 +409,36 @@ struct OrdinaryLease {
     void Close(){gate.Close();identity={};rig=0;}
 };
 inline std::array<OrdinaryLease,encounter_join::MaxEnemies> ordinaryLeases{};
-inline void PublishRoots(const nr_enemy::Link& link,std::uint64_t now,bool observing){
+struct SelectingBody {nr_enemy::Key key;nr_enemy::Binding binding;unsigned slot;};
+using SelectionBodies=std::span<const SelectingBody>;
+enum class ClickerPerformer {Unknown,Free,Committed};
+using ClickerPerformerReader=ClickerPerformer(*)(const enemy_animation::Map&,unsigned);
+inline std::atomic<ClickerPerformerReader> readClickerPerformer{};
+inline bool MayPresentOrdinary(bool infected,ClickerPerformer state){
+    return !infected||state==ClickerPerformer::Free;
+}
+inline ClickerPerformer OrdinaryPerformer(const Track& track,const enemy_animation::Map& map){
+    if(!track.ordinaryInfected||!enemy_animation::nativeCommands||native_join::practiceProfile)return ClickerPerformer::Free;
+    const auto read=readClickerPerformer.load(std::memory_order_acquire);
+    return read?read(map,track.rosterSlot):ClickerPerformer::Unknown;
+}
+inline bool PerformerAllows(const Track& track,const enemy_animation::Map& map){
+    return MayPresentOrdinary(track.ordinaryInfected,OrdinaryPerformer(track,map));
+}
+inline bool InfectedClock(std::uintptr_t actor){
+    return actor&&enemy_animation::nativeCommands&&!native_join::practiceProfile&&enemy_animation::Family(actor)==1;
+}
+inline void PublishRoots(const nr_enemy::Link& link,std::uint64_t now,bool observing,SelectionBodies selecting={}){
     static std::array<Track,encounter_join::MaxEnemies> next{};
     static std::uint64_t nextOwnership{};
     const auto version=scopeVersion.load();
     unsigned n{},waiting{};
-    if(!link.host&&worldActive.load())group.ForPreparedBindings([&](const nr_enemy::Key& key,const nr_enemy::Binding& binding,nr_enemy::Group::Acquisition acquisition){
+    const auto publish=[&](const nr_enemy::Key& key,const nr_enemy::Binding& binding,nr_enemy::Group::Acquisition acquisition,bool selection){
         const auto view=book.TrialView(key.spawner,key.occurrence);
         if(view.key!=key||!view.paired||!view.alive||!view.peerAlive||view.friendly)return;
-        auto& target=next[n++];target={};target.binding=binding;target.key=key;target.version=version;
+        if(n==next.size())return;
+        if(InfectedClock(binding.actor))acquisition={view.slot,binding.generation};
+        auto& target=next[n++];target={};target.binding=binding;target.key=key;target.version=version;target.selecting=selection;
         target.rosterSlot=view.slot;target.acquisition=acquisition;target.peerId=view.peerId;target.observed=observing?now:0;
         auto& lease=ordinaryLeases[view.slot];
         const bool enrolled=lease.identity.actor==binding.actor&&lease.key==key&&lease.identity.scope==version&&
@@ -408,7 +455,11 @@ inline void PublishRoots(const nr_enemy::Link& link,std::uint64_t now,bool obser
             target.firstMotionSequence=sample->sequence;target.firstMotionUs=sample->capturedUs;
         }
         if(previous)target.prior=sample->sequence==previous->current.sequence?previous->prior:previous->current;
-    });
+    };
+    if(!link.host&&worldActive.load()){
+        group.ForPreparedBindings([&](const auto& key,const auto& body,nr_enemy::Group::Acquisition acquisition){publish(key,body,acquisition,false);});
+        for(const auto& entry:selecting)publish(entry.key,entry.binding,{entry.slot,entry.binding.generation},true);
+    }
     AcquireSRWLockExclusive(&tracksLock);
     std::copy_n(next.begin(),n,tracks.begin());trackCount=n;
     ReleaseSRWLockExclusive(&tracksLock);
@@ -453,6 +504,53 @@ inline bool RootMatches(const RootPose& a,const RootPose& b){
     for(unsigned i=0;i<3;++i){const auto d=a.position[i]-b.position[i];distance+=d*d;}
     for(unsigned i=0;i<4;++i){dot+=a.rotation[i]*b.rotation[i];aa+=a.rotation[i]*a.rotation[i];bb+=b.rotation[i]*b.rotation[i];}
     return distance<=.000001f&&dot*dot>=.99999f*aa*bb;
+}
+inline void PlaceSignedBirth(Game& game,wave_spawns::Scope scope,const wave_spawns::Birth& birth,
+                            wave_spawns::LocalBody body,std::uint64_t now){
+    const auto seen=waveOrders.PlacementBinding(scope,birth,body);
+    if(!seen||now<seen||!birth.hasPoint||!body.id||!body.handle||!body.generation)return;
+    const auto key=WaveKey(scope,birth);
+    const auto version=scopeVersion.load();
+    const auto current=[&]{
+        const auto link=channel.Raw();
+        return !link.host&&WaveScope(link)==scope&&link.Fresh(game.Tick())&&version==scopeVersion.load()&&
+            worldActive&&native_join::shared.actorAllowed&&body.actor!=native_join::native::Player(0)&&
+            body.actor!=native_join::native::Player(1)&&SameWaveBody(body)&&book.SpawnRecorded(key,body.id)&&
+            waveOrders.PlacementBinding(scope,birth,body)&&!r97_melee::Owns(version,body.id,game.Tick())&&
+            !r97_melee::defense.MayOwn(body.actor)&&!r97_melee::visual.MayOwn(body.actor);
+    };
+    if(!current()||enemy_death::retail::ReadBound(base,body.actor,body.id,body.generation)!=enemy_death::Life::Alive)return;
+    RootPose actual{};
+    if(!enemy_animation::ReadRoot(body.actor,actual))return;
+    RootPose target=actual;
+    const auto sample=channel.IncomingFor(birth.spawner,birth.occurrence);
+    const bool live=sample&&sample->poseReady&&sample->spawner==birth.spawner&&sample->occurrence==birth.occurrence&&
+        nr_enemy::Fits(*sample,channel.Raw())&&nr_enemy::Fresh(*sample,now)&&nr_enemy::Valid(sample->pose);
+    if(now-seen>500){
+        if(!live)return;
+        target.position={sample->pose.position[0],sample->pose.position[1],sample->pose.position[2],1};
+        target.rotation=sample->pose.rotation;
+    }else{
+        target.position={birth.point[0],birth.point[1],birth.point[2],1};
+        if(wave_spawns::BirthRotation(birth.rotation))target.rotation=birth.rotation;
+        else if(live)target.rotation=sample->pose.rotation;
+    }
+    if(!nr_enemy::pose::Finite(target))return;
+    const bool correct=!RootMatches(actual,target);
+    if(correct){
+        r15_context::Scope allow;
+        if(!allow||game.PeerDeathState(body.id)!=encounter_join::PeerDeath::Ready||!current()||
+           !SetRoot(body.actor,target)||!enemy_animation::ReadRoot(body.actor,actual)||!RootMatches(actual,target))return;
+    }
+    const wave_spawns::PlacementReadback verified{game.Tick(),{actual.position[0],actual.position[1],actual.position[2]},correct,now-seen>500};
+    if(current()&&waveOrders.PlacementBinding(scope,birth,body,&verified)){
+        ++signedBirthReadbacks;
+        if(correct){
+            ++signedBirthCorrections;++initialRoots;
+            infected_motion_counts::counts.Note(infected_archetype::registry.Find(birth.spawner),
+                infected_motion_counts::Event::SignedBirth,enemy_animation::Family(body.actor)==2);
+        }
+    }
 }
 // Called on a newly allocated stock body before the spawn native returns to its caller.
 inline void PlaceNewWave(Game& game,const encounter_join::EnemyBook::SpawnReservation& key,std::uint64_t id){
@@ -520,9 +618,9 @@ inline bool SelectRoot(const Track& track,const enemy_animation::Map& map,const 
     const auto p=Interpolate(track,now);if(!nr_enemy::Valid(p))return false;
     out={{p.position[0],p.position[1],p.position[2],1},p.rotation};return true;
 }
-inline std::atomic<std::uint64_t> visualRoots{},fallbackRoots{},rootWrites{},rootBoundaries{};
+inline std::atomic<std::uint64_t> visualRoots{},fallbackRoots{},rootWrites{},rootBoundaries{},ordinaryJumpGlides{};
 inline std::atomic<std::uint64_t> boundedRoots{},hostRelocations{},nativeHandoffs{},shortRootHolds{},maxCorrectionMm{},defenseRoots{};
-inline std::atomic<std::uint64_t> infectedPlacementCarries{};
+inline std::atomic<std::uint64_t> infectedPlacementCarries{},timedTargetRefusals{};
 // A physical two-character action may start between network or script polls.
 struct SharedAction { bool attached{}; std::uint64_t name{}; };
 using PhysicalActionReader=SharedAction(*)(const enemy_animation::Map&);
@@ -532,6 +630,8 @@ struct RootHistory {
     enemy_animation::Map actor{};nr_enemy::Key key{};std::uint64_t ownership{};enemy_roots::Follow follow{};
     infected_navigation::Playback navigation{};
     ordinary_locator::Entrance bufferedNavigation{};
+    ordinary_locator::Return jumpGlide{};
+    enemy_roots::StalkerDisplay stalkerDisplay{};
     RootPose lastCommitted{};
     bool navigationShared{};
     bool committed{};std::uint32_t committedSource{};ordinary_binding::Id committedAdmission{};
@@ -544,7 +644,7 @@ struct RootHistory {
                ordinary_binding::Gate::State(word)==ordinary_binding::Mode::Ready&&ticket.Read()==word;
     }
     bool HeldFor(const ordinary_binding::Ticket& ticket)const{return committed&&ticket==admission&&ticket.Holding();}
-    std::uint64_t sharedSince{},lastPhysicalDraw{};
+    std::uint64_t sharedSince{},lastPhysicalDraw{};bool performerOwned{};
     // Vestige gives continuous ordinary shared melee ten seconds of native placement.
     // Explicit grab/defense ownership has its own release conditions.
     SharedAction Physical(const Track& track,const enemy_animation::Map& map,std::uint64_t now){
@@ -555,13 +655,13 @@ struct RootHistory {
         return now-sharedSince<10000?action:SharedAction{};
     }
     void YieldPhysical(const enemy_animation::Map& map,const RootPose& native,SharedAction action,std::uint64_t now){
-        follow.Local(native,now);navigation.Released(native,now);bufferedNavigation.Stock(now);lastPhysicalDraw=now;
+        follow.Local(native,now);navigation.Released(native,now);bufferedNavigation.Stock(now);jumpGlide={};stalkerDisplay={};lastPhysicalDraw=now;
         infected_playback_trace::journal.Note(map,false,infected_playback_trace::Stage::SharedMeleeRoot,{now,0},action.name);
     }
     void Select(const Track& track,const enemy_animation::Map& map,std::uint64_t now){
         if(key==track.key&&actor==map&&ownership==track.ownership&&admission==track.admission)return;
         admission=track.admission;committed=false;
-        sharedSince=lastPhysicalDraw=0;navigation={};bufferedNavigation={};navigationShared=false;
+        sharedSince=lastPhysicalDraw=0;performerOwned=false;navigation={};bufferedNavigation={};jumpGlide={};stalkerDisplay={};navigationShared=false;
         auto relocated=actor;
         relocated.actor=map.actor;
         if(track.ordinaryInfected&&track.ownership&&ownership==track.ownership&&key==track.key&&
@@ -681,7 +781,36 @@ inline bool PresentDefenseRoot(enemy_animation::Slot& slot,const enemy_animation
     }
     return true;
 }
-inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,std::uint64_t now,const nr_enemy::pose::Frame* source=nullptr){
+inline std::optional<ordinary_locator::Pose> PreviousDisplayed(const enemy_animation::Map&,std::uint64_t frame);
+// set-object-locator builds an unparented BoundFrame, sets the whole frame, then
+// calls the actual receiver's +0x1f0 completion. The playable's completion is seat-specific.
+template<class Current> inline bool SetFrameLocator(const enemy_animation::Map& m,const RootPose& pose,Current current){
+    namespace locator=tw_player_locator;
+    namespace mem=native_join::native;
+    const auto game=locator::preparedBase.load();
+    std::uintptr_t table{},finish{};
+    if(!game||game!=mem::game||!current()||!mem::Read(m.actor,table)||!table||!mem::Read(table+0x1f0,finish)||!finish)return false;
+    const auto bound=[&]{
+        std::uintptr_t live{},call{};
+        return current()&&mem::Resolve({m.handle,m.generation,0})==m.actor&&mem::Read(m.actor,live)&&live==table&&
+               mem::Read(live+0x1f0,call)&&call==finish;
+    };
+    native_join::Body world{};
+    std::copy_n(pose.position.begin(),3,world.v.begin());world.v[3]=1;
+    std::copy(pose.rotation.begin(),pose.rotation.end(),world.v.begin()+4);
+    const locator::detail::Calls calls{reinterpret_cast<locator::detail::InitParent>(game+locator::ParentConstructor.rva),
+        reinterpret_cast<locator::detail::MakeFrame>(game+locator::FrameConstructor.rva),
+        reinterpret_cast<locator::detail::SetFrame>(game+locator::ObjectSetter.rva),reinterpret_cast<locator::detail::Finish>(finish)};
+    struct Mark {
+        bool previous=ordinary_transition::ordinaryFrameSetter;
+        Mark(){ordinary_transition::ordinaryFrameSetter=true;}
+        ~Mark(){ordinary_transition::ordinaryFrameSetter=previous;}
+    } mark;
+    ordinary_transition::WriterBracket bracket(m.actor,"ordinary locator and completion",0);
+    return locator::detail::ApplyTo(m.actor,world,calls,bound,[]{return true;});
+}
+inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,std::uint64_t now,const nr_enemy::pose::Frame* source,
+                        const r97_commands::Actor* frameActor){
     ++rootBoundaries;Track chosen;
     if(r97_melee::Owns(map.scope,map.id,now)||paired_melee::channel.Protect(map,now)||!LookupTrack(map,now,chosen))return false;
     auto& h=rootHistory[chosen.rosterSlot];if(!TryAcquireSRWLockExclusive(&h.lock))return false;
@@ -696,21 +825,53 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
     }
     const auto admission=chosen.admission.Read();
     if(chosen.admission.gate&&!admission)return false;
+    const auto frameOwns=[&]{
+        const auto at=GetTickCount64();
+        const auto link=channel.Raw();
+        return frameActor&&PerformerAllows(chosen,map)&&frameActor->admission==chosen.admission&&admission&&chosen.admission.Read()==admission&&
+            frameActor->room==enemy_death::Room{link.hostBoot,link.joinBoot,link.run,link.encounter,chosen.key.book}&&
+            !link.host&&link.Fresh(at)&&scopeVersion==map.scope&&worldActive&&native_join::shared.actorAllowed&&
+            enemy_animation::StillMapped(map,map.handle)&&enemy_animation::GuestControls(map,chosen.binding)&&
+            !r97_melee::Owns(map.scope,map.id,at)&&!paired_melee::channel.Protect(map,at)&&
+            !r97_melee::defense.MayOwn(map.actor)&&!r97_melee::visual.MayOwn(map.actor)&&!h.Physical(chosen,map,at).attached;
+    };
+    const auto performer=OrdinaryPerformer(chosen,map);
+    if(performer!=ClickerPerformer::Free){
+        if(performer==ClickerPerformer::Committed)h.performerOwned=true;
+        return false;
+    }
+    if(frameActor&&!frameOwns())return false;
+    if(h.performerOwned){
+        if(const auto shown=PreviousDisplayed(map,ordinary_transition::Frame())){
+            h.follow.Local({shown->position,shown->rotation},now);
+            h.bufferedNavigation.Stock(now);
+        }
+        h.performerOwned=false;
+    }
     if(chosen.admission.Holding()){
         h.bufferedNavigation.Stock(now);
         if(!h.HeldFor(chosen.admission)||!LiveHeldBody(map,chosen.binding,chosen.admission))return false;
-        const bool placed=RootMatches(actual,h.lastCommitted)||SetRoot(map.actor,h.lastCommitted);
+        const bool placed=frameActor?SetFrameLocator(map,h.lastCommitted,[&]{return frameOwns()&&LiveHeldBody(map,chosen.binding,chosen.admission);}):
+            RootMatches(actual,h.lastCommitted)||SetRoot(map.actor,h.lastCommitted);
         if(placed)ordinary_transition::journal.Root(map,ordinary_transition::Frame(),"held committed root",h.committedSource,
             ordinary_transition::Position(h.lastCommitted.position));
         return placed;
     }
-    if(!admission&&chosen.ordinaryInfected&&h.navigation.Recent(now)&&RootMatches(actual,h.navigation.last)){
+    const auto gapFromHost=[&](const RootPose& proposed){
+        const auto link=channel.Raw();
+        return !visual&&chosen.ordinaryInfected&&chosen.prior.sequence>=chosen.firstMotionSequence&&
+            enemy_roots::PersistentGap(chosen.prior,chosen.current,link,chosen.boundAt,now,actual,proposed)&&
+            DefenseSample(chosen,map,link,now);
+    };
+    if(!admission&&chosen.ordinaryInfected&&h.navigation.Recent(now)&&RootMatches(actual,h.navigation.last)&&!gapFromHost(actual)){
         ordinary_transition::journal.Root(map,ordinary_transition::Frame(),"recent navigation",h.navigation.sourceUs,
             ordinary_transition::Position(actual.position));
         return true;
     }
     if(h.lastPhysicalDraw){
-        h.follow.Local(actual,(std::min)(h.lastPhysicalDraw,now));
+        RootPose exitPose=actual;
+        if(const auto shown=PreviousDisplayed(map,ordinary_transition::Frame()))exitPose={shown->position,shown->rotation};
+        h.follow.Local(exitPose,(std::min)(h.lastPhysicalDraw,now));
         h.lastPhysicalDraw=0;
     }
     auto next=h.follow;bool warped{};
@@ -722,8 +883,13 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
                      ordinary_binding::AfterFloor(draw.sequence,floor)&&r97_roots::AtDraw(timeline,draw,now,display,draw.heldPose&&!native_join::practiceProfile&&enemy_animation::Family(map.actor)==1?
                                        enemy_animation::Micros():0)&&next.AcceptsSource(static_cast<std::uint32_t>(display.sourceUs),now,true);
     if(firstAfterFence&&!drawn)return false;
-    const bool timed=drawn||(enemy_animation::nativeCommands&&!visual&&r97_roots::Sample(timeline,enemy_animation::Micros(),display)&&
-                            next.AcceptsSource(static_cast<std::uint32_t>(display.sourceUs),now,true));
+    bool timed=drawn||(enemy_animation::nativeCommands&&!visual&&r97_roots::Sample(timeline,enemy_animation::Micros(),display)&&
+                       next.AcceptsSource(static_cast<std::uint32_t>(display.sourceUs),now,true));
+    if(timed&&chosen.current.poseReady&&nr_enemy::Fresh(chosen.current,now)&&
+       !enemy_roots::AgreesWithSource(display.pose.position,chosen.current.pose.position)){
+        timed=false;++timedTargetRefusals;
+        if(firstAfterFence)return false;
+    }
     if(timed){target.position=display.pose.position;target.rotation=display.pose.rotation;}
     const auto sourceUs=timed?static_cast<std::uint32_t>(display.sourceUs):visual&&source?source->capturedUs:chosen.current.capturedUs;
     const bool fresh=timed||(next.AcceptsSource(sourceUs,now,true)&&SelectRoot(chosen,map,visual,now,target));
@@ -734,17 +900,69 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
         desired=next.Next(actual,target,sample,now,warped,timed,sourceUs,true);
     }
     else if(!next.Missing(actual,now,desired,true)){h.follow=next;return false;}
+    // Follow operates on the network trajectory. Entrance and hand-back offsets are display-only.
+    // Feeding their output back into Follow adds the same offset again on the next draw.
+    const RootPose followed=desired;
+    if(!fresh&&chosen.ordinaryInfected&&h.committed)desired=h.lastCommitted;
     if(admission){
         if(!fresh||!timed)h.bufferedNavigation.Stock(now);
         else{
             auto entrance=h.bufferedNavigation;
-            const auto shown=entrance.Draw({actual.position,actual.rotation},{desired.position,desired.rotation},now);
+            auto stock=ordinary_locator::Pose{actual.position,actual.rotation};
+            if(frameActor&&!entrance.buffered){
+                if(const auto displayed=PreviousDisplayed(map,ordinary_transition::Frame()))stock=*displayed;
+            }
+            const auto shown=entrance.Draw(stock,{desired.position,desired.rotation},now);
             desired={shown.position,shown.rotation};
             if(chosen.admission.Read()!=admission)return false;
             h.bufferedNavigation=entrance;
         }
     }
-    if(!RootMatches(actual,desired)){
+    // The r217 jumps came from the host's timed draw clock leaping ahead (skipped commands).
+    // Other sources keep their own bounded follow and physical hand-back.
+    const bool stalkerDraw=!visual&&chosen.ordinaryInfected&&infected_archetype::Stalker(map.spawner);
+    if(fresh&&timed&&!stalkerDraw){
+        // Arm only where the body still stands on the rig drawn for this binding. A newly
+        // resolved allocation has no drawn rig yet and is placed on its target at once, and
+        // a body another writer already moved keeps the existing bounded hand-back.
+        const ordinary_locator::Pose body{actual.position,actual.rotation};
+        const auto drawnRig=PreviousDisplayed(map,ordinary_transition::Frame());
+        const auto displayed=drawnRig&&frameActor?*drawnRig:
+            drawnRig&&ordinary_locator::Metres(*drawnRig,body)<.3f?body:ordinary_locator::Pose{};
+        ordinary_locator::Pose shown{};bool started{};
+        if(ordinary_locator::GuardJump(h.jumpGlide,displayed,{desired.position,desired.rotation},warped,static_cast<double>(now),shown,&started,frameActor&&drawnRig.has_value()))
+            desired={shown.position,shown.rotation};
+        if(started){
+            ++ordinaryJumpGlides;
+            infected_motion_counts::counts.Note(infected_archetype::registry.Find(map.spawner),
+                infected_motion_counts::Event::Glide,enemy_animation::Family(map.actor)==2);
+        }
+    }
+    bool recover=false;
+    const auto recoverySafe=[&]{
+        const auto physical=readPhysicalAction.load(std::memory_order_acquire);
+        return physical&&!physical(map).attached&&!r97_melee::defense.MayOwn(map.actor)&&!r97_melee::visual.MayOwn(map.actor)&&
+            enemy_death::retail::ReadBound(base,map.actor,map.id,map.generation)==enemy_death::Life::Alive&&
+            enemy_animation::GuestControls(map,chosen.binding)&&!paired_melee::channel.Protect(map,GetTickCount64())&&
+            !r97_melee::Owns(map.scope,map.id,GetTickCount64());
+    };
+    if(fresh&&gapFromHost(desired)){
+        if(!recoverySafe())return false;
+        const auto& p=chosen.current.pose;
+        desired={{p.position[0],p.position[1],p.position[2],1},p.rotation};
+        recover=true;
+    }
+    if(fresh&&stalkerDraw){
+        const auto frame=ordinary_transition::Frame();
+        if(const auto rig=PreviousDisplayed(map,frame)){
+            desired=h.stalkerDisplay.Place({rig->position,rig->rotation},desired,frame,now,warped);
+        }else if(recover||(frameActor&&h.committed)){
+            const auto& last=h.stalkerDisplay;
+            const bool recent=last.frame&&frame>=last.frame&&frame-last.frame<=1;
+            desired=h.stalkerDisplay.Place(recent?last.origin:actual,desired,frame,now,warped);
+        }
+    }
+    if(frameActor||!RootMatches(actual,desired)){
         if(!worldActive.load()||scopeVersion.load()!=map.scope||!enemy_animation::GuestControls(map,chosen.binding)||
            r97_melee::Owns(map.scope,map.id,now)||paired_melee::channel.Protect(map,now))return false;
         // The game can attach the two actors while the host sample is being selected.
@@ -752,17 +970,32 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
             if(enemy_animation::ReadRoot(map.actor,actual))h.YieldPhysical(map,actual,action,now);
             return false;
         }
-        if((admission&&chosen.admission.Read()!=admission)||!SetOrdinaryRoot(map.spawner,chosen.binding,desired)||
+        if(admission&&chosen.admission.Read()!=admission)return false;
+        const bool wrote=frameActor?SetFrameLocator(map,desired,[&]{
+            return frameOwns()&&(!recover||recoverySafe())&&enemy_death::retail::ReadBound(enemy_animation::game,map.actor,map.id,map.generation)==enemy_death::Life::Alive;
+        }):PerformerAllows(chosen,map)&&(!recover||recoverySafe())&&SetOrdinaryRoot(map.spawner,chosen.binding,desired);
+        if(!wrote||
            !enemy_animation::ReadRoot(map.actor,actual)||!RootMatches(actual,desired)){++rootRefused;return false;}
         ++rootWrites;
     }
     if(!worldActive.load()||scopeVersion.load()!=map.scope||!enemy_animation::GuestControls(map,chosen.binding)||
        (admission&&chosen.admission.Read()!=admission))return false;
-    next.Verified(actual);h.follow=next;
+    auto committedSource=sourceUs;
+    if(recover){
+        committedSource=chosen.current.capturedUs;
+        if(!stalkerDraw)target=desired;
+        if(stalkerDraw&&enemy_roots::Distance(actual,target)>.01f)next.Verified(actual);
+        else next.Recovered(actual,now,committedSource);
+        h.navigation.Recovered(actual,now,committedSource);
+        h.lastPhysicalDraw=0;
+        h.jumpGlide={};h.bufferedNavigation={};h.bufferedNavigation.buffered=true;h.bufferedNavigation.frameAt=now;
+        ++ordinaryGapRecoveries;
+    }else next.Verified(fresh&&chosen.ordinaryInfected?followed:actual);
+    h.follow=next;
     if(fresh){
-        h.Committed(actual,sourceUs,admission);
-        ordinary_transition::journal.Root(map,ordinary_transition::Frame(),drawn?"draw clock":timed?"root timeline":"host motion",
-            sourceUs,ordinary_transition::Position(actual.position),{},chosen.current.poseReady?std::optional{chosen.current.pose.position}:std::nullopt,
+        h.Committed(actual,committedSource,admission);
+        ordinary_transition::journal.Root(map,ordinary_transition::Frame(),recover?"fresh host relocation":(drawn&&timed)?"draw clock":timed?"root timeline":"host motion",
+            committedSource,ordinary_transition::Position(actual.position),{},chosen.current.poseReady?std::optional{chosen.current.pose.position}:std::nullopt,
             drawn&&draw.heldPose&&static_cast<std::uint32_t>(draw.time)!=sourceUs);
     }
     if(timed){++commandRoots;if(drawn)++drawTimedRoots;}
@@ -772,7 +1005,11 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
         infected_playback_trace::journal.Note(map,false,infected_playback_trace::Stage::Root,{now,sourceUs},
                                               static_cast<std::uint64_t>(remaining*1000.f));
     if(remaining>.01f){++boundedRoots;enemy_animation::Peak(maxCorrectionMm,static_cast<std::uint64_t>(remaining*1000.f));}
-    if(warped)++hostRelocations;
+    if(warped||recover){
+        ++hostRelocations;
+        infected_motion_counts::counts.Note(infected_archetype::registry.Find(map.spawner),
+            infected_motion_counts::Event::Relocation,enemy_animation::Family(map.actor)==2);
+    }
     if(runner_trace::Runner(map.id)){
         const auto flags=(visual?1u:0u)|(warped?2u:0u)|(drawn?8u:0u)|(timed?16u:0u);
         runner_trace::Push(runner_trace::Kind::Root,flags,map.id,map.spawner,map.occurrence,
@@ -781,6 +1018,19 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
             {actual.rotation[0],actual.rotation[1],actual.rotation[2],actual.rotation[3],target.rotation[0],target.rotation[1],target.rotation[2],target.rotation[3]});
     }
     enemy_animation::Presented(map,now);++rootsApplied;if(visual)++visualRoots;else ++fallbackRoots;return true;
+}
+
+inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,std::uint64_t now,const nr_enemy::pose::Frame* source=nullptr){
+    return PresentRoot(map,visual,now,source,nullptr);
+}
+inline void OrdinaryMovementFrame(std::uint64_t now){
+    if(!worldActive||enemy_animation::host||!enemy_animation::nativeCommands||native_join::practiceProfile||!native_join::shared.actorAllowed)return;
+    std::array<r97_commands::Actor,enemy_animation::Slots> jobs{};
+    const auto count=r97_commands::OrdinaryFrameActors(scopeVersion.load(),jobs);
+    for(const auto& job:std::span(jobs).first(count)){
+        const enemy_animation::Map m{job.actor,job.id,job.look,job.key.spawner,job.key.scope,job.generation,job.key.occurrence,job.peerId,job.nativeHandle};
+        PresentRoot(m,nullptr,now,nullptr,&job);
+    }
 }
 
 // Twelve Weeks issues the ordinary world locator in the game-frame receiver.
@@ -805,6 +1055,7 @@ inline bool AfterOrdinaryRoot(const enemy_animation::Map& m,const RootPose* visu
 inline bool PlayerPosition(std::uintptr_t actor,std::array<float,3>& at);
 namespace guest_position=runner_guest_position;
 inline std::atomic<guest_position::ReadAction> readIndependentRunner{};
+
 #include "infected_navigation_step.inl"
 inline std::array<guest_position::Follow,encounter_join::MaxEnemies> guestRunnerFollow{}; // serialized script pass
 struct RecentRunnerCheck {
@@ -870,7 +1121,7 @@ inline std::optional<guest_position::AtSwing> MatchRunnerMotion(const nr_enemy::
 }
 inline std::optional<guest_position::AtSwing> GuestRunnerAtMelee(const nr_enemy::Link& link,const victim_roots::Pair& pair,
                                                                 std::uint64_t scope,std::uint64_t now){
-    if(link.host||pair.enemy.spawner!=runner_swing::Spawner||!scope||scope!=scopeVersion.load())return {};
+    if(link.host||!infected_archetype::Runner(pair.enemy.spawner)||!scope||scope!=scopeVersion.load())return {};
     const auto view=book.TrialView(pair.enemy.spawner,pair.enemy.occurrence);
     if(view.slot>=recentGuestRunner.size())return {};
     const auto sample=channel.IncomingFor(pair.enemy.spawner,pair.enemy.occurrence);
@@ -916,12 +1167,15 @@ struct PoseAdapter : nr_enemy::Adapter {
         return reader(b.actor,b.id,b.generation);
     }
     void FollowGuestRunner(const nr_enemy::Link& link,const nr_enemy::View& view,std::uint64_t frameStart){
-        if(view.key.spawner!=runner_swing::Spawner||view.slot>=guestRunnerFollow.size()||!physical.id||
+        if(!infected_archetype::Runner(view.key.spawner)||view.slot>=guestRunnerFollow.size()||!physical.id||
            !enemy_animation::nativeCommands||!writeNativeRoot||native_join::practiceProfile)return;
         const auto reader=readIndependentRunner.load(std::memory_order_acquire);
         if(!reader)return;
         const auto b=IdentityBinding(view.key.id);
         if(!b||b.actor==physicalBody||enemy_animation::Family(b.actor)!=1)return;
+        // The ordinary frame and navigation writers share the selected body. A second
+        // script correction here would race its first draw or a just-committed swing.
+        if(readClickerPerformer.load())return;
         const auto scope=scopeVersion.load();
         const auto motion=guest_position::Follow::ReadForPlacement(channel,view.key,GetTickCount64);
         const auto check=[&](RootPose& actual){return RunnerPlacementAction(link,view,b,scope,false,reader,actual);};
@@ -946,8 +1200,9 @@ struct PoseAdapter : nr_enemy::Adapter {
            !view.paired||!view.peerId||!view.alive||!view.peerAlive||view.friendly)return;
         const auto scope=scopeVersion.load();
         auto b=leaseBinding;
+        if(!leaseBinding&&readClickerPerformer.load())return;
         if(!b){
-            if(view.key.spawner==runner_swing::Spawner){
+            if(infected_archetype::Runner(view.key.spawner)){
                 const auto& ordinary=guestRunnerFollow[view.slot];
                 if(ordinary.key!=view.key||ordinary.scope!=scope||ordinary.peer!=view.peerId||ordinary.cycle!=scriptFrame)return;
                 b=ordinary.body;
@@ -956,7 +1211,7 @@ struct PoseAdapter : nr_enemy::Adapter {
         if(!b||b.id!=view.key.id||b.actor==physicalBody)return;
         auto& history=infectedRecoverySlots[view.slot];
         history.Observe(view,b,link,scope,scriptFrame,GetTickCount64(),bool(leaseBinding));
-        if(!recoveryDue||enemy_animation::Family(b.actor)!=1)return;
+        if((!recoveryDue&&!history.closing)||enemy_animation::Family(b.actor)!=1)return;
         const auto reader=readIndependentRunner.load(std::memory_order_acquire);
         if(!reader)return;
         const auto map=enemy_animation::Mapping(b,view.key,scope,view.peerId);
@@ -969,10 +1224,21 @@ struct PoseAdapter : nr_enemy::Adapter {
             if(!LookupTrack(map,motion.at,track)||track.rosterSlot!=view.slot||track.binding!=b||!track.ordinaryInfected||
                !TryAcquireSRWLockExclusive(&h.lock))return;
             lock.emplace(&h.lock);h.Select(track,map,motion.at);
+            if(h.PresentationFor(map,track.admission,track.admission.Read())&&
+               PreviousDisplayed(map,ordinary_transition::Frame())){
+                // The last draw on this same lease is visible. Its own frame writer closes the gap.
+                history.closing=false;return;
+            }
         }
         const auto read=[&](RootPose& actual){
             const auto now=GetTickCount64();
             if(r97_melee::Owns(scope,b.id,now)||paired_melee::channel.Protect(map,now))return guest_position::Action::Engaged;
+            const auto performer=readClickerPerformer.load();
+            if(performer){
+                const auto state=performer(map,view.slot);
+                if(state==ClickerPerformer::Committed)return guest_position::Action::Engaged;
+                if(state!=ClickerPerformer::Free)return guest_position::Action::Unreadable;
+            }
             return RunnerPlacementAction(link,view,b,scope,bool(leaseBinding),reader,actual);
         };
         const auto current=[&](const nr_enemy::Sample& source){
@@ -1008,9 +1274,12 @@ struct PoseAdapter : nr_enemy::Adapter {
         const auto& focus=victim_roots::targets[view.slot];
         const bool selected=focus.Recent(view,version,now,r15_awareness::channel.authority.Revision(view.slot))&&
             focus.guest==physical&&focus.partner.handle==native_join::native::Seat(1);
-        const bool interested=victim_roots::WantsLocal(view,fightingEnemy,enemy_segments::RunnerSpawner,offered,selected);
-        if(!interested||!physical.Matches(physicalBody)||native_join::native::Seat(0)!=physical.handle)return false;
         const auto body=IdentityBinding(view.key.id);
+        const bool infected=body&&InfectedClock(body.actor);
+        if(infected&&fightingEnemy==view.key.id&&physical.Matches(physicalBody)&&native_join::native::Seat(0)==physical.handle)
+            return victim_roots::CanYield(link,view,native_join::practiceProfile.load(),now,true,true);
+        const bool interested=victim_roots::WantsLocal(view,fightingEnemy,infected_archetype::Runner(view.key.spawner),offered,selected);
+        if((!infected&&!interested)||!physical.Matches(physicalBody)||native_join::native::Seat(0)!=physical.handle)return false;
         std::array<float,3> a{},b{};
         if(!offered&&selected&&(!body||!focus.npc.Matches(body.actor)))return false;
         // A known target can enter a three-metre running swing before P2 finishes hitting a different enemy.
@@ -1018,6 +1287,13 @@ struct PoseAdapter : nr_enemy::Adapter {
         if(offered&&offer.move)reachMove=offer.move;
         if(!body||body.actor==physicalBody||!PlayerPosition(body.actor,a)||!PlayerPosition(physicalBody,b))return false;
         // Away from contact range, directed moves require P2's own AI to target the physical guest.
+        if(infected){
+            const auto read=readClickerPerformer.load();
+            const auto performer=read?read(enemy_animation::Mapping(body,view.key,version,view.peerId),view.slot):ClickerPerformer::Unknown;
+            const bool inReach=r97_melee::NpcInReach(reachMove,a,b);
+            const bool allow=victim_roots::ClickerSelection(inReach,offered,selected,performer==ClickerPerformer::Committed);
+            return victim_roots::CanYield(link,view,native_join::practiceProfile.load(),now,allow,interested||performer==ClickerPerformer::Committed);
+        }
         const bool canSelect=r97_melee::NpcInReach(reachMove,a,b)||
             victim_roots::OfferedMoveTargetsGuest(offered,reachMove,physical.id,[&](auto& id){return Target(body,id);});
         return victim_roots::CanYield(link,view,native_join::practiceProfile.load(),now,canSelect,interested);
@@ -1065,6 +1341,17 @@ struct PoseAdapter : nr_enemy::Adapter {
         return worldActive.load()&&(r97_melee::Owns(scopeVersion.load(),b.id,now)||paired_melee::channel.Protect(enemy_animation::Mapping(b,v.key,scopeVersion.load(),v.peerId),now));
     }
 };
+// The native AI can choose an attack during this short window. Its navigation and
+// ordinary animation still consume the host samples until a local performer commits.
+inline bool SelectionPresentation(const enemy_animation::Map& map,const nr_enemy::Binding& binding){
+    if(!InfectedClock(map.actor))return false;
+    const auto now=GetTickCount64();Track track{};
+    if(!LookupTrack(map,now,track)||!track.selecting||track.binding!=binding||!track.admission.Read()||
+       !native_join::shared.actorAllowed||
+       r97_melee::Owns(map.scope,map.id,now)||paired_melee::channel.Protect(map,now))return false;
+    const auto read=readClickerPerformer.load();
+    return read&&read(map,track.rosterSlot)==ClickerPerformer::Free;
+}
 inline bool Game::HostWillDriveRoot(std::uint64_t id,std::uint64_t now){
     const auto link=channel.Raw();
     if(link.host||!link.Fresh(now)||!(channel.PeerCapabilities()&nr_enemy::CapAuthority))return false;
@@ -1099,7 +1386,11 @@ inline void CaptureHost(nr_enemy::Adapter& native,const nr_enemy::Link& link,std
         const auto waveScope=WaveScope(link);
         if(waveOrders.NeedsSignature(waveScope,view.key.id)){
             const auto body=WaveBody(reading.binding.actor);
-            if(body.id==view.key.id)waveOrders.SupplySignature(waveScope,body.id,WaveSignature(body));
+            if(body.id==view.key.id){
+                const auto signature=WaveSignature(body);
+                if(signature)infected_archetype::registry.Observe(scope,view.key.spawner,signature.archetype);
+                waveOrders.SupplySignature(waveScope,body.id,signature);
+            }
         }
         if(view.paired){
             if(!sampledPartner){partner=guest_combat::HostReach::Player(link,now);sampledPartner=true;}
@@ -1144,6 +1435,7 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
     const bool active=world&&!paused;
     const auto link=channel.Context(now);
     const bool authority=(channel.PeerCapabilities()&nr_enemy::CapAuthority)!=0;
+    infected_motion_counts::counts.Time(active&&authority&&!link.host&&link.Fresh(now)&&!native_join::practiceProfile?version:0,now);
     PoseAdapter native(base,context);
     static std::uint64_t scriptFrame{};
     native.scriptFrame=++scriptFrame;
@@ -1167,6 +1459,7 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
         if(!link.host)RepairMissing(game,now,canBackfill);
     }
     std::array<ordinary_animation::State,encounter_join::MaxEnemies> production{};
+    std::array<SelectingBody,encounter_join::MaxEnemies> selecting{};unsigned selectionCount{};
     if(link.host){
         if(group.Enabled()||group.ownedCount)group.Tick(link,book,channel,now,false,true,true,false,native,true,false);
         if(active&&authority&&link.Fresh(now))CaptureHost(native,link,now,actors,mapped,sourceList,sourceSize,version);
@@ -1179,11 +1472,31 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
         for(unsigned i=0;i<group.rowCount;++i){
             const auto& row=group.rows[i];const auto v=book.TrialView(row.key.spawner,row.key.occurrence);
             if(!v.key||v.key!=row.key)continue;
-            if(row.guestHandoff)production[v.slot]={ordinary_animation::Life::Local,"Group::Tick guest AI handoff"};
+            if(row.guestHandoff&&!row.owns&&active&&authority&&link.Fresh(now)&&v.paired&&v.alive&&v.peerAlive&&!v.friendly&&
+               row.state!=nr_enemy::State::Lost&&row.state!=nr_enemy::State::Faulted&&
+               native.fightingEnemy!=v.key.id&&selectionCount<selecting.size()){
+                const auto reading=native.Read(v.key.id);
+                const auto read=readClickerPerformer.load();
+                if(nr_enemy::Ordinary(reading)&&reading.binding.id==v.key.id&&InfectedClock(reading.binding.actor)&&!native.Foreign(reading.binding)&&read&&
+                   read(enemy_animation::Mapping(reading.binding,v.key,version,v.peerId),v.slot)==ClickerPerformer::Free){
+                    selecting[selectionCount++]={v.key,reading.binding,v.slot};continue;
+                }
+            }
+            if(row.guestHandoff){
+                production[v.slot]={ordinary_animation::Life::Local,"Group::Tick guest AI handoff"};
+                if(!row.owns&&v.paired&&v.alive&&v.peerAlive&&!v.friendly&&
+                   active&&authority&&link.Fresh(now)&&mapped<actors.size()){
+                    const auto binding=native.IdentityBinding(v.key.id);
+                    const auto& original=ordinaryLeases[v.slot].original;
+                    if(binding&&original.actor&&InfectedClock(binding.actor)&&enemy_animation::Mapping(binding,v.key,version,v.peerId)==original)
+                        actors[mapped++]=original;
+                }
+            }
             else if(!row.owns)production[v.slot]={ordinary_animation::Life::Removed,row.reason?row.reason:"Group::Tick lease released"};
         }
-        group.ForOwnedBindings([&](const nr_enemy::Key& key,const nr_enemy::Binding& b,std::uint64_t acquisition){
-            sourceList[sourceSize++]=SourceOf(key,b);
+        const auto enroll=[&](const nr_enemy::Key& key,const nr_enemy::Binding& b,std::uint64_t acquisition,bool selection){
+            if(sourceSize<sourceList.size())sourceList[sourceSize++]=SourceOf(key,b);
+            if(InfectedClock(b.actor))acquisition=b.generation;
             const auto v=book.TrialView(key.spawner,key.occurrence);
             if(!active||!authority||!link.Fresh(now)||v.key!=key||!v.paired||!v.peerAlive||v.friendly||mapped>=actors.size())return;
             auto m=enemy_animation::Mapping(b,key,version,v.peerId);
@@ -1219,8 +1532,9 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
                 return live.key==key&&live.alive&&live.peerAlive&&!live.killed&&!live.peerKilled&&!live.guestDeathReported&&
                     live.paired&&!live.friendly&&live.peerId==m.peerId&&version==scopeVersion.load()&&m.handle&&
                     nr_enemy::RawBinding(m.actor,current)&&current==b&&native_join::native::Resolve({m.handle,m.generation,0})==m.actor&&
-                    nr_enemy::Read(b.behavior+0x84,script)&&(script&7)==5&&nr_enemy::Read(b.actor+0x4560,priority)&&(priority&12)==4&&
-                    nr_enemy::Read(b.perception+0x38,perception)&&(perception&1)&&!native.Foreign(b)&&!native.LocalVictim(b,live,now);
+                    nr_enemy::Read(b.behavior+0x84,script)&&nr_enemy::Read(b.actor+0x4560,priority)&&nr_enemy::Read(b.perception+0x38,perception)&&
+                    (selection?nr_enemy::Ordinary({b,{},0,script,priority,perception,true}):((script&7)==5&&(priority&12)==4&&(perception&1)))&&
+                    !native.Foreign(b)&&!native.LocalVictim(b,live,now);
             };
             auto read=[&]()->ordinary_binding::Probe{
                 bool readable{};const auto family=enemy_animation::ReadFamily(b.actor,readable);
@@ -1249,14 +1563,17 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
                 if(reacquiring)lease.gate.Publish(true);
             }
             lease.rig=rig;lease.pass=scriptFrame;lease.gate.Publish(heldRead);
-            disposition={ordinary_animation::Life::Bound,ordinary_binding::Name(decision)};
+            disposition={ordinary_animation::Life::Bound,selection?"infected selecting on host motion clock":ordinary_binding::Name(decision)};
             actors[mapped++]=m;
-        });
+        };
+        group.ForOwnedBindings([&](const nr_enemy::Key& key,const nr_enemy::Binding& b,std::uint64_t acquisition){enroll(key,b,acquisition,false);});
+        for(const auto& entry:std::span(selecting).first(selectionCount))enroll(entry.key,entry.binding,entry.binding.generation,true);
         if(active&&authority)LandPlayerHits(game,link,now);
     }
     for(auto& lease:ordinaryLeases)if(lease.identity.actor&&lease.pass!=scriptFrame)lease.Close();
+    if(sourceSize&&enemy_wounds::Epoch())enemy_wounds::pins.Observe(sourceList,sourceSize,version);
     PublishSources(sourceList,sourceSize,link.host,version,now);
-    PublishRoots(link,now,active&&!link.host&&link.Fresh(now)&&authority);
+    PublishRoots(link,now,active&&!link.host&&link.Fresh(now)&&authority,std::span(selecting).first(selectionCount));
     enemy_animation::MapActors(actors,mapped,link.host);enemy_animation::activeScope=version;enemy_animation::active=mapped!=0&&version==scopeVersion.load();
     if(enemy_animation::nativeCommands){
         std::array<r97_commands::Actor,enemy_animation::Slots> jobs{};
@@ -1325,21 +1642,14 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
                 const auto& lease=ordinaryLeases[v.slot];
                 const bool eligible=active&&authority&&world&&link.Fresh(now)&&v.paired&&v.alive&&v.peerAlive&&!v.friendly&&!gone;
                 const bool local=state.life==Local&&v.key.id!=native.fightingEnemy;
+                const bool performer=state.life==Local&&InfectedClock(lease.original.actor);
                 PublishReturn(v,link,lease.original,eligible&&state.life==Bound&&lease.identity.actor,
-                    eligible&&local,scriptFrame,now);
+                    eligible&&(local||performer),scriptFrame,now,performer);
                 roster[rosterCount++]={v.key.spawner,v.key.occurrence,state};
             });
         }
         const char* unavailable=!active?"world inactive or paused":!link.Fresh(now)?"peer link stale":!authority?"authority unavailable":nullptr;
         r97_commands::SetActors(std::span(jobs).first(mapped),link.host,version,now,player,std::span(roster).first(rosterCount),unavailable);
-        if(!link.host&&!unavailable&&!native_join::practiceProfile){
-            for(unsigned i=0;i<mapped;++i){
-                const auto& job=jobs[i];const auto& m=actors[i];
-                if(job.admission.Read()&&!job.ownedHere&&!job.human&&job.ordinaryTwin&&
-                   !r97_melee::defense.MayOwn(m.actor)&&!r97_melee::visual.MayOwn(m.actor))
-                    PresentRoot(m,nullptr,now);
-            }
-        }
     }else enemy_segments::Scan(now);
     owned=group.ownedCount;
 }
@@ -1358,6 +1668,7 @@ inline bool Install(std::uintptr_t game){
         ep::PlayerHealthEntry,ep::TakeDamageEntry,ep::ContextEnter,ep::ContextLeave,melee_query::ActionName,melee_query::Attacker,
         melee_query::Defender,encounter_start_pin::Target{"start-melee-action",0xe79ec0,40,0x716ef03ff791eac9ULL}};
     for(const auto& t:required)if(!Matches(game,t))return false;
+    rosterPins=Matches(game,RosterSet)&&Matches(game,RosterLevel)&&Matches(game,RosterSpawner);
     for(const auto& t:nr_enemy::pin::All)if(!Matches(game,t))return false;
     constexpr encounter_start_pin::Target animPins[]={{"PerformAnimDataCallback",0x17b9980,0x60,0x0cca54df0f5ed9baULL},
         {"world-joint",0x1353b80,0x6a,0x9b10fc72963786fbULL}};
@@ -1386,9 +1697,9 @@ inline std::string Status(){
         ",\"guestVictimRoots\":"+victim_roots::Stats()+",\"playerDodgeHistory\":"+player_dodge::journal.Json()+
         ",\"lethalStageTiming\":"+lethal_timing::history.Json()+
         ",\"signedStageDecisions\":"+signed_stage::history.Json()+
-        ",\"wholePairedActions\":"+rendered_stage::journal.WholeJson()+
+        ",\"wholePairedActions\":"+status_writer::History(status_writer::WholeActions,[]{return rendered_stage::journal.WholeJson();})+
         ",\"CopyPassReassert\":"+(tw_player_root_commit::copyPassReassert.load()?"true":"false")+
-        ",\"copyEvaluationPasses\":"+tw_trace::copyPasses.Json()+",\"renderedStageReceipts\":"+rendered_stage::journal.Json()+",\"playerStageTransport\":"+r97_melee::playerDodges.StageReceiptsJson()+
+        ",\"copyEvaluationPasses\":"+tw_trace::copyPasses.Json()+",\"renderedStageReceipts\":"+status_writer::History(status_writer::StageReceipts,[]{return rendered_stage::journal.Json();})+",\"playerStageTransport\":"+r97_melee::playerDodges.StageReceiptsJson()+
             ",\"playerMeleeHistory\":"+player_dodge::playerMeleeJournal.Json()+
         ",\"stockMelee\":{\"sent\":"+number(r97_melee::messages.wireSent)+",\"accepted\":"+number(r97_melee::messages.wireAccepted)+
         ",\"acked\":"+number(r97_melee::messages.wireAcknowledged)+",\"observed\":"+number(r97_melee::observations)+",\"invoked\":"+number(r97_melee::starts)+
@@ -1401,11 +1712,12 @@ inline std::string Status(){
         ",\"sharedAwareness\":"+r15_awareness::Status()+",\"remoteAudio\":"+r15_audio::Status()+
         ",\"spawnAppearance\":"+r97_look::Status()+",\"nativeEnemyCommands\":"+r97_commands::Status()+",\"commandPacketsSent\":"+number(command_wire::sent)+
         ",\"commandPacketsAccepted\":"+number(command_wire::received)+",\"commandPacketsStored\":"+std::to_string(r97_commands::StoredLists())+",\"commandPacketsRefused\":"+number(command_wire::refused)+
-        ",\"initialHostRootPlacements\":"+number(initialRoots)+",\"initialStockLocators\":"+number(hostLocators)+
+        ",\"signedBirthReadbacks\":"+number(signedBirthReadbacks)+",\"signedBirthCorrections\":"+number(signedBirthCorrections)+
+        ",\"ordinaryGapRecoveries\":"+number(ordinaryGapRecoveries)+",\"initialHostRootPlacements\":"+number(initialRoots)+",\"initialStockLocators\":"+number(hostLocators)+
         ",\"rootsAtNativeDrawTime\":"+number(drawTimedRoots)+",\"r97TimelineRootDraws\":"+number(commandRoots)+",\"hostRenderRootCaptures\":"+number(projectionReads)+",\"parkedPendingHost\":"+number(parked)+",\"hostSamples\":"+number(channel.captures)+",\"motionPacketsSent\":"+number(channel.sent)+
         ",\"motionPacketsReceived\":"+number(channel.received)+",\"rootApplications\":"+number(rootsApplied)+",\"rootRefusals\":"+number(rootRefused)+
         ",\"pairedRenderRoots\":"+number(enemy_animation::shownVictimRoots)+",\"pairedRenderRootsRestored\":"+number(enemy_animation::restoredVictimRoots)+
-        ",\"postBlendRoots\":"+number(rootBoundaries)+",\"poseRootsVerified\":"+number(visualRoots)+",\"motionFallbackRoots\":"+number(fallbackRoots)+",\"postBlendRootWrites\":"+number(rootWrites)+
+        ",\"postBlendRoots\":"+number(rootBoundaries)+",\"poseRootsVerified\":"+number(visualRoots)+",\"motionFallbackRoots\":"+number(fallbackRoots)+",\"ordinaryJumpGlides\":"+number(ordinaryJumpGlides)+",\"motionCorrections\":"+infected_motion_counts::counts.Json()+",\"timedTargetRefusals\":"+number(timedTargetRefusals)+",\"postBlendRootWrites\":"+number(rootWrites)+
         ",\"boundedRootCorrections\":"+number(boundedRoots)+",\"hostRelocations\":"+number(hostRelocations)+",\"localRootObservations\":"+number(nativeHandoffs)+",\"guestDefenseRenderRoots\":"+number(defenseRoots)+
         ",\"guestDefensePhysicalPreparations\":"+number(defensePrepared)+",\"guestDefenseReleaseRoots\":"+number(defenseHandoffs)+",\"guestDefenseAnimatedRoots\":"+number(defenseAnimated)+
         ",\"infectedNavigation\":"+NavigationJson()+",\"guestInfectedRecovery\":"+InfectedRecoveryJson()+",\"guestRunnerPositionWrites\":"+number(guestRunnerWrites)+",\"guestRunnerNativeActionYields\":"+number(guestRunnerProtected)+
@@ -1422,7 +1734,9 @@ inline std::string Status(){
         ",\"poseApplications\":"+number(enemy_animation::plays)+",\"mappedPoseApplications\":"+number(enemy_animation::mappedPlays)+
         ",\"completeCorePlays\":"+number(enemy_animation::completeCorePlays)+",\"partialCorePlays\":"+number(enemy_animation::partialCorePlays)+
         ",\"rootOffsetsChanged\":"+number(enemy_animation::changedRootOffsets)+",\"limbOffsetsChanged\":"+number(enemy_animation::changedLimbOffsets)+
-        ",\"renderSegments\":"+enemy_segments::Status()+",\"incompatibleRigs\":"+number(enemy_animation::rigMismatches)+",\"poseBytesSent\":"+number(enemy_animation::sentBytes)+
+        ",\"renderSegments\":"+enemy_segments::Status()+",\"incompatibleRigs\":"+number(enemy_animation::rigMismatches)+
+        ",\"meleeGetterRefusals\":"+number(melee_getter::refused)+",\"meleeGetterRefusedTableRva\":"+number(melee_getter::lastRefusedTable)+",\"lethalRescueByRole\":"+number(r28_grab::roleRescues)+",\"bystanderReceipts\":"+number(player_dodge::bystanderReceipts)+",\"bystanderOrderAdvances\":"+number(player_dodge::bystanderOrderAdvances)+
+        ",\"bystanderSignedOrder\":"+(player_dodge::bystanderSignedOrder.load()?"true":"false")+",\"poseBytesSent\":"+number(enemy_animation::sentBytes)+
         ",\"cachedRigRanges\":"+number(enemy_animation::cachedLayouts)+",\"validatedRigRanges\":"+number(enemy_animation::rangeChecks)+
         ",\"jointWorldCalls\":"+number(enemy_animation::worldCalls)+",\"jointWorldCallsSaved\":"+number(enemy_animation::worldCallsSaved)+
         ",\"poseFramesReceived\":"+number(enemy_animation::receivedFrames)+",\"poseFramePeakUs\":"+number(enemy_animation::framePeakUs)+

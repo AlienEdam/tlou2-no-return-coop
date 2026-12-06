@@ -3,8 +3,8 @@
 #include <mutex>
 #include <string_view>
 #include "player_hit_feedback_native.hpp"
-#include "r20_off_guard.hpp"
-#include "r26_melee_camera.hpp"
+#include "off_guard.hpp"
+#include "melee_camera.hpp"
 #include "tw_player_paired.hpp"
 
 namespace standalone::stunned_runner_prompt {
@@ -89,7 +89,7 @@ std::optional<Request> Read(std::uintptr_t controller,std::uintptr_t target,Look
     const auto view=lookup(r.actor.id);
     if(!r97_melee::Bound(view))return failed("target roster pair unavailable");
     if(view.key.id!=r.actor.id)return failed("roster and target entity differ");
-    if(view.key.spawner!=runner_swing::Spawner)return failed("target is not a runner occurrence");
+    if(!infected_archetype::Runner(view.key.spawner))return failed("target is not a runner occurrence");
     if(view.killed||view.peerKilled||view.guestDeathReported)return failed("runner death recorded");
     if(!mem::Read(controller+0x15a3,r.queued))return failed("queued inputs unreadable");
     r.key=view.key;r.peer=view.peerId;

@@ -7,7 +7,7 @@
 #include <optional>
 #include <span>
 #include <cstddef>
-#include "world-sync/native-enemy-candidate-v15/types.hpp"
+#include "lib/enemy/types.hpp"
 
 namespace standalone::infected_melee_frame {
 // Stock stores the world position and yaw it used to align this melee action.

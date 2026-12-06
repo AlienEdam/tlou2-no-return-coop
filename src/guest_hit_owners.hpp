@@ -1,10 +1,10 @@
 #pragma once
 #include "hit_wire.hpp"
-#include "r20_off_guard_core.hpp"
-#include "r18_finishing_moves.hpp"
+#include "off_guard_core.hpp"
+#include "finishing_moves.hpp"
 #include <atomic>
-#include "native-join-run/native_memory.hpp"
-#include "world-sync/native-enemy-candidate-v15/types.hpp"
+#include "lib/join-run/native_memory.hpp"
+#include "lib/enemy/types.hpp"
 
 namespace standalone::guest_combat {
 namespace native=native_join::native;

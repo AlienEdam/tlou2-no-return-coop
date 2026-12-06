@@ -3,7 +3,7 @@
 #include "enemy_death_native.hpp"
 #include "bystander_clips.hpp"
 #include "guest_hit_owners.hpp"
-#include "r20_off_guard.hpp"
+#include "off_guard.hpp"
 #include "tw_player_locator.hpp"
 
 namespace standalone::bystander::combat {

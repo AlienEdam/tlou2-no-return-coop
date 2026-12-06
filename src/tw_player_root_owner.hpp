@@ -5,8 +5,8 @@
 #include "tw_player_dodge_root.hpp"
 #include "tw_player_dodge_world.hpp"
 #include "player_dodge_placements.hpp"
-#include "native-join-run/shared.hpp"
-#include "r97_players.hpp"
+#include "lib/join-run/shared.hpp"
+#include "players.hpp"
 
 namespace standalone::tw_player_root_owner {
 namespace commit=tw_player_root_commit;

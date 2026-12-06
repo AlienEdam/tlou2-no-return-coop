@@ -1,12 +1,14 @@
 #pragma once
-#include "r97_melee_script.hpp"
-#include "r21_enemy_evaluation_fiber.hpp"
+#include "melee_script.hpp"
+#include "enemy_evaluation_fiber.hpp"
 #include "victim_roots.hpp"
 #include "guest_enemy_chain.hpp"
 #include "player_melee_participants.hpp"
 #include "runner_approach.hpp"
 #include "runner_contact.hpp"
 #include "runner_contact_evidence.hpp"
+#include "melee_getter.hpp"
+#include "coop_revive_target.hpp"
 
 namespace standalone::victim_roots {
 namespace mem=native_join::native;
@@ -45,6 +47,11 @@ inline Action AcceptedAction(std::uintptr_t instance,Id name){
     if(instance){
         mem::Read(instance+0x94,action.generation);
         mem::Read(instance+0xd18,action.lineage);
+    }
+    if(instance&&action.generation&&melee_trace::memory.load()){
+        const auto* ctx=melee_trace::Context();
+        if(ctx&&ctx->call)melee_trace::Edge(melee_trace::ActorLife,4,ctx->call,0,
+            {instance,action.generation,name,action.lineage.id,melee_trace::Pack(action.lineage.step,action.lineage.context)});
     }
     return action;
 }
@@ -92,19 +99,49 @@ struct Owner {
     bool strikeReplacementReported{};
     StrikeWatch strikeWatch{};
     Id strikeBegan{}; // Diagnostic timestamp for the signed strike that can produce a contact.
+    Id soloClip{};
 };
 inline std::mutex sourcesLock;
 inline std::array<Owner,Slots> sources{};
 inline std::array<HostRoot,Slots> mirrors{};
+struct WaitingStalkerPhase {
+    Id room{},arrival{},tried{};Pair actors{};Move move{};
+    void Received(Id scope,const Pair& p,const Move& m,Id seen,Id now,const HostRoot& mirror){
+        if(move.episode&&(room!=scope||actors!=p||m.episode>move.episode||
+           (m.episode==move.episode&&(m.ended||m.phase.index>move.phase.index))))*this={};
+        if(!mirror.PendingStalkerPhase(scope,p,m)||m.serial<move.serial)return;
+        room=scope;actors=p;move=m;arrival=seen;tried=now;
+    }
+    bool Due(Id scope,Id now,const HostRoot& mirror){
+        if(!move.episode)return false;
+        if(room!=scope||standalone::LocalObservationAge(now,arrival)>500||
+           !mirror.PendingStalkerPhase(scope,actors,move)||mirror.attemptStage==move.phase.index){
+            *this={};return false;
+        }
+        return tried!=now;
+    }
+};
+inline std::array<WaitingStalkerPhase,Slots> waitingStalkerPhases{};
+inline std::mutex hostStalkerLock;
+inline std::array<HostStalkerPredecessor,Slots> hostStalkerPredecessors{};
 inline std::array<PendingHostStrike,Slots> pendingHostStrikes{};
 inline std::mutex guestChainsLock;
 inline std::array<GuestEnemyChain,Slots> guestChains;
 inline std::mutex contactLock;
 inline std::array<std::array<RunnerContact,Slots>,2> contacts;
 inline bool ReadCurrent(const guest_combat::Actor&,std::uintptr_t,Action&);
+inline bool AbortExact(const guest_combat::Actor&,std::uintptr_t,Action);
+inline Id SoloClip(const Pair&,const Action&,bool&);
 inline void NoteAcceptedStage(const Move& move,const char* event,const nr_enemy::Link& link,
                               const Pair& pair,unsigned seat,Id scope,const Action& accepted,
                               const char* reason=nullptr,Id localMove=0,bool usedRunnerFrames=false){
+    if(link.host&&seat==1&&!move.ended&&melee::StalkerStage(move)&&accepted.instance){
+        const auto v=enemies::FindLocal(pair.attacker.id);
+        if(v.slot<Slots&&v.key==pair.enemy&&v.peerId==pair.peer){
+            std::lock_guard lock(hostStalkerLock);
+            hostStalkerPredecessors[v.slot]={scope,move.episode,GetTickCount64(),pair,accepted,melee::RootName(move),move.phase.index};
+        }
+    }
     if(ContactStrikeStage(move)&&accepted.instance&&accepted.generation)
         runnerBindings.Note(scope,move,link.host,GetTickCount64(),event,pair,pair,accepted);
     // The caller has the action the game accepted or witnessed. Capture the two
@@ -124,7 +161,7 @@ inline void NoteAcceptedStage(const Move& move,const char* event,const nr_enemy:
 inline bool DuplicateContact(unsigned slot,Id version,const Pair&,const Action&,Id name);
 inline void NoteContactDecision(OwnerContactDecision& row,unsigned seat,const nr_enemy::Link& link,Id scope,
                                 const Pair& pair,Id leaf,const char* gate){
-    if(seat||link.host||pair.enemy.spawner!=runner_swing::Spawner)return;
+    if(seat||link.host||!infected_archetype::Runner(pair.enemy.spawner))return;
     row.tick=GetTickCount64();row.scope=scope;row.pair=pair;row.leaf=leaf;row.gate=gate;
     if(currentContactHit)row.physicalHit=currentContactHit(row);
     ownerContactDecisions.Add(row);
@@ -141,7 +178,7 @@ inline std::uintptr_t ObserveContact(void* args,const Descriptor& d,const Pair& 
     };
     const auto unobserved=[&](const char* gate){note(gate);return pass();};
     if(!melee::victimRoots.SupportsRunnerContacts(scope))return unobserved("runner contacts not negotiated");
-    if(p.enemy.spawner!=runner_swing::Spawner)return pass();
+    if(!infected_archetype::Runner(p.enemy.spawner))return pass();
     if(!ReadCurrent(p.attacker,p.attackerBody,parent))return unobserved("runner native action unreadable");
     if(!parent.instance)return unobserved("no native runner strike");
     if(!mem::Read(reinterpret_cast<std::uintptr_t>(args)+0x3c0,chosen))return unobserved("selected contact lineage unreadable");
@@ -200,7 +237,7 @@ inline bool EndOwner(Owner& row,Id now,const char* reason=nullptr,Id localMove=0
         row.move.ended=true;
         row.endReason=reason;
         row.endLocalMove=localMove;
-        if(timed&&row.started)
+        if(timed&&row.started&&!row.move.solo)
             row.move.playedMs=static_cast<std::uint32_t>(std::min<Id>(UINT32_MAX,LocalObservationAge(now,row.started)));
     }
     auto m=row.move;m.ended=true;m.contactFrames.reset();
@@ -211,7 +248,7 @@ inline bool EndOwner(Owner& row,Id now,const char* reason=nullptr,Id localMove=0
 }
 template<class Read> bool AttachedStandingGrab(const Pair& pair,Id name,Action& action,Read read){
     Action enemy{},player{};
-    if(!melee::StandingGrab(name)||pair.enemy.spawner!=enemy_segments::RunnerSpawner||
+    if(!StandingGrabEnabled(pair.enemy.spawner)||!melee::StandingGrab(name)||
        !pair.attackerBody||!pair.defenderBody||pair.attackerBody==pair.defenderBody||
        !read(pair.attacker,pair.attackerBody,enemy)||enemy.name!=name||!enemy.instance||
        !read(pair.defender,pair.defenderBody,player)||!enemy.Matches(player))return false;
@@ -229,7 +266,7 @@ inline bool FollowOwnerStage(Owner& row,const Pair& pair,const Action& attached)
 }
 inline void ObserveStandingGrab(const nr_enemy::Link& link,Id version,Id now,const nr_enemy::View& v,
                                 const melee::ActorPair& physical,Id name){
-    if(v.slot>=Slots||v.key.spawner!=enemy_segments::RunnerSpawner)return;
+    if(v.slot>=Slots)return;
     const Pair pair{v.key,v.peerId,physical.enemy,physical.player,physical.enemyBody,physical.playerBody};
     Action action{};
     if(!Bound(pair,0,link,version,now)||!AttachedStandingGrab(pair,name,action)||!physical.Live(0))return;
@@ -253,7 +290,7 @@ inline void ObserveStandingGrab(const nr_enemy::Link& link,Id version,Id now,con
 using ReadRunnerAction=bool(*)(const guest_combat::Actor&,std::uintptr_t,Action&);
 inline WindupAtSelection ReadSelectingWindup(unsigned slot,Id version,const Pair& pair,Id strike,const Lineage& chosen,
                                             ReadRunnerAction read=ReadCurrent){
-    if(!chosen.Valid()||pair.enemy.spawner!=runner_swing::Spawner||
+    if(!chosen.Valid()||!infected_archetype::Runner(pair.enemy.spawner)||
        std::none_of(RunnerSwings.begin(),RunnerSwings.end(),[strike](const auto& family){return family.strike==strike;}))return {};
     Pair priorPair{};WindupAtSelection witness{};
     {
@@ -285,6 +322,7 @@ inline bool NoActor(mem::Handle handle);
 inline bool SameHandle(mem::Handle a,mem::Handle b);
 // Both AI selection entries pass here. Inspect the two authored roles before
 // catalogue filtering, so a new paired move cannot choose the partner copy.
+inline bool (*expectedNativePlayerAttack)(void*,Id,Id,mem::Handle,mem::Handle,std::uintptr_t,std::uintptr_t){};
 inline bool BystanderSelection(void* args){
     if(native_join::practiceProfile||!enemies::worldActive.load(std::memory_order_relaxed))return false;
     const auto at=reinterpret_cast<std::uintptr_t>(args);
@@ -296,13 +334,22 @@ inline bool BystanderSelection(void* args){
     const bool playerFirst=SameHandle(roles[0],copy);
     if(!playerFirst&&!SameHandle(roles[1],copy))return false;
     const auto scope=enemies::scopeVersion.load();const auto link=enemies::CurrentLink();
-    if(!link.host||!melee::SameRoute(link,scope,GetTickCount64())||!melee::playerDodges.SupportsBystander(scope))return false;
+    if(!melee::SameRoute(link,scope,GetTickCount64())||!melee::playerDodges.SupportsBystander(scope))return false;
     const auto actor=mem::Resolve(roles[playerFirst?1:0]);
     if(!actor||actor==mem::Player(0)||!guest_combat::InfectedHealthTarget(mem::game,actor)||
        !animation::OwnedEncounterPartner(copy,mem::Resolve(copy),link.run))return false;
     Id name{},clipA{},clipB{};std::array<std::uintptr_t,2> tracks{};
-    return mem::Read(def,name)&&(melee::StandingGrab(name)||(mem::Read(def+0x68,tracks)&&tracks[0]&&tracks[1]&&
-        mem::Read(tracks[0]+0x20,clipA)&&clipA&&mem::Read(tracks[1]+0x20,clipB)&&clipB));
+    if(!mem::Read(def,name))return false;
+    if(!link.host){
+        // A receiving guest only owns a witnessed host grab on this exact copy and enemy.
+        const auto lease=bystander::Enemy(actor);
+        return !playerFirst&&lease&&lease->victim==0&&lease->copy==mem::Resolve(copy)&&
+               lease->playerHandle==copy&&infected_archetype::Clicker(lease->stage.target.spawner)&&melee::StandingGrab(name);
+    }
+    if(playerFirst&&expectedNativePlayerAttack&&expectedNativePlayerAttack(args,scope,name,copy,roles[1],mem::Resolve(copy),actor))
+        return false;
+    return melee::StandingGrab(name)||(mem::Read(def+0x68,tracks)&&tracks[0]&&tracks[1]&&
+        mem::Read(tracks[0]+0x20,clipA)&&clipA&&mem::Read(tracks[1]+0x20,clipB)&&clipB);
 }
 inline void CheckPhysicalCommit(std::uintptr_t instance){
     if(!instance||(!bystander::leasedEnemy.load(std::memory_order_acquire)&&!bystander::handbacks.Armed()))return;
@@ -320,6 +367,12 @@ inline std::uintptr_t Selected(void* args,bool continuation){
     if(native_join::practiceProfile||!enemies::worldActive.load(std::memory_order_relaxed))return pass();
     const auto d=ReadDescriptor(args);
     if(!d.a||!d.b)return pass();
+    if(coop_revive_target::active.load(std::memory_order_acquire)){
+        const auto patients=coop_revive_target::CurrentFrame(GetTickCount64());
+        if(coop_revive_target::IsPatient(patients,d.defender)&&coop_revive_target::Hostile(patients,d.a)){
+            ++coop_revive_target::movesPrevented;SetLastError(error);return 0;
+        }
+    }
     // Only the later observation of a shared native action on the physical victim can publish a catch.
     if(melee::StandingGrab(d.name))return pass();
     const auto now=GetTickCount64(),version=enemies::scopeVersion.load();
@@ -339,7 +392,21 @@ inline std::uintptr_t Selected(void* args,bool continuation){
         return pass();
     }
     if(stalker_swings::ComboTell(d.name)){
-        if(!continuation||pair.enemy.spawner!=stalker_swings::Spawner||route==Route::HostOffer)return pass();
+        if(!continuation||!infected_archetype::Stalker(pair.enemy.spawner))return pass();
+        if(route==Route::HostOffer){
+            if(!melee::victimRoots.TracksStalkerBranches(version))return pass();
+            Action current{};
+            if(!ReadCurrent(pair.attacker,pair.attackerBody,current))return pass();
+            bool signedPredecessor{};
+            {
+                std::lock_guard lock(hostStalkerLock);
+                signedPredecessor=hostStalkerPredecessors[v.slot].OwnsTell(version,pair,d.name,current,now);
+            }
+            if(!signedPredecessor)return pass();
+            // The physical victim chooses the branch. Its signed script path
+            // uses the game's constructor with the actual predecessor.
+            ++declinedHost;SetLastError(error);return 0;
+        }
         if(route==Route::RemoteGuest){
             if(!melee::victimRoots.TracksStalkerBranches(version))return pass();
             bool tracked{};
@@ -356,7 +423,7 @@ inline std::uintptr_t Selected(void* args,bool continuation){
         NoteContactDecision(row,onPartner?1u:0u,link,version,pair,d.name,"contact child was not a continuation");
         return pass();
     }
-    const bool runnerWindup=!continuation&&pair.enemy.spawner==enemy_segments::RunnerSpawner&&RunnerStrikeFor(d.name);
+    const bool runnerWindup=!continuation&&infected_archetype::Runner(pair.enemy.spawner)&&RunnerStrikeFor(d.name);
     const auto subject=runnerWindup&&!onPartner&&runner_approach::enabled.load(std::memory_order_relaxed)
         ?runner_approach::Identify(link,v,now):std::nullopt;
     if(runnerWindup)++(onPartner?partnerWindupRequests:localWindupRequests);
@@ -381,7 +448,7 @@ inline std::uintptr_t Selected(void* args,bool continuation){
     // Copy the inputs before stock can reuse its selection. The accepted
     // lineage below decides whether these are the first strike of this windup.
     std::optional<infected_melee_frame::ContactFrames> strikeInputs;
-    if(continuation&&!onPartner&&(genericFrames||(pair.enemy.spawner==runner_swing::Spawner&&runner_swing::FollowThroughFor(d.name)&&
+    if(continuation&&!onPartner&&(genericFrames||(infected_archetype::Runner(pair.enemy.spawner)&&runner_swing::FollowThroughFor(d.name)&&
        melee::victimRoots.SupportsRunnerStrikeFrames(version))))strikeInputs=ReadStrikeSelection(pair,args);
     const auto offer=[&]{
         if(continuation){++declinedHost;return;}
@@ -425,7 +492,10 @@ inline std::uintptr_t Selected(void* args,bool continuation){
         if(row.move.episode&&!EndOwner(row,committedAt,"another native action committed",d.name))return;
         move.episode=melee::victimRoots.Publish(version,committedAt,move);
         if(move.episode){
-            row={version,committedAt,move,pair,accepted,link,committedAt};++(link.host?hostOwnerStarts:ownerStarts);
+            row={version,committedAt,move,pair,accepted,link,committedAt};
+            bool boundDefender{};
+            if(melee::victimRoots.SupportsSolo(version))row.soloClip=SoloClip(pair,accepted,boundDefender);
+            ++(link.host?hostOwnerStarts:ownerStarts);
             NoteAcceptedStage(move,link.host?"host-owner-started":"guest-started",link,pair,0,version,accepted);
         }
     };
@@ -434,12 +504,27 @@ inline std::uintptr_t Selected(void* args,bool continuation){
     if(runnerWindup&&!onPartner)++(result?localWindupAccepts:localWindupDeclines);
     SetLastError(stockError);return result;
 }
-inline std::uintptr_t __fastcall Natural(void* args){return Selected(args,false);}
-inline std::uintptr_t __fastcall NaturalPhase(void* args){return Selected(args,true);}
+inline std::uintptr_t NaturalImplementation(void* args){return Selected(args,false);}
+inline std::uintptr_t __fastcall Natural(void* args){
+    namespace mt=::standalone::melee_trace;
+    mt::Call edge(mt::AiCommit,mt::Word(args),0,0,0,_ReturnAddress(),mt::Active(mt::AiCommit)?(mt::SelectedSubject(mt::Word(args))):-1);
+    mt::Chosen(edge,mt::Word(args));
+    const auto result=NaturalImplementation(args);
+    return edge.Result(result);
+}
+inline std::uintptr_t NaturalPhaseImplementation(void* args){return Selected(args,true);}
+inline std::uintptr_t __fastcall NaturalPhase(void* args){
+    namespace mt=::standalone::melee_trace;
+    mt::Call edge(mt::AutoCommit,mt::Word(args),0,0,0,_ReturnAddress(),mt::Active(mt::AutoCommit)?(mt::SelectedSubject(mt::Word(args))):-1);
+    mt::Chosen(edge,mt::Word(args));
+    const auto result=NaturalPhaseImplementation(args);
+    return edge.Result(result);
+}
 inline bool ReadCurrentInstance(const guest_combat::Actor& actor,std::uintptr_t body,std::uintptr_t& instance){
     if(!actor.Matches(body))return false;
     std::uintptr_t table{},getter{};
-    if(!mem::Read(body,table)||!mem::Read(table+0xe90,getter)||!getter)return false;
+    if(!mem::Read(body,table)||!mem::Read(table+melee_getter::Slot,getter)||!getter||
+       !melee_getter::Allow(mem::game,table,getter))return false;
     using Get=std::uintptr_t(__fastcall*)(std::uintptr_t);
     __try{instance=reinterpret_cast<Get>(getter)(body);}
     __except(NR_FREEZE_FILTER(194, r15_context::NativeException(GetExceptionCode()))){return false;}
@@ -574,6 +659,9 @@ inline bool ConfirmedContactReplay(const Replay& request){
 inline melee::Playback Authority(const void* proof){
     const auto& r=*static_cast<const Replay*>(proof);
     if(!Bound(r.pair,1,r.link,r.scope,GetTickCount64()))return melee::Playback::Invalid;
+    if(!r.move.ended&&coop_revive_target::active.load()&&
+       coop_revive_target::IsPatient(coop_revive_target::CurrentFrame(GetTickCount64()),r.pair.defender.handle))
+        return melee::Playback::Invalid;
     if(r.signedStrike){
         const auto& saved=*r.signedStrike;
         const auto now=GetTickCount64();
@@ -767,7 +855,7 @@ inline std::uintptr_t GuestNaturalPhase(void* args,Id name,const Pair& pair,unsi
 inline bool (*playerDodgeScript)(void*,std::uintptr_t&){};
 inline bool MirrorIsFree(void*,const Pair&);
 inline WindupRead ReadWindup(void*,const Pair&,unsigned,const nr_enemy::Link&,Id,const Action&,const Action&,bool* = nullptr);
-inline std::uintptr_t __fastcall FromScript(void* args){
+inline std::uintptr_t FromScriptImplementation(void* args){
     const auto error=GetLastError();
     if(BystanderSelection(args)){SetLastError(error);return 0;}
     std::uintptr_t result{};if(playerDodgeScript&&playerDodgeScript(args,result))return result;
@@ -798,6 +886,13 @@ inline std::uintptr_t __fastcall FromScript(void* args){
         (!r->idleSwing||r->idleSwing->StillIdle(r->pair));},selected);
     SetLastError(stockError);return instance;
 }
+inline std::uintptr_t __fastcall FromScript(void* args){
+    namespace mt=::standalone::melee_trace;
+    mt::Call edge(mt::ScriptCommit,mt::Word(args),0,0,0,_ReturnAddress(),mt::Active(mt::ScriptCommit)?(mt::SelectedSubject(mt::Word(args))):-1);
+    mt::Chosen(edge,mt::Word(args));
+    const auto result=FromScriptImplementation(args);
+    return edge.Result(result);
+}
 inline bool MirrorIsFree(void* context,const Pair& p){
     enemies::Game game{context};
     const auto local=guest_combat::Identify(mem::Player(0));
@@ -805,10 +900,57 @@ inline bool MirrorIsFree(void* context,const Pair& p){
     const auto player=melee_query::Read(game,local.id);
     return MayMirrorAttack(npc,player,p.attacker.id,local.id,p.defender.id);
 }
+// Read the roles of the current native allocation. An unbound defender is
+// permitted only on the existing victim-owned occurrence and never proves a hit.
+inline Id SoloClip(const Pair& p,const Action& a,bool& boundDefender){
+    if(!a.instance||!a.generation||!p.attacker.Matches(p.attackerBody)||!p.defender.Matches(p.defenderBody)||
+       !guest_combat::InfectedHealthTarget(mem::game,p.attackerBody))return 0;
+    std::uintptr_t def{};std::array<Id,2> tracks{};std::array<mem::Handle,4> roles{};Id name{},clip{};
+    unsigned gen{};Action current{};
+    if(!mem::Read(a.instance+0x94,gen)||gen!=a.generation||!mem::Read(a.instance+0xe90,def)||!def||
+       !mem::Read(def,name)||name!=a.name||!mem::Read(def+0x68,tracks)||!tracks[0]||tracks[1]||
+       !mem::Read(tracks[0]+0x20,clip)||!clip||!mem::Read(a.instance+0x1108,roles)||
+       !SameHandle(roles[0],p.attacker.handle)||!NoActor(roles[2])||!NoActor(roles[3]))return 0;
+    boundDefender=SameHandle(roles[1],p.defender.handle);
+    return (boundDefender||NoActor(roles[1]))&&ReadCurrent(p,current)&&current==a?clip:0;
+}
+inline bool AdoptSolo(void* context,const nr_enemy::Link& link,Id scope,Id now,const Pair& p,
+                      const Move& m,HostRoot& mirror,const char*& why){
+    const auto& signedRole=*m.solo;
+    if(mirror.scope!=scope||mirror.episode!=m.episode||mirror.closed||mirror.pair!=p||
+       !Bound(p,1,link,scope,now)||!MirrorIsFree(context,p)){why="solo predecessor or physical conflict";return false;}
+    Action live{};bool defender{};
+    if(!ReadCurrent(p,live)){why="infected controller unreadable";return false;}
+    if(m.ended){
+        if(mirror.stage!=m.phase.index||mirror.signedStage.name!=m.name||mirror.signedStage.solo!=m.solo){
+            why="solo END has no matching signed stage";return false;
+        }
+        if(live==mirror.action){
+            if(SoloClip(p,live,defender)!=signedRole.clip||defender!=signedRole.hasDefender||
+               !MirrorIsFree(context,p)||!AbortExact(p.attacker,p.attackerBody,live)){why="solo END could not release exact attacker";return false;}
+        }
+        mirror.closed=true;return true;
+    }
+    if(mirror.stage==m.phase.index&&mirror.signedStage.solo==m.solo&&mirror.action==live&&live.name==m.name)return true;
+    if(mirror.stage+1!=m.phase.index||mirror.signedStage.name!=m.phase.previous||
+       !melee::SameVictimEpisode(mirror.signedStage,m)||!mirror.action.generation||
+       (mirror.signedStage.solo&&(mirror.signedStage.solo->bodyGeneration!=signedRole.bodyGeneration||
+        mirror.signedStage.solo->actionGeneration!=signedRole.previousGeneration||
+        mirror.signedStage.solo->sequence!=signedRole.sequence||mirror.signedStage.solo->context!=signedRole.context||
+        mirror.signedStage.solo->step+1!=signedRole.step||mirror.signedStage.solo->observedAt>signedRole.observedAt))){
+        why="signed solo lineage or ordered predecessor differs";return false;
+    }
+    if(live.name!=m.name||!Follows(live.lineage,mirror.action.lineage)||
+       SoloClip(p,live,defender)!=signedRole.clip||defender!=signedRole.hasDefender){
+        why="local infected has no matching native strike";return false;
+    }
+    mirror.action=live;mirror.stage=mirror.attemptStage=m.phase.index;mirror.stagePrevious=m.phase.previous;
+    mirror.attemptSerial=m.serial;mirror.signedStage=m;mirror.retryable=false;return true;
+}
 inline WindupRead ReadWindup(void* context,const Pair& pair,unsigned seat,const nr_enemy::Link& link,
                              Id scope,const Action& prior,const Action& live,bool* usedNativeRoles){
     if(usedNativeRoles)*usedNativeRoles=false;
-    if(pair.enemy.spawner!=enemy_segments::RunnerSpawner||prior.name!=live.name||!RunnerStrikeFor(prior.name))
+    if(!infected_archetype::Runner(pair.enemy.spawner)||prior.name!=live.name||!RunnerStrikeFor(prior.name))
         return WindupRead::Other;
     enemies::Game game{context};
     const auto npc=melee_query::Read(game,pair.attacker.id);
@@ -828,7 +970,7 @@ inline WindupRead ReadWindup(void* context,const Pair& pair,unsigned seat,const 
 }
 inline bool ConfirmRunnerStrike(void* context,const Pair& pair,unsigned seat,const nr_enemy::Link& link,
                                 Id scope,const Action& prior,const Action& current,const char** refusal=nullptr){
-    if(pair.enemy.spawner!=enemy_segments::RunnerSpawner||!RunnerWindupToStrike(prior.name,current.name))return false;
+    if(!infected_archetype::Runner(pair.enemy.spawner)||!RunnerWindupToStrike(prior.name,current.name))return false;
     const auto decline=[&](const char* why){if(refusal)*refusal=why;return false;};
     if(!NextRunnerStrike(prior,current))return decline("strike did not follow this windup in the native sequence");
     enemies::Game game{context};
@@ -886,7 +1028,7 @@ inline void __fastcall ReplayOne(void* raw){
     const auto result=melee::StartNpcAgainstDefender(mem::game,r.context,r.pair.attacker.id,r.pair.attackerBody,r.pair.attacker.handle.generation,
         r.pair.defender.id,r.pair.defenderBody,r.pair.defender.handle.generation,r.move.name,0,position,
         {&r,&Authority,enemy_animation::Family(r.pair.attackerBody)==1?&r.searchArgs:nullptr,
-         melee::StandingGrab(r.move.name)&&r.pair.enemy.spawner==enemy_segments::RunnerSpawner&&melee::ValidVictimPhase(r.move),
+         melee::StandingGrab(r.move.name)&&melee::ValidVictimPhase(r.move),
          ConfirmedContactReplay(r),r.link.host&&stalker_swings::ComboTell(r.move.name)&&melee::StalkerStage(r.move)},relative);
     r.unavailableBeforeSearch=result==melee::StartResult::Unavailable;
     if(result!=melee::StartResult::Unavailable)r.retryable=r.selectedOtherParticipants&&!r.entered;
@@ -899,15 +1041,19 @@ inline bool AbortExact(const guest_combat::Actor& actor,std::uintptr_t body,Acti
     __try{reinterpret_cast<Abort>(mem::game+0xed8680)(expectedAction.instance);return true;}
     __except(NR_FREEZE_FILTER(196, r15_context::NativeException(GetExceptionCode()))){return false;}
 }
-inline bool CanResumeAgainstPartner(const melee_query::Reading& enemy,const melee_query::Reading& player,
-                                    const melee_query::Reading& partner,Id attacker,Id physical,Id replica){
+inline bool PlayersFreeForSwing(const melee_query::Reading& player,const melee_query::Reading& partner,
+                                Id attacker,Id physical,Id replica){
     if(!attacker||!physical||!replica||attacker==replica||attacker==physical||physical==replica||
-       !enemy.valid||enemy.move||!player.valid||!partner.valid)return false;
+       !player.valid||!partner.valid)return false;
     if(player.move&&(!player.attacker||player.attacker==attacker||player.attacker==replica||
                     player.defender==attacker||player.defender==replica))return false;
     if(!partner.move)return true;
     const bool knownAttacker=partner.attacker==replica||partner.attacker==attacker;
     return knownAttacker&&(!partner.defender||partner.defender==replica||partner.defender==attacker);
+}
+inline bool CanResumeAgainstPartner(const melee_query::Reading& enemy,const melee_query::Reading& player,
+                                    const melee_query::Reading& partner,Id attacker,Id physical,Id replica){
+    return enemy.valid&&!enemy.move&&PlayersFreeForSwing(player,partner,attacker,physical,replica);
 }
 inline bool ConfirmIdleRunnerSample(void* context,const nr_enemy::Link& link,Id scope,const Pair& pair,const IdleRunnerSwing& idle){
     enemies::Game game{context};
@@ -964,7 +1110,34 @@ inline bool TryIdleHostSwing(void* context,const nr_enemy::Link& link,Id scope,H
     const bool openingUnplayed=!mirror.action.instance;
     if((saved&&!saved->CanReplay())||(openingUnplayed&&(!saved||!mirror.ReceivedFirstStrike(scope,pair,move))))return false;
     Action running{};
-    if(!ReadCurrent(pair,running)||running.instance)return false;
+    const bool readable=ReadCurrent(pair,running);
+    if(!deferred&&mirror.FirstStalkerReceipt(scope,pair,move))
+        history.Note(move,"host-received-stalker-strike",link,0,
+                     !readable?"controller unreadable":running.instance?"native action active":"native controller idle",running.name);
+    if(!readable)return false;
+    if(running.instance){
+        const auto alive=[&]{return enemy_death::retail::ReadBound(mem::game,pair.attackerBody,pair.attacker.id,
+                                        pair.attacker.handle.generation)==enemy_death::Life::Alive;};
+        const auto free=[&]{
+            if(!Bound(pair,1,link,scope,GetTickCount64())||!alive())return false;
+            const auto body=mem::Player(0);
+            const auto local=guest_combat::Identify(body);
+            if(!local.Matches(body))return false;
+            enemies::Game game{context};
+            const auto player=melee_query::Read(game,local.id);
+            const auto partner=melee_query::Read(game,pair.defender.id);
+            const auto npc=melee_query::Read(game,pair.attacker.id);
+            const auto belongs=[&](Id role){return !role||role==pair.attacker.id||role==pair.defender.id;};
+            return npc.move==running.name&&belongs(npc.attacker)&&belongs(npc.defender)&&
+                   MayMirrorAttack(npc,player,pair.attacker.id,local.id,pair.defender.id)&&
+                   PlayersFreeForSwing(player,partner,pair.attacker.id,local.id,pair.defender.id);
+        };
+        if(!mirror.YieldCopiedFlinch(scope,pair,move,running,GetTickCount64(),free,[&](const Action& exact){
+            return AbortExact(pair.attacker,pair.attackerBody,exact);
+        }))return false;
+        history.Note(move,"host-stalker-copied-flinch-yielded",link,0,"signed follow-up after copied flinch",running.name);
+        if(!mirror.PendingStalkerPhase(scope,pair,move)||!alive()||!ReadCurrent(pair,running)||running.instance)return false;
+    }
     Replay request{link,scope,move,pair,context};
     IdleRunnerSwing idle{};
     if(!ReadIdleRunner(context,link,scope,pair,idle))return false;
@@ -1052,6 +1225,9 @@ inline void CheckPendingHostStrike(void* context,const nr_enemy::Link& link,Id s
     }
 }
 #include "runner_contact_native.inl"
+struct WaitingSolo {Move move{};Id room{},seen{};};
+inline std::array<WaitingSolo,Slots> waitingSolo{};
+inline std::array<std::array<coop_revive_target::RetiredAttack,2>,Slots> retiredPatientAttacks{};
 inline void Script(void* context,Id now,bool held){
     if(native_join::practiceProfile||held||!context||!r15_context::OwnsIdleFrame())return;
     const auto link=enemies::CurrentLink();const auto scope=enemies::scopeVersion.load();
@@ -1060,13 +1236,72 @@ inline void Script(void* context,Id now,bool held){
         host_frame::Timer holdCost(host_frame::Part::Hold,host_frame::current&&melee::StandingGrab(m.name));
         const auto v=enemies::book.TrialView(m.spawner,m.ordinal);
         if(v.slot>=Slots||!SameEnemy(m,v,link.host))return;
-        if(melee::StandingGrab(m.name)&&v.key.spawner!=enemy_segments::RunnerSpawner)return;
-        if(link.host&&!m.partnerTarget&&melee::playerDodges.SupportsBystander(scope)&&melee::StandingGrab(m.name))return;
+        const unsigned victimSeat=m.partnerTarget?0:1;
+        auto& retired=retiredPatientAttacks[v.slot][victimSeat];
+        const bool down=coop_revive_target::active.load()&&
+            coop_revive_target::IsPatient(coop_revive_target::CurrentFrame(now),victimSeat,mem::Player(victimSeat));
+        if(!m.ended&&retired.Reject(scope,v.key.id,v.peerId,m.episode,down)){
+            if(waitingSolo[v.slot].room==scope&&waitingSolo[v.slot].move.episode==m.episode)waitingSolo[v.slot]={};
+            ++coop_revive_target::staleReplays;return;
+        }
+        if(melee::StandingGrab(m.name)){
+            if(!StandingGrabEnabled(v.key.spawner))return;
+            // P1's grabs on clickers also carry the two-role presenter stream to
+            // the guest. Use one presenter when both signed channels arrive.
+            const bool presented=link.host?melee::playerDodges.SupportsBystander(scope):
+                infected_archetype::Clicker(v.key.spawner)&&melee::playerDodges.SupportsGrabRoots(scope);
+            if(!m.partnerTarget&&presented)return;
+        }
         if(m.partnerTarget){if(!link.host)offers[v.slot].Open(v,scope,seen,500,m.name);return;}
         const auto actors=melee::Actors(context,v,1);
         const Pair p{v.key,v.peerId,actors.enemy,actors.player,actors.enemyBody,actors.playerBody};
         if(!Bound(p,1,link,scope,now))return;
+        auto& pendingSolo=waitingSolo[v.slot];
+        if(pendingSolo.room!=scope||(pendingSolo.move.serial&&m.serial>pendingSolo.move.serial))pendingSolo={};
+        if(m.solo){
+            const char* why{};const bool matched=AdoptSolo(context,link,scope,now,p,m,mirrors[v.slot],why);
+            if(!matched&&!m.ended&&why&&std::string_view(why)=="local infected has no matching native strike"&&
+               now>=seen&&now-seen<500){pendingSolo={m,scope,seen};return;}
+            pendingSolo={};
+            history.Note(m,matched?(m.ended?"solo-attacker-released":"solo-strike-adopted"):"solo-strike-refused",
+                         link,0,why?why:"verified local infected performer");
+            melee_trace::Edge(melee_trace::Decision,0x100,m.serial,m.episode,
+                {m.hostId,m.guestId,melee_trace::Label(matched?"native":"refused"),melee_trace::Label(why),0},scope);
+            return;
+        }
         if(link.host){
+            if(m.ended&&melee::StalkerStage(m)){
+                std::lock_guard lock(hostStalkerLock);auto& prior=hostStalkerPredecessors[v.slot];
+                if(prior.scope==scope&&prior.episode==m.episode&&prior.pair==p)prior={};
+            }
+            auto& stalker=mirrors[v.slot];
+            if(melee::StalkerStage(m))waitingStalkerPhases[v.slot].Received(scope,p,m,seen,now,stalker);
+            if(stalker.PendingStalkerPhase(scope,p,m)){
+                Action live{};const bool read=ReadCurrent(p,live);
+                if(stalker.stalkerReceiptEpisode!=m.episode||stalker.stalkerReceiptStage!=m.phase.index){
+                    stalker.stalkerReceiptEpisode=m.episode;stalker.stalkerReceiptStage=m.phase.index;
+                    history.Note(m,"host-stalker-phase-receipt",link,0,!read?"controller unreadable":
+                        !live.instance?"native controller idle":live.name==m.name?"signed stage already live":
+                        live.name==m.phase.previous?"signed predecessor live":"different native move active",live.name);
+                }
+                if(read&&live.instance&&(live.name==m.name||live.name==m.phase.previous)){
+                    std::array<mem::Handle,4> roles{};Action checked{};
+                    bool rolesMatch=false;
+                    if(live.generation&&mem::Read(live.instance+0x1108,roles)){
+                        rolesMatch=WindupRolesMatch(p,roles);
+                        if(!rolesMatch&&SameHandle(roles[0],p.attacker.handle)&&NoActor(roles[1])&&NoActor(roles[2])&&NoActor(roles[3])){
+                            const auto b=enemies::Resolve(context,p.enemy);Id target{};
+                            rolesMatch=b&&b.actor==p.attackerBody&&b.generation==p.attacker.handle.generation&&
+                                nr_enemy::Adapter(enemies::base,context).Target(b,target)&&target==p.defender.id;
+                        }
+                    }
+                    const bool exact=rolesMatch&&MirrorIsFree(context,p)&&Bound(p,1,link,scope,now)&&ReadCurrent(p,checked)&&checked==live;
+                    if(stalker.ObserveStalkerPhase(scope,p,m,live,exact)){
+                        NoteAcceptedStage(m,"host-phase",link,p,1,scope,live,"confirmed existing signed stalker continuation",live.name);
+                        return;
+                    }
+                }
+            }
             if(m.ended)CheckPendingHostStrike(context,link,scope,v.slot,now,&m);
             else if(PendingHostStrike::InOpening(mirrors[v.slot],scope,p,m)){
                 const bool first=pendingHostStrikes[v.slot].Observe(mirrors[v.slot],scope,p,m,seen);
@@ -1246,11 +1481,24 @@ inline void Script(void* context,Id now,bool held){
     const auto traceWait=[&](const Move& contact,const char* event,const char* waiting){
         history.Note(contact,event,link,0,nullptr,0,{},{},waiting);
     };
+    for(auto& pending:waitingSolo)if(pending.move.serial){
+        const auto entry=pending;pending={};
+        if(entry.room==scope)apply(entry.move,entry.seen);
+    }
     while(melee::victimRoots.Take(scope,now,m,&seen)){
         if(m.partnerTarget){apply(m,seen);continue;}
         const auto view=enemies::book.TrialView(m.spawner,m.ordinal);
         if(view.slot<Slots&&SameEnemy(m,view,link.host)){
             contactQueue.Receive(view.slot,m,seen,apply,traceWait);
+        }
+    }
+    // New wire phases and END get first refusal. While the controller is
+    // occupied, check an unsubmitted signed phase on the next script frame.
+    if(link.host)for(unsigned slot=0;slot<Slots;++slot){
+        auto& pending=waitingStalkerPhases[slot];
+        if(pending.Due(scope,now,mirrors[slot])){
+            const auto saved=pending;pending.tried=now;
+            apply(saved.move,saved.arrival);
         }
     }
     contactQueue.Drain(scope,now,[&](unsigned slot,const Move& contact,const char*& waiting){
@@ -1298,7 +1546,7 @@ inline void Script(void* context,Id now,bool held){
         const bool readable=bound&&ReadCurrent(actors,active)&&
             (!grab||ReadCurrent(actors.defender,actors.defenderBody,defender));
         const bool checkWindup=readable&&!snapshot.move.ended&&!snapshot.move.phase.index&&
-            snapshot.pair.enemy.spawner==enemy_segments::RunnerSpawner&&RunnerStrikeFor(snapshot.move.name)&&
+            infected_archetype::Runner(snapshot.pair.enemy.spawner)&&RunnerStrikeFor(snapshot.move.name)&&
             active.name==snapshot.move.name&&snapshot.action!=active;
         const auto windup=checkWindup?ReadWindup(context,actors,0,link,scope,snapshot.action,active):WindupRead::Other;
         const bool sameNamedStrike=readable&&FirstRunnerStrike(snapshot.move)&&active.name==snapshot.move.name&&
@@ -1306,16 +1554,34 @@ inline void Script(void* context,Id now,bool held){
         const auto replacement=sameNamedStrike
             ?ReadOwnerStrikeReplacement(context,actors,link,scope,snapshot.move,snapshot.action,active):StrikeReplacement::Unverified;
         Move observedSwing{};const char* swingRefusal{};
+        bool defenderBound{};Id soloClip{};
+        if(readable&&!grab&&!snapshot.move.ended&&melee::victimRoots.SupportsSolo(scope))
+            soloClip=SoloClip(actors,active,defenderBound);
+        bool sameSolo=false;
+        if(soloClip&&active.name==snapshot.move.name){
+            const auto& prior=snapshot.action;
+            sameSolo=(prior.instance==active.instance&&prior.generation==active.generation)||
+                (snapshot.soloClip==soloClip&&active.lineage.Valid()&&
+                 (active.lineage==prior.lineage||Follows(active.lineage,prior.lineage)||
+                  (!prior.lineage.Valid()&&defenderBound&&now>=snapshot.started&&now-snapshot.started<=500)));
+        }
         if(readable&&!grab&&!snapshot.move.ended&&!snapshot.move.phase.index&&
            ConfirmRunnerStrike(context,actors,0,link,scope,snapshot.action,active,&swingRefusal)){
             AdvanceOwner(snapshot.move,snapshot.action,active.lineage,active,observedSwing);
+        }
+        if(!observedSwing.episode&&soloClip&&snapshot.soloClip&&active.name!=snapshot.move.name&&
+           snapshot.move.phase.index<UINT32_MAX&&Follows(active.lineage,snapshot.action.lineage)){
+            observedSwing=snapshot.move;observedSwing.phase={melee::RootName(snapshot.move),snapshot.action.name,snapshot.move.phase.index+1};
+            observedSwing.name=active.name;observedSwing.contactFrames.reset();observedSwing.runnerReaction=0;observedSwing.alignment=0;
+            observedSwing.solo=melee::SoloStrike{soloClip,now,active.lineage.id,active.lineage.step,active.lineage.context,
+                snapshot.action.generation,active.generation,actors.attacker.handle.generation,defenderBound};
         }
         std::lock_guard guard(sourcesLock);auto& row=sources[i];
         if(row.scope!=snapshot.scope||row.move.episode!=snapshot.move.episode||row.action!=snapshot.action||row.pair!=snapshot.pair)continue;
         if(row.scope!=scope){row={};continue;}
         if(row.move.ended){EndOwner(row,now);continue;}
         if(!bound){
-            const bool ordinaryWindup=!row.move.phase.index&&row.move.spawner==runner_swing::Spawner&&RunnerStrikeFor(row.move.name);
+            const bool ordinaryWindup=!row.move.phase.index&&infected_archetype::Runner(row.move.spawner)&&RunnerStrikeFor(row.move.name);
             EndOwner(row,now,ordinaryWindup?bindingFailure:"runner or victim binding changed");continue;
         }
         if(!readable){
@@ -1325,6 +1591,7 @@ inline void Script(void* context,Id now,bool held){
                 EndOwner(row,now,"runner action unreadable during strike recovery");
             continue;
         }
+        if(sameSolo&&!checkWindup){row.soloClip=soloClip;row.action=active;}
         if(checkWindup){
             if(windup==WindupRead::Waiting){
                 if(!row.windupAwaitingRead)history.Note(row.move,link.host?"host-owner-windup-waiting":"guest-windup-waiting",
@@ -1346,9 +1613,9 @@ inline void Script(void* context,Id now,bool held){
             // Both script actor IDs and the native successor were checked outside the lock.
             // A concurrent commit already updated this row if the snapshot comparison failed above.
             if(!melee::victimRoots.Publish(scope,now,observedSwing))continue;
-            row.move=observedSwing;row.action=active;row.pair=actors;row.last=now;
+            row.move=observedSwing;row.action=active;row.pair=actors;row.last=now;row.soloClip=soloClip;
             if(ContactStrikeStage(observedSwing))row.strikeBegan=now;
-            NoteAcceptedStage(observedSwing,link.host?"host-owner-phase":"guest-phase",link,actors,0,scope,active,"observed runner advancing from windup to strike",active.name);
+            NoteAcceptedStage(observedSwing,link.host?"host-owner-phase":"guest-phase",link,actors,0,scope,active,observedSwing.solo?"observed single-role infected successor":"observed runner advancing from windup to strike",active.name);
             continue;
         }
         const bool attached=!grab||active.Matches(defender);

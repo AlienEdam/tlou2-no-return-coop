@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "tw_player_dodge_root.hpp"
-#include "native-join-run/shared.hpp"
+#include "lib/join-run/shared.hpp"
 
 namespace standalone::tw_player_dodge_world {
 namespace dodge=tw_player_dodge_root;

@@ -1,5 +1,5 @@
 #pragma once
-#include "world-sync/native-enemy-candidate-v15/pose_wire.hpp"
+#include "lib/enemy/pose_wire.hpp"
 
 namespace standalone::enemy_retarget {
 namespace pose=nr_enemy::pose;

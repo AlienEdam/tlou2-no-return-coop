@@ -1,6 +1,6 @@
 #pragma once
 #include "assault_director.hpp"
-#include "native-join-run/native_memory.hpp"
+#include "lib/join-run/native_memory.hpp"
 #include <memory>
 
 // Retail DC action slots point to lambdas. Use a separate, immutable lambda for each gate.
@@ -187,6 +187,7 @@ public:
         slots_=slots;schema_=schema;++activated;return true;
     }
 };
+#include "wave_roster_script.inl"
 inline Overlay overlay;
 using Resolve=Id(__fastcall*)(Id);
 inline Resolve originalResolve{};
@@ -196,6 +197,9 @@ inline Id __fastcall ResolveManager(Id reference){
     if(schema&&mem::Read(reference+16,name)&&name==Manager){
         try{managerReady.store(overlay.Ensure(schema),std::memory_order_release);}
         catch(...){managerReady=false;++overlay.refused;}
+    }
+    if(schema&&name==Sid("ss-wave-manager")){
+        try{wave_test::ready.store(EnsureRoster(schema));}catch(...){wave_test::ready=false;}
     }
     SetLastError(saved);return schema;
 }

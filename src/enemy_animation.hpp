@@ -1,19 +1,19 @@
 #pragma once
-#include "r17_victim_phase.hpp"
-#include "r17_victim_root.hpp"
+#include "victim_phase.hpp"
+#include "victim_root.hpp"
 #include "readable_pages.hpp"
 #include <bit>
-#include "world-sync/native-enemy-candidate-v15/native.hpp"
-#include "world-sync/native-enemy-candidate-v15/pose_wire.hpp"
+#include "lib/enemy/native.hpp"
+#include "lib/enemy/pose_wire.hpp"
 #include "paired_melee.hpp"
 #include "runner_trace.hpp"
 #include "bystander_lease.hpp"
-#include "r27_attack_root.hpp"
+#include "attack_root.hpp"
 #include "infected_playback_trace.hpp"
 #include "enemy_retarget.hpp"
-#include "native-join-run/pins.hpp"
-#include "native-join-run/native_memory.hpp"
-#include <MinHook.h>
+#include "lib/join-run/pins.hpp"
+#include "lib/join-run/native_memory.hpp"
+#include "third_party/minhook/include/MinHook.h"
 
 namespace standalone::enemy_animation {
 namespace p=nr_enemy::pose;
@@ -307,12 +307,14 @@ inline bool StillMapped(const Map& m,std::uintptr_t handle){
     return CurrentMap(m)&&nr_enemy::Read(handle+8,actor)&&actor==m.actor&&
            nr_enemy::Read(actor+0x94,gen)&&gen==m.generation&&nr_enemy::Read(actor+0xc0,id)&&id==m.id;
 }
+inline bool (*selectionPresentation)(const Map&,const nr_enemy::Binding&){};
 inline bool GuestControls(const Map& m,const nr_enemy::Binding& expected={}){
     nr_enemy::Binding b{};std::uint8_t script{},priority{},perception{};
-    return !host.load()&&nr_enemy::RawBinding(m.actor,b)&&(!expected||b==expected)&&b.id==m.id&&b.generation==m.generation&&
-           b.look==m.look&&!nr_enemy::lookup.Foreign(b)&&nr_enemy::Read(b.behavior+0x84,script)&&(script&7)==5&&
-           nr_enemy::Read(m.actor+0x4560,priority)&&(priority&12)==4&&nr_enemy::Read(b.perception+0x38,perception)&&
-           (perception&1)&&CurrentMap(m);
+    if(host.load()||!nr_enemy::RawBinding(m.actor,b)||(expected&&b!=expected)||b.id!=m.id||b.generation!=m.generation||
+       b.look!=m.look||nr_enemy::lookup.Foreign(b)||!nr_enemy::Read(b.behavior+0x84,script)||
+       !nr_enemy::Read(m.actor+0x4560,priority)||!nr_enemy::Read(b.perception+0x38,perception)||!CurrentMap(m))return false;
+    if((script&7)==5&&(priority&12)==4&&(perception&1))return true;
+    return selectionPresentation&&nr_enemy::Ordinary({b,{},0,script,priority,perception,true})&&selectionPresentation(m,b);
 }
 inline void Presented(const Map& m,Clock now){
     if(!now||!TryAcquireSRWLockExclusive(&mapLock))return;
@@ -498,7 +500,7 @@ inline bool PlaceVictimRoot(Slot& slot,const Map& m,std::uintptr_t handle,const 
     }
     return true;
 }
-#include "r27_runner_animation.inl"
+#include "runner_animation.inl"
 inline bool ReadPairPlayer(const r97_commands::Phase& phase,Clock now,r97_roots::Pose& out){
     namespace mem=native_join::native;
     const auto seat=mem::Seat(phase.host?1:0);
@@ -531,7 +533,7 @@ inline void Render(void* data,unsigned type,bool before){
     std::uintptr_t handle{},actor{};std::uint32_t generation{};
     if(!nr_enemy::Read(at+0x1b8,handle)||!nr_enemy::Read(at+0x1c0,generation)||!generation||!nr_enemy::Read(handle+8,actor))return;
     Map m;unsigned index{};if(!Find(actor,0,0,index,m)||m.generation!=generation||m.scope!=activeScope.load())return;
-    if(isHost&&bystander::Enemy(actor))return;
+    if(bystander::Enemy(actor))return;
     auto& s=slots[index];if(s.busy.test_and_set())return;
     struct Release {std::atomic_flag& flag;~Release(){flag.clear();}} release{s.busy};
     const Timing timing{framePeakUs};const auto now=GetTickCount64();
@@ -672,7 +674,7 @@ inline Callback original{},observeJob{};
 inline void (*stageAfterJob)(void*){};
 inline std::uint64_t __fastcall Animation(unsigned type,void* data,bool flag){
     const auto before=GetLastError();if(type==8)Render(data,type,true);SetLastError(before);
-    const bool trace=type==0x10&&ordinaryPoseBoundary&&!host.load(std::memory_order_relaxed);
+    const bool trace=type==0x10&&ordinaryPoseBoundary;
     if(trace){ordinaryPoseBoundary(data,0);SetLastError(before);}
     const auto result=observeJob?observeJob(type,data,flag):original(type,data,flag);const auto after=GetLastError();
     if(trace)ordinaryPoseBoundary(data,1);

@@ -9,9 +9,9 @@
 #include <cmath>
 #include <cstdint>
 #include <mutex>
-#include <MinHook.h>
-#include "native-join-run/native_memory.hpp"
-#include "r15_script_context.hpp"
+#include "third_party/minhook/include/MinHook.h"
+#include "lib/join-run/native_memory.hpp"
+#include "script_context.hpp"
 
 namespace standalone::tw_player_inputs {
 using Flags=std::array<std::uint8_t,13>;

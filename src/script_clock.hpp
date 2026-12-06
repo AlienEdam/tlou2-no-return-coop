@@ -4,8 +4,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include "run-join/native-encounter-join/pins.hpp"
-#include "r15_script_context.hpp"
+#include "lib/run-join/encounter-join/pins.hpp"
+#include "script_context.hpp"
 
 namespace standalone::script_clock {
 struct Wrapper {

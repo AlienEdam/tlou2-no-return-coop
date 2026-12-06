@@ -1,6 +1,6 @@
 #pragma once
 #include "equipment_state.hpp"
-#include "native-join-run/native_memory.hpp"
+#include "lib/join-run/native_memory.hpp"
 
 namespace standalone::equipment {
 namespace mem=native_join::native;

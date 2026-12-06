@@ -1,0 +1,491 @@
+#pragma once
+#include "coop_revive_wire.hpp"
+#include "coop_revive_attempt_log.hpp"
+#include <mutex>
+
+namespace standalone::coop_revive {
+// Episode IDs are opaque to NDR1 peers. Encoding the injury tier in the ID
+// lets late observers recover its full display scale from one signed heartbeat.
+inline constexpr Id TimedEpisodePrefix=Id{0x255}<<42;
+inline constexpr Id LastTimedSequence=((Id{1}<<42)-1)>>2;
+inline constexpr Id TimedEpisode(Id sequence,unsigned rescues){
+    return TimedEpisodePrefix|(sequence<<2)|std::min(rescues,2u);
+}
+inline constexpr unsigned EpisodeWindow(Id episode){
+    const bool timed=(episode>>42)==(TimedEpisodePrefix>>42)&&(episode&3)<3;
+    return BleedWindow(timed?static_cast<unsigned>(episode&3):0);
+}
+struct View {
+    bool armed{},negotiated{},localDown{},remoteDown{},helping{},beingHelped{},restorePending{},terminal{};
+    bool canOffer{},releaseToRetry{},awaitingReply{};
+    bool detached{},patientRestoring{};
+    Id binding{},localEpisode{},remoteEpisode{},localRescuedEpisode{},remoteRescuedEpisode{},firstPatientBinding{};
+    std::uint32_t run{},encounter{};
+    Id rescueAttempt{};
+    bool ProtectsFromHits(Id expectedBinding,bool owner)const{
+        return expectedBinding&&binding==expectedBinding&&!terminal&&
+            (owner?(localDown&&localEpisode):(remoteDown&&remoteEpisode));
+    }
+    unsigned progressMs{},bleedRemainingMs{},remoteBleedRemainingMs{},markerRemainingMs{};
+    Room deathRoom{};
+    Verdict deathVerdict{};
+};
+// Process-local physical identity. Never encode these values in a datagram.
+struct LocalBody {
+    Id entry{},id{};unsigned generation{};
+    explicit operator bool()const{return entry&&id&&generation;}
+    bool operator==(const LocalBody&)const=default;
+};
+
+class Channel {
+    // Only the owning game changes its health/phase. Both players attest the same
+    // episodes before the host commits a stock run failure.
+    // A direct native debit can precede the next VM frame by the 80-ms standing
+    // scan interval plus a measured 422-ms game hitch. This tolerance applies
+    // only after bilateral admission; rescue input has its own continuity limit.
+    static constexpr unsigned FrameMs=440,NativeHitFrameMs=600,PeerMs=900,EchoMs=1100,HoldFrameMs=400;
+    static constexpr unsigned TerminalRetryMs=3500,RestoreTimeoutMs=1800;
+    struct Owner {
+        Phase phase{};
+        Id episode{},rescued{},bleedEnd{},restoreAt{},outAt{},firstBinding{};
+        unsigned revives{};
+    };
+    struct Stamp {Id serial{},at{};};
+    struct RescueClock {
+        Id started{},serial{},received{},fullSince{};
+        unsigned firstHeld{},lastHeld{},credited{};
+    };
+    mutable std::mutex mutex_;
+    Room room_{};
+    LocalBody body_{};
+    Owner owner_{};
+    Packet peer_{};
+    std::array<Stamp,64> sent_{};
+    Id nextBinding_{},nextEpisode_{},nextGesture_{},serial_{},binding_{};
+    Id peerBinding_{},peerSerial_{},peerAt_{},echoAt_{};
+    Id nextSend_{},frameAt_{},lastNearFrame_{},helpTarget_{},gesture_{},helpStart_{};
+    Id sentHelpFrame_{};
+    Id patientGesture_{},patientStart_{},patientFrame_{},blockedGesture_{};
+    RescueClock rescueClock_{};
+    AttemptLog attempts_{};
+    Id voteAt_{},receiptSent_{};
+    unsigned heldMs_{},progress_{};
+    float metres_=-1.f;
+    Vote vote_{};
+    Verdict verdict_{};
+    bool capable_{},online_{},dirty_{},everPaired_{},releaseButton_{},terminal_{},detached_{};
+    std::uint32_t closedRun_{},closedEncounter_{};
+    Id closedHostBoot_{},closedGuestBoot_{};
+
+    static unsigned Elapsed(Id now,Id start,unsigned ceiling){
+        return static_cast<unsigned>(std::min<Id>(LocalObservationAge(now,start),ceiling));
+    }
+    bool Near(float limit)const{return std::isfinite(metres_)&&metres_>=0.f&&metres_<=limit;}
+    bool LocalReady(Id now,unsigned maxAge=FrameMs)const{
+        return capable_&&binding_&&online_&&room_.Ready(now)&&lastNearFrame_&&
+               LocalObservationAge(now,lastNearFrame_)<=maxAge;
+    }
+    bool PeerFresh(Id now)const{
+        return peerAt_&&echoAt_&&peer_.echoBinding==binding_&&
+               LocalObservationAge(now,peerAt_)<=PeerMs&&LocalObservationAge(now,echoAt_)<=EchoMs;
+    }
+    bool Live(Id now)const{return LocalReady(now)&&PeerFresh(now)&&peer_.ready;}
+    bool CapableForHit(Id now)const{return LocalReady(now,everPaired_?NativeHitFrameMs:FrameMs);}
+    bool HitPair(Id now)const{return everPaired_&&CapableForHit(now)&&PeerFresh(now)&&peer_.ready;}
+    bool Bound(Id expected)const{return binding_&&(!expected||binding_==expected);}
+    bool Committed()const{return vote_==Vote::Commit||vote_==Vote::Receipt;}
+    void StopHelp(const char* reason="binding-change",Id now=0){
+        if(helpTarget_){attempts_.Add(room_,false,now?now:frameAt_,helpTarget_,gesture_,heldMs_,reason);dirty_=true;}
+        helpTarget_=gesture_=helpStart_=sentHelpFrame_=0;heldMs_=0;
+    }
+    void StopPatient(bool block,const char* reason="binding-change",Id now=0){
+        if(block&&patientGesture_)blockedGesture_=patientGesture_;
+        if(patientGesture_){attempts_.Add(room_,true,now?now:frameAt_,owner_.episode,patientGesture_,progress_,reason);dirty_=true;}
+        patientGesture_=patientStart_=patientFrame_=0;progress_=0;rescueClock_={};
+    }
+    void ChangeVote(Vote v,Verdict decision,Id now){
+        if(vote_==v&&verdict_==decision)return;
+        vote_=v;verdict_=decision;voteAt_=now;receiptSent_=0;dirty_=true;
+    }
+    void DropPeer(){
+        peer_={};peerAt_=echoAt_=peerBinding_=peerSerial_=0;everPaired_=false;
+        StopHelp();StopPatient(false);blockedGesture_=0;
+        if(!Committed()){vote_=Vote::None;verdict_={};voteAt_=0;}
+    }
+    void BindRoom(const Room& next,bool keepOwner,LocalBody body={}){
+        DropPeer();
+        room_=next;body_=body;online_=detached_=false;sent_={};
+        binding_=next.Ready(next.link.at)&&nextBinding_!=UINT64_MAX?++nextBinding_:0;
+        if(!keepOwner)owner_={};
+        if(keepOwner&&Committed())terminal_=true;
+        else if(!keepOwner)terminal_=false;
+        vote_=Vote::None;verdict_={};voteAt_=receiptSent_=0;
+        nextSend_=frameAt_=lastNearFrame_=0;metres_=-1.f;releaseButton_=false;dirty_=true;
+    }
+    void DetachOwner(){
+        if(!binding_||(!terminal_&&!Committed()&&owner_.phase==Phase::Standing)){BindRoom({},false);return;}
+        // Native join flow also clears its signer on an ordinary heartbeat timeout.
+        // Relinquish all remote authority. Only the already downed physical owner,
+        // or an already committed wipe, remains until the local VM resolves it.
+        if(Committed())terminal_=true;
+        DropPeer();online_=capable_=false;detached_=true;room_.link.connected=false;
+    }
+    unsigned Remaining(Id now)const{
+        return owner_.bleedEnd>now?static_cast<unsigned>(std::min<Id>(owner_.bleedEnd-now,InitialBleedMs)):0;
+    }
+    void Exhaust(Id now){
+        if(owner_.phase==Phase::Exhausted)return;
+        owner_.phase=Phase::Exhausted;owner_.outAt=now;owner_.bleedEnd=now;
+        StopPatient(true,"bleed-out",now);StopHelp("bleed-out",now);dirty_=true;
+    }
+    Verdict CurrentVerdict()const{
+        const auto host=room_.link.host;
+        const Phase h=host?owner_.phase:peer_.phase,g=host?peer_.phase:owner_.phase;
+        Cause c=Cause::None;
+        if(h==Phase::Exhausted)c=Cause::HostOut;
+        else if(g==Phase::Exhausted)c=Cause::GuestOut;
+        else if(h==Phase::Down&&g==Phase::Down)c=Cause::BothDown;
+        if(c==Cause::None)return {};
+        return {c,host?std::array<Id,2>{owner_.episode,peer_.episode}:std::array<Id,2>{peer_.episode,owner_.episode}};
+    }
+    void Adjudicate(Id now){
+        if(terminal_)return;
+        if(vote_==Vote::Commit){
+            if((peer_.vote==Vote::Receipt&&peer_.verdict==verdict_)||Elapsed(now,voteAt_,TerminalRetryMs)>=TerminalRetryMs)terminal_=true;
+            return;
+        }
+        if(vote_==Vote::Receipt){
+            // Give the guest several chances to acknowledge before its native run can exit.
+            if((receiptSent_&&Elapsed(now,receiptSent_,320)>=320)||Elapsed(now,voteAt_,TerminalRetryMs)>=TerminalRetryMs)terminal_=true;
+            return;
+        }
+        // Releasing an existing injury or wipe is independent of the current
+        // controller, animation bank, and rescue range. A transient decline in
+        // gameplay capability during an already authenticated verdict must not
+        // leave the other, standing PC in an encounter its partner has lost.
+        if(!everPaired_||!online_||!room_.Ready(now)||!PeerFresh(now))return;
+        const auto expected=CurrentVerdict();
+        if(room_.link.host){
+            if(expected.cause==Cause::None){ChangeVote(Vote::None,{},now);return;}
+            if(vote_==Vote::Offer&&verdict_==expected&&peer_.vote==Vote::Accept&&peer_.verdict==expected){
+                ChangeVote(Vote::Commit,expected,now);return;
+            }
+            ChangeVote(Vote::Offer,expected,now);
+        }else if(vote_==Vote::Accept&&peer_.vote==Vote::Commit&&peer_.verdict==verdict_){
+            // A bleed timer can expire between acceptance and the commit. Both refer
+            // to the same owners and episodes even when BothDown has become HostOut.
+            ChangeVote(Vote::Receipt,verdict_,now);
+        }else if(expected.cause!=Cause::None&&peer_.vote==Vote::Offer&&peer_.verdict==expected){
+            ChangeVote(Vote::Accept,expected,now);
+        }else ChangeVote(Vote::None,{},now);
+    }
+    const char* PatientStopReason(Id now)const{
+        if(!patientGesture_)return "no-gesture";
+        if(!Live(now))return "pair-unavailable";
+        if(peer_.phase!=Phase::Standing)return "helper-no-longer-standing";
+        if(peer_.helpTarget!=owner_.episode||peer_.gesture!=patientGesture_)return "helper-ended-hold";
+        if(!Near(KeepMetres))return "patient-out-of-range";
+        if(LocalObservationAge(now,patientFrame_)>HoldFrameMs)return "patient-frame-gap";
+        if(LocalObservationAge(now,peerAt_)>HoldFrameMs)return "helper-packet-gap";
+        return nullptr;
+    }
+    bool HelpContinues(Id now)const{return !PatientStopReason(now);}
+    bool PatientOffers(Id now)const{
+        return owner_.phase==Phase::Down&&!Committed()&&!terminal_&&Live(now)&&
+               peer_.phase==Phase::Standing&&Near(StartMetres)&&now<owner_.bleedEnd&&
+               frameAt_&&LocalObservationAge(now,frameAt_)<=HoldFrameMs;
+    }
+    bool ReplyForAttempt(HelpReply reply)const{
+        return helpTarget_&&gesture_&&peer_.phase==Phase::Down&&peer_.episode==helpTarget_&&
+               peer_.replyGesture==gesture_&&peer_.reply==reply;
+    }
+    unsigned MarkerRemaining(Id now)const{
+        if(owner_.phase!=Phase::Down)return 0;
+        // A verified rescue credits time in discrete input samples. Report the window
+        // at the last verified sample so the displayed second cannot flicker between them.
+        if(patientGesture_&&HelpContinues(now))
+            return Remaining(std::max(rescueClock_.started,rescueClock_.received));
+        return Remaining(now);
+    }
+    void Advance(Id now){
+        if(!binding_||terminal_)return;
+        if(owner_.phase==Phase::Down){
+            if(patientGesture_)if(const auto why=PatientStopReason(now))StopPatient(true,why,now);
+            // A live reach can bridge the interval until its next owner-input
+            // packet. Releasing exposes only the time left by verified help.
+            if(now>=owner_.bleedEnd&&!patientGesture_)Exhaust(now);
+        }else if(owner_.phase==Phase::Restoring&&Elapsed(now,owner_.restoreAt,RestoreTimeoutMs)>=RestoreTimeoutMs)Exhaust(now);
+        Adjudicate(now);
+        // A vanished peer or failed native restore must never leave a one-HP body
+        // immune forever. The healthy partner isn't failed by a stale down report.
+        if(owner_.phase==Phase::Exhausted&&Elapsed(now,owner_.outAt,TerminalRetryMs)>=TerminalRetryMs)terminal_=true;
+    }
+    void HelperFrame(Id now,bool pressed,bool continuous,std::uint16_t visualChoice){
+        if(!pressed)releaseButton_=false;
+        if(!pressed||releaseButton_||terminal_||Committed()||!Live(now)||
+           owner_.phase!=Phase::Standing||peer_.phase!=Phase::Down){
+            if(pressed&&helpTarget_)releaseButton_=true;
+            StopHelp(!pressed?"released":peer_.phase!=Phase::Down?"patient-left-downed":"helper-unavailable",now);return;
+        }
+        if(helpTarget_&&(!continuous||!Near(KeepMetres)||helpTarget_!=peer_.episode)){
+            StopHelp(!continuous?"helper-frame-gap":!Near(KeepMetres)?"helper-out-of-range":"changed-episode",now);
+            releaseButton_=true;return;
+        }
+        if(!helpTarget_){
+            if(!Near(StartMetres)||nextGesture_>=MaxAttemptSequence)return;
+            helpTarget_=peer_.episode;gesture_=MakeAttempt(++nextGesture_,visualChoice);helpStart_=now;dirty_=true;
+            attempts_.Add(room_,false,now,helpTarget_,gesture_,0,"hold-started");
+        }
+        heldMs_=Elapsed(now,helpStart_,HoldMs);
+    }
+    void StartPauseInterval(Id now){
+        rescueClock_={now,peer_.serial,peerAt_,peer_.heldMs==HoldMs?now:0,peer_.heldMs,peer_.heldMs,0};
+    }
+    void CreditRescueTime(Id now){
+        auto& clock=rescueClock_;
+        if(peer_.serial==clock.serial)return;
+        if(peer_.serial-clock.serial!=1||peer_.heldMs<clock.lastHeld||
+           LocalObservationAge(peerAt_,clock.received)>HoldFrameMs){
+            // Start a new observation interval. Missing datagrams, a new gesture
+            // or an unobserved stretch of gameplay can never add bleed time back.
+            StartPauseInterval(now);return;
+        }
+        if(peer_.heldMs==HoldMs&&!clock.fullSince)clock.fullSince=peerAt_;
+        // The wire caps progress at five seconds. At the cap, each new signed
+        // help packet still represents a distinct, physically sampled input frame.
+        const auto held=peer_.heldMs-clock.firstHeld+(clock.fullSince?Elapsed(peerAt_,clock.fullSince,HoldMs):0u);
+        const auto overlap=std::min({Elapsed(now,clock.started,HoldMs),Elapsed(peerAt_,clock.started,HoldMs),held});
+        if(overlap>clock.credited){
+            owner_.bleedEnd+=overlap-clock.credited;clock.credited=overlap;
+        }
+        clock.serial=peer_.serial;clock.received=peerAt_;clock.lastHeld=peer_.heldMs;
+    }
+    void PatientFrame(Id now){
+        if(owner_.phase!=Phase::Down||Committed()||terminal_)return;
+        if(!Live(now)||peer_.phase!=Phase::Standing||peer_.helpTarget!=owner_.episode||
+           !peer_.gesture||peer_.gesture==blockedGesture_||LocalObservationAge(now,peerAt_)>HoldFrameMs){
+            StopPatient(true,"helper-request-ended",now);return;
+        }
+        if(patientGesture_!=peer_.gesture){
+            StopPatient(false,"new-gesture",now);
+            if(!Near(StartMetres)||now>=owner_.bleedEnd)return;
+            patientGesture_=peer_.gesture;patientStart_=now;StartPauseInterval(now);dirty_=true;
+            attempts_.Add(room_,true,now,owner_.episode,patientGesture_,0,"patient-accepted");
+        }else if(!Near(KeepMetres)||LocalObservationAge(now,patientFrame_)>HoldFrameMs){
+            StopPatient(true,!Near(KeepMetres)?"patient-out-of-range":"patient-frame-gap",now);return;
+        }else CreditRescueTime(now);
+        patientFrame_=now;
+        progress_=std::min(Elapsed(now,patientStart_,HoldMs),peer_.heldMs);
+        if(progress_==HoldMs){
+            owner_.phase=Phase::Restoring;owner_.restoreAt=now;
+            StopPatient(false,"five-seconds-complete",now);dirty_=true;
+        }
+    }
+    View Snapshot(Id now)const{
+        View v;
+        v.binding=binding_;v.terminal=terminal_;
+        v.detached=detached_;v.run=room_.link.run;v.encounter=room_.link.encounter;
+        // Only an agreed terminal vote authorizes an observer to present a different player's death.
+        if(Committed()){v.deathRoom=room_;v.deathVerdict=verdict_;}
+        const bool hitPair=HitPair(now);
+        v.negotiated=!terminal_&&(hitPair||owner_.phase!=Phase::Standing);
+        v.armed=hitPair&&owner_.phase==Phase::Standing&&!terminal_&&!Committed();
+        v.localEpisode=owner_.episode;v.localRescuedEpisode=owner_.rescued;v.firstPatientBinding=owner_.firstBinding;
+        v.remoteEpisode=peer_.episode;v.remoteRescuedEpisode=peer_.rescued;
+        v.localDown=!terminal_&&owner_.phase!=Phase::Standing;
+        v.remoteDown=!terminal_&&everPaired_&&PeerFresh(now)&&peer_.phase!=Phase::Standing;
+        const bool liveHelper=Live(now)&&!terminal_&&!Committed()&&owner_.phase==Phase::Standing&&peer_.phase==Phase::Down;
+        const bool canReach=liveHelper&&Near(StartMetres)&&peer_.offer&&frameAt_&&
+                            LocalObservationAge(now,frameAt_)<=HoldFrameMs&&LocalObservationAge(now,peerAt_)<=HoldFrameMs;
+        v.helping=liveHelper&&ReplyForAttempt(HelpReply::Accepted)&&Near(KeepMetres)&&
+                  LocalObservationAge(now,frameAt_)<=HoldFrameMs&&LocalObservationAge(now,peerAt_)<=HoldFrameMs;
+        v.awaitingReply=canReach&&helpTarget_&&!v.helping&&!releaseButton_;
+        v.canOffer=canReach&&!helpTarget_&&!releaseButton_;
+        v.releaseToRetry=canReach&&releaseButton_;
+        v.beingHelped=patientGesture_&&HelpContinues(now)&&!terminal_;
+        v.rescueAttempt=v.beingHelped?patientGesture_:v.helping?gesture_:0;
+        v.restorePending=!terminal_&&owner_.phase==Phase::Restoring;
+        v.progressMs=v.restorePending?HoldMs:v.helping?std::min(heldMs_,peer_.progressMs):progress_;
+        if(v.localDown)v.bleedRemainingMs=Remaining(now);
+        if(v.remoteDown)v.remoteBleedRemainingMs=peer_.bleedMs;
+        if(!terminal_&&!Committed()){
+            v.patientRestoring=v.localDown?v.restorePending:v.remoteDown&&peer_.phase==Phase::Restoring;
+            if(v.localDown)v.markerRemainingMs=MarkerRemaining(now);
+            else if(v.remoteDown&&peer_.phase==Phase::Down)v.markerRemainingMs=peer_.bleedMs;
+        }
+        return v;
+    }
+    bool NewPacket(Id now,Packet& p){
+        std::lock_guard guard(mutex_);
+        Advance(now);
+        if(!online_||!room_.Ready(now)||!binding_||serial_==UINT64_MAX||(!dirty_&&now<nextSend_))return false;
+        const bool validHelp=helpTarget_&&Live(now)&&LocalObservationAge(now,frameAt_)<=HoldFrameMs;
+        const bool newHelpFrame=validHelp&&frameAt_!=sentHelpFrame_;
+        // An independent network worker cannot assert another frame of held
+        // Interact while the local VM is stalled. Send release if the lease expires.
+        if(validHelp&&!newHelpFrame&&vote_==Vote::None)return false;
+        p.host=room_.link.host;p.ready=CapableForHit(now);
+        p.hostBoot=room_.link.hostBoot;p.guestBoot=room_.link.joinBoot;p.run=room_.link.run;p.encounter=room_.link.encounter;p.bodies=room_.bodies;
+        p.binding=binding_;p.echoBinding=peerBinding_;p.serial=++serial_;p.echoSerial=peerSerial_;
+        p.phase=owner_.phase;p.episode=owner_.episode;p.rescued=owner_.rescued;
+        if(newHelpFrame){
+            p.helpTarget=helpTarget_;p.gesture=gesture_;p.heldMs=heldMs_;sentHelpFrame_=frameAt_;
+        }
+        p.progressMs=owner_.phase==Phase::Restoring?HoldMs:progress_;
+        p.bleedMs=MarkerRemaining(now);p.vote=vote_;p.verdict=verdict_;
+        p.offer=PatientOffers(now);
+        if(owner_.phase==Phase::Down){
+            p.replyGesture=patientGesture_?patientGesture_:blockedGesture_;
+            if(p.replyGesture)p.reply=patientGesture_?HelpReply::Accepted:HelpReply::Cancelled;
+        }
+        sent_[p.serial%sent_.size()]={p.serial,now};
+        const bool busy=owner_.phase!=Phase::Standing||peer_.phase!=Phase::Standing||vote_!=Vote::None;
+        nextSend_=now+(busy?75:everPaired_?220:450);dirty_=false;return true;
+    }
+    bool Accept(const Packet& d,Id now){
+        std::lock_guard guard(mutex_);
+        if(!online_||!room_.Ready(now)||!FromPartner(d,room_)||d.binding<peerBinding_)return false;
+        if(d.binding==peerBinding_&&d.serial<=peerSerial_)return true;
+        if(d.echoBinding&&d.echoBinding!=binding_)return false;
+        if(d.binding!=peerBinding_){DropPeer();peerBinding_=d.binding;dirty_=true;}
+        if(d.echoBinding){
+            const auto& stamp=sent_[d.echoSerial%sent_.size()];
+            if(d.echoSerial>serial_)return false;
+            // After a partition, both ends may be echoing a serial older than the
+            // round-trip window. Echo the new query to reestablish liveness, without
+            // using its stale game state or refreshing the death/assistance lease.
+            if(stamp.serial!=d.echoSerial||LocalObservationAge(now,stamp.at)>EchoMs){
+                peerSerial_=d.serial;dirty_=true;return true;
+            }
+            if(d.episode<peer_.episode||d.rescued<peer_.rescued||
+               (d.episode==peer_.episode&&peer_.phase==Phase::Exhausted&&d.phase!=Phase::Exhausted)||
+               (d.episode==peer_.episode&&peer_.phase==Phase::Restoring&&d.phase==Phase::Down))return false;
+            if(d.ready&&LocalReady(now))everPaired_=true;
+            peer_=d;peerAt_=now;echoAt_=stamp.at;
+            if(ReplyForAttempt(HelpReply::Cancelled)){StopHelp("patient-cancelled",now);releaseButton_=true;}
+        }
+        peerSerial_=d.serial;
+        Advance(now);return true;
+    }
+public:
+    std::string AttemptsJson()const{
+        AttemptLog copy;
+        {std::lock_guard guard(mutex_);copy=attempts_;}
+        return copy.Json();
+    }
+    void SetCapable(bool ready){
+        std::lock_guard guard(mutex_);
+        if(capable_!=ready){capable_=ready;dirty_=true;}
+    }
+    void Clear(){
+        std::lock_guard guard(mutex_);BindRoom({},false);
+    }
+    void Disconnect(Id now){
+        std::lock_guard guard(mutex_);Advance(now);DetachOwner();
+    }
+    void CloseEncounter(std::uint32_t run,std::uint32_t encounter){
+        if(!run||!encounter)return;
+        std::lock_guard guard(mutex_);
+        if(binding_&&(room_.link.run!=run||room_.link.encounter!=encounter))return;
+        if(!binding_&&closedRun_)return;
+        closedRun_=run;closedEncounter_=encounter;
+        closedHostBoot_=room_.link.hostBoot;closedGuestBoot_=room_.link.joinBoot;
+        BindRoom({},false);
+    }
+    void Set(const Room& next,Id now,LocalBody body={}){
+        std::lock_guard guard(mutex_);
+        if(detached_&&!next.Ready(now)){Advance(now);return;}
+        if(next.Ready(now)){
+            if(closedRun_){
+                const auto& l=next.link;
+                if(l.run==closedRun_&&l.encounter==closedEncounter_&&
+                   (!closedHostBoot_||l.hostBoot==closedHostBoot_)&&(!closedGuestBoot_||l.joinBoot==closedGuestBoot_))return;
+                closedRun_=closedEncounter_=0;closedHostBoot_=closedGuestBoot_=0;
+            }
+            if(!binding_||detached_||!room_.Same(next)||(body_&&body&&body_!=body)){
+                const unsigned me=next.link.host?0:1;
+                const bool sameBoard=next.link.host==room_.link.host&&next.link.run==room_.link.run&&next.link.encounter==room_.link.encounter;
+                const bool sameOwner=body_&&body?body_==body:next.link.Same(room_.link)&&next.bodies[me]==room_.bodies[me];
+                BindRoom(next,binding_&&sameBoard&&sameOwner,body);
+            }else{room_=next;if(body)body_=body;}
+            online_=true;
+        }else{
+            // A momentary absence of signed body observations is common during a
+            // paired animation. Keep the injured body and its original bleed end.
+            const auto& a=room_.link;const auto& b=next.link;
+            const bool newRun=(a.run&&b.run&&a.run!=b.run)||(a.encounter&&b.encounter&&a.encounter!=b.encounter);
+            const bool newPlayer=(a.hostBoot&&b.hostBoot&&a.hostBoot!=b.hostBoot)||(a.joinBoot&&b.joinBoot&&a.joinBoot!=b.joinBoot);
+            if(binding_&&(newRun||newPlayer||(b.connected&&!b.enabled)))DetachOwner();
+            online_=false;
+        }
+        Advance(now);
+    }
+    View Tick(Id now,float partnerMetres,bool interactHeld,std::uint16_t visualChoice=0){
+        std::lock_guard guard(mutex_);
+        const bool continuous=frameAt_&&LocalObservationAge(now,frameAt_)<=HoldFrameMs;
+        frameAt_=std::max(frameAt_,now);metres_=partnerMetres;
+        if(std::isfinite(metres_)&&metres_>=0.f)lastNearFrame_=frameAt_;
+        Advance(now);HelperFrame(now,interactHeld,continuous,visualChoice);PatientFrame(now);Advance(now);
+        return Snapshot(now);
+    }
+    View Inspect(Id now){
+        std::lock_guard guard(mutex_);Advance(now);return Snapshot(now);
+    }
+private:
+    bool CanStartDown(Id now)const{
+        return !terminal_&&!Committed()&&HitPair(now)&&owner_.phase==Phase::Standing&&nextEpisode_<LastTimedSequence;
+    }
+    void StartDown(Id now){
+        StopHelp("helper-downed",now);StopPatient(false);blockedGesture_=0;
+        owner_.phase=Phase::Down;owner_.episode=TimedEpisode(++nextEpisode_,owner_.revives);owner_.firstBinding=binding_;
+        owner_.bleedEnd=now+BleedWindow(owner_.revives);dirty_=true;
+        Adjudicate(now);
+    }
+public:
+    bool Down(Id now,Id binding=0){
+        std::lock_guard guard(mutex_);Advance(now);
+        if(!Bound(binding)||!CanStartDown(now))return false;
+        StartDown(now);return true;
+    }
+    // Verify the original native health write before publishing a new injury.
+    // Serialize it with close, rebind, rescue and the agreed stock team death.
+    template<class Floor> bool CoverNativeDeath(Id now,Id binding,Floor&& floor){
+        std::lock_guard guard(mutex_);Advance(now);
+        if(!binding||binding!=binding_||terminal_||Committed())return false;
+        const bool first=owner_.phase==Phase::Standing;
+        if((first&&!CanStartDown(now))||!floor())return false;
+        if(first)StartDown(now);
+        return true;
+    }
+    void InterruptHelp(Id now,Id binding=0){
+        std::lock_guard guard(mutex_);Advance(now);
+        if(Bound(binding)&&helpTarget_){StopHelp("helper-damaged",now);releaseButton_=true;}
+    }
+    template<class Restore> bool ApplyRestore(Id now,Id episode,Id binding,Restore&& restore){
+        std::lock_guard guard(mutex_);Advance(now);
+        if(!Bound(binding)||!episode||owner_.episode!=episode||owner_.phase!=Phase::Restoring||terminal_||Committed())return false;
+        // The unhooked retail HP write and readback are synchronous and do not
+        // dispatch events. Serialize them with a team wipe or stock objective close.
+        if(!restore())return false;
+        owner_.phase=Phase::Standing;owner_.rescued=episode;owner_.bleedEnd=0;owner_.firstBinding=0;
+        owner_.revives=std::min(owner_.revives+1,2u);dirty_=true;return true;
+    }
+    bool ConfirmRestore(Id now,Id episode,Id binding=0){return ApplyRestore(now,episode,binding,[]{return true;});}
+    template<class Verify> bool Receive(Bytes bytes,Id now,Verify&& verify){
+        if(bytes.size()!=WireSize||!Marker(bytes)||!verify(bytes.first(Payload),bytes.subspan(Payload)))return false;
+        Packet p;return Decode(bytes,p)&&Accept(p,now);
+    }
+    template<class Sign,class Transmit> void Send(Id now,Sign&& sign,Transmit&& transmit){
+        Packet p;if(!NewPacket(now,p))return;
+        auto b=Encode(p);
+        const auto tag=sign(Bytes(b).first(Payload));
+        std::copy_n(tag.begin(),MacSize,b.begin()+Payload);
+        transmit(Bytes(b));
+        if(p.vote==Vote::Receipt){
+            std::lock_guard guard(mutex_);
+            if(binding_==p.binding&&vote_==Vote::Receipt&&!receiptSent_)receiptSent_=now;
+        }
+    }
+};
+inline Channel channel;
+}

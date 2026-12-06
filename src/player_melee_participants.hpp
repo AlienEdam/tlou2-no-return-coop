@@ -1,7 +1,7 @@
 #pragma once
-#include "r25_defender_snapshot.hpp"
+#include "defender_snapshot.hpp"
 #include "victim_roots.hpp"
-#include "r17_melee_arguments.hpp"
+#include "melee_arguments.hpp"
 
 namespace standalone::player_melee_participants {
 namespace snapshot=r25_defender_snapshot;

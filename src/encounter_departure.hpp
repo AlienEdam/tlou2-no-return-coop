@@ -1,5 +1,5 @@
 #pragma once
-#include "native-join-run/native_memory.hpp"
+#include "lib/join-run/native_memory.hpp"
 
 namespace standalone {
 // A retiring process may be invisible to Seat() before the engine frees its generation.
@@ -23,6 +23,20 @@ inline PartnerAction PlanPartner(bool owned,bool paired,bool sameAttempt,bool tr
     if(owned&&retiring)return PartnerAction::Release;
     if(!samePlaceReady)return PartnerAction::Hold;
     return owned&&!sameLook?PartnerAction::Release:PartnerAction::Present;
+}
+// R219 (GOAL 61): the reverse of R5. A partner kept from the encounter into the hideout
+// died there 1.5-2.2 s after arrival on both PCs (r217), and retail's buddy check turned
+// the won run into "Encounter Failed". Once the statistics page starts, each PC treats the
+// encounter as left: it releases its partner and holds until the hideout, where a fresh
+// partner is spawned once both PCs share it, exactly as after R6's outbound release.
+constexpr bool ReturningFromEncounter(bool encounterScene,std::uint32_t start,std::uint32_t leaving){
+    return encounterScene&&start&&start==leaving;
+}
+// r221 (GOAL 66): fallback when post-flow was missed. A partner placed in an encounter that
+// reaches the hideout is released on the first hideout frame, before it can be rebound.
+// In r217 that copy died 1.5-2.2 s after arrival and retail failed the won run.
+constexpr bool CarriedIntoHub(bool hubScene,bool owned,std::uint32_t ownedStart){
+    return hubScene&&owned&&ownedStart!=0;
 }
 inline bool IsRetainedPartner(native_join::native::Handle owner,native_join::native::Handle partner,
                               native_join::native::Handle localSeat,native_join::native::Handle otherSeat,

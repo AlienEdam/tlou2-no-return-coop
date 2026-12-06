@@ -94,22 +94,39 @@ inline bool CommitHeldNavigation(const RootHistory& history,const ordinary_bindi
     CommitNavigation(primary,secondary,actor,history.lastCommitted);return true;
 }
 #include "guest_runner_navigation.inl"
-inline runner_guest_position::Action NavigationActionState(RootHistory& h,const Track& track,const enemy_animation::Map& map,std::uint64_t now){
+inline guest_position::Action ClickerNavigation(guest_position::Action action,bool selecting,ClickerPerformer performer){
+    using Action=guest_position::Action;
+    if(action!=Action::Swing)return action;
+    if(!selecting||performer==ClickerPerformer::Committed)return Action::Engaged;
+    return performer==ClickerPerformer::Free?Action::Chase:Action::Unreadable;
+}
+inline runner_guest_position::Action NavigationActionState(RootHistory& h,const Track& track,const enemy_animation::Map& map,
+                                                           std::uint64_t now,const char*& reason){
     using Action=runner_guest_position::Action;
-    if(r97_melee::Owns(map.scope,map.id,now)||paired_melee::channel.Protect(map,now)||h.Physical(track,map,now).attached)return Action::Engaged;
+    if(r97_melee::Owns(map.scope,map.id,now)||paired_melee::channel.Protect(map,now)||h.Physical(track,map,now).attached){
+        reason="signed or attached melee navigation";return Action::Engaged;
+    }
     const auto reader=readNavigationAction.load(std::memory_order_acquire);
-    if(!reader)return Action::Unreadable;
+    if(!reader){reason="navigation action unreadable";return Action::Unreadable;}
     const auto state=reader(map.actor,map.id,map.generation,map.spawner);
-    // An independent clicker attack can precede enrollment of the playable.
-    if(map.spawner==infected_navigation::ClickerSpawner&&state==Action::Swing)return Action::Engaged;
+    if(track.ordinaryInfected&&state==Action::Swing){
+        const bool selecting=track.admission.Read()!=0;
+        const auto read=readClickerPerformer.load(std::memory_order_acquire);
+        const auto performer=selecting&&read?read(map,track.rosterSlot):ClickerPerformer::Unknown;
+        const auto action=ClickerNavigation(state,selecting,performer);
+        if(action==Action::Engaged)reason=selecting?"committed infected performer":"independent infected attack";
+        if(action==Action::Unreadable)reason="infected performer unreadable";
+        return action;
+    }
+    if(state==Action::Engaged)reason="native participant navigation";
+    if(state==Action::Unreadable)reason="navigation action unreadable";
     return state;
 }
 
 #include "ordinary_return.inl"
 inline void PlaceNavigationResult(std::uintptr_t actor,RootPose* primary,RootPose* secondary,const char*& fallback){
     if(primary&&enemy_animation::host.load(std::memory_order_relaxed)){
-        if(const auto lease=bystander::Enemy(actor))CommitNavigation(primary,secondary,actor,{lease->root.position,lease->root.rotation});
-        else if(bystander::handbacks.Armed()){
+        if(bystander::handbacks.Armed()){
             bystander::Pose shown{};
             // originalNavigationStep has produced the 32-byte result the caller
             // will copy to the actor's navigation locator. Only XYZ is position.
@@ -117,6 +134,8 @@ inline void PlaceNavigationResult(std::uintptr_t actor,RootPose* primary,RootPos
             if(bystander::handbacks.Present(bystander::Destination::RunnerAI,actor,target,shown))
                 CommitNavigation(primary,secondary,actor,{shown.position,shown.rotation});
         }
+        if(bystander::WantsOrdinary(1))
+            bystander::OrdinaryWritten(1,actor,bystander::OrdinaryLocator({primary->position,primary->rotation}),"ordinary native navigation");
         return;
     }
     if(!primary||!worldActive.load(std::memory_order_relaxed)||enemy_animation::host.load()||
@@ -124,21 +143,23 @@ inline void PlaceNavigationResult(std::uintptr_t actor,RootPose* primary,RootPos
     if(PlaceGuestChaseNavigation(actor,primary,secondary,GetTickCount64)){fallback="guest chase or swing navigation";return;}
     unsigned slot{};enemy_animation::Map map{};Track track{};
     if(!enemy_animation::Find(actor,0,0,slot,map))return;
-    if(map.spawner!=infected_navigation::ClickerSpawner&&!infected_recovery::Supported(map.spawner))return;
+    if(!InfectedClock(map.actor))return;
     const auto now=GetTickCount64();
-    if(!LookupTrack(map,now,track)||!track.ordinaryInfected||(!track.admission.gate&&!track.firstMotionSequence)||
-       !enemy_animation::GuestControls(map,track.binding))return;
+    if(!LookupTrack(map,now,track)){fallback="no current navigation track";return;}
+    if(!track.ordinaryInfected||(!track.admission.gate&&!track.firstMotionSequence))return;
+    if(!enemy_animation::GuestControls(map,track.binding)){fallback="ordinary navigation ownership released";return;}
     auto& h=rootHistory[track.rosterSlot];
-    if(!TryAcquireSRWLockExclusive(&h.lock))return;
+    if(!TryAcquireSRWLockExclusive(&h.lock)){fallback="navigation history busy";return;}
     const ReleaseRoot release{&h.lock};
     h.Select(track,map,now);
     const auto link=channel.Raw();
     const auto wire=channel.IncomingFor(map.spawner,map.occurrence);
-    if(track.admission.gate&&!track.admission.Read())return;
+    if(!PerformerAllows(track,map)){fallback="local performer owns navigation or is unreadable";return;}
+    if(track.admission.gate&&!track.admission.Read()){fallback="navigation admission expired";return;}
     if(track.admission.Holding()){
         if(!h.HeldFor(track.admission)||!link.Fresh(now)||link.host||link.run!=track.key.run||link.encounter!=track.key.encounter||
            r97_melee::Owns(map.scope,map.id,now)||paired_melee::channel.Protect(map,now)||h.Physical(track,map,now).attached||
-           !LiveHeldBody(map,track.binding,track.admission))return;
+           !LiveHeldBody(map,track.binding,track.admission)||!PerformerAllows(track,map))return;
         const auto stock=ordinary_transition::Position(primary->position);
         if(!CommitHeldNavigation(h,track.admission,primary,secondary,actor))return;
         const bool currentWire=wire&&runner_guest_position::ScopedSource(*wire,link,track.key,now,150)&&
@@ -154,18 +175,22 @@ inline void PlaceNavigationResult(std::uintptr_t actor,RootPose* primary,RootPos
         // Keep the already accepted presentation locator in the native job's
         // input until a fresh sample on this lease actually replaces it.
         if(!h.PresentationFor(map,track.admission,admission)||!link.Fresh(now)||link.host||
-           link.run!=track.key.run||link.encounter!=track.key.encounter||!nr_enemy::pose::Finite(*primary))return false;
+           link.run!=track.key.run||link.encounter!=track.key.encounter||!nr_enemy::pose::Finite(*primary)){
+            fallback="committed navigation source unavailable";return false;
+        }
         using Action=runner_guest_position::Action;
-        const auto action=NavigationActionState(h,track,map,now);
+        fallback="navigation binding changed";
+        const auto action=NavigationActionState(h,track,map,now,fallback);
         if(action==Action::Engaged||action==Action::Unreadable||!worldActive||scopeVersion!=map.scope||
            !native_join::shared.actorAllowed||!enemy_animation::GuestControls(map,track.binding)||
            enemy_death::retail::ReadBound(enemy_animation::game,actor,map.id,map.generation)!=enemy_death::Life::Alive||
-           track.admission.Read()!=admission)return false;
+           track.admission.Read()!=admission||!PerformerAllows(track,map))return false;
         const auto stock=ordinary_transition::Position(primary->position);
         CommitNavigation(primary,secondary,actor,h.lastCommitted);
         fallback=nullptr;
         const bool freshWire=wire&&runner_guest_position::ScopedSource(*wire,link,track.key,now,150)&&
             wire->sequence>=track.firstMotionSequence&&wire->received>=track.boundAt&&wire->age<=wire->received-track.boundAt&&wire->look==map.look;
+        if(freshWire)NoteSelectionNavigation(track,map,link,*wire,stock,h.lastCommitted,action,now);
         ordinary_transition::journal.Root(map,ordinary_transition::Frame(),"committed navigation",h.committedSource,
             ordinary_transition::Position(h.lastCommitted.position),stock,freshWire?std::optional{wire->pose.position}:std::nullopt,
             false,freshWire?wire->capturedUs:0);
@@ -180,7 +205,7 @@ inline void PlaceNavigationResult(std::uintptr_t actor,RootPose* primary,RootPos
     if(!nr_enemy::pose::Finite(*primary))return;
     const auto yieldToNative=[&](std::uint64_t at){
         using Action=runner_guest_position::Action;
-        const auto action=NavigationActionState(h,track,map,at);
+        const auto action=NavigationActionState(h,track,map,at,fallback);
         if(action!=Action::Engaged&&action!=Action::Unreadable)return false;
         if(action==Action::Engaged){
             if(!h.navigationShared)NoteNavigation(track.key,track.rosterSlot,track.peerId,link,*wire,*primary,*primary,at,true);
@@ -211,7 +236,7 @@ inline void PlaceNavigationResult(std::uintptr_t actor,RootPose* primary,RootPos
     if(!link.Same(currentLink)||!runner_guest_position::ScopedSource(*wire,currentLink,track.key,commitAt,150)||
        !worldActive||!native_join::shared.actorAllowed||!enemy_animation::GuestControls(map,track.binding)||
        enemy_death::retail::ReadBound(enemy_animation::game,actor,map.id,map.generation)!=enemy_death::Life::Alive)return;
-    if(track.admission.gate&&track.admission.Read()!=admission)return;
+    if((track.admission.gate&&track.admission.Read()!=admission)||!PerformerAllows(track,map))return;
     const auto stock=*primary;
     CommitNavigation(primary,secondary,actor,wanted);
     h.Committed(wanted,source);
@@ -222,10 +247,15 @@ inline void PlaceNavigationResult(std::uintptr_t actor,RootPose* primary,RootPos
         ordinary_transition::Position(stock.position),wire->pose.position,false,wire->capturedUs);
     NoteNavigation(track.key,track.rosterSlot,track.peerId,link,*wire,stock,wanted,commitAt);
 }
-inline RootPose* __fastcall InfectedNavigationStep(RootPose* out,std::uintptr_t actor,const void* locator,
-        const void* navigation,const void* job,RootPose* secondary,std::uint8_t flags){
+inline RootPose* InfectedNavigationStepImplementation(RootPose* out,std::uintptr_t actor,const void* locator,
+        const void* navigation,const void* job,RootPose* secondary,std::uint8_t flags, void* callerAddress){
+    ordinary_transition::WriterBracket bracket(actor,"navigation step",reinterpret_cast<std::uintptr_t>(callerAddress));
     auto* result=originalNavigationStep(out,actor,locator,navigation,job,secondary,flags);
     if(result!=out||!out||!actor)return result;
+    if(const auto lease=bystander::Enemy(actor)){
+        CommitNavigation(out,secondary,actor,{lease->root.position,lease->root.rotation});
+        return result;
+    }
     const auto scope=scopeVersion.load();
     const bool guest=worldActive&&!enemy_animation::host&&enemy_animation::nativeCommands&&!native_join::practiceProfile;
     const auto retained=guest?ordinary_transition::journal.Retained(scope,actor):r97_commands::Actor{};
@@ -242,7 +272,17 @@ inline RootPose* __fastcall InfectedNavigationStep(RootPose* out,std::uintptr_t 
     if(observe&&fallback&&current()){
         const auto& r=retained;
         const enemy_animation::Map m{actor,r.id,r.look,r.key.spawner,scope,r.generation,r.key.occurrence,r.peerId,r.nativeHandle};
-        if(LocalReturn(r,m,out,secondary,frame,GetTickCount64()))fallback="local navigation hand-back";
+        const auto now=GetTickCount64();
+        if(ClickerOpeningReturn(r,m,out,secondary,frame,now))fallback="clicker solo opening hand-back";
+        else LocalReturn(r,m,out,secondary,frame,now,fallback);
+    }
+    if(guest&&bystander::handbacks.Armed()){
+        bystander::Pose shown{};
+        const auto ordinary=bystander::OrdinaryLocator({out->position,out->rotation});
+        if(bystander::handbacks.Present(bystander::Destination::RunnerAI,actor,ordinary,shown)){
+            CommitNavigation(out,secondary,actor,{shown.position,shown.rotation});
+            fallback="clicker grab hand-back";
+        }
     }
     if(observe&&fallback&&frame==ordinary_transition::Frame()&&current()&&nr_enemy::pose::Finite(*out)){
         const auto& r=retained;const auto& room=r.room;
@@ -255,4 +295,11 @@ inline RootPose* __fastcall InfectedNavigationStep(RootPose* out,std::uintptr_t 
                                          valid?std::optional{wire->pose.position}:std::nullopt,false,valid?wire->capturedUs:0);
     }
     return result;
+}
+inline RootPose* __fastcall InfectedNavigationStep(RootPose* out,std::uintptr_t actor,const void* locator,
+        const void* navigation,const void* job,RootPose* secondary,std::uint8_t flags){
+    namespace mt=::standalone::melee_trace;
+    mt::Call edge(mt::Nav,actor,mt::Word(out),mt::Word(locator),flags,_ReturnAddress(),-1);
+    const auto result=InfectedNavigationStepImplementation(out,actor,locator,navigation,job,secondary,flags,_ReturnAddress());
+    return edge.Result(result);
 }

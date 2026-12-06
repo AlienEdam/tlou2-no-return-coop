@@ -1,11 +1,12 @@
 #pragma once
 #include "bystander_pair.hpp"
 #include "tw_movement.hpp"
-#include "native-join-run/native_memory.hpp"
+#include "lib/join-run/native_memory.hpp"
 #include <atomic>
 #include <memory>
 #include <mutex>
 #include <sstream>
+#include <string_view>
 #include <vector>
 
 namespace standalone::bystander {
@@ -22,10 +23,32 @@ struct Lease {
     Id copyId{};
     Stage stage{};
     Id wire{};
+    PlacedPhases placed{};
+    unsigned roles{3};
+    std::optional<Pose> grabbedPlayerRig{};
+    Id grabRigThrough{};
+    bool grabReturnStarted{};
+    float ownerGrabPhase{-1.f};
+    bool measuredPlayerLayer{},sharedStandingLayer{};
 };
+inline bool HasGrabRig(const Lease& l,std::uintptr_t actor,Id now){
+    return actor&&actor==l.copy&&l.writer==Writer::Authored&&(l.roles&1)&&l.victim==0&&
+        l.stage.victim==0&&l.stage.action==l.action&&l.action&&l.wire&&l.grabbedPlayerRig&&
+        l.grabRigThrough&&now<=l.grabRigThrough;
+}
+inline bool SameGrabExit(const Lease& prior,Id scope,const Frame& edge,std::uintptr_t body,mem::Handle handle,Id entity){
+    return prior.scope==scope&&prior.action==edge.move.action&&prior.stage.target==edge.move.target&&
+        prior.stage.victim==0&&edge.move.victim==0&&prior.stage.stage<=edge.move.stage&&prior.wire<=edge.sequence&&
+        prior.copy==body&&prior.playerHandle==handle&&prior.copyId==entity;
+}
+inline std::atomic<Id> grabRigMatched{},grabRigCorrected{},grabRigMissed{},grabLayersContinued{};
 inline std::atomic<std::shared_ptr<const Lease>> drawing;
 inline bool EntersRunnerStream(const Lease* prior,Id scope,Id action,mem::Handle infected){
     return !prior||prior->writer!=Writer::OwnerStream||prior->scope!=scope||prior->action!=action||prior->infectedHandle!=infected;
+}
+inline bool ReleasedAuthoredRunner(const Lease* prior,Id scope,const Target& target,Id actor,mem::Handle handle,std::uintptr_t body){
+    return prior&&prior->writer==Writer::Authored&&prior->scope==scope&&prior->stage.target==target&&
+        prior->enemyId==actor&&prior->infectedHandle==handle&&prior->infected==body;
 }
 inline bool FinalStreamSample(const Lease& prior,Id scope,const Frame& end){
     const auto& s=end.move;
@@ -37,8 +60,38 @@ inline bool FinalStreamSample(const Lease& prior,Id scope,const Frame& end){
 }
 inline std::atomic<std::uintptr_t> leasedEnemy{},leasedCopy{};
 inline std::atomic<Id> localConflict{};
+// r220 (GOAL 62): set by the bystander runtime; arms a copy hand-back from its displayed pose.
+inline void (*returnCopyFromNative)(std::uintptr_t){};
+// r220 (GOAL 62): remembers the copy whose root left ordinary placement (a native hold,
+// contact or dodge). The first ordinary frame afterwards takes the edge exactly once.
+struct NativeRootEdge {
+    std::uintptr_t held{};
+    void Hold(std::uintptr_t body){held=body;}
+    bool Take(std::uintptr_t body){const bool edge=held&&held==body;held=0;return edge;}
+};
 inline bool (*scopeLive)(Id){};
 enum class Destination { RunnerStream, RunnerAI, PlayerStream };
+struct FendOffDraw {
+    Pose pose{};
+    Id through{};
+    bool ordinary{};
+    // The ordinary stream is independently measured. Once it agrees with the
+    // last grab draw, use it directly for every subsequent player frame.
+    bool Follow(const Pose& origin,const Pose& target){
+        if(!ordinary){
+            const float minRotationDot=std::cos(7.5f*std::numbers::pi_v<float>/180.f);
+            ordinary=pair_alignment::SamePlayerPose(origin,target,.30f*.30f,minRotationDot);
+        }
+        if(ordinary)pose=target;
+        return ordinary;
+    }
+};
+struct GrabReturnView {
+    Id scope{},action{},wire{},entity{};
+    mem::Handle handle{};
+    Pose pose{};
+    bool operator==(const GrabReturnView&)const=default;
+};
 struct ReturnLocator {
     Id scope{},action{},stage{},entity{};
     std::uintptr_t body{};
@@ -47,9 +100,12 @@ struct ReturnLocator {
     Handback glide{};
     double armedMs{};
     unsigned frames{};
-    bool waiting{};
+    bool waiting{},notedEscapeCatchup{};
     Id wire{};
     Stage provenance{};
+    float exitPhase{-1.f};Id clip{};
+    std::optional<ClickerEscapeOffset> escape{};
+    std::optional<FendOffDraw> fendOff{};
 };
 inline double UptimeMs(){return static_cast<double>(GetTickCount64());}
 inline void WriteStage(std::ostream& out,const Stage& s,Id wire){
@@ -57,11 +113,14 @@ inline void WriteStage(std::ostream& out,const Stage& s,Id wire){
        <<",\"nativeMoveToken\":"<<s.ticket.allocation<<",\"generations\":["<<s.ticket.generation[0]<<','<<s.ticket.generation[1]
        <<"],\"moves\":["<<s.move<<','<<s.enemyMove<<"],\"clips\":["<<s.clips[0]<<','<<s.clips[1]<<"],\"victim\":"<<s.victim
        <<",\"observedVictimPhase\":"<<s.ticket.observedVictimPhase<<",\"referencePhase\":"<<s.ticket.referencePhase<<",\"reference\":";
-    if(!s.solved){out<<"null";return;}
-    const auto& p=s.reference;
-    out<<'['<<p.position[0]<<','<<p.position[1]<<','<<p.position[2];
-    for(float q:p.rotation)out<<','<<q;
-    out<<']';
+    if(!s.solved)out<<"null";
+    else{
+        const auto& p=s.reference;
+        out<<'['<<p.position[0]<<','<<p.position[1]<<','<<p.position[2];
+        for(float q:p.rotation)out<<','<<q;
+        out<<']';
+    }
+    if(s.playerAttacksMode>=0)out<<",\"bystanderPlayerAttacks\":"<<s.playerAttacksMode;
 }
 inline void WriteRoleEvidence(std::ostream& out,const RoleEvidence& e){
     if(e.tracks[0]==TrackState::Unknown&&e.tracks[1]==TrackState::Unknown)return;
@@ -82,6 +141,7 @@ class Handbacks {
         std::optional<Pose> firstTarget{};
         mem::Handle handle{};
         Pose from{},shown{};
+        float exitPhase{-1.f};Id clip{};
     };
     std::mutex lock_;
     std::vector<ReturnLocator> slots_;
@@ -92,10 +152,31 @@ class Handbacks {
         const float elapsed=s.frames?static_cast<float>((std::max)(0.,now-s.glide.first)*.001):0.f;
         journal_[records_++%journal_.size()]={static_cast<Id>(now),s.scope,s.action,s.stage,s.entity,s.destination,
             s.glide.metres,s.glide.degrees,s.glide.seconds,elapsed,static_cast<float>((std::max)(0.,now-s.armedMs)*.001),s.frames,event,
-            s.wire,s.provenance,{},s.handle,s.glide.from,{}};
+            s.wire,s.provenance,{},s.handle,s.glide.from,{},s.exitPhase,s.clip};
     }
 public:
     bool Armed()const{return armed_.load();}
+    std::optional<GrabReturnView> GrabReturn(std::uintptr_t body,Id now){
+        if(!body||!Armed())return {};
+        std::unique_lock guard(lock_,std::try_to_lock);
+        if(guard)for(const auto& s:slots_){
+            if(s.body==body&&s.destination==Destination::PlayerStream&&s.fendOff&&now<=s.fendOff->through&&
+               scopeLive&&scopeLive(s.scope)&&localConflict.load()!=s.action)
+                return GrabReturnView{s.scope,s.action,s.wire,s.entity,s.handle,s.fendOff->pose};
+        }
+        return {};
+    }
+    // r223: a slot for this body and destination armed by anything other than the given action.
+    bool HoldsOther(Destination destination,std::uintptr_t body,Id action){
+        if(!armed_.load())return false;
+        std::lock_guard guard(lock_);
+        return std::any_of(slots_.begin(),slots_.end(),[&](const auto& s){return s.body==body&&s.destination==destination&&s.action!=action;});
+    }
+    bool Holds(Destination destination,std::uintptr_t body){
+        if(!armed_.load())return false;
+        std::lock_guard guard(lock_);
+        return std::any_of(slots_.begin(),slots_.end(),[&](const auto& s){return s.body==body&&s.destination==destination;});
+    }
     void Cancel(std::uintptr_t body=0){
         if(!armed_.load())return;
         std::lock_guard guard(lock_);
@@ -103,6 +184,17 @@ public:
         std::erase_if(slots_,[&](const auto& s){
             if(body&&s.body!=body)return false;
             Note(s,now,"cancelled");return true;
+        });
+        armed_.store(!slots_.empty());
+    }
+    void CancelAction(Id scope,const Stage& stage){
+        if(!armed_.load())return;
+        std::lock_guard guard(lock_);
+        const double now=UptimeMs();
+        std::erase_if(slots_,[&](const auto& s){
+            if(s.scope!=scope||s.action!=stage.action||s.provenance.target!=stage.target||
+               s.provenance.victim!=1||s.stage>stage.stage)return false;
+            Note(s,now,"native signed route");return true;
         });
         armed_.store(!slots_.empty());
     }
@@ -115,6 +207,22 @@ public:
         });
         slot.armedMs=now;slots_.push_back(slot);armed_.store(true);
     }
+    void RouteToStream(Id scope,const Stage& stage,Id wire,Id entity,mem::Handle handle,std::uintptr_t body){
+        if(!armed_.load())return;
+        std::lock_guard guard(lock_);
+        const double now=UptimeMs();
+        std::erase_if(slots_,[&](ReturnLocator& s){
+            if(s.body!=body||s.destination==Destination::PlayerStream)return false;
+            if(s.destination==Destination::RunnerAI&&!s.glide.sampled&&s.scope==scope&&s.wire<wire&&
+               s.provenance.target==stage.target&&s.entity==entity&&s.handle==handle){
+                s.escape.reset();
+                s.destination=Destination::RunnerStream;s.action=stage.action;s.stage=stage.stage;s.wire=wire;s.provenance=stage;
+                Note(s,now,"released body to signed stream");return false;
+            }
+            Note(s,now,"signed stream took body");return true;
+        });
+        armed_.store(!slots_.empty());
+    }
     bool Draw(Destination destination,std::uintptr_t body,double now,const Pose& target,Pose& shown){
         if(!armed_.load())return false;
         std::lock_guard guard(lock_);
@@ -126,10 +234,29 @@ public:
                 return false;
             }
             const bool first=!s->glide.sampled;
-            if(s->glide.Draw(target,now,shown)){
+            if(s->fendOff&&s->fendOff->Follow(s->glide.from,target)){
+                if(now<=s->fendOff->through){
+                    shown=target;
+                    if(!s->frames){
+                        Note(*s,now,"measured fend-off to ordinary player");
+                        auto& row=journal_[(records_-1)%journal_.size()];row.firstTarget=target;row.shown=shown;
+                    }
+                    ++s->frames;
+                    return true;
+                }
+                Note(*s,now,"complete");
+                slots_.erase(s);armed_.store(!slots_.empty());return false;
+            }
+            if(s->glide.Draw(target,now,shown,false,s->escape?&*s->escape:nullptr)){
+                if(s->fendOff)s->fendOff->pose=shown;
                 ++s->frames;
                 if(first){
                     Note(*s,now,"started");
+                    auto& row=journal_[(records_-1)%journal_.size()];row.firstTarget=target;row.shown=shown;
+                }
+                if(!first&&s->escape&&!s->notedEscapeCatchup&&s->escape->remainingPosition<=.5f){
+                    s->notedEscapeCatchup=true;
+                    Note(*s,now,"clicker escape navigation caught up");
                     auto& row=journal_[(records_-1)%journal_.size()];row.firstTarget=target;row.shown=shown;
                 }
                 return true;
@@ -157,6 +284,8 @@ public:
                <<"\",\"destination\":\""<<dest<<"\",\"glideDistanceM\":"<<r.metres<<",\"angleDeg\":"<<r.degrees
                <<",\"glideWindowSeconds\":"<<r.seconds<<",\"glideDurationSeconds\":"<<r.elapsed
                <<",\"secondsSinceArm\":"<<r.sinceArm<<",\"frames\":"<<r.frames<<",\"event\":\""<<r.event<<'"';
+            out<<",\"handbackClip\":"<<r.clip<<",\"handbackExitPhase\":";
+            if(r.exitPhase>=0)out<<r.exitPhase;else out<<"null";
             WriteStage(out,r.provenance,r.wire);
             if(r.firstTarget){
                 out<<",\"bodyHandle\":"<<r.handle.slot<<",\"bodyGeneration\":"<<r.handle.generation;
@@ -165,6 +294,10 @@ public:
                     for(float q:p.rotation)out<<','<<q;
                     out<<']';
                 };
+                if(r.event==std::string_view("clicker escape navigation caught up")){
+                    pose("escapeOrigin",r.from);pose("navigationInput",*r.firstTarget);pose("navigationOutput",r.shown);
+                    out<<'}';continue;
+                }
                 pose("fromDisplayedLocator",r.from);pose("firstOrdinaryDraw",r.shown);
                 out<<",\"firstOrdinaryLocator\":["<<r.firstTarget->position[0]<<','<<r.firstTarget->position[1]<<','<<r.firstTarget->position[2];
                 for(float q:r.firstTarget->rotation)out<<','<<q;
@@ -176,6 +309,13 @@ public:
     }
 };
 inline Handbacks handbacks;
+using OrdinaryWrite=void(*)(unsigned,std::uintptr_t,const Pose&,const char*);
+inline OrdinaryWrite observeOrdinary{};
+inline std::atomic<unsigned> ordinaryWatch{};
+inline bool WantsOrdinary(unsigned role){return (ordinaryWatch.load(std::memory_order_relaxed)&(1u<<role))!=0;}
+inline void OrdinaryWritten(unsigned role,std::uintptr_t actor,const Pose& pose,const char* writer){
+    if(WantsOrdinary(role)&&observeOrdinary&&ValidPose(pose))observeOrdinary(role,actor,pose,writer);
+}
 inline void Unpublish(){
     leasedCopy.store(0,std::memory_order_release);
     leasedEnemy.store(0,std::memory_order_release);
@@ -183,8 +323,8 @@ inline void Unpublish(){
 }
 inline void PublishLease(const Lease& l){
     drawing.store(std::make_shared<const Lease>(l));
-    leasedEnemy.store(l.infected,std::memory_order_release);
-    leasedCopy.store(l.writer==Writer::Authored?l.copy:0,std::memory_order_release);
+    leasedEnemy.store((l.roles&2)?l.infected:0,std::memory_order_release);
+    leasedCopy.store(l.writer==Writer::Authored&&(l.roles&1)?l.copy:0,std::memory_order_release);
 }
 inline bool EnemyValid(const Lease& l){
     Id id{};
@@ -195,12 +335,23 @@ inline bool EnemyValid(const Lease& l){
 inline std::shared_ptr<const Lease> Enemy(std::uintptr_t actor){
     if(!actor||leasedEnemy.load(std::memory_order_acquire)!=actor)return {};
     auto l=drawing.load();
-    return l&&actor==l->infected&&EnemyValid(*l)?l:nullptr;
+    return l&&(l->roles&2)&&actor==l->infected&&EnemyValid(*l)?l:nullptr;
+}
+// A dying infected can retire its half of an authored pair while the player
+// copy's evaluated layer continues independently of the infected handle.
+struct TailBinding {Id scope{},action{},id{};std::uintptr_t body{};mem::Handle player{};};
+inline std::atomic<std::shared_ptr<const TailBinding>> tailBinding;
+inline std::atomic<Id> tailThrough{};
+inline bool TailOwns(std::uintptr_t body){
+    if(!body||tailThrough.load(std::memory_order_acquire)<GetTickCount64())return false;
+    auto b=tailBinding.load();Id id{};
+    return b&&b->body==body&&scopeLive&&scopeLive(b->scope)&&localConflict.load()!=b->action&&
+        mem::Seat(1)==b->player&&mem::Resolve(b->player)==body&&mem::Player(0)!=body&&mem::Read(body+0xc0,id)&&id==b->id;
 }
 inline bool Copy(std::uintptr_t actor){
-    if(!actor||leasedCopy.load(std::memory_order_acquire)!=actor)return false;
+    if(!actor||leasedCopy.load(std::memory_order_acquire)!=actor)return TailOwns(actor);
     const auto l=drawing.load();
-    return l&&l->writer==Writer::Authored&&l->copy==actor&&mem::Seat(1)==l->playerHandle&&
+    return l&&(l->roles&1)&&l->writer==Writer::Authored&&l->copy==actor&&mem::Seat(1)==l->playerHandle&&
            mem::Resolve(l->playerHandle)==actor&&mem::Player(0)!=actor&&EnemyValid(*l);
 }
 inline bool CopyVictim(std::uintptr_t actor){

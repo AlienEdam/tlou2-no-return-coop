@@ -55,7 +55,8 @@ static uintptr_t EmitBindPoseList(uintptr_t a3) {
     return buf + 4ull * (cursorIn + 1);
 }
 
-static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original, uintptr_t a1, uintptr_t a2, uintptr_t a3) {
+static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original, uintptr_t a1, uintptr_t a2, uintptr_t a3,
+                                  const standalone::clicker_pose::Demand* sharedGrab) {
     if (!g_animSyncEnabled)                                      // kill switch: pure pass-through
         return original(a1, a2, a3);
 
@@ -82,7 +83,8 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
         const long gen0 = rep.rxGen;
         const long bank = rep.rxBank;
         long len = (bank == 0 || bank == 1) ? rep.rxLenB[bank] : 0;
-        if (!(gen0 & 1) && len > 0 && len <= (long)kMaxAnimCmdDwords) {
+        if (!(gen0 & 1) && len > 0 && len <= (long)kMaxAnimCmdDwords &&
+            (!sharedGrab || standalone::clicker_pose::Fresh(*sharedGrab, GetTickCount64(), rep.rxAcceptedAt[bank]))) {
             const ReplaySample sample{gen0, rep.rxSampleMs[bank]};
             memcpy(rep.rxScratch, rep.rxCmd[bank], (size_t)len * 4);
             _ReadWriteBarrier();                                   // finish the copy before re-reading gen
@@ -107,6 +109,13 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
                 }
             }
             // else: writer lapped mid-copy -> the copy may be torn -> fall through to HOLD LAST-GOOD.
+        }
+        if (sharedGrab) {
+            // The local game has already evaluated Ellie's signed standing-grab layer.
+            // It can draw through a missing owner sample, including the very first one.
+            ++standalone::r97_players::grabSharedNativeOnGap;
+            rep.ResetEffectHistory();
+            return original(a1, a2, a3);
         }
         // HOLD LAST-GOOD (ND's underrun rule): re-emit the last cleanly-replayed list rather than a
         // bind pose. Holding the previous pose for one frame is invisible; the bind-pose snap was the
@@ -166,7 +175,7 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
     return r;
 }
 
-static void TwPostAnim(uintptr_t obj) { // called immediately after retail PostAnim returns
+static void TwPostAnim(uintptr_t obj,unsigned spineCount) { // called immediately after retail PostAnim returns
     if (obj && g_animSyncEnabled) {
         uintptr_t ac = Rd<uintptr_t>(obj + GO_ANIMCONTROL);
         int slot = -1;                                        // which remote puppet is this?
@@ -191,7 +200,7 @@ static void TwPostAnim(uintptr_t obj) { // called immediately after retail PostA
                 uintptr_t ad  = Rd<uintptr_t>(obj + 0x1C0);
                 uintptr_t arr = San(ad) ? Rd<uintptr_t>(ad + 0xE0) : 0;
                 if (San(arr))
-                    for (int idx = 1; idx <= 5; ++idx) {      // write spinea..neck local quats
+                    for (unsigned idx = 1; idx <= spineCount; ++idx) {
                         float q[4]; for (int k = 0; k < 4; ++k) q[k] = q20[(idx - 1) * 4 + k];
                         SafeRW(arr + 48ull * idx + 16, q, 16, true);
                     }

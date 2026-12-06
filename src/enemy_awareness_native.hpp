@@ -1,9 +1,9 @@
 #pragma once
 #include "guest_hit_owners.hpp"
-#include "r15_awareness.hpp"
+#include "awareness.hpp"
 #include "enemy_animation.hpp"
 #include "enemy_awareness.hpp"
-#include "run-join/native-encounter-start/pins.hpp"
+#include "lib/run-join/encounter-start/pins.hpp"
 
 namespace standalone::enemy_awareness {
 using Actor=guest_combat::Actor;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
-#include "native-join-run/control.hpp"
-#include "r97_players.hpp"
+#include "lib/join-run/control.hpp"
+#include "players.hpp"
 #include "tw_movement.hpp"
 #include "ground_motion.hpp"
 #include "placement_owner_clock.hpp"
@@ -35,11 +35,17 @@ struct Frame {
     Flags flags{};
     bool spineValid{},ownerAlive{};
     Datagram commands;
+    partner_head::Pose head{};
+    partner_hideout::Frame details{};
 };
 struct Header {Kind kind{};Identity owner{};std::uint32_t seq{};std::uint64_t sourceUs{};};
 constexpr std::size_t HeaderBytes=52,TagBytes=32,WeaponOffset=28+13,SpineOffset=WeaponOffset+8;
 constexpr std::size_t SpineValidOffset=SpineOffset+80,LifeStartOffset=SpineValidOffset+1;
 constexpr std::size_t StateBytes=LifeStartOffset+4+1,MaxCommands=4079;
+constexpr std::size_t HeadBytes=40;
+static_assert(sizeof(partner_head::Pose)==56&&offsetof(partner_head::Pose,rotation)==8);
+constexpr std::uint32_t HeadVersion=0x31444850u; // "PHD1" in a signed clock header
+inline Header ClockHeader(Kind kind){Header h{kind};h.owner.stream=HeadVersion;h.owner.look=partner_hideout::Capability;h.owner.place.node=partner_hideout::InventoryCapability;return h;}
 constexpr std::size_t MaxDatagram=HeaderBytes+MaxCommands+TagBytes;
 inline bool Marker(Span b){return b.size()>=4&&!std::memcmp(b.data(),"TWM1",4);}
 inline bool CommandsValid(Span b){
@@ -61,12 +67,25 @@ inline Datagram Wrap(const Header& h,bool guest,const join_flow::Bytes32& key,Sp
     std::copy(tag.begin(),tag.end(),wire.end()-TagBytes);
     return wire;
 }
+inline bool StateParts(Span wire,Span& core,Span& inventory){
+    if(wire.size()<StateBytes)return false;
+    core=wire;inventory={};
+    if(wire[StateBytes-1]&0x80){
+        if(wire[StateBytes-1]!=0x81||wire.size()<StateBytes+3)return false;
+        const auto size=static_cast<std::size_t>(native_join::Get(wire.data()+wire.size()-2,2));
+        if(size<StateBytes||size>wire.size()-3)return false;
+        core=wire.first(size);inventory=wire.subspan(size,wire.size()-size-2);
+        if(inventory.size()<3||partner_hideout::InventoryShape(inventory[0],inventory[1],inventory[2])!=inventory.size())return false;
+    }
+    return core.size()==StateBytes||(core.size()>=StateBytes+HeadBytes&&partner_hideout::Shape(core.size()-StateBytes-HeadBytes));
+}
 inline bool Open(Span b,bool receiverGuest,const join_flow::Bytes32& key,Header& h,Span& payload){
     if(!Marker(b)||b.size()<HeaderBytes+TagBytes||b.size()>MaxDatagram||
        b[5]!=(receiverGuest?0:1)||b[6]||b[7])return false;
     h.kind=static_cast<Kind>(b[4]);
     payload=b.subspan(HeaderBytes,b.size()-HeaderBytes-TagBytes);
-    const bool shape=h.kind==Kind::State?payload.size()==StateBytes:h.kind==Kind::Animation?CommandsValid(payload):
+    Span stateCore,stateInventory;
+    const bool shape=h.kind==Kind::State?StateParts(payload,stateCore,stateInventory):h.kind==Kind::Animation?CommandsValid(payload):
         (h.kind==Kind::Ping||h.kind==Kind::Pong)&&payload.size()==sizeof(double);
     if(!shape)return false;
     join_flow::Bytes32 actual{};std::copy_n(b.end()-TagBytes,TagBytes,actual.begin());
@@ -76,23 +95,54 @@ inline bool Open(Span b,bool receiverGuest,const join_flow::Bytes32& key,Header&
     h.seq=static_cast<std::uint32_t>(read(12,4));h.sourceUs=read(44,8);
     return true;
 }
-inline Datagram Encode(const Frame& f){
-    Datagram b(StateBytes);
+inline Datagram Encode(const Frame& f,bool supportsHead=false,bool supportsDetails=false,bool supportsInventory=false){
+    const bool withHead=supportsHead&&f.ownerAlive&&partner_head::Valid(f.head)&&partner_head::SpineValid(f.spine.data(),4);
+    auto details=f.details;
+    if(details.pose.rig!=f.head.skeleton||details.pose.hierarchy!=f.head.hierarchy)details.pose={};
+    const auto inventoryBytes=supportsInventory&&f.ownerAlive?partner_hideout::InventoryBytes(details.inventory):0;
+    if(inventoryBytes)details.bag={};
+    const auto extra=withHead&&supportsDetails?partner_hideout::Size(details):0;
+    Datagram b(withHead?StateBytes+HeadBytes+extra:StateBytes);
     std::memcpy(b.data(),f.locator.position.data(),12);
     std::memcpy(b.data()+12,f.locator.rotation.data(),16);
     std::copy(f.flags.begin(),f.flags.end(),b.begin()+28);
     native_join::Put(b.data()+WeaponOffset,f.weapon,8);
-    std::memcpy(b.data()+SpineOffset,f.spine.data(),80);b[SpineValidOffset]=f.spineValid?1:0;
-    native_join::Put(b.data()+LifeStartOffset,f.lifeStartSeq,4);b.back()=f.ownerAlive?1:0;
+    std::memcpy(b.data()+SpineOffset,f.spine.data(),80);b[SpineValidOffset]=(f.spineValid||withHead)?1:0;
+    native_join::Put(b.data()+LifeStartOffset,f.lifeStartSeq,4);b[StateBytes-1]=f.ownerAlive?1:0;
+    if(withHead){
+        // A legacy peer expects five raw rows. A negotiated peer gets the
+        // named neck here; Young Ellie's fifth raw row is a strap helper.
+        std::memcpy(b.data()+SpineOffset+64,f.head.rotation[0].data(),16);
+        native_join::Put(b.data()+StateBytes,f.head.skeleton,4);native_join::Put(b.data()+StateBytes+4,f.head.hierarchy,4);
+        std::memcpy(b.data()+StateBytes+8,&f.head.rotation[1],32);
+    }
+    if(extra)partner_hideout::Write(b.data()+StateBytes+HeadBytes,details);
+    if(inventoryBytes){
+        const auto legacySize=b.size();b.resize(legacySize+inventoryBytes+2);b[StateBytes-1]|=0x80;
+        partner_hideout::WriteInventory(b.data()+legacySize,details.inventory);
+        native_join::Put(b.data()+b.size()-2,legacySize,2);
+    }
     return b;
 }
 inline bool Decode(Span b,Frame& f){
-    if(b.size()!=StateBytes||b[SpineValidOffset]>1||b.back()>1)return false;
+    Span core,inventory;
+    if(!StateParts(b,core,inventory))return false;
+    b=core;
+    const bool withHead=b.size()>=StateBytes+HeadBytes;
+    if((!withHead&&b.size()!=StateBytes)||b[SpineValidOffset]>1||(b[StateBytes-1]&0x7f)>1)return false;
     for(std::size_t i=0;i<13;++i)if(i!=11&&b[28+i]>1)return false;
     std::memcpy(f.locator.position.data(),b.data(),12);std::memcpy(f.locator.rotation.data(),b.data()+12,16);
     std::copy_n(b.begin()+28,13,f.flags.begin());f.weapon=native_join::Get(b.data()+WeaponOffset,8);
     std::memcpy(f.spine.data(),b.data()+SpineOffset,80);f.spineValid=b[SpineValidOffset]!=0;
-    f.lifeStartSeq=static_cast<std::uint32_t>(native_join::Get(b.data()+LifeStartOffset,4));f.ownerAlive=b.back()!=0;
+    f.lifeStartSeq=static_cast<std::uint32_t>(native_join::Get(b.data()+LifeStartOffset,4));f.ownerAlive=(b[StateBytes-1]&1)!=0;
+    f.head={};f.details={};
+    if(withHead){
+        f.head.skeleton=static_cast<std::uint32_t>(native_join::Get(b.data()+StateBytes,4));
+        f.head.hierarchy=static_cast<std::uint32_t>(native_join::Get(b.data()+StateBytes+4,4));
+        std::copy_n(f.spine.begin()+16,4,f.head.rotation[0].begin());std::memcpy(&f.head.rotation[1],b.data()+StateBytes+8,32);
+        if(!f.spineValid||!f.ownerAlive||!partner_head::Valid(f.head)||!partner_hideout::Read(b.subspan(StateBytes+HeadBytes),f.head,f.details))return false;
+    }
+    if(!inventory.empty()&&!partner_hideout::ReadInventory(inventory,f.details.inventory))return false;
     return tw_movement::detail::Finite(f.locator.position)&&tw_movement::detail::Finite(f.locator.rotation)&&
         (!f.spineValid||tw_movement::detail::Finite(f.spine));
 }
@@ -100,10 +150,12 @@ inline HANDLE Published(){static const HANDLE event=CreateEventW(nullptr,FALSE,F
 struct Remote {
     Identity owner{};Flags flags{};std::uint32_t seq{};std::uint64_t sourceUs{},received{},weapon{};bool ownerAlive{};
     std::uint32_t lifeStartSeq{};
+    partner_head::Pose head{};
+    Flags shownFlags{};std::uint64_t shownWeapon{};bool handSample{};partner_hideout::Frame details{};
 };
 class Channel {
     struct Arrival {Frame frame;Kind kind{};double atMs{};};
-    struct OwnerStamp {std::uint32_t seq{};std::uint64_t us{};};
+    struct OwnerStamp {std::uint32_t seq{};std::uint64_t us{};partner_head::Pose head{};Flags flags{};std::uint64_t weapon{};partner_hideout::Frame details{};};
     struct Sequence {
         std::uint32_t last{};
         bool initialized{};
@@ -180,10 +232,27 @@ class Channel {
         return ticket&&ticket_==ticket&&place_==place&&look&&owner_.look==look;
     }
     bool PresentRemote(double nowMs,double deltaMs,Remote& latest,tw_movement::Display& shown){
-        latest=remote_;
+        latest=remote_;latest.details={};
         if(!renderedState_||!latest.ownerAlive){shown={};return false;}
         if(!tw_movement::peer.Draw(nowMs,oneWayMs.load(),shown,deltaMs))return false;
         const auto* a=Source(shown.sourceSeq);
+        if(shown.locatorValid&&a){
+            const auto* hand=shown.fraction>=1.f?Source(shown.upperSeq):a;
+            if(hand){latest.shownFlags=hand->flags;latest.shownWeapon=hand->weapon;latest.handSample=true;latest.details.bag=hand->details.bag;latest.details.inventory=hand->details.inventory;}
+        }
+        if(shown.locatorValid&&a){
+            if(const auto* b=Source(shown.upperSeq))latest.details.inventory=partner_hideout::At(a->details.inventory,b->details.inventory,shown.fraction);
+            if(!partner_hideout::Acting(remote_.details.inventory.phase))latest.details.inventory=remote_.details.inventory;
+        }
+        if(shown.locatorValid&&shown.vectorsValid&&a){
+            const auto* b=Source(shown.upperSeq);
+            if(b){
+                latest.head=partner_head::At(a->head,b->head,shown.fraction);
+                if(remote_.details.pose.rig)latest.details.pose=partner_hideout::At(a->details.pose,b->details.pose,shown.fraction);
+                else latest.details.pose={};
+                latest.details.bag=partner_hideout::At(a->details.bag,b->details.bag,shown.fraction);
+            }
+        }
         if(shown.locatorValid&&a&&a->us){
             latest.sourceUs=a->us;
             const auto* b=Source(shown.upperSeq);
@@ -220,11 +289,11 @@ class Channel {
             if(f.ownerAlive){
                 if(!tw_movement::peer.State(f.seq,f.locator,f.spineValid?&f.spine:nullptr,arrival))continue;
                 if(renderedState_&&tw_movement::detail::Step(f.seq,remote_.seq)<=-1024)stampCount_=stampNext_=0;
-                stamps_[stampNext_]={f.seq,f.sourceUs};
+                stamps_[stampNext_]={f.seq,f.sourceUs,f.head,f.flags,f.weapon,f.details};
                 stampNext_=(stampNext_+1)%stamps_.size();
                 stampCount_=(std::min)(stampCount_+1,stamps_.size());
             }
-            remote_={f.owner,f.flags,f.seq,f.sourceUs,f.at,f.weapon,f.ownerAlive,f.lifeStartSeq};
+            remote_={f.owner,f.flags,f.seq,f.sourceUs,f.at,f.weapon,f.ownerAlive,f.lifeStartSeq};remote_.details=f.details;
             renderedState_=true;
         }
         return present();
@@ -357,10 +426,17 @@ inline Channel frames;
 class PingClock {
     double sent_{},rtt_{};
     bool pending_{};
+    bool peerHead_{},peerDetails_{},peerInventory_{};
     std::atomic<unsigned> measuredOneWay_{};
 public:
+    bool HeadSupported()const{return peerHead_;}
+    bool DetailsSupported()const{return peerDetails_;}
+    bool InventorySupported()const{return peerInventory_;}
+    void ObserveHeader(const Header& h){
+        if((h.kind==Kind::Ping||h.kind==Kind::Pong)&&h.owner.stream==HeadVersion){peerHead_=true;peerDetails_=h.owner.look==partner_hideout::Capability;peerInventory_=peerDetails_&&h.owner.place.node==partner_hideout::InventoryCapability;}
+    }
     unsigned MeasuredOneWay() const{return measuredOneWay_.load(std::memory_order_relaxed);}
-    void Reset(){sent_=rtt_=0.;pending_=false;frames.oneWayMs=60.;frames.measuredTransitMs=0.;measuredOneWay_=0;}
+    void Reset(){sent_=rtt_=0.;pending_=peerHead_=peerDetails_=peerInventory_=false;frames.oneWayMs=60.;frames.measuredTransitMs=0.;measuredOneWay_=0;}
     bool Due(double now){if(sent_&&now-sent_<2000.)return false;sent_=now;pending_=true;return true;}
     bool Pong(double echo,double now){
         const auto sample=now-echo;

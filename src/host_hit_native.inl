@@ -11,6 +11,17 @@ inline bool MakeBulletLocator(void* frame,float* position){
 }
 inline std::atomic<unsigned long long> finishCalls{},hostDeaths{},finishReachWaits{},healthOnlyWrites{},healthOnlyReceipts{},healthOnlySettledReceipts{};
 
+// Older signed player hits have no guest HP pair. Their own native host debit must be observed.
+inline bool ConfirmAppliedPlayerDebit(const hits::Event& e,const nr_enemy::View& row,std::uint32_t generation,
+                                     std::uint64_t received,std::uint64_t now,float before,float after){
+    const float amount=hits::DebitAmount(e);
+    if((e.cause!=hits::Cause::HealthOnly&&e.cause!=hits::Cause::Bullet)||!std::isfinite(before)||before<=0.f||
+       after!=0.f||!std::isfinite(amount)||amount<before||row.key.id!=e.target.hostId||row.key.run!=e.scope.run||
+       row.key.encounter!=e.scope.encounter||row.key.spawner!=e.target.spawner||row.key.occurrence!=e.target.occurrence)return false;
+    return enemies::book.NotePlayerLethal(row,e.scope.hostBoot,e.scope.guestBoot,e.target.guestId,
+        {e.serial,received,generation,e.cause==hits::Cause::Bullet,false},now);
+}
+
 struct NativeHost {
     void* context{};
     nr_enemy::View row{};
@@ -22,6 +33,17 @@ struct NativeHost {
     hits::MeleeApplication meleeApplication{};
     hits::Source issuedSource{};
     const char* bulletWaitReason{};
+    std::uint64_t receivedAt{};
+    void NoteLethal(const hits::Event& e,bool bullet=false,bool finisher=false)const{
+        enemies::book.NotePlayerLethal(row,e.scope.hostBoot,e.scope.guestBoot,e.target.guestId,
+            {e.serial,receivedAt,victim.handle.generation,bullet,finisher},GetTickCount64());
+    }
+    void ReadAppliedDebit(const hits::Event& e,std::uintptr_t component,float before)const{
+        if(before<=0.f||hits::DebitAmount(e)<before||!Current(e))return;
+        std::uintptr_t observed{};float after{};
+        if(ReadHealth(native::game,victim,address,component,observed,after)&&observed==component)
+            ConfirmAppliedPlayerDebit(e,row,victim.handle.generation,receivedAt,GetTickCount64(),before,after);
+    }
     bool Current(const hits::Event& hit)const{
         const auto l=enemies::CurrentLink();
         return context&&l.host&&l.Fresh(GetTickCount64())&&Scope(l)==hit.scope&&enemies::worldActive.load()&&native_join::shared.actorAllowed;
@@ -37,6 +59,7 @@ struct NativeHost {
         return p.issued&&confirmedDead?hits::Health::Killed:hits::Health::Wait;
     }
     hits::Observation Inspect(const hits::Event& e,const hits::Progress& p){
+        receivedAt=p.service.received;
         lastObservation=Read(e,p);
         if(e.cause==hits::Cause::Bullet){
             using H=hits::Health;
@@ -123,6 +146,23 @@ struct NativeHost {
         return {H::Alive,stamp,row.slot,hp,watch.other.load(),watch.ours.load()};
     }
     bool Issue(const hits::Event& e,const hits::Observation& obs,unsigned amount){
+        struct WoundScope {
+            clicker_reaction::Sample sample{};clicker_reaction::Sample* prior{clicker_reaction::observing};
+            const hits::Event& event;Actor actor{};
+            WoundScope(const hits::Event& e,Actor a,std::uintptr_t body):event(e),actor(a){
+                if(e.health.Valid()&&(infected_archetype::Clicker(e.target.spawner)||(melee_trace::memory.load()&&enemy_animation::Family(body)==1))&&a.Matches(body)){
+                    sample.body=body;sample.fiber=reinterpret_cast<std::uintptr_t>(GetCurrentFiber());
+                }
+                clicker_reaction::observing=sample.body?&sample:nullptr;
+            }
+            ~WoundScope(){
+                clicker_reaction::observing=prior;
+                if(sample.body&&melee_trace::memory.load())wound_observation::journal.Record({event.scope,event.target,event.serial},
+                    sample.body,actor.handle.slot,actor.handle.generation,sample,GetTickCount64());
+                if(sample.body&&infected_archetype::Clicker(event.target.spawner))clicker_reaction::ledger.Wound({event.scope,event.target,event.serial},true,actor.handle.slot,
+                    actor.handle.generation,sample.body,sample,event.bullet.world?event.bullet.world->zone:UINT32_MAX,GetTickCount64());
+            }
+        } witness(e,victim,address);
         if(hits::HealthWrite(e.cause)){
             // This event has no reaction descriptor. Set only this object's HP.
             // The independent death message still waits for the receiver's paired move.
@@ -134,13 +174,17 @@ struct NativeHost {
             enemies::Game health{context};
             if(e.cause==hits::Cause::SwitchbladeFinishHealth&&!InfectedHealthTarget(native::game,address))return false;
             const auto scope=enemies::scopeVersion.load(),now=GetTickCount64();
+            if(hits::Measured(e.cause)&&e.health.Valid()&&e.health.after==0.f&&e.amount>=currentHp&&currentHp>0.f)
+                NoteLethal(e,e.cause==hits::Cause::MeasuredBullet);
             if(e.health.after==0.f&&r97_melee::playerDodges.SupportsDebitFinishers(scope)&&InfectedHealthTarget(native::game,address))
                 infected_finisher_order::observer.ReserveDebit(scope,now,row,victim,e,currentHp);
             if(!infected_finisher_order::observer.AllowsHealthWrite(scope,now,row,victim,e,currentHp,
                 [&]{return health.PeerDeathState(victim.id)==encounter_join::PeerDeath::Ready;}))return false;
+            const int traceSubject=melee_trace::Subject(address);if(traceSubject>=0)melee_trace::bodies[traceSubject].component=component;
             const ScopedDebit replay(component);
             health.SetHealth(victim.id,(std::max)(0.f,currentHp-e.amount));
             if(!health.Faulted()){
+                if(e.cause==hits::Cause::HealthOnly)ReadAppliedDebit(e,component,currentHp);
                 if(e.cause==hits::Cause::MeasuredMelee||e.cause==hits::Cause::SwitchbladeFinishHealth)
                     rendered_stage::journal.Debit(e.scope,e.target,e.serial,0,0,0,GetTickCount64(),true);
                 lethal_timing::history.DebitEvent(lethal_timing::Event::HealthWrite,e,GetTickCount64(),victim.handle.generation);
@@ -190,6 +234,7 @@ struct NativeHost {
                 ++finishReachWaits;return false;
             }
             if(!current()||!enemies::book.ReserveHostHitDeath(row,e.target.guestId,GetTickCount64()))return false;
+            NoteLethal(e,false,true);
             const std::uint64_t args[]{victim.id,0,0,0,1};
             const ScopedDebit replay(obs.victim.component);
             if(Invoke(reinterpret_cast<Native>(native::game+encounter_join_pin::NpcDie.rva),context,out,5,args))++hostWrites[row.slot].ours;
@@ -210,8 +255,11 @@ struct NativeHost {
                 (!reactionOnly||enemies::book.MirroredGuestShot(row,e.target.guestId)==e.serial);};
             const auto reserve=[&]{
                 std::uintptr_t component{};float health{};
-                return ReadHealth(native::game,victim,address,hp,component,health)&&health==obs.health&&
-                    (reactionOnly||!terminal||enemies::book.ReserveHostHitDeath(row,e.target.guestId,GetTickCount64(),worldShot?e.serial:0));
+                if(!ReadHealth(native::game,victim,address,hp,component,health)||health!=obs.health)return false;
+                if(reactionOnly||!terminal)return true;
+                if(!enemies::book.ReserveHostHitDeath(row,e.target.guestId,GetTickCount64(),worldShot?e.serial:0))return false;
+                if(worldShot&&hits::TerminalImpact(e)&&hits::DebitAmount(e)>=health)NoteLethal(e,true);
+                return true;
             };
             const ScopedDebit replay(hp);
             auto& applied=worldShot?bulletApplication.nativeAttack:meleeApplication;
@@ -222,7 +270,10 @@ struct NativeHost {
                 if(applied.debitReturned&&(terminal||row.guestDeathReported))
                     NoteBullet(row.key,e.target.guestId,e.serial,GetTickCount64(),encounter_join::BulletPhase::HostApplied);
             }
-            if(issued)++dispatches;
+            if(issued){
+                if(worldShot&&!reactionOnly)ReadAppliedDebit(e,hp,obs.health);
+                ++dispatches;
+            }
             return issued;
         }
         if(e.cause==hits::Cause::Bullet){
@@ -237,8 +288,10 @@ struct NativeHost {
                 const HostBulletResponse response(bulletApplication,e,row.key,source,victim,address,obs.victim.component);
                 ++hostBulletDispatches;
                 bulletApplication.returned=Invoke(reinterpret_cast<Native>(native::game+retail::npcTakeDamage),context,out,6,args);
-                if(!bulletApplication.withheld&&bulletApplication.returned&&(terminal||row.guestDeathReported))
+                if(!bulletApplication.withheld&&bulletApplication.returned&&(terminal||row.guestDeathReported)){
+                    ReadAppliedDebit(e,obs.victim.component,obs.health);
                     NoteBullet(row.key,e.target.guestId,e.serial,GetTickCount64(),encounter_join::BulletPhase::HostApplied);
+                }
                 ++dispatches;return true;
             });
         }

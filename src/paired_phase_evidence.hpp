@@ -1,5 +1,6 @@
 #pragma once
 #include "bystander_lease.hpp"
+#include "melee_trace_pose.hpp"
 #include "tw_player_trace.hpp"
 #include <map>
 
@@ -23,6 +24,13 @@ struct Point {
     Passes nextDraw{};
     std::array<const char*,2> exitState{};
     PlacedPhases placed{};
+    struct Ordinary {
+        Id frame{},successor{};
+        const char* writer{};const char* state{"awaiting ordinary writer"};
+        Pose target{};
+    };
+    std::array<Ordinary,2> ordinary{};
+    Passes ordinaryRigs{};
 };
 struct Phase {Point entry{},full{},release{},refusal{};};
 struct Combat {
@@ -43,7 +51,7 @@ class Journal {
     std::map<Key,Phase> phases_;
     std::map<SourceKey,SourceFrame> ownerFrames_;
     std::vector<Combat> combat_;
-    Pending pending_{};
+    std::array<Pending,2> pending_{}; // observing a partner and performing a different move can share a frame
     std::atomic<unsigned> wanted_{};
     struct ExitWatch {Id scope{};Point* point{};unsigned role{};};
     std::vector<ExitWatch> exits_;
@@ -52,6 +60,7 @@ class Journal {
         unsigned mask=0;
         for(const auto& w:exits_)mask|=1u<<w.role;
         exitMask_.store(mask,std::memory_order_relaxed);
+        ordinaryWatch.store(mask,std::memory_order_relaxed);
     }
     template<class Read> void AfterExit(Id scope,Id now,Id frame,unsigned role,Id actor,Read read){
         if(!(exitMask_.load(std::memory_order_relaxed)&(1u<<role)))return;
@@ -61,7 +70,8 @@ class Journal {
             std::erase_if(exits_,[&](const ExitWatch& w){
                 auto& p=*w.point;
                 if(w.scope!=scope||(now>=p.tick&&now-p.tick>125)){
-                    p.exitState[w.role]="draw window expired";return true;
+                    if(!p.nextDraw.rig[w.role].tick)p.exitState[w.role]="draw window expired";
+                    p.ordinary[w.role].state="ordinary writer window expired";return true;
                 }
                 if(w.role==role&&p.bodies[role].actor==actor&&now>=p.tick&&frame>p.post.rig[role].frame){
                     point=&p;body=p.bodies[role];
@@ -72,13 +82,23 @@ class Journal {
         }
         tw_trace::Pose rig{};
         if(!point||!read(body,rig))return;
+        melee_trace::ExistingDraw(role,scope,actor,body.id,body.generation,frame,rig,now);
         std::lock_guard guard(lock_);
         const auto it=std::find_if(exits_.begin(),exits_.end(),[&](const auto& w){return w.point==point&&w.role==role;});
         if(it==exits_.end())return;
         auto& first=point->post.rig[role];
         if(!first.tick){first={now,frame,rig};point->exitState[role]="awaiting next draw";return;}
         if(frame<=first.frame)return;
-        point->nextDraw.rig[role]={now,frame,rig};point->exitState[role]="two distinct draws";
+        if(!point->nextDraw.rig[role].tick){
+            point->nextDraw.rig[role]={now,frame,rig};point->exitState[role]="two distinct draws";
+        }
+        auto& cause=point->ordinary[role];
+        if(!cause.frame||frame<cause.frame||frame-cause.frame>1)return;
+        const Pose drawn{{rig.position[0],rig.position[1],rig.position[2],1},rig.rotation};
+        const auto& dest=cause.target;
+        const float distance=std::hypot(drawn.position[0]-dest.position[0],drawn.position[1]-dest.position[1],drawn.position[2]-dest.position[2]);
+        if(distance>.01f||Degrees(Yaw(drawn)-Yaw(dest))>.5f){cause.state="ordinary output differs from evaluated rig";return;}
+        point->ordinaryRigs.rig[role]={now,frame,rig};cause.state="verified ordinary draw";
         exits_.erase(it);RefreshExits();
     }
     Id lostPhases_{},lostFrames_{},lostCombat_{};
@@ -116,31 +136,79 @@ class Journal {
                 if(p.exitLayer[i]<0)out<<"null";else out<<p.exitLayer[i];
             }
             out<<"],\"lastPlacedPhases\":[";
-            for(unsigned i=0;i<2;++i){if(i)out<<',';if(p.placed.tick[i])out<<p.placed.phase[i];else out<<"null";}
+            for(unsigned i=0;i<2;++i){if(i)out<<',';if(p.placed.tick[i]&&p.placed.phase[i]>=0)out<<p.placed.phase[i];else out<<"null";}
+            out<<"],\"lastLayerClips\":["<<p.placed.clip[0]<<','<<p.placed.clip[1]
+               <<"],\"lastLayerTicks\":["<<p.placed.phaseTick[0]<<','<<p.placed.phaseTick[1]<<"],\"lastPlacedLocators\":[";
+            for(unsigned i=0;i<2;++i){
+                if(i)out<<',';
+                if(!p.placed.locator[i]){out<<"null";continue;}
+                const auto& loc=*p.placed.locator[i];out<<'['<<loc.position[0]<<','<<loc.position[1]<<','<<loc.position[2];
+                for(float q:loc.rotation)out<<','<<q;
+                out<<']';
+            }
             out<<"],\"lastPlacementTicks\":["<<p.placed.tick[0]<<','<<p.placed.tick[1]
                <<"],\"releaseDrawState\":[\""<<p.exitState[0]<<"\",\""<<p.exitState[1]
                <<"\"],\"nextDrawRigs\":";WriteBodies(out,p.bodies,p.nextDraw);
+            out<<",\"firstOrdinaryRigs\":";WriteBodies(out,p.bodies,p.ordinaryRigs);
+            out<<",\"ordinaryDrawProof\":[";
+            for(unsigned i=0;i<2;++i){
+                if(i)out<<',';
+                const auto& v=p.ordinary[i];out<<"{\"state\":\""<<v.state<<"\",\"writer\":\""<<(v.writer?v.writer:"unobserved")
+                    <<"\",\"writerFrame\":"<<v.frame<<",\"successorSignedWire\":"<<v.successor<<'}';
+            }
+            out<<']';
         }
         out<<'}';
     }
 public:
+    void Ordinary(Id scope,unsigned i,const Body& body,Id frame,const Pose& pose,const char* writer){
+        if(!frame||i>=2||!ValidPose(pose))return;
+        melee_trace::OrdinaryTarget(i,scope,body.actor,body.generation,GetTickCount64(),melee_trace::Label(writer),frame,pose);
+        std::lock_guard g(lock_);
+        for(const auto& watch:exits_){
+            if(watch.scope!=scope||watch.role!=i)continue;
+            auto& p=*watch.point;
+            if(p.bodies[i]!=body||!p.post.rig[i].tick)continue;
+            auto& v=p.ordinary[i];v.frame=frame;v.target=pose;v.writer=writer;
+        }
+    }
     void Close(){
-        std::lock_guard g(lock_);++pending_.serial;pending_.destinations={};wanted_=0;
-        for(const auto& w:exits_)w.point->exitState[w.role]="scope ended";
+        std::lock_guard g(lock_);
+        for(auto& pending:pending_){++pending.serial;pending.destinations={};}
+        wanted_=0;
+        for(const auto& w:exits_){
+            if(!w.point->nextDraw.rig[w.role].tick)w.point->exitState[w.role]="scope ended";
+            w.point->ordinary[w.role].state="scope ended";
+        }
         exits_.clear();RefreshExits();
     }
     void Writer(Id scope,Id now,const Frame& f,bool owner,const Bodies& bodies,const char* writer,
-                const char* reason,float weight,bool refused=false,LayerPhases layers=MissingLayers,PlacedPhases placed={}){
+                const char* reason,float weight,bool refused=false,LayerPhases layers=MissingLayers,PlacedPhases placed={},std::optional<unsigned> signedRoles={}){
         if(!scope||!f.sequence||!f.move.target)return;
+        melee_trace::PairWindow(scope,now,f.move,bodies,owner,f.released,weight,layers,writer,reason,f.sequence);
         std::lock_guard g(lock_);
-        pending_={pending_.serial+1,scope,now,bodies,{}};
-        wanted_=0;
+        auto& pending=pending_[owner];
+        pending={pending.serial+1,scope,now,bodies,{}};
+        const unsigned shift=owner?2u:0u;
+        wanted_.fetch_and(~(3u<<shift));
         if(!exits_.empty()){
+            const std::string_view label=writer?writer:"";
+            const unsigned roles=signedRoles.value_or(label=="P2-stream"||label=="final P2 runner stream"?2u:
+                label=="P1-stream"||label=="final P1 clicker stream"?2u:label=="authored-pair"||label=="native owner"?3u:0u);
             std::erase_if(exits_,[&](const ExitWatch& w){
                 auto& p=*w.point;const unsigned i=w.role;
-                if(w.scope!=scope||now<p.tick||now-p.tick>125){p.exitState[i]="draw window expired";return true;}
-                if(f.sequence!=p.wire&&bodies[i].actor&&bodies[i].actor==p.bodies[i].actor){
-                    p.exitState[i]="another signed writer";return true;
+                if(w.scope!=scope||now<p.tick||now-p.tick>125){
+                    if(!p.nextDraw.rig[i].tick)p.exitState[i]="draw window expired";
+                    p.ordinary[i].state="ordinary writer window expired";return true;
+                }
+                if(f.sequence<=p.wire||!(roles&(1u<<i))||!bodies[i].actor)return false;
+                if(bodies[i].id==p.bodies[i].id&&bodies[i].slot&&bodies[i].slot==p.bodies[i].slot&&
+                   bodies[i].generation&&bodies[i].generation==p.bodies[i].generation){
+                    if(!p.nextDraw.rig[i].tick)p.exitState[i]="another signed writer";
+                    p.ordinary[i].state="another signed writer";p.ordinary[i].successor=f.sequence;return true;
+                }
+                if(bodies[i].actor==p.bodies[i].actor||bodies[i].slot==p.bodies[i].slot){
+                    p.ordinary[i].state="body identity changed";return true;
                 }
                 return false;
             });
@@ -153,7 +221,7 @@ public:
         const auto keep=[&](Point& p){
             if(p.tick)return;
             p={now,f.sequence,f.move,writer,reason,weight,bodies,{}};
-            pending_.destinations[n++]=&p.post;
+            pending.destinations[n++]=&p.post;
         };
         if(f.released){
             auto& p=phase.release;
@@ -179,28 +247,37 @@ public:
             if(ownerFrames_.size()<FrameLimit||ownerFrames_.contains(source)){
                 auto& row=ownerFrames_[source];row.tick=now;row.bodies=bodies;
                 row.action=f.move.action;row.stage=f.move.stage;row.target=f.move.target;
-                pending_.destinations[n++]=&row.post;
+                pending.destinations[n++]=&row.post;
             }else ++lostFrames_;
         }
-        if(n)wanted_=(bodies[0].actor?1u:0u)|(bodies[1].actor?2u:0u);
+        if(n)wanted_.fetch_or(((bodies[0].actor?1u:0u)|(bodies[1].actor?2u:0u))<<shift);
     }
-    bool Wants(unsigned i)const{return ((wanted_.load(std::memory_order_relaxed)|exitMask_.load(std::memory_order_relaxed))&(1u<<i))!=0;}
+    bool Wants(unsigned i)const{
+        const auto mask=wanted_.load(std::memory_order_relaxed);
+        return ((mask|(mask>>2)|exitMask_.load(std::memory_order_relaxed))&(1u<<i))!=0;
+    }
     template<class Read> void After(Id scope,Id now,Id frame,unsigned i,Id actor,Read read){
         if(!Wants(i)||!actor||!frame)return;
         AfterExit(scope,now,frame,i,actor,read);
-        Id serial{};Body expected{};
-        {
+        for(unsigned side=0;side<pending_.size();++side){
+            const unsigned bit=1u<<(i+2*side);
+            if(!(wanted_.load(std::memory_order_relaxed)&bit))continue;
+            auto& pending=pending_[side];
+            Id serial{};Body expected{};
+            {
+                std::lock_guard g(lock_);
+                if(!(wanted_.load()&bit)||scope!=pending.scope||pending.bodies[i].actor!=actor||
+                   now<pending.tick||now-pending.tick>125)continue;
+                serial=pending.serial;expected=pending.bodies[i];
+            }
+            tw_trace::Pose rig{};
+            if(!read(expected,rig))continue;
+            melee_trace::ExistingDraw(i,scope,actor,expected.id,expected.generation,frame,rig,now);
             std::lock_guard g(lock_);
-            if(!(wanted_.load()&(1u<<i))||scope!=pending_.scope||pending_.bodies[i].actor!=actor||
-                now<pending_.tick||now-pending_.tick>125)return;
-            serial=pending_.serial;expected=pending_.bodies[i];
+            if(pending.serial!=serial||!(wanted_.load()&bit))continue;
+            for(auto* out:pending.destinations)if(out)out->rig[i]={now,frame,rig};
+            wanted_.fetch_and(~bit);
         }
-        tw_trace::Pose rig{};
-        if(!read(expected,rig))return;
-        std::lock_guard g(lock_);
-        if(pending_.serial!=serial||!(wanted_.load()&(1u<<i)))return;
-        for(auto* out:pending_.destinations)if(out)out->rig[i]={now,frame,rig};
-        wanted_.fetch_and(~(1u<<i));
     }
     void Control(const Combat& row){
         std::lock_guard g(lock_);

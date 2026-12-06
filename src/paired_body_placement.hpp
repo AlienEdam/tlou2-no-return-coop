@@ -1,5 +1,5 @@
 #pragma once
-#include "r21_pair_alignment.hpp"
+#include "pair_alignment.hpp"
 #include "infected_melee_frame.hpp"
 #include <numbers>
 #include <optional>
@@ -80,6 +80,15 @@ struct Plan {
     Pose before{},infected{},target{};
     std::uint64_t movementLease{};
 };
+inline bool ContactMatches(const Pose& player,const Pose& infected,const Pose& expected){
+    if(!r97_commands::ValidRoot(player)||!r97_commands::ValidRoot(infected)||!r97_commands::ValidRoot(expected))return false;
+    float metres{},degrees{};Difference(player,expected,metres,degrees);
+    if(metres>.30f||degrees>15.f)return false;
+    const auto& a=player.position;const auto& b=expected.position;const auto& c=infected.position;
+    float length{},dot{};
+    for(unsigned i=0;i<3;++i){const float axis=b[i]-c[i];length+=axis*axis;dot+=(a[i]-c[i])*axis;}
+    return length<=.0025f||dot>0;
+}
 inline constexpr float PositionTolerance=.12f, AngleTolerance=6.f;
 // Compare like instants first. A small correction that resolves a measured
 // copy error still matters: never spend more than half the requested change

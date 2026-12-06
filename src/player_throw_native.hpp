@@ -3,7 +3,7 @@
 #include "player_throw_impact.hpp"
 #include "player_throw_disposal.hpp"
 #include "tw_player_locator.hpp"
-#include <MinHook.h>
+#include "third_party/minhook/include/MinHook.h"
 #include <intrin.h>
 #include <utility>
 

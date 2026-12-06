@@ -1,5 +1,5 @@
 #pragma once
-#include "run-join/native-encounter-join/weapon_art_catalog.hpp"
+#include "lib/run-join/encounter-join/weapon_art_catalog.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>

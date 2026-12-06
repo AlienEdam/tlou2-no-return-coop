@@ -1,0 +1,157 @@
+#pragma once
+#include "control.hpp"
+#include "../action-follow/look_catalog.hpp"
+#include "partner_animation_assets.hpp"
+#include <atomic>
+#include <mutex>
+
+namespace native_join {
+inline std::uint64_t PublishedLook(std::uint64_t observed,std::uint64_t selected,std::uint64_t previous,bool admitted) {
+    if(nr::FindLook(observed))return observed;
+    if(admitted&&nr::FindLook(previous))return previous;
+    return nr::FindLook(selected)?selected:0;
+}
+struct ActorLife {
+    std::uint64_t ticket{},pointer{};
+    std::uint32_t generation{};
+    bool operator==(const ActorLife&)const=default;
+};
+struct AssetDetail {
+    const char* check="not_checked";
+    std::uint64_t look{},type{};
+    std::uint32_t nativeLoaded{},nativeTotal{},extraWants{},definition{},missingState{};
+    std::array<char,128> missing{},lastRequested{};
+    appearance::PartnerBankStatus partnerBanks{};
+    bool faceReadyAtSpawn{};
+};
+struct BoundAssetSample {
+    std::uint64_t attempt{};
+    std::uint32_t generation{};
+    AssetDetail assets;
+};
+struct EndRecord {
+    std::uint64_t attempt{},frame{};
+    Stage stage=Stage::Solo;
+    Failure failure=Failure::None;
+    Scene local=Scene::Other,peer=Scene::Other;
+    const char* spawnCheck="idle";
+    const char* assetState="idle";
+    std::uint32_t loaded{},total{},trampolineBytes{};
+    std::int32_t controllers=-1,controllerSlot=-1;
+    std::uint64_t trampolinePrefix{};
+    bool boards{},rules{},assets{},actor{};
+    AssetDetail assetDetail;
+};
+struct Shared {
+    std::mutex mutex;
+    Flow flow;
+    Presence local,other;
+    std::uint64_t otherAt{};
+    std::uint32_t pendingEntryStart{};
+    std::atomic<bool> signedStartRequired{};
+    std::atomic<std::uint64_t> transitionSince{};
+    std::atomic<Hub> admittedHostHub{Hub::Unknown};
+    std::atomic<std::uint64_t> holdoutLocal{},holdoutPeer{},holdoutPeerSeen{};
+    std::atomic<std::uint64_t> waveReady{},peerWaveReady{},waveCommit{},peerWaveCommit{};
+    bool configured{},addressValid{},connectPending{},probePending{},selectPending{},leavePending{},resetPending{};
+    bool addressPending{};
+    join_flow::Endpoint destination{};
+    std::uint16_t defaultBridgePort=28771;
+    std::wstring lastJoinAddress; // Session-only prefill; each join still asks.
+    std::atomic<std::uint64_t> addressPrompts{},addressAccepted{},addressCancelled{},addressPromptFailures{};
+    std::atomic<std::uint64_t> addressSubmitClicks{},addressInvalid{},addressFocusReturns{},addressInputFrames{},addressInputFailures{},addressLabelFailures{};
+    std::atomic<const char*> addressCheck{"not_requested"};
+    bool continuePending{},failurePending{},progressPending{},characterPopped{},selectionValid{},restoreTypePending{};
+    void* rogue{};
+    std::uint32_t selectedCharacter{},previousType{};
+    std::uint64_t selectedLook{},continueTicket{},selectTicket{};
+    std::array<std::uint8_t,28> selection{}; // menu character + three appearance StringIds
+    int hostType=-1;
+    std::atomic<bool> prepared{},ready{},menuHooks{},actorAllowed{},actorPresent{},assetFault{};
+    std::atomic<std::uint64_t> remoteLook{},assetsReady{},frames{},documents{},menuFaults{},spawns{},removals{};
+    std::atomic<Failure> displayedError{Failure::None};
+    std::atomic<bool> checkingHost{},modalOpen{};
+    std::atomic<std::uint64_t> modalPops{},modalWaits{};
+    std::atomic<std::uint64_t> difficultyWrites{},spawnAttempts{},assetCallbacks{},assetSteps{};
+    std::atomic<const char*> spawnCheck{"idle"},assetState{"idle"};
+    std::atomic<std::uint32_t> assetLoaded{},assetTotal{},trampolineBytes{};
+    std::atomic<std::int32_t> controllers{-1},controllerSlot{-1};
+    std::atomic<std::uint64_t> trampolinePrefix{};
+    std::array<EndRecord,16> ended{};
+    std::uint64_t endCount{};
+    EndRecord lastNativeFailure;
+    AssetDetail assetDetail; // Protected by mutex; names copied from bounded native output.
+    std::array<BoundAssetSample,2> boundPartnerAssets{};
+    // Called under mutex only after the real partner was created or revalidated.
+    void RecordPartnerAssets(Scene scene,std::uint64_t attempt,std::uint32_t generation,const AssetDetail& detail){
+        assetDetail=detail;
+        if(generation&&attempt==flow.Attempt()&&(scene==Scene::Hub||scene==Scene::Encounter))
+            boundPartnerAssets[scene==Scene::Hub?0:1]={attempt,generation,detail};
+    }
+    ActorLife readyLife; // Fresh definition/readiness for manual recovery; protected by mutex.
+    std::atomic<std::uint64_t> statusStateCalls{},statusOffCalls{},statusStateFailures{},statusContextFaults{},statusLastRequested{};
+    std::atomic<std::uint64_t> statusLastFile{};
+    std::atomic<unsigned> statusTrampolineBytes{};
+    std::atomic<const char*> statusTrampolineCheck{"not_requested"};
+    std::atomic<std::uint64_t> menuFocusReturns{},menuFocusFailures{};
+    std::atomic<std::uint64_t> summarySkipped{},summaryAccepted{},summaryFailures{};
+    std::atomic<std::uint64_t> characterConfirmed{},characterExits{},characterWaits{},characterResumed{},characterFailures{};
+    std::atomic<std::uint64_t> progressLabelUpdates{},progressLabelFailures{};
+    std::atomic<const char*> characterCheck{"idle"};
+    std::atomic<std::uint64_t> retainedLooks{},nativeSpawns{},nativeSpawnDenied{},recoveries{},assetContexts{},promptBacks{};
+    Scene peerScene=Scene::Other;
+    bool peerFresh{},sessionPresent{},boardsMatch{},rulesMatch{};
+    // Caller holds mutex; effects only schedule work, never call game functions.
+    void Apply(Effects e) {
+        if(e.unpair){
+            EndRecord record{flow.Attempt(),frames.load(),flow.EndedStage(),flow.Error(),local.scene,peerScene,
+                spawnCheck.load(),assetState.load(),assetLoaded.load(),assetTotal.load(),trampolineBytes.load(),
+                controllers.load(),controllerSlot.load(),trampolinePrefix.load(),boardsMatch,rulesMatch,
+                assetsReady.load()!=0,actorPresent.load(),assetDetail};
+            standalone::melee_trace::Control(standalone::melee_trace::ResetRequest,static_cast<unsigned short>(record.failure),
+                flow.Attempt(),static_cast<unsigned>(flow.EndedStage()),e.sendLeave);
+            ended[endCount++%ended.size()]=record;
+            if(record.failure==Failure::NativeRefused)lastNativeFailure=record;
+        }
+        if(e.unpair) {resetPending=true;continuePending=false;connectPending=false;probePending=false;selectPending=false;progressPending=false;failurePending=false;actorAllowed=false;remoteLook=0;readyLife={};restoreTypePending=flow.Client();}
+        if(e.unpair){addressPending=false;addressValid=false;destination={};}
+        if(e.promptAddress){addressPending=true;addressValid=false;destination={};}
+        if(e.sendLeave)leavePending=true;
+        if(e.probe) {probePending=true;progressPending=true;checkingHost=true;}
+        if(e.select) {selectPending=true;selectTicket=flow.Attempt();progressPending=false;checkingHost=false;}
+        if(e.connect) {connectPending=true;progressPending=true;checkingHost=false;}
+        if(e.continueRun) {continuePending=true;continueTicket=flow.Attempt();progressPending=false;}
+        if(e.showFailure) {displayedError=flow.Error();failurePending=true;}
+    }
+    bool ConfirmAddress(std::uint64_t ticket,join_flow::Endpoint target,const std::wstring& text,std::uint64_t now) {
+        if(!target.JoinTarget())return false;
+        const auto effect=flow.AddressConfirmed(ticket,now);if(!effect.probe)return false;
+        destination=target;lastJoinAddress=text;addressValid=true;addressPending=false;++addressAccepted;Apply(effect);return true;
+    }
+    void NewRun() {Apply(flow.NewRun());hostType=-1;characterPopped=false;selectionValid=false;restoreTypePending=false;}
+    void Cancel() {Apply(flow.Cancel());hostType=-1;characterPopped=false;selectionValid=false;}
+    void Fail(Failure why) {Apply(flow.Fail(flow.Attempt(),why));}
+};
+inline Shared shared;
+inline const char* FailureText(Failure e) {
+    switch(e) {
+    case Failure::MissingAddress:return "Enter your friend's IPv4 address to join their run.";
+    case Failure::PromptUnavailable:return "The IP address prompt could not open. Please try JOIN RUN again.";
+    case Failure::MenuTransition:return "The join menu could not continue. Please try JOIN RUN again.";
+    case Failure::Incompatible:return "The two players need the same Native Join Run build and matching run settings.";
+    case Failure::Unavailable:return "No game is available at this IP address. Check the address and make sure your friend has started a run and entered the hideout.";
+    case Failure::TimedOut:return "The join attempt timed out. Choose Join Run to try again.";
+    case Failure::EncounterWait:return "Both players could not finish entering the encounter in time. The session has ended.";
+    case Failure::EncounterClock:return "The game could not wait for the other player in this encounter. The session has ended.";
+    case Failure::NativeRefused:return "The partner could not be created in this hideout. The session has ended.";
+    case Failure::Disconnected:return "The other player left or the connection was lost. The session has ended.";
+    default:return "The run could not be joined. Choose Join Run to try again.";
+    }
+}
+inline const char* FailureTitle(Failure e) {
+    if(e==Failure::Unavailable)return "NO GAMES AVAILABLE";
+    if(e==Failure::Disconnected)return "CONNECTION LOST";
+    if(e==Failure::EncounterWait||e==Failure::EncounterClock)return "ENCOUNTER WAIT ENDED";
+    return "UNABLE TO JOIN";
+}
+}

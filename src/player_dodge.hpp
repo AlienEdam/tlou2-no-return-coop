@@ -1,10 +1,14 @@
 #pragma once
 #include "victim_roots.hpp"
 #include "signed_stage_history.hpp"
+#include <atomic>
 #include <cmath>
 
 namespace standalone::player_dodge {
 namespace melee=r97_melee;
+// r222 (GOAL 73): [NoReturnStandalone] BystanderSignedOrder=0 restores r207-r221 for an A/B test.
+inline std::atomic<bool> bystanderSignedOrder{true};
+inline std::atomic<std::uint64_t> bystanderOrderAdvances{},bystanderReceipts{};
 using victim_roots::Action;
 using victim_roots::Pair;
 using melee::Id;
@@ -180,6 +184,15 @@ struct Mirror {
         if(melee::RecordedInfectedReaction(m.name))return true;
         return flinchSerial&&last.serial==flinchSerial&&flinchParent==action&&
                lastVictimReaction.name==m.phase.previous&&melee::RecordedInfectedReaction(m.phase.previous);
+    }
+    // r222 (GOAL 73): a stage the host presented through bystander playback is still the
+    // signed predecessor of the next one. Advance the received order only. The native
+    // playback proof (accepted, lastSignedPlayback, startedAt) stays as it was. Without
+    // this, r220 kept last=95 through W96-103 and refused P2's next recoil (W105) as out of order.
+    bool PresentedElsewhere(Id version,const Move& m,const Pair& actors){
+        if(!version||scope!=version||!m.episode||episode!=m.episode||closed||terminal.ended||m.ended||
+           actors!=pair||!melee::ValidPlayerMelee(m)||!IsNextWitnessed(m))return false;
+        last=m;return true;
     }
     // Keep the signed order even when a stage aged out while the local game was busy.
     // The native action and its start time still describe the last successful playback.

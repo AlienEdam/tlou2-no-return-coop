@@ -1,0 +1,28 @@
+#pragma once
+#include <array>
+#include <atomic>
+#include <cstdint>
+namespace standalone::partner_backpack {
+inline std::atomic<std::uint64_t> sampled{},sampledOpen{},lastSourceArt{},lastObserverArt{};
+inline std::atomic<std::uint64_t> opened{},closed{},refused{},placed{},verified{};
+inline std::atomic<std::uint64_t> inventorySamples{},inventoryBodyWrites{},spawnAttempts{},spawnReadbacks{};
+inline std::atomic<std::uint64_t> nativeLeaveHeld{},nativeHideHeld{},ownerRootRead{},ownerRootMiss{},propMeshCaptured{},propMeshShown{};
+inline std::array<std::atomic<std::uint64_t>,5> ownerPhases{},displayPhases{};
+template<class Out> inline void WritePhases(Out& out,const auto& counts){
+    out<<'[';for(unsigned i=0;i<counts.size();++i){if(i)out<<',';out<<counts[i].load();}out<<']';
+}
+template<class Out> inline void WriteReceipt(Out& out){
+    out<<"{\"captured\":"<<sampled.load()<<",\"capturedOpen\":"<<sampledOpen.load()
+       <<",\"ownerBagLook\":"<<lastSourceArt.load()<<",\"observerBagLook\":"<<lastObserverArt.load()
+       <<",\"confirmedOpen\":"<<opened.load()<<",\"confirmedClose\":"<<closed.load()
+       <<",\"incompleteTransitions\":"<<refused.load()<<",\"correctedPropRoots\":"<<placed.load()
+       <<",\"verifiedPropRoots\":"<<verified.load()<<",\"activeInventorySamples\":"<<inventorySamples.load()
+       <<",\"inventoryJointWrites\":"<<inventoryBodyWrites.load()<<",\"remotePropSpawnAttempts\":"<<spawnAttempts.load()
+       <<",\"remotePropSpawnReadbacks\":"<<spawnReadbacks.load()
+       <<",\"closedMenuLeaveHeld\":"<<nativeLeaveHeld.load()<<",\"closedMenuHideHeld\":"<<nativeHideHeld.load()
+       <<",\"ownerPropRootRead\":"<<ownerRootRead.load()<<",\"ownerPropRootUnavailable\":"<<ownerRootMiss.load()
+       <<",\"ownerPropShapeSamples\":"<<propMeshCaptured.load()<<",\"observerPropShapeWrites\":"<<propMeshShown.load()
+       <<",\"ownerInventoryPhases\":";WritePhases(out,ownerPhases);
+    out<<",\"observerInventoryPhases\":";WritePhases(out,displayPhases);out<<'}';
+}
+}

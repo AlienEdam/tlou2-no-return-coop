@@ -4,7 +4,7 @@
 #include "runner_swing_names.hpp"
 #include "stalker_swings.hpp"
 #include "player_pose_math.hpp"
-#include "native-join-run/native_memory.hpp"
+#include "lib/join-run/native_memory.hpp"
 #pragma warning(push)
 #pragma warning(disable:4324) // Native poses in frame and slot arrays require 16-byte alignment.
 
@@ -17,8 +17,7 @@ using a::Map;using Clock=std::uint64_t;using Row=std::array<float,16>;
 constexpr unsigned Parts=7,MaxRows=872,MaxCore=80,Header=72,Mac=32,Chunk=1200-Header-Mac,MaxBytes=60000;
 constexpr Clock FreshMs=350,OfferMs=1600,SampleMs=55;
 constexpr unsigned MaxPacketsPerTick=12;
-constexpr std::uint64_t RunnerSpawner=runner_swing::Spawner,StalkerSpawner=stalker_swings::Spawner;
-inline bool SupportedSpawner(std::uint64_t s){return s==RunnerSpawner||s==StalkerSpawner;}
+inline bool SupportedSpawner(std::uint64_t s){return infected_archetype::Runner(s)||infected_archetype::Stalker(s);}
 struct Geometry {
     std::uint64_t look{},topology{};std::uint32_t skeleton{};std::uint16_t count{},core{};
     std::array<std::array<std::uint16_t,3>,Parts> spans{};

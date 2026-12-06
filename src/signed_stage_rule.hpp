@@ -99,6 +99,8 @@ struct Trace {
     const char* predicate{};
     Id expectedBody{},resolvedBody{},expectedGeneration{},resolvedGeneration{};
     Id previousEpisode{},previousIndex{},previousSerial{},previousMove{};
+    int attackMode{-1},playerRole{-1};
+    const char* route{},*writer{};
     bool orderChecked{};
     Id receivedPredecessorSerial{},lastReceivedSerial{},lastPlayedSerial{};
     Id skippedEpisode{},skippedIndex{},skippedSerial{};

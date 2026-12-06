@@ -1,6 +1,6 @@
 #pragma once
 #include "bullet_hit.hpp"
-#include "world-sync/native-enemy-candidate-v15/bullet_impact.hpp"
+#include "lib/enemy/bullet_impact.hpp"
 
 namespace standalone::hits {
 inline BulletImpact CaptureBullet(std::uint64_t weapon,const nr_impact::Root& root,const nr_impact::Contact& world){

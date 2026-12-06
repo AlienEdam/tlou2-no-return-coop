@@ -69,6 +69,7 @@ struct Observation {
     std::array<Row,4> rows{};
     bool operator==(const Observation&)const=default;
 };
+inline Observation ObserveRows(std::uintptr_t base,std::uintptr_t actor,Observation sample,bool matchPhysicalRow);
 inline Observation Observe(std::uintptr_t base,std::uintptr_t actor,bool matchPhysicalRow=false){
     Observation sample{};
     std::uintptr_t vtable{},owner{};
@@ -79,6 +80,9 @@ inline Observation Observe(std::uintptr_t base,std::uintptr_t actor,bool matchPh
        !mem::Read(sample.controller+0x118,owner)||owner!=actor||
        !Resolve(sample.controller+0x130,sample.action))return sample;
     if(!sample.action.live){sample.state=State::Ordinary;return sample;}
+    return ObserveRows(base,actor,sample,matchPhysicalRow);
+}
+inline Observation ObserveRows(std::uintptr_t base,std::uintptr_t actor,Observation sample,bool matchPhysicalRow){
     bool self=false,otherCharacter=false;
     for(unsigned i=0;i<sample.rows.size();++i){
         auto& row=sample.rows[i];

@@ -1,5 +1,8 @@
 #pragma once
-#include "r97_roots.hpp"
+#include "roots.hpp"
+#include "melee_start.hpp"
+#include "clicker_performer_pose.hpp"
+#include "pair_alignment.hpp"
 #include "player_pose_math.hpp"
 #include "native_melee_action.hpp"
 #include <algorithm>
@@ -62,6 +65,7 @@ struct Stage {
     bool solved{};
     MoveTicket ticket{};
     RoleEvidence roles{}; // Owner-side evidence, joined to the observer by the existing signed wire.
+    int playerAttacksMode{-1}; // Observer-local option, excluded from the wire.
 };
 struct Frame {
     Stage move{};
@@ -69,12 +73,46 @@ struct Frame {
     float elapsed{};
     Pose infected{};                 // P2's ordinary runner stream for this action.
     bool released{};
+    std::optional<Pose> grabbedPlayer; // Same owner draw as infected, ordered by performer.
+    clicker_pose::Sample playerLayer{}; // Evaluated on the physical player's rig for this clip.
 };
+inline bool StandingVictimPair(const Stage& s){
+    return r97_melee::StandingVictimRoles(s.move,s.enemyMove,s.victim);
+}
 inline bool ValidPose(const Pose& p){
     return p.position[3]==1.f&&std::all_of(p.position.begin(),p.position.begin()+3,
         [](float x){return std::isfinite(x)&&std::abs(x)<100000.f;})&&player_math::Unit(p.rotation);
 }
 inline bool Duration(float seconds){return seconds>.2f&&seconds<30.f;}
+inline bool GrabPairSample(const Frame& f){
+    Pose offset{};
+    return f.grabbedPlayer&&ValidPose(*f.grabbedPlayer)&&ValidPose(f.infected)&&
+        pair_alignment::Relative(*f.grabbedPlayer,f.infected,offset)&&pair_alignment::Valid(offset)&&
+        f.move.victim==0&&f.move.solved&&f.move.clips[0]&&f.move.clips[1]&&
+        f.move.ticket.allocation&&f.move.ticket.generation[0]&&f.move.ticket.generation[1]&&!f.released;
+}
+inline bool MeasuredGrabEntrance(const Frame& frame,bool fresh,bool clicker,Roots& placement){
+    if(!fresh||!clicker||!GrabPairSample(frame))return false;
+    placement={*frame.grabbedPlayer,frame.infected};
+    return true;
+}
+// A clicker grab can publish new lineage tickets while the same two native
+// performers are partway through the same animation. Preserve acquired layers
+// only while both are still evaluating and the owner's stage advances.
+inline bool ContinuingGrabLayers(const Stage& old,const Stage& next,const std::array<float,2>& local){
+    const auto phase=old.ticket.observedVictimPhase;
+    const float ownerElapsed=next.ticket.observedVictimPhase*next.seconds[0];
+    for(unsigned i=0;i<local.size();++i){
+        if(!Duration(next.seconds[i])||!(local[i]>=0.f&&local[i]<1.f))return false;
+        const float expected=(std::min)(ownerElapsed,next.seconds[i]);
+        if(std::abs(local[i]*next.seconds[i]-expected)>.150f)return false;
+    }
+    return next.action==old.action&&next.target==old.target&&next.stage>old.stage&&
+        old.victim==0&&next.victim==0&&old.solved&&next.solved&&old.reference==next.reference&&
+        old.ticket.generation==next.ticket.generation&&old.clips==next.clips&&old.seconds==next.seconds&&
+        old.move==next.move&&old.enemyMove==next.enemyMove&&phase>=0.f&&
+        next.ticket.observedVictimPhase>=phase&&next.ticket.observedVictimPhase<=1.f;
+}
 inline const char* SourceRefusal(const Stage& s){
     if(!s.clips[0]||!s.clips[1])return "owner clip missing";
     if(!Duration(s.seconds[0])||!Duration(s.seconds[1]))return "owner timing missing";
@@ -113,6 +151,14 @@ inline constexpr LayerPhases MissingLayers{-1.f,-1.f};
 struct PlacedPhases {
     LayerPhases phase{MissingLayers};
     std::array<Id,2> tick{};
+    std::array<std::optional<Pose>,2> locator{};
+    std::array<Id,2> clip{},phaseTick{};
+    void Observe(unsigned i,Id now,Id currentClip,float layer,const Pose& shown){
+        if(i>=2||!ValidPose(shown))return;
+        if(currentClip!=clip[i]){phase[i]=-1.f;phaseTick[i]=0;clip[i]=currentClip;}
+        if(currentClip&&layer>=0.f&&layer<=1.f){phase[i]=layer;phaseTick[i]=now;}
+        locator[i]=shown;tick[i]=now;
+    }
 };
 // paired.c psync_tick: the sampled layer owns placement. The move clock
 // substitutes only for a finished or lost layer. A legitimate zero is an entrance.
@@ -136,9 +182,12 @@ struct MoveReference {
     static bool SameMove(const Action& a,const Action& b){
         return a.instance==b.instance&&a.generation==b.generation&&a.lineage==b.lineage;
     }
-    void Select(const Action& player,const Action& infected){
-        if(!SameMove(actors[0],player)||!SameMove(actors[1],infected))world.reset();
+    bool Select(const Action& player,const Action& infected,bool keepGrabReference=false){
+        const bool retained=keepGrabReference&&!r97_melee::StandingVictimRoles(player.name,infected.name,0);
+        const bool changed=!retained&&(!SameMove(actors[0],player)||!SameMove(actors[1],infected));
+        if(changed)world.reset();
         actors={player,infected};
+        return changed;
     }
     template<class Align> bool Sample(const Pose& victim,Align align){
         if(!world){
@@ -163,6 +212,9 @@ struct MoveReference {
 
 // paired.c psync_hb_arm / psync_locator_handback. The offset is measured
 // against the first ordinary write, then decays on top of its moving target.
+// A clicker's first navigation locator can still point inside the grab.
+// Track how much of that discrepancy remains on the released body only.
+struct ClickerEscapeOffset {float remainingPosition{1.f},remainingFacing{1.f};};
 struct Handback {
     Pose from{};
     std::array<float,3> offset{};
@@ -170,7 +222,7 @@ struct Handback {
     double first{};
     float metres{},degrees{},seconds{};
     bool sampled{};
-    bool Draw(const Pose& target,double now,Pose& out){
+    bool Draw(const Pose& target,double now,Pose& out,bool preserveLargeOffset=false,ClickerEscapeOffset* escape=nullptr){
         out=target;
         if(!ValidPose(target)||!ValidPose(from))return false;
         if(!sampled){
@@ -182,11 +234,25 @@ struct Handback {
             degrees=2.f*std::acos((std::min)(1.f,std::abs(rotation[3])))*180.f/std::numbers::pi_v<float>;
             first=now;sampled=true;
             seconds=(std::min)(.9f,.4f+.35f*metres);
-            if(metres>4.f||(metres<.01f&&degrees<.5f))return false;
+            if((metres>4.f&&!preserveLargeOffset)||(metres<.01f&&degrees<.5f))return false;
         }
         const float u=float(now>first?now-first:0)/(1000.f*seconds);
         if(u>=1.f)return false;
         const float weight=1.f-u*u*(3.f-2.f*u);
+        if(escape){
+            if(metres>.001f){
+                float projection{};
+                for(unsigned i=0;i<3;++i)projection+=(from.position[i]-target.position[i])*offset[i];
+                escape->remainingPosition=(std::min)(escape->remainingPosition,std::clamp(projection/(metres*metres),0.f,1.f));
+            }
+            for(unsigned i=0;i<3;++i)out.position[i]+=offset[i]*weight*escape->remainingPosition;
+            const auto relative=player_math::Multiply(from.rotation,{-target.rotation[0],-target.rotation[1],-target.rotation[2],target.rotation[3]});
+            const auto unit=player_math::BlendRotation({0,0,0,1},relative,1.f);
+            const float angle=2.f*std::acos((std::min)(1.f,std::abs(unit[3])))*180.f/std::numbers::pi_v<float>;
+            escape->remainingFacing=degrees>.5f?(std::min)(escape->remainingFacing,angle/degrees):0.f;
+            out.rotation=player_math::BlendRotation(target.rotation,from.rotation,weight*escape->remainingFacing);
+            return true;
+        }
         for(unsigned i=0;i<3;++i)out.position[i]+=offset[i]*weight;
         const auto q=player_math::BlendRotation({0,0,0,1},rotation,weight);
         out.rotation=player_math::BlendRotation(target.rotation,player_math::Multiply(q,target.rotation),1.f);
@@ -230,6 +296,14 @@ struct ClipRoot {
         previousYaw=previous;initialized=true;return true;
     }
 };
+template<class Script> inline bool Expected(const Script& game,const Stage& s,const std::array<Id,2>& entities,float elapsed,
+                     std::array<ClipRoot,2>& placements,Roots& aligned){
+    for(unsigned i=0;i<2;++i){
+        const auto sample=[&](float phase,Pose& out){return game.Aligned(entities[i],s.clips[i],{},phase,out);};
+        if(!placements[i].World(s.reference,Phase(elapsed,s.seconds[i]),sample,aligned[i]))return false;
+    }
+    return true;
+}
 // The native victim is already placed. Invert the same single-body transform
 // that Expected() uses forward. A late first observation must walk the
 // half-yaw branch from zero before its reference can be committed.
@@ -242,6 +316,37 @@ template<class Query> bool SamplePlacedReference(MoveReference& reference,const 
     solvedPhase=phase;
     return true;
 }
+// Each acquired layer advances from its own measured world pose. Between packets
+// only that layer's subsequent motion is composed onto the last measurement.
+struct GrabPlacement {
+    struct Performer {
+        Id wire{};
+        Pose owner{};
+        std::optional<Pose> clipAt;
+    };
+    std::array<Performer,2> performers{};
+    std::optional<Pose> Draw(unsigned role,const Frame& frame,bool fresh,bool evaluated,
+                             const Pose& aligned,const Pose& ordinary){
+        auto& anchor=performers[role];
+        const bool measured=fresh&&GrabPairSample(frame);
+        if(measured&&frame.sequence>anchor.wire){
+            anchor={frame.sequence,role?frame.infected:*frame.grabbedPlayer,{}};
+            if(evaluated)anchor.clipAt=aligned;
+            return anchor.owner;
+        }
+        if(evaluated){
+            if(anchor.wire){
+                if(!anchor.clipAt)anchor.clipAt=aligned;
+                Pose delta{},world{};
+                if(pair_alignment::Relative(*anchor.clipAt,aligned,delta)&&pair_alignment::Compose(anchor.owner,delta,world))
+                    return world;
+            }
+            return ordinary;
+        }
+        if(measured&&frame.sequence==anchor.wire)return anchor.owner;
+        return {};
+    }
+};
 struct Entrance {
     Roots start{};
     float seconds{};
@@ -260,6 +365,14 @@ struct Entrance {
         return out;
     }
 };
+inline bool WithinGrabEntrance(const Roots& displayed,const Roots& solved){
+    for(unsigned i=0;i<2;++i){
+        const auto& a=displayed[i];const auto& b=solved[i];
+        if(!ValidPose(a)||!ValidPose(b)||Degrees(Yaw(a)-Yaw(b))>15.f||
+           std::hypot(a.position[0]-b.position[0],a.position[1]-b.position[1],a.position[2]-b.position[2])>.30f)return false;
+    }
+    return true;
+}
 inline Entrance Begin(const Roots& local,const Roots& aligned,unsigned victim,bool segmentSwitch){
     const unsigned attacker=1-victim;
     const auto distance=[&](unsigned i){return std::hypot(aligned[i].position[0]-local[i].position[0],aligned[i].position[2]-local[i].position[2]);};
@@ -293,14 +406,16 @@ inline BodyFlags PresentationFlags(unsigned body,unsigned victim,BodyFlags ordin
 // the same path as release, refusal, terminal state or a change of scope.
 struct PerformerControls {
     std::array<BodyFlags,2> before{};
-    bool owned{};
+    bool owned{};unsigned mask{};
+    template<class Set> void ReleaseRole(unsigned i,Set set){
+        if(i>=2||!owned||!(mask&(1u<<i)))return;
+        set(i,before[i],true);mask&=~(1u<<i);owned=mask!=0;
+    }
     template<class Set> void Release(Set set){
-        if(!owned)return;
-        for(unsigned i=0;i<2;++i)set(i,before[i],true);
-        owned=false;
+        for(unsigned i=0;i<2;++i)ReleaseRole(i,set);
     }
     template<class Set> bool Take(unsigned victim,const std::array<BodyFlags,2>& flags,Set set){
-        before=flags;owned=true;
+        before=flags;owned=true;mask=3;
         for(unsigned i=0;i<2;++i){
             if(!set(i,PresentationFlags(i,victim,flags[i]),false)){
                 Release(set);return false;
@@ -321,6 +436,11 @@ struct Playback {
     void Refuse(){writer=Writer::OwnerStream;entrance={};}
     void Release(){writer=Writer::AI;entrance={};}
     void Conflict(){deniedAction=action;Release();}
+    void AwaitGrabRoots(const Frame& frame){
+        Release();
+        retryLocal=true;
+        attemptedWire=frame.sequence;
+    }
     // One writer supplies the infected locator on each presented frame.
     std::optional<Pose> Runner(const Frame& f,const Roots* authored,float localSeconds)const{
         if(action!=f.move.action||stage!=f.move.stage||target!=f.move.target||deniedAction==action)return {};

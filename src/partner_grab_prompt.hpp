@@ -1,6 +1,6 @@
 #pragma once
 #include "player_hit_feedback_native.hpp"
-#include "r26_melee_camera.hpp"
+#include "melee_camera.hpp"
 #include "tw_player_dodge_root.hpp"
 
 namespace standalone::partner_grab_prompt {
@@ -78,7 +78,7 @@ inline bool CopiedVictim(const Grab& g,Victim& v){
 using Eligible=bool(__fastcall*)(std::uintptr_t,int,std::uintptr_t,float);
 inline Eligible stockEligible{};
 inline std::atomic<Id> hiddenHud{},hiddenSound{},ignoredInput{},ignoredEscape{},protectedReset{};
-inline bool __fastcall Eligibility(std::uintptr_t action,int index,std::uintptr_t entry,float frame){
+inline bool EligibilityImplementation(std::uintptr_t action,int index,std::uintptr_t entry,float frame){
     const auto error=GetLastError();
     const auto stock=[&]{SetLastError(error);return stockEligible(action,index,entry,frame);};
     if(!entry||!player_feedback::Active())return stock();
@@ -99,6 +99,12 @@ inline bool __fastcall Eligibility(std::uintptr_t action,int index,std::uintptr_
     else ++ignoredInput;
     SetLastError(error);return false;
 }
+inline bool __fastcall Eligibility(std::uintptr_t action,int index,std::uintptr_t entry,float frame){
+    namespace mt=::standalone::melee_trace;
+    mt::Call edge(mt::Eligible,action,static_cast<mt::U>(index),entry,mt::Bits(frame),_ReturnAddress(),-1);
+    const auto result=EligibilityImplementation(action,index,entry,frame);
+    return edge.Result(result);
+}
 
 // The first instruction call in the character-removed script resets the current player's
 // mash. Keep the rest of its actor-specific cleanup and the partner's own native reset.
@@ -111,7 +117,7 @@ struct Call {Id* out;std::uintptr_t fn;unsigned count;const Id* args;Id* result;
 inline void __fastcall Invoke(void* raw){
     auto& c=*static_cast<Call*>(raw);c.result=stockRemoval(c.out,c.fn,c.count,c.args);
 }
-inline Id* __fastcall Removed(Id* out,std::uintptr_t fn,unsigned count,const Id* args){
+inline Id* RemovedImplementation(Id* out,std::uintptr_t fn,unsigned count,const Id* args){
     const auto error=GetLastError();Removal scope{};const Removal* active=nullptr;
     if(args&&count==7&&player_feedback::Active()&&ReadGrab(args[6],scope.grab)){
         std::uintptr_t expected{};
@@ -119,9 +125,16 @@ inline Id* __fastcall Removed(Id* out,std::uintptr_t fn,unsigned count,const Id*
            args[1]==scope.victim.attackerId&&args[2]==scope.victim.defenderId&&
            (args[0]==args[1]||args[0]==args[2]))active=&scope;
     }
+    if(active)melee_trace::Mark(melee_trace::Remove);
     Call call{out,fn,count,args,nullptr};SetLastError(error);removal.Within(active,&Invoke,&call);return call.result;
 }
-inline std::uintptr_t __fastcall ResetPlayer(){
+inline Id* __fastcall Removed(Id* out,std::uintptr_t fn,unsigned count,const Id* args){
+    namespace mt=::standalone::melee_trace;
+    mt::Call edge(mt::Removal,mt::Word(out),fn,count,mt::Word(args),_ReturnAddress(),mt::Active(mt::Removal)?((args&&count==7?mt::Subject(args[6]):-1)):-1);
+    const auto result=RemovedImplementation(out,fn,count,args);
+    return edge.Result(result);
+}
+inline std::uintptr_t ResetPlayerImplementation(){
     const auto player=stockCurrent();const auto error=GetLastError();
     const auto* scope=removal.Any()?removal.Current():nullptr;
     bool skip=false;
@@ -133,6 +146,12 @@ inline std::uintptr_t __fastcall ResetPlayer(){
     }
     if(skip)++protectedReset;
     SetLastError(error);return skip?0:player;
+}
+inline std::uintptr_t __fastcall ResetPlayer(){
+    namespace mt=::standalone::melee_trace;
+    mt::Call edge(mt::ResetPlayer,0,0,0,0,_ReturnAddress(),-1);
+    const auto result=ResetPlayerImplementation();
+    return edge.Result(result);
 }
 inline bool Prepare(std::uintptr_t base){
     for(const auto& pin:Pins)if(!enemies::Matches(base,pin))return false;

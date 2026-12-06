@@ -2,7 +2,7 @@
 #include "guest_hit_owners.hpp"
 #include "runner_swing_names.hpp"
 #include "runner_contact_evidence.hpp"
-#include "world-sync/native-enemy-candidate-v15/types.hpp"
+#include "lib/enemy/types.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -84,7 +84,7 @@ struct Record {
     nr_enemy::Link link{};Id serial{},hit{},cue{},attackerHost{},attackerGuest{},spawner{};
     unsigned occurrence{};Kind kind{};Owner owner{};
     float original{},presented{};int hpBefore{-1},hpAfter{-1},restored{};
-    bool skipped{},amountKnown{};
+    bool skipped{},amountKnown{},authored{};
     Id began{},finished{};
     victim_roots::PhysicalContactEvidence ownerContact{};
 };
@@ -97,17 +97,18 @@ class Journal {
     std::array<Record,48> hits_{},effects_{};
     std::array<Record,48> runnerHits_{};
     std::array<Id,4> played_{},skipped_{};
-    Id last_{},hits{},effects{},runnerHits{};
+    Id last_{},hits{},effects{},runnerHits{},authoredPhysical_{},authoredPartner_{};
 public:
     void Add(Record r){
         std::lock_guard lock(mutex_);
         (r.skipped?skipped_:played_)[static_cast<unsigned>(r.kind)]++;
+        if(r.authored)(r.skipped?authoredPartner_:authoredPhysical_)++;
         // Frequent ambient work has no proven subject. Totals still count it.
         if(r.kind!=Kind::Hit&&r.owner==Owner::Unknown)return;
         r.serial=++last_;
         if(r.kind==Kind::Hit){
             hits_[hits++%hits_.size()]=r;
-            if(r.spawner==runner_swing::Spawner&&r.attackerHost&&r.attackerGuest&&r.began&&r.finished>=r.began&&
+            if(infected_archetype::Runner(r.spawner)&&r.attackerHost&&r.attackerGuest&&r.began&&r.finished>=r.began&&
                ((r.amountKnown&&r.original>=1.f)||(r.hpAfter>=0&&r.hpBefore>r.hpAfter)))
                 runnerHits_[runnerHits++%runnerHits_.size()]=r;
         }
@@ -116,22 +117,23 @@ public:
     std::string Json(){
         std::array<Record,96> combined{};unsigned n{};
         std::array<Record,48> runnerRows{};
-        std::array<Id,4> played{},skipped{};Id hitCount{},effectCount{},runnerCount{};
+        std::array<Id,4> played{},skipped{};Id hitCount{},effectCount{},runnerCount{},physical{},partner{};
         {
             std::lock_guard lock(mutex_);
             played=played_;skipped=skipped_;hitCount=hits;effectCount=effects;
-            runnerRows=runnerHits_;runnerCount=runnerHits;
+            runnerRows=runnerHits_;runnerCount=runnerHits;physical=authoredPhysical_;partner=authoredPartner_;
             for(const auto& rows:{&hits_,&effects_})for(const auto& r:*rows)if(r.serial)combined[n++]=r;
         }
         std::ostringstream out;out<<"{\"hitsTotal\":"<<hitCount<<",\"effectsTotal\":"<<effectCount<<",\"counts\":[";
         for(unsigned i=0;i<4;++i){if(i)out<<',';out<<"{\"kind\":\""<<Name(static_cast<Kind>(i))<<"\",\"played\":"<<played[i]<<",\"skipped\":"<<skipped[i]<<'}';}
-        out<<"],\"history\":[";
+        out<<"],\"authoredPhysicalPosts\":"<<physical<<",\"authoredPartnerPostsSuppressed\":"<<partner<<",\"history\":[";
         const auto write=[&](const Record& r){
             out<<"{\"serial\":"<<r.serial<<",\"hit\":"<<r.hit<<",\"hostBoot\":"<<r.link.hostBoot<<",\"guestBoot\":"<<r.link.joinBoot
                <<",\"run\":"<<r.link.run<<",\"encounter\":"<<r.link.encounter<<",\"host\":"<<(r.link.host?"true":"false")
                <<",\"kind\":\""<<Name(r.kind)<<"\",\"subject\":\""<<Name(r.owner)<<"\",\"skipped\":"<<(r.skipped?"true":"false")
                <<",\"cue\":\""<<r.cue<<"\",\"hostId\":"<<r.attackerHost<<",\"guestId\":"<<r.attackerGuest
                <<",\"spawner\":"<<r.spawner<<",\"occurrence\":"<<r.occurrence;
+            if(r.authored)out<<",\"authoredSubject\":true";
             if(r.amountKnown)out<<",\"original\":"<<r.original<<",\"presented\":"<<r.presented;
             if(r.hpBefore>=0)out<<",\"hpBefore\":"<<r.hpBefore;
             if(r.hpAfter>=0)out<<",\"hpAfter\":"<<r.hpAfter;

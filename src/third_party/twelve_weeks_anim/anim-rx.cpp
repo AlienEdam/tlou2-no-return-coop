@@ -13,6 +13,8 @@
 #include "../../tw_player_idle_face.hpp"
 #include "anim-effect-weights.hpp"
 #include "../../tw_player_pose_copy.hpp"
+#include "../../players.hpp"
+#include "../../lib/method6/enemy/player_face.hpp"
 #include <bitset>
 #include "net-debug.hpp"
 #include <intrin.h>            // _InterlockedExchange (publish received lists)
@@ -92,6 +94,8 @@ AnimReplay s_replay[kMaxNetPlayers];
 // and harmless.
 void AnimReplay::ClearBanks()
 {
+    acceptedSkeleton.store(0,std::memory_order_relaxed);
+    managedSpine.store(false,std::memory_order_relaxed);
     _InterlockedIncrement(&rxGen);
     _InterlockedExchange(&rxLenB[0], 0);
     _InterlockedExchange(&rxLenB[1], 0);
@@ -370,6 +374,34 @@ static uintptr_t LookupAnimExact(uint32_t skelId, uint64_t nameId) {
 
 uintptr_t TwLookupExact(uint32_t source, uint64_t name) { return LookupAnimExact(source,name); }
 
+// A paired player does not need an ordinary replay bank. Resolve on the
+// skeleton the engine is rendering and publish one full-weight body track.
+uintptr_t DrawPlayerRole(uintptr_t actor,uintptr_t control,uintptr_t ctx,uintptr_t list,
+                         const standalone::clicker_pose::Demand& demand,bool& missing){
+    const auto job=Rd<uintptr_t>(ctx);
+    const auto rig=Rd<uint32_t>(job+SKEL_SKELID);
+    return standalone::clicker_pose::DrawRole(demand,rig,[&](uint32_t skeleton,uint64_t clip){
+        auto asset=LookupAnimExact(skeleton,clip);
+        if(!asset){
+            const auto tables=tw_anim_host::ReplayTables(actor,job);
+            if(Rd<uint32_t>(tables.skel+SKEL_SKELID)==skeleton)asset=LookupAnimPtr(tables.table,clip);
+        }
+        if(!asset||Rd<uint64_t>(asset+0x18)!=clip)return standalone::clicker_pose::ResolvedClip{};
+        return standalone::clicker_pose::ResolvedClip{asset,PerformerFrameCount(asset)};
+    },[&](const auto& d){
+        return Rd<uintptr_t>(ctx)==job&&standalone::r97_players::StillDrawingPerformer(actor,control,d);
+    },[&](auto& words,standalone::clicker_pose::ClipFrame frame)->uintptr_t{
+        const auto buffer=Rd<uintptr_t>(list);
+        const auto cursor=Rd<uint32_t>(list+12);
+        if(!San(buffer)||cursor>UINT32_MAX-words.size()||
+           !SafeRW(buffer+4ull*cursor,words.data(),sizeof(words),true))return 0;
+        Wr<uint32_t>(list+12,cursor+static_cast<uint32_t>(words.size()));
+        Wr<uintptr_t>(list+16,0);Wr<uint32_t>(list+24,0);
+        standalone::r97_players::RecordPerformerFrame(demand.role,frame);
+        return buffer+4ull*(cursor+1);
+    },missing);
+}
+
 // Re-derive a feather/partial-blend layer's per-channel mask locally. The mask
 // pointers are per-frame single-frame-heap allocations, so they can only be made on
 // this machine; the jointSetIdx travels inside the command. Runs inside
@@ -525,7 +557,8 @@ static int EmitBlendTail(uint32_t* out, SnapNode& n, long current, uint32_t tCur
 // is never left malformed. Returns the header-slot ptr (CreateAnimCmds' contract) on
 // success, or 0 to send the hook down its hold-last-good / bind-pose ladder.
 uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_t* in,
-    int len, int rxSlot, const ReplaySample* fresh, bool& poseUnavailable) {
+    int len, int rxSlot, const ReplaySample* fresh, bool& poseUnavailable,
+    const standalone::clicker_pose::Demand* performer,bool recovery) {
     uintptr_t buf = Rd<uintptr_t>(a3);
     uint32_t  cursorIn = Rd<uint32_t>(a3 + 12);
     if (!San(buf)) return 0;
@@ -672,7 +705,7 @@ uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_
                 for (uint32_t k = 0; k < sz; ++k) out[oi + k] = in[i + k];
                 *reinterpret_cast<uint64_t*>(&out[oi + 2]) = (uint64_t)p;
                 memcpy(&out[oi + 5], &phase, sizeof(phase));
-                if (collectEffects) effects.ClipAt(oi, nameId, facial, effectlessFaceChunk);
+                if (collectEffects || performer || recovery) effects.ClipAt(oi, nameId, facial, effectlessFaceChunk);
                 oi += sz;
             }
             else {
@@ -748,7 +781,7 @@ uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_
             // after its own blend) applies the solve once too. Capturing solved poses
             // instead would apply it twice on every between-packet frame and freeze the
             // weight at whatever it was when the packet landed.
-            if (op == OP_TERM && oi + kWeaponIkDwords + (int)sz <= SCRATCH)
+            if (op == OP_TERM && !performer && oi + kWeaponIkDwords + (int)sz <= SCRATCH)
                 oi += EmitWeaponIkFeather(&out[oi], 0, wpnIk);
 
             // Everything the sender emits is pointer-free by construction; it already
@@ -773,10 +806,22 @@ uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_
     }
 
     // commit scratch -> engine buffer, then replicate CreateAnimCmds' epilogue.
+    standalone::clicker_pose::ClipFrame performerFrame{};
+    if (performer||recovery) {
+        TrackedAnim tracks[kMaxTrackedAnims];
+        const int count = effects.Collect(out, effectEnd, skel, tracks);
+        const std::span<const TrackedAnim> drawn{tracks,static_cast<size_t>(count)};
+        if (performer&&(!standalone::clicker_pose::Contributes(*performer,drawn,PerformerFrameCount,&performerFrame)||
+            !standalone::r97_players::StillDrawingPerformer(rep.npcObj,ac,*performer)))return 0;
+        if (recovery&&!standalone::clicker_pose::UsableRecovery(drawn,[](uint64_t sid){
+            return static_cast<bool>(nr_player_face::FindTrack(sid));
+        }))return 0;
+    }
     if (!SafeRW(buf + 4ull * cursorIn, out, (size_t)oi * 4, true)) return 0;
     Wr<uint32_t>(a3 + 12, cursorIn + (uint32_t)oi);
     Wr<uintptr_t>(a3 + 16, 0);
     Wr<uint32_t>(a3 + 24, 0);
+    if(performer)standalone::r97_players::RecordPerformerFrame(performer->role,performerFrame);
     if(fresh)standalone::tw_idle_face::ObserverList(out,oi,Rd<uintptr_t>(ctx),fresh->sendMs,static_cast<std::uint32_t>(fresh->generation));
     if (capturePending) {
         rep.curStore = nextStore;
@@ -1052,6 +1097,7 @@ void NetSetRemoteAnimCmds(int senderSlot, const uint8_t* data, uint16_t bits, ui
     _InterlockedIncrement(&rep.rxGen);
     memcpy(rep.rxCmd[bank], s_x, (size_t)xlen * 4);
     rep.rxSampleMs[bank] = sendMs;
+    rep.rxAcceptedAt[bank] = GetTickCount64();
     _InterlockedExchange(&rep.rxLenB[bank], (long)xlen);
     _InterlockedExchange(&rep.rxBank, bank);
     _InterlockedIncrement(&rep.rxGen);                    // seqlock tick: a mid-copy reader detects the lap
@@ -1059,6 +1105,7 @@ void NetSetRemoteAnimCmds(int senderSlot, const uint8_t* data, uint16_t bits, ui
     // a rejected packet must not look like liveness, or a peer whose every packet is
     // undecodable would never trip the watchdog. That was the freeze.
     _InterlockedExchange(&rep.rxStampMs, g_nowMs);
+    rep.acceptedSkeleton.store(skelId,std::memory_order_release);
 }
 
 // ============================================================================

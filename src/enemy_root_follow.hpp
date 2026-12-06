@@ -1,6 +1,6 @@
 #pragma once
-#include "world-sync/native-enemy-candidate-v15/pose_wire.hpp"
-#include "world-sync/native-enemy-candidate-v15/types.hpp"
+#include "lib/enemy/pose_wire.hpp"
+#include "lib/enemy/types.hpp"
 #include "player_pose_math.hpp"
 #include <optional>
 
@@ -17,6 +17,32 @@ inline float Distance(const Pose& a,const Pose& b){
     float d2{};for(unsigned i=0;i<3;++i){const float d=a.position[i]-b.position[i];d2+=d*d;}
     return std::sqrt(d2);
 }
+// r223 (GOAL 68): a timed (draw clock or root timeline) target must agree with the actor's
+// own fresh latest host sample. r220: the draw clock produced (-441.4, 12.3, -155.3) while
+// the host's latest sample was (-401.9, 15.0, -159.3) and P1 showed the clicker at -402.9,
+// a 27.4 m one-frame jump on P2. 4 m is Twelve Weeks' teleport distance.
+inline constexpr float TimedSourceMetres=4.f;
+template<class A,class B> bool AgreesWithSource(const A& timed,const B& sample){
+    float d2{};for(unsigned i=0;i<3;++i){const float d=timed[i]-sample[i];d2+=d*d;}
+    return std::isfinite(d2)&&d2<=TimedSourceMetres*TimedSourceMetres;
+}
+// A single jump on the wire is ambiguous. Two consecutive, nearby host observations can
+// corroborate that the ordinary copy or its proposed display is outside the 4 m hand-back range.
+inline bool PersistentGap(const nr_enemy::Sample& older,const nr_enemy::Sample& newer,const nr_enemy::Link& link,
+                          Clock boundAt,Clock now,const Pose& actual,const Pose& display){
+    const auto usable=[&](const nr_enemy::Sample& s){
+        return s.sequence&&s.received>=boundAt&&s.poseReady&&nr_enemy::Fits(s,link)&&
+            nr_enemy::Fresh(s,now)&&s.age+now-s.received<=150&&nr_enemy::Valid(s.pose);
+    };
+    if(link.host||!link.Fresh(now)||!usable(older)||!usable(newer)||older.spawner!=newer.spawner||
+       older.occurrence!=newer.occurrence||older.sequence>=newer.sequence||
+       !std::uint32_t(newer.capturedUs-older.capturedUs)||std::uint32_t(newer.capturedUs-older.capturedUs)>150000||
+       !AgreesWithSource(older.pose.position,newer.pose.position))return false;
+    const auto apart=[&](const Pose& p){
+        return !AgreesWithSource(p.position,older.pose.position)&&!AgreesWithSource(p.position,newer.pose.position);
+    };
+    return nr_enemy::pose::Finite(actual)&&nr_enemy::pose::Finite(display)&&(apart(actual)||apart(display));
+}
 inline Pose Approach(const Pose& from,const Pose& to,Clock elapsed){
     if(!elapsed)return from;
     const float seconds=.001f*static_cast<float>((std::min)(elapsed,Clock{33}));
@@ -32,6 +58,30 @@ inline Pose Approach(const Pose& from,const Pose& to,Clock elapsed){
     if(angle>10.f*seconds)out.rotation=nr_enemy::pose::Nlerp(from.rotation,to.rotation,10.f*seconds/angle);
     return out;
 }
+
+// Use the rig that finished evaluation as the origin for every writer in one drawn frame.
+// A script or animation callback may have already put the object at the network destination.
+struct StalkerDisplay {
+    Clock frame{},at{},elapsed{},warpFrame{};
+    Pose origin{};
+    bool closing{},limitedFrame{};
+    Pose Place(const Pose& drawn,const Pose& target,Clock drawFrame,Clock now,bool warped){
+        if(!drawFrame||!nr_enemy::pose::Finite(drawn)||!nr_enemy::pose::Finite(target))return target;
+        if(warped){*this={};warpFrame=drawFrame;return target;}
+        if(warpFrame==drawFrame)return target;
+        if(drawFrame!=frame){
+            const bool continuous=frame&&drawFrame==frame+1&&now>=at;
+            if(!continuous)closing=false;
+            elapsed=continuous?now-at:16;
+            frame=drawFrame;at=now;origin=drawn;limitedFrame=closing;
+        }
+        if(!limitedFrame&&Distance(origin,target)<=1.f)return target;
+        limitedFrame=true;
+        auto out=Approach(origin,target,elapsed);
+        closing=Distance(out,target)>.001f;
+        return out;
+    }
+};
 
 // Only consecutive authenticated P1 positions can establish a discontinuity. The distance
 // from a P2 native or displayed body does not participate in this decision.

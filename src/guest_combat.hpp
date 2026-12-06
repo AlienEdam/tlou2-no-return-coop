@@ -1,18 +1,20 @@
 #pragma once
+#include "wound_observation.hpp"
 #include "enemies.hpp"
 #include "guest_intake.hpp"
-#include "r18_stock_feedback.hpp"
+#include "stock_feedback.hpp"
 #include "melee_query.hpp"
 #include "host_hits.hpp"
 #include "host_hit_writes.hpp"
-#include "r15_audio.hpp"
-#include "r15_host_audio.hpp"
+#include "audio.hpp"
+#include "host_audio.hpp"
 #include "animation_native.hpp"
 #include "equipment_native.hpp"
 #include "bullet_geometry.hpp"
 #include "player_throw_native.hpp"
 #include "player_throw_impact.hpp"
-#include "../method6/src/online-multiplayer/world-sync/native-enemy-candidate-v15/player_feedback_pins.hpp"
+#include "coop_revive_health.hpp"
+#include "lib/method6/enemy/player_feedback_pins.hpp"
 
 namespace standalone::guest_combat {
 using Native=std::uint64_t*(__fastcall*)(std::uint64_t*,std::uint64_t,const std::uint64_t*,void*);
@@ -55,7 +57,8 @@ inline void Link(std::uint64_t now) {
     const auto l=enemies::CurrentLink();
     const bool fresh=l.Fresh(now);
     channel.Link(Scope(l),l.host,now,fresh);
-    host_wounds::channel.Link(Scope(l),l.host,now,fresh);
+    const bool hostReactions=r97_melee::playerDodges.SupportsHostClickerReactions(enemies::scopeVersion.load());
+    host_wounds::channel.Link(Scope(l),l.host,now,fresh,hostReactions);
     const auto scope=!l.host&&l.enabled&&native_join::shared.actorAllowed?Scope(l):hits::Scope{};
     copies.Select(scope);activeGuest.store(static_cast<bool>(scope),std::memory_order_release);
     activeHost.store(l.host&&l.enabled&&static_cast<bool>(Scope(l))&&native_join::shared.actorAllowed,std::memory_order_release);
@@ -312,8 +315,14 @@ inline std::uint8_t DispatchFrom(void* event,void* victim,std::uintptr_t caller)
     __try{return DispatchClassified(event,victim,caller);}
     __finally{ReplicaMarker::active=previous;}
 }
+inline std::uint8_t DispatchHookImplementation(void* event,void* victim, void* callerAddress){
+    return DispatchFrom(event,victim,reinterpret_cast<std::uintptr_t>(callerAddress)-native::game);
+}
 inline std::uint8_t __fastcall DispatchHook(void* event,void* victim){
-    return DispatchFrom(event,victim,reinterpret_cast<std::uintptr_t>(_ReturnAddress())-native::game);
+    namespace mt=::standalone::melee_trace;
+    mt::Call edge(mt::Damage,mt::Word(victim),mt::Word(event),0,0,_ReturnAddress(),-1);
+    const auto result=DispatchHookImplementation(event,victim,_ReturnAddress());
+    return edge.Result(result);
 }
 inline hits::Scope EffectiveScope(){
     if(!currentEffective||!activeGuest.load(std::memory_order_acquire)||!native_join::shared.actorAllowed||!enemies::worldActive)return {};
@@ -321,12 +330,31 @@ inline hits::Scope EffectiveScope(){
     const auto row=enemies::FindLocal(currentEffective->copy.actor.id);
     return currentEffective->ObserveRoster(Scope(l),row,l.Fresh(GetTickCount64()));
 }
-inline void __fastcall HealthHook(void* component,float amount,std::uint8_t a,std::uint8_t b,std::uint8_t c,std::uint8_t d){
+inline std::atomic<std::uint64_t> unownedTerminalSetsHeld{},unownedTerminalDebitsHeld{};
+inline bool HoldUnownedTerminal(std::uintptr_t component,float amount,bool absolute){
+    if(!component||!activeGuest.load(std::memory_order_acquire)||native_join::practiceProfile||
+       !native_join::shared.actorAllowed||!enemies::worldActive||(!absolute&&(!std::isfinite(amount)||amount<=0))||
+       (absolute&&amount!=0)||NativeWeaponFrame::Owns(component))return false;
+    int integerHp{};
+    if(!native::Read(component+0x40,integerHp)||integerHp<0||(!absolute&&amount<float(integerHp)))return false;
+    const auto now=GetTickCount64();const auto link=enemies::CurrentLink();
+    if(link.host||!link.Fresh(now))return false;
+    const auto scope=Scope(link);
+    if(currentEffective&&currentEffective->reportable&&
+       currentEffective->Owns(scope,native::Seat(0),component,now,enemies::applyingHostHealth))return false;
+    const auto copy=copies.ForComponent(scope,component);
+    if(!copy.eligible||!copy.hostId||copy.actor.id==enemies::applyingHostHealth)return false;
+    const auto actor=native::Resolve(copy.actor.handle);std::uintptr_t storage{};float hp{};
+    if(!actor||actor==native::Player(0)||actor==native::Player(1)||enemy_animation::Family(actor)!=1||
+       !ReadHealth(native::game,copy.actor,actor,component,storage,hp)||hp<=0||(!absolute&&amount<hp))return false;
+    return enemies::book.HostReportsLivingCopy(copy.key,scope.hostBoot,scope.guestBoot,copy.hostId,now)&&copy.actor.Matches(actor);
+}
+inline void HealthHookImplementation(void* component,float amount,std::uint8_t a,std::uint8_t b,std::uint8_t c,std::uint8_t d, void* callerAddress){
     const auto body=reinterpret_cast<std::uintptr_t>(component);
     if(amount>0.f&&ReplicaMarker::Owns(body))return;
     if(ReactionDebit::active){
         const auto saved=GetLastError();
-        const bool blockedDebit=ReactionDebit::Block(body,reinterpret_cast<std::uintptr_t>(_ReturnAddress())-native::game,amount);
+        const bool blockedDebit=ReactionDebit::Block(body,reinterpret_cast<std::uintptr_t>(callerAddress)-native::game,amount);
         SetLastError(saved);if(blockedDebit)return;
     }
     practice::ClampLog practiceClamp;
@@ -340,7 +368,7 @@ inline void __fastcall HealthHook(void* component,float amount,std::uint8_t a,st
     }
     if(activeHost.load(std::memory_order_acquire)&&std::isfinite(amount)&&amount>0)ObserveHostDebit(body);
     if(activeGuest.load(std::memory_order_acquire)&&!a&&!b&&c==1&&!d){
-        const auto caller=reinterpret_cast<std::uintptr_t>(_ReturnAddress())-native::game;
+        const auto caller=reinterpret_cast<std::uintptr_t>(callerAddress)-native::game;
         if(caller==FinisherReturn&&native_join::shared.actorAllowed&&enemies::worldActive&&
            !NativeWeaponFrame::Owns(body)&&!(currentEffective&&currentEffective->component==body&&
               (currentEffective->healthOnlyAmount||currentEffective->bulletSerial||currentEffective->Measuring()||currentEffective->nativeWeaponMelee))){
@@ -381,13 +409,23 @@ inline void __fastcall HealthHook(void* component,float amount,std::uint8_t a,st
         SetLastError(error);if(stop)return;
     }
     if(activeHost.load(std::memory_order_acquire)){
-        const auto caller=reinterpret_cast<std::uintptr_t>(_ReturnAddress())-native::game;
+        const auto caller=reinterpret_cast<std::uintptr_t>(callerAddress)-native::game;
         r15_host_audio::Health(body,caller,a,b,c,d,amount,[&]{originalHealth(component,amount,a,b,c,d);});
         return;
     }
+    const auto priorError=GetLastError();
+    const bool held=HoldUnownedTerminal(body,amount,false);
+    SetLastError(priorError);
+    if(held){++unownedTerminalDebitsHeld;return;}
     originalHealth(component,amount,a,b,c,d);
 }
-inline std::uint8_t __fastcall PredictHook(void* component,float amount,std::uint8_t a,std::uint8_t b,std::uint8_t c){
+inline void __fastcall HealthHook(void* component,float amount,std::uint8_t a,std::uint8_t b,std::uint8_t c,std::uint8_t d){
+    namespace mt=::standalone::melee_trace;
+    mt::Call edge(mt::Health,mt::Word(component),mt::Bits(amount),mt::Pack(a,b),mt::Pack(c,d),_ReturnAddress(),-1);
+    auto* caller=_ReturnAddress();
+    coop_revive_health::Debit(component,amount,a,b,c,d,originalPredict,[&]{HealthHookImplementation(component,amount,a,b,c,d,caller);});
+}
+inline std::uint8_t PredictHookImplementation(void* component,float amount,std::uint8_t a,std::uint8_t b,std::uint8_t c){
     if(ReplicaMarker::Owns(reinterpret_cast<std::uintptr_t>(component)))return 0;
     if(component&&practice::ActiveRoom()&&amount>0){const auto previous=GetLastError();const bool runner=practice::RunnerComponent(reinterpret_cast<std::uintptr_t>(component));
         SetLastError(previous);if(runner)return 0;}
@@ -399,7 +437,14 @@ inline std::uint8_t __fastcall PredictHook(void* component,float amount,std::uin
     }
     return originalPredict(component,amount,a,b,c);
 }
-inline void __fastcall SetHook(void* component,int amount){
+inline std::uint8_t __fastcall PredictHook(void* component,float amount,std::uint8_t a,std::uint8_t b,std::uint8_t c){
+    namespace mt=::standalone::melee_trace;
+    mt::Call edge(mt::Predict,mt::Word(component),mt::Bits(amount),mt::Pack(a,b),c,_ReturnAddress(),-1);
+    auto result=PredictHookImplementation(component,amount,a,b,c);
+    if(result){const auto saved=GetLastError();if(coop_revive_health::HoldPrediction(component,GetTickCount64()))result=0;SetLastError(saved);}
+    return edge.Result(result);
+}
+inline void SetHookImplementation(void* component,int amount){
     const auto body=reinterpret_cast<std::uintptr_t>(component);
     if(ReplicaMarker::Owns(body)||ReactionDebit::BlockSet(body,amount))return;
     practice::ClampLog practiceClamp;
@@ -413,7 +458,21 @@ inline void __fastcall SetHook(void* component,int amount){
     if(activeHost.load(std::memory_order_acquire)){
         const auto error=GetLastError();r15_host_audio::Note(body);SetLastError(error);
     }
+    if(!amount){
+        const auto priorError=GetLastError();
+        const bool held=HoldUnownedTerminal(body,0,true);
+        SetLastError(priorError);
+        if(held){++unownedTerminalSetsHeld;return;}
+    }
     originalSet(component,amount);
+}
+inline void __fastcall SetHook(void* component,int amount){
+    namespace mt=::standalone::melee_trace;
+    mt::Call edge(mt::SetHealth,mt::Word(component),static_cast<mt::U>(amount),0,0,_ReturnAddress(),-1);
+    const auto saved=GetLastError();
+    const bool managed=coop_revive_health::Set(component,amount,GetTickCount64());SetLastError(saved);
+    if(managed){originalSet(component,amount);return;}
+    SetHookImplementation(component,amount);
 }
 inline std::uintptr_t __fastcall ThrowHook(std::uint64_t type,std::uintptr_t owner,const void* from,const void* to,const void* velocity,
         std::uint64_t ammo,std::uint64_t weapon,bool active,std::uint64_t options,std::uint64_t extra,bool a,bool b,bool c){
@@ -480,7 +539,8 @@ inline bool Install(std::uintptr_t base) {
         MH_CreateHook(reinterpret_cast<void*>(base+HealthDamageMethod.rva),reinterpret_cast<void*>(&HealthHook),reinterpret_cast<void**>(&originalHealth))==MH_OK&&
         MH_CreateHook(reinterpret_cast<void*>(base+HealthPredictMethod.rva),reinterpret_cast<void*>(&PredictHook),reinterpret_cast<void**>(&originalPredict))==MH_OK&&
         MH_CreateHook(reinterpret_cast<void*>(base+HealthSetMethod.rva),reinterpret_cast<void*>(&SetHook),reinterpret_cast<void**>(&originalSet))==MH_OK&&
-        MH_CreateHook(reinterpret_cast<void*>(base+throwable.rva),reinterpret_cast<void*>(&ThrowHook),reinterpret_cast<void**>(&originalThrow))==MH_OK;
+        MH_CreateHook(reinterpret_cast<void*>(base+throwable.rva),reinterpret_cast<void*>(&ThrowHook),reinterpret_cast<void**>(&originalThrow))==MH_OK&&
+        coop_revive_health::Install(base,originalSet);
 }
 inline bool Invoke(Native call,void* ctx,std::uint64_t* out,unsigned n,const std::uint64_t* args) {
     __try{return call(out,n,args,ctx)!=nullptr;}__except(NR_FREEZE_FILTER(72, r15_context::NativeException(GetExceptionCode()))){++nativeFaults;return false;}
@@ -514,6 +574,8 @@ inline void Script(void* context,std::uint64_t now,bool held) {
             }
             if(p.issued&&result==hits::Result::Applied){
                 ++healthDrops;
+                melee_trace::Edge(melee_trace::SourceWound,1,e.serial,0,{e.target.hostId,e.target.guestId,
+                    melee_trace::Bits(p.before,game.lastObservation.health),e.move,static_cast<std::uint64_t>(e.cause)});
                 if(hits::IsMelee(e.cause)&&e.cause!=hits::Cause::WeaponMelee){
                     const auto peer=native::Player(1),victim=native::Resolve({p.victim.entry,p.victim.generation});
                     const Actor source{{p.source.entry,p.source.generation},p.source.id};
@@ -542,7 +604,19 @@ inline void Script(void* context,std::uint64_t now,bool held) {
     }
     host_wounds::channel.DrainCurrent(GetTickCount64,[&](const hits::Event& hit,hits::Progress& progress){
         GuestWoundWorld world{context};GuestWoundTarget target{world,native::game,originalHealth};
-        return host_wounds::Settle(hit,progress,target);
+        const auto result=host_wounds::Settle(hit,progress,target);
+        if(result==hits::Result::Applied&&hit.health.after>0&&progress.victim&&progress.wound.observed&&
+           !progress.wound.rosterOnly&&progress.wound.after==hit.health.after){
+            const auto& stamp=progress.victim;
+            const Actor victim{{stamp.entry,stamp.generation,0},hit.target.guestId};
+            const auto body=native::Resolve(victim.handle);
+            if(victim.Matches(body)&&melee_trace::memory.load()&&enemy_animation::Family(body)==1)
+                wound_observation::journal.Record({hit.scope,hit.target,hit.serial,true},body,stamp.entry,stamp.generation,{},GetTickCount64());
+            if(victim.Matches(body)&&infected_archetype::Clicker(hit.target.spawner)&&
+               r97_melee::playerDodges.SupportsHostClickerReactions(enemies::scopeVersion.load()))clicker_reaction::ledger.Wound({hit.scope,hit.target,hit.serial,true},false,
+                stamp.entry,stamp.generation,body,{},UINT32_MAX,GetTickCount64());
+        }
+        return result;
     });
     static hits::Scope lastScope;
     static std::uint64_t next{},nextAction{};
@@ -636,6 +710,7 @@ inline std::string Status() {
         ",\"nativeDispatches\":"+std::to_string(dispatches.load())+",\"measuredDamage\":"+std::to_string(healthDrops.load())+
         ",\"noMeasuredChange\":"+std::to_string(noMeasuredDrop.load())+",\"hostRetries\":"+std::to_string(channel.retried.load())+
         ",\"stockFinisherCalls\":"+std::to_string(finishCalls.load())+",\"finisherRangeWaits\":"+std::to_string(finishReachWaits.load())+
+        ",\"unownedTerminalSetsHeld\":"+std::to_string(unownedTerminalSetsHeld.load())+",\"unownedTerminalDebitsHeld\":"+std::to_string(unownedTerminalDebitsHeld.load())+
         ",\"localTerminalSets\":"+std::to_string(localTerminalSets.load())+",\"localFinishingDebits\":"+std::to_string(localFinishingDebits.load())+
         ",\"healthOnlyMeasured\":"+std::to_string(healthOnlyMeasured.load())+",\"healthOnlyAwaitingDeath\":"+std::to_string(healthOnlyAwaitingDeath.load())+
         ",\"healthOnlyUnreported\":"+std::to_string(healthOnlyUnreported.load())+",\"healthOnlyNativeCalls\":"+std::to_string(healthOnlyWrites.load())+

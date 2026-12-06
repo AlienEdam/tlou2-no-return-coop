@@ -247,7 +247,7 @@ struct GuestEnemyChain {
     bool LeaveContactToRunner(Id version,const Pair& actors,const HostRoot& mirror,const Move& contact,
                               const Action& current,Id seen){
         if(!version||scope!=version||pair!=actors||!actors.peer||remote.empty()||local.empty()||
-           actors.enemy.spawner!=runner_swing::Spawner||actors.enemy.id!=contact.guestId||actors.peer!=contact.hostId||
+           !infected_archetype::Runner(actors.enemy.spawner)||actors.enemy.id!=contact.guestId||actors.peer!=contact.hostId||
            !contact.runnerReaction||contact.ended||!r97_melee::ValidVictimPhase(contact)||
            mirror.scope!=version||mirror.pair!=actors||mirror.closed||mirror.pendingEnd.episode||
            mirror.episode!=contact.episode||!r97_melee::SameVictimEpisode(remote.front(),contact)||

@@ -1,4 +1,5 @@
 #pragma once
+#include "melee_trace_pose.hpp"
 #include "tw_player_trace.hpp"
 #include <algorithm>
 #include <atomic>
@@ -46,6 +47,7 @@ struct Sample {
     std::uintptr_t mappedBody{};
     Participant infected{},physical{},partner{};
     bool nativePair{};
+    std::uintptr_t tracedParticipant{};
 };
 struct Request {Id ticket{};Stage stage{};Binding binding{};};
 class Journal {
@@ -175,6 +177,8 @@ public:
     }
     template<class Scope,class Target> void Debit(const Scope& route,const Target& target,Id serial,Id episode,Id phase,Id wire,Id tick,bool write){
         if(!serial||!route||!target)return;
+        melee_trace::DebitWindow(melee_trace::currentScope.load(),target.hostId,target.guestId);
+        melee_trace::Edge(melee_trace::Wound,write?1:0,serial,0,{target.hostId,target.guestId,episode,phase,wire});
         const Room room{route.hostBoot,route.guestBoot,route.run,route.encounter};
         const std::array<Id,9> key{room[0],room[1],room[2],room[3],target.spawner,target.occurrence,target.hostId,target.guestId,serial};
         std::lock_guard g(lock_);
@@ -267,6 +271,34 @@ public:
             const auto& req=work[i];Sample sample{};
             if(!read(req,sample))continue;
             sample.tick=now;sample.pass=pass;
+            if(melee_trace::memory.load()){
+                const auto& s=req.stage;
+                const Participant* player=s.playerChannel?(s.owner?&sample.physical:&sample.partner):
+                    sample.tracedParticipant&&sample.tracedParticipant==sample.physical.binding.actor?&sample.physical:
+                    sample.tracedParticipant&&sample.tracedParticipant==sample.partner.binding.actor?&sample.partner:nullptr;
+                const unsigned role=pass==Pass::Infected?1u:0u;
+                const auto* actor=role?&sample.infected:player;
+                if(actor&&actor->pose.hasRig&&actor->visibility.known&&actor->visibility.frame>0&&
+                    (role||((pass==Pass::Physical)==(player==&sample.physical)))){
+                    melee_trace::Key key{s.scope,s.wire,s.episode,s.move,s.spawner,s.host,s.guest,s.occurrence,s.playerChannel};
+                    const auto mask=static_cast<melee_trace::H>(s.ended?melee_trace::Last:melee_trace::Entry);
+                    melee_trace::View v{key,actor->binding.actor,actor->id,actor->binding.generation};
+                    melee_trace::View known{};
+                    if(melee_trace::windows[role].Get(known)&&known.key.scope==s.scope&&known.key.wire==s.wire&&
+                       known.actor==v.actor&&known.generation==v.generation){
+                        v=known;v.key.episode=s.episode;
+                    }
+                    if(!v.key.ticket&&(!known.key.scope||known.key.scope!=s.scope||known.key.wire<s.wire||
+                            (known.key.wire==s.wire&&known.key.channel==key.channel&&s.ended&&!(known.mask&melee_trace::Last)))){
+                        v.slot=actor->binding.slot;v.mask=mask;v.start=now;v.through=now+125;
+                        melee_trace::windows[role].Put(v);
+                    }
+                    const auto renderId=static_cast<Id>(actor->visibility.frame);
+                    if(v.mask&melee_trace::OrdinaryDraw)
+                        melee_trace::ExistingDraw(role,s.scope,v.actor,v.id,static_cast<unsigned>(v.generation),renderId,actor->pose.rig,now);
+                    else melee_trace::Draw(v,role,renderId,actor->pose.rig,static_cast<melee_trace::H>(mask|v.mask),now);
+                }
+            }
             std::unique_lock g(lock_,std::try_to_lock);if(!g)continue;
             auto& row=Entry(req.ticket);
             if(row.ticket!=req.ticket||row.through)continue;

@@ -62,11 +62,11 @@ inline void End(const Entry& e,unsigned pass){
 }
 using ChangedFn=std::uintptr_t(__fastcall*)(std::uintptr_t);
 inline ChangedFn stockChanged{};
-inline std::uintptr_t __fastcall LocatorChanged(std::uintptr_t actor){
+inline std::uintptr_t LocatorChangedImplementation(std::uintptr_t actor, void* callerAddress){
     if(!actor||actor!=owner::passActor.load(std::memory_order_acquire)||commit::networkSetDepth)return stockChanged(actor);
     const auto error=GetLastError();
     const auto e=Begin(actor);
-    const auto caller=reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+    const auto caller=reinterpret_cast<std::uintptr_t>(callerAddress);
     const bool divergent=commit::PassDrift(e,e.entry,e.accepted)==commit::Divergence::BeforePass;
     SetLastError(error);const auto result=stockChanged(actor);const auto afterError=GetLastError();
     if(divergent){
@@ -89,5 +89,11 @@ inline std::uintptr_t __fastcall LocatorChanged(std::uintptr_t actor){
         }
     }
     SetLastError(afterError);return result;
+}
+inline std::uintptr_t __fastcall LocatorChanged(std::uintptr_t actor){
+    namespace mt=::standalone::melee_trace;
+    mt::Call edge(mt::Locator,actor,0,0,0,_ReturnAddress(),-1);
+    const auto result=LocatorChangedImplementation(actor,_ReturnAddress());
+    return edge.Result(result);
 }
 }

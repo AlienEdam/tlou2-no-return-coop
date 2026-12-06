@@ -1,7 +1,7 @@
 #pragma once
 #include "host_hits.hpp"
 #include "animation_native.hpp"
-#include "world-sync/native-enemy-candidate-v15/types.hpp"
+#include "lib/enemy/types.hpp"
 
 namespace standalone::guest_combat {
 struct HostReach {

@@ -67,7 +67,7 @@ def symbols(paths):
 
 @cache
 def dodge_names():
-    path = Path(__file__).resolve().parents[1] / "method6/src/online-multiplayer/world-sync/native-enemy-candidate-v15/dodge_moves.hpp"
+    path = Path(__file__).resolve().parents[1] / "src/lib/method6/enemy/dodge_moves.hpp"
     if not path.is_file():
         return {}
     entries = re.findall(r"0x([a-fA-F0-9]+)ULL,?\s*// ([\w-]+)", path.read_text(encoding="utf-8"))

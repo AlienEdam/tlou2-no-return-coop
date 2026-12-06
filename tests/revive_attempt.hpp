@@ -1,0 +1,84 @@
+#pragma once
+#include "revive_transport.hpp"
+#include "../src/coop_revive_pose.hpp"
+
+namespace r256_revive_attempt_tests {
+using namespace r249_revive_transport_tests;
+using r249_revive_transport_tests::Check;
+template<class Sign> void Run(const Sign& sign){
+    for(bool hostPatient:{false,true})for(bool loss:{false,true}){
+        Pair<Sign> pair(sign);pair.Ready();
+        auto& patient=hostPatient?pair.host:pair.guest;
+        auto& helper=hostPatient?pair.guest:pair.host;
+        pair.Knock(patient);pair.Run(300);
+        auto ready=helper.See(pair.at);
+        Check(ready.canOffer&&!ready.releaseToRetry&&!ready.helping&&!patient.See(pair.at).canOffer,"only the eligible rescuer sees Hold");
+        helper.metres=.60f;patient.metres=.60f;helper.held=true;pair.Run(950);
+        Check(helper.See(pair.at).helping&&patient.See(pair.at).beingHelped,"acknowledged rescue on both clocks");
+        const auto oldAccept=patient.last;
+        if(loss){
+            (hostPatient?pair.gh:pair.hg)=false;pair.Run(525);
+            (hostPatient?pair.gh:pair.hg)=true;
+        }else{
+            patient.metres=3.10f;pair.Run(150);patient.metres=.60f;
+        }
+        pair.Run(1000);
+        const auto rejected=helper.See(pair.at);
+        Check(rejected.releaseToRetry&&!rejected.helping&&!rejected.awaitingReply&&!rejected.progressMs&&
+              !patient.See(pair.at).beingHelped,"patient cancellation immediately clears the helper and requests a fresh release");
+        const auto denial=patient.last;
+        rv::Packet denied{};Check(rv::Decode(denial,denied)&&denied.reply==rv::HelpReply::Cancelled&&denied.replyGesture,"cancel identifies the exact gesture");
+        Check(pair.Read(helper,oldAccept)&&helper.See(pair.at).releaseToRetry,"reordered acceptance cannot resurrect a denied gesture");
+        helper.held=false;pair.Run(150);Check(helper.See(pair.at).canOffer,"fresh released hold offered immediately after eligibility returns");
+        helper.held=true;pair.Run(500);
+        Check(pair.Read(helper,denial)&&helper.See(pair.at).helping,"reordered denial cannot cancel a newer gesture");
+        auto foreign=denied;foreign.serial+=10000;foreign.replyGesture+=40;
+        foreign.bodies[0]++;Check(!pair.Read(helper,pair.Signed(foreign)),"patient cancellation cannot leave its own body pair");
+        helper.channel.InterruptHelp(helper.Time(pair.at),helper.See(pair.at).binding);pair.Run(150);
+        Check(helper.See(pair.at).releaseToRetry&&!patient.See(pair.at).beingHelped,"real helper damage visibly cancels and requires release");
+        helper.held=false;pair.Run(150);helper.held=true;pair.Run(4900);
+        Check(!patient.See(pair.at).restorePending,"no early restore or credit from either earlier hold");
+        pair.Run(550);auto restored=patient.See(pair.at);
+        Check(restored.restorePending&&restored.progressMs==rv::HoldMs&&
+              patient.channel.ConfirmRestore(patient.Time(pair.at),restored.localEpisode,restored.binding),
+              "fresh full hold restores on the patient only");
+        pair.Run(250);
+        Check(!helper.See(pair.at).canOffer&&!helper.See(pair.at).releaseToRetry&&!helper.See(pair.at).helping,"recovery retires the old offer and input");
+        const auto patientEvents=patient.channel.AttemptsJson(),helperEvents=helper.channel.AttemptsJson();
+        Check(patientEvents.find(loss?"helper-packet-gap":"patient-out-of-range")!=std::string::npos&&
+              patientEvents.find("five-seconds-complete")!=std::string::npos&&
+              helperEvents.find("helper-damaged")!=std::string::npos&&helperEvents.find("patient-cancelled")!=std::string::npos,
+              "each cause is attached to its role, episode and hold in the saved report");
+        auto oldVersion=helper.last;oldVersion[3]='1';
+        Check(!pair.Read(patient,oldVersion),"older signed-gesture protocol cannot arm this channel");
+        auto invalid=denied;invalid.replyGesture=0;
+        Check(!rv::Valid(invalid),"unsigned gesture decision rejected even in a signed packet");
+        invalid=denied;invalid.phase=rv::Phase::Standing;invalid.rescued=invalid.episode;invalid.bleedMs=invalid.progressMs=0;
+        Check(!rv::Valid(invalid),"standing patient cannot issue a cancellation or offer");
+    }
+    for(bool ownerIsHost:{false,true}){
+        Pair<Sign> pair(sign);pair.Ready();
+        auto& patient=ownerIsHost?pair.host:pair.guest;auto& helper=ownerIsHost?pair.guest:pair.host;
+        pair.Knock(patient);pair.Run(300);patient.metres=4.f;helper.metres=.5f;pair.Run(250);
+        helper.held=true;pair.Run(300);const auto pending=helper.See(pair.at);
+        Check(!pending.helping&&!pending.canOffer&&!pending.awaitingReply&&!patient.See(pair.at).beingHelped,
+              "helper's close distance cannot offer or paint progress when the patient is out of reach");
+        patient.metres=.5f;pair.Run(600);Check(helper.See(pair.at).helping,"ongoing held approach waits for genuine patient acceptance");
+        (ownerIsHost?pair.hg:pair.gh)=false;pair.Run(525);
+        const auto silent=helper.See(pair.at);Check(!silent.helping&&!silent.awaitingReply&&!silent.canOffer,
+              "lost patient-to-helper traffic retires the displayed hold and any fresh offer");
+        helper.held=false;(ownerIsHost?pair.hg:pair.gh)=true;pair.Run(350);
+        Check(helper.See(pair.at).canOffer&&!patient.See(pair.at).beingHelped,"return path plus genuine release quickly reoffers");
+        const auto room=helper.room.link;
+        helper.channel.CloseEncounter(room.run,room.encounter);const auto left=helper.See(pair.at);
+        Check(!left.helping&&!left.releaseToRetry&&!left.canOffer&&!left.awaitingReply,"no old controller hint after leaving");
+    }
+    standalone::coop_revive_play::HoldInput input{};
+    Check(!input.Read(false,false,true,0),"unbound raw keyboard E cannot start a rescue");
+    Check(input.Read(true,false,false,0)&&input.Read(false,true,false,0)&&!input.Read(false,false,false,0),
+          "a rebound keyboard or native DualSense uses the engine-mapped hold without default E or XInput");
+    Check(input.Read(true,false,false,0x4000)&&input.Read(false,false,false,0x4000)&&!input.Read(false,false,false,0x1000),
+          "a remapped pad pulse follows the same physical button until release");
+    std::puts("PASS r256 acknowledged patient cancel, visible retry, reordered gestures and fresh full revives in both directions");
+}
+}

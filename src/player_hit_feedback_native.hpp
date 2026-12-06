@@ -1,5 +1,7 @@
 #pragma once
 #include "player_hit_feedback.hpp"
+#include "partner_melee_camera.hpp"
+#include "player_hit_screen_pins.hpp"
 #include "victim_roots_native.hpp"
 #include "tw_player_root_owner.hpp"
 
@@ -51,6 +53,7 @@ inline Players Seats(){
     p.local=mem::Player(0);p.remote=mem::Player(1);p.physical=guest_combat::Identify(p.local);p.partner=guest_combat::Identify(p.remote);
     return Current(p)?p:Players{};
 }
+#include "player_hit_screen.inl"
 struct Subject {Owner owner{Owner::Unknown};Id hit{};};
 struct HitFrame {
     Players players{};Owner owner{Owner::Unknown};Id id{};
@@ -129,7 +132,7 @@ inline void IdentifySource(HitFrame& h){
        actor.handle.generation!=handle.generation||!actor.Matches(body)||mem::Resolve(handle)!=body)return;
     auto& r=h.record;r.attackerHost=r.link.host?v.key.id:v.peerId;r.attackerGuest=r.link.host?v.peerId:v.key.id;
     r.spawner=v.key.spawner;r.occurrence=v.key.occurrence;
-    if(!r.link.host&&h.owner==Owner::Physical&&v.key.spawner==runner_swing::Spawner){
+    if(!r.link.host&&h.owner==Owner::Physical&&infected_archetype::Runner(v.key.spawner)){
         h.runnerPair={v.key,v.peerId,actor,h.players.physical,body,h.body};h.runnerSlot=v.slot;
     }
 }
@@ -162,7 +165,7 @@ inline void __fastcall RunHit(void* raw){
     if(Current(h.players)){r.hpAfter=ReadHealth(h);r.finished=GetTickCount64();journal.Add(r);}
     SetLastError(after);
 }
-inline std::uintptr_t __fastcall Hit(std::uintptr_t body,std::uintptr_t source,std::uintptr_t event,std::uintptr_t extra){
+inline std::uintptr_t HitImplementation(std::uintptr_t body,std::uintptr_t source,std::uintptr_t event,std::uintptr_t extra){
     const auto error=GetLastError();
     if(!Active()){SetLastError(error);return stockHit(body,source,event,extra);}
     HitFrame h{};h.players=Seats();h.owner=ForBody(body,h.players.local,h.players.remote);
@@ -170,7 +173,15 @@ inline std::uintptr_t __fastcall Hit(std::uintptr_t body,std::uintptr_t source,s
     h.id=++nextHit;h.event=event;h.body=body;mem::Read(body+0x610,h.component);
     h.parent=activeHit.Any()?activeHit.Current():nullptr;h.record.link=h.players.link;
     h.record.kind=Kind::Hit;h.record.owner=h.owner;h.record.hit=h.id;IdentifySource(h);
+    const int subject=melee_trace::Subject(body);if(subject>=0)melee_trace::bodies[subject].component=h.component;
+    melee_trace::CurrentData(melee_trace::PlayerHit,melee_trace::Detail,20,{body,source,event,h.id,static_cast<unsigned>(h.owner)});
     HitCall call{&h,source,extra,0,error};activeHit.Within(&h,&RunHit,&call);return call.result;
+}
+inline std::uintptr_t __fastcall Hit(std::uintptr_t body,std::uintptr_t source,std::uintptr_t event,std::uintptr_t extra){
+    namespace mt=::standalone::melee_trace;
+    mt::Call edge(mt::PlayerHit,body,source,event,extra,_ReturnAddress(),-1);
+    const auto result=HitImplementation(body,source,event,extra);
+    return edge.Result(result);
 }
 struct TickCall {
     ActionFrame frame{};std::uintptr_t entry{};float current{},prior{},blend{};std::uint8_t flag{};DWORD error{};
@@ -179,19 +190,29 @@ inline void __fastcall RunTick(void* raw){
     const auto& t=*static_cast<TickCall*>(raw);
     SetLastError(t.error);stockTick(t.frame.action,t.entry,t.current,t.prior,t.blend,t.flag);
 }
-inline void __fastcall Tick(std::uintptr_t action,std::uintptr_t entry,float current,float prior,float blend,std::uint8_t flag){
+inline void TickImplementation(std::uintptr_t action,std::uintptr_t entry,float current,float prior,float blend,std::uint8_t flag){
     const auto error=GetLastError();
     if(!Active()){SetLastError(error);stockTick(action,entry,current,prior,blend,flag);return;}
     // Resolve participants only if this particular stock action actually submits a screen effect.
     TickCall call{{action},entry,current,prior,blend,flag,error};activeAction.Within(&call.frame,&RunTick,&call);
 }
+inline void __fastcall Tick(std::uintptr_t action,std::uintptr_t entry,float current,float prior,float blend,std::uint8_t flag){
+    namespace mt=::standalone::melee_trace;
+    mt::Call edge(mt::Dispatch,action,entry,mt::Bits(current,prior),mt::Bits(blend,float(flag)),_ReturnAddress(),-1);
+    TickImplementation(action,entry,current,prior,blend,flag);
+}
 inline void __fastcall Indicator(std::uintptr_t bank,std::uintptr_t event,std::uintptr_t locator,float strength,std::uint8_t flag){
     const auto error=GetLastError();const bool skip=Suppress(Kind::Indicator,0,locator);SetLastError(error);
     if(!skip)stockIndicator(bank,event,locator,strength,flag);
 }
-inline std::uintptr_t __fastcall Post(Id setting,float amount,float fade,float duration,std::uint16_t layer,std::uint8_t a,std::uint8_t b,std::uint32_t mode){
-    const auto error=GetLastError();const bool skip=Suppress(Kind::Post,setting);SetLastError(error);
+inline std::uintptr_t PostFrom(Id caller,Id setting,float amount,float fade,float duration,std::uint16_t layer,std::uint8_t a,std::uint8_t b,std::uint32_t mode){
+    const auto error=GetLastError();
+    const auto owner=screen::Authored(caller,setting);
+    const bool skip=owner==Owner::Partner||(owner==Owner::Unknown&&Suppress(Kind::Post,setting));SetLastError(error);
     return skip?0:stockPost(setting,amount,fade,duration,layer,a,b,mode);
+}
+inline std::uintptr_t __fastcall Post(Id setting,float amount,float fade,float duration,std::uint16_t layer,std::uint8_t a,std::uint8_t b,std::uint32_t mode){
+    return PostFrom(reinterpret_cast<Id>(_ReturnAddress()),setting,amount,fade,duration,layer,a,b,mode);
 }
 inline std::uintptr_t __fastcall Shake(Id camera,Id anchor,Id parameters,Id cue,Id a,Id b,Id c,Id d,Id e,Id f,Id g,Id h){
     const auto error=GetLastError();const bool skip=Suppress(Kind::Shake,cue);SetLastError(error);
@@ -208,6 +229,7 @@ inline bool Verify(std::uintptr_t base){
 }
 inline bool Prepare(std::uintptr_t base){
     if(!Verify(base)||!activeHit.Prepare()||!activeAction.Prepare())return false;
+    screen::ready.store(screen::Verified(base)&&screen::active.Prepare(),std::memory_order_release);
     victim_roots::currentContactHit=&ContactSelectionInHit;
     const auto hook=[base](unsigned index,auto replacement,auto& original){
         return MH_CreateHook(reinterpret_cast<void*>(base+Pins[index].rva),reinterpret_cast<void*>(replacement),

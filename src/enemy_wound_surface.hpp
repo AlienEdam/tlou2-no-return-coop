@@ -1,0 +1,311 @@
+#pragma once
+#include "enemy_wound_blood_scope.hpp"
+#include "enemy_wound_surface_pins.hpp"
+#include "enemy_wound_surface_geometry.hpp"
+#include "enemy_wound_wire.hpp"
+#include "audio_identity.hpp"
+#include "tw_player_locator.hpp"
+#include "player_shot_surface_fields.hpp"
+#include <intrin.h>
+
+namespace standalone::enemy_wound_surface {
+namespace identity=r15_audio::identity;
+namespace loc=tw_player_locator;
+namespace b=enemy_wound_blood;
+using Decision=enemy_wounds::Decision;
+using Frame=loc::detail::BoundFrame;
+using DecalFn=void(__fastcall*)(Ptr,Id,Id,Ptr,Ptr,float);
+struct alignas(16) Defaults {
+    std::array<unsigned,24> words{};
+    Defaults(){words[0x2c/4]=words[0x3c/4]=1;words[0x4c/4]=words[0x50/4]=UINT32_MAX;}
+};
+using SpawnFn=Particle*(__fastcall*)(Ptr,Particle*,const Frame*,Id,const Particle*,const void*,const char*,unsigned);
+inline constexpr Ptr Particles=0x92d9720,Decals=0x93c7950;
+inline std::atomic<Ptr> installed{};
+inline SpawnFn spawn{};
+inline DecalFn decal{};
+inline std::mutex gate;
+using CoveredActor=ActorKey<identity::Body>;
+inline Coverage<CoveredActor> covered;
+inline Submissions<CoveredActor> inFlight;
+struct Submission {
+    Id ticket{};
+    ~Submission(){if(ticket){std::lock_guard lock(gate);inFlight.Finish(ticket);}}
+};
+inline std::atomic<Id> ownerSprays{},ownerStamps{},workerStamps{},netSprays{},netStamps{},nativeMatches{},suppressedChild{};
+inline std::string Status(){
+    const auto n=[](const auto& x){return std::to_string(x.load(std::memory_order_relaxed));};
+    return "{\"ownerEmitters\":"+n(ownerSprays)+",\"ownerCpuStamps\":"+n(ownerStamps)+",\"workerCpuStamps\":"+
+        n(workerStamps)+",\"networkEmitters\":"+n(netSprays)+",\"networkCpuStamps\":"+n(netStamps)+
+        ",\"nativeMatches\":"+n(nativeMatches)+",\"replicaDerivedStampsSuppressed\":"+n(suppressedChild)+"}";
+}
+inline bool Ready(){return installed.load(std::memory_order_acquire)!=0;}
+inline bool ReadPose(Ptr base,Ptr frame,Pose& pose){
+    using Read=native_join::Body*(__fastcall*)(Ptr,native_join::Body*);
+    alignas(16) native_join::Body body{};
+    __try{
+        if(!FrameParentReadable(frame,base+0x8f0b080)||reinterpret_cast<Read>(base+0x133db30)(frame,&body)!=&body||!native_join::ValidBody(body))return false;
+        std::copy_n(body.v.begin(),4,pose.point.begin());std::copy_n(body.v.begin()+4,4,pose.rotation.begin());
+        return b::Rotation(pose.rotation);
+    }__except(NR_FREEZE_FILTER(130, EXCEPTION_EXECUTE_HANDLER)){return false;}
+}
+inline bool Detached(Ptr base,Ptr frame){
+    using Parent=bool(__fastcall*)(Ptr);
+    __try{return FrameParentReadable(frame,base+0x8f0b080)&&!reinterpret_cast<Parent>(base+0x133e2e0)(frame);}
+    __except(NR_FREEZE_FILTER(130, EXCEPTION_EXECUTE_HANDLER)){return false;}
+}
+inline bool LiveParticle(Particle handle,Id group){
+    Ptr object{},definition{},again{};unsigned generation{};Id sid{},asset{};
+    return handle.slot&&handle.generation&&identity::Read(handle.slot,object)&&object&&identity::Read(object,generation)&&
+        generation==handle.generation&&identity::Read(object+0x30,sid)&&sid==group&&
+        identity::Read(object+0x48,definition)&&definition&&identity::Read(definition+8,asset)&&asset==group&&
+        identity::Read(handle.slot,again)&&again==object&&identity::Read(object,generation)&&generation==handle.generation;
+}
+struct Response {Ptr fx{},stamp{};};
+inline Response Material(Ptr base,const Fields& f,Id& surfaceClass){
+    using Find=Ptr(__fastcall*)(Id);
+    using Select=Response*(__fastcall*)(Response*,Id,int,bool);
+    Response result{};surfaceClass=0;
+    __try{
+        if(!f.material)return result;
+        const Ptr resource=reinterpret_cast<Find>(base+0x1650490)(f.material);
+        if(!resource||!identity::Read(resource+0x50,surfaceClass)||!surfaceClass)return {};
+        if(reinterpret_cast<Select>(base+0x11a4770)(&result,surfaceClass,f.effectClass,f.noMesh!=0)!=&result)return {};
+        return result;
+    }__except(NR_FREEZE_FILTER(130, EXCEPTION_EXECUTE_HANDLER)){return {};}
+}
+inline bool Approved(Ptr base,const Fields& f,Ptr* authored=nullptr){
+    const bool stock=b::Known(f.group);
+    if(!f.material)return stock;
+    Id surfaceClass{};const auto result=Material(base,f,surfaceClass);
+    if(!result.fx)return stock;
+    if(authored)identity::Read(result.fx+0x70,*authored);
+    if(stock)return true;
+    if(surfaceClass!=b::Sid("flesh-decal"))return false;
+    if(f.kind==Kind::WorldDecal){Id group{};return result.stamp&&identity::Read(result.stamp+0x10,group)&&group==f.group;}
+    for(const unsigned offset:{0x18u,0x20u,0x28u,0x30u}){
+        Id group{};if(identity::Read(result.fx+offset,group)&&group==f.group)return true;
+    }
+    Ptr table{},entries{};int count{};
+    if(!identity::Read(result.fx+0x40,table)||!table||!identity::Read(table,count)||count<0||count>64||
+       !identity::Read(table+8,entries)||!entries)return false;
+    for(int i=0;i<count;++i){Id group{};float chance{};const auto row=entries+16ull*static_cast<unsigned>(i);
+        if(identity::Read(row,group)&&group==f.group&&identity::Read(row+8,chance)&&chance>0)return true;}
+    return false;
+}
+struct alignas(16) Param {int type{};unsigned reserved{};Id name{};float scalar{};std::array<unsigned,3> pad{};Quad value{};};
+static_assert(sizeof(Param)==0x30);
+inline constexpr std::array<Id,5> ParamNames{
+    0x595fdfaf4b4dc2a8ULL,0x9a4d031403cbc9aaULL,0x9478712cfd65735aULL,0xa4fb95b39470ccb5ULL,0xe759d515a0dbffe3ULL};
+inline thread_local Ptr materialParams{};
+using StampFn=bool(__fastcall*)(Ptr,const Particle*,const Frame*,const Quad*);
+inline StampFn stamp{};
+struct StampWitness {Id group{};Ptr frame{},face{};bool accepted{};};
+inline thread_local StampWitness* stamping{};
+struct ParentShot {
+    Particle handle{};Ptr object{};Id group{},at{},epoch{};
+    Source source{};identity::Body shooter{},victim{};bool replayed{};
+};
+inline std::array<ParentShot,192> parents{};inline unsigned parentNext{};
+inline void Remember(Particle h,const Fields& f,const Source& src,identity::Body victim,bool replayed,Id now,Id epoch){
+    // Only projectile/gore emitters establish lineage. The decal manager pools destination handles across shots.
+    if(!epoch||f.kind!=Kind::Spray||!h.slot||!victim)return;
+    ParentShot row{h,0,f.group,now,epoch,src,identity::BodyOf(src.shooter),victim,replayed};
+    if(!identity::Read(h.slot,row.object)||!row.object)return;
+    std::lock_guard lock(gate);parents[parentNext++%parents.size()]=row;
+}
+inline ParentShot Worker(Ptr base,Ptr caller,Ptr returnSlot,Id now,Id epoch){
+    if(!base||caller!=base+0x1b64773||!epoch||!returnSlot)return {};
+    // At this sole collision-worker call, caller RSP+0x70 is the source instance
+    // returned for the current queue element's source pool index. The destination particle is unrelated.
+    Ptr object{};if(!identity::Read(returnSlot+8+0x70,object)||!object)return {};
+    ParentShot result{};
+    {std::lock_guard lock(gate);for(const auto& row:parents)
+        if(row.object==object&&row.epoch==epoch&&epoch&&now>=row.at&&now-row.at<=6000&&row.at>=result.at)result=row;}
+    if(!result.object||!LiveParticle(result.handle,result.group)||identity::Resolve(result.victim)!=result.source.victim||
+       (!result.source.peer&&identity::Resolve(result.shooter)!=result.source.shooter))return {};
+    return result;
+}
+inline bool __fastcall StampHook(Ptr manager,const Particle* particle,const Frame* frame,const Quad* color){
+    const auto base=installed.load(std::memory_order_acquire);
+    const bool expected=stamping&&reinterpret_cast<Ptr>(_ReturnAddress())==base+0x1d0460a&&manager==base+Particles&&
+        stamping->frame==reinterpret_cast<Ptr>(frame)&&stamping->face==reinterpret_cast<Ptr>(color);
+    const bool ok=stamp(manager,particle,frame,color);
+    if(ok&&expected){const auto err=GetLastError();Particle h{};
+        if(identity::Read(reinterpret_cast<Ptr>(particle),h)&&LiveParticle(h,stamping->group))stamping->accepted=true;
+        SetLastError(err);}
+    return ok;
+}
+inline void CallStamp(DecalFn stock,Ptr manager,const Fields& f,Ptr frame,Ptr face,StampWitness& w){
+    auto* prior=stamping;w={f.group,frame,face,false};stamping=&w;
+    __try{stock(manager,f.group,f.mesh,frame,face,f.scale);}
+    __finally{stamping=prior;}
+}
+struct Values {
+    Ptr previous;
+    explicit Values(Ptr p):previous(materialParams){materialParams=p;}
+    ~Values(){materialParams=previous;}
+};
+inline bool GetParams(Ptr source,Fields& f){
+    if(!source)return true;
+    std::array<Param,5> rows{};if(!identity::Read(source,rows))return false;
+    for(unsigned i=0;i<rows.size();++i)
+        if(rows[i].type!=(i==3?2:1)||rows[i].name!=ParamNames[i])return false;
+    for(unsigned i=0;i<3;++i)f.parameter[i]=rows[i].value;
+    f.parameter[3]=rows[4].value;f.amount=rows[3].scalar;f.hasParams=1;return true;
+}
+inline std::array<Param,5> PackParams(const Fields& f){
+    std::array<Param,5> rows{};
+    for(unsigned i=0;i<rows.size();++i){rows[i].type=i==3?2:1;rows[i].name=ParamNames[i];}
+    for(unsigned i=0;i<3;++i)rows[i].value=f.parameter[i];
+    rows[3].scalar=f.amount;rows[4].value=f.parameter[3];return rows;
+}
+inline bool Observe(Ptr base,const Source& source,Id group,Ptr frame,Fields& out){
+    Pose actual{},root{};
+    if(!source.victim||!ReadPose(base,source.victim+0x100,root)||!ReadPose(base,frame,actual))return false;
+    if(Distance2(root.point,actual.point)>(out.kind==Kind::Spray?64.f:24.f*24.f))return false;
+    out.group=group;out.material=source.material;out.effectClass=source.effectClass;out.noMesh=source.noMesh;
+    if(!Approved(base,out))return false;
+    if(out.kind==Kind::Spray){
+        actual=Relative(root,actual);
+        if(!GetParams(materialParams,out))return false;
+    }
+    out.point=actual.point;out.rotation=actual.rotation;return b::Valid(out);
+}
+inline void Witness(const Source& src,identity::Body body,const Fields& f,Particle particle,Id now,Id epoch){
+    if(!body||identity::Resolve(body)!=src.victim||!epoch||epoch!=enemy_wounds::Epoch())return;
+    if(src.peer){
+        std::lock_guard lock(gate);covered.Add({body,epoch},f,false,now,particle);
+    }else if(!enemy_wounds::Capture(src.shooter,src.victim,f,now))return;
+    else if(f.kind==Kind::Spray)++ownerSprays;else ++ownerStamps;
+    Remember(particle,f,src,body,false,now,epoch);
+}
+inline bool MatchedPeer(const Source& src,Id now){
+    return src.peer&&enemy_wounds::PeerCapable(enemy_wounds::Feature::Blood,now);
+}
+inline Particle* __fastcall SpawnHook(Ptr manager,Particle* out,const Frame* frame,Id group,const Particle* owner,const void* opts,
+                                      const char* file,unsigned line){
+    const auto direct=[&]{return spawn(manager,out,frame,group,owner,opts,file,line);};
+    const auto base=installed.load(std::memory_order_acquire);
+    if(!active||!base||manager!=base+Particles)return direct();
+    const auto saved=GetLastError();
+    if(stamping){SetLastError(saved);return direct();}
+    Fields f{};f.kind=Kind::Spray;
+    if(!group||(!b::Known(group)&&!active->material)||!Observe(base,*active,group,reinterpret_cast<Ptr>(frame),f)){
+        SetLastError(saved);return direct();
+    }
+    const auto who=identity::BodyOf(active->victim);
+    const auto now=GetTickCount64(),epoch=enemy_wounds::Epoch();
+    if(!epoch){SetLastError(saved);return direct();}
+    // A matching live network particle can satisfy the stock caller's handle contract.
+    Submission submission;
+    if(out&&who&&MatchedPeer(*active,now)){
+        std::lock_guard lock(gate);Particle previous{};
+        if(covered.Take({who,epoch},f,true,now,previous)&&LiveParticle(previous,group)){
+            *out=previous;++nativeMatches;SetLastError(saved);return out;
+        }
+        submission.ticket=inFlight.Start({who,epoch},f,false);
+    }
+    SetLastError(saved);auto* result=direct();const auto after=GetLastError();Particle h{};
+    if(result==out&&identity::Read(reinterpret_cast<Ptr>(out),h)&&LiveParticle(h,group))Witness(*active,who,f,h,now,epoch);
+    SetLastError(after);return result;
+}
+inline bool SubmitDecal(DecalFn stock,Ptr manager,Id group,Id mesh,Ptr frame,Ptr face,float scale,Ptr caller,Ptr stack){
+    const auto base=installed.load(std::memory_order_acquire);
+    if(!base||!group||!b::ResourceKey(mesh)||manager!=base+Decals)return false;
+    const auto now=GetTickCount64(),epoch=enemy_wounds::Epoch();
+    if(!epoch)return false;
+    const auto parent=Worker(base,caller,stack,now,epoch);
+    const auto* src=caller==base+0x1b64773?(parent.object?&parent.source:nullptr):active;
+    if(!src)return false;
+    const auto saved=GetLastError();
+    Fields f{};f.kind=Kind::WorldDecal;f.mesh=mesh;f.scale=scale;f.hasFace=face?1:0;
+    if(!Detached(base,frame)||(face&&!identity::Read(face,f.face))||!Observe(base,*src,group,frame,f))return false;
+    const auto body=identity::BodyOf(src->victim);
+    // A replay-created emitter's local collision would guess a landing. Only the
+    // originating player's accepted CPU projection is authoritative for this emitter.
+    if(parent.replayed&&body&&MatchedPeer(*src,now)){++suppressedChild;SetLastError(saved);return true;}
+    Submission submission;
+    if(body&&MatchedPeer(*src,now)){
+        std::lock_guard lock(gate);Particle ignored{};
+        if(covered.Take({body,epoch},f,true,now,ignored)){++nativeMatches;SetLastError(saved);return true;}
+        if(inFlight.Busy({body,epoch},f,true)){++nativeMatches;SetLastError(saved);return true;}
+        submission.ticket=inFlight.Start({body,epoch},f,false);
+    }
+    StampWitness w{};SetLastError(saved);CallStamp(stock,manager,f,frame,face,w);const auto after=GetLastError();
+    if(w.accepted){Witness(*src,body,f,{},now,epoch);if(parent.object)++workerStamps;}
+    SetLastError(after);return true;
+}
+inline bool Loaded(Ptr base,Id group){
+    using Find=Ptr(__fastcall*)(Ptr,Id);
+    Ptr dict{},entry{},resource{},data{};
+    __try{
+        return group&&identity::Read(base+Particles+0x70,dict)&&dict&&
+            (entry=reinterpret_cast<Find>(base+0x207e140)(dict,group))!=0&&
+            identity::Read(entry+0x78,resource)&&resource&&identity::Read(resource,data)&&data;
+    }__except(NR_FREEZE_FILTER(130, EXCEPTION_EXECUTE_HANDLER)){return false;}
+}
+inline bool Draw(Ptr base,Ptr victim,const Fields& f,Ptr authored,Particle& result){
+    using Parent=loc::detail::Parent;using Set=bool(__fastcall*)(Ptr,const Particle*,void*,int);
+    using Art=bool(__fastcall*)(Ptr,const Particle*,Ptr);
+    Pose root{};if(!ReadPose(base,victim+0x100,root))return false;
+    const Pose world=f.kind==Kind::Spray?World(root,{f.point,f.rotation}):Pose{f.point,f.rotation};
+    if(!b::Bounded(world.point,100000.f)||!b::Rotation(world.rotation)||Distance2(root.point,world.point)>24.f*24.f)return false;
+    alignas(16) native_join::Body pose{};
+    std::copy(world.point.begin(),world.point.end(),pose.v.begin());std::copy(world.rotation.begin(),world.rotation.end(),pose.v.begin()+4);
+    Parent parent{};Frame frame{};Particle empty{};Defaults defaults;auto params=PackParams(f);
+    __try{
+        if(reinterpret_cast<loc::detail::InitParent>(base+loc::ParentConstructor.rva)(&parent,nullptr)!=&parent||
+           reinterpret_cast<loc::detail::MakeFrame>(base+loc::FrameConstructor.rva)(&frame,&pose,&parent)!=&frame)return false;
+        if(f.kind==Kind::WorldDecal){
+            StampWitness w{};CallStamp(decal,base+Decals,f,reinterpret_cast<Ptr>(&frame),f.hasFace?reinterpret_cast<Ptr>(&f.face):0,w);
+            return w.accepted;
+        }
+        if(spawn(base+Particles,&result,&frame,f.group,&empty,&defaults,reinterpret_cast<const char*>(base+0x2db49c0),0x69f)!=&result||
+           !LiveParticle(result,f.group))return false;
+        if(authored)reinterpret_cast<Art>(base+0x1b5d4f0)(base+Particles,&result,authored);
+        if(f.hasParams)reinterpret_cast<Set>(base+0x1b5d2b0)(base+Particles,&result,params.data(),5);
+        return true;
+    }__except(NR_FREEZE_FILTER(130, EXCEPTION_EXECUTE_HANDLER)){return false;}
+}
+inline Decision Present(Ptr victim,const Fields& f){
+    const auto base=installed.load(std::memory_order_acquire);
+    if(!base||!b::Valid(f))return Decision::Refused;
+    Ptr authored{};if(!Approved(base,f,&authored))return Decision::Refused;
+    const auto body=identity::BodyOf(victim);
+    if(!body||identity::Resolve(body)!=victim)return Decision::Refused;
+    const auto now=GetTickCount64(),epoch=enemy_wounds::Epoch();if(!epoch)return Decision::Refused;
+    Particle h{};const CoveredActor key{body,epoch};
+    if(!Loaded(base,f.group))return Decision::Pending;
+    Submission submission;bool matched=false;
+    {std::lock_guard lock(gate);
+        matched=covered.Take(key,f,false,now,h);
+        if(!matched){
+            if(inFlight.Busy(key,f,false))return Decision::Pending;
+            submission.ticket=inFlight.Start(key,f,true);
+            if(!submission.ticket)return Decision::Pending;
+        }
+    }
+    if(matched){
+        if(f.kind==Kind::Spray&&LiveParticle(h,f.group))
+            Remember(h,f,{0,victim,0,f.material,f.effectClass,f.noMesh,true},body,true,now,epoch);
+        ++nativeMatches;return Decision::Presented;
+    }
+    if(identity::Resolve(body)!=victim||epoch!=enemy_wounds::Epoch())return Decision::Refused;
+    if(!Draw(base,victim,f,authored,h))return Decision::Refused;
+    {std::lock_guard lock(gate);covered.Add(key,f,true,now,h);}
+    if(f.kind==Kind::Spray){++netSprays;Remember(h,f,{0,victim,0,f.material,f.effectClass,f.noMesh,true},body,true,now,epoch);}
+    else ++netStamps;
+    return Decision::Presented;
+}
+inline void Install(Ptr base,DecalFn stock){
+    if(Ready()||!stock||!Verify(base))return;
+    if(MH_CreateHook(reinterpret_cast<void*>(base+SpawnRva),reinterpret_cast<void*>(&SpawnHook),
+                     reinterpret_cast<void**>(&spawn))!=MH_OK)return;
+    if(MH_CreateHook(reinterpret_cast<void*>(base+0x1b54570),reinterpret_cast<void*>(&StampHook),
+                     reinterpret_cast<void**>(&stamp))!=MH_OK){
+        MH_RemoveHook(reinterpret_cast<void*>(base+SpawnRva));spawn=nullptr;return;
+    }
+    decal=stock;installed.store(base,std::memory_order_release);
+}
+} // namespace standalone::enemy_wound_surface

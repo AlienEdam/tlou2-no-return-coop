@@ -4,8 +4,8 @@
 #include "player_shot_events.hpp"
 #include "equipment_observation.hpp"
 #include "tw_player_locator.hpp"
-#include "r21_enemy_evaluation_fiber.hpp"
-#include "r20_melee_audio.hpp"
+#include "enemy_evaluation_fiber.hpp"
+#include "melee_audio.hpp"
 #include <optional>
 
 namespace standalone::player_fire_twelve_weeks {

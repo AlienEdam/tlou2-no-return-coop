@@ -3,7 +3,7 @@
 #include <cstdint>
 #include "bullet_hit.hpp"
 #include "melee_hit.hpp"
-#include "../method6/src/online-multiplayer/world-sync/native-enemy-candidate-v15/runner_combat.hpp"
+#include "lib/method6/enemy/runner_combat.hpp"
 
 namespace standalone::hits {
 using Time=std::uint64_t;

@@ -1,5 +1,5 @@
 #pragma once
-#include "run-join/native-encounter-join/weapon_art_catalog.hpp"
+#include "lib/run-join/encounter-join/weapon_art_catalog.hpp"
 
 namespace standalone::equipment {
 inline constexpr std::uint64_t HealthKit=0xa4311670996f650aULL;
@@ -27,35 +27,51 @@ struct Model {
     std::uintptr_t local{},partner{},component{},inventory{},drawContext{},attachments{};
     bool operator==(const Model&)const=default;
 };
-enum class Result {Idle,Unsupported,Switching,Settling,Blocked,Loading,Granted,Drew,Holstered,Matched,Selected};
+enum class Result {Idle,Unsupported,Switching,Settling,Blocked,Loading,Granted,Drew,Holstered,Matched,Selected,Reattached};
 class Presenter {
     Model binding_{};
     Held target_{};
-    std::uint64_t changed_{},retry_{},artReady_{},unattached_{};
-    unsigned gives_{},requests_{};bool refreshed_{};
+    std::uint64_t changed_{},retry_{},artReady_{};
+    unsigned gives_{},requests_{};bool clearedForeign_{};
 public:
     void Reset(){*this={};}
-    template<class Natives> Result Step(const Model& model,Held target,Observation seen,std::uint64_t now,Natives& game){
+    template<class Natives> Result Step(const Model& model,Held target,Observation seen,std::uint64_t now,Natives& game,bool ownerLayout=false){
         if(!model.ticket||!target.Known()){Reset();return Result::Idle;}
         if(model!=binding_||target!=target_){
-            binding_=model;target_=target;changed_=now;retry_=artReady_=unattached_=0;gives_=requests_=0;refreshed_=false;
+            binding_=model;target_=target;changed_=now;retry_=artReady_=0;gives_=requests_=0;clearedForeign_=false;
         }
         // In retail, drawing the health kit starts a heal. Its use is owned by the actual player.
         if(target.id==HealthKit)return Result::Unsupported;
         if(!seen.valid||seen.switching)return Result::Switching;
-        if(seen.id==target.id&&(!target.id||seen.attached)){unattached_=0;requests_=0;refreshed_=false;return Result::Matched;}
+        if(seen.id==target.id&&(!target.id||seen.attached)){
+            requests_=0;clearedForeign_=false;
+            if(ownerLayout)retry_=0;
+            return Result::Matched;
+        }
         if(seen.id==target.id&&!seen.propLayout)return Result::Selected;
+        if(ownerLayout&&target.id&&seen.id&&seen.id!=target.id&&!clearedForeign_&&now>=retry_){
+            if(!game.Current())return Result::Blocked;
+            bool has{};
+            if(game.Art(target.id)&&game.Has(target.id,has)&&has){
+                const bool ok=game.SelectInstant(target.id);clearedForeign_=ok;retry_=now+(ok?150:100);
+                return ok?Result::Drew:Result::Blocked;
+            }
+            // The other player's previous gun must leave the hand while newly
+            // requested art is streaming. Never substitute the local player's gun.
+            const bool ok=game.SelectInstant(0);clearedForeign_=ok;retry_=now+100;
+            return ok?Result::Holstered:Result::Blocked;
+        }
         if(now<changed_||now-changed_<100||now<retry_)return Result::Settling;
         if(!game.Current())return Result::Blocked;
         if(seen.id==target.id){
-            // An appearance rebuild can retain the component ID and lose its mesh.
-            // Allow the engine to attach it before queuing a real holster/draw.
-            if(!unattached_)unattached_=now;
-            if(refreshed_||now-unattached_<750)return Result::Settling;
-        }else unattached_=0;
-        if(!target.id||seen.id==target.id){
-            const bool ok=game.Holster();
-            if(ok&&seen.id==target.id)refreshed_=true;
+            // A rebuilt or newly loaded mesh can lag its existing selected item.
+            // Repair the attachment and visibility without replaying an inventory action.
+            const bool ok=game.RepairHand(seen);
+            retry_=now+(ok?100:200);
+            return ok?Result::Reattached:Result::Blocked;
+        }
+        if(!target.id){
+            const bool ok=game.SelectInstant(0);
             retry_=now+(ok?(++requests_>=3?3000:500):250);
             return ok?Result::Holstered:Result::Blocked;
         }
@@ -69,10 +85,10 @@ public:
             if(now-artReady_<1000){retry_=now+100;return Result::Loading;}
             const bool ok=game.Give(target.id);
             if(ok)++gives_;
-            retry_=now+(ok?1000:250);
+            retry_=now+(ok?(ownerLayout?50:1000):250);
             return ok?Result::Granted:Result::Blocked;
         }
-        const bool ok=game.Draw(target.id);
+        const bool ok=game.SelectInstant(target.id);
         retry_=now+(ok?(++requests_>=3?3000:500):250);
         return ok?Result::Drew:Result::Blocked;
     }

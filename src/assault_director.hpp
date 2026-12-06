@@ -1,6 +1,7 @@
 #pragma once
 #include "assault_waves.hpp"
-#include "run-join/native-encounter-join/enemy_core.hpp"
+#include "wave_test.hpp"
+#include "lib/run-join/encounter-join/enemy_core.hpp"
 #include <atomic>
 #include <bit>
 #include <cstring>
@@ -43,11 +44,12 @@ struct Members {
 struct Wave {
     Scope scope{}; Id map{},serial{}; unsigned ordinal{}; Phase phase{};
     Members members{},outstanding{}; bool sealed{};
+    wave_test::Counts test{};
     bool operator==(const Wave&)const=default;
 };
 constexpr unsigned PayloadSize=84;
 using Payload=std::array<std::uint8_t,PayloadSize>;
-inline bool Marker(std::span<const std::uint8_t> b){return b.size()>=4 && !std::memcmp(b.data(),"NAW1",4);}
+inline bool Marker(std::span<const std::uint8_t> b){return b.size()>=4 && (!std::memcmp(b.data(),"NAW1",4)||!std::memcmp(b.data(),"NAW2",4));}
 inline Payload Encode(const Wave& w){
     Payload packet{};unsigned at{};
     auto put=[&](Id v,unsigned bytes){for(unsigned i=0;i<bytes;++i)packet[at++]=static_cast<std::uint8_t>(v>>(8*i));};
@@ -59,7 +61,7 @@ inline Payload Encode(const Wave& w){
     return packet;
 }
 inline bool Decode(std::span<const std::uint8_t> bytes,Wave& out){
-    if(bytes.size()!=PayloadSize || !Marker(bytes))return false;
+    if(bytes.size()!=PayloadSize || !Marker(bytes) || bytes[3]!='1')return false;
     unsigned at=4;
     auto get=[&](unsigned count){Id v{};for(unsigned i=0;i<count;++i)v|=Id{bytes[at++]}<<(8*i);return v;};
     Wave w{};w.ordinal=static_cast<unsigned>(get(2));w.phase=static_cast<Phase>(get(1));auto sealed=get(1);
@@ -216,11 +218,19 @@ public:
                 w.outstanding.Set(i+1,false);Changed(w);break;}
         }
     }
-    template<class Verify> bool ReceivePacket(std::span<const std::uint8_t> bytes,Scope scope,bool guest,bool capable,Verify verify,Wave* accepted=nullptr,bool legacyGrowth=false){
-        if(!guest||!capable||!scope||bytes.size()!=PayloadSize+32)return false;
-        const auto data=bytes.first(PayloadSize);
+    template<class Verify> bool ReceivePacket(std::span<const std::uint8_t> bytes,Scope scope,bool guest,bool capable,Verify verify,Wave* accepted=nullptr,bool legacyGrowth=false,bool testCapable=false){
+        if(!guest||!capable||!scope||!Marker(bytes))return false;
+        const bool typed=bytes[3]=='2';
+        if((typed&&!testCapable)||bytes.size()!=PayloadSize+32+(typed?wave_test::Counts{}.size():0))return false;
+        const auto data=bytes.first(bytes.size()-32);
+        if(!verify(data,bytes.last(32)))return false;
+        Payload body{};std::copy_n(data.begin(),body.size(),body.begin());body[3]='1';
         Wave w{};
-        if(!verify(data,bytes.last(32))||!Decode(data,w)||w.scope!=scope)return false;
+        if(!Decode(body,w)||w.scope!=scope)return false;
+        if(typed){
+            std::copy_n(data.begin()+body.size(),w.test.size(),w.test.begin());
+            if(!wave_test::Valid(w.test)||w.ordinal!=1)return false;
+        }
         Negotiate(scope);if(!Receive(w,scope,legacyGrowth))return false;
         if(accepted)*accepted=w;
         return true;
@@ -230,7 +240,7 @@ public:
                                   !incoming.ordinal||incoming.ordinal>Limit)return false;
         auto& w=waves_[incoming.ordinal-1];
         if(incoming.serial<=w.serial)return incoming.serial<w.serial||w==incoming;
-        if(w.serial&&(incoming.phase<w.phase||!incoming.members.Contains(w.members)||
+        if(w.serial&&(incoming.test!=w.test||incoming.phase<w.phase||!incoming.members.Contains(w.members)||
            (w.sealed&&(!incoming.sealed||(!legacyGrowth&&incoming.members!=w.members)))||
            ((incoming.outstanding.words[0]&w.members.words[0]&~w.outstanding.words[0])||
             (incoming.outstanding.words[1]&w.members.words[1]&~w.outstanding.words[1]))))return false;
@@ -245,9 +255,18 @@ public:
         }
         return {};
     }
-    template<class Sign,class Transmit> bool SendPacket(Scope scope,Id now,Sign sign,Transmit transmit){
+    template<class Sign,class Transmit> bool SendPacket(Scope scope,Id now,Sign sign,Transmit transmit,bool testCapable=false){
         const auto w=Send(scope,now);if(!w)return false;
-        const auto data=Encode(*w);const auto mac=sign(data);
+        const auto data=Encode(*w);
+        const auto setting=testCapable&&w->ordinal==1?wave_test::ForScope(scope):wave_test::Counts{};
+        if(setting!=wave_test::Counts{}){
+            std::array<std::uint8_t,PayloadSize+5+32> packet{};
+            std::copy(data.begin(),data.end(),packet.begin());packet[3]='2';
+            std::copy(setting.begin(),setting.end(),packet.begin()+PayloadSize);
+            const auto mac=sign(std::span<const std::uint8_t>(packet).first(PayloadSize+5));
+            std::copy(mac.begin(),mac.end(),packet.begin()+PayloadSize+5);return transmit(std::span<const std::uint8_t>(packet));
+        }
+        const auto mac=sign(data);
         std::array<std::uint8_t,PayloadSize+32> packet{};
         std::copy(data.begin(),data.end(),packet.begin());std::copy(mac.begin(),mac.end(),packet.begin()+data.size());
         return transmit(std::span<const std::uint8_t>(packet));

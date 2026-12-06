@@ -219,11 +219,11 @@ def check(file, emit=False):
     if emit: path.write_text(content,encoding="utf-8")
     if path.read_text(encoding="utf-8")!=content: raise ValueError("standalone bindings differ")
     count=0
-    stock=(ROOT/"src/native-join-run/pins.hpp").read_text()
+    stock=(ROOT/"src/lib/join-run/pins.hpp").read_text()
     for at,length,h in re.findall(r"Module::Game,(0x[0-9a-f]+),(\d+),(0x[0-9a-f]+)ULL",stock):
         assert fnv(read(int(at,16),int(length)))==int(h,16)
         count+=1
-    for at,length,h in re.findall(r"Range \w+\{(0x[0-9a-f]+),(0x[0-9a-f]+),(0x[0-9a-f]+)ULL", (ROOT/"src/run-join/native-run-settings/pins.hpp").read_text()):
+    for at,length,h in re.findall(r"Range \w+\{(0x[0-9a-f]+),(0x[0-9a-f]+),(0x[0-9a-f]+)ULL", (ROOT/"src/lib/run-join/run-settings/pins.hpp").read_text()):
         assert fnv(read(int(at,16),int(length,16)))==int(h,16)
         count+=1
     # Compare the real pending-to-active copy instructions, including the two

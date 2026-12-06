@@ -131,11 +131,22 @@ public:
         if(!s.birth.slot){s.birth=birth;s.firstBirth=host_?0:now;Match();}
         s.terminal|=terminal;
     }
-    Pick Next(Scope scope,unsigned wave,const std::optional<assault_director::Wave>& state,bool enterNative=false){
+    unsigned TestRecipeCount(const assault_director::Wave& w,Id recipe)const{
+        std::lock_guard g(lock_);unsigned count{};
+        if(!recipe||host_||scope_!=w.scope||w.ordinal!=1||!w.sealed||w.phase!=assault_director::Phase::Active)return 0;
+        for(unsigned n=1;n<=w.outstanding.Last();++n){
+            const auto& slot=slots_[n-1];
+            if(w.outstanding.Has(n)&&slot.wave==1&&slot.birth.slot==n&&!slot.terminal&&slot.birth.spawner==recipe)++count;
+        }
+        return count;
+    }
+    Pick Next(Scope scope,unsigned wave,const std::optional<assault_director::Wave>& state,bool enterNative=false,Id requiredRecipe=0){
         std::lock_guard g(lock_);if(!scope||scope_!=scope||host_||!wave)return {};
         if(state&&state->phase>=assault_director::Phase::Recovery)return {0,{},true};
         for(unsigned n=1;n<=Capacity;++n){
             auto& s=slots_[n-1];
+            if(requiredRecipe&&(!state||!state->sealed||state->scope!=scope||state->ordinal!=wave||
+                state->phase!=assault_director::Phase::Active||!state->outstanding.Has(n)||s.birth.spawner!=requiredRecipe))continue;
             if(s.wave!=wave||s.ordinary||s.terminal||s.nativeMiss||s.repairAttempt||s.constructing||Owner(n))continue;
             bool promised=false;
             for(unsigned i=0;i<count_;++i)if(originals_[i].wave==wave&&!originals_[i].slot&&originals_[i].hint==n)promised=true;

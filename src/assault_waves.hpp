@@ -1,5 +1,5 @@
 #pragma once
-#include "run-join/native-encounter-start/start_core.hpp"
+#include "lib/run-join/encounter-start/start_core.hpp"
 #include "wave_spawns.hpp"
 #include <sstream>
 
@@ -41,12 +41,23 @@ template<class Read> Id CurrentEvent(Id fiber,Read read){
     if(!Address(process,0x230)||!read(process+0x94,actual))return 0;
     return actual==expected?process+0x100:fallback;
 }
-template<class Read> Id DeathVictim(Id fiber,Read read){
+struct DeathActors {Id victim{},killer{};};
+template<class Read> DeathActors CurrentDeath(Id fiber,Read read,bool readKiller){
     const Id event=CurrentEvent(fiber,read);
     Id name{};std::int16_t count{};encounter_start::Box victim{};
     if(!Address(event,0x130)||!read(event,name)||name!=NpcDied||!read(event+0x128,count)||
-       count<1||count>16||!read(event+0x28,victim)||victim.tag!=7||!victim.payload)return 0;
-    return CurrentEvent(fiber,read)==event?victim.payload:0;
+       count<1||count>16||!read(event+0x28,victim)||victim.tag!=7||!victim.payload)return {};
+    DeathActors actors{victim.payload};
+    if(readKiller&&count>=2){
+        // Retail's brute and meatshield challenges compare event-arg-symbol(1) to player.
+        std::array<encounter_start::Box,2> args{};
+        if(read(event+0x28,args)&&args[0].tag==7&&args[0].payload==victim.payload&&args[1].tag==7)
+            actors.killer=args[1].payload;
+    }
+    return CurrentEvent(fiber,read)==event?actors:DeathActors{};
+}
+template<class Read> Id DeathVictim(Id fiber,Read read){
+    return CurrentDeath(fiber,read,false).victim;
 }
 enum class Kind { None,Start,Ordinal,Opening,Population,End };
 struct Event {

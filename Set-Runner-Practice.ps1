@@ -5,7 +5,7 @@ param(
 $ErrorActionPreference='Stop'
 $game=(Resolve-Path -LiteralPath $GameDirectory).ProviderPath
 $manifest=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'MANIFEST.json') -Raw | ConvertFrom-Json
-if($manifest.version -ne 'standalone-r215'){throw 'Use the r215 package.'}
+if($manifest.version -ne 'standalone-r266'){throw 'Use the r266 package.'}
 $plugin=Join-Path $game 'NoReturnStandalone.asi'
 try{$guard=[IO.File]::Open((Join-Path $game 'tlou-ii.exe'),'Open','ReadWrite','None')}
 catch{throw 'Close the game on the selected PC before changing the practice profile.'}

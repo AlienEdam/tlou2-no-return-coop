@@ -1,5 +1,5 @@
 #pragma once
-#include "run-join/native-encounter-start/start_core.hpp"
+#include "lib/run-join/encounter-start/start_core.hpp"
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -11,11 +11,12 @@ using Id=std::uint64_t;
 using encounter_start::Sid;
 enum class Event : unsigned { Encounter, DirectorSuccess, Complete, Credited, PlayerDied, ObjectiveFailed,
     RunFailed, Abandoned, Score, Statistics, PostFlow, Retirement, Removed, Hideout, Returned,
-    CompleteBanner, FailedBanner, FirstReturnBanner, Count };
+    CompleteBanner, FailedBanner, FirstReturnBanner, NpcDied, Count };
 inline constexpr std::array Names{"encounter", "assault success", "encounter complete", "credited encounter",
     "player died", "player encounter failed", "run failed", "run abandoned", "encounter score",
     "statistics page", "post flow complete", "partner retirement", "partner removed", "hideout entry",
-    "returned partner", "complete banner", "failed banner", "first return banner"};
+    "returned partner", "complete banner", "failed banner", "first return banner", "npc died"};
+static_assert(Names.size()==static_cast<std::size_t>(Event::Count));
 inline Event Message(Id sid){
     switch(sid){
     case Sid("encounter-complete"):return Event::Complete;
@@ -26,6 +27,8 @@ inline Event Message(Id sid){
     case Sid("rogue-run-abandoned"):return Event::Abandoned;
     case Sid("post-flow-complete"):return Event::PostFlow;
     case Sid("started-animating-post-scores"):return Event::Statistics;
+    // r219: the retail death event the buddy check reads, if it passes this hook.
+    case Sid("npc-died"):return Event::NpcDied;
     default:return Event::Count;
     }
 }
@@ -67,6 +70,17 @@ class Journal {
     }
 public:
     Id Active()const{return active_.load(std::memory_order_acquire);}
+    // The encounter producer is suspended on disconnect. Its last *local*
+    // failed result still belongs to this attempt until a new encounter begins.
+    bool FailedScoreTicket(Id token,Id ticket,bool scoreStarted)const{
+        if(!token||!ticket)return false;
+        std::lock_guard guard(mutex_);
+        if(token!=count_)return false;
+        const auto& saved=records_[(token-1)%records_.size()];
+        return saved.ticket==ticket&&saved.points[static_cast<unsigned>(Event::RunFailed)].count&&
+               (scoreStarted||saved.points[static_cast<unsigned>(Event::Statistics)].count)&&
+               !saved.points[static_cast<unsigned>(Event::PostFlow)].count;
+    }
     void Suspend(){active_.store(0,std::memory_order_release);}
     void Begin(Id ticket,Id seq,Id map,const Sample& start){
         if(!ticket||!seq||!map)return;

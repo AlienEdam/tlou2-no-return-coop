@@ -70,8 +70,17 @@ inline unsigned PublishWaveBirth(const encounter_join::EnemyBook::SpawnReservati
     if(readBack)std::copy_n(initial.position.begin(),3,observed.begin());
     if((placement.captured||placement.applied)&&placement.result==actor){birth.point=placement.point;birth.hasPoint=true;}
     else if(readBack){birth.point=observed;birth.hasPoint=true;}
+    // Freeze the actual host frame together with the birth identity on the first send and every retransmission.
+    if(r97_melee::playerDodges.SupportsBirthTransform(scopeVersion.load())){
+        if(readBack&&wave_spawns::BirthRotation(initial.rotation)){
+            birth.point=observed;birth.hasPoint=true;birth.rotation=initial.rotation;
+        }else if(birth.hasPoint&&wave_spawns::BirthRotation(placement.rotation)){
+            birth.rotation=placement.rotation;
+        }
+    }
     const auto body=WaveBody(actor);
     const auto signature=body.id==id?WaveSignature(body):wave_spawns::Signature{};
+    if(signature)infected_archetype::registry.Observe(scopeVersion.load(),birth.spawner,signature.archetype);
     unsigned slot{};
     const auto now=GetTickCount64();
     if(waveOrders.Publish(scope,birth,readBack?&observed:nullptr,placement.applied&&placement.result==actor,signature,!signature&&WaveClass(actor)!=0,&slot)){
@@ -173,11 +182,31 @@ inline wave_spawns::Choice DirectorChoice(wave_spawns::Scope s,unsigned after=0)
     while(members&&choice&&!members->Has(choice.birth.slot))choice=waveOrders.Peek(s,choice.birth.slot);
     return choice;
 }
+inline bool TestConstructorAllowed(Game& game,wave_spawns::Scope scope,std::uint64_t recipe,bool signedChoice){
+    const auto state=assault_director::director.Current(scope);
+    if(!state||state->ordinal!=1)return true;
+    std::size_t type{};
+    {
+        std::lock_guard lock(wave_test::mutex);
+        const auto& s=wave_test::selection;
+        if(state->test==wave_test::Counts{}&&(s.scope!=scope||s.effective==wave_test::Counts{}))return true;
+        if(!signedChoice||!recipe||s.scope!=scope||!s.finished)return false;
+        type=std::find(s.recipes.begin(),s.recipes.end(),recipe)-s.recipes.begin();
+    }
+    if(type>=wave_test::Names.size())return false;
+    const auto proof=RosterResidency(game,type,recipe);
+    if(proof!=wave_roster::Proof::Ready){
+        std::lock_guard lock(wave_test::mutex);auto& s=wave_test::selection;
+        if(s.scope==scope){s.birthRefused[type]++;s.refusal[type]=proof;}
+        return false;
+    }
+    return assault_director::director.Ordinal(scope)==1;
+}
 inline std::uint64_t* GuestDirectorWave(Game& game,Native original,std::uint64_t* out,std::uint64_t count,
         const std::array<std::uint64_t,5>& stock,const nr_enemy::Link& link,unsigned ordinal){
     const auto scope=WaveScope(link);
     const auto state=assault_director::director.Current(scope);
-    const auto pick=waveMembers.Next(scope,ordinal,state,true);
+    const auto pick=waveMembers.Next(scope,ordinal,state,true,state&&state->test!=wave_test::Counts{}?stock[0]:0);
     if(pick.exhausted){*out=0;return out;}
     // A VM/native call can re-enter on the same thread under the recursive spawn lock.
     struct FinishCall {
@@ -186,8 +215,9 @@ inline std::uint64_t* GuestDirectorWave(Game& game,Native original,std::uint64_t
     } finish{scope,ordinal,pick};
     const auto& birth=pick.choice.birth;
     auto args=birth.slot?wave_spawns::ConstructorArgs(stock,birth):stock;
+    if(!TestConstructorAllowed(game,scope,args[0],birth.slot!=0)){*out=0;return out;}
     wave_spawns::Placement placement{};placement.spawner=args[0];
-    if(birth.hasPoint){placement.impose=true;placement.point=birth.point;}
+    if(birth.hasPoint){placement.impose=true;placement.point=birth.point;placement.rotation=birth.rotation;}
     const auto key=birth.slot?WaveKey(scope,birth):encounter_join::EnemyBook::SpawnReservation{};
     r97_look::Spawn look;r97_look::Begin(look,LookKey(key,link,scopeVersion.load()),&placement);
     auto* result=r97_look::Call(&look,original,out,count,args.data(),game.context);
@@ -196,9 +226,16 @@ inline std::uint64_t* GuestDirectorWave(Game& game,Native original,std::uint64_t
     if(!body.actor)waveMembers.NativeMiss(scope,ordinal,pick.slot,now);
     if(body.actor&&SameWave(scope,false)){
         const auto* point=(placement.captured||placement.applied)&&placement.result==body.actor?&placement.point:nullptr;
+        if(birth.slot&&body&&SameWaveBody(body)){
+            nr_enemy::pose::NativePose pose{};wave_spawns::Point actual{};
+            const bool read=enemy_animation::ReadRoot(body.actor,pose);
+            if(read)std::copy_n(pose.position.begin(),3,actual.begin());
+            waveOrders.DirectorConstructor(scope,birth,body,placement.applied&&placement.result==body.actor,read?&actual:nullptr);
+        }
         waveMembers.Returned(scope,ordinal,pick.slot,args[0],body,now,point);
         waveMembers.Service(scope,book,now,&waveOrders);
         registered=key.run&&book.SpawnRecorded(key,body.id);
+        if(registered)PlaceSignedBirth(game,scope,birth,body,now);
         assault_director::director.LocalMember(scope,body);
     }
     r97_look::Commit(look,registered,registered?body.id:0,body.actor!=0);
@@ -234,6 +271,7 @@ inline std::uint64_t* GuestWave(Game& game,Native original,std::uint64_t* out,st
                 const bool ended=book.WaveTerminal(key,choice.body.id,false);
                 if(!ended&&SameWaveBody(choice.body)&&book.SpawnRecorded(key,choice.body.id)&&
                    waveOrders.Finish(s,choice.birth,choice.body,Use::Natural,stock[0])){
+                    PlaceSignedBirth(game,s,choice.birth,choice.body,game.Tick());
                     *out=choice.body.actor;++adopted;return out;
                 }
                 waveOrders.Unavailable(s,choice,ended);
@@ -259,8 +297,9 @@ inline std::uint64_t* GuestWave(Game& game,Native original,std::uint64_t* out,st
     if(choice&&waveOrders.ReserveExact(s,choice.birth)){*out=0;return out;}
     if(choice&&choice.body){*out=0;return out;}
     auto args=choice?wave_spawns::ConstructorArgs(stock,choice.birth):stock;
+    if(!TestConstructorAllowed(game,s,args[0],bool(choice))){*out=0;return out;}
     wave_spawns::Placement placement{};placement.spawner=args[0];
-    if(choice&&choice.birth.hasPoint){placement.impose=true;placement.point=choice.birth.point;}
+    if(choice&&choice.birth.hasPoint){placement.impose=true;placement.point=choice.birth.point;placement.rotation=choice.birth.rotation;}
     r97_look::Spawn look;r97_look::Begin(look,LookKey(key,link,version),&placement);
     std::uint64_t* result{};
     if(repair){
@@ -287,7 +326,8 @@ inline std::uint64_t* GuestWave(Game& game,Native original,std::uint64_t* out,st
             if(recorded){
                 if(repair)++repaired;
                 // For an already moving backfill or a constructor without an explicit frame, retain r39's live placement.
-                if(repair||!prePlaced){r15_context::Scope allow;if(allow)PlaceNewWave(game,key,body.id);}
+                if(choice.birth.hasPoint)PlaceSignedBirth(game,s,choice.birth,body,game.Tick());
+                else if(repair||!prePlaced){r15_context::Scope allow;if(allow)PlaceNewWave(game,key,body.id);}
             }else{
                 if(!book.Local(body.id).key)waveOrders.RetireUnassigned(s,body,args[0],game.Tick());
                 *result=0;
@@ -349,10 +389,11 @@ inline bool FirstDirectorBody(Game& game,const nr_enemy::Link& link,wave_spawns:
     const auto original=originalSpawn.load();
     const auto key=WaveKey(s,birth);
     if(!point||!original||!key.run||(!birth.hasPoint&&(!birth.location||!game.Locator(birth.location))))return false;
-    // The constructor receives the host's current point. There is no post-spawn move.
+    // A delayed repair starts with the host's current point. Verify the complete live frame after registration.
     const std::array<std::uint64_t,5> args{birth.spawner,birth.location,0,0,1};
     wave_spawns::Placement placement{};placement.spawner=birth.spawner;placement.impose=true;placement.point=*point;
     const auto latest=director.Current(s);
+    if(!TestConstructorAllowed(game,s,birth.spawner,true))return false;
     if(!latest||!SameWave(s,false)||!director.GuestEnabled(s)||!waveMembers.BeginFirstBody(*latest,birth,book,game.Tick()))return false;
     r97_look::Spawn look;r97_look::Begin(look,LookKey(key,link,scopeVersion.load()),&placement);
     std::uint64_t out[2]{};
@@ -364,6 +405,7 @@ inline bool FirstDirectorBody(Game& game,const nr_enemy::Link& link,wave_spawns:
             director.LocalMember(s,body,latest->ordinal);
             waveMembers.Service(s,book,at,&waveOrders);
             recorded=body.id&&book.SpawnRecorded(key,body.id);++repaired;
+            if(recorded)PlaceSignedBirth(game,s,birth,body,at);
         }
     }
     r97_look::Commit(look,recorded,recorded?body.id:0,body.actor!=0);

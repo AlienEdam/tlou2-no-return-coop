@@ -17,7 +17,7 @@ inline bool ScopedSource(const nr_enemy::Sample& sample,const nr_enemy::Link& li
         sample.age+now-sample.received<=maximumAge&&nr_enemy::Valid(sample.pose);
 }
 inline bool Source(const nr_enemy::Sample& sample,const nr_enemy::Link& link,const nr_enemy::Key& key,Clock now){
-    return key.spawner==runner_swing::Spawner&&ScopedSource(sample,link,key,now,150);
+    return infected_archetype::Runner(key.spawner)&&ScopedSource(sample,link,key,now,150);
 }
 // Local uptime immediately before and after the network read distinguishes a
 // new pose from a sample that predates this binding or the current game frame.
@@ -28,7 +28,7 @@ struct MotionRead {
         return sample&&at>=bindingAt&&now>=at&&ScopedSource(*sample,link,key,now,maximumAge);
     }
     bool Current(const nr_enemy::Link& link,const nr_enemy::Key& key,Clock now)const{
-        return key.spawner==runner_swing::Spawner&&CurrentInEncounter(link,key,now,150);
+        return infected_archetype::Runner(key.spawner)&&CurrentInEncounter(link,key,now,150);
     }
 };
 inline Pose ToPose(const nr_enemy::Pose& p){return {{p.position[0],p.position[1],p.position[2],1},p.rotation};}
@@ -80,7 +80,7 @@ struct Follow {
                Clock version,Clock frame,Clock now,const std::optional<nr_enemy::Sample>& sample,
                Observe observe,Write write,Clock frameStart=0,Clock bindingAt=0){
         Step result{};
-        if(!version||link.host||!link.Fresh(now)||!v.key||v.key.spawner!=runner_swing::Spawner||
+        if(!version||link.host||!link.Fresh(now)||!v.key||!infected_archetype::Runner(v.key.spawner)||
            v.key.run!=link.run||v.key.encounter!=link.encounter||!v.paired||!v.alive||!v.peerAlive||
            v.friendly||!v.peerId||!b||b.id!=v.key.id||!frame||!now)return result;
         const bool changed=scope!=version||key!=v.key||body!=b||peer!=v.peerId||

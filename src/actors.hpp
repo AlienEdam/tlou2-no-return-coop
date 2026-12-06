@@ -1,16 +1,18 @@
 #pragma once
-#include "native-join-run/assets.hpp"
-#include "native-join-run/body.hpp"
+#include "lib/join-run/assets.hpp"
+#include "lib/join-run/body.hpp"
 #include "animation_native.hpp"
 #include "equipment_native.hpp"
+#include "partner_flashlight_native.hpp"
 #include "encounter_departure.hpp"
+#include "failed_board_game.hpp"
 #include "encounter_outcome_native.hpp"
 #include "encounter_wait.hpp"
 #include "local_hud.hpp"
 #include "partner_navigation.hpp"
 #include "partner_wait.hpp"
 #include "body_read.hpp"
-#include "../method6/src/online-multiplayer/world-sync/native-enemy-candidate-v15/infected_clip_banks.hpp"
+#include "lib/method6/enemy/infected_clip_banks.hpp"
 
 namespace standalone::actors {
 using namespace native_join;
@@ -30,6 +32,9 @@ inline thread_local bool spawningPartner{};
 inline std::atomic<std::uintptr_t> registeringActor{};
 inline std::atomic<std::uintptr_t> cameraPartner{};
 inline std::atomic<bool> departing{};
+// r219: the encounter start whose statistics page has begun (see ReturningFromEncounter).
+inline std::atomic<std::uint32_t> leavingEncounter{};
+inline std::atomic<unsigned> returnReleases{};
 inline std::atomic_flag updating=ATOMIC_FLAG_INIT;
 inline std::atomic<std::uint64_t> scripts{};
 inline std::atomic<unsigned> travelRebinds{},engineReleases{};
@@ -62,6 +67,7 @@ inline bool BodyOf(Handle h,Body& body) {
     return ValidBody(body);
 }
 inline void ForgetOwned() {
+    partner_flashlight::Reset();
     if(owned.slot)encounter_outcome::Observe(encounter_outcome::Event::Removed,encounterStart.load(),owned.slot,owned.generation);
     animation::Bind({});registeringActor=0;cameraPartner=0;
     owned={};ownerLife={};ownedPlace={};ownedTicket=ownedLook=0;retiring=false;shared.actorPresent=false;
@@ -72,6 +78,7 @@ inline bool SeatAvailable() {
         GenerationGone(seat,[](auto at,auto& v){return native::Read(at,v);});
 }
 inline void RemoveOwned() {
+    partner_flashlight::Reset();
     animation::Bind({});
     if(!owned.slot)return;
     registeringActor=0;
@@ -127,6 +134,8 @@ inline void PublishScene(std::uint64_t now) {
     } else shared.transitionSince=0;
     if(scene!=Scene::Encounter && scene!=Scene::Hub){
         shared.local.place={};shared.local.bodyReady=false;shared.local.held={};shared.local.heldAt=0;
+        shared.local.inventory={};shared.local.inventoryAt=0;
+        shared.local.flashlight={};shared.local.flashlightAt=0;
     }
     shared.local.scene=reported;shared.local.hub=hub;
 }
@@ -138,23 +147,37 @@ inline void Frame(std::uint64_t now,void* vm) {
     const auto local=native::Resolve(owner);
     std::uint64_t look{};std::uint32_t character{};
     if(local)native::Read(local+0x180,look);
-    native::Read(native::game+0x4162d0c,character);
+    const bool characterRead=native::Read(native::game+0x4162d0c,character)&&character<equipment::StartingWeapons.size();
     Body body{};const bool hasBody=place.node&&place.sub&&BodyOf(owner,body);
-    const auto sample=shared.actorAllowed&&hasBody&&!departing&&nr::FindLook(look)?
-        equipment::Capture(owner,look,place,now):equipment::Sample{};
-    Presence other;std::uint64_t ticket{},received{};bool paired{},boards{};
+    const auto sample=shared.actorAllowed&&characterRead&&hasBody&&!departing&&nr::FindLook(look)?
+        equipment::Capture(owner,look,character,place,now):equipment::Sample{};
+    const auto light=partner_flashlight::Capture(shared.actorAllowed&&hasBody&&!departing?owner:Handle{},place,now,vm);
+    Presence other;std::uint64_t ticket{},received{},disconnectedGuest{};bool paired{},boards{},authenticated{};
     bool hereBoard{},peerBoard{},boardEqual{},rulesEqual{};
     {
         std::lock_guard lock(shared.mutex);
         auto& here=shared.local;
-        here.character=character<=11?character:0;here.look=PublishedLook(look,shared.selectedLook,here.look,shared.flow.ActorAllowed());
+        if((!hasBody||!characterRead)&&shared.selectionValid)here.character=shared.selectedCharacter;
+        else if(characterRead)here.character=character;
+        here.look=PublishedLook(look,shared.selectedLook,here.look,shared.flow.ActorAllowed());
         here.spawned=shared.actorPresent;here.place=place;here.body=body;here.bodyReady=hasBody&&!departing;
         here.held=sample.held;here.heldAt=sample.at;
+        here.carry=sample.carry;here.carryAt=sample.carryAt;
+        here.inventory=sample.inventory;here.inventoryAt=sample.inventoryAt;
+        here.flashlight=light.state;here.flashlightAt=light.at;
         other=shared.other;received=shared.otherAt;ticket=shared.flow.Attempt();
         hereBoard=here.boardKnown;peerBoard=other.boardKnown;boardEqual=here.board==other.board;
         rulesEqual=here.rules&&here.rules==other.rules;
         paired=shared.actorAllowed;boards=hereBoard&&peerBoard&&boardEqual&&rulesEqual;
+        authenticated=shared.flow.Paired()&&shared.peerFresh&&shared.sessionPresent&&!shared.resetPending&&!shared.leavePending;
+        if(failed_board::lifetime.Active())
+            disconnectedGuest=failed_board::DisconnectedGuestAttempt(shared.flow,shared.sessionPresent,shared.peerFresh,shared.modalOpen);
     }
+    // The peer can advertise a character before either partner actor exists. Only
+    // request packages here. Equipment mutations require the actual owner inventory.
+    const bool preloadPeer=authenticated&&received&&now>=received&&now-received<=1000&&nr::FindLook(other.look);
+    const bool actualLoadout=now<other.inventoryUntil&&SamePlace(scene,place,other.scene,other.place);
+    equipment::Preload(preloadPeer?ticket:0,other.character,actualLoadout?&other.inventory:nullptr,now);
     hud::Track((paired||owned.slot)&&local&&(scene==Scene::Hub||scene==Scene::Encounter)?owner:Handle{});
     // The actor update lock serializes these scene and seat transitions.
     static Place previousEncounter{};
@@ -175,7 +198,7 @@ inline void Frame(std::uint64_t now,void* vm) {
             inHideout=true;
         }
         const auto seat=native::Seat(1);
-        if(seat.slot&&seat!=returned&&seat==owned&&!retiring){
+        if(!failed_board::lifetime.Active()&&seat.slot&&seat!=returned&&seat==owned&&!retiring){
             const auto token=encounter_outcome::journal.Active();
             const auto arrival=encounter_outcome::Snapshot(encounterStart.load());
             if(arrival.partner.id&&arrival.partner.dead>=0&&arrival.partner.handle==seat.slot&&arrival.partner.generation==seat.generation){
@@ -187,10 +210,16 @@ inline void Frame(std::uint64_t now,void* vm) {
         if(!retiring)++engineReleases;
         ForgetOwned();
     }
+    if(failed_board::Hold(vm,scene,encounter_outcome::journal.Active(),now,disconnectedGuest)){
+        partner_flashlight::Reset();
+        animation::Bind({});return;
+    }
     const bool peerLook=nr::FindLook(other.look)!=nullptr,fresh=received&&now>=received&&now-received<=1000;
     const bool samePlace=SamePlace(scene,place,other.scene,other.place),paused=native::Paused();
     const bool present=local&&hasBody&&boards&&peerLook&&fresh&&other.bodyReady&&samePlace&&!paused;
-    if(paired&&!owned.slot&&!departing) {
+    const bool returning=ReturningFromEncounter(scene==Scene::Encounter,place.start,leavingEncounter.load())||
+                         CarriedIntoHub(scene==Scene::Hub,owned.slot!=0,ownedPlace.start);
+    if(paired&&!owned.slot&&!departing&&!returning) {
         partner_wait::Inputs in{};
         in.local=local!=0;in.place=place.node&&place.sub;in.body=hasBody;in.hereBoard=hereBoard;in.peerBoard=peerBoard;
         in.boardEqual=boardEqual;in.rulesEqual=rulesEqual;in.peerLook=peerLook;in.fresh=fresh;in.peerBody=other.bodyReady;
@@ -198,9 +227,9 @@ inline void Frame(std::uint64_t now,void* vm) {
         in.startEqual=place.start==other.place.start;in.samePlace=samePlace;in.paused=paused;
         partner_wait::counters.Record(partner_wait::Missing(in),static_cast<unsigned>(scene),static_cast<unsigned>(other.scene));
     }
-    switch(PlanPartner(owned.slot!=0,paired,ownedTicket==ticket,departing,retiring,present,ownedLook==other.look)){
-        case PartnerAction::Hold:animation::Bind({});return;
-        case PartnerAction::Release:RemoveOwned();return;
+    switch(PlanPartner(owned.slot!=0,paired,ownedTicket==ticket,departing||returning,retiring,present,ownedLook==other.look)){
+        case PartnerAction::Hold:partner_flashlight::Reset();animation::Bind({});return;
+        case PartnerAction::Release:if(returning&&!retiring)++returnReleases;RemoveOwned();return;
         case PartnerAction::Present:break;
     }
     if(owned.slot) {
@@ -209,6 +238,7 @@ inline void Frame(std::uint64_t now,void* vm) {
             const auto actor=native::Resolve(owned);std::uint64_t actualLook{};std::uint32_t seat{};
             if(!actor||!native::Read(actor+0x5528,seat)||!native::Read(actor+0x180,actualLook)||
                !IsRetainedPartner(owner,owned,native::Seat(0),native::Seat(1),seat,ownedLook,actualLook)){
+                partner_flashlight::Reset();
                 animation::Bind({});return;
             }
             ownedPlace=place;ownerLife=owner;cameraPartner=actor;++travelRebinds;
@@ -226,7 +256,8 @@ inline void Frame(std::uint64_t now,void* vm) {
             }
             animation::Bind({owner,owned,place,ticket,other.look,received,other.body});
             equipment::Present(other.held,vm,now);
-        }else animation::Bind({});
+            partner_flashlight::Present(authenticated?owned:Handle{},ticket,other,now);
+        }else{partner_flashlight::Reset();animation::Bind({});}
         return;
     }
     if(triedLife!=owner||triedPlace!=place||triedTicket!=ticket||triedLook!=other.look) {

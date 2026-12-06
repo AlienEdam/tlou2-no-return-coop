@@ -1,10 +1,18 @@
 #pragma once
+#include "partner_backpack.hpp"
 #include "equipment_observation.hpp"
-#include "r15_script_context.hpp"
+#include "equipment_preload.hpp"
+#include <optional>
+#include "equipment_upgrade_hook.hpp"
+#include "script_context.hpp"
 #include "animation_native.hpp"
-#include "native-join-run/assets.hpp"
-#include "run-join/native-encounter-join/friend_core.hpp"
-#include "run-join/native-encounter-join/pins.hpp"
+#include "lib/join-run/assets.hpp"
+#include "lib/join-run/menu_document.hpp"
+#include "lib/run-join/encounter-join/friend_core.hpp"
+#include "lib/run-join/encounter-join/pins.hpp"
+#include "equipment_carry_checks.hpp"
+#include "tw_player_weapon.hpp"
+#include <optional>
 
 namespace standalone::equipment {
 namespace mem=native_join::native;
@@ -14,30 +22,63 @@ using ep::Target;
 // registered at their prologues; r97's generated pins for them start 16 bytes in.
 inline constexpr Target Give{"give-player-weapon",0xc92c90,0x2c9,0xc87a6e4c6195ac59ULL};
 inline constexpr Target Has{"has-weapon?",0x416100,0xeb,0x018b0d741a92e972ULL};
-inline constexpr Target RequestDraw{"weapon-component-draw",0xbdb720,0x7e,0x1e8218762d8ea2d2ULL};
-inline constexpr Target RequestHolster{"weapon-component-holster",0xbde850,0xaf,0x95dd8ed996db7d14ULL};
+inline constexpr Target InstantDraw{"player-instant-draw-weapon-by-name",0xca0ea0,0xf4,0x75094207bebe4e22ULL};
+inline constexpr Target InstantHolster{"holster-player-weapon-instantly",0xc93640,0xc4,0x217852286adafd85ULL};
+inline constexpr Target SelectByName{"weapon-component-instant-select",0xbde7c0,0x85,0x7feea56f5b649717ULL};
+inline constexpr Target VisibleDispatch{"set-visible object dispatch",0xd5e985,0xf,0x4a0e0ba29fb62b50ULL};
+inline constexpr Target ReadHidden{"all-view render visibility",0x1483aa0,0x6a,0x6d4bcfb514ae2b9aULL};
 inline constexpr Target CanEquip{"player-can-equip",0xd9c920,0x239,0x3e1172a7fd0a34c0ULL};
 inline constexpr Target ContextPlayer{"context-player",0xdabea0,0x87,0x5987fea7657ee89fULL};
 static_assert(Give.rva+ep::BodySkip==ep::GiveWeapon.rva&&Give.length==ep::GiveWeapon.length+ep::BodySkip);
 static_assert(Has.rva+ep::BodySkip==ep::HasWeapon.rva&&Has.length==ep::HasWeapon.length+ep::BodySkip);
-inline constexpr std::array<Target,8> Calls={Give,Has,RequestDraw,RequestHolster,CanEquip,ContextPlayer,ep::ContextEnter,ep::ContextLeave};
+inline constexpr std::array<Target,11> Calls={Give,Has,InstantDraw,InstantHolster,SelectByName,VisibleDispatch,ReadHidden,CanEquip,ContextPlayer,ep::ContextEnter,ep::ContextLeave};
 template<class Matches> bool Verify(Matches&& matches){
-    return std::all_of(Calls.begin(),Calls.end(),matches);
+    return std::all_of(Calls.begin(),Calls.end(),matches)&&std::all_of(CarryCalls.begin(),CarryCalls.end(),matches);
 }
 
-struct Sample {Held held{};std::uint64_t at{};};
-inline Sample Capture(mem::Handle seat,std::uint64_t look,native_join::Place place,std::uint64_t now){
-    static mem::Handle lastSeat{};static std::uint64_t lastLook{},sampled{};
-    static native_join::Place lastPlace{};static Sample last{};
-    if(!seat.slot||!look||!place.node||!place.sub){last={};sampled=0;return {};}
-    if(seat==lastSeat&&look==lastLook&&place==lastPlace&&sampled&&now>=sampled&&now-sampled<50)return last;
-    lastSeat=seat;lastLook=look;lastPlace=place;sampled=now;last={};
-    const auto actor=mem::Resolve(seat);std::uintptr_t component{};
-    if(!actor||mem::Seat(0)!=seat||!animation::ReplicaReady(actor,look)||!mem::Read(actor+0x2f60,component))return {};
+inline Carry ReadDisplayedCarry(mem::Handle seat,std::uintptr_t actor,GearId hand);
+inline Inventory ReadOwnedInventory(mem::Handle seat,std::uintptr_t actor);
+struct Sample {
+    Held held{};std::uint64_t at{};
+    Carry carry{};std::uint64_t carryAt{};
+    Inventory inventory{};std::uint64_t inventoryAt{};
+};
+struct OwnerSampleKey {
+    mem::Handle seat{};std::uintptr_t actor{},inventory{};std::uint64_t look{};
+    std::uint32_t character{};native_join::Place place{};
+    bool operator==(const OwnerSampleKey&)const=default;
+};
+inline Sample Capture(mem::Handle seat,std::uint64_t look,std::uint32_t character,native_join::Place place,std::uint64_t now){
+    static OwnerSampleKey lastKey{};static std::uint64_t sampled{};static Sample last{};
+    const auto actor=mem::Resolve(seat);
+    std::uintptr_t inventory{},component{};
+    if(!seat.slot||!look||!place.node||!place.sub||!actor||mem::Seat(0)!=seat||
+       !mem::Read(actor+0x2ec8,inventory)||!Pointer(inventory)){last={};lastKey={};sampled=0;return {};}
+    const OwnerSampleKey key{seat,actor,inventory,look,character,place};
+    const bool sameBody=key==lastKey;
+    if(sameBody&&sampled&&now>=sampled&&now-sampled<50)return last;
+    const auto previous=last;
+    lastKey=key;sampled=now;last={};
+    if(!animation::ReplicaReady(actor,look))return {};
+    if(sameBody&&previous.inventoryAt&&now>=previous.inventoryAt&&now-previous.inventoryAt<120){
+        last.inventory=previous.inventory;last.inventoryAt=previous.inventoryAt;
+    }else{
+        last.inventory=ReadOwnedInventory(seat,actor);last.inventoryAt=now;
+    }
+    if(mem::Seat(0)!=seat||mem::Resolve(seat)!=actor)return {};
+    if(!mem::Read(actor+0x2f60,component))return last;
     Reader read;
     const auto item=Observe(read,mem::game,seat,actor,component,false);
     if(item.valid&&!item.switching&&mem::Seat(0)==seat&&mem::Resolve(seat)==actor){
-        const Held held{true,item.id};if(held.Known())last={held,now};
+        const Held held{true,item.id};
+        if(held.Known()){
+            last.held=held;last.at=now;
+            if(sameBody&&previous.held==held&&previous.carryAt&&now>=previous.carryAt&&now-previous.carryAt<120){
+                last.carry=previous.carry;last.carryAt=previous.carryAt;
+            }else{
+                last.carry=ReadDisplayedCarry(seat,actor,item.id);last.carryAt=now;
+            }
+        }
     }
     return last;
 }
@@ -130,30 +171,35 @@ inline bool Allowed(std::uintptr_t actor){
     __try{return reinterpret_cast<bool(__fastcall*)(std::uintptr_t)>(mem::game+CanEquip.rva)(actor);}
     __except(NR_FREEZE_FILTER(70, EXCEPTION_EXECUTE_HANDLER)){return false;}
 }
-inline bool Request(const Model& model,std::uint64_t id){
-    using Draw=void(__fastcall*)(std::uintptr_t,std::uint64_t,bool,float);
-    using Holster=void(__fastcall*)(std::uintptr_t,float,bool,bool);
-    __try{
-        if(id){
-            if(!mem::Write(model.partner+0x5520,static_cast<std::uint8_t>(0)))return false;
-            reinterpret_cast<Draw>(mem::game+RequestDraw.rva)(model.component,id,false,0.0f);
-        }else reinterpret_cast<Holster>(mem::game+RequestHolster.rva)(model.component,0.2f,true,false);
-        return true;
-    }__except(NR_FREEZE_FILTER(71, EXCEPTION_EXECUTE_HANDLER)){return false;}
-}
 struct Packages {
     native_join::appearance::NativeAssets assets{mem::game};
     bool Want(const char* name){return assets.WantName(name)>0;}
     bool Loaded(const char* name){return assets.State(name)==2;}
 };
+inline bool AssetReady(GearId id){
+    static std::optional<Packages> packages;
+    static encounter_join::WeaponArt art;
+    static std::uintptr_t previous{};
+    std::uintptr_t registry{};
+    if(!mem::Read(mem::game+nr::profile::AssetRegistry,registry)||!Pointer(registry))return false;
+    if(registry!=previous){
+        packages.emplace();
+        art={};
+        previous=registry;
+    }
+    return art.Step(*packages,id)==encounter_join::FriendArt::Loaded;
+}
+inline std::atomic<std::uint64_t> preloadChecks{};
+inline void Preload(std::uint64_t ticket,unsigned character,const Inventory* inventory,std::uint64_t now){
+    static WeaponPreloader loader;
+    const auto checks=loader.Poll(ticket,character,inventory,now,&AssetReady);
+    if(checks)preloadChecks.fetch_add(checks,std::memory_order_relaxed);
+}
 struct Actions {
     const animation::LeasePtr& lease;const Model& model;Held target;void* vm;
     bool Current()const{return !contextFault&&vm&&Authority(lease,target,GetTickCount64())&&ReadModel(lease)==model&&!mem::Paused();}
     bool InPartner()const{std::uintptr_t actor{};return Context{}.Read(actor)&&actor==model.partner;}
-    bool Art(std::uint64_t id){
-        static Packages packages;static encounter_join::WeaponArt art;
-        return art.Step(packages,id)==encounter_join::FriendArt::Loaded;
-    }
+    bool Art(std::uint64_t id){return AssetReady(id);}
     bool Has(std::uint64_t id,bool& has){
         if(!Current())return false;
         Context access;
@@ -172,38 +218,65 @@ struct Actions {
             return Current()&&InPartner()&&Invoke(equipment::Give,vm,3,args,value);
         });
     }
-    bool Equip(std::uint64_t id){
+    bool SelectInstant(std::uint64_t id){
         if(!Current())return false;
         Context access;
         return InScope(access,model.partner,[&]{
+            std::uint64_t value{};
             if(id){
-                std::uint64_t value{};
                 if(!Allowed(model.partner)||!Invoke(equipment::Has,vm,1,&id,value)||value!=1)return false;
             }
-            return Current()&&InPartner()&&Request(model,id);
+            if(!Current()||!InPartner())return false;
+            // These are the retail instant operations. Their normal VM return is void.
+            // Read the component back to distinguish refusal from a committed selection.
+            const std::uint64_t draw[]{id,0,1},holster[]{0,0};
+            if(!Invoke(id?InstantDraw:InstantHolster,vm,id?3:2,id?draw:holster,value)||!Current())return false;
+            const auto seen=Selected(lease->partner,model.partner);
+            return seen.valid&&!seen.switching&&seen.id==id;
         });
     }
-    bool Draw(std::uint64_t id){return Equip(id);}
-    bool Holster(){return Equip(0);}
+    bool RepairHand(const Observation& item);
 };
-inline std::atomic<std::uint64_t> confirmed{},grants{},draws{},holsters{};
+inline std::atomic<std::uint64_t> confirmed{},grants{},draws{},holsters{},handPropRepairs{};
+#include "equipment_carry_native.inl"
+inline bool WantedInventory(const Actions& game,Inventory& out,std::uint64_t now);
+#include "equipment_inventory_native.inl"
 inline std::atomic<Result> lastResult{Result::Idle};
 inline void Present(Held target,void* vm,std::uint64_t now){
     static Presenter presenter;static std::uint64_t polled{};
     if(polled&&now>=polled&&now-polled<50)return;
     polled=now;
-    if(contextFault){lastResult=Result::Blocked;return;}
+    if(contextFault){upgrade_native::published.store({},std::memory_order_release);lastResult=Result::Blocked;return;}
     const auto lease=animation::publishedBinding.load();
-    if(!target.Known()||!Authority(lease,target,now)){presenter.Reset();lastResult=Result::Idle;return;}
+    if(!target.Known()||!Authority(lease,target,now)){
+        owner_inventory::RetainDuringSwitch(now);presenter.Reset();lastResult=Result::Idle;return;
+    }
     const auto model=ReadModel(lease);
-    if(!model.ticket){presenter.Reset();lastResult=Result::Blocked;return;}
-    Reader read;const auto seen=Observe(read,mem::game,lease->partner,model.partner,model.component);
+    if(!model.ticket){
+        upgrade_native::published.store({},std::memory_order_release);presenter.Reset();lastResult=Result::Blocked;return;
+    }
     Actions actions{lease,model,target,vm};
-    const auto result=presenter.Step(model,target,seen,now,actions);
+    auto readHand=[&]{
+        auto item=Selected(lease->partner,model.partner);
+        CheckHand(item,lease->partner,model.partner);
+        return item;
+    };
+    auto seen=readHand();
+    Inventory inventory;
+    if(WantedInventory(actions,inventory,now)){
+        PresentOwnedInventory(actions,inventory,seen,now);
+        if(!actions.Current()){upgrade_native::published.store({},std::memory_order_release);return;}
+        seen=readHand();
+    }else upgrade_native::published.store({},std::memory_order_release);
+    const auto result=presenter.Step(model,target,seen,now,actions,true);
     lastResult=result;
     if(result==Result::Matched)++confirmed;
     else if(result==Result::Granted)++grants;
     else if(result==Result::Drew)++draws;
     else if(result==Result::Holstered)++holsters;
+    else if(result==Result::Reattached)++handPropRepairs;
+    if(result==Result::Drew||result==Result::Holstered||result==Result::Granted||result==Result::Reattached)
+        seen=readHand();
+    PresentCarry(actions,seen,inventory,now);
 }
 }

@@ -1,5 +1,5 @@
 #pragma once
-#include "r97_commands.hpp"
+#include "commands.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -21,6 +21,25 @@ inline float Distance(const XYZ& a,const XYZ& b){
     float n=0;for(unsigned i=0;i<3;++i)n+=(a[i]-b[i])*(a[i]-b[i]);return std::sqrt(n);
 }
 template<class V> XYZ Position(const V& v){return {v[0],v[1],v[2]};}
+struct WriterSample {
+    const char* name{};Id caller{},actor{},previousAddress{},tick{},frame{};
+    std::optional<XYZ> bodyBefore,bodyAfter,rigBefore,rigAfter;
+};
+struct GapWriters {
+    Id afterFrame{},count{};
+    WriterSample first{},last{},largest{},relocation{};
+    float metres{};
+    void Observe(const WriterSample& w){
+        if(!afterFrame)return;
+        if(!count++)first=w;
+        last=w;
+        if(w.previousAddress)relocation=w;
+        if(w.rigBefore&&w.rigAfter){
+            const float step=Distance(*w.rigBefore,*w.rigAfter);
+            if(!largest.name||step>metres){largest=w;metres=step;}
+        }
+    }
+};
 struct FrameRow {
     Id frame{},epoch{},limbUs{},rootUs{};
     Id postTick{};
@@ -29,6 +48,7 @@ struct FrameRow {
     std::optional<XYZ> stock,wire,chosen,body,rig;
     std::array<std::optional<XYZ>,4> posePass{}; // around stock 0x10, after placement, after actual WriteLocals
     const char* rigWriter{};
+    GapWriters gap{};
     bool advancedHeldPose{},postObserved{};const char* navigation{};Id navigationUs{},wireUs{};
     bool StockNavigation()const{return navigation&&std::string_view(navigation)=="stock navigation";}
     bool Good()const{return draw&&sequence&&epoch&&chosen&&rig&&Distance(*chosen,*rig)<=.3f&&
@@ -41,12 +61,16 @@ struct Row {
     std::array<FrameRow,4> pending{};
     FrameRow good{},last{},before{},divergent{},after{};
     FrameRow previousPost{};
+    GapWriters between{};
+    bool authorityHost{};
     float maxDrift{};Id driftFrames{};
 };
 class Journal {
     std::mutex lock_;
     std::array<Row,128> rows_{};
     Id serial_{};
+    std::atomic<Id> addressMask_{};
+    static Id Bit(Id actor){return Id{1}<<(((actor>>4)^(actor>>12))&63);}
     std::atomic<Id> busy_{};
     using Occurrence=std::array<Id,7>;
     struct Summary {
@@ -87,6 +111,11 @@ class Journal {
         else if(!pass[2]&&moved(pass[1],f.rig))f.rigWriter="other post-job presentation";
         else if(moved(pass[0],pass[1]))f.rigWriter="retail animation job 0x10";
         else if(previous.frame+1==f.frame&&moved(previous.rig,pass[0]))f.rigWriter="between evaluated jobs";
+        // Only attribute the step when the measured call brackets BOTH observed endpoints.
+        const auto& w=f.gap.largest;
+        if(previous.frame+1==f.frame&&f.gap.afterFrame==previous.frame&&previous.rig&&pass[0]&&f.rig&&
+           w.rigBefore&&w.rigAfter&&f.gap.metres>.001f&&Distance(*previous.rig,*w.rigBefore)<.001f&&
+           Distance(*pass[0],*w.rigAfter)<.001f&&Distance(*f.rig,*pass[0])<.001f)f.rigWriter=w.name;
         if(it!=summaries.end()&&previous.rig&&f.rig&&previous.frame+1==f.frame){
             const float delta=Distance(*previous.rig,*f.rig);
             auto& s=it->second;
@@ -145,6 +174,18 @@ class Journal {
         o<<",\"beforeNativeRigXYZ\":";xyz(f.posePass[0]);o<<",\"afterNativeRigXYZ\":";xyz(f.posePass[1]);
         o<<",\"afterBodyPlacementRigXYZ\":";xyz(f.posePass[2]);o<<",\"afterCoreRigXYZ\":";xyz(f.posePass[3]);
         o<<",\"lastRigWriter\":\""<<(f.rigWriter?f.rigWriter:"unresolved or stationary")<<'"';
+        if(f.gap.afterFrame){
+            const auto sample=[&](const WriterSample& w){
+                if(!w.name){o<<"null";return;}
+                o<<"{\"writer\":\""<<w.name<<"\",\"callerReturnRva\":"<<w.caller<<",\"bodyAddress\":"<<w.actor
+                 <<",\"previousAddress\":"<<w.previousAddress<<",\"tick\":"<<w.tick<<",\"frame\":"<<w.frame<<",\"bodyBefore\":";
+                xyz(w.bodyBefore);o<<",\"bodyAfter\":";xyz(w.bodyAfter);o<<",\"rigBefore\":";xyz(w.rigBefore);
+                o<<",\"rigAfter\":";xyz(w.rigAfter);o<<'}';
+            };
+            o<<",\"gapWriters\":{\"afterFrame\":"<<f.gap.afterFrame<<",\"count\":"<<f.gap.count<<",\"first\":";sample(f.gap.first);
+            o<<",\"last\":";sample(f.gap.last);o<<",\"largestMeasured\":";sample(f.gap.largest);
+            o<<",\"relocation\":";sample(f.gap.relocation);o<<'}';
+        }
         o<<",\"postBodyXYZ\":";xyz(f.body);o<<",\"postRigXYZ\":";xyz(f.rig);o<<'}';
     }
 public:
@@ -160,31 +201,42 @@ public:
         s->longest=(std::max)(s->longest,s->streak);
         s->lastFrame=pass;s->lease=lease;s->handle=m.handle;s->generation=m.generation;
     }
-    void Publish(std::span<const r97_commands::Actor> actors,Id scope,std::span<const ordinary_animation::Slot> roster,const char* unavailable){
+    void Publish(std::span<const r97_commands::Actor> actors,Id scope,std::span<const ordinary_animation::Slot> roster,const char* unavailable,bool host=false){
         std::lock_guard guard(lock_);
         for(const auto& a:actors){
             if(!a.ordinaryTwin||a.human||!a.room||!a.nativeHandle)continue;
-            Enroll(Key(a),a.peerId,a.id);
-            auto it=std::find_if(rows_.begin(),rows_.end(),[&](const Row& r){return Same(r.actor,a);});
+            Enroll(Key(a),host?a.id:a.peerId,host?a.peerId:a.id);
+            auto it=std::find_if(rows_.begin(),rows_.end(),[&](const Row& r){
+                auto previous=r.actor;previous.actor=a.actor;
+                return r.touched&&r.authorityHost==host&&Same(previous,a);
+            });
             if(it==rows_.end()){
                 it=std::min_element(rows_.begin(),rows_.end(),[](const auto& x,const auto& y){return x.touched<y.touched;});
                 FinishThrough(*it,(std::numeric_limits<Id>::max)(),summaries_);
-                *it={};it->actor=a;
+                *it={};it->actor=a;it->authorityHost=host;
+            }else if(it->actor.actor!=a.actor){
+                WriterSample w{"verified body relocation",0,a.actor,it->actor.actor,GetTickCount64(),Frame()};
+                it->between.Observe(w);
+                it->actor=a;
             }
             it->touched=++serial_;
         }
+        Id mask=0;
         for(auto& r:rows_)if(r.actor.actor&&r.actor.key.scope==scope){
+            mask|=Bit(r.actor.actor);
             const auto& a=r.actor;
             const auto it=std::find_if(roster.begin(),roster.end(),[&](const auto& s){return s.spawner==a.key.spawner&&s.ordinal==a.key.occurrence;});
             const bool mapped=std::any_of(actors.begin(),actors.end(),[&](const auto& live){return Same(live,a);});
             const bool local=it!=roster.end()&&it->state.life==ordinary_animation::Life::Local;
             r.decision=unavailable?unavailable:it!=roster.end()?it->state.cause:"absent from producer roster";
             r.caller=local?"Group::Tick/GuestVictim":mapped?"enemies::Script/HostRootFamily":"enemies::Script/SetActors omission";
-            r.owner=local?"local":mapped&&!unavailable?"host ordinary":"unmapped";
+            r.owner=local?"local":mapped&&!unavailable?(host?"host native":"host ordinary"):"unmapped";
             const auto frame=Frame();
             if(frame&&(frame>=r.latestFrame||r.latestFrame-frame<r.pending.size())){auto& f=At(r,frame);f.producer=r.decision;f.caller=r.caller;f.owner=r.owner;}
         }
+        addressMask_.store(mask,std::memory_order_relaxed);
     }
+    bool MaybeAddress(Id actor)const{return actor&&(addressMask_.load(std::memory_order_relaxed)&Bit(actor));}
     void Job(Id scope,std::uintptr_t actor,Id id,unsigned generation,Id frame,Id epoch,unsigned seq,Id time,const char* path){
         Note(scope,actor,id,generation,frame,[&](Row& r,FrameRow& f){r.epoch=f.epoch=epoch;f.sequence=seq;f.limbUs=time;f.draw=path;});
     }
@@ -212,11 +264,40 @@ public:
         return std::any_of(rows_.begin(),rows_.end(),[&](const Row& r){const auto& a=r.actor;
             return a.key.scope==scope&&a.actor==actor&&a.nativeHandle==handle&&a.generation==gen&&a.id==id;});
     }
+    r97_commands::Actor ById(Id scope,Id id){
+        if(!id)return {};
+        std::unique_lock g(lock_,std::try_to_lock);if(!g){++busy_;return {};}
+        const Row* found=nullptr;
+        for(const auto& r:rows_)if(r.actor.key.scope==scope&&r.actor.id==id&&(!found||r.touched>found->touched))found=&r;
+        return found?found->actor:r97_commands::Actor{};
+    }
+    Id OpenGap(Id scope,Id actor,Id id,unsigned generation){
+        std::unique_lock g(lock_,std::try_to_lock);if(!g){++busy_;return 0;}
+        for(const auto& r:rows_)if(r.actor.key.scope==scope&&r.actor.actor==actor&&r.actor.id==id&&
+            r.actor.generation==generation)return r.between.afterFrame;
+        return 0;
+    }
+    void Writer(const r97_commands::Actor& a,Id afterFrame,const WriterSample& w){
+        if(!afterFrame)return;
+        std::unique_lock g(lock_,std::try_to_lock);if(!g){++busy_;return;}
+        for(auto& r:rows_)if(Same(r.actor,a)&&r.between.afterFrame==afterFrame){r.between.Observe(w);return;}
+    }
+    void BeginJob(Id scope,Id actor,Id id,unsigned gen,Id frame){
+        Note(scope,actor,id,gen,frame,[](Row& r,FrameRow& f){
+            if(r.between.afterFrame){f.gap=r.between;r.between={};}
+        });
+    }
     void PosePass(Id scope,std::uintptr_t actor,Id id,unsigned gen,Id frame,unsigned pass,XYZ point){
-        if(pass<4)Note(scope,actor,id,gen,frame,[&](Row&,FrameRow& f){f.posePass[pass]=point;});
+        if(pass<4)Note(scope,actor,id,gen,frame,[&](Row& r,FrameRow& f){
+            if(pass==0&&r.between.afterFrame){f.gap=r.between;r.between={};}
+            f.posePass[pass]=point;
+        });
     }
     void Post(Id scope,std::uintptr_t actor,Id id,unsigned gen,Id frame,std::optional<XYZ> body,std::optional<XYZ> rig){
-        Note(scope,actor,id,gen,frame,[&](Row&,FrameRow& f){f.body=body;f.rig=rig;f.postTick=GetTickCount64();f.postObserved=true;});
+        Note(scope,actor,id,gen,frame,[&](Row& r,FrameRow& f){
+            f.body=body;f.rig=rig;f.postTick=GetTickCount64();f.postObserved=true;
+            r.between={};r.between.afterFrame=frame;
+        });
     }
     std::string Json(){
         std::vector<Row> copy;Summaries summaries;Id overflow;
@@ -228,7 +309,7 @@ public:
             if(comma)o<<',';comma=true;const auto& a=r.actor;
             o<<"{\"scope\":"<<a.key.scope<<",\"hostBoot\":"<<a.room.hostBoot<<",\"guestBoot\":"<<a.room.guestBoot
              <<",\"run\":"<<a.room.run<<",\"encounter\":"<<a.room.encounter<<",\"spawner\":"<<a.key.spawner
-             <<",\"occurrence\":"<<a.key.occurrence<<",\"hostId\":"<<a.peerId<<",\"guestId\":"<<a.id
+             <<",\"occurrence\":"<<a.key.occurrence<<",\"hostId\":"<<(r.authorityHost?a.id:a.peerId)<<",\"guestId\":"<<(r.authorityHost?a.peerId:a.id)
              <<",\"handle\":"<<a.nativeHandle<<",\"generation\":"<<a.generation<<",\"driftSamples\":"<<r.driftFrames
              <<",\"maxStockToHostMetres\":"<<r.maxDrift<<",\"lastGood\":";Write(o,r.good);
             o<<",\"before\":";Write(o,r.before);o<<",\"divergent\":";Write(o,r.divergent);o<<",\"after\":";Write(o,r.after);o<<'}';
@@ -257,4 +338,22 @@ public:
     }
 };
 inline Journal journal;
+struct WriterBracket {
+    r97_commands::Actor identity{};
+    WriterSample sample{};
+    Id open{};
+    using Probe=void(*)(WriterBracket&,bool);
+    inline static Probe probe{};
+    WriterBracket(Id actor,const char* name,Id caller){
+        if(!probe||!journal.MaybeAddress(actor))return;
+        const auto error=GetLastError();
+        sample.actor=actor;sample.name=name;sample.caller=caller;probe(*this,false);
+        SetLastError(error);
+    }
+    ~WriterBracket(){
+        if(!open)return;
+        const auto error=GetLastError();probe(*this,true);SetLastError(error);
+    }
+};
+inline thread_local bool ordinaryFrameSetter{};
 }

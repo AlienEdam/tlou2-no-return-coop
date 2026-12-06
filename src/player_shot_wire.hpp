@@ -1,10 +1,10 @@
 #pragma once
 #include "player_shot_muzzle_groups.hpp"
 #include "player_shot_surface_fields.hpp"
-#include "native-join-run/body.hpp"
-#include "world-sync/native-enemy-candidate-v15/types.hpp"
-#include "../method6/src/online-multiplayer/world-sync/native-enemy-candidate-v15/third_person_shots.hpp"
-#include "../method6/src/online-multiplayer/world-sync/native-enemy-candidate-v15/weapon_bank_routes.hpp"
+#include "lib/join-run/body.hpp"
+#include "lib/enemy/types.hpp"
+#include "lib/method6/enemy/third_person_shots.hpp"
+#include "lib/method6/enemy/weapon_bank_routes.hpp"
 #include <algorithm>
 #include <bit>
 #include <span>

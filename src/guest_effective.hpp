@@ -1,4 +1,5 @@
 #pragma once
+#include "wound_observation.hpp"
 #include "guest_bullet_observation.hpp"
 #include "native_melee_action.hpp"
 
@@ -28,6 +29,11 @@ inline std::mutex nativeHitLock;
 inline std::array<NativeHitObservation,16> nativeHitRing{};
 inline unsigned nativeHitCount{};
 inline void RecordNativeHit(const NativeHitObservation& hit){
+    if(hit.serial&&melee_trace::memory.load()){
+        melee_trace::Edge(melee_trace::SourceWound,0,hit.serial,0,{hit.target.hostId,hit.target.guestId,melee_trace::Bits(hit.before,hit.after),
+            hit.weapon,hit.zone.value_or(UINT32_MAX)});
+        melee_trace::Mark(melee_trace::Contact,hit.target.guestId);
+    }
     if(hit.cause==hits::Cause::MeasuredMelee&&hit.owner.episode)
         rendered_stage::journal.Debit(hit.scope,hit.target,hit.serial,hit.owner.episode,hit.owner.phase,hit.owner.serial,hit.at,false);
     std::lock_guard lock(nativeHitLock);nativeHitRing[nativeHitCount++%nativeHitRing.size()]=hit;
@@ -66,6 +72,25 @@ struct EffectiveContact {
     std::uintptr_t nativeEvent{};
     std::uint64_t weapon{};float rawAmount{};std::optional<std::uint32_t> responseZone{};
     BulletObservation response{};
+    clicker_reaction::Sample reaction{};
+    void MeasureImpact(const std::array<float,4>& point){
+        if(!reaction.body||!hits::BulletWorld::ValidPoint(point))return;
+        nr_enemy::pose::NativePose pose{};
+        if(!copy.actor.Matches(victim)||!enemy_animation::ReadRoot(victim,pose)||!copy.actor.Matches(victim))return;
+        const auto q=player_math::BlendRotation(pose.rotation,pose.rotation,0);
+        const std::array<float,4> delta{point[0]-pose.position[0],point[1]-pose.position[1],point[2]-pose.position[2],0};
+        const auto pointInVictim=player_math::Rotate({-q[0],-q[1],-q[2],q[3]},delta);
+        if(!std::isfinite(pointInVictim[0])||!std::isfinite(pointInVictim[1])||!std::isfinite(pointInVictim[2])||
+           std::hypot(pointInVictim[0],pointInVictim[1],pointInVictim[2])>4.f)return;
+        reaction.hasImpact=true;std::copy_n(pointInVictim.begin(),3,reaction.impactLocal.begin());
+    }
+    void FinishReaction(std::uint64_t serial,hits::HealthChange change,std::uint64_t now){
+        if(serial&&change.Valid()&&reaction.body&&reportable&&melee_trace::memory.load())
+            wound_observation::journal.Record({scope,copy.Target(),serial},victim,copy.actor.handle.slot,copy.actor.handle.generation,reaction,now);
+        if(serial&&change.Valid()&&reaction.body&&reportable&&infected_archetype::Clicker(copy.key.spawner))
+            clicker_reaction::ledger.Wound({scope,copy.Target(),serial},false,copy.actor.handle.slot,copy.actor.handle.generation,
+                victim,reaction,responseZone.value_or(UINT32_MAX),now,change.after>0.f&&(measuredCause==hits::Cause::MeasuredBullet||bulletSerial));
+    }
     float childLoss{};
     bool Measuring()const{return hits::Measured(measuredCause)&&reportable&&!floor;}
     bool meleeResponseSeen{};
@@ -99,6 +124,7 @@ struct EffectiveContact {
                 serial=copies->QueueMeasured(scope,copy,local,route,change,now,*channel);
             }
         }
+        FinishReaction(serial,change,now);
         RecordNativeHit({scope,copy.Target(),now,weapon,measuredCause,rawAmount,initialHealth,after,responseZone,response,serial,ownerAction});
         return serial!=0;
     }
@@ -110,6 +136,8 @@ struct EffectiveContact {
         if(!matched.hostId||!matched.component||!ReadHealth(image,matched.actor,body,matched.component,hpComponent,health)||health<=0.f)return;
         copies=&registry;channel=&stream;scope=link;local=player;source=src;copy=matched;
         victim=body;component=hpComponent;initialHealth=shadow=health;at=now;projectile=thrown;
+        if(infected_archetype::Clicker(copy.key.spawner)||(melee_trace::memory.load()&&enemy_animation::Family(body)==1)){reaction.body=body;reaction.fiber=reinterpret_cast<std::uintptr_t>(GetCurrentFiber());}
+        const int subject=melee_trace::Subject(body);if(subject>=0)melee_trace::bodies[subject].component=hpComponent;
     }
     hits::Scope ObserveRoster(hits::Scope live,const nr_enemy::View& row,bool fresh){
         if(!live||scope!=live)return {};
@@ -172,8 +200,10 @@ inline thread_local EffectiveContact* currentEffective{};
 // A nested dispatch establishes its own provenance, including when it takes the ordinary stock path.
 inline std::uint8_t WithEffective(EffectiveContact* current,StockDispatch original,void* event,void* victim){
     auto* previous=currentEffective;currentEffective=current;
+    auto* priorWitness=clicker_reaction::observing;
+    clicker_reaction::observing=current&&current->reaction.body?&current->reaction:nullptr;
     __try{return original(event,victim);}
-    __finally{currentEffective=previous;}
+    __finally{currentEffective=previous;clicker_reaction::observing=priorWitness;}
 }
 inline bool CaptureDebit(hits::Scope scope,native::Handle seat,std::uintptr_t component,float amount,
                          std::uint64_t now,std::uint64_t applyingHostId=0){

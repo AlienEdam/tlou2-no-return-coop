@@ -22,6 +22,7 @@ struct Birth {
     std::uint16_t slot{},occurrence{}; // slot is one-based on disk and wire
     Point point{};
     bool hasPoint{};
+    std::array<float,4> rotation{}; // Empty for a position-only peer or an unreadable birth frame.
     bool operator==(const Birth&) const=default;
 };
 inline std::array<Id,5> ConstructorArgs(std::array<Id,5> args,const Birth& birth){
@@ -34,7 +35,14 @@ struct Message {
     Signature signature{};
     bool expectSignature{};
 };
+inline bool BirthRotation(const std::array<float,4>& q){
+    float norm{};
+    for(float v:q)norm+=v*v;
+    return std::isfinite(norm)&&norm>=.98f&&norm<=1.02f;
+}
 inline bool Valid(const Message& m){
+    if(m.birth.rotation!=std::array<float,4>{}&&
+       (!m.birth.hasPoint||m.claim||!BirthRotation(m.birth.rotation)))return false;
     if(m.expectSignature&&(m.signature||!m.birth.slot||m.claim))return false;
     if(m.signature!=Signature{}&&(!m.signature||!m.birth.slot||m.claim))return false;
     if(m.claim){
@@ -75,6 +83,35 @@ inline bool Decode(std::span<const std::uint8_t> data,Message& m){
     m=v;return true;
 }
 
+// Capability 21 appends the host's four rotation lanes to the authenticated birth payload.
+using TransformPayload=std::array<std::uint8_t,PayloadSize+16>;
+inline TransformPayload EncodeTransform(const Message& m){
+    TransformPayload out{};
+    const auto base=Encode(m);
+    std::copy(base.begin(),base.end(),out.begin());
+    std::size_t at=base.size();
+    for(float v:m.birth.rotation){
+        const auto bits=std::bit_cast<std::uint32_t>(v);
+        for(unsigned i=0;i<4;++i)out[at++]=static_cast<std::uint8_t>(bits>>(8*i));
+    }
+    return out;
+}
+inline bool DecodePayload(std::span<const std::uint8_t> data,bool transforms,Message& out){
+    if(data.size()==PayloadSize)return Decode(data,out);
+    Message m{};
+    if(!transforms||data.size()!=sizeof(TransformPayload)||!Decode(data.first(PayloadSize),m)||
+       !m.birth.slot||!m.birth.hasPoint||m.claim)return false;
+    std::size_t at=PayloadSize;
+    for(float& v:m.birth.rotation){
+        std::uint32_t bits{};
+        for(unsigned i=0;i<4;++i)bits|=std::uint32_t{data[at++]}<<(8*i);
+        v=std::bit_cast<float>(bits);
+    }
+    if(!BirthRotation(m.birth.rotation))return false;
+    out=m;
+    return true;
+}
+
 struct LocalBody {
     Id id{},actor{};std::uint32_t generation{};Id handle{};
     explicit operator bool()const{return id&&actor;}
@@ -83,6 +120,11 @@ struct LocalBody {
 struct Choice {
     Birth birth{}; LocalBody body{}; bool terminal{};Signature signature{};
     explicit operator bool()const{return birth.slot!=0;}
+};
+struct PlacementReadback {
+    Id tick{};
+    Point actual{};
+    bool corrected{},fromCurrentHost{};
 };
 struct Pending {
     LocalBody body{};Id spawner{},at{};std::uint16_t claim{};
@@ -112,11 +154,14 @@ class Ledger {
         Signature signature{};Pairing pairing{};LocalClaim claim{};
         Point observed{},earlyPoint{};bool returned{},terminal{},placed{},readBack{},guestPoint{},earlyPointKnown{};
         Source closedBy{};Delivery delivery{};bool bodyDeferred{},registeredByRepair{};
+        PlacementReadback birthRoot{};
+        Id lastPlacementTry{};
     };
     struct Row {
         Birth birth{};Id guestId{},requested{},acceptedId{};Signature signature{};Pairing pairing{};LocalClaim claim{};
         Point observed{},earlyPoint{};bool placed{},readBack{},terminal{},guestPoint{},earlyPointKnown{};
         Source closedBy{};Delivery delivery{};bool bodyDeferred{},registeredByRepair{};
+        PlacementReadback birthRoot{};
     };
     struct Report {
         Scope scope{};Counters counts{};bool host{};unsigned count{};
@@ -131,7 +176,7 @@ class Ledger {
     std::array<Pending,Capacity> pending_{};
     struct EarlyClaim {Birth birth{};Id receivedAt{};};
     std::array<EarlyClaim,ClaimSlots> claims_{};
-    unsigned total_{},contiguous_{},sendCursor_{},pendingCursor_{},waitSlot_{},missedWatermark_{};
+    unsigned total_{},contiguous_{},sendCursor_{},pendingCursor_{},placementCursor_{},waitSlot_{},missedWatermark_{};
     Id waitSince_{},peerAt_{},nextMaintenance_{},hostSample_{},emptySent_{};
     Counters counts_{};
     bool Guest(Scope s)const{return bool(s)&&s==scope_&&!host_;}
@@ -179,7 +224,7 @@ class Ledger {
     void Snapshot(Report& report)const{
         report.scope=scope_;report.host=host_;report.counts=counts_;report.count=total_;report.contacts=contacts_;report.recent=recent_;
         for(unsigned i=0;i<total_;++i){const auto& e=slots_[i];
-            report.rows[i]={e.birth,e.createdGuestId,e.requested,e.acceptedClaim.id,e.signature,e.pairing,e.claim,e.observed,e.earlyPoint,e.placed,e.readBack,e.terminal,e.guestPoint,e.earlyPointKnown,e.closedBy,e.delivery,e.bodyDeferred,e.registeredByRepair};
+            report.rows[i]={e.birth,e.createdGuestId,e.requested,e.acceptedClaim.id,e.signature,e.pairing,e.claim,e.observed,e.earlyPoint,e.placed,e.readBack,e.terminal,e.guestPoint,e.earlyPointKnown,e.closedBy,e.delivery,e.bodyDeferred,e.registeredByRepair,e.birthRoot};
         }
     }
 public:
@@ -188,7 +233,7 @@ public:
         if(scope_==s&&host_==host)return;
         if(scope_&&(total_||counts_.early))Snapshot(lastEncounter_);
         scope_=s;host_=host;slots_={};pending_={};claims_={};counts_={};contacts_=0;
-        total_=contiguous_=sendCursor_=pendingCursor_=missedWatermark_=0;peerAt_=nextMaintenance_=hostSample_=emptySent_=0;ClearWait();
+        total_=contiguous_=sendCursor_=pendingCursor_=placementCursor_=missedWatermark_=0;peerAt_=nextMaintenance_=hostSample_=emptySent_=0;ClearWait();
     }
     bool Active(Scope s,bool host)const{std::lock_guard guard(mutex_);return bool(s)&&s==scope_&&host_==host;}
     void Gameplay(Scope s,Id tick){
@@ -489,6 +534,38 @@ public:
         if(firstBody){e.delivery=Delivery::FirstBody;e.registeredByRepair=true;++counts_.backfills;}
         e.requested=b.spawner;ClearWait();
     }
+    void DirectorConstructor(Scope s,const Birth& b,LocalBody body,bool imposed,const Point* actual){
+        std::lock_guard guard(mutex_);
+        if(!Guest(s)||!b.slot||b.slot>contiguous_||!body)return;
+        auto& e=slots_[b.slot-1];
+        if(e.birth!=b||e.terminal||(e.body&&e.body!=body))return;
+        if(imposed&&!e.placed){e.placed=true;++counts_.placed;}
+        if(actual&&ValidPoint(*actual)){e.observed=*actual;e.readBack=true;}
+    }
+    // Only the game thread services native placement. Registration can also complete on the network thread.
+    Choice PendingPlacement(Scope s,Id now){
+        std::lock_guard guard(mutex_);
+        if(!Guest(s))return {};
+        for(unsigned step=0;step<contiguous_;++step){
+            const unsigned i=(placementCursor_+step)%contiguous_;
+            auto& e=slots_[i];
+            if(e.terminal||e.birthRoot.tick||!e.body||!e.birth.hasPoint||
+               (e.lastPlacementTry&&now>=e.lastPlacementTry&&now-e.lastPlacementTry<100))continue;
+            placementCursor_=i+1;e.lastPlacementTry=now;return {e.birth,e.body,false,e.signature};
+        }
+        return {};
+    }
+    Id PlacementBinding(Scope s,const Birth& b,LocalBody body,const PlacementReadback* readback=nullptr){
+        std::lock_guard guard(mutex_);
+        if(!Guest(s)||!b.slot||b.slot>contiguous_)return 0;
+        auto& e=slots_[b.slot-1];
+        if(e.birth!=b||e.terminal||e.birthRoot.tick||!body||e.body!=body)return 0;
+        if(readback){
+            if(!readback->tick||readback->tick<e.seen||!ValidPoint(readback->actual))return 0;
+            e.birthRoot=*readback;
+        }
+        return e.seen;
+    }
     Work Maintain(Scope s,Id now,const std::array<bool,Capacity>* ordinary=nullptr){
         std::lock_guard guard(mutex_);
         if(!Guest(s)||!peerAt_||now<peerAt_||now-peerAt_>1500||now<nextMaintenance_)return {};
@@ -572,6 +649,8 @@ private:
                 ",\"hostClosureSource\":\""+(e.closedBy==Source::HostBirth?"birth":e.closedBy==Source::HostRoster?"roster":"none")+
                 "\",\"stockDelivery\":\""+DeliveryName(e.delivery)+"\",\"bodyDeferred\":"+(e.bodyDeferred?"true":"false")+
                 ",\"passedToConstructor\":"+(e.placed?"true":"false")+",\"guestPointAtHostBirth\":"+(e.guestPoint?"true":"false")+
+                ",\"signedBirthVerifiedTick\":"+std::to_string(e.birthRoot.tick)+",\"signedBirthObserved\":"+(e.birthRoot.tick?pos(e.birthRoot.actual):"null")+
+                ",\"signedBirthCorrected\":"+(e.birthRoot.corrected?"true":"false")+",\"signedBirthUsedCurrentHost\":"+(e.birthRoot.fromCurrentHost?"true":"false")+
                 ",\"earlyGuestConstructorPoint\":"+(e.earlyPointKnown?pos(e.earlyPoint):"null")+",\"observed\":"+(e.readBack?pos(e.observed):"null")+"}";
         }
         return log+"]";

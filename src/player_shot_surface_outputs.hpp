@@ -1,6 +1,7 @@
 #pragma once
 #include "player_shot_surface_fields.hpp"
-#include "r15_audio_identity.hpp"
+#include "enemy_wound_surface.hpp"
+#include "audio_identity.hpp"
 #include "tw_player_locator.hpp"
 #include <bit>
 #include <intrin.h>
@@ -99,6 +100,13 @@ inline bool MatchDecal(const Observation& here,const DecalFields& value,Id mesh,
     return mesh==here.mesh&&here.originalFace&&*here.originalFace==face&&(!here.expected||SameStamp(here.expected->decal,value));
 }
 inline void __fastcall DecalHook(Ptr manager,Id group,Id mesh,Ptr frame,Ptr face,float size){
+    const auto caller=reinterpret_cast<Ptr>(_ReturnAddress());
+    if(enemy_wound_surface::active||caller==image+0x1b64773){
+        const auto saved=GetLastError();
+        if(enemy_wound_surface::SubmitDecal(decal,manager,group,mesh,frame,face,size,caller,
+                                          reinterpret_cast<Ptr>(_AddressOfReturnAddress())))return;
+        SetLastError(saved);
+    }
     auto* here=active;
     if(!here||reinterpret_cast<Ptr>(_ReturnAddress())!=image+0x11a5d24){decal(manager,group,mesh,frame,face,size);return;}
     if(here->expected&&!(here->expected->outputs&Decal))return;
@@ -138,7 +146,10 @@ inline void __fastcall ParticleHook(Ptr p,Ptr q,Ptr parent,Id group,Ptr opts,Id 
     auto* here=active;
     const auto site=reinterpret_cast<Ptr>(_ReturnAddress())-image;
     const bool interested=here&&here->table&&(site==0x11a7741||site==0x11a779f||site==0x11a7835);
-    particle(p,q,parent,group,opts,value,owner,target,detail);
+    if(enemy_wound_surface::active&&(site==0x11a7741||site==0x11a779f||site==0x11a7835)){
+        const enemy_wound_surface::Values authored(opts);
+        particle(p,q,parent,group,opts,value,owner,target,detail);
+    }else particle(p,q,parent,group,opts,value,owner,target,detail);
     if(!interested||!group)return;
     if(site==0x11a7741)here->outputs|=ParticleA;
     else if(site==0x11a779f)here->outputs|=ParticleB;

@@ -1,7 +1,7 @@
 #pragma once
 #include "tw_player_dodge_root.hpp"
 #include "tw_player_paired.hpp"
-#include "r20_off_guard.hpp"
+#include "off_guard.hpp"
 #include <iomanip>
 #include <shared_mutex>
 #include <sstream>
@@ -65,6 +65,39 @@ inline mem::Handle CurrentHandle(std::uintptr_t base,std::uintptr_t body){
     handle.reserved=0;
     return handle;
 }
+// This predicate also runs on animation workers. All controller/registration reads
+// are passive, including the final handle read after inspecting the two ordered slots.
+inline enemies::ClickerPerformer ClickerPerformerFor(const enemy_animation::Map& map,unsigned slot){
+    using State=enemies::ClickerPerformer;
+    const guest_combat::Actor npc{{map.handle,map.generation,0},map.id};
+    const auto player=mem::Seat(0);
+    const auto body=mem::Resolve(player);
+    const auto address=ControllerActionSlot(mem::game,map.actor);
+    tw_player_paired::detail::Process enemy{};
+    if(slot>=vr::sources.size()||!map.scope||map.scope!=enemies::scopeVersion.load()||!body||body==map.actor||
+       !address||!npc.Matches(map.actor)||!tw_player_paired::detail::Resolve(address,enemy))return State::Unknown;
+    const auto physical=tw_player_paired::detail::Observe(mem::game,body,true);
+    if(physical.state==tw_player_paired::State::Unverified)return State::Unknown;
+    if(enemy.live&&enemy==physical.action)return State::Committed;
+    for(const auto action:{enemy.live,physical.action.live}){
+        if(!action)continue;
+        std::array<mem::Handle,2> roles{};
+        if(!mem::Read(action+0x1108,roles))return State::Unknown;
+        if((vr::SameHandle(roles[0],npc.handle)&&vr::SameHandle(roles[1],player))||
+           (vr::SameHandle(roles[1],npc.handle)&&vr::SameHandle(roles[0],player)))return State::Committed;
+    }
+    if(enemy.live){
+        std::unique_lock guard(vr::sourcesLock,std::try_to_lock);
+        if(!guard)return State::Unknown;
+        const auto& row=vr::sources[slot];
+        if(row.scope==map.scope&&row.pair.attacker==npc&&row.pair.defender.handle==player&&row.pair.peer==map.peerId&&
+           row.move.episode&&!row.move.ended&&row.action.instance==enemy.live&&row.action.generation==enemy.generation)return State::Committed;
+    }
+    tw_player_paired::detail::Process after{};
+    return npc.Matches(map.actor)&&mem::Seat(0)==player&&mem::Resolve(player)==body&&
+        tw_player_paired::detail::Resolve(address,after)&&after==enemy&&
+        tw_player_paired::detail::Observe(mem::game,body,true)==physical?State::Free:State::Unknown;
+}
 // The near-guest runner remains ordinary AI. Both player controllers can acquire
 // a two-character action, including when the other PC initiated the finisher.
 inline runner_guest_position::Action IndependentAction(std::uintptr_t body,Id id,std::uint32_t generation,
@@ -109,7 +142,35 @@ inline runner_guest_position::Action NavigationAction(std::uintptr_t body,Id id,
     return IndependentAction(body,id,generation,false);
 }
 inline runner_guest_position::Action NavigationForSpawner(std::uintptr_t body,Id id,std::uint32_t generation,Id spawner){
-    return IndependentAction(body,id,generation,false,spawner==infected_navigation::ClickerSpawner);
+    (void)spawner;
+    return IndependentAction(body,id,generation,false,enemy_animation::Family(body)==1);
+}
+// The owner recorded a single authored NPC track at the native start. A
+// navigation worker only observes handles; it never invokes script getters.
+inline enemies::ClickerOpening SoloClickerOpening(const enemy_animation::Map& m,unsigned slot){
+    if(slot>=vr::sources.size()||m.scope!=enemies::scopeVersion.load()||enemy_animation::host||
+       !infected_archetype::Clicker(m.spawner))return {};
+    vr::Pair pair;vr::Action action;Id began{};
+    {
+        std::unique_lock guard(vr::sourcesLock,std::try_to_lock);if(!guard)return {};
+        const auto& row=vr::sources[slot];
+        if(row.scope!=m.scope||!row.move.episode||row.move.ended||row.move.phase.index||!row.soloClip||
+           row.action.name!=r97_melee::FrenzyAnnounce||row.pair.peer!=m.peerId||row.pair.enemy.spawner!=m.spawner||
+           row.pair.enemy.occurrence!=m.occurrence||row.pair.attackerBody!=m.actor||row.pair.attacker.id!=m.id||
+           row.pair.attacker.handle.slot!=m.handle||row.pair.attacker.handle.generation!=m.generation)return {};
+        pair=row.pair;action=row.action;began=row.started;
+    }
+    const auto at=GetTickCount64();
+    if(r97_melee::Owns(m.scope,m.id,at)||paired_melee::channel.Protect(m,at)||
+       mem::Seat(0)!=pair.defender.handle||mem::Resolve(pair.defender.handle)!=pair.defenderBody||
+       !pair.defender.Matches(pair.defenderBody)||!pair.attacker.Matches(m.actor)||
+       IndependentAction(m.actor,m.id,m.generation,false,true)!=runner_guest_position::Action::Swing)return {};
+    const auto defender=tw_player_paired::detail::Observe(mem::game,pair.defenderBody,true);
+    if(defender.state==tw_player_paired::State::Unverified||defender.action.live)return {};
+    const auto addr=ControllerActionSlot(mem::game,m.actor);tw_player_paired::detail::Process enemy{};
+    if(!addr||!tw_player_paired::detail::Resolve(addr,enemy)||!enemy.live||enemy.live!=action.instance||
+       enemy.generation!=action.generation)return {};
+    return {enemy.live,enemy.generation,began};
 }
 // Compare the two game-owned current actions at the guest's position writer.
 inline enemies::SharedAction PhysicalAction(const enemy_animation::Map& map){

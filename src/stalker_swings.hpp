@@ -4,7 +4,6 @@
 
 namespace standalone::stalker_swings {
 using Id=std::uint64_t;
-inline constexpr Id Spawner=0x4bb38fba3a18cf80ULL;
 // The stalker's six authored three-metre sweeps and the two stages of each follow-up.
 struct Sweep {Id idle,approach,strike,tell,combo;};
 inline constexpr Sweep LeftDownward{0x314cfeff650b5efcULL,0x5d377598f0f227fcULL,0x33716d16b7d55bf4ULL,0x0d49db421a8a7f49ULL,0x2c64be24ae99b940ULL};
@@ -50,8 +49,21 @@ constexpr bool LegacyStage(Id root,unsigned stage,Id prior,Id name){
     const auto sequence=Sequence(root);
     return stage<sequence.size()&&sequence[stage]==name&&(!stage?!prior:sequence[stage-1]==prior);
 }
-// In these two transitions the observer's engine had already ended its preceding action.
+// A signed first sweep can arrive after its registered windup has ended locally.
+// The right-up combo also has a recorded follow-up that starts this way.
 constexpr bool RecordedIdle(Id root,unsigned stage,Id previous,Id name){
-    return LegacyStage(root,stage,previous,name)&&((root==LeftDown[0]&&stage==1)||(root==RightUpCombo[0]&&stage==3));
+    if(stage==1&&previous==root){
+        for(const auto& sweep:Sweeps)if(root==sweep.idle&&name==sweep.strike)return true;
+    }
+    // These three opening/branch combinations are the physical player's consecutive
+    // selections in the saved r242 run. Each recovery still needs its own signed predecessor.
+    if(root==LeftDownward.idle&&stage==2&&previous==LeftDownward.strike&&name==LeftUp.tell)return true;
+    if(root==LeftDownward.idle&&stage==3&&previous==LeftUp.tell&&name==LeftUp.combo)return true;
+    Id tell{};
+    if(root==LeftDownward.idle||root==LeftUp.idle)tell=LeftAcross.tell;
+    else if(root==RightAcross.idle)tell=RightUp.tell;
+    if(tell&&stage==2&&previous==FirstStrike(root)&&name==tell)return true;
+    if(tell&&stage==3&&previous==tell&&name==ComboSwing(tell))return true;
+    return root==RightUpCombo[0]&&stage==3&&LegacyStage(root,stage,previous,name);
 }
 }

@@ -3,10 +3,10 @@
 #include <array>
 #include <cstdint>
 #include <iterator>
-#include "../method6/src/online-multiplayer/world-sync/native-enemy-candidate-v15/third_person_shots.hpp"
-#include "../method6/src/online-multiplayer/world-sync/native-enemy-candidate-v15/weapon_bank_routes.hpp"
+#include "lib/method6/enemy/third_person_shots.hpp"
+#include "lib/method6/enemy/weapon_bank_routes.hpp"
 #include "local_observation_time.hpp"
-#include "r20_melee_audio.hpp"
+#include "melee_audio.hpp"
 
 namespace standalone::player_shot_sound {
 using Id=std::uint64_t;

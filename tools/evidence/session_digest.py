@@ -29,6 +29,7 @@ PC1 = Path(r"C:\Games\The Last of Us Part II Remastered")
 LAN = Path(r"\\LAN-PC\d\Games\The Last of Us Part II Remastered")
 STATUS, MOVEMENT = (f"NoReturnStandalone.{kind}.json" for kind in ("status", "movement"))
 HANG_FILE = re.compile(r"NoReturnStandalone\.hang\.\d+\.\d+\.(json|dmp)", re.I)
+MELEE_TRACE_FILE = re.compile(r"NoReturnStandalone\.trace\.\d+\.\d+\.bin", re.I)
 FREEZE_FILE = re.compile(r"NoReturnStandalone\.freeze\.\d+\.\d+\.(?:bin|\d+\.[12]\.(?:dmp|json))", re.I)
 TIMEOUT = 10
 BLOCK = 1024 * 1024
@@ -161,6 +162,8 @@ def copy_evidence(source, destination, relative, cutoff, pulse, diagnostic=False
     hang = HANG_FILE.fullmatch(source.name)
     if diagnostic and hang:
         record["kind"] = "hostHangReceipt" if hang[1].lower() == "json" else "hostHangDump"
+    elif diagnostic and MELEE_TRACE_FILE.fullmatch(source.name):
+        record["kind"] = "meleeTrace"
     elif diagnostic and FREEZE_FILE.fullmatch(source.name):
         record["kind"] = "freezeJournal" if source.suffix.lower()==".bin" else "freezeSample"
     elif diagnostic and source.name.casefold() in {startup_archive.TRACE.casefold(),startup_archive.CLOCK.casefold()}:
@@ -186,7 +189,7 @@ def crash_files(folder, local, cutoff, pulse, on_error):
     for path in walk_files(folder, pulse, on_error):
         relative = path.relative_to(folder)
         name = path.name.lower()
-        if (HANG_FILE.fullmatch(name) or FREEZE_FILE.fullmatch(name) or
+        if (HANG_FILE.fullmatch(name) or FREEZE_FILE.fullmatch(name) or MELEE_TRACE_FILE.fullmatch(name) or
                 name in {startup_archive.TRACE.lower(), startup_archive.CLOCK.lower(), "coop-crash.log", "t2r_fatal.txt"} or
                 path.suffix.lower() in {".dmp", ".mdmp", ".hdmp"} or
                 ("fatal" in name or "crash" in name or
@@ -906,6 +909,8 @@ def presentation_index(sides):
                     if point == "release" and "nextDrawRigs" in data:
                         result[point]["ownerEvaluatedExitPhases"] = owner_exit.get("evaluatedExitPhases") if owner_exit else None
                         result[point]["nextDrawComparison"] = next_release_draw(owner_exit, data, target)
+                        if "ordinaryDrawProof" in data:
+                            result[point]["firstOrdinaryComparison"] = first_ordinary_draw(owner_exit, data, target)
             index = len(all_phases)
             all_phases.append(result)
             for channel in ("player", "infected"):
@@ -931,6 +936,47 @@ def next_release_draw(owner, observer, target):
             if not a.get("renderFrame") or b.get("renderFrame") != a["renderFrame"] + 1:
                 return {"verdict": "next render frame not retained"}
     result = phase_geometry({"postRigs": owner["nextDrawRigs"]}, {"postRigs": observer["nextDrawRigs"]})
+    if "vectorM" in result:
+        result["vectorAndBothYawsWithinLimits"] = result["vectorM"] <= .30 and max(result["yawDeg"]) <= 15
+    return result
+
+
+def first_ordinary_draw(owner, observer, target):
+    """Require an actual ordinary writer and its evaluated result on each body and peer."""
+    sides = ((owner, target[3]), (observer, target[2]))
+    # A confirmed successor on either peer explains the missing two-peer ordinary geometry.
+    for side, infected_id in sides:
+        if not side:
+            continue
+        bodies = side.get("postRigs") or []
+        proof = side.get("ordinaryDrawProof") or []
+        if len(bodies) != 2 or len(proof) != 2 or bodies[1].get("id") != infected_id:
+            continue
+        for body, evidence in zip(bodies, proof):
+            successor = evidence.get("successorSignedWire") or 0
+            if (evidence.get("state") == "another signed writer" and successor > (side.get("signedWire") or 0)
+                    and all(body.get(key) for key in ("id", "handle", "generation"))):
+                return {"verdict": "superseded by signed writer", "signedWire": successor}
+    if not owner:
+        return {"verdict": "owner release unavailable for this signed wire"}
+    for side, infected_id in sides:
+        if not side:
+            return {"verdict": "observer release unavailable for this signed wire"}
+        first, ordinary, proof = (side.get(name) or [] for name in ("postRigs", "firstOrdinaryRigs", "ordinaryDrawProof"))
+        if not all(len(rows) == 2 for rows in (first, ordinary, proof)) or first[1].get("id") != infected_id:
+            return {"verdict": "ordinary writer or release identity unavailable"}
+        for a, b, writer in zip(first, ordinary, proof):
+            if writer.get("state") == "body identity changed":
+                return {"verdict": "ordinary draw identity changed"}
+            if writer.get("state") != "verified ordinary draw" or not writer.get("writerFrame"):
+                return {"verdict": "ordinary draw unobserved", "drawState": proof}
+            if not (a.get("xyzQuat") and b.get("xyzQuat") and a.get("renderFrame") and b.get("renderFrame")):
+                return {"verdict": "ordinary evaluated rig missing"}
+            if any(not a.get(k) or a[k] != b.get(k) for k in ("id", "handle", "generation")):
+                return {"verdict": "ordinary draw identity changed"}
+            if b["renderFrame"] <= a["renderFrame"] or b["renderFrame"] - writer["writerFrame"] not in (0, 1):
+                return {"verdict": "ordinary writer outside evaluated frame"}
+    result = phase_geometry({"postRigs": owner["firstOrdinaryRigs"]}, {"postRigs": observer["firstOrdinaryRigs"]})
     if "vectorM" in result:
         result["vectorAndBothYawsWithinLimits"] = result["vectorM"] <= .30 and max(result["yawDeg"]) <= 15
     return result

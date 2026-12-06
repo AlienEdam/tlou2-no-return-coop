@@ -1,7 +1,8 @@
 #pragma once
 #include "bystander_pair.hpp"
-#include "world-sync/native-enemy-candidate-v15/wire.hpp"
-#include "world-sync/native-enemy-candidate-v15/pose_wire.hpp"
+#include "bystander_attack_option.hpp"
+#include "lib/enemy/wire.hpp"
+#include "lib/enemy/pose_wire.hpp"
 #include <bit>
 #include <deque>
 #include <mutex>
@@ -11,7 +12,14 @@ namespace standalone::bystander {
 using Bytes=std::span<const std::uint8_t>;
 inline constexpr unsigned PayloadBytes=184,TagBytes=32;
 inline constexpr unsigned TicketPayloadBytes=PayloadBytes+40;
-inline bool Marker(Bytes b){return b.size()>=4&&b[0]=='N'&&b[1]=='B'&&b[2]=='P'&&(b[3]=='1'||b[3]=='2');}
+inline constexpr unsigned GrabPayloadBytes=TicketPayloadBytes+28;
+inline bool Marker(Bytes b){return b.size()>=4&&b[0]=='N'&&b[1]=='B'&&b[2]=='P'&&b[3]>='1'&&b[3]<='6';}
+inline bool HostFormat(unsigned format){return format=='4'||format=='6';}
+inline unsigned PayloadSize(unsigned format){
+    if(format=='1')return PayloadBytes;
+    if(format>='5')return GrabPayloadBytes+8;
+    return format=='2'?TicketPayloadBytes:GrabPayloadBytes;
+}
 inline bool Valid(const Frame& f){
     const auto& s=f.move;
     return f.sequence&&s.target&&s.action&&s.action<=s.stage&&s.stage<=f.sequence&&s.move&&
@@ -19,10 +27,15 @@ inline bool Valid(const Frame& f){
         std::all_of(s.seconds.begin(),s.seconds.end(),[](float t){return t==0||Duration(t);})&&
         (!s.solved||(s.enemyMove&&s.clips[0]&&s.clips[1]&&Duration(s.seconds[0])&&Duration(s.seconds[1])));
 }
-inline auto Encode(const nr_enemy::Link& link,const Frame& f,bool ack,unsigned age,bool withTicket=false){
+inline auto Encode(const nr_enemy::Link& link,const Frame& f,bool ack,unsigned age,bool withTicket=false,
+                   bool withGrabRoots=false,bool hostOwned=false,bool withPlayerLayer=false){
     nr_enemy::pose::Out w;
     const auto& s=f.move;
-    w.Put(withTicket?0x3250424e:0x3150424e,4);w.Put(ack,1);w.Put((s.victim<<2)|(s.solved?2u:0u)|(f.released?1u:0u),1);
+    const bool measured=withGrabRoots&&withTicket&&GrabPairSample(f);
+    const bool layer=withTicket&&withGrabRoots&&withPlayerLayer&&(f.playerLayer.Valid()||(hostOwned&&s.victim==1));
+    const unsigned format=layer?(hostOwned?'6':'5'):hostOwned?'4':measured?'3':withTicket?'2':'1';
+    w.Put((format<<24)|0x0050424eu,4);w.Put(ack,1);
+    w.Put((measured?8u:0u)|(s.victim<<2)|(s.solved?2u:0u)|(f.released?1u:0u),1);
     w.Put(s.target.occurrence,2);
     w.Put(link.hostBoot,8);w.Put(link.joinBoot,8);w.Put(link.run,4);w.Put(link.encounter,4);
     for(Id id:{f.sequence,s.action,s.stage,s.target.spawner,s.target.host,s.target.guest,s.move,s.enemyMove,s.clips[0],s.clips[1]})w.Put(id,8);
@@ -37,6 +50,12 @@ inline auto Encode(const nr_enemy::Link& link,const Frame& f,bool ack,unsigned a
         for(auto generation:s.ticket.generation)w.Put(generation,4);
         number(s.ticket.observedVictimPhase);number(s.ticket.referencePhase);
     }
+    if(format>='3'){
+        const auto player=measured?*f.grabbedPlayer:Pose{};
+        for(unsigned i=0;i<3;++i)number(player.position[i]);
+        for(float n:player.rotation)number(n);
+    }
+    if(layer){number(f.playerLayer.phase);number(f.playerLayer.seconds);}
     return w.bytes;
 }
 struct Received {Frame frame{};Id at{};unsigned queueMs{};};
@@ -45,14 +64,16 @@ inline bool FreshRunnerSample(const Received& row,Id now,Id transitMs,Id lifetim
            now-row.at<=lifetime-transitMs-row.queueMs;
 }
 inline bool Decode(Bytes b,const nr_enemy::Link& link,Received& incoming){
-    if(!Marker(b)||b.size()!=(b[3]=='2'?TicketPayloadBytes:PayloadBytes))return false;
+    if(!Marker(b)||b.size()!=PayloadSize(b[3]))return false;
     nr_enemy::pose::In r{b};
     r.Get(4);
-    if(r.Get(1)!=static_cast<unsigned>(!link.host))return false;
+    const bool hostOwned=HostFormat(b[3]);
+    if(r.Get(1)!=static_cast<unsigned>(link.host==hostOwned))return false;
     auto& f=incoming.frame;auto& s=f.move;
     const auto flags=r.Get(1);
-    if(flags>7)return false;
-    s.victim=unsigned(flags>>2);s.solved=(flags&2)!=0;f.released=(flags&1)!=0;
+    if(flags>(b[3]>='3'?15u:7u))return false;
+    s.victim=unsigned((flags>>2)&1u);s.solved=(flags&2)!=0;f.released=(flags&1)!=0;
+    f.grabbedPlayer.reset();
     s.target.occurrence=static_cast<std::uint16_t>(r.Get(2));
     if(r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return false;
     for(Id* id:{&f.sequence,&s.action,&s.stage,&s.target.spawner,&s.target.host,&s.target.guest,&s.move,&s.enemyMove,&s.clips[0],&s.clips[1]})*id=r.Get(8);
@@ -62,7 +83,7 @@ inline bool Decode(Bytes b,const nr_enemy::Link& link,Received& incoming){
         for(unsigned i=0;i<3;++i)p->position[i]=number();
         for(auto& n:p->rotation)n=number();
     }
-    if(b[3]=='2'){
+    if(b[3]!='1'){
         s.ticket.allocation=r.Get(8);s.ticket.playerWire=r.Get(8);s.ticket.infectedWire=r.Get(8);
         for(auto& generation:s.ticket.generation)generation=static_cast<std::uint32_t>(r.Get(4));
         s.ticket.observedVictimPhase=number();s.ticket.referencePhase=number();
@@ -70,11 +91,29 @@ inline bool Decode(Bytes b,const nr_enemy::Link& link,Received& incoming){
         if(!s.ticket.allocation||s.ticket.allocation>s.stage||!s.ticket.generation[0]||
            (s.solved&&!s.ticket.generation[1])||!validPhase(s.ticket.observedVictimPhase)||!validPhase(s.ticket.referencePhase))return false;
     }
-    return Valid(f);
+    if(b[3]>='3'){
+        Pose player{};
+        for(unsigned i=0;i<3;++i)player.position[i]=number();
+        for(auto& n:player.rotation)n=number();
+        if(s.victim!=0&&b[3]<'5')return false;
+        if(flags&8u){
+            f.grabbedPlayer=player;
+            if(!GrabPairSample(f))return false;
+        }else if((!hostOwned&&b[3]<'5')||player!=Pose{})return false;
+    }
+    f.playerLayer={};
+    if(b[3]>='5'){
+        f.playerLayer={number(),number()};
+        if(f.playerLayer.Valid()){
+            if(!s.clips[0]||f.released)return false;
+        }else if(f.playerLayer.phase!=-1.f||f.playerLayer.seconds!=0.f||!hostOwned||s.victim!=1)return false;
+    }
+    return r.ok&&r.at==b.size()&&Valid(f);
 }
 // The existing peer transport sends current roots every frame. START and END
 // are also retained for acknowledgment, including a short action between sends.
 class Channel {
+    bool hostOwned_{};
     std::mutex mutex_;
     Id scope_{},highest_{},sent_{},lastRetry_{};
     Received latest_{},ack_{};
@@ -85,31 +124,47 @@ class Channel {
         return true;
     }
 public:
+    explicit Channel(bool hostOwned=false):hostOwned_(hostOwned){}
+    void TracePacket(Id scope,const Frame& f,bool owner)const{
+        if(!melee_trace::memory.load())return;
+        const auto& s=f.move;const auto& t=s.ticket;
+        static thread_local std::array<std::array<Id,8>,4> previousByDirection{};
+        auto& previous=previousByDirection[(hostOwned_?2u:0u)+(owner?1u:0u)];
+        const std::array<Id,8> key{scope,s.target.host,s.action,s.stage,t.playerWire,t.infectedWire,t.allocation,f.released};
+        if(key==previous)return;
+        previous=key;
+        melee_trace::Edge(melee_trace::Ticket,static_cast<melee_trace::H>(8|(owner?2:0)|(f.released?4:0)),s.action,s.stage,
+            {t.allocation,t.playerWire,t.infectedWire,melee_trace::Pack(t.generation[0],t.generation[1]),s.target.host},scope);
+    }
     void Publish(Id scope,Id now,const Frame& f,bool edge){
         if(!Valid(f))return;
         std::lock_guard lock(mutex_);
         if(!Select(scope)||f.sequence<=latest_.frame.sequence)return;
+        TracePacket(scope,f,true);
         latest_={f,now};
         if(edge){
             if(edges_.size()==64)edges_.pop_front();
             edges_.push_back(latest_);
         }
     }
-    template<class Verify> bool Receive(Bytes bytes,const nr_enemy::Link& link,Id scope,Id now,Verify verify,bool withTicket=false){
+    template<class Verify> bool Receive(Bytes bytes,const nr_enemy::Link& link,Id scope,Id now,Verify verify,bool withTicket=false,bool withGrabRoots=false,bool withPlayerLayer=false){
         Received row{};row.at=now;
-        if(!link.Fresh(now)||!Marker(bytes)||(bytes[3]=='2'&&!withTicket))return false;
-        const unsigned size=bytes[3]=='2'?TicketPayloadBytes:PayloadBytes;
+        if(!link.Fresh(now)||!Marker(bytes)||HostFormat(bytes[3])!=hostOwned_||(bytes[3]>='5'&&!withPlayerLayer)||
+           (bytes[3]!='1'&&!withTicket)||(bytes[3]>='3'&&!withGrabRoots))return false;
+        const unsigned size=PayloadSize(bytes[3]);
         if(bytes.size()!=size+TagBytes||!verify(bytes.first(size),bytes.last(TagBytes))||!Decode(bytes.first(size),link,row))return false;
+        if(link.host)row.frame.move.playerAttacksMode=ReadAttackMode(scope,row.frame.move.action,true)?1:0;
         std::lock_guard lock(mutex_);
         if(!Select(scope))return false;
         const auto& f=row.frame;
-        if(!link.host){
+        if(link.host==hostOwned_){
             // Acknowledgment is cumulative. A new state supersedes any older edge.
             if(f.sequence>latest_.frame.sequence)return false;
             while(!edges_.empty()&&edges_.front().frame.sequence<=f.sequence)edges_.pop_front();
             return true;
         }
         if(f.sequence<=highest_){if(!ack_.frame.sequence)ack_=row;return true;}
+        TracePacket(scope,f,false);
         highest_=f.sequence;ack_=row;
         if(!incoming_.empty()&&incoming_.back().frame.move.stage==f.move.stage&&
            incoming_.back().frame.released==f.released)incoming_.back()=row;
@@ -121,12 +176,13 @@ public:
         if(!Select(scope)||incoming_.empty())return {};
         auto row=incoming_.front();incoming_.pop_front();return row;
     }
-    template<class Sign,class Send> void SendFrames(const nr_enemy::Link& link,Id scope,Id now,Sign sign,Send transmit,bool withTicket=false){
-        if(!link.Fresh(now))return;
+    template<class Sign,class Send> void SendFrames(const nr_enemy::Link& link,Id scope,Id now,Sign sign,Send transmit,bool withTicket=false,bool withGrabRoots=false,bool withPlayerLayer=false){
+        if(!link.Fresh(now)||(hostOwned_&&(!withTicket||!withGrabRoots)))return;
+        const bool ack=link.host!=hostOwned_;
         std::array<Received,2> send{};unsigned count{};
         {
             std::lock_guard lock(mutex_);if(!Select(scope))return;
-            if(link.host){if(ack_.frame.sequence){send[count++]=ack_;ack_={};}}
+            if(ack){if(ack_.frame.sequence){send[count++]=ack_;ack_={};}}
             else{
                 if(!edges_.empty()&&(!lastRetry_||now-lastRetry_>=35)){
                     send[count++]=edges_.front();lastRetry_=now;
@@ -139,11 +195,12 @@ public:
         }
         for(unsigned i=0;i<count;++i){
             const auto& row=send[i];
-            auto packet=Encode(link,row.frame,link.host,static_cast<unsigned>((std::min<Id>)(now>=row.at?now-row.at:0,UINT32_MAX)),
-                               withTicket&&row.frame.move.ticket.allocation);
+            auto packet=Encode(link,row.frame,ack,static_cast<unsigned>((std::min<Id>)(now>=row.at?now-row.at:0,UINT32_MAX)),
+                               withTicket&&row.frame.move.ticket.allocation,withGrabRoots,hostOwned_,withPlayerLayer);
             const auto mac=sign(Bytes(packet));packet.insert(packet.end(),mac.begin(),mac.end());transmit(Bytes(packet));
         }
     }
 };
-inline Channel channel;
+inline Channel channel,hostGrabs{true};
+inline Channel& FromOwner(bool host){return host?hostGrabs:channel;}
 }

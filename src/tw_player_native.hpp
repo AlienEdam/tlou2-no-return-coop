@@ -2,9 +2,12 @@
 #pragma once
 #include "animation_native.hpp"
 #include "tw_player_inputs.hpp"
+#include "partner_backpack.hpp"
 #include "tw_player_locator.hpp"
 #include "tw_player_weapon.hpp"
 #include "bystander_lease.hpp"
+#include "player_gait_rest.hpp"
+#include "coop_revive_track_render.hpp"
 
 namespace standalone::tw_player_native {
 using namespace animation;
@@ -72,9 +75,10 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     static std::uint64_t serial{};
     const auto tick=++serial;
     tw_trace::tape.BeginTick(lease?lease->traceId:0,tick);
-    if(!lease||!native_join::shared.actorAllowed){contactSamples={};r97_players::StateAlive(false);tw_player_inputs::Reset();return;}
+    if(!lease||!native_join::shared.actorAllowed){r97_players::CollectHideout(0);r97_players::ShowHideout(0,{});contactSamples={};r97_players::StateAlive(false);tw_player_inputs::Reset();return;}
     const auto local=mem::Resolve(lease->local),partner=mem::Resolve(lease->partner);
     if(!SeatsCurrent(local,partner)||!ReplicaReady(partner,lease->look)){
+        r97_players::CollectHideout(0);r97_players::ShowHideout(0,{});
         contactSamples={};
         tw_trace::tape.Hold(lease->traceId);r97_players::StateAlive(false);tw_player_inputs::Remote(0,false);return;
     }
@@ -87,12 +91,14 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
         TracePresentation(lease,SeatRole::Local,local,ownerToken.look,ownerPose);
     const auto rootAccess=tw_player_root_owner::Access(partner,now,true);
     const bool canPlace=rootAccess.mode!=tw_player_root_owner::RootMode::Blocked;
+    static bystander::NativeRootEdge nativeRoot;
+    if(rootAccess.mode!=tw_player_root_owner::RootMode::Ordinary)nativeRoot.Hold(partner);
     if(!canPlace)tw_trace::tape.Hold(lease->traceId);
     const auto previous=tw_trace::tape.Previous(lease->traceId,tick);
     const bool partnerObserved=previous&&scope&&canPlace&&tw_player_root_owner::AliveAtFrame(partner,lease->partner)&&
         TracePresentation(lease,SeatRole::Partner,partner,previous.look,partnerPose);
     std::uint64_t ownLook{};
-    if(!mem::Read(local+0x180,ownLook)||!ownLook)return;
+    if(!mem::Read(local+0x180,ownLook)||!ownLook){r97_players::CollectHideout(0);r97_players::ShowHideout(0,{});return;}
     float seconds{};
     tw_state::Frame outgoing;
     const bool inputs=tw_player_inputs::ReadLocal(local,frameNumber,outgoing.flags,seconds);
@@ -100,6 +106,11 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     if(haveDelta)r97_players::FrameDelta(seconds);
     tw_state::Remote latest;
     const bool haveRemote=tw_state::frames.Pump(lease->ticket,lease->place,lease->look,partner,&latest);
+    static partner_head::Resume ordinaryPresentation;
+    if(haveRemote&&(rootAccess.mode!=tw_player_root_owner::RootMode::Ordinary||r97_players::ExclusiveFrame(partner))){
+        ordinaryPresentation.Hold(lease->traceId,latest.owner.stream,latest.lifeStartSeq,latest.seq);
+        r97_players::RetirePostFrame(false);
+    }
     r97_players::StateAlive(haveRemote&&now>=latest.received&&now-latest.received<3000);
     tw_player_inputs::Remote(partner,haveRemote&&latest.flags[3]!=0);
     if(tw_state::frames.Begin(outgoing,lease->ticket,lease->place,ownLook)){
@@ -119,19 +130,47 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
         if(!outgoing.ownerAlive)lastStream=0;
         alignas(16) Body actual{};
         const bool capturedBody=ReadWorldBody(local,actual)&&native_join::ValidBody(actual);
+        const bool ownerFree=revive_tracks::drawing.AllowsOrdinary(0,local,lease->local.generation,now);
         if(capturedBody){
             outgoing.locator={{actual.v[0],actual.v[1],actual.v[2]},{actual.v[4],actual.v[5],actual.v[6],actual.v[7]}};
             r97_players::OwnerSpine(local,outgoing.spine.data());
-            outgoing.spineValid=tw_movement::detail::Finite(outgoing.spine);
-            const auto weapon=tw_player_weapon::Selected(lease->local,local);
+            r97_players::SolvedHead(local,outgoing.head,outgoing.spine.data());
+            static partner_hideout::Still stationary;
+            const bool pairedDetails=partner_backpack::negotiated.load(std::memory_order_relaxed);
+            const auto observedWeapon=tw_player_weapon::Selected(lease->local,local);
+            const bool eligible=ownerFree&&pairedDetails&&!lease->place.start&&outgoing.ownerAlive&&inputs&&observedWeapon.valid&&
+                !observedWeapon.switching&&partner_hideout::IdleAction(outgoing.flags)&&!r97_players::ExclusiveFrame(local);
+            const bool captureIdle=stationary.Sample(lease->traceId,now,outgoing.locator.position,eligible,observedWeapon.id);
+            if(ownerFree&&pairedDetails&&outgoing.ownerAlive)outgoing.details.bag=partner_backpack::Capture(lease->local);
+            static partner_hideout::InventoryClock inventoryClock;
+            const bool inventoryEligible=ownerFree&&partner_backpack::inventoryPeer.load(std::memory_order_relaxed)&&inputs&&outgoing.ownerAlive&&
+                !(observedWeapon.valid&&observedWeapon.switching)&&
+                partner_hideout::InventoryAllowed(outgoing.flags)&&!r97_players::ExclusiveFrame(local)&&tw_player_root_owner::StillOrdinary(local,now);
+            const auto phase=inventoryClock.Sample(lease->traceId,now,inventoryEligible,outgoing.flags[9]!=0,outgoing.details.bag.off);
+            const bool hasInventory=partner_hideout::Acting(phase);
+            r97_players::CollectInventory(hasInventory?local:0);
+            r97_players::CollectHideout(captureIdle||hasInventory?local:0);
+            if(captureIdle&&!hasInventory)outgoing.details.pose=r97_players::SolvedHideout(local);
+            if(phase!=partner_hideout::InventoryPhase::Unknown){
+                auto& snapshot=outgoing.details.inventory;snapshot.phase=phase;snapshot.bag=outgoing.details.bag;
+                if(hasInventory)snapshot.body=r97_players::SolvedHideout(local);
+                partner_backpack::ObserveInventory(lease->local,snapshot);
+            }
+            outgoing.spineValid=partner_head::SpineValid(outgoing.spine.data());
+            const auto& weapon=observedWeapon;
             outgoing.weapon=weapon.valid&&!weapon.switching?weapon.id:0;lastWeapon=outgoing.weapon;
             if(!inputs&&lastStream==outgoing.owner.stream)outgoing.flags=lastFlags;
             outgoing.commands=r97_players::CaptureFrame(outgoing.seq,static_cast<std::uint32_t>(GetTickCount64()));
             lastStream=outgoing.ownerAlive?outgoing.owner.stream:0;lastLocator=outgoing.locator;lastSpine=outgoing.spine;
             lastSpineValid=outgoing.spineValid;lastFlags=outgoing.flags;
         }else if(lastStream==outgoing.owner.stream){
+            r97_players::CollectHideout(0);
             outgoing.locator=lastLocator;outgoing.spine=lastSpine;outgoing.spineValid=lastSpineValid;outgoing.flags=lastFlags;outgoing.weapon=lastWeapon;
         }
+        // Observe only a freshly read physical root. The ordinary sender may legitimately retransmit a cached locator.
+        player_gait::ownerRest.Observe({local,lease->local.slot,lease->local.generation},lease->traceId,now,
+            capturedBody&&outgoing.ownerAlive&&ownerFree&&!r97_players::Held(local,now),
+            outgoing.locator.position,outgoing.locator.rotation,outgoing.flags,inputs);
         if(capturedBody||!outgoing.ownerAlive||lastStream==outgoing.owner.stream){
             outgoing.at=now;outgoing.sourceUs=r97_players::Micros();
             tw_trace::tape.Owner(TraceScope(scope,*lease,outgoing.owner),lease->traceId,tick,outgoing.seq,capturedBody&&outgoing.ownerAlive,
@@ -140,6 +179,12 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
         }
     }
     if(!haveRemote||!scope||scope->ticket!=lease->ticket||!latest.ownerAlive||!tw_player_root_owner::Fresh(now,latest.received)){
+        r97_players::ShowHideout(partner,{});r97_players::ShowInventory(partner,{});
+        partner_backpack::Restore(lease->local,lease->partner,lease->traceId,[&]{
+            return scope&&scope==publicSession.load()&&scope->ticket==lease->ticket&&SeatsCurrent(local,partner)&&
+                revive_tracks::drawing.AllowsOrdinary(1,partner,lease->partner.generation,now)&&
+                tw_player_root_owner::StillOrdinary(partner,now)&&!r97_players::ExclusiveFrame(partner);
+        });
         contactSamples={};lease->verified=0;tw_trace::tape.Hold(lease->traceId);return;
     }
     if(scope->isHost){
@@ -163,6 +208,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
                                         contactHeld,r97_players::NonDodgeHeld(partner,now),canPlace,actual);
     }
     if(!canPlace||!partnerAlive){
+        partner_backpack::ReleaseAuthority();r97_players::ShowInventory(partner,{});
         lease->verified=0;tw_trace::tape.Hold(lease->traceId);return;
     }
     if(partnerObserved&&tw_player_root_owner::Fresh(GetTickCount64(),latest.received)&&
@@ -178,6 +224,9 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     if(draw.locatorValid&&SeatsCurrent(local,partner)&&scope==publicSession.load()&&tw_player_root_owner::Access(partner,GetTickCount64())==rootAccess){
         priorPlacement.Retire();
         tw_player_root_commit::NetworkSetScope ownPlacement;
+        // r220 (GOAL 62): arm the glide from where native animation left the copy.
+        if(rootAccess.mode==tw_player_root_owner::RootMode::Ordinary&&nativeRoot.Take(partner)&&bystander::returnCopyFromNative)
+            bystander::returnCopyFromNative(partner);
         auto locator=draw.locator;
         const bystander::Pose stream{{locator.position[0],locator.position[1],locator.position[2],1},locator.rotation};
         bystander::Pose shown{};
@@ -195,14 +244,39 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
         });
     }
     if(!SeatsCurrent(local,partner)||lease!=publishedBinding.load())return;
+    if(placed&&rootAccess.mode==tw_player_root_owner::RootMode::Ordinary&&bystander::WantsOrdinary(0)){
+        const auto p=BodyPose(expected);
+        bystander::OrdinaryWritten(0,partner,{{p.position[0],p.position[1],p.position[2],1},p.rotation},"ordinary player locator");
+    }
     tw_player_root_owner::Health partnerLife{};
     if(placed&&tw_player_root_owner::HasLife(partner,partnerLife))
         tw_player_root_owner::Publish(lease->ticket,scope->serial,tick,now,latest.received,lease->look,partner,
                                       lease->local,lease->partner,partnerLife,expected,rootAccess,draw.sourceSeq,draw.upperSeq);
     rootAccess.ApplyOrdinary([&]{
         if(!tw_player_root_owner::StillOrdinary(partner,GetTickCount64()))return;
-        r97_players::ApplyFrame(partner,draw.vectorsValid?draw.vectors.data():nullptr,latest.flags[11]*(1.f/255.f));
-        tw_player_weapon::Apply(lease->partner,partner,latest.weapon,latest.flags[12]!=0);
+        const auto& flags=latest.handSample?latest.shownFlags:latest.flags;
+        const auto weapon=latest.handSample?latest.shownWeapon:latest.weapon;
+        tw_player_weapon::ArmPose arm{};
+        const bool held=tw_player_weapon::Apply(lease->partner,partner,weapon,flags[12]!=0,&flags,&arm);
+        const bool ordinary=ordinaryPresentation.Allow(lease->traceId,latest.owner.stream,latest.lifeStartSeq,draw.sourceSeq)&&
+                            !r97_players::ExclusiveFrame(partner);
+        const auto peerFree=[&]{return revive_tracks::drawing.AllowsOrdinary(1,partner,lease->partner.generation,GetTickCount64());};
+        const bool detailsAllowed=ordinary&&peerFree();
+        if(!detailsAllowed){partner_backpack::ReleaseAuthority();r97_players::ShowInventory(partner,{});}
+        const bool idleAllowed=detailsAllowed&&!lease->place.start&&partner_backpack::negotiated.load(std::memory_order_relaxed)&&
+            partner_hideout::IdleAction(latest.flags)&&partner_hideout::IdleAction(flags)&&weapon==latest.weapon;
+        r97_players::ShowHideout(partner,idleAllowed?latest.details.pose:partner_hideout::Pose{});
+        const auto& inventory=latest.details.inventory;
+        const bool hasInventory=partner_backpack::inventoryPeer.load(std::memory_order_relaxed)&&inventory.phase!=partner_hideout::InventoryPhase::Unknown;
+        const bool wantsInventory=detailsAllowed&&hasInventory&&partner_hideout::Acting(inventory.phase)&&
+            partner_hideout::InventoryAllowed(latest.flags)&&partner_hideout::InventoryAllowed(flags);
+        r97_players::ShowInventory(partner,wantsInventory?inventory.body:partner_hideout::Pose{});
+        if(detailsAllowed)partner_backpack::DrawInventory(lease->local,lease->partner,lease->traceId,inventory,latest.details.bag,[&]{
+            return peerFree()&&lease==publishedBinding.load()&&scope==publicSession.load()&&SeatsCurrent(local,partner)&&
+                tw_player_root_owner::StillOrdinary(partner,GetTickCount64())&&!r97_players::ExclusiveFrame(partner);
+        });
+        r97_players::ApplyFrame(partner,draw.vectorsValid?draw.vectors.data():nullptr,ordinary?arm.Feather(flags[11]*(1.f/255.f)):0.f,
+                                ordinary?&latest.head:nullptr,ordinary&&held&&arm.support);
     });
     alignas(16) Body actual{};
     const bool measured=SeatsCurrent(local,partner)&&ReadWorldBody(partner,actual)&&native_join::ValidBody(actual)&&

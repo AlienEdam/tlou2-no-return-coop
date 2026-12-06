@@ -1,0 +1,122 @@
+#pragma once
+
+namespace r228_tests {
+namespace waves=standalone::wave_spawns;
+namespace roots=standalone::enemy_roots;
+
+inline void Birth(){
+    const waves::Scope room{11,22,1,1};
+    const waves::Birth b{waves::Templates.front(),333,444,1,0,{-423.781799f,20.43334f,-169.651703f},true,{0,.6f,0,.8f}};
+    const waves::Message msg{room,b,1,false,true};
+    const auto bytes=waves::EncodeTransform(msg);
+    waves::Message read{};
+    Check(!waves::DecodePayload(bytes,false,read)&&waves::DecodePayload(bytes,true,read)&&read.birth==b,
+          "only a receiver supporting the extended format decodes the complete immutable birth frame");
+    auto corrupt=bytes;std::fill(corrupt.end()-16,corrupt.end(),std::uint8_t{});
+    Check(!waves::DecodePayload(corrupt,true,read),"a missing or invalid extended quaternion cannot place a guest");
+    Check(waves::DecodePayload(waves::Encode(msg),false,read)&&read.birth.point==b.point&&read.birth.rotation!=b.rotation,
+          "r227 receives its existing position-only birth payload");
+    waves::Placement placement{};placement.impose=true;placement.point=b.point;placement.rotation=b.rotation;
+    const waves::Transform stock{{300,2,99,1},{0,0,0,1}};waves::Transform out{};
+    Check(placement.Select(&stock,stock,out)==&out&&out.rotation==b.rotation&&out.position[0]==b.point[0]&&stock.position[0]==300,
+          "stock arguments remain owned by the caller while the constructor receives host position and facing");
+    auto ledger=std::make_unique<waves::Ledger>();ledger->Link(room,false);
+    const waves::LocalBody body{123,456,11,789};
+    Check(ledger->Receive(msg,176414750),"director receives signed birth before local construction");
+    ledger->DirectorConstructor(room,b,body,true,&b.point);
+    ledger->RegisteredOriginal(room,b,body);
+    const waves::PlacementReadback receipt{176415015,b.point,true,false};
+    Check(ledger->PendingPlacement(room,176414906).body==body,"director registration without a constructor callback schedules a readback");
+    auto reused=body;++reused.generation;
+    Check(!ledger->PlacementBinding(room,b,reused,&receipt)&&ledger->PlacementBinding(room,b,body)==176414750,"a recycled allocation cannot settle the original birth");
+    Check(ledger->PendingPlacement(room,176415015).body==body&&ledger->PlacementBinding(room,b,body,&receipt)&&
+          !ledger->PendingPlacement(room,176415120),"an unreadable first placement retries, and a verified one completes exactly once");
+    const auto log=ledger->Journal();
+    Check(log.find("\"signedBirthVerifiedTick\":176415015")!=std::string::npos&&log.find("\"passedToConstructor\":true")!=std::string::npos,
+          "managed-wave constructor and final readback can be audited per signed occurrence");
+}
+
+inline void BirthBeforePeerAdvertisement(){
+    namespace en=standalone::enemies;
+    const waves::Scope room{228001,228002,1,1};
+    const auto now=GetTickCount64();
+    const nr_enemy::Link guest{room.host,room.guest,1,1,now,true,false,true};
+    en::Clear();en::Configure(false);
+    ej::Digest secret{};secret[0]=228;en::Pair(secret);
+    en::book.Link(1,true);en::book.EnterStandaloneEncounter();en::waveOrders.Link(room,false);en::channel.LinkState(guest);
+    const auto peer=ej::MakeAddress(L"127.0.0.1",42228);
+    const waves::Birth birth{waves::Templates.front(),10,666,1,0,{1,2,3},true,{0,.6f,0,.8f}};
+    const auto packet=[&](waves::Scope scope){
+        const auto payload=waves::EncodeTransform({scope,birth,1,false,true});
+        std::array<std::uint8_t,sizeof(payload)+32> bytes{};
+        const auto mac=en::authentication->Mac(payload);
+        std::copy(payload.begin(),payload.end(),bytes.begin());
+        std::copy(mac.begin(),mac.end(),bytes.begin()+payload.size());
+        return bytes;
+    };
+    const auto receive=[&](const auto& bytes){return en::Receive(bytes,peer.value,peer,now);};
+    Check(!standalone::r97_melee::playerDodges.SupportsBirthTransform(en::scopeVersion.load()),"receiver has not yet seen the host catalogue reply");
+    Check(guest.Fresh(now)&&!en::channel.Context(now).Fresh(now),"the signed join session is live before the first grouped motion heartbeat");
+    auto bad=packet(room);bad.back()^=1;
+    auto old=room;++old.run;
+    Check(receive(bad)&&receive(packet(old))&&!en::waveOrders.Status().received,"a wrong MAC or encounter cannot supply an early extended birth");
+    const auto good=packet(room);
+    auto wrongRole=guest;wrongRole.host=true;en::channel.LinkState(wrongRole);
+    Check(receive(good)&&!en::waveOrders.Status().received,"a host cannot accept a claimed host birth from the guest");
+    en::channel.LinkState(guest);
+    Check(en::Receive(good,peer.value,peer,now+nr_enemy::LinkFreshMs+1)&&!en::waveOrders.Status().received,
+          "an expired join session cannot admit a birth before movement arrives");
+    Check(receive(good)&&receive(good)&&en::waveOrders.Status().received==1&&en::waveOrders.Peek(room).birth==birth,
+          "a signed complete host birth survives a delayed reciprocal catalogue, with exactly one delivery");
+    en::Clear();
+}
+
+inline void Drift(){
+    const nr_enemy::Link link{11,22,1,1,1200,true,false,true};
+    nr_enemy::Sample a{},b{};
+    a.hostBoot=11;a.joinBoot=22;a.run=a.encounter=1;a.spawner=7;a.occurrence=1;a.sequence=8;a.look=9;
+    a.poseReady=true;a.received=1169;a.capturedUs=50000;a.pose.position={-407.499115f,14.7019739f,-154.836548f};
+    b=a;b.sequence++;b.capturedUs+=16000;b.received+=16;b.pose.position={-407.469849f,14.7019739f,-154.835403f};
+    const roots::Pose actual{{-418.295319f,14.6686754f,-156.964828f,1},{0,0,0,1}};
+    const roots::Pose proposed{{-430.420868f,13.3003302f,-159.442505f,1},{0,0,0,1}};
+    const roots::Pose host{{b.pose.position[0],b.pose.position[1],b.pose.position[2],1},b.pose.rotation};
+    Check(roots::PersistentGap(a,b,link,1100,1200,actual,proposed)&&roots::PersistentGap(a,b,link,1100,1200,host,proposed),
+          "the r227 frame-6719 local and compounded display offsets both trigger recovery");
+    Check(!roots::PersistentGap(a,b,link,1100,1200,host,host)&&!roots::PersistentGap(b,b,link,1100,1200,actual,proposed)&&
+          !roots::PersistentGap(a,b,link,1180,1200,actual,proposed)&&!roots::PersistentGap(a,b,link,1100,1400,actual,proposed),
+          "nearby copies, duplicate samples, earlier allocations and stale motion cannot trigger relocation");
+    auto wrong=a;wrong.occurrence++;Check(!roots::PersistentGap(wrong,b,link,1100,1200,actual,proposed),"different infected never corroborate a relocation");
+    wrong=a;wrong.joinBoot++;Check(!roots::PersistentGap(wrong,b,link,1100,1200,actual,proposed),"different rooms never corroborate a relocation");
+    wrong=a;wrong.pose.position[0]-=12;Check(!roots::PersistentGap(wrong,b,link,1100,1200,actual,proposed),"single host discontinuity requires a second landing sample");
+}
+
+inline void Death(bool noticeFirst,bool shot,bool finisher=false){
+    using namespace r194_tests;
+    Fixture f;
+    f.book->HostAuthority(true,ej::GuestDeathAuthority::PlayerLethal);
+    const unsigned slot=shot?Shot:Knife;
+    const auto now=KnifeAt;
+    const auto row=f.book->TrialAt(slot);
+    auto notice=f.Proof(slot);
+    const auto witness=[&](Id serial,Id at,unsigned generation,bool bullet){
+        return f.book->NotePlayerLethal(row,Host,Guest,row.peerId,{serial,at,generation,bullet,finisher},now+1);
+    };
+    if(noticeFirst){
+        f.PeerDead(slot,now-2);f.book->Receive(notice,now);
+        f.Frame(now+1);f.Counts(9,0,0);
+        Check(!f.scene.calls[slot]&&f.book->Json().find("no linked player lethal wound or finisher")!=std::string::npos,
+              "a full-health host remains alive after the ordinary dead page and exact uncaused guest notice");
+    }
+    Check(!witness(1,now-3100,Gen(slot),shot)&&!witness(2,now,Gen(slot)+1,shot),"a stale wound or recycled native generation cannot authorize a death");
+    if(shot&&noticeFirst){Check(witness(27,now,Gen(slot),true),"unrelated same-body shot can be recorded");f.Counts(9,0,0);}
+    Check(witness(shot?28:15,now,Gen(slot),shot),"a signed lethal wound binds the exact host and guest");
+    if(!noticeFirst){f.PeerDead(slot,now+1);f.book->Receive(notice,now+2);}
+    f.Counts(8,1,0);f.book->Receive(notice,now+3);
+    f.Frame(now+400);f.Frame(now+850);f.Frame(now+3100);f.Frame(now+3350);
+    Check(f.scene.calls[slot]==1,"a verified player death orders the native kill only once across retransmissions");
+}
+inline void Run(){
+    Birth();BirthBeforePeerAdvertisement();Drift();Death(false,false);Death(true,false);Death(false,true);Death(true,true);Death(true,false,true);
+    std::cout<<"PASS r228 signed birth transforms, corroborated host relocation and player-linked death authority\n";
+}
+}

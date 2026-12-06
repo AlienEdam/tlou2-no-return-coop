@@ -11,6 +11,46 @@ function FileHash([string]$path){
     $stream=[IO.File]::OpenRead($path)
     try{return StreamHash $stream}finally{$stream.Dispose()}
 }
+# This write-ahead receipt also lets a repeated upgrade finish a move interrupted
+# after the file was parked. File.Move never replaces an existing archive.
+function Park-JacksonPack {
+    $name='NoReturn-Standalone-Jackson-One-Runner-v0.1.psarc'
+    $mods=Join-Path $game 'mods'
+    $source=Join-Path $mods $name
+    $disabled=Join-Path $mods 'disabled'
+    $receipt=Join-Path $disabled 'NoReturnStandalone.r226-pack-move.json'
+    if(![IO.File]::Exists($source) -and ![IO.File]::Exists($receipt)){return}
+    [void][IO.Directory]::CreateDirectory($disabled)
+    if([IO.File]::Exists($receipt)){
+        $record=Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
+        if($record.source -cne ('mods\'+$name) -or $record.destination -cnotmatch ('^mods\\disabled\\'+[regex]::Escape($name)+'(?:\.[0-9a-f]{32})?$') -or $record.sha256 -cnotmatch '^[0-9a-f]{64}$'){
+            throw 'Invalid r226 pack move receipt.'
+        }
+    }else{
+        $dest='mods\disabled\'+$name
+        if([IO.File]::Exists((Join-Path $game $dest))){$dest+='.'+[Guid]::NewGuid().ToString('N')}
+        $record=[ordered]@{source='mods\'+$name;destination=$dest;sha256=(FileHash $source);state='pending'}
+        $tmp=Join-Path $disabled ([guid]::NewGuid().ToString('N')+'.tmp')
+        try{
+            [IO.File]::WriteAllText($tmp,($record | ConvertTo-Json))
+            [IO.File]::Move($tmp,$receipt)
+        }finally{if([IO.File]::Exists($tmp)){[IO.File]::Delete($tmp)}}
+    }
+    $destination=Join-Path $game $record.destination
+    if([IO.File]::Exists($source)){
+        if((FileHash $source) -ne $record.sha256 -or [IO.File]::Exists($destination)){throw 'Pack or its reserved destination changed.'}
+        [IO.File]::Move($source,$destination)
+    }
+    if((FileHash $destination) -ne $record.sha256){throw 'Disabled pack did not verify.'}
+    if($record.state -ne 'moved'){
+        $record.state='moved'
+        $tmp=Join-Path $disabled ([guid]::NewGuid().ToString('N')+'.tmp')
+        try{
+            [IO.File]::WriteAllText($tmp,($record | ConvertTo-Json))
+            [IO.File]::Replace($tmp,$receipt,[System.Management.Automation.Language.NullString]::Value)
+        }finally{if([IO.File]::Exists($tmp)){[IO.File]::Delete($tmp)}}
+    }
+}
 if(@(Get-Process tlou-ii -ErrorAction SilentlyContinue | Where-Object {$_.Threads.Count -gt 0}).Count){
     throw 'Close the running game before installing this test profile.'
 }
@@ -32,10 +72,7 @@ try{
         } | Select-Object -First 1
         if($other){throw ("Switch off the competing plugin in this game profile first: "+$other.FullName)}
     }
-    if($ExpectedPluginSha256){
-        $active=Join-Path $game 'NoReturnStandalone.asi'
-        if(!(Test-Path -LiteralPath $active -PathType Leaf) -or (FileHash $active) -ne $ExpectedPluginSha256){throw 'The selected standalone build changed. Conditional upgrade skipped.'}
-    }
+    $active=Join-Path $game 'NoReturnStandalone.asi'
     $files=@(
         @{Name='winmm.dll'; Source='loader\winmm.dll'; Hash=$manifest.loaderSha256},
         @{Name='NoReturnFreezeCapture-r206.exe'; Source='NoReturnFreezeCapture-r206.exe'; Hash=$manifest.freezeHelperSha256},
@@ -44,6 +81,56 @@ try{
     $pending=@()
     $upgrade=$null
     $previousBuilds=@{
+        'fd24ae69147c73678a6192b6b1215d7658f2eee55f9c94ad773408fe045ed287'='r265'
+        '3e33a37730a3463f7fe308ff06674b46152c975dda778b418d2929c30dda2265'='r264'
+        '2391451ba2c622d14a64db3d8c923f3fe1c1b1500e2b66403cf0f1c2a959cc6b'='r263'
+        '001d58ce9c05663f1d4160589b5943e2f029f63d069b5524cac3b916cca8699e'='r262'
+        '476e33196861f88167d7920ef3adf4bcfcac89e5757a530d8fabf736fbc48e1f'='r261'
+        '4b02d2c6289141fc74181baf2dd36b00d1c9fab1329f9b06a544e643affc2469'='r260'
+        '0e66e2d4b8768b79655fd00ca189eb14ae1e228c26d8a19aebe0a2e7a83630f7'='r259'
+        '555f9fc21e5520f0bc513b76b84fafcbe41448e6868dd187e281adc5f2e21ff8'='r258'
+        '0bae3a6bb739ca511cf32abc6fffe124d47e4f010c07e4228928e57d503816e8'='r257'
+        '679e8d7fe9eee55909d8be6baa5918eb5e753cbf584fe54c4400b59889c0b23c'='r256'
+        'c986d66a06b970bce8dc070bcce2e4ad056a7f89c34e3d08a18c4182047d84de'='r255'
+        '61f1a7d747a1654a89894329aec258ca6b3f40f76feae5d16510b96f9a7f595f'='r254'
+        '6138b0a785087d737ed85a7f47c5bc9ad0c8381ca1201763567e2fd65c889d01'='r253'
+        '5617c24886cde1e718d889ebe2c61c4d5f17773139a5592028b3a7ff83a0a893'='r252'
+        '56172f12eecf9a11c71039053230f5c0f3028cc505044f3cf01c476487afda43'='r251'
+        '167ad0d2805acb5a98a0fc87d8e1648d8718dcbf10549bb34d154de7d0e1d4c1'='r250'
+        '6385e699a4a20c6ecf1f5e426ee842dce50598b9d62399732ce9007552615211'='r249'
+        '556c79b93a0740ef92a205abac4cde47ec8c38f381d823290907e880c6188a32'='r248'
+        '52640a077d1f91f963694d505ae68f7196abf34b64085c8b9e8d4e79f695cd5e'='r247'
+        '2c3b5e7d85b508650f2337d3ea7331095790540cfbe7eca5573625857759810e'='r246'
+        'd2a210efd29c01818a28f01b1f58b809b30056dec06f6d7b46321168f72791f8'='r245'
+        '6a9f8db8be7a86388085872cca2499eb55261f5c434dcde22229ad078eaf3040'='r244'
+        'c694eaedb983cbc13a669b18a547e013aeea19fbb1a29f0d839fc4a39eb82eae'='r243'
+        'a75fb7e7731732bf3c4b5dab887b87e54f8cfef0a00f6b64a873d0f4a1bcdba6'='r242'
+        '2186d1df92f66e1454607b95699ebef13b2ca0c068060461305a348c128253cb'='r240'
+        '062439115d924e62306f2a14097e9e14f6237e0320504dfa0e9c302298f1186b'='r239'
+        '37c1cedfc928749ed1b086b3161077b59ac67287b365b19c7b65ae6065137532'='r238'
+        '53cbbadecc6f8110bf3aa0076c13580759f71c260582d9f4ad700c9f83f29297'='r237'
+        '617280120bb9db99538987001029f1d520f83400c349052396747b0a7a7cdd19'='r236'
+        '83cb1a87dd2a597ca8b773b94fdaa8548ba04c5b4fc659587f225eb0802dfb61'='r235'
+        'baa9e5f53ec6fa88dcadcfde83895f02f85b19687687f614258b4874dcdc9770'='r234'
+        '6bd36c1d1c5dfacb154abca72273c8adc1267d7702a60cde8604fa0cf5a56e2c'='r233'
+        '6d7993dc893162c793ed7d2c3e312cf1943e3bf48bf35528a8c70e11d41df2cb'='r232'
+        'e4093c5bf508aac23bbdafbfc7e75a68599eabb0f5a039ee846a7f1e3aa6935e'='r231'
+        '66911dd59ed230d174c4ea2a9cc32c79e89414ded251eebc4d82865a28c8e6f8'='r230'
+        '4ab1cd436fb30bcf92bdb7e150db79e510f3bd9887c5fd9b363c0d672dda33ea'='r229'
+        '7be8502f4f37069a8ca370e4deee298852304d15ad84b92cef8a76db5a020013'='r228'
+        'b5d99464855fcc8759c63c6556347f2c0187443412e1cab99a0acf0ff4ab9537'='r227'
+        '7dbfbfb70cd8024f55af5d9e269faaebdcfcbcd00c13ac92291844057633d60e'='r226'
+        '8ccbeabcd161e206a350684bde68308d4a194b908701104884e977c4b8acbe23'='r225'
+        'db609005e2f3e4cca2e554cd027b27506b8a68110185cc1680ef1a3936e25b58'='r224'
+        'd044dee954d95fc7b6d1c558b3072a4cc0fc04b165193fb1e541e016fd0a6b2b'='r223'
+        'd3b92004b57967c51212ffc6c093f96344f2af18846525519032acdad4864c16'='r222'
+        'f065afe6889f04a0730c117345a389fd401c792ef0eb34d7cdb85e4db174a076'='r221'
+        '364a7d807b449152d6c139638de266d36946c28fd509b05d3a298737afcd7e9c'='r220'
+        'bdaa28e6f7b6c133c6310f9a1b86839d2b13c91e27a117cd72b17b4720851f65'='r219'
+        'c93f36a4cd1acfcf3119a12881398a76e72aeb5af2e925fb58be9fae9026164b'='r218'
+        'a982e00a98eab4deb43c19517efbc347bc519d77946881e393461003209a1e0e'='r217'
+        '2ed24f205cd1a3a93b7971b7eccd5d8c8936d0f41ef85dd866d997c536f156b5'='r216'
+        '504fd4540607920975f23e7867d12ea255712476f02af14ae583d942be333ccf'='r215'
         '34e0727bb5260d511b5349a7d8022389947542181573bb853f82227c7c6a8579'='r214'
         '073ceb3dd8e381b2046ddab29f272e342f1f2186fdb70d1af9ce42abe9ebd947'='r213'
         '5c4129eb7bb7c0808642060d7ab8c8aa983ea63c53acedf567c9934aee492f78'='r212'
@@ -262,12 +349,29 @@ try{
     if($manifest.r46PluginSha256 -cmatch '^[0-9a-f]{64}$'){
         $previousBuilds[[string]$manifest.r46PluginSha256]='r46'
     }
+    if(!$ExpectedPluginSha256 -and [IO.File]::Exists($active)){
+        $loaderPath=Join-Path $game 'winmm.dll'
+        if([IO.File]::Exists($loaderPath)){
+            $loaderHash=FileHash $loaderPath
+            $activeSha=FileHash $active
+            if($loaderHash -ceq $manifest.installedUpgrade.pc1Loader){$ExpectedPluginSha256=$manifest.installedUpgrade.plugin}
+            elseif($loaderHash -ceq $manifest.installedUpgrade.pc2Loader){$ExpectedPluginSha256=$manifest.installedUpgrade.peerPlugin}
+            if($ExpectedPluginSha256 -and ($activeSha -ceq $manifest.pluginSha256 -or $previousBuilds.ContainsKey($activeSha))){
+                $ExpectedPluginSha256=$activeSha
+            }
+        }
+    }
+    if($ExpectedPluginSha256){
+        if(!(Test-Path -LiteralPath $active -PathType Leaf) -or (FileHash $active) -ne $ExpectedPluginSha256){throw 'The selected standalone build changed. Conditional upgrade skipped.'}
+    }
     foreach($item in $files){
         $source=Join-Path $PSScriptRoot $item.Source
         if((FileHash $source) -ne $item.Hash){throw ("Package hash mismatch for "+$item.Name)}
         $dest=Join-Path $game $item.Name
         if(Test-Path -LiteralPath $dest){
             $existing=FileHash $dest
+            if($item.Name -eq 'winmm.dll' -and $existing -ceq $manifest.installedUpgrade.pc1Loader -and
+               $ExpectedPluginSha256 -and ($ExpectedPluginSha256 -ceq $manifest.pluginSha256 -or $previousBuilds.ContainsKey($ExpectedPluginSha256))){continue}
             if($existing -ne $item.Hash){
                 if($item.Name -ne 'NoReturnStandalone.asi' -or !$previousBuilds.ContainsKey($existing)){throw ("Another file already occupies "+$dest+". Select a clean test profile.")}
                 $upgrade=@{Source=$source;Dest=$dest;Hash=$item.Hash;Previous=$existing}
@@ -316,5 +420,6 @@ try{
     }finally{
         foreach($stage in $stages){if([IO.File]::Exists($stage)){[IO.File]::Delete($stage)}}
     }
+    Park-JacksonPack
 }finally{$guard.Dispose()}
-Write-Output ("Standalone r215 is ready in "+$game)
+Write-Output ("Standalone r266 is ready in "+$game)

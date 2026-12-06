@@ -1,6 +1,6 @@
 #pragma once
 #include "player_shot_wire.hpp"
-#include "r15_audio_identity.hpp"
+#include "audio_identity.hpp"
 #include <atomic>
 #include <list>
 #include <mutex>
@@ -165,6 +165,18 @@ public:
             scope_.binding=binding_;
         }
         bodyAt_=now;
+    }
+    // Scopes enemy marks to the two current bodies already exchanged in signed presence.
+    std::array<Id,2> EncounterIncarnations(const nr_enemy::Link& encounter,Id now,Body* localBody=nullptr) const{
+        if(localBody)*localBody={};
+        if(!encounter.Fresh(now)||!Enabled())return {};
+        std::lock_guard lock(mutex_);
+        if(!Bound(now)||!scope_.peerIncarnation||scope_.scene!=native_join::Scene::Encounter||
+           scope_.link.hostBoot!=encounter.hostBoot||scope_.link.joinBoot!=encounter.joinBoot||
+           scope_.link.host!=encounter.host||scope_.place.start!=encounter.run)return {};
+        if(localBody)*localBody=bodies_.local;
+        return encounter.host?std::array<Id,2>{incarnation_,scope_.peerIncarnation}:
+                              std::array<Id,2>{scope_.peerIncarnation,incarnation_};
     }
     Context Current(Id now) const{
         std::lock_guard lock(mutex_);return scope_.Fresh(now)?scope_:Context{};

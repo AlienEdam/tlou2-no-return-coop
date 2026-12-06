@@ -1,8 +1,9 @@
 #pragma once
 #include "victim_roots_native.hpp"
 #include "peer_death_damage.hpp"
-#include "r20_off_guard.hpp"
-#include "r17_melee_start.hpp"
+#include "off_guard.hpp"
+#include "melee_start.hpp"
+#include "grab.hpp"
 
 namespace standalone::enemies {
 inline std::optional<EnemyReading> Game::ReadHeldEnemyLife(std::uint64_t id,std::uint32_t generation){
@@ -38,7 +39,7 @@ std::optional<encounter_join::NativeDeathObservation> InfectedDeathObservation(
         }
         return !seats[1].slot || actors[1].id!=actors[2].id;
     };
-    return encounter_join::ReadNativeDeathObservation([&](unsigned index,encounter_join::NativeMeleeAction& action){
+    auto observed=encounter_join::ReadNativeDeathObservation([&](unsigned index,encounter_join::NativeMeleeAction& action){
         if(index==2 && !seats[1].slot){action={};return true;}
         if(index){
             if(!victim_roots::ReadCurrentInstance(actors[index],bodies[index],action.instance))return false;
@@ -49,6 +50,11 @@ std::optional<encounter_join::NativeDeathObservation> InfectedDeathObservation(
         action={native.instance,native.name,native.generation};
         return true;
     },stable,r97_melee::StandingStruggle);
+    if(observed&&encounter_join::MarkHeldVictim(*observed,[&](unsigned seat){
+        return seats[seat].slot&&r28_grab::InfectedHoldsPlayer(mem::game,victimBody,victim.handle.generation,
+                                                               bodies[seat+1],actors[seat+1].handle.generation,seat)&&stable();
+    }))r28_grab::roleRescues.fetch_add(1,std::memory_order_relaxed);
+    return observed;
 }
 template<class Current>
 encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_t peer,
@@ -83,6 +89,11 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
                        live.Same(initial)&&live.Fresh(GetTickCount64())&&target.Same()&&current(false,subject.handle.generation);
             };
             const auto observed=InfectedDeathObservation(subject,subjectBody,bound,ReadDeathSeat);
+            if(observed&&observed->rescueStruggle&&(observed->sharedSeats&1u)&&melee_trace::memory.load()){
+                const auto& action=observed->victim;
+                melee_trace::Edge(melee_trace::ActorLife,30,action.instance,action.generation,
+                    {initial.host?id:peer,initial.host?peer:id,action.move,subject.handle.generation,observed->sharedSeats},version);
+            }
             const auto now=GetTickCount64();
             return ej::ClassifyNativeDeath(subjectBody,subject.handle.generation,observed,[&](const auto& sample){
                 return book.ObserveNativeDeath(row,subject.handle.generation,sample,now);
@@ -137,6 +148,10 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
     },current);
     result.recheckBeforeDamage=infected&&!result.issued&&(result.recheckBeforeDamage||observationChanged);
     result.damage=damage;
+    if(melee_trace::memory.load()&&(result.issued||result.released.instance))
+        melee_trace::Edge(melee_trace::ActorLife,31,result.released.instance,result.released.actionGeneration,
+            {initial.host?id:peer,initial.host?peer:id,result.issued,static_cast<unsigned>(damage.before),
+             damage.after?static_cast<unsigned>(*damage.after):UINT32_MAX},version);
     return result;
 }
 }

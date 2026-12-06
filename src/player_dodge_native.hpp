@@ -1,11 +1,12 @@
 #pragma once
 #include "victim_roots_native.hpp"
-#include "r17_melee_arguments.hpp"
+#include "melee_arguments.hpp"
 #include "player_dodge.hpp"
+#include "bystander_attack_route.hpp"
 #include "player_melee_participants.hpp"
 #include "player_hit_feedback_native.hpp"
 #include "tw_player_native.hpp"
-#include "r20_off_guard.hpp"
+#include "off_guard.hpp"
 #include "infected_melee_draw.hpp"
 #include "player_dodge_callback.hpp"
 
@@ -77,11 +78,21 @@ struct Replay {
     vr::GuardedStartEvidence startEvidence{};
     paired_body::Correction* placement{};
     bool opensPlacement{};
-    bool confirmInPlace{};
+    bool confirmInPlace{},nativePlayerAttack{};
     std::optional<paired_body::Pose> rebasedInputs{};
     paired_body::Plan placementPlan{};
 };
 inline r21_enemy_evaluation::FiberValues<Replay> replay;
+inline bool ExpectedNativePlayerAttack(const Replay* r,void* args,Id scope,Id name,mem::Handle copy,mem::Handle infected,
+                                       std::uintptr_t copyBody,std::uintptr_t infectedBody){
+    return r&&r->nativePlayerAttack&&r->unified&&r->link.host&&r->scope==scope&&args&&args==r->selectedOpening&&
+        !r->move.ended&&r->move.performers&&melee::ValidPerformers(*r->move.performers,name)&&
+        r->move.performers->player.role==0&&r->move.performers->infected.role==1&&r->move.name==name&&
+        r->pair.enemy.run==r->link.run&&r->pair.enemy.encounter==r->link.encounter&&r->pair.enemy.spawner==r->move.spawner&&
+        r->pair.enemy.occurrence==r->move.ordinal&&r->pair.enemy.id==r->move.hostId&&r->pair.peer==r->move.guestId&&
+        r->pair.attacker.handle==copy&&r->pair.defender.handle==infected&&r->pair.attackerBody==copyBody&&
+        r->pair.defenderBody==infectedBody;
+}
 inline const Mirror& NativePredecessor(const Mirror& played,const Replay& r){
     static const Mirror empty{};
     if(!r.unified||(played.scope==r.scope&&played.episode==r.move.episode&&!played.closed&&played.pair==r.pair))
@@ -158,8 +169,12 @@ inline std::optional<Action> Current(const Pair& p){
 inline bool PresentationFinisher(Id move){
     return guest_combat::TerminalMove(move)||move==nr_runner::Sid("meatshield-abby-pistol-whip-finisher");
 }
-inline bool TrackPhysicalFinisher(const Pair& p,const Action& action){
-    return PresentationFinisher(action.name)&&action.instance&&action.generation&&p.enemy&&p.peer&&
+inline bool PresentationFinisher(const Move& stage){
+    return PresentationFinisher(stage.name)||melee::StalkerIcePick(stage);
+}
+inline bool TrackPhysicalFinisher(const Pair& p,const Action& action,const Move& stage={}){
+    return (PresentationFinisher(action.name)||(action.name==stage.name&&melee::StalkerIcePick(stage)))&&
+           action.instance&&action.generation&&p.enemy&&p.peer&&
            p.attacker.id&&p.defender.id==p.enemy.id&&p.attacker.id!=p.defender.id&&
            p.attackerBody==mem::Player(0)&&p.attacker.Matches(p.attackerBody)&&p.defender.Matches(p.defenderBody)&&
            r20_off_guard::Infected(p.defenderBody)&&tw_player_dodge_root::CurrentDefinition(action);
@@ -187,11 +202,13 @@ inline FinisherController ReadFinisherController(const Owner& seen){
 inline void NoteNativeVictim(const nr_enemy::Link& link,Id scope,unsigned seat,const Pair& p,const Move& m,const Action& action){
     if(!m.witnessedPair||m.ended||action.name!=m.name||(link.host?m.guestId:m.hostId)!=p.peer||(link.host?m.hostId:m.guestId)!=p.enemy.id||
        m.spawner!=p.enemy.spawner||m.ordinal!=p.enemy.occurrence)return;
+    if(action.instance&&action.generation)
+        melee_trace::Edge(melee_trace::Binding,15,0,0,{m.serial,m.episode,action.instance,action.generation,1},scope);
     infected_melee_draw::AdvanceImpact(scope,seat,m,link);
     using Kind=infected_melee_draw::Kind;
     auto kind=Kind::Flinch;
     std::uintptr_t definition{};
-    if(PresentationFinisher(m.name))kind=Kind::Finisher;
+    if(PresentationFinisher(m))kind=Kind::Finisher;
     else if(!melee::RecordedInfectedReaction(m.name)){
         definition=tw_player_dodge_root::CurrentDefinition(action);
         if(!infected_melee_draw::ImpactDefinition(definition,m.name))return;
@@ -282,9 +299,19 @@ inline vr::SwingPositions MeleeBodyPositions(const nr_enemy::Link& link,Id scope
     }
     return positions;
 }
-inline bool PhysicalSelection(const Pair& pair,const Action& action){
+inline bool PhysicalSelection(const Pair& pair,const Action& action,bool requireCommittedDefinition=false){
     if(!action.instance||!action.generation||pair.attackerBody!=mem::Player(0)||!pair.attacker.Matches(pair.attackerBody)||
        !pair.defender.Matches(pair.defenderBody)||pair.defenderBody==mem::Player(1))return false;
+    if(requireCommittedDefinition){
+        // Both signed ice-pick rows came from the committed allocation. Observe its
+        // current pointer and resident definition without refreshing the game resource.
+        const auto matches=[&](const guest_combat::Actor& actor,std::uintptr_t body){
+            std::uintptr_t selected{};
+            return vr::ReadCurrentInstance(actor,body,selected)&&selected==action.instance;
+        };
+        return (matches(pair.attacker,pair.attackerBody)||matches(pair.defender,pair.defenderBody))&&
+               vr::AcceptedAction(action.instance,action.name)==action&&tw_player_dodge_root::CurrentDefinition(action);
+    }
     Action infected{};
     return (ReadCurrent(pair.defender,pair.defenderBody,infected)&&infected==action)||Current(pair)==action;
 }
@@ -305,13 +332,14 @@ inline bool CommittedContact(const Pair& pair,const Action& action,std::uintptr_
     return exact()&&exact();
 }
 // Use the reference from the exact local allocation that started this stage.
-inline std::optional<infected_melee_frame::Frame> InfectedStartFrame(const Pair& pair,const Action& action){
+inline std::optional<infected_melee_frame::Frame> InfectedStartFrame(const Pair& pair,const Action& action,const Move& stage={}){
+    const bool icePick=action.name==stage.name&&melee::StalkerIcePick(stage);
     if(!action.instance||!action.generation||!r20_off_guard::Infected(pair.defenderBody)||
-       (!PresentationFinisher(action.name)&&!melee::RecordedInfectedReaction(action.name)&&
+       (!PresentationFinisher(action.name)&&!icePick&&!melee::RecordedInfectedReaction(action.name)&&
         !infected_melee_draw::ImpactDefinition(tw_player_dodge_root::CurrentDefinition(action),action.name)))return {};
-    if(!PhysicalSelection(pair,action))return {};
+    if(!PhysicalSelection(pair,action,icePick))return {};
     const auto measured=infected_melee_frame::Measured(action.instance,pair.attackerBody,pair.defenderBody);
-    if(!measured||!PhysicalSelection(pair,action))return {};
+    if(!measured||!PhysicalSelection(pair,action,icePick))return {};
     return infected_melee_frame::Measured(action.instance,pair.attackerBody,pair.defenderBody)==measured?measured:std::nullopt;
 }
 inline void ClearOwner(){owner={};observing.store(false,std::memory_order_release);}
@@ -1107,15 +1135,25 @@ inline void ObserveCommittedOwner(const nr_enemy::Link& link,Id scope,Id committ
         sourceInfected=basis;
         return paired_body::Anchor{*pose,stage.phase.index,pair.attacker.handle.generation,pair.defender.handle.generation};
     };
+    auto reportedPositions=positions;
     const auto publish=[&](Move& outgoing,Id* serial){
+        // The lethal debit can be the first witness of this stock constructor.
+        // Its committed reference is still on the physical player's action.
+        if(melee::StalkerIcePick(outgoing)){
+            if(outgoing.contactFrames&&!melee::ValidContactFrames(outgoing))outgoing.contactFrames.reset();
+            if(!outgoing.startFrame&&stream.SupportsInfectedFrames(scope))
+                outgoing.startFrame=InfectedStartFrame(pair,action,outgoing);
+        }
         if(outgoing.partnerRelative&&(outgoing.startFrame||outgoing.windupFrames||outgoing.contactFrames)){
             if(!sourceInfected){
                 paired_body::Pose basis{};
-                if(!paired_body::Measure(pair.attackerBody,pair.defenderBody,ReadPlacementBody,bound,&basis))return Id{};
-                sourceInfected=basis;
+                if(paired_body::Measure(pair.attackerBody,pair.defenderBody,ReadPlacementBody,bound,&basis))sourceInfected=basis;
+                else if(melee::StalkerIcePick(outgoing)&&!outgoing.windupFrames&&!outgoing.contactFrames)outgoing.startFrame.reset();
+                else return Id{};
             }
             outgoing.inputBasis=sourceInfected;
         }
+        if(melee::StalkerIcePick(outgoing))reportedPositions.startFrame=outgoing.startFrame;
         return stream.Publish(scope,committedAt,outgoing,serial);
     };
     if(same&&!sameBodies)owner.move.partnerRelative.reset();
@@ -1134,8 +1172,10 @@ inline void ObserveCommittedOwner(const nr_enemy::Link& link,Id scope,Id committ
             if(next.partnerRelative&&!newPerformer)next.partnerRelative->proofOf=owner.move.serial;
             if(next.partnerRelative&&publish(next,&next.serial)){
                 owner.move=next;
+                if(!owner.finisherClock.tracked&&melee::StalkerIcePick(next))
+                    owner.finisherClock.tracked=TrackPhysicalFinisher(pair,action,next);
                 if(newPerformer)owner.observedStageAt=committedAt;
-                playerMeleeJournal.Note(next,"owner-paired-body-verified",link);
+                playerMeleeJournal.Note(next,"owner-paired-body-verified",link,0,nullptr,0,reportedPositions);
             }
         }
         if(debitStage)*debitStage=owner.move;
@@ -1157,11 +1197,11 @@ inline void ObserveCommittedOwner(const nr_enemy::Link& link,Id scope,Id committ
             RetainOwnerDodge(link,committedAt,phase.name);
             owner.move=phase;owner.last=action;owner.finisherHeld=false;owner.unreadableSince=0;owner.impactDeathAt=0;owner.coverAtDeath=false;
             owner.observedStageAt=committedAt;
-            owner.finisherClock={TrackPhysicalFinisher(pair,action)};
+            owner.finisherClock={TrackPhysicalFinisher(pair,action,phase)};
             outgoing.serial=phase.serial;
             NoteNativeVictim(link,scope,0,pair,outgoing,action);
             if(debitStage)*debitStage=phase;
-            playerMeleeJournal.Note(phase,"owner-transitioned",link,0,nullptr,0,positions);
+            playerMeleeJournal.Note(phase,"owner-transitioned",link,0,nullptr,0,reportedPositions);
         }
     }else if(!place&&same&&owner.move.episode&&!owner.move.witnessedPair&&action.name!=melee::PlayerDodgeRoot&&InChain(owner.root,action)){
         ObservePhase(link,committedAt,action,stream,positions);
@@ -1186,11 +1226,11 @@ inline void ObserveCommittedOwner(const nr_enemy::Link& link,Id scope,Id committ
             if(m.episode){
                 RetainOwnerDodge(link,committedAt,m.name);
                 owner={scope,committedAt,m,pair,action,action};
-                owner.finisherClock.tracked=TrackPhysicalFinisher(pair,action);observing=true;
+                owner.finisherClock.tracked=TrackPhysicalFinisher(pair,action,m);observing=true;
                 outgoing.episode=m.episode;outgoing.serial=m.serial;
                 NoteNativeVictim(link,scope,0,pair,outgoing,action);
                 if(debitStage)*debitStage=m;
-                HistoryFor(m).Note(m,"owner-started",link,0,debitStage?"physical melee debit identified the paired move":handoff?"infected selected during signed free swing":lateTarget?"first paired stage was the infected finisher":nullptr,0,positions);
+                HistoryFor(m).Note(m,"owner-started",link,0,debitStage?"physical melee debit identified the paired move":handoff?"infected selected during signed free swing":lateTarget?"first paired stage was the infected finisher":nullptr,0,reportedPositions);
             }
         }
     }
@@ -1335,6 +1375,8 @@ std::uintptr_t CommitOwner(void* args,const vr::Descriptor& d,const nr_enemy::Li
     }
     const auto committedAt=clock();
     if(bound(pair,committedAt)&&(!authored||SelectedDodgeEnemy(action,attacker,d.a)==pair.defender)){
+        melee_trace::Track(0,pair.attackerBody,pair.attacker.id,pair.attacker.handle.generation,action.instance,action.generation);
+        melee_trace::Track(2,pair.defenderBody,pair.defender.id,pair.defender.handle.generation);
         auto positions=MeleeBodyPositions(link,scope,pair,0,d.name,action);
         if(windup&&action.instance&&action.generation&&pair.attackerBody==mem::Player(0)&&
            Current(pair)==action&&pair.defender.Matches(pair.defenderBody))positions.windupFrames=windup;
@@ -1347,7 +1389,7 @@ std::uintptr_t CommitOwner(void* args,const vr::Descriptor& d,const nr_enemy::Li
     return result;
 }
 #include "pending_finisher_intro.inl"
-inline std::uintptr_t __fastcall Commit(void* args){
+inline std::uintptr_t CommitImplementation(void* args){
     const auto saved=GetLastError();auto after=saved;
     const auto stock=[&]{SetLastError(saved);const auto result=original(args);after=GetLastError();return result;};
     if(native_join::practiceProfile||!enemies::worldActive.load()){SetLastError(saved);return original(args);}
@@ -1364,6 +1406,13 @@ inline std::uintptr_t __fastcall Commit(void* args){
     const auto result=CommitOwner(args,d,link,scope,stock,[]{return GetTickCount64();},enemies::FindLocal,
         [&](const Pair& pair,Id at){return PlayerBound(pair,0,link,scope,at);});
     SetLastError(after);return result;
+}
+inline std::uintptr_t __fastcall Commit(void* args){
+    namespace mt=::standalone::melee_trace;
+    mt::Call edge(mt::Commit,mt::Word(args),0,0,0,_ReturnAddress(),mt::Active(mt::Commit)?(mt::SelectedSubject(mt::Word(args))):-1);
+    mt::Chosen(edge,mt::Word(args));
+    const auto result=CommitImplementation(args);
+    return edge.Result(result);
 }
 using FindMove=r24_melee_owner::FindFn;
 inline FindMove originalPlayerFind{};
@@ -1411,7 +1460,7 @@ std::optional<std::uint8_t> FindForInfected(vr::Replay& enemy,void* params,void*
     else if(chosen&&output&&melee::UsableNpcInputFrames(enemy.move))enemy.framedSelection=output;
     return chosen;
 }
-inline std::uint8_t __fastcall FindPlayerMove(void* params,void* output){
+inline std::uint8_t FindPlayerMoveImplementation(void* params,void* output){
     namespace parts=player_melee_participants;
     if(vr::expected.Any()){
         auto* enemy=const_cast<vr::Replay*>(vr::expected.Current());
@@ -1441,6 +1490,14 @@ inline std::uint8_t __fastcall FindPlayerMove(void* params,void* output){
        (!r->move.phase.index&&r->move.witnessedPair&&melee::EnemyDirectedDodge(r->move.name))))r->selectedOpening=output;
     if(!found)r->refusal=r->move.performers?"signed definitions or clips unavailable to the native selector":"native move search declined the prepared participants";
     return found;
+}
+inline std::uint8_t __fastcall FindPlayerMove(void* params,void* output){
+    namespace mt=::standalone::melee_trace;
+    mt::Call edge(mt::ScriptFind,mt::Word(params),mt::Word(output),0,0,_ReturnAddress(),mt::Active(mt::ScriptFind)?(mt::SearchSubject(mt::Word(params))):-1);
+    mt::SearchInputs(edge,mt::Word(params));
+    const auto result=FindPlayerMoveImplementation(params,output);
+    if(result)mt::Chosen(edge,mt::Word(output));
+    return edge.Result(result);
 }
 inline void __fastcall PrepareContinuation(void* raw){
     auto& c=*static_cast<Continuation*>(raw);
@@ -1486,7 +1543,7 @@ inline bool DeferInfectedFinisher(void* output,const Pair& p,Bound bound){
     return definition&&mem::Read(definition,move)&&melee::PlayerMeleeName(move)&&FinisherStage(move,definition)&&bound()&&
            p.attacker.Matches(mem::Player(1))&&p.defender.Matches(p.defenderBody);
 }
-inline std::uint8_t __fastcall FindContinuation(void* params,void* output){
+inline std::uint8_t FindContinuationImplementation(void* params,void* output){
     const auto saved=GetLastError();
     const auto stock=[&]()->std::uint8_t{
         if(!participants::CanSelectSoloContinuation(reinterpret_cast<std::uintptr_t>(params),r24_melee_owner::originalPrepare)){
@@ -1547,6 +1604,14 @@ inline std::uint8_t __fastcall FindContinuation(void* params,void* output){
     }
     SetLastError(after);return found;
 }
+inline std::uint8_t __fastcall FindContinuation(void* params,void* output){
+    namespace mt=::standalone::melee_trace;
+    mt::Call edge(mt::AutoFind,mt::Word(params),mt::Word(output),0,0,_ReturnAddress(),mt::Active(mt::AutoFind)?(mt::SearchSubject(mt::Word(params))):-1);
+    mt::SearchInputs(edge,mt::Word(params));
+    const auto result=FindContinuationImplementation(params,output);
+    if(result)mt::Chosen(edge,mt::Word(output));
+    return edge.Result(result);
+}
 template<class Read,class Bound,class Clock>
 inline bool AdoptPlayingFinisher(Replay& r,Read read,Bound bound,Clock clock){
     if(r.previous.instance||r.move.phase.index||!r.move.witnessedPair||!PresentationFinisher(r.move.name))return false;
@@ -1582,7 +1647,11 @@ inline void __fastcall Submit(void* raw){
     }
     enemies::Game game{r.context};
     const auto ordered=NativeOrder(r.pair,InfectedFirst(r.move));
-    const auto frame=game.Call(encounter_join_pin::ObjectLocator,1,&ordered.attacker.id);
+    const auto locatorCaller=_ReturnAddress();
+    const auto frame=[&]{
+        melee_trace::Call locatorTrace(melee_trace::ObjectLocator,ordered.attackerBody,ordered.attacker.id,0,0,locatorCaller);
+        return locatorTrace.Result(game.Call(encounter_join_pin::ObjectLocator,1,&ordered.attacker.id));
+    }();
     if(!frame||game.Faulted()||!Allowed(r))return;
     constexpr encounter_start_pin::Target start{"start-melee-action",0xe79ec0,40,0x716ef03ff791eac9ULL};
     const std::array<Id,8> args{ordered.attacker.id,ordered.defender.id,InfectedFirst(r.move)?r.move.performers->infected.move:r.move.name,frame,0,0,0,0};
@@ -1593,7 +1662,9 @@ inline void __fastcall Submit(void* raw){
         [&]{return Allowed(r);},[&]{
             r.searchArgs=args.data();
             r.scriptCalled=true;
-            r.startEvidence.scriptResult=game.Call(start,args.size(),args.data());
+            melee_trace::Call startTrace(melee_trace::NativeStart,ordered.attackerBody,args[0],args[1],args[2],_ReturnAddress());
+            startTrace.Data(melee_trace::Order,r.move.serial,r.move.episode,r.move.phase.previous,r.move.phase.index,r.move.name,3);
+            r.startEvidence.scriptResult=startTrace.Result(game.Call(start,args.size(),args.data()));
             stockError=GetLastError();r.startEvidence.scriptFault=game.Faulted();r.searchArgs=nullptr;
         }))return;
     SetLastError(stockError);
@@ -1821,7 +1892,7 @@ inline bool SameDeadMeleePair(const Move& m,const Pair& p,const nr_enemy::View& 
            m.episode&&!m.ended&&m.witnessedPair&&!m.npcAttacks;
 }
 inline bool FinisherDeath(const Move& m,const Pair& p,const nr_enemy::View& v,bool host){
-    return PresentationFinisher(m.name)&&SameDeadMeleePair(m,p,v,host);
+    return PresentationFinisher(m)&&SameDeadMeleePair(m,p,v,host);
 }
 // The Shipyard HUD counted this runner while the physical player was still in
 // contact. Let an already selected native pair finish while both controllers
@@ -2000,6 +2071,7 @@ struct Waiting {
     melee::StageOrder first{};
     struct {Id scope{};Pair pair{};} binding{};
     bool opensPlacement{};
+    bystander::AttackChoice attackRoute{};
 };
 #include "signed_stage_playback.inl"
 inline std::deque<Waiting> waiting;
@@ -2036,7 +2108,7 @@ inline bool RefreshDeadMelee(Mirror& copy,Id scope,const nr_enemy::Link& link,Bi
     pair.attackerBody=mem::Player(1);pair.defenderBody=mem::Resolve(pair.defender.handle);
     if(!pair.attacker.Matches(pair.attackerBody)||!pair.defender.Matches(pair.defenderBody)||
        !r20_off_guard::Infected(pair.defenderBody)||!SameDeadMeleePair(copy.last,pair,binding(pair),link.host))return false;
-    if(!PresentationFinisher(copy.last.name)){
+    if(!PresentationFinisher(copy.last)){
         const auto proof=infected_melee_draw::RecordedImpact(scope,1,link,copy.last,pair,copy.accepted);
         if(!proof)return false;
         if(impact)*impact=proof;
@@ -2091,7 +2163,52 @@ inline bool ServiceDeadMelee(const nr_enemy::Link& link,Id now,Refresh refresh,R
                                 impact?"signed impact end after enemy death":"signed finisher end after enemy death");
     return true;
 }
+// A living copy can still be evaluating its own attack after the signed victim dies.
+struct TailProgress {
+    Id scope{},episode{},clip{},progressAt{};Action action{};float phase{};
+    bool Advances(Id room,Id ep,const Action& allocated,Id track,float value,Id now){
+        if(!room||!ep||!track||!allocated.instance||!std::isfinite(value)||value<0||value>=1)return false;
+        if(room!=scope||ep!=episode||allocated!=action||track!=clip){
+            *this={room,ep,track,now,allocated,value};return true;
+        }
+        if(value<phase)return false;
+        if(value>phase){phase=value;progressAt=now;}
+        return now>=progressAt&&now-progressAt<180;
+    }
+};
+inline TailProgress survivor;
+inline TailProgress releasedTail;
+inline Move survivorSigned;
+inline void TraceSurvivor(const Move& m,Id scope,const char* event,Id clip){
+    if(m.serial&&m.episode&&scope)melee_trace::Edge(melee_trace::Decision,0x101,m.serial,m.episode,
+        {m.hostId,m.guestId,melee_trace::Label(event),melee_trace::Label("observed player attacker layer"),clip},scope);
+}
+inline bool (*survivingClip)(void*,const Pair&,const Action&,Id&,float&){};
+inline void (*returnSurvivor)(Id,std::uintptr_t){};
 inline bool MaintainDeadMelee(void* context,const nr_enemy::Link& link,Id scope,Id now){
+    const auto& p=mirror.pair;
+    const auto view=enemies::book.TrialView(p.enemy.spawner,p.enemy.occurrence);
+    const bool same=scope&&scope==mirror.scope&&link.Fresh(now)&&mirror.episode==mirror.last.episode&&
+        !mirror.closed&&mirror.last.witnessedPair&&SameDeadMeleePair(mirror.last,p,view,link.host)&&
+        p.attackerBody==mem::Player(1)&&p.attacker.Matches(p.attackerBody);
+    Id clip{};float phase{};
+    if(same&&survivingClip&&Fight(context,p)!=Occupancy::OtherFight&&
+       survivingClip(context,p,mirror.accepted,clip,phase)&&
+       !(releasedTail.scope==scope&&releasedTail.episode==mirror.episode&&releasedTail.action==mirror.accepted&&releasedTail.clip==clip)&&
+       survivor.Advances(scope,mirror.episode,mirror.accepted,clip,phase,now)){
+        if(survivorSigned.serial!=mirror.last.serial||survivorSigned.episode!=mirror.episode){
+            survivorSigned=mirror.last;TraceSurvivor(survivorSigned,scope,"native attacker tail",clip);
+        }
+        if(targetBody.load()||HasPartnerLease())SetLease(link,now,false);
+        r97_players::dodgeBody.store(p.attackerBody);r97_players::dodgeUntil.store(now+180);
+        return true;
+    }
+    if(survivor.scope){
+        if(survivor.scope==scope&&p.attackerBody==mem::Player(1)&&p.attacker.Matches(p.attackerBody)&&returnSurvivor)
+            returnSurvivor(scope,p.attackerBody);
+        TraceSurvivor(survivorSigned,survivor.scope,"attacker tail handback",survivor.clip);
+        survivorSigned={};releasedTail=survivor;survivor={};
+    }
     return ServiceDeadMelee(link,now,[&](std::optional<infected_melee_draw::Proof>* impact){
         return DeadMelee(link,scope,GetTickCount64(),impact);
     },[](const Pair& p){return Current(p);},[&](const Pair& p){return Fight(context,p);},
@@ -2203,6 +2320,7 @@ inline void NoteStageArrival(const nr_enemy::Link& link,const Move& m,Id arrival
         {m.spawner,m.ordinal,m.guestId,m.hostId},arrival,m.serial,m.name,m.episode,m.phase.index};
     if(v.key&&v.key.id==m.hostId&&v.peerId==m.guestId&&v.slot<watchedStageTargets.size()){
         if(pair.enemy.id==m.hostId&&pair.enemy.Matches(pair.enemyBody)&&r20_off_guard::Infected(pair.enemyBody)){
+            melee_trace::Track(2,pair.enemyBody,pair.enemy.id,pair.enemy.handle.generation);
             row.generation=pair.enemy.handle.generation;
             watchedStageTargets[v.slot]={row,pair.enemy.handle};
         }
@@ -2218,15 +2336,27 @@ inline void Collect(void* context,Id now,bool held,bool checkTeardown=true){
             if(old.signedInfected||(!old.move.ended&&old.move.spawner&&!old.checkedImpact))RecordStage(old,{StageBranch::Preserve,"encounter changed"},now,"preserved");
             HistoryFor(old.move).Note(old.move,"copy-ignored",old.link,0,"encounter changed");
         }
-        receivedStage={};unplayedStage={};
+        receivedStage={};unplayedStage={};bystander::attackRoutes.Reset(scope);
         waiting.clear();mirror={};priorSignedPair={};SetLease(link,now,false);receiverScope=scope;}
     if(link.host&&checkTeardown)SampleStageTeardown(link,now);
     Move m{};Id seen{};melee::StageOrder first{};
-    while(waiting.size()<32&&melee::playerDodges.Take(scope,now,m,&seen,&first)){
+    if(link.host)bystander::attackRoutes.episodes.Begin(link.hostBoot,link.joinBoot,link.run);
+    bool playerAttacks=true;
+    while(waiting.size()<32&&melee::playerDodges.Take(scope,now,m,&seen,&first,&playerAttacks)){
+        const auto choice=link.host&&melee::playerDodges.SupportsBystander(scope)?
+            bystander::attackRoutes.Receive(scope,m,first,playerAttacks,melee_trace::alternate.load()):bystander::AttackChoice{};
+        if(link.host&&choice.playerRole>=0)melee_trace::Edge(melee_trace::Route,static_cast<melee_trace::H>(choice.Bystander()),
+            0,0,{m.serial,m.episode,m.hostId,m.guestId,static_cast<Id>(choice.playerRole)},scope);
         const bool merged=link.host&&m.performers&&!waiting.empty()&&MergeWaiting(waiting.back(),m,first,now);
         if(!merged){
             auto& item=waiting.emplace_back();
             item.move=m;item.arrival=seen;item.link=link;item.first=first;
+        }
+        auto& queued=waiting.back();
+        queued.attackRoute=choice;
+        if(choice.mode>=0){
+            queued.trace.attackMode=choice.mode;queued.trace.playerRole=choice.playerRole;
+            queued.trace.route=choice.Bystander()?"bystander":"native signed";
         }
         const bool recordArrival=link.host&&!m.ended&&m.spawner&&(m.witnessedPair||m.performers);
         const bool expected=infected_finisher_order::ExpectedFinal(m)!=0;
@@ -2269,7 +2399,15 @@ inline void Script(void* context,Id now,bool held){
         auto& head=waiting[index];
         const auto& next=head.move;
         host_frame::Timer holdCost(host_frame::Part::Hold,InfectedFirst(next));
-        const auto consume=[&]{melee::playerDodges.FinishPlayerStage(scope,next.serial);waiting.erase(waiting.begin()+index);};
+        const auto consume=[&]{
+            if(next.ended&&head.attackRoute.mode>=0&&!head.attackRoute.Bystander()){
+                head.trace.orderChecked=true;head.trace.lastReceivedSerial=receivedStage.scope==scope?receivedStage.move.serial:0;
+                head.trace.lastPlayedSerial=mirror.scope==scope?mirror.lastSignedPlayback:0;
+                head.trace.writer="no stage write";
+                signed_stage::history.Put(link,next,head.arrival,now,head.trace,"signed END","native signed END service");
+            }
+            melee::playerDodges.FinishPlayerStage(scope,next.serial);waiting.erase(waiting.begin()+index);
+        };
         const auto arrival=head.arrival;
         if(!head.checkedImpact){
             infected_melee_draw::AdvanceImpact(scope,1,next,link);
@@ -2325,18 +2463,29 @@ inline void Script(void* context,Id now,bool held){
             (mirror.episode==next.episode&&mirror.pair.defenderBody&&p.enemy==mirror.pair.enemy&&
              mirror.pair.defender.Matches(mirror.pair.defenderBody)&&r20_off_guard::Infected(mirror.pair.defenderBody))||
             next.performers))head.signedInfected=true;
-        if(link.host&&melee::playerDodges.SupportsBystander(scope)&&next.performers){
-            // Both authored halves run on the bystander clock. Preserve the
-            // existing health/death ledger and never submit a parallel melee.
+        if(head.attackRoute.Bystander()){
             const auto presented=bystander::Enemy(p.defenderBody);
-            const auto& clips=*next.performers;
-            const bool sameBystanderTracks=presented&&presented->scope==scope&&presented->playerMove==clips.player.move&&
-                presented->enemyMove==clips.infected.move&&presented->clips[0]==clips.player.clip&&
-                presented->clips[1]==clips.infected.clip;
+            const bool sameTarget=presented&&presented->scope==scope&&presented->stage.target==bystander::SignedTarget(next);
+            const bool sameBystanderTracks=sameTarget&&next.performers&&presented->playerMove==next.performers->player.move&&
+                presented->enemyMove==next.performers->infected.move&&presented->clips[0]==next.performers->player.clip&&
+                presented->clips[1]==next.performers->infected.clip;
             if(infected_finisher_order::ExpectedFinal(next)&&!next.ended){
                 if(!sameBystanderTracks&&LocalObservationAge(now,arrival)<=500&&index+1==waiting.size())break;
                 infected_finisher_order::observer.Decided(scope,now,next,sameBystanderTracks&&presented->writer==bystander::Writer::Authored);
             }
+            const auto prior=receivedStage.scope==scope?receivedStage.move.serial:0;
+            if(fresh&&bound&&bystanderSignedOrder.load(std::memory_order_relaxed)){
+                if(ReceiveBystanderStage(receivedStage,scope,head,p)){
+                    ++bystanderReceipts;head.trace.receivedPredecessorSerial=next.episode==next.serial?0:prior;
+                }
+                if(mirror.PresentedElsewhere(scope,next,p))++bystanderOrderAdvances;
+            }
+            head.trace.orderChecked=true;head.trace.lastReceivedSerial=receivedStage.scope==scope?receivedStage.move.serial:0;
+            head.trace.lastPlayedSerial=mirror.scope==scope?mirror.lastSignedPlayback:0;
+            const auto firstWire=head.first.serial?head.first.serial:next.serial;
+            if(sameTarget&&presented->stage.ticket.playerWire>=firstWire&&presented->stage.ticket.playerWire<=next.serial)
+                head.trace.writer=presented->writer==bystander::Writer::Authored?"authored-pair":"P2-stream";
+            signed_stage::history.Put(link,next,arrival,now,head.trace,"bystander routed","signed bystander presentation");
             HistoryFor(next).Note(next,next.ended?"copy-end-received":"copy-authored-stage",link,0,"signed bystander presentation");
             consume();continue;
         }
@@ -2345,7 +2494,7 @@ inline void Script(void* context,Id now,bool held){
             consume();continue;
         }
         if(!bound&&AcceptDeadMeleeEnd(mirror,scope,next,v,link.host,fresh,[&]{return DeadMelee(link,scope,now);})){
-            const char* event=PresentationFinisher(next.name)?"copy-finisher-end-after-death":"copy-impact-end-after-death";
+            const char* event=PresentationFinisher(next)?"copy-finisher-end-after-death":"copy-impact-end-after-death";
             playerMeleeJournal.Note(next,event,link,LocalObservationAge(now,mirror.startedAt));
             consume();continue;
         }
@@ -2392,6 +2541,7 @@ inline void Script(void* context,Id now,bool held){
             }
             else if(next.witnessedPair||head.signedInfected){
                 Replay request{link,scope,next,p,context};
+                request.nativePlayerAttack=head.attackRoute.NativePair();
                 if(next.precedingSwing&&mirror.episode==next.precedingSwing&&melee::FreeSwing(mirror.last)&&
                    mirror.pair.attacker==p.attacker&&mirror.accepted.instance&&AttachedFreeSwing(p,mirror.accepted)&&Current(p)==mirror.accepted)
                     head.preceding=mirror.accepted;
@@ -2400,7 +2550,7 @@ inline void Script(void* context,Id now,bool held){
                 Id selectedIntro{};
                 head.targetDetail=nullptr;head.infectedAtRefusal={};
                 const auto start=[&](Action previous){
-                    const bool checkLife=PresentationFinisher(next.name)&&r20_off_guard::Infected(p.defenderBody);
+                    const bool checkLife=PresentationFinisher(next)&&r20_off_guard::Infected(p.defenderBody);
                     const auto before=checkLife?FinisherTargetKilled(context,p,link,scope):std::optional<bool>{};
                     if(mayFinish&&before!=false)return vr::Submission{{},true};
                     request.previous=previous;
@@ -2460,6 +2610,11 @@ inline void Script(void* context,Id now,bool held){
                         RecordStage(head,{StageBranch::Preserve,superseded?ConfirmedSuccessor:"signed phase order or actor identity changed"},
                                     now,"preserved");
                         result=Result::Ignore;
+                    }else if(request.nativePlayerAttack&&
+                             (bystander::Enemy(p.defenderBody)||bystander::Copy(p.attackerBody))){
+                        melee_trace::Control(melee_trace::Lease,0,next.episode,next.serial,head.arrival);
+                        RecordStage(head,{StageBranch::Wait,"awaiting bystander lease release"},now,"waited");
+                        ++index;continue;
                     }else{
                         request.opensPlacement=head.opensPlacement;
                         request.receivedAt=head.arrival;
@@ -2505,6 +2660,8 @@ inline void Script(void* context,Id now,bool held){
                     if(result==Result::VictimStarted||result==Result::VictimReacting)played=mirror.lastVictimReaction;
                     else if(result==Result::Started||result==Result::Advanced||result==Result::AlreadyPlaying||result==Result::FreshPhase)
                         played=mirror.accepted;
+                    if(link.host&&result==Result::VictimStarted&&mirror.victimReactionSerial==next.serial&&v.slot<vr::mirrors.size())
+                        vr::mirrors[v.slot].RememberCopiedFlinch(scope,next,p,played,now);
                     auto positions=MeleeBodyPositions(link,scope,p,1,next.name,played);
                     positions.startFrame=next.startFrame;positions.usedInCopy=request.usedInfectedFrame&&!request.usedContactFrames;
                     positions.windupFrames=next.windupFrames;positions.usedWindupFrames=request.usedWindupFrames;
@@ -2627,6 +2784,9 @@ inline bool Prepare(std::uintptr_t base,std::string_view imageHash){
                    [base](const auto& pin){return enemies::Matches(base,pin);})){
         if(tw_player_paired::Verify(base)){
             guest_combat::observeDebitAction=&ObservePhysicalDebit;
+            enemies::readClickerPerformer.store(&infected_melee_draw::ClickerPerformerFor);
+            enemies::readClickerOpening.store(&infected_melee_draw::SoloClickerOpening);
+            enemy_animation::selectionPresentation=&enemies::SelectionPresentation;
             enemies::readPhysicalAction.store(&infected_melee_draw::PhysicalAction,std::memory_order_release);
             enemies::readIndependentRunner.store(&infected_melee_draw::IndependentRunner,std::memory_order_release);
             enemies::readNavigationAction.store(&infected_melee_draw::NavigationForSpawner,std::memory_order_release);
@@ -2636,6 +2796,9 @@ inline bool Prepare(std::uintptr_t base,std::string_view imageHash){
         r97_commands::evaluatedVictim.store(&infected_melee_draw::Evaluated,std::memory_order_release);
     }
     PrepareDodgeCallback(base,imageHash);
+    vr::expectedNativePlayerAttack=[](void* args,Id scope,Id name,mem::Handle copy,mem::Handle infected,std::uintptr_t a,std::uintptr_t b){
+        return ExpectedNativePlayerAttack(replay.Any()?replay.Current():nullptr,args,scope,name,copy,infected,a,b);
+    };
     vr::playerDodgeScript=&ScriptCommit;guest_combat::replicaDodgeContact=&ReplicaContact;
     guest_combat::replicaFreeContact=&FreeReplicaContact;return true;
 }

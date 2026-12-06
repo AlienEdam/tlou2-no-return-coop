@@ -1,5 +1,6 @@
 #pragma once
 #include "runner_landing_names.hpp"
+#include "infected_archetype.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -7,7 +8,6 @@
 
 namespace standalone::runner_swing {
 using Id=std::uint64_t;
-inline constexpr Id Spawner=0x74b9395b6091f8aaULL;
 inline constexpr Id RunningSwingEntry=0x5ddbc369556b8ed2ULL;
 struct RunnerSwing {Id idle,running,strike;};
 // Each running opening and its strike occurred on the same native runner in the paired reference.

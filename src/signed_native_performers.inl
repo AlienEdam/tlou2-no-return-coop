@@ -33,6 +33,13 @@ inline std::optional<melee::NativePair> ObservePerformers(const Pair& p,const Ac
        StageController(p.attacker,p.attackerBody)!=player||StageController(p.defender,p.defenderBody)!=infected||
        !p.attacker.Matches(p.attackerBody)||!p.defender.Matches(p.defenderBody)||!PairRoles(player,ordered)||!PairRoles(*infected,ordered)||
        tw_player_dodge_root::CurrentDefinition(player)!=a||tw_player_dodge_root::CurrentDefinition(*infected)!=b)return {};
+    if(melee_trace::memory.load()){
+        melee_trace::Track(seat,p.attackerBody,p.attacker.id,p.attacker.handle.generation,player.instance,player.generation);
+        melee_trace::Track(2,p.defenderBody,p.defender.id,p.defender.handle.generation,infected->instance,infected->generation);
+        const auto* ctx=melee_trace::Context();const auto call=ctx?ctx->call:0;
+        melee_trace::Edge(melee_trace::Descriptor,2,call,0,{player.instance,player.generation,player.name,signedPair.player.clip,signedPair.player.role});
+        melee_trace::Edge(melee_trace::Descriptor,3,call,0,{infected->instance,infected->generation,infected->name,signedPair.infected.clip,signedPair.infected.role});
+    }
     return signedPair;
 }
 template<class HasClip>

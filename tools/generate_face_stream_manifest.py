@@ -14,7 +14,7 @@ import sys
 
 FEATURE = Path(__file__).resolve().parents[1]
 HEADER = FEATURE / "src/tw_face_stream_manifest.hpp"
-CATALOG = FEATURE / "method6/src/online-multiplayer/world-sync/native-enemy-candidate-v15/r23_face_catalog.hpp"
+CATALOG = FEATURE / "src/lib/method6/enemy/face_catalog.hpp"
 COMMON = ("facial-ambi-idle-streaming", "stream-facial-tense-b", "stream-facial-uneasy")
 CHUNK = re.compile(r"(.+)-chunk-([1-9][0-9]*)")
 VARIANT = re.compile(r"\{0x([0-9a-f]{16})ull,(\d+),(\d+),0x([0-9a-f]{8})u,0x([0-9a-f]{8})u\},")

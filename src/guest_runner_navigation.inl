@@ -141,6 +141,16 @@ bool PlaceGuestChaseNavigation(std::uintptr_t actor,RootPose* primary,RootPose* 
     NoteNavigation(body.key,slotIndex,body.hostId,link,*wire,stock,*primary,commitAt,false,action);
     return true;
 }
+inline void NoteSelectionNavigation(const Track& track,const enemy_animation::Map& map,const nr_enemy::Link& link,
+                                    const nr_enemy::Sample& wire,const std::array<float,3>& stock,const RootPose& result,
+                                    guest_position::Action action,std::uint64_t now){
+    if(!track.selecting||track.rosterSlot>=chaseSlots.size()||!infected_archetype::Runner(map.spawner))return;
+    std::unique_lock guard(chaseLock,std::try_to_lock);if(!guard)return;
+    auto& slot=chaseSlots[track.rosterSlot];
+    slot.body={track.key,track.binding,{},map.scope,track.peerId,link.hostBoot,link.joinBoot,map.look};
+    slot.lastCommit={now,wire.sequence,action,stock,wire.pose.position,
+        {result.position[0],result.position[1],result.position[2]}};
+}
 inline std::optional<guest_position::NavigationAtContact> RecentRunnerNavigation(const nr_enemy::View& view,
         const nr_enemy::Link& link,const nr_enemy::Binding& binding,std::uint64_t scope,std::uint64_t seq,std::uint64_t now){
     std::unique_lock guard(chaseLock,std::try_to_lock);

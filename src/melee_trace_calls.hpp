@@ -1,0 +1,132 @@
+#pragma once
+#include "melee_trace.hpp"
+#include "clicker_reaction.hpp"
+
+namespace standalone::melee_trace {
+// These bounded reads use only the live, pinned call's own input or result. A failed copy is missing evidence.
+template<class T> inline bool Argument(U address,T& value) noexcept {
+    static_assert(std::is_trivially_copyable_v<T>);
+    if(!address)return false;
+    __try{std::memcpy(&value,reinterpret_cast<const void*>(address),sizeof(T));return true;}
+    __except(GetExceptionCode()==EXCEPTION_ACCESS_VIOLATION?EXCEPTION_EXECUTE_HANDLER:EXCEPTION_CONTINUE_SEARCH){return false;}
+}
+struct Handle {U slot;D generation,pad;};
+inline int BoundHandle(const Handle& h){
+    if(!h.slot||!h.generation)return -1;
+    U actor{};if(!Argument(h.slot+8,actor))return -1;
+    const int who=Subject(actor);if(who<0)return -1;
+    const auto& b=bodies[who];
+    return b.body.load()==actor&&b.generation.load()==h.generation?who:-1;
+}
+inline int SearchSubject(U params){
+    if(!memory.load()||!params)return -1;
+    U process{};if(Argument(params,process)){const int who=Subject(process);if(who>=0)return who;}
+    for(const U offset:{0x180ULL,0x13f0ULL}){
+        Handle h{};if(Argument(params+offset,h)){const int who=BoundHandle(h);if(who>=0)return who;}
+    }
+    return -1;
+}
+inline int SelectedSubject(U descriptor){
+    if(!memory.load()||!descriptor)return -1;
+    for(U off:{8ULL,24ULL}){
+        Handle h{};if(Argument(descriptor+off,h)){const int who=BoundHandle(h);if(who>=0)return who;}
+    }
+    return -1;
+}
+inline void Chosen(const Call& c,U out){
+    if(!c.id||!out)return;
+    U definition{},move{};std::array<Handle,2> h{};
+    if(Argument(out,definition)&&Argument(definition,move)&&Argument(out+8,h))
+        c.Data(Descriptor,move,definition,h[0].slot,h[1].slot,Pack(h[0].generation,h[1].generation),1);
+}
+inline void SearchInputs(const Call& c,U params){
+    if(!c.id||!params)return;
+    U desired{},parent{};D mode{};
+    if(Argument(params,parent)&&Argument(params+0x4a40,desired)&&Argument(params+0x4a58,mode))
+        c.Data(Inputs,desired,parent,mode,params+0x40,params+0x12b0,1);
+    D count{};if(!Argument(params+0x4a00,count)||count>4)return;
+    for(D index=0;index<count;++index){
+        const U row=params+0x40+U{index}*0x1270;Handle handle{};unsigned char role{};
+        if(!Argument(row+0x140,handle)||!Argument(row+0x1260,role))continue;
+        const auto subject=BoundHandle(handle);
+        c.Data(Inputs,role,handle.slot,handle.generation,subject>=0?bodies[subject].id.load():0,row,static_cast<H>(20+index));
+    }
+}
+template<Tap T> inline void* original{};
+template<Tap T,class Fn> inline Fn Stock(){return reinterpret_cast<Fn>(original<T>);}
+template<Tap T> inline unsigned char __fastcall PhysicalFind(void* params,void* out){
+    Call c(T,Word(params),Word(out),0,0,_ReturnAddress(),SearchSubject(Word(params)));
+    SearchInputs(c,Word(params));
+    auto result=Stock<T,decltype(&PhysicalFind<T>)>()(params,out);
+    if(result)Chosen(c,Word(out));
+    return c.Result(result);
+}
+inline U __fastcall IntentHook(U ctl,U direction,U stick,U magnitude,U e,U f,U g,U flags,U i,U j,U k,U l){
+    U actor{};int who=Subject(ctl);
+    if(who<0&&Argument(ctl+0x118,actor))who=Subject(actor);
+    Call c(Intent,ctl,direction,stick,magnitude,_ReturnAddress(),who);
+    if(c.id){
+        Charge cost(frames.load());
+        for(const auto& input:std::array<std::pair<U,H>,3>{{{direction,H{1}},{stick,H{2}},{magnitude,H{3}}}}){
+            std::array<U,2> vector{};if(Argument(input.first,vector))c.Data(Inputs,vector[0],vector[1],e,f,g,input.second+1);
+        }
+        unsigned char flag{};if(Argument(flags,flag))c.Data(Inputs,flag,i,j,k,l,5);
+    }
+    return c.Result(Stock<Intent,decltype(&IntentHook)>()(ctl,direction,stick,magnitude,e,f,g,flags,i,j,k,l));
+}
+inline U __fastcall BeginHook(U row,U out,U actor,U def,U action,U clip,U reference,float blend,U locator,U extra){
+    int who=Subject(actor);if(who<0)who=Subject(action);
+    Call c(AnimBegin,row,out,actor,def,_ReturnAddress(),who);
+    c.Data(Layer,clip,action,reference,Bits(blend),locator);
+    return c.Result(Stock<AnimBegin,decltype(&BeginHook)>()(row,out,actor,def,action,clip,reference,blend,locator,extra));
+}
+inline U __fastcall StartHook(U ctl,U action,U row){
+    Call c(ControllerStart,ctl,action,row,0,_ReturnAddress(),Subject(action));
+    return c.Result(Stock<ControllerStart,decltype(&StartHook)>()(ctl,action,row));
+}
+inline U __fastcall EndHook(U ctl,unsigned char reason){
+    Handle h{};int who=Subject(ctl);
+    if(who<0&&Argument(ctl+0x18,h)&&h.slot&&h.generation){
+        U proc{};if(Argument(h.slot+8,proc))for(int i=0;i<3;++i)
+            if(bodies[i].action.load()==proc&&bodies[i].actionGen.load()==h.generation&&Subject(proc)==i){who=i;break;}
+    }
+    Call c(ControllerEnd,ctl,reason,0,0,_ReturnAddress(),who);
+    return c.Result(Stock<ControllerEnd,decltype(&EndHook)>()(ctl,reason));
+}
+inline void __fastcall RadiusHook(U action,U event,U target,float radius,float height){
+    Call c(Radius,action,event,target,Bits(radius,height),_ReturnAddress());
+    Stock<Radius,decltype(&RadiusHook)>()(action,event,target,radius,height);
+}
+inline unsigned char __fastcall HitHook(U ctl,U event,U outA,U outB){
+    Call c(TakeHit,ctl,event,outA,outB,_ReturnAddress());
+    auto* w=clicker_reaction::observing;U body{};
+    const bool scoped=w&&w->fiber==Word(GetCurrentFiber())&&ctl&&Argument(ctl+8,body)&&body==w->body;
+    if(scoped){w->onset=GetTickCount64();w->controller=ctl;w->descriptor=w->symbol=0;w->committed=false;}
+    const auto answer=Stock<TakeHit,decltype(&HitHook)>()(ctl,event,outA,outB);
+    U committed{},symbol{};
+    if(scoped&&w->controller==ctl&&w->descriptor&&Argument(ctl+0x758,committed)&&committed==w->descriptor&&
+       Argument(committed,symbol)&&symbol==w->symbol)w->committed=true;
+    return c.Result(answer);
+}
+inline unsigned __fastcall SelectHook(U ctl,U rows,unsigned count,U hit){
+    Call c(Reaction,ctl,rows,count,hit,_ReturnAddress());
+    const auto selected=Stock<Reaction,decltype(&SelectHook)>()(ctl,rows,count,hit);
+    auto* w=clicker_reaction::observing;
+    if(w&&w->fiber==Word(GetCurrentFiber())&&w->controller==ctl&&w->onset){
+        w->index=selected;w->candidates=count;
+        U body{},descriptor{},symbol{};
+        if(selected!=0xffff&&selected<count&&count<=65535&&rows&&Argument(ctl+8,body)&&body==w->body&&
+           Argument(rows+128ULL*selected+8,descriptor)&&descriptor&&Argument(descriptor,symbol)){
+            w->descriptor=descriptor;w->symbol=symbol;w->selectedQpc=Now();
+        }
+    }
+    return c.Result(selected);
+}
+inline U* __fastcall MashHook(U* out,U count,const U* args,void* context){
+    const int physical=bodies[0].body.load()&&bodies[0].scope.load()==currentScope.load()?0:-1;
+    Call c(Mash,Word(out),count,Word(args),Word(context),_ReturnAddress(),physical);
+    auto result=Stock<Mash,decltype(&MashHook)>()(out,count,args,context);
+    U answer{};if(c.id&&result==out&&Argument(Word(result),answer))c.Data(Detail,answer,0,0,0,0,1);
+    return c.Result(result);
+}
+}

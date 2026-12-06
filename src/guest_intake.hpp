@@ -1,8 +1,8 @@
 #pragma once
 #include "guest_hit_owners.hpp"
 #include "guest_effective.hpp"
-#include "run-join/native-encounter-start/start_core.hpp"
-#include "run-join/native-encounter-join/weapon_art_catalog.hpp"
+#include "lib/run-join/encounter-start/start_core.hpp"
+#include "lib/run-join/encounter-join/weapon_art_catalog.hpp"
 
 namespace standalone::guest_combat {
 inline constexpr std::uintptr_t HitEvent=0x2b39e80,HitEvent2=0x2c518d8,FinisherReturn=0x1d4fbdb;
@@ -185,12 +185,14 @@ inline std::uint8_t RunContact(ProtectedCopies& copies,hits::Channel& channel,hi
         const bool lethal=readable?after==0.f:probe.bulletZero&&probe.copy.actor.StillSameOrRetired();
         if(readable&&probe.Measuring())RecordNativeHit({scope,probe.copy.Target(),now,probe.weapon,probe.measuredCause,
             probe.rawAmount,probe.initialHealth,after,probe.responseZone,probe.response,probe.bulletSerial});
+        if(readable)probe.FinishReaction(probe.bulletSerial,{probe.initialHealth-probe.childLoss,after},now);
         if(note)note(probe.copy.key,probe.copy.hostId,probe.bulletSerial,now,lethal?encounter_join::BulletPhase::Lethal:encounter_join::BulletPhase::Survived);
         if(probe.bullet.world)channel.FinishBullet(scope,probe.bulletSerial,BulletOwner(probe.copy,probe.local),
             readable?after<probe.initialHealth-probe.childLoss:lethal,
             readable&&probe.reportable?hits::HealthChange{probe.initialHealth-probe.childLoss,after}:hits::HealthChange{},probe.unknownReaction,
             probe.response.impact,probe.response.raw);
     }else if(nested&&probe.bulletSerial&&probe.bulletSerial==parent->bulletSerial){
+        if(probe.reaction.committed)parent->reaction=probe.reaction;
         parent->bulletZero|=probe.bulletZero;parent->bulletDebit|=probe.bulletDebit;parent->unknownReaction|=probe.unknownReaction;
     }
     if(probe.healthOnlyAmount){
@@ -198,6 +200,7 @@ inline std::uint8_t RunContact(ProtectedCopies& copies,hits::Channel& channel,hi
         else probe.FinishHealthOnly(base,now);
     }
     if(nested&&probe.Measuring()&&parent->Measuring()&&parent->nativeEvent==event){
+        if(probe.reaction.committed)parent->reaction=probe.reaction;
         parent->measuredWrite|=probe.measuredWrite;parent->described|=probe.described;
         parent->meleeResponseSeen|=probe.meleeResponseSeen;
         if(probe.responseZone)parent->responseZone=probe.responseZone;

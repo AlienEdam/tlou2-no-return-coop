@@ -7,6 +7,7 @@ inline bool SignedSuccessor(const Move& previous,const Move& next){
 struct ReceivedStage {Id scope{};Move move{};Pair pair{};Id arrival{};};
 inline ReceivedStage receivedStage,unplayedStage;
 inline constexpr char ConfirmedSuccessor[]="newer signed stage confirmed by native readback";
+inline constexpr char ChangedAttackerBody[]="attacker body changed";
 inline constexpr char ChangedDefenderBody[]="defender body changed";
 
 inline const char* PairChange(const Pair& expected,const Pair& actual){
@@ -14,12 +15,24 @@ inline const char* PairChange(const Pair& expected,const Pair& actual){
     if(expected.peer!=actual.peer)return "peer changed";
     if(expected.attacker!=actual.attacker)return "attacker identity changed";
     if(expected.defender!=actual.defender)return "defender identity changed";
-    if(expected.attackerBody!=actual.attackerBody)return "attacker body changed";
+    if(expected.attackerBody!=actual.attackerBody)return ChangedAttackerBody;
     if(expected.defenderBody!=actual.defenderBody)return ChangedDefenderBody;
     return nullptr;
 }
 inline bool OnlyDefenderMoved(const Pair& saved,const Pair& fresh){
     return saved.defenderBody&&fresh.defenderBody&&PairChange(saved,fresh)==ChangedDefenderBody;
+}
+inline bool RelocatableStalkerChestFinish(const Mirror& play,const Replay& r,const Move& first){
+    using nr_runner::Sid;
+    if(!r.unified||!r.link.host||!r.nativePlayerAttack||play.scope!=r.scope||
+       !play.lastSignedPlayback||play.lastSignedPlayback!=play.last.serial||
+       !SignedSuccessor(play.last,first)||!first.witnessedPair||first.npcAttacks||first.partnerTarget||
+       play.last.name!=Sid("switchblade-chest-finisher")||first.name!=Sid("switchblade-chest-finisher-sync")||
+       !infected_archetype::Stalker(first.spawner)||!first.performers)return false;
+    const auto& pair=*first.performers;
+    return melee::ValidPerformers(pair,first.name)&&pair.player.role==0&&pair.infected.move==first.name&&
+           pair.player.clip==Sid("ellie-knife-kill-one-hit-chest-stab--ellie")&&
+           pair.infected.clip==Sid("ellie-knife-kill-one-hit-chest-stab--npc-f");
 }
 // Compare the occurrence's current script actor with the saved native handle.
 // An address, generation or entity ID on its own cannot identify a relocation.
@@ -53,6 +66,21 @@ inline bool RefreshPlayingDefender(Mirror& play,Id scope,const Pair& fresh,Verif
 inline bool SignedPredecessor(const Move& prior,const Move& next){
     return SignedSuccessor(prior,next)||(prior.phase==next.phase&&melee::RedundantSample(prior,next));
 }
+// The transport verified every coalesced self-edge. Join at the first receipt and retain the tail.
+inline bool ReceiveBystanderStage(ReceivedStage& received,Id scope,const Waiting& stage,const Pair& pair){
+    const auto& tail=stage.move;
+    const auto first=melee::FirstSample(tail,stage.first);
+    if(!scope||(received.scope&&received.scope!=scope)||!stage.arrival||!first.serial||!first.episode||first.ended||!first.performers||
+       !melee::ValidPlayerMelee(first)||!melee::ValidPlayerMelee(tail))return false;
+    if(received.scope==scope&&received.move.serial){
+        if(first.serial<=received.move.serial||first.episode<received.move.episode)return false;
+        if(first.episode==received.move.episode){
+            if(PairChange(received.pair,pair)||!SignedPredecessor(received.move,first))return false;
+        }else if(first.phase.index)return false;
+    }else if(first.phase.index)return false;
+    received={scope,tail,pair,stage.arrival};
+    return true;
+}
 template<class Verify=decltype(&VerifyStageRelocation)>
 inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedStage& received,
                                const ReceivedStage& skipped={},Verify verify=VerifyStageRelocation){
@@ -74,7 +102,7 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
     trace.expectedBody=expected.defenderBody;trace.expectedGeneration=expected.defender.handle.generation;
     trace.resolvedBody=r.pair.defenderBody;trace.resolvedGeneration=r.pair.defender.handle.generation;
     const auto fail=[&](const char* why){trace.predicate=why;return false;};
-    bool relocated=false;
+    const char* relocation=nullptr;
     const auto samePair=[&](const Pair& expected){
         const auto* why=PairChange(expected,r.pair);
         if(!why)return true;
@@ -84,7 +112,15 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
         trace.resolvedBody=attacker?r.pair.attackerBody:r.pair.defenderBody;
         trace.resolvedGeneration=attacker?r.pair.attacker.handle.generation:r.pair.defender.handle.generation;
         if(why==ChangedDefenderBody&&expected.defenderBody&&r.pair.defenderBody){
-            relocated=true;return true;
+            if(!relocation)relocation=why;
+            return true;
+        }
+        // PairChange checked both handles, generations, entity IDs and the roster key
+        // before comparing body addresses. The game can relocate both performers
+        // between the confirmed approach and the paired stab.
+        if(why==ChangedAttackerBody&&expected.attackerBody&&expected.defenderBody&&r.pair.attackerBody&&r.pair.defenderBody&&
+           !h.submitted.returned.instance&&!h.returnedDodge.action.instance&&RelocatableStalkerChestFinish(play,r,first)){
+            relocation=why;return true;
         }
         return fail(why);
     };
@@ -151,10 +187,13 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
     }
     // Commit only after every saved identity, signed edge and inherited deadline
     // has passed. A relocation cannot publish a native start or reset a clock.
-    if(relocated){
-        if(!verify(r,arrival))return fail(ChangedDefenderBody);
-        if(sameEpisode)play.pair.defenderBody=r.pair.defenderBody;
-        if(receivedEpisode&&OnlyDefenderMoved(received.pair,r.pair))received.pair.defenderBody=r.pair.defenderBody;
+    if(relocation){
+        // The existing live proof resolves the roster enemy and the currently leased
+        // partner in seat 1. StageActors still arbitrates P1's physical fight.
+        if(!verify(r,arrival))return fail(relocation);
+        if(sameEpisode)play.pair=r.pair;
+        if(receivedEpisode&&(OnlyDefenderMoved(received.pair,r.pair)||
+           (relocation==ChangedAttackerBody&&PairChange(received.pair,r.pair)==ChangedAttackerBody)))received.pair=r.pair;
         if(h.returnedDodge.action.instance)h.returnedDodge.pair.defenderBody=r.pair.defenderBody;
     }
     h.arrival=arrival;h.opensPlacement=opensPlacement;h.binding={r.scope,r.pair};
@@ -191,6 +230,9 @@ inline void RecordStage(Waiting& h,const signed_stage::Decision& d,Id now,const 
     host_frame::Timer cost(host_frame::Part::Journal192);
     h.trace.Observe(d,now);
     h.reason=reason?reason:d.reason;
+    if(melee_trace::memory.load())
+        melee_trace::Edge(melee_trace::Decision,static_cast<melee_trace::H>(d.branch),h.move.serial,h.move.episode,
+            {h.move.hostId,h.move.guestId,melee_trace::Label(outcome),melee_trace::Label(h.reason),h.trace.lastPlayedSerial});
     signed_stage::history.Put(h.link,h.move,h.arrival,now,h.trace,outcome,h.reason);
 }
 inline void PriorEndWhileWaiting(Waiting& h,const Replay& r,const StageSample& s){
@@ -344,6 +386,7 @@ inline Result PlaySignedStage(Mirror& play,Waiting& h,Replay& r,Sample sample,Su
     // deadline check can undo this acceptance after the seat-one write.
     const auto result=AcceptSignedStage(play,r,s,h.submittedAs,now,h.submitted.startedAt);
     if(r.placement&&r.opensPlacement&&!r.confirmInPlace)commit(r,s);
+    h.trace.writer="native signed playback";
     RecordStage(h,d,now,"started");
     return result;
 }

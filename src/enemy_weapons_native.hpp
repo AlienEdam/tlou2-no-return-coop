@@ -1,7 +1,7 @@
 #pragma once
 #include "enemy_weapons.hpp"
 #include "guest_combat.hpp"
-#include "r15_awareness.hpp"
+#include "awareness.hpp"
 
 namespace standalone::enemy_weapons {
 namespace mem=native_join::native;

@@ -1,8 +1,8 @@
 #pragma once
 #include "assault_clock.hpp"
 #include <bit>
-#include "native-join-run/native_memory.hpp"
-#include "run-join/native-encounter-start/pins.hpp"
+#include "lib/join-run/native_memory.hpp"
+#include "lib/run-join/encounter-start/pins.hpp"
 
 namespace standalone::assault_clock::retail {
 namespace mem=native_join::native;

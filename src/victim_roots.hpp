@@ -1,6 +1,6 @@
 #pragma once
 #include "native_melee_action.hpp"
-#include "r97_melee.hpp"
+#include "melee.hpp"
 #include "guest_hit_owners.hpp"
 #include "melee_query.hpp"
 #include "runner_guest_position.hpp"
@@ -14,6 +14,12 @@ using runner_swing::RunnerSwing;
 using runner_swing::RunnerSwings;
 using runner_swing::RunnerStrikeFor;
 constexpr Id StandingTell=0x2c2148bb41be6b7eULL;
+// The r240 rollout enables the established standing roles on clickers. The
+// shared observation and replay still have to prove the actors and the move.
+inline bool StandingGrabEnabled(Id spawner){
+    const auto kind=infected_archetype::registry.Find(spawner);
+    return kind==infected_archetype::Kind::Runner||kind==infected_archetype::Kind::Clicker;
+}
 struct Pair {
     nr_enemy::Key enemy{};
     Id peer{};
@@ -96,7 +102,7 @@ struct WindupAtSelection {
     Action live{};
     static bool NeedsRead(const Move& move,const Action& opening,Id strike){
         return move.episode&&!move.ended&&move.npcAttacks&&!move.partnerTarget&&!move.witnessedPair&&
-               move.spawner==runner_swing::Spawner&&move.phase==r97_melee::AttackPhase{}&&
+               infected_archetype::Runner(move.spawner)&&move.phase==r97_melee::AttackPhase{}&&
                move.name==opening.name&&opening.instance&&opening.generation&&!opening.lineage.Valid()&&
                strike&&RunnerStrikeFor(opening.name)==strike;
     }
@@ -215,6 +221,17 @@ EndResult EndForPair(const melee_query::Reading& defender,Id attacker,Id victim,
     }
     return cancel()?EndResult::Ended:EndResult::Refused;
 }
+struct HostStalkerPredecessor {
+    Id scope{},episode{},at{};
+    Pair pair{};
+    Action action{};
+    Id root{};unsigned stage{};
+    bool OwnsTell(Id version,const Pair& actors,Id name,const Action& live,Id now)const{
+        return version&&scope==version&&episode&&now>=at&&now-at<=2000&&actors==pair&&
+            action.instance&&action.generation&&action.generation==live.generation&&action.Matches(live)&&
+            stalker_swings::ComboTell(name)&&stalker_swings::Matches(root,stage+1,action.name,name);
+    }
+};
 struct HostRoot {
     Id scope{},episode{},attemptSerial{},requestedName{},stagePrevious{};
     Pair pair{};
@@ -230,6 +247,61 @@ struct HostRoot {
     StandingStageContinuity standingStage{};
     Move signedStage{};
     bool originalSwingEnded{};
+    Id loggedStalkerFirstStrike{};
+    Id stalkerReceiptEpisode{};unsigned stalkerReceiptStage{};
+    // The player and infected channels number their events independently. Retain
+    // the native flinch we actually started against this specific stalker tell.
+    Action copiedStalkerFlinch{};
+    Id copiedDuringEpisode{},copiedDuringTell{},copiedAt{};
+    bool RememberCopiedFlinch(Id version,const Move& player,const Pair& hit,const Action& played,Id now){
+        if(!now||!version||scope!=version||!episode||closed||pendingEnd.episode||signedStage.ended||
+           !r97_melee::StalkerStage(signedStage)||!stalker_swings::ComboTell(signedStage.name)||
+           action.name!=signedStage.name||!action.instance||player.ended||player.npcAttacks||
+           !player.episode||!player.serial||!r97_melee::RecordedInfectedReaction(player.name)||
+           played.name!=player.name||!played.instance||!played.generation||
+           player.hostId!=pair.enemy.id||player.guestId!=pair.peer||player.spawner!=pair.enemy.spawner||
+           player.ordinal!=pair.enemy.occurrence||hit.enemy!=pair.enemy||hit.peer!=pair.peer||
+           hit.attacker!=pair.defender||hit.defender!=pair.attacker||
+           hit.attackerBody!=pair.defenderBody||hit.defenderBody!=pair.attackerBody)return false;
+        copiedStalkerFlinch=played;copiedDuringEpisode=episode;copiedDuringTell=signedStage.serial;copiedAt=now;
+        return true;
+    }
+    bool PendingStalkerPhase(Id version,const Pair& actors,const Move& m)const{
+        return version&&version==scope&&episode==m.episode&&episode&&!closed&&!pendingEnd.episode&&
+            !m.ended&&r97_melee::StalkerStage(m)&&r97_melee::ValidVictimPhase(m)&&pair==actors&&
+            m.hostId==actors.enemy.id&&m.guestId==actors.peer&&m.spawner==actors.enemy.spawner&&m.ordinal==actors.enemy.occurrence&&
+            action.instance&&m.phase.index&&m.phase.index==stage+1&&m.phase.previous==action.name&&
+            signedStage.name==action.name&&!signedStage.ended&&signedStage.phase.index==stage&&
+            m.serial>signedStage.serial&&r97_melee::SameVictimEpisode(signedStage,m);
+    }
+    template<class Free,class Release>
+    bool YieldCopiedFlinch(Id version,const Pair& actors,const Move& swing,const Action& live,Id now,Free free,Release release){
+        if(!copiedStalkerFlinch.Matches(live)||!live.generation||live.generation!=copiedStalkerFlinch.generation||
+           !PendingStalkerPhase(version,actors,swing)||copiedDuringEpisode!=episode||
+           copiedDuringTell!=signedStage.serial||!stalker_swings::ComboTell(signedStage.name)||
+           stalker_swings::ComboSwing(signedStage.name)!=swing.name||!CanStartHostSwingFromIdle(swing)||
+           now<copiedAt||now-copiedAt>1500||!free())return false;
+        copiedStalkerFlinch={};
+        return release(live);
+    }
+    // A native continuation may already be running, or the engine may have filled
+    // the predecessor's sequence since it returned from its original constructor.
+    bool ObserveStalkerPhase(Id version,const Pair& actors,const Move& m,const Action& live,bool sameRoles){
+        if(!sameRoles||!PendingStalkerPhase(version,actors,m)||!live.instance||!live.generation||!live.lineage.Valid())return false;
+        if(live.name==m.name&&Follows(live.lineage,action.lineage)){
+            action=live;signedStage=m;stage=attemptStage=m.phase.index;stagePrevious=m.phase.previous;
+            attemptSerial=m.serial;retryable=false;return true;
+        }
+        if(live.name==action.name&&((live.instance==action.instance&&live.generation==action.generation&&action.Matches(live))||
+           (action.lineage.Valid()&&live.lineage==action.lineage)))action=live;
+        return false;
+    }
+    bool FirstStalkerReceipt(Id version,const Pair& actors,const Move& move){
+        if(!version||scope!=version||!episode||episode!=move.episode||loggedStalkerFirstStrike==episode||
+           closed||move.ended||pair!=actors||move.phase.index!=1||!r97_melee::StalkerStage(move)||
+           !r97_melee::SameVictimEpisode(signedStage,move))return false;
+        loggedStalkerFirstStrike=episode;return true;
+    }
     bool ReceivedFirstStrike(Id version,const Pair& actors,const Move& move)const{
         return version&&scope==version&&!closed&&!pendingEnd.episode&&!stage&&episode&&episode==move.episode&&
                pair==actors&&FirstRunnerStrike(move)&&r97_melee::SameVictimEpisode(signedStage,move)&&
@@ -316,6 +388,7 @@ struct HostRoot {
         if(opening){
             if(move.phase.index&&!move.ended)return EndResult::Unrelated;
             episode=move.episode;requestedName=r97_melee::RootName(move);pair=actors;action={};
+            copiedStalkerFlinch={};
             closed=move.ended;retryable=false;stage=attemptStage=0;attemptSerial=stagePrevious=startedAt=0;pendingEnd={};pendingAction={};
             openingSeenAt=now;waitingForOpeningActors=false;grabAttachmentRecorded=false;standingStage={};originalSwingEnded=false;
             signedStage=(r97_melee::CanContinueStandingStage(move.name)||RunnerStrikeFor(move.name)||r97_melee::StalkerStage(move))&&!move.ended?move:Move{};
@@ -470,13 +543,17 @@ struct GuestTarget {
         return local.OpenFor(view,version,now)||(proofRevision&&proofRevision==currentRevision&&host.OpenFor(view,version,now));
     }
 };
-inline bool WantsLocal(const nr_enemy::View& view,Id fightingEnemy,Id runnerSpawner,bool offered,bool selectedGuest=false){
-    return offered||selectedGuest||(fightingEnemy&&view.key.id==fightingEnemy&&view.key.spawner==runnerSpawner);
+inline bool WantsLocal(const nr_enemy::View& view,Id fightingEnemy,bool runner,bool offered,bool selectedGuest=false){
+    return offered||selectedGuest||(fightingEnemy&&view.key.id==fightingEnemy&&runner);
 }
 template<class ReadTarget>
 bool OfferedMoveTargetsGuest(bool offered,Id move,Id guest,ReadTarget readTarget){
     Id target{};
     return offered&&guest&&(r97_melee::RunnerTaunt(move)||r97_melee::ClickerFrenzy(move))&&readTarget(target)&&target==guest;
+}
+// A clicker can select a stock attack in reach while the ordinary writer keeps presenting it.
+inline bool ClickerSelection(bool inReach,bool addressedOffer,bool namedTarget,bool committed){
+    return committed||(inReach&&(addressedOffer||namedTarget));
 }
 inline bool CanYield(const nr_enemy::Link& link,const nr_enemy::View& v,bool practice,Id now,bool inReach,bool interested){
     return !practice&&!link.host&&link.Fresh(now)&&v.key&&v.key.run==link.run&&v.key.encounter==link.encounter&&
@@ -537,7 +614,7 @@ SwingPositions MeasureSwing(const Move& move, const Pair& pair, const nr_enemy::
                            const Action& accepted, BoundActors bound, ReadPosition read, Clock clock) {
     const bool windup = move.phase==r97_melee::AttackPhase{} && RunnerStrikeFor(move.name);
     if (seat>1 || !move.npcAttacks || move.partnerTarget || move.ended || !move.episode ||
-        move.spawner!=runner_swing::Spawner || (!windup && !FirstRunnerStrike(move)) ||
+        !infected_archetype::Runner(move.spawner) || (!windup && !FirstRunnerStrike(move)) ||
         !accepted.instance || accepted.name!=move.name || !pair.enemy || !pair.peer ||
         !pair.attackerBody || !pair.defenderBody || pair.attackerBody==pair.defenderBody ||
         !pair.defender.id || pair.defender.id==pair.attacker.id || pair.attacker.id!=pair.enemy.id ||
@@ -638,7 +715,7 @@ public:
             if(e.precedingSwing)json+=",\"precedingSwing\":"+std::to_string(e.precedingSwing);
             if(e.localMove)json+=",\"localMove\":\""+std::to_string(e.localMove)+"\"";
             if(e.reaction)json+=",\"runnerReaction\":\""+std::to_string(e.reaction)+"\"";
-            if(e.spawner==runner_swing::Spawner&&e.phase.index==1&&e.phase.root==e.phase.previous&&
+            if(infected_archetype::Runner(e.spawner)&&e.phase.index==1&&e.phase.root==e.phase.previous&&
                runner_swing::RunnerStrikeFor(e.phase.root)==e.move&&e.positions.contactFrames)
                 json+=",\"runnerStrikeInputs\":true";
             if(const auto& frames=e.positions.contactFrames){

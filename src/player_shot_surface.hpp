@@ -185,10 +185,26 @@ inline bool Capture(Ptr params,Id material,bool noMesh,Id mesh,const Quad* point
 }
 inline void ObserveSound(Ptr caller,const void* process){effects::ObserveSound(caller,process);}
 inline void ScopedResolve(effects::Observation* observation,Ptr params,Id material,bool noMesh,Id mesh,const Quad* point,
-                          const Quad* normal,bool option,const Quad* face,const float* uv,const Quad* tangent){
+                          const Quad* normal,bool option,const Quad* face,const float* uv,const Quad* tangent,
+                          const enemy_wound_surface::Source* flesh=nullptr){
     auto* previous=effects::active;effects::active=observation;
+    auto* previousFlesh=enemy_wound_surface::active;enemy_wound_surface::active=flesh;
     __try{resolve(params,material,noMesh,mesh,point,normal,option,face,uv,tangent);}
-    __finally{effects::active=previous;}
+    __finally{effects::active=previous;enemy_wound_surface::active=previousFlesh;}
+}
+inline enemy_wound_surface::Source Flesh(Ptr params,Id material,bool noMesh,Id now){
+    if(!enemy_wound_surface::Ready()||!material||!shot::channel.Enabled())return {};
+    const auto owner=id::Handle(params);
+    const auto victim=id::Handle(params+0x10);
+    const auto hit=victim?victim:id::Handle(params+0x20);
+    if(!owner||!hit||owner==hit)return {};
+    const auto pair=shot::channel.Bodies(now);
+    if(!pair||hit==pair.local||hit==pair.remote||(owner!=pair.local&&owner!=pair.remote))return {};
+    Id weapon{};int style{};std::uint8_t suppressed{};
+    if(!id::Read(params+0xb0,weapon)||!Firearm(weapon)||!id::Read(params+0xc0,style)||style<0||style>63||
+       !id::Read(params+0xc4,suppressed)||suppressed)return {};
+    return {id::Resolve(owner),id::Resolve(hit),weapon,material,static_cast<std::uint8_t>(style),
+            static_cast<std::uint8_t>(noMesh),owner==pair.remote};
 }
 inline void __fastcall ResolvedHook(Ptr params,Id material,bool noMesh,Id mesh,const Quad* point,const Quad* normal,bool option,
                                     const Quad* face,const float* uv,const Quad* tangent){
@@ -197,7 +213,9 @@ inline void __fastcall ResolvedHook(Ptr params,Id material,bool noMesh,Id mesh,c
     const bool captured=reinterpret_cast<Ptr>(_ReturnAddress())==image+QueryReturn&&
         Capture(params,material,noMesh,mesh,point,normal,option,face,uv,tangent,GetTickCount64(),q,event);
     effects::Observation observed{};observed.mesh=mesh;observed.originalFace=&event.surface.face;
-    SetLastError(saved);ScopedResolve(captured?&observed:nullptr,params,material,noMesh,mesh,point,normal,option,face,uv,tangent);
+    const auto flesh=Flesh(params,material,noMesh,GetTickCount64());
+    SetLastError(saved);ScopedResolve(captured?&observed:nullptr,params,material,noMesh,mesh,point,normal,option,face,uv,tangent,
+                                     flesh.shooter&&flesh.victim?&flesh:nullptr);
     const auto after=GetLastError();
     if(captured){
         const auto now=GetTickCount64();
@@ -275,7 +293,9 @@ inline bool Install(Ptr base){
         while(i){--i;MH_RemoveHook(reinterpret_cast<void*>(base+hooks[i].offset));*hooks[i].original=nullptr;}
         return false;
     }
-    effects::image=base;image=base;return true;
+    effects::image=base;image=base;
+    enemy_wound_surface::Install(base,effects::decal);
+    return true;
 }
 inline std::string Status(){
     const auto n=[](const auto& v){return std::to_string(v.load(std::memory_order_relaxed));};

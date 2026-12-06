@@ -1,11 +1,10 @@
 #pragma once
 #include "enemy_root_follow.hpp"
+#include "infected_archetype.hpp"
 
 namespace standalone::infected_navigation {
 using Pose=enemy_roots::Pose;
 using Clock=enemy_roots::Clock;
-// Both Shipyard spawn journals bind this spawner to infected-clicker.
-inline constexpr Clock ClickerSpawner=0x77ffa853a54d9ac7ULL;
 
 // The stock navigation job returns a world-space locator. The next physics update
 // consumes this result even when an animation job already placed the visible actor.

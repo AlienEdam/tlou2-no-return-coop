@@ -30,7 +30,7 @@ struct RunnerContact {
                  const Action& committed,Id now,const char** reason=nullptr){
         const auto missing=[&](const char* why){if(reason)*reason=why;return false;};
         const auto part=runner_swing::Part(committed.name);
-        if(!version||!now||actors.enemy.spawner!=runner_swing::Spawner||!actors.peer||
+        if(!version||!now||!infected_archetype::Runner(actors.enemy.spawner)||!actors.peer||
            !strike.instance||!committed.instance||part==runner_swing::ContactPart::Other||
            !Follows(selected,strike.lineage)||committed.lineage!=selected)return missing("selected contact child or strike lineage did not match");
         const auto expectedFollow=runner_swing::FollowThroughFor(strike.name);

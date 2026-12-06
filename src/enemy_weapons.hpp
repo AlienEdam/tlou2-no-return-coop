@@ -1,5 +1,5 @@
 #pragma once
-#include "r20_awareness_state.hpp"
+#include "awareness_state.hpp"
 #include <sstream>
 #include <string_view>
 

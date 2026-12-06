@@ -44,7 +44,7 @@ try {
         if($name -eq 'tw-vendor-anim-fx-fixture'){$extra+='/DNR_PARTNER_FOOTSTEP_FIXTURE'}
         if($name -eq 'r40-wave-fixture'){$extra+='/DNR_WAVE_CONSTRUCTOR_FIXTURE'}
         if($name -eq 'tw-oracle'){$extra=@('/std:c11','/utf-8')}
-        if($name -in @('r97-census','r97-replay','r97-r96')){$extra+="/I$root\method6\src\online-multiplayer"}
+        if($name -in @('r97-census','r97-replay','r97-r96')){$extra+="/I$src\lib\method6"}
         if($name -eq 'r97-r96'){$extra+=@('/DNR_NATIVE_COMBAT_R1','/DNR_NATIVE_COMBAT_R2','/DNR_POSE_PERMISSIONS_SYNCHRONOUS_FIXTURE','/wd4127')}
         if($file.EndsWith('.cpp')){$extra+="/FI$src\freeze_telemetry.hpp"}
         & $cl @common @extra "/Fo$out\$name.obj" $file
@@ -58,7 +58,7 @@ try {
         }
         return
     }
-    Compile "$root\tests_player_shot_fx.cpp" 'player-shot-fx-tests'
+    Compile "$root\tests\player_shot_fx.cpp" 'player-shot-fx-tests'
     CheckGame
     & $link /nologo /INCREMENTAL:NO "/OUT:$out\player-shot-fx-tests.exe" "$out\player-shot-fx-tests.obj" bcrypt.lib ws2_32.lib user32.lib kernel32.lib
     if($LASTEXITCODE){throw 'Player shot fixture link failed'}
@@ -69,16 +69,16 @@ try {
     if($PlayerShotChecksOnly){return}
     foreach($name in 'hook','buffer'){Compile "$src\third_party\minhook\src\$name.c" $name}
     Compile "$src\third_party\minhook\src\hde\hde64.c" 'hde64'
-    Compile "$src\action-follow\minhook_trampoline.c" 'trampoline'
+    Compile "$src\lib\action-follow\minhook_trampoline.c" 'trampoline'
     Compile "$root\tools\freeze_capture.cpp" 'freeze-capture'
     CheckGame
     & $link /nologo /INCREMENTAL:NO "/OUT:$out\NoReturnFreezeCapture-r206.exe" "$out\freeze-capture.obj" dbghelp.lib kernel32.lib
     if($LASTEXITCODE){throw 'Freeze capture helper link failed'}
-    Compile "$src\r15_audio.cpp" 'r15_audio'
-    Compile "$src\r97_melee.cpp" 'r97_melee'
-    Compile "$src\r97_look.cpp" 'r97_look'
-    Compile "$src\r97_commands.cpp" 'r97_commands'
-    Compile "$src\r97_roots.cpp" 'r97_roots'
+    Compile "$src\audio.cpp" 'r15_audio'
+    Compile "$src\melee.cpp" 'r97_melee'
+    Compile "$src\look.cpp" 'r97_look'
+    Compile "$src\commands.cpp" 'r97_commands'
+    Compile "$src\roots.cpp" 'r97_roots'
     $twObjects=@()
     foreach($unit in 'anim-codec','anim-tx','anim-rx','anim-fx'){
         Compile "$src\third_party\twelve_weeks_anim\$unit.cpp" "tw-vendor-$unit"
@@ -86,7 +86,7 @@ try {
     }
     Compile "$src\tw_player_animation.cpp" 'tw-player-animation'
     $twObjects+=Join-Path $out 'tw-player-animation.obj'
-    Compile "$src\r21_combat_coordinator.cpp" 'r21-coordinator'
+    Compile "$src\combat_coordinator.cpp" 'r21-coordinator'
     Compile "$src\standalone.cpp" 'standalone'
     $assembler=Join-Path $vc 'bin\Hostx64\x64\ml64.exe'
     & $assembler /nologo /c "/Fo$out\tw-player-frame.obj" "$src\tw_player_frame.asm"
@@ -105,7 +105,7 @@ try {
     $twObjects+=Join-Path $out 'stunned-prompt.obj'
     & $assembler /nologo /c "/Fo$out\interaction_prompt.obj" "$src\interaction_prompt.asm"
     if($LASTEXITCODE){throw 'Interaction prompt guard assembly failed'}
-    & $assembler /nologo /c "/Fo$out\r21-coordinator-call.obj" "$src\r21_combat_coordinator.asm"
+    & $assembler /nologo /c "/Fo$out\r21-coordinator-call.obj" "$src\combat_coordinator.asm"
     if($LASTEXITCODE){throw 'Combat coordinator assembly failed'}
     $libs=@('bcrypt.lib','ws2_32.lib','user32.lib','iphlpapi.lib','comctl32.lib','gdi32.lib','advapi32.lib','kernel32.lib','mswsock.lib')
     $objs=@('standalone','r15_audio','r97_melee','r97_look','r97_commands','r97_roots','hook','buffer','trampoline','hde64','interaction_prompt','r21-coordinator','r21-coordinator-call') | ForEach-Object {Join-Path $out ($_+'.obj')}
@@ -117,10 +117,10 @@ try {
     if($LASTEXITCODE){throw 'Combined player presentation is missing from the linked ASI'}
     # Exercise the actual delivered Method6 translator and codec using their original fixtures.
     $suiteResults=[ordered]@{}
-    $censusFolder=Join-Path (Split-Path -Parent $root) 'method6-state-receiver-20261117-r43\private-evidence'
+    $censusFolder=Join-Path $root 'private-evidence\census-samples'
     foreach($suite in 'census','replay','r96'){
         $name='r97-'+$suite
-        Compile (Join-Path $root ("method6\"+$suite+"_tests.cpp")) $name
+        Compile (Join-Path $root ("tests\method6_"+$suite+"_tests.cpp")) $name
         $fixtureLibs=@('kernel32.lib')
         if($suite -eq 'r96'){
             $fixtureLibs=$libs+@("$out\hook.obj","$out\buffer.obj","$out\hde64.obj","$out\trampoline.obj")
@@ -138,7 +138,7 @@ try {
         if(!$suiteResults[$suite].passed){throw "Original $suite fixtures refused the samples"}
     }
     [IO.File]::WriteAllText((Join-Path $out 'r97-animation-fixtures.json'),($suiteResults|ConvertTo-Json -Depth 5),[Text.UTF8Encoding]::new($false))
-    & $assembler /nologo /c "/Fo$out\r21-coordinator-fixture.obj" "$src\r21_combat_coordinator_fixture.asm"
+    & $assembler /nologo /c "/Fo$out\r21-coordinator-fixture.obj" "$src\combat_coordinator_fixture.asm"
     if($LASTEXITCODE){throw 'Combat coordinator fixture assembly failed'}
     & $assembler /nologo /c "/Fo$out\tw-frame-fixture.obj" "$root\tools\tw_player_frame_fixture.asm"
     if($LASTEXITCODE){throw 'Movement frame ABI fixture assembly failed'}
@@ -147,9 +147,9 @@ try {
     & $assembler /nologo /c "/Fo$out\stunned-prompt-fixture.obj" "$root\tools\stunned_prompt_fixture.asm"
     if($LASTEXITCODE){throw 'Stunned runner prompt fixture assembly failed'}
     Compile "$root\tools\tw_movement_oracle.c" 'tw-oracle'
-    Compile "$src\r97_look.cpp" 'r40-wave-fixture'
-    Compile "$root\tests.cpp" 'tests'
-    Compile "$root\tests_r17_victim_native.cpp" 'tests-r17-victim'
+    Compile "$src\look.cpp" 'r40-wave-fixture'
+    Compile "$root\tests\main.cpp" 'tests'
+    Compile "$root\tests\victim_native.cpp" 'tests-r17-victim'
     & $link /nologo /INCREMENTAL:NO "/OUT:$out\standalone-tests.exe" "$out\tests.obj" "$out\tw-oracle.obj" "$out\tw-frame-fixture.obj" "$out\finisher-camera-fixture.obj" "$out\stunned-prompt-fixture.obj" @twObjects "$out\r21-coordinator-fixture.obj" "$out\r21-coordinator-call.obj" "$out\r21-coordinator.obj" "$out\tests-r17-victim.obj" "$out\r15_audio.obj" "$out\r97_melee.obj" "$out\r40-wave-fixture.obj" "$out\r97_roots.obj" "$out\r97_commands.obj" "$out\hook.obj" "$out\buffer.obj" "$out\trampoline.obj" "$out\hde64.obj" @libs
     if($LASTEXITCODE){throw 'Fixture link failed'}
     CheckGame
@@ -227,7 +227,7 @@ try {
     if($LASTEXITCODE){throw 'Two independent game-frame timelines did not produce matching movement and facing in both directions'}
     & $Python -B "$root\tools\test_tw_player_trace.py"
     if($LASTEXITCODE){throw 'Role-specific player transform analyzer fixtures failed'}
-    Compile "$root\tests_partner_footsteps.cpp" 'partner-footsteps-tests'
+    Compile "$root\tests\partner_footsteps.cpp" 'partner-footsteps-tests'
     Compile "$src\third_party\twelve_weeks_anim\anim-fx.cpp" 'tw-vendor-anim-fx-fixture'
     $footstepObjects=@('partner-footsteps-tests','tw-vendor-anim-fx-fixture','tw-vendor-anim-rx','tw-vendor-anim-tx',
         'tw-vendor-anim-codec','tw-player-animation','r97_commands','r97_roots','hook','buffer','trampoline','hde64') |
@@ -239,7 +239,7 @@ try {
     if($LASTEXITCODE){throw 'Partner footstep phase and blend checks failed'}
     foreach($location in 'jackson','hideout'){
         $name="$location-ground-tests"
-        Compile "$root\tests_${location}_ground.cpp" $name
+        Compile "$root\tests\${location}_ground.cpp" $name
         CheckGame
         & $link /nologo /INCREMENTAL:NO /OPT:REF "/OUT:$out\$name.exe" "$out\$name.obj" "$out\hook.obj" "$out\buffer.obj" "$out\trampoline.obj" "$out\hde64.obj" @libs
         if($LASTEXITCODE){throw "$location ground sound fixture link failed"}
@@ -256,7 +256,7 @@ try {
             if($LASTEXITCODE){throw 'Player idle facial stream replay failed'}
         }
         CheckGame
-        Compile "$root\offline_pe.cpp" 'offline_pe'
+        Compile "$root\tests\offline_pe.cpp" 'offline_pe'
         & $assembler /nologo /c "/Fo$out\prompt_fixture.obj" "$root\tools\prompt_fixture.asm"
         if($LASTEXITCODE){throw 'Prompt dispatch fixture assembly failed'}
         & $link /nologo /INCREMENTAL:NO "/OUT:$out\standalone-retail-map.exe" "$out\offline_pe.obj" "$out\prompt_fixture.obj" @objs @libs

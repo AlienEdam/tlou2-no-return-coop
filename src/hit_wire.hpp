@@ -1,6 +1,8 @@
 #pragma once
 #include "hit_types.hpp"
-#include "run-join/native-encounter-join/join_net.hpp"
+#include "clicker_reaction_wire.hpp"
+#include "melee_trace.hpp"
+#include "lib/run-join/encounter-join/join_net.hpp"
 #include <variant>
 
 // Each stream authenticates a single direction for one paired spawn. The receiving
@@ -18,7 +20,7 @@ using HealthDatagram=std::array<std::uint8_t,Payload+8+32>;
 using HostWoundDatagram=std::array<std::uint8_t,Payload+20+32>;
 inline bool IsHostWound(Bytes w){return w.size()>=4&&w[0]=='N'&&w[1]=='H'&&w[2]=='H'&&w[3]=='9';}
 inline bool IsWire(Bytes w) {
-    return IsHostWound(w)||(w.size()>=4&&w[0]=='N'&&w[1]=='G'&&w[2]=='H'&&w[3]>='4'&&w[3]<='9');
+    return clicker_reaction::IsWire(w)||IsHostWound(w)||(w.size()>=4&&w[0]=='N'&&w[1]=='G'&&w[2]=='H'&&w[3]>='4'&&w[3]<='9');
 }
 template<class Packet=Datagram> inline Packet Encode(const Digest& key,Kind kind,const Event& e,unsigned age) {
     constexpr bool shot=std::is_same_v<Packet,BulletDatagram>;
@@ -71,7 +73,7 @@ template<class Packet=Datagram> inline Packet Encode(const Digest& key,Kind kind
     std::copy(mac.begin(),mac.end(),w.begin()+body);return w;
 }
 inline bool Decode(const Digest& key,Bytes w,Kind& kind,Event& e,unsigned& age) {
-    if(!IsWire(w))return false;
+    if(!IsWire(w)||clicker_reaction::IsWire(w))return false;
     const bool measuredImpact=w[1]=='G'&&w[3]=='9';
     const bool shot=w[3]=='5',melee=w[3]=='6',world=w[3]=='7'||measuredImpact;
     const bool wound=IsHostWound(w),health=wound||w[3]=='8';
@@ -139,9 +141,32 @@ class Channel {
     Scope scope_{};
     Time linkedAt_{},lastReady_{};
     const Origin origin_;
-    bool receiver_{},paired_{},ready_{};
+    bool receiver_{},paired_{},ready_{},hostReactions_{};
     bool LocalHost()const{return origin_==Origin::Host?!receiver_:receiver_;}
+    static void TraceImpact(const Event& e,bool incoming){
+        namespace mt=melee_trace;
+        const auto* log=mt::memory.load();if(!log||mt::Load(log->h.hostBoot)!=e.scope.hostBoot||
+            mt::Load(log->h.guestBoot)!=e.scope.guestBoot||mt::Load(log->h.run)!=e.scope.run||
+            mt::Load(log->h.encounter)!=e.scope.encounter||mt::SubjectById(mt::Load(log->h.role)==1?e.target.hostId:e.target.guestId)<0)return;
+        if(e.cause==Cause::WeaponMelee){
+            const auto& xyz=e.melee.worldPoint;const auto& dir=e.melee.direction;
+            mt::Edge(mt::SourceWound,incoming?5:4,e.serial,0,{e.target.hostId,e.target.guestId,mt::Bits(xyz[0],xyz[1]),
+                mt::Bits(xyz[2],dir[0]),mt::Bits(dir[1],dir[2])});
+        }
+        if(e.health.Valid()||e.hostContact){
+            mt::Edge(mt::SourceWound,incoming?7:6,e.serial,0,{e.target.hostId,e.target.guestId,mt::Bits(e.health.before,e.health.after),
+                e.hostContact.weapon,static_cast<unsigned>(e.cause)});
+        }
+    }
     void RecordHealthReceipt(const Event& e,Kind kind,Time now,const Progress& progress={},bool timedOut=false){
+        if(kind==Kind::Request)TraceImpact(e,true);
+        const bool hostOrigin=origin_==Origin::Host;
+        if(receiver_&&kind==Kind::Applied&&e.health.Valid()&&e.health.after>0&&
+           (!hostOrigin||(hostReactions_&&progress.wound.observed&&!progress.wound.rosterOnly&&progress.wound.after==e.health.after))&&
+           infected_archetype::Clicker(e.target.spawner)){
+            const bool bullet=e.cause==Cause::Bullet||e.cause==Cause::MeasuredBullet;
+            clicker_reaction::ledger.Settled({e.scope,e.target,e.serial,hostOrigin},bullet);
+        }
         if(Measured(e.cause))measuredHistory_[measuredCount_++%measuredHistory_.size()]={e,now,kind,LocalHost(),{},{},timedOut,progress.wound,progress.service,progress.issued,progress.firstRefusal};
         if(e.cause==Cause::HealthOnly)healthHistory_[healthHistoryCount_++%healthHistory_.size()]={e,now,kind,LocalHost()};
         if(e.cause==Cause::Bullet)bulletHistory_[bulletHistoryCount_++%bulletHistory_.size()]={e,now,kind,LocalHost(),progress.bullet,{},timedOut};
@@ -168,7 +193,7 @@ class Channel {
         const Time latest=(std::max)(now,linkedAt_);
         if((origin_==Origin::Host)!=bool(contact)||receiver_||!paired_||scope_!=scope||!lastReady_||
            latest<lastReady_||latest-lastReady_>=LifeMs||!now||born>now||latest-born>=LifeMs||!Valid(e))return false;
-        if(auto s=Empty()){++next_;*s={e,born};s->origin=origin;++queued;return e.serial;}
+        if(auto s=Empty()){++next_;*s={e,born};s->origin=origin;++queued;TraceImpact(e,false);return e.serial;}
         ++overflow;return false;
     }
 public:
@@ -207,7 +232,7 @@ public:
                                 ",\"guestAfterHp\":"+(r.wound.observed?std::to_string(r.wound.after):"null")+
                                 ",\"guestRosterOnly\":"+(r.wound.rosterOnly?"true":"false");
             }else if(Measured(e.cause))out+=",\"attack\":\""+std::string(e.cause==Cause::MeasuredBullet?"bullet":"melee")+"\",\"guestBeforeHp\":"+std::to_string(e.health.before)+",\"guestAfterHp\":"+std::to_string(e.health.after);
-            if(r.service.received){
+            if(Measured(e.cause)&&r.service.received){
                 if(r.firstRefusal)out+=",\"firstRefusal\":\""+std::string(r.firstRefusal)+"\"";
                 const auto& service=r.service;
                 out+=",\"receiverService\":{\"receivedTick\":"+std::to_string(service.received)+
@@ -281,9 +306,9 @@ public:
         std::lock_guard lock(mutex_);Reset();scope_={};linkedAt_=0;
         key_=encounter_join::Hmac(key,{reinterpret_cast<const std::uint8_t*>(label.data()),label.size()});paired_=true;
     }
-    void Link(Scope scope,bool host,Time now,bool ready=true) {
+    void Link(Scope scope,bool host,Time now,bool ready=true,bool hostReactions=false) {
         std::lock_guard lock(mutex_);
-        ready_=ready&&static_cast<bool>(scope);
+        ready_=ready&&static_cast<bool>(scope);hostReactions_=ready_&&hostReactions;
         const bool receive=origin_==Origin::Host?!host:host;
         if(scope){if(scope!=scope_||receive!=receiver_)Reset();scope_=scope;receiver_=receive;}
         if(ready_&&paired_)lastReady_=now;
@@ -364,8 +389,14 @@ public:
         return Enqueue(scope,target,Cause::WeaponMelee,amount,now,0,0,{},melee);
     }
     bool Receive(Bytes wire,Time now) {
-        if(!IsWire(wire)||IsHostWound(wire)!=(origin_==Origin::Host))return false;
+        if(!IsWire(wire)||(IsHostWound(wire)||clicker_reaction::HostWire(wire))!=(origin_==Origin::Host))return false;
         std::lock_guard lock(mutex_);
+        if(clicker_reaction::IsWire(wire)){
+            clicker_reaction::Key id{};clicker_reaction::Witness w{};
+            if(receiver_&&(origin_==Origin::Guest||hostReactions_)&&Fresh(now)&&clicker_reaction::Decode(key_,wire,id,w)&&id.scope==scope_&&
+               infected_archetype::Clicker(id.target.spawner))clicker_reaction::ledger.Peer(id,w,now);
+            return true;
+        }
         Kind kind{};Event e{};unsigned age{};
         if(!Fresh(now)||!Decode(key_,wire,kind,e,age)||e.scope!=scope_||(kind==Kind::Request)!=receiver_)return true;
         auto slot=Find(e.serial);
@@ -378,10 +409,9 @@ public:
         if(slot){++duplicates;return true;}
         slot=Empty();if(!slot){++overflow;return true;}
         *slot={e,now};slot->originAge=age;
-        if(Measured(e.cause)){
-            slot->progress.service.received=now;
-            slot->progress.service.senderAge=age;
-        }
+        // Anchor every authenticated player action to its first local receipt; duplicate requests never refresh it.
+        slot->progress.service.received=now;
+        slot->progress.service.senderAge=age;
         if(e.serial<=highest_){
             const auto delta=highest_-e.serial;
             const auto& saved=receipts_[e.serial%receipts_.size()];
@@ -446,9 +476,14 @@ public:
         }
     }
     template<class Send> void Flush(Time now,Send&& send) {
+        std::array<clicker_reaction::Packet,8> witness{};unsigned witnesses{};
         std::array<std::variant<Datagram,BulletDatagram,MeleeDatagram,WorldBulletDatagram,MeasuredImpactDatagram,HealthDatagram,HostWoundDatagram>,24> batch{};unsigned n{};
         {
             std::lock_guard lock(mutex_);if(!Fresh(now))return;
+            if(!receiver_&&(origin_==Origin::Guest||hostReactions_))clicker_reaction::ledger.Pending(scope_,now,[&](const auto& k,const auto& w){
+                if(witnesses==witness.size())return false;
+                witness[witnesses++]=clicker_reaction::Encode(key_,k,w);return true;
+            },origin_==Origin::Host);
             for(auto& s:slots_){
                 if(!s.event.serial||s.busy||now<s.at)continue;
                 const auto age=Age(s,now);
@@ -471,6 +506,7 @@ public:
                 if(receiver_)s={}; // Duplicate requests can always regenerate their receipt.
             }
         }
+        for(unsigned i=0;i<witnesses;++i)send(Bytes(witness[i]));
         for(unsigned i=0;i<n;++i)std::visit([&](const auto& packet){send(Bytes(packet));},batch[i]);
     }
 };

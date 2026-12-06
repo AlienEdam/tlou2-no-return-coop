@@ -1,11 +1,11 @@
 #pragma once
-#include "run-join/native-world-import/world_target.hpp"
-#include "world-sync/native-enemy-candidate-v15/types.hpp"
+#include "lib/run-join/world-import/world_target.hpp"
+#include "lib/enemy/types.hpp"
 #include "guest_hit_owners.hpp"
 #include "runner_trace.hpp"
-#include "r22_stun_observation.hpp"
-#include "r15_script_context.hpp"
-#include <MinHook.h>
+#include "stun_observation.hpp"
+#include "script_context.hpp"
+#include "third_party/minhook/include/MinHook.h"
 #include <intrin.h>
 
 namespace standalone::practice {

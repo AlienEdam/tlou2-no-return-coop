@@ -1,0 +1,43 @@
+# How it works
+
+## Roles and authority
+
+P1 (host) runs the No Return encounter: spawns, enemy AI, waves, credit and the run's outcome. Each player owns their own character. Every event has exactly one deciding PC; the other PC plays the result.
+
+| Event | Decided on | Other PC |
+|---|---|---|
+| Spawn, identity, wave credit | host | creates the matching copy |
+| Chase movement | host | feeds host positions into the game's navigation step |
+| Enemy attack on a player (windup, strike, contact, dodge window) | that player's PC | starts the same native move with the owner's input frames |
+| A player's own move (swing, dodge, finisher) and its target | that player's PC | plays it against the same enemy and never re-chooses the target |
+| A player's hit on an enemy | attacker's PC | host applies health once and ignores its copy's own hit |
+| Death | whoever lands the kill, held while a paired move still plays | plays the death |
+
+Never move the local, physical player from remote data, and never take an enemy out of the local player's own fight.
+
+## Joining and network
+
+- JOIN RUN replaces the guest's run with the host's: seed, difficulty, Custom options, board and hideout. The guest keeps its own character (`src/lib/run-join/`).
+- Two UDP channels share the ports 28772 and 28773: a control channel for character selection and board pages, and a run channel for rules, starts and gameplay. Each attempt has its own key and packets are authenticated (`src/session.inl`, `src/lib/join-run/`).
+- New message content goes behind a capability flag, so older peers keep working.
+
+## Replication
+
+- **Players:** each PC captures its own player's animation command list every frame and the partner replays it on the local copy. This follows Twelve Weeks (`src/third_party/twelve_weeks_anim/`, `src/tw_player_*`). Movement uses the owner's root with buffered playback.
+- **Enemies:** the host streams each enemy's root, motion and animation state; the guest's copy runs the native move with those inputs (`src/enemy_*`, `src/lib/enemy/`, `src/lib/method6/enemy/`).
+- **Melee:** paired moves (grabs, finishers, stuns) play as signed stages decided on the performer's PC. The observer blends both bodies into the clip and hands them back from the displayed pose on release (`src/paired_*`, `src/bystander_*`, `src/melee*`).
+- **Combat feedback:** shots, wounds, blood, sounds and deaths are sent as events and played with the game's own effects (`src/player_shot_*`, `src/enemy_wound_*`, `src/audio*`).
+
+## Engine facts worth knowing
+
+- Every hook site is pinned and verified against the retail executable before anything is patched (`src/retail_pins.hpp`, `tools/retail.py`). A mismatch refuses to start with status `retail_binding_refused`.
+- The engine can move an actor in memory. Identify actors by id and generation (`+0x94`), not by pointer.
+- Readers that run every frame must not query memory pages; it costs the frame rate. Use the plugin's protected reader.
+- Avoid depending on full skeleton poses on the wire. Native moves driven by the owner's inputs look better and cost far less bandwidth.
+
+## Diagnostics
+
+- `NoReturnStandalone.status.json` and `.movement.json` in the game folder: state, counters and refusals for the session.
+- `NoReturnStandalone.freeze.*` / `.hang.*` and `NoReturnFreezeCapture-r206.exe` (built from `tools/freeze_capture.cpp`): thread stacks when the game stops producing frames.
+- Switches live in the `[NoReturnStandalone]` section of `NoReturnStandalone.ini` in the game folder. `MeleeTrace` (melee trace rings) is on by default.
+- `tools/evidence/session_digest.py` compares both PCs' files from one session (edit its PC paths first).

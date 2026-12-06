@@ -1,5 +1,5 @@
 #pragma once
-#include "native-join-run/control.hpp"
+#include "lib/join-run/control.hpp"
 #include "player_pose_math.hpp"
 #include "player_secondary_pose.hpp"
 #include <algorithm>

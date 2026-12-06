@@ -53,7 +53,21 @@ template<class World> struct GuestWoundTarget {
         const ScopedDebit signedHit(fresh.victim.component);
         // The retail component accepts fractional damage. The requested difference
         // is strictly nonlethal and uses the same component checked above.
+        const guest_combat::Actor victim{{fresh.victim.entry,fresh.victim.generation,0},e.target.guestId};
+        const auto body=melee_trace::memory.load()?native::Resolve(victim.handle):0;
+        clicker_reaction::Sample sample{};
+        const bool observe=body&&victim.Matches(body)&&enemy_animation::Family(body)==1;
+        auto* previous=clicker_reaction::observing;
+        if(observe){
+            sample.body=body;sample.fiber=reinterpret_cast<std::uintptr_t>(GetCurrentFiber());
+            clicker_reaction::observing=&sample;
+        }
         InvokeWoundDebit(debit,reinterpret_cast<void*>(fresh.victim.component),fresh.hp-e.health.after);
+        if(observe){
+            clicker_reaction::observing=previous;
+            if(victim.Matches(body))wound_observation::journal.Record({e.scope,e.target,e.serial,true},
+                body,victim.handle.slot,victim.handle.generation,sample,GetTickCount64());
+        }
         // A guarded native can fault after entering. Only readback can settle this call.
         return true;
     }

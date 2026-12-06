@@ -1,9 +1,9 @@
 #pragma once
 #include "runner_trace.hpp"
 #include "hit_types.hpp"
-#include "r97_melee.hpp"
-#include "world-sync/native-enemy-candidate-v15/types.hpp"
-#include "world-sync/native-enemy-candidate-v15/pose_wire.hpp"
+#include "melee.hpp"
+#include "lib/enemy/types.hpp"
+#include "lib/enemy/pose_wire.hpp"
 #include <mutex>
 #include <sstream>
 

@@ -1,7 +1,7 @@
 #pragma once
 #include "victim_roots.hpp"
 #include "lethal_stage_timing.hpp"
-#include "run-join/native-encounter-join/guest_death_notices.hpp"
+#include "lib/run-join/encounter-join/guest_death_notices.hpp"
 
 namespace standalone::infected_finisher_order {
 using r97_melee::Move;

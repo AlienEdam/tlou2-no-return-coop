@@ -1,5 +1,5 @@
 #pragma once
-#include "r26_melee_camera.hpp"
+#include "melee_camera.hpp"
 
 namespace standalone::partner_melee_camera {
 namespace mem = native_join::native;

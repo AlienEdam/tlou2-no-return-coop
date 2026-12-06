@@ -4,6 +4,8 @@ inline std::optional<Action> StageController(const guest_combat::Actor& actor,st
     Action action{};
     if(!vr::ReadCurrentInstance(actor,body,instance)||!ReadCurrent(actor,body,action)||action.instance!=instance||
        (instance&&(!action.generation||!action.name)))return std::nullopt;
+    const int traced=melee_trace::Subject(body);
+    if(traced>=0){auto& b=melee_trace::bodies[traced];b.id=actor.id;b.actionGen=action.generation;b.action=instance;}
     return action;
 }
 inline bool PhysicalOutsideStage(const Pair& pair,const melee_query::FightReadings& readings){

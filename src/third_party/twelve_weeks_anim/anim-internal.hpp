@@ -11,6 +11,7 @@
 
 #include "net-common.hpp"
 #include "net-protocol.hpp"    // kMaxNetPlayers / kMaxAnimCmdDwords
+#include "../../clicker_performer_pose.hpp"
 #include <atomic>              // seqlock generations + the deferred-clear flag
 
 static bool SafeRW(uintptr_t a, void* buf, size_t n, bool write) {
@@ -20,6 +21,12 @@ static bool SafeRW(uintptr_t a, void* buf, size_t n, bool write) {
 static inline bool San(uintptr_t p) { return p >= 0x10000 && p < 0x7FFFFFFFFFFFull; }
 template<class T> static T Rd(uintptr_t a) { T v{}; if (San(a)) SafeRW(a, &v, sizeof(T), false); return v; }
 template<class T> static void Wr(uintptr_t a, T v) { if (San(a)) SafeRW(a, &v, sizeof(T), true); }
+// The native OP_CLIP phase is a fractional index into the resolved local animation.
+static inline uint16_t PerformerFrameCount(uintptr_t animation){
+    if(!San(animation))return 0;
+    const auto clip=Rd<uintptr_t>(animation+0x38);
+    return San(clip)?Rd<uint16_t>(clip+0x22):0;
+}
 
 enum : uintptr_t {
     GO_ANIMCONTROL = 0x1B8, AC_NUMLAYERS = 0x20, AC_LAYERARR = 0x28,
@@ -327,11 +334,16 @@ enum : uint32_t {
 };
 
 struct AnimReplay {
+    struct GripBinding {uintptr_t actor{};uint32_t generation{};uint64_t until{};};
+    std::atomic<GripBinding> supportGrip{};
+    std::atomic<uint32_t> acceptedSkeleton{};
+    std::atomic<bool> managedSpine{};
     // ---- [G] game-thread-sync ---------------------------------------------
     volatile uintptr_t npcAC;
     volatile uintptr_t npcObj;
     uint32_t      rxCmd[2][kMaxAnimCmdDwords];
     uint32_t      rxSampleMs[2];
+    uint64_t      rxAcceptedAt[2];
     volatile long rxLenB[2];
     volatile long rxBank;
     volatile long rxGen;
@@ -399,7 +411,10 @@ void CaptureLocalList(uintptr_t a3, uint32_t cursorIn, uint32_t cursorOut);
 // ---- defined in anim-rx.cpp -----------------------------------------------
 struct ReplaySample { long generation; uint32_t sendMs; };
 uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_t* in,
-    int len, int rxSlot, const ReplaySample* fresh, bool& poseUnavailable);
+    int len, int rxSlot, const ReplaySample* fresh, bool& poseUnavailable,
+    const standalone::clicker_pose::Demand* performer=nullptr,bool recovery=false);
+uintptr_t DrawPlayerRole(uintptr_t actor,uintptr_t control,uintptr_t ctx,uintptr_t list,
+                         const standalone::clicker_pose::Demand& demand,bool& missing);
 void NetSnapNodeService();
 
 // ---- defined in anim-hooks.cpp (the frame clock the anim thread reads) ----

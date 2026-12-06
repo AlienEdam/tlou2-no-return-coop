@@ -67,7 +67,9 @@ inline void ObserveWaitRoles(StageSample& s,const Pair& p){
 }
 inline void RebasePlacementInputs(Move& m,const paired_body::Pose& host){
     const auto& source=*m.inputBasis;
-    if(m.startFrame&&!paired_body::RebaseInput(source,host,*m.startFrame))m.startFrame.reset();
+    // A stock ice-pick execution supplies the common world frame of the two
+    // performers. The bystander's stalker may already face the opposite way.
+    if(m.startFrame&&!melee::StalkerIcePick(m)&&!paired_body::RebaseInput(source,host,*m.startFrame))m.startFrame.reset();
     if(m.windupFrames&&(!paired_body::RebaseInput(source,host,m.windupFrames->first)||
                         !paired_body::RebaseInput(source,host,m.windupFrames->second)))m.windupFrames.reset();
     if(m.contactFrames&&(!paired_body::RebaseInput(source,host,m.contactFrames->primary)||
@@ -287,6 +289,10 @@ inline StageSample PreviewStage(Replay& r,const Mirror& played,StageSample s,Id 
         if(r.confirmInPlace&&r.placementPlan.kind==paired_body::Placement::Proposed){
             r.placementPlan.kind=paired_body::Placement::InPlace;
             r.placement->outcome="native start submitted on earlier service";
+        }
+        if(infected_archetype::Clicker(r.move.spawner)&&r.placementPlan.kind==paired_body::Placement::InPlace&&
+           !paired_body::ContactMatches(r.placementPlan.before,r.placementPlan.infected,r.placementPlan.target)){
+            s.decision={StageBranch::Wait,"clicker contact side or signed role alignment differs"};return s;
         }
         if(r.placementPlan.kind==paired_body::Placement::Wait){
             s.decision={StageBranch::Wait,"awaiting verified partner body placement"};return s;

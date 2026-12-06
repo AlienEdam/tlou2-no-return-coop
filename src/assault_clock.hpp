@@ -1,6 +1,6 @@
 #pragma once
-#include "world-sync/native-enemy-candidate-v15/pose_wire.hpp"
-#include "world-sync/native-enemy-candidate-v15/types.hpp"
+#include "lib/enemy/pose_wire.hpp"
+#include "lib/enemy/types.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>

@@ -1,6 +1,6 @@
 #pragma once
 #include "enemy_shots.hpp"
-#include "native-join-run/native_memory.hpp"
+#include "lib/join-run/native_memory.hpp"
 
 namespace standalone::enemy_shots {
 namespace mem=native_join::native;

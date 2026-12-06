@@ -1,7 +1,7 @@
 #pragma once
 #include "bystander_pair.hpp"
 #include "tw_player_inputs.hpp"
-#include "world-sync/native-enemy-candidate-v15/native.hpp"
+#include "lib/enemy/native.hpp"
 #include <bit>
 #include <initializer_list>
 #include <optional>
@@ -36,9 +36,16 @@ struct Script {
     void* context{};
     bool Invoke(Call which,std::initializer_list<Id> args,Id& value)const{
         Id result[2]{};
+        constexpr melee_trace::Tap taps[]{melee_trace::ChannelLocator,melee_trace::Animate,melee_trace::TapCount,melee_trace::StopClip,
+            melee_trace::Duration,melee_trace::Place,melee_trace::Phase,melee_trace::BoundWorld};
+        const auto entity=args.size()?*args.begin():0;
+        int subject=-1;
+        if(melee_trace::memory.load()&&entity)
+            for(int i=0;i<3;++i)if(melee_trace::bodies[i].scope.load()==melee_trace::currentScope.load()&&melee_trace::bodies[i].id.load()==entity)subject=i;
+        melee_trace::Call edge(taps[which],entity,args.size()>1?args.begin()[1]:0,args.size()>2?args.begin()[2]:0,args.size()>3?args.begin()[3]:0,_ReturnAddress(),subject);
         if(!base||!context||!r15_context::OwnsIdleFrame()||
            !nr_enemy::GuardedNative(reinterpret_cast<Native>(base+Pins[which].rva),result,args.size(),args.begin(),context))return false;
-        value=result[0];return true;
+        value=edge.Result(result[0]);return true;
     }
     float Seconds(Id entity,Id clip)const{
         Id result{};if(!entity||!clip||!Invoke(Length,{entity,clip},result))return 0;
@@ -58,27 +65,33 @@ struct Script {
         if(!native_join::native::Read(result,tags)||tags[0]!=bf.tag[0]||tags[1]!=bf.tag[1])return false;
         using GetWorld=const Pose*(__fastcall*)(const void*,float*);
         alignas(16) float buffer[16]{};
+        melee_trace::Call worldTrace(melee_trace::BoundWorld,entity,clip,result,melee_trace::Bits(phase),_ReturnAddress(),melee_trace::SubjectById(entity));
         const auto world=reinterpret_cast<GetWorld>(base+Pins[World].rva)(reinterpret_cast<const void*>(result),buffer);
         if(!native_join::native::Read(reinterpret_cast<Id>(world),out))return false;
+        worldTrace.Result(world);worldTrace.Data(melee_trace::Reference,melee_trace::Bits(out.position[0],out.position[1]),melee_trace::Bits(out.position[2],out.rotation[0]),melee_trace::Bits(out.rotation[1],out.rotation[2]),melee_trace::Bits(out.rotation[3]),bf.binding);
         out.position[3]=1;return ValidPose(out);
     }
     bool Place(Id entity,const Pose& pose)const{
         BoundFrame bf{};bf.local=pose;Id result{};
         return entity&&ValidPose(pose)&&Invoke(SetLocator,{entity,reinterpret_cast<Id>(&bf)},result);
     }
-    bool Play(Id entity,Id clip,const Pose& reference,float phase,float blend)const{
-        BoundFrame bf{};bf.local=reference;
-        const unsigned count=phase>.0005f?3u:2u;
+    template<class Current> bool PlayLayer(Id entity,Id clip,const Pose* reference,float phase,float blend,Current current)const{
+        BoundFrame bf{};if(reference)bf.local=*reference;
+        const unsigned count=1u+(reference?1u:0u)+(phase>.0005f?1u:0u);
         Id array{},table{};
         if(!Invoke(Allocate,{sidSingleFrame,16,count,1},array)||!native_join::native::Read(array,table)||!table)return false;
         struct Argument {std::uint32_t key{},reserved{};Id value{};};
-        const std::array<Argument,3> args{{{28,0,std::bit_cast<std::uint32_t>(blend)},{10,0,reinterpret_cast<Id>(&bf)},
-                                           {58,0,std::bit_cast<std::uint32_t>(phase)}}};
+        std::array<Argument,3> args{};args[0]={28,0,std::bit_cast<std::uint32_t>(blend)};
+        if(reference)args[1]={10,0,reinterpret_cast<Id>(&bf)};
+        if(phase>.0005f)args[count-1]={58,0,std::bit_cast<std::uint32_t>(phase)};
         for(unsigned i=0;i<count;++i){
             Id entry{};
             if(!native_join::native::Read(table+i*sizeof(Id),entry)||!entry||!native_join::native::Write(entry,args[i]))return false;
         }
-        Id result{};return Invoke(Animate,{entity,clip,array},result)&&result&&result!=UINT64_MAX;
+        Id result{};return current()&&Invoke(Animate,{entity,clip,array},result)&&result&&result!=UINT64_MAX;
+    }
+    bool Play(Id entity,Id clip,const Pose& reference,float phase,float blend)const{
+        return PlayLayer(entity,clip,&reference,phase,blend,[]{return true;});
     }
     void Fade(Id entity,Id clip,float blend=.3f)const{
         Id result{};if(entity&&clip)Invoke(Stop,{entity,2,std::bit_cast<std::uint32_t>(blend),clip,0},result);
