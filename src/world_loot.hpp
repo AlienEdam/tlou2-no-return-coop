@@ -26,6 +26,13 @@ inline Anchor EnemySlots(Enemy enemy,unsigned generation){
     return MakeAnchor(Kind::Pickup,Domain("world-loot-enemy"),enemy.spawner,0,
                       {float(enemy.occurrence),float(generation>>16),float(generation&0xffff)});
 }
+inline Enemy ReadProducer(const Key& key){
+    if(!key.Valid()||key.anchor.level!=Domain("world-loot-producer"))return {};
+    const auto value=std::bit_cast<float>(key.anchor.position[0]);
+    if(value<0||value>UINT16_MAX||value!=std::floor(value))return {};
+    const Enemy enemy{key.anchor.spawner,static_cast<unsigned>(value)};
+    return Producer(enemy,key.occurrence)==key?enemy:Enemy{};
+}
 inline Anchor LooseSlots(const std::array<float,3>& point){
     return MakeAnchor(Kind::Pickup,Domain("world-loot-runtime"),Dropped,0,point);
 }
@@ -62,7 +69,7 @@ struct Entry {
         if(pose.v!=native_join::Body{}.v)return false;
         if(type==Type::Box)return key.anchor.kind==Kind::Container&&!generation&&
             (contents==Contents{}||(contents.Valid()&&!contents.bundle&&!contents.ammo&&contents.amount>0));
-        return type==Type::Generation&&key.anchor.kind==Kind::Pickup&&generation&&contents==Contents{};
+        return type==Type::Generation&&ReadProducer(key)&&generation&&contents==Contents{};
     }
 };
 // The guest acknowledges a contiguous prefix. Rows are immutable for this encounter,

@@ -114,10 +114,11 @@ inline void Align(){
         seen=0;
         ResetLoot();
     }
+    if(room.Signs(boundRoom))rebindLoot=true;
     boundRoom=room;
     if(book.Peers()!=boundPair){
         presses.clear();
-        if(!book.Host()){seen=0;spawnedIds.clear();spawningKeys.clear();worldWork.clear();}
+        if(!book.Host()){seen=0;CancelPendingSpawns();worldWork.clear();}
         boundPair=book.Peers();
         lootCursor=0;rebindLoot=true;nextLootFrame=0;
     }
@@ -203,6 +204,7 @@ inline void Discover(Ptr pressed=0){
         if(auto existing=byHandle.find(b.body.entry);existing!=byHandle.end()&&existing->second.body==b.body)continue;
         if(auto it=spawnedIds.find(b.body.id);it!=spawnedIds.end()){
             b.origin.family=Family::World;b.origin.shared=it->second;b.origin.replica=true;
+            spawningKeys.erase(it->second);spawnedIds.erase(it);
         }
         PrepareKey(b);
         Bind(b);

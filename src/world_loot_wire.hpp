@@ -45,7 +45,7 @@ inline bool Decode(const encounter_join::Signer& signer,std::span<const std::uin
         m.receipts=f[25];
         if(!m.room||!m.room.start)return false;
         if(m.type==Type::NeedGeneration){
-            if(m.host||m.sequence||!e.key.Valid()||e.key.anchor.kind!=Kind::Pickup||
+            if(m.host||m.sequence||!ReadProducer(e.key)||
                std::any_of(f.begin()+16,f.end(),[](Id v){return v!=0;}))return false;
         }else if(!m.host||!m.sequence||!e.Valid())return false;
     }

@@ -35,17 +35,24 @@ inline native_join::Body* __fastcall SpawnPose(void* locator,native_join::Body* 
 inline std::map<Anchor,unsigned> slotCounts;
 inline std::map<Key,std::vector<std::pair<Id,unsigned>>> incarnations;
 inline std::map<std::pair<Id,unsigned>,unsigned> dropSlots;
+inline std::map<Id,Provenance> dropSources;
+inline Ptr (*processLookup)(Id){};
 inline std::set<Key> worldWork;
 inline std::map<Id,Key> spawnedIds;
+inline std::set<Id> canceledIds;
 inline std::set<Key> spawningKeys;
 inline std::vector<Body> replicas,oldReplicas;
 inline std::set<std::pair<Ptr,unsigned>> retiredLoot;
 inline std::size_t lootCursor{};
 inline bool modernBound{},rebindLoot{};
 inline Id nextLootFrame{};
+inline void CancelPendingSpawns(){
+    for(const auto& [id,key]:spawnedIds)canceledIds.insert(id);
+    spawnedIds.clear();spawningKeys.clear();
+}
 inline void ResetLoot(){
-    slotCounts.clear();incarnations.clear();dropSlots.clear();worldWork.clear();
-    spawnedIds.clear();spawningKeys.clear();retiredLoot.clear();
+    slotCounts.clear();incarnations.clear();dropSlots.clear();dropSources.clear();worldWork.clear();
+    CancelPendingSpawns();retiredLoot.clear();
     oldReplicas.insert(oldReplicas.end(),replicas.begin(),replicas.end());replicas.clear();
     lootCursor=0;modernBound=false;rebindLoot=true;nextLootFrame=0;
 }
@@ -68,7 +75,10 @@ inline void ResolveProducer(Provenance& src){
 }
 inline void NoteProducer(Body body){
     std::lock_guard lock(mutex);Align();
-    if(activeRoom&&body){Provenance source;source.owner=body;ResolveProducer(source);}
+    if(!activeRoom||!body)return;
+    auto& source=dropSources[body.id];
+    if(source.owner!=body){source={};source.owner=body;}
+    ResolveProducer(source);
 }
 inline Ptr DropFrom(DropFn fn,Ptr p){
     const auto prior=dropping;dropping=ident::BodyOf(p);NoteProducer(dropping);
@@ -125,7 +135,18 @@ inline std::array<float,3> BirthPoint(const Birth& b){
 }
 inline void Classify(Birth& b){
     auto& s=b.origin;
-    if(b.source==Source::Container||s.family!=Family::Unknown)return;
+    if(b.source==Source::Container)return;
+    // The typed descriptor retains the NPC ID even if its constructor runs
+    // after the drop routine returns or after that NPC leaves the live roster.
+    if(s.ownerId&&(s.family==Family::Unknown||s.family==Family::Enemy)){
+        const auto it=dropSources.find(s.ownerId);
+        if(it!=dropSources.end()&&(!s.owner||s.owner==it->second.owner)){
+            const auto& source=it->second;
+            s.family=Family::Enemy;s.owner=source.owner;
+            if(!s.producer.Valid()){s.enemy=source.enemy;s.producer=source.producer;}
+        }
+    }
+    if(s.family!=Family::Unknown)return;
     if(s.owner&&s.interaction==loot::Scavenge){
         auto parent=byHandle.find(s.owner.entry);
         if(parent!=byHandle.end()&&parent->second.body==s.owner&&parent->second.key.anchor.kind==Kind::Container){
@@ -135,6 +156,21 @@ inline void Classify(Birth& b){
     if(s.interaction==loot::Dropped&&s.ownerId)s.family=Family::Runtime;
     else if(s.interaction==loot::Scavenge||b.origin.authored.Valid()||b.anchor.spawner)s.family=Family::World;
     else s.family=Family::Runtime;
+}
+inline Anchor RuntimeSlots(Id ownerId,const std::array<float,3>& point){
+    if(ownerId){
+        for(unsigned seat=0;seat<2;++seat){
+            const auto player=ident::BodyOf(native_join::native::Player(seat));
+            if(player&&player.id==ownerId)
+                return MakeAnchor(Kind::Pickup,loot::Domain("world-loot-player-drop"),1u+(book.Host()?seat:1u-seat),0,{});
+        }
+        Birth owner{processLookup?ident::BodyOf(processLookup(ownerId)):Body{},Source::Data};
+        if(owner.body&&owner.body.id==ownerId&&Locate(owner)&&owner.origin.authored.Valid()){
+            auto anchor=owner.origin.authored;anchor.spawner^=loot::Domain("world-loot-dropped-by-prop");
+            if(anchor.Valid())return anchor;
+        }
+    }
+    return loot::LooseSlots(point);
 }
 inline void PrepareKey(Birth& b){
     if(b.source==Source::Container)return;
@@ -153,24 +189,13 @@ inline void PrepareKey(Birth& b){
     }
     Anchor anchor;
     if(s.family==Family::World)anchor=s.authored.Valid()?s.authored:(b.anchor.spawner?b.anchor:loot::ScavengeSpot(BirthPoint(b)));
-    else{
-        anchor=loot::LooseSlots(BirthPoint(b));
-        if(s.ownerId){
-            for(unsigned seat=0;seat<2;++seat){
-                const auto player=ident::BodyOf(native_join::native::Player(seat));
-                if(player&&player.id==s.ownerId){
-                    anchor=MakeAnchor(Kind::Pickup,loot::Domain("world-loot-player-drop"),1u+(book.Host()?seat:1u-seat),0,{});
-                    break;
-                }
-            }
-        }
-    }
+    else anchor=RuntimeSlots(s.ownerId,BirthPoint(b));
     if(anchor.Valid())s.shared={anchor,++slotCounts[anchor]};
 }
 inline Key SharedKey(Provenance& s){
     if(s.family!=Family::Enemy)return s.shared;
     ResolveProducer(s);
-    if(s.unregistered&&!s.producer.Valid())return s.fallback;
+    if(s.unregistered&&!s.producer.Valid())return book.World().start?s.fallback:Key{};
     const auto* row=loot::catalog.Find(loot::Type::Generation,s.producer);
     if(!row){
         if(!book.Host()&&s.producer.Valid()&&loot::catalog.Enabled())loot::missingSources.insert(s.producer);
@@ -182,7 +207,8 @@ inline void SelectKey(Binding& b){
     if(b.origin.family==Family::Unknown)return;
     const auto canonicalKey=SharedKey(b.origin);
     if(book.Host()&&canonicalKey.Valid()&&!book.Alias(b.legacy,canonicalKey)){b.key={};return;}
-    b.key=loot::catalog.Enabled()?canonicalKey:b.legacy;
+    const bool signedLoot=loot::catalog.Enabled()&&(book.World().start||canonicalKey.Valid());
+    b.key=signedLoot?canonicalKey:b.legacy;
 }
 inline bool SameWorldItem(const Binding& b,const loot::Entry& e){
     return b.contents==e.contents&&b.pose.v==e.pose.v;
@@ -283,6 +309,7 @@ inline Ptr InitWorld(InitFn stock,Birth& b,Ptr p,Ptr out,Ptr args){
     {
         std::lock_guard lock(mutex);Align();
         Id localId=b.body.id;if(!localId)ident::Read(p+0xc0,localId);
+        if(!materializing&&canceledIds.erase(localId))return NoWorldItem(out);
         const auto allocated=spawnedIds.find(localId);
         const auto* replay=materializing;
         if(!replay&&allocated!=spawnedIds.end())replay=loot::catalog.Find(loot::Type::World,allocated->second);
@@ -329,12 +356,10 @@ inline void AnswerSources(){
     for(auto it=loot::requestedSources.begin();it!=loot::requestedSources.end();){
         const auto key=*it;
         if(!loot::catalog.Find(loot::Type::Generation,key)&&generationLookup){
-            const auto occurrence=std::bit_cast<float>(key.anchor.position[0]);
-            Id hostId{};
-            if(occurrence>=0&&occurrence<=UINT16_MAX&&occurrence==std::floor(occurrence)){
-                const loot::Enemy owner{key.anchor.spawner,static_cast<unsigned>(occurrence)};
+            if(const auto owner=loot::ReadProducer(key)){
+                Id hostId{};
                 const auto gen=generationLookup(owner.spawner,owner.occurrence,hostId);
-                if(gen&&hostId&&loot::Producer(owner,key.occurrence)==key)
+                if(gen&&hostId)
                     loot::catalog.Publish({loot::Type::Generation,ProducerLife(owner,hostId,gen),{}, {},gen});
             }
         }
@@ -393,7 +418,8 @@ inline void ReconcileLoot(Id now){
         {std::lock_guard lock(mutex);if(!activeRoom||room!=book.World()||peers!=book.Peers()||book.Done(e.key))continue;}
         if(const auto id=Materialize(e)){
             {std::lock_guard lock(mutex);
-             if(room!=book.World()||peers!=book.Peers())continue;
+             if(room!=book.World()||peers!=book.Peers()){canceledIds.insert(id);continue;}
+             canceledIds.erase(id);
              spawnedIds[id]=e.key;spawningKeys.insert(e.key);}
             Discover(0);
         }

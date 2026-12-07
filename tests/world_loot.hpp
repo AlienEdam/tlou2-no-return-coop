@@ -33,6 +33,7 @@ struct Args {
 inline unsigned constructors{},spawns{},awards{},retires{},opens{};
 inline Id lastAward{};
 inline Object* materialized{};
+inline Ptr testEmitter{};
 inline Ptr __fastcall Init(Ptr p,Ptr out,Ptr args){
     ++constructors;const auto info=fixture::Get<Ptr>(args,0x28);
     Set(p,0x640,fixture::Get<Id>(info,0x28));Set(p,0x648,fixture::Get<int>(info,0x38));
@@ -135,7 +136,10 @@ inline void Native(){
     materialized=&replay;Set(replay.p(),0x150,Ptr{});
     constructors=awards=spawns=retires=opens=0;
     Need(!InitObject(early,guestRoll,l::Scavenge)&&!constructors,"early guest world roll never reaches the stock constructor");
-    drops={&guestDrop,&extra};n::NpcDrop(guestNpc.p());n::Born(guestBox.p(),n::Source::Container);Frame();
+    drops={&guestDrop};n::NpcDrop(guestNpc.p());
+    Set(extra.p(),0x150,Ptr{});
+    Need(InitObject(extra,guestRoll,l::Dropped,8009),"a delayed death drop retains its stock descriptor's NPC ID");
+    n::Born(guestBox.p(),n::Source::Container);Frame();
     bool flag{};
     const auto press=[&](Object& item){return n::Intercept(At(item.control),seats.data(),0,&flag);};
     Need(press(guestDrop)&&!awards,"guest cannot collect an unbound enemy generation");
@@ -183,6 +187,12 @@ inline void Native(){
          "a deferred initializer uses the signed world choice after the spawn call returns");
     w::Link({}, {},true,false,false,true);Frame();Frame();
     Need(retires==1,"encounter exit retires the live deferred pickup once through the stock path");
+    Link(false,late);
+    Object canceled(502,22,0);Set(canceled.p(),0x150,Ptr{});
+    n::spawnChosen=[](const l::Entry&)->Id{++spawns;return 502;};
+    Publish({{l::Type::World,worldKey,hostRoll,placement}},0,late);Frame();
+    w::Link({}, {},true,false,false,true);Frame();
+    Need(!InitObject(canceled,guestRoll,l::Scavenge),"a queued initializer from the previous encounter is canceled");
     Link(true);
     const auto previousGeneration=n::generationLookup;
     n::generationLookup=[](Id spawner,unsigned occurrence,Id& hostId)->unsigned{
@@ -207,6 +217,22 @@ inline void Native(){
     Need(opens==1&&n::Opened(emptyBox.p())&&!fixture::Get<Id>(emptyBox.p(),0x720),
          "the guest stock container restores an empty host roll");
     w::Link({}, {},true,false,false,true);Frame();
+    const auto previousProcessLookup=n::processLookup;
+    n::processLookup=[](Id id){return n::ident::BodyOf(testEmitter).id==id?testEmitter:Ptr{};};
+    const auto propDrop=[&](bool hostSeat,Id id,float x){
+        Link(hostSeat);
+        Object prop(id,33,0,false,92),item(id+1,34,0);
+        testEmitter=prop.p();Set(item.p(),0x150,Ptr{});
+        Args a{hostSeat?hostRoll:guestRoll,l::Dropped,id};a.pose.v[0]=x;
+        Set(item.p(),0x100,a.pose);alignas(16) std::array<Id,2> result{};
+        n::DataInit(item.p(),At(result),At(a.frame.bytes));Frame();
+        const auto key=n::Lookup(n::ident::BodyOf(item.p())).key;
+        Need(key.Valid()&&n::ident::BodyOf(item.p()),"a moving runtime drop has a bound stock object");
+        w::Link({}, {},hostSeat,false,false,true);Frame();return key;
+    };
+    const auto fromHost=propDrop(true,701,8.f);
+    Need(propDrop(false,801,19.f)==fromHost,"one authored runtime producer matches different item rolls and landing points");
+    n::processLookup=previousProcessLookup;testEmitter=0;
     n::stockData=previousData;n::stockPose=previousPose;n::stockPickup=previousPickup;n::stockRetire=previousRetire;
     n::stockOpen=previousOpen;n::stockDrop=previousDrop;n::spawnChosen=previousSpawn;n::enemyLookup=previousLookup;
     n::image=previousImage;native_join::native::game=previousGame;materialized=nullptr;drops.clear();

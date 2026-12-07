@@ -968,10 +968,18 @@ public:
     nr_enemy::View TrialChoice(unsigned start)const{
         for(unsigned i=0;i<MaxEnemies;++i){auto v=TrialAt((start+i)%MaxEnemies);if(v.key&&v.paired&&v.alive&&v.peerAlive&&!v.friendly)return v;}return {};
     }
-    nr_enemy::View TrialView(std::uint64_t spawner,std::uint16_t occurrence)const{
-        if(!spawner)return {};std::lock_guard guard(lock_);
+private:
+    nr_enemy::View SpawnerViewLocked(std::uint64_t spawner,std::uint16_t occurrence)const{
         for(unsigned i=0;i<mineCount_;++i)if(mine_[i].spawner==spawner&&mine_[i].occurrence==occurrence)return ViewLocked(i);
         return {};
+    }
+public:
+    nr_enemy::View TrialView(std::uint64_t spawner,std::uint16_t occurrence)const{
+        if(!spawner)return {};std::lock_guard guard(lock_);return SpawnerViewLocked(spawner,occurrence);
+    }
+    nr_enemy::View TryTrialView(std::uint64_t spawner,std::uint16_t occurrence)const{
+        std::unique_lock guard(lock_,std::try_to_lock);
+        return guard&&spawner?SpawnerViewLocked(spawner,occurrence):nr_enemy::View{};
     }
     void TrialMovementLeases(const std::array<nr_enemy::Key,MaxEnemies>& keys){std::lock_guard guard(lock_);trialMovements_=keys;}
     void TrialMovementLease(const nr_enemy::Key& key){std::lock_guard guard(lock_);trialMovement_=key;}
