@@ -81,6 +81,7 @@ try{
     $pending=@()
     $upgrade=$null
     $previousBuilds=@{
+        '86e3e837da5fa82f5f12c5ffe02fc677671d53b8ca0d87401efb6c6c9d588a81'='r268'
         '81524bd60d8a81b3e87b9545bd14549db0f7a6dbba11ba71c24be27df9c721b4'='r267'
         '1528a65676b39b06f441bbb0452c9c7b5ae5c2acde760d86ebdbdfbd10991798'='r266'
         'fd24ae69147c73678a6192b6b1215d7658f2eee55f9c94ad773408fe045ed287'='r265'
@@ -424,4 +425,4 @@ try{
     }
     if(!$PreservePackSelection){Park-JacksonPack}
 }finally{$guard.Dispose()}
-Write-Output ("Standalone r268 is ready in "+$game)
+Write-Output ("Standalone r269 is ready in "+$game)

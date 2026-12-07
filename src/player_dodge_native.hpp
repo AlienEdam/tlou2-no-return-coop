@@ -1658,7 +1658,7 @@ inline void __fastcall Submit(void* raw){
     }
     if(!InfectedFirst(r.move)&&!melee::EnemyDirectedDodge(r.move.name)){
         if(const auto* reason=melee_strike_guard::CheckCopy(r.pair.attacker.handle,r.pair.attackerBody)){
-            r.refusal=reason;r.decided=true;return;
+            r.refusal=reason;r.decided=false;return;
         }
     }
     enemies::Game game{r.context};

@@ -1,4 +1,5 @@
 #pragma once
+#include "start_report.hpp"
 #include <array>
 #include <cstdint>
 namespace standalone::retail {
@@ -147,6 +148,7 @@ inline bool Matches(std::uintptr_t base, Pin p) {
     std::array<unsigned char,32> bytes{};
     if(!native_join::native::ReadBytes(base+p.at,bytes.data(),bytes.size()))return false;
     std::uint64_t h=14695981039346656037ULL; for(auto b:bytes)h=(h^b)*1099511628211ULL;
+    if(h!=p.hash)::standalone::start_report::Note(p.at,bytes.size());
     return h==p.hash;
 }
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include "../../start_report.hpp"
 #include "control.hpp"
 #include "../../host_frame_cost.hpp"
 #include "pins.hpp"
@@ -20,7 +21,9 @@ template<class T> bool Write(std::uintptr_t at,const T& in){
 }
 inline bool Match(const pin::Pin& p) {
     std::array<std::uint8_t,32> b{};if(p.size!=b.size()||!ReadBytes(game+p.rva,b.data(),b.size()))return false;
-    std::uint64_t h=0xcbf29ce484222325ULL;for(auto v:b)h=(h^v)*0x100000001b3ULL;return h==p.hash;
+    std::uint64_t h=0xcbf29ce484222325ULL;for(auto v:b)h=(h^v)*0x100000001b3ULL;
+    if(h!=p.hash)::standalone::start_report::Note(p.rva,b.size());
+    return h==p.hash;
 }
 struct Handle {
     std::uintptr_t slot{};

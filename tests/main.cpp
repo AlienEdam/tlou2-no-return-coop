@@ -976,6 +976,7 @@ void TestInfectedClipBanks();
 #include "hit_screen.hpp"
 #include "infected_motion.hpp"
 #include "action_entry.hpp"
+#include "start_state.hpp"
 #include "r264_inventory.hpp"
 #include "r264_flashlight.hpp"
 #include "revive_timing.hpp"
@@ -1281,6 +1282,7 @@ int main(int argc,char** argv){
     r265_hit_screen_tests::Run();
     r266_tests::Run();
     r268_tests::Run();
+    r269_tests::Run();
     r264_inventory_tests::Run();
     r264_flashlight_tests::Run();
     r263_revive_timing_tests::Run();

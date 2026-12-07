@@ -1,5 +1,8 @@
+#include "start_report.hpp"
 #include <winsock2.h>
 #include <windows.h>
+#include <psapi.h>
+#include <iomanip>
 #include <bit>
 #include <charconv>
 #include <filesystem>
@@ -122,7 +125,7 @@ inline std::atomic<bool> callbacksReady{};
 inline std::filesystem::path statusPath;
 inline void Save(std::string json){status_writer::Post(statusPath,std::move(json));}
 inline void State(const char* label) {
-    Save(std::string("{\"build\":\"standalone-r268\",\"state\":\"")+label+"\",\"nativeGameplayValidated\":false}");
+    Save(std::string("{\"build\":\"standalone-r269\",\"state\":\"")+label+"\",\"nativeGameplayValidated\":false}");
 }
 void __fastcall MovementFrame() noexcept {
     if(!callbacksReady)return;
@@ -887,117 +890,117 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     nj::native::game=gameBase;
     enemy_ping_game::available=VerifyEnemyMarking(base);
     failed_board::supported=VerifyFailedBoard(base);
-    if(!VerifyRevive(base))return false;
-    for(const auto& pin:nj::pin::All)if(!nj::native::Match(pin))return false;
-    for(const auto& pin:retail::pins)if(!retail::Matches(gameBase,pin))return false;
-    if(!withPractice&&(!VerifyEnemyAwareness(base)||!VerifyEnemyStuns(base)||!VerifyEnemyDeathPresentation(base)||!VerifyPeerDeathDamage(base)||!VerifyAssaultHud(base)||!VerifyAssaultClocks(base)))return false;
-    if(!VerifyR15AwarenessBindings(base))return false;
-    for(const auto& pin:r22_enemy_candidates::ProductionPins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return false;
-    for(const auto& pin:r24_enemy_events::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return false;
-    for(const auto& pin:r25_defender_snapshot::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return false;
-    for(const auto& pin:r25_partner_probe::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return false;
-    for(const auto& pin:partner_melee_camera::Pins)if(!enemies::Matches(base,pin))return false;
-    for(const auto& pin:r26_melee_camera::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return false;
-    for(const auto& pin:r21_enemy_evaluation::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return false;
+    if(!VerifyRevive(base))return start_report::Refused(__LINE__);
+    for(const auto& pin:nj::pin::All)if(!nj::native::Match(pin))return start_report::Refused(__LINE__);
+    for(const auto& pin:retail::pins)if(!retail::Matches(gameBase,pin))return start_report::Refused(__LINE__);
+    if(!withPractice&&(!VerifyEnemyAwareness(base)||!VerifyEnemyStuns(base)||!VerifyEnemyDeathPresentation(base)||!VerifyPeerDeathDamage(base)||!VerifyAssaultHud(base)||!VerifyAssaultClocks(base)))return start_report::Refused(__LINE__);
+    if(!VerifyR15AwarenessBindings(base))return start_report::Refused(__LINE__);
+    for(const auto& pin:r22_enemy_candidates::ProductionPins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return start_report::Refused(__LINE__);
+    for(const auto& pin:r24_enemy_events::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return start_report::Refused(__LINE__);
+    for(const auto& pin:r25_defender_snapshot::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return start_report::Refused(__LINE__);
+    for(const auto& pin:r25_partner_probe::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return start_report::Refused(__LINE__);
+    for(const auto& pin:partner_melee_camera::Pins)if(!enemies::Matches(base,pin))return start_report::Refused(__LINE__);
+    for(const auto& pin:r26_melee_camera::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return start_report::Refused(__LINE__);
+    for(const auto& pin:r21_enemy_evaluation::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return start_report::Refused(__LINE__);
     if(withPractice){
-        for(const auto& pin:r22_enemy_candidates::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return false;
-        for(const auto& pin:r24_enemy_leaves::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return false;
-        for(const auto& pin:r23_enemy_clip_checks::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return false;
+        for(const auto& pin:r22_enemy_candidates::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return start_report::Refused(__LINE__);
+        for(const auto& pin:r24_enemy_leaves::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return start_report::Refused(__LINE__);
+        for(const auto& pin:r23_enemy_clip_checks::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return start_report::Refused(__LINE__);
     }
     if(!r21_combat_coordinator::Verify([](const auto& pin){
         return RangePinned({pin.rva,pin.length,pin.fingerprint});
-    }))return false;
+    }))return start_report::Refused(__LINE__);
     const auto& offGuard=r20_off_guard::Predicate;
-    if(!RangePinned({offGuard.rva,offGuard.length,offGuard.fingerprint}))return false;
+    if(!RangePinned({offGuard.rva,offGuard.length,offGuard.fingerprint}))return start_report::Refused(__LINE__);
     const auto& flinch=r17_contact::Flinch;
-    if(!RangePinned({flinch.rva,flinch.length,flinch.fingerprint})||!RangePinned(PotentialMeleeTarget)||!RangePinned(CurrentMeleeTarget))return false;
-    if(!RemovalPinned()||!ModifierPins()||!ActiveDifficultyPinned()||!RangePinned(settings_pin::SeedNative))return false;
-    if(!VerifyPartnerSelection(base)||!equipment::upgrade_native::Verify(base))return false;
-    if(!equipment::VerifyCarryRetail(base))return false;
+    if(!RangePinned({flinch.rva,flinch.length,flinch.fingerprint})||!RangePinned(PotentialMeleeTarget)||!RangePinned(CurrentMeleeTarget))return start_report::Refused(__LINE__);
+    if(!RemovalPinned()||!ModifierPins()||!ActiveDifficultyPinned()||!RangePinned(settings_pin::SeedNative))return start_report::Refused(__LINE__);
+    if(!VerifyPartnerSelection(base)||!equipment::upgrade_native::Verify(base))return start_report::Refused(__LINE__);
+    if(!equipment::VerifyCarryRetail(base))return start_report::Refused(__LINE__);
     if(!script_clock::native.Bind(gameBase,[](const script_clock::Wrapper& w){
         return RangePinned({w.entry,w.length,w.fingerprint});
-    }))return false;
+    }))return start_report::Refused(__LINE__);
     if(!tw_player_root_owner::Verify(base)||!tw_player_locator::Prepare(base)||!tw_player_weapon::Verify(base)||MH_Initialize()!=MH_OK||!nj::ui::Prepare()||
        !tw_player_root_commit::Prepare(base,&tw_player_root_owner::Select)||
        !tw_player_inputs::Prepare(base)||
        !partner_collision::native::Prepare(base,&tw_player_native::CollisionRoom)||
-       !tw_player_frame::Prepare(base,&MovementFrame))return false;
+       !tw_player_frame::Prepare(base,&MovementFrame))return start_report::Refused(__LINE__);
     partner_flashlight::InstallFrame(base);
-    if(!equipment::upgrade_native::Install(base))return false;
+    if(!equipment::upgrade_native::Install(base))return start_report::Refused(__LINE__);
     partner_backpack::Prepare(base);
     melee_trace::Prepare(base,withPractice,imageHash);
-    if(!r21_combat_coordinator::Install(base,withPractice))return false;
-    if(!rendered_native::Prepare(base,withPractice,[](std::uintptr_t rva,auto callback,auto& original){return Hook(rva,callback,original);}))return false;
-    if(!r21_enemy_evaluation::Prepare(base,[](std::uintptr_t rva,auto callback,auto& original){return Hook(rva,callback,original);}))return false;
+    if(!r21_combat_coordinator::Install(base,withPractice))return start_report::Refused(__LINE__);
+    if(!rendered_native::Prepare(base,withPractice,[](std::uintptr_t rva,auto callback,auto& original){return Hook(rva,callback,original);}))return start_report::Refused(__LINE__);
+    if(!r21_enemy_evaluation::Prepare(base,[](std::uintptr_t rva,auto callback,auto& original){return Hook(rva,callback,original);}))return start_report::Refused(__LINE__);
     if(!player_fire_flame::Verify(base)||!Hook(player_fire_flame::PhysicalAdd,&player_fire_flame::PhysicalHook,player_fire_flame::stockPhysical)||
        !enemies::Matches(base,enemy_shots::EmitSite)||
        !Hook(enemy_shots::EmitSite.rva,&enemy_shots::Emit,enemy_shots::stockEmit)||!player_throw_arrow::Install(base)||
-       !player_throw_mine::Install(base)||!player_shot_surface::Install(base))return false;
+       !player_throw_mine::Install(base)||!player_shot_surface::Install(base))return start_report::Refused(__LINE__);
     const unsigned injury=enemy_wound_native::Install(base)?static_cast<unsigned>(enemy_wounds::Feature::Injury):0u;
     const unsigned blood=enemy_wound_surface::Ready()?static_cast<unsigned>(enemy_wounds::Feature::Blood):0u;
     enemy_wounds::EnableCapture(injury|blood);
     player_fire_twelve_weeks::projectileGuardInstalled=true;
-    if(!coop_revive_target::Prepare([](std::uintptr_t rva,auto fn,auto& stock){return Hook(rva,fn,stock);}))return false;
-    if(!coop_death_native::Install(base))return false;
-    if(!Hook(coop_revive_outcome::DispatchRva,&coop_revive_outcome::Deliver,coop_revive_outcome::original))return false;
+    if(!coop_revive_target::Prepare([](std::uintptr_t rva,auto fn,auto& stock){return Hook(rva,fn,stock);}))return start_report::Refused(__LINE__);
+    if(!coop_death_native::Install(base))return start_report::Refused(__LINE__);
+    if(!Hook(coop_revive_outcome::DispatchRva,&coop_revive_outcome::Deliver,coop_revive_outcome::original))return start_report::Refused(__LINE__);
     coop_revive_game::available=true;
     if(!withPractice){
-        for(const auto& pin:victim_roots::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return false;
+        for(const auto& pin:victim_roots::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return start_report::Refused(__LINE__);
         assaultEventLayout=std::all_of(assault_waves::DeathEventPins.begin(),assault_waves::DeathEventPins.end(),[&](const auto& p){return enemies::Matches(base,p);});
         const auto prepareDodgeCredit=[&]{
-            for(const auto& pin:dodge_challenge::Pins)if(!enemies::Matches(base,pin))return false;
+            for(const auto& pin:dodge_challenge::Pins)if(!enemies::Matches(base,pin))return start_report::Refused(__LINE__);
             dodge_challenge::originalWrite=reinterpret_cast<dodge_challenge::Write>(base+dodge_challenge::Pins[2].rva);
             dodge_challenge::originalLookup=reinterpret_cast<dodge_challenge::Lookup>(base+dodge_challenge::Pins[4].rva);
             for(const unsigned site:{0u,1u})if(MH_CreateCallHook(reinterpret_cast<void*>(base+dodge_challenge::Pins[site].rva),
-                reinterpret_cast<void*>(dodge_challenge::originalWrite),reinterpret_cast<void*>(&WriteDodgeCount))!=MH_OK)return false;
+                reinterpret_cast<void*>(dodge_challenge::originalWrite),reinterpret_cast<void*>(&WriteDodgeCount))!=MH_OK)return start_report::Refused(__LINE__);
             return MH_CreateCallHook(reinterpret_cast<void*>(base+dodge_challenge::Pins[3].rva),reinterpret_cast<void*>(dodge_challenge::originalLookup),
                 reinterpret_cast<void*>(&dodge_challenge::Field))==MH_OK;
         };
         dodge_challenge::installed=prepareDodgeCredit();
         if(!RangePinned({0x1e8e960,48,0xa1804b7a7697952cULL})||!RangePinned({0x1ffd540,48,0xa448c41411403283ULL})||
-           !Hook(0x1e8e960,&BannerCipher,originalBannerCipher)||!Hook(0x1ffd540,&OutcomeInt,originalOutcomeInt))return false;
+           !Hook(0x1e8e960,&BannerCipher,originalBannerCipher)||!Hook(0x1ffd540,&OutcomeInt,originalOutcomeInt))return start_report::Refused(__LINE__);
         if(!Hook(assault_clock::retail::SchemaSite,&assault_director::script::ResolveManager,assault_director::script::originalResolve)||
            !Hook(assault_waves::SendEvent.rva,&HudEvent,originalHudEvent)||
-           !Hook(assault_clock::retail::TickSite,&AssaultTimerTick,assault_clock::retail::original))return false;
+           !Hook(assault_clock::retail::TickSite,&AssaultTimerTick,assault_clock::retail::original))return start_report::Refused(__LINE__);
         if(!enemy_shots::Verify(base)||!enemy_shots::replay.Prepare()||
-           !Hook(enemy_shots::AttemptSite.rva,&enemy_shots::Attempt,enemy_shots::stockAttempt))return false;
+           !Hook(enemy_shots::AttemptSite.rva,&enemy_shots::Attempt,enemy_shots::stockAttempt))return start_report::Refused(__LINE__);
         guest_combat::localEnemyBullet=&enemy_shots::LocalCollision;
-        if(!enemy_weapons::Verify(base)||!Hook(enemy_weapons::SwitchMethod.rva,&enemy_weapons::Select,enemy_weapons::stockSwitch))return false;
+        if(!enemy_weapons::Verify(base)||!Hook(enemy_weapons::SwitchMethod.rva,&enemy_weapons::Select,enemy_weapons::stockSwitch))return start_report::Refused(__LINE__);
         const auto& clipPin=r23_enemy_clip_checks::Pins[5];
         if(RangePinned({clipPin.rva,clipPin.length,clipPin.fingerprint}))
             player_dodge::pairHasClip=reinterpret_cast<player_dodge::PairHasClip>(base+clipPin.rva);
-        if(!bystander::clips::Verify(base)||!bystander::combat::Prepare(base))return false;
+        if(!bystander::clips::Verify(base)||!bystander::combat::Prepare(base))return start_report::Refused(__LINE__);
         bystander::returnBodyAlive=&bystander::native::ReturnBodyAlive;
         r97_players::performerDemand.store(&bystander::native::PerformerFor);
     player_dodge::returnSurvivor=&bystander::native::ReturnCopyFromNative;
     player_dodge::survivingClip=[](void* context,const player_dodge::Pair& p,const player_dodge::Action& a,std::uint64_t& clip,float& phase){
         using namespace bystander::native;
         namespace mem=native_join::native;
-        if(!a.instance||pd::StageController(p.attacker,p.attackerBody)!=a)return false;
+        if(!a.instance||pd::StageController(p.attacker,p.attackerBody)!=a)return start_report::Refused(__LINE__);
         std::array<mem::Handle,4> roles{};
         if(!mem::Read(a.instance+0x1108,roles)||!vr::SameHandle(roles[0],p.attacker.handle)||
-           !(vr::NoActor(roles[1])||vr::SameHandle(roles[1],p.defender.handle))||!vr::NoActor(roles[2])||!vr::NoActor(roles[3]))return false;
+           !(vr::NoActor(roles[1])||vr::SameHandle(roles[1],p.defender.handle))||!vr::NoActor(roles[2])||!vr::NoActor(roles[3]))return start_report::Refused(__LINE__);
         clip=ExitClip(p.attacker,p.attackerBody,a,0);
         const auto sample=clip?bystander::clips::Script{mem::game,context}.CurrentPhase(p.attacker.id,clip):std::nullopt;
-        if(!sample||pd::StageController(p.attacker,p.attackerBody)!=a)return false;
+        if(!sample||pd::StageController(p.attacker,p.attackerBody)!=a)return start_report::Refused(__LINE__);
         phase=*sample;return true;
     };
         bystander::scopeLive=[](std::uint64_t scope){return scope==enemies::scopeVersion.load()&&enemies::worldActive&&nj::shared.actorAllowed&&!actors::departing;};
         bystander::returnCopyFromNative=[](std::uintptr_t body){bystander::native::ReturnCopyFromNative(enemies::scopeVersion.load(),body);};
-        if(!VerifyPlayerMeleeParticipants(base)||!VerifyPlayerDodge(base)||!victim_roots::Prepare(base)||!player_dodge::Prepare(base,imageHash)||!player_feedback::Prepare(base))return false;
-        if(!partner_grab_prompt::Prepare(base)||!stunned_runner_prompt::Prepare(base))return false;
+        if(!VerifyPlayerMeleeParticipants(base)||!VerifyPlayerDodge(base)||!victim_roots::Prepare(base)||!player_dodge::Prepare(base,imageHash)||!player_feedback::Prepare(base))return start_report::Refused(__LINE__);
+        if(!partner_grab_prompt::Prepare(base)||!stunned_runner_prompt::Prepare(base))return start_report::Refused(__LINE__);
     }
-    if(!r24_enemy_events::Prepare(base))return false;
-    if(!r25_defender_snapshot::Prepare(base))return false;
-    if(!r25_partner_probe::Prepare(base))return false;
-    if(!r26_melee_camera::Prepare(base))return false;
-    if(!r22_enemy_candidates::Prepare(base,withPractice))return false;
-    if(withPractice&&(!r23_enemy_clip_checks::Prepare(base)||!r24_enemy_leaves::Prepare(base)))return false;
-    if(!Hook(offGuard.rva,&r20_off_guard::Eligibility,r20_off_guard::original))return false;
-    if(!RangePinned({0xe08ccf,33,0x038b23f84698e3afULL})||!RangePinned({0xe093e9,177,0x5e6a54e9778274f5ULL}))return false;
+    if(!r24_enemy_events::Prepare(base))return start_report::Refused(__LINE__);
+    if(!r25_defender_snapshot::Prepare(base))return start_report::Refused(__LINE__);
+    if(!r25_partner_probe::Prepare(base))return start_report::Refused(__LINE__);
+    if(!r26_melee_camera::Prepare(base))return start_report::Refused(__LINE__);
+    if(!r22_enemy_candidates::Prepare(base,withPractice))return start_report::Refused(__LINE__);
+    if(withPractice&&(!r23_enemy_clip_checks::Prepare(base)||!r24_enemy_leaves::Prepare(base)))return start_report::Refused(__LINE__);
+    if(!Hook(offGuard.rva,&r20_off_guard::Eligibility,r20_off_guard::original))return start_report::Refused(__LINE__);
+    if(!RangePinned({0xe08ccf,33,0x038b23f84698e3afULL})||!RangePinned({0xe093e9,177,0x5e6a54e9778274f5ULL}))return start_report::Refused(__LINE__);
     NrLandingWithoutAnimation=reinterpret_cast<void*>(base+0xe093e9);
-    if(MH_CreateHook(reinterpret_cast<void*>(base+0xe08ce4),reinterpret_cast<void*>(&NrLandingSelectionEntry),&NrOriginalLandingCheck)!=MH_OK)return false;
-    if(!r15_audio::Install(base)||!enemies::Install(base)||!guest_combat::Install(base)||!practice::Install(base)||!r97_look::SetGate(practice::original,&enemies::WaitForLook))return false;
+    if(MH_CreateHook(reinterpret_cast<void*>(base+0xe08ce4),reinterpret_cast<void*>(&NrLandingSelectionEntry),&NrOriginalLandingCheck)!=MH_OK)return start_report::Refused(__LINE__);
+    if(!r15_audio::Install(base)||!enemies::Install(base)||!guest_combat::Install(base)||!practice::Install(base)||!r97_look::SetGate(practice::original,&enemies::WaitForLook))return start_report::Refused(__LINE__);
     r97_players::InstallFrames(base);
     r97_players::BindFrameSeats(&animation::CurrentSeat);
     practice::dispatchStock=&player_feedback::screen::Dispatch<&partner_melee_camera::Dispatch<&r97_look::Dispatch>>;
@@ -1033,23 +1036,75 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
        !Hook(start_boundary::SetterRva,&RunInfo,originalSetter)||!Hook(settings_pin::SeedNative.rva,&SeedHook,seed)||
        !Hook(encounter_start_pin::CurrentSymbol.rva,&Symbol,symbol)||!Hook(encounter_start_pin::Send.rva,&Broadcast,broadcast)||
        !Hook(PotentialMeleeTarget.rva,&MeleeTarget<false>,originalPotentialTarget)||!Hook(CurrentMeleeTarget.rva,&MeleeTarget<true>,originalCurrentTarget)||
-       !Hook(0x104ce50,&ChooseFirstHub,first)||!Hook(0x104be10,&StorePairedHub,store))return false;
+       !Hook(0x104ce50,&ChooseFirstHub,first)||!Hook(0x104be10,&StorePairedHub,store))return start_report::Refused(__LINE__);
     originalFirstHub=first;originalStoreHub=store;originalSymbol=symbol;originalBroadcast=broadcast;originalSeed=seed;
     nj::ui::pageFunction=originalPage;
     nj::ui::readJoinDifficulty=[](std::uint64_t ticket,nj::lobby_difficulty::Values& out){
         std::lock_guard lock(nj::shared.mutex);
         const auto& flow=nj::shared.flow;
-        if(!flow.Client()||!flow.Paired()||flow.Attempt()!=ticket||flow.State()!=nj::Stage::ConfirmingRun)return false;
+        if(!flow.Client()||!flow.Paired()||flow.Attempt()!=ticket||flow.State()!=nj::Stage::ConfirmingRun)return start_report::Refused(__LINE__);
         const auto rules=activeRules.load();
         const auto board=nj::network.PendingBoard();
-        if(!rules||!board||!nj::shared.rulesMatch||RulesId(*rules)!=nj::shared.other.rules)return false;
+        if(!rules||!board||!nj::shared.rulesMatch||RulesId(*rules)!=nj::shared.other.rules)return start_report::Refused(__LINE__);
         return nj::lobby_difficulty::FromHost(nj::shared.hostType,rules.get(),&board->settings,out);
     };
     return true;
 }
 #include "session.inl"
+// Evidence for a refused binding: the refusing line, the last pin range that
+// failed, its page protection, live bytes against the exe file, and the ASIs loaded.
+inline std::string RefusedState(std::uintptr_t base,const std::wstring& exe){
+    std::ostringstream out;
+    const auto rva=start_report::pinRva.load(),length=static_cast<std::uintptr_t>(start_report::pinLength.load());
+    out<<"{\"build\":\"standalone-r269\",\"state\":\"retail_binding_refused\",\"nativeGameplayValidated\":false,\"refusedAtLine\":"
+       <<start_report::refusedLine.load()<<",\"pinRva\":"<<rva<<",\"pinLength\":"<<length;
+    std::array<std::uint8_t,64> live{},file{};
+    const auto count=static_cast<std::size_t>((std::min<std::uintptr_t>)(length?length:live.size(),live.size()));
+    SIZE_T copied{};DWORD readCount{};
+    MEMORY_BASIC_INFORMATION page{};
+    const bool liveOk=rva&&ReadProcessMemory(GetCurrentProcess(),reinterpret_cast<const void*>(base+rva),live.data(),count,&copied)&&copied==count;
+    if(rva&&VirtualQuery(reinterpret_cast<const void*>(base+rva),&page,sizeof(page)))out<<",\"protect\":"<<page.Protect;
+    bool fileOk=false;
+    const auto dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    const auto nt=reinterpret_cast<const IMAGE_NT_HEADERS64*>(base+dos->e_lfanew);
+    const auto* section=IMAGE_FIRST_SECTION(nt);
+    for(unsigned i=0;rva&&i<nt->FileHeader.NumberOfSections;++i,++section){
+        const auto size=(std::max)(section->Misc.VirtualSize,section->SizeOfRawData);
+        if(rva<section->VirtualAddress||rva-section->VirtualAddress>=size)continue;
+        const HANDLE h=CreateFileW(exe.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,0,nullptr);
+        if(h==INVALID_HANDLE_VALUE)break;
+        LARGE_INTEGER at{};at.QuadPart=static_cast<LONGLONG>(section->PointerToRawData)+static_cast<LONGLONG>(rva-section->VirtualAddress);
+        fileOk=SetFilePointerEx(h,at,nullptr,FILE_BEGIN)&&ReadFile(h,file.data(),static_cast<DWORD>(count),&readCount,nullptr)&&readCount==count;
+        CloseHandle(h);break;
+    }
+    const auto hex=[&](const std::array<std::uint8_t,64>& bytes){
+        std::ostringstream h;h<<std::hex<<std::setfill('0');
+        for(std::size_t i=0;i<count;++i)h<<std::setw(2)<<unsigned(bytes[i]);
+        return h.str();
+    };
+    if(liveOk)out<<",\"live\":\""<<hex(live)<<"\"";
+    if(fileOk)out<<",\"file\":\""<<hex(file)<<"\"";
+    if(liveOk&&fileOk)out<<",\"firstDiff\":"<<start_report::FirstDiff(std::span(live).first(count),std::span(file).first(count));
+    out<<",\"asi\":[";
+    std::array<HMODULE,1024> modules{};DWORD needed{};
+    if(K32EnumProcessModules(GetCurrentProcess(),modules.data(),static_cast<DWORD>(sizeof(modules)),&needed)){
+        bool first=true;
+        for(std::size_t i=0;i<(std::min<std::size_t>)(needed/sizeof(HMODULE),modules.size());++i){
+            wchar_t name[MAX_PATH]{};
+            const auto n=K32GetModuleBaseNameW(GetCurrentProcess(),modules[i],name,MAX_PATH);
+            if(n<5||_wcsicmp(name+n-4,L".asi"))continue;
+            std::string ascii;
+            for(DWORD c=0;c<n;++c)ascii.push_back(name[c]>=32&&name[c]<127&&name[c]!=L'"'&&name[c]!=0x5c?static_cast<char>(name[c]):'?');
+            out<<(first?"":",")<<"\""<<ascii<<"\"";first=false;
+        }
+    }
+    out<<"]}";
+    return out.str();
+}
 DWORD WINAPI RunWorker(void* module) {
     try {
+        // Helper programs in the game folder load every ASI too; they must not run the plugin or write its files.
+        if(!start_report::HostIsGame(boundary_support::ModulePath(GetModuleHandleW(nullptr))))return 0;
         const auto folder=std::filesystem::path(boundary_support::ModulePath(static_cast<HMODULE>(module))).parent_path();
         statusPath=folder/L"NoReturnStandalone.status.json";
         tw_player_root_commit::ReadCopyPassOption((folder/L"NoReturnStandalone.ini").c_str());
@@ -1103,7 +1158,7 @@ DWORD WINAPI RunWorker(void* module) {
         auto bind=MakeAddress(L"0.0.0.0",static_cast<unsigned>(cfg.bridgePort)+1);
         Udp udp(bind);
         if(!nj::network.Start(cfg)){State("join_port_unavailable");return 0;}
-        if(!Prepare(gameBase,withPractice,imageHash)){State("retail_binding_refused");return 0;}
+        if(!Prepare(gameBase,withPractice,imageHash)){Save(RefusedState(gameBase,boundary_support::ModulePath(game)));return 0;}
         r97_players::InitializeFaceStreams(gameDir);
         if(MH_EnableHook(MH_ALL_HOOKS)!=MH_OK){MH_DisableHook(MH_ALL_HOOKS);State("hook_enable_failed");return 0;}
         PublishMeleeTraceEnabled();

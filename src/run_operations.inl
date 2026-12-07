@@ -2,9 +2,10 @@
 bool RangePinned(const settings_pin::Range& range) {
     std::array<std::uint8_t,2048> bytes{};
     SIZE_T copied{};
-    if(range.length>bytes.size() || !ReadProcessMemory(GetCurrentProcess(),reinterpret_cast<const void*>(gameBase+range.rva),bytes.data(),range.length,&copied) || copied!=range.length)return false;
+    if(range.length>bytes.size() || !ReadProcessMemory(GetCurrentProcess(),reinterpret_cast<const void*>(gameBase+range.rva),bytes.data(),range.length,&copied) || copied!=range.length){::standalone::start_report::Note(range.rva,range.length);return false;}
     std::uint64_t hash=0xcbf29ce484222325ULL;
     for(std::size_t i=0;i<range.length;++i){hash^=bytes[i];hash*=0x100000001b3ULL;}
+    if(hash!=range.fingerprint)::standalone::start_report::Note(range.rva,range.length);
     return hash==range.fingerprint;
 }
 bool ActiveDifficultyPinned() {
