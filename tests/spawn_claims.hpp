@@ -31,7 +31,8 @@ inline void Units(){
     Check(host.Publish(Room,first,&B)&&host.Receive(msg,8200)&&!host.Receive(changed,8201),"late claim cannot move an already published enemy");
     Check(host.Status().claimsApplied==0&&host.Status().claimsReceived==1,"a native birth cannot be reported as a successful guest placement");
     auto forged=msg;forged.birth.hostId=17;Check(!w::Valid(forged),"claims cannot supply the host's enemy ID");
-    forged=msg;forged.birth.slot=65;forged.total=65;Check(!w::Valid(forged),"claim outside reference's 64 slots");
+    forged=msg;forged.birth.slot=65;forged.total=65;Check(!host.Receive(forged,8103),"legacy pair has 64 claim slots");
+    forged.birth.slot=w::Capacity+1;forged.total=forged.birth.slot;Check(!w::Valid(forged),"claim outside the full signed roster");
     forged=msg;forged.birth.point[2]=std::numeric_limits<float>::quiet_NaN();Check(!w::Valid(forged),"nonfinite point refused");
     auto other=Room;++other.encounter;host.Link(other,true);Check(!host.Receive(msg,9000),"old encounter cannot supply a point");
     guest.Link(other,false);

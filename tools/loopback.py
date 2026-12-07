@@ -119,6 +119,8 @@ def jackson_endpoints(exe, mode):
                 host.kill()
                 host.wait()
     logs = [json.loads(log) for log in (host_text, guest.stdout)]
+    if mode == "scaled-assault":
+        return logs
     if mode in ("enemy-stun-jackson", "wave-claim-combat", "wave-binding", "peer-deaths", "host-death-retries", "peer-death-damage", "shot20-nonlethal-host", "shot20-nonlethal-retry", "shot20-retired-readback") or mode.startswith(("infected-shared-death-", "clicker-", "twin-skeleton-", "enemy-clock-", "awareness-", "victim-combo-", "host-victim-", "runner-taunt-", "death-presentation-", "player-dodge-", "player-melee-", "guest-enemy-chain-", "enemy-weapon-", "enemy-shot-", "player-feedback-", "assault-wave-", "assault-clock-", "early-wave-")):
         return logs
     return [sorted(log, key=lambda hit: hit["serial"]) for log in logs]
@@ -236,6 +238,10 @@ def terminal_shot(exe):
 
 
 def main(exe, report):
+    scaled, guest_scaled = jackson_endpoints(exe, "scaled-assault")
+    if scaled != guest_scaled or len({tuple(row) for row in scaled["slots"]}) != 6 or scaled["deaths"] != 6 or scaled["waveEnds"] != 1:
+        raise ValueError("Host and guest scaled Assault receipts differ")
+    print("PASS r275 two-process signed mixed Assault wave, six slots, six deaths and one wave end")
     stun_host, stun_guest = jackson_endpoints(exe, "enemy-stun-jackson")
     expected = {"hostId": 31408, "readbacks": [0, 1, 1, 0]}
     if (stun_host != {**expected, "hostReads": 4, "writes": 0} or
@@ -777,7 +783,7 @@ def main(exe, report):
                 if host.poll() is None:
                     host.kill()
                     host.wait()
-    report.write_text(json.dumps({"passed": True, "infectedSharedDeaths": shared_deaths, "infectedHostDeathFrames": host_frame_checks, "guestKillWithoutTerminalRoster": {"host": proof_host, "guest": proof_guest}, "transport": "two independent processes over IPv4 loopback",
+    report.write_text(json.dumps({"passed": True, "scaledAssault": scaled, "infectedSharedDeaths": shared_deaths, "infectedHostDeathFrames": host_frame_checks, "guestKillWithoutTerminalRoster": {"host": proof_host, "guest": proof_guest}, "transport": "two independent processes over IPv4 loopback",
         "engine": "simulated local scenes with retail menu slots, fresh-run seed, run-info and encounter dictionaries",
         "cases": cases, "runnerTaunts": taunts, "ordinaryHostVictimAttacks": host_victims, "survivingPeerDeaths": survivor_cases, "peerDeathDamage": peer_damage, "hostDeathRetries": {"host":retry_host["deathHistory"], "guest":retry_guest["deathHistory"]}, "ordinaryTwinSkeletons": twin_skins, "ordinaryEnemyClipLayers": {"host":clip_host,"guest":clip_guest}, "waveBinding": {"host": bind_host, "guest": bind_guest}, "earlySpawnClaims": guest_first, "ordinaryAssaultWaves": assault_waves, "ordinaryPlayerHitFeedback": feedback, "ordinaryPlayerDodges": player_dodges, "ordinaryEnemyDeathPresentation": death_presentation, "ordinaryGuestAttackCombos": combos, "ordinaryEnemyAwareness": awareness, "ordinaryEnemyPlayback": playback, "retiredHostWounds": retired_wounds, "terminalGuestShot": terminal, "hardwareGuestBullets": hardware, "jacksonPeerDeaths": {k:v["deathHistory"] for k,v in death_reports.items()}, "jacksonRetainedRosters": retained_rosters, "r42MeasuredImpacts":{"host":impact_host,"guest":impact_guest,"sourceSerials":[9,10,17,18],"geometryFromR42":False,
             "guestHealthFromR42":True,"firstNominalAmountSimulated":True,"hostDamageCalls":4,"hostReactionCalls":3,"duplicateDebits":0},

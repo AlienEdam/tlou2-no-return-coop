@@ -81,6 +81,7 @@ inline bool ExtendRoster(Lambda fn,std::span<const Id> original,std::span<const 
     const auto reject=pc();op(IfNot,0,11);
     body.push_back(original[spawn]);branch(Branch,0,guardSite+1);
     body[reject]=To(body[reject],pc());op(U16,11);branch(Branch,0,guardSite+8);
+    if(!scaled)scaling_vm::Roster({body,symbols});
     const unsigned count=static_cast<unsigned>(body.size());body.insert(body.end(),symbols.begin(),symbols.end());
     fn.code=reinterpret_cast<Id>(body.data());fn.symbols=fn.code+8ULL*count;fn.count=count;fn.size=12+4*body.size();
     out.fn=fn;return true;

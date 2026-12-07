@@ -8,7 +8,7 @@
 #include <string>
 
 namespace standalone::wave_spawns {
-constexpr unsigned Capacity=128, ClaimSlots=64;
+constexpr unsigned Capacity=128, LegacyClaimSlots=64, ClaimSlots=Capacity;
 constexpr Id OpeningWaitMs=800, LaterWaitMs=125, BodyWaitMs=250, RepairGraceMs=1200, PendingMs=8000;
 
 struct Scope {
@@ -176,6 +176,7 @@ class Ledger {
     std::array<Pending,Capacity> pending_{};
     struct EarlyClaim {Birth birth{};Id receivedAt{};};
     std::array<EarlyClaim,ClaimSlots> claims_{};
+    unsigned claimLimit_{LegacyClaimSlots};
     unsigned total_{},contiguous_{},sendCursor_{},pendingCursor_{},placementCursor_{},waitSlot_{},missedWatermark_{};
     Id waitSince_{},peerAt_{},nextMaintenance_{},hostSample_{},emptySent_{};
     Counters counts_{};
@@ -183,6 +184,11 @@ class Ledger {
     unsigned NextSlot(unsigned i=0)const{
         while(i<contiguous_&&slots_[i].returned)++i;
         return i;
+    }
+    unsigned GuestSlotsUsed()const{
+        unsigned used=NextSlot();
+        for(const auto& p:pending_)if(p.body)used=(std::max)(used,unsigned(p.claim));
+        return (std::min)(used,Capacity);
     }
     void ClearWait(){waitSlot_=0;waitSince_=0;}
     bool Open(const Birth& b)const{
@@ -228,8 +234,9 @@ class Ledger {
         }
     }
 public:
-    void Link(Scope s,bool host){
+    void Link(Scope s,bool host,bool fullClaims=false){
         std::lock_guard guard(mutex_);
+        claimLimit_=fullClaims?ClaimSlots:LegacyClaimSlots;
         if(scope_==s&&host_==host)return;
         if(scope_&&(total_||counts_.early))Snapshot(lastEncounter_);
         scope_=s;host_=host;slots_={};pending_={};claims_={};counts_={};contacts_=0;
@@ -241,11 +248,15 @@ public:
     }
     bool GuestPoint(Scope scope,Id spawner,Id now,Point& point)const{
         std::lock_guard guard(mutex_);
-        if(!host_||!scope||scope!=scope_||total_>=ClaimSlots)return false;
+        if(!host_||!scope||scope!=scope_||total_>=claimLimit_)return false;
         const auto& claim=claims_[total_];
         if(!claim.birth.slot||claim.birth.spawner!=spawner||now<claim.receivedAt||now-claim.receivedAt>=PendingMs)return false;
         point=claim.birth.point;
         return true;
+    }
+    unsigned ClaimLimit(Scope s)const{std::lock_guard guard(mutex_);return s&&s==scope_?claimLimit_:0;}
+    unsigned SlotsUsed(Scope s)const{
+        std::lock_guard guard(mutex_);return s&&s==scope_?(host_?total_:GuestSlotsUsed()):0;
     }
     unsigned Contiguous(Scope s)const{std::lock_guard guard(mutex_);return s&&s==scope_?contiguous_:0;}
     bool Publish(Scope scope,Birth birth,const Point* observed=nullptr,bool guestPointApplied=false,Signature signature={},bool expectSignature=false,unsigned* publishedSlot=nullptr){
@@ -256,7 +267,7 @@ public:
         for(unsigned i=0;i<total_;++i)if(slots_[i].birth.hostId==birth.hostId||
                (slots_[i].birth.spawner==birth.spawner&&slots_[i].birth.occurrence==birth.occurrence))return false;
         auto& e=slots_[total_++];e.birth=birth;e.signature=signature;e.expectSignature=expectSignature;
-        if(guestPointApplied&&birth.slot<=ClaimSlots){
+        if(guestPointApplied&&birth.slot<=claimLimit_){
             const auto& claim=claims_[birth.slot-1].birth;
             e.guestPoint=claim.slot==birth.slot&&claim.spawner==birth.spawner&&birth.hasPoint&&claim.point==birth.point;
             if(e.guestPoint)++counts_.claimsApplied;
@@ -284,7 +295,7 @@ public:
         if(s!=scope_||!s||!now)return false;
         if(!host_){
             for(auto& p:pending_){
-                if(!p.body||!p.hasPoint||!p.claim||p.claim>ClaimSlots||slots_[p.claim-1].birth.slot||
+                if(!p.body||!p.hasPoint||!p.claim||p.claim>claimLimit_||slots_[p.claim-1].birth.slot||
                    now<p.at||now-p.at>=PendingMs||(p.sent&&(now<p.sent||now-p.sent<300)))continue;
                 out={s,{p.spawner,0,0,p.claim,0,p.point,true},p.claim,false,true,true};
                 p.sent=now;return true;
@@ -309,7 +320,7 @@ public:
         if(!Valid(m)||!now)return false;
         std::lock_guard guard(mutex_);
         if(m.claim){
-            if(!host_||m.scope!=scope_)return false;
+            if(!host_||m.scope!=scope_||m.birth.slot>claimLimit_)return false;
             auto& claim=claims_[m.birth.slot-1];
             if(claim.birth.slot)return claim.birth==m.birth;
             if(m.birth.slot<=total_)return false;
@@ -357,11 +368,8 @@ public:
         if(!body||!WaveTemplate(spawner))return false;
         std::lock_guard guard(mutex_);if(!Guest(s))return false;
         for(unsigned i=0;i<contiguous_;++i)if(slots_[i].acceptedClaim==body||slots_[i].body==body)return false;
-        unsigned claim=NextSlot()+1;
-        for(const auto& p:pending_)if(p.body){
-            if(p.body.id==body.id)return false;
-            if(p.claim>=claim)claim=p.claim+1;
-        }
+        for(const auto& p:pending_)if(p.body&&p.body.id==body.id)return false;
+        const unsigned claim=GuestSlotsUsed()+1;
         for(auto& p:pending_)if(!p.body){
             p={body,spawner,now,static_cast<std::uint16_t>((std::min)(claim,Capacity+1))};
             if(point&&ValidPoint(*point)){p.point=*point;p.hasPoint=true;}

@@ -81,7 +81,7 @@ inline void Link(const encounter_join::Session& session,std::uint64_t now,bool n
     enemy_ping::channel.Set(encounterBodies,now);
     enemy_wounds::channel.Set(encounterBodies,now);
     coop_revive::channel.Set(encounterBodies,now,{physical.entry,physical.id,physical.generation});
-    waveOrders.Link(WaveScope(link),host);
+    waveOrders.Link(WaveScope(link),host,paired&&session.SupportsEncounterScaling());
     assault_director::director.Link(DirectorScope(link),host);
     waveMembers.Link(DirectorScope(link),host);
     r15_audio::Link(link,now);
@@ -210,9 +210,11 @@ template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
     coop_revive::channel.Send(now,sign,transmit);
     coop_death::channel.Send(now,sign,transmit);
     if(live.Fresh(now)){
+        const auto scope=WaveScope(live);
+        const auto claimLimit=waveOrders.ClaimLimit(scope);
         for(unsigned n=0;n<4;++n){
             wave_spawns::Message msg{};
-            if(!waveMembers.Claim(WaveScope(live),now,msg)&&!waveOrders.NextMessage(WaveScope(live),now,msg))break;
+            if(!waveMembers.Claim(scope,now,msg,claimLimit)&&!waveOrders.NextMessage(scope,now,msg))break;
             if(!msg.claim){
                 const auto key=book.OrderedKey(msg.scope.run,msg.scope.encounter,msg.birth.spawner,msg.birth.occurrence);
                 msg.terminal=book.WaveTerminal(key,msg.birth.hostId,false);

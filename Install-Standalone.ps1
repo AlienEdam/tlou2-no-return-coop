@@ -76,7 +76,8 @@ try{
     $files=@(
         @{Name='winmm.dll'; Source='loader\winmm.dll'; Hash=$manifest.loaderSha256},
         @{Name='NoReturnFreezeCapture-r206.exe'; Source='NoReturnFreezeCapture-r206.exe'; Hash=$manifest.freezeHelperSha256},
-        @{Name='NoReturnStandalone.asi'; Source='NoReturnStandalone.asi'; Hash=$manifest.pluginSha256}
+        @{Name='NoReturnStandalone.asi'; Source='NoReturnStandalone.asi'; Hash=$manifest.pluginSha256},
+        @{Name='NoReturnCoopEncounters.ini'; Source='NoReturnCoopEncounters.ini'; Hash=$manifest.encounterIniSha256; Defaults=$true}
     )
     $pending=@()
     $upgrade=$null
@@ -367,10 +368,8 @@ try{
         if([IO.File]::Exists($loaderPath)){
             $loaderHash=FileHash $loaderPath
             $activeSha=FileHash $active
-            if($loaderHash -ceq $manifest.installedUpgrade.pc1Loader){$ExpectedPluginSha256=$manifest.installedUpgrade.plugin}
-            elseif($loaderHash -ceq $manifest.installedUpgrade.pc2Loader){$ExpectedPluginSha256=$manifest.installedUpgrade.peerPlugin}
-            elseif($loaderHash -ceq $manifest.loaderSha256 -and ($activeSha -ceq $manifest.pluginSha256 -or $previousBuilds.ContainsKey($activeSha))){$ExpectedPluginSha256=$activeSha}
-            if($ExpectedPluginSha256 -and ($activeSha -ceq $manifest.pluginSha256 -or $previousBuilds.ContainsKey($activeSha))){
+            $loaders=@($manifest.loaderSha256,$manifest.installedUpgrade.pc1Loader,$manifest.installedUpgrade.pc2Loader,$manifest.installedUpgrade.pc3Loader)
+            if($loaders -ccontains $loaderHash -and ($activeSha -ceq $manifest.pluginSha256 -or $previousBuilds.ContainsKey($activeSha))){
                 $ExpectedPluginSha256=$activeSha
             }
         }
@@ -383,17 +382,18 @@ try{
         if((FileHash $source) -ne $item.Hash){throw ("Package hash mismatch for "+$item.Name)}
         $dest=Join-Path $game $item.Name
         if(Test-Path -LiteralPath $dest){
+            if($item.Defaults -and [IO.File]::Exists($dest)){continue}
             $existing=FileHash $dest
             if($item.Name -eq 'NoReturnFreezeCapture-r206.exe' -and $ExpectedPluginSha256 -and
                ($ExpectedPluginSha256 -ceq $manifest.pluginSha256 -or $previousBuilds.ContainsKey($ExpectedPluginSha256)) -and
                $manifest.installedUpgrade.compatibleFreezeHelpers -ccontains $existing){continue}
-            if($item.Name -eq 'winmm.dll' -and $existing -ceq $manifest.installedUpgrade.pc1Loader -and
+            if($item.Name -eq 'winmm.dll' -and @($manifest.loaderSha256,$manifest.installedUpgrade.pc1Loader,$manifest.installedUpgrade.pc2Loader,$manifest.installedUpgrade.pc3Loader) -ccontains $existing -and
                $ExpectedPluginSha256 -and ($ExpectedPluginSha256 -ceq $manifest.pluginSha256 -or $previousBuilds.ContainsKey($ExpectedPluginSha256))){continue}
             if($existing -ne $item.Hash){
                 if($item.Name -ne 'NoReturnStandalone.asi' -or !$previousBuilds.ContainsKey($existing)){throw ("Another file already occupies "+$dest+". Select a clean test profile.")}
                 $upgrade=@{Source=$source;Dest=$dest;Hash=$item.Hash;Previous=$existing}
             }
-        }else{$pending+=@{Source=$source;Dest=$dest;Hash=$item.Hash}}
+        }else{$pending+=@{Source=$source;Dest=$dest;Hash=$item.Hash;Defaults=$item.Defaults}}
     }
     $created=@()
     $stages=@()
@@ -414,7 +414,8 @@ try{
         }
         foreach($item in $pending){
             # On the same volume Move publishes a complete file and refuses an occupied destination.
-            [IO.File]::Move($item.Stage,$item.Dest)
+            try{[IO.File]::Move($item.Stage,$item.Dest)}
+            catch [IO.IOException]{if($item.Defaults -and [IO.File]::Exists($item.Dest)){continue};throw}
             $created+=@($item)
             if((FileHash $item.Dest) -ne $item.Hash){throw ("Installed hash mismatch at "+$item.Dest)}
         }

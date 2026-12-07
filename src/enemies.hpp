@@ -1,5 +1,6 @@
 #pragma once
 #include "start_report.hpp"
+#include "encounter_scaling.hpp"
 #include "infected_motion_counts.hpp"
 #include "runner_trace.hpp"
 #include "third_party/minhook/include/MinHook.h"
@@ -250,6 +251,10 @@ inline std::uint64_t* __fastcall Spawn(std::uint64_t* out,std::uint64_t count,co
         }
         SetLastError(error);return result;
     }
+    const bool authored=ordered&&scope.host&&encounter_scaling::doorways.Has(version,initial[1]);
+    if(authored&&waveOrders.Contiguous(WaveScope(scope))>=wave_spawns::Capacity){
+        encounter_scaling::RecordCap(wave_spawns::Capacity+1,wave_spawns::Capacity);*out=0;return out;
+    }
     const auto request=book.NaturalSpawn(initial[0]);
     if(!scope.host&&wave&&request.key.run){
         if(request.terminal){*out=0;++missingTerminal;return out;}
@@ -271,6 +276,7 @@ inline std::uint64_t* __fastcall Spawn(std::uint64_t* out,std::uint64_t count,co
     // Just as in r97, the wave script retains its own VM argument storage.
     // Reconcile a different guest location against the host's actual live body.
     auto placement=HostWavePlacement(scope,initial[0],ordered);
+    placement.authoredOnly=authored;
     r97_look::Spawn look;r97_look::Begin(look,LookKey(request.key,scope,version),ordered?&placement:nullptr);
     auto* result=r97_look::Call(&look,original,out,count,argv,context);
     const auto error=GetLastError();std::uint64_t recordedId{};unsigned hostSlot{};

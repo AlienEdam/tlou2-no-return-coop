@@ -326,3 +326,8 @@ PASS r272 entry jump decoding respects signed displacement and instruction bound
 PASS @VERSION@ plugin status and movement JSON use the release version
 PASS r274 join code round trips and rejects all 11904 substitutions and 10912 adjacent transpositions
 PASS r274 typed and pasted codes use existing endpoint checks and stay out of join status
+PASS r275 encounter INI, capacity, doorway, fractional Hunted clock and boss phases
+PASS r275 signed encounter settings, replay expiry and legacy peer fallback
+PASS r275 two-process signed mixed Assault wave, six slots, six deaths and one wave end
+PASS r275 retail Hunted, boss and encounter reset actions bind on all pinned schemas
+PASS r275 compiled roster, doorway, fractional reinforcement, HP and phase threshold instructions

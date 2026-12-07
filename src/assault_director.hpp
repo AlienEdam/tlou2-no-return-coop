@@ -98,6 +98,8 @@ class Director {
     unsigned request_{},left_{},success_{},sendCursor_{},settleCursor_{};
     std::array<Wave,Limit> waves_{};
     std::array<std::optional<unsigned>,Limit> openingTotals_{};
+    std::array<unsigned,Limit> pendingScaled_{};
+    Members scaledWaves_{};
     std::array<Id,Limit> ids_{},sent_{};
     std::array<Local,Limit> locals_{};
     std::array<Row,256> journal_{};
@@ -116,7 +118,7 @@ class Director {
     }
     void SealIfReady(Wave& w,Id now,bool opening){
         const auto total=openingTotals_[w.ordinal-1];
-        if(w.sealed||!total||w.members.Count()<*total)return;
+        if(w.sealed||!total||pendingScaled_[w.ordinal-1]||(!scaledWaves_.Has(w.ordinal)&&w.members.Count()<*total))return;
         w.phase=Phase::Active;w.sealed=true;Changed(w);
         Note("host",opening?"opening":"late seal after opening",w.ordinal,w,now);
     }
@@ -131,7 +133,7 @@ public:
     void Link(Scope scope,bool host){
         std::lock_guard g(lock_);if(scope==scope_&&host==host_)return;
         ++generation_;scope_=scope;host_=host;map_=seq_=0;request_=left_=success_=sendCursor_=settleCursor_=0;
-        waves_={};openingTotals_={};ids_={};sent_={};locals_={};negotiated_=false;
+        waves_={};openingTotals_={};pendingScaled_={};scaledWaves_={};ids_={};sent_={};locals_={};negotiated_=false;
     }
     void Negotiate(Scope scope){std::lock_guard g(lock_);if(scope&&scope==scope_)negotiated_=true;}
     bool GuestEnabled(Scope scope)const{std::lock_guard g(lock_);return scope&&scope==scope_&&!host_&&negotiated_;}
@@ -141,7 +143,17 @@ public:
         return waves_[request_-1];
     }
     Id Token(Scope scope)const{std::lock_guard g(lock_);return scope&&scope==scope_?generation_:0;}
-    Answer Gate(Scope scope,Id map,Site site,unsigned ordinal,unsigned receivedSlots,Id now,Id token=0){
+    unsigned BeginScaled(Scope scope){
+        std::lock_guard g(lock_);
+        if(!host_||!scope||scope!=scope_||!request_||waves_[request_-1].sealed)return 0;
+        ++pendingScaled_[request_-1];scaledWaves_.Set(request_);return request_;
+    }
+    void EndScaled(Scope scope,unsigned ordinal,Id now){
+        std::lock_guard g(lock_);
+        if(!host_||scope!=scope_||!ordinal||ordinal!=request_||!pendingScaled_[ordinal-1])return;
+        --pendingScaled_[ordinal-1];SealIfReady(waves_[ordinal-1],now,false);
+    }
+    Answer Gate(Scope scope,Id map,Site site,unsigned ordinal,unsigned receivedSlots,Id now,Id token=0,bool scalingLive=false){
         std::lock_guard g(lock_);
         if(token&&token!=generation_){Note(Names[static_cast<unsigned>(site)],"scope retired",ordinal,{},now);return Answer::Consumed;}
         if(host_&&scope&&scope==scope_&&!map&&ordinal&&ordinal<=Limit&&(site==Site::First||site==Site::Next)){
@@ -167,6 +179,7 @@ public:
         if(host_){
             if(start&&!w.serial){w.scope=scope;w.map=map;w.ordinal=ordinal;w.phase=Phase::Requested;
                 request_=ordinal;Changed(w);Note("host","requested",ordinal,w,now);}
+            if(leave&&scalingLive&&scaledWaves_.Has(ordinal)&&(pendingScaled_[ordinal-1]||w.outstanding.Count()))return Answer::Wait;
             if(w.serial&&site==Site::InRecovery)Close(w,Phase::Recovery,now);
             if(w.serial&&site==Site::InSuccess)Close(w,Phase::Complete,now);
             return Answer::Allow;

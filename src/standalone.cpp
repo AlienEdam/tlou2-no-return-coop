@@ -15,6 +15,7 @@
 #include "lib/run-join/encounter-join/join_net.hpp"
 #include "lib/run-join/encounter-join/pins.hpp"
 #include "script_clock.hpp"
+#include "encounter_scaling_channel.hpp"
 #include "frame_cost.hpp"
 #include "host_hang_watchdog.hpp"
 #include "freeze_client.hpp"
@@ -713,7 +714,14 @@ void RecordAssault(assault_waves::Event event){
     assault_waves::journal.Add({{link.hostBoot,link.joinBoot,link.run,link.encounter},place.sub,link.host},event);
 }
 #include "wave_test_events.inl"
+#include "encounter_scaling_events.inl"
 std::uint64_t* __fastcall HudEvent(std::uint64_t* out,std::uint64_t count,const std::uint64_t* argv,void* context){
+    if(count>=1&&count<=7&&out&&argv&&context&&reinterpret_cast<std::uintptr_t>(_ReturnAddress())-gameBase==VmCallSite){
+        const auto saved=GetLastError();std::array<std::uint64_t,7> args{};
+        if(nj::native::ReadBytes(reinterpret_cast<std::uintptr_t>(argv),args.data(),count*8)&&
+           ScalingEvent(out,std::span(args).first(count))){SetLastError(saved);return out;}
+        SetLastError(saved);
+    }
     if((count==2||count==4)&&out&&argv&&context&&reinterpret_cast<std::uintptr_t>(_ReturnAddress())-gameBase==VmCallSite){
         const auto saved=GetLastError();std::array<std::uint64_t,4> args{};
         const bool handled=nj::native::ReadBytes(reinterpret_cast<std::uintptr_t>(argv),args.data(),count*8)&&
@@ -754,7 +762,9 @@ std::uint64_t* __fastcall HudEvent(std::uint64_t* out,std::uint64_t count,const 
                     std::lock_guard guard(wave_test::mutex);wave_test::Begin(scope,supported?wave_test::configured:wave_test::Counts{});
                 }
                 const auto ordinal=args[1]<=director::Limit?static_cast<unsigned>(args[1]):0u;
-                *out=static_cast<unsigned>(director::director.Gate(scope,map,site,ordinal,enemies::waveOrders.Contiguous(scope),GetTickCount64(),args[2]));
+                const auto tick=GetTickCount64();
+                *out=static_cast<unsigned>(director::director.Gate(scope,map,site,ordinal,enemies::waveOrders.Contiguous(scope),tick,args[2],
+                    link.host&&link.Fresh(tick)&&encounter_scaling::effective.At(tick).assault>1));
                 SetLastError(saved);return out;
             }
         }
@@ -1113,6 +1123,8 @@ DWORD WINAPI RunWorker(void* module) {
         tw_player_root_commit::ReadCopyPassOption((folder/L"NoReturnStandalone.ini").c_str());
         player_dodge::bystanderSignedOrder.store(GetPrivateProfileIntW(L"NoReturnStandalone",L"BystanderSignedOrder",1,
             (folder/L"NoReturnStandalone.ini").c_str())!=0);
+        std::ifstream encounterIni(folder/L"NoReturnCoopEncounters.ini",std::ios::binary);
+        encounter_scaling::configured=encounter_scaling::Parse(encounterIni);
         const auto iniPath=folder/L"NoReturnStandalone.ini";
         constexpr std::array types{L"Runner",L"Stalker",L"Clicker",L"Shambler",L"Bloater"};
         for(unsigned i=0;i<types.size();++i){
