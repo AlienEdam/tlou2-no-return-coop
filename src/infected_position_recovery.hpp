@@ -48,6 +48,7 @@ struct BindingHistory {
         return true;
     }
 };
+enum class Origin { Body, EvaluatedRig };
 enum class Decision { NoSource, Protected, Unreadable, Near, Changed, Recovered };
 struct Result {
     Pose before{},host{},after{};
@@ -57,7 +58,7 @@ struct Result {
 };
 template<class Read,class Latest,class Write,class Uptime>
 Result Check(BindingHistory& history,const MotionRead& motion,const nr_enemy::Link& link,const nr_enemy::Key& key,
-             Read read,Latest latest,Write write,Uptime uptime){
+             Read read,Latest latest,Write write,Uptime uptime,Origin origin=Origin::Body){
     Result r{};
     const bool continuing=std::exchange(history.closing,false);
     if(!Supported(key.spawner)||history.key!=key||!history.body||!motion.CurrentInEncounter(link,key,motion.at,MaxAgeMs)||
@@ -80,7 +81,10 @@ Result Check(BindingHistory& history,const MotionRead& motion,const nr_enemy::Li
     const auto now=uptime();
     if(!motion.CurrentInEncounter(link,key,now,MaxAgeMs))return r;
     r.age=motion.sample->age+now-motion.sample->received;
-    const auto destination=stalker?enemy_roots::Approach(r.before,r.host,history.elapsed):r.host;
+    // A leased writer limits displacement from the evaluated rig. Limiting
+    // its endpoint from a parked stock body first would hold it at that body.
+    const bool limitFromBody=stalker&&(!history.leased||origin==Origin::Body);
+    const auto destination=limitFromBody?enemy_roots::Approach(r.before,r.host,history.elapsed):r.host;
     if(write(destination,r.after)){
         r.decision=Decision::Recovered;
         history.closing=stalker&&enemy_roots::Distance(r.after,r.host)>=.01f;

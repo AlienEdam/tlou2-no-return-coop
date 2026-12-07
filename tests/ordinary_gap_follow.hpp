@@ -59,6 +59,82 @@ inline void SameRunnerBoundary(){
     std::cout<<"ordinary runner boundary comparison "<<motion::Distance(first,goal)<<" 1 "<<oldRestarts<<' '<<starts
              <<' '<<largestStep<<' '<<frames<<'\n';
 }
+inline float ParkedNative(const Pose& parked,const Pose& hostPose,standalone::infected_recovery::Origin origin){
+    namespace recovery=standalone::infected_recovery;
+    nr_enemy::Link link{81,82,1,1,1000,true,false,true};
+    nr_enemy::Binding binding{3,4,5,6,7,91,92,4};
+    nr_enemy::View view{};
+    view.key={1,1,1,standalone::stalker_swings::Spawner,binding.id,0};view.peerId=44;
+    recovery::BindingHistory history{};
+    motion::OrdinaryDisplay display;
+    Pose rig=parked;
+    for(unsigned frame=1;frame<=128;++frame){
+        const auto now=link.at=1000+16*frame;
+        history.Observe(view,binding,link,5,frame,now,true);
+        nr_enemy::Sample sample{};
+        sample.sequence=frame;sample.spawner=view.key.spawner;sample.look=binding.look;
+        sample.hostBoot=link.hostBoot;sample.joinBoot=link.joinBoot;sample.run=sample.encounter=1;
+        sample.received=now;sample.capturedUs=16000*frame;sample.poseReady=true;
+        std::copy_n(hostPose.position.begin(),3,sample.pose.position.begin());
+        const auto previous=rig;
+        const auto commit=[&](const Pose& desired,Pose& actual){
+            const auto placed=display.Select(rig,desired,frame,now,false,true);
+            if(!placed)return false;
+            rig=actual=*placed;return true;
+        };
+        const auto result=recovery::Check(history,{sample,now,now},link,view.key,
+            [&](Pose& p){p=parked;return recovery::Action::Chase;},
+            [&](const auto& current){return current.sequence==frame;},commit,[&]{return now;},origin);
+        Check(result.decision==recovery::Decision::Recovered&&motion::Distance(previous,rig)<.651f,
+              "parked-body script callback keeps its one visible movement budget");
+    }
+    return motion::Distance(rig,hostPose);
+}
+inline void ScriptCorrections(){
+    using Origin=standalone::infected_recovery::Origin;
+    const auto compare=[](const Pose& parked,const Pose& hostPose){
+        const auto oldGap=ParkedNative(parked,hostPose,Origin::Body);
+        const auto newGap=ParkedNative(parked,hostPose,Origin::EvaluatedRig);
+        Check(oldGap>1.f&&newGap<=.001f,"using the host endpoint lets a leased stalker leave a parked stock root");
+        return std::pair{oldGap,newGap};
+    };
+    compare(At({42.632023f,2.555877f,-256.846344f}),At({38.789570f,2.555877f,-269.526947f}));
+    wchar_t path[MAX_PATH]{};
+    if(GetEnvironmentVariableW(L"NR_ORDINARY_GAP_SCRIPT",path,MAX_PATH)){
+        std::ifstream input(path);
+        Check(input.is_open(),"archived stalker script placements are readable");
+        std::string session;motion::Clock serial{};unsigned count{};
+        while(input>>session>>serial){
+            Point before{},hostPoint{};
+            for(auto* point:{&before,&hostPoint})
+                for(auto& coord:*point)Check(bool(input>>coord),"complete archived stalker script positions");
+            const auto result=compare(At(before),At(hostPoint));
+            std::cout<<"ordinary parked stalker "<<session<<' '<<serial<<' '<<result.first<<' '<<result.second<<'\n';
+            ++count;
+        }
+        Check(input.eof()&&count,"archived stalker script placements were consumed");
+    }
+    std::puts("PASS r310 leased stalker script recovery converges from the evaluated rig while the native body is parked");
+}
+inline void NearbyArchiveControls(){
+    wchar_t path[MAX_PATH]{};
+    if(!GetEnvironmentVariableW(L"NR_ORDINARY_GAP_NEARBY",path,MAX_PATH))return;
+    std::ifstream input(path);
+    Check(input.is_open(),"archived ordinary control inputs are readable");
+    std::string kind;unsigned frame{},count{};
+    while(input>>kind>>frame){
+        nr_enemy::Sample prior{},current{};
+        Point body{},shown{};
+        for(auto* point:{&prior.pose.position,&current.pose.position,&body,&shown})
+            for(auto& value:*point)Check(bool(input>>value),"complete recorded host and guest positions");
+        motion::GapFollow gap;
+        const auto outside=motion::OutsideHostPair(prior,current,At(body),At(shown));
+        Check(gap.Select(1000,true,outside)==Step::None,"a nearby host pair does not displace the ordinary or native writer");
+        std::cout<<"ordinary nearby control "<<kind<<' '<<frame<<'\n';
+        ++count;
+    }
+    Check(input.eof()&&count,"archived ordinary controls were consumed");
+}
 inline void ArchiveDecisions(){
     wchar_t path[MAX_PATH]{};
     if(!GetEnvironmentVariableW(L"NR_ORDINARY_GAP_EVENTS",path,MAX_PATH))return;
@@ -127,6 +203,8 @@ inline void ArchivePlacements(){
 inline void Run(){
     SourceAndDisplay();
     SameRunnerBoundary();
+    ScriptCorrections();
+    NearbyArchiveControls();
     ArchiveDecisions();
     ArchivePlacements();
     std::puts("PASS r310 corroborated ordinary corrections follow one moving host source through navigation hand-back");

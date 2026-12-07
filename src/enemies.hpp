@@ -670,6 +670,7 @@ struct RootHistory {
         return committed&&word&&actor==map&&admission==ticket&&committedAdmission==word&&
                ordinary_binding::Gate::State(word)==ordinary_binding::Mode::Ready&&ticket.Read()==word;
     }
+    bool FollowingGap(std::uint64_t now)const{return gapFollow.Active(now)&&follow.RecentlyShown(now);}
     bool HeldFor(const ordinary_binding::Ticket& ticket)const{return committed&&ticket==admission&&ticket.Holding();}
     std::uint64_t sharedSince{},lastPhysicalDraw{};bool performerOwned{};
     // A continuous ordinary shared melee action owns native placement for up to ten seconds.
@@ -1352,13 +1353,18 @@ struct PoseAdapter : nr_enemy::Adapter {
             if(leaseBinding){
                 h.display=display;
                 const auto at=GetTickCount64();
-                h.follow.Recovered(actual,at,motion.sample->capturedUs);
-                h.navigation.Recovered(actual,at,motion.sample->capturedUs);
+                // The fallback can run between two ordinary frames on this
+                // binding. Its partial placement must not rewind the owner stream.
+                if(!h.FollowingGap(at)){
+                    h.follow.Recovered(actual,at,motion.sample->capturedUs);
+                    h.navigation.Recovered(actual,at,motion.sample->capturedUs);
+                }
                 h.lastPhysicalDraw=0;
             }
             return true;
         };
-        const auto r=infected_recovery::Check(history,motion,link,view.key,read,current,write,GetTickCount64);
+        const auto origin=leaseBinding?infected_recovery::Origin::EvaluatedRig:infected_recovery::Origin::Body;
+        const auto r=infected_recovery::Check(history,motion,link,view.key,read,current,write,GetTickCount64,origin);
         if(r.decision==infected_recovery::Decision::Protected)++recoveryProtected;
         if(r.decision!=infected_recovery::Decision::Recovered)return;
         lock.reset();

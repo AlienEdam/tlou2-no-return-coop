@@ -211,7 +211,7 @@ inline void PlaceNavigationResult(std::uintptr_t actor,RootPose* primary,RootPos
         auto wanted=h.lastCommitted;
         // An active catch-up has a moving host destination. The previous partial
         // placement is only the fallback when this lease lacks fresh motion.
-        const bool tracking=h.gapFollow.Active(now)&&OrdinaryHostPair(track,map,link,now)&&
+        const bool tracking=h.FollowingGap(now)&&OrdinaryHostPair(track,map,link,now)&&
             h.follow.AcceptsSource(track.current.capturedUs,now,true)&&
             static_cast<std::int32_t>(track.current.capturedUs-h.committedSource)>=0;
         if(tracking)wanted=runner_guest_position::ToPose(track.current.pose);
@@ -271,7 +271,9 @@ inline void PlaceNavigationResult(std::uintptr_t actor,RootPose* primary,RootPos
     const auto stock=*primary;
     if(!commitOrdinary(wanted))return;
     h.Committed(wanted,source);
-    h.navigation=next;h.navigationShared=false;h.follow.Recovered(wanted,commitAt,source);h.lastPhysicalDraw=0;
+    h.navigation=next;h.navigationShared=false;
+    if(!h.FollowingGap(commitAt))h.follow.Recovered(wanted,commitAt,source);
+    h.lastPhysicalDraw=0;
     enemy_animation::Presented(map,commitAt);
     fallback=nullptr;
     ordinary_transition::journal.Root(map,ordinary_transition::Frame(),branch,source,ordinary_transition::Position(wanted.position),
