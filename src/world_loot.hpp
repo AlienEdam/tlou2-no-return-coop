@@ -11,13 +11,13 @@ constexpr Id Domain(const char* name){
     return h;
 }
 struct Enemy {
-    Id spawner{},hostId{};
+    Id spawner{};
     unsigned occurrence{};
-    explicit operator bool() const{return Named(spawner)&&hostId&&occurrence<=UINT16_MAX;}
+    explicit operator bool() const{return Named(spawner)&&occurrence<=UINT16_MAX;}
 };
 inline Key Producer(Enemy enemy,unsigned incarnation){
     if(!enemy||!incarnation)return {};
-    return {MakeAnchor(Kind::Pickup,enemy.spawner,enemy.hostId,0,
+    return {MakeAnchor(Kind::Pickup,Domain("world-loot-producer"),enemy.spawner,0,
                        {float(enemy.occurrence),0,0}),incarnation};
 }
 inline Anchor EnemySlots(Enemy enemy,unsigned generation){
@@ -26,8 +26,8 @@ inline Anchor EnemySlots(Enemy enemy,unsigned generation){
     return MakeAnchor(Kind::Pickup,Domain("world-loot-enemy"),enemy.spawner,0,
                       {float(enemy.occurrence),float(generation>>16),float(generation&0xffff)});
 }
-inline Anchor LooseSlots(Id interaction,const std::array<float,3>& point){
-    return MakeAnchor(Kind::Pickup,Domain("world-loot-runtime"),Named(interaction)?interaction:Dropped,0,point);
+inline Anchor LooseSlots(const std::array<float,3>& point){
+    return MakeAnchor(Kind::Pickup,Domain("world-loot-runtime"),Dropped,0,point);
 }
 inline Anchor ScavengeSpot(const std::array<float,3>& point){
     return MakeAnchor(Kind::Pickup,Domain("world-loot-placement"),Scavenge,0,point);

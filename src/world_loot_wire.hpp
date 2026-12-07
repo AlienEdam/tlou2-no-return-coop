@@ -80,9 +80,12 @@ template<class Send> void SendDue(const encounter_join::Signer& signer,Id now,Id
             const auto& rows=catalog.Rows();
             if(!host){
                 out.push_back({Type::Poll,room,pair,false,rows.size()});
-                for(const auto& key:missingSources){
-                    out.push_back({Type::NeedGeneration,room,pair,false,0,{Type::NeedGeneration,key}});
-                    if(out.size()>=10)break;
+                auto request=missingSources.upper_bound(lastSourceRequest);
+                const auto count=std::min<std::size_t>(8,missingSources.size());
+                for(std::size_t i=0;i<count;++i){
+                    if(request==missingSources.end())request=missingSources.begin();
+                    lastSourceRequest=*request++;
+                    out.push_back({Type::NeedGeneration,room,pair,false,0,{Type::NeedGeneration,lastSourceRequest}});
                 }
             }
             else for(auto i=catalog.Acked();i<std::min(rows.size(),catalog.Acked()+8);++i)

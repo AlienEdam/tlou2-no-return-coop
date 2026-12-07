@@ -986,12 +986,21 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
        !Hook(enemy_shots::EmitSite.rva,&enemy_shots::Emit,enemy_shots::stockEmit)||!player_throw_arrow::Install(base)||
        !player_throw_mine::Install(base)||!player_shot_surface::Install(base)||
        !breakables::native::Install(base))return start_report::Refused(__LINE__);
-    world_resources::native::enemyLookup=[](std::uint64_t id,unsigned& generation)->world_resources::loot::Enemy{
-        const auto row=enemies::FindLocal(id);
-        const auto link=enemies::CurrentLink();
-        if(!row.key||row.key.id!=id||row.key.run!=link.run||row.key.encounter!=link.encounter)return {};
-        generation=row.observedHostGeneration;
-        return {row.key.spawner,link.host?id:row.peerId,row.key.occurrence};
+    world_resources::native::enemyLookup=[](std::uint64_t id,world_resources::loot::Enemy& enemy){
+        nr_enemy::View row;
+        if(!enemies::book.TryLocal(id,row))return false;
+        if(row.key&&row.key.id==id&&row.key.run==world_resources::book.World().start)
+            enemy={row.key.spawner,row.key.occurrence};
+        return true;
+    };
+    world_resources::native::generationLookup=[](std::uint64_t spawner,unsigned occurrence,std::uint64_t& hostId)->unsigned{
+        for(unsigned i=0;i<encounter_join::MaxEnemies;++i){
+            const auto row=enemies::book.TryTrialAt(i);
+            if(row.key&&row.key.run==world_resources::book.World().start&&row.key.spawner==spawner&&row.key.occurrence==occurrence){
+                hostId=row.key.id;return row.observedHostGeneration;
+            }
+        }
+        return 0;
     };
     if(!world_resources::native::Install(base,player_throw_mine::stockPickup,player_throw_mine::stockRetire))
         return start_report::Refused(__LINE__);

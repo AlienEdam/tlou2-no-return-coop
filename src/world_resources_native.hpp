@@ -28,11 +28,11 @@ struct Provenance {
     Family family{};
     Id interaction{},ownerId{};
     Body owner{};
-    Key box{},producer{},shared{};
+    Key box{},producer{},shared{},fallback{};
     loot::Enemy enemy{};
     unsigned slot{};
     Anchor authored{};
-    bool replica{};
+    bool replica{},unregistered{};
 };
 struct Birth {
     Body body{};
@@ -44,7 +44,7 @@ struct Birth {
     loot::Contents contents{};
     native_join::Body pose{};
 };
-struct Binding {Body body{};Key key{},legacy{};Provenance origin{};loot::Contents contents{};};
+struct Binding {Body body{};Key key{},legacy{};Provenance origin{};loot::Contents contents{};native_join::Body pose{};};
 struct Input {
     Body actor{};
     bool withMode{};
@@ -130,9 +130,10 @@ inline void Bind(const Birth& b){
         if(prior!=byKey.end()&&prior->second==old->second.body)byKey.erase(prior);
     }
     Key key=b.origin.replica?b.origin.shared:Key{b.anchor,++occurrences[b.anchor]};
-    Binding binding{b.body,key,key,b.origin,b.contents};
+    Binding binding{b.body,key,key,b.origin,b.contents,b.pose};
     SelectKey(binding);
     byHandle[b.body.entry]=binding;
+    if(b.origin.replica)replicas.push_back(b.body);
     if(binding.key.Valid()){
         byKey[binding.key]=b.body;
         if(book.Done(binding.key))toApply.insert(binding.key);
@@ -160,7 +161,7 @@ inline Ptr AfterInit(InitFn stock,Source source,Ptr p,Ptr out,Ptr args){
         birth.body=ident::BodyOf(p);
         if(birth.body){
             if(!birth.located)Locate(birth);
-            CaptureContents(p,birth);
+            if(source==Source::Data)CaptureContents(p,birth);
             std::lock_guard lock(mutex);
             if(activeRoom&&birth.origin.family==Family::Enemy)PrepareKey(birth);
             newborn.push_back(birth);
@@ -329,6 +330,7 @@ inline bool Apply(Binding target){
 }
 inline void Frame(Id now){
     Discover();
+    CleanupReplicas();
     ReconcileLoot(now);
     std::vector<Press> grants;
     std::vector<Binding> work;

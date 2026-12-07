@@ -125,17 +125,17 @@ public:
     const std::vector<Key>& History() const{return history_;}
     // Keep one reservation even when an old guest claims the host's original
     // item-and-position key. Both receipt spellings remain readable on rejoin.
-    bool Alias(const Key& oldKey,const Key& shared){
-        if(!host_||!oldKey.Valid()||!shared.Valid())return false;
-        if(oldKey==shared)return true;
-        if(auto it=aliases_.find(oldKey);it!=aliases_.end())return it->second==shared;
-        if(legacy_.contains(shared))return false;
-        if(held_.contains(oldKey)&&held_.contains(shared))return false;
-        aliases_[oldKey]=shared;legacy_[shared]=oldKey;
+    bool Alias(const Key& oldKey,const Key& canonicalKey){
+        if(!host_||!oldKey.Valid()||!canonicalKey.Valid())return false;
+        if(oldKey==canonicalKey)return true;
+        if(auto it=aliases_.find(oldKey);it!=aliases_.end())return it->second==canonicalKey;
+        if(legacy_.contains(canonicalKey))return false;
+        if(held_.contains(oldKey)&&held_.contains(canonicalKey))return false;
+        aliases_[oldKey]=canonicalKey;legacy_[canonicalKey]=oldKey;
         if(auto hold=held_.extract(oldKey);!hold.empty()){
-            hold.key()=shared;held_.insert(std::move(hold));
+            hold.key()=canonicalKey;held_.insert(std::move(hold));
         }
-        if(Done(oldKey)||Done(shared))Record(shared);
+        if(Done(oldKey)||Done(canonicalKey))Record(canonicalKey);
         return true;
     }
     void Link(Room room,Pair pair,bool host,bool capable,bool connected){
@@ -165,10 +165,10 @@ public:
     }
     bool Finish(const Key& key,Id ticket,bool retired){
         if(host_){
-            const auto shared=Primary(key);
-            auto held=held_.find(shared);
+            const auto canonicalKey=Primary(key);
+            auto held=held_.find(canonicalKey);
             if(ticket||held==held_.end()||held->second!=Hold{})return false;
-            if(retired)Record(shared);else held_.erase(held);
+            if(retired)Record(canonicalKey);else held_.erase(held);
         }else{
             auto pending=pending_.find(key);
             if(pending==pending_.end()||pending->second!=ticket)return false;

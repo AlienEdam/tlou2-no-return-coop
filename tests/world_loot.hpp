@@ -12,7 +12,7 @@ using Ptr=n::Ptr;
 using Object=f::Object;
 constexpr l::Contents hostRoll{774,0,11,4,2},guestRoll{775,0,0,1,0};
 constexpr native_join::Body placement{{3,0,1,1,0,0,0,1}};
-constexpr l::Enemy enemy{271,5001,2};
+constexpr l::Enemy enemy{271,2};
 inline Id tick{};
 inline void Frame(){n::Frame(tick+=200);}
 inline void Link(bool host,w::Pair peers=f::peers){
@@ -21,7 +21,8 @@ inline void Link(bool host,w::Pair peers=f::peers){
     l::Receive(f::Signer(),l::Encode(f::Signer(),{l::Type::Offer,{},peers,!host}));
 }
 struct Args {
-    n::SpawnArgs frame{};n::ItemInfo info{};native_join::Body pose{placement};
+    n::ItemInfo info{};n::SpawnArgs frame{};native_join::Body pose{placement};
+    std::array<std::byte,8> trailing{};
     Args(l::Contents c,Id interaction,Id owner=0){
         n::At(frame,0x28,At(info.bytes));n::At(frame,0x20,reinterpret_cast<Ptr>(&pose));
         n::At(info,0,l::Domain("ItemPickupSpawnInfo"));n::At(info,0x18,interaction);
@@ -63,8 +64,9 @@ inline void __fastcall Open(Ptr p,const void*,Id action,bool){
         Set(p,0x730,w::book.Host()?4:1);Set(p,0x734,std::uint8_t{1});
     }
 }
-inline l::Enemy Enemy(Id id,unsigned& generation){
-    generation=w::book.Host()?37u:0u;return id==5001||id==8009?enemy:l::Enemy{};
+inline bool Enemy(Id id,l::Enemy& out){
+    if(id==5001||id==8009)out=enemy;
+    return true;
 }
 inline std::vector<Object*> drops;
 inline Ptr __fastcall Drop(Ptr owner){
@@ -170,6 +172,40 @@ inline void Native(){
     Exchange(host,late);
     Need(!spawns&&!awards&&retires==1&&w::book.Done(worldKey)&&w::book.Done(dropKey),
          "late join replays completed world and enemy takes without respawn or inventory");
+    Link(false,late);
+    Object delayed(501,21,0);Set(delayed.p(),0x150,Ptr{});
+    n::spawnChosen=[](const l::Entry&)->Id{++spawns;return 501;};
+    spawns=retires=0;
+    Publish({{l::Type::World,worldKey,hostRoll,placement}},0,late);Frame();
+    Need(spawns==1&&InitObject(delayed,guestRoll,l::Scavenge),"a delayed initializer accepts the allocated stock process ID");
+    Frame();
+    Need(n::Lookup(n::ident::BodyOf(delayed.p())).key==worldKey&&fixture::Get<Id>(delayed.p(),0x640)==hostRoll.item,
+         "a deferred initializer uses the signed world choice after the spawn call returns");
+    w::Link({}, {},true,false,false,true);Frame();Frame();
+    Need(retires==1,"encounter exit retires the live deferred pickup once through the stock path");
+    Link(true);
+    const auto previousGeneration=n::generationLookup;
+    n::generationLookup=[](Id spawner,unsigned occurrence,Id& hostId)->unsigned{
+        if(spawner!=enemy.spawner||occurrence!=enemy.occurrence)return 0;
+        hostId=5001;return 37;
+    };
+    const auto source=l::Producer(enemy,1);
+    const auto request=l::Encode(f::Signer(),{l::Type::NeedGeneration,f::room,f::peers,false,0,{l::Type::NeedGeneration,source}});
+    Need(l::Receive(f::Signer(),request),"a guest with an extra drop can ask for its source generation");
+    Frame();
+    const auto* generation=l::catalog.Find(l::Type::Generation,source);
+    Need(generation&&generation->generation==37&&l::catalog.Rows().size()==1,
+         "a host with zero local drops answers from its enemy occurrence without creating a pickup");
+    n::generationLookup=previousGeneration;
+    Link(false);
+    Object emptyBox(601,32,0,true,81);
+    n::Born(emptyBox.p(),n::Source::Container);Frame();
+    w::Ledger emptyHost;emptyHost.Link(f::room,f::peers,true,true,true);
+    n::Opening(emptyBox.p(),seats.data(),n::openSymbol,false);
+    Publish({{l::Type::Box,boxKey,{}}});
+    opens=0;Exchange(emptyHost);
+    Need(opens==1&&n::Opened(emptyBox.p())&&!fixture::Get<Id>(emptyBox.p(),0x720),
+         "the guest stock container restores an empty host roll");
     w::Link({}, {},true,false,false,true);Frame();
     n::stockData=previousData;n::stockPose=previousPose;n::stockPickup=previousPickup;n::stockRetire=previousRetire;
     n::stockOpen=previousOpen;n::stockDrop=previousDrop;n::spawnChosen=previousSpawn;n::enemyLookup=previousLookup;
@@ -187,9 +223,9 @@ inline void Protocol(){
     Need(l::EnemySlots(enemy,37)!=l::EnemySlots(enemy,38),"reused enemy occurrence with a new generation is disjoint");
     guest.Link(f::room,{f::peers.host,7004},false,true);Need(!guest.Enabled()&&guest.Rows().empty(),"legacy or new peer starts with fresh negotiation");
     w::Ledger host;host.Link(f::room,f::peers,true,true,true);
-    const auto legacy=f::Pickup(771);const w::Key shared{l::EnemySlots(enemy,37),1};
-    Need(host.Begin(legacy).action==w::Decision::Collect&&host.Alias(legacy,shared)&&
-         host.Begin(shared).action==w::Decision::Refuse&&host.Finish(legacy,0,true)&&host.Done(legacy)&&host.Done(shared),
+    const auto legacy=f::Pickup(771);const w::Key canonicalKey{l::EnemySlots(enemy,37),1};
+    Need(host.Begin(legacy).action==w::Decision::Collect&&host.Alias(legacy,canonicalKey)&&
+         host.Begin(canonicalKey).action==w::Decision::Refuse&&host.Finish(legacy,0,true)&&host.Done(legacy)&&host.Done(canonicalKey),
          "a pre-negotiation legacy reservation and a source-slot claim elect one winner");
 }
 inline void Run(){

@@ -49,6 +49,7 @@ inline Ledger book;
 namespace loot {
 inline Catalog catalog;
 inline std::set<Key> requestedSources,missingSources;
+inline Key lastSourceRequest;
 }
 inline std::mutex mutex;
 inline bool activeRoom{};
@@ -62,7 +63,7 @@ inline void Link(Room room,Pair pair,bool host,bool capable,bool connected,bool 
     else if(previous.Signs(room)){room=previous;connected=false;}
     if(!pair)pair=book.Peers();
     if((previous!=room&&!room.Signs(previous))||pair!=book.Peers()||host!=book.Host()){
-        loot::requestedSources.clear();loot::missingSources.clear();
+        loot::requestedSources.clear();loot::missingSources.clear();loot::lastSourceRequest={};
     }
     book.Link(room,pair,host,capable,connected&&activeRoom);
     loot::catalog.Link(room,pair,host,lootLinked);

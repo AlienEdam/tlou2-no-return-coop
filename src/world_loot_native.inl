@@ -2,9 +2,11 @@
 inline void Align();
 inline void Discover(Ptr pressed);
 using DropFn=Ptr(__fastcall*)(Ptr);
-using EnemyLookup=loot::Enemy(*)(Id,unsigned&);
+using EnemyLookup=bool(*)(Id,loot::Enemy&);
+using GenerationLookup=unsigned(*)(Id,unsigned,Id&);
 inline DropFn stockDrop{},stockEquipment{},stockWeapon{};
 inline EnemyLookup enemyLookup{};
+inline GenerationLookup generationLookup{};
 inline thread_local Body dropping{};
 struct ContainerScope {Body body{};Key key{};};
 inline thread_local ContainerScope opening{};
@@ -36,6 +38,7 @@ inline std::map<std::pair<Id,unsigned>,unsigned> dropSlots;
 inline std::set<Key> worldWork;
 inline std::map<Id,Key> spawnedIds;
 inline std::set<Key> spawningKeys;
+inline std::vector<Body> replicas,oldReplicas;
 inline std::set<std::pair<Ptr,unsigned>> retiredLoot;
 inline std::size_t lootCursor{};
 inline bool modernBound{},rebindLoot{};
@@ -43,6 +46,7 @@ inline Id nextLootFrame{};
 inline void ResetLoot(){
     slotCounts.clear();incarnations.clear();dropSlots.clear();worldWork.clear();
     spawnedIds.clear();spawningKeys.clear();retiredLoot.clear();
+    oldReplicas.insert(oldReplicas.end(),replicas.begin(),replicas.end());replicas.clear();
     lootCursor=0;modernBound=false;rebindLoot=true;nextLootFrame=0;
 }
 inline Key ProducerLife(loot::Enemy enemy,Id localId,unsigned generation){
@@ -55,8 +59,9 @@ inline Key ProducerLife(loot::Enemy enemy,Id localId,unsigned generation){
 }
 inline void ResolveProducer(Provenance& src){
     if(!src.owner||!enemyLookup||src.producer.Valid())return;
-    unsigned unused{};
-    const auto enemy=enemyLookup(src.owner.id,unused);
+    loot::Enemy enemy;
+    if(!enemyLookup(src.owner.id,enemy))return;
+    src.unregistered=!enemy;
     if(!enemy)return;
     src.enemy=enemy;src.producer=ProducerLife(enemy,src.owner.id,src.owner.generation);
     if(book.Host())loot::catalog.Publish({loot::Type::Generation,src.producer,{}, {},src.owner.generation});
@@ -138,13 +143,18 @@ inline void PrepareKey(Birth& b){
     if(s.shared.Valid())return;
     if(s.family==Family::Child){s.shared=loot::ContainerChild(s.box);return;}
     if(s.family==Family::Enemy){
-        if(!s.slot)s.slot=++dropSlots[{s.owner.id,s.owner.generation}];
+        if(!s.slot){
+            s.slot=++dropSlots[{s.owner.id,s.owner.generation}];
+            // Retain the birth point even if the roster is busy during initialization.
+            const auto spot=MakeAnchor(Kind::Pickup,loot::Domain("world-loot-unmapped-enemy"),loot::Dropped,0,BirthPoint(b));
+            if(spot.Valid())s.fallback={spot,++slotCounts[spot]};
+        }
         ResolveProducer(s);return;
     }
     Anchor anchor;
     if(s.family==Family::World)anchor=s.authored.Valid()?s.authored:(b.anchor.spawner?b.anchor:loot::ScavengeSpot(BirthPoint(b)));
     else{
-        anchor=loot::LooseSlots(s.interaction,BirthPoint(b));
+        anchor=loot::LooseSlots(BirthPoint(b));
         if(s.ownerId){
             for(unsigned seat=0;seat<2;++seat){
                 const auto player=ident::BodyOf(native_join::native::Player(seat));
@@ -160,6 +170,7 @@ inline void PrepareKey(Birth& b){
 inline Key SharedKey(Provenance& s){
     if(s.family!=Family::Enemy)return s.shared;
     ResolveProducer(s);
+    if(s.unregistered&&!s.producer.Valid())return s.fallback;
     const auto* row=loot::catalog.Find(loot::Type::Generation,s.producer);
     if(!row){
         if(!book.Host()&&s.producer.Valid()&&loot::catalog.Enabled())loot::missingSources.insert(s.producer);
@@ -169,14 +180,17 @@ inline Key SharedKey(Provenance& s){
 }
 inline void SelectKey(Binding& b){
     if(b.origin.family==Family::Unknown)return;
-    const auto shared=SharedKey(b.origin);
-    if(book.Host()&&shared.Valid())book.Alias(b.legacy,shared);
-    b.key=loot::catalog.Enabled()?shared:b.legacy;
+    const auto canonicalKey=SharedKey(b.origin);
+    if(book.Host()&&canonicalKey.Valid()&&!book.Alias(b.legacy,canonicalKey)){b.key={};return;}
+    b.key=loot::catalog.Enabled()?canonicalKey:b.legacy;
+}
+inline bool SameWorldItem(const Binding& b,const loot::Entry& e){
+    return b.contents==e.contents&&b.pose.v==e.pose.v;
 }
 inline bool LootReady(const Binding& b){
     if(!loot::catalog.Enabled()||book.Host()||b.origin.family!=Family::World)return true;
     const auto* chosen=loot::catalog.Find(loot::Type::World,b.key);
-    return chosen&&chosen->contents==b.contents&&book.History().size()>=loot::catalog.ReceiptFloor();
+    return chosen&&SameWorldItem(b,*chosen)&&book.History().size()>=loot::catalog.ReceiptFloor();
 }
 
 inline void SaveBox(Ptr p,const Key& key){
@@ -211,6 +225,11 @@ inline void RetireLoot(Body body){
     const auto p=ident::Resolve(body);if(!p)return;
     {std::lock_guard lock(mutex);if(!retiredLoot.emplace(body.entry,body.generation).second)return;}
     stockRetire(p);
+}
+inline void CleanupReplicas(){
+    std::vector<Body> gone;
+    {std::lock_guard lock(mutex);gone.swap(oldReplicas);}
+    for(auto body:gone)if(auto p=ident::Resolve(body))stockRetire(p);
 }
 inline bool OpenShared(const Binding& target,Ptr p,const void* emptyActor){
     std::optional<loot::Contents> saved;
@@ -263,8 +282,13 @@ inline Ptr InitWorld(InitFn stock,Birth& b,Ptr p,Ptr out,Ptr args){
     std::optional<loot::Contents> choice;
     {
         std::lock_guard lock(mutex);Align();
-        if(materializing){
-            b.origin.family=Family::World;b.origin.shared=materializing->key;b.origin.replica=true;choice=materializing->contents;
+        Id localId=b.body.id;if(!localId)ident::Read(p+0xc0,localId);
+        const auto allocated=spawnedIds.find(localId);
+        const auto* replay=materializing;
+        if(!replay&&allocated!=spawnedIds.end())replay=loot::catalog.Find(loot::Type::World,allocated->second);
+        if(replay){
+            if(!activeRoom||book.Done(replay->key))return NoWorldItem(out);
+            b.origin.family=Family::World;b.origin.shared=replay->key;b.origin.replica=true;choice=replay->contents;
         }else if(activeRoom){
             Classify(b);
             if(b.origin.family==Family::World&&(b.origin.authored.Valid()||b.anchor.spawner||native_join::ValidBody(b.pose))){
@@ -273,7 +297,7 @@ inline Ptr InitWorld(InitFn stock,Birth& b,Ptr p,Ptr out,Ptr args){
                     auto key=b.origin.shared;
                     const auto* row=loot::catalog.Find(loot::Type::World,key);
                     auto body=byKey.find(key);
-                    if(!row||book.History().size()<loot::catalog.ReceiptFloor()||book.Done(key)||spawningKeys.contains(key)||
+                    if(!row||row->pose.v!=b.pose.v||book.History().size()<loot::catalog.ReceiptFloor()||book.Done(key)||spawningKeys.contains(key)||
                        (body!=byKey.end()&&ident::Resolve(body->second)))return NoWorldItem(out);
                     choice=row->contents;
                 }
@@ -304,10 +328,15 @@ inline Id Materialize(const loot::Entry& e){
 inline void AnswerSources(){
     for(auto it=loot::requestedSources.begin();it!=loot::requestedSources.end();){
         const auto key=*it;
-        if(!loot::catalog.Find(loot::Type::Generation,key)&&enemyLookup){
-            unsigned gen{};const auto owner=enemyLookup(key.anchor.spawner,gen);
-            if(owner&&gen&&loot::Producer(owner,key.occurrence)==key)
-                loot::catalog.Publish({loot::Type::Generation,ProducerLife(owner,owner.hostId,gen),{}, {},gen});
+        if(!loot::catalog.Find(loot::Type::Generation,key)&&generationLookup){
+            const auto occurrence=std::bit_cast<float>(key.anchor.position[0]);
+            Id hostId{};
+            if(occurrence>=0&&occurrence<=UINT16_MAX&&occurrence==std::floor(occurrence)){
+                const loot::Enemy owner{key.anchor.spawner,static_cast<unsigned>(occurrence)};
+                const auto gen=generationLookup(owner.spawner,owner.occurrence,hostId);
+                if(gen&&hostId&&loot::Producer(owner,key.occurrence)==key)
+                    loot::catalog.Publish({loot::Type::Generation,ProducerLife(owner,hostId,gen),{}, {},gen});
+            }
         }
         if(loot::catalog.Find(loot::Type::Generation,key))it=loot::requestedSources.erase(it);
         else ++it;
@@ -335,7 +364,8 @@ inline void ReconcileLoot(Id now){
             for(auto& [handle,b]:byHandle){
                 SelectKey(b);
                 if(!b.key.Valid()){rebindLoot=true;continue;}
-                byKey[b.key]=b.body;
+                if(auto it=byKey.find(b.key);it==byKey.end()||!ident::Resolve(it->second)||ident::Resolve(b.body))
+                    byKey[b.key]=b.body;
                 if(book.Done(b.key))toApply.insert(b.key);
                 if(!book.Host()&&b.origin.family==Family::World)worldWork.insert(b.key);
             }
@@ -349,7 +379,7 @@ inline void ReconcileLoot(Id now){
                 auto found=byHandle.find(local->second.entry);
                 if(found!=byHandle.end()&&found->second.body==local->second)b=&found->second;
             }
-            if(book.Done(key)||(choice&&b&&b->contents==choice->contents)){it=worldWork.erase(it);continue;}
+            if(book.Done(key)||(choice&&b&&SameWorldItem(*b,*choice))){it=worldWork.erase(it);continue;}
             if(b)replacements.emplace_back(key,b->body);
             else if(choice&&!spawningKeys.contains(key)&&create.size()<4)create.push_back(*choice);
             if(!choice&&!b)it=worldWork.erase(it);else ++it;
