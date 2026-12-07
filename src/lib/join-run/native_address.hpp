@@ -16,8 +16,8 @@ inline constexpr const char* PageName="menu/message-box-yes-no";
 // The 33pct resource is a real Menu2::TextField. The similarly named
 // textfield-default is only a Menu2::Component and has no keyboard editor.
 inline constexpr const char* FieldResource="menu/components/textfield-33pct";
-inline constexpr const char* Intro="Enter the host's IPv4 address.<br><br><br><br>";
-inline constexpr const char* Invalid="Enter a valid host IPv4 address and optional port.<br><br><br><br>";
+inline constexpr const char* Intro="Enter the host's join code or IPv4 address.<br><br><br><br>";
+inline constexpr const char* Invalid="That join code isn't valid. Check it for typos.<br><br><br><br>";
 struct Weak {
     std::uintptr_t slot{};std::uint32_t generation{},pad{};
     std::uintptr_t Get()const {
@@ -324,7 +324,7 @@ inline int __fastcall FieldUpdateHook(std::uintptr_t field) {
     const bool chord=prompt.shortcuts.Dispatch(shared.frames.load(),allowed,control,clipboard.window&&native::FocusedWidget()==field,input,clipboard);
     const bool edit=address_keyboard::EditingKey(edges,control,shift);
     if(click&&!edit&&!IndependentButton())return 1;
-    address_keyboard::Filter(state,control&&!chord,shift);
+    address_keyboard::Filter(state,control,shift,chord);
     if(prompt.copyCode){
         for(const auto offset:{8u,0x28u}){
             auto keys=address_keyboard::Read(state,offset);

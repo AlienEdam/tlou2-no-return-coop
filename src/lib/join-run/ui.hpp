@@ -489,9 +489,8 @@ inline void __fastcall MessageHook(void* page,const void* message) {
     if(id==menu::CopyButton) {
         if(modal.page||!shared.ready||!shared.menuHooks||native::CurrentScene()!=Scene::Menu)return;
         const auto snapshot=internet::Current();
-        auto text=snapshot.Message();
-        if(!snapshot.field.empty()&&!native_address::Clipboard{native_address::GameWindow()}.Copy(snapshot.field)&&snapshot.state==internet::State::Ready)
-            text="Select the join code and press Ctrl+C to copy it.";
+        const bool copied=!snapshot.field.empty()&&native_address::Clipboard{native_address::GameWindow()}.Copy(snapshot.field);
+        const auto text=snapshot.Message(copied);
         copyMessage.store(std::make_shared<const std::string>(text+"<br><br><br><br>"));
         if(!OpenAddress(0,0,snapshot.field.c_str(),true))++shared.menuFaults;
         return;

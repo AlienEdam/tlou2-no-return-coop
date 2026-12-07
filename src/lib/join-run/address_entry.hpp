@@ -1,13 +1,16 @@
 #pragma once
 #include "../combined/join_window.hpp"
+#include "address_editor.hpp"
+#include "join_code.hpp"
 
 namespace native_join::address_entry {
-inline bool Parse(std::wstring text,std::uint16_t defaultPort,join_flow::Endpoint& target) {
-    if(text.empty()||text.size()>64||!defaultPort||defaultPort>65533)return false;
+inline bool Parse(const std::wstring& text,std::uint16_t defaultPort,join_flow::Endpoint& target) {
+    if(text.empty()||text.size()>address_editor::MaxLength||!defaultPort||defaultPort>65533)return false;
     const auto colon=text.find(L':');
     if(text.find(L'\0')!=std::wstring::npos||(colon!=std::wstring::npos&&text.find_first_not_of(L" \t",colon+1)==std::wstring::npos))return false;
     join_flow::Endpoint candidate{};
-    if(!join_flow::ParseHost(std::move(text),defaultPort,candidate,join_flow::PeerScope::DirectUnicast))return false;
+    if(!join_flow::ParseHost(text,defaultPort,candidate,join_flow::PeerScope::DirectUnicast) &&
+       (!join_code::Decode(text,candidate.ip,candidate.port)||!candidate.JoinTarget()))return false;
     target=candidate;return true;
 }
 enum class Outcome {Editing,Accepted,Cancelled,Failed};

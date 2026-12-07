@@ -93,7 +93,7 @@ inline std::optional<std::string> ClipboardText(std::wstring_view raw){
     if(raw.size()>MaxLength)return {};
     std::string text;
     for(const auto ch:raw){
-        if((ch<L'0'||ch>L'9')&&ch!=L'.'&&ch!=L':')return {};
+        if(!address_keyboard::TextCharacter(ch))return {};
         text.push_back(static_cast<char>(ch));
     }
     return text;

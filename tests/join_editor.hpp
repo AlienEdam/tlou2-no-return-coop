@@ -125,9 +125,9 @@ inline void EditingAndClipboard(){
     }
     clipboard.readable=false;dispatch(30,Keys({'v'}));
     Require(field.Text()==before&&field.Cursor()==caret,"busy clipboard leaves the field editable");
-    clipboard.readable=true;clipboard.value=L"198.105.100.222:65533";dispatch(31,Keys({'a','v'}));
+    clipboard.readable=true;clipboard.value=L"192.168.100.222:65533";dispatch(31,Keys({'a','v'}));
     field.Type(L'7');
-    Require(field.Text()=="198.105.100.222:65533"&&field.Text().size()==editor::MaxLength,"manual length limit fits full IPv4 and port");
+    Require(field.Text()=="192.168.100.222:65533"&&field.Text().size()==editor::MaxLength,"manual length limit fits full IPv4 and port");
     clipboard.value=L"8";dispatch(32,Keys({'v'}));Require(field.Text().size()==editor::MaxLength,"paste cannot exceed the length limit");
     clipboard.value=L"999.4.4.4";dispatch(33,Keys({'a','v'}));native_join::address_entry::Attempt attempt;
     attempt.ticket=5;attempt.port=34100;
@@ -136,7 +136,7 @@ inline void EditingAndClipboard(){
     auto raw=Keys({0x80,0x89,0x8e,';',0x9c,0xb3,'c','v'});
     auto filtered=keys::FilterKeys(raw,false,true);
     Require(keys::Has(filtered,'0')&&keys::Has(filtered,'9')&&keys::Has(filtered,'.')&&keys::Has(filtered,':')&&
-        !keys::Has(filtered,'c')&&!keys::Has(filtered,'v')&&!keys::Has(keys::FilterKeys(raw,false,false),';')&&
+        keys::Has(filtered,'c')&&keys::Has(filtered,'v')&&!keys::Has(keys::FilterKeys(raw,false,false),';')&&
         keys::Has(filtered,0x9c)&&keys::Has(filtered,0xb3)&&!keys::EditingKey(Keys({0x9c,0xb3}),false),
         "keypad digits, decimal, shifted colon, Escape and menu navigation");
     keys::State input{};editor::OfferedKeys offered;

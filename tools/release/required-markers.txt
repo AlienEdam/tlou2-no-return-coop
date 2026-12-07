@@ -324,3 +324,5 @@ PASS r272 ordinary startup accepts the pre-existing stow hook and audits every r
 PASS r272 practice startup attributes the late stow hook and preserves all installed hooks
 PASS r272 entry jump decoding respects signed displacement and instruction boundaries
 PASS @VERSION@ plugin status and movement JSON use the release version
+PASS r274 join code round trips and rejects all 11904 substitutions and 10912 adjacent transpositions
+PASS r274 typed and pasted codes use existing endpoint checks and stay out of join status

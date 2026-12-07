@@ -7,5 +7,8 @@ int main(int argc,char** argv) {
     struct Cleanup{~Cleanup(){WSACleanup();}} cleanup;
     native_join::internet::Gateway gateway({0x7f000001,0x7f000001},0x7f000001,static_cast<unsigned short>(port));
     native_join::internet::Mapping map(gateway,28771,true);
-    return map.Tick(1,true)&&map.Get().field=="203.0.113.101:28773"?0:4;
+    if(!map.Tick(1,true))return 4;
+    const auto& field=map.Get().field;
+    std::uint32_t ip{};std::uint16_t base{};
+    return native_join::join_code::Decode(std::wstring(field.begin(),field.end()),ip,base)&&ip==0xcb007165&&base==28773?0:4;
 }
