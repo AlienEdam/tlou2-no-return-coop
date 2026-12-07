@@ -154,12 +154,18 @@ inline void PlaceNavigationResult(std::uintptr_t actor,RootPose* primary,RootPos
     h.Select(track,map,now);
     const auto link=channel.Raw();
     const auto wire=channel.IncomingFor(map.spawner,map.occurrence);
-    if(!PerformerAllows(track,map)){fallback="local performer owns navigation or is unreadable";return;}
+    const auto canNavigate=[&]{
+        h.navigationCheck=GetTickCount64();h.navigationFrame=ordinary_transition::Frame();
+        h.navigationPerformer=OrdinaryPerformer(track,map);
+        if(h.navigationPerformer==ClickerPerformer::Committed)h.performerOwned=true;
+        return MayPresentOrdinary(track.ordinaryInfected,h.navigationPerformer);
+    };
+    if(!canNavigate()){fallback="local performer owns navigation or is unreadable";return;}
     if(track.admission.gate&&!track.admission.Read()){fallback="navigation admission expired";return;}
     if(track.admission.Holding()){
         if(!h.HeldFor(track.admission)||!link.Fresh(now)||link.host||link.run!=track.key.run||link.encounter!=track.key.encounter||
            r97_melee::Owns(map.scope,map.id,now)||paired_melee::channel.Protect(map,now)||h.Physical(track,map,now).attached||
-           !LiveHeldBody(map,track.binding,track.admission)||!PerformerAllows(track,map))return;
+           !LiveHeldBody(map,track.binding,track.admission)||!canNavigate())return;
         const auto stock=ordinary_transition::Position(primary->position);
         if(!CommitHeldNavigation(h,track.admission,primary,secondary,actor))return;
         const bool currentWire=wire&&runner_guest_position::ScopedSource(*wire,link,track.key,now,150)&&
@@ -184,7 +190,7 @@ inline void PlaceNavigationResult(std::uintptr_t actor,RootPose* primary,RootPos
         if(action==Action::Engaged||action==Action::Unreadable||!worldActive||scopeVersion!=map.scope||
            !native_join::shared.actorAllowed||!enemy_animation::GuestControls(map,track.binding)||
            enemy_death::retail::ReadBound(enemy_animation::game,actor,map.id,map.generation)!=enemy_death::Life::Alive||
-           track.admission.Read()!=admission||!PerformerAllows(track,map))return false;
+           track.admission.Read()!=admission||!canNavigate())return false;
         const auto stock=ordinary_transition::Position(primary->position);
         CommitNavigation(primary,secondary,actor,h.lastCommitted);
         fallback=nullptr;
@@ -236,7 +242,7 @@ inline void PlaceNavigationResult(std::uintptr_t actor,RootPose* primary,RootPos
     if(!link.Same(currentLink)||!runner_guest_position::ScopedSource(*wire,currentLink,track.key,commitAt,150)||
        !worldActive||!native_join::shared.actorAllowed||!enemy_animation::GuestControls(map,track.binding)||
        enemy_death::retail::ReadBound(enemy_animation::game,actor,map.id,map.generation)!=enemy_death::Life::Alive)return;
-    if((track.admission.gate&&track.admission.Read()!=admission)||!PerformerAllows(track,map))return;
+    if((track.admission.gate&&track.admission.Read()!=admission)||!canNavigate())return;
     const auto stock=*primary;
     CommitNavigation(primary,secondary,actor,wanted);
     h.Committed(wanted,source);

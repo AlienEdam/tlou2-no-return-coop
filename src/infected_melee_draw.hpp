@@ -99,6 +99,16 @@ inline bool CurrentSignedEntry(const SignedEntryBinding& entry,const enemy_anima
            pair.defender.id==map.id&&pair.defender.handle.slot==map.handle&&pair.defender.handle.generation==map.generation&&
            pair.enemy.spawner==map.spawner&&pair.enemy.occurrence==map.occurrence&&pair.peer==map.peerId;
 }
+inline enemies::EntryStamps EntryStampsFor(const enemy_animation::Map& map){
+    enemies::EntryStamps stamps{};
+    for(unsigned seat=0;seat<2;++seat){
+        const auto entry=signedEntries[seat].load(std::memory_order_acquire);
+        if(entry&&CurrentSignedEntry(*entry,map,mem::Seat(seat))){
+            stamps[2*seat]=entry->wire;stamps[2*seat+1]=entry->until;
+        }
+    }
+    return stamps;
+}
 // This predicate also runs on animation workers. All controller/registration reads
 // are passive, including the final handle read after inspecting the two ordered slots.
 inline enemies::ClickerPerformer ClickerPerformerFor(const enemy_animation::Map& map,unsigned slot){

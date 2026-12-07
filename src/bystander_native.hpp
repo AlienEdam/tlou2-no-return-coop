@@ -4,6 +4,7 @@
 #include "bystander_clips.hpp"
 #include "bystander_performers.hpp"
 #include "bystander_lease.hpp"
+#include "terminal_tracks.hpp"
 #include "bystander_wire.hpp"
 #include "bystander_combat.hpp"
 #include "paired_phase_evidence.hpp"
@@ -260,7 +261,11 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
        coop_revive_target::IsPatient(coop_revive_target::CurrentFrame(now),0,body)){
         EndSource(game,scope,now);return;
     }
-    const bool hostFinish=link.host&&physicalFirst&&playerWire&&pd::PresentationFinisher(player->name)&&
+    Id hostAttackerClip{},hostVictimClip{};
+    const auto hostDef=link.host&&physicalFirst?tw_player_dodge_root::CurrentDefinition(*player):0;
+    const bool terminalTracks=hostDef&&pd::RoleClip(hostDef,0,hostAttackerClip)&&pd::RoleClip(hostDef,1,hostVictimClip)&&
+        terminal_tracks::Matches({hostAttackerClip,hostVictimClip});
+    const bool hostFinish=link.host&&physicalFirst&&(terminalTracks||(playerWire&&pd::PresentationFinisher(player->name)))&&
                           melee::playerDodges.SupportsPlayerLayer(scope);
     if(link.host&&!physicalSecond&&!retainedGrab&&!hostFinish){EndSource(game,scope,now);return;}
     auto other=roles[first?1:0];
@@ -271,9 +276,9 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
     if(!r20_off_guard::Infected(infected)){EndSource(game,scope,now);return;}
     const auto v=enemies::FindLocal(enemy.id);
     const Pair actors{v.key,v.peerId,physical,enemy,body,infected};
-    if(link.host&&!infected_archetype::Clicker(v.key.spawner)){EndSource(game,scope,now);return;}
+    if(link.host&&!terminalTracks&&!infected_archetype::Clicker(v.key.spawner)){EndSource(game,scope,now);return;}
     if(playerWire&&signedPair!=actors)playerWire=0;
-    if(hostFinish&&!playerWire){EndSource(game,scope,now);return;}
+    if(hostFinish&&!terminalTracks&&!playerWire){EndSource(game,scope,now);return;}
     if(!pd::PlayerBound(actors,0,link,scope,now)){
         if(v.key&&(v.killed||v.peerKilled))EndSource(game,scope,now);
         return;
@@ -423,8 +428,9 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
     if(!sampledAt)return;
     unsigned measuredRoles{};
     const auto ownerLayers=SampleDisplayed(game,stage,actors,*player,enemyController,now,lastPlaced,&measuredRoles);
-    if(infected_archetype::Clicker(target.spawner)&&(measuredRoles&1)&&playerClip&&ownerLayers[0]>=0&&
-       (!first||(playerWire&&pd::PresentationFinisher(move.name)))){
+    if((measuredRoles&1)&&playerClip&&ownerLayers[0]>=0&&
+       ((first&&tracks&&terminal_tracks::Matches(stage.clips))||
+        (infected_archetype::Clicker(target.spawner)&&(!first||(playerWire&&pd::PresentationFinisher(move.name)))))){
         const float seconds=Duration(stage.seconds[0])?stage.seconds[0]:game.Seconds(physical.id,playerClip);
         if(Duration(seconds))f.playerLayer={ownerLayers[0],seconds};
     }
@@ -678,6 +684,7 @@ inline bool InP1Fight(const Pair& p,const Action& physical,const Action& enemy){
     };
     return names(physical,p.defender.handle)||names(enemy,local);
 }
+#include "terminal_role_placement.inl"
 // psync_tick samples the actual layer on each body. An unreadable early layer
 // skips that half's placement until the first observation or the lost-layer rule.
 inline LayerPhases Evaluated(const clips::Script& game,const Stage& s,float elapsed,Roots& aligned,LayerPhases& localLayers){
@@ -830,7 +837,12 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
                 finisherSample={scope,s.ticket.playerWire,at,s.target,s.move,s.clips[0],f.playerLayer};
         }
     }
-    if(!link.host&&(s.victim!=0||!infected_archetype::Clicker(s.target.spawner)))return;
+    const bool signedTerminal=s.solved&&s.victim==1&&terminal_tracks::Matches(s.clips);
+    if(terminal.draw.scope&&(!SameTerminal(terminal.draw.stage,s)||terminal.draw.scope!=scope)){
+        if(f.released&&s.stage<terminal.draw.stage.stage)return;
+        EndTerminal(f.sequence,false);
+    }
+    if(!link.host&&!signedTerminal&&(s.victim!=0||!infected_archetype::Clicker(s.target.spawner)))return;
     const auto localEnemy=link.host?s.target.host:s.target.guest;
     const auto peerEnemy=link.host?s.target.guest:s.target.host;
     const auto choice=link.host?attackRoutes.Observe(scope,f,requested,melee_trace::alternate.load()):
@@ -843,7 +855,7 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
         EndTail(tail.scope==scope);
     if(choice.route!=FrameRoute::Bystander){
         const bool native=choice.route==FrameRoute::Native;
-        evidence::Bodies bodies{};
+        evidence::Bodies bodies{};Pair placedPair{};
         if(native){
             if(prior&&SameAttackLease(prior->scope,prior->stage,scope,s))Unpublish();
             if(SameAttackLease(active.scope,active.stage,scope,s)){
@@ -851,16 +863,23 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
             }
             if(playback.action==s.action&&playback.target==s.target&&playback.stage<=s.stage&&
                (!prior||SameAttackLease(prior->scope,prior->stage,scope,s)))playback={};
-            handbacks.CancelAction(scope,s);
+            if(!signedTerminal)handbacks.CancelAction(scope,s);
             const auto view=enemies::book.TrialView(s.target.spawner,s.target.occurrence);
             if(view.key.id==localEnemy&&view.peerId==peerEnemy){
                 const auto a=melee::Actors(game.context,view,1);
                 const Pair pair{view.key,view.peerId,a.player,a.enemy,a.playerBody,a.enemyBody};
-                if(pd::PlayerBound(pair,1,link,scope,now))bodies=Traced(pair);
+                if(pd::PlayerBound(pair,1,link,scope,now)){bodies=Traced(pair);placedPair=pair;}
             }
         }
         const bool confirmed=native&&s.ticket.playerWire&&pd::mirror.scope==scope&&
             pd::mirror.lastSignedPlayback==s.ticket.playerWire&&pd::mirror.last.name==s.move;
+        if(native&&signedTerminal&&(confirmed||f.released||(terminal.draw.scope==scope&&SameTerminal(terminal.draw.stage,s)))){
+            if(!placedPair.attackerBody&&SameTerminal(terminal.draw.stage,s))placedPair=terminal.draw.pair;
+            const unsigned measured=NativeTerminal(game,link,scope,now,row,placedPair);
+            Journal(now,f,"signed terminal reference",elapsed,0,bodies,"native signed playback",-1.f,MissingLayers,terminal.shown,measured);
+            if(f.released)current.reset();
+            return;
+        }
         Journal(now,f,native?"native signed route":"awaiting signed player ticket",elapsed,0,bodies,
                 confirmed?"native signed playback":"no bystander write",-1.f,MissingLayers,{},confirmed?3u:0u);
         if(f.released)current.reset();
@@ -872,6 +891,9 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
         HandCopyBack(prior,f);
         Drop(game,true);playback.StageSeen(f);playback.Refuse();
         Journal(now,f,"occurrence unavailable",elapsed,0,{},"no verified writer");return;
+    }
+    if(!link.host&&signedTerminal&&f.released&&terminal.draw.scope==scope&&SameTerminal(terminal.draw.stage,s)){
+        auto pair=terminal.draw.pair;NativeTerminal(game,link,scope,now,row,pair);current.reset();return;
     }
     if(f.released||v.key.id!=localEnemy||v.peerId!=peerEnemy||v.killed||v.peerKilled||v.friendly){
         if(!f.released||!playback.action||playback.action==s.action){
@@ -988,6 +1010,11 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
     const auto ea=pd::StageController(enemy,binding.actor);
     const auto ca=pd::StageController(copy,copyBody);
     const bool localFight=physical&&ea&&InP1Fight(p,*physical,*ea);
+    if(!link.host&&signedTerminal&&!localFight&&!active.playing&&ca&&ea&&pd::PairRoles(*ca,p)&&pd::PairRoles(*ea,p)){
+        const unsigned measured=NativeTerminal(game,link,scope,now,row,p);
+        Journal(now,f,"signed terminal reference",elapsed,0,Traced(p),"native signed playback",-1.f,MissingLayers,terminal.shown,measured);
+        return;
+    }
     const bool committed=localConflict.load()==s.action;
     const bool measuredGrab=s.victim==0&&infected_archetype::Clicker(s.target.spawner)&&melee::playerDodges.SupportsGrabRoots(scope);
     const bool targetOnly=measuredGrab&&localFight&&!committed&&ClickerTargetOnly(p,*physical,*ea);
@@ -1045,7 +1072,7 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
                 const bool grab=s.victim==0&&infected_archetype::Clicker(s.target.spawner);
                 for(unsigned i=0;i<2;++i){
                     const unsigned bit=1u<<i;
-                    if(grab&&!StandingVictimPair(s)&&(active.drawRoles&bit)&&localLayers[i]>=1.f){
+                    if(((grab&&!StandingVictimPair(s))||signedTerminal)&&(active.drawRoles&bit)&&localLayers[i]>=1.f){
                         const auto& actor=i?enemy:copy;const auto body=i?binding.actor:copyBody;
                         Pose shown{};
                         if(Displayed(actor,body,shown)){
@@ -1063,7 +1090,7 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
                     const bool evaluated=sampled[i]>=0;
                     const auto ordinary=evaluated?playback.entrance.Draw(i,aligned[i],t):Pose{};
                     if(grab&&!StandingVictimPair(s))placement[i]=active.grabPlacement.Draw(i,f,fresh,evaluated,aligned[i],ordinary);
-                    else if(evaluated)placement[i]=ordinary;
+                    else if(evaluated)placement[i]=signedTerminal?aligned[i]:ordinary;
                 }
                 const auto runner=placement[1].value_or(taken->root);
                 Lease lease{scope,s.action,enemy.id,copyBody,binding.actor,copy.handle,enemy.handle,runner,Writer::Authored,s.move,s.enemyMove,s.clips,s.victim,copy.id,s,f.sequence};
@@ -1227,13 +1254,13 @@ inline void Script(void* context,Id now,bool held){
     const clips::Script game{mem::game,context};
     const auto scope=enemies::scopeVersion.load();const auto link=enemies::CurrentLink();
     if(scriptScope!=scope){
-        evidence::journal.Close();EndTail(false);
+        evidence::journal.Close();EndTail(false);EndTerminal(0,false);
         Drop(game,true);handbacks.Cancel();playback={};current.reset();ClearSource();localConflict=0;scriptScope=scope;
     }
     if(held||!context||!r15_context::OwnsIdleFrame())return;
     if(native_join::practiceProfile||!melee::SameRoute(link,scope,now)||!melee::playerDodges.SupportsBystander(scope)){
         if(active.playing||current||source.last.sequence){Drop(game,true);current.reset();ClearSource();}
-        EndTail(false);handbacks.Cancel();
+        EndTail(false);EndTerminal(0,false);handbacks.Cancel();
         return;
     }
     wound_observation::journal.Poll({link.hostBoot,link.joinBoot,link.run,link.encounter},now,ordinary_transition::Frame(),

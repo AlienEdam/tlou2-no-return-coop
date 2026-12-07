@@ -125,7 +125,7 @@ inline std::atomic<bool> callbacksReady{};
 inline std::filesystem::path statusPath;
 inline void Save(std::string json){status_writer::Post(statusPath,std::move(json));}
 inline void State(const char* label) {
-    Save(std::string("{\"build\":\"standalone-r269\",\"state\":\"")+label+"\",\"nativeGameplayValidated\":false}");
+    Save(std::string("{\"build\":\"standalone-r271\",\"state\":\"")+label+"\",\"nativeGameplayValidated\":false}");
 }
 void __fastcall MovementFrame() noexcept {
     if(!callbacksReady)return;
@@ -1056,7 +1056,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
 inline std::string RefusedState(std::uintptr_t base,const std::wstring& exe){
     std::ostringstream out;
     const auto rva=start_report::pinRva.load(),length=static_cast<std::uintptr_t>(start_report::pinLength.load());
-    out<<"{\"build\":\"standalone-r269\",\"state\":\"retail_binding_refused\",\"nativeGameplayValidated\":false,\"refusedAtLine\":"
+    out<<"{\"build\":\"standalone-r271\",\"state\":\"retail_binding_refused\",\"nativeGameplayValidated\":false,\"refusedAtLine\":"
        <<start_report::refusedLine.load()<<",\"pinRva\":"<<rva<<",\"pinLength\":"<<length;
     std::array<std::uint8_t,64> live{},file{};
     const auto count=static_cast<std::size_t>((std::min<std::uintptr_t>)(length?length:live.size(),live.size()));

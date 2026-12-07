@@ -67,6 +67,10 @@ struct Stage {
     RoleEvidence roles{}; // Owner-side evidence, joined to the observer by the existing signed wire.
     int playerAttacksMode{-1}; // Observer-local option, excluded from the wire.
 };
+inline bool SameTerminal(const Stage& a,const Stage& b){
+    return a.target==b.target&&a.action==b.action&&a.stage==b.stage&&a.ticket.allocation==b.ticket.allocation&&
+        a.ticket.generation==b.ticket.generation&&a.clips==b.clips&&a.reference==b.reference;
+}
 struct Frame {
     Stage move{};
     Id sequence{};

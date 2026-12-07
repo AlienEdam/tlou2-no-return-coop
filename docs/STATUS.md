@@ -1,6 +1,6 @@
 # Status
 
-Revision **r266** (6 December 2026). Keep this page to the current state; history lives in git.
+Revision **r271**, 7 December 2026. The paired gameplay baseline is r268.
 
 ## Works in two-PC play
 
@@ -13,6 +13,9 @@ Revision **r266** (6 December 2026). Keep this page to the current state; histor
 
 | Problem | What players saw | How to check a fix |
 |---|---|---|
+| Finisher placement | Two runner kills and one stalker kill ended with different headings on the observer in r268. The candidate places each signed role on the initiator's reference. | Compare entry, last evaluated draw, release and first ordinary draw with either player initiating. |
+| Ordinary stalker movement | One r268 frame moved 9.507 m toward local navigation. The candidate carries the prior draw and records each recovery. | Play with two stalkers and two runners. Check unsigned steps against 1 m and the per-recovery writer evidence. |
+| Credited finisher deaths | The r268 host took 3.375 s to record one runner dead. The candidate follows the victim's release independently of the attacker. | Measure each seat from receipt through role end to native death. |
 | Guest crash in the script VM | r266: the guest crashed in an encounter at `tlou-ii.exe+0x135668d` (c0000005); the host then ended the run. Cause not found yet. | A full Assault run as guest without a crash |
 | Partner backpack stays on | The observer sees the partner crouch over empty space with the pack still on their back. | Watch the partner open and close the inventory, both roles |
 | Players walk through each other | The two physical players don't block each other. | Walk into a standing partner and toward each other from both sides |

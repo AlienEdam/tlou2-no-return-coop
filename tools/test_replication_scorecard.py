@@ -65,6 +65,29 @@ def check_fixture_acls(root):
 
 
 class ScorecardTests(unittest.TestCase):
+    def test_terminal_wound_requires_one_owner_process_ordered_pair_and_exact_end(self):
+        from types import SimpleNamespace
+        tr = SimpleNamespace(seat="PC1", identity=("PC1", 12, 34))
+        clips = (7387224604796272716, 4653507054518988033)
+        stage = dict(trace=tr, channel=1, issuer=2, owner=True, ended=False,
+                     room=VICTIM[:4], spawn=VICTIM[4], occ=VICTIM[5], host=VICTIM[6], guest=VICTIM[7],
+                     episode=46, phase=1, wire=47, move=42, role=0, pair=SimpleNamespace(v=clips))
+        k = (*stage["room"], stage["host"], stage["guest"], 8)
+        wound = dict(source=[(tr.identity, 5, 10, 0)], bindings=[(46, 1, 47, 0, "PC1")])
+        def found(stages, source=wound):
+            return sc.terminal_stages(stages, {k: source})
+        valid = found([stage])
+        self.assertIn(sc.stage_signature(stage), valid)
+        self.assertIn(sc.stage_signature(dict(stage, wire=48, ended=True)), valid)
+        for change in (dict(wire=46), dict(issuer=1), dict(occ=3), dict(move=43), dict(phase=0),
+                       dict(wire=48), dict(wire=49, ended=True)):
+            self.assertNotIn(sc.stage_signature(dict(stage, **change)), valid)
+        self.assertFalse(found([stage, dict(stage, occ=3)]))
+        self.assertFalse(found([dict(stage, role=1)]))
+        self.assertFalse(found([dict(stage, pair=SimpleNamespace(v=(clips[0], 14277101488118004634)))]))
+        self.assertFalse(found([stage], dict(wound, source=[(("PC1", 13, 34), 5, 10, 0)])))
+        self.assertFalse(found([stage], dict(wound, source=[(tr.identity, 5, 10, 1)])))
+
     def test_geometry_threshold_percentiles_and_body_windows(self):
         s = sheet()
         row = s.row(VICTIM, "grab entry")

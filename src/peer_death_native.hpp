@@ -4,6 +4,8 @@
 #include "off_guard.hpp"
 #include "melee_start.hpp"
 #include "grab.hpp"
+#include "terminal_tracks.hpp"
+#include "bystander_clips.hpp"
 
 namespace standalone::enemies {
 inline std::optional<EnemyReading> Game::ReadHeldEnemyLife(std::uint64_t id,std::uint32_t generation){
@@ -88,7 +90,32 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
                 return version==scopeVersion.load()&&worldActive&&native_join::shared.actorAllowed&&
                        live.Same(initial)&&live.Fresh(GetTickCount64())&&target.Same()&&current(false,subject.handle.generation);
             };
-            const auto observed=InfectedDeathObservation(subject,subjectBody,bound,ReadDeathSeat);
+            auto observed=InfectedDeathObservation(subject,subjectBody,bound,ReadDeathSeat);
+            if(observed){
+                observed->healthBinding=target.component;
+                const auto& action=observed->victim;
+                if(action.instance&&!observed->rescueStruggle){
+                    const auto check=[&](std::array<std::uint64_t,2>& clips){
+                        victim_roots::Action live{};
+                        std::array<mem::Handle,4> roles{};
+                        if(!victim_roots::ReadCurrent(subject,subjectBody,live)||live.instance!=action.instance||
+                           live.generation!=action.generation||live.name!=action.move||!mem::Read(live.instance+0x1108,roles)||
+                           !victim_roots::SameHandle(roles[1],subject.handle)||!victim_roots::NoActor(roles[2])||
+                           !victim_roots::NoActor(roles[3])||victim_roots::NoActor(roles[0])||
+                           !(roles[0]==mem::Seat(0)||roles[0]==mem::Seat(1)))return false;
+                        const auto def=tw_player_dodge_root::CurrentDefinition(live);
+                        return player_dodge::RoleClip(def,0,clips[0])&&player_dodge::RoleClip(def,1,clips[1])&&
+                               terminal_tracks::Matches(clips)&&bound();
+                    };
+                    std::array<std::uint64_t,2> clips{},again{};
+                    if(check(clips)){
+                        const auto phase=bystander::clips::Script{base,context}.CurrentPhase(subject.id,clips[1]);
+                        if(!check(again)||clips!=again)return {};
+                        observed->terminalVictim=true;
+                        observed->victimFinished=phase&&*phase>=1.f;
+                    }
+                }
+            }
             if(observed&&observed->rescueStruggle&&(observed->sharedSeats&1u)&&melee_trace::memory.load()){
                 const auto& action=observed->victim;
                 melee_trace::Edge(melee_trace::ActorLife,30,action.instance,action.generation,

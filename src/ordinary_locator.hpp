@@ -56,6 +56,12 @@ struct StalkerDrawHistory {
         if(frame!=current.frame)previous=current;
         current={frame,rig};
     }
+    const Pose* Prior(std::uint64_t frame)const{
+        if(frame<2)return nullptr;
+        for(const auto* reading:{&current,&previous})
+            if(reading->frame==frame-1)return &reading->rig;
+        return nullptr;
+    }
     const Pose* Near(std::uint64_t frame,const Pose& host)const{
         for(const auto* s:{&current,&previous})
             if(s->frame&&frame>=s->frame&&frame-s->frame<=1&&Metres(s->rig,host)<=.30f)return &s->rig;
