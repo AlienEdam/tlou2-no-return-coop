@@ -24,6 +24,35 @@ inline wave_spawns::LocalBody VmWaveBody(std::uintptr_t actor){
     }
     return body;
 }
+inline wave_spawns::Id WaveFrame(){
+    namespace mem=native_join::native;
+    std::uintptr_t manager{};wave_spawns::Id frame{};
+    return mem::game&&mem::Read(mem::game+0x4250bb0+sizeof(void*),manager)&&manager&&mem::Read(manager+0x48,frame)?frame:0;
+}
+struct WaveLookup {wave_spawns::LocalBody body{};bool gone{};};
+template<class Natives> WaveLookup LookupWaveBody(Natives& game,wave_spawns::LocalBody original){
+    using namespace wave_spawns;
+    if(!original.handle||!original.generation)return {WaveBody(original.actor)};
+    const native_join::native::Handle handle{original.handle,original.generation};
+    auto matches=[&](LocalBody body){
+        return body.id==original.id&&body.handle==original.handle&&body.generation==original.generation&&SameWaveBody(body);
+    };
+    // Resolve the saved handle on each attempt. Only call the game's ID lookup when the handle did not resolve.
+    auto current=WaveBody(native_join::native::Resolve(handle));
+    if(matches(current))return {current};
+    current=WaveBody(game.WaveActor(original.id));
+    if(matches(current))return {current};
+    std::uintptr_t occupant{};
+    if(!native_join::native::Read(original.handle+8,occupant)||!occupant)return {};
+    const auto next=WaveBody(occupant);
+    const bool recycled=next.id&&next.handle==original.handle&&next.generation&&next.generation!=original.generation&&SameWaveBody(next);
+    // A retired flag is usable only on the same ID and generation still occupying the saved handle.
+    std::uintptr_t slot{},again{};std::uint32_t generation{};std::uint64_t id{};std::uint8_t flags{};
+    const bool retired=native_join::native::Read(occupant+0x80,slot)&&slot==original.handle&&
+        native_join::native::Read(occupant+0x94,generation)&&generation==original.generation&&
+        native_join::native::Read(occupant+0xc0,id)&&id==original.id&&native_join::native::Read(occupant+0xc,flags)&&(flags&1);
+    return {{},(recycled||retired)&&native_join::native::Read(original.handle+8,again)&&again==occupant};
+}
 inline bool RecycledWaveBody(wave_spawns::LocalBody body){
     const auto who=guest_combat::Identify(body.actor);
     if(who.id&&(who.id!=body.id||(body.generation&&who.handle.generation!=body.generation)))return true;
@@ -117,12 +146,23 @@ Resolution ResolveEarly(Natives& game,wave_spawns::Scope s,const wave_spawns::Ch
     LocalBody reserved{};
     const auto exact=waveOrders.ReserveExact(s,choice.birth);
     const unsigned count=waveOrders.Candidates(s,choice,bodies,&reserved);
+    if(exact)reserved=exact;
     if(!count)return exact?Resolution::Waiting:Resolution::Missing;
     const auto key=WaveKey(s,choice.birth);
-    const auto position=WaveCombatPosition(s,choice.birth,now);
+    auto position=WaveCombatPosition(s,choice.birth,now);
+    if(!position&&exact&&choice.birth.hasPoint){
+        const auto live=book.HostWave(key,now,false);
+        if(live&&live->id==choice.birth.hostId)position=choice.birth.point;
+    }
     if(!position&&!reserved)reserved=waveOrders.ReserveNominal(s,choice);
     if(reserved){
-        const auto live=WaveBody(reserved.actor);
+        const auto lookup=LookupWaveBody(game,reserved);
+        if(exact&&lookup.gone){
+            if(repairDue&&position&&choice.birth.hasPoint&&waveOrders.ReleaseExact(s,choice,reserved))
+                return Resolution::Missing;
+            return Resolution::Waiting;
+        }
+        const auto live=lookup.body;
         if(waveOrders.ConfirmClaim(s,choice,reserved,live,WaveSignature(live))&&live!=reserved){
             std::replace(bodies.begin(),bodies.begin()+count,reserved,live);
             reserved=live;
@@ -144,7 +184,7 @@ Resolution ResolveEarly(Natives& game,wave_spawns::Scope s,const wave_spawns::Ch
             body.handle&&observed.handle!=body.handle?"stock slot differs":nullptr;
         if(mismatch){
             waveOrders.NoteCandidate(s,choice,body,now,mismatch,&observed);
-            if(RecycledWaveBody(body)){note("generation recycled");waveOrders.Forget(s,body,false);}
+            if(!exact&&RecycledWaveBody(body)){note("generation recycled");waveOrders.Forget(s,body,false);}
             else {
                 uncertain=true;
             }
@@ -160,7 +200,9 @@ Resolution ResolveEarly(Natives& game,wave_spawns::Scope s,const wave_spawns::Ch
         if(!Better(rank,best)){note(rank.kind==Match::None?"position outside match":"another candidate ranks higher");continue;}
         const auto enemy=game.ReadEnemy(body.id);
         if(game.Faulted())return Resolution::Waiting;
-        if(!enemy.alive){note(enemy.killed?"stock body killed":"liveness unknown");if(enemy.killed)waveOrders.Forget(s,body,false);else uncertain=true;continue;}
+        if(!enemy.alive){note(enemy.killed?"stock body killed":"liveness unknown");if(enemy.killed&&exact){
+                if(repairDue&&choice.birth.hasPoint&&waveOrders.ReleaseExact(s,choice,body))return Resolution::Missing;
+            }else if(enemy.killed)waveOrders.Forget(s,body,false);else uncertain=true;continue;}
         const auto faction=game.Faction(body.id);
         if(game.Faulted())return Resolution::Waiting;
         if(!faction){note("faction unreadable");uncertain=true;continue;}
@@ -173,7 +215,7 @@ Resolution ResolveEarly(Natives& game,wave_spawns::Scope s,const wave_spawns::Ch
     if(!SameWaveBody(winner)||!SameWave(s,false))return Resolution::Waiting;
     const bool bound=waveOrders.Bind(s,choice,winner,best,[&]{
         return book.RecordSpawn(key,choice.birth.location,winner.id,encounter_join::WaveSpawnRecipe,false,now,true,choice.birth.hostId);
-    });
+    },{WaveFrame(),now});
     return bound?Resolution::Bound:Resolution::Waiting;
 }
 inline wave_spawns::Choice DirectorChoice(wave_spawns::Scope s,unsigned after=0){
@@ -232,8 +274,9 @@ inline std::uint64_t* GuestDirectorWave(Game& game,Native original,std::uint64_t
             if(read)std::copy_n(pose.position.begin(),3,actual.begin());
             waveOrders.DirectorConstructor(scope,birth,body,placement.applied&&placement.result==body.actor,read?&actual:nullptr);
         }
+        if(birth.slot)waveOrders.ConstructorSeen(scope,birth,{WaveFrame(),now});
         waveMembers.Returned(scope,ordinal,pick.slot,args[0],body,now,point);
-        waveMembers.Service(scope,book,now,&waveOrders);
+        waveMembers.Service(scope,book,now,&waveOrders,&WaveFrame);
         registered=key.run&&book.SpawnRecorded(key,body.id);
         if(registered)PlaceSignedBirth(game,scope,birth,body,now);
         assault_director::director.LocalMember(scope,body);
@@ -269,6 +312,10 @@ inline std::uint64_t* GuestWave(Game& game,Native original,std::uint64_t* out,st
                 const auto key=WaveKey(s,choice.birth);
                 if(!key.run){*out=0;return out;}
                 const bool ended=book.WaveTerminal(key,choice.body.id,false);
+                if(!ended&&!SameWaveBody(choice.body)){
+                    const auto live=LookupWaveBody(game,choice.body).body;
+                    if(waveOrders.RefreshBound(s,choice,live))choice.body=live;
+                }
                 if(!ended&&SameWaveBody(choice.body)&&book.SpawnRecorded(key,choice.body.id)&&
                    waveOrders.Finish(s,choice.birth,choice.body,Use::Natural,stock[0])){
                     PlaceSignedBirth(game,s,choice.birth,choice.body,game.Tick());
@@ -284,7 +331,10 @@ inline std::uint64_t* GuestWave(Game& game,Native original,std::uint64_t* out,st
             if(!choice.signature){if(waveOrders.AwaitingSignature(s,choice,game.Tick()))choice={};break;}
             const auto result=ResolveEarly(probe,s,choice,game.Tick());
             if(result==Resolution::Missing)break;
-            if(result==Resolution::Waiting){choice={};break;}
+            if(result==Resolution::Waiting){
+                if(waveOrders.ReserveExact(s,choice.birth)){*out=0;return out;}
+                choice={};break;
+            }
             choice=DirectorChoice(s,choice.birth.slot);
         }
     }
@@ -305,6 +355,13 @@ inline std::uint64_t* GuestWave(Game& game,Native original,std::uint64_t* out,st
     wave_spawns::Placement placement{};placement.spawner=args[0];
     if(choice&&choice.birth.hasPoint){placement.impose=true;placement.point=choice.birth.point;placement.rotation=choice.birth.rotation;}
     r97_look::Spawn look;r97_look::Begin(look,LookKey(key,link,version),&placement);
+    const bool replacement=choice&&waveOrders.NeedsReplacement(s,choice.birth);
+    if(choice){
+        const auto live=replacement?book.HostWave(key,game.Tick(),false):std::nullopt;
+        if(!waveOrders.BeginConstructor(s,choice.birth,live&&live->id==choice.birth.hostId)){
+            r97_look::Commit(look,false,0,false);*out=0;return out;
+        }
+    }
     std::uint64_t* result{};
     if(repair){
         if(r97_look::Guarded(look,original,out,count,args.data(),game.context))result=out;
@@ -324,9 +381,10 @@ inline std::uint64_t* GuestWave(Game& game,Native original,std::uint64_t* out,st
                 const auto pos=WaveCombatPosition(s,choice.birth,game.Tick());
                 if(pos)checked=wave_spawns::CompareBody(choice.signature,*pos,WaveSignature(body),point);
             }
-            recorded=waveOrders.FinishAndRecord(s,choice.birth,body,repair?Use::Backfill:Use::Natural,[&]{
+            const auto localType=replacement?WaveSignature(body):wave_spawns::Signature{};
+            recorded=(!replacement||(localType&&localType.archetype==choice.signature.archetype&&localType.npcClass==choice.signature.npcClass))&&waveOrders.FinishAndRecord(s,choice.birth,body,repair?Use::Backfill:Use::Natural,[&]{
                 return book.RecordSpawn(key,args[1],body.id,encounter_join::WaveSpawnRecipe,repair,game.Tick(),true,choice.birth.hostId,false);
-            },stock[0],prePlaced,readBack?&point:nullptr,checked);
+            },stock[0],prePlaced,readBack?&point:nullptr,checked,{WaveFrame(),game.Tick()});
             if(recorded){
                 if(repair)++repaired;
                 // For an already moving backfill or a constructor without an explicit frame, retain r39's live placement.
@@ -341,7 +399,7 @@ inline std::uint64_t* GuestWave(Game& game,Native original,std::uint64_t* out,st
             nr_enemy::pose::NativePose pose{};wave_spawns::Point observed{};
             const bool readBack=enemy_animation::ReadRoot(actor,pose)&&SameWaveBody(body);
             if(readBack)std::copy_n(pose.position.begin(),3,observed.begin());
-            waveOrders.RememberEarly(s,stock[0],body,game.Tick(),point,readBack?&observed:nullptr);
+            waveOrders.RememberEarly(s,stock[0],body,game.Tick(),point,readBack?&observed:nullptr,WaveFrame());
         }
     }
     r97_look::Commit(look,recorded,recorded?body.id:0,actor!=0);
@@ -405,9 +463,10 @@ inline bool FirstDirectorBody(Game& game,const nr_enemy::Link& link,wave_spawns:
     const auto body=VmWaveBody(returned?out[0]:0);bool recorded=false;
     if(body.actor&&SameWave(s,false)){
         const auto at=game.Tick();
+        waveOrders.ConstructorSeen(s,birth,{WaveFrame(),at});
         if(waveMembers.Returned(s,latest->ordinal,birth.slot,birth.spawner,body,at,nullptr,false,true)){
             director.LocalMember(s,body,latest->ordinal);
-            waveMembers.Service(s,book,at,&waveOrders);
+            waveMembers.Service(s,book,at,&waveOrders,&WaveFrame);
             recorded=body.id&&book.SpawnRecorded(key,body.id);++repaired;
             if(recorded)PlaceSignedBirth(game,s,birth,body,at);
         }
@@ -456,7 +515,7 @@ inline void MaintainWave(Game& game,const nr_enemy::Link& link,std::uint64_t now
         const auto key=WaveKey(s,work.choice.birth);
         waveOrders.BindOrdinal(s,work.choice,body,now,[&]{
             return book.RecordSpawn(key,work.choice.birth.location,body.id,encounter_join::WaveSpawnRecipe,false,now,true);
-        });
+        },WaveFrame());
         return;
     }
     if(book.Local(body.id).key||game.PeerDeathState(body.id)!=encounter_join::PeerDeath::Ready)return;

@@ -1,0 +1,80 @@
+#pragma once
+#include "encounter_scaling.hpp"
+
+namespace hunted_settings_tests {
+namespace es=standalone::encounter_scaling;
+namespace ej=encounter_join;
+using Id=es::Id;
+struct Seat {
+    ej::Session session;
+    es::Channel channel;
+    es::EncounterHistory history;
+    es::Settings configured;
+    bool capable{true};
+    Seat(bool host,Id boot,es::Settings local):session(host?ej::Role::Host:ej::Role::Join,boot),configured(local){}
+    void Hello(Seat& other,ej::Signer& signer,Id now){
+        session.AdvertiseEncounterScaling(capable);
+        session.Tick(now,true,{},nullptr,[&](const ej::Message& m){
+            const auto wire=signer.Sign(m);ej::Message received{};
+            Check(signer.Authentic(wire)&&ej::Decode(std::span(wire).first(ej::PayloadBytes),received),"production signed Hello");
+            other.session.Receive(received,now,nullptr,[]{return ej::BoardState{};},[](auto){});
+        });
+    }
+    void Update(Id now,bool present=true){channel.Update(session,present,false,capable,configured,now);}
+};
+inline void Run(){
+    ej::Digest secret{};secret[0]=27;ej::Signer signer(secret);
+    for(bool swap:{false,true}){
+        const es::Settings pcA=encounter_scaling_tests::Parse("[Encounters]\nHuntedSpawnRate=1\nHuntedActiveEnemyCap=1\nBossHealth=3");
+        const es::Settings pcB=encounter_scaling_tests::Parse("[Encounters]\nHuntedSpawnRate=2\nHuntedActiveEnemyCap=2\nCaptureEnemies=5");
+        Seat host(true,swap?702:701,swap?pcB:pcA),guest(false,swap?701:702,swap?pcA:pcB);
+        const auto chosen=host.configured;
+        std::vector<std::uint8_t> wire,oldConfirm;
+        auto capture=[&](auto bytes){wire.assign(bytes.begin(),bytes.end());};
+        auto send=[&](Seat& from,Seat& to,Id tick,bool drop=false){
+            wire.clear();from.channel.SendDue(signer,tick,capture);Check(!wire.empty(),"expected settings datagram");
+            if(!drop)Check(to.channel.Receive(signer,wire,tick),"parsed settings datagram");
+        };
+        auto update=[&](Id tick){host.Update(tick);guest.Update(tick);};
+        auto hello=[&](Id tick){host.Hello(guest,signer,tick);guest.Hello(host,signer,tick);update(tick);};
+        const es::EncounterKey room{host.session.Boot(),guest.session.Boot(),1};
+        auto record=[&](Id tick,unsigned seq){
+            auto key=room;key.seq=seq;
+            host.channel.Record(host.history,key,true,tick);guest.channel.Record(guest.history,key,false,tick);
+        };
+        auto stock=[&](Id tick){return !host.channel.Expiry(tick)&&!guest.channel.Expiry(tick);};
+        host.session.OfferRules(81);hello(1000);
+        Check(stock(1000),"unmatched ordinary rules select stock");
+        wire.clear();host.channel.SendDue(signer,1001,capture);Check(wire.empty(),"no offer before accepted rules");
+        Check(guest.session.AcceptRules(room.host,room.guest,81),"guest accepts host rules");
+        hello(1200);record(1200,1);
+        send(host,guest,1210);send(guest,host,1220,true);Check(stock(1220),"lost echo leaves both seats stock");
+        send(host,guest,1420);send(guest,host,1430);send(host,guest,1630,true);oldConfirm=wire;
+        Check(!guest.channel.Expiry(1630),"lost first confirmation cannot scale guest");
+        send(host,guest,2050);send(guest,host,2060);send(host,guest,2260);
+        Check(host.channel.Current(2260)==chosen&&guest.channel.Current(2260)==chosen,"both use this host's complete tuple");
+        record(2260,1);
+        for(auto* seat:{&host,&guest})seat->history.Consume(es::Consumer::Cap,chosen.cap,4,4*chosen.cap,2261);
+        guest.channel.Receive(signer,oldConfirm,3900);
+        Check(stock(4060),"duplicate packets and a silent link cannot renew either lease");
+        record(4060,1);record(4061,0);
+        guest.capable=false;hello(4300);record(4300,2);
+        wire.clear();host.channel.SendDue(signer,4310,capture);Check(wire.empty()&&stock(4310),"missing capability inhibits scaling");
+        guest.capable=true;hello(5500);send(host,guest,5510);send(guest,host,5520);send(host,guest,5720);
+        Check(guest.channel.Current(5720)==chosen,"compatible profile recovers on the next Hello");
+        host.session.OfferRules(82);hello(6000);
+        guest.channel.Receive(signer,oldConfirm,6001);Check(stock(6001),"changed rules reject the older confirmation");
+        Check(guest.session.AcceptRules(room.host,room.guest,82),"new host rules");hello(6200);
+        host.Update(6220,false);guest.Update(6220,false);update(6250);
+        guest.channel.Receive(signer,oldConfirm,6251);Check(stock(6251),"reconnect requires a fresh offer and echo");
+        send(host,guest,6260);send(guest,host,6270);send(host,guest,6470);
+        host.capable=false;hello(6500);Check(stock(6500),"host rule loss withdraws capability in its signed Hello");
+        record(6500,2);record(6510,0);
+        std::ostringstream out;guest.history.Json(out);const auto log=out.str();
+        Check(log.find("\"encounterSeq\":1")!=log.npos&&log.find("\"encounterSeq\":2")!=log.npos&&
+            log.find("\"lastTick\":2260")!=log.npos&&log.find("\"leaseLoss\":4060")!=log.npos&&
+            log.find("\"huntedActiveCap\":{\"reads\":1")!=log.npos,"two encounters retain phases, consumption and expiry");
+    }
+    std::puts("PASS r279 production signed Hello and settings exchange, lease loss, replay, reconnect and encounter evidence");
+}
+}

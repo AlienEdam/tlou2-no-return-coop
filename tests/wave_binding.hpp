@@ -94,6 +94,7 @@ struct Fixture {
         ej::EnemyReading ReadEnemy(w::Id){ej::EnemyReading r{};r.alive=true;return r;}
         w::Id Faction(w::Id id){return id==ej::PlayerSymbol?10:20;}
         bool Faulted()const{return false;}
+        w::Id WaveActor(w::Id)const{return 0;}
     } game;
     explicit Fixture(bool guest){
         for(unsigned i=0;i<(guest?7u:6u);++i){

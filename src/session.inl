@@ -31,7 +31,6 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
     freeze::Thread(freeze::Role::Network);
     NetCounters counters;
     encounter_scaling::Channel scaling;
-    std::uint64_t scalingPeer{};
     FrameCost frameCost;
     entry_wait::Controller entryBarrier;
     auto reader=std::make_unique<BoardReader>();
@@ -92,7 +91,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
             host_hang::journal.SetEncounter(0,now);
             r21_combat_coordinator::admission.Clear();
             epoch=view.epoch;role=nextRole;joinRole=role;signer.reset();peer={};
-            scaling.NewAttempt();scalingPeer=0;encounter_scaling::effective.Set({},0);
+            scaling.NewAttempt();encounter_scaling::effective.Set({},0);
             guest_combat::Clear();enemies::Clear();enemies::Configure(role==Role::Host);
             received.reset();activeRules.store({});offer.reset();offerKey={};offerAt=offerId=receivedId=0;
             seenStart=hooks.posted.count.load();hooks.latch.Cancel();actors::encounterStart=0;
@@ -120,14 +119,9 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
             if(session->RulesId()!=offerId)session->OfferRules(offerId);
         }
         auto linkScaling=[&]{
-            if(session->PeerBoot()&&scalingPeer!=session->PeerBoot()){
-                scaling.NewAttempt();scalingPeer=session->PeerBoot();
-            }
-            const bool host=role==Role::Host;
-            const bool current=admitted&&session->PeerPresent(now)&&!session->SameRole()&&session->SupportsEncounterScaling()&&
-                session->RulesId()&&session->RulesId()==session->PeerRulesId()&&!nj::practiceProfile;
-            scaling.Link(current?encounter_scaling::Pair{host?session->Boot():session->PeerBoot(),
-                host?session->PeerBoot():session->Boot(),session->RulesId(),host}:encounter_scaling::Pair{},encounter_scaling::configured);
+            const bool capable=encounter_scaling::blockedManagers.load(std::memory_order_acquire)==0;
+            session->AdvertiseEncounterScaling(capable);
+            scaling.Update(*session,admitted,nj::practiceProfile,capable,encounter_scaling::configured,now);
         };
         linkScaling();
         if(admitted) {
@@ -169,6 +163,9 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
         // Timestamp the genuine peer message and identify the local encounter independently of startup capacity.
         const bool inEncounter=session->CurrentSeq()!=0&&nj::shared.actorAllowed.load(std::memory_order_acquire)&&
             nj::network.LocalScene()==nj::Scene::Encounter;
+        const bool localHost=role==Role::Host;
+        scaling.Record(encounter_scaling::history,{localHost?session->Boot():session->PeerBoot(),
+            localHost?session->PeerBoot():session->Boot(),inEncounter?session->CurrentSeq():0u},localHost,now);
         const auto hostEncounter=inEncounter&&role==Role::Host&&readPairing&&view.paired&&signer?
             (static_cast<std::uint64_t>(epoch)<<32)|session->CurrentSeq():0;
         if(readPairing||!inEncounter||role!=Role::Host){

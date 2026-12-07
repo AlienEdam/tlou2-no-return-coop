@@ -5,6 +5,7 @@
 #include <atomic>
 #include <climits>
 #include <fstream>
+#include <type_traits>
 #include <sstream>
 
 namespace standalone::encounter_scaling {
@@ -19,6 +20,7 @@ struct Settings {
         return std::isfinite(rate)&&rate>=.25f&&rate<=8.f;
     }
 };
+#include "encounter_settings_history.inl"
 inline constexpr Settings Defaults{2,2,2,2,2};
 inline constexpr std::array<std::string_view,5> Keys{"CaptureEnemies","AssaultEnemiesPerWave","HuntedSpawnRate","HuntedActiveEnemyCap","BossHealth"};
 inline std::string_view Trim(std::string_view s){
@@ -138,15 +140,30 @@ struct Doorways {
 };
 inline Doorways doorways;
 inline Settings configured=Defaults;
+inline std::atomic<unsigned> blockedManagers{};
 struct Lease {
     std::mutex lock;
     Settings settings{};
     Id until{};
     void Set(Settings s,Id expiry){std::lock_guard g(lock);settings=s;until=expiry;}
-    Settings At(Id now){std::lock_guard g(lock);return until&&now<until?settings:Settings{};}
+    Settings At(Id now){std::lock_guard g(lock);return !blockedManagers.load(std::memory_order_acquire)&&until&&now<until?settings:Settings{};}
 };
+struct RuleFailure {
+    const char* manager{};const char* state{};const char* track{};unsigned action{};
+    const char* reason{};Id expected{},alternate{},observed{};
+    bool operator==(const RuleFailure&)const=default;
+};
+inline std::mutex failuresLock;
+inline RuleFailure firstFailure{},lastFailure{};
+inline std::atomic<unsigned> overlayRefusals{};
+inline void WriteFailure(std::ostream& out,const RuleFailure& f){
+    if(!f.manager){out<<"null";return;}
+    out<<"{\"manager\":\""<<f.manager<<"\",\"state\":\""<<f.state<<"\",\"track\":\""<<f.track
+       <<"\",\"action\":"<<f.action<<",\"reason\":\""<<f.reason<<"\",\"expected\":"<<f.expected
+       <<",\"alternate\":"<<f.alternate<<",\"observed\":"<<f.observed<<'}';
+}
 inline Lease effective;
-inline std::atomic<unsigned> cappedGroups{},lastRequested{},lastAllowed{},overlayRefusals{};
+inline std::atomic<unsigned> cappedGroups{},lastRequested{},lastAllowed{};
 inline void RecordCap(Id requested,unsigned allowed){
     ++cappedGroups;lastRequested=static_cast<unsigned>((std::min)(requested,Id{UINT32_MAX}));lastAllowed=allowed;
 }
@@ -155,6 +172,9 @@ inline void Json(std::ostream& out,Id now){
     out<<"{\"CaptureEnemies\":"<<s.capture<<",\"AssaultEnemiesPerWave\":"<<s.assault
        <<",\"HuntedSpawnRate\":"<<s.rate<<",\"HuntedActiveEnemyCap\":"<<s.cap<<",\"BossHealth\":"<<s.boss
        <<",\"cappedGroups\":"<<cappedGroups.load()<<",\"lastCappedRequest\":"<<lastRequested.load()
-       <<",\"lastCappedTotal\":"<<lastAllowed.load()<<",\"refusedSchemas\":"<<overlayRefusals.load()<<'}';
+       <<",\"lastCappedTotal\":"<<lastAllowed.load()<<",\"refusedSchemas\":"<<overlayRefusals.load();
+    {std::lock_guard g(failuresLock);out<<",\"firstSchemaFailure\":";WriteFailure(out,firstFailure);
+     out<<",\"lastSchemaFailure\":";WriteFailure(out,lastFailure);}
+    history.Json(out);out<<'}';
 }
 }

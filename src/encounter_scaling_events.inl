@@ -10,6 +10,7 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a){
                                                       {es::Float(a[4]),es::Float(a[5]),es::Float(a[6])});return true;}
     if(cmd==es::Rate&&a.size()==1){
         if(s.rate==1){std::lock_guard g(es::clockLock);es::clock={};}
+        es::history.Consume(es::Consumer::Rate,s.rate,1,s.rate,now);
         *out=std::bit_cast<std::uint32_t>(s.rate);return true;
     }
     if(cmd==es::RecheckCap&&a.size()==2){
@@ -20,11 +21,13 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a){
         return true;
     }
     if(cmd==es::Cap&&a.size()==2){
-        *out=a[1]>INT_MAX?a[1]:(std::min)(std::uint64_t{INT_MAX},a[1]*s.cap);return true;
+        *out=a[1]>INT_MAX?a[1]:(std::min)(std::uint64_t{INT_MAX},a[1]*s.cap);
+        es::history.Consume(es::Consumer::Cap,s.cap,double(a[1]),double(*out),now);return true;
     }
     if(cmd==es::Tick&&a.size()==4){
         std::lock_guard g(es::clockLock);*out=es::clock.Tick(es::Float(a[1]),s.rate,
-            a[2]<=INT_MAX?static_cast<int>(a[2]):0,a[3]==1);return true;
+            a[2]<=INT_MAX?static_cast<int>(a[2]):0,a[3]==1);
+        es::history.Consume(es::Consumer::Clock,s.rate,double(a[2]),double(*out),now);return true;
     }
     if(cmd==es::Boss||cmd==es::Secondary||cmd==es::ResetBoss){
         std::lock_guard g(es::bossLock);
@@ -32,7 +35,10 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a){
             es::fight={};
             std::lock_guard clockGuard(es::clockLock);es::clock={};es::huntedWasScaled=false;
         }
-        if(cmd==es::Boss&&a.size()==2)*out=es::fight.Factor(a[1]==4,s.boss);
+        if(cmd==es::Boss&&a.size()==2){
+            *out=es::fight.Factor(a[1]==4,s.boss);
+            if(a[1]==4)es::history.Consume(es::Consumer::Boss,double(*out),1,double(*out),now);
+        }
         if(cmd==es::Secondary&&a.size()==4&&a[1]<2)
             *out=es::fight.Secondary(static_cast<unsigned>(a[1]),es::Float(a[2]),es::Float(a[3]));
         return true;
@@ -47,7 +53,11 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a){
         if(mode==3&&s.capture>1)return s.capture;
         return mode==1&&(s.cap!=1||s.rate!=1)?1u:0u;
     };
-    if(cmd==es::Width&&a.size()==2)*out=width(a[1]);
+    if(cmd==es::Width&&a.size()==2){
+        *out=width(a[1]);
+        if(a[1]==0||a[1]==3)es::history.Consume(a[1]==0?es::Consumer::Assault:es::Consumer::Capture,
+            *out?double(*out):1,1,*out?double(*out):1,now);
+    }
     if(cmd==es::Token&&a.size()==1)*out=active?version:0;
     if(cmd==es::BeginGroup&&a.size()==2&&a[1]==0&&width(0)>1)*out=assault_director::director.BeginScaled(scope);
     if(cmd==es::EndGroup&&a.size()==3&&a[1]==version&&a[2]<=assault_director::Limit)

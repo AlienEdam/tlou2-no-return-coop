@@ -1,6 +1,7 @@
 #pragma once
 #include "wave_templates.hpp"
 #include "wave_identity.hpp"
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <mutex>
@@ -127,10 +128,13 @@ struct PlacementReadback {
     Point actual{};
     bool corrected{},fromCurrentHost{};
 };
+struct Stamp {Id frame{},tick{};};
+struct BirthTimes {Stamp constructor{},binding{},visible{};bool priorGone{},replacementTried{};};
 struct Pending {
     LocalBody body{};Id spawner{},at{};std::uint16_t claim{};
     Point point{},observed{};Id sent{};bool hasPoint{},readBack{};
     std::uint16_t reservedFor{};
+    Id frame{};
 };
 enum class Job {None,Pair,Resolve,Backfill,Retire};
 struct ClaimContact {
@@ -157,12 +161,14 @@ class Ledger {
         Source closedBy{};Delivery delivery{};bool bodyDeferred{},registeredByRepair{};
         PlacementReadback birthRoot{};
         Id lastPlacementTry{};
+        BirthTimes times{};
     };
     struct Row {
         Birth birth{};Id guestId{},requested{},acceptedId{};Signature signature{};Pairing pairing{};LocalClaim claim{};
         Point observed{},earlyPoint{};bool placed{},readBack{},terminal{},guestPoint{},earlyPointKnown{};
         Source closedBy{};Delivery delivery{};bool bodyDeferred{},registeredByRepair{};
         PlacementReadback birthRoot{};
+        BirthTimes times{};
     };
     struct Report {
         Scope scope{};Counters counts{};bool host{};unsigned count{};
@@ -174,6 +180,7 @@ class Ledger {
     struct HistoricBirth {Scope room; Id spawner,host,guest,archetype; unsigned occurrence;};
     std::deque<HistoricBirth> history_;
     Id historyDropped_{};
+    std::atomic<unsigned> awaitingDraw_{};
     Id contacts_{};std::array<ClaimContact,32> recent_{};
     Scope scope_{}; bool host_{};
     std::array<Entry,Capacity> slots_{};
@@ -225,7 +232,11 @@ class Ledger {
         }
         return true;
     }
-    void KeepEarly(Entry& e,Pending& p,Rank rank){
+    void BoundAt(Entry& e,Stamp stamp){
+        if(!e.times.binding.tick&&stamp.tick){e.times.binding=stamp;++awaitingDraw_;}
+    }
+    void KeepEarly(Entry& e,Pending& p,Rank rank,Stamp stamp={}){
+        e.times.constructor={p.frame,p.at};BoundAt(e,stamp);
         e.pairing={p.claim,rank};e.earlyPoint=p.point;e.earlyPointKnown=p.hasPoint;
         e.observed=p.observed;e.readBack=p.readBack;
         e.body=p.body;e.createdGuestId=p.body.id;e.returned=true;e.delivery=Delivery::Early;
@@ -234,7 +245,7 @@ class Ledger {
     void Snapshot(Report& report)const{
         report.scope=scope_;report.host=host_;report.counts=counts_;report.count=total_;report.contacts=contacts_;report.recent=recent_;
         for(unsigned i=0;i<total_;++i){const auto& e=slots_[i];
-            report.rows[i]={e.birth,e.createdGuestId,e.requested,e.acceptedClaim.id,e.signature,e.pairing,e.claim,e.observed,e.earlyPoint,e.placed,e.readBack,e.terminal,e.guestPoint,e.earlyPointKnown,e.closedBy,e.delivery,e.bodyDeferred,e.registeredByRepair,e.birthRoot};
+            report.rows[i]={e.birth,e.createdGuestId,e.requested,e.acceptedClaim.id,e.signature,e.pairing,e.claim,e.observed,e.earlyPoint,e.placed,e.readBack,e.terminal,e.guestPoint,e.earlyPointKnown,e.closedBy,e.delivery,e.bodyDeferred,e.registeredByRepair,e.birthRoot,e.times};
         }
     }
 public:
@@ -251,7 +262,7 @@ public:
                 history_.push_back({scope_,e.birth.spawner,e.birth.hostId,e.createdGuestId,e.signature.archetype,e.birth.occurrence});
             }
         }
-        scope_=s;host_=host;slots_={};pending_={};claims_={};counts_={};contacts_=0;
+        scope_=s;host_=host;awaitingDraw_=0;slots_={};pending_={};claims_={};counts_={};contacts_=0;
         total_=contiguous_=sendCursor_=pendingCursor_=placementCursor_=missedWatermark_=0;peerAt_=nextMaintenance_=hostSample_=emptySent_=0;ClearWait();
     }
     bool Active(Scope s,bool host)const{std::lock_guard guard(mutex_);return bool(s)&&s==scope_&&host_==host;}
@@ -346,6 +357,7 @@ public:
             for(const auto& old:slots_)if(old.birth.slot&&(old.birth.hostId==m.birth.hostId||
                (old.birth.spawner==m.birth.spawner&&old.birth.occurrence==m.birth.occurrence))){++counts_.conflicts;return false;}
             e.birth=m.birth;e.seen=now;++counts_.received;
+            for(const auto& p:pending_)if(p.claim==m.birth.slot&&p.spawner==m.birth.spawner&&p.body){e.times.constructor={p.frame,p.at};break;}
             if(precedesCombat&&!m.terminal)for(auto& p:pending_){
                 if(p.body&&p.at<=now&&p.claim==m.birth.slot&&p.spawner==m.birth.spawner&&!p.reservedFor){
                     p.reservedFor=m.birth.slot;break;
@@ -354,7 +366,7 @@ public:
         }
         if(!e.signature)e.expectSignature|=m.expectSignature;
         if(m.signature){e.signature=m.signature;e.expectSignature=false;}
-        if(m.terminal&&!e.terminal){e.terminal=true;e.closedBy=Source::HostBirth;FinishClaim(e);}
+        if(m.terminal&&!e.terminal){if(e.times.binding.tick&&!e.times.visible.tick)--awaitingDraw_;e.terminal=true;e.closedBy=Source::HostBirth;FinishClaim(e);}
         total_=(std::max)(total_,static_cast<unsigned>(m.total));peerAt_=m.active?now:0;
         while(contiguous_<total_&&slots_[contiguous_].birth.slot)++contiguous_;
         return true;
@@ -376,7 +388,7 @@ public:
         if(i>=contiguous_&&total_)missedWatermark_=contiguous_+1;
         return false;
     }
-    bool RememberEarly(Scope s,Id spawner,LocalBody body,Id now,const Point* point=nullptr,const Point* observed=nullptr){
+    bool RememberEarly(Scope s,Id spawner,LocalBody body,Id now,const Point* point=nullptr,const Point* observed=nullptr,Id frame=0){
         if(!body||!WaveTemplate(spawner))return false;
         std::lock_guard guard(mutex_);if(!Guest(s))return false;
         for(unsigned i=0;i<contiguous_;++i)if(slots_[i].acceptedClaim==body||slots_[i].body==body)return false;
@@ -386,6 +398,7 @@ public:
             p={body,spawner,now,static_cast<std::uint16_t>((std::min)(claim,Capacity+1))};
             if(point&&ValidPoint(*point)){p.point=*point;p.hasPoint=true;}
             if(observed&&ValidPoint(*observed)){p.observed=*observed;p.readBack=true;}
+            p.frame=frame;
             if(p.claim&&p.claim<=Capacity)slots_[p.claim-1].claim={p.point,p.observed,p.hasPoint,p.readBack,body.id,spawner,now};
             ClearWait();++counts_.early;return true;
         }
@@ -399,6 +412,10 @@ public:
             if(observed){claim.expected=body;claim.observedBody=*observed;claim.mismatchAt=now;claim.mismatch=check;}
         }
     }
+    void ConstructorSeen(Scope s,const Birth& b,Stamp stamp){
+        std::lock_guard guard(mutex_);
+        if(Guest(s)&&Open(b)&&!slots_[b.slot-1].times.constructor.tick)slots_[b.slot-1].times.constructor=stamp;
+    }
     bool AwaitingSignature(Scope s,const Choice& choice,Id now)const{
         std::lock_guard guard(mutex_);
         if(!Guest(s)||!Open(choice.birth))return false;
@@ -411,7 +428,7 @@ public:
         std::lock_guard guard(mutex_);
         if(!Guest(s)||!Open(birth))return {};
         for(auto& pending:pending_){
-            if(pending.body.id!=birth.hostId||!Available(pending,birth.slot))continue;
+            if(pending.body.id!=birth.hostId||pending.spawner!=birth.spawner||!Available(pending,birth.slot))continue;
             pending.reservedFor=birth.slot;
             return pending.body;
         }
@@ -438,17 +455,63 @@ public:
         return {};
     }
     bool ConfirmClaim(Scope s,const Choice& choice,LocalBody original,LocalBody current,Signature type){
-        if(!original||original.id!=current.id||original.actor!=current.actor||!current.handle||!current.generation||
+        if(!original||original.id!=current.id||!current.handle||!current.generation||
+           (original.actor!=current.actor&&(!original.handle||!original.generation))||
            (original.handle&&original.handle!=current.handle)||(original.generation&&original.generation!=current.generation)||
            !type||type.npcClass!=choice.signature.npcClass||type.archetype!=choice.signature.archetype)return false;
         std::lock_guard guard(mutex_);
         if(!Guest(s)||!Open(choice.birth))return false;
         auto& e=slots_[choice.birth.slot-1];
         if(e.signature!=choice.signature)return false;
-        for(auto& p:pending_)if(p.body==original&&p.at<=e.seen&&p.reservedFor==choice.birth.slot){
+        for(auto& p:pending_)if(p.body==original&&(p.at<=e.seen||(p.body.id==choice.birth.hostId&&p.spawner==choice.birth.spawner))&&p.reservedFor==choice.birth.slot){
             e.acceptedClaim=p.body=current;return true;
         }
         return false;
+    }
+    bool ReleaseExact(Scope s,const Choice& choice,LocalBody prior){
+        std::lock_guard guard(mutex_);
+        if(!Guest(s)||!Open(choice.birth)||prior.id!=choice.birth.hostId)return false;
+        auto& e=slots_[choice.birth.slot-1];
+        for(auto& p:pending_)if(p.body==prior&&p.spawner==choice.birth.spawner&&p.reservedFor==choice.birth.slot){
+            e.times.constructor={p.frame,p.at};e.times.priorGone=true;
+            if(e.acceptedClaim==prior)e.acceptedClaim={};
+            p={};return true;
+        }
+        return false;
+    }
+    bool RefreshBound(Scope s,const Choice& choice,LocalBody live){
+        std::lock_guard guard(mutex_);
+        if(!Guest(s)||!choice.birth.slot||choice.birth.slot>contiguous_||!live||!live.handle||!live.generation)return false;
+        auto& e=slots_[choice.birth.slot-1];
+        if(e.terminal||e.returned||e.birth!=choice.birth||e.body!=choice.body||e.body.id!=live.id||
+           live.handle!=e.body.handle||live.generation!=e.body.generation)return false;
+        e.body=live;return true;
+    }
+    bool NeedsReplacement(Scope s,const Birth& b)const{
+        std::lock_guard guard(mutex_);
+        return Guest(s)&&Open(b)&&slots_[b.slot-1].times.priorGone;
+    }
+    bool BeginConstructor(Scope s,const Birth& b,bool freshHost){
+        std::lock_guard guard(mutex_);
+        if(!Guest(s)||!Open(b))return false;
+        auto& t=slots_[b.slot-1].times;
+        if(!t.priorGone)return true;
+        if(!freshHost||!b.hasPoint||t.replacementTried)return false;
+        t.replacementTried=true;return true;
+    }
+    bool WantsDraw()const{return awaitingDraw_.load(std::memory_order_relaxed)!=0;}
+    void VisibleDraw(Scope s,Id spawner,unsigned occurrence,LocalBody body,Stamp stamp){
+        std::lock_guard guard(mutex_);
+        if(!Guest(s)||!body.handle||!body.generation||!stamp.frame||!stamp.tick)return;
+        for(unsigned i=0;i<contiguous_;++i){
+            auto& e=slots_[i];
+            if(e.birth.spawner!=spawner||e.birth.occurrence!=occurrence)continue;
+            if(!e.terminal&&e.body.id==body.id&&e.body.handle==body.handle&&e.body.generation==body.generation&&
+               e.times.binding.tick&&stamp.tick>=e.times.binding.tick&&!e.times.visible.tick){
+                e.times.visible=stamp;--awaitingDraw_;
+            }
+            return;
+        }
     }
     unsigned SeparateClaim(Scope s,LocalBody body)const{
         std::lock_guard guard(mutex_);return Guest(s)?SeparateSlot(body):0;
@@ -459,33 +522,33 @@ public:
         recent_[contacts_++%recent_.size()]=contact;
     }
     template<class Record>
-    bool Bind(Scope s,const Choice& choice,LocalBody winner,Rank rank,Record record){
+    bool Bind(Scope s,const Choice& choice,LocalBody winner,Rank rank,Record record,Stamp stamp={}){
         std::lock_guard guard(mutex_);
         if(!Guest(s)||!Open(choice.birth)||!choice.signature||slots_[choice.birth.slot-1].signature!=choice.signature||
            !winner||rank.kind==Match::None)return false;
         for(auto& p:pending_)if(Available(p,choice.birth.slot)&&p.body==winner){
             if(!record())return false;
-            KeepEarly(slots_[choice.birth.slot-1],p,rank);
+            KeepEarly(slots_[choice.birth.slot-1],p,rank,stamp);
             return true;
         }
         return false;
     }
     template<class Record>
-    bool BindOrdinal(Scope s,const Choice& choice,LocalBody body,Id now,Record record){
+    bool BindOrdinal(Scope s,const Choice& choice,LocalBody body,Id now,Record record,Id frame=0){
         std::lock_guard guard(mutex_);
         if(!Guest(s)||!Open(choice.birth))return false;
         const auto& e=slots_[choice.birth.slot-1];
         if(e.signature||(e.expectSignature&&(now<e.seen||now-e.seen<RepairGraceMs)))return false;
         for(auto& p:pending_)if(p.body==body&&p.claim==choice.birth.slot&&p.spawner==choice.birth.spawner){
             if(!record())return false;
-            KeepEarly(slots_[choice.birth.slot-1],p,{});
+            KeepEarly(slots_[choice.birth.slot-1],p,{},{frame,now});
             return true;
         }
         return false;
     }
     enum class Use {Natural,Backfill,Early,Terminal};
     template<class Record>
-    bool FinishAndRecord(Scope s,const Birth& b,LocalBody body,Use use,Record record,Id requested=0,bool placed=false,const Point* readBack=nullptr,Rank checked={}){
+    bool FinishAndRecord(Scope s,const Birth& b,LocalBody body,Use use,Record record,Id requested=0,bool placed=false,const Point* readBack=nullptr,Rank checked={},Stamp stamp={}){
         std::lock_guard guard(mutex_);
         if(!Guest(s)||!b.slot||b.slot>contiguous_)return false;
         auto& e=slots_[b.slot-1];
@@ -509,7 +572,10 @@ public:
         if(placed){++counts_.placed;e.placed=true;}
         if(requested)e.requested=requested;
         if(readBack&&ValidPoint(*readBack)){e.observed=*readBack;e.readBack=true;}
-        if(body)e.createdGuestId=body.id;
+        if(body){
+            if(!e.times.constructor.tick)e.times.constructor=stamp;
+            BoundAt(e,stamp);e.createdGuestId=body.id;
+        }
         e.body=body;e.returned=use!=Use::Backfill;FinishClaim(e);ClearWait();return true;
     }
     bool Finish(Scope s,const Birth& b,LocalBody body,Use use,Id requested=0,bool placed=false,const Point* readBack=nullptr){
@@ -543,13 +609,15 @@ public:
                                   (p.spawner==b.spawner&&p.claim==b.slot));
         });
     }
-    void RegisteredOriginal(Scope scope,const Birth& b,LocalBody body,bool firstBody=false){
+    void RegisteredOriginal(Scope scope,const Birth& b,LocalBody body,bool firstBody=false,Stamp stamp={}){
         std::lock_guard guard(mutex_);
         if(!Guest(scope)||!b.slot||b.slot>Capacity||!body)return;
         auto& e=slots_[b.slot-1];
-        if(e.birth!=b||e.returned||e.body)return;
+        if(e.birth!=b||e.returned||e.terminal||e.body)return;
         for(auto& p:pending_)if(p.body.id==body.id&&p.body.actor==body.actor&&
             (!p.body.handle||p.body.handle==body.handle)&&(!p.body.generation||p.body.generation==body.generation))p={};
+        if(!e.times.constructor.tick)e.times.constructor=stamp;
+        BoundAt(e,stamp);
         e.body=body;e.acceptedClaim=firstBody?LocalBody{}:body;e.createdGuestId=body.id;e.returned=true;e.delivery=Delivery::Natural;
         if(firstBody){e.delivery=Delivery::FirstBody;e.registeredByRepair=true;++counts_.backfills;}
         e.requested=b.spawner;ClearWait();
@@ -627,7 +695,7 @@ public:
     bool Terminal(Scope s,const Birth& b){
         std::lock_guard guard(mutex_);if(!Guest(s)||!b.slot||b.slot>contiguous_||slots_[b.slot-1].birth!=b)return false;
         auto& e=slots_[b.slot-1];
-        if(!e.terminal){e.terminal=true;e.closedBy=Source::HostRoster;FinishClaim(e);}
+        if(!e.terminal){if(e.times.binding.tick&&!e.times.visible.tick)--awaitingDraw_;e.terminal=true;e.closedBy=Source::HostRoster;FinishClaim(e);}
         return true;
     }
     Counters Status()const{std::lock_guard guard(mutex_);return counts_;}
@@ -665,6 +733,10 @@ private:
                 (e.guestId?(e.pairing.earlySlot?"registered early stock":e.registeredByRepair?"registered repair":"registered stock"):"unregistered")+
                 "\",\"acceptedClaimGuestId\":"+std::to_string(e.acceptedId)+",\"combatBinding\":\""+BindingMethod(e.pairing)+"\",\"earlySpawnSlot\":"+std::to_string(e.pairing.earlySlot)+
                 ",\"bindingDistance\":"+(e.pairing.rank.kind==Match::None?"null":std::to_string(std::sqrt(e.pairing.rank.distanceSquared)))+
+                ",\"constructorFrame\":"+std::to_string(e.times.constructor.frame)+",\"constructorTick\":"+std::to_string(e.times.constructor.tick)+
+                ",\"bindingFrame\":"+std::to_string(e.times.binding.frame)+",\"bindingTick\":"+std::to_string(e.times.binding.tick)+
+                ",\"firstVisibleRender\":"+std::to_string(e.times.visible.frame)+",\"firstVisibleTick\":"+std::to_string(e.times.visible.tick)+
+                ",\"priorGone\":"+(e.times.priorGone?"true":"false")+",\"replacementTried\":"+(e.times.replacementTried?"true":"false")+
                 ",\"requested\":\""+std::to_string(e.requested)+"\",\"guestId\":"+std::to_string(e.guestId)+",\"hostTerminal\":"+(e.terminal?"true":"false")+
                 ",\"hostClosureSource\":\""+(e.closedBy==Source::HostBirth?"birth":e.closedBy==Source::HostRoster?"roster":"none")+
                 "\",\"stockDelivery\":\""+DeliveryName(e.delivery)+"\",\"bodyDeferred\":"+(e.bodyDeferred?"true":"false")+

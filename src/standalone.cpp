@@ -707,7 +707,7 @@ void RecordAssault(assault_waves::Event event){
             clicker_outcome::history.Put(d);
         }
         enemies::waveMembers.Death(scope,assault_director::director.Ordinal(scope),event.npcDiedVictim,now);
-        enemies::waveMembers.Service(scope,enemies::book,now,&enemies::waveOrders);
+        enemies::waveMembers.Service(scope,enemies::book,now,&enemies::waveOrders,&enemies::WaveFrame);
     }
     const auto link=enemies::CurrentLink();
     if(!enemies::worldActive||!nj::shared.actorAllowed||!link.Fresh(GetTickCount64())||enemies::DirectorScope(link)!=scope)return;
