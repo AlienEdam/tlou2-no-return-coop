@@ -97,8 +97,41 @@ inline void Archived(){
     std::cout<<"PASS r287 archived clicker grab role placements on both observers "<<beforePass<<"/"<<count
              <<" to "<<afterPass<<"/"<<count<<" within 0.30 m and 15 degrees\n";
 }
+inline void TakeoverEvidence(){
+    using Rows=standalone::tw_player_paired::State;
+    const ActorRow enemy{19,20,21,22},player{29,30,31,32};
+    grab_selection::Observation rows{};rows.action.live=11;
+    const auto membership=[&]{return std::string_view(grab_selection::Membership(rows,enemy,player));};
+    Check(membership()=="unreadable","a missing selection read cannot prove local enrollment");
+    rows.state=Rows::Ordinary;rows.rows[0].address=1;rows.rows[0].id=20;rows.rows[0].process={21,22,19};
+    Check(membership()=="infected alone","only the NPC registered on the selected move");
+    rows.state=Rows::Paired;rows.rows[1].address=2;rows.rows[1].id=30;rows.rows[1].process={31,32,29};
+    Check(membership()=="physical and infected registered","both exact participants registered on the selected move");
+    ++rows.rows[1].process.generation;
+    Check(membership()=="other or incomplete registration","a recycled physical handle cannot prove enrollment");
+}
+
+inline void ArchivedReleases(){
+    wchar_t path[MAX_PATH]{};
+    if(!GetEnvironmentVariableW(L"NR_CLICKER_GRAB_RELEASE",path,MAX_PATH))return;
+    std::ifstream input{std::filesystem::path(path)};
+    unsigned index{},role{},roles{},count{};
+    while(input>>index>>role){
+        Check(role<2&&index==count+1,"archived release role and index");
+        Handback back{};
+        back.from=r234_tests::ReadPose(input);
+        const auto target=r234_tests::ReadPose(input),ownerNext=r234_tests::ReadPose(input);
+        Pose shown=target;back.Draw(target,1000,shown);
+        const auto distance=r207_tests::Distance(shown,ownerNext),yaw=Degrees(Yaw(shown)-Yaw(ownerNext));
+        Check(distance<=.30f&&yaw<=15.f,"first return command versus the independently measured next owner draw");
+        std::cout<<"standing grab handback "<<index<<" "<<distance<<" "<<yaw<<"\n";
+        roles|=1u<<role;++count;
+    }
+    Check(input.eof()&&roles==3,"actual player and infected release records were both exercised");
+    std::cout<<"PASS r287 archived clicker handbacks from the two displayed roles\n";
+}
 inline void Run(){
-    Controls(false);Controls(true);Archived();
+    Controls(false);Controls(true);TakeoverEvidence();Archived();ArchivedReleases();
     std::cout<<"PASS r287 standing clicker grab roots, clip-relative travel, physical ownership and stale release guards\n";
 }
 }

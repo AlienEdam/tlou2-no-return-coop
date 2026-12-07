@@ -1,5 +1,6 @@
 #pragma once
 #include "bystander_pair.hpp"
+#include "clicker_grab_takeover.hpp"
 #include "tw_movement.hpp"
 #include "lib/join-run/native_memory.hpp"
 #include <atomic>
@@ -359,8 +360,12 @@ inline bool CopyVictim(std::uintptr_t actor){
     const auto l=drawing.load();
     return l&&l->writer==Writer::Authored&&l->copy==actor&&l->victim==0;
 }
-inline void PhysicalTakes(std::uintptr_t actor){
+inline void PhysicalTakes(std::uintptr_t actor,std::uintptr_t selected,mem::Handle physical){
     if(actor)handbacks.Cancel(actor);
-    if(const auto l=Enemy(actor))localConflict.store(l->action,std::memory_order_release);
+    if(const auto l=Enemy(actor)){
+        localConflict.store(l->action,std::memory_order_release);
+        grab_selection::Record(l->scope,l->stage,l->wire,selected,physical,
+                               {actor,l->enemyId,l->infectedHandle.slot,l->infectedHandle.generation});
+    }
 }
 }

@@ -1,22 +1,7 @@
 #pragma once
-#include "bystander_pair.hpp"
-#include "tw_player_paired.hpp"
+#include "clicker_grab_takeover.hpp"
 
 namespace standalone::bystander {
-struct ActorRow {Id body{},id{},slot{};unsigned generation{};};
-// Only one registered performer may own the NPC action. A declared defender
-// slot is a target until the physical player's body actually joins the action.
-inline bool OnlyRegisteredClicker(const tw_player_paired::detail::Observation& seen,const ActorRow& actor){
-    if(seen.state!=tw_player_paired::State::Ordinary||!seen.action.live||!actor.body||!actor.generation)return false;
-    unsigned self{};
-    for(const auto& row:seen.rows){
-        if(!row.address)continue;
-        if(row.process.live!=actor.body||row.id!=actor.id||row.process.slot!=actor.slot||
-           row.process.generation!=actor.generation)return false;
-        ++self;
-    }
-    return self==1;
-}
 // Read zero as a genuinely empty authored slot only after a successful pointer read.
 inline TrackState DefinitionTrack(std::uintptr_t def,unsigned role,Id& clip){
     clip=0;std::uintptr_t track{};

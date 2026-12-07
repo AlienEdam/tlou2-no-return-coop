@@ -363,8 +363,8 @@ inline void CheckPhysicalCommit(std::uintptr_t instance){
     std::array<mem::Handle,2> roles{};
     if(!mem::Read(instance+0x1108,roles))return;
     const auto physical=mem::Seat(0);
-    if(SameHandle(roles[0],physical))bystander::PhysicalTakes(mem::Resolve(roles[1]));
-    if(SameHandle(roles[1],physical))bystander::PhysicalTakes(mem::Resolve(roles[0]));
+    if(SameHandle(roles[0],physical))bystander::PhysicalTakes(mem::Resolve(roles[1]),instance,physical);
+    if(SameHandle(roles[1],physical))bystander::PhysicalTakes(mem::Resolve(roles[0]),instance,physical);
 }
 inline std::uintptr_t Selected(void* args,bool continuation){
     const auto error=GetLastError();

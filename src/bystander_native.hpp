@@ -555,7 +555,8 @@ inline std::string Status(){
            <<"\",\"reason\":\""<<s.reason<<"\",\"elapsed\":"<<s.elapsed<<",\"blend\":"<<s.weight;
         WriteStage(out,s.stage,s.sequence);out<<'}';
     }
-    out<<"],\"grabPartnerRigMatched\":"<<grabRigMatched.load()<<",\"grabPartnerRigCorrected\":"<<grabRigCorrected.load()
+    out<<"],\"standingGrabTakeovers\":"<<grab_selection::Json()
+       <<",\"grabPartnerRigMatched\":"<<grabRigMatched.load()<<",\"grabPartnerRigCorrected\":"<<grabRigCorrected.load()
        <<",\"grabPartnerRigMissed\":"<<grabRigMissed.load()<<",\"grabLayersContinued\":"<<grabLayersContinued.load()
        <<",\"clickerPerformerPrograms\":{\"grabPlayed\":"<<r97_players::performerAccepted[0].load()
        <<",\"grabNative\":"<<r97_players::performerNative[0].load()<<",\"finisherPlayed\":"<<r97_players::performerAccepted[1].load()

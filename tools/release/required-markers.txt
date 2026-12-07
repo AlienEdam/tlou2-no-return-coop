@@ -362,3 +362,4 @@ PASS r289 negotiated chain role packets join signed player stages from both seat
 PASS r289 archived episode 149 entry geometry and seven stalker motion transitions
 PASS r287 standing clicker grab roots, clip-relative travel, physical ownership and stale release guards
 PASS r287 archived clicker grab role placements on both observers
+PASS r287 archived clicker handbacks from the two displayed roles
