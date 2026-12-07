@@ -77,6 +77,17 @@ inline Reach BodyReach(const Cast& c){
     if(pd::ReadPlacementBody(c.body[0],helper)&&pd::ReadPlacementBody(c.body[2],enemy))return MeasureReach(helper,enemy);
     return Reach::Unmeasured;
 }
+inline Reach DisplayedReach(const Cast& c,RescueDraws& draws){
+    if(!bn::Displayed(c.actor[0],c.body[0],draws[0].world)||
+       !bn::Displayed(c.actor[2],c.body[2],draws[2].world))return Reach::Unmeasured;
+    return MeasureReach(draws[0].world,draws[2].world);
+}
+inline Reach OwnerReach(const Cast& c){
+    const auto body=BodyReach(c);
+    if(body!=Reach::Unmeasured)return body;
+    RescueDraws displayed{};
+    return DisplayedReach(c,displayed);
+}
 inline const char* HelperRefusal(const Cast& c){
     const auto current=pd::StageController(c.actor[0],c.body[0]);
     if(!current)return "helper melee controller unreadable";
@@ -95,20 +106,31 @@ inline bool AllowSync(void* args,Id scope){
     return r97_melee::SameRoute(link,scope,GetTickCount64())&&link.host==g.victimHost&&r97_melee::Bound(v)&&!v.killed&&!v.peerKilled&&
         v.key.id==armed->cast.actor[2].id&&v.peerId==(link.host?g.target.guest:g.target.host)&&SyncDefinition(args,armed->cast,g.Stock(armed->family));
 }
-inline bool AtCommit(const void* raw){
-    const auto& r=*static_cast<const StartContext*>(raw);const auto& c=r.grab.cast;
+inline const char* CommitRefusal(const StartContext& r){
+    const auto& c=r.grab.cast;
     const auto v=enemies::book.TrialView(r.grab.grab.target.spawner,r.grab.grab.target.occurrence);
     const auto now=GetTickCount64();
-    return now<=r.deadline&&r97_melee::SameRoute(r.link,r.scope,now)&&r97_melee::Bound(v)&&!v.killed&&!v.peerKilled&&
-        v.key.id==c.actor[2].id&&v.peerId==(r.link.host?r.grab.grab.target.guest:r.grab.grab.target.host)&&
-        StillGrabbed(r.grab)&&(!r.grab.episode||OwnerEpisode(v,r.grab)==r.grab.episode)&&
-        !HelperRefusal(c)&&BodyReach(c)==Reach::Contact;
+    if(now>r.deadline)return "melee press expired before stock commit";
+    if(!r97_melee::SameRoute(r.link,r.scope,now))return "rescue encounter changed";
+    if(!r97_melee::Bound(v)||v.killed||v.peerKilled||v.key.id!=c.actor[2].id||
+       v.peerId!=(r.link.host?r.grab.grab.target.guest:r.grab.grab.target.host))return "infected binding changed";
+    if(!StillGrabbed(r.grab)||(r.grab.episode&&OwnerEpisode(v,r.grab)!=r.grab.episode))return "victim hold changed";
+    if(const auto reason=HelperRefusal(c))return reason;
+    switch(OwnerReach(c)){
+        case Reach::Contact:return nullptr;
+        case Reach::Behind:return "infected outside helper facing";
+        case Reach::Unmeasured:return "helper or infected placement unavailable";
+        default:return "helper outside stock rescue range";
+    }
+}
+inline bool AtCommit(const void* raw){
+    return !CommitRefusal(*static_cast<const StartContext*>(raw));
 }
 inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context){
     const auto& c=context.grab.cast;
     const auto& move=id.grab.Stock(context.family);
-    if(!AtCommit(&context)){
-        journal.Note("grab changed or helper out of reach",runtimeScope,id,0,c.Ids(),c.Gens());return Trial::Refused;
+    if(const auto reason=CommitRefusal(context)){
+        journal.Note("grab changed or helper out of reach",runtimeScope,id,0,c.Ids(),c.Gens(),nullptr,reason);return Trial::Refused;
     }
     const Id missing=MissingClip(move,[&](unsigned role,Id clip){return api.Seconds(c.actor[role].id,clip)>0;});
     if(missing){journal.Note("role clip unavailable",runtimeScope,id,missing,c.Ids(),c.Gens());return Trial::Next;}
@@ -206,7 +228,7 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
             journal.Note(why,runtimeScope,request.id,live.grab.token);
         }
         const bool approaching=newPress&&fresh&&request.step==Step::Request&&request.id.grab==live.grab&&
-            BodyReach(live.cast)==Reach::Approach&&!HelperRefusal(live.cast);
+            OwnerReach(live.cast)==Reach::Approach&&!HelperRefusal(live.cast);
         RescueDraws entry{};bool placed=false;
         const auto outcome=owner.Decide(request.id,live.grab,fresh,request.step==Step::Cancel,[&]{
             placed=Worlds(live.cast,entry);
@@ -385,8 +407,9 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
         const auto c=reuse?previous->cast:ResolveCast(api.context,link,offer.id.grab.target,false);
         Candidate candidate{runtimeScope,stamp,offer.id.grab,c};
         if(c.Bound(false)){
-            candidate.measured=Worlds(c,candidate.placement);
-            candidate.reach=candidate.measured?MeasureReach(candidate.placement[0].world,candidate.placement[2].world):BodyReach(c);
+            candidate.reach=DisplayedReach(c,candidate.placement);
+            if(candidate.reach==Reach::Unmeasured)candidate.reach=BodyReach(c);
+            else candidate.measured=bn::Displayed(c.actor[1],c.body[1],candidate.placement[1].world);
             candidate.helperRefusal=HelperRefusal(c);
         }
         offered.store(std::make_shared<const Candidate>(candidate));

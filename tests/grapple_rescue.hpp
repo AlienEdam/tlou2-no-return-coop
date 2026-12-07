@@ -180,7 +180,7 @@ inline void Physical(f::State& s){
         def[0]=tap.grab.Stock().entry;track[4]=tap.grab.Stock().intro;
         return g::Selected(decision,&stockResult);
     };
-    grapple_rescue_press_tests::Replay(scope,c,tick,insertions,stockFit);
+    grapple_rescue_press_tests::Replay(scope,c,tick,insertions,insertOnPoll,stockFit);
     def[0]=grab.Stock().entry;track[4]=grab.Stock().intro;
     fit=false;Check(!g::Selected(scan,&selected),"late escape or death fails the final live guard");
     fit=true;track[4]=grab.Stock().clips[0];Check(!g::Selected(scan,&selected),"wrong entry animation fails closed");
