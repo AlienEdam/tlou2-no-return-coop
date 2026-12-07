@@ -1205,7 +1205,8 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
     const guest_combat::Actor victim{{r.slot,r.local.generation,0},localId};
     const auto bound=[&]{
         const auto v=enemies::book.TrialView(r.key.target.spawner,r.key.target.occurrence);
-        return r.Receiver()&&link.host==r.host&&melee::SameRoute(link,scope,GetTickCount64())&&infected_archetype::Clicker(r.key.target.spawner)&&
+        return r.Receiver()&&link.host==r.host&&melee::SameRoute(link,scope,GetTickCount64())&&
+            clicker_reaction::Eligible(r.key.target.spawner,r.settledBullet&&r.peer.firearmWitness)&&
             v.paired&&v.alive&&v.peerAlive&&!v.killed&&!v.peerKilled&&!v.friendly&&v.key.id==victim.id&&
             v.peerId==peerId&&victim.Matches(r.body)&&mem::Player(0)!=r.body&&mem::Player(1)!=r.body;
     };

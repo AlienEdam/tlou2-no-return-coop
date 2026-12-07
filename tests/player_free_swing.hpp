@@ -86,8 +86,8 @@ inline void Exercise(bool hosting,Id name){
         Put(event+8,physical.attacker.handle);Require(!eligible(),"physical player's damage is separate");
         Put(event+8,displayed.attacker.handle);Put(event+0x18,0u);Require(!eligible(),"gunshot is separate");
         Put(event+0x18,1u);roster.friendly=true;Require(!eligible(),"friendly actor is separate");roster.friendly=false;
-        const auto old=standalone::enemies::applyingHostHealth;standalone::enemies::applyingHostHealth=localMob;
-        const bool confirmed=eligible();standalone::enemies::applyingHostHealth=old;
+        bool confirmed{};
+        {const standalone::enemies::HealthScope replay(localMob);confirmed=eligible();}
         Require(!confirmed,"confirmed health application passes");
     }
     const auto local=Address(f.childAction);f.childAction=f.action;

@@ -25,14 +25,14 @@ inline std::uint8_t __fastcall ChildWrite(void*,void*){
     return 19;
 }
 inline std::uint8_t __fastcall EarlyPracticeWrite(void*,void*){
-    auto& p=*gc::currentEffective;
+    auto& p=*gc::effectiveContact.Get();
     Check(gc::CapturePracticeFinisher(*p.copies,*p.channel,p.scope,seat,0x140000000ULL,component,15000.f,71.f,
             gc::FinisherReturn,gc::FinisherMode,3000,0,true),"the native direct hit still has measured source and defender before the next melee poll");
     Check(gc::CaptureSet(p.scope,seat,component,1,3000),"an absolute setter after the practice debit cannot charge it twice");
     return 13;
 }
 inline std::uint8_t __fastcall ParentDispatch(void* event,void* victim){
-    auto& parent=*gc::currentEffective;
+    auto& parent=*gc::effectiveContact.Get();
     Check(gc::RunContact(*parent.copies,*parent.channel,scope,seat,0x140000000ULL,reinterpret_cast<std::uintptr_t>(event),
         reinterpret_cast<std::uintptr_t>(victim),3000,&ChildWrite)==19,"a matching nested hit preserves stock return");
     Check(gc::CaptureSet(scope,seat,component,65,3000),"the parent sees the child's shadow health on absolute set");
@@ -67,21 +67,21 @@ inline std::uint8_t __fastcall ChangeDuringContact(void*,void*){
     case RosterChange::Expired:break;
     }
     if(row.key)copies->Observe(scope,row);
-    const auto live=gc::currentEffective->ObserveRoster(scope,change==RosterChange::CacheAhead?roster:row,fresh);
+    const auto live=gc::effectiveContact.Get()->ObserveRoster(scope,change==RosterChange::CacheAhead?roster:row,fresh);
     const auto now=change==RosterChange::Expired?3000+standalone::hits::LifeMs:3000;
     Check(gc::CapturePrediction(live,seat,component,80,now)&&gc::CaptureDebit(live,seat,component,6,now)&&
           gc::CaptureSet(live,seat,component,38,now)&&gc::CaptureSet(live,seat,component,72,now)&&gc::CaptureSet(live,seat,component,100,now),
           "the same native replica retains prediction, debit and absolute-set ownership after host state changes");
-    Check(!gc::currentEffective->reportable&&
+    Check(!gc::effectiveContact.Get()->reportable&&
           !gc::CaptureDebit(live,seat,component,6,now,roster.key.id)&&
           !gc::CaptureSet(live,seat,component+8,25,now),
           "authorized host replay and a different native component keep their stock behavior");
     copies->Observe(scope,roster);
-    const auto restored=gc::currentEffective->ObserveRoster(scope,roster,true);
-    Check(gc::CaptureDebit(restored,seat,component,5,now)&&!gc::currentEffective->reportable,
+    const auto restored=gc::effectiveContact.Get()->ObserveRoster(scope,roster,true);
+    Check(gc::CaptureDebit(restored,seat,component,5,now)&&!gc::effectiveContact.Get()->reportable,
           "restoring the peer row cannot reauthorize a native event already in progress");
     row=roster;row.friendly=true;
-    Check(!gc::CaptureDebit(gc::currentEffective->ObserveRoster(scope,row,true),seat,component,5,now),
+    Check(!gc::CaptureDebit(gc::effectiveContact.Get()->ObserveRoster(scope,row,true),seat,component,5,now),
           "a positively released local hostile receives stock handling");
     return 48;
 }
@@ -118,12 +118,12 @@ static void GuestCaptureUnits(){
         gc::EffectiveContact probe;
         const auto copy=copies.FindCopy(scope,victim);
         probe.Begin(copies,localHits,scope,local,player.handle,copy,image,target.Address(),now,false);
-        auto* previous=gc::currentEffective;gc::currentEffective=&probe;
+        auto* previous=gc::effectiveContact.Get();gc::effectiveContact.Set(&probe);
         probe.floor=1.f;Check(gc::CaptureSet(scope,player.handle,hp,0,now),"practice keeps its health floor");
         probe.floor=0.f;probe.reportable=false;Check(gc::CaptureSet(scope,player.handle,hp,0,now),"a lost binding cannot originate a terminal write");
         probe.reportable=true;probe.shadow=72.f;
         Check(!gc::CaptureSet(scope,player.handle,hp,0,now),"the exact guest contact may pass the real zero write to the game");
-        gc::currentEffective=previous;
+        gc::effectiveContact.Set(previous);
     }
     auto contact=[&](std::uintptr_t type,native::Handle source,float amount,std::uint64_t t=3000){
         native::Write(ev,image+type);native::Write(ev+8,source);native::Write(ev+0x18,std::uint32_t{1});
@@ -226,7 +226,7 @@ static void GuestCaptureUnits(){
     native::Write(ev,image+0x552);native::Write(ev+8,player.handle);
     const auto budget=channel.queued.load();
     Check(gc::RunContact(copies,channel,scope,player.handle,image,ev,target.Address(),now,&fixture::Stock)==31&&GetLastError()==782&&
-        fixture::calls==1&&channel.queued==budget+3&&!gc::currentEffective,
+        fixture::calls==1&&channel.queued==budget+3&&!gc::effectiveContact.Get(),
         "an unrecognized true P2 dispatch runs stock once, retains return/error, and records three distinct real health writes");
     Check(!gc::CaptureDebit(scope,player.handle,hp,50.f,now),"a health callback after the native dispatch is ordinary stock");
     native::Write(ev,image+gc::HitEvent);native::Write(ev+0x40,20001.f);

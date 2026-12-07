@@ -26,12 +26,18 @@
 #include <tuple>
 #include "../src/third_party/minhook/include/MinHook.h"
 #include "../src/script_clock.hpp"
-#include "../src/melee_trace_client.hpp"
+#include "../src/melee_trace.hpp"
+#include <memory>
 #include "../src/off_guard_core.hpp"
 namespace standalone {bool EnemyWoundHooksReady();bool PhysicalMeleePlacementReady();bool VerifyEnemyStuns(std::uintptr_t);bool VerifyPlayerMeleeParticipants(std::uintptr_t);bool VerifyEnemyHealthMethods(std::uintptr_t base);bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash);bool VerifyPlayerLocator(std::uintptr_t base);bool VerifyPlayerRootCommit(std::uintptr_t base);bool VerifyEnemyAwareness(std::uintptr_t base);bool VerifyEnemyContinuation(std::uintptr_t base);bool VerifyEnemyDeathPresentation(std::uintptr_t base);bool VerifyPeerDeathDamage(std::uintptr_t base);bool VerifyPlayerDodge(std::uintptr_t base);bool VerifyPlayerFeedback(std::uintptr_t base);bool VerifyAssaultClocks(std::uintptr_t base);bool VerifyAssaultHud(std::uintptr_t base);bool VerifyEnemyWeapons(std::uintptr_t base);bool VerifyEnemyShots(std::uintptr_t base);}
 namespace standalone {bool VerifyRevive(std::uintptr_t);bool VerifyEnemyMarking(std::uintptr_t);bool VerifyThrowableRanges(std::uintptr_t);bool VerifyFlamethrower(std::uintptr_t);bool VerifyStaticBulletSurface(std::uintptr_t);}
 namespace standalone {bool VerifyFailedBoard(std::uintptr_t);bool VerifyPartnerSelection(std::uintptr_t);}
 namespace standalone {bool VerifyR15AwarenessBindings(std::uintptr_t);}
+namespace standalone {
+bool VerifyPartnerCollision(std::uintptr_t);
+bool VerifyWoundReactionListenerPins(std::uintptr_t);
+void PublishMeleeTraceEnabled();
+}
 // The MSVC x64 production object owns the actual inline screen verifier. Its
 // header also defines the live join export, which a second translation unit cannot own.
 extern "C" bool VerifyR265PlayerHitScreen(std::uintptr_t);
@@ -120,6 +126,63 @@ static bool RejectAltered(std::uintptr_t base,std::uintptr_t rva,Verify verify){
     const bool refused=!verify(base);
     *address=saved;
     return VirtualProtect(page,1,old,&ignored)&&refused&&verify(base);
+}
+namespace r267_native_proof {
+using Address=std::uintptr_t;
+namespace bag=standalone::partner_backpack;
+namespace trace=standalone::melee_trace;
+constexpr std::array<Address,3> bagSlots{0x2da2f90+0x970,0x2da2f90+0x978,0x2c99d98+0x30};
+constexpr std::array<Address,23> collisionBindings{
+    0xc3e665,0xc3e724,0xc3eaaf,0xc3f070,0xc3f203,0xc3f435,0xc3eb38,0xc3f2ce,0xc3f4ef,
+    0x1d379f0,0x1d35690,0x1d3ad3d,0x1d3af57,0xc93402,0xb451f0,0x1d2f15d,0xb45980,
+    0xb45210,0xda7960,0x1340d70,0x2ca41e8+0x78,0x2ca4330+0x40,0x2cfc988+0xb30};
+constexpr std::array<Address,1> bagDraw{0x11590d0},bagFactory{0xafda1e};
+constexpr std::array<Address,8> collisionCalls{
+    0xc3e730,0xc3eabd,0xc3f07f,0xc3f211,0xc3f446,0xc3eb6b,0xc3f300,0xc3f52e};
+constexpr std::array<Address,8> collisionTargets{
+    0x1d379f0,0x1d379f0,0x1d379f0,0x1d379f0,0x1d379f0,0x1d35690,0x1d35690,0x1d35690};
+constexpr std::array<Address,2> listeners{0x605f30,0x605320};
+constexpr std::array<Address,4> woundCapture{0x11a4a40,0x3c1340,0x3be960,0x1b5eb70};
+constexpr std::array<Verify,2> woundPoseVerifiers{
+    &standalone::enemy_wound_native::Verify,&standalone::enemy_wound_surface::Verify};
+constexpr trace::U listenerMask=(trace::U{1}<<trace::TakeHit)|(trace::U{1}<<trace::Reaction);
+constexpr trace::U allTaps=(trace::U{1}<<trace::TapCount)-1;
+constexpr trace::U Requested(bool ordinary){return ordinary?(allTaps&~listenerMask):listenerMask;}
+
+static bool CheckBindings(Address base,Verify backpack){
+    for(const auto& pin:bag::DrawPins)if(!RejectAltered(base,pin.rva,backpack))return false;
+    for(const auto at:bagSlots)if(!RejectAltered(base,at,backpack))return false;
+    for(const auto at:collisionBindings)if(!RejectAltered(base,at,&standalone::VerifyPartnerCollision))return false;
+    for(const auto verify:woundPoseVerifiers)if(!RejectAltered(base,0x133db30,verify))return false;
+    for(const auto at:listeners)if(!RejectAltered(base,at,&standalone::VerifyWoundReactionListenerPins))return false;
+    return true;
+}
+template<std::size_t N> static bool OriginalCallTargets(const std::array<Address,N>& sites,
+                                                       const std::array<Address,N>& targets,const HookBytes<N>& bytes){
+    for(std::size_t i=0;i<N;++i){
+        std::int32_t distance{};
+        std::memcpy(&distance,bytes[i].data()+1,sizeof(distance));
+        if(bytes[i][0]!=0xe8||static_cast<std::int64_t>(sites[i])+5+distance!=static_cast<std::int64_t>(targets[i]))return false;
+    }
+    return true;
+}
+static bool TracePolicy(const trace::Store& store,bool ordinary){
+    standalone::PublishMeleeTraceEnabled();
+    return store.h.requested==Requested(ordinary)&&(store.h.verified&listenerMask)==listenerMask&&
+           (store.h.enabled&listenerMask)==(ordinary?listenerMask:0);
+}
+static void Fields(std::ostream& out,bool ordinary){
+    out<<",\"r267BackpackBindingChecks\":"<<bag::DrawPins.size()+bagSlots.size()
+       <<",\"r267CollisionBindingChecks\":"<<collisionBindings.size()
+       <<",\"r267BackpackHooksInstalledAndRestored\":"<<bagDraw.size()+bagFactory.size()
+       <<",\"r267CollisionCallsInstalledAndRestored\":"<<collisionCalls.size()
+       <<",\"r267WoundPoseBindingChecks\":"<<woundPoseVerifiers.size()
+       <<",\"r267ReactionBindingChecks\":"<<listeners.size()
+       <<",\"r267WoundCaptureHooksInstalledAndRestored\":"<<woundCapture.size()
+       <<",\"r267ProfileWoundListenersVerified\":true"
+       <<",\"r267WoundListenersInstalled\":"<<(ordinary?listeners.size():0)
+       <<",\"r267WoundListenersLeftStock\":"<<(ordinary?0:listeners.size());
+}
 }
 namespace r265_feedback_proof {
 // Independent sites from the retail image. The three production verifiers decide
@@ -234,6 +297,9 @@ int wmain(int argc,wchar_t** argv) {
         if(!RejectAltered(base,site,&light::VerifiedProjection))return 67;
     if(!RejectAltered(base,0xafd7f0,verifyBag))return 67;
     std::puts("PASS r264 flashlight snapshot publishers and backpack prop creation reject changed retail bindings");
+    namespace scope267=r267_native_proof;
+    if(!scope267::CheckBindings(base,verifyBag))return 131;
+    std::puts("PASS r267 backpack, collision and wound capture reject altered retail bindings");
     if(!r265_feedback_proof::Check(base))return 68;
     std::puts("PASS r265 player hit screen, exposure cue and disconnected guest exit reject changed retail bindings");
     for(const auto& binding:light::Pins)
@@ -273,6 +339,19 @@ int wmain(int argc,wchar_t** argv) {
             if(actual[index][0]!=0xe8||((actual[index]!=original[index])!=installed))return false;
         }
         return true;
+    };
+    const auto drawStock=ReadHooks(base,scope267::bagDraw);
+    const auto factoryStock=ReadHooks(base,scope267::bagFactory);
+    const auto collisionStock=ReadHooks(base,scope267::collisionCalls);
+    const auto captureStock=ReadHooks(base,scope267::woundCapture);
+    const auto listenerStock=ReadHooks(base,scope267::listeners);
+    if(!scope267::OriginalCallTargets(scope267::bagFactory,std::array<std::uintptr_t,1>{0x14cd790},factoryStock)||
+       !scope267::OriginalCallTargets(scope267::collisionCalls,scope267::collisionTargets,collisionStock))return 132;
+    const auto r267RoutesMatch=[&](bool installed){
+        return CheckHooks(base,scope267::bagDraw,drawStock,installed)&&callsMatch(scope267::bagFactory,factoryStock,installed)&&
+               callsMatch(scope267::collisionCalls,collisionStock,installed)&&
+               CheckHooks(base,scope267::woundCapture,captureStock,installed)&&
+               CheckHooks(base,scope267::listeners,listenerStock,installed&&ordinary);
     };
     const auto partnerHooksMatch=[&](bool installed){
         return CheckHooks(base,partnerHooks,originalHooks,installed)&&callsMatch(partnerCalls,originalCalls,installed);
@@ -341,11 +420,20 @@ int wmain(int argc,wchar_t** argv) {
     for(const auto at:{0x11a7d00,0x11a27c0,0x11a4a40,0x11a7410,0x11a8990,0x1d042e0})
         if(!RejectAltered(base,at,&standalone::VerifyStaticBulletSurface))return 202;
     if(!standalone::VerifyPlayerLocator(base)||!standalone::VerifyPlayerRootCommit(base))return 80;
+    // Deliberately omit the two gameplay listeners from the ordinary recorder request.
+    // A practice recorder asks for only those listeners. Its bindings verify, but its code stays stock.
+    namespace trace=standalone::melee_trace;
+    auto traceMap=std::make_unique<trace::Store>();
+    LARGE_INTEGER traceFrequency{};QueryPerformanceFrequency(&traceFrequency);
+    traceMap->h.frequency=traceFrequency.QuadPart;traceMap->h.requested=scope267::Requested(ordinary);
+    trace::memory=traceMap.get();
     if(ordinary){
         // A simultaneous second view cannot occupy the same virtual address.
         const auto second=reinterpret_cast<std::uintptr_t>(MapViewOfFile(image,FILE_MAP_READ,0,0,0));
         if(!second)return 82;
-        const bool secondVerified=second!=base&&standalone::VerifyEnemyMarking(second)&&standalone::VerifyRevive(second)&&standalone::VerifyEnemyHealthMethods(second)&&standalone::VerifyPlayerLocator(second)&&standalone::VerifyPlayerRootCommit(second)&&standalone::VerifyEnemyDeathPresentation(second)&&standalone::VerifyPeerDeathDamage(second)&&standalone::VerifyPlayerDodge(second)&&standalone::VerifyPlayerFeedback(second)&&standalone::VerifyAssaultClocks(second)&&standalone::VerifyAssaultHud(second)&&standalone::VerifyEnemyWeapons(second)&&standalone::VerifyEnemyShots(second);
+        const bool secondVerified=second!=base&&standalone::VerifyEnemyMarking(second)&&standalone::VerifyRevive(second)&&standalone::VerifyEnemyHealthMethods(second)&&standalone::VerifyPlayerLocator(second)&&standalone::VerifyPlayerRootCommit(second)&&standalone::VerifyEnemyDeathPresentation(second)&&standalone::VerifyPeerDeathDamage(second)&&standalone::VerifyPlayerDodge(second)&&standalone::VerifyPlayerFeedback(second)&&standalone::VerifyAssaultClocks(second)&&standalone::VerifyAssaultHud(second)&&standalone::VerifyEnemyWeapons(second)&&standalone::VerifyEnemyShots(second)&&
+            verifyBag(second)&&standalone::VerifyPartnerCollision(second)&&standalone::VerifyWoundReactionListenerPins(second)&&
+            wounds::Verify(second)&&blood::Verify(second);
         UnmapViewOfFile(reinterpret_cast<void*>(second));
         if(!secondVerified)return 82;
         if(!standalone::VerifyEnemyHealthMethods(base))return 96;
@@ -407,11 +495,6 @@ int wmain(int argc,wchar_t** argv) {
             for(std::size_t i=0;i<addresses.size();++i)std::memcpy(bytes[i].data(),reinterpret_cast<void*>(base+addresses[i]),5);
             return bytes;
         };
-        namespace trace=standalone::melee_trace;
-        auto traceMap=std::make_unique<trace::Store>();
-        constexpr trace::U all=(trace::U{1}<<trace::TapCount)-1;
-        LARGE_INTEGER traceFrequency{};QueryPerformanceFrequency(&traceFrequency);traceMap->h.frequency=traceFrequency.QuadPart;
-        traceMap->h.requested=all;trace::memory=traceMap.get();
         const std::array newTraceSites{0xeca210,0xeca556,0xecb9e8,0xecc41a,0xe2e1b0,0x624740,0x624140,0xeda170,0x605f30,0x605320,0xc91c40};
         const auto traceBefore=snapshot(newTraceSites);
         const auto cameraBefore=snapshot(stockCamera);
@@ -420,13 +503,13 @@ int wmain(int argc,wchar_t** argv) {
         if(!woundEntriesActive())return 64;
     if(!partnerHooksMatch(true))return 66;
     if(!inventoryAndLightMatch(true))return 67;
+    if(!scope267::TracePolicy(*traceMap,ordinary)||!r267RoutesMatch(true))return 133;
     if(!routed()||!checkedReviveHooks(true))return 251;
         if(!death_camera_proof::Matches(base,deathCameraBefore,true))return 256;
         if(!StockEnemyWidgetCache(base,enemyWidgetBefore))return 253;
         if(!dodge_callback::ready){std::cerr<<dodge_callback::LastRefusal()<<"\n";return 206;}
-        trace::Enabled();
         const auto hooked=snapshot(newTraceSites);
-        if(traceMap->h.enabled!=all||traceMap->h.verified!=all)return 225;
+        if(traceMap->h.enabled!=scope267::allTaps||traceMap->h.verified!=scope267::allTaps)return 225;
         for(size_t i=0;i<hooked.size();++i)if(hooked[i]==traceBefore[i])return 226;
         if(!ReadDodgeCalls(base,"ordinary"))return 205;
         const auto applied=snapshot(gameplay);
@@ -436,6 +519,9 @@ int wmain(int argc,wchar_t** argv) {
         if(!CheckHooks(base,injuryAndBloodEntries,woundBefore,false))return 64;
     if(!partnerHooksMatch(false))return 66;
     if(!inventoryAndLightMatch(false))return 67;
+    if(!r267RoutesMatch(false))return 134;
+    std::puts("PASS r267 backpack model and collision movement routes install and restore");
+    std::puts("PASS r267 firearm wound capture and reaction listener policy match the selected profile");
     std::puts("PASS r264 flashlight scene copies and backpack entries install and restore on the mapped retail image");
     std::puts("PASS r262 wound and blood hooks activate and restore on the retail image");
     if(!restored()||!checkedReviveHooks(false))return 251;
@@ -450,7 +536,9 @@ int wmain(int argc,wchar_t** argv) {
         if(!CheckLayerPlaybackQuery(base))return 204;
         UnmapViewOfFile(reinterpret_cast<void*>(base));CloseHandle(image);CloseHandle(file);
         std::ofstream out{std::filesystem::path(argv[2])};
-        out<<"{\"passed\":true,\"profile\":\"ordinary\",\"ordinaryWriterSites\":8,\"enemyMarkerHudBindingChecks\":32,\"stockMarkerCacheRemainsNative\":true,\"reviveTargetHooksInstalledAndRestored\":4,\"physicalMeleePlacementReady\":true,\"playerGunHookEntries\":6,\"molotovHookEntries\":4,\"mineHookEntries\":5,\"throwableFullRangeTailChecks\":2,\"flamePhysicalHookEntries\":1,\"flameTamperChecks\":6,\"surfaceHookEntries\":6,\"surfaceTamperChecks\":6,\"arrowBurstHookEntries\":1,\"playerLocatorTamperCases\":3,\"enemyStunPinChecks\":6,\"enemyAwarenessPinChecks\":5,\"enemyContinuationPinChecks\":2,\"enemyDeathPredicatePinChecks\":4,\"enemyHealthMethodChecks\":3,\"peerDeathDamagePinChecks\":"<<deathDamagePins.size()<<",\"peerDeathAmount\":10000,\"playerDodgePinChecks\":3,\"playerParticipantPinChecks\":10,\"enemyWeaponPinChecks\":8,\"enemyShotPinChecks\":9,\"assaultTimerPinChecks\":8,\"assaultHudPinChecks\":1,\"playerHitFeedbackPinChecks\":17,\"playerRootCommitTamperCases\":"<<rootPins.size()<<",\"secondRetailImageView\":true,\"gameplaySites\":"<<gameplay.size()
+        out<<"{\"passed\":true";
+        scope267::Fields(out,ordinary);
+        out<<",\"profile\":\"ordinary\",\"ordinaryWriterSites\":8,\"enemyMarkerHudBindingChecks\":32,\"stockMarkerCacheRemainsNative\":true,\"reviveTargetHooksInstalledAndRestored\":4,\"physicalMeleePlacementReady\":true,\"playerGunHookEntries\":6,\"molotovHookEntries\":4,\"mineHookEntries\":5,\"throwableFullRangeTailChecks\":2,\"flamePhysicalHookEntries\":1,\"flameTamperChecks\":6,\"surfaceHookEntries\":6,\"surfaceTamperChecks\":6,\"arrowBurstHookEntries\":1,\"playerLocatorTamperCases\":3,\"enemyStunPinChecks\":6,\"enemyAwarenessPinChecks\":5,\"enemyContinuationPinChecks\":2,\"enemyDeathPredicatePinChecks\":4,\"enemyHealthMethodChecks\":3,\"peerDeathDamagePinChecks\":"<<deathDamagePins.size()<<",\"peerDeathAmount\":10000,\"playerDodgePinChecks\":3,\"playerParticipantPinChecks\":10,\"enemyWeaponPinChecks\":8,\"enemyShotPinChecks\":9,\"assaultTimerPinChecks\":8,\"assaultHudPinChecks\":1,\"playerHitFeedbackPinChecks\":17,\"playerRootCommitTamperCases\":"<<rootPins.size()<<",\"secondRetailImageView\":true,\"gameplaySites\":"<<gameplay.size()
            <<",\"retiredReviveInteractionHooksStock\":3,\"circularReviveHudBindingChecks\":"<<ring::Pins.size()
            <<",\"terminalCameraBindingMutations\":"<<death_camera_proof::Pins.size()<<",\"terminalCameraCallsInstalledAndRestored\":3"
            <<",\"r259EnvironmentInputBindings\":"<<environmentPins.size()<<",\"r259EnvironmentHooksInstalledAndRestored\":"<<environmentHooks.size()
@@ -514,6 +602,7 @@ int wmain(int argc,wchar_t** argv) {
     if(!woundEntriesActive())return 64;
     if(!partnerHooksMatch(true))return 66;
     if(!inventoryAndLightMatch(true))return 67;
+    if(!scope267::TracePolicy(*traceMap,ordinary)||!r267RoutesMatch(true))return 133;
     if(!routed()||!checkedReviveHooks(true))return 251;
     if(!death_camera_proof::Matches(base,deathCameraBefore,true))return 256;
     if(!StockEnemyWidgetCache(base,enemyWidgetBefore))return 253;
@@ -526,6 +615,9 @@ int wmain(int argc,wchar_t** argv) {
     if(!CheckHooks(base,injuryAndBloodEntries,woundBefore,false))return 64;
     if(!partnerHooksMatch(false))return 66;
     if(!inventoryAndLightMatch(false))return 67;
+    if(!r267RoutesMatch(false))return 134;
+    std::puts("PASS r267 backpack model and collision movement routes install and restore");
+    std::puts("PASS r267 firearm wound capture and reaction listener policy match the selected profile");
     std::puts("PASS r264 flashlight scene copies and backpack entries install and restore on the mapped retail image");
     std::puts("PASS r262 wound and blood hooks activate and restore on the retail image");
     if(!restored()||!checkedReviveHooks(false))return 251;
@@ -544,9 +636,12 @@ int wmain(int argc,wchar_t** argv) {
     StandaloneActorLookupNext=reinterpret_cast<void*>(&WithoutReceiver);
     if(StandaloneCheckActorEntry(nullptr)!=19||StandaloneCheckActorEntry(&before)!=412||StandaloneEmptyActorEntries!=1)return 16;
     if(!CheckLayerPlaybackQuery(base))return 204;
+    trace::memory=nullptr;
     UnmapViewOfFile(reinterpret_cast<void*>(base));CloseHandle(image);CloseHandle(file);
     std::ofstream result{std::filesystem::path(argv[2])};
-    result<<"{\"passed\":true,\"allStartupHooksInstalledAndRemoved\":true,\"ordinaryWriterSitesLeftStock\":8,\"sampledSites\":"<<sites.size()
+    result<<"{\"passed\":true";
+    scope267::Fields(result,ordinary);
+    result<<",\"allStartupHooksInstalledAndRemoved\":true,\"ordinaryWriterSitesLeftStock\":8,\"sampledSites\":"<<sites.size()
           <<",\"stunnedRunnerPromptLeftStock\":true,\"originalCommandSpawnAndLandingHooks\":true,\"legacyPaletteHookInactive\":true,\"partnerNavigationCallSitesVerified\":true,\"nativeCacheTeardownAndHeapCheckIntact\":true"
           <<",\"playerGunHookEntries\":6,\"molotovHookEntries\":4,\"mineHookEntries\":5,\"throwableFullRangeTailChecks\":2,\"flamePhysicalHookEntries\":1,\"flameTamperChecks\":6,\"surfaceHookEntries\":6,\"surfaceTamperChecks\":6,\"arrowBurstHookEntries\":1,\"audioCaptureAndNativeAwarenessPinsVerified\":true,\"productionClockTargetsAtFunctionStarts\":true,\"playerDamageTargetsAtFunctionStarts\":true"
           <<",\"retiredReviveInteractionHooksStock\":3,\"circularReviveHudBindingChecks\":"<<ring::Pins.size()

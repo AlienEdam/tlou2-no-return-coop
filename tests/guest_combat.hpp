@@ -60,7 +60,7 @@ struct Combat {
         native::Write(actors.Hp(0)+0x44,.75f);native::Write(actors.Hp(0)+0x4c,101);
     }
     static std::uint8_t __fastcall Stock(void* event,void* victim){
-        auto& self=*active;auto* p=gc::currentEffective;
+        auto& self=*active;auto* p=gc::effectiveContact.Get();
         Check(p&&p->Measuring(),"a local attack on the paired enemy owns the native readback");
         if(self.dry)return 7;
         if(p->measuredCause==h::Cause::MeasuredMelee&&!self.inNested){

@@ -5,6 +5,7 @@
 #include <mutex>
 #include "enemy_transport.hpp"
 #include "enemy_wound_pins.hpp"
+#include "enemy_wound_fiber.hpp"
 #include "enemy_death_native.hpp"
 #include "enemy_root_follow.hpp"
 #include "infected_position_recovery.hpp"
@@ -49,11 +50,10 @@ inline nr_enemy::Group group;
 inline std::recursive_mutex spawnCalls;
 struct RepairedBody {nr_enemy::Key key{};std::uintptr_t actor{};guest_combat::Actor identity{};};
 inline std::array<RepairedBody,encounter_join::MaxEnemies> repairedBodies{}; // accessed under spawnCalls
-inline thread_local std::uint64_t applyingHostHealth{};
+inline enemy_wound_fiber::ReplayIdentity applyingHostHealth;
 struct HealthScope{
-    std::uint64_t previous{applyingHostHealth};
-    explicit HealthScope(std::uint64_t id){applyingHostHealth=id;}
-    ~HealthScope(){applyingHostHealth=previous;}
+    enemy_wound_fiber::ReplayIdentity::Scope owner;
+    explicit HealthScope(std::uint64_t id):owner(applyingHostHealth,id){}
 };
 
 struct Game {

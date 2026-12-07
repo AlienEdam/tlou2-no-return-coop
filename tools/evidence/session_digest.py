@@ -28,6 +28,15 @@ ROOT = Path(__file__).resolve().parents[2]
 PC1 = Path(r"C:\Games\The Last of Us Part II Remastered")
 LAN = Path(r"\\LAN-PC\d\Games\The Last of Us Part II Remastered")
 STATUS, MOVEMENT = (f"NoReturnStandalone.{kind}.json" for kind in ("status", "movement"))
+PC3 = Path(r"\\VPN-PC\The Last of Us - Part II Remastered")
+
+def remote_seat(folder):
+    choices = [name for name in ("LAN", "PC2", "PC3") if (folder / name).is_dir()]
+    if len(choices) > 1:
+        raise ValueError("ambiguous peer folders in this session")
+    return choices[0] if choices else "LAN"
+
+
 HANG_FILE = re.compile(r"NoReturnStandalone\.hang\.\d+\.\d+\.(json|dmp)", re.I)
 MELEE_TRACE_FILE = re.compile(r"NoReturnStandalone\.trace\.\d+\.\d+\.bin", re.I)
 FREEZE_FILE = re.compile(r"NoReturnStandalone\.freeze\.\d+\.\d+\.(?:bin|\d+\.[12]\.(?:dmp|json))", re.I)
@@ -162,7 +171,7 @@ def copy_evidence(source, destination, relative, cutoff, pulse, diagnostic=False
     hang = HANG_FILE.fullmatch(source.name)
     if diagnostic and hang:
         record["kind"] = "hostHangReceipt" if hang[1].lower() == "json" else "hostHangDump"
-    elif diagnostic and MELEE_TRACE_FILE.fullmatch(source.name):
+    elif MELEE_TRACE_FILE.fullmatch(source.name):
         record["kind"] = "meleeTrace"
     elif diagnostic and FREEZE_FILE.fullmatch(source.name):
         record["kind"] = "freezeJournal" if source.suffix.lower()==".bin" else "freezeSample"
@@ -252,7 +261,8 @@ def collect(folder, destination, cutoff, local, pulse):
     return {"state": "collected", "files": files, "warnings": warnings}
 
 
-def lan_worker(destination, cutoff):
+def lan_worker(destination, cutoff, peer="LAN"):
+    share = PC3 if peer == "PC3" else LAN
     last_pulse = 0
 
     def pulse():
@@ -264,8 +274,8 @@ def lan_worker(destination, cutoff):
 
     try:
         require_local_exit()
-        with exclusive_exe(LAN):
-            result = collect(LAN, destination, cutoff, False, pulse)
+        with exclusive_exe(share):
+            result = collect(share, destination, cutoff, False, pulse)
     except GameRunning as error:
         result = {"state": "refused", "reason": str(error)}
     except OSError as error:
@@ -273,10 +283,10 @@ def lan_worker(destination, cutoff):
     print(json.dumps(result), flush=True)
 
 
-def collect_lan(destination, cutoff):
+def collect_lan(destination, cutoff, peer="LAN"):
     # Only the child touches the UNC path. A blocked SMB call can outlive a thread timeout.
     command = [sys.executable, "-I", str(Path(__file__).resolve()),
-               "--lan-worker", str(destination), str(cutoff)]
+               "--lan-worker", str(destination), str(cutoff), peer]
     worker = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                               text=True, encoding="ascii")
     output = queue.Queue()
@@ -513,14 +523,15 @@ def digest(revision, label, folder, staging, machines, build):
                     sections[pc].insert(1,f"  Startup WER PID {row['pid']} | modloader-merge.psarc | {error} | {holders or row['holderEvidence']}")
             except (OSError, ValueError, KeyError, UnicodeError, struct.error) as error:
                 result["warnings"].append(f"Startup archive evidence: {error}")
-    left, right = totals["PC1"], totals["LAN"]
+    peer = next(pc for pc in machines if pc != "PC1")
+    left, right = totals["PC1"], totals[peer]
     if left is None or right is None or {left["role"], right["role"]} != {"host", "guest"}:
         comparisons = ["Cross-PC totals unavailable | need a host and guest status"]
     elif all(left["boots"]) and all(right["boots"]) and left["boots"] != right["boots"]:
         comparisons = ["Cross-PC totals unavailable | movement traces identify different sessions"]
     else:
         comparisons = [
-            f"Cross-PC {name} differ | PC1={left[name]} LAN={right[name]}"
+            f"Cross-PC {name} differ | PC1={left[name]} {peer}={right[name]}"
             for name in ("enemy deaths (roster)", "successful guest hits")
             if None not in (left[name], right[name]) and left[name] != right[name]
         ]
@@ -984,7 +995,7 @@ def first_ordinary_draw(owner, observer, target):
 
 def retained_actions(folder, expected_build=None):
     sides = {}
-    for pc in ("PC1", "LAN"):
+    for pc in ("PC1", remote_seat(folder)):
         path = folder / pc / STATUS
         if not path.is_file():
             continue
@@ -1159,7 +1170,7 @@ def melee_digest(folder):
 
 def legacy_melee_digest(folder):
     statuses, traces, pcs = {}, {}, {}
-    for pc in ("PC1", "LAN"):
+    for pc in ("PC1", remote_seat(folder)):
         status = read_json(folder / pc / STATUS)
         movement = read_json(folder / pc / MOVEMENT)
         role = status["role"]
@@ -1250,19 +1261,22 @@ def legacy_melee_digest(folder):
     return [header, *details, *totals]
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("revision", nargs="?", help="Standalone revision, e.g. r159")
     parser.add_argument("--label", default="", help="Optional note for the digest and manifest")
     parser.add_argument("--melee", action="store_true", help="Compare melee in a saved session")
     parser.add_argument("--startup", action="store_true", help="Join a saved startup WER, archive-open result and observed file holders")
     parser.add_argument("--session", type=Path, help="Saved session folder with PC1 and LAN JSON files")
-    args = parser.parse_args()
+    parser.add_argument("--host", choices=("LAN", "PC3"), help="Remote host for this collection")
+    args = parser.parse_args(argv)
+    if args.host and (args.startup or args.melee or args.session):
+        parser.error("--host selects a share for collection only")
     if args.startup:
         if not args.session or args.melee or args.revision or args.label:
             parser.error("--startup requires --session and takes no collection arguments")
         try:
-            print(json.dumps({seat:startup_archive.correlate(args.session/seat) for seat in ("PC1","LAN")},indent=2))
+            print(json.dumps({seat:startup_archive.correlate(args.session/seat) for seat in ("PC1",remote_seat(args.session))},indent=2))
         except (OSError, ValueError, KeyError, UnicodeError, struct.error) as error:
             print(f"Startup evidence unavailable | {error}",file=sys.stderr)
             return 1
@@ -1282,6 +1296,8 @@ def main():
     if not args.revision or not re.fullmatch(r"r[1-9][0-9]*", args.revision):
         parser.error("revision must be in the form r159")
     revisions = list((ROOT / "features").glob(f"standalone-no-return-????????-{args.revision}"))
+    if not revisions:
+        revisions = list((ROOT / "Temp").glob(f"standalone-no-return-????????-{args.revision}"))
     if len(revisions) != 1:
         parser.error(f"expected one feature directory for {args.revision}, found {len(revisions)}")
     if os.name != "nt":
@@ -1291,6 +1307,24 @@ def main():
     receipt = evidence / "installed-readback.json"
     build = f"standalone-{args.revision}"
     try:
+        peer = args.host or "LAN"
+        sources = {}
+        if peer == "PC3":
+            for machine, names in (("PC1", ("installed-PC1.json",)), ("PC3", ("installed-PC3.json", "installed-PC3-manual.json"))):
+                candidates = []
+                for name in (*names, "installed-readback.json", "installed-pc1-pc2-readback.json"):
+                    path = evidence / name
+                    if not path.is_file():
+                        continue
+                    row = read_json(path)
+                    if row.get("version") != build:
+                        continue
+                    if row.get("machine") == machine or machine in row.get("machines", {}):
+                        candidates.append((install_time(row["utc"]), path))
+                if not candidates:
+                    raise ValueError(f"{machine} has no installation receipt for {build}")
+                _, sources[machine] = max(candidates)
+            receipt = max(sources.values(), key=lambda path: install_time(read_json(path)["utc"]))
         readback = read_json(receipt)
         if readback["version"] != build:
             raise ValueError(f"readback version is {readback['version']}, expected {build}")
@@ -1303,19 +1337,24 @@ def main():
         folder = sessions / now.strftime("%Y%m%dT%H%M%S%fZ")
         with tempfile.TemporaryDirectory(prefix=".collect-", dir=sessions) as staging:
             staging = Path(staging)
-            lan = collect_lan(staging / "LAN", cutoff)
+            lan = collect_lan(staging / peer, cutoff, peer)
             if lan["state"] == "refused":
                 raise GameRunning(lan["reason"])
-            if lan["state"] != "collected" and (staging / "LAN").exists():
-                shutil.rmtree(staging / "LAN")
+            if lan["state"] != "collected" and (staging / peer).exists():
+                shutil.rmtree(staging / peer)
             require_local_exit()
             pc1 = collect(PC1, staging / "PC1", cutoff, True, lambda: None)
-            machines = {"PC1": pc1, "LAN": lan}
+            machines = {"PC1": pc1, peer: lan}
+            if args.host and lan["state"] == "collected" and (staging / peer / STATUS).is_file():
+                observed = read_json(staging / peer / STATUS)
+                if observed.get("role") != "host" or observed.get("build") != build:
+                    raise ValueError(f"{peer} journal does not identify the requested host and build")
             lines = digest(args.revision, args.label, folder, staging, machines, build)
             manifest = {
                 "revision": args.revision, "collectedUtc": now.isoformat(), "label": args.label,
                 "installedUtc": readback["utc"], "installedReadback": receipt.relative_to(ROOT).as_posix(),
-                "machines": machines, "digest": lines,
+                "machines": machines, "digest": lines, "remoteMachine": peer,
+                "installedReceipts": {k: p.relative_to(ROOT).as_posix() for k, p in sources.items()},
             }
             (staging / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
             staging.rename(folder)
@@ -1328,7 +1367,7 @@ def main():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 4 and sys.argv[1] == "--lan-worker":
-        lan_worker(Path(sys.argv[2]), float(sys.argv[3]))
+    if len(sys.argv) in (4, 5) and sys.argv[1] == "--lan-worker":
+        lan_worker(Path(sys.argv[2]), float(sys.argv[3]), sys.argv[4] if len(sys.argv) == 5 else "LAN")
     else:
         sys.exit(main())

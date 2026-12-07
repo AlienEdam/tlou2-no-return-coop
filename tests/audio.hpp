@@ -16,10 +16,10 @@ inline void R15AudioUnits(){
     Check(ha::Finishing(combat::FinisherReturn,0,0,1,0)&&!ha::Finishing(combat::FinisherReturn,0,0,0,0)&&
           !ha::Finishing(combat::FinisherReturn-1,0,0,1,0),"only the pinned native finisher call can identify a direct debit");
     ha::Watch outer{411},inner{411};
-    ha::Begin(outer,nullptr);ha::current=&outer;ha::Note(411);
-    ha::Begin(inner,&outer);ha::current=&inner;ha::Note(411);ha::current=&outer;
+    ha::Begin(outer,nullptr);ha::contactWatch.Set(&outer);ha::Note(411);
+    ha::Begin(inner,&outer);ha::contactWatch.Set(&inner);ha::Note(411);ha::contactWatch.Set(&outer);
     Check(ha::End(inner)&&!ha::End(outer),"only the innermost attributable HP write can publish a repeated native melee debit");
-    ha::Watch other{512};ha::current=nullptr;ha::Begin(other,nullptr);ha::Note(512);
+    ha::Watch other{512};ha::contactWatch.Set(nullptr);ha::Begin(other,nullptr);ha::Note(512);
     Check(!ha::End(other),"a different source writing the victim during a melee call prevents attribution");
     namespace w=standalone::r15_audio::wire;
     namespace ground=standalone::r15_audio::ground;

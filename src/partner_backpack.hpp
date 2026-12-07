@@ -8,6 +8,8 @@
 #include "player_pose_math.hpp"
 #include "players.hpp"
 #include "coop_revive_track_render.hpp"
+#include "partner_backpack_vm.hpp"
+#include <intrin.h>
 #include <atomic>
 #include <mutex>
 namespace standalone::partner_backpack {
@@ -109,7 +111,15 @@ inline Bag Capture(Handle h){
     if(!v.actor||v.active!=v.visible)return {};
     Bag bag{v.art,v.active,v.active&&v.option};
     native_join::Body actor{},prop{};
-    if(v.active&&ReadWorld(v.actor,actor)&&ReadWorld(v.prop,prop))Relative(actor,prop,bag);
+    if(v.active){
+        // The owner sees the completed actor and prop drawings. Mixing one rendered
+        // root with one simulation root introduces an artificial parent-space offset.
+        if(RenderWorld(v.actor,actor)&&RenderWorld(v.prop,prop)){
+            if(Relative(actor,prop,bag))++capturedRendered;
+        }else if(!inventoryPeer.load(std::memory_order_relaxed)&&ReadWorld(v.actor,actor)&&ReadWorld(v.prop,prop)){
+            Relative(actor,prop,bag);
+        }
+    }
     const auto seen=Bound(h);
     if(!Same(h,mem::Seat(0))||!SameInstance(v,seen)||v.active!=seen.active||v.visible!=seen.visible||v.option!=seen.option)return {};
     ++sampled;if(v.active)++sampledOpen;lastSourceArt.store(v.art,std::memory_order_relaxed);
@@ -173,18 +183,25 @@ inline bool HeldRemote(Ptr control,Ptr prop){
         revive_tracks::drawing.AllowsOrdinary(1,peer.actor,peer.owner.generation,now)&&
         !r97_players::ExclusiveFrame(peer.actor)&&!r97_players::Held(peer.actor,now);
 }
-inline void __fastcall NativeLeave(Ptr ctrl,std::uint64_t force){
-    if(!force&&HeldRemote(ctrl,0)){++nativeLeaveHeld;return;}
-    stockLeave(ctrl,force);
+#include "partner_backpack_draw.inl"
+__declspec(noinline) inline void __fastcall NativeLeave(Ptr ctrl,std::uint64_t force){
+    if(PassiveStow(force,reinterpret_cast<Ptr>(_ReturnAddress()),mem::game)&&HeldRemote(ctrl,0)){
+        ++nativeLeaveHeld;if(force)++passiveForcedLeaves;return;
+    }
+    const bool prev=passingHide;passingHide=prev||force!=0;
+    __try{stockLeave(ctrl,force);}__finally{passingHide=prev;}
 }
 inline void __fastcall NativeVisibility(Ptr prop,bool visible){
-    if(!visible&&HeldRemote(0,prop)){++nativeHideHeld;return;}
+    if(!visible&&!passingHide&&HeldRemote(0,prop)){++nativeHideHeld;return;}
     stockVisible(prop,visible);
 }
 inline bool MayCorrectCarry(Handle remote){
     const auto lease=bagOwnsCarry.load(std::memory_order_acquire);
     return !negotiated.load(std::memory_order_relaxed)||!Same(remote,lease.owner)||GetTickCount64()>=lease.until;
 }
+using SubmitFn=Ptr(__fastcall*)(Ptr,Ptr);
+inline SubmitFn stockSubmit{};
+inline Ptr __fastcall SubmitBag(Ptr descriptor,Ptr errors);
 inline bool Prepare(Ptr base){
     if(!Verify(base))return false;
     const auto leave=reinterpret_cast<void*>(base+0xaff400),show=reinterpret_cast<void*>(base+0x1159530);
@@ -193,12 +210,22 @@ inline bool Prepare(Ptr base){
         MH_RemoveHook(leave);return false;
     }
     const auto cls=base+0x1cd43c0;attachable=reinterpret_cast<ClassifyFn>(cls);
-    const auto fn=reinterpret_cast<void*>(base+0xafc740);
-    if(MH_CreateHook(fn,reinterpret_cast<void*>(&Reparent),reinterpret_cast<void**>(&reparent))!=MH_OK){
+    const auto hide=reinterpret_cast<void*>(base+0x11590d0);
+    if(MH_CreateHook(hide,reinterpret_cast<void*>(&NativeModelHide),reinterpret_cast<void**>(&stockModelHide))!=MH_OK){
         MH_RemoveHook(show);MH_RemoveHook(leave);return false;
     }
-    if(MH_CreateCallHook(reinterpret_cast<void*>(base+0xafc7e9),reinterpret_cast<void*>(cls),reinterpret_cast<void*>(&Singleton))!=MH_OK){
-        MH_RemoveHook(fn);MH_RemoveHook(show);MH_RemoveHook(leave);return false;
+    const auto fn=reinterpret_cast<void*>(base+0xafc740);
+    if(MH_CreateHook(fn,reinterpret_cast<void*>(&Reparent),reinterpret_cast<void**>(&reparent))!=MH_OK){
+        MH_RemoveHook(hide);MH_RemoveHook(show);MH_RemoveHook(leave);return false;
+    }
+    const auto singleton=reinterpret_cast<void*>(base+0xafc7e9);
+    if(MH_CreateCallHook(singleton,reinterpret_cast<void*>(cls),reinterpret_cast<void*>(&Singleton))!=MH_OK){
+        MH_RemoveHook(fn);MH_RemoveHook(hide);MH_RemoveHook(show);MH_RemoveHook(leave);return false;
+    }
+    stockSubmit=reinterpret_cast<SubmitFn>(base+0x14cd790);
+    if(MH_CreateCallHook(reinterpret_cast<void*>(base+0xafda1e),reinterpret_cast<void*>(stockSubmit),
+                         reinterpret_cast<void*>(&SubmitBag))!=MH_OK){
+        MH_RemoveHook(singleton);MH_RemoveHook(fn);MH_RemoveHook(hide);MH_RemoveHook(show);MH_RemoveHook(leave);return false;
     }
     ready.store(true,std::memory_order_release);return true;
 }
@@ -216,7 +243,7 @@ struct Attempts {
 template<class Current> bool SetRoot(const Binding& v,const Bag& wanted,Current current){
     namespace loc=tw_player_locator;
     native_join::Body body{},seen{},target{};
-    if(!partner_hideout::Track(wanted)||!ReadWorld(v.actor,body)||!ReadWorld(v.prop,seen)||!Placed(body,wanted,target))return false;
+    if(!partner_hideout::Track(wanted)||!RenderWorld(v.actor,body)||!RenderWorld(v.prop,seen)||!Placed(body,wanted,target))return false;
     const auto matchesPosition=[&](const native_join::Body& p){
         float dist=0;for(unsigned i=0;i<3;++i){const float delta=p.v[i]-target.v[i];dist+=delta*delta;}
         return dist<.0001f&&std::abs(tw_movement::detail::Dot(Rotation(p),Rotation(target)))>.99994f;
@@ -228,13 +255,17 @@ template<class Current> bool SetRoot(const Binding& v,const Bag& wanted,Current 
             live.active&&live.visible&&Same(mem::Seat(1),v.owner);
     };
     if(matchesPosition(seen)){if(!still())return false;++verified;return true;}
+    // Let the stock drawing job finish a locator write that the simulation already accepted.
+    // Its matrix is checked again after the next update.
+    if(ReadBoundWorld(v.prop,seen)&&matchesPosition(seen)){++pendingRendered;return false;}
     using namespace loc::detail;
     const Calls calls{reinterpret_cast<InitParent>(base+loc::ParentConstructor.rva),reinterpret_cast<MakeFrame>(base+loc::FrameConstructor.rva),
         reinterpret_cast<SetFrame>(base+loc::ObjectSetter.rva),reinterpret_cast<Finish>(base+0x3582e0)};
     if(loc::preparedBase.load()!=base)return false;
     if(!loc::detail::ApplyTo(v.prop,target,calls,still)||!still())return false;
-    if(!partner_backpack::ReadWorld(v.prop,seen)||!matchesPosition(seen))return false;
-    ++placed;++verified;return true;
+    ++placed;
+    if(!RenderWorld(v.prop,seen)||!matchesPosition(seen)){++pendingRendered;return false;}
+    ++verified;return true;
 }
 inline bool StockReady(const Binding& v){
     Ptr model{},ctrl{},table{},fn{};unsigned count{};
@@ -258,28 +289,7 @@ inline bool SpawnReady(const Binding& remote){
     }
     return true;
 }
-template<class Current> Binding EnsureProp(Handle local,Handle remote,Bag wanted,Current current){
-    auto copy=Bound(remote);if(copy.prop||!inventoryPeer.load(std::memory_order_relaxed))return copy;
-    const auto own=Controller(local),missing=Controller(remote);
-    if(!CanSpawn(own,missing,wanted)||!current()||!SpawnReady(missing))return {};
-    static thread_local Handle attemptedOwner{};
-    static thread_local std::uint64_t last{};
-    const auto now=GetTickCount64();
-    if(Same(attemptedOwner,remote)&&now>=last&&now-last<600)return {};
-    alignas(32) native_join::Body world{};
-    if(!ReadWorld(missing.actor,world))return {};
-    auto n=Controller(remote);
-    if(!current()||!Same(local,mem::Seat(0))||!Same(remote,mem::Seat(1))||n.actor!=missing.actor||n.control!=missing.control||
-       !CanSpawn(Controller(local),n,wanted))return {};
-    attemptedOwner=remote;last=now;++spawnAttempts;
-    // The stock controller chooses its own player's look, spawns a hidden
-    // ProcessBackpack, parents it to that actor, then records its own handle.
-    __try{reinterpret_cast<void(__fastcall*)(Ptr,const native_join::Body*)>(mem::game+0xafd7f0)(n.control,&world);}
-    __except(NR_FREEZE_FILTER(71,EXCEPTION_EXECUTE_HANDLER)){return {};}
-    copy=Bound(remote);
-    if(current()&&copy.actor==n.actor&&copy.control==n.control&&copy.art==wanted.art){++spawnReadbacks;return copy;}
-    return {};
-}
+#include "partner_backpack_spawn.inl"
 template<class Current> void Apply(Handle local,Handle remote,Bag desired,Current current){
     if(!ready.load(std::memory_order_relaxed)||!negotiated.load(std::memory_order_relaxed)||!partner_hideout::Art(desired.art)||
        !Same(local,mem::Seat(0))||!Same(remote,mem::Seat(1)))return;
@@ -297,11 +307,15 @@ template<class Current> void Apply(Handle local,Handle remote,Bag desired,Curren
     if(!current()||!Same(local,mem::Seat(0))||!Same(remote,mem::Seat(1))||
        localNow.actor!=own.actor||localNow.control!=own.control||!SameInstance(copy,copyNow)||!PrivatePartner(localNow,copyNow)||
        Transition(localNow,copyNow,desired)!=change)return;
+    DrawParts bodyDraw{},propDraw{};
+    const bool streamed=Parts(copy.actor,bodyDraw)&&Parts(copy.prop,propDraw);
+    if(streamed&&!PrivateDraws(localNow,copyNow,bodyDraw,propDraw))return;
     // Enter/Leave use the No Return partner's own PlayerBackpackAnimCtrl,
     // unlike an NPC puppet. Never open UI, change inventory or emulate TAB.
     __try{
         if(change==Change::ShowProp||change==Change::HideProp){
-            reinterpret_cast<void(__fastcall*)(Ptr,bool)>(mem::game+0x1159530)(copy.prop,desired.off);
+            if(!streamed)return;
+            SetModel(copy.prop,desired.off,0);
         }else if(!StockReady(copy))return;
         else if(change==Change::Open){
             reinterpret_cast<void(__fastcall*)(Ptr,std::uint64_t,std::uint64_t)>(mem::game+0xaff010)(copy.control,desired.option,0);
@@ -319,16 +333,42 @@ struct RemoteBag {
 };
 inline thread_local RemoteBag presented{};
 struct FinalMesh {
-    Binding target{};partner_hideout::BagMesh pose{};
+    Binding target{};partner_hideout::BagMesh pose{};Bag bag{};
 };
 inline std::mutex meshLock{};
 inline FinalMesh meshToRender{};
 inline std::atomic<Ptr> wantedActor{},wantedProp{};
-inline void RefreshMesh(Ptr updated){
+inline bool NearFrame(const native_join::Body& a,const native_join::Body& b){
+    float d{};for(unsigned i=0;i<3;++i){const auto diff=a.v[i]-b.v[i];d+=diff*diff;}
+    return d<.0001f&&std::abs(tw_movement::detail::Dot(Rotation(a),Rotation(b)))>.99994f;
+}
+template<class Current> bool AfterPropJob(const Binding& p,const Bag& bag,Current current){
+    if(!partner_hideout::Track(bag)||!current())return false;
+    native_join::Body actor{},target{},logical{},render{};
+    if(!RenderWorld(p.actor,actor)||!Placed(actor,bag,target)||!RenderWorld(p.prop,render))return false;
+    if(NearFrame(target,render)){++finalRoots;return true;}
+    // The object's own locator has to agree first. Restrict the last attachment repair
+    // to this private prop's fully evaluated frame group and retain its asset's affine scale.
+    Ptr group{},actorGroup{},localGroup{},localPropGroup{},asset{},again{};
+    const auto viewer=ControllerOrProp(mem::Seat(0));
+    player_math::Matrix old{},snapshot{};player_math::Affine affine{};
+    if(!ReadBoundWorld(p.prop,logical)||!NearFrame(target,logical)||!PrivatePartner(viewer,p)||
+       !mem::Read(p.prop+0x1c0,group)||!group||!mem::Read(p.actor+0x1c0,actorGroup)||group==actorGroup||
+       !mem::Read(viewer.actor+0x1c0,localGroup)||group==localGroup||
+       (viewer.prop&&(!mem::Read(viewer.prop+0x1c0,localPropGroup)||group==localPropGroup))||
+       !mem::Read(group+0x28,asset)||!asset||!mem::Read(group+0x40,old)||!player_math::DecomposeAffine(old,affine))return false;
+    std::copy_n(target.v.begin(),4,affine.rigid.position.begin());affine.rigid.rotation=Rotation(target);
+    const auto matrix=player_math::MatrixFromAffine(affine);
+    if(!player_math::ValidMatrix(matrix,1000000)||!mem::Read(group+0x40,snapshot)||snapshot!=old||!current()||
+       !mem::Read(group+0x28,again)||again!=asset||!mem::Read(p.prop+0x1c0,again)||again!=group||
+       !mem::Write(group+0x40,matrix)||!RenderWorld(p.prop,render)||!NearFrame(render,target))return false;
+    ++finalRepairs;++finalRoots;return true;
+}
+inline void RefreshMesh(Ptr updated,bool completed=false){
     if(!updated||(wantedActor.load(std::memory_order_relaxed)!=updated&&wantedProp.load(std::memory_order_relaxed)!=updated))return;
     FinalMesh offer;
     {std::unique_lock guard(meshLock,std::try_to_lock);if(!guard)return;offer=meshToRender;}
-    if(!offer.target.prop||!offer.pose.count)return;
+    if(!offer.target.prop)return;
     const auto current=[&]{
         const auto live=Bound(mem::Seat(1));const auto now=GetTickCount64();
         return live.active&&live.visible&&SameInstance(offer.target,live)&&!Same(live.owner,mem::Seat(0))&&
@@ -336,9 +376,11 @@ inline void RefreshMesh(Ptr updated){
             revive_tracks::drawing.AllowsOrdinary(1,live.actor,live.owner.generation,now)&&
             !r97_players::ExclusiveFrame(live.actor)&&!r97_players::Held(live.actor,now);
     };
-    if(current()&&DisplayMesh(offer.target,offer.pose,current))++propMeshShown;
+    if(completed&&updated==offer.target.prop)AfterPropJob(offer.target,offer.bag,current);
+    if(offer.pose.count&&current()&&DisplayMesh(offer.target,offer.pose,current))++propMeshShown;
 }
 inline void ReleaseAuthority(){
+    demand.store({},std::memory_order_release);
     wantedActor.store(0,std::memory_order_release);wantedProp.store(0,std::memory_order_release);
     remoteBound.store({},std::memory_order_release);bagOwnsCarry.store({},std::memory_order_release);
 }
@@ -362,7 +404,9 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
     if(!v.bag.art||!v.bag.off){
         if(v.phase==partner_hideout::InventoryPhase::Holding&&!v.bag.art)return;
         Restore(local,remote,binding,current);
-        if(v.bag.art)Apply(local,remote,v.bag,current);
+        if(v.bag.art&&current()){
+            Offer(local,remote,v.bag,GetTickCount64());Apply(local,remote,v.bag,current);
+        }
         return;
     }
     const auto copy=EnsureProp(local,remote,v.bag,current);
@@ -372,8 +416,13 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
     remoteBound.store({remote,copy.propHandle,copy.control,now+180},std::memory_order_release);
     Apply(local,remote,v.bag,current);
     const auto live=Bound(remote);
-    if(live.active&&live.visible&&SameInstance(copy,live)&&current()&&v.mesh.count){
-        {std::unique_lock guard(meshLock,std::try_to_lock);if(!guard)return;meshToRender={live,v.mesh};}
+    if(live.active&&live.visible&&SameInstance(copy,live)&&current()){
+        static thread_local Handle probed{};static thread_local std::uint64_t nextProbe{};
+        if(!Same(probed,live.propHandle)||now>=nextProbe){
+            probed=live.propHandle;nextProbe=now+100;
+            PresentParts(live,[&]{return current()&&HeldRemote(live.control,live.prop);});
+        }
+        {std::unique_lock guard(meshLock,std::try_to_lock);if(!guard)return;meshToRender={live,v.mesh,v.bag};}
         wantedActor.store(live.actor,std::memory_order_release);wantedProp.store(live.prop,std::memory_order_release);
         RefreshMesh(live.prop);
     }else{

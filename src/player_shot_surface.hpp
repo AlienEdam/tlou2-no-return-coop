@@ -188,15 +188,16 @@ inline void ScopedResolve(effects::Observation* observation,Ptr params,Id materi
                           const Quad* normal,bool option,const Quad* face,const float* uv,const Quad* tangent,
                           const enemy_wound_surface::Source* flesh=nullptr){
     auto* previous=effects::active;effects::active=observation;
-    auto* previousFlesh=enemy_wound_surface::active;enemy_wound_surface::active=flesh;
+    auto* previousFlesh=enemy_wound_surface::Exchange(flesh);
     __try{resolve(params,material,noMesh,mesh,point,normal,option,face,uv,tangent);}
-    __finally{effects::active=previous;enemy_wound_surface::active=previousFlesh;}
+    __finally{effects::active=previous;enemy_wound_surface::Exchange(previousFlesh);}
 }
 inline enemy_wound_surface::Source Flesh(Ptr params,Id material,bool noMesh,Id now){
     if(!enemy_wound_surface::Ready()||!material||!shot::channel.Enabled())return {};
-    const auto owner=id::Handle(params);
-    const auto victim=id::Handle(params+0x10);
-    const auto hit=victim?victim:id::Handle(params+0x20);
+    const auto owner=enemy_wound_actor::ResolveHandle(params);
+    NativeHandle direct{};
+    if(!id::Read(params+0x10,direct))return {};
+    const auto hit=enemy_wound_actor::ResolveHandle(params+(direct.entry||direct.generation?0x10:0x20));
     if(!owner||!hit||owner==hit)return {};
     const auto pair=shot::channel.Bodies(now);
     if(!pair||hit==pair.local||hit==pair.remote||(owner!=pair.local&&owner!=pair.remote))return {};

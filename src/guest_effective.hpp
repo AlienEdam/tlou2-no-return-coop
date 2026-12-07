@@ -1,6 +1,11 @@
 #pragma once
 #include "wound_observation.hpp"
+#include "enemy_wound_actor.hpp"
+#include "enemy_wound_blood_scope.hpp"
+#include "enemy_wound_fiber.hpp"
+#include "player_shot_surface_fields.hpp"
 #include "guest_bullet_observation.hpp"
+#include "guest_firearm_health.hpp"
 #include "native_melee_action.hpp"
 
 namespace standalone::guest_combat {
@@ -61,6 +66,16 @@ inline std::string NativeHitsJson(){
     }
     return out+"]";
 }
+inline void LocateWound(clicker_reaction::Sample& reaction,const Actor& target,std::uintptr_t victim,const std::array<float,4>& point){
+    if(!reaction.body||reaction.body!=victim||!hits::BulletWorld::ValidPoint(point))return;
+    nr_enemy::pose::NativePose pose{};
+    if(!target.Matches(victim)||!enemy_animation::ReadRoot(victim,pose)||!target.Matches(victim))return;
+    const auto q=player_math::BlendRotation(pose.rotation,pose.rotation,0);
+    const std::array<float,4> delta{point[0]-pose.position[0],point[1]-pose.position[1],point[2]-pose.position[2],0};
+    const auto local=player_math::Rotate({-q[0],-q[1],-q[2],q[3]},delta);
+    if(!std::isfinite(local[0])||!std::isfinite(local[1])||!std::isfinite(local[2])||std::hypot(local[0],local[1],local[2])>4.f)return;
+    reaction.hasImpact=true;std::copy_n(local.begin(),3,reaction.impactLocal.begin());
+}
 struct EffectiveContact {
     ProtectedCopies* copies{};hits::Channel* channel{};hits::Scope scope{};Actor local{};native::Handle source{};
     Copy copy{};std::uintptr_t victim{},component{};float shadow{};std::uint64_t at{};unsigned writes{};
@@ -73,23 +88,45 @@ struct EffectiveContact {
     std::uint64_t weapon{};float rawAmount{};std::optional<std::uint32_t> responseZone{};
     BulletObservation response{};
     clicker_reaction::Sample reaction{};
-    void MeasureImpact(const std::array<float,4>& point){
-        if(!reaction.body||!hits::BulletWorld::ValidPoint(point))return;
-        nr_enemy::pose::NativePose pose{};
-        if(!copy.actor.Matches(victim)||!enemy_animation::ReadRoot(victim,pose)||!copy.actor.Matches(victim))return;
-        const auto q=player_math::BlendRotation(pose.rotation,pose.rotation,0);
-        const std::array<float,4> delta{point[0]-pose.position[0],point[1]-pose.position[1],point[2]-pose.position[2],0};
-        const auto pointInVictim=player_math::Rotate({-q[0],-q[1],-q[2],q[3]},delta);
-        if(!std::isfinite(pointInVictim[0])||!std::isfinite(pointInVictim[1])||!std::isfinite(pointInVictim[2])||
-           std::hypot(pointInVictim[0],pointInVictim[1],pointInVictim[2])>4.f)return;
-        reaction.hasImpact=true;std::copy_n(pointInVictim.begin(),3,reaction.impactLocal.begin());
+    firearm_health::Sample firearmHealth{};
+    std::uintptr_t healthImage{};
+    void BeginHealthSample(std::uintptr_t event){
+        if(reportable&&!floor&&!projectile&&FirearmWeapon())
+            firearmHealth.Enter(healthImage,copy.actor,victim,component,scope,event);
     }
+    hits::HealthChange MeasuredHealth(float after)const{
+        return firearmHealth.reconciled?firearmHealth.attributed:hits::HealthChange{initialHealth-childLoss,after};
+    }
+    void ReportCombinedRemainder(std::uint64_t now){
+        const auto extra=firearmHealth.remainder;firearmHealth.remainder={};
+        if(reportable&&extra.Valid()&&copies&&channel)
+            copies->QueueMeasured(scope,copy,local,hits::Cause::MeasuredBullet,extra,now,*channel);
+    }
+    std::uint64_t FirearmWeapon()const{
+        if(!bulletSerial&&measuredCause!=hits::Cause::MeasuredBullet)return 0;
+        const auto gun=bulletSerial?bullet.weapon:weapon;
+        return player_shot_surface::Firearm(gun)?gun:0;
+    }
+    enemy_wound_surface::Source FirearmSource()const{
+        if(!component||!reportable||floor||projectile)return {};
+        const auto gun=FirearmWeapon();
+        if(!gun)return {};
+        const auto shooter=native::Resolve(local.handle);
+        if(!local.Matches(shooter)||!copy.actor.Matches(victim))return {};
+        return {shooter,victim,gun};
+    }
+    void ObserveFirearm(){
+        if(FirearmWeapon()){reaction.body=victim;reaction.fiber=reinterpret_cast<std::uintptr_t>(GetCurrentFiber());}
+    }
+    void MeasureImpact(const std::array<float,4>& point){LocateWound(reaction,copy.actor,victim,point);}
     void FinishReaction(std::uint64_t serial,hits::HealthChange change,std::uint64_t now){
+        if(firearmHealth.combined)return;
         if(serial&&change.Valid()&&reaction.body&&reportable&&melee_trace::memory.load())
             wound_observation::journal.Record({scope,copy.Target(),serial},victim,copy.actor.handle.slot,copy.actor.handle.generation,reaction,now);
-        if(serial&&change.Valid()&&reaction.body&&reportable&&infected_archetype::Clicker(copy.key.spawner))
+        const bool survivingBullet=change.after>0.f&&(measuredCause==hits::Cause::MeasuredBullet||bulletSerial);
+        if(serial&&change.Valid()&&reaction.body&&reportable&&clicker_reaction::Eligible(copy.key.spawner,survivingBullet&&FirearmWeapon()))
             clicker_reaction::ledger.Wound({scope,copy.Target(),serial},false,copy.actor.handle.slot,copy.actor.handle.generation,
-                victim,reaction,responseZone.value_or(UINT32_MAX),now,change.after>0.f&&(measuredCause==hits::Cause::MeasuredBullet||bulletSerial));
+                victim,reaction,responseZone.value_or(UINT32_MAX),now,survivingBullet,!infected_archetype::Clicker(copy.key.spawner));
     }
     float childLoss{};
     bool Measuring()const{return hits::Measured(measuredCause)&&reportable&&!floor;}
@@ -103,11 +140,11 @@ struct EffectiveContact {
         if(!Measuring()||bulletSerial)return false;
         std::uintptr_t storage{};float after{};
         if(!ReadHealth(image,copy.actor,victim,component,storage,after))return false;
-        const hits::HealthChange change{initialHealth-childLoss,after};
+        const auto change=MeasuredHealth(after);
         std::uint64_t serial{};
         if(measuredWrite&&change.Valid()&&after==0.f)ObserveMelee(now,true);
         if(measuredWrite&&!described&&change.Valid()){
-            if(measuredCause==hits::Cause::MeasuredBullet&&response.Valid()){
+            if(measuredCause==hits::Cause::MeasuredBullet&&!firearmHealth.combined&&response.Valid()){
                 serial=copies->QueueMeasuredImpact(scope,copy,local,response.raw,response.impact,change,now,*channel);
                 if(serial){
                     enemies::book.NoteBullet(copy.key,copy.hostId,serial,now,encounter_join::BulletPhase::Begin);
@@ -124,8 +161,10 @@ struct EffectiveContact {
                 serial=copies->QueueMeasured(scope,copy,local,route,change,now,*channel);
             }
         }
+        ReportCombinedRemainder(now);
         FinishReaction(serial,change,now);
-        RecordNativeHit({scope,copy.Target(),now,weapon,measuredCause,rawAmount,initialHealth,after,responseZone,response,serial,ownerAction});
+        RecordNativeHit({scope,copy.Target(),now,weapon,measuredCause,rawAmount,change.before,change.after,
+            firearmHealth.combined?std::optional<std::uint32_t>{}:responseZone,firearmHealth.combined?BulletObservation{}:response,serial,ownerAction});
         return serial!=0;
     }
     std::uint64_t move{},reactionItem{};
@@ -135,7 +174,7 @@ struct EffectiveContact {
         std::uintptr_t hpComponent{};float health{};
         if(!matched.hostId||!matched.component||!ReadHealth(image,matched.actor,body,matched.component,hpComponent,health)||health<=0.f)return;
         copies=&registry;channel=&stream;scope=link;local=player;source=src;copy=matched;
-        victim=body;component=hpComponent;initialHealth=shadow=health;at=now;projectile=thrown;
+        healthImage=image;victim=body;component=hpComponent;initialHealth=shadow=health;at=now;projectile=thrown;
         if(infected_archetype::Clicker(copy.key.spawner)||(melee_trace::memory.load()&&enemy_animation::Family(body)==1)){reaction.body=body;reaction.fiber=reinterpret_cast<std::uintptr_t>(GetCurrentFiber());}
         const int subject=melee_trace::Subject(body);if(subject>=0)melee_trace::bodies[subject].component=hpComponent;
     }
@@ -196,19 +235,29 @@ struct EffectiveContact {
         if(readable)++healthOnlyMeasured;else ++healthOnlyAwaitingDeath;
     }
 };
-inline thread_local EffectiveContact* currentEffective{};
+inline enemy_wound_fiber::Slot<EffectiveContact> effectiveContact;
 // A nested dispatch establishes its own provenance, including when it takes the ordinary stock path.
 inline std::uint8_t WithEffective(EffectiveContact* current,StockDispatch original,void* event,void* victim){
-    auto* previous=currentEffective;currentEffective=current;
-    auto* priorWitness=clicker_reaction::observing;
-    clicker_reaction::observing=current&&current->reaction.body?&current->reaction:nullptr;
-    __try{return original(event,victim);}
-    __finally{currentEffective=previous;clicker_reaction::observing=priorWitness;}
+    auto* previous=effectiveContact.Set(current);
+    auto* priorWitness=clicker_reaction::observing.Get();
+    clicker_reaction::observing.Set(current&&current->reaction.body?&current->reaction:nullptr);
+    const auto source=current?current->FirearmSource():enemy_wound_surface::Source{};
+    const auto* before=enemy_wound_surface::Exchange(source.shooter?&source:nullptr);
+    if(current)current->BeginHealthSample(reinterpret_cast<std::uintptr_t>(event));
+    bool returned=false;
+    __try{const auto answer=original(event,victim);returned=true;return answer;}
+    __finally{
+        const auto saved=GetLastError();
+        if(current)current->firearmHealth.Leave(returned);
+        enemy_wound_surface::Exchange(before);effectiveContact.Set(previous);clicker_reaction::observing.Set(priorWitness);
+        SetLastError(saved);
+    }
 }
 inline bool CaptureDebit(hits::Scope scope,native::Handle seat,std::uintptr_t component,float amount,
                          std::uint64_t now,std::uint64_t applyingHostId=0){
-    auto* p=currentEffective;
+    auto* p=effectiveContact.Get();
     if(!p||!p->Owns(scope,seat,component,now,applyingHostId)||!std::isfinite(amount)||amount<=0)return false;
+    if(!p->floor)p->firearmHealth.Mark();
     if(p->bulletSerial){p->attempted=p->bulletDebit=true;return false;}
     if(p->Measuring()){p->attempted=p->measuredWrite=true;return false;}
     if(p->nativeWeaponMelee){p->attempted=true;return false;}
@@ -217,13 +266,15 @@ inline bool CaptureDebit(hits::Scope scope,native::Handle seat,std::uintptr_t co
 }
 inline bool CapturePrediction(hits::Scope scope,native::Handle seat,std::uintptr_t component,float amount,
                               std::uint64_t now,std::uint64_t applyingHostId=0){
+    auto* currentEffective=effectiveContact.Get();
     return currentEffective&&std::isfinite(amount)&&amount>0&&currentEffective->Owns(scope,seat,component,now,applyingHostId)&&
            !currentEffective->bulletSerial&&!currentEffective->Measuring()&&!currentEffective->nativeWeaponMelee&&!currentEffective->HealthOnlyDebit(amount);
 }
 inline bool CaptureSet(hits::Scope scope,native::Handle seat,std::uintptr_t component,int remaining,
                        std::uint64_t now,std::uint64_t applyingHostId=0){
-    auto* p=currentEffective;
+    auto* p=effectiveContact.Get();
     if(!p||!p->Owns(scope,seat,component,now,applyingHostId))return false;
+    if(remaining>=0&&!p->floor)p->firearmHealth.Mark();
     if(p->reactionItem){
         int before{};
         return native::Read(component+0x40,before)&&remaining<before;

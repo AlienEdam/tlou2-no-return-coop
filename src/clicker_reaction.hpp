@@ -1,5 +1,7 @@
 #pragma once
 #include "hit_types.hpp"
+#include "enemy_wound_fiber.hpp"
+#include "infected_archetype.hpp"
 #include "clicker_stun_layer.hpp"
 #include <array>
 #include <atomic>
@@ -10,12 +12,14 @@
 
 namespace standalone::clicker_reaction {
 using Id=std::uint64_t;
+inline bool Bullet(hits::Cause cause){return cause==hits::Cause::Bullet||cause==hits::Cause::MeasuredBullet;}
+inline bool Eligible(Id spawner,bool survivingBullet){return survivingBullet||infected_archetype::Clicker(spawner);}
 struct Sample {
     Id body{},controller{},descriptor{},symbol{},onset{};
     unsigned candidates{},index{UINT32_MAX};
     bool committed{},hasImpact{};std::array<float,3> impactLocal{};Id fiber{},selectedQpc{};
 };
-inline thread_local Sample* observing{};
+inline enemy_wound_fiber::Slot<Sample> observing;
 struct Key {
     hits::Scope scope{};hits::Target target{};Id serial{};bool hostOrigin{};
     bool operator==(const Key&)const=default;
@@ -25,7 +29,7 @@ struct Witness {
     unsigned generation{},index{UINT32_MAX},candidates{},zone{UINT32_MAX};
     float firstPhase{-1};
     unsigned nativeStun{};bool hasImpact{};std::array<float,3> impactLocal{};
-    bool fromLayer{};
+    bool fromLayer{},firearmWitness{};
     explicit operator bool()const{
         return symbol&&onset&&generation&&(fromLayer
             ? DirectionalStun(symbol)&&index==UINT32_MAX&&!candidates&&firstTick&&firstFrame
@@ -70,7 +74,8 @@ class Ledger {
         auto& r=rows_[next_++%rows_.size()];r={};r.key=k;return r;
     }
 public:
-    void Wound(Key k,bool host,Id slot,unsigned generation,Id body,Sample s,unsigned zone,Id now,bool survivingBullet=false){
+    void Wound(Key k,bool host,Id slot,unsigned generation,Id body,Sample s,unsigned zone,Id now,bool survivingBullet=false,bool firearmWitness=false){
+        if(firearmWitness&&!survivingBullet)return;
         if(!k.scope||!k.target||!k.serial||!slot||!generation||!body)return;
         std::lock_guard lock(mutex_);auto& r=Find(k);
         if(r.body&&(!s.committed||r.local))return;
@@ -86,7 +91,7 @@ public:
             other.poll=false;other.superseded=true;
             if(other.search.Searching())other.search.state=StunSearch::State::Conflict;
         }
-        r.host=host;r.slot=slot;r.body=body;r.at=now;r.sample=s;r.local.generation=generation;r.local.zone=zone;
+        r.host=host;r.slot=slot;r.body=body;r.at=now;r.sample=s;r.local.generation=generation;r.local.zone=zone;r.local.firearmWitness=firearmWitness;
         if(r.Receiver())presenting_=true;
         r.local.hasImpact=s.hasImpact;r.local.impactLocal=s.impactLocal;
         r.local.index=s.index;r.local.candidates=s.candidates;r.local.onset=s.onset;
@@ -94,11 +99,11 @@ public:
             r.search={};r.local.symbol=s.symbol;r.poll=true;polling_=true;
             if(!r.Receiver()){
                 // Keep the selected additive while the shooter's standing layers resolve.
-                if(survivingBullet&&!overlap&&AdditiveRecoil(s.symbol))r.search.state=StunSearch::State::Searching;
+                if(!firearmWitness&&survivingBullet&&!overlap&&AdditiveRecoil(s.symbol))r.search.state=StunSearch::State::Searching;
                 sending_[k.hostOrigin]=true;
             }
         }
-        else if(!r.superseded&&survivingBullet&&!r.Receiver()&&s.body==body){
+        else if(!firearmWitness&&!r.superseded&&survivingBullet&&!r.Receiver()&&s.body==body){
             r.search.state=overlap?StunSearch::State::Conflict:StunSearch::State::Searching;
             if(!overlap){r.poll=true;polling_=true;}
         }
@@ -106,7 +111,7 @@ public:
     void Peer(Key k,Witness w,Id now=0){
         if(!k.scope||!k.target||!k.serial||!w)return;
         std::lock_guard lock(mutex_);auto& r=Find(k);
-        if(r.peer&&(r.peer.symbol!=w.symbol||r.peer.fromLayer!=w.fromLayer||r.peer.generation!=w.generation||r.peer.onset!=w.onset||w.Stage()<=r.peer.Stage()))return;
+        if(r.peer&&(r.peer.symbol!=w.symbol||r.peer.fromLayer!=w.fromLayer||r.peer.firearmWitness!=w.firearmWitness||r.peer.generation!=w.generation||r.peer.onset!=w.onset||w.Stage()<=r.peer.Stage()))return;
         if(w.firstTick&&!r.peer.firstTick)r.peerAt=now;
         r.peer=w;r.host=!k.hostOrigin;presenting_=true;
     }
@@ -116,14 +121,14 @@ public:
     }
     bool CanStart(const Key& k,Id symbol,unsigned generation)const{
         std::lock_guard lock(mutex_);for(const auto& r:rows_)if(r.key==k)return r.Receiver()&&r.settled&&!r.superseded&&
-            r.local.generation==generation&&r.peer.symbol==symbol&&r.peer.firstTick&&!r.peer.endTick&&r.playback.state==Presentation::Waiting;
+            (!r.peer.firearmWitness||r.settledBullet)&&r.local.generation==generation&&r.peer.symbol==symbol&&r.peer.firstTick&&!r.peer.endTick&&r.playback.state==Presentation::Waiting;
         return false;
     }
     template<class Update> void Present(const hits::Scope& scope,Id now,Update update){
         if(!presenting_.load())return;
         std::array<unsigned,128> slots{};unsigned count{};
         {std::lock_guard lock(mutex_);for(unsigned i=0;i<rows_.size();++i){
-             auto& r=rows_[i];if(!r.Receiver()||!r.settled||!r.body||!r.peer.firstTick||r.key.scope!=scope||
+             auto& r=rows_[i];if(!r.Receiver()||!r.settled||(!r.settledBullet&&r.peer.firearmWitness)||!r.body||!r.peer.firstTick||r.key.scope!=scope||
                  r.playback.state>=Presentation::Ended)continue;
              if(r.playback.state==Presentation::Waiting&&(!r.peerAt||now<r.peerAt||now-r.peerAt>500)){
                  r.playback.state=Presentation::Unavailable;r.playback.exit=now;continue;
@@ -204,7 +209,7 @@ public:
                <<",\"hostSeat\":"<<r.host<<",\"hostOrigin\":"<<r.key.hostOrigin<<",\"localWoundBound\":"<<bool(r.body)<<",\"superseded\":"<<r.superseded;
             const auto add=[&](const char* name,const Witness& w){
                 out<<",\""<<name<<"\":{\"candidateSymbol\":"<<w.symbol<<",\"candidateIndex\":"<<w.index<<",\"candidates\":"<<w.candidates
-                   <<",\"generation\":"<<w.generation<<",\"impactZone\":"<<w.zone<<",\"onsetTick\":"<<w.onset
+                   <<",\"otherEnemyFirearm\":"<<w.firearmWitness<<",\"generation\":"<<w.generation<<",\"impactZone\":"<<w.zone<<",\"onsetTick\":"<<w.onset
                    <<",\"firstEvaluatedTick\":"<<w.firstTick<<",\"firstEvaluatedFrame\":"<<w.firstFrame
                    <<",\"hasImpact\":"<<w.hasImpact<<",\"impactVictimLocal\":["<<w.impactLocal[0]<<','<<w.impactLocal[1]<<','<<w.impactLocal[2]<<']'
                    <<",\"nativeStun\":"<<w.nativeStun<<",\"firstPhase\":"<<w.firstPhase<<",\"exitTick\":"<<w.endTick<<'}';};

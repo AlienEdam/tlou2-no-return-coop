@@ -8,11 +8,27 @@
 #include "bystander_lease.hpp"
 #include "player_gait_rest.hpp"
 #include "coop_revive_track_render.hpp"
+#include "partner_collision_native.hpp"
 
 namespace standalone::tw_player_native {
 using namespace animation;
 struct PublicSession {std::uint64_t host{},guest{},ticket{},serial{};bool isHost{};};
 inline std::atomic<std::shared_ptr<const PublicSession>> publicSession{};
+inline bool CollisionRoom(const partner_collision::native::Pair& pair,std::uintptr_t owner,std::uintptr_t other,std::uint64_t now,std::uint64_t sampledUs){
+    const auto room=publicSession.load(std::memory_order_acquire);
+    const auto lease=publishedBinding.load(std::memory_order_acquire);
+    if(!room||!lease||room->serial!=pair.session||lease->traceId!=pair.lease||room->ticket!=lease->ticket||
+       lease->local!=pair.owner||lease->partner!=pair.other||lease->look!=pair.look||!lease->place.node||!lease->place.sub||
+       !native_join::shared.actorAllowed.load(std::memory_order_acquire)||!ReplicaReady(other,lease->look))return false;
+    if(!tw_state::frames.CollisionLifeCurrent(lease->ticket,lease->place,lease->look,pair.stream,pair.life,sampledUs)||
+       r97_players::Held(owner,now)||r97_players::Held(other,now)||r97_players::ExclusiveFrame(owner)||r97_players::ExclusiveFrame(other)||
+       !revive_tracks::drawing.AllowsOrdinary(0,owner,pair.owner.generation,now)||
+       !revive_tracks::drawing.AllowsOrdinary(1,other,pair.other.generation,now)||
+       !tw_player_paired::Ordinary(owner)||!tw_player_paired::Ordinary(other))return false;
+    tw_player_root_owner::Health life{};
+    return tw_player_root_owner::HasLife(owner,life)&&tw_player_root_owner::HasLife(other,life)&&
+           room==publicSession.load()&&lease==publishedBinding.load()&&native_join::shared.actorAllowed.load();
+}
 inline bool PartnerGroundStill(std::uintptr_t peer,std::uint64_t now) noexcept {
     const auto session=publicSession.load(std::memory_order_acquire);
     const auto lease=publishedBinding.load(std::memory_order_acquire);
@@ -172,13 +188,14 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
             capturedBody&&outgoing.ownerAlive&&ownerFree&&!r97_players::Held(local,now),
             outgoing.locator.position,outgoing.locator.rotation,outgoing.flags,inputs);
         if(capturedBody||!outgoing.ownerAlive||lastStream==outgoing.owner.stream){
-            outgoing.at=now;outgoing.sourceUs=r97_players::Micros();
+            outgoing.at=now;outgoing.sourceUs=r97_players::Micros();outgoing.cachedLocator=!capturedBody;
             tw_trace::tape.Owner(TraceScope(scope,*lease,outgoing.owner),lease->traceId,tick,outgoing.seq,capturedBody&&outgoing.ownerAlive,
                                  outgoing.locator,scope&&outgoing.ownerAlive?scope->serial:0,now);
             tw_state::frames.Publish(std::move(outgoing));
         }
     }
     if(!haveRemote||!scope||scope->ticket!=lease->ticket||!latest.ownerAlive||!tw_player_root_owner::Fresh(now,latest.received)){
+        partner_collision::native::Clear();
         r97_players::ShowHideout(partner,{});r97_players::ShowInventory(partner,{});
         partner_backpack::Restore(lease->local,lease->partner,lease->traceId,[&]{
             return scope&&scope==publicSession.load()&&scope->ticket==lease->ticket&&SeatsCurrent(local,partner)&&
@@ -207,6 +224,13 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
             tw_trace::tape.ObserveContact(TraceScope(scope,*lease,latest.owner),lease->traceId,now,latest.seq,latest.lifeStartSeq,
                                         contactHeld,r97_players::NonDodgeHeld(partner,now),canPlace,actual);
     }
+    if(!latest.cachedLocator&&rootAccess.mode==tw_player_root_owner::RootMode::Ordinary&&partnerAlive&&!r97_players::ExclusiveFrame(partner)&&
+       !r97_players::ExclusiveFrame(local)&&scope==publicSession.load()&&lease==publishedBinding.load()&&
+       tw_player_root_owner::AliveAtFrame(local,lease->local)){
+        const auto& pos=latest.ownerLocator.position;
+        partner_collision::native::Publish({scope->serial,lease->traceId,lease->look,latest.owner.stream,latest.lifeStartSeq,lease->local,lease->partner},
+            {latest.seq,latest.sourceUs,latest.received,{pos[0],pos[1],pos[2]},tw_state::frames.measuredTransitMs.load(std::memory_order_relaxed)});
+    }else partner_collision::native::Clear();
     if(!canPlace||!partnerAlive){
         partner_backpack::ReleaseAuthority();r97_players::ShowInventory(partner,{});
         lease->verified=0;tw_trace::tape.Hold(lease->traceId);return;

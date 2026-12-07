@@ -10,22 +10,32 @@ inline constexpr std::uintptr_t AttackBaseTable=0x2b1c308;
 struct NativeWeaponFrame {
     std::uintptr_t victim{},event{},component{};
     NativeWeaponFrame* previous{};
-    static inline thread_local NativeWeaponFrame* active{};
-    static bool Owns(std::uintptr_t hp){return hp&&active&&active->component==hp;}
+    struct Frames : enemy_wound_fiber::Slot<NativeWeaponFrame>{
+        explicit operator bool()const{return Get()!=nullptr;}
+    };
+    static inline Frames active;
+    static bool Owns(std::uintptr_t hp){const auto* current=active.Get();return hp&&current&&current->component==hp;}
     static bool Nested(std::uintptr_t victim,std::uintptr_t event){
-        for(auto* frame=active;frame;frame=frame->previous)if(frame->victim==victim&&frame->event==event)return true;
+        for(auto* frame=active.Get();frame;frame=frame->previous)if(frame->victim==victim&&frame->event==event)return true;
         return false;
     }
     void Run(NpcResponse next,void* scratch,std::uintptr_t a,std::uintptr_t b){
-        previous=active;active=this;
+        previous=active.Set(this);
         __try{next(reinterpret_cast<void*>(victim),reinterpret_cast<void*>(event),scratch,a,b);}
-        __finally{active=previous;}
+        __finally{active.Set(previous);}
     }
     void RunMeasured(EffectiveContact& probe,NpcResponse next,void* scratch,std::uintptr_t a,std::uintptr_t b){
-        auto* old=currentEffective;currentEffective=&probe;
-        auto* priorWitness=clicker_reaction::observing;clicker_reaction::observing=probe.reaction.body?&probe.reaction:nullptr;
-        __try{Run(next,scratch,a,b);}
-        __finally{currentEffective=old;clicker_reaction::observing=priorWitness;}
+        auto* old=effectiveContact.Set(&probe);
+        auto* priorWitness=clicker_reaction::observing.Get();clicker_reaction::observing.Set(probe.reaction.body?&probe.reaction:nullptr);
+        const auto source=probe.FirearmSource();
+        const auto* before=enemy_wound_surface::Exchange(source.shooter?&source:nullptr);
+        probe.BeginHealthSample(event);bool returned=false;
+        __try{Run(next,scratch,a,b);returned=true;}
+        __finally{
+            const auto saved=GetLastError();probe.firearmHealth.Leave(returned);
+            enemy_wound_surface::Exchange(before);effectiveContact.Set(old);clicker_reaction::observing.Set(priorWitness);
+            SetLastError(saved);
+        }
     }
 };
 inline bool ReportGuestWeapon(ProtectedCopies& owners,hits::Channel& stream,hits::Scope scope,native::Handle seat,
@@ -47,7 +57,7 @@ inline bool GuestWeaponResponse(ProtectedCopies& owners,hits::Channel& stream,hi
                                 std::uint64_t now,NpcResponse next,void* scratch,std::uintptr_t a,std::uintptr_t b,DWORD saved){
     std::uintptr_t hp{};
     if(!ReportGuestWeapon(owners,stream,scope,seat,victim,event,amount,impact,now,hp))return false;
-    if(currentEffective&&currentEffective->scope==scope&&currentEffective->nativeEvent==event&&
+    if(auto* currentEffective=effectiveContact.Get();currentEffective&&currentEffective->scope==scope&&currentEffective->nativeEvent==event&&
        currentEffective->victim==victim&&currentEffective->component==hp)currentEffective->described=true;
     NativeWeaponFrame frame{victim,event,hp};
     SetLastError(saved);frame.Run(next,scratch,a,b);return true;
@@ -58,11 +68,16 @@ inline bool MeasuredResponse(ProtectedCopies& owners,hits::Channel& stream,hits:
     native::Handle source{};
     if(!scope||!hits::Measured(cause)||!native::Read(event+8,source))return false;
     source.reserved=0;
-    if(!seat.slot||source!=seat)return false;
+    if(!seat.slot)return false;
+    std::uint64_t sourceWeapon{};
+    if(cause==hits::Cause::MeasuredBullet&&native::Read(event+0x20,sourceWeapon)&&player_shot_surface::Firearm(sourceWeapon)){
+        const auto owner=enemy_wound_actor::ResolveHandle(reinterpret_cast<std::uintptr_t>(&seat));
+        if(!owner||enemy_wound_actor::ResolveHandle(event+8)!=owner)return false;
+    }else if(source!=seat)return false;
     const auto player=Identify(native::Resolve(seat)),target=Identify(victim);
     const auto copy=owners.FindCopy(scope,target);
     if(!player.id||target.id==player.id||!copy.hostId)return false;
-    auto* parent=currentEffective;
+    auto* parent=effectiveContact.Get();
     BulletObservation observation;
     if(cause==hits::Cause::MeasuredBullet)observation=ReadNpcBullet(event);
     std::optional<std::array<float,4>> point=observation.point;
@@ -83,6 +98,7 @@ inline bool MeasuredResponse(ProtectedCopies& owners,hits::Channel& stream,hits:
     // This call is the local attacker's actual NPC response. Some responses update HP
     // inside the method without passing through either outer health hook.
     probe.measuredCause=cause;probe.nativeEvent=event;probe.measuredWrite=true;
+    if(cause==hits::Cause::MeasuredBullet&&native::Read(event+0x20,probe.weapon))probe.ObserveFirearm();
     if(point)probe.MeasureImpact(*point);
     probe.responseZone=observation.zone;probe.response=observation;native::Read(event+0x20,probe.weapon);native::Read(event+0x40,probe.rawAmount);
     probe.ObserveMelee(now);
@@ -99,11 +115,13 @@ inline bool AttachGuestBullet(ProtectedCopies& owners,hits::Channel& stream,hits
                               std::uintptr_t victim,std::uintptr_t event,float amount,const hits::BulletImpact& shot,std::uint64_t now){
     native::Handle source{};std::uintptr_t hp{};
     if(!scope||!seat.slot||!native::Read(event+8,source))return false;
-    source.reserved=0;if(source!=seat)return false;
+    source.reserved=0;
+    const auto owner=enemy_wound_actor::ResolveHandle(reinterpret_cast<std::uintptr_t>(&seat));
+    if(!owner||enemy_wound_actor::ResolveHandle(event+8)!=owner)return false;
     const auto local=Identify(native::Resolve(seat)),target=Identify(victim);
     const auto copy=owners.FindCopy(scope,target);
     if(!local.id||local.id==target.id||!copy.hostId||!copy.component||!native::Read(victim+0x610,hp)||hp!=copy.component)return false;
-    const auto parent=currentEffective;
+    const auto parent=effectiveContact.Get();
     const auto serial=parent&&parent->scope==scope&&parent->bulletEvent==event&&parent->local==local&&
         parent->copy.key==copy.key&&parent->component==hp?parent->bulletSerial:0;
     const bool attached=stream.AttachBullet(scope,copy.Target(),BulletOwner(copy,local),amount,shot,now,serial);
@@ -134,7 +152,7 @@ inline bool LocalClaimResponse(const nr_enemy::Link& link,std::uint64_t now,std:
     if(!enemies::book.Local(body.id).key)enemies::waveOrders.NoteClaimContact(scope,body,note);
     SetLastError(returned);return true;
 }
-inline void WeaponResponse(NpcResponse next,void* victim,void* event,void* scratch,std::uintptr_t a,std::uintptr_t b){
+inline void WeaponResponseBody(NpcResponse next,void* victim,void* event,void* scratch,std::uintptr_t a,std::uintptr_t b){
     const auto v=reinterpret_cast<std::uintptr_t>(victim),e=reinterpret_cast<std::uintptr_t>(event);
     const bool host=activeHost.load(std::memory_order_acquire),guest=activeGuest.load(std::memory_order_acquire);
     if((!host&&!guest)||NativeWeaponFrame::Nested(v,e)){next(victim,event,scratch,a,b);return;}
@@ -189,6 +207,19 @@ inline void WeaponResponse(NpcResponse next,void* victim,void* event,void* scrat
         }
     }
     SetLastError(saved);next(victim,event,scratch,a,b);
+}
+inline void WeaponResponse(NpcResponse next,void* victim,void* event,void* scratch,std::uintptr_t a,std::uintptr_t b){
+    const auto* prior=enemy_wound_surface::Current();
+    if(!prior){WeaponResponseBody(next,victim,event,scratch,a,b);return;}
+    const auto address=reinterpret_cast<std::uintptr_t>(event);
+    std::uint64_t weapon{};unsigned type{};
+    const bool same=prior->victim==reinterpret_cast<std::uintptr_t>(victim)&&native::Read(address+0x18,type)&&type==0&&
+        native::Read(address+0x20,weapon)&&weapon==prior->weapon&&
+        r15_audio::identity::Resolve(enemy_wound_actor::ResolveHandle(address+8))==prior->shooter;
+    if(same){WeaponResponseBody(next,victim,event,scratch,a,b);return;}
+    enemy_wound_surface::Exchange(nullptr);
+    __try{WeaponResponseBody(next,victim,event,scratch,a,b);}
+    __finally{enemy_wound_surface::Exchange(prior);}
 }
 inline void HumanResponseImplementation(void* v,void* e,void* out,std::uintptr_t a,std::uintptr_t b){
     WeaponResponse(originalHumanResponse,v,e,out,a,b);

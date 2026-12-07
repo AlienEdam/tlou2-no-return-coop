@@ -339,7 +339,7 @@ static partner_hideout::Buffer inventoryDisplay;
 void CollectInventory(uintptr_t actor){
     if(partner_hideout::inventoryActor.exchange(actor)!=actor)partner_hideout::owner.Clear();
 }
-void RefreshInventoryProp(uintptr_t actorOrProp){partner_backpack::RefreshMesh(actorOrProp);}
+void RefreshInventoryProp(uintptr_t actorOrProp){partner_backpack::RefreshMesh(actorOrProp,true);}
 void ShowInventory(uintptr_t actor,const partner_hideout::Pose& pose){
     if(!actor||!partner_hideout::Valid(pose)){inventoryDisplay.Clear();return;}
     inventoryDisplay.Put({actor,Rd<unsigned>(actor+0x94),Rd<std::uint64_t>(actor+0x180),applied.load(),GetTickCount64(),pose});

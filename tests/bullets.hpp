@@ -28,7 +28,7 @@ struct Trigger {
     static std::uint8_t __fastcall Stock(void*,void* target){
         auto& f=*active;
         const auto component=reinterpret_cast<std::uintptr_t>(f.hp.data());
-        Check(f.victim.Address()==reinterpret_cast<std::uintptr_t>(target)&&gc::currentEffective&&gc::currentEffective->bulletSerial,
+        Check(f.victim.Address()==reinterpret_cast<std::uintptr_t>(target)&&gc::effectiveContact.Get()&&gc::effectiveContact.Get()->bulletSerial,
               "the guest's stock firearm reaction runs on the measured victim after the signed contact is queued");
         Check(!gc::CapturePrediction(f.scope,f.seat,component,f.amount,f.tick)&&!gc::CaptureDebit(f.scope,f.seat,component,f.amount,f.tick)&&
               !gc::CaptureSet(f.scope,f.seat,component,0,f.tick),"the local stock bullet retains health, hit reaction and death ownership");

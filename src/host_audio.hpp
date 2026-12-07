@@ -1,5 +1,7 @@
 #pragma once
 #include "wound_observation.hpp"
+#include "enemy_wound_actor.hpp"
+#include "enemy_wound_fiber.hpp"
 #include "enemies.hpp"
 #include "guest_intake.hpp"
 #include "host_hit_writes.hpp"
@@ -14,7 +16,7 @@ using Id=std::uint64_t;
 using Ptr=std::uintptr_t;
 struct Action{
     nr_enemy::Link link{};nr_enemy::Key key{};Id peer{},move{},at{};
-    Actor player{},victim{};
+    Actor player{},victim{};bool firearm{};
 };
 inline std::mutex actionLock;
 inline Action observed{};
@@ -23,7 +25,7 @@ inline Action Published(){std::lock_guard guard(actionLock);return observed;}
 inline bool Current(const Action& a,Id now,bool alive){
     const auto l=enemies::CurrentLink();
     if(!a.key||!a.peer||!l.host||!l.Fresh(now)||!l.Same(a.link)||!enemies::worldActive||!native_join::shared.actorAllowed||
-       !a.player.Matches(native::Player(0))||a.player.handle!=native::Seat(0))return false;
+       !a.player.Matches(native::Player(0))||(!a.firearm&&a.player.handle!=native::Seat(0)))return false;
     const auto body=native::Resolve(a.victim.handle);
     if(!a.victim.Matches(body)||a.player.id==a.victim.id||enemies::applyingHostHealth==a.victim.id)return false;
     const auto row=enemies::FindLocal(a.victim.id);
@@ -40,8 +42,9 @@ struct Watch{Ptr component{};bool ours{},conflict{};Ptr event{},body{};native::H
 inline std::mutex watchesLock;
 inline std::array<Watch*,16> watches{};
 inline std::atomic<unsigned> watched{};
-inline thread_local Watch* current{};
-inline thread_local unsigned dispatchDepth{};
+// A dispatch with no attributable victim still owns its fiber until stock returns.
+// Its empty watch masks an enclosing contact and prevents a nested finisher claim.
+inline enemy_wound_fiber::Slot<Watch> contactWatch;
 inline void Begin(Watch& check,Watch* parent){
     if(!check.component)return;
     std::lock_guard guard(watchesLock);
@@ -55,6 +58,7 @@ inline void Begin(Watch& check,Watch* parent){
 inline void Note(Ptr component){
     if(!component||!watched.load(std::memory_order_relaxed))return;
     std::lock_guard guard(watchesLock);
+    auto* current=contactWatch.Get();
     for(auto* w:watches)if(w&&w->component==component){
         if(w==current&&guest_combat::issuingComponent!=component)w->ours=true;
         else w->conflict=true;
@@ -68,18 +72,18 @@ inline bool End(Watch& check){
 }
 struct Proof{
     Action action{};Watch watch{};Watch* parent{};clicker_reaction::Sample reaction{};
-    float before{};bool blade{},fists{},audio{true};hits::Cause cause{};hits::HostContact contact{};
+    unsigned zone{UINT32_MAX};float before{};bool blade{},fists{},audio{true};hits::Cause cause{};hits::HostContact contact{};
 };
 template<class Validate> inline void StartChecked(Proof& f,const Action& a,Ptr expected,Id now,Ptr image,Validate valid){
-    f.parent=current;
+    f.parent=contactWatch.Get();
     if(!valid(a,now,true))return;
     const auto actor=native::Resolve(a.victim.handle);Ptr component{};
     if(!native::Read(actor+0x610,component)||!component||(expected&&component!=expected)||guest_combat::issuingComponent==component)return;
     f.action=a;f.watch.component=component;
-    if(infected_archetype::Clicker(a.key.spawner)||(melee_trace::memory.load()&&enemy_animation::Family(actor)==1)){
+    if(clicker_reaction::Eligible(a.key.spawner,clicker_reaction::Bullet(f.cause)&&player_shot_surface::Firearm(f.contact.weapon))||(melee_trace::memory.load()&&enemy_animation::Family(actor)==1)){
         f.reaction.body=actor;f.reaction.fiber=reinterpret_cast<Ptr>(GetCurrentFiber());
     }
-    Begin(f.watch,current);current=&f.watch;
+    Begin(f.watch,f.parent);contactWatch.Set(&f.watch);
     Ptr checked{};
     if(!guest_combat::ReadHealth(image,a.victim,actor,component,checked,f.before))f.before=0;
 }
@@ -90,7 +94,7 @@ template<class Validate> inline void FinishChecked(Proof& f,Id now,Ptr image,Val
     Ptr checked{};float after{};
     const bool measured=f.before>0&&guest_combat::ReadHealth(image,a.victim,victim,f.watch.component,checked,after)&&
                         std::isfinite(after)&&after>=0&&after<f.before;
-    current=f.parent;
+    contactWatch.Set(f.parent);
     if(!End(f.watch)||!measured||!valid(a,now,false))return;
     if(f.contact){
         const auto& l=a.link;
@@ -99,9 +103,9 @@ template<class Validate> inline void FinishChecked(Proof& f,Id now,Ptr image,Val
         const auto serial=stream.QueueHostWound(scope,target,f.cause,{f.before,after},f.contact,now);
         if(serial&&victim&&f.reaction.body==victim&&melee_trace::memory.load())
             wound_observation::journal.Record({scope,target,serial,true},victim,a.victim.handle.slot,a.victim.handle.generation,f.reaction,now);
-        if(serial&&after>0&&f.reaction.body==victim&&infected_archetype::Clicker(a.key.spawner))
+        if(serial&&after>0&&f.reaction.body==victim&&clicker_reaction::Eligible(a.key.spawner,clicker_reaction::Bullet(f.cause)&&player_shot_surface::Firearm(f.contact.weapon)))
             clicker_reaction::ledger.Wound({scope,target,serial,true},true,a.victim.handle.slot,a.victim.handle.generation,
-                                          victim,f.reaction,UINT32_MAX,now,f.cause==hits::Cause::MeasuredBullet);
+                                          victim,f.reaction,f.zone,now,clicker_reaction::Bullet(f.cause),!infected_archetype::Clicker(a.key.spawner));
     }
     if(f.audio)r15_audio::MeleeDebit(native::Resolve(a.player.handle),victim,a.key.spawner,a.key.occurrence,f.before,after,f.blade,now,a.move,f.fists);
 }
@@ -121,10 +125,16 @@ inline bool Event(Proof& proof,Ptr event,Ptr victim,Id now,Ptr image,native::Han
     if(!hits::Measured(cause)||!native::Read(event,type)||!native::Read(event+0x18,attack)||!native::Read(event+0x40,amount)||
        !native::Read(event+0x20,weapon)||!native::Read(event+8,source))return false;
     source.reserved=0;
-    if(!seat.slot||source!=seat)return false;
+    if(!seat.slot)return false;
+    const bool firearm=clicker_reaction::Bullet(cause)&&player_shot_surface::Firearm(weapon);
+    if(firearm){
+        const auto physical=enemy_wound_actor::ResolveHandle(reinterpret_cast<Ptr>(&seat));
+        if(!physical||enemy_wound_actor::ResolveHandle(event+8)!=physical)return false;
+        source={physical.entry,physical.generation,0};
+    }else if(source!=seat)return false;
     const auto player=guest_combat::Identify(native::Resolve(source)),target=guest_combat::Identify(victim);
-    if(!player.id||player.handle!=seat||!target.id||player.id==target.id)return false;
-    if(current&&current->event==event&&current->body==victim&&current->source==source){
+    if(!player.id||player.handle!=source||!target.id||player.id==target.id)return false;
+    if(auto* current=contactWatch.Get();current&&current->component&&current->event==event&&current->body==victim&&current->source==source){
         if(response)Note(current->component);
         return true;
     }
@@ -133,7 +143,13 @@ inline bool Event(Proof& proof,Ptr event,Ptr victim,Id now,Ptr image,native::Han
     if(!proof.contact){proof.contact={};if(!proof.audio)return false;}
     proof.blade=weapon==nr_contact::Switchblade;proof.fists=weapon==nr_contact::AbbyFists;
     proof.watch.event=event;proof.watch.body=victim;proof.watch.source=source;
-    StartChecked(proof,lookup(player,target,now),0,now,image,valid);
+    auto action=lookup(player,target,now);action.firearm=firearm;
+    StartChecked(proof,action,0,now,image,valid);
+    if(proof.watch.component&&clicker_reaction::Bullet(cause)){
+        const auto responseHit=guest_combat::ReadNpcBullet(event);
+        if(responseHit.point)guest_combat::LocateWound(proof.reaction,target,victim,*responseHit.point);
+        if(responseHit.kind&&*responseHit.kind==1&&responseHit.zone)proof.zone=*responseHit.zone;
+    }
     // Some NPC responses change HP internally. A genuine response with this
     // owner is an eligible writer, but it must still produce a measured loss.
     if(response&&proof.watch.component)Note(proof.watch.component);
@@ -148,28 +164,37 @@ template<class Call,class LookupAction,class Validate>
 inline std::uint8_t Track(void* event,void* victim,Id now,bool response,Ptr image,native::Handle seat,
                           LookupAction lookup,Validate valid,hits::Channel& stream,Call original){
     const auto incoming=GetLastError();
-    Proof proof{};const auto parent=current;
+    Proof proof{};const auto parent=contactWatch.Get();
     const bool sameContact=Event(proof,reinterpret_cast<Ptr>(event),reinterpret_cast<Ptr>(victim),now,image,seat,response,lookup,valid);
     if(sameContact){SetLastError(incoming);return original(event,victim);}
     if(!proof.watch.component){
         if(response)InvalidateResponse(reinterpret_cast<Ptr>(victim));
-        current=nullptr;
+        contactWatch.Set(&proof.watch);
     }
     const auto previousVictim=r15_audio::SetContactVictim(proof.audio&&proof.watch.component?reinterpret_cast<Ptr>(victim):0);
-    auto* priorWitness=clicker_reaction::observing;
+    auto* priorWitness=clicker_reaction::observing.Get();
     Ptr replayComponent{};
     const auto body=reinterpret_cast<Ptr>(victim);
     const bool guestReplay=guest_combat::issuingComponent&&priorWitness&&priorWitness->body==body&&
         priorWitness->fiber==reinterpret_cast<Ptr>(GetCurrentFiber())&&native::Read(body+0x610,replayComponent)&&
         replayComponent==guest_combat::issuingComponent;
-    clicker_reaction::observing=proof.reaction.body?&proof.reaction:(guestReplay?priorWitness:nullptr);
-    ++dispatchDepth;
+    clicker_reaction::observing.Set(proof.reaction.body?&proof.reaction:(guestReplay?priorWitness:nullptr));
+    enemy_wound_surface::Source flesh{};
+    if(proof.watch.component&&clicker_reaction::Bullet(proof.cause)&&player_shot_surface::Firearm(proof.contact.weapon))
+        flesh={native::Resolve(proof.action.player.handle),body,proof.contact.weapon};
+    const auto* inherited=enemy_wound_surface::Current();
+    Id mirroredWeapon{};
+    const bool remoteContact=inherited&&inherited->peer&&inherited->victim==body&&guest_combat::issuingComponent&&
+        native::Read(body+0x610,replayComponent)&&replayComponent==guest_combat::issuingComponent&&
+        native::Read(reinterpret_cast<Ptr>(event)+0x20,mirroredWeapon)&&mirroredWeapon==inherited->weapon&&
+        r15_audio::identity::Resolve(enemy_wound_actor::ResolveHandle(reinterpret_cast<Ptr>(event)+8))==inherited->shooter;
+    auto* previousBlood=enemy_wound_surface::Exchange(flesh.shooter?&flesh:(remoteContact?inherited:nullptr));
     std::uint8_t result{};DWORD outgoing{};bool returned{};
     __try{
         SetLastError(incoming);result=original(event,victim);outgoing=GetLastError();returned=true;
     }__finally{
         if(!returned&&proof.watch.component)End(proof.watch);
-        --dispatchDepth;current=parent;r15_audio::SetContactVictim(previousVictim);clicker_reaction::observing=priorWitness;
+        enemy_wound_surface::Exchange(previousBlood);contactWatch.Set(parent);r15_audio::SetContactVictim(previousVictim);clicker_reaction::observing.Set(priorWitness);
     }
     FinishChecked(proof,GetTickCount64(),image,valid,stream);
     SetLastError(outgoing);return result;
@@ -180,7 +205,7 @@ template<class Call> inline std::uint8_t Dispatch(void* event,void* victim,Id no
 template<class Call> inline void Health(Ptr component,Ptr caller,std::uint8_t a,std::uint8_t b,std::uint8_t c,std::uint8_t d,float amount,Call original){
     const auto incoming=GetLastError();
     Proof proof{};
-    if(!dispatchDepth&&!current&&Finishing(caller,a,b,c,d)&&std::isfinite(amount)&&amount>0&&!guest_combat::issuingComponent){
+    if(!contactWatch.Get()&&Finishing(caller,a,b,c,d)&&std::isfinite(amount)&&amount>0&&!guest_combat::issuingComponent){
         const auto action=Published();const auto now=GetTickCount64();
         if(FreshMove(action,now))Start(proof,action,component,now);
     }
@@ -188,7 +213,7 @@ template<class Call> inline void Health(Ptr component,Ptr caller,std::uint8_t a,
     Note(component);
     DWORD outgoing{};bool returned{};
     __try{SetLastError(incoming);original();outgoing=GetLastError();returned=true;}
-    __finally{if(proof.watch.component){r15_audio::SetContactVictim(previousVictim);if(!returned){current=proof.parent;End(proof.watch);}}}
+    __finally{if(proof.watch.component){r15_audio::SetContactVictim(previousVictim);if(!returned){contactWatch.Set(proof.parent);End(proof.watch);}}}
     Finish(proof,GetTickCount64());SetLastError(outgoing);
 }
 } // namespace standalone::r15_host_audio

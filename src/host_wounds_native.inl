@@ -57,14 +57,14 @@ template<class World> struct GuestWoundTarget {
         const auto body=melee_trace::memory.load()?native::Resolve(victim.handle):0;
         clicker_reaction::Sample sample{};
         const bool observe=body&&victim.Matches(body)&&enemy_animation::Family(body)==1;
-        auto* previous=clicker_reaction::observing;
+        auto* previous=clicker_reaction::observing.Get();
         if(observe){
             sample.body=body;sample.fiber=reinterpret_cast<std::uintptr_t>(GetCurrentFiber());
-            clicker_reaction::observing=&sample;
+            clicker_reaction::observing.Set(&sample);
         }
         InvokeWoundDebit(debit,reinterpret_cast<void*>(fresh.victim.component),fresh.hp-e.health.after);
         if(observe){
-            clicker_reaction::observing=previous;
+            clicker_reaction::observing.Set(previous);
             if(victim.Matches(body))wound_observation::journal.Record({e.scope,e.target,e.serial,true},
                 body,victim.handle.slot,victim.handle.generation,sample,GetTickCount64());
         }

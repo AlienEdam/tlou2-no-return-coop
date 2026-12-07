@@ -122,7 +122,7 @@ inline std::atomic<bool> callbacksReady{};
 inline std::filesystem::path statusPath;
 inline void Save(std::string json){status_writer::Post(statusPath,std::move(json));}
 inline void State(const char* label) {
-    Save(std::string("{\"build\":\"standalone-r266\",\"state\":\"")+label+"\",\"nativeGameplayValidated\":false}");
+    Save(std::string("{\"build\":\"standalone-r267\",\"state\":\"")+label+"\",\"nativeGameplayValidated\":false}");
 }
 void __fastcall MovementFrame() noexcept {
     if(!callbacksReady)return;
@@ -841,6 +841,16 @@ bool VerifyPlayerMeleeParticipants(std::uintptr_t base){
     return std::all_of(player_melee_participants::Pins.begin(),player_melee_participants::Pins.end(),
         [base](const auto& pin){return enemies::Matches(base,pin);});
 }
+bool VerifyPartnerCollision(std::uintptr_t base){return partner_collision::native::Verify(base);}
+bool VerifyWoundReactionListenerPins(std::uintptr_t base){
+    if(!base)return false;
+    for(const auto tap:{melee_trace::TakeHit,melee_trace::Reaction}){
+        const auto* address=reinterpret_cast<const void*>(base+melee_trace::pins[tap].rva);
+        if(!melee_trace::MatchPin(tap,address))return false;
+    }
+    return true;
+}
+void PublishMeleeTraceEnabled(){melee_trace::Enabled();}
 bool EnemyWoundHooksReady(){
     return enemy_wound_native::image!=0 && enemy_wound_surface::Ready();
 }
@@ -909,7 +919,9 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     }))return false;
     if(!tw_player_root_owner::Verify(base)||!tw_player_locator::Prepare(base)||!tw_player_weapon::Verify(base)||MH_Initialize()!=MH_OK||!nj::ui::Prepare()||
        !tw_player_root_commit::Prepare(base,&tw_player_root_owner::Select)||
-       !tw_player_inputs::Prepare(base)||!tw_player_frame::Prepare(base,&MovementFrame))return false;
+       !tw_player_inputs::Prepare(base)||
+       !partner_collision::native::Prepare(base,&tw_player_native::CollisionRoom)||
+       !tw_player_frame::Prepare(base,&MovementFrame))return false;
     partner_flashlight::InstallFrame(base);
     if(!equipment::upgrade_native::Install(base))return false;
     partner_backpack::Prepare(base);
@@ -1094,7 +1106,7 @@ DWORD WINAPI RunWorker(void* module) {
         if(!Prepare(gameBase,withPractice,imageHash)){State("retail_binding_refused");return 0;}
         r97_players::InitializeFaceStreams(gameDir);
         if(MH_EnableHook(MH_ALL_HOOKS)!=MH_OK){MH_DisableHook(MH_ALL_HOOKS);State("hook_enable_failed");return 0;}
-        melee_trace::Enabled();
+        PublishMeleeTraceEnabled();
         nj::shared.menuHooks=true;nj::shared.prepared=true;nj::shared.ready=true;callbacksReady=true;
         NetworkLoop(udp);
     } catch(const std::exception&) {

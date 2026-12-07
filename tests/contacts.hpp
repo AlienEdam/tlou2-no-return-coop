@@ -114,10 +114,10 @@ static void R17ContactUnits(){
     copies.ForgetFight();link(13000);
     gc::EffectiveContact stock;
     stock.Begin(copies,guest,scope,source,player.handle,copy,image,target.Address(),13000,false);
-    auto* previous=gc::currentEffective;
-    gc::currentEffective=&stock;
+    auto* previous=gc::effectiveContact.Get();
+    gc::effectiveContact.Set(&stock);
     const bool measured=gc::CaptureFinisher(copies,guest,scope,player.handle,image,hp,70,gc::FinisherReturn,gc::FinisherMode,13000);
-    gc::currentEffective=previous;
+    gc::effectiveContact.Set(previous);
     paired=fight(stomp,13038);
     Check(measured&&stock.attempted&&copies.ResolveFinish(scope,paired,image,13038,guest)&&guest.queued==9,
         "a measured terminal write inside P2's own stock dispatch matches the later hammer stomp");

@@ -3,7 +3,7 @@
 #include "enemy_wound_surface_pins.hpp"
 #include "enemy_wound_surface_geometry.hpp"
 #include "enemy_wound_wire.hpp"
-#include "audio_identity.hpp"
+#include "enemy_wound_actor.hpp"
 #include "tw_player_locator.hpp"
 #include "player_shot_surface_fields.hpp"
 #include <intrin.h>
@@ -32,10 +32,11 @@ struct Submission {
     Id ticket{};
     ~Submission(){if(ticket){std::lock_guard lock(gate);inFlight.Finish(ticket);}}
 };
+inline std::atomic<Id> bodyFrameMiss{},unpairedOutputs{};
 inline std::atomic<Id> ownerSprays{},ownerStamps{},workerStamps{},netSprays{},netStamps{},nativeMatches{},suppressedChild{};
 inline std::string Status(){
     const auto n=[](const auto& x){return std::to_string(x.load(std::memory_order_relaxed));};
-    return "{\"ownerEmitters\":"+n(ownerSprays)+",\"ownerCpuStamps\":"+n(ownerStamps)+",\"workerCpuStamps\":"+
+    return "{\"bodyOrEffectPoseMiss\":"+n(bodyFrameMiss)+",\"outputWithoutMappedTarget\":"+n(unpairedOutputs)+",\"ownerEmitters\":"+n(ownerSprays)+",\"ownerCpuStamps\":"+n(ownerStamps)+",\"workerCpuStamps\":"+
         n(workerStamps)+",\"networkEmitters\":"+n(netSprays)+",\"networkCpuStamps\":"+n(netStamps)+
         ",\"nativeMatches\":"+n(nativeMatches)+",\"replicaDerivedStampsSuppressed\":"+n(suppressedChild)+"}";
 }
@@ -44,7 +45,7 @@ inline bool ReadPose(Ptr base,Ptr frame,Pose& pose){
     using Read=native_join::Body*(__fastcall*)(Ptr,native_join::Body*);
     alignas(16) native_join::Body body{};
     __try{
-        if(!FrameParentReadable(frame,base+0x8f0b080)||reinterpret_cast<Read>(base+0x133db30)(frame,&body)!=&body||!native_join::ValidBody(body))return false;
+        if(!FrameParentReadable(frame,base+0x8f0b080)||reinterpret_cast<Read>(base+0x133db30)(frame,&body)!=&body||!enemy_wound_actor::CanonicalPose(body))return false;
         std::copy_n(body.v.begin(),4,pose.point.begin());std::copy_n(body.v.begin()+4,4,pose.rotation.begin());
         return b::Rotation(pose.rotation);
     }__except(NR_FREEZE_FILTER(130, EXCEPTION_EXECUTE_HANDLER)){return false;}
@@ -162,7 +163,7 @@ inline std::array<Param,5> PackParams(const Fields& f){
 }
 inline bool Observe(Ptr base,const Source& source,Id group,Ptr frame,Fields& out){
     Pose actual{},root{};
-    if(!source.victim||!ReadPose(base,source.victim+0x100,root)||!ReadPose(base,frame,actual))return false;
+    if(!source.victim||!ReadPose(base,source.victim+0x100,root)||!ReadPose(base,frame,actual)){++bodyFrameMiss;return false;}
     if(Distance2(root.point,actual.point)>(out.kind==Kind::Spray?64.f:24.f*24.f))return false;
     out.group=group;out.material=source.material;out.effectClass=source.effectClass;out.noMesh=source.noMesh;
     if(!Approved(base,out))return false;
@@ -176,7 +177,7 @@ inline void Witness(const Source& src,identity::Body body,const Fields& f,Partic
     if(!body||identity::Resolve(body)!=src.victim||!epoch||epoch!=enemy_wounds::Epoch())return;
     if(src.peer){
         std::lock_guard lock(gate);covered.Add({body,epoch},f,false,now,particle);
-    }else if(!enemy_wounds::Capture(src.shooter,src.victim,f,now))return;
+    }else if(!enemy_wounds::Capture(src.shooter,src.victim,f,now)){++unpairedOutputs;return;}
     else if(f.kind==Kind::Spray)++ownerSprays;else ++ownerStamps;
     Remember(particle,f,src,body,false,now,epoch);
 }
@@ -187,6 +188,7 @@ inline Particle* __fastcall SpawnHook(Ptr manager,Particle* out,const Frame* fra
                                       const char* file,unsigned line){
     const auto direct=[&]{return spawn(manager,out,frame,group,owner,opts,file,line);};
     const auto base=installed.load(std::memory_order_acquire);
+    const auto* active=Current();
     if(!active||!base||manager!=base+Particles)return direct();
     const auto saved=GetLastError();
     if(stamping){SetLastError(saved);return direct();}
@@ -216,7 +218,7 @@ inline bool SubmitDecal(DecalFn stock,Ptr manager,Id group,Id mesh,Ptr frame,Ptr
     const auto now=GetTickCount64(),epoch=enemy_wounds::Epoch();
     if(!epoch)return false;
     const auto parent=Worker(base,caller,stack,now,epoch);
-    const auto* src=caller==base+0x1b64773?(parent.object?&parent.source:nullptr):active;
+    const auto* src=caller==base+0x1b64773?(parent.object?&parent.source:nullptr):Current();
     if(!src)return false;
     const auto saved=GetLastError();
     Fields f{};f.kind=Kind::WorldDecal;f.mesh=mesh;f.scale=scale;f.hasFace=face?1:0;

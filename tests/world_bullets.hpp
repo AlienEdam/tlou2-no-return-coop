@@ -40,7 +40,7 @@ struct Fixture {
     static std::uint8_t __fastcall GuestStock(void* input,void* victim){
         auto& f=*active;const auto i=f.slot;const auto e=reinterpret_cast<std::uintptr_t>(input);
         const auto expected=Impact(i,1);
-        Check(gc::currentEffective&&gc::currentEffective->bulletSerial==i+1&&gc::currentEffective->bulletEvent==e&&
+        Check(gc::effectiveContact.Get()&&gc::effectiveContact.Get()->bulletSerial==i+1&&gc::effectiveContact.Get()->bulletEvent==e&&
               reinterpret_cast<std::uintptr_t>(victim)==f.actors[i].Address(),"P2 reserves one shot number before local damage or death");
         if(i==0){
             // The natural response can refine the world contact inside the same firing call.

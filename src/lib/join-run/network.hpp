@@ -77,6 +77,7 @@ class Network {
             if(frame.ticket!=shared.flow.Attempt()||frame.owner.look!=shared.local.look||
                frame.owner.place!=shared.local.place||(now>frame.at&&now-frame.at>250))continue;
             movement::Header h{movement::Kind::State,frame.owner,frame.seq,frame.sourceUs};
+            h.cachedLocator=frame.cachedLocator&&movement::frames.collisionPeer.load(std::memory_order_relaxed);
             if(udp_.Send(peer_,movement::Wrap(h,guest,animationKey_,movement::Encode(frame,movementPing_.HeadSupported(),movementPing_.DetailsSupported(),movementPing_.InventorySupported()))))++movement::frames.stateSent;
             if(frame.commands.empty())continue;
             h.kind=movement::Kind::Animation;

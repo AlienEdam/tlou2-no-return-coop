@@ -8,6 +8,9 @@ inline std::atomic<std::uint64_t> opened{},closed{},refused{},placed{},verified{
 inline std::atomic<std::uint64_t> inventorySamples{},inventoryBodyWrites{},spawnAttempts{},spawnReadbacks{};
 inline std::atomic<std::uint64_t> nativeLeaveHeld{},nativeHideHeld{},ownerRootRead{},ownerRootMiss{},propMeshCaptured{},propMeshShown{};
 inline std::array<std::atomic<std::uint64_t>,5> ownerPhases{},displayPhases{};
+inline std::atomic<std::uint64_t> beforeModelHide{},passiveForcedLeaves{},unavailableDraw{},confirmedDraw{},repairedDraw{},
+    repairedWorn{},confirmedWorn{},capturedRendered{},pendingRendered{},pendingAssets{},readyAssets{},selectedOwnerArt{},
+    factoryMisses{},otherArtSkipped{},finalRepairs{},finalRoots{},replacedLook{};
 template<class Out> inline void WritePhases(Out& out,const auto& counts){
     out<<'[';for(unsigned i=0;i<counts.size();++i){if(i)out<<',';out<<counts[i].load();}out<<']';
 }
@@ -23,6 +26,15 @@ template<class Out> inline void WriteReceipt(Out& out){
        <<",\"ownerPropRootRead\":"<<ownerRootRead.load()<<",\"ownerPropRootUnavailable\":"<<ownerRootMiss.load()
        <<",\"ownerPropShapeSamples\":"<<propMeshCaptured.load()<<",\"observerPropShapeWrites\":"<<propMeshShown.load()
        <<",\"ownerInventoryPhases\":";WritePhases(out,ownerPhases);
-    out<<",\"observerInventoryPhases\":";WritePhases(out,displayPhases);out<<'}';
+    out<<",\"observerInventoryPhases\":";WritePhases(out,displayPhases);
+    out<<",\"preDrawHidesHeld\":"<<beforeModelHide.load()<<",\"ordinaryForcedStowsHeld\":"<<passiveForcedLeaves.load()
+       <<",\"propDrawUnavailable\":"<<unavailableDraw.load()<<",\"propDrawMaskConfirmed\":"<<confirmedDraw.load()
+       <<",\"propDrawRepairs\":"<<repairedDraw.load()<<",\"wornRowRepairs\":"<<repairedWorn.load()
+       <<",\"wornRowHidden\":"<<confirmedWorn.load()<<",\"ownerRenderedRoots\":"<<capturedRendered.load()
+       <<",\"observerRenderedRootPending\":"<<pendingRendered.load()<<",\"bagResourcesPending\":"<<pendingAssets.load()
+       <<",\"bagResourcesReady\":"<<readyAssets.load()<<",\"ownerLookSelectedAtCreate\":"<<selectedOwnerArt.load()
+       <<",\"factoryUnavailable\":"<<factoryMisses.load()<<",\"differentExistingLook\":"<<otherArtSkipped.load()
+       <<",\"completedPropRoots\":"<<finalRoots.load()<<",\"completedPropRootRepairs\":"<<finalRepairs.load()
+       <<",\"replacedPrivateLook\":"<<replacedLook.load()<<'}';
 }
 }

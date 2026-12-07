@@ -1,4 +1,5 @@
 #pragma once
+#include "enemy_wound_fiber.hpp"
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -9,11 +10,10 @@ struct HitWrites {
     std::atomic<std::uint64_t> other{},ours{};
 };
 inline std::array<HitWrites,128> hostWrites{};
-inline thread_local std::uintptr_t issuingComponent{};
+inline enemy_wound_fiber::ReplayIdentity issuingComponent;
 struct ScopedDebit {
-    std::uintptr_t prior{issuingComponent};
-    explicit ScopedDebit(std::uintptr_t component){issuingComponent=component;}
-    ~ScopedDebit(){issuingComponent=prior;}
+    enemy_wound_fiber::ReplayIdentity::Scope owner;
+    explicit ScopedDebit(std::uintptr_t component):owner(issuingComponent,component){}
 };
 inline void ObserveHostDebit(std::uintptr_t component){
     if(!component)return;

@@ -38,7 +38,7 @@ try {
     function Compile([string]$file,[string]$name) {
         CheckGame
         $extra=if($file.EndsWith('.cpp')){@('/std:c++20','/EHsc','/W4','/WX','/utf-8','/permissive-')}else{@()}
-        if($name -eq 'tests'){$extra+='/bigobj'}
+        if($name -in @('tests','standalone')){$extra+='/bigobj'}
         if($name -in @('jackson-ground-tests','hideout-ground-tests')){$extra+=@('/Gy','/Gw')}
         if($name -like 'tw-vendor-*'){$extra=@('/std:c++20','/EHsc','/utf-8','/permissive-','/W0')}
         if($name -eq 'tw-vendor-anim-fx-fixture'){$extra+='/DNR_PARTNER_FOOTSTEP_FIXTURE'}

@@ -163,8 +163,8 @@ class Channel {
         const bool hostOrigin=origin_==Origin::Host;
         if(receiver_&&kind==Kind::Applied&&e.health.Valid()&&e.health.after>0&&
            (!hostOrigin||(hostReactions_&&progress.wound.observed&&!progress.wound.rosterOnly&&progress.wound.after==e.health.after))&&
-           infected_archetype::Clicker(e.target.spawner)){
-            const bool bullet=e.cause==Cause::Bullet||e.cause==Cause::MeasuredBullet;
+           clicker_reaction::Eligible(e.target.spawner,clicker_reaction::Bullet(e.cause))){
+            const bool bullet=clicker_reaction::Bullet(e.cause);
             clicker_reaction::ledger.Settled({e.scope,e.target,e.serial,hostOrigin},bullet);
         }
         if(Measured(e.cause))measuredHistory_[measuredCount_++%measuredHistory_.size()]={e,now,kind,LocalHost(),{},{},timedOut,progress.wound,progress.service,progress.issued,progress.firstRefusal};
@@ -394,7 +394,7 @@ public:
         if(clicker_reaction::IsWire(wire)){
             clicker_reaction::Key id{};clicker_reaction::Witness w{};
             if(receiver_&&(origin_==Origin::Guest||hostReactions_)&&Fresh(now)&&clicker_reaction::Decode(key_,wire,id,w)&&id.scope==scope_&&
-               infected_archetype::Clicker(id.target.spawner))clicker_reaction::ledger.Peer(id,w,now);
+               clicker_reaction::Eligible(id.target.spawner,w.firearmWitness))clicker_reaction::ledger.Peer(id,w,now);
             return true;
         }
         Kind kind{};Event e{};unsigned age{};

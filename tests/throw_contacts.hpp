@@ -41,7 +41,7 @@ struct Fixture {
         auto& f=*current;++f.responses;
         if(f.checkHealth){
             const auto hp=f.actors.Hp(0);
-            Check(gc::currentEffective&&gc::currentEffective->reactionItem&&!gc::currentEffective->reportable,
+            Check(gc::effectiveContact.Get()&&gc::effectiveContact.Get()->reactionItem&&!gc::effectiveContact.Get()->reportable,
                   "the exact local world impact is presentation only");
             Check(gc::CaptureDebit(room,f.seats[0],hp,12.f,f.now)&&gc::CapturePrediction(room,f.seats[0],hp,12.f,f.now)&&
                   gc::CaptureSet(room,f.seats[0],hp,0,f.now),"a nested reaction cannot charge damage or kill the enemy");

@@ -120,11 +120,11 @@ class NativeAssets:public nr::NativeAppearanceAssets {
         __try{reinterpret_cast<void(__fastcall*)(void*,void*)>(game_+pin::CollectLook.rva)(ref.data(),&list);return true;}
         __except(NR_FREEZE_FILTER(76, EXCEPTION_EXECUTE_HANDLER)){return false;}
     }
-    int NativeReady(std::array<std::uint64_t,4>& ref){
+    int NativeReady(std::array<std::uint64_t,4>& ref,AssetDetail& report){
         using Fn=bool(__fastcall*)(void*,void*,bool,void*,void*,void*,bool);
-        detail.nativeLoaded=detail.nativeTotal=0;
+        report.nativeLoaded=report.nativeTotal=0;
         __try{return reinterpret_cast<Fn>(game_+pin::LookReady.rva)(reinterpret_cast<void*>(game_+nr::profile::LookManager),
-            ref.data(),true,nullptr,&detail.nativeLoaded,&detail.nativeTotal,false)?1:0;}
+            ref.data(),true,nullptr,&report.nativeLoaded,&report.nativeTotal,false)?1:0;}
         __except(NR_FREEZE_FILTER(77, EXCEPTION_EXECUTE_HANDLER)){return -1;}
     }
     bool Definition(std::uint64_t look,std::uint64_t context,std::uint32_t variant){
@@ -136,6 +136,43 @@ public:
     AssetDetail detail;
     PartnerAnimationBanks partnerBanks;
     explicit NativeAssets(std::uintptr_t game):nr::NativeAppearanceAssets(game),game_(game),supplemental_(*this){}
+    // Honor a custom prop only if the installed game's own backpack constructor
+    // declares it. An arbitrary signed character or world look cannot become gear.
+    bool DeclaredBackpack(std::uint64_t art){
+        if(art==0xde9b4cc92a73dff0ULL||art==0xf572c5628acf7083ULL)return true;
+        using Find=std::uintptr_t(__fastcall*)(std::uint64_t);
+        for(const auto key:{0x07a8203f2443ef8eULL,0xea57f22039958840ULL}){
+            std::uintptr_t record{},rows{};int count{};
+            __try{record=reinterpret_cast<Find>(game_+0x1357750)(key);}
+            __except(NR_FREEZE_FILTER(76,EXCEPTION_EXECUTE_HANDLER)){return false;}
+            if(!record||!native::Read(record,count)||count<=0||count>512||!native::Read(record+8,rows)||!rows)continue;
+            for(int i=0;i<count;++i){
+                std::uint64_t result{};
+                if(!native::Read(rows+std::size_t(i)*16+8,result))break;
+                if(art==result)return true;
+            }
+        }
+        return false;
+    }
+    int PollBackpack(std::uint64_t art){
+        std::uintptr_t registry{},manager{};if(!Systems(registry,manager))return 0;
+        nr::AppearanceAssetPlan plan{};
+        for(std::uint16_t i=0;i<std::size(nr::AppearancePackages);++i){
+            const char* name=nr::AppearancePackages[i];
+            if(std::string_view(name).starts_with("backpack-")&&nr::AppearancePackageId(name)==art){
+                if(Want(i)!=1)return 0;
+                plan.packages[plan.count++]=i;break;
+            }
+        }
+        if(!plan.count&&!DeclaredBackpack(art))return -1;
+        std::array<std::uint64_t,4> reference{};std::uint64_t type{};
+        if(!Resolve(art,reference)||reference[0]<0x10008||(reference[0]&7u)||
+           !native::Read(reference[0]-8,type)||type!=0xbf24e1b6bade9dccULL)return 0;
+        auto collector=reference;Dependencies deps;AssetDetail report{};
+        if(!Collect(collector,deps.list))return 0;
+        const int extra=supplemental_.Poll(deps,plan,report);
+        return extra==1?NativeReady(reference,report):extra;
+    }
     int Want(std::uint16_t index){
         std::uintptr_t registry{},manager{};if(!Systems(registry,manager))return -1;
         return baseWants_.Want(index,[&](std::uint16_t package){return nr::NativeAppearanceAssets::Want(package);});
@@ -195,7 +232,7 @@ public:
         Dependencies deps;auto collectedReference=reference;
         if(!Collect(collectedReference,deps.list)){detail.check="native_dependency_collection_fault";return -1;}
         const int extra=supplemental_.Poll(deps,*plan,detail);if(extra<0)return -1;
-        const int ready=NativeReady(reference);
+        const int ready=NativeReady(reference,detail);
         if(ready<0){detail.check="native_dependency_readiness_fault";return -1;}
         if(!extra||!ready){if(extra)detail.check="native_dependencies_not_ready";return 0;}
         if(!Definition(look,context,variant)){detail.check="character_definition_fault";return -1;}

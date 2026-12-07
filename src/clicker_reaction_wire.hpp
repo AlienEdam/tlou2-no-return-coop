@@ -5,11 +5,11 @@
 
 namespace standalone::clicker_reaction {
 using Packet=std::array<std::uint8_t,176>;
-inline bool IsWire(std::span<const std::uint8_t> w){return w.size()>=4&&w[0]=='N'&&(w[1]=='G'||w[1]=='H')&&w[2]=='R'&&(w[3]=='1'||w[3]=='2');}
+inline bool IsWire(std::span<const std::uint8_t> w){return w.size()>=4&&w[0]=='N'&&(w[1]=='G'||w[1]=='H')&&w[2]=='R'&&(w[3]>='1'&&w[3]<='3');}
 inline bool HostWire(std::span<const std::uint8_t> w){return IsWire(w)&&w[1]=='H';}
 inline Packet Encode(const encounter_join::Digest& key,const Key& k,const Witness& r){
     Packet w{'N','G','R','1'};if(k.hostOrigin)w[1]='H';size_t pos=4;
-    if(r.fromLayer)w[3]='2';
+    if(r.firearmWitness)w[3]='3';else if(r.fromLayer)w[3]='2';
     auto put=[&](Id v,unsigned n){for(unsigned i=0;i<n;++i)w[pos++]=static_cast<std::uint8_t>(v>>(8*i));};
     put(k.scope.hostBoot,8);put(k.scope.guestBoot,8);put(k.scope.run,4);put(k.scope.encounter,4);
     put(k.serial,8);put(k.target.spawner,8);put(k.target.occurrence,2);put(k.target.guestId,8);put(k.target.hostId,8);
@@ -25,7 +25,7 @@ inline bool Decode(const encounter_join::Digest& key,std::span<const std::uint8_
     for(unsigned i=0;i<32;++i)diff|=mac[i]^w[144+i];if(diff)return false;
     size_t pos=4;auto get=[&](unsigned n){Id v{};for(unsigned i=0;i<n;++i)v|=Id(w[pos++])<<(8*i);return v;};
     Key candidate;candidate.hostOrigin=HostWire(w);Witness sample;
-    sample.fromLayer=w[3]=='2';
+    sample.fromLayer=w[3]=='2';sample.firearmWitness=w[3]=='3';
     candidate.scope={get(8),get(8),static_cast<unsigned>(get(4)),static_cast<unsigned>(get(4))};
     candidate.serial=get(8);candidate.target={get(8),static_cast<std::uint16_t>(get(2)),get(8),get(8)};
     sample.symbol=get(8);sample.onset=get(8);sample.firstTick=get(8);sample.firstFrame=get(8);sample.endTick=get(8);

@@ -135,7 +135,7 @@ inline bool CaptureEvent(ProtectedCopies& copies,hits::Channel& channel,hits::Sc
     float health{};std::uint32_t attack{};
     if(!SameFight(copy,fight)||!TerminalMove(fight.move)||!native::Read(event+0x18,attack)||attack!=1||
        !BodyHealth(actor,victim,copy.component,base,health)||amount<health){++finishUnproven;return stock();}
-    if(currentEffective&&currentEffective->copy.actor==copy.actor&&
+    if(auto* currentEffective=effectiveContact.Get();currentEffective&&currentEffective->copy.actor==copy.actor&&
        currentEffective->Owns(scope,localSeat,copy.component,now,0))currentEffective->attempted=true;
     if(!copies.QueueTerminal(scope,copy,fight,now,channel))return true;
     ++finishEvents;
@@ -152,7 +152,7 @@ inline std::uint8_t RunContact(ProtectedCopies& copies,hits::Channel& channel,hi
     const bool claimed=CaptureEvent(copies,channel,scope,localSeat,base,event,victim,now,&probe,practiceVictim,nativeWeaponResponse);
     SetLastError(incoming);
     if(claimed&&!probe.component)return 0;
-    auto* parent=currentEffective;
+    auto* parent=effectiveContact.Get();
     const bool nested=parent&&probe.component&&parent->component==probe.component&&parent->scope==scope&&
         parent->copy.key==probe.copy.key&&parent->copy.actor==probe.copy.actor&&parent->local==probe.local;
     if(nested){
@@ -175,6 +175,10 @@ inline std::uint8_t RunContact(ProtectedCopies& copies,hits::Channel& channel,hi
             }
         }
     }
+    if(probe.component&&probe.reportable&&!probe.projectile&&!practiceVictim&&
+       (probe.measuredCause==hits::Cause::MeasuredBullet||probe.bulletSerial)){
+        probe.ObserveFirearm();
+    }
     if(probe.component)++stockProbes;
     if(probe.component){probe.ObserveMelee(now);SetLastError(incoming);}
     const auto answer=WithEffective(probe.component?&probe:nullptr,original,reinterpret_cast<void*>(event),reinterpret_cast<void*>(victim));
@@ -182,15 +186,18 @@ inline std::uint8_t RunContact(ProtectedCopies& copies,hits::Channel& channel,hi
     if(originated){
         std::uintptr_t storage{};float after{};
         const bool readable=ReadHealth(base,probe.copy.actor,victim,probe.component,storage,after);
-        const bool lethal=readable?after==0.f:probe.bulletZero&&probe.copy.actor.StillSameOrRetired();
+        const auto change=readable?probe.MeasuredHealth(after):hits::HealthChange{};
+        const bool lethal=readable?change.Valid()&&change.after==0.f:probe.bulletZero&&probe.copy.actor.StillSameOrRetired();
         if(readable&&probe.Measuring())RecordNativeHit({scope,probe.copy.Target(),now,probe.weapon,probe.measuredCause,
-            probe.rawAmount,probe.initialHealth,after,probe.responseZone,probe.response,probe.bulletSerial});
-        if(readable)probe.FinishReaction(probe.bulletSerial,{probe.initialHealth-probe.childLoss,after},now);
+            probe.rawAmount,change.before,change.after,probe.firearmHealth.combined?std::optional<std::uint32_t>{}:probe.responseZone,
+            probe.firearmHealth.combined?BulletObservation{}:probe.response,probe.bulletSerial});
+        if(readable)probe.FinishReaction(probe.bulletSerial,change,now);
         if(note)note(probe.copy.key,probe.copy.hostId,probe.bulletSerial,now,lethal?encounter_join::BulletPhase::Lethal:encounter_join::BulletPhase::Survived);
         if(probe.bullet.world)channel.FinishBullet(scope,probe.bulletSerial,BulletOwner(probe.copy,probe.local),
-            readable?after<probe.initialHealth-probe.childLoss:lethal,
-            readable&&probe.reportable?hits::HealthChange{probe.initialHealth-probe.childLoss,after}:hits::HealthChange{},probe.unknownReaction,
+            readable?change.Valid():lethal,
+            readable&&probe.reportable?change:hits::HealthChange{},probe.unknownReaction||probe.firearmHealth.combined,
             probe.response.impact,probe.response.raw);
+        probe.ReportCombinedRemainder(now);
     }else if(nested&&probe.bulletSerial&&probe.bulletSerial==parent->bulletSerial){
         if(probe.reaction.committed)parent->reaction=probe.reaction;
         parent->bulletZero|=probe.bulletZero;parent->bulletDebit|=probe.bulletDebit;parent->unknownReaction|=probe.unknownReaction;
@@ -234,7 +241,7 @@ inline bool CapturePracticeFinisher(ProtectedCopies& copies,hits::Channel& chann
     const auto c=copies.ForComponent(scope,component);if(!c.key||c.actor.id==applying)return false;
     if(!report||!std::isfinite(safe)||safe<=0||safe>hits::MaxAmount||safe>requested)return true;
     const auto fight=copies.CurrentFight(scope,seat,now,true);
-    if(currentEffective){
+    if(auto* currentEffective=effectiveContact.Get()){
         if(!currentEffective->projectile&&currentEffective->copy.actor==c.actor&&
            currentEffective->Owns(scope,seat,component,now,applying)){
             const auto previous=currentEffective->writes;
@@ -267,7 +274,7 @@ inline bool CaptureFinisher(ProtectedCopies& copies,hits::Channel& channel,hits:
     float hp{};
     if(!BodyHealth(copy.actor,body,component,base,hp)){++finishUnproven;return true;}
     bool direct=false;
-    if(currentEffective){
+    if(auto* currentEffective=effectiveContact.Get()){
         if(currentEffective->projectile||currentEffective->copy.actor!=copy.actor||
            !currentEffective->Owns(scope,localSeat,component,now,applyingHostId)){++finishUnproven;return true;}
         currentEffective->attempted=true;

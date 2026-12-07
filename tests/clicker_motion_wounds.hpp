@@ -105,7 +105,7 @@ inline void HostContact(){
     };
     unsigned originalCalls{};
     auto response=[&](void*,void*){
-        auto* sample=clicker_reaction::observing;
+        auto* sample=clicker_reaction::observing.Get();
         Check(sample&&sample->body==body&&sample->fiber==reinterpret_cast<std::uintptr_t>(GetCurrentFiber()),"physical P1 contact scopes the native selector");
         sample->controller=11;sample->descriptor=22;sample->symbol=416287019957668597ULL;
         sample->onset=now;sample->index=2;sample->candidates=3;sample->committed=true;
@@ -114,7 +114,7 @@ inline void HostContact(){
     auto nested=[&](void* e,void* v){return r15_host_audio::Track(e,v,now,true,f::image,host->player.handle,lookup,valid,channel,response);};
     auto* e=event.data.data();auto* v=reinterpret_cast<void*>(body);
     Check(r15_host_audio::Track(e,v,now,false,f::image,host->player.handle,lookup,valid,channel,nested)==73&&
-          originalCalls==1&&host->Value(0)==99&&channel.queued==1&&!clicker_reaction::observing,"one original nested P1 hit debits 150 to 99 once");
+          originalCalls==1&&host->Value(0)==99&&channel.queued==1&&!clicker_reaction::observing.Get(),"one original nested P1 hit debits 150 to 99 once");
     const auto finished=GetTickCount64();channel.Link(f::room,true,finished,true,true);
     clicker_reaction::ledger.Evaluate(f::room,finished+1,33,[](const clicker_reaction::Row&,bool&){return std::optional<float>{.2f};});
     const std::string_view label="Standalone-r41-host-enemy-hit";
@@ -133,13 +133,13 @@ inline void HostContact(){
     });
     Check(wounds==1&&reactions==1,"one measured wound and its own reaction leave the host");
     clicker_reaction::Sample replay{};replay.body=body;replay.fiber=reinterpret_cast<std::uintptr_t>(GetCurrentFiber());
-    event.Put(8,host->replica.handle);clicker_reaction::observing=&replay;
+    event.Put(8,host->replica.handle);clicker_reaction::observing.Set(&replay);
     {
         guest_combat::ScopedDebit debit(host->Hp(0));
         r15_host_audio::Track(e,v,now,true,f::image,host->player.handle,lookup,valid,channel,[&](void*,void*){
-            Check(clicker_reaction::observing==&replay,"P2's signed replay retains its original witness on P1");return std::uint8_t{0};});
+            Check(clicker_reaction::observing.Get()==&replay,"P2's signed replay retains its original witness on P1");return std::uint8_t{0};});
     }
-    clicker_reaction::observing=nullptr;ArchivedArchetypes();
+    clicker_reaction::observing.Set(nullptr);ArchivedArchetypes();
 }
 inline void Run(){
     Motion();Wounds();HostContact();

@@ -18,7 +18,8 @@ class Channel {
     struct Count {Id queued{},sent{},received{},acknowledged{},presented{},refused{},expired{};};
     struct Observation {Header h{};Id fingerprint{},at{};const char* stage{};std::uint32_t generation{};std::optional<Outcome> fields;};
     mutable std::mutex lock_;
-    Room room_{};
+    Room room_{};bool usable_{};
+    Id helloSent_{},helloReceived_{},signedRoomMiss_{},restored_{};
     std::vector<Delivery> out_,in_;
     std::vector<Header> receipts_;
     std::array<Seen,Capacity*2> seen_{};
@@ -30,13 +31,13 @@ class Channel {
     Id helloDue_{},heardAt_{};
     Id nextEpoch_{};std::atomic<Id> publishedEpoch_{};
     void PublishEpoch(Id now,bool renewed=false){
-        const bool active=(localFeatures_&peerFeatures_)&&heardAt_&&LocalObservationAge(now,heardAt_)<=4500&&room_.Ready(now);
+        const bool active=(localFeatures_&peerFeatures_)&&heardAt_&&LocalObservationAge(now,heardAt_)<=4500&&(usable_&&room_.Ready(now));
         const auto prior=publishedEpoch_.load(std::memory_order_relaxed);
         if(active&&(renewed||!prior))publishedEpoch_.store(++nextEpoch_,std::memory_order_release);
         else if(!active&&prior)publishedEpoch_.store(0,std::memory_order_release);
     }
     bool Negotiated(unsigned flag,Id now)const{
-        return room_.Ready(now)&&heardAt_&&LocalObservationAge(now,heardAt_)<=4500&&
+        return (usable_&&room_.Ready(now))&&heardAt_&&LocalObservationAge(now,heardAt_)<=4500&&
             (localFeatures_&peerFeatures_&echoedFeatures_&flag)==flag;
     }
     void Note(const Header& h,Id fingerprint,Id now,const char* stage,const Outcome* fields=nullptr,std::uint32_t generation=0){
@@ -74,10 +75,10 @@ class Channel {
     }
     bool Next(Id now,Header& h,Outcome& fields){
         std::lock_guard lock(lock_);
-        if(!room_.Ready(now))return false;
+        if(!(usable_&&room_.Ready(now)))return false;
         if(localFeatures_&&now>=helloDue_){
             h={Scope(room_.link),room_.bodies,{},1,0,0,Kind::Hello,localFeatures_|(peerFeatures_<<2),room_.link.host};
-            helloDue_=now+((heardAt_&&(echoedFeatures_&localFeatures_)==localFeatures_)?1500:250);return true;
+            ++helloSent_;helloDue_=now+((heardAt_&&(echoedFeatures_&localFeatures_)==localFeatures_)?1500:250);return true;
         }
         if(!receipts_.empty()){h=receipts_.back();receipts_.pop_back();return true;}
         Expire(out_,now);
@@ -90,7 +91,17 @@ class Channel {
 public:
     void Set(Room r,Id now){
         std::lock_guard lock(lock_);
+        // The body-presence and encounter clocks are independent. During an observation
+        // gap no effect may be applied or authored. Resume pending signed work only
+        // after the original pair returns; a new room or body clears it below.
+        const auto& l=r.link;
+        const bool encounter=r.generation&&l.enabled&&l.connected&&l.run&&l.encounter&&
+            l.hostBoot&&l.joinBoot&&l.hostBoot!=l.joinBoot;
+        if(encounter&&r.SameEncounter(room_)&&!r.Ready(now)){
+            usable_=false;PublishEpoch(now);return;
+        }
         const bool changed=!r.Same(room_);
+        if(!changed&&!usable_&&r.Ready(now))++restored_;
         if(changed){
             for(const auto& d:out_){++counts_[d.h.type].expired;Note(d.h,d.fingerprint,now,"room-ended");}
             for(const auto& d:in_){++counts_[d.h.type].expired;Note(d.h,d.fingerprint,now,"room-ended");}
@@ -100,7 +111,7 @@ public:
             const Id boot=r.link.host?r.link.joinBoot:r.link.hostBoot;
             if(boot&&boot!=peerBoot_){peerBoot_=boot;seen_={};highest_=0;}
         }
-        room_=r;PublishEpoch(now,changed);
+        room_=r;usable_=r.Ready(now);PublishEpoch(now,changed);
     }
     Id Epoch()const{return publishedEpoch_.load(std::memory_order_acquire);}
     void SetLocalFeatures(unsigned mask){
@@ -131,9 +142,9 @@ public:
         Header h{};Outcome fields{};
         if(!Decode(plain,h,fields))return false;
         std::lock_guard lock(lock_);
-        if(!room_.Ready(now)||!Fits(h,room_))return false;
+        if(!(usable_&&room_.Ready(now))||!Fits(h,room_)){++signedRoomMiss_;return false;}
         if(h.kind==Kind::Hello){
-            const unsigned offered=h.type&3,echo=h.type>>2;
+            ++helloReceived_;const unsigned offered=h.type&3,echo=h.type>>2;
             const bool changed=peerFeatures_!=offered;
             if(!heardAt_||changed||echoedFeatures_!=echo)helloDue_=now;
             heardAt_=now;peerFeatures_=offered;echoedFeatures_=echo;PublishEpoch(now,changed);return true;
@@ -168,13 +179,13 @@ public:
         }
     }
     bool Current(const Header& h,Id localEpoch,Id now)const{
-        std::lock_guard lock(lock_);return room_.Ready(now)&&room_.generation==localEpoch&&Fits(h,room_);
+        std::lock_guard lock(lock_);return (usable_&&room_.Ready(now))&&room_.generation==localEpoch&&Fits(h,room_);
     }
     template<class Show> void Drain(Id now,Show&& show){
         for(unsigned i=0;i<12;++i){
             Delivery event{};Id epoch{};
             {
-                std::lock_guard lock(lock_);if(!room_.Ready(now))return;
+                std::lock_guard lock(lock_);if(!(usable_&&room_.Ready(now)))return;
                 Expire(in_,now);
                 const auto it=std::find_if(in_.begin(),in_.end(),[&](const Delivery& d){return Ready(d,now);});
                 if(it==in_.end())return;
@@ -198,10 +209,13 @@ public:
         }
     }
     std::string Json()const{
-        decltype(history_) history;decltype(counts_) counts;Id duplicates{},mismatch{},full{},total{};std::size_t outgoing{},incoming{};unsigned local{},peer{},echo{};
+        decltype(history_) history;decltype(counts_) counts;Id duplicates{},mismatch{},full{},total{},helloSent{},helloReceived{},roomMiss{},restored{};std::size_t outgoing{},incoming{};unsigned local{},peer{},echo{};
         {std::lock_guard lock(lock_);history=history_;counts=counts_;duplicates=duplicates_;mismatch=mismatch_;
-         full=full_;total=historyCount_;outgoing=out_.size();incoming=in_.size();local=localFeatures_;peer=peerFeatures_;echo=echoedFeatures_;}
-        std::string s="{\"duplicates\":"+std::to_string(duplicates)+",\"mismatch\":"+std::to_string(mismatch)+
+         full=full_;helloSent=helloSent_;helloReceived=helloReceived_;roomMiss=signedRoomMiss_;restored=restored_;
+         total=historyCount_;outgoing=out_.size();incoming=in_.size();local=localFeatures_;peer=peerFeatures_;echo=echoedFeatures_;}
+        std::string s="{\"helloSent\":"+std::to_string(helloSent)+",\"helloReceived\":"+std::to_string(helloReceived)+
+            ",\"signedRoomMiss\":"+std::to_string(roomMiss)+",\"presenceRestored\":"+std::to_string(restored)+
+            ",\"duplicates\":"+std::to_string(duplicates)+",\"mismatch\":"+std::to_string(mismatch)+
             ",\"full\":"+std::to_string(full)+",\"outgoing\":"+std::to_string(outgoing)+",\"incoming\":"+std::to_string(incoming)+
             ",\"localFeatures\":"+std::to_string(local)+",\"peerFeatures\":"+std::to_string(peer)+",\"peerEcho\":"+std::to_string(echo);
         for(unsigned i=0;i<2;++i){

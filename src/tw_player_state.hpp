@@ -33,19 +33,20 @@ struct Frame {
     Locator locator{};
     Vectors spine{};
     Flags flags{};
-    bool spineValid{},ownerAlive{};
+    bool spineValid{},ownerAlive{},cachedLocator{};
     Datagram commands;
     partner_head::Pose head{};
     partner_hideout::Frame details{};
 };
-struct Header {Kind kind{};Identity owner{};std::uint32_t seq{};std::uint64_t sourceUs{};};
+struct Header {Kind kind{};Identity owner{};std::uint32_t seq{};std::uint64_t sourceUs{};bool cachedLocator{};};
 constexpr std::size_t HeaderBytes=52,TagBytes=32,WeaponOffset=28+13,SpineOffset=WeaponOffset+8;
 constexpr std::size_t SpineValidOffset=SpineOffset+80,LifeStartOffset=SpineValidOffset+1;
 constexpr std::size_t StateBytes=LifeStartOffset+4+1,MaxCommands=4079;
 constexpr std::size_t HeadBytes=40;
 static_assert(sizeof(partner_head::Pose)==56&&offsetof(partner_head::Pose,rotation)==8);
 constexpr std::uint32_t HeadVersion=0x31444850u; // "PHD1" in a signed clock header
-inline Header ClockHeader(Kind kind){Header h{kind};h.owner.stream=HeadVersion;h.owner.look=partner_hideout::Capability;h.owner.place.node=partner_hideout::InventoryCapability;return h;}
+constexpr std::uint64_t PartnerCollisionCapability=0x314c4f4352504eULL;
+inline Header ClockHeader(Kind kind){Header h{kind};h.owner.stream=HeadVersion;h.owner.look=partner_hideout::Capability;h.owner.place.node=partner_hideout::InventoryCapability;h.owner.place.sub=PartnerCollisionCapability;return h;}
 constexpr std::size_t MaxDatagram=HeaderBytes+MaxCommands+TagBytes;
 inline bool Marker(Span b){return b.size()>=4&&!std::memcmp(b.data(),"TWM1",4);}
 inline bool CommandsValid(Span b){
@@ -56,7 +57,7 @@ inline bool CommandsValid(Span b){
 inline Datagram Wrap(const Header& h,bool guest,const join_flow::Bytes32& key,Span payload){
     Datagram wire(HeaderBytes+payload.size()+TagBytes);
     auto* p=wire.data();
-    std::memcpy(p,"TWM1",4);p[4]=static_cast<std::uint8_t>(h.kind);p[5]=guest?1:0;
+    std::memcpy(p,"TWM1",4);p[4]=static_cast<std::uint8_t>(h.kind);p[5]=guest?1:0;p[6]=(h.kind==Kind::State&&h.cachedLocator)?1:0;
     native_join::Put(p+8,h.owner.stream,4);native_join::Put(p+12,h.seq,4);
     native_join::Put(p+16,h.owner.look,8);native_join::Put(p+24,h.owner.place.node,8);
     native_join::Put(p+32,h.owner.place.sub,8);native_join::Put(p+40,h.owner.place.start,4);
@@ -81,7 +82,7 @@ inline bool StateParts(Span wire,Span& core,Span& inventory){
 }
 inline bool Open(Span b,bool receiverGuest,const join_flow::Bytes32& key,Header& h,Span& payload){
     if(!Marker(b)||b.size()<HeaderBytes+TagBytes||b.size()>MaxDatagram||
-       b[5]!=(receiverGuest?0:1)||b[6]||b[7])return false;
+       b[5]!=(receiverGuest?0:1)||b[6]>1||(b[6]&&b[4]!=static_cast<std::uint8_t>(Kind::State))||b[7])return false;
     h.kind=static_cast<Kind>(b[4]);
     payload=b.subspan(HeaderBytes,b.size()-HeaderBytes-TagBytes);
     Span stateCore,stateInventory;
@@ -92,7 +93,7 @@ inline bool Open(Span b,bool receiverGuest,const join_flow::Bytes32& key,Header&
     if(!join_flow::Same(actual,join_flow::Sha(key,{join_flow::Text("standalone-twelve-weeks-r46"),b.first(b.size()-TagBytes)})))return false;
     const auto read=[&](std::size_t pos,unsigned size){return native_join::Get(b.data()+pos,size);};
     h.owner={Place{read(24,8),read(32,8),static_cast<std::uint32_t>(read(40,4))},read(16,8),static_cast<std::uint32_t>(read(8,4))};
-    h.seq=static_cast<std::uint32_t>(read(12,4));h.sourceUs=read(44,8);
+    h.seq=static_cast<std::uint32_t>(read(12,4));h.sourceUs=read(44,8);h.cachedLocator=b[6]!=0;
     return true;
 }
 inline Datagram Encode(const Frame& f,bool supportsHead=false,bool supportsDetails=false,bool supportsInventory=false){
@@ -152,6 +153,7 @@ struct Remote {
     std::uint32_t lifeStartSeq{};
     partner_head::Pose head{};
     Flags shownFlags{};std::uint64_t shownWeapon{};bool handSample{};partner_hideout::Frame details{};
+    Locator ownerLocator{};bool cachedLocator{};
 };
 class Channel {
     struct Arrival {Frame frame;Kind kind{};double atMs{};};
@@ -181,14 +183,14 @@ class Channel {
     std::array<OwnerStamp,64> stamps_{};
     std::size_t stampCount_{},stampNext_{};
     std::uint32_t highest_{},cutoff_{};
-    bool haveHighest_{},cut_{};
+    bool haveHighest_{},cut_{},queuedPhysical_{};std::uint64_t lastCachedUs_{};
     std::deque<Frame> outbound_;
     std::deque<Arrival> inbound_;
     ground_motion::Samples footMotion_;
     placement_clock::Samples placementSamples_;
     void ClearReceiver(){
         owner_={};stateSeq_={};animationSeq_={};remote_={};renderedState_=false;
-        queuedLifeStart_=0;stampCount_=stampNext_=0;inbound_.clear();
+        queuedLifeStart_=0;queuedPhysical_=false;lastCachedUs_=0;stampCount_=stampNext_=0;inbound_.clear();
         footMotion_.Reset();placementSamples_={};tw_movement::peer.Reset();
         r97_players::ResetFrames();
     }
@@ -210,7 +212,9 @@ class Channel {
         const auto& frame=incoming.frame;
         if(state){
             if(!frame.ownerAlive||interval!=queuedLifeStart_)placementSamples_={};
-            queuedLifeStart_=interval;
+            if(queuedLifeStart_!=interval)lastCachedUs_=0;
+            if(frame.cachedLocator)lastCachedUs_=(std::max)(lastCachedUs_,frame.sourceUs);
+            queuedLifeStart_=interval;queuedPhysical_=frame.ownerAlive&&!frame.cachedLocator;
             footMotion_.State(seq,frame.sourceUs,frame.at,interval,frame.ownerAlive,frame.locator.position,frame.locator.rotation,frame.flags);
         }else footMotion_.Animation(seq,frame.sourceUs,frame.at);
         if(!state||frame.ownerAlive)placementSamples_.Packet(seq,frame.sourceUs,incoming.atMs,state?&frame.locator:nullptr);
@@ -293,12 +297,17 @@ class Channel {
                 stampNext_=(stampNext_+1)%stamps_.size();
                 stampCount_=(std::min)(stampCount_+1,stamps_.size());
             }
-            remote_={f.owner,f.flags,f.seq,f.sourceUs,f.at,f.weapon,f.ownerAlive,f.lifeStartSeq};remote_.details=f.details;
+            remote_={f.owner,f.flags,f.seq,f.sourceUs,f.at,f.weapon,f.ownerAlive,f.lifeStartSeq};remote_.details=f.details;remote_.ownerLocator=f.locator;remote_.cachedLocator=f.cachedLocator;
             renderedState_=true;
         }
         return present();
     }
 public:
+    bool CollisionLifeCurrent(std::uint64_t ticket,Place place,std::uint64_t look,std::uint32_t stream,std::uint32_t life,std::uint64_t sampledUs){
+        std::unique_lock lock(mutex_,std::try_to_lock);
+        return lock&&collisionPeer.load(std::memory_order_acquire)&&Active(ticket,place,look)&&owner_.stream==stream&&stateSeq_.initialized&&
+            queuedPhysical_&&queuedLifeStart_==life&&sampledUs>lastCachedUs_;
+    }
     // Called on the host movement and encounter callbacks. A busy receiver yields no proof.
     std::optional<placement_clock::Match> PlacementCopy(std::uint64_t ticket,Place place,std::uint64_t look,
             std::uint64_t lease,double now,const Locator& copy,bool compare){
@@ -308,6 +317,7 @@ public:
         return compare?placementSamples_.At(lease,now,measuredTransitMs.load(std::memory_order_relaxed)):std::nullopt;
     }
     std::atomic<double> measuredTransitMs{};
+    std::atomic<bool> collisionPeer{};
     bool PlacementSampleCurrent(std::uint64_t ticket,Place place,std::uint64_t look,std::uint64_t lease,std::uint64_t sourceUs){
         std::unique_lock lock(mutex_,std::try_to_lock);
         return lock&&Active(ticket,place,look)&&placementSamples_.Contains(lease,sourceUs);
@@ -332,7 +342,7 @@ public:
     void Disconnect(){
         std::unique_lock epoch(lifetime_);
         std::lock_guard lock(mutex_);
-        ticket_=lastTicket_=0;place_={};remoteLook_=0;lastRemote_=highest_=cutoff_=0;haveHighest_=cut_=false;
+        ticket_=lastTicket_=0;collisionPeer.store(false,std::memory_order_release);place_={};remoteLook_=0;lastRemote_=highest_=cutoff_=0;haveHighest_=cut_=false;
         outbound_.clear();sentLifeKnown_=false;ClearReceiver();oneWayMs=60.;
     }
     bool Begin(Frame& f,std::uint64_t ticket,Place place,std::uint64_t look){
@@ -361,7 +371,7 @@ public:
         Arrival incoming{};
         incoming.kind=h.kind;incoming.atMs=arrival;
         auto& frame=incoming.frame;
-        frame.owner=h.owner;frame.seq=h.seq;frame.at=now;frame.sourceUs=h.sourceUs;
+        frame.owner=h.owner;frame.seq=h.seq;frame.at=now;frame.sourceUs=h.sourceUs;frame.cachedLocator=h.cachedLocator;
         if(h.kind==Kind::State){
             if(!Decode(payload,frame))return false;
         }else if(h.kind==Kind::Animation){
@@ -433,10 +443,10 @@ public:
     bool DetailsSupported()const{return peerDetails_;}
     bool InventorySupported()const{return peerInventory_;}
     void ObserveHeader(const Header& h){
-        if((h.kind==Kind::Ping||h.kind==Kind::Pong)&&h.owner.stream==HeadVersion){peerHead_=true;peerDetails_=h.owner.look==partner_hideout::Capability;peerInventory_=peerDetails_&&h.owner.place.node==partner_hideout::InventoryCapability;}
+        if((h.kind==Kind::Ping||h.kind==Kind::Pong)&&h.owner.stream==HeadVersion){peerHead_=true;peerDetails_=h.owner.look==partner_hideout::Capability;peerInventory_=peerDetails_&&h.owner.place.node==partner_hideout::InventoryCapability;frames.collisionPeer.store(h.owner.place.sub==PartnerCollisionCapability,std::memory_order_release);}
     }
     unsigned MeasuredOneWay() const{return measuredOneWay_.load(std::memory_order_relaxed);}
-    void Reset(){sent_=rtt_=0.;pending_=peerHead_=peerDetails_=peerInventory_=false;frames.oneWayMs=60.;frames.measuredTransitMs=0.;measuredOneWay_=0;}
+    void Reset(){sent_=rtt_=0.;pending_=peerHead_=peerDetails_=peerInventory_=false;frames.oneWayMs=60.;frames.measuredTransitMs=0.;frames.collisionPeer.store(false,std::memory_order_release);measuredOneWay_=0;}
     bool Due(double now){if(sent_&&now-sent_<2000.)return false;sent_=now;pending_=true;return true;}
     bool Pong(double echo,double now){
         const auto sample=now-echo;

@@ -287,7 +287,7 @@ inline std::uint8_t DispatchClassified(void* event,void* victim,std::uintptr_t c
             }
             SetLastError(error);
             return r15_host_audio::Dispatch(event,victim,now,[](void* value,void* target){
-                return currentEffective?WithEffective(nullptr,original,value,target):original(value,target);
+                return effectiveContact.Get()?WithEffective(nullptr,original,value,target):original(value,target);
             });
         }
         if(guest){
@@ -308,7 +308,7 @@ inline std::uint8_t DispatchClassified(void* event,void* victim,std::uintptr_t c
         }
         SetLastError(error);
     }
-    return currentEffective?WithEffective(nullptr,original,event,victim):original(event,victim);
+    return effectiveContact.Get()?WithEffective(nullptr,original,event,victim):original(event,victim);
 }
 inline std::uint8_t DispatchFrom(void* event,void* victim,std::uintptr_t caller){
     auto* previous=ReplicaMarker::active;ReplicaMarker::active=nullptr;
@@ -325,6 +325,7 @@ inline std::uint8_t __fastcall DispatchHook(void* event,void* victim){
     return edge.Result(result);
 }
 inline hits::Scope EffectiveScope(){
+    auto* currentEffective=effectiveContact.Get();
     if(!currentEffective||!activeGuest.load(std::memory_order_acquire)||!native_join::shared.actorAllowed||!enemies::worldActive)return {};
     const auto l=enemies::CurrentLink();if(!l.enabled||l.host)return {};
     const auto row=enemies::FindLocal(currentEffective->copy.actor.id);
@@ -340,7 +341,7 @@ inline bool HoldUnownedTerminal(std::uintptr_t component,float amount,bool absol
     const auto now=GetTickCount64();const auto link=enemies::CurrentLink();
     if(link.host||!link.Fresh(now))return false;
     const auto scope=Scope(link);
-    if(currentEffective&&currentEffective->reportable&&
+    if(auto* currentEffective=effectiveContact.Get();currentEffective&&currentEffective->reportable&&
        currentEffective->Owns(scope,native::Seat(0),component,now,enemies::applyingHostHealth))return false;
     const auto copy=copies.ForComponent(scope,component);
     if(!copy.eligible||!copy.hostId||copy.actor.id==enemies::applyingHostHealth)return false;
@@ -357,6 +358,7 @@ inline void HealthHookImplementation(void* component,float amount,std::uint8_t a
         const bool blockedDebit=ReactionDebit::Block(body,reinterpret_cast<std::uintptr_t>(callerAddress)-native::game,amount);
         SetLastError(saved);if(blockedDebit)return;
     }
+    auto* currentEffective=effectiveContact.Get();
     practice::ClampLog practiceClamp;
     if(practice::ActiveRoom()&&amount>0){
         const auto error=GetLastError();
@@ -417,7 +419,9 @@ inline void HealthHookImplementation(void* component,float amount,std::uint8_t a
     const bool held=HoldUnownedTerminal(body,amount,false);
     SetLastError(priorError);
     if(held){++unownedTerminalDebitsHeld;return;}
+    firearm_health::Foreign(body,currentEffective?&currentEffective->firearmHealth:nullptr);
     originalHealth(component,amount,a,b,c,d);
+    if(currentEffective){const auto saved=GetLastError();currentEffective->firearmHealth.EndWrite(body);SetLastError(saved);}
 }
 inline void __fastcall HealthHook(void* component,float amount,std::uint8_t a,std::uint8_t b,std::uint8_t c,std::uint8_t d){
     namespace mt=::standalone::melee_trace;
@@ -429,7 +433,7 @@ inline std::uint8_t PredictHookImplementation(void* component,float amount,std::
     if(ReplicaMarker::Owns(reinterpret_cast<std::uintptr_t>(component)))return 0;
     if(component&&practice::ActiveRoom()&&amount>0){const auto previous=GetLastError();const bool runner=practice::RunnerComponent(reinterpret_cast<std::uintptr_t>(component));
         SetLastError(previous);if(runner)return 0;}
-    if(currentEffective){
+    if(effectiveContact.Get()){
         const auto error=GetLastError();
         const bool stop=CapturePrediction(EffectiveScope(),native::Seat(0),reinterpret_cast<std::uintptr_t>(component),amount,
                                           GetTickCount64(),enemies::applyingHostHealth);
@@ -450,7 +454,7 @@ inline void SetHookImplementation(void* component,int amount){
     practice::ClampLog practiceClamp;
     if(practice::ActiveRoom()){const auto previous=GetLastError();amount=practice::Health(body,amount,&practiceClamp);SetLastError(previous);}
     if(activeHost.load(std::memory_order_acquire))ObserveHostDebit(body);
-    if(currentEffective){
+    if(effectiveContact.Get()){
         const auto error=GetLastError();
         const bool stop=CaptureSet(EffectiveScope(),native::Seat(0),body,amount,GetTickCount64(),enemies::applyingHostHealth);
         SetLastError(error);if(stop)return;
@@ -464,7 +468,10 @@ inline void SetHookImplementation(void* component,int amount){
         SetLastError(priorError);
         if(held){++unownedTerminalSetsHeld;return;}
     }
+    auto* measured=effectiveContact.Get();
+    firearm_health::Foreign(body,measured?&measured->firearmHealth:nullptr);
     originalSet(component,amount);
+    if(measured){const auto saved=GetLastError();measured->firearmHealth.EndWrite(body);SetLastError(saved);}
 }
 inline void __fastcall SetHook(void* component,int amount){
     namespace mt=::standalone::melee_trace;
@@ -612,9 +619,9 @@ inline void Script(void* context,std::uint64_t now,bool held) {
             const auto body=native::Resolve(victim.handle);
             if(victim.Matches(body)&&melee_trace::memory.load()&&enemy_animation::Family(body)==1)
                 wound_observation::journal.Record({hit.scope,hit.target,hit.serial,true},body,stamp.entry,stamp.generation,{},GetTickCount64());
-            if(victim.Matches(body)&&infected_archetype::Clicker(hit.target.spawner)&&
+            if(victim.Matches(body)&&clicker_reaction::Eligible(hit.target.spawner,clicker_reaction::Bullet(hit.cause))&&
                r97_melee::playerDodges.SupportsHostClickerReactions(enemies::scopeVersion.load()))clicker_reaction::ledger.Wound({hit.scope,hit.target,hit.serial,true},false,
-                stamp.entry,stamp.generation,body,{},UINT32_MAX,GetTickCount64());
+                stamp.entry,stamp.generation,body,{},UINT32_MAX,GetTickCount64(),clicker_reaction::Bullet(hit.cause),!infected_archetype::Clicker(hit.target.spawner));
         }
         return result;
     });

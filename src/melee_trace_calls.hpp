@@ -99,7 +99,7 @@ inline void __fastcall RadiusHook(U action,U event,U target,float radius,float h
 }
 inline unsigned char __fastcall HitHook(U ctl,U event,U outA,U outB){
     Call c(TakeHit,ctl,event,outA,outB,_ReturnAddress());
-    auto* w=clicker_reaction::observing;U body{};
+    auto* w=clicker_reaction::observing.Get();U body{};
     const bool scoped=w&&w->fiber==Word(GetCurrentFiber())&&ctl&&Argument(ctl+8,body)&&body==w->body;
     if(scoped){w->onset=GetTickCount64();w->controller=ctl;w->descriptor=w->symbol=0;w->committed=false;}
     const auto answer=Stock<TakeHit,decltype(&HitHook)>()(ctl,event,outA,outB);
@@ -111,7 +111,7 @@ inline unsigned char __fastcall HitHook(U ctl,U event,U outA,U outB){
 inline unsigned __fastcall SelectHook(U ctl,U rows,unsigned count,U hit){
     Call c(Reaction,ctl,rows,count,hit,_ReturnAddress());
     const auto selected=Stock<Reaction,decltype(&SelectHook)>()(ctl,rows,count,hit);
-    auto* w=clicker_reaction::observing;
+    auto* w=clicker_reaction::observing.Get();
     if(w&&w->fiber==Word(GetCurrentFiber())&&w->controller==ctl&&w->onset){
         w->index=selected;w->candidates=count;
         U body{},descriptor{},symbol{};

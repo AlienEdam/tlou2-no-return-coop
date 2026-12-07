@@ -39,7 +39,7 @@ inline bool PlayerThrowDamage(void* event,void* victim,bool host,std::uint64_t n
         ++ti::counts.hostBurn;
         // The real host bottle owns every enemy burn debit, including guest throws.
         // Run the stock impact and retain its authored damage and feedback.
-        result=currentEffective?WithEffective(nullptr,original,event,victim):original(event,victim);
+        result=effectiveContact.Get()?WithEffective(nullptr,original,event,victim):original(event,victim);
     }else{
         ++ti::counts.guestBurn;
         // Present the guest's native reaction with only THIS enemy's health writes

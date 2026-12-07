@@ -56,7 +56,7 @@ inline void Prepare(U base,bool practice,std::string_view image){
     auto* s=memory.load();if(!s&&practice)return;
     const auto verified=VerifyPins(base,image);if(s)Set(s->h.verified,verified);
     constexpr U woundTaps=(U{1}<<TakeHit)|(U{1}<<Reaction);
-    prepared=practice?0:(verified&(s?Load(s->h.requested):woundTaps));
+    prepared=practice?0:(verified&(woundTaps|(s?Load(s->h.requested):0)));
     InstallOne<Intent>(base,&IntentHook);InstallOne<AttackFind>(base,&PhysicalFind<AttackFind>,true);
     InstallOne<ReactionFind>(base,&PhysicalFind<ReactionFind>,true);InstallOne<ManualFind>(base,&PhysicalFind<ManualFind>,true);
     InstallOne<AnimBegin>(base,&BeginHook);InstallOne<ControllerStart>(base,&StartHook);InstallOne<ControllerEnd>(base,&EndHook);

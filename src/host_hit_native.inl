@@ -147,20 +147,21 @@ struct NativeHost {
     }
     bool Issue(const hits::Event& e,const hits::Observation& obs,unsigned amount){
         struct WoundScope {
-            clicker_reaction::Sample sample{};clicker_reaction::Sample* prior{clicker_reaction::observing};
+            clicker_reaction::Sample sample{};clicker_reaction::Sample* prior{clicker_reaction::observing.Get()};
             const hits::Event& event;Actor actor{};
             WoundScope(const hits::Event& e,Actor a,std::uintptr_t body):event(e),actor(a){
-                if(e.health.Valid()&&(infected_archetype::Clicker(e.target.spawner)||(melee_trace::memory.load()&&enemy_animation::Family(body)==1))&&a.Matches(body)){
+                if(e.health.Valid()&&(clicker_reaction::Eligible(e.target.spawner,e.health.after>0.f&&clicker_reaction::Bullet(e.cause))||(melee_trace::memory.load()&&enemy_animation::Family(body)==1))&&a.Matches(body)){
                     sample.body=body;sample.fiber=reinterpret_cast<std::uintptr_t>(GetCurrentFiber());
                 }
-                clicker_reaction::observing=sample.body?&sample:nullptr;
+                clicker_reaction::observing.Set(sample.body?&sample:nullptr);
             }
             ~WoundScope(){
-                clicker_reaction::observing=prior;
+                clicker_reaction::observing.Set(prior);
                 if(sample.body&&melee_trace::memory.load())wound_observation::journal.Record({event.scope,event.target,event.serial},
                     sample.body,actor.handle.slot,actor.handle.generation,sample,GetTickCount64());
-                if(sample.body&&infected_archetype::Clicker(event.target.spawner))clicker_reaction::ledger.Wound({event.scope,event.target,event.serial},true,actor.handle.slot,
-                    actor.handle.generation,sample.body,sample,event.bullet.world?event.bullet.world->zone:UINT32_MAX,GetTickCount64());
+                const bool survivingBullet=event.health.Valid()&&event.health.after>0.f&&clicker_reaction::Bullet(event.cause);
+                if(sample.body&&clicker_reaction::Eligible(event.target.spawner,survivingBullet))clicker_reaction::ledger.Wound({event.scope,event.target,event.serial},true,actor.handle.slot,
+                    actor.handle.generation,sample.body,sample,event.bullet.world?event.bullet.world->zone:UINT32_MAX,GetTickCount64(),survivingBullet,!infected_archetype::Clicker(event.target.spawner));
             }
         } witness(e,victim,address);
         if(hits::HealthWrite(e.cause)){
@@ -263,6 +264,9 @@ struct NativeHost {
             };
             const ScopedDebit replay(hp);
             auto& applied=worldShot?bulletApplication.nativeAttack:meleeApplication;
+            // The incoming bullet has already been validated against both roster bodies.
+            // A matching local stock spray can satisfy this replay; it must not be re-signed.
+            const enemy_wound_surface::OwnerScope observedShot(worldShot?sourcePtr:0,address,worldShot?e.bullet.weapon:0,true);
             const bool issued=ApplyWeaponAttack(native::game,e,seat,reinterpret_cast<void*>(address),methods,bound,reserve,applied,
                                                worldShot?&bulletApplication:nullptr,reactionOnly);
             if(issued&&worldShot){

@@ -53,7 +53,7 @@ struct Fixture {
     static std::uint8_t __fastcall Stock(void* info,void* victim){
         auto& f=*active;const auto& s=strikes[f.ordinal];const auto body=reinterpret_cast<std::uintptr_t>(victim);
         const auto e=reinterpret_cast<std::uintptr_t>(info);const auto hp=f.Hp(s.slot);
-        Check(body==f.enemies[s.slot].Address()&&gc::currentEffective&&gc::currentEffective->nativeWeaponMelee,"the ordinary guest contact uses the stock local path");
+        Check(body==f.enemies[s.slot].Address()&&gc::effectiveContact.Get()&&gc::effectiveContact.Get()->nativeWeaponMelee,"the ordinary guest contact uses the stock local path");
         // One outer dispatch has no ray until the NPC response is built. It still owns just one hit.
         if(f.ordinal==1)native::Write(e+0x120,s.impact.direction);
         float amount{};h::MeleeImpact impact;

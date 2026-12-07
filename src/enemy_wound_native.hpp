@@ -6,7 +6,7 @@
 #include "enemy_wound_wire.hpp"
 #include "player_shot_surface_fields.hpp"
 #include "host_hit_writes.hpp"
-#include "audio_identity.hpp"
+#include "enemy_wound_actor.hpp"
 #include "lib/join-run/body.hpp"
 #include "tw_player_locator.hpp"
 #include "enemy_animation.hpp"
@@ -29,6 +29,7 @@ inline DescribeFn describeOriginal{};
 inline ApplyFn applyOriginal{};
 inline PairFn lookupOriginal{};
 inline Ptr image{};
+inline std::atomic<Id> candidates{},withoutPeer{},unidentified{},owners{},missingPose{};
 inline std::atomic<Id> captured{},reconciled{},unresolved{},mismatches{},nativeFaults{},suppressed{},seenAppearance{},appearanceEpoch{};
 
 struct Prepared {Ptr asset{};Id name{},table{};std::uint8_t flags{};};
@@ -62,12 +63,12 @@ struct Peer {
     bool inside{},entered{},matched{},applied{};
     Id finalEpoch{};
 };
-inline thread_local Owner* observing{};
-inline thread_local Peer* receiving{};
+inline enemy_wound_fiber::Slot<Owner> observing;
+inline enemy_wound_fiber::Slot<Peer> receiving;
 template<class T> struct Scope {
-    T*& slot;T* prior;
-    Scope(T*& dest,T* value):slot(dest),prior(dest){slot=value;}
-    ~Scope(){slot=prior;}
+    enemy_wound_fiber::Slot<T>& slot;T* prior;
+    Scope(enemy_wound_fiber::Slot<T>& dest,T* value):slot(dest),prior(dest.Set(value)){}
+    ~Scope(){slot.Set(prior);}
 };
 
 inline Ptr TypedAsset(Id name,Id table){
@@ -86,7 +87,7 @@ inline bool ReadPose(Ptr actor,Pose& pose){
     alignas(16) native_join::Body body{};
     if(!image||!actor||!enemy_animation::RootParentReadable(actor,image+0x8f0b080))return false;
     __try{
-        if(reinterpret_cast<Read>(image+0x133db30)(actor+0x100,&body)!=&body||!native_join::ValidBody(body))return false;
+        if(reinterpret_cast<Read>(image+0x133db30)(actor+0x100,&body)!=&body||!enemy_wound_actor::CanonicalPose(body))return false;
         std::copy_n(body.v.begin(),4,pose.position.begin());std::copy_n(body.v.begin()+4,4,pose.rotation.begin());
         return Usable(pose);
     }__except(NR_FREEZE_FILTER(153,EXCEPTION_EXECUTE_HANDLER)){++nativeFaults;return false;}
@@ -107,33 +108,35 @@ inline bool MirroredFirearm(bool negotiated,Ptr component,Ptr victim,ident::Body
 }
 inline Ptr __fastcall SelectHook(Ptr out,Ptr hit,Ptr actor){
     const auto caller=reinterpret_cast<Ptr>(_ReturnAddress());
+    const auto unowned=[&]{Scope<Owner> mask(observing,nullptr);enemy_wound_surface::OwnerScope blood(0,0,0);return selectOriginal(out,hit,actor);};
     Id weapon{};
-    if(caller!=image+FromAttack||!actor||!MeasuredFirearm(hit,weapon))return selectOriginal(out,hit,actor);
-    const Id now=GetTickCount64();
+    if(caller!=image+FromAttack||!actor||!MeasuredFirearm(hit,weapon))return unowned();
+    ++candidates;const Id now=GetTickCount64();
     const bool injury=enemy_wounds::PeerCapable(enemy_wounds::Feature::Injury,now);
-    if(!injury&&!enemy_wounds::PeerCapable(enemy_wounds::Feature::Blood,now))return selectOriginal(out,hit,actor);
-    const auto source=ident::Handle(hit+8);
-    if(guest_combat::issuingComponent&&MirroredFirearm(injury,guest_combat::issuingComponent,actor,source,ident::Handle(image+0x41227c0))){
+    if(!injury&&!enemy_wounds::PeerCapable(enemy_wounds::Feature::Blood,now)){++withoutPeer;return unowned();}
+    const auto source=enemy_wound_actor::ResolveHandle(hit+8);
+    if(guest_combat::issuingComponent&&MirroredFirearm(injury,guest_combat::issuingComponent,actor,source,enemy_wound_actor::ResolveHandle(image+0x41227c0))){
         ++suppressed;return Empty(out);
     }
-    if(!source||source!=ident::Handle(image+0x41227b0))return selectOriginal(out,hit,actor);
+    if(!source||source!=enemy_wound_actor::ResolveHandle(image+0x41227b0)){++unidentified;return unowned();}
     const Ptr shooter=ident::Resolve(source);
-    if(!shooter||shooter==actor)return selectOriginal(out,hit,actor);
+    if(!shooter||shooter==actor)return unowned();
     Owner shot{};shot.actor=actor;shot.shooter=shooter;shot.hit=hit;shot.input.weapon=weapon;
     Pose pose{};Vec point{},ray{};
     if(injury&&ident::Read(hit+0x110,point)&&ident::Read(hit+0x120,ray)&&ReadPose(actor,pose))Localize(shot.input,pose,point,ray);
+    ++owners;if(injury&&!shot.input.contact)++missingPose;
     Scope ownerScope(observing,injury?&shot:nullptr);
     enemy_wound_surface::OwnerScope blood(shooter,actor,weapon);
     return selectOriginal(out,hit,actor);
 }
 inline bool __fastcall DescribeHook(Id name,Ptr previous,Ptr asset,Ptr region,Ptr targets,std::uint8_t first,std::uint8_t second){
     const bool ok=describeOriginal(name,previous,asset,region,targets,first,second);
-    if(ok&&observing)observing->Remember(asset,name,0,static_cast<std::uint8_t>((first?1:0)|(second?2:0)));
+    if(auto* owner=observing.Get();ok&&owner)owner->Remember(asset,name,0,static_cast<std::uint8_t>((first?1:0)|(second?2:0)));
     return ok;
 }
 inline Ptr __fastcall LookupHook(Id name,Id table){
     const auto r=lookupOriginal(name,table);
-    if(r&&observing)observing->Remember(r,name,table);
+    if(auto* owner=observing.Get();r&&owner)owner->Remember(r,name,table);
     return r;
 }
 inline void Differences(const Levels& before,const Levels& after,Fields& f){
@@ -197,9 +200,9 @@ inline Ptr ShowSelected(Peer& peer,Ptr out,Ptr record,Ptr actor,Ptr emitted){
 inline Ptr __fastcall ApplyHook(Ptr out,Ptr record,Ptr actor,std::uint8_t mode,Ptr hit,std::uint8_t secondary,Ptr emitted){
     const Ptr from=reinterpret_cast<Ptr>(_ReturnAddress());
     ++appearanceEpoch;
-    if(receiving&&!receiving->inside&&from==image+FromNamed&&actor==receiving->actor)
-        return receiving->entered?Empty(out):ShowSelected(*receiving,out,record,actor,emitted);
-    Owner* shot=observing;
+    if(auto* peer=receiving.Get();peer&&!peer->inside&&from==image+FromNamed&&actor==peer->actor)
+        return peer->entered?Empty(out):ShowSelected(*peer,out,record,actor,emitted);
+    Owner* shot=observing.Get();
     if(!shot||from!=image+FromSelection||shot->actor!=actor||shot->hit!=hit||mode!=2)
         return applyOriginal(out,record,actor,mode,hit,secondary,emitted);
     Fields fields{};
@@ -224,7 +227,7 @@ inline bool LocalAttack(Attack& attack,Ptr victim,const Fields& fields){
     __try{
         const Ptr at=reinterpret_cast<Ptr>(attack.data.data());
         reinterpret_cast<Init>(image+0x394c10)(at,0);
-        const auto shooter=ident::Handle(image+0x41227c0);
+        const auto shooter=enemy_wound_actor::ResolveHandle(image+0x41227c0);
         if(shooter){std::memcpy(attack.data.data()+8,&shooter.entry,8);std::memcpy(attack.data.data()+0x10,&shooter.generation,4);}
         std::memcpy(attack.data.data()+0x20,&fields.weapon,8);
         const std::array<float,4> position{point[0],point[1],point[2],1.f},travel{ray[0],ray[1],ray[2],0.f};
@@ -245,7 +248,7 @@ inline bool InvokeNamed(Ptr victim,const Fields& f){
 }
 #include "enemy_wound_native_descriptor.inl"
 inline Decision Present(Ptr victim,const Fields& f,Id now){
-    if(!image||!victim||!Valid(f)||!player_shot_surface::Firearm(f.weapon)||receiving)return Decision::Refused;
+    if(!image||!victim||!Valid(f)||!player_shot_surface::Firearm(f.weapon)||receiving.Get())return Decision::Refused;
     const auto body=ident::BodyOf(victim);
     Ptr model{};Levels before{};
     if(!body)return Decision::Refused;
@@ -294,7 +297,9 @@ inline bool Install(Ptr base){
     image=base;return true;
 }
 inline std::string Status(){
-    return "{\"captured\":"+std::to_string(captured.load())+",\"applied\":"+std::to_string(reconciled.load())+
+    return "{\"gunContacts\":"+std::to_string(candidates.load())+",\"withoutPeer\":"+std::to_string(withoutPeer.load())+
+        ",\"otherOrUnidentifiedShooter\":"+std::to_string(unidentified.load())+",\"physicalOwner\":"+std::to_string(owners.load())+
+        ",\"withoutImpactPose\":"+std::to_string(missingPose.load())+",\"captured\":"+std::to_string(captured.load())+",\"applied\":"+std::to_string(reconciled.load())+
         ",\"unresolvedOwnerSelections\":"+std::to_string(unresolved.load())+",\"localOutputMismatch\":"+std::to_string(mismatches.load())+
         ",\"alreadyVerified\":"+std::to_string(seenAppearance.load())+",\"mirroredSelectionSuppressed\":"+
         std::to_string(suppressed.load())+",\"nativeFaults\":"+std::to_string(nativeFaults.load())+"}";

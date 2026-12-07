@@ -4,6 +4,7 @@
 #include "animation_native.hpp"
 #include "equipment_native.hpp"
 #include "partner_flashlight_native.hpp"
+#include "partner_backpack_vm.hpp"
 #include "encounter_departure.hpp"
 #include "failed_board_game.hpp"
 #include "encounter_outcome_native.hpp"
@@ -246,6 +247,10 @@ inline void Frame(std::uint64_t now,void* vm) {
         }
         const auto actor=native::Resolve(owned);
         if(owned!=owner&&native::Seat(0)==owner&&native::Seat(1)==owned&&actor){
+            if(authenticated&&paired&&present&&assets&&!departing&&!retiring)
+                partner_backpack::ServiceBag(owner,owned,now,assets.get(),[](void* data,std::uint64_t art){
+                    return static_cast<appearance::NativeAssets*>(data)->PollBackpack(art);
+                });
             if(assets)nr_infected_clips::banks.Poll(paired&&present&&scene==Scene::Encounter&&!other.client&&
                 !departing&&!native_join::practiceProfile.load(),now,*assets);
             if(assets&&assets->PollPartnerBanks(other.look,now,actor,[&]{
