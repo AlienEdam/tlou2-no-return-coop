@@ -64,10 +64,10 @@ inline bool SameInstance(const Binding& a,const Binding& b){
         Same(a.owner,b.owner)&&Same(a.propHandle,b.propHandle);
 }
 #include "partner_inventory_mesh.inl"
-inline bool RenderWorld(Ptr actor,native_join::Body& out){
+inline bool RenderWorld(Ptr actor,native_join::Body& out,Ptr expectedGroup=0,Ptr expectedAsset=0){
     Ptr group{},asset{},again{},resource{};
     player_math::Matrix matrix{},confirmed{};player_math::Pose pose{};
-    if(!mem::Read(actor+0x1c0,group)||!group||!mem::Read(group+0x28,asset)||!asset||
+    if(!mem::Read(actor+0x1c0,group)||!group||(expectedGroup&&group!=expectedGroup)||!mem::Read(group+0x28,asset)||!asset||(expectedAsset&&asset!=expectedAsset)||
        !mem::Read(group+0x40,matrix)||!player_math::RigidRoot(matrix,pose)||
        !mem::Read(group+0x40,confirmed)||matrix!=confirmed||!mem::Read(actor+0x1c0,again)||again!=group||
        !mem::Read(group+0x28,resource)||resource!=asset)return false;
@@ -170,9 +170,10 @@ struct SwapLease {
     }
 };
 inline std::atomic<SwapLease> remoteBound{};
-using LeaveFn=void(__fastcall*)(Ptr,std::uint64_t);
+using EnterFn=void(__fastcall*)(Ptr,std::uint8_t,std::uint8_t);
+using LeaveFn=void(__fastcall*)(Ptr,std::uint8_t);
 using VisibleFn=void(__fastcall*)(Ptr,bool);
-inline LeaveFn stockLeave{};inline VisibleFn stockVisible{};
+inline EnterFn stockEnter{};inline LeaveFn stockLeave{};inline VisibleFn stockVisible{};
 inline bool HeldRemote(Ptr control,Ptr prop){
     if(!ready.load(std::memory_order_acquire)||!inventoryPeer.load(std::memory_order_relaxed))return false;
     const auto lease=remoteBound.load(std::memory_order_acquire);const auto now=GetTickCount64();
@@ -184,12 +185,18 @@ inline bool HeldRemote(Ptr control,Ptr prop){
         !r97_players::ExclusiveFrame(peer.actor)&&!r97_players::Held(peer.actor,now);
 }
 #include "partner_backpack_draw.inl"
-__declspec(noinline) inline void __fastcall NativeLeave(Ptr ctrl,std::uint64_t force){
-    if(PassiveStow(force,reinterpret_cast<Ptr>(_ReturnAddress()),mem::game)&&HeldRemote(ctrl,0)){
-        ++nativeLeaveHeld;if(force)++passiveForcedLeaves;return;
+// Both ordinary callers set DL alone. The stock controller consumes that byte.
+inline void LeaveFrom(Ptr ctrl,std::uint8_t force,Ptr caller){
+    const auto saved=GetLastError();
+    if(PassiveStow(force,caller,mem::game)&&HeldRemote(ctrl,0)){
+        ++nativeLeaveHeld;if(force)++passiveForcedLeaves;SetLastError(saved);return;
     }
     const bool prev=passingHide;passingHide=prev||force!=0;
+    SetLastError(saved);
     __try{stockLeave(ctrl,force);}__finally{passingHide=prev;}
+}
+__declspec(noinline) inline void __fastcall NativeLeave(Ptr ctrl,std::uint8_t force){
+    LeaveFrom(ctrl,force,reinterpret_cast<Ptr>(_ReturnAddress()));
 }
 inline void __fastcall NativeVisibility(Ptr prop,bool visible){
     if(!visible&&!passingHide&&HeldRemote(0,prop)){++nativeHideHeld;return;}
@@ -208,6 +215,7 @@ inline Ptr __fastcall CompleteProp(Ptr prop);
 inline Ptr __fastcall PublishProp(Ptr job);
 inline bool Prepare(Ptr base){
     if(!Verify(base))return false;
+    stockEnter=reinterpret_cast<EnterFn>(base+0xaff010);
     const auto leave=reinterpret_cast<void*>(base+0xaff400),show=reinterpret_cast<void*>(base+0x1159530);
     if(MH_CreateHook(leave,reinterpret_cast<void*>(&NativeLeave),reinterpret_cast<void**>(&stockLeave))!=MH_OK)return false;
     if(MH_CreateHook(show,reinterpret_cast<void*>(&NativeVisibility),reinterpret_cast<void**>(&stockVisible))!=MH_OK){
@@ -335,8 +343,8 @@ template<class Current> void Apply(Handle local,Handle remote,Bag desired,Curren
             SetModel(copy.prop,desired.off,0);
         }else if(!StockReady(copy))return;
         else if(change==Change::Open){
-            reinterpret_cast<void(__fastcall*)(Ptr,std::uint64_t,std::uint64_t)>(mem::game+0xaff010)(copy.control,desired.option,0);
-        }else reinterpret_cast<void(__fastcall*)(Ptr,std::uint64_t)>(mem::game+0xaff400)(copy.control,0);
+            stockEnter(copy.control,desired.option,0);
+        }else stockLeave(copy.control,0);
     }__except(NR_FREEZE_FILTER(71,EXCEPTION_EXECUTE_HANDLER)){++refused;return;}
     const auto result=Bound(remote);
     if(SameInstance(result,copy)&&result.active==desired.off&&result.visible==desired.off){
@@ -351,21 +359,28 @@ struct RemoteBag {
 inline thread_local RemoteBag presented{};
 struct FinalMesh {
     Binding target{};partner_hideout::BagMesh pose{};Bag bag{};
+    partner_hideout::InventoryPhase phase{};std::uint64_t binding{};
 };
 inline std::mutex meshLock{};
 inline FinalMesh meshToRender{};
 inline std::atomic<Ptr> wantedActor{},wantedProp{};
-inline bool NearFrame(const native_join::Body& a,const native_join::Body& b){
+inline float RootDistanceSquared(const native_join::Body& a,const native_join::Body& b){
     float d{};for(unsigned i=0;i<3;++i){const auto diff=a.v[i]-b.v[i];d+=diff*diff;}
-    return d<.0001f&&std::abs(tw_movement::detail::Dot(Rotation(a),Rotation(b)))>.99994f;
+    return d;
+}
+inline bool NearFrame(const native_join::Body& a,const native_join::Body& b){
+    return RootDistanceSquared(a,b)<.0001f&&std::abs(tw_movement::detail::Dot(Rotation(a),Rotation(b)))>.99994f;
 }
 inline bool CommitGroupWorld(Ptr group){
     using Commit=void(__fastcall*)(Ptr,Ptr,bool);
     __try{reinterpret_cast<Commit>(mem::game+retail::backpack::groupWorldCommit)(group+0x40,group+0x1d0,true);return true;}
     __except(NR_FREEZE_FILTER(71,EXCEPTION_EXECUTE_HANDLER)){return false;}
 }
-template<class Current,class Commit> bool SubmitFloor(const Binding& viewer,const Binding& p,const Bag& bag,Current current,Commit commit,bool* repaired=nullptr){
-    if(repaired)*repaired=false;
+struct SubmittedFloor {
+    Ptr group{},asset{};native_join::Body world{};bool repaired{};
+};
+template<class Current,class Commit> bool SubmitFloor(const Binding& viewer,const Binding& p,const Bag& bag,Current current,
+                                                      Commit commit,SubmittedFloor* submitted=nullptr){
     if(!partner_hideout::Track(bag)||!current()||!PrivatePartner(viewer,p))return false;
     native_join::Body actor{},target{},render{};
     if(!RenderWorld(p.actor,actor)||!Placed(actor,bag,target)||!RenderWorld(p.prop,render))return false;
@@ -383,46 +398,91 @@ template<class Current,class Commit> bool SubmitFloor(const Binding& viewer,cons
         Ptr otherMask{};
         if(other&&(!mem::Read(other+0xa0,otherMask)||otherMask==mask))return false;
     }
-    if(NearFrame(target,render))return current();
-    std::copy_n(target.v.begin(),4,affine.rigid.position.begin());affine.rigid.rotation=Rotation(target);
-    const auto matrix=player_math::MatrixFromAffine(affine);
-    if(!player_math::ValidMatrix(matrix,1000000)||!mem::Read(group+0x40,snapshot)||snapshot!=old||!current()||
-       !mem::Read(group+0x28,again)||again!=asset||!mem::Read(p.prop+0x1c0,again)||again!=group||
-       !mem::Write(group+0x1d0,matrix)||!commit(group))return false;
-    if(!RenderWorld(p.prop,render)||!NearFrame(render,target)||!current())return false;
-    if(repaired)*repaired=true;
+    const bool repair=!NearFrame(target,render);
+    if(repair){
+        std::copy_n(target.v.begin(),4,affine.rigid.position.begin());affine.rigid.rotation=Rotation(target);
+        const auto matrix=player_math::MatrixFromAffine(affine);
+        if(!player_math::ValidMatrix(matrix,1000000)||!mem::Read(group+0x40,snapshot)||snapshot!=old||!current()||
+           !mem::Read(group+0x28,again)||again!=asset||!mem::Read(p.prop+0x1c0,again)||again!=group||
+           !mem::Write(group+0x1d0,matrix)||!commit(group))return false;
+    }
+    if(!RenderWorld(p.prop,render,group,asset)||!NearFrame(render,target)||!current())return false;
+    if(submitted)*submitted={group,asset,target,repair};
     return true;
 }
 enum class FloorPass {Presentation,Attachment,Publication};
-template<class Current,class Commit> bool PresentMesh(const Binding& viewer,const FinalMesh& offer,FloorPass pass,Current current,Commit commit){
-    bool repaired{};
-    const bool placedAtOwner=SubmitFloor(viewer,offer.target,offer.bag,current,commit,&repaired);
+template<class Current,class Commit> bool PresentMesh(const Binding& viewer,const FinalMesh& offer,FloorPass pass,Current current,
+                                                       Commit commit,SubmittedFloor* submitted=nullptr){
+    SubmittedFloor floor{};
+    const bool placedAtOwner=SubmitFloor(viewer,offer.target,offer.bag,current,commit,&floor);
     if(placedAtOwner){
+        if(submitted)*submitted=floor;
         if(pass==FloorPass::Presentation)++presentationRoots;
-        else{
-            ++finalRoots;
-            if(repaired)++finalRepairs;
-            if(pass==FloorPass::Publication)++publicationRoots;
-        }
+        if(pass==FloorPass::Attachment){++finalRoots;if(floor.repaired)++finalRepairs;}
     }
     if(offer.pose.count&&current()&&DisplayMesh(offer.target,offer.pose,current))++propMeshShown;
     return placedAtOwner;
 }
-inline void RefreshMesh(Ptr updated,FloorPass pass=FloorPass::Presentation){
-    if(!updated||(wantedActor.load(std::memory_order_relaxed)!=updated&&wantedProp.load(std::memory_order_relaxed)!=updated))return;
+inline FloorCheck MeshAccess(const Binding& target){
+    if(wantedProp.load(std::memory_order_acquire)!=target.prop||
+       !inventoryPeer.load(std::memory_order_acquire)||!negotiated.load(std::memory_order_acquire))return FloorCheck::OfferChanged;
+    const auto live=Bound(mem::Seat(1));
+    if(!SameInstance(target,live)||!PrivatePartner(ControllerOrProp(mem::Seat(0)),live))return FloorCheck::BindingChanged;
+    const auto now=GetTickCount64();
+    if(!remoteBound.load(std::memory_order_acquire).Holds(live.owner,live.propHandle,live.control,now))return FloorCheck::LeaseEnded;
+    if(!live.active)return FloorCheck::ControllerStowed;
+    if(!live.visible)return FloorCheck::PropHidden;
+    if(!revive_tracks::drawing.AllowsOrdinary(1,live.actor,live.owner.generation,now)||
+       r97_players::ExclusiveFrame(live.actor)||r97_players::Held(live.actor,now))return FloorCheck::ActorOccupied;
+    return FloorCheck::Matched;
+}
+struct Publication {
+    FloorCheck check{FloorCheck::OfferChanged};Binding target{};Bag bag{};SubmittedFloor floor{};
+    partner_hideout::InventoryPhase phase{};std::uint64_t binding{};
+};
+template<class Commit> FloorCheck RefreshMesh(Ptr updated,FloorPass pass,Commit commit,Publication* publication=nullptr){
+    if(!updated||(wantedActor.load(std::memory_order_relaxed)!=updated&&wantedProp.load(std::memory_order_relaxed)!=updated))
+        return FloorCheck::OfferChanged;
     std::unique_lock guard(meshLock,std::try_to_lock);
-    if(!guard)return;
+    if(!guard)return FloorCheck::LockBusy;
     const auto& offer=meshToRender;
-    if(!offer.target.prop||(updated!=offer.target.actor&&updated!=offer.target.prop))return;
+    if(!offer.target.prop||(updated!=offer.target.actor&&updated!=offer.target.prop))return FloorCheck::OfferChanged;
+    FloorCheck access=FloorCheck::Matched;
     const auto current=[&]{
-        const auto live=Bound(mem::Seat(1));const auto now=GetTickCount64();
-        return wantedProp.load(std::memory_order_acquire)==offer.target.prop&&live.active&&live.visible&&
-            SameInstance(offer.target,live)&&PrivatePartner(ControllerOrProp(mem::Seat(0)),live)&&
-            remoteBound.load(std::memory_order_acquire).Holds(live.owner,live.propHandle,live.control,now)&&
-            revive_tracks::drawing.AllowsOrdinary(1,live.actor,live.owner.generation,now)&&
-            !r97_players::ExclusiveFrame(live.actor)&&!r97_players::Held(live.actor,now);
+        if(access==FloorCheck::Matched)access=MeshAccess(offer.target);
+        return access==FloorCheck::Matched;
     };
-    PresentMesh(ControllerOrProp(mem::Seat(0)),offer,pass,current,CommitGroupWorld);
+    SubmittedFloor floor{};
+    if(!PresentMesh(ControllerOrProp(mem::Seat(0)),offer,pass,current,commit,&floor))
+        return access==FloorCheck::Matched?FloorCheck::RootUnavailable:access;
+    if(publication)*publication={FloorCheck::Matched,offer.target,offer.bag,floor,offer.phase,offer.binding};
+    return FloorCheck::Matched;
+}
+inline void RefreshMesh(Ptr updated,FloorPass pass=FloorPass::Presentation){
+    RefreshMesh(updated,pass,CommitGroupWorld);
+}
+// A stock publication can reenter the presenter. Hold no mutex over the call,
+// and only credit the same signed offer, prop generation, frame group and asset.
+inline FloorCheck PublishedRoot(const Publication& p){
+    if(p.check!=FloorCheck::Matched)return p.check;
+    std::unique_lock guard(meshLock,std::try_to_lock);
+    if(!guard)return FloorCheck::LockBusy;
+    if(meshToRender.binding!=p.binding||meshToRender.phase!=p.phase||meshToRender.bag!=p.bag||
+       !SameInstance(meshToRender.target,p.target))return FloorCheck::OfferChanged;
+    const auto access=MeshAccess(p.target);
+    if(access!=FloorCheck::Matched)return access;
+    native_join::Body seen{};
+    if(!RenderWorld(p.target.prop,seen,p.floor.group,p.floor.asset))return FloorCheck::RootUnavailable;
+    const auto still=MeshAccess(p.target);
+    if(still!=FloorCheck::Matched)return still;
+    const auto phase=static_cast<unsigned>(p.phase);
+    const auto mm=static_cast<std::uint64_t>(std::ceil(1000.0*std::sqrt(RootDistanceSquared(seen,p.floor.world))));
+    auto& maximum=maxRootErrorMm[phase];
+    maximum.store((std::max)(maximum.load(),mm)); // meshLock serializes publication readbacks.
+    if(!NearFrame(seen,p.floor.world))return FloorCheck::PublishedRootChanged;
+    ++publishedPhases[phase];++publicationRoots;++finalRoots;
+    if(p.floor.repaired)++finalRepairs;
+    return FloorCheck::Matched;
 }
 inline Ptr __fastcall CompleteProp(Ptr prop){
     const auto saved=GetLastError();
@@ -434,19 +494,22 @@ inline Ptr __fastcall CompleteProp(Ptr prop){
     return stockComplete(prop);
 }
 // The backpack-specific pose job passes its job record to the stock publisher.
-template<class Present,class Publish> auto PublishPropJob(Ptr job,Ptr expected,Present present,Publish publish){
+template<class Commit,class Publish> Ptr PublishPropJob(Ptr job,Commit commit,Publish publish){
     const auto error=GetLastError();
+    const auto expected=wantedProp.load(std::memory_order_acquire);
     Ptr prop{};
-    if(expected && job && mem::Read(job+8,prop) && prop==expected)present(prop);
+    if(!expected||!job||!mem::Read(job+8,prop)||prop!=expected){SetLastError(error);return publish(job);}
+    ++publicationCallbacks;
+    Publication pending{};
+    pending.check=RefreshMesh(prop,FloorPass::Publication,commit,&pending);
     SetLastError(error);
-    return publish(job);
+    const auto result=publish(job);
+    const auto stockError=GetLastError();
+    ++publicationChecks[static_cast<unsigned>(PublishedRoot(pending))];
+    SetLastError(stockError);
+    return result;
 }
-inline Ptr __fastcall PublishProp(Ptr job){
-    return PublishPropJob(job,wantedProp.load(std::memory_order_acquire),[](Ptr prop){
-        ++publicationCallbacks;
-        RefreshMesh(prop,FloorPass::Publication);
-    },stockPublish);
-}
+inline Ptr __fastcall PublishProp(Ptr job){return PublishPropJob(job,CommitGroupWorld,stockPublish);}
 inline void ReleaseAuthority(){
     demand.store({},std::memory_order_release);
     wantedActor.store(0,std::memory_order_release);wantedProp.store(0,std::memory_order_release);
@@ -501,7 +564,7 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
         {
             std::unique_lock guard(meshLock,std::try_to_lock);
             if(!guard)return;
-            meshToRender={live,v.mesh,v.bag};
+            meshToRender={live,v.mesh,v.bag,v.phase,binding};
             wantedActor.store(live.actor,std::memory_order_release);
             wantedProp.store(live.prop,std::memory_order_release);
         }

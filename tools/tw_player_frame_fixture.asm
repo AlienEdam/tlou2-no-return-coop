@@ -106,4 +106,11 @@ NR_TestEndReturn LABEL BYTE
     pop r12
     ret
 NR_TestCompletedPass ENDP
+
+; Both retail backpack controller callers write DL and leave the rest of RDX live.
+PUBLIC TestBackpackForcedStow
+TestBackpackForcedStow PROC
+    mov dl,1
+    jmp r9
+TestBackpackForcedStow ENDP
 END

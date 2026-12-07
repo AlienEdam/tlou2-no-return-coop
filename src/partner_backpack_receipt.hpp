@@ -8,7 +8,13 @@ inline std::atomic<std::uint64_t> opened{},closed{},refused{},placed{},verified{
 inline std::atomic<std::uint64_t> inventorySamples{},inventoryBodyWrites{},spawnAttempts{},spawnReadbacks{};
 inline std::atomic<std::uint64_t> nativeLeaveHeld{},nativeHideHeld{},ownerRootRead{},ownerRootMiss{},propMeshCaptured{},propMeshShown{};
 inline std::atomic<std::uint64_t> presentationRoots{},attachmentCallbacks{},publicationCallbacks{},publicationRoots{};
-inline std::array<std::atomic<std::uint64_t>,5> ownerPhases{},displayPhases{};
+enum class FloorCheck { Matched, OfferChanged, LockBusy, BindingChanged, LeaseEnded, ControllerStowed, PropHidden,
+                        ActorOccupied, RootUnavailable, PublishedRootChanged, Count };
+inline constexpr std::array floorCheckNames{"matched","offerChanged","lockBusy","bindingChanged","leaseEnded",
+    "controllerStowed","propHidden","actorOccupied","rootUnavailable","publishedRootChanged"};
+static_assert(floorCheckNames.size()==static_cast<unsigned>(FloorCheck::Count));
+inline std::array<std::atomic<std::uint64_t>,floorCheckNames.size()> publicationChecks{};
+inline std::array<std::atomic<std::uint64_t>,5> ownerPhases{},displayPhases{},publishedPhases{},maxRootErrorMm{};
 inline std::atomic<std::uint64_t> beforeModelHide{},passiveForcedLeaves{},unavailableDraw{},confirmedDraw{},repairedDraw{},
     repairedWorn{},confirmedWorn{},capturedRendered{},pendingRendered{},pendingAssets{},readyAssets{},selectedOwnerArt{},
     factoryMisses{},otherArtSkipped{},finalRepairs{},finalRoots{},replacedLook{};
@@ -38,6 +44,13 @@ template<class Out> inline void WriteReceipt(Out& out){
        <<",\"completedPropRoots\":"<<finalRoots.load()<<",\"completedPropRootRepairs\":"<<finalRepairs.load()
        <<",\"inventoryPresentationRoots\":"<<presentationRoots.load()<<",\"propAttachmentCallbacks\":"<<attachmentCallbacks.load()
        <<",\"propPublicationCallbacks\":"<<publicationCallbacks.load()<<",\"propPublicationRoots\":"<<publicationRoots.load()
-       <<",\"replacedPrivateLook\":"<<replacedLook.load()<<'}';
+       <<",\"publicationChecks\":{";
+    for(unsigned i=0;i<floorCheckNames.size();++i){
+        if(i)out<<',';
+        out<<'"'<<floorCheckNames[i]<<"\":"<<publicationChecks[i].load();
+    }
+    out<<"},\"matchedPublicationPhases\":";WritePhases(out,publishedPhases);
+    out<<",\"maximumPublishedRootErrorMm\":";WritePhases(out,maxRootErrorMm);
+    out<<",\"replacedPrivateLook\":"<<replacedLook.load()<<'}';
 }
 }

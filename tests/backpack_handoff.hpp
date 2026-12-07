@@ -63,6 +63,23 @@ struct Group {
         Put(Address()+0x40,math::IdentityMatrix);Put(Address()+0x1d0,math::IdentityMatrix);
     }
 };
+// The rendering callbacks resolve the two seat handles from the ordinary seat table.
+struct TestSeats {
+    std::array<bag::Handle,2> seats{};
+    const Ptr base;
+    const Ptr previous=bag::mem::game;
+    const bool wasReady=bag::ready.exchange(true),wasPeer=bag::inventoryPeer.exchange(true),wasNegotiated=bag::negotiated.exchange(true);
+    explicit TestSeats(Ptr mapped=0):base(mapped?mapped:reinterpret_cast<Ptr>(seats.data())-0x41227b0){bag::mem::game=base;}
+    void Set(bag::Handle local,bag::Handle remote){Put(base+0x41227b0,local);Put(base+0x41227c0,remote);}
+    ~TestSeats(){
+        bag::ReleaseAuthority();bag::meshToRender={};bag::presented={};bag::mem::game=previous;
+        bag::ready=wasReady;bag::inventoryPeer=wasPeer;bag::negotiated=wasNegotiated;
+    }
+};
+inline bool CommitFixtureGroup(Ptr group){
+    math::Matrix matrix{};
+    return bag::mem::Read(group+0x1d0,matrix)&&bag::mem::Write(group+0x40,matrix);
+}
 // The selector's return literals in the pinned retail image. Intersect with
 // the actual costume packages, including costumes with no separate child.
 // This is fixture data; the plugin asks the installed game's own selector.
@@ -82,11 +99,12 @@ inline auto WornSamples(const nr::AppearanceAssetPlan& plan){
     return names;
 }
 inline void Handoff(const nr::AppearanceAssetPlan& plan,const BankFixture& bank){
-    constexpr Ptr base=0x140000000;
+    TestSeats image;const Ptr base=image.base;
     const bool ellie=&bank==&banks[0];
     const auto look=plan.look,propArt=ellie?h::Sid("backpack-ellie-16"):h::Sid("backpack-abby");
     Player physical(base,44,h::Sid("backpack-ellie")),copy(base,75,propArt),accessory(base,86,propArt),otherAccessory(base,91,propArt);
     const auto local=physical.Bind(base),peer=copy.Bind(base),child=accessory.Bind(base),other=otherAccessory.Bind(base);
+    image.Set(local.owner,peer.owner);
     Put(peer.actor+0x180,look);Put(local.actor+0x180,h::Sid("different-viewer-look"));
     const auto names=WornSamples(plan);
     const unsigned childCount=static_cast<unsigned>(std::count_if(names.begin(),names.end(),[](auto id){return id!=0;}));
@@ -112,7 +130,7 @@ inline void Handoff(const nr::AppearanceAssetPlan& plan,const BankFixture& bank)
     Put(ground.Address()+0x40,initial);
     native_join::Body ownerRoot{{0,0,0,1,0,0,0,1}},floor{{.6f,.04f,-.65f,1,0,0,0,1}};
     h::Bag down{propArt,true};Check(bag::Relative(ownerRoot,floor,down),"sample owner's actual floor offset");
-    const auto commit=[](Ptr group){math::Matrix m{};return bag::mem::Read(group+0x1d0,m)&&bag::mem::Write(group+0x40,m);};
+    const auto commit=CommitFixtureGroup;
     auto opened=peer;opened.active=opened.visible=true;
     Check(bag::Transition(local,peer,down)==bag::Change::Open&&children(false)&&writes==childCount,"detach the costume's selected accessories on the observer");
     Check(children(false)&&writes==childCount&&straps.rows[0][0x384]==(names[0]?std::byte{2}:std::byte{3})&&
@@ -127,12 +145,11 @@ inline void Handoff(const nr::AppearanceAssetPlan& plan,const BankFixture& bank)
     // job[1]'s prop without passing through the general attachment callback.
     std::array<Ptr,3> job{0,peer.prop,local.prop};
     const auto address=reinterpret_cast<Ptr>(job.data());
-    unsigned prepares{},publications{};
-    const auto prepare=[&](Ptr prop){
-        Check(prop==peer.prop && floorAt(bag::FloorPass::Publication) && bag::publicationRoots.load()==late+1,
-              "restore the owner's floor after the job's stock parent write");
-        ++prepares;
-    };
+    Put(peer.control+0x190,std::uint8_t{1});Put(peer.prop+0x611,std::uint8_t{1});
+    bag::remoteBound.store({peer.owner,peer.propHandle,peer.control,GetTickCount64()+180});
+    bag::meshToRender={opened,{},down,Phase::Holding,1};
+    bag::wantedActor=peer.actor;bag::wantedProp=peer.prop;
+    unsigned publications{};
     const auto publish=[&](Ptr record){
         native_join::Body seen{};
         Check(record==address && bag::RenderWorld(peer.prop,seen) && bag::NearFrame(seen,floor),
@@ -140,13 +157,13 @@ inline void Handoff(const nr::AppearanceAssetPlan& plan,const BankFixture& bank)
         ++publications;return Ptr{123};
     };
     Put(ground.Address()+0x40,initial);
-    Check(bag::PublishPropJob(address,peer.prop,prepare,publish)==123 && prepares==1 && publications==1,
+    Check(bag::PublishPropJob(address,commit,publish)==123 && bag::publicationRoots.load()==late+1 && publications==1,
           "forward the original job and return value exactly once");
     for(Ptr foreign:{local.prop,peer.actor,Ptr{0}}){
         job[1]=foreign;
-        bag::PublishPropJob(address,peer.prop,prepare,publish);
+        bag::PublishPropJob(address,commit,publish);
     }
-    Check(prepares==1 && publications==4,"physical, actor and empty jobs keep stock publication");
+    Check(bag::publicationRoots.load()==late+1 && publications==4,"physical, actor and empty jobs keep stock publication");
     native_join::Body seen{};math::Matrix corrected{};
     Check(bag::RenderWorld(peer.prop,seen)&&bag::NearFrame(seen,floor)&&bag::mem::Read(ground.Address()+0x40,corrected)&&
           std::abs(corrected[0]-1.5f)<.001f&&std::abs(corrected[5]-.8f)<.001f,"submitted private floor root and original affine scale");

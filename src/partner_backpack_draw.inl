@@ -4,7 +4,7 @@ using ModelFn=void(__fastcall*)(Ptr,int,bool);
 inline ModelFn stockModelHide{};
 inline thread_local bool passingHide{};
 inline bool PrivateModelDraw(Ptr prop);
-inline bool PassiveStow(std::uint64_t force,Ptr caller,Ptr base){
+inline bool PassiveStow(std::uint8_t force,Ptr caller,Ptr base){
     return !force||(force==1&&(caller==base+0xafb838||caller==base+0xb00b62));
 }
 inline void __fastcall NativeModelHide(Ptr prop,int view,bool secondary){

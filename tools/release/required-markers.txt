@@ -395,3 +395,4 @@ PASS r303 NPC firearm selectors, both stationary material routes and signed gues
 PASS r305 ordinary infected carry the evaluated rig through four unsigned frame writes with one budget
 PASS r305 standing grab refresh and release verify both ordered roles and the owner stage
 PASS r309 physical gun contacts retain their occurrence through relocation and replay stock wounds, blood and direct material impacts
+PASS r307 partner backpack survives both byte-wide stock stows and publishes the owner root through open, hold and close
