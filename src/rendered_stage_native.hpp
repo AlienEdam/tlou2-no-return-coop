@@ -9,6 +9,10 @@ namespace mem=native_join::native;
 using namespace rendered_stage;
 using Pin=tw_player_locator::Pin;
 inline constexpr Pin Pins[]{
+    {"command dispatch holds the exact command address in r12",0x169af30,0x2e,0xa50612334f298ef3ULL},
+    {"clip command chooses its compatible hierarchy",0x169b1ab,0x3f,0x4182e311169fb94aULL},
+    {"terminator passes execution context to the slot finalizer",0x169b17a,0xf,0xc25405940db2e66eULL},
+    {"slot finalizer consumes the current joint block",0x218b310,0x25,0xf25ab3bfaf494babULL},
     {"empty command gets reference locals from the render hierarchy",0x169bb36,0x7b,0x589f2a2d9792aaf8ULL},
     {"reference joint indexed as three vectors per joint",0x218ab67,0x47,0x2409a0f34d588364ULL},
     {"object visibility wrapper inverts all-views hidden predicate",0xd4a551,0x1e,0xddfe1ee109c4daa5ULL},
@@ -512,7 +516,8 @@ inline void PlayerDraw(std::uintptr_t actor,bool physical,Id now){
     auto layer=Fact::Unknown,reference=Fact::Unknown;
     if(visible==Fact::Yes&&mem::Read(actor+0x1c0,rig)&&rig){
         if(graph.actor==actor&&graph.frame==frame&&graph.rig==rig&&graph.generation==h.generation&&
-           graph.scope==watch.scope&&graph.wire==watch.wire)layer=graph.layer;
+           graph.scope==watch.scope&&graph.wire==watch.wire&&graph.serial&&
+           player_draw::NR_CompletedProgram[seat].load()==graph.serial)layer=graph.layer;
         reference=ReferencePose(actor,rig);
     }
     const auto state=tw_player_paired::Classify(mem::game,actor);
@@ -548,6 +553,10 @@ inline std::uint64_t __fastcall AroundJob(unsigned type,void* data,bool flag){
 extern "C" void NR_SelectPinnedLocalLocator(const void* entry);
 template<class Hook> bool Prepare(std::uintptr_t base,bool practice,Hook hook){
     for(const auto& pin:Pins)if(!tw_player_inputs::detail::Matches(base,pin))return false;
+    if(!practice){
+        player_draw::NR_ProgramCaller.store(base+0x169b189);
+        if(!hook(0x218b310,&player_draw::NR_ObserveProgramEnd,player_draw::NR_StockProgramEnd))return false;
+    }
     if(!hook(0xd6eac0,&Visible,stockSetVisible)||
        !hook(0xdb7fa0,&animation::copy_evaluation::LocatorChanged,animation::copy_evaluation::stockChanged))return false;
     if(!practice){

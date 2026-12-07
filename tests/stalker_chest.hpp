@@ -86,7 +86,7 @@ inline void Replay(const Recording& c,bool hostGrab){
     Check(f.play.pair.attackerBody!=f.fresh.attackerBody&&(f.play.pair.defenderBody!=f.fresh.defenderBody)==(c.infected.before!=c.infected.after)&&
           f.play.pair.attacker==f.fresh.attacker&&f.play.pair.defender==f.fresh.defender,"both registered bodies moved");
     Check(f.Prepare()&&f.lookups==1&&f.play.pair==f.fresh&&f.received.pair==f.fresh&&
-          f.pending.trace.receivedPredecessorSerial==2&&f.play.lastSignedPlayback==2&&f.received.move.serial==3&&
+          f.pending.trace.receivedPredecessorSerial==c.wire-1&&f.play.lastSignedPlayback==c.wire-1&&f.received.move.serial==c.wire&&
           f.pending.arrival==c.arrival,"same native occupants and original signed order reach the controller decision");
     unsigned calls{};
     const pd::Action exact{0x12340,c.finish,{},7};

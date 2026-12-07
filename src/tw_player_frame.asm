@@ -45,4 +45,57 @@ TwPlayerFrameDispatch PROC FRAME
     popfq
     jmp QWORD PTR [TwPlayerFrameStock]
 TwPlayerFrameDispatch ENDP
+
+EXTERN NR_ProgramEnd:QWORD
+EXTERN NR_ProgramSerial:QWORD
+EXTERN NR_CompletedProgram:QWORD
+EXTERN NR_ProgramCaller:QWORD
+EXTERN NR_StockProgramEnd:QWORD
+PUBLIC NR_ObserveProgramEnd
+; R12 in the pinned retail interpreter points at the actual op-04. Accept only
+; the base-joint block of the exact list issued for this player. Record that the
+; stock finalizer returned, preserving its result and both original arguments.
+NR_ObserveProgramEnd PROC FRAME
+    sub rsp,38h
+    .allocstack 38h
+    .endprolog
+    cmp r12,QWORD PTR [NR_ProgramEnd]
+    je check_caller0
+    cmp r12,QWORD PTR [NR_ProgramEnd+8]
+    jne forward_only
+    mov r10d,8
+    jmp check_caller
+check_caller0:
+    xor r10d,r10d
+check_caller:
+    mov r11,QWORD PTR [rsp+38h]
+    cmp r11,QWORD PTR [NR_ProgramCaller]
+    jne forward_only
+    mov r11,QWORD PTR [rdx+20h]
+    cmp WORD PTR [r11+6],0
+    jne forward_only
+    cmp WORD PTR [r11],2
+    jb forward_only
+    mov QWORD PTR [rsp+20h],r10
+    lea r11,NR_ProgramSerial
+    mov r11,QWORD PTR [r11+r10]
+    mov QWORD PTR [rsp+28h],r11
+    call QWORD PTR [NR_StockProgramEnd]
+    mov r10,QWORD PTR [rsp+20h]
+    mov r11,QWORD PTR [rsp+28h]
+    lea r9,NR_ProgramSerial
+    cmp r11,QWORD PTR [r9+r10]
+    jne finished
+    lea r9,NR_ProgramEnd
+    cmp r12,QWORD PTR [r9+r10]
+    jne finished
+    lea r9,NR_CompletedProgram
+    mov QWORD PTR [r9+r10],r11
+finished:
+    add rsp,38h
+    ret
+forward_only:
+    add rsp,38h
+    jmp QWORD PTR [NR_StockProgramEnd]
+NR_ObserveProgramEnd ENDP
 END

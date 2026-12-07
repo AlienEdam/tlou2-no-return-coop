@@ -57,7 +57,13 @@ inline Fact ReferenceJoint(const std::array<float,12>& a,const std::array<float,
     return std::abs(dot)/std::sqrt(aa*bb)>=0.999999f?Fact::Yes:Fact::No;
 }
 struct Watch {Id scope{},episode{},wire{},move{},through{};bool ended{};bool operator==(const Watch&)const=default;};
-struct Graph {Id actor{},generation{},frame{},rig{},scope{},wire{};Fact layer{};};
+using EndPass=std::uintptr_t(__fastcall*)(std::uintptr_t,std::uintptr_t);
+extern "C" {
+    extern std::atomic<Id> NR_ProgramEnd[2],NR_ProgramSerial[2],NR_CompletedProgram[2],NR_ProgramCaller;
+    extern EndPass NR_StockProgramEnd;
+    std::uintptr_t __fastcall NR_ObserveProgramEnd(std::uintptr_t,std::uintptr_t);
+}
+struct Graph {Id actor{},generation{},frame{},rig{},scope{},wire{},serial{};Fact layer{};};
 inline std::array<std::atomic<Watch>,2> watches{};
 inline std::array<std::atomic<Graph>,2> graphs{};
 inline void Offer(unsigned seat,Watch watch,Id now){

@@ -89,4 +89,21 @@ TwTestFrameStock PROC
     mov eax,0FE546AC1h
     ret
 TwTestFrameStock ENDP
+EXTERN NR_ObserveProgramEnd:PROC
+PUBLIC NR_TestCompletedPass
+PUBLIC NR_TestEndReturn
+NR_TestCompletedPass PROC FRAME
+    push r12
+    .pushreg r12
+    sub rsp,20h
+    .allocstack 20h
+    .endprolog
+    mov r12,rdx
+    mov rdx,rcx
+    call NR_ObserveProgramEnd
+NR_TestEndReturn LABEL BYTE
+    add rsp,20h
+    pop r12
+    ret
+NR_TestCompletedPass ENDP
 END

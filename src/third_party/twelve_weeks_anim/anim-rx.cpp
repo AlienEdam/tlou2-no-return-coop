@@ -386,7 +386,9 @@ uintptr_t DrawPlayerRole(uintptr_t actor,uintptr_t control,uintptr_t ctx,uintptr
             const auto tables=tw_anim_host::ReplayTables(actor,job);
             if(Rd<uint32_t>(tables.skel+SKEL_SKELID)==skeleton)asset=LookupAnimPtr(tables.table,clip);
         }
-        if(!asset||Rd<uint64_t>(asset+0x18)!=clip)return standalone::clicker_pose::ResolvedClip{};
+        const auto data=asset?Rd<uintptr_t>(asset+0x38):0;const auto hierarchy=SkelHierId(job);
+        if(!San(data)||!hierarchy||Rd<uint32_t>(data+4)!=hierarchy||Rd<uint64_t>(asset+0x18)!=clip)
+            return standalone::clicker_pose::ResolvedClip{};
         return standalone::clicker_pose::ResolvedClip{asset,PerformerFrameCount(asset)};
     },[&](const auto& d){
         return Rd<uintptr_t>(ctx)==job&&(release?standalone::r97_players::ReturningPerformer(actor,control,d):

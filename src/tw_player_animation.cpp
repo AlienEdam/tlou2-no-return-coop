@@ -19,6 +19,12 @@
 #include <mutex>
 #include <sstream>
 
+namespace standalone::player_draw {
+extern "C" {
+    std::atomic<Id> NR_ProgramEnd[2]{},NR_ProgramSerial[2]{},NR_CompletedProgram[2]{},NR_ProgramCaller{};
+    EndPass NR_StockProgramEnd{};
+}
+}
 uintptr_t g_base{};
 bool g_animSyncEnabled=true;
 void TwBeginCapture();
@@ -443,7 +449,7 @@ struct KnifeReturn {
     uintptr_t actor{},control{},instance{},resource{},hierarchy{};Id epoch{},at{};unsigned generation{};
     clicker_pose::Demand pose{};
 };
-static player_draw::Fact CommandLayer(uintptr_t list,uintptr_t result){
+static player_draw::Fact CommandLayer(uintptr_t list,uintptr_t result,uintptr_t resource){
     using player_draw::Fact;
     const auto base=Rd<uintptr_t>(list);const auto end=Rd<unsigned>(list+12);
     if(!San(base)||result<base+4||(result-base)%4||end>UINT32_MAX/4)return Fact::Unknown;
@@ -452,8 +458,10 @@ static player_draw::Fact CommandLayer(uintptr_t list,uintptr_t result){
     thread_local std::array<std::uint32_t,kMaxAnimCmdDwords> words;
     const auto n=end-first;
     if(!SafeRW(result-4,words.data(),4*n,false))return Fact::Unknown;
-    return player_draw::OutputLayer(std::span<const std::uint32_t>(words).first(n),[](Id asset){
-        const auto clip=San(asset)?Rd<Id>(asset+0x18):0;
+    const auto hierarchy=SkelHierId(resource);
+    return player_draw::OutputLayer(std::span<const std::uint32_t>(words).first(n),[&](Id asset){
+        const auto data=San(asset)?Rd<uintptr_t>(asset+0x38):0;
+        const auto clip=hierarchy&&San(data)&&Rd<unsigned>(data+4)==hierarchy?Rd<Id>(asset+0x18):0;
         return !clip?Fact::Unknown:nr_player_face::FindTrack(clip)?Fact::Unknown:Fact::Yes;
     });
 }
@@ -559,7 +567,7 @@ static uintptr_t CreateBaseFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
                 }
             }
             const auto native=original(ac,ctx,list);
-            const auto layer=CommandLayer(list,native);
+            const auto layer=CommandLayer(list,native,Rd<uintptr_t>(ctx));
             if(layer==player_draw::Fact::Yes)knifeReturn.compare_exchange_strong(tail,KnifeReturn{});
             else if(layer==player_draw::Fact::No&&Rd<uintptr_t>(ctx)==tail.resource&&ReturningPerformer(actor,ac,tail.pose)){
                 bool missing=false;
@@ -622,12 +630,20 @@ static uintptr_t BuildFrame(bool remote,uintptr_t actor,uintptr_t ac,uintptr_t c
 uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintptr_t ctx,uintptr_t list,NativeCreate original){
     const unsigned seat=remote?1:0;const auto watch=player_draw::watches[seat].load();
     const bool observed=watch.scope&&GetTickCount64()<=watch.through;
+    player_draw::NR_ProgramEnd[seat].store(0);
     const auto frame=observed?DrawFrame():0;
     const auto result=BuildFrame(remote,actor,ac,ctx,list,original);
     if(frame&&watch==player_draw::watches[seat].load()&&actor==publishedActor[seat].load()&&
        ac==Rd<uintptr_t>(actor+GO_ANIMCONTROL)&&publishedGeneration[seat].load()==Rd<unsigned>(actor+0x94)){
-        const auto rig=Rd<uintptr_t>(actor+0x1c0);const auto layer=CommandLayer(list,result);
-        if(rig&&frame==DrawFrame())player_draw::graphs[seat].store({actor,publishedGeneration[seat].load(),frame,rig,watch.scope,watch.wire,layer});
+        const auto rig=Rd<uintptr_t>(actor+0x1c0),resource=Rd<uintptr_t>(ctx);
+        const auto layer=CommandLayer(list,result,resource);
+        const auto base=Rd<uintptr_t>(list);const auto count=Rd<unsigned>(list+12);
+        if(layer!=player_draw::Fact::Unknown&&rig&&Rd<uintptr_t>(rig+0x28)==resource&&San(base)&&count>=2&&
+           Rd<unsigned>(base+4ull*(count-2))==0x00020004&&frame==DrawFrame()){
+            const auto serial=player_draw::NR_ProgramSerial[seat].fetch_add(1)+1;
+            player_draw::graphs[seat].store({actor,publishedGeneration[seat].load(),frame,rig,watch.scope,watch.wire,serial,layer});
+            player_draw::NR_ProgramEnd[seat].store(base+4ull*(count-2));
+        }
     }
     return result;
 }

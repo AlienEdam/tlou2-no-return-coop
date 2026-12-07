@@ -39,7 +39,30 @@ inline void Death(unsigned slot,unsigned seat,unsigned wound){
     f.book->Receive(notice,now+600);tick(700);
     Check(scene.calls[slot]==1,"duplicate guest notice after observed death");
 }
+extern "C" std::uintptr_t __fastcall NR_TestCompletedPass(std::uintptr_t,std::uintptr_t);
+extern "C" const unsigned char NR_TestEndReturn;
+inline unsigned completions{};
+inline std::uintptr_t __fastcall StockEnd(std::uintptr_t a,std::uintptr_t b){++completions;return a==b?0x276u:0u;}
+inline void Completion(){
+    using namespace standalone::player_draw;
+    const auto saved=NR_StockProgramEnd;const auto caller=NR_ProgramCaller.exchange(reinterpret_cast<Id>(&NR_TestEndReturn));
+    NR_StockProgramEnd=&StockEnd;
+    std::array<std::uint16_t,4> block{5,0,0,0};std::array<Id,5> context{};
+    context[4]=reinterpret_cast<Id>(block.data());const auto input=reinterpret_cast<Id>(context.data());
+    for(unsigned seat=0;seat<2;++seat){
+        const auto end=Id{0x1000}+seat;
+        NR_ProgramSerial[seat]=44;NR_ProgramEnd[seat]=end;
+        Check(NR_TestCompletedPass(input,end+16)==0x276&&NR_CompletedProgram[seat]==0,"unrelated program returns its original result");
+        block[3]=1;NR_TestCompletedPass(input,end);
+        Check(!NR_CompletedProgram[seat],"another joint block cannot vouch for the core output");block[3]=0;
+        Check(NR_TestCompletedPass(input,end)==0x276&&NR_CompletedProgram[seat]==44,"exact stock terminal ran before the evaluation receipt");
+        NR_ProgramEnd[seat]=0;NR_CompletedProgram[seat]=0;
+    }
+    Check(completions==6,"each original stock finalizer ran exactly once");
+    NR_StockProgramEnd=saved;NR_ProgramCaller=caller;
+}
 inline void Run(){
+    Completion();
     wchar_t path[MAX_PATH]{};
     if(GetEnvironmentVariableW(L"NR_R276_TERMINALS",path,MAX_PATH)){
         std::ifstream archive{std::filesystem::path(path)};
@@ -89,6 +112,19 @@ inline void Run(){
     auto later=observer;later.position[2]+=.12f;
     Check(anchor.At(later,expected)&&std::abs(ordinary_locator::Metres(expected,origin)-.12f)<.001f,"the role advances its own clip after the owner sample");
     Check(!bystander::RoleCalibration{}.At(observer,expected),"an absent owner phase supplies no calibrated target");
+    bystander::Frame packet{};auto& stage=packet.move;stage.target={7,9,11,0};stage.move=13;stage.enemyMove=17;
+    stage.clips=terminal_tracks::pairs[0];stage.action=2;stage.stage=3;stage.victim=1;stage.solved=true;stage.seconds={1,2};
+    stage.ticket={2,2,0,{31,32},0,0};packet.sequence=5;packet.infected=origin;stage.reference=origin;
+    packet.terminalRoles=bystander::MeasuredTerminal{{origin,observer},{.24f,.75f}};
+    for(bool owner:{false,true}){
+        nr_enemy::Link route{};route.host=!owner;route.hostBoot=99;route.joinBoot=22;route.run=1;route.encounter=2;
+        auto modern=bystander::Encode(route,packet,false,0,true,true,owner,true,true);bystander::Received received{};
+        Check(modern[3]==(owner?'8':'7')&&bystander::Decode(modern,route,received)&&received.frame.terminalRoles&&
+              received.frame.terminalRoles->phase==packet.terminalRoles->phase,"two independently measured phases on both routes");
+        auto legacy=bystander::Encode(route,packet,false,0,true,true,owner,true,false);
+        Check(legacy[3]<'7'&&bystander::Decode(legacy,route,received)&&!received.frame.terminalRoles,"old negotiated form clears prior calibrated roles");
+        modern.pop_back();Check(!bystander::Decode(modern,route,received),"incomplete signed role payload refused");
+    }
     std::puts("PASS r276 terminal role placement uses the initiator at the matching phase");
 
     using namespace player_draw;
