@@ -902,7 +902,7 @@ inline std::uintptr_t __fastcall FromScript(void* args){
     const bool own=rescue&&rescue->selected==args&&args;
     if(rescue&&!own&&args){
         mt::ErrorState preserve;Id def{},name{};
-        if(mem::Read(mt::Word(args),def)&&mem::Read(def,name)&&name==rescue->attempt.grab.Stock().entry)
+        if(mem::Read(mt::Word(args),def)&&mem::Read(def,name)&&name==rescue->attempt.grab.Stock(rescue->family).entry)
             return edge.Result(std::uintptr_t{});
     }
     if(own){

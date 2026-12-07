@@ -110,7 +110,7 @@ inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,
         };
         const auto scope=scopeVersion.load();const auto link=channel.Context(now);
         if(grapple_rescue::Marker(bytes)){
-            if(!r97_melee::playerDodges.SupportsRescue(scope)||!grapple_rescue::channel.Receive(bytes,link,scope,now,verify))++channel.rejectPeer;
+            if(!r97_melee::playerDodges.SupportsRescue(scope)||!grapple_rescue::channel.Receive(bytes,link,scope,now,verify,r97_melee::playerDodges.SupportsRescueFamilies(scope)))++channel.rejectPeer;
             return true;
         }
         if(enemy_wounds::Marker(bytes)){
@@ -272,7 +272,7 @@ template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
     const bool ordinary=!native_join::practiceProfile;
     r97_melee::victimRoots.Send(live,version,now,sign,transmit,true,true,true,true,ordinary,ordinary,ordinary,ordinary,ordinary,ordinary,ordinary);
     if(ordinary)
-        r97_melee::playerDodges.Send<r97_melee::PlayerCatalogue::IncludeTerminalRoles>(live,version,now,sign,transmit,true);
+        r97_melee::playerDodges.Send<r97_melee::PlayerCatalogue::IncludeRescueFamilies>(live,version,now,sign,transmit,true);
     else r97_melee::playerDodges.Send<r97_melee::PlayerCatalogue::IncludeBodyPlacement>(live,version,now,sign,transmit,true);
     if(ordinary&&r97_melee::playerDodges.SupportsBystander(version)){
         const bool tickets=r97_melee::playerDodges.SupportsBystanderTicket(version);

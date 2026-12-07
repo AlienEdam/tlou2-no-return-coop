@@ -26,9 +26,20 @@ inline void Capability(){
     gPeer.Send<melee::PlayerCatalogue::IncludeTerminalRoles>(guest,1,3100,sign,guestOut,true);
     Check(!gOffer.empty()&&h.Receive(gOffer,host,1,3100,verify)&&gPeer.Receive(hOffer,guest,1,3100,verify)&&
         h.SupportsRescue(1)&&gPeer.SupportsRescue(1)&&!h.SupportsRescue(2),"both signed peers negotiate the independent rescue feature");
+    Packet hFamilies,gFamilies;
+    const auto familyPacket=[](Packet& output){return [&output](g::Bytes bytes){
+        if(bytes.size()>6&&bytes[6]==0x74)output.assign(bytes.begin(),bytes.end());return true;};};
+    auto hostFamilies=familyPacket(hFamilies),guestFamilies=familyPacket(gFamilies);
+    host.at=guest.at=5500;
+    h.Send<melee::PlayerCatalogue::IncludeRescueFamilies>(host,1,5500,sign,hostFamilies,true);
+    Check(!hFamilies.empty()&&gPeer.Receive(hFamilies,guest,1,5500,verify)&&
+        !gPeer.SupportsRescueFamilies(1)&&!h.SupportsRescueFamilies(1),"both sides must advertise the stock families");
+    gPeer.Send<melee::PlayerCatalogue::IncludeRescueFamilies>(guest,1,5500,sign,guestFamilies,true);
+    Check(!gFamilies.empty()&&h.Receive(gFamilies,host,1,5500,verify)&&gPeer.SupportsRescueFamilies(1)&&
+        h.SupportsRescueFamilies(1)&&!h.SupportsRescueFamilies(2),"authenticated family advertisement is scoped on both peers");
 }
 
-inline void Exchange(bool victimHost,g::Variant variant){
+inline void Exchange(bool victimHost,g::Variant variant,g::Family family=g::Family::Knife){
     const g::Grab grab{{18,35,71,2},6,variant,victimHost};
     nr_enemy::Link own{11,22,3,4,1000,true,victimHost,true},help=own;help.host=!own.host;
     g::Channel sender,receiver;
@@ -47,6 +58,8 @@ inline void Exchange(bool victimHost,g::Variant variant){
     auto wrong=help;++wrong.encounter;
     Check(!receiver.Receive(offer,wrong,1,1002,verify)&&!receiver.Receive(offer,own,1,1002,verify),"room and seat fence");
     offer.back()^=1;Check(!receiver.Receive(offer,help,1,1002,verify),"bad rescue MAC refused");
+    auto malformed=receiver.Latest(1,0);malformed.family=g::Family::Blade;
+    Check(!g::Valid(malformed,victimHost),"an offer cannot prescribe a stock family before the physical press");
     g::HelperChoice physical;g::OwnerChoice owner;unsigned starts{},releases{},ordinary{};
     Check(physical.Reserve(grab,7,1003)&&!physical.Reserve(grab,8,1004),"hold cannot make a second attempt");
     const auto id=physical.current;receiver.Publish(1,1003,id,Step::Request);
@@ -56,18 +69,19 @@ inline void Exchange(bool victimHost,g::Variant variant){
         return owner.Decide(r.id,grab,r.Fresh(1006,g::PressLife),false,[&]{++starts;return true;});};
     Check(decide()==Step::Started&&decide()==Step::Started&&starts==1,"one native start for two accepted requests");
     g::RescueDraws entry{};entry[1].world.position[2]=1.2f;
-    sender.Publish(1,1006,id,Step::Started,entry,true);auto start=take(sender,own,1006);
+    sender.Publish(1,1006,id,Step::Started,entry,true,family);auto start=take(sender,own,1006);
     g::RescueDraws poses{};
-    for(unsigned i=0;i<3;++i){poses[i].clip=grab.Stock().clips[i];poses[i].phase=.2f+i*.1f;
+    for(unsigned i=0;i<3;++i){poses[i].clip=grab.Stock(family).clips[i];poses[i].phase=.2f+i*.1f;
         poses[i].world.position[0]=float(i+1);poses[i].world.rotation={0,1,0,0};}
-    sender.Publish(1,1033,id,Step::Phase,poses);auto phase=take(sender,own,1033);
-    Check(receiver.Receive(phase,help,1,1034,verify)&&receiver.Reply(1).draws==poses,"three distinct roots, facings, clips and phases round trip");
+    sender.Publish(1,1033,id,Step::Phase,poses,false,family);auto phase=take(sender,own,1033);
+    if(family!=g::Family::Knife)Check(!receiver.Receive(phase,help,1,1034,verify),"legacy rescue cannot consume an extended family");
+    Check(receiver.Receive(phase,help,1,1034,verify,true)&&receiver.Reply(1).family==family&&receiver.Reply(1).draws==poses,"three distinct roots, facings, clips and phases round trip");
     auto swapped=receiver.Reply(1);std::swap(swapped.draws[1],swapped.draws[2]);
     Check(!g::Valid(swapped,victimHost),"swapped victim and infected roles refused");
     swapped=receiver.Reply(1);swapped.draws[2].phase=NAN;Check(!g::Valid(swapped,victimHost),"invalid phase refused");
-    releases+=owner.Release();releases+=owner.Release();sender.Publish(1,1040,id,Step::Released,poses,true);auto end=take(sender,own,1040);
-    Check(receiver.Receive(end,help,1,1042,verify)&&physical.Reply(id,receiver.Reply(1).step)&&receiver.Reply(1).draws==poses,"release retains the last measured three roles when start is missing");
-    Check(receiver.Receive(start,help,1,1043,verify)&&receiver.Latest(1,2).draws==entry&&receiver.Receive(phase,help,1,1044,verify)&&receiver.Reply(1).step==Step::Released,
+    releases+=owner.Release();releases+=owner.Release();sender.Publish(1,1040,id,Step::Released,poses,true,family);auto end=take(sender,own,1040);
+    Check(receiver.Receive(end,help,1,1042,verify,true)&&physical.Reply(id,receiver.Reply(1).step)&&receiver.Reply(1).draws==poses,"release retains the last measured three roles when start is missing");
+    Check(receiver.Receive(start,help,1,1043,verify,true)&&receiver.Latest(1,2).draws==entry&&receiver.Receive(phase,help,1,1044,verify,true)&&receiver.Reply(1).step==Step::Released,
           "late start and phase cannot revive an interrupted action");
     ordinary+=physical.TakeOrdinary();
     Check(starts==1&&releases==1&&!ordinary&&!physical.Reply(id,Step::Started),"accepted one start, zero ordinary, one release");
@@ -112,6 +126,13 @@ inline void Physical(f::State& s){
     g::Cast c;c.body={s.host.address,s.partner.address,s.npc.address};
     for(unsigned i=0;i<3;++i)c.actor[i]=standalone::guest_combat::Identify(c.body[i]);
     const g::Grab grab{{18,35,71,2},6,g::Variant::Open,false};
+    std::array<std::uint8_t,0x1160> swing{};
+    const auto swingAt=reinterpret_cast<Id>(swing.data());
+    f::Store(swingAt+0x1108,s.host.Seat());
+    standalone::victim_roots::Action solo{swingAt,standalone::r97_melee::FreePlayerSwings.front()};
+    Check(g::SoloHelper(c,solo),"a verified targetless helper swing may yield to a fresh press");
+    f::Store(swingAt+0x1108+sizeof(g::mem::Handle),s.npc.Target());
+    Check(!g::SoloHelper(c,solo),"a helper fighting another actor keeps the physical fight");
     const auto offer=[&](bool facing){g::offered.store(std::make_shared<const g::Candidate>(g::Candidate{scope,GetTickCount64(),grab,c,facing}));};
     const auto tick=[&](bool down){pressed=down;g::PollInput(queue,s.host.address);};
     Check(g::SameQueue(s.host.address,queue)&&c.Bound(false),"bind controller and canonical handles with distinct physical aliases");
@@ -170,18 +191,83 @@ inline void Retail(){
     std::ifstream input(std::filesystem::path(module),std::ios::binary);Check(input.good(),"archived stock rescue module");
     std::vector<char> bytes{std::istreambuf_iterator<char>(input),std::istreambuf_iterator<char>()};
     const auto word=[&](Id offset){Id v{};Check(offset<=bytes.size()&&bytes.size()-offset>=8,"stock module offset");std::memcpy(&v,bytes.data()+offset,8);return v;};
-    constexpr unsigned offsets[][4]={{0x5160,0x1f00,0x3070,0x18418},{0x60e0,0x1b20,0x5920,0x190d0}};
-    for(unsigned i=0;i<2;++i){
+    constexpr unsigned offsets[][4]={
+        {0x5160,0x1f00,0x3070,0x18418},{0x60e0,0x1b20,0x5920,0x190d0},
+        {0x26c0,0x5350,0x5b10,0x18148},{0x0ba0,0x5540,0x5d00,0x18060},
+        {0x68a0,0x1d10,0x5ef0,0x18368},{0x66b0,0x3830,0x09b0,0x187e8}};
+    static_assert(std::size(offsets)==g::Moves.size());
+    for(unsigned i=0;i<std::size(offsets);++i){
         const auto& m=g::Moves[i];const auto& o=offsets[i];auto clip=[&](unsigned row,unsigned field){return word(word(row+field)+0x20);};
         Check(word(o[0])==m.entry&&word(o[1])==m.sync&&word(o[2])==m.victim&&word(o[0]+8)==g::Symbol("buddy-melee-struggle-saves"),"stock open/wall modules and stages");
         const auto list=word(o[0]+0x80);Check(static_cast<unsigned>(word(list))==1&&word(word(list+8))==o[3],"one actual stock entry condition");
         Check(clip(o[0],0x68)==m.intro&&!word(o[0]+0x70)&&clip(o[1],0x68)==m.clips[0]&&clip(o[1],0x70)==m.clips[2]&&
             clip(o[2],0x68)==m.clips[1]&&!word(o[2]+0x70),"separate helper, victim and infected animation roles");
     }
+    std::cout<<"PASS r302 all eighteen retail rescue definitions bind the six entry predicates and three authored roles\n";
     std::cout<<"PASS r283 archived retail mapped melee, required fit predicates and six open and wall rescue definitions\n";
+}
+inline void HoldAndSelection(){
+    // PC1's repeated standing-hold publications 211..239 all identify owner episode 211.
+    constexpr Id episode=211,holdMove=0x5338de5a78a316a6ULL;
+    g::Grab observed{{0x74b9395b6091f8aaULL,0x74d7b067d7ce65bcULL,0x74d7b067d7ce65bcULL,1},0,g::Variant::Open,true};
+    std::array<g::Actor,3> actors{{{{100,168071},10},{{200,163183},20},{{300,217796},observed.target.host}}};
+    standalone::victim_roots::Action a{400,holdMove,{},101};
+    g::HoldLifetime hold;
+    const auto offered=hold.Bind(observed,actors,a,episode,true);
+    ++a.lineage.step;
+    Check(!hold.Bind(observed,actors,a,0,true)&&hold.grab==offered,"a missing signed source cannot authorize a stale native pose");
+    Check(hold.Bind(observed,actors,a,episode,true)==offered,"re-observing the signed hold recovers the original token");
+    ++a.generation;a.instance=416;
+    Check(hold.Bind(observed,actors,a,episode,true)==offered,"signed standing loop retains the offer across a native replacement");
+    g::OwnerChoice owner;g::Attempt request{offered,21};unsigned starts{};
+    const auto start=[&]{++starts;return true;};
+    Check(owner.Decide(request,hold.grab,true,false,start)==Step::Started&&
+        owner.Decide(request,hold.grab,true,false,start)==Step::Started&&starts==1,"one fresh press during the continued hold");
+    owner.Release();hold.End();
+    Check(owner.Decide({offered,24},hold.grab,true,false,start)==Step::Ordinary&&starts==1,"the press after the signed exit stays ordinary");
+    auto next=hold.Bind(observed,actors,a,episode+1,true);Check(next!=offered,"a new grab on the same runner receives a new offer");
+    Check(hold.Bind(observed,actors,a,episode+2,true)!=next,"a different signed episode fences a reused allocation");
+    next=hold.grab;++actors[0].handle.generation;
+    Check(hold.Bind(observed,actors,a,episode+2,true)!=next,"a replaced helper generation cannot inherit a tap");
+    hold.End();next=hold.Bind(observed,actors,a,0,true);++a.generation;
+    Check(hold.Bind(observed,actors,a,0,true)!=next,"an untracked new allocation cannot inherit an unsigned wall or open hold");
+
+    hold.End();a.lineage={71,1,99};next=hold.Bind(observed,actors,a,0,true);
+    ++a.lineage.step;++a.instance;++a.generation;
+    Check(hold.Bind(observed,actors,a,0,true)==next,"a continuously shared native successor retains its hold");
+    hold.sharedLastFrame=false;++a.lineage.step;++a.instance;++a.generation;
+    Check(hold.Bind(observed,actors,a,0,true)!=next,"a sampling gap requires new proof of the native hold");
+    for(auto variant:{g::Variant::Open,g::Variant::Wall}){
+        observed.variant=variant;
+        for(auto family:{g::Family::Knife,g::Family::Blade,g::Family::Fists}){
+            const auto& available=observed.Stock(family);
+            unsigned accepted{};
+            auto selected=g::SelectStock(true,[&](g::Family candidate){
+                const auto& move=observed.Stock(candidate);
+                auto missing=g::MissingClip(move,[&](unsigned role,Id clip){
+                    return clip==available.clips[role]||(role==0&&clip==available.intro);
+                });
+                if(missing)return g::Trial::Next;
+                ++accepted;return g::Trial::Started;
+            });
+            Check(selected==family&&accepted==1,"stock intro and each role's own clip select one compatible family");
+        }
+    }
+    unsigned attempts{};
+    Check(!g::SelectStock(false,[&](g::Family f){++attempts;Check(f==g::Family::Knife,"legacy family");return g::Trial::Next;})&&
+        attempts==1,"older peer retains the original stock rescue");
+    attempts=0;
+    Check(!g::SelectStock(true,[&](g::Family){++attempts;return g::Trial::Refused;})&&attempts==1,
+        "a definitive refusal after entering a constructor cannot try a second one");
+    g::Pose helper{{-398.376f,14.9515f,-163.606f,1.f},{0,-.119083f,0,.992884f}};
+    g::Pose enemy{{-398.727f,14.9515f,-162.924f,1.f},{0,.990043f,0,.140765f}};
+    Check(g::Facing(helper,enemy),"PC1 press 14 faces the displayed runner within one metre");
 }
 inline void Run(){
     Capability();
+    HoldAndSelection();
+    for(bool host:{false,true})for(auto v:{g::Variant::Open,g::Variant::Wall})for(auto f:{g::Family::Blade,g::Family::Fists})Exchange(host,v,f);
+    std::cout<<"PASS r302 signed hold continuity, displayed reach, stale release and negotiated stock families on both seats\n";
     for(bool host:{false,true})for(auto v:{g::Variant::Open,g::Variant::Wall})Exchange(host,v);
     g::Pose h{},e{};e.position[2]=1.59f;Check(g::Facing(h,e),"helper faces enemy within reach");
     e.position[2]=1.61f;Check(!g::Facing(h,e),"enemy outside reach");e.position[2]=-1;Check(!g::Facing(h,e),"infected behind helper");

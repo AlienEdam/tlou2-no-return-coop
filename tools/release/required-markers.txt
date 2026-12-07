@@ -386,3 +386,5 @@ PASS r298 stock wall slide, steady contact, signed owner width without replica p
 PASS r301 known listener left and right select the authored warnings at two headings
 PASS r301 backpack floor readback at the inventory draw and the stock prop job publication
 PASS r301 all five buddy selections coexist with shared player spawn in either load order
+PASS r302 signed hold continuity, displayed reach, stale release and negotiated stock families on both seats
+PASS r302 all eighteen retail rescue definitions bind the six entry predicates and three authored roles

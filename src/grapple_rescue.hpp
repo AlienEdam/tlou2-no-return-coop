@@ -3,6 +3,7 @@
 #include "lib/enemy/wire.hpp"
 #include "lib/enemy/pose_wire.hpp"
 #include <mutex>
+#include <optional>
 #include <string_view>
 
 namespace standalone::grapple_rescue {
@@ -16,6 +17,7 @@ constexpr Id Symbol(std::string_view text){
     return value;
 }
 enum class Variant : unsigned char { Open, Wall };
+enum class Family : unsigned char { Knife, Blade, Fists };
 struct Move {
     Id entry,sync,victim,intro;
     std::array<Id,3> clips;
@@ -28,17 +30,51 @@ inline constexpr std::array Moves{
     Move{Symbol("buddy-f-knife-struggle-save-wall-inf-wall"),Symbol("buddy-f-knife-struggle-save-wall-inf-wall-sync"),
         Symbol("buddy-f-knife-struggle-save-wall-inf-wall-player"),Symbol("dina-ellie-inf-wall-struggle-save-intro--dina"),
         {Symbol("dina-ellie-inf-wall-struggle-save--dina"),Symbol("dina-ellie-inf-wall-struggle-save--ellie"),
-         Symbol("dina-ellie-inf-wall-struggle-save--inf-f")}}
+         Symbol("dina-ellie-inf-wall-struggle-save--inf-f")}},
+    Move{Symbol("buddy-m-1hblade-struggle-save-open-inf"),Symbol("buddy-m-1hblade-struggle-save-open-inf-sync"),
+        Symbol("buddy-m-1hblade-struggle-save-open-inf-bud"),Symbol("buddy-m-1hblade-saves-ellie-inf-open-struggle-intro--buddy-m"),
+        {Symbol("buddy-m-1hblade-saves-ellie-inf-open-struggle--buddy-m"),Symbol("buddy-m-1hblade-saves-ellie-inf-open-struggle--ellie"),
+         Symbol("buddy-m-1hblade-saves-ellie-inf-open-struggle--inf-f")}},
+    Move{Symbol("buddy-m-1hblade-struggle-save-wall-inf"),Symbol("buddy-m-1hblade-struggle-save-wall-inf-sync"),
+        Symbol("buddy-m-1hblade-struggle-save-wall-inf-bud"),Symbol("buddy-m-1hblade-saves-ellie-inf-wall-struggle-intro--buddy-m"),
+        {Symbol("buddy-m-1hblade-saves-ellie-inf-wall-struggle--buddy-m"),Symbol("buddy-m-1hblade-saves-ellie-inf-wall-struggle--ellie"),
+         Symbol("buddy-m-1hblade-saves-ellie-inf-wall-struggle--inf-f")}},
+    Move{Symbol("buddy-m-fists-struggle-save-open-inf"),Symbol("buddy-m-fists-struggle-save-open-inf-sync"),
+        Symbol("buddy-m-fists-struggle-save-open-inf-player"),Symbol("buddy-m-fist-saves-abby-inf-open-struggle-intro--buddy-m"),
+        {Symbol("buddy-m-fist-saves-abby-inf-open-struggle--buddy-m"),Symbol("buddy-m-fist-saves-abby-inf-open-struggle--abby"),
+         Symbol("buddy-m-fist-saves-abby-inf-open-struggle--inf-f")}},
+    Move{Symbol("buddy-m-fists-struggle-save-wall-inf"),Symbol("buddy-m-fists-struggle-save-wall-inf-sync"),
+        Symbol("buddy-m-fists-struggle-save-wall-inf-player"),Symbol("buddy-m-fist-saves-abby-inf-wall-struggle-intro--buddy-m"),
+        {Symbol("buddy-m-fist-saves-abby-inf-wall-struggle--buddy-m"),Symbol("buddy-m-fist-saves-abby-inf-wall-struggle--abby"),
+         Symbol("buddy-m-fist-saves-abby-inf-wall-struggle--inf-f")}}
 };
+constexpr unsigned MoveIndex(Variant variant,Family family){
+    return 2*static_cast<unsigned>(family)+static_cast<unsigned>(variant);
+}
 struct Grab {
     Target target{};
-    Id token{}; // Issued by the grabbed seat for the lifetime of these three bindings and native grab allocation.
+    Id token{}; // Issued by the grabbed seat for these participants and this native hold.
     Variant variant{};
     bool victimHost{};
     bool operator==(const Grab&) const=default;
-    explicit operator bool() const{return target&&token&&static_cast<unsigned>(variant)<Moves.size();}
-    const Move& Stock() const{return Moves[static_cast<unsigned>(variant)];}
+    explicit operator bool() const{return target&&token&&variant<=Variant::Wall;}
+    const Move& Stock(Family family=Family::Knife) const{return Moves[MoveIndex(variant,family)];}
 };
+enum class Trial { Next, Refused, Started };
+template<class Try> std::optional<Family> SelectStock(bool extended,Try attempt){
+    for(auto family:{Family::Knife,Family::Blade,Family::Fists}){
+        if(!extended&&family!=Family::Knife)break;
+        const auto result=attempt(family);
+        if(result==Trial::Started)return family;
+        if(result==Trial::Refused)break;
+    }
+    return {};
+}
+template<class Available> Id MissingClip(const Move& move,Available available){
+    if(!available(0,move.intro))return move.intro;
+    for(unsigned i=0;i<move.clips.size();++i)if(!available(i,move.clips[i]))return move.clips[i];
+    return 0;
+}
 struct Attempt {
     Grab grab{};
     Id press{}; // Monotonic on the helper within this authenticated encounter.
@@ -105,6 +141,7 @@ struct Message {
     Id sequence{},received{};
     unsigned age{};
     bool placement{};
+    Family family{Family::Knife};
     bool CarriesPlacement() const{return placement||step==Step::Phase;}
     unsigned RoleMask() const{
         unsigned mask{};for(unsigned i=0;i<draws.size();++i)if(draws[i].clip)mask|=1u<<i;
@@ -116,7 +153,8 @@ struct Message {
 };
 inline bool Valid(const Message& m,bool senderHost){
     const auto& g=m.id.grab;
-    if(!g||!m.sequence||m.step<Step::Offer||m.step>Step::Released||
+    if(!g||!m.sequence||m.step<Step::Offer||m.step>Step::Released||m.family>Family::Fists||
+       (m.family!=Family::Knife&&m.step<Step::Started)||
        (m.step==Step::Offer)!=(m.id.press==0)||g.victimHost!=(Lane(m.step)==1?!senderHost:senderHost))return false;
     if(!m.CarriesPlacement())return true;
     if(m.step!=Step::Phase&&m.step!=Step::Started&&m.step!=Step::Released)return false;
@@ -125,7 +163,7 @@ inline bool Valid(const Message& m,bool senderHost){
         const auto& d=m.draws[i];
         if(!bystander::ValidPose(d.world))return false;
         if(!d.clip){if(d.phase!=-1.f)return false;continue;}
-        if((d.clip!=g.Stock().clips[i]&&(i!=bystander::Helper||d.clip!=g.Stock().intro))||
+        if((d.clip!=g.Stock(m.family).clips[i]&&(i!=bystander::Helper||d.clip!=g.Stock(m.family).intro))||
            !(d.phase>=0.f&&d.phase<=1.f))return false;
         observed=true;
     }

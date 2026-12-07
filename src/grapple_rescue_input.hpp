@@ -3,6 +3,7 @@
 #include "grapple_rescue_wire.hpp"
 #include "enemy_transport.hpp"
 #include "guest_hit_owners.hpp"
+#include "native_melee_action.hpp"
 #include "retail_pins.hpp"
 
 namespace standalone::grapple_rescue {
@@ -20,7 +21,39 @@ struct Cast {
     std::array<Id,3> Ids() const{return {actor[0].id,actor[1].id,actor[2].id};}
     std::array<unsigned,3> Gens() const{return {actor[0].handle.generation,actor[1].handle.generation,actor[2].handle.generation};}
 };
-struct NativeSync {Id scope{},through{};Attempt id{};Cast cast{};};
+inline bool SoloHelper(const Cast& cast,const victim_roots::Action& action){
+    if(!action.instance)return true;
+    std::array<mem::Handle,4> roles{};
+    return r97_melee::FreeSwingName(action.name)&&mem::Read(action.instance+0x1108,roles)&&
+        SameActor(roles[0],cast.actor[0].handle)&&std::none_of(roles.begin()+1,roles.end(),
+            [](mem::Handle role){return role.slot||role.generation;});
+}
+// The signed victim episode survives stock replacing the struggle loop allocation.
+struct HoldLifetime {
+    Grab grab{};
+    std::array<Actor,3> actors{};
+    victim_roots::Action action{};
+    Id episode{},serial{};
+    bool sharedLastFrame{};
+    Grab Bind(Grab observed,const std::array<Actor,3>& current,const victim_roots::Action& native,Id ownerEpisode,bool sharedAction){
+        const bool sameCast=grab&&grab.target==observed.target&&grab.variant==observed.variant&&
+            grab.victimHost==observed.victimHost&&actors==current;
+        const bool sameAllocation=action.instance&&action.instance==native.instance&&action.generation&&
+            action.generation==native.generation&&action.name==native.name;
+        // Once a signed hold is known, require its owner to confirm it again before acting.
+        if(sameCast&&episode&&!ownerEpisode)return {};
+        const bool nativeSuccessor=sharedLastFrame&&sharedAction&&action.instance!=native.instance&&action.name==native.name&&
+            victim_roots::Follows(native.lineage,action.lineage);
+        const bool sameHold=episode&&ownerEpisode?episode==ownerEpisode:(sameAllocation||nativeSuccessor);
+        const bool continued=sameCast&&sameHold;
+        observed.token=continued?grab.token:++serial;
+        if(!continued||ownerEpisode)episode=ownerEpisode;
+        actors=current;action=native;grab=observed;sharedLastFrame=sharedAction;
+        return grab;
+    }
+    void End(){grab={};episode=0;sharedLastFrame=false;}
+};
+struct NativeSync {Id scope{},through{};Attempt id{};Cast cast{};Family family{Family::Knife};};
 inline std::atomic<std::shared_ptr<const NativeSync>> nativeSync,observerSync;
 inline bool PlayersOverlap(mem::Handle physical,mem::Handle partner,Id now){
     const auto matches=[&](const std::shared_ptr<const NativeSync>& sync,unsigned local){
@@ -29,7 +62,10 @@ inline bool PlayersOverlap(mem::Handle physical,mem::Handle partner,Id now){
     };
     return matches(nativeSync.load(),1)||matches(observerSync.load(),0);
 }
-struct Candidate {Id scope{},at{};Grab grab{};Cast cast{};bool facing{};RescueDraws placement{};bool measured{};};
+struct Candidate {
+    Id scope{},at{};Grab grab{};Cast cast{};bool inReach{};RescueDraws placement{};bool measured{},occupied{};
+    bool Eligible() const{return inReach&&!occupied;}
+};
 inline bool SyncDefinition(void* args,const Cast& cast,const Move& move){
     const Id at=reinterpret_cast<Id>(args);Id def{},name{},module{},track{},clip{};
     std::array<mem::Handle,4> slots{};
@@ -90,7 +126,7 @@ inline bool __fastcall Combo(Id pad,Id name,bool mode){
                c->cast.body[0]==polling->body&&c->cast.Bound(false)){
                 tracePress={c->grab,++nextPress};traceHelper=c->cast.actor[0];watching=true;traceUntil=now+1500;
                 searchBegins=searchEnds=0;
-                journal.Note("mapped combo rose",inputScope,tracePress,c->facing,c->cast.Ids(),c->cast.Gens(),c->measured?&c->placement:nullptr);
+                journal.Note("mapped combo rose",inputScope,tracePress,c->Eligible(),c->cast.Ids(),c->cast.Gens(),c->measured?&c->placement:nullptr);
             }
         }
         comboDown=result;comboKnown=true;
@@ -109,14 +145,16 @@ inline void __fastcall Queue(Id queue,Id sid,const Vector* direction,const Vecto
          const Attempt observed=tracePress;
          journal.Note("mapped press before queue",inputScope,observed,sid,c->cast.Ids(),c->cast.Gens());
          Vector d{},s{};
-         if(c->facing&&mem::Read(reinterpret_cast<Id>(direction),d)&&mem::Read(reinterpret_cast<Id>(strength),s)&&
+         if(c->Eligible()&&mem::Read(reinterpret_cast<Id>(direction),d)&&mem::Read(reinterpret_cast<Id>(strength),s)&&
             choice.Reserve(c->grab,observed.press,now)){
              saved={c->cast.actor[0],polling->body,queue,inputScope,d,s,time,merge,flag};reservedCast=c->cast;
              channel.Publish(inputScope,now,choice.current,Step::Request);
              journal.Note("original queue entry reserved",inputScope,choice.current);
              SetLastError(error);return;
          }
-         choice.down=true;journal.Note("ordinary queue pass-through",inputScope,observed);
+         choice.down=true;
+         journal.Note("ordinary queue pass-through",inputScope,observed,
+             (!c->inReach?1u:0u)|(c->occupied?2u:0u));
      }}
     pass();
 }

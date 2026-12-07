@@ -9,7 +9,7 @@ inline auto Encode(const nr_enemy::Link& link,const Message& m,unsigned age){
     nr_enemy::pose::Out out;
     const auto& g=m.id.grab;
     out.Put(0x3152474e,4);out.Put(static_cast<unsigned>(m.step),1);out.Put(link.host,1);
-    out.Put(static_cast<unsigned>(g.variant),1);out.Put(g.victimHost,1);
+    out.Put(MoveIndex(g.variant,m.family),1);out.Put(g.victimHost,1);
     out.Put(link.hostBoot,8);out.Put(link.joinBoot,8);out.Put(link.run,4);out.Put(link.encounter,4);
     out.Put(m.sequence,8);out.Put(g.token,8);out.Put(m.id.press,8);
     out.Put(g.target.spawner,8);out.Put(g.target.host,8);out.Put(g.target.guest,8);
@@ -25,7 +25,9 @@ inline bool Decode(Bytes bytes,const nr_enemy::Link& link,Message& m){
     if(!Marker(bytes))return false;
     nr_enemy::pose::In in{bytes};in.Get(4);m.step=static_cast<Step>(in.Get(1));
     if(in.Get(1)!=static_cast<unsigned>(!link.host))return false;
-    auto& g=m.id.grab;g.variant=static_cast<Variant>(in.Get(1));
+    auto& g=m.id.grab;const auto index=in.Get(1);
+    if(index>=Moves.size())return false;
+    g.variant=static_cast<Variant>(index%2);m.family=static_cast<Family>(index/2);
     const auto owner=in.Get(1);if(owner>1)return false;g.victimHost=owner!=0;
     if(in.Get(8)!=link.hostBoot||in.Get(8)!=link.joinBoot||in.Get(4)!=link.run||in.Get(4)!=link.encounter)return false;
     m.sequence=in.Get(8);g.token=in.Get(8);m.id.press=in.Get(8);
@@ -51,11 +53,11 @@ class Channel {
         return true;
     }
 public:
-    void Publish(Id scope,Id now,Attempt id,Step step,const RescueDraws& draws={},bool placement=false){
+    void Publish(Id scope,Id now,Attempt id,Step step,const RescueDraws& draws={},bool placement=false,Family family=Family::Knife){
         std::lock_guard guard(lock_);if(!Select(scope))return;
         auto& row=outgoing_[Lane(step)];
         if(row.id!=id||row.step!=step)sent_[Lane(step)]=0;
-        row={id,step,draws,++sequence_,now,0,placement};
+        row={id,step,draws,++sequence_,now,0,placement,family};
     }
     void Clear(Id scope,unsigned lane){
         std::lock_guard guard(lock_);if(Select(scope))outgoing_[lane]={};
@@ -83,10 +85,10 @@ public:
             const auto tag=sign(Bytes(bytes));bytes.insert(bytes.end(),tag.begin(),tag.end());send(Bytes(bytes));
         }
     }
-    template<class Verify> bool Receive(Bytes bytes,const nr_enemy::Link& link,Id scope,Id now,Verify verify){
+    template<class Verify> bool Receive(Bytes bytes,const nr_enemy::Link& link,Id scope,Id now,Verify verify,bool extended=false){
         if(!link.Fresh(now)||(bytes.size()!=HeaderBytes+MacBytes&&bytes.size()!=HeaderBytes+3*DrawBytes+MacBytes))return false;
         const auto body=bytes.first(bytes.size()-MacBytes);Message next{};
-        if(!verify(body,bytes.last(MacBytes))||!Decode(body,link,next))return false;
+        if(!verify(body,bytes.last(MacBytes))||!Decode(body,link,next)||(!extended&&next.family!=Family::Knife))return false;
         std::lock_guard guard(lock_);if(!Select(scope))return false;
         auto& last=incoming_[Lane(next.step)];
         if(next.sequence>last.sequence){next.received=now;last=next;}

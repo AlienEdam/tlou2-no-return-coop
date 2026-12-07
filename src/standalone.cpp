@@ -446,9 +446,9 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
         });
     });
     bystander::native::Script(context,GetTickCount64(),held);
-    grapple_rescue::ScriptTick(context,GetTickCount64(),held);
     host_frame::Measure(Part::VictimRoots,[&]{victim_roots::Script(context,now,held);});
     host_frame::Measure(Part::Melee,[&]{r97_melee::Script(context,now,held);});
+    grapple_rescue::ScriptTick(context,GetTickCount64(),held);
     host_frame::Measure(Part::Queue,[&]{
         host_hang::Step watching(host_hang::Scope::SignedStages);
         freeze::Span invocation(freeze::Op::Service);
