@@ -132,15 +132,16 @@ inline void RefreshContactAtReceive(void* context,const nr_enemy::Link& link,Id 
        !ReadCurrent(pair,checked)||checked!=live){
         record("relocation-read-changed");return;
     }
-    bool refreshed=false;
+    bool refreshed=false,priorSibling=false;
     {
-        std::lock_guard lock(guestChainsLock);
+        std::scoped_lock lock(guestChainsLock,contactLock);
         const auto at=GetTickCount64();
-        if(mirror.pair==savedPair&&mirror.signedStage==signedParent&&contactQueue.Current(slot,scope,contact,at))
+        priorSibling=PriorSwingSibling(scope,pair,live,contacts[1][slot],copiedContacts[slot]);
+        if(!priorSibling&&mirror.pair==savedPair&&mirror.signedStage==signedParent&&contactQueue.Current(slot,scope,contact,at))
             refreshed=RefreshSwingContact(mirror,link.host?nullptr:&guestChains[slot],scope,pair,contact,link.host,
                                           work,parent,live,strike?&*strike:nullptr,at);
     }
-    record(refreshed?"relocation-confirmed":"relocation-stage-changed");
+    record(priorSibling?"relocation-sibling-on-prior-binding":refreshed?"relocation-confirmed":"relocation-stage-changed");
     if(refreshed&&strike)NoteAcceptedStage(*strike,"guest-copy-already-playing",link,pair,1,scope,live,
         "signed strike verified on relocated swing participants",live.name);
 }

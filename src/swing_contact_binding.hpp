@@ -11,6 +11,14 @@ inline bool SameSwingRoles(const Pair& saved,const Pair& current){
            current.defender.handle.generation&&current.attackerBody&&current.defenderBody&&
            current.attackerBody!=current.defenderBody;
 }
+inline bool PriorSwingSibling(Id scope,const Pair& current,const Action& live,
+                             const RunnerContact& native,const CopiedContact& copied){
+    const auto moved=[&](const Pair& old){return old!=current&&SameSwingRoles(old,current);};
+    return (native.scope==scope&&moved(native.pair)&&native.SameParent(live)&&
+            (native.reaction.instance||native.follow.instance||native.ambiguous))||
+           (copied.scope==scope&&moved(copied.pair)&&copied.parent==live&&
+            (copied.reaction.instance||copied.follow.instance));
+}
 // The contact queue owns the deadline. A relocation can repair a binding, never a missing native parent.
 inline bool RelocatedSwingContact(const HostRoot& mirror,Id scope,const Pair& current,const Move& contact,
                                   bool host,const ContactPlayback& work){

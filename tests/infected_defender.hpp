@@ -40,13 +40,13 @@ inline void Exercise(r21_enemy_evaluation_fixture::State& actors,r25_defender_sn
         vr::Replay request{};request.pair=pair;request.move.name=move;request.searchArgs=arguments.data();
         request.move.episode=17;request.move.npcAttacks=true;
         standalone::swing_search::Sample searchSample{};request.searchSample=&searchSample;
-        alignas(16) std::array<std::byte,0x50> locator{};
+        alignas(16) std::array<std::byte,0x50> searchLocator{};
         const nr_enemy::Pose searchPose{{2,3,4},{0,0,0,1}};
-        Store(f.Ptr(locator.data())+0x2c,1.f);
-        Store(f.Ptr(locator.data())+0x30,searchPose.position);
-        Store(f.Ptr(locator.data())+0x40,searchPose.rotation);
-        arguments[3]=f.Ptr(locator.data());
-        Store(a+fix::LocatorOffset,locator);Store(b+fix::LocatorOffset,locator);
+        Store(f.Ptr(searchLocator.data())+0x2c,1.f);
+        Store(f.Ptr(searchLocator.data())+0x30,searchPose.position);
+        Store(f.Ptr(searchLocator.data())+0x40,searchPose.rotation);
+        arguments[3]=f.Ptr(searchLocator.data());
+        Store(a+fix::LocatorOffset,searchLocator);Store(b+fix::LocatorOffset,searchLocator);
         unsigned searches{},commits{},preparations{};bool bound=true;
         const auto selection=[&]{
             mem::Handle attack{},defend{};

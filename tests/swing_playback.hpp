@@ -81,6 +81,15 @@ inline void Run(){
         Check(missing.Refresh(missing.windup)&&!vr::SameContactParent(missing.mirror,missing.scope,missing.moved,missing.contact),
               "a relocated opening supplies no missing strike or hit");
     }
+    ContactCase prior(false);prior.AcceptedStrike();
+    vr::RunnerContact witnessed{};witnessed.scope=prior.scope;witnessed.pair=prior.original;
+    witnessed.parent=prior.playing;witnessed.reaction={900,prior.contact.runnerReaction,{35,2,0},103};
+    vr::CopiedContact copied{prior.scope,prior.original,prior.playing,{},witnessed.reaction};
+    Check(vr::PriorSwingSibling(prior.scope,prior.moved,prior.playing,witnessed,{})&&
+          vr::PriorSwingSibling(prior.scope,prior.moved,prior.playing,{},copied)&&
+          !vr::PriorSwingSibling(prior.scope,prior.moved,prior.windup,witnessed,copied)&&
+          !vr::PriorSwingSibling(prior.scope,prior.original,prior.playing,witnessed,copied),
+          "native or previously copied siblings on an older binding cannot start twice");
     ContactCase g(false);
     Check(g.chain.TrackHostPhase(g.scope,g.original,g.strike,g.mirror,g.now),"first strike has its own signed receipt");
     auto foreign=g.playing;++foreign.lineage.context;
