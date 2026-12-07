@@ -45,7 +45,7 @@ inline void CheckCounter(bool host,bool modern,bool exact,bool witnessed){
         {Address(f.childAction),melee::DodgeBack,directionLineage,actionGeneration+1}};
     auto branch=directionLineage;++branch.step;
 
-    Frames frames{policePose,policePose};frames.secondary.position[2]+=.25f;
+    Frames frames{dodgePose,dodgePose};frames.secondary.position[2]+=.25f;
     frames.secondary.rotation={0.f,.7071068f,0.f,.7071068f};
     SetPose(physical+0x100,frames.primary);SetPose(enemy+0x100,frames.secondary);
     SetPose(f.actor+0x100,frames.primary);

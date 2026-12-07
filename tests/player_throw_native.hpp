@@ -16,11 +16,9 @@ inline void Run(){
     for(bool host:{true,false}){
         fixture::Scene f;fixture::Body bottle(861,29);const auto now=GetTickCount64();
         const auto ctx=fixture::Start(f,host,now);
-        // Two real Vestige owner vectors. The destination below is a fixture value;
-        // the saved launch messages printed origin and velocity only.
-        const auto& recorded=host?recorded_molotov_launches::Host:recorded_molotov_launches::Guest;
-        const auto& origin=recorded.origin;
-        const auto& vel=recorded.velocity;
+        const auto& sample=host?throw_launch_samples::Host:throw_launch_samples::Guest;
+        const auto& origin=sample.origin;
+        const auto& vel=sample.velocity;
         const s::Vec aim{origin[0]+2,origin[1],origin[2]+7};
         const s::Vec bodyOrigin{origin[0],origin[1]-.08f,origin[2]};
         const t::Pose pose{{bodyOrigin[0],bodyOrigin[1],bodyOrigin[2],1.f,0.f,.70710677f,0.f,.70710677f}};

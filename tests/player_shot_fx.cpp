@@ -11,6 +11,7 @@
 #include "player_shot_visual.hpp"
 #include "player_shot_sound.hpp"
 #include "player_shot_muzzle.hpp"
+#include "player_throw_launch_samples.hpp"
 #include "player_throw_native.hpp"
 #include "player_throw_impact.hpp"
 #include "player_throw_arrow.hpp"
@@ -97,10 +98,9 @@ static void Observe(Endpoint& observer,const std::vector<Data>& wire){
 }
 static std::array<Event,2> Bottle(bool host){
     Event release;release.kind=Kind::Throw;release.cue=MolotovItem;release.objectId=41;
-    // Paired November recordings printed these release origins and velocities on both PCs.
-    release.start=host?Vec{.4f,2.7f,-258.7f}:Vec{1061.6f,-8.f,188.4f};
-    release.direction=host?Vec{-12.9f,2.5f,-.6f}:Vec{12.1f,-9.9f,-7.9f};
-    // The target and collision frames below exercise transport; the recordings omitted them.
+    const auto& sample=host?throw_launch_samples::Host:throw_launch_samples::Guest;
+    release.start=sample.origin;
+    release.direction=sample.velocity;
     release.destination=release.start;release.destination[2]+=28;
     release.rotation={0,.6f,0,.8f};
     Event burst;burst.kind=Kind::ThrowEnd;burst.cue=MolotovItem;burst.objectId=release.objectId;

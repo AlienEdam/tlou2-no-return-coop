@@ -37,16 +37,17 @@ inline void Residency(){
     w.outstanding.Set(2,false);Check(reg.TestRecipeCount(w,recipe)==1&&reg.Next(room,1,w,false,recipe).slot==3,"settled host member excluded");
     w.scope.run++;Check(!reg.TestRecipeCount(w,recipe),"other encounter cannot authorize birth");
 }
-inline void Emit(const std::filesystem::path& dir,const char* label,unsigned n){
+inline void Emit(const std::filesystem::path& dir){
     namespace script=standalone::assault_director::script;
-    const auto stem=std::string("roster-")+label;
-    std::ifstream input(dir/(stem+".bin"),std::ios::binary|std::ios::ate);
+    constexpr unsigned n=script::RetailRosterInstructions;
+    std::ifstream input(dir/"roster-retail.bin",std::ios::binary|std::ios::ate);
     Check(bool(input),"archived VM input");const auto bytes=static_cast<std::size_t>(input.tellg());
+    Check(bytes==sizeof(Id)*(n+script::RetailRosterSymbols),"retail roster fixture length");
     std::vector<Id> words(bytes/8);input.seekg(0);input.read(reinterpret_cast<char*>(words.data()),bytes);
     script::Program program;script::Lambda fn{};fn.count=n;
     auto emit=[&](){return script::ExtendRoster(fn,std::span(words).first(n),std::span(words).subspan(n),program);};
     Check(bool(input)&&emit(),"pinned roster emitter");
-    std::ofstream out(dir/(stem+"-rewritten.bin"),std::ios::binary);
+    std::ofstream out(dir/"roster-retail-rewritten.bin",std::ios::binary);
     out.write(reinterpret_cast<const char*>(&program.fn.count),4);
     out.write(reinterpret_cast<const char*>(program.body.data()),program.body.size()*8);Check(bool(out),"VM output");
     words[0]^=1;Check(!emit(),"unknown VM form rejected");
@@ -82,7 +83,7 @@ inline void Archived(const std::filesystem::path& dir,const std::filesystem::pat
         Check(old.incomplete&&old.rows.empty(),"bad opening fails closed");
     }
     Check(count==2&&bool(rows),"both genuine heavy infected roster fixtures");
-    Emit(dir,"retail",611);Emit(dir,"scaled",1574);
+    Emit(dir);
 }
 inline void Run(){
     Residency();

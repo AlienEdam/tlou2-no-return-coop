@@ -12,7 +12,7 @@ inline void ScopeOnObserver(bool ownerHost){
     Fixture f;NativeLease native(f,!ownerHost);SetInfected(f);
     const auto player=Address(f.physical.object),infected=Address(f.enemy);
     Put(player+0xc0,Id{701});
-    SetPose(f.actor+0x100,policePose);SetPose(infected+0x100,policePose);
+    SetPose(f.actor+0x100,dodgePose);SetPose(infected+0x100,dodgePose);
     const pd::Pair pair{{native.link.run,native.link.encounter,1,8410816843716098218ULL,enemyId,0},
                        enemyId+10000,f.proof.player,f.proof.enemy,f.actor,infected};
     nr_enemy::View target{};target.key=pair.enemy;target.peerId=pair.peer;

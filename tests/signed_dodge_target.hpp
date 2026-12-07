@@ -17,7 +17,7 @@ inline void CheckReplacement(bool ownerHost){
     Put(Address(foreignBody)+0x80,foreign.slot);
     Put(Address(foreignBody)+0x94,foreign.generation);
     Put(Address(foreignBody)+0xc0,foreignId);
-    SetPose(f.actor+0x100,policePose);SetPose(enemy+0x100,policePose);
+    SetPose(f.actor+0x100,dodgePose);SetPose(enemy+0x100,dodgePose);
     r98_dodge_targets::StockAction stock{f,shipyard_dodge_input_tests::horizontal};stock.Select();
     constexpr Id peer=enemyId+10000;
     const pd::Pair pair{{native.link.run,native.link.encounter,1,8410816843716098218ULL,enemyId,0},
@@ -84,9 +84,9 @@ inline void CheckReplacement(bool ownerHost){
         signedView.paired=true;
         auto stale=pair;++stale.defender.handle.generation;
         declined(stale,"signed dodge target binding changed");
-        auto distant=policePose;distant.position[0]+=40.f;SetPose(enemy+0x100,distant);
+        auto distant=dodgePose;distant.position[0]+=40.f;SetPose(enemy+0x100,distant);
         declined(pair,"signed dodge target is out of reach");
-        SetPose(enemy+0x100,policePose);
+        SetPose(enemy+0x100,dodgePose);
         Put(Address(input)+offsets.back(),f.physical.handle);
         declined(pair,"dodge descriptor has a third cached actor");
         input.actors[1]={};

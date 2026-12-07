@@ -71,7 +71,7 @@ PASS r129 receiver clock after a network refresh, both hit directions, native ev
 PASS r130 runner placement with a signed mid-frame pose, Jackson samples, ordinary swings, paired protection and commit expiry
 PASS r131 existing native infected impact, Jackson and episode 14, both receivers and scope controls
 PASS r132 Jackson low-cover contact and retained placement on both observers
-PASS r133 four recorded infected contact frame pairs through owner selection and observer construction, both roles
+PASS r133 four infected contact frame pairs through owner selection and observer construction, both roles
 PASS r134 in-progress infected finishers after refused or accepted openings, both observers
 PASS r135 infected death on either shared native action, renewal, retirement and exact cancellation
 PASS r135 two-process signed infected death, physical and partner finisher holds and unshared release
@@ -84,10 +84,10 @@ PASS r140 infected navigation outputs
 PASS r141 signed rescue death releases the standing struggle on both receivers
 PASS r141 Shipyard single-attacker continuation
 PASS r142 Shipyard returned dodge, delayed target, flinch and neck slice on both observer roles
-PASS r142 original Vestige infected dodge inputs through signed transport and the observer constructor, both roles and r141
+PASS r142 infected dodge inputs through signed transport and the observer constructor, both roles and r141
 PASS r142 Shipyard contextual dodge target refusal reasons on both observers
 PASS r143 empty animation playback and original valid results
-PASS r144 recorded runner opening frames on both observers
+PASS r144 coincident and distinct runner opening inputs on both observers
 PASS r144 signed knife stages on a shared native impact after the infected script clears, both roles
 PASS r145 Shipyard cover partner world positions during the native infected hit and release, both observers
 PASS r146 Shipyard infected contact sampling through release on both seats
@@ -342,6 +342,6 @@ PASS r277 copy dialog leaves copied codes unhighlighted and selects them for man
 PASS r278 every copy dialog message is one line of at most 45 characters
 PASS r278 successful copies keep OK focus and only failed copies focus and select the code
 PASS r279 archived signed infected births, witnessed recovery, unique bindings and native-life settlement in both roles
-PASS r279 verified Vestige Hunted actions, atomic refusal and known schema reload
-PASS r279 retail and Vestige Hunted cadence, active cap, survival timer and resets in both roles
 PASS r279 production signed Hello and settings exchange, lease loss, replay, reconnect and encounter evidence
+PASS r281 unknown encounter actions stay untouched, report once and recover on retail reload
+PASS r281 retail Hunted cadence, active cap, survival timer and resets at 1x and 2x

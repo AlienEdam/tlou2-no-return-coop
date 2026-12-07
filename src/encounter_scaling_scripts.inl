@@ -5,15 +5,14 @@ enum class Edit { Clock,Spawn,Full,Health,Garage,Attached,Detached,Split,Attacke
 struct Route {
     const char* manager;const char* state;const char* track;unsigned index,kind;Id event,hash;
     Edit edit;std::array<unsigned,2> strings{};
-    Id legacy{};
     Id moduleId{Sid(manager)},ownerId{edit==Edit::Garage?Sid("ss-bloater-king-proto"):moduleId};
 };
 constexpr Route routes[]{
-    {"ss-survival-manager","survival-wave-active","survival-loop",12,0,0,0x5443a92befdaf625,Edit::Clock,{48,49},0x01758498121f896eULL},
-    {"ss-survival-manager","survival-wave-active","spawn-enemies",1,0,0,0xefa340ae1b5e9bf9,Edit::Spawn,{18},0x127cee527967fedcULL},
-    {"ss-survival-manager","survival-wave-active","main",4,3,0,0x149f84595e2d5e08,Edit::Full,{},0x9dfdec3cf9249278ULL},
-    {"ss-encounter-manager","respite","main",0,0,0,0xb7841902e8c6c5eb,Edit::Reset,{},0x3ff0b5731949ed43ULL},
-    {"ss-encounter-manager","encounter-reset","main",0,0,0,0x61c51a29987d988b,Edit::Reset,{3},0x35c77cad7fa97fcdULL},
+    {"ss-survival-manager","survival-wave-active","survival-loop",12,0,0,0x5443a92befdaf625,Edit::Clock,{48,49}},
+    {"ss-survival-manager","survival-wave-active","spawn-enemies",1,0,0,0xefa340ae1b5e9bf9,Edit::Spawn,{18}},
+    {"ss-survival-manager","survival-wave-active","main",4,3,0,0x149f84595e2d5e08,Edit::Full,{}},
+    {"ss-encounter-manager","respite","main",0,0,0,0xb7841902e8c6c5eb,Edit::Reset,{}},
+    {"ss-encounter-manager","encounter-reset","main",0,0,0,0x61c51a29987d988b,Edit::Reset,{3}},
     {"ss-archer-brute-fight","setup","boss-setup",4,0,0,0x7d8ab6462a8c9516,Edit::Health},
     {"ss-archer-brute-fight","setup","boss-setup",9,0,0,0xf6a0fc3a66f60d77,Edit::Health},
     {"ss-super-slaver-fight","setup","main",3,0,0,0xf393e61fa3b1dcb9,Edit::Health},
@@ -99,9 +98,6 @@ inline void Boss(Code c,Edit edit,unsigned count){
     default:break;
     }
 }
-inline constexpr Route legacyTrack{"ss-survival-manager","survival-wave-active","nr-hunted-reinforcements",0,0,0,
-    0xddde6cf26cff4e2dULL,Edit::Clock,{48,49}};
-struct Span {unsigned at,length;};
 inline Id RuleHash(const Route& r,const Lambda& fn,std::vector<Id>& words){
     for(auto i:r.strings)if(i){
         if(fn.count+i>=words.size())return 0;
@@ -109,55 +105,21 @@ inline Id RuleHash(const Route& r,const Lambda& fn,std::vector<Id>& words){
     }
     return Fingerprint(words);
 }
-// The archived variant inserts complete blocks before retail instructions.
-// Relocate every retained branch, then require the independent retail fingerprint.
-inline bool RetailHunted(const Route& r,Lambda& fn,std::vector<Id>& words,std::vector<Id>& symbols){
-    constexpr Span clock[]={{203,26},{262,2},{306,2},{315,2},{442,27}};
-    constexpr Span spawn[]={{17,27}}, full[]={{10,44}};
-    const auto gaps=r.edit==Edit::Clock?std::span<const Span>{clock}:
-                    r.edit==Edit::Spawn?std::span<const Span>{spawn}:std::span<const Span>{full};
-    const unsigned pool=r.edit==Edit::Clock?53:r.edit==Edit::Spawn?37:10;
-    if(symbols.size()<pool)return false;
-    auto retailPc=[&](unsigned pc){
-        unsigned result=pc;
-        for(auto gap:gaps)if(pc>gap.at)result-=(std::min)(pc-gap.at,gap.length);
-        return result;
-    };
-    std::vector<Id> original;
-    for(unsigned pc=0;pc<fn.count;++pc){
-        if(retailPc(pc)==retailPc(pc+1))continue;
-        auto op=words[pc];
-        if(Jump(op)){
-            if(Dest(op)>=fn.count)return false;
-            op=To(op,retailPc(Dest(op)));
-        }
-        original.push_back(op);
-    }
-    fn.count=static_cast<unsigned>(original.size());
-    symbols.resize(pool);original.insert(original.end(),symbols.begin(),symbols.end());
-    if(RuleHash(r,fn,original)!=r.hash)return false;
-    words=std::move(original);return true;
-}
-inline bool ExtendRules(const Route& route,Lambda fn,std::vector<Id> words,Program& out,Id& observed,bool& legacy){
+inline bool ExtendRules(const Route& route,Lambda fn,std::vector<Id> words,Program& out,Id& observed){
     if(fn.count>=words.size())return false;
     std::vector<Id> symbols(words.begin()+fn.count,words.end());
     observed=RuleHash(route,fn,words);
-    legacy=route.legacy&&observed==route.legacy;
-    if(!legacy&&observed!=route.hash)return false;
-    if(legacy&&route.edit<=Edit::Full&&!RetailHunted(route,fn,words,symbols))return false;
+    if(observed!=route.hash)return false;
     words.resize(fn.count);out.body=std::move(words);
     Code c{out.body,symbols};
-    if(&route==&legacyTrack){
-        // The verified extra track only supplies Vestige subdivisions. Its first action can return.
-        out.body.assign(1,Ins(Ret));
-    }else if(route.edit<=Edit::Full)Hunted(c,route.edit);
+    if(route.edit<=Edit::Full)Hunted(c,route.edit);
     else Boss(c,route.edit,fn.count);
     fn.count=c.Pc();out.body.insert(out.body.end(),symbols.begin(),symbols.end());
     fn.code=reinterpret_cast<Id>(out.body.data());fn.symbols=fn.code+8ULL*fn.count;
     fn.size=12+4ULL*out.body.size();out.fn=fn;return true;
 }
-inline bool LocateRule(Id schema,const Route& r,Slot& slot,bool* absent=nullptr){
-    if(absent)*absent=false;
+inline bool LocateRule(Id schema,const Route& r,Slot& slot,unsigned* trackCount=nullptr){
+    if(trackCount)*trackCount=0;
     Id states{};std::uint16_t n{};
     if(!mem::Read(schema+40,states)||!states||!mem::Read(schema+48,n)||n>256)return false;
     for(unsigned i=0;i<n;++i){
@@ -167,6 +129,7 @@ inline bool LocateRule(Id schema,const Route& r,Slot& slot,bool* absent=nullptr)
             Id block=state[2]+80*j,event{},tracks{};unsigned kind{};std::uint16_t size{};
             if(!mem::Read(block,kind)||!mem::Read(block+8,event)||!mem::Read(block+34,size)||size>128||!mem::Read(block+40,tracks))return false;
             if(kind!=r.kind||event!=r.event)continue;
+            if(trackCount)*trackCount+=size;
             for(unsigned k=0;k<size;++k){
                 Id row=tracks+24*k,name{},actions{};std::uint16_t len{};
                 if(!mem::Read(row,name)||!mem::Read(row+10,len)||!mem::Read(row+16,actions))return false;
@@ -177,10 +140,9 @@ inline bool LocateRule(Id schema,const Route& r,Slot& slot,bool* absent=nullptr)
             }
         }
     }
-    if(absent)*absent=!slot.address;
     return slot.address!=0;
 }
-struct RuleSlot {const Route* route{};Slot slot{};bool legacy{};};
+struct RuleSlot {const Route* route{};Slot slot{};};
 struct RuleRegistry {
     Id schema{},checked{};bool ready{};
     std::vector<RuleSlot> slots;
@@ -189,7 +151,7 @@ struct RuleRegistry {
 inline std::mutex rulesLock;
 inline std::array<RuleRegistry,std::size(routes)> registries{};
 struct RuleProgram : Program {
-    const Route* rule{};bool isLegacy{};
+    const Route* rule{};
     Id ImageHash()const{
         // Only the VM layout and the emitted instructions/symbols form the installed action.
         const std::array<Id,7> image{fn.code,fn.symbols,fn.kind,fn.size,fn.marker,fn.count,Fingerprint(body)};
@@ -214,8 +176,8 @@ inline bool EnsureRules(Id schema,Id name){
         if(same)return previous.ready;
     }
     RuleRegistry next{};next.schema=schema;next.checked=now;
-    auto fail=[&](const Route& r,const char* reason,Id observed=0,Id emitted=0){
-        es::RuleFailure issue{r.manager,r.state,r.track,r.index,reason,emitted?emitted:r.hash,emitted?0:r.legacy,observed};
+    auto fail=[&](const Route& r,const char* reason,Id observed=0,Id expected=0){
+        es::RuleFailure issue{r.manager,r.state,r.track,r.index,reason,expected?expected:r.hash,observed};
         if(previous.schema!=schema||previous.failure!=issue){
             std::lock_guard note(es::failuresLock);
             if(!es::firstFailure.manager)es::firstFailure=issue;
@@ -226,11 +188,12 @@ inline bool EnsureRules(Id schema,Id name){
     };
     Id owner{};
     if(!mem::Read(schema,owner)||owner!=first->ownerId)return fail(*first,"manager owner",owner);
-    std::optional<bool> variant;
     const Route* inspecting=first;
     auto prepare=[&](const Route& r){
         inspecting=&r;
-        Slot slot{};if(!LocateRule(schema,r,slot))return fail(r,"action lookup");
+        Slot slot{};
+        unsigned trackCount{};
+        if(!LocateRule(schema,r,slot,&trackCount))return fail(r,"action lookup");
         auto& tracked=next.slots.emplace_back(RuleSlot{&r,slot});
         auto& s=tracked.slot;
         // A partially reloaded manager may still own several of our original replacements.
@@ -241,7 +204,7 @@ inline bool EnsureRules(Id schema,Id name){
             const auto& program=**own;
             const Id observed=program.ImageHash();
             if(observed!=program.fingerprint)return fail(r,"installed action fingerprint",observed,program.fingerprint);
-            s.replacement=s.original;tracked.legacy=program.isLegacy;
+            s.replacement=s.original;
         }else{
             Lambda fn{};
             if(!mem::Read(s.original,fn)||fn.kind!=Sid("function")||fn.marker!=0xdeadbeef1337f00dULL||
@@ -250,31 +213,24 @@ inline bool EnsureRules(Id schema,Id name){
             std::vector<Id> words((fn.size-12)/4);
             if(!mem::ReadBytes(fn.code,words.data(),words.size()*8))return fail(r,"action unreadable");
             auto p=std::make_unique<RuleProgram>();Id observed{};
-            if(!ExtendRules(r,fn,std::move(words),*p,observed,tracked.legacy))return fail(r,"action fingerprint",observed);
-            p->rule=&r;p->isLegacy=tracked.legacy;p->fingerprint=p->ImageHash();
+            if(!ExtendRules(r,fn,std::move(words),*p,observed))return fail(r,"action fingerprint",observed);
+            p->rule=&r;p->fingerprint=p->ImageHash();
             auto same=std::find_if(rulePrograms.begin(),rulePrograms.end(),[&](const auto& other){
-                return other->rule==&r&&other->isLegacy==p->isLegacy&&other->body==p->body&&
+                return other->rule==&r&&other->body==p->body&&
                     other->fn.extra==p->fn.extra&&other->fn.name==p->fn.name&&other->fn.count==p->fn.count&&
                     other->ImageHash()==other->fingerprint;
             });
             if(same==rulePrograms.end()){s.replacement=reinterpret_cast<Id>(&p->fn);rulePrograms.push_back(std::move(p));}
             else s.replacement=reinterpret_cast<Id>(&(*same)->fn);
         }
-        if(r.legacy){
-            if(variant&&*variant!=tracked.legacy)return fail(r,"mixed action versions",tracked.legacy?r.legacy:r.hash);
-            variant=tracked.legacy;
-        }
+        // The retail wave enters four tracks. An extra track could drive its own reinforcement clock.
+        constexpr unsigned retailEntryTracks=4;
+        if(r.edit==Edit::Clock&&trackCount!=retailEntryTracks)
+            return fail(r,"entry track count",trackCount,retailEntryTracks);
         return true;
     };
     try{
         for(const auto& r:routes)if(r.ownerId==owner&&!prepare(r))return false;
-        if(owner==legacyTrack.ownerId){
-            if(variant.value_or(false)){if(!prepare(legacyTrack))return false;}
-            else {
-                Slot extra{};bool absent{};
-                if(LocateRule(schema,legacyTrack,extra,&absent)||!absent)return fail(legacyTrack,"unexpected reinforcement track");
-            }
-        }
         for(unsigned i=0;i<next.slots.size();++i){
             auto& s=next.slots[i].slot;
             if(s.original==s.replacement||Exchange(s,false))continue;

@@ -21,8 +21,7 @@ enum class FinisherController {Playing, LeftAction, MissingActor};
 struct FinisherClock {
     bool tracked{};
     Id missingActorAt{},leftActionAt{};
-    // Vestige times an END from the first missing action sample, including when
-    // the script no longer exposes the selected infected. Its confirmation is separate.
+    // Confirm departure on successive samples and date the END from the first confirmed absence.
     std::optional<Id> ReleaseAt(FinisherController sample,Id started,Id now){
         if(!tracked||!started||now<started)return {};
         if(sample==FinisherController::MissingActor){

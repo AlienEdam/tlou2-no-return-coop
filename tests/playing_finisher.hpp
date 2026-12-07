@@ -8,11 +8,11 @@ struct Fight {
     const char *opening,*approach,*finish;
     Id approachKind;
 };
-constexpr Fight lowCover{58845,"fist-low-cover-neck-attack-enter-close","fist-low-cover-head-smash-finisher",
+constexpr Fight lowCover{2101,"fist-low-cover-neck-attack-enter-close","fist-low-cover-head-smash-finisher",
     "fist-low-cover-head-smash-finisher-sync",0xb6d73fb92e9916a3ULL};
-constexpr Fight stunThrow{423213,"fist-light-attack-1","fist-stun-throw-finisher",
+constexpr Fight stunThrow{2102,"fist-light-attack-1","fist-stun-throw-finisher",
     "fist-stun-throw-finisher-sync",nr_runner::Sid("melee-player-finisher-with-intro")};
-constexpr Fight knife{58866,"switchblade-light-attack-1","switchblade-chest-finisher",
+constexpr Fight knife{2103,"switchblade-light-attack-1","switchblade-chest-finisher",
     "switchblade-chest-finisher-sync",nr_runner::Sid("melee-player-finisher-with-intro")};
 enum class Schedule { Sparse, Full, Fresh, AcceptedOpening, WrongTarget, ExtraActor, StaleAsset,
     StaleAction, WrongKind, MissingVictim, ChangingVictim, LocalFight, Repeated, NewAllocation, WrongScope };

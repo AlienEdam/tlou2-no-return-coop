@@ -4,8 +4,8 @@
 namespace dodge_input_tests {
 using namespace contact_frame_tests;
 inline constexpr Id policeDodge=0xafe699985ffee433ULL;
-inline constexpr nr_enemy::Pose policePose{{-279.8420104980469f,31.225927352905273f,-1005.5215454101562f},
-                                         {0.f,.9999698400497437f,0.f,.0077600013464689255f}};
+// A rotated fixture pose exercises both descriptor inputs on either seat.
+inline constexpr nr_enemy::Pose dodgePose{{-24.f,3.5f,41.f},{0.f,.8f,0.f,.6f}};
 
 enum class InputTarget { Signed, Omitted, Different };
 
@@ -16,13 +16,13 @@ inline void Check(bool host,bool current,InputTarget offered,bool differentFrame
         ~Restore(){pd::owner=value;pd::observing=observing;}} restore;
     pd::ClearOwner();SetInfected(f);
     auto observer=native.link,owner=observer;owner.host=host;
-    const Id scope=f.scope,now=owner.at,local=host?377442:877442,remote=host?877442:377442;
+    const Id scope=f.scope,now=owner.at,local=host?1701:2701,remote=host?2701:1701;
     const auto physical=Address(f.physical.object),enemy=Address(f.enemy),instance=Address(f.action);
     nr_enemy::View view{};view.key={owner.run,owner.encounter,1,8410816843716098218ULL,local,0};
     view.peerId=remote;view.alive=view.peerAlive=view.paired=true;
     Put(physical+0xc0,Id{701});Put(enemy+0xc0,local);
     const pd::Pair owned{view.key,remote,{f.physical.handle,701},{f.enemyHandle,local},physical,enemy};
-    Frames frames{policePose,policePose};
+    Frames frames{dodgePose,dodgePose};
     if(differentFrames){frames.secondary.position[2]+=.15f;frames.secondary.rotation={.5f,.5f,-.5f,.5f};}
     SetPose(physical+0x100,frames.primary);SetPose(enemy+0x100,frames.secondary);
     vr::OpeningAction input{};input.definition=Address(f.definition);input.actors[0]=f.physical.handle;
@@ -53,7 +53,7 @@ inline void Check(bool host,bool current,InputTarget offered,bool differentFrame
     auto corrupt=bytes;corrupt.back()^=1;rx.Receive(corrupt,observer,scope,now,verify);
     melee::Move got{},duplicate{};Require(!rx.Take(scope,now,got),"a changed dodge message cannot assign the geometry");
     rx.Receive(bytes,observer,scope,now,verify);rx.Receive(bytes,observer,scope,now,verify);
-    Require(rx.Take(scope,now,got)&&got.name==moveName&&got.hostId==377442&&got.guestId==877442&&
+    Require(rx.Take(scope,now,got)&&got.name==moveName&&got.hostId==1701&&got.guestId==2701&&
             !rx.Take(scope,now,duplicate),"the opposite role receives the original mapped open exactly once");
     if(retainedTarget){
         const std::string history=pd::playerMeleeJournal.Json();
@@ -97,6 +97,6 @@ inline void Run(){
         for(bool modern:{false,true})for(auto target:{InputTarget::Signed,InputTarget::Omitted,InputTarget::Different})Check(host,modern,target);
         Check(host,true,InputTarget::Signed,true);
     }
-    std::puts("PASS r142 original Vestige infected dodge inputs through signed transport and the observer constructor, both roles and r141");
+    std::puts("PASS r142 infected dodge inputs through signed transport and the observer constructor, both roles and r141");
 }
 }

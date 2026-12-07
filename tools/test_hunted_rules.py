@@ -1,4 +1,4 @@
-"""Measure the emitted Hunted actions on both archived profiles with a simulated game clock."""
+"""Measure the emitted Hunted actions on the retail script with a simulated game clock."""
 import json
 import sys
 from pathlib import Path
@@ -12,7 +12,7 @@ class HuntedVm(Vm):
         return super().call(name, args)
 
 
-def measure(directory, factor, legacy):
+def measure(directory, factor):
     clock, spawn, full = (program(directory / f"ss-survival-manager-{i}.bin") for i in range(3))
     v = HuntedVm()
     v.logical_not = clock[1][6]
@@ -42,26 +42,21 @@ def measure(directory, factor, legacy):
             admitted.append(n)
     assert admitted == list(range(4 * factor))
     reset_count = 0
-    fields = [sid(name) for name in ("nr-coop-boss-health-factor-v1","nr-coop-attached-stock-max-v1","nr-coop-detached-stock-max-v1")]
     for i, start in ((3, 6), (4, 15)):
-        v.fields.update(dict.fromkeys(fields, 9))
+        before = len(v.commands)
         v.run(program(directory / f"ss-encounter-manager-{i}.bin"), start)
+        assert v.commands[before:] == [(sid("nr-boss-reset"), [])]
         reset_count += 1
-        assert v.commands[-1][0] == sid("nr-boss-reset")
-        assert all(v.fields[k] == (0 if legacy else 9) for k in fields)
-    return dict(reinforcements=spawned, intervalSeconds=3/factor, activeCap=len(admitted),
+    intervals = {later - earlier for earlier, later in zip([0.0, *spawned], spawned)}
+    assert intervals == {3.0 / factor}
+    return dict(reinforcements=spawned, intervalSeconds=intervals.pop(), activeCap=len(admitted),
                 survivalSecondsElapsed=90-v.fields[timer], resets=reset_count)
 
 
-def main(retail, vestige, output):
-    rows = []
-    for host in ("retail", "vestige"):
-        for factor in (1, 2):
-            for profile, directory in (("retail", retail), ("vestige", vestige)):
-                rows.append(dict(host=host, role="host" if host == profile else "guest", profile=profile, factor=factor,
-                                 **measure(directory, factor, profile == "vestige")))
+def main(retail, output):
+    rows = [dict(profile="retail", factor=factor, **measure(retail, factor)) for factor in (1, 2)]
     output.write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
-    print("PASS r279 retail and Vestige Hunted cadence, active cap, survival timer and resets in both roles")
+    print("PASS r281 retail Hunted cadence, active cap, survival timer and resets at 1x and 2x")
 
 
 if __name__ == "__main__":

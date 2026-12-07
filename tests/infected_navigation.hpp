@@ -182,9 +182,8 @@ inline void Run(){
             row.count>=hostPositions.size()&&row.meleeEntries==1&&row.beforeMelee.at&&row.meleeEntry.at&&
             en::navigationUnreadableActions.load()==1,"report ties stock and chosen results to the same scoped actor");
     bind(standalone::infected_navigation::ClickerSpawner);
-    // These points are from the Vestige pre-finisher hit. The local body and
-    // last host position in the guest log were rounded to two decimals.
-    const xyz guestHit{-401.42f,14.95f,-151.56f},lastHost{-401.38f,14.95f,-151.56f};
+    // Ordinary clicker navigation can close a four-centimetre gap before a finisher.
+    const xyz guestHit{15.f,2.f,-20.f},lastHost{15.04f,2.f,-20.f};
     stockRoot=BodyAt(guestHit);pose(lastHost);passes(lastHost,&secondary);
     // The Shipyard pair was already in a finisher at these observations. A
     // position packet received during the action must leave both outputs native.

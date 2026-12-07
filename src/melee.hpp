@@ -301,10 +301,8 @@ inline bool ValidRunnerInputFrames(const Move& m){
     return m.contactFrames&&(RunnerOpening(m)||RunnerFirstStrike(m))&&
            nr_enemy::Valid(m.contactFrames->primary)&&nr_enemy::Valid(m.contactFrames->secondary);
 }
-// R159: the two original selection inputs of any published enemy stage, not only a runner's
-// opening and first strike. Vestige's base message carries the stock selection and both input
-// frames for each action start. An END never carries them; the receiver re-checks both poses
-// against its own two bodies before placing them on its private copy of the selection.
+// A published enemy stage can carry both original selection inputs at action start.
+// The observer verifies both poses against its own bodies before using the local selection.
 inline bool UsableNpcInputFrames(const Move& m){
     return m.contactFrames&&m.name&&m.spawner&&m.hostId&&m.guestId&&m.npcAttacks&&!m.witnessedPair&&!m.ended&&
            !m.playedMs&&!m.alignment&&!m.precedingSwing&&!m.startFrame&&!m.windupFrames&&

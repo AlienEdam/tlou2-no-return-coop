@@ -5,14 +5,13 @@
 namespace runner_opening_frame_tests {
 using namespace contact_frame_tests;
 constexpr Id opening=0x0ccc8fdff17e9f1fULL; // Left-foot horizontal from idle.
-constexpr nr_enemy::Pose recorded{{-389.3271789550781f,-13.8591947555542f,-52.0467529296875f},
-                                  {0.f,.8676706552505493f,0.f,-.4971393644809723f}};
-enum class Sample {Vestige,SeparateInputs,ShortRun};
+constexpr nr_enemy::Pose openingPose{{-16.f,2.5f,38.f},{0.f,.6f,0.f,.8f}};
+enum class Sample {CoincidentInputs,SeparateInputs,ShortRun};
 
 inline void Exchange(bool ownerHost,bool modern,Sample sample){
     Fixture f;NativeLease route(f,!ownerHost);
     auto observer=route.link,owner=observer;owner.host=ownerHost;
-    const Id scope=f.scope,now=owner.at,local=ownerHost?409396:100409396,other=ownerHost?100409396:409396;
+    const Id scope=f.scope,now=owner.at,local=ownerHost?1801:2801,other=ownerHost?2801:1801;
     nr_enemy::View view{};
     view.key={owner.run,owner.encounter,1,standalone::runner_swing::Spawner,local,1};
     view.peerId=other;view.alive=view.paired=view.peerAlive=true;
@@ -20,8 +19,8 @@ inline void Exchange(bool ownerHost,bool modern,Sample sample){
     SetInfected(f);Put(physical+0xc0,Id{701});Put(enemy+0xc0,local);
     const vr::Pair actors{view.key,other,{f.enemyHandle,local},{f.physical.handle,701},enemy,physical};
 
-    Frames frames{recorded,recorded};
-    auto ownerEnemy=recorded,ownerPlayer=recorded,copyEnemy=recorded,copyPlayer=recorded;
+    Frames frames{openingPose,openingPose};
+    auto ownerEnemy=openingPose,ownerPlayer=openingPose,copyEnemy=openingPose,copyPlayer=openingPose;
     if(sample==Sample::ShortRun){
         ownerEnemy.position={-405.349640f,14.701972f,-166.361969f};
         ownerPlayer.position={-405.167480f,14.701972f,-164.201889f};
@@ -61,8 +60,8 @@ inline void Exchange(bool ownerHost,bool modern,Sample sample){
     auto foreign=observer;++foreign.encounter;rx.Receive(packet,foreign,scope,now,verify);
     melee::Move got{},duplicate{};Require(!rx.Take(scope,now,got),"unverified or foreign opening discarded");
     rx.Receive(packet,observer,scope,now,verify);rx.Receive(packet,observer,scope,now,verify);
-    Require(rx.Take(scope,now,got)&&!rx.Take(scope,now,duplicate)&&got.episode==episode&&got.hostId==409396&&
-            got.guestId==100409396&&got.contactFrames==(modern?std::optional{frames}:std::nullopt),"one opening on the mapped receiver, exact captured inputs");
+    Require(rx.Take(scope,now,got)&&!rx.Take(scope,now,duplicate)&&got.episode==episode&&got.hostId==1801&&
+            got.guestId==2801&&got.contactFrames==(modern?std::optional{frames}:std::nullopt),"one opening on the mapped receiver, exact captured inputs");
     view.key.id=other;Put(enemy+0xc0,other);
     const vr::Pair pair{view.key,local,{f.enemyHandle,other},f.proof.player,enemy,partner};
     SetPose(enemy+0x100,copyEnemy);SetPose(partner+0x100,copyPlayer);
@@ -108,10 +107,10 @@ inline void Exchange(bool ownerHost,bool modern,Sample sample){
 }
 inline void Run(){
     for(bool ownerHost:{false,true})for(bool modern:{false,true}){
-        Exchange(ownerHost,modern,Sample::Vestige);
+        Exchange(ownerHost,modern,Sample::CoincidentInputs);
         Exchange(ownerHost,modern,Sample::SeparateInputs);
         Exchange(ownerHost,modern,Sample::ShortRun);
     }
-    std::puts("PASS r144 recorded runner opening frames on both observers");
+    std::puts("PASS r144 coincident and distinct runner opening inputs on both observers");
 }
 }

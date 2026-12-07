@@ -168,7 +168,7 @@ struct Lease {
 };
 struct RuleFailure {
     const char* manager{};const char* state{};const char* track{};unsigned action{};
-    const char* reason{};Id expected{},alternate{},observed{};
+    const char* reason{};Id expected{},observed{};
     bool operator==(const RuleFailure&)const=default;
 };
 inline std::mutex failuresLock;
@@ -178,7 +178,7 @@ inline void WriteFailure(std::ostream& out,const RuleFailure& f){
     if(!f.manager){out<<"null";return;}
     out<<"{\"manager\":\""<<f.manager<<"\",\"state\":\""<<f.state<<"\",\"track\":\""<<f.track
        <<"\",\"action\":"<<f.action<<",\"reason\":\""<<f.reason<<"\",\"expected\":"<<f.expected
-       <<",\"alternate\":"<<f.alternate<<",\"observed\":"<<f.observed<<'}';
+       <<",\"observed\":"<<f.observed<<'}';
 }
 inline Lease effective;
 inline std::atomic<unsigned> cappedGroups{},lastRequested{},lastAllowed{};

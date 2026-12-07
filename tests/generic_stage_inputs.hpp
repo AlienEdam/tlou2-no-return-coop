@@ -1,10 +1,8 @@
 #pragma once
 #include "runner_strike_frames.hpp"
 
-// R159: once both PCs advertise it, every published enemy stage carries the two inputs of the
-// owner's own stock selection (Vestige's base message does this for each action start), not only
-// a runner's opening and first strike. Bodies and inputs reuse the r157 Shipyard fixture; the
-// clicker opening and the second chained swing are modeled stages, not recorded ones.
+// A negotiated enemy stage carries both of the owner's stock selection inputs.
+// The modeled clicker opening and chained swing use bodies from the r157 Shipyard fixture.
 namespace generic_stage_input_tests {
 using namespace runner_strike_frame_tests;
 inline void Exercise(bool ownerHost,bool modern){

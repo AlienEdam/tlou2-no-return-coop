@@ -9,16 +9,16 @@
 namespace standalone::assault_director::script {
 namespace mem=native_join::native;
 constexpr Id Manager=Sid("ss-assault-manager");
-struct Route {Site site;Id state,event;unsigned index;Id stock,scaled;};
+struct Route {Site site;Id state,event;unsigned index;Id stock;};
 constexpr std::array Routes{
-    Route{Site::First,Sid("assault-preparation"),0,10,0x8d7272badfad5b4cULL,0},
-    Route{Site::Next,Sid("assault-recovery-phase"),0,16,0x8d7272badfad5b4cULL,0},
-    Route{Site::Poll,Sid("assault-wave-active"),0,7,0x6c01d78f0eb115fdULL,0x80459d1361fafffaULL},
-    Route{Site::Died,Sid("assault-wave-active"),Sid("npc-died"),2,0xc5e9834d41bfd10aULL,0xc998c862c19bd160ULL},
-    Route{Site::RecoverySuccess,Sid("assault-recovery-phase"),0,1,0x34dc347bddcf30feULL,0},
-    Route{Site::EventSuccess,Sid("--all--"),Sid("all-waves-completed"),0,0x33fecc621d5dc957ULL,0},
-    Route{Site::InRecovery,Sid("assault-recovery-phase"),0,0,0x2a707e8fbcdba6e5ULL,0},
-    Route{Site::InSuccess,Sid("assault-complete-success"),0,0,0x119725ca064f273bULL,0}
+    Route{Site::First,Sid("assault-preparation"),0,10,0x8d7272badfad5b4cULL},
+    Route{Site::Next,Sid("assault-recovery-phase"),0,16,0x8d7272badfad5b4cULL},
+    Route{Site::Poll,Sid("assault-wave-active"),0,7,0x6c01d78f0eb115fdULL},
+    Route{Site::Died,Sid("assault-wave-active"),Sid("npc-died"),2,0xc5e9834d41bfd10aULL},
+    Route{Site::RecoverySuccess,Sid("assault-recovery-phase"),0,1,0x34dc347bddcf30feULL},
+    Route{Site::EventSuccess,Sid("--all--"),Sid("all-waves-completed"),0,0x33fecc621d5dc957ULL},
+    Route{Site::InRecovery,Sid("assault-recovery-phase"),0,0,0x2a707e8fbcdba6e5ULL},
+    Route{Site::InSuccess,Sid("assault-complete-success"),0,0,0x119725ca064f273bULL}
 };
 enum Op : unsigned { Ret=0, U16=12, Lookup=21, FastCall=28, Equal=29, Branch=45, If=46, IfNot=47,
                       AddImm=59, Move=67, Symbol=74 };
@@ -48,7 +48,7 @@ inline bool Extend(const Route& route,Lambda fn,std::span<const Id> original,std
     auto& body=result.body;
     body.assign(original.begin(),original.end());body.insert(body.end(),pool.begin(),pool.end());
     const auto hash=Fingerprint(body);
-    if(!hash||(hash!=route.stock&&hash!=route.scaled))return false;
+    if(hash!=route.stock)return false;
     std::vector<Id> symbols(pool.begin(),pool.end()),guard;
     auto symbol=[&](Id key){const auto i=std::find(symbols.begin(),symbols.end(),key);
         if(i!=symbols.end())return static_cast<unsigned>(i-symbols.begin());
@@ -175,7 +175,7 @@ public:
             const auto words=(fn.size-12)/4;
             std::vector<Id> code(static_cast<std::size_t>(words));
             if(!mem::ReadBytes(fn.code,code.data(),code.size()*8)){++refused;return false;}
-            // These ten archived variants have exclusively scalar constants. No game-asset pointer is retained in the code pool.
+            // The retail action pools contain only scalar constants.
             auto program=std::make_unique<Program>();
             if(!Extend(route,fn,std::span(code).first(fn.count),std::span(code).subspan(fn.count),*program)){++refused;return false;}
             auto found=std::find_if(programs_.begin(),programs_.end(),[&](const auto& p){

@@ -9,16 +9,16 @@ namespace vr=standalone::victim_roots;
 namespace guard=standalone::r20_off_guard;
 using Frames=frame::ContactFrames;
 struct Sample { Id name,hostEnemy; Frames frames; };
-// The two original world-space inputs of each archived stock selection, in order.
+// The stock selections cover distinct, coincident and nearly coincident input frames.
 inline constexpr Sample samples[]{
-    {0xc8a90aa45c0dfcfcULL,58866,{{{-69.4807205f,.0438324213f,139.008377f},{0,.976717293f,0,.214530125f}},
-                                 {{-69.6336975f,.195782185f,138.886108f},{0,.883221269f,0,.468956441f}}}},
-    {0x12446500ea6dfb55ULL,58845,{{{-385.611816f,-13.8583593f,-53.5092354f},{0,-.617836773f,0,.786306143f}},
-                                 {{-384.724304f,-13.8625164f,-53.5097923f},{0,-.738396943f,0,.674366236f}}}},
-    {0xf707de4c571b35ccULL,58884,{{{-70.1231995f,.0480368584f,133.545563f},{0,.552577615f,0,.833461285f}},
-                                 {{-70.1231995f,.0480368584f,133.545563f},{0,.552577615f,0,.833461285f}}}},
-    {0x92e1c8d16420ffceULL,423213,{{{-395.736542f,-13.8591967f,-39.8216705f},{0,.996056557f,0,.0887175947f}},
-                                  {{-395.736542f,-13.8591976f,-39.8216705f},{0,.996050417f,0,.0887888148f}}}}
+    {nr_runner::Sid("switchblade-low-cover-attack-left-enter-hit"),1901,
+        {{{12.f,2.f,-18.f},{0,.6f,0,.8f}},{{12.2f,2.1f,-18.1f},{0,.8f,0,.6f}}}},
+    {nr_runner::Sid("fist-low-cover-head-smash-finisher"),1902,
+        {{{-16.f,3.f,28.f},{0,-.6f,0,.8f}},{{-15.2f,3.03f,28.1f},{0,-.8f,0,.6f}}}},
+    {nr_runner::Sid("ellie-2h-blunt-attack-hit-1-inf"),1903,
+        {{{20.f,1.f,14.f},{0,.6f,0,.8f}},{{20.f,1.f,14.f},{0,.6f,0,.8f}}}},
+    {nr_runner::Sid("fist-stun-throw-finisher-sync"),1904,
+        {{{-9.f,4.f,32.f},{0,0,0,1}},{{-9.f,4.0001f,32.f},{0,.0001f,0,1}}}}
 };
 
 inline void SetPose(std::uintptr_t at,const nr_enemy::Pose& p){
@@ -123,6 +123,6 @@ inline void Run(){
     auto tilted=samples[0];
     tilted.frames.primary.rotation={.5f,.5f,-.5f,.5f};tilted.frames.secondary.rotation={-.5f,.5f,.5f,.5f};
     Exchange(tilted,false,true);Exchange(tilted,true,true);
-    std::puts("PASS r133 four recorded infected contact frame pairs through owner selection and observer construction, both roles");
+    std::puts("PASS r133 four infected contact frame pairs through owner selection and observer construction, both roles");
 }
 }

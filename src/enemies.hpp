@@ -661,7 +661,7 @@ struct RootHistory {
     }
     bool HeldFor(const ordinary_binding::Ticket& ticket)const{return committed&&ticket==admission&&ticket.Holding();}
     std::uint64_t sharedSince{},lastPhysicalDraw{};bool performerOwned{};
-    // Vestige gives continuous ordinary shared melee ten seconds of native placement.
+    // A continuous ordinary shared melee action owns native placement for up to ten seconds.
     // Explicit grab/defense ownership has its own release conditions.
     SharedAction Physical(const Track& track,const enemy_animation::Map& map,std::uint64_t now){
         const auto read=readPhysicalAction.load(std::memory_order_acquire);

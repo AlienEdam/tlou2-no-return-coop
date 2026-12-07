@@ -306,6 +306,8 @@ try {
     if($env:NR_ENCOUNTER_MODULES){
         & "$out\standalone-tests.exe" encounter-scaling-scripts $env:NR_ENCOUNTER_MODULES "$out\encounter-scripts"
         if($LASTEXITCODE){throw 'Encounter scaling retail scripts failed'}
+        & $Python -B "$root\tools\test_hunted_rules.py" "$out\encounter-scripts" "$out\hunted-rules.json"
+        if($LASTEXITCODE){throw 'Hunted pacing and reset replay failed'}
         if($env:NR_R227_ROSTER){
             & $Python -B "$root\tools\test_encounter_scaling_vm.py" "$out\encounter-scripts" "$env:NR_R227_ROSTER\roster-retail-rewritten.bin"
             if($LASTEXITCODE){throw 'Compiled encounter scaling VM checks failed'}
@@ -314,12 +316,6 @@ try {
     if($env:NR_HUNTED_BIRTHS){
         & "$out\standalone-tests.exe" hunted-births $env:NR_HUNTED_BIRTHS "$out\hunted-births.json"
         if($LASTEXITCODE){throw 'Signed Hunted birth replay failed'}
-    }
-    if($env:NR_VESTIGE_HUNTED){
-        & "$out\standalone-tests.exe" vestige-hunted $env:NR_VESTIGE_HUNTED "$out\vestige-hunted"
-        if($LASTEXITCODE){throw 'Archived Hunted manager verification failed'}
-        & $Python -B "$root\tools\test_hunted_rules.py" "$out\encounter-scripts" "$out\vestige-hunted" "$out\hunted-rules.json"
-        if($LASTEXITCODE){throw 'Hunted pacing and reset replay failed'}
     }
     & $Python -B "$root\tools\loopback.py" "$out\standalone-tests.exe" "$out\offline-tests.json" $RetailExecutable
     if($LASTEXITCODE){throw 'Two-process loopback failed'}

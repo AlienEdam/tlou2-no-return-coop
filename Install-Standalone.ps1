@@ -64,13 +64,18 @@ try{
     if((StreamHash $guard) -ne $manifest.gameSha256){
         throw 'Select the game folder containing the supported tlou-ii.exe (1.6.10721.105).'
     }
-    $conflicts=@('T2R.ModClient.asi','NoReturnOnline.asi','NoReturnEncounterJoin.asi','CoopControl.asi','T2RPvpTest.asi','TLOU2MP.asi')
+    $otherCoopAsis=@(
+        'T2R.ModClient.asi','NoReturnOnline.asi','NoReturnEncounterJoin.asi',
+        'CoopControl.asi','T2RPvpTest.asi','TLOU2MP.asi',
+        'NoReturnVestigeJoin.asi',
+        'VestigeCrashGuard.asi'
+    )
     foreach($dir in @($game,(Join-Path $game 'scripts'),(Join-Path $game 'plugins'),(Join-Path $game 'update'))){
         if(!(Test-Path -LiteralPath $dir -PathType Container)){continue}
         $other=Get-ChildItem -LiteralPath $dir -File -Filter '*.asi' | Where-Object {
-            $_.Name -in $conflicts -or ($dir -ne $game -and $_.Name -eq 'NoReturnStandalone.asi')
+            $_.Name -in $otherCoopAsis -or ($dir -ne $game -and $_.Name -eq 'NoReturnStandalone.asi')
         } | Select-Object -First 1
-        if($other){throw ("Switch off the competing plugin in this game profile first: "+$other.FullName)}
+        if($other){throw ("Disable the other co-op ASI before installing ("+$other.FullName+").")}
     }
     $active=Join-Path $game 'NoReturnStandalone.asi'
     $files=@(

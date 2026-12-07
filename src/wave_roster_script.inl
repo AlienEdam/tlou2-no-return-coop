@@ -1,17 +1,17 @@
-// ss-wave-manager/spawn-wave/main[3]. Both forms first call the stock
+// ss-wave-manager/spawn-wave/main[3] first calls the stock
 // wave-manager-npc-safe-to-spawn? with the actual member. At this point r9
 // is its schema and r11 is the result of the game's schema-to-spawner lookup.
+inline constexpr unsigned RetailRosterInstructions=611,RetailRosterSymbols=45;
 inline bool ExtendRoster(Lambda fn,std::span<const Id> original,std::span<const Id> pool,Program& out){
-    const bool scaled=original.size()==1574&&pool.size()==95;
-    if(!scaled&&(original.size()!=611||pool.size()!=45))return false;
+    if(original.size()!=RetailRosterInstructions||pool.size()!=RetailRosterSymbols)return false;
     auto& body=out.body;body.assign(original.begin(),original.end());
     body.insert(body.end(),pool.begin(),pool.end());
     // These nine constants refer to local strings. Fingerprint their slots as
     // relocations and keep the live pointers only in their own schema's clone.
     for(unsigned idx:{16u,17u,35u,36u,37u,38u,39u,41u,43u})body[original.size()+idx]=0;
-    if(Fingerprint(body)!=(scaled?0xff3bbc2b39c2a710ULL:0x8574bb0244c6fc0eULL))return false;
+    if(Fingerprint(body)!=0x8574bb0244c6fc0eULL)return false;
     body.resize(original.size());
-    const unsigned append=scaled?228:110,done=scaled?309:161;
+    constexpr unsigned append=110,done=161;
     const unsigned enter=append-77,lookup=append-64;
     std::vector<Id> symbols(pool.begin(),pool.end());
     auto sym=[&](Id value){
@@ -22,16 +22,14 @@ inline bool ExtendRoster(Lambda fn,std::span<const Id> original,std::span<const 
     auto op=[&](unsigned n,unsigned d=0,unsigned a=0,unsigned b=0){body.push_back(Ins(n,d,a,b));};
     auto branch=[&](unsigned n,unsigned test,unsigned target){body.push_back(To(Ins(n,0,test),target));};
     auto pc=[&](){return static_cast<unsigned>(body.size());};
-    // These registers are dead on entry to the stock loop and its suffix on
-    // both pinned programs. v0.15 keeps its placement state in register 34.
+    // These scratch registers are free on entry to the retail loop and its suffix.
     enum : unsigned { work=19, ticket=20, groupsReg=21 };
     auto event=[&](Id command,unsigned result,std::initializer_list<unsigned> args,unsigned scratch=work){
         op(Lookup,scratch,sym(Sid("send-event")));op(Symbol,49,sym(command));
         unsigned reg=50;for(auto arg:args)op(Move,reg++,arg);
         op(FastCall,result,scratch,reg-49);
     };
-    // Stock visits still teach the archetype registry. This point is reached
-    // only by the original loop. In particular v0.15 keeps its bonus appends.
+    // The original loop registers the archetype before appending each member.
     body[append]=To(Ins(Branch),pc());
     event(wave_test::Member,work,{9,11});body.push_back(original[append]);branch(Branch,0,append+1);
     body[enter]=To(Ins(Branch),pc());
@@ -64,8 +62,7 @@ inline bool ExtendRoster(Lambda fn,std::span<const Id> original,std::span<const 
     body[stock]=To(body[stock],pc());body.push_back(original[enter]);branch(Branch,0,enter+1);
     // The stock suffix yields between bodies. Keep its selected route separate
     // so a retired wave cannot turn back into an ordinary call after a yield.
-    // No scratch register needs to survive a game call or the v0.15 suffix.
-    const unsigned spawn=scaled?1156:298;
+    constexpr unsigned spawn=298;
     const auto selected=pc();body[spawnRoute]=To(body[spawnRoute],selected);
     for(unsigned i=done;i<original.size();++i){
         Id word=original[i];
@@ -81,7 +78,7 @@ inline bool ExtendRoster(Lambda fn,std::span<const Id> original,std::span<const 
     const auto reject=pc();op(IfNot,0,11);
     body.push_back(original[spawn]);branch(Branch,0,guardSite+1);
     body[reject]=To(body[reject],pc());op(U16,11);branch(Branch,0,guardSite+8);
-    if(!scaled)scaling_vm::Roster({body,symbols});
+    scaling_vm::Roster({body,symbols});
     const unsigned count=static_cast<unsigned>(body.size());body.insert(body.end(),symbols.begin(),symbols.end());
     fn.code=reinterpret_cast<Id>(body.data());fn.symbols=fn.code+8ULL*count;fn.count=count;fn.size=12+4*body.size();
     out.fn=fn;return true;
@@ -114,8 +111,8 @@ inline bool EnsureRoster(Id schema){
     for(const auto& p:forms)if(slot.original==reinterpret_cast<Id>(&p->fn))return true;
     Lambda fn{};
     if(!mem::Read(slot.original,fn)||fn.kind!=Sid("function")||fn.marker!=0xdeadbeef1337f00dULL||
-       (fn.count!=611&&fn.count!=1574)||fn.symbols!=fn.code+8ULL*fn.count||
-       fn.size!=12+4ULL*(fn.count+(fn.count==611?45:95)))return false;
+       fn.count!=RetailRosterInstructions||fn.symbols!=fn.code+8ULL*fn.count||
+       fn.size!=12+4ULL*(fn.count+RetailRosterSymbols))return false;
     std::vector<Id> words((fn.size-12)/4);
     if(!mem::ReadBytes(fn.code,words.data(),words.size()*8))return false;
     auto p=std::make_unique<Program>();if(!ExtendRoster(fn,std::span(words).first(fn.count),std::span(words).subspan(fn.count),*p))return false;

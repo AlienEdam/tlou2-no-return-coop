@@ -1,4 +1,4 @@
-// Included inside player_throw_native_tests, using synthetic clocks and the archived throw vectors.
+// Flight samples use a synthetic clock and a simulated projectile body.
 inline void Flight(){
     using fixture::Need;
     using Impact=standalone::player_throw_impact::Object;
