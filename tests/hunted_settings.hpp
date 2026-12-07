@@ -60,6 +60,9 @@ inline void Run(){
         Check(host.channel.Current(2260)==chosen&&guest.channel.Current(2260)==chosen,"both use this host's complete tuple");
         record(2260,1);
         for(auto* seat:{&host,&guest})seat->history.Consume(es::Consumer::Cap,chosen.cap,4,4*chosen.cap,2261);
+        send(host,guest,2750);
+        Check(guest.channel.Current(2750)==chosen&&guest.channel.Expiry(2750)==4060,
+            "an identical retry preserves the confirmed tuple without extending its lease");
         guest.channel.Receive(signer,oldConfirm,3900);
         Check(stock(4060),"duplicate packets and a silent link cannot renew either lease");
         record(4060,1);record(4061,0);
@@ -74,12 +77,18 @@ inline void Run(){
         host.Update(6220,false);guest.Update(6220,false);update(6250);
         guest.channel.Receive(signer,oldConfirm,6251);Check(stock(6251),"reconnect requires a fresh offer and echo");
         send(host,guest,6260);send(guest,host,6270);send(host,guest,6470);
+        record(6470,2);
         host.capable=false;hello(6500);Check(stock(6500),"host rule loss withdraws capability in its signed Hello");
-        record(6500,2);record(6510,0);
+        record(6500,0);record(6510,0);
         std::ostringstream out;guest.history.Json(out);const auto log=out.str();
         Check(log.find("\"encounterSeq\":1")!=log.npos&&log.find("\"encounterSeq\":2")!=log.npos&&
             log.find("\"lastTick\":2260")!=log.npos&&log.find("\"leaseLoss\":4060")!=log.npos&&
+            log.find("\"leaseLoss\":6500,\"leaseUntil\":0")!=log.npos&&
             log.find("\"huntedActiveCap\":{\"reads\":1")!=log.npos,"two encounters retain phases, consumption and expiry");
+        for(auto* seat:{&host,&guest}){
+            std::ostringstream snapshot;seat->history.Json(snapshot);
+            std::cout<<"Offline Hunted settings {\"swapped\":"<<swap<<",\"localHost\":"<<(seat==&host)<<snapshot.str()<<"}\n";
+        }
     }
     std::puts("PASS r279 production signed Hello and settings exchange, lease loss, replay, reconnect and encounter evidence");
 }

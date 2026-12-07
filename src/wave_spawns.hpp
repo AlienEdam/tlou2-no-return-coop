@@ -134,7 +134,7 @@ struct PlacementReadback {
     bool corrected{},fromCurrentHost{};
 };
 struct Stamp {Id frame{},tick{};};
-struct BirthTimes {Stamp constructor{},binding{},visible{};bool priorGone{},replacementTried{};};
+struct BirthTimes {Stamp constructor{},replacement{},binding{},visible{};bool priorGone{},replacementTried{};};
 struct Pending {
     LocalBody body{};Id spawner{},at{};std::uint16_t claim{};
     Point point{},observed{};Id sent{};bool hasPoint{},readBack{};
@@ -496,14 +496,14 @@ public:
         std::lock_guard guard(mutex_);
         return Guest(s)&&Open(b)&&slots_[b.slot-1].times.priorGone;
     }
-    bool BeginConstructor(Scope s,const Birth& b,bool freshHost){
+    bool BeginConstructor(Scope s,const Birth& b,bool freshHost,Stamp stamp={}){
         std::lock_guard guard(mutex_);
         if(!Guest(s)||!Open(b))return false;
         auto& e=slots_[b.slot-1];auto& t=e.times;
         if(e.constructorBusy||e.unregisteredReturn)return false;
         if(t.priorGone){
             if(!freshHost||!b.hasPoint||t.replacementTried)return false;
-            t.replacementTried=true;
+            t.replacementTried=true;t.replacement=stamp;
         }
         e.constructorBusy=true;return true;
     }
@@ -514,18 +514,19 @@ public:
         if(e.birth==b){e.constructorBusy=false;e.unregisteredReturn|=unregisteredReturn;}
     }
     bool WantsDraw()const{return awaitingDraw_.load(std::memory_order_relaxed)!=0;}
-    void VisibleDraw(Scope s,Id spawner,unsigned occurrence,LocalBody body,Stamp stamp){
+    bool VisibleDraw(Scope s,Id spawner,unsigned occurrence,LocalBody body,Stamp stamp){
         std::lock_guard guard(mutex_);
-        if(!Guest(s)||!body.handle||!body.generation||!stamp.frame||!stamp.tick)return;
+        if(!Guest(s)||!body.handle||!body.generation||!stamp.frame||!stamp.tick)return false;
         for(unsigned i=0;i<contiguous_;++i){
             auto& e=slots_[i];
             if(e.birth.spawner!=spawner||e.birth.occurrence!=occurrence)continue;
             if(!e.terminal&&e.body.id==body.id&&e.body.handle==body.handle&&e.body.generation==body.generation&&
-               e.times.binding.tick&&stamp.tick>=e.times.binding.tick&&!e.times.visible.tick){
-                e.times.visible=stamp;--awaitingDraw_;
+               e.times.binding.tick&&stamp.tick>=e.times.binding.tick&&stamp.frame>=e.times.binding.frame&&!e.times.visible.tick){
+                e.times.visible=stamp;--awaitingDraw_;return true;
             }
-            return;
+            return false;
         }
+        return false;
     }
     unsigned SeparateClaim(Scope s,LocalBody body)const{
         std::lock_guard guard(mutex_);return Guest(s)?SeparateSlot(body):0;
@@ -748,6 +749,7 @@ private:
                 "\",\"acceptedClaimGuestId\":"+std::to_string(e.acceptedId)+",\"combatBinding\":\""+BindingMethod(e.pairing)+"\",\"earlySpawnSlot\":"+std::to_string(e.pairing.earlySlot)+
                 ",\"bindingDistance\":"+(e.pairing.rank.kind==Match::None?"null":std::to_string(std::sqrt(e.pairing.rank.distanceSquared)))+
                 ",\"constructorFrame\":"+std::to_string(e.times.constructor.frame)+",\"constructorTick\":"+std::to_string(e.times.constructor.tick)+
+                ",\"replacementFrame\":"+std::to_string(e.times.replacement.frame)+",\"replacementTick\":"+std::to_string(e.times.replacement.tick)+
                 ",\"bindingFrame\":"+std::to_string(e.times.binding.frame)+",\"bindingTick\":"+std::to_string(e.times.binding.tick)+
                 ",\"firstVisibleRender\":"+std::to_string(e.times.visible.frame)+",\"firstVisibleTick\":"+std::to_string(e.times.visible.tick)+
                 ",\"priorGone\":"+(e.times.priorGone?"true":"false")+",\"replacementTried\":"+(e.times.replacementTried?"true":"false")+

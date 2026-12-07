@@ -12,8 +12,8 @@ struct Pair {
 class Channel {
     Pair pair_{};
     Settings chosen_{};
-    Id sent_{},seen_{},received_{},lastSend_{};
-    bool committed_{},offered_{},echoed_{};
+    Id sent_{},seen_{},received_{},lastSend_{},agreedAt_{};
+    bool offered_{},echoed_{};
     Id repliedTo_{},peerBoot_{};
     bool localCap_{true},peerCap_{};
     const char* admission_{"no pairing"};
@@ -24,7 +24,7 @@ public:
     void Link(Pair p,Settings local){
         if(p==pair_&&(!p.localHost||local==chosen_))return;
         // Preserve the replay watermark through a temporary loss of rules or capability.
-        pair_=p;received_=lastSend_=repliedTo_=0;committed_=offered_=echoed_=false;
+        pair_=p;received_=lastSend_=repliedTo_=agreedAt_=0;offered_=echoed_=false;
         chosen_=p.localHost?local:Settings{};exchange_={};
         if(p.localHost){exchange_.hostValues=local;exchange_.hostKnown=true;}
     }
@@ -44,7 +44,7 @@ public:
     void Record(EncounterHistory& journal,EncounterKey key,bool host,Id now)const{
         journal.Network(key,host,localCap_,peerCap_,admission_,exchange_,Current(now),Expiry(now),now);
     }
-    Id Expiry(Id now)const{return pair_&&committed_&&Fresh(now)?received_+LeaseMs:0;}
+    Id Expiry(Id now)const{return pair_&&agreedAt_&&now>=agreedAt_&&now-agreedAt_<LeaseMs?agreedAt_+LeaseMs:0;}
     Settings Current(Id now)const{return Expiry(now)?chosen_:Settings{};}
     static constexpr unsigned Bytes=48;
     static constexpr std::uint32_t Magic=0x314d4345; // ECM1
@@ -84,8 +84,11 @@ public:
         unsigned difference{};for(unsigned i=0;i<mac.size();++i)difference|=mac[i]^wire[Bytes+i];
         if(difference)return true;
         if((phase==2&&!offered_)||(phase==3&&(!echoed_||!offered_||s!=chosen_||!Fresh(now))))return true;
-        seen_=seq;received_=now;chosen_=s;committed_=phase!=1;
-        if(phase==1){offered_=true;echoed_=false;}
+        if(phase==1){
+            if(s!=chosen_)agreedAt_=0;
+            offered_=true;echoed_=false;
+        }else agreedAt_=now;
+        seen_=seq;received_=now;chosen_=s;
         exchange_.hostValues=s;exchange_.hostKnown=true;exchange_.phases[phase-1].Note(now,s,pair_.rules);
         return true;
     }
