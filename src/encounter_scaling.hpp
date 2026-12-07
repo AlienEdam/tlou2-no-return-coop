@@ -102,8 +102,9 @@ inline constexpr Id Width=Sid("nr-encounter-row-factor"),Limit=Sid("nr-encounter
     Rate=Sid("nr-hunted-rate"),Cap=Sid("nr-hunted-cap"),Tick=Sid("nr-hunted-tick"),Boss=Sid("nr-boss-factor"),
     ResetBoss=Sid("nr-boss-reset"),Secondary=Sid("nr-boss-secondary");
 inline constexpr Id Marker=Sid("nr-encounter-authored-marker"),BeginGroup=Sid("nr-assault-scale-begin"),EndGroup=Sid("nr-assault-scale-end");
-inline constexpr Id RecheckCap=Sid("nr-hunted-recheck-cap");
-inline constexpr std::array Commands{Width,Limit,Token,Continue,Near,Rate,Cap,Tick,Boss,ResetBoss,Secondary,Marker,BeginGroup,EndGroup,RecheckCap};
+inline constexpr Id RecheckCap=Sid("nr-hunted-recheck-cap"),CapFactor=Sid("nr-hunted-cap-factor"),
+                    Admit=Sid("nr-hunted-reinforcement-admission");
+inline constexpr std::array Commands{Width,Limit,Token,Continue,Near,Rate,Cap,Tick,Boss,ResetBoss,Secondary,Marker,BeginGroup,EndGroup,RecheckCap,CapFactor,Admit};
 inline float Float(Id bits){return std::bit_cast<float>(static_cast<std::uint32_t>(bits));}
 inline HuntedClock clock;
 inline std::mutex clockLock,bossLock;
@@ -185,6 +186,19 @@ inline std::atomic<unsigned> cappedGroups{},lastRequested{},lastAllowed{};
 inline void RecordCap(Id requested,unsigned allowed){
     ++cappedGroups;lastRequested=static_cast<unsigned>((std::min)(requested,Id{UINT32_MAX}));lastAllowed=allowed;
 }
+struct Admission {
+    Id scope{},tick{},base{},live{},effective{},factor{};
+    bool host{};
+    bool Extra()const{return live>=base&&live<effective;}
+};
+inline std::mutex admissionLock;
+inline std::array<Admission,128> admissions{};
+inline Id admissionCount{};
+inline void RecordAdmission(Admission a){
+    if(!a.scope||!a.tick||!a.factor||a.factor>8||!a.base||a.base>INT_MAX||a.live>=a.effective||
+       a.effective!=(std::min)(Id{INT_MAX},a.base*a.factor))return;
+    std::lock_guard g(admissionLock);admissions[admissionCount++%admissions.size()]=a;
+}
 inline void Json(std::ostream& out,Id now){
     const auto s=effective.At(now);
     out<<"{\"CaptureEnemies\":"<<s.capture<<",\"AssaultEnemiesPerWave\":"<<s.assault
@@ -193,6 +207,15 @@ inline void Json(std::ostream& out,Id now){
        <<",\"lastCappedTotal\":"<<lastAllowed.load()<<",\"refusedSchemas\":"<<overlayRefusals.load();
     {std::lock_guard g(failuresLock);out<<",\"firstSchemaFailure\":";WriteFailure(out,firstFailure);
      out<<",\"lastSchemaFailure\":";WriteFailure(out,lastFailure);}
+    {std::lock_guard g(admissionLock);
+     const auto first=admissionCount>admissions.size()?admissionCount-admissions.size():0;
+     out<<",\"admissionsDropped\":"<<first<<",\"reinforcementAdmissions\":[";
+     for(Id i=first;i<admissionCount;++i){
+         const auto& a=admissions[i%admissions.size()];if(i!=first)out<<',';
+         out<<"{\"scope\":"<<a.scope<<",\"tick\":"<<a.tick<<",\"host\":"<<(a.host?"true":"false")
+            <<",\"baseCap\":"<<a.base<<",\"liveCount\":"<<a.live<<",\"factor\":"<<a.factor
+            <<",\"effectiveCap\":"<<a.effective<<",\"usedExtraCapacity\":"<<(a.Extra()?"true":"false")<<'}';
+     }out<<']';}
     history.Json(out);out<<'}';
 }
 }

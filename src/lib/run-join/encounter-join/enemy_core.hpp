@@ -857,6 +857,7 @@ private:
         if(v.paired){
             v.peerId=t->id;
             v.peerKilled=t->id&&m.boundPeer==t->id&&t->flags==EnemyDead;
+            if(role_==Role::Host&&t->deathTarget==m.id&&m.boundPeer==t->id)v.reportedShot=t->bulletSerial;
             v.guestDeathReported=t->id&&(role_==Role::Join?m.deathTarget==t->id:(t->deathTarget==m.id&&t->flags==EnemyDead));
         }
         v.peerAlive=t&&(t->flags&EnemyAlive)&&!(t->flags&EnemyFriendly);return v;
@@ -992,17 +993,19 @@ public:
         std::lock_guard guard(lock_);
         if(role_!=Role::Host||!hostAuthority_||!standaloneEncounter_||!act_||stopped_||!following_||
            !host||!guest||host!=ourBoot_||guest!=theirSender_||!PeerLive()||view.slot>=mineCount_||
-           !cause.Matches(0,cause.generation,now,now))return false;
+           !cause.Matches(cause.relocated?cause.serial:0,cause.generation,now,now))return false;
         const auto row=ViewLocked(view.slot);
         auto& m=mine_[view.slot];
         if(!view.key||row.key!=view.key||!row.alive||row.friendly||!row.paired||row.peerId!=guestId||
            !guestId||m.boundPeer!=guestId||m.boundHostBoot!=host||m.boundGuestBoot!=guest||
            m.terminalGeneration!=cause.generation||m.observedHostGeneration!=cause.generation)return false;
         if(m.guestRosterCredit)return m.playerLethal.serial==cause.serial;
+        // A relocated binding can authorize only its already received, numbered notice.
+        if(cause.relocated&&(row.reportedShot!=cause.serial||m.dead||m.gone||!m.alive))return false;
         if(m.playerLethal.serial>cause.serial)return false;
-        if(m.playerLethal.serial!=cause.serial)m.playerLethal=cause;
+        if(m.playerLethal.serial!=cause.serial||cause.relocated)m.playerLethal=cause;
         if(auto* t=const_cast<Theirs*>(Find(m.spawner,m.occurrence));t&&t->deathTarget)ApplyBoundGuestProof(m,*t,now);
-        return true;
+        return !cause.relocated||m.guestRosterCredit;
     }
     bool HostReportsLivingCopy(const nr_enemy::Key& key,std::uint64_t host,std::uint64_t guest,
                                std::uint64_t hostId,std::uint64_t now)const{

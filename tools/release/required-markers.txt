@@ -388,3 +388,6 @@ PASS r301 backpack floor readback at the inventory draw and the stock prop job p
 PASS r301 all five buddy selections coexist with shared player spawn in either load order
 PASS r302 signed hold continuity, displayed reach, stale release and negotiated stock families on both seats
 PASS r302 all eighteen retail rescue definitions bind the six entry predicates and three authored roles
+PASS r300 captured wire 143 and 16 retail blend functions preserve authored branches and one start on either seat
+PASS r300 Police Basement visibility replays 21 and 25 hidden frames plus 93 visible controls on both seats at 1x and 2x
+PASS r300 measured shot 2 across a binding change joins 402 notices once and settles ten of fifteen in both arrival orders

@@ -3,6 +3,12 @@
 #include <array>
 #include <cstdint>
 namespace standalone::retail {
+namespace melee_blend {
+inline constexpr std::uintptr_t Call=0xe2e58e, Script=0x1355de0;
+inline constexpr pin_match::Pin ArgumentsAndCall{
+    "animation begin passes seven blend arguments",0xe2e57c,23,0x55ab8f315c868fe5ULL};
+inline bool Verify(std::uintptr_t base){return pin_match::Matches(base,ArgumentsAndCall);}
+}
 namespace player_collision {
 inline constexpr std::uintptr_t DoMove=0x1d2f060, Center=0x1d35440;
 // The same hidden-result ABI at each call: controller, out, origin, final

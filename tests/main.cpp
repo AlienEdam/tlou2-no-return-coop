@@ -986,6 +986,9 @@ void TestInfectedClipBanks();
 #include "hit_screen.hpp"
 #include "infected_motion.hpp"
 #include "action_entry.hpp"
+#include "melee_blend.hpp"
+#include "infected_visibility.hpp"
+#include "relocated_lethal.hpp"
 #include "start_state.hpp"
 #include "internet_join.hpp"
 #include "join_code.hpp"
@@ -1322,6 +1325,14 @@ int main(int argc,char** argv){
     r265_hit_screen_tests::Run();
     r266_tests::Run();
     r268_tests::Run();
+    {
+        char fixture[4096]{};
+        GetEnvironmentVariableA("NR_POLICE_REPLAY",fixture,sizeof(fixture));
+        const std::filesystem::path inputs(fixture);
+        melee_blend_tests::Run(inputs);
+        infected_visibility_tests::Run(inputs);
+        relocated_lethal_tests::Run(inputs);
+    }
     r269_tests::Run();
     pin_entry_tests::Run();
     r270_tests::Run();
