@@ -76,6 +76,31 @@ inline constexpr pin_match::Pin spawnPosition{"get-locator-position",0xd44c80,0x
 }
 
 namespace resource {
+inline constexpr std::uintptr_t npcDrop=0x4ed530,npcEquipment=0x4f1f00,npcWeapon=0x4f3de0,
+    spawnItem=0x42eff0,itemAmount=0x880330,ammoAmount=0x880250;
+inline constexpr pin_match::Pin lootPins[]{
+    {"NPC drop producer",npcDrop,0x3d,0xd4ecf14924c88938ULL},
+    {"NPC equipment drop producer",npcEquipment,0x39,0x74110d6c7ee722fcULL},
+    {"NPC weapon drop producer",npcWeapon,0x32,0xb233261a37c188caULL},
+    {"death selects loot then dispatches the owning NPC",0x5060ee,0x6e,0x543e837cff61cbc3ULL},
+    {"enemy item descriptor contains its producer's id",0x4ee4ab,0xde,0x4f41662d2b0028c0ULL},
+    {"stock spawn from resolved type, locator, amount and ammunition",spawnItem,0x1b1,0x66fac208bf8539f5ULL},
+    {"empty spatial parent for a world pickup",0x133d780,0x3e,0x8caa5c3130526fc7ULL},
+    {"world pickup locator from the host pose",0x133d870,0x6a,0x1395c3ae1fde333cULL},
+    {"typed pickup initializer reads the selected contents",0x884d62,0x24,0x98bbb9f7974b853cULL},
+    {"final native item, quantity, ammunition and upgrade bundle",0x885808,0x24,0x446bfa52da37b296ULL},
+    {"openable restores its prior result",0x88f063,0x46,0xe7e9ce6246b5100cULL},
+    {"openable passes its identity to the scavenge child",0x88f5fe,0xb9,0x3642bc3d97af7e0aULL},
+    {"openable retains the created child handle",0x88f77a,0x41,0x83bc9e283b81ef05ULL},
+    {"get-ammo-amount on the stock controller",ammoAmount,0xdd,0xa5356b3c801e903bULL},
+    {"get-item-amount on the stock controller",itemAmount,0xdd,0x89858b13bdece42cULL},
+    {"copy typed process arguments",0x8838b0,0x130,0x86123719f773426aULL},
+    {"explicit pickup art overrides spawner art",0x153a720,0x5b,0xd6db080265edb4a2ULL}
+};
+inline bool LootVerified(std::uintptr_t base){
+    for(const auto& p:lootPins)if(!pin_match::Matches(base,p))return false;
+    return true;
+}
 inline constexpr pin_match::Pin worldResourcePins[]{
     {"world pickup process setup",0x884c60,0x30,0x01b11c445baeda46ULL},
     {"script pickup process setup",0x87ab80,0x30,0x2a06f52bb3649082ULL},

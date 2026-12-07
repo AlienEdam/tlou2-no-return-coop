@@ -80,6 +80,7 @@ class Ledger {
     Room room_{};
     Pair pair_{};
     std::map<Key,Hold> held_;
+    std::map<Key,Key> aliases_,legacy_;
     std::map<Key,Id> completed_;
     std::vector<Key> history_;
     Id next_{},received_{},peerCursor_{};
@@ -91,12 +92,19 @@ class Ledger {
         commands_.push_back({op,++next_,ticket,0,key});
         return next_;
     }
-    void Record(const Key& key){
+    Key Primary(const Key& key) const{
+        auto it=aliases_.find(key);return it==aliases_.end()?key:it->second;
+    }
+    void Append(const Key& key){
         if(completed_.emplace(key,history_.size()+1).second)history_.push_back(key);
+    }
+    void Record(const Key& key){
+        Append(key);
+        if(auto it=legacy_.find(key);it!=legacy_.end())Append(it->second);
         held_.erase(key);
     }
     bool GuestCommand(const Message& m){
-        const auto& key=m.key;
+        const auto key=Primary(m.key);
         if(m.op==Op::Open){Record(key);return true;}
         if(Done(key))return false;
         if(m.op==Op::Claim)return held_.emplace(key,Hold{pair_.guest,m.number}).second;
@@ -115,6 +123,21 @@ public:
     bool Sharing() const{return bool(room_)&&(negotiated_||capable_);}
     bool Done(const Key& key) const{return completed_.contains(key);}
     const std::vector<Key>& History() const{return history_;}
+    // Keep one reservation even when an old guest claims the host's original
+    // item-and-position key. Both receipt spellings remain readable on rejoin.
+    bool Alias(const Key& oldKey,const Key& shared){
+        if(!host_||!oldKey.Valid()||!shared.Valid())return false;
+        if(oldKey==shared)return true;
+        if(auto it=aliases_.find(oldKey);it!=aliases_.end())return it->second==shared;
+        if(legacy_.contains(shared))return false;
+        if(held_.contains(oldKey)&&held_.contains(shared))return false;
+        aliases_[oldKey]=shared;legacy_[shared]=oldKey;
+        if(auto hold=held_.extract(oldKey);!hold.empty()){
+            hold.key()=shared;held_.insert(std::move(hold));
+        }
+        if(Done(oldKey)||Done(shared))Record(shared);
+        return true;
+    }
     void Link(Room room,Pair pair,bool host,bool capable,bool connected){
         if(host!=host_||(room!=room_&&!room.Signs(room_)))*this=Ledger{};
         room_=room;host_=host;
@@ -132,7 +155,7 @@ public:
         if(!Enforced())return {Decision::Stock};
         if(!key.Valid()||Done(key))return {};
         if(host_){
-            if(!held_.emplace(key,Hold{}).second)return {};
+            if(!held_.emplace(Primary(key),Hold{}).second)return {};
             return {Decision::Collect};
         }
         if(!Online()||pending_.contains(key))return {};
@@ -142,9 +165,10 @@ public:
     }
     bool Finish(const Key& key,Id ticket,bool retired){
         if(host_){
-            auto held=held_.find(key);
+            const auto shared=Primary(key);
+            auto held=held_.find(shared);
             if(ticket||held==held_.end()||held->second!=Hold{})return false;
-            if(retired)Record(key);else held_.erase(held);
+            if(retired)Record(shared);else held_.erase(held);
         }else{
             auto pending=pending_.find(key);
             if(pending==pending_.end()||pending->second!=ticket)return false;

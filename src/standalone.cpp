@@ -986,6 +986,13 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
        !Hook(enemy_shots::EmitSite.rva,&enemy_shots::Emit,enemy_shots::stockEmit)||!player_throw_arrow::Install(base)||
        !player_throw_mine::Install(base)||!player_shot_surface::Install(base)||
        !breakables::native::Install(base))return start_report::Refused(__LINE__);
+    world_resources::native::enemyLookup=[](std::uint64_t id,unsigned& generation)->world_resources::loot::Enemy{
+        const auto row=enemies::FindLocal(id);
+        const auto link=enemies::CurrentLink();
+        if(!row.key||row.key.id!=id||row.key.run!=link.run||row.key.encounter!=link.encounter)return {};
+        generation=row.observedHostGeneration;
+        return {row.key.spawner,link.host?id:row.peerId,row.key.occurrence};
+    };
     if(!world_resources::native::Install(base,player_throw_mine::stockPickup,player_throw_mine::stockRetire))
         return start_report::Refused(__LINE__);
     const unsigned injury=enemy_wound_native::Install(base)?static_cast<unsigned>(enemy_wounds::Feature::Injury):0u;

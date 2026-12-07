@@ -1,0 +1,346 @@
+// Included in world_resources::native. Only the game thread creates or retires pickups.
+inline void Align();
+inline void Discover(Ptr pressed);
+using DropFn=Ptr(__fastcall*)(Ptr);
+using EnemyLookup=loot::Enemy(*)(Id,unsigned&);
+inline DropFn stockDrop{},stockEquipment{},stockWeapon{};
+inline EnemyLookup enemyLookup{};
+inline thread_local Body dropping{};
+struct ContainerScope {Body body{};Key key{};};
+inline thread_local ContainerScope opening{};
+inline thread_local const loot::Entry* materializing{};
+inline std::map<Anchor,unsigned> slotCounts;
+inline std::map<Key,std::vector<std::pair<Id,unsigned>>> incarnations;
+inline std::map<std::pair<Id,unsigned>,unsigned> dropSlots;
+inline std::set<Key> worldWork;
+inline std::map<Id,Key> spawnedIds;
+inline std::set<Key> spawningKeys;
+inline std::set<std::pair<Ptr,unsigned>> retiredLoot;
+inline std::size_t lootCursor{};
+inline bool modernBound{},rebindLoot{};
+inline Id nextLootFrame{};
+inline void ResetLoot(){
+    slotCounts.clear();incarnations.clear();dropSlots.clear();worldWork.clear();
+    spawnedIds.clear();spawningKeys.clear();retiredLoot.clear();
+    lootCursor=0;modernBound=false;rebindLoot=true;nextLootFrame=0;
+}
+inline Key ProducerLife(loot::Enemy enemy,Id localId,unsigned generation){
+    const auto base=loot::Producer(enemy,1);
+    auto& lives=incarnations[base];
+    const auto local=std::make_pair(localId,generation);
+    auto it=std::find(lives.begin(),lives.end(),local);
+    if(it==lives.end()){lives.push_back(local);it=std::prev(lives.end());}
+    return loot::Producer(enemy,static_cast<unsigned>(it-lives.begin())+1);
+}
+inline void ResolveProducer(Provenance& src){
+    if(!src.owner||!enemyLookup||src.producer.Valid())return;
+    unsigned unused{};
+    const auto enemy=enemyLookup(src.owner.id,unused);
+    if(!enemy)return;
+    src.enemy=enemy;src.producer=ProducerLife(enemy,src.owner.id,src.owner.generation);
+    if(book.Host())loot::catalog.Publish({loot::Type::Generation,src.producer,{}, {},src.owner.generation});
+}
+inline void NoteProducer(Body body){
+    std::lock_guard lock(mutex);Align();
+    if(activeRoom&&body){Provenance source;source.owner=body;ResolveProducer(source);}
+}
+inline Ptr DropFrom(DropFn fn,Ptr p){
+    const auto prior=dropping;dropping=ident::BodyOf(p);NoteProducer(dropping);
+    Ptr value{};
+    __try{value=fn(p);}__finally{dropping=prior;}
+    return value;
+}
+inline Ptr __fastcall NpcDrop(Ptr p){return DropFrom(stockDrop,p);}
+inline Ptr __fastcall NpcEquipment(Ptr p){return DropFrom(stockEquipment,p);}
+inline Ptr __fastcall NpcWeapon(Ptr p){return DropFrom(stockWeapon,p);}
+
+inline void ReadOrigin(Birth& b,Ptr args){
+    Ptr info{},transform{};Id tag{};
+    if(ident::Read(args+0x20,transform)&&transform)ident::Read(transform,b.pose);
+    if(b.source==Source::Data&&ident::Read(args+0x28,info)&&info&&ident::Read(info,tag)&&tag==loot::Domain("ItemPickupSpawnInfo")){
+        ident::Read(info+0x18,b.origin.interaction);
+        ident::Read(info+0x90,b.origin.ownerId);
+        if(b.origin.interaction==loot::Scavenge){
+            const auto parent=ident::Handle(info+0x50);
+            if(parent&&parent.id==b.origin.ownerId)b.origin.owner=parent;
+        }
+    }
+    if(dropping&&(!b.origin.ownerId||b.origin.ownerId==dropping.id)){
+        b.origin.family=Family::Enemy;b.origin.owner=dropping;
+    }else if(opening.body&&b.origin.ownerId==opening.body.id&&b.origin.interaction==loot::Scavenge){
+        b.origin.family=Family::Child;b.origin.box=opening.key;
+    }
+    if(b.body)Locate(b);
+}
+inline void CaptureContents(Ptr p,Birth& b){
+    if(b.source==Source::Container)return;
+    if(!native_join::ValidBody(b.pose)&&stockPose){
+        __try{stockPose(reinterpret_cast<void*>(p+0x100),&b.pose);}__except(EXCEPTION_EXECUTE_HANDLER){}
+    }
+    if(b.source==Source::Data){
+        ident::Read(p+0x640,b.contents.item);ident::Read(p+0x648,b.contents.amount);
+        ident::Read(p+0x64c,b.contents.ammo);ident::Read(p+0x650,b.contents.bundle);
+    }else{
+        const auto ctl=Component(b.body);
+        if(!ctl||!Item(ctl,b.contents.item))return;
+        using Number=int(__fastcall*)(Ptr);
+        __try{
+            b.contents.amount=reinterpret_cast<Number>(image+retail::resource::itemAmount)(ctl);
+            b.contents.ammo=reinterpret_cast<Number>(image+retail::resource::ammoAmount)(ctl);
+        }__except(EXCEPTION_EXECUTE_HANDLER){b.contents={};}
+    }
+}
+inline std::array<float,3> BirthPoint(const Birth& b){
+    if(native_join::ValidBody(b.pose))return {b.pose.v[0],b.pose.v[1],b.pose.v[2]};
+    return {std::bit_cast<float>(b.anchor.position[0]),std::bit_cast<float>(b.anchor.position[1]),std::bit_cast<float>(b.anchor.position[2])};
+}
+inline void Classify(Birth& b){
+    auto& s=b.origin;
+    if(b.source==Source::Container||s.family!=Family::Unknown)return;
+    if(s.owner&&s.interaction==loot::Scavenge){
+        auto parent=byHandle.find(s.owner.entry);
+        if(parent!=byHandle.end()&&parent->second.body==s.owner&&parent->second.key.anchor.kind==Kind::Container){
+            s.family=Family::Child;s.box=parent->second.key;return;
+        }
+    }
+    if(s.interaction==loot::Scavenge||b.origin.authored.Valid()||b.anchor.spawner)s.family=Family::World;
+    else s.family=Family::Runtime;
+}
+inline void PrepareKey(Birth& b){
+    if(b.source==Source::Container)return;
+    auto& s=b.origin;
+    Classify(b);
+    if(s.shared.Valid())return;
+    if(s.family==Family::Child){s.shared=loot::ContainerChild(s.box);return;}
+    if(s.family==Family::Enemy){
+        if(!s.slot)s.slot=++dropSlots[{s.owner.id,s.owner.generation}];
+        ResolveProducer(s);return;
+    }
+    Anchor anchor;
+    if(s.family==Family::World)anchor=s.authored.Valid()?s.authored:(b.anchor.spawner?b.anchor:loot::ScavengeSpot(BirthPoint(b)));
+    else{
+        anchor=loot::LooseSlots(s.interaction,BirthPoint(b));
+        if(s.ownerId){
+            for(unsigned seat=0;seat<2;++seat){
+                const auto player=ident::BodyOf(native_join::native::Player(seat));
+                if(player&&player.id==s.ownerId){
+                    anchor=MakeAnchor(Kind::Pickup,loot::Domain("world-loot-player-drop"),1u+(book.Host()?seat:1u-seat),0,{});
+                    break;
+                }
+            }
+        }
+    }
+    if(anchor.Valid())s.shared={anchor,++slotCounts[anchor]};
+}
+inline Key SharedKey(Provenance& s){
+    if(s.family!=Family::Enemy)return s.shared;
+    ResolveProducer(s);
+    const auto* row=loot::catalog.Find(loot::Type::Generation,s.producer);
+    if(!row){
+        if(!book.Host()&&s.producer.Valid()&&loot::catalog.Enabled())loot::missingSources.insert(s.producer);
+        return {};
+    }
+    return {loot::EnemySlots(s.enemy,row->generation),s.slot};
+}
+inline void SelectKey(Binding& b){
+    if(b.origin.family==Family::Unknown)return;
+    const auto shared=SharedKey(b.origin);
+    if(book.Host()&&shared.Valid())book.Alias(b.legacy,shared);
+    b.key=loot::catalog.Enabled()?shared:b.legacy;
+}
+inline bool LootReady(const Binding& b){
+    if(!loot::catalog.Enabled()||book.Host()||b.origin.family!=Family::World)return true;
+    const auto* chosen=loot::catalog.Find(loot::Type::World,b.key);
+    return chosen&&chosen->contents==b.contents&&book.History().size()>=loot::catalog.ReceiptFloor();
+}
+
+inline void SaveBox(Ptr p,const Key& key){
+    if(!book.Host()||key.anchor.kind!=Kind::Container)return;
+    loot::Contents c{};
+    if(!ident::Read(p+0x720,c.item)||!ident::Read(p+0x728,c.art)||!ident::Read(p+0x730,c.amount))return;
+    if(!Named(c.item)||c.amount<=0)c={};
+    loot::catalog.Publish({loot::Type::Box,key,c});
+}
+inline void SaveOpenedBox(Ptr p,const Key& key){
+    if(Opened(p)){std::lock_guard lock(mutex);SaveBox(p,key);}
+}
+inline void OpenStock(Ptr p,const void* actor,Id action,bool immediate,const Key& key){
+    const auto prior=opening;opening={ident::BodyOf(p),key};
+    __try{stockOpen(p,actor,action,immediate);}__finally{opening=prior;}
+    const auto error=GetLastError();
+    SaveOpenedBox(p,key);
+    SetLastError(error);
+}
+inline bool RestoreBox(Ptr p,const loot::Contents& c){
+    // Retail restores the saved tuple when +734 is set, then runs its own lid,
+    // persistence, attachment and child-handle code, including an empty roll.
+    __try{
+        std::memcpy(reinterpret_cast<void*>(p+0x720),&c.item,8);
+        std::memcpy(reinterpret_cast<void*>(p+0x728),&c.art,8);
+        std::memcpy(reinterpret_cast<void*>(p+0x730),&c.amount,4);
+        *reinterpret_cast<unsigned char*>(p+0x734)=1;
+        return true;
+    }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
+inline void RetireLoot(Body body){
+    const auto p=ident::Resolve(body);if(!p)return;
+    {std::lock_guard lock(mutex);if(!retiredLoot.emplace(body.entry,body.generation).second)return;}
+    stockRetire(p);
+}
+inline bool OpenShared(const Binding& target,Ptr p,const void* emptyActor){
+    std::optional<loot::Contents> saved;
+    {
+        std::lock_guard lock(mutex);
+        if(!book.Host()&&loot::catalog.Enabled()){
+            const auto* row=loot::catalog.Find(loot::Type::Box,target.key);
+            if(!row)return false;
+            saved=row->contents;
+        }
+    }
+    if(Opened(p)){
+        if(!saved){std::lock_guard lock(mutex);SaveBox(p,target.key);return true;}
+        Id item{},art{};int amount{};
+        if(!ident::Read(p+0x720,item)||!ident::Read(p+0x728,art)||!ident::Read(p+0x730,amount))return false;
+        if((item==saved->item&&art==saved->art&&amount==saved->amount)||(!Named(item)&&!saved->item))return true;
+        if(auto child=ident::Handle(p+0x6e8);child){RetireLoot(child);return false;}
+    }
+    if(saved&&!RestoreBox(p,*saved))return false;
+    OpenStock(p,emptyActor,openSymbol,false,target.key);
+    return true;
+}
+
+// The retail raw spawn builds the same 0xf8 arguments and 0xc0 typed pickup
+// descriptor on its stack. Preserve the local attachment and process fields.
+struct alignas(16) SpawnArgs {std::array<std::byte,0xf8> bytes{};};
+struct alignas(16) ItemInfo {std::array<std::byte,0xc0> bytes{};};
+template<class B,class T> inline void At(B& b,unsigned offset,const T& v){std::memcpy(b.bytes.data()+offset,&v,sizeof(v));}
+inline Ptr ChosenInit(InitFn stock,Ptr p,Ptr out,Ptr args,const loot::Contents& c){
+    SpawnArgs frame;ItemInfo info;Ptr local{};
+    if(!ident::Read(args,frame.bytes)||!ident::Read(args+0x28,local))return 0;
+    if(local){Id tag{};if(!ident::Read(local,info.bytes)||!ident::Read(local,tag)||tag!=loot::Domain("ItemPickupSpawnInfo"))return 0;}
+    else{
+        At(info,0,loot::Domain("ItemPickupSpawnInfo"));At(info,0x18,loot::Scavenge);
+        At(info,0x20,std::uint8_t{1});At(info,0x8c,1.f);
+    }
+    At(info,0x28,c.item);At(info,0x38,c.amount);At(info,0x3c,c.ammo);At(info,0x40,c.bundle);
+    At(frame,0x28,reinterpret_cast<Ptr>(&info));
+    // An explicit host item must also choose its own display asset. Ignore the
+    // guest's old table-derived art; stock resolves missing art from that item.
+    unsigned flags{};std::memcpy(&flags,frame.bytes.data()+0x60,4);At(frame,0x60,flags|4u);At(frame,0x78,c.art);
+    return stock(p,out,reinterpret_cast<Ptr>(&frame));
+}
+inline Ptr NoWorldItem(Ptr out){
+    struct Result {int status,padding;Id detail;};
+    const Result value{0x0cf10002,0,0};
+    std::memcpy(reinterpret_cast<void*>(out),&value,sizeof(value));return out;
+}
+inline Ptr InitWorld(InitFn stock,Birth& b,Ptr p,Ptr out,Ptr args){
+    std::optional<loot::Contents> choice;
+    {
+        std::lock_guard lock(mutex);Align();
+        if(materializing){
+            b.origin.family=Family::World;b.origin.shared=materializing->key;b.origin.replica=true;choice=materializing->contents;
+        }else if(activeRoom){
+            Classify(b);
+            if(b.origin.family==Family::World&&(b.origin.authored.Valid()||b.anchor.spawner||native_join::ValidBody(b.pose))){
+                PrepareKey(b);
+                if(!book.Host()&&loot::catalog.Enabled()){
+                    auto key=b.origin.shared;
+                    const auto* row=loot::catalog.Find(loot::Type::World,key);
+                    auto body=byKey.find(key);
+                    if(!row||book.History().size()<loot::catalog.ReceiptFloor()||book.Done(key)||spawningKeys.contains(key)||
+                       (body!=byKey.end()&&ident::Resolve(body->second)))return NoWorldItem(out);
+                    choice=row->contents;
+                }
+            }
+        }
+    }
+    if(!choice)return stock(p,out,args);
+    const auto result=ChosenInit(stock,p,out,args,*choice);
+    return result?result:NoWorldItem(out);
+}
+using SpawnFn=Id*(__fastcall*)(Id*,Id,const void*,int,int,Id);
+inline Id SpawnChosen(const loot::Entry& e){
+    namespace loc=tw_player_locator::detail;
+    alignas(16) native_join::Body pose=e.pose;loc::Parent parent{};loc::BoundFrame where{};
+    const auto bind=reinterpret_cast<loc::InitParent>(image+tw_player_locator::ParentConstructor.rva);
+    const auto frame=reinterpret_cast<loc::MakeFrame>(image+tw_player_locator::FrameConstructor.rva);
+    Id id{};
+    if(bind(&parent,nullptr)!=&parent||frame(&where,&pose,&parent)!=&where)return false;
+    reinterpret_cast<SpawnFn>(image+retail::resource::spawnItem)(&id,e.contents.item,&where,e.contents.amount,e.contents.ammo,loot::Scavenge);
+    return id;
+}
+inline Id (*spawnChosen)(const loot::Entry&)=SpawnChosen;
+inline Id Materialize(const loot::Entry& e){
+    const auto previous=materializing;materializing=&e;
+    Id id{};__try{id=spawnChosen(e);}__finally{materializing=previous;}
+    return id;
+}
+inline void AnswerSources(){
+    for(auto it=loot::requestedSources.begin();it!=loot::requestedSources.end();){
+        const auto key=*it;
+        if(!loot::catalog.Find(loot::Type::Generation,key)&&enemyLookup){
+            unsigned gen{};const auto owner=enemyLookup(key.anchor.spawner,gen);
+            if(owner&&gen&&loot::Producer(owner,key.occurrence)==key)
+                loot::catalog.Publish({loot::Type::Generation,ProducerLife(owner,owner.hostId,gen),{}, {},gen});
+        }
+        if(loot::catalog.Find(loot::Type::Generation,key))it=loot::requestedSources.erase(it);
+        else ++it;
+    }
+}
+inline void ReconcileLoot(Id now){
+    std::vector<std::pair<Key,Body>> replacements;
+    std::vector<loot::Entry> create;
+    Room room;Pair peers;
+    {
+        std::lock_guard lock(mutex);Align();
+        if(!activeRoom||now<nextLootFrame)return;
+        nextLootFrame=now+100;room=book.World();peers=book.Peers();
+        bool refresh=rebindLoot||modernBound!=loot::catalog.Enabled();
+        rebindLoot=false;modernBound=loot::catalog.Enabled();
+        if(book.Host()&&modernBound)AnswerSources();
+        const auto& rows=loot::catalog.Rows();
+        while(lootCursor<rows.size()){
+            const auto& e=rows[lootCursor++];
+            if(e.type==loot::Type::Generation)refresh=true;
+            if(!book.Host()&&e.type==loot::Type::World)worldWork.insert(e.key);
+        }
+        if(refresh){
+            byKey.clear();
+            for(auto& [handle,b]:byHandle){
+                SelectKey(b);
+                if(!b.key.Valid()){rebindLoot=true;continue;}
+                byKey[b.key]=b.body;
+                if(book.Done(b.key))toApply.insert(b.key);
+                if(!book.Host()&&b.origin.family==Family::World)worldWork.insert(b.key);
+            }
+        }
+        if(book.Host()||!modernBound||!book.Online()||book.History().size()<loot::catalog.ReceiptFloor())return;
+        for(auto it=worldWork.begin();it!=worldWork.end();){
+            const auto key=*it;
+            const auto* choice=loot::catalog.Find(loot::Type::World,key);
+            auto local=byKey.find(key);Binding* b=nullptr;
+            if(local!=byKey.end()&&ident::Resolve(local->second)){
+                auto found=byHandle.find(local->second.entry);
+                if(found!=byHandle.end()&&found->second.body==local->second)b=&found->second;
+            }
+            if(book.Done(key)||(choice&&b&&b->contents==choice->contents)){it=worldWork.erase(it);continue;}
+            if(b)replacements.emplace_back(key,b->body);
+            else if(choice&&!spawningKeys.contains(key)&&create.size()<4)create.push_back(*choice);
+            if(!choice&&!b)it=worldWork.erase(it);else ++it;
+        }
+    }
+    for(const auto& [key,body]:replacements){
+        {std::lock_guard lock(mutex);if(!activeRoom||room!=book.World()||peers!=book.Peers()||book.Done(key))continue;}
+        RetireLoot(body);
+    }
+    for(const auto& e:create){
+        {std::lock_guard lock(mutex);if(!activeRoom||room!=book.World()||peers!=book.Peers()||book.Done(e.key))continue;}
+        if(const auto id=Materialize(e)){
+            {std::lock_guard lock(mutex);
+             if(room!=book.World()||peers!=book.Peers())continue;
+             spawnedIds[id]=e.key;spawningKeys.insert(e.key);}
+            Discover(0);
+        }
+    }
+}

@@ -32,6 +32,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
     NetCounters counters;
     encounter_scaling::Channel scaling;
     std::uint64_t lastResourceSend{};
+    std::uint64_t lastLootSend{};
     FrameCost frameCost;
     entry_wait::Controller entryBarrier;
     auto reader=std::make_unique<BoardReader>();
@@ -122,7 +123,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
             const bool matching=admitted&&session->PeerPresent(now)&&!session->SameRole()&&
                 session->Following()&&place.start==session->CurrentSeq();
             world_resources::Link(room,boots,host,session->SupportsSharedResources(),matching,
-                                  scene==nj::Scene::Hub||scene==nj::Scene::Menu);
+                                  scene==nj::Scene::Hub||scene==nj::Scene::Menu,shotPair&&session->SupportsSharedResources());
         }
         auto inspect=[&]{return reader->Inspect(run);};
         auto fresh=[&]{return cache.Update(now,run.live,run.key,true,inspect);};
@@ -159,12 +160,14 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
             enemies::Link(*session,now,run.live);guest_combat::Link(now);
             auto extra=[&](std::span<const std::uint8_t> wire,const sockaddr_in& from){
                 if(world_resources::Receive(*signer,wire))return true;
+                if(world_resources::loot::Receive(*signer,wire))return true;
                 return scaling.Receive(*signer,wire,now)||guest_combat::channel.Receive(wire,now)||host_wounds::channel.Receive(wire,now)||enemies::Receive(wire,from,peer,now);
             };
             Pump(udp,*signer,peer,*session,role==Role::Join?&hooks.latch:nullptr,counters,now,run.live,cache.Now(),fresh,send,progress,offer.get(),rules,&enemies::book,nullptr,extra);
             enemies::Link(*session,now,run.live);guest_combat::Link(now);
             linkScaling();scaling.SendDue(*signer,now,send);
             world_resources::SendDue(*signer,now,lastResourceSend,send);
+            world_resources::loot::SendDue(*signer,now,lastLootSend,send);
             enemies::Send(now,send);guest_combat::channel.Flush(now,send);host_wounds::channel.Flush(now,send);
             if(role==Role::Join)activeRules.store(session->RulesCurrent()?received:nullptr);
             actors::encounterStart=session->CurrentSeq();

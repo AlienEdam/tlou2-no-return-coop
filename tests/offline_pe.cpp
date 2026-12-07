@@ -255,6 +255,10 @@ int wmain(int argc,wchar_t** argv) {
     for(const auto& pin:standalone::retail::resource::worldResourcePins)
         if(!RejectAltered(base,pin.rva,&standalone::retail::resource::WorldResourcesVerified))return 146;
     std::puts("PASS r293 archived pickup, retirement and container bindings reject altered retail code");
+    if(!standalone::retail::resource::LootVerified(base))return 149;
+    for(const auto& pin:standalone::retail::resource::lootPins)
+        if(!RejectAltered(base,pin.rva,&standalone::retail::resource::LootVerified))return 149;
+    std::puts("PASS r297 retail loot selection, producer, container restore and stock materialization pins");
     namespace ring=standalone::coop_revive_ring::retail;
     if(!ring::Verify(base))return 255;
     for(const auto& p:ring::Pins)

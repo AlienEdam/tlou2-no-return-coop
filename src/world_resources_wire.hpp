@@ -1,5 +1,5 @@
 #pragma once
-#include "world_resources.hpp"
+#include "world_loot.hpp"
 #include "lib/run-join/encounter-join/join_net.hpp"
 #include <cstring>
 #include <mutex>
@@ -46,9 +46,13 @@ inline bool Decode(const encounter_join::Signer& signer,std::span<const std::uin
     m={Op(f[0]>>32),f[7],f[8],f[9],{a,std::uint32_t(f[14])}};return ValidMessage(m);
 }
 inline Ledger book;
+namespace loot {
+inline Catalog catalog;
+inline std::set<Key> requestedSources,missingSources;
+}
 inline std::mutex mutex;
 inline bool activeRoom{};
-inline void Link(Room room,Pair pair,bool host,bool capable,bool connected,bool outside){
+inline void Link(Room room,Pair pair,bool host,bool capable,bool connected,bool outside,bool lootLinked=false){
     std::lock_guard lock(mutex);
     activeRoom=bool(room);
     // A loading frame or a missing Hello suspends work. A hub or a new signed
@@ -57,7 +61,11 @@ inline void Link(Room room,Pair pair,bool host,bool capable,bool connected,bool 
     if(!room&&!outside)room=previous;
     else if(previous.Signs(room)){room=previous;connected=false;}
     if(!pair)pair=book.Peers();
+    if((previous!=room&&!room.Signs(previous))||pair!=book.Peers()||host!=book.Host()){
+        loot::requestedSources.clear();loot::missingSources.clear();
+    }
     book.Link(room,pair,host,capable,connected&&activeRoom);
+    loot::catalog.Link(room,pair,host,lootLinked);
 }
 inline bool Receive(const encounter_join::Signer& signer,std::span<const std::uint8_t> bytes){
     if(!Marker(bytes))return false;
