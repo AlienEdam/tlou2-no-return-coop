@@ -96,21 +96,35 @@ inline void Stagger(bool forward){
     owner.impactLocal=forward?std::array<float,3>{.0613627f,1.53105f,.288292f}:
                                std::array<float,3>{-.00204729f,1.60341f,.203423f};
     encounter_join::Digest secret{};secret[1]=17;
-    const auto packet=reaction::Encode(secret,key,owner);
+    const auto signingKey=encounter_join::Hmac(secret,join_flow::Text("Standalone-r23-guest-enemy-hit"));
+    const auto packet=reaction::Encode(signingKey,key,owner);
     Check(!rescue::Marker(packet)&&!enemies::Receive(packet,{},{},received),
           "socket fast drain keeps the 176-byte guest stagger for the hit channel");
     auto ch=std::make_unique<hits::Channel>();ch->Pair(secret);ch->Link(key.scope,true,received);
     const auto epoch=enemies::scopeVersion.load();
     infected_archetype::registry.Begin(303);infected_archetype::registry.Observe(303,key.target.spawner,infected_archetype::Sid("infected-clicker"));
-    constexpr unsigned localGeneration=73;
+    const unsigned localGeneration=forward?354697:177909;
     reaction::ledger.Wound(key,true,90,localGeneration,50,{},0,settled,true);
     reaction::ledger.Settled(key,true);
-    Check(ch->Receive(packet,received)&&ch->Receive(packet,received+1),"normal pump receives signed selection and duplicate");
+    const auto wrongKey=reaction::Encode(secret,key,owner);
+    Check(ch->Receive(wrongKey,received)&&!reaction::ledger.CanStart(key,owner.symbol,localGeneration),
+          "a matching header with the wrong signature cannot start a layer");
+    Check(ch->Receive(packet,received)&&ch->Receive(packet,received+1)&&
+          reaction::ledger.CanStart(key,owner.symbol,localGeneration),"normal pump authenticates the selection and its duplicate");
     r238_tests::Game game{key.target.hostId,owner.symbol};
     reaction::Playback play;
+    const Id render=forward?65581:33; // Supplied observer samples. Neither r299 observer rendered the selected clip.
+    Id contribution{};
     for(Id tick:{received+1,received+16}){
+        if(tick==received+16){
+            Check(reaction::ledger.AwaitingDraw(key,50,localGeneration,owner.symbol,tick,false),
+                  "a late signed selection still has a receipt-based draw window");
+            const auto fact=gunshot_observer_tests::Evaluate(2,render,owner.symbol,owner.symbol);
+            reaction::ledger.Draw(key,50,localGeneration,owner.symbol,{render,tick,0,gunshot_draw::Writer::Native,fact});
+        }
         reaction::ledger.Present(key.scope,tick,[&](const reaction::Row& row){
             if(row.key!=key)return row.playback;
+            if(row.draw.contribution.frame==render)contribution=row.draw.contribution.tick;
             play=reaction::PresentLayer(row,game.entity,tick,8.f,game,[]{return true;},
                 []{return reaction::ControlRead{reaction::Control::Free};},
                 [&]{return reaction::ledger.CanStart(key,owner.symbol,localGeneration);},[&]{return tick;});
@@ -118,9 +132,11 @@ inline void Stagger(bool forward){
         });
         game.phase=game.startPhase;
     }
-    Check(game.starts==1&&play.state==reaction::Presentation::Witness&&play.firstFrame&&
+    Check(game.starts==1&&play.state==reaction::Presentation::Witness&&play.firstFrame&&contribution==received+16&&
         game.startPhase>=owner.firstPhase+(forward?.36f:.008f)/game.Seconds(game.entity,owner.symbol),
         "the matched direction starts once at the elapsed owner phase and evaluates on the host");
+    std::cout<<"guest stagger fixture "<<(forward?"forward":"right")<<" debitToReceiptMs="<<received-settled
+             <<" receiptToContributingDrawMs="<<contribution-received<<" starts="<<game.starts<<" phase="<<game.startPhase<<'\n';
     infected_archetype::registry.Begin(epoch);
 }
 inline void Run(){
@@ -130,7 +146,12 @@ inline void Run(){
     Check(blood::Valid(spray),"the observed native blood parent can travel without a material query");
     tests_r262_enemy_wound_surface::Codec(spray);
     Check(!blood::Known(blood::Kind::Spray,blood::Sid("gore-cap-entry-wound")),"stock injury owns its attached wound cap");
+    namespace observer=gunshot_observer_tests;
+    const auto saved=player_draw::NR_StockProgramEnd;
+    const auto caller=player_draw::NR_ProgramCaller.exchange(reinterpret_cast<Id>(&observer::NR_TestEndReturn));
+    player_draw::NR_StockProgramEnd=&observer::End;
     Stagger(false);Stagger(true);
+    player_draw::NR_StockProgramEnd=saved;player_draw::NR_ProgramCaller=caller;
     std::puts("PASS r303 NPC firearm selectors, both stationary material routes and signed guest stagger delivery");
 }
 }
