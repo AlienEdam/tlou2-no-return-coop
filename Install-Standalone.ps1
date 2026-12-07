@@ -81,6 +81,7 @@ try{
     $pending=@()
     $upgrade=$null
     $previousBuilds=@{
+        'ce4f9f5098cdabb41c7d2a745dd6d0d1beb35567e39b5ed3ca862d96fbc07723'='r272'
         '733c4abfa102d938b948d13ca186db8a4d4a31e98553e31c1a6e47ac704a6b2a'='r270'
         '8420867b5f396727c5039789afb019e609c12f6857110082ffc91983c126c52e'='r271'
         'cf12df6665d4fa4c176b5129fd9b6f9e7206a15aa38e775e69b8fe1c9fe1d6f8'='r269'
