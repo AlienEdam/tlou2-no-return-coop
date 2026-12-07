@@ -15,10 +15,7 @@ inline bool PairRoles(const Action& a,const Pair& p){
            vr::SameHandle(slots[0],p.attacker.handle)&&vr::SameHandle(slots[1],p.defender.handle)&&
            vr::NoActor(slots[2])&&vr::NoActor(slots[3]);
 }
-inline bool RoleClip(std::uintptr_t def,unsigned role,Id& clip){
-    std::uintptr_t track{};
-    return def&&role<2&&mem::Read(def+0x68+role*8,track)&&track&&mem::Read(track+0x20,clip)&&clip;
-}
+using vr::RoleClip;
 inline std::optional<melee::NativePair> ObservePerformers(const Pair& p,const Action& player,unsigned seat,const Action* sampledEnemy=nullptr){
     if(seat>1||mem::Player(seat)!=p.attackerBody||mem::Player(1-seat)==p.defenderBody||
        !r20_off_guard::Infected(p.defenderBody))return {};

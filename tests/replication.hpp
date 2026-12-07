@@ -16,23 +16,52 @@ inline void Run(){
     for(const auto& clips:kills)Check(terminal_tracks::Matches(clips),"both authored killing tracks agree");
     Check(!terminal_tracks::Matches({kills[0][0],kills[2][1]})&&
           !terminal_tracks::Matches({4553070546922064356ULL,3705708952127952457ULL}),"different victim and successor grab preserve their own stage");
-    for(unsigned seat=0;seat<2;++seat){
-        Stage stage{};stage.victim=1;stage.clips=kills[0];stage.target={5,10,13,1};
-        stage.action=400;stage.stage=408;stage.ticket.allocation=408;stage.ticket.generation={7,8};
-        stage.reference={{-68.22927f,.0427575f,134.62370f,1},{0,-.92007345f,0,.39174586f}};
-        const Roots owner{{{{-68.67370f,.047011f,133.94496f,1},{0,.39196849f,0,.91997862f}},
-                           {{-68.22588f,.044131f,134.63788f,1},{0,.91997868f,0,-.39196846f}}}};
-        const auto peerId=seat?stage.target.host:stage.target.guest;
-        Check(peerId&&SameTerminal(stage,stage),"each initiating seat retains the paired allocation");
+    Check(!terminal_tracks::Matches({kills[0][1],kills[0][0]}),"reversing the registered tracks changes the signed roles");
+    FinalRoleDraws exits;
+    exits.Observe(1,110,1.f);exits.Observe(0,110,.7f);
+    Check(!exits.Passed(1,110)&&exits.Passed(1,111)&&!exits.Passed(0,111),"victim receives its final draw while attacker continues");
+    exits.Observe(0,114,1.f);
+    Check(!exits.Passed(0,114)&&exits.Passed(0,115),"attacker remains owned through its own last evaluated draw");
+    // Separate owner entry and last-placement samples from the r268 signed stages.
+    struct Capture {Id ticket;unsigned occurrence;Pose reference;Roots entry,exit;};
+    const std::array<Capture,3> captures{{
+        {408,1,Pose{{-68.2292709f,0.04275753f,134.623703f,1},{0.0f,-0.92007345f,0.0f,0.39174587f}},
+         {Pose{{-68.6736984f,0.04701101f,133.944962f,1},{0.0f,0.39196849f,0.0f,0.91997862f}},
+          Pose{{-68.2258759f,0.04413079f,134.637878f,1},{0.0f,0.91997868f,0.0f,-0.39196846f}}},
+         {Pose{{-68.6736984f,0.04701101f,133.944962f,1},{0.0f,0.39196849f,0.0f,0.91997862f}},
+          Pose{{-68.2297211f,0.0470088f,134.633957f,1},{0.0f,0.91997868f,0.0f,-0.3919684f}}}},
+        {1699,3,Pose{{-68.3760529f,0.04058832f,137.817825f,1},{0.0f,-0.9682858f,0.0f,0.2498451f}},
+         {Pose{{-68.6953735f,0.04498272f,137.236938f,1},{0.0f,0.35189146f,0.0f,0.93604082f}},
+          Pose{{-68.3516159f,0.04168816f,137.833267f,1},{0.0f,0.93604082f,0.0f,-0.35189149f}}},
+         {Pose{{-68.6953735f,0.04498272f,137.236938f,1},{0.0f,0.35189146f,0.0f,0.93604082f}},
+          Pose{{-68.3607407f,0.04523493f,137.828079f,1},{0.0f,0.93604082f,0.0f,-0.35189149f}}}},
+        {2278,0,Pose{{-66.1009827f,0.04732597f,136.330933f,1},{0.0f,-0.99741101f,0.0f,-0.0719116f}},
+         {Pose{{-65.9469681f,0.07375767f,135.70372f,1},{0.0f,0.16189f,0.0f,0.98680878f}},
+          Pose{{-66.0700302f,0.04732597f,136.374695f,1},{0.0f,0.98680878f,0.0f,-0.16189005f}}},
+         {Pose{{-65.9052353f,0.0719359f,135.731522f,1},{0.0f,0.16189f,0.0f,0.98680878f}},
+          Pose{{-66.0700302f,0.04732597f,136.374695f,1},{0.0f,0.98680878f,0.0f,-0.16189005f}}}},
+    }};
+    for(unsigned seat=0;seat<2;++seat)for(size_t j=0;j<captures.size();++j){
+        const auto& record=captures[j];
+        bystander::Stage stage{};stage.victim=1;stage.clips=kills[j];
+        stage.target={5,10,13,static_cast<std::uint16_t>(record.occurrence)};
+        stage.stage=record.ticket;stage.action=record.ticket-1;stage.ticket.allocation=record.ticket;
+        stage.ticket.generation={7,8};stage.reference=record.reference;
+        const auto localId=seat?stage.target.host:stage.target.guest;
+        Check(localId==static_cast<Id>(seat?10:13)&&SameTerminal(stage,stage),"each initiating seat selects its own occurrence");
         for(unsigned role=0;role<2;++role){
             Pose offset{},shown{};ClipRoot placement{};
-            Check(pair_alignment::Relative(stage.reference,owner[role],offset),"owner role in signed reference");
-            Check(placement.World(stage.reference,0,[&](float,Pose& out){out=offset;return true;},shown)&&
-                  pair_alignment::SamePlayerPose(shown,owner[role],.000001f,.999999f),"independent role world solve on the signed reference");
+            Check(pair_alignment::Relative(stage.reference,record.entry[role],offset),"owner role in signed reference");
+            const auto aligned=[&](float,Pose& out){out=offset;return true;};
+            Check(placement.World(stage.reference,0,aligned,shown)&&
+                  pair_alignment::SamePlayerPose(shown,record.entry[role],.000001f,.999999f),"signed entry world solve");
+            Check(placement.World(stage.reference,1,aligned,shown)&&
+                  pair_alignment::SamePlayerPose(shown,record.exit[role],.09f,.99144486f),"stationary role fixture fits independent last placement");
         }
-        auto grab=stage;grab.target.occurrence=3;
+        auto grab=stage;grab.target.occurrence=static_cast<std::uint16_t>(record.occurrence+1);
         Check(!SameTerminal(stage,grab),"overlapping grab cannot acquire the outgoing reference");
-        ++stage.ticket.generation[1];Check(!SameTerminal(stage,grab),"reused victim cannot inherit a role");
+        auto recycled=stage;++recycled.ticket.generation[1];
+        Check(!SameTerminal(stage,recycled),"reused victim cannot inherit a role");
     }
     std::cout<<"PASS r271 signed terminal roles retain their reference and release independently\n";
 

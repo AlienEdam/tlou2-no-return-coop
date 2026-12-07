@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 import replication_scorecard as sc
-from test_melee_trace import Mapping
+from melee_trace_fixture import Mapping
 
 
 VICTIM = (9, 7, 14, 29, 55, 4, 59, 61)
@@ -18,7 +18,7 @@ ROOM = dict(zip(sc.FIELDS[:4], VICTIM[:4]))
 
 
 def status(host):
-    births = dict(ROOM, records=[dict(TARGET, archetype=sc.digest.sid("infected-runner"))])
+    births = dict(ROOM, records=[dict(TARGET, archetype=sc.sid("infected-runner"))])
     return dict(role="host" if host else "guest", build="standalone-r225",
         enemies=dict(waveSpawnOrder=births, roster=dict(deathHistoryTotal=0, deathHistory=[])),
         encounterOutcome=dict(encounters=[]))
@@ -84,6 +84,7 @@ class ScorecardTests(unittest.TestCase):
             self.assertNotIn(sc.stage_signature(dict(stage, **change)), valid)
         self.assertFalse(found([stage, dict(stage, occ=3)]))
         self.assertFalse(found([dict(stage, role=1)]))
+        self.assertFalse(found([dict(stage, pair=SimpleNamespace(v=clips[::-1]))]))
         self.assertFalse(found([dict(stage, pair=SimpleNamespace(v=(clips[0], 14277101488118004634)))]))
         self.assertFalse(found([stage], dict(wound, source=[(("PC1", 13, 34), 5, 10, 0)])))
         self.assertFalse(found([stage], dict(wound, source=[(tr.identity, 5, 10, 1)])))
@@ -252,9 +253,9 @@ class ScorecardTests(unittest.TestCase):
         s = sheet()
         self.assertIsNone(s.row((*VICTIM[:2],99,*VICTIM[3:]), "death"))
         st = status(True)
-        st["enemies"]["waveSpawnOrder"]["records"][0]["archetype"] = sc.digest.sid("infected-bloater")
+        st["enemies"]["waveSpawnOrder"]["records"][0]["archetype"] = sc.sid("infected-bloater")
         self.assertEqual(sc.Births({"LAN":st}).get(VICTIM), "other")
-        st["enemies"]["waveSpawnOrder"]["records"][0]["archetype"] = sc.digest.sid("infected-shambler-wave-manager")
+        st["enemies"]["waveSpawnOrder"]["records"][0]["archetype"] = sc.sid("infected-shambler-wave-manager")
         self.assertEqual(sc.Births({"LAN":st}).get(VICTIM), "shambler")
         st["encounterOutcome"]["encounters"] = [dict(sequence=1,attempt=1,events={"encounter complete":{"count":1}}),
                                                 dict(sequence=2,attempt=1,events={"encounter":{"count":1}})]
@@ -271,7 +272,7 @@ class ScorecardTests(unittest.TestCase):
         self.assertIn("hold coverage",r["delta"]["reasons"])
 
     def test_binary_cli_baseline_and_inheritance(self):
-        temp = sc.digest.ROOT / "Temp"
+        temp = Path(tempfile.gettempdir())
         temp.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="replication-fixture-", dir=temp) as work:
             root = Path(work)
