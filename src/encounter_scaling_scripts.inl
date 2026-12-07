@@ -188,7 +188,15 @@ struct RuleRegistry {
 };
 inline std::mutex rulesLock;
 inline std::array<RuleRegistry,std::size(routes)> registries{};
-inline std::vector<std::unique_ptr<Program>> rulePrograms;
+struct RuleProgram : Program {
+    const Route* rule{};bool isLegacy{};
+    Id ImageHash()const{
+        // Only the VM layout and the emitted instructions/symbols form the installed action.
+        const std::array<Id,7> image{fn.code,fn.symbols,fn.kind,fn.size,fn.marker,fn.count,Fingerprint(body)};
+        return Fingerprint(image);
+    }
+};
+inline std::vector<std::unique_ptr<RuleProgram>> rulePrograms;
 inline bool EnsureRules(Id schema,Id name){
     const auto first=std::find_if(std::begin(routes),std::end(routes),[&](const auto& r){return r.moduleId==name||r.ownerId==name;});
     if(first==std::end(routes))return true;
@@ -206,8 +214,8 @@ inline bool EnsureRules(Id schema,Id name){
         if(same)return previous.ready;
     }
     RuleRegistry next{};next.schema=schema;next.checked=now;
-    auto fail=[&](const Route& r,const char* reason,Id observed=0){
-        es::RuleFailure issue{r.manager,r.state,r.track,r.index,reason,r.hash,r.legacy,observed};
+    auto fail=[&](const Route& r,const char* reason,Id observed=0,Id emitted=0){
+        es::RuleFailure issue{r.manager,r.state,r.track,r.index,reason,emitted?emitted:r.hash,emitted?0:r.legacy,observed};
         if(previous.schema!=schema||previous.failure!=issue){
             std::lock_guard note(es::failuresLock);
             if(!es::firstFailure.manager)es::firstFailure=issue;
@@ -230,7 +238,10 @@ inline bool EnsureRules(Id schema,Id name){
             return p->rule==&r&&reinterpret_cast<Id>(&p->fn)==s.original;
         });
         if(own!=rulePrograms.end()){
-            s.replacement=s.original;tracked.legacy=(*own)->isLegacy;
+            const auto& program=**own;
+            const Id observed=program.ImageHash();
+            if(observed!=program.fingerprint)return fail(r,"installed action fingerprint",observed,program.fingerprint);
+            s.replacement=s.original;tracked.legacy=program.isLegacy;
         }else{
             Lambda fn{};
             if(!mem::Read(s.original,fn)||fn.kind!=Sid("function")||fn.marker!=0xdeadbeef1337f00dULL||
@@ -238,12 +249,13 @@ inline bool EnsureRules(Id schema,Id name){
                fn.size>12+4ULL*(fn.count+245)||fn.size%4)return fail(r,"lambda layout");
             std::vector<Id> words((fn.size-12)/4);
             if(!mem::ReadBytes(fn.code,words.data(),words.size()*8))return fail(r,"action unreadable");
-            auto p=std::make_unique<Program>();Id observed{};
+            auto p=std::make_unique<RuleProgram>();Id observed{};
             if(!ExtendRules(r,fn,std::move(words),*p,observed,tracked.legacy))return fail(r,"action fingerprint",observed);
-            p->rule=&r;p->isLegacy=tracked.legacy;
+            p->rule=&r;p->isLegacy=tracked.legacy;p->fingerprint=p->ImageHash();
             auto same=std::find_if(rulePrograms.begin(),rulePrograms.end(),[&](const auto& other){
                 return other->rule==&r&&other->isLegacy==p->isLegacy&&other->body==p->body&&
-                    other->fn.extra==p->fn.extra&&other->fn.name==p->fn.name&&other->fn.count==p->fn.count;
+                    other->fn.extra==p->fn.extra&&other->fn.name==p->fn.name&&other->fn.count==p->fn.count&&
+                    other->ImageHash()==other->fingerprint;
             });
             if(same==rulePrograms.end()){s.replacement=reinterpret_cast<Id>(&p->fn);rulePrograms.push_back(std::move(p));}
             else s.replacement=reinterpret_cast<Id>(&(*same)->fn);

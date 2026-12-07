@@ -360,7 +360,7 @@ inline std::uint64_t* GuestWave(Game& game,Native original,std::uint64_t* out,st
     const bool replacement=choice&&waveOrders.NeedsReplacement(s,choice.birth);
     if(choice){
         const auto live=replacement?book.HostWave(key,game.Tick(),false):std::nullopt;
-        if(!waveOrders.BeginConstructor(s,choice.birth,live&&live->id==choice.birth.hostId)){
+        if(!waveOrders.BeginConstructor(s,choice.birth,live&&live->id==choice.birth.hostId,{WaveFrame(),game.Tick()})){
             r97_look::Commit(look,false,0,false);*out=0;return out;
         }
     }

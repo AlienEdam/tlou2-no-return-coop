@@ -35,6 +35,13 @@ inline std::unique_ptr<NavigationActor> MakeActor(const Row& row,Id id,unsigned 
     pose.position[3]=1;pose.rotation={0,0,0,1};native::Write(actor+0x130,pose);
     return a;
 }
+struct RecoveringIndex {
+    Id id{},slot{},actor{};unsigned calls{};
+    Id WaveActor(Id requested){
+        if(requested!=id)return 0;
+        ++calls;native::Write(slot+8,actor);return actor;
+    }
+};
 struct Constructor {
     const Row& row;Id actor;unsigned calls{};
     static Id* __fastcall Spawn(Id* out,Id n,const Id* args,void* context){
@@ -125,7 +132,14 @@ inline void Replay(const std::filesystem::path& input,const std::filesystem::pat
                     en::waveOrders.ReserveExact(room,b)==body,"an unobserved lifetime stays reserved after grace");
                 if(scenario==0){
                     auto moved=MakeActor(r,b.hostId,generation);
-                    native::Write(moved->Address()+0x80,body.handle);a->slot[1]=moved->Address();actors.push_back(std::move(moved));
+                    native::Write(moved->Address()+0x80,body.handle);
+                    if(missing==1){
+                        RecoveringIndex index{b.hostId,body.handle,moved->Address()};
+                        const auto found=en::LookupWaveBody(index,body);
+                        Check(index.calls==1&&!found.gone&&found.body.actor==moved->Address()&&found.body.handle==body.handle&&
+                            found.body.generation==body.generation,"fresh actor-ID lookup revalidates the moved body under the saved handle");
+                    }else a->slot[1]=moved->Address();
+                    actors.push_back(std::move(moved));
                     body=en::WaveBody(a->slot[1]);
                 }else if(scenario==1){
                     a->slot[1]=a->Address();native::Write(a->Address()+0xc0,b.hostId);
@@ -149,7 +163,13 @@ inline void Replay(const std::filesystem::path& input,const std::filesystem::pat
             g.points[body.id]=b.point;
             const auto view=en::book.TrialView(b.spawner,b.occurrence);
             Check(view.key.id==body.id&&view.peerId==b.hostId,"bound local ID and signed peer agree");
-            en::waveOrders.VisibleDraw(room,b.spawner,b.occurrence,body,{frame+1,GetTickCount64()+1});
+            const auto drawAt=GetTickCount64()+1;
+            auto reused=body;++reused.generation;
+            Check(!en::waveOrders.VisibleDraw(room,b.spawner,b.occurrence,reused,{frame,drawAt})&&
+                !en::waveOrders.VisibleDraw(room,b.spawner,b.occurrence,body,{frame-1,drawAt})&&
+                en::waveOrders.VisibleDraw(room,b.spawner,b.occurrence,body,{frame+1,drawAt})&&
+                !en::waveOrders.VisibleDraw(room,b.spawner,b.occurrence,body,{frame+2,drawAt+1}),
+                "only the first current-generation post-bind render is credited");
             actors.push_back(std::move(a));
         }
         Frame(en::book,g,now+100);exchange(en::book,*host,now+150,false);

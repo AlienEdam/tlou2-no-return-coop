@@ -148,6 +148,14 @@ inline void Scripts(const std::filesystem::path& dir,const std::filesystem::path
             Check(!sc::scaling_vm::EnsureRules(address,manager)&&live==extra.original,"foreign edit in a later slot survives");
             live=known;
             Check(sc::scaling_vm::EnsureRules(address,manager)&&!es::blockedManagers.load(),"known slot reload recovers");
+            auto& word=*reinterpret_cast<Id*>(reinterpret_cast<sc::Lambda*>(live)->code);
+            const auto installed=word;word^=1;Sleep(260);
+            const auto before=es::overlayRefusals.load();
+            for(unsigned i=0;i<3;++i)Check(!sc::scaling_vm::EnsureRules(address,manager),"changed owned instructions refuse the manager");
+            Check(es::overlayRefusals==before+1&&live==known&&word==(installed^1)&&
+                es::lastFailure.observed!=es::lastFailure.expected,"same-pointer edit is preserved and counted once");
+            word=installed;Sleep(260);
+            Check(sc::scaling_vm::EnsureRules(address,manager)&&!es::blockedManagers.load(),"restored owned instructions recover");
         }
         for(auto& r:sc::scaling_vm::routes)if(r.ownerId==manager){
             sc::Slot slot{};Check(sc::scaling_vm::LocateRule(base+schema,r,slot),"locate installed action");

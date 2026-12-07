@@ -35,7 +35,6 @@ static_assert(sizeof(Lambda)==80);
 struct Program {
     Id tag{Sid("script-lambda")};
     Lambda fn{};Site site{};Id fingerprint{};
-    const void* rule{};bool isLegacy{};
     std::vector<Id> body;
 };
 static_assert(offsetof(Program,fn)==8);

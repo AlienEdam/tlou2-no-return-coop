@@ -41,11 +41,16 @@ public:
         std::lock_guard g(lock_);
         if(!rows_.empty()){
             auto& prior=rows_.back();
-            if(prior.key!=key&&!prior.closed){prior.closed=true;prior.ended=now;}
-            if(!key.seq){
-                if(!expiry&&prior.leaseUntil&&!prior.leaseLoss)prior.leaseLoss=(std::min)(now,prior.leaseUntil);
-                return;
+            if(key.seq&&!prior.closed&&prior.key.seq==key.seq&&prior.localHost==host&&
+               (!key.host||key.host==prior.key.host)&&(!key.guest||key.guest==prior.key.guest))key=prior.key;
+            if(prior.key!=key&&!prior.closed){
+                prior.closed=true;prior.ended=now;
+                if(!key.seq&&!expiry&&prior.leaseUntil){
+                    prior.leaseLoss=(std::min)(now,prior.leaseUntil);prior.leaseUntil=0;prior.effective=applied;
+                    prior.link=admission;prior.localCap=localCap;prior.peerCap=peerCap;
+                }
             }
+            if(!key.seq)return;
         }
         if(!key.seq)return;
         if(rows_.empty()||rows_.back().key!=key||rows_.back().closed){
