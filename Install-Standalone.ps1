@@ -81,6 +81,7 @@ try{
     $pending=@()
     $upgrade=$null
     $previousBuilds=@{
+        'ce4f9f5098cdabb41c7d2a745dd6d0d1beb35567e39b5ed3ca862d96fbc07723'='r272'
         '733c4abfa102d938b948d13ca186db8a4d4a31e98553e31c1a6e47ac704a6b2a'='r270'
         '8420867b5f396727c5039789afb019e609c12f6857110082ffc91983c126c52e'='r271'
         'cf12df6665d4fa4c176b5129fd9b6f9e7206a15aa38e775e69b8fe1c9fe1d6f8'='r269'
@@ -362,7 +363,8 @@ try{
             $activeSha=FileHash $active
             if($loaderHash -ceq $manifest.installedUpgrade.pc1Loader){$ExpectedPluginSha256=$manifest.installedUpgrade.plugin}
             elseif($loaderHash -ceq $manifest.installedUpgrade.pc2Loader){$ExpectedPluginSha256=$manifest.installedUpgrade.peerPlugin}
-            if($ExpectedPluginSha256 -and ($activeSha -ceq $manifest.pluginSha256 -or $previousBuilds.ContainsKey($activeSha))){
+            if(($ExpectedPluginSha256 -or $loaderHash -ceq $manifest.loaderSha256) -and
+               ($activeSha -ceq $manifest.pluginSha256 -or $previousBuilds.ContainsKey($activeSha))){
                 $ExpectedPluginSha256=$activeSha
             }
         }
@@ -431,4 +433,4 @@ try{
     }
     if(!$PreservePackSelection){Park-JacksonPack}
 }finally{$guard.Dispose()}
-Write-Output ("Standalone r272 is ready in "+$game)
+Write-Output ("Standalone r274 is ready in "+$game)

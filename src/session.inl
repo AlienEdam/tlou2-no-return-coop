@@ -184,7 +184,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
                    <<",\"widthTwo\":"<<rows.widthTwo<<",\"width64\":"<<rows.width64<<"}";
             };
             frameCost.Observe(now,nj::shared.frames.load(),present&&nj::shared.actorAllowed.load());
-            out<<"{\"build\":\"standalone-r272\",\"state\":\"running\",\"nativeGameplayValidated\":false,\"join\":"<<nj::network.Status()
+            out<<"{\"build\":\"standalone-r274\",\"state\":\"running\",\"nativeGameplayValidated\":false,\"join\":"<<nj::network.Status()
                <<",\"role\":\""<<(role==Role::Host?"host":"guest")<<"\",\"runLive\":"<<(run.live?"true":"false")
                <<",\"encounterSequence\":"<<session->CurrentSeq()<<",\"startsSeen\":"<<hooks.posted.count
                <<",\"startsSentToGame\":"<<hooks.latch.Sends()<<",\"boardImport\":"<<boardImport<<",\"boardReason\":"<<boardReason
@@ -317,7 +317,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
             if(tw_trace::tape.TakeJson(trace,now,traceWasPresent&&!tracePresent)){
                 const std::string header=lastTraceHost?"host":"guest";
                 if(!SaveFile(statusPath.parent_path()/L"NoReturnStandalone.movement.json",
-                         "{\"build\":\"standalone-r272\",\"role\":\""+header+"\",\"playerMovementTrace\":"+trace+"}"))tw_trace::tape.RetrySave();
+                         "{\"build\":\"standalone-r274\",\"role\":\""+header+"\",\"playerMovementTrace\":"+trace+"}"))tw_trace::tape.RetrySave();
             }
         }
         traceWasPresent=tracePresent;
