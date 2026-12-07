@@ -2,6 +2,7 @@
 #include "victim_phase.hpp"
 #include "victim_root.hpp"
 #include "readable_pages.hpp"
+#include "gunshot_draw_tap.hpp"
 #include <bit>
 #include "lib/enemy/native.hpp"
 #include "lib/enemy/pose_wire.hpp"
@@ -522,6 +523,7 @@ inline void TracePairSpacing(Slot& slot,const r97_commands::Phase& phase,const r
         slot.spacingAt=now;
 }
 inline void (*ordinaryPoseBoundary)(void*,unsigned){};
+inline bool (*preserveWoundCore)(const Map&,bool){};
 #include "infected_core_pose.inl"
 inline void Render(void* data,unsigned type,bool before){
     if(before&&type==8)RestoreBeforeRootJob(data);

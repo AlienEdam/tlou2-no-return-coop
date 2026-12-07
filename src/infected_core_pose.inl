@@ -90,7 +90,10 @@ inline void ApplyCore(Slot& slot,const Map& m,std::uintptr_t handle,Clock now,p:
     if(!worldJoint||!StillMapped(m,handle)||!GuestControls(m)||paired_melee::channel.Protect(m,now)||
        (localMeleeOwnsRoot&&localMeleeOwnsRoot(m,now))||CoreWindow(m,false,now)!=window)return;
     if(CommitGuestCore(m,[&]{
+        const bool watching=gunshot_draw::activeMask.load(std::memory_order_relaxed)&&preserveWoundCore;
+        if(watching&&preserveWoundCore(m,false))return false;
         const bool wrote=WriteLocals(slot.layout,frame,nullptr);
+        if(watching)preserveWoundCore(m,true); // A partial write can also replace the measured graph.
         if(data&&ordinaryPoseBoundary)ordinaryPoseBoundary(data,3);
         return wrote;
     })){

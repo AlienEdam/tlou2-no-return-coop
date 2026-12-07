@@ -1,5 +1,6 @@
 #pragma once
 #include "../../../pin_match.hpp"
+#include "../../../gunshot_draw_tap.hpp"
 // r43 observe-only animation-command census of synced enemies (both PCs; role 1 = P1's originals, 0 = P2's copies).
 // One hook on AnimControl::CreateAnimCmds (0x14427a0, Twelve Weeks' capture point): the original runs first and is never
 // changed; for an AnimControl that belongs to a mapped enemy the commands it appended are copied and translated with the
@@ -323,7 +324,8 @@ inline std::uintptr_t PlayerHook(unsigned index,std::uintptr_t ac,std::uintptr_t
         ++playerBridge;notify(static_cast<unsigned>(seat),ac,ctx,list,cursorIn);}
     SetLastError(error);return replayed?replayed:answer;
 }
-template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uintptr_t ctx,std::uintptr_t list,Lookup lookup){
+template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uintptr_t ctx,std::uintptr_t list,Lookup lookup,
+                                                     bool preferNative=false,bool* usedPeer=nullptr){
     if(!armed.load(std::memory_order_relaxed)||!ac||!list)return PlayerOrNative(ac,ctx,list);
     if(const auto role=standaloneFrameRole.load(std::memory_order_acquire)){
         std::uintptr_t actor{};
@@ -353,7 +355,7 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
         const bool localDeath=current&&deathFrame&&deathFrame(index,copy,deathBinding,now,EnemyJob::Before);
         const auto stream=nr_replay::streamRevision[index].load(std::memory_order_acquire);
         nr_infected_pose::Issue issue{};
-        frame.Attach();const auto replayed=current&&!localDeath?nr_replay::TryReplay(index,ctx,list,now,epoch,cursorIn,lookup,true,&issue):0;frame.Detach();
+        frame.Attach();const auto replayed=current&&!localDeath&&!(preferNative&&!epoch)?nr_replay::TryReplay(index,ctx,list,now,epoch,cursorIn,lookup,true,&issue):0;frame.Detach();
         if(current&&!epoch&&nr_replay::ordinaryTwinActors[index].load(std::memory_order_acquire)==copy&&
            nr_replay::streamRevision[index].load(std::memory_order_acquire)==stream)
             nr_infected_pose::Observe(index,{copy,deathBinding,now,issue,false,stream});
@@ -366,7 +368,7 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
             if(p.display.actor==copy&&p.display.at<=now)p.display={};
             ReleaseSRWLockExclusive(&p.displayLock);
         }
-        SetLastError(error);if(replayed)return replayed;
+        SetLastError(error);if(replayed){if(usedPeer)*usedPeer=true;return replayed;}
     }
     const auto answer=original(ac,ctx,list);const auto error=GetLastError();
     if(answer&&deathFrame)deathFrame(index,deathActor,deathBinding,now,EnemyJob::Native);
@@ -379,6 +381,12 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
     SetLastError(error);return answer;
 }
 inline std::uintptr_t __fastcall Hook(std::uintptr_t ac,std::uintptr_t ctx,std::uintptr_t list){
+    namespace draw=::standalone::gunshot_draw;
+    if(draw::activeMask.load(std::memory_order_relaxed))if(const auto inspect=draw::inspectCommands.load()){
+        return inspect(ac,ctx,list,+[](std::uintptr_t a,std::uintptr_t c,std::uintptr_t l,bool native,bool& peer){
+            return BuildJob(a,c,l,&nr_replay::LookupExact,native,&peer);
+        });
+    }
     return BuildJob(ac,ctx,list,&nr_replay::LookupExact);
 }
 // Before MH_EnableHook(MH_ALL_HOOKS). A pin mismatch (another build, or another mod already hooked it) only leaves the census out.

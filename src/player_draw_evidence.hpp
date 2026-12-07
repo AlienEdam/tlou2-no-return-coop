@@ -21,7 +21,7 @@ inline const char* Json(Fact f){return f==Fact::Yes?"true":f==Fact::No?"false":"
 // Follow producers to the delivered slot. Unsupported operators or unresolved
 // resources leave that draw unknown. A stationary non-reference clip still contributes.
 template<class Resolve>
-Fact OutputLayer(std::span<const std::uint32_t> words,Resolve bodyClip){
+Fact OutputLayer(std::span<const std::uint32_t> words,Resolve bodyClip,bool exactClip=false){
     std::array<Fact,64> slot{};
     if(words.size()<4||words[0]!=0x00020003u||!words[1]||words[1]>slot.size())return Fact::Unknown;
     const auto count=words[1];
@@ -35,12 +35,14 @@ Fact OutputLayer(std::span<const std::uint32_t> words,Resolve bodyClip){
         }else if(op==13&&n==2&&c[1]<count)slot[c[1]]=Fact::No;
         else if((op==8||op==9)&&n>=6&&c[1]<count&&c[2]<count&&c[3]<count){
             const float weight=std::bit_cast<float>(c[5]);const auto a=slot[c[1]],b=slot[c[2]];
+            if(exactClip&&((op==8&&n!=6)||(op==9&&n!=12)||c[4]!=1))return Fact::Unknown;
             if(!std::isfinite(weight)||weight<0||weight>1)return Fact::Unknown;
             if(weight==0||a==b)slot[c[3]]=a;
             else if(op==9)slot[c[3]]=Fact::Unknown;
             else if(weight==1)slot[c[3]]=b;
             else slot[c[3]]=a==Fact::Yes||b==Fact::Yes?Fact::Yes:Fact::Unknown;
-        }else if(!((op==10||op==11)&&n==2&&c[1]<count))return Fact::Unknown;
+        }else if(exactClip&&((op>=0x1b&&op<=0x1d)||(op==0xf&&n>=3&&c[1]<count&&c[2]<count))){ /* No pose output. */ }
+        else if(!((op==10||op==11)&&n==2&&c[1]<count))return Fact::Unknown;
         at+=n;
     }
     return Fact::Unknown;
@@ -59,7 +61,8 @@ inline Fact ReferenceJoint(const std::array<float,12>& a,const std::array<float,
 struct Watch {Id scope{},episode{},wire{},move{},through{};bool ended{};bool operator==(const Watch&)const=default;};
 using EndPass=std::uintptr_t(__fastcall*)(std::uintptr_t,std::uintptr_t);
 extern "C" {
-    extern std::atomic<Id> NR_ProgramEnd[2],NR_ProgramSerial[2],NR_CompletedProgram[2],NR_ProgramCaller;
+    extern std::atomic<Id> NR_ProgramEnd[34],NR_ProgramSerial[34],NR_CompletedProgram[34],NR_ProgramCaller;
+    extern std::atomic<std::uint32_t> NR_WoundPrograms;
     extern EndPass NR_StockProgramEnd;
     std::uintptr_t __fastcall NR_ObserveProgramEnd(std::uintptr_t,std::uintptr_t);
 }

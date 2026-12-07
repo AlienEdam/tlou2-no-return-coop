@@ -3,6 +3,7 @@
 #include "enemy_wound_fiber.hpp"
 #include "infected_archetype.hpp"
 #include "clicker_stun_layer.hpp"
+#include "gunshot_draw.hpp"
 #include <array>
 #include <atomic>
 #include <mutex>
@@ -55,13 +56,15 @@ inline const char* ControlName(Control c){
 struct Playback {
     Presentation state{};Id began{},firstTick{},firstFrame{},exit{};float phase{-1};
     ControlRead firstControl{},lastControl{};
-    unsigned unreadableWaits{};bool startedOnSolo{};
+    unsigned unreadableWaits{};bool startedOnSolo{},sawClear{},offeredNative{};float submittedPhase{-1};
 };
 struct Row {
     Key key{};Sample sample{};Witness local{},peer{};
     Id slot{},body{},at{},sent{};unsigned sends{};bool host{},poll{},superseded{},settled{};Id peerAt{};Playback playback{};
     StunSearch search{};
-    bool settledBullet{};
+    bool settledBullet{},priorSameClip{};
+    Id peerEndAt{};
+    gunshot_draw::Evidence draw{};
     bool Receiver()const{return host!=key.hostOrigin;}
 };
 class Ledger {
@@ -112,7 +115,9 @@ public:
         if(!k.scope||!k.target||!k.serial||!w)return;
         std::lock_guard lock(mutex_);auto& r=Find(k);
         if(r.peer&&(r.peer.symbol!=w.symbol||r.peer.fromLayer!=w.fromLayer||r.peer.firearmWitness!=w.firearmWitness||r.peer.generation!=w.generation||r.peer.onset!=w.onset||w.Stage()<=r.peer.Stage()))return;
+        if(r.peer.firstTick&&(w.firstTick!=r.peer.firstTick||w.firstFrame!=r.peer.firstFrame||w.firstPhase!=r.peer.firstPhase))return;
         if(w.firstTick&&!r.peer.firstTick)r.peerAt=now;
+        if(w.endTick)r.peerEndAt=now;
         r.peer=w;r.host=!k.hostOrigin;presenting_=true;
     }
     void Settled(Key k,bool survivingBullet=false){
@@ -124,6 +129,22 @@ public:
             (!r.peer.firearmWitness||r.settledBullet)&&r.local.generation==generation&&r.peer.symbol==symbol&&r.peer.firstTick&&!r.peer.endTick&&r.playback.state==Presentation::Waiting;
         return false;
     }
+    void Draw(const Key& key,Id body,unsigned generation,Id clip,const gunshot_draw::Sample& sample){
+        std::unique_lock lock(mutex_,std::try_to_lock);if(!lock)return;
+        for(auto& r:rows_)if(r.key==key&&r.body==body&&r.local.generation==generation&&r.peer.symbol==clip&&
+            r.Receiver()&&r.settledBullet&&!r.superseded&&r.playback.state<Presentation::Ended){
+            r.draw.Draw(sample);return;
+        }
+    }
+    bool AwaitingDraw(const Key& key,Id body,unsigned generation,Id clip,Id now,bool requirePeerMiss)const{
+        std::unique_lock lock(mutex_,std::try_to_lock);if(!lock)return false;
+        for(const auto& r:rows_)if(r.key==key)
+            return r.Receiver()&&r.settledBullet&&!r.superseded&&r.body==body&&r.local.generation==generation&&
+                r.peer.symbol==clip&&r.peer.firstTick&&now>=r.peerAt&&now-r.peerAt<StunSearch::windowMs&&
+                r.playback.state==Presentation::Witness&&!r.draw.contribution.frame&&
+                (!requirePeerMiss||r.draw.peerMissFrame);
+        return false;
+    }
     template<class Update> void Present(const hits::Scope& scope,Id now,Update update){
         if(!presenting_.load())return;
         std::array<unsigned,128> slots{};unsigned count{};
@@ -133,6 +154,13 @@ public:
              if(r.playback.state==Presentation::Waiting&&(!r.peerAt||now<r.peerAt||now-r.peerAt>500)){
                  r.playback.state=Presentation::Unavailable;r.playback.exit=now;continue;
              }
+             // A positive phase of the preceding bullet is not the onset of this one.
+             if(r.settledBullet&&r.playback.state==Presentation::Waiting&&!r.priorSameClip)
+                 for(const auto& p:rows_)if(p.superseded&&p.body==r.body&&p.slot==r.slot&&p.local.generation==r.local.generation&&
+                     p.key.scope==r.key.scope&&p.key.target==r.key.target&&p.peer.symbol==r.peer.symbol&&p.playback.began&&p.playback.began<=r.at&&
+                     (!p.playback.exit||(r.at>=p.playback.exit&&r.at-p.playback.exit<=StunSearch::windowMs))){
+                     r.priorSameClip=true;break;
+                 }
              slots[count++]=i;
          }presenting_=count!=0;}
         for(unsigned n=0;n<count;++n){
@@ -217,6 +245,13 @@ public:
             out<<",\"woundLayerSearch\":\""<<r.search.Reason()<<"\",\"woundLayerFirstFrame\":"<<r.search.firstFrame
                <<",\"woundLayerFirstPhase\":"<<r.search.firstPhase<<",\"localFromLayer\":"<<r.local.fromLayer
                <<",\"witnessFromLayer\":"<<r.peer.fromLayer;
+            if(r.Receiver()&&r.settledBullet){
+                out<<",\"witnessReceivedTick\":"<<r.peerAt<<",\"ownerExitReceivedTick\":"<<r.peerEndAt
+                   <<",\"layerBeganTick\":"<<r.playback.began<<",\"submittedPhase\":"<<r.playback.submittedPhase
+                   <<",\"offeredNativeAfterPeerDraw\":"<<r.playback.offeredNative
+                   <<",\"observerDraw\":";
+                r.draw.Json(out);
+            }
             out<<",\"presentationState\":"<<static_cast<unsigned>(r.playback.state)<<",\"observerFirstFrame\":"<<r.playback.firstFrame
                <<",\"observerFirstTick\":"<<r.playback.firstTick<<",\"observerExitTick\":"<<r.playback.exit<<",\"observerPhase\":"<<r.playback.phase;
             out<<",\"firstWoundControl\":\""<<ControlName(r.playback.firstControl.kind)<<"\",\"firstWoundMove\":"<<r.playback.firstControl.move

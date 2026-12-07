@@ -21,7 +21,8 @@
 
 namespace standalone::player_draw {
 extern "C" {
-    std::atomic<Id> NR_ProgramEnd[2]{},NR_ProgramSerial[2]{},NR_CompletedProgram[2]{},NR_ProgramCaller{};
+    std::atomic<Id> NR_ProgramEnd[34]{},NR_ProgramSerial[34]{},NR_CompletedProgram[34]{},NR_ProgramCaller{};
+    std::atomic<std::uint32_t> NR_WoundPrograms{};
     EndPass NR_StockProgramEnd{};
 }
 }

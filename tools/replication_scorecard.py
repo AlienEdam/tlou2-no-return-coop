@@ -911,6 +911,16 @@ def reaction_verdict(owner, observer):
     if (witness.get("candidateSymbol"), witness.get("generation"), witness.get("onsetTick")) != (
             local["candidateSymbol"], local.get("generation"), local.get("onsetTick")):
         return None, None
+    if "observerDraw" in observer:
+        draw = observer["observerDraw"]
+        first = draw.get("firstContribution", {})
+        if first.get("contributes") is True and first.get("frame") and first.get("tick"):
+            return True, first["tick"]
+        eligible = draw.get("firstEligible", {})
+        if (eligible.get("contributes") is False and eligible.get("frame") and
+                draw.get("incomplete") is False and observer.get("presentationState") in (3, 4, 5)):
+            return False, None
+        return None, None
     if observer.get("sameEvaluatedNativeTrack"):
         t = observer.get("local", {})
         if t.get("candidateSymbol") == local["candidateSymbol"] and t.get("firstEvaluatedFrame") and t.get("firstEvaluatedTick"):
@@ -990,7 +1000,8 @@ def score_reactions(sheet, statuses, clocks, hits):
             if present:
                 interval = clocks.onset(victim[:4], a[0], a[1]["local"]["firstEvaluatedTick"], b[0], tick)
         direct = observed.get(key, {})
-        if len(direct.get(True, [])) == len(direct.get(False, [])) == 1:
+        measured_draw = any("observerDraw" in item for _, item in observer)
+        if not measured_draw and len(direct.get(True, [])) == len(direct.get(False, [])) == 1:
             a, b = direct[True][0], direct[False][0]
             verdict = observed_reaction(a[1], b[1])
             # A clicker may visibly play the witnessed layer after a different local selection.

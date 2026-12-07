@@ -1,6 +1,7 @@
 # Status
 
 The current release is recorded in [VERSION](../VERSION). The latest paired gameplay evidence is r280. Subsequent changes have offline coverage.
+The current build is recorded in [VERSION](../VERSION). The latest paired gameplay evidence is r280.
 
 ## Works in two-PC play
 
@@ -30,5 +31,5 @@ The current release is recorded in [VERSION](../VERSION). The latest paired game
 | Guest crash in the script VM | r266: the guest crashed in an encounter at `tlou-ii.exe+0x135668d` (c0000005); the host then ended the run. Cause not found yet. | A full Assault run as guest without a crash |
 | Partner backpack stays on | The observer sees the partner crouch over empty space with the pack still on their back. | Watch the partner open and close the inventory, both roles |
 | Players walk through each other | The two physical players don't block each other. | Walk into a standing partner and toward each other from both sides |
-| Gunshot wounds, blood and flinches | Seventeen matched infected hits in two archived sessions produced zero outgoing blood or injury events. The contact trace records native selections, live emitters, accepted stamps and evaluated clips. Independent blood outputs can arrive out of order. | With each shooter, record a surviving limb shot and a lethal headshot on infected and humans. Compare both views with the same contact, effect serial and reaction frame. Human comparisons require a paired enemy. |
+| Gunshot wounds, blood and flinches | P2 accepted P1’s r280 clicker stagger and closed it without a recorded frame. The observer now tracks the signed clip through its completed animation program and first visible enemy draw. A confirmed competing command can yield once inside the 125 ms receipt window. | With each shooter, compare the first contributing draw, competing writer and owner exit against both views. Include a surviving limb shot and a lethal headshot on infected and paired humans. Match blood and injuries to their own captured effect serials. |
 | Human enemies | Not replicated yet. | — |

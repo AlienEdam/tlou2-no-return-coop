@@ -50,6 +50,7 @@ EXTERN NR_ProgramEnd:QWORD
 EXTERN NR_ProgramSerial:QWORD
 EXTERN NR_CompletedProgram:QWORD
 EXTERN NR_ProgramCaller:QWORD
+EXTERN NR_WoundPrograms:DWORD
 EXTERN NR_StockProgramEnd:QWORD
 PUBLIC NR_ObserveProgramEnd
 ; R12 in the pinned retail interpreter points at the actual op-04. Accept only
@@ -62,8 +63,24 @@ NR_ObserveProgramEnd PROC FRAME
     cmp r12,QWORD PTR [NR_ProgramEnd]
     je check_caller0
     cmp r12,QWORD PTR [NR_ProgramEnd+8]
-    jne forward_only
+    jne check_wounds
     mov r10d,8
+    jmp check_caller
+check_wounds:
+    mov r11d,DWORD PTR [NR_WoundPrograms]
+    test r11d,r11d
+    jz forward_only
+    lea r9,NR_ProgramEnd
+next_wound:
+    bsf r10d,r11d
+    cmp r12,QWORD PTR [r9+r10*8+16]
+    je wound_found
+    btr r11d,r10d
+    test r11d,r11d
+    jnz next_wound
+    jmp forward_only
+wound_found:
+    lea r10,[r10*8+16]
     jmp check_caller
 check_caller0:
     xor r10d,r10d

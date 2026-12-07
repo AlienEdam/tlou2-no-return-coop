@@ -10,6 +10,7 @@
 #include "paired_phase_evidence.hpp"
 #include "enemy_stun.hpp"
 #include "clicker_wound_playback.hpp"
+#include "gunshot_draw_watch.hpp"
 #include <sstream>
 
 namespace standalone::bystander::native {
@@ -1274,14 +1275,31 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
         const auto read=WoundControl(victim,r.body,r.settledBullet&&clicker_reaction::DirectionalStun(r.peer.symbol));
         return bound()?read:changed;
     };
-    return clicker_reaction::PresentLayer(r,victim.id,now,static_cast<float>(tw_state::frames.oneWayMs.load()),game,bound,control,
+    auto play=clicker_reaction::PresentLayer(r,victim.id,now,static_cast<float>(tw_state::frames.oneWayMs.load()),game,bound,control,
         [&]{return clicker_reaction::ledger.CanStart(r.key,r.peer.symbol,r.local.generation);},
         []{return ordinary_transition::Frame();});
+    if(r.settledBullet){
+        const auto view=enemies::book.TrialView(r.key.target.spawner,r.key.target.occurrence);
+        using P=clicker_reaction::Presentation;
+        if(view.slot<gunshot_draw::watches.size()){
+            auto& slot=gunshot_draw::watches[view.slot];
+            Id ac{};
+            if((play.state==P::Witness||play.state==P::Stock)&&bound()&&mem::Read(r.body+0x1b8,ac)&&ac){
+                gunshot_draw::Arm(view.slot,{r.key,scope,r.body,victim.id,r.slot,ac,r.peer.symbol,play.began,r.local.generation},now);
+                if(!play.offeredNative&&gunshot_draw::OfferNative(r,play,now)){
+                    play.offeredNative=true;slot.nativeOpportunity.store(r.peerAt+clicker_reaction::StunSearch::windowMs);
+                }
+            }else if(slot.watch.load().key==r.key)gunshot_draw::Disarm(view.slot);
+        }
+    }
+    return play;
 }
 inline void Script(void* context,Id now,bool held){
+    gunshot_draw::Expire(now);
     const clips::Script game{mem::game,context};
     const auto scope=enemies::scopeVersion.load();const auto link=enemies::CurrentLink();
     if(scriptScope!=scope){
+        gunshot_draw::Reset();
         evidence::journal.Close();EndTail(false);EndTerminal(0,false);
         Drop(game,true);handbacks.Cancel();playback={};current.reset();ClearSource();localConflict=0;scriptScope=scope;
     }

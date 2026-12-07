@@ -51,6 +51,15 @@ Playback PresentLayer(const Row& wound,Id entity,Id now,float oneWay,const Game&
     }
     const auto clip=wound.peer.symbol;
     const auto phase=game.CurrentPhase(entity,clip);
+    if(wound.settledBullet&&play.state==P::Waiting){
+        if(!wound.peer.firstFrame&&wound.peer.firstTick)return stop(P::Unavailable);
+        const auto first=wound.at&&wound.at<wound.peerAt?wound.at:wound.peerAt;
+        if(!first||now<first||now-first>StunSearch::windowMs)return stop(P::Unavailable);
+        if(wound.priorSameClip&&!play.sawClear){
+            if(!phase||*phase!=0.f)return wound.peer.endTick?stop(P::Ended):play;
+            play.sawClear=true;
+        }
+    }
     // An evaluated stock layer can coexist with an occupied action. Observing it never writes that action.
     if(wound.settledBullet&&(play.state==P::Waiting||play.state==P::Stock)&&
        phase&&std::isfinite(*phase)&&*phase>0.f&&*phase<=1.f){
@@ -68,6 +77,11 @@ Playback PresentLayer(const Row& wound,Id entity,Id now,float oneWay,const Game&
         if(!play.firstTick){play.firstTick=now;play.firstFrame=frame();}
         play.phase=*phase;
     }
+    // The accepted layer can be picked up by the animation worker after the
+    // script receives END. Keep only that already-owned submission, inside the
+    // original receipt window. Occupation and generation checks above still win.
+    if(wound.settledBullet&&play.state==P::Witness&&(wound.peer.endTick||(play.firstTick&&(!phase||*phase==0.f)))&&!wound.draw.contribution.frame&&
+       now>=wound.peerAt&&now-wound.peerAt<StunSearch::windowMs)return play;
     if(wound.peer.endTick||(play.firstTick&&phase&&*phase>=1.f)){
         if(play.state==P::Witness&&phase&&*phase<1.f&&allowed())game.Fade(entity,clip,.15f);
         return stop(P::Ended);
@@ -87,7 +101,7 @@ Playback PresentLayer(const Row& wound,Id entity,Id now,float oneWay,const Game&
             play.lastControl={Control::Superseded};denied=true;return false;
         });
         if(!started)return denied?blocked():stop(P::Unavailable);
-        play.state=P::Witness;play.began=now;play.startedOnSolo=play.lastControl.kind==Control::Solo;
+        play.state=P::Witness;play.began=now;play.submittedPhase=at;play.startedOnSolo=play.lastControl.kind==Control::Solo;
     }else if((play.firstTick&&(!phase||*phase==0.f))||(play.began&&now-play.began>30000))return stop(P::Ended);
     return play;
 }

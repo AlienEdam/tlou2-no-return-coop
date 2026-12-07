@@ -434,11 +434,13 @@ inline void PlaceTerminalEnemy(mem::Handle job,Id now){
     }
     if(same())victim_root::Replace(buffers,corrected,original,ea::worldJoint);
 }
+#include "gunshot_draw_native.inl"
 inline void AfterJob(void* data){
     const auto now=GetTickCount64();
     PlaceTerminalEnemy(Job(data),now);
     if(bystander::evidence::journal.Wants(1))AfterPairPass(1,mem::Resolve(Job(data)),now);
     const auto postJob=Job(data);TraceWindowPost(1,0,postJob,now);ObserveOrdinary(postJob);
+    if(gunshot_draw::activeMask.load(std::memory_order_relaxed))wound_draw::Post(postJob,now);
     if(!enemy_animation::host&&enemies::worldActive&&enemies::waveOrders.WantsDraw()){
         const auto link=enemies::channel.Raw();const auto actor=mem::Resolve(postJob);
         enemy_animation::Map map{};unsigned index{};Id id{},model{},rig{};
@@ -590,6 +592,8 @@ template<class Hook> bool Prepare(std::uintptr_t base,bool practice,Hook hook){
     for(const auto& pin:Pins)if(!tw_player_inputs::detail::Matches(base,pin))return false;
     if(!practice){
         player_draw::NR_ProgramCaller.store(base+0x169b189);
+        gunshot_draw::inspectCommands.store(&wound_draw::Inspect);
+        enemy_animation::preserveWoundCore=&wound_draw::PreserveCore;
         if(!hook(0x218b310,&player_draw::NR_ObserveProgramEnd,player_draw::NR_StockProgramEnd))return false;
     }
     if(!hook(0xd6eac0,&Visible,stockSetVisible)||

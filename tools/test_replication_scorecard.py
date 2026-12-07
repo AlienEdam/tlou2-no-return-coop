@@ -185,6 +185,15 @@ class ScorecardTests(unittest.TestCase):
         self.assertFalse(sc.delay_verdict((151,25)))
         self.assertIsNone(sc.delay_verdict((120,15)))
         self.assertIsNone(sc.delay_verdict(None))
+        # A script-phase read is weaker than the resolved output of the animation job.
+        draw = {"firstEligible": {"frame": 8, "contributes": False}, "incomplete": False}
+        observer.update(observerDraw=draw, observerFirstFrame=9, observerFirstTick=88,
+                        sameEvaluatedNativeTrack=True, local=witness)
+        self.assertEqual(sc.reaction_verdict(owner, observer), (False, None))
+        draw["incomplete"] = True
+        self.assertEqual(sc.reaction_verdict(owner, observer), (None, None))
+        draw["firstContribution"] = {"frame": 10, "tick": 107, "contributes": True}
+        self.assertEqual(sc.reaction_verdict(owner, observer), (True, 107))
 
     def test_host_debit_zero_double_once_and_absent_receipt(self):
         h, g = status(True), status(False)

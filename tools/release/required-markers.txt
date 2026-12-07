@@ -355,3 +355,4 @@ PASS r284 five retail ready events, empty Holdout countdown, reinforcements, vic
 PASS r288 signed swing contact relocation, native predecessor, original deadlines and single sibling starts
 PASS r288 infected swing search arguments, both prepared roles, stock refusal and absent selection
 PASS r288 signed infected post-pose entry and release on both seats, first eligible draw retained
+PASS r286 scoped gunshot reaches a completed observer draw after early END, both roles and occupied controls
