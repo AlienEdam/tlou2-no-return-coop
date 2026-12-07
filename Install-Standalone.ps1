@@ -368,12 +368,12 @@ try{
     if($manifest.r46PluginSha256 -cmatch '^[0-9a-f]{64}$'){
         $previousBuilds[[string]$manifest.r46PluginSha256]='r46'
     }
+    $loaders=@($manifest.loaderSha256,$manifest.installedUpgrade.pc1Loader,$manifest.installedUpgrade.pc2Loader,$manifest.installedUpgrade.pc3Loader)
     if(!$ExpectedPluginSha256 -and [IO.File]::Exists($active)){
         $loaderPath=Join-Path $game 'winmm.dll'
         if([IO.File]::Exists($loaderPath)){
             $loaderHash=FileHash $loaderPath
             $activeSha=FileHash $active
-            $loaders=@($manifest.loaderSha256,$manifest.installedUpgrade.pc1Loader,$manifest.installedUpgrade.pc2Loader,$manifest.installedUpgrade.pc3Loader)
             if($loaders -ccontains $loaderHash -and ($activeSha -ceq $manifest.pluginSha256 -or $previousBuilds.ContainsKey($activeSha))){
                 $ExpectedPluginSha256=$activeSha
             }
@@ -382,6 +382,8 @@ try{
     if($ExpectedPluginSha256){
         if(!(Test-Path -LiteralPath $active -PathType Leaf) -or (FileHash $active) -ne $ExpectedPluginSha256){throw 'The selected standalone build changed. Conditional upgrade skipped.'}
     }
+    $keepKnownSupportFiles=![IO.File]::Exists($active) -or ($ExpectedPluginSha256 -and
+        ($ExpectedPluginSha256 -ceq $manifest.pluginSha256 -or $previousBuilds.ContainsKey($ExpectedPluginSha256)))
     foreach($item in $files){
         $source=Join-Path $PSScriptRoot $item.Source
         if((FileHash $source) -ne $item.Hash){throw ("Package hash mismatch for "+$item.Name)}
@@ -389,11 +391,9 @@ try{
         if(Test-Path -LiteralPath $dest){
             if($item.Defaults -and [IO.File]::Exists($dest)){continue}
             $existing=FileHash $dest
-            if($item.Name -eq 'NoReturnFreezeCapture-r206.exe' -and $ExpectedPluginSha256 -and
-               ($ExpectedPluginSha256 -ceq $manifest.pluginSha256 -or $previousBuilds.ContainsKey($ExpectedPluginSha256)) -and
+            if($keepKnownSupportFiles -and $item.Name -eq 'NoReturnFreezeCapture-r206.exe' -and
                $manifest.installedUpgrade.compatibleFreezeHelpers -ccontains $existing){continue}
-            if($item.Name -eq 'winmm.dll' -and @($manifest.loaderSha256,$manifest.installedUpgrade.pc1Loader,$manifest.installedUpgrade.pc2Loader,$manifest.installedUpgrade.pc3Loader) -ccontains $existing -and
-               $ExpectedPluginSha256 -and ($ExpectedPluginSha256 -ceq $manifest.pluginSha256 -or $previousBuilds.ContainsKey($ExpectedPluginSha256))){continue}
+            if($keepKnownSupportFiles -and $item.Name -eq 'winmm.dll' -and $loaders -ccontains $existing){continue}
             if($existing -ne $item.Hash){
                 if($item.Name -ne 'NoReturnStandalone.asi' -or !$previousBuilds.ContainsKey($existing)){throw ("Another file already occupies "+$dest+". Select a clean test profile.")}
                 $upgrade=@{Source=$source;Dest=$dest;Hash=$item.Hash;Previous=$existing}
