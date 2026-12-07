@@ -9,6 +9,13 @@ inline constexpr pin_match::Pin ArgumentsAndCall{
     "animation begin passes seven blend arguments",0xe2e57c,23,0x55ab8f315c868fe5ULL};
 inline bool Verify(std::uintptr_t base){return pin_match::Matches(base,ArgumentsAndCall);}
 }
+namespace gunshot {
+inline constexpr std::uintptr_t NpcWoundReturn=0x497e80, MaterialReturn=0x11a8391;
+inline constexpr pin_match::Pin NpcWound{
+    "NPC firearm injury selection and stock result",0x497e60,0x46,0xbdf388422c56a47cULL};
+inline constexpr pin_match::Pin Material{
+    "alternate pellet material query",0x11a8362,0x2f,0xc96bd8bba4899802ULL};
+}
 namespace player_collision {
 inline constexpr std::uintptr_t DoMove=0x1d2f060, Center=0x1d35440;
 // The same hidden-result ABI at each call: controller, out, origin, final

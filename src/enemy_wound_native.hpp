@@ -108,8 +108,10 @@ inline bool MatchingReplayComponent(Ptr component,Ptr victim){
 inline bool MirroredFirearm(bool negotiated,Ptr component,Ptr victim,ident::Body source,ident::Body remote){
     return negotiated&&source&&source==remote&&MatchingReplayComponent(component,victim);
 }
-inline Ptr __fastcall SelectHook(Ptr out,Ptr hit,Ptr actor){
-    const auto caller=reinterpret_cast<Ptr>(_ReturnAddress());
+inline bool AttackSelector(Ptr caller){
+    return caller==FromAttack||caller==retail::gunshot::NpcWoundReturn;
+}
+inline Ptr SelectFrom(Ptr out,Ptr hit,Ptr actor,Ptr caller){
     const auto* frame=gunshot_trace::active.Get();
     Id trace=frame&&frame->victim==actor&&frame->event==hit?frame->token:0;
     const auto unowned=[&](const char* reason){
@@ -134,7 +136,7 @@ inline Ptr __fastcall SelectHook(Ptr out,Ptr hit,Ptr actor){
                 UINT32_MAX,ctx.link.host,gunshot_trace::Source::Selector});
         }
     }
-    if(caller!=image+FromAttack)return unowned("injury selector caller rejected");
+    if(!AttackSelector(caller-image))return unowned("injury selector caller rejected");
     ++candidates;
     const bool injury=enemy_wounds::PeerCapable(enemy_wounds::Feature::Injury,now);
     if(!injury&&!enemy_wounds::PeerCapable(enemy_wounds::Feature::Blood,now)){
@@ -157,6 +159,9 @@ inline Ptr __fastcall SelectHook(Ptr out,Ptr hit,Ptr actor){
     Scope ownerScope(observing,injury||trace?&shot:nullptr);
     enemy_wound_surface::OwnerScope blood(shooter,actor,weapon,false,trace);
     return selectOriginal(out,hit,actor);
+}
+inline Ptr __fastcall SelectHook(Ptr out,Ptr hit,Ptr actor){
+    return SelectFrom(out,hit,actor,reinterpret_cast<Ptr>(_ReturnAddress()));
 }
 inline bool __fastcall DescribeHook(Id name,Ptr previous,Ptr asset,Ptr region,Ptr targets,std::uint8_t first,std::uint8_t second){
     const bool ok=describeOriginal(name,previous,asset,region,targets,first,second);

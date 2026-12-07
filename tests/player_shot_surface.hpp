@@ -32,8 +32,11 @@ inline void Run(){
     bad=e;bad.surface.lanes[0]=100;Require(!a::ValidFields(bad),"invalid homogeneous input");
     bad=e;bad.style=64;Require(!a::ValidFields(bad),"impossible class");
     bad=e;bad.kind=s::Kind::Trail;bad.target=1;Require(!s::Valid(bad),"surface data cannot hitchhike on another message");
-    Require(a::Static({}, {},0,false)&&!a::Static({0,8,0},{},0,false)&&!a::Static({},{0x100,0,0},0,false)&&
-            !a::Static({},{},2,false)&&!a::Static({},{},0,true),"stale handles, dynamic victims, parents, and suppression cannot enter static playback");
+    const a::NativeHandle shooter{0x10000,7};
+    Require(a::Static(shooter,{},{},0,false)&&a::Static(shooter,{},shooter,0,false)&&
+            !a::Static(shooter,{0,8,0},{},0,false)&&!a::Static(shooter,{},{0x100,0,0},0,false)&&
+            !a::Static(shooter,{},{shooter.entry,8},0,false)&&!a::Static(shooter,shooter,{},0,false)&&
+            !a::Static(shooter,{},{},2,false)&&!a::Static(shooter,{},{},0,true),"static world fallback and attached, stale, parented and suppressed controls");
     const s::BodyPair pair{{0x189000,0x112,23},{0x190000,0x35a,37}};
     auto replay=a::Rebuild(e,pair.remote);
     Require(replay.hit.shooter.entry==pair.remote.entry&&replay.hit.shooter.generation==pair.remote.generation&&

@@ -5,7 +5,7 @@
 
 namespace standalone::clicker_reaction {
 using Packet=std::array<std::uint8_t,176>;
-inline bool IsWire(std::span<const std::uint8_t> w){return w.size()>=4&&w[0]=='N'&&(w[1]=='G'||w[1]=='H')&&w[2]=='R'&&(w[3]>='1'&&w[3]<='3');}
+inline bool IsWire(std::span<const std::uint8_t> w){return w.size()==Packet{}.size()&&w[0]=='N'&&(w[1]=='G'||w[1]=='H')&&w[2]=='R'&&(w[3]>='1'&&w[3]<='3');}
 inline bool HostWire(std::span<const std::uint8_t> w){return IsWire(w)&&w[1]=='H';}
 inline Packet Encode(const encounter_join::Digest& key,const Key& k,const Witness& r){
     Packet w{'N','G','R','1'};if(k.hostOrigin)w[1]='H';size_t pos=4;

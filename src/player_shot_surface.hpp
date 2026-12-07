@@ -5,6 +5,7 @@
 #include "player_shot_surface_fields.hpp"
 #include "player_shot_surface_outputs.hpp"
 #include "tw_player_inputs.hpp"
+#include "retail_pins.hpp"
 #include <cstddef>
 #include <intrin.h>
 
@@ -16,7 +17,7 @@ using Ptr=std::uintptr_t;
 using Pin=tw_player_inputs::detail::Pin;
 using Result=shot::Presentation;
 inline constexpr Ptr Core=0x11a7d00,Prepare=0x11a27c0,Resolved=0x11a4a40;
-inline constexpr Ptr BulletReturn=0x1155d97,SurfaceReturn=0x11a826b,QueryReturn=0x11a49d0;
+inline constexpr Ptr SurfaceReturn=0x11a826b,QueryReturn=0x11a49d0;
 inline constexpr std::array Pins{
     Pin{"ordinary bullet per-pellet collision dispatch",0x1155d0e,0x89,0x182ccdac4bdab026ULL},
     Pin{"validated original shooter and weapon",Core,0xd0,0x907412c25ede65e4ULL},
@@ -40,7 +41,8 @@ inline constexpr std::array Pins{
     Pin{"actual decal frame parent check",0x133e2e0,0x18,0x3fc3c1effe818ff1ULL}
 };
 inline bool Verify(Ptr base){
-    return base&&std::all_of(Pins.begin(),Pins.end(),[base](const Pin& p){return tw_player_inputs::detail::Matches(base,p);});
+    return pin_match::Matches(base,retail::gunshot::Material)&&
+        std::all_of(Pins.begin(),Pins.end(),[base](const Pin& p){return tw_player_inputs::detail::Matches(base,p);});
 }
 using CoreFn=void(__fastcall*)(Ptr,const Quad*,const Quad*,const Id*,Id,Ptr);
 using PrepareFn=void(__fastcall*)(Ptr,Id,Id,int,const Quad*,bool);
@@ -63,8 +65,11 @@ struct alignas(16) NativeHit {
 static_assert(offsetof(NativeHit,parent)==0x30&&offsetof(NativeHit,basis)==0x80&&offsetof(NativeHit,weapon)==0xb0&&
               offsetof(NativeHit,travel)==0x90&&offsetof(NativeHit,point)==0xa0&&offsetof(NativeHit,effectClass)==0xc0&&
               offsetof(NativeHit,suppress)==0xc4&&sizeof(NativeHit)==0xd0);
-inline bool Static(NativeHandle victim,NativeHandle target,Id parent,bool suppressed){
-    return !victim.entry&&!victim.generation&&!target.entry&&!target.generation&&!parent&&!suppressed;
+inline bool Static(NativeHandle shooter,NativeHandle victim,NativeHandle target,Id parent,bool suppressed){
+    // Stock copies the shooter into the secondary attribution handle for a world hit.
+    const bool worldTarget=(!target.entry&&!target.generation)||
+        (target.entry==shooter.entry&&target.generation==shooter.generation);
+    return shooter.entry&&shooter.generation&&!victim.entry&&!victim.generation&&worldTarget&&!parent&&!suppressed;
 }
 struct Source {
     shot::Context ctx{};
@@ -108,46 +113,47 @@ public:
     }
 };
 inline Queries pending;
-inline thread_local const Source* activePellet{};
-inline bool Blank(Ptr at,NativeHandle& h){return id::Read(at,h)&&!h.entry&&!h.generation;}
+inline enemy_wound_fiber::Slot<const Source> activePellet;
 inline Source LocalSource(Ptr handle,Id weapon,Id now){
     Source q;
     if(!Firearm(weapon)||!shot::channel.Enabled())return q;
     q.ctx=shot::channel.Current(now);q.pair=shot::channel.Bodies(now);
-    if(!q.ctx.Fresh(now)||!q.pair||id::Handle(handle)!=q.pair.local)return {};
+    if(!q.ctx.Fresh(now)||!q.pair||enemy_wound_actor::ResolveHandle(handle)!=q.pair.local)return {};
     q.weapon=weapon;q.at=now;return q;
 }
 inline void __fastcall CoreHook(Ptr source,const Quad* point,const Quad* normal,const Id* flags,Id parent,Ptr frame){
     const auto saved=GetLastError();
     Source q;
-    const auto site=reinterpret_cast<Ptr>(_ReturnAddress());
-    if(site==image+BulletReturn&&!parent&&shot::channel.Enabled()){
+    if(!parent&&shot::channel.Enabled()){
         Id w{},bits{};
         if(id::Read(source+0xb0,w)&&id::Read(reinterpret_cast<Ptr>(flags),bits)&&!(bits&0x4000u)){
             q=LocalSource(source,w,GetTickCount64());
             if(!q||!id::Read(reinterpret_cast<Ptr>(point),q.point))q={};
         }
     }
-    auto* previous=activePellet;activePellet=q?&q:nullptr;
+    auto* previous=activePellet.Set(q?&q:nullptr);
     if(q)++ownerRays;
     SetLastError(saved);
     __try{core(source,point,normal,flags,parent,frame);}
-    __finally{activePellet=previous;}
+    __finally{activePellet.Set(previous);}
 }
-inline void __fastcall PrepareHook(Ptr params,Id effect,Id gun,int kind,const Quad* normal,bool suppress){
-    const auto saved=GetLastError();
-    if(activePellet&&reinterpret_cast<Ptr>(_ReturnAddress())==image+SurfaceReturn&&gun==activePellet->weapon&&
-       kind>=0&&kind<=63&&!suppress){
-        Source sample=*activePellet;
-        NativeHandle victim{},target{};Id parent{};Quad point{};
-        const auto now=GetTickCount64();
-        if(id::Handle(params+0x58)==sample.pair.local&&Blank(params+0x48,victim)&&Blank(params+0x68,target)&&
-           id::Read(params+0x78,parent)&&!parent&&id::Read(params+0x10,point)&&point==sample.point&&
+inline void TrackQuery(Ptr caller,Ptr params,Id gun,int kind,bool suppress,Id now){
+    const auto* pellet=activePellet.Get();
+    if(pellet&&(caller==SurfaceReturn||caller==retail::gunshot::MaterialReturn)&&gun==pellet->weapon&&kind>=0&&kind<=63){
+        Source sample=*pellet;
+        NativeHandle shooter{},victim{},target{};Id parent{};Quad point{};
+        if(id::Read(params+0x58,shooter)&&id::Read(params+0x48,victim)&&id::Read(params+0x68,target)&&
+           id::Read(params+0x78,parent)&&Static(shooter,victim,target,parent,suppress)&&
+           enemy_wound_actor::ResolveHandle(params+0x58)==sample.pair.local&&id::Read(params+0x10,point)&&point==sample.point&&
            id::Read(params+0x30,sample.travel)&&Current(sample,now)){
             sample.effectClass=kind;
             if(pending.Add(sample))++ownerQueries;else ++overflow;
         }
     }
+}
+inline void __fastcall PrepareHook(Ptr params,Id effect,Id gun,int kind,const Quad* normal,bool suppress){
+    const auto saved=GetLastError();
+    TrackQuery(reinterpret_cast<Ptr>(_ReturnAddress())-image,params,gun,kind,suppress,GetTickCount64());
     SetLastError(saved);prepare(params,effect,gun,kind,normal,suppress);
 }
 inline shot::Vec XYZ(const Quad& v){return {v[0],v[1],v[2]};}
@@ -174,7 +180,7 @@ inline bool Capture(Ptr params,Id material,bool noMesh,Id mesh,const Quad* point
     std::array<std::byte,0xc5> meaningful{};
     if(!id::Read(params,meaningful))return false;
     std::memcpy(&h,meaningful.data(),meaningful.size());
-    if(!Static(h.victim,h.target,h.parent,h.suppress)||h.effectClass<0||h.effectClass>63)return false;
+    if(!Static(h.shooter,h.victim,h.target,h.parent,h.suppress)||h.effectClass<0||h.effectClass>63)return false;
     auto q=LocalSource(params,h.weapon,now);if(!q)return false;
     q.point=h.point;q.travel=h.travel;q.effectClass=h.effectClass;
     if(!pending.Take(q,now,delivered))return false;

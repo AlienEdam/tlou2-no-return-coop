@@ -183,7 +183,8 @@ inline void Boundaries(){
     access={Control::PhysicalPair,11316190009178110787ULL};step(second,1064);
     Check(result.state==Presentation::Yielded&&!game.fades,"a live physical grab preempts the grace period without a write");
     auto stale=second;++stale.serial;owner.endTick=0;
-    book->Wound(stale,false,11,19,55,{},0,1100,true);book->Settled(stale,true);book->Peer(stale,owner,1300);step(stale,1300);
+    book->Wound(stale,false,11,19,55,{},0,1100,true);book->Settled(stale,true);
+    book->Peer(stale,owner,1100+reaction::WitnessLifeMs+1);step(stale,1100+reaction::WitnessLifeMs+1);
     Check(result.state==Presentation::Unavailable&&game.starts==2,"a late witness cannot start on an old wound");
     auto blood=stale;++blood.serial;book->Wound(blood,false,11,19,55,{},0,1400,true);book->Settled(blood,true);
     step(blood,1416);Check(game.starts==2&&!game.fades,"a blood-only contact has no reaction or movement write");

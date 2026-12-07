@@ -76,7 +76,7 @@ inline Response Material(Ptr base,const Fields& f,Id& surfaceClass){
     }__except(NR_FREEZE_FILTER(130, EXCEPTION_EXECUTE_HANDLER)){return {};}
 }
 inline bool Approved(Ptr base,const Fields& f,Ptr* authored=nullptr){
-    const bool stock=b::Known(f.group);
+    const bool stock=b::Known(f.kind,f.group);
     if(!f.material)return stock;
     Id surfaceClass{};const auto result=Material(base,f,surfaceClass);
     if(!result.fx)return stock;
@@ -218,7 +218,7 @@ inline Particle* __fastcall SpawnHook(Ptr manager,Particle* out,const Frame* fra
     const auto saved=GetLastError();
     if(stamping.Get()){SetLastError(saved);return direct();}
     Fields f{};f.kind=Kind::Spray;
-    if(!group||(!b::Known(group)&&!active->material)){
+    if(!group||(!b::Known(Kind::Spray,group)&&!active->material)){
         gunshot_trace::journal.Note(active->trace,"particle group without blood provenance",group);
         SetLastError(saved);return direct();
     }

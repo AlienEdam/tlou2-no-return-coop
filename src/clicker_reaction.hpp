@@ -13,6 +13,7 @@
 
 namespace standalone::clicker_reaction {
 using Id=std::uint64_t;
+inline constexpr Id WitnessLifeMs=500;
 inline bool Bullet(hits::Cause cause){return cause==hits::Cause::Bullet||cause==hits::Cause::MeasuredBullet;}
 inline bool Eligible(Id spawner,bool survivingBullet){return survivingBullet||infected_archetype::Clicker(spawner);}
 struct Sample {
@@ -151,7 +152,7 @@ public:
         {std::lock_guard lock(mutex_);for(unsigned i=0;i<rows_.size();++i){
              auto& r=rows_[i];if(!r.Receiver()||!r.settled||(!r.settledBullet&&r.peer.firearmWitness)||!r.body||!r.peer.firstTick||r.key.scope!=scope||
                  r.playback.state>=Presentation::Ended)continue;
-             if(r.playback.state==Presentation::Waiting&&(!r.peerAt||now<r.peerAt||now-r.peerAt>500)){
+             if(r.playback.state==Presentation::Waiting&&(!r.peerAt||now<r.peerAt||now-r.peerAt>WitnessLifeMs)){
                  r.playback.state=Presentation::Unavailable;r.playback.exit=now;continue;
              }
              // A positive phase of the preceding bullet is not the onset of this one.

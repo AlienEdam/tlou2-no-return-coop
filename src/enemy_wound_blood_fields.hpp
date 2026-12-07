@@ -40,6 +40,12 @@ inline constexpr std::array Groups{
     Sid("blood-splats-glass"),Sid("blood-splats-kill-field"),Sid("blood-splat-particle-projection")
 };
 inline bool Known(Id group){return std::find(Groups.begin(),Groups.end(),group)!=Groups.end();}
+inline bool Known(Kind kind,Id group){
+    if(kind==Kind::Spray&&(group==Sid("dcl-gore-drip-spawner")||group==Sid("blood-dismember-limbs")||
+       group==Sid("blood-dismember-limbs-shambler-uparm")||group==Sid("blood-dismember-limbs-shambler-lowarm")))return true;
+    if(kind==Kind::WorldDecal&&(group==Sid("dcl-blood-splatters")||group==Sid("dcl-blood-smear")))return true;
+    return Known(group);
+}
 // A CPU decal pool groups stamps by the 64-bit key in the struck collision resource.
 // Only non-address identifiers cross seats. Retail compares this key and never dereferences it.
 inline bool ResourceKey(Id key){return (key>>48)!=0&&(key>>48)!=0xffff;}
@@ -63,7 +69,7 @@ inline bool Rotation(const Quad& q){
     return norm>.98f&&norm<1.02f;
 }
 inline bool Valid(const Fields& e){
-    if((e.kind!=Kind::Spray&&e.kind!=Kind::WorldDecal)||!e.group||(!Known(e.group)&&!e.material)||
+    if((e.kind!=Kind::Spray&&e.kind!=Kind::WorldDecal)||!e.group||(!Known(e.kind,e.group)&&!e.material)||
        e.effectClass>63||e.noMesh>1||e.hasParams>1||e.hasFace>1||(!e.material&&(e.effectClass||e.noMesh))||
        !Rotation(e.rotation)||!Bounded(e.point,e.kind==Kind::Spray?10.f:100000.f)||std::abs(e.point[3])>2.f||
        !std::isfinite(e.amount)||std::abs(e.amount)>16.f)return false;

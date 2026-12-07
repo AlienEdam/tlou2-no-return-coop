@@ -49,7 +49,7 @@ inline void Exchange(bool victimHost,g::Variant variant,g::Family family=g::Fami
     const auto take=[&](g::Channel& from,const nr_enemy::Link& link,Id now){
         Packet packet;
         from.SendFrames(link,1,now,sign,[&](g::Bytes b){packet.assign(b.begin(),b.end());});
-        Check(!packet.empty(),"rescue packet sent");return packet;
+        Check(g::Marker(packet)&&!standalone::hits::IsWire(packet),"signed rescue bypasses the ordinary wound receiver");return packet;
     };
     sender.Publish(1,1000,{grab,0},Step::Offer);
     auto offer=take(sender,own,1001);

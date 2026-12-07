@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "tw_player_inputs.hpp"
+#include "retail_pins.hpp"
 namespace standalone::enemy_wound_native {
 using Pin=tw_player_inputs::detail::Pin;
 inline constexpr std::array Pins{
@@ -28,6 +29,7 @@ inline constexpr std::array Pins{
     Pin{"bound actor frame to world orientation and offset",0x133db30,0x112,0xa7fb8a0de78cd044ULL},
 };
 inline bool Verify(std::uintptr_t base){
-    return base&&std::all_of(Pins.begin(),Pins.end(),[base](const Pin& p){return tw_player_inputs::detail::Matches(base,p);});
+    return pin_match::Matches(base,retail::gunshot::NpcWound)&&
+        std::all_of(Pins.begin(),Pins.end(),[base](const Pin& p){return tw_player_inputs::detail::Matches(base,p);});
 }
 }

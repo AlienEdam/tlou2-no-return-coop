@@ -53,8 +53,8 @@ Playback PresentLayer(const Row& wound,Id entity,Id now,float oneWay,const Game&
     const auto phase=game.CurrentPhase(entity,clip);
     if(wound.settledBullet&&play.state==P::Waiting){
         if(!wound.peer.firstFrame&&wound.peer.firstTick)return stop(P::Unavailable);
-        const auto first=wound.at&&wound.at<wound.peerAt?wound.at:wound.peerAt;
-        if(!first||now<first||now-first>StunSearch::windowMs)return stop(P::Unavailable);
+        if(!wound.peerAt||now<wound.peerAt||now-wound.peerAt>StunSearch::windowMs||
+           (wound.at&&(now<wound.at||now-wound.at>WitnessLifeMs)))return stop(P::Unavailable);
         if(wound.priorSameClip&&!play.sawClear){
             if(!phase||*phase!=0.f)return wound.peer.endTick?stop(P::Ended):play;
             play.sawClear=true;
@@ -95,8 +95,15 @@ Playback PresentLayer(const Row& wound,Id entity,Id now,float oneWay,const Game&
         const float seconds=game.Seconds(entity,clip);
         if(!(seconds>.2f&&seconds<30.f))return play;
         if(!wound.peerAt||now<wound.peerAt)return stop(P::Unavailable);
-        const float age=(static_cast<float>(now-wound.peerAt)+std::clamp(oneWay,0.f,250.f))/1000.f;
-        const float at=wound.peer.firstPhase+age/seconds;
+        float ageMs=static_cast<float>(now-wound.peerAt)+std::clamp(oneWay,0.f,250.f);
+        if(wound.settledBullet&&wound.at&&wound.peer.firstTick>=wound.peer.onset){
+            // The local debit can precede a retransmitted evaluation. Compare elapsed
+            // intervals on each seat without subtracting one PC's ticks from the other's.
+            const auto sinceHit=now-wound.at;
+            const auto toEvaluation=wound.peer.firstTick-wound.peer.onset;
+            if(sinceHit>toEvaluation)ageMs=(std::max)(ageMs,static_cast<float>(sinceHit-toEvaluation));
+        }
+        const float at=wound.peer.firstPhase+ageMs/(1000.f*seconds);
         if(!std::isfinite(at)||at>=1.f)return stop(P::Unavailable);
         bool denied=false;
         const bool started=game.PlayLayer(entity,clip,nullptr,at,.10f,[&]{

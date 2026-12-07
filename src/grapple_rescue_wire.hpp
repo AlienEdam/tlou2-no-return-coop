@@ -4,7 +4,12 @@
 namespace standalone::grapple_rescue {
 using Bytes=std::span<const std::uint8_t>;
 inline constexpr unsigned HeaderBytes=86,DrawBytes=40,MacBytes=32;
-inline bool Marker(Bytes b){return b.size()>=4&&b[0]=='N'&&b[1]=='G'&&b[2]=='R'&&b[3]=='1';}
+inline bool RescueBody(Bytes b){
+    return (b.size()==HeaderBytes||b.size()==HeaderBytes+3*DrawBytes)&&
+        b[0]=='N'&&b[1]=='G'&&b[2]=='R'&&b[3]=='1';
+}
+// The legacy guest hit reaction shares this tag. Both dispatchers see signed packets.
+inline bool Marker(Bytes b){return b.size()>=MacBytes&&RescueBody(b.first(b.size()-MacBytes));}
 inline auto Encode(const nr_enemy::Link& link,const Message& m,unsigned age){
     nr_enemy::pose::Out out;
     const auto& g=m.id.grab;
@@ -22,7 +27,7 @@ inline auto Encode(const nr_enemy::Link& link,const Message& m,unsigned age){
     return out.bytes;
 }
 inline bool Decode(Bytes bytes,const nr_enemy::Link& link,Message& m){
-    if(!Marker(bytes))return false;
+    if(!RescueBody(bytes))return false;
     nr_enemy::pose::In in{bytes};in.Get(4);m.step=static_cast<Step>(in.Get(1));
     if(in.Get(1)!=static_cast<unsigned>(!link.host))return false;
     auto& g=m.id.grab;const auto index=in.Get(1);
