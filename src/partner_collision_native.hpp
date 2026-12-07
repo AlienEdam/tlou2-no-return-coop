@@ -108,20 +108,20 @@ static_assert(RouteNames.size()==physics::Calls.size());
 inline std::array<std::array<std::atomic<Id>,ReasonNames.size()>,RouteNames.size()> decisions{};
 inline Vec XYZ(const Point& p){return {p[0],p[1],p[2]};}
 
-// DoMove starts at the controller center, which includes a rotated, stance-specific
-// offset. Signed movement locators are feet. Preserve any offset of this sub-step
-// from the current center (free movement can supply an already advanced origin).
+// Ordinary ground, melee, free and slide moves start at the controller center.
+// Stock point-to-point animation starts at the supplied world foot position.
 inline Reason SweepOrigin(Route route,const Point& origin,const native_join::Body& root,const Point& offset,Vec& feet){
     const auto& p=root.v;
-    const auto rotated=player_math::Rotate({p[4],p[5],p[6],p[7]},offset);
-    feet=Sub(XYZ(origin),XYZ(rotated));
-    if(!Finite(feet))return Reason::InvalidMove;
+    feet=XYZ(origin);
     if(route==Route::PointToPoint||route==Route::NoGround){
         const auto d=Sub(feet,{p[0],p[1],p[2]});
         // A query starting elsewhere in the level is a placement probe.
         if(Dot(d,d)>.5*.5||std::abs(d.y)>1.)return Reason::Probe;
+    }else{
+        const auto rotated=player_math::Rotate({p[4],p[5],p[6],p[7]},offset);
+        feet=Sub(feet,XYZ(rotated));
     }
-    return Reason::Ready;
+    return Finite(feet)?Reason::Ready:Reason::InvalidMove;
 }
 inline Reason Correct(Route route,std::uintptr_t controller,const Point* from,const Point* input,Point& output){
     const auto availability=available.load(std::memory_order_acquire);

@@ -16,6 +16,9 @@ inline constexpr pin_match::Pin Pins[]{
     {"ground slide world sweep",0x1d3bb42,0x2b,0x93539ad1a88c58b5ULL},
     {"point-to-point world sweep",0x1d3b77d,0x2d,0x435992f8deec06cdULL},
     {"ungrounded point-to-point world sweep",0x1d3b9c3,0x29,0x0824cfacf2add1bfULL},
+    {"animation selects point-to-point from the player world root",0xa9ad79,0x72,0xd5cd0fc106d04fddULL},
+    {"point-to-point subtracts its supplied start",0x1d3b724,0x12,0x3cbf82cc69f0953fULL},
+    {"ungrounded point-to-point subtracts its supplied start",0x1d3b976,0x14,0x46ed040c18d427d4ULL},
     {"controller world center and rotated offset",Center,0xf3,0xe9b7d210f354c048ULL},
     {"world move input and collision filter",0x1d2f0d5,0x24,0xc3c91feffc0f1dafULL},
     {"world move result and returned destination",0x1d301dc,0x3e,0x7eb71eabb3f3db70ULL}

@@ -112,7 +112,10 @@ inline void Seat(bool host){
     const auto move=[&](Route route,Point delta,Why expected){
         Point output{};const auto before=world.calls;const auto index=static_cast<unsigned>(route);
         const auto& counter=n::decisions[index][static_cast<unsigned>(expected)];const auto count=counter.load();
-        Need(n::Moves[index](ctrl,&output,&origin,&delta,&world,true,false)==&output&&world.calls==before+1,
+        Point start=origin;
+        if(route==Route::PointToPoint||route==Route::NoGround){start[0]-=.18f;start[1]-=.43f;}
+        world.origin=&start;
+        Need(n::Moves[index](ctrl,&output,&start,&delta,&world,true,false)==&output&&world.calls==before+1,
              "stock runs once and returns its own result");
         if(counter.load()!=count+1)throw std::runtime_error(std::string(n::RouteNames[index])+" expected "+c::ReasonNames[static_cast<unsigned>(expected)]+" "+n::Status());
         Need(world.seen[1]==delta[1]&&world.seen[3]==delta[3],"vertical motion and SIMD lane survive");

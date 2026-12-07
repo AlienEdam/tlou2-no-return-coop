@@ -1,6 +1,7 @@
 #pragma once
 #include "grapple_rescue_selection.hpp"
 #include "grapple_rescue_wire.hpp"
+#include "enemy_transport.hpp"
 #include "guest_hit_owners.hpp"
 #include "retail_pins.hpp"
 
