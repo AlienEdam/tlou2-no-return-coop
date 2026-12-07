@@ -5,6 +5,12 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a){
     if(std::find(es::Commands.begin(),es::Commands.end(),cmd)==es::Commands.end())return false;
     *out=0;
     const auto now=GetTickCount64();
+    if(enemies::worldActive){
+        const auto scope=enemies::scopeVersion.load();
+        if(cmd==es::Cap||cmd==es::Rate||cmd==es::Tick)es::ObserveMode(scope,1);
+        else if(cmd==es::Width&&a.size()==2&&a[1]<=4)es::ObserveMode(scope,static_cast<unsigned>(a[1]));
+        else if(cmd==es::Boss&&a.size()==2&&a[1]==4)es::ObserveMode(scope,4);
+    }
     const auto s=es::effective.At(now);
     if(cmd==es::Near&&a.size()==7){*out=es::SameDoor({es::Float(a[1]),es::Float(a[2]),es::Float(a[3])},
                                                       {es::Float(a[4]),es::Float(a[5]),es::Float(a[6])});return true;}

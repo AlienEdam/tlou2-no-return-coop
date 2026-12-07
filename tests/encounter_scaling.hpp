@@ -130,7 +130,12 @@ inline void Scripts(const std::filesystem::path& dir,const std::filesystem::path
                 es::blockedManagers.load(),"stable mismatch produces one fingerprint diagnostic");
             *word=saved;Sleep(260);
         }
-        Check(sc::scaling_vm::EnsureRules(base+schema,manager)&&sc::scaling_vm::EnsureRules(base+schema,manager),"install pinned manager actions twice");
+        for(unsigned attempt=0;attempt<2;++attempt)if(!sc::scaling_vm::EnsureRules(address,manager)){
+            const auto& issue=es::lastFailure;
+            std::cerr<<issue.manager<<'/'<<issue.state<<'/'<<issue.track<<'/'<<issue.action<<" "<<issue.reason
+                <<" expected "<<std::hex<<issue.expected<<" observed "<<issue.observed<<std::dec<<'\n';
+            Check(false,"install pinned manager actions twice");
+        }
         if(vestige&&manager==es::Sid("ss-survival-manager")){
             sc::Slot extra{},middle{};const auto& route=sc::scaling_vm::routes[1];
             Check(sc::scaling_vm::LocateRule(address,sc::scaling_vm::legacyTrack,extra)&&

@@ -140,13 +140,31 @@ struct Doorways {
 };
 inline Doorways doorways;
 inline Settings configured=Defaults;
+inline constexpr unsigned HuntedRule=1,ResetRule=2,RosterRule=4;
 inline std::atomic<unsigned> blockedManagers{};
+inline std::atomic<Id> activeRuleScope{},observedRuleMode{};
+inline void ObserveMode(Id scope,unsigned mode){
+    if(scope&&scope<=UINT64_MAX/8&&(mode==0||mode==1||mode==3||mode==4))
+        observedRuleMode.store(scope*8+mode+1,std::memory_order_release);
+}
+inline bool CanApplyRules(){
+    const unsigned failures=blockedManagers.load(std::memory_order_acquire);
+    if(!failures)return true;
+    const auto scope=activeRuleScope.load(),seen=observedRuleMode.load();
+    if(!scope||seen/8!=scope)return false;
+    switch(seen%8){
+    case 2:return !(failures&(HuntedRule|ResetRule|RosterRule)); // Hunted
+    case 1:case 4:return !(failures&(ResetRule|RosterRule)); // Assault or Capture
+    case 5:return !(failures&~HuntedRule); // Boss encounter
+    default:return false;
+    }
+}
 struct Lease {
     std::mutex lock;
     Settings settings{};
     Id until{};
     void Set(Settings s,Id expiry){std::lock_guard g(lock);settings=s;until=expiry;}
-    Settings At(Id now){std::lock_guard g(lock);return !blockedManagers.load(std::memory_order_acquire)&&until&&now<until?settings:Settings{};}
+    Settings At(Id now){std::lock_guard g(lock);return CanApplyRules()&&until&&now<until?settings:Settings{};}
 };
 struct RuleFailure {
     const char* manager{};const char* state{};const char* track{};unsigned action{};

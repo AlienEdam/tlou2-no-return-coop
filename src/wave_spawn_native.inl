@@ -42,6 +42,8 @@ template<class Natives> WaveLookup LookupWaveBody(Natives& game,wave_spawns::Loc
     if(matches(current))return {current};
     current=WaveBody(game.WaveActor(original.id));
     if(matches(current))return {current};
+    // A live process still owns the same user ID under another handle. Its provenance is ambiguous.
+    if(current.id==original.id&&current.handle&&SameWaveBody(current))return {};
     std::uintptr_t occupant{};
     if(!native_join::native::Read(original.handle+8,occupant)||!occupant)return {};
     const auto next=WaveBody(occupant);
@@ -362,6 +364,13 @@ inline std::uint64_t* GuestWave(Game& game,Native original,std::uint64_t* out,st
             r97_look::Commit(look,false,0,false);*out=0;return out;
         }
     }
+    struct ConstructorGuard {
+        wave_spawns::Scope scope;wave_spawns::Birth birth;bool unregisteredReturn{};
+        ~ConstructorGuard(){
+            if(!birth.slot)return;
+            const auto saved=GetLastError();waveOrders.EndConstructor(scope,birth,unregisteredReturn);SetLastError(saved);
+        }
+    } owner{s,choice.birth};
     std::uint64_t* result{};
     if(repair){
         if(r97_look::Guarded(look,original,out,count,args.data(),game.context))result=out;
@@ -382,7 +391,9 @@ inline std::uint64_t* GuestWave(Game& game,Native original,std::uint64_t* out,st
                 if(pos)checked=wave_spawns::CompareBody(choice.signature,*pos,WaveSignature(body),point);
             }
             const auto localType=replacement?WaveSignature(body):wave_spawns::Signature{};
-            recorded=(!replacement||(localType&&localType.archetype==choice.signature.archetype&&localType.npcClass==choice.signature.npcClass))&&waveOrders.FinishAndRecord(s,choice.birth,body,repair?Use::Backfill:Use::Natural,[&]{
+            const bool atSignedPoint=readBack&&wave_spawns::NearSignedBirth(point,choice.birth.point);
+            recorded=(!replacement||(atSignedPoint&&localType&&localType.archetype==choice.signature.archetype&&
+                localType.npcClass==choice.signature.npcClass))&&waveOrders.FinishAndRecord(s,choice.birth,body,repair?Use::Backfill:Use::Natural,[&]{
                 return book.RecordSpawn(key,args[1],body.id,encounter_join::WaveSpawnRecipe,repair,game.Tick(),true,choice.birth.hostId,false);
             },stock[0],prePlaced,readBack?&point:nullptr,checked,{WaveFrame(),game.Tick()});
             if(recorded){
@@ -402,6 +413,7 @@ inline std::uint64_t* GuestWave(Game& game,Native original,std::uint64_t* out,st
             waveOrders.RememberEarly(s,stock[0],body,game.Tick(),point,readBack?&observed:nullptr,WaveFrame());
         }
     }
+    owner.unregisteredReturn=actor&&!recorded;
     r97_look::Commit(look,recorded,recorded?body.id:0,actor!=0);
     SetLastError(error);return result;
 }

@@ -23,6 +23,11 @@ struct Seat {
     void Update(Id now,bool present=true){channel.Update(session,present,false,capable,configured,now);}
 };
 inline void Run(){
+    es::activeRuleScope=7;es::blockedManagers=1u<<8;es::ObserveMode(7,1);
+    Check(es::CanApplyRules(),"an unrelated boss script cannot withdraw verified Hunted rules");
+    es::blockedManagers|=es::HuntedRule;Check(!es::CanApplyRules(),"the consuming Hunted manager failed");
+    es::activeRuleScope=8;Check(!es::CanApplyRules(),"a new room cannot inherit old mode evidence");
+    es::blockedManagers=0;es::activeRuleScope=0;
     ej::Digest secret{};secret[0]=27;ej::Signer signer(secret);
     for(bool swap:{false,true}){
         const es::Settings pcA=encounter_scaling_tests::Parse("[Encounters]\nHuntedSpawnRate=1\nHuntedActiveEnemyCap=1\nBossHealth=3");
@@ -59,6 +64,7 @@ inline void Run(){
         Check(stock(4060),"duplicate packets and a silent link cannot renew either lease");
         record(4060,1);record(4061,0);
         guest.capable=false;hello(4300);record(4300,2);
+        Check(host.session.SupportsExtendedWaveClaims(),"a temporary rule refusal preserves the peer's extended claim range");
         wire.clear();host.channel.SendDue(signer,4310,capture);Check(wire.empty()&&stock(4310),"missing capability inhibits scaling");
         guest.capable=true;hello(5500);send(host,guest,5510);send(guest,host,5520);send(host,guest,5720);
         Check(guest.channel.Current(5720)==chosen,"compatible profile recovers on the next Hello");

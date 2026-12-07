@@ -192,7 +192,8 @@ inline std::vector<std::unique_ptr<Program>> rulePrograms;
 inline bool EnsureRules(Id schema,Id name){
     const auto first=std::find_if(std::begin(routes),std::end(routes),[&](const auto& r){return r.moduleId==name||r.ownerId==name;});
     if(first==std::end(routes))return true;
-    const unsigned index=static_cast<unsigned>(first-std::begin(routes)),bit=1u<<index;
+    const unsigned index=static_cast<unsigned>(first-std::begin(routes));
+    const unsigned bit=first->edit<=Edit::Full?es::HuntedRule:first->edit==Edit::Reset?es::ResetRule:(1u<<(index+3));
     std::lock_guard g(rulesLock);
     auto& previous=registries[index];
     const Id now=GetTickCount64();
@@ -259,7 +260,7 @@ inline bool EnsureRules(Id schema,Id name){
             if(variant.value_or(false)){if(!prepare(legacyTrack))return false;}
             else {
                 Slot extra{};bool absent{};
-                if(LocateRule(schema,legacyTrack,extra)||!absent)return fail(legacyTrack,"unexpected reinforcement track");
+                if(LocateRule(schema,legacyTrack,extra,&absent)||!absent)return fail(legacyTrack,"unexpected reinforcement track");
             }
         }
         for(unsigned i=0;i<next.slots.size();++i){
