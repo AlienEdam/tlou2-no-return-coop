@@ -116,6 +116,7 @@ inline void EntryAndPrivacy() {
     const auto paste = r258_join_editor_tests::Keys({'a', 'v'});
     Require(shortcuts.Dispatch(1, paste, true, true, field, clipboard) && Wide(field.Text()) == lower &&
             entry::Parse(Wide(field.Text()), 28771, target) && target == host, "pasted lowercase and spaced code");
+    const auto pasted = field.Text();
     field.Replace("", {});
     for (const char ch : formatted) {
         const auto key = static_cast<unsigned>(ch >= 'A' && ch <= 'Z' ? ch - 'A' + 'a' : ch);
@@ -177,7 +178,7 @@ inline void EntryAndPrivacy() {
         native_join::shared.lastJoinAddress = std::move(savedText);
         native_join::shared.destination = savedTarget;
         internet::published.store(previous);
-        for (const auto& sensitive : {fieldText, std::string(lower.begin(), lower.end()), std::to_string(endpoint.ip),
+        for (const auto& sensitive : {fieldText, pasted, std::to_string(endpoint.ip),
                                       std::string(lan ? "192.168.1.7" : "203.0.113.99")}) {
             Require(status.find(sensitive) == status.npos, "join status exposed an address or code");
         }
