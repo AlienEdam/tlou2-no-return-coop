@@ -1,6 +1,7 @@
 #pragma once
 #include "assault_director.hpp"
 #include "encounter_scaling.hpp"
+#include "encounter_spawn.hpp"
 #include "lib/join-run/native_memory.hpp"
 #include <memory>
 
@@ -191,6 +192,7 @@ public:
 #include "encounter_scaling_vm.inl"
 #include "wave_roster_script.inl"
 #include "encounter_scaling_scripts.inl"
+#include "encounter_spawn_script.inl"
 inline Overlay overlay;
 using Resolve=Id(__fastcall*)(Id);
 inline Resolve originalResolve{};
@@ -210,6 +212,7 @@ inline Id __fastcall ResolveManager(Id reference){
     }
     if(schema&&name){
         scaling_vm::EnsureRules(schema,name);
+        spawn_action::Resolve(schema,name);
     }
     SetLastError(saved);return schema;
 }

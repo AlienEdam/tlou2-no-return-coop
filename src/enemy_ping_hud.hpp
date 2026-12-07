@@ -26,7 +26,8 @@ inline CoverStats cover;
 class Game {
     void* vm_;
     const nr_enemy::Link& link_;
-    bool ReadPool(bool previous, RayPool& out) const {
+public:
+    static bool ReadPool(bool previous, RayPool& out) {
         unsigned active{}, confirmed{};
         if (!mem::Read(mem::game+r17_perception::RayFrame,active) || active > 1) return false;
         const auto index = previous ? active^1u : active;
@@ -37,6 +38,7 @@ class Game {
         out.current = active;
         return true;
     }
+private:
     bool Call(retail::Native which, std::initializer_list<Id> args, Id& result) const {
         alignas(16) Id out[2]{};
         const auto fn = reinterpret_cast<nr_enemy::Native>(mem::game+retail::Bindings[which].entry.rva);

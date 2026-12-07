@@ -1,0 +1,75 @@
+// Included inside assault_director::script after the stock state/track lookup.
+namespace spawn_action {
+namespace spawn=standalone::encounter_spawn;
+using scaling_vm::Code;
+struct Site {scaling_vm::Route route;Id group;};
+constexpr Id ordinary=0xfa73530f5c10d075ULL, boss=0x0ae2de88cd0907bcULL;
+constexpr Site sites[]{
+    {{"ss-assault-manager","assault-setup-level","main",15,0,0,ordinary,{}},Sid("player-assault-spawn-points")},
+    {{"ss-hard-assault-manager","setup","player",2,0,0,ordinary,{}},Sid("player-hard-assault-spawn-points")},
+    {{"ss-survival-manager","survival-setup-level","main",23,0,0,ordinary,{}},Sid("player-spawn-points-survival")},
+    {{"ss-siege-manager","siege-setup-level","main",14,0,0,ordinary,{}},Sid("player-siege-spawn-points")},
+    {{"ss-capture-manager","capture-setup-level","main",7,0,0,ordinary,{}},Sid("player-spawn-points-capture")},
+    {{"ss-prep-defense-manager","defense-setup-level","main",25,0,0,ordinary,{}},Sid("player-spawn-points-defense")},
+    {{"ss-boss-manager","initial","main",11,0,0,boss,{}},spawn::Boss}
+};
+inline void Poll(Code& c,Id command,unsigned result){
+    const auto retry=c.Pc();
+    c.Event(command,result,{34});
+    c.Op(U16,38,1);c.Op(Equal,38,result,38);
+    const auto finished=c.JumpTo(IfNot,38);
+    c.Call(Sid("wait-one-frame"),46,{});
+    c.JumpTo(Branch,0,retry);c.Here(finished);
+}
+inline bool Build(const Site& site,const Lambda& fn,std::span<const Id> words,Program& out){
+    if(Fingerprint(words)!=site.route.hash||fn.count!=(site.group==spawn::Boss?5u:12u))return false;
+    auto& body=out.body;
+    std::vector<Id> pool(words.begin()+fn.count,words.end());
+    Code c{body,pool};
+    const bool checkpoint=site.group==spawn::Boss;
+    if(checkpoint)c.Op(U16,30);else c.Field("get-symbol","player-spawn-point",30);
+    c.Sym(31,site.group);
+    c.Event(spawn::Begin,34,{31,30});const auto stock=c.JumpTo(IfNot,34);
+    Poll(c,spawn::Anchor,35);const auto noAnchor=c.JumpTo(IfNot,35);
+    Poll(c,spawn::Landing,36);const auto noLanding=c.JumpTo(IfNot,36);
+    if(!checkpoint)c.SetField("set-symbol","player-spawn-point",35);
+    c.Sym(39,Sid("player"));c.Call(Sid("player-teleport-to"),0,{39,36},false);
+    if(!checkpoint)c.Op(Ret);
+    c.Here(stock);c.Here(noAnchor);c.Here(noLanding);
+    // Neither retail suffix contains branches. The boss must always broadcast its intro exactly once.
+    body.insert(body.end(),words.begin(),words.begin()+fn.count);
+    out.fn=fn;out.fn.count=c.Pc();body.insert(body.end(),pool.begin(),pool.end());
+    out.fn.code=reinterpret_cast<Id>(body.data());out.fn.symbols=out.fn.code+8*out.fn.count;
+    out.fn.size=12+4*body.size();return true;
+}
+struct Installed {const Site* site;std::unique_ptr<Program> program;};
+inline std::mutex lock;
+inline std::vector<Installed> programs;
+inline bool Ensure(Id schema,const Site& site){
+    std::lock_guard guard(lock);Id owner{};
+    Slot slot{};
+    if(!mem::Read(schema,owner)||owner!=site.route.ownerId||!scaling_vm::LocateRule(schema,site.route,slot))return false;
+    for(const auto& entry:programs)if(entry.site==&site&&slot.original==reinterpret_cast<Id>(&entry.program->fn))return true;
+    Lambda fn{};Id tag{};
+    if(!mem::Read(slot.original-8,tag)||tag!=Sid("script-lambda")||!mem::Read(slot.original,fn)||
+       fn.kind!=Sid("function")||fn.marker!=0xdeadbeef1337f00dULL||
+       fn.count!=(site.group==spawn::Boss?5u:12u)||fn.symbols!=fn.code+8*fn.count||
+       fn.size!=12+4*(fn.count+(site.group==spawn::Boss?2u:5u)))return false;
+    std::vector<Id> words((fn.size-12)/4);
+    if(!mem::ReadBytes(fn.code,words.data(),8*words.size())||Fingerprint(words)!=site.route.hash)return false;
+    for(const auto& entry:programs)if(entry.site==&site&&entry.program->fn.extra==fn.extra&&
+        entry.program->fn.name==fn.name&&entry.program->fn.reserved==fn.reserved){
+        slot.replacement=reinterpret_cast<Id>(&entry.program->fn);return Exchange(slot,false);
+    }
+    auto p=std::make_unique<Program>();
+    if(!Build(site,fn,words,*p))return false;
+    slot.replacement=reinterpret_cast<Id>(&p->fn);
+    programs.push_back({&site,std::move(p)});return Exchange(slot,false);
+}
+inline void Resolve(Id schema,Id name){
+    for(const auto& site:sites)if(name==site.route.moduleId){
+        try{Ensure(schema,site);}catch(const std::bad_alloc&){}
+        return;
+    }
+}
+}

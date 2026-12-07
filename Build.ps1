@@ -308,6 +308,13 @@ try {
         & "$out\standalone-retail-map.exe" $RetailExecutable "$out\ordinary-map.json" --ordinary
         if($LASTEXITCODE){throw "Ordinary profile image check failed at stage $LASTEXITCODE"}
     }
+    if($env:NR_ENCOUNTER_START_MODULES){
+        $spawnReplay=Join-Path $env:TEMP 'encounter-spawn-replay'
+        & "$out\standalone-tests.exe" encounter-spawn $env:NR_ENCOUNTER_START_MODULES $spawnReplay
+        if($LASTEXITCODE){throw 'Encounter start fixtures failed'}
+        & $Python -B "$root\tools\test_encounter_spawn.py" $spawnReplay $env:NR_ENCOUNTER_START_MODULES $RetailExecutable
+        if($LASTEXITCODE){throw 'Encounter start VM replay failed'}
+    }
     if($env:NR_BUDDY_MODULES){
         $buddyReplay=Join-Path $env:TEMP 'encounter-buddy-replay'
         & "$out\standalone-tests.exe" encounter-buddy $env:NR_BUDDY_MODULES $buddyReplay

@@ -61,6 +61,14 @@ inline constexpr pin_match::Pin inventoryRenderPins[]{
     {"show the named worn part",showWornPart,0x60,0x9a9a388ff569618aULL},
 };
 inline constexpr char gameHash[]="5bab2dccf313b1b89f41957aab679a618be8a135e65cff9bfd40ce0069ec8d31";
+inline constexpr pin_match::Pin spawnPosition{"get-locator-position",0xd44c80,0x101,0x1e31373c98975700ULL},
+    spawnRotation{"get-locator-rotation",0xd44d90,0x102,0xe1a25e6adeea7c87ULL},
+    spawnFrame{"alloc-bound-frame",0xd51240,0x21d,0x1da5fb7ec7abd8aaULL},
+    spawnMesh{"player-get-nav-mesh",0xc9f130,0x98,0x18b5e0ceee798315ULL},
+    spawnProject{"find-closest-point-on-nav-mesh",0x210e290,0x589,0x699042411e0f8dc6ULL},
+    spawnTagged{"get-spawners-by-tag",0xd4a2e0,0xea,0xfe6363dbe3cb45cULL},
+    spawnUnobstructed{"wait-raycast-hit-nothing?",0x2048610,0x35f,0xda468a2d868a79f6ULL},
+    spawnHitFraction{"wait-raycast-t",0x2048c60,0x327,0xe4ed594bbae24b7aULL};
 inline constexpr std::uintptr_t meleePollCall=0xece12c,meleePoll=0xece150,meleeComboCall=0xece261,
     meleeCommandRead=0x1d9d2e0,meleeQueueCall=0xece2c8,meleeEnqueue=0xec1ef0,meleeClearOne=0xe71fd0;
 inline constexpr pin_match::Pin grappleInputPins[]{

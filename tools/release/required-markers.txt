@@ -370,3 +370,5 @@ PASS r295 both players share shot and melee breaks once across replay, lost ackn
 PASS r295 breakable physics hooks activate and restore on the mapped retail image
 PASS r295 simultaneous partial fractures merge with exact detached slots and reordered fragment retries
 PASS r292 retail backpack open idle close, private floor and worn handoff across 206 looks, Joel kneel and Ellie control
+PASS r294 host-selected encounter starts, local clearance, fallback and session isolation
+PASS r294 seven retail entry actions replay both seats, blocked points and stock fallback

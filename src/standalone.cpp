@@ -73,6 +73,7 @@
 #include "active_difficulty.hpp"
 #include "lobby_report.hpp"
 #include "enemy_ping_game.hpp"
+#include "encounter_spawn_native.hpp"
 #include "coop_revive_game.hpp"
 #include "runner_trace.hpp"
 #include "melee_trace_client.hpp"
@@ -738,7 +739,8 @@ std::uint64_t* __fastcall HudEvent(std::uint64_t* out,std::uint64_t count,const 
     if(count>=1&&count<=7&&out&&argv&&context&&reinterpret_cast<std::uintptr_t>(_ReturnAddress())-gameBase==VmCallSite){
         const auto saved=GetLastError();std::array<std::uint64_t,7> args{};
         if(nj::native::ReadBytes(reinterpret_cast<std::uintptr_t>(argv),args.data(),count*8)&&
-           ScalingEvent(out,std::span(args).first(count))){SetLastError(saved);return out;}
+           (encounter_spawn::Event(out,std::span(args).first(count),context)||
+            ScalingEvent(out,std::span(args).first(count)))){SetLastError(saved);return out;}
         SetLastError(saved);
     }
     if((count==2||count==4)&&out&&argv&&context&&reinterpret_cast<std::uintptr_t>(_ReturnAddress())-gameBase==VmCallSite){
@@ -929,6 +931,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     practice::matchesRoom=&PracticeMatches;
     gameBase=base;
     nj::native::game=gameBase;
+    encounter_spawn::available=!withPractice&&encounter_spawn::Verify(base);
     // The DC00 global definition lookup used by the VM is already pinned for melee.
     const auto& definition=r24_enemy_leaves::Pins[9];
     if(RangePinned({definition.rva,definition.length,definition.fingerprint,definition.name}))

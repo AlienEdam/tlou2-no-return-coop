@@ -108,6 +108,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
         const bool admitted=readPairing&&view.paired&&signer.has_value()&&session;
         udp.Ingress(admitted?&peer:nullptr);
         if(!session){Sleep(20);continue;}
+        session->AdvertiseEncounterSpawn(encounter_spawn::available);
         const auto run=ReadRun();
         auto inspect=[&]{return reader->Inspect(run);};
         auto fresh=[&]{return cache.Update(now,run.live,run.key,true,inspect);};
@@ -140,7 +141,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
             };
             hooks.latch.SignedSession(nj::shared.signedStartRequired.load());
             const auto seq=session->CurrentSeq();
-            Progress progress{seq,seq!=0&&nj::network.LocalScene()==nj::Scene::Encounter,0};
+            Progress progress{seq,seq!=0&&nj::network.LocalScene()==nj::Scene::Encounter,encounter_spawn::Sync(*session,true,now)};
             enemies::Link(*session,now,run.live);guest_combat::Link(now);
             auto extra=[&](std::span<const std::uint8_t> wire,const sockaddr_in& from){
                 return scaling.Receive(*signer,wire,now)||guest_combat::channel.Receive(wire,now)||host_wounds::channel.Receive(wire,now)||enemies::Receive(wire,from,peer,now);
@@ -151,7 +152,9 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
             enemies::Send(now,send);guest_combat::channel.Flush(now,send);host_wounds::channel.Flush(now,send);
             if(role==Role::Join)activeRules.store(session->RulesCurrent()?received:nullptr);
             actors::encounterStart=session->CurrentSeq();
+            encounter_spawn::Sync(*session,true,now);
         } else {
+            encounter_spawn::Sync(*session,false,now);
             std::array<std::uint8_t,2048> discard{};sockaddr_in sender{};
             for(unsigned n=0;n<32&&udp.Receive(sender,discard)>=0;++n){}
         }
