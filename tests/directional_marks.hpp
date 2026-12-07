@@ -19,7 +19,7 @@ inline void Boundaries(){
     const auto at=[&](float x,float y,float z){return voice::Classify(listener,{x,y,z});};
     for(float x:{-2.f,2.f})for(float z:{-2.f,2.f}){
         const auto axial=z>0?Direction::Front:Direction::Behind;
-        const auto lateral=x>0?Direction::Right:Direction::Left;
+        const auto lateral=x>0?Direction::Left:Direction::Right;
         Require(at(x,0,z)==axial&&at(x*.999f,0,z)==axial&&at(x*1.001f,0,z)==lateral,
                 "both sides of every 45-degree boundary, including the tie");
     }
@@ -27,22 +27,37 @@ inline void Boundaries(){
         const auto vertical=sign>0?Direction::Above:Direction::Below;
         Require(at(0,sign*1.999f,1)==Direction::Front&&at(0,sign*2.f,1)==vertical&&at(0,sign*2.f,0)==vertical,
                 "minimum vertical separation is inclusive in either direction");
-        Require(at(3,sign*2.999f,0)==Direction::Right&&at(3,sign*3.f,0)==vertical&&at(3,sign*3.001f,0)==vertical,
+        Require(at(3,sign*2.999f,0)==Direction::Left&&at(3,sign*3.f,0)==vertical&&at(3,sign*3.001f,0)==vertical,
                 "elevation wins at 45 degrees");
-        Require(at(.499f*sign,0,0)==Direction::Unknown&&at(.5f*sign,0,0)==(sign>0?Direction::Right:Direction::Left),
+        Require(at(.499f*sign,0,0)==Direction::Unknown&&at(.5f*sign,0,0)==(sign>0?Direction::Left:Direction::Right),
                 "half-metre bearing threshold");
     }
     Require(at(0,0,0)==Direction::Unknown&&at(0,1,0)==Direction::Unknown,"coincident and ambiguous bearings");
     const auto east=Facing(8,5,-3,1.57079633f);
     auto same=east;
     for(unsigned i=4;i<8;++i)same.v[i]=-same.v[i];
-    Require(voice::Classify(east,{12,5,-3})==Direction::Front&&voice::Classify(same,{8,5,-8})==Direction::Right&&
-            voice::Classify(east,{8,5,2})==Direction::Left,"translated and quarter-turned listener, either quaternion sign");
+    Require(voice::Classify(east,{12,5,-3})==Direction::Front&&voice::Classify(same,{8,5,-8})==Direction::Left&&
+            voice::Classify(east,{8,5,2})==Direction::Right,"translated and quarter-turned listener, either quaternion sign");
     auto verticalFace=listener;verticalFace.v[4]=verticalFace.v[7]=std::sqrt(.5f);
     const float nan=std::numeric_limits<float>::quiet_NaN();
     Require(voice::Classify(verticalFace,{2,0,0})==Direction::Unknown&&at(nan,0,1)==Direction::Unknown&&
             at(100001.f,0,1)==Direction::Unknown&&voice::Classify({}, {1,0,0})==Direction::Unknown,
             "unusable horizontal heading and invalid world data fall back");
+}
+
+inline void SideWarnings(){
+    // Known world points for a listener looking along +Z, then along +X.
+    const auto check=[](const auto& listener,std::array<float,3> left,std::array<float,3> right){
+        const Id look=native_join::menu::Sid("joel-player-t1-hospital");
+        for(unsigned take:{0u,1u}){
+            const auto event=[&](const auto& target){
+                return voice::EventFor(look,voice::Select(look,take,voice::Classify(listener,target)));
+            };
+            Require(event(left)==voice::Left && event(right)==voice::Right,"known sides select Joel's authored left and right voice events");
+        }
+    };
+    check(Facing(10,1,20,0),{13,1,20},{7,1,20});
+    check(Facing(10,1,20,1.57079633f),{10,1,17},{10,1,23});
 }
 
 inline void Catalogue(){
@@ -99,7 +114,8 @@ inline bool Negotiate(bool hostMarks,bool modern,const join::Signer& signer){
     return capable;
 }
 
-template<class Sign> void BothSeats(bool hostMarks,bool modern,const Sign& sign,const join::Signer& control){
+struct Bearing {std::array<float,3> target;Direction listener,marker;Id recording;};
+template<class Sign> void BothSeats(bool hostMarks,bool modern,const Bearing& bearing,const Sign& sign,const join::Signer& control){
     enemy_ping_tests::Seat<Sign> owner(hostMarks,sign),observer(!hostMarks,sign);
     owner.At(300);owner.room.directionalMarks=Negotiate(hostMarks,modern,control);
     native_join::Presence here{},peer{};
@@ -107,12 +123,12 @@ template<class Sign> void BothSeats(bool hostMarks,bool modern,const Sign& sign,
     here.place=peer.place={5,7,owner.room.link.run};
     here.body=Facing(8,4,-2,0);peer.body=Facing(8,4,-2,3.14159265f);
     peer.fxIncarnation=owner.room.bodies[hostMarks?1:0];peer.client=hostMarks;peer.bodyReady=true;
-    const std::array<float,3> marked={8,4,4};
+    const auto& marked=bearing.target;
     auto sample=[&](Id received){return voice::Listener(owner.room,here,peer,received,300);};
     const auto listener=sample(50);
     Require(listener.has_value()==modern&&!sample(49),"250 ms freshness and legacy fallback");
     const auto direction=listener?voice::Classify(*listener,marked):Direction::Unknown;
-    Require(direction==(modern?Direction::Behind:Direction::Unknown)&&voice::Classify(here.body,marked)==Direction::Front,
+    Require(direction==(modern?bearing.listener:Direction::Unknown)&&voice::Classify(here.body,marked)==bearing.marker,
             "marker and listener face opposite ways; only the listener determines the call");
     auto wrong=peer;wrong.fxIncarnation++;
     Require(!voice::Listener(owner.room,here,wrong,300,300),"replaced partner body rejected");
@@ -122,12 +138,12 @@ template<class Sign> void BothSeats(bool hostMarks,bool modern,const Sign& sign,
     Require(!voice::Listener(owner.room,here,wrong,300,300),"other role rejected");
     const Id look=0x86be255a91b57160ULL; // Dina, patrol.
     const Id cue=voice::Select(look,0,direction);
-    Require(cue==(modern?voice::Sid("din-gen-enmy-loc-bhnd-cpr-001"):voice::Sid("din-gen-warn-plyr-cpr-001")),
-            "modern behind call or original generic warning");
+    Require(cue==(modern?bearing.recording:voice::Sid("din-gen-warn-plyr-cpr-001")),
+            "authored directional take or original generic warning");
     Require(owner.Publish(enemy_ping_tests::Runner,cue,300),"first press publishes one cue");
     Require(!owner.Publish(enemy_ping_tests::Runner,cue,301),"active mark keeps its cooldown");
     peer.body=here.body;
-    Require(voice::Classify(peer.body,marked)==Direction::Front,"listener turns before presentation");
+    Require(voice::Classify(peer.body,marked)==bearing.marker,"listener turns before presentation");
     owner.voiceReady=observer.voiceReady=false;
     owner.Draw(301);
     const auto offer=owner.Send(302).front();
@@ -144,11 +160,17 @@ template<class Sign> void BothSeats(bool hostMarks,bool modern,const Sign& sign,
             "one unchanged mark on the physical speaker and partner copy after a turn, deferred voice and retries");
 }
 inline void Run(){
-    Boundaries();Catalogue();
+    Boundaries();SideWarnings();Catalogue();
     join::Digest key{};key[0]=43;
     join::Signer control(key);nr_enemy::Signer marks(key);
     const auto sign=[&](auto data){return marks.Mac(data);};
-    for(bool host:{false,true})for(bool modern:{false,true})BothSeats(host,modern,sign,control);
+    constexpr Bearing cases[]{
+        {{8,4,4},Direction::Behind,Direction::Front,voice::Sid("din-gen-enmy-loc-bhnd-cpr-001")},
+        {{2,4,-2},Direction::Left,Direction::Right,voice::Sid("din-gen-enmy-loc-left-cpr-001")},
+        {{14,4,-2},Direction::Right,Direction::Left,voice::Sid("din-gen-enmy-loc-right-cpr-001")}
+    };
+    for(const auto& bearing:cases)for(bool host:{false,true})for(bool modern:{false,true})BothSeats(host,modern,bearing,sign,control);
+    std::puts("PASS r301 known listener left and right select the authored warnings at two headings");
     std::puts("PASS r285 listener-relative mark boundaries, stock speaker ownership and one signed callout on both seats");
 }
 }

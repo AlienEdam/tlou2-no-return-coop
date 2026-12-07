@@ -45,6 +45,16 @@ inline bool Build(const Site& site,const Lambda& fn,std::span<const Id> words,Pr
 struct Installed {const Site* site;std::unique_ptr<Program> program;};
 inline std::mutex lock;
 inline std::vector<Installed> programs;
+// Another manager check may need to identify our installed action after relocation.
+inline bool OwnsReplacement(Id owner,Id bound,const Lambda& stock,Id stockHash){
+    std::lock_guard guard(lock);
+    for(const auto& entry:programs){
+        const auto& fn=entry.program->fn;
+        if(reinterpret_cast<Id>(&fn)==bound && entry.site->route.ownerId==owner && entry.site->route.hash==stockHash &&
+           fn.extra==stock.extra && fn.name==stock.name && fn.reserved==stock.reserved)return true;
+    }
+    return false;
+}
 inline bool Ensure(Id schema,const Site& site){
     std::lock_guard guard(lock);Id owner{};
     Slot slot{};

@@ -139,7 +139,7 @@ constexpr std::array<Address,23> collisionBindings{
     0x1d379f0,0x1d35690,0x1d3ad3d,0x1d3af57,0xc93402,0xb451f0,0x1d2f15d,0xb45980,
     0xb45210,0xda7960,0x1340d70,0x2ca41e8+0x78,0x2ca4330+0x40,0x2cfc988+0xb30};
 constexpr std::array<Address,1> bagDraw{0x11590d0};
-constexpr std::array<Address,2> bagFactory{0xafda1e,standalone::retail::backpack::propCompleteCall};
+constexpr std::array<Address,3> bagFactory{0xafda1e,standalone::retail::backpack::propCompleteCall,standalone::retail::backpack::propPublishCall};
 constexpr auto collisionCalls=standalone::retail::player_collision::Calls;
 constexpr auto collisionTargets=[]{
     std::array<Address,collisionCalls.size()> targets{};
@@ -364,7 +364,7 @@ int wmain(int argc,wchar_t** argv) {
     const auto collisionStock=ReadHooks(base,scope267::collisionCalls);
     const auto captureStock=ReadHooks(base,scope267::woundCapture);
     const auto listenerStock=ReadHooks(base,scope267::listeners);
-    if(!scope267::OriginalCallTargets(scope267::bagFactory,std::array<std::uintptr_t,2>{0x14cd790,standalone::retail::backpack::propComplete},factoryStock)||
+    if(!scope267::OriginalCallTargets(scope267::bagFactory,std::array<std::uintptr_t,3>{0x14cd790,standalone::retail::backpack::propComplete,standalone::retail::backpack::propPublish},factoryStock)||
        !scope267::OriginalCallTargets(scope267::collisionCalls,scope267::collisionTargets,collisionStock))return 132;
     const auto r267RoutesMatch=[&](bool installed){
         return CheckHooks(base,scope267::bagDraw,drawStock,installed)&&callsMatch(scope267::bagFactory,factoryStock,installed)&&

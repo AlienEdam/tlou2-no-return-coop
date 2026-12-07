@@ -122,6 +122,39 @@ inline void Run(const std::filesystem::path& dir,const std::filesystem::path& ou
     auto reloaded=[&](Id id){return id==buddy::Buddy?nextBuddy.Export(id):nextDefense.Export(id);};
     Check(buddy::Select(buddy::Holdout,reloaded,exchange)&&ReadWord(nextBuddy.live,buddy::ReadySite.slot,8)==ready&&
           ReadWord(nextBuddy.live,buddy::ZoneExit.slot,8)==zone,"new module addresses bind to this encounter's receivers");
+    // Exercise both orders in which the stock manager can load and broadcast.
+    namespace spawn=buddy::vm::spawn_action;
+    const auto* defenseSite=std::find_if(std::begin(spawn::sites),std::end(spawn::sites),
+        [](const auto& s){return s.route.ownerId==buddy::Defense;});
+    Check(defenseSite!=std::end(spawn::sites),"registered Holdout spawn route");
+    const auto& site=*defenseSite;
+    for(bool spawnFirst:{true,false}){
+        Module sharedBuddy(dir/"ss-buddy-manager.bin"),sharedDefense(dir/"ss-prep-defense-manager.bin");
+        auto definitions=[&](Id id){return id==buddy::Buddy?sharedBuddy.Export(id):sharedDefense.Export(id);};
+        const auto schema=sharedDefense.Export(buddy::Defense);
+        buddy::vm::Slot teleport{};
+        Check(buddy::vm::scaling_vm::LocateRule(schema,site.route,teleport),"real shared-spawn action");
+        auto noBuddy=[&]{return buddy::Select(buddy::Holdout,definitions,exchange);};
+        if(!spawnFirst)Check(noBuddy(),"ready before shared teleport installation");
+        Check(spawn::Ensure(schema,site),"install the shared-spawn action used by both seats");
+        const Id replacement=ReadWord(sharedDefense.live,0xa320,8);
+        Check(replacement!=teleport.original && noBuddy() && noBuddy(),"Holdout accepts exactly the registered shared teleport");
+        Check(ReadWord(sharedDefense.live,0xa320,8)==replacement && ReadWord(sharedDefense.live,0x14378,8)==0,
+              "shared teleport stays installed and the absent-ally wait is bypassed");
+        sharedDefense.Write(0xa320,ready);
+        Check(!noBuddy(),"another plugin-owned lambda in the teleport slot is foreign");
+        sharedDefense.Write(0xa320,replacement);
+        const Id unrelated=ReadWord(sharedDefense.live,0xa330,8);
+        sharedDefense.Write(0xa330,replacement);
+        Check(!noBuddy(),"a genuine shared teleport in another action slot is foreign");
+        sharedDefense.Write(0xa330,unrelated);
+        const Id first=ReadWord(sharedDefense.live,0x14598,8);
+        sharedDefense.Write(0x14598,first^1);
+        Check(!noBuddy(),"changed stock teleport hidden under a replacement refuses");
+        sharedDefense.Write(0x14598,first);
+        for(auto node:buddy::EncounterNodes)Check(buddy::Select(node,definitions,exchange),"all five modes select no-buddy after combined setup");
+    }
+    std::cout<<"PASS r301 all five buddy selections coexist with shared player spawn in either load order\n";
     std::cout<<"PASS r284 encounter buddy selection, verified Holdout transaction, fallback and reload\n";
 }
 }

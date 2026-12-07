@@ -67,11 +67,16 @@ inline bool Verify(std::uintptr_t base){
 
 namespace backpack {
 inline constexpr std::uintptr_t propAttachmentJob=0x1e66a10,propCompleteCall=0x1e66ad2,propComplete=0x1b0c1a0,
+    propPoseJob=0x1159e50,propPublishCall=0x1159f7b,propPublish=0x1e61e60,
     groupWorldCommit=0x1354f50,wornChildName=0xda71b0,wornChildLookup=0x1e22ea0,
     hideWornChild=0x1482880,showWornChild=0x14881c0,showWornPart=0x1488380;
 inline constexpr pin_match::Pin inventoryRenderPins[]{
     {"prop attachment writes its locator and renderer before its own completion",propAttachmentJob,0xc7,0x04f4ce92de7d0bd6ULL},
     {"final prop completion call",propCompleteCall,5,0xeff88709c972f20fULL},
+    {"backpack-specific job registration",0x1158cb0,0x2c,0xaa94f974ef4319f2ULL},
+    {"backpack job resolves its prop and typed parent",propPoseJob,0x7d,0x71a13db9f79bc7ecULL},
+    {"backpack job applies its parent pose and publishes",0x1159ed3,0xad,0x7a02972f68e6d721ULL},
+    {"prop publication uses the job object",propPublish,0x1c,0x335d4276a1f1ade7ULL},
     {"stock object completion",propComplete,0x30,0x7771edbb723b909fULL},
     {"frame group stages its authored offset in the secondary world matrix",0x15745d0,0x1bc,0x4ad15e110b8254b9ULL},
     {"frame group invalidates cached worlds and commits its prepared affine",groupWorldCommit,0x120,0x9684b5ff410bbccfULL},

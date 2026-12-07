@@ -202,9 +202,10 @@ inline bool MayCorrectCarry(Handle remote){
 using SubmitFn=Ptr(__fastcall*)(Ptr,Ptr);
 inline SubmitFn stockSubmit{};
 using CompleteFn=Ptr(__fastcall*)(Ptr);
-inline CompleteFn stockComplete{};
+inline CompleteFn stockComplete{},stockPublish{};
 inline Ptr __fastcall SubmitBag(Ptr descriptor,Ptr errors);
 inline Ptr __fastcall CompleteProp(Ptr prop);
+inline Ptr __fastcall PublishProp(Ptr job);
 inline bool Prepare(Ptr base){
     if(!Verify(base))return false;
     const auto leave=reinterpret_cast<void*>(base+0xaff400),show=reinterpret_cast<void*>(base+0x1159530);
@@ -233,6 +234,13 @@ inline bool Prepare(Ptr base){
     stockComplete=reinterpret_cast<CompleteFn>(base+retail::backpack::propComplete);
     if(MH_CreateCallHook(reinterpret_cast<void*>(base+retail::backpack::propCompleteCall),reinterpret_cast<void*>(stockComplete),
                          reinterpret_cast<void*>(&CompleteProp))!=MH_OK){
+        MH_RemoveHook(reinterpret_cast<void*>(base+0xafda1e));MH_RemoveHook(singleton);MH_RemoveHook(fn);
+        MH_RemoveHook(hide);MH_RemoveHook(show);MH_RemoveHook(leave);return false;
+    }
+    stockPublish=reinterpret_cast<CompleteFn>(base+retail::backpack::propPublish);
+    if(MH_CreateCallHook(reinterpret_cast<void*>(base+retail::backpack::propPublishCall),reinterpret_cast<void*>(stockPublish),
+                         reinterpret_cast<void*>(&PublishProp))!=MH_OK){
+        MH_RemoveHook(reinterpret_cast<void*>(base+retail::backpack::propCompleteCall));
         MH_RemoveHook(reinterpret_cast<void*>(base+0xafda1e));MH_RemoveHook(singleton);MH_RemoveHook(fn);
         MH_RemoveHook(hide);MH_RemoveHook(show);MH_RemoveHook(leave);return false;
     }
@@ -356,11 +364,11 @@ inline bool CommitGroupWorld(Ptr group){
     __try{reinterpret_cast<Commit>(mem::game+retail::backpack::groupWorldCommit)(group+0x40,group+0x1d0,true);return true;}
     __except(NR_FREEZE_FILTER(71,EXCEPTION_EXECUTE_HANDLER)){return false;}
 }
-template<class Current,class Commit> bool SubmitFloor(const Binding& viewer,const Binding& p,const Bag& bag,Current current,Commit commit){
+template<class Current,class Commit> bool SubmitFloor(const Binding& viewer,const Binding& p,const Bag& bag,Current current,Commit commit,bool* repaired=nullptr){
+    if(repaired)*repaired=false;
     if(!partner_hideout::Track(bag)||!current()||!PrivatePartner(viewer,p))return false;
     native_join::Body actor{},target{},render{};
     if(!RenderWorld(p.actor,actor)||!Placed(actor,bag,target)||!RenderWorld(p.prop,render))return false;
-    if(NearFrame(target,render)){++finalRoots;return true;}
     // The attachment may have replaced both the simulation and render roots.
     // Stock submits the private group's staging matrix through its world setter.
     Ptr group{},actorGroup{},localGroup{},localPropGroup{},asset{},again{};
@@ -375,19 +383,37 @@ template<class Current,class Commit> bool SubmitFloor(const Binding& viewer,cons
         Ptr otherMask{};
         if(other&&(!mem::Read(other+0xa0,otherMask)||otherMask==mask))return false;
     }
+    if(NearFrame(target,render))return current();
     std::copy_n(target.v.begin(),4,affine.rigid.position.begin());affine.rigid.rotation=Rotation(target);
     const auto matrix=player_math::MatrixFromAffine(affine);
     if(!player_math::ValidMatrix(matrix,1000000)||!mem::Read(group+0x40,snapshot)||snapshot!=old||!current()||
        !mem::Read(group+0x28,again)||again!=asset||!mem::Read(p.prop+0x1c0,again)||again!=group||
        !mem::Write(group+0x1d0,matrix)||!commit(group))return false;
     if(!RenderWorld(p.prop,render)||!NearFrame(render,target)||!current())return false;
-    ++finalRepairs;++finalRoots;return true;
+    if(repaired)*repaired=true;
+    return true;
 }
-inline void RefreshMesh(Ptr updated,bool completed=false){
+enum class FloorPass {Presentation,Attachment,Publication};
+template<class Current,class Commit> bool PresentMesh(const Binding& viewer,const FinalMesh& offer,FloorPass pass,Current current,Commit commit){
+    bool repaired{};
+    const bool placedAtOwner=SubmitFloor(viewer,offer.target,offer.bag,current,commit,&repaired);
+    if(placedAtOwner){
+        if(pass==FloorPass::Presentation)++presentationRoots;
+        else{
+            ++finalRoots;
+            if(repaired)++finalRepairs;
+            if(pass==FloorPass::Publication)++publicationRoots;
+        }
+    }
+    if(offer.pose.count&&current()&&DisplayMesh(offer.target,offer.pose,current))++propMeshShown;
+    return placedAtOwner;
+}
+inline void RefreshMesh(Ptr updated,FloorPass pass=FloorPass::Presentation){
     if(!updated||(wantedActor.load(std::memory_order_relaxed)!=updated&&wantedProp.load(std::memory_order_relaxed)!=updated))return;
-    FinalMesh offer;
-    {std::unique_lock guard(meshLock,std::try_to_lock);if(!guard)return;offer=meshToRender;}
-    if(!offer.target.prop)return;
+    std::unique_lock guard(meshLock,std::try_to_lock);
+    if(!guard)return;
+    const auto& offer=meshToRender;
+    if(!offer.target.prop||(updated!=offer.target.actor&&updated!=offer.target.prop))return;
     const auto current=[&]{
         const auto live=Bound(mem::Seat(1));const auto now=GetTickCount64();
         return wantedProp.load(std::memory_order_acquire)==offer.target.prop&&live.active&&live.visible&&
@@ -396,14 +422,30 @@ inline void RefreshMesh(Ptr updated,bool completed=false){
             revive_tracks::drawing.AllowsOrdinary(1,live.actor,live.owner.generation,now)&&
             !r97_players::ExclusiveFrame(live.actor)&&!r97_players::Held(live.actor,now);
     };
-    if(completed&&updated==offer.target.prop)SubmitFloor(ControllerOrProp(mem::Seat(0)),offer.target,offer.bag,current,CommitGroupWorld);
-    if(offer.pose.count&&current()&&DisplayMesh(offer.target,offer.pose,current))++propMeshShown;
+    PresentMesh(ControllerOrProp(mem::Seat(0)),offer,pass,current,CommitGroupWorld);
 }
 inline Ptr __fastcall CompleteProp(Ptr prop){
     const auto saved=GetLastError();
-    if(prop&&wantedProp.load(std::memory_order_acquire)==prop)RefreshMesh(prop,true);
+    if(prop&&wantedProp.load(std::memory_order_acquire)==prop){
+        ++attachmentCallbacks;
+        RefreshMesh(prop,FloorPass::Attachment);
+    }
     SetLastError(saved);
     return stockComplete(prop);
+}
+// The backpack-specific pose job passes its job record to the stock publisher.
+template<class Present,class Publish> auto PublishPropJob(Ptr job,Ptr expected,Present present,Publish publish){
+    const auto error=GetLastError();
+    Ptr prop{};
+    if(expected && job && mem::Read(job+8,prop) && prop==expected)present(prop);
+    SetLastError(error);
+    return publish(job);
+}
+inline Ptr __fastcall PublishProp(Ptr job){
+    return PublishPropJob(job,wantedProp.load(std::memory_order_acquire),[](Ptr prop){
+        ++publicationCallbacks;
+        RefreshMesh(prop,FloorPass::Publication);
+    },stockPublish);
 }
 inline void ReleaseAuthority(){
     demand.store({},std::memory_order_release);
@@ -456,8 +498,13 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
             probed=live.propHandle;nextProbe=now+100;
             PresentParts(live,[&]{return current()&&HeldRemote(live.control,live.prop);});
         }
-        {std::unique_lock guard(meshLock,std::try_to_lock);if(!guard)return;meshToRender={live,v.mesh,v.bag};}
-        wantedActor.store(live.actor,std::memory_order_release);wantedProp.store(live.prop,std::memory_order_release);
+        {
+            std::unique_lock guard(meshLock,std::try_to_lock);
+            if(!guard)return;
+            meshToRender={live,v.mesh,v.bag};
+            wantedActor.store(live.actor,std::memory_order_release);
+            wantedProp.store(live.prop,std::memory_order_release);
+        }
         RefreshMesh(live.prop);
     }else{
         wantedActor.store(0,std::memory_order_release);wantedProp.store(0,std::memory_order_release);

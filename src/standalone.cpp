@@ -811,6 +811,7 @@ std::uint64_t* __fastcall Broadcast(std::uint64_t* out,std::uint64_t count,const
             if(count==1&&symbol==encounter_buddy::Ready){
                 const auto place=actors::CurrentPlace(nj::Scene::Encounter);
                 const bool suppress=encounter_buddy::MarkReady(place.node);
+                encounter_buddy::RecordReady(place.node,suppress);
                 SetLastError(error);
                 return encounter_buddy::ForwardReady(argv,suppress,[&](unsigned n,const std::uint64_t* args){
                     return originalBroadcast.load()(out,n,args,context);

@@ -118,7 +118,35 @@ inline void Handoff(const nr::AppearanceAssetPlan& plan,const BankFixture& bank)
     Check(children(false)&&writes==childCount&&straps.rows[0][0x384]==(names[0]?std::byte{2}:std::byte{3})&&
           second.rows[0][0x384]==(names[1]?std::byte{2}:std::byte{3})&&viewerStrap.rows[0][0x384]==std::byte{3},
           "held inventory preserves other views and local straps");
-    Check(bag::SubmitFloor(local,opened,down,[]{return true;},commit),"native prop attachment overwrote the root before submission");
+    const bag::FinalMesh offer{opened,{},down};
+    const auto floorAt=[&](bag::FloorPass pass){return bag::PresentMesh(local,offer,pass,[]{return true;},commit);};
+    const auto early=bag::presentationRoots.load(),late=bag::publicationRoots.load();
+    Check(floorAt(bag::FloorPass::Presentation) && bag::presentationRoots.load()==early+1 && bag::publicationRoots.load()==late,
+          "ordinary inventory draw places the backpack without reporting a native publication");
+    // The backpack-specific worker can replace the early world, then publish
+    // job[1]'s prop without passing through the general attachment callback.
+    std::array<Ptr,3> job{0,peer.prop,local.prop};
+    const auto address=reinterpret_cast<Ptr>(job.data());
+    unsigned prepares{},publications{};
+    const auto prepare=[&](Ptr prop){
+        Check(prop==peer.prop && floorAt(bag::FloorPass::Publication) && bag::publicationRoots.load()==late+1,
+              "restore the owner's floor after the job's stock parent write");
+        ++prepares;
+    };
+    const auto publish=[&](Ptr record){
+        native_join::Body seen{};
+        Check(record==address && bag::RenderWorld(peer.prop,seen) && bag::NearFrame(seen,floor),
+              "stock publication consumes the corrected floor in the same call");
+        ++publications;return Ptr{123};
+    };
+    Put(ground.Address()+0x40,initial);
+    Check(bag::PublishPropJob(address,peer.prop,prepare,publish)==123 && prepares==1 && publications==1,
+          "forward the original job and return value exactly once");
+    for(Ptr foreign:{local.prop,peer.actor,Ptr{0}}){
+        job[1]=foreign;
+        bag::PublishPropJob(address,peer.prop,prepare,publish);
+    }
+    Check(prepares==1 && publications==4,"physical, actor and empty jobs keep stock publication");
     native_join::Body seen{};math::Matrix corrected{};
     Check(bag::RenderWorld(peer.prop,seen)&&bag::NearFrame(seen,floor)&&bag::mem::Read(ground.Address()+0x40,corrected)&&
           std::abs(corrected[0]-1.5f)<.001f&&std::abs(corrected[5]-.8f)<.001f,"submitted private floor root and original affine scale");
@@ -176,6 +204,7 @@ inline void Run(){
     }
     Check(youngEllie&&std::all_of(covered.begin(),covered.end(),[](auto n){return n!=0;}),"entire playable roster and young Ellie exercised");
     Kneel(false);Kneel(true);
+    std::puts("PASS r301 backpack floor readback at the inventory draw and the stock prop job publication");
     std::puts("PASS r292 retail backpack open idle close, private floor and worn handoff across 206 looks, Joel kneel and Ellie control");
 }
 }

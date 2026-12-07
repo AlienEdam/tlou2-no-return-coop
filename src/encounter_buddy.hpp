@@ -205,6 +205,16 @@ inline bool PlanAction(Id base,const Action& action,bool enable,Changes& changes
     return vm::Fingerprint(std::span(body).first(action.words))==action.hash;
 }
 
+// defense-setup-level/main/25 is the shared player teleport. Canonicalize only
+// its registered replacement and only at the original action's own slot.
+inline bool HoldoutSpawn(Id base,Id slot,Id bound){
+    if(slot!=base+0xa320 || !StockFunction(base,0xc6c0,0x14598,12,17))return false;
+    vm::Lambda stock{};
+    std::array<Id,17> words{};
+    return mem::Read(base+0xc6c0,stock) && mem::Read(stock.code,words) &&
+        vm::spawn_action::OwnsReplacement(Defense,bound,stock,vm::Fingerprint(words));
+}
+
 // Check that the retail state graph still reaches the verified action slots.
 // Relocation changes pointers, so hash relative action and predicate addresses.
 inline bool HoldoutLayout(Id base,Id schema){
@@ -235,7 +245,11 @@ inline bool HoldoutLayout(Id base,Id schema){
                 if(graph.size()+2*length>601)return false;
                 for(unsigned a=0;a<length;++a){
                     const auto slot=actions+16*a;Id fn{};
-                    if(!mem::Read(slot,fn)||!inside(fn,sizeof(vm::Lambda)))return false;
+                    if(!mem::Read(slot,fn))return false;
+                    if(!inside(fn,sizeof(vm::Lambda))){
+                        if(!HoldoutSpawn(base,slot,fn))return false;
+                        fn=base+0xc6c0;
+                    }
                     graph.insert(graph.end(),{slot-base,fn-base});
                 }
             }
@@ -273,6 +287,25 @@ template<class Lookup,class Exchange> bool Select(Id node,Lookup lookup,Exchange
     // Verify every Holdout dependency before authorizing the buddy's empty state.
     // Re-select stock on a subsequent Holdout with a foreign buddy manager.
     return ConfigureHoldout(lookup,exchange,ready)&&ready;
+}
+
+struct ReadyCounts {std::atomic<unsigned> marked{},stock{};};
+inline ReadyCounts readyCounts[std::size(EncounterNodes)+1]{};
+inline void RecordReady(Id node,bool marked){
+    const auto mode=std::find(std::begin(EncounterNodes),std::end(EncounterNodes),node)-std::begin(EncounterNodes);
+    auto& counts=readyCounts[mode];
+    (marked?counts.marked:counts.stock).fetch_add(1,std::memory_order_relaxed);
+}
+template<class Out> void WriteStatus(Out& out){
+    constexpr const char* names[]{"assault","hunted","capture","holdout","boss","unknown"};
+    static_assert(std::size(names)==std::size(readyCounts));
+    out<<'{';
+    for(unsigned i=0;i<std::size(names);++i){
+        if(i)out<<',';
+        out<<'"'<<names[i]<<"\":{\"marked\":"<<readyCounts[i].marked.load()
+           <<",\"stock\":"<<readyCounts[i].stock.load()<<'}';
+    }
+    out<<'}';
 }
 
 using Definition=Id(__fastcall*)(Id,void*);

@@ -233,6 +233,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
                <<",\"observed\":"<<r16_difficulty::observed<<"},\"lobbySettings\":";
             lobbyComparison.Write(out);
             out<<",\"encounterScaling\":";encounter_scaling::Json(out,now);
+            out<<",\"encounterBuddy\":";encounter_buddy::WriteStatus(out);
             out<<",\"actorScriptFrames\":"<<actors::scripts<<",\"posesApplied\":"<<actors::posesApplied<<",\"actorRefusals\":"<<actors::refused
                <<",\"cleanupRequests\":"<<actors::cleanupRequests<<",\"startWaits\":"<<startWaits<<",\"readyLocal\":"<<readySequence
                <<",\"readyPeer\":"<<peerReadySequence<<",\"startsAfterPosePause\":"<<startIssued<<",\"startTimeouts\":"<<startTimeouts<<",\"travelRemovalWaits\":"<<travelRemovalWaits

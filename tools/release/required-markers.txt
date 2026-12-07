@@ -383,3 +383,6 @@ PASS r298 signed collision widths, immediate paired withdrawals, stable ordinary
 PASS r298 moving and stationary collision sample deadlines, transit, teleport and missing frame clock
 PASS r298 physical host and guest block all six world-solver routes across ordinary gaits, solo dodges, rolls and animation motion
 PASS r298 stock wall slide, steady contact, signed owner width without replica physics, stale samples and paired-action exemptions
+PASS r301 known listener left and right select the authored warnings at two headings
+PASS r301 backpack floor readback at the inventory draw and the stock prop job publication
+PASS r301 all five buddy selections coexist with shared player spawn in either load order

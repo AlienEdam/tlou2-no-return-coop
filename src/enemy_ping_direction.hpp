@@ -32,7 +32,8 @@ inline Direction Classify(const native_join::Body& listener,const std::array<flo
     const auto forward=player_math::Rotate({p[4],p[5],p[6],p[7]},{0.f,0.f,1.f,0.f});
     if(std::hypot(forward[0],forward[2])<.01f)return Direction::Unknown;
     const float ahead=dx*forward[0]+dz*forward[2];
-    const float right=dx*forward[2]-dz*forward[0];
+    // In the retail XZ plane the listener's right is (-forward.z, forward.x).
+    const float right=dz*forward[0]-dx*forward[2];
     // The four horizontal sectors are 90 degrees each. Diagonals belong
     // to front or behind. Both projections have the same scale.
     if(std::abs(ahead)>=std::abs(right))return ahead>=0.f?Direction::Front:Direction::Behind;

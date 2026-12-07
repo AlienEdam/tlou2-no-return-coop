@@ -7,6 +7,7 @@ inline std::atomic<std::uint64_t> sampled{},sampledOpen{},lastSourceArt{},lastOb
 inline std::atomic<std::uint64_t> opened{},closed{},refused{},placed{},verified{};
 inline std::atomic<std::uint64_t> inventorySamples{},inventoryBodyWrites{},spawnAttempts{},spawnReadbacks{};
 inline std::atomic<std::uint64_t> nativeLeaveHeld{},nativeHideHeld{},ownerRootRead{},ownerRootMiss{},propMeshCaptured{},propMeshShown{};
+inline std::atomic<std::uint64_t> presentationRoots{},attachmentCallbacks{},publicationCallbacks{},publicationRoots{};
 inline std::array<std::atomic<std::uint64_t>,5> ownerPhases{},displayPhases{};
 inline std::atomic<std::uint64_t> beforeModelHide{},passiveForcedLeaves{},unavailableDraw{},confirmedDraw{},repairedDraw{},
     repairedWorn{},confirmedWorn{},capturedRendered{},pendingRendered{},pendingAssets{},readyAssets{},selectedOwnerArt{},
@@ -35,6 +36,8 @@ template<class Out> inline void WriteReceipt(Out& out){
        <<",\"bagResourcesReady\":"<<readyAssets.load()<<",\"ownerLookSelectedAtCreate\":"<<selectedOwnerArt.load()
        <<",\"factoryUnavailable\":"<<factoryMisses.load()<<",\"differentExistingLook\":"<<otherArtSkipped.load()
        <<",\"completedPropRoots\":"<<finalRoots.load()<<",\"completedPropRootRepairs\":"<<finalRepairs.load()
+       <<",\"inventoryPresentationRoots\":"<<presentationRoots.load()<<",\"propAttachmentCallbacks\":"<<attachmentCallbacks.load()
+       <<",\"propPublicationCallbacks\":"<<publicationCallbacks.load()<<",\"propPublicationRoots\":"<<publicationRoots.load()
        <<",\"replacedPrivateLook\":"<<replacedLook.load()<<'}';
 }
 }
