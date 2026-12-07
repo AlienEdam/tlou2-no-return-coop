@@ -19,7 +19,10 @@ inline void Controls(){
     auto culled=other;culled.body.views=0;track.Observe(culled);Check(!track.Restore(culled),"view culling");
     track.Shown(other,3,42);track.Requested(4);track.Shown(other,3,42);
     Check(!track.Restore(other),"older show loses to a newer hide");
-    track.Shown(other,4,42);auto recycled=other;++recycled.body.generation;track.Observe(recycled);
+    track.Shown(other,4,42);
+    auto reusedSlot=other;reusedSlot.body.slot++;reusedSlot.occurrence++;
+    Check(!track.Restore(reusedSlot),"an equal generation on another handle and occurrence cannot inherit a show");
+    auto recycled=other;++recycled.body.generation;track.Observe(recycled);
     Check(!track.Restore(recycled),"reused actor generation");
     track.Shown(recycled,4,42);recycled.living=false;track.Observe(recycled);
     Check(!track.Restore(recycled),"terminal cleanup");
@@ -102,7 +105,7 @@ inline void Run(const std::filesystem::path& dir){
             Check(draw.visible&&!branch.Restore(draw),"first eligible draw and no repeated write");
             ++released;
         }
-        Check(f.eof()&&rows==186&&hidden[0]==21&&hidden[1]==25&&controls[0]==73&&controls[1]==20&&released&&released<46,
+        Check(f.eof()&&rows==186&&hidden[0]==21&&hidden[1]==25&&controls[0]==73&&controls[1]==20&&released==44,
               "all distinct host and guest frames including death cleanup");
     }
     std::puts("PASS r300 Police Basement visibility replays 21 and 25 hidden frames plus 93 visible controls on both seats at 1x and 2x");
