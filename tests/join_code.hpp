@@ -187,5 +187,28 @@ inline void EntryAndPrivacy() {
     std::cout << "PASS r274 typed and pasted codes use existing endpoint checks and stay out of join status\n";
 }
 
-inline void Run() { FormatAndErrors(); EntryAndPrivacy(); }
+inline void CopyDialog() {
+    const auto text = code::Encode(0xcb007163, 28773);
+    const int end = static_cast<int>(text.size());
+    r258_join_editor_tests::Field field;
+    r258_join_editor_tests::Clipboard clipboard;
+    for (bool available : {true, false}) {
+        clipboard.writable = available;
+        const bool copied = clipboard.Copy(text);
+        field.Replace(text, editor::CopyCodeCursor(text, copied));
+        Require(field.Text() == text && field.Cursor() == editor::Cursor::To(available ? end : 0, end),
+                "successful copy leaves a caret and failed copy selects the whole code");
+        if (!copied) {
+            clipboard.writable = true;
+            clipboard.value.clear();
+            editor::Shortcuts shortcuts;
+            Require(shortcuts.Dispatch(1, r258_join_editor_tests::Keys({'c'}), true, true, field, clipboard) &&
+                    clipboard.value == Wide(text), "Ctrl+C copies the selected fallback code");
+        }
+    }
+    Require(editor::CopyCodeCursor({}, false) == editor::Cursor{}, "no code leaves an empty selection");
+    std::cout << "PASS r277 copy dialog leaves copied codes unhighlighted and selects them for manual copy\n";
+}
+
+inline void Run() { FormatAndErrors(); EntryAndPrivacy(); CopyDialog(); }
 }

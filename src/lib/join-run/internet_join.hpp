@@ -36,7 +36,7 @@ struct Snapshot {
     std::string field;  // RAM only. The diagnostics serializer takes no address.
     std::string Message(bool copied = true) const {
         switch(state) {
-        case State::Ready: return copied ? "Join code copied. A direct connection reveals your IP to your partner." :
+        case State::Ready: return copied ? "Join code copied!" :
             "Select the join code and press Ctrl+C. A direct connection reveals your IP to your partner.";
         case State::Waiting: return "Opening your router's port…";
         case State::Shared: return "Your internet provider shares your public IP, so partners can't reach you directly. Use a VPN such as Tailscale, or let your partner host.";

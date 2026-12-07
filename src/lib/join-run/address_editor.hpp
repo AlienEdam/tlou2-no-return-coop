@@ -32,6 +32,10 @@ struct Cursor {
     bool operator==(const Cursor&)const=default;
 };
 static_assert(sizeof(Cursor)==3*sizeof(int));
+inline Cursor CopyCodeCursor(std::string_view code,bool copied) {
+    const int end=static_cast<int>(code.size());
+    return Cursor::To(copied ? end : 0,end);
+}
 struct Glyph {float x{},y{};};
 inline int Nearest(float x,const Glyph* glyphs,int count) {
     if(!glyphs||count<1||count>MaxLength+1||!std::isfinite(x))return -1;

@@ -66,7 +66,7 @@ inline void States(){
         Require(!map.Tick(0,false)&&!router.discoveries,"closed board should not discover");
         Require(map.Tick(1,true)&&map.Get().state==Ready&&map.Get().field==ij::Code(router.wan,28773),"next free adjacent pair");
         Require(router.ports.size()==3&&router.ports.at(28774)==28772&&router.ports.at(28775)==28773,"mapped both original listeners");
-        Require(map.Get().Message().starts_with("Join code copied.")&&map.Get().Message(false).find("Ctrl+C")!=std::string::npos,"ready copy text");
+        Require(map.Get().Message()=="Join code copied!"&&map.Get().Message(false).find("Ctrl+C")!=std::string::npos,"ready copy text");
         Require(map.Get().Status()=="{\"state\":\"ready\",\"externalPort\":28773,\"leaseSeconds\":3600}"&&
             map.Get().Status().find("203.0.113.99")==std::string::npos,"redacted status");
         const auto previous=ij::published.exchange(std::make_shared<const ij::Snapshot>(map.Get()));
