@@ -10,6 +10,7 @@ P1 (host) runs the No Return encounter: spawns, enemy AI, waves, credit and the 
 | Chase movement | host | feeds host positions into the game's navigation step |
 | Enemy attack on a player (windup, strike, contact, dodge window) | that player's PC | starts the same native move with the owner's input frames |
 | A player's own move (swing, dodge, finisher) and its target | that player's PC | plays it against the same enemy and never re-chooses the target |
+| Enemy mark and spoken warning | the marking player chooses a recording using the partner's last signed position and facing | resolves the same enemy occurrence and plays the signed recording on the marking character |
 | A player's hit on an enemy | attacker's PC | host applies health once and ignores its copy's own hit |
 | Death | whoever lands the kill, held while a paired move still plays | plays the death |
 

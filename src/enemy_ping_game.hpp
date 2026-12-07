@@ -1,6 +1,7 @@
 #pragma once
 #include "enemy_ping_hud.hpp"
 #include "enemy_ping_voice_native.hpp"
+#include "enemy_ping_direction.hpp"
 #include <atomic>
 #include <sstream>
 
@@ -21,6 +22,26 @@ struct Counts {
     }
 };
 inline Counts counts;
+
+inline ping_voice::Direction MarkDirection(void* vm,const enemy_ping::Room& room,const nr_enemy::Key& target,
+                                          std::uint64_t look,std::uint64_t now){
+    using ping_voice::Direction;
+    const auto* voice=ping_voice::ForLook(look);
+    if(!room.directionalMarks||!voice||!voice->directions.front().event)return Direction::Unknown;
+    std::optional<native_join::Body> listener;
+    {
+        auto& shared=native_join::shared;
+        std::unique_lock lock(shared.mutex,std::try_to_lock);
+        if(!lock)return Direction::Unknown;
+        listener=ping_voice::Listener(room,shared.local,shared.other,shared.otherAt,now);
+    }
+    if(!listener)return Direction::Unknown;
+    const auto [who,body]=enemy_ping_hud::BindTarget(vm,target.id);
+    nr_enemy::pose::NativePose root{};
+    if(!body||!who.Matches(body)||!enemy_animation::ReadRoot(body,root)||!who.Matches(body)||
+       enemies::book.Local(target.id).key!=target)return Direction::Unknown;
+    return ping_voice::Classify(*listener,{root.position[0],root.position[1],root.position[2]});
+}
 
 // The VM callback supplies a valid script context once per frame. Network callbacks
 // only carry the enemy occurrence and the chosen quote, never a VM or actor pointer.
@@ -46,7 +67,8 @@ inline void Script(void* vm, std::uint64_t now, bool held) {
         const auto target = enemy_ping::FromLocal(enemies::book,room.link,hit,&ownerKey,&waitForPair);
         if (target) {
             const auto shot = player_shots::channel.Current(now);
-            const auto cue = ping_voice::Select(shot.localLook,counts.marks.load());
+            const auto direction = MarkDirection(vm,room,ownerKey,shot.localLook,now);
+            const auto cue = ping_voice::Select(shot.localLook,counts.marks.load(),direction);
             if (enemy_ping::channel.Publish(room,target,cue,now,ownerKey,waitForPair)) ++counts.marks;
         }
     }

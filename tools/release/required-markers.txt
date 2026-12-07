@@ -346,3 +346,4 @@ PASS r279 production signed Hello and settings exchange, lease loss, replay, rec
 PASS r281 unknown encounter actions stay untouched, report once and recover on retail reload
 PASS r281 retail Hunted cadence, active cap, survival timer and resets at 1x and 2x
 PASS r282 archived firearm contacts and evaluated reactions, late distinct blood and exact victim traces
+PASS r285 listener-relative mark boundaries, stock speaker ownership and one signed callout on both seats

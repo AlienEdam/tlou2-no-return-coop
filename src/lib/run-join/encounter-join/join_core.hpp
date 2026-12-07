@@ -58,6 +58,8 @@ inline constexpr std::uint64_t RulesRetryMs=500;
 enum class Type : std::uint8_t {Hello=1,Start=2,Reply=3};
 enum class Role : std::uint8_t {Host=1,Join=2};
 enum class Verdict : std::uint8_t {None,Armed,Started,BoardDiffers,BadIndex,NoBoard,Expired,TooSoon,Busy};
+// Hello has no start verdict. Older readers accept this byte and ignore it on Hello.
+inline constexpr std::uint8_t HelloDirectionalMarks=1;
 constexpr bool Final(Verdict v) {return v!=Verdict::None && v!=Verdict::Armed;}
 inline const char* VerdictName(Verdict v) {
     switch(v) {
@@ -81,6 +83,7 @@ struct Message {
     Verdict verdict{Verdict::None};
     std::uint64_t spawn{},rulesId{};
     Digest board{};
+    bool directionalMarks{};
     bool operator==(const Message&) const=default;
 };
 using Payload=std::array<std::uint8_t,PayloadBytes>;
@@ -89,7 +92,8 @@ inline Payload Encode(const Message& m) {
     auto put=[&](std::uint64_t value,std::size_t bytes){for(std::size_t i=0;i<bytes;++i)out[at++]=static_cast<std::uint8_t>(value>>(i*8));};
     put(Magic,4);put(Version,2);put(static_cast<std::uint8_t>(m.type),1);put(static_cast<std::uint8_t>(m.role),1);
     put(m.sender,8);put(m.receiver,8);put(m.seq,4);put(m.index,4);
-    put(m.active?1:0,1);put(m.reroute?1:0,1);put(static_cast<std::uint8_t>(m.verdict),1);put(m.loaded?1:0,1);put(m.spawn,8);put(m.rulesId,8);
+    const auto detail=m.type==Type::Hello?(m.directionalMarks?HelloDirectionalMarks:0u):static_cast<unsigned>(m.verdict);
+    put(m.active?1:0,1);put(m.reroute?1:0,1);put(detail,1);put(m.loaded?1:0,1);put(m.spawn,8);put(m.rulesId,8);
     for(auto b:m.board)out[at++]=b;
     return out;
 }
@@ -108,7 +112,9 @@ inline bool Decode(std::span<const std::uint8_t> in,Message& m) {
     d.spawn=get(8);d.rulesId=get(8);
     if(!d.sender || active>1 || reroute>1 || verdict>static_cast<std::uint8_t>(Verdict::Busy) || loaded>1)return false;
     if(d.type==Type::Start && d.index>=MaxRoute)return false;
-    d.active=active==1;d.reroute=reroute==1;d.loaded=loaded==1;d.verdict=static_cast<Verdict>(verdict);
+    d.active=active==1;d.reroute=reroute==1;d.loaded=loaded==1;
+    if(d.type==Type::Hello)d.directionalMarks=(verdict&HelloDirectionalMarks)!=0;
+    else d.verdict=static_cast<Verdict>(verdict);
     for(auto& b:d.board)b=in[at++];
     m=d;
     return true;
@@ -386,7 +392,7 @@ class Session {
     Role role_;
     std::uint64_t boot_;
     std::uint64_t peerBoot_{},peerSeen_{};
-    bool peerActive_{},sameRole_{},peerEncounterScaling_{},localEncounterScaling_{true},extendedWaveClaims_{};
+    bool peerActive_{},sameRole_{},peerEncounterScaling_{},localEncounterScaling_{true},extendedWaveClaims_{},peerDirectionalMarks_{};
     BoardState peerBoard_{};
     Progress peerProgress_{},sentProgress_{};
     std::uint64_t rulesId_{},peerRulesId_{},sentRulesId_{},lastRulesSend_{};
@@ -424,6 +430,7 @@ public:
     }
     bool SupportsEncounterScaling()const{return peerEncounterScaling_;}
     bool SupportsExtendedWaveClaims()const{return extendedWaveClaims_;}
+    bool SupportsDirectionalMarks()const{return peerDirectionalMarks_;}
     const BoardState& PeerBoard() const {return peerBoard_;}
     const Progress& PeerProgress() const {return peerProgress_;}
     std::uint64_t RulesId() const {return rulesId_;}
@@ -479,6 +486,7 @@ public:
             hello.type=Type::Hello;hello.role=role_;hello.sender=boot_;hello.receiver=peerBoot_;hello.active=active;
             // Legacy peers ignore the reroute bit on Hello. Start keeps its original semantics.
             hello.reroute=localEncounterScaling_;
+            hello.directionalMarks=true;
             if(board.known)hello.board=board.digest;
             hello.index=board.known?board.encounters:0;
             hello.seq=progress.seq;hello.loaded=progress.loaded;hello.spawn=progress.spawn;hello.rulesId=rulesId_;
@@ -508,6 +516,7 @@ public:
         case Type::Hello:
             if(peerBoot_!=m.sender)extendedWaveClaims_=false;
             extendedWaveClaims_|=m.reroute;
+            peerDirectionalMarks_=m.directionalMarks;
             peerBoot_=m.sender;peerSeen_=now;peerActive_=m.active;peerEncounterScaling_=m.reroute;
             peerBoard_={};
             peerBoard_.encounters=m.index;peerBoard_.digest=m.board;peerBoard_.known=m.index!=0;

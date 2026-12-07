@@ -21,6 +21,7 @@ struct Room {
     nr_enemy::Link link{};
     Id generation{};
     std::array<Id,2> bodies{}; // host and guest incarnations from signed presence, never actor handles
+    bool directionalMarks{}; // Local knowledge from the peer's signed Hello.
     bool Ready(Id now)const{return generation&&bodies[0]&&bodies[1]&&link.hostBoot!=link.joinBoot&&link.Fresh(now);}
     bool SameEncounter(const Room& b)const{return generation==b.generation&&link.host==b.link.host&&link.Same(b.link);}
     bool Same(const Room& b)const{return SameEncounter(b)&&bodies==b.bodies;}

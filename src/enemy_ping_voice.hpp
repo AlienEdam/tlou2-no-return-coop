@@ -9,6 +9,7 @@
 namespace standalone::ping_voice {
 using Id=std::uint64_t;
 using nr_runner::Sid;
+enum class Direction { Front, Behind, Left, Right, Above, Below, Unknown };
 inline constexpr auto Spotted=Sid("vox-event-player-spotted-grp-cpr");
 inline constexpr auto Warn=Sid("vox-event-friendly-warn-player-pr");
 // The existing VOX submitter copies this 0x58-byte request into its queue.
@@ -34,26 +35,96 @@ template<class Call> bool SubmitRequest(const Request& request,volatile bool& su
     const bool stockResult=call();
     return submittedMark||stockResult;
 }
+struct DirectedLine {
+    Id event{};
+    std::array<Id,2> takes{};
+};
 struct Voice {
     std::string_view character;
     Id event;
     std::array<Id,2> takes;
+    std::array<DirectedLine,6> directions{}; // Front, behind, left, right, above, below.
 };
-// Each stream belongs to this event in that character's No Return voice table.
-// Both warnings in every row can be spoken about a human or an infected enemy.
+// The No Return character tables own these exact streams. The generic pair also
+// serves peers that only know the original warnings. Manny's singular side
+// warnings are in his quiet bank.
+inline constexpr auto Forward=Sid("vox-event-friendly-warn-player-forward-pr");
+inline constexpr auto Behind=Sid("vox-event-friendly-warn-player-behind-pr");
+inline constexpr auto Left=Sid("vox-event-friendly-warn-player-left-pr");
+inline constexpr auto Right=Sid("vox-event-friendly-warn-player-right-pr");
+inline constexpr auto Above=Sid("vox-event-friendly-warn-player-above-pr");
+inline constexpr auto Below=Sid("vox-event-friendly-warn-player-below-pr");
+inline constexpr auto LeftQuiet=Sid("vox-event-friendly-warn-player-left-wh");
+inline constexpr auto RightQuiet=Sid("vox-event-friendly-warn-player-right-wh");
 inline constexpr std::array Voices={
     Voice{"ellie",Spotted,{Sid("ell-gen-plyr-spotted-grp-cpr-001"),Sid("ell-gen-plyr-spotted-grp-cpr-005")}},
     Voice{"abby",Spotted,{Sid("abb-gen-plyr-spotted-grp-pr-004"),Sid("abb-gen-plyr-spotted-grp-pr-006")}},
     Voice{"bill",Spotted,{Sid("bll-gen-plyr-spotted-grp-cpr-001"),Sid("bll-gen-plyr-spotted-grp-cpr-002")}},
     Voice{"marlene",Spotted,{Sid("marl-gen-plyr-spotted-grp-cpr-001"),Sid("marl-gen-plyr-spotted-grp-cpr-002")}},
-    Voice{"dina",Warn,{Sid("din-gen-warn-plyr-cpr-001"),Sid("din-gen-warn-plyr-cpr-003")}},
-    Voice{"jesse",Warn,{Sid("jes-gen-warn-plyr-cpr-001"),Sid("jes-gen-warn-plyr-cpr-003")}},
-    Voice{"tommy",Warn,{Sid("tom-gen-warn-plyr-cpr-002"),Sid("tom-gen-warn-plyr-cpr-003")}},
-    Voice{"joel",Warn,{Sid("joe-gen-warn-plyr-cpr-001"),Sid("joe-gen-warn-plyr-cpr-003")}},
-    Voice{"lev",Warn,{Sid("lev-gen-warn-plyr-cpr-001"),Sid("lev-gen-warn-plyr-cpr-006")}},
-    Voice{"yara",Warn,{Sid("yar-gen-warn-plyr-cpr-001"),Sid("yar-gen-warn-plyr-cpr-004")}},
-    Voice{"manny",Warn,{Sid("man-gen-warn-plyr-cpr-002"),Sid("man-gen-warn-plyr-cpr-003")}},
-    Voice{"mel",Warn,{Sid("mel-gen-warn-plyr-cpr-001"),Sid("mel-gen-warn-plyr-cpr-003")}}
+    Voice{"dina",Warn,{Sid("din-gen-warn-plyr-cpr-001"),Sid("din-gen-warn-plyr-cpr-003")}, {{
+        {Forward, {Sid("din-gen-enmy-loc-frnt-cpr-001"),Sid("din-gen-enmy-loc-frnt-cpr-002")}},
+        {Behind, {Sid("din-gen-enmy-loc-bhnd-cpr-001"),Sid("din-gen-enmy-loc-bhnd-cpr-003")}},
+        {Left, {Sid("din-gen-enmy-loc-left-cpr-001"),Sid("din-gen-enmy-loc-left-cpr-002")}},
+        {Right, {Sid("din-gen-enmy-loc-right-cpr-001"),Sid("din-gen-enmy-loc-right-cpr-002")}},
+        {Above, {Sid("din-gen-enmy-loc-up-cpr-001"),Sid("din-gen-enmy-loc-up-cpr-002")}},
+        {Below, {Sid("din-gen-enmy-loc-dwn-cpr-001"),Sid("din-gen-enmy-loc-dwn-cpr-002")}}
+    }}},
+    Voice{"jesse",Warn,{Sid("jes-gen-warn-plyr-cpr-001"),Sid("jes-gen-warn-plyr-cpr-003")}, {{
+        {Forward, {Sid("jes-gen-enmy-loc-frnt-cpr-001"),Sid("jes-gen-enmy-loc-frnt-cpr-002")}},
+        {Behind, {Sid("jes-gen-enmy-loc-bhnd-cpr-001"),Sid("jes-gen-enmy-loc-bhnd-cpr-002")}},
+        {Left, {Sid("jes-gen-enmy-loc-left-cpr-001"),Sid("jes-gen-enmy-loc-left-cpr-002")}},
+        {Right, {Sid("jes-gen-enmy-loc-right-cpr-001"),Sid("jes-gen-enmy-loc-right-cpr-002")}},
+        {Above, {Sid("jes-gen-enmy-loc-up-cpr-001"),Sid("jes-gen-enmy-loc-up-cpr-002")}},
+        {Below, {Sid("jes-gen-enmy-loc-dwn-cpr-001"),Sid("jes-gen-enmy-loc-dwn-cpr-002")}}
+    }}},
+    Voice{"tommy",Warn,{Sid("tom-gen-warn-plyr-cpr-002"),Sid("tom-gen-warn-plyr-cpr-003")}, {{
+        {Forward, {Sid("tom-gen-enmy-loc-frnt-cpr-001"),Sid("tom-gen-enmy-loc-frnt-cpr-002")}},
+        {Behind, {Sid("tom-gen-enmy-loc-bhnd-cpr-001"),Sid("tom-gen-enmy-loc-bhnd-cpr-003")}},
+        {Left, {Sid("tom-gen-enmy-loc-left-cpr-001"),Sid("tom-gen-enmy-loc-left-cpr-002")}},
+        {Right, {Sid("tom-gen-enmy-loc-right-cpr-001"),Sid("tom-gen-enmy-loc-right-cpr-002")}},
+        {Above, {Sid("tom-gen-enmy-loc-up-cpr-001"),Sid("tom-gen-enmy-loc-up-cpr-002")}},
+        {Below, {Sid("tom-gen-enmy-loc-dwn-cpr-001"),Sid("tom-gen-enmy-loc-dwn-cpr-002")}}
+    }}},
+    Voice{"joel",Warn,{Sid("joe-gen-warn-plyr-cpr-001"),Sid("joe-gen-warn-plyr-cpr-003")}, {{
+        {Forward, {Sid("joe-gen-enmy-loc-frnt-cpr-001"),Sid("joe-gen-enmy-loc-frnt-cpr-002")}},
+        {Behind, {Sid("joe-gen-enmy-loc-bhnd-cpr-001"),Sid("joe-gen-enmy-loc-bhnd-cpr-003")}},
+        {Left, {Sid("joe-gen-enmy-loc-left-cpr-001"),Sid("joe-gen-enmy-loc-left-cpr-002")}},
+        {Right, {Sid("joe-gen-enmy-loc-right-cpr-001"),Sid("joe-gen-enmy-loc-right-cpr-002")}},
+        {Above, {Sid("joe-gen-enmy-loc-up-cpr-001"),Sid("joe-gen-enmy-loc-up-cpr-002")}},
+        {Below, {Sid("joe-gen-enmy-loc-dwn-cpr-001"),Sid("joe-gen-enmy-loc-dwn-cpr-002")}}
+    }}},
+    Voice{"lev",Warn,{Sid("lev-gen-warn-plyr-cpr-001"),Sid("lev-gen-warn-plyr-cpr-006")}, {{
+        {Forward, {Sid("lev-gen-enmy-loc-frnt-cpr-001"),Sid("lev-gen-enmy-loc-frnt-cpr-002")}},
+        {Behind, {Sid("lev-gen-enmy-loc-bhnd-cpr-001"),Sid("lev-gen-enmy-loc-bhnd-cpr-003")}},
+        {Left, {Sid("lev-gen-enmy-loc-left-cpr-001"),Sid("lev-gen-enmy-loc-left-cpr-002")}},
+        {Right, {Sid("lev-gen-enmy-loc-right-cpr-001"),Sid("lev-gen-enmy-loc-right-cpr-002")}},
+        {Above, {Sid("lev-gen-enmy-loc-up-cpr-001"),Sid("lev-gen-enmy-loc-up-cpr-002")}},
+        {Below, {Sid("lev-gen-enmy-loc-dwn-cpr-001"),Sid("lev-gen-enmy-loc-dwn-cpr-002")}}
+    }}},
+    Voice{"yara",Warn,{Sid("yar-gen-warn-plyr-cpr-001"),Sid("yar-gen-warn-plyr-cpr-004")}, {{
+        {Forward, {Sid("yar-gen-enmy-loc-frnt-cpr-001"),Sid("yar-gen-enmy-loc-frnt-cpr-002")}},
+        {Behind, {Sid("yar-gen-enmy-loc-bhnd-cpr-001"),Sid("yar-gen-enmy-loc-bhnd-cpr-003")}},
+        {Left, {Sid("yar-gen-enmy-loc-left-cpr-001"),Sid("yar-gen-enmy-loc-left-cpr-002")}},
+        {Right, {Sid("yar-gen-enmy-loc-right-cpr-001"),Sid("yar-gen-enmy-loc-right-cpr-002")}},
+        {Above, {Sid("yar-gen-enmy-loc-up-cpr-001"),Sid("yar-gen-enmy-loc-up-cpr-002")}},
+        {Below, {Sid("yar-gen-enmy-loc-dwn-cpr-001"),Sid("yar-gen-enmy-loc-dwn-cpr-002")}}
+    }}},
+    Voice{"manny",Warn,{Sid("man-gen-warn-plyr-cpr-002"),Sid("man-gen-warn-plyr-cpr-003")}, {{
+        {Forward, {Sid("man-gen-enmy-loc-frnt-cpr-001"),Sid("man-gen-enmy-loc-frnt-cpr-002")}},
+        {Behind, {Sid("man-gen-enmy-loc-bhnd-cpr-001"),Sid("man-gen-enmy-loc-bhnd-cpr-003")}},
+        {LeftQuiet, {Sid("man-gen-enmy-loc-left-wh-001"),Sid("man-gen-enmy-loc-left-wh-002")}},
+        {RightQuiet, {Sid("man-gen-enmy-loc-right-wh-001"),Sid("man-gen-enmy-loc-right-wh-002")}},
+        {Above, {Sid("man-gen-enmy-loc-up-cpr-001"),Sid("man-gen-enmy-loc-up-cpr-002")}},
+        {Below, {Sid("man-gen-enmy-loc-dwn-cpr-001"),Sid("man-gen-enmy-loc-dwn-cpr-002")}}
+    }}},
+    Voice{"mel",Warn,{Sid("mel-gen-warn-plyr-cpr-001"),Sid("mel-gen-warn-plyr-cpr-003")}, {{
+        {Forward, {Sid("mel-gen-enmy-loc-frnt-cpr-001"),Sid("mel-gen-enmy-loc-frnt-cpr-002")}},
+        {Behind, {Sid("mel-gen-enmy-loc-bhnd-cpr-001"),Sid("mel-gen-enmy-loc-bhnd-cpr-003")}},
+        {Left, {Sid("mel-gen-enmy-loc-left-cpr-001"),Sid("mel-gen-enmy-loc-left-cpr-002")}},
+        {Right, {Sid("mel-gen-enmy-loc-right-cpr-001"),Sid("mel-gen-enmy-loc-right-cpr-002")}},
+        {Above, {Sid("mel-gen-enmy-loc-up-cpr-001"),Sid("mel-gen-enmy-loc-up-cpr-002")}},
+        {Below, {Sid("mel-gen-enmy-loc-dwn-cpr-001"),Sid("mel-gen-enmy-loc-dwn-cpr-002")}}
+    }}}
 };
 inline const Voice* ForLook(Id look){
     const auto* outfit=nr::FindLook(look);
@@ -63,16 +134,27 @@ inline const Voice* ForLook(Id look){
     for(const auto& voice:Voices)if(character==voice.character)return &voice;
     return nullptr;
 }
-inline Id Select(Id look,Id serial){
+inline Id Select(Id look,Id sequence,Direction direction=Direction::Unknown){
     const auto* voice=ForLook(look);
-    return voice?voice->takes[serial%voice->takes.size()]:0;
+    if(!voice)return 0;
+    const auto index=static_cast<std::size_t>(direction);
+    const auto& takes=index<voice->directions.size()&&voice->directions[index].event?
+                      voice->directions[index].takes:voice->takes;
+    return takes[sequence%takes.size()];
+}
+inline Id EventFor(const Voice& voice,Id take){
+    if(!take)return 0;
+    if(voice.takes[0]==take||voice.takes[1]==take)return voice.event;
+    for(const auto& line:voice.directions)
+        if(line.takes[0]==take||line.takes[1]==take)return line.event;
+    return 0;
 }
 inline Id EventFor(Id look,Id take){
     const auto* voice=ForLook(look);
-    return voice&&(voice->takes[0]==take||voice->takes[1]==take)?voice->event:0;
+    return voice?EventFor(*voice,take):0;
 }
 inline bool Allowed(Id take){
-    for(const auto& voice:Voices)if(voice.takes[0]==take||voice.takes[1]==take)return true;
+    for(const auto& voice:Voices)if(EventFor(voice,take))return true;
     return false;
 }
 }

@@ -996,6 +996,7 @@ void TestInfectedClipBanks();
 #include "enemy_ping_transport.hpp"
 #include "ping_voice.hpp"
 #include "marking_voice.hpp"
+#include "directional_marks.hpp"
 #include "voice_submit.hpp"
 #include "runner_binding.hpp"
 #include "pending_finisher_intro.hpp"
@@ -1320,6 +1321,7 @@ int main(int argc,char** argv){
     std::puts("PASS r249 fresh paired deaths survive a 422 ms hitch on both seats and stalled rescue input cancels");
     r247_ping_voice_tests::Run();
     r250_marking_voice_tests::Run();
+    directional_mark_tests::Run();
     r250_voice_submit_tests::Run();
     enemy_ping_loopback_tests::Run();
     std::puts("PASS r247 two-player enemy ping, reticle selection, shared highlight and marking voice");

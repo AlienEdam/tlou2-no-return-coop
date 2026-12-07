@@ -78,7 +78,8 @@ inline void Link(const encounter_join::Session& session,std::uint64_t now,bool n
     if(ScopeChanged(prior,link))melee_trace::RoomState(scopeVersion.load(),host,hostBoot,joinBoot,link.run,link.encounter);
     channel.LinkState(link);
     player_shots::Body physical{};
-    const enemy_ping::Room encounterBodies{link,scopeVersion.load(),player_shots::channel.EncounterIncarnations(link,now,&physical)};
+    const enemy_ping::Room encounterBodies{link,scopeVersion.load(),player_shots::channel.EncounterIncarnations(link,now,&physical),
+                                          session.SupportsDirectionalMarks()};
     enemy_ping::channel.Set(encounterBodies,now);
     enemy_wounds::channel.Set(encounterBodies,now);
     coop_revive::channel.Set(encounterBodies,now,{physical.entry,physical.id,physical.generation});

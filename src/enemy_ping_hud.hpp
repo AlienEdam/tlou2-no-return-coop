@@ -136,17 +136,19 @@ inline Id Acquire(void* vm, const enemy_ping::Room& room, Id now) {
     }
     return hit;
 }
+inline std::pair<guest_combat::Actor,std::uintptr_t> BindTarget(void* vm,Id sid){
+    if(!r17_perception::CanUseProcessManager(mem::game))return {};
+    const auto native=nr_enemy::Adapter(mem::game,vm).IdentityBinding(sid);
+    if(!native||native.id!=sid)return {};
+    const auto actor=guest_combat::Identify(native.actor);
+    if(actor.id!=sid||actor.handle.generation!=native.generation)return {};
+    return {actor,native.actor};
+}
 inline bool Show(void* vm,const enemy_ping::Visual& mark,Id now,unsigned ageMs) {
     if(!vm||!mem::game||!r15_context::OwnsIdleFrame())return false;
     if(clearVisible)EndFrame(vm);
-    return markers.Present(mark,now,ageMs,[&](Id sid){
-        using Body=std::pair<guest_combat::Actor,std::uintptr_t>;
-        if(!r17_perception::CanUseProcessManager(mem::game))return Body{};
-        const auto native=nr_enemy::Adapter(mem::game,vm).IdentityBinding(sid);
-        if(!native||native.id!=sid)return Body{};
-        const auto actor=guest_combat::Identify(native.actor);
-        return actor.id==sid&&actor.handle.generation==native.generation?Body{actor,native.actor}:Body{};
-    },[](const guest_combat::Actor& actor,std::uintptr_t body){return actor.Matches(body);},
+    return markers.Present(mark,now,ageMs,[&](Id sid){return BindTarget(vm,sid);},
+    [](const guest_combat::Actor& actor,std::uintptr_t body){return actor.Matches(body);},
     [&](const guest_combat::Actor& actor,float){
         enemy_ping_stock::Child child{};
         if(!enemy_ping_stock::Draw(vm,actor.handle,actor.id,child))return false;
