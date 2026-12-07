@@ -1,6 +1,6 @@
 # Status
 
-The current release is recorded in [VERSION](../VERSION). The latest paired gameplay evidence is r272. Subsequent changes have offline coverage.
+The current release is recorded in [VERSION](../VERSION). The latest paired gameplay evidence is r276. At Motel, five living host enemies lacked guest bindings. A bound stalker lost guest visibility at Subway. The session did not retain the effective Hunted settings. The r278 successful-copy dialog was verified in game on one PC.
 
 ## Works in two-PC play
 
@@ -14,7 +14,7 @@ The current release is recorded in [VERSION](../VERSION). The latest paired game
 | Problem | What players saw | How to check a fix |
 |---|---|---|
 | PC2 JOIN RUN with the young Ellie stow fix | PC2 refused the stow binding in r269. Startup accepts a verified call-only entry hook and records its owner. A one-time audit reports later changes. | On both PCs, check JOIN RUN and young Ellie's stow and backpack with both plugins loaded. Compare the two startup status arrays after 15 seconds. |
-| Internet join | The host reported a working router mapping and address discovery. A screenshot showed the copied code over the confirmation, with a caret and a dim OK button. The candidate restores the fixed code row and leaves OK focused after a successful copy. | In the game, check that the message fits above the code, OK has focus after a successful copy, and Ctrl+C copies the full selection after a failure. Paste on the guest, check a typo stays in the editor, then complete a run from separate connections and confirm the lease is released. |
+| Internet join | The host reported a working router mapping and address discovery. A screenshot showed the copied code over the confirmation, with a caret and a dim OK button. On r278, successful copying showed the code below the confirmation and left OK focused. | Verify that Ctrl+C copies the full selection after an automatic-copy failure. Paste on the guest, check a typo stays in the editor, then complete a run from separate connections and confirm the lease is released. |
 | Encounter multipliers | The host can set Capture groups, Assault waves, Hunted reinforcement speed and cap, and boss health in `NoReturnCoopEncounters.ini`. | Compare mixed wave births and deaths, Hunted timing, and multi-phase boss HP on both PCs. |
 | Finisher placement | The r272 stalker finish was 176.3 degrees off on the observer. Each native role now uses its own measured initiator pose and evaluated phase. | Compare entry, last evaluated draw, release and first ordinary draw with either player initiating. |
 | Ordinary stalker movement | r272 recorded unsigned steps of 19.511 m on navigation release and 9.108 m on stock death. The candidate carries the prior evaluated rig into the next verified navigation writer. | Play with two stalkers and two runners. Check unsigned steps against 1 m and the per-recovery writer evidence. |
