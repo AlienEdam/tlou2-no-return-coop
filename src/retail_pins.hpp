@@ -4,6 +4,22 @@
 #include <cstdint>
 namespace standalone::retail {
 inline constexpr char gameHash[]="5bab2dccf313b1b89f41957aab679a618be8a135e65cff9bfd40ce0069ec8d31";
+inline constexpr std::uintptr_t meleePollCall=0xece12c,meleePoll=0xece150,meleeComboCall=0xece261,
+    meleeCommandRead=0x1d9d2e0,meleeQueueCall=0xece2c8,meleeEnqueue=0xec1ef0,meleeClearOne=0xe71fd0;
+inline constexpr pin_match::Pin grappleInputPins[]{
+    {"physical controller passes its queue and owner once per update",0xece0c0,0x74,0x7e7aebc0b9cf4855ULL},
+    {"physical command state, clock and direction operands",0xece181,0x50,0x49c3eca81f62a639ULL},
+    {"mapped melee combo predicate and normal melee queue insertion",0xece246,0x87,0x90c5452efdda14c2ULL},
+    {"mapped melee-attack-combo symbol getter",0xe8efb0,0x11,0x983f635a70c01610ULL},
+    {"melee command queue shift and value-copy insertion",meleeEnqueue,0x542,0x456cfd50f3800fa3ULL},
+    {"physical melee command reader",meleeCommandRead,0x95,0x39c4ad4539998a3aULL},
+    {"native melee clock scale",0x2af562c,4,0xe522d3b33f9d7e7cULL},
+    {"stock reads the fifth named-start argument",0xe79f8a,0x16,0xe515bc63ff89264eULL},
+    {"fifth argument sets the inverse condition override",0xe7a102,0x1a,0xf677acdfb5346b69ULL},
+    {"selection calls the definition predicate and rejects a failed required check",0xe3fef3,0x70,0x8073823858bb6e77ULL},
+    {"invalidate-single-melee-command-queue registration",0x167f10,0x50,0x2d06580adb477d7aULL},
+    {"invalidate the named command on the resolved actor",meleeClearOne,0xbe,0x72071a69b45ffd11ULL}
+};
 struct Pin {std::uintptr_t at; std::uint64_t hash; const char* name{};};
 inline constexpr std::uintptr_t controllerVelocity=0x1d379f0;
 inline constexpr std::uintptr_t enemyDamageDispatch=0x395360;

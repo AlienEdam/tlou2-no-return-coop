@@ -21,6 +21,7 @@
 #include "assault_director.hpp"
 #include "assault_members.hpp"
 #include "bystander_wire.hpp"
+#include "grapple_rescue_wire.hpp"
 namespace standalone::enemies {
 inline wave_spawns::Id WaveFrame();
 inline encounter_join::EnemyBook book;
@@ -98,7 +99,7 @@ inline bool ReceiveWave(const wave_spawns::Message& message,const nr_enemy::Link
     return waveOrders.Receive(message,now,!combat||combat->id!=birth.hostId);
 }
 inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,const encounter_join::Address& peer,std::uint64_t now,std::uint64_t arrivalUs=0){
-    if(enemy_wounds::Marker(bytes)||coop_death::Marker(bytes)||coop_revive::Marker(bytes)||enemy_ping::Marker(bytes)||bystander::Marker(bytes)||assault_members::Marker(bytes)||assault_director::Marker(bytes)||player_shots::Marker(bytes)||assault_clock::Marker(bytes)||enemy_shots::Marker(bytes)||wave_spawns::Marker(bytes)||r15_audio::Marker(bytes)||r15_awareness::Channel::Marker(bytes)||r97_melee::Messages::Marker(bytes)||r97_melee::Messages::RootMarker(bytes)||r97_melee::Messages::DodgeMarker(bytes)||r97_look::Marker(bytes)||command_wire::Marker(bytes)||nr_enemy::pose::IsPoseDatagram(bytes)||paired_melee::Marker(bytes)||enemy_segments::Marker(bytes)){
+    if(grapple_rescue::Marker(bytes)||enemy_wounds::Marker(bytes)||coop_death::Marker(bytes)||coop_revive::Marker(bytes)||enemy_ping::Marker(bytes)||bystander::Marker(bytes)||assault_members::Marker(bytes)||assault_director::Marker(bytes)||player_shots::Marker(bytes)||assault_clock::Marker(bytes)||enemy_shots::Marker(bytes)||wave_spawns::Marker(bytes)||r15_audio::Marker(bytes)||r15_awareness::Channel::Marker(bytes)||r97_melee::Messages::Marker(bytes)||r97_melee::Messages::RootMarker(bytes)||r97_melee::Messages::DodgeMarker(bytes)||r97_look::Marker(bytes)||command_wire::Marker(bytes)||nr_enemy::pose::IsPoseDatagram(bytes)||paired_melee::Marker(bytes)||enemy_segments::Marker(bytes)){
         if(!peer.Same(from)||!authentication){++channel.rejectPeer;return true;}
         const auto verify=[&](auto data,auto expected){
             const auto mac=authentication->Mac(data);unsigned difference{};
@@ -106,6 +107,10 @@ inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,
             return !difference;
         };
         const auto scope=scopeVersion.load();const auto link=channel.Context(now);
+        if(grapple_rescue::Marker(bytes)){
+            if(!r97_melee::playerDodges.SupportsRescue(scope)||!grapple_rescue::channel.Receive(bytes,link,scope,now,verify))++channel.rejectPeer;
+            return true;
+        }
         if(enemy_wounds::Marker(bytes)){
             if(!enemy_wounds::channel.Receive(bytes,now,verify))++channel.rejectPeer;
             return true;
@@ -270,6 +275,7 @@ template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
         bystander::channel.SendFrames(live,version,now,sign,transmit,tickets,grabs,layers,terminals);
         if(grabs)bystander::hostGrabs.SendFrames(live,version,now,sign,transmit,tickets,true,layers,terminals);
     }
+    if(ordinary&&r97_melee::playerDodges.SupportsRescue(version))grapple_rescue::channel.SendFrames(live,version,now,sign,transmit);
     r97_melee::messages.Send(live,version,now,sign,transmit);
     paired_melee::channel.Send(live,version,now,sign,transmit);
     enemy_animation::Send(live,version,now,sign,transmit);

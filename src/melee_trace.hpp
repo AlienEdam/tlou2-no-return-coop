@@ -37,6 +37,7 @@ struct Store {Header h;EdgeSlot essential[ProtectedCount];EdgeSlot detail[Detail
 static_assert(sizeof(Store)<=800+4915200+256*96+8);
 static_assert(sizeof(EdgeSlot)==96&&sizeof(PoseSlot)==192&&sizeof(ControlSlot)==48&&offsetof(Header,rings)==320);
 struct ErrorState {DWORD error{GetLastError()};~ErrorState(){SetLastError(error);}};
+inline void (*observeHelperSearch)(void*,void*,bool,bool){};
 inline std::atomic<Store*> memory{};
 inline std::atomic<bool> alternate{false};
 inline std::atomic<unsigned> initError{};

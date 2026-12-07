@@ -93,6 +93,16 @@ struct Frame {
     clicker_pose::Sample playerLayer{}; // Evaluated on the physical player's rig for this clip.
     std::optional<MeasuredTerminal> terminalRoles{};
 };
+// The stock save has a helper/infected sync action and a separate victim action.
+// Keep the three evaluated layers in performer order, including during the helper's intro.
+enum RescueRole : unsigned { Helper, Grabbed, Grappler, RescueRoleCount };
+struct RescueDraw {
+    Id clip{};
+    float phase{-1.f};
+    Pose world{};
+    bool operator==(const RescueDraw&) const=default;
+};
+using RescueDraws=std::array<RescueDraw,RescueRoleCount>;
 inline bool StandingVictimPair(const Stage& s){
     return r97_melee::StandingVictimRoles(s.move,s.enemyMove,s.victim);
 }

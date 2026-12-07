@@ -500,6 +500,7 @@ struct Active {
 inline Active active;
 inline Playback playback;
 inline std::optional<Received> current;
+inline bool (*rescuePresenting)(Id,const Target&){};
 struct Sample {Id at{},sequence{};Stage stage{};const char* writer{};const char* reason{};float elapsed{},weight{};};
 inline std::array<Sample,512> history{};
 inline std::mutex historyLock;
@@ -838,6 +839,7 @@ inline const char* Start(const clips::Script& game,const nr_enemy::Link& link,Id
 }
 inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scope,Id now,Received row){
     auto& f=row.frame;auto& s=f.move;
+    if(rescuePresenting&&rescuePresenting(scope,s.target))return;
     static Id lastPatientScope{};
     if(!f.released&&s.victim==0&&(coop_revive_target::active.load()||lastPatientScope==scope)){
         static std::array<coop_revive_target::RetiredAttack,encounter_join::MaxEnemies> retired{};

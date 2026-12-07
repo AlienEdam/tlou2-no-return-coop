@@ -1,4 +1,5 @@
 #pragma once
+#include "grapple_rescue_selection.hpp"
 #include "melee_strike_guard.hpp"
 #include "victim_roots_native.hpp"
 #include "melee_arguments.hpp"
@@ -1423,6 +1424,7 @@ inline std::uintptr_t __fastcall Commit(void* args){
     mt::Call edge(mt::Commit,mt::Word(args),0,0,0,_ReturnAddress(),mt::Active(mt::Commit)?(mt::SelectedSubject(mt::Word(args))):-1);
     mt::Chosen(edge,mt::Word(args));
     const auto result=CommitImplementation(args);
+    if(grapple_rescue::observePhysicalCommit)grapple_rescue::observePhysicalCommit(args,result);
     return edge.Result(result);
 }
 using FindMove=r24_melee_owner::FindFn;
@@ -1506,7 +1508,16 @@ inline std::uint8_t __fastcall FindPlayerMove(void* params,void* output){
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::ScriptFind,mt::Word(params),mt::Word(output),0,0,_ReturnAddress(),mt::Active(mt::ScriptFind)?(mt::SearchSubject(mt::Word(params))):-1);
     mt::SearchInputs(edge,mt::Word(params));
-    const auto result=FindPlayerMoveImplementation(params,output);
+    auto* rescue=grapple_rescue::ThisSelection();
+    const bool own=rescue&&!rescue->entered&&participants::OwnScriptArgs(mt::Word(params),rescue->args);
+    if(own)rescue->entered=true;
+    auto result=FindPlayerMoveImplementation(params,output);
+    if(own){
+        mt::ErrorState preserve;
+        rescue->entered=false;
+        if(result&&grapple_rescue::Selected(*rescue,output))rescue->selected=output;
+        else result=0;
+    }
     if(result)mt::Chosen(edge,mt::Word(output));
     return edge.Result(result);
 }

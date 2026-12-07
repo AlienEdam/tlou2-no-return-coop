@@ -63,6 +63,7 @@
 #include "melee_camera.hpp"
 #include "partner_melee_camera.hpp"
 #include "partner_grab_prompt.hpp"
+#include "grapple_rescue_native.hpp"
 #include "stunned_runner_prompt.hpp"
 #include "dodge_challenge_journal.hpp"
 #include "enemy_leaves.hpp"
@@ -441,6 +442,7 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
         });
     });
     bystander::native::Script(context,GetTickCount64(),held);
+    grapple_rescue::ScriptTick(context,GetTickCount64(),held);
     host_frame::Measure(Part::VictimRoots,[&]{victim_roots::Script(context,now,held);});
     host_frame::Measure(Part::Melee,[&]{r97_melee::Script(context,now,held);});
     host_frame::Measure(Part::Queue,[&]{
@@ -1016,6 +1018,9 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
         bystander::returnCopyFromNative=[](std::uintptr_t body){bystander::native::ReturnCopyFromNative(enemies::scopeVersion.load(),body);};
         if(!VerifyPlayerMeleeParticipants(base)||!VerifyPlayerDodge(base)||!victim_roots::Prepare(base)||!player_dodge::Prepare(base,imageHash)||!player_feedback::Prepare(base))return start_report::Refused(__LINE__);
         if(!partner_grab_prompt::Prepare(base)||!stunned_runner_prompt::Prepare(base))return start_report::Refused(__LINE__);
+        if(!grapple_rescue::PrepareInput(base))return start_report::Refused(__LINE__);
+        bystander::native::rescuePresenting=&grapple_rescue::OwnsPair;
+        grapple_rescue::ownerSync=&grapple_rescue::AllowSync;
     }
     if(!r24_enemy_events::Prepare(base))return start_report::Refused(__LINE__);
     if(!r25_defender_snapshot::Prepare(base))return start_report::Refused(__LINE__);

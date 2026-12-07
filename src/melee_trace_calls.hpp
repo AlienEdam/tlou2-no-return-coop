@@ -56,9 +56,11 @@ inline void SearchInputs(const Call& c,U params){
 template<Tap T> inline void* original{};
 template<Tap T,class Fn> inline Fn Stock(){return reinterpret_cast<Fn>(original<T>);}
 template<Tap T> inline unsigned char __fastcall PhysicalFind(void* params,void* out){
+    if constexpr(T==AttackFind)if(observeHelperSearch)observeHelperSearch(params,out,false,false);
     Call c(T,Word(params),Word(out),0,0,_ReturnAddress(),SearchSubject(Word(params)));
     SearchInputs(c,Word(params));
     auto result=Stock<T,decltype(&PhysicalFind<T>)>()(params,out);
+    if constexpr(T==AttackFind)if(observeHelperSearch)observeHelperSearch(params,out,true,result!=0);
     if(result)Chosen(c,Word(out));
     return c.Result(result);
 }

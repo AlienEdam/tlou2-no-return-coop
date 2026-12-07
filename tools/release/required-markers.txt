@@ -347,3 +347,6 @@ PASS r281 unknown encounter actions stay untouched, report once and recover on r
 PASS r281 retail Hunted cadence, active cap, survival timer and resets at 1x and 2x
 PASS r282 archived firearm contacts and evaluated reactions, late distinct blood and exact victim traces
 PASS r285 listener-relative mark boundaries, stock speaker ownership and one signed callout on both seats
+PASS r283 both helper seats, signed three-role phases, held input, retry, stale grab, interruption and single outcome
+PASS r283 physical melee queue replay by value and exact stock predicate, cast and clip at commit
+PASS r283 archived retail mapped melee, required fit predicates and six open and wall rescue definitions

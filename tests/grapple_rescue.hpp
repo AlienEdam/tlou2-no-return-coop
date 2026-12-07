@@ -1,0 +1,193 @@
+#pragma once
+#include "../src/grapple_rescue_input.hpp"
+#include <fstream>
+
+namespace grapple_rescue_tests {
+namespace g=standalone::grapple_rescue;
+namespace f=r21_enemy_evaluation_fixture;
+using g::Id;
+using g::Step;
+using Packet=std::vector<std::uint8_t>;
+
+inline void Capability(){
+    namespace melee=standalone::r97_melee;
+    nr_enemy::Link host{11,22,3,4,1000,true,true,true},guest=host;guest.host=false;
+    melee::Messages h{melee::Stream::PlayerDodges},gPeer{melee::Stream::PlayerDodges};
+    nr_enemy::Signer auth{ej::Digest{}};auto sign=[&](g::Bytes b){return auth.Mac(b);};
+    auto verify=[&](g::Bytes b,g::Bytes tag){auto mac=sign(b);return std::equal(mac.begin(),mac.end(),tag.begin(),tag.end());};
+    Packet hOffer,gOffer;
+    const auto capture=[](Packet& feature){return [&feature](g::Bytes bytes){
+        if(bytes.size()>6&&bytes[6]==0x73)feature.assign(bytes.begin(),bytes.end());return true;};};
+    auto hostOut=capture(hOffer),guestOut=capture(gOffer);
+    h.Send<melee::PlayerCatalogue::IncludeTerminalRoles>(host,1,1000,sign,hostOut,true);
+    gPeer.Send<melee::PlayerCatalogue::IncludePlayerLayer>(guest,1,1000,sign,guestOut,true);
+    Check(!hOffer.empty()&&gOffer.empty()&&!h.SupportsRescue(1)&&!gPeer.SupportsRescue(1),"older advertisement cannot enable rescue");
+    host.at=guest.at=3100;
+    gPeer.Send<melee::PlayerCatalogue::IncludeTerminalRoles>(guest,1,3100,sign,guestOut,true);
+    Check(!gOffer.empty()&&h.Receive(gOffer,host,1,3100,verify)&&gPeer.Receive(hOffer,guest,1,3100,verify)&&
+        h.SupportsRescue(1)&&gPeer.SupportsRescue(1)&&!h.SupportsRescue(2),"both signed peers negotiate the independent rescue feature");
+}
+
+inline void Exchange(bool victimHost,g::Variant variant){
+    const g::Grab grab{{18,35,71,2},6,variant,victimHost};
+    nr_enemy::Link own{11,22,3,4,1000,true,victimHost,true},help=own;help.host=!own.host;
+    g::Channel sender,receiver;
+    nr_enemy::Signer signer{ej::Digest{}};
+    const auto sign=[&](g::Bytes b){return signer.Mac(b);};
+    const auto verify=[&](g::Bytes b,g::Bytes tag){auto mac=sign(b);return std::equal(mac.begin(),mac.end(),tag.begin(),tag.end());};
+    const auto take=[&](g::Channel& from,const nr_enemy::Link& link,Id now){
+        Packet packet;
+        from.SendFrames(link,1,now,sign,[&](g::Bytes b){packet.assign(b.begin(),b.end());});
+        Check(!packet.empty(),"rescue packet sent");return packet;
+    };
+    sender.Publish(1,1000,{grab,0},Step::Offer);
+    auto offer=take(sender,own,1001);
+    Check(receiver.Receive(offer,help,1,1001,verify)&&receiver.Latest(1,0).id.grab==grab,"victim advertises exact open or wall hold");
+    sender.Clear(1,0);
+    auto wrong=help;++wrong.encounter;
+    Check(!receiver.Receive(offer,wrong,1,1002,verify)&&!receiver.Receive(offer,own,1,1002,verify),"room and seat fence");
+    offer.back()^=1;Check(!receiver.Receive(offer,help,1,1002,verify),"bad rescue MAC refused");
+    g::HelperChoice physical;g::OwnerChoice owner;unsigned starts{},releases{},ordinary{};
+    Check(physical.Reserve(grab,7,1003)&&!physical.Reserve(grab,8,1004),"hold cannot make a second attempt");
+    const auto id=physical.current;receiver.Publish(1,1003,id,Step::Request);
+    auto request=take(receiver,help,1004);
+    Check(sender.Receive(request,own,1,1005,verify)&&sender.Receive(request,own,1,1006,verify),"duplicate signed request received");
+    const auto decide=[&]{const auto r=sender.Latest(1,1);
+        return owner.Decide(r.id,grab,r.Fresh(1006,g::PressLife),false,[&]{++starts;return true;});};
+    Check(decide()==Step::Started&&decide()==Step::Started&&starts==1,"one native start for two accepted requests");
+    g::RescueDraws entry{};entry[1].world.position[2]=1.2f;
+    sender.Publish(1,1006,id,Step::Started,entry,true);auto start=take(sender,own,1006);
+    g::RescueDraws poses{};
+    for(unsigned i=0;i<3;++i){poses[i].clip=grab.Stock().clips[i];poses[i].phase=.2f+i*.1f;
+        poses[i].world.position[0]=float(i+1);poses[i].world.rotation={0,1,0,0};}
+    sender.Publish(1,1033,id,Step::Phase,poses);auto phase=take(sender,own,1033);
+    Check(receiver.Receive(phase,help,1,1034,verify)&&receiver.Reply(1).draws==poses,"three distinct roots, facings, clips and phases round trip");
+    auto swapped=receiver.Reply(1);std::swap(swapped.draws[1],swapped.draws[2]);
+    Check(!g::Valid(swapped,victimHost),"swapped victim and infected roles refused");
+    swapped=receiver.Reply(1);swapped.draws[2].phase=NAN;Check(!g::Valid(swapped,victimHost),"invalid phase refused");
+    releases+=owner.Release();releases+=owner.Release();sender.Publish(1,1040,id,Step::Released,poses,true);auto end=take(sender,own,1040);
+    Check(receiver.Receive(end,help,1,1042,verify)&&physical.Reply(id,receiver.Reply(1).step)&&receiver.Reply(1).draws==poses,"release retains the last measured three roles when start is missing");
+    Check(receiver.Receive(start,help,1,1043,verify)&&receiver.Latest(1,2).draws==entry&&receiver.Receive(phase,help,1,1044,verify)&&receiver.Reply(1).step==Step::Released,
+          "late start and phase cannot revive an interrupted action");
+    ordinary+=physical.TakeOrdinary();
+    Check(starts==1&&releases==1&&!ordinary&&!physical.Reply(id,Step::Started),"accepted one start, zero ordinary, one release");
+
+    for(unsigned reason=0;reason<5;++reason){
+        physical.Button(false);Check(physical.Reserve(grab,10+reason,1080),"next independent press");
+        auto current=grab;if(reason==2)++current.token;if(reason==3)++current.target.guest;
+        const bool fresh=reason!=4;unsigned probes{};
+        const auto reject=[&]{return owner.Decide(physical.current,current,fresh,false,[&]{++probes;return false;});};
+        Check(reject()==Step::Ordinary&&reject()==Step::Ordinary&&probes==(reason<2?1u:0u),"invalid clip, failed clearance, escaped victim, replaced enemy, expired press");
+        Check(physical.Reply(physical.current,Step::Ordinary)&&!physical.Reply(physical.current,Step::Started),"decision final before ordinary replay");
+        ordinary+=physical.TakeOrdinary();ordinary+=physical.TakeOrdinary();
+    }
+    Check(ordinary==5&&starts==1&&releases==1,"one ordinary attempt for each independent rejection");
+    physical.Button(false);Check(physical.Reserve(grab,20,1100),"fresh cancel candidate");
+    Check(physical.Message(1100+g::PressLife+1)==Step::Cancel,"unanswered request changes only to cancel");
+    auto canceled=owner.Decide(physical.current,grab,true,true,[&]{++starts;return true;});
+    Check(canceled==Step::Ordinary&&owner.Decide(physical.current,grab,true,false,[&]{++starts;return true;})==canceled&&starts==1,"cancel before a late request is final");
+    receiver.Clear(1,1);receiver.Publish(1,1200,physical.current,Step::Request);
+    help.at=own.at=1500;
+    auto delayed=take(receiver,help,1200+g::PressLife+1);
+    Check(sender.Receive(delayed,own,1,1560,verify)&&!sender.Latest(1,1).Fresh(1560,g::PressLife),"first delivery of an old retry retains publication age");
+    Check(!sender.Latest(2,1).sequence&&!sender.Receive(request,own,1,1561,verify),"retired local scope cannot reopen");
+}
+inline bool pressed{},insertOnPoll{};inline unsigned insertions{};
+inline g::Vector direction{},strength{};inline g::Command delivered{};
+inline bool __fastcall Button(Id,Id,bool){return pressed;}
+inline void __fastcall Enqueue(Id queue,Id sid,const g::Vector* a,const g::Vector* b,float time,unsigned char merge,unsigned char flag){
+    Check(sid==g::Symbol("melee-attack"),"restored native command name");
+    ++insertions;delivered.queue=queue;delivered.direction=*a;delivered.strength=*b;delivered.time=time;delivered.merge=merge;delivered.flag=flag;
+}
+inline void __fastcall Poll(Id queue,Id body){
+    if(g::Combo(body+0x4cb0,g::Symbol("melee-attack-combo"),true)&&insertOnPoll)
+        g::Queue(queue,g::Symbol("melee-attack"),&direction,&strength,3.25f,2,1);
+}
+inline void Physical(f::State& s){
+    const auto savedPoll=g::stockPoll;const auto savedButton=g::stockButton;const auto savedQueue=g::stockEnqueue;
+    g::stockPoll=&Poll;g::stockButton=&Button;g::stockEnqueue=&Enqueue;
+    std::array<std::uint8_t,0x650> ctl{};const auto controller=reinterpret_cast<Id>(ctl.data()),queue=controller+0x1a0;
+    f::Store(s.host.address+0x3108,controller);f::Store(controller+0x118,s.host.address);
+    const auto scope=standalone::enemies::scopeVersion.load();g::ResetInput(scope);
+    g::Cast c;c.body={s.host.address,s.partner.address,s.npc.address};
+    for(unsigned i=0;i<3;++i)c.actor[i]=standalone::guest_combat::Identify(c.body[i]);
+    const g::Grab grab{{18,35,71,2},6,g::Variant::Open,false};
+    const auto offer=[&](bool facing){g::offered.store(std::make_shared<const g::Candidate>(g::Candidate{scope,GetTickCount64(),grab,c,facing}));};
+    const auto tick=[&](bool down){pressed=down;g::PollInput(queue,s.host.address);};
+    Check(g::SameQueue(s.host.address,queue)&&c.Bound(false),"bind controller and canonical handles with distinct physical aliases");
+    g::inputEnabled=true;insertions=0;insertOnPoll=false;tick(false);tick(true);
+    offer(true);insertOnPoll=true;tick(true);
+    Check(insertions==1&&!g::choice.deferred,"a button held before the grab stays ordinary");
+    tick(false);insertions=0;insertOnPoll=false;tick(true);
+    const auto edge=g::tracePress;Check(edge.press&&!g::choice.deferred,"mapped edge independently observable before native queue");
+    direction={1,.5f,0,-1};strength={.3f,.4f,2,8};const auto a=direction,b=strength;
+    insertOnPoll=true;tick(true);tick(true);
+    Check(g::choice.deferred&&g::choice.current==edge&&!insertions,"reserve by value once on a held physical press");
+    direction={};strength={};Check(g::choice.Reply(edge,Step::Ordinary),"owner authorizes original ordinary path");
+    tick(true);tick(true);
+    Check(insertions==1&&delivered.direction==a&&delivered.strength==b&&delivered.queue==queue&&
+        delivered.time==3.25f&&delivered.merge==2&&delivered.flag==1,"one original native command, original vectors, flags and clock");
+    tick(false);offer(true);tick(true);const auto accepted=g::choice.current;
+    Check(accepted.press>edge.press&&g::choice.Reply(accepted,Step::Started),"second physical tap accepts rescue");
+    tick(true);Check(g::choice.Reply(accepted,Step::Released),"interrupted committed rescue ends");tick(true);
+    Check(insertions==1,"interruption never requeues accepted input");
+    tick(false);offer(false);tick(true);tick(true);Check(insertions==2,"out-of-reach tap enters ordinary queue once");
+    tick(false);offer(true);f::Store(s.npc.address+0x94,s.npc.gen+1);tick(true);
+    Check(insertions==3&&!c.Bound(false),"recycled infected cannot capture the physical input");
+    f::Store(s.npc.address+0x94,s.npc.gen);tick(false);
+
+    std::array<Id,20> def{};std::array<Id,5> track{};std::array<Id,2> list{};Id fn=0x1234;
+    struct Result {Id def;std::array<g::mem::Handle,4> actors;};
+    Result selected{reinterpret_cast<Id>(def.data()),{s.host.Seat(),s.npc.Target(),{}, {}}};
+    g::Selection scan;scan.attempt={grab,1};scan.handles={c.actor[0].handle,c.actor[1].handle,c.actor[2].handle};
+    scan.current=[](const void* ptr){return *static_cast<const bool*>(ptr);};bool fit=true;scan.binding=&fit;
+    def[0]=grab.Stock().entry;def[1]=g::Symbol("buddy-melee-struggle-saves");def[0x68/8]=reinterpret_cast<Id>(track.data());
+    track[4]=grab.Stock().intro;def[0x80/8]=reinterpret_cast<Id>(list.data());list={1,reinterpret_cast<Id>(&fn)};
+    Check(!g::Selected(scan,&selected),"naming a stock rescue cannot bypass the predicate");
+    scan.passedPredicate=fn;Check(g::Selected(scan,&selected),"actual selected entry, predicate, track and roles authorize commit");
+    fit=false;Check(!g::Selected(scan,&selected),"late escape or death fails the final live guard");
+    fit=true;track[4]=grab.Stock().clips[0];Check(!g::Selected(scan,&selected),"wrong entry animation fails closed");
+    track[4]=grab.Stock().intro;selected.actors[1]=s.partner.Target();
+    Check(!g::Selected(scan,&selected),"substitute victim cannot take infected slot");
+    selected.actors[1]=s.npc.Target();std::array<Id,5> infTrack{};
+    def[0]=grab.Stock().sync;track[4]=grab.Stock().clips[0];def[0x70/8]=reinterpret_cast<Id>(infTrack.data());infTrack[4]=grab.Stock().clips[2];
+    Check(g::SyncDefinition(&selected,c,grab.Stock()),"stock helper and infected continuation can pass the ordinary bystander filter");
+    infTrack[4]=grab.Stock().clips[1];Check(!g::SyncDefinition(&selected,c,grab.Stock()),"another paired animation keeps normal bystander arbitration");
+    g::ResetInput(scope);g::stockPoll=savedPoll;g::stockButton=savedButton;g::stockEnqueue=savedQueue;
+    f::Store(s.host.address+0x3108,Id{});
+}
+inline void Retail(){
+    wchar_t file[MAX_PATH]{},module[MAX_PATH]{};
+    if(!GetEnvironmentVariableW(L"NR_R225_RETAIL",file,MAX_PATH)||!GetEnvironmentVariableW(L"NR_RESCUE_STOCK",module,MAX_PATH))return;
+    HANDLE imageFile=CreateFileW(file,GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
+    Check(imageFile!=INVALID_HANDLE_VALUE,"archived rescue retail image");
+    HANDLE mapping=CreateFileMappingW(imageFile,nullptr,PAGE_READONLY|SEC_IMAGE,0,0,nullptr);Check(mapping!=nullptr,"rescue image mapping");
+    auto view=MapViewOfFile(mapping,FILE_MAP_READ,0,0,0);Check(view!=nullptr,"rescue image view");auto base=reinterpret_cast<Id>(view);
+    for(const auto& pin:standalone::retail::grappleInputPins)Check(standalone::pin_match::Matches(base,pin),pin.name);
+    const auto target=[&](Id call){int disp{};std::uint8_t op{};Check(g::mem::Read(base+call,op)&&op==0xe8&&g::mem::Read(base+call+1,disp),"stock direct call");return call+5+disp;};
+    Check(target(0xece12c)==0xece150&&target(0xece261)==0x1d9d2e0&&target(0xece2c8)==0xec1ef0&&target(0xe3ff18)==0x1355de0,"four retail rescue call targets");
+    UnmapViewOfFile(view);CloseHandle(mapping);CloseHandle(imageFile);
+    std::ifstream input(std::filesystem::path(module),std::ios::binary);Check(input.good(),"archived stock rescue module");
+    std::vector<char> bytes{std::istreambuf_iterator<char>(input),std::istreambuf_iterator<char>()};
+    const auto word=[&](Id offset){Id v{};Check(offset<=bytes.size()&&bytes.size()-offset>=8,"stock module offset");std::memcpy(&v,bytes.data()+offset,8);return v;};
+    constexpr unsigned offsets[][4]={{0x5160,0x1f00,0x3070,0x18418},{0x60e0,0x1b20,0x5920,0x190d0}};
+    for(unsigned i=0;i<2;++i){
+        const auto& m=g::Moves[i];const auto& o=offsets[i];auto clip=[&](unsigned row,unsigned field){return word(word(row+field)+0x20);};
+        Check(word(o[0])==m.entry&&word(o[1])==m.sync&&word(o[2])==m.victim&&word(o[0]+8)==g::Symbol("buddy-melee-struggle-saves"),"stock open/wall modules and stages");
+        const auto list=word(o[0]+0x80);Check(static_cast<unsigned>(word(list))==1&&word(word(list+8))==o[3],"one actual stock entry condition");
+        Check(clip(o[0],0x68)==m.intro&&!word(o[0]+0x70)&&clip(o[1],0x68)==m.clips[0]&&clip(o[1],0x70)==m.clips[2]&&
+            clip(o[2],0x68)==m.clips[1]&&!word(o[2]+0x70),"separate helper, victim and infected animation roles");
+    }
+    std::cout<<"PASS r283 archived retail mapped melee, required fit predicates and six open and wall rescue definitions\n";
+}
+inline void Run(){
+    Capability();
+    for(bool host:{false,true})for(auto v:{g::Variant::Open,g::Variant::Wall})Exchange(host,v);
+    g::Pose h{},e{};e.position[2]=1.59f;Check(g::Facing(h,e),"helper faces enemy within reach");
+    e.position[2]=1.61f;Check(!g::Facing(h,e),"enemy outside reach");e.position[2]=-1;Check(!g::Facing(h,e),"infected behind helper");
+    std::cout<<"PASS r283 both helper seats, signed three-role phases, held input, retry, stale grab, interruption and single outcome\n";
+    f::NativeBoundary(&Physical);
+    std::cout<<"PASS r283 physical melee queue replay by value and exact stock predicate, cast and clip at commit\n";
+    Retail();
+}
+}

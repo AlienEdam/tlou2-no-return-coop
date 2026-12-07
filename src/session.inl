@@ -251,6 +251,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
                <<",\"remoteMeleeCamera\":"<<r26_melee_camera::Stats()
                <<",\"partnerMeleeLookLock\":"<<partner_melee_camera::Stats()
                <<",\"partnerGrabPrompt\":"<<partner_grab_prompt::Stats()
+               <<",\"partnerGrappleRescue\":"<<grapple_rescue::journal.Json()
                <<",\"stunnedRunnerPrompt\":"<<stunned_runner_prompt::Stats()
                <<",\"playerHitFeedback\":"<<player_feedback::journal.Json()
                <<",\"bystanderPairFrames\":"<<bystander::native::Status()

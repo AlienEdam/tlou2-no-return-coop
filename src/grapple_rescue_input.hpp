@@ -1,0 +1,182 @@
+#pragma once
+#include "grapple_rescue_selection.hpp"
+#include "grapple_rescue_wire.hpp"
+#include "guest_hit_owners.hpp"
+#include "retail_pins.hpp"
+
+namespace standalone::grapple_rescue {
+using Actor=guest_combat::Actor;
+struct Cast {
+    std::array<Actor,3> actor{};
+    std::array<Id,3> body{};
+    bool operator==(const Cast&) const=default;
+    bool Bound(bool localVictim) const{
+        if(!body[0]||!body[1]||!body[2]||body[0]==body[1]||body[0]==body[2]||body[1]==body[2])return false;
+        if(!SameActor(mem::Seat(0),actor[localVictim?1:0].handle)||!SameActor(mem::Seat(1),actor[localVictim?0:1].handle))return false;
+        for(unsigned i=0;i<body.size();++i)if(!actor[i].id||!actor[i].Matches(body[i]))return false;
+        return true;
+    }
+    std::array<Id,3> Ids() const{return {actor[0].id,actor[1].id,actor[2].id};}
+    std::array<unsigned,3> Gens() const{return {actor[0].handle.generation,actor[1].handle.generation,actor[2].handle.generation};}
+};
+struct Candidate {Id scope{},at{};Grab grab{};Cast cast{};bool facing{};RescueDraws placement{};bool measured{};};
+inline bool SyncDefinition(void* args,const Cast& cast,const Move& move){
+    const Id at=reinterpret_cast<Id>(args);Id def{},name{},module{},track{},clip{};
+    std::array<mem::Handle,4> slots{};
+    if(!at||!mem::Read(at,def)||!mem::Read(def,name)||name!=move.sync||!mem::Read(def+8,module)||
+       module!=Symbol("buddy-melee-struggle-saves")||!mem::Read(at+8,slots)||
+       !SameActor(slots[0],cast.actor[0].handle)||!SameActor(slots[1],cast.actor[2].handle)||
+       slots[2].slot||slots[2].generation||slots[3].slot||slots[3].generation)return false;
+    for(unsigned i=0;i<2;++i)if(!mem::Read(def+0x68+i*8,track)||!mem::Read(track+0x20,clip)||clip!=move.clips[i*2])return false;
+    return true;
+}
+inline std::atomic<std::shared_ptr<const Candidate>> offered;
+using Vector=std::array<float,4>;
+using Poll=void(__fastcall*)(Id,Id);
+using ReadButton=bool(__fastcall*)(Id,Id,bool);
+using Enqueue=void(__fastcall*)(Id,Id,const Vector*,const Vector*,float,unsigned char,unsigned char);
+inline Poll stockPoll{};inline ReadButton stockButton{};inline Enqueue stockEnqueue{};
+using Clear=Id*(__fastcall*)(Id*,Id,const Id*,void*);
+inline Clear stockClear{};
+struct Command {
+    Actor helper{};Id body{},queue{},scope{};
+    Vector direction{},strength{};
+    float time{};
+    unsigned char merge{},flag{};
+};
+inline std::mutex inputLock;
+inline HelperChoice choice;
+inline Command saved;
+inline Id nextPress{},inputScope{},traceUntil{};
+inline Attempt tracePress;
+inline Actor traceHelper;
+inline bool comboDown{},comboKnown{};
+inline unsigned searchBegins{},searchEnds{};
+inline std::atomic<bool> inputEnabled{};
+struct ClearWatch { Id scope{},through{};Attempt id{};std::array<Id,3> actors{};};
+inline std::atomic<std::shared_ptr<const ClearWatch>> clearWatch;
+inline Cast reservedCast;
+inline std::atomic<bool> watching{};
+struct PollFrame {Id queue{},body{};bool tested{},pressed{};};
+inline thread_local PollFrame* polling{};
+inline bool SameQueue(Id body,Id queue){
+    Id ctl{},owner{};return body&&body==mem::Player(0)&&mem::Read(body+0x3108,ctl)&&ctl&&
+        queue==ctl+0x1a0&&mem::Read(ctl+0x118,owner)&&owner==body;
+}
+inline void ResetInput(Id scope){
+    std::lock_guard lock(inputLock);inputScope=scope;choice={};saved={};reservedCast={};watching=false;traceUntil=0;
+    tracePress={};traceHelper={};comboDown=comboKnown=false;inputEnabled=false;offered.store({});clearWatch.store({});
+}
+inline bool __fastcall Combo(Id pad,Id name,bool mode){
+    const bool result=stockButton(pad,name,mode);
+    if(polling&&mode&&name==Symbol("melee-attack-combo")&&pad==polling->body+0x4cb0){
+        melee_trace::ErrorState preserve;polling->tested=true;polling->pressed=result;
+        const auto c=offered.load();const auto now=GetTickCount64();
+        std::lock_guard lock(inputLock);choice.Button(result);
+        if(!result&&comboDown&&tracePress.press)journal.Note("mapped combo released",inputScope,tracePress);
+        if(result&&comboKnown&&!comboDown){
+            tracePress={};
+            if(c&&c->scope==inputScope&&c->scope==enemies::scopeVersion.load()&&now>=c->at&&now-c->at<=OfferLife&&
+               c->cast.body[0]==polling->body&&c->cast.Bound(false)){
+                tracePress={c->grab,++nextPress};traceHelper=c->cast.actor[0];watching=true;traceUntil=now+1500;
+                searchBegins=searchEnds=0;
+                journal.Note("mapped combo rose",inputScope,tracePress,c->facing,c->cast.Ids(),c->cast.Gens(),c->measured?&c->placement:nullptr);
+            }
+        }
+        comboDown=result;comboKnown=true;
+    }
+    return result;
+}
+inline void __fastcall Queue(Id queue,Id sid,const Vector* direction,const Vector* strength,float time,unsigned char merge,unsigned char flag){
+    const auto error=GetLastError();
+    const auto pass=[&]{SetLastError(error);stockEnqueue(queue,sid,direction,strength,time,merge,flag);};
+    if(!polling||polling->queue!=queue||!polling->tested||!polling->pressed||sid!=Symbol("melee-attack")){pass();return;}
+    const auto c=offered.load();const auto now=GetTickCount64();
+    {std::lock_guard lock(inputLock);
+     if(choice.down){SetLastError(error);return;}
+     if(c&&c->scope==inputScope&&c->scope==enemies::scopeVersion.load()&&now>=c->at&&now-c->at<=OfferLife&&
+        c->cast.body[0]==polling->body&&c->cast.Bound(false)&&tracePress.press&&tracePress.grab==c->grab){
+         const Attempt observed=tracePress;
+         journal.Note("mapped press before queue",inputScope,observed,sid,c->cast.Ids(),c->cast.Gens());
+         Vector d{},s{};
+         if(c->facing&&mem::Read(reinterpret_cast<Id>(direction),d)&&mem::Read(reinterpret_cast<Id>(strength),s)&&
+            choice.Reserve(c->grab,observed.press,now)){
+             saved={c->cast.actor[0],polling->body,queue,inputScope,d,s,time,merge,flag};reservedCast=c->cast;
+             channel.Publish(inputScope,now,choice.current,Step::Request);
+             journal.Note("original queue entry reserved",inputScope,choice.current);
+             SetLastError(error);return;
+         }
+         choice.down=true;journal.Note("ordinary queue pass-through",inputScope,observed);
+     }}
+    pass();
+}
+inline float QueueTime(Id body,float original){
+    Id clock{};std::int64_t tick{};float unit{};
+    if(mem::Read(body+0xd0,clock)&&clock&&mem::Read(clock+0x10,tick)&&
+       mem::Read(mem::game+0x2af562c,unit))return static_cast<float>(tick)*unit;
+    return original;
+}
+inline void __fastcall PollInput(Id queue,Id body){
+    const auto error=GetLastError();
+    if((!inputEnabled.load()&&!watching.load())||!SameQueue(body,queue)){SetLastError(error);stockPoll(queue,body);return;}
+    Command replay{};Attempt attempt{};
+    {std::lock_guard lock(inputLock);
+     if(inputScope==enemies::scopeVersion.load()&&choice.state==Step::Ordinary&&saved.queue==queue&&
+        saved.body==body&&saved.helper.Matches(body)&&choice.TakeOrdinary()){
+         replay=saved;attempt=choice.current;tracePress=attempt;traceHelper=saved.helper;traceUntil=GetTickCount64()+1500;
+         searchBegins=searchEnds=0;
+     }}
+    if(replay.queue){
+        journal.Note("original queue entry restored",replay.scope,attempt);
+        stockEnqueue(queue,Symbol("melee-attack"),&replay.direction,&replay.strength,QueueTime(body,replay.time),replay.merge,replay.flag);
+    }
+    PollFrame frame{queue,body};auto* prior=polling;polling=&frame;
+    SetLastError(error);stockPoll(queue,body);polling=prior;
+}
+inline void ObservedCommit(void* args,Id result){
+    if(!watching.load()||!result||!args)return;
+    melee_trace::ErrorState preserve;std::lock_guard lock(inputLock);
+    Id def{},move{};mem::Handle helper{};const auto at=reinterpret_cast<Id>(args);
+    if(tracePress.press&&GetTickCount64()<=traceUntil&&inputScope==enemies::scopeVersion.load()&&
+       mem::Read(at,def)&&mem::Read(def,move)&&mem::Read(at+8,helper)&&SameActor(helper,traceHelper.handle)&&traceHelper.Matches(mem::Player(0)))
+        journal.Note("physical helper committed move",inputScope,tracePress,move);
+}
+inline void ObservedSearch(void* params,void* output,bool finished,bool found){
+    if(!watching.load()||!params)return;
+    melee_trace::ErrorState preserve;std::lock_guard lock(inputLock);
+    if(!tracePress.press||GetTickCount64()>traceUntil||inputScope!=enemies::scopeVersion.load()||!traceHelper.Matches(mem::Player(0)))return;
+    mem::Handle first{};const Id base=reinterpret_cast<Id>(params);
+    if(!mem::Read(base+0x180,first)||!SameActor(first,traceHelper.handle))return;
+    auto& count=finished?searchEnds:searchBegins;if(count>=4)return;++count;
+    Id def{},move{};
+    if(finished&&found&&mem::Read(reinterpret_cast<Id>(output),def))mem::Read(def,move);
+    journal.Note(!finished?"ordinary native search":found?"ordinary native move selected":"ordinary native search empty",inputScope,tracePress,move);
+}
+inline Id* __fastcall ClearCommand(Id* out,Id count,const Id* args,void* vm){
+    const auto ownerWatch=clearWatch.load();
+    if((ownerWatch||watching.load())&&count==2&&args){
+        melee_trace::ErrorState preserve;Id values[2]{};
+        if(mem::Read(reinterpret_cast<Id>(args),values)&&values[1]==Symbol("melee-attack")){
+            std::lock_guard lock(inputLock);
+            if(ownerWatch&&ownerWatch->scope==enemies::scopeVersion.load()&&GetTickCount64()<=ownerWatch->through&&
+               std::find(ownerWatch->actors.begin(),ownerWatch->actors.end(),values[0])!=ownerWatch->actors.end())
+                journal.Note("stock cleared rescue participant queue",ownerWatch->scope,ownerWatch->id,values[0]);
+            if(inputScope==enemies::scopeVersion.load()&&GetTickCount64()<=traceUntil&&values[0]==traceHelper.id)
+                journal.Note("stock cleared helper melee queue",inputScope,tracePress,values[0]);
+        }
+    }
+    return stockClear(out,count,args,vm);
+}
+inline bool PrepareInput(Id base){
+    for(auto pin:retail::grappleInputPins)if(!pin_match::Matches(base,pin))return false;
+    const auto ptr=[&](Id offset){return reinterpret_cast<void*>(base+offset);};
+    stockPoll=reinterpret_cast<Poll>(ptr(retail::meleePoll));stockButton=reinterpret_cast<ReadButton>(ptr(retail::meleeCommandRead));
+    stockEnqueue=reinterpret_cast<Enqueue>(ptr(retail::meleeEnqueue));evaluate=reinterpret_cast<Evaluate>(ptr(0x1355de0));
+    observePhysicalCommit=&ObservedCommit;melee_trace::observeHelperSearch=&ObservedSearch;
+    return MH_CreateCallHook(ptr(retail::meleePollCall),ptr(retail::meleePoll),reinterpret_cast<void*>(&PollInput))==MH_OK&&
+        MH_CreateCallHook(ptr(retail::meleeComboCall),ptr(retail::meleeCommandRead),reinterpret_cast<void*>(&Combo))==MH_OK&&
+        MH_CreateCallHook(ptr(retail::meleeQueueCall),ptr(retail::meleeEnqueue),reinterpret_cast<void*>(&Queue))==MH_OK&&
+        MH_CreateCallHook(ptr(0xe3ff18),ptr(0x1355de0),reinterpret_cast<void*>(&EvaluateFit))==MH_OK&&
+        MH_CreateHook(ptr(retail::meleeClearOne),reinterpret_cast<void*>(&ClearCommand),reinterpret_cast<void**>(&stockClear))==MH_OK;
+}
+}

@@ -865,6 +865,7 @@ void TestInfectedClipBanks();
 #include "signed_occupancy.hpp"
 #include "owner_contact_evidence.hpp"
 #include "partner_grab_prompt.hpp"
+#include "grapple_rescue.hpp"
 #include "stalled_chain.hpp"
 #include "windup_retry.hpp"
 #include "prior_signed_release.hpp"
@@ -1183,6 +1184,7 @@ int main(int argc,char** argv){
             signed_occupancy_tests::Run();
             owner_contact_evidence_tests::Run();
             partner_grab_prompt_tests::Run();
+            grapple_rescue_tests::Run();
             stalled_chain_tests::Run();
             windup_retry_tests::Run();
             prior_release_tests::Run();

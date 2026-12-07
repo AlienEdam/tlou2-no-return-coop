@@ -1,4 +1,5 @@
 #pragma once
+#include "grapple_rescue_selection.hpp"
 #include "melee_script.hpp"
 #include "enemy_evaluation_fiber.hpp"
 #include "victim_roots.hpp"
@@ -352,6 +353,7 @@ inline bool BystanderSelection(void* args){
     }
     if(playerFirst&&expectedNativePlayerAttack&&expectedNativePlayerAttack(args,scope,name,copy,roles[1],mem::Resolve(copy),actor))
         return false;
+    if(playerFirst&&grapple_rescue::ownerSync&&grapple_rescue::ownerSync(args,scope))return false;
     return melee::StandingGrab(name)||(mem::Read(def+0x68,tracks)&&tracks[0]&&tracks[1]&&
         mem::Read(tracks[0]+0x20,clipA)&&clipA&&mem::Read(tracks[1]+0x20,clipB)&&clipB);
 }
@@ -894,7 +896,20 @@ inline std::uintptr_t __fastcall FromScript(void* args){
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::ScriptCommit,mt::Word(args),0,0,0,_ReturnAddress(),mt::Active(mt::ScriptCommit)?(mt::SelectedSubject(mt::Word(args))):-1);
     mt::Chosen(edge,mt::Word(args));
+    auto* rescue=grapple_rescue::ThisSelection();
+    const bool own=rescue&&rescue->selected==args&&args;
+    if(rescue&&!own&&args){
+        mt::ErrorState preserve;Id def{},name{};
+        if(mem::Read(mt::Word(args),def)&&mem::Read(def,name)&&name==rescue->attempt.grab.Stock().entry)
+            return edge.Result(std::uintptr_t{});
+    }
+    if(own){
+        if(rescue->committing||!grapple_rescue::Selected(*rescue,args))return edge.Result(std::uintptr_t{});
+        rescue->committing=true;
+        if(rescue->armSync)rescue->armSync(rescue->binding,rescue->attempt);
+    }
     const auto result=FromScriptImplementation(args);
+    if(own)rescue->accepted=result;
     return edge.Result(result);
 }
 inline bool MirrorIsFree(void* context,const Pair& p){
