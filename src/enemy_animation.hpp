@@ -523,7 +523,7 @@ inline void TracePairSpacing(Slot& slot,const r97_commands::Phase& phase,const r
         slot.spacingAt=now;
 }
 inline void (*ordinaryPoseBoundary)(void*,unsigned){};
-inline bool (*preserveWoundCore)(const Map&,bool){};
+inline bool (*preserveWoundCore)(const Map&,gunshot_draw::CoreWrite){};
 #include "infected_core_pose.inl"
 inline void Render(void* data,unsigned type,bool before){
     if(before&&type==8)RestoreBeforeRootJob(data);

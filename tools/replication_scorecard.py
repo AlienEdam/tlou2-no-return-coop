@@ -917,7 +917,9 @@ def reaction_verdict(owner, observer):
         if first.get("contributes") is True and first.get("frame") and first.get("tick"):
             return True, first["tick"]
         eligible = draw.get("firstEligible", {})
+        start, end = observer.get("layerBeganFrame", 0), observer.get("layerExitFrame", 0)
         if (eligible.get("contributes") is False and eligible.get("frame") and
+                start and end and start <= eligible["frame"] <= start + 1 and draw.get("lastFrame", 0) >= end - 1 and
                 draw.get("incomplete") is False and observer.get("presentationState") in (3, 4, 5)):
             return False, None
         return None, None

@@ -54,7 +54,7 @@ inline const char* ControlName(Control c){
     }
 }
 struct Playback {
-    Presentation state{};Id began{},firstTick{},firstFrame{},exit{};float phase{-1};
+    Presentation state{};Id began{},firstTick{},firstFrame{},exit{},beganFrame{},exitFrame{};float phase{-1};
     ControlRead firstControl{},lastControl{};
     unsigned unreadableWaits{};bool startedOnSolo{},sawClear{},offeredNative{};float submittedPhase{-1};
 };
@@ -141,7 +141,7 @@ public:
         for(const auto& r:rows_)if(r.key==key)
             return r.Receiver()&&r.settledBullet&&!r.superseded&&r.body==body&&r.local.generation==generation&&
                 r.peer.symbol==clip&&r.peer.firstTick&&now>=r.peerAt&&now-r.peerAt<StunSearch::windowMs&&
-                r.playback.state==Presentation::Witness&&!r.draw.contribution.frame&&
+                (r.playback.state==Presentation::Witness||r.playback.state==Presentation::Stock)&&!r.draw.contribution.frame&&
                 (!requirePeerMiss||r.draw.peerMissFrame);
         return false;
     }
@@ -158,7 +158,7 @@ public:
              if(r.settledBullet&&r.playback.state==Presentation::Waiting&&!r.priorSameClip)
                  for(const auto& p:rows_)if(p.superseded&&p.body==r.body&&p.slot==r.slot&&p.local.generation==r.local.generation&&
                      p.key.scope==r.key.scope&&p.key.target==r.key.target&&p.peer.symbol==r.peer.symbol&&p.playback.began&&p.playback.began<=r.at&&
-                     (!p.playback.exit||(r.at>=p.playback.exit&&r.at-p.playback.exit<=StunSearch::windowMs))){
+                     (p.playback.state!=Presentation::Waiting&&(!p.playback.exit||p.playback.exit>=r.at||r.at-p.playback.exit<=StunSearch::windowMs))){
                      r.priorSameClip=true;break;
                  }
              slots[count++]=i;
@@ -247,7 +247,8 @@ public:
                <<",\"witnessFromLayer\":"<<r.peer.fromLayer;
             if(r.Receiver()&&r.settledBullet){
                 out<<",\"witnessReceivedTick\":"<<r.peerAt<<",\"ownerExitReceivedTick\":"<<r.peerEndAt
-                   <<",\"layerBeganTick\":"<<r.playback.began<<",\"submittedPhase\":"<<r.playback.submittedPhase
+                   <<",\"layerBeganTick\":"<<r.playback.began<<",\"layerBeganFrame\":"<<r.playback.beganFrame
+                   <<",\"layerExitFrame\":"<<r.playback.exitFrame<<",\"submittedPhase\":"<<r.playback.submittedPhase
                    <<",\"offeredNativeAfterPeerDraw\":"<<r.playback.offeredNative
                    <<",\"observerDraw\":";
                 r.draw.Json(out);

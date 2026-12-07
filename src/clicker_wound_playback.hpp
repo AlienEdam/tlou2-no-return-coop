@@ -30,7 +30,7 @@ Playback PresentLayer(const Row& wound,Id entity,Id now,float oneWay,const Game&
     using P=Presentation;
     auto play=wound.playback;
     const bool verifiedStun=wound.settledBullet&&DirectionalStun(wound.peer.symbol);
-    const auto stop=[&](P state){play.state=state;play.exit=now;return play;};
+    const auto stop=[&](P state){play.state=state;play.exit=now;play.exitFrame=frame();return play;};
     const auto record=[&](ControlRead control){
         if(play.firstControl.kind==Control::Unchecked)play.firstControl=control;
         play.lastControl=control;
@@ -65,9 +65,13 @@ Playback PresentLayer(const Row& wound,Id entity,Id now,float oneWay,const Game&
        phase&&std::isfinite(*phase)&&*phase>0.f&&*phase<=1.f){
         const auto control=readControl();record(control);
         if(control.kind==Control::TargetChanged||control.kind==Control::Superseded||!bound())return stop(P::Yielded);
-        if(!play.firstTick){play.firstTick=now;play.firstFrame=frame();play.began=now;}
+        if(!play.firstTick){play.firstTick=now;play.firstFrame=frame();play.began=now;play.beganFrame=play.firstFrame;}
         play.phase=*phase;
-        if(wound.peer.endTick||*phase==1.f)return stop(P::Ended);
+        // A stock layer is read-only, including inside a physical pair. If END
+        // arrived after adoption, the draw callback may still complete this frame.
+        const bool watchStock=play.state==P::Stock&&!wound.draw.contribution.frame&&
+            now>=wound.peerAt&&now-wound.peerAt<StunSearch::windowMs;
+        if((wound.peer.endTick||*phase==1.f)&&!watchStock)return stop(P::Ended);
         play.state=P::Stock;return play;
     }
     if(play.state==P::Waiting&&play.unreadableWaits&&!wound.peer.endTick&&
@@ -101,7 +105,8 @@ Playback PresentLayer(const Row& wound,Id entity,Id now,float oneWay,const Game&
             play.lastControl={Control::Superseded};denied=true;return false;
         });
         if(!started)return denied?blocked():stop(P::Unavailable);
-        play.state=P::Witness;play.began=now;play.submittedPhase=at;play.startedOnSolo=play.lastControl.kind==Control::Solo;
+        play.state=P::Witness;play.began=now;play.beganFrame=frame();play.submittedPhase=at;
+        play.startedOnSolo=play.lastControl.kind==Control::Solo;
     }else if((play.firstTick&&(!phase||*phase==0.f))||(play.began&&now-play.began>30000))return stop(P::Ended);
     return play;
 }

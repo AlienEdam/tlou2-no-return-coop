@@ -20,20 +20,38 @@ inline Id __fastcall End(Id a,Id b){return a==b?0x3344u:0u;}
 // Use the same terminator trampoline as the game, with a fixture base-joint block.
 // The command sample is supplied by the test. r280 did not retain that list.
 inline Fact Evaluate(unsigned slot,Id frame,Id wanted,Id asset,bool correctBlock=true){
-    const std::array<std::uint32_t,10> words{0x20003,1,0x60007,0,
-        static_cast<std::uint32_t>(asset),static_cast<std::uint32_t>(asset>>32),0,0,0x20004,0};
-    const auto end=reinterpret_cast<Id>(words.data()+8);
+    std::array<Id,58> body{};std::array<Id,28> rig{};std::array<Id,11> resource{};
+    std::array<unsigned,2> hierarchy{0,7},data{0,7};std::array<Id,8> art{};
+    const auto ptr=[](auto& object){return reinterpret_cast<Id>(object.data());};
+    body[0x1c0/8]=ptr(rig);rig[0x28/8]=ptr(resource);rig[0xd8/8]=ptr(hierarchy);
+    resource[0x50/8]=ptr(hierarchy);art[0x18/8]=asset;art[0x38/8]=ptr(data);
+    const auto artPointer=ptr(art);
+    std::array<std::uint32_t,10> words{0x20003,1,0x60007,0,
+        static_cast<std::uint32_t>(artPointer),static_cast<std::uint32_t>(artPointer>>32),0,0,0x20004,0};
+    struct List {Id words;unsigned reserved,count;} list{ptr(words),0,10};
+    const auto skel=ptr(resource);draw::Watch watch{};watch.actor=ptr(body);watch.clip=wanted;Id end{};
+    auto graph=draw::ReadGraph(watch,frame,reinterpret_cast<Id>(&skel),reinterpret_cast<Id>(&list),ptr(words)+4,false,end);
+    Check(graph.rig==ptr(rig)&&end==ptr(words)+32,"bound command range, clip resource, matching rig and terminator resolved");
     const auto serial=player::NR_ProgramSerial[slot+2].fetch_add(1)+1;
-    const auto fact=player::OutputLayer(words,[&](Id clip){return clip==wanted?Fact::Yes:Fact::No;},true);
-    draw::Graph graph{serial,frame,71,Writer::Native,fact};
+    graph.serial=serial;graph.end=end;
+    auto& observed=draw::watches[slot];observed.graph.store(graph);observed.coreWriteFrame=0;observed.uncertainFrame=0;
     player::NR_ProgramEnd[slot+2]=end;player::NR_WoundPrograms.fetch_or(1u<<slot);
     std::array<std::uint16_t,4> block{5,0,0,static_cast<std::uint16_t>(correctBlock?0:1)};
     std::array<Id,5> context{};context[4]=reinterpret_cast<Id>(block.data());
     auto input=reinterpret_cast<Id>(context.data());
-    Check(!draw::Completed(slot,graph,71,frame),"submitting a command is not an evaluated draw");
+    Check(!draw::Completed(slot,graph,ptr(rig),frame),"submitting a command is not an evaluated draw");
     Check(NR_TestCompletedPass(input,end)==0x3344,"stock return and both finalizer arguments preserved");
-    Check(!draw::Completed(slot,graph,72,frame)&&!draw::Completed(slot,graph,71,frame+1),"another rig or frame cannot take the completion");
-    const auto result=draw::Completed(slot,graph,71,frame)?fact:Fact::Unknown;
+    Check(!draw::Completed(slot,graph,ptr(rig)+8,frame)&&!draw::Completed(slot,graph,ptr(rig),frame+1),"another rig or frame cannot take the completion");
+    const auto result=draw::VisibleOutput(slot,ptr(rig),frame,1,true).clip;
+    words[7]=std::bit_cast<std::uint32_t>(5.f);
+    Check(!draw::Completed(slot,graph,ptr(rig),frame),"a reused or edited command buffer cannot certify the old list");
+    words[7]=0;
+    observed.coreWriteFrame.store(frame);
+    const auto replaced=draw::VisibleOutput(slot,ptr(rig),frame,1,true);
+    Check(replaced.writer==Writer::Core&&replaced.clip==Fact::Unknown,"a later core write prevents credit for the earlier graph");
+    observed.coreWriteFrame=0;observed.uncertainFrame=frame;
+    Check(draw::VisibleOutput(slot,ptr(rig),frame,1,true).clip==Fact::Unknown,"a partial core write leaves the drawn clip unknown");
+    observed.uncertainFrame=0;
     draw::Disarm(slot);return result;
 }
 inline reaction::Key Wound(bool host){
@@ -46,10 +64,11 @@ inline reaction::Witness Owner(){
     w.generation=99001;w.index=2;w.candidates=3;w.zone=0;w.firstPhase=.00316428f;w.nativeStun=2;
     w.hasImpact=true;w.impactLocal={.0467127f,1.61565f,.243141f};return w;
 }
-inline void Replay(bool hostOrigin,bool finalized){
+inline void Replay(bool hostOrigin,bool finalized,bool synchronized=false){
     const auto key=Wound(hostOrigin);auto owner=Owner();const auto victim=key.target.guestId;
     auto book=std::make_unique<reaction::Ledger>();
     constexpr Id settled=322893906,close=322893984,drawn=322894000;
+    if(synchronized){owner.onset=settled-24;owner.firstTick=settled-8;}
     const unsigned generation=92835;
     encounter_join::Digest secret{};secret[0]=132;
     auto send=[&](Id t){
@@ -64,7 +83,7 @@ inline void Replay(bool hostOrigin,bool finalized){
     auto script=[&](Id now,Id frame){
         book->Present(key.scope,now,[&](const reaction::Row& row){
             recorded=row.draw;
-            play=reaction::PresentLayer(row,victim,now,6.f,game,[]{return true;},[&]{return control;},
+            play=reaction::PresentLayer(row,victim,now,synchronized?8.f:6.f,game,[]{return true;},[&]{return control;},
                 [&]{return book->CanStart(key,owner.symbol,generation);},[&]{return frame;});
             if(!play.offeredNative&&draw::OfferNative(row,play,now)){++offers;play.offeredNative=true;}
             return play;
@@ -81,7 +100,7 @@ inline void Replay(bool hostOrigin,bool finalized){
     Check(absent==Fact::No&&recorded.peerMissFrame==27181&&!recorded.contribution.frame&&offers==1&&
           book->AwaitingDraw(key,50,generation,owner.symbol,322893953,true),
           "one omitted peer output allows a native opportunity on the original living binding");
-    owner.endTick=421587890;send(close);send(close+1);script(close,27184);
+    owner.endTick=synchronized?close-8:421587890;send(close);send(close+1);script(close,27184);
     Check(play.state==Presentation::Witness&&!game.fades&&game.starts==1,"an early owner END leaves the accepted layer one bounded draw opportunity");
     const auto proof=Evaluate(slot,27185,owner.symbol,owner.symbol,finalized);
     book->Draw(key,50,generation,owner.symbol,{27185,drawn,control.move,Writer::Native,proof});
@@ -99,6 +118,42 @@ inline void Replay(bool hostOrigin,bool finalized){
     control={Control::PhysicalPair,11316190009178110787ULL};
     script(322896843,27357);send(322896859);script(322896859,27357);
     Check(offers==1&&game.starts==1&&game.fades==1,"the later physical grab and duplicate END cannot reacquire the wound");
+    if(synchronized)Check(recorded.contribution.tick>=owner.firstTick&&recorded.contribution.tick-owner.firstTick==102,
+                          "with a shared clock the first observer draw is 102 ms after the shooter evaluation");
+    std::cout<<"gunshot observer fixture {\"hostShooter\":"<<(hostOrigin?"true":"false")<<",\"baseBlockCompleted\":"
+             <<(finalized?"true":"false")<<",\"firstContributingFrame\":"<<recorded.contribution.frame
+             <<",\"receiptToDrawMs\":"<<(recorded.contribution.tick?std::to_string(recorded.contribution.tick-settled):"null")
+             <<",\"ownerToDrawMs\":"<<(synchronized?std::to_string(recorded.contribution.tick-owner.firstTick):"null")
+             <<",\"starts\":"<<game.starts<<",\"fades\":"<<game.fades<<",\"nativeOpportunities\":"<<offers<<"}\n";
+}
+inline void ArchivedStaggers(){
+    for(const auto& shot:gunshot_visual_tests::shots){
+        if(shot.archive!=268||!shot.playedFrame)continue;
+        const bool forward=shot.serial==1;
+        const Id received=forward?294168171:294246640;
+        const unsigned generation=forward?46763:71441;
+        const reaction::Key key{{14080132693852782782ULL,5883634214816522355ULL,1,1},shot.target,shot.serial,false};
+        auto owner=Owner();owner.symbol=shot.clip;owner.generation=forward?41422:64241;
+        owner.onset=forward?392862593:392941062;owner.firstTick=forward?392862609:392941078;
+        owner.firstFrame=shot.frame;owner.firstPhase=shot.phase;
+        auto book=std::make_unique<reaction::Ledger>();
+        book->Wound(key,true,90,generation,50,{},0,received,true);book->Settled(key,true);book->Peer(key,owner,received);
+        r238_tests::Game game{shot.target.hostId,shot.clip};
+        const ControlRead ctl=forward?ControlRead{Control::Solo,r238_tests::phantom}:ControlRead{Control::Free};
+        auto script=[&](Id t){
+            book->Present(key.scope,t,[&](const reaction::Row& r){
+                if(t>received)Check(r.draw.contribution.tick==received+47&&r.draw.contribution.frame==shot.playedFrame,
+                    "each archived observer render and 47 ms local debit-to-render interval survives replay");
+                return reaction::PresentLayer(r,game.entity,t,5.f,game,[]{return true;},[&]{return ctl;},
+                    [&]{return book->CanStart(key,shot.clip,generation);},[&]{return shot.playedFrame;});
+            });
+        };
+        script(received);
+        const auto fact=Evaluate(2,shot.playedFrame,shot.clip,shot.clip);
+        book->Draw(key,50,generation,shot.clip,{shot.playedFrame,received+47,ctl.move,Writer::Native,fact});
+        game.phase=game.startPhase;script(received+47);
+        Check(game.starts==1&&fact==Fact::Yes,"r268 forward and right shots keep the exact clip, once");
+    }
 }
 inline void Boundaries(){
     auto key=Wound(true);auto owner=Owner();
@@ -119,6 +174,11 @@ inline void Boundaries(){
     Check(prior&&result.state==Presentation::Waiting&&game.starts==1,"a close second wound cannot borrow the older shot's still-playing symbol");
     game.phase=0;step(second,1048);
     Check(result.state==Presentation::Witness&&game.starts==2,"a clear layer admits one new start for the second shot");
+    reaction::Row displaced{};displaced.key=second;displaced.peer=owner;displaced.playback=result;displaced.settledBullet=true;
+    const auto retired=reaction::PresentLayer(displaced,game.entity,1051,2.f,game,[]{return false;},
+        [&]{return access;},[]{return true;},[]{return 71u;});
+    Check(retired.state==Presentation::Yielded&&retired.lastControl.kind==Control::TargetChanged&&!game.fades,
+          "a recycled binding cannot receive a fade, a new start or a draw credit for its predecessor");
     owner.endTick=owner.firstTick+16;book->Peer(second,owner,1060);
     access={Control::PhysicalPair,11316190009178110787ULL};step(second,1064);
     Check(result.state==Presentation::Yielded&&!game.fades,"a live physical grab preempts the grace period without a write");
@@ -127,12 +187,18 @@ inline void Boundaries(){
     Check(result.state==Presentation::Unavailable&&game.starts==2,"a late witness cannot start on an old wound");
     auto blood=stale;++blood.serial;book->Wound(blood,false,11,19,55,{},0,1400,true);book->Settled(blood,true);
     step(blood,1416);Check(game.starts==2&&!game.fades,"a blood-only contact has no reaction or movement write");
+    reaction::Row closed{};closed.peerAt=1500;closed.at=1500;closed.settledBullet=true;closed.peer=owner;
+    closed.peer.endTick=owner.firstTick+32;game.phase=0;access={Control::Free};
+    const auto late=reaction::PresentLayer(closed,game.entity,1501,2.f,game,[]{return true;},
+        [&]{return access;},[]{return true;},[]{return 74u;});
+    Check(late.state==Presentation::Ended&&game.starts==2,"an END-only delivery never creates a fresh flinch");
 }
 inline void Run(){
     const auto saved=player::NR_StockProgramEnd;const auto caller=player::NR_ProgramCaller.exchange(reinterpret_cast<Id>(&NR_TestEndReturn));
     player::NR_StockProgramEnd=&End;
     for(bool host:{false,true})for(bool finalized:{false,true})Replay(host,finalized);
-    Boundaries();
+    for(bool host:{false,true})Replay(host,true,true);
+    ArchivedStaggers();Boundaries();
     player::NR_StockProgramEnd=saved;player::NR_ProgramCaller=caller;
     std::puts("PASS r286 scoped gunshot reaches a completed observer draw after early END, both roles and occupied controls");
 }

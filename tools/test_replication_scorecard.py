@@ -186,10 +186,11 @@ class ScorecardTests(unittest.TestCase):
         self.assertIsNone(sc.delay_verdict((120,15)))
         self.assertIsNone(sc.delay_verdict(None))
         # A script-phase read is weaker than the resolved output of the animation job.
-        draw = {"firstEligible": {"frame": 8, "contributes": False}, "incomplete": False}
+        draw = {"firstEligible": {"frame": 8, "contributes": False}, "lastFrame": 9, "incomplete": False}
         observer.update(observerDraw=draw, observerFirstFrame=9, observerFirstTick=88,
-                        sameEvaluatedNativeTrack=True, local=witness)
+                        sameEvaluatedNativeTrack=True, local=witness, layerBeganFrame=7, layerExitFrame=10)
         self.assertEqual(sc.reaction_verdict(owner, observer), (False, None))
+        self.assertEqual(sc.reaction_verdict(owner, dict(observer, layerExitFrame=12)), (None, None))
         draw["incomplete"] = True
         self.assertEqual(sc.reaction_verdict(owner, observer), (None, None))
         draw["firstContribution"] = {"frame": 10, "tick": 107, "contributes": True}

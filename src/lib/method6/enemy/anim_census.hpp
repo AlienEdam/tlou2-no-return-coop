@@ -355,7 +355,8 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
         const bool localDeath=current&&deathFrame&&deathFrame(index,copy,deathBinding,now,EnemyJob::Before);
         const auto stream=nr_replay::streamRevision[index].load(std::memory_order_acquire);
         nr_infected_pose::Issue issue{};
-        frame.Attach();const auto replayed=current&&!localDeath&&!(preferNative&&!epoch)?nr_replay::TryReplay(index,ctx,list,now,epoch,cursorIn,lookup,true,&issue):0;frame.Detach();
+        const bool ordinaryWound=preferNative&&!epoch&&copy&&nr_replay::ordinaryTwinActors[index].load(std::memory_order_acquire)==copy;
+        frame.Attach();const auto replayed=current&&!localDeath&&!ordinaryWound?nr_replay::TryReplay(index,ctx,list,now,epoch,cursorIn,lookup,true,&issue):0;frame.Detach();
         if(current&&!epoch&&nr_replay::ordinaryTwinActors[index].load(std::memory_order_acquire)==copy&&
            nr_replay::streamRevision[index].load(std::memory_order_acquire)==stream)
             nr_infected_pose::Observe(index,{copy,deathBinding,now,issue,false,stream});

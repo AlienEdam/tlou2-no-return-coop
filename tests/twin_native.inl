@@ -36,18 +36,20 @@ void Begin(bool isHost,std::uint64_t enemy){
     SetRig(LocalSkin,LocalSkin,false);
     cmd::SetActors(std::span(&mapped,1),isHost,mapped.key.scope,Count());cmd::Refresh(mapped.key.scope,Count());
 }
-bool JobDrewHost(bool changeDuringLookup=false){
+bool JobDrewHost(bool changeDuringLookup=false,bool woundOpportunity=false){
     std::array<std::uint32_t,128> words{};Job job{Address(words)};const auto before=stockCalls;
     auto skel=Address(actor.skel);
     auto lookup=[&](std::uint32_t id,std::uint64_t clip){
         if(changeDuringLookup)Set(visibleSkin,0x34,OtherSkin);
         return (id==LocalSkin||id==OtherSkin)&&clip==99?Address(actor.clip):std::uintptr_t{};
     };
-    const auto result=nr_census::BuildJob(Address(actor.control),Address(skel),Address(job),lookup);
+    bool fromPeer{};
+    const auto result=nr_census::BuildJob(Address(actor.control),Address(skel),Address(job),lookup,woundOpportunity,&fromPeer);
     Require(result&&job.cursor==10,"game job must finish once with a usable list");
     std::uintptr_t actual{};std::memcpy(&actual,words.data()+4,sizeof(actual));
     Require(actual==Address(actor.clip),"game received the clip from this process");
     const bool stock=stockCalls==before+1;
+    Require(fromPeer==!stock,"the recorded writer matches the actual native invocation");
     Require(stock||stockCalls==before,"native builder called twice");
     if(!host)Require(stock==(nr_replay::F(words[7])==41.f),"destination clip phase identifies who built the submitted commands");
     return !stock;
@@ -183,6 +185,10 @@ void Replay(const Tape& tape){
     SetRig(LocalSkin,LocalSkin,true);
     submit(2);
     Require(JobDrewHost(),"source returns to the current local skeleton");
+    if(!mapped.human){
+        Require(!JobDrewHost(false,true),"the wound can give one ordinary native graph its turn");
+        Require(JobDrewHost(),"the following ordinary command uses the owner's still-available graph");
+    }
     Require(cmd::ReceiveAuthenticated(mapped.key.scope,tape[1],{},Count())==cmd::Arrival::Refused&&JobDrewHost(),"an older mismatched list cannot blank a newer matching draw");
     submit(3);
     Require(!JobDrewHost(),"unknown source appearance clears the previously held host clip");

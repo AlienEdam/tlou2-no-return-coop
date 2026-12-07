@@ -1,6 +1,7 @@
 #pragma once
 #include "clicker_reaction.hpp"
 #include "gunshot_draw_tap.hpp"
+#include "lib/join-run/native_memory.hpp"
 
 namespace standalone::gunshot_draw {
 struct Watch {
@@ -13,16 +14,55 @@ struct Graph {
     Id serial{},frame{},rig{};
     Writer writer{};
     Fact contributes{};
+    Id end{},begin{},fingerprint{};unsigned count{};
 };
 struct Slot {
     std::atomic<Watch> watch{};
-    std::atomic<Id> through{},nativeOpportunity{},coreWriteFrame{},preservedFrame{};
+    std::atomic<Id> through{},nativeOpportunity{},coreWriteFrame{},uncertainFrame{},preservedFrame{};
     std::atomic<Graph> graph{};
 };
 inline std::array<Slot,32> watches{};
+inline Id Fingerprint(std::span<const std::uint32_t> words){
+    Id hash=14695981039346656037ULL;
+    for(auto word:words)hash=(hash^word)*1099511628211ULL;
+    return hash;
+}
 inline bool Completed(unsigned i,const Graph& graph,Id rig,Id frame){
-    return graph.serial&&graph.rig==rig&&graph.frame==frame&&
-           graph.serial==player_draw::NR_ProgramSerial[i+2].load()&&graph.serial==player_draw::NR_CompletedProgram[i+2].load();
+    if(!graph.serial||!graph.end||graph.rig!=rig||graph.frame!=frame||graph.end!=player_draw::NR_ProgramEnd[i+2].load()||
+       graph.serial!=player_draw::NR_ProgramSerial[i+2].load()||graph.serial!=player_draw::NR_CompletedProgram[i+2].load())return false;
+    thread_local std::array<std::uint32_t,1280> words;
+    return graph.count&&graph.count<=words.size()&&native_join::native::ReadBytes(graph.begin,words.data(),graph.count*4ull)&&
+           graph.fingerprint==Fingerprint(std::span<const std::uint32_t>(words).first(graph.count))&&
+           graph.serial==player_draw::NR_ProgramSerial[i+2].load();
+}
+inline Graph ReadGraph(const Watch& w,Id frame,Id ctx,Id list,Id result,bool peer,Id& terminator){
+    Id base{},resource{},rig{},model{},hier{},mirror{};unsigned count{},hierarchy{};
+    if(!frame||!result||!native_join::native::Read(list,base)||!base||result<=base||(result-base)%4||
+       !native_join::native::Read(list+12,count)||!native_join::native::Read(ctx,resource)||!resource||!native_join::native::Read(w.actor+0x1c0,rig)||!rig||
+       !native_join::native::Read(rig+0x28,model)||model!=resource||!native_join::native::Read(resource+0x50,hier)||!hier||
+       !native_join::native::Read(rig+0xd8,mirror)||mirror!=hier||!native_join::native::Read(hier+4,hierarchy)||!hierarchy)return {};
+    const auto first=(result-base)/4-1;
+    thread_local std::array<std::uint32_t,1280> words;
+    if(first>=count||count-first<4||count-first>words.size())return {};
+    const auto n=static_cast<size_t>(count-first);
+    if(!native_join::native::ReadBytes(result-4,words.data(),n*4)||words[n-2]!=0x00020004u)return {};
+    const auto present=player_draw::OutputLayer(std::span<const std::uint32_t>(words).first(n),[&](Id asset){
+        Id data{},symbol{};unsigned authored{};
+        if(!asset||!native_join::native::Read(asset+0x18,symbol)||!symbol||!native_join::native::Read(asset+0x38,data)||!data||
+           !native_join::native::Read(data+4,authored)||authored!=hierarchy)return Fact::Unknown;
+        return symbol==w.clip?Fact::Yes:Fact::No;
+    },true);
+    terminator=base+4ull*(count-2);
+    return {0,frame,rig,peer?Writer::Peer:Writer::Native,present,terminator,result-4,
+            Fingerprint(std::span<const std::uint32_t>(words).first(n)),static_cast<unsigned>(n)};
+}
+inline Sample VisibleOutput(unsigned i,Id rig,Id frame,Id tick,bool commandMode){
+    const auto& slot=watches[i];const auto graph=slot.graph.load();Sample result{frame,tick};
+    if(slot.coreWriteFrame.load()==frame)result.writer=Writer::Core;
+    else if(slot.uncertainFrame.load()!=frame&&commandMode&&Completed(i,graph,rig,frame)){
+        result.writer=graph.writer;result.clip=graph.contributes;result.keptCore=slot.preservedFrame.load()==frame;
+    }
+    return result;
 }
 inline void Disarm(unsigned i){
     const auto bit=std::uint32_t{1}<<i;
@@ -30,6 +70,7 @@ inline void Disarm(unsigned i){
     watches[i].through.store(0);
     watches[i].nativeOpportunity.store(0);
     watches[i].watch.store({});
+    player_draw::NR_ProgramSerial[i+2].fetch_add(1);
     player_draw::NR_ProgramEnd[i+2].store(0);
     player_draw::NR_WoundPrograms.fetch_and(~bit);
 }
@@ -49,7 +90,8 @@ inline void Arm(unsigned i,const Watch& watch,Id now){
     if(i>=watches.size())return;
     auto& slot=watches[i];
     if(slot.watch.load()!=watch){
-        Disarm(i);slot.graph.store({});slot.coreWriteFrame.store(0);slot.preservedFrame.store(0);slot.watch.store(watch);
+        Disarm(i);slot.graph.store({});slot.coreWriteFrame.store(0);slot.uncertainFrame.store(0);
+        slot.preservedFrame.store(0);slot.watch.store(watch);
     }
     slot.through.store(now+clicker_reaction::StunSearch::windowMs);
     activeMask.fetch_or(std::uint32_t{1}<<i);
@@ -67,7 +109,7 @@ inline int Find(Id now,Match matches){
 // A reported phase alone cannot displace a streamed command. One ordinary
 // native build is eligible only after a completed peer graph omitted this clip.
 inline bool OfferNative(const clicker_reaction::Row& r,const clicker_reaction::Playback& p,Id now){
-    return p.state==clicker_reaction::Presentation::Witness&&!r.draw.contribution.frame&&
+    return (p.state==clicker_reaction::Presentation::Witness||p.state==clicker_reaction::Presentation::Stock)&&!r.draw.contribution.frame&&
            r.draw.peerMissFrame&&
            now>=r.peerAt&&now-r.peerAt<clicker_reaction::StunSearch::windowMs;
 }
