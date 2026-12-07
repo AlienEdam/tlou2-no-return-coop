@@ -134,6 +134,9 @@ class Channel {
     }
 public:
     bool Enabled() const{return enabled_.load(std::memory_order_acquire);}
+    HideoutGroundScope BoundBodies()const{
+        std::lock_guard lock(mutex_);return {scope_,bodies_,incarnation_,bodyAt_};
+    }
     HideoutGroundScope HideoutGround(Id now)const{
         std::lock_guard lock(mutex_);
         if(scope_.scene!=native_join::Scene::Hub||!scope_.Fresh(now))return {};

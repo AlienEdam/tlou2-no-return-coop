@@ -3,6 +3,47 @@
 #include <array>
 #include <cstdint>
 namespace standalone::retail {
+namespace breakable {
+inline constexpr std::uintptr_t Queue=0x1e7c7a0,Apply=0x1e7acb0,Destruct=0x20fcbc0,Release=0x1a77e50;
+inline constexpr std::uintptr_t Object=0x1b0a970,Joint=0x1c0cd80,ClassSymbol=0x1c8f510,ClassIndex=0x1c8f7d0;
+inline constexpr pin_match::Pin Pins[]={
+    {"breakable attack source and class",0x360ef0,0x110,0x3a01b08b0778c3a4ULL},
+    {"breakable attack rigid and queue call",0x361414,0x1d,0x8276925594a52058ULL},
+    {"breakable queue reservation, copy and overflow",Queue,0xcb,0xec54e94cc27ce395ULL},
+    {"breakable rigid generation and index",0x15f8e90,0x24,0x08c52daefff60103ULL},
+    {"breakable destruction gate and locked stock call",Apply,0xb1,0xe7c24763b713f6c6ULL},
+    {"breakable swing performer",0x2056210,0x85,0xb026463a0464a5dcULL},
+    {"breakable swing point and impulse",0x2056616,0xb5,0xe8e3951336d1968cULL},
+    {"breakable queue drain, stride and release",0x1cd03e0,0xa1,0x34cd0881af36525bULL},
+    {"breakable stock object identity",0x9321fe,0x12,0xeb917bbe540c7eafULL},
+    {"breakable owner lookup",Object,0x87,0x94d47c208ab0464aULL},
+    {"breakable rigid joint symbol",Joint,0x5a,0x6b7fef133709a2a0ULL},
+    {"breakable object rigid group",0x85f300,0x34,0x69bcb8f831de04adULL},
+    {"breakable remaining children",0x20fcb50,0x3e,0xb036d8d683ff3de2ULL},
+    {"breakable child slot layout",0x20fd1d0,0x1a,0x0d1dcf55824be852ULL},
+    {"breakable collapsed state",0x20fd78e,0x42,0x863a5cdfa564e3deULL},
+    {"breakable stock success return",0x20fe40e,0x46,0xf832b674ae6c1ee7ULL},
+    {"breakable class to symbol",ClassSymbol,0x2c,0x9d756465dfbf7857ULL},
+    {"breakable symbol to class",ClassIndex,0x33,0x2d68cfd823d4d270ULL},
+    {"stock destruction context and owner",Destruct,0xb9,0xbb86b76b8479277eULL},
+    {"physics lock release",Release,0x20,0x1396bd63a509be58ULL},
+    {"local physics attribution clock",0x1a76580,9,0x013262fc943e95baULL},
+    {"physics group owner backreference",0x1e04bb0,0x1e,0xf8dcd2cba7da37e2ULL},
+    {"stock breakable remaining piece predicate",0x1e7b3a0,0x2b,0x5ffa85312cb93ecfULL},
+    {"nonexplosive attack flags",0x3611d2,0x10,0x674f949e82061e6fULL},
+    {"network breakable object lookup and type",0x924052,0x23,0x374db719077c452bULL},
+    {"breakable-breaking event",0x20fde10,0x26,0x0df0e87553cf579aULL},
+    {"breakable-collapsed event",0x20fdfa0,0x1c,0x903cdbf82ba760daULL},
+    {"breakable attack constructor",0xedacc4,0xe5,0xd20148aaa1a2c4f1ULL},
+    {"breakable melee dispatch",0xedaef8,0x15,0x330120edd40acddbULL},
+    {"breakable bullet dispatch",0x11a0ae1,0x14,0xbc613825b0d6ac91ULL},
+};
+inline bool Verify(std::uintptr_t base){
+    for(const auto& p:Pins)if(!pin_match::Matches(base,p))return false;
+    return true;
+}
+}
+
 inline constexpr char gameHash[]="5bab2dccf313b1b89f41957aab679a618be8a135e65cff9bfd40ce0069ec8d31";
 inline constexpr std::uintptr_t meleePollCall=0xece12c,meleePoll=0xece150,meleeComboCall=0xece261,
     meleeCommandRead=0x1d9d2e0,meleeQueueCall=0xece2c8,meleeEnqueue=0xec1ef0,meleeClearOne=0xe71fd0;

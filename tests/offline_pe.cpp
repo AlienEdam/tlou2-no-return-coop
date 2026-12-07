@@ -236,6 +236,7 @@ static bool CheckLayerPlaybackQuery(std::uintptr_t base) {
     std::cout<<"PASS r143 empty animation playback and original valid results\n";
     return true;
 }
+#include "../src/retail_pins.hpp"
 #include "pin_coexistence.hpp"
 int wmain(int argc,wchar_t** argv) {
     const bool ordinary=argc==4&&std::wstring_view(argv[3])==L"--ordinary";
@@ -359,6 +360,18 @@ int wmain(int argc,wchar_t** argv) {
     if(!scope267::OriginalCallTargets(lethalCall,std::array<std::uintptr_t,1>{0x1355de0},lethalStock))return 135;
     const auto r268RoutesMatch=[&](bool installed){
         return CheckHooks(base,animatedDirector,animatedStock,installed)&&callsMatch(lethalCall,lethalStock,installed&&ordinary);
+    };
+    namespace glass=standalone::retail::breakable;
+    if(!glass::Verify(base))return 141;
+    for(const auto& p:glass::Pins)if(!RejectAltered(base,p.rva,&glass::Verify))return 141;
+    constexpr std::array<std::uintptr_t,6> glassCalls{0x36142c,0x1cd0451,0x1e7c848,0x20566c6,0x1e7ad34,0x1cd047c};
+    constexpr std::array<std::uintptr_t,1> glassSlot{0x1e7c7d3};
+    const auto glassCallBytes=ReadHooks(base,glassCalls);
+    const auto glassSlotBytes=ReadHooks(base,glassSlot);
+    if(!scope267::OriginalCallTargets(glassCalls,
+        std::array<std::uintptr_t,6>{glass::Queue,glass::Apply,glass::Apply,glass::Apply,glass::Destruct,glass::Release},glassCallBytes))return 141;
+    const auto glassMatch=[&](bool installed){
+        return callsMatch(glassCalls,glassCallBytes,installed)&&CheckHooks(base,glassSlot,glassSlotBytes,installed);
     };
     const auto partnerHooksMatch=[&](bool installed){
         return CheckHooks(base,partnerHooks,originalHooks,installed)&&callsMatch(partnerCalls,originalCalls,installed);
@@ -510,6 +523,7 @@ int wmain(int argc,wchar_t** argv) {
         if(!standalone::Prepare(base,false,boundary_support::FileHash(argv[1]))||!standalone::PhysicalMeleePlacementReady()||
            !pin_coexistence::BeforeEnable()||!pin_coexistence::StagingRace(base)||MH_EnableHook(MH_ALL_HOOKS)!=MH_OK||!pin_coexistence::AfterEnable(base,true))return 23;
         if(!woundEntriesActive())return 64;
+    if(!glassMatch(true))return 141;
     if(!partnerHooksMatch(true))return 66;
     if(!inventoryAndLightMatch(true))return 67;
     if(!scope267::TracePolicy(*traceMap,ordinary)||!r267RoutesMatch(true)||!r268RoutesMatch(true))return 133;
@@ -526,6 +540,8 @@ int wmain(int argc,wchar_t** argv) {
         if(snapshot(practiceOnly)!=diagnosticBefore||snapshot(stockCamera)!=cameraBefore)return 25;
         if(MH_DisableHook(MH_ALL_HOOKS)!=MH_OK||MH_Uninitialize()!=MH_OK)return 26;
         if(!CheckHooks(base,injuryAndBloodEntries,woundBefore,false))return 64;
+    if(!glassMatch(false))return 141;
+    std::puts("PASS r295 breakable physics hooks activate and restore on the mapped retail image");
     if(!partnerHooksMatch(false))return 66;
     if(!inventoryAndLightMatch(false))return 67;
     if(!r267RoutesMatch(false)||!r268RoutesMatch(false))return 134;
@@ -610,6 +626,7 @@ int wmain(int argc,wchar_t** argv) {
        !fullEntry(0x1feb7d0,0x1cb)||!fullEntry(0x1fecf70,0x84))return 18;
     if(!pin_coexistence::BeforeEnable()||!pin_coexistence::StagingRace(base)||MH_EnableHook(MH_ALL_HOOKS)!=MH_OK||!pin_coexistence::AfterEnable(base,false)){std::cerr<<"enabling mapped hooks failed\n";return 6;}
     if(!woundEntriesActive())return 64;
+    if(!glassMatch(true))return 141;
     if(!partnerHooksMatch(true))return 66;
     if(!inventoryAndLightMatch(true))return 67;
     if(!scope267::TracePolicy(*traceMap,ordinary)||!r267RoutesMatch(true)||!r268RoutesMatch(true))return 133;
@@ -623,6 +640,8 @@ int wmain(int argc,wchar_t** argv) {
     for(std::size_t i=0;i<nativeSites.size();++i)if(std::memcmp(nativeBefore[i].data(),reinterpret_cast<void*>(base+nativeSites[i]),5))return 13;
     if(MH_DisableHook(MH_ALL_HOOKS)!=MH_OK||MH_Uninitialize()!=MH_OK)return 8;
     if(!CheckHooks(base,injuryAndBloodEntries,woundBefore,false))return 64;
+    if(!glassMatch(false))return 141;
+    std::puts("PASS r295 breakable physics hooks activate and restore on the mapped retail image");
     if(!partnerHooksMatch(false))return 66;
     if(!inventoryAndLightMatch(false))return 67;
     if(!r267RoutesMatch(false)||!r268RoutesMatch(false))return 134;

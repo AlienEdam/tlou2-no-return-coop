@@ -33,6 +33,7 @@
 #include "player_fire_twelve_weeks.hpp"
 #include "player_fire_flame.hpp"
 #include "player_shot_surface.hpp"
+#include "breakable_glass_native.hpp"
 #include "level_listener.hpp"
 #include "retail_pins.hpp"
 #include "enemies.hpp"
@@ -979,7 +980,8 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     if(!player_fire_flame::Verify(base)||!Hook(player_fire_flame::PhysicalAdd,&player_fire_flame::PhysicalHook,player_fire_flame::stockPhysical)||
        !enemies::Matches(base,enemy_shots::EmitSite)||
        !Hook(enemy_shots::EmitSite.rva,&enemy_shots::Emit,enemy_shots::stockEmit)||!player_throw_arrow::Install(base)||
-       !player_throw_mine::Install(base)||!player_shot_surface::Install(base))return start_report::Refused(__LINE__);
+       !player_throw_mine::Install(base)||!player_shot_surface::Install(base)||
+       !breakables::native::Install(base))return start_report::Refused(__LINE__);
     const unsigned injury=enemy_wound_native::Install(base)?static_cast<unsigned>(enemy_wounds::Feature::Injury):0u;
     const unsigned blood=enemy_wound_surface::Ready()?static_cast<unsigned>(enemy_wounds::Feature::Blood):0u;
     enemy_wounds::EnableCapture(injury|blood);

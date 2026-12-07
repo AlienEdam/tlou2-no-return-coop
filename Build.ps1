@@ -115,6 +115,9 @@ try {
     & $assembler /nologo /c "/Fo$out\tw-player-frame.obj" "$src\tw_player_frame.asm"
     if($LASTEXITCODE){throw 'Movement frame hook assembly failed'}
     $twObjects+=Join-Path $out 'tw-player-frame.obj'
+    & $assembler /nologo /c "/Fo$out\breakable-glass.obj" "$src\breakable_glass.asm"
+    if($LASTEXITCODE){throw 'Breakable glass adapter assembly failed'}
+    $twObjects+=Join-Path $out 'breakable-glass.obj'
     Compile "$src\player_dodge_callback.cpp" 'player-dodge-callback-native'
     $twObjects+=Join-Path $out 'player-dodge-callback-native.obj'
     & $assembler /nologo /c "/Fo$out\player-dodge-callback.obj" "$src\player_dodge_callback.asm"
@@ -170,13 +173,15 @@ try {
     if($LASTEXITCODE){throw 'Movement frame ABI fixture assembly failed'}
     & $assembler /nologo /c "/Fo$out\finisher-camera-fixture.obj" "$root\tools\finisher_camera_fixture.asm"
     if($LASTEXITCODE){throw 'Finisher camera fixture assembly failed'}
+    & $assembler /nologo /c "/Fo$out\breakable-glass-fixture.obj" "$root\tools\breakable_glass_fixture.asm"
+    if($LASTEXITCODE){throw 'Breakable glass fixture assembly failed'}
     & $assembler /nologo /c "/Fo$out\stunned-prompt-fixture.obj" "$root\tools\stunned_prompt_fixture.asm"
     if($LASTEXITCODE){throw 'Stunned runner prompt fixture assembly failed'}
     Compile "$root\tools\tw_movement_oracle.c" 'tw-oracle'
     Compile "$src\look.cpp" 'r40-wave-fixture'
     Compile "$root\tests\main.cpp" 'tests'
     Compile "$root\tests\victim_native.cpp" 'tests-r17-victim'
-    & $link /nologo /INCREMENTAL:NO "/OUT:$out\standalone-tests.exe" "$out\tests.obj" "$out\tw-oracle.obj" "$out\tw-frame-fixture.obj" "$out\finisher-camera-fixture.obj" "$out\stunned-prompt-fixture.obj" @twObjects "$out\r21-coordinator-fixture.obj" "$out\r21-coordinator-call.obj" "$out\r21-coordinator.obj" "$out\tests-r17-victim.obj" "$out\r15_audio.obj" "$out\r97_melee.obj" "$out\r40-wave-fixture.obj" "$out\r97_roots.obj" "$out\r97_commands.obj" "$out\hook.obj" "$out\buffer.obj" "$out\trampoline.obj" "$out\hde64.obj" @libs
+    & $link /nologo /INCREMENTAL:NO "/OUT:$out\standalone-tests.exe" "$out\tests.obj" "$out\tw-oracle.obj" "$out\tw-frame-fixture.obj" "$out\finisher-camera-fixture.obj" "$out\breakable-glass-fixture.obj" "$out\stunned-prompt-fixture.obj" @twObjects "$out\r21-coordinator-fixture.obj" "$out\r21-coordinator-call.obj" "$out\r21-coordinator.obj" "$out\tests-r17-victim.obj" "$out\r15_audio.obj" "$out\r97_melee.obj" "$out\r40-wave-fixture.obj" "$out\r97_roots.obj" "$out\r97_commands.obj" "$out\hook.obj" "$out\buffer.obj" "$out\trampoline.obj" "$out\hde64.obj" @libs
     if($LASTEXITCODE){throw 'Fixture link failed'}
     CheckGame
     & "$out\standalone-tests.exe"

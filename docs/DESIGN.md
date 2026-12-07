@@ -13,6 +13,7 @@ P1 (host) runs the No Return encounter: spawns, enemy AI, waves, credit and the 
 | Enemy mark and spoken warning | the marking player chooses a recording using the partner's last signed position and facing | resolves the same enemy occurrence and plays the signed recording on the marking character |
 | A player's hit on an enemy | attacker's PC | host applies health once and ignores its copy's own hit |
 | Death | whoever lands the kill, held while a paired move still plays | plays the death |
+| Breakable glass and other stock physics destructibles | the physical player whose shot or melee impact fractures the rigid body | finds the same authored object and rigid body and submits the stock destruction impulse once |
 
 Never move the local, physical player from remote data, and never take an enemy out of the local player's own fight.
 

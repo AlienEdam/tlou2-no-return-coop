@@ -104,6 +104,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
         const bool shotHost=role==Role::Host;
         player_shots::channel.SetContext(shotPair?nj::network.PlayerShotContext(shotHost?session->Boot():session->PeerBoot(),
             shotHost?session->PeerBoot():session->Boot(),shotHost,now):player_shots::Context{},now);
+        breakables::SetRoom(shotPair,now);
         const bool admitted=readPairing&&view.paired&&signer.has_value()&&session;
         udp.Ingress(admitted?&peer:nullptr);
         if(!session){Sleep(20);continue;}
