@@ -2,7 +2,46 @@
 #include "../src/player_draw_evidence.hpp"
 
 namespace r276_tests {
+struct Settlement : r194_tests::Scene {
+    unsigned seat{};bool victim{};unsigned readsAfterEnd{};
+    std::optional<ej::EnemyReading> ReadHeldEnemyLife(std::uint64_t id,std::uint32_t gen){
+        return gen==r194_tests::Gen(Slot(id))?std::optional{ReadEnemy(id)}:std::nullopt;
+    }
+    template<class Gate> ej::DeathAttempt MirrorPeerDeath(std::uint64_t id,std::uint64_t peer,const ej::DeathAction&,Gate gate){
+        const unsigned slot=Slot(id),gen=r194_tests::Gen(slot);const auto v=book->Local(id);
+        Check(v.peerId==peer&&gate(false,gen)&&!gate(false,gen+1),"credit binds the original victim generation");
+        ej::NativeDeathObservation obs{};obs.healthBinding=victim?11:22;
+        if(victim){obs.victim={0x71380,nr_runner::Sid("switchblade-inf-head-stab-stun-finisher-sync"),19};obs.sharedSeats=seat;}
+        const auto decision=book->ObserveNativeDeath(v,gen,obs,now);
+        Check(bool(decision),"fresh health binding on the same live occurrence");
+        if(decision->wait){
+            obs.healthBinding=22;
+            Check(!book->ObserveNativeDeath(v,gen,obs,now),"replaced component stays refused during a shared victim role");
+            return {true};
+        }
+        if(!gate(true,gen)||!gate(false,gen,true))return {};
+        Check(!gate(false,gen,true),"no second lethal debit can be reserved");
+        dead[slot]=true;++calls[slot];++readsAfterEnd;return {false,true};
+    }
+};
+inline void Death(unsigned slot,unsigned seat,unsigned wound){
+    using namespace r194_tests;
+    Fixture f;Settlement scene;scene.book=f.book.get();scene.seat=seat;scene.victim=true;
+    f.book->HostAuthority(true,ej::GuestDeathAuthority::PlayerLethal);
+    const auto row=f.book->TrialAt(slot);const auto now=KnifeAt;
+    const auto notice=f.Proof(slot);
+    Check(f.book->NotePlayerLethal(row,Host,Guest,row.peerId,{wound,now,Gen(slot),false,true},now),"credit from a bound finisher");
+    f.PeerDead(slot,now+1);f.book->Receive(notice,now+2);f.book->Receive(notice,now+3);
+    const auto tick=[&](unsigned delay){scene.now=now+delay;f.book->AfterStandaloneFrame(scene,ej::VmCallSite,1);};
+    tick(301);Check(!scene.calls[slot]&&f.book->Local(row.key.id).guestDeathReported,"wave credited during a local hold");
+    scene.victim=false;tick(318);tick(334);tick(580);
+    Check(scene.calls[slot]==1&&scene.readsAfterEnd==1&&f.book->Local(row.key.id).killed,"same-victim release to native death inside 1 second");
+    f.book->Receive(notice,now+600);tick(700);
+    Check(scene.calls[slot]==1,"duplicate guest notice after observed death");
+}
 inline void Run(){
+    Death(2,1,2);Death(7,2,4);Death(8,1,1);
+    std::puts("PASS r276 credited death settles one live occurrence once after either victim role releases");
     using namespace standalone;
     using namespace rendered_stage;
     const ConcealedModel saved{8,31,99,0x200,0x300,4,0xff,3};
@@ -41,7 +80,7 @@ inline void Run(){
     using namespace player_draw;
     constexpr std::array<std::uint32_t,6> empty{0x20003,1,0x2000d,0,0x20004,0};
     auto clip=clicker_pose::RoleProgram(8,{0x9000,30},.5f);
-    const auto body=[](Id asset){return asset==0x9000?Fact::Yes:Fact::Unknown;};
+    const auto body=[](std::uint64_t asset){return asset==0x9000?Fact::Yes:Fact::Unknown;};
     Check(OutputLayer(empty,body)==Fact::No&&OutputLayer(clip,body)==Fact::Yes,"empty and contributing slot-zero program");
     clip[6]=1;Check(OutputLayer(clip,body)==Fact::Unknown,"invalid or unobserved evaluation stays unknown");
     std::array<float,12> rest{1,1,1,0,0,0,0,1,0,0,0,1},hold=rest;

@@ -336,3 +336,4 @@ PASS r276 released navigation and stock death carry the prior measured draw
 PASS r276 terminal role placement uses the initiator at the matching phase
 PASS r276 player draws distinguish an empty layer, the reference pose, a valid hold and unknown evidence
 PASS r276 signed terminal relocation checks either seat, the original deadline and prior submission
+PASS r276 credited death settles one live occurrence once after either victim role releases

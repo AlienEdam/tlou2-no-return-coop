@@ -60,9 +60,9 @@ inline auto Encode(const nr_enemy::Link& link,const Frame& f,bool ack,unsigned a
     if(layer||terminal){number(f.playerLayer.phase);number(f.playerLayer.seconds);}
     if(terminal){
         for(unsigned i=0;i<2;++i){
-            const auto& measured=*f.terminalRoles;number(measured.phase[i]);
-            for(unsigned j=0;j<3;++j)number(measured.world[i].position[j]);
-            for(float q:measured.world[i].rotation)number(q);
+            const auto& roles=*f.terminalRoles;number(roles.phase[i]);
+            for(unsigned j=0;j<3;++j)number(roles.world[i].position[j]);
+            for(float q:roles.world[i].rotation)number(q);
         }
     }
     return w.bytes;
@@ -122,7 +122,7 @@ inline bool Decode(Bytes b,const nr_enemy::Link& link,Received& incoming){
         for(unsigned i=0;i<2;++i){
             measured.phase[i]=number();
             for(unsigned j=0;j<3;++j)measured.world[i].position[j]=number();
-            for(float& q:measured.world[i].rotation)q=number();
+            for(float& q:roles.world[i].rotation)q=number();
         }
         if(!ValidTerminalMeasurement(f))return false;
     }
