@@ -2,6 +2,7 @@
 #include "signed_stage_history.hpp"
 #include "bystander_attack_option.hpp"
 #include "rendered_stage.hpp"
+#include "player_draw_evidence.hpp"
 #include "lib/enemy/pose_wire.hpp"
 #include "lib/enemy/types.hpp"
 #include "melee_start.hpp"
@@ -276,7 +277,7 @@ inline bool FreeSwing(const Move& m){
 }
 inline bool ValidPlayerAction(const Move& m){return FreeSwing(m)||ValidPlayerDodge(m)||ValidPlayerMelee(m);}
 enum class Stream {PlayerDodges};
-enum class PlayerCatalogue {Paired,IncludeFreeSwings,IncludeInfectedFrames,IncludeWindupFrames,IncludeKnifeFinishHealth,IncludeContactFrames,IncludeDodgeFrames,IncludeBackHeadStab,IncludeDodgeCounterFrames,IncludeDebitFinishers,IncludeNativePairs,IncludeInfectedLead,IncludeBodyPlacement,IncludeAssaultDirector,IncludeAssaultMembers,IncludeBystanderPair,IncludeBystanderTicket,IncludeWaveTest,IncludeHostReaction,IncludeGrabRoots,IncludePlayerLayer};
+enum class PlayerCatalogue {Paired,IncludeFreeSwings,IncludeInfectedFrames,IncludeWindupFrames,IncludeKnifeFinishHealth,IncludeContactFrames,IncludeDodgeFrames,IncludeBackHeadStab,IncludeDodgeCounterFrames,IncludeDebitFinishers,IncludeNativePairs,IncludeInfectedLead,IncludeBodyPlacement,IncludeAssaultDirector,IncludeAssaultMembers,IncludeBystanderPair,IncludeBystanderTicket,IncludeWaveTest,IncludeHostReaction,IncludeGrabRoots,IncludePlayerLayer,IncludeTerminalRoles};
 inline bool DodgeCounterStage(const Move& m){return m.name==DodgeBackCounter&&m.phase.index!=0;}
 inline bool ValidContactFrames(const Move& m){
     const bool pairedCounter=DodgeCounterStage(m)&&ValidPlayerDodge(m)&&!m.startFrame;
@@ -367,6 +368,8 @@ class Messages {
     }
     std::array<Id,256> tracedReceived_{};
     void WatchRender(const Move& m,Id now,bool owner){
+        if(playerDodges_&&(m.witnessedPair||m.performers||m.ended))
+            player_draw::Offer(owner?0:1,{scope_,m.episode,m.serial,m.name,0,m.ended},now);
         if(playerDodges_||victimRoots_)rendered_stage::journal.Watch({scope_,m.serial,m.episode,m.name,m.spawner,m.hostId,
             m.guestId,m.phase.index,m.ordinal,playerDodges_,owner,m.ended,m.witnessedPair||bool(m.performers)||bool(m.runnerReaction)},now);
     }
@@ -386,8 +389,8 @@ class Messages {
     unsigned peerCapability_{};
     static constexpr unsigned BodyPlacementCapability=14,AssaultDirectorCapability=15,AssaultMemberCapability=16,BystanderCapability=17;
     static constexpr unsigned BystanderTicketCapability=18,WaveTestCapability=19,EncounterRosterCapability=20,BirthTransformCapability=21;
-    static constexpr unsigned HostReactionCapability=22,GrabRootsCapability=23,PlayerLayerCapability=24;
-    bool advertisedPlayerLayer_{};
+    static constexpr unsigned HostReactionCapability=22,GrabRootsCapability=23,PlayerLayerCapability=24,TerminalRolesCapability=25;
+    bool advertisedPlayerLayer_{},advertisedTerminalRoles_{};
     bool advertisedWaveTest_{},advertisedHostReaction_{},advertisedGrabRoots_{};
     bool advertisedPlacement_{},advertisedDirector_{},advertisedMembers_{},advertisedBystander_{},advertisedTicket_{};
     bool NegotiatedPlacement()const{return playerDodges_&&advertisedPlacement_&&peerCapability_>=BodyPlacementCapability;}
@@ -417,7 +420,7 @@ class Messages {
             for(const auto& q:outgoing_)TraceStage(q.move,q.at,"sender-scope-changed");
             scope_=scope;tracedReceived_={};peerSolo_=offerSolo_=false;outgoing_.clear();incoming_.clear();pendingPlayer_={};expiredPlayerStage_={};ack_=received_=capabilityAdvertisedAt_=0;
             peakIncoming_=0;preScriptExpiries_=maxPreScriptAge_=0;advertisedPlacement_=advertisedDirector_=advertisedMembers_=advertisedBystander_=advertisedTicket_=advertisedWaveTest_=false;
-            advertisedHostReaction_=advertisedGrabRoots_=advertisedPlayerLayer_=false;
+            advertisedHostReaction_=advertisedGrabRoots_=advertisedPlayerLayer_=advertisedTerminalRoles_=false;
             peerCapability_=0;hostPlaysStalkerCombos_=peerTracksStalkerBranches_=peerRunnerOpeningFrames_=peerRunnerStrikeFrames_=peerGenericFrames_=false;defenseArrival_.store(false,std::memory_order_release);
         }
         return true;
@@ -487,6 +490,9 @@ public:
     }
     bool SupportsGrabRoots(Id scope){
         std::lock_guard guard(lock_);return scope&&scope==scope_&&advertisedGrabRoots_&&peerCapability_>=GrabRootsCapability;
+    }
+    bool SupportsTerminalRoles(Id scope){
+        std::lock_guard guard(lock_);return scope&&scope==scope_&&advertisedTerminalRoles_&&peerCapability_>=TerminalRolesCapability;
     }
     bool SupportsPlayerLayer(Id scope){
         std::lock_guard guard(lock_);return scope&&scope==scope_&&advertisedPlayerLayer_&&peerCapability_>=PlayerLayerCapability;
@@ -731,6 +737,7 @@ public:
              if constexpr(catalogue>=PlayerCatalogue::IncludeHostReaction)advertisedHostReaction_=playerDodges_;
              if constexpr(catalogue>=PlayerCatalogue::IncludeGrabRoots)advertisedGrabRoots_=playerDodges_;
              if constexpr(catalogue>=PlayerCatalogue::IncludePlayerLayer)advertisedPlayerLayer_=playerDodges_;
+             if constexpr(catalogue>=PlayerCatalogue::IncludeTerminalRoles)advertisedTerminalRoles_=playerDodges_;
         if constexpr(catalogue>=PlayerCatalogue::IncludeBystanderTicket)advertisedTicket_=playerDodges_;
          }
          if(!outgoing_.empty()){
@@ -788,6 +795,7 @@ public:
             if constexpr(catalogue>=PlayerCatalogue::IncludeHostReaction)if(playerDodges_)emit(HostReactionCapability,capability);
             if constexpr(catalogue>=PlayerCatalogue::IncludeGrabRoots)if(playerDodges_)emit(GrabRootsCapability,capability);
             if constexpr(catalogue>=PlayerCatalogue::IncludePlayerLayer)if(playerDodges_)emit(PlayerLayerCapability,capability);
+            if constexpr(catalogue>=PlayerCatalogue::IncludeTerminalRoles)if(playerDodges_)emit(TerminalRolesCapability,capability);
             if constexpr(catalogue>=PlayerCatalogue::IncludeBystanderTicket){
                 if(playerDodges_)emit(BystanderTicketCapability,capability);
             }
@@ -873,7 +881,7 @@ public:
         nr_enemy::pose::In r{payload};r.Get(4);
         if(r.Get(1)!=(playerDodges_?(placement?7u:extended?6u:5u):victimRoots_?(solo?5u:4u):3u)||r.Get(1)!=static_cast<unsigned>(!link.host))return true;
         const auto receipt=r.Get(1),age=r.Get(1)*4;
-        const auto lastSupported=victimRoots_?SoloStrikeCapability:(playerDodges_?PlayerLayerCapability:1u);
+        const auto lastSupported=victimRoots_?SoloStrikeCapability:(playerDodges_?TerminalRolesCapability:1u);
         if(extended&&(!link.host||receipt))return true;
         if(receipt>lastSupported||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
         Move m;m.serial=r.Get(8);if(!m.serial)return true;

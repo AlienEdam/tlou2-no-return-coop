@@ -91,6 +91,29 @@ struct StalkerChaseHandoff {
         return true;
     }
 };
+// Preserve the displayed origin on the first stock frame. Subsequent frames advance
+// at the remote clock's bounded rate, including when there is no living host sample.
+struct ReleasedMotion {
+    std::uint64_t frame{},tick{};
+    Pose last{};
+    bool Place(const Pose& previous,const Pose& stock,std::uint64_t draw,std::uint64_t now,Pose& out){
+        if(!draw||!now||!bystander::ValidPose(stock))return false;
+        if(!frame){
+            if(!bystander::ValidPose(previous)||Metres(previous,stock)<=1.f)return false;
+            last=previous;
+        }else{
+            if(draw<frame||draw-frame>1||now<tick||now-tick>150){*this={};return false;}
+            if(draw==frame){out=last;return true;}
+            const auto gap=Metres(last,stock);
+            const float limit=(std::min)(.75f,.025f*static_cast<float>(now-tick));
+            if(gap<=limit){*this={};return false;}
+            const float w=limit/gap;
+            for(unsigned i=0;i<3;++i)last.position[i]+=(stock.position[i]-last.position[i])*w;
+            last.rotation=player_math::BlendRotation(last.rotation,stock.rotation,w);
+        }
+        frame=draw;tick=now;out=last;return true;
+    }
+};
 struct Return {
     bystander::Handback glide{};
     bool armed{},continuous{};

@@ -13,10 +13,11 @@ using Bytes=std::span<const std::uint8_t>;
 inline constexpr unsigned PayloadBytes=184,TagBytes=32;
 inline constexpr unsigned TicketPayloadBytes=PayloadBytes+40;
 inline constexpr unsigned GrabPayloadBytes=TicketPayloadBytes+28;
-inline bool Marker(Bytes b){return b.size()>=4&&b[0]=='N'&&b[1]=='B'&&b[2]=='P'&&b[3]>='1'&&b[3]<='6';}
-inline bool HostFormat(unsigned format){return format=='4'||format=='6';}
+inline bool Marker(Bytes b){return b.size()>=4&&b[0]=='N'&&b[1]=='B'&&b[2]=='P'&&b[3]>='1'&&b[3]<='8';}
+inline bool HostFormat(unsigned format){return format=='4'||format=='6'||format=='8';}
 inline unsigned PayloadSize(unsigned format){
     if(format=='1')return PayloadBytes;
+    if(format>='7')return GrabPayloadBytes+8+64;
     if(format>='5')return GrabPayloadBytes+8;
     return format=='2'?TicketPayloadBytes:GrabPayloadBytes;
 }
@@ -28,12 +29,13 @@ inline bool Valid(const Frame& f){
         (!s.solved||(s.enemyMove&&s.clips[0]&&s.clips[1]&&Duration(s.seconds[0])&&Duration(s.seconds[1])));
 }
 inline auto Encode(const nr_enemy::Link& link,const Frame& f,bool ack,unsigned age,bool withTicket=false,
-                   bool withGrabRoots=false,bool hostOwned=false,bool withPlayerLayer=false){
+                   bool withGrabRoots=false,bool hostOwned=false,bool withPlayerLayer=false,bool withTerminalRoles=false){
     nr_enemy::pose::Out w;
     const auto& s=f.move;
     const bool measured=withGrabRoots&&withTicket&&GrabPairSample(f);
     const bool layer=withTicket&&withGrabRoots&&withPlayerLayer&&(f.playerLayer.Valid()||(hostOwned&&s.victim==1));
-    const unsigned format=layer?(hostOwned?'6':'5'):hostOwned?'4':measured?'3':withTicket?'2':'1';
+    const bool terminal=withTerminalRoles&&withPlayerLayer&&withGrabRoots&&withTicket&&ValidTerminalMeasurement(f);
+    const unsigned format=terminal?(hostOwned?'8':'7'):layer?(hostOwned?'6':'5'):hostOwned?'4':measured?'3':withTicket?'2':'1';
     w.Put((format<<24)|0x0050424eu,4);w.Put(ack,1);
     w.Put((measured?8u:0u)|(s.victim<<2)|(s.solved?2u:0u)|(f.released?1u:0u),1);
     w.Put(s.target.occurrence,2);
@@ -55,7 +57,14 @@ inline auto Encode(const nr_enemy::Link& link,const Frame& f,bool ack,unsigned a
         for(unsigned i=0;i<3;++i)number(player.position[i]);
         for(float n:player.rotation)number(n);
     }
-    if(layer){number(f.playerLayer.phase);number(f.playerLayer.seconds);}
+    if(layer||terminal){number(f.playerLayer.phase);number(f.playerLayer.seconds);}
+    if(terminal){
+        for(unsigned i=0;i<2;++i){
+            const auto& measured=*f.terminalRoles;number(measured.phase[i]);
+            for(unsigned j=0;j<3;++j)number(measured.world[i].position[j]);
+            for(float q:measured.world[i].rotation)number(q);
+        }
+    }
     return w.bytes;
 }
 struct Received {Frame frame{};Id at{};unsigned queueMs{};};
@@ -73,7 +82,7 @@ inline bool Decode(Bytes b,const nr_enemy::Link& link,Received& incoming){
     const auto flags=r.Get(1);
     if(flags>(b[3]>='3'?15u:7u))return false;
     s.victim=unsigned((flags>>2)&1u);s.solved=(flags&2)!=0;f.released=(flags&1)!=0;
-    f.grabbedPlayer.reset();
+    f.grabbedPlayer.reset();f.terminalRoles.reset();
     s.target.occurrence=static_cast<std::uint16_t>(r.Get(2));
     if(r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return false;
     for(Id* id:{&f.sequence,&s.action,&s.stage,&s.target.spawner,&s.target.host,&s.target.guest,&s.move,&s.enemyMove,&s.clips[0],&s.clips[1]})*id=r.Get(8);
@@ -106,7 +115,16 @@ inline bool Decode(Bytes b,const nr_enemy::Link& link,Received& incoming){
         f.playerLayer={number(),number()};
         if(f.playerLayer.Valid()){
             if(!s.clips[0]||f.released)return false;
-        }else if(f.playerLayer.phase!=-1.f||f.playerLayer.seconds!=0.f||!hostOwned||s.victim!=1)return false;
+        }else if(f.playerLayer.phase!=-1.f||f.playerLayer.seconds!=0.f||(b[3]<'7'&&!hostOwned)||s.victim!=1)return false;
+    }
+    if(b[3]>='7'){
+        auto& measured=f.terminalRoles.emplace();
+        for(unsigned i=0;i<2;++i){
+            measured.phase[i]=number();
+            for(unsigned j=0;j<3;++j)measured.world[i].position[j]=number();
+            for(float& q:measured.world[i].rotation)q=number();
+        }
+        if(!ValidTerminalMeasurement(f))return false;
     }
     return r.ok&&r.at==b.size()&&Valid(f);
 }
@@ -147,9 +165,9 @@ public:
             edges_.push_back(latest_);
         }
     }
-    template<class Verify> bool Receive(Bytes bytes,const nr_enemy::Link& link,Id scope,Id now,Verify verify,bool withTicket=false,bool withGrabRoots=false,bool withPlayerLayer=false){
+    template<class Verify> bool Receive(Bytes bytes,const nr_enemy::Link& link,Id scope,Id now,Verify verify,bool withTicket=false,bool withGrabRoots=false,bool withPlayerLayer=false,bool withTerminalRoles=false){
         Received row{};row.at=now;
-        if(!link.Fresh(now)||!Marker(bytes)||HostFormat(bytes[3])!=hostOwned_||(bytes[3]>='5'&&!withPlayerLayer)||
+        if(!link.Fresh(now)||!Marker(bytes)||HostFormat(bytes[3])!=hostOwned_||(bytes[3]>='5'&&!withPlayerLayer)||(bytes[3]>='7'&&!withTerminalRoles)||
            (bytes[3]!='1'&&!withTicket)||(bytes[3]>='3'&&!withGrabRoots))return false;
         const unsigned size=PayloadSize(bytes[3]);
         if(bytes.size()!=size+TagBytes||!verify(bytes.first(size),bytes.last(TagBytes))||!Decode(bytes.first(size),link,row))return false;
@@ -176,7 +194,7 @@ public:
         if(!Select(scope)||incoming_.empty())return {};
         auto row=incoming_.front();incoming_.pop_front();return row;
     }
-    template<class Sign,class Send> void SendFrames(const nr_enemy::Link& link,Id scope,Id now,Sign sign,Send transmit,bool withTicket=false,bool withGrabRoots=false,bool withPlayerLayer=false){
+    template<class Sign,class Send> void SendFrames(const nr_enemy::Link& link,Id scope,Id now,Sign sign,Send transmit,bool withTicket=false,bool withGrabRoots=false,bool withPlayerLayer=false,bool withTerminalRoles=false){
         if(!link.Fresh(now)||(hostOwned_&&(!withTicket||!withGrabRoots)))return;
         const bool ack=link.host!=hostOwned_;
         std::array<Received,2> send{};unsigned count{};
@@ -196,7 +214,7 @@ public:
         for(unsigned i=0;i<count;++i){
             const auto& row=send[i];
             auto packet=Encode(link,row.frame,ack,static_cast<unsigned>((std::min<Id>)(now>=row.at?now-row.at:0,UINT32_MAX)),
-                               withTicket&&row.frame.move.ticket.allocation,withGrabRoots,hostOwned_,withPlayerLayer);
+                               withTicket&&row.frame.move.ticket.allocation,withGrabRoots,hostOwned_,withPlayerLayer,withTerminalRoles);
             const auto mac=sign(Bytes(packet));packet.insert(packet.end(),mac.begin(),mac.end());transmit(Bytes(packet));
         }
     }

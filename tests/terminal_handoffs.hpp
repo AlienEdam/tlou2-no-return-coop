@@ -1,0 +1,54 @@
+#pragma once
+#include "../src/player_draw_evidence.hpp"
+
+namespace r276_tests {
+inline void Run(){
+    using namespace standalone;
+    using namespace rendered_stage;
+    const ConcealedModel saved{8,31,99,0x200,0x300,4,0xff,3};
+    auto current=saved;current.mask=0;
+    const auto hidden=ObjectVisibility(0,3,50,52);
+    Check(saved.Restore(current,hidden,hidden)==3,"native show can recover only the saved active view bits");
+    auto replaced=current;++replaced.model;
+    Check(!saved.Restore(replaced,hidden,hidden),"a relocated model cannot inherit another model's hide");
+    ++current.generation;
+    Check(!saved.Restore(current,hidden,hidden)&&!saved.Restore(saved,hidden,ObjectVisibility(0,1,50,52)),
+          "recycled actor and changed views cannot authorize visibility writes");
+    std::puts("PASS r276 visibility restoration requires the same live model and active views");
+
+    using bystander::Pose;
+    const Pose origin{{0,0,0,1},{0,0,0,1}};
+    for(auto distance: {19.511f,9.108f,9.507f}){
+        ordinary_locator::ReleasedMotion motion{};Pose stock=origin,shown{};
+        stock.position[0]=distance;
+        Check(motion.Place(origin,stock,10,100,shown)&&ordinary_locator::Metres(shown,origin)<.001f,"release begins at the last draw");
+        Check(motion.Place(origin,stock,11,116,shown)&&shown.position[0]>.39f&&shown.position[0]<.41f,"next draw at measured frame interval");
+        Check(motion.Place(origin,stock,11,119,shown)&&shown.position[0]<.41f,"two jobs cannot advance one render twice");
+        Check(!motion.Place(origin,stock,14,150,shown),"an unobserved draw gap ends hand-back");
+    }
+    std::puts("PASS r276 released navigation and stock death carry the prior measured draw");
+
+    Pose observer=origin;observer.position[0]=1.638f;
+    constexpr float half=176.3f*3.14159265f/360.f;
+    observer.rotation={0,std::sin(half),0,std::cos(half)};
+    bystander::RoleCalibration anchor{origin,observer,776};Pose expected{};
+    Check(anchor.At(observer,expected)&&pair_alignment::SamePlayerPose(expected,origin,.001f,.99999f),"measured initiator facing at the same role phase");
+    auto later=observer;later.position[2]+=.12f;
+    Check(anchor.At(later,expected)&&std::abs(ordinary_locator::Metres(expected,origin)-.12f)<.001f,"the role advances its own clip after the owner sample");
+    Check(!bystander::RoleCalibration{}.At(observer,expected),"an absent owner phase supplies no calibrated target");
+    std::puts("PASS r276 terminal role placement uses the initiator at the matching phase");
+
+    using namespace player_draw;
+    constexpr std::array<std::uint32_t,6> empty{0x20003,1,0x2000d,0,0x20004,0};
+    auto clip=clicker_pose::RoleProgram(8,{0x9000,30},.5f);
+    const auto body=[](Id asset){return asset==0x9000?Fact::Yes:Fact::Unknown;};
+    Check(OutputLayer(empty,body)==Fact::No&&OutputLayer(clip,body)==Fact::Yes,"empty and contributing slot-zero program");
+    clip[6]=1;Check(OutputLayer(clip,body)==Fact::Unknown,"invalid or unobserved evaluation stays unknown");
+    std::array<float,12> rest{1,1,1,0,0,0,0,1,0,0,0,1},hold=rest;
+    hold[7]=-1;Check(ReferenceJoint(hold,rest)==Fact::Yes,"equivalent quaternion signs at reference");
+    hold[8]=.25f;Check(ReferenceJoint(hold,rest)==Fact::No,"valid stationary non-reference pose");
+    Check(Fault(Fact::Yes,Fact::No)==Fact::No&&Fault(Fact::No,Fact::No)==Fact::Yes&&
+          Fault(Fact::Unknown,Fact::Yes)==Fact::Yes&&Fault(Fact::Yes,Fact::Unknown)==Fact::Unknown,"single-draw abnormal and unknown outcomes");
+    std::puts("PASS r276 player draws distinguish an empty layer, the reference pose, a valid hold and unknown evidence");
+}
+}

@@ -66,9 +66,30 @@ def archetype(value):
 class Births:
     def __init__(self, statuses):
         self.ids = defaultdict(set)
+        rooms = set()
+        historic = {}
         for status in statuses.values():
             births = status.get("enemies", {}).get("waveSpawnOrder", {})
             room = tuple(number(births.get(k)) for k in FIELDS[:4])
+            rooms.add(room)
+            for row in births.get("history", []):
+                key = target(row)
+                if key and row.get("archetype"):
+                    self.ids[key[:-1]].add((key[-1], archetype(row["archetype"])))
+            # Pre-history archives retain both independently resolved rigs on signed actions.
+            role = status.get("role")
+            witnessed = set()
+            for action in status.get("enemies", {}).get("wholePairedActions", {}).get("actions", []):
+                key = target(action)
+                if key:
+                    for landmark in ("first", "contact", "release"):
+                        body = ((action.get(landmark) or {}).get("sample") or {}).get("infected") or {}
+                        if (number(body.get("id")) == key[-2 if role == "host" else -1]
+                                and body.get("generation") and body.get("rig") and body.get("resolvedBody")):
+                            witnessed.add(key)
+                            break
+            if role in ("host", "guest"):
+                historic.setdefault(role, set()).update(witnessed)
             for row in births.get("records", []):
                 if all(room) and row.get("archetype") and row.get("hostId"):
                     prefix = (*room, number(row["spawner"]), number(row["occurrence"]), number(row["hostId"]))
@@ -93,6 +114,19 @@ class Births:
                     continue
                 kind = "human" if actual["body"] == "human" else archetype(actual.get("archetype")) or "other"
                 self.ids[prefix].add((guest, kind))
+
+        # Stock named infected have both a typed recipe SID and an occurrence SID.
+        # Only use them for earlier rooms whose final birth register was replaced.
+        # Mixed/custom recipes and asymmetric IDs require a measured birth.
+        recipes = {int(sid("npc-infected-" + typ + "-1")): typ for typ in (*ARCHETYPES[:-1], "bloater")}
+        if "host" in historic and "guest" in historic:
+            for key in historic["host"] & historic["guest"]:
+                typ = recipes.get(key[4])
+                if key[:4] in rooms or self.ids.get(key[:-1]) or not typ:
+                    continue
+                entity = int(sid(f"npc-infected-{typ}-1-{key[5]}"))
+                if key[-2:] == (entity, entity):
+                    self.ids[key[:-1]].add((entity, typ if typ in ARCHETYPES else "other"))
 
     def get(self, key):
         kinds = {v for guest, v in self.ids[key[:-1]] if guest in (0, key[-1])}

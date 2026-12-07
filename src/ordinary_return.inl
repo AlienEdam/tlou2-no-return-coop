@@ -36,12 +36,27 @@ struct ReturnSlot {
     ordinary_locator::StalkerChaseHandoff stalkerChase{};
 };
 inline std::array<ReturnSlot,encounter_join::MaxEnemies> returns{};
+struct ReleasedSlot {
+    enemy_animation::Map map{};nr_enemy::Key key{};
+    ordinary_locator::StalkerDrawHistory draws{};
+    ordinary_locator::ReleasedMotion motion{};
+    bool armed{},death{},ordinary{};
+};
+inline std::array<ReleasedSlot,encounter_join::MaxEnemies> releasedSlots{};
 inline std::mutex returnLock;
 inline void PublishReturn(const nr_enemy::View& view,const nr_enemy::Link& link,const enemy_animation::Map& m,
-                          bool ordinary,bool local,std::uint64_t pass,std::uint64_t now,bool trackPerformer=false){
+                          bool ordinary,bool local,std::uint64_t pass,std::uint64_t now,bool trackPerformer=false,bool terminal=false){
     if(view.slot>=returns.size())return;
     const enemy_death::Room room{link.hostBoot,link.joinBoot,link.run,link.encounter,view.key.book};
     std::lock_guard g(returnLock);auto& s=returns[view.slot];
+    auto& hand=releasedSlots[view.slot];
+    if(hand.key!=view.key||(m.actor&&hand.map!=m)||(!ordinary&&!local&&!terminal))hand={};
+    if(ordinary&&m.handle&&m.id==view.key.id){
+        if(!hand.ordinary&&!hand.motion.frame)hand.armed=true;
+        hand.map=m;hand.key=view.key;hand.death=false;
+    }
+    hand.ordinary=ordinary;
+    if(terminal&&hand.key==view.key)hand.death=true;
     if((!ordinary&&!local)||!room||!m.handle||!m.id||m.id!=view.key.id||m.peerId!=view.peerId||
        m.scope!=scopeVersion.load()||view.key.run!=room.run||view.key.encounter!=room.encounter){s={};return;}
     if(s.key!=view.key||s.map!=m||s.room!=room||(s.pass&&s.pass+1!=pass)){s={};s.key=view.key;s.map=m;s.room=room;s.boundAt=now;}
@@ -65,6 +80,12 @@ inline std::optional<ordinary_locator::Pose> PriorStalkerDraw(const enemy_animat
 inline void ObserveReturn(std::uintptr_t actor,std::uintptr_t slot,unsigned generation,std::uint64_t id,std::uint64_t scope,
                           std::uint64_t frame,const tw_movement::Locator& body,const tw_movement::Locator& rig){
     std::unique_lock g(returnLock,std::try_to_lock);if(!g)return;
+    for(auto& r:releasedSlots){
+        const auto& m=r.map;
+        if(m.actor==actor&&m.handle==slot&&m.generation==generation&&m.id==id&&m.scope==scope){
+            r.draws.Observe(frame,{{rig.position[0],rig.position[1],rig.position[2],1.f},rig.rotation});break;
+        }
+    }
     for(auto& s:returns){
         const auto& m=s.map;
         if(m.actor!=actor||m.handle!=slot||m.generation!=generation||m.id!=id||m.scope!=scope)continue;
@@ -175,4 +196,41 @@ inline bool LocalReturn(const r97_commands::Actor& watched,const enemy_animation
     ordinary_locator::Pose shown{};
     if(!s.transfer.Draw(target,static_cast<double>(now),shown)||!safe())return false;
     CommitNavigation(out,secondary,m.actor,{shown.position,shown.rotation});branch="local navigation hand-back";return true;
+}
+
+inline void CancelReleasedMotion(std::uintptr_t body){
+    std::lock_guard guard(returnLock);
+    for(auto& s:releasedSlots)if(s.map.actor==body)s={};
+}
+inline bool PlaceReleasedMotion(const r97_commands::Actor& actor,const enemy_animation::Map& m,bool navReleased,
+                                RootPose* out,RootPose* secondary,std::uint64_t frame,std::uint64_t now,const char*& branch){
+    const auto v=book.TrialView(m.spawner,m.occurrence);const auto link=channel.Raw();
+    if(!v.key||v.slot>=releasedSlots.size()||!v.paired||v.friendly||v.key.id!=m.id||v.peerId!=m.peerId||
+       !link.Fresh(now)||link.host||actor.room!=enemy_death::Room{link.hostBoot,link.joinBoot,link.run,link.encounter,v.key.book})return false;
+    const auto physical=readPhysicalAction.load();
+    if(!physical||physical(m).attached||r97_melee::Owns(m.scope,m.id,now)||paired_melee::channel.Protect(m,now)||
+       r97_melee::defense.MayOwn(m.actor)||r97_melee::visual.MayOwn(m.actor)||bystander::Enemy(m.actor)){
+        CancelReleasedMotion(m.actor);return false;
+    }
+    const auto live=[&]{
+        const guest_combat::Actor who{{m.handle,m.generation,0},m.id};std::uint64_t look{};
+        return worldActive&&scopeVersion==m.scope&&native_join::shared.actorAllowed&&who.Matches(m.actor)&&
+               nr_enemy::Read(m.actor+0x180,look)&&look==m.look&&!physical(m).attached;
+    };
+    std::unique_lock guard(returnLock,std::try_to_lock);if(!guard)return false;
+    auto& s=releasedSlots[v.slot];
+    if(s.key!=v.key||s.map!=m||(!s.armed&&!s.motion.frame)||(!navReleased&&!s.death&&!s.motion.frame))return false;
+    const bool dying=v.killed||v.peerKilled||v.guestDeathReported;
+    if((s.death&&!dying)||!live())return false;
+    const auto* prior=s.draws.Prior(frame);
+    if(!prior&&!s.motion.frame)return false;
+    ordinary_locator::Pose shown{};
+    if(!s.motion.Place(prior?*prior:s.motion.last,bystander::OrdinaryLocator({out->position,out->rotation}),frame,now,shown)){
+        s.armed=false;return false;
+    }
+    if(!live()){s={};return false;}
+    CommitNavigation(out,secondary,m.actor,{shown.position,shown.rotation});
+    s.armed=false;
+    branch=dying?"prior evaluated rig to stock death":"prior evaluated rig to released navigation";
+    return true;
 }

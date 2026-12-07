@@ -3,6 +3,7 @@
 #include "victim_roots_native.hpp"
 #include "melee_arguments.hpp"
 #include "player_dodge.hpp"
+#include "terminal_tracks.hpp"
 #include "bystander_attack_route.hpp"
 #include "player_melee_participants.hpp"
 #include "player_hit_feedback_native.hpp"

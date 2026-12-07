@@ -5,6 +5,7 @@
 #include <cmath>
 #include <mutex>
 #include <span>
+#include <deque>
 #include <string>
 
 namespace standalone::wave_spawns {
@@ -170,6 +171,9 @@ class Ledger {
     };
     mutable std::mutex mutex_;
     Report lastEncounter_{};
+    struct HistoricBirth {Scope room; Id spawner,host,guest,archetype; unsigned occurrence;};
+    std::deque<HistoricBirth> history_;
+    Id historyDropped_{};
     Id contacts_{};std::array<ClaimContact,32> recent_{};
     Scope scope_{}; bool host_{};
     std::array<Entry,Capacity> slots_{};
@@ -238,7 +242,15 @@ public:
         std::lock_guard guard(mutex_);
         claimLimit_=fullClaims?ClaimSlots:LegacyClaimSlots;
         if(scope_==s&&host_==host)return;
-        if(scope_&&(total_||counts_.early))Snapshot(lastEncounter_);
+        if(scope_&&(total_||counts_.early)){
+            Snapshot(lastEncounter_);
+            for(unsigned i=0;i<total_;++i){
+                const auto& e=slots_[i];
+                if(!e.birth.hostId||!e.createdGuestId||!e.signature.archetype)continue;
+                if(history_.size()==Capacity*8){history_.pop_front();++historyDropped_;}
+                history_.push_back({scope_,e.birth.spawner,e.birth.hostId,e.createdGuestId,e.signature.archetype,e.birth.occurrence});
+            }
+        }
         scope_=s;host_=host;slots_={};pending_={};claims_={};counts_={};contacts_=0;
         total_=contiguous_=sendCursor_=pendingCursor_=placementCursor_=missedWatermark_=0;peerAt_=nextMaintenance_=hostSample_=emptySent_=0;ClearWait();
     }
@@ -681,10 +693,20 @@ public:
         Report r;{std::lock_guard guard(mutex_);Snapshot(r);}return FormatRows(r);
     }
     std::string ReportJson()const{
-        Report r;bool current;
+        Report r;bool current;std::deque<HistoricBirth> history;Id dropped{};
         {std::lock_guard guard(mutex_);
+            history=history_;dropped=historyDropped_;
             current=total_||counts_.early||!lastEncounter_.scope;
             if(current)Snapshot(r);else r=lastEncounter_;
+        }
+        std::string prior="[";
+        for(const auto& b:history){
+            if(prior.size()>1)prior+=',';
+            prior+="{\"hostBoot\":"+std::to_string(b.room.host)+",\"guestBoot\":"+std::to_string(b.room.guest)+
+                   ",\"run\":"+std::to_string(b.room.run)+",\"encounter\":"+std::to_string(b.room.encounter)+
+                   ",\"spawner\":"+std::to_string(b.spawner)+",\"occurrence\":"+std::to_string(b.occurrence)+
+                   ",\"hostId\":"+std::to_string(b.host)+",\"guestId\":"+std::to_string(b.guest)+
+                   ",\"archetype\":"+std::to_string(b.archetype)+"}";
         }
         const auto& w=r.counts;
         return std::string("{\"current\":")+(current?"true":"false")+",\"host\":"+(r.host?"true":"false")+
@@ -697,7 +719,7 @@ public:
             ",\"earlyPaired\":"+std::to_string(w.pairedEarly)+",\"backfilled\":"+std::to_string(w.backfills)+
             ",\"adopted\":"+std::to_string(w.adopted)+",\"retired\":"+std::to_string(w.retired)+
             ",\"terminalSkipped\":"+std::to_string(w.suppressed)+",\"guestClaimContactsTotal\":"+std::to_string(r.contacts)+
-            ",\"guestClaimContacts\":"+FormatContacts(r)+",\"records\":"+FormatRows(r)+"}";
+            ",\"history\":"+prior+"],\"historyDropped\":"+std::to_string(dropped)+",\"guestClaimContacts\":"+FormatContacts(r)+",\"records\":"+FormatRows(r)+"}";
     }
 };
 } 

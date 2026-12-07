@@ -129,6 +129,19 @@ class Journal {
         if(p.weight<0)out<<"null";else out<<p.weight;
         WriteStage(out,p.stage,p.wire);WriteRoleEvidence(out,p.stage.roles);
         out<<",\"postRigs\":";WriteBodies(out,p.bodies,p.post);
+        const auto locators=[&](const auto& pair){
+            out<<'[';
+            for(unsigned i=0;i<2;++i){
+                if(i)out<<',';
+                if(!pair[i]){out<<"null";continue;}
+                const auto& loc=*pair[i];out<<'['<<loc.position[0]<<','<<loc.position[1]<<','<<loc.position[2];
+                for(float q:loc.rotation)out<<','<<q;
+                out<<']';
+            }
+            out<<']';
+        };
+        out<<",\"expectedLocators\":";locators(p.placed.expected);
+        out<<",\"placedLocators\":";locators(p.placed.locator);
         if(p.exitState[0]){
             out<<",\"evaluatedExitPhases\":[";
             for(unsigned i=0;i<2;++i){
@@ -221,6 +234,7 @@ public:
         const auto keep=[&](Point& p){
             if(p.tick)return;
             p={now,f.sequence,f.move,writer,reason,weight,bodies,{}};
+            p.placed=placed;p.exitLayer=layers;
             pending.destinations[n++]=&p.post;
         };
         if(f.released){

@@ -142,10 +142,13 @@ inline void Run(){
     reject([](Case& f){f.play.lastSignedPlayback=0;});
     reject([](Case& f){f.request.move.phase.previous=1;});
     reject([](Case& f){std::swap(f.request.move.performers->player.clip,f.request.move.performers->infected.clip);});
-    reject([](Case& f){f.request.link.host=false;});
+    reject([](Case& f){f.pending.nativeStartIssued=true;});
+    Case guest(c);guest.request.link.host=false;guest.request.nativePlayerAttack=false;
+    Check(guest.Prepare(),"the same signed terminal is eligible on the guest observer");
     reject([](Case& f){f.pending.submitted.returned.instance=0xb00;});
     auto other=c;other.spawner=standalone::runner_swing::Spawner;
-    Case runner(other);Check(!runner.Prepare()&&!runner.lookups,"a different archetype keeps its existing binding rule");
+    Case runner(other);Check(runner.Prepare()&&runner.lookups==1,"the registered terminal clips prove either infected archetype");
+    std::puts("PASS r276 signed terminal relocation checks either seat, the original deadline and prior submission");
     std::puts("PASS r244 relocated stalker chest finishers rebind both roles before native playback and protect the host grab");
 }
 }

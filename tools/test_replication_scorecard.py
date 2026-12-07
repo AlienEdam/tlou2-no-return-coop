@@ -271,6 +271,22 @@ class ScorecardTests(unittest.TestCase):
         self.assertEqual(r["metrics"]["hold"], dict(passed=1,eligible=1,missing=1))
         self.assertIn("hold coverage",r["delta"]["reasons"])
 
+    def test_historical_birth_needs_two_roles_matching_both_ids_and_room(self):
+        host, guest = status(True), status(False)
+        entity = int(sc.sid("npc-infected-clicker-1-2"))
+        key = (9, 7, 1, 11, int(sc.sid("npc-infected-clicker-1")), 2, entity, entity)
+        stage = dict(zip(sc.FIELDS, key))
+        stage["first"] = {"sample": {"infected": dict(id=entity, generation=8, rig=17, resolvedBody=14)}}
+        for seat in host, guest:
+            seat["enemies"]["wholePairedActions"] = {"actions": [stage.copy()]}
+        self.assertEqual(sc.Births({"H": host, "G": guest}).get(key), "clicker")
+        self.assertIsNone(sc.Births({"H": host, "H2": host}).get(key))
+        guest["enemies"]["wholePairedActions"]["actions"][0]["encounter"] = 12
+        self.assertIsNone(sc.Births({"H": host, "G": guest}).get(key))
+        host["enemies"]["waveSpawnOrder"]["history"] = [dict(stage, archetype=sc.sid("infected-stalker"))]
+        self.assertEqual(sc.Births({"H": host}).get(key), "stalker")
+        self.assertIsNone(sc.Births({"H": host}).get((*key[:-1], entity+1)))
+
     def test_binary_cli_baseline_and_inheritance(self):
         temp = Path(tempfile.gettempdir())
         temp.mkdir(exist_ok=True)

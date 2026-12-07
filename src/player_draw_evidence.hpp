@@ -1,0 +1,107 @@
+#pragma once
+#include <array>
+#include <atomic>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <mutex>
+#include <span>
+#include <sstream>
+#include <vector>
+
+namespace standalone::player_draw {
+using Id=std::uint64_t;
+enum class Fact : unsigned char { Unknown, No, Yes };
+inline Fact Fault(Fact layer,Fact reference){
+    if(layer==Fact::No||reference==Fact::Yes)return Fact::Yes;
+    return layer==Fact::Yes&&reference==Fact::No?Fact::No:Fact::Unknown;
+}
+inline const char* Json(Fact f){return f==Fact::Yes?"true":f==Fact::No?"false":"null";}
+// Follow producers to the delivered slot. Unsupported operators or unresolved
+// resources leave that draw unknown. A stationary non-reference clip still contributes.
+template<class Resolve>
+Fact OutputLayer(std::span<const std::uint32_t> words,Resolve bodyClip){
+    std::array<Fact,64> slot{};
+    if(words.size()<4||words[0]!=0x00020003u||!words[1]||words[1]>slot.size())return Fact::Unknown;
+    const auto count=words[1];
+    for(size_t at=2;at<words.size();){
+        const auto* c=words.data()+at;const auto n=c[0]>>16,op=c[0]&0xffffu;
+        if(!n||n>words.size()-at)return Fact::Unknown;
+        if(op==4)return n==2&&at+n==words.size()?slot[0]:Fact::Unknown;
+        if(op==7&&n>=6&&c[4]<count){
+            const auto asset=Id{c[2]}|(Id{c[3]}<<32);
+            slot[c[4]]=asset&&std::isfinite(std::bit_cast<float>(c[5]))?bodyClip(asset):Fact::Unknown;
+        }else if(op==13&&n==2&&c[1]<count)slot[c[1]]=Fact::No;
+        else if((op==8||op==9)&&n>=6&&c[1]<count&&c[2]<count&&c[3]<count){
+            const float weight=std::bit_cast<float>(c[5]);const auto a=slot[c[1]],b=slot[c[2]];
+            if(!std::isfinite(weight)||weight<0||weight>1)return Fact::Unknown;
+            if(weight==0||a==b)slot[c[3]]=a;
+            else if(op==9)slot[c[3]]=Fact::Unknown;
+            else if(weight==1)slot[c[3]]=b;
+            else slot[c[3]]=a==Fact::Yes||b==Fact::Yes?Fact::Yes:Fact::Unknown;
+        }else if(!((op==10||op==11)&&n==2&&c[1]<count))return Fact::Unknown;
+        at+=n;
+    }
+    return Fact::Unknown;
+}
+inline Fact ReferenceJoint(const std::array<float,12>& a,const std::array<float,12>& b){
+    float aa=0.f,bb=0.f,dot=0.f;
+    for(unsigned i=0;i<12;++i){
+        if(i==3||i==11)continue;
+        if(!std::isfinite(a[i])||!std::isfinite(b[i]))return Fact::Unknown;
+        if(i>=4&&i<8){aa+=a[i]*a[i];bb+=b[i]*b[i];dot+=a[i]*b[i];}
+    }
+    if(!(aa>.98f&&aa<1.02f&&bb>.98f&&bb<1.02f))return Fact::Unknown;
+    for(unsigned i: {0u,1u,2u,8u,9u,10u})if(std::abs(a[i]-b[i])>0.0001f)return Fact::No;
+    return std::abs(dot)/std::sqrt(aa*bb)>=0.999999f?Fact::Yes:Fact::No;
+}
+struct Watch {Id scope{},episode{},wire{},move{},through{};bool ended{};bool operator==(const Watch&)const=default;};
+struct Graph {Id actor{},generation{},frame{},rig{},scope{},wire{};Fact layer{};};
+inline std::array<std::atomic<Watch>,2> watches{};
+inline std::array<std::atomic<Graph>,2> graphs{};
+inline void Offer(unsigned seat,Watch watch,Id now){
+    auto prior=watches[seat].load();
+    if(prior.scope==watch.scope&&prior.wire>watch.wire)return;
+    watch.through=now+(watch.ended?500:8000);watches[seat].store(watch);
+}
+struct Row {
+    Watch stage{};Id actor{},handle{},generation{},first{},last{},firstTick{},lastTick{};
+    unsigned seat{};Fact visible{},layer{},reference{};
+};
+class Journal {
+    std::mutex guard_;
+    std::vector<Row> rows_;
+    std::array<size_t,2> last_{SIZE_MAX,SIZE_MAX};
+    std::atomic<Id> lost_{};
+public:
+    void Draw(const Row& r){
+        std::unique_lock lock(guard_,std::try_to_lock);if(!lock){++lost_;return;}
+        const auto i=last_[r.seat];
+        if(i<rows_.size()){
+            auto& p=rows_[i];
+            if(p.stage==r.stage&&p.actor==r.actor&&p.handle==r.handle&&p.generation==r.generation&&p.visible==r.visible&&
+               p.layer==r.layer&&p.reference==r.reference&&r.first>=p.last&&r.first-p.last<=1){
+                p.last=r.first;p.lastTick=r.firstTick;return;
+            }
+        }
+        if(rows_.size()>=16384){++lost_;return;}
+        last_[r.seat]=rows_.size();rows_.push_back(r);
+    }
+    std::string Report(){
+        std::vector<Row> rows;{std::lock_guard lock(guard_);rows=rows_;}
+        std::ostringstream out;out<<"{\"lost\":"<<lost_.load()<<",\"runs\":[";
+        for(size_t i=0;i<rows.size();++i){
+            if(i)out<<',';const auto& r=rows[i];const auto& s=r.stage;
+            out<<"{\"scope\":"<<s.scope<<",\"episode\":"<<s.episode<<",\"wire\":"<<s.wire<<",\"move\":"<<s.move
+               <<",\"end\":"<<(s.ended?"true":"false")<<",\"physical\":"<<(r.seat==0?"true":"false")
+               <<",\"body\":"<<r.actor<<",\"handle\":"<<r.handle<<",\"generation\":"<<r.generation<<",\"firstRender\":"<<r.first
+               <<",\"lastRender\":"<<r.last<<",\"firstTick\":"<<r.firstTick<<",\"lastTick\":"<<r.lastTick
+               <<",\"visible\":"<<Json(r.visible)<<",\"contributingLayer\":"<<Json(r.layer)<<",\"referencePose\":"<<Json(r.reference)
+               <<",\"drawnEmptyOrReference\":"<<Json(r.visible==Fact::Yes?Fault(r.layer,r.reference):Fact::Unknown)<<'}';
+        }
+        out<<"]}";return out.str();
+    }
+};
+inline Journal journal;
+}

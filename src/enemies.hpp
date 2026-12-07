@@ -161,6 +161,7 @@ inline wave_roster::Proof RosterResidency(Game& game,std::size_t type,std::uint6
     return game.Faulted()?wave_roster::Proof::Unchecked:proof;
 }
 inline void PlaceNewWave(Game&,const encounter_join::EnemyBook::SpawnReservation&,std::uint64_t);
+inline void CancelReleasedMotion(std::uintptr_t body);
 inline void PlaceSignedBirth(Game&,wave_spawns::Scope,const wave_spawns::Birth&,wave_spawns::LocalBody,std::uint64_t);
 inline std::atomic<std::uint64_t> signedBirthReadbacks{},signedBirthCorrections{},ordinaryGapRecoveries{};
 inline std::atomic<std::uint64_t> initialRoots{},hostLocators{},commandRoots{},drawTimedRoots{},projectionReads{};
@@ -555,6 +556,7 @@ inline void PlaceSignedBirth(Game& game,wave_spawns::Scope scope,const wave_spaw
     if(current()&&waveOrders.PlacementBinding(scope,birth,body,&verified)){
         ++signedBirthReadbacks;
         if(correct){
+            CancelReleasedMotion(body.actor);
             ++signedBirthCorrections;++initialRoots;
             infected_motion_counts::counts.Note(infected_archetype::registry.Find(birth.spawner),
                 infected_motion_counts::Event::SignedBirth,enemy_animation::Family(body.actor)==2);
@@ -952,6 +954,7 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
                 infected_motion_counts::Event::Glide,enemy_animation::Family(map.actor)==2);
         }
     }
+    const char* recoverySource="current host sample";
     bool recover=false;
     const auto recoverySafe=[&]{
         const auto physical=readPhysicalAction.load(std::memory_order_acquire);
@@ -972,6 +975,7 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
         // draw can seed this frame. On a missed draw use this binding's committed root.
         const auto rig=PriorStalkerDraw(map,frame);
         if(rig||h.committed){
+            recoverySource=rig?"previous evaluated draw":"last committed root";
             RootPose origin=rig?RootPose{rig->position,rig->rotation}:h.lastCommitted;
             if(releasedPerformer&&!rig)return false;
             desired=h.stalkerDisplay.Place(origin,desired,frame,now,warped);
@@ -1007,7 +1011,7 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
         const auto stamps=readEntryStamps.load();
         ordinary_transition::journal.Recovery(map,ordinary_transition::Frame(),now,static_cast<unsigned>(performer),
             h.navigationFrame,h.navigationCheck,static_cast<unsigned>(h.navigationPerformer),stamps?stamps(map):EntryStamps{},
-            stalkerDraw?"prior drawn root toward host":"fresh host relocation");
+            stalkerDraw?recoverySource:"fresh host relocation");
         ++ordinaryGapRecoveries;
     }else next.Verified(fresh&&chosen.ordinaryInfected?followed:actual);
     h.follow=next;
@@ -1663,7 +1667,8 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
                 const bool local=state.life==Local&&v.key.id!=native.fightingEnemy;
                 const bool performer=state.life==Local&&InfectedClock(lease.original.actor);
                 PublishReturn(v,link,lease.original,eligible&&state.life==Bound&&lease.identity.actor,
-                    eligible&&(local||performer),scriptFrame,now,performer);
+                    eligible&&(local||performer),scriptFrame,now,performer,
+                    active&&authority&&world&&link.Fresh(now)&&state.life==Terminal&&v.paired&&!v.friendly&&!gone);
                 roster[rosterCount++]={v.key.spawner,v.key.occurrence,state};
             });
         }

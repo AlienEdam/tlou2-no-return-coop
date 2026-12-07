@@ -78,6 +78,10 @@ inline bool SameTerminal(const Stage& a,const Stage& b){
     return a.target==b.target&&a.action==b.action&&a.stage==b.stage&&a.ticket.allocation==b.ticket.allocation&&
         a.ticket.generation==b.ticket.generation&&a.clips==b.clips&&a.reference==b.reference;
 }
+struct MeasuredTerminal {
+    Roots world{};
+    std::array<float,2> phase{};
+};
 struct Frame {
     Stage move{};
     Id sequence{};
@@ -86,6 +90,7 @@ struct Frame {
     bool released{};
     std::optional<Pose> grabbedPlayer; // Same owner draw as infected, ordered by performer.
     clicker_pose::Sample playerLayer{}; // Evaluated on the physical player's rig for this clip.
+    std::optional<MeasuredTerminal> terminalRoles{};
 };
 inline bool StandingVictimPair(const Stage& s){
     return r97_melee::StandingVictimRoles(s.move,s.enemyMove,s.victim);
@@ -93,6 +98,13 @@ inline bool StandingVictimPair(const Stage& s){
 inline bool ValidPose(const Pose& p){
     return p.position[3]==1.f&&std::all_of(p.position.begin(),p.position.begin()+3,
         [](float x){return std::isfinite(x)&&std::abs(x)<100000.f;})&&player_math::Unit(p.rotation);
+}
+inline bool ValidTerminalMeasurement(const Frame& f){
+    if(!f.terminalRoles||!f.move.solved||f.move.victim!=1||!f.move.clips[0]||!f.move.clips[1]||
+       !f.move.ticket.allocation||!f.move.ticket.generation[0]||!f.move.ticket.generation[1])return false;
+    for(unsigned i=0;i<2;++i)
+        if(!ValidPose(f.terminalRoles->world[i])||!(f.terminalRoles->phase[i]>=0.f&&f.terminalRoles->phase[i]<=1.f))return false;
+    return true;
 }
 inline bool Duration(float seconds){return seconds>.2f&&seconds<30.f;}
 inline bool GrabPairSample(const Frame& f){
@@ -164,6 +176,7 @@ struct PlacedPhases {
     std::array<Id,2> tick{};
     std::array<std::optional<Pose>,2> locator{};
     std::array<Id,2> clip{},phaseTick{};
+    std::array<std::optional<Pose>,2> expected{};
     void Observe(unsigned i,Id now,Id currentClip,float layer,const Pose& shown){
         if(i>=2||!ValidPose(shown))return;
         if(currentClip!=clip[i]){phase[i]=-1.f;phaseTick[i]=0;clip[i]=currentClip;}
@@ -329,6 +342,14 @@ template<class Query> bool SamplePlacedReference(MoveReference& reference,const 
 }
 // Each acquired layer advances from its own measured world pose. Between packets
 // only that layer's subsequent motion is composed onto the last measurement.
+struct RoleCalibration {
+    Pose owner{},model{};
+    Id wire{};
+    bool At(const Pose& current,Pose& expected)const{
+        Pose motion{};
+        return wire&&pair_alignment::Relative(model,current,motion)&&pair_alignment::Compose(owner,motion,expected)&&ValidPose(expected);
+    }
+};
 struct GrabPlacement {
     struct Performer {
         Id wire{};

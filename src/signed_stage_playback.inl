@@ -22,17 +22,14 @@ inline const char* PairChange(const Pair& expected,const Pair& actual){
 inline bool OnlyDefenderMoved(const Pair& saved,const Pair& fresh){
     return saved.defenderBody&&fresh.defenderBody&&PairChange(saved,fresh)==ChangedDefenderBody;
 }
-inline bool RelocatableStalkerChestFinish(const Mirror& play,const Replay& r,const Move& first){
-    using nr_runner::Sid;
-    if(!r.unified||!r.link.host||!r.nativePlayerAttack||play.scope!=r.scope||
+inline bool RelocatableTerminalSuccessor(const Mirror& play,const Replay& r,const Move& first){
+    if(!r.unified||(r.link.host&&!r.nativePlayerAttack)||play.scope!=r.scope||
        !play.lastSignedPlayback||play.lastSignedPlayback!=play.last.serial||
        !SignedSuccessor(play.last,first)||!first.witnessedPair||first.npcAttacks||first.partnerTarget||
-       play.last.name!=Sid("switchblade-chest-finisher")||first.name!=Sid("switchblade-chest-finisher-sync")||
-       !infected_archetype::Stalker(first.spawner)||!first.performers)return false;
+       !first.performers)return false;
     const auto& pair=*first.performers;
     return melee::ValidPerformers(pair,first.name)&&pair.player.role==0&&pair.infected.move==first.name&&
-           pair.player.clip==Sid("ellie-knife-kill-one-hit-chest-stab--ellie")&&
-           pair.infected.clip==Sid("ellie-knife-kill-one-hit-chest-stab--npc-f");
+           pair.infected.role==1&&terminal_tracks::Matches({pair.player.clip,pair.infected.clip});
 }
 // Compare the occurrence's current script actor with the saved native handle.
 // An address, generation or entity ID on its own cannot identify a relocation.
@@ -119,7 +116,7 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
         // before comparing body addresses. The game can relocate both performers
         // between the confirmed approach and the paired stab.
         if(why==ChangedAttackerBody&&expected.attackerBody&&expected.defenderBody&&r.pair.attackerBody&&r.pair.defenderBody&&
-           !h.submitted.returned.instance&&!h.returnedDodge.action.instance&&RelocatableStalkerChestFinish(play,r,first)){
+           !h.nativeStartIssued&&!h.submitted.returned.instance&&!h.returnedDodge.action.instance&&RelocatableTerminalSuccessor(play,r,first)){
             relocation=why;return true;
         }
         return fail(why);

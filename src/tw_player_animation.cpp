@@ -1,6 +1,7 @@
 // Player-only host for Twelve Weeks 461f22b. The original command generator,
 // bit codec, ring, playback clock and snapshot emitter are compiled alongside it.
 #include "players.hpp"
+#include "player_draw_evidence.hpp"
 #include "coop_revive_performers.hpp"
 #include "tw_movement.hpp"
 #include "tw_player_paired.hpp"
@@ -438,9 +439,54 @@ bool StillDrawingPerformer(uintptr_t actor,uintptr_t ac,const clicker_pose::Dema
            Rd<uintptr_t>(actor+GO_ANIMCONTROL)==ac&&Rd<uint32_t>(actor+0x94)==publishedGeneration[1].load()&&
            get&&get(actor,GetTickCount64(),current)&&clicker_pose::SameStage(previous,current);
 }
-struct KnifeReturn {uintptr_t actor{},control{};Id epoch{},at{};unsigned generation{};};
+struct KnifeReturn {
+    uintptr_t actor{},control{},instance{},resource{},hierarchy{};Id epoch{},at{};unsigned generation{};
+    clicker_pose::Demand pose{};
+};
+static player_draw::Fact CommandLayer(uintptr_t list,uintptr_t result){
+    using player_draw::Fact;
+    const auto base=Rd<uintptr_t>(list);const auto end=Rd<unsigned>(list+12);
+    if(!San(base)||result<base+4||(result-base)%4||end>UINT32_MAX/4)return Fact::Unknown;
+    const auto first=(result-base)/4-1;
+    if(first>=end||end-first>kMaxAnimCmdDwords)return Fact::Unknown;
+    thread_local std::array<std::uint32_t,kMaxAnimCmdDwords> words;
+    const auto n=end-first;
+    if(!SafeRW(result-4,words.data(),4*n,false))return Fact::Unknown;
+    return player_draw::OutputLayer(std::span<const std::uint32_t>(words).first(n),[](Id asset){
+        const auto clip=San(asset)?Rd<Id>(asset+0x18):0;
+        return !clip?Fact::Unknown:nr_player_face::FindTrack(clip)?Fact::Unknown:Fact::Yes;
+    });
+}
+static Id DrawFrame(){
+    const auto manager=Rd<uintptr_t>(g_base+0x4250bb0+sizeof(void*));
+    return San(manager)?Rd<Id>(manager+0x48):0;
+}
 // The partner's animation job owns this state, like its ordinary replay banks.
 static std::atomic<KnifeReturn> knifeReturn{};
+static void RememberRole(uintptr_t actor,uintptr_t ac,uintptr_t ctx,clicker_pose::Demand d,Id now){
+    if(d.role!=clicker_pose::Role::Finisher)return;
+    const auto frame=performerLastFrame[static_cast<unsigned>(d.role)].load();
+    const auto count=static_cast<unsigned>(frame>>32);
+    const auto sample=std::bit_cast<float>(static_cast<std::uint32_t>(frame));
+    const auto instance=Rd<uintptr_t>(actor+0x1c0),resource=Rd<uintptr_t>(ctx);
+    const auto hierarchy=Rd<uintptr_t>(resource+0x50);
+    if(count<2||!std::isfinite(sample)||sample<0||sample>count-1||!San(instance)||!San(resource)||!San(hierarchy)||
+       Rd<uintptr_t>(instance+0x28)!=resource||Rd<uintptr_t>(instance+0xd8)!=hierarchy)return;
+    d.phase=sample/static_cast<float>(count-1);d.measured=true;
+    knifeReturn.store({actor,ac,instance,resource,hierarchy,applied.load(),now,publishedGeneration[1].load(),d});
+}
+bool ReturningPerformer(uintptr_t actor,uintptr_t ac,const clicker_pose::Demand& d){
+    const auto k=knifeReturn.load();const auto now=GetTickCount64();
+    const auto watch=player_draw::watches[1].load();
+    // END has its own serial, but retains the signed episode. A new stage always wins.
+    const bool stage=watch.scope==d.scope&&watch.episode==d.action&&(watch.wire==d.stage||watch.ended);
+    return stage&&Current()&&k.at&&now>=k.at&&now-k.at<=500&&clicker_pose::SameStage(k.pose,d)&&
+        k.actor==actor&&k.control==ac&&k.epoch==applied.load()&&actor==publishedActor[1].load()&&
+        Rd<uintptr_t>(actor+GO_ANIMCONTROL)==ac&&Rd<unsigned>(actor+0x94)==k.generation&&
+        publishedGeneration[1].load()==k.generation&&Rd<uintptr_t>(actor+0x1c0)==k.instance&&
+        Rd<uintptr_t>(k.instance+0x28)==k.resource&&Rd<uintptr_t>(k.instance+0xd8)==k.hierarchy&&
+        Rd<uintptr_t>(k.resource+0x50)==k.hierarchy&&tw_player_paired::Ordinary(actor);
+}
 static uintptr_t CreateBaseFrame(bool remote,uintptr_t actor,uintptr_t ac,uintptr_t ctx,uintptr_t list,NativeCreate original){
     if(!original)return 0;
     const auto s=remote?1u:0u;
@@ -464,9 +510,7 @@ static uintptr_t CreateBaseFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
         if(sharedStanding)knifeReturn.store({});
         if(haveDemand&&!sharedStanding){
             const unsigned kind=static_cast<unsigned>(demand.role);
-            if(demand.role==clicker_pose::Role::Finisher)
-                knifeReturn.store({actor,ac,applied.load(),now,publishedGeneration[1].load()});
-            else knifeReturn.store({});
+            if(demand.role!=clicker_pose::Role::Finisher||!clicker_pose::SameStage(knifeReturn.load().pose,demand))knifeReturn.store({});
             if(rep.npcObj==actor&&rep.npcAC==ac){
                 rep.ConsumePendingClear();
                 const long gen=rep.rxGen,bank=rep.rxBank;
@@ -480,7 +524,7 @@ static uintptr_t CreateBaseFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
                         // A fresh single sample bypasses ordinary pose interpolation and audio.
                         const auto result=ReplayOntoNpc(ac,ctx,list,rep.rxScratch,static_cast<int>(length),
                                                        remoteSlot,nullptr,unavailable,&demand);
-                        if(result){++performerAccepted[kind];return result;}
+                        if(result){RememberRole(actor,ac,ctx,demand,now);++performerAccepted[kind];return result;}
                     }
                 }
             }
@@ -488,7 +532,7 @@ static uintptr_t CreateBaseFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
                clicker_pose::Sample{demand.phase,demand.seconds}.Valid()){
                 bool missing=false;
                 const auto result=DrawPlayerRole(actor,ac,ctx,list,demand,missing);
-                if(result){++performerRoleDrawn[kind];return result;}
+                if(result){RememberRole(actor,ac,ctx,demand,now);++performerRoleDrawn[kind];return result;}
                 if(missing)++performerMissingAsset[kind];
             }else ++performerNoPhase[kind];
             ++performerNative[kind];
@@ -497,11 +541,11 @@ static uintptr_t CreateBaseFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
         auto tail=knifeReturn.load();
         if(tail.at&&tail.actor==actor&&tail.control==ac&&tail.epoch==applied.load()&&
            tail.generation==publishedGeneration[1].load()&&now>=tail.at&&now-tail.at<=500&&tw_player_paired::Ordinary(actor)){
-            if(rep.npcObj!=actor||rep.npcAC!=ac){++finisherRecoveryNative;return original(ac,ctx,list);}
-            rep.ConsumePendingClear();
+            const bool boundReplay=rep.npcObj==actor&&rep.npcAC==ac;
+            if(boundReplay)rep.ConsumePendingClear();
             const long gen=rep.rxGen,bank=rep.rxBank;
             const long len=(bank==0||bank==1)?rep.rxLenB[bank]:0;
-            if(!(gen&1)&&len>0&&len<=static_cast<long>(kMaxAnimCmdDwords)&&rep.rxAcceptedAt[bank]>tail.at){
+            if(boundReplay&&ReturningPerformer(actor,ac,tail.pose)&&!(gen&1)&&len>0&&len<=static_cast<long>(kMaxAnimCmdDwords)&&rep.rxAcceptedAt[bank]>tail.at){
                 std::memcpy(rep.rxScratch,rep.rxCmd[bank],static_cast<size_t>(len)*4);
                 _ReadWriteBarrier();
                 bool unavailable=false;
@@ -514,7 +558,14 @@ static uintptr_t CreateBaseFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
                     }
                 }
             }
-            ++finisherRecoveryNative;return original(ac,ctx,list);
+            const auto native=original(ac,ctx,list);
+            const auto layer=CommandLayer(list,native);
+            if(layer==player_draw::Fact::Yes)knifeReturn.compare_exchange_strong(tail,KnifeReturn{});
+            else if(layer==player_draw::Fact::No&&Rd<uintptr_t>(ctx)==tail.resource&&ReturningPerformer(actor,ac,tail.pose)){
+                bool missing=false;
+                if(const auto held=DrawPlayerRole(actor,ac,ctx,list,tail.pose,missing,true)){++finisherRecoveryHeld;return held;}
+            }
+            ++finisherRecoveryNative;return native;
         }
     }
     if(remote&&(NativeDodgePose(actor,GetTickCount64())||!tw_player_paired::Ordinary(actor))){
@@ -547,7 +598,7 @@ void RetirePostFrame(bool owner){
     if(owner)partner_head::completed.Retire();
     else{partner_head::display.Retire();s_replay[remoteSlot].supportGrip.store({});NetSetPuppetWeaponIk(remoteSlot,0.f);}
 }
-uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintptr_t ctx,uintptr_t list,NativeCreate original){
+static uintptr_t BuildFrame(bool remote,uintptr_t actor,uintptr_t ac,uintptr_t ctx,uintptr_t list,NativeCreate original){
     if(!revive_tracks::drawing.active.load(std::memory_order_acquire))return CreateBaseFrame(remote,actor,ac,ctx,list,original);
     const unsigned seat=remote?1:0,gen=publishedGeneration[seat].load();const auto now=GetTickCount64();
     const auto f=revive_tracks::drawing.Get(seat,actor,gen,now);
@@ -565,6 +616,18 @@ uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
            Rd<unsigned>(actor+0x94)==gen&&Rd<uintptr_t>(ctx)==skel&&revive_tracks::Append(list,result,before,p)){
             ++revive_tracks::draws[seat];if(remote)authoredRemote.store({actor,gen,now+100});
         }
+    }
+    return result;
+}
+uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintptr_t ctx,uintptr_t list,NativeCreate original){
+    const unsigned seat=remote?1:0;const auto watch=player_draw::watches[seat].load();
+    const bool observed=watch.scope&&GetTickCount64()<=watch.through;
+    const auto frame=observed?DrawFrame():0;
+    const auto result=BuildFrame(remote,actor,ac,ctx,list,original);
+    if(frame&&watch==player_draw::watches[seat].load()&&actor==publishedActor[seat].load()&&
+       ac==Rd<uintptr_t>(actor+GO_ANIMCONTROL)&&publishedGeneration[seat].load()==Rd<unsigned>(actor+0x94)){
+        const auto rig=Rd<uintptr_t>(actor+0x1c0);const auto layer=CommandLayer(list,result);
+        if(rig&&frame==DrawFrame())player_draw::graphs[seat].store({actor,publishedGeneration[seat].load(),frame,rig,watch.scope,watch.wire,layer});
     }
     return result;
 }

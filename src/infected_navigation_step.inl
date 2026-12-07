@@ -280,7 +280,9 @@ inline RootPose* InfectedNavigationStepImplementation(RootPose* out,std::uintptr
         const enemy_animation::Map m{actor,r.id,r.look,r.key.spawner,scope,r.generation,r.key.occurrence,r.peerId,r.nativeHandle};
         const auto now=GetTickCount64();
         if(ClickerOpeningReturn(r,m,out,secondary,frame,now))fallback="clicker solo opening hand-back";
-        else LocalReturn(r,m,out,secondary,frame,now,fallback);
+        else if(!PlaceReleasedMotion(r,m,std::string_view(fallback)=="ordinary navigation ownership released",
+                                     out,secondary,frame,now,fallback))
+            LocalReturn(r,m,out,secondary,frame,now,fallback);
     }
     if(guest&&bystander::handbacks.Armed()){
         bystander::Pose shown{};

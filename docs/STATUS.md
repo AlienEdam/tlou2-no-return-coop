@@ -1,6 +1,6 @@
 # Status
 
-The current release is recorded in [VERSION](../VERSION). The paired gameplay baseline is r268.
+The current release is recorded in [VERSION](../VERSION). The latest paired gameplay evidence is r272. The r276 candidate has offline coverage.
 
 ## Works in two-PC play
 
@@ -16,9 +16,12 @@ The current release is recorded in [VERSION](../VERSION). The paired gameplay ba
 | PC2 JOIN RUN with the young Ellie stow fix | PC2 refused the stow binding in r269. Startup accepts a verified call-only entry hook and records its owner. A one-time audit reports later changes. | On both PCs, check JOIN RUN and young Ellie's stow and backpack with both plugins loaded. Compare the two startup status arrays after 15 seconds. |
 | Internet join | The host reported a working router mapping and address discovery. COPY JOIN CODE now encodes the internet or LAN endpoint. JOIN RUN accepts the code or an IPv4 address. | Paste the code on the guest, check a typo stays in the editor, then complete a run from separate connections and confirm the lease is released. |
 | Encounter multipliers | The host can set Capture groups, Assault waves, Hunted reinforcement speed and cap, and boss health in `NoReturnCoopEncounters.ini`. | Compare mixed wave births and deaths, Hunted timing, and multi-phase boss HP on both PCs. |
-| Finisher placement | Two runner kills and one stalker kill ended with different headings on the observer in r268. The candidate places each signed role on the initiator's reference. | Compare entry, last evaluated draw, release and first ordinary draw with either player initiating. |
-| Ordinary stalker movement | One r268 frame moved 9.507 m toward local navigation. The candidate carries the prior draw and records each recovery. | Play with two stalkers and two runners. Check unsigned steps against 1 m and the per-recovery writer evidence. |
-| Credited finisher deaths | The r268 host took 3.375 s to record one runner dead. The candidate follows the victim's release independently of the attacker. | Measure each seat from receipt through role end to native death. |
+| Finisher placement | The r272 stalker finish was 176.3 degrees off on the observer. Each native role now uses its own measured initiator pose and evaluated phase. | Compare entry, last evaluated draw, release and first ordinary draw with either player initiating. |
+| Ordinary stalker movement | r272 recorded unsigned steps of 19.511 m on navigation release and 9.108 m on stock death. The candidate carries the prior evaluated rig into the next verified navigation writer. | Play with two stalkers and two runners. Check unsigned steps against 1 m and the per-recovery writer evidence. |
+| Credited finisher deaths | Two r272 guest-credited clickers remained alive for 9.609 s and 18.250 s. Host settlement follows the bound victim independently across the full roster. | Measure each seat from receipt through role end to native death. |
+| Guest infected visibility | Two Capitol Hill guest models had zero view masks. A witnessed local hide and show can restore the saved active bits on the same live model. | Observe a visible draw after a legitimate show, including a normal hide and a recycled body control. |
+| Relocated finisher partner | Two r272 clicker starts refused a relocated partner. A pending terminal successor can rebind under the original handles, roles and deadline. | Verify the partner clip before ordinary rendering with each player initiating. |
+| Player pose at finisher release | The earlier recorder could miss a one-render reference pose. The copy can bridge a verified empty ordinary command list with its last compatible player clip. | Inspect each final player draw at release and the first ordinary draw, including an unavailable clip. |
 | Guest crash in the script VM | r266: the guest crashed in an encounter at `tlou-ii.exe+0x135668d` (c0000005); the host then ended the run. Cause not found yet. | A full Assault run as guest without a crash |
 | Partner backpack stays on | The observer sees the partner crouch over empty space with the pack still on their back. | Watch the partner open and close the inventory, both roles |
 | Players walk through each other | The two physical players don't block each other. | Walk into a standing partner and toward each other from both sides |

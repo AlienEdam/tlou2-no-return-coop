@@ -41,7 +41,8 @@ inline void RecordPerformerFrame(clicker_pose::Role role,clicker_pose::ClipFrame
     performerLastFrame[index].store((Id{frame.count}<<32)|std::bit_cast<std::uint32_t>(frame.index),std::memory_order_relaxed);
     if(frame.index>1.f)performerPastFirstFrame[index].fetch_add(1,std::memory_order_relaxed);
 }
-inline std::atomic<Id> finisherRecoveryBody{},finisherRecoveryNative{};
+inline std::atomic<Id> finisherRecoveryBody{},finisherRecoveryNative{},finisherRecoveryHeld{};
+bool ReturningPerformer(std::uintptr_t actor,std::uintptr_t control,const clicker_pose::Demand&);
 bool StillDrawingPerformer(std::uintptr_t actor,std::uintptr_t control,const clicker_pose::Demand&);
 void BindFrameSeats(FrameSeat resolve);
 int __fastcall FrameRole(std::uintptr_t ac,std::uintptr_t& actor);

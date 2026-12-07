@@ -180,7 +180,11 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
             return ready;
         };
         if(!ordinary||!peer_death_damage::Supported(base,target))return (!infected||stillEligible())&&Die(id);
-        return peer_death_damage::Apply(base,target,stillEligible,damage);
+        return peer_death_damage::Apply(base,target,stillEligible,damage,[&]{
+            if constexpr(requires{current(false,subject.handle.generation,true);})
+                return current(false,subject.handle.generation,true);
+            else return current(false,subject.handle.generation);
+        });
     },current);
     result.recheckBeforeDamage=infected&&!result.issued&&(result.recheckBeforeDamage||observationChanged);
     result.damage=damage;

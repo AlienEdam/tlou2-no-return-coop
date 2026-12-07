@@ -331,3 +331,8 @@ PASS r275 signed encounter settings, replay expiry and legacy peer fallback
 PASS r275 two-process signed mixed Assault wave, six slots, six deaths and one wave end
 PASS r275 retail Hunted, boss and encounter reset actions bind on all pinned schemas
 PASS r275 compiled roster, doorway, fractional reinforcement, HP and phase threshold instructions
+PASS r276 visibility restoration requires the same live model and active views
+PASS r276 released navigation and stock death carry the prior measured draw
+PASS r276 terminal role placement uses the initiator at the matching phase
+PASS r276 player draws distinguish an empty layer, the reference pose, a valid hold and unknown evidence
+PASS r276 signed terminal relocation checks either seat, the original deadline and prior submission

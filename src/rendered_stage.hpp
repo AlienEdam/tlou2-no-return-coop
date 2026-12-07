@@ -33,6 +33,20 @@ struct Visibility {
 inline Visibility ObjectVisibility(std::uint8_t mask,std::uint8_t views,std::int64_t last,std::int64_t frame){
     return {true,(mask&views)!=0||last>=frame,mask,views,last,frame};
 }
+struct ConcealedModel {
+    Id scope{},id{},slot{},model{},rig{};
+    unsigned generation{};
+    std::uint8_t mask{},views{};
+    bool Matches(const ConcealedModel& next)const{
+        return scope&&id&&slot&&model&&rig&&generation&&scope==next.scope&&id==next.id&&slot==next.slot&&
+               generation==next.generation&&model==next.model&&rig==next.rig;
+    }
+    std::uint8_t Restore(const ConcealedModel& current,const Visibility& before,const Visibility& after)const{
+        if(!Matches(current)||!before.known||!after.known||before.mask||after.mask||
+           before.visible||after.visible||!views||before.views!=views||after.views!=views)return 0;
+        return mask & views;
+    }
+};
 struct Participant {
     Binding binding{};
     Id id{};

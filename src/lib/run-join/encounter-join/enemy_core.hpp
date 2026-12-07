@@ -206,7 +206,7 @@ private:
         HostDeathOrder hostOrder{};
         std::uint32_t terminalGeneration{},observedHostGeneration{};
         std::uintptr_t deathHealthBinding{};
-        bool terminalVictimReleased{};
+        bool terminalVictimReleased{}, settlementAttempted{};
         std::uint64_t boundHostBoot{},boundGuestBoot{};
         std::uint64_t boundPeer{},deathTarget{},deathDispatchAt{},pairHeldAt{},mirroredGuest{},mirroredShot{};
         std::uint64_t directorTarget{},pairedAt{},diedAt{};
@@ -374,7 +374,7 @@ private:
         const bool peerAdvanced=t.flags==EnemyAlive;
         const bool credit=standaloneEncounter_&&m.terminalGeneration&&m.observedHostGeneration==m.terminalGeneration;
         record(credit?"credited bound host occurrence":"awaiting host body generation",credit);
-        if(credit){m.guestRosterCredit=true;m.dirty=true;newGuestCredit_=true;}
+        if(credit){m.guestRosterCredit=true;m.dirty=true;newGuestCredit_=true;haveHeldGuestDeaths_=true;}
         // The ordinary peer row may already say dead. It never supplies host credit.
         if(peerAdvanced){t.firstDeadAt=t.proofAt;t.flags=EnemyDead;}
         if(!m.guestProofRecorded){
@@ -471,7 +471,7 @@ private:
                 TrackHostDeath(plan.slot,t);
                 return;
             }
-            if(m.terminalVictimReleased&&m.dieAttempts)return;
+            if(m.settlementAttempted||(m.terminalVictimReleased&&m.dieAttempts))return;
             if(m.dieAttempts<MaxDieAttempts)plan.die=!m.lastDie || now-m.lastDie>=EnemyDieRetryMs;
             else if(!m.gaveUp && now-m.lastDie>=EnemyDieRetryMs){m.gaveUp=true;++killsFailed_;Note(EnemyEventKind::GaveUp,m,now);}
             return;
@@ -595,7 +595,7 @@ private:
         sample.spawner=driftCount_;sample.id=static_cast<std::uint64_t>(driftSum_/static_cast<float>(driftCount_)*1000.0f);
         Note(EnemyEventKind::Drift,sample,now,static_cast<std::uint64_t>(driftLargest_*1000.0f));
     }
-    bool CurrentPeerDeath(const Plan& plan,std::uint32_t generation,std::uint64_t reserveAt=0,std::uint32_t actorGeneration=0){
+    bool CurrentPeerDeath(const Plan& plan,std::uint32_t generation,std::uint64_t reserveAt=0,std::uint32_t actorGeneration=0,bool attemptingDebit=false){
         std::lock_guard guard(lock_);
         if(!following_||generation!=generation_||!PeerLive()||theirSender_!=plan.peerBoot||plan.slot>=mineCount_)return false;
         auto& m=mine_[plan.slot];
@@ -612,6 +612,12 @@ private:
             if(m.terminalGeneration&&m.terminalGeneration!=actorGeneration)return false;
             m.terminalGeneration=actorGeneration;
         }
+        if(attemptingDebit&&role_==Role::Host&&m.guestRosterCredit){
+            if(!actorGeneration||m.settlementAttempted||m.dieAttempts)return false;
+            m.settlementAttempted=true;
+            if(!m.terminalVictimReleased)
+                Note(EnemyEventKind::NativeHoldEnded,m,m.deathDispatchAt,0,{},"no remaining victim role before debit");
+        }
         if(plan.hostOrder){
             if(reserveAt){
                 if(!m.hostOrder.pending || reserveAt==m.deathDispatchAt)return false;
@@ -623,7 +629,7 @@ private:
     }
     template<class Natives> void ApplyPeerDeath(Natives& natives,Plan& plan,std::uint32_t generation,std::uint64_t now){
         if(!CurrentPeerDeath(plan,generation))return;
-        const auto current=[&](bool reserve,std::uint32_t actorGeneration=0){return CurrentPeerDeath(plan,generation,reserve?now:0,actorGeneration);};
+        const auto current=[&](bool reserve,std::uint32_t actorGeneration=0,bool attemptingDebit=false){return CurrentPeerDeath(plan,generation,reserve?now:0,actorGeneration,attemptingDebit);};
         if constexpr(requires{natives.MirrorPeerDeath(plan.id,plan.peerId,plan.previousAction,current);}){
             const auto action=natives.MirrorPeerDeath(plan.id,plan.peerId,plan.previousAction,current);
             plan.recheckDeath=action.recheckBeforeDamage;plan.deathHeld=action.held;plan.deathIssued=action.issued;plan.releasedAction=action.released;plan.damage=action.damage;
@@ -699,7 +705,7 @@ private:
         const auto& m=mine_[subject.slot];
         const auto* t=Find(m.spawner,m.occurrence);
         return m.seen&&m.alive&&!m.dead&&!m.gone&&m.factionRead&&!m.friendly&&m.id==subject.id&&
-               m.terminalGeneration==subject.generation&&m.boundPeer==subject.peer&&ourBoot_&&theirSender_&&
+               m.terminalGeneration==subject.generation&&m.observedHostGeneration==subject.generation&&m.boundPeer==subject.peer&&ourBoot_&&theirSender_&&
                m.boundHostBoot==ourBoot_&&m.boundGuestBoot==theirSender_&&t&&t->flags==EnemyDead&&
                t->id==subject.peer&&t->deathTarget==m.id;
     }
@@ -709,12 +715,17 @@ private:
     template<class Natives> void PollHeldGuestDeaths(Natives& natives,std::uint64_t now){
         if(!haveHeldGuestDeaths_||now<=polledAt_||now<=lastHeldGuestFrame_||natives.Paused()||natives.Faulted())return;
         lastHeldGuestFrame_=now;
-        NativeDeathDelays::Subjects subjects{};
+        std::array<NativeDeathDelays::Subject,MaxEnemies> subjects{};
         unsigned count{};std::uint32_t generation{};
         {
             std::lock_guard guard(lock_);
             generation=generation_;
-            count=nativeDeathDelays_.PendingSubjects(subjects);
+            // Credit belongs to an occurrence even when no native victim action was registered.
+            for(unsigned i=0;i<mineCount_;++i){
+                const auto& m=mine_[i];
+                const NativeDeathDelays::Subject subject{m.id,m.boundPeer,m.terminalGeneration,i};
+                if(m.guestRosterCredit&&CurrentHeldGuest(subject,generation))subjects[count++]=subject;
+            }
             if(!count){haveHeldGuestDeaths_=false;return;}
         }
         for(unsigned i=0;i<count&&!natives.Faulted();++i){
@@ -849,7 +860,9 @@ public:
         if(m.terminalGeneration!=actorGeneration||m.boundHostBoot!=(host?ourBoot_:theirSender_)||
            m.boundGuestBoot!=(host?theirSender_:ourBoot_)||(host&&!v.guestDeathReported))return {};
         if(observed.healthBinding){
-            if(m.deathHealthBinding&&m.deathHealthBinding!=observed.healthBinding)return {};
+            if(m.deathHealthBinding&&m.deathHealthBinding!=observed.healthBinding&&
+               !(host&&m.guestRosterCredit&&!m.settlementAttempted&&!m.dieAttempts&&
+                 (!observed.victim.instance||observed.victimFinished)))return {};
             m.deathHealthBinding=observed.healthBinding;
         }
         const auto decision=nativeDeathDelays_.Observe({m.id,m.boundPeer,actorGeneration,expected.slot},observed,now);

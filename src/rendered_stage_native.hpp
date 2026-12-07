@@ -9,6 +9,8 @@ namespace mem=native_join::native;
 using namespace rendered_stage;
 using Pin=tw_player_locator::Pin;
 inline constexpr Pin Pins[]{
+    {"empty command gets reference locals from the render hierarchy",0x169bb36,0x7b,0x589f2a2d9792aaf8ULL},
+    {"reference joint indexed as three vectors per joint",0x218ab67,0x47,0x2409a0f34d588364ULL},
     {"object visibility wrapper inverts all-views hidden predicate",0xd4a551,0x1e,0xddfe1ee109c4daa5ULL},
     {"object visibility component",0x1b02d10,8,0x2333637175aaa7e5ULL},
     {"view masks or current render frame",0x1483aa0,0x6a,0x6d4bcfb514ae2b9aULL},
@@ -48,6 +50,31 @@ struct Command {Id scope{},id{},tick{},caller{};mem::Handle handle{};bool visibl
 inline std::mutex commandLock;
 inline std::array<Command,32> commands{};
 inline unsigned commandNext{};
+struct VisibilityEvent {
+    ConcealedModel model{};Id spawner{},tick{},caller{},frame{};unsigned occurrence{},before{},after{};
+    const char* writer{};
+};
+struct VisibilitySlot {ConcealedModel hidden{};Id order{};};
+inline std::array<VisibilitySlot,encounter_join::MaxEnemies> visibilitySlots{};
+inline std::array<VisibilityEvent,512> visibilityEvents{};
+inline Id visibilityCount{},visibilityOrder{};
+inline std::string VisibilityJson(){
+    std::ostringstream out;out<<"{\"events\":[";std::lock_guard lock(commandLock);
+    const auto first=visibilityCount>visibilityEvents.size()?visibilityCount-visibilityEvents.size():0;
+    for(Id n=first;n<visibilityCount;++n){
+        const auto& e=visibilityEvents[n%visibilityEvents.size()];const auto& m=e.model;
+        if(n!=first)out<<',';
+        out<<"{\"scope\":"<<m.scope<<",\"spawner\":"<<e.spawner<<",\"occurrence\":"<<e.occurrence
+           <<",\"id\":"<<m.id<<",\"handle\":"<<m.slot<<",\"generation\":"<<m.generation<<",\"model\":"<<m.model
+           <<",\"rig\":"<<m.rig<<",\"activeViews\":"<<unsigned(m.views)<<",\"beforeMask\":"<<e.before<<",\"afterMask\":"<<e.after
+           <<",\"render\":"<<e.frame<<",\"tick\":"<<e.tick<<",\"callerRva\":"<<e.caller<<",\"writer\":\""<<e.writer<<"\"}";
+    }
+    out<<"],\"dropped\":"<<first<<'}';return out.str();
+}
+inline bool RestoreMask(std::uintptr_t model,std::uint8_t mask){
+    __try{return _InterlockedCompareExchange8(reinterpret_cast<volatile char*>(model+0x48),static_cast<char>(mask),0)==0;}
+    __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
 using SetVisibleFn=void*(__fastcall*)(void*,std::uintptr_t,std::uint8_t);
 inline SetVisibleFn stockSetVisible{};
 inline void* __fastcall Visible(void* out,std::uintptr_t actor,std::uint8_t visible){
@@ -61,7 +88,45 @@ inline void* __fastcall Visible(void* out,std::uintptr_t actor,std::uint8_t visi
             cmd={scope,who.id,GetTickCount64(),caller>=mem::game&&caller-mem::game<0x4000000?caller-mem::game:0,who.handle,visible!=0};
         }
     }
+    unsigned index{};enemy_animation::Map map{};Id component{},rig{},order{};
+    Visibility before{};
+    const auto eligible=[&]{
+        if(!cmd.tick||enemy_animation::host||!enemies::worldActive||scope!=enemies::scopeVersion||
+           !native_join::shared.actorAllowed||!enemy_animation::StillMapped(map,cmd.handle.slot))return false;
+        const auto v=enemies::book.TrialView(map.spawner,map.occurrence);
+        return v.alive&&v.peerAlive&&v.paired&&!v.friendly&&!v.killed&&!v.peerKilled&&v.key.id==cmd.id&&v.peerId==map.peerId&&
+               cmd.handle.generation==map.generation&&Current({actor,cmd.handle.slot,cmd.handle.generation},cmd.id);
+    };
+    if(cmd.tick&&!enemy_animation::host&&enemy_animation::Find(actor,0,0,index,map)&&index<visibilitySlots.size()&&
+       eligible()&&mem::Read(actor+0x1c0,rig)&&rig){
+        before=QueryVisibility(actor,component);
+        std::lock_guard g(commandLock);order=++visibilityOrder;visibilitySlots[index].order=order;
+    }
     SetLastError(error);auto* result=stockSetVisible(out,actor,visible);const auto after=GetLastError();
+    Id sameModel{},sameRig{};
+    if(order&&before.known&&eligible()&&mem::Read(actor+0x1c0,sameRig)&&sameRig==rig){
+        auto state=QueryVisibility(actor,sameModel);
+        if(state.known&&sameModel==component){
+            const ConcealedModel identity{scope,cmd.id,cmd.handle.slot,component,rig,cmd.handle.generation,before.mask,before.views};
+            std::lock_guard g(commandLock);
+            auto& slot=visibilitySlots[index];
+            if(slot.order==order){
+                const char* writer=visible?"native show":"native hide";
+                if(!visible){
+                    if(before.mask&&!state.mask)slot.hidden=identity;
+                    else if(!slot.hidden.Matches(identity)||state.mask)slot.hidden={};
+                }else{
+                    const auto mask=slot.hidden.Restore(identity,before,state);
+                    if(mask&&Current({actor,cmd.handle.slot,cmd.handle.generation},cmd.id)&&scope==enemies::scopeVersion&&
+                       mem::Read(actor+0x1b0,sameModel)&&sameModel==component&&mem::Read(actor+0x1c0,sameRig)&&sameRig==rig&&
+                       RestoreMask(component,mask)){writer="restore after native show";state=QueryVisibility(actor,sameModel);}
+                    slot.hidden={};
+                }
+                visibilityEvents[visibilityCount++%visibilityEvents.size()]={identity,map.spawner,cmd.tick,cmd.caller,
+                    static_cast<Id>(state.frame),map.occurrence,before.mask,state.mask,writer};
+            }
+        }
+    }
     if(cmd.tick&&scope==enemies::scopeVersion.load()){
         std::unique_lock g(commandLock,std::try_to_lock);
         if(g)commands[commandNext++%commands.size()]=cmd;
@@ -222,6 +287,7 @@ inline std::uint64_t* __fastcall Teleport(std::uint64_t* result,std::uint64_t co
     const auto error=GetLastError();Id id{};
     if(count>=2&&args&&enemies::worldActive&&!native_join::practiceProfile)mem::Read(reinterpret_cast<Id>(args),id);
     const auto watched=ordinary_transition::journal.ById(enemies::scopeVersion.load(),id);
+    if(watched.actor)enemies::CancelReleasedMotion(watched.actor);
     SetLastError(error);
     ordinary_transition::WriterBracket bracket(watched.actor,"npc-teleport-to",reinterpret_cast<std::uintptr_t>(_ReturnAddress()));
     return stockTeleport(result,count,args,context);
@@ -339,7 +405,9 @@ inline void PlaceTerminalEnemy(mem::Handle job,Id now){
     if(!victim_root::Rebase(original,basis,wanted,corrected)||!current())return;
     const victim_root::Buffers buffers{layout.instance,layout.worldMask,layout.rig.count,layout.rig.core};
     if(victim_root::Replace(buffers,original,corrected,ea::worldJoint)&&current()){
-        d->rigs->Record(1,wanted);return;
+        bystander::Pose drawn{};
+        if(by::Displayed(d->pair.defender,body,drawn)&&current())d->rigs->Record(1,drawn);
+        return;
     }
     if(same())victim_root::Replace(buffers,corrected,original,ea::worldJoint);
 }
@@ -406,7 +474,8 @@ inline void PlaceGrabPartnerRig(std::uintptr_t actor,Id now){
     const victim_root::Buffers buffers{layout.instance,layout.worldMask,layout.rig.total,layout.rig.core};
     const auto solve=reinterpret_cast<victim_root::GetJoint>(mem::game+retail::worldJoint);
     if(victim_root::Replace<anim::MaxBones>(buffers,original,corrected,solve)&&current()){
-        if(signedRole)terminal->rigs->Record(0,desired);
+        by::Pose drawn{};
+        if(signedRole&&by::native::Displayed(terminal->pair.attacker,actor,drawn)&&current())terminal->rigs->Record(0,drawn);
         ++by::grabRigCorrected;return;
     }
     // An overlapping stage may retire during a joint evaluation. Restore only
@@ -414,10 +483,46 @@ inline void PlaceGrabPartnerRig(std::uintptr_t actor,Id now){
     if(sameLayout())victim_root::Replace<anim::MaxBones>(buffers,corrected,original,solve);
     ++by::grabRigMissed;
 }
+inline player_draw::Fact ReferencePose(std::uintptr_t actor,Id instance){
+    using player_draw::Fact;
+    Id res{},hier{},mirror{},locals{};unsigned count{},bonesOffset{},reference{};std::uint16_t core{};
+    if(!instance||!mem::Read(instance+0x28,res)||!res||!mem::Read(res+0x48,count)||count>animation::MaxBones||
+       !mem::Read(res+0x50,hier)||!hier||!mem::Read(instance+0xd8,mirror)||mirror!=hier||
+       !mem::Read(hier+0x2c,bonesOffset)||!bonesOffset||bonesOffset>=0x1000000||
+       !mem::Read(hier+bonesOffset+0x12,core)||core<2||core>count||!mem::Read(hier+0x20,reference)||
+       !reference||reference>=0x1000000||!mem::Read(instance+0xe0,locals)||!locals)return Fact::Unknown;
+    Fact result=Fact::Yes;
+    for(unsigned i=1;i<core;++i){
+        animation::Bone delivered{},rest{};
+        if(!mem::Read(locals+i*sizeof(delivered),delivered)||!mem::Read(hier+reference+i*sizeof(rest),rest)){result=Fact::Unknown;continue;}
+        const auto joint=player_draw::ReferenceJoint(delivered,rest);
+        if(joint==Fact::No){result=joint;break;}
+        if(joint==Fact::Unknown)result=joint;
+    }
+    return mem::Read(actor+0x1c0,mirror)&&mirror==instance&&mem::Read(instance+0x28,mirror)&&mirror==res&&
+           mem::Read(instance+0xd8,mirror)&&mirror==hier&&mem::Read(instance+0xe0,mirror)&&mirror==locals?result:Fact::Unknown;
+}
+inline void PlayerDraw(std::uintptr_t actor,bool physical,Id now){
+    using player_draw::Fact;const unsigned seat=physical?0:1;const auto watch=player_draw::watches[seat].load();
+    if(!watch.scope||watch.scope!=enemies::scopeVersion||now>watch.through||!enemies::worldActive)return;
+    const auto h=mem::Seat(seat);const auto frame=RenderFrame();Id id{},rig{},component{};
+    if(!frame||!actor||!mem::Read(actor+0xc0,id)||!Current({actor,h.slot,h.generation},id))return;
+    const auto vis=QueryVisibility(actor,component);const auto visible=!vis.known?Fact::Unknown:vis.visible?Fact::Yes:Fact::No;
+    const auto graph=player_draw::graphs[seat].load();
+    auto layer=Fact::Unknown,reference=Fact::Unknown;
+    if(visible==Fact::Yes&&mem::Read(actor+0x1c0,rig)&&rig){
+        if(graph.actor==actor&&graph.frame==frame&&graph.rig==rig&&graph.generation==h.generation&&
+           graph.scope==watch.scope&&graph.wire==watch.wire)layer=graph.layer;
+        reference=ReferencePose(actor,rig);
+    }
+    if(frame==RenderFrame()&&Current({actor,h.slot,h.generation},id)&&watch==player_draw::watches[seat].load()&&watch.scope==enemies::scopeVersion)
+        player_draw::journal.Draw({watch,actor,h.slot,h.generation,frame,frame,now,now,seat,visible,layer,reference});
+}
 inline void AfterSeat(std::uintptr_t actor,bool physical){
     const auto now=GetTickCount64();
     if(!physical)PlaceGrabPartnerRig(actor,now);
-    if(physical!=enemy_animation::host.load())TraceWindowPost(0,actor,{},now);
+    PlayerDraw(actor,physical,now);
+    TraceWindowPost(0,actor,{},now);
     if(bystander::evidence::journal.Wants(0)&&actor==mem::Player(physical?0:1))
         AfterPairPass(0,actor,now);
     if(!journal.Hot(now)||!actor||mem::Player(physical?0:1)!=actor)return;

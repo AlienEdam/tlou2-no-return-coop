@@ -17,7 +17,7 @@
 #include <mutex>
 #include <string>
 namespace standalone::status_writer {
-enum Kind:unsigned{PhaseEvidence,WholeActions,StageReceipts,KindCount};
+enum Kind:unsigned{PhaseEvidence,WholeActions,StageReceipts,PlayerDraws,KindCount};
 using Format=std::string(*)();
 struct Stats{
     std::atomic<std::uint64_t> buildUs{},buildPeakUs{},formatUs{},formatPeakUs{},writeUs{},writePeakUs{},

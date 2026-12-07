@@ -377,7 +377,7 @@ uintptr_t TwLookupExact(uint32_t source, uint64_t name) { return LookupAnimExact
 // A paired player does not need an ordinary replay bank. Resolve on the
 // skeleton the engine is rendering and publish one full-weight body track.
 uintptr_t DrawPlayerRole(uintptr_t actor,uintptr_t control,uintptr_t ctx,uintptr_t list,
-                         const standalone::clicker_pose::Demand& demand,bool& missing){
+                         const standalone::clicker_pose::Demand& demand,bool& missing,bool release){
     const auto job=Rd<uintptr_t>(ctx);
     const auto rig=Rd<uint32_t>(job+SKEL_SKELID);
     return standalone::clicker_pose::DrawRole(demand,rig,[&](uint32_t skeleton,uint64_t clip){
@@ -389,7 +389,8 @@ uintptr_t DrawPlayerRole(uintptr_t actor,uintptr_t control,uintptr_t ctx,uintptr
         if(!asset||Rd<uint64_t>(asset+0x18)!=clip)return standalone::clicker_pose::ResolvedClip{};
         return standalone::clicker_pose::ResolvedClip{asset,PerformerFrameCount(asset)};
     },[&](const auto& d){
-        return Rd<uintptr_t>(ctx)==job&&standalone::r97_players::StillDrawingPerformer(actor,control,d);
+        return Rd<uintptr_t>(ctx)==job&&(release?standalone::r97_players::ReturningPerformer(actor,control,d):
+            standalone::r97_players::StillDrawingPerformer(actor,control,d));
     },[&](auto& words,standalone::clicker_pose::ClipFrame frame)->uintptr_t{
         const auto buffer=Rd<uintptr_t>(list);
         const auto cursor=Rd<uint32_t>(list+12);

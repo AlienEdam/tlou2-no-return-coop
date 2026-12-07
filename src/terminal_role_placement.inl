@@ -24,6 +24,8 @@ struct TerminalPlayback {
     TerminalDraw draw{};
     std::array<ClipRoot,2> roots{};
     PlacedPhases shown{};
+    LayerPhases layers=MissingLayers;
+    std::array<RoleCalibration,2> calibration{};
     unsigned retired{};
     std::optional<Received> ending;
     Id deadline{};
@@ -108,7 +110,7 @@ inline unsigned NativeTerminal(const clips::Script& game,const nr_enemy::Link& l
     }
     d.through=terminal.ending?(std::min)(now+150,terminal.deadline):row.at+150-row.queueMs-transit;
     const auto frame=ordinary_transition::Frame();
-    unsigned verified{};
+    unsigned verified{};terminal.layers=MissingLayers;
     for(unsigned i=0;i<2;++i){
         if(terminal.retired&(1u<<i))continue;
         const auto& actor=i?p.defender:p.attacker;
@@ -123,6 +125,18 @@ inline unsigned NativeTerminal(const clips::Script& game,const nr_enemy::Link& l
         Pose expected{};
         const auto sample=[&](float t,Pose& out){return game.Aligned(actor.id,s.clips[i],{},t,out);};
         if(!terminal.roots[i].World(s.reference,*phase,sample,expected)){d.world[i].reset();continue;}
+        auto& anchor=terminal.calibration[i];
+        if(f.terminalRoles&&f.sequence>anchor.wire&&FreshRunnerSample(row,now,transit,150)){
+            ClipRoot ownerRoot{};Pose atOwnerPhase{};
+            if(!ownerRoot.World(s.reference,f.terminalRoles->phase[i],sample,atOwnerPhase)){d.world[i].reset();continue;}
+            anchor={f.terminalRoles->world[i],atOwnerPhase,f.sequence};
+        }
+        if(anchor.wire){
+            Pose corrected{};
+            if(!anchor.At(expected,corrected)){d.world[i].reset();continue;}
+            expected=corrected;
+        }
+        terminal.layers[i]=*phase;terminal.shown.expected[i]=expected;
         d.world[i]=expected;
         if(!TerminalCurrent(d,i,GetTickCount64())){d.world[i].reset();continue;}
         Pose shown{};
