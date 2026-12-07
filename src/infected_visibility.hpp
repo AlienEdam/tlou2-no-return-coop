@@ -2,7 +2,8 @@
 #include "rendered_stage.hpp"
 
 namespace standalone::infected_visibility {
-using namespace rendered_stage;
+using rendered_stage::ConcealedModel;
+using rendered_stage::Id;
 struct Sample {
     ConcealedModel body{};
     Id spawner{},peer{},frame{};

@@ -4,7 +4,9 @@
 #include <fstream>
 
 namespace infected_visibility_tests {
-using namespace standalone::infected_visibility;
+using standalone::infected_visibility::Track;
+using Sample=standalone::infected_visibility::Sample;
+using Id=std::uint64_t;
 inline void Controls(){
     Sample s{{8,71,101,201,301,9,0x12,0xff},17,27,100,4,true,false,true};
     Track track;track.Observe(s);track.Requested(1);
@@ -22,8 +24,57 @@ inline void Controls(){
     track.Shown(recycled,4,42);recycled.living=false;track.Observe(recycled);
     Check(!track.Restore(recycled),"terminal cleanup");
 }
+inline void AdmissionProgram(){
+    namespace vm=standalone::assault_director::script;
+    namespace rules=vm::scaling_vm;
+    namespace es=standalone::encounter_scaling;
+    char folder[4096]{};
+    Check(GetEnvironmentVariableA("NR_ENCOUNTER_MODULES",folder,sizeof(folder))>0,"archived Hunted manager");
+    std::ifstream input(std::filesystem::path(folder)/"ss-survival-manager.bin",std::ios::binary);
+    vm::Lambda fn{};input.seekg(0x7ac8);input.read(reinterpret_cast<char*>(&fn),sizeof(fn));
+    Check(input&&fn.count==210&&fn.size>=12&&fn.size<4096,"retail reinforcement track");
+    std::vector<Id> words((fn.size-12)/4);input.seekg(fn.code);
+    input.read(reinterpret_cast<char*>(words.data()),words.size()*sizeof(Id));
+    vm::Program program;Id fingerprint{};
+    Check(input&&rules::ExtendRules(rules::routes[1],fn,words,program,fingerprint),"pinned stock spawn track");
+    const auto& body=program.body;const auto n=program.fn.count;
+    Check(words[17]==vm::Ins(32,0,0,1)&&body[18]==vm::Ins(vm::IfNot,25,0)&&
+          words[104]==vm::Ins(vm::Lookup,0,19)&&words[fn.count+19]==standalone::assault_director::Sid("wave-manager-spawn-next-wave!"),
+          "cap comparison and actual stock wave request");
+    for(unsigned factor:{1u,2u})for(unsigned live:{2u,3u,5u,6u}){
+        std::array<Id,64> r{};r[0]=live;r[1]=3;
+        bool measured=false,admitted=false;
+        auto run=[&](unsigned pc){
+            for(unsigned i=0;i<60&&pc<body.size();++i){
+                const auto op=body[pc++];const unsigned d=(op>>8)&255,a=(op>>16)&255,b=(op>>24)&255;
+                switch(vm::OpOf(op)){
+                case vm::Branch:pc=vm::Dest(op);break;
+                case vm::Move:r[d]=r[a];break;
+                case vm::Symbol:case vm::Lookup:r[d]=body[n+a];break;
+                case vm::FastCall:
+                    Check(r[a]==standalone::assault_director::Sid("send-event"),"admission instrumentation calls stock send-event");
+                    if(r[49]==es::CapFactor&&b==1)r[d]=factor;
+                    else if(r[49]==es::Cap&&b==3)r[d]=r[50]*r[51];
+                    else if(r[49]==es::Admit&&b==5){
+                        Check(r[50]==3&&r[51]==live&&r[52]==3*factor&&r[53]==factor,"actual admission carries the original census");
+                        admitted=true;r[d]=0;
+                    }else Check(false,"unexpected cap event");
+                    break;
+                case 32:r[d]=r[a]<r[b];measured=true;return;
+                default:Check(false,"unexpected admission overlay instruction");
+                }
+                if(pc==105)return;
+            }
+            Check(false,"unterminated admission overlay");
+        };
+        run(17);Check(measured&&r[0]==(live<3*factor),"retail full-room branch preserved");
+        if(r[0])run(104);
+        Check(admitted==(live<3*factor),"only an admitted wave request records capacity");
+    }
+}
 inline void Run(const std::filesystem::path& dir){
     Controls();if(dir.empty())return;
+    AdmissionProgram();
     for(unsigned reverse=0;reverse<2;++reverse)for(unsigned factor:{1u,2u}){
         // The same archived draws exercise both role assignments and the stock and scaled caps.
         standalone::encounter_scaling::Admission a{8,100,3,3,3*factor,factor,reverse!=0};
