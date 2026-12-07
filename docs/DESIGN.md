@@ -16,7 +16,9 @@ P1 (host) runs the No Return encounter: spawns, enemy AI, waves, credit and the 
 | Death | whoever lands the kill, held while a paired move still plays | plays the death |
 | Breakable glass and other stock physics destructibles | the physical player whose shot or melee impact fractures the rigid body | finds the same authored object and rigid body and submits the stock destruction impulse once |
 
-The shared key for an authored pickup uses its level, spawner, authored position and occurrence. Local inventory and character can change what occupies that slot. A loose drop uses its initial world position and stock item symbol. Each seat keeps its own process handles. The host keeps a guest grant reserved until stock succeeds or the guest reports a refusal. The guest can replay a completed encounter history without replaying inventory awards.
+The host records the stock item, quantity, loaded ammunition, upgrade bundle and placement of each authored world pickup. A guest that supports shared loot uses those values in its own stock constructor. An openable restores the host's saved contents through its normal open action, which also creates and attaches the child. Both peers advertise support in a signed loot message. The host replays its choices and completed claims to a late guest.
+
+Each PC rolls runtime drops for its own character and equipment. A mapped enemy's spawner, occurrence, host generation and successive drop slot identify corresponding pickups across different local item types and landing positions. A slot that exists on one PC can be collected there. Player-owned drops use the producing seat. A runtime drop from an authored prop uses the prop's placement and drop ordinal. A loose item with no identified producer uses its initial placement and occurrence. The host keeps one reservation until the collector reports stock retirement or refusal. The observer retires its own body through stock. The host also recognizes the original item-and-position keys from older peers.
 
 Never move the local, physical player from remote data, and never take an enemy out of the local player's own fight.
 

@@ -1038,6 +1038,7 @@ void TestInfectedClipBanks();
 #include "encounter_buddy.hpp"
 #include "encounter_spawn.hpp"
 #include "world_resources.hpp"
+#include "world_loot.hpp"
 int main(int argc,char** argv){
     ArchivedArchetypes();
     try {
@@ -1344,6 +1345,7 @@ int main(int argc,char** argv){
     r250_marking_voice_tests::Run();
     directional_mark_tests::Run();
     world_resource_tests::Run();
+    world_loot_tests::Run();
     r250_voice_submit_tests::Run();
     enemy_ping_loopback_tests::Run();
     std::puts("PASS r247 two-player enemy ping, reticle selection, shared highlight and marking voice");

@@ -1,5 +1,5 @@
 #pragma once
-#include "world_resources_wire.hpp"
+#include "world_loot_wire.hpp"
 #include "player_throw_native.hpp"
 #include "retail_pins.hpp"
 #include <set>
@@ -23,14 +23,28 @@ inline OpenFn stockOpen{};
 inline PoseFn stockPose{};
 
 enum class Source {Data, Script, Container};
+enum class Family {Unknown,World,Child,Enemy,Runtime};
+struct Provenance {
+    Family family{};
+    Id interaction{},ownerId{};
+    Body owner{};
+    Key box{},producer{},shared{},fallback{};
+    loot::Enemy enemy{};
+    unsigned slot{};
+    Anchor authored{};
+    bool replica{},unregistered{};
+};
 struct Birth {
     Body body{};
     Source source{};
     Anchor anchor{};
     bool located{};
     Id retryAt{};
+    Provenance origin{};
+    loot::Contents contents{};
+    native_join::Body pose{};
 };
-struct Binding {Body body{};Key key{};};
+struct Binding {Body body{};Key key{},legacy{};Provenance origin{};loot::Contents contents{};native_join::Body pose{};};
 struct Input {
     Body actor{};
     bool withMode{};
@@ -76,6 +90,11 @@ inline bool Locate(Birth& b){
     if(src){
         if(!ident::Read(src+0x58,name)||!ident::Read(src+0x88,level)||
            (level&&!ident::Read(level+0x50,map)))return false;
+        if(Named(map)&&b.source!=Source::Container){
+            std::array<float,3> placement{};
+            if(ident::Read(src,placement))
+                b.origin.authored=MakeAnchor(Kind::Pickup,map,Named(name)?name:loot::Domain("unnamed-world-spot"),0,placement);
+        }
         if(!Named(name)||!Named(map)){name=map=0;}
     }
     std::array<float,3> point{};
@@ -87,41 +106,68 @@ inline bool Locate(Birth& b){
                         point);
     b.located=true;return true;
 }
+#include "world_loot_native.inl"
 inline void Align(){
     const auto room=book.World();
     if(room!=boundRoom&&!room.Signs(boundRoom)){
         byHandle.clear();byKey.clear();applied.clear();occurrences.clear();toApply.clear();presses.clear();
         seen=0;
+        ResetLoot();
     }
+    if(room.Signs(boundRoom))rebindLoot=true;
     boundRoom=room;
     if(book.Peers()!=boundPair){
         presses.clear();
-        if(!book.Host())seen=0;
+        if(!book.Host()){seen=0;CancelPendingSpawns();worldWork.clear();}
         boundPair=book.Peers();
+        lootCursor=0;rebindLoot=true;nextLootFrame=0;
     }
 }
 inline void Bind(const Birth& b){
     auto old=byHandle.find(b.body.entry);
     if(old!=byHandle.end()){
         if(old->second.body==b.body)return;
-        byKey.erase(old->second.key);
+        auto prior=byKey.find(old->second.key);
+        if(prior!=byKey.end()&&prior->second==old->second.body)byKey.erase(prior);
     }
-    Key key{b.anchor,++occurrences[b.anchor]};
-    byHandle[b.body.entry]={b.body,key};byKey[key]=b.body;
-    if(book.Done(key))toApply.insert(key);
+    Key key=b.origin.replica?b.origin.shared:Key{b.anchor,++occurrences[b.anchor]};
+    Binding binding{b.body,key,key,b.origin,b.contents,b.pose};
+    SelectKey(binding);
+    byHandle[b.body.entry]=binding;
+    if(b.origin.replica)replicas.push_back(b.body);
+    if(binding.key.Valid()){
+        byKey[binding.key]=b.body;
+        if(book.Done(binding.key))toApply.insert(binding.key);
+    }
+    if(b.origin.family==Family::World){
+        if(book.Host())loot::catalog.Publish({loot::Type::World,b.origin.shared,b.contents,b.pose});
+        else if(loot::catalog.Enabled())worldWork.insert(b.origin.shared);
+    }
 }
 inline void Born(Ptr p,Source source){
     Birth birth{ident::BodyOf(p),source};
     if(!birth.body)return;
     // Preserve the spawning position even if the object subsequently falls or moves.
     Locate(birth);
+    CaptureContents(p,birth);
     std::lock_guard lock(mutex);
     newborn.push_back(birth);
 }
 inline Ptr AfterInit(InitFn stock,Source source,Ptr p,Ptr out,Ptr args){
-    const auto result=stock(p,out,args);
+    Birth birth{ident::BodyOf(p),source};
+    ReadOrigin(birth,args);
+    const auto result=source==Source::Data?InitWorld(stock,birth,p,out,args):stock(p,out,args);
     const auto error=GetLastError();int status{};
-    if(result==out&&ident::Read(out,status)&&!status)Born(p,source);
+    if(result==out&&ident::Read(out,status)&&!status){
+        birth.body=ident::BodyOf(p);
+        if(birth.body){
+            if(!birth.located)Locate(birth);
+            if(source==Source::Data)CaptureContents(p,birth);
+            std::lock_guard lock(mutex);
+            if(activeRoom&&birth.origin.family==Family::Enemy)PrepareKey(birth);
+            newborn.push_back(birth);
+        }
+    }
     SetLastError(error);return result;
 }
 inline Ptr __fastcall DataInit(Ptr p,Ptr out,Ptr args){return AfterInit(stockData,Source::Data,p,out,args);}
@@ -149,10 +195,23 @@ inline void Discover(Ptr pressed=0){
             if(!Named(b.anchor.item)&&(!Item(Component(b.body),b.anchor.item)||!Named(b.anchor.item))){waiting.push_back(b);continue;}
         }
         if(!b.anchor.Valid())continue;
+        if(b.source!=Source::Container&&!b.contents.Valid()){
+            CaptureContents(p,b);
+            if(!b.contents.Valid()&&b.source==Source::Script){waiting.push_back(b);continue;}
+        }
         std::lock_guard lock(mutex);
         if(!activeRoom||book.World()!=room)continue;
+        if(auto existing=byHandle.find(b.body.entry);existing!=byHandle.end()&&existing->second.body==b.body)continue;
+        if(auto it=spawnedIds.find(b.body.id);it!=spawnedIds.end()){
+            b.origin.family=Family::World;b.origin.shared=it->second;b.origin.replica=true;
+            spawningKeys.erase(it->second);spawnedIds.erase(it);
+        }
+        PrepareKey(b);
         Bind(b);
-        if(b.source==Source::Container&&Opened(p))book.Opened(byHandle.at(b.body.entry).key);
+        if(b.source==Source::Container&&Opened(p)){
+            const auto key=byHandle.at(b.body.entry).key;
+            SaveBox(p,key);book.Opened(key);
+        }
     }
     if(!waiting.empty()){
         std::lock_guard lock(mutex);
@@ -198,7 +257,7 @@ inline bool Intercept(Ptr control,const void* picker,Ptr mode,bool* result){
         if(!activeRoom){if(!book.Sharing())return false;if(result)*result=false;return true;}
         Align();room=boundRoom;target=Lookup(body);
         if((!physical||!target.key.Valid())&&!book.Sharing())return false;
-        if(physical&&target.key.Valid()&&Component(body)==control){
+        if(physical&&target.key.Valid()&&LootReady(target)&&Component(body)==control){
             decision=book.Begin(target.key);
             if(decision.action==Decision::Wait)
                 presses[decision.ticket]={room,book.Peers(),target,input,decision.ticket};
@@ -243,7 +302,13 @@ inline void __fastcall Opening(Ptr p,const void* actor,Id action,bool immediate)
     if(!observe||action!=openSymbol){stockOpen(p,actor,action,immediate);return;}
     const auto body=ident::BodyOf(p);
     const bool wasOpen=Opened(p);
-    stockOpen(p,actor,action,immediate);
+    Discover();
+    Key key;
+    {std::lock_guard lock(mutex);key=Lookup(body).key;
+     if(!book.Host()&&loot::catalog.Enabled()&&key.Valid()&&!wasOpen){
+         book.Opened(key);return;
+     }}
+    OpenStock(p,actor,action,immediate,key);
     const auto error=GetLastError();
     if(!wasOpen&&ident::Resolve(body)==p&&Opened(p)){
         Discover();
@@ -257,9 +322,8 @@ inline bool Apply(Binding target){
     auto p=ident::Resolve(target.body);
     if(!p)return true;
     if(target.key.anchor.kind==Kind::Container){
-        if(Opened(p))return true;
         alignas(16) const std::array<Id,2> emptyActor{};
-        stockOpen(p,emptyActor.data(),openSymbol,false);
+        if(!OpenShared(target,p,emptyActor.data()))return false;
         return ident::Resolve(target.body)!=p||Opened(p);
     }
     if(!Component(target.body))return false;
@@ -268,6 +332,8 @@ inline bool Apply(Binding target){
 }
 inline void Frame(Id now){
     Discover();
+    CleanupReplicas();
+    ReconcileLoot(now);
     std::vector<Press> grants;
     std::vector<Binding> work;
     Room room;
@@ -296,7 +362,9 @@ inline void Frame(Id now){
     for(const auto& press:grants){
         {std::lock_guard lock(mutex);
          if(press.room!=book.World()||press.peers!=book.Peers()||!book.Pending(press.target.key,press.ticket))continue;
-         if(!activeRoom){book.Finish(press.target.key,press.ticket,false);continue;}}
+         const auto current=Lookup(press.target.body);
+         if(!activeRoom||current.key!=press.target.key||!LootReady(current)){
+             book.Finish(press.target.key,press.ticket,false);continue;}}
         Deliver(press);
     }
     for(auto& target:work){
@@ -311,13 +379,21 @@ inline void Frame(Id now){
     }
 }
 inline bool Install(Ptr base,PickupFn pickup,RetireFn retire){
-    if(!pickup||!retire||!retail::resource::WorldResourcesVerified(base))return false;
+    if(!pickup||!retire||!retail::resource::WorldResourcesVerified(base)||!retail::resource::LootVerified(base))return false;
     const auto hook=[&](Ptr at,auto fn,auto& stock){
         return MH_CreateHook(reinterpret_cast<void*>(base+at),reinterpret_cast<void*>(fn),reinterpret_cast<void**>(&stock))==MH_OK;
     };
     if(!hook(dataInit,&DataInit,stockData)||!hook(scriptInit,&ScriptInit,stockScript)||
-       !hook(containerInit,&ContainerInit,stockContainer)||!hook(openAction,&Opening,stockOpen))return false;
+       !hook(containerInit,&ContainerInit,stockContainer)||!hook(openAction,&Opening,stockOpen)||
+       !hook(retail::resource::npcDrop,&NpcDrop,stockDrop)||
+       !hook(retail::resource::npcEquipment,&NpcEquipment,stockEquipment)||
+       !hook(retail::resource::npcWeapon,&NpcWeapon,stockWeapon))return false;
     stockPose=reinterpret_cast<PoseFn>(base+player_throw_native::ReadPose.rva);
+    const auto observe=[&](Ptr call,PoseFn fn){
+        return MH_CreateCallHook(reinterpret_cast<void*>(base+call),reinterpret_cast<void*>(stockPose),
+                                 reinterpret_cast<void*>(fn))==MH_OK;
+    };
+    if(!observe(retail::resource::authoredPoseCall,&AuthoredPose)||!observe(retail::resource::spawnPoseCall,&SpawnPose))return false;
     image=base;stockPickup=pickup;stockRetire=retire;return true;
 }
 }
