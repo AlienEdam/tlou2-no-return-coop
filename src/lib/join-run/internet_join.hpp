@@ -1,4 +1,5 @@
 #pragma once
+#include "join_code.hpp"
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -26,21 +27,23 @@ inline bool Routable(std::uint32_t ip) {
 }
 inline std::string Code(std::uint32_t ip, unsigned port) {
     if (!Routable(ip) || port == 0 || port > 65533) return {};
-    return std::to_string(ip >> 24) + "." + std::to_string((ip >> 16) & 255) + "." +
-           std::to_string((ip >> 8) & 255) + "." + std::to_string(ip & 255) + ":" + std::to_string(port);
+    return join_code::Encode(ip, static_cast<std::uint16_t>(port));
 }
 struct Snapshot {
     State state{State::Waiting};
     std::uint16_t port{}, refusedPort{};
     unsigned lease{};
     std::string field;  // RAM only. The diagnostics serializer takes no address.
-    std::string Message() const {
+    std::string Message(bool copied = true) const {
         switch(state) {
-        case State::Ready: return "Join code copied. Send it to your partner.";
+        case State::Ready: return copied ? "Join code copied. A direct connection reveals your IP to your partner." :
+            "Select the join code and press Ctrl+C. A direct connection reveals your IP to your partner.";
         case State::Waiting: return "Opening your router's port…";
         case State::Shared: return "Your internet provider shares your public IP, so partners can't reach you directly. Use a VPN such as Tailscale, or let your partner host.";
         default: {
-            std::string text = "Your router didn't allow automatic port forwarding (UPnP may be off). On the same network, use this LAN address instead.";
+            std::string text = "Your router didn't allow automatic port forwarding (UPnP may be off).";
+            if (!field.empty()) text += copied ? " This code only works on the same network." :
+                " Select the code and press Ctrl+C. It only works on the same network.";
             if (state == State::Refused) text += " Refused UDP port " + std::to_string(refusedPort) + ".";
             return text;
         }

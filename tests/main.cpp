@@ -978,6 +978,7 @@ void TestInfectedClipBanks();
 #include "action_entry.hpp"
 #include "start_state.hpp"
 #include "internet_join.hpp"
+#include "join_code.hpp"
 #include "replication.hpp"
 #include "r264_inventory.hpp"
 #include "r264_flashlight.hpp"
@@ -1287,6 +1288,7 @@ int main(int argc,char** argv){
     r269_tests::Run();
     pin_entry_tests::Run();
     r270_tests::Run();
+    join_code_tests::Run();
     replication_tests::Run();
     r264_inventory_tests::Run();
     r264_flashlight_tests::Run();

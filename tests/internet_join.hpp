@@ -41,9 +41,9 @@ inline void States(){
         Require(ij::ProviderShared(ip),"private/CGNAT class boundary");
     for(const auto ip:{0x09ffffffu,0x0b000000u,0xac0fffffu,0xac200000u,0xc0a7ffffu,0xc0a90000u,0x643fffffu,0x64800000u})
         Require(!ij::ProviderShared(ip),"public class boundary");
-    auto text=ij::Code(0xc8c9cacb,65533);std::wstring wide(text.begin(),text.end());
-    Require(text=="200.201.202.203:65533"&&text.size()==21&&native_join::address_editor::ClipboardText(wide)==text&&
-        !native_join::address_editor::ClipboardText(wide+L"0")&&ij::Code(0xc8c9cacb,65534).empty(),"21-character join code and field");
+    const auto text=ij::Code(0xcb007163,65533);std::wstring wide(text.begin(),text.end());
+    Require(text.size()==14&&native_join::address_editor::ClipboardText(wide)==text&&
+        !native_join::address_editor::ClipboardText(std::wstring(22,L'A'))&&ij::Code(0xcb007163,65534).empty(),"join code and field limits");
     Require(ij::Snapshot{}.Message()=="Opening your router's port…","waiting copy text");
     auto& presence=native_join::shared.local;
     const auto savedScene=presence.scene;
@@ -64,15 +64,15 @@ inline void States(){
     {
         ij::Mapping map(router,28771,true);
         Require(!map.Tick(0,false)&&!router.discoveries,"closed board should not discover");
-        Require(map.Tick(1,true)&&map.Get().state==Ready&&map.Get().field=="203.0.113.99:28773","next free adjacent pair");
+        Require(map.Tick(1,true)&&map.Get().state==Ready&&map.Get().field==ij::Code(router.wan,28773),"next free adjacent pair");
         Require(router.ports.size()==3&&router.ports.at(28774)==28772&&router.ports.at(28775)==28773,"mapped both original listeners");
-        Require(map.Get().Message()=="Join code copied. Send it to your partner.","ready copy text");
+        Require(map.Get().Message().starts_with("Join code copied.")&&map.Get().Message(false).find("Ctrl+C")!=std::string::npos,"ready copy text");
         Require(map.Get().Status()=="{\"state\":\"ready\",\"externalPort\":28773,\"leaseSeconds\":3600}"&&
             map.Get().Status().find("203.0.113.99")==std::string::npos,"redacted status");
         const auto previous=ij::published.exchange(std::make_shared<const ij::Snapshot>(map.Get()));
         const auto status=native_join::network.Status();ij::published.store(previous);
         Require(status.find("\"internetJoin\":"+map.Get().Status())!=status.npos&&
-            status.find("203.0.113.99")==status.npos,"whole native join status excludes the public address");
+            status.find("203.0.113.99")==status.npos&&status.find(map.Get().field)==status.npos,"whole native join status excludes address and code");
         const auto adds=router.adds;
         Require(!map.Tick(1800000,false)&&map.Tick(1800001,false)&&router.adds==adds+2,"renewal at 30 minutes during play");
     }
@@ -81,14 +81,15 @@ inline void States(){
     {ij::Mapping m(switchRole,28771,true);m.Tick(10,true);
      Require(m.Tick(11,false,false)&&switchRole.ports.empty()&&m.Get().field.empty(),"guest releases its hosting lease");
      Require(!m.Tick(60010,true)&&m.Tick(60011,true),"switching seats preserves retry bound");}
-    const std::string fallback="Your router didn't allow automatic port forwarding (UPnP may be off). On the same network, use this LAN address instead.";
+    const std::string fallback="Your router didn't allow automatic port forwarding (UPnP may be off). This code only works on the same network.";
     Router disabled;{ij::Mapping m(disabled,28771,false);m.Tick(0,true);m.Tick(999999,true);
         Require(!disabled.discoveries&&!disabled.externalReads&&!disabled.adds&&m.Get().state==Unavailable&&
-            m.Get().field=="192.168.1.7:28771"&&m.Get().Message()==fallback,"disabled UPnP and LAN fallback");}
+            m.Get().field==ij::Code(disabled.Lan(),28771)&&m.Get().Message()==fallback&&
+            m.Get().Message(false).find("only works on the same network")!=std::string::npos,"disabled UPnP and LAN fallback");}
     Router retry;retry.discover=false;
     {ij::Mapping m(retry,28771,true);m.Tick(0,true);Require(m.Get().Message()==fallback,"unavailable message");
      Require(!m.Tick(59999,true)&&!m.Tick(60000,false)&&retry.discoveries==1,"60-second board-only retry");retry.discover=true;
-     retry.refuse=true;m.Tick(60001,true);Require(m.Get().state==Refused&&m.Get().field=="192.168.1.7:28771"&&
+     retry.refuse=true;m.Tick(60001,true);Require(m.Get().state==Refused&&m.Get().field==ij::Code(retry.Lan(),28771)&&
          m.Get().Message()==fallback+" Refused UDP port 28772.","refused UDP port");
      retry.wan=0x64400000;m.Tick(120001,true);Require(m.Get().state==Shared&&m.Get().field.empty()&&
          m.Get().Message()=="Your internet provider shares your public IP, so partners can't reach you directly. Use a VPN such as Tailscale, or let your partner host.","provider-shared message");}
