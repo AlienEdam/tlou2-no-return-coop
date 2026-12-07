@@ -250,9 +250,9 @@ inline void FiberScopes(){
     FiberProbe probe{converted?ConvertThreadToFiber(nullptr):GetCurrentFiber()};
     auto* other=CreateFiber(0,InspectOtherFiber,&probe);Check(probe.caller&&other,"offline worker fibers");
     bool restored{};
-    {enemy_wounds::Presenting replay;Values params(42);StampWitness stamp{};
-     auto* previous=stamping.Set(&stamp);SwitchToFiber(other);
-     restored=enemy_wounds::presenting&&materialParams==42&&stamping.Get()==&stamp;stamping.Set(previous);}
+    {enemy_wounds::Presenting replay;Values params(42);StampWitness witness{};
+     auto* previous=stamping.Set(&witness);SwitchToFiber(other);
+     restored=enemy_wounds::presenting&&materialParams==42&&stamping.Get()==&witness;stamping.Set(previous);}
     DeleteFiber(other);if(converted)ConvertFiberToThread();
     Check(probe.clear&&restored&&!enemy_wounds::presenting&&!materialParams&&!stamping.Get(),"a yielding replay or stamp cannot swallow another physical shot");
 }
