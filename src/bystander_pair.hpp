@@ -16,6 +16,13 @@
 namespace standalone::bystander {
 using Id=std::uint64_t;
 using r97_roots::Pose;
+struct FinalRoleDraws {
+    std::array<std::optional<Id>,2> frame{};
+    bool Passed(unsigned role,Id now)const{return frame[role]&&now>*frame[role];}
+    void Observe(unsigned role,Id now,float phase){
+        if(phase>=1.f&&!frame[role])frame[role]=now;
+    }
+};
 using Roots=std::array<Pose,2>; // Player, infected. Native attacker order is carried separately.
 struct Target {
     Id spawner{},host{},guest{};

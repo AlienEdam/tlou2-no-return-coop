@@ -9,16 +9,7 @@ from pathlib import Path
 import struct
 import sys
 
-# A staged workspace copy uses the same decoder as the installed tool.
-if not Path(__file__).with_name("melee_trace.py").is_file():
-    for parent in Path(__file__).resolve().parents:
-        decoder = parent / "tools" / "standalone"
-        if (decoder / "melee_trace.py").is_file():
-            sys.path.insert(0, str(decoder))
-            break
-
 import melee_trace as mt
-import session_digest as digest
 
 
 ARCHETYPES = ("runner", "stalker", "clicker", "shambler", "other")
@@ -28,15 +19,22 @@ FAMILIES = ("ordinary motion", "knife hit", "knife chain", "finisher or executio
 WINDOWS = {1: "entry", 8: "first contact", 32: "release", 64: "first ordinary draw"}
 BODIES = ("player", "infected")
 METRICS = ("geometry", "side", "pose", "step", "presence", "delay", "cause", "debit", "hold")
-FIELDS = digest.PAIR_TARGET
+FIELDS = ("hostBoot", "guestBoot", "run", "encounter", "spawner", "occurrence", "hostId", "guestId")
 LIMITS = dict(position_m=0.30, yaw_deg=15, held_ms=200, step_m=1,
               reaction_ms=125, death_hold_ms=1000)
 VERSION = 2
 SIDE_MARGIN = 0.15
 SEATS = ("PC1", "LAN")
-SIDS = {int(digest.sid("infected-" + name)): name for name in ARCHETYPES[:-1]}
-SIDS[int(digest.sid("infected-bloater"))] = "other"
-SIDS[int(digest.sid("infected-shambler-wave-manager"))] = "shambler"
+def sid(name):
+    value = 14695981039346656037
+    for byte in name.encode("ascii"):
+        value = ((value ^ byte) * 1099511628211) & ((1 << 64) - 1)
+    return str(value)
+
+
+SIDS = {int(sid("infected-" + name)): name for name in ARCHETYPES[:-1]}
+SIDS[int(sid("infected-bloater"))] = "other"
+SIDS[int(sid("infected-shambler-wave-manager"))] = "shambler"
 MOTION_KINDS = ("runner", "stalker", "clicker", "shambler", "bloater", "untyped", "human")
 
 
@@ -347,7 +345,7 @@ def terminal_stages(stages, wounds):
             stage, = candidates
             pair = stage["pair"]
             if (stage["trace"].identity in sources and stage["role"] == 0 and pair
-                    and tuple(sorted(pair.v[:2])) in track_pairs):
+                    and tuple(pair.v[:2]) in track_pairs):
                 matches.add(stage_signature(stage))
         if len(matches) == 1:
             signature, = matches

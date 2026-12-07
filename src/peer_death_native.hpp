@@ -104,7 +104,7 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
                            !victim_roots::NoActor(roles[3])||victim_roots::NoActor(roles[0])||
                            !(roles[0]==mem::Seat(0)||roles[0]==mem::Seat(1)))return false;
                         const auto def=tw_player_dodge_root::CurrentDefinition(live);
-                        return player_dodge::RoleClip(def,0,clips[0])&&player_dodge::RoleClip(def,1,clips[1])&&
+                        return victim_roots::RoleClip(def,0,clips[0])&&victim_roots::RoleClip(def,1,clips[1])&&
                                terminal_tracks::Matches(clips)&&bound();
                     };
                     std::array<std::uint64_t,2> clips{},again{};

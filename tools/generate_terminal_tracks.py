@@ -2,7 +2,6 @@
 import argparse
 from collections import defaultdict
 from hashlib import sha256
-from itertools import combinations
 from pathlib import Path
 import re
 import struct
@@ -15,7 +14,7 @@ def paired_tracks(path):
     if sha256(data).hexdigest() != DICTIONARY:
         raise ValueError("Unexpected retail symbol dictionary")
     count, = struct.unpack_from("<Q", data)
-    groups = defaultdict(set)
+    groups = defaultdict(dict)
     for symbol, offset in struct.iter_unpack("<QQ", memoryview(data)[8:8 + count * 16]):
         end = data.find(b"\0", offset, offset + 4096)
         name = data[offset:end] if end >= 0 else b""
@@ -23,8 +22,15 @@ def paired_tracks(path):
             continue
         match = re.fullmatch(rb"([a-z0-9-]+)--([a-z0-9-]+)", name)
         if match:
-            groups[match[1]].add(symbol)
-    return sorted(pair for roles in groups.values() for pair in combinations(sorted(roles), 2))
+            groups[match[1]][match[2]] = symbol
+    pairs = set()
+    for stem, roles in groups.items():
+        # Only the authored initiator prefix determines which symbol occupies slot zero.
+        initiators = [role for role in roles if stem.startswith(role + b"-")]
+        if len(initiators) == 1:
+            attacker, = initiators
+            pairs.update((roles[attacker], symbol) for role, symbol in roles.items() if role != attacker)
+    return sorted(pairs)
 
 
 if __name__ == "__main__":

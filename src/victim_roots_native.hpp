@@ -12,6 +12,10 @@
 
 namespace standalone::victim_roots {
 namespace mem=native_join::native;
+inline bool RoleClip(std::uintptr_t def,unsigned role,std::uint64_t& clip){
+    std::uintptr_t track{};
+    return def&&role<2&&mem::Read(def+0x68+role*8,track)&&track&&mem::Read(track+0x20,clip)&&clip;
+}
 namespace melee=r97_melee;
 using Pin=encounter_start_pin::Target;
 inline constexpr std::array Pins{

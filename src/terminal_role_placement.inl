@@ -27,7 +27,7 @@ struct TerminalPlayback {
     unsigned retired{};
     std::optional<Received> ending;
     Id deadline{};
-    std::array<std::optional<Id>,2> finalFrame{};
+    FinalRoleDraws finalDraws;
 };
 inline TerminalPlayback terminal;
 inline bool TerminalCurrent(const TerminalDraw& d,unsigned i,Id at){
@@ -113,7 +113,7 @@ inline unsigned NativeTerminal(const clips::Script& game,const nr_enemy::Link& l
         if(terminal.retired&(1u<<i))continue;
         const auto& actor=i?p.defender:p.attacker;
         const auto body=i?p.defenderBody:p.attackerBody;
-        if(terminal.finalFrame[i]&&frame>*terminal.finalFrame[i]){ReleaseTerminalRole(i,f.sequence,true);continue;}
+        if(terminal.finalDraws.Passed(i,frame)){ReleaseTerminalRole(i,f.sequence,true);continue;}
         if(!actor.Matches(body)){ReleaseTerminalRole(i,f.sequence,false);continue;}
         const auto live=pd::StageController(actor,body);
         if(!live){d.world[i].reset();continue;}
@@ -132,7 +132,7 @@ inline unsigned NativeTerminal(const clips::Script& game,const nr_enemy::Link& l
             terminal.shown.Observe(i,now,s.clips[i],*phase,shown);
             if(pair_alignment::SamePlayerPose(shown,expected,.09f,.99144486f))verified|=1u<<i;
         }
-        if(*phase>=1.f&&!terminal.finalFrame[i])terminal.finalFrame[i]=frame;
+        terminal.finalDraws.Observe(i,frame,*phase);
     }
     if(terminal.retired==3u){terminalDraw.store({});terminal.ending.reset();}
     else terminalDraw.store(std::make_shared<const TerminalDraw>(d));
