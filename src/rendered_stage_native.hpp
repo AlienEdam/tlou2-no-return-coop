@@ -335,9 +335,12 @@ inline void PlaceTerminalEnemy(mem::Handle job,Id now){
     if(!mem::Read(layout.instance+0x40,original)||!animation::ValidRoot(original)||!player_math::RigidRoot(original,before))return;
     const auto basis=pair_alignment::FromNative(before.position,before.rotation);
     const auto& wanted=*d->world[1];
-    if(pair_alignment::SamePlayerPose(basis,wanted)||!victim_root::Rebase(original,basis,wanted,corrected)||!current())return;
+    if(pair_alignment::SamePlayerPose(basis,wanted)){if(current())d->rigs->Record(1,basis);return;}
+    if(!victim_root::Rebase(original,basis,wanted,corrected)||!current())return;
     const victim_root::Buffers buffers{layout.instance,layout.worldMask,layout.rig.count,layout.rig.core};
-    if(victim_root::Replace(buffers,original,corrected,ea::worldJoint)&&current())return;
+    if(victim_root::Replace(buffers,original,corrected,ea::worldJoint)&&current()){
+        d->rigs->Record(1,wanted);return;
+    }
     if(same())victim_root::Replace(buffers,corrected,original,ea::worldJoint);
 }
 inline void AfterJob(void* data){
@@ -389,7 +392,10 @@ inline void PlaceGrabPartnerRig(std::uintptr_t actor,Id now){
     }
     const auto basis=pair_alignment::FromNative(before.position,before.rotation);
     const auto& desired=signedRole?*terminal->world[0]:authored?*grab->grabbedPlayerRig:returned->pose;
-    if(pair_alignment::SamePlayerPose(basis,desired)){++by::grabRigMatched;return;}
+    if(pair_alignment::SamePlayerPose(basis,desired)){
+        if(signedRole&&current())terminal->rigs->Record(0,basis);
+        ++by::grabRigMatched;return;
+    }
     const auto sameLayout=[&]{
         anim::Layout check{};
         return anim::publishedBinding.load()==seats&&anim::PrivateRig(*seats,local,actor,GetTickCount64(),check)&&check==layout;
@@ -400,6 +406,7 @@ inline void PlaceGrabPartnerRig(std::uintptr_t actor,Id now){
     const victim_root::Buffers buffers{layout.instance,layout.worldMask,layout.rig.total,layout.rig.core};
     const auto solve=reinterpret_cast<victim_root::GetJoint>(mem::game+retail::worldJoint);
     if(victim_root::Replace<anim::MaxBones>(buffers,original,corrected,solve)&&current()){
+        if(signedRole)terminal->rigs->Record(0,desired);
         ++by::grabRigCorrected;return;
     }
     // An overlapping stage may retire during a joint evaluation. Restore only

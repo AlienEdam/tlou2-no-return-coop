@@ -111,6 +111,7 @@ public:
                 if(same && !observed.rescueStruggle && now-p.began<4000){result.wait=true;return result;}
                 result.endedMove=p.action.move;
                 result.limit=same && !observed.rescueStruggle;
+                if(p.terminal&&result.limit){p.released=true;result.victimReleased=true;return result;}
                 p={};
             }
             if(!vacant&&!p.subject.id)vacant=&p;
