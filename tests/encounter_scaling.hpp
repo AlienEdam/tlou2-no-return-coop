@@ -24,10 +24,11 @@ inline void Units(){
     Check(es::SameDoor({0,0,0},{4,1.5f,0})&&!es::SameDoor({0,0,0},{4,0,.1f})&&
           !es::SameDoor({0,0,0},{0,1.51f,0})&&!es::SameDoor({NAN,0,0},{}),"authored doorway bounds");
     ws::Transform marker{{12,1,4,1},{0,0,0,1}},copy{};
-    ws::Placement far{},same{};far.impose=far.authoredOnly=same.impose=same.authoredOnly=true;
-    far.point={20,1,4};same.point={12,1,4};
-    Check(far.Select(&marker,marker,copy)==&marker&&!far.applied&&far.point==same.point&&
-          same.Select(&marker,marker,copy)==&copy&&same.applied,"host placement accepts only the selected map marker");
+    ws::Placement displaced{},matching{};
+    displaced.impose=displaced.authoredOnly=matching.impose=matching.authoredOnly=true;
+    displaced.point={20,1,4};matching.point={12,1,4};
+    Check(displaced.Select(&marker,marker,copy)==&marker&&!displaced.applied&&displaced.point==matching.point&&
+          matching.Select(&marker,marker,copy)==&copy&&matching.applied,"host placement accepts only the selected map marker");
     const ws::Scope room{11,12,3,1};
     const Id recipe=ws::Templates.front();
     auto claims=std::make_unique<ws::Ledger>(),receiver=std::make_unique<ws::Ledger>();
