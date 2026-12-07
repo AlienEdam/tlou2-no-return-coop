@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <string>
 #include "../src/player_dodge_callback.hpp"
+#include "../src/retail_pins.hpp"
 #include "../src/coop_revive_ring_pins.hpp"
 #include "../src/coop_revive_play_pins.hpp"
 #include "../src/coop_revive_interact_pins.hpp"
@@ -246,6 +247,10 @@ int wmain(int argc,wchar_t** argv) {
     if(!image)return 3;
     const auto base=reinterpret_cast<std::uintptr_t>(MapViewOfFile(image,FILE_MAP_READ,0,0,0));
     if(!base)return 4;
+    if(!standalone::retail::WorldResourcesVerified(base))return 146;
+    for(const auto& pin:standalone::retail::worldResourcePins)
+        if(!RejectAltered(base,pin.rva,&standalone::retail::WorldResourcesVerified))return 146;
+    std::puts("PASS r293 archived pickup, retirement and container bindings reject altered retail code");
     namespace ring=standalone::coop_revive_ring::retail;
     if(!ring::Verify(base))return 255;
     for(const auto& p:ring::Pins)

@@ -7,12 +7,15 @@ P1 (host) runs the No Return encounter: spawns, enemy AI, waves, credit and the 
 | Event | Decided on | Other PC |
 |---|---|---|
 | Spawn, identity, wave credit | host | creates the matching copy |
+| World resource | host orders claims for each encounter occurrence | the winner runs the stock pickup once. The other seat retires its matching world object. A late peer replays completed takes and opened containers. |
 | Chase movement | host | feeds host positions into the game's navigation step |
 | Enemy attack on a player (windup, strike, contact, dodge window) | that player's PC | starts the same native move with the owner's input frames |
 | A player's own move (swing, dodge, finisher) and its target | that player's PC | plays it against the same enemy and never re-chooses the target |
 | Enemy mark and spoken warning | the marking player chooses a recording using the partner's last signed position and facing | resolves the same enemy occurrence and plays the signed recording on the marking character |
 | A player's hit on an enemy | attacker's PC | host applies health once and ignores its copy's own hit |
 | Death | whoever lands the kill, held while a paired move still plays | plays the death |
+
+The shared key for an authored pickup uses its level, spawner, authored position and occurrence. Local inventory and character can change what occupies that slot. A loose drop uses its initial world position and stock item symbol. Each seat keeps its own process handles. The host keeps a guest grant reserved until stock succeeds or the guest reports a refusal. The guest can replay a completed encounter history without replaying inventory awards.
 
 Never move the local, physical player from remote data, and never take an enemy out of the local player's own fight.
 

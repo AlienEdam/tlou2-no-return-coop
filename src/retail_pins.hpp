@@ -4,6 +4,33 @@
 #include <cstdint>
 namespace standalone::retail {
 inline constexpr char gameHash[]="5bab2dccf313b1b89f41957aab679a618be8a135e65cff9bfd40ce0069ec8d31";
+inline constexpr pin_match::Pin worldResourcePins[]{
+    {"world pickup process setup",0x884c60,0x30,0x01b11c445baeda46ULL},
+    {"script pickup process setup",0x87ab80,0x30,0x2a06f52bb3649082ULL},
+    {"world pickup owns its interaction controller",0x88595f,0x3b,0x6419bf6dff36ef05ULL},
+    {"script pickup owns the same interaction controller",0x87ad0e,0x41,0x7df7212c4b8130aaULL},
+    {"openable setup clears opened and child-picked flags",0x88e2e0,0x70,0xc5ffa28784fa2ae9ULL},
+    {"process to its authored spawner",0x304890,8,0x0a2c9e43d02d9145ULL},
+    {"get-spawner-name reads its definition symbol",0xd49655,0x26,0xd6930d48d6892c0ULL},
+    {"get-spawner-level reads its level symbol",0xd48d4c,0x1a,0xb04de5a52b3a9325ULL},
+    {"get-spawner-position takes the first vector of the resolved frame",0xd497fa,0x15,0x8ea6c39a72643c84ULL},
+    {"spawner frame starts with the authored local transform before parenting",0x1bc39b7,0xf,0xdef38ee74cb0f507ULL},
+    {"initial world transform of a loose resource",0x133db30,0x112,0xa7fb8a0de78cd044ULL},
+    {"stock pickup resolves get-item-id",0x880410,0x11b,0x332271ea25449a72ULL},
+    {"stock native pickup item symbol",0x8849c0,0xe,0x76a53ec76d28e16aULL},
+    {"pickup completion and synchronous argument use",0x881adf,0x38,0x6fb45dba74a5c704ULL},
+    {"stock pickup interaction tail has no borrowed mode consumer",0x1bbad30,3,0x69bc481c23de2d4dULL},
+    {"pickup mode symbol",0x880add,0x12,0x5a060df5ee11e351ULL},
+    {"pickup mode flags",0x880e16,0x27,0x34fabfd0bc241569ULL},
+    {"openable reads its prior opened state and optional actor",0x88eeb0,0x94,0x0b61fb4bd9e77989ULL},
+    {"openable persists its selected contents and opened state",0x88f419,0x32,0x7f3b42f80896ec2cULL},
+    {"stock actor-free open from a closed object",0x5e51b3,0x46,0xefc8860643799df1ULL},
+    {"stock restore uses the open action with an empty actor",0x88def2,0x37,0x5c75ec2327f01643ULL}
+};
+inline bool WorldResourcesVerified(std::uintptr_t base){
+    for(const auto& pin:worldResourcePins)if(!pin_match::Matches(base,pin))return false;
+    return true;
+}
 inline constexpr std::uintptr_t meleePollCall=0xece12c,meleePoll=0xece150,meleeComboCall=0xece261,
     meleeCommandRead=0x1d9d2e0,meleeQueueCall=0xece2c8,meleeEnqueue=0xec1ef0,meleeClearOne=0xe71fd0;
 inline constexpr pin_match::Pin grappleInputPins[]{

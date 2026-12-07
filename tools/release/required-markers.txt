@@ -363,3 +363,6 @@ PASS r289 archived episode 149 entry geometry and seven stalker motion transitio
 PASS r287 standing clicker grab roots, clip-relative travel, physical ownership and stale release guards
 PASS r287 archived clicker grab role placements on both observers
 PASS r287 archived clicker handbacks from the two displayed roles
+PASS r293 shared resource identity, host arbitration, replay, one-sided spawns and late joins
+PASS r293 both stock collectors, observer-only retirement and actor-free container opening
+PASS r293 archived pickup, retirement and container bindings reject altered retail code

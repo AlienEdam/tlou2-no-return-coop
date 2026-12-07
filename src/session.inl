@@ -31,6 +31,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
     freeze::Thread(freeze::Role::Network);
     NetCounters counters;
     encounter_scaling::Channel scaling;
+    std::uint64_t lastResourceSend{};
     FrameCost frameCost;
     entry_wait::Controller entryBarrier;
     auto reader=std::make_unique<BoardReader>();
@@ -96,6 +97,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
             received.reset();activeRules.store({});offer.reset();offerKey={};offerAt=offerId=receivedId=0;
             seenStart=hooks.posted.count.load();hooks.latch.Cancel();actors::encounterStart=0;
             session=std::make_unique<Session>(role,RandomBoot());
+            session->AdvertiseSharedResources(world_resources::native::image!=0);
             if(view.paired&&peer.Configure(view.peerIp,view.peerBridgePort,role)) {
                 signer.emplace(view.key);enemies::Pair(view.key);guest_combat::channel.Pair(view.key);host_wounds::channel.Pair(view.key);
             }
@@ -108,6 +110,18 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
         udp.Ingress(admitted?&peer:nullptr);
         if(!session){Sleep(20);continue;}
         const auto run=ReadRun();
+        {
+            nj::Place place;nj::Scene scene;
+            {std::lock_guard lock(nj::shared.mutex);place=nj::shared.local.place;scene=nj::shared.local.scene;}
+            const bool host=role==Role::Host;
+            const auto room=run.live&&scene==nj::Scene::Encounter?
+                world_resources::Room{run.settings.seed,place.node,place.sub,place.start}:world_resources::Room{};
+            const world_resources::Pair boots{host?session->Boot():session->PeerBoot(),host?session->PeerBoot():session->Boot()};
+            const bool matching=admitted&&session->PeerPresent(now)&&!session->SameRole()&&
+                session->Following()&&place.start==session->CurrentSeq();
+            world_resources::Link(room,boots,host,session->SupportsSharedResources(),matching,
+                                  scene==nj::Scene::Hub||scene==nj::Scene::Menu);
+        }
         auto inspect=[&]{return reader->Inspect(run);};
         auto fresh=[&]{return cache.Update(now,run.live,run.key,true,inspect);};
         cache.Update(now,run.live,run.key,false,inspect);
@@ -142,11 +156,13 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
             Progress progress{seq,seq!=0&&nj::network.LocalScene()==nj::Scene::Encounter,0};
             enemies::Link(*session,now,run.live);guest_combat::Link(now);
             auto extra=[&](std::span<const std::uint8_t> wire,const sockaddr_in& from){
+                if(world_resources::Receive(*signer,wire))return true;
                 return scaling.Receive(*signer,wire,now)||guest_combat::channel.Receive(wire,now)||host_wounds::channel.Receive(wire,now)||enemies::Receive(wire,from,peer,now);
             };
             Pump(udp,*signer,peer,*session,role==Role::Join?&hooks.latch:nullptr,counters,now,run.live,cache.Now(),fresh,send,progress,offer.get(),rules,&enemies::book,nullptr,extra);
             enemies::Link(*session,now,run.live);guest_combat::Link(now);
             linkScaling();scaling.SendDue(*signer,now,send);
+            world_resources::SendDue(*signer,now,lastResourceSend,send);
             enemies::Send(now,send);guest_combat::channel.Flush(now,send);host_wounds::channel.Flush(now,send);
             if(role==Role::Join)activeRules.store(session->RulesCurrent()?received:nullptr);
             actors::encounterStart=session->CurrentSeq();

@@ -1,5 +1,6 @@
 #pragma once
 #include "player_throw_native.hpp"
+#include "world_resources_native.hpp"
 
 namespace standalone::player_throw_mine {
 namespace t=player_throw_native;
