@@ -51,6 +51,7 @@
 #include "assault_waves.hpp"
 #include "assault_clock_native.hpp"
 #include "assault_director_script.hpp"
+#include "encounter_buddy.hpp"
 #include "peer_death_native.hpp"
 #include "awareness_script.hpp"
 #include "enemy_shots_native.hpp"
@@ -800,11 +801,21 @@ std::uint64_t* __fastcall HudEvent(std::uint64_t* out,std::uint64_t count,const 
 }
 std::uint64_t* __fastcall Broadcast(std::uint64_t* out,std::uint64_t count,const std::uint64_t* argv,void* context) {
     const auto caller=reinterpret_cast<std::uintptr_t>(_ReturnAddress())-gameBase;
-    if(out&&context&&callbacksReady&&caller==VmCallSite&&count>=1&&argv&&!nj::practiceProfile){
+    if(out&&context&&callbacksReady&&caller==VmCallSite&&count>=1&&argv){
         const auto error=GetLastError();std::uint64_t symbol{};
         if(Read(reinterpret_cast<std::uintptr_t>(argv),symbol)){
-            ObserveOutcome(encounter_outcome::Message(symbol),symbol);
-            if(count==1)RecordAssault(assault_waves::Broadcast(symbol));
+            if(count==1&&symbol==encounter_buddy::Ready){
+                const auto place=actors::CurrentPlace(nj::Scene::Encounter);
+                const bool suppress=encounter_buddy::MarkReady(place.node);
+                SetLastError(error);
+                return encounter_buddy::ForwardReady(argv,suppress,[&](unsigned n,const std::uint64_t* args){
+                    return originalBroadcast.load()(out,n,args,context);
+                });
+            }
+            if(!nj::practiceProfile){
+                ObserveOutcome(encounter_outcome::Message(symbol),symbol);
+                if(count==1)RecordAssault(assault_waves::Broadcast(symbol));
+            }
         }
         SetLastError(error);
     }
@@ -917,6 +928,10 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     practice::matchesRoom=&PracticeMatches;
     gameBase=base;
     nj::native::game=gameBase;
+    // The DC00 global definition lookup used by the VM is already pinned for melee.
+    const auto& definition=r24_enemy_leaves::Pins[9];
+    if(RangePinned({definition.rva,definition.length,definition.fingerprint,definition.name}))
+        encounter_buddy::definition=reinterpret_cast<encounter_buddy::Definition>(base+definition.rva);
     enemy_ping_game::available=VerifyEnemyMarking(base);
     failed_board::supported=VerifyFailedBoard(base);
     if(!VerifyRevive(base))return start_report::Refused(__LINE__);

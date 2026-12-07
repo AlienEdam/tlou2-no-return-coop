@@ -140,9 +140,11 @@ class Vm:
             elif op in (27,28): r[d] = self.call(r[a], list(r[49:49+b]))
             elif op == 45 or op == 46 and r[a] or op == 47 and not r[a]: pc = d+(b<<8)
             elif op in (46,47): pass
+            elif op == 48: r[d] = not r[a]
             elif op == 59: r[d] = r[a]+b
             elif op == 60: r[d] = r[a]-b
             elif op == 67: r[d] = r[a]
+            elif op == 93: assert r[d] in self.memory
             else: raise AssertionError(("unhandled opcode", op, pc-1))
         raise AssertionError("VM action did not return")
 

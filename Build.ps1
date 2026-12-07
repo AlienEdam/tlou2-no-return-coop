@@ -303,6 +303,13 @@ try {
         & "$out\standalone-retail-map.exe" $RetailExecutable "$out\ordinary-map.json" --ordinary
         if($LASTEXITCODE){throw "Ordinary profile image check failed at stage $LASTEXITCODE"}
     }
+    if($env:NR_BUDDY_MODULES){
+        $buddyReplay=Join-Path $env:TEMP 'encounter-buddy-replay'
+        & "$out\standalone-tests.exe" encounter-buddy $env:NR_BUDDY_MODULES $buddyReplay
+        if($LASTEXITCODE){throw 'Encounter buddy retail transaction failed'}
+        & $Python -B "$root\tools\test_encounter_buddy.py" $env:NR_BUDDY_MODULES $buddyReplay
+        if($LASTEXITCODE){throw 'Encounter buddy retail script replay failed'}
+    }
     if($env:NR_ENCOUNTER_MODULES){
         & "$out\standalone-tests.exe" encounter-scaling-scripts $env:NR_ENCOUNTER_MODULES "$out\encounter-scripts"
         if($LASTEXITCODE){throw 'Encounter scaling retail scripts failed'}

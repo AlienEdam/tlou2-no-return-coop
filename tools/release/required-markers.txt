@@ -350,3 +350,5 @@ PASS r285 listener-relative mark boundaries, stock speaker ownership and one sig
 PASS r283 both helper seats, signed three-role phases, held input, retry, stale grab, interruption and single outcome
 PASS r283 physical melee queue replay by value and exact stock predicate, cast and clip at commit
 PASS r283 archived retail mapped melee, required fit predicates and six open and wall rescue definitions
+PASS r284 encounter buddy selection, verified Holdout transaction, fallback and reload
+PASS r284 five retail ready events, empty Holdout countdown, reinforcements, victory and failure

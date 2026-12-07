@@ -1027,12 +1027,14 @@ void TestInfectedClipBanks();
 #include "encounter_scaling.hpp"
 #include "hunted_settings.hpp"
 #include "hunted_births.hpp"
+#include "encounter_buddy.hpp"
 int main(int argc,char** argv){
     ArchivedArchetypes();
     try {
         if(argc==4&&std::string_view(argv[1])=="release-version")return release_version_tests::Run(argv[2],argv[3]);
         if(argc==4&&std::string_view(argv[1])=="scaled-assault"){encounter_scaling_tests::Endpoint(std::string_view(argv[2])=="guest",std::stoul(argv[3]));return 0;}
         if(argc==4&&std::string_view(argv[1])=="hunted-births"){hunted_birth_tests::Replay(argv[2],argv[3]);return 0;}
+        if(argc==4&&std::string_view(argv[1])=="encounter-buddy"){buddy_tests::Run(argv[2],argv[3]);return 0;}
         if(argc==4&&std::string_view(argv[1])=="encounter-scaling-scripts"){encounter_scaling_tests::Scripts(argv[2],argv[3]);return 0;}
         if(argc==4&&std::string_view(argv[1])=="r224-order-replay")return r224_tests::Archive(argv[2],argv[3]);
         if(argc==2&&std::string_view(argv[1])=="paired-body-placement"){r197_tests::Run();return 0;}
