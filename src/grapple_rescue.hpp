@@ -87,13 +87,18 @@ inline unsigned Lane(Step s){
     return s==Step::Phase||s==Step::Released?3:2;
 }
 inline constexpr Id PressLife=350,OfferLife=180;
-inline bool Facing(const Pose& helper,const Pose& enemy){
-    if(!bystander::ValidPose(helper)||!bystander::ValidPose(enemy))return false;
+enum class Reach { Unmeasured, Behind, Distant, Approach, Contact };
+inline Reach MeasureReach(const Pose& helper,const Pose& enemy){
+    if(!bystander::ValidPose(helper)||!bystander::ValidPose(enemy))return Reach::Unmeasured;
     const auto& a=helper.position;const auto& b=enemy.position;
     const float dx=b[0]-a[0],dy=b[1]-a[1],dz=b[2]-a[2];
     const float distance=std::hypot(dx,dz);
     const auto forward=player_math::Rotate(helper.rotation,{0,0,1,0});
-    return distance>.001f&&std::hypot(distance,dy)<=1.6f&&dx*forward[0]+dz*forward[2]>0.f;
+    if(distance<=.001f||dx*forward[0]+dz*forward[2]<=0.f)return Reach::Behind;
+    if(std::hypot(distance,dy)<1.6f)return Reach::Contact; // All six retail entry predicates.
+    // Twelve Weeks' walking lock-on distance and height bound the input reservation.
+    if(distance<=2.6f&&std::abs(dy)<=1.2f)return Reach::Approach;
+    return Reach::Distant;
 }
 struct HelperChoice {
     Attempt current{};
@@ -125,9 +130,11 @@ struct HelperChoice {
 struct OwnerChoice {
     Attempt last{};
     Step result{Step::Ordinary};
-    template<class Start> Step Decide(const Attempt& id,const Grab& live,bool fresh,bool cancel,Start start){
+    template<class Start> Step Decide(const Attempt& id,const Grab& live,bool fresh,bool cancel,Start start,
+                                      bool waitingForContact=false){
         if(!id.press||id.press<=last.press)return id==last?result:Step::Ordinary;
         if(result==Step::Started)return Step::Ordinary;
+        if(!cancel&&fresh&&live&&id.grab==live&&waitingForContact)return Step::Request;
         last=id;result=Step::Ordinary;
         if(!cancel&&fresh&&live&&id.grab==live&&start())result=Step::Started;
         return result;

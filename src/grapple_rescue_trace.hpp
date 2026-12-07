@@ -14,6 +14,7 @@ struct TraceRow {
     std::array<unsigned,3> generations{};
     RescueDraws draws{};
     bool measured{};
+    const char* reason{};
 };
 class Journal {
     std::mutex mutex_;
@@ -21,10 +22,11 @@ class Journal {
     Id count_{};
 public:
     void Note(const char* event,Id scope,const Attempt& id,Id value=0,
-              std::array<Id,3> actors={},std::array<unsigned,3> gens={},const RescueDraws* draws=nullptr){
+              std::array<Id,3> actors={},std::array<unsigned,3> gens={},const RescueDraws* draws=nullptr,
+              const char* reason=nullptr){
         std::lock_guard lock(mutex_);
         rows_[count_++%rows_.size()]={melee_trace::Now(),ordinary_transition::Frame(),scope,id,event,value,actors,gens,
-                                      draws?*draws:RescueDraws{},draws!=nullptr};
+                                      draws?*draws:RescueDraws{},draws!=nullptr,reason};
     }
     std::string Json(){
         std::ostringstream s;std::lock_guard lock(mutex_);s<<"{\"total\":"<<count_<<",\"events\":[";
@@ -35,6 +37,7 @@ public:
                 <<",\"scope\":"<<r.scope<<",\"victimHost\":"<<g.victimHost<<",\"grab\":"<<g.token<<",\"press\":"<<r.id.press
                 <<",\"target\":["<<g.target.spawner<<','<<g.target.occurrence<<','<<g.target.host<<','<<g.target.guest
                 <<"],\"variant\":\""<<(g.variant==Variant::Wall?"wall":"open")<<"\",\"value\":"<<r.value;
+            if(r.reason)s<<",\"reason\":\""<<r.reason<<'\"';
             if(r.actors[0])s<<",\"actors\":["<<r.actors[0]<<','<<r.actors[1]<<','<<r.actors[2]<<"],\"generations\":["
                            <<r.generations[0]<<','<<r.generations[1]<<','<<r.generations[2]<<']';
             if(r.measured){s<<",\"helperVictimInfected\":[";

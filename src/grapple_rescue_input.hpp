@@ -21,12 +21,15 @@ struct Cast {
     std::array<Id,3> Ids() const{return {actor[0].id,actor[1].id,actor[2].id};}
     std::array<unsigned,3> Gens() const{return {actor[0].handle.generation,actor[1].handle.generation,actor[2].handle.generation};}
 };
-inline bool SoloHelper(const Cast& cast,const victim_roots::Action& action){
-    if(!action.instance)return true;
+inline const char* HelperActionRefusal(const Cast& cast,const victim_roots::Action& action){
+    if(!action.instance)return nullptr;
+    if(!r97_melee::FreeSwingName(action.name))return "helper melee action occupied";
     std::array<mem::Handle,4> roles{};
-    return r97_melee::FreeSwingName(action.name)&&mem::Read(action.instance+0x1108,roles)&&
-        SameActor(roles[0],cast.actor[0].handle)&&std::none_of(roles.begin()+1,roles.end(),
-            [](mem::Handle role){return role.slot||role.generation;});
+    if(!mem::Read(action.instance+0x1108,roles))return "helper swing roles unreadable";
+    if(!SameActor(roles[0],cast.actor[0].handle))return "helper swing performer changed";
+    for(unsigned i=1;i<roles.size();++i)
+        if(roles[i].slot||roles[i].generation)return "helper swing has another participant";
+    return nullptr;
 }
 // The signed victim episode survives stock replacing the struggle loop allocation.
 struct HoldLifetime {
@@ -63,8 +66,14 @@ inline bool PlayersOverlap(mem::Handle physical,mem::Handle partner,Id now){
     return matches(nativeSync.load(),1)||matches(observerSync.load(),0);
 }
 struct Candidate {
-    Id scope{},at{};Grab grab{};Cast cast{};bool inReach{};RescueDraws placement{};bool measured{},occupied{};
-    bool Eligible() const{return inReach&&!occupied;}
+    Id scope{},at{};Grab grab{};Cast cast{};Reach reach{};RescueDraws placement{};bool measured{};
+    const char* helperRefusal{};
+    const char* Refusal() const{
+        if(reach==Reach::Unmeasured)return "helper or infected placement unavailable";
+        if(reach==Reach::Behind)return "infected outside helper facing";
+        if(reach==Reach::Distant)return "infected outside melee acquisition range";
+        return helperRefusal;
+    }
 };
 inline bool SyncDefinition(void* args,const Cast& cast,const Move& move){
     const Id at=reinterpret_cast<Id>(args);Id def{},name{},module{},track{},clip{};
@@ -93,8 +102,10 @@ struct Command {
 inline std::mutex inputLock;
 inline HelperChoice choice;
 inline Command saved;
-inline Id nextPress{},inputScope{},traceUntil{};
+inline Id nextPress{},mappedAt{},inputScope{},traceUntil{};
 inline Attempt tracePress;
+inline Attempt mappedPress;
+inline std::shared_ptr<const Candidate> edgeOffer;
 inline Actor traceHelper;
 inline bool comboDown{},comboKnown{};
 inline unsigned searchBegins{},searchEnds{};
@@ -111,27 +122,42 @@ inline bool SameQueue(Id body,Id queue){
 }
 inline void ResetInput(Id scope){
     std::lock_guard lock(inputLock);inputScope=scope;choice={};saved={};reservedCast={};watching=false;traceUntil=0;
-    tracePress={};traceHelper={};comboDown=comboKnown=false;inputEnabled=false;offered.store({});clearWatch.store({});
+    tracePress={};mappedPress={};edgeOffer.reset();traceHelper={};comboDown=comboKnown=false;inputEnabled=false;offered.store({});clearWatch.store({});
 }
 inline bool __fastcall Combo(Id pad,Id name,bool mode){
     const bool result=stockButton(pad,name,mode);
     if(polling&&mode&&name==Symbol("melee-attack-combo")&&pad==polling->body+0x4cb0){
         melee_trace::ErrorState preserve;polling->tested=true;polling->pressed=result;
-        const auto c=offered.load();const auto now=GetTickCount64();
+        const auto c=offered.load();
         std::lock_guard lock(inputLock);choice.Button(result);
-        if(!result&&comboDown&&tracePress.press)journal.Note("mapped combo released",inputScope,tracePress);
+        if(!result&&comboDown){
+            if(mappedPress.press)journal.Note("mapped combo released",inputScope,mappedPress);
+            edgeOffer.reset();mappedPress={};
+        }
         if(result&&comboKnown&&!comboDown){
-            tracePress={};
-            if(c&&c->scope==inputScope&&c->scope==enemies::scopeVersion.load()&&now>=c->at&&now-c->at<=OfferLife&&
-               c->cast.body[0]==polling->body&&c->cast.Bound(false)){
-                tracePress={c->grab,++nextPress};traceHelper=c->cast.actor[0];watching=true;traceUntil=now+1500;
+            tracePress={};mappedPress={};edgeOffer.reset();
+            if(c&&c->grab&&c->scope==inputScope){
+                edgeOffer=c;mappedPress={c->grab,++nextPress};mappedAt=GetTickCount64();tracePress=mappedPress;
+                traceHelper=c->cast.actor[0];watching=true;traceUntil=mappedAt+1500;
                 searchBegins=searchEnds=0;
-                journal.Note("mapped combo rose",inputScope,tracePress,c->Eligible(),c->cast.Ids(),c->cast.Gens(),c->measured?&c->placement:nullptr);
+                journal.Note("mapped combo rose",inputScope,mappedPress,!c->Refusal(),c->cast.Ids(),c->cast.Gens(),c->measured?&c->placement:nullptr);
             }
         }
         comboDown=result;comboKnown=true;
     }
     return result;
+}
+// The edge and the queue callback can see different offer snapshots.
+inline const char* QueueRefusal(const Candidate* edge,const Candidate* current,Id body,Id now){
+    if(!edge)return "button held before grab offer";
+    if(now<mappedAt||now-mappedAt>PressLife)return "melee press expired before queue";
+    if(mappedAt<edge->at||mappedAt-edge->at>OfferLife)return "grab offer expired at press";
+    if(!current)return "grab offer ended before queue";
+    if(current->scope!=inputScope||current->scope!=enemies::scopeVersion.load())return "encounter changed before queue";
+    if(current->grab!=edge->grab)return "grab changed before queue";
+    if(now<current->at||now-current->at>OfferLife)return "grab offer expired before queue";
+    if(current->cast!=edge->cast||current->cast.body[0]!=body||!current->cast.Bound(false))return "rescue actor binding unavailable or changed";
+    return current->Refusal();
 }
 inline void __fastcall Queue(Id queue,Id sid,const Vector* direction,const Vector* strength,float time,unsigned char merge,unsigned char flag){
     const auto error=GetLastError();
@@ -140,21 +166,31 @@ inline void __fastcall Queue(Id queue,Id sid,const Vector* direction,const Vecto
     const auto c=offered.load();const auto now=GetTickCount64();
     {std::lock_guard lock(inputLock);
      if(choice.down){SetLastError(error);return;}
-     if(c&&c->scope==inputScope&&c->scope==enemies::scopeVersion.load()&&now>=c->at&&now-c->at<=OfferLife&&
-        c->cast.body[0]==polling->body&&c->cast.Bound(false)&&tracePress.press&&tracePress.grab==c->grab){
-         const Attempt observed=tracePress;
-         journal.Note("mapped press before queue",inputScope,observed,sid,c->cast.Ids(),c->cast.Gens());
+     if(edgeOffer||c){
+         const auto& sample=*(edgeOffer?edgeOffer:c);
+         const Attempt observed=mappedPress.press?mappedPress:Attempt{sample.grab,++nextPress};
+         journal.Note("mapped press before queue",inputScope,observed,sid,sample.cast.Ids(),sample.cast.Gens());
+         const char* reason=QueueRefusal(edgeOffer.get(),c.get(),polling->body,now);
          Vector d{},s{};
-         if(c->Eligible()&&mem::Read(reinterpret_cast<Id>(direction),d)&&mem::Read(reinterpret_cast<Id>(strength),s)&&
-            choice.Reserve(c->grab,observed.press,now)){
+         if(!reason&&choice.current.grab==observed.grab&&(choice.deferred||choice.state==Step::Started)){
+             // A follow-up tap on the same grab must not start a swing underneath the reserved command.
+             choice.down=true;
+             journal.Note("press covered by existing rescue",inputScope,observed,choice.current.press);
+             SetLastError(error);return;
+         }
+         if(!reason&&(!mem::Read(reinterpret_cast<Id>(direction),d)||!mem::Read(reinterpret_cast<Id>(strength),s)))
+             reason="original melee command unreadable";
+         if(!reason&&!choice.Reserve(c->grab,observed.press,mappedAt))reason="another rescue owns the melee command";
+         if(!reason){
              saved={c->cast.actor[0],polling->body,queue,inputScope,d,s,time,merge,flag};reservedCast=c->cast;
-             channel.Publish(inputScope,now,choice.current,Step::Request);
+             channel.Publish(inputScope,mappedAt,choice.current,Step::Request);
              journal.Note("original queue entry reserved",inputScope,choice.current);
              SetLastError(error);return;
          }
          choice.down=true;
-         journal.Note("ordinary queue pass-through",inputScope,observed,
-             (!c->inReach?1u:0u)|(c->occupied?2u:0u));
+         const auto& latest=c?*c:sample;
+         const unsigned mask=(latest.reach!=Reach::Contact?1u:0u)|(latest.helperRefusal?2u:0u);
+         journal.Note("ordinary queue pass-through",inputScope,observed,mask,latest.cast.Ids(),latest.cast.Gens(),nullptr,reason);
      }}
     pass();
 }
@@ -175,7 +211,7 @@ inline void __fastcall PollInput(Id queue,Id body){
          searchBegins=searchEnds=0;
      }}
     if(replay.queue){
-        journal.Note("original queue entry restored",replay.scope,attempt);
+        journal.Note("original queue entry restored",replay.scope,attempt,0,{}, {},nullptr,"grab owner authorized ordinary melee");
         stockEnqueue(queue,Symbol("melee-attack"),&replay.direction,&replay.strength,QueueTime(body,replay.time),replay.merge,replay.flag);
     }
     PollFrame frame{queue,body};auto* prior=polling;polling=&frame;

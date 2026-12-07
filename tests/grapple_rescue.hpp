@@ -1,5 +1,6 @@
 #pragma once
 #include "../src/grapple_rescue_input.hpp"
+#include "grapple_rescue_press.hpp"
 #include <fstream>
 
 namespace grapple_rescue_tests {
@@ -130,10 +131,12 @@ inline void Physical(f::State& s){
     const auto swingAt=reinterpret_cast<Id>(swing.data());
     f::Store(swingAt+0x1108,s.host.Seat());
     standalone::victim_roots::Action solo{swingAt,standalone::r97_melee::FreePlayerSwings.front()};
-    Check(g::SoloHelper(c,solo),"a verified targetless helper swing may yield to a fresh press");
+    Check(!g::HelperActionRefusal(c,solo),"a verified targetless helper swing may yield to a fresh press");
     f::Store(swingAt+0x1108+sizeof(g::mem::Handle),s.npc.Target());
-    Check(!g::SoloHelper(c,solo),"a helper fighting another actor keeps the physical fight");
-    const auto offer=[&](bool facing){g::offered.store(std::make_shared<const g::Candidate>(g::Candidate{scope,GetTickCount64(),grab,c,facing}));};
+    Check(std::string_view(g::HelperActionRefusal(c,solo))=="helper swing has another participant",
+        "a helper fighting another actor keeps the physical fight");
+    const auto offer=[&](bool facing){g::offered.store(std::make_shared<const g::Candidate>(
+        g::Candidate{scope,GetTickCount64(),grab,c,facing?g::Reach::Contact:g::Reach::Distant}));};
     const auto tick=[&](bool down){pressed=down;g::PollInput(queue,s.host.address);};
     Check(g::SameQueue(s.host.address,queue)&&c.Bound(false),"bind controller and canonical handles with distinct physical aliases");
     g::inputEnabled=true;insertions=0;insertOnPoll=false;tick(false);tick(true);
@@ -166,6 +169,19 @@ inline void Physical(f::State& s){
     track[4]=grab.Stock().intro;def[0x80/8]=reinterpret_cast<Id>(list.data());list={1,reinterpret_cast<Id>(&fn)};
     Check(!g::Selected(scan,&selected),"naming a stock rescue cannot bypass the predicate");
     scan.passedPredicate=fn;Check(g::Selected(scan,&selected),"actual selected entry, predicate, track and roles authorize commit");
+    g::Cast victimCast=c;
+    std::swap(victimCast.body[0],victimCast.body[1]);std::swap(victimCast.actor[0],victimCast.actor[1]);
+    const auto stockFit=[&](const g::Attempt& tap){
+        g::Selection decision=scan;
+        decision.attempt=tap;decision.binding=&victimCast;
+        decision.current=[](const void* ptr){return static_cast<const g::Cast*>(ptr)->Bound(true);};
+        decision.handles={victimCast.actor[0].handle,victimCast.actor[1].handle,victimCast.actor[2].handle};
+        Result stockResult{selected.def,{decision.handles[0],decision.handles[2],{}, {}}};
+        def[0]=tap.grab.Stock().entry;track[4]=tap.grab.Stock().intro;
+        return g::Selected(decision,&stockResult);
+    };
+    grapple_rescue_press_tests::Replay(scope,c,tick,insertions,stockFit);
+    def[0]=grab.Stock().entry;track[4]=grab.Stock().intro;
     fit=false;Check(!g::Selected(scan,&selected),"late escape or death fails the final live guard");
     fit=true;track[4]=grab.Stock().clips[0];Check(!g::Selected(scan,&selected),"wrong entry animation fails closed");
     track[4]=grab.Stock().intro;selected.actors[1]=s.partner.Target();
@@ -261,7 +277,7 @@ inline void HoldAndSelection(){
         "a definitive refusal after entering a constructor cannot try a second one");
     g::Pose helper{{-398.376f,14.9515f,-163.606f,1.f},{0,-.119083f,0,.992884f}};
     g::Pose enemy{{-398.727f,14.9515f,-162.924f,1.f},{0,.990043f,0,.140765f}};
-    Check(g::Facing(helper,enemy),"PC1 press 14 faces the displayed runner within one metre");
+    Check(g::MeasureReach(helper,enemy)==g::Reach::Contact,"PC1 press 14 faces the displayed runner within one metre");
 }
 inline void Run(){
     Capability();
@@ -269,8 +285,9 @@ inline void Run(){
     for(bool host:{false,true})for(auto v:{g::Variant::Open,g::Variant::Wall})for(auto f:{g::Family::Blade,g::Family::Fists})Exchange(host,v,f);
     std::cout<<"PASS r302 signed hold continuity, displayed reach, stale release and negotiated stock families on both seats\n";
     for(bool host:{false,true})for(auto v:{g::Variant::Open,g::Variant::Wall})Exchange(host,v);
-    g::Pose h{},e{};e.position[2]=1.59f;Check(g::Facing(h,e),"helper faces enemy within reach");
-    e.position[2]=1.61f;Check(!g::Facing(h,e),"enemy outside reach");e.position[2]=-1;Check(!g::Facing(h,e),"infected behind helper");
+    g::Pose h{},e{};e.position[2]=1.59f;Check(g::MeasureReach(h,e)==g::Reach::Contact,"helper faces enemy within reach");
+    e.position[2]=1.61f;Check(g::MeasureReach(h,e)==g::Reach::Approach,"enemy outside stock contact range");
+    e.position[2]=-1;Check(g::MeasureReach(h,e)==g::Reach::Behind,"infected behind helper");
     std::cout<<"PASS r283 both helper seats, signed three-role phases, held input, retry, stale grab, interruption and single outcome\n";
     f::NativeBoundary(&Physical);
     std::cout<<"PASS r283 physical melee queue replay by value and exact stock predicate, cast and clip at commit\n";
