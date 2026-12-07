@@ -6,11 +6,40 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import struct
 from zipfile import ZipFile, ZIP_DEFLATED
 
 
 def digest(data):
     return sha256(data).hexdigest()
+
+
+def imported_dlls(image):
+    """Read the import directory of the linked 64-bit plugin."""
+    pe, = struct.unpack_from("<I", image, 0x3c)
+    machine, count = struct.unpack_from("<HH", image, pe + 4)
+    optional_size, = struct.unpack_from("<H", image, pe + 20)
+    optional = pe + 24
+    if image[pe:pe + 4] != b"PE\0\0" or machine != 0x8664 or struct.unpack_from("<H", image, optional)[0] != 0x20b:
+        raise ValueError("Expected an x64 PE plugin")
+    sections = [struct.unpack_from("<4I", image, optional + optional_size + i * 40 + 8) for i in range(count)]
+    def offset(rva):
+        for _, virtual, raw_size, raw in sections:
+            if virtual <= rva < virtual + raw_size:
+                return raw + rva - virtual
+        raise ValueError("Unmapped PE import address")
+    directory, size = struct.unpack_from("<II", image, optional + 120)
+    names = set()
+    for index in range(size // 20):
+        row = struct.unpack_from("<5I", image, offset(directory + index * 20))
+        if not any(row):
+            if names:
+                return sorted(names)
+            break
+        begin = offset(row[3])
+        end = image.index(0, begin, begin + 256)
+        names.add(image[begin:end].decode("ascii").lower())
+    raise ValueError("Incomplete PE import directory")
 
 
 def package(parent, parent_digest, receipt_path, output, upgrade):
@@ -58,11 +87,35 @@ def package(parent, parent_digest, receipt_path, output, upgrade):
             if z.read(name).replace(b"\r\n", b"\n") != files[name].replace(b"\r\n", b"\n"):
                 raise ValueError(f"Source ZIP and package differ: {name}")
     files["NoReturn-Standalone-" + version + "-source.zip"] = archive
+    log = receipt_path.parent / "verified-build.log"
+    if digest(log.read_bytes()) != receipt["logSha256"]:
+        raise ValueError("Build log and receipt differ")
+    markers = [s for s in log.read_text(encoding="utf-8-sig").splitlines() if s.startswith("PASS " + version + " ")]
+    reports = {name: json.loads((Path("build") / name).read_bytes()) for name in (
+        "offline-tests.json", "ordinary-map.json", "retail-map.json", "player-shot-loopback.json",
+        "r97-animation-fixtures.json", "tw-duplex-comparison.json")}
+    ordinary, practice = reports["ordinary-map.json"], reports["retail-map.json"]
+    if not (markers and reports["offline-tests.json"]["passed"] and len(reports["offline-tests.json"]["cases"]) == 4
+            and ordinary["passed"] and ordinary["profile"] == "ordinary" and ordinary["secondRetailImageView"]
+            and ordinary["ordinaryWriterSites"] == practice["ordinaryWriterSitesLeftStock"] == 8
+            and practice["passed"] and practice["allStartupHooksInstalledAndRemoved"]
+            and reports["player-shot-loopback.json"]["passed"]
+            and all(row["passed"] for row in reports["r97-animation-fixtures.json"].values())
+            and all(reports["tw-duplex-comparison.json"][direction]["status"] == "matched"
+                    for direction in ("guestOnHost", "hostOnGuest"))):
+        raise ValueError("Incomplete native, retail or loopback evidence")
+    feature = output.stem.removeprefix("NoReturn-Standalone-" + version + "-")
+    topic = version + "".join(word.capitalize() for word in feature.split("-"))
+    checks = old["offlineValidation"].copy()
+    checks.update(compiledInputTree=receipt["sourceTree"], sourceTreeSha256=receipt["sourceTree"],
+                  requiredPassMarkers=receipt["requiredPassMarkers"], passLines=receipt["passLines"],
+                  jobPriority=receipt["jobPriority"])
+    checks[topic] = dict(requiredMarkers=markers, offlineScorecard=True, faceStreamBanks=receipt["faceStreamBanks"], gameplayMeasured=False)
     old.update(version="standalone-" + version, sourceCommit=head, sourceSha256=digest(archive),
                pluginSha256=receipt["pluginSha256"], freezeHelperSha256=receipt["helperSha256"],
-               installedUpgrade=upgrade, nativeGameplayValidated=False,
-               testBuildStatus=dict(feature=output.stem.removeprefix("NoReturn-Standalone-" + version + "-"), gameplayMeasured=False),
-               offlineValidation={k: receipt[k] for k in ("sourceTree", "requiredPassMarkers", "passLines", "jobPriority")})
+               installedUpgrade=upgrade, pluginImports=imported_dlls(files["NoReturnStandalone.asi"]), nativeGameplayValidated=False,
+               testBuildStatus=dict(feature=feature, gameplayMeasured=False, installedOnEitherPC=False),
+               offlineValidation=checks)
     files["MANIFEST.json"] = (json.dumps(old, indent=2) + "\n").encode()
     output.parent.mkdir(parents=True, exist_ok=True)
     with ZipFile(output, "x", ZIP_DEFLATED, compresslevel=6) as z:

@@ -1,5 +1,5 @@
 param([string]$Python='python',[string]$RetailExecutable='C:\Games\The Last of Us Part II Remastered\tlou-ii.exe',
-      [string]$HardwareRootReplay='', [switch]$PlayerShotChecksOnly, [switch]$PlayerShotSyntaxOnly)
+      [string]$HardwareRootReplay='', [string]$FaceArchiveRoot='', [switch]$PlayerShotChecksOnly, [switch]$PlayerShotSyntaxOnly)
 $ErrorActionPreference='Stop'
 $root=$PSScriptRoot
 $out=Join-Path $root 'build'
@@ -276,13 +276,14 @@ try {
         if($LASTEXITCODE){throw "$location ground sound matching failed"}
     }
     if(Test-Path -LiteralPath $RetailExecutable){
-        $dataRoot=Split-Path -LiteralPath $RetailExecutable
-        if((Test-Path -LiteralPath (Join-Path $dataRoot 'build/pc/main/sp-common.psarc')) -and
-           (Test-Path -LiteralPath (Join-Path $dataRoot 'build/pc/main/world-flashback-guitar.psarc'))){
-            CheckGame
-            & "$out\standalone-tests.exe" player-idle-face $dataRoot
-            if($LASTEXITCODE){throw 'Player idle facial stream replay failed'}
-        }
+        $dataRoot=if($FaceArchiveRoot){$FaceArchiveRoot}else{Split-Path -LiteralPath $RetailExecutable}
+        $adult=Test-Path -LiteralPath (Join-Path $dataRoot 'build/pc/main/sp-common.psarc')
+        $young=Test-Path -LiteralPath (Join-Path $dataRoot 'build/pc/main/world-flashback-guitar.psarc')
+        $banks=if($adult -and $young){'both'}elseif($adult){'adult'}elseif($young){'young'}else{'none'}
+        CheckGame
+        Write-Output "Offline face stream banks $banks"
+        & "$out\standalone-tests.exe" player-idle-face $dataRoot $banks
+        if($LASTEXITCODE){throw 'Player idle facial stream replay failed'}
         CheckGame
         Compile "$root\tests\offline_pe.cpp" 'offline_pe'
         & $assembler /nologo /c "/Fo$out\prompt_fixture.obj" "$root\tools\prompt_fixture.asm"

@@ -77,6 +77,22 @@ inline void Run(){
     const auto step=display.Place({prior->position,prior->rotation},{host.position,host.rotation},27744,392987703,false);
     Check(enemy_roots::Distance(step,{last.position,last.rotation})<.15f&&
           enemy_roots::Distance(step,{stock.position,stock.rotation})>9.f,"steady host resumes from the verified ordinary draw");
+    using Performer=enemies::ClickerPerformer;
+    Check(!enemies::MayPresentOrdinary(true,Performer::Committed)&&!enemies::MayPresentOrdinary(true,Performer::Unknown)&&
+          enemies::MayPresentOrdinary(true,Performer::Free),"native performer retains the rig until a verified free draw");
+    ordinary_transition::GapWriters writes;writes.afterFrame=27743;
+    ordinary_transition::WriterSample writer{"body locator",17,123,0,392987703,27744};
+    writer.rigBefore=writer.rigAfter=ordinary_transition::XYZ{0,0,0};writes.Observe(writer);
+    writer.name="first measured rig write";writer.rigAfter=ordinary_transition::XYZ{.14f,0,0};writes.Observe(writer);
+    writer.name="larger later write";writer.rigAfter=ordinary_transition::XYZ{1,0,0};writes.Observe(writer);
+    Check(writes.firstRigChange.caller==17&&std::string_view(writes.firstRigChange.name)=="first measured rig write",
+          "first moving draw remains distinct from the largest later write");
+    auto journal=std::make_unique<ordinary_transition::Journal>();
+    enemy_animation::Map mapped{};mapped.id=103;mapped.scope=18;mapped.spawner=5;mapped.generation=100984;
+    journal->Recovery(mapped,27744,392987703,1,27744,392987701,0,{14,162,15,163},"prior drawn root toward host");
+    const auto records=journal->RecoveriesJson();
+    Check(records.find("\"copyExpiry\":163")!=std::string::npos&&records.find("\"generation\":100984")!=std::string::npos&&
+          records.find("\"firstRigWriter\":\"unobserved\"")!=std::string::npos,"unsigned recovery records preserve unknown writer and both signed clocks");
     std::cout<<"PASS r271 ordinary recovery carries the preceding displayed stalker root\n";
 
     using namespace encounter_join;

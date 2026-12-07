@@ -79,8 +79,15 @@ def main():
     argv = [executable, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "Build.ps1",
             "-Python", sys.executable, "-RetailExecutable", str(retail),
             "-HardwareRootReplay", config["hardwareReplay"]]
+    if config.get("faceArchiveRoot"):
+        argv.extend(["-FaceArchiveRoot", config["faceArchiveRoot"]])
     with log.open("wb") as stream:
         result = subprocess.run(argv, env=env, stdout=stream, stderr=subprocess.STDOUT)
+        if result.returncode == 0:
+            result = subprocess.run([sys.executable, "-E", "-B", "tools/test_replication_scorecard.py"],
+                                    env=env, stdout=stream, stderr=subprocess.STDOUT)
+            if result.returncode == 0:
+                stream.write(b"PASS offline replication scorecard tests\n")
     lines = log.read_text(encoding="utf-8-sig", errors="replace").splitlines()
     if result.returncode:
         raise RuntimeError("\n".join(lines[-16:]))
@@ -95,7 +102,8 @@ def main():
                    helperSha256=digest(Path("build/NoReturnFreezeCapture-r206.exe")), requiredPassMarkers=len(required),
                    passLines=sum(x.startswith("PASS ") for x in lines), startedUtc=started,
                    completedUtc=datetime.now(timezone.utc).isoformat(), activeGames=int(running),
-                   logSha256=digest(log), jobPriority="Idle", gameplayMeasured=False)
+                   logSha256=digest(log), jobPriority="Idle", gameplayMeasured=False,
+                   faceStreamBanks=next(s.rsplit(" ", 1)[-1] for s in lines if s.startswith("Offline face stream banks ")))
     (evidence / "build-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
     print(f"{version} built at Idle priority, {len(required)} required markers, {receipt['passLines']} PASS lines")
 
