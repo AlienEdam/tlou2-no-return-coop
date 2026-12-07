@@ -31,7 +31,7 @@ inline gunshot_trace::Frame TraceGunshot(std::uintptr_t event,std::uintptr_t vic
         mapped={row.key.spawner,row.key.occurrence,link.host?row.peerId:target.id,link.host?target.id:row.peerId};
     const auto token=trace::journal.Begin({Scope(link),mapped,physical,target,gun,now,trace::XYZ(info.point),
         trace::XYZ(info.ray),info.zone.value_or(UINT32_MAX),link.host});
-    return {token,event,shooter,victim,gun};
+    return {token,event,shooter,victim,gun,physical,target};
 }
 
 struct NativeWeaponFrame {

@@ -111,6 +111,8 @@ inline void TraceAssociation(){
     Check(!trace::MatchContact(material,std::array{hit}),"late material cannot attach to an older impact");
     trace::Journal journal;
     const auto token=journal.Begin(c);
+    Check(journal.SameImpact(token,c.point,c.ray)&&!journal.SameImpact(token,trace::Vec{2,3,5},c.ray),
+          "a material job sharing the victim and fiber must also carry this exact impact");
     journal.Hit(token,c.scope,c.target,15,{60,30});
     journal.Note(token,"native blood emitter",27,11);journal.Note(token,"native world stamp",37,12);
     journal.Selected(token,3,4,51,900);
@@ -139,7 +141,7 @@ inline void PhysicalShot(bool host){
     const auto now=GetTickCount64();
     const auto token=trace::journal.Begin({combat::room,combat::Room::Target(0),r15_audio::identity::BodyOf(shooter),
         r15_audio::identity::BodyOf(body),combat::revolver,now,{},{},0,host});
-    trace::Frame frame{token,event,shooter,body,combat::revolver};
+    trace::Frame frame{token,event,shooter,body,combat::revolver,r15_audio::identity::BodyOf(shooter),r15_audio::identity::BodyOf(body)};
     auto* prior=trace::active.Set(&frame);
     if(host){
         const auto lookup=[&](guest_combat::Actor p,guest_combat::Actor v,Id tick){
@@ -155,7 +157,10 @@ inline void PhysicalShot(bool host){
     Check(shot.returned==73&&shot.writes==1&&room->channel.queued==1&&combat::mem::Read(room->Hp(0)+0x40,hp)&&hp==99,
           "one native debit and one signed health event across two independent visual submissions");
     const auto json=trace::journal.Json();
-    Check(json.find("\"hitSerial\":1,\"zone\":0")!=std::string::npos&&json.find("\"kind\":\"blood-world-decal\"")!=std::string::npos&&
+    const auto first=json.find("{\"id\":"+std::to_string(token)+",\"source\":\"damage\"");
+    Check(first!=std::string::npos,"physical contact is present in the trace");
+    const auto contact=json.substr(first,json.find('}',first)-first);
+    Check(contact.find("\"hitSerial\":1,\"zone\":0")!=std::string::npos&&json.find("\"kind\":\"blood-world-decal\"")!=std::string::npos&&
           json.find("\"kind\":\"blood-emitter\"")!=std::string::npos,"native damage and actual surface fields retained without a visual peer");
 }
 inline void LateBlood(bool host){
@@ -189,12 +194,72 @@ inline void LateBlood(bool host){
     rx->Drain(now+6,show);
     Check(count[2]==1&&count[3]==1&&count[4]==1,"other witnessed outputs play while the first blood packet is missing");
     ++bodies[1].generation;pins.Observe(bodies,2,peer.generation);
+    peer.link.at=now+510;rx->Set(peer,now+510);
     delivery::Deliver(*rx,packets,now+510);delivery::Deliver(*rx,packets,now+511);rx->Drain(now+512,show);
     Check(count==std::array<unsigned,6>{0,1,1,1,1,0},"each distinct blood effect once, with a late predecessor and a replacement victim");
 }
+inline void LateInjury(bool host,bool independent){
+    namespace w=enemy_wounds;
+    constexpr Id now=4500;
+    auto tx=std::make_unique<w::Channel>(),rx=std::make_unique<w::Channel>();
+    const auto self=delivery::Room(host,now),other=delivery::Room(!host,now);
+    tx->Set(self,now);rx->Set(other,now);delivery::Pair(*tx,*rx,now);
+    auto first=delivery::Injury(),second=first;
+    if(independent){++second.joint;second.changedRegions=2;}
+    const auto scope=w::Scope(self.link);
+    Check(tx->Queue(scope,delivery::A,first,now)&&tx->Queue(scope,delivery::A,second,now),"two observed injuries queued");
+    const auto packets=delivery::Take(*tx,now);
+    std::vector<Id> shown;
+    const auto show=[&](const w::Header& h,const auto&,Id,std::uint32_t&){shown.push_back(h.serial);return w::Decision::Presented;};
+    delivery::Deliver(*rx,{packets.at(1)},now+1);rx->Drain(now+406,show);
+    delivery::Deliver(*rx,packets,now+430);rx->Drain(now+431,show);
+    Check(shown==(independent?std::vector<Id>{2,1}:std::vector<Id>{2}),
+          "late distinct joints survive while an older wound cannot rewind the same body region");
+}
+inline void WorkerStamp(){
+    namespace fx=enemy_wound_surface;
+    surfaces::Actor shooter(17,10),victim(23,20);
+    const auto spray=surfaces::Spray(),stamp=surfaces::Wall();
+    surfaces::Emitter emitter(31,spray.group);
+    const fx::Source src{surfaces::Address(shooter.data),surfaces::Address(victim.data),shots[0].weapon,spray.material,2,0,false,5000};
+    const auto body=r15_audio::identity::BodyOf(src.victim);
+    constexpr Id base=0x140000000,now=50000;
+    std::array<trace::Ptr,16> stack{};stack[15]=emitter.slot;
+    fx::Remember(emitter.Handle(31),spray,src,body,false,now,0,true);
+    for(Id epoch:{0ULL,12ULL}){
+        const auto parent=fx::Worker(base,base+0x1b64773,surfaces::Address(stack),now+100,epoch);
+        Check(parent.traceOnly&&!parent.replayed&&parent.source.trace==src.trace,"a delayed native stamp keeps its evidence-only origin across negotiation");
+    }
+    surfaces::Store(src.victim+0x94,24u);
+    Check(!fx::Worker(base,base+0x1b64773,surfaces::Address(stack),now+101,0).object,"a new body cannot inherit a particle's stamp");
+    fx::Pose world{};bool readVictim{};
+    Check(fx::OutputPose(stamp,[&](fx::Pose&){readVictim=true;return false;},world)&&!readVictim&&
+          world.point==stamp.point&&world.rotation==stamp.rotation,"a wall or floor retains its captured pose independently of the moving corpse");
+    Check(fx::OutputPose(spray,[](fx::Pose& p){p={{80,0,0,1},{0,0,0,1}};return true;},world)&&
+          world.point[0]==80.f&&world.point[1]==spray.point[1],"body spray uses the recipient victim frame");
+}
+struct FiberProbe {void* caller{};bool clear{};};
+inline void WINAPI InspectOtherFiber(void* data){
+    auto& probe=*static_cast<FiberProbe*>(data);
+    probe.clear=!enemy_wounds::presenting&&!enemy_wound_surface::materialParams&&!enemy_wound_surface::stamping.Get();
+    SwitchToFiber(probe.caller);
+}
+inline void FiberScopes(){
+    using namespace enemy_wound_surface;
+    const bool converted=!IsThreadAFiber();
+    FiberProbe probe{converted?ConvertThreadToFiber(nullptr):GetCurrentFiber()};
+    auto* other=CreateFiber(0,InspectOtherFiber,&probe);Check(probe.caller&&other,"offline worker fibers");
+    bool restored{};
+    {enemy_wounds::Presenting replay;Values params(42);StampWitness stamp{};
+     auto* previous=stamping.Set(&stamp);SwitchToFiber(other);
+     restored=enemy_wounds::presenting&&materialParams==42&&stamping.Get()==&stamp;stamping.Set(previous);}
+    DeleteFiber(other);if(converted)ConvertFiberToThread();
+    Check(probe.clear&&restored&&!enemy_wounds::presenting&&!materialParams&&!stamping.Get(),"a yielding replay or stamp cannot swallow another physical shot");
+}
 inline void Run(){
     ArchivedContacts();TraceAssociation();
-    for(bool host:{false,true}){PhysicalShot(host);LateBlood(host);}
+    WorkerStamp();FiberScopes();
+    for(bool host:{false,true}){PhysicalShot(host);LateBlood(host);LateInjury(host,false);LateInjury(host,true);}
     std::puts("PASS r282 archived firearm contacts and evaluated reactions, late distinct blood and exact victim traces");
 }
 } // namespace gunshot_visual_tests

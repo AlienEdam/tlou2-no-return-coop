@@ -32,18 +32,19 @@ struct Contact {
     bool host{};
     Source source{Source::Damage};
 };
-struct Frame {Id token{};Ptr event{},shooter{},victim{};Id weapon{};};
+struct Frame {Id token{};Ptr event{},shooter{},victim{};Id weapon{};Body physical{},target{};};
 inline enemy_wound_fiber::Slot<Frame> active;
 inline Id Token(Ptr shooter,Ptr victim,Id weapon){
     const auto* f=active.Get();
-    return f&&f->shooter==shooter&&f->victim==victim&&f->weapon==weapon?f->token:0;
+    return f&&f->shooter==shooter&&f->victim==victim&&f->weapon==weapon&&
+        r15_audio::identity::Resolve(f->physical)==shooter&&r15_audio::identity::Resolve(f->target)==victim?f->token:0;
 }
 struct Row {
     Contact contact{};
     Id token{},hitSerial{};
     hits::HealthChange hp{};
     Ptr controller{},descriptor{};
-    Id clip{},firstFrame{},selectedAt{};
+    Id clip{},firstFrame{},firstTick{},selectedAt{};
     float phase{};
     bool watching{};
 };
@@ -90,6 +91,12 @@ public:
            (row.contact.target&&row.contact.target!=target)||(row.hitSerial&&row.hitSerial!=serial))return;
         row.contact.target=target;row.hitSerial=serial;row.hp=hp;
     }
+    bool SameImpact(Id token,const Geometry& point,const Geometry& ray)const{
+        if(!token||!point||!ray||*ray==Vec{})return false;
+        std::lock_guard lock(mutex_);
+        const auto& row=contacts_[(token-1)%contacts_.size()];
+        return row.token==token&&row.contact.point==point&&row.contact.ray==ray;
+    }
     void Note(Id token,const char* stage,Id resource=0,Id serial=0,const enemy_wounds::Outcome* output=nullptr){
         if(!token)return;
         const Id now=GetTickCount64();
@@ -128,7 +135,7 @@ public:
             if(copy.token!=row.token||!row.watching)continue;
             if(ended)row.watching=false;
             else if(phase&&std::isfinite(*phase)&&*phase>0&&*phase<=1){
-                row.phase=*phase;row.firstFrame=frame;row.watching=false;
+                row.phase=*phase;row.firstFrame=frame;row.firstTick=now;row.watching=false;
             }
         }
     }
@@ -155,15 +162,19 @@ public:
             out<<"{\"id\":"<<r.token<<",\"source\":\""<<origin<<"\",\"tick\":"<<c.at
                <<",\"hostBoot\":"<<c.scope.hostBoot<<",\"guestBoot\":"<<c.scope.guestBoot<<",\"run\":"<<c.scope.run
                <<",\"encounter\":"<<c.scope.encounter<<",\"hostOrigin\":"<<c.host<<",\"shooter\":"<<c.shooter.id
-               <<",\"victim\":"<<c.victim.id<<",\"generation\":"<<c.victim.generation<<",\"weapon\":"<<c.weapon
+               <<",\"shooterGeneration\":"<<c.shooter.generation<<",\"victim\":"<<c.victim.id<<",\"generation\":"<<c.victim.generation<<",\"weapon\":"<<c.weapon
                <<",\"spawner\":"<<c.target.spawner<<",\"occurrence\":"<<c.target.occurrence<<",\"hostId\":"<<c.target.hostId
                <<",\"guestId\":"<<c.target.guestId<<",\"hitSerial\":"<<r.hitSerial<<",\"zone\":";
             if(c.zone!=UINT32_MAX)out<<c.zone;else out<<"null";
             out<<",\"point\":";vec(c.point);out<<",\"ray\":";vec(c.ray);
             if(r.hp.Valid())out<<",\"beforeHp\":"<<r.hp.before<<",\"afterHp\":"<<r.hp.after;
-            if(c.source!=Source::Damage)out<<",\"geometryMatch\":"<<MatchContact(r,rows);
+            if(c.source!=Source::Damage){
+                const auto oldest=rows.front().contact.at;
+                const bool complete=!contactLoss||(c.at>=oldest&&c.at-oldest>250);
+                out<<",\"geometryMatch\":"<<(complete?MatchContact(r,rows):0);
+            }
             if(r.clip)out<<",\"selectedClip\":"<<r.clip<<",\"selectedTick\":"<<r.selectedAt<<",\"firstEvaluatedFrame\":"<<r.firstFrame
-                         <<",\"firstPhase\":"<<r.phase;
+                         <<",\"firstEvaluatedTick\":"<<r.firstTick<<",\"firstPhase\":"<<r.phase;
             out<<'}';
         }
         out<<"],\"events\":[";comma=false;
@@ -179,6 +190,7 @@ public:
 };
 inline Journal journal;
 inline void Bind(Ptr victim,const hits::Scope& scope,const hits::Target& target,Id serial,hits::HealthChange hp){
-    if(const auto* f=active.Get();f&&f->victim==victim)journal.Hit(f->token,scope,target,serial,hp);
+    if(const auto* f=active.Get();f&&f->victim==victim&&r15_audio::identity::Resolve(f->target)==victim)
+        journal.Hit(f->token,scope,target,serial,hp);
 }
 } // namespace standalone::gunshot_trace

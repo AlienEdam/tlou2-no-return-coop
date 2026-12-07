@@ -1,5 +1,6 @@
 #pragma once
 #include "enemy_wound_protocol.hpp"
+#include "enemy_wound_fiber.hpp"
 #include <atomic>
 #include <mutex>
 #include <string>
@@ -13,7 +14,13 @@ class Channel {
         Id at{},next{},fingerprint{};
         bool busy{};std::uint32_t generation{};
     };
-    struct Seen {Id serial{},fingerprint{},previous{};hits::Target target{};bool settled{};};
+    struct Seen {
+        Id serial{},fingerprint{},previous{};
+        hits::Target target{};
+        bool settled{},injuryShown{};
+        std::uint16_t regions{};
+        Id joint{};
+    };
     struct Chain {hits::Target target{};unsigned type{};Id serial{},at{};};
     struct Count {Id queued{},sent{},received{},acknowledged{},presented{},refused{},expired{};};
     struct Observation {Header h{};Id fingerprint{},at{};const char* stage{};std::uint32_t generation{};std::optional<Outcome> fields;};
@@ -62,6 +69,15 @@ class Channel {
         }
         // Give several datagram retries time to recover a reordered effect. A missing old packet cannot starve this wound.
         return LocalObservationAge(now,d.at)>=4*RetryMs;
+    }
+    bool WouldRewindInjury(const Delivery& d){
+        if(d.h.type!=0||For(shownOn_,d.h).serial<d.h.serial)return false;
+        const auto& injury=std::get<enemy_wound_native::Fields>(d.fields);
+        if(!injury.changedRegions||highest_-d.h.serial>=seen_.size())return true;
+        for(const auto& later:seen_)if(later.injuryShown&&later.serial>d.h.serial&&later.target==d.h.target&&
+            (!later.regions||later.joint==injury.joint||(later.regions&injury.changedRegions)))return true;
+        // The independent joint must still match its recorded local pre-state in the native applier.
+        return false;
     }
     void Expire(auto& rows,Id now){
         std::erase_if(rows,[&](const Delivery& d){
@@ -190,7 +206,7 @@ public:
                 Expire(in_,now);
                 const auto it=std::find_if(in_.begin(),in_.end(),[&](const Delivery& d){return Ready(d,now);});
                 if(it==in_.end())return;
-                if(it->h.type==0&&For(shownOn_,it->h).serial>=it->h.serial){
+                if(WouldRewindInjury(*it)){
                     auto& seen=seen_[it->h.serial%seen_.size()];if(seen.serial==it->h.serial)seen.settled=true;
                     ++counts_[it->h.type].refused;Note(it->h,it->fingerprint,now,"late-predecessor");in_.erase(it);continue;
                 }
@@ -202,8 +218,14 @@ public:
             const auto it=std::find_if(in_.begin(),in_.end(),[&](const Delivery& d){return d.h.serial==event.h.serial;});
             if(it==in_.end())continue;
             if(result==Decision::Pending){it->busy=false;it->next=now+20;continue;}
-            if(event.h.type==0){auto& last=For(shownOn_,event.h);last.serial=event.h.serial;last.at=now;}
             auto& seen=seen_[event.h.serial%seen_.size()];if(seen.serial==event.h.serial)seen.settled=true;
+            if(event.h.type==0&&result==Decision::Presented){
+                auto& last=For(shownOn_,event.h);last.serial=(std::max)(last.serial,event.h.serial);last.at=now;
+                if(seen.serial==event.h.serial){
+                    const auto& injury=std::get<enemy_wound_native::Fields>(event.fields);
+                    seen.injuryShown=true;seen.regions=injury.changedRegions;seen.joint=injury.joint;
+                }
+            }
             auto& count=counts_[event.h.type];
             if(result==Decision::Presented)++count.presented;else ++count.refused;
             Note(event.h,event.fingerprint,now,result==Decision::Presented?"presented":"refused",&event.fields,generation);in_.erase(it);
@@ -250,11 +272,9 @@ private:
 inline Channel channel;
 inline Id Epoch(){return channel.Epoch();}
 inline bool PeerCapable(Feature feature,Id now){return channel.Supports(feature,now);}
-inline thread_local bool presenting{};
+inline enemy_wound_fiber::ReplayIdentity presenting;
 struct Presenting {
-    const bool before{presenting};
-    Presenting(){presenting=true;}
-    ~Presenting(){presenting=before;}
+    enemy_wound_fiber::ReplayIdentity::Scope binding{presenting,1};
 };
 using CaptureFn=Id(*)(std::uintptr_t,std::uintptr_t,const Outcome&,Id);
 inline std::atomic<CaptureFn> routeCapture{};

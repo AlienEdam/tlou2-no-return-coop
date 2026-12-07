@@ -34,6 +34,14 @@ inline Pose World(const Pose& root,Pose relative){
 inline float Distance2(const Quad& a,const Quad& b){
     float result{};for(unsigned i=0;i<3;++i){const auto d=a[i]-b[i];result+=d*d;}return result;
 }
+template<class ReadRoot> bool OutputPose(const Fields& f,ReadRoot readRoot,Pose& world){
+    world={f.point,f.rotation};
+    if(f.kind==Kind::Spray){
+        Pose root{};if(!readRoot(root))return false;
+        world=World(root,world);
+    }
+    return enemy_wound_blood::Bounded(world.point,100000.f)&&enemy_wound_blood::Rotation(world.rotation);
+}
 inline bool SameAppearance(const Fields& a,const Fields& b){
     if(a.kind!=b.kind||a.group!=b.group||a.mesh!=b.mesh||a.scale!=b.scale||a.material!=b.material||
        a.effectClass!=b.effectClass||a.noMesh!=b.noMesh||a.hasParams!=b.hasParams||a.hasFace!=b.hasFace||

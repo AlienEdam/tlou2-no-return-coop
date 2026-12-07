@@ -49,8 +49,6 @@ Playback PresentLayer(const Row& wound,Id entity,Id now,float oneWay,const Game&
     if(wound.superseded||!bound()){
         record({wound.superseded?Control::Superseded:Control::TargetChanged});return stop(P::Yielded);
     }
-    if(play.state==P::Waiting&&play.unreadableWaits&&!wound.peer.endTick&&
-       (now<wound.peerAt||now-wound.peerAt>=StunSearch::windowMs))return stop(P::Unavailable);
     const auto clip=wound.peer.symbol;
     const auto phase=game.CurrentPhase(entity,clip);
     // An evaluated stock layer can coexist with an occupied action. Observing it never writes that action.
@@ -63,6 +61,8 @@ Playback PresentLayer(const Row& wound,Id entity,Id now,float oneWay,const Game&
         if(wound.peer.endTick||*phase==1.f)return stop(P::Ended);
         play.state=P::Stock;return play;
     }
+    if(play.state==P::Waiting&&play.unreadableWaits&&!wound.peer.endTick&&
+       (now<wound.peerAt||now-wound.peerAt>=StunSearch::windowMs))return stop(P::Unavailable);
     if(!allowed())return blocked();
     if(phase&&*phase>0.f){
         if(!play.firstTick){play.firstTick=now;play.firstFrame=frame();}

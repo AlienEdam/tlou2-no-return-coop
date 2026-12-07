@@ -213,12 +213,15 @@ inline enemy_wound_surface::Source Flesh(Ptr params,Id material,bool noMesh,Id n
     const auto shooter=id::Resolve(owner),victim=id::Resolve(hit);
     if(!shooter||!victim)return reject("material actor retired");
     trace=gunshot_trace::Token(shooter,victim,weapon);
-    if(!trace&&owner==pair.local){
-        const auto ctx=shot::channel.Current(now);
+    if(owner==pair.local){
         Quad p{},d{};
         const auto point=id::Read(params+0xa0,p)?gunshot_trace::XYZ(std::optional{p}):gunshot_trace::Geometry{};
         const auto ray=id::Read(params+0x90,d)?gunshot_trace::XYZ(std::optional{d}):gunshot_trace::Geometry{};
-        trace=gunshot_trace::journal.Begin({enemy_wounds::Scope(ctx.link),{},owner,hit,weapon,now,point,ray,UINT32_MAX,ctx.link.host,gunshot_trace::Source::Material});
+        if(!gunshot_trace::journal.SameImpact(trace,point,ray)){
+            const auto ctx=shot::channel.Current(now);
+            trace=gunshot_trace::journal.Begin({enemy_wounds::Scope(ctx.link),{},owner,hit,weapon,now,point,ray,
+                UINT32_MAX,ctx.link.host,gunshot_trace::Source::Material});
+        }
     }
     if(!material)return reject("material resource missing");
     if(!id::Read(params+0xc0,style)||style<0||style>63)return reject("material effect class rejected");

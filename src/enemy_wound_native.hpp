@@ -122,6 +122,7 @@ inline Ptr __fastcall SelectHook(Ptr out,Ptr hit,Ptr actor){
     const auto now=GetTickCount64();
     const auto source=enemy_wound_actor::ResolveHandle(hit+8);
     const bool physical=source&&source==enemy_wound_actor::ResolveHandle(image+0x41227b0);
+    if(trace&&physical)trace=gunshot_trace::Token(ident::Resolve(source),actor,weapon);
     if(physical&&!trace){
         const auto ctx=player_shots::channel.Current(now);
         const auto victim=ident::BodyOf(actor);

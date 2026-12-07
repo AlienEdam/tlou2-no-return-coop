@@ -116,6 +116,7 @@ inline unsigned char __fastcall HitHook(U ctl,U event,U outA,U outB){
     const bool scoped=haveActor&&w&&w->fiber==Word(GetCurrentFiber())&&body==w->body;
     if(scoped){w->onset=GetTickCount64();w->controller=ctl;w->descriptor=w->symbol=0;w->committed=false;}
     const auto answer=needsSample?TraceHitSelection(w,ctl,event,outA,outB):Stock<TakeHit,decltype(&HitHook)>()(ctl,event,outA,outB);
+    const auto saved=GetLastError();
     U committed{},symbol{};
     if(scoped&&w->controller==ctl&&w->descriptor&&Argument(ctl+0x758,committed)&&committed==w->descriptor&&
        Argument(committed,symbol)&&symbol==w->symbol)w->committed=true;
@@ -123,6 +124,7 @@ inline unsigned char __fastcall HitHook(U ctl,U event,U outA,U outB){
         gunshot_trace::journal.Note(shot->token,w->committed?"reaction committed":"reaction without a committed clip",w->symbol);
         if(w->committed)gunshot_trace::journal.Selected(shot->token,ctl,w->descriptor,w->symbol,GetTickCount64());
     }
+    SetLastError(saved);
     return c.Result(answer);
 }
 inline unsigned __fastcall SelectHook(U ctl,U rows,unsigned count,U hit){
