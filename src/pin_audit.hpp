@@ -76,6 +76,19 @@ inline std::string JumpOwner(Bytes prefix, std::uintptr_t address) {
     return ModuleAt(*first);
 }
 
+// Only attribute a jump if its instruction contains the first changed byte.
+inline std::optional<std::size_t> ChangedJump(Bytes live, std::uintptr_t address, std::size_t diff) {
+    if (diff >= live.size()) return {};
+    const auto begin = diff > 13 ? diff-13 : 0;
+    for (auto at=begin; at<=diff; ++at) {
+        const auto tail = live.subspan(at);
+        if (!Destination(tail,address+at)) continue;
+        const std::size_t width = tail[0]==0xe9 ? 5 : (tail[0]==0xff ? 14 : 12);
+        if (diff-at < width) return at;
+    }
+    return {};
+}
+
 template<class Read> bool Sections(Read read, std::vector<IMAGE_SECTION_HEADER>& out) {
     IMAGE_DOS_HEADER dos{};
     IMAGE_NT_HEADERS64 nt{};
@@ -92,7 +105,13 @@ template<class Read> bool Sections(Read read, std::vector<IMAGE_SECTION_HEADER>&
 }
 struct Audit {
     struct Block { std::uintptr_t rva; bool code; Buffer bytes; };
-    struct Record { Pin pin; bool foreign{}; std::string module; std::uint64_t baseline{}; };
+    struct Record {
+        Pin pin;
+        bool foreign{}, code{};
+        std::string module;
+        Buffer baseline;
+        std::uint64_t baselineHash{};
+    };
     using Key = std::tuple<std::uintptr_t, std::size_t, std::uint64_t>;
     std::uintptr_t base{};
     std::vector<Block> blocks;
@@ -248,22 +267,28 @@ struct Audit {
         armed = true;
         for (auto& [key,rec] : pins) {
             auto& b = *Find(rec.pin.rva,rec.pin.size);
-            rec.baseline = Hash(Bytes(b.bytes).subspan(rec.pin.rva-b.rva,rec.pin.size));
+            const auto bytes = Bytes(b.bytes).subspan(rec.pin.rva-b.rva,rec.pin.size);
+            rec.baseline.assign(bytes.begin(), bytes.end());
+            rec.baselineHash = Hash(bytes);
+            rec.code = b.code;
         }
         foreignJson = ForeignRows();
         blocks.clear(); own.clear(); CloseDisk();
     }
     bool AuditDue(std::uint64_t now) {
-        if (!armed || audited || now-enabledAt < 15000) return false;
+        if (!armed || audited || now < enabledAt || now-enabledAt < 15000) return false;
         bool first = true;
         std::ostringstream rows; rows << '[';
         for (const auto& [key,rec] : pins) {
             Buffer live(rec.pin.size);
             const bool ok = ReadLive(base+rec.pin.rva,live.data(),live.size());
             const auto hash = ok ? Hash(live) : 0;
-            if (ok && hash == rec.baseline) continue;
-            Row(rows,first,rec,ok ? JumpOwner(live,base+rec.pin.rva) : "");
-            rows << ",\"startupHash\":" << rec.baseline << ",\"observedHash\":" << hash
+            if (ok && hash == rec.baselineHash) continue;
+            const auto diff = ok ? start_report::FirstDiff(live,rec.baseline) : -1;
+            const auto entry = rec.code && diff >= 0 ? ChangedJump(live,base+rec.pin.rva,diff) : std::nullopt;
+            Row(rows,first,rec,entry ? JumpOwner(Bytes(live).subspan(*entry),base+rec.pin.rva+*entry) : "");
+            if (entry) rows << ",\"jumpRva\":" << rec.pin.rva+*entry;
+            rows << ",\"firstDiff\":" << diff << ",\"startupHash\":" << rec.baselineHash << ",\"observedHash\":" << hash
                  << ",\"readable\":" << (ok ? "true" : "false") << '}';
         }
         rows << ']'; lateJson = rows.str(); audited = true;

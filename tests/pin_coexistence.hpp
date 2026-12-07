@@ -40,6 +40,10 @@ inline bool Controls(std::uintptr_t base,const wchar_t* file) {
     std::copy(relative.begin(),relative.end(),changed.begin());
     const auto at=base+pin.rva;
     if (!audit::ForeignEntry(changed,stock,pin,at)) return false;
+    Buffer interior(42,0x90);
+    std::copy(relative.begin(),relative.end(),interior.begin());
+    std::copy(relative.begin(),relative.end(),interior.begin()+20);
+    if (audit::ChangedJump(interior,at,22)!=20 || audit::ChangedJump(interior,at,12)) return false;
     auto wrongDisk=stock; wrongDisk.back()^=1;
     if (audit::ForeignEntry(changed,wrongDisk,pin,at)) return false;
     changed[20]^=1;

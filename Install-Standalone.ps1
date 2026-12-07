@@ -376,6 +376,9 @@ try{
         $dest=Join-Path $game $item.Name
         if(Test-Path -LiteralPath $dest){
             $existing=FileHash $dest
+            if($item.Name -eq 'NoReturnFreezeCapture-r206.exe' -and $ExpectedPluginSha256 -and
+               ($ExpectedPluginSha256 -ceq $manifest.pluginSha256 -or $previousBuilds.ContainsKey($ExpectedPluginSha256)) -and
+               $manifest.installedUpgrade.compatibleFreezeHelpers -ccontains $existing){continue}
             if($item.Name -eq 'winmm.dll' -and $existing -ceq $manifest.installedUpgrade.pc1Loader -and
                $ExpectedPluginSha256 -and ($ExpectedPluginSha256 -ceq $manifest.pluginSha256 -or $previousBuilds.ContainsKey($ExpectedPluginSha256))){continue}
             if($existing -ne $item.Hash){

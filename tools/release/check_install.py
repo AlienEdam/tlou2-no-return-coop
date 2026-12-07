@@ -40,6 +40,10 @@ def check(config, package, receipt):
         for index, profile in enumerate(cfg["profiles"]):
             with ZipFile(profile["parent"]) as parent:
                 binary = parent.read("NoReturnStandalone.asi")
+                helper = parent.read("NoReturnFreezeCapture-r206.exe")
+                predecessor = json.loads(parent.read("MANIFEST.json"))
+                if digest(helper) != predecessor["freezeHelperSha256"] or digest(helper) != profile.get("helperSha256", predecessor["freezeHelperSha256"]):
+                    raise ValueError("Predecessor freeze helper receipt mismatch")
             loader = Path(profile["loader"]).read_bytes()
             if digest(binary) != profile["pluginSha256"] or digest(loader) != profile["loaderSha256"]:
                 raise ValueError("Predecessor or loader receipt mismatch")
@@ -48,16 +52,20 @@ def check(config, package, receipt):
             shutil.copyfile(retail, work / "tlou-ii.exe")
             (work / "winmm.dll").write_bytes(loader)
             (work / "NoReturnStandalone.asi").write_bytes(binary)
+            (work / "NoReturnFreezeCapture-r206.exe").write_bytes(helper)
+            loader_time = (work / "winmm.dll").stat().st_mtime_ns
             settings = work / "NoReturnStandalone.ini"
             settings.write_bytes(b"[NoReturnStandalone]\r\n")
             subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                             str(setup / "Install-Standalone.ps1"), "-GameDirectory", str(work)], check=True)
             if (digest((work / "NoReturnStandalone.asi").read_bytes()) != verify["pluginSha256"]
                     or (work / "winmm.dll").read_bytes() != loader
-                    or digest((work / "NoReturnFreezeCapture-r206.exe").read_bytes()) != manifest["freezeHelperSha256"]
+                    or (work / "winmm.dll").stat().st_mtime_ns != loader_time
+                    or (work / "NoReturnFreezeCapture-r206.exe").read_bytes() != helper
                     or settings.read_bytes() != b"[NoReturnStandalone]\r\n"):
                 raise ValueError("Disposable upgrade readback failed")
-            rows.append(dict(profile=profile["name"], predecessor=digest(binary), loader=digest(loader)))
+            rows.append(dict(profile=profile["name"], predecessor=digest(binary), loader=digest(loader),
+                             helper=digest(helper), loaderTimestampPreserved=True, settingsPreserved=True))
             if profile.get("smoke"):
                 harness = Path(cfg["harness"]).read_bytes()
                 if digest(harness) != cfg["harnessSha256"]:

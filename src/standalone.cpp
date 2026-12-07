@@ -1056,10 +1056,11 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
 // failed, its page protection, live bytes against the exe file, and the ASIs loaded.
 inline std::string RefusedState(std::uintptr_t base){
     std::ostringstream out;
-    const auto rva=start_report::pinRva.load(),length=static_cast<std::uintptr_t>(start_report::pinLength.load());
+    const auto& audit=pin_audit::worker;
+    const auto rva=audit.failure.name?audit.failure.rva:start_report::pinRva.load();
+    const auto length=audit.failure.name?audit.failure.size:static_cast<std::size_t>(start_report::pinLength.load());
     out<<"{\"build\":\"standalone-r272\",\"state\":\"retail_binding_refused\",\"nativeGameplayValidated\":false,\"refusedAtLine\":"
        <<start_report::refusedLine.load()<<",\"pinRva\":"<<rva<<",\"pinLength\":"<<length;
-    const auto& audit=pin_audit::worker;
     if(audit.failure.name)
         out<<",\"pinName\":"<<std::quoted(audit.failure.name)<<",\"expectedHash\":"<<audit.failure.expected
            <<",\"observedHash\":"<<audit.observed;
