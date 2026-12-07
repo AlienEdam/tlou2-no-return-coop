@@ -24,6 +24,7 @@ PASS compiled player presentation fields
 PASS partner footsteps
 PASS Jackson ground source timing
 PASS player idle face archive playback
+PASS r291 playable facial banks, numbered stream phases, resident layers and missing-data recovery on both seats
 PASS r94 runner can prefer a closer visible P1 between moves
 PASS r93 signed runner contact and victim reaction
 PASS r92 signed dodge travel on both observers

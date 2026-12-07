@@ -50,9 +50,9 @@ uintptr_t tableActor{};
 struct FaceCounts {
     std::atomic<std::uint64_t> native{}, archive{}, unresolved{};
 };
-std::array<FaceCounts,std::size(tw_face_stream::Streams)> faceCounts{};
+std::array<FaceCounts,std::size(tw_face_stream::Banks)> faceCounts{};
 using standalone::tw_idle_face::History;
-History faceHistory[2][std::size(tw_face_stream::Streams)];
+History faceHistory[2][std::size(tw_face_stream::Banks)];
 
 bool Current(){return applied.load(std::memory_order_acquire)==requested.load(std::memory_order_acquire);}
 void BindSeat(unsigned slot,uintptr_t actor){
@@ -142,10 +142,7 @@ bool FaceClip(uintptr_t actor,uintptr_t skel,uintptr_t /*table*/,uint64_t name,u
         source=bank->skeleton;
         track=nr_player_face::FindTrack(name);
     }
-    const auto* end=std::end(tw_face_stream::Streams);
-    const auto* stream=bank?std::find_if(std::begin(tw_face_stream::Streams),end,[&](const auto& candidate){
-        return candidate.space==bank->skeleton&&candidate.hierarchy==bank->hierarchy;
-    }):end;
+    const auto* stream=bank?tw_face_stream::ForRig(bank->skeleton,bank->hierarchy):nullptr;
     bool usedArchive=false;
     const auto describe=[](uintptr_t art,nr_player_face::Asset& asset){
         const auto data=Rd<uintptr_t>(art+0x38);
@@ -159,19 +156,20 @@ bool FaceClip(uintptr_t actor,uintptr_t skel,uintptr_t /*table*/,uint64_t name,u
         nr_player_assets::LayerTables layers;
         layers.Capture(actor,skel,receiverTable);
         for(unsigned k=0;k<layers.count;++k)if(accept(nr_player_assets::Clip(layers.tables[k],name)))return;
-        if(stream!=end&&source==stream->space){
-            const auto chunk=tw_face_stream::Lookup(stream->space,stream->hierarchy,name);
+        if(stream&&source==stream->space&&tw_face_stream::Contains(tw_face_stream::Numbered,name)){
+            tw_face_stream::Request(*stream);
+            const auto chunk=tw_face_stream::Lookup(*stream,name);
             usedArchive=chunk&&accept(chunk);
         }
     };
     const auto selected=nr_player_face::Resolve(track,bank,source,phase,nullptr,&TwLookupExact,describe,local);
     clip=selected.pointer;
     if(clip)phase=selected.phase;
-    if(stream!=end){
+    if(stream){
         // A numbered face chunk without events changes identity about once per
         // second. Including it in RegenEffects would reset other clips' event clocks.
-        effectlessFaceChunk=usedArchive||(clip&&!Rd<uintptr_t>(clip+0x58)&&tw_face_stream::detail::Find(stream->clips,name));
-        auto& counts=faceCounts[stream-std::begin(tw_face_stream::Streams)];
+        effectlessFaceChunk=usedArchive||(clip&&!Rd<uintptr_t>(clip+0x58)&&tw_face_stream::Contains(tw_face_stream::Numbered,name));
+        auto& counts=faceCounts[stream-tw_face_stream::Banks];
         auto& count=usedArchive?counts.archive:clip?counts.native:counts.unresolved;
         count.fetch_add(1,std::memory_order_relaxed);
     }
@@ -179,36 +177,24 @@ bool FaceClip(uintptr_t actor,uintptr_t skel,uintptr_t /*table*/,uint64_t name,u
 }
 }
 namespace standalone::tw_idle_face {
-static Layer Classify(unsigned bank,std::uint64_t name) noexcept {
-    if(name==AdultEyes||name==YoungEyes)return Layer::Gaze;
-    switch(name){
-    case 0x0f63df40b3d09996ULL: // facial-ambi-single-blink--add
-    case 0x941b82b399a5a5cbULL: // facial-half-blink--add
-    case 0x36823e846ff439e6ULL: // facial-tense-single-blink--add
-    case 0xe47ced23be37a4e0ULL: // facial-uneasy-single-blink--add
-        return Layer::Blink;
-    }
-    struct Known {std::uint64_t sid{};unsigned bank{};Layer layer{Layer::Other};};
+static Layer Classify(std::uint64_t name) noexcept {
+    struct Known {std::uint64_t sid{}; Layer layer{Layer::Other};};
     static thread_local std::array<Known,64> cache{};
     auto& last=cache[(name^(name>>32))%cache.size()];
-    if(last.sid!=name||last.bank!=bank){
-        const auto list=tw_face_stream::Streams[bank].clips;
-        const auto iter=std::lower_bound(list.begin(),list.end(),name,
-            [](const auto& item,std::uint64_t sid){return item.sid<sid;});
-        last={name,bank,iter!=list.end()&&iter->sid==name?Layer::Stream:Layer::Other};
+    if(last.sid!=name){
+        using namespace tw_face_stream;
+        last={name,Contains(Numbered,name)?Layer::Stream:Contains(Blinks,name)?Layer::Blink:
+                   Contains(Gazes,name)?Layer::Gaze:Layer::Other};
     }
     return last.layer;
 }
 
-
 static void Observe(unsigned seat,const std::uint32_t* words,int length,std::uintptr_t skel,std::uint32_t stamp,std::uint32_t serial) noexcept {
     if(!Current()||!San(skel)||length<4)return;
     const auto rig=Rd<std::uint32_t>(skel+SKEL_SKELID);
-    const auto* start=std::begin(tw_face_stream::Streams);
-    const auto* end=std::end(tw_face_stream::Streams);
-    const auto* stream=std::find_if(start,end,[rig](const auto& candidate){return candidate.space==rig;});
-    if(stream==end)return;
-    const auto bank=static_cast<unsigned>(stream-start);
+    const auto* stream=tw_face_stream::ForRig(rig,SkelHierId(skel));
+    if(!stream)return;
+    const auto bank=static_cast<unsigned>(stream-tw_face_stream::Banks);
     const Binding binding{publishedActor[seat].load(std::memory_order_acquire),
         publishedGeneration[seat].load(std::memory_order_relaxed),applied.load(std::memory_order_acquire)};
     if(!binding.actor)return;
@@ -221,7 +207,7 @@ static void Observe(unsigned seat,const std::uint32_t* words,int length,std::uin
             std::uint64_t value{};
             std::memcpy(&value,words+at+2,sizeof(value));
             const auto name=seat?Rd<std::uint64_t>(value+0x18):value;
-            const auto layer=Classify(bank,name);
+            const auto layer=Classify(name);
             if(layer!=Layer::Other){
                 float phase{};
                 std::memcpy(&phase,words+at+5,sizeof(phase));
@@ -260,18 +246,19 @@ static void WriteHistory(std::ostringstream& out,const History& history){
 }
 namespace standalone::r97_players {
 void InstallFrames(uintptr_t game){g_base=game;}
-void InitializeFaceStreams(const std::filesystem::path& gameDir) noexcept {
-    tw_face_stream::Initialize(gameDir);
+void ServeFaceStreams(const std::filesystem::path& gameDir,std::stop_token stop) {
+    tw_face_stream::Serve(gameDir,stop);
 }
 std::string FaceStreamStatus(){
     std::ostringstream out;
     out<<'[';
-    for(std::size_t i=0;i<std::size(tw_face_stream::Streams);++i){
-        const auto& stream=tw_face_stream::Streams[i];
+    for(std::size_t i=0;i<std::size(tw_face_stream::Banks);++i){
+        const auto& stream=tw_face_stream::Banks[i];
         const auto& counts=faceCounts[i];
-        const bool ready=tw_face_stream::Lookup(stream.space,stream.hierarchy,stream.clips.front().sid)!=0;
+        const auto ready=tw_face_stream::ReadyMembers(stream);
         if(i)out<<',';
-        out<<"{\"skeleton\":"<<stream.space<<",\"archiveReady\":"<<(ready?"true":"false")
+        out<<"{\"skeleton\":"<<stream.space<<",\"archiveReady\":"<<(stream.count&&ready==stream.count?"true":"false")
+           <<",\"archiveMembersReady\":"<<ready<<",\"archiveMembersTotal\":"<<stream.count
            <<",\"nativeGuardedClips\":"<<counts.native.load(std::memory_order_relaxed)
            <<",\"archiveChunks\":"<<counts.archive.load(std::memory_order_relaxed)
            <<",\"unresolvedGuardedClips\":"<<counts.unresolved.load(std::memory_order_relaxed)

@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <functional>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <vector>
 namespace standalone::r97_players {
@@ -25,7 +26,7 @@ inline Id Scene(Id node,Id sub,std::uint32_t start){
 using NativeCreate=std::uintptr_t(__fastcall*)(std::uintptr_t,std::uintptr_t,std::uintptr_t);
 void Install();
 void InstallFrames(std::uintptr_t game);
-void InitializeFaceStreams(const std::filesystem::path& gameDir) noexcept;
+void ServeFaceStreams(const std::filesystem::path& gameDir,std::stop_token stop);
 std::string FaceStreamStatus();
 std::string HeadPoseStatus();
 void ResetFrames();

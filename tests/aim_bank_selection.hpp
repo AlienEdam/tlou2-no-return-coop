@@ -8,6 +8,10 @@ using namespace native_join::appearance;
 inline constexpr std::uint64_t Swim=0x973b10e1bc98ab63ull,Patrol=0xb24049aeb2888ba3ull,
     Dina=0x57e7ad8e62d36813ull,NpcDina=0xc9e19167573aee93ull;
 
+inline constexpr char YoungEllieFace[]="anim-ellie-14-player-facial", PlayableDinaFace[]="dina-player-skel";
+inline constexpr auto PlayableDinaBaseIndex=std::find(std::begin(nr::AppearancePackages),std::end(nr::AppearancePackages),
+                                                     std::string_view(PlayableDinaFace))-std::begin(nr::AppearancePackages);
+static_assert(PlayableDinaBaseIndex<std::size(nr::AppearancePackages));
 struct Memory {
     static constexpr std::uintptr_t Base=0x10000,Record=Base+0x40,Actor=Base+0x100,
         Instance=Base+0x350,Resource=Base+0x480,Hierarchy=Base+0x540,Name=Base+0x600;
@@ -41,36 +45,40 @@ struct Registry {
     int LoadedNamed(const char* name){++reads[name];return loaded[name];}
 };
 inline void Run(){
+    const auto* youngBank=tw_face_stream::ForBody("ellie","ellie-14-skel");
+    const auto* adult=tw_face_stream::ForBody("ellie","ellie-skel");
+    const auto* playableDina=tw_face_stream::ForBody("dina","dina-player-skel");
+    const auto* npcDina=tw_face_stream::ForBody("dina","dina-skel");
     Memory m;const auto read=[&](std::uintptr_t at,auto& v){return m.Read(at,v);};
     const auto record=[&](std::uint64_t look,std::string_view family){return FaceFromLookRecord(look,family,Memory::Record,read);};
     const auto bound=[&](std::uint64_t look,std::string_view family){return FaceFromBoundActor(look,family,Memory::Actor,read);};
     m.Outfit(Swim,"ellie-14-skel");
-    Check(record(Swim,"ellie")==FaceRig::YoungEllie&&record(Patrol,"ellie")==FaceRig::Unresolved,
+    Check(record(Swim,"ellie")==youngBank&&record(Patrol,"ellie")==nullptr,
         "Young Ellie's mounted skeleton belongs to the exact remote look");
     m.Put(Memory::Record-8,0ull);
-    Check(record(Swim,"ellie")==FaceRig::Unresolved,"a foreign record type cannot supply a face bank");
+    Check(record(Swim,"ellie")==nullptr,"a foreign record type cannot supply a face bank");
     m.Outfit(Swim,"ellie-skel");
-    Check(record(Swim,"ellie")==FaceRig::Family,"the same unmodded Swim look retains both adult banks");
+    Check(record(Swim,"ellie")==adult,"the same unmodded Swim look retains both adult banks");
     m.Outfit(Swim,"ellie-14-skel-extra");
-    Check(record(Swim,"ellie")==FaceRig::Family,"skeleton prefixes never select a bank");
+    Check(record(Swim,"ellie")==nullptr,"skeleton prefixes never select a bank");
     m.Outfit(Dina,"dina-player-skel");
-    Check(record(Dina,"dina")==FaceRig::PlayableDina,"playable Dina selects the facial clips in her skeleton package");
+    Check(record(Dina,"dina")==playableDina,"playable Dina selects the facial clips in her skeleton package");
     m.Outfit(NpcDina,"dina-skel");
-    Check(record(NpcDina,"dina")==FaceRig::Family,"ordinary NPC Dina retains her authored family bank");
+    Check(record(NpcDina,"dina")==npcDina,"ordinary NPC Dina retains her authored family bank");
 
     m.Rig(Swim,0x9a018a16,0x1fc2728f);
-    Check(bound(Swim,"ellie")==FaceRig::YoungEllie&&bound(Patrol,"ellie")==FaceRig::Unresolved,
+    Check(bound(Swim,"ellie")==youngBank&&bound(Patrol,"ellie")==nullptr,
         "the bound actor's look, skeleton and hierarchy identify the mounted young Ellie");
     m.Put(Memory::Instance+0xd8,Memory::Resource);
-    Check(bound(Swim,"ellie")==FaceRig::Unresolved,"an animation resource in transition cannot identify a replacement rig");
+    Check(bound(Swim,"ellie")==nullptr,"an animation resource in transition cannot identify a replacement rig");
     m.Rig(Dina,0x5810a940,0xa7f46141);
-    Check(bound(Dina,"dina")==FaceRig::Family,"a foreign hierarchy cannot confirm the playable Dina bank");
+    Check(bound(Dina,"dina")==nullptr,"a foreign hierarchy cannot confirm the playable Dina bank");
     m.Rig(Dina,0x5810a940,0x7f459d9f);
-    Check(bound(Dina,"dina")==FaceRig::PlayableDina,"both playable Dina rig IDs must agree");
+    Check(bound(Dina,"dina")==playableDina,"both playable Dina rig IDs must agree");
     m.Rig(Patrol,0xaa644c88,0x5abe1b4c);
-    Check(bound(Patrol,"ellie")==FaceRig::Family,"the reverse direction retains the adult patrol receiver");
+    Check(bound(Patrol,"ellie")==adult,"the reverse direction retains the adult patrol receiver");
     m.Rig(NpcDina,0x0a42ba10,0xa7f46141);
-    Check(bound(NpcDina,"dina")==FaceRig::Family,"NPC Dina's live skeleton selects her own facial bank");
+    Check(bound(NpcDina,"dina")==npcDina,"NPC Dina's live skeleton selects her own facial bank");
 
     const auto current=[]{return true;};Registry young;PartnerAnimationBanks banks;unsigned resolutions{};
     m.Outfit(Swim,"ellie-14-skel");
@@ -90,6 +98,7 @@ inline void Run(){
         "late arrival is credited to the verified young bank");
     banks.BeginAttempt();m.Outfit(Swim,"ellie-skel");
     Check(banks.Poll(Swim,2701,young,current,identify)&&banks.Status().faceTotal==2&&
+        std::string_view(banks.Status().facePackage)=="anim-ellie-player-facial"&&
         young.wants["anim-ellie-player-facial"]==1&&young.wants["anim-ellie-facial-idles"]==1,
         "reusing a look in another attempt checks its new actual dependency");
     Registry missing;missing.absentYoung=true;PartnerAnimationBanks pending;m.Outfit(Swim,"ellie-14-skel");

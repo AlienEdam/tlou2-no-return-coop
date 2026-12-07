@@ -11,29 +11,18 @@
 #include <iterator>
 #include <limits>
 #include <memory>
-#include <mutex>
+#include <stop_token>
+#include <thread>
+#include <chrono>
 #include <span>
 #include <string_view>
 #include <vector>
 
-namespace tw_face_stream {
-struct ArchiveBlock {
-    std::uint64_t offset;
-    std::uint32_t packed, unpacked;
-    std::uint8_t kind;
-};
-struct ClipEntry { std::uint64_t sid; std::uint32_t descriptor; };
-struct StreamManifest {
-    const wchar_t* archive;
-    std::uint32_t skip, size, space, hierarchy;
-    std::array<unsigned char,32> sha;
-    std::span<const ArchiveBlock> blocks;
-    std::span<const ClipEntry> clips;
-};
-}
-#include "tw_face_stream_manifest.hpp"
+#include "tw_face_banks.hpp"
+#include "lib/method6/enemy/player_face.hpp"
 
 namespace tw_face_stream {
+struct ClipEntry { std::uint64_t sid; std::uint32_t descriptor; };
 namespace detail {
 using Bytes = std::span<unsigned char>;
 using View = std::span<const unsigned char>;
@@ -100,43 +89,8 @@ inline bool DecodeLz4(View packed, Bytes out) {
     return used == out.size();
 }
 
-// Manifest offsets identify the physical DSAR extents of an uncompressed PSAR
-// member. Verify its complete, decompressed SHA before interpreting a package.
-inline bool ReadMember(const std::filesystem::path& archive, const StreamManifest& m, Bytes member) {
-    if (member.empty() || member.size() != m.size || member.size() > MaxMember ||
-        m.blocks.empty() || m.skip >= m.blocks.front().unpacked) return false;
-    std::ifstream file(archive, std::ios::binary);
-    if (!file) return false;
-    std::vector<unsigned char> packed, plain;
-    std::size_t used = 0, skip = m.skip;
-    for (const auto& block : m.blocks) {
-        if (used == member.size() || !block.unpacked || block.unpacked > MaxBlock ||
-            block.packed > MaxBlock + MaxBlock / 255 + 16) return false;
-        plain.resize(block.unpacked);
-        if (block.kind == 254) {
-            if (block.packed) return false;
-            std::fill(plain.begin(), plain.end(), static_cast<unsigned char>(0));
-        } else {
-            if (!block.packed || (block.kind != 0 && block.kind != 3) ||
-                block.offset > static_cast<std::uint64_t>((std::numeric_limits<std::streamoff>::max)())) return false;
-            file.seekg(static_cast<std::streamoff>(block.offset));
-            if (!file) return false;
-            if (block.kind == 0) {
-                if (block.packed != block.unpacked ||
-                    !file.read(reinterpret_cast<char*>(plain.data()), block.packed)) return false;
-            } else {
-                packed.resize(block.packed);
-                if (!file.read(reinterpret_cast<char*>(packed.data()), block.packed) ||
-                    !DecodeLz4(packed, plain)) return false;
-            }
-        }
-        const auto take = (std::min)(plain.size() - skip, member.size() - used);
-        std::memcpy(member.data() + used, plain.data() + skip, take);
-        used += take;
-        skip = 0;
-    }
-    return used == member.size();
-}
+#include "tw_face_archive.inl"
+
 inline bool DigestMatches(Bytes data, const std::array<unsigned char,32>& expected) {
     if (data.size() > MaxMember) return false;
     BCRYPT_ALG_HANDLE algorithm{};
@@ -171,11 +125,11 @@ struct Item {
     std::uint64_t nameOffset{}, sid{}, type{};
 };
 
-// Both verified streams contain one-page 0x0a79 packages with exactly three
+// Verified numbered streams contain one-page 0x0a79 packages with exactly three
 // named items, one exported ANIM and one relocation to its compressed channels.
 // Reproduce every write performed by retail PreparePackage for this layout.
-inline bool PreparePackage(Bytes remaining, std::size_t packageAt, const StreamManifest& m,
-                           std::size_t& extent) {
+inline bool PreparePackage(Bytes remaining, std::size_t packageAt, const Bank& bank,
+                           ClipEntry& clip, std::size_t& extent) {
     constexpr std::size_t pageStart = 0xb0;
     if (remaining.size() < pageStart || Read<std::uint16_t>(remaining.data()) != 0xa79) return false;
     const auto u32 = [&](std::size_t offset) { return Read<std::uint32_t>(remaining.data() + offset); };
@@ -210,23 +164,31 @@ inline bool PreparePackage(Bytes remaining, std::size_t packageAt, const StreamM
     }
     const auto& anim = items[0];
     unsigned char* descriptor = page.data() + anim.at;
-    const auto* expected = Find(m.clips, anim.sid);
     const auto exportAt = u32(0x0c);
     constexpr std::uint32_t contentAt = 0x50;
     const auto* content = page.data() + contentAt;
     const auto frames = Read<std::uint16_t>(content + 0x22);
-    if (!expected || expected->descriptor != packageAt + pageStart + anim.at ||
+    // The pinned descriptor keeps its original flags, including the differing
+    // Ellie and Tommy formats. A concrete clip owns this one numeric payload.
+    const auto contentBytes = Read<std::uint32_t>(content + 8);
+    if (!Contains(Numbered, anim.sid) ||
         !Fits(page.size(), exportAt, 0x40) ||
         Read<std::uint32_t>(page.data() + exportAt + 0x30) != 1 ||
         Read<std::uint32_t>(page.data() + exportAt + 0x38) != 0 ||
         Read<std::uint32_t>(page.data() + exportAt + 0x3c) != anim.at ||
         u32(0xa4) != std::uint64_t(anim.at) + 0x38 ||
         Read<std::uint64_t>(descriptor + 0x38) != contentAt ||
-        Read<std::uint32_t>(descriptor + 0x34) != 0x19 ||
-        Read<std::uint32_t>(descriptor + 0x50) != m.space ||
+        Read<std::uint32_t>(descriptor + 0x50) != bank.space ||
         Read<std::uint64_t>(descriptor + 0x58) != 0 ||
-        Read<std::uint32_t>(content + 4) != m.hierarchy || !frames || frames > 31 ||
-        !Fits(anim.at - contentAt, 0, Read<std::uint32_t>(content + 8))) return false;
+        Read<std::uint32_t>(content + 4) != bank.hierarchy || !frames ||
+        contentBytes < 0x30 || contentBytes > anim.at - contentAt) return false;
+    const auto track = nr_player_face::FindTrack(anim.sid);
+    if (!track || std::none_of(track.first, track.last, [&](const auto& row) {
+        const auto& rig = nr_face_catalog::Banks[row.bank];
+        return rig.skeleton == bank.space && rig.hierarchy == bank.hierarchy &&
+               row.source == bank.space && row.hierarchy == bank.hierarchy && row.frames == frames;
+    })) return false;
+    clip = {anim.sid, static_cast<std::uint32_t>(packageAt + pageStart + anim.at)};
     for (std::size_t k = 0; k < items.size(); ++k) {
         const auto& item = items[k];
         auto* dest = page.data() + item.at;
@@ -239,66 +201,87 @@ inline bool PreparePackage(Bytes remaining, std::size_t packageAt, const StreamM
     extent = pageStart + page.size();
     return true;
 }
-inline bool PrepareStream(Bytes member, const StreamManifest& m) {
-    if (member.empty() || member.size() != m.size || member.size() > MaxMember || m.clips.empty()) return false;
-    std::uint64_t previous = 0;
-    for (const auto& clip : m.clips) {
-        if (clip.sid <= previous || !Fits(member.size(), clip.descriptor, 0x60)) return false;
-        previous = clip.sid;
-    }
-    std::size_t at = 0, count = 0;
-    while (at < member.size()) {
-        if (!Fits(member.size(), at, 16) || std::memcmp(member.data() + at + 4, "ANIMMAGICSTR", 12)) return false;
-        at += 16;
-        std::size_t extent;
-        if (!PreparePackage(member.subspan(at), at, m, extent)) return false;
-        at += extent;
-        ++count;
-    }
-    return count == m.clips.size();
-}
-
 struct Release { void operator()(unsigned char* p) const noexcept { if (p) VirtualFree(p, 0, MEM_RELEASE); } };
 using Allocation = std::unique_ptr<unsigned char,Release>;
-inline Allocation Load(const std::filesystem::path& gameDir, const StreamManifest& m) {
-    if (!m.size || m.size > MaxMember) return {};
-    Allocation data(static_cast<unsigned char*>(VirtualAlloc(nullptr, m.size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)));
-    if (!data) return {};
-    Bytes bytes(data.get(), m.size);
-    if (!ReadMember(gameDir / m.archive, m, bytes) || !DigestMatches(bytes, m.sha) || !PrepareStream(bytes, m)) return {};
-    DWORD previous{};
-    if (!VirtualProtect(data.get(), m.size, PAGE_READONLY, &previous)) return {};
-    return data;
-}
-struct Storage {
-    std::mutex loading;
-    std::atomic<const unsigned char*> data{};
+struct Image {
+    Allocation data;
+    std::vector<ClipEntry> clips;
 };
-inline std::array<Storage,std::size(Streams)> stores{};
+inline bool PrepareStream(Bytes bytes, const Bank& bank, const Member& member, std::vector<ClipEntry>& index) {
+    if (bytes.empty() || bytes.size() != member.size || bytes.size() > MaxMember ||
+        !member.clips || member.clips > bytes.size()/0xb0) return false;
+    index.reserve(member.clips);
+    std::size_t at = 0;
+    while (at < bytes.size()) {
+        if (index.size() >= member.clips || !Fits(bytes.size(), at, 16) ||
+            std::memcmp(bytes.data()+at+4, "ANIMMAGICSTR", 12)) return false;
+        at += 16;
+        std::size_t extent{};
+        ClipEntry clip{};
+        if (!PreparePackage(bytes.subspan(at), at, bank, clip, extent)) return false;
+        index.push_back(clip);
+        at += extent;
+    }
+    std::sort(index.begin(), index.end(), [](auto a, auto b){ return a.sid < b.sid; });
+    return index.size() == member.clips && std::adjacent_find(index.begin(), index.end(),
+        [](auto a, auto b){ return a.sid == b.sid; }) == index.end();
+}
+inline std::unique_ptr<Image> Load(const std::filesystem::path& gameDir, const Bank& bank, const Member& member) {
+    if (!member.size || member.size > MaxMember) return {};
+    auto image = std::make_unique<Image>();
+    image->data.reset(static_cast<unsigned char*>(VirtualAlloc(nullptr, member.size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)));
+    if (!image->data) return {};
+    Bytes bytes(image->data.get(), member.size);
+    if (!Archive{}.ReadMember(gameDir/member.archive, member, bytes) || !DigestMatches(bytes, member.sha) ||
+        !PrepareStream(bytes, bank, member, image->clips)) return {};
+    DWORD previous{};
+    if (!VirtualProtect(bytes.data(), bytes.size(), PAGE_READONLY, &previous)) return {};
+    return image;
+}
+inline std::array<std::atomic<const Image*>,std::size(Members)> images{};
 }
 
-// Called outside animation jobs. Each rig publishes independently. Published
-// buffers remain immutable for the entire process, including pending native jobs.
-inline void Initialize(const std::filesystem::path& gameDir) noexcept {
-    for (std::size_t i = 0; i < std::size(Streams); ++i) {
-        auto& store = detail::stores[i];
-        if (store.data.load(std::memory_order_acquire)) continue;
+// A failed or absent sibling member cannot withdraw a published clip. Native jobs
+// retain its pointer after replay, so published images live for the whole process.
+inline void LoadBank(const std::filesystem::path& root, const Bank& bank) noexcept {
+    for (const auto& member : StreamsFor(bank)) {
+        auto& slot = detail::images[&member-Members];
+        if (slot.load(std::memory_order_acquire)) continue;
         try {
-            std::lock_guard lock(store.loading);
-            if (store.data.load(std::memory_order_relaxed)) continue;
-            auto data = detail::Load(gameDir, Streams[i]);
-            if (data) store.data.store(data.release(), std::memory_order_release);
-        } catch (...) { /* A failed member leaves this rig on its ordinary lookup path. */ }
+            auto image = detail::Load(root, bank, member);
+            const detail::Image* empty = nullptr;
+            if (image && slot.compare_exchange_strong(empty, image.get(), std::memory_order_release)) image.release();
+        } catch (...) { /* Ordinary playback continues without this optional member. */ }
     }
 }
-inline std::uintptr_t Lookup(std::uint32_t space, std::uint32_t hierarchy, std::uint64_t sid) noexcept {
-    for (std::size_t i = 0; i < std::size(Streams); ++i) {
-        const auto& manifest = Streams[i];
-        if (manifest.space != space || manifest.hierarchy != hierarchy) continue;
-        const auto* base = detail::stores[i].data.load(std::memory_order_acquire);
-        const auto* clip = base ? detail::Find(manifest.clips, sid) : nullptr;
-        return clip ? reinterpret_cast<std::uintptr_t>(base + clip->descriptor) : 0;
+inline void Serve(const std::filesystem::path& root, std::stop_token stop) {
+    std::uint64_t served{};
+    while (!stop.stop_requested()) {
+        const auto pending = requestedBanks.load(std::memory_order_acquire) & ~served;
+        if (!pending) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            continue;
+        }
+        for (unsigned i=0; i<std::size(Banks) && !stop.stop_requested(); ++i) {
+            const auto bit = std::uint64_t{1} << i;
+            if (pending & bit) { LoadBank(root, Banks[i]); served |= bit; }
+        }
+    }
+}
+inline unsigned ReadyMembers(const Bank& bank) noexcept {
+    unsigned ready{};
+    for (const auto& member : StreamsFor(bank))
+        ready += detail::images[&member-Members].load(std::memory_order_acquire) != nullptr;
+    return ready;
+}
+inline std::uintptr_t Lookup(const Bank& bank, std::uint64_t sid) noexcept {
+    for (const auto& member : StreamsFor(bank)) {
+        const auto* image = detail::images[&member-Members].load(std::memory_order_acquire);
+        if (image) {
+            const auto* clip = detail::Find(image->clips, sid);
+            if (clip) return reinterpret_cast<std::uintptr_t>(image->data.get() + clip->descriptor);
+        }
     }
     return 0;
 }
-}
+} // namespace tw_face_stream

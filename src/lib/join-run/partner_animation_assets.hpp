@@ -1,6 +1,6 @@
 #pragma once
 #include "../action-follow/look_catalog.hpp"
-#include "../method6/action-follow/peer_face_assets.hpp"
+#include "../../tw_face_banks.hpp"
 #include <array>
 #include <cstdint>
 #include <string_view>
@@ -9,32 +9,26 @@ namespace native_join::appearance {
 // r97 requests the face matching the peer's actual outfit. Both infected-melee
 // banks are shared retarget sources, irrespective of the selected character.
 inline constexpr std::array MeleeBanks{"anim-melee-abby-inf-t2","anim-melee-ellie-inf-t2"};
-inline constexpr char YoungEllieFace[]="anim-ellie-14-player-facial";
-inline constexpr char PlayableDinaFace[]="dina-player-skel";
-enum class FaceRig { Unresolved,Family,YoungEllie,PlayableDina };
-
-// A look's parts can reference other characters' skeletons for retargeting.
-// Its typed LookData record names the selected skeleton at +0x10.
+// The mounted LookData names the selected body. Its dependency list can also
+// contain donor skeletons, so a matching package somewhere in that list is insufficient.
 template<class Read>
-FaceRig FaceFromLookRecord(std::uint64_t look,std::string_view family,std::uintptr_t record,Read read){
-    if(family!="ellie"&&family!="dina")return FaceRig::Family;
-    std::uint64_t type{},actual{};std::uintptr_t name{};
+const tw_face_stream::Bank* FaceFromLookRecord(std::uint64_t look,std::string_view family,
+                                             std::uintptr_t record,Read read){
+    std::uint64_t type{},actual{};
+    std::uintptr_t name{};
     if(record<0x10008||(record&7)||!read(record-8,type)||type!=0xbf24e1b6bade9dccull||
-       !read(record,actual)||actual!=look||!read(record+0x10,name)||name<0x10000)return FaceRig::Unresolved;
-    const std::string_view expected=family=="ellie"?"ellie-14-skel":PlayableDinaFace;
-    for(std::size_t i=0;i<=expected.size();++i){
-        char value{};
-        if(!read(name+i,value))return FaceRig::Unresolved;
-        if(value!=(i==expected.size()?'\0':expected[i]))return FaceRig::Family;
+       !read(record,actual)||actual!=look||!read(record+0x10,name)||name<0x10000)return nullptr;
+    std::array<char,64> body{};
+    for(std::size_t i=0;i<body.size();++i){
+        if(!read(name+i,body[i]))return nullptr;
+        if(!body[i])return tw_face_stream::ForBody(family,{body.data(),i});
     }
-    return family=="ellie"?FaceRig::YoungEllie:FaceRig::PlayableDina;
+    return nullptr;
 }
 
-// A bound actor's live animation resource takes precedence over the outfit
-// record. Check the hierarchy mirror and the resource again before using it.
 template<class Read>
-FaceRig FaceFromBoundActor(std::uint64_t look,std::string_view family,std::uintptr_t actor,Read read){
-    if(family!="ellie"&&family!="dina")return FaceRig::Family;
+const tw_face_stream::Bank* FaceFromBoundActor(std::uint64_t look,std::string_view family,
+                                             std::uintptr_t actor,Read read){
     std::uint64_t actual{};std::uintptr_t instance{},resource{},hier{},mirror{},confirm{};
     std::uint32_t skeleton{},hierarchy{};
     if(!actor||!read(actor+0x180,actual)||actual!=look||
@@ -42,10 +36,9 @@ FaceRig FaceFromBoundActor(std::uint64_t look,std::string_view family,std::uintp
        !read(resource+0x50,hier)||!hier||!read(instance+0xd8,mirror)||mirror!=hier||
        !read(resource+0x34,skeleton)||!skeleton||!read(hier+4,hierarchy)||!hierarchy||
        !read(actor+0x1c0,confirm)||confirm!=instance||!read(instance+0x28,confirm)||confirm!=resource||
-       !read(resource+0x50,confirm)||confirm!=hier)return FaceRig::Unresolved;
-    if(family=="ellie"&&skeleton==0x9a018a16u&&hierarchy==0x1fc2728fu)return FaceRig::YoungEllie;
-    if(family=="dina"&&skeleton==0x5810a940u&&hierarchy==0x7f459d9fu)return FaceRig::PlayableDina;
-    return FaceRig::Family;
+       !read(resource+0x50,confirm)||confirm!=hier)return nullptr;
+    const auto* bank=tw_face_stream::ForRig(skeleton,hierarchy);
+    return bank&&bank->family==family?bank:nullptr;
 }
 struct PartnerBankStatus {
     const char* facePackage="";
@@ -53,23 +46,14 @@ struct PartnerBankStatus {
     unsigned meleeWanted{},meleeReady{},meleeUnknown{};
 };
 class PartnerAnimationBanks {
-    static constexpr auto FamilyCount=nr::PeerFaceBanks.size();
-    static constexpr auto FaceCount=FamilyCount+2;
+    static constexpr auto FaceCount=std::size(tw_face_stream::Packages);
     static constexpr auto Count=FaceCount+MeleeBanks.size();
     std::array<bool,Count> held_{};
     std::uint64_t look_{},started_{},lastPoll_{};
     bool polled_{};
     PartnerBankStatus status_;
     static const char* Name(std::size_t i){
-        if(i<FamilyCount)return nr::PeerFaceBanks[i].package;
-        if(i==FamilyCount)return YoungEllieFace;
-        if(i==FamilyCount+1)return PlayableDinaFace;
-        return MeleeBanks[i-FaceCount];
-    }
-    static bool Selected(std::size_t i,std::string_view family,FaceRig rig){
-        if(rig==FaceRig::YoungEllie&&family=="ellie")return i==FamilyCount;
-        if(rig==FaceRig::PlayableDina&&family=="dina")return i==FamilyCount+1;
-        return rig!=FaceRig::Unresolved&&i<FamilyCount&&nr::PeerFaceBanks[i].character==family;
+        return i<FaceCount?tw_face_stream::Packages[i]:MeleeBanks[i-FaceCount];
     }
     template<class Backend> int Acquire(std::size_t i,Backend& backend){
         if(held_[i])return 1;
@@ -96,27 +80,29 @@ public:
         if(!entry||!current())return false;
         const std::string_view outfit=entry->name;
         const auto family=outfit.substr(0,outfit.find('-'));
-        const auto rig=family=="ellie"||family=="dina"?identify(family):FaceRig::Family;
+        const auto* rig=identify(family);
         PartnerBankStatus updated;
-        for(std::size_t i=0;i<Count;++i){
-            const bool face=i<FaceCount;
-            if(face){
-                if(!Selected(i,family,rig))continue;
+        const auto poll=[&](std::size_t i,unsigned& unknown,unsigned& wanted,unsigned& ready){
+            const int acquired=Acquire(i,backend);
+            if(acquired==0)++unknown;
+            if(acquired==1){
+                ++wanted;
+                if(backend.LoadedNamed(Name(i))==1)++ready;
+            }
+        };
+        if(rig&&rig->family==family){
+            for(const auto i:rig->packages){
+                if(i==tw_face_stream::NoPackage)continue;
                 if(!updated.faceTotal)updated.facePackage=Name(i);
                 ++updated.faceTotal;
+                poll(i,updated.faceUnknown,updated.faceWanted,updated.faceReady);
             }
-            const int acquired=Acquire(i,backend);
-            if(acquired==0){++(face?updated.faceUnknown:updated.meleeUnknown);continue;}
-            if(acquired!=1)continue;
-            ++(face?updated.faceWanted:updated.meleeWanted);
-            if(backend.LoadedNamed(Name(i))==1)++(face?updated.faceReady:updated.meleeReady);
         }
+        for(auto i=FaceCount;i<Count;++i)poll(i,updated.meleeUnknown,updated.meleeWanted,updated.meleeReady);
         if(!current())return false;
+        if(rig&&rig->family==family)tw_face_stream::Request(*rig);
         if(look_!=look||now<lastPoll_)started_=now;
         look_=look;lastPoll_=now;polled_=true;status_=updated;return true;
-    }
-    template<class Backend,class Current> bool Poll(std::uint64_t look,std::uint64_t now,Backend& backend,Current current){
-        return Poll(look,now,backend,current,[](std::string_view){return FaceRig::Family;});
     }
     const PartnerBankStatus& Status()const{return status_;}
     // Overlap the prefetch with the outfit loader. A slow optional face bank

@@ -1213,7 +1213,6 @@ DWORD WINAPI RunWorker(void* module) {
         Udp udp(bind);
         if(!nj::network.Start(cfg)){State("join_port_unavailable");return 0;}
         if(!Prepare(gameBase,withPractice,imageHash)){Save(RefusedState(gameBase));return 0;}
-        r97_players::InitializeFaceStreams(gameDir);
         if(!pin_audit::worker.Ready()){Save(RefusedState(gameBase));return 0;}
         if(MH_EnableHook(MH_ALL_HOOKS)!=MH_OK){
             MH_DisableHook(MH_ALL_HOOKS);
@@ -1229,6 +1228,7 @@ DWORD WINAPI RunWorker(void* module) {
         nj::shared.menuHooks=true;nj::shared.prepared=true;nj::shared.ready=true;callbacksReady=true;
         const bool internetEnabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"InternetJoin",1,
             (folder/L"NoReturnStandalone.ini").c_str())!=0;
+        std::jthread faceWorker([gameDir](std::stop_token stop){r97_players::ServeFaceStreams(gameDir,stop);});
         NetworkLoop(udp,cfg.bridgePort,internetEnabled);
     } catch(const std::exception&) {
         r21_combat_coordinator::admission.Clear();callbacksReady=false;State("standalone_runtime_error");

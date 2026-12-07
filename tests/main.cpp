@@ -816,6 +816,7 @@ static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::strin
 }
 void TestInfectedClipBanks();
 #include "idle_face_stream.hpp"
+#include "playable_face_streams.hpp"
 #include "contextual_dodge_motion.hpp"
 #include "ground_motion.hpp"
 #include "r98_dodge_targets.hpp"
@@ -1364,6 +1365,7 @@ int main(int argc,char** argv){
         }
         if((argc==3||argc==4)&&std::string_view(argv[1])=="player-idle-face"){
             idle_face_stream_tests::Run(argv[2],argc==4?argv[3]:"both");
+            playable_face_tests::Run(argv[2]);
             std::cout<<"PASS player idle face archive playback and rig isolation in both network directions\n";
             return 0;
         }

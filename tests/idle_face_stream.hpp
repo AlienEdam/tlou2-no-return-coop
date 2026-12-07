@@ -284,12 +284,11 @@ inline void CheckArchiveFailures(const std::filesystem::path& game,bool youngAva
             !stream::detail::DecodeLz4(badDistance,plain)&&!stream::detail::DecodeLz4(shortLiterals,plain),
             "compressed archive blocks reject unavailable history and truncated literals");
     if(youngAvailable) {
-        const auto* native=std::find_if(std::begin(stream::Streams),std::end(stream::Streams),
-            [](const auto& bank){return bank.space==young.rig;});
-        Require(native!=std::end(stream::Streams),"the expected Young Ellie stream is in the pinned archive manifest");
-        auto wrongDigest=*native;
+        const auto* bank=stream::ForRig(young.rig,young.hierarchy);
+        Require(bank&&bank->count==1,"the audited young Ellie stream is present");
+        auto wrongDigest=stream::StreamsFor(*bank).front();
         wrongDigest.sha.back()^=1;
-        Require(!stream::detail::Load(game,wrongDigest),"an intact stream with a mismatched digest cannot publish native assets");
+        Require(!stream::detail::Load(game,*bank,wrongDigest),"a mismatched digest cannot publish native assets");
     }
 }
 
@@ -298,7 +297,7 @@ inline void Run(const std::filesystem::path& game,std::string_view available) {
             "expected available banks: both, adult, young or none");
     CheckArchiveFailures(game,available=="both"||available=="young");
     CheckHistories();
-    players::InitializeFaceStreams(game);
+    for(const auto actor:{patrol,young})tw_face_stream::LoadBank(game,*tw_face_stream::ForRig(actor.rig,actor.hierarchy));
     for(const bool ownerIsGuest:{false,true}) {
         RecordedGaze(young,patrol,ownerIsGuest);
         RecordedGaze(patrol,young,ownerIsGuest);

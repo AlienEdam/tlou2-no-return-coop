@@ -86,19 +86,13 @@ public:
     }
     std::size_t Count()const{return count_;}
 };
-inline constexpr auto PlayableDinaBaseIndex=[]{
-    for(std::size_t i=0;i<std::size(nr::AppearancePackages);++i)
-        if(std::string_view(nr::AppearancePackages[i])==PlayableDinaFace)return i;
-    return std::size(nr::AppearancePackages);
-}();
-static_assert(PlayableDinaBaseIndex<std::size(nr::AppearancePackages));
-
 template<class Indexed,class Named>
 int WantPartnerBank(const char* name,Indexed indexed,Named named){
-    // The playable facial clips are in this base-plan package and its stream.
-    // Both the outfit loader and the bank poll must share one retained want.
-    if(name&&std::string_view(name)==PlayableDinaFace)
-        return indexed(static_cast<std::uint16_t>(PlayableDinaBaseIndex));
+    // Playable face streams can belong to a base appearance package. Both
+    // callers must share its retained reference regardless of request order.
+    if(name&&std::string_view(name).ends_with("-skel"))
+        for(std::uint16_t i=0;i<std::size(nr::AppearancePackages);++i)
+            if(std::string_view(name)==nr::AppearancePackages[i])return indexed(i);
     return named(name);
 }
 class NativeAssets:public nr::NativeAppearanceAssets {
@@ -187,10 +181,10 @@ public:
             const auto read=[](std::uintptr_t at,auto& value){return native::Read(at,value);};
             if(partner){
                 const auto rig=FaceFromBoundActor(look,family,partner,read);
-                if(rig!=FaceRig::Unresolved)return rig;
+                if(rig)return rig;
             }
             std::array<std::uint64_t,4> reference{};
-            return Resolve(look,reference)?FaceFromLookRecord(look,family,reference[0],read):FaceRig::Unresolved;
+            return Resolve(look,reference)?FaceFromLookRecord(look,family,reference[0],read):nullptr;
         });
     }
     int State(const char* name)const{
