@@ -339,3 +339,7 @@ PASS r276 signed terminal relocation checks either seat, the original deadline a
 PASS r276 credited death settles one live occurrence once after either victim role releases
 PASS r276 archived r272 clicker wires 3 and 200 and r268 wire 4 rebind before a single start
 PASS r277 copy dialog leaves copied codes unhighlighted and selects them for manual copy
+PASS r279 archived signed infected births, witnessed recovery, unique bindings and native-life settlement in both roles
+PASS r279 verified Vestige Hunted actions, atomic refusal and known schema reload
+PASS r279 retail and Vestige Hunted cadence, active cap, survival timer and resets in both roles
+PASS r279 production signed Hello and settings exchange, lease loss, replay, reconnect and encounter evidence

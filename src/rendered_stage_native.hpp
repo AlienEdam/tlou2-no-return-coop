@@ -220,8 +220,7 @@ inline bool SampleStage(const Request& req,Sample& out,mem::Handle evaluated){
            native_join::shared.actorAllowed.load();
 }
 inline Id RenderFrame(){
-    std::uintptr_t manager{};Id frame{};
-    return mem::Read(mem::game+0x4250bb0+sizeof(void*),manager)&&manager&&mem::Read(manager+0x48,frame)?frame:0;
+    return enemies::WaveFrame();
 }
 inline void OrdinaryWrite(unsigned role,std::uintptr_t actor,const bystander::Pose& pose,const char* writer){
     const auto who=guest_combat::Identify(actor);const auto scope=enemies::scopeVersion.load();
@@ -420,6 +419,18 @@ inline void AfterJob(void* data){
     PlaceTerminalEnemy(Job(data),now);
     if(bystander::evidence::journal.Wants(1))AfterPairPass(1,mem::Resolve(Job(data)),now);
     const auto postJob=Job(data);TraceWindowPost(1,0,postJob,now);ObserveOrdinary(postJob);
+    if(!enemy_animation::host&&enemies::worldActive&&enemies::waveOrders.WantsDraw()){
+        const auto link=enemies::channel.Raw();const auto actor=mem::Resolve(postJob);
+        enemy_animation::Map map{};unsigned index{};Id id{},model{},rig{};
+        if(actor&&enemy_animation::Find(actor,0,0,index,map)&&map.generation==postJob.generation&&
+           mem::Read(actor+0xc0,id)&&mem::Read(actor+0x1c0,rig)&&rig){
+            const auto visible=QueryVisibility(actor,model);
+            if(visible.known&&visible.visible&&(visible.mask&visible.views)&&visible.frame>0&&
+               Current({actor,postJob.slot,postJob.generation},id)&&RenderFrame()==Id(visible.frame))
+                enemies::waveOrders.VisibleDraw(enemies::WaveScope(link),map.spawner,map.occurrence,
+                    {id,actor,postJob.generation,postJob.slot},{Id(visible.frame),now});
+        }
+    }
     if(!journal.Hot(now))return;
     const auto h=Job(data);const auto actor=mem::Resolve(h);
     Id id{};if(!actor||enemy_animation::Family(actor)!=1||!mem::Read(actor+0xc0,id)||!id)return;

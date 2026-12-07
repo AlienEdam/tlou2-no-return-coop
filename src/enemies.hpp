@@ -63,6 +63,9 @@ struct Game {
     bool held{},faulted{};
     std::span<const std::uint64_t> rootCandidates{};
     bool Faulted()const{return faulted;}
+    std::uintptr_t WaveActor(std::uint64_t id)const{
+        return base&&context?nr_enemy::Adapter(base,context).IdentityBinding(id).actor:0;
+    }
     bool HostWillDriveRoot(std::uint64_t id,std::uint64_t now);
     std::uint64_t Tick()const{return GetTickCount64();}
     std::uint64_t Call(const encounter_start_pin::Target& target,std::uint64_t count,const std::uint64_t* args){
@@ -247,7 +250,7 @@ inline std::uint64_t* __fastcall Spawn(std::uint64_t* out,std::uint64_t count,co
             const auto body=WaveBody(*result);assault_director::director.LocalMember(s,body);
             if(ordinal){
                 const auto now=game.Tick();waveMembers.Returned(s,ordinal,0,args[0],body,now);
-                waveMembers.Service(s,book,now,&waveOrders);
+                waveMembers.Service(s,book,now,&waveOrders,&WaveFrame);
             }
         }
         SetLastError(error);return result;

@@ -22,6 +22,7 @@
 #include "assault_members.hpp"
 #include "bystander_wire.hpp"
 namespace standalone::enemies {
+inline wave_spawns::Id WaveFrame();
 inline encounter_join::EnemyBook book;
 inline nr_enemy::Channel channel;
 inline wave_spawns::Ledger waveOrders;
@@ -162,7 +163,7 @@ inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,
             else if(!msg.claim&&!waveLink.host){
                 if(msg.signature)infected_archetype::registry.Observe(scope,msg.birth.spawner,msg.signature.archetype);
                 waveMembers.Born(msg.scope,msg.birth,msg.terminal,now);
-                waveMembers.Service(msg.scope,book,now,&waveOrders);
+                waveMembers.Service(msg.scope,book,now,&waveOrders,&WaveFrame);
             }
             return true;
         }
@@ -246,7 +247,7 @@ template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
         const auto scope=WaveScope(live);
         assault_director::director.Negotiate(scope);
         assault_director::director.SendPacket(scope,now,sign,transmit,r97_melee::playerDodges.SupportsWaveTest(version));
-        waveMembers.Service(scope,book,now,&waveOrders);
+        waveMembers.Service(scope,book,now,&waveOrders,&WaveFrame);
         if(r97_melee::playerDodges.SupportsAssaultMembers(version))waveMembers.SendAudit(scope,now,sign,transmit);
     }
     assault_clock::clocks.SendSamples(live,version,now,sign,transmit);

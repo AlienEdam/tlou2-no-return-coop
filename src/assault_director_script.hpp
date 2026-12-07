@@ -35,6 +35,7 @@ static_assert(sizeof(Lambda)==80);
 struct Program {
     Id tag{Sid("script-lambda")};
     Lambda fn{};Site site{};Id fingerprint{};
+    const void* rule{};bool isLegacy{};
     std::vector<Id> body;
 };
 static_assert(offsetof(Program,fn)==8);
@@ -205,8 +206,7 @@ inline Id __fastcall ResolveManager(Id reference){
         try{wave_test::ready.store(EnsureRoster(schema));}catch(...){wave_test::ready=false;}
     }
     if(schema&&name){
-        try{if(!scaling_vm::EnsureRules(schema,name))++encounter_scaling::overlayRefusals;}
-        catch(...){++encounter_scaling::overlayRefusals;}
+        scaling_vm::EnsureRules(schema,name);
     }
     SetLastError(saved);return schema;
 }

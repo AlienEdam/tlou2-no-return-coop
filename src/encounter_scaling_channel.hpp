@@ -13,30 +13,63 @@ class Channel {
     Pair pair_{};
     Settings chosen_{};
     Id sent_{},seen_{},received_{},lastSend_{};
-    bool committed_{};
+    bool committed_{},offered_{},echoed_{};
+    Id repliedTo_{},peerBoot_{};
+    bool localCap_{true},peerCap_{};
+    const char* admission_{"no pairing"};
+    ExchangeEvidence exchange_{};
     static constexpr Id LeaseMs=1800;
     bool Fresh(Id now)const{return received_&&now>=received_&&now-received_<LeaseMs;}
 public:
     void Link(Pair p,Settings local){
-        if(p==pair_)return;
+        if(p==pair_&&(!p.localHost||local==chosen_))return;
         // Preserve the replay watermark through a temporary loss of rules or capability.
-        pair_=p;received_=lastSend_=0;committed_=false;chosen_=p.localHost?local:Settings{};
+        pair_=p;received_=lastSend_=repliedTo_=0;committed_=offered_=echoed_=false;
+        chosen_=p.localHost?local:Settings{};exchange_={};
+        if(p.localHost){exchange_.hostValues=local;exchange_.hostKnown=true;}
     }
     void NewAttempt(){*this=Channel{};}
+    void Update(const encounter_join::Session& session,bool admitted,bool practice,bool capable,Settings local,Id now){
+        const bool host=session.GetRole()==encounter_join::Role::Host;
+        if(session.PeerBoot()&&peerBoot_!=session.PeerBoot()){NewAttempt();peerBoot_=session.PeerBoot();}
+        localCap_=capable;peerCap_=session.SupportsEncounterScaling();
+        admission_=!admitted?"no pairing":practice?"practice":!session.PeerPresent(now)?"peer absent":
+            session.SameRole()?"same role":!capable?"local rule unavailable":!peerCap_?"peer capability missing":
+            !session.RulesId()||session.RulesId()!=session.PeerRulesId()?"rules differ":"eligible";
+        const bool ready=admitted&&!practice&&session.PeerPresent(now)&&!session.SameRole()&&capable&&peerCap_&&
+            session.RulesId()&&session.RulesId()==session.PeerRulesId();
+        Link(ready?Pair{host?session.Boot():session.PeerBoot(),host?session.PeerBoot():session.Boot(),session.RulesId(),host}:Pair{},local);
+        if(host){exchange_.hostValues=local;exchange_.hostKnown=true;}
+    }
+    void Record(EncounterHistory& journal,EncounterKey key,bool host,Id now)const{
+        journal.Network(key,host,localCap_,peerCap_,admission_,exchange_,Current(now),Expiry(now),now);
+    }
     Id Expiry(Id now)const{return pair_&&committed_&&Fresh(now)?received_+LeaseMs:0;}
     Settings Current(Id now)const{return Expiry(now)?chosen_:Settings{};}
     static constexpr unsigned Bytes=48;
     static constexpr std::uint32_t Magic=0x314d4345; // ECM1
     template<class Send> void SendDue(const encounter_join::Signer& signer,Id now,Send send){
         if(!pair_||(lastSend_&&now-lastSend_<200)||(!pair_.localHost&&!Fresh(now)))return;
+        // Each echo acknowledges a newly received host datagram. A lost confirmation
+        // prompts another offer, and a one-way link cannot renew itself indefinitely.
+        if(!pair_.localHost&&repliedTo_==seen_)return;
+        unsigned phase=pair_.localHost?1:2;
+        if(pair_.localHost&&Expiry(now)){
+            if(repliedTo_!=seen_)phase=3;
+            else if(now-received_<600)return;
+        }
         std::array<std::uint8_t,Bytes+32> wire{};
         unsigned at{};
         auto put=[&](Id n,unsigned count){for(unsigned i=0;i<count;++i)wire[at++]=static_cast<std::uint8_t>(n>>(8*i));};
-        put(Magic,4);put(pair_.localHost?(Expiry(now)?3:1):2,4);
+        put(Magic,4);put(phase,4);
         put(pair_.host,8);put(pair_.guest,8);put(pair_.rules,8);put(++sent_,8);put(Pack(chosen_),8);
         auto mac=signer.ExtensionMac(std::span(wire).first(Bytes));
         std::copy(mac.begin(),mac.end(),wire.begin()+Bytes);
-        send(wire);lastSend_=now;
+        lastSend_=now;
+        if constexpr(std::is_same_v<decltype(send(wire)),bool>){if(!send(wire))return;}
+        else send(wire);
+        repliedTo_=seen_;if(phase==1)offered_=true;if(phase==2)echoed_=true;
+        exchange_.phases[phase-1].Note(now,chosen_);
     }
     bool Receive(const encounter_join::Signer& signer,std::span<const std::uint8_t> wire,Id now){
         if(wire.size()<4||std::memcmp(wire.data(),"ECM1",4))return false;
@@ -50,7 +83,10 @@ public:
         auto mac=signer.ExtensionMac(wire.first(Bytes));
         unsigned difference{};for(unsigned i=0;i<mac.size();++i)difference|=mac[i]^wire[Bytes+i];
         if(difference)return true;
+        if((phase==2&&!offered_)||(phase==3&&(!echoed_||!offered_||s!=chosen_||!Fresh(now))))return true;
         seen_=seq;received_=now;chosen_=s;committed_=phase!=1;
+        if(phase==1){offered_=true;echoed_=false;}
+        exchange_.hostValues=s;exchange_.hostKnown=true;exchange_.phases[phase-1].Note(now,s);
         return true;
     }
 };

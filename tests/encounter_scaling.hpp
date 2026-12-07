@@ -94,12 +94,13 @@ inline Id ReadWord(const std::vector<std::uint8_t>& data,unsigned pos,unsigned b
     Check(pos<=data.size()&&bytes<=data.size()-pos,"DC fixture read");
     Id value{};std::memcpy(&value,data.data()+pos,bytes);return value;
 }
-inline void Scripts(const std::filesystem::path& dir,const std::filesystem::path& output){
+inline void Scripts(const std::filesystem::path& dir,const std::filesystem::path& output,bool vestige=false){
     std::filesystem::create_directories(output);
     std::vector<std::vector<std::uint8_t>> mapped;
     std::vector<Id> visited;unsigned checked{};
     for(auto& rule:sc::scaling_vm::routes){
         auto manager=rule.ownerId;
+        if(vestige&&manager!=es::Sid("ss-survival-manager")&&manager!=es::Sid("ss-encounter-manager"))continue;
         if(std::find(visited.begin(),visited.end(),manager)!=visited.end())continue;
         visited.push_back(manager);
         std::ifstream file(dir/(std::string(rule.manager)+".bin"),std::ios::binary);
@@ -115,7 +116,34 @@ inline void Scripts(const std::filesystem::path& dir,const std::filesystem::path
             auto ptr=ReadWord(data,off,8);Check(ptr<bytes,"stock relocation");ptr+=base;
             std::memcpy(data.data()+off,&ptr,8);
         }
+        const auto address=base+schema;
+        if(vestige&&manager==es::Sid("ss-survival-manager")){
+            // Corrupt a later slot. Verification must leave every earlier slot untouched.
+            sc::Slot first{},last{};const auto& extra=sc::scaling_vm::legacyTrack;
+            Check(sc::scaling_vm::LocateRule(address,rule,first)&&sc::scaling_vm::LocateRule(address,extra,last),"archived action slots");
+            auto word=reinterpret_cast<Id*>(reinterpret_cast<sc::Lambda*>(last.original)->code);
+            const Id saved=*word;*word^=1;
+            const auto refusals=es::overlayRefusals.load();
+            for(unsigned i=0;i<25;++i)Check(!sc::scaling_vm::EnsureRules(address,manager),"unknown extra track refuses the whole manager");
+            Check(*reinterpret_cast<Id*>(first.address)==first.original&&*reinterpret_cast<Id*>(last.address)==last.original&&
+                es::overlayRefusals==refusals+1&&es::lastFailure.observed!=extra.hash&&es::lastFailure.expected==extra.hash&&
+                es::blockedManagers.load(),"stable mismatch produces one fingerprint diagnostic");
+            *word=saved;Sleep(260);
+        }
         Check(sc::scaling_vm::EnsureRules(base+schema,manager)&&sc::scaling_vm::EnsureRules(base+schema,manager),"install pinned manager actions twice");
+        if(vestige&&manager==es::Sid("ss-survival-manager")){
+            sc::Slot extra{},middle{};const auto& route=sc::scaling_vm::routes[1];
+            Check(sc::scaling_vm::LocateRule(address,sc::scaling_vm::legacyTrack,extra)&&
+                reinterpret_cast<sc::Lambda*>(extra.original)->count==1&&
+                *reinterpret_cast<Id*>(reinterpret_cast<sc::Lambda*>(extra.original)->code)==sc::Ins(sc::Ret),
+                "only the verified second reinforcement track returns immediately");
+            Check(sc::scaling_vm::LocateRule(address,route,middle),"locate non-first action");
+            auto& live=*reinterpret_cast<Id*>(middle.address);const Id known=live;
+            live=extra.original;
+            Check(!sc::scaling_vm::EnsureRules(address,manager)&&live==extra.original,"foreign edit in a later slot survives");
+            live=known;
+            Check(sc::scaling_vm::EnsureRules(address,manager)&&!es::blockedManagers.load(),"known slot reload recovers");
+        }
         for(auto& r:sc::scaling_vm::routes)if(r.ownerId==manager){
             sc::Slot slot{};Check(sc::scaling_vm::LocateRule(base+schema,r,slot),"locate installed action");
             auto fn=reinterpret_cast<const sc::Lambda*>(slot.original);
@@ -127,6 +155,8 @@ inline void Scripts(const std::filesystem::path& dir,const std::filesystem::path
             Check(bool(f),"compiled script output");++checked;
         }
     }
+    if(vestige){Check(checked==5,"three Hunted actions and both resets");
+        std::puts("PASS r279 verified Vestige Hunted actions, atomic refusal and known schema reload");return;}
     Check(checked==std::size(sc::scaling_vm::routes),"all Hunted and boss routes tested");
     std::puts("PASS r275 retail Hunted, boss and encounter reset actions bind on all pinned schemas");
 }

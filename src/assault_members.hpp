@@ -269,7 +269,7 @@ public:
             if(o.wave==wave&&o.vm.id==victim&&!o.victimTick){o.victimTick=now;if(!o.times.death)o.times.death=now;dirty_=true;return;}
         }
     }
-    void Service(Scope scope,Roster& book,Id now,wave_spawns::Ledger* births=nullptr){
+    void Service(Scope scope,Roster& book,Id now,wave_spawns::Ledger* births=nullptr,Id (*frame)()=nullptr){
         std::lock_guard g(lock_);
         if(!scope||scope!=scope_||!count_||(!dirty_&&sampled_&&now-sampled_<125))return;
         dirty_=false;sampled_=now;
@@ -281,7 +281,7 @@ public:
             if(!host_&&!o.times.registered){
                 if(!o.vm.id||!o.vm.handle||!o.vm.generation||!book.RecordSpawn(key,b.location,o.vm.id,encounter_join::WaveSpawnRecipe,
                    o.firstBodyRepair,now,true,b.hostId,false,0,true))continue;
-                if(births)births->RegisteredOriginal(scope,b,o.vm,o.firstBodyRepair);
+                if(births)births->RegisteredOriginal(scope,b,o.vm,o.firstBodyRepair,{frame?frame():0,now});
                 if(o.hostOrdered)book.DirectorSettlement(key,o.vm.id,true);
             }
             const auto times=book.DirectorTimes(key,o.vm.id);
