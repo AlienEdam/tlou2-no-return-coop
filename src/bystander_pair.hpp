@@ -373,6 +373,10 @@ inline bool WithinGrabEntrance(const Roots& displayed,const Roots& solved){
     }
     return true;
 }
+inline Roots SignedEntry(Roots local,const Pose& infected,bool fresh){
+    if(fresh&&ValidPose(infected))local[1]=infected;
+    return local;
+}
 inline Entrance Begin(const Roots& local,const Roots& aligned,unsigned victim,bool segmentSwitch){
     const unsigned attacker=1-victim;
     const auto distance=[&](unsigned i){return std::hypot(aligned[i].position[0]-local[i].position[0],aligned[i].position[2]-local[i].position[2]);};

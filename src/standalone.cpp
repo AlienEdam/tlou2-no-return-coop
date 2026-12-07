@@ -122,7 +122,7 @@ inline std::atomic<bool> callbacksReady{};
 inline std::filesystem::path statusPath;
 inline void Save(std::string json){status_writer::Post(statusPath,std::move(json));}
 inline void State(const char* label) {
-    Save(std::string("{\"build\":\"standalone-r267\",\"state\":\"")+label+"\",\"nativeGameplayValidated\":false}");
+    Save(std::string("{\"build\":\"standalone-r268\",\"state\":\"")+label+"\",\"nativeGameplayValidated\":false}");
 }
 void __fastcall MovementFrame() noexcept {
     if(!callbacksReady)return;

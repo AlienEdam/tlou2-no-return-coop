@@ -8,7 +8,10 @@ namespace eval=r21_enemy_evaluation;
 using Pin=encounter_start_pin::Target;
 using Id=std::uint64_t;
 inline constexpr std::uintptr_t OwnerCall=0xeb9e78,Helper=0xeb8120,ActiveCall=0xeb828b,ResetCall=0xeb82e1,CameraSet=0x1b25190;
+inline constexpr std::uintptr_t AnimatedStart=0x3744f0;
 inline constexpr std::array Pins{
+    Pin{"animated override creation before either camera-manager request",AnimatedStart,0x4c0,0x7272397492ee7a36ULL},
+    Pin{"player post-animation passes the live director from its own component",0xdbc06e,30,0xd45be1db56a5180bULL},
     Pin{"Melee camera passes its physical player to its only update call",0xeb9e72,18,0x78b6b6cdd0dcaf2cULL},
     Pin{"Melee camera update, both selections and reset notification",Helper,0x1f5,0xd79c713e35540eefULL},
     Pin{"Active melee camera selection",ActiveCall,40,0x8e5cac51472c5d05ULL},
@@ -65,6 +68,31 @@ inline bool IsRemoteRequester(std::uintptr_t player,bool* seatOnly=nullptr){
         *seatOnly=!lease||!lease->ticket||!lease->place.start||!lease->look||lease->local!=localSeat||lease->partner!=partnerSeat;
     }
     return true;
+}
+using AnimatedFn=void(__fastcall*)(std::uintptr_t,Id);
+inline AnimatedFn nativeAnimated{};
+inline std::atomic<Id> animatedSkipped{};
+inline bool OwnedDirector(std::uintptr_t requested,std::uintptr_t local,std::uintptr_t partner,
+                          mem::Handle captured,mem::Handle current){
+    return requested&&requested==partner&&requested!=local&&captured.slot&&captured.generation&&captured==current;
+}
+template<class Owner> inline bool PartnerDirector(std::uintptr_t director,Owner owner){
+    if(!director)return false;
+    const auto partner=mem::Seat(1);
+    const auto body=mem::Resolve(partner);
+    std::uintptr_t actual{},physicalDirector{};
+    const auto local=mem::Player(0);
+    return local&&body&&body!=local&&partner.generation&&mem::Read(body+0x4878,actual)&&actual==director&&
+           mem::Read(local+0x4878,physicalDirector)&&OwnedDirector(director,physicalDirector,actual,partner,mem::Seat(1))&&owner(body)&&
+           mem::Seat(1)==partner&&mem::Resolve(partner)==body&&mem::Player(0)==local&&
+           mem::Read(body+0x4878,actual)&&actual==director;
+}
+inline void __fastcall StartAnimated(std::uintptr_t director,Id clip){
+    const auto error=GetLastError();
+    if(PartnerDirector(director,[](auto actor){return IsRemoteRequester(actor);})){
+        ++animatedSkipped;SetLastError(error);return;
+    }
+    SetLastError(error);nativeAnimated(director,clip);
 }
 struct UpdateCall {void* controller;std::uintptr_t player;DWORD error;};
 inline void __fastcall StockUpdate(void* data){
@@ -128,7 +156,9 @@ inline bool Prepare(std::uintptr_t base){
     nativeSet=reinterpret_cast<SetFn>(base+CameraSet);
     NrDirectMeleeCameraDispatch=&SelectDirect;
     const auto stock=reinterpret_cast<void*>(nativeSet);
-    if(MH_CreateCallHook(reinterpret_cast<void*>(base+OwnerCall),reinterpret_cast<void*>(nativeUpdate),
+    if(MH_CreateHook(reinterpret_cast<void*>(base+AnimatedStart),reinterpret_cast<void*>(&StartAnimated),
+                     reinterpret_cast<void**>(&nativeAnimated))==MH_OK&&
+       MH_CreateCallHook(reinterpret_cast<void*>(base+OwnerCall),reinterpret_cast<void*>(nativeUpdate),
                          reinterpret_cast<void*>(&Update))==MH_OK&&
        MH_CreateCallHook(reinterpret_cast<void*>(base+ActiveCall),stock,reinterpret_cast<void*>(&Select<false>))==MH_OK&&
        MH_CreateCallHook(reinterpret_cast<void*>(base+ResetCall),stock,reinterpret_cast<void*>(&Select<true>))==MH_OK&&
@@ -141,7 +171,7 @@ inline std::string Stats(){
     std::ostringstream out;
     out<<"{\"remoteSetSkipped\":"<<setSkipped<<",\"remoteResetSkipped\":"<<resetSkipped
        <<",\"stockSet\":"<<stockSet<<",\"stockReset\":"<<stockReset
-       <<",\"seatOnlyCameraUpdates\":"<<seatOnlyUpdates<<",\"lastSeatOnlyTick\":"<<lastSeatOnlyAt<<",\"directMeleeSelections\":[";
+       <<",\"animatedPartnerStartsSkipped\":"<<animatedSkipped<<",\"seatOnlyCameraUpdates\":"<<seatOnlyUpdates<<",\"lastSeatOnlyTick\":"<<lastSeatOnlyAt<<",\"directMeleeSelections\":[";
     for(std::size_t i=0;i<directCalls.size();++i){
         if(i)out<<',';
         out<<"{\"siteRva\":"<<directCalls[i].rva<<",\"skipped\":"<<directSkipped[i]<<",\"lastTick\":"<<lastDirectAt[i]<<"}";

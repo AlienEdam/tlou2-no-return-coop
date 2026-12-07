@@ -353,6 +353,12 @@ int wmain(int argc,wchar_t** argv) {
                CheckHooks(base,scope267::woundCapture,captureStock,installed)&&
                CheckHooks(base,scope267::listeners,listenerStock,installed&&ordinary);
     };
+    constexpr std::array<std::uintptr_t,1> animatedDirector{0x3744f0},lethalCall{0xef9965};
+    const auto animatedStock=ReadHooks(base,animatedDirector),lethalStock=ReadHooks(base,lethalCall);
+    if(!scope267::OriginalCallTargets(lethalCall,std::array<std::uintptr_t,1>{0x1355de0},lethalStock))return 135;
+    const auto r268RoutesMatch=[&](bool installed){
+        return CheckHooks(base,animatedDirector,animatedStock,installed)&&callsMatch(lethalCall,lethalStock,installed&&ordinary);
+    };
     const auto partnerHooksMatch=[&](bool installed){
         return CheckHooks(base,partnerHooks,originalHooks,installed)&&callsMatch(partnerCalls,originalCalls,installed);
     };
@@ -503,7 +509,7 @@ int wmain(int argc,wchar_t** argv) {
         if(!woundEntriesActive())return 64;
     if(!partnerHooksMatch(true))return 66;
     if(!inventoryAndLightMatch(true))return 67;
-    if(!scope267::TracePolicy(*traceMap,ordinary)||!r267RoutesMatch(true))return 133;
+    if(!scope267::TracePolicy(*traceMap,ordinary)||!r267RoutesMatch(true)||!r268RoutesMatch(true))return 133;
     if(!routed()||!checkedReviveHooks(true))return 251;
         if(!death_camera_proof::Matches(base,deathCameraBefore,true))return 256;
         if(!StockEnemyWidgetCache(base,enemyWidgetBefore))return 253;
@@ -519,7 +525,7 @@ int wmain(int argc,wchar_t** argv) {
         if(!CheckHooks(base,injuryAndBloodEntries,woundBefore,false))return 64;
     if(!partnerHooksMatch(false))return 66;
     if(!inventoryAndLightMatch(false))return 67;
-    if(!r267RoutesMatch(false))return 134;
+    if(!r267RoutesMatch(false)||!r268RoutesMatch(false))return 134;
     std::puts("PASS r267 backpack model and collision movement routes install and restore");
     std::puts("PASS r267 firearm wound capture and reaction listener policy match the selected profile");
     std::puts("PASS r264 flashlight scene copies and backpack entries install and restore on the mapped retail image");
@@ -602,7 +608,7 @@ int wmain(int argc,wchar_t** argv) {
     if(!woundEntriesActive())return 64;
     if(!partnerHooksMatch(true))return 66;
     if(!inventoryAndLightMatch(true))return 67;
-    if(!scope267::TracePolicy(*traceMap,ordinary)||!r267RoutesMatch(true))return 133;
+    if(!scope267::TracePolicy(*traceMap,ordinary)||!r267RoutesMatch(true)||!r268RoutesMatch(true))return 133;
     if(!routed()||!checkedReviveHooks(true))return 251;
     if(!death_camera_proof::Matches(base,deathCameraBefore,true))return 256;
     if(!StockEnemyWidgetCache(base,enemyWidgetBefore))return 253;
@@ -615,7 +621,7 @@ int wmain(int argc,wchar_t** argv) {
     if(!CheckHooks(base,injuryAndBloodEntries,woundBefore,false))return 64;
     if(!partnerHooksMatch(false))return 66;
     if(!inventoryAndLightMatch(false))return 67;
-    if(!r267RoutesMatch(false))return 134;
+    if(!r267RoutesMatch(false)||!r268RoutesMatch(false))return 134;
     std::puts("PASS r267 backpack model and collision movement routes install and restore");
     std::puts("PASS r267 firearm wound capture and reaction listener policy match the selected profile");
     std::puts("PASS r264 flashlight scene copies and backpack entries install and restore on the mapped retail image");

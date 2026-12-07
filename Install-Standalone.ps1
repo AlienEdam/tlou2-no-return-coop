@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$GameDirectory,[string]$ExpectedPluginSha256)
+param([Parameter(Mandatory)][string]$GameDirectory,[string]$ExpectedPluginSha256,[switch]$PreservePackSelection)
 $ErrorActionPreference='Stop'
 $game=(Resolve-Path -LiteralPath $GameDirectory).ProviderPath
 $exe=Join-Path $game 'tlou-ii.exe'
@@ -81,6 +81,7 @@ try{
     $pending=@()
     $upgrade=$null
     $previousBuilds=@{
+        '81524bd60d8a81b3e87b9545bd14549db0f7a6dbba11ba71c24be27df9c721b4'='r267'
         '1528a65676b39b06f441bbb0452c9c7b5ae5c2acde760d86ebdbdfbd10991798'='r266'
         'fd24ae69147c73678a6192b6b1215d7658f2eee55f9c94ad773408fe045ed287'='r265'
         '3e33a37730a3463f7fe308ff06674b46152c975dda778b418d2929c30dda2265'='r264'
@@ -421,6 +422,6 @@ try{
     }finally{
         foreach($stage in $stages){if([IO.File]::Exists($stage)){[IO.File]::Delete($stage)}}
     }
-    Park-JacksonPack
+    if(!$PreservePackSelection){Park-JacksonPack}
 }finally{$guard.Dispose()}
-Write-Output ("Standalone r267 is ready in "+$game)
+Write-Output ("Standalone r268 is ready in "+$game)

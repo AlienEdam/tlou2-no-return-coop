@@ -65,6 +65,40 @@ inline mem::Handle CurrentHandle(std::uintptr_t base,std::uintptr_t body){
     handle.reserved=0;
     return handle;
 }
+struct SignedEntryBinding {
+    Id scope{},wire{},episode{},move{},until{};
+    vr::Pair pair{};
+};
+inline std::array<std::atomic<std::shared_ptr<const SignedEntryBinding>>,2> signedEntries{};
+inline void BindSignedEntry(unsigned seat,Id scope,const vr::Move& move,const vr::Pair& pair,Id until){
+    if(seat>=signedEntries.size()||!scope||!move.serial||!move.episode||move.ended||!pair.defender.handle.generation)return;
+    auto& signedEntry=signedEntries[seat];
+    auto old=signedEntry.load();
+    if(old&&old->scope==scope&&old->wire>=move.serial)return;
+    const auto next=std::make_shared<const SignedEntryBinding>(SignedEntryBinding{scope,move.serial,move.episode,move.name,until,pair});
+    do{
+        if(signedEntry.compare_exchange_weak(old,next))return;
+    }while(!old||old->scope!=scope||old->wire<move.serial);
+}
+inline void RetireSignedEntry(unsigned seat,Id scope,const vr::Move& end){
+    if(seat>=signedEntries.size()||!scope||!end.ended||!end.episode||!end.serial)return;
+    auto& signedEntry=signedEntries[seat];
+    auto current=signedEntry.load();
+    while(current&&current->scope==scope&&current->episode==end.episode&&current->wire<end.serial){
+        const auto& pair=current->pair;
+        const bool samePeers=(pair.defender.id==end.hostId&&pair.peer==end.guestId)||
+                             (pair.defender.id==end.guestId&&pair.peer==end.hostId);
+        if(!samePeers||pair.enemy.spawner!=end.spawner||pair.enemy.occurrence!=end.ordinal)return;
+        const auto ended=std::make_shared<const SignedEntryBinding>(SignedEntryBinding{scope,end.serial,end.episode,0,0,{}});
+        if(signedEntry.compare_exchange_strong(current,ended))return;
+    }
+}
+inline bool CurrentSignedEntry(const SignedEntryBinding& entry,const enemy_animation::Map& map,mem::Handle copy){
+    const auto& pair=entry.pair;
+    return entry.scope==map.scope&&pair.attacker.handle==copy&&pair.defenderBody==map.actor&&
+           pair.defender.id==map.id&&pair.defender.handle.slot==map.handle&&pair.defender.handle.generation==map.generation&&
+           pair.enemy.spawner==map.spawner&&pair.enemy.occurrence==map.occurrence&&pair.peer==map.peerId;
+}
 // This predicate also runs on animation workers. All controller/registration reads
 // are passive, including the final handle read after inspecting the two ordered slots.
 inline enemies::ClickerPerformer ClickerPerformerFor(const enemy_animation::Map& map,unsigned slot){
@@ -72,10 +106,57 @@ inline enemies::ClickerPerformer ClickerPerformerFor(const enemy_animation::Map&
     const guest_combat::Actor npc{{map.handle,map.generation,0},map.id};
     const auto player=mem::Seat(0);
     const auto body=mem::Resolve(player);
+    if(slot>=vr::sources.size()||!map.scope||map.scope!=enemies::scopeVersion.load()||!body||body==map.actor||
+       !npc.Matches(map.actor))return State::Unknown;
+    // The signed bystander writer publishes before requesting either authored
+    // layer. Keep its infected body off the chase clock even on the first draw.
+    if(const auto stage=bystander::Enemy(map.actor)){
+        const auto& target=stage->stage.target;
+        if(stage->scope==map.scope&&stage->infectedHandle==npc.handle&&stage->enemyId==map.id&&
+           stage->playerHandle==mem::Seat(1)&&stage->copy&&mem::Resolve(stage->playerHandle)==stage->copy&&
+           target.spawner==map.spawner&&target.occurrence==map.occurrence&&
+           ((target.host==map.id&&target.guest==map.peerId)||(target.guest==map.id&&target.host==map.peerId)))
+            return State::Committed;
+    }
+    const auto now=GetTickCount64();
+    const auto ownerEntry=signedEntries[0].load(std::memory_order_acquire);
+    if(ownerEntry&&now<=ownerEntry->until&&CurrentSignedEntry(*ownerEntry,map,player)&&
+       ownerEntry->pair.attackerBody==body&&ownerEntry->pair.attacker.Matches(body)&&npc.Matches(map.actor))
+        return State::Committed;
+    const auto copy=mem::Seat(1);
+    const auto copyBody=mem::Resolve(copy);
+    const auto entry=signedEntries[1].load(std::memory_order_acquire);
+    if(entry&&CurrentSignedEntry(*entry,map,copy)&&copyBody&&copyBody!=body&&copyBody!=map.actor&&
+       entry->pair.attackerBody==copyBody&&entry->pair.attacker.Matches(copyBody)&&npc.Matches(map.actor)){
+        if(now<=entry->until)return State::Committed;
+        const auto other=tw_player_paired::detail::Observe(mem::game,copyBody,true);
+        if(other.state!=tw_player_paired::State::Unverified&&other.action.live){
+            std::array<mem::Handle,2> roles{};
+            if(!mem::Read(other.action.live+0x1108,roles))return State::Unknown;
+            const bool both=(vr::SameHandle(roles[0],npc.handle)&&vr::SameHandle(roles[1],copy))||
+                            (vr::SameHandle(roles[1],npc.handle)&&vr::SameHandle(roles[0],copy));
+            std::uintptr_t definition{};Id move{};
+            if(both&&mem::Read(other.action.live+0xe90,definition)&&definition&&mem::Read(definition,move)&&
+               move==entry->move&&npc.Matches(map.actor)&&mem::Seat(1)==copy&&mem::Resolve(copy)==copyBody&&
+               tw_player_paired::detail::Observe(mem::game,copyBody,true)==other)return State::Committed;
+        }
+    }
+    std::uintptr_t sourceAction{};unsigned sourceGeneration{};bool sourceKnown{};
+    {
+        std::unique_lock guard(vr::sourcesLock,std::try_to_lock);
+        if(guard){
+            sourceKnown=true;
+            const auto& row=vr::sources[slot];
+            if(row.scope==map.scope&&row.pair.attacker==npc&&row.pair.defender.handle==player&&row.pair.peer==map.peerId&&
+               row.move.episode&&!row.move.ended&&row.action.instance&&row.action.generation){
+                if(row.last&&now>=row.last&&now-row.last<=100&&row.pair.attacker.Matches(map.actor))return State::Committed;
+                sourceAction=row.action.instance;sourceGeneration=row.action.generation;
+            }
+        }
+    }
     const auto address=ControllerActionSlot(mem::game,map.actor);
     tw_player_paired::detail::Process enemy{};
-    if(slot>=vr::sources.size()||!map.scope||map.scope!=enemies::scopeVersion.load()||!body||body==map.actor||
-       !address||!npc.Matches(map.actor)||!tw_player_paired::detail::Resolve(address,enemy))return State::Unknown;
+    if(!address||!tw_player_paired::detail::Resolve(address,enemy))return State::Unknown;
     const auto physical=tw_player_paired::detail::Observe(mem::game,body,true);
     if(physical.state==tw_player_paired::State::Unverified)return State::Unknown;
     if(enemy.live&&enemy==physical.action)return State::Committed;
@@ -86,13 +167,8 @@ inline enemies::ClickerPerformer ClickerPerformerFor(const enemy_animation::Map&
         if((vr::SameHandle(roles[0],npc.handle)&&vr::SameHandle(roles[1],player))||
            (vr::SameHandle(roles[1],npc.handle)&&vr::SameHandle(roles[0],player)))return State::Committed;
     }
-    if(enemy.live){
-        std::unique_lock guard(vr::sourcesLock,std::try_to_lock);
-        if(!guard)return State::Unknown;
-        const auto& row=vr::sources[slot];
-        if(row.scope==map.scope&&row.pair.attacker==npc&&row.pair.defender.handle==player&&row.pair.peer==map.peerId&&
-           row.move.episode&&!row.move.ended&&row.action.instance==enemy.live&&row.action.generation==enemy.generation)return State::Committed;
-    }
+    if(sourceAction&&sourceAction==enemy.live&&sourceGeneration==enemy.generation)return State::Committed;
+    if(!sourceKnown)return State::Unknown;
     tw_player_paired::detail::Process after{};
     return npc.Matches(map.actor)&&mem::Seat(0)==player&&mem::Resolve(player)==body&&
         tw_player_paired::detail::Resolve(address,after)&&after==enemy&&

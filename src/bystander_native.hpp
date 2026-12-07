@@ -753,7 +753,10 @@ inline const char* Start(const clips::Script& game,const nr_enemy::Link& link,Id
        pd::StageController(p.defender,p.defenderBody)!=enemy))return "participant changed";
     const bool carryGrab=s.victim==0&&!StandingVictimPair(s)&&infected_archetype::Clicker(s.target.spawner)&&segment&&active.playing&&
         active.scope==scope&&active.actors==p&&active.stage.victim==0&&active.stage.action==s.action&&active.stage.reference==s.reference;
-    const auto entrance=carryGrab?playback.entrance:Begin(local,aligned,s.victim,segment);
+    // This authenticated packet identifies the occurrence and both move roles.
+    // The observer's delayed chase locator is not an action input.
+    const auto entry=SignedEntry(local,f.infected,fresh);
+    const auto entrance=carryGrab?playback.entrance:Begin(entry,aligned,s.victim,segment);
     const auto entranceAt=carryGrab?active.entranceAt:now;
     if(carryGrab&&active.stage.ticket.allocation==s.ticket.allocation&&active.stage.ticket.generation==s.ticket.generation&&
        active.stage.clips==s.clips&&active.stage.move==s.move&&active.stage.enemyMove==s.enemyMove){
@@ -782,7 +785,7 @@ inline const char* Start(const clips::Script& game,const nr_enemy::Link& link,Id
     }
     active={p,s,entities,now,elapsed,false,placements,{},scope,f.sequence};
     active.entranceAt=entranceAt;
-    PublishLease({scope,s.action,p.defender.id,p.attackerBody,p.defenderBody,p.attacker.handle,p.defender.handle,local[1],Writer::Authored,s.move,s.enemyMove,s.clips,s.victim,p.attacker.id,s,f.sequence});
+    PublishLease({scope,s.action,p.defender.id,p.attackerBody,p.defenderBody,p.attacker.handle,p.defender.handle,carryGrab?local[1]:entry[1],Writer::Authored,s.move,s.enemyMove,s.clips,s.victim,p.attacker.id,s,f.sequence});
     if(!active.controls.Take(s.victim,flags,SetControl)){
         Drop(game,true);return "performer combat takeover refused";
     }

@@ -155,10 +155,13 @@ inline std::uintptr_t __fastcall ResetPlayer(){
 }
 inline bool Prepare(std::uintptr_t base){
     for(const auto& pin:Pins)if(!enemies::Matches(base,pin))return false;
+    for(const auto& pin:melee_strike_guard::Pins)if(!enemies::Matches(base,pin))return false;
     if(!removal.Prepare())return false;
     const auto at=[base](auto rva){return reinterpret_cast<void*>(base+rva);};
     stockRemoval=reinterpret_cast<Script>(at(0x1355de0));stockCurrent=reinterpret_cast<CurrentPlayer>(at(0xdabea0));
-    return MH_CreateHook(at(Pins[0].rva),reinterpret_cast<void*>(&Eligibility),reinterpret_cast<void**>(&stockEligible))==MH_OK&&
+    melee_strike_guard::stockScript=stockRemoval;
+    return MH_CreateCallHook(at(0xef9965),at(0x1355de0),reinterpret_cast<void*>(&melee_strike_guard::Eligible))==MH_OK&&
+           MH_CreateHook(at(Pins[0].rva),reinterpret_cast<void*>(&Eligibility),reinterpret_cast<void**>(&stockEligible))==MH_OK&&
            MH_CreateCallHook(at(0xed92d6),at(0x1355de0),reinterpret_cast<void*>(&Removed))==MH_OK&&
            MH_CreateCallHook(at(0xca4de9),at(0xdabea0),reinterpret_cast<void*>(&ResetPlayer))==MH_OK;
 }
