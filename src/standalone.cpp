@@ -460,6 +460,21 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
     player_fire_flame::Pump(now,context,!held&&nj::shared.actorAllowed);
     if(context&&!held){
         if(nj::shared.actorAllowed && enemies::worldActive.load(std::memory_order_relaxed)){
+            if(gunshot_trace::journal.Pending()&&r15_context::OwnsIdleFrame()){
+                const bystander::clips::Script game{nj::native::game,context};
+                gunshot_trace::journal.Poll(guest_combat::Scope(enemies::CurrentLink()),GetTickCount64(),ordinary_transition::Frame(),
+                    [&](const gunshot_trace::Row& row,bool& ended)->std::optional<float>{
+                        const auto bound=[&]{
+                            std::uintptr_t actor{},descriptor{};
+                            const auto victim=r15_audio::identity::Resolve(row.contact.victim);
+                            return victim&&melee_trace::Argument(row.controller+8,actor)&&actor==victim&&
+                                melee_trace::Argument(row.controller+0x758,descriptor)&&descriptor==row.descriptor;
+                        };
+                        if(!bound()){ended=true;return {};}
+                        const auto phase=game.CurrentPhase(row.contact.victim.id,row.clip);
+                        ended=!bound();return phase;
+                    });
+            }
             enemy_wounds::Present(context,now,[now](std::uintptr_t victim,const enemy_wounds::Outcome& outcome){
                 return std::visit([victim,now](const auto& fields){
                     using Fields=std::decay_t<decltype(fields)>;

@@ -52,7 +52,8 @@ class Channel {
     }
     bool Ready(const Delivery& d,Id now)const{
         if(d.busy||now<d.next)return false;
-        if(!d.h.previous)return true;
+        // Blood submissions are independent. A region-changing injury still depends on its predecessor.
+        if(d.h.type==1||!d.h.previous)return true;
         const auto& prior=seen_[d.h.previous%seen_.size()];
         if(prior.serial==d.h.previous){
             if(prior.settled)return true;
@@ -189,7 +190,7 @@ public:
                 Expire(in_,now);
                 const auto it=std::find_if(in_.begin(),in_.end(),[&](const Delivery& d){return Ready(d,now);});
                 if(it==in_.end())return;
-                if(For(shownOn_,it->h).serial>=it->h.serial){
+                if(it->h.type==0&&For(shownOn_,it->h).serial>=it->h.serial){
                     auto& seen=seen_[it->h.serial%seen_.size()];if(seen.serial==it->h.serial)seen.settled=true;
                     ++counts_[it->h.type].refused;Note(it->h,it->fingerprint,now,"late-predecessor");in_.erase(it);continue;
                 }
@@ -201,7 +202,7 @@ public:
             const auto it=std::find_if(in_.begin(),in_.end(),[&](const Delivery& d){return d.h.serial==event.h.serial;});
             if(it==in_.end())continue;
             if(result==Decision::Pending){it->busy=false;it->next=now+20;continue;}
-            auto& last=For(shownOn_,event.h);last.serial=event.h.serial;last.at=now;
+            if(event.h.type==0){auto& last=For(shownOn_,event.h);last.serial=event.h.serial;last.at=now;}
             auto& seen=seen_[event.h.serial%seen_.size()];if(seen.serial==event.h.serial)seen.settled=true;
             auto& count=counts_[event.h.type];
             if(result==Decision::Presented)++count.presented;else ++count.refused;
@@ -255,10 +256,10 @@ struct Presenting {
     Presenting(){presenting=true;}
     ~Presenting(){presenting=before;}
 };
-using CaptureFn=bool(*)(std::uintptr_t,std::uintptr_t,const Outcome&,Id);
+using CaptureFn=Id(*)(std::uintptr_t,std::uintptr_t,const Outcome&,Id);
 inline std::atomic<CaptureFn> routeCapture{};
-inline bool Capture(std::uintptr_t shooter,std::uintptr_t victim,const Outcome& fields,Id now){
+inline Id Capture(std::uintptr_t shooter,std::uintptr_t victim,const Outcome& fields,Id now){
     const auto route=routeCapture.load(std::memory_order_acquire);
-    return !presenting&&route&&shooter&&victim&&shooter!=victim&&route(shooter,victim,fields,now);
+    return !presenting&&route&&shooter&&victim&&shooter!=victim?route(shooter,victim,fields,now):0;
 }
 }

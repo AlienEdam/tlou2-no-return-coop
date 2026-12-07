@@ -113,7 +113,7 @@ struct EffectiveContact {
         if(!gun)return {};
         const auto shooter=native::Resolve(local.handle);
         if(!local.Matches(shooter)||!copy.actor.Matches(victim))return {};
-        return {shooter,victim,gun};
+        return {shooter,victim,gun,0,0,0,false,gunshot_trace::Token(shooter,victim,gun)};
     }
     void ObserveFirearm(){
         if(FirearmWeapon()){reaction.body=victim;reaction.fiber=reinterpret_cast<std::uintptr_t>(GetCurrentFiber());}
@@ -121,6 +121,7 @@ struct EffectiveContact {
     void MeasureImpact(const std::array<float,4>& point){LocateWound(reaction,copy.actor,victim,point);}
     void FinishReaction(std::uint64_t serial,hits::HealthChange change,std::uint64_t now){
         if(firearmHealth.combined)return;
+        if(FirearmWeapon()&&reportable)gunshot_trace::Bind(victim,scope,copy.Target(),serial,change);
         if(serial&&change.Valid()&&reaction.body&&reportable&&melee_trace::memory.load())
             wound_observation::journal.Record({scope,copy.Target(),serial},victim,copy.actor.handle.slot,copy.actor.handle.generation,reaction,now);
         const bool survivingBullet=change.after>0.f&&(measuredCause==hits::Cause::MeasuredBullet||bulletSerial);

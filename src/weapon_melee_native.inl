@@ -7,6 +7,33 @@ inline constexpr std::uintptr_t NpcBaseRva=0x48b990,NpcInfectedRva=0x5a07d0;
 inline constexpr std::uintptr_t AttackInitRva=0x394c10,AttackDestroyRva=0x395010,NpcDebitRva=0x1d4fbb0;
 inline constexpr std::uintptr_t AttackBaseTable=0x2b1c308;
 
+inline gunshot_trace::Frame TraceGunshot(std::uintptr_t event,std::uintptr_t victim,bool npcResponse){
+    namespace trace=gunshot_trace;
+    if(!enemies::worldActive||(!activeHost&&!activeGuest)||issuingComponent||!event||!victim)return {};
+    if(NativeCause(native::game,event,npcResponse)!=hits::Cause::MeasuredBullet)return {};
+    std::uint64_t gun{};
+    if(!native::Read(event+0x20,gun)||!player_shot_surface::Firearm(gun))return {};
+    const auto shooter=native::Player(0);
+    const auto physical=r15_audio::identity::BodyOf(shooter),target=r15_audio::identity::BodyOf(victim);
+    if(!physical||!target||victim==shooter||victim==native::Player(1)||enemy_wound_actor::ResolveHandle(event+8)!=physical)return {};
+    if(const auto* parent=trace::active.Get();parent&&parent->event==event&&trace::Token(shooter,victim,gun))return *parent;
+    if(!npcResponse){
+        std::uintptr_t table{},callback{};
+        if(!native::Read(victim,table)||!table||!native::Read(table+0x18a8,callback)||
+           (callback!=native::game+NpcBaseRva&&callback!=native::game+NpcInfectedRva))return {};
+    }
+    const auto now=GetTickCount64();const auto link=enemies::CurrentLink();
+    if(!link.Fresh(now))return {};
+    const auto info=ReadNpcBullet(event);
+    const auto row=enemies::FindLocal(target.id);
+    hits::Target mapped{};
+    if(row.key.run==link.run&&row.key.encounter==link.encounter&&row.key.id==target.id&&row.paired&&!row.friendly)
+        mapped={row.key.spawner,row.key.occurrence,link.host?row.peerId:target.id,link.host?target.id:row.peerId};
+    const auto token=trace::journal.Begin({Scope(link),mapped,physical,target,gun,now,trace::XYZ(info.point),
+        trace::XYZ(info.ray),info.zone.value_or(UINT32_MAX),link.host});
+    return {token,event,shooter,victim,gun};
+}
+
 struct NativeWeaponFrame {
     std::uintptr_t victim{},event{},component{};
     NativeWeaponFrame* previous{};
@@ -208,7 +235,7 @@ inline void WeaponResponseBody(NpcResponse next,void* victim,void* event,void* s
     }
     SetLastError(saved);next(victim,event,scratch,a,b);
 }
-inline void WeaponResponse(NpcResponse next,void* victim,void* event,void* scratch,std::uintptr_t a,std::uintptr_t b){
+inline void ScopedWeaponResponse(NpcResponse next,void* victim,void* event,void* scratch,std::uintptr_t a,std::uintptr_t b){
     const auto* prior=enemy_wound_surface::Current();
     if(!prior){WeaponResponseBody(next,victim,event,scratch,a,b);return;}
     const auto address=reinterpret_cast<std::uintptr_t>(event);
@@ -220,6 +247,21 @@ inline void WeaponResponse(NpcResponse next,void* victim,void* event,void* scrat
     enemy_wound_surface::Exchange(nullptr);
     __try{WeaponResponseBody(next,victim,event,scratch,a,b);}
     __finally{enemy_wound_surface::Exchange(prior);}
+}
+inline void WeaponResponse(NpcResponse next,void* victim,void* event,void* scratch,std::uintptr_t a,std::uintptr_t b){
+    const auto saved=GetLastError();
+    auto shot=TraceGunshot(reinterpret_cast<std::uintptr_t>(event),reinterpret_cast<std::uintptr_t>(victim),true);
+    auto* prior=gunshot_trace::active.Set(shot.token?&shot:nullptr);
+    gunshot_trace::journal.Note(shot.token,next==originalInfectedResponse?"infected response":"base NPC response");
+    // A physical NPC response may enter directly, with no enclosing health dispatch.
+    enemy_wound_surface::Source source{shot.shooter,shot.victim,shot.weapon,0,0,0,false,shot.token};
+    const auto* inherited=enemy_wound_surface::Current();
+    const bool owns=shot.token&&(!inherited||inherited->peer||inherited->shooter!=shot.shooter||
+        inherited->victim!=shot.victim||inherited->weapon!=shot.weapon||inherited->trace!=shot.token);
+    if(owns)enemy_wound_surface::Exchange(&source);
+    SetLastError(saved);
+    __try{ScopedWeaponResponse(next,victim,event,scratch,a,b);}
+    __finally{if(owns)enemy_wound_surface::Exchange(inherited);gunshot_trace::active.Set(prior);}
 }
 inline void HumanResponseImplementation(void* v,void* e,void* out,std::uintptr_t a,std::uintptr_t b){
     WeaponResponse(originalHumanResponse,v,e,out,a,b);

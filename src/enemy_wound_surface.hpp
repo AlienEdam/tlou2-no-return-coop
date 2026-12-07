@@ -163,22 +163,35 @@ inline std::array<Param,5> PackParams(const Fields& f){
 }
 inline bool Observe(Ptr base,const Source& source,Id group,Ptr frame,Fields& out){
     Pose actual{},root{};
-    if(!source.victim||!ReadPose(base,source.victim+0x100,root)||!ReadPose(base,frame,actual)){++bodyFrameMiss;return false;}
-    if(Distance2(root.point,actual.point)>(out.kind==Kind::Spray?64.f:24.f*24.f))return false;
+    const auto reject=[&](const char* reason){gunshot_trace::journal.Note(source.trace,reason,group);return false;};
+    if(!source.victim||!ReadPose(base,source.victim+0x100,root)||!ReadPose(base,frame,actual)){
+        ++bodyFrameMiss;return reject("blood frame unreadable");
+    }
+    if(Distance2(root.point,actual.point)>(out.kind==Kind::Spray?64.f:24.f*24.f))return reject("blood outside contact range");
     out.group=group;out.material=source.material;out.effectClass=source.effectClass;out.noMesh=source.noMesh;
-    if(!Approved(base,out))return false;
+    if(!Approved(base,out))return reject("blood group or material rejected");
     if(out.kind==Kind::Spray){
         actual=Relative(root,actual);
-        if(!GetParams(materialParams,out))return false;
+        if(!GetParams(materialParams,out))return reject("particle parameters unreadable");
     }
-    out.point=actual.point;out.rotation=actual.rotation;return b::Valid(out);
+    out.point=actual.point;out.rotation=actual.rotation;
+    return b::Valid(out)||reject("blood transform or parameters rejected");
 }
 inline void Witness(const Source& src,identity::Body body,const Fields& f,Particle particle,Id now,Id epoch){
-    if(!body||identity::Resolve(body)!=src.victim||!epoch||epoch!=enemy_wounds::Epoch())return;
+    if(!body||identity::Resolve(body)!=src.victim){gunshot_trace::journal.Note(src.trace,"blood victim retired",f.group);return;}
+    const auto stage=f.kind==Kind::Spray?"native blood emitter":"native world stamp";
+    if(!epoch||epoch!=enemy_wounds::Epoch()){
+        gunshot_trace::journal.Output(src.trace,stage,f.group,0,f);
+        gunshot_trace::journal.Note(src.trace,"blood peer epoch unavailable",f.group);return;
+    }
     if(src.peer){
         std::lock_guard lock(gate);covered.Add({body,epoch},f,false,now,particle);
-    }else if(!enemy_wounds::Capture(src.shooter,src.victim,f,now)){++unpairedOutputs;return;}
-    else if(f.kind==Kind::Spray)++ownerSprays;else ++ownerStamps;
+    }else{
+        const auto serial=enemy_wounds::Capture(src.shooter,src.victim,f,now);
+        gunshot_trace::journal.Output(src.trace,stage,f.group,serial,f);
+        if(!serial){++unpairedOutputs;gunshot_trace::journal.Note(src.trace,"blood delivery refused",f.group);return;}
+        if(f.kind==Kind::Spray)++ownerSprays;else ++ownerStamps;
+    }
     Remember(particle,f,src,body,false,now,epoch);
 }
 inline bool MatchedPeer(const Source& src,Id now){
@@ -189,16 +202,25 @@ inline Particle* __fastcall SpawnHook(Ptr manager,Particle* out,const Frame* fra
     const auto direct=[&]{return spawn(manager,out,frame,group,owner,opts,file,line);};
     const auto base=installed.load(std::memory_order_acquire);
     const auto* active=Current();
-    if(!active||!base||manager!=base+Particles)return direct();
+    if(!base||manager!=base+Particles)return direct();
+    if(!active){
+        if(const auto* contact=gunshot_trace::active.Get();contact&&!stamping)
+            gunshot_trace::journal.Note(contact->token,"particle outside verified blood source",group);
+        return direct();
+    }
     const auto saved=GetLastError();
     if(stamping){SetLastError(saved);return direct();}
     Fields f{};f.kind=Kind::Spray;
-    if(!group||(!b::Known(group)&&!active->material)||!Observe(base,*active,group,reinterpret_cast<Ptr>(frame),f)){
+    if(!group||(!b::Known(group)&&!active->material)){
+        gunshot_trace::journal.Note(active->trace,"particle group without blood provenance",group);
+        SetLastError(saved);return direct();
+    }
+    if(!Observe(base,*active,group,reinterpret_cast<Ptr>(frame),f)){
         SetLastError(saved);return direct();
     }
     const auto who=identity::BodyOf(active->victim);
     const auto now=GetTickCount64(),epoch=enemy_wounds::Epoch();
-    if(!epoch){SetLastError(saved);return direct();}
+    if(!epoch&&!active->trace){SetLastError(saved);return direct();}
     // A matching live network particle can satisfy the stock caller's handle contract.
     Submission submission;
     if(out&&who&&MatchedPeer(*active,now)){
@@ -210,19 +232,27 @@ inline Particle* __fastcall SpawnHook(Ptr manager,Particle* out,const Frame* fra
     }
     SetLastError(saved);auto* result=direct();const auto after=GetLastError();Particle h{};
     if(result==out&&identity::Read(reinterpret_cast<Ptr>(out),h)&&LiveParticle(h,group))Witness(*active,who,f,h,now,epoch);
+    else gunshot_trace::journal.Note(active->trace,"particle returned no live emitter",group);
     SetLastError(after);return result;
 }
 inline bool SubmitDecal(DecalFn stock,Ptr manager,Id group,Id mesh,Ptr frame,Ptr face,float scale,Ptr caller,Ptr stack){
     const auto base=installed.load(std::memory_order_acquire);
-    if(!base||!group||!b::ResourceKey(mesh)||manager!=base+Decals)return false;
+    if(!base||manager!=base+Decals)return false;
     const auto now=GetTickCount64(),epoch=enemy_wounds::Epoch();
-    if(!epoch)return false;
     const auto parent=Worker(base,caller,stack,now,epoch);
     const auto* src=caller==base+0x1b64773?(parent.object?&parent.source:nullptr):Current();
-    if(!src)return false;
+    if(!src){
+        if(const auto* contact=gunshot_trace::active.Get())gunshot_trace::journal.Note(contact->token,"stamp outside verified blood source",group);
+        return false;
+    }
+    if(!group||!b::ResourceKey(mesh)){gunshot_trace::journal.Note(src->trace,"stamp lacks group or surface",group);return false;}
+    if(!epoch&&!src->trace)return false;
     const auto saved=GetLastError();
     Fields f{};f.kind=Kind::WorldDecal;f.mesh=mesh;f.scale=scale;f.hasFace=face?1:0;
-    if(!Detached(base,frame)||(face&&!identity::Read(face,f.face))||!Observe(base,*src,group,frame,f))return false;
+    if(!Detached(base,frame)||(face&&!identity::Read(face,f.face))){
+        gunshot_trace::journal.Note(src->trace,"stamp has attached or unreadable surface",group);return false;
+    }
+    if(!Observe(base,*src,group,frame,f))return false;
     const auto body=identity::BodyOf(src->victim);
     // A replay-created emitter's local collision would guess a landing. Only the
     // originating player's accepted CPU projection is authoritative for this emitter.
@@ -236,6 +266,7 @@ inline bool SubmitDecal(DecalFn stock,Ptr manager,Id group,Id mesh,Ptr frame,Ptr
     }
     StampWitness w{};SetLastError(saved);CallStamp(stock,manager,f,frame,face,w);const auto after=GetLastError();
     if(w.accepted){Witness(*src,body,f,{},now,epoch);if(parent.object)++workerStamps;}
+    else gunshot_trace::journal.Note(src->trace,"CPU stamp did not accept",group);
     SetLastError(after);return true;
 }
 inline bool Loaded(Ptr base,Id group){
@@ -250,9 +281,12 @@ inline bool Loaded(Ptr base,Id group){
 inline bool Draw(Ptr base,Ptr victim,const Fields& f,Ptr authored,Particle& result){
     using Parent=loc::detail::Parent;using Set=bool(__fastcall*)(Ptr,const Particle*,void*,int);
     using Art=bool(__fastcall*)(Ptr,const Particle*,Ptr);
-    Pose root{};if(!ReadPose(base,victim+0x100,root))return false;
-    const Pose world=f.kind==Kind::Spray?World(root,{f.point,f.rotation}):Pose{f.point,f.rotation};
-    if(!b::Bounded(world.point,100000.f)||!b::Rotation(world.rotation)||Distance2(root.point,world.point)>24.f*24.f)return false;
+    Pose world{f.point,f.rotation};
+    if(f.kind==Kind::Spray){
+        Pose root{};if(!ReadPose(base,victim+0x100,root))return false;
+        world=World(root,world);
+    }
+    if(!b::Bounded(world.point,100000.f)||!b::Rotation(world.rotation))return false;
     alignas(16) native_join::Body pose{};
     std::copy(world.point.begin(),world.point.end(),pose.v.begin());std::copy(world.rotation.begin(),world.rotation.end(),pose.v.begin()+4);
     Parent parent{};Frame frame{};Particle empty{};Defaults defaults;auto params=PackParams(f);

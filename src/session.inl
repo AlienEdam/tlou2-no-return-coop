@@ -268,6 +268,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
             out<<",\"enemyWeapons\":"<<enemy_weapons::journal.Json()
                <<",\"enemyGunfire\":"<<enemy_shots::journal.Json()
                <<",\"enemyWoundEffects\":"<<enemy_wounds::channel.Json()
+               <<",\"gunshotTrace\":"<<gunshot_trace::journal.Json()
                <<",\"enemyWoundNative\":"<<enemy_wound_native::Status()
                <<",\"enemyWoundBlood\":"<<enemy_wound_surface::Status()
                <<",\"playerGunfire\":"<<player_shots::channel.Status()<<player_throw_native::StatusFields()

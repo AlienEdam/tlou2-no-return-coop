@@ -1,6 +1,7 @@
 #pragma once
 #include "melee_trace.hpp"
 #include "clicker_reaction.hpp"
+#include "gunshot_trace.hpp"
 
 namespace standalone::melee_trace {
 // These bounded reads use only the live, pinned call's own input or result. A failed copy is missing evidence.
@@ -97,15 +98,31 @@ inline void __fastcall RadiusHook(U action,U event,U target,float radius,float h
     Call c(Radius,action,event,target,Bits(radius,height),_ReturnAddress());
     Stock<Radius,decltype(&RadiusHook)>()(action,event,target,radius,height);
 }
+inline unsigned char TraceHitSelection(clicker_reaction::Sample* sample,U ctl,U event,U outA,U outB){
+    using TakeHitFn=unsigned char(__fastcall*)(U,U,U,U);
+    auto* prior=clicker_reaction::observing.Set(sample);
+    __try{return Stock<TakeHit,TakeHitFn>()(ctl,event,outA,outB);}
+    __finally{clicker_reaction::observing.Set(prior);}
+}
 inline unsigned char __fastcall HitHook(U ctl,U event,U outA,U outB){
     Call c(TakeHit,ctl,event,outA,outB,_ReturnAddress());
     auto* w=clicker_reaction::observing.Get();U body{};
-    const bool scoped=w&&w->fiber==Word(GetCurrentFiber())&&ctl&&Argument(ctl+8,body)&&body==w->body;
+    const auto* shot=gunshot_trace::active.Get();
+    const bool haveActor=(w||shot)&&ctl&&Argument(ctl+8,body);
+    const bool tracing=haveActor&&shot&&shot->victim==body;
+    clicker_reaction::Sample passive{};
+    const bool needsSample=tracing&&(!w||w->body!=body||w->fiber!=Word(GetCurrentFiber()));
+    if(needsSample){passive.body=body;passive.fiber=Word(GetCurrentFiber());w=&passive;}
+    const bool scoped=haveActor&&w&&w->fiber==Word(GetCurrentFiber())&&body==w->body;
     if(scoped){w->onset=GetTickCount64();w->controller=ctl;w->descriptor=w->symbol=0;w->committed=false;}
-    const auto answer=Stock<TakeHit,decltype(&HitHook)>()(ctl,event,outA,outB);
+    const auto answer=needsSample?TraceHitSelection(w,ctl,event,outA,outB):Stock<TakeHit,decltype(&HitHook)>()(ctl,event,outA,outB);
     U committed{},symbol{};
     if(scoped&&w->controller==ctl&&w->descriptor&&Argument(ctl+0x758,committed)&&committed==w->descriptor&&
        Argument(committed,symbol)&&symbol==w->symbol)w->committed=true;
+    if(tracing){
+        gunshot_trace::journal.Note(shot->token,w->committed?"reaction committed":"reaction without a committed clip",w->symbol);
+        if(w->committed)gunshot_trace::journal.Selected(shot->token,ctl,w->descriptor,w->symbol,GetTickCount64());
+    }
     return c.Result(answer);
 }
 inline unsigned __fastcall SelectHook(U ctl,U rows,unsigned count,U hit){

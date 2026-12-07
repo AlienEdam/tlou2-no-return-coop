@@ -101,6 +101,7 @@ template<class Validate> inline void FinishChecked(Proof& f,Id now,Ptr image,Val
         const hits::Scope scope{l.hostBoot,l.joinBoot,l.run,l.encounter};
         const hits::Target target{a.key.spawner,a.key.occurrence,a.peer,a.victim.id};
         const auto serial=stream.QueueHostWound(scope,target,f.cause,{f.before,after},f.contact,now);
+        if(a.firearm)gunshot_trace::Bind(victim,scope,target,serial,{f.before,after});
         if(serial&&victim&&f.reaction.body==victim&&melee_trace::memory.load())
             wound_observation::journal.Record({scope,target,serial,true},victim,a.victim.handle.slot,a.victim.handle.generation,f.reaction,now);
         if(serial&&after>0&&f.reaction.body==victim&&clicker_reaction::Eligible(a.key.spawner,clicker_reaction::Bullet(f.cause)&&player_shot_surface::Firearm(f.contact.weapon)))
@@ -181,14 +182,19 @@ inline std::uint8_t Track(void* event,void* victim,Id now,bool response,Ptr imag
     clicker_reaction::observing.Set(proof.reaction.body?&proof.reaction:(guestReplay?priorWitness:nullptr));
     enemy_wound_surface::Source flesh{};
     if(proof.watch.component&&clicker_reaction::Bullet(proof.cause)&&player_shot_surface::Firearm(proof.contact.weapon))
-        flesh={native::Resolve(proof.action.player.handle),body,proof.contact.weapon};
+    {
+        const auto shooter=native::Resolve(proof.action.player.handle);
+        flesh={shooter,body,proof.contact.weapon,0,0,0,false,gunshot_trace::Token(shooter,body,proof.contact.weapon)};
+    }
     const auto* inherited=enemy_wound_surface::Current();
     Id mirroredWeapon{};
     const bool remoteContact=inherited&&inherited->peer&&inherited->victim==body&&guest_combat::issuingComponent&&
         native::Read(body+0x610,replayComponent)&&replayComponent==guest_combat::issuingComponent&&
         native::Read(reinterpret_cast<Ptr>(event)+0x20,mirroredWeapon)&&mirroredWeapon==inherited->weapon&&
         r15_audio::identity::Resolve(enemy_wound_actor::ResolveHandle(reinterpret_cast<Ptr>(event)+8))==inherited->shooter;
-    auto* previousBlood=enemy_wound_surface::Exchange(flesh.shooter?&flesh:(remoteContact?inherited:nullptr));
+    const bool tracedLocal=inherited&&!inherited->peer&&inherited->trace&&inherited->victim==body&&
+        gunshot_trace::Token(inherited->shooter,body,inherited->weapon)==inherited->trace;
+    auto* previousBlood=enemy_wound_surface::Exchange(flesh.shooter?&flesh:((remoteContact||tracedLocal)?inherited:nullptr));
     std::uint8_t result{};DWORD outgoing{};bool returned{};
     __try{
         SetLastError(incoming);result=original(event,victim);outgoing=GetLastError();returned=true;

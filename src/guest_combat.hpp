@@ -311,9 +311,13 @@ inline std::uint8_t DispatchClassified(void* event,void* victim,std::uintptr_t c
     return effectiveContact.Get()?WithEffective(nullptr,original,event,victim):original(event,victim);
 }
 inline std::uint8_t DispatchFrom(void* event,void* victim,std::uintptr_t caller){
+    const auto saved=GetLastError();
+    auto shot=TraceGunshot(reinterpret_cast<std::uintptr_t>(event),reinterpret_cast<std::uintptr_t>(victim),false);
+    auto* previousShot=gunshot_trace::active.Set(shot.token?&shot:nullptr);
     auto* previous=ReplicaMarker::active;ReplicaMarker::active=nullptr;
+    SetLastError(saved);
     __try{return DispatchClassified(event,victim,caller);}
-    __finally{ReplicaMarker::active=previous;}
+    __finally{ReplicaMarker::active=previous;gunshot_trace::active.Set(previousShot);}
 }
 inline std::uint8_t DispatchHookImplementation(void* event,void* victim, void* callerAddress){
     return DispatchFrom(event,victim,reinterpret_cast<std::uintptr_t>(callerAddress)-native::game);

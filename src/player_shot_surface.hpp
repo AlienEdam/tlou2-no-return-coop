@@ -193,19 +193,38 @@ inline void ScopedResolve(effects::Observation* observation,Ptr params,Id materi
     __finally{effects::active=previous;enemy_wound_surface::Exchange(previousFlesh);}
 }
 inline enemy_wound_surface::Source Flesh(Ptr params,Id material,bool noMesh,Id now){
-    if(!enemy_wound_surface::Ready()||!material||!shot::channel.Enabled())return {};
+    const auto* contact=gunshot_trace::active.Get();
+    Id trace=contact?contact->token:0;
+    const auto reject=[&](const char* reason){
+        gunshot_trace::journal.Note(trace,reason,material);
+        return enemy_wound_surface::Source{};
+    };
+    if(!enemy_wound_surface::Ready()||!shot::channel.Enabled())return reject("material capture unavailable");
     const auto owner=enemy_wound_actor::ResolveHandle(params);
     NativeHandle direct{};
-    if(!id::Read(params+0x10,direct))return {};
+    if(!id::Read(params+0x10,direct))return reject("material victim field unreadable");
     const auto hit=enemy_wound_actor::ResolveHandle(params+(direct.entry||direct.generation?0x10:0x20));
-    if(!owner||!hit||owner==hit)return {};
+    if(!owner)return reject("material shooter unresolved");
+    if(!hit||owner==hit)return reject("material victim unresolved or self");
     const auto pair=shot::channel.Bodies(now);
-    if(!pair||hit==pair.local||hit==pair.remote||(owner!=pair.local&&owner!=pair.remote))return {};
+    if(!pair||hit==pair.local||hit==pair.remote||(owner!=pair.local&&owner!=pair.remote))return reject("material seat or victim mismatch");
     Id weapon{};int style{};std::uint8_t suppressed{};
-    if(!id::Read(params+0xb0,weapon)||!Firearm(weapon)||!id::Read(params+0xc0,style)||style<0||style>63||
-       !id::Read(params+0xc4,suppressed)||suppressed)return {};
-    return {id::Resolve(owner),id::Resolve(hit),weapon,material,static_cast<std::uint8_t>(style),
-            static_cast<std::uint8_t>(noMesh),owner==pair.remote};
+    if(!id::Read(params+0xb0,weapon)||!Firearm(weapon))return reject("material firearm descriptor rejected");
+    const auto shooter=id::Resolve(owner),victim=id::Resolve(hit);
+    if(!shooter||!victim)return reject("material actor retired");
+    trace=gunshot_trace::Token(shooter,victim,weapon);
+    if(!trace&&owner==pair.local){
+        const auto ctx=shot::channel.Current(now);
+        Quad p{},d{};
+        const auto point=id::Read(params+0xa0,p)?gunshot_trace::XYZ(std::optional{p}):gunshot_trace::Geometry{};
+        const auto ray=id::Read(params+0x90,d)?gunshot_trace::XYZ(std::optional{d}):gunshot_trace::Geometry{};
+        trace=gunshot_trace::journal.Begin({enemy_wounds::Scope(ctx.link),{},owner,hit,weapon,now,point,ray,UINT32_MAX,ctx.link.host,gunshot_trace::Source::Material});
+    }
+    if(!material)return reject("material resource missing");
+    if(!id::Read(params+0xc0,style)||style<0||style>63)return reject("material effect class rejected");
+    if(!id::Read(params+0xc4,suppressed)||suppressed)return reject("material suppressed");
+    gunshot_trace::journal.Note(trace,"material accepted",material);
+    return {shooter,victim,weapon,material,static_cast<std::uint8_t>(style),static_cast<std::uint8_t>(noMesh),owner==pair.remote,trace};
 }
 inline void __fastcall ResolvedHook(Ptr params,Id material,bool noMesh,Id mesh,const Quad* point,const Quad* normal,bool option,
                                     const Quad* face,const float* uv,const Quad* tangent){

@@ -16,19 +16,19 @@ inline Decision CheckNative(const Body& saved){
     return who.id==saved.key.id&&who.handle.generation==saved.generation&&who.handle!=mem::Seat(0)&&who.handle!=mem::Seat(1)?
         Decision::Presented:Decision::Refused;
 }
-inline bool RouteCapture(std::uintptr_t shooter,std::uintptr_t victim,const Outcome& outcome,Id now){
+inline Id RouteCapture(std::uintptr_t shooter,std::uintptr_t victim,const Outcome& outcome,Id now){
     const auto epoch=enemies::scopeVersion.load();
     const auto link=enemies::CurrentLink();
-    if(!enemies::worldActive||!native_join::shared.actorAllowed||!link.Fresh(now)||mem::Player(0)!=shooter)return false;
+    if(!enemies::worldActive||!native_join::shared.actorAllowed||!link.Fresh(now)||mem::Player(0)!=shooter)return 0;
     const auto actor=guest_combat::Identify(victim);
-    if(!actor.id||actor.handle==mem::Seat(0)||actor.handle==mem::Seat(1))return false;
+    if(!actor.id||actor.handle==mem::Seat(0)||actor.handle==mem::Seat(1))return 0;
     const auto row=enemies::FindLocal(actor.id);const auto target=Target(row,link.host);
-    if(!target||CheckRow(row,link,target)!=Decision::Presented)return false;
+    if(!target||CheckRow(row,link,target)!=Decision::Presented)return 0;
     const auto saved=pins.Lookup(row.key,epoch);
     if(saved.key?(saved.refused||saved.actor!=victim||saved.generation!=actor.handle.generation):
-       (!row.alive||enemies::SourceKey(link.host,victim,actor.id,actor.handle.generation,now)!=row.key))return false;
-    if(!actor.Matches(victim)||epoch!=enemies::scopeVersion.load()||mem::Player(0)!=shooter)return false;
-    return channel.Queue(Scope(link),target,outcome,now,actor.handle.generation)!=0;
+       (!row.alive||enemies::SourceKey(link.host,victim,actor.id,actor.handle.generation,now)!=row.key))return 0;
+    if(!actor.Matches(victim)||epoch!=enemies::scopeVersion.load()||mem::Player(0)!=shooter)return 0;
+    return channel.Queue(Scope(link),target,outcome,now,actor.handle.generation);
 }
 inline void EnableCapture(unsigned mask=3){routeCapture.store(RouteCapture,std::memory_order_release);channel.SetLocalFeatures(mask);}
 template<class Show> void Present(void* context,Id now,Show&& show){

@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include "enemy_wound_fiber.hpp"
+#include "gunshot_trace.hpp"
 
 namespace standalone::enemy_wound_surface {
 struct Source {
@@ -8,6 +9,7 @@ struct Source {
     std::uint64_t weapon{},material{};
     std::uint8_t effectClass{},noMesh{};
     bool peer{};
+    std::uint64_t trace{};
 };
 // Retail can run another attack on a second fiber of the same thread.
 inline enemy_wound_fiber::Slot<const Source> sourceSlot;
@@ -17,8 +19,9 @@ class OwnerScope {
     Source source_{};
     const Source* previous_{};
 public:
-    OwnerScope(std::uintptr_t shooter,std::uintptr_t victim,std::uint64_t weapon,bool remote=false):
-        source_{shooter,victim,weapon,0,0,0,remote},previous_(Exchange(shooter&&victim&&weapon?&source_:nullptr)){}
+    OwnerScope(std::uintptr_t shooter,std::uintptr_t victim,std::uint64_t weapon,bool remote=false,std::uint64_t trace=0):
+        source_{shooter,victim,weapon,0,0,0,remote,remote?0:(trace?trace:gunshot_trace::Token(shooter,victim,weapon))},
+        previous_(Exchange(shooter&&victim&&weapon?&source_:nullptr)){}
     OwnerScope(const OwnerScope&)=delete;
     ~OwnerScope(){Exchange(previous_);}
 };

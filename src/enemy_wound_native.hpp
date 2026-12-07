@@ -5,6 +5,7 @@
 #include "enemy_wound_blood_scope.hpp"
 #include "enemy_wound_wire.hpp"
 #include "player_shot_surface_fields.hpp"
+#include "player_shot_events.hpp"
 #include "host_hit_writes.hpp"
 #include "enemy_wound_actor.hpp"
 #include "lib/join-run/body.hpp"
@@ -35,6 +36,7 @@ inline std::atomic<Id> captured{},reconciled{},unresolved{},mismatches{},nativeF
 struct Prepared {Ptr asset{};Id name{},table{};std::uint8_t flags{};};
 struct Owner {
     Ptr actor{},shooter{},hit{};
+    Id trace{};
     Fields input{};
     std::array<Prepared,64> names{};
     unsigned count{};
@@ -108,25 +110,51 @@ inline bool MirroredFirearm(bool negotiated,Ptr component,Ptr victim,ident::Body
 }
 inline Ptr __fastcall SelectHook(Ptr out,Ptr hit,Ptr actor){
     const auto caller=reinterpret_cast<Ptr>(_ReturnAddress());
-    const auto unowned=[&]{Scope<Owner> mask(observing,nullptr);enemy_wound_surface::OwnerScope blood(0,0,0);return selectOriginal(out,hit,actor);};
+    const auto* frame=gunshot_trace::active.Get();
+    Id trace=frame&&frame->victim==actor&&frame->event==hit?frame->token:0;
+    const auto unowned=[&](const char* reason){
+        gunshot_trace::journal.Note(trace,reason,image&&caller>=image&&caller-image<0x3000000?caller-image:0);
+        Scope<Owner> mask(observing,nullptr);enemy_wound_surface::OwnerScope blood(0,0,0);
+        return selectOriginal(out,hit,actor);
+    };
     Id weapon{};
-    if(caller!=image+FromAttack||!actor||!MeasuredFirearm(hit,weapon))return unowned();
-    ++candidates;const Id now=GetTickCount64();
-    const bool injury=enemy_wounds::PeerCapable(enemy_wounds::Feature::Injury,now);
-    if(!injury&&!enemy_wounds::PeerCapable(enemy_wounds::Feature::Blood,now)){++withoutPeer;return unowned();}
+    if(!actor||!MeasuredFirearm(hit,weapon))return unowned("injury firearm descriptor rejected");
+    const auto now=GetTickCount64();
     const auto source=enemy_wound_actor::ResolveHandle(hit+8);
+    const bool physical=source&&source==enemy_wound_actor::ResolveHandle(image+0x41227b0);
+    if(physical&&!trace){
+        const auto ctx=player_shots::channel.Current(now);
+        const auto victim=ident::BodyOf(actor);
+        if(ctx.link.Fresh(now)&&victim&&victim!=source&&victim!=enemy_wound_actor::ResolveHandle(image+0x41227c0)){
+            Vec p{},d{};
+            const auto point=ident::Read(hit+0x110,p)?gunshot_trace::XYZ(std::optional{p}):gunshot_trace::Geometry{};
+            const auto ray=ident::Read(hit+0x120,d)?gunshot_trace::XYZ(std::optional{d}):gunshot_trace::Geometry{};
+            trace=gunshot_trace::journal.Begin({enemy_wounds::Scope(ctx.link),{},source,victim,weapon,now,point,ray,
+                UINT32_MAX,ctx.link.host,gunshot_trace::Source::Selector});
+        }
+    }
+    if(caller!=image+FromAttack)return unowned("injury selector caller rejected");
+    ++candidates;
+    const bool injury=enemy_wounds::PeerCapable(enemy_wounds::Feature::Injury,now);
+    if(!injury&&!enemy_wounds::PeerCapable(enemy_wounds::Feature::Blood,now)){
+        ++withoutPeer;
+        if(!physical||!trace)return unowned("injury peer unavailable");
+        gunshot_trace::journal.Note(trace,"injury peer unavailable");
+    }
     if(guest_combat::issuingComponent&&MirroredFirearm(injury,guest_combat::issuingComponent,actor,source,enemy_wound_actor::ResolveHandle(image+0x41227c0))){
         ++suppressed;return Empty(out);
     }
-    if(!source||source!=enemy_wound_actor::ResolveHandle(image+0x41227b0)){++unidentified;return unowned();}
+    if(!physical){++unidentified;return unowned("injury shooter mismatch");}
     const Ptr shooter=ident::Resolve(source);
-    if(!shooter||shooter==actor)return unowned();
+    if(!shooter||shooter==actor)return unowned("injury victim or shooter retired");
     Owner shot{};shot.actor=actor;shot.shooter=shooter;shot.hit=hit;shot.input.weapon=weapon;
+    shot.trace=trace;
     Pose pose{};Vec point{},ray{};
-    if(injury&&ident::Read(hit+0x110,point)&&ident::Read(hit+0x120,ray)&&ReadPose(actor,pose))Localize(shot.input,pose,point,ray);
+    if((injury||trace)&&ident::Read(hit+0x110,point)&&ident::Read(hit+0x120,ray)&&ReadPose(actor,pose))Localize(shot.input,pose,point,ray);
     ++owners;if(injury&&!shot.input.contact)++missingPose;
-    Scope ownerScope(observing,injury?&shot:nullptr);
-    enemy_wound_surface::OwnerScope blood(shooter,actor,weapon);
+    gunshot_trace::journal.Note(shot.trace,injury?(shot.input.contact?"injury selector entered":"injury selector without contact pose"):"injury feature unavailable");
+    Scope ownerScope(observing,injury||trace?&shot:nullptr);
+    enemy_wound_surface::OwnerScope blood(shooter,actor,weapon,false,trace);
     return selectOriginal(out,hit,actor);
 }
 inline bool __fastcall DescribeHook(Id name,Ptr previous,Ptr asset,Ptr region,Ptr targets,std::uint8_t first,std::uint8_t second){
@@ -203,8 +231,10 @@ inline Ptr __fastcall ApplyHook(Ptr out,Ptr record,Ptr actor,std::uint8_t mode,P
     if(auto* peer=receiving.Get();peer&&!peer->inside&&from==image+FromNamed&&actor==peer->actor)
         return peer->entered?Empty(out):ShowSelected(*peer,out,record,actor,emitted);
     Owner* shot=observing.Get();
-    if(!shot||from!=image+FromSelection||shot->actor!=actor||shot->hit!=hit||mode!=2)
+    if(!shot||from!=image+FromSelection||shot->actor!=actor||shot->hit!=hit||mode!=2){
+        if(shot)gunshot_trace::journal.Note(shot->trace,"injury applier provenance rejected");
         return applyOriginal(out,record,actor,mode,hit,secondary,emitted);
+    }
     Fields fields{};
     Levels before{};
     const bool prepared=SelectedFields(*shot,record,fields,TypedAsset)&&ident::Read(actor+0x1a40,before);
@@ -213,8 +243,12 @@ inline Ptr __fastcall ApplyHook(Ptr out,Ptr record,Ptr actor,std::uint8_t mode,P
     Levels after{};
     std::uint8_t severity{};
     if(prepared&&out&&ret==out&&ident::Read(out+0x18,severity)&&ident::Read(actor+0x1a40,after)){
-        if(Observed(fields,before,after,severity,secondary!=0)&&enemy_wounds::Capture(shot->shooter,actor,fields,GetTickCount64()))++captured;
-    }else ++unresolved;
+        if(Observed(fields,before,after,severity,secondary!=0)){
+            const Id serial=enemy_wounds::Capture(shot->shooter,actor,fields,GetTickCount64());
+            gunshot_trace::journal.Output(shot->trace,"native injury applied",fields.effect,serial,fields);
+            if(serial)++captured;
+        }else gunshot_trace::journal.Note(shot->trace,"injury result unchanged or unsupported",fields.effect);
+    }else{++unresolved;gunshot_trace::journal.Note(shot->trace,prepared?"injury result unreadable":"injury description unresolved");}
     SetLastError(saved);return ret;
 }
 struct alignas(16) Attack {std::array<std::byte,0xc00> data{};};
