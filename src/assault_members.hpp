@@ -217,10 +217,10 @@ public:
         if(slot){auto& s=slots_[slot-1];s.wave=wave;if(host_)s.ordinary=ordinary;o.slot=slot;}
         dirty_=true;Match();return true;
     }
-    bool Claim(Scope scope,Id now,Message& msg){
+    bool Claim(Scope scope,Id now,Message& msg,unsigned claimLimit=LegacyClaimSlots){
         std::lock_guard g(lock_);if(!scope||scope!=scope_||host_)return false;
         for(unsigned i=0;i<count_;++i){auto& o=originals_[i];
-            if(o.slot||o.victimTick||!o.hasPoint||o.hint>ClaimSlots||slots_[o.hint-1].birth.slot||
+            if(o.slot||o.victimTick||!o.hasPoint||o.hint>(std::min)(claimLimit,Capacity)||slots_[o.hint-1].birth.slot||
                now<o.times.constructor||now-o.times.constructor>=PendingMs||(o.claimSent&&now-o.claimSent<300))continue;
             const auto n=static_cast<std::uint16_t>(o.hint);
             msg={scope,{o.spawner,0,0,n,0,o.claimPoint,true},n,false,true,true};o.claimSent=now;return true;

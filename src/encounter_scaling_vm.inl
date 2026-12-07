@@ -78,6 +78,7 @@ inline void Roster(Code c){
     auto anchored=c.JumpTo(If,26);
     c.Op(32,29,7,23);c.JumpTo(IfNot,29,557);auto first=c.JumpTo(Branch,0);
     c.Here(anchored);
+    c.Op(32,29,7,23);auto original=c.JumpTo(If,29);
     // Try the stock choice first, then rotate the actual map markers. Keep
     // the confirmed anchor as the final candidate for a single-doorway map.
     c.Call(Sid("darray-count"),30,{4});c.Op(U16,31);
@@ -96,7 +97,7 @@ inline void Roster(Code c){
     c.Op(Move,10,26);std::vector<unsigned> retired;
     c.Point(10,36,retired);c.Event(es::Near,29,{32,33,34,36,37,38});c.JumpTo(IfNot,29,557);
     for(auto j:retired)c.body[j]=To(c.body[j],557);
-    c.Here(found);c.Here(first);c.Here(unmultiplied);c.Event(es::Marker,29,{27,10});c.Here(finishOriginal);c.Here(vanilla);
+    c.Here(found);c.Here(first);c.Here(original);c.Here(unmultiplied);c.Event(es::Marker,29,{27,10});c.Here(finishOriginal);c.Here(vanilla);
     c.Resume(298,stock);
 
     stock=c.Redirect(306);

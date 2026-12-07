@@ -56,9 +56,9 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a){
     if(cmd==es::Marker&&a.size()==3&&active&&link.host&&a[1]==version)es::doorways.Mark(version,a[2]);
     if(cmd==es::Limit&&a.size()==3&&a[1]<=INT_MAX&&a[2]>=1&&a[2]<=8){
         const unsigned count=static_cast<unsigned>(a[1]),factor=static_cast<unsigned>(a[2]);
-        // The guest may already have received births for this wave. Only the
-        // host's ledger measures space used by earlier groups at construction.
-        const auto size=es::Size(count,factor,link.host?enemies::waveOrders.Contiguous(scope):0);
+        // Pending guest claims use space. A signed birth received ahead of its
+        // local constructor still needs a slot returned to the VM.
+        const auto size=es::Size(count,factor,enemies::waveOrders.SlotsUsed(scope));
         *out=active?size.total:count;
         if(active&&link.host&&size.capped)es::RecordCap(a[1]*factor,size.total);
     }

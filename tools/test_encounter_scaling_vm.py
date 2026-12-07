@@ -174,8 +174,9 @@ def main(directory, roster_file):
     for mode in (0, 3):
         v = roster(wave, mode)
         assert [r for r, _, _ in v.spawned] == [14,18,18,14,18,18]
-        assert v.spawned[0][1] == 100 and all(p in (100,102) for _,p,_ in v.spawned)
-        assert any(p==102 for _,p,_ in v.spawned)
+        assert [p for _, p, _ in v.spawned[:3]] == [100,104,104]
+        assert all(p in (100,102) for _, p, _ in v.spawned[3:])
+        assert any(p==102 for _, p, _ in v.spawned[3:])
     assert len(roster(wave, 0, used=124).spawned)==4
     assert len(roster(wave, 0, used=128).spawned)==0
     assert len(roster(wave, 0, lose_after=3).spawned)==3
@@ -214,12 +215,12 @@ def main(directory, roster_file):
     v.reg[2] = 150
     v.run(garage, 11, 12)
     assert v.reg[2] == 450
-    for idx in (12, 13):
+    for idx, pc in ((12, 4), (13, 8)):
         f = program(next(directory.glob(f"*-{idx}.bin")))
         v.life, v.target_max, v.health = [100.0, 30.5], 0, []
-        v.run(f, 4)
+        v.run(f, pc)
         assert v.life == [300, 91]
-        v.run(f, 4)
+        v.run(f, pc)
         assert len(v.health) == 1
     for idx,pc,reg in ((14,15,1),(16,5,1),(16,17,1),(17,5,1),(17,12,1),(17,23,7)):
         f=program(next(directory.glob(f"*-{idx}.bin")))

@@ -23,6 +23,33 @@ inline void Units(){
           es::Size(30,8,5).capped&&es::Size(2,2,128).total==0,"remaining encounter slots");
     Check(es::SameDoor({0,0,0},{4,1.5f,0})&&!es::SameDoor({0,0,0},{4,0,.1f})&&
           !es::SameDoor({0,0,0},{0,1.51f,0})&&!es::SameDoor({NAN,0,0},{}),"authored doorway bounds");
+    ws::Transform marker{{12,1,4,1},{0,0,0,1}},copy{};
+    ws::Placement far{},same{};far.impose=far.authoredOnly=same.impose=same.authoredOnly=true;
+    far.point={20,1,4};same.point={12,1,4};
+    Check(far.Select(&marker,marker,copy)==&marker&&!far.applied&&far.point==same.point&&
+          same.Select(&marker,marker,copy)==&copy&&same.applied,"host placement accepts only the selected map marker");
+    const ws::Scope room{11,12,3,1};
+    const Id recipe=ws::Templates.front();
+    auto claims=std::make_unique<ws::Ledger>(),receiver=std::make_unique<ws::Ledger>();
+    claims->Link(room,false);receiver->Link(room,true);
+    ws::Point point{2,1,3};
+    for(unsigned i=0;i<ws::Capacity;++i)
+        Check(claims->RememberEarly(room,recipe,{800+i,900+i,1},99,&point),"reserve a real guest slot");
+    Check(claims->SlotsUsed(room)==128&&es::Size(1,2,claims->SlotsUsed(room)).total==0,"early claims consume remaining capacity");
+    ws::Message claim{};
+    for(unsigned slot=1;slot<=ws::LegacyClaimSlots;++slot)
+        Check(claims->NextMessage(room,100,claim)&&claim.birth.slot==slot&&receiver->Receive(claim,100),"legacy claim window");
+    Check(!claims->NextMessage(room,100,claim),"legacy peer never sees an extended claim");
+    claims->Link(room,false,true);
+    for(unsigned slot=ws::LegacyClaimSlots+1;slot<=ws::Capacity;++slot){
+        Check(claims->NextMessage(room,101,claim)&&claim.birth.slot==slot,"negotiated claim reaches slot 128");
+        if(slot==ws::LegacyClaimSlots+1){
+            Check(!receiver->Receive(claim,101),"older negotiation refuses slot 65");
+            receiver->Link(room,true,true);
+        }
+        auto payload=ws::Encode(claim);ws::Message decoded{};
+        Check(ws::Decode(payload,decoded)&&receiver->Receive(decoded,101),"extended slot round-trips on the existing claim wire");
+    }
     for(float speed:{.25f,1.5f,8.f}){
         es::HuntedClock clock;unsigned ticks{};
         for(unsigned i=0;i<=64*8;++i)ticks+=clock.Tick(i/64.f,speed,90-int(i/64),true);
