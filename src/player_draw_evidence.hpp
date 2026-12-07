@@ -67,7 +67,7 @@ inline void Offer(unsigned seat,Watch watch,Id now){
 }
 struct Row {
     Watch stage{};Id actor{},handle{},generation{},first{},last{},firstTick{},lastTick{};
-    unsigned seat{};Fact visible{},layer{},reference{};
+    unsigned seat{};Fact visible{},layer{},reference{},ordinary{};
 };
 class Journal {
     std::mutex guard_;
@@ -81,7 +81,7 @@ public:
         if(i<rows_.size()){
             auto& p=rows_[i];
             if(p.stage==r.stage&&p.actor==r.actor&&p.handle==r.handle&&p.generation==r.generation&&p.visible==r.visible&&
-               p.layer==r.layer&&p.reference==r.reference&&r.first>=p.last&&r.first-p.last<=1){
+               p.layer==r.layer&&p.reference==r.reference&&p.ordinary==r.ordinary&&r.first>=p.last&&r.first-p.last<=1){
                 p.last=r.first;p.lastTick=r.firstTick;return;
             }
         }
@@ -97,7 +97,7 @@ public:
                <<",\"end\":"<<(s.ended?"true":"false")<<",\"physical\":"<<(r.seat==0?"true":"false")
                <<",\"body\":"<<r.actor<<",\"handle\":"<<r.handle<<",\"generation\":"<<r.generation<<",\"firstRender\":"<<r.first
                <<",\"lastRender\":"<<r.last<<",\"firstTick\":"<<r.firstTick<<",\"lastTick\":"<<r.lastTick
-               <<",\"visible\":"<<Json(r.visible)<<",\"contributingLayer\":"<<Json(r.layer)<<",\"referencePose\":"<<Json(r.reference)
+               <<",\"ordinaryController\":"<<Json(r.ordinary)<<",\"visible\":"<<Json(r.visible)<<",\"contributingLayer\":"<<Json(r.layer)<<",\"referencePose\":"<<Json(r.reference)
                <<",\"drawnEmptyOrReference\":"<<Json(r.visible==Fact::Yes?Fault(r.layer,r.reference):Fact::Unknown)<<'}';
         }
         out<<"]}";return out.str();

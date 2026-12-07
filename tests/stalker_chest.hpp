@@ -13,20 +13,21 @@ struct Recording {
     unsigned playerActionGeneration{},enemyActionGeneration{};
     Id arrival{},decisionTick{};
     BodyRow partner{},infected{},physical{};
+    Id episode{1},wire{3};unsigned phase{2};
 };
 
 // Each native slot points into its own arena. The recorded addresses supply only
 // the relative displacement. Production identity checks read the back-pointer,
 // generation, entity, retirement flag and slot again.
 struct Body {
-    alignas(16) std::array<unsigned char,0x1000> storage{};
+    alignas(16) std::array<unsigned char,0x4000> storage{};
     std::array<std::uintptr_t,2> slot{};
     standalone::guest_combat::Actor actor{};
     void Init(const BodyRow& row){
         actor={{reinterpret_cast<std::uintptr_t>(slot.data()),static_cast<unsigned>(row.generation)},row.id};
     }
     std::uintptr_t Place(const BodyRow& row,bool moved){
-        const auto offset=0x800+(moved?static_cast<std::int64_t>(row.after)-static_cast<std::int64_t>(row.before):0);
+        const auto offset=0x2000+(moved?static_cast<std::int64_t>(row.after)-static_cast<std::int64_t>(row.before):0);
         Check(offset>=0&&offset+0xd0<=static_cast<std::int64_t>(storage.size()),"recorded body fits its private arena");
         const auto body=reinterpret_cast<std::uintptr_t>(storage.data()+offset);
         slot[1]=body;
@@ -55,7 +56,7 @@ struct Case {
         pd::Pair prior{{c.run,c.encounter,1,c.spawner,c.host,static_cast<std::uint16_t>(c.occurrence)},c.guest,
                        partner.actor,infected.actor,partner.Place(c.partner,false),infected.Place(c.infected,false)};
         pd::Move intro{};
-        intro.name=c.intro;intro.episode=1;intro.serial=2;intro.phase={c.root,c.root,1};intro.witnessedPair=true;
+        intro.name=c.intro;intro.episode=c.episode;intro.serial=c.wire-1;intro.phase={c.root,c.root,c.phase-1};intro.witnessedPair=true;
         intro.hostId=c.host;intro.guestId=c.guest;intro.spawner=c.spawner;intro.ordinal=prior.enemy.occurrence;
         play.scope=scope;play.episode=intro.episode;play.pair=prior;play.last=intro;play.lastSignedPlayback=intro.serial;
         play.startedAt=c.arrival-453;play.accepted={0xb000,c.intro,{},13};
@@ -64,7 +65,7 @@ struct Case {
         leasedPartner=fresh.attackerBody;
         roster.key=fresh.enemy;roster.peerId=fresh.peer;roster.alive=roster.peerAlive=roster.paired=true;
         mapped.actor=fresh.defenderBody;mapped.id=c.host;mapped.generation=fresh.defender.handle.generation;
-        auto finish=intro;finish.name=c.finish;finish.serial=3;finish.phase={c.root,c.intro,2};
+        auto finish=intro;finish.name=c.finish;finish.serial=c.wire;finish.phase={c.root,c.intro,c.phase};
         finish.performers=pd::melee::NativePair{{c.finish,c.playerClip,c.playerActionGeneration,0},
                                                {c.finish,c.enemyClip,c.enemyActionGeneration,1}};
         request.scope=scope;request.unified=true;request.nativePlayerAttack=true;request.receivedAt=c.arrival;
@@ -82,7 +83,7 @@ struct Case {
 
 inline void Replay(const Recording& c,bool hostGrab){
     Case f(c);
-    Check(f.play.pair.attackerBody!=f.fresh.attackerBody&&f.play.pair.defenderBody!=f.fresh.defenderBody&&
+    Check(f.play.pair.attackerBody!=f.fresh.attackerBody&&(f.play.pair.defenderBody!=f.fresh.defenderBody)==(c.infected.before!=c.infected.after)&&
           f.play.pair.attacker==f.fresh.attacker&&f.play.pair.defender==f.fresh.defender,"both registered bodies moved");
     Check(f.Prepare()&&f.lookups==1&&f.play.pair==f.fresh&&f.received.pair==f.fresh&&
           f.pending.trace.receivedPredecessorSerial==2&&f.play.lastSignedPlayback==2&&f.received.move.serial==3&&
@@ -102,13 +103,13 @@ inline void Replay(const Recording& c,bool hostGrab){
         ++calls;f.request.acceptedAt=f.time;return pd::vr::Submission{exact,false};
     },[&]{return f.time;},[](const pd::StageSample&){});
     if(hostGrab){
-        Check(!calls&&result==pd::Result::Occupied&&f.play.lastSignedPlayback==2,"the physical host keeps the real stalker grab");
+        Check(!calls&&result==pd::Result::Occupied&&f.play.lastSignedPlayback==c.wire-1,"the physical host keeps the real stalker grab");
         return;
     }
-    Check(calls==1&&result==pd::Result::FreshPhase&&f.play.lastSignedPlayback==3,"a free pair starts the signed chest stab once");
+    Check(calls==1&&result==pd::Result::FreshPhase&&f.play.lastSignedPlayback==c.wire,"a free pair starts the signed chest stab once");
     Check(!f.Prepare()&&calls==1,"a repeated finish cannot play twice");
-    auto end=f.request.move;end.serial=4;end.ended=true;
-    Check(pd::EndSignedInfected(f.play,Case::scope,end,f.fresh,[]{return false;})&&f.play.terminal.serial==4,
+    auto end=f.request.move;end.serial=c.wire+1;end.ended=true;
+    Check(pd::EndSignedInfected(f.play,Case::scope,end,f.fresh,[]{return false;})&&f.play.terminal.serial==c.wire+1,
           "the original signed end matches the current actor bodies");
 }
 

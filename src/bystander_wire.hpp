@@ -117,12 +117,13 @@ inline bool Decode(Bytes b,const nr_enemy::Link& link,Received& incoming){
             if(!s.clips[0]||f.released)return false;
         }else if(f.playerLayer.phase!=-1.f||f.playerLayer.seconds!=0.f||(b[3]<'7'&&!hostOwned)||s.victim!=1)return false;
     }
+    f.terminalRoles.reset();
     if(b[3]>='7'){
         auto& measured=f.terminalRoles.emplace();
         for(unsigned i=0;i<2;++i){
             measured.phase[i]=number();
             for(unsigned j=0;j<3;++j)measured.world[i].position[j]=number();
-            for(float& q:roles.world[i].rotation)q=number();
+            for(float& q:measured.world[i].rotation)q=number();
         }
         if(!ValidTerminalMeasurement(f))return false;
     }

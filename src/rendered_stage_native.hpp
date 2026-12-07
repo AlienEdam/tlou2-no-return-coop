@@ -515,8 +515,10 @@ inline void PlayerDraw(std::uintptr_t actor,bool physical,Id now){
            graph.scope==watch.scope&&graph.wire==watch.wire)layer=graph.layer;
         reference=ReferencePose(actor,rig);
     }
+    const auto state=tw_player_paired::Classify(mem::game,actor);
+    const auto ordinary=state==tw_player_paired::State::Unverified?Fact::Unknown:state==tw_player_paired::State::Ordinary?Fact::Yes:Fact::No;
     if(frame==RenderFrame()&&Current({actor,h.slot,h.generation},id)&&watch==player_draw::watches[seat].load()&&watch.scope==enemies::scopeVersion)
-        player_draw::journal.Draw({watch,actor,h.slot,h.generation,frame,frame,now,now,seat,visible,layer,reference});
+        player_draw::journal.Draw({watch,actor,h.slot,h.generation,frame,frame,now,now,seat,visible,layer,reference,ordinary});
 }
 inline void AfterSeat(std::uintptr_t actor,bool physical){
     const auto now=GetTickCount64();

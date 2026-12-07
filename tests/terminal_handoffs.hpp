@@ -40,6 +40,20 @@ inline void Death(unsigned slot,unsigned seat,unsigned wound){
     Check(scene.calls[slot]==1,"duplicate guest notice after observed death");
 }
 inline void Run(){
+    wchar_t path[MAX_PATH]{};
+    if(GetEnvironmentVariableW(L"NR_R276_TERMINALS",path,MAX_PATH)){
+        std::ifstream archive{std::filesystem::path(path)};
+        unsigned total{};
+        for(r244_tests::Recording row;archive>>row.run>>row.encounter>>row.spawner>>row.occurrence>>row.host>>row.guest>>
+            row.root>>row.intro>>row.finish>>row.playerClip>>row.enemyClip>>row.playerActionGeneration>>row.enemyActionGeneration>>
+            row.arrival>>row.decisionTick>>row.episode>>row.wire>>row.phase;){
+            for(auto* body:{&row.partner,&row.infected,&row.physical})archive>>body->id>>body->generation>>body->before>>body->after;
+            Check(bool(archive),"complete historical terminal recording");
+            r244_tests::Replay(row,false);r244_tests::Replay(row,true);++total;
+        }
+        Check(total==3,"r272 head and chest stabs and r268 chest stab");
+        std::puts("PASS r276 archived r272 clicker wires 3 and 200 and r268 wire 4 rebind before a single start");
+    }
     Death(2,1,2);Death(7,2,4);Death(8,1,1);
     std::puts("PASS r276 credited death settles one live occurrence once after either victim role releases");
     using namespace standalone;
