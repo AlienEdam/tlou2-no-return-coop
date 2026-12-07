@@ -25,10 +25,12 @@ using DescribeFn=bool(__fastcall*)(Id,Ptr,Ptr,Ptr,Ptr,std::uint8_t,std::uint8_t)
 using ApplyFn=Ptr(__fastcall*)(Ptr,Ptr,Ptr,std::uint8_t,Ptr,std::uint8_t,Ptr);
 using NamedFn=void(__fastcall*)(Id,Ptr,std::uint8_t,Ptr,Ptr,std::uint8_t,Ptr,std::uint8_t);
 using PairFn=Ptr(__fastcall*)(Id,Id);
+using BestFn=Ptr(__fastcall*)(Id,unsigned,Id*);
 inline SelectFn selectOriginal{};
 inline DescribeFn describeOriginal{};
 inline ApplyFn applyOriginal{};
 inline PairFn lookupOriginal{};
+inline BestFn bestOriginal{};
 inline Ptr image{};
 inline std::atomic<Id> candidates{},withoutPeer{},unidentified{},owners{},missingPose{};
 inline std::atomic<Id> captured{},reconciled{},unresolved{},mismatches{},nativeFaults{},suppressed{},seenAppearance{},appearanceEpoch{};
@@ -39,24 +41,26 @@ struct Owner {
     Id trace{};
     Fields input{};
     std::array<Prepared,64> names{};
-    unsigned count{};
+    unsigned count{},appliers{};
     void Remember(Ptr candidate,Id name,Id table=0,std::uint8_t flags=0){
         if(!candidate||!name)return;
         for(unsigned i=0;i<count;++i)if(names[i].asset==candidate&&names[i].name==name&&
             (!table||!names[i].table||names[i].table==table)){if(table)names[i].table=table;else names[i].flags=flags;return;}
         if(count<names.size())names[count++]={candidate,name,table,flags};
     }
-    Prepared Lookup(Ptr candidate,Id sourceTable)const{
-        Prepared found{};
+    Prepared Selection(Ptr asset,Id descriptorTable,const auto& resolve)const{
+        // Some stock registrations omit the descriptor's table. Use the lookup
+        // that returned this asset and verify the same name and table locally.
+        Prepared choice{};
         for(unsigned i=0;i<count;++i){
             auto item=names[i];
-            if(item.asset!=candidate||(sourceTable&&item.table&&item.table!=sourceTable))continue;
-            if(sourceTable)item.table=sourceTable;
-            if(!item.table)continue;
-            if(found.asset&&(found.name!=item.name||found.table!=item.table))return {};
-            found=item;
+            if(item.asset!=asset)continue;
+            if(!item.table)item.table=descriptorTable;
+            if(!item.table||resolve(item.name,item.table)!=asset)continue;
+            if(choice.asset&&(choice.name!=item.name||choice.table!=item.table))return {};
+            choice=item;
         }
-        return found;
+        return choice;
     }
 };
 struct Peer {
@@ -77,6 +81,16 @@ inline Ptr TypedAsset(Id name,Id table){
     if(!lookupOriginal||!name||!table)return 0;
     __try{return lookupOriginal(name,table);}
     __except(NR_FREEZE_FILTER(153,EXCEPTION_EXECUTE_HANDLER)){++nativeFaults;return 0;}
+}
+inline Ptr ModelAsset(Id name,Id table,Ptr actor){
+    const auto typed=TypedAsset(name,table);
+    if(typed||!bestOriginal)return typed;
+    unsigned flags{};Id actualTable{};
+    if(!ident::Read(actor+0x1a38,flags))return 0;
+    __try{
+        const auto model=bestOriginal(name,flags,&actualTable);
+        return actualTable==table?model:0;
+    }__except(NR_FREEZE_FILTER(153,EXCEPTION_EXECUTE_HANDLER)){++nativeFaults;return 0;}
 }
 inline Id AssetJoint(Ptr definition){
     unsigned count{};Id region{};
@@ -158,7 +172,10 @@ inline Ptr SelectFrom(Ptr out,Ptr hit,Ptr actor,Ptr caller){
     gunshot_trace::journal.Note(shot.trace,injury?(shot.input.contact?"injury selector entered":"injury selector without contact pose"):"injury feature unavailable");
     Scope ownerScope(observing,injury||trace?&shot:nullptr);
     enemy_wound_surface::OwnerScope blood(shooter,actor,weapon,false,trace);
-    return selectOriginal(out,hit,actor);
+    const auto selected=selectOriginal(out,hit,actor);
+    const auto saved=GetLastError();
+    if(!shot.appliers)gunshot_trace::journal.Note(trace,"selector returned without a native wound application");
+    SetLastError(saved);return selected;
 }
 inline Ptr __fastcall SelectHook(Ptr out,Ptr hit,Ptr actor){
     return SelectFrom(out,hit,actor,reinterpret_cast<Ptr>(_ReturnAddress()));
@@ -172,6 +189,15 @@ inline Ptr __fastcall LookupHook(Id name,Id table){
     const auto r=lookupOriginal(name,table);
     if(auto* owner=observing.Get();r&&owner)owner->Remember(r,name,table);
     return r;
+}
+inline Ptr __fastcall BestHook(Id name,unsigned flags,Id* table){
+    const auto asset=bestOriginal(name,flags,table);
+    const auto err=GetLastError();
+    if(auto* owner=observing.Get();owner&&asset){
+        Id selectedTable{};
+        if(ident::Read(reinterpret_cast<Ptr>(table),selectedTable))owner->Remember(asset,name,selectedTable);
+    }
+    SetLastError(err);return asset;
 }
 inline void Differences(const Levels& before,const Levels& after,Fields& f){
     for(unsigned i=0;i<Regions;++i){
@@ -195,17 +221,18 @@ inline bool MatchesRecordedRegions(const Levels& before,const Levels& after,cons
     }
     return true;
 }
-inline bool SelectedFields(const Owner& shot,Ptr record,Fields& fields,const auto& resolve){
+inline bool SelectedFields(const Owner& shot,Ptr record,Fields& fields,const auto& resolve,const char** reason=nullptr){
+    const auto fail=[&](const char* why){if(reason)*reason=why;return false;};
     Ptr selected{},binding{};Id table{};Levels plan{};std::array<std::uint8_t,2> flags{};
     fields=shot.input;
     if(!ident::Read(record,selected)||!selected||!ident::Read(record+0x18,table)||
         !ident::Read(record+0x10,binding)||!ident::Read(record+0x20,plan)||
-        !ident::Read(record+0xe0,fields.distance)||!ident::Read(record+0xe4,flags)||flags[0]>1||flags[1]>1)return false;
-    const auto lookup=shot.Lookup(selected,table);
-    if(!lookup.asset||resolve(lookup.name,lookup.table)!=selected)return false;
+        !ident::Read(record+0xe0,fields.distance)||!ident::Read(record+0xe4,flags))return fail("selected wound descriptor unreadable");
+    const auto lookup=shot.Selection(selected,table,resolve);
+    if(!lookup.asset)return fail("selected wound lacks a unique verified resource and table");
     fields.effect=lookup.name;fields.table=lookup.table;fields.joint=AssetJoint(selected);
-    fields.boundJoint=binding!=0;fields.plan=RegionPlan(plan);fields.selectionFlags=static_cast<std::uint8_t>(lookup.flags|(flags[0]<<2)|(flags[1]<<3));
-    return fields.joint!=0;
+    fields.boundJoint=binding!=0;fields.plan=RegionPlan(plan);fields.selectionFlags=static_cast<std::uint8_t>(lookup.flags|((flags[0]!=0)<<2)|((flags[1]!=0)<<3));
+    return fields.joint!=0||fail("selected wound joint unreadable");
 }
 inline bool Observed(Fields& fields,const Levels& before,const Levels& after,std::uint8_t severity,bool secondary){
     fields.severity=severity;fields.secondary=secondary;Differences(before,after,fields);
@@ -243,18 +270,21 @@ inline Ptr __fastcall ApplyHook(Ptr out,Ptr record,Ptr actor,std::uint8_t mode,P
     }
     Fields fields{};
     Levels before{};
-    const bool prepared=SelectedFields(*shot,record,fields,TypedAsset)&&ident::Read(actor+0x1a40,before);
+    ++shot->appliers;
+    const char* failure="initial wound regions unreadable";
+    const bool prepared=SelectedFields(*shot,record,fields,[&](Id name,Id table){return ModelAsset(name,table,actor);},&failure)&&
+        ident::Read(actor+0x1a40,before);
     const auto ret=applyOriginal(out,record,actor,mode,hit,secondary,emitted);
     const auto saved=GetLastError();
     Levels after{};
     std::uint8_t severity{};
     if(prepared&&out&&ret==out&&ident::Read(out+0x18,severity)&&ident::Read(actor+0x1a40,after)){
         if(Observed(fields,before,after,severity,secondary!=0)){
-            const Id serial=enemy_wounds::Capture(shot->shooter,actor,fields,GetTickCount64());
-            gunshot_trace::journal.Output(shot->trace,"native injury applied",fields.effect,serial,fields);
-            if(serial)++captured;
+            const auto delivery=enemy_wounds::Capture(shot->shooter,actor,fields,GetTickCount64(),shot->trace);
+            gunshot_trace::journal.Output(shot->trace,"native injury applied",fields.effect,delivery.serial,fields);
+            if(delivery.serial)++captured;else gunshot_trace::journal.Note(shot->trace,delivery.reason,fields.effect);
         }else gunshot_trace::journal.Note(shot->trace,"injury result unchanged or unsupported",fields.effect);
-    }else{++unresolved;gunshot_trace::journal.Note(shot->trace,prepared?"injury result unreadable":"injury description unresolved");}
+    }else{++unresolved;gunshot_trace::journal.Note(shot->trace,prepared?"injury result unreadable":failure);}
     SetLastError(saved);return ret;
 }
 struct alignas(16) Attack {std::array<std::byte,0xc00> data{};};
@@ -287,46 +317,54 @@ inline bool InvokeNamed(Ptr victim,const Fields& f){
     }__except(NR_FREEZE_FILTER(153,EXCEPTION_EXECUTE_HANDLER)){++nativeFaults;return false;}
 }
 #include "enemy_wound_native_descriptor.inl"
-inline Decision Present(Ptr victim,const Fields& f,Id now){
-    if(!image||!victim||!Valid(f)||!player_shot_surface::Firearm(f.weapon)||receiving.Get())return Decision::Refused;
+inline enemy_wounds::Verdict Present(Ptr victim,const Fields& f,Id now){
+    if(!image||!victim||!Valid(f)||!player_shot_surface::Firearm(f.weapon))return {Decision::Refused,"unsupported observer wound"};
+    if(receiving.Get())return {Decision::Pending,"observer wound renderer already active"};
     const auto body=ident::BodyOf(victim);
     Ptr model{};Levels before{};
-    if(!body)return Decision::Refused;
-    if(!ident::Read(victim+0x180,model)||!model||!ident::Read(victim+0x1a40,before))return Decision::Pending;
-    const Ptr asset=TypedAsset(f.effect,f.table);
-    if(!asset)return Decision::Pending;
-    if(AssetJoint(asset)!=f.joint)return Decision::Refused;
+    if(!body)return {Decision::Pending,"wound body unavailable"};
+    if(!ident::Read(victim+0x180,model)||!model||!ident::Read(victim+0x1a40,before))return {Decision::Pending,"wound model or regions unavailable"};
+    const Ptr asset=ModelAsset(f.effect,f.table,victim);
+    if(!asset)return {Decision::Pending,"named wound resource unavailable"};
+    if(AssetJoint(asset)!=f.joint)return {Decision::Refused,"local wound joint differs"};
     const auto eligible=LocalModel(victim,asset,f);
-    if(eligible!=Decision::Presented)return eligible;
+    if(eligible!=Decision::Presented)return {eligible,"local model lacks the selected wound table"};
     if(lastAppearance.Covers(body,model,asset,appearanceEpoch.load(),now,f,before)){++seenAppearance;return Decision::Presented;}
     alignas(16) Descriptor chosen{};
     const auto prepared=MakeDescriptor(victim,asset,f,chosen);
-    if(prepared!=Decision::Presented)return prepared;
+    if(prepared!=Decision::Presented)return {prepared,"local wound descriptor or joint does not match"};
     Levels plan{};
-    if(!ident::Read(reinterpret_cast<Ptr>(chosen.program.data()),plan)||!FitsPlan(before,plan,f))return Decision::Refused;
+    if(!ident::Read(reinterpret_cast<Ptr>(chosen.program.data()),plan)||!FitsPlan(before,plan,f))return {Decision::Refused,"observer wound region prestate differs"};
     Attack attack{};
     const bool contact=f.contact&&LocalAttack(attack,victim,f);
-    if(f.contact&&!contact)return Decision::Pending;
+    if(f.contact&&!contact)return {Decision::Pending,"observer wound contact frame unavailable"};
     Ptr component{},currentModel{};int hp{};
     const bool living=ident::Read(victim+0x610,component)&&component&&ident::Read(component+0x40,hp)&&hp>0;
-    if(!ident::Read(victim+0x180,currentModel)||currentModel!=model||ident::BodyOf(victim)!=body)return Decision::Refused;
+    if(!ident::Read(victim+0x180,currentModel)||currentModel!=model||ident::BodyOf(victim)!=body)return {Decision::Pending,"wound body or model moved"};
     Peer replay{victim,asset,contact?reinterpret_cast<Ptr>(attack.data.data()):0,&f};
     Scope scope(receiving,&replay);enemy_wound_surface::PeerScope blood(victim);
-    if(living&&!InvokeNamed(victim,f)){++mismatches;return Decision::Refused;}
-    if(!replay.entered){++appearanceEpoch;if(!FromCorpse(replay,chosen)){++mismatches;return Decision::Refused;}}
-    if(!replay.matched||!replay.applied){++mismatches;return Decision::Refused;}
+    if(living&&!InvokeNamed(victim,f)){++mismatches;return {Decision::Refused,"named wound renderer faulted"};}
+    if(!replay.matched){
+        if(ident::BodyOf(victim)!=body||!ident::Read(victim+0x180,currentModel)||currentModel!=model)
+            return {Decision::Refused,"body changed before selected wound submission"};
+        ++appearanceEpoch;
+        if(!FromCorpse(replay,chosen)){++mismatches;return {Decision::Refused,"selected wound renderer faulted"};}
+    }
+    if(!replay.matched||!replay.applied){++mismatches;return {Decision::Refused,
+        replay.matched?"wound renderer result differs from owner":"observer wound descriptor rejected"};}
     Levels after{};
     if(f.changedRegions&&replay.finalEpoch==appearanceEpoch.load()&&ident::Read(victim+0x1a40,after))
         lastAppearance={body,model,asset,replay.finalEpoch,now,f,after};
     ++reconciled;return Decision::Presented;
 }
 inline bool Install(Ptr base){
-    if(image)return image==base&&selectOriginal&&describeOriginal&&applyOriginal&&lookupOriginal;
+    if(image)return image==base&&selectOriginal&&describeOriginal&&applyOriginal&&lookupOriginal&&bestOriginal;
     if(!Verify(base))return false;
     struct Hook{Ptr rva;void* replacement;void** original;};
     const std::array hooks{
         Hook{Select,reinterpret_cast<void*>(SelectHook),reinterpret_cast<void**>(&selectOriginal)},
         Hook{Describe,reinterpret_cast<void*>(DescribeHook),reinterpret_cast<void**>(&describeOriginal)},
+        Hook{0x13b9570,reinterpret_cast<void*>(BestHook),reinterpret_cast<void**>(&bestOriginal)},
         Hook{PairLookup,reinterpret_cast<void*>(LookupHook),reinterpret_cast<void**>(&lookupOriginal)},
         Hook{Apply,reinterpret_cast<void*>(ApplyHook),reinterpret_cast<void**>(&applyOriginal)}};
     for(unsigned i=0;i<hooks.size();++i){

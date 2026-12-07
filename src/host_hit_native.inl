@@ -1,6 +1,13 @@
 // Included in standalone::guest_combat. All world calls run on the script thread.
 inline hits::HostResolver hostResolver;
 inline hits::RelocatedShots relocatedShots;
+inline void RetainMeasuredGunBody(const hits::Event& event,const nr_enemy::View& row,std::uintptr_t address){
+    if((event.cause!=hits::Cause::MeasuredBullet&&!hits::HasMeasuredImpact(event))||!enemy_wounds::Epoch())return;
+    const auto epoch=enemies::scopeVersion.load();
+    const auto link=enemies::CurrentLink();
+    if(link.Fresh(GetTickCount64())&&enemies::book.TrialView(event.target.spawner,event.target.occurrence).key==row.key)
+        enemy_wounds::BindMeasuredObserver(enemy_wounds::pins,event,row,link,address,epoch);
+}
 inline bool LookupHitBody(void* context,std::uint64_t id,Actor& actor,std::uintptr_t& address){
     const auto fresh=nr_enemy::Adapter(enemies::base,context).IdentityBinding(id);
     address=fresh.actor;actor=Identify(address);
@@ -174,6 +181,7 @@ struct NativeHost {
                 relocatedShots.Remember(e,p,row,stamp);
             return {pendingImpact?H::TerminalUnconfirmed:H::Refused,{},0,0,0,0,{},"original actor or health binding changed"};
         }
+        RetainMeasuredGunBody(e,row,address);
         watch.component.store(component,std::memory_order_release);
         if(hp==0){
             if((e.cause==hits::Cause::Bullet||e.cause==hits::Cause::WeaponMelee)&&p.issued)

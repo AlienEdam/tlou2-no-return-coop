@@ -6,49 +6,76 @@
 
 namespace standalone::enemy_wounds {
 namespace mem=native_join::native;
-inline Decision CheckNative(const Body& saved){
-    if(!saved)return Decision::Pending;
-    Id id{};std::uint32_t generation{};std::uint8_t flags{};
-    if(!mem::Read(saved.actor+0xc0,id)||!mem::Read(saved.actor+0x94,generation)||!mem::Read(saved.actor+0x0c,flags))return Decision::Pending;
-    if(id!=saved.key.id||generation!=saved.generation||(flags&1))return Decision::Refused;
-    const auto who=guest_combat::Identify(saved.actor);
-    if(!who.id)return Decision::Pending;
-    return who.id==saved.key.id&&who.handle.generation==saved.generation&&who.handle!=mem::Seat(0)&&who.handle!=mem::Seat(1)?
-        Decision::Presented:Decision::Refused;
+namespace identity=r15_audio::identity;
+inline Verdict CurrentBody(Pins& registry,const nr_enemy::View& row,Id epoch,Body& body,const auto& find){
+    body=registry.Lookup(row.key,epoch);
+    if(body.refused)return {Decision::Refused,"occurrence handle or generation changed"};
+    if(!body.handle){
+        // A physical fight can leave the animation source list. Resolve the live roster
+        // occurrence on the script thread. A corpse must already have a recorded identity.
+        if(!row.alive&&!body)return {Decision::Pending,"no original corpse binding"};
+        const auto fresh=find(row.key.id);
+        if(!fresh)return {Decision::Pending,"local occurrence body unavailable"};
+        const auto live=identity::BodyOf(fresh.actor);
+        if(!live)return {Decision::Pending,"local actor identity unreadable"};
+        if(live.id!=row.key.id||live.generation!=fresh.generation)return {Decision::Refused,"resolved actor identity differs"};
+        body=registry.Bind(row.key,live,epoch);
+        if(body.refused)return {Decision::Refused,"resolved generation or handle recycled"};
+    }
+    if(!body.handle)return {Decision::Pending,"canonical enemy handle unavailable"};
+    const identity::Body original{body.handle,row.key.id,body.generation};
+    body.actor=identity::Resolve(original);
+    if(!body.actor){
+        std::uintptr_t occupant{};
+        if(identity::Read(body.handle+8,occupant)&&occupant){
+            const auto current=identity::BodyOf(occupant);
+            if(current&&current!=original)return {Decision::Refused,"enemy handle now belongs to another generation"};
+        }
+        return {Decision::Pending,"original enemy body unavailable"};
+    }
+    return Decision::Presented;
 }
-inline Id RouteCapture(std::uintptr_t shooter,std::uintptr_t victim,const Outcome& outcome,Id now){
+inline CaptureResult RouteCapture(std::uintptr_t shooter,std::uintptr_t victim,const Outcome& outcome,Id now,Id trace){
     const auto epoch=enemies::scopeVersion.load();
     const auto link=enemies::CurrentLink();
-    if(!enemies::worldActive||!native_join::shared.actorAllowed||!link.Fresh(now)||mem::Player(0)!=shooter)return 0;
-    const auto actor=guest_combat::Identify(victim);
-    if(!actor.id||actor.handle==mem::Seat(0)||actor.handle==mem::Seat(1))return 0;
-    const auto row=enemies::FindLocal(actor.id);const auto target=Target(row,link.host);
-    if(!target||CheckRow(row,link,target)!=Decision::Presented)return 0;
-    const auto saved=pins.Lookup(row.key,epoch);
-    if(saved.key?(saved.refused||saved.actor!=victim||saved.generation!=actor.handle.generation):
-       (!row.alive||enemies::SourceKey(link.host,victim,actor.id,actor.handle.generation,now)!=row.key))return 0;
-    if(!actor.Matches(victim)||epoch!=enemies::scopeVersion.load()||mem::Player(0)!=shooter)return 0;
-    return channel.Queue(Scope(link),target,outcome,now,actor.handle.generation);
+    if(!enemies::worldActive||!native_join::shared.actorAllowed||!link.Fresh(now))return {0,"combat room unavailable"};
+    if(mem::Player(0)!=shooter)return {0,"shooter is not the physical player"};
+    const auto actor=identity::BodyOf(victim);
+    if(!actor||victim==mem::Player(1))return {0,"victim is unavailable or a player"};
+    const auto row=enemies::FindLocal(actor.id);
+    const auto target=Target(row,link.host);
+    const auto check=BindContact(pins,row,link,actor,epoch);
+    if(check!=Decision::Presented){
+        if(check==Decision::Refused||!trace)return {0,check.reason};
+        return gunshot_trace::journal.AwaitMeasured(trace,Scope(link),identity::BodyOf(shooter),actor,outcome,now);
+    }
+    if(identity::Resolve(actor)!=victim)return {0,"capture body changed"};
+    if(enemies::book.TrialView(row.key.spawner,row.key.occurrence).key!=row.key||
+       epoch!=enemies::scopeVersion.load()||mem::Player(0)!=shooter)return {0,"capture room or shooter changed"};
+    return channel.QueueEffect(Scope(link),target,outcome,now,actor.generation);
 }
 inline void EnableCapture(unsigned mask=3){routeCapture.store(RouteCapture,std::memory_order_release);channel.SetLocalFeatures(mask);}
 template<class Show> void Present(void* context,Id now,Show&& show){
     if(!context||!enemies::worldActive||!native_join::shared.actorAllowed)return;
-    channel.Drain(now,[&](const Header& h,const Outcome& fields,Id epoch,std::uint32_t& generation){
+    channel.Drain(now,[&](const Header& h,const Outcome& fields,Id epoch,std::uint32_t& generation)->Verdict{
         const auto link=enemies::CurrentLink();
-        if(!link.Fresh(now)||epoch!=enemies::scopeVersion.load()||Scope(link)!=h.scope)return Decision::Pending;
+        if(!link.Fresh(now)||epoch!=enemies::scopeVersion.load()||Scope(link)!=h.scope)return {Decision::Pending,"observer room unavailable"};
         const auto row=enemies::book.TrialView(h.target.spawner,h.target.occurrence);
         const auto verdict=CheckRow(row,link,h.target);
         if(verdict!=Decision::Presented)return verdict;
-        const auto body=pins.Lookup(row.key,epoch);
+        Body body;
+        const auto bound=CurrentBody(pins,row,epoch,body,[&](Id id){return nr_enemy::Adapter(enemies::base,context).IdentityBinding(id);});
         generation=body.generation;
-        if(body.refused)return Decision::Refused;
-        if(!body)return Decision::Pending;
-        const auto native=CheckNative(body);if(native!=Decision::Presented)return native;
-        if(!channel.Current(h,epoch,GetTickCount64())||epoch!=enemies::scopeVersion.load())return Decision::Pending;
+        if(bound!=Decision::Presented)return bound;
+        if(!channel.Current(h,epoch,GetTickCount64())||epoch!=enemies::scopeVersion.load())return {Decision::Pending,"observer room changed"};
         const auto final=enemies::book.TrialView(h.target.spawner,h.target.occurrence);
-        if(final.key!=row.key||CheckRow(final,link,h.target)!=Decision::Presented)return Decision::Refused;
-        const auto recheck=CheckNative(body);if(recheck!=Decision::Presented)return recheck;
-        const Presenting replay;return show(body.actor,fields);
+        if(final.key!=row.key)return {Decision::Refused,"observer roster key changed"};
+        const auto ready=CheckRow(final,link,h.target);
+        if(ready!=Decision::Presented)return ready;
+        const auto actor=identity::Resolve({body.handle,row.key.id,body.generation});
+        if(!actor)return {Decision::Pending,"observer body moved during presentation"};
+        if(actor==mem::Player(0)||actor==mem::Player(1))return {Decision::Refused,"wound target resolved to a player"};
+        const Presenting replay;return show(actor,fields);
     });
 }
 }

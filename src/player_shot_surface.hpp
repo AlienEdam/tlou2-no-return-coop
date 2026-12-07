@@ -41,7 +41,8 @@ inline constexpr std::array Pins{
     Pin{"actual decal frame parent check",0x133e2e0,0x18,0x3fc3c1effe818ff1ULL}
 };
 inline bool Verify(Ptr base){
-    return pin_match::Matches(base,retail::gunshot::Material)&&
+    return pin_match::Matches(base,retail::gunshot::Material)&&pin_match::Matches(base,retail::gunshot::ProjectileSurface)&&
+        pin_match::Matches(base,retail::gunshot::CollisionSurface)&&
         std::all_of(Pins.begin(),Pins.end(),[base](const Pin& p){return tw_player_inputs::detail::Matches(base,p);});
 }
 using CoreFn=void(__fastcall*)(Ptr,const Quad*,const Quad*,const Id*,Id,Ptr);
@@ -52,6 +53,13 @@ inline PrepareFn prepare{};
 inline ResolveFn resolve{};
 inline Ptr image{};
 inline std::atomic<Id> ownerRays{},ownerQueries{},matched{},passiveCalls{},faults{},overflow{};
+enum class Loss:unsigned {Material,Descriptor,Owner,Query,Geometry,Capability,Outputs,Room,Submit,Count};
+inline constexpr std::array<const char*,static_cast<unsigned>(Loss::Count)> lossNames{
+    "missingMaterial","nonstationaryOrUnreadableHit","physicalOwnerUnavailable","unmatchedQuery",
+    "invalidSurfaceGeometry","extendedGeometryUnavailable","noRepresentableStockOutput","roomChanged","observerSubmissionRefused"};
+inline std::array<std::atomic<Id>,lossNames.size()> losses{};
+inline std::array<std::atomic<Id>,3> resolveCalls{};
+inline bool Miss(Loss why){++losses[static_cast<unsigned>(why)];return false;}
 struct NativeHandle {Ptr entry{};unsigned generation{},padding{};};
 struct alignas(16) NativeHit {
     NativeHandle shooter{},victim{},target{};
@@ -174,20 +182,36 @@ inline shot::Event Event(const NativeHit& hit,const SurfaceCall& args){
     return e;
 }
 inline bool Capture(Ptr params,Id material,bool noMesh,Id mesh,const Quad* point,const Quad* normal,bool option,
-                    const Quad* face,const float* uv,const Quad* tangent,Id now,Source& delivered,shot::Event& event){
-    if(tangent||!material||!shot::channel.Enabled())return false;
+                    const Quad* face,const float* uv,const Quad* tangent,Id now,Source& delivered,shot::Event& event,Ptr caller=QueryReturn){
+    const bool direct=caller==retail::gunshot::ProjectileSurfaceReturn||caller==retail::gunshot::CollisionSurfaceReturn;
+    if(!direct&&caller!=QueryReturn)return false;
+    ++resolveCalls[caller==QueryReturn?0u:caller==retail::gunshot::ProjectileSurfaceReturn?1u:2u];
+    if(!shot::channel.Enabled())return false;
+    if(!material)return Miss(Loss::Material);
     NativeHit h{};SurfaceCall args{};
     std::array<std::byte,0xc5> meaningful{};
-    if(!id::Read(params,meaningful))return false;
+    if(!id::Read(params,meaningful))return Miss(Loss::Descriptor);
     std::memcpy(&h,meaningful.data(),meaningful.size());
-    if(!Static(h.shooter,h.victim,h.target,h.parent,h.suppress)||h.effectClass<0||h.effectClass>63)return false;
-    auto q=LocalSource(params,h.weapon,now);if(!q)return false;
+    if(!Static(h.shooter,h.victim,h.target,h.parent,h.suppress)||h.effectClass<0||h.effectClass>63)return Miss(Loss::Descriptor);
+    auto q=LocalSource(params,h.weapon,now);if(!q)return Miss(Loss::Owner);
     q.point=h.point;q.travel=h.travel;q.effectClass=h.effectClass;
-    if(!pending.Take(q,now,delivered))return false;
     args.material=material;args.noMesh=noMesh;args.mesh=mesh;args.option=option;
     if(!id::Read(reinterpret_cast<Ptr>(point),args.point)||!id::Read(reinterpret_cast<Ptr>(normal),args.normal)||
-       !id::Read(reinterpret_cast<Ptr>(face),args.face)||!id::Read(reinterpret_cast<Ptr>(uv),args.uv))return false;
-    event=Event(h,args);return Geometry(event);
+       !id::Read(reinterpret_cast<Ptr>(face),args.face)||!id::Read(reinterpret_cast<Ptr>(uv),args.uv))return Miss(Loss::Geometry);
+    event=Event(h,args);
+    if(tangent||args.face[1]!=args.face[3]){
+        if(!direct||!enemy_wounds::channel.SurfaceGeometry(enemy_wounds::Scope(q.ctx.link),now))return Miss(Loss::Capability);
+        event.origin|=DirectFace;
+        if(tangent){
+            if(!id::Read(reinterpret_cast<Ptr>(tangent),event.surfaceRotation))return Miss(Loss::Geometry);
+            event.origin|=Tangent;
+        }
+    }
+    if(!Geometry(event))return Miss(Loss::Geometry);
+    if(!direct)return pending.Take(q,now,delivered)||Miss(Loss::Query);
+    // Both direct retail producers have already selected the material. They do
+    // not call Prepare, and build this input from the physical projectile.
+    delivered=q;return true;
 }
 inline void ObserveSound(Ptr caller,const void* process){effects::ObserveSound(caller,process);}
 inline void ScopedResolve(effects::Observation* observation,Ptr params,Id material,bool noMesh,Id mesh,const Quad* point,
@@ -205,14 +229,19 @@ inline enemy_wound_surface::Source Flesh(Ptr params,Id material,bool noMesh,Id n
         gunshot_trace::journal.Note(trace,reason,material);
         return enemy_wound_surface::Source{};
     };
-    if(!enemy_wound_surface::Ready()||!shot::channel.Enabled())return reject("material capture unavailable");
+    if(!enemy_wound_surface::Ready())return reject("material capture unavailable");
     const auto owner=enemy_wound_actor::ResolveHandle(params);
     NativeHandle direct{};
     if(!id::Read(params+0x10,direct))return reject("material victim field unreadable");
     const auto hit=enemy_wound_actor::ResolveHandle(params+(direct.entry||direct.generation?0x10:0x20));
     if(!owner)return reject("material shooter unresolved");
     if(!hit||owner==hit)return reject("material victim unresolved or self");
-    const auto pair=shot::channel.Bodies(now);
+    auto pair=shot::channel.Bodies(now);
+    if(!pair&&image&&enemy_wounds::PeerCapable(enemy_wounds::Feature::Blood,now)){
+        // Body-presence updates for player shot presentation can lapse while the
+        // wound channel still has this encounter and its two authenticated seats.
+        pair={enemy_wound_actor::ResolveHandle(image+0x41227b0),enemy_wound_actor::ResolveHandle(image+0x41227c0)};
+    }
     if(!pair||hit==pair.local||hit==pair.remote||(owner!=pair.local&&owner!=pair.remote))return reject("material seat or victim mismatch");
     Id weapon{};int style{};std::uint8_t suppressed{};
     if(!id::Read(params+0xb0,weapon)||!Firearm(weapon))return reject("material firearm descriptor rejected");
@@ -225,8 +254,8 @@ inline enemy_wound_surface::Source Flesh(Ptr params,Id material,bool noMesh,Id n
         const auto ray=id::Read(params+0x90,d)?gunshot_trace::XYZ(std::optional{d}):gunshot_trace::Geometry{};
         if(!gunshot_trace::journal.SameImpact(trace,point,ray)){
             const auto ctx=shot::channel.Current(now);
-            trace=gunshot_trace::journal.Begin({enemy_wounds::Scope(ctx.link),{},owner,hit,weapon,now,point,ray,
-                UINT32_MAX,ctx.link.host,gunshot_trace::Source::Material});
+            trace=ctx.link.Fresh(now)?gunshot_trace::journal.Begin({enemy_wounds::Scope(ctx.link),{},owner,hit,weapon,now,point,ray,
+                UINT32_MAX,ctx.link.host,gunshot_trace::Source::Material}):0;
         }
     }
     if(!material)return reject("material resource missing");
@@ -239,8 +268,8 @@ inline void __fastcall ResolvedHook(Ptr params,Id material,bool noMesh,Id mesh,c
                                     const Quad* face,const float* uv,const Quad* tangent){
     const auto saved=GetLastError();
     Source q;shot::Event event;
-    const bool captured=reinterpret_cast<Ptr>(_ReturnAddress())==image+QueryReturn&&
-        Capture(params,material,noMesh,mesh,point,normal,option,face,uv,tangent,GetTickCount64(),q,event);
+    const auto caller=reinterpret_cast<Ptr>(_ReturnAddress())-image;
+    const bool captured=Capture(params,material,noMesh,mesh,point,normal,option,face,uv,tangent,GetTickCount64(),q,event,caller);
     effects::Observation observed{};observed.mesh=mesh;observed.originalFace=&event.surface.face;
     const auto flesh=Flesh(params,material,noMesh,GetTickCount64());
     SetLastError(saved);ScopedResolve(captured?&observed:nullptr,params,material,noMesh,mesh,point,normal,option,face,uv,tangent,
@@ -253,7 +282,9 @@ inline void __fastcall ResolvedHook(Ptr params,Id material,bool noMesh,Id mesh,c
         if(!observed.invalid&&((observed.outputs&~Decal)||observed.selected)){
             event.surface.tableHash=observed.tableHash;event.surface.selected=observed.selected;
         }
-        if(ValidFields(event)&&Current(q,now)&&LocalObservationAge(now,q.at)<=shot::Life&&shot::channel.Publish(q.ctx,event,now))++matched;
+        if(!ValidFields(event))Miss(Loss::Outputs);
+        else if(!Current(q,now)||LocalObservationAge(now,q.at)>shot::Life||!shot::channel.Publish(q.ctx,event,now))Miss(Loss::Room);
+        else ++matched;
     }
     SetLastError(after);
 }
@@ -264,7 +295,7 @@ inline bool MaterialLoaded(Id material){
 }
 struct alignas(16) Replay {
     NativeHit hit{};
-    Quad point{},normal{},face{};
+    Quad point{},normal{},face{},tangent{};
     alignas(16) std::array<float,4> uv{};
 };
 inline Replay Rebuild(const shot::Event& e,id::Body peer){
@@ -273,13 +304,13 @@ inline Replay Rebuild(const shot::Event& e,id::Body peer){
     r.hit.basis=e.rotation;r.hit.travel=WithLane(e.surface.travel,e.surface.lanes[3]);
     r.hit.point=WithLane(e.destination,e.surface.lanes[2]);r.hit.weapon=e.joint;r.hit.effectClass=e.style;
     r.point=WithLane(e.start,e.surface.lanes[0]);r.normal=WithLane(e.direction,e.surface.lanes[1]);r.face=e.surface.face;
-    std::copy(e.surface.uv.begin(),e.surface.uv.end(),r.uv.begin());return r;
+    r.tangent=e.surfaceRotation;std::copy(e.surface.uv.begin(),e.surface.uv.end(),r.uv.begin());return r;
 }
 inline bool Issue(const shot::Event& e,Replay& r){
     effects::Observation observed{};observed.expected=&e.surface;observed.mesh=e.objectId;observed.originalFace=&e.surface.face;
     __try{
         ScopedResolve(&observed,reinterpret_cast<Ptr>(&r.hit),e.cue,(e.origin&1u)!=0,e.objectId,
-                      &r.point,&r.normal,(e.origin&2u)!=0,&r.face,r.uv.data(),nullptr);
+                      &r.point,&r.normal,(e.origin&2u)!=0,&r.face,r.uv.data(),(e.origin&Tangent)?&r.tangent:nullptr);
         return effects::Commit(observed);
     }__except(NR_FREEZE_FILTER(129, EXCEPTION_EXECUTE_HANDLER)){return false;}
 }
@@ -294,6 +325,7 @@ template<class Loaded,class CurrentPair,class Submit> inline Result Apply(const 
 inline Result Present(const shot::Event& e,const shot::BodyPair& bodies,Id now){
     if(!image||!resolve)return Result::Dropped;
     const auto expected=shot::channel.Current(now);
+    if((e.origin&DirectFace)&&!enemy_wounds::channel.SurfaceGeometry(enemy_wounds::Scope(expected.link),now))return Result::Pending;
     const auto current=[&]{
         const auto tick=GetTickCount64();const auto live=shot::channel.Current(tick);
         return expected.Fresh(tick)&&expected.Same(live)&&expected.binding==live.binding&&
@@ -301,7 +333,7 @@ inline Result Present(const shot::Event& e,const shot::BodyPair& bodies,Id now){
     };
     const auto saved=GetLastError();
     const auto result=Apply(e,bodies,MaterialLoaded,current,[&](Replay& replay){
-        const bool returned=Issue(e,replay);if(returned)++passiveCalls;else ++faults;return returned;
+        const bool returned=Issue(e,replay);if(returned)++passiveCalls;else{++faults;Miss(Loss::Submit);}return returned;
     });
     SetLastError(saved);return result;
 }
@@ -323,12 +355,19 @@ inline bool Install(Ptr base){
         return false;
     }
     effects::image=base;image=base;
+    enemy_wounds::channel.EnableSurfaceGeometry();
     enemy_wound_surface::Install(base,effects::decal);
     return true;
 }
 inline std::string Status(){
     const auto n=[](const auto& v){return std::to_string(v.load(std::memory_order_relaxed));};
-    return "{\"ownerPellets\":"+n(ownerRays)+",\"staticQueries\":"+n(ownerQueries)+",\"resolvedSurfaceSent\":"+n(matched)+
+    std::string reasons="{";
+    for(unsigned i=0;i<lossNames.size();++i){
+        if(i)reasons+=",";
+        reasons+="\""+std::string(lossNames[i])+"\":"+n(losses[i]);
+    }
+    return "{\"resolveQueryCalls\":"+n(resolveCalls[0])+",\"resolveProjectileCalls\":"+n(resolveCalls[1])+
+        ",\"resolveCollisionCalls\":"+n(resolveCalls[2])+",\"refusals\":"+reasons+"},\"ownerPellets\":"+n(ownerRays)+",\"staticQueries\":"+n(ownerQueries)+",\"resolvedSurfaceSent\":"+n(matched)+
            ",\"passiveCommandsReturned\":"+n(passiveCalls)+",\"nativeFaults\":"+n(faults)+",\"queryTableFull\":"+n(overflow)+"}";
 }
 } // namespace standalone::player_shot_surface

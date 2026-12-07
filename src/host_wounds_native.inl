@@ -42,6 +42,7 @@ template<class World> struct GuestWoundTarget {
         const hits::Stamp stamp{row.key.book,actor.handle.generation,actor.handle.slot,component};
         if(practice::Exact(actor.id,component))return {S::Stale};
         if(prior&&stamp!=prior)return terminalReceipt?retired:host_wounds::Reading{S::Stale};
+        RetainMeasuredGunBody(e,row,bound.actor);
         return {S::Alive,stamp,hp,row.peerKilled};
     }
     bool Lower(const hits::Event& e,const host_wounds::Reading& measured)const{

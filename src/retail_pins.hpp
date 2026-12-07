@@ -10,6 +10,11 @@ inline constexpr pin_match::Pin ArgumentsAndCall{
 inline bool Verify(std::uintptr_t base){return pin_match::Matches(base,ArgumentsAndCall);}
 }
 namespace gunshot {
+inline constexpr std::uintptr_t ProjectileSurfaceReturn=0x11a7a78,CollisionSurfaceReturn=0x11a7ccc;
+inline constexpr pin_match::Pin ProjectileSurface{
+    "direct projectile material and shooter attribution",0x11a7870,0x208,0x864f9f32354158d7ULL};
+inline constexpr pin_match::Pin CollisionSurface{
+    "direct collision material and optional projection tangent",0x11a7ab0,0x21c,0x75fd74d0c6605cb8ULL};
 inline constexpr std::uintptr_t NpcWoundReturn=0x497e80, MaterialReturn=0x11a8391;
 inline constexpr pin_match::Pin NpcWound{
     "NPC firearm injury selection and stock result",0x497e60,0x46,0xbdf388422c56a47cULL};

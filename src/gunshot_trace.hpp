@@ -2,7 +2,7 @@
 #pragma once
 #include "audio_identity.hpp"
 #include "enemy_wound_fiber.hpp"
-#include "enemy_wound_protocol.hpp"
+#include "enemy_wound_wire.hpp"
 #include <algorithm>
 #include <array>
 #include <mutex>
@@ -73,6 +73,26 @@ class Journal {
     mutable std::mutex mutex_;
     std::array<Row,96> contacts_{};
     std::array<Observation,512> events_{};
+    struct WaitingEffect {Id token,at;enemy_wounds::Outcome fields;};
+    std::vector<WaitingEffect> waiting_;
+    void FinishWaiting(Id token,Id now,bool evict=false){
+        std::erase_if(waiting_,[&](const WaitingEffect& effect){
+            auto& row=contacts_[(effect.token-1)%contacts_.size()];
+            if(row.token!=effect.token)return true;
+            const char* reason=nullptr;Id serial{};
+            if(now>=effect.at&&now-effect.at>=enemy_wounds::LifetimeMs)reason="owner output expired before measured hit";
+            else if(effect.token!=token)return false;
+            else if(evict)reason="contact retired before target was measured";
+            else{
+                const auto result=enemy_wounds::channel.QueueEffect(row.contact.scope,row.contact.target,effect.fields,now,
+                    row.contact.victim.generation,effect.at);
+                serial=result.serial;reason=result.reason;
+            }
+            events_[observations_++%events_.size()]={effect.token,now,0,serial,
+                serial?"owner output queued at measured hit":reason,effect.fields};
+            return true;
+        });
+    }
     Id count_{},observations_{};
     std::atomic<bool> pending_{};
 public:
@@ -80,7 +100,9 @@ public:
         if(!c.scope||!c.shooter||!c.victim||c.shooter==c.victim||!c.weapon)return 0;
         std::lock_guard lock(mutex_);
         const auto token=++count_;
-        contacts_[(token-1)%contacts_.size()]={c,token};
+        auto& slot=contacts_[(token-1)%contacts_.size()];
+        if(!waiting_.empty())FinishWaiting(slot.token,c.at,true);
+        slot={c,token};
         return token;
     }
     void Hit(Id token,const hits::Scope& scope,const hits::Target& target,Id serial,hits::HealthChange hp){
@@ -90,6 +112,20 @@ public:
         if(row.token!=token||row.contact.scope!=scope||row.contact.victim.id!=(row.contact.host?target.hostId:target.guestId)||
            (row.contact.target&&row.contact.target!=target)||(row.hitSerial&&row.hitSerial!=serial))return;
         row.contact.target=target;row.hitSerial=serial;row.hp=hp;
+        if(hp.Valid()&&!waiting_.empty())FinishWaiting(token,GetTickCount64());
+    }
+    enemy_wounds::CaptureResult AwaitMeasured(Id token,const hits::Scope& scope,Body shooter,Body victim,
+                                              const enemy_wounds::Outcome& fields,Id now){
+        if(!token||!shooter||!victim)return {0,"no physical damage contact for unbound effect"};
+        std::lock_guard lock(mutex_);
+        const auto& row=contacts_[(token-1)%contacts_.size()];
+        const auto& c=row.contact;
+        if(row.token!=token||c.source!=Source::Damage||c.scope!=scope||c.shooter!=shooter||c.victim!=victim||
+           now<c.at||now-c.at>=enemy_wounds::LifetimeMs)return {0,"owner effect does not match the physical damage contact"};
+        if(row.hitSerial&&row.hp.Valid())return enemy_wounds::channel.QueueEffect(scope,c.target,fields,now,victim.generation);
+        if(waiting_.size()>=enemy_wounds::Capacity)return {0,"unbound owner effect queue full"};
+        waiting_.push_back({token,now,fields});
+        return {0,"owner output awaits measured hit",true};
     }
     bool SameImpact(Id token,const Geometry& point,const Geometry& ray)const{
         if(!token||!point||!ray||*ray==Vec{})return false;

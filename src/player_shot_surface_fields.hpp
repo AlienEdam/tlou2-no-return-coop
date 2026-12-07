@@ -47,13 +47,15 @@ inline bool ValidStamp(const DecalFields& decal){
     return decal.group&&(decal.size==0.f||decal.size==.5f||decal.size==1.f||decal.size==2.f)&&
            Finite(decal.point,100000.f)&&std::abs(decal.point[3])<=2.f&&Unit(decal.rotation);
 }
+inline constexpr unsigned DirectFace=4,Tangent=8;
 template<class E> inline bool Geometry(const E& e){
-    if(!e.cue||!Firearm(e.joint)||e.origin>3u||e.style>63u||((e.origin&1u)&&e.objectId)||
-       e.target||e.particles||e.nativeDischarge||e.distance!=0.f||e.surfaceRotation!=Quad{})return false;
+    if(!e.cue||!Firearm(e.joint)||e.origin>15u||e.style>63u||((e.origin&1u)&&e.objectId)||
+       e.target||e.particles||e.nativeDischarge||e.distance!=0.f||
+       ((e.origin&Tangent)?(!Finite(e.surfaceRotation,2.f)||!(e.origin&DirectFace)):e.surfaceRotation!=Quad{}))return false;
     // A stock material ray refines the original ordinary bullet contact locally.
     if(!Finite(e.start,100000.f)||!Finite(e.destination,100000.f)||!Unit(e.direction)||
        !Unit(e.surface.travel)||!Unit(e.rotation)||!Finite(e.surface.face,65536.f)||
-       !Finite(e.surface.uv,65536.f)||!Finite(e.surface.lanes,2.f)||e.surface.face[1]!=e.surface.face[3])return false;
+       !Finite(e.surface.uv,65536.f)||!Finite(e.surface.lanes,2.f)||(!(e.origin&DirectFace)&&e.surface.face[1]!=e.surface.face[3]))return false;
     float gap{};for(unsigned i=0;i<3;++i){const float d=e.start[i]-e.destination[i];gap+=d*d;}
     return gap<=2.f*2.f;
 }

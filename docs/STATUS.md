@@ -1,13 +1,13 @@
 # Status
 
-The latest two-PC observations come from the two r299 sessions. The combined callout, backpack, buddy, rescue and infected fixes await paired play. The release number is in [VERSION](../VERSION).
+The table includes the paired r306 firearm test and earlier checks of other features. The release number is in [VERSION](../VERSION).
 
 ## Works in two-PC play
 
 - JOIN RUN with the host's seed, difficulty, Custom options, board and hideout; mixed characters.
 - Player movement and animation, flashlight, footsteps and the partner inventory animation, including Joel.
 - Infected encounters: chase, attacks, dodges, grabs, finishers, deaths and wave credit are shared; timing and placement still differ at times.
-- Firearm, throwable and melee damage and sounds. In r268, two guest-fired clicker staggers reached the host. P1 missed both guest-fired directions in the second r299 capture.
+- Firearm, throwable and melee damage and sounds. In r268, two guest-fired clicker staggers reached the host. The players confirmed the guest-fired clicker stagger in r306.
 
 ## Open problems
 
@@ -38,5 +38,5 @@ The latest two-PC observations come from the two r299 sessions. The combined cal
 | Breakable glass | Shared projectile and melee fractures have offline coverage for both seats. | Compare the same pane, impact location, debris and single stock break sound on both screens. Include neighboring panes and a pane broken locally first. |
 | Partner inventory and backpack | Joel played the inventory motion in r299, but the partner saw the backpack stay on his back. The observer now applies the owner's prop transform during inventory replay and at the backpack-specific publication. | Open, hold and close on each seat. Compare the visible hand-to-ground movement and return, then check `propPublicationCallbacks` and `propPublicationRoots` against the early readbacks. |
 | Players walk through each other | Both r280 seats recorded zero clips. Each owner now limits its final world-solver step against the other owner's signed radius. Solo dodges and rolls stay eligible. Grabs, rescues, finishers and revives allow overlap. | On each seat walk, sprint, crouch, crawl, dodge and roll into a stationary and approaching partner. Slide alongside a wall, then check paired entry and release. Compare the blocked and skipped counts by solver route in `partnerCollision`. |
-| Gunshot wounds, blood and flinches | All 81 recorded r299 contacts reached an NPC wound selector the mod rejected. P1 recorded no witness for P2’s right clicker stagger and rejected the forward stagger at receipt. The feature recognizes the NPC caller and stock world-hit handles, routes both signed packet formats, and times the first draw from the received evaluation. | With each shooter, compare a surviving infected hit, a lethal headshot and a shot into the wall. Match the health debit, injury and blood serials, wall mark and first contributing frame on the observer. Check the stalker flinch and following impact on the same run. |
+| Gunshot wounds, blood and flinches | The r306 guest received four effects for one host hit and refused all four. Both players reported missing blood and bullet impacts. Wounds now follow the paired actor's handle and generation across address changes. Physical projectile contacts can also report their directly resolved surface and projection tangent. Players confirmed the guest-fired clicker stagger in r306. | With each seat shooting, compare visible blood and injuries on surviving and lethal hits, the wall mark, and the clicker's first stagger draw. Match each owner's contact and actual effect to the observer serial, presentation or named refusal. Measure the share of physical contacts with a visible observer effect on each seat. |
 | Human enemies | Not replicated yet. | — |

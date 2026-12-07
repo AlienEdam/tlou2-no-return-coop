@@ -983,6 +983,7 @@ void TestInfectedClipBanks();
 #include "gunshot_visuals.hpp"
 #include "gunshot_observer_draw.hpp"
 #include "gunshot_routing.hpp"
+#include "enemy_wound_observer.hpp"
 #include "exposure_cue.hpp"
 #include "disconnected_board.hpp"
 #include "hit_screen.hpp"
@@ -1324,6 +1325,7 @@ int main(int argc,char** argv){
     gunshot_visual_tests::Run();
     gunshot_observer_tests::Run();
     gunshot_routing_tests::Run();
+    enemy_wound_observer_tests::Run();
     r265_exposure_tests::Run();
     r265_disconnected_board_tests::Run();
     r265_hit_screen_tests::Run();

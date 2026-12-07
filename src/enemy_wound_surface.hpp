@@ -191,11 +191,12 @@ inline void Witness(const Source& src,identity::Body body,const Fields& f,Partic
     if(src.peer){
         std::lock_guard lock(gate);covered.Add({body,epoch},f,false,now,particle);
     }else{
-        const auto serial=enemy_wounds::Capture(src.shooter,src.victim,f,now);
-        gunshot_trace::journal.Output(src.trace,stage,f.group,serial,f);
-        if(!serial){
-            ++unpairedOutputs;gunshot_trace::journal.Note(src.trace,"blood delivery refused",f.group);
-            Remember(particle,f,src,body,false,now,epoch,true);return;
+        const auto delivery=enemy_wounds::Capture(src.shooter,src.victim,f,now,src.trace);
+        gunshot_trace::journal.Output(src.trace,stage,f.group,delivery.serial,f);
+        if(!delivery.serial){
+            if(!delivery.waiting)++unpairedOutputs;
+            gunshot_trace::journal.Note(src.trace,delivery.reason,f.group);
+            Remember(particle,f,src,body,false,now,epoch,!delivery.waiting);return;
         }
         if(f.kind==Kind::Spray)++ownerSprays;else ++ownerStamps;
     }
@@ -285,44 +286,45 @@ inline bool Loaded(Ptr base,Id group){
             identity::Read(entry+0x78,resource)&&resource&&identity::Read(resource,data)&&data;
     }__except(NR_FREEZE_FILTER(130, EXCEPTION_EXECUTE_HANDLER)){return false;}
 }
-inline bool Draw(Ptr base,Ptr victim,const Fields& f,Ptr authored,Particle& result){
+inline enemy_wounds::Verdict Draw(Ptr base,Ptr victim,const Fields& f,Ptr authored,Particle& result){
     using Parent=loc::detail::Parent;using Set=bool(__fastcall*)(Ptr,const Particle*,void*,int);
     using Art=bool(__fastcall*)(Ptr,const Particle*,Ptr);
     Pose world{};
-    if(!OutputPose(f,[&](Pose& root){return ReadPose(base,victim+0x100,root);},world))return false;
+    if(!OutputPose(f,[&](Pose& root){return ReadPose(base,victim+0x100,root);},world))return {Decision::Pending,"blood target frame unavailable"};
     alignas(16) native_join::Body pose{};
     std::copy(world.point.begin(),world.point.end(),pose.v.begin());std::copy(world.rotation.begin(),world.rotation.end(),pose.v.begin()+4);
     Parent parent{};Frame frame{};Particle empty{};Defaults defaults;auto params=PackParams(f);
     __try{
         if(reinterpret_cast<loc::detail::InitParent>(base+loc::ParentConstructor.rva)(&parent,nullptr)!=&parent||
-           reinterpret_cast<loc::detail::MakeFrame>(base+loc::FrameConstructor.rva)(&frame,&pose,&parent)!=&frame)return false;
+           reinterpret_cast<loc::detail::MakeFrame>(base+loc::FrameConstructor.rva)(&frame,&pose,&parent)!=&frame)
+            return {Decision::Refused,"native blood frame construction failed"};
         if(f.kind==Kind::WorldDecal){
             StampWitness w{};CallStamp(decal,base+Decals,f,reinterpret_cast<Ptr>(&frame),f.hasFace?reinterpret_cast<Ptr>(&f.face):0,w);
-            return w.accepted;
+            return w.accepted?enemy_wounds::Verdict{Decision::Presented}:enemy_wounds::Verdict{Decision::Refused,"stock decal rejected the projection"};
         }
         if(spawn(base+Particles,&result,&frame,f.group,&empty,&defaults,reinterpret_cast<const char*>(base+0x2db49c0),0x69f)!=&result||
-           !LiveParticle(result,f.group))return false;
+           !LiveParticle(result,f.group))return {Decision::Refused,"stock particle manager returned no matching live emitter"};
         if(authored)reinterpret_cast<Art>(base+0x1b5d4f0)(base+Particles,&result,authored);
         if(f.hasParams)reinterpret_cast<Set>(base+0x1b5d2b0)(base+Particles,&result,params.data(),5);
-        return true;
-    }__except(NR_FREEZE_FILTER(130, EXCEPTION_EXECUTE_HANDLER)){return false;}
+        return Decision::Presented;
+    }__except(NR_FREEZE_FILTER(130, EXCEPTION_EXECUTE_HANDLER)){return {Decision::Refused,"native blood renderer faulted"};}
 }
-inline Decision Present(Ptr victim,const Fields& f){
+inline enemy_wounds::Verdict Present(Ptr victim,const Fields& f){
     const auto base=installed.load(std::memory_order_acquire);
-    if(!base||!b::Valid(f))return Decision::Refused;
-    Ptr authored{};if(!Approved(base,f,&authored))return Decision::Refused;
+    if(!base||!b::Valid(f))return {Decision::Refused,"invalid observer blood effect"};
+    Ptr authored{};if(!Approved(base,f,&authored))return {Decision::Refused,"blood group unavailable on local material"};
     const auto body=identity::BodyOf(victim);
-    if(!body||identity::Resolve(body)!=victim)return Decision::Refused;
-    const auto now=GetTickCount64(),epoch=enemy_wounds::Epoch();if(!epoch)return Decision::Refused;
+    if(!body||identity::Resolve(body)!=victim)return {Decision::Refused,"blood target identity changed"};
+    const auto now=GetTickCount64(),epoch=enemy_wounds::Epoch();if(!epoch)return {Decision::Refused,"blood negotiation ended"};
     Particle h{};const CoveredActor key{body,epoch};
-    if(!Loaded(base,f.group))return Decision::Pending;
+    if(f.kind==Kind::Spray&&!Loaded(base,f.group))return {Decision::Pending,"blood particle resource loading"};
     Submission submission;bool matched=false;
     {std::lock_guard lock(gate);
         matched=covered.Take(key,f,false,now,h);
         if(!matched){
-            if(inFlight.Busy(key,f,false))return Decision::Pending;
+            if(inFlight.Busy(key,f,false))return {Decision::Pending,"matching blood submission in progress"};
             submission.ticket=inFlight.Start(key,f,true);
-            if(!submission.ticket)return Decision::Pending;
+            if(!submission.ticket)return {Decision::Pending,"blood submission slots occupied"};
         }
     }
     if(matched){
@@ -330,8 +332,9 @@ inline Decision Present(Ptr victim,const Fields& f){
             Remember(h,f,{0,victim,0,f.material,f.effectClass,f.noMesh,true},body,true,now,epoch);
         ++nativeMatches;return Decision::Presented;
     }
-    if(identity::Resolve(body)!=victim||epoch!=enemy_wounds::Epoch())return Decision::Refused;
-    if(!Draw(base,victim,f,authored,h))return Decision::Refused;
+    if(identity::Resolve(body)!=victim||epoch!=enemy_wounds::Epoch())return {Decision::Refused,"blood target or room changed"};
+    const auto drawn=Draw(base,victim,f,authored,h);
+    if(drawn!=Decision::Presented)return drawn;
     {std::lock_guard lock(gate);covered.Add(key,f,true,now,h);}
     if(f.kind==Kind::Spray){++netSprays;Remember(h,f,{0,victim,0,f.material,f.effectClass,f.noMesh,true},body,true,now,epoch);}
     else ++netStamps;

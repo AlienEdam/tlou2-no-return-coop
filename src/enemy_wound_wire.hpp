@@ -12,7 +12,7 @@ class Channel {
         Header h{};
         Outcome fields{};
         Id at{},next{},fingerprint{};
-        bool busy{};std::uint32_t generation{};
+        bool busy{};std::uint32_t generation{};const char* waiting{};
     };
     struct Seen {
         Id serial{},fingerprint{},previous{};
@@ -23,7 +23,7 @@ class Channel {
     };
     struct Chain {hits::Target target{};unsigned type{};Id serial{},at{};};
     struct Count {Id queued{},sent{},received{},acknowledged{},presented{},refused{},expired{};};
-    struct Observation {Header h{};Id fingerprint{},at{};const char* stage{};std::uint32_t generation{};std::optional<Outcome> fields;};
+    struct Observation {Header h{};Id fingerprint{},at{};const char* stage{};std::uint32_t generation{};std::optional<Outcome> fields;const char* reason{};};
     mutable std::mutex lock_;
     Room room_{};bool usable_{};
     Id helloSent_{},helloReceived_{},signedRoomMiss_{},restored_{};
@@ -35,7 +35,8 @@ class Channel {
     std::array<Observation,48> history_{};
     Id highest_{},nextSerial_{},historyCount_{},duplicates_{},mismatch_{},full_{};
     unsigned localFeatures_{},peerFeatures_{},echoedFeatures_{};
-    Id helloDue_{},heardAt_{};
+    Id helloDue_{},heardAt_{},surfaceHeardAt_{},surfaceDue_{};
+    bool localSurface_{};
     Id nextEpoch_{};std::atomic<Id> publishedEpoch_{};
     void PublishEpoch(Id now,bool renewed=false){
         const bool active=(localFeatures_&peerFeatures_)&&heardAt_&&LocalObservationAge(now,heardAt_)<=4500&&(usable_&&room_.Ready(now));
@@ -47,8 +48,8 @@ class Channel {
         return (usable_&&room_.Ready(now))&&heardAt_&&LocalObservationAge(now,heardAt_)<=4500&&
             (localFeatures_&peerFeatures_&echoedFeatures_&flag)==flag;
     }
-    void Note(const Header& h,Id fingerprint,Id now,const char* stage,const Outcome* fields=nullptr,std::uint32_t generation=0){
-        history_[historyCount_++%history_.size()]={h,fingerprint,now,stage,generation,fields?std::optional(*fields):std::nullopt};
+    void Note(const Header& h,Id fingerprint,Id now,const char* stage,const Outcome* fields=nullptr,std::uint32_t generation=0,const char* reason=nullptr){
+        history_[historyCount_++%history_.size()]={h,fingerprint,now,stage,generation,fields?std::optional(*fields):std::nullopt,reason};
     }
     static Id Age(const Delivery& d,Id now){return d.h.age+LocalObservationAge(now,d.at);}
     static Chain& For(std::array<Chain,Capacity*2>& rows,const Header& h){
@@ -82,7 +83,7 @@ class Channel {
     void Expire(auto& rows,Id now){
         std::erase_if(rows,[&](const Delivery& d){
             if(d.busy||Age(d,now)<LifetimeMs)return false;
-            ++counts_[d.h.type].expired;Note(d.h,d.fingerprint,now,"expired");return true;
+            ++counts_[d.h.type].expired;Note(d.h,d.fingerprint,now,"expired",nullptr,d.generation,d.waiting?d.waiting:"effect lifetime elapsed");return true;
         });
     }
     bool Acknowledge(Header h){
@@ -96,6 +97,10 @@ class Channel {
         if(localFeatures_&&now>=helloDue_){
             h={Scope(room_.link),room_.bodies,{},1,0,0,Kind::Hello,localFeatures_|(peerFeatures_<<2),room_.link.host};
             ++helloSent_;helloDue_=now+((heardAt_&&(echoedFeatures_&localFeatures_)==localFeatures_)?1500:250);return true;
+        }
+        if(localSurface_&&now>=surfaceDue_){
+            h={Scope(room_.link),room_.bodies,{},1,0,0,Kind::SurfaceGeometry,0,room_.link.host};
+            surfaceDue_=now+1500;return true;
         }
         if(!receipts_.empty()){h=receipts_.back();receipts_.pop_back();return true;}
         Expire(out_,now);
@@ -120,15 +125,21 @@ public:
         const bool changed=!r.Same(room_);
         if(!changed&&!usable_&&r.Ready(now))++restored_;
         if(changed){
-            for(const auto& d:out_){++counts_[d.h.type].expired;Note(d.h,d.fingerprint,now,"room-ended");}
-            for(const auto& d:in_){++counts_[d.h.type].expired;Note(d.h,d.fingerprint,now,"room-ended");}
+            for(const auto& d:out_){++counts_[d.h.type].expired;Note(d.h,d.fingerprint,now,"room-ended",nullptr,0,"sender room changed");}
+            for(const auto& d:in_){++counts_[d.h.type].expired;Note(d.h,d.fingerprint,now,"room-ended",nullptr,0,"observer room changed");}
             out_.clear();in_.clear();receipts_.clear();sentTo_={};shownOn_={};
-            peerFeatures_=echoedFeatures_=0;helloDue_=heardAt_=0;
+            peerFeatures_=echoedFeatures_=0;helloDue_=heardAt_=surfaceDue_=surfaceHeardAt_=0;
             // Sequence numbers never restart for a sender process. Preserve its window on reconnect.
             const Id boot=r.link.host?r.link.joinBoot:r.link.hostBoot;
             if(boot&&boot!=peerBoot_){peerBoot_=boot;seen_={};highest_=0;}
         }
         room_=r;usable_=r.Ready(now);PublishEpoch(now,changed);
+    }
+    void EnableSurfaceGeometry(){std::lock_guard lock(lock_);localSurface_=true;}
+    bool SurfaceGeometry(const hits::Scope& scope,Id now)const{
+        std::lock_guard lock(lock_);
+        return localSurface_&&surfaceHeardAt_&&LocalObservationAge(now,surfaceHeardAt_)<=4500&&
+            usable_&&room_.Ready(now)&&Scope(room_.link)==scope;
     }
     Id Epoch()const{return publishedEpoch_.load(std::memory_order_acquire);}
     void SetLocalFeatures(unsigned mask){
@@ -138,19 +149,27 @@ public:
     bool Supports(Feature feature,Id now)const{
         std::lock_guard lock(lock_);return Negotiated(static_cast<unsigned>(feature),now);
     }
-    Id Queue(hits::Scope scope,hits::Target target,Outcome fields,Id now,std::uint32_t generation=0){
-        if(!scope||!target||!Valid(fields))return 0;
+    CaptureResult QueueEffect(hits::Scope scope,hits::Target target,const Outcome& fields,Id now,std::uint32_t generation,Id observedAt=0){
+        if(!observedAt)observedAt=now;
+        if(now<observedAt||now-observedAt>=LifetimeMs)return {0,"owner output expired before target binding"};
+        if(!scope||!target)return {0,"effect lacks paired occurrence"};
+        if(!Valid(fields))return {0,"invalid native effect fields"};
         std::lock_guard lock(lock_);
-        if(!Negotiated(1u<<fields.index(),now)||Scope(room_.link)!=scope||nextSerial_==UINT64_MAX)return 0;
+        if(!Negotiated(1u<<fields.index(),now))return {0,"effect capability unavailable"};
+        if(Scope(room_.link)!=scope)return {0,"capture room changed"};
+        if(nextSerial_==UINT64_MAX)return {0,"effect serial exhausted"};
         Expire(out_,now);
-        if(out_.size()>=Capacity){++full_;return 0;}
+        if(out_.size()>=Capacity){++full_;return {0,"outgoing effect queue full"};}
         Header h{scope,room_.bodies,target,++nextSerial_,0,0,Kind::Offer,static_cast<unsigned>(fields.index()),room_.link.host};
         auto& last=For(sentTo_,h);
         if(last.serial&&LocalObservationAge(now,last.at)<LifetimeMs)h.previous=last.serial;
         last.serial=h.serial;last.at=now;
         const auto fingerprint=Fingerprint(fields);
-        out_.push_back({h,fields,now,now,fingerprint,false,generation});++counts_[h.type].queued;Note(h,fingerprint,now,"queued",&fields,generation);
-        return h.serial;
+        out_.push_back({h,fields,observedAt,now,fingerprint,false,generation});++counts_[h.type].queued;Note(h,fingerprint,now,"queued",&fields,generation);
+        return {h.serial,nullptr};
+    }
+    Id Queue(hits::Scope scope,hits::Target target,const Outcome& fields,Id now,std::uint32_t generation=0){
+        return QueueEffect(scope,target,fields,now,generation).serial;
     }
     template<class Verify> bool Receive(Bytes bytes,Id now,Verify verify){
         if(bytes.size()<Prefix+MacSize||bytes.size()>Maximum||!Marker(bytes))return false;
@@ -159,30 +178,35 @@ public:
         Header h{};Outcome fields{};
         if(!Decode(plain,h,fields))return false;
         std::lock_guard lock(lock_);
-        if(!(usable_&&room_.Ready(now))||!Fits(h,room_)){++signedRoomMiss_;return false;}
+        const auto reject=[&](const char* reason){
+            if(h.kind==Kind::Offer||h.kind==Kind::Receipt)Note(h,0,now,"wire-refused",nullptr,0,reason);
+            return false;
+        };
+        if(!(usable_&&room_.Ready(now))||!Fits(h,room_)){++signedRoomMiss_;return reject("signed room, seat or encounter differs");}
+        if(h.kind==Kind::SurfaceGeometry){surfaceHeardAt_=now;return true;}
         if(h.kind==Kind::Hello){
             ++helloReceived_;const unsigned offered=h.type&3,echo=h.type>>2;
             const bool changed=peerFeatures_!=offered;
             if(!heardAt_||changed||echoedFeatures_!=echo)helloDue_=now;
             heardAt_=now;peerFeatures_=offered;echoedFeatures_=echo;PublishEpoch(now,changed);return true;
         }
-        if(!(localFeatures_&peerFeatures_&(1u<<h.type)))return false;
+        if(!(localFeatures_&peerFeatures_&(1u<<h.type)))return reject("effect type unavailable on this pair");
         if(h.kind==Kind::Receipt){
             const auto it=std::find_if(out_.begin(),out_.end(),[&](const Delivery& d){return d.h.serial==h.serial;});
             if(it==out_.end())return true;
-            if(it->h.target!=h.target||it->h.type!=h.type||it->h.previous!=h.previous){++mismatch_;return false;}
+            if(it->h.target!=h.target||it->h.type!=h.type||it->h.previous!=h.previous){++mismatch_;return reject("receipt does not match offered effect");}
             ++counts_[h.type].acknowledged;Note(h,it->fingerprint,now,"acknowledged");out_.erase(it);return true;
         }
         const auto fingerprint=Fingerprint(fields);
         auto& used=seen_[h.serial%seen_.size()];
         if(used.serial==h.serial){
-            if(used.target!=h.target||used.fingerprint!=fingerprint||used.previous!=h.previous){++mismatch_;return false;}
-            ++duplicates_;return Acknowledge(h);
+            if(used.target!=h.target||used.fingerprint!=fingerprint||used.previous!=h.previous){++mismatch_;return reject("serial already identifies a different effect");}
+            ++duplicates_;return Acknowledge(h)||reject("receipt queue full");
         }
-        if(h.serial<highest_&&highest_-h.serial>=seen_.size()){++duplicates_;return false;}
+        if(h.serial<highest_&&highest_-h.serial>=seen_.size()){++duplicates_;return reject("serial predates retained offers");}
         Expire(in_,now);
-        if(in_.size()>=Capacity){++full_;return false;}
-        if(!Acknowledge(h))return false;
+        if(in_.size()>=Capacity){++full_;return reject("incoming effect queue full");}
+        if(!Acknowledge(h))return reject("receipt queue full");
         in_.push_back({h,fields,now,now,fingerprint});
         highest_=std::max(highest_,h.serial);used={h.serial,fingerprint,h.previous,h.target};
         ++counts_[h.type].received;Note(h,fingerprint,now,"received",&fields);return true;
@@ -208,16 +232,16 @@ public:
                 if(it==in_.end())return;
                 if(WouldRewindInjury(*it)){
                     auto& seen=seen_[it->h.serial%seen_.size()];if(seen.serial==it->h.serial)seen.settled=true;
-                    ++counts_[it->h.type].refused;Note(it->h,it->fingerprint,now,"late-predecessor");in_.erase(it);continue;
+                    ++counts_[it->h.type].refused;Note(it->h,it->fingerprint,now,"late-predecessor",nullptr,0,"would rewind a newer injury");in_.erase(it);continue;
                 }
                 it->busy=true;event=*it;epoch=room_.generation;
             }
-            std::uint32_t generation{};const auto result=show(event.h,event.fields,epoch,generation);
+            std::uint32_t generation{};const Verdict result=show(event.h,event.fields,epoch,generation);
             std::lock_guard lock(lock_);
             if(room_.generation!=epoch||!Fits(event.h,room_))continue;
             const auto it=std::find_if(in_.begin(),in_.end(),[&](const Delivery& d){return d.h.serial==event.h.serial;});
             if(it==in_.end())continue;
-            if(result==Decision::Pending){it->busy=false;it->next=now+20;continue;}
+            if(result==Decision::Pending){it->busy=false;it->next=now+20;it->generation=generation;it->waiting=result.reason;continue;}
             auto& seen=seen_[event.h.serial%seen_.size()];if(seen.serial==event.h.serial)seen.settled=true;
             if(event.h.type==0&&result==Decision::Presented){
                 auto& last=For(shownOn_,event.h);last.serial=(std::max)(last.serial,event.h.serial);last.at=now;
@@ -228,7 +252,7 @@ public:
             }
             auto& count=counts_[event.h.type];
             if(result==Decision::Presented)++count.presented;else ++count.refused;
-            Note(event.h,event.fingerprint,now,result==Decision::Presented?"presented":"refused",&event.fields,generation);in_.erase(it);
+            Note(event.h,event.fingerprint,now,result==Decision::Presented?"presented":"refused",&event.fields,generation,result.reason);in_.erase(it);
         }
     }
     std::string Json()const{
@@ -260,6 +284,7 @@ public:
                 std::to_string(h.target.guestId)+",\"kind\":"+std::to_string(h.type)+",\"hash\":"+std::to_string(item.fingerprint)+
                 ",\"previous\":"+std::to_string(h.previous)+",\"localGeneration\":"+std::to_string(item.generation)+
                 ",\"at\":"+std::to_string(item.at)+",\"stage\":\""+item.stage+"\"";
+            if(item.reason)s+=",\"reason\":\""+std::string(item.reason)+"\"";
             if(item.fields)s+=",\"effect\":"+std::visit([](const auto& v)->std::string{
                 if constexpr(requires{Details(v);})return Details(v);else return "{}";},*item.fields);
             s+="}";
@@ -276,10 +301,13 @@ inline enemy_wound_fiber::ReplayIdentity presenting;
 struct Presenting {
     enemy_wound_fiber::ReplayIdentity::Scope binding{presenting,1};
 };
-using CaptureFn=Id(*)(std::uintptr_t,std::uintptr_t,const Outcome&,Id);
+using CaptureFn=CaptureResult(*)(std::uintptr_t,std::uintptr_t,const Outcome&,Id,Id);
 inline std::atomic<CaptureFn> routeCapture{};
-inline Id Capture(std::uintptr_t shooter,std::uintptr_t victim,const Outcome& fields,Id now){
+inline CaptureResult Capture(std::uintptr_t shooter,std::uintptr_t victim,const Outcome& fields,Id now,Id trace=0){
     const auto route=routeCapture.load(std::memory_order_acquire);
-    return !presenting&&route&&shooter&&victim&&shooter!=victim?route(shooter,victim,fields,now):0;
+    if(presenting)return {0,"observer replay cannot author effects"};
+    if(!route)return {0,"capture route unavailable"};
+    if(!shooter||!victim||shooter==victim)return {0,"invalid shooter or victim"};
+    return route(shooter,victim,fields,now,trace);
 }
 }

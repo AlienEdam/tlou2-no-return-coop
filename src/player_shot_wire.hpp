@@ -47,7 +47,7 @@ struct Context {
     native_join::Place place{};
     native_join::Scene scene{native_join::Scene::Menu};
     Id rules{},localLook{},remoteLook{},binding{}; // binding is local only
-    Id peerIncarnation{}; // Other seat’s current body binding from signed presence.
+    Id peerIncarnation{}; // Other seatâ€™s current body binding from signed presence.
     unsigned oneWayMs{}; // Local measurement from the authenticated movement ping.
     std::array<std::uint8_t,32> board{};
     bool Valid() const{
@@ -87,7 +87,7 @@ inline bool Valid(const Event& e){
     if(!e.cue||!Bounded(e.start,100000.f)||!Bounded(e.direction,20000.f)||!std::isfinite(e.distance))return false;
     const auto noRotation=e.rotation==std::array<float,4>{};
     const auto noSurface=e.surfaceRotation==std::array<float,4>{};
-    if(e.kind!=Kind::ThrowEnd&&e.kind!=Kind::MinePlace&&!noSurface)return false;
+    if(e.kind!=Kind::ThrowEnd&&e.kind!=Kind::MinePlace&&e.kind!=Kind::Surface&&!noSurface)return false;
     if(e.kind!=Kind::Surface&&e.surface!=player_shot_surface::Fields{})return false;
     if(e.kind!=Kind::Surface&&!IsThrow(e.kind)&&((e.kind!=Kind::Flame&&e.kind!=Kind::ArrowBurst&&!IsMine(e.kind)&&e.objectId)||
        (e.kind!=Kind::Fire&&e.kind!=Kind::MinePlace&&e.destination!=Vec{})))return false;

@@ -31,6 +31,10 @@ inline gunshot_trace::Frame TraceGunshot(std::uintptr_t event,std::uintptr_t vic
         mapped={row.key.spawner,row.key.occurrence,link.host?row.peerId:target.id,link.host?target.id:row.peerId};
     const auto token=trace::journal.Begin({Scope(link),mapped,physical,target,gun,now,trace::XYZ(info.point),
         trace::XYZ(info.ray),info.zone.value_or(UINT32_MAX),link.host});
+    if(token&&enemy_wounds::Epoch()){
+        const auto check=enemy_wounds::BindContact(enemy_wounds::pins,row,link,target,enemies::scopeVersion.load());
+        trace::journal.Note(token,check==enemy_wounds::Decision::Presented?"physical contact bound to roster":check.reason);
+    }
     return {token,event,shooter,victim,gun,physical,target};
 }
 
