@@ -72,16 +72,25 @@ inline void Replay(const Evidence& x,bool noticeFirst,bool local=false){
     Check(!proof->Credit(*book,wrong,fresh,70,true,x.expired)&&!proof->Credit(*book,row(),reused,70,true,x.expired)&&
           !proof->Credit(*book,row(),fresh,70,false,x.expired)&&!proof->Credit(*book,row(),fresh,0,true,x.expired)&&
           !proof->Credit(*book,row(),progress.victim,70,true,x.expired),"unrelated notice, recycled actor, paired action, local lethal and unchanged binding");
-    if(local){
-        Check(book->ConfirmHostDeath(current.key,x.expired),"local native death already counted");
-        for(unsigned i=0;i<x.births.size();++i)if(x.births[i].host==scene.victim)scene.dead[i]=true;
-        Check(!proof->Credit(*book,row(),fresh,70,true,x.expired+1),"guest cannot take a local kill");
-    }else{
-        Check(proof->Credit(*book,row(),fresh,70,true,x.expired+1),"exact proofs join after the original hit expired");
+    // The archive retains first/last time and total. Interpolate repeat times;
+    // service the expired hit between receipts without moving the local clock backwards.
+    const auto settle=[&]{
+        if(local){
+            Check(book->ConfirmHostDeath(current.key,x.expired),"local native death already counted");
+            for(unsigned i=0;i<x.births.size();++i)if(x.births[i].host==scene.victim)scene.dead[i]=true;
+            Check(!proof->Credit(*book,row(),fresh,70,true,x.expired+1),"guest cannot take a local kill");
+        }else{
+            Check(proof->Credit(*book,row(),fresh,70,true,x.expired+1),"exact proofs join after the original hit expired");
+        }
+        queue.Finish(*proof);Check(!queue.Next(e.scope),"duplicate hit has a single pending witness");
+    };
+    bool settled=false;
+    for(unsigned i=1;i<x.notices;++i){
+        const auto tick=x.first+(x.last-x.first)*i/(x.notices-1);
+        if(!settled&&tick>x.expired+1){settle();settled=true;}
+        notice(tick);
     }
-    queue.Finish(*proof);Check(!queue.Next(e.scope),"duplicate hit has a single pending witness");
-    // The archive retains first/last receipt time and total. Space the other repeats between those bounds.
-    for(unsigned i=1;i<x.notices;++i)notice(x.first+(x.last-x.first)*i/(x.notices-1));
+    Check(settled,"reconciliation took place between the captured first and last notices");
     frame(x.last+200);frame(x.last+500);frame(x.last+850);
     unsigned dead{},alive{};
     for(const auto& b:x.births){
