@@ -35,10 +35,10 @@ inline SRWLOCK allocationLock=SRWLOCK_INIT;
 inline constexpr std::size_t Budget=32u*1024*1024;
 inline constexpr std::int64_t MaxSpanUs=150000;
 inline void Configure(std::uintptr_t base){
-    enabled=base && nr_player_assets::Pin(base+0x169c9c7,0x198dc07c06e7e05dull)
-        && nr_player_assets::Pin(base+0x169c97a,0x217b3665a47be825ull)
-        && nr_player_assets::Pin(base+0x218af30,0xc5781d81cd282835ull)
-        && nr_player_assets::Pin(base+0x218aa20,0xda59fa541584131bull);
+    enabled=base && ::standalone::pin_match::Matches(base,{"pose snapshot",0x169c9c7,40,0x198dc07c06e7e05dull})
+        && ::standalone::pin_match::Matches(base,{"pose snapshot",0x169c97a,40,0x217b3665a47be825ull})
+        && ::standalone::pin_match::Matches(base,{"pose snapshot",0x218af30,40,0xc5781d81cd282835ull})
+        && ::standalone::pin_match::Matches(base,{"pose snapshot",0x218aa20,40,0xda59fa541584131bull});
 }
 inline bool CopyBind(void* dst,std::uintptr_t src,std::size_t size){
     __try{std::memcpy(dst,reinterpret_cast<const void*>(src),size);return true;}

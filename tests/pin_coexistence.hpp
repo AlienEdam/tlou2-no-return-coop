@@ -1,5 +1,6 @@
 #pragma once
 #include "../src/pin_audit.hpp"
+#include <memory>
 
 // Only the fixture's private copy-on-write mapping is edited. None of these
 // byte sequences is called. Virtual time exercises the real one-shot deadline.
@@ -11,7 +12,8 @@ using Prefix = std::array<std::uint8_t,14>;
 inline constexpr auto stow = standalone::equipment::CarryCalls[4];
 static_assert(std::string_view(stow.name) == "worn-BuildStow");
 inline constexpr audit::Pin pin{stow.name,stow.rva,stow.length,stow.fingerprint};
-inline Prefix original{}, relay{}, entry{};
+inline Prefix original{},entry{};
+inline std::unique_ptr<Prefix> relay;
 inline const Prefix ownedByTestImage{};
 
 inline Prefix Absolute(std::uintptr_t address) {
@@ -19,13 +21,14 @@ inline Prefix Absolute(std::uintptr_t address) {
     std::memcpy(bytes.data()+6,&address,sizeof(address));
     return bytes;
 }
-inline bool Put(std::uintptr_t base, Bytes data, std::size_t offset=0) {
-    auto* at = reinterpret_cast<void*>(base+pin.rva+offset);
+inline bool WriteFixture(std::uintptr_t address, Bytes data) {
+    auto* at = reinterpret_cast<void*>(address);
     DWORD before{},unused{};
     if (!VirtualProtect(at,data.size(),PAGE_EXECUTE_WRITECOPY,&before)) return false;
     std::memcpy(at,data.data(),data.size());
     return VirtualProtect(at,data.size(),before,&unused) != 0;
 }
+inline bool Put(std::uintptr_t base, Bytes data) { return WriteFixture(base+pin.rva,data); }
 inline bool Controls(std::uintptr_t base,const wchar_t* file) {
     audit::Audit check;
     if (!check.Snapshot(base) || !check.OpenDisk(file)) return false;
@@ -71,8 +74,10 @@ inline bool Controls(std::uintptr_t base,const wchar_t* file) {
 inline bool Start(std::uintptr_t base,const wchar_t* file,bool early) {
     if (!Controls(base,file)) return false;
     const auto target=reinterpret_cast<std::uintptr_t>(&ownedByTestImage);
-    relay=Absolute(target);
-    entry=Absolute(reinterpret_cast<std::uintptr_t>(&relay));
+    relay=std::make_unique<Prefix>(Absolute(target));
+    entry=Absolute(reinterpret_cast<std::uintptr_t>(relay.get()));
+    auto extra=std::make_unique<Prefix>(entry);
+    if (!audit::JumpOwner(Absolute(reinterpret_cast<std::uintptr_t>(extra.get())),base+pin.rva).empty()) return false;
     if (early && !Put(base,entry)) return false;
     if (!audit::worker.Snapshot(base) || !audit::worker.OpenDisk(file)) return false;
     audit::BeginChecks();
@@ -84,6 +89,25 @@ inline bool BeforeEnable() {
     std::cerr<<"pin audit refused "<<(p.name?p.name:"unknown")<<" at 0x"<<std::hex<<p.rva
              <<" expected "<<p.expected<<" observed "<<audit::worker.observed<<std::dec<<'\n';
     return false;
+}
+inline bool StagingRace(std::uintptr_t base) {
+    const auto at=base+standalone::tw_player_inputs::detail::SprintCheck.rva;
+    BYTE originalByte{};
+    if (!audit::ReadLive(at,&originalByte,1)) return false;
+    const std::array<BYTE,1> change{static_cast<BYTE>(originalByte^1)};
+    if (!WriteFixture(at,change)) return false;
+    Buffer before,after;
+    const auto sample=[&](Buffer& out) {
+        for (const auto& [rva,size] : audit::worker.own) {
+            const auto index=out.size(); out.resize(index+size);
+            if (!audit::ReadLive(base+rva,out.data()+index,size)) return false;
+        }
+        return true;
+    };
+    if (!sample(before) || MH_EnableHook(MH_ALL_HOOKS)!=MH_ERROR_UNSUPPORTED_FUNCTION ||
+        !sample(after) || before!=after || audit::worker.racedAt!=at) return false;
+    audit::worker.racedAt=0;
+    return WriteFixture(at,{&originalByte,1}) && audit::worker.Ready();
 }
 inline bool AfterEnable(std::uintptr_t base,bool early) {
     audit::EndChecks();
