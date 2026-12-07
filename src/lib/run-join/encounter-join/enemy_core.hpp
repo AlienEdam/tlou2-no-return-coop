@@ -262,6 +262,8 @@ private:
         std::array<std::uint64_t,HostDeathMaxOffers> hostQueueTicks{};
         PeerDeathDamage damage{};
         bool hostCredit{};
+        std::uint32_t victimGeneration{};
+        const char* roleEvidence{};
     };
     NativeDeathDelays nativeDeathDelays_{};
     std::atomic<bool> haveHeldGuestDeaths_{};
@@ -284,7 +286,7 @@ private:
     std::uint64_t lastSymbol_{},polledAt_{};
     std::array<Plan,MaxEnemies> plans_{}; // here, not on a script thread's stack
 
-    void Note(EnemyEventKind kind,const Mine& m,std::uint64_t now,std::uint64_t value=0,PeerDeathDamage damage={}) {
+    void Note(EnemyEventKind kind,const Mine& m,std::uint64_t now,std::uint64_t value=0,PeerDeathDamage damage={},const char* roleEvidence=nullptr) {
         const bool terminal=NativeDeathEvent(kind)||kind==EnemyEventKind::Dead||kind==EnemyEventKind::Held||kind==EnemyEventKind::ReplicaReleased||
                             kind==EnemyEventKind::Ordered||kind==EnemyEventKind::Landed||kind==EnemyEventKind::GaveUp||
                             kind==EnemyEventKind::GuestProof||kind==EnemyEventKind::GuestProofChecked;
@@ -293,7 +295,7 @@ private:
             deathHistory_[deathCount_++%deathHistory_.size()]={
                 {now,seq_,epoch_,kind,m.spawner,m.id,value,m.occurrence},
                 host?ourBoot_:theirSender_,host?theirSender_:ourBoot_,
-                host?m.id:m.boundPeer,host?m.boundPeer:m.id,host,m.hostOrder.ticks,damage,m.guestRosterCredit};
+                host?m.id:m.boundPeer,host?m.boundPeer:m.id,host,m.hostOrder.ticks,damage,m.guestRosterCredit,m.terminalGeneration,roleEvidence};
         }
         if(events_.size()>=MaxEnemyEvents){++eventsLost_;return;}
         events_.push_back({now,seq_,epoch_,kind,m.spawner,m.id,value,m.occurrence});
@@ -854,11 +856,11 @@ public:
         m.terminalVictimReleased|=decision.victimReleased;
         if(host&&(decision.startedOn||decision.victimReleased))haveHeldGuestDeaths_=true;
         if(decision.endedMove)Note(decision.limit?EnemyEventKind::NativeHoldLimit:EnemyEventKind::NativeHoldEnded,
-                                   m,now,decision.endedMove);
+                                   m,now,decision.endedMove,{},decision.roleExit);
         if(decision.startedOn){
             const auto kind=decision.startedOn==1?EnemyEventKind::PhysicalActionHeld:
                             decision.startedOn==2?EnemyEventKind::PartnerActionHeld:EnemyEventKind::BothActionsHeld;
-            Note(kind,m,now,observed.victim.move);
+            Note(kind,m,now,observed.victim.move,{},observed.terminalVictim?"registered terminal victim":nullptr);
         }
         return decision;
     }
@@ -1365,6 +1367,8 @@ private:
                  ",\"run\":"+num(e.seq)+",\"encounter\":"+num(e.epoch)+",\"spawner\":"+num(e.spawner)+
                  ",\"occurrence\":"+num(e.occurrence)+",\"hostId\":"+num(r.hostId)+",\"guestId\":"+num(r.guestId)+
                  ",\"tick\":"+num(e.tick)+",\"event\":\""+EnemyEventName(e.kind)+"\"";
+            if(r.victimGeneration)out+=",\"victimGeneration\":"+num(r.victimGeneration);
+            if(r.roleEvidence)out+=",\"terminalVictimObservation\":\""+std::string(r.roleEvidence)+"\"";
             if(e.kind==EnemyEventKind::GuestProof)out+=",\"advancedRoster\":"+yes(r.hostCredit)+",\"advancedPeerRoster\":"+yes(e.value!=0);
             if(r.damage.amount>0.f){
                 out+=",\"peerDeathDamage\":{\"requested\":"+real(r.damage.amount)+",\"beforeHp\":"+std::to_string(r.damage.before);

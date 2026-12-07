@@ -106,17 +106,21 @@ inline void Run(){
     auto other=victim;++other.generation;
     Check(!delays.Observe(other,{{},0},at+200).victimReleased&&delays.Holding(victim.id),"a reused generation cannot release the victim");
     auto ended=delays.Observe(victim,{reallocated,2,false,true,true},at+2125);
-    Check(ended.victimReleased&&!ended.wait&&ended.endedMove==action.move,"one victim exit while the attacker still plays");
+    Check(ended.victimReleased&&!ended.wait&&ended.endedMove==action.move&&std::string_view(ended.roleExit)=="evaluated victim end","one victim exit while the attacker still plays");
     NativeDeathDelays::Subjects pending{};Check(delays.PendingSubjects(pending)==1&&pending[0]==victim,"observe native death after release");
     int cancelled{},debited{};
     const auto read=[&]{return ClassifyNativeDeath(55,victim.generation,NativeDeathObservation{reallocated,2,false,true,true},
         [&](auto o){return std::optional{delays.Observe(victim,o,at+2126)};},[]{return true;});};
     auto settled=SettlePeerDeath({},read,[&](auto){++cancelled;return true;},[&]{++debited;return true;},[](bool){return true;});
     Check(settled.issued&&debited==1&&cancelled==0&&!delays.Observe(victim,{action,2},at+2200).endedMove,"no attacker cancellation or duplicate role end");
+    NativeDeathDelays split;
+    Check(split.Observe(victim,{action,0,false,true,false,55,2},at).startedOn==2,"two registered allocations hold only the matching victim");
+    const auto departed=split.Observe(victim,{{},0},at+220);
+    Check(departed.victimReleased&&std::string_view(departed.roleExit)=="victim controller changed","controller exit remains distinct from a measured final phase");
     NativeDeathDelays limited;
     limited.Observe(victim,{action,2,false,true},at);
     const auto timeout=limited.Observe(victim,{action,2,false,true},at+4000);
-    Check(timeout.victimReleased&&timeout.limit,"a timed-out terminal hold never cancels the surviving attacker");
+    Check(timeout.victimReleased&&timeout.limit&&std::string_view(timeout.roleExit)=="hold limit","a timed-out terminal hold never cancels the surviving attacker");
     delays.Forget(victim.id);Check(!delays.PendingSubjects(pending),"native death retires the credited generation");
     std::cout<<"PASS r271 credited terminal victim releases once and preserves the attacker\n";
 }
