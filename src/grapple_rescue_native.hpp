@@ -59,8 +59,6 @@ inline bool FreeHelper(const Cast& c){
     const auto h=pd::StageController(c.actor[0],c.body[0]);return h&&!h->instance;
 }
 struct StartContext {const Live& grab;const nr_enemy::Link& link;Id scope;};
-struct NativeSync {Id scope{},through{};Attempt id{};Cast cast{};};
-inline std::atomic<std::shared_ptr<const NativeSync>> nativeSync;
 inline void ArmSync(const void* raw,const Attempt& id){
     const auto& ctx=*static_cast<const StartContext*>(raw);
     nativeSync.store(std::make_shared<const NativeSync>(NativeSync{ctx.scope,GetTickCount64()+30000,id,ctx.grab.cast}));
@@ -229,6 +227,7 @@ inline bool CompatibleObserver(const Cast& c,const Move& m){
 }
 inline void EndPresentation(const Script& api,Id now){
     auto& p=showing;if(!p.id.press)return;
+    observerSync.store({});
     retiredPresentation=(std::max)(retiredPresentation,p.id.press);
     for(unsigned i=0;i<3;++i)if(p.ours[i]&&p.cast.actor[i].Matches(p.cast.body[i])&&
         (i==2||mem::Player(i)==p.cast.body[i])){
@@ -251,7 +250,10 @@ inline void Present(const Script& api,const nr_enemy::Link& link,const Message& 
        !CompatibleObserver(c,msg.id.grab.Stock())){
         retiredPresentation=(std::max)(retiredPresentation,msg.id.press);EndPresentation(api,now);return;
     }
-    if(!p.id.press){p.id=msg.id;p.cast=c;}
+    if(!p.id.press){
+        p.id=msg.id;p.cast=c;
+        observerSync.store(std::make_shared<const NativeSync>(NativeSync{runtimeScope,now+30000,msg.id,c}));
+    }
     if(p.id!=msg.id||p.cast!=c||msg.sequence==p.lastPacket)return;
     p.lastPacket=msg.sequence;p.seen=now;
     const auto current=[&]{return c.Bound(false)&&runtimeScope==enemies::scopeVersion.load()&&
@@ -363,7 +365,7 @@ inline void ScriptTick(void* vm,Id now,bool held){
     static Id servicedFrame{};
     if(!vm||!r15_context::OwnsIdleFrame())return;
     if(scope!=runtimeScope){
-        if(showing.id.press){bystander::Unpublish();showing={};}
+        if(showing.id.press){observerSync.store({});bystander::Unpublish();showing={};}
         ResetInput(scope);nativeSync.store({});owner={};live=started={};exitSample={};lastRequest=servicedFrame=retiredPresentation=0;runtimeScope=scope;
     }
     if(!scope||native_join::practiceProfile)return;

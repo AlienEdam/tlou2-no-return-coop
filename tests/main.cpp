@@ -976,6 +976,7 @@ void TestInfectedClipBanks();
 #include "backpack.hpp"
 #include "backpack_handoff.hpp"
 #include "player_collision.hpp"
+#include "partner_collision_solver.hpp"
 #include "collision_ingress.hpp"
 #include "wounds.hpp"
 #include "gunshot_visuals.hpp"
@@ -1040,6 +1041,7 @@ void TestInfectedClipBanks();
 int main(int argc,char** argv){
     ArchivedArchetypes();
     try {
+        if(argc==3&&std::string_view(argv[1])=="player-collision-solver"){partner_collision_solver_tests::Run(argv[2]);return 0;}
         if(argc==4&&std::string_view(argv[1])=="release-version")return release_version_tests::Run(argv[2],argv[3]);
         if(argc==4&&std::string_view(argv[1])=="scaled-assault"){encounter_scaling_tests::Endpoint(std::string_view(argv[2])=="guest",std::stoul(argv[3]));return 0;}
         if(argc==4&&std::string_view(argv[1])=="hunted-births"){hunted_birth_tests::Replay(argv[2],argv[3]);return 0;}

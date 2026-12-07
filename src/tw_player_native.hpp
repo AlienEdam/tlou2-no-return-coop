@@ -9,26 +9,64 @@
 #include "player_gait_rest.hpp"
 #include "coop_revive_track_render.hpp"
 #include "partner_collision_native.hpp"
+#include "coop_revive.hpp"
+#include "grapple_rescue_input.hpp"
 
 namespace standalone::tw_player_native {
 using namespace animation;
 struct PublicSession {std::uint64_t host{},guest{},ticket{},serial{};bool isHost{};};
 inline std::atomic<std::shared_ptr<const PublicSession>> publicSession{};
-inline bool CollisionRoom(const partner_collision::native::Pair& pair,std::uintptr_t owner,std::uintptr_t other,std::uint64_t now,std::uint64_t sampledUs){
+inline partner_collision::Reason CollisionAction(unsigned seat,std::uintptr_t actor,mem::Handle handle,std::uint64_t now){
+    using enum partner_collision::Reason;
+    if(r97_players::ExclusiveFrame(actor)||!revive_tracks::drawing.AllowsOrdinary(seat,actor,handle.generation,now))return Revive;
+    if(r97_players::NonDodgeHeld(actor,now))return PairedAction;
+    switch(tw_player_paired::Classify(mem::game,actor,true)){
+    case tw_player_paired::State::Paired:return PairedAction;
+    case tw_player_paired::State::Ordinary:return Ready;
+    default:return UnverifiedAction;
+    }
+}
+inline partner_collision::Reason CollisionRoom(const partner_collision::native::Pair& pair,std::uintptr_t owner,std::uintptr_t other,std::uint64_t now){
+    using enum partner_collision::Reason;
     const auto room=publicSession.load(std::memory_order_acquire);
     const auto lease=publishedBinding.load(std::memory_order_acquire);
     if(!room||!lease||room->serial!=pair.session||lease->traceId!=pair.lease||room->ticket!=lease->ticket||
        lease->local!=pair.owner||lease->partner!=pair.other||lease->look!=pair.look||!lease->place.node||!lease->place.sub||
-       !native_join::shared.actorAllowed.load(std::memory_order_acquire)||!ReplicaReady(other,lease->look))return false;
-    if(!tw_state::frames.CollisionLifeCurrent(lease->ticket,lease->place,lease->look,pair.stream,pair.life,sampledUs)||
-       r97_players::Held(owner,now)||r97_players::Held(other,now)||r97_players::ExclusiveFrame(owner)||r97_players::ExclusiveFrame(other)||
-       !revive_tracks::drawing.AllowsOrdinary(0,owner,pair.owner.generation,now)||
-       !revive_tracks::drawing.AllowsOrdinary(1,other,pair.other.generation,now)||
-       !tw_player_paired::Ordinary(owner)||!tw_player_paired::Ordinary(other))return false;
+       !native_join::shared.actorAllowed.load(std::memory_order_acquire)||!ReplicaReady(other,lease->look))return Changed;
+    if(!tw_state::frames.collisionPeer.load())return NoCapability;
+    if(!tw_state::frames.CollisionCurrent(pair.epoch))return Changed;
+    if(grapple_rescue::PlayersOverlap(pair.owner,pair.other,now))return PairedAction;
+    const auto physical=CollisionAction(0,owner,pair.owner,now);
+    if(physical!=Ready)return physical;
+    const auto replica=CollisionAction(1,other,pair.other,now);
+    if(replica!=Ready)return replica;
     tw_player_root_owner::Health life{};
-    return tw_player_root_owner::HasLife(owner,life)&&tw_player_root_owner::HasLife(other,life)&&
-           room==publicSession.load()&&lease==publishedBinding.load()&&native_join::shared.actorAllowed.load();
+    if(!tw_player_root_owner::HasLife(owner,life))return Dead;
+    return room==publicSession.load()&&lease==publishedBinding.load()&&native_join::shared.actorAllowed.load()&&
+           tw_state::frames.CollisionCurrent(pair.epoch)?Ready:Changed;
 }
+inline void RefreshCollision(const std::shared_ptr<const PublicSession>& scope,const Lease& lease,
+                             const tw_state::Remote* latest,double seconds,bool reviving,bool rescuing){
+    namespace collision=partner_collision;
+    using Why=collision::Reason;
+    const bool capable=tw_state::frames.collisionPeer.load();
+    Why admission=Why::Ready;
+    if(!scope||scope->ticket!=lease.ticket)admission=Why::NoSession;
+    else if(!capable)admission=Why::NoCapability;
+    else if(!latest)admission=Why::NoSample;
+    else if(!latest->ownerAlive)admission=Why::Dead;
+    else if(latest->cachedLocator)admission=Why::Cached;
+    else if(reviving)admission=Why::Revive;
+    else if(rescuing)admission=Why::PairedAction;
+    else admission=collision::ShapeReason(latest->collisionShape);
+    if(admission==Why::Ready&&tw_state::frames.CollisionCurrent(latest->collisionEpoch)){
+        const auto& p=latest->ownerLocator.position;
+        collision::native::Publish({scope->serial,lease.traceId,lease.look,latest->owner.stream,latest->lifeStartSeq,
+            lease.local,lease.partner,latest->collisionEpoch},{latest->seq,latest->sourceUs,latest->received,
+            {p[0],p[1],p[2]},tw_state::frames.measuredTransitMs.load(),latest->collisionShape},seconds);
+    }else collision::native::Clear(admission==Why::Ready?Why::Changed:admission);
+}
+
 inline bool PartnerGroundStill(std::uintptr_t peer,std::uint64_t now) noexcept {
     const auto session=publicSession.load(std::memory_order_acquire);
     const auto lease=publishedBinding.load(std::memory_order_acquire);
@@ -91,9 +129,10 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     static std::uint64_t serial{};
     const auto tick=++serial;
     tw_trace::tape.BeginTick(lease?lease->traceId:0,tick);
-    if(!lease||!native_join::shared.actorAllowed){r97_players::CollectHideout(0);r97_players::ShowHideout(0,{});contactSamples={};r97_players::StateAlive(false);tw_player_inputs::Reset();return;}
+    if(!lease||!native_join::shared.actorAllowed){partner_collision::native::Clear(partner_collision::Reason::NoSession);r97_players::CollectHideout(0);r97_players::ShowHideout(0,{});contactSamples={};r97_players::StateAlive(false);tw_player_inputs::Reset();return;}
     const auto local=mem::Resolve(lease->local),partner=mem::Resolve(lease->partner);
     if(!SeatsCurrent(local,partner)||!ReplicaReady(partner,lease->look)){
+        partner_collision::native::Clear(partner_collision::Reason::Changed);
         r97_players::CollectHideout(0);r97_players::ShowHideout(0,{});
         contactSamples={};
         tw_trace::tape.Hold(lease->traceId);r97_players::StateAlive(false);tw_player_inputs::Remote(0,false);return;
@@ -114,7 +153,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     const bool partnerObserved=previous&&scope&&canPlace&&tw_player_root_owner::AliveAtFrame(partner,lease->partner)&&
         TracePresentation(lease,SeatRole::Partner,partner,previous.look,partnerPose);
     std::uint64_t ownLook{};
-    if(!mem::Read(local+0x180,ownLook)||!ownLook){r97_players::CollectHideout(0);r97_players::ShowHideout(0,{});return;}
+    if(!mem::Read(local+0x180,ownLook)||!ownLook){partner_collision::native::Clear(partner_collision::Reason::Changed);r97_players::CollectHideout(0);r97_players::ShowHideout(0,{});return;}
     float seconds{};
     tw_state::Frame outgoing;
     const bool inputs=tw_player_inputs::ReadLocal(local,frameNumber,outgoing.flags,seconds);
@@ -122,6 +161,12 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     if(haveDelta)r97_players::FrameDelta(seconds);
     tw_state::Remote latest;
     const bool haveRemote=tw_state::frames.Pump(lease->ticket,lease->place,lease->look,partner,&latest);
+    namespace collision=partner_collision;
+    using Why=collision::Reason;
+    const bool capable=tw_state::frames.collisionPeer.load();
+    const bool reviving=capable&&coop_revive::channel.NeedsPlayerOverlap(now);
+    const bool rescuing=capable&&grapple_rescue::PlayersOverlap(lease->local,lease->partner,now);
+    RefreshCollision(scope,*lease,haveRemote?&latest:nullptr,haveDelta?seconds:0.,reviving,rescuing);
     static partner_head::Resume ordinaryPresentation;
     if(haveRemote&&(rootAccess.mode!=tw_player_root_owner::RootMode::Ordinary||r97_players::ExclusiveFrame(partner))){
         ordinaryPresentation.Hold(lease->traceId,latest.owner.stream,latest.lifeStartSeq,latest.seq);
@@ -146,6 +191,19 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
         if(!outgoing.ownerAlive)lastStream=0;
         alignas(16) Body actual{};
         const bool capturedBody=ReadWorldBody(local,actual)&&native_join::ValidBody(actual);
+        if(tw_state::frames.collisionShapePeer.load()){
+            outgoing.collisionShape=collision::Unknown;
+            if(reviving)outgoing.collisionShape=collision::Reviving;
+            else if(rescuing)outgoing.collisionShape=collision::Paired;
+            else if(capturedBody&&outgoing.ownerAlive){
+                const auto action=CollisionAction(0,local,lease->local,now);
+                if(action==Why::Revive)outgoing.collisionShape=collision::Reviving;
+                else if(action==Why::PairedAction)outgoing.collisionShape=collision::Paired;
+                else if(action!=Why::Ready)outgoing.collisionShape=collision::Unverified;
+                else if(!collision::native::Unattached(local))outgoing.collisionShape=collision::Attached;
+                else outgoing.collisionShape=collision::native::OwnerWidth(local,lease->local);
+            }
+        }
         const bool ownerFree=revive_tracks::drawing.AllowsOrdinary(0,local,lease->local.generation,now);
         if(capturedBody){
             outgoing.locator={{actual.v[0],actual.v[1],actual.v[2]},{actual.v[4],actual.v[5],actual.v[6],actual.v[7]}};
@@ -195,7 +253,6 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
         }
     }
     if(!haveRemote||!scope||scope->ticket!=lease->ticket||!latest.ownerAlive||!tw_player_root_owner::Fresh(now,latest.received)){
-        partner_collision::native::Clear();
         r97_players::ShowHideout(partner,{});r97_players::ShowInventory(partner,{});
         partner_backpack::Restore(lease->local,lease->partner,lease->traceId,[&]{
             return scope&&scope==publicSession.load()&&scope->ticket==lease->ticket&&SeatsCurrent(local,partner)&&
@@ -224,13 +281,6 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
             tw_trace::tape.ObserveContact(TraceScope(scope,*lease,latest.owner),lease->traceId,now,latest.seq,latest.lifeStartSeq,
                                         contactHeld,r97_players::NonDodgeHeld(partner,now),canPlace,actual);
     }
-    if(!latest.cachedLocator&&rootAccess.mode==tw_player_root_owner::RootMode::Ordinary&&partnerAlive&&!r97_players::ExclusiveFrame(partner)&&
-       !r97_players::ExclusiveFrame(local)&&scope==publicSession.load()&&lease==publishedBinding.load()&&
-       tw_player_root_owner::AliveAtFrame(local,lease->local)){
-        const auto& pos=latest.ownerLocator.position;
-        partner_collision::native::Publish({scope->serial,lease->traceId,lease->look,latest.owner.stream,latest.lifeStartSeq,lease->local,lease->partner},
-            {latest.seq,latest.sourceUs,latest.received,{pos[0],pos[1],pos[2]},tw_state::frames.measuredTransitMs.load(std::memory_order_relaxed)});
-    }else partner_collision::native::Clear();
     if(!canPlace||!partnerAlive){
         partner_backpack::ReleaseAuthority();r97_players::ShowInventory(partner,{});
         lease->verified=0;tw_trace::tape.Hold(lease->traceId);return;

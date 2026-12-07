@@ -287,6 +287,8 @@ try {
         if($LASTEXITCODE){throw "$location ground sound matching failed"}
     }
     if(Test-Path -LiteralPath $RetailExecutable){
+        & "$out\standalone-tests.exe" player-collision-solver $RetailExecutable
+        if($LASTEXITCODE){throw 'Physical player collision solver fixture failed'}
         $dataRoot=if($FaceArchiveRoot){$FaceArchiveRoot}else{Split-Path -LiteralPath $RetailExecutable}
         $adult=Test-Path -LiteralPath (Join-Path $dataRoot 'build/pc/main/sp-common.psarc')
         $young=Test-Path -LiteralPath (Join-Path $dataRoot 'build/pc/main/world-flashback-guitar.psarc')

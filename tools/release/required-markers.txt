@@ -376,3 +376,7 @@ PASS r293 shared resource identity, host arbitration, replay, one-sided spawns a
 PASS r293 both stock collectors, observer-only retirement and actor-free container opening
 PASS r293 archived pickup, retirement and container bindings reject altered retail code
 PASS r296 signed Hello masks, legacy verdicts and independent resource and glass messages
+PASS r298 signed collision widths, immediate paired withdrawals, stable ordinary epochs and legacy clocks on both seats
+PASS r298 moving and stationary collision sample deadlines, transit, teleport and missing frame clock
+PASS r298 physical host and guest block all six world-solver routes across ordinary gaits, solo dodges, rolls and animation motion
+PASS r298 stock wall slide, steady contact, signed owner width without replica physics, stale samples and paired-action exemptions

@@ -68,6 +68,18 @@ inline void Run(){
         Check(b.x-a.x>.73f&&b.x-a.x<.86f,"both owners should settle at contact");
     }
     std::puts("PASS r267 physical players block and slide in both directions with scoped live capsules and stock world movement");
+    auto still=At({});
+    still.Update({2,66000,1016,{}});
+    const Vec start{-1,0,0},crossing{2,0,0};
+    Check(Limit(start,crossing,.4f,.4f,still,1466,0.).clipped,"a measured stationary body bridges a short pause without a simulation clock");
+    Check(Limit(start,crossing,.4f,.4f,still,1467,dt).reason==Reason::Stale,"stationary body expires at its original receipt deadline");
+    still.Update({2,66000,1460,{}});
+    Check(!still.Fresh(1467),"rendering a duplicate cannot renew the obstacle");
+    still.Update({3,82000,1032,{.08f,0,0},40.});
+    Check(still.Fresh(1242)&&!still.Fresh(1243),"moving body age includes the measured transit");
+    still.Update({4,98000,1048,{10,0,0}});
+    Check(!still.Fresh(1229),"a jump in the signed locator loses its extended lifetime");
+    std::puts("PASS r298 moving and stationary collision sample deadlines, transit, teleport and missing frame clock");
 }
 }
 

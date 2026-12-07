@@ -431,6 +431,11 @@ public:
     View Inspect(Id now){
         std::lock_guard guard(mutex_);Advance(now);return Snapshot(now);
     }
+    bool NeedsPlayerOverlap(Id now)const{
+        std::lock_guard guard(mutex_);
+        return binding_&&!terminal_&&(owner_.phase!=Phase::Standing||
+            (everPaired_&&PeerFresh(now)&&peer_.phase!=Phase::Standing));
+    }
 private:
     bool CanStartDown(Id now)const{
         return !terminal_&&!Committed()&&HitPair(now)&&owner_.phase==Phase::Standing&&nextEpisode_<LastTimedSequence;

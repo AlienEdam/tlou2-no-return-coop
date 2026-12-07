@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "partner_collision.hpp"
-#include "tw_player_root_commit.hpp"
+#include "animation_native.hpp"
+#include "player_pose_math.hpp"
 #include "third_party/minhook/include/MinHook.h"
 #include <array>
 #include <atomic>
@@ -9,6 +10,7 @@
 
 namespace standalone::partner_collision::native {
 namespace mem=native_join::native;
+namespace physics=retail::player_collision;
 using Point=std::array<float,4>;
 using Pin=tw_player_inputs::detail::Pin;
 inline constexpr Pin Pins[]{
@@ -33,36 +35,38 @@ inline constexpr Pin Pins[]{
     {"PlayerScale",0xda7960,9,0x4c242c04988d12d4ULL},
     {"StanceResource",0x1340d70,46,0x9eb8ecf60cf88d64ULL}
 };
-inline constexpr std::array<std::uintptr_t,5> VelocityCalls{0xc3e730,0xc3eabd,0xc3f07f,0xc3f211,0xc3f446};
-inline constexpr std::array<std::uintptr_t,3> StepCalls{0xc3eb6b,0xc3f300,0xc3f52e};
-inline constexpr std::uintptr_t VelocityRva=0x1d379f0,StepRva=0x1d35690,ControllerTable=0x2ca41e8,
+inline constexpr std::uintptr_t ControllerTable=0x2ca41e8,
     ShapeTable=0x2ca4330,Radius=0xb451f0,ShapeRadius=0xb45210;
 struct Pair {
     Id session{},lease{},look{};std::uint32_t stream{},life{};
     mem::Handle owner{},other{};
+    Id epoch{};
     bool operator==(const Pair&)const=default;
 };
-struct Witness {Pair pair{};Motion peer{};};
+struct Witness {Pair pair{};Motion peer{};double seconds{};};
 inline Witness contact{};
 inline std::mutex contactLock;
-inline std::atomic<bool> installed{},armed{};
-inline std::atomic<Id> velocityStops{},stepStops{};
-using VerifyRoom=bool(*)(const Pair&,std::uintptr_t,std::uintptr_t,Id,Id);
+inline std::atomic<bool> installed{};
+inline std::atomic<Reason> available{Reason::NoSession};
+using VerifyRoom=Reason(*)(const Pair&,std::uintptr_t,std::uintptr_t,Id);
 inline VerifyRoom inRoom{};
-inline void Clear(){
-    if(!armed.load(std::memory_order_acquire))return;
-    std::lock_guard lock(contactLock);contact={};armed.store(false,std::memory_order_release);
+inline void Clear(Reason why){
+    if(available.load(std::memory_order_acquire)==why)return;
+    std::lock_guard lock(contactLock);contact={};available.store(why,std::memory_order_release);
 }
-inline void Publish(const Pair& pair,const Sample& sample){
-    if(!installed.load(std::memory_order_acquire)||!pair.session||!pair.lease||!pair.look||!pair.stream||!pair.owner.generation||!pair.other.generation||
-       pair.owner==pair.other||!sample.seq||!sample.received||!Finite(sample.position)){Clear();return;}
+inline void Publish(const Pair& pair,const Sample& sample,double seconds){
+    if(!pair.session||!pair.lease||!pair.look||!pair.stream||!pair.epoch||!pair.owner.generation||!pair.other.generation||
+       pair.owner==pair.other||!sample.seq||!sample.received||!Finite(sample.position)){Clear(Reason::NoSample);return;}
     std::lock_guard lock(contactLock);
     if(contact.pair!=pair){contact={};contact.pair=pair;}
-    contact.peer.Update(sample);armed.store(true,std::memory_order_release);
+    contact.peer.Update(sample);
+    contact.seconds=std::isfinite(seconds)&&seconds>0.&&seconds<=.25?seconds:0.;
+    available.store(Reason::Ready,std::memory_order_release);
 }
 inline bool Verify(std::uintptr_t base){
     if(!base)return false;
     for(const auto& pin:Pins)if(!tw_player_inputs::detail::Matches(base,pin))return false;
+    for(const auto& pin:physics::Pins)if(!pin_match::Matches(base,pin))return false;
     return tw_player_locator::MatchImagePointers(base,[&](std::uintptr_t code){
         std::uintptr_t a{},b{},scale{};
         return mem::Read(base+ControllerTable+0x78,a)&&a==code+Radius&&mem::Read(base+ShapeTable+0x40,b)&&b==code+ShapeRadius&&
@@ -82,84 +86,133 @@ inline bool Width(std::uintptr_t controller,float& radius){
     std::uintptr_t shape{},table{};mem::Handle body{},owner{};float configured{};
     if(!mem::Read(controller+0x6a8,shape)||!shape||!mem::Read(shape,table)||table!=mem::game+ShapeTable||
        !mem::Read(controller+0xb0,body)||!mem::Read(shape+8,owner)||owner.slot!=body.slot||owner.generation!=body.generation||
-       !mem::Read(controller+0x6a0,configured)||!SoundRadius(configured))return false;
+       !mem::Read(controller+0x6a0,configured)||!std::isfinite(configured))return false;
     using ReadRadius=float(__fastcall*)(std::uintptr_t,bool);
     __try{radius=reinterpret_cast<ReadRadius>(mem::game+Radius)(controller,false);}
     __except(NR_FREEZE_FILTER(87,EXCEPTION_EXECUTE_HANDLER)){return false;}
     return SoundRadius(radius);
 }
-inline bool Correct(std::uintptr_t controller,const Point* input,bool velocity,Point& output){
-    if(!installed.load(std::memory_order_acquire)||!armed.load(std::memory_order_acquire)||!inRoom||!input)return false;
-    Point source{};if(!mem::Read(reinterpret_cast<std::uintptr_t>(input),source)||(source[0]==0&&source[2]==0))return false;
-    Witness proof;{std::lock_guard lock(contactLock);proof=contact;}
-    const auto now=GetTickCount64(),local=mem::Resolve(proof.pair.owner),other=mem::Resolve(proof.pair.other);
-    if(!local||!other||local==other||now<proof.peer.last.received||now-proof.peer.last.received>FreshMs||
-       !Typed(controller,local,proof.pair.owner)||mem::Seat(0)!=proof.pair.owner||mem::Seat(1)!=proof.pair.other)return false;
-    // Grounded owners have an unparented frame. Lifts and scripted attachments
-    // keep their own motion. A generation-checked world root anchors our step.
-    tw_player_root_commit::Frame frame{},partnerFrame{};
-    if(!mem::Read(local+0x100,frame)||!tw_player_root_commit::Unparented(frame.parent)||!native_join::ValidBody(frame.local))return false;
-    const Vec at{frame.local.v[0],frame.local.v[1],frame.local.v[2]};
-    const auto sep=Sub(at,proof.peer.last.position);
-    float seconds{};if(!tw_player_inputs::FrameDelta(seconds))return false;
-    const Vec raw{source[0],source[1],source[2]};const auto step=velocity?Scale(raw,seconds):raw;
-    if(!Finite(step)||std::abs(step.y)>3.)return false;
-    const auto travel=std::sqrt(Dot(step,step));
-    const auto reach=2.5+travel+.240*std::sqrt(Dot(proof.peer.velocity,proof.peer.velocity));
-    if(travel>LongestGroundStep||Dot(sep,sep)>reach*reach||std::abs(sep.y)>4.)return false;
-    std::uintptr_t partnerController{};
-    if(!mem::Read(other+0x100,partnerFrame)||!tw_player_root_commit::Unparented(partnerFrame.parent)||
-       !mem::Read(other+0x50c0,partnerController)||controller==partnerController||!Typed(partnerController,other,proof.pair.other)||
-       !inRoom(proof.pair,local,other,now,proof.peer.last.sourceUs))return false;
-    float r1{},r2{};if(!Width(controller,r1)||!Width(partnerController,r2))return false;
-    const auto result=Limit(at,step,r1,r2,proof.peer,now,seconds);
-    if(!result.clipped)return false;
-    const auto value=velocity?Scale(result.step,1./seconds):result.step;
-    // An incoming retire or new life may invalidate the frame during the native
-    // shape reads. Recheck both the exact signed state and its local incarnation.
-    {std::lock_guard lock(contactLock);if(contact.pair!=proof.pair||contact.peer.last.seq!=proof.peer.last.seq)return false;}
-    if(!inRoom(proof.pair,local,other,now,proof.peer.last.sourceUs)||!Typed(controller,local,proof.pair.owner)||
-       mem::Seat(0)!=proof.pair.owner||mem::Seat(1)!=proof.pair.other)return false;
-    output=source;output[0]=value.x;output[2]=value.z;return true;
+inline Shape OwnerWidth(std::uintptr_t actor,mem::Handle handle){
+    std::uintptr_t controller{};float width{};
+    return mem::Read(actor+0x50c0,controller)&&Typed(controller,actor,handle)&&Width(controller,width)
+        ?Measure(width):Unknown;
 }
-using VelocityFn=void(__fastcall*)(std::uintptr_t,const Point*);
-using StepFn=void(__fastcall*)(std::uintptr_t,const char*,unsigned,const char*,const Point*,const Point*);
-inline VelocityFn stockVelocity{};
-inline StepFn stockStep{};
-inline void __fastcall Velocity(std::uintptr_t ctrl,const Point* v){
-    const auto error=GetLastError();alignas(16) Point result{};
-    const bool clip=Correct(ctrl,v,true,result);
-    if(clip)++velocityStops;SetLastError(error);stockVelocity(ctrl,clip?&result:v);
+inline bool Unattached(std::uintptr_t actor){
+    std::uint64_t handle{};
+    return mem::Read(actor+0x100+offsetof(tw_player_root_commit::Parent,handle),handle)&&!handle;
 }
-inline void __fastcall Step(std::uintptr_t ctrl,const char* src,unsigned line,const char* caller,const Point* v,const Point* facing){
-    const auto error=GetLastError();alignas(16) Point result{};
-    const bool clip=Correct(ctrl,v,false,result);
-    if(clip)++stepStops;SetLastError(error);stockStep(ctrl,src,line,caller,clip?&result:v,facing);
+
+enum class Route {Ground, MeleeXZ, Move, Slide, PointToPoint, NoGround};
+inline constexpr std::array RouteNames{"ground","meleeXZ","move","slide","pointToPoint","noGround"};
+static_assert(RouteNames.size()==physics::Calls.size());
+inline std::array<std::array<std::atomic<Id>,ReasonNames.size()>,RouteNames.size()> decisions{};
+inline Vec XYZ(const Point& p){return {p[0],p[1],p[2]};}
+
+// DoMove starts at the controller center, which includes a rotated, stance-specific
+// offset. Signed movement locators are feet. Preserve any offset of this sub-step
+// from the current center (free movement can supply an already advanced origin).
+inline Reason SweepOrigin(Route route,const Point& origin,const native_join::Body& root,const Point& offset,Vec& feet){
+    const auto& p=root.v;
+    const auto rotated=player_math::Rotate({p[4],p[5],p[6],p[7]},offset);
+    feet=Sub(XYZ(origin),XYZ(rotated));
+    if(!Finite(feet))return Reason::InvalidMove;
+    if(route==Route::PointToPoint||route==Route::NoGround){
+        const auto d=Sub(feet,{p[0],p[1],p[2]});
+        // A query starting elsewhere in the level is a placement probe.
+        if(Dot(d,d)>.5*.5||std::abs(d.y)>1.)return Reason::Probe;
+    }
+    return Reason::Ready;
 }
-template<class AddHook,class RemoveHook> inline bool RegisterSites(std::uintptr_t base,AddHook add,RemoveHook remove){
-    std::array<std::uintptr_t,VelocityCalls.size()+StepCalls.size()> created{};std::size_t count{};
-    const auto group=[&](const auto& sites,std::uintptr_t callee,void* adapter){
-        for(const auto site:sites){
-            if(!add(base+site,base+callee,adapter))return false;
-            created[count++]=base+site;
-        }
-        return true;
-    };
-    if(group(VelocityCalls,VelocityRva,reinterpret_cast<void*>(&Velocity))&&
-       group(StepCalls,StepRva,reinterpret_cast<void*>(&Step)))return true;
-    while(count)remove(created[--count]);
-    return false;
+inline Reason Correct(Route route,std::uintptr_t controller,const Point* from,const Point* input,Point& output){
+    const auto availability=available.load(std::memory_order_acquire);
+    if(availability!=Reason::Ready)return availability;
+    Witness proof;
+    {std::lock_guard lock(contactLock);proof=contact;}
+    const auto& pair=proof.pair;
+    const auto now=GetTickCount64();
+    const auto current=[&]{return mem::Seat(0)==pair.owner&&mem::Seat(1)==pair.other;};
+    const auto local=mem::Resolve(pair.owner),other=mem::Resolve(pair.other);
+    if(!local||!other||local==other||!current())return Reason::Changed;
+    if(!Typed(controller,local,pair.owner))return Reason::ForeignController;
+    if(!proof.peer.Fresh(now))return Reason::Stale;
+    Point origin{},source{};
+    if(!mem::Read(reinterpret_cast<std::uintptr_t>(from),origin)||!mem::Read(reinterpret_cast<std::uintptr_t>(input),source))return Reason::InvalidMove;
+    const auto step=XYZ(source);
+    if(!Finite(step)||!Finite(XYZ(origin)))return Reason::InvalidMove;
+    const double distance=Dot(step,step);
+    if(distance<1.e-12)return Reason::Stationary;
+    if(distance>LongestGroundStep*LongestGroundStep||std::abs(step.y)>3.)return Reason::InvalidMove;
+    const auto separation=Sub(XYZ(origin),proof.peer.last.position);
+    const auto reach=5.+std::sqrt(distance)+.240*std::sqrt(Dot(proof.peer.velocity,proof.peer.velocity));
+    if(Dot(separation,separation)>reach*reach)return Reason::Far;
+    if(!Unattached(local)||!Unattached(other))return Reason::AttachedBody;
+    const auto room=inRoom(pair,local,other,now);
+    if(room!=Reason::Ready)return room;
+    native_join::Body root{};Point offset{};Vec at{};
+    if(!animation::ReadWorldBody(local,root)||!native_join::ValidBody(root)||!mem::Read(controller+0x5d0,offset))return Reason::InvalidMove;
+    const auto start=SweepOrigin(route,origin,root,offset,at);
+    if(start!=Reason::Ready)return start;
+    float own{};
+    if(!Width(controller,own))return Reason::OwnerShape;
+    float legacyWidth{};
+    if(!HasWidth(proof.peer.last.shape)){
+        std::uintptr_t second{};
+        if(!mem::Read(other+0x50c0,second)||second==controller||!Typed(second,other,pair.other)||!Width(second,legacyWidth))return Reason::PeerShape;
+    }
+    // Withdrawals invalidate the epoch even if a new ordinary state has already
+    // arrived. A later ordinary packet by itself does not open a one-frame hole.
+    {std::lock_guard lock(contactLock);
+        if(contact.pair!=pair)return Reason::Changed;
+        proof.peer=contact.peer;proof.seconds=contact.seconds;
+    }
+    const auto shape=proof.peer.last.shape;
+    const auto limited=Limit(at,step,HasWidth(shape)?Metres(Measure(own)):own,
+                             HasWidth(shape)?Metres(shape):legacyWidth,proof.peer,GetTickCount64(),proof.seconds);
+    if(!limited.clipped)return limited.reason;
+    if(!current()||mem::Resolve(pair.owner)!=local||mem::Resolve(pair.other)!=other||!Typed(controller,local,pair.owner))return Reason::Changed;
+    const auto final=inRoom(pair,local,other,now);
+    if(final!=Reason::Ready)return final;
+    output=source;output[0]=limited.step.x;output[2]=limited.step.z;
+    return Reason::Block;
 }
+using MoveFn=Point*(__fastcall*)(std::uintptr_t,Point*,const Point*,const Point*,const void*,bool,bool);
+inline MoveFn stockMove{};
+template<Route route> inline Point* __fastcall Move(std::uintptr_t ctrl,Point* out,const Point* start,const Point* step,
+                                                     const void* filter,bool first,bool second){
+    const auto error=GetLastError();alignas(16) Point limited{};
+    const auto reason=Correct(route,ctrl,start,step,limited);
+    decisions[static_cast<unsigned>(route)][static_cast<unsigned>(reason)].fetch_add(1,std::memory_order_relaxed);
+    SetLastError(error);
+    return stockMove(ctrl,out,start,reason==Reason::Block?&limited:step,filter,first,second);
+}
+inline constexpr std::array<MoveFn,6> Moves{Move<Route::Ground>,Move<Route::MeleeXZ>,Move<Route::Move>,Move<Route::Slide>,
+                                            Move<Route::PointToPoint>,Move<Route::NoGround>};
 inline bool Prepare(std::uintptr_t base,VerifyRoom room){
     if(!room||!Verify(base))return false;
-    stockVelocity=reinterpret_cast<VelocityFn>(base+VelocityRva);stockStep=reinterpret_cast<StepFn>(base+StepRva);
-    if(!RegisterSites(base,[](auto at,auto target,void* adapter){
-        return MH_CreateCallHook(reinterpret_cast<void*>(at),reinterpret_cast<void*>(target),adapter)==MH_OK;
-    },[](auto at){MH_RemoveHook(reinterpret_cast<void*>(at));}))return false;
+    stockMove=reinterpret_cast<MoveFn>(base+physics::DoMove);
+    for(std::size_t i=0;i<Moves.size();++i){
+        if(MH_CreateCallHook(reinterpret_cast<void*>(base+physics::Calls[i]),reinterpret_cast<void*>(stockMove),
+                            reinterpret_cast<void*>(Moves[i]))==MH_OK)continue;
+        while(i)MH_RemoveHook(reinterpret_cast<void*>(base+physics::Calls[--i]));
+        return false;
+    }
     inRoom=room;installed.store(true,std::memory_order_release);return true;
 }
 inline std::string Status(){
-    return "{\"physicalVelocityClipped\":"+std::to_string(velocityStops.load())+",\"physicalStepClipped\":"+std::to_string(stepStops.load())+"}";
+    std::ostringstream out;Id blocks{};
+    out<<"{\"routes\":{";
+    for(std::size_t i=0;i<RouteNames.size();++i){
+        if(i)out<<",";
+        out<<'"'<<RouteNames[i]<<"\":{";
+        for(std::size_t j=1;j<ReasonNames.size();++j){
+            const auto n=decisions[i][j].load(std::memory_order_relaxed);
+            if(j==static_cast<unsigned>(Reason::Block))blocks+=n;
+            if(j>1)out<<",";
+            out<<'"'<<ReasonNames[j]<<"\":"<<n;
+        }
+        out<<"}";
+    }
+    out<<"},\"physicalVelocityClipped\":0,\"physicalStepClipped\":"<<blocks<<"}";
+    return out.str();
 }
 }
-

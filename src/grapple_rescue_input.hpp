@@ -19,6 +19,15 @@ struct Cast {
     std::array<Id,3> Ids() const{return {actor[0].id,actor[1].id,actor[2].id};}
     std::array<unsigned,3> Gens() const{return {actor[0].handle.generation,actor[1].handle.generation,actor[2].handle.generation};}
 };
+struct NativeSync {Id scope{},through{};Attempt id{};Cast cast{};};
+inline std::atomic<std::shared_ptr<const NativeSync>> nativeSync,observerSync;
+inline bool PlayersOverlap(mem::Handle physical,mem::Handle partner,Id now){
+    const auto matches=[&](const std::shared_ptr<const NativeSync>& sync,unsigned local){
+        return sync&&sync->scope==enemies::scopeVersion.load()&&now<=sync->through&&
+            SameActor(sync->cast.actor[local].handle,physical)&&SameActor(sync->cast.actor[1-local].handle,partner);
+    };
+    return matches(nativeSync.load(),1)||matches(observerSync.load(),0);
+}
 struct Candidate {Id scope{},at{};Grab grab{};Cast cast{};bool facing{};RescueDraws placement{};bool measured{};};
 inline bool SyncDefinition(void* args,const Cast& cast,const Move& move){
     const Id at=reinterpret_cast<Id>(args);Id def{},name{},module{},track{},clip{};

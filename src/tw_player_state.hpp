@@ -4,6 +4,7 @@
 #include "players.hpp"
 #include "tw_movement.hpp"
 #include "ground_motion.hpp"
+#include "partner_collision.hpp"
 #include "placement_owner_clock.hpp"
 #include <atomic>
 #include <bit>
@@ -37,8 +38,10 @@ struct Frame {
     Datagram commands;
     partner_head::Pose head{};
     partner_hideout::Frame details{};
+    partner_collision::Shape collisionShape{};
+    std::uint64_t collisionEpoch{};
 };
-struct Header {Kind kind{};Identity owner{};std::uint32_t seq{};std::uint64_t sourceUs{};bool cachedLocator{};};
+struct Header {Kind kind{};Identity owner{};std::uint32_t seq{};std::uint64_t sourceUs{};bool cachedLocator{};partner_collision::Shape collisionShape{};};
 constexpr std::size_t HeaderBytes=52,TagBytes=32,WeaponOffset=28+13,SpineOffset=WeaponOffset+8;
 constexpr std::size_t SpineValidOffset=SpineOffset+80,LifeStartOffset=SpineValidOffset+1;
 constexpr std::size_t StateBytes=LifeStartOffset+4+1,MaxCommands=4079;
@@ -46,7 +49,8 @@ constexpr std::size_t HeadBytes=40;
 static_assert(sizeof(partner_head::Pose)==56&&offsetof(partner_head::Pose,rotation)==8);
 constexpr std::uint32_t HeadVersion=0x31444850u; // "PHD1" in a signed clock header
 constexpr std::uint64_t PartnerCollisionCapability=0x314c4f4352504eULL;
-inline Header ClockHeader(Kind kind){Header h{kind};h.owner.stream=HeadVersion;h.owner.look=partner_hideout::Capability;h.owner.place.node=partner_hideout::InventoryCapability;h.owner.place.sub=PartnerCollisionCapability;h.owner.place.start=partner_hideout::LegCapability;return h;}
+constexpr std::uint32_t CollisionShapeVersion=0x324c4f43; // COL2, clock packets only
+inline Header ClockHeader(Kind kind){Header h{kind};h.seq=CollisionShapeVersion;h.owner.stream=HeadVersion;h.owner.look=partner_hideout::Capability;h.owner.place.node=partner_hideout::InventoryCapability;h.owner.place.sub=PartnerCollisionCapability;h.owner.place.start=partner_hideout::LegCapability;return h;}
 constexpr std::size_t MaxDatagram=HeaderBytes+MaxCommands+TagBytes;
 inline bool Marker(Span b){return b.size()>=4&&!std::memcmp(b.data(),"TWM1",4);}
 inline bool CommandsValid(Span b){
@@ -58,6 +62,7 @@ inline Datagram Wrap(const Header& h,bool guest,const join_flow::Bytes32& key,Sp
     Datagram wire(HeaderBytes+payload.size()+TagBytes);
     auto* p=wire.data();
     std::memcpy(p,"TWM1",4);p[4]=static_cast<std::uint8_t>(h.kind);p[5]=guest?1:0;p[6]=(h.kind==Kind::State&&h.cachedLocator)?1:0;
+    p[7]=h.kind==Kind::State?h.collisionShape:0;
     native_join::Put(p+8,h.owner.stream,4);native_join::Put(p+12,h.seq,4);
     native_join::Put(p+16,h.owner.look,8);native_join::Put(p+24,h.owner.place.node,8);
     native_join::Put(p+32,h.owner.place.sub,8);native_join::Put(p+40,h.owner.place.start,4);
@@ -82,7 +87,8 @@ inline bool StateParts(Span wire,Span& core,Span& inventory){
 }
 inline bool Open(Span b,bool receiverGuest,const join_flow::Bytes32& key,Header& h,Span& payload){
     if(!Marker(b)||b.size()<HeaderBytes+TagBytes||b.size()>MaxDatagram||
-       b[5]!=(receiverGuest?0:1)||b[6]>1||(b[6]&&b[4]!=static_cast<std::uint8_t>(Kind::State))||b[7])return false;
+       b[5]!=(receiverGuest?0:1)||b[6]>1||((b[6]||b[7])&&b[4]!=static_cast<std::uint8_t>(Kind::State))||
+       !partner_collision::ValidShape(b[7]))return false;
     h.kind=static_cast<Kind>(b[4]);
     payload=b.subspan(HeaderBytes,b.size()-HeaderBytes-TagBytes);
     Span stateCore,stateInventory;
@@ -93,7 +99,7 @@ inline bool Open(Span b,bool receiverGuest,const join_flow::Bytes32& key,Header&
     if(!join_flow::Same(actual,join_flow::Sha(key,{join_flow::Text("standalone-twelve-weeks-r46"),b.first(b.size()-TagBytes)})))return false;
     const auto read=[&](std::size_t pos,unsigned size){return native_join::Get(b.data()+pos,size);};
     h.owner={Place{read(24,8),read(32,8),static_cast<std::uint32_t>(read(40,4))},read(16,8),static_cast<std::uint32_t>(read(8,4))};
-    h.seq=static_cast<std::uint32_t>(read(12,4));h.sourceUs=read(44,8);h.cachedLocator=b[6]!=0;
+    h.seq=static_cast<std::uint32_t>(read(12,4));h.sourceUs=read(44,8);h.cachedLocator=b[6]!=0;h.collisionShape=b[7];
     return true;
 }
 inline Datagram Encode(const Frame& f,bool supportsHead=false,bool supportsDetails=false,bool supportsInventory=false,bool supportsLegs=false){
@@ -155,6 +161,8 @@ struct Remote {
     partner_head::Pose head{};
     Flags shownFlags{};std::uint64_t shownWeapon{};bool handSample{};partner_hideout::Frame details{};
     Locator ownerLocator{};bool cachedLocator{};
+    partner_collision::Shape collisionShape{};
+    std::uint64_t collisionEpoch{};
 };
 class Channel {
     struct Arrival {Frame frame;Kind kind{};double atMs{};};
@@ -184,14 +192,16 @@ class Channel {
     std::array<OwnerStamp,64> stamps_{};
     std::size_t stampCount_{},stampNext_{};
     std::uint32_t highest_{},cutoff_{};
-    bool haveHighest_{},cut_{},queuedPhysical_{};std::uint64_t lastCachedUs_{};
+    bool haveHighest_{},cut_{},queuedPhysical_{};
+    std::atomic<std::uint64_t> collisionEpoch_{1};
     std::deque<Frame> outbound_;
     std::deque<Arrival> inbound_;
     ground_motion::Samples footMotion_;
     placement_clock::Samples placementSamples_;
     void ClearReceiver(){
         owner_={};stateSeq_={};animationSeq_={};remote_={};renderedState_=false;
-        queuedLifeStart_=0;queuedPhysical_=false;lastCachedUs_=0;stampCount_=stampNext_=0;inbound_.clear();
+        ++collisionEpoch_;
+        queuedLifeStart_=0;queuedPhysical_=false;stampCount_=stampNext_=0;inbound_.clear();
         footMotion_.Reset();placementSamples_={};tw_movement::peer.Reset();
         r97_players::ResetFrames();
     }
@@ -210,12 +220,14 @@ class Channel {
             if(tw_movement::detail::Step(interval,sequence.last)<=0||tw_movement::detail::Step(seq,interval)<0)return false;
         }
         if(!sequence.Accept(seq))return false;
-        const auto& frame=incoming.frame;
+        auto& frame=incoming.frame;
         if(state){
             if(!frame.ownerAlive||interval!=queuedLifeStart_)placementSamples_={};
-            if(queuedLifeStart_!=interval)lastCachedUs_=0;
-            if(frame.cachedLocator)lastCachedUs_=(std::max)(lastCachedUs_,frame.sourceUs);
-            queuedLifeStart_=interval;queuedPhysical_=frame.ownerAlive&&!frame.cachedLocator;
+            const bool physical=frame.ownerAlive&&!frame.cachedLocator&&
+                (frame.collisionShape==partner_collision::Legacy||partner_collision::HasWidth(frame.collisionShape));
+            if(physical!=queuedPhysical_||queuedLifeStart_!=interval)++collisionEpoch_;
+            queuedLifeStart_=interval;queuedPhysical_=physical;
+            frame.collisionEpoch=physical?collisionEpoch_.load(std::memory_order_relaxed):0;
             footMotion_.State(seq,frame.sourceUs,frame.at,interval,frame.ownerAlive,frame.locator.position,frame.locator.rotation,frame.flags);
         }else footMotion_.Animation(seq,frame.sourceUs,frame.at);
         if(!state||frame.ownerAlive)placementSamples_.Packet(seq,frame.sourceUs,incoming.atMs,state?&frame.locator:nullptr);
@@ -299,15 +311,16 @@ class Channel {
                 stampCount_=(std::min)(stampCount_+1,stamps_.size());
             }
             remote_={f.owner,f.flags,f.seq,f.sourceUs,f.at,f.weapon,f.ownerAlive,f.lifeStartSeq};remote_.details=f.details;remote_.ownerLocator=f.locator;remote_.cachedLocator=f.cachedLocator;
+            remote_.collisionShape=f.collisionShape;remote_.collisionEpoch=f.collisionEpoch;
             renderedState_=true;
         }
         return present();
     }
 public:
-    bool CollisionLifeCurrent(std::uint64_t ticket,Place place,std::uint64_t look,std::uint32_t stream,std::uint32_t life,std::uint64_t sampledUs){
-        std::unique_lock lock(mutex_,std::try_to_lock);
-        return lock&&collisionPeer.load(std::memory_order_acquire)&&Active(ticket,place,look)&&owner_.stream==stream&&stateSeq_.initialized&&
-            queuedPhysical_&&queuedLifeStart_==life&&sampledUs>lastCachedUs_;
+    // The receiver revokes old physical samples before the game thread drains a
+    // withdrawal. An ordinary packet in the same life can arrive during a sweep.
+    bool CollisionCurrent(std::uint64_t epoch)const{
+        return epoch&&collisionPeer.load(std::memory_order_acquire)&&epoch==collisionEpoch_.load(std::memory_order_acquire);
     }
     // Called on the host movement and encounter callbacks. A busy receiver yields no proof.
     std::optional<placement_clock::Match> PlacementCopy(std::uint64_t ticket,Place place,std::uint64_t look,
@@ -318,7 +331,7 @@ public:
         return compare?placementSamples_.At(lease,now,measuredTransitMs.load(std::memory_order_relaxed)):std::nullopt;
     }
     std::atomic<double> measuredTransitMs{};
-    std::atomic<bool> collisionPeer{};
+    std::atomic<bool> collisionPeer{},collisionShapePeer{};
     bool PlacementSampleCurrent(std::uint64_t ticket,Place place,std::uint64_t look,std::uint64_t lease,std::uint64_t sourceUs){
         std::unique_lock lock(mutex_,std::try_to_lock);
         return lock&&Active(ticket,place,look)&&placementSamples_.Contains(lease,sourceUs);
@@ -343,7 +356,7 @@ public:
     void Disconnect(){
         std::unique_lock epoch(lifetime_);
         std::lock_guard lock(mutex_);
-        ticket_=lastTicket_=0;collisionPeer.store(false,std::memory_order_release);place_={};remoteLook_=0;lastRemote_=highest_=cutoff_=0;haveHighest_=cut_=false;
+        ticket_=lastTicket_=0;collisionPeer.store(false,std::memory_order_release);collisionShapePeer=false;place_={};remoteLook_=0;lastRemote_=highest_=cutoff_=0;haveHighest_=cut_=false;
         outbound_.clear();sentLifeKnown_=false;ClearReceiver();oneWayMs=60.;
     }
     bool Begin(Frame& f,std::uint64_t ticket,Place place,std::uint64_t look){
@@ -373,6 +386,7 @@ public:
         incoming.kind=h.kind;incoming.atMs=arrival;
         auto& frame=incoming.frame;
         frame.owner=h.owner;frame.seq=h.seq;frame.at=now;frame.sourceUs=h.sourceUs;frame.cachedLocator=h.cachedLocator;
+        frame.collisionShape=h.collisionShape;
         if(h.kind==Kind::State){
             if(!Decode(payload,frame))return false;
         }else if(h.kind==Kind::Animation){
@@ -450,10 +464,11 @@ public:
             peerInventory_=peerDetails_&&h.owner.place.node==partner_hideout::InventoryCapability;
             peerLegs_=peerInventory_&&h.owner.place.start==partner_hideout::LegCapability;
             frames.collisionPeer.store(h.owner.place.sub==PartnerCollisionCapability,std::memory_order_release);
+            frames.collisionShapePeer.store(h.owner.place.sub==PartnerCollisionCapability&&h.seq==CollisionShapeVersion,std::memory_order_release);
         }
     }
     unsigned MeasuredOneWay() const{return measuredOneWay_.load(std::memory_order_relaxed);}
-    void Reset(){sent_=rtt_=0.;pending_=peerHead_=peerDetails_=peerInventory_=peerLegs_=false;frames.oneWayMs=60.;frames.measuredTransitMs=0.;frames.collisionPeer.store(false,std::memory_order_release);measuredOneWay_=0;}
+    void Reset(){sent_=rtt_=0.;pending_=peerHead_=peerDetails_=peerInventory_=peerLegs_=false;frames.oneWayMs=60.;frames.measuredTransitMs=0.;frames.collisionPeer.store(false,std::memory_order_release);frames.collisionShapePeer=false;measuredOneWay_=0;}
     bool Due(double now){if(sent_&&now-sent_<2000.)return false;sent_=now;pending_=true;return true;}
     bool Pong(double echo,double now){
         const auto sample=now-echo;

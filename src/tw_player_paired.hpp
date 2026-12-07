@@ -111,9 +111,9 @@ inline Observation ObserveRows(std::uintptr_t base,std::uintptr_t actor,Observat
     return sample;
 }
 } // namespace detail
-inline State Classify(std::uintptr_t base,std::uintptr_t actor){
-    const auto a=detail::Observe(base,actor);
-    return a.state!=State::Unverified&&a==detail::Observe(base,actor)?a.state:State::Unverified;
+inline State Classify(std::uintptr_t base,std::uintptr_t actor,bool matchPhysicalRow=false){
+    const auto a=detail::Observe(base,actor,matchPhysicalRow);
+    return a.state!=State::Unverified&&a==detail::Observe(base,actor,matchPhysicalRow)?a.state:State::Unverified;
 }
 inline bool Ordinary(std::uintptr_t actor){return Classify(mem::game,actor)==State::Ordinary;}
 } // namespace standalone::tw_player_paired

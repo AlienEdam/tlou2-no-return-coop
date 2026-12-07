@@ -7,6 +7,7 @@
 #include <string>
 #include "../src/player_dodge_callback.hpp"
 #include "../src/retail_pins.hpp"
+#include "../src/retail_pins.hpp"
 #include "../src/coop_revive_ring_pins.hpp"
 #include "../src/coop_revive_play_pins.hpp"
 #include "../src/coop_revive_interact_pins.hpp"
@@ -139,10 +140,12 @@ constexpr std::array<Address,23> collisionBindings{
     0xb45210,0xda7960,0x1340d70,0x2ca41e8+0x78,0x2ca4330+0x40,0x2cfc988+0xb30};
 constexpr std::array<Address,1> bagDraw{0x11590d0};
 constexpr std::array<Address,2> bagFactory{0xafda1e,standalone::retail::backpack::propCompleteCall};
-constexpr std::array<Address,8> collisionCalls{
-    0xc3e730,0xc3eabd,0xc3f07f,0xc3f211,0xc3f446,0xc3eb6b,0xc3f300,0xc3f52e};
-constexpr std::array<Address,8> collisionTargets{
-    0x1d379f0,0x1d379f0,0x1d379f0,0x1d379f0,0x1d379f0,0x1d35690,0x1d35690,0x1d35690};
+constexpr auto collisionCalls=standalone::retail::player_collision::Calls;
+constexpr auto collisionTargets=[]{
+    std::array<Address,collisionCalls.size()> targets{};
+    targets.fill(standalone::retail::player_collision::DoMove);
+    return targets;
+}();
 constexpr std::array<Address,2> listeners{0x605f30,0x605320};
 constexpr std::array<Address,4> woundCapture{0x11a4a40,0x3c1340,0x3be960,0x1b5eb70};
 constexpr std::array<Verify,2> woundPoseVerifiers{
@@ -157,6 +160,8 @@ static bool CheckBindings(Address base,Verify backpack){
     if(!RejectAltered(base,0x2da2f90+0x600,backpack))return false;
     for(const auto at:bagSlots)if(!RejectAltered(base,at,backpack))return false;
     for(const auto at:collisionBindings)if(!RejectAltered(base,at,&standalone::VerifyPartnerCollision))return false;
+    for(const auto& pin:standalone::retail::player_collision::Pins)
+        if(!RejectAltered(base,pin.rva,&standalone::VerifyPartnerCollision))return false;
     for(const auto verify:woundPoseVerifiers)if(!RejectAltered(base,0x133db30,verify))return false;
     for(const auto at:listeners)if(!RejectAltered(base,at,&standalone::VerifyWoundReactionListenerPins))return false;
     return true;

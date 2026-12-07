@@ -3,6 +3,24 @@
 #include <array>
 #include <cstdint>
 namespace standalone::retail {
+namespace player_collision {
+inline constexpr std::uintptr_t DoMove=0x1d2f060, Center=0x1d35440;
+// The same hidden-result ABI at each call: controller, out, origin, final
+// displacement, stock collision filter and two flags.
+inline constexpr std::array<std::uintptr_t,6> Calls{
+    0x1d3af70,0x1d3b1ec,0x1d3b582,0x1d3bb68,0x1d3b7a5,0x1d3b9e7};
+inline constexpr pin_match::Pin Pins[]{
+    {"ground world sweep",0x1d3af48,0x2d,0x5d1b7a3125f3c4caULL},
+    {"melee XZ world sweep",0x1d3b1c6,0x2b,0x3699f08804de7144ULL},
+    {"free move world sweep",0x1d3b55b,0x2c,0xc4cb014d0ae0417eULL},
+    {"ground slide world sweep",0x1d3bb42,0x2b,0x93539ad1a88c58b5ULL},
+    {"point-to-point world sweep",0x1d3b77d,0x2d,0x435992f8deec06cdULL},
+    {"ungrounded point-to-point world sweep",0x1d3b9c3,0x29,0x0824cfacf2add1bfULL},
+    {"controller world center and rotated offset",Center,0xf3,0xe9b7d210f354c048ULL},
+    {"world move input and collision filter",0x1d2f0d5,0x24,0xc3c91feffc0f1dafULL},
+    {"world move result and returned destination",0x1d301dc,0x3e,0x7eb71eabb3f3db70ULL}
+};
+}
 namespace breakable {
 inline constexpr std::uintptr_t Queue=0x1e7c7a0,Apply=0x1e7acb0,Destruct=0x20fcbc0,Release=0x1a77e50;
 inline constexpr std::uintptr_t Object=0x1b0a970,Joint=0x1c0cd80,ClassSymbol=0x1c8f510,ClassIndex=0x1c8f7d0;
