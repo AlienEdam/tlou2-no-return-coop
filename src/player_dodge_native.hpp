@@ -2815,6 +2815,7 @@ inline bool Prepare(std::uintptr_t base,std::string_view imageHash){
         if(tw_player_paired::Verify(base)){
             guest_combat::observeDebitAction=&ObservePhysicalDebit;
             enemies::readClickerPerformer.store(&infected_melee_draw::ClickerPerformerFor);
+            enemies::readEntryStamps.store(&infected_melee_draw::EntryStampsFor);
             enemies::readClickerOpening.store(&infected_melee_draw::SoloClickerOpening);
             enemy_animation::selectionPresentation=&enemies::SelectionPresentation;
             enemies::readPhysicalAction.store(&infected_melee_draw::PhysicalAction,std::memory_order_release);

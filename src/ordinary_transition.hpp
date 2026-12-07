@@ -27,7 +27,7 @@ struct WriterSample {
 };
 struct GapWriters {
     Id afterFrame{},count{};
-    WriterSample first{},last{},largest{},relocation{};
+    WriterSample first{},last{},largest{},relocation{},firstRigChange{};
     float metres{};
     void Observe(const WriterSample& w){
         if(!afterFrame)return;
@@ -36,6 +36,7 @@ struct GapWriters {
         if(w.previousAddress)relocation=w;
         if(w.rigBefore&&w.rigAfter){
             const float step=Distance(*w.rigBefore,*w.rigAfter);
+            if(!firstRigChange.name&&step>.001f)firstRigChange=w;
             if(!largest.name||step>metres){largest=w;metres=step;}
         }
     }
@@ -160,6 +161,17 @@ class Journal {
         for(auto& r:rows_)if(r.actor.key.scope==scope&&r.actor.actor==body&&r.actor.id==id&&r.actor.generation==gen&&(!found||r.touched>found->touched))found=&r;
         if(found&&(frame>=found->latestFrame||found->latestFrame-frame<found->pending.size()))update(*found,At(*found,frame));
     }
+    struct RecoveryRow {
+        Id scope{},id{},spawner{},occurrence{},generation{},frame{},at{},navFrame{},navAt{};
+        unsigned rootState{},navState{};
+        std::array<Id,4> stamps{};
+        const char* branch{};
+    };
+    static constexpr size_t RecoveryLimit=4096;
+    std::vector<RecoveryRow> recoveries_;
+    Id recoveryOverflow_{};
+    struct RigChange {Id scope{},id{},generation{},frame{};const char* writer{};Id caller{};};
+    std::map<std::array<Id,4>,RigChange> recoveryWriters_;
     static void Write(std::ostream& o,const FrameRow& f){
         if(!f.frame){o<<"null";return;}
         const auto xyz=[&](const std::optional<XYZ>& p){if(!p)o<<"null";else o<<'['<<(*p)[0]<<','<<(*p)[1]<<','<<(*p)[2]<<']';};
@@ -253,6 +265,49 @@ public:
             }
         });
     }
+    template<class M> void Recovery(const M& m,Id frame,Id now,unsigned rootState,Id navFrame,Id navAt,
+                                    unsigned navState,std::array<Id,4> stamps,const char* branch){
+        std::lock_guard guard(lock_);
+        if(recoveries_.size()==RecoveryLimit){++recoveryOverflow_;return;}
+        recoveries_.push_back({m.scope,m.id,m.spawner,m.occurrence,m.generation,frame,now,navFrame,navAt,
+                               rootState,navState,stamps,branch});
+        const std::array<Id,4> key{m.scope,m.id,m.generation,frame};
+        auto& change=recoveryWriters_[key];
+        for(const auto& row:rows_)if(row.actor.key.scope==m.scope&&row.actor.actor==m.actor&&row.actor.id==m.id&&
+                                       row.actor.generation==m.generation){
+            const auto& f=row.pending[frame%row.pending.size()];
+            if(f.frame==frame)FirstChange(row,f,change);
+            break;
+        }
+    }
+    static void FirstChange(const Row& r,const FrameRow& f,RigChange& change){
+        if(change.writer)return;
+        const auto& w=f.gap.firstRigChange;
+        if(w.name){change.writer=w.name;change.caller=w.caller;return;}
+        const auto moved=[](const auto& a,const auto& b){return a&&b&&Distance(*a,*b)>.001f;};
+        if(r.previousPost.frame+1==f.frame&&moved(r.previousPost.rig,f.posePass[0]))change.writer="unresolved between jobs";
+        else if(moved(f.posePass[0],f.posePass[1]))change.writer="retail animation job";
+        else if(moved(f.posePass[1],f.posePass[2]))change.writer="ordinary body placement";
+        else if(moved(f.posePass[2],f.posePass[3]))change.writer="evaluated core replay";
+        else if(moved(f.posePass[3],f.rig))change.writer="unresolved after replay";
+    }
+    std::string RecoveriesJson(){
+        std::ostringstream out;out<<"{\"stateOrder\":[\"unknown\",\"free\",\"committed\"],\"events\":[";
+        std::vector<RecoveryRow> rows;decltype(recoveryWriters_) writers;Id overflow{};
+        {std::lock_guard guard(lock_);rows=recoveries_;writers=recoveryWriters_;overflow=recoveryOverflow_;}
+        bool comma=false;
+        for(const auto& e:rows){
+            const auto& w=writers.at({e.scope,e.id,e.generation,e.frame});
+            if(comma)out<<',';comma=true;
+            out<<"{\"scope\":"<<e.scope<<",\"entity\":"<<e.id<<",\"spawner\":"<<e.spawner<<",\"occurrence\":"<<e.occurrence
+               <<",\"generation\":"<<e.generation<<",\"frame\":"<<e.frame<<",\"tick\":"<<e.at
+               <<",\"rootPerformer\":"<<e.rootState<<",\"navigationPerformer\":"<<e.navState<<",\"navigationFrame\":"<<e.navFrame
+               <<",\"navigationTick\":"<<e.navAt<<",\"ownerWire\":"<<e.stamps[0]<<",\"ownerExpiry\":"<<e.stamps[1]
+               <<",\"copyWire\":"<<e.stamps[2]<<",\"copyExpiry\":"<<e.stamps[3]<<",\"branch\":\""<<e.branch
+               <<"\",\"firstRigWriter\":\""<<(w.writer?w.writer:"unobserved")<<"\",\"callerRva\":"<<w.caller<<'}';
+        }
+        out<<"],\"overflow\":"<<overflow<<'}';return out.str();
+    }
     r97_commands::Actor Retained(Id scope,std::uintptr_t actor){
         std::unique_lock g(lock_,std::try_to_lock);if(!g){++busy_;return {};}
         const Row* result=nullptr;
@@ -296,6 +351,8 @@ public:
     void Post(Id scope,std::uintptr_t actor,Id id,unsigned gen,Id frame,std::optional<XYZ> body,std::optional<XYZ> rig){
         Note(scope,actor,id,gen,frame,[&](Row& r,FrameRow& f){
             f.body=body;f.rig=rig;f.postTick=GetTickCount64();f.postObserved=true;
+            const auto it=recoveryWriters_.find({scope,id,gen,frame});
+            if(it!=recoveryWriters_.end())FirstChange(r,f,it->second);
             r.between={};r.between.afterFrame=frame;
         });
     }

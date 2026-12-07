@@ -205,6 +205,8 @@ private:
         DeathAction releasedAction{};
         HostDeathOrder hostOrder{};
         std::uint32_t terminalGeneration{},observedHostGeneration{};
+        std::uintptr_t deathHealthBinding{};
+        bool terminalVictimReleased{};
         std::uint64_t boundHostBoot{},boundGuestBoot{};
         std::uint64_t boundPeer{},deathTarget{},deathDispatchAt{},pairHeldAt{},mirroredGuest{},mirroredShot{};
         std::uint64_t directorTarget{},pairedAt{},diedAt{};
@@ -467,6 +469,7 @@ private:
                 TrackHostDeath(plan.slot,t);
                 return;
             }
+            if(m.terminalVictimReleased&&m.dieAttempts)return;
             if(m.dieAttempts<MaxDieAttempts)plan.die=!m.lastDie || now-m.lastDie>=EnemyDieRetryMs;
             else if(!m.gaveUp && now-m.lastDie>=EnemyDieRetryMs){m.gaveUp=true;++killsFailed_;Note(EnemyEventKind::GaveUp,m,now);}
             return;
@@ -721,12 +724,12 @@ private:
                 plan.slot=subject.slot;plan.id=subject.id;
                 Decide(mine_[plan.slot],plan,now,true);
             }
-            if(!plan.die||plan.peerId!=subject.peer||!CurrentPeerDeath(plan,generation,0,subject.generation))continue;
+            if(plan.peerId!=subject.peer||!CurrentPeerDeath(plan,generation,0,subject.generation))continue;
             const auto life=natives.ReadHeldEnemyLife(plan.id,subject.generation);
             if(natives.Faulted())break;
             if(!life)continue;
             plan.reading=*life;
-            if(plan.reading.alive&&!plan.reading.killed)ApplyPeerDeath(natives,plan,generation,now);
+            if(plan.die&&plan.reading.alive&&!plan.reading.killed)ApplyPeerDeath(natives,plan,generation,now);
             std::lock_guard guard(lock_);
             if(!CurrentHeldGuest(subject,generation))continue;
             if(plan.reading.killed&&!plan.reading.alive)Commit(plan,now);
@@ -843,8 +846,13 @@ public:
         const bool host=role_==Role::Host;
         if(m.terminalGeneration!=actorGeneration||m.boundHostBoot!=(host?ourBoot_:theirSender_)||
            m.boundGuestBoot!=(host?theirSender_:ourBoot_)||(host&&!v.guestDeathReported))return {};
+        if(observed.healthBinding){
+            if(m.deathHealthBinding&&m.deathHealthBinding!=observed.healthBinding)return {};
+            m.deathHealthBinding=observed.healthBinding;
+        }
         const auto decision=nativeDeathDelays_.Observe({m.id,m.boundPeer,actorGeneration,expected.slot},observed,now);
-        if(host&&decision.startedOn)haveHeldGuestDeaths_=true;
+        m.terminalVictimReleased|=decision.victimReleased;
+        if(host&&(decision.startedOn||decision.victimReleased))haveHeldGuestDeaths_=true;
         if(decision.endedMove)Note(decision.limit?EnemyEventKind::NativeHoldLimit:EnemyEventKind::NativeHoldEnded,
                                    m,now,decision.endedMove);
         if(decision.startedOn){

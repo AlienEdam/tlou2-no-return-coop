@@ -4,6 +4,7 @@ from bisect import bisect_right
 from collections import Counter, defaultdict
 import json
 import math
+import re
 from pathlib import Path
 import struct
 import sys
@@ -317,7 +318,47 @@ def frozen(samples):
     return True if covered else None
 
 
-def stage_family(c, chains, swings, finishers):
+def stage_signature(stage):
+    return (trace_target(stage), stage["channel"], stage["issuer"], stage["episode"],
+            stage["phase"], stage["move"], stage["wire"], stage["ended"])
+
+
+def terminal_stages(stages, wounds):
+    """A local lethal transition and its signed wire identify precisely one role pair."""
+    table = Path(__file__).resolve().parents[1] / "src" / "terminal_tracks.inc"
+    track_pairs = {tuple(int(value, 16) for value in re.findall(r"0x([0-9a-f]+)", line))
+                   for line in table.read_text(encoding="ascii").splitlines()}
+    starts = defaultdict(list)
+    for stage in stages:
+        if stage["owner"] and stage["channel"] == 1 and not stage["ended"]:
+            starts[stage["room"], stage["trace"].seat, stage["host"], stage["guest"],
+                   stage["episode"], stage["phase"], stage["wire"]].append(stage)
+
+    terminals = set()
+    for key, wound in wounds.items():
+        room, host, guest = key[:4], key[4], key[5]
+        sources = {pid for pid, _, before, after in wound["source"]
+                   if math.isfinite(before) and before > 0 and after == 0}
+        matches = set()
+        for episode, phase, wire, _, seat in wound["bindings"]:
+            candidates = starts.get((room, seat, host, guest, episode, phase, wire), ())
+            if len(candidates) != 1:
+                continue
+            stage, = candidates
+            pair = stage["pair"]
+            if (stage["trace"].identity in sources and stage["role"] == 0 and pair
+                    and tuple(sorted(pair.v[:2])) in track_pairs):
+                matches.add(stage_signature(stage))
+        if len(matches) == 1:
+            signature, = matches
+            terminals.add(signature)
+            terminals.add((*signature[:-2], signature[-2] + 1, True))
+    return terminals
+
+
+def stage_family(c, chains, swings, finishers, terminals=()):
+    if terminals and stage_signature(c) in terminals:
+        return "finisher or execution"
     family, phase = c["family"], c["phase"]
     episode = (trace_target(c), c["channel"], c["issuer"], c["episode"])
     if family == 3 or (family == 1 and episode in finishers):
@@ -525,7 +566,7 @@ def pose_run_verdict(case, role, runs):
     return True if covered else None
 
 
-def score_stages(sheet, stages, joins, paired, statuses):
+def score_stages(sheet, stages, joins, paired, statuses, terminals=()):
     pose_runs = defaultdict(lambda: defaultdict(list))
     for seat, status in statuses.items():
         for run in status.get("meleeTrace", {}).get("evaluatedPoseRuns", {}).get("rows", []):
@@ -564,7 +605,7 @@ def score_stages(sheet, stages, joins, paired, statuses):
         if sheet.births.get(key) == "human":
             sheet.humans.add(key)
             continue
-        family = stage_family(c, chains, swings, finishers)
+        family = stage_family(c, chains, swings, finishers, terminals)
         if not family:
             sheet.unclassified["signed offers or stages without confirmed action roles"] += 1
             continue
@@ -1136,9 +1177,11 @@ def score(folder):
     clocks = Clocks(traces)
     stages = [c for t in traces for c in mt.read_cases(t)]
     joins = mt.join(stages)
-    wires, candidates, steps, ordinary_draws = score_stages(sheet, stages, joins, paired, statuses)
+    wounds = mt.wound_records(traces)
+    terminals = terminal_stages(stages, wounds)
+    wires, candidates, steps, ordinary_draws = score_stages(sheet, stages, joins, paired, statuses, terminals)
     score_motion(sheet, statuses, candidates, steps, ordinary_draws)
-    hits, lethal, families = health_evidence(statuses, mt.wound_records(traces), paired, wires)
+    hits, lethal, families = health_evidence(statuses, wounds, paired, wires)
     score_reactions(sheet, statuses, clocks, hits)
     score_outcomes(sheet, statuses, hits, lethal, families)
     integrity = [dict(seat=t.seat, pid=t.pid, birth=t.birth, schema=t.version, trace_sha256=t.digest,
@@ -1155,6 +1198,7 @@ def score(folder):
             encounters=encounter_summary(statuses), disconnects=disconnects(clocks), trace=integrity,
             clock_fits=[dict(boots=k[0], pc1=k[1], lan=k[2], **f) for k, f in clocks.fits.items()],
             excluded_clock_brackets=clocks.ambiguous, signed_stage_joins=dict(Counter(s for _, _, s in joins)),
+            terminal_stages=[list(row) for row in sorted(terminals) if not row[-1]],
             paired_status_episodes=len(paired.get("actions", [])), status_overflow=paired.get("overflow", {}),
             unclassified=dict(sheet.unclassified), untyped_targets=sorted(sheet.untyped), excluded_human_targets=sorted(sheet.humans),
             unassigned_steps=sheet.unassigned_steps, issues=issues), rows=sheet.finish())

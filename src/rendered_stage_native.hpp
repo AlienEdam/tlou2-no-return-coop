@@ -316,8 +316,33 @@ inline void TraceWindowPost(unsigned role,Id actor,mem::Handle job,Id now){
        frame==render()&&valid())
         mt::ExistingDraw(role,v.key.scope,actor,v.id,static_cast<unsigned>(v.generation),frame,pose,now);
 }
+inline void PlaceTerminalEnemy(mem::Handle job,Id now){
+    namespace by=bystander::native;
+    namespace ea=enemy_animation;
+    const auto d=by::terminalDraw.load();
+    if(!d||!d->world[1]||job!=d->pair.defender.handle||!by::TerminalCurrent(*d,1,now))return;
+    const auto body=d->pair.defenderBody;
+    unsigned index{};ea::Map m{};
+    if(!ea::worldJoint||!ea::Find(body,0,0,index,m)||m.scope!=d->scope||m.handle!=job.slot||m.generation!=job.generation||
+       m.id!=d->pair.defender.id||m.spawner!=d->stage.target.spawner||m.occurrence!=d->stage.target.occurrence)return;
+    auto& s=ea::slots[index];
+    if(s.busy.test_and_set())return;
+    struct Release {std::atomic_flag& flag;~Release(){flag.clear();}} release{s.busy};
+    const auto same=[&]{return ea::StillMapped(m,job.slot)&&ea::Bind(m,s.layout,GetTickCount64(),true);};
+    const auto current=[&]{return by::terminalDraw.load()==d&&by::TerminalCurrent(*d,1,GetTickCount64());};
+    if(!same()||!current()||s.rootView.actor.load())return;
+    auto& layout=s.layout;victim_root::Matrix original{},corrected{};player_math::Pose before{};
+    if(!mem::Read(layout.instance+0x40,original)||!animation::ValidRoot(original)||!player_math::RigidRoot(original,before))return;
+    const auto basis=pair_alignment::FromNative(before.position,before.rotation);
+    const auto& wanted=*d->world[1];
+    if(pair_alignment::SamePlayerPose(basis,wanted)||!victim_root::Rebase(original,basis,wanted,corrected)||!current())return;
+    const victim_root::Buffers buffers{layout.instance,layout.worldMask,layout.rig.count,layout.rig.core};
+    if(victim_root::Replace(buffers,original,corrected,ea::worldJoint)&&current())return;
+    if(same())victim_root::Replace(buffers,corrected,original,ea::worldJoint);
+}
 inline void AfterJob(void* data){
     const auto now=GetTickCount64();
+    PlaceTerminalEnemy(Job(data),now);
     if(bystander::evidence::journal.Wants(1))AfterPairPass(1,mem::Resolve(Job(data)),now);
     const auto postJob=Job(data);TraceWindowPost(1,0,postJob,now);ObserveOrdinary(postJob);
     if(!journal.Hot(now))return;
@@ -335,13 +360,17 @@ inline void PlaceGrabPartnerRig(std::uintptr_t actor,Id now){
     if(!actor)return;
     const auto grab=by::leasedCopy.load(std::memory_order_acquire)==actor?by::drawing.load():nullptr;
     const bool authored=grab&&by::HasGrabRig(*grab,actor,now);
-    const auto returned=authored?std::nullopt:by::handbacks.GrabReturn(actor,now);
-    if(!authored&&!returned)return;
+    const auto terminal=by::native::terminalDraw.load();
+    const bool signedRole=!authored&&terminal&&actor==terminal->pair.attackerBody&&by::native::TerminalCurrent(*terminal,0,now);
+    const auto returned=authored||signedRole?std::nullopt:by::handbacks.GrabReturn(actor,now);
+    if(!authored&&!signedRole&&!returned)return;
     const auto seats=anim::publishedBinding.load();
     const auto current=[&]{
         Id id{};
         if(!seats||seats!=anim::publishedBinding.load()||!native_join::shared.actorAllowed.load()||!mem::Read(actor+0xc0,id))return false;
         const auto at=GetTickCount64();
+        if(signedRole)return by::native::terminalDraw.load()==terminal&&seats->partner==terminal->pair.attacker.handle&&
+            by::native::TerminalCurrent(*terminal,0,at);
         if(authored)return grab==by::drawing.load()&&by::HasGrabRig(*grab,actor,at)&&seats->partner==grab->playerHandle&&
             by::Copy(actor)&&id==grab->copyId;
         return id==returned->entity&&seats->partner==returned->handle&&mem::Seat(1)==returned->handle&&
@@ -359,7 +388,7 @@ inline void PlaceGrabPartnerRig(std::uintptr_t actor,Id now){
         ++by::grabRigMissed;return;
     }
     const auto basis=pair_alignment::FromNative(before.position,before.rotation);
-    const auto& desired=authored?*grab->grabbedPlayerRig:returned->pose;
+    const auto& desired=signedRole?*terminal->world[0]:authored?*grab->grabbedPlayerRig:returned->pose;
     if(pair_alignment::SamePlayerPose(basis,desired)){++by::grabRigMatched;return;}
     const auto sameLayout=[&]{
         anim::Layout check{};

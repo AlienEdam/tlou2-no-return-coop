@@ -1,0 +1,109 @@
+// Included on the script thread after the signed pair and hand-back services.
+struct TerminalDraw {
+    Id scope{},through{};
+    Stage stage{};
+    Pair pair{};
+    std::array<Action,2> actions{};
+    std::array<std::optional<Pose>,2> world{};
+};
+inline std::atomic<std::shared_ptr<const TerminalDraw>> terminalDraw;
+struct TerminalPlayback {
+    TerminalDraw draw{};
+    std::array<ClipRoot,2> roots{};
+    PlacedPhases shown{};
+    unsigned retired{};
+};
+inline TerminalPlayback terminal;
+inline bool TerminalCurrent(const TerminalDraw& d,unsigned i,Id at){
+    if(i>1||!scopeLive||!scopeLive(d.scope)||at>d.through||!d.world[i])return false;
+    const auto& p=d.pair;
+    const auto& actor=i?p.defender:p.attacker;
+    const auto body=i?p.defenderBody:p.attackerBody;
+    const auto physical=mem::Player(0);
+    if(!physical||physical==body||p.attackerBody!=mem::Player(1)||!actor.Matches(body))return false;
+    tw_player_paired::detail::Process live{};
+    if(i){
+        const auto slot=infected_melee_draw::ControllerActionSlot(mem::game,body);
+        if(!slot||!tw_player_paired::detail::Resolve(slot,live))return false;
+    }else{
+        const auto seen=tw_player_paired::detail::Observe(mem::game,body,true);
+        if(seen.state==tw_player_paired::State::Unverified)return false;
+        live=seen.action;
+    }
+    const auto& action=d.actions[i];std::uintptr_t def{};Id move{},clip{};
+    return action.instance&&live.live==action.instance&&live.generation==action.generation&&
+        mem::Read(action.instance+0xe90,def)&&def&&mem::Read(def,move)&&move==action.name&&
+        pd::RoleClip(def,i,clip)&&clip==d.stage.clips[i]&&pd::PairRoles(action,p)&&actor.Matches(body);
+}
+inline void ReleaseTerminalRole(unsigned i,Id wire,bool handback){
+    if(terminal.retired&(1u<<i))return;
+    terminal.retired|=1u<<i;
+    auto& d=terminal.draw;d.world[i].reset();
+    const auto& actor=i?d.pair.defender:d.pair.attacker;
+    const auto body=i?d.pair.defenderBody:d.pair.attackerBody;
+    const auto current=pd::StageController(actor,body);
+    if(handback&&current&&(!current->instance||*current==d.actions[i])&&actor.Matches(body)&&
+       body!=mem::Player(0)&&terminal.shown.locator[i])
+        ArmReturn(d.scope,d.stage,wire,actor,body,i?Destination::RunnerAI:Destination::PlayerStream,
+                  terminal.shown.locator[i],terminal.shown.phase[i],d.stage.clips[i]);
+}
+inline void EndTerminal(Id wire,bool handback){
+    terminalDraw.store({});
+    if(terminal.draw.scope)for(unsigned i=0;i<2;++i)ReleaseTerminalRole(i,wire,handback);
+    terminal={};
+}
+// Keep the signed native start. Only evaluated, registered roles can acquire a placement.
+inline unsigned NativeTerminal(const clips::Script& game,const nr_enemy::Link& link,Id scope,Id now,
+                               const Received& row,const Pair& p){
+    const auto& f=row.frame;const auto& s=f.move;
+    if(!s.solved||s.victim!=1||!terminal_tracks::Matches(s.clips)||!s.ticket.allocation||
+       !s.ticket.generation[0]||!s.ticket.generation[1])return 0;
+    const bool same=terminal.draw.scope==scope&&terminal.draw.pair==p&&SameTerminal(terminal.draw.stage,s);
+    if(!same&&f.released)return 0;
+    if(!same){
+        if(!p.attackerBody||!p.defenderBody||!pd::PlayerBound(p,1,link,scope,now))return 0;
+        const auto a=pd::StageController(p.attacker,p.attackerBody);
+        const auto b=pd::StageController(p.defender,p.defenderBody);
+        const auto roles=a&&b?pd::ObservePerformers(p,*a,1,&*b):std::nullopt;
+        if(!roles||roles->player.role!=0||roles->infected.role!=1||roles->player.move!=s.move||
+           roles->infected.move!=s.enemyMove||roles->player.clip!=s.clips[0]||roles->infected.clip!=s.clips[1])return 0;
+        EndTerminal(f.sequence,false);
+        terminal.draw={scope,0,s,p,{*a,*b}};
+    }
+    auto& d=terminal.draw;
+    if(!FreshRunnerSample(row,now,static_cast<Id>(tw_state::frames.oneWayMs.load()),150)){
+        EndTerminal(f.sequence,true);return 0;
+    }
+    const auto physicalBody=mem::Player(0);
+    const auto physical=pd::StageController(guest_combat::Identify(physicalBody),physicalBody);
+    const auto enemy=pd::StageController(p.defender,p.defenderBody);
+    if(!physical||!enemy||InP1Fight(p,*physical,*enemy)){EndTerminal(f.sequence,false);return 0;}
+    d.through=row.at+150-row.queueMs-(std::min)(Id{150}-row.queueMs,static_cast<Id>(tw_state::frames.oneWayMs.load()));
+    unsigned verified{};
+    for(unsigned i=0;i<2;++i){
+        if(terminal.retired&(1u<<i))continue;
+        const auto& actor=i?p.defender:p.attacker;
+        const auto body=i?p.defenderBody:p.attackerBody;
+        const auto live=pd::StageController(actor,body);
+        if(!live){d.world[i].reset();continue;}
+        if(*live!=d.actions[i]||!pd::PairRoles(*live,p)){ReleaseTerminalRole(i,f.sequence,true);continue;}
+        const auto phase=game.CurrentPhase(actor.id,s.clips[i]);
+        if(!phase){d.world[i].reset();continue;}
+        Pose expected{};
+        const auto sample=[&](float t,Pose& out){return game.Aligned(actor.id,s.clips[i],{},t,out);};
+        if(!terminal.roots[i].World(s.reference,*phase,sample,expected)){d.world[i].reset();continue;}
+        d.world[i]=expected;
+        if(!TerminalCurrent(d,i,GetTickCount64())){d.world[i].reset();continue;}
+        Pose shown{};
+        if(Displayed(actor,body,shown)&&!pair_alignment::SamePlayerPose(shown,expected)&&
+           TerminalCurrent(d,i,GetTickCount64()))game.Place(actor.id,expected);
+        if(TerminalCurrent(d,i,GetTickCount64())&&Displayed(actor,body,shown)){
+            terminal.shown.Observe(i,now,s.clips[i],*phase,shown);
+            if(pair_alignment::SamePlayerPose(shown,expected,.09f,.99144486f))verified|=1u<<i;
+        }
+        if(*phase>=1.f)ReleaseTerminalRole(i,f.sequence,true);
+    }
+    if(f.released){EndTerminal(f.sequence,true);return verified;}
+    terminalDraw.store(std::make_shared<const TerminalDraw>(d));
+    return verified;
+}

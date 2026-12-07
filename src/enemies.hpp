@@ -415,6 +415,8 @@ using SelectionBodies=std::span<const SelectingBody>;
 enum class ClickerPerformer {Unknown,Free,Committed};
 using ClickerPerformerReader=ClickerPerformer(*)(const enemy_animation::Map&,unsigned);
 inline std::atomic<ClickerPerformerReader> readClickerPerformer{};
+using EntryStamps=std::array<std::uint64_t,4>; // owner wire/expiry, copy wire/expiry
+inline std::atomic<EntryStamps(*)(const enemy_animation::Map&)> readEntryStamps{};
 inline bool MayPresentOrdinary(bool infected,ClickerPerformer state){
     return !infected||state==ClickerPerformer::Free;
 }
@@ -627,6 +629,8 @@ struct SharedAction { bool attached{}; std::uint64_t name{}; };
 using PhysicalActionReader=SharedAction(*)(const enemy_animation::Map&);
 inline std::atomic<PhysicalActionReader> readPhysicalAction{};
 struct RootHistory {
+    ClickerPerformer navigationPerformer{ClickerPerformer::Unknown};
+    std::uint64_t navigationCheck{}, navigationFrame{};
     SRWLOCK lock=SRWLOCK_INIT;
     enemy_animation::Map actor{};nr_enemy::Key key{};std::uint64_t ownership{};enemy_roots::Follow follow{};
     infected_navigation::Playback navigation{};
@@ -662,6 +666,7 @@ struct RootHistory {
     void Select(const Track& track,const enemy_animation::Map& map,std::uint64_t now){
         if(key==track.key&&actor==map&&ownership==track.ownership&&admission==track.admission)return;
         admission=track.admission;committed=false;
+        navigationCheck=navigationFrame=0;navigationPerformer=ClickerPerformer::Unknown;
         sharedSince=lastPhysicalDraw=0;performerOwned=false;navigation={};bufferedNavigation={};jumpGlide={};stalkerDisplay={};navigationShared=false;
         auto relocated=actor;
         relocated.actor=map.actor;
@@ -783,6 +788,7 @@ inline bool PresentDefenseRoot(enemy_animation::Slot& slot,const enemy_animation
     return true;
 }
 inline std::optional<ordinary_locator::Pose> PreviousDisplayed(const enemy_animation::Map&,std::uint64_t frame);
+inline std::optional<ordinary_locator::Pose> PriorStalkerDraw(const enemy_animation::Map&,std::uint64_t frame);
 // set-object-locator builds an unparented BoundFrame, sets the whole frame, then
 // calls the actual receiver's +0x1f0 completion. The playable's completion is seat-specific.
 template<class Current> inline bool SetFrameLocator(const enemy_animation::Map& m,const RootPose& pose,Current current){
@@ -842,6 +848,7 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
         return false;
     }
     if(frameActor&&!frameOwns())return false;
+    const bool releasedPerformer=h.performerOwned||h.lastPhysicalDraw;
     if(h.performerOwned){
         if(const auto shown=PreviousDisplayed(map,ordinary_transition::Frame())){
             h.follow.Local({shown->position,shown->rotation},now);
@@ -955,12 +962,13 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
     }
     if(fresh&&stalkerDraw){
         const auto frame=ordinary_transition::Frame();
-        if(const auto rig=PreviousDisplayed(map,frame)){
-            desired=h.stalkerDisplay.Place({rig->position,rig->rotation},desired,frame,now,warped);
-        }else if(recover||(frameActor&&h.committed)){
-            const auto& last=h.stalkerDisplay;
-            const bool recent=last.frame&&frame>=last.frame&&frame-last.frame<=1;
-            desired=h.stalkerDisplay.Place(recent?last.origin:actual,desired,frame,now,warped);
+        // A navigation callback can expose stock mid-frame. Only a completed earlier
+        // draw can seed this frame. On a missed draw use this binding's committed root.
+        const auto rig=PriorStalkerDraw(map,frame);
+        if(rig||h.committed){
+            RootPose origin=rig?RootPose{rig->position,rig->rotation}:h.lastCommitted;
+            if(releasedPerformer&&!rig)return false;
+            desired=h.stalkerDisplay.Place(origin,desired,frame,now,warped);
         }
     }
     if(frameActor||!RootMatches(actual,desired)){
@@ -990,6 +998,10 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
         h.navigation.Recovered(actual,now,committedSource);
         h.lastPhysicalDraw=0;
         h.jumpGlide={};h.bufferedNavigation={};h.bufferedNavigation.buffered=true;h.bufferedNavigation.frameAt=now;
+        const auto stamps=readEntryStamps.load();
+        ordinary_transition::journal.Recovery(map,ordinary_transition::Frame(),now,static_cast<unsigned>(performer),
+            h.navigationFrame,h.navigationCheck,static_cast<unsigned>(h.navigationPerformer),stamps?stamps(map):EntryStamps{},
+            stalkerDraw?"prior drawn root toward host":"fresh host relocation");
         ++ordinaryGapRecoveries;
     }else next.Verified(fresh&&chosen.ordinaryInfected?followed:actual);
     h.follow=next;
@@ -1715,7 +1727,7 @@ inline std::string Status(){
         ",\"spawnAppearance\":"+r97_look::Status()+",\"nativeEnemyCommands\":"+r97_commands::Status()+",\"commandPacketsSent\":"+number(command_wire::sent)+
         ",\"commandPacketsAccepted\":"+number(command_wire::received)+",\"commandPacketsStored\":"+std::to_string(r97_commands::StoredLists())+",\"commandPacketsRefused\":"+number(command_wire::refused)+
         ",\"signedBirthReadbacks\":"+number(signedBirthReadbacks)+",\"signedBirthCorrections\":"+number(signedBirthCorrections)+
-        ",\"ordinaryGapRecoveries\":"+number(ordinaryGapRecoveries)+",\"initialHostRootPlacements\":"+number(initialRoots)+",\"initialStockLocators\":"+number(hostLocators)+
+        ",\"ordinaryGapRecoveries\":"+number(ordinaryGapRecoveries)+",\"ordinaryRecoveries\":"+ordinary_transition::journal.RecoveriesJson()+",\"initialHostRootPlacements\":"+number(initialRoots)+",\"initialStockLocators\":"+number(hostLocators)+
         ",\"rootsAtNativeDrawTime\":"+number(drawTimedRoots)+",\"r97TimelineRootDraws\":"+number(commandRoots)+",\"hostRenderRootCaptures\":"+number(projectionReads)+",\"parkedPendingHost\":"+number(parked)+",\"hostSamples\":"+number(channel.captures)+",\"motionPacketsSent\":"+number(channel.sent)+
         ",\"motionPacketsReceived\":"+number(channel.received)+",\"rootApplications\":"+number(rootsApplied)+",\"rootRefusals\":"+number(rootRefused)+
         ",\"pairedRenderRoots\":"+number(enemy_animation::shownVictimRoots)+",\"pairedRenderRootsRestored\":"+number(enemy_animation::restoredVictimRoots)+

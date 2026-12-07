@@ -54,6 +54,14 @@ inline std::optional<ordinary_locator::Pose> PreviousDisplayed(const enemy_anima
     for(const auto& s:returns)if(s.map==m&&s.drawFrame&&frame>=s.drawFrame&&frame-s.drawFrame<=1)return s.shown;
     return {};
 }
+inline std::optional<ordinary_locator::Pose> PriorStalkerDraw(const enemy_animation::Map& m,std::uint64_t frame){
+    std::unique_lock lock(returnLock,std::try_to_lock);
+    if(lock)for(const auto& s:returns)if(s.map==m){
+        if(const auto* pose=s.stalkerDraws.Prior(frame))return *pose;
+        break;
+    }
+    return {};
+}
 inline void ObserveReturn(std::uintptr_t actor,std::uintptr_t slot,unsigned generation,std::uint64_t id,std::uint64_t scope,
                           std::uint64_t frame,const tw_movement::Locator& body,const tw_movement::Locator& rig){
     std::unique_lock g(returnLock,std::try_to_lock);if(!g)return;

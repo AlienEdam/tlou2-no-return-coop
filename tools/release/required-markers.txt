@@ -1,0 +1,315 @@
+PASS r110 physical finisher end after peer death on both seats
+PASS r109 infected flinches and switchblade finisher after expired phases on both observers
+PASS r109 Brewery stalkers
+PASS r108 Overlook stalker swings
+PASS r107 runner windup at direct strike selection
+PASS r106 School and Overlook guest-native runner contacts
+PASS r105 physical runner damage, bounded partner contact and delayed host proposals on both roles
+PASS r104 paired positions for the same runner and victim
+PASS r103 physical runner strike lifetime and peer endings
+PASS stationary partner gait on verified native audio routes, distinct signed contacts and landings
+PASS fresh signed owner motion gates stationary partner gait on both seats
+PASS r102 School runner resumes its combo after the partner blade hit
+PASS r101 host continues the signed runner strike from a live windup
+PASS r100 infected placement across 11 native body changes and identity controls
+PASS r98 authored single-player dodge targets on both observers
+PASS 122 additional authored dodge variants negotiate signed NRD1
+PASS hideout ground moving partner
+PASS r99 copied finisher after confirmed enemy death
+PASS r98 Subway and Brewery contacts
+PASS r97 guest native first runner strike
+PASS r96 recorded player flinches and runner follow-throughs
+PASS r95 signed ordinary runner strikes
+PASS compiled player presentation fields
+PASS partner footsteps
+PASS Jackson ground source timing
+PASS player idle face archive playback
+PASS r94 runner can prefer a closer visible P1 between moves
+PASS r93 signed runner contact and victim reaction
+PASS r92 signed dodge travel on both observers
+PASS r91 runner target, distance and physical swing requests
+PASS r90 host resumes the guest runner strikes
+PASS r89 Subway and Brewery idle guest runner recovery
+PASS r88 School runner end at 969 vs 891 ms
+PASS r87 same-target runner windup readback
+PASS r86 six idle runner swings and both recorded running entries
+PASS r85 four owner and seven observer standing-hold actions
+PASS r85 Ellie and Abby continuous escape on either observer
+PASS r84 standing runner grabs on both receivers
+PASS r83 stock Assault wave and guest actor delivery
+PASS r82 four infected opening moves on both receivers
+PASS r81 four Jackson infected moves
+PASS S2 mapped throw contacts
+PASS r108 exact selected dodge target, single-performer handback and competing ownership
+PASS r109 infected-hit and expired-stage handoffs revoke the V5 dodge on both observers
+PASS stationary additive material gait, 35 archived contacts
+PASS r111 defender-only infected flinch keeps the witnessed player swing into the paired impact on both observers
+PASS r112 infected melee actor positions on both seats
+PASS r113 late-bound infected finisher on both roles
+PASS r114 signed free player swings and infected finisher handoff on both roles
+PASS r115 attached infected flinches and finishers on both guest seats
+PASS r116 provisional player finisher introductions into infected flinches on both observers
+PASS r117 infected finisher ends after positive death on both seats
+PASS r118 physical infected melee positions and stock handback
+PASS r119 recorded chest and neck finishers before terminal damage in both delivery orders on both observers
+PASS r119 signed swing into infected flinch and impact after target release on both observers
+PASS r120 recorded switchblade combo after two infected flinches on both observers
+PASS r118 owner dodge world position through enemy pressure and signed handback on both observers
+PASS r121 paired infected impact drawing across three native actions and release on both seats and roles
+PASS r121 nested single-attacker switchblade lookup before its first tick returns
+PASS r122 infected start frames, five paired positions and signed legacy/current observers
+PASS r120 signed owner evasion translates the independent observer body through local playback changes on both roles
+PASS r123 guest AI runner positions, r121 fixed-target replay
+PASS r124 r121 last runner, proof before or after binding, held host and scoped native death
+PASS r124 guest kill without a terminal roster row, exact local pair release and both simulated wave ends
+PASS r125 knife windup locators in both directions, two switchblade stages and legacy control
+PASS r126 Brewery and Overlook first knife impacts from near and far openings on both observers
+PASS r126 Ski Restaurant local impact before signed flinch and hit, one observer impact
+PASS r127 runner host position at player melee on either guest seat, Overlook and stale binding controls
+PASS r128 signed Brewery switchblade finisher health, deferred native death and legacy controls
+PASS r129 receiver clock after a network refresh, both hit directions, native event age and timing receipts
+PASS r130 runner placement with a signed mid-frame pose, Jackson samples, ordinary swings, paired protection and commit expiry
+PASS r131 existing native infected impact, Jackson and episode 14, both receivers and scope controls
+PASS r132 Jackson low-cover contact and retained placement on both observers
+PASS r133 four recorded infected contact frame pairs through owner selection and observer construction, both roles
+PASS r134 in-progress infected finishers after refused or accepted openings, both observers
+PASS r135 infected death on either shared native action, renewal, retirement and exact cancellation
+PASS r135 two-process signed infected death, physical and partner finisher holds and unshared release
+PASS r136 host infected holds across a 437 ms move, 63 ms successor and pause on both signed receivers
+PASS r137 infected finisher owner action, two death orders, relocation and confirmed END on both roles
+PASS r138 stalker corrections between melee actions and protected attack names
+PASS r138 runner correction from signed host position, held actors and overdue frames
+PASS r139 living runner and stalker placement, local death, unknown life and reused body (retail predicate)
+PASS r140 infected navigation outputs
+PASS r141 signed rescue death releases the standing struggle on both receivers
+PASS r141 Shipyard single-attacker continuation
+PASS r142 Shipyard returned dodge, delayed target, flinch and neck slice on both observer roles
+PASS r142 original Vestige infected dodge inputs through signed transport and the observer constructor, both roles and r141
+PASS r142 Shipyard contextual dodge target refusal reasons on both observers
+PASS r143 empty animation playback and original valid results
+PASS r144 recorded runner opening frames on both observers
+PASS r144 signed knife stages on a shared native impact after the infected script clears, both roles
+PASS r145 Shipyard cover partner world positions during the native infected hit and release, both observers
+PASS r146 Shipyard infected contact sampling through release on both seats
+PASS r147 Shipyard unleased runner navigation
+PASS r148 Shipyard native contact across strike allocations, zero replay starts, host observer
+PASS r148 Shipyard native contact across strike allocations, zero replay starts, guest observer
+PASS r149 Shipyard two signed first strikes after unplayed windups
+PASS r149 Shipyard 797 ms downward swing
+PASS r149 already visible runner strike stays single after idle
+PASS r150 physical cover opening and four transitions, both death orders, bounded native release and signed END
+PASS r151 Shipyard same-windup retry before stock search, single native start, later tick and signed lifetime
+PASS r152 clicker host navigation, both player lead-ins, solo attack, paired finisher, stale data and death
+PASS r153 running Shipyard knife impact, signed attacker travel and native release on both observers
+PASS r154 Shipyard signed impact end after roster death, both observers and physical release orders
+PASS r155 Shipyard dodge inputs with a retained defender and identified foreign target on both roles
+PASS r156 Shipyard independent runner windups and strikes, signed guest navigation and paired handoff
+PASS r157 signed runner first-strike inputs through idle, chained and natural starts on both observer roles
+PASS r158 Jackson back-head finisher, paired starts and signed ends, death order and r157 compatibility on both roles
+PASS r159 owner inputs for every enemy stage: negotiation, wire, prepared openings and natural continuations on both roles
+PASS r160 signed infected dodge target and local fight protection on both observer roles
+PASS r161 signed infected finishers and duplicate prevention on both observer roles
+PASS r162 runner contact wait evidence at expiry and supersession without a late start
+PASS r163 signed dodge back-counter inputs, both observers and legacy peers
+PASS r164 signed dodge callback target, scoped retarget observation and queued input freshness
+PASS r165 signed infected finisher occupancy recheck and physical fight preservation on both observers
+PASS r166 accepted runner strike parent, first wait and terminal evidence on both observers
+PASS r167 partner finisher camera ownership and four direct melee selections on both observers
+PASS r168 signed knife chain recovery, phase receipts and physical lethal melee stage
+PASS r169 archived signed flinch successors, guarded counter root and native readback on both observers
+PASS r170 signed infected stages wait for verified native release inside their original deadline
+PASS r171 physical P2 runner hits record owner publication gates, native actions and ages
+PASS r172 partner grab escape HUD and input isolation on standing, wall and low-cover struggles
+PASS r173 stalled signed chains, per-case refusals and in-window native readback on both observers
+PASS r174 infected windup release, guarded start evidence and one current-stage retry
+PASS r175 exact prior signed END release, both Shipyard waits and protected native fights
+PASS r176 both archived killing moves have authored player and defender tracks
+PASS r177 stunned runner grab and strike HUD and input follow the requesting player
+PASS r178 stock wave candidate and combat registration retain both local script IDs
+PASS r179 native performer pairs negotiate, verify both clips and preserve the lethal debit
+PASS r180 verified partner actions release before a current signed root and prior END proofs are recorded
+PASS r181 competing stock player-only finisher intro waits for the signed live pair
+PASS r182 runner strike actor, body and pre-sign parent retained at contact
+PASS r183 journals exact binding, measured refusal, prompt requester and native dodge credit
+PASS r184 partner melee camera locks follow the verified callback roles on both PCs
+PASS r185 one signed stage rule preserves physical fights and confirms released stages before deadline
+PASS r186 stable partner fight takeover and physical target preservation
+PASS r187 bound stage confirmation retains the first allocation
+PASS r188 lethal stage debit and observed native retirement timeline
+PASS r189 exact stock reservation blocks a second constructor
+PASS r190 native infected-led pairs preserve signed performer order
+PASS r191 bound reach samples and confirmed visual timing
+PASS r192 signed stage refusal and wait journals
+PASS r193 host frame costs and bound signed queue continuations
+PASS r194 bound guest deaths credit the host once and retain the last encounter roster
+PASS r195 bound signed predecessors survive approach and native readback waits
+PASS r196 matched infected clip resolution across authored hierarchies and same-slot misses
+PASS r197 negotiated paired body placement before reach and native repeat attachment
+PASS r198 host hang scopes, five-second threshold and first-stale thread-stack capture
+PASS r199 owner-attributed placement on confirmed starts and watchdog dump eligibility
+PASS r200 signed infected relocation preserves occurrence, native identity and stage order
+PASS r201 ordinary animation refusals, guest roster teardown and melee camera decisions are attributable
+PASS r202 host-authorized Assault transitions and scoped orphan settlement
+PASS r203 original Assault members, once-only death credit and late director seals
+PASS r204 post-evaluation participants, verified copy locator and one first Assault body
+PASS r205 ordinary arrivals by occurrence, same-identity rig hold and opt-in copy pass writes
+PASS r206 signed native call brackets and persistent caught exception evidence
+PASS r207 signed world reference, two-body bystander blend and refused runner owner stream
+PASS r207 per-move references, moving locator hand-backs and performer combat restoration
+PASS r208 whole paired actions, fenced ordinary root and pose hold, live-only runner restore
+PASS r209 observed victim phase, signed runner stream and first valid navigation return
+PASS r210 inverse single-body placement, retained signed phases, combat bits and lease streaks
+PASS r211 guarded native reads skip the page query cache
+PASS r212 root parent precheck uses guarded reads without page queries
+PASS r213 player replay and asset readers skip the page query cache
+PASS r214 one ordinary locator, buffered entrance, local hand-back and evaluated rig writer
+PASS r214 credited and failed encounter histories retain score, partner and return banner
+PASS r215 evaluated paired release, signed runner hand-back and verified second performer
+PASS r216 ordinary game-frame locator and bracketed inter-job writers on both peers
+PASS r216 displayed signed victim, independent exit layers and confirmed ordinary hand-backs
+PASS r217 the melee getter runs only on characters, never on weapon animation jobs
+PASS r218 status histories format and write on their own thread, the stream worker only copies
+PASS r218 a lethal rescue releases the held player by role, a player's own finisher still waits
+PASS r219 the encounter partner is released before the return trip and respawned in the hideout
+PASS r220 a player copy leaving native root ownership arms one hand-back from its displayed pose
+PASS r220 an ordinary infected glides instead of jumping more than 1 m in one frame
+PASS r221 the encounter partner is released after post-flow or on the first hideout frame, never during the scores
+PASS r222 bystander-presented stages advance the signed order, so the next recoil is not out of order
+PASS r223 a timed infected target far from its own host sample is refused
+PASS r223 the copy return re-arms on a new native edge while a pair hand-back keeps priority
+PASS r224 bound bystander receipts advance signed order and P2 attack routing stays exclusive through END
+PASS r225 melee trace rings, retail pins, frame budget and alternating signed episodes
+PASS r226 wave quotas, native grab entry, live performer tail and protected five-minute signed trace
+PASS r227 wave-one priority, encounter roster donors, local residency and signed host births
+PASS r228 signed birth transforms, corroborated host relocation and player-linked death authority
+PASS r229 clicker selection, scoped wound witnesses, signed contact and grab hand-back
+PASS r230 clicker solo approach and both directions of measured wound presentation
+PASS r231 measured clicker bullet without a selector recovers the evaluated directional stun on both seats
+PASS r232 additive and primary wound evaluation in both directions with physical grab priority
+PASS r232 archived grab draws 49 in both directions
+PASS r232 measured clicker grab performers on both observers, authenticated release and legacy peers
+PASS r233 grabbed partner render and world joints on both observers, 65 next draws, 55 prior misses
+PASS r233 clicker escape releases the original offset as ordinary navigation catches up, both recorded returns
+PASS r234 both clicker grabs, 63 continuing layers and four fend-off draws on both observers
+PASS r235 clicker grab entrance and contributing owner poses through shove and finisher recovery
+PASS r236 clicker death event credit for either player independent of wound and finisher roles
+PASS r237 both filmed clicker shoves, signed player role and post-death knife recovery on both observers
+PASS r238 scoped clicker flinch on a verified solo performer, timed retry and paired knife takeover on both seats
+PASS r239 clicker shove and knife use resolved clip frames for full and single-track playback on both observers
+PASS r239 same-session clicker and two runner grabs share the player animation dispatcher through entry struggle and escape
+PASS r240 standing clicker victim roles, signed escape and r228 release direction within 15 degrees on both observers
+PASS r242 both recorded stalker knife counters use the owner reference and preserve grab routing
+PASS r243 nine stalker sweeps and the owner's native ice-pick execution reference
+PASS r243 three signed stalker follow-ups after their recorded first swings
+PASS r244 relocated stalker chest finishers rebind both roles before native playback and protect the host grab
+PASS r245 bounded stalker rig and script corrections, signed follow-up timing and interrupted tell
+PASS r247 two-player enemy ping, reticle selection, shared highlight and marking voice
+PASS r247 supported retail enemy mark functions and rejected altered entries
+PASS r247 signed UDP loopback with simultaneous host and guest marks on different local enemy IDs
+PASS r248 P2 stalker chase handoff at frames 18010 and 18011
+PASS r248 P1 stalker upward follow-up after the copied chest flinch on wires 55-62
+PASS r249 recoverable player and buddy deaths on both roles preserve stock No Return outcomes
+PASS r249 lethal hit to two-way UDP revive, both animation roles, stock outcome and owner HP handback
+PASS r249 rescue poses, prompt input and actor ownership on both roles
+PASS r249 signed rescue, repeated downs, interrupted holds, disconnection and team outcomes
+PASS r249 retail health, die, event delivery, rescue controls and HUD reject altered bindings
+PASS r249 native lethal accounting, owner and replica scope, restore and real wipe release
+PASS r249 fresh paired deaths survive a 422 ms hitch on both seats and stalled rescue input cancels
+PASS r249 paired melee and revive reach distinct signed production receive paths
+PASS r249 both patients pause bleed-out during a verified rescue and resume after interruption
+PASS r249 a lone patient bleeding out ends both runs with the partner still standing over signed UDP
+PASS r249 either player's full 15-second bleed-out ends both runs with the other player standing
+PASS r250 one marking quote per press on both PCs through deferred audio and packet retries
+PASS r250 mark voice consumes one retail submission while ordinary voice preserves both stock results
+PASS r250 retail VOX optional output and queue insertion reject altered instructions
+PASS r251 follow-up hits protect only the current downed owner and signed copy until the health handback
+PASS r251 both downed player countdowns follow the patient through distance, rescue, packet loss and expiry
+PASS r251 hostile targeting policy, exact preference readback, bilateral sight and expiry
+PASS r251 retail NPC sight, observer, held-target and melee bindings reject altered code and vtable
+PASS r252 accepted enemy marks and long frame gaps use comparable local clocks on both roles
+PASS r252 enemy marks use distinct actor-anchored HUD widgets without actor highlights
+PASS r253 manual marks expire at three seconds on both roles through delay and replay
+PASS r253 stock last-enemy art uses both native head joints and preserves automatic marks
+PASS r253 ordinary stock last-enemy renderer bindings and unmodified widget cache
+PASS r253 practice stock last-enemy renderer bindings and unmodified widget cache
+PASS r254 both players recover the failed photo board through the stock results flow
+PASS r254 committed melee strafe keeps the stock patient pose while normal selection and new attacks exclude both seats
+PASS r254 retail strafe target, pose consumer and nested getter bindings reject altered instructions and vtable
+PASS r254 stock failed-board task, HUD stack, focus and page reactivation bindings reject altered instructions
+PASS r255 guest restores actionable stock score content behind Next and Info
+PASS r255 guest score content rejects altered tab, focus, visibility and first-child bindings
+PASS r255 one patient ring drains in red and fills in white through rescue and cancellation on both views
+PASS r255 circular revive HUD bindings reject altered stock widget, color, progress and projection
+PASS r255 revive presentation keeps both performer roles through the hold and exits on release or confirmed recovery
+PASS r255 revive gesture and per-actor clip bindings reject altered retail code
+PASS r256 mapped revive Interact glyph and private shoulder widget reject altered retail bindings
+PASS r256 terminal render camera callers, lens, animation selection and results bindings reject altered code
+PASS r256 infected forced-target component, setter and caller reject altered retail instructions
+PASS r256 worn equipment refuses altered inventory, holster and attachment bindings
+PASS r256 authenticated terminal victim camera, lens and paired death motion on both roles with bounded stock results
+PASS r256 owner equipment clears a wrong hand gun and reconciles both players' worn weapons
+PASS r256 signed carried equipment handles empty slots, stale snapshots and reconnects
+PASS r256 infected abandon exact patient attacks, retain safe pose reads and retire stale replay on both seats
+PASS r256 acknowledged patient cancel, visible retry, reordered gestures and fresh full revives in both directions
+PASS r257 partner weapon upgrades reject altered instance, inventory, bundle and renderer bindings
+PASS r257 silent draw, holster and rendered visibility reject altered retail bindings
+PASS r257 partner-only upgrade getter installs and restores on the mapped retail image
+PASS r257 authenticated full owner inventory syncs pickups and per-weapon upgrades on both roles
+PASS r257 partner weapon preload prepares stock kits and owned pickups on both observers before drawing
+PASS r257 single owner draw and rendered back attachments on both observers
+PASS r257 owned pickups, isolated render masks, native blade tiers and recoverable upgrade changes
+PASS r258 authored revive sampler and ordered skeleton retarget reject changed retail bindings
+PASS r258 native join field geometry, caret and focus reject changed retail bindings
+PASS r258 Join Run field focuses by click, selects by glyph and blinks across display sizes
+PASS r258 focused address typing, copy and paste preserve selection and modal navigation
+PASS r258 directed public IPv4 pairing and independently mapped signed gameplay return
+PASS r258 revive placement applies the performer rig scale in both roles
+PASS r258 Twelve Weeks authored Joel and receiving patient, cold hold, cancel, retry and confirmed lift on both seats
+PASS r259 gas and fire bindings reject mutations and both player death hooks install and restore
+PASS r259 observer head follows the completed owner pose in both directions
+PASS r259 pistol draw keeps the free arm and preserves two-handed aim
+PASS r259 local failed results restore mapped Next and score focus after immediate host or guest death
+PASS r259 typed Shambler gas and fire delivery, nested events, and bounded primary-pool continuation
+PASS r259 native lethal rejects solo, stale body and closed card, releases true two-down and bleed-out
+PASS r259 environmental lethal on both owners, sustained exposure, full rescue window, rescue and bleed-out
+PASS r260 Join Run retains the stock fading caret through editing and window focus changes
+PASS r261 partner flashlight bindings accept the retail image and reject altered functions
+PASS r261 flashlight toggles and aim travel both ways with independent owners, loss recovery, late join and session cleanup
+PASS r261 native flashlight strap settings and pool readback isolate the partner generation from the viewer's lamp
+PASS r261 confirmed revive raises the patient under the authored finish on both seats
+PASS r261 revive handoff rejects stale, cancelled and replaced patients
+PASS r261 encounter footsteps preserve owner material and spatial foot emitter once in both directions
+PASS r262 retail wound selection and application reject altered visual bindings
+PASS r262 blood particle and decal bindings reject altered retail code
+PASS r262 wound and blood hooks activate and restore on the retail image
+PASS r262 bilateral signed enemy wound delivery, ordered once-only visuals and generation-checked corpses
+PASS r262 native firearm wound selection preserves changed and intact heads, torso, placed injuries and single application
+PASS r262 NPC blood spray and detached surface stamps follow the selected owner output once
+PASS r263 partner flashlight frame arbitration rejects altered source, direction and consume paths
+PASS r263 backpack owner, prop and equipment attachments reject altered retail bindings
+PASS r263 completed Joel and Ellie idle limbs and owner-specific backpack handoff, prop placement and private singleton filtering in both roles
+PASS r263 exposed enemies mark on both seats, solid cover and friendlies block, the stock timer and single quote remain
+PASS r263 remote flashlight delivers one aimed projection per native lighting frame while both players toggle and move independently
+PASS r263 published revive owns both seats before rendering, preserves authored foot contacts and releases idle and backpack presentation
+PASS r263 idle footsteps stay silent, signed walking material resumes in hideout and encounter on both seats
+PASS r263 revive helper and patient advance between signed updates and render frames with bounded loss and authored transitions
+PASS r264 flashlight snapshot publishers and backpack prop creation reject changed retail bindings
+PASS r264 flashlight scene copies and backpack entries install and restore on the mapped retail image
+PASS r264 parented flashlights submit the authenticated owner ceiling and floor rays in both roles with independent viewer lights
+PASS r264 signed inventory pose, owner backpack, rendered joints and reciprocal stock handoffs in both roles
+PASS r265 player hit screen, exposure cue and disconnected guest exit reject changed retail bindings
+PASS r265 disconnected guest can back out of its own failed board and completed scores restore genuine Next
+PASS r265 physical player exposure cue for both seats, native one-shot deduplication and signed per-player sight
+PASS r265 only the struck player owns the authored melee screen effects through live hit and struggle roles
+PASS r266 infected performer authority, correction counts, evaluated pose runs and wound observations
+PASS r267 backpack, collision and wound capture reject altered retail bindings
+PASS r267 backpack model and collision movement routes install and restore
+PASS r267 firearm wound capture and reaction listener policy match the selected profile
+PASS r267 signed bilateral inventory keeps the private floor prop drawn and separates worn model ownership from controller flags
+PASS r267 physical players block and slide in both directions with scoped live capsules and stock world movement
+PASS r267 bilateral attributed blood, scoped signed recovery, and actual shot-location reaction playback
+PASS r268 signed action entry, melee weapon eligibility, single native start and animated camera ownership
+PASS r269 helper processes stay silent and refused bindings name their pin
+PASS r271 signed terminal roles retain their reference and release independently
+PASS r271 ordinary recovery carries the preceding displayed stalker root
+PASS r271 credited terminal victim releases once and preserves the attacker

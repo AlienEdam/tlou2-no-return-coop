@@ -18,6 +18,8 @@ struct NativeDeathObservation {
     NativeMeleeAction victim{};
     unsigned sharedSeats{};
     bool rescueStruggle{};
+    bool terminalVictim{},victimFinished{};
+    std::uintptr_t healthBinding{};
 };
 // A script can still name both characters after one of their controllers has
 // advanced, or name neither while both controllers are playing the same action.
@@ -65,9 +67,10 @@ public:
         bool wait{},limit{};
         unsigned startedOn{};
         std::uint64_t endedMove{};
+        bool victimReleased{};
     };
 private:
-    struct Pending {Subject subject;NativeMeleeAction action;Tick began;};
+    struct Pending {Subject subject;NativeMeleeAction action;Tick began;bool terminal{},released{};};
     struct Recent {Subject subject;Tick first;};
     std::array<Pending,8> pending_{};
     std::array<Recent,8> recent_{};
@@ -79,7 +82,7 @@ public:
         return count;
     }
     bool Holding(std::uint64_t id) const {
-        for(const auto& p:pending_)if(p.subject.id==id)return id!=0;
+        for(const auto& p:pending_)if(p.subject.id==id)return id!=0&&!p.released;
         return false;
     }
     void Forget(std::uint64_t id){
@@ -95,7 +98,16 @@ public:
         for(auto& p:pending_){
             if(p.subject==who){
                 if(now<p.began){result.wait=true;return result;}
+                if(p.released){result.victimReleased=true;return result;}
                 const bool same=action.SameAllocation(p.action);
+                p.terminal|=same&&observed.terminalVictim;
+                if(p.terminal&&(!same||action.move!=p.action.move||observed.victimFinished)){
+                    if(observed.terminalVictim&&action.move==p.action.move&&!observed.victimFinished&&now-p.began<4000){
+                        p.action=action;result.wait=true;return result;
+                    }
+                    p.released=true;result.victimReleased=true;result.endedMove=p.action.move;
+                    return result;
+                }
                 if(same && !observed.rescueStruggle && now-p.began<4000){result.wait=true;return result;}
                 result.endedMove=p.action.move;
                 result.limit=same && !observed.rescueStruggle;
@@ -116,7 +128,10 @@ public:
         if(now<first->first){result.wait=true;return result;}
         if(now-first->first>=10000)first->first=now;
         if(!vacant || now-first->first>=2500){result.limit=true;return result;}
-        *vacant={who,action,now};
+        *vacant={who,action,now,observed.terminalVictim,false};
+        if(observed.terminalVictim&&observed.victimFinished){
+            vacant->released=true;result.endedMove=action.move;result.victimReleased=true;return result;
+        }
         result.startedOn=observed.sharedSeats;
         result.wait=true;
         return result;
