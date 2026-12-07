@@ -36,17 +36,11 @@ struct Snapshot {
     std::string field;  // RAM only. The diagnostics serializer takes no address.
     std::string Message(bool copied = true) const {
         switch(state) {
-        case State::Ready: return copied ? "Join code copied!" :
-            "Select the join code and press Ctrl+C. A direct connection reveals your IP to your partner.";
-        case State::Waiting: return "Opening your router's port…";
-        case State::Shared: return "Your internet provider shares your public IP, so partners can't reach you directly. Use a VPN such as Tailscale, or let your partner host.";
-        default: {
-            std::string text = "Your router didn't allow automatic port forwarding (UPnP may be off).";
-            if (!field.empty()) text += copied ? " This code only works on the same network." :
-                " Select the code and press Ctrl+C. It only works on the same network.";
-            if (state == State::Refused) text += " Refused UDP port " + std::to_string(refusedPort) + ".";
-            return text;
-        }
+        case State::Ready: return copied ? "Join code copied!" : "Press Ctrl+C to copy the join code.";
+        case State::Unavailable: return "UPnP is off. This code works on LAN only.";
+        case State::Refused: return "Router refused the port. LAN code only.";
+        case State::Shared: return "Shared IP: use a VPN or let your partner host";
+        default: return "Opening your router port...";
         }
     }
     std::string Status() const {

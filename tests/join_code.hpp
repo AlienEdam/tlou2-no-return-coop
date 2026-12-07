@@ -190,14 +190,32 @@ inline void EntryAndPrivacy() {
 inline void CopyDialog() {
     const auto text = code::Encode(0xcb007163, 28773);
     const int end = static_cast<int>(text.size());
-    r258_join_editor_tests::Field field;
-    r258_join_editor_tests::Clipboard clipboard;
     for (bool available : {true, false}) {
+        r258_join_editor_tests::Field field;
+        r258_join_editor_tests::Clipboard clipboard;
+        Require(SetWindowTextW(field.window, Wide(text).c_str()) != FALSE, "display the code");
         clipboard.writable = available;
         const bool copied = clipboard.Copy(text);
-        field.Replace(text, editor::CopyCodeCursor(text, copied));
-        Require(field.Text() == text && field.Cursor() == editor::Cursor::To(available ? end : 0, end),
-                "successful copy leaves a caret and failed copy selects the whole code");
+        editor::CopyCodeField dialog{text, copied};
+        unsigned focusCalls = 0, selections = 0;
+        bool canFocus = false;
+        auto frame = [&] {
+            dialog.FocusForManualCopy([&] { ++focusCalls; return canFocus; }, [&](editor::Cursor range) {
+                ++selections;
+                return field.Select(range);
+            });
+        };
+        frame();
+        Require(selections == 0, "select only after the field takes focus");
+        canFocus = true;
+        frame();
+        frame();
+        Require(dialog.DisplayOnly() == copied && field.Text() == text, "display the code on both clipboard outcomes");
+        Require(focusCalls == (copied ? 0u : 2u) && selections == (copied ? 0u : 1u),
+                "keep OK focused after success and select only once after manual focus succeeds");
+        const auto range = field.Cursor();
+        Require(copied ? (range.first == range.last && clipboard.value == Wide(text)) : range == editor::Cursor::To(0, end),
+                "automatic copy leaves the field unhighlighted and manual copy selects every character");
         if (!copied) {
             clipboard.writable = true;
             clipboard.value.clear();
@@ -206,8 +224,13 @@ inline void CopyDialog() {
                     clipboard.value == Wide(text), "Ctrl+C copies the selected fallback code");
         }
     }
-    Require(editor::CopyCodeCursor({}, false) == editor::Cursor{}, "no code leaves an empty selection");
+    editor::CopyCodeField empty{{}, false};
+    Require(empty.DisplayOnly(), "an empty copy dialog keeps OK focused");
+    bool triedFocus = false;
+    empty.FocusForManualCopy([&] { triedFocus = true; return true; }, [](editor::Cursor) { return true; });
+    Require(!triedFocus, "skip focus when the router has no code to show");
     std::cout << "PASS r277 copy dialog leaves copied codes unhighlighted and selects them for manual copy\n";
+    std::cout << "PASS r278 successful copies keep OK focus and only failed copies focus and select the code\n";
 }
 
 inline void Run() { FormatAndErrors(); EntryAndPrivacy(); CopyDialog(); }

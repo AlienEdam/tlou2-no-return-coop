@@ -101,7 +101,7 @@ inline void Rect(std::uintptr_t widget,const std::array<float,4>& offsets,unsign
     reinterpret_cast<void(__fastcall*)(std::uintptr_t,const float*,unsigned)>(native::game+pin::RectOffsets.rva)(transform,offsets.data(),mask);
     reinterpret_cast<void(__fastcall*)(std::uintptr_t)>(native::game+pin::RectEnd.rva)(transform);
 }
-inline std::uintptr_t CreateField(std::uintptr_t box,const char* initial,bool copyCode) {
+inline std::uintptr_t CreateField(std::uintptr_t box,const char* initial) {
     shared.addressCheck="native_body_lookup";
     const auto body=Member(box,0x950);
     if(!body||!native::WidgetWithin(body,box))return 0;
@@ -124,14 +124,7 @@ inline std::uintptr_t CreateField(std::uintptr_t box,const char* initial,bool co
         if(!SetText(label,"")||!SetText(value,initial))return 0;
         // Keep the full editor row clickable. Only the decorative nine-slice is transparent.
         const std::array<float,4> anchors{0,0,1,1};
-        if(copyCode){
-            // The body auto-sizes to the wrapped message and four trailing breaks.
-            // Keep the stock 98-unit field in the blank space at its bottom.
-            constexpr std::array<float,4> bottomAnchors{0,1,1,1};
-            Rect(field,{0,-98,0,0},3,bottomAnchors.data());
-        }else{
-            Rect(field,{0,80,0,0},3);
-        }
+        Rect(field,{0,80,0,0},3);
         Rect(group,{0,0,0,0},15,anchors.data());
         reinterpret_cast<void(__fastcall*)(std::uintptr_t,float)>(native::game+SetAlpha.rva)(border,0.0f);
         shared.addressCheck="native_textfield_ready";
@@ -147,7 +140,8 @@ struct Prompt {
     address_editor::CaretVisibility caretVisibility;
     std::uint64_t created{},openedAt{};
     bool focused{},closing{};
-    std::optional<address_editor::Cursor> copySelection;
+    std::optional<address_editor::CopyCodeField> copyCode;
+    bool DisplayOnly() const { return copyCode&&copyCode->DisplayOnly(); }
 };
 inline Prompt prompt;
 using Update=int(__fastcall*)(std::uintptr_t);
@@ -296,6 +290,7 @@ struct NativeScreen {
     }
 };
 inline bool PointerInput(std::uintptr_t field) {
+    if(prompt.DisplayOnly())return false;
     const auto window=GameWindow();
     const auto button=window?GetAsyncKeyState(VK_LBUTTON):0;
     const bool held=(button&0x8000)!=0;
@@ -309,13 +304,19 @@ inline bool IndependentButton() {
     return ((GetAsyncKeyState(VK_ESCAPE)|GetAsyncKeyState(VK_RETURN)|GetAsyncKeyState(VK_SPACE)|GetAsyncKeyState(VK_RBUTTON))&0x8000)!=0;
 }
 inline void UpdateCaretVisibility(std::uintptr_t field){
-    const bool editing=GameWindow()&&native::FocusedWidget()==field;
+    const bool editing=!prompt.DisplayOnly()&&GameWindow()&&native::FocusedWidget()==field;
     prompt.caretVisibility.Update(Member(field,0x890),editing,[](std::uintptr_t caret,bool show){
         reinterpret_cast<void(__fastcall*)(std::uintptr_t,bool)>(native::game+pin::WidgetVisible.rva)(caret,show);
     });
 }
 inline int __fastcall FieldUpdateHook(std::uintptr_t field) {
     if(editorScope||!Active()||field!=prompt.field.Get())return originalFieldUpdate(field);
+    if(prompt.DisplayOnly()){
+        // If native navigation lands on the displayed code, return its focused update to OK.
+        const auto box=prompt.pageLife.Get(),ok=Member(box,0x980);
+        if(native::FocusedWidget()==field&&native::WidgetWithin(ok,box))native::TakeFocus(ok);
+        return 1;
+    }
     const bool click=PointerInput(field);
     bool control{},shift{};
     auto& state=privateManager.keyboard;
@@ -324,7 +325,7 @@ inline int __fastcall FieldUpdateHook(std::uintptr_t field) {
     NativeField input{field};Clipboard clipboard{GameWindow()};
     // Copy dialogs share the native editor's selection machinery. Only selection and copy are editable here.
     auto allowed=edges;
-    if(prompt.copySelection){
+    if(prompt.copyCode){
         allowed={};
         for(const unsigned key:{static_cast<unsigned>('a'),static_cast<unsigned>('c')})
             if(address_keyboard::Has(edges,key))address_keyboard::Set(allowed,key);
@@ -333,7 +334,7 @@ inline int __fastcall FieldUpdateHook(std::uintptr_t field) {
     const bool edit=address_keyboard::EditingKey(edges,control,shift);
     if(click&&!edit&&!IndependentButton())return 1;
     address_keyboard::Filter(state,control,shift,chord);
-    if(prompt.copySelection){
+    if(prompt.copyCode){
         for(const auto offset:{8u,0x28u}){
             auto keys=address_keyboard::Read(state,offset);
             address_keyboard::Keys keep{};
@@ -351,7 +352,7 @@ inline int __fastcall FieldUpdateHook(std::uintptr_t field) {
     __finally {editorScope=false;}
 }
 inline int __fastcall WidgetUpdateHook(std::uintptr_t widget) {
-    if(editorScope||!Active())return originalWidgetUpdate(widget);
+    if(editorScope||!Active()||prompt.DisplayOnly())return originalWidgetUpdate(widget);
     const auto field=prompt.field.Get();
     if(widget==field||native::FocusedWidget()!=widget||!native::WidgetWithin(widget,reinterpret_cast<std::uintptr_t>(prompt.page)))
         return originalWidgetUpdate(widget);

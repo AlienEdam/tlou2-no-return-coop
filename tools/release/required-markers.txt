@@ -339,3 +339,5 @@ PASS r276 signed terminal relocation checks either seat, the original deadline a
 PASS r276 credited death settles one live occurrence once after either victim role releases
 PASS r276 archived r272 clicker wires 3 and 200 and r268 wire 4 rebind before a single start
 PASS r277 copy dialog leaves copied codes unhighlighted and selects them for manual copy
+PASS r278 every copy dialog message is one line of at most 45 characters
+PASS r278 successful copies keep OK focus and only failed copies focus and select the code

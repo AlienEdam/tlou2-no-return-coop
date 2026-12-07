@@ -44,7 +44,7 @@ inline void States(){
     const auto text=ij::Code(0xcb007163,65533);std::wstring wide(text.begin(),text.end());
     Require(text.size()==14&&native_join::address_editor::ClipboardText(wide)==text&&
         !native_join::address_editor::ClipboardText(std::wstring(22,L'A'))&&ij::Code(0xcb007163,65534).empty(),"join code and field limits");
-    Require(ij::Snapshot{}.Message()=="Opening your router's port…","waiting copy text");
+    Require(ij::Snapshot{}.Message()=="Opening your router port...","waiting copy text");
     auto& presence=native_join::shared.local;
     const auto savedScene=presence.scene;
     const auto savedJoin=presence.canJoin;
@@ -66,7 +66,7 @@ inline void States(){
         Require(!map.Tick(0,false)&&!router.discoveries,"closed board should not discover");
         Require(map.Tick(1,true)&&map.Get().state==Ready&&map.Get().field==ij::Code(router.wan,28773),"next free adjacent pair");
         Require(router.ports.size()==3&&router.ports.at(28774)==28772&&router.ports.at(28775)==28773,"mapped both original listeners");
-        Require(map.Get().Message()=="Join code copied!"&&map.Get().Message(false).find("Ctrl+C")!=std::string::npos,"ready copy text");
+        Require(map.Get().Message()=="Join code copied!"&&map.Get().Message(false)=="Press Ctrl+C to copy the join code.","ready copy text");
         Require(map.Get().Status()=="{\"state\":\"ready\",\"externalPort\":28773,\"leaseSeconds\":3600}"&&
             map.Get().Status().find("203.0.113.99")==std::string::npos,"redacted status");
         const auto previous=ij::published.exchange(std::make_shared<const ij::Snapshot>(map.Get()));
@@ -81,19 +81,34 @@ inline void States(){
     {ij::Mapping m(switchRole,28771,true);m.Tick(10,true);
      Require(m.Tick(11,false,false)&&switchRole.ports.empty()&&m.Get().field.empty(),"guest releases its hosting lease");
      Require(!m.Tick(60010,true)&&m.Tick(60011,true),"switching seats preserves retry bound");}
-    const std::string fallback="Your router didn't allow automatic port forwarding (UPnP may be off). This code only works on the same network.";
+    const std::string fallback="UPnP is off. This code works on LAN only.";
     Router disabled;{ij::Mapping m(disabled,28771,false);m.Tick(0,true);m.Tick(999999,true);
         Require(!disabled.discoveries&&!disabled.externalReads&&!disabled.adds&&m.Get().state==Unavailable&&
             m.Get().field==ij::Code(disabled.Lan(),28771)&&m.Get().Message()==fallback&&
-            m.Get().Message(false).find("only works on the same network")!=std::string::npos,"disabled UPnP and LAN fallback");}
+            m.Get().Message(false)==fallback,"disabled UPnP and LAN fallback");}
     Router retry;retry.discover=false;
     {ij::Mapping m(retry,28771,true);m.Tick(0,true);Require(m.Get().Message()==fallback,"unavailable message");
      Require(!m.Tick(59999,true)&&!m.Tick(60000,false)&&retry.discoveries==1,"60-second board-only retry");retry.discover=true;
      retry.refuse=true;m.Tick(60001,true);Require(m.Get().state==Refused&&m.Get().field==ij::Code(retry.Lan(),28771)&&
-         m.Get().Message()==fallback+" Refused UDP port 28772.","refused UDP port");
+         m.Get().refusedPort==28772&&m.Get().Message()=="Router refused the port. LAN code only.","refused UDP port");
      retry.wan=0x64400000;m.Tick(120001,true);Require(m.Get().state==Shared&&m.Get().field.empty()&&
-         m.Get().Message()=="Your internet provider shares your public IP, so partners can't reach you directly. Use a VPN such as Tailscale, or let your partner host.","provider-shared message");}
+         m.Get().Message()=="Shared IP: use a VPN or let your partner host","provider-shared message");}
     std::cout<<"PASS r270 join code field, router states, lease lifecycle and redacted status\n";
+}
+inline void CopyDialogMessageLength() {
+    using enum ij::State;
+    for(const auto state : {Waiting, Ready, Unavailable, Refused, Shared}){
+        ij::Snapshot snapshot{state};
+        for(const auto& field : {std::string{}, ij::Code(0xcb007163, 28773)}){
+            snapshot.field=field;
+            for(bool copied : {false, true}){
+                const auto message=snapshot.Message(copied);
+                Require(!message.empty()&&message.size()<=45&&message.find_first_of("\r\n<")==message.npos,
+                        "copy dialog status must fit one line of at most 45 characters");
+            }
+        }
+    }
+    std::cout<<"PASS r278 every copy dialog message is one line of at most 45 characters\n";
 }
 inline void Ingress() {
     native_join::ingress::SourceRate limit;
@@ -195,5 +210,5 @@ inline void Discovery() {
     Require(elapsed>=1900&&elapsed<=2250,"absolute two-second discovery deadline");
     std::cout<<"PASS r270 loopback SSDP request, gateway-only locations and discovery deadline\n";
 }
-inline void Run(){States();Menu();Ingress();Discovery();}
+inline void Run(){States();CopyDialogMessageLength();Menu();Ingress();Discovery();}
 }

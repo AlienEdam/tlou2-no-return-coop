@@ -289,7 +289,7 @@ inline void CloseAddress() {
     auto& prompt=native_address::prompt;
     if(!prompt.page||prompt.closing||modal.page!=prompt.page)return;
     __try {
-        const auto name=prompt.copySelection?"menu/message-box-ok":native_address::PageName;
+        const auto name=prompt.copyCode?"menu/message-box-ok":native_address::PageName;
         reinterpret_cast<void(__fastcall*)(void*,std::uint64_t)>(native::game+pin::PopPage.rva)(modal.stack,menu::Sid(name));
         prompt.closing=true;modal.closing=true;modal.closeAt=GetTickCount64();++shared.modalPops;
     }__except(NR_FREEZE_FILTER(103, EXCEPTION_EXECUTE_HANDLER)){++shared.menuFaults;}
@@ -309,7 +309,7 @@ inline void __fastcall BoxMessageHook(void* page,const void* message) {
         if(prompt.closing||prompt.attempt.outcome!=address_entry::Outcome::Editing)return;
         const auto field=prompt.field.Get();
         if(field&&native_address::PointerInput(field)&&!native_address::IndependentButton())return;
-        if(prompt.copySelection){originalBoxMessage(page,message);return;}
+        if(prompt.copyCode){originalBoxMessage(page,message);return;}
         if(id==menu::Sid("messageBoxCancel")){originalBoxMessage(page,message);return;}
         ++shared.addressSubmitClicks;
         std::uint64_t ticket{};bool current{};
@@ -346,36 +346,38 @@ inline std::uintptr_t FillAddressBox(void* box,const char* initial,bool copyCode
         const auto set=reinterpret_cast<SetButton>(native::game+pin::MessageButton.rva);
         set(box,0,0,copyCode?menu::Sid("MENU_OK"):AddressJoinLabel);
         if(!copyCode)set(box,1,0,menu::Sid("MENU_CANCEL"));
-        return native_address::CreateField(reinterpret_cast<std::uintptr_t>(box),initial,copyCode);
+        return native_address::CreateField(reinterpret_cast<std::uintptr_t>(box),initial);
     }__except(NR_FREEZE_FILTER(105, EXCEPTION_EXECUTE_HANDLER)){return 0;}
 }
 inline bool OpenAddress(std::uint64_t ticket,std::uint16_t port,const char* initial,
-                        std::optional<address_editor::Cursor> copySelection=std::nullopt) {
+                        std::optional<address_editor::CopyCodeField> copyField=std::nullopt) {
     shared.addressCheck="native_box_create";
-    const bool copyCode=copySelection.has_value();
+    const bool copyCode=copyField.has_value();
     void* stack{};auto* box=CreateAddressBox(stack,copyCode);if(!box)return false;
     modal={stack,box,false,false,shared.frames.load(),0};shared.modalOpen=true;
-    auto& prompt=native_address::prompt;prompt={};prompt.page=box;prompt.copySelection=copySelection;
+    auto& prompt=native_address::prompt;prompt={};prompt.page=box;prompt.copyCode=copyField;
     prompt.pageLife=native_address::Weak::Capture(reinterpret_cast<std::uintptr_t>(box));
     prompt.attempt.ticket=ticket;prompt.attempt.port=port;prompt.created=shared.frames;prompt.openedAt=GetTickCount64();
     prompt.field=native_address::Weak::Capture(FillAddressBox(box,initial,copyCode));
     prompt.pointer.Open(native_address::GameWindow()&&(GetAsyncKeyState(VK_LBUTTON)&0x8000)!=0);
-    if(!prompt.pageLife.Get()||!prompt.field.Get()){
+    const auto field=prompt.field.Get();
+    if(!prompt.pageLife.Get()||!field){
         prompt.attempt.outcome=address_entry::Outcome::Failed;CloseAddress();
+    }else if(prompt.DisplayOnly()){
+        native_address::UpdateCaretVisibility(field);
     }
     return true;
 }
 inline void AddressFrame(Scene scene) {
     auto& prompt=native_address::prompt;
-    if(prompt.copySelection){
+    if(prompt.copyCode){
         if(modal.page!=prompt.page){prompt={};return;}
         if(scene!=Scene::Menu){CloseAddress();return;}
         const auto field=prompt.field.Get();
         if(!prompt.closing&&field&&shared.frames>prompt.created+1){
-            if(!prompt.focused&&native::TakeFocus(field)&&native::FocusedWidget()==field){
-                prompt.focused=true;
-                native_address::NativeField{field}.Select(*prompt.copySelection);
-            }
+            prompt.copyCode->FocusForManualCopy(
+                [field]{return native::TakeFocus(field)&&native::FocusedWidget()==field;},
+                [field](address_editor::Cursor range){return native_address::NativeField{field}.Select(range);});
             native_address::PointerInput(field);native_address::UpdateCaretVisibility(field);
         }
         return;
@@ -492,7 +494,7 @@ inline void __fastcall MessageHook(void* page,const void* message) {
         const bool copied=!snapshot.field.empty()&&native_address::Clipboard{native_address::GameWindow()}.Copy(snapshot.field);
         const auto text=snapshot.Message(copied);
         copyMessage.store(std::make_shared<const std::string>(text+"<br><br><br><br>"));
-        if(!OpenAddress(0,0,snapshot.field.c_str(),address_editor::CopyCodeCursor(snapshot.field,copied)))++shared.menuFaults;
+        if(!OpenAddress(0,0,snapshot.field.c_str(),address_editor::CopyCodeField{snapshot.field,copied}))++shared.menuFaults;
         return;
     }
     if(id==menu::JoinButton) {
