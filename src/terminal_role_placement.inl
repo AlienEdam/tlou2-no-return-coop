@@ -126,10 +126,11 @@ inline unsigned NativeTerminal(const clips::Script& game,const nr_enemy::Link& l
         const auto sample=[&](float t,Pose& out){return game.Aligned(actor.id,s.clips[i],{},t,out);};
         if(!terminal.roots[i].World(s.reference,*phase,sample,expected)){d.world[i].reset();continue;}
         auto& anchor=terminal.calibration[i];
-        if(f.terminalRoles&&f.sequence>anchor.wire&&FreshRunnerSample(row,now,transit,150)){
+        if(f.terminalRoles&&f.terminalRoles->wire>anchor.wire&&FreshRunnerSample(row,now,transit,150)){
             ClipRoot ownerRoot{};Pose atOwnerPhase{};
             if(!ownerRoot.World(s.reference,f.terminalRoles->phase[i],sample,atOwnerPhase)){d.world[i].reset();continue;}
-            anchor={f.terminalRoles->world[i],atOwnerPhase,f.sequence};
+            anchor={f.terminalRoles->world[i],atOwnerPhase,f.terminalRoles->wire};
+            terminal.shown.sourceWire[i]=anchor.wire;terminal.shown.sourceRender[i]=f.terminalRoles->render;
         }
         if(anchor.wire){
             Pose corrected{};
@@ -144,7 +145,7 @@ inline unsigned NativeTerminal(const clips::Script& game,const nr_enemy::Link& l
            TerminalCurrent(d,i,GetTickCount64()))game.Place(actor.id,expected);
         if(TerminalCurrent(d,i,GetTickCount64())&&Displayed(actor,body,shown)){
             terminal.shown.Observe(i,now,s.clips[i],*phase,shown);
-            if(pair_alignment::SamePlayerPose(shown,expected,.09f,.99144486f))verified|=1u<<i;
+            if(anchor.wire&&pair_alignment::SamePlayerPose(shown,expected,.09f,.99144486f))verified|=1u<<i;
         }
         terminal.finalDraws.Observe(i,frame,*phase);
     }

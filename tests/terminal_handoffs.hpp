@@ -21,6 +21,8 @@ struct Settlement : r194_tests::Scene {
         }
         if(!gate(true,gen)||!gate(false,gen,true))return {};
         Check(!gate(false,gen,true),"no second lethal debit can be reserved");
+        Check(gate(false,gen,false,true)&&gate(false,gen,true)&&!gate(false,gen,true),
+              "a retired target checked before any write releases only the unspent reservation");
         dead[slot]=true;++calls[slot];++readsAfterEnd;return {false,true};
     }
 };
@@ -30,7 +32,7 @@ inline void Death(unsigned slot,unsigned seat,unsigned wound){
     f.book->HostAuthority(true,ej::GuestDeathAuthority::PlayerLethal);
     const auto row=f.book->TrialAt(slot);const auto now=KnifeAt;
     const auto notice=f.Proof(slot);
-    Check(f.book->NotePlayerLethal(row,Host,Guest,row.peerId,{wound,now,Gen(slot),false,true},now),"credit from a bound finisher");
+    Check(f.book->NotePlayerLethal(row,Host,Guest,row.peerId,{wound,now,Gen(slot),false,false},now),"credit from a bound lethal wound");
     f.PeerDead(slot,now+1);f.book->Receive(notice,now+2);f.book->Receive(notice,now+3);
     const auto tick=[&](unsigned delay){scene.now=now+delay;f.book->AfterStandaloneFrame(scene,ej::VmCallSite,1);};
     tick(301);Check(!scene.calls[slot]&&f.book->Local(row.key.id).guestDeathReported,"wave credited during a local hold");
@@ -115,7 +117,19 @@ inline void Run(){
     bystander::Frame packet{};auto& stage=packet.move;stage.target={7,9,11,0};stage.move=13;stage.enemyMove=17;
     stage.clips=terminal_tracks::pairs[0];stage.action=2;stage.stage=3;stage.victim=1;stage.solved=true;stage.seconds={1,2};
     stage.ticket={2,2,0,{31,32},0,0};packet.sequence=5;packet.infected=origin;stage.reference=origin;
-    packet.terminalRoles=bystander::MeasuredTerminal{{origin,observer},{.24f,.75f}};
+    packet.terminalRoles=bystander::MeasuredTerminal{{origin,observer},{.24f,.75f},3,15};
+    bystander::evidence::Journal ownerJournal;const bystander::evidence::Bodies bodies{{{10,11,12,4},{20,21,22,5}}};
+    bystander::PlacedPhases ownerPlaced{};ownerPlaced.sampledFrame=15;ownerPlaced.clip=stage.clips;
+    ownerJournal.Writer(8,100,packet,true,bodies,"owner","observed",-1,false,{.24f,.75f},ownerPlaced);
+    auto next=packet;++next.sequence;
+    const auto capture=[](const bystander::evidence::Body&,tw_trace::Pose& pose){pose.rotation={0,0,0,1};return true;};
+    ownerJournal.After(8,101,15,0,10,capture);
+    Check(!ownerJournal.OwnerMeasurement(8,102,next,bodies),"both role draws are required");
+    ownerJournal.After(8,101,15,1,20,capture);
+    const auto source=ownerJournal.OwnerMeasurement(8,102,next,bodies);
+    auto other=bodies;++other[0].generation;
+    Check(source&&source->wire==5&&source->render==15&&!ownerJournal.OwnerMeasurement(8,102,next,other)&&
+          !ownerJournal.OwnerMeasurement(8,251,next,bodies),"post-pass evidence matches identities, phases, render and source wire");
     for(bool owner:{false,true}){
         nr_enemy::Link route{};route.host=!owner;route.hostBoot=99;route.joinBoot=22;route.run=1;route.encounter=2;
         auto modern=bystander::Encode(route,packet,false,0,true,true,owner,true,true);bystander::Received received{};

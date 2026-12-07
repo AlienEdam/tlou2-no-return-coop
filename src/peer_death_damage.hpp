@@ -81,7 +81,7 @@ inline bool Invoke(std::uintptr_t base,std::uintptr_t body,float amount,int& aft
     __try{after=reinterpret_cast<Debit>(base+DebitMethod)(body,amount,0,1,0);return true;}
     __except(NR_FREEZE_FILTER(110, r15_context::NativeException(GetExceptionCode()))){return false;}
 }
-template<class Current,class Attempt> bool Apply(std::uintptr_t base,const Target& target,Current current,Receipt& receipt,Attempt attempt){
+template<class Current,class Attempt,class Abandon> bool Apply(std::uintptr_t base,const Target& target,Current current,Receipt& receipt,Attempt attempt,Abandon abandon){
     if(!Supported(base,target)||!current()||!target.Same())return false;
     std::uintptr_t healthTable{},hp{},max{};float amount{};
     if(!mem::Read(target.component,healthTable)||!healthTable||
@@ -91,7 +91,8 @@ template<class Current,class Attempt> bool Apply(std::uintptr_t base,const Targe
     const auto before=ReadHp(base,target.component);
     std::uintptr_t tableAgain{};
     if(before<=0||!current()||!target.Same()||!mem::Read(target.component,tableAgain)||tableAgain!=healthTable)return false;
-    if(!attempt()||!target.Same())return false;
+    if(!attempt())return false;
+    if(!target.Same()){abandon();return false;}
     const enemies::HealthScope mirror(target.actor.id);
     // The confirmed-death helper marks the resolved NPC before the health call.
     mem::Write(target.body+0x32,std::uint8_t{1});
@@ -101,6 +102,6 @@ template<class Current,class Attempt> bool Apply(std::uintptr_t base,const Targe
     return true;
 }
 template<class Current> bool Apply(std::uintptr_t base,const Target& target,Current current,Receipt& receipt){
-    return Apply(base,target,current,receipt,[]{return true;});
+    return Apply(base,target,current,receipt,[]{return true;},[]{});
 }
 }

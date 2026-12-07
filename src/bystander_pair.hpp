@@ -81,6 +81,7 @@ inline bool SameTerminal(const Stage& a,const Stage& b){
 struct MeasuredTerminal {
     Roots world{};
     std::array<float,2> phase{};
+    Id wire{},render{};
 };
 struct Frame {
     Stage move{};
@@ -100,7 +101,7 @@ inline bool ValidPose(const Pose& p){
         [](float x){return std::isfinite(x)&&std::abs(x)<100000.f;})&&player_math::Unit(p.rotation);
 }
 inline bool ValidTerminalMeasurement(const Frame& f){
-    if(!f.terminalRoles||!f.move.solved||f.move.victim!=1||!f.move.clips[0]||!f.move.clips[1]||
+    if(!f.terminalRoles||!f.terminalRoles->wire||f.terminalRoles->wire>f.sequence||!f.terminalRoles->render||!f.move.solved||f.move.victim!=1||!f.move.clips[0]||!f.move.clips[1]||
        !f.move.ticket.allocation||!f.move.ticket.generation[0]||!f.move.ticket.generation[1])return false;
     for(unsigned i=0;i<2;++i)
         if(!ValidPose(f.terminalRoles->world[i])||!(f.terminalRoles->phase[i]>=0.f&&f.terminalRoles->phase[i]<=1.f))return false;
@@ -177,6 +178,7 @@ struct PlacedPhases {
     std::array<std::optional<Pose>,2> locator{};
     std::array<Id,2> clip{},phaseTick{};
     std::array<std::optional<Pose>,2> expected{};
+    Id sampledFrame{};std::array<Id,2> sourceWire{},sourceRender{};
     void Observe(unsigned i,Id now,Id currentClip,float layer,const Pose& shown){
         if(i>=2||!ValidPose(shown))return;
         if(currentClip!=clip[i]){phase[i]=-1.f;phaseTick[i]=0;clip[i]=currentClip;}

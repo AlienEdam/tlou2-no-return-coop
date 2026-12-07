@@ -52,6 +52,11 @@ class Journal {
     std::map<SourceKey,SourceFrame> ownerFrames_;
     std::vector<Combat> combat_;
     std::array<Pending,2> pending_{}; // observing a partner and performing a different move can share a frame
+    struct TerminalSource {
+        Stage stage{};Bodies bodies{};Passes post{};
+        LayerPhases phase{MissingLayers};Id scope{},wire{},tick{},render{};
+    };
+    std::array<TerminalSource,4> terminals_{};size_t nextTerminal_{};
     std::atomic<unsigned> wanted_{};
     struct ExitWatch {Id scope{};Point* point{};unsigned role{};};
     std::vector<ExitWatch> exits_;
@@ -142,6 +147,8 @@ class Journal {
         };
         out<<",\"expectedLocators\":";locators(p.placed.expected);
         out<<",\"placedLocators\":";locators(p.placed.locator);
+        out<<",\"sourceDrawWires\":["<<p.placed.sourceWire[0]<<','<<p.placed.sourceWire[1]
+           <<"],\"sourceDrawFrames\":["<<p.placed.sourceRender[0]<<','<<p.placed.sourceRender[1]<<']';
         if(p.exitState[0]){
             out<<",\"evaluatedExitPhases\":[";
             for(unsigned i=0;i<2;++i){
@@ -174,6 +181,22 @@ class Journal {
         out<<'}';
     }
 public:
+    std::optional<MeasuredTerminal> OwnerMeasurement(Id scope,Id now,const Frame& f,const Bodies& bodies){
+        if(!f.move.solved||f.move.victim!=1)return {};
+        std::lock_guard guard(lock_);const TerminalSource* match{};
+        for(const auto& s:terminals_){
+            if(s.scope!=scope||!s.render||s.wire>=f.sequence||now<s.tick||now-s.tick>150||
+               !SameTerminal(s.stage,f.move)||s.bodies!=bodies||(match&&match->wire>=s.wire))continue;
+            if(s.post.rig[0].frame==s.render&&s.post.rig[1].frame==s.render)match=&s;
+        }
+        if(!match)return {};
+        MeasuredTerminal measured{};measured.phase=match->phase;measured.wire=match->wire;measured.render=match->render;
+        for(unsigned i=0;i<2;++i){
+            const auto& p=match->post.rig[i].pose;
+            measured.world[i]={{p.position[0],p.position[1],p.position[2],1.f},p.rotation};
+        }
+        return measured;
+    }
     void Ordinary(Id scope,unsigned i,const Body& body,Id frame,const Pose& pose,const char* writer){
         if(!frame||i>=2||!ValidPose(pose))return;
         melee_trace::OrdinaryTarget(i,scope,body.actor,body.generation,GetTickCount64(),melee_trace::Label(writer),frame,pose);
@@ -257,6 +280,12 @@ public:
         // The observer's first full-weight wire is known only on the other PC.
         // Index the owner's two native passes by that shared wire for the digest.
         if(owner){
+            if(!f.released&&f.move.solved&&f.move.victim==1&&placed.sampledFrame&&placed.clip==f.move.clips&&
+               layers[0]>=0&&layers[0]<=1&&layers[1]>=0&&layers[1]<=1){
+                auto& source=terminals_[nextTerminal_++%terminals_.size()];
+                source={f.move,bodies,{},layers,scope,f.sequence,now,placed.sampledFrame};
+                pending.destinations[n++]=&source.post;
+            }
             const SourceKey source{scope,f.sequence};
             if(ownerFrames_.size()<FrameLimit||ownerFrames_.contains(source)){
                 auto& row=ownerFrames_[source];row.tick=now;row.bodies=bodies;

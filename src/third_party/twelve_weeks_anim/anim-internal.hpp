@@ -414,7 +414,7 @@ uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_
     int len, int rxSlot, const ReplaySample* fresh, bool& poseUnavailable,
     const standalone::clicker_pose::Demand* performer=nullptr,bool recovery=false);
 uintptr_t DrawPlayerRole(uintptr_t actor,uintptr_t control,uintptr_t ctx,uintptr_t list,
-                         const standalone::clicker_pose::Demand& demand,bool& missing,bool release=false);
+                         const standalone::clicker_pose::Demand& demand,bool& missing,bool release=false,uintptr_t existingHeader=0);
 void NetSnapNodeService();
 
 // ---- defined in anim-hooks.cpp (the frame clock the anim thread reads) ----

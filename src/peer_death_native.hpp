@@ -187,6 +187,9 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
             if constexpr(requires{current(false,subject.handle.generation,true);})
                 return current(false,subject.handle.generation,true);
             else return current(false,subject.handle.generation);
+        },[&]{
+            if constexpr(requires{current(false,subject.handle.generation,false,true);})
+                current(false,subject.handle.generation,false,true);
         });
     },current);
     result.recheckBeforeDamage=infected&&!result.issued&&(result.recheckBeforeDamage||observationChanged);

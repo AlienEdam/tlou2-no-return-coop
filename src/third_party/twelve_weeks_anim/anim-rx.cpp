@@ -377,7 +377,7 @@ uintptr_t TwLookupExact(uint32_t source, uint64_t name) { return LookupAnimExact
 // A paired player does not need an ordinary replay bank. Resolve on the
 // skeleton the engine is rendering and publish one full-weight body track.
 uintptr_t DrawPlayerRole(uintptr_t actor,uintptr_t control,uintptr_t ctx,uintptr_t list,
-                         const standalone::clicker_pose::Demand& demand,bool& missing,bool release){
+                         const standalone::clicker_pose::Demand& demand,bool& missing,bool release,uintptr_t existingHeader){
     const auto job=Rd<uintptr_t>(ctx);
     const auto rig=Rd<uint32_t>(job+SKEL_SKELID);
     return standalone::clicker_pose::DrawRole(demand,rig,[&](uint32_t skeleton,uint64_t clip){
@@ -395,9 +395,22 @@ uintptr_t DrawPlayerRole(uintptr_t actor,uintptr_t control,uintptr_t ctx,uintptr
             standalone::r97_players::StillDrawingPerformer(actor,control,d));
     },[&](auto& words,standalone::clicker_pose::ClipFrame frame)->uintptr_t{
         const auto buffer=Rd<uintptr_t>(list);
-        const auto cursor=Rd<uint32_t>(list+12);
-        if(!San(buffer)||cursor>UINT32_MAX-words.size()||
-           !SafeRW(buffer+4ull*cursor,words.data(),sizeof(words),true))return 0;
+        const auto after=Rd<uint32_t>(list+12),capacity=Rd<uint32_t>(list+8);
+        if(!San(buffer)||!capacity||capacity>0x100000||after>capacity)return 0;
+        auto cursor=after;
+        std::array<uint32_t,6> old{};
+        if(release){
+            if(after<6)return 0;
+            cursor=after-6;
+            if(existingHeader!=buffer+4ull*(cursor+1)||!SafeRW(existingHeader-4,old.data(),sizeof(old),false)||
+               old[0]!=0x20003||old[1]!=1||old[2]!=0x2000d||old[3]||old[4]!=0x20004)return 0;
+            words.back()=old.back();
+        }
+        if(words.size()>capacity-cursor)return 0;
+        if(!SafeRW(buffer+4ull*cursor,words.data(),sizeof(words),true)){
+            if(release)SafeRW(existingHeader-4,old.data(),sizeof(old),true);
+            return 0;
+        }
         Wr<uint32_t>(list+12,cursor+static_cast<uint32_t>(words.size()));
         Wr<uintptr_t>(list+16,0);Wr<uint32_t>(list+24,0);
         standalone::r97_players::RecordPerformerFrame(demand.role,frame);

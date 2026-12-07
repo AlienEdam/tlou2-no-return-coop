@@ -595,7 +595,7 @@ private:
         sample.spawner=driftCount_;sample.id=static_cast<std::uint64_t>(driftSum_/static_cast<float>(driftCount_)*1000.0f);
         Note(EnemyEventKind::Drift,sample,now,static_cast<std::uint64_t>(driftLargest_*1000.0f));
     }
-    bool CurrentPeerDeath(const Plan& plan,std::uint32_t generation,std::uint64_t reserveAt=0,std::uint32_t actorGeneration=0,bool attemptingDebit=false){
+    bool CurrentPeerDeath(const Plan& plan,std::uint32_t generation,std::uint64_t reserveAt=0,std::uint32_t actorGeneration=0,bool attemptingDebit=false,bool abandoned=false){
         std::lock_guard guard(lock_);
         if(!following_||generation!=generation_||!PeerLive()||theirSender_!=plan.peerBoot||plan.slot>=mineCount_)return false;
         auto& m=mine_[plan.slot];
@@ -611,6 +611,10 @@ private:
         if(actorGeneration){
             if(m.terminalGeneration&&m.terminalGeneration!=actorGeneration)return false;
             m.terminalGeneration=actorGeneration;
+        }
+        if(abandoned&&role_==Role::Host&&m.guestRosterCredit){
+            if(!actorGeneration||!m.settlementAttempted||m.dieAttempts)return false;
+            m.settlementAttempted=false;return true;
         }
         if(attemptingDebit&&role_==Role::Host&&m.guestRosterCredit){
             if(!actorGeneration||m.settlementAttempted||m.dieAttempts)return false;
@@ -629,7 +633,7 @@ private:
     }
     template<class Natives> void ApplyPeerDeath(Natives& natives,Plan& plan,std::uint32_t generation,std::uint64_t now){
         if(!CurrentPeerDeath(plan,generation))return;
-        const auto current=[&](bool reserve,std::uint32_t actorGeneration=0,bool attemptingDebit=false){return CurrentPeerDeath(plan,generation,reserve?now:0,actorGeneration,attemptingDebit);};
+        const auto current=[&](bool reserve,std::uint32_t actorGeneration=0,bool attemptingDebit=false,bool abandoned=false){return CurrentPeerDeath(plan,generation,reserve?now:0,actorGeneration,attemptingDebit,abandoned);};
         if constexpr(requires{natives.MirrorPeerDeath(plan.id,plan.peerId,plan.previousAction,current);}){
             const auto action=natives.MirrorPeerDeath(plan.id,plan.peerId,plan.previousAction,current);
             plan.recheckDeath=action.recheckBeforeDamage;plan.deathHeld=action.held;plan.deathIssued=action.issued;plan.releasedAction=action.released;plan.damage=action.damage;
@@ -705,7 +709,7 @@ private:
         const auto& m=mine_[subject.slot];
         const auto* t=Find(m.spawner,m.occurrence);
         return m.seen&&m.alive&&!m.dead&&!m.gone&&m.factionRead&&!m.friendly&&m.id==subject.id&&
-               m.terminalGeneration==subject.generation&&m.observedHostGeneration==subject.generation&&m.boundPeer==subject.peer&&ourBoot_&&theirSender_&&
+               m.terminalGeneration==subject.generation&&(!m.guestRosterCredit||m.observedHostGeneration==subject.generation)&&m.boundPeer==subject.peer&&ourBoot_&&theirSender_&&
                m.boundHostBoot==ourBoot_&&m.boundGuestBoot==theirSender_&&t&&t->flags==EnemyDead&&
                t->id==subject.peer&&t->deathTarget==m.id;
     }
@@ -720,11 +724,20 @@ private:
         {
             std::lock_guard guard(lock_);
             generation=generation_;
-            // Credit belongs to an occurrence even when no native victim action was registered.
+            std::array<bool,MaxEnemies> queued{};
+            NativeDeathDelays::Subjects held{};
+            const auto heldCount=nativeDeathDelays_.PendingSubjects(held);
+            for(unsigned i=0;i<heldCount;++i){
+                const auto& subject=held[i];
+                if(CurrentHeldGuest(subject,generation)&&!queued[subject.slot]){
+                    queued[subject.slot]=true;subjects[count++]=subject;
+                }
+            }
+            // Strongly bound credit is also pending when no native victim action was registered.
             for(unsigned i=0;i<mineCount_;++i){
                 const auto& m=mine_[i];
                 const NativeDeathDelays::Subject subject{m.id,m.boundPeer,m.terminalGeneration,i};
-                if(m.guestRosterCredit&&CurrentHeldGuest(subject,generation))subjects[count++]=subject;
+                if(!queued[i]&&m.guestRosterCredit&&CurrentHeldGuest(subject,generation))subjects[count++]=subject;
             }
             if(!count){haveHeldGuestDeaths_=false;return;}
         }

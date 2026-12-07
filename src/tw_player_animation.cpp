@@ -448,6 +448,7 @@ bool StillDrawingPerformer(uintptr_t actor,uintptr_t ac,const clicker_pose::Dema
 struct KnifeReturn {
     uintptr_t actor{},control{},instance{},resource{},hierarchy{};Id epoch{},at{};unsigned generation{};
     clicker_pose::Demand pose{};
+    Id programSerial{};bool confirmed{};
 };
 static player_draw::Fact CommandLayer(uintptr_t list,uintptr_t result,uintptr_t resource){
     using player_draw::Fact;
@@ -484,7 +485,13 @@ static void RememberRole(uintptr_t actor,uintptr_t ac,uintptr_t ctx,clicker_pose
     knifeReturn.store({actor,ac,instance,resource,hierarchy,applied.load(),now,publishedGeneration[1].load(),d});
 }
 bool ReturningPerformer(uintptr_t actor,uintptr_t ac,const clicker_pose::Demand& d){
-    const auto k=knifeReturn.load();const auto now=GetTickCount64();
+    auto k=knifeReturn.load();const auto now=GetTickCount64();
+    if(!k.confirmed){
+        if(!k.programSerial||player_draw::NR_CompletedProgram[1].load()!=k.programSerial)return false;
+        auto confirmed=k;confirmed.confirmed=true;
+        if(!knifeReturn.compare_exchange_strong(k,confirmed))return false;
+        k=confirmed;
+    }
     const auto watch=player_draw::watches[1].load();
     // END has its own serial, but retains the signed episode. A new stage always wins.
     const bool stage=watch.scope==d.scope&&watch.episode==d.action&&(watch.wire==d.stage||watch.ended);
@@ -571,7 +578,7 @@ static uintptr_t CreateBaseFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
             if(layer==player_draw::Fact::Yes)knifeReturn.compare_exchange_strong(tail,KnifeReturn{});
             else if(layer==player_draw::Fact::No&&Rd<uintptr_t>(ctx)==tail.resource&&ReturningPerformer(actor,ac,tail.pose)){
                 bool missing=false;
-                if(const auto held=DrawPlayerRole(actor,ac,ctx,list,tail.pose,missing,true)){++finisherRecoveryHeld;return held;}
+                if(const auto held=DrawPlayerRole(actor,ac,ctx,list,tail.pose,missing,true,native)){++finisherRecoveryHeld;return held;}
             }
             ++finisherRecoveryNative;return native;
         }
@@ -629,7 +636,7 @@ static uintptr_t BuildFrame(bool remote,uintptr_t actor,uintptr_t ac,uintptr_t c
 }
 uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintptr_t ctx,uintptr_t list,NativeCreate original){
     const unsigned seat=remote?1:0;const auto watch=player_draw::watches[seat].load();
-    const bool observed=watch.scope&&GetTickCount64()<=watch.through;
+    const auto began=GetTickCount64();const bool observed=watch.scope&&began<=watch.through;
     player_draw::NR_ProgramEnd[seat].store(0);
     const auto frame=observed?DrawFrame():0;
     const auto result=BuildFrame(remote,actor,ac,ctx,list,original);
@@ -643,6 +650,13 @@ uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
             const auto serial=player_draw::NR_ProgramSerial[seat].fetch_add(1)+1;
             player_draw::graphs[seat].store({actor,publishedGeneration[seat].load(),frame,rig,watch.scope,watch.wire,serial,layer});
             player_draw::NR_ProgramEnd[seat].store(base+4ull*(count-2));
+            if(remote&&layer==player_draw::Fact::Yes){
+                auto tail=knifeReturn.load();
+                if(!tail.programSerial&&tail.actor==actor&&tail.control==ac&&tail.at>=began&&
+                   tail.pose.stage==watch.wire&&tail.pose.scope==watch.scope){
+                    auto pending=tail;pending.programSerial=serial;knifeReturn.compare_exchange_strong(tail,pending);
+                }
+            }
         }
     }
     return result;

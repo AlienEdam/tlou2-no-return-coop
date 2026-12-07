@@ -17,7 +17,7 @@ inline bool Marker(Bytes b){return b.size()>=4&&b[0]=='N'&&b[1]=='B'&&b[2]=='P'&
 inline bool HostFormat(unsigned format){return format=='4'||format=='6'||format=='8';}
 inline unsigned PayloadSize(unsigned format){
     if(format=='1')return PayloadBytes;
-    if(format>='7')return GrabPayloadBytes+8+64;
+    if(format>='7')return GrabPayloadBytes+8+64+16;
     if(format>='5')return GrabPayloadBytes+8;
     return format=='2'?TicketPayloadBytes:GrabPayloadBytes;
 }
@@ -59,6 +59,7 @@ inline auto Encode(const nr_enemy::Link& link,const Frame& f,bool ack,unsigned a
     }
     if(layer||terminal){number(f.playerLayer.phase);number(f.playerLayer.seconds);}
     if(terminal){
+        w.Put(f.terminalRoles->wire,8);w.Put(f.terminalRoles->render,8);
         for(unsigned i=0;i<2;++i){
             const auto& roles=*f.terminalRoles;number(roles.phase[i]);
             for(unsigned j=0;j<3;++j)number(roles.world[i].position[j]);
@@ -119,7 +120,7 @@ inline bool Decode(Bytes b,const nr_enemy::Link& link,Received& incoming){
     }
     f.terminalRoles.reset();
     if(b[3]>='7'){
-        auto& measured=f.terminalRoles.emplace();
+        auto& measured=f.terminalRoles.emplace();measured.wire=r.Get(8);measured.render=r.Get(8);
         for(unsigned i=0;i<2;++i){
             measured.phase[i]=number();
             for(unsigned j=0;j<3;++j)measured.world[i].position[j]=number();

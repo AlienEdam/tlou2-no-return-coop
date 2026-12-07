@@ -212,15 +212,14 @@ inline LayerPhases SampleDisplayed(const clips::Script& game,const Stage& s,cons
         mask|=1u<<i;
     }
     if(ordinary_transition::Frame()!=frame)return MissingLayers;
-    placed=sampled;
+    sampled.sampledFrame=frame;placed=sampled;
     if(readRoles)*readRoles=mask;
     return layers;
 }
-inline void MeasureTerminal(Frame& f,const PlacedPhases& placed,const LayerPhases& phases,unsigned mask){
+inline void MeasureTerminal(Frame& f,Id scope,Id now,const Pair& pair){
     f.terminalRoles.reset();
-    if(mask!=3||!f.move.solved||f.move.victim!=1||!terminal_tracks::Matches(f.move.clips)||
-       !placed.locator[0]||!placed.locator[1]||placed.clip!=f.move.clips)return;
-    f.terminalRoles=MeasuredTerminal{{*placed.locator[0],*placed.locator[1]},phases};
+    if(!f.move.solved||f.move.victim!=1||!terminal_tracks::Matches(f.move.clips))return;
+    f.terminalRoles=evidence::journal.OwnerMeasurement(scope,now,f,Traced(pair));
     if(!ValidTerminalMeasurement(f))f.terminalRoles.reset();
 }
 inline void EndSource(const clips::Script& game,Id scope,Id now){
@@ -237,7 +236,7 @@ inline void EndSource(const clips::Script& game,Id scope,Id now){
     auto phases=MissingLayers;
     unsigned mask{};
     if(same)phases=SampleDisplayed(game,end.move,source.actors,*a,*b,now,source.lastPlaced,&mask);
-    MeasureTerminal(end,source.lastPlaced,phases,mask);
+    end.terminalRoles.reset();if(same)MeasureTerminal(end,scope,now,source.actors);
     FromOwner(source.hostOwned).Publish(scope,sampled,end,true);
     evidence::journal.Writer(scope,now,end,true,Traced(source.actors),"native owner","signed release",-1,false,phases,source.lastPlaced,0u);
     ClearSource();
@@ -454,7 +453,7 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
     if(!sampledAt)return;
     unsigned measuredRoles{};
     const auto ownerLayers=SampleDisplayed(game,stage,actors,*player,enemyController,now,lastPlaced,&measuredRoles);
-    MeasureTerminal(f,lastPlaced,ownerLayers,measuredRoles);
+    MeasureTerminal(f,scope,now,actors);
     if((measuredRoles&1)&&playerClip&&ownerLayers[0]>=0&&
        ((first&&tracks&&terminal_tracks::Matches(stage.clips))||
         (infected_archetype::Clicker(target.spawner)&&(!first||(playerWire&&pd::PresentationFinisher(move.name)))))){
@@ -478,7 +477,7 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
     source.reference=reference;source.start=start;f.elapsed=float(now-start)/1000.f;source.last=f;
     FromOwner(link.host).Publish(scope,source.rootAt,f,change||promoted);
     if(melee_trace::memory.load())melee_trace::PairWindow(scope,now,f.move,Traced(actors),true,false,-1.f,ownerLayers,"native owner","observed native move",f.sequence);
-    evidence::journal.Writer(scope,now,f,true,Traced(actors),"native owner","observed native move",-1,false,MissingLayers,{},1u|(freshDisplay?2u:0u));
+    evidence::journal.Writer(scope,now,f,true,Traced(actors),"native owner","observed native move",-1,false,ownerLayers,lastPlaced,1u|(freshDisplay?2u:0u));
 }
 struct Active {
     Pair actors{};
