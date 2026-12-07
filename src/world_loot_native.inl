@@ -9,6 +9,27 @@ inline thread_local Body dropping{};
 struct ContainerScope {Body body{};Key key{};};
 inline thread_local ContainerScope opening{};
 inline thread_local const loot::Entry* materializing{};
+// Stock resolves an authored locator before returning it to the script. The
+// spawn binding then passes its resolved pose storage to the typed initializer.
+struct LocatorStamp {const void* address{};native_join::Body pose{};Id frame{};};
+inline thread_local std::array<LocatorStamp,8> authoredLocators{};
+inline thread_local unsigned nextLocator{};
+inline thread_local LocatorStamp spawnPlacement{};
+inline native_join::Body* __fastcall AuthoredPose(void* locator,native_join::Body* out){
+    auto* result=stockPose(locator,out);
+    if(result==out&&out&&native_join::ValidBody(*out))
+        authoredLocators[nextLocator++%authoredLocators.size()]={locator,*out,native_join::shared.frames.load()};
+    return result;
+}
+inline native_join::Body* __fastcall SpawnPose(void* locator,native_join::Body* out){
+    auto* result=stockPose(locator,out);spawnPlacement={};
+    if(result!=out||!out)return result;
+    const Id frame=native_join::shared.frames.load();
+    for(const auto& stamp:authoredLocators)if(stamp.address==locator&&stamp.frame==frame&&stamp.pose.v==out->v){
+        spawnPlacement={out,*out,frame};break;
+    }
+    return result;
+}
 inline std::map<Anchor,unsigned> slotCounts;
 inline std::map<Key,std::vector<std::pair<Id,unsigned>>> incarnations;
 inline std::map<std::pair<Id,unsigned>,unsigned> dropSlots;
@@ -69,6 +90,9 @@ inline void ReadOrigin(Birth& b,Ptr args){
         b.origin.family=Family::Enemy;b.origin.owner=dropping;
     }else if(opening.body&&b.origin.ownerId==opening.body.id&&b.origin.interaction==loot::Scavenge){
         b.origin.family=Family::Child;b.origin.box=opening.key;
+    }else if(transform&&spawnPlacement.address==reinterpret_cast<void*>(transform)&&
+             spawnPlacement.frame==native_join::shared.frames.load()&&spawnPlacement.pose.v==b.pose.v){
+        b.origin.family=Family::World;spawnPlacement={};
     }
     if(b.body)Locate(b);
 }
@@ -103,7 +127,8 @@ inline void Classify(Birth& b){
             s.family=Family::Child;s.box=parent->second.key;return;
         }
     }
-    if(s.interaction==loot::Scavenge||b.origin.authored.Valid()||b.anchor.spawner)s.family=Family::World;
+    if(s.interaction==loot::Dropped&&s.ownerId)s.family=Family::Runtime;
+    else if(s.interaction==loot::Scavenge||b.origin.authored.Valid()||b.anchor.spawner)s.family=Family::World;
     else s.family=Family::Runtime;
 }
 inline void PrepareKey(Birth& b){
@@ -211,11 +236,11 @@ inline bool OpenShared(const Binding& target,Ptr p,const void* emptyActor){
 
 // The retail raw spawn builds the same 0xf8 arguments and 0xc0 typed pickup
 // descriptor on its stack. Preserve the local attachment and process fields.
-struct alignas(16) SpawnArgs {std::array<std::byte,0xf8> bytes{};};
+struct SpawnArgs {std::array<std::byte,0xf8> bytes{};};
 struct alignas(16) ItemInfo {std::array<std::byte,0xc0> bytes{};};
 template<class B,class T> inline void At(B& b,unsigned offset,const T& v){std::memcpy(b.bytes.data()+offset,&v,sizeof(v));}
 inline Ptr ChosenInit(InitFn stock,Ptr p,Ptr out,Ptr args,const loot::Contents& c){
-    SpawnArgs frame;ItemInfo info;Ptr local{};
+    alignas(16) SpawnArgs frame;ItemInfo info;Ptr local{};
     if(!ident::Read(args,frame.bytes)||!ident::Read(args+0x28,local))return 0;
     if(local){Id tag{};if(!ident::Read(local,info.bytes)||!ident::Read(local,tag)||tag!=loot::Domain("ItemPickupSpawnInfo"))return 0;}
     else{

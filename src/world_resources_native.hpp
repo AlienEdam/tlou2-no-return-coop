@@ -117,7 +117,7 @@ inline void Align(){
     boundRoom=room;
     if(book.Peers()!=boundPair){
         presses.clear();
-        if(!book.Host())seen=0;
+        if(!book.Host()){seen=0;spawnedIds.clear();spawningKeys.clear();worldWork.clear();}
         boundPair=book.Peers();
         lootCursor=0;rebindLoot=true;nextLootFrame=0;
     }
@@ -193,7 +193,10 @@ inline void Discover(Ptr pressed=0){
             if(!Named(b.anchor.item)&&(!Item(Component(b.body),b.anchor.item)||!Named(b.anchor.item))){waiting.push_back(b);continue;}
         }
         if(!b.anchor.Valid())continue;
-        if(b.source!=Source::Container&&!b.contents.Valid())CaptureContents(p,b);
+        if(b.source!=Source::Container&&!b.contents.Valid()){
+            CaptureContents(p,b);
+            if(!b.contents.Valid()&&b.source==Source::Script){waiting.push_back(b);continue;}
+        }
         std::lock_guard lock(mutex);
         if(!activeRoom||book.World()!=room)continue;
         if(auto existing=byHandle.find(b.body.entry);existing!=byHandle.end()&&existing->second.body==b.body)continue;
@@ -382,6 +385,11 @@ inline bool Install(Ptr base,PickupFn pickup,RetireFn retire){
        !hook(retail::resource::npcEquipment,&NpcEquipment,stockEquipment)||
        !hook(retail::resource::npcWeapon,&NpcWeapon,stockWeapon))return false;
     stockPose=reinterpret_cast<PoseFn>(base+player_throw_native::ReadPose.rva);
+    const auto observe=[&](Ptr call,PoseFn fn){
+        return MH_CreateCallHook(reinterpret_cast<void*>(base+call),reinterpret_cast<void*>(stockPose),
+                                 reinterpret_cast<void*>(fn))==MH_OK;
+    };
+    if(!observe(retail::resource::authoredPoseCall,&AuthoredPose)||!observe(retail::resource::spawnPoseCall,&SpawnPose))return false;
     image=base;stockPickup=pickup;stockRetire=retire;return true;
 }
 }

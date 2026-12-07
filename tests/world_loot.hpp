@@ -103,6 +103,18 @@ inline void Native(){
     alignas(16) std::array<Id,4> seats{};local.Bind(At(seats),0);partner.Bind(At(seats),16);
     native_join::native::game=At(seats)-0x41227b0;
     tick=GetTickCount64();Link(true);
+    {
+        Object anonymous(190,2,0);Set(anonymous.p(),0x150,Ptr{});
+        Args custom{hostRoll,l::Domain("custom-interaction")};
+        auto locator=placement;native_join::Body reported{};
+        n::AuthoredPose(&locator,&reported);n::SpawnPose(&locator,&custom.pose);
+        n::Birth spot{n::ident::BodyOf(anonymous.p()),n::Source::Data};
+        n::ReadOrigin(spot,At(custom.frame.bytes));n::Classify(spot);
+        Need(spot.origin.family==n::Family::World,"the stock spawner locator identifies a scripted spot with a custom interaction");
+        auto other=placement;n::SpawnPose(&other,&custom.pose);
+        n::Birth loose{spot.body,n::Source::Data};n::ReadOrigin(loose,At(custom.frame.bytes));n::Classify(loose);
+        Need(loose.origin.family==n::Family::Runtime,"an unrelated runtime locator at the same point retains its stock roll");
+    }
     Object hostItem(200,4,0),hostDrop(201,5,0),hostBox(202,6,0,true,81);
     Need(InitObject(hostItem,hostRoll,l::Scavenge),"host keeps its authored roll");
     drops={&hostDrop};n::NpcDrop(hostNpc.p());n::Born(hostBox.p(),n::Source::Container);Frame();

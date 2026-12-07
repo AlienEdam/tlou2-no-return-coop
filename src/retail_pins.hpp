@@ -77,7 +77,7 @@ inline constexpr pin_match::Pin spawnPosition{"get-locator-position",0xd44c80,0x
 
 namespace resource {
 inline constexpr std::uintptr_t npcDrop=0x4ed530,npcEquipment=0x4f1f00,npcWeapon=0x4f3de0,
-    spawnItem=0x42eff0,itemAmount=0x880330,ammoAmount=0x880250;
+    spawnItem=0x42eff0,itemAmount=0x880330,ammoAmount=0x880250,authoredPoseCall=0xd48ee2,spawnPoseCall=0x42f02a;
 inline constexpr pin_match::Pin lootPins[]{
     {"NPC drop producer",npcDrop,0x3d,0xd4ecf14924c88938ULL},
     {"NPC equipment drop producer",npcEquipment,0x39,0x74110d6c7ee722fcULL},
@@ -85,6 +85,9 @@ inline constexpr pin_match::Pin lootPins[]{
     {"death selects loot then dispatches the owning NPC",0x5060ee,0x6e,0x543e837cff61cbc3ULL},
     {"enemy item descriptor contains its producer's id",0x4ee4ab,0xde,0x4f41662d2b0028c0ULL},
     {"stock spawn from resolved type, locator, amount and ammunition",spawnItem,0x1b1,0x66fac208bf8539f5ULL},
+    {"successful stock spawner locator and its returned world frame",0xd48ed6,0x2f,0x82222a769c3e15c4ULL},
+    {"spawn-item-pickup resolves the script's locator",0x42f01d,0x12,0x5cd6c4d1adce992aULL},
+    {"spawn passes the resolved pose to its typed initializer",0x42f132,0x25,0x905c57e146e8f031ULL},
     {"empty spatial parent for a world pickup",0x133d780,0x3e,0x8caa5c3130526fc7ULL},
     {"world pickup locator from the host pose",0x133d870,0x6a,0x1395c3ae1fde333cULL},
     {"typed pickup initializer reads the selected contents",0x884d62,0x24,0x98bbb9f7974b853cULL},
