@@ -69,7 +69,7 @@ public:
         if constexpr(std::is_same_v<decltype(send(wire)),bool>){if(!send(wire))return;}
         else send(wire);
         repliedTo_=seen_;if(phase==1)offered_=true;if(phase==2)echoed_=true;
-        exchange_.phases[phase-1].Note(now,chosen_);
+        exchange_.phases[phase-1].Note(now,chosen_,pair_.rules);
     }
     bool Receive(const encounter_join::Signer& signer,std::span<const std::uint8_t> wire,Id now){
         if(wire.size()<4||std::memcmp(wire.data(),"ECM1",4))return false;
@@ -86,7 +86,7 @@ public:
         if((phase==2&&!offered_)||(phase==3&&(!echoed_||!offered_||s!=chosen_||!Fresh(now))))return true;
         seen_=seq;received_=now;chosen_=s;committed_=phase!=1;
         if(phase==1){offered_=true;echoed_=false;}
-        exchange_.hostValues=s;exchange_.hostKnown=true;exchange_.phases[phase-1].Note(now,s);
+        exchange_.hostValues=s;exchange_.hostKnown=true;exchange_.phases[phase-1].Note(now,s,pair_.rules);
         return true;
     }
 };

@@ -51,11 +51,32 @@ inline void Replay(const std::filesystem::path& input,const std::filesystem::pat
         >>r.stock>>r.generation>>r.at>>r.mismatch>>r.guest>>r.dead;){r.birth.hasPoint=true;rows.push_back(r);}
     Check(in.eof()&&rows.size()==9&&std::count_if(rows.begin(),rows.end(),[](auto& r){return !r.guest;})==5,
           "verified archive supplies nine births, five missing bindings and four controls");
+    // A constructor can be admitted only once after positive evidence that a reservation is obsolete.
+    const auto& first=rows.front();const auto& birth=first.birth;
+    w::Message signedBirth{captured,birth,1,false,true,false,first.type};
+    const w::LocalBody original{birth.hostId,512,7,1024};
+    for(bool terminal:{false,true}){
+        auto ledger=std::make_unique<w::Ledger>();ledger->Link(captured,false,true);
+        Check(ledger->RememberEarly(captured,birth.spawner,original,50,&birth.point,&birth.point,1)&&
+            ledger->Receive(signedBirth,100,true),"open signed occurrence with an exact stock reservation");
+        const auto choice=ledger->Peek(captured);
+        Check(ledger->ReserveExact(captured,birth)==original&&ledger->ReleaseExact(captured,choice,original),"release only the reserved body");
+        if(terminal){
+            auto end=signedBirth;end.terminal=true;
+            Check(ledger->Receive(end,105)&&ledger->Receive(signedBirth,106)&&!ledger->BeginConstructor(captured,birth,true),
+                "a terminal before repair closes the slot through a repeated live birth");
+        }else{
+            Check(!ledger->BeginConstructor(captured,birth,false)&&ledger->BeginConstructor(captured,birth,true)&&
+                !ledger->BeginConstructor(captured,birth,true),"fresh host gates the one replacement, including reentry");
+            ledger->EndConstructor(captured,birth,false);
+            Check(!ledger->BeginConstructor(captured,birth,true),"a failed replacement gets no second native attempt");
+        }
+    }
     en::base=reinterpret_cast<Id>(GetModuleHandleW(nullptr));standalone::enemy_animation::readNativeRoot=enemy_fixture::InfectedActor::Read;
     std::array<Id,12> manager{};Id managerPtr=reinterpret_cast<Id>(manager.data());
     native::game=reinterpret_cast<Id>(&managerPtr)-(0x4250bb0+sizeof(void*));
     std::ofstream report(output);report<<"[";
-    bool comma=false;
+    bool comma=false;Id previousEnd{};
     for(bool swap:{false,true})for(unsigned factor:{1u,2u}){
         auto room=captured;if(swap)std::swap(room.host,room.guest);
         auto host=std::make_unique<ej::EnemyBook>();Scene h,g;
@@ -63,7 +84,9 @@ inline void Replay(const std::filesystem::path& input,const std::filesystem::pat
         host->Configure(ej::Role::Host,true,ej::EnemyFollow::Off);host->HostAuthority(true);
         for(auto* book:{host.get(),&en::book}){book->Link(room.run,true);book->EnterStandaloneEncounter();}
         en::waveOrders.Link(room,false,true);
-        const auto now=GetTickCount64();nr_enemy::Link link{room.host,room.guest,room.run,room.encounter,now,true,false,true};
+        // GuestWave reads the process clock. Keep each new encounter past every polling tick of the previous fixture.
+        const auto start=GetTickCount64();if(start<previousEnd)Sleep(static_cast<DWORD>(previousEnd-start));
+        const auto now=GetTickCount64();previousEnd=now+1800;nr_enemy::Link link{room.host,room.guest,room.run,room.encounter,now,true,false,true};
         en::channel.LinkState(link);
         standalone::encounter_scaling::effective.Set({factor,factor,factor,factor,float(factor)},now+10000);
         for(const auto& r:rows){
@@ -137,8 +160,12 @@ inline void Replay(const std::filesystem::path& input,const std::filesystem::pat
         std::set<Id> ids;unsigned alive{};
         for(const auto& r:rows){
             auto hv=host->Local(r.birth.hostId),gv=en::book.TrialView(r.birth.spawner,r.birth.occurrence);
-            Check(gv.key.id&&ids.insert(gv.key.id).second&&hv.killed==r.dead&&gv.killed==r.dead&&
-                hv.alive==!r.dead&&gv.alive==!r.dead,"two independent native-life fixtures agree per occurrence");
+            if(!gv.key.id||!ids.insert(gv.key.id).second||hv.killed!=r.dead||gv.killed!=r.dead||
+               hv.alive==r.dead||gv.alive==r.dead){
+                std::cerr<<"slot "<<r.birth.slot<<" swapped "<<swap<<" factor "<<factor<<" expected dead "<<r.dead
+                    <<" host alive/killed "<<hv.alive<<'/'<<hv.killed<<" guest alive/killed "<<gv.alive<<'/'<<gv.killed<<" calls "<<g.calls<<'\n';
+                Check(false,"two independent native-life fixtures agree per occurrence");
+            }
             alive+=gv.alive;
         }
         Check(alive==3&&g.calls==6&&g.dead.size()==6&&h.dead.size()==6&&replacements==1,"six single death credits and three survivors");

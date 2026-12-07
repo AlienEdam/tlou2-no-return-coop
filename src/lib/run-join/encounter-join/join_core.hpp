@@ -386,7 +386,7 @@ class Session {
     Role role_;
     std::uint64_t boot_;
     std::uint64_t peerBoot_{},peerSeen_{};
-    bool peerActive_{},sameRole_{},peerEncounterScaling_{},localEncounterScaling_{true};
+    bool peerActive_{},sameRole_{},peerEncounterScaling_{},localEncounterScaling_{true},extendedWaveClaims_{};
     BoardState peerBoard_{};
     Progress peerProgress_{},sentProgress_{};
     std::uint64_t rulesId_{},peerRulesId_{},sentRulesId_{},lastRulesSend_{};
@@ -423,6 +423,7 @@ public:
         if(capable!=localEncounterScaling_){localEncounterScaling_=capable;helloSent_=false;}
     }
     bool SupportsEncounterScaling()const{return peerEncounterScaling_;}
+    bool SupportsExtendedWaveClaims()const{return extendedWaveClaims_;}
     const BoardState& PeerBoard() const {return peerBoard_;}
     const Progress& PeerProgress() const {return peerProgress_;}
     std::uint64_t RulesId() const {return rulesId_;}
@@ -505,6 +506,8 @@ public:
         sameRole_=false;
         switch(m.type) {
         case Type::Hello:
+            if(peerBoot_!=m.sender)extendedWaveClaims_=false;
+            extendedWaveClaims_|=m.reroute;
             peerBoot_=m.sender;peerSeen_=now;peerActive_=m.active;peerEncounterScaling_=m.reroute;
             peerBoard_={};
             peerBoard_.encounters=m.index;peerBoard_.digest=m.board;peerBoard_.known=m.index!=0;

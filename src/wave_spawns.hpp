@@ -37,6 +37,11 @@ struct Message {
     Signature signature{};
     bool expectSignature{};
 };
+inline bool NearSignedBirth(const Point& observed,const Point& signedPoint){
+    if(!ValidPoint(observed)||!ValidPoint(signedPoint))return false;
+    float square{};for(unsigned i=0;i<3;++i){const float d=observed[i]-signedPoint[i];square+=d*d;}
+    return square<=0.30f*0.30f;
+}
 inline bool BirthRotation(const std::array<float,4>& q){
     float norm{};
     for(float v:q)norm+=v*v;
@@ -160,7 +165,7 @@ class Ledger {
         Point observed{},earlyPoint{};bool returned{},terminal{},placed{},readBack{},guestPoint{},earlyPointKnown{};
         Source closedBy{};Delivery delivery{};bool bodyDeferred{},registeredByRepair{};
         PlacementReadback birthRoot{};
-        Id lastPlacementTry{};
+        Id lastPlacementTry{};bool constructorBusy{},unregisteredReturn{};
         BirthTimes times{};
     };
     struct Row {
@@ -494,10 +499,19 @@ public:
     bool BeginConstructor(Scope s,const Birth& b,bool freshHost){
         std::lock_guard guard(mutex_);
         if(!Guest(s)||!Open(b))return false;
-        auto& t=slots_[b.slot-1].times;
-        if(!t.priorGone)return true;
-        if(!freshHost||!b.hasPoint||t.replacementTried)return false;
-        t.replacementTried=true;return true;
+        auto& e=slots_[b.slot-1];auto& t=e.times;
+        if(e.constructorBusy||e.unregisteredReturn)return false;
+        if(t.priorGone){
+            if(!freshHost||!b.hasPoint||t.replacementTried)return false;
+            t.replacementTried=true;
+        }
+        e.constructorBusy=true;return true;
+    }
+    void EndConstructor(Scope s,const Birth& b,bool unregisteredReturn){
+        std::lock_guard guard(mutex_);
+        if(!Guest(s)||!b.slot||b.slot>contiguous_)return;
+        auto& e=slots_[b.slot-1];
+        if(e.birth==b){e.constructorBusy=false;e.unregisteredReturn|=unregisteredReturn;}
     }
     bool WantsDraw()const{return awaitingDraw_.load(std::memory_order_relaxed)!=0;}
     void VisibleDraw(Scope s,Id spawner,unsigned occurrence,LocalBody body,Stamp stamp){

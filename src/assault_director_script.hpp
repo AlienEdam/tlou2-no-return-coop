@@ -203,7 +203,11 @@ inline Id __fastcall ResolveManager(Id reference){
         catch(...){managerReady=false;++overlay.refused;}
     }
     if(schema&&name==Sid("ss-wave-manager")){
-        try{wave_test::ready.store(EnsureRoster(schema));}catch(...){wave_test::ready=false;}
+        bool ready=false;
+        try{ready=EnsureRoster(schema);}catch(...){}
+        wave_test::ready.store(ready);
+        if(ready)encounter_scaling::blockedManagers.fetch_and(~encounter_scaling::RosterRule);
+        else encounter_scaling::blockedManagers.fetch_or(encounter_scaling::RosterRule);
     }
     if(schema&&name){
         scaling_vm::EnsureRules(schema,name);

@@ -1,8 +1,11 @@
 // Included inside encounter_scaling after Settings. Game-thread rule reads and the network
 // pump contribute to the same bounded encounter history without retaining any network address.
 struct PhaseSample {
-    Id first{},last{};Settings values{};
-    void Note(Id now,Settings s){if(!first)first=now;last=now;values=s;}
+    Id first{},last{},firstRules{},lastRules{};Settings firstValues{},values{};
+    void Note(Id now,Settings s,Id rules){
+        if(!first){first=now;firstRules=rules;firstValues=s;}
+        last=now;lastRules=rules;values=s;
+    }
 };
 struct ExchangeEvidence {
     std::array<PhaseSample,3> phases{};
@@ -54,8 +57,8 @@ public:
         if(exchange.hostKnown){r.exchange.hostValues=exchange.hostValues;r.exchange.hostKnown=true;}
         for(unsigned i=0;i<exchange.phases.size();++i){
             const auto& sample=exchange.phases[i];if(!sample.last)continue;
-            auto& kept=r.exchange.phases[i];if(!kept.first)kept.first=sample.first;
-            kept.last=sample.last;kept.values=sample.values;
+            auto& kept=r.exchange.phases[i];if(!kept.first)kept=sample;
+            kept.last=sample.last;kept.lastRules=sample.lastRules;kept.values=sample.values;
         }
         if(expiry){if(!r.leaseUntil)r.leaseBegin=now;r.lastAgreement=applied;r.everPaired=true;}
         else if(r.leaseUntil)r.leaseLoss=(std::min)(now,r.leaseUntil);
@@ -86,7 +89,8 @@ public:
             for(unsigned i=0;i<phases.size();++i){
                 const auto& p=r.exchange.phases[i];out<<",\""<<phases[i]<<"\":";
                 if(!p.first){out<<"null";continue;}
-                out<<"{\"firstTick\":"<<p.first<<",\"lastTick\":"<<p.last<<",\"values\":";
+                out<<"{\"firstTick\":"<<p.first<<",\"lastTick\":"<<p.last<<",\"firstRules\":"<<p.firstRules
+                   <<",\"lastRules\":"<<p.lastRules<<",\"firstValues\":";WriteSettings(out,p.firstValues);out<<",\"values\":";
                 WriteSettings(out,p.values);out<<'}';
             }
             out<<",\"leaseBegin\":"<<r.leaseBegin<<",\"leaseLoss\":"<<r.leaseLoss<<",\"leaseUntil\":"<<r.leaseUntil

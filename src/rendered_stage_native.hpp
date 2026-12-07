@@ -422,10 +422,14 @@ inline void AfterJob(void* data){
     if(!enemy_animation::host&&enemies::worldActive&&enemies::waveOrders.WantsDraw()){
         const auto link=enemies::channel.Raw();const auto actor=mem::Resolve(postJob);
         enemy_animation::Map map{};unsigned index{};Id id{},model{},rig{};
-        if(actor&&enemy_animation::Find(actor,0,0,index,map)&&map.generation==postJob.generation&&
+        if(actor&&enemy_animation::Find(actor,0,0,index,map)&&map.scope==enemies::scopeVersion.load()&&
+           map.generation==postJob.generation&&map.handle==postJob.slot&&
            mem::Read(actor+0xc0,id)&&mem::Read(actor+0x1c0,rig)&&rig){
             const auto visible=QueryVisibility(actor,model);
-            if(visible.known&&visible.visible&&(visible.mask&visible.views)&&visible.frame>0&&
+            const auto binding=enemies::book.TrialView(map.spawner,map.occurrence);
+            if(binding.paired&&binding.alive&&binding.peerAlive&&!binding.killed&&!binding.peerKilled&&
+               !binding.friendly&&binding.key.id==id&&binding.peerId==map.peerId&&map.scope==enemies::scopeVersion.load()&&
+               visible.known&&visible.visible&&(visible.mask&visible.views)&&visible.frame>0&&
                Current({actor,postJob.slot,postJob.generation},id)&&RenderFrame()==Id(visible.frame))
                 enemies::waveOrders.VisibleDraw(enemies::WaveScope(link),map.spawner,map.occurrence,
                     {id,actor,postJob.generation,postJob.slot},{Id(visible.frame),now});

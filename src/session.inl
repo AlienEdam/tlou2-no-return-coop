@@ -119,7 +119,8 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
             if(session->RulesId()!=offerId)session->OfferRules(offerId);
         }
         auto linkScaling=[&]{
-            const bool capable=encounter_scaling::blockedManagers.load(std::memory_order_acquire)==0;
+            encounter_scaling::activeRuleScope=enemies::worldActive?enemies::scopeVersion.load():0;
+            const bool capable=encounter_scaling::CanApplyRules();
             session->AdvertiseEncounterScaling(capable);
             scaling.Update(*session,admitted,nj::practiceProfile,capable,encounter_scaling::configured,now);
         };

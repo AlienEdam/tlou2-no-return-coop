@@ -68,7 +68,7 @@ def replay(session, output):
                 continue
             infected = sample.get("infected") or {}
             if infected.get("objectVisible") is False and infected.get("activeViews") and infected.get("viewMask") == 0:
-                visibility.append(dict(wire=receipt.get("wire"), moment=moment, id=infected["id"],
+                visibility.append(dict(wire=receipt["wireSerial"], moment=moment, id=infected["id"],
                                        generation=infected["generation"], frame=infected["renderFrame"]))
     result = dict(revision=manifest["revision"], collectorFiles=verified, signedRoom=scope, births=rows,
                   hostDeaths=sum(r["hostState"] == "dead" for r in rows),
