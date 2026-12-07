@@ -1456,14 +1456,22 @@ std::optional<std::uint8_t> FindForInfected(vr::Replay& enemy,void* params,void*
     const auto error=GetLastError();
     const auto at=reinterpret_cast<std::uintptr_t>(params);
     if(!participants::OwnScriptArgs(at,enemy.searchArgs)){SetLastError(error);return {};}
+    if(enemy.searchSample)enemy.searchSample->argument=infected_melee_frame::ReadWorldInput(enemy.searchArgs[3]);
     enemy.searchArgs=nullptr;enemy.preparedOpening=nullptr;enemy.framedSelection=nullptr;
     const auto status=participants::PreparePair(at,enemy.pair,enemy.move.name,enemy.copied,bound,prepare,
                                                 participants::PartnerRole::Defender);
     enemy.repairedDefender=status==participants::State::Repaired;
     if(status==participants::State::Unavailable)enemy.refusal=enemy.copied.refusal;
+    else if(auto* sample=enemy.searchSample){
+        const auto rows=participants::Roles(at+0x40);
+        const auto offset=participants::snapshot::LocatorOffset;
+        if(rows.attacker)sample->attackerRow=infected_melee_frame::ReadWorldInput(rows.attacker+offset);
+        if(rows.defender)sample->defenderRow=infected_melee_frame::ReadWorldInput(rows.defender+offset);
+    }
     SetLastError(error);
     if(status==participants::State::Unavailable)return std::uint8_t{0};
     const auto chosen=find(params,output);
+    if(enemy.searchSample)enemy.searchSample->selected=chosen!=0;
     if(!chosen)enemy.refusal="native move search declined the prepared participants";
     else if(output&&!enemy.entered)enemy.refusal="native move search returned a selection without a matching commit";
     if(chosen&&output&&(vr::OwnerOpening(enemy.move,enemy.idleSwing!=nullptr)||melee::ValidRunnerInputFrames(enemy.move)))

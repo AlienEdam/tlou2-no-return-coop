@@ -39,6 +39,14 @@ inline void Exercise(r21_enemy_evaluation_fixture::State& actors,r25_defender_sn
         Store(params-0x38,cursor);
         vr::Replay request{};request.pair=pair;request.move.name=move;request.searchArgs=arguments.data();
         request.move.episode=17;request.move.npcAttacks=true;
+        standalone::swing_search::Sample searchSample{};request.searchSample=&searchSample;
+        alignas(16) std::array<std::byte,0x50> locator{};
+        const nr_enemy::Pose searchPose{{2,3,4},{0,0,0,1}};
+        Store(f.Ptr(locator.data())+0x2c,1.f);
+        Store(f.Ptr(locator.data())+0x30,searchPose.position);
+        Store(f.Ptr(locator.data())+0x40,searchPose.rotation);
+        arguments[3]=f.Ptr(locator.data());
+        Store(a+fix::LocatorOffset,locator);Store(b+fix::LocatorOffset,locator);
         unsigned searches{},commits{},preparations{};bool bound=true;
         const auto selection=[&]{
             mem::Handle attack{},defend{};
@@ -92,6 +100,11 @@ inline void Exercise(r21_enemy_evaluation_fixture::State& actors,r25_defender_sn
         };
         vr::expected.Within(&request,&Enter<decltype(run)>,&run);
         const bool changed=kind==Scenario::Empty||kind==Scenario::Swapped,accepted=changed||kind==Scenario::Ready||kind==Scenario::FinalEmpty;
+        Check(searchSample.selected==(searches?std::optional<bool>(accepted):std::nullopt),
+              "a stock refusal stays distinct from an unentered swing selector");
+        if(kind==Scenario::Ready||kind==Scenario::FindDeclined)
+            Check(searchSample.argument==searchPose&&searchSample.attackerRow==searchPose&&searchSample.defenderRow==searchPose,
+                  "the script input and both prepared world locators survive accepted and refused searches");
         if(kind==Scenario::UnrelatedScript){
             Check(!found&&!preparations&&!searches&&!commits&&request.searchArgs==arguments.data(),"nested script retains its own normal path");continue;
         }
@@ -105,6 +118,7 @@ inline void Exercise(r21_enemy_evaluation_fixture::State& actors,r25_defender_sn
                   "restored partner position and handle only in the private receiving row");
         }else if(!accepted&&kind!=Scenario::FindDeclined)Check(request.refusal&&request.refusal[0],"refusal includes the observed preparation stage");
     }
+    std::puts("PASS r288 infected swing search arguments, both prepared roles, stock refusal and absent selection");
     std::cout<<"PASS r81 four Jackson infected moves, observed defender preparation, local role, duplicate and ownership controls\n";
 }
 }

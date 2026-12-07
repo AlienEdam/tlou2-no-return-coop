@@ -4,6 +4,7 @@
 #include "guest_hit_owners.hpp"
 #include "melee_query.hpp"
 #include "runner_guest_position.hpp"
+#include "swing_search.hpp"
 
 namespace standalone::victim_roots {
 using r97_melee::Id;
@@ -648,7 +649,7 @@ public:
             link.hostBoot,link.joinBoot,m.spawner,link.run,link.encounter,m.ordinal,link.host,m.playedMs,copyMs,reason,localMove,GetTickCount64(),m.runnerReaction,positions,m.precedingSwing,releaseDelayMs,targetDetail,contactQueued,infectedAtRefusal,m.serial};
         if(playerMelee_)return;
         if(r97_melee::StandingGrab(m.name))grabs_[grabCount_++%grabs_.size()]=entry;
-        else if(m.npcAttacks&&!m.partnerTarget&&(r97_melee::OrdinaryNpcAttack(m.name)||r97_melee::TimedRunnerSwing(m)||r97_melee::StalkerStage(m)))
+        else if(m.npcAttacks&&!m.partnerTarget&&(r97_melee::OrdinaryNpcAttack(m.name)||r97_melee::TimedRunnerSwing(m)||r97_melee::StalkerStage(m)||r97_melee::ClickerFrenzy(m.name)))
             ordinary_[ordinaryCount_++%ordinary_.size()]=entry;
     }
     std::string Json(HistoryKind kind=HistoryKind::All){
@@ -801,6 +802,6 @@ inline std::string Stats(){
         ",\"stageInputs\":{\"ownerOpenings\":"+std::to_string(genericOpeningInputs.load())+
         ",\"ownerPhases\":"+std::to_string(genericPhaseInputs.load())+",\"placed\":"+std::to_string(genericInputsPlaced.load())+
         ",\"unplaced\":"+std::to_string(genericInputsUnplaced.load())+"}"+
-        ",\"ordinaryAttackHistory\":"+history.Json(HistoryKind::Ordinary)+",\"history\":"+history.Json()+"}";
+        ",\"swingSearch\":"+swing_search::history.Json()+",\"ordinaryAttackHistory\":"+history.Json(HistoryKind::Ordinary)+",\"history\":"+history.Json()+"}";
 }
 }

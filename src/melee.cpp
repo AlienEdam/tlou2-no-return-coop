@@ -147,6 +147,9 @@ bool Within(const nr_enemy::Pose& a,const nr_enemy::Pose& b,float radius,float r
     return Near({a.position,0},{b.position,0},radius,rise);
 }
 }
+std::optional<nr_enemy::Pose> ReadWorldInput(std::uintptr_t locator){
+    return locator?WorldPose(locator):std::nullopt;
+}
 std::optional<ContactFrames> ReadContactInputs(std::uintptr_t descriptor){
     if(!descriptor)return {};
     const auto first=WorldPose(descriptor+firstLocator),second=WorldPose(descriptor+secondLocator);

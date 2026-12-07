@@ -352,3 +352,6 @@ PASS r283 physical melee queue replay by value and exact stock predicate, cast a
 PASS r283 archived retail mapped melee, required fit predicates and six open and wall rescue definitions
 PASS r284 encounter buddy selection, verified Holdout transaction, fallback and reload
 PASS r284 five retail ready events, empty Holdout countdown, reinforcements, victory and failure
+PASS r288 signed swing contact relocation, native predecessor, original deadlines and single sibling starts
+PASS r288 infected swing search arguments, both prepared roles, stock refusal and absent selection
+PASS r288 signed infected post-pose entry and release on both seats, first eligible draw retained

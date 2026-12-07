@@ -14,7 +14,7 @@ struct Stage {
     Id scope{},wire{},episode{},move{},spawner{},host{},guest{};
     unsigned phase{},occurrence{};
     bool playerChannel{},owner{},ended{};
-    bool contactStage{};
+    bool contactStage{},infectedSwing{};
     bool SameRoute(const Stage& b)const{
         return scope==b.scope&&spawner==b.spawner&&occurrence==b.occurrence&&host==b.host&&guest==b.guest;
     }
@@ -55,6 +55,14 @@ struct Participant {
     Visibility visibility{};
     Id visibilityRequestTick{},visibilityRequestCaller{};bool requestedVisible{};
 };
+// Controller role and definition clip at an actual NPC post-pose callback. A
+// definition clip alone does not establish an evaluated clip contribution.
+struct SwingDraw {
+    Id render{},actor{},generation{},move{},actionGeneration{},definitionClip{};
+    int role{-1};
+    bool controllerKnown{};
+    tw_trace::Pose rig{};
+};
 struct Sample {
     Id tick{};
     Pass pass{};
@@ -62,6 +70,7 @@ struct Sample {
     Participant infected{},physical{},partner{};
     bool nativePair{};
     std::uintptr_t tracedParticipant{};
+    SwingDraw swingDraw{};
 };
 struct Request {Id ticket{};Stage stage{};Binding binding{};};
 class Journal {
@@ -82,6 +91,7 @@ class Journal {
         const char* contactBasis{};const char* outcome{};const char* reason{};
         Id decisionPhase{},decisionWire{},decisionTick{},starts{},lastStart{},lastWire{},wireBeforeRelease{};
         std::map<Id,Point> phases;
+        std::map<Id,SwingDraw> swingDraws;
     };
     struct Damage {Room room{};Id spawner{},occurrence{},host{},guest{},hit{},episode{},phase{},wire{},tick{},writes{};};
     // Bound storage per signed action, independently of render tickets and repeat traffic.
@@ -116,6 +126,9 @@ class Journal {
             a.contact={stage,tick,s};a.contactBasis="native paired roles";
         }
         const auto phase=a.phases.find(stage.wire);
+        if(stage.infectedSwing&&s.pass==Pass::Infected&&s.swingDraw.render&&
+           (phase!=a.phases.end()||stage.wire==a.release.stage.wire))
+            a.swingDraws.try_emplace(stage.wire,s.swingDraw);
         if(!stage.ended&&phase!=a.phases.end()&&(!phase->second.sample.tick||
             (s.nativePair&&!phase->second.sample.nativePair)))phase->second.sample=s;
         for(auto* p:{&a.first,&a.contact,&a.release})
@@ -205,11 +218,26 @@ public:
         {std::lock_guard g(lock_);actions=actions_;damage=damage_;rooms=rooms_;overflow=overflow_;damageOverflow=damageOverflow_;}
         std::ostringstream out;out.imbue(std::locale::classic());out.precision(9);
         const auto route=[&](const Room& r){out<<"\"hostBoot\":"<<r[0]<<",\"guestBoot\":"<<r[1]<<",\"run\":"<<r[2]<<",\"encounter\":"<<r[3];};
-        const auto point=[&](const Point& p){
+        const auto point=[&](const Point& p,const Whole& a){
             if(!p.at){out<<"null";return;}
             out<<"{\"wireSerial\":"<<p.stage.wire<<",\"phase\":"<<p.stage.phase<<",\"move\":"<<p.stage.move
                <<",\"tick\":"<<p.at;
             if(p.decision)out<<",\"decision\":\""<<p.decision<<"\",\"reason\":\""<<p.reason<<"\",\"decisionTick\":"<<p.decisionTick;
+            if(p.stage.infectedSwing){
+                out<<",\"firstInfectedSwingDraw\":";
+                const auto it=a.swingDraws.find(p.stage.wire);
+                if(it==a.swingDraws.end())out<<"null";
+                else{
+                    const auto& d=it->second;
+                    out<<"{\"render\":"<<d.render<<",\"actorId\":"<<d.actor<<",\"bodyGeneration\":"<<d.generation
+                       <<",\"controllerKnown\":"<<(d.controllerKnown?"true":"false")<<",\"controllerMove\":";
+                    if(d.controllerKnown)out<<d.move;else out<<"null";
+                    out<<",\"actionGeneration\":"<<d.actionGeneration<<",\"infectedRole\":";
+                    if(d.role>=0)out<<d.role;else out<<"null";
+                    out<<",\"definitionRoleClip\":";if(d.definitionClip)out<<d.definitionClip;else out<<"null";
+                    out<<",\"renderedXYZQuat\":";PoseJson(out,&d.rig);out<<'}';
+                }
+            }
             out<<",\"sample\":";SampleJson(out,p.sample);out<<'}';
         };
         out<<"{\"overflow\":"<<overflow<<",\"damageOverflow\":"<<damageOverflow<<",\"actions\":[";
@@ -219,13 +247,13 @@ public:
             out<<'{';route(rooms[s.scope]);out<<",\"scope\":"<<s.scope<<",\"spawner\":"<<s.spawner
                <<",\"occurrence\":"<<s.occurrence<<",\"hostId\":"<<s.host<<",\"guestId\":"<<s.guest
                <<",\"episode\":"<<s.episode<<",\"channel\":\""<<(s.playerChannel?"player":"infected")
-               <<"\",\"owner\":"<<(s.owner?"true":"false")<<",\"first\":";point(a.first);
-            out<<",\"contact\":";point(a.contact);out<<",\"release\":";point(a.release);
+               <<"\",\"owner\":"<<(s.owner?"true":"false")<<",\"first\":";point(a.first,a);
+            out<<",\"contact\":";point(a.contact,a);out<<",\"release\":";point(a.release,a);
             out<<",\"wireBeforeRelease\":"<<a.wireBeforeRelease;
             out<<",\"contactBasis\":\""<<(a.contactBasis?a.contactBasis:"no signed contact or observed paired roles")
                <<"\",\"lastDecision\":\""<<(a.outcome?a.outcome:"unconfirmed")<<"\",\"reason\":\""<<(a.reason?a.reason:"no decision observed")
                <<"\",\"decisionWire\":"<<a.decisionWire<<",\"decisionTick\":"<<a.decisionTick<<",\"decisionPhase\":"<<a.decisionPhase<<",\"nativeStarts\":"<<a.starts
-               <<",\"phases\":[";bool next=false;for(const auto& [index,p]:a.phases){if(next)out<<',';next=true;point(p);}out<<"]}";
+               <<",\"phases\":[";bool next=false;for(const auto& [index,p]:a.phases){if(next)out<<',';next=true;point(p,a);}out<<"]}";
         }
         out<<"],\"damage\":[";comma=false;
         for(const auto& [key,d]:damage){

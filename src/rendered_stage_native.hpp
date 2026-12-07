@@ -185,14 +185,34 @@ inline bool SampleStage(const Request& req,Sample& out,mem::Handle evaluated){
         if(npc.actor==a||npc.actor==b||enemy_animation::Family(npc.actor)!=1)return false;
         out.infected=Read(npc,id,s.scope);
     }
-    if(npc.actor&&!s.ended){
+    const bool swingJob=s.infectedSwing&&evaluated.slot&&out.infected.pose.hasRig&&
+                        out.infected.visibility.known&&out.infected.visibility.frame>0;
+    if(npc.actor&&(!s.ended||swingJob)){
         const auto player=s.owner?a:b;
         // On the infected channel the attacking owner's PC can target either seat.
         // Match the signed move and the two handles in the native controller on this PC.
         const auto action=player_dodge::StageController(guest_combat::Identify(npc.actor),npc.actor);
         std::array<mem::Handle,4> roles{};
-        if(action&&action->instance&&mem::Read(action->instance+0x1108,roles)&&
-           victim_roots::NoActor(roles[2])&&victim_roots::NoActor(roles[3])){
+        const bool readRoles=action&&action->instance&&mem::Read(action->instance+0x1108,roles)&&
+                             victim_roots::NoActor(roles[2])&&victim_roots::NoActor(roles[3]);
+        if(swingJob){
+            auto& d=out.swingDraw;
+            d.render=static_cast<Id>(out.infected.visibility.frame);d.actor=id;d.generation=npc.generation;
+            d.rig=out.infected.pose.rig;
+            int role=-1;Id clip{};
+            if(readRoles&&((roles[0]==target)!=(roles[1]==target))){
+                role=roles[0]==target?0:1;
+                const auto def=tw_player_dodge_root::CurrentDefinition(*action);
+                std::array<mem::Handle,4> checked{};
+                if(!victim_roots::RoleClip(def,role,clip)||tw_player_dodge_root::CurrentDefinition(*action)!=def)clip=0;
+                if(!mem::Read(action->instance+0x1108,checked)||roles!=checked){role=-1;clip=0;}
+            }
+            if(action&&action==player_dodge::StageController(guest_combat::Identify(npc.actor),npc.actor)){
+                d.controllerKnown=true;d.move=action->name;d.actionGeneration=action->generation;
+                d.role=role;d.definitionClip=clip;
+            }
+        }
+        if(!s.ended&&readRoles){
             const auto partnerHandle=roles[0]==target?roles[1]:roles[1]==target?roles[0]:mem::Handle{};
             const auto paired=mem::Resolve(partnerHandle);
             if(paired&&(s.playerChannel?paired==player:(paired==a||paired==b))){

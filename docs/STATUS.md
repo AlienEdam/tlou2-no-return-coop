@@ -1,6 +1,6 @@
 # Status
 
-The current release is recorded in [VERSION](../VERSION). The latest paired gameplay evidence is r276. Subsequent changes have offline coverage.
+The current release is recorded in [VERSION](../VERSION). The latest paired gameplay evidence is r280. Subsequent changes have offline coverage.
 
 ## Works in two-PC play
 
@@ -21,6 +21,7 @@ The current release is recorded in [VERSION](../VERSION). The latest paired game
 | Encounter multipliers | The r276 snapshots in the hideout recorded expired settings. Hunted scales verified retail actions and records the rate and cap each encounter consumed. An unknown script stays untouched and its refusal appears in status. | Compare reinforcement intervals, active cap and survival time with each profile hosting. Check the retained history after disconnect. |
 | Guest infected births | Five of nine signed Motel births lacked a combat binding in r276. The guest can recover its original ID under the same handle and generation, or try one replacement after verified retirement while the host occurrence is alive. | Compare per-occurrence constructor, binding, first visible draw and final native deaths on both seats. |
 | Finisher placement | The r272 stalker finish was 176.3 degrees off on the observer. Each native role now uses its own measured initiator pose and evaluated phase. | Compare entry, last evaluated draw, release and first ordinary draw with either player initiating. |
+| Infected swings | In r280, two runner openings failed native selection. Four missed runner contacts recorded the same entity and generation at different body addresses. The observer can rebind a contact after verifying its native predecessor and both performers. | With either seat defending, compare the signed inputs, prepared search rows, native result and first rendered infected pose at entry, contact and release. Check the runner contact binding and the clicker's local fight. |
 | Ordinary stalker movement | r272 recorded unsigned steps of 19.511 m on navigation release and 9.108 m on stock death. The candidate carries the prior evaluated rig into the next verified navigation writer. | Play with two stalkers and two runners. Check unsigned steps against 1 m and the per-recovery writer evidence. |
 | Credited finisher deaths | Two r272 guest-credited clickers remained alive for 9.609 s and 18.250 s. Host settlement follows the bound victim independently across the full roster. | Measure each seat from receipt through role end to native death. |
 | Guest infected visibility | Two Capitol Hill guest models and a bound Subway stalker had zero view masks. A witnessed local hide and show can restore the saved active bits on the same live model. | Observe a visible draw after a legitimate show, including a normal hide and a recycled body control. |

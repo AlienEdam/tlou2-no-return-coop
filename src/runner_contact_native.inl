@@ -82,6 +82,68 @@ inline Action GuestRunnerOnPartner(void* context,const nr_enemy::Link& link,Id s
        !ReadCurrent(pair,checked)||checked!=first)return {};
     return first;
 }
+// A contact may arrive after either participant moved in memory. Read the native
+// predecessor on the freshly resolved actors before transferring any saved binding.
+inline void RefreshContactAtReceive(void* context,const nr_enemy::Link& link,Id scope,unsigned slot,
+                                    const Pair& pair,const Move& contact,Id now){
+    auto& mirror=mirrors[slot];
+    const auto& work=contactPlayback[slot];
+    const auto savedPair=mirror.pair;
+    const auto parent=mirror.action;
+    const auto signedParent=mirror.signedStage;
+    std::optional<Action> observed;
+    const auto record=[&](const char* result){
+        runnerBindings.Note(scope,contact,link.host,now,result,savedPair,pair,parent,observed);
+    };
+    const auto bound=[&]{
+        const auto body=enemies::Resolve(context,pair.enemy);
+        return body&&body.id==pair.attacker.id&&body.actor==pair.attackerBody&&
+               body.generation==pair.attacker.handle.generation&&mem::Resolve(pair.attacker.handle)==pair.attackerBody&&
+               mem::Resolve(pair.defender.handle)==pair.defenderBody&&Bound(pair,1,link,scope,GetTickCount64());
+    };
+    Action live{};
+    if(!bound()||!ReadCurrent(pair,live)){record("relocation-read-unavailable");return;}
+    observed=live;
+    if(!live.instance||!live.generation){record("relocation-no-live-parent");return;}
+    std::optional<Move> strike;
+    if(live!=parent){
+        if(!link.host){
+            std::lock_guard lock(guestChainsLock);
+            const auto& chain=guestChains[slot];
+            if(SignedContactStrike(chain,scope,pair,contact,now))strike=chain.hostPhase;
+        }
+        if(!strike||strike->name!=live.name||!NextRunnerStrike(parent,live)){
+            record("relocation-native-parent-differs");return;
+        }
+    }
+    // The controller must still name the displayed defender. The physical player's
+    // own fight takes precedence even if both stable handles resolve successfully.
+    enemies::Game game{context};
+    const auto physicalBody=mem::Player(0);
+    const auto physical=guest_combat::Identify(physicalBody);
+    const auto npc=melee_query::Read(game,pair.attacker.id);
+    const auto local=melee_query::Read(game,physical.id);
+    if(!melee::Participants(npc,live.name,pair.attacker.id,pair.defender.id)||
+       !MayMirrorAttack(npc,local,pair.attacker.id,physical.id,pair.defender.id)){
+        record("relocation-performers-unconfirmed");return;
+    }
+    Action checked{};
+    if(!physical.id||!physical.Matches(physicalBody)||mem::Player(0)!=physicalBody||!bound()||
+       !ReadCurrent(pair,checked)||checked!=live){
+        record("relocation-read-changed");return;
+    }
+    bool refreshed=false;
+    {
+        std::lock_guard lock(guestChainsLock);
+        const auto at=GetTickCount64();
+        if(mirror.pair==savedPair&&mirror.signedStage==signedParent&&contactQueue.Current(slot,scope,contact,at))
+            refreshed=RefreshSwingContact(mirror,link.host?nullptr:&guestChains[slot],scope,pair,contact,link.host,
+                                          work,parent,live,strike?&*strike:nullptr,at);
+    }
+    record(refreshed?"relocation-confirmed":"relocation-stage-changed");
+    if(refreshed&&strike)NoteAcceptedStage(*strike,"guest-copy-already-playing",link,pair,1,scope,live,
+        "signed strike verified on relocated swing participants",live.name);
+}
 inline bool ReceiveRunnerContact(void* context,const nr_enemy::Link& link,Id scope,Id now,unsigned slot,const Move& contact,const char*& waiting){
     const auto wait=[&](const char* why){waiting=why;return false;};
     const auto view=enemies::book.TrialView(contact.spawner,contact.ordinal);
@@ -94,6 +156,10 @@ inline bool ReceiveRunnerContact(void* context,const nr_enemy::Link& link,Id sco
         return wait("contact actors were not bound");
     }
     auto& mirror=mirrors[slot];
+    if(RelocatedSwingContact(mirror,scope,p,contact,link.host,contactPlayback[slot])){
+        RefreshContactAtReceive(context,link,scope,slot,p,contact,now);
+        if(!contactQueue.Current(slot,scope,contact,GetTickCount64()))return wait("relocation outlived signed contact");
+    }
     if(!link.host){
         std::lock_guard guard(guestChainsLock);guestChains[slot].UpdateMirror(scope,mirror);
     }

@@ -25,6 +25,7 @@ struct ContactFrames {
     nr_enemy::Pose primary{},secondary{};
     bool operator==(const ContactFrames&)const=default;
 };
+std::optional<nr_enemy::Pose> ReadWorldInput(std::uintptr_t locator);
 std::optional<ContactFrames> ReadContactInputs(std::uintptr_t descriptor);
 struct ReachSample {
     float horizontal{-1}, rise{-1}, primaryToInfected{-1}, secondaryToInfected{-1};

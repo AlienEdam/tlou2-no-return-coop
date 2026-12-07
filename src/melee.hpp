@@ -105,6 +105,10 @@ inline bool TimedRunnerSwing(const Move& m){
            runner_swing::RunnerStrikeFor(RootName(m))&&(!m.phase.index||OrdinaryNpcAttack(m.name)||
                runner_swing::SupportedContact(m.phase.previous,m.name,m.runnerReaction));
 }
+inline bool InfectedSwingStage(const Move& m){
+    return m.episode&&m.serial&&m.npcAttacks&&!m.partnerTarget&&!m.witnessedPair&&
+           (TimedRunnerSwing(m)||StalkerStage(m)||(infected_archetype::Clicker(m.spawner)&&ClickerFrenzy(m.name)));
+}
 inline bool SameVictimEpisode(const Move& a,const Move& b){
     return a.episode==b.episode&&a.hostId==b.hostId&&a.guestId==b.guestId&&a.spawner==b.spawner&&a.ordinal==b.ordinal&&
         a.npcAttacks==b.npcAttacks&&a.partnerTarget==b.partnerTarget&&RootName(a)==RootName(b);
@@ -369,7 +373,8 @@ class Messages {
         if(playerDodges_&&(m.witnessedPair||m.performers||m.ended))
             player_draw::Offer(owner?0:1,{scope_,m.episode,m.serial,m.name,0,m.ended},now);
         if(playerDodges_||victimRoots_)rendered_stage::journal.Watch({scope_,m.serial,m.episode,m.name,m.spawner,m.hostId,
-            m.guestId,m.phase.index,m.ordinal,playerDodges_,owner,m.ended,m.witnessedPair||bool(m.performers)||bool(m.runnerReaction)},now);
+            m.guestId,m.phase.index,m.ordinal,playerDodges_,owner,m.ended,m.witnessedPair||bool(m.performers)||bool(m.runnerReaction),
+            victimRoots_&&InfectedSwingStage(m)},now);
     }
     void TraceStage(const Move& m,Id now,const char* event){
         if(!playerDodges_)return;

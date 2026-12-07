@@ -178,6 +178,12 @@ struct ContactQueue {
     struct IgnoreTrace {void operator()(const Move&,const char*,const char*)const{}};
     std::array<Lane,Slots> lanes{};
     Id scope{};std::size_t occupied{};
+    bool Current(unsigned slot,Id version,const Move& contact,Id now)const{
+        if(scope!=version||slot>=lanes.size()||lanes[slot].items.empty())return false;
+        const auto& head=lanes[slot].items.front();
+        return head.move.serial==contact.serial&&r97_melee::SameSignedMove(head.move,contact)&&
+               now>=head.seen&&now-head.seen<=800;
+    }
     void Select(Id version){
         if(scope==version)return;
         for(auto& lane:lanes){lane.items.clear();lane.lastReceivedContact={};}

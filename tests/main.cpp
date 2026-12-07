@@ -1000,6 +1000,7 @@ void TestInfectedClipBanks();
 #include "directional_marks.hpp"
 #include "voice_submit.hpp"
 #include "runner_binding.hpp"
+#include "swing_playback.hpp"
 #include "pending_finisher_intro.hpp"
 #include "partner_action_wait.hpp"
 #include "lethal_owner_roles.hpp"
@@ -1330,6 +1331,7 @@ int main(int argc,char** argv){
     enemy_ping_loopback_tests::Run();
     std::puts("PASS r247 two-player enemy ping, reticle selection, shared highlight and marking voice");
             r182_tests::Run();
+            swing_playback_tests::Run();
             r181_tests::Run();
             r180_tests::Run();
             r179_tests::Run();

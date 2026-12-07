@@ -8,6 +8,7 @@
 #include "runner_approach.hpp"
 #include "runner_contact.hpp"
 #include "runner_contact_evidence.hpp"
+#include "swing_contact_binding.hpp"
 #include "melee_getter.hpp"
 #include "coop_revive_target.hpp"
 
@@ -655,6 +656,7 @@ struct Replay {
     const HostRoot* windupMirror{};
     const Move* idleSignedFirstStrike{};
     bool unavailableBeforeSearch{};
+    swing_search::Sample* searchSample{};
 };
 inline r21_enemy_evaluation::FiberValues<Replay> expected;
 inline bool ConfirmedContactReplay(const Replay& request){
@@ -1034,14 +1036,15 @@ inline bool ConfirmGuestRunnerStrike(void* context,unsigned slot,const Pair& pai
     }
     chain.UpdateMirror(scope,mirror);return true;
 }
-inline void __fastcall ReplayOne(void* raw){
-    auto& r=*static_cast<Replay*>(raw);
-    if(expected.Current()!=&r)return;
+inline void SearchAgainstDefender(Replay& r){
     r.unavailableBeforeSearch=true;
     if(!r17_perception::CanUseProcessManager(mem::game))return;
     std::array<float,3> position{};
+    if(r.searchSample)r.searchSample->gate="defender position unavailable";
     if(!melee::StartFromAttackerFrame(r.move.name,melee::Playback::PartnerDefender)&&!enemies::PlayerPosition(r.pair.defenderBody,position))return;
+    if(r.searchSample)r.searchSample->gate="physical fight or ownership unreadable";
     if(!MirrorIsFree(r.context,r.pair))return;
+    if(r.searchSample)r.searchSample->gate="native start unavailable";
     bool relative{};
     r.unavailableBeforeSearch=false;
     const auto result=melee::StartNpcAgainstDefender(mem::game,r.context,r.pair.attacker.id,r.pair.attackerBody,r.pair.attacker.handle.generation,
@@ -1050,7 +1053,42 @@ inline void __fastcall ReplayOne(void* raw){
          melee::StandingGrab(r.move.name)&&melee::ValidVictimPhase(r.move),
          ConfirmedContactReplay(r),r.link.host&&stalker_swings::ComboTell(r.move.name)&&melee::StalkerStage(r.move)},relative);
     r.unavailableBeforeSearch=result==melee::StartResult::Unavailable;
-    if(result!=melee::StartResult::Unavailable)r.retryable=r.selectedOtherParticipants&&!r.entered;
+    if(result!=melee::StartResult::Unavailable){
+        r.retryable=r.selectedOtherParticipants&&!r.entered;
+        if(r.searchSample)r.searchSample->gate="native start returned";
+    }
+}
+inline void __fastcall ReplayOne(void* raw){
+    auto& r=*static_cast<Replay*>(raw);
+    if(expected.Current()!=&r)return;
+    const auto& move=r.contactMessage?*r.contactMessage:r.move;
+    if(!swing_search::Tracked(move)){SearchAgainstDefender(r);return;}
+    swing_search::Sample sample{};
+    sample.tick=GetTickCount64();sample.scope=r.scope;sample.hostBoot=r.link.hostBoot;sample.guestBoot=r.link.joinBoot;
+    sample.run=r.link.run;sample.encounter=r.link.encounter;sample.observerHost=r.link.host;
+    sample.episode=move.episode;sample.wire=move.serial;sample.phase=move.phase.index;
+    sample.move=move.name;sample.submittedMove=r.move.name;sample.spawner=move.spawner;sample.occurrence=move.ordinal;
+    sample.hostId=move.hostId;sample.guestId=move.guestId;sample.inputs=move.contactFrames;
+    sample.infectedGeneration=r.pair.attacker.handle.generation;sample.defenderGeneration=r.pair.defender.handle.generation;
+    sample.gate="process manager unavailable";
+    {
+        melee_trace::ErrorState preserve;
+        if(r.pair.attacker.Matches(r.pair.attackerBody)&&r.pair.defender.Matches(r.pair.defenderBody)){
+            auto infected=infected_melee_frame::ReadWorldInput(r.pair.attackerBody+0x100);
+            auto defender=infected_melee_frame::ReadWorldInput(r.pair.defenderBody+0x100);
+            if(r.pair.attacker.Matches(r.pair.attackerBody)&&r.pair.defender.Matches(r.pair.defenderBody)){
+                sample.infected=infected;sample.defender=defender;
+            }
+        }
+    }
+    r.searchSample=&sample;
+    SearchAgainstDefender(r);
+    r.searchSample=nullptr;
+    melee_trace::ErrorState preserve;
+    sample.entered=r.entered;sample.returnedMove=r.result.name;sample.usedInputs=r.usedRunnerFrames;
+    if(r.result.instance)sample.gate="native start accepted";
+    else if(r.refusal)sample.gate=r.refusal;
+    swing_search::history.Add(sample);
 }
 inline bool AbortExact(const guest_combat::Actor& actor,std::uintptr_t body,Action expectedAction){
     Action current{};
