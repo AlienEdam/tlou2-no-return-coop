@@ -1,0 +1,31 @@
+name: Bug report
+description: Report a reproducible problem
+labels: ["bug"]
+body:
+  - type: input
+    id: builds
+    attributes:
+      label: Host and guest build numbers
+    validations:
+      required: true
+  - type: dropdown
+    id: seat
+    attributes:
+      label: Which seat did you play?
+      options: [Host, Guest, Both]
+    validations:
+      required: true
+  - type: textarea
+    id: observations
+    attributes:
+      label: Steps and observations
+      description: Include the encounter, expected result and what each screen showed.
+    validations:
+      required: true
+  - type: textarea
+    id: reports
+    attributes:
+      label: Paired session reports
+      description: Attach redacted NoReturnStandalone.status.json and NoReturnStandalone.movement.json from each PC for the same session. Mark host and guest. Remove join codes, addresses, names, save IDs and local paths. If unavailable, say which files are missing.
+    validations:
+      required: true
