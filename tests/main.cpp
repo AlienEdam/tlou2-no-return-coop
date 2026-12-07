@@ -929,6 +929,7 @@ void TestInfectedClipBanks();
 #include "clicker_wound_playback.hpp"
 #include "clicker_performer_frames.hpp"
 #include "standing_reference.hpp"
+#include "standing_grab_placement.hpp"
 #include "stalker_counter.hpp"
 #include "stalker_combat.hpp"
 #include "stalker_chest.hpp"
@@ -1254,6 +1255,7 @@ int main(int argc,char** argv){
     r238_tests::Run();
     r239_tests::Run();
     r240_tests::Run();
+    standing_grab_placement_tests::Run();
     r242_tests::Run();
     r243_tests::Run();
     r244_tests::Run();

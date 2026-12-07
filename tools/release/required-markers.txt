@@ -360,3 +360,5 @@ PASS r289 signed opening and chain rebind on both seats with original deadline a
 PASS r289 measured stalker frame origin, navigation and death hand-back, verified chain victim and next draw
 PASS r289 negotiated chain role packets join signed player stages from both seats
 PASS r289 archived episode 149 entry geometry and seven stalker motion transitions
+PASS r287 standing clicker grab roots, clip-relative travel, physical ownership and stale release guards
+PASS r287 archived clicker grab role placements on both observers

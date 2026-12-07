@@ -417,6 +417,20 @@ inline bool WithinGrabEntrance(const Roots& displayed,const Roots& solved){
     }
     return true;
 }
+// A standing pair's clip reference orders its two animations. Its owner's
+// sampled world roots also cover the approach while the two clips blend in.
+inline const char* GrabEntrance(const Frame& f,bool fresh,bool clicker,bool authored,
+                                const Roots& shown,Roots& local,Roots& aligned){
+    const bool standing=StandingVictimPair(f.move);
+    if((standing||!authored)&&MeasuredGrabEntrance(f,fresh,clicker,aligned)){
+        local=shown;
+        return nullptr;
+    }
+    if(!authored)return "authored align unavailable";
+    if(clicker&&!standing){local=shown;return nullptr;}
+    if(WithinGrabEntrance(local,aligned)&&WithinGrabEntrance(shown,aligned))return nullptr;
+    return "grab reference outside entry tolerance";
+}
 inline Roots SignedEntry(Roots local,const Pose& infected,bool fresh){
     if(fresh&&ValidPose(infected))local[1]=infected;
     return local;
