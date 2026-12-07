@@ -98,7 +98,7 @@ inline void Replay(const Evidence& x,bool noticeFirst,bool local=false){
         Check(r.killed==b.guestDead,"host matches archived guest outcome per occurrence");
         dead+=r.killed;alive+=r.alive;
     }
-    Check(dead==10&&alive==5&&scene.calls==(local?0:1),"one host settlement or local credit across all 402 notices");
+    Check(dead==10&&alive==5&&scene.calls==(local?0u:1u),"one host settlement or local credit across all 402 notices");
 }
 inline void Run(const std::filesystem::path& dir){
     if(dir.empty())return;

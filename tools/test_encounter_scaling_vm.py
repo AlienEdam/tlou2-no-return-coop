@@ -68,8 +68,13 @@ class Vm:
                 return self.settings[2]
             if command == sid("nr-hunted-recheck-cap"):
                 return bool(values[0])
+            if command == sid("nr-hunted-cap-factor"):
+                return self.settings[3]
             if command == sid("nr-hunted-cap"):
-                return values[0]*self.settings[3]
+                factor = values[1] if len(values) == 2 else self.settings[3]
+                return values[0] * factor
+            if command == sid("nr-hunted-reinforcement-admission"):
+                return 0
             if command == sid("nr-hunted-tick"):
                 assert values == [self.time, self.fields[sid("survival-time-countdown")], values[2]]
                 return self.tick_due and values[2]
@@ -196,6 +201,8 @@ def main(directory, roster_file):
         v.run(hunted,17,18)
         assert v.reg[0] and v.fields[stock_clock]==90 and bool(v.fields.get(next_spawn))==(i==3)
     assert v.fields[left]==3 and v.hud[-1]==[2.0,2.0]
+    v.run(hunted,104,105)
+    assert v.commands[-1] == (sid("nr-hunted-reinforcement-admission"), [4, 6, 8, 2])
     v.reg[0:2]=[8,4];v.fields[next_spawn]=0
     v.run(hunted,17,18)
     assert not v.reg[0] and not v.fields[next_spawn]

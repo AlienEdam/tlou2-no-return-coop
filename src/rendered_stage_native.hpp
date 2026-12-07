@@ -76,7 +76,7 @@ inline void WriteVisibility(std::ostream& out,const VisibilityEvent& e){
        <<",\"previousModel\":"<<e.before.body.model<<",\"previousRig\":"<<e.before.body.rig<<",\"rig\":"<<m.rig
        <<",\"activeViews\":"<<unsigned(m.views)<<",\"beforeMask\":"<<unsigned(e.before.body.mask)
        <<",\"afterMask\":"<<unsigned(m.mask)<<",\"render\":"<<s.frame<<",\"tick\":"<<e.tick<<",\"callerRva\":"<<e.caller
-       <<",\"living\":"<<(s.living?"true":"false")<<",\"host\":"<<(s.host?"true":"false")<<",\"writer\":\""<<e.writer<<"\"}";
+       <<",\"living\":"<<(s.living?"true":"false")<<",\"peerKilled\":"<<(s.peerKilled?"true":"false")<<",\"host\":"<<(s.host?"true":"false")<<",\"writer\":\""<<e.writer<<"\"}";
 }
 inline std::string VisibilityJson(){
     std::ostringstream out;out<<"{\"events\":[";std::lock_guard lock(commandLock);
@@ -108,7 +108,7 @@ inline bool VisibilityOf(mem::Handle h,nr_enemy::View& row,VisibilitySample& s){
     if(!state.known||state.frame<=0||!mem::Read(actor+0x1c0,again)||again!=rig||
        !Current({actor,h.slot,h.generation},id)||scope!=enemies::scopeVersion.load())return false;
     s={{scope,id,h.slot,model,rig,h.generation,state.mask,state.views},row.key.spawner,row.peerId,Id(state.frame),
-       row.key.occurrence,row.alive&&!row.killed&&!row.peerKilled,enemy_animation::host.load(),state.visible};
+       row.key.occurrence,row.alive&&!row.killed,enemy_animation::host.load(),state.visible,row.peerKilled};
     return true;
 }
 inline void RecordVisibility(VisibilitySlot& slot,const VisibilitySample& s,Id now,Id caller,const char* writer,bool command=false){
@@ -135,13 +135,13 @@ inline void ApplyShow(VisibilitySlot& slot,mem::Handle h,const VisibilitySample&
         slot.awaitDraw=fresh;
     }
 }
-inline void ObserveVisibilityDraw(mem::Handle h,Id now){
+inline void ObserveVisibility(mem::Handle h,Id now,bool signedStage){
     std::unique_lock g(commandLock,std::try_to_lock);
     nr_enemy::View row{};VisibilitySample s{};
     if(!g||!VisibilityOf(h,row,s))return;
     auto& slot=visibilitySlots[row.slot];
-    RecordVisibility(slot,s,now,0,"post-pose readback");
-    if(slot.awaitDraw.frame&&s.frame>=slot.awaitDraw.frame&&s.visible&&(s.body.mask&s.body.views)){
+    RecordVisibility(slot,s,now,0,signedStage?"signed stage readback":"ordinary post-pose readback");
+    if(!signedStage&&slot.awaitDraw.frame&&s.frame>=slot.awaitDraw.frame&&s.visible&&(s.body.mask&s.body.views)){
         RecordVisibility(slot,s,now,slot.track.caller,"visible draw after show",true);slot.awaitDraw={};
     }
     ApplyShow(slot,h,s,now);
@@ -231,6 +231,8 @@ inline bool SampleStage(const Request& req,Sample& out,mem::Handle evaluated){
     if(evaluated.slot&&(evaluated!=target||!npc.actor))return false;
     if(npc.actor){
         if(npc.actor==a||npc.actor==b||enemy_animation::Family(npc.actor)!=1)return false;
+        // Partner attachment passes can witness a signed enemy before its next ordinary job.
+        ObserveVisibility(target,GetTickCount64(),true);
         out.infected=Read(npc,id,s.scope);
     }
     const bool swingJob=s.infectedSwing&&evaluated.slot&&out.infected.pose.hasRig&&
@@ -488,7 +490,7 @@ inline void AfterJob(void* data){
     PlaceTerminalEnemy(Job(data),now);
     if(bystander::evidence::journal.Wants(1))AfterPairPass(1,mem::Resolve(Job(data)),now);
     const auto postJob=Job(data);TraceWindowPost(1,0,postJob,now);ObserveOrdinary(postJob);
-    ObserveVisibilityDraw(postJob,now);
+    ObserveVisibility(postJob,now,false);
     if(gunshot_draw::activeMask.load(std::memory_order_relaxed))wound_draw::Post(postJob,now);
     if(!enemy_animation::host&&enemies::worldActive&&enemies::waveOrders.WantsDraw()){
         const auto link=enemies::channel.Raw();const auto actor=mem::Resolve(postJob);

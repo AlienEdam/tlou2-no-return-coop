@@ -8,7 +8,7 @@ struct Sample {
     ConcealedModel body{};
     Id spawner{},peer{},frame{};
     unsigned occurrence{};
-    bool living{},host{},visible{};
+    bool living{},host{},visible{},peerKilled{};
     bool SameActor(const Sample& b)const{
         return body.scope&&body.scope==b.body.scope&&body.id==b.body.id&&body.slot==b.body.slot&&
             body.generation==b.body.generation&&spawner==b.spawner&&occurrence==b.occurrence&&peer==b.peer&&host==b.host;
