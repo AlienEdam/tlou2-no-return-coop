@@ -29,8 +29,8 @@ struct Playback {
 
     Pose Advance(const Pose& target,Clock now,std::uint32_t source){
         Pose out=target;
-        if(nativeAt&&now>=nativeAt&&now-nativeAt<300){
-            const auto fraction=static_cast<float>(now-nativeAt)/300.f;
+        if(nativeAt&&now>=nativeAt&&now-nativeAt<enemy_roots::NavigationHandbackMs){
+            const auto fraction=static_cast<float>(now-nativeAt)/static_cast<float>(enemy_roots::NavigationHandbackMs);
             for(unsigned i=0;i<3;++i)out.position[i]=std::lerp(native.position[i],target.position[i],fraction);
         }
         // Carry the unused part of a short correction into the next step. A long

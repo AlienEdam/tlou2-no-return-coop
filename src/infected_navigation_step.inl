@@ -157,19 +157,20 @@ inline void PlaceNavigationResult(std::uintptr_t actor,RootPose* primary,RootPos
     const auto canNavigate=[&]{
         h.navigationCheck=GetTickCount64();h.navigationFrame=ordinary_transition::Frame();
         h.navigationPerformer=OrdinaryPerformer(track,map);
-        if(h.navigationPerformer==ClickerPerformer::Committed){h.performerOwned=true;h.display={};}
+        if(h.navigationPerformer==ClickerPerformer::Committed){h.performerOwned=true;h.display={};h.gapFollow={};}
         return MayPresentOrdinary(track.ordinaryInfected,h.navigationPerformer);
     };
     if(!canNavigate()){fallback="local performer owns navigation or is unreadable";return;}
     if(track.admission.gate&&!track.admission.Read()){fallback="navigation admission expired";return;}
     const auto admission=track.admission.Read();
-    const auto commitOrdinary=[&](RootPose& wanted){
+    const auto commitOrdinary=[&](RootPose& wanted,bool followingGap=false){
         const auto frame=OrdinaryFrame();
         auto display=h.display;const char* origin{};
         Track live{};
         if(!OrdinaryPlacement(h,display,map,frame,now,wanted,false,false,origin)||
            !LookupTrack(map,GetTickCount64(),live)||live.key!=track.key||live.binding!=track.binding||
            live.ownership!=track.ownership||live.admission!=track.admission||live.admission.Read()!=admission||
+           (followingGap&&(live.current.sequence!=track.current.sequence||!OrdinaryHostPair(live,map,channel.Raw(),GetTickCount64())))||
            !canNavigate()||h.Physical(live,map,GetTickCount64()).attached||frame!=OrdinaryFrame())return false;
         CommitNavigation(primary,secondary,actor,wanted);h.display=display;return true;
     };
@@ -208,8 +209,15 @@ inline void PlaceNavigationResult(std::uintptr_t actor,RootPose* primary,RootPos
         if(!canNavigate()){fallback="navigation performer changed or unreadable";return false;}
         const auto stock=ordinary_transition::Position(primary->position);
         auto wanted=h.lastCommitted;
-        if(!commitOrdinary(wanted))return false;
+        // An active catch-up has a moving host destination. The previous partial
+        // placement is only the fallback when this lease lacks fresh motion.
+        const bool tracking=h.gapFollow.Active(now)&&OrdinaryHostPair(track,map,link,now)&&
+            h.follow.AcceptsSource(track.current.capturedUs,now,true)&&
+            static_cast<std::int32_t>(track.current.capturedUs-h.committedSource)>=0;
+        if(tracking)wanted=runner_guest_position::ToPose(track.current.pose);
+        if(!commitOrdinary(wanted,tracking))return false;
         h.lastCommitted=wanted;
+        if(tracking)h.committedSource=track.current.capturedUs;
         fallback=nullptr;
         const bool freshWire=wire&&runner_guest_position::ScopedSource(*wire,link,track.key,now,150)&&
             wire->sequence>=track.firstMotionSequence&&wire->received>=track.boundAt&&wire->age<=wire->received-track.boundAt&&wire->look==map.look;

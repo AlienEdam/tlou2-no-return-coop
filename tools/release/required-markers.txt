@@ -397,3 +397,5 @@ PASS r305 standing grab refresh and release verify both ordered roles and the ow
 PASS r309 physical gun contacts retain their occurrence through relocation and replay stock wounds, blood and direct material impacts
 PASS r307 partner backpack survives both byte-wide stock stows and publishes the owner root through open, hold and close
 PASS r308 rescue reservation on PC1 press 1, named refusals across 16 archived taps, both seats and variants
+PASS r310 corroborated ordinary corrections follow one moving host source through navigation hand-back
+PASS r310 runner and stalker native navigation advances before the frame writer without a second relocation

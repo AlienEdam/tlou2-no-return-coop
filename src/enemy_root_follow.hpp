@@ -28,21 +28,39 @@ template<class A,class B> bool AgreesWithSource(const A& timed,const B& sample){
 }
 // A single jump on the wire is ambiguous. Two consecutive, nearby host observations can
 // corroborate that the ordinary copy or its proposed display is outside the 4 m hand-back range.
-inline bool PersistentGap(const nr_enemy::Sample& older,const nr_enemy::Sample& newer,const nr_enemy::Link& link,
-                          Clock boundAt,Clock now,const Pose& actual,const Pose& display){
+inline bool Corroborated(const nr_enemy::Sample& older,const nr_enemy::Sample& newer,const nr_enemy::Link& link,
+                         Clock boundAt,Clock now){
     const auto usable=[&](const nr_enemy::Sample& s){
         return s.sequence&&s.received>=boundAt&&s.poseReady&&nr_enemy::Fits(s,link)&&
             nr_enemy::Fresh(s,now)&&s.age+now-s.received<=150&&nr_enemy::Valid(s.pose);
     };
-    if(link.host||!link.Fresh(now)||!usable(older)||!usable(newer)||older.spawner!=newer.spawner||
-       older.occurrence!=newer.occurrence||older.sequence>=newer.sequence||
-       !std::uint32_t(newer.capturedUs-older.capturedUs)||std::uint32_t(newer.capturedUs-older.capturedUs)>150000||
-       !AgreesWithSource(older.pose.position,newer.pose.position))return false;
+    const auto elapsed=std::uint32_t(newer.capturedUs-older.capturedUs);
+    return !link.host&&link.Fresh(now)&&usable(older)&&usable(newer)&&older.spawner==newer.spawner&&
+        older.occurrence==newer.occurrence&&older.sequence<newer.sequence&&elapsed&&elapsed<=150000&&
+        AgreesWithSource(older.pose.position,newer.pose.position);
+}
+inline bool OutsideHostPair(const nr_enemy::Sample& older,const nr_enemy::Sample& newer,const Pose& actual,const Pose& display){
     const auto apart=[&](const Pose& p){
         return !AgreesWithSource(p.position,older.pose.position)&&!AgreesWithSource(p.position,newer.pose.position);
     };
     return nr_enemy::pose::Finite(actual)&&nr_enemy::pose::Finite(display)&&(apart(actual)||apart(display));
 }
+// Stock navigation blends back for this long. During that hand-back a new
+// corroborated sample updates the destination of the same bounded movement.
+inline constexpr Clock NavigationHandbackMs=300;
+enum class GapStep { None, Begin, Continue };
+struct GapFollow {
+    Clock lastOutside{};
+    bool Active(Clock now)const{
+        return lastOutside&&now>=lastOutside&&now-lastOutside<NavigationHandbackMs;
+    }
+    GapStep Select(Clock now,bool corroborated,bool outside){
+        if(!now||!corroborated)return GapStep::None;
+        const bool ongoing=Active(now);
+        if(outside)lastOutside=now;
+        return ongoing?GapStep::Continue:outside?GapStep::Begin:GapStep::None;
+    }
+};
 inline Pose Approach(const Pose& from,const Pose& to,Clock elapsed){
     if(!elapsed)return from;
     const float seconds=.001f*static_cast<float>((std::min)(elapsed,Clock{33}));
@@ -157,7 +175,12 @@ public:
     }
     // Start the next draw at the verified host position and discard commands from before that observation.
     void Recovered(const Pose& actual,Clock now,std::uint32_t sourceUs){
-        Local(actual,now);targetAt_=attackAt_=now;attackTarget_=actual;attackUs_=sourceUs;
+        Local(actual,now);TrackSource(actual,now,sourceUs);
+    }
+    // Keep the source trajectory independent of the distance the visible rig still owes.
+    // The host discontinuity detector retains the samples it observed in Next().
+    void TrackSource(const Pose& sourcePose,Clock now,std::uint32_t sourceUs){
+        shown_=attackTarget_=sourcePose;targetAt_=attackAt_=now;attackUs_=sourceUs;
     }
     bool AcceptsSource(std::uint32_t us,Clock now,bool leased=false)const{
         return !attackAt_||now<attackAt_||(!leased&&now-attackAt_>350)||static_cast<std::int32_t>(us-attackUs_)>=0;

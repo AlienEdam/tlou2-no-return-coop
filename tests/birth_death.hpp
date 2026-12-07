@@ -80,14 +80,18 @@ inline void Drift(){
     const roots::Pose actual{{-418.295319f,14.6686754f,-156.964828f,1},{0,0,0,1}};
     const roots::Pose proposed{{-430.420868f,13.3003302f,-159.442505f,1},{0,0,0,1}};
     const roots::Pose host{{b.pose.position[0],b.pose.position[1],b.pose.position[2],1},b.pose.rotation};
-    Check(roots::PersistentGap(a,b,link,1100,1200,actual,proposed)&&roots::PersistentGap(a,b,link,1100,1200,host,proposed),
+    const auto persistent=[](const auto& older,const auto& newer,const auto& room,roots::Clock boundAt,roots::Clock now,
+                             const auto& body,const auto& display){
+        return roots::Corroborated(older,newer,room,boundAt,now)&&roots::OutsideHostPair(older,newer,body,display);
+    };
+    Check(persistent(a,b,link,1100,1200,actual,proposed)&&persistent(a,b,link,1100,1200,host,proposed),
           "the r227 frame-6719 local and compounded display offsets both trigger recovery");
-    Check(!roots::PersistentGap(a,b,link,1100,1200,host,host)&&!roots::PersistentGap(b,b,link,1100,1200,actual,proposed)&&
-          !roots::PersistentGap(a,b,link,1180,1200,actual,proposed)&&!roots::PersistentGap(a,b,link,1100,1400,actual,proposed),
+    Check(!persistent(a,b,link,1100,1200,host,host)&&!persistent(b,b,link,1100,1200,actual,proposed)&&
+          !persistent(a,b,link,1180,1200,actual,proposed)&&!persistent(a,b,link,1100,1400,actual,proposed),
           "nearby copies, duplicate samples, earlier allocations and stale motion cannot trigger relocation");
-    auto wrong=a;wrong.occurrence++;Check(!roots::PersistentGap(wrong,b,link,1100,1200,actual,proposed),"different infected never corroborate a relocation");
-    wrong=a;wrong.joinBoot++;Check(!roots::PersistentGap(wrong,b,link,1100,1200,actual,proposed),"different rooms never corroborate a relocation");
-    wrong=a;wrong.pose.position[0]-=12;Check(!roots::PersistentGap(wrong,b,link,1100,1200,actual,proposed),"single host discontinuity requires a second landing sample");
+    auto wrong=a;wrong.occurrence++;Check(!persistent(wrong,b,link,1100,1200,actual,proposed),"different infected never corroborate a relocation");
+    wrong=a;wrong.joinBoot++;Check(!persistent(wrong,b,link,1100,1200,actual,proposed),"different rooms never corroborate a relocation");
+    wrong=a;wrong.pose.position[0]-=12;Check(!persistent(wrong,b,link,1100,1200,actual,proposed),"single host discontinuity requires a second landing sample");
 }
 
 inline void Death(bool noticeFirst,bool shot,bool finisher=false){

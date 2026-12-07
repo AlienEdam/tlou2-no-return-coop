@@ -214,6 +214,51 @@ inline void Run(){
     bind(71);pose(lastHost);passes(lastHost,&secondary);
     Put(navigationScene.body,ea::game+0x2b9c020);yields(); // A human on the same recipe keeps stock navigation.
     Put(navigationScene.body,table);
+    const auto previousBase=en::base;
+    en::base=ea::game;
+    const auto previousPhysical=en::readPhysicalAction.exchange(+[](const ea::Map&){return en::SharedAction{};});
+    for(const auto spawner:{standalone::runner_swing::Spawner,standalone::stalker_swings::Spawner}){
+        bind(spawner);
+        standalone::ordinary_binding::Gate gate;
+        gate.Open(81);
+        auto& track=navigationScene.track;
+        track.admission={&gate,81};
+        const xyz destination{20,2,5};
+        stockRoot=BodyAt({1,2,5});
+        navigationScene.npc.Evaluated(stockRoot);
+        enemy_fixture::InfectedActor::Write(navigationScene.npc.body.data(),&stockRoot);
+        const auto publish=[&](xyz position){
+            pose(position);
+            const auto currentSample=en::channel.IncomingFor(spawner,track.key.occurrence);
+            Require(currentSample.has_value(),"signed ordinary sample available on this binding");
+            track.prior=track.current;
+            track.current=*currentSample;
+            en::tracks[0]=track;
+        };
+        publish({19.95f,2,5});publish(destination);
+        ++navigationScene.render.frame;
+        const auto relocations=en::hostRelocations.load();
+        const auto recoveries=en::ordinaryGapRecoveries.load();
+        const auto draw=[&]{return en::PresentRoot(navigationScene.map,nullptr,GetTickCount64());};
+        Require(draw()&&en::hostRelocations==relocations+1&&en::ordinaryGapRecoveries==recoveries+1,
+                "the first verified large disagreement starts one recovery in the native writer");
+        const auto first=navigationScene.npc.Position();
+        Require(first.position[0]>stockRoot.position[0]&&first.position[0]-stockRoot.position[0]<1.f,"first native movement is bounded");
+        navigationScene.npc.Evaluated(first);
+        const auto& h=en::rootHistory[track.rosterSlot];
+        const auto began=h.navigation.at;
+        Sleep(20);
+        publish({20.1f,2,5});
+        Require(nav(&secondary)==0x31&&Close(primary,secondary)&&primary.position[0]>first.position[0]+.01f&&
+                primary.position[0]-first.position[0]<1.f,"both navigation outputs spend their budget toward the fresh moving endpoint");
+        Require(draw()&&Close(primary,navigationScene.npc.Position())&&h.navigation.at==began&&
+                en::hostRelocations==relocations+1&&en::ordinaryGapRecoveries==recoveries+1,
+                "frame writer shares the navigation step without restarting either interpolation");
+        track.admission={};
+    }
+    en::readPhysicalAction=previousPhysical;
+    en::base=previousBase;
+    std::puts("PASS r310 runner and stalker native navigation advances before the frame writer without a second relocation");
     en::readClickerPerformer=oldPerformer;
     std::cout<<"PASS r152 clicker host navigation, both player lead-ins, solo attack, paired finisher, stale data and death\n";
     r52_native::Close();
