@@ -1,10 +1,23 @@
 // Included on the script thread after the signed pair and hand-back services.
+struct TerminalRigs {
+    std::mutex mutex;
+    std::array<std::optional<Pose>,2> last{};
+    void Record(unsigned role,const Pose& pose){
+        std::unique_lock lock(mutex,std::try_to_lock);
+        if(lock)last[role]=pose;
+    }
+    std::optional<Pose> Read(unsigned role){
+        std::lock_guard lock(mutex);
+        return last[role];
+    }
+};
 struct TerminalDraw {
     Id scope{},through{};
     Stage stage{};
     Pair pair{};
     std::array<Action,2> actions{};
     std::array<std::optional<Pose>,2> world{};
+    std::shared_ptr<TerminalRigs> rigs;
 };
 inline std::atomic<std::shared_ptr<const TerminalDraw>> terminalDraw;
 struct TerminalPlayback {
@@ -12,6 +25,9 @@ struct TerminalPlayback {
     std::array<ClipRoot,2> roots{};
     PlacedPhases shown{};
     unsigned retired{};
+    std::optional<Received> ending;
+    Id deadline{};
+    std::array<std::optional<Id>,2> finalFrame{};
 };
 inline TerminalPlayback terminal;
 inline bool TerminalCurrent(const TerminalDraw& d,unsigned i,Id at){
@@ -41,11 +57,13 @@ inline void ReleaseTerminalRole(unsigned i,Id wire,bool handback){
     auto& d=terminal.draw;d.world[i].reset();
     const auto& actor=i?d.pair.defender:d.pair.attacker;
     const auto body=i?d.pair.defenderBody:d.pair.attackerBody;
-    const auto current=pd::StageController(actor,body);
-    if(handback&&current&&(!current->instance||*current==d.actions[i])&&actor.Matches(body)&&
-       body!=mem::Player(0)&&terminal.shown.locator[i])
-        ArmReturn(d.scope,d.stage,wire,actor,body,i?Destination::RunnerAI:Destination::PlayerStream,
-                  terminal.shown.locator[i],terminal.shown.phase[i],d.stage.clips[i]);
+    if(!handback||!actor.Matches(body)||body==mem::Player(0))return;
+    const auto controller=pd::StageController(actor,body);
+    if(!controller||(controller->instance&&*controller!=d.actions[i]))return;
+    const auto drawn=d.rigs->Read(i);
+    const auto& last=drawn?drawn:terminal.shown.locator[i];
+    if(last)ArmReturn(d.scope,d.stage,wire,actor,body,i?Destination::RunnerAI:Destination::PlayerStream,
+                      last,terminal.shown.phase[i],d.stage.clips[i]);
 }
 inline void EndTerminal(Id wire,bool handback){
     terminalDraw.store({});
@@ -68,22 +86,35 @@ inline unsigned NativeTerminal(const clips::Script& game,const nr_enemy::Link& l
         if(!roles||roles->player.role!=0||roles->infected.role!=1||roles->player.move!=s.move||
            roles->infected.move!=s.enemyMove||roles->player.clip!=s.clips[0]||roles->infected.clip!=s.clips[1])return 0;
         EndTerminal(f.sequence,false);
-        terminal.draw={scope,0,s,p,{*a,*b}};
+        terminal.draw={scope,0,s,p,{*a,*b},{},std::make_shared<TerminalRigs>()};
     }
     auto& d=terminal.draw;
-    if(!FreshRunnerSample(row,now,static_cast<Id>(tw_state::frames.oneWayMs.load()),150)){
-        EndTerminal(f.sequence,true);return 0;
+    const auto transit=static_cast<Id>(tw_state::frames.oneWayMs.load());
+    if(!terminal.ending){
+        if(!FreshRunnerSample(row,now,transit,150)){EndTerminal(f.sequence,true);return 0;}
+        if(f.released){
+            terminal.ending=row;
+            // The signed durations bound the remaining local layer after the owner's END.
+            const auto seconds=(std::max)(s.seconds[0],s.seconds[1]);
+            terminal.deadline=now+150+static_cast<Id>(1000.f*seconds);
+        }
     }
+    if(terminal.ending&&now>terminal.deadline){EndTerminal(f.sequence,true);return 0;}
     const auto physicalBody=mem::Player(0);
     const auto physical=pd::StageController(guest_combat::Identify(physicalBody),physicalBody);
     const auto enemy=pd::StageController(p.defender,p.defenderBody);
-    if(!physical||!enemy||InP1Fight(p,*physical,*enemy)){EndTerminal(f.sequence,false);return 0;}
-    d.through=row.at+150-row.queueMs-(std::min)(Id{150}-row.queueMs,static_cast<Id>(tw_state::frames.oneWayMs.load()));
+    if(!physical||(!enemy&&p.defender.Matches(p.defenderBody))||InP1Fight(p,*physical,enemy.value_or(Action{}))){
+        EndTerminal(f.sequence,false);return 0;
+    }
+    d.through=terminal.ending?(std::min)(now+150,terminal.deadline):row.at+150-row.queueMs-transit;
+    const auto frame=ordinary_transition::Frame();
     unsigned verified{};
     for(unsigned i=0;i<2;++i){
         if(terminal.retired&(1u<<i))continue;
         const auto& actor=i?p.defender:p.attacker;
         const auto body=i?p.defenderBody:p.attackerBody;
+        if(terminal.finalFrame[i]&&frame>*terminal.finalFrame[i]){ReleaseTerminalRole(i,f.sequence,true);continue;}
+        if(!actor.Matches(body)){ReleaseTerminalRole(i,f.sequence,false);continue;}
         const auto live=pd::StageController(actor,body);
         if(!live){d.world[i].reset();continue;}
         if(*live!=d.actions[i]||!pd::PairRoles(*live,p)){ReleaseTerminalRole(i,f.sequence,true);continue;}
@@ -101,9 +132,9 @@ inline unsigned NativeTerminal(const clips::Script& game,const nr_enemy::Link& l
             terminal.shown.Observe(i,now,s.clips[i],*phase,shown);
             if(pair_alignment::SamePlayerPose(shown,expected,.09f,.99144486f))verified|=1u<<i;
         }
-        if(*phase>=1.f)ReleaseTerminalRole(i,f.sequence,true);
+        if(*phase>=1.f&&!terminal.finalFrame[i])terminal.finalFrame[i]=frame;
     }
-    if(f.released){EndTerminal(f.sequence,true);return verified;}
-    terminalDraw.store(std::make_shared<const TerminalDraw>(d));
+    if(terminal.retired==3u){terminalDraw.store({});terminal.ending.reset();}
+    else terminalDraw.store(std::make_shared<const TerminalDraw>(d));
     return verified;
 }

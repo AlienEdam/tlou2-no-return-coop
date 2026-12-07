@@ -68,6 +68,10 @@ inline void Run(){
         [&](auto o){return std::optional{delays.Observe(victim,o,at+2126)};},[]{return true;});};
     auto settled=SettlePeerDeath({},read,[&](auto){++cancelled;return true;},[&]{++debited;return true;},[](bool){return true;});
     Check(settled.issued&&debited==1&&cancelled==0&&!delays.Observe(victim,{action,2},at+2200).endedMove,"no attacker cancellation or duplicate role end");
+    NativeDeathDelays limited;
+    limited.Observe(victim,{action,2,false,true},at);
+    const auto timeout=limited.Observe(victim,{action,2,false,true},at+4000);
+    Check(timeout.victimReleased&&timeout.limit,"a timed-out terminal hold never cancels the surviving attacker");
     delays.Forget(victim.id);Check(!delays.PendingSubjects(pending),"native death retires the credited generation");
     std::cout<<"PASS r271 credited terminal victim releases once and preserves the attacker\n";
 }

@@ -1316,5 +1316,10 @@ inline void Script(void* context,Id now,bool held){
     bool serviced=false;
     while(auto next=incoming.Pop(scope)){current=*next;Observe(game,link,scope,now,*next);serviced=true;}
     if(!serviced&&current){const auto row=*current;Observe(game,link,scope,now,row);}
+    if(!serviced&&!current&&terminal.ending){
+        const auto ending=*terminal.ending;
+        const auto pair=terminal.draw.pair;
+        NativeTerminal(game,link,scope,now,ending,pair);
+    }
 }
 }
