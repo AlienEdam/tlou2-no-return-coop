@@ -5,6 +5,7 @@
 #include "bystander_performers.hpp"
 #include "bystander_lease.hpp"
 #include "terminal_tracks.hpp"
+#include "knife_chain_placement.hpp"
 #include "bystander_wire.hpp"
 #include "bystander_combat.hpp"
 #include "paired_phase_evidence.hpp"
@@ -217,6 +218,10 @@ inline LayerPhases SampleDisplayed(const clips::Script& game,const Stage& s,cons
     if(readRoles)*readRoles=mask;
     return layers;
 }
+inline bool StalkerChain(const melee::Move& m){
+    return m.phase.index&&!m.ended&&infected_archetype::Stalker(m.spawner)&&
+        melee::ValidPlayerMelee(m)&&!melee::EnemyDirectedDodge(m.name)&&!pd::PresentationFinisher(m);
+}
 inline void MeasureTerminal(Frame& f,Id scope,Id now,const Pair& pair){
     f.terminalRoles.reset();
     if(!f.move.solved||f.move.victim!=1||!terminal_tracks::Matches(f.move.clips))return;
@@ -259,7 +264,7 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
     // ticket before the defender joins the controller (r208 P225.0/.1).
     // This authorizes only the runner stream. Two halves still require the
     // existing ordered handles and corroborating native allocations.
-    Pair signedPair{};Id playerWire{};Action signedAction{};
+    Pair signedPair{};Id playerWire{};Action signedAction{};std::optional<melee::Move> chainMove;
     {
         std::unique_lock lock(pd::ownerLock,std::try_to_lock);
         if(!lock)return;
@@ -271,7 +276,14 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
            (link.host?owner.move.hostId:owner.move.guestId)==owner.pair.enemy.id&&
            (link.host?owner.move.guestId:owner.move.hostId)==owner.pair.peer){
             signedPair=owner.pair;playerWire=owner.move.serial;signedAction=owner.last;
+            if(StalkerChain(owner.move))chainMove=owner.move;
         }
+    }
+    bool chain=false;
+    if(chainMove&&melee::playerDodges.SupportsChainPlacement(scope)){
+        const auto tracks=chainMove->performers?chainMove->performers:
+            link.host?pd::ObservePerformers(signedPair,signedAction,0):std::nullopt;
+        chain=tracks&&ChainRoles(*chainMove,*tracks);
     }
     const bool physicalFirst=vr::SameHandle(roles[0],physical.handle);
     const bool physicalSecond=vr::SameHandle(roles[1],physical.handle);
@@ -293,7 +305,7 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
         terminal_tracks::Matches({hostAttackerClip,hostVictimClip});
     const bool hostFinish=link.host&&physicalFirst&&(terminalTracks||(playerWire&&pd::PresentationFinisher(player->name)))&&
                           melee::playerDodges.SupportsPlayerLayer(scope);
-    if(link.host&&!physicalSecond&&!retainedGrab&&!hostFinish){EndSource(game,scope,now);return;}
+    if(link.host&&!physicalSecond&&!retainedGrab&&!hostFinish&&!(physicalFirst&&chain)){EndSource(game,scope,now);return;}
     auto other=roles[first?1:0];
     if(vr::NoActor(other)&&playerWire)other=signedPair.defender.handle;
     if(vr::NoActor(other)){EndSource(game,scope,now);return;}
@@ -302,7 +314,7 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
     if(!r20_off_guard::Infected(infected)){EndSource(game,scope,now);return;}
     const auto v=enemies::FindLocal(enemy.id);
     const Pair actors{v.key,v.peerId,physical,enemy,body,infected};
-    if(link.host&&!terminalTracks&&!infected_archetype::Clicker(v.key.spawner)){EndSource(game,scope,now);return;}
+    if(link.host&&!terminalTracks&&!infected_archetype::Clicker(v.key.spawner)&&!(chain&&signedPair==actors)){EndSource(game,scope,now);return;}
     if(playerWire&&signedPair!=actors)playerWire=0;
     if(hostFinish&&!terminalTracks&&!playerWire){EndSource(game,scope,now);return;}
     if(!pd::PlayerBound(actors,0,link,scope,now)){
@@ -461,14 +473,19 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
         const float seconds=Duration(stage.seconds[0])?stage.seconds[0]:game.Seconds(physical.id,playerClip);
         if(Duration(seconds))f.playerLayer={ownerLayers[0],seconds};
     }
+    if(chain&&playerWire&&ChainTicket(*chainMove,stage,!link.host)&&tracks&&first&&stage.solved&&measuredRoles==3&&lastPlaced.sampledFrame&&
+       ownerLayers[0]>=0.f&&ownerLayers[1]>=0.f&&lastPlaced.clip==stage.clips&&
+       lastPlaced.locator[0]&&lastPlaced.locator[1]){
+        f.terminalRoles=MeasuredTerminal{{*lastPlaced.locator[0],*lastPlaced.locator[1]},ownerLayers,f.sequence,lastPlaced.sampledFrame};
+    }
     const bool grab=stage.victim==0&&tracks&&stage.solved&&infected_archetype::Clicker(target.spawner);
     if(grab&&measuredRoles==3){
         f.grabbedPlayer=lastPlaced.locator[0];
         f.infected=*lastPlaced.locator[1];
         if(!GrabPairSample(f))f.grabbedPlayer.reset();
     }
-    // The reverse stream opens only after a real, measured grab on the host.
-    if(link.host&&opening&&!f.grabbedPlayer&&!(hostFinish&&f.playerLayer.Valid()))return;
+    // Reverse entries need the owner's measured grab, terminal player layer or chain roles.
+    if(link.host&&opening&&!f.grabbedPlayer&&!(hostFinish&&f.playerLayer.Valid())&&!(chain&&f.terminalRoles))return;
     if(!pd::PlayerBound(actors,0,link,scope,GetTickCount64())||pd::StageController(physical,body)!=player||
        pd::StageController(enemy,infected)!=observedEnemy)return;
     source.lastPlaced=lastPlaced;source.definitionClips={playerClip,authoredOther};
@@ -713,6 +730,7 @@ inline bool InP1Fight(const Pair& p,const Action& physical,const Action& enemy){
     return names(physical,p.defender.handle)||names(enemy,local);
 }
 #include "terminal_role_placement.inl"
+#include "knife_chain_placement.inl"
 // psync_tick samples the actual layer on each body. An unreadable early layer
 // skips that half's placement until the first observation or the lost-layer rule.
 inline LayerPhases Evaluated(const clips::Script& game,const Stage& s,float elapsed,Roots& aligned,LayerPhases& localLayers){
@@ -871,6 +889,9 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
         if(f.released&&s.stage<terminal.draw.stage.stage)return;
         EndTerminal(f.sequence,false);
     }
+    const bool chainFrame=!signedTerminal&&!f.released&&s.victim==1&&infected_archetype::Stalker(s.target.spawner)&&
+        ValidTerminalMeasurement(f)&&f.terminalRoles->wire==f.sequence&&melee::playerDodges.SupportsChainPlacement(scope);
+    if(!link.host&&chainFrame){PlaceNativeChain(game,link,scope,now,row);return;}
     if(!link.host&&!signedTerminal&&(s.victim!=0||!infected_archetype::Clicker(s.target.spawner)))return;
     const auto localEnemy=link.host?s.target.host:s.target.guest;
     const auto peerEnemy=link.host?s.target.guest:s.target.host;
@@ -909,6 +930,7 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
             if(f.released)current.reset();
             return;
         }
+        if(native&&chainFrame){PlaceNativeChain(game,link,scope,now,row);return;}
         Journal(now,f,native?"native signed route":"awaiting signed player ticket",elapsed,0,bodies,
                 confirmed?"native signed playback":"no bystander write",-1.f,MissingLayers,{},confirmed?3u:0u);
         if(f.released)current.reset();

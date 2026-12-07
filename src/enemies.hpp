@@ -10,6 +10,7 @@
 #include "enemy_wound_fiber.hpp"
 #include "enemy_death_native.hpp"
 #include "enemy_root_follow.hpp"
+#include "animation_native.hpp"
 #include "infected_position_recovery.hpp"
 #include "infected_navigation.hpp"
 #include "ordinary_locator.hpp"
@@ -976,12 +977,21 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
         const auto frame=ordinary_transition::Frame();
         // A navigation callback can expose stock mid-frame. Only a completed earlier
         // draw can seed this frame. On a missed draw use this binding's committed root.
-        const auto rig=PriorStalkerDraw(map,frame);
+        auto rig=PriorStalkerDraw(map,frame);
+        bool measuredAtWrite=false;
+        if(frameActor&&!warped){
+            if(!frame)return false;
+            tw_movement::Locator currentRig{};
+            if(animation::TraceSkeleton(map.actor,currentRig)&&ordinary_transition::Frame()==frame){
+                rig=ordinary_locator::Pose{{currentRig.position[0],currentRig.position[1],currentRig.position[2],1.f},currentRig.rotation};
+                measuredAtWrite=true;
+            }else if(recover||!h.committed)return false;
+        }
         if(rig||h.committed){
-            recoverySource=rig?"previous evaluated draw":"last committed root";
+            recoverySource=measuredAtWrite?"rig at ordinary frame write":rig?"previous evaluated draw":"last committed root";
             RootPose origin=rig?RootPose{rig->position,rig->rotation}:h.lastCommitted;
             if(releasedPerformer&&!rig)return false;
-            desired=h.stalkerDisplay.Place(origin,desired,frame,now,warped);
+            desired=h.stalkerDisplay.Place(origin,desired,frame,now,warped,measuredAtWrite);
         }
     }
     if(frameActor||!RootMatches(actual,desired)){

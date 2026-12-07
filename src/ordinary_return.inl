@@ -41,6 +41,10 @@ struct ReleasedSlot {
     ordinary_locator::StalkerDrawHistory draws{};
     ordinary_locator::ReleasedMotion motion{};
     bool armed{},death{},ordinary{};
+    void BeginDeath(){
+        if(death)return;
+        death=true;armed=true;motion={};
+    }
 };
 inline std::array<ReleasedSlot,encounter_join::MaxEnemies> releasedSlots{};
 inline std::mutex returnLock;
@@ -56,7 +60,8 @@ inline void PublishReturn(const nr_enemy::View& view,const nr_enemy::Link& link,
         hand.map=m;hand.key=view.key;hand.death=false;
     }
     hand.ordinary=ordinary;
-    if(terminal&&hand.key==view.key)hand.death=true;
+    // A stock death has its own first draw even after navigation consumed its return.
+    if(terminal&&hand.key==view.key)hand.BeginDeath();
     if((!ordinary&&!local)||!room||!m.handle||!m.id||m.id!=view.key.id||m.peerId!=view.peerId||
        m.scope!=scopeVersion.load()||view.key.run!=room.run||view.key.encounter!=room.encounter){s={};return;}
     if(s.key!=view.key||s.map!=m||s.room!=room||(s.pass&&s.pass+1!=pass)){s={};s.key=view.key;s.map=m;s.room=room;s.boundAt=now;}

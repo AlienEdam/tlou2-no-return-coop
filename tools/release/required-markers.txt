@@ -356,3 +356,7 @@ PASS r288 signed swing contact relocation, native predecessor, original deadline
 PASS r288 infected swing search arguments, both prepared roles, stock refusal and absent selection
 PASS r288 signed infected post-pose entry and release on both seats, first eligible draw retained
 PASS r286 scoped gunshot reaches a completed observer draw after early END, both roles and occupied controls
+PASS r289 signed opening and chain rebind on both seats with original deadline and one native start
+PASS r289 measured stalker frame origin, navigation and death hand-back, verified chain victim and next draw
+PASS r289 negotiated chain role packets join signed player stages from both seats
+PASS r289 archived episode 149 entry geometry and seven stalker motion transitions

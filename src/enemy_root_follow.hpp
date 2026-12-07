@@ -64,8 +64,8 @@ inline Pose Approach(const Pose& from,const Pose& to,Clock elapsed){
 struct StalkerDisplay {
     Clock frame{},at{},elapsed{},warpFrame{};
     Pose origin{};
-    bool closing{},limitedFrame{};
-    Pose Place(const Pose& drawn,const Pose& target,Clock drawFrame,Clock now,bool warped){
+    bool closing{},limitedFrame{},sampledAtWrite{};
+    Pose Place(const Pose& drawn,const Pose& target,Clock drawFrame,Clock now,bool warped,bool frameWrite=false){
         if(!drawFrame||!nr_enemy::pose::Finite(drawn)||!nr_enemy::pose::Finite(target))return target;
         if(warped){*this={};warpFrame=drawFrame;return target;}
         if(warpFrame==drawFrame)return target;
@@ -73,8 +73,11 @@ struct StalkerDisplay {
             const bool continuous=frame&&drawFrame==frame+1&&now>=at;
             if(!continuous)closing=false;
             elapsed=continuous?now-at:16;
-            frame=drawFrame;at=now;origin=drawn;limitedFrame=closing;
+            frame=drawFrame;at=now;origin=drawn;limitedFrame=closing;sampledAtWrite=false;
         }
+        // The frame writer may run after this render's rig has already evaluated.
+        // Replace an earlier callback's origin once, then share the same budget for this render.
+        if(frameWrite&&!sampledAtWrite){origin=drawn;sampledAtWrite=true;}
         if(!limitedFrame&&Distance(origin,target)<=1.f)return target;
         limitedFrame=true;
         auto out=Approach(origin,target,elapsed);

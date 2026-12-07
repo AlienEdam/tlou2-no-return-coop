@@ -185,12 +185,15 @@ inline void PlaceNavigationResult(std::uintptr_t actor,RootPose* primary,RootPos
             fallback="committed navigation source unavailable";return false;
         }
         using Action=runner_guest_position::Action;
-        fallback="navigation binding changed";
         const auto action=NavigationActionState(h,track,map,now,fallback);
-        if(action==Action::Engaged||action==Action::Unreadable||!worldActive||scopeVersion!=map.scope||
-           !native_join::shared.actorAllowed||!enemy_animation::GuestControls(map,track.binding)||
-           enemy_death::retail::ReadBound(enemy_animation::game,actor,map.id,map.generation)!=enemy_death::Life::Alive||
-           track.admission.Read()!=admission||!canNavigate())return false;
+        if(action==Action::Engaged||action==Action::Unreadable)return false;
+        if(!worldActive||scopeVersion!=map.scope||!native_join::shared.actorAllowed){fallback="navigation context changed";return false;}
+        if(!enemy_animation::GuestControls(map,track.binding)){fallback="ordinary navigation ownership released";return false;}
+        if(enemy_death::retail::ReadBound(enemy_animation::game,actor,map.id,map.generation)!=enemy_death::Life::Alive){
+            fallback="navigation life changed or unreadable";return false;
+        }
+        if(track.admission.Read()!=admission){fallback="navigation admission changed";return false;}
+        if(!canNavigate()){fallback="navigation performer changed or unreadable";return false;}
         const auto stock=ordinary_transition::Position(primary->position);
         CommitNavigation(primary,secondary,actor,h.lastCommitted);
         fallback=nullptr;

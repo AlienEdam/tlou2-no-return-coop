@@ -115,8 +115,18 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
         // PairChange checked both handles, generations, entity IDs and the roster key
         // before comparing body addresses. The game can relocate both performers
         // between the confirmed approach and the paired stab.
+        const bool pendingOpening=h.binding.scope==r.scope&&receivedEpisode&&received.move==r.move&&
+            received.arrival==h.arrival&&first.serial==first.episode&&!first.phase.index&&!first.performers;
+        const bool orderedStrike=first.phase.index&&first.performers&&
+            !terminal_tracks::Matches({first.performers->player.clip,first.performers->infected.clip})&&first.performers->player.role==0&&first.performers->infected.role==1&&
+            (!r.link.host||r.nativePlayerAttack)&&receivedEpisode&&SignedPredecessor(received.move,first);
+        const bool chain=r.unified&&infected_archetype::Stalker(first.spawner)&&
+            melee::ValidPlayerMelee(first)&&!PresentationFinisher(first)&&
+            !melee::EnemyDirectedDodge(first.name)&&!h.trace.placement.issued&&!h.trace.placement.verified&&
+            (pendingOpening||orderedStrike);
         if(why==ChangedAttackerBody&&expected.attackerBody&&expected.defenderBody&&r.pair.attackerBody&&r.pair.defenderBody&&
-           !h.nativeStartIssued&&!h.submitted.returned.instance&&!h.returnedDodge.action.instance&&RelocatableTerminalSuccessor(play,r,first)){
+           !h.nativeStartIssued&&!h.submitted.returned.instance&&!h.returnedDodge.action.instance&&
+           (chain||RelocatableTerminalSuccessor(play,r,first))){
             relocation=why;return true;
         }
         return fail(why);

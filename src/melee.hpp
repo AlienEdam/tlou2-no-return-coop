@@ -395,7 +395,8 @@ class Messages {
     static constexpr unsigned HostReactionCapability=22,GrabRootsCapability=23,PlayerLayerCapability=24,TerminalRolesCapability=25;
     bool advertisedPlayerLayer_{},advertisedTerminalRoles_{},advertisedRescue_{},peerRescue_{};
     // Independent of the cumulative catalogue. Concurrent features may negotiate separately.
-    static constexpr unsigned RescueCapability=0x73;
+    static constexpr unsigned RescueCapability=0x73,ChainPlacementCapability=0xa9;
+    bool advertisedChainPlacement_{},peerChainPlacement_{};
     bool advertisedWaveTest_{},advertisedHostReaction_{},advertisedGrabRoots_{};
     bool advertisedPlacement_{},advertisedDirector_{},advertisedMembers_{},advertisedBystander_{},advertisedTicket_{};
     bool NegotiatedPlacement()const{return playerDodges_&&advertisedPlacement_&&peerCapability_>=BodyPlacementCapability;}
@@ -427,6 +428,7 @@ class Messages {
             peakIncoming_=0;preScriptExpiries_=maxPreScriptAge_=0;advertisedPlacement_=advertisedDirector_=advertisedMembers_=advertisedBystander_=advertisedTicket_=advertisedWaveTest_=false;
             advertisedHostReaction_=advertisedGrabRoots_=advertisedPlayerLayer_=advertisedTerminalRoles_=false;
             advertisedRescue_=peerRescue_=false;
+            advertisedChainPlacement_=peerChainPlacement_=false;
             peerCapability_=0;hostPlaysStalkerCombos_=peerTracksStalkerBranches_=peerRunnerOpeningFrames_=peerRunnerStrikeFrames_=peerGenericFrames_=false;defenseArrival_.store(false,std::memory_order_release);
         }
         return true;
@@ -499,6 +501,10 @@ public:
     }
     bool SupportsTerminalRoles(Id scope){
         std::lock_guard guard(lock_);return scope&&scope==scope_&&advertisedTerminalRoles_&&peerCapability_>=TerminalRolesCapability;
+    }
+    bool SupportsChainPlacement(Id scope){
+        std::lock_guard guard(lock_);
+        return scope&&scope==scope_&&advertisedChainPlacement_&&peerChainPlacement_&&peerCapability_>=TerminalRolesCapability;
     }
     bool SupportsRescue(Id scope){
         std::lock_guard guard(lock_);return scope&&scope==scope_&&advertisedRescue_&&peerRescue_;
@@ -747,7 +753,7 @@ public:
              if constexpr(catalogue>=PlayerCatalogue::IncludeGrabRoots)advertisedGrabRoots_=playerDodges_;
              if constexpr(catalogue>=PlayerCatalogue::IncludePlayerLayer)advertisedPlayerLayer_=playerDodges_;
              if constexpr(catalogue>=PlayerCatalogue::IncludeTerminalRoles)advertisedTerminalRoles_=playerDodges_;
-             if constexpr(catalogue>=PlayerCatalogue::IncludeTerminalRoles)advertisedRescue_=playerDodges_;
+             if constexpr(catalogue>=PlayerCatalogue::IncludeTerminalRoles)advertisedRescue_=advertisedChainPlacement_=playerDodges_;
         if constexpr(catalogue>=PlayerCatalogue::IncludeBystanderTicket)advertisedTicket_=playerDodges_;
          }
          if(!outgoing_.empty()){
@@ -806,7 +812,10 @@ public:
             if constexpr(catalogue>=PlayerCatalogue::IncludeGrabRoots)if(playerDodges_)emit(GrabRootsCapability,capability);
             if constexpr(catalogue>=PlayerCatalogue::IncludePlayerLayer)if(playerDodges_)emit(PlayerLayerCapability,capability);
             if constexpr(catalogue>=PlayerCatalogue::IncludeTerminalRoles)if(playerDodges_)emit(TerminalRolesCapability,capability);
-            if constexpr(catalogue>=PlayerCatalogue::IncludeTerminalRoles)if(playerDodges_)emit(RescueCapability,capability);
+            if constexpr(catalogue>=PlayerCatalogue::IncludeTerminalRoles)if(playerDodges_){
+                emit(RescueCapability,capability);
+                emit(ChainPlacementCapability,capability);
+            }
             if constexpr(catalogue>=PlayerCatalogue::IncludeBystanderTicket){
                 if(playerDodges_)emit(BystanderTicketCapability,capability);
             }
@@ -895,7 +904,8 @@ public:
         const auto lastSupported=victimRoots_?SoloStrikeCapability:(playerDodges_?TerminalRolesCapability:1u);
         if(extended&&(!link.host||receipt))return true;
         const bool rescueCapability=playerDodges_&&receipt==RescueCapability;
-        if((receipt>lastSupported&&!rescueCapability)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
+        const bool chainCapability=playerDodges_&&receipt==ChainPlacementCapability;
+        if((receipt>lastSupported&&!rescueCapability&&!chainCapability)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
         Move m;m.serial=r.Get(8);if(!m.serial)return true;
         if(!receipt){m.spawner=r.Get(8);m.ordinal=static_cast<std::uint16_t>(r.Get(2));const auto npc=r.Get(1);
             const auto flags=r.Get(1);
@@ -988,6 +998,7 @@ public:
         if(receipt>=TimingCapability){
             if(m.serial==1){
                 if(rescueCapability){peerRescue_=true;return true;}
+                if(chainCapability){peerChainPlacement_=true;return true;}
                 if(victimRoots_&&receipt==SoloStrikeCapability){peerSolo_=true;return true;}
                 if(victimRoots_&&receipt==GenericInputFramesCapability){
                     peerGenericFrames_=true;

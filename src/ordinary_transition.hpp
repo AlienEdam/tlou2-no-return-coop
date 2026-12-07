@@ -170,7 +170,10 @@ class Journal {
     static constexpr size_t RecoveryLimit=4096;
     std::vector<RecoveryRow> recoveries_;
     Id recoveryOverflow_{};
-    struct RigChange {Id scope{},id{},generation{},frame{};const char* writer{};Id caller{};};
+    struct RigChange {
+        const char* writer{};Id caller{},nextFrame{},nextCaller{};
+        const char* nextWriter{};float nextStep{};
+    };
     std::map<std::array<Id,4>,RigChange> recoveryWriters_;
     static void Write(std::ostream& o,const FrameRow& f){
         if(!f.frame){o<<"null";return;}
@@ -276,7 +279,10 @@ public:
         for(const auto& row:rows_)if(row.actor.key.scope==m.scope&&row.actor.actor==m.actor&&row.actor.id==m.id&&
                                        row.actor.generation==m.generation){
             const auto& f=row.pending[frame%row.pending.size()];
-            if(f.frame==frame)FirstChange(row,f,change);
+            if(f.frame==frame){
+                FirstChange(row,f,change);
+                NextRecoveryDraw(f,row.pending[(frame+1)%row.pending.size()],change);
+            }
             break;
         }
     }
@@ -291,6 +297,23 @@ public:
         else if(moved(f.posePass[2],f.posePass[3]))change.writer="evaluated core replay";
         else if(moved(f.posePass[3],f.rig))change.writer="unresolved after replay";
     }
+    static void NextRecoveryDraw(const FrameRow& before,const FrameRow& after,RigChange& change){
+        if(!before.frame||before.frame+1!=after.frame||!before.rig||!after.rig)return;
+        change.nextFrame=after.frame;change.nextStep=Distance(*before.rig,*after.rig);
+        change.nextCaller=0;
+        const auto& gap=after.gap.firstRigChange;
+        if(after.gap.afterFrame==before.frame&&gap.name&&gap.rigBefore&&Distance(*before.rig,*gap.rigBefore)<.001f){
+            change.nextWriter=gap.name;change.nextCaller=gap.caller;
+        }else{
+            const auto& pass=after.posePass;
+            const auto moved=[](const auto& a,const auto& b){return a&&b&&Distance(*a,*b)>.001f;};
+            if(moved(before.rig,pass[0]))change.nextWriter="unresolved between jobs";
+            else if(moved(pass[0],pass[1]))change.nextWriter="retail animation job";
+            else if(moved(pass[1],pass[2]))change.nextWriter="ordinary body placement";
+            else if(moved(pass[2],pass[3]))change.nextWriter="evaluated core replay";
+            else change.nextWriter=change.nextStep>.001f?"unresolved before next draw":"stationary";
+        }
+    }
     std::string RecoveriesJson(){
         std::ostringstream out;out<<"{\"stateOrder\":[\"unknown\",\"free\",\"committed\"],\"events\":[";
         std::vector<RecoveryRow> rows;decltype(recoveryWriters_) writers;Id overflow{};
@@ -304,7 +327,10 @@ public:
                <<",\"rootPerformer\":"<<e.rootState<<",\"navigationPerformer\":"<<e.navState<<",\"navigationFrame\":"<<e.navFrame
                <<",\"navigationTick\":"<<e.navAt<<",\"ownerWire\":"<<e.stamps[0]<<",\"ownerExpiry\":"<<e.stamps[1]
                <<",\"copyWire\":"<<e.stamps[2]<<",\"copyExpiry\":"<<e.stamps[3]<<",\"branch\":\""<<e.branch
-               <<"\",\"firstRigWriter\":\""<<(w.writer?w.writer:"unobserved")<<"\",\"callerRva\":"<<w.caller<<'}';
+               <<"\",\"firstRigWriter\":\""<<(w.writer?w.writer:"unobserved")<<"\",\"callerRva\":"<<w.caller
+               <<",\"nextDrawFrame\":"<<w.nextFrame<<",\"nextDrawStepM\":";
+            if(w.nextFrame)out<<w.nextStep;else out<<"null";
+            out<<",\"nextDrawWriter\":\""<<(w.nextWriter?w.nextWriter:"unobserved")<<"\",\"nextDrawCallerRva\":"<<w.nextCaller<<'}';
         }
         out<<"],\"overflow\":"<<overflow<<'}';return out.str();
     }
@@ -352,7 +378,14 @@ public:
         Note(scope,actor,id,gen,frame,[&](Row& r,FrameRow& f){
             f.body=body;f.rig=rig;f.postTick=GetTickCount64();f.postObserved=true;
             const auto it=recoveryWriters_.find({scope,id,gen,frame});
-            if(it!=recoveryWriters_.end())FirstChange(r,f,it->second);
+            if(it!=recoveryWriters_.end()){
+                FirstChange(r,f,it->second);
+                NextRecoveryDraw(f,r.pending[(frame+1)%r.pending.size()],it->second);
+            }
+            if(!recoveryWriters_.empty()){
+                auto prior=recoveryWriters_.find({scope,id,gen,frame-1});
+                if(prior!=recoveryWriters_.end())NextRecoveryDraw(r.pending[(frame-1)%r.pending.size()],f,prior->second);
+            }
             r.between={};r.between.afterFrame=frame;
         });
     }
