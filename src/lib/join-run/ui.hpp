@@ -4,6 +4,7 @@
 #include "menu_document.hpp"
 #include "native_memory.hpp"
 #include "native_address.hpp"
+#include "internet_join.hpp"
 #include "../action-follow/look_catalog.hpp"
 #include "../../third_party/minhook/include/MinHook.h"
 #include <unordered_map>
@@ -26,6 +27,8 @@ inline constexpr auto CharacterPage=menu::Sid("t2r-menu-character-select/t2r-cha
 inline constexpr auto Dismiss=menu::Sid("nativeJoinDismiss"),Cancel=menu::Sid("nativeJoinCancel");
 inline constexpr auto ErrorLabel=menu::Sid("NATIVE_JOIN_ERROR"),ProgressLabel=menu::Sid("NATIVE_JOIN_PROGRESS"),HeaderLabel=menu::Sid("NATIVE_JOIN_HEADER");
 inline constexpr auto AddressLabel=menu::Sid("NATIVE_JOIN_ADDRESS"),AddressJoinLabel=menu::Sid("NATIVE_JOIN_ADDRESS_JOIN");
+inline constexpr auto CopyBody=menu::Sid("NATIVE_COOP_JOIN_CODE_BODY");
+inline std::atomic<std::shared_ptr<const std::string>> copyMessage;
 inline std::mutex documentMutex;
 inline std::unordered_map<void*,std::unique_ptr<menu::PagePatch>> documents;
 struct Modal {void* stack{};void* page{};bool progress{},closing{};std::uint64_t created{},closeAt{};};
@@ -206,7 +209,7 @@ inline void* __fastcall InitHook(void* file,void* result,const char* name,menu::
         try {
             auto patch=std::make_unique<menu::PagePatch>();
             std::lock_guard guard(documentMutex);
-            if(!documents.contains(file)&&InstallDocument(patch.get(),root)) {documents.emplace(file,std::move(patch));++shared.documents;}
+            if(!documents.contains(file)&&InstallDocument(patch.get(),root)) {documents.emplace(file,std::move(patch));++shared.documents;internet::menuOpen=true;}
             else ++shared.menuFaults;
         }catch(...){++shared.menuFaults;}
     }
@@ -214,7 +217,7 @@ inline void* __fastcall InitHook(void* file,void* result,const char* name,menu::
 }
 inline void __fastcall UnloadHook(void* file) {
     std::unique_ptr<menu::PagePatch> keep;
-    {std::lock_guard guard(documentMutex);const auto it=documents.find(file);if(it!=documents.end()){keep=std::move(it->second);documents.erase(it);keep->Restore();}}
+    {std::lock_guard guard(documentMutex);const auto it=documents.find(file);if(it!=documents.end()){keep=std::move(it->second);documents.erase(it);keep->Restore();internet::menuOpen=!documents.empty();}}
     // Keep the cloned definitions alive through native destruction; the native
     // document descriptor already points back into its own original allocation.
     originalUnload(file);
@@ -222,6 +225,11 @@ inline void __fastcall UnloadHook(void* file) {
 inline const char* __fastcall LocalizeHook(void* table,std::uint64_t id,bool* found) {
     const char* literal=nullptr;
     if(id==menu::JoinLabel)literal="JOIN RUN";
+    else if(id==menu::CopyLabel)literal="COPY JOIN CODE";
+    else if(id==CopyBody){
+        thread_local std::shared_ptr<const std::string> text;
+        text=copyMessage.load();literal=text?text->c_str():"";
+    }
     else if(id==ErrorLabel)literal=FailureText(shared.displayedError.load());
     else if(id==HeaderLabel)literal=FailureTitle(shared.displayedError.load());
     else if(id==ProgressLabel)literal=shared.checkingHost?"Checking for available games...":"Connecting to the host's run...";
@@ -281,7 +289,8 @@ inline void CloseAddress() {
     auto& prompt=native_address::prompt;
     if(!prompt.page||prompt.closing||modal.page!=prompt.page)return;
     __try {
-        reinterpret_cast<void(__fastcall*)(void*,std::uint64_t)>(native::game+pin::PopPage.rva)(modal.stack,menu::Sid(native_address::PageName));
+        const auto name=prompt.copyCode?"menu/message-box-ok":native_address::PageName;
+        reinterpret_cast<void(__fastcall*)(void*,std::uint64_t)>(native::game+pin::PopPage.rva)(modal.stack,menu::Sid(name));
         prompt.closing=true;modal.closing=true;modal.closeAt=GetTickCount64();++shared.modalPops;
     }__except(NR_FREEZE_FILTER(103, EXCEPTION_EXECUTE_HANDLER)){++shared.menuFaults;}
 }
@@ -300,6 +309,7 @@ inline void __fastcall BoxMessageHook(void* page,const void* message) {
         if(prompt.closing||prompt.attempt.outcome!=address_entry::Outcome::Editing)return;
         const auto field=prompt.field.Get();
         if(field&&native_address::PointerInput(field)&&!native_address::IndependentButton())return;
+        if(prompt.copyCode){originalBoxMessage(page,message);return;}
         if(id==menu::Sid("messageBoxCancel")){originalBoxMessage(page,message);return;}
         ++shared.addressSubmitClicks;
         std::uint64_t ticket{};bool current{};
@@ -320,31 +330,33 @@ inline void __fastcall BoxMessageHook(void* page,const void* message) {
     }
     originalBoxMessage(page,message);
 }
-inline void* CreateAddressBox(void*& stack) {
+inline void* CreateAddressBox(void*& stack,bool copyCode=false) {
     __try {
         stack=Stack();if(!stack)return nullptr;
-        return reinterpret_cast<Box>(native::game+pin::MessageBox.rva)(stack,native_address::PageName,AddressLabel,AddressLabel,&AddressCallback,2);
+        const auto text=copyCode?CopyBody:AddressLabel;
+        return reinterpret_cast<Box>(native::game+pin::MessageBox.rva)(stack,copyCode?"menu/message-box-ok":native_address::PageName,text,text,&AddressCallback,2);
     }__except(NR_FREEZE_FILTER(104, EXCEPTION_EXECUTE_HANDLER)){return nullptr;}
 }
-inline std::uintptr_t FillAddressBox(void* box,const char* initial) {
+inline std::uintptr_t FillAddressBox(void* box,const char* initial,bool copyCode=false) {
     __try {
         std::int32_t buttons{};
-        if(!native::Read(reinterpret_cast<std::uintptr_t>(box)+0x9c0,buttons)||buttons!=2)return 0;
-        reinterpret_cast<void(__fastcall*)(void*,std::uint64_t)>(native::game+pin::MessageTitle.rva)(box,menu::JoinLabel);
+        if(!native::Read(reinterpret_cast<std::uintptr_t>(box)+0x9c0,buttons)||buttons!=(copyCode?1:2))return 0;
+        reinterpret_cast<void(__fastcall*)(void*,std::uint64_t)>(native::game+pin::MessageTitle.rva)(box,copyCode?menu::CopyLabel:menu::JoinLabel);
         using SetButton=void(__fastcall*)(void*,int,std::uint64_t,std::uint64_t);
         const auto set=reinterpret_cast<SetButton>(native::game+pin::MessageButton.rva);
-        set(box,0,0,AddressJoinLabel);set(box,1,0,menu::Sid("MENU_CANCEL"));
+        set(box,0,0,copyCode?menu::Sid("MENU_OK"):AddressJoinLabel);
+        if(!copyCode)set(box,1,0,menu::Sid("MENU_CANCEL"));
         return native_address::CreateField(reinterpret_cast<std::uintptr_t>(box),initial);
     }__except(NR_FREEZE_FILTER(105, EXCEPTION_EXECUTE_HANDLER)){return 0;}
 }
-inline bool OpenAddress(std::uint64_t ticket,std::uint16_t port,const char* initial) {
+inline bool OpenAddress(std::uint64_t ticket,std::uint16_t port,const char* initial,bool copyCode=false) {
     shared.addressCheck="native_box_create";
-    void* stack{};auto* box=CreateAddressBox(stack);if(!box)return false;
+    void* stack{};auto* box=CreateAddressBox(stack,copyCode);if(!box)return false;
     modal={stack,box,false,false,shared.frames.load(),0};shared.modalOpen=true;
-    auto& prompt=native_address::prompt;prompt={};prompt.page=box;
+    auto& prompt=native_address::prompt;prompt={};prompt.page=box;prompt.copyCode=copyCode;
     prompt.pageLife=native_address::Weak::Capture(reinterpret_cast<std::uintptr_t>(box));
     prompt.attempt.ticket=ticket;prompt.attempt.port=port;prompt.created=shared.frames;prompt.openedAt=GetTickCount64();
-    prompt.field=native_address::Weak::Capture(FillAddressBox(box,initial));
+    prompt.field=native_address::Weak::Capture(FillAddressBox(box,initial,copyCode));
     prompt.pointer.Open(native_address::GameWindow()&&(GetAsyncKeyState(VK_LBUTTON)&0x8000)!=0);
     if(!prompt.pageLife.Get()||!prompt.field.Get()){
         prompt.attempt.outcome=address_entry::Outcome::Failed;CloseAddress();
@@ -353,6 +365,21 @@ inline bool OpenAddress(std::uint64_t ticket,std::uint16_t port,const char* init
 }
 inline void AddressFrame(Scene scene) {
     auto& prompt=native_address::prompt;
+    if(prompt.copyCode){
+        if(modal.page!=prompt.page){prompt={};return;}
+        if(scene!=Scene::Menu){CloseAddress();return;}
+        const auto field=prompt.field.Get();
+        if(!prompt.closing&&field&&shared.frames>prompt.created+1){
+            if(!prompt.focused&&native::TakeFocus(field)&&native::FocusedWidget()==field){
+                prompt.focused=true;
+                std::array<char,65> value{};
+                if(native_address::ReadText(field,value))
+                    native_address::NativeField{field}.Select(address_editor::Cursor::To(0,static_cast<int>(std::strlen(value.data()))));
+            }
+            native_address::PointerInput(field);native_address::UpdateCaretVisibility(field);
+        }
+        return;
+    }
     if(prompt.page&&modal.page!=prompt.page){
         // Native pop/animation and focus ownership have settled. Only now may
         // the submitted address advance the attempt and open the next page.
@@ -441,7 +468,7 @@ inline void __fastcall MessageHook(void* page,const void* message) {
     std::uint64_t id{};if(!native::Read(reinterpret_cast<std::uintptr_t>(message),id)){originalMessage(page,message);return;}
     if(id==menu::Sid("messageBoxOk")||id==menu::Sid("messageBoxCancel")){
         const auto context=FirstArgument(message);
-        if(context==AddressLabel)return; // The native address box owns its response.
+        if(context==AddressLabel||context==CopyBody)return; // The native address box owns its response.
         if(context==ProgressLabel||context==ErrorLabel){
             if(context==ProgressLabel&&!modal.closing){std::lock_guard guard(shared.mutex);shared.Cancel();}
             modal.closing=true;modal.closeAt=GetTickCount64();return;
@@ -458,6 +485,16 @@ inline void __fastcall MessageHook(void* page,const void* message) {
                 std::lock_guard guard(shared.mutex);shared.Apply(shared.flow.Fail(ticket,Failure::MenuTransition));return;
             }
         }
+    }
+    if(id==menu::CopyButton) {
+        if(modal.page||!shared.ready||!shared.menuHooks||native::CurrentScene()!=Scene::Menu)return;
+        const auto snapshot=internet::Current();
+        auto text=snapshot.Message();
+        if(!snapshot.field.empty()&&!native_address::Clipboard{native_address::GameWindow()}.Copy(snapshot.field)&&snapshot.state==internet::State::Ready)
+            text="Select the join code and press Ctrl+C to copy it.";
+        copyMessage.store(std::make_shared<const std::string>(text+"<br><br><br><br>"));
+        if(!OpenAddress(0,0,snapshot.field.c_str(),true))++shared.menuFaults;
+        return;
     }
     if(id==menu::JoinButton) {
         focusReturn={};
@@ -504,7 +541,7 @@ inline void __fastcall MessageHook(void* page,const void* message) {
         if(popped==menu::Sid(native_address::PageName)&&response==AddressLabel)return;
         // A pop's second argument is the page's context ID. Our modal's normal
         // Cancel/pop notifications must never cancel the following native run.
-        if(popped==menu::Sid("menu/message-box-ok")&&(response==ProgressLabel||response==ErrorLabel))return;
+        if(popped==menu::Sid("menu/message-box-ok")&&(response==ProgressLabel||response==ErrorLabel||response==CopyBody))return;
         std::lock_guard guard(shared.mutex);
         // Native summary and overwrite callers both use yes-no_newrun. Their
         // Back action can report only popped; the connection box is unrelated.

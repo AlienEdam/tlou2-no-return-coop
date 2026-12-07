@@ -35,6 +35,8 @@ try {
     $env:INCLUDE=((Join-Path $vc 'include'),(Join-Path $kit "Include\$ver\ucrt"),(Join-Path $kit "Include\$ver\um"),(Join-Path $kit "Include\$ver\shared"),(Join-Path $kit "Include\$ver\winrt")) -join ';'
     $env:LIB=((Join-Path $vc 'lib\x64'),(Join-Path $kit "Lib\$ver\ucrt\x64"),(Join-Path $kit "Lib\$ver\um\x64")) -join ';'
     $common=@('/nologo','/c','/O2','/MT','/DUNICODE','/D_UNICODE','/DWIN32_LEAN_AND_MEAN','/DNOMINMAX','/DNR_NATIVE_JOIN_RUN','/D_WIN32_WINNT=0x0A00',"/I$src","/I$src\third_party\minhook\include","/I$src\third_party\minhook\src")
+    $upnp=Join-Path $src 'third_party\miniupnpc'
+    $common+=@('/DMINIUPNP_STATICLIB',"/I$upnp\include","/I$out")
     function Compile([string]$file,[string]$name) {
         CheckGame
         $extra=if($file.EndsWith('.cpp')){@('/std:c++20','/EHsc','/W4','/WX','/utf-8','/permissive-')}else{@()}
@@ -44,6 +46,7 @@ try {
         if($name -eq 'tw-vendor-anim-fx-fixture'){$extra+='/DNR_PARTNER_FOOTSTEP_FIXTURE'}
         if($name -eq 'r40-wave-fixture'){$extra+='/DNR_WAVE_CONSTRUCTOR_FIXTURE'}
         if($name -eq 'tw-oracle'){$extra=@('/std:c11','/utf-8')}
+        if($name -like 'upnp-*'){$extra=@('/std:c11','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/D_WINSOCK_DEPRECATED_NO_WARNINGS')}
         if($name -in @('r97-census','r97-replay','r97-r96')){$extra+="/I$src\lib\method6"}
         if($name -eq 'r97-r96'){$extra+=@('/DNR_NATIVE_COMBAT_R1','/DNR_NATIVE_COMBAT_R2','/DNR_POSE_PERMISSIONS_SYNCHRONOUS_FIXTURE','/wd4127')}
         if($file.EndsWith('.cpp')){$extra+="/FI$src\freeze_telemetry.hpp"}
@@ -67,6 +70,22 @@ try {
     & $Python -B "$root\tools\test_player_shot_fx.py" "$out\player-shot-fx-tests.exe" "$out\player-shot-loopback.json"
     if($LASTEXITCODE){throw 'Player shot loopback failed'}
     if($PlayerShotChecksOnly){return}
+    if(!(Test-Path -LiteralPath (Join-Path $upnp 'LICENSE'))){throw 'Missing vendored miniupnpc source and BSD licence'}
+    $template=[IO.File]::ReadAllText((Join-Path $upnp 'miniupnpcstrings.h.cmake'))
+    $versionLine=Select-String -LiteralPath (Join-Path $upnp 'include\miniupnpc.h') -Pattern '^#define\s+MINIUPNPC_VERSION\s+"([^"]+)"'
+    if(!$versionLine){throw 'Cannot identify vendored miniupnpc version'}
+    $values=@{CMAKE_SYSTEM_NAME='Windows';CMAKE_SYSTEM_VERSION='10.0';PROJECT_VERSION=$versionLine.Matches[0].Groups[1].Value}
+    foreach($name in $values.Keys){
+        $template=$template.Replace('@'+$name+'@',$values[$name]).Replace('$'+'{'+$name+'}',$values[$name])
+    }
+    if($template -match '@[A-Z_]+@|\$\{[A-Z_]+\}'){throw 'Unknown miniupnpc configuration field'}
+    [IO.File]::WriteAllText((Join-Path $out 'miniupnpcstrings.h'),$template,[Text.Encoding]::ASCII)
+    $upnpObjects=@()
+    foreach($unit in (Get-ChildItem -LiteralPath (Join-Path $upnp 'src') -Filter '*.c' -File | Sort-Object Name)){
+        $name='upnp-'+$unit.BaseName
+        Compile $unit.FullName $name
+        $upnpObjects+=Join-Path $out ($name+'.obj')
+    }
     foreach($name in 'hook','buffer'){Compile "$src\third_party\minhook\src\$name.c" $name}
     Compile "$src\third_party\minhook\src\hde\hde64.c" 'hde64'
     Compile "$src\lib\action-follow\minhook_trampoline.c" 'trampoline'
@@ -110,6 +129,9 @@ try {
     $libs=@('bcrypt.lib','ws2_32.lib','user32.lib','iphlpapi.lib','comctl32.lib','gdi32.lib','advapi32.lib','kernel32.lib','mswsock.lib')
     $objs=@('standalone','r15_audio','r97_melee','r97_look','r97_commands','r97_roots','hook','buffer','trampoline','hde64','interaction_prompt','r21-coordinator','r21-coordinator-call') | ForEach-Object {Join-Path $out ($_+'.obj')}
     $objs+=$twObjects
+    Compile "$src\lib\join-run\internet_igd.cpp" 'internet-join-worker'
+    $objs+=Join-Path $out 'internet-join-worker.obj'
+    $objs+=$upnpObjects
     CheckGame
     & $link /nologo /DLL /INCREMENTAL:NO /OPT:REF /OPT:ICF "/OUT:$out\NoReturnStandalone.asi" @objs @libs
     if($LASTEXITCODE){throw 'Standalone link failed'}
@@ -154,6 +176,12 @@ try {
     if($LASTEXITCODE){throw 'Fixture link failed'}
     CheckGame
     & "$out\standalone-tests.exe"
+    if($LASTEXITCODE){throw 'Standalone fixture failed'}
+    Compile "$root\tools\internet_igd_test.cpp" 'internet-igd-test'
+    & $link /nologo /INCREMENTAL:NO "/OUT:$out\internet-igd-test.exe" "$out\internet-igd-test.obj" @upnpObjects @libs
+    if($LASTEXITCODE){throw 'Loopback IGD fixture link failed'}
+    & $Python -B "$root\tools\test_internet_igd.py" "$out\internet-igd-test.exe"
+    if($LASTEXITCODE){throw 'Loopback internet join IGD fixture failed'}
     if($LASTEXITCODE){throw 'Standalone fixtures failed'}
     CheckGame
     & "$out\standalone-tests.exe" player-dodge-motion

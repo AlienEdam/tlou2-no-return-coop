@@ -139,7 +139,7 @@ struct Prompt {
     address_editor::OfferedKeys keys;
     address_editor::CaretVisibility caretVisibility;
     std::uint64_t created{},openedAt{};
-    bool focused{},closing{};
+    bool focused{},closing{},copyCode{};
 };
 inline Prompt prompt;
 using Update=int(__fastcall*)(std::uintptr_t);
@@ -314,10 +314,27 @@ inline int __fastcall FieldUpdateHook(std::uintptr_t field) {
     if(!Keyboard(state,control,shift)){++shared.addressInputFailures;state={};}
     const auto edges=address_keyboard::Read(state,8);
     NativeField input{field};Clipboard clipboard{GameWindow()};
-    const bool chord=prompt.shortcuts.Dispatch(shared.frames.load(),edges,control,clipboard.window&&native::FocusedWidget()==field,input,clipboard);
+    // Copy dialogs share the native editor's selection machinery. Only selection and copy are editable here.
+    auto allowed=edges;
+    if(prompt.copyCode){
+        allowed={};
+        for(const unsigned key:{static_cast<unsigned>('a'),static_cast<unsigned>('c')})
+            if(address_keyboard::Has(edges,key))address_keyboard::Set(allowed,key);
+    }
+    const bool chord=prompt.shortcuts.Dispatch(shared.frames.load(),allowed,control,clipboard.window&&native::FocusedWidget()==field,input,clipboard);
     const bool edit=address_keyboard::EditingKey(edges,control,shift);
     if(click&&!edit&&!IndependentButton())return 1;
     address_keyboard::Filter(state,control&&!chord,shift);
+    if(prompt.copyCode){
+        for(const auto offset:{8u,0x28u}){
+            auto keys=address_keyboard::Read(state,offset);
+            address_keyboard::Keys keep{};
+            for(unsigned key=0;key<256;++key)
+                if(address_keyboard::Has(keys,key)&&((key=='a'&&control)||(key>=0xaf&&key<=0xb2)))
+                    address_keyboard::Set(keep,key);
+            address_keyboard::Write(state,offset,keep);
+        }
+    }
     prompt.keys.Once(shared.frames.load(),state);
     ++shared.addressInputFrames;
     // The real native editor still owns caret, selection, backspace and text.

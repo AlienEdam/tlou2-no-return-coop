@@ -1,4 +1,4 @@
-No Return Standalone r269
+No Return Standalone r270
 
 Two-PC online co-op for No Return in The Last of Us Part II Remastered, PC version 1.6.10721.105.
 

@@ -1,0 +1,131 @@
+"""Exercise the production gateway client through SSDP and IGD SOAP, entirely on IPv4 loopback."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import socket
+import subprocess
+import sys
+import threading
+import xml.etree.ElementTree as ET
+
+SERVICE = "urn:schemas-upnp-org:service:WANIPConnection:1"
+ENVELOPE = "http://schemas.xmlsoap.org/soap/envelope/"
+
+
+def tag(name):
+    return name.rsplit("}", 1)[-1]
+
+
+def envelope(body):
+    return ('<?xml version="1.0"?><s:Envelope xmlns:s="' + ENVELOPE +
+            '"><s:Body>' + body + '</s:Body></s:Envelope>').encode()
+
+
+def run(exe):
+    entries, calls, errors = {}, [], []
+    base = 28771
+    occupied = base + 2
+
+    class IGD(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def respond(self, status, data):
+            self.send_response(status)
+            self.send_header("Content-Type", 'text/xml; charset="utf-8"')
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            if self.path != "/igd.xml":
+                self.send_error(404)
+                return
+            calls.append("description")
+            device = "urn:schemas-upnp-org:device:"
+            description = f"""<root xmlns="urn:schemas-upnp-org:device-1-0"><specVersion><major>1</major><minor>0</minor></specVersion>
+<device><deviceType>{device}InternetGatewayDevice:1</deviceType><deviceList><device><deviceType>{device}WANDevice:1</deviceType>
+<deviceList><device><deviceType>{device}WANConnectionDevice:1</deviceType><serviceList><service><serviceType>{SERVICE}</serviceType>
+<serviceId>urn:upnp-org:serviceId:WANIPConn1</serviceId><controlURL>/control</controlURL><eventSubURL>/events</eventSubURL>
+<SCPDURL>/wan.xml</SCPDURL></service></serviceList></device></deviceList></device></deviceList></device></root>"""
+            self.respond(200, description.encode())
+
+        def fault(self, code):
+            self.respond(500, envelope('<s:Fault><faultcode>s:Client</faultcode><faultstring>UPnPError</faultstring>'
+                '<detail><UPnPError xmlns="urn:schemas-upnp-org:control-1-0"><errorCode>' + str(code) +
+                '</errorCode><errorDescription>Fixture</errorDescription></UPnPError></detail></s:Fault>'))
+
+        def do_POST(self):
+            try:
+                assert self.path == "/control" and self.client_address[0] == "127.0.0.1"
+                size = int(self.headers["Content-Length"])
+                assert 0 < size <= 8192
+                action = list(ET.fromstring(self.rfile.read(size)).find(f"{{{ENVELOPE}}}Body"))[0]
+                name = tag(action.tag)
+                assert self.headers["SOAPAction"].strip('"') == SERVICE + "#" + name
+                args = {tag(e.tag): e.text or "" for e in action}
+                calls.append(name)
+                values = {}
+                if name == "GetExternalIPAddress":
+                    values = {"NewExternalIPAddress": "203.0.113.101"}
+                else:
+                    port = int(args["NewExternalPort"])
+                    assert args["NewProtocol"] == "UDP" and not args["NewRemoteHost"]
+                    if name == "GetSpecificPortMappingEntry":
+                        if port not in entries:
+                            self.fault(714)
+                            return
+                        values = entries[port]
+                    elif name == "AddPortMapping":
+                        assert args["NewInternalClient"] == "127.0.0.1"
+                        assert args["NewEnabled"] == "1" and args["NewLeaseDuration"] == "3600"
+                        if port == occupied:
+                            self.fault(718)
+                            return
+                        expected = {base + 1: base + 1, base + 3: base + 1, base + 4: base + 2}
+                        # The attempt at the next base may also meet the existing reservation on its first port.
+                        assert int(args["NewInternalPort"]) == expected[port]
+                        entries[port] = {key: args[key] for key in ("NewInternalPort", "NewInternalClient",
+                                                                    "NewEnabled", "NewPortMappingDescription", "NewLeaseDuration")}
+                    elif name == "DeletePortMapping":
+                        assert port in entries and port != occupied
+                        del entries[port]
+                    else:
+                        raise AssertionError(name)
+                xml = "".join(f"<{k}>{v}</{k}>" for k, v in values.items())
+                self.respond(200, envelope(f'<u:{name}Response xmlns:u="{SERVICE}">{xml}</u:{name}Response>'))
+            except Exception as exc:
+                errors.append(repr(exc))
+                self.fault(501)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), IGD) as http, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as ssdp:
+        ssdp.bind(("127.0.0.1", 0))
+        ssdp.settimeout(10)
+        url = f"http://127.0.0.1:{http.server_port}/igd.xml"
+
+        def discover():
+            try:
+                data, peer = ssdp.recvfrom(2048)
+                assert peer[0] == "127.0.0.1" and data.startswith(b"M-SEARCH * HTTP/1.1\r\n")
+                assert b"urn:schemas-upnp-org:device:InternetGatewayDevice:1" in data
+                calls.append("SSDP")
+                ssdp.sendto(f"HTTP/1.1 200 OK\r\nLOCATION: {url}\r\n\r\n".encode(), peer)
+            except Exception as exc:
+                errors.append(repr(exc))
+
+        server = threading.Thread(target=http.serve_forever, daemon=True)
+        discovery = threading.Thread(target=discover, daemon=True)
+        server.start()
+        discovery.start()
+        try:
+            subprocess.run([exe, "internet-igd-loopback", str(ssdp.getsockname()[1])], check=True, timeout=20)
+        finally:
+            http.shutdown()
+            server.join(3)
+            discovery.join(11)
+    assert not errors, errors
+    assert not entries and calls[:3] == ["SSDP", "description", "GetExternalIPAddress"]
+    assert calls.count("AddPortMapping") == 5 and calls.count("DeletePortMapping") == 3, calls
+    print("PASS r270 loopback SSDP discovery, IGD SOAP mapping conflict, external address and owned deletion")
+
+
+if __name__ == "__main__":
+    run(sys.argv[1])

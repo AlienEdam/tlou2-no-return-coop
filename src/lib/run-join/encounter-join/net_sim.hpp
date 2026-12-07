@@ -48,6 +48,7 @@ public:
         const auto now=nowUs?nowUs:NowUs();
         for(int k=0;k<512;++k){
             sockaddr_in f{};const int n=read(f,buffer);if(n<0)break;
+            if(n==0||static_cast<std::size_t>(n)>buffer.size()||static_cast<std::size_t>(n)>MaxBytes)continue;
             const unsigned loss=lossPct.load(std::memory_order_relaxed);
             if(loss&&Next()%100u<loss){++dropped;continue;}
             if(items_.size()>=Capacity){++overflow;continue;}

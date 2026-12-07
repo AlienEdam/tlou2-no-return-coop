@@ -26,7 +26,7 @@ std::shared_ptr<const HostRules> HostOffer(const LiveRun& run) {
         report.regionBytes,report.choiceBytes,report.choiceCount,*rules))return {};
     return rules;
 }
-void NetworkLoop(Udp& udp) {
+void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
     melee_trace::workerThread=GetCurrentThreadId();
     freeze::Thread(freeze::Role::Network);
     NetCounters counters;
@@ -44,6 +44,26 @@ void NetworkLoop(Udp& udp) {
     Role role=Role::Host;
     bool traceWasPresent=false,lastTraceHost=false;
     std::jthread diagnosticWorker;
+    std::atomic<bool> hostBoard{},canHost{true};
+    // Give SOAP its own network worker. The menu, ordinary UDP pump and paired animation never wait on the router.
+    std::jthread gatewayWorker;
+    try {
+        gatewayWorker=std::jthread([&](std::stop_token stop){nj::internet::Serve(stop,basePort,internetEnabled,hostBoard,canHost);});
+    } catch(const std::system_error&) {
+        auto result=std::make_shared<nj::internet::Snapshot>();result->state=nj::internet::State::Unavailable;
+        nj::internet::published.store(std::move(result));
+    }
+    struct WindowThread {
+        HANDLE handle{};
+        ~WindowThread(){if(handle)CloseHandle(handle);}
+        bool Ended(){
+            if(!handle&&nj::internet::menuOpen.load()){
+                DWORD owner{};const auto thread=GetWindowThreadProcessId(GetForegroundWindow(),&owner);
+                if(thread&&owner==GetCurrentProcessId())handle=OpenThread(SYNCHRONIZE,FALSE,thread);
+            }
+            return handle&&WaitForSingleObject(handle,0)==WAIT_OBJECT_0;
+        }
+    } windowThread;
     try {
         diagnosticWorker=std::jthread([folder=statusPath.parent_path()](std::stop_token stop){
             try {host_hang::watchdog.Run(stop,folder,nj::native::PauseState);}
@@ -53,12 +73,15 @@ void NetworkLoop(Udp& udp) {
         host_hang::watchdog.WorkerError(static_cast<DWORD>(error.code().value()));
     }
     for(;;) {
+        if(windowThread.Ended())break;
         melee_trace::DrainProtected();
         const auto now=GetTickCount64();
         host_hang::journal.networkBeat.store(now,std::memory_order_relaxed);
         nj::network.Before(now);
         join_flow::PairingView view;
         const auto nextRole=nj::network.Client()?Role::Join:Role::Host;
+        canHost=nextRole==Role::Host;
+        hostBoard=canHost.load()&&nj::network.HostingBoardOpen();
         const bool readPairing=join_flow::ReadPairing(&NoReturnJoinPairing,view);
         if(!readPairing||!view.paired)r21_combat_coordinator::admission.Clear();
         if(readPairing&&(!session||view.epoch!=epoch||role!=nextRole)) {
@@ -78,6 +101,8 @@ void NetworkLoop(Udp& udp) {
         const bool shotHost=role==Role::Host;
         player_shots::channel.SetContext(shotPair?nj::network.PlayerShotContext(shotHost?session->Boot():session->PeerBoot(),
             shotHost?session->PeerBoot():session->Boot(),shotHost,now):player_shots::Context{},now);
+        const bool admitted=readPairing&&view.paired&&signer.has_value()&&session;
+        udp.Ingress(admitted?&peer:nullptr);
         if(!session){Sleep(20);continue;}
         const auto run=ReadRun();
         auto inspect=[&]{return reader->Inspect(run);};
@@ -90,7 +115,7 @@ void NetworkLoop(Udp& udp) {
             }
             if(session->RulesId()!=offerId)session->OfferRules(offerId);
         }
-        if(signer) {
+        if(admitted) {
             const auto posted=hooks.posted.count.load();
             if(role==Role::Host&&posted!=seenStart) {
                 std::lock_guard lock(postedMutex);
@@ -158,7 +183,7 @@ void NetworkLoop(Udp& udp) {
                    <<",\"widthTwo\":"<<rows.widthTwo<<",\"width64\":"<<rows.width64<<"}";
             };
             frameCost.Observe(now,nj::shared.frames.load(),present&&nj::shared.actorAllowed.load());
-            out<<"{\"build\":\"standalone-r269\",\"state\":\"running\",\"nativeGameplayValidated\":false,\"join\":"<<nj::network.Status()
+            out<<"{\"build\":\"standalone-r270\",\"state\":\"running\",\"nativeGameplayValidated\":false,\"join\":"<<nj::network.Status()
                <<",\"role\":\""<<(role==Role::Host?"host":"guest")<<"\",\"runLive\":"<<(run.live?"true":"false")
                <<",\"encounterSequence\":"<<session->CurrentSeq()<<",\"startsSeen\":"<<hooks.posted.count
                <<",\"startsSentToGame\":"<<hooks.latch.Sends()<<",\"boardImport\":"<<boardImport<<",\"boardReason\":"<<boardReason
@@ -290,11 +315,12 @@ void NetworkLoop(Udp& udp) {
             if(tw_trace::tape.TakeJson(trace,now,traceWasPresent&&!tracePresent)){
                 const std::string header=lastTraceHost?"host":"guest";
                 if(!SaveFile(statusPath.parent_path()/L"NoReturnStandalone.movement.json",
-                         "{\"build\":\"standalone-r269\",\"role\":\""+header+"\",\"playerMovementTrace\":"+trace+"}"))tw_trace::tape.RetrySave();
+                         "{\"build\":\"standalone-r270\",\"role\":\""+header+"\",\"playerMovementTrace\":"+trace+"}"))tw_trace::tape.RetrySave();
             }
         }
         traceWasPresent=tracePresent;
-        const bool enemyActive=signer&&peer.Ready()&&enemy_animation::nativeCommands&&enemies::worldActive.load(std::memory_order_relaxed);
+        const bool enemyActive=admitted&&peer.Ready()&&enemy_animation::nativeCommands&&enemies::worldActive.load(std::memory_order_relaxed);
+        udp.Ingress(admitted?&peer:nullptr);
         // Use r97's per-frame publish/FD_READ wait. Keep board and encounter work on the normal pass.
         const HANDLE published=enemyActive?r97_roots::FrameEvent():nullptr,readable=enemyActive?udp.ReadEvent():nullptr;
         const HANDLE playerFrame=tw_state::Published(),playerSocket=nj::network.MovementReadEvent();
@@ -317,7 +343,13 @@ void NetworkLoop(Udp& udp) {
             if(signal==playerFrame||signal==playerSocket){
                 nj::network.Before(at);
             }else if(signal==readable){
-                udp.DrainFast([&](auto bytes,const sockaddr_in& from){return enemies::Receive(bytes,from,peer,at);});
+                join_flow::PairingView latest;
+                if(!join_flow::ReadPairing(&NoReturnJoinPairing,latest)||!latest.paired||latest.epoch!=epoch){
+                    udp.Ingress(nullptr);break;
+                }
+                udp.DrainFast([&](auto bytes,const sockaddr_in& from){
+                    return !peer.Same(from)||enemies::Receive(bytes,from,peer,at);
+                });
             }else{
                 if(signal==published&&timer){
                     LARGE_INTEGER due{};due.QuadPart=-20000; // original r97 batches one frame for 2 ms

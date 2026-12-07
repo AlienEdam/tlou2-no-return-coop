@@ -1,4 +1,5 @@
 #pragma once
+#include "../../join-run/source_rate.hpp"
 // The channel between the two PCs: signed datagrams on the port after the bridge's.
 // The pairing key stays in memory here. Only a key derived from it signs anything, so
 // this channel's messages can never be mistaken for the bridge's, and neither the key
@@ -187,7 +188,16 @@ public:
 private:
     WSAEVENT readable_{WSA_INVALID_EVENT};
     std::deque<Kept> kept_;
+    native_join::ingress::SourceRate rates_;
+    sockaddr_in admitted_{};
+    bool gated_{};
 public:
+    void Ingress(const Address* peer) {
+        gated_=true;
+        const auto next=peer?peer->value:sockaddr_in{};
+        if(next.sin_addr.s_addr!=admitted_.sin_addr.s_addr||next.sin_port!=admitted_.sin_port)kept_.clear();
+        admitted_=next;
+    }
     explicit Udp(const Address& bindTo) {
         socket_=socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);
         if(socket_==INVALID_SOCKET)throw std::runtime_error("socket");
@@ -222,7 +232,7 @@ public:
     int Receive(sockaddr_in& from,std::span<std::uint8_t> buffer) {
         if(!kept_.empty()){ // r66: datagrams the idle wait read first, in arrival order
             const auto& k=kept_.front();from=k.from;int size=k.size;
-            if(size>static_cast<int>(buffer.size()))size=static_cast<int>(WireBytes)+1;
+            if(size>static_cast<int>(buffer.size()))size=0;
             else std::copy_n(k.bytes.data(),size,buffer.data());
             kept_.pop_front();return size;
         }
@@ -246,6 +256,7 @@ public:
         for(unsigned read=0;read<256&&kept_.size()<KeptMax;++read) {
             Kept k{};const int size=ReceiveNow(k.from,k.bytes);
             if(size<0)break;
+            if(size<4||size>static_cast<int>(k.bytes.size()))continue;
             k.size=size;
             if(size>=4&&size<=static_cast<int>(KeptBytes)&&onFast(std::span<const std::uint8_t>(k.bytes.data(),static_cast<std::size_t>(size)),k.from)){++handled;continue;}
             kept_.push_back(k);
@@ -262,9 +273,15 @@ public:
         const auto n=recvfrom(socket_,reinterpret_cast<char*>(buffer.data()),static_cast<int>(buffer.size()),0,reinterpret_cast<sockaddr*>(&from),&size);
         if(n==SOCKET_ERROR) {
             const auto error=WSAGetLastError();
-            if(error==WSAEMSGSIZE)return static_cast<int>(WireBytes)+1;
-            if(error==WSAECONNRESET)return static_cast<int>(WireBytes)+1;
+            if(error==WSAEMSGSIZE||error==WSAECONNRESET)return 0;
             return -1;
+        }
+        if(gated_){
+            const bool sameIp=admitted_.sin_family==AF_INET&&from.sin_addr.s_addr==admitted_.sin_addr.s_addr;
+            const bool pinned=sameIp&&admitted_.sin_port&&from.sin_port==admitted_.sin_port;
+            if(n<4||size!=sizeof(from)||from.sin_family!=AF_INET||!from.sin_port||
+               !rates_.Allow(ntohl(from.sin_addr.s_addr),GetTickCount64(),pinned)||!sameIp||
+               (admitted_.sin_port?!pinned:n!=static_cast<int>(WireBytes)))return 0;
         }
         return n;
     }
@@ -286,7 +303,7 @@ template<class Fresh,class Transmit,class OnRules=IgnoreRules,class OnExtra=Igno
         const int size=udp.Receive(from,buffer);
         if(size<0)break;
         const auto bytes=static_cast<std::size_t>(size);
-        if(bytes>buffer.size()){net.badSize.fetch_add(1);continue;}
+        if(bytes<4||bytes>buffer.size()){net.badSize.fetch_add(1);continue;}
         const std::span<const std::uint8_t> wire(buffer.data(),bytes);
         if(!peer.Accept(from,wire,signer,session)){net.wrongPeer.fetch_add(1);continue;}
         if(onExtra(wire,from))continue;

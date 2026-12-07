@@ -1,5 +1,7 @@
 #pragma once
 #include "shared.hpp"
+#include "source_rate.hpp"
+#include "internet_join.hpp"
 #include "board_transfer.hpp"
 #include "../../player_playback.hpp"
 #include "../../tw_player_state.hpp"
@@ -15,6 +17,7 @@ namespace player_anim=standalone::animation;
 class Network {
     join_flow::WindowConfig config_;
     join_flow::HandshakeUdp udp_;
+    ingress::SourceRate ingress_;
     std::unique_ptr<join_flow::HostSession> host_;
     std::unique_ptr<join_flow::ClientSession> client_;
     Control control_;
@@ -192,6 +195,11 @@ public:
     }
     HANDLE MovementReadEvent() const{return udp_.ReadEvent();}
     bool Client() {std::lock_guard guard(shared.mutex);return shared.flow.Client();}
+    bool HostingBoardOpen() {
+        std::lock_guard guard(shared.mutex);
+        return (shared.local.scene==Scene::Menu && internet::menuOpen.load()) ||
+               (shared.local.scene==Scene::Hub && shared.local.canJoin);
+    }
     auto PendingBoard() const {return pendingBoard_.load();}
     void Before(std::uint64_t now) {
         std::unique_lock guard(shared.mutex);
@@ -234,10 +242,8 @@ public:
         udp_.AcknowledgeRead();
         std::vector<std::uint8_t> bytes;join_flow::Endpoint from;
         for(unsigned count=0;count<128&&udp_.Receive(from,bytes,(std::max)(BoardHeader+BoardChunk+BoardTag,standalone::tw_state::MaxDatagram));++count) {
-            if(standalone::melee_trace::memory.load()&&bytes.size()>=16&&!std::memcmp(bytes.data(),"NR14",4)&&
-               (!from.Unicast()||((!control_.Active()||from!=peer_)&&(!retired_||from!=retired_->peer))))
-                standalone::melee_trace::Control(standalone::melee_trace::ControlReject,15,Get(bytes.data()+8,8),control_.SeenAt(),bytes.size());
-            if(!from.Unicast())continue;
+            const bool currentPeer=control_.Active()&&from==peer_;
+            if(!from.Unicast()||!ingress_.Allow(from.ip,now,currentPeer)||bytes.size()<4)continue;
             // An earlier proof or leave in this receive batch may have changed the host's status.
             const bool available=canHost();
             Availability availability;
@@ -269,7 +275,9 @@ public:
                 if(packet.kind==ControlKind::Leave){udp_.Send(from,control_.Encode(ControlKind::LeaveAck,shared.local));shared.Apply(shared.flow.RemoteLeave());}
                 continue;
             }
-            if(shared.resetPending)continue;
+            // Pre-pair traffic is limited to the fixed-size availability exchange and NRJP handshake.
+            // In particular, foreign control payload bytes never enter diagnostics or gameplay dispatch.
+            if(shared.resetPending||!join_flow::Decode(bytes))continue;
             if(client_&&shared.flow.State()==Stage::Connecting&&clientTicket_==shared.flow.Attempt()&&from==target_.ControlEndpoint()) {
                 if(auto reply=client_->OnDatagram(now,from,bytes))udp_.Send(from,*reply);
                 join_flow::Bytes32 key{};
@@ -386,7 +394,7 @@ public:
                 <<",\"meleeWanted\":"<<d.partnerBanks.meleeWanted<<",\"meleeReady\":"<<d.partnerBanks.meleeReady
                 <<",\"meleeUnknown\":"<<d.partnerBanks.meleeUnknown<<"}";
         };
-        out<<"{\"kind\":\"standalone-no-return-r17\",\"stage\":\""<<StageName(shared.flow.State())<<"\",\"attempt\":"<<shared.flow.Attempt()
+        out<<"{\"kind\":\"standalone-no-return-r17\",\"internetJoin\":"<<internet::Current().Status()<<",\"stage\":\""<<StageName(shared.flow.State())<<"\",\"attempt\":"<<shared.flow.Attempt()
             <<",\"boardPagesSent\":"<<boardPagesSent_<<",\"boardPagesReceived\":"<<boardPagesReceived_
             <<",\"boardPageRefused\":"<<boardPageRefused_<<",\"hostBoardReady\":"<<(pendingBoard_.load()?"true":"false")
             <<",\"localHub\":\""<<hubName(shared.local.hub)<<"\",\"peerHub\":\""<<hubName(shared.other.hub)<<"\""
