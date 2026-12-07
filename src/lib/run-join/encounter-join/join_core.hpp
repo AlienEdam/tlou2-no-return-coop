@@ -386,7 +386,7 @@ class Session {
     Role role_;
     std::uint64_t boot_;
     std::uint64_t peerBoot_{},peerSeen_{};
-    bool peerActive_{},sameRole_{};
+    bool peerActive_{},sameRole_{},peerEncounterScaling_{};
     BoardState peerBoard_{};
     Progress peerProgress_{},sentProgress_{};
     std::uint64_t rulesId_{},peerRulesId_{},sentRulesId_{},lastRulesSend_{};
@@ -419,6 +419,7 @@ public:
     bool PeerActive() const {return peerActive_;}
     bool SameRole() const {return sameRole_;}
     bool PeerPresent(std::uint64_t now) const {return peerBoot_ && now-peerSeen_<PeerLostMs;}
+    bool SupportsEncounterScaling()const{return peerEncounterScaling_;}
     const BoardState& PeerBoard() const {return peerBoard_;}
     const Progress& PeerProgress() const {return peerProgress_;}
     std::uint64_t RulesId() const {return rulesId_;}
@@ -472,6 +473,8 @@ public:
             helloSent_=true;helloAt_=now;sentProgress_=progress;sentRulesId_=rulesId_;
             Message hello;
             hello.type=Type::Hello;hello.role=role_;hello.sender=boot_;hello.receiver=peerBoot_;hello.active=active;
+            // Legacy peers ignore the reroute bit on Hello. Start keeps its original semantics.
+            hello.reroute=true;
             if(board.known)hello.board=board.digest;
             hello.index=board.known?board.encounters:0;
             hello.seq=progress.seq;hello.loaded=progress.loaded;hello.spawn=progress.spawn;hello.rulesId=rulesId_;
@@ -499,7 +502,7 @@ public:
         sameRole_=false;
         switch(m.type) {
         case Type::Hello:
-            peerBoot_=m.sender;peerSeen_=now;peerActive_=m.active;
+            peerBoot_=m.sender;peerSeen_=now;peerActive_=m.active;peerEncounterScaling_=m.reroute;
             peerBoard_={};
             peerBoard_.encounters=m.index;peerBoard_.digest=m.board;peerBoard_.known=m.index!=0;
             peerProgress_={m.seq,m.loaded,m.spawn};

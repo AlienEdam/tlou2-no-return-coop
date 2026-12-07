@@ -297,6 +297,10 @@ try {
         & "$out\standalone-retail-map.exe" $RetailExecutable "$out\ordinary-map.json" --ordinary
         if($LASTEXITCODE){throw "Ordinary profile image check failed at stage $LASTEXITCODE"}
     }
+    if($env:NR_ENCOUNTER_MODULES){
+        & "$out\standalone-tests.exe" encounter-scaling-scripts $env:NR_ENCOUNTER_MODULES "$out\encounter-scripts"
+        if($LASTEXITCODE){throw 'Encounter scaling retail scripts failed'}
+    }
     & $Python -B "$root\tools\loopback.py" "$out\standalone-tests.exe" "$out\offline-tests.json" $RetailExecutable
     if($LASTEXITCODE){throw 'Two-process loopback failed'}
 } finally {

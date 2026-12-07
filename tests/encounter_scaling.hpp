@@ -1,0 +1,224 @@
+#pragma once
+#include "../src/encounter_scaling_channel.hpp"
+#include "../src/assault_director_script.hpp"
+
+namespace encounter_scaling_tests {
+namespace es=standalone::encounter_scaling;
+namespace ws=standalone::wave_spawns;
+namespace ad=standalone::assault_director;
+namespace sc=ad::script;
+namespace ej=encounter_join;
+using Id=std::uint64_t;
+inline es::Settings Parse(std::string text){std::istringstream in(text);return es::Parse(in);}
+inline void Units(){
+    const auto chosen=Parse("\xef\xbb\xbf[encounters]\r\ncaptureenemies=8 ; guards\r\nAssaultEnemiesPerWave=3\n"
+        "HuntedSpawnRate=1.5 # reinforcements\nBossHealth=1\n[Else]\nHuntedActiveEnemyCap=8\n");
+    Check(chosen==es::Settings{8,3,2,1,1.5f}&&Parse("")==es::Defaults,"decimal, BOM, section, defaults");
+    for(const char* s:{"", "-1","9","1.5","2x","999999999999999999999"})
+        Check(Parse(std::string("[Encounters]\nCaptureEnemies=7\nCaptureEnemies=")+s).capture==2,"independent integer fallback");
+    for(const char* s:{"0",".249","8.001","nan","inf","-1","1.5x","1e2","1,5"})
+        Check(Parse(std::string("[Encounters]\nHuntedSpawnRate=")+s+"\nBossHealth=8")==es::Settings{2,2,2,8,2},"invalid decimal fallback");
+    Check(Parse("[Encounters]\nHuntedSpawnRate=.25").rate==.25f&&Parse("[Encounters]\nHuntedSpawnRate=8.00").rate==8,"rate endpoints");
+    Check(es::Size(3,2,0).total==6&&!es::Size(3,2,0).capped&&es::Size(30,8,5).total==123&&
+          es::Size(30,8,5).capped&&es::Size(2,2,128).total==0,"remaining encounter slots");
+    Check(es::SameDoor({0,0,0},{4,1.5f,0})&&!es::SameDoor({0,0,0},{4,0,.1f})&&
+          !es::SameDoor({0,0,0},{0,1.51f,0})&&!es::SameDoor({NAN,0,0},{}),"authored doorway bounds");
+    for(float speed:{.25f,1.5f,8.f}){
+        es::HuntedClock clock;unsigned ticks{};
+        for(unsigned i=0;i<=64*8;++i)ticks+=clock.Tick(i/64.f,speed,90-int(i/64),true);
+        Check(ticks==unsigned(speed*8),"fractional reinforcement ticks on the stock clock");
+        Check(!clock.Tick(9,speed,81,false)&&!clock.Tick(29,speed,61,true)&&
+            clock.Tick(39,speed,51,true)&&!clock.Tick(39,speed,51,true),"full room and stalled frame do not bank a burst");
+        Check(!clock.Tick(40,1,50,true)&&!clock.Tick(41,speed,49,true),"disconnect starts a fresh interval");
+    }
+    es::Fight boss;
+    Check(boss.Factor(false,4)==1&&boss.Factor(true,4)==4&&boss.Factor(true,1)==4,"boss latch through disconnect");
+    Check(boss.Secondary(0,100,51)&&!boss.Secondary(0,400,190)&&boss.Secondary(1,80,36)&&
+          !boss.Secondary(1,320,0),"split phases scale once and reject dead actors");
+    boss={};Check(boss.Factor(true,1)==1&&boss.Factor(true,8)==1,"solo boss stays stock through a later join");
+    std::puts("PASS r275 encounter INI, capacity, doorway, fractional Hunted clock and boss phases");
+
+    ej::Digest key{};key[0]=13;ej::Signer signer(key);key[0]=14;ej::Signer wrong(key);
+    es::Channel host,guest;es::Pair h{11,12,15,true},g{11,12,15,false};
+    host.Link(h,chosen);guest.Link(g,es::Defaults);
+    std::vector<std::uint8_t> wire;
+    auto send=[&](auto bytes){wire.assign(bytes.begin(),bytes.end());};
+    host.SendDue(signer,100,send);auto offer=wire;offer.back()^=1;
+    guest.Receive(signer,offer,101);guest.Receive(wrong,wire,102);
+    Check(guest.Current(103)==es::Settings{}&&!guest.Expiry(103),"bad MAC and foreign pair");
+    guest.Receive(signer,wire,104);guest.SendDue(signer,105,send);
+    auto echo=wire;host.Receive(signer,echo,106);
+    Check(host.Current(106)==chosen&&guest.Current(106)==es::Settings{},"echo before host commitment");
+    host.SendDue(signer,310,send);guest.Receive(signer,wire,311);
+    Check(guest.Current(311)==chosen&&host.Current(311)==chosen,"confirmed host settings replace guest INI");
+    guest.Receive(signer,wire,2110);Check(!guest.Expiry(2111),"replay cannot extend the lease");
+    g.rules++;guest.Link(g,es::Defaults);guest.Receive(signer,wire,2112);
+    Check(!guest.Expiry(2113),"different run refuses a signed stale commit");
+    ej::Session session(ej::Role::Host,11);
+    ej::Message hello;hello.role=ej::Role::Join;hello.sender=12;
+    session.Receive(hello,500,nullptr,[]{return ej::BoardState{};},[](auto){});
+    Check(!session.SupportsEncounterScaling(),"legacy hello keeps the extension off");
+    host.Link({},chosen);wire.clear();host.SendDue(signer,502,send);
+    Check(wire.empty()&&host.Current(502)==es::Settings{},"old peer, solo and disconnected use stock");
+    std::puts("PASS r275 signed encounter settings, replay expiry and legacy peer fallback");
+}
+inline Id ReadWord(const std::vector<std::uint8_t>& data,unsigned pos,unsigned bytes){
+    Check(pos<=data.size()&&bytes<=data.size()-pos,"DC fixture read");
+    Id value{};std::memcpy(&value,data.data()+pos,bytes);return value;
+}
+inline void Scripts(const std::filesystem::path& dir,const std::filesystem::path& output){
+    std::filesystem::create_directories(output);
+    std::vector<std::vector<std::uint8_t>> mapped;
+    std::vector<Id> visited;unsigned checked{};
+    for(auto& rule:sc::scaling_vm::routes){
+        auto manager=es::Sid(rule.manager);
+        if(std::find(visited.begin(),visited.end(),manager)!=visited.end())continue;
+        visited.push_back(manager);
+        std::ifstream file(dir/(std::string(rule.manager)+".bin"),std::ios::binary);
+        auto& data=mapped.emplace_back(std::istreambuf_iterator<char>(file),std::istreambuf_iterator<char>{});
+        const auto bytes=unsigned(ReadWord(data,8,4)),bitmap=unsigned(ReadWord(data,bytes,4));
+        const auto count=unsigned(ReadWord(data,20,4)),root=unsigned(ReadWord(data,24,8));
+        unsigned schema{};
+        for(unsigned i=0;i<count;++i)if(ReadWord(data,root+24*i,8)==manager&&ReadWord(data,root+24*i+8,8)==es::Sid("state-script"))
+            schema=unsigned(ReadWord(data,root+24*i+16,8));
+        Check(schema&&schema<bytes,"stock state script header");
+        auto base=reinterpret_cast<Id>(data.data());
+        for(unsigned off=0;off+8<=bytes;off+=8)if(off/64<bitmap&&(data[bytes+4+off/64]&(1u<<(off/8%8)))){
+            auto ptr=ReadWord(data,off,8);Check(ptr<bytes,"stock relocation");ptr+=base;
+            std::memcpy(data.data()+off,&ptr,8);
+        }
+        Check(sc::scaling_vm::EnsureRules(base+schema,manager)&&sc::scaling_vm::EnsureRules(base+schema,manager),"install pinned manager actions twice");
+        for(auto& r:sc::scaling_vm::routes)if(es::Sid(r.manager)==manager){
+            sc::Slot slot{};Check(sc::scaling_vm::LocateRule(base+schema,r,slot),"locate installed action");
+            auto fn=reinterpret_cast<const sc::Lambda*>(slot.original);
+            Check(fn->count&&fn->code&&(fn->code<base||fn->code>=base+bytes),"action uses the compiled overlay");
+            auto stem=std::string(r.manager)+"-"+std::to_string(&r-sc::scaling_vm::routes)+".bin";
+            std::ofstream f(output/stem,std::ios::binary);
+            f.write(reinterpret_cast<const char*>(&fn->count),4);
+            f.write(reinterpret_cast<const char*>(fn->code),2*(fn->size-12));
+            Check(bool(f),"compiled script output");++checked;
+        }
+    }
+    Check(checked==std::size(sc::scaling_vm::routes),"all Hunted and boss routes tested");
+    std::puts("PASS r275 retail Hunted, boss and encounter reset actions bind on all pinned schemas");
+}
+constexpr ws::Scope Room{3101,3102,4,1};
+constexpr Id Map=653,Clicker=0x77ffa853a54d9ac7ULL,Runner=r40_wave_tests::Runner;
+constexpr std::array Rows{Clicker,Runner,Runner};
+inline void Endpoint(bool guest,unsigned port){
+    WSADATA data{};Check(!WSAStartup(MAKEWORD(2,2),&data),"scaling loopback socket startup");
+    ej::Udp udp(ej::MakeAddress(L"127.0.0.1",port+(guest?2:1)));
+    const auto peer=ej::MakeAddress(L"127.0.0.1",port+(guest?1:2));
+    ej::Digest key{};key.front()=37;ej::Signer signer(key);
+    es::Channel channel;channel.Link({Room.host,Room.guest,19,!guest},guest?es::Settings{}:es::Settings{3,2,3,4,1.5f});
+    auto ledger=std::make_unique<ws::Ledger>();auto director=std::make_unique<ad::Director>();
+    ej::EnemyBook book;book.Link(Room.run,true);book.EnterStandaloneEncounter();
+    ledger->Link(Room,!guest);director->Link(Room,!guest);director->Negotiate(Room);
+    auto send=[&](auto wire){return udp.Send(peer,wire);};
+    auto sign=[&](auto bytes){return signer.ExtensionMac(bytes);};
+    auto verified=[&](auto bytes,auto mac){const auto expected=sign(bytes);return std::equal(expected.begin(),expected.end(),mac.begin(),mac.end());};
+    const Id start=GetTickCount64();unsigned ack=0,born=0,deaths=0,guestStage=0,accepted=0;
+    bool prepared=false,ended=false;Id finished{};
+    std::array<Id,6> ids{},recipes{};std::array<unsigned,6> occurrences{};
+    while(GetTickCount64()-start<8500){
+        const Id now=GetTickCount64();channel.SendDue(signer,now,send);
+        std::array<std::uint8_t,2048> buffer{};sockaddr_in from{};
+        for(int n;(n=udp.Receive(from,buffer))>=0;){
+            if(!peer.Same(from))continue;
+            auto wire=std::span<const std::uint8_t>(buffer).first(n);
+            if(channel.Receive(signer,wire,now))continue;
+            if(ws::Marker(wire)&&wire.size()==ws::WireSize&&verified(wire.first(ws::PayloadSize),wire.last(32))){
+                ws::Message msg{};
+                Check(ws::Decode(wire.first(ws::PayloadSize),msg)&&ledger->Receive(msg,now),"receive signed birth or guest spawn claim");
+            }else if(ad::Marker(wire)&&guest){
+                Check(director->ReceivePacket(wire,Room,true,true,verified),"receive signed wave state");
+            }else if(!guest&&wire.size()==ej::WireBytes&&signer.Authentic(wire)){
+                ej::Message m{};if(ej::Decode(wire.first(ej::PayloadBytes),m)&&m.sender==Room.guest&&m.receiver==Room.host)
+                    ack=(std::max)(ack,m.seq);
+            }
+        }
+        const auto settings=channel.Current(now);
+        if(settings.assault==2&&!prepared){
+            prepared=true;
+            const auto n=es::Size(unsigned(Rows.size()),settings.assault,0);
+            Check(n.total==ids.size()&&!n.capped,"2x host settings govern both seats");
+            if(guest){
+                for(unsigned i=0;i<n.total;++i){ws::Point point{float(i%3),0,0};
+                    Check(ledger->RememberEarly(Room,Rows[i%3],{900+i,10000+i,1},now,&point,&point),"guest ordinary spawn claim");}
+            }else{
+                Check(director->Gate(Room,Map,ad::Site::First,1,0,now)==ad::Answer::Allow&&director->BeginScaled(Room)==1,"host scaled wave opens");
+                director->Hud(Room,Map,{standalone::assault_waves::Kind::Opening,3,3},now);
+            }
+        }
+        if(prepared){
+            ledger->Gameplay(Room,now);
+            if(!guest&&born<ids.size()){
+                ws::Point point{};auto recipe=Rows[born%3];
+                if(ledger->GuestPoint(Room,recipe,now,point)){
+                    const auto spawn=book.NaturalSpawn(recipe).key;const auto id=Id{300}+born;
+                    const auto marker=Id{700}+born;
+                    Check(book.RecordSpawn(spawn,marker,id,ej::WaveSpawnRecipe,false,now),"host normal roster allocation");
+                    unsigned slot{};ws::Birth birth{recipe,marker,id,0,spawn.occurrence,point,true};
+                    Check(ledger->Publish(Room,birth,&point,true,{},false,&slot)&&slot==born+1,"claim and host birth share a slot");
+                    ids[born]=id;recipes[born]=recipe;occurrences[born]=spawn.occurrence;
+                    director->Birth(Room,slot,id,now);++born;
+                    Check(!director->Current(Room)->sealed,"stock forecast cannot seal a scaled group early");
+                    if(born==ids.size())director->EndScaled(Room,1,now);
+                }
+            }
+            ws::Message m{};
+            while(ledger->NextMessage(Room,now,m)){
+                const auto payload=ws::Encode(m);std::array<std::uint8_t,ws::WireSize> packet{};
+                std::copy(payload.begin(),payload.end(),packet.begin());auto mac=sign(payload);
+                std::copy(mac.begin(),mac.end(),packet.begin()+payload.size());send(packet);
+            }
+            if(!guest){
+                const auto state=director->Current(Room);
+                if(ack>deaths&&deaths<ids.size()&&state&&state->sealed){
+                    const auto id=ids[deaths++];
+                    director->Hud(Room,Map,{standalone::assault_waves::Kind::Population,int(ids.size()-deaths),-1,id},now);
+                    director->Hud(Room,Map,{standalone::assault_waves::Kind::Population,int(ids.size()-deaths),-1,id},now);
+                    Check(director->Current(Room)->outstanding.Count()==ids.size()-deaths,"duplicate kill earns one death");
+                    if(deaths<ids.size())Check(director->Gate(Room,Map,ad::Site::Poll,1,born,now,0,true)==ad::Answer::Wait,"live member holds wave end");
+                }
+                if(!ended&&ack==7&&deaths==6){
+                    Check(director->Gate(Room,Map,ad::Site::Poll,1,born,now,0,true)==ad::Answer::Allow,"all six deaths release host wave");
+                    director->Gate(Room,Map,ad::Site::InRecovery,1,born,now);ended=true;
+                }
+                director->SendPacket(Room,now,sign,send);
+                if(ended&&ack==8)break;
+            }else{
+                while(auto choice=ledger->Peek(Room)){
+                    const auto& b=choice.birth;const unsigned i=b.slot-1;
+                    Check(i==born&&i<ids.size()&&b.spawner==Rows[i%3],"guest signed type and ordinal");
+                    const auto k=book.NaturalSpawn(b.spawner).key;
+                    Check(k.occurrence==b.occurrence&&book.RecordSpawn(k,b.location,900+i,ej::WaveSpawnRecipe,false,now),"guest ordinary roster identity");
+                    Check(ledger->Finish(Room,b,{900+i,10000+i,1},ws::Ledger::Use::Early,b.spawner),"adopt same guest claim");
+                    ids[i]=b.hostId;recipes[i]=b.spawner;occurrences[i]=b.occurrence;++born;
+                }
+                if(!accepted&&born==ids.size()&&director->Gate(Room,Map,ad::Site::First,1,born,now)==ad::Answer::Allow)accepted=1;
+                if(accepted){
+                    auto state=director->Current(Room);Check(state&&state->members.Count()==6,"guest has every signed member");
+                    const unsigned next=6-state->outstanding.Count();
+                    Check(next==deaths||next==deaths+1,"each death observed before the next one");
+                    for(unsigned i=1;i<=6;++i)Check(state->outstanding.Has(i)==(i>next),"same individual death slot");
+                    deaths=next;guestStage=1+deaths;
+                    if(!ended&&director->Gate(Room,Map,ad::Site::Poll,1,born,now)==ad::Answer::Allow){
+                        Check(deaths==6&&director->Gate(Room,Map,ad::Site::Died,1,born,now)==ad::Answer::Consumed,"one guest wave end");
+                        ended=true;finished=now;
+                    }
+                    if(ended)guestStage=8;
+                    ej::Message ackMessage;ackMessage.type=ej::Type::Reply;ackMessage.role=ej::Role::Join;
+                    ackMessage.sender=Room.guest;ackMessage.receiver=Room.host;ackMessage.seq=guestStage;send(signer.Sign(ackMessage));
+                    if(ended&&now-finished>=300)break;
+                }
+            }
+        }
+        Sleep(5);
+    }
+    Check(prepared&&born==6&&deaths==6&&ended&&(guest||ack==8),"both endpoints settled six separate births and deaths");
+    std::cout<<"{\"slots\":[";
+    for(unsigned i=0;i<born;++i)std::cout<<(i?",":"")<<'['<<ids[i]<<','<<recipes[i]<<','<<occurrences[i]<<']';
+    std::cout<<"],\"deaths\":"<<deaths<<",\"waveEnds\":1}\n";
+}
+}

@@ -24,7 +24,7 @@ def check(config, package, receipt):
         root = Path(folder)
         setup = root / "setup"
         for name in ("MANIFEST.json", "Install-Standalone.ps1", "NoReturnStandalone.asi",
-                     "NoReturnFreezeCapture-r206.exe", "loader/winmm.dll"):
+                     "NoReturnFreezeCapture-r206.exe", "loader/winmm.dll", "NoReturnCoopEncounters.ini"):
             z.extract(name, setup)
         manifest = json.loads(z.read("MANIFEST.json"))
         feature = manifest["testBuildStatus"]["feature"]
@@ -56,16 +56,27 @@ def check(config, package, receipt):
             loader_time = (work / "winmm.dll").stat().st_mtime_ns
             settings = work / "NoReturnStandalone.ini"
             settings.write_bytes(b"[NoReturnStandalone]\r\n")
+            encounters = work / "NoReturnCoopEncounters.ini"
+            expected_ini = z.read(encounters.name)
+            if digest(expected_ini) != manifest["encounterIniSha256"]:
+                raise ValueError("Encounter defaults do not match the package manifest")
+            ini_time = None
+            if profile.get("existingEncounterIni", True):
+                expected_ini = b"; existing player settings\r\n[Encounters]\r\nHuntedSpawnRate=1.5\r\n"
+                encounters.write_bytes(expected_ini)
+                ini_time = encounters.stat().st_mtime_ns
             subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                             str(setup / "Install-Standalone.ps1"), "-GameDirectory", str(work)], check=True)
             if (digest((work / "NoReturnStandalone.asi").read_bytes()) != verify["pluginSha256"]
                     or (work / "winmm.dll").read_bytes() != loader
                     or (work / "winmm.dll").stat().st_mtime_ns != loader_time
                     or (work / "NoReturnFreezeCapture-r206.exe").read_bytes() != helper
+                    or encounters.read_bytes() != expected_ini or (ini_time is not None and encounters.stat().st_mtime_ns != ini_time)
                     or settings.read_bytes() != b"[NoReturnStandalone]\r\n"):
                 raise ValueError("Disposable upgrade readback failed")
             rows.append(dict(profile=profile["name"], predecessor=digest(binary), loader=digest(loader),
-                             helper=digest(helper), loaderTimestampPreserved=True, settingsPreserved=True))
+                             helper=digest(helper), loaderTimestampPreserved=True, settingsPreserved=True,
+                             encounterIni="preserved" if ini_time is not None else "created", encounterIniSha256=digest(expected_ini)))
             if profile.get("smoke"):
                 harness = Path(cfg["harness"]).read_bytes()
                 if digest(harness) != cfg["harnessSha256"]:

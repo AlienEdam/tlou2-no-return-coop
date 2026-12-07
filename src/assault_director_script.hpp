@@ -1,5 +1,6 @@
 #pragma once
 #include "assault_director.hpp"
+#include "encounter_scaling.hpp"
 #include "lib/join-run/native_memory.hpp"
 #include <memory>
 
@@ -187,7 +188,9 @@ public:
         slots_=slots;schema_=schema;++activated;return true;
     }
 };
+#include "encounter_scaling_vm.inl"
 #include "wave_roster_script.inl"
+#include "encounter_scaling_scripts.inl"
 inline Overlay overlay;
 using Resolve=Id(__fastcall*)(Id);
 inline Resolve originalResolve{};
@@ -200,6 +203,10 @@ inline Id __fastcall ResolveManager(Id reference){
     }
     if(schema&&name==Sid("ss-wave-manager")){
         try{wave_test::ready.store(EnsureRoster(schema));}catch(...){wave_test::ready=false;}
+    }
+    if(schema&&name){
+        try{if(!scaling_vm::EnsureRules(schema,name))++encounter_scaling::overlayRefusals;}
+        catch(...){++encounter_scaling::overlayRefusals;}
     }
     SetLastError(saved);return schema;
 }

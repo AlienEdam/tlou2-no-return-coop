@@ -323,3 +323,7 @@ PASS r272 retail pin mismatches require stock disk bytes, a supported entry jump
 PASS r272 ordinary startup accepts the pre-existing stow hook and audits every registered pin once
 PASS r272 practice startup attributes the late stow hook and preserves all installed hooks
 PASS r272 entry jump decoding respects signed displacement and instruction boundaries
+PASS r275 encounter INI, capacity, doorway, fractional Hunted clock and boss phases
+PASS r275 signed encounter settings, replay expiry and legacy peer fallback
+PASS r275 two-process signed mixed Assault wave, six slots, six deaths and one wave end
+PASS r275 retail Hunted, boss and encounter reset actions bind on all pinned schemas

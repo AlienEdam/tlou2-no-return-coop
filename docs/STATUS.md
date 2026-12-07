@@ -1,6 +1,6 @@
 # Status
 
-Revision **r272**, 7 December 2026. The paired gameplay baseline is r268.
+Revision **r275**, 7 December 2026. The paired gameplay baseline is r268.
 
 ## Works in two-PC play
 
@@ -15,6 +15,7 @@ Revision **r272**, 7 December 2026. The paired gameplay baseline is r268.
 |---|---|---|
 | PC2 JOIN RUN with the young Ellie stow fix | PC2 refused the stow binding in r269. Startup accepts a verified call-only entry hook and records its owner. A one-time audit reports later changes. | On both PCs, check JOIN RUN and young Ellie's stow and backpack with both plugins loaded. Compare the two startup status arrays after 15 seconds. |
 | Internet join | The host can request a leased router mapping and copy a join code. | Complete a run from separate internet connections, then confirm the owned mapping is released. |
+| Encounter multipliers | The host can set Capture groups, Assault waves, Hunted reinforcement speed and cap, and boss health in `NoReturnCoopEncounters.ini`. | Compare mixed wave births and deaths, Hunted timing, and multi-phase boss HP on both PCs. |
 | Finisher placement | Two runner kills and one stalker kill ended with different headings on the observer in r268. The candidate places each signed role on the initiator's reference. | Compare entry, last evaluated draw, release and first ordinary draw with either player initiating. |
 | Ordinary stalker movement | One r268 frame moved 9.507 m toward local navigation. The candidate carries the prior draw and records each recovery. | Play with two stalkers and two runners. Check unsigned steps against 1 m and the per-recovery writer evidence. |
 | Credited finisher deaths | The r268 host took 3.375 s to record one runner dead. The candidate follows the victim's release independently of the attacker. | Measure each seat from receipt through role end to native death. |

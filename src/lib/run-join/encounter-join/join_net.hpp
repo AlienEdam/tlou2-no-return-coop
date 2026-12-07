@@ -79,6 +79,7 @@ public:
         std::copy(mac.begin(),mac.end(),wire.begin()+FriendPayloadBytes);
         return wire;
     }
+    Digest ExtensionMac(std::span<const std::uint8_t> payload) const {return Hmac(key_,payload);}
     // Any of the sizes: the signature is the last 32 bytes.
     bool Authentic(std::span<const std::uint8_t> wire) const {
         if(wire.size()!=WireBytes && wire.size()!=RulesWireBytes && wire.size()!=EnemyWireBytes && wire.size()!=FriendWireBytes)return false;

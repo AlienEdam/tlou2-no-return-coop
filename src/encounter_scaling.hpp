@@ -1,0 +1,158 @@
+#pragma once
+#include "wave_spawns.hpp"
+#include "lib/run-join/encounter-start/start_core.hpp"
+#include <charconv>
+#include <atomic>
+#include <climits>
+#include <fstream>
+#include <sstream>
+
+namespace standalone::encounter_scaling {
+using Id=std::uint64_t;
+using encounter_start::Sid;
+struct Settings {
+    unsigned capture{1},assault{1},cap{1},boss{1};
+    float rate{1};
+    bool operator==(const Settings&) const=default;
+    bool Valid() const {
+        for(auto n:{capture,assault,cap,boss})if(n<1||n>8)return false;
+        return std::isfinite(rate)&&rate>=.25f&&rate<=8.f;
+    }
+};
+inline constexpr Settings Defaults{2,2,2,2,2};
+inline constexpr std::array<std::string_view,5> Keys{"CaptureEnemies","AssaultEnemiesPerWave","HuntedSpawnRate","HuntedActiveEnemyCap","BossHealth"};
+inline std::string_view Trim(std::string_view s){
+    auto first=s.find_first_not_of(" \t\r\n");
+    return first==s.npos?std::string_view{}:s.substr(first,s.find_last_not_of(" \t\r\n")-first+1);
+}
+inline bool SameName(std::string_view a,std::string_view b){
+    auto lower=[](char c){return c>='A'&&c<='Z'?c+('a'-'A'):int(c);};
+    return a.size()==b.size()&&std::equal(a.begin(),a.end(),b.begin(),[&](char x,char y){return lower(x)==lower(y);});
+}
+inline Settings Parse(std::istream& in){
+    Settings result=Defaults;
+    std::string line;
+    bool first=true,section=false;
+    while(std::getline(in,line)){
+        std::string_view row=line;
+        if(first&&row.starts_with("\xef\xbb\xbf"))row.remove_prefix(3);
+        first=false;
+        row=Trim(row.substr(0,row.find_first_of(";#")));
+        if(row.empty())continue;
+        if(row.front()=='['){
+            section=row.back()==']'&&SameName(Trim(row.substr(1,row.size()-2)),"Encounters");
+            continue;
+        }
+        auto split=row.find('=');
+        if(!section||split==row.npos)continue;
+        auto key=Trim(row.substr(0,split)),value=Trim(row.substr(split+1));
+        const auto end=value.empty()?value.data():value.data()+value.size();
+        if(SameName(key,Keys[2])){
+            double number{};
+            const auto parsed=value.empty()?std::from_chars_result{}:std::from_chars(value.data(),end,number,std::chars_format::fixed);
+            result.rate=parsed.ptr==end&&!value.empty()&&parsed.ec==std::errc{}&&number>=.25&&number<=8?static_cast<float>(number):2.f;
+        }else{
+            unsigned* fields[]{&result.capture,&result.assault,nullptr,&result.cap,&result.boss};
+            for(unsigned i=0;i<Keys.size();++i)if(fields[i]&&SameName(key,Keys[i])){
+                unsigned n{};const auto parsed=value.empty()?std::from_chars_result{}:std::from_chars(value.data(),end,n);
+                *fields[i]=!value.empty()&&parsed.ptr==end&&parsed.ec==std::errc{}&&n>=1&&n<=8?n:2;
+            }
+        }
+    }
+    return result;
+}
+inline Id Pack(Settings s){
+    return s.capture|(Id{s.assault}<<4)|(Id{s.cap}<<8)|(Id{s.boss}<<12)|(Id{std::bit_cast<std::uint32_t>(s.rate)}<<16);
+}
+inline Settings Unpack(Id n){
+    return {unsigned(n&15),unsigned((n>>4)&15),unsigned((n>>8)&15),unsigned((n>>12)&15),
+            std::bit_cast<float>(static_cast<std::uint32_t>(n>>16))};
+}
+struct RosterSize {unsigned total{};bool capped{};};
+inline RosterSize Size(unsigned originals,unsigned factor,unsigned used){
+    const auto remaining=wave_spawns::Capacity-(std::min)(used,wave_spawns::Capacity);
+    const Id requested=Id{originals}*factor;
+    return {static_cast<unsigned>((std::min)(requested,Id{remaining})),requested>remaining};
+}
+inline bool SameDoor(const wave_spawns::Point& anchor,const wave_spawns::Point& p){
+    if(!wave_spawns::ValidPoint(anchor)||!wave_spawns::ValidPoint(p))return false;
+    const float dx=p[0]-anchor[0],dz=p[2]-anchor[2];
+    return dx*dx+dz*dz<=16.f&&std::abs(p[1]-anchor[1])<=1.5f;
+}
+// The spawn track supplies game time. Keep the fractional tick across stock clock
+// beats; a full room or a missed update can never accumulate a burst.
+struct HuntedClock {
+    float previous{},rate{};double fraction{};int countdown{};
+    bool Tick(float now,float speed,int seconds,bool room){
+        if(!std::isfinite(now)||now<0||seconds<=0||speed==1||!room){
+            *this={};return false;
+        }
+        const bool reset=rate!=speed||now<previous||seconds>countdown;
+        if(reset)fraction=0;
+        else fraction+=double(now-previous)*speed;
+        previous=now;rate=speed;countdown=seconds;
+        if(fraction<1)return false;
+        fraction-=std::floor(fraction);return true;
+    }
+};
+inline constexpr Id Width=Sid("nr-encounter-row-factor"),Limit=Sid("nr-encounter-row-limit"),
+    Token=Sid("nr-encounter-roster-scope"),Continue=Sid("nr-encounter-roster-current"),Near=Sid("nr-encounter-door-near"),
+    Rate=Sid("nr-hunted-rate"),Cap=Sid("nr-hunted-cap"),Tick=Sid("nr-hunted-tick"),Boss=Sid("nr-boss-factor"),
+    ResetBoss=Sid("nr-boss-reset"),Secondary=Sid("nr-boss-secondary");
+inline constexpr Id Marker=Sid("nr-encounter-authored-marker"),BeginGroup=Sid("nr-assault-scale-begin"),EndGroup=Sid("nr-assault-scale-end");
+inline constexpr std::array Commands{Width,Limit,Token,Continue,Near,Rate,Cap,Tick,Boss,ResetBoss,Secondary,Marker,BeginGroup,EndGroup};
+inline float Float(Id bits){return std::bit_cast<float>(static_cast<std::uint32_t>(bits));}
+inline HuntedClock clock;
+inline std::mutex clockLock,bossLock;
+struct Fight {
+    unsigned factor{};
+    std::array<unsigned,2> scaledMaximum{};
+    unsigned Factor(bool boss,unsigned setting){
+        if(!boss)return 1;
+        if(!factor)factor=setting;
+        return factor;
+    }
+    bool Secondary(unsigned which,float maximum,float hp){
+        if(which>=scaledMaximum.size()||factor<2||!std::isfinite(maximum)||!std::isfinite(hp)||
+           maximum<1||maximum>INT_MAX/double(factor)||hp<=0||hp>maximum||maximum==scaledMaximum[which])return false;
+        scaledMaximum[which]=static_cast<unsigned>(maximum*factor);
+        return true;
+    }
+};
+inline Fight fight;
+struct Doorways {
+    std::mutex lock;
+    Id scope{};std::array<Id,wave_spawns::Capacity> markers{};unsigned next{};
+    void Mark(Id version,Id id){
+        if(!id||!version)return;
+        std::lock_guard g(lock);
+        if(scope!=version){scope=version;markers={};next=0;}
+        if(std::find(markers.begin(),markers.end(),id)==markers.end())markers[next++%markers.size()]=id;
+    }
+    bool Has(Id version,Id id){
+        std::lock_guard g(lock);
+        return id&&scope==version&&std::find(markers.begin(),markers.end(),id)!=markers.end();
+    }
+};
+inline Doorways doorways;
+inline Settings configured=Defaults;
+struct Lease {
+    std::mutex lock;
+    Settings settings{};
+    Id until{};
+    void Set(Settings s,Id expiry){std::lock_guard g(lock);settings=s;until=expiry;}
+    Settings At(Id now){std::lock_guard g(lock);return until&&now<until?settings:Settings{};}
+};
+inline Lease effective;
+inline std::atomic<unsigned> cappedGroups{},lastRequested{},lastAllowed{},overlayRefusals{};
+inline void RecordCap(Id requested,unsigned allowed){
+    ++cappedGroups;lastRequested=static_cast<unsigned>((std::min)(requested,Id{UINT32_MAX}));lastAllowed=allowed;
+}
+inline void Json(std::ostream& out,Id now){
+    const auto s=effective.At(now);
+    out<<"{\"CaptureEnemies\":"<<s.capture<<",\"AssaultEnemiesPerWave\":"<<s.assault
+       <<",\"HuntedSpawnRate\":"<<s.rate<<",\"HuntedActiveEnemyCap\":"<<s.cap<<",\"BossHealth\":"<<s.boss
+       <<",\"cappedGroups\":"<<cappedGroups.load()<<",\"lastCappedRequest\":"<<lastRequested.load()
+       <<",\"lastCappedTotal\":"<<lastAllowed.load()<<",\"refusedSchemas\":"<<overlayRefusals.load()<<'}';
+}
+}

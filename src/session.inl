@@ -30,6 +30,8 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
     melee_trace::workerThread=GetCurrentThreadId();
     freeze::Thread(freeze::Role::Network);
     NetCounters counters;
+    encounter_scaling::Channel scaling;
+    std::uint64_t scalingPeer{};
     FrameCost frameCost;
     entry_wait::Controller entryBarrier;
     auto reader=std::make_unique<BoardReader>();
@@ -90,6 +92,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
             host_hang::journal.SetEncounter(0,now);
             r21_combat_coordinator::admission.Clear();
             epoch=view.epoch;role=nextRole;joinRole=role;signer.reset();peer={};
+            scaling.NewAttempt();scalingPeer=0;encounter_scaling::effective.Set({},0);
             guest_combat::Clear();enemies::Clear();enemies::Configure(role==Role::Host);
             received.reset();activeRules.store({});offer.reset();offerKey={};offerAt=offerId=receivedId=0;
             seenStart=hooks.posted.count.load();hooks.latch.Cancel();actors::encounterStart=0;
@@ -116,6 +119,17 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
             }
             if(session->RulesId()!=offerId)session->OfferRules(offerId);
         }
+        auto linkScaling=[&]{
+            if(session->PeerBoot()&&scalingPeer!=session->PeerBoot()){
+                scaling.NewAttempt();scalingPeer=session->PeerBoot();
+            }
+            const bool host=role==Role::Host;
+            const bool current=admitted&&session->PeerPresent(now)&&!session->SameRole()&&session->SupportsEncounterScaling()&&
+                session->RulesId()&&session->RulesId()==session->PeerRulesId()&&!nj::practiceProfile;
+            scaling.Link(current?encounter_scaling::Pair{host?session->Boot():session->PeerBoot(),
+                host?session->PeerBoot():session->Boot(),session->RulesId(),host}:encounter_scaling::Pair{},encounter_scaling::configured);
+        };
+        linkScaling();
         if(admitted) {
             const auto posted=hooks.posted.count.load();
             if(role==Role::Host&&posted!=seenStart) {
@@ -133,10 +147,11 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
             Progress progress{seq,seq!=0&&nj::network.LocalScene()==nj::Scene::Encounter,0};
             enemies::Link(*session,now,run.live);guest_combat::Link(now);
             auto extra=[&](std::span<const std::uint8_t> wire,const sockaddr_in& from){
-                return guest_combat::channel.Receive(wire,now)||host_wounds::channel.Receive(wire,now)||enemies::Receive(wire,from,peer,now);
+                return scaling.Receive(*signer,wire,now)||guest_combat::channel.Receive(wire,now)||host_wounds::channel.Receive(wire,now)||enemies::Receive(wire,from,peer,now);
             };
             Pump(udp,*signer,peer,*session,role==Role::Join?&hooks.latch:nullptr,counters,now,run.live,cache.Now(),fresh,send,progress,offer.get(),rules,&enemies::book,nullptr,extra);
             enemies::Link(*session,now,run.live);guest_combat::Link(now);
+            linkScaling();scaling.SendDue(*signer,now,send);
             enemies::Send(now,send);guest_combat::channel.Flush(now,send);host_wounds::channel.Flush(now,send);
             if(role==Role::Join)activeRules.store(session->RulesCurrent()?received:nullptr);
             actors::encounterStart=session->CurrentSeq();
@@ -144,6 +159,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
             std::array<std::uint8_t,2048> discard{};sockaddr_in sender{};
             for(unsigned n=0;n<32&&udp.Receive(sender,discard)>=0;++n){}
         }
+        encounter_scaling::effective.Set(scaling.Current(now),scaling.Expiry(now));
         const auto current=role==Role::Host?offer:activeRules.load();
         const bool present=signer&&session->PeerPresent(now)&&!session->SameRole();
         const bool tracePresent=readPairing&&view.paired&&present;
@@ -184,7 +200,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
                    <<",\"widthTwo\":"<<rows.widthTwo<<",\"width64\":"<<rows.width64<<"}";
             };
             frameCost.Observe(now,nj::shared.frames.load(),present&&nj::shared.actorAllowed.load());
-            out<<"{\"build\":\"standalone-r272\",\"state\":\"running\",\"nativeGameplayValidated\":false,\"join\":"<<nj::network.Status()
+            out<<"{\"build\":\"standalone-r275\",\"state\":\"running\",\"nativeGameplayValidated\":false,\"join\":"<<nj::network.Status()
                <<",\"role\":\""<<(role==Role::Host?"host":"guest")<<"\",\"runLive\":"<<(run.live?"true":"false")
                <<",\"encounterSequence\":"<<session->CurrentSeq()<<",\"startsSeen\":"<<hooks.posted.count
                <<",\"startsSentToGame\":"<<hooks.latch.Sends()<<",\"boardImport\":"<<boardImport<<",\"boardReason\":"<<boardReason
@@ -195,6 +211,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
                <<",\"previous\":"<<r16_difficulty::previous<<",\"requested\":"<<r16_difficulty::requested
                <<",\"observed\":"<<r16_difficulty::observed<<"},\"lobbySettings\":";
             lobbyComparison.Write(out);
+            out<<",\"encounterScaling\":";encounter_scaling::Json(out,now);
             out<<",\"actorScriptFrames\":"<<actors::scripts<<",\"posesApplied\":"<<actors::posesApplied<<",\"actorRefusals\":"<<actors::refused
                <<",\"cleanupRequests\":"<<actors::cleanupRequests<<",\"startWaits\":"<<startWaits<<",\"readyLocal\":"<<readySequence
                <<",\"readyPeer\":"<<peerReadySequence<<",\"startsAfterPosePause\":"<<startIssued<<",\"startTimeouts\":"<<startTimeouts<<",\"travelRemovalWaits\":"<<travelRemovalWaits
@@ -317,7 +334,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
             if(tw_trace::tape.TakeJson(trace,now,traceWasPresent&&!tracePresent)){
                 const std::string header=lastTraceHost?"host":"guest";
                 if(!SaveFile(statusPath.parent_path()/L"NoReturnStandalone.movement.json",
-                         "{\"build\":\"standalone-r272\",\"role\":\""+header+"\",\"playerMovementTrace\":"+trace+"}"))tw_trace::tape.RetrySave();
+                         "{\"build\":\"standalone-r275\",\"role\":\""+header+"\",\"playerMovementTrace\":"+trace+"}"))tw_trace::tape.RetrySave();
             }
         }
         traceWasPresent=tracePresent;
