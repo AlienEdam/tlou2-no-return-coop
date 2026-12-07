@@ -27,6 +27,12 @@ def check(config, package, receipt):
                      "NoReturnFreezeCapture-r206.exe", "loader/winmm.dll"):
             z.extract(name, setup)
         manifest = json.loads(z.read("MANIFEST.json"))
+        feature = manifest["testBuildStatus"]["feature"]
+        version = manifest["version"].removeprefix("standalone-")
+        topic = version + "".join(word.capitalize() for word in feature.split("-"))
+        checks = manifest["offlineValidation"][topic]
+        if not checks["requiredMarkers"] or not checks["offlineScorecard"] or checks["gameplayMeasured"]:
+            raise ValueError("Package lacks the offline validation for this revision")
         retail = Path(cfg["retail"])
         if digest(retail.read_bytes()) != manifest["gameSha256"]:
             raise ValueError("Offline retail fixture differs")

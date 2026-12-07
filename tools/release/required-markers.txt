@@ -313,3 +313,4 @@ PASS r269 helper processes stay silent and refused bindings name their pin
 PASS r271 signed terminal roles retain their reference and release independently
 PASS r271 ordinary recovery carries the preceding displayed stalker root
 PASS r271 credited terminal victim releases once and preserves the attacker
+PASS offline replication scorecard tests
