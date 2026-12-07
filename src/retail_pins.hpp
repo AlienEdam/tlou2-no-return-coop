@@ -44,6 +44,22 @@ inline bool Verify(std::uintptr_t base){
 }
 }
 
+inline constexpr std::uintptr_t propAttachmentJob=0x1e66a10,propCompleteCall=0x1e66ad2,propComplete=0x1b0c1a0,
+    groupWorldCommit=0x1354f50,wornChildName=0xda71b0,wornChildLookup=0x1e22ea0,
+    hideWornChild=0x1482880,showWornChild=0x14881c0,showWornPart=0x1488380;
+inline constexpr pin_match::Pin inventoryRenderPins[]{
+    {"prop attachment writes its locator and renderer before its own completion",propAttachmentJob,0xc7,0x04f4ce92de7d0bd6ULL},
+    {"final prop completion call",propCompleteCall,5,0xeff88709c972f20fULL},
+    {"stock object completion",propComplete,0x30,0x7771edbb723b909fULL},
+    {"frame group stages its authored offset in the secondary world matrix",0x15745d0,0x1bc,0x4ad15e110b8254b9ULL},
+    {"frame group invalidates cached worlds and commits its prepared affine",groupWorldCommit,0x120,0x9684b5ff410bbccfULL},
+    {"stock costume selects its two worn child names",wornChildName,0x426,0xedd5b55c34422be0ULL},
+    {"stock name to child collection index",wornChildLookup,0xe0,0x26cdf31b7aa742dbULL},
+    {"costume lookup uses child index and generation checked collection",0x1e23700,0x50,0x491baecb491772c9ULL},
+    {"hide the worn child primary rows",hideWornChild,0x55,0x7a3e67d44bad1bf8ULL},
+    {"show the worn child primary rows",showWornChild,0x55,0x046c0a63556e1144ULL},
+    {"show the named worn part",showWornPart,0x60,0x9a9a388ff569618aULL},
+};
 inline constexpr char gameHash[]="5bab2dccf313b1b89f41957aab679a618be8a135e65cff9bfd40ce0069ec8d31";
 inline constexpr std::uintptr_t meleePollCall=0xece12c,meleePoll=0xece150,meleeComboCall=0xece261,
     meleeCommandRead=0x1d9d2e0,meleeQueueCall=0xece2c8,meleeEnqueue=0xec1ef0,meleeClearOne=0xe71fd0;

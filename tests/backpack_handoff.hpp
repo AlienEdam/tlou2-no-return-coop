@@ -1,0 +1,181 @@
+#pragma once
+#include "backpack.hpp"
+#include "../src/partner_backpack_clips.hpp"
+#include "../src/lib/action-follow/appearance_assets_catalog.hpp"
+
+namespace backpack_handoff_tests {
+using r263_body_bag_tests::Check;
+using r263_body_bag_tests::Player;
+using r263_body_bag_tests::Put;
+using r263_body_bag_tests::Raised;
+using r263_body_bag_tests::Rig;
+using Ptr=std::uintptr_t;
+namespace h=standalone::partner_hideout;
+namespace bag=standalone::partner_backpack;
+using r267_backpack_tests::DrawFixture;
+namespace clips=standalone::backpack_clips;
+namespace state=standalone::tw_state;
+namespace math=standalone::player_math;
+using Phase=h::InventoryPhase;
+
+struct BankFixture {const char* bank;std::uint32_t source;std::array<std::uint64_t,3> clips;};
+constexpr BankFixture banks[]{
+    {"anim-ellie-player-backpack",0xaa644c88,{h::Sid("stand^craft-intro"),h::Sid("crouch-craft-idle"),h::Sid("stand^craft-outro")}},
+    {"anim-abby-player-backpack",0x4f0cc758,{h::Sid("abby-stand^craft-intro"),h::Sid("abby-crouch-craft-idle"),h::Sid("abby-stand^craft-outro")}}
+};
+inline void Clips(const nr::AppearanceAssetPlan& plan){
+    std::array<bool,std::size(nr::AppearancePackages)> resident{};
+    for(unsigned i=0;i<plan.count;++i)resident[plan.packages[i]]=true;
+    unsigned wants=0;
+    Check(clips::RetainBanks(nr::AppearancePackages,[&](unsigned index){resident[index]=true;++wants;return 1;})&&wants==2,
+          "both stock inventory namespaces requested for the actual look");
+    for(const auto& bank:banks){
+        const auto entry=std::find_if(std::begin(nr::AppearancePackages),std::end(nr::AppearancePackages),
+            [&](const char* name){return std::string_view(name)==bank.bank;});
+        Check(entry!=std::end(nr::AppearancePackages)&&resident[entry-nr::AppearancePackages],"registered stock package");
+        const bool baseline=std::find(plan.packages.begin(),plan.packages.begin()+plan.count,entry-nr::AppearancePackages)!=plan.packages.begin()+plan.count;
+        if(plan.look==h::Sid("joel-player-t1-hospital"))Check(baseline==(&bank==&banks[0]),"Joel hospital's real plan omits the Abby inventory bank");
+        for(const auto clip:bank.clips){
+            Check(clips::InBodyBank(clip,bank.source)&&!clips::InBodyBank(clip,bank.source^1),"retail open/idle/close pair belongs to the source namespace");
+            bool fallback=false;
+            const auto byName=[&]{fallback=true;return Ptr{2};};
+            const auto other=[&](Ptr,std::uint64_t name,unsigned src){return name==clip && src==(bank.source^1);};
+            Check(clips::ResolveBody(clip,bank.source,0,byName,other)==0&&fallback,"foreign same-name pose cannot enter replay");
+            fallback=false;
+            Check(clips::ResolveBody(clip,bank.source,1,byName,other)==1&&!fallback,"owner's exact stock clip and phase survive");
+        }
+    }
+}
+
+struct Collection {
+    std::array<std::byte,0xc0> storage{};std::array<std::array<std::byte,0x28>,2> rows{};
+    explicit Collection(Ptr actor){
+        const Ptr at=reinterpret_cast<Ptr>(storage.data());
+        Put(actor+0x2c00,at);Put(at+0xa0,2u);Put(at+0xa8,reinterpret_cast<Ptr>(rows.data()));
+    }
+    void Link(unsigned index,bag::Handle h){Put(reinterpret_cast<Ptr>(rows[index].data())+8,h);}
+};
+struct Group {
+    std::array<std::byte,0x220> bytes{};
+    Ptr Address()const{return reinterpret_cast<Ptr>(bytes.data());}
+    explicit Group(Ptr object){
+        Put(object+0x1c0,Address());Put(Address()+0x28,Address());
+        Put(Address()+0x40,math::IdentityMatrix);Put(Address()+0x1d0,math::IdentityMatrix);
+    }
+};
+// The selector's return literals in the pinned retail image. Intersect with
+// the actual costume packages, including costumes with no separate child.
+// This is fixture data; the plugin asks the installed game's own selector.
+inline auto WornSamples(const nr::AppearanceAssetPlan& plan){
+    constexpr std::uint64_t stock[]{
+        0x1da7258c43279e68,0xe749f971df292fe2,0xa61ef3f796003679,0x91eb37e4608cfc8c,0xc8499f16600738ed,
+        0x89b0cb829be824cb,0x089d664ff5b68e00,0x54597b53e2f22e59,0x057165c454801f42,0xf8f3522ca29b756e,
+        0x1bf924907a8e8fbf,0x017c04164f5cdc11,0xf11744691683cfc8,0xc0b3729d8e71c55b,0xc614e977151ee905
+    };
+    std::array<std::uint64_t,2> names{};unsigned count=0;
+    for(unsigned i=0;i<plan.count&&count<names.size();++i){
+        const auto name=h::Sid(nr::AppearancePackages[plan.packages[i]]);
+        if(std::find(std::begin(stock),std::end(stock),name)!=std::end(stock))names[count++]=name;
+    }
+    if(plan.look==h::Sid("joel-player-t1-hospital"))
+        Check(std::find(names.begin(),names.end(),0x017c04164f5cdc11ULL)!=names.end(),"Joel hospital selects the actual stock straps child missing from the old primary-row check");
+    return names;
+}
+inline void Handoff(const nr::AppearanceAssetPlan& plan,const BankFixture& bank){
+    constexpr Ptr base=0x140000000;
+    const bool ellie=&bank==&banks[0];
+    const auto look=plan.look,propArt=ellie?h::Sid("backpack-ellie-16"):h::Sid("backpack-abby");
+    Player physical(base,44,h::Sid("backpack-ellie")),copy(base,75,propArt),accessory(base,86,propArt),otherAccessory(base,91,propArt);
+    const auto local=physical.Bind(base),peer=copy.Bind(base),child=accessory.Bind(base),other=otherAccessory.Bind(base);
+    Put(peer.actor+0x180,look);Put(local.actor+0x180,h::Sid("different-viewer-look"));
+    const auto names=WornSamples(plan);
+    const unsigned childCount=static_cast<unsigned>(std::count_if(names.begin(),names.end(),[](auto id){return id!=0;}));
+    Collection worn(peer.actor),viewer(local.actor);worn.Link(1,child.owner);worn.Link(0,child.propHandle);viewer.Link(0,other.owner);
+    DrawFixture body(peer.actor,h::Sid("body")),bagDraw(peer.prop,propArt),straps(child.actor,names[0]),second(child.prop,names[1]),
+                viewerBag(local.prop,local.art),viewerStrap(other.actor,h::Sid("viewer-strap"));
+    bag::DrawParts bd{},pd{};
+    Check(bag::Parts(peer.actor,bd)&&bag::Parts(peer.prop,pd),"prepared body and prop draws");
+    const auto find=[&](Ptr actor,const bag::Children&,unsigned which,unsigned& idx,std::uint64_t& name){
+        std::uint64_t currentLook{};
+        if(!bag::mem::Read(actor+0x180,currentLook)||currentLook!=plan.look)return false;
+        idx=1-which;name=names[which];return true;
+    };
+    unsigned writes=0;
+    const auto set=[&](Ptr controller,bool wear){
+        auto* draw=controller==straps.At()?&straps:controller==second.At()?&second:nullptr;
+        if(!draw)return false;
+        ++writes;for(auto& row:draw->rows)row[0x384]=wear?(row[0x384]|std::byte{1}):(row[0x384]&~std::byte{1});return true;
+    };
+    const auto children=[&](bool wear,bool current=true){return bag::PresentChildren(local,peer,bd,pd,wear,[&]{return current;},find,set);};
+    Group actor(peer.actor),ground(peer.prop),viewerActor(local.actor),viewerProp(local.prop);
+    math::Matrix initial=math::IdentityMatrix;initial[0]=1.5f;initial[5]=.8f;initial[12]=.4f;initial[13]=1.3f;
+    Put(ground.Address()+0x40,initial);
+    native_join::Body ownerRoot{{0,0,0,1,0,0,0,1}},floor{{.6f,.04f,-.65f,1,0,0,0,1}};
+    h::Bag down{propArt,true};Check(bag::Relative(ownerRoot,floor,down),"sample owner's actual floor offset");
+    const auto commit=[](Ptr group){math::Matrix m{};return bag::mem::Read(group+0x1d0,m)&&bag::mem::Write(group+0x40,m);};
+    auto opened=peer;opened.active=opened.visible=true;
+    Check(bag::Transition(local,peer,down)==bag::Change::Open&&children(false)&&writes==childCount,"detach the costume's selected accessories on the observer");
+    Check(children(false)&&writes==childCount&&straps.rows[0][0x384]==(names[0]?std::byte{2}:std::byte{3})&&
+          second.rows[0][0x384]==(names[1]?std::byte{2}:std::byte{3})&&viewerStrap.rows[0][0x384]==std::byte{3},
+          "held inventory preserves other views and local straps");
+    Check(bag::SubmitFloor(local,opened,down,[]{return true;},commit),"native prop attachment overwrote the root before submission");
+    native_join::Body seen{};math::Matrix corrected{};
+    Check(bag::RenderWorld(peer.prop,seen)&&bag::NearFrame(seen,floor)&&bag::mem::Read(ground.Address()+0x40,corrected)&&
+          std::abs(corrected[0]-1.5f)<.001f&&std::abs(corrected[5]-.8f)<.001f,"submitted private floor root and original affine scale");
+    Put(ground.Address()+0x40,initial);Put(ground.Address()+0xa0,ground.Address());Put(ground.Address()+0xb8,1u);
+    Put(viewerActor.Address()+0xa0,ground.Address());
+    Check(!bag::SubmitFloor(local,opened,down,[]{return true;},commit),"shared world-cache mask cannot invalidate the physical actor");
+    Check(bag::Transition(local,opened,{propArt,false})==bag::Change::Close&&children(true)&&writes==2*childCount,"reattach the same outfit accessories");
+    Check(children(true)&&writes==2*childCount&&!bag::SubmitFloor(local,peer,{propArt,false},[]{return true;},commit),"stowed bag relinquishes floor ownership");
+    if(!childCount)return;
+    viewer.Link(1,child.owner);
+    Check(!children(false)&&writes==2*childCount,"child shared with physical player is never hidden");
+    viewer.Link(1,{});Put(viewerStrap.At()+8,reinterpret_cast<Ptr>(straps.rows.data()));
+    Check(!children(false)&&!children(false,false)&&writes==2*childCount,"shared render rows and revoked handoff keep the local presentation");
+}
+
+inline void Kneel(bool ellie){
+    const unsigned rig=ellie?2583792150u:3262582432u;
+    const auto look=h::Sid(ellie?"ellie-16-patrol-no-backpack":"joel-player-t1-hospital");
+    Rig owner(rig,8,10,look),shown(rig,9,20,look);
+    if(!ellie){owner.names[1][0]=shown.names[1][0]=0;owner.names[6][0]=shown.names[6][0]=0;}
+    const unsigned ankle=13;
+    for(auto phase:{Phase::Opening,Phase::Holding,Phase::Returning}){
+        const float y=phase==Phase::Opening?.24f:phase==Phase::Holding?-.41f:.06f;
+        owner.rows[10+ankle][9]=y;shown.rows[20+ankle][9]=ellie?y:1.4f;
+        auto theta=Raised(phase==Phase::Holding?.8f:.21f);std::copy(theta.begin(),theta.end(),owner.rows[10+11].begin()+4);
+        auto body=h::Capture(owner.Actor(),true);
+        Check(h::ValidLegs(body.legs),"body capture independent of unrelated costume joints");
+        state::Frame frame{};frame.ownerAlive=true;frame.locator.rotation[3]=1;frame.details.inventory={phase,body};
+        const auto legacy=state::Encode(frame,true,true,true),modern=state::Encode(frame,true,true,true,true);
+        state::Frame old{},rx{};Check(state::Decode(legacy,old)&&state::Decode(modern,rx)&&!old.details.inventory.body.legs.present&&
+            modern.size()==legacy.size()+h::LegBytes&&modern.size()+state::HeaderBytes+state::TagBytes<1200,"capability gates the eight signed leg offsets");
+        Check(h::Apply(shown.Actor(),rx.details.inventory.body,[]{return true;})&&std::abs(shown.rows[20+ankle][9]-y)<.0006f&&
+              std::abs(shown.rows[20+11][6]-theta[2])<.002f&&shown.rows[20+ankle][0]==1,"owner's knee rotation and ankle position follow all three phases");
+        if(ellie){
+            Rig control(rig,12,20,look);control.rows[20+ankle][9]=y;
+            Check(h::Apply(control.Actor(),old.details.inventory.body,[]{return true;}),"legacy Ellie stock pose");
+            for(unsigned i=0;i<shown.rows.size();++i)for(unsigned k=0;k<12;++k)
+                Check(std::abs(control.rows[i][k]-shown.rows[i][k])<.0006f,"Ellie control preserves already correct stock pose");
+        }
+        auto invalid=modern;invalid.pop_back();Check(!state::Decode(invalid,rx),"truncated inventory rejected");
+    }
+    state::PingClock clock;auto ping=state::ClockHeader(state::Kind::Ping);clock.ObserveHeader(ping);
+    Check(clock.InventoryLegsSupported(),"new peer advertises inventory leg data");
+    ping.owner.place.start=0;clock.ObserveHeader(ping);Check(clock.InventorySupported()&&!clock.InventoryLegsSupported(),"old peer keeps its existing inventory format");
+}
+inline void Run(){
+    constexpr std::array<std::string_view,12> roster{"abby","bill","dina","ellie","jesse","joel","lev","manny","marlene","mel","tommy","yara"};
+    std::array<unsigned,roster.size()> covered{};unsigned youngEllie=0;
+    for(const auto& plan:nr::AppearanceAssetPlans){
+        const std::string_view look=nr::LookName(plan.look),family=look.substr(0,look.find('-'));
+        const auto found=std::find(roster.begin(),roster.end(),family);
+        Check(found!=roster.end(),"each retail appearance plan belongs to a tested character");
+        ++covered[found-roster.begin()];if(look.starts_with("ellie-16-"))++youngEllie;
+        Clips(plan);for(const auto& bank:banks)Handoff(plan,bank);
+    }
+    Check(youngEllie&&std::all_of(covered.begin(),covered.end(),[](auto n){return n!=0;}),"entire playable roster and young Ellie exercised");
+    Kneel(false);Kneel(true);
+    std::puts("PASS r292 retail backpack open idle close, private floor and worn handoff across 206 looks, Joel kneel and Ellie control");
+}
+}

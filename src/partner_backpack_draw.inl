@@ -63,9 +63,103 @@ inline std::uint64_t WornPart(Ptr actor){
 inline void SetModel(Ptr prop,bool show,int view){
     reinterpret_cast<ModelFn>(mem::game+(show?0x1159e30:0x11590d0))(prop,view,false);
 }
-inline void HideWorn(Ptr draw,std::uint64_t part){
+inline void SetWorn(Ptr draw,std::uint64_t part,bool wear){
     using Set=void(__fastcall*)(Ptr,std::uint64_t,int,bool);
-    reinterpret_cast<Set>(mem::game+0x1482a30)(draw,part,0,false);
+    reinterpret_cast<Set>(mem::game+(wear?retail::showWornPart:0x1482a30))(draw,part,0,false);
+}
+struct Children {
+    Ptr collection{},rows{};unsigned count{};
+    bool operator==(const Children&)const=default;
+};
+inline bool ChildrenOf(Ptr actor,Children& c){
+    return mem::Read(actor+0x2c00,c.collection)&&c.collection&&mem::Read(c.collection+0xa0,c.count)&&c.count<=512&&
+        mem::Read(c.collection+0xa8,c.rows)&&(!c.count||c.rows);
+}
+inline Ptr ChildAt(const Children& c,unsigned index){
+    Handle h{};
+    return index<c.count&&mem::Read(c.rows+0x28ull*index+8,h)?mem::Resolve(h):0;
+}
+inline bool PrivateChild(const Binding& viewer,const Binding& target,const Children& owner,const Children& local,
+                         Ptr child,const DrawParts& draw,const DrawParts& body,const DrawParts& prop){
+    if(!PrivatePartner(viewer,target)||!owner.collection||owner.collection==local.collection||(owner.rows&&owner.rows==local.rows)||
+       !child||child==viewer.actor||child==viewer.prop||child==target.actor||child==target.prop||
+       draw.controller==body.controller||draw.rows==body.rows||!PrivateDraws(viewer,target,draw,prop))return false;
+    for(unsigned i=0;i<local.count;++i){
+        const auto other=ChildAt(local,i);
+        if(!other)continue;
+        Ptr model{},rows{};
+        if(other==child||!mem::Read(other+0x1b0,model)||model==draw.controller||
+           (model&&(!mem::Read(model+8,rows)||rows==draw.rows)))return false;
+    }
+    return true;
+}
+inline bool StockChild(Ptr actor,const Children& children,unsigned which,unsigned& index,std::uint64_t& name){
+    using Name=std::uint64_t*(__fastcall*)(Ptr,std::uint64_t*,unsigned);
+    using Find=int(__fastcall*)(Ptr,std::uint64_t);
+    __try{
+        if(reinterpret_cast<Name>(mem::game+retail::wornChildName)(actor,&name,which)!=&name)return false;
+        const auto row=name?reinterpret_cast<Find>(mem::game+retail::wornChildLookup)(children.collection,name):-1;
+        index=row<0?UINT_MAX:static_cast<unsigned>(row);
+        return index==UINT_MAX||index<children.count;
+    }__except(NR_FREEZE_FILTER(71,EXCEPTION_EXECUTE_HANDLER)){return false;}
+}
+inline bool SetChild(Ptr controller,bool wear){
+    __try{
+        if(wear){
+            using Show=void(__fastcall*)(Ptr,int,bool,std::uint64_t);
+            reinterpret_cast<Show>(mem::game+retail::showWornChild)(controller,0,false,UINT64_MAX);
+        }else reinterpret_cast<ModelFn>(mem::game+retail::hideWornChild)(controller,0,false);
+        return true;
+    }__except(NR_FREEZE_FILTER(71,EXCEPTION_EXECUTE_HANDLER)){return false;}
+}
+// Test the primary mask actually owned by the stock worn-child functions.
+// A camera or a secondary channel may legitimately suppress the whole model.
+inline bool PrimaryRowsMatch(const DrawParts& draw,bool wear,std::uint64_t name=0){
+    for(unsigned i=0;i<draw.count;++i){
+        const auto row=draw.rows+0x390ull*i;
+        std::uint64_t id{};std::uint8_t mask{};
+        if(name){
+            if(!mem::Read(row+0x28,id))return false;
+            if(id!=name)continue;
+        }
+        if(!mem::Read(row+0x384,mask)||bool(mask&1)!=wear)return false;
+    }
+    return draw.count!=0;
+}
+template<class Current,class Find,class Set> bool PresentChildren(const Binding& viewer,const Binding& target,
+        const DrawParts& body,const DrawParts& prop,bool wear,Current current,Find find,Set set){
+    Children owner{},local{};
+    if(!ChildrenOf(target.actor,owner)||!ChildrenOf(viewer.actor,local)||owner.collection==local.collection)return false;
+    for(unsigned which=0;which<2;++which){
+        unsigned index{};std::uint64_t name{};
+        if(!current()||!find(target.actor,owner,which,index,name))return false;
+        if(!name)break;
+        const auto child=ChildAt(owner,index);
+        if(!child)continue; // This outfit can omit or stream a selected accessory.
+        DrawParts draw{};
+        if(!Parts(child,draw))return false;
+        if(PrimaryRowsMatch(draw,wear))continue;
+        Children now{},other{};DrawParts fresh{};
+        if(!PrivateChild(viewer,target,owner,local,child,draw,body,prop)||!current()||
+           !ChildrenOf(target.actor,now)||owner!=now||!ChildrenOf(viewer.actor,other)||other!=local||
+           ChildAt(now,index)!=child||!Parts(child,fresh)||fresh.controller!=draw.controller||fresh.rows!=draw.rows||
+           !set(draw.controller,wear)||!PrimaryRowsMatch(draw,wear))return false;
+        ++repairedWorn;
+    }
+    return current();
+}
+template<class Current> bool PresentWorn(const Binding& viewer,const Binding& target,DrawParts actor,const DrawParts& prop,
+                                         bool wear,Current current){
+    if(!current()||!PrivateDraws(viewer,target,actor,prop))return false;
+    const auto name=WornPart(target.actor);
+    if(name&&!PrimaryRowsMatch(actor,wear,name)){
+        if(!current())return false;
+        __try{SetWorn(actor.controller,name,wear);}__except(NR_FREEZE_FILTER(71,EXCEPTION_EXECUTE_HANDLER)){return false;}
+        if(!Parts(target.actor,actor)||!PrimaryRowsMatch(actor,wear,name))return false;
+        ++repairedWorn;
+    }
+    if(!PresentChildren(viewer,target,actor,prop,wear,current,StockChild,SetChild))return false;
+    ++confirmedWorn;return true;
 }
 // A streamed model may have been hidden while its asynchronous create event completed.
 // Repair just the ordinary viewport after the native owner commit. Respect other channels.
@@ -84,14 +178,5 @@ template<class Current> bool PresentParts(const Binding& target,Current current)
     }else if(status!=DrawState::Visible)return false;
     ++confirmedDraw;
     if(!current())return false;
-    const auto name=WornPart(target.actor);
-    if(!name)return true; // Some third-party looks have no separate worn model.
-    const auto wear=SubmittedPart(actor,name);
-    if(wear==DrawState::Visible&&current()){
-        __try{HideWorn(actor.controller,name);}__except(NR_FREEZE_FILTER(71,EXCEPTION_EXECUTE_HANDLER)){return false;}
-        ++repairedWorn;
-        if(!Parts(target.actor,actor)||SubmittedPart(actor,name)!=DrawState::Hidden)return false;
-    }else if(wear==DrawState::Unavailable)return true;
-    if(current())++confirmedWorn;
-    return true;
+    return PresentWorn(ControllerOrProp(mem::Seat(0)),target,actor,prop,false,current);
 }

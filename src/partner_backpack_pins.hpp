@@ -1,5 +1,6 @@
 #pragma once
 #include "tw_player_inputs.hpp"
+#include "retail_pins.hpp"
 namespace standalone::partner_backpack {
 using Pin=tw_player_inputs::detail::Pin;
 #include "partner_backpack_pins.inl"
@@ -27,6 +28,7 @@ inline constexpr std::array DrawPins{
 inline bool Verify(std::uintptr_t base,std::uintptr_t preferred=0){
     if(!base||!std::all_of(Pins.begin(),Pins.end(),[&](const Pin& value){return tw_player_inputs::detail::Matches(base,value);}))return false;
     if(!std::all_of(DrawPins.begin(),DrawPins.end(),[&](const Pin& value){return tw_player_inputs::detail::Matches(base,value);}))return false;
+    for(const auto& pin:retail::inventoryRenderPins)if(!pin_match::Matches(base,pin))return false;
     if(!preferred){
         IMAGE_DOS_HEADER dos{};IMAGE_NT_HEADERS64 nt{};
         if(!native_join::native::Read(base,dos)||dos.e_magic!=IMAGE_DOS_SIGNATURE||dos.e_lfanew<=0||dos.e_lfanew>65536||
@@ -39,6 +41,7 @@ inline bool Verify(std::uintptr_t base,std::uintptr_t preferred=0){
         return native_join::native::Read(base+at,value)&&(value==base+expected||(preferred&&value==preferred+expected));
     };
     return slot(0x2c99d98+0xb8,0xaff010)&&slot(0x2c99d98+0xc0,0xaff400)&&slot(0x2da2f90+0x1f0,0x3582e0)&&
-        slot(0x2c99d98+0x30,0xafc5b0)&&slot(0x2da2f90+0x970,0x1159e30)&&slot(0x2da2f90+0x978,0x11590d0);
+        slot(0x2c99d98+0x30,0xafc5b0)&&slot(0x2da2f90+0x970,0x1159e30)&&slot(0x2da2f90+0x978,0x11590d0)&&
+        slot(0x2da2f90+0x600,retail::propAttachmentJob);
 }
 }

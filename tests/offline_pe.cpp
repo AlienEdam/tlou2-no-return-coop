@@ -136,7 +136,8 @@ constexpr std::array<Address,23> collisionBindings{
     0xc3e665,0xc3e724,0xc3eaaf,0xc3f070,0xc3f203,0xc3f435,0xc3eb38,0xc3f2ce,0xc3f4ef,
     0x1d379f0,0x1d35690,0x1d3ad3d,0x1d3af57,0xc93402,0xb451f0,0x1d2f15d,0xb45980,
     0xb45210,0xda7960,0x1340d70,0x2ca41e8+0x78,0x2ca4330+0x40,0x2cfc988+0xb30};
-constexpr std::array<Address,1> bagDraw{0x11590d0},bagFactory{0xafda1e};
+constexpr std::array<Address,1> bagDraw{0x11590d0};
+constexpr std::array<Address,2> bagFactory{0xafda1e,standalone::retail::propCompleteCall};
 constexpr std::array<Address,8> collisionCalls{
     0xc3e730,0xc3eabd,0xc3f07f,0xc3f211,0xc3f446,0xc3eb6b,0xc3f300,0xc3f52e};
 constexpr std::array<Address,8> collisionTargets{
@@ -151,6 +152,8 @@ constexpr trace::U Requested(bool ordinary){return ordinary?(allTaps&~listenerMa
 
 static bool CheckBindings(Address base,Verify backpack){
     for(const auto& pin:bag::DrawPins)if(!RejectAltered(base,pin.rva,backpack))return false;
+    for(const auto& pin:standalone::retail::inventoryRenderPins)if(!RejectAltered(base,pin.rva,backpack))return false;
+    if(!RejectAltered(base,0x2da2f90+0x600,backpack))return false;
     for(const auto at:bagSlots)if(!RejectAltered(base,at,backpack))return false;
     for(const auto at:collisionBindings)if(!RejectAltered(base,at,&standalone::VerifyPartnerCollision))return false;
     for(const auto verify:woundPoseVerifiers)if(!RejectAltered(base,0x133db30,verify))return false;
@@ -347,7 +350,7 @@ int wmain(int argc,wchar_t** argv) {
     const auto collisionStock=ReadHooks(base,scope267::collisionCalls);
     const auto captureStock=ReadHooks(base,scope267::woundCapture);
     const auto listenerStock=ReadHooks(base,scope267::listeners);
-    if(!scope267::OriginalCallTargets(scope267::bagFactory,std::array<std::uintptr_t,1>{0x14cd790},factoryStock)||
+    if(!scope267::OriginalCallTargets(scope267::bagFactory,std::array<std::uintptr_t,2>{0x14cd790,standalone::retail::propComplete},factoryStock)||
        !scope267::OriginalCallTargets(scope267::collisionCalls,scope267::collisionTargets,collisionStock))return 132;
     const auto r267RoutesMatch=[&](bool installed){
         return CheckHooks(base,scope267::bagDraw,drawStock,installed)&&callsMatch(scope267::bagFactory,factoryStock,installed)&&

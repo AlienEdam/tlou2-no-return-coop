@@ -201,7 +201,10 @@ inline bool MayCorrectCarry(Handle remote){
 }
 using SubmitFn=Ptr(__fastcall*)(Ptr,Ptr);
 inline SubmitFn stockSubmit{};
+using CompleteFn=Ptr(__fastcall*)(Ptr);
+inline CompleteFn stockComplete{};
 inline Ptr __fastcall SubmitBag(Ptr descriptor,Ptr errors);
+inline Ptr __fastcall CompleteProp(Ptr prop);
 inline bool Prepare(Ptr base){
     if(!Verify(base))return false;
     const auto leave=reinterpret_cast<void*>(base+0xaff400),show=reinterpret_cast<void*>(base+0x1159530);
@@ -226,6 +229,12 @@ inline bool Prepare(Ptr base){
     if(MH_CreateCallHook(reinterpret_cast<void*>(base+0xafda1e),reinterpret_cast<void*>(stockSubmit),
                          reinterpret_cast<void*>(&SubmitBag))!=MH_OK){
         MH_RemoveHook(singleton);MH_RemoveHook(fn);MH_RemoveHook(hide);MH_RemoveHook(show);MH_RemoveHook(leave);return false;
+    }
+    stockComplete=reinterpret_cast<CompleteFn>(base+retail::propComplete);
+    if(MH_CreateCallHook(reinterpret_cast<void*>(base+retail::propCompleteCall),reinterpret_cast<void*>(stockComplete),
+                         reinterpret_cast<void*>(&CompleteProp))!=MH_OK){
+        MH_RemoveHook(reinterpret_cast<void*>(base+0xafda1e));MH_RemoveHook(singleton);MH_RemoveHook(fn);
+        MH_RemoveHook(hide);MH_RemoveHook(show);MH_RemoveHook(leave);return false;
     }
     ready.store(true,std::memory_order_release);return true;
 }
@@ -342,26 +351,36 @@ inline bool NearFrame(const native_join::Body& a,const native_join::Body& b){
     float d{};for(unsigned i=0;i<3;++i){const auto diff=a.v[i]-b.v[i];d+=diff*diff;}
     return d<.0001f&&std::abs(tw_movement::detail::Dot(Rotation(a),Rotation(b)))>.99994f;
 }
-template<class Current> bool AfterPropJob(const Binding& p,const Bag& bag,Current current){
-    if(!partner_hideout::Track(bag)||!current())return false;
-    native_join::Body actor{},target{},logical{},render{};
+inline bool CommitGroupWorld(Ptr group){
+    using Commit=void(__fastcall*)(Ptr,Ptr,bool);
+    __try{reinterpret_cast<Commit>(mem::game+retail::groupWorldCommit)(group+0x40,group+0x1d0,true);return true;}
+    __except(NR_FREEZE_FILTER(71,EXCEPTION_EXECUTE_HANDLER)){return false;}
+}
+template<class Current,class Commit> bool SubmitFloor(const Binding& viewer,const Binding& p,const Bag& bag,Current current,Commit commit){
+    if(!partner_hideout::Track(bag)||!current()||!PrivatePartner(viewer,p))return false;
+    native_join::Body actor{},target{},render{};
     if(!RenderWorld(p.actor,actor)||!Placed(actor,bag,target)||!RenderWorld(p.prop,render))return false;
     if(NearFrame(target,render)){++finalRoots;return true;}
-    // The object's own locator has to agree first. Restrict the last attachment repair
-    // to this private prop's fully evaluated frame group and retain its asset's affine scale.
+    // The attachment may have replaced both the simulation and render roots.
+    // Stock submits the private group's staging matrix through its world setter.
     Ptr group{},actorGroup{},localGroup{},localPropGroup{},asset{},again{};
-    const auto viewer=ControllerOrProp(mem::Seat(0));
     player_math::Matrix old{},snapshot{};player_math::Affine affine{};
-    if(!ReadBoundWorld(p.prop,logical)||!NearFrame(target,logical)||!PrivatePartner(viewer,p)||
-       !mem::Read(p.prop+0x1c0,group)||!group||!mem::Read(p.actor+0x1c0,actorGroup)||group==actorGroup||
+    if(!mem::Read(p.prop+0x1c0,group)||!group||!mem::Read(p.actor+0x1c0,actorGroup)||group==actorGroup||
        !mem::Read(viewer.actor+0x1c0,localGroup)||group==localGroup||
        (viewer.prop&&(!mem::Read(viewer.prop+0x1c0,localPropGroup)||group==localPropGroup))||
        !mem::Read(group+0x28,asset)||!asset||!mem::Read(group+0x40,old)||!player_math::DecomposeAffine(old,affine))return false;
+    Ptr mask{};unsigned words{};
+    if(!mem::Read(group+0xa0,mask)||!mem::Read(group+0xb8,words)||words>128||(!mask&&words))return false;
+    if(words)for(auto other:{actorGroup,localGroup,localPropGroup}){
+        Ptr otherMask{};
+        if(other&&(!mem::Read(other+0xa0,otherMask)||otherMask==mask))return false;
+    }
     std::copy_n(target.v.begin(),4,affine.rigid.position.begin());affine.rigid.rotation=Rotation(target);
     const auto matrix=player_math::MatrixFromAffine(affine);
     if(!player_math::ValidMatrix(matrix,1000000)||!mem::Read(group+0x40,snapshot)||snapshot!=old||!current()||
        !mem::Read(group+0x28,again)||again!=asset||!mem::Read(p.prop+0x1c0,again)||again!=group||
-       !mem::Write(group+0x40,matrix)||!RenderWorld(p.prop,render)||!NearFrame(render,target))return false;
+       !mem::Write(group+0x1d0,matrix)||!commit(group))return false;
+    if(!RenderWorld(p.prop,render)||!NearFrame(render,target)||!current())return false;
     ++finalRepairs;++finalRoots;return true;
 }
 inline void RefreshMesh(Ptr updated,bool completed=false){
@@ -371,13 +390,20 @@ inline void RefreshMesh(Ptr updated,bool completed=false){
     if(!offer.target.prop)return;
     const auto current=[&]{
         const auto live=Bound(mem::Seat(1));const auto now=GetTickCount64();
-        return live.active&&live.visible&&SameInstance(offer.target,live)&&!Same(live.owner,mem::Seat(0))&&
+        return wantedProp.load(std::memory_order_acquire)==offer.target.prop&&live.active&&live.visible&&
+            SameInstance(offer.target,live)&&PrivatePartner(ControllerOrProp(mem::Seat(0)),live)&&
             remoteBound.load(std::memory_order_acquire).Holds(live.owner,live.propHandle,live.control,now)&&
             revive_tracks::drawing.AllowsOrdinary(1,live.actor,live.owner.generation,now)&&
             !r97_players::ExclusiveFrame(live.actor)&&!r97_players::Held(live.actor,now);
     };
-    if(completed&&updated==offer.target.prop)AfterPropJob(offer.target,offer.bag,current);
+    if(completed&&updated==offer.target.prop)SubmitFloor(ControllerOrProp(mem::Seat(0)),offer.target,offer.bag,current,CommitGroupWorld);
     if(offer.pose.count&&current()&&DisplayMesh(offer.target,offer.pose,current))++propMeshShown;
+}
+inline Ptr __fastcall CompleteProp(Ptr prop){
+    const auto saved=GetLastError();
+    if(prop&&wantedProp.load(std::memory_order_acquire)==prop)RefreshMesh(prop,true);
+    SetLastError(saved);
+    return stockComplete(prop);
 }
 inline void ReleaseAuthority(){
     demand.store({},std::memory_order_release);
@@ -392,7 +418,15 @@ template<class Current> void Restore(Handle local,Handle remote,std::uint64_t bi
     if(!copy.actor||copy.art!=presented.art||!Same(presented.prop,copy.propHandle)){presented={};return;}
     if(copy.active||copy.visible)Apply(local,remote,{presented.art,false},current);
     const auto seen=Bound(remote);
-    if(!seen.actor||!SameInstance(copy,seen)||(!seen.active&&!seen.visible))presented={};
+    if(!SameInstance(copy,seen)){presented={};return;}
+    if(!seen.active&&!seen.visible){
+        const auto still=[&]{
+            const auto live=Bound(remote);
+            return current()&&Same(mem::Seat(0),local)&&Same(mem::Seat(1),remote)&&SameInstance(seen,live)&&!live.active&&!live.visible;
+        };
+        DrawParts body{},bag{};
+        if(Parts(seen.actor,body)&&Parts(seen.prop,bag)&&PresentWorn(ControllerOrProp(local),seen,body,bag,true,still))presented={};
+    }
 }
 template<class Current> void DrawInventory(Handle local,Handle remote,std::uint64_t binding,const partner_hideout::Inventory& v,
                                           Bag legacy,Current current){

@@ -1,6 +1,7 @@
 #pragma once
 #include "ui.hpp"
 #include "../action-follow/appearance_assets.hpp"
+#include "../../partner_backpack_banks.hpp"
 
 namespace native_join::appearance {
 // Matches the string-list ABI used by LookDependenciesReady -> CollectLook.
@@ -99,6 +100,8 @@ class NativeAssets:public nr::NativeAppearanceAssets {
     std::uintptr_t game_,registry_{};
     Supplemental<NativeAssets> supplemental_;
     RetainedBaseWants baseWants_;
+    std::uint64_t nextInventoryWant_{};
+    bool inventoryWantsHeld_{};
     bool Systems(std::uintptr_t& registry,std::uintptr_t& manager)const{
         std::uintptr_t cache{};std::uint32_t buckets{};
         return native::Read(game_+nr::profile::AssetRegistry,registry)&&registry>=0x10000&&!(registry&7)&&
@@ -127,6 +130,13 @@ class NativeAssets:public nr::NativeAppearanceAssets {
         __except(NR_FREEZE_FILTER(78, EXCEPTION_EXECUTE_HANDLER)){return false;}
     }
 public:
+    // A look's costume dependency list can omit the bank used by the owner's
+    // body commands. Both retail inventory banks use the base loader's pool.
+    void RetainInventoryBanks(std::uint64_t now){
+        if(inventoryWantsHeld_||now<nextInventoryWant_)return;
+        nextInventoryWant_=now+250;
+        inventoryWantsHeld_=standalone::backpack_clips::RetainBanks(nr::AppearancePackages,[this](auto index){return Want(index);});
+    }
     AssetDetail detail;
     PartnerAnimationBanks partnerBanks;
     explicit NativeAssets(std::uintptr_t game):nr::NativeAppearanceAssets(game),game_(game),supplemental_(*this){}

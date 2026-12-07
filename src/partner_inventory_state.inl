@@ -1,6 +1,7 @@
 // Included inside partner_hideout after the existing body/prop codec.
 enum class InventoryPhase : std::uint8_t { Unknown, Worn, Opening, Holding, Returning };
 inline constexpr std::uint64_t InventoryCapability=Sid("no-return-owner-inventory-v2");
+inline constexpr std::uint32_t LegCapability=static_cast<std::uint32_t>(Sid("no-return-inventory-leg-offsets"));
 inline constexpr unsigned MaxBagJoints=48;
 struct BagMesh {
     std::uint32_t rig{},hierarchy{};
@@ -65,15 +66,15 @@ inline Inventory At(const Inventory& a,const Inventory& b,float fraction){
 }
 inline std::size_t InventoryBytes(const Inventory& v){
     if(v.phase<InventoryPhase::Worn||v.phase>InventoryPhase::Returning||!Coherent(v.phase,v.bag))return 0;
-    return 3+(Valid(v.body)&&Acting(v.phase)?8+BodyBytes+(GripValid(v.body.grip)?GripBytes(v.body.grip.mask):0):0)+
+    return 3+(Valid(v.body)&&Acting(v.phase)?8+BodyBytes+(ValidLegs(v.body.legs)?LegBytes:0)+(GripValid(v.body.grip)?GripBytes(v.body.grip.mask):0):0)+
         (Art(v.bag.art)?BagBytes+(Track(v.bag)?TrackBytes:0):0)+
         (Acting(v.phase)&&Art(v.bag.art)&&v.bag.off&&MeshValid(v.mesh)?16+10*v.mesh.count:0);
 }
 inline std::size_t InventoryShape(unsigned meta,unsigned count,unsigned grip){
     const auto phase=static_cast<InventoryPhase>(meta&7);
-    if(phase<InventoryPhase::Worn||phase>InventoryPhase::Returning||(meta&0xc0))return 0;
+    if(phase<InventoryPhase::Worn||phase>InventoryPhase::Returning||(meta&0x80)||((meta&64)&&!(meta&8)))return 0;
     if((meta&8)&&!Acting(phase))return 0;
     if((meta&32)&&!(meta&16))return 0;
     if(count>MaxBagJoints||(count&&(!(meta&16)||!Acting(phase)))||(grip&&!(meta&8)))return 0;
-    return 3+((meta&8)?8+BodyBytes+GripBytes(grip):0)+((meta&16)?BagBytes:0)+((meta&32)?TrackBytes:0)+(count?16+10*count:0);
+    return 3+((meta&8)?8+BodyBytes+GripBytes(grip):0)+((meta&64)?LegBytes:0)+((meta&16)?BagBytes:0)+((meta&32)?TrackBytes:0)+(count?16+10*count:0);
 }

@@ -20,11 +20,24 @@ inline constexpr std::array Bones{
     Sid("l_knee"),Sid("r_knee"),Sid("l_ankle"),Sid("r_ankle"),Sid("l_ball"),Sid("r_ball")
 };
 #include "partner_inventory_grip.inl"
+inline constexpr unsigned FirstLeg=9;
+static_assert(Bones[FirstLeg]==Sid("l_upper_leg") && Bones.back()==Sid("r_ball"));
+struct Legs {
+    bool present{};
+    std::array<tw_movement::V3,Bones.size()-FirstLeg> position{};
+};
+inline bool ValidLegs(const Legs& legs){
+    if(!legs.present)return false;
+    for(const auto& joint:legs.position)for(float x:joint)if(!std::isfinite(x)||std::abs(x)>3.f)return false;
+    return true;
+}
+inline constexpr std::size_t LegBytes=6*(Bones.size()-FirstLeg);
 struct Pose {
     std::uint32_t rig{},hierarchy{};
     std::array<Q,Bones.size()> rotation{};
     std::array<float,3> pelvis{};
     Grip grip{};
+    Legs legs{};
 };
 inline bool Valid(const Pose& p){
     return p.rig&&p.hierarchy&&std::all_of(p.rotation.begin(),p.rotation.end(),partner_head::Unit)&&
@@ -38,6 +51,9 @@ inline Pose At(const Pose& a,const Pose& b,float amount){
     for(unsigned i=0;i<Bones.size();++i)result.rotation[i]=tw_movement::detail::Slerp(a.rotation[i],b.rotation[i],amount);
     for(unsigned i=0;i<3;++i)result.pelvis[i]=a.pelvis[i]+(b.pelvis[i]-a.pelvis[i])*amount;
     result.grip.mask=a.grip.mask&b.grip.mask;
+    result.legs.present=ValidLegs(a.legs)&&ValidLegs(b.legs);
+    if(result.legs.present)for(unsigned i=0;i<result.legs.position.size();++i)for(unsigned k=0;k<3;++k)
+        result.legs.position[i][k]=std::lerp(a.legs.position[i][k],b.legs.position[i][k],amount);
     for(unsigned i=0;i<GripBones.size();++i)if(result.grip.mask&(1u<<i)){
         result.grip.joints[i].rotation=tw_movement::detail::Slerp(a.grip.joints[i].rotation,b.grip.joints[i].rotation,amount);
         for(unsigned j=0;j<3;++j)result.grip.joints[i].position[j]=std::lerp(a.grip.joints[i].position[j],b.grip.joints[i].position[j],amount);

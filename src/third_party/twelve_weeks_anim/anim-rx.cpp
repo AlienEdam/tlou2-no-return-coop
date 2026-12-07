@@ -12,6 +12,7 @@
 #include "anim-internal.hpp"
 #include "../../tw_player_idle_face.hpp"
 #include "anim-effect-weights.hpp"
+#include "../../partner_backpack_clips.hpp"
 #include "../../tw_player_pose_copy.hpp"
 #include "../../players.hpp"
 #include "../../lib/method6/enemy/player_face.hpp"
@@ -713,8 +714,14 @@ uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_
             bool effectlessFaceChunk = false;
             const bool facial = tw_anim_host::FaceClip(rep.npcObj, Rd<uintptr_t>(ctx), table, nameId, srcSkelId, phase, p, effectlessFaceChunk);
             if (!facial) {
-                p = LookupAnimExact(srcSkelId, nameId);
-                if (!p) p = LookupAnimPtr(table, nameId);
+                p = standalone::backpack_clips::ResolveBody(nameId, srcSkelId, LookupAnimExact(srcSkelId, nameId),
+                    [&]{return LookupAnimPtr(table,nameId);}, [](uintptr_t asset,uint64_t name,uint32_t source){
+                        return Rd<uint64_t>(asset+0x18)==name && Rd<uint32_t>(asset+0x50)==source;
+                    });
+                if(!p && standalone::backpack_clips::InBodyBank(nameId,srcSkelId)){
+                    poseUnavailable=true;
+                    return 0; // Do not cache a half-evaluated inventory pose while the bank streams.
+                }
             }
             missing.set(in[i + 4], p == 0);
             if (p) {

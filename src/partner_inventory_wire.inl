@@ -13,7 +13,8 @@ inline bool ReadBagJoint(std::span<const std::uint8_t>& data,BagJoint& row){
 inline void WriteInventory(std::uint8_t* dest,const Inventory& v){
     const bool body=Acting(v.phase)&&Valid(v.body);
     const bool bag=Art(v.bag.art);
-    *dest++=static_cast<std::uint8_t>(static_cast<unsigned>(v.phase)|(body?8:0)|(bag?16:0)|(bag&&Track(v.bag)?32:0));
+    const bool legs=body&&ValidLegs(v.body.legs);
+    *dest++=static_cast<std::uint8_t>(static_cast<unsigned>(v.phase)|(body?8:0)|(bag?16:0)|(bag&&Track(v.bag)?32:0)|(legs?64:0));
     const auto count=static_cast<std::uint8_t>(Acting(v.phase)&&bag&&v.bag.off&&MeshValid(v.mesh)?v.mesh.count:0);
     *dest++=count;
     const auto grip=static_cast<std::uint8_t>(body&&GripValid(v.body.grip)?v.body.grip.mask:0);
@@ -22,6 +23,9 @@ inline void WriteInventory(std::uint8_t* dest,const Inventory& v){
     Frame frame{};if(body)frame.pose=v.body;frame.bag=v.bag;
     Write(dest,frame);
     dest+=Size(frame);
+    if(legs)for(const auto& joint:v.body.legs.position)for(float x:joint){
+        const auto mm=static_cast<std::int16_t>(std::lround(x*1000.f));std::memcpy(dest,&mm,2);dest+=2;
+    }
     for(unsigned i=0;i<GripBones.size();++i)if(grip&(1u<<i))WriteBagJoint(dest,v.body.grip.joints[i]);
     if(!count)return;
     std::memcpy(dest,&v.mesh.rig,4);std::memcpy(dest+4,&v.mesh.hierarchy,4);std::memcpy(dest+8,&v.mesh.names,8);dest+=16;
@@ -35,12 +39,19 @@ inline bool ReadInventory(std::span<const std::uint8_t> bytes,Inventory& v){
         if(!identity.skeleton||!identity.hierarchy)return false;
         bytes=bytes.subspan(8);
     }
-    const auto extra=GripBytes(grip)+(count?16u+10u*count:0u);
+    const auto extra=GripBytes(grip)+((meta&64)?LegBytes:0)+(count?16u+10u*count:0u);
     Frame decoded{};if(!Read(bytes.first(bytes.size()-extra),identity,decoded))return false;
     if(bool(meta&8)!=Valid(decoded.pose)||bool(meta&16)!=Art(decoded.bag.art)||bool(meta&32)!=Track(decoded.bag))return false;
     v={static_cast<InventoryPhase>(meta&7),decoded.pose,decoded.bag};
     if(!Coherent(v.phase,v.bag))return false;
     bytes=bytes.last(extra);v.body.grip.mask=grip;
+    if(meta&64){
+        v.body.legs.present=true;
+        for(auto& joint:v.body.legs.position)for(float& x:joint){
+            std::int16_t mm{};std::memcpy(&mm,bytes.data(),2);x=float(mm)*.001f;bytes=bytes.subspan(2);
+        }
+        if(!ValidLegs(v.body.legs))return false;
+    }
     for(unsigned i=0;i<GripBones.size();++i)if((grip&(1u<<i))&&!ReadBagJoint(bytes,v.body.grip.joints[i]))return false;
     if(!count)return true;
     if(!v.bag.off)return false;
