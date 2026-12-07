@@ -34,6 +34,7 @@ bool OnRetrieval(const i::Object& row,id::Body physical,Id now,Remove claim,Publ
     return publish(row.ctx,e,now);
 }
 inline void __fastcall RetireHook(Ptr p){
+    if(reinterpret_cast<Ptr>(_ReturnAddress())==base+0x881b17)world_resources::native::Retiring(p);
     if(activePickup&&reinterpret_cast<Ptr>(_ReturnAddress())==base+0x881b17){
         const auto saved=GetLastError();const auto now=GetTickCount64();
         if(OnRetrieval(*activePickup,id::BodyOf(p),now,&i::RemoveMine,
@@ -48,7 +49,11 @@ inline void InvokePickup(const i::Object& row,Ptr control,const void* input,Ptr 
 }
 inline void __fastcall PickupHook(Ptr control,const void* input,Ptr mode,bool* result){
     const auto saved=GetLastError();const auto row=PickupObject(control,GetTickCount64());
-    if(!row){SetLastError(saved);stockPickup(control,input,mode,result);return;}
+    if(!row){
+        SetLastError(saved);
+        if(world_resources::native::Intercept(control,input,mode,result))return;
+        SetLastError(saved);stockPickup(control,input,mode,result);return;
+    }
     const auto picker=input?id::Handle(reinterpret_cast<Ptr>(input)):id::Body{};
     if(!row.local||row.phase!=i::Phase::Flight||picker!=row.owner||!id::Resolve(picker)){
         if(result)*result=false;

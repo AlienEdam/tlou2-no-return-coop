@@ -230,8 +230,8 @@ inline bool Prepare(Ptr base){
                          reinterpret_cast<void*>(&SubmitBag))!=MH_OK){
         MH_RemoveHook(singleton);MH_RemoveHook(fn);MH_RemoveHook(hide);MH_RemoveHook(show);MH_RemoveHook(leave);return false;
     }
-    stockComplete=reinterpret_cast<CompleteFn>(base+retail::propComplete);
-    if(MH_CreateCallHook(reinterpret_cast<void*>(base+retail::propCompleteCall),reinterpret_cast<void*>(stockComplete),
+    stockComplete=reinterpret_cast<CompleteFn>(base+retail::backpack::propComplete);
+    if(MH_CreateCallHook(reinterpret_cast<void*>(base+retail::backpack::propCompleteCall),reinterpret_cast<void*>(stockComplete),
                          reinterpret_cast<void*>(&CompleteProp))!=MH_OK){
         MH_RemoveHook(reinterpret_cast<void*>(base+0xafda1e));MH_RemoveHook(singleton);MH_RemoveHook(fn);
         MH_RemoveHook(hide);MH_RemoveHook(show);MH_RemoveHook(leave);return false;
@@ -353,7 +353,7 @@ inline bool NearFrame(const native_join::Body& a,const native_join::Body& b){
 }
 inline bool CommitGroupWorld(Ptr group){
     using Commit=void(__fastcall*)(Ptr,Ptr,bool);
-    __try{reinterpret_cast<Commit>(mem::game+retail::groupWorldCommit)(group+0x40,group+0x1d0,true);return true;}
+    __try{reinterpret_cast<Commit>(mem::game+retail::backpack::groupWorldCommit)(group+0x40,group+0x1d0,true);return true;}
     __except(NR_FREEZE_FILTER(71,EXCEPTION_EXECUTE_HANDLER)){return false;}
 }
 template<class Current,class Commit> bool SubmitFloor(const Binding& viewer,const Binding& p,const Bag& bag,Current current,Commit commit){

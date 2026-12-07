@@ -153,6 +153,7 @@ void __fastcall GameFrame(void* component) {
     enemy_ping::channel.ObserveFrameGap(previousBeat,beat);
     try {
         const auto now=GetTickCount64();actors::PublishScene(now);
+        world_resources::native::Frame(now);
         nj::ui::Frame();
     }
     catch(...) {std::lock_guard lock(nj::shared.mutex);nj::shared.Fail(nj::Failure::NativeRefused);}
@@ -985,6 +986,8 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
        !Hook(enemy_shots::EmitSite.rva,&enemy_shots::Emit,enemy_shots::stockEmit)||!player_throw_arrow::Install(base)||
        !player_throw_mine::Install(base)||!player_shot_surface::Install(base)||
        !breakables::native::Install(base))return start_report::Refused(__LINE__);
+    if(!world_resources::native::Install(base,player_throw_mine::stockPickup,player_throw_mine::stockRetire))
+        return start_report::Refused(__LINE__);
     const unsigned injury=enemy_wound_native::Install(base)?static_cast<unsigned>(enemy_wounds::Feature::Injury):0u;
     const unsigned blood=enemy_wound_surface::Ready()?static_cast<unsigned>(enemy_wounds::Feature::Blood):0u;
     enemy_wounds::EnableCapture(injury|blood);

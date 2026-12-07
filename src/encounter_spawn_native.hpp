@@ -9,8 +9,8 @@ namespace physics=enemy_ping_hud;
 namespace mem=native_join::native;
 inline bool available{};
 inline bool Verify(Id image){
-    for(auto pin:{retail::spawnPosition,retail::spawnRotation,retail::spawnFrame,retail::spawnMesh,
-                  retail::spawnProject,retail::spawnTagged,retail::spawnUnobstructed,retail::spawnHitFraction})
+    for(auto pin:{retail::spawn::spawnPosition,retail::spawn::spawnRotation,retail::spawn::spawnFrame,retail::spawn::spawnMesh,
+                  retail::spawn::spawnProject,retail::spawn::spawnTagged,retail::spawn::spawnUnobstructed,retail::spawn::spawnHitFraction})
         if(!pin_match::Matches(image,pin))return false;
     for(auto pin:{encounter_join_pin::DarrayAt,encounter_join_pin::DarrayCount,encounter_join_pin::ObjectLocator,
                   encounter_join_pin::SpawnerLocator})
@@ -32,12 +32,12 @@ class Game {
         Id v{};Call(rva,args,v);return v;
     }
     bool Position(Id frame,Point& p)const{
-        return frame&&mem::Read(Value(retail::spawnPosition.rva,{frame}),p)&&Valid(p);
+        return frame&&mem::Read(Value(retail::spawn::spawnPosition.rva,{frame}),p)&&Valid(p);
     }
     Id Frame(Point point,Id rotation=0)const{
         const auto v=Value(physics::retail::Bindings[physics::retail::Vector].entry.rva,
                            {Float(point.x),Float(point.y),Float(point.z),Float(1),0});
-        return v?Value(retail::spawnFrame.rva,{v,rotation,0,0,0}):0;
+        return v?Value(retail::spawn::spawnFrame.rva,{v,rotation,0,0,0}):0;
     }
     Id Locator(Id marker)const{
         return marker==Boss?Value(encounter_join_pin::ObjectLocator.rva,{Sid("player")}):
@@ -73,7 +73,7 @@ public:
         return valid?selected:0;
     }
     template<class Match> Id FindCheckpoint(Match match,Point& point)const{
-        const auto list=Value(retail::spawnTagged.rva,{Sid("rogue-player-spawner"),0,0,0});
+        const auto list=Value(retail::spawn::spawnTagged.rva,{Sid("rogue-player-spawner"),0,0,0});
         Id selected{};
         const bool valid=Markers(list,[&](Id id){
             Point p{};
@@ -84,7 +84,7 @@ public:
     bool BuddyPoint(Id group,Point anchor,Point& best)const{
         if(group==Sid("player-spawn-points-defense"))return MarkerPoint(Sid("def-buddy-spawn-1"),best);
         if(group!=Boss)return false;
-        const auto list=Value(retail::spawnTagged.rva,{Sid("buddy-spawner"),0,0,0});
+        const auto list=Value(retail::spawn::spawnTagged.rva,{Sid("buddy-spawner"),0,0,0});
         bool found=false;
         return Markers(list,[&](Id id){
             Point p{};
@@ -93,12 +93,12 @@ public:
     }
     Id Project(Id marker,Point desired,Point& floor)const{
         const auto anchor=Locator(marker);
-        const auto rotation=anchor?Value(retail::spawnRotation.rva,{anchor}):0;
-        const auto mesh=Value(retail::spawnMesh.rva,{});
+        const auto rotation=anchor?Value(retail::spawn::spawnRotation.rva,{anchor}):0;
+        const auto mesh=Value(retail::spawn::spawnMesh.rva,{});
         if(!rotation||!mesh)return 0;
         const auto frame=Frame(desired,rotation);
         // Retail buddy query, with the failure flag set. A missed polygon returns null.
-        const auto nav=frame?Value(retail::spawnProject.rva,{frame,Float(1),Float(2),Float(1),1,mesh}):0;
+        const auto nav=frame?Value(retail::spawn::spawnProject.rva,{frame,Float(1),Float(2),Float(1),1,mesh}):0;
         return Position(nav,floor)?nav:0;
     }
     bool Probe(Point anchor,Point floor,Casts& c)const{
@@ -129,7 +129,7 @@ public:
         for(auto n:{c.body,c.path}){
             Id empty{};
             if(!nr_runner::RayInPreviousFrame(c.pool,previous.current,n,previous.first,previous.count)||
-               !Call(retail::spawnUnobstructed.rva,{n},empty))return Clearance::Blocked;
+               !Call(retail::spawn::spawnUnobstructed.rva,{n},empty))return Clearance::Blocked;
             if(empty==1)continue;
             if(n==c.body||empty)return Clearance::Blocked;
             const auto lease=animation::publishedBinding.load();
@@ -138,7 +138,7 @@ public:
             if(!lease||lease->partner!=seat||lease->local!=Owner()||!actor||!mem::Read(actor+0xc0,replica)||
                !Call(physics::retail::Bindings[physics::retail::Hit].entry.rva,{n},hit)||!hit||hit!=replica||
                !Position(Value(encounter_join_pin::ObjectLocator.rva,{hit}),at)||
-               !Call(retail::spawnHitFraction.rva,{n},fraction)||mem::Resolve(seat)!=actor||
+               !Call(retail::spawn::spawnHitFraction.rva,{n},fraction)||mem::Resolve(seat)!=actor||
                !AnchorContact(floor,anchor,at,std::bit_cast<float>(static_cast<unsigned>(fraction))))return Clearance::Blocked;
         }
         return Clearance::Clear;

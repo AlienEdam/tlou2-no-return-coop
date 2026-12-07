@@ -372,3 +372,7 @@ PASS r295 simultaneous partial fractures merge with exact detached slots and reo
 PASS r292 retail backpack open idle close, private floor and worn handoff across 206 looks, Joel kneel and Ellie control
 PASS r294 host-selected encounter starts, local clearance, fallback and session isolation
 PASS r294 seven retail entry actions replay both seats, blocked points and stock fallback
+PASS r293 shared resource identity, host arbitration, replay, one-sided spawns and late joins
+PASS r293 both stock collectors, observer-only retirement and actor-free container opening
+PASS r293 archived pickup, retirement and container bindings reject altered retail code
+PASS r296 signed Hello masks, legacy verdicts and independent resource and glass messages

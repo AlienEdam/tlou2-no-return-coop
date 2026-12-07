@@ -44,6 +44,7 @@ inline bool Verify(std::uintptr_t base){
 }
 }
 
+namespace backpack {
 inline constexpr std::uintptr_t propAttachmentJob=0x1e66a10,propCompleteCall=0x1e66ad2,propComplete=0x1b0c1a0,
     groupWorldCommit=0x1354f50,wornChildName=0xda71b0,wornChildLookup=0x1e22ea0,
     hideWornChild=0x1482880,showWornChild=0x14881c0,showWornPart=0x1488380;
@@ -60,7 +61,10 @@ inline constexpr pin_match::Pin inventoryRenderPins[]{
     {"show the worn child primary rows",showWornChild,0x55,0x046c0a63556e1144ULL},
     {"show the named worn part",showWornPart,0x60,0x9a9a388ff569618aULL},
 };
+}
+
 inline constexpr char gameHash[]="5bab2dccf313b1b89f41957aab679a618be8a135e65cff9bfd40ce0069ec8d31";
+namespace spawn {
 inline constexpr pin_match::Pin spawnPosition{"get-locator-position",0xd44c80,0x101,0x1e31373c98975700ULL},
     spawnRotation{"get-locator-rotation",0xd44d90,0x102,0xe1a25e6adeea7c87ULL},
     spawnFrame{"alloc-bound-frame",0xd51240,0x21d,0x1da5fb7ec7abd8aaULL},
@@ -69,6 +73,37 @@ inline constexpr pin_match::Pin spawnPosition{"get-locator-position",0xd44c80,0x
     spawnTagged{"get-spawners-by-tag",0xd4a2e0,0xea,0xfe6363dbe3cb45cULL},
     spawnUnobstructed{"wait-raycast-hit-nothing?",0x2048610,0x35f,0xda468a2d868a79f6ULL},
     spawnHitFraction{"wait-raycast-t",0x2048c60,0x327,0xe4ed594bbae24b7aULL};
+}
+
+namespace resource {
+inline constexpr pin_match::Pin worldResourcePins[]{
+    {"world pickup process setup",0x884c60,0x30,0x01b11c445baeda46ULL},
+    {"script pickup process setup",0x87ab80,0x30,0x2a06f52bb3649082ULL},
+    {"world pickup owns its interaction controller",0x88595f,0x3b,0x6419bf6dff36ef05ULL},
+    {"script pickup owns the same interaction controller",0x87ad0e,0x41,0x7df7212c4b8130aaULL},
+    {"openable setup clears opened and child-picked flags",0x88e2e0,0x70,0xc5ffa28784fa2ae9ULL},
+    {"process to its authored spawner",0x304890,8,0x0a2c9e43d02d9145ULL},
+    {"get-spawner-name reads its definition symbol",0xd49655,0x26,0xd6930d48d6892c0ULL},
+    {"get-spawner-level reads its level symbol",0xd48d4c,0x1a,0xb04de5a52b3a9325ULL},
+    {"get-spawner-position takes the first vector of the resolved frame",0xd497fa,0x15,0x8ea6c39a72643c84ULL},
+    {"spawner frame starts with the authored local transform before parenting",0x1bc39b7,0xf,0xdef38ee74cb0f507ULL},
+    {"initial world transform of a loose resource",0x133db30,0x112,0xa7fb8a0de78cd044ULL},
+    {"stock pickup resolves get-item-id",0x880410,0x11b,0x332271ea25449a72ULL},
+    {"stock native pickup item symbol",0x8849c0,0xe,0x76a53ec76d28e16aULL},
+    {"pickup completion and synchronous argument use",0x881adf,0x38,0x6fb45dba74a5c704ULL},
+    {"stock pickup interaction tail has no borrowed mode consumer",0x1bbad30,3,0x69bc481c23de2d4dULL},
+    {"pickup mode symbol",0x880add,0x12,0x5a060df5ee11e351ULL},
+    {"pickup mode flags",0x880e16,0x27,0x34fabfd0bc241569ULL},
+    {"openable reads its prior opened state and optional actor",0x88eeb0,0x94,0x0b61fb4bd9e77989ULL},
+    {"openable persists its selected contents and opened state",0x88f419,0x32,0x7f3b42f80896ec2cULL},
+    {"stock actor-free open from a closed object",0x5e51b3,0x46,0xefc8860643799df1ULL},
+    {"stock restore uses the open action with an empty actor",0x88def2,0x37,0x5c75ec2327f01643ULL}
+};
+inline bool WorldResourcesVerified(std::uintptr_t base){
+    for(const auto& pin:worldResourcePins)if(!pin_match::Matches(base,pin))return false;
+    return true;
+}
+}
 inline constexpr std::uintptr_t meleePollCall=0xece12c,meleePoll=0xece150,meleeComboCall=0xece261,
     meleeCommandRead=0x1d9d2e0,meleeQueueCall=0xece2c8,meleeEnqueue=0xec1ef0,meleeClearOne=0xe71fd0;
 inline constexpr pin_match::Pin grappleInputPins[]{

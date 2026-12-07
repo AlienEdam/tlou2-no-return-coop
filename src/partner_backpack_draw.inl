@@ -65,7 +65,7 @@ inline void SetModel(Ptr prop,bool show,int view){
 }
 inline void SetWorn(Ptr draw,std::uint64_t part,bool wear){
     using Set=void(__fastcall*)(Ptr,std::uint64_t,int,bool);
-    reinterpret_cast<Set>(mem::game+(wear?retail::showWornPart:0x1482a30))(draw,part,0,false);
+    reinterpret_cast<Set>(mem::game+(wear?retail::backpack::showWornPart:0x1482a30))(draw,part,0,false);
 }
 struct Children {
     Ptr collection{},rows{};unsigned count{};
@@ -97,8 +97,8 @@ inline bool StockChild(Ptr actor,const Children& children,unsigned which,unsigne
     using Name=std::uint64_t*(__fastcall*)(Ptr,std::uint64_t*,unsigned);
     using Find=int(__fastcall*)(Ptr,std::uint64_t);
     __try{
-        if(reinterpret_cast<Name>(mem::game+retail::wornChildName)(actor,&name,which)!=&name)return false;
-        const auto row=name?reinterpret_cast<Find>(mem::game+retail::wornChildLookup)(children.collection,name):-1;
+        if(reinterpret_cast<Name>(mem::game+retail::backpack::wornChildName)(actor,&name,which)!=&name)return false;
+        const auto row=name?reinterpret_cast<Find>(mem::game+retail::backpack::wornChildLookup)(children.collection,name):-1;
         index=row<0?UINT_MAX:static_cast<unsigned>(row);
         return index==UINT_MAX||index<children.count;
     }__except(NR_FREEZE_FILTER(71,EXCEPTION_EXECUTE_HANDLER)){return false;}
@@ -107,8 +107,8 @@ inline bool SetChild(Ptr controller,bool wear){
     __try{
         if(wear){
             using Show=void(__fastcall*)(Ptr,int,bool,std::uint64_t);
-            reinterpret_cast<Show>(mem::game+retail::showWornChild)(controller,0,false,UINT64_MAX);
-        }else reinterpret_cast<ModelFn>(mem::game+retail::hideWornChild)(controller,0,false);
+            reinterpret_cast<Show>(mem::game+retail::backpack::showWornChild)(controller,0,false,UINT64_MAX);
+        }else reinterpret_cast<ModelFn>(mem::game+retail::backpack::hideWornChild)(controller,0,false);
         return true;
     }__except(NR_FREEZE_FILTER(71,EXCEPTION_EXECUTE_HANDLER)){return false;}
 }

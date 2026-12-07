@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <string>
 #include "../src/player_dodge_callback.hpp"
+#include "../src/retail_pins.hpp"
 #include "../src/coop_revive_ring_pins.hpp"
 #include "../src/coop_revive_play_pins.hpp"
 #include "../src/coop_revive_interact_pins.hpp"
@@ -137,7 +138,7 @@ constexpr std::array<Address,23> collisionBindings{
     0x1d379f0,0x1d35690,0x1d3ad3d,0x1d3af57,0xc93402,0xb451f0,0x1d2f15d,0xb45980,
     0xb45210,0xda7960,0x1340d70,0x2ca41e8+0x78,0x2ca4330+0x40,0x2cfc988+0xb30};
 constexpr std::array<Address,1> bagDraw{0x11590d0};
-constexpr std::array<Address,2> bagFactory{0xafda1e,standalone::retail::propCompleteCall};
+constexpr std::array<Address,2> bagFactory{0xafda1e,standalone::retail::backpack::propCompleteCall};
 constexpr std::array<Address,8> collisionCalls{
     0xc3e730,0xc3eabd,0xc3f07f,0xc3f211,0xc3f446,0xc3eb6b,0xc3f300,0xc3f52e};
 constexpr std::array<Address,8> collisionTargets{
@@ -152,7 +153,7 @@ constexpr trace::U Requested(bool ordinary){return ordinary?(allTaps&~listenerMa
 
 static bool CheckBindings(Address base,Verify backpack){
     for(const auto& pin:bag::DrawPins)if(!RejectAltered(base,pin.rva,backpack))return false;
-    for(const auto& pin:standalone::retail::inventoryRenderPins)if(!RejectAltered(base,pin.rva,backpack))return false;
+    for(const auto& pin:standalone::retail::backpack::inventoryRenderPins)if(!RejectAltered(base,pin.rva,backpack))return false;
     if(!RejectAltered(base,0x2da2f90+0x600,backpack))return false;
     for(const auto at:bagSlots)if(!RejectAltered(base,at,backpack))return false;
     for(const auto at:collisionBindings)if(!RejectAltered(base,at,&standalone::VerifyPartnerCollision))return false;
@@ -250,6 +251,10 @@ int wmain(int argc,wchar_t** argv) {
     if(!image)return 3;
     const auto base=reinterpret_cast<std::uintptr_t>(MapViewOfFile(image,FILE_MAP_READ,0,0,0));
     if(!base)return 4;
+    if(!standalone::retail::resource::WorldResourcesVerified(base))return 146;
+    for(const auto& pin:standalone::retail::resource::worldResourcePins)
+        if(!RejectAltered(base,pin.rva,&standalone::retail::resource::WorldResourcesVerified))return 146;
+    std::puts("PASS r293 archived pickup, retirement and container bindings reject altered retail code");
     namespace ring=standalone::coop_revive_ring::retail;
     if(!ring::Verify(base))return 255;
     for(const auto& p:ring::Pins)
@@ -350,7 +355,7 @@ int wmain(int argc,wchar_t** argv) {
     const auto collisionStock=ReadHooks(base,scope267::collisionCalls);
     const auto captureStock=ReadHooks(base,scope267::woundCapture);
     const auto listenerStock=ReadHooks(base,scope267::listeners);
-    if(!scope267::OriginalCallTargets(scope267::bagFactory,std::array<std::uintptr_t,2>{0x14cd790,standalone::retail::propComplete},factoryStock)||
+    if(!scope267::OriginalCallTargets(scope267::bagFactory,std::array<std::uintptr_t,2>{0x14cd790,standalone::retail::backpack::propComplete},factoryStock)||
        !scope267::OriginalCallTargets(scope267::collisionCalls,scope267::collisionTargets,collisionStock))return 132;
     const auto r267RoutesMatch=[&](bool installed){
         return CheckHooks(base,scope267::bagDraw,drawStock,installed)&&callsMatch(scope267::bagFactory,factoryStock,installed)&&
