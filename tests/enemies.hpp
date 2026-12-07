@@ -6,6 +6,11 @@ namespace enemy_fixture {
 namespace en=standalone::enemies;
 namespace anim=standalone::enemy_animation;
 namespace pose=nr_enemy::pose;
+struct InfectedRenderClock {
+    inline static std::uint64_t frame{};
+    standalone::ordinary_transition::Clock old=standalone::ordinary_transition::frameClock.exchange(+[]{return frame;});
+    ~InfectedRenderClock(){standalone::ordinary_transition::frameClock=old;}
+};
 // The two-process test drives the stock type-8 and post-0x10 callbacks over
 // actual authenticated packets. Only the retail locator and joint leaves are
 // replaced. Each process owns a different infected object, handle and rig.
@@ -40,6 +45,9 @@ struct InfectedActor {
         Put(resource,0x50,Address(hierarchy));Put(resource,0x68,Address(names));Put(resource,0x34,guest?77u:44u);Put(resource,0x48,3u);
         Put(hierarchy,0x2c,0x70u);Put(hierarchy,0x3c,0x90u);Put(hierarchy,0x80,std::uint16_t{3});Put(hierarchy,0x82,std::uint16_t{3});
         Put(hierarchy,0xa4,0x50u);for(int i=0;i<3;++i)Put(hierarchy,0xe4+16u*static_cast<unsigned>(i),i-1);
+    }
+    void Evaluated(const pose::NativePose& rig){
+        Put(instance,0x40,standalone::player_math::MatrixFrom({rig.position,rig.rotation}));
     }
     static inline void (*afterRead)(){};
     static pose::NativePose* __fastcall Read(void* locator,pose::NativePose* out){

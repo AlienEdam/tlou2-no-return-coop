@@ -519,6 +519,7 @@ inline bool RootMatches(const RootPose& a,const RootPose& b){
     for(unsigned i=0;i<4;++i){dot+=a.rotation[i]*b.rotation[i];aa+=a.rotation[i]*a.rotation[i];bb+=b.rotation[i]*b.rotation[i];}
     return distance<=.000001f&&dot*dot>=.99999f*aa*bb;
 }
+inline void RememberOrdinaryLanding(const nr_enemy::View&,const enemy_animation::Map&,const RootPose&,std::uint64_t);
 inline void PlaceSignedBirth(Game& game,wave_spawns::Scope scope,const wave_spawns::Birth& birth,
                             wave_spawns::LocalBody body,std::uint64_t now){
     const auto seen=waveOrders.PlacementBinding(scope,birth,body);
@@ -561,6 +562,12 @@ inline void PlaceSignedBirth(Game& game,wave_spawns::Scope scope,const wave_spaw
         ++signedBirthReadbacks;
         if(correct){
             CancelReleasedMotion(body.actor);
+            const auto view=book.TrialView(birth.spawner,birth.occurrence);
+            std::uint64_t look{};
+            if(view.key.id==body.id&&view.key.run==scope.run&&view.key.encounter==scope.encounter&&
+               nr_enemy::Read(body.actor+0x180,look)&&current())
+                RememberOrdinaryLanding(view,{body.actor,body.id,look,birth.spawner,version,body.generation,
+                    birth.occurrence,birth.hostId,body.handle},actual,verified.tick);
             ++signedBirthCorrections;++initialRoots;
             infected_motion_counts::counts.Note(infected_archetype::registry.Find(birth.spawner),
                 infected_motion_counts::Event::SignedBirth,enemy_animation::Family(body.actor)==2);
@@ -648,11 +655,13 @@ struct RootHistory {
     infected_navigation::Playback navigation{};
     ordinary_locator::Entrance bufferedNavigation{};
     ordinary_locator::Return jumpGlide{};
-    enemy_roots::StalkerDisplay stalkerDisplay{};
+    enemy_roots::OrdinaryDisplay display{};
     RootPose lastCommitted{};
     bool navigationShared{};
     bool committed{};std::uint32_t committedSource{};ordinary_binding::Id committedAdmission{};
     ordinary_binding::Ticket admission{};
+    enemy_animation::Map displayActor{};
+    nr_enemy::Key displayKey{};
     void Committed(const RootPose& root,std::uint32_t stamp,ordinary_binding::Id accepted=0){
         lastCommitted=root;committedSource=stamp;committedAdmission=accepted;committed=true;
     }
@@ -672,14 +681,15 @@ struct RootHistory {
         return now-sharedSince<10000?action:SharedAction{};
     }
     void YieldPhysical(const enemy_animation::Map& map,const RootPose& native,SharedAction action,std::uint64_t now){
-        follow.Local(native,now);navigation.Released(native,now);bufferedNavigation.Stock(now);jumpGlide={};stalkerDisplay={};lastPhysicalDraw=now;
+        follow.Local(native,now);navigation.Released(native,now);bufferedNavigation.Stock(now);jumpGlide={};display={};lastPhysicalDraw=now;
         infected_playback_trace::journal.Note(map,false,infected_playback_trace::Stage::SharedMeleeRoot,{now,0},action.name);
     }
     void Select(const Track& track,const enemy_animation::Map& map,std::uint64_t now){
         if(key==track.key&&actor==map&&ownership==track.ownership&&admission==track.admission)return;
         admission=track.admission;committed=false;
         navigationCheck=navigationFrame=0;navigationPerformer=ClickerPerformer::Unknown;
-        sharedSince=lastPhysicalDraw=0;performerOwned=false;navigation={};bufferedNavigation={};jumpGlide={};stalkerDisplay={};navigationShared=false;
+        sharedSince=lastPhysicalDraw=0;performerOwned=false;navigation={};bufferedNavigation={};jumpGlide={};navigationShared=false;
+        if(displayActor!=map||displayKey!=track.key){display={};displayActor=map;displayKey=track.key;}
         auto relocated=actor;
         relocated.actor=map.actor;
         if(track.ordinaryInfected&&track.ownership&&ownership==track.ownership&&key==track.key&&
@@ -691,6 +701,24 @@ struct RootHistory {
 };
 inline std::array<RootHistory,encounter_join::MaxEnemies> rootHistory{};
 struct ReleaseRoot {SRWLOCK* lock;~ReleaseRoot(){ReleaseSRWLockExclusive(lock);}};
+inline std::uint64_t OrdinaryFrame(){
+    const auto clock=ordinary_transition::frameClock.load();
+    return clock?clock():WaveFrame();
+}
+inline void RememberOrdinaryLanding(const nr_enemy::View& view,const enemy_animation::Map& map,const RootPose& landing,std::uint64_t now){
+    if(view.slot>=rootHistory.size())return;
+    auto& h=rootHistory[view.slot];
+    AcquireSRWLockExclusive(&h.lock);
+    const ReleaseRoot release{&h.lock};
+    const auto frame=OrdinaryFrame();
+    if(!frame||scopeVersion!=map.scope||native_join::native::Resolve({map.handle,map.generation,0})!=map.actor)return;
+    h.displayActor=map;h.displayKey=view.key;
+    h.display.Place(landing,landing,frame,now,true);
+    if(h.actor==map&&h.key==view.key){
+        h.follow.Local(landing,now);h.bufferedNavigation={};h.jumpGlide={};h.navigation={};
+        if(h.committed)h.lastCommitted=landing;
+    }
+}
 inline bool LookupTrack(const enemy_animation::Map& map,std::uint64_t now,Track& chosen){
     if(!publishedRoots.load(std::memory_order_relaxed)||!map.actor||!worldActive.load(std::memory_order_relaxed))return false;
     if(!TryAcquireSRWLockShared(&tracksLock))return false;
@@ -800,7 +828,34 @@ inline bool PresentDefenseRoot(enemy_animation::Slot& slot,const enemy_animation
     return true;
 }
 inline std::optional<ordinary_locator::Pose> PreviousDisplayed(const enemy_animation::Map&,std::uint64_t frame);
-inline std::optional<ordinary_locator::Pose> PriorStalkerDraw(const enemy_animation::Map&,std::uint64_t frame);
+inline std::optional<ordinary_locator::Pose> PriorOrdinaryDraw(const enemy_animation::Map&,std::uint64_t frame);
+// The object setter can run after the animation job. Its body and the completed rig
+// are independently observable on that boundary. Only the latter is a display origin.
+inline bool OrdinaryPlacement(const RootHistory& h,enemy_roots::OrdinaryDisplay& display,const enemy_animation::Map& map,std::uint64_t frame,std::uint64_t now,
+                              RootPose& target,bool spatial,bool finalWriter,const char*& source){
+    if(!frame||h.displayActor!=map||!map.handle||!enemy_animation::StillMapped(map,map.handle))return false;
+    if(frame<display.frame||!nr_enemy::pose::Finite(target))return false;
+    if(spatial||display.warpFrame==frame){target=*display.Select({},target,frame,now,spatial,finalWriter);return true;}
+    std::optional<ordinary_locator::Pose> rig;
+    bool measured=false;
+    if(!finalWriter)rig=PriorOrdinaryDraw(map,frame);
+    if(!rig){
+        tw_movement::Locator live{};
+        if(animation::TraceSkeleton(map.actor,live)){
+            ordinary_locator::Pose pose{{live.position[0],live.position[1],live.position[2],1.f},live.rotation};
+            if(bystander::ValidPose(pose)){rig=pose;measured=true;}
+        }
+    }
+    if(!rig&&finalWriter)rig=PriorOrdinaryDraw(map,frame);
+    if(!rig)rig=PreviousDisplayed(map,frame);
+    if(OrdinaryFrame()!=frame||!enemy_animation::StillMapped(map,map.handle))return false;
+    const auto selected=display.Select(rig?std::optional{RootPose{rig->position,rig->rotation}}:std::nullopt,
+                                       target,frame,now,false,measured&&finalWriter);
+    if(!selected)return false;
+    source=measured?"rig at ordinary frame write":rig?"previous evaluated draw":"held last ordinary placement";
+    target=*selected;
+    return true;
+}
 // set-object-locator builds an unparented BoundFrame, sets the whole frame, then
 // calls the actual receiver's +0x1f0 completion. The playable's completion is seat-specific.
 template<class Current> inline bool SetFrameLocator(const enemy_animation::Map& m,const RootPose& pose,Current current){
@@ -844,10 +899,17 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
     }
     const auto admission=chosen.admission.Read();
     if(chosen.admission.gate&&!admission)return false;
+    const auto frame=OrdinaryFrame();
+    const auto sameOrdinary=[&]{
+        Track live{};
+        return OrdinaryFrame()==frame&&LookupTrack(map,(std::max)(now,GetTickCount64()),live)&&live.key==chosen.key&&
+            live.binding==chosen.binding&&live.ownership==chosen.ownership&&live.rosterSlot==chosen.rosterSlot&&
+            live.admission==chosen.admission&&live.admission.Read()==admission&&PerformerAllows(live,map);
+    };
     const auto frameOwns=[&]{
         const auto at=GetTickCount64();
         const auto link=channel.Raw();
-        return frameActor&&PerformerAllows(chosen,map)&&frameActor->admission==chosen.admission&&admission&&chosen.admission.Read()==admission&&
+        return frameActor&&sameOrdinary()&&frameActor->admission==chosen.admission&&admission&&
             frameActor->room==enemy_death::Room{link.hostBoot,link.joinBoot,link.run,link.encounter,chosen.key.book}&&
             !link.host&&link.Fresh(at)&&scopeVersion==map.scope&&worldActive&&native_join::shared.actorAllowed&&
             enemy_animation::StillMapped(map,map.handle)&&enemy_animation::GuestControls(map,chosen.binding)&&
@@ -856,11 +918,10 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
     };
     const auto performer=OrdinaryPerformer(chosen,map);
     if(performer!=ClickerPerformer::Free){
-        if(performer==ClickerPerformer::Committed)h.performerOwned=true;
+        if(performer==ClickerPerformer::Committed){h.performerOwned=true;h.display={};}
         return false;
     }
     if(frameActor&&!frameOwns())return false;
-    const bool releasedPerformer=h.performerOwned||h.lastPhysicalDraw;
     if(h.performerOwned){
         if(const auto shown=PreviousDisplayed(map,ordinary_transition::Frame())){
             h.follow.Local({shown->position,shown->rotation},now);
@@ -871,10 +932,13 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
     if(chosen.admission.Holding()){
         h.bufferedNavigation.Stock(now);
         if(!h.HeldFor(chosen.admission)||!LiveHeldBody(map,chosen.binding,chosen.admission))return false;
-        const bool placed=frameActor?SetFrameLocator(map,h.lastCommitted,[&]{return frameOwns()&&LiveHeldBody(map,chosen.binding,chosen.admission);}):
-            RootMatches(actual,h.lastCommitted)||SetRoot(map.actor,h.lastCommitted);
-        if(placed)ordinary_transition::journal.Root(map,ordinary_transition::Frame(),"held committed root",h.committedSource,
-            ordinary_transition::Position(h.lastCommitted.position));
+        auto held=h.lastCommitted;
+        auto display=h.display;const char* origin{};
+        if(chosen.ordinaryInfected&&(!OrdinaryPlacement(h,display,map,frame,now,held,false,frameActor!=nullptr,origin)||!sameOrdinary()))return false;
+        const bool placed=frameActor?SetFrameLocator(map,held,[&]{return frameOwns()&&LiveHeldBody(map,chosen.binding,chosen.admission);}):
+            RootMatches(actual,held)||SetRoot(map.actor,held);
+        if(placed){h.display=display;h.lastCommitted=held;
+            ordinary_transition::journal.Root(map,frame,"held committed root",h.committedSource,ordinary_transition::Position(held.position));}
         return placed;
     }
     const auto gapFromHost=[&](const RootPose& proposed){
@@ -940,8 +1004,7 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
     }
     // The r217 jumps came from the host's timed draw clock leaping ahead (skipped commands).
     // Other sources keep their own bounded follow and physical hand-back.
-    const bool stalkerDraw=!visual&&chosen.ordinaryInfected&&infected_archetype::Stalker(map.spawner);
-    if(fresh&&timed&&!stalkerDraw){
+    if(fresh&&timed&&(visual||!chosen.ordinaryInfected||!infected_archetype::Stalker(map.spawner))){
         // Arm only where the body still stands on the rig drawn for this binding. A newly
         // resolved allocation has no drawn rig yet and is placed on its target at once, and
         // a body another writer already moved keeps the existing bounded hand-back.
@@ -967,33 +1030,16 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
             enemy_animation::GuestControls(map,chosen.binding)&&!paired_melee::channel.Protect(map,GetTickCount64())&&
             !r97_melee::Owns(map.scope,map.id,GetTickCount64());
     };
-    if(fresh&&gapFromHost(desired)){
+    if(warped)desired=followed;
+    else if(fresh&&gapFromHost(desired)){
         if(!recoverySafe())return false;
         const auto& p=chosen.current.pose;
-        desired={{p.position[0],p.position[1],p.position[2],1},p.rotation};
+        target=desired={{p.position[0],p.position[1],p.position[2],1},p.rotation};
         recover=true;
     }
-    if(fresh&&stalkerDraw){
-        const auto frame=ordinary_transition::Frame();
-        // A navigation callback can expose stock mid-frame. Only a completed earlier
-        // draw can seed this frame. On a missed draw use this binding's committed root.
-        auto rig=PriorStalkerDraw(map,frame);
-        bool measuredAtWrite=false;
-        if(frameActor&&!warped){
-            if(!frame)return false;
-            tw_movement::Locator currentRig{};
-            if(animation::TraceSkeleton(map.actor,currentRig)&&ordinary_transition::Frame()==frame){
-                rig=ordinary_locator::Pose{{currentRig.position[0],currentRig.position[1],currentRig.position[2],1.f},currentRig.rotation};
-                measuredAtWrite=true;
-            }else if(recover||!h.committed)return false;
-        }
-        if(rig||h.committed){
-            recoverySource=measuredAtWrite?"rig at ordinary frame write":rig?"previous evaluated draw":"last committed root";
-            RootPose origin=rig?RootPose{rig->position,rig->rotation}:h.lastCommitted;
-            if(releasedPerformer&&!rig)return false;
-            desired=h.stalkerDisplay.Place(origin,desired,frame,now,warped,measuredAtWrite);
-        }
-    }
+    auto displayBudget=h.display;
+    if(chosen.ordinaryInfected&&(!OrdinaryPlacement(h,displayBudget,map,frame,now,desired,warped,frameActor!=nullptr,recoverySource)||
+       !sameOrdinary()))return false;
     if(frameActor||!RootMatches(actual,desired)){
         if(!worldActive.load()||scopeVersion.load()!=map.scope||!enemy_animation::GuestControls(map,chosen.binding)||
            r97_melee::Owns(map.scope,map.id,now)||paired_melee::channel.Protect(map,now))return false;
@@ -1005,18 +1051,18 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
         if(admission&&chosen.admission.Read()!=admission)return false;
         const bool wrote=frameActor?SetFrameLocator(map,desired,[&]{
             return frameOwns()&&(!recover||recoverySafe())&&enemy_death::retail::ReadBound(enemy_animation::game,map.actor,map.id,map.generation)==enemy_death::Life::Alive;
-        }):PerformerAllows(chosen,map)&&(!recover||recoverySafe())&&SetOrdinaryRoot(map.spawner,chosen.binding,desired);
+        }):PerformerAllows(chosen,map)&&(!chosen.ordinaryInfected||sameOrdinary())&&(!recover||recoverySafe())&&SetOrdinaryRoot(map.spawner,chosen.binding,desired);
         if(!wrote||
            !enemy_animation::ReadRoot(map.actor,actual)||!RootMatches(actual,desired)){++rootRefused;return false;}
         ++rootWrites;
     }
     if(!worldActive.load()||scopeVersion.load()!=map.scope||!enemy_animation::GuestControls(map,chosen.binding)||
        (admission&&chosen.admission.Read()!=admission))return false;
+    h.display=displayBudget;
     auto committedSource=sourceUs;
     if(recover){
         committedSource=chosen.current.capturedUs;
-        if(!stalkerDraw)target=desired;
-        if(stalkerDraw&&enemy_roots::Distance(actual,target)>.01f)next.Verified(actual);
+        if(enemy_roots::Distance(actual,target)>.01f)next.Verified(actual);
         else next.Recovered(actual,now,committedSource);
         h.navigation.Recovered(actual,now,committedSource);
         h.lastPhysicalDraw=0;
@@ -1024,7 +1070,7 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
         const auto stamps=readEntryStamps.load();
         ordinary_transition::journal.Recovery(map,ordinary_transition::Frame(),now,static_cast<unsigned>(performer),
             h.navigationFrame,h.navigationCheck,static_cast<unsigned>(h.navigationPerformer),stamps?stamps(map):EntryStamps{},
-            stalkerDraw?recoverySource:"fresh host relocation");
+            recoverySource);
         ++ordinaryGapRecoveries;
     }else next.Verified(fresh&&chosen.ordinaryInfected?followed:actual);
     h.follow=next;
@@ -1254,9 +1300,9 @@ struct PoseAdapter : nr_enemy::Adapter {
         const auto motion=guest_position::Follow::ReadForPlacement(channel,view.key,GetTickCount64);
         if(!motion.sample)return;
         auto& h=rootHistory[view.slot];
+        Track track{};
         std::optional<ReleaseRoot> lock;
         if(leaseBinding){
-            Track track{};
             if(!LookupTrack(map,motion.at,track)||track.rosterSlot!=view.slot||track.binding!=b||!track.ordinaryInfected||
                !TryAcquireSRWLockExclusive(&h.lock))return;
             lock.emplace(&h.lock);h.Select(track,map,motion.at);
@@ -1282,9 +1328,20 @@ struct PoseAdapter : nr_enemy::Adapter {
             return newest&&nr_enemy::Fits(*newest,link)&&newest->sequence==source.sequence&&newest->capturedUs==source.capturedUs&&
                    (!leaseBinding||h.follow.AcceptsSource(source.capturedUs,GetTickCount64(),true));
         };
-        const auto write=[&](const RootPose& target,RootPose& actual){
+        const auto write=[&](RootPose target,RootPose& actual){
+            enemy_roots::OrdinaryDisplay display;
+            if(leaseBinding){
+                display=h.display;
+                const auto frame=OrdinaryFrame();
+                const char* origin{};Track live{};RootPose checked{};
+                if(!OrdinaryPlacement(h,display,map,frame,GetTickCount64(),target,false,true,origin)||
+                   !LookupTrack(map,GetTickCount64(),live)||live.key!=track.key||live.binding!=b||live.ownership!=track.ownership||
+                   live.admission!=track.admission||!current(*motion.sample)||!PerformerAllows(live,map)||
+                   read(checked)!=guest_position::Action::Chase||frame!=OrdinaryFrame())return false;
+            }
             if(!SetOrdinaryRoot(view.key.spawner,b,target)||!enemy_animation::ReadRoot(b.actor,actual)||!RootMatches(actual,target))return false;
             if(leaseBinding){
+                h.display=display;
                 const auto at=GetTickCount64();
                 h.follow.Recovered(actual,at,motion.sample->capturedUs);
                 h.navigation.Recovered(actual,at,motion.sample->capturedUs);
@@ -1354,6 +1411,9 @@ struct PoseAdapter : nr_enemy::Adapter {
         const auto& binding=reading.binding;
         if(!nr_enemy::Controlled(reading)||Foreign(binding)||LocalVictim(binding,view,now))return false;
         if(nr_enemy::Distance2(reading.pose,target.pose)<1.f)return true;
+        // An offscreen body can already have a completed rig. The first ordinary
+        // frame uses that origin too. Signed birth has its own verified setter.
+        if(InfectedClock(binding.actor)&&readClickerPerformer.load())return true;
         const auto visible=[&](std::array<float,3> p){
             if(OnScreen(p))return true;
             p[1]+=nr_enemy::HeadHeight;return OnScreen(p);

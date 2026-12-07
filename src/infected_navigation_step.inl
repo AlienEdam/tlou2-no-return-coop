@@ -157,17 +157,30 @@ inline void PlaceNavigationResult(std::uintptr_t actor,RootPose* primary,RootPos
     const auto canNavigate=[&]{
         h.navigationCheck=GetTickCount64();h.navigationFrame=ordinary_transition::Frame();
         h.navigationPerformer=OrdinaryPerformer(track,map);
-        if(h.navigationPerformer==ClickerPerformer::Committed)h.performerOwned=true;
+        if(h.navigationPerformer==ClickerPerformer::Committed){h.performerOwned=true;h.display={};}
         return MayPresentOrdinary(track.ordinaryInfected,h.navigationPerformer);
     };
     if(!canNavigate()){fallback="local performer owns navigation or is unreadable";return;}
     if(track.admission.gate&&!track.admission.Read()){fallback="navigation admission expired";return;}
+    const auto admission=track.admission.Read();
+    const auto commitOrdinary=[&](RootPose& wanted){
+        const auto frame=OrdinaryFrame();
+        auto display=h.display;const char* origin{};
+        Track live{};
+        if(!OrdinaryPlacement(h,display,map,frame,now,wanted,false,false,origin)||
+           !LookupTrack(map,GetTickCount64(),live)||live.key!=track.key||live.binding!=track.binding||
+           live.ownership!=track.ownership||live.admission!=track.admission||live.admission.Read()!=admission||
+           !canNavigate()||h.Physical(live,map,GetTickCount64()).attached||frame!=OrdinaryFrame())return false;
+        CommitNavigation(primary,secondary,actor,wanted);h.display=display;return true;
+    };
     if(track.admission.Holding()){
         if(!h.HeldFor(track.admission)||!link.Fresh(now)||link.host||link.run!=track.key.run||link.encounter!=track.key.encounter||
            r97_melee::Owns(map.scope,map.id,now)||paired_melee::channel.Protect(map,now)||h.Physical(track,map,now).attached||
            !LiveHeldBody(map,track.binding,track.admission)||!canNavigate())return;
         const auto stock=ordinary_transition::Position(primary->position);
-        if(!CommitHeldNavigation(h,track.admission,primary,secondary,actor))return;
+        auto wanted=h.lastCommitted;
+        if(!commitOrdinary(wanted))return;
+        h.lastCommitted=wanted;
         const bool currentWire=wire&&runner_guest_position::ScopedSource(*wire,link,track.key,now,150)&&
             wire->sequence>=track.firstMotionSequence&&wire->look==map.look;
         fallback=nullptr;
@@ -175,7 +188,6 @@ inline void PlaceNavigationResult(std::uintptr_t actor,RootPose* primary,RootPos
             ordinary_transition::Position(h.lastCommitted.position),stock,currentWire?std::optional{wire->pose.position}:std::nullopt,false,currentWire?wire->capturedUs:0);
         return;
     }
-    const auto admission=track.admission.Read();
     const auto committedNavigation=[&]{
         // The command and motion channels can be ready on different frames.
         // Keep the already accepted presentation locator in the native job's
@@ -195,7 +207,9 @@ inline void PlaceNavigationResult(std::uintptr_t actor,RootPose* primary,RootPos
         if(track.admission.Read()!=admission){fallback="navigation admission changed";return false;}
         if(!canNavigate()){fallback="navigation performer changed or unreadable";return false;}
         const auto stock=ordinary_transition::Position(primary->position);
-        CommitNavigation(primary,secondary,actor,h.lastCommitted);
+        auto wanted=h.lastCommitted;
+        if(!commitOrdinary(wanted))return false;
+        h.lastCommitted=wanted;
         fallback=nullptr;
         const bool freshWire=wire&&runner_guest_position::ScopedSource(*wire,link,track.key,now,150)&&
             wire->sequence>=track.firstMotionSequence&&wire->received>=track.boundAt&&wire->age<=wire->received-track.boundAt&&wire->look==map.look;
@@ -238,7 +252,7 @@ inline void PlaceNavigationResult(std::uintptr_t actor,RootPose* primary,RootPos
         return;
     }
     auto next=h.navigation;
-    const auto wanted=next.Advance(target,now,source);
+    auto wanted=next.Advance(target,now,source);
     if(yieldToNative(GetTickCount64()))return;
     const auto commitAt=GetTickCount64();
     const auto currentLink=channel.Raw();
@@ -247,7 +261,7 @@ inline void PlaceNavigationResult(std::uintptr_t actor,RootPose* primary,RootPos
        enemy_death::retail::ReadBound(enemy_animation::game,actor,map.id,map.generation)!=enemy_death::Life::Alive)return;
     if((track.admission.gate&&track.admission.Read()!=admission)||!canNavigate())return;
     const auto stock=*primary;
-    CommitNavigation(primary,secondary,actor,wanted);
+    if(!commitOrdinary(wanted))return;
     h.Committed(wanted,source);
     h.navigation=next;h.navigationShared=false;h.follow.Recovered(wanted,commitAt,source);h.lastPhysicalDraw=0;
     enemy_animation::Presented(map,commitAt);

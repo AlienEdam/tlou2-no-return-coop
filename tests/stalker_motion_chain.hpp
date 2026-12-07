@@ -131,7 +131,7 @@ inline void Controls(){
     Check(released.death&&released.armed&&!released.motion.frame,"stock death re-arms a previously consumed navigation return");
     released.armed=false;released.motion.frame=22;released.BeginDeath();
     Check(!released.armed&&released.motion.frame==22,"later terminal samples keep the same death transition");
-    motion::StalkerDisplay display;
+    motion::OrdinaryDisplay display;
     motion::Pose from{{9,0,0,1},{0,0,0,1}},to{{1,0,0,1},{0,0,0,1}};
     display.Place(to,to,101,1000,false);
     const auto limited=display.Place(from,to,101,1001,false,true);
@@ -186,7 +186,7 @@ inline void Replay(const std::filesystem::path& archive){
             standalone::ordinary_locator::ReleasedMotion release{};
             Check(release.Place(origin,target,frame,1000,output),"stock return starts from the measured rig");
         }else{
-            motion::StalkerDisplay display;
+            motion::OrdinaryDisplay display;
             const motion::Pose goal{target.position,target.rotation},start{origin.position,origin.rotation};
             if(kind=="setter")display.Place(goal,goal,frame,1000,false);
             const auto selected=display.Place(start,goal,frame,1000,false,kind=="setter");

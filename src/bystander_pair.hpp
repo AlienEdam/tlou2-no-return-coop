@@ -125,6 +125,16 @@ inline bool GrabPairSample(const Frame& f){
         f.move.victim==0&&f.move.solved&&f.move.clips[0]&&f.move.clips[1]&&
         f.move.ticket.allocation&&f.move.ticket.generation[0]&&f.move.ticket.generation[1]&&!f.released;
 }
+inline bool EarlierStandingRelease(const Frame& playing,const Frame& end){
+    return !playing.released&&end.released&&StandingVictimPair(playing.move)&&StandingVictimPair(end.move)&&
+        playing.move.action&&playing.move.action==end.move.action&&playing.move.target==end.move.target&&
+        end.move.stage&&end.move.stage<playing.move.stage;
+}
+inline bool StandingReleaseMatches(const Stage& held,const Frame& end,Id lastWire,bool fresh){
+    return fresh&&end.released&&lastWire&&lastWire<end.sequence&&StandingVictimPair(held)&&
+        StandingVictimPair(end.move)&&SameTerminal(held,end.move)&&held.move==end.move.move&&
+        held.ticket.allocation&&held.ticket.generation[0]&&held.ticket.generation[1];
+}
 inline bool MeasuredGrabEntrance(const Frame& frame,bool fresh,bool clicker,Roots& placement){
     if(!fresh||!clicker||!GrabPairSample(frame))return false;
     placement={*frame.grabbedPlayer,frame.infected};

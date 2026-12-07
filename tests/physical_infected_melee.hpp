@@ -15,6 +15,7 @@ inline en::RootPose At(float x){en::RootPose p;p.position[0]=x;return p;}
 // The two controllers and both physical seat slots use the retail layouts.
 // Only the final stock position read and write leaves are substituted.
 struct Scene {
+    enemy_fixture::InfectedRenderClock render;
     Fixture f;
     NativeLease session{f,false};
     Actor npc{true};
@@ -76,8 +77,10 @@ struct Scene {
     struct Frame {float at{};bool wrote{};bool hostSample{};};
     Frame Draw(Id dt,float native,float host){
         const auto tick=now+dt;
+        render.frame=1000+dt/16;
         track.observed=tick;en::tracks[0]=track;
         auto local=At(native),target=At(host);Actor::Write(npc.body.data(),&local);
+        npc.Evaluated(local);
         auto count=en::rootWrites.load();
         const bool presented=en::PresentRoot(map,&target,tick);
         return {npc.Position().position[0],en::rootWrites.load()!=count,presented};

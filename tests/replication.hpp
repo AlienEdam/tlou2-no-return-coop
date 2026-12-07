@@ -73,7 +73,7 @@ inline void Run(){
     draws.Observe(27743,last);draws.Observe(27744,stock);
     const auto* prior=draws.Prior(27744);
     Check(prior&&*prior==last&&!draws.Prior(27747),"displaced same-frame rig is not the previous drawn origin");
-    enemy_roots::StalkerDisplay display;
+    enemy_roots::OrdinaryDisplay display;
     const auto step=display.Place({prior->position,prior->rotation},{host.position,host.rotation},27744,392987703,false);
     Check(enemy_roots::Distance(step,{last.position,last.rotation})<.15f&&
           enemy_roots::Distance(step,{stock.position,stock.rotation})>9.f,"steady host resumes from the verified ordinary draw");

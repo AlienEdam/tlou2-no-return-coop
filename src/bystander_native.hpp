@@ -822,7 +822,9 @@ inline const char* Start(const clips::Script& game,const nr_enemy::Link& link,Id
        active.stage.clips==s.clips&&active.stage.move==s.move&&active.stage.enemyMove==s.enemyMove){
         active.stage=s;active.wire=f.sequence;return nullptr;
     }
-    if(carryGrab&&active.drawRoles==3&&GrabPairSample(f)&&active.stage.clips==s.clips){
+    const bool standingRefresh=fresh&&segment&&active.playing&&active.scope==scope&&active.actors==p&&
+        active.wire<f.sequence&&StandingVictimPair(active.stage)&&StandingVictimPair(s);
+    if((carryGrab||standingRefresh)&&active.drawRoles==3&&GrabPairSample(f)&&active.stage.clips==s.clips){
         const std::array<float,2> localPhase{game.CurrentPhase(entities[0],s.clips[0]).value_or(-1.f),
                                            game.CurrentPhase(entities[1],s.clips[1]).value_or(-1.f)};
         if(ContinuingGrabLayers(active.stage,s,localPhase)){
@@ -977,6 +979,18 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
                     v.key.id==localEnemy&&v.peerId==peerEnemy&&v.key.spawner==s.target.spawner&&
                     v.key.occurrence==s.target.occurrence&&
                     pd::PlayerBound(pair,1,link,scope,now)&&!v.killed&&!v.peerKilled&&!v.friendly;
+                const bool standing=prior->writer==Writer::Authored&&StandingVictimPair(prior->stage);
+                const auto standingExit=[&]{
+                    if(!standing||!prior->stage.ticket.allocation||!prior->stage.ticket.generation[0]||
+                       !prior->stage.ticket.generation[1])return true;
+                    if(!living||!EnemyValid(*prior)||!StandingReleaseMatches(prior->stage,f,prior->wire,
+                       FreshRunnerSample(row,now,static_cast<Id>(tw_state::frames.oneWayMs.load()),150)))return false;
+                    const auto copyAction=pd::StageController(pair.attacker,pair.attackerBody);
+                    const auto seat=mem::Seat(0);
+                    return copyAction&&(!copyAction->instance||pd::NativeStageRoles(*copyAction,pair,seat)==pd::Occupancy::Ready)&&
+                        (!enemy->instance||pd::NativeStageRoles(*enemy,pair,seat)==pd::Occupancy::Ready||
+                         ClickerTargetOnly(pair,*physical,*enemy));
+                }();
                 if(f.released&&sameStage&&mem::Player(1)==prior->copy&&EnemyValid(*prior)){
                     placed=prior->placed;
                     if(active.playing&&active.stage.stage==s.stage)placed=active.lastPlaced;
@@ -1019,7 +1033,7 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
                     finalWriter="authored-pair displayed release";
                     releaseWeight=active.lastWeight;
                 }
-                if(!keptTail&&(prior->roles&1)&&localConflict.load()!=s.action&&copyBound&&(deadVictim||(f.released&&prior->wire<f.sequence))){
+                if(!keptTail&&standingExit&&(prior->roles&1)&&localConflict.load()!=s.action&&copyBound&&(deadVictim||(f.released&&prior->wire<f.sequence))){
                     const bool sameGrab=living&&!StandingVictimPair(prior->stage)&&SameGrabExit(*prior,scope,f,prior->copy,pair.attacker.handle,pair.attacker.id)&&
                         infected_archetype::Clicker(s.target.spawner);
                     Pose displayed{};
@@ -1032,11 +1046,9 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
                                   tailPhase.value_or(layers[0]>=0?layers[0]:placed.phase[0]),prior->clips[0]);
                     }
                 }
-                if(living&&(prior->roles&2)){
-                    const bool standingRelease=sameStage&&prior->writer==Writer::Authored&&StandingVictimPair(prior->stage)&&
-                        infected_archetype::Clicker(s.target.spawner);
+                if(living&&standingExit&&(prior->roles&2)){
                     ArmReturn(scope,s,f.sequence,pair.defender,prior->infected,Destination::RunnerAI,
-                        standingRelease?std::nullopt:placed.locator[1],layers[1]>=0?layers[1]:placed.phase[1],placed.clip[1],placedSignedExit);
+                        standing?std::nullopt:placed.locator[1],layers[1]>=0?layers[1]:placed.phase[1],placed.clip[1],placedSignedExit);
                 }
                 else if(!living)handbacks.Cancel(prior->infected);
             }else FadeActive(game,false);
@@ -1409,7 +1421,11 @@ inline void Script(void* context,Id now,bool held){
     if(!link.host&&!grabs)return;
     auto& incoming=FromOwner(!link.host);
     bool serviced=false;
-    while(auto next=incoming.Pop(scope)){current=*next;Observe(game,link,scope,now,*next);serviced=true;}
+    while(auto next=incoming.Pop(scope)){
+        if(current&&EarlierStandingRelease(current->frame,next->frame)&&
+           FreshRunnerSample(*current,now,static_cast<Id>(tw_state::frames.oneWayMs.load()),150))continue;
+        current=*next;Observe(game,link,scope,now,*next);serviced=true;
+    }
     if(!serviced&&current){const auto row=*current;Observe(game,link,scope,now,row);}
     if(!serviced&&!current&&terminal.ending){
         const auto ending=*terminal.ending;

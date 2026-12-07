@@ -195,6 +195,8 @@ inline void InfectedRelocations(){
     // These eleven magnitudes are the retained r98 guest peaks on eleven native bodies.
     // The synthetic chase supplies directions and draw times that the journal did not keep.
     constexpr std::array<unsigned,11> gapsMm{166,305,207,275,711,994,1808,1979,3126,7593,5720};
+    enemy_fixture::InfectedRenderClock render;
+    std::array<std::uintptr_t,2> sharedHandle{};
     const auto start=GetTickCount64();
     const auto scope=en::scopeVersion.load();
     const auto read=anim::readNativeRoot;
@@ -215,6 +217,9 @@ inline void InfectedRelocations(){
 
     for(unsigned i=0;i<=gapsMm.size();++i){
         auto& body=*bodies.emplace_back(std::make_unique<Actor>(true));
+        render.frame=i+1000;
+        sharedHandle[1]=Actor::Address(body.body);
+        Actor::Put(body.body,0x80,Actor::Address(sharedHandle));
         Actor::Put(body.body,0,anim::game+0x2b9e658);
         const auto now=start+16*i;
         en::Track track{};
@@ -233,6 +238,7 @@ inline void InfectedRelocations(){
         auto native=target;
         if(i)native.position[0]-=.001f*gapsMm[i-1];
         Actor::Write(body.body.data(),&native);
+        body.Evaluated(native);
         const auto map=anim::Mapping(track.binding,track.key,scope,track.peerId);
         std::array<anim::Map,anim::Slots> maps{};maps[0]=map;
         anim::MapActors(maps,1,false);
@@ -249,8 +255,12 @@ inline void InfectedRelocations(){
                   "an unreadable or committed performer retains its native first draw");
         }
         performerState=en::ClickerPerformer::Free;
-        Check(en::PresentRoot(map,&target,now)&&en::RootMatches(body.Position(),target),
-              "the guest places the newly resolved body on the moving host target on its first draw");
+        Check(en::PresentRoot(map,&target,now),"the resolved runner can present from its own evaluated rig");
+        const auto shown=body.Position();
+        if(root::Distance(native,target)<=1.f)
+            Check(en::RootMatches(shown,target),"ordinary sub-metre placement still reaches the moving host in one draw");
+        else Check(root::Distance(native,shown)<=1.f&&root::Distance(shown,target)<root::Distance(native,target),
+                   "a relocated runner closes from the new body's evaluated rig within the frame budget");
         previous=track;oldMap=map;
     }
     Check(en::infectedPlacementCarries.load()-carries==gapsMm.size(),"each displayed move is counted once");

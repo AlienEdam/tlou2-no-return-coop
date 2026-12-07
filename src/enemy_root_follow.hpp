@@ -61,28 +61,51 @@ inline Pose Approach(const Pose& from,const Pose& to,Clock elapsed){
 
 // Use the rig that finished evaluation as the origin for every writer in one drawn frame.
 // A script or animation callback may have already put the object at the network destination.
-struct StalkerDisplay {
+struct OrdinaryDisplay {
     Clock frame{},at{},elapsed{},warpFrame{};
-    Pose origin{};
+    Pose origin{},shown{};
     bool closing{},limitedFrame{},sampledAtWrite{};
+    std::optional<Pose> Select(const std::optional<Pose>& rig,const Pose& target,Clock drawFrame,Clock now,
+                               bool spatial,bool finalWriter){
+        if(!drawFrame||drawFrame<frame||!nr_enemy::pose::Finite(target))return {};
+        if(spatial)return Place(target,target,drawFrame,now,true);
+        if(warpFrame==drawFrame)return shown;
+        if(rig&&nr_enemy::pose::Finite(*rig))return Place(*rig,target,drawFrame,now,false,finalWriter);
+        // A committed body is not another evaluated draw. Spend no budget until
+        // this binding supplies a rig again.
+        return frame?std::optional{shown}:std::nullopt;
+    }
     Pose Place(const Pose& drawn,const Pose& target,Clock drawFrame,Clock now,bool warped,bool frameWrite=false){
         if(!drawFrame||!nr_enemy::pose::Finite(drawn)||!nr_enemy::pose::Finite(target))return target;
-        if(warped){*this={};warpFrame=drawFrame;return target;}
-        if(warpFrame==drawFrame)return target;
+        if(warped){*this={};frame=warpFrame=drawFrame;at=now;shown=target;return shown;}
+        if(warpFrame==drawFrame||drawFrame<frame)return shown;
+        bool finishProvisional=false;
         if(drawFrame!=frame){
             const bool continuous=frame&&drawFrame==frame+1&&now>=at;
             if(!continuous)closing=false;
             elapsed=continuous?now-at:16;
-            frame=drawFrame;at=now;origin=drawn;limitedFrame=closing;sampledAtWrite=false;
+            origin=warpFrame&&frame==warpFrame&&Distance(shown,drawn)>1.f?shown:drawn;
+            frame=drawFrame;at=now;sampledAtWrite=frameWrite;limitedFrame=closing;
+        }else{
+            if(sampledAtWrite||!frameWrite)return shown;
+            sampledAtWrite=true;
+            // A final rig can disprove the provisional origin. Otherwise only
+            // the unused part of this frame's movement belongs to the final writer.
+            if(Distance(shown,drawn)>1.f)origin=drawn;
+            else finishProvisional=true;
         }
-        // The frame writer may run after this render's rig has already evaluated.
-        // Replace an earlier callback's origin once, then share the same budget for this render.
-        if(frameWrite&&!sampledAtWrite){origin=drawn;sampledAtWrite=true;}
-        if(!limitedFrame&&Distance(origin,target)<=1.f)return target;
-        limitedFrame=true;
-        auto out=Approach(origin,target,elapsed);
-        closing=Distance(out,target)>.001f;
-        return out;
+        limitedFrame|=Distance(origin,target)>1.f;
+        Pose next=limitedFrame?Approach(origin,target,elapsed):target;
+        if(finishProvisional){
+            const float remaining=(std::max)(0.f,Distance(origin,next)-Distance(origin,shown));
+            const float delta=Distance(shown,next);
+            if(delta>remaining)for(unsigned i=0;i<3;++i)
+                next.position[i]=shown.position[i]+(next.position[i]-shown.position[i])*remaining/delta;
+            if(Distance(drawn,next)>1.f)next=shown;
+        }
+        shown=next;
+        closing=Distance(shown,target)>.001f;
+        return shown;
     }
 };
 

@@ -937,6 +937,7 @@ void TestInfectedClipBanks();
 #include "stalker_chest.hpp"
 #include "terminal_handoffs.hpp"
 #include "stalker_motion_chain.hpp"
+#include "ordinary_infected_motion.hpp"
 #include "stalker_playback.hpp"
 #include "stalker_handoff.hpp"
 #include "run_outcome.hpp"
@@ -1275,6 +1276,7 @@ int main(int argc,char** argv){
     r244_tests::Run();
     r276_tests::Run();
     stalker_motion_chain_tests::Run();
+    ordinary_infected_motion_tests::Run();
     r245_tests::Run();
     r248_stalker_tests::Run();
     revive_outcome_tests::Run();

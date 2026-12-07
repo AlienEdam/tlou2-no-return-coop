@@ -392,3 +392,5 @@ PASS r300 captured wire 143 and 16 retail blend functions preserve authored bran
 PASS r300 Police Basement visibility replays 21 and 25 hidden frames plus 93 visible controls on both seats at 1x and 2x
 PASS r300 measured shot 2 across a binding change joins 402 notices once and settles ten of fifteen in both arrival orders
 PASS r303 NPC firearm selectors, both stationary material routes and signed guest stagger delivery
+PASS r305 ordinary infected carry the evaluated rig through four unsigned frame writes with one budget
+PASS r305 standing grab refresh and release verify both ordered roles and the owner stage

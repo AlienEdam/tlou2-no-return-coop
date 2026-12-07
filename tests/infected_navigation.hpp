@@ -111,7 +111,9 @@ inline void Run(){
     nr_enemy::Packet offer{nr_enemy::Kind::Offer,true,link.hostBoot,link.joinBoot,1,link.run,link.encounter};
     offer.capabilities=nr_enemy::CapAuthority;send(offer);
     Id sequence=1;
+    std::optional<Pose> previousDraw;
     const auto bind=[&](Id spawner){
+        previousDraw.reset();
         navigationScene.track.key={link.run,link.encounter,1,spawner,navigationScene.track.binding.id,0};
         ++navigationScene.track.ownership;
         navigationScene.track.current.look=navigationScene.track.binding.look;
@@ -131,6 +133,7 @@ inline void Run(){
     Pose primary{},secondary{};
     stockActor=navigationScene.body;stockLocator=&navigationScene.track;stockState=&navigationScene.map;stockJob=&link;
     const auto nav=[&](Pose* extra){
+        ++navigationScene.render.frame;
         Put(navigationScene.body+0x1ba9,std::uint8_t{0x21});
         const auto before=originalCalls;
         const auto returned=en::InfectedNavigationStep(&primary,stockActor,stockLocator,stockState,stockJob,extra,5);
@@ -139,12 +142,24 @@ inline void Run(){
     };
     const auto passes=[&](xyz where,Pose* extra){
         auto expected=BodyAt(where);expected.rotation={0.f,.70710678f,0.f,.70710678f};
+        // This archive retained the stock proposal and host endpoint only. For
+        // steady playback seed a settled rig and evaluate each accepted output.
+        navigationScene.npc.Evaluated(previousDraw.value_or(expected));
         Require(nav(extra)==0x31&&Close(primary,expected)&&(!extra||Close(*extra,expected)),"game receives the chosen position and orientation");
+        previousDraw=primary;
     };
     const auto yields=[&]{
         Require(nav(&secondary)==0x21&&Close(primary,stockRoot)&&Close(secondary,stockRoot),"native step retains both outputs and its validity flag");
     };
     unsigned endpoints{},frames{};
+    // The same native writer with its evaluated rig still on the guest body.
+    bind(71);stockRoot=BodyAt(guestPositions.front());pose(hostPositions.front());
+    navigationScene.npc.Evaluated(stockRoot);
+    const auto hostRoot=BodyAt(hostPositions.front());
+    Require(nav(&secondary)==0x31&&Close(primary,secondary)&&
+            standalone::enemy_roots::Distance(stockRoot,primary)<=1.f&&
+            standalone::enemy_roots::Distance(primary,hostRoot)<standalone::enemy_roots::Distance(stockRoot,hostRoot),
+            "displaced evaluated navigation rig advances both outputs within one budget");
     for(const auto spawner:{standalone::stalker_swings::Spawner,standalone::runner_swing::Spawner}){
         bind(spawner);
         for(unsigned i=0;i<hostPositions.size();++i){

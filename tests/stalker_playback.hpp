@@ -16,7 +16,7 @@ inline void Draw(std::istream& in,float& peak){
     unsigned dt{};in>>dt;
     auto shown=Position(in);const auto landed=Position(in),firstHost=Position(in),host=Position(in);
     Check(roots::Distance(shown,landed)>5&&roots::Distance(firstHost,host)<.03f,"a visible local jump with a continuous host");
-    roots::StalkerDisplay display;
+    roots::OrdinaryDisplay display;
     unsigned frame=1;
     while(roots::Distance(shown,host)>.01f&&frame<65){
         const auto next=display.Place(shown,host,frame,1000+frame*dt,false);

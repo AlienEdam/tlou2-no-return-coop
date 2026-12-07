@@ -130,8 +130,31 @@ inline void ArchivedReleases(){
     Check(input.eof()&&roles==3,"actual player and infected release records were both exercised");
     std::cout<<"PASS r287 archived clicker handbacks from the two displayed roles\n";
 }
+inline void StandingStageEdges(bool host){
+    auto held=r232_tests::Exchange(Standing(),host).frame;
+    held.move.seconds={1.f,1.f};
+    held.move.ticket.observedVictimPhase=.4f;
+    auto next=held;++next.sequence;++next.move.stage;++next.move.ticket.allocation;
+    next.move.ticket.observedVictimPhase=.5f;
+    auto end=held;end.released=true;end.sequence=next.sequence+1;
+    Check(EarlierStandingRelease(next,end)&&!EarlierStandingRelease(held,end),
+          "a previous stage's END leaves the fresh standing pair in control");
+    auto other=end;++other.move.target.occurrence;
+    Check(!EarlierStandingRelease(next,other),"another occurrence has an independent release");
+    Check(GrabPairSample(next)&&ContinuingGrabLayers(held.move,next.move,{.5f,.5f}),
+          "the same two running clips survive an owner-confirmed standing stage refresh");
+    auto recycled=next;++recycled.move.ticket.generation[1];
+    Check(!ContinuingGrabLayers(held.move,recycled.move,{.5f,.5f})&&
+          !ContinuingGrabLayers(held.move,next.move,{.5f,-1.f}),"both generations and both phases must agree");
+    end=next;end.released=true;++end.sequence;
+    Check(StandingReleaseMatches(next.move,end,next.sequence,true)&&!StandingReleaseMatches(held.move,end,held.sequence,true)&&
+          !StandingReleaseMatches(next.move,end,next.sequence,false)&&!StandingReleaseMatches(recycled.move,end,next.sequence,true),
+          "hand-back requires a fresh release of the exact held stage");
+}
 inline void Run(){
     Controls(false);Controls(true);TakeoverEvidence();Archived();ArchivedReleases();
+    StandingStageEdges(false);StandingStageEdges(true);
+    std::puts("PASS r305 standing grab refresh and release verify both ordered roles and the owner stage");
     std::cout<<"PASS r287 standing clicker grab roots, clip-relative travel, physical ownership and stale release guards\n";
 }
 }
