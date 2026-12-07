@@ -25,11 +25,12 @@ struct GuestNoticeVisual {
 struct PlayerLethal {
     std::uint64_t serial{},received{};
     std::uint32_t generation{};
-    bool bullet{},finisher{};
+    bool bullet{},finisher{},relocated{};
     bool Matches(std::uint64_t shot,std::uint32_t actorGeneration,std::uint64_t noticeAt,std::uint64_t now)const{
         constexpr std::uint64_t lifeMs=3000; // authenticated combat request lifetime
         return serial&&received&&noticeAt&&generation&&generation==actorGeneration&&
-            now>=noticeAt&&now>=received&&now-noticeAt<lifeMs&&now-received<lifeMs&&
+            now>=noticeAt&&now>=received&&
+            (relocated?(shot&&shot==serial&&bullet):(now-noticeAt<lifeMs&&now-received<lifeMs))&&
             (!shot||(bullet&&shot==serial));
     }
 };
@@ -76,7 +77,7 @@ public:
                 ",\"rosterGeneration\":"+num(d.bookGeneration)+",\"registeredGeneration\":"+gen(d.registeredGeneration)+
                 ",\"observedGeneration\":"+gen(d.observedGeneration)+",\"peerAlreadyDead\":"+yes(d.peerAlreadyDead)+
                 ",\"playerLethalSerial\":"+gen(d.cause.serial)+",\"playerLethalReceivedTick\":"+gen(d.cause.received)+
-                ",\"playerLethalKind\":"+(d.cause.serial?(d.cause.finisher?"\"finisher\"":d.cause.bullet?"\"bullet\"":"\"wound\""):"null")+
+                ",\"playerLethalKind\":"+(d.cause.serial?(d.cause.relocated?"\"relocated measured bullet\"":d.cause.finisher?"\"finisher\"":d.cause.bullet?"\"bullet\"":"\"wound\""):"null")+
                 ",\"pendingLethalVisual\":"+flag(d.visual.Pending())+",\"queuedSignedFinisher\":"+flag(d.visual.queued)+
                 ",\"boundLethalReservation\":"+flag(d.visual.reserved)+"}";
         };

@@ -16,6 +16,8 @@
 #include "coop_revive_health.hpp"
 #include "lib/method6/enemy/player_feedback_pins.hpp"
 
+#include "relocated_lethal.hpp"
+
 namespace standalone::guest_combat {
 using Native=std::uint64_t*(__fastcall*)(std::uint64_t*,std::uint64_t,const std::uint64_t*,void*);
 using Dispatch=std::uint8_t(__fastcall*)(void*,void*);
@@ -611,7 +613,9 @@ inline void Script(void* context,std::uint64_t now,bool held) {
             }
             if(p.issued&&result==hits::Result::Refused)++noMeasuredDrop;
             return result;
-        });return;
+        });
+        ServiceRelocatedShot(context,Scope(l),now);
+        return;
     }
     host_wounds::channel.DrainCurrent(GetTickCount64,[&](const hits::Event& hit,hits::Progress& progress){
         GuestWoundWorld world{context};GuestWoundTarget target{world,native::game,originalHealth};

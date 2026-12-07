@@ -1,5 +1,43 @@
 // Included in standalone::guest_combat. All world calls run on the script thread.
 inline hits::HostResolver hostResolver;
+inline hits::RelocatedShots relocatedShots;
+inline bool LookupHitBody(void* context,std::uint64_t id,Actor& actor,std::uintptr_t& address){
+    const auto fresh=nr_enemy::Adapter(enemies::base,context).IdentityBinding(id);
+    address=fresh.actor;actor=Identify(address);
+    return fresh&&actor.id==id&&actor.handle.generation==fresh.generation&&actor.Matches(address);
+}
+inline bool PriorHandleCurrentOrVacant(const hits::Stamp& prior,const Actor& current){
+    if(prior.entry==current.handle.slot)return prior.generation==current.handle.generation;
+    std::uintptr_t occupant{};
+    return native::Read(prior.entry+8,occupant)&&!occupant;
+}
+inline void ServiceRelocatedShot(void* context,hits::Scope scope,std::uint64_t now){
+    const auto pending=relocatedShots.Next(scope);if(!pending)return;
+    const auto& shot=*pending;
+    const auto row=enemies::book.TrialView(shot.target.spawner,shot.target.occurrence);
+    if((row.key&&(row.key.book!=shot.original.book||row.key.id!=shot.target.hostId||row.killed||
+        (row.paired&&row.peerId!=shot.target.guestId)||
+        (row.observedHostGeneration&&row.observedHostGeneration!=shot.original.generation)))||
+       (row.reportedShot&&row.reportedShot!=shot.serial)){
+        relocatedShots.Finish(shot);return;
+    }
+    if(!shot.SameLife(row)||row.reportedShot!=shot.serial)return;
+    Actor victim{};std::uintptr_t body{},component{};float hp{};
+    if(!LookupHitBody(context,row.key.id,victim,body)||!PriorHandleCurrentOrVacant(shot.original,victim)||
+       !InfectedHealthTarget(native::game,body)||!ReadHealth(native::game,victim,body,0,component,hp)||
+       practice::Exact(victim.id,component))return;
+    const hits::Stamp fresh{row.key.book,victim.handle.generation,victim.handle.slot,component};
+    enemies::Game game{context};
+    if(!shot.CanSettle(row,fresh,hp,game.PeerDeathState(victim.id)==encounter_join::PeerDeath::Ready))return;
+    // Query native life separately. A local lethal hit or a new paired action owns its normal path.
+    const auto life=game.ReadEnemyLife(victim.id);
+    const auto link=enemies::CurrentLink();
+    if(game.Faulted()||!life.alive||life.killed||!link.host||!link.Fresh(now)||Scope(link)!=scope||
+       !enemies::worldActive||!native_join::shared.actorAllowed||
+       !ReadHealth(native::game,victim,body,component,component,hp))return;
+    if(shot.Credit(enemies::book,row,fresh,hp,true,now))
+        relocatedShots.Finish(shot);
+}
 inline bool MakeBulletLocator(void* frame,float* position){
     using Init=void*(__fastcall*)(void*);
     using Set=void*(__fastcall*)(void*,void*);
@@ -123,19 +161,19 @@ struct NativeHost {
         }
         if(!reading.alive)return {};
         if(!p.issued&&!row.alive)return {};
-        if(p.victim){address=native::Resolve({p.victim.entry,p.victim.generation});victim=Identify(address);}
-        else{
-            const auto bound=nr_enemy::Adapter(enemies::base,context).IdentityBinding(row.key.id);
-            address=bound.actor;victim=Identify(address);
-            if(!bound||victim.handle.generation!=bound.generation)return {};
-        }
+        if(p.victim&&!pendingImpact){address=native::Resolve({p.victim.entry,p.victim.generation});victim=Identify(address);}
+        else if(!LookupHitBody(context,row.key.id,victim,address))return {};
         std::uintptr_t component{};float hp{};
         if(victim.id!=row.key.id||!ReadHealth(native::game,victim,address,0,component,hp))return {};
         if(e.cause==hits::Cause::SwitchbladeFinishHealth&&!InfectedHealthTarget(native::game,address))return {H::Refused,{},0,0,0,0,{},"switchblade target is not a live infected"};
         if((e.cause==hits::Cause::Finisher||hits::HealthWrite(e.cause))&&practice::Exact(victim.id,component))return {H::Refused,{},0,0,0,0,{},"practice owns the health component"};
         const hits::Stamp stamp{row.key.book,victim.handle.generation,victim.handle.slot,component};
-        if(p.victim&&p.victim!=stamp)
+        if(p.victim&&p.victim!=stamp){
+            if(pendingImpact&&hp>0&&PriorHandleCurrentOrVacant(p.victim,victim)&&
+               InfectedHealthTarget(native::game,address)&&!practice::Exact(victim.id,component))
+                relocatedShots.Remember(e,p,row,stamp);
             return {pendingImpact?H::TerminalUnconfirmed:H::Refused,{},0,0,0,0,{},"original actor or health binding changed"};
+        }
         watch.component.store(component,std::memory_order_release);
         if(hp==0){
             if((e.cause==hits::Cause::Bullet||e.cause==hits::Cause::WeaponMelee)&&p.issued)

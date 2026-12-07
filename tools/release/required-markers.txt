@@ -383,3 +383,6 @@ PASS r298 signed collision widths, immediate paired withdrawals, stable ordinary
 PASS r298 moving and stationary collision sample deadlines, transit, teleport and missing frame clock
 PASS r298 physical host and guest block all six world-solver routes across ordinary gaits, solo dodges, rolls and animation motion
 PASS r298 stock wall slide, steady contact, signed owner width without replica physics, stale samples and paired-action exemptions
+PASS r300 captured wire 143 and 16 retail blend functions preserve authored branches and one start on either seat
+PASS r300 Police Basement visibility replays 21 and 25 hidden frames plus 93 visible controls on both seats at 1x and 2x
+PASS r300 measured shot 2 across a binding change joins 402 notices once and settles ten of fifteen in both arrival orders

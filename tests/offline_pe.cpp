@@ -373,10 +373,16 @@ int wmain(int argc,wchar_t** argv) {
                CheckHooks(base,scope267::listeners,listenerStock,installed&&ordinary);
     };
     constexpr std::array<std::uintptr_t,1> animatedDirector{0x3744f0},lethalCall{0xef9965};
+    namespace blend=standalone::retail::melee_blend;
+    constexpr std::array<std::uintptr_t,1> blendCall{blend::Call};
+    const auto blendStock=ReadHooks(base,blendCall);
+    if(!blend::Verify(base)||!RejectAltered(base,blend::Call,&blend::Verify)||
+       !scope267::OriginalCallTargets(blendCall,std::array<std::uintptr_t,1>{blend::Script},blendStock))return 135;
     const auto animatedStock=ReadHooks(base,animatedDirector),lethalStock=ReadHooks(base,lethalCall);
     if(!scope267::OriginalCallTargets(lethalCall,std::array<std::uintptr_t,1>{0x1355de0},lethalStock))return 135;
     const auto r268RoutesMatch=[&](bool installed){
-        return CheckHooks(base,animatedDirector,animatedStock,installed)&&callsMatch(lethalCall,lethalStock,installed&&ordinary);
+        return CheckHooks(base,animatedDirector,animatedStock,installed)&&callsMatch(lethalCall,lethalStock,installed&&ordinary)&&
+               callsMatch(blendCall,blendStock,installed&&ordinary);
     };
     namespace glass=standalone::retail::breakable;
     if(!glass::Verify(base))return 141;

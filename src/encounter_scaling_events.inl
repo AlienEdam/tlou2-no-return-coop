@@ -26,9 +26,14 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a){
         if(scaled||a[1])es::huntedWasScaled=scaled;
         return true;
     }
-    if(cmd==es::Cap&&a.size()==2){
-        *out=a[1]>INT_MAX?a[1]:(std::min)(std::uint64_t{INT_MAX},a[1]*s.cap);
-        es::history.Consume(es::Consumer::Cap,s.cap,double(a[1]),double(*out),now);return true;
+    if(cmd==es::CapFactor&&a.size()==1){*out=s.cap;return true;}
+    if(cmd==es::Admit&&a.size()==5){
+        es::RecordAdmission({enemies::scopeVersion.load(),now,a[1],a[2],a[3],a[4],enemies::CurrentLink().host});return true;
+    }
+    if(cmd==es::Cap&&(a.size()==2||(a.size()==3&&a[2]>=1&&a[2]<=8))){
+        const auto factor=a.size()==3?a[2]:s.cap;
+        *out=a[1]>INT_MAX?a[1]:(std::min)(std::uint64_t{INT_MAX},a[1]*factor);
+        es::history.Consume(es::Consumer::Cap,double(factor),double(a[1]),double(*out),now);return true;
     }
     if(cmd==es::Tick&&a.size()==4){
         std::lock_guard g(es::clockLock);*out=es::clock.Tick(es::Float(a[1]),s.rate,
