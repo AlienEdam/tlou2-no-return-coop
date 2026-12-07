@@ -1,4 +1,5 @@
 #pragma once
+#include "../../../pin_match.hpp"
 // r43 observe-only animation-command census of synced enemies (both PCs; role 1 = P1's originals, 0 = P2's copies).
 // One hook on AnimControl::CreateAnimCmds (0x14427a0, Twelve Weeks' capture point): the original runs first and is never
 // changed; for an AnimControl that belongs to a mapped enemy the commands it appended are copied and translated with the
@@ -377,16 +378,13 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
     }
     SetLastError(error);return answer;
 }
-inline std::uint64_t Fnv40(const unsigned char* p){std::uint64_t h=0xcbf29ce484222325ULL;for(unsigned i=0;i<40;++i)h=(h^p[i])*0x100000001b3ULL;return h;}
-inline bool CodeHead(std::uintptr_t at,unsigned char* to){__try{std::memcpy(to,reinterpret_cast<const void*>(at),40);return true;}__except(NR_FREEZE_FILTER(8, EXCEPTION_EXECUTE_HANDLER)){return false;}}
 inline std::uintptr_t __fastcall Hook(std::uintptr_t ac,std::uintptr_t ctx,std::uintptr_t list){
     return BuildJob(ac,ctx,list,&nr_replay::LookupExact);
 }
 // Before MH_EnableHook(MH_ALL_HOOKS). A pin mismatch (another build, or another mod already hooked it) only leaves the census out.
 inline bool Install(std::uintptr_t game,bool wanted){
     // Player actions and enemy census share one native callback. Each has its own gate.
-    unsigned char head[40]{};
-    if(!CodeHead(game+CreateAnimCmdsRva,head)||Fnv40(head)!=CreateAnimCmdsFnv40){reason="pin_mismatch";return false;}
+    if(!::standalone::pin_match::Matches(game,{"create animation commands",CreateAnimCmdsRva,40,CreateAnimCmdsFnv40})){reason="pin_mismatch";return false;}
     if(MH_CreateHook(reinterpret_cast<void*>(game+CreateAnimCmdsRva),reinterpret_cast<void*>(&Hook),reinterpret_cast<void**>(&original))!=MH_OK){reason="hook_refused";return false;}
     reason=wanted?"installed":"off";armed.store(wanted,std::memory_order_release);return true;
 }

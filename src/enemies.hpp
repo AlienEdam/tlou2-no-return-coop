@@ -1667,13 +1667,7 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
     owned=group.ownedCount;
 }
 inline bool Matches(std::uintptr_t game,const encounter_start_pin::Target& target){
-    std::uint64_t hash=0xcbf29ce484222325ULL;
-    for(std::size_t i=0;i<target.length;++i){
-        std::uint8_t b{};if(!nr_enemy::Read(game+target.rva+i,b)){::standalone::start_report::Note(target.rva,target.length);return false;}
-        hash=(hash^b)*0x100000001b3ULL;
-    }
-    if(hash!=target.fingerprint)::standalone::start_report::Note(target.rva,target.length);
-    return hash==target.fingerprint;
+    return ::standalone::pin_match::Matches(game,{target.name,target.rva,target.length,target.fingerprint});
 }
 inline bool Install(std::uintptr_t game){
     constexpr std::array required={ep::SpawnNpc,ep::UserId,ep::NpcAlive,ep::NpcKilled,ep::NpcDie,

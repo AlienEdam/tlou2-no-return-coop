@@ -1,3 +1,4 @@
+#include "pin_match.hpp"
 #include "audio_wire.hpp"
 #include "audio_identity.hpp"
 #include "exposure_cue.hpp"
@@ -232,12 +233,7 @@ bool Unarmed(Id move){
     return nr_runner::FistOpener(move)||move==nr_runner::Sid("fist-dodge-back-attack-1")||move==nr_runner::Sid("fists-stun-combo-1");
 }
 bool Pin(const nr_r3_pin::Pin& p){
-    if(p.bytes>96)return false;
-    std::array<std::uint8_t,96> bytes{};
-    if(!Read(base+p.rva,bytes))return false;
-    Id value=14695981039346656037ULL;
-    for(unsigned i=0;i<p.bytes;++i)value=(value^bytes[i])*1099511628211ULL;
-    return value==p.hash;
+    return ::standalone::pin_match::Matches(base,{p.name,p.rva,p.bytes,p.hash});
 }
 #include "player_shot_capture.inl"
 #include "ground_emitter.inl"

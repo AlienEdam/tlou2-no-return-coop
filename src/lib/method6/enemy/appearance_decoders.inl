@@ -9,7 +9,9 @@ std::uint64_t Hash(const void* bytes,std::size_t n,std::uint64_t value=0xcbf29ce
     const auto* p=static_cast<const unsigned char*>(bytes);
     for(std::size_t i=0;i<n;++i){value^=p[i];value*=0x100000001b3ULL;}return value;
 }
-bool Pin(const pins::Pin& p){std::array<unsigned char,64> bytes{};return p.length<=bytes.size()&&Read(game+p.rva,bytes.data(),p.length)&&Hash(bytes.data(),p.length)==p.hash;}
+bool Pin(const pins::Pin& p){
+    return ::standalone::pin_match::Matches(game,{p.name,p.rva,p.length,p.hash});
+}
 bool InRun(){unsigned char nr{},run{};return Read(game+0x4169f98,nr)&&nr==1&&Read(game+0x4162d50,run)&&run==1;}
 
 // r77: the infected class, and with HumanAppearance the human and Seraphite classes (same look resolver).

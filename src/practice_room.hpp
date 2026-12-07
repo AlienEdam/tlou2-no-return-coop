@@ -1,4 +1,5 @@
 #pragma once
+#include "pin_match.hpp"
 #include "lib/run-join/world-import/world_target.hpp"
 #include "lib/enemy/types.hpp"
 #include "guest_hit_owners.hpp"
@@ -202,8 +203,8 @@ inline constexpr std::array<Pin,10> Pins{{{0x1613510,64,0xd0dc690ea4943bc8ULL},{
     {0x1b73b10,32,0x35594c143e8c4767ULL},{0xd47274,10,0xfa8f675957ecab64ULL}}};
 inline bool Install(std::uintptr_t base){
     // Ordinary and practice sessions share the original spawn-wait adapter.
-    for(const auto& p:Pins){std::array<std::uint8_t,64> bytes{};if(!mem::ReadBytes(base+p.rva,bytes.data(),p.length))return false;
-        Id hash=0xcbf29ce484222325ULL;for(unsigned i=0;i<p.length;++i)hash=(hash^bytes[i])*0x100000001b3ULL;if(hash!=p.hash)return false;}
+    for(const auto& p:Pins)
+        if(!pin_match::Matches(base,{"practice VM",p.rva,p.length,p.hash}))return false;
     IMAGE_DOS_HEADER dos{};IMAGE_NT_HEADERS64 nt{};
     if(!mem::Read(base,dos)||dos.e_magic!=IMAGE_DOS_SIGNATURE||dos.e_lfanew<0||!mem::Read(base+dos.e_lfanew,nt)||nt.Signature!=IMAGE_NT_SIGNATURE)return false;
     image=base;imageSize=nt.OptionalHeader.SizeOfImage;hasTls=reinterpret_cast<HasTls>(base+0x1235360);getTls=reinterpret_cast<GetTls>(base+0x1235bb0);

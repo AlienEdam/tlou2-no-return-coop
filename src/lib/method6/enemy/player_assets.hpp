@@ -1,6 +1,7 @@
 #pragma once
 // Player clip-table and named feather mask resolution for the pinned No Return game.
 // Layout and the four animation entry points follow Twelve Weeks (GPL-3.0).
+#include "../../../pin_match.hpp"
 #include <Windows.h>
 #include <array>
 #include <atomic>
@@ -24,13 +25,11 @@ template<class T> inline bool Read(std::uintptr_t address,T& out){
     __try{std::memcpy(&out,reinterpret_cast<const void*>(address),sizeof(out));return true;}
     __except(NR_FREEZE_FILTER(26, EXCEPTION_EXECUTE_HANDLER)){return false;}
 }
-inline bool Pin(std::uintptr_t p,std::uint64_t expected){
-    std::array<std::uint8_t,40> bytes{};if(!Read(p,bytes))return false;
-    std::uint64_t hash=14695981039346656037ull;for(auto b:bytes)hash=(hash^b)*1099511628211ull;return hash==expected;
-}
 inline void Configure(std::uintptr_t base){
-    const bool verified=base&&Pin(base+TableLookup,0xb7d35cef2a1c9b41ull)&&Pin(base+GetEntry,0x5eef20129a2e857dull)
-        &&Pin(base+Login,0xd72c25a9ddc8a730ull)&&Pin(base+Derive,0xf121838a94956687ull);
+    const bool verified=base&&::standalone::pin_match::Matches(base,{"mask table lookup",TableLookup,40,0xb7d35cef2a1c9b41ull})&&
+        ::standalone::pin_match::Matches(base,{"mask entry",GetEntry,40,0x5eef20129a2e857dull})&&
+        ::standalone::pin_match::Matches(base,{"mask login",Login,40,0xd72c25a9ddc8a730ull})&&
+        ::standalone::pin_match::Matches(base,{"mask factors",Derive,40,0xf121838a94956687ull});
     engine=verified?Functions{base+MaskTable,reinterpret_cast<Lookup>(base+TableLookup),reinterpret_cast<Entry>(base+GetEntry),
         reinterpret_cast<Register>(base+Login),reinterpret_cast<Factors>(base+Derive)}:Functions{};
 }

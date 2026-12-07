@@ -2,6 +2,7 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <psapi.h>
+#include "pin_audit.hpp"
 #include <iomanip>
 #include <bit>
 #include <charconv>
@@ -102,8 +103,8 @@ inline std::atomic<Role> joinRole{Role::Host};
 inline std::atomic<Native> originalSeed{},originalSymbol{},originalBroadcast{};
 inline Native originalHudEvent{},originalBannerCipher{},originalOutcomeInt{};
 inline bool assaultEventLayout{};
-inline constexpr settings_pin::Range PotentialMeleeTarget{0xe70be0,40,0x5ada4e0eb70365e0ULL};
-inline constexpr settings_pin::Range CurrentMeleeTarget{0xe70b90,40,0xdcda0d9f6002e13fULL};
+inline constexpr settings_pin::Range PotentialMeleeTarget{0xe70be0,40,0x5ada4e0eb70365e0ULL,"potential melee target"};
+inline constexpr settings_pin::Range CurrentMeleeTarget{0xe70b90,40,0xdcda0d9f6002e13fULL,"current melee target"};
 inline Native originalPotentialTarget{},originalCurrentTarget{};
 inline std::atomic<std::shared_ptr<const HostRules>> activeRules{};
 inline HookState hooks;
@@ -125,7 +126,7 @@ inline std::atomic<bool> callbacksReady{};
 inline std::filesystem::path statusPath;
 inline void Save(std::string json){status_writer::Post(statusPath,std::move(json));}
 inline void State(const char* label) {
-    Save(std::string("{\"build\":\"standalone-r271\",\"state\":\"")+label+"\",\"nativeGameplayValidated\":false}");
+    Save(std::string("{\"build\":\"standalone-r272\",\"state\":\"")+label+"\",\"nativeGameplayValidated\":false}");
 }
 void __fastcall MovementFrame() noexcept {
     if(!callbacksReady)return;
@@ -895,30 +896,30 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     for(const auto& pin:retail::pins)if(!retail::Matches(gameBase,pin))return start_report::Refused(__LINE__);
     if(!withPractice&&(!VerifyEnemyAwareness(base)||!VerifyEnemyStuns(base)||!VerifyEnemyDeathPresentation(base)||!VerifyPeerDeathDamage(base)||!VerifyAssaultHud(base)||!VerifyAssaultClocks(base)))return start_report::Refused(__LINE__);
     if(!VerifyR15AwarenessBindings(base))return start_report::Refused(__LINE__);
-    for(const auto& pin:r22_enemy_candidates::ProductionPins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return start_report::Refused(__LINE__);
-    for(const auto& pin:r24_enemy_events::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return start_report::Refused(__LINE__);
-    for(const auto& pin:r25_defender_snapshot::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return start_report::Refused(__LINE__);
-    for(const auto& pin:r25_partner_probe::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return start_report::Refused(__LINE__);
+    for(const auto& pin:r22_enemy_candidates::ProductionPins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint,pin.name}))return start_report::Refused(__LINE__);
+    for(const auto& pin:r24_enemy_events::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint,pin.name}))return start_report::Refused(__LINE__);
+    for(const auto& pin:r25_defender_snapshot::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint,pin.name}))return start_report::Refused(__LINE__);
+    for(const auto& pin:r25_partner_probe::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint,pin.name}))return start_report::Refused(__LINE__);
     for(const auto& pin:partner_melee_camera::Pins)if(!enemies::Matches(base,pin))return start_report::Refused(__LINE__);
-    for(const auto& pin:r26_melee_camera::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return start_report::Refused(__LINE__);
-    for(const auto& pin:r21_enemy_evaluation::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return start_report::Refused(__LINE__);
+    for(const auto& pin:r26_melee_camera::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint,pin.name}))return start_report::Refused(__LINE__);
+    for(const auto& pin:r21_enemy_evaluation::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint,pin.name}))return start_report::Refused(__LINE__);
     if(withPractice){
-        for(const auto& pin:r22_enemy_candidates::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return start_report::Refused(__LINE__);
-        for(const auto& pin:r24_enemy_leaves::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return start_report::Refused(__LINE__);
-        for(const auto& pin:r23_enemy_clip_checks::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return start_report::Refused(__LINE__);
+        for(const auto& pin:r22_enemy_candidates::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint,pin.name}))return start_report::Refused(__LINE__);
+        for(const auto& pin:r24_enemy_leaves::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint,pin.name}))return start_report::Refused(__LINE__);
+        for(const auto& pin:r23_enemy_clip_checks::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint,pin.name}))return start_report::Refused(__LINE__);
     }
     if(!r21_combat_coordinator::Verify([](const auto& pin){
-        return RangePinned({pin.rva,pin.length,pin.fingerprint});
+        return RangePinned({pin.rva,pin.length,pin.fingerprint,pin.name});
     }))return start_report::Refused(__LINE__);
     const auto& offGuard=r20_off_guard::Predicate;
-    if(!RangePinned({offGuard.rva,offGuard.length,offGuard.fingerprint}))return start_report::Refused(__LINE__);
+    if(!RangePinned({offGuard.rva,offGuard.length,offGuard.fingerprint,offGuard.name}))return start_report::Refused(__LINE__);
     const auto& flinch=r17_contact::Flinch;
-    if(!RangePinned({flinch.rva,flinch.length,flinch.fingerprint})||!RangePinned(PotentialMeleeTarget)||!RangePinned(CurrentMeleeTarget))return start_report::Refused(__LINE__);
+    if(!RangePinned({flinch.rva,flinch.length,flinch.fingerprint,flinch.name})||!RangePinned(PotentialMeleeTarget)||!RangePinned(CurrentMeleeTarget))return start_report::Refused(__LINE__);
     if(!RemovalPinned()||!ModifierPins()||!ActiveDifficultyPinned()||!RangePinned(settings_pin::SeedNative))return start_report::Refused(__LINE__);
     if(!VerifyPartnerSelection(base)||!equipment::upgrade_native::Verify(base))return start_report::Refused(__LINE__);
     if(!equipment::VerifyCarryRetail(base))return start_report::Refused(__LINE__);
     if(!script_clock::native.Bind(gameBase,[](const script_clock::Wrapper& w){
-        return RangePinned({w.entry,w.length,w.fingerprint});
+        return RangePinned({w.entry,w.length,w.fingerprint,w.entry==script_clock::CurrentTime.entry?"current time":"clock multiplier"});
     }))return start_report::Refused(__LINE__);
     if(!tw_player_root_owner::Verify(base)||!tw_player_locator::Prepare(base)||!tw_player_weapon::Verify(base)||MH_Initialize()!=MH_OK||!nj::ui::Prepare()||
        !tw_player_root_commit::Prepare(base,&tw_player_root_owner::Select)||
@@ -945,7 +946,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     if(!Hook(coop_revive_outcome::DispatchRva,&coop_revive_outcome::Deliver,coop_revive_outcome::original))return start_report::Refused(__LINE__);
     coop_revive_game::available=true;
     if(!withPractice){
-        for(const auto& pin:victim_roots::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint}))return start_report::Refused(__LINE__);
+        for(const auto& pin:victim_roots::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint,pin.name}))return start_report::Refused(__LINE__);
         assaultEventLayout=std::all_of(assault_waves::DeathEventPins.begin(),assault_waves::DeathEventPins.end(),[&](const auto& p){return enemies::Matches(base,p);});
         const auto prepareDodgeCredit=[&]{
             for(const auto& pin:dodge_challenge::Pins)if(!enemies::Matches(base,pin))return start_report::Refused(__LINE__);
@@ -957,7 +958,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
                 reinterpret_cast<void*>(&dodge_challenge::Field))==MH_OK;
         };
         dodge_challenge::installed=prepareDodgeCredit();
-        if(!RangePinned({0x1e8e960,48,0xa1804b7a7697952cULL})||!RangePinned({0x1ffd540,48,0xa448c41411403283ULL})||
+        if(!RangePinned({0x1e8e960,48,0xa1804b7a7697952cULL,"banner cipher"})||!RangePinned({0x1ffd540,48,0xa448c41411403283ULL,"outcome integer"})||
            !Hook(0x1e8e960,&BannerCipher,originalBannerCipher)||!Hook(0x1ffd540,&OutcomeInt,originalOutcomeInt))return start_report::Refused(__LINE__);
         if(!Hook(assault_clock::retail::SchemaSite,&assault_director::script::ResolveManager,assault_director::script::originalResolve)||
            !Hook(assault_waves::SendEvent.rva,&HudEvent,originalHudEvent)||
@@ -967,7 +968,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
         guest_combat::localEnemyBullet=&enemy_shots::LocalCollision;
         if(!enemy_weapons::Verify(base)||!Hook(enemy_weapons::SwitchMethod.rva,&enemy_weapons::Select,enemy_weapons::stockSwitch))return start_report::Refused(__LINE__);
         const auto& clipPin=r23_enemy_clip_checks::Pins[5];
-        if(RangePinned({clipPin.rva,clipPin.length,clipPin.fingerprint}))
+        if(RangePinned({clipPin.rva,clipPin.length,clipPin.fingerprint,clipPin.name}))
             player_dodge::pairHasClip=reinterpret_cast<player_dodge::PairHasClip>(base+clipPin.rva);
         if(!bystander::clips::Verify(base)||!bystander::combat::Prepare(base))return start_report::Refused(__LINE__);
         bystander::returnBodyAlive=&bystander::native::ReturnBodyAlive;
@@ -997,7 +998,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     if(!r22_enemy_candidates::Prepare(base,withPractice))return start_report::Refused(__LINE__);
     if(withPractice&&(!r23_enemy_clip_checks::Prepare(base)||!r24_enemy_leaves::Prepare(base)))return start_report::Refused(__LINE__);
     if(!Hook(offGuard.rva,&r20_off_guard::Eligibility,r20_off_guard::original))return start_report::Refused(__LINE__);
-    if(!RangePinned({0xe08ccf,33,0x038b23f84698e3afULL})||!RangePinned({0xe093e9,177,0x5e6a54e9778274f5ULL}))return start_report::Refused(__LINE__);
+    if(!RangePinned({0xe08ccf,33,0x038b23f84698e3afULL,"landing selection"})||!RangePinned({0xe093e9,177,0x5e6a54e9778274f5ULL,"landing continuation"}))return start_report::Refused(__LINE__);
     NrLandingWithoutAnimation=reinterpret_cast<void*>(base+0xe093e9);
     if(MH_CreateHook(reinterpret_cast<void*>(base+0xe08ce4),reinterpret_cast<void*>(&NrLandingSelectionEntry),&NrOriginalLandingCheck)!=MH_OK)return start_report::Refused(__LINE__);
     if(!r15_audio::Install(base)||!enemies::Install(base)||!guest_combat::Install(base)||!practice::Install(base)||!r97_look::SetGate(practice::original,&enemies::WaitForLook))return start_report::Refused(__LINE__);
@@ -1053,30 +1054,25 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
 #include "session.inl"
 // Evidence for a refused binding: the refusing line, the last pin range that
 // failed, its page protection, live bytes against the exe file, and the ASIs loaded.
-inline std::string RefusedState(std::uintptr_t base,const std::wstring& exe){
+inline std::string RefusedState(std::uintptr_t base){
     std::ostringstream out;
     const auto rva=start_report::pinRva.load(),length=static_cast<std::uintptr_t>(start_report::pinLength.load());
-    out<<"{\"build\":\"standalone-r271\",\"state\":\"retail_binding_refused\",\"nativeGameplayValidated\":false,\"refusedAtLine\":"
+    out<<"{\"build\":\"standalone-r272\",\"state\":\"retail_binding_refused\",\"nativeGameplayValidated\":false,\"refusedAtLine\":"
        <<start_report::refusedLine.load()<<",\"pinRva\":"<<rva<<",\"pinLength\":"<<length;
+    const auto& audit=pin_audit::worker;
+    if(audit.failure.name)
+        out<<",\"pinName\":"<<std::quoted(audit.failure.name)<<",\"expectedHash\":"<<audit.failure.expected
+           <<",\"observedHash\":"<<audit.observed;
+    audit.Status(out);
     std::array<std::uint8_t,64> live{},file{};
     const auto count=static_cast<std::size_t>((std::min<std::uintptr_t>)(length?length:live.size(),live.size()));
-    SIZE_T copied{};DWORD readCount{};
+    SIZE_T copied{};
     MEMORY_BASIC_INFORMATION page{};
     const bool liveOk=rva&&ReadProcessMemory(GetCurrentProcess(),reinterpret_cast<const void*>(base+rva),live.data(),count,&copied)&&copied==count;
     if(rva&&VirtualQuery(reinterpret_cast<const void*>(base+rva),&page,sizeof(page)))out<<",\"protect\":"<<page.Protect;
-    bool fileOk=false;
-    const auto dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-    const auto nt=reinterpret_cast<const IMAGE_NT_HEADERS64*>(base+dos->e_lfanew);
-    const auto* section=IMAGE_FIRST_SECTION(nt);
-    for(unsigned i=0;rva&&i<nt->FileHeader.NumberOfSections;++i,++section){
-        const auto size=(std::max)(section->Misc.VirtualSize,section->SizeOfRawData);
-        if(rva<section->VirtualAddress||rva-section->VirtualAddress>=size)continue;
-        const HANDLE h=CreateFileW(exe.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,0,nullptr);
-        if(h==INVALID_HANDLE_VALUE)break;
-        LARGE_INTEGER at{};at.QuadPart=static_cast<LONGLONG>(section->PointerToRawData)+static_cast<LONGLONG>(rva-section->VirtualAddress);
-        fileOk=SetFilePointerEx(h,at,nullptr,FILE_BEGIN)&&ReadFile(h,file.data(),static_cast<DWORD>(count),&readCount,nullptr)&&readCount==count;
-        CloseHandle(h);break;
-    }
+    const auto prefix=audit.Disk(rva,count);
+    const bool fileOk=rva && prefix.size()==count;
+    if(fileOk)std::copy(prefix.begin(),prefix.end(),file.begin());
     const auto hex=[&](const std::array<std::uint8_t,64>& bytes){
         std::ostringstream h;h<<std::hex<<std::setfill('0');
         for(std::size_t i=0;i<count;++i)h<<std::setw(2)<<unsigned(bytes[i]);
@@ -1104,7 +1100,12 @@ inline std::string RefusedState(std::uintptr_t base,const std::wstring& exe){
 DWORD WINAPI RunWorker(void* module) {
     try {
         // Helper programs in the game folder load every ASI too; they must not run the plugin or write its files.
-        if(!start_report::HostIsGame(boundary_support::ModulePath(GetModuleHandleW(nullptr))))return 0;
+        const auto game=GetModuleHandleW(nullptr);
+        const auto exe=boundary_support::ModulePath(game);
+        if(!start_report::HostIsGame(exe))return 0;
+        gameBase=reinterpret_cast<std::uintptr_t>(game);
+        pin_audit::StartupResources releaseStartup;
+        const bool snapshotOk=pin_audit::worker.Snapshot(gameBase);
         const auto folder=std::filesystem::path(boundary_support::ModulePath(static_cast<HMODULE>(module))).parent_path();
         statusPath=folder/L"NoReturnStandalone.status.json";
         tw_player_root_commit::ReadCopyPassOption((folder/L"NoReturnStandalone.ini").c_str());
@@ -1124,14 +1125,16 @@ DWORD WINAPI RunWorker(void* module) {
             return GetPrivateProfileIntW(L"NoReturnStandalone",L"BystanderPlayerAttacks",0,ini.c_str())!=0;
         };
         bystander::requestedPlayerAttacks.store(bystander::readAttackOption(),std::memory_order_relaxed);
-        const auto game=GetModuleHandleW(nullptr);
-        gameBase=reinterpret_cast<std::uintptr_t>(game);
-        const auto imageHash=boundary_support::FileHash(boundary_support::ModulePath(game));
-        if(std::filesystem::path(boundary_support::ModulePath(game)).filename()==L"tlou-ii.exe"){
+        // Hold the same disk image read-only while hashing it and resolving pin RVAs.
+        const bool diskOk=pin_audit::worker.OpenDisk(exe.c_str());
+        const auto imageHash=boundary_support::FileHash(exe);
+        if(imageHash!=retail::gameHash){State("unsupported_game");return 0;}
+        if(!snapshotOk||!diskOk){State("retail_pin_image_unavailable");return 0;}
+        pin_audit::BeginChecks();
+        if(std::filesystem::path(exe).filename()==L"tlou-ii.exe"){
             try {melee_trace::Start(folder,gameBase,imageHash,boundary_support::FileHash(boundary_support::ModulePath(static_cast<HMODULE>(module))));}
             catch(const std::exception&){melee_trace::initError=ERROR_NOT_ENOUGH_MEMORY;}
         }
-        if(imageHash!=retail::gameHash){State("unsupported_game");return 0;}
         // File presence also covers competing ASIs that the loader has not initialized yet.
         const auto gameDir=std::filesystem::path(boundary_support::ModulePath(game)).parent_path();
         for(const auto* conflict:{L"T2R.ModClient.asi",L"NoReturnOnline.asi",L"NoReturnEncounterJoin.asi",L"CoopControl.asi"}) {
@@ -1158,9 +1161,19 @@ DWORD WINAPI RunWorker(void* module) {
         auto bind=MakeAddress(L"0.0.0.0",static_cast<unsigned>(cfg.bridgePort)+1);
         Udp udp(bind);
         if(!nj::network.Start(cfg)){State("join_port_unavailable");return 0;}
-        if(!Prepare(gameBase,withPractice,imageHash)){Save(RefusedState(gameBase,boundary_support::ModulePath(game)));return 0;}
+        if(!Prepare(gameBase,withPractice,imageHash)){Save(RefusedState(gameBase));return 0;}
         r97_players::InitializeFaceStreams(gameDir);
-        if(MH_EnableHook(MH_ALL_HOOKS)!=MH_OK){MH_DisableHook(MH_ALL_HOOKS);State("hook_enable_failed");return 0;}
+        if(!pin_audit::worker.Ready()){Save(RefusedState(gameBase));return 0;}
+        if(MH_EnableHook(MH_ALL_HOOKS)!=MH_OK){
+            MH_DisableHook(MH_ALL_HOOKS);
+            if(pin_audit::worker.racedAt){
+                pin_audit::worker.WriteFailure(pin_audit::worker.racedAt-gameBase,pin_audit::worker.racedSize);
+                Save(RefusedState(gameBase));
+            }else State("hook_enable_failed");
+            return 0;
+        }
+        pin_audit::EndChecks();
+        pin_audit::worker.Enabled(GetTickCount64());
         PublishMeleeTraceEnabled();
         nj::shared.menuHooks=true;nj::shared.prepared=true;nj::shared.ready=true;callbacksReady=true;
         const bool internetEnabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"InternetJoin",1,

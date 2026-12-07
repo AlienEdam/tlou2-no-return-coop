@@ -1,5 +1,6 @@
 #pragma once
 #include "../src/start_report.hpp"
+#include "../src/pin_audit.hpp"
 namespace r269_tests {
 inline void Run(){
     using namespace standalone::start_report;
@@ -15,5 +16,16 @@ inline void Run(){
     Check(FirstDiff(patched,file)==3&&FirstDiff(same,file)==-1&&FirstDiff(std::span(file).first(4),file)==4,
           "live bytes are compared with the exe file from the first foreign byte");
     std::cout<<"PASS r269 helper processes stay silent and refused bindings name their pin\n";
+}
+}
+
+namespace pin_entry_tests {
+inline void Run(){
+    using standalone::pin_audit::Destination;
+    const std::array<std::uint8_t,5> back{0xe9,0xf0,0xff,0xff,0xff};
+    const std::array<std::uint8_t,6> indirect{0xff,0x25,0,0,0,0};
+    Check(Destination(back,100)==89 && !Destination(std::span(back).first(4),100) &&
+          !Destination(indirect,100),"bounded decoding rejects truncated entry jumps and sign-extends rel32");
+    std::cout<<"PASS r272 entry jump decoding respects signed displacement and instruction boundaries\n";
 }
 }

@@ -63,6 +63,9 @@ def package(parent, parent_digest, receipt_path, output, upgrade):
                  "Method6-THIRD-PARTY-NOTICES.txt", "MinHook-LICENSE.txt", "Twelve-Weeks-LICENSE.txt",
                  "Twelve-Weeks-NOTICE.txt", "NoReturnFreezeCapture-r206.exe", "NoReturnStandalone.asi",
                  "loader/LICENSE.txt", "loader/winmm.dll"}
+        notice = "licenses/miniupnpc.txt"
+        if notice in z.namelist():
+            fixed.add(notice)
         if sorted(z.namelist()) != sorted(fixed | {"MANIFEST.json", source}):
             raise ValueError("Unexpected parent package membership")
         files = {name: z.read(name) for name in fixed}
@@ -70,6 +73,8 @@ def package(parent, parent_digest, receipt_path, output, upgrade):
             raise ValueError("Parent manifest mismatch")
     if upgrade["sourceParent"] != old["pluginSha256"] or receipt["retailSha256"] != old["gameSha256"]:
         raise ValueError("Upgrade receipts differ from selected parent or retail image")
+    files[notice] = Path("src/third_party/miniupnpc/LICENSE").read_bytes()
+    old["thirdParty"]["internetJoin"] = dict(name="miniupnpc", license="BSD-3-Clause", notice=notice)
     for name in ("Install-Standalone.ps1", "Set-Runner-Practice.ps1", "README.txt", "LICENSE.txt"):
         files[name] = Path(name).read_bytes()
     for name, key in (("NoReturnStandalone.asi", "pluginSha256"), ("NoReturnFreezeCapture-r206.exe", "helperSha256")):
@@ -111,6 +116,17 @@ def package(parent, parent_digest, receipt_path, output, upgrade):
                   requiredPassMarkers=receipt["requiredPassMarkers"], passLines=receipt["passLines"],
                   jobPriority=receipt["jobPriority"])
     checks[topic] = dict(requiredMarkers=markers, offlineScorecard=True, faceStreamBanks=receipt["faceStreamBanks"], gameplayMeasured=False)
+    log_lines = log.read_text(encoding="utf-8-sig").splitlines()
+    checks["r270InternetJoin"] = dict(requiredMarkers=[line for line in log_lines if line.startswith("PASS r270 ")],
+                                      realRouterValidated=False)
+    audits = {}
+    for profile in ("ordinary", "practice"):
+        prefix = "Mapped pin audit " + profile + " "
+        records = [json.loads(line[len(prefix):]) for line in log_lines if line.startswith(prefix)]
+        if len(records) != 1 or not records[0]["latePatchAuditComplete"] or not records[0]["auditedPinCount"]:
+            raise ValueError("Missing mapped pin audit: " + profile)
+        audits[profile] = records[0]
+    checks[topic]["mappedPinAudits"] = audits
     old.update(version="standalone-" + version, sourceCommit=head, sourceSha256=digest(archive),
                pluginSha256=receipt["pluginSha256"], freezeHelperSha256=receipt["helperSha256"],
                installedUpgrade=upgrade, pluginImports=imported_dlls(files["NoReturnStandalone.asi"]), nativeGameplayValidated=False,

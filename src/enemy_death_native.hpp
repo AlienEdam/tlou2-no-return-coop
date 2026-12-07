@@ -7,9 +7,7 @@ namespace mem=native_join::native;
 constexpr std::array<std::uintptr_t,3> Classes{0x2b9e658,0x2b9c020,0x2badd30};
 constexpr std::uintptr_t Predicate=0x3f24d0;
 inline bool Verify(std::uintptr_t base){
-    std::uint64_t hash=0xcbf29ce484222325ULL;
-    for(unsigned i=0;i<22;++i){std::uint8_t b{};if(!mem::Read(base+Predicate+i,b))return false;hash=(hash^b)*0x100000001b3ULL;}
-    if(hash!=0x4543f1283179a52cULL)return false;
+    if(!pin_match::Matches(base,{"native death predicate",Predicate,22,0x4543f1283179a52cULL}))return false;
     return tw_player_locator::MatchImagePointers(base,[&](auto pointers){
         for(auto table:Classes){
             std::uintptr_t method{};if(!mem::Read(base+table+0xce0,method)||method!=pointers+Predicate)return false;

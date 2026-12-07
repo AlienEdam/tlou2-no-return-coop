@@ -43,8 +43,8 @@ inline constexpr std::array<Pin,3> Pins{{
     {0x189f0b7,0x22,0x90b6628046cde348ULL}
 }};
 inline bool PinsMatch(std::uintptr_t base){
-    for(const auto& p:Pins){std::array<unsigned char,208> bytes{};
-        if(!nr_appearance::native::Read(base+p.rva,bytes.data(),p.size)||nr_appearance::native::Hash(bytes.data(),p.size)!=p.fnv)return false;}
+    for(const auto& p:Pins)
+        if(!::standalone::pin_match::Matches(base,{"segment modifier",p.rva,p.size,p.fnv}))return false;
     return true;
 }
 inline bool Install(std::uintptr_t base){

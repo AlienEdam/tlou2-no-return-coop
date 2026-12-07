@@ -95,6 +95,12 @@ extern "C" {
     // at the beginning of your program.
     MH_STATUS WINAPI MH_Initialize(VOID);
 
+    // Optional startup ownership checks. The observer receives the exact
+    // installed bytes, or NULL if the staged original changed before enable.
+    typedef BOOL (WINAPI *MH_PATCH_GUARD)(LPVOID address, SIZE_T size);
+    typedef VOID (WINAPI *MH_PATCH_OBSERVER)(LPVOID address, const BYTE *bytes, SIZE_T size);
+    VOID WINAPI MH_SetPatchGuard(MH_PATCH_GUARD guard, MH_PATCH_OBSERVER observer);
+
     // Uninitialize the MinHook library. You must call this function EXACTLY
     // ONCE at the end of your program.
     MH_STATUS WINAPI MH_Uninitialize(VOID);

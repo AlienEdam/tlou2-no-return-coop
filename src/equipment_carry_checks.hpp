@@ -8,10 +8,7 @@ using encounter_join_pin::Target;
 inline bool VerifyCarryRetail(std::uintptr_t base){
     if(!base)return false;
     for(const auto& p:CarryCalls){
-        const auto* bytes=reinterpret_cast<const std::uint8_t*>(base+p.rva);
-        std::uint64_t hash=0xcbf29ce484222325ULL;
-        for(unsigned i=0;i<p.length;++i)hash=(hash^bytes[i])*0x100000001b3ULL;
-        if(hash!=p.fingerprint)return false;
+        if(!pin_match::Matches(base,{p.name,p.rva,p.length,p.fingerprint}))return false;
     }
     return tw_player_locator::MatchImagePointers(base,[&](auto code){
         std::uintptr_t point{},lookup{};

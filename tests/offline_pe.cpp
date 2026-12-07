@@ -236,6 +236,7 @@ static bool CheckLayerPlaybackQuery(std::uintptr_t base) {
     std::cout<<"PASS r143 empty animation playback and original valid results\n";
     return true;
 }
+#include "pin_coexistence.hpp"
 int wmain(int argc,wchar_t** argv) {
     const bool ordinary=argc==4&&std::wstring_view(argv[3])==L"--ordinary";
     if(argc!=3&&!ordinary)return 1;
@@ -505,7 +506,9 @@ int wmain(int argc,wchar_t** argv) {
         const auto traceBefore=snapshot(newTraceSites);
         const auto cameraBefore=snapshot(stockCamera);
         const auto ordinaryBefore=snapshot(gameplay);const auto diagnosticBefore=snapshot(practiceOnly);
-        if(!standalone::Prepare(base,false,boundary_support::FileHash(argv[1]))||!standalone::PhysicalMeleePlacementReady()||MH_EnableHook(MH_ALL_HOOKS)!=MH_OK)return 23;
+        if(!pin_coexistence::Start(base,argv[1],true))return 272;
+        if(!standalone::Prepare(base,false,boundary_support::FileHash(argv[1]))||!standalone::PhysicalMeleePlacementReady()||
+           !pin_coexistence::BeforeEnable()||MH_EnableHook(MH_ALL_HOOKS)!=MH_OK||!pin_coexistence::AfterEnable(base,true))return 23;
         if(!woundEntriesActive())return 64;
     if(!partnerHooksMatch(true))return 66;
     if(!inventoryAndLightMatch(true))return 67;
@@ -568,6 +571,7 @@ int wmain(int argc,wchar_t** argv) {
     for(std::size_t i=0;i<nativeSites.size();++i)std::memcpy(nativeBefore[i].data(),reinterpret_cast<void*>(base+nativeSites[i]),5);
     std::array<std::array<unsigned char,5>,sites.size()> before{};
     for(std::size_t i=0;i<sites.size();++i)std::memcpy(before[i].data(),reinterpret_cast<void*>(base+sites[i]),5);
+    if(!pin_coexistence::Start(base,argv[1],false))return 272;
     if(!standalone::Prepare(base,true,boundary_support::FileHash(argv[1]))){std::cerr<<"retail preparation refused\n";return 5;}
     const auto* header=reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
     const auto* nt=reinterpret_cast<const IMAGE_NT_HEADERS64*>(base+header->e_lfanew);
@@ -604,7 +608,7 @@ int wmain(int argc,wchar_t** argv) {
     if(!fullEntry(0x1feb9a0,0x92)||!fullEntry(0x1d4fbb0,0x41)||!fullEntry(0xe7c350,0xa0)||
        !fullEntry(0xe7c4a0,0xae)||!fullEntry(0xe7c550,0xae)||!fullEntry(0x11b6ed0,0x914)||
        !fullEntry(0x1feb7d0,0x1cb)||!fullEntry(0x1fecf70,0x84))return 18;
-    if(MH_EnableHook(MH_ALL_HOOKS)!=MH_OK){std::cerr<<"enabling mapped hooks failed\n";return 6;}
+    if(!pin_coexistence::BeforeEnable()||MH_EnableHook(MH_ALL_HOOKS)!=MH_OK||!pin_coexistence::AfterEnable(base,false)){std::cerr<<"enabling mapped hooks failed\n";return 6;}
     if(!woundEntriesActive())return 64;
     if(!partnerHooksMatch(true))return 66;
     if(!inventoryAndLightMatch(true))return 67;

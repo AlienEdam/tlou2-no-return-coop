@@ -30,7 +30,7 @@ Never move the local, physical player from remote data, and never take an enemy 
 
 ## Engine facts worth knowing
 
-- Every hook site is pinned and verified against the retail executable before anything is patched (`src/retail_pins.hpp`, `tools/retail.py`). A mismatch refuses to start with status `retail_binding_refused`.
+- Every hook site is pinned and verified against the retail executable before anything is patched (`src/retail_pins.hpp`, `tools/retail.py`). A call-only code range can accept a supported entry jump when the retail file proves the fingerprint and all differences are within the first 14 bytes. An overlap with any Standalone write refuses startup. Status records accepted jumps in `foreignEntryHooks` and the one-time 15-second comparison in `latePatches`.
 - The engine can move an actor in memory. Identify actors by id and generation (`+0x94`), not by pointer.
 - Readers that run every frame must not query memory pages; it costs the frame rate. Use the plugin's protected reader.
 - Avoid depending on full skeleton poses on the wire. Native moves driven by the owner's inputs look better and cost far less bandwidth.

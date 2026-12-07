@@ -314,3 +314,12 @@ PASS r271 signed terminal roles retain their reference and release independently
 PASS r271 ordinary recovery carries the preceding displayed stalker root
 PASS r271 credited terminal victim releases once and preserves the attacker
 PASS offline replication scorecard tests
+PASS r270 join code field, router states, lease lifecycle and redacted status
+PASS r270 bounded per-source ingress and inert malformed or unpaired UDP traffic
+PASS r270 adjacent native copy join code row, label, placement and document restoration
+PASS r270 loopback SSDP request, gateway-only locations and discovery deadline
+PASS r270 loopback SSDP discovery, IGD SOAP mapping conflict, external address and owned deletion
+PASS r272 retail pin mismatches require stock disk bytes, a supported entry jump and an unowned range
+PASS r272 ordinary startup accepts the pre-existing stow hook and audits every registered pin once
+PASS r272 practice startup attributes the late stow hook and preserves all installed hooks
+PASS r272 entry jump decoding respects signed displacement and instruction boundaries

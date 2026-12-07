@@ -1,4 +1,5 @@
 #pragma once
+#include "../../../pin_match.hpp"
 #include "appearance_core.hpp"
 #include "appearance_pins.hpp"
 #include "../../../wave_constructor.hpp"

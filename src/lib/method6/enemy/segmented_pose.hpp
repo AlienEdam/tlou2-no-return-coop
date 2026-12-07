@@ -1,4 +1,5 @@
 #pragma once
+#include "../../../pin_match.hpp"
 #ifdef NR_NATIVE_COMBAT_R1
 #include "practice.hpp"
 #endif
@@ -34,7 +35,6 @@ namespace m6=nr::fullpose::motion;
 static_assert(nr_census::Slots==Slots+2&&nr_census::PlayerSlotFirst==Slots&&nr_replay::Slots==nr_census::Slots,
     "r43 census slots follow the sync slots; r52 adds the two player slots after them");
 using Producer=void(__fastcall*)(void*,void*);
-inline std::uint64_t Fnv(const unsigned char* p,std::size_t n){std::uint64_t h=0xcbf29ce484222325ULL;for(std::size_t i=0;i<n;++i)h=(h^p[i])*0x100000001b3ULL;return h;}
 using CopyOut=std::uint64_t(__fastcall*)(void*,void*,void*,unsigned,unsigned);
 inline nr_recipe_bridge::Before recipeBefore{};
 inline nr_recipe_bridge::After recipeAfter{};
@@ -1969,23 +1969,22 @@ public:
             recipeAfter=reinterpret_cast<nr_recipe_bridge::After>(GetProcAddress(online,"NoReturnRecipeAfterPublication"));
         }
         if(!wanted&&!(recipeBefore&&recipeAfter))return true;
-        std::array<unsigned char,96> code{};if(!an::Read(an::game+0x1699bd0,code.data(),code.size())||an::Hash(code.data(),code.size())!=0x2ee98b21d70a7495ULL)return false;
+        if(!::standalone::pin_match::Matches(an::game,{"segment presentation",0x1699bd0,96,0x2ee98b21d70a7495ULL}))return false;
         if(MH_CreateHook(reinterpret_cast<void*>(an::game+0x1699bd0),reinterpret_cast<void*>(&Hook),reinterpret_cast<void**>(&original_))!=MH_OK)return false;
         if(!modifiers::Install(an::game)){MH_RemoveHook(reinterpret_cast<void*>(an::game+0x1699bd0));return false;}
-        if(wanted){std::array<unsigned char,40> head{};
-            if(!an::Read(an::game+NpcProducerRva,head.data(),head.size())||Fnv(head.data(),head.size())!=NpcProducerFnv40||
+        if(wanted){
+            if(!::standalone::pin_match::Matches(an::game,{"NPC producer",NpcProducerRva,40,NpcProducerFnv40})||
                MH_CreateHook(reinterpret_cast<void*>(an::game+NpcProducerRva),reinterpret_cast<void*>(&ProducerHook),reinterpret_cast<void**>(&producerOriginal_))!=MH_OK){
                 MH_RemoveHook(reinterpret_cast<void*>(an::game+0x1699bd0));return false;}
             // r7 observer: optional; a mismatch only skips it.
-            std::array<unsigned char,40> stub{};
-            if(an::Read(an::game+LocationStubRva,stub.data(),stub.size())&&Fnv(stub.data(),stub.size())==LocationStubFnv40)
+            if(::standalone::pin_match::Matches(an::game,{"location observer",LocationStubRva,40,LocationStubFnv40}))
                 MH_CreateHook(reinterpret_cast<void*>(an::game+LocationStubRva),reinterpret_cast<void*>(&LocationHook),reinterpret_cast<void**>(&locationOriginal_));
             HMODULE self{};if(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,reinterpret_cast<LPCWSTR>(&LocationHook),&self)&&self){
                 const auto base=reinterpret_cast<std::uintptr_t>(self);const auto* dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
                 const auto* nt=reinterpret_cast<const IMAGE_NT_HEADERS64*>(base+dos->e_lfanew);ownBase_=base;ownEnd_=base+nt->OptionalHeader.SizeOfImage;}
             // r10 stage-B0 observer: optional; a pin mismatch only skips that hook.
-            auto optional=[](std::uintptr_t rva,std::uint64_t pin,void* detour,void** original){std::array<unsigned char,40> h{};
-                return an::Read(an::game+rva,h.data(),h.size())&&Fnv(h.data(),h.size())==pin&&MH_CreateHook(reinterpret_cast<void*>(an::game+rva),detour,original)==MH_OK;};
+            auto optional=[](std::uintptr_t rva,std::uint64_t pin,void* detour,void** original){
+                return ::standalone::pin_match::Matches(an::game,{"animation state observer",rva,40,pin})&&MH_CreateHook(reinterpret_cast<void*>(an::game+rva),detour,original)==MH_OK;};
             fadeHooked_=optional(probe::FadeRva,probe::FadeFnv40,reinterpret_cast<void*>(&FadeHook),reinterpret_cast<void**>(&fadeOriginal_));
             transitionHooked_=optional(probe::TransitionRva,probe::TransitionFnv40,reinterpret_cast<void*>(&TransitionHook),reinterpret_cast<void**>(&transitionOriginal_));
             resolvedHooked_=optional(probe::ResolvedRva,probe::ResolvedFnv40,reinterpret_cast<void*>(&ResolvedHook),reinterpret_cast<void**>(&resolvedOriginal_));

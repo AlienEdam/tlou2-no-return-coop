@@ -108,8 +108,7 @@ inline std::uint64_t __fastcall TeleportHook(std::uintptr_t npc,std::uintptr_t f
 }
 
 inline bool Detour(std::uintptr_t at,std::uint64_t pin,void* detour,void** original){
-    unsigned char head[40]{};
-    return nr_census::CodeHead(at,head)&&nr_census::Fnv40(head)==pin&&MH_CreateHook(reinterpret_cast<void*>(at),detour,original)==MH_OK;
+    return ::standalone::pin_match::Matches(game,{"replay guard",at-game,40,pin})&&MH_CreateHook(reinterpret_cast<void*>(at),detour,original)==MH_OK;
 }
 // Before MH_EnableHook(MH_ALL_HOOKS), after nr_replay::Configure. Replay off (or no census hook): nothing is installed.
 // A pin mismatch (another build, or another mod got there first) only leaves that hook out.

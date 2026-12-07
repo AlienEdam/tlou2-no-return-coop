@@ -1285,6 +1285,7 @@ int main(int argc,char** argv){
     r266_tests::Run();
     r268_tests::Run();
     r269_tests::Run();
+    pin_entry_tests::Run();
     r270_tests::Run();
     replication_tests::Run();
     r264_inventory_tests::Run();

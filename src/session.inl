@@ -76,6 +76,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
         if(windowThread.Ended())break;
         melee_trace::DrainProtected();
         const auto now=GetTickCount64();
+        if(pin_audit::worker.AuditDue(now))lastReport=0;
         host_hang::journal.networkBeat.store(now,std::memory_order_relaxed);
         nj::network.Before(now);
         join_flow::PairingView view;
@@ -183,7 +184,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
                    <<",\"widthTwo\":"<<rows.widthTwo<<",\"width64\":"<<rows.width64<<"}";
             };
             frameCost.Observe(now,nj::shared.frames.load(),present&&nj::shared.actorAllowed.load());
-            out<<"{\"build\":\"standalone-r271\",\"state\":\"running\",\"nativeGameplayValidated\":false,\"join\":"<<nj::network.Status()
+            out<<"{\"build\":\"standalone-r272\",\"state\":\"running\",\"nativeGameplayValidated\":false,\"join\":"<<nj::network.Status()
                <<",\"role\":\""<<(role==Role::Host?"host":"guest")<<"\",\"runLive\":"<<(run.live?"true":"false")
                <<",\"encounterSequence\":"<<session->CurrentSeq()<<",\"startsSeen\":"<<hooks.posted.count
                <<",\"startsSentToGame\":"<<hooks.latch.Sends()<<",\"boardImport\":"<<boardImport<<",\"boardReason\":"<<boardReason
@@ -302,6 +303,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
             if(role==Role::Host){out<<",\"hostFrameCosts\":";host_frame::journal.Write(out,GetTickCount64());}
             if(role==Role::Host){out<<",\"hostHangWatchdog\":";host_hang::watchdog.WriteStatus(out);}
             if(runner_approach::enabled.load(std::memory_order_relaxed))out<<",\"runnerApproach\":"<<runner_approach::journal.Json();
+            pin_audit::worker.Status(out);
             out<<",\"playerFaceStreams\":"<<r97_players::FaceStreamStatus();
             out<<",\"partnerHeadPose\":"<<r97_players::HeadPoseStatus();
             out<<",\"playerRootOwnership\":"<<tw_player_root_owner::Status()<<",\"playerMovementTraceSummary\":"<<tw_trace::tape.Summary()
@@ -315,7 +317,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
             if(tw_trace::tape.TakeJson(trace,now,traceWasPresent&&!tracePresent)){
                 const std::string header=lastTraceHost?"host":"guest";
                 if(!SaveFile(statusPath.parent_path()/L"NoReturnStandalone.movement.json",
-                         "{\"build\":\"standalone-r271\",\"role\":\""+header+"\",\"playerMovementTrace\":"+trace+"}"))tw_trace::tape.RetrySave();
+                         "{\"build\":\"standalone-r272\",\"role\":\""+header+"\",\"playerMovementTrace\":"+trace+"}"))tw_trace::tape.RetrySave();
             }
         }
         traceWasPresent=tracePresent;

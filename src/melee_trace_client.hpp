@@ -1,4 +1,5 @@
 #pragma once
+#include "pin_match.hpp"
 #include "wound_observation.hpp"
 #include "evaluated_pose_runs.hpp"
 #include "melee_trace_calls.hpp"
@@ -11,7 +12,11 @@
 #include <string_view>
 
 namespace standalone::melee_trace {
-inline bool MatchPin(Tap tap,const void* address){return address&&std::memcmp(address,pins[tap].bytes.data(),32)==0;}
+inline bool MatchPin(Tap tap,const void* address){
+    const auto& pin=pins[tap];
+    return address && pin_match::Matches(reinterpret_cast<std::uintptr_t>(address)-pin.rva,
+                                         {pin.name,pin.rva,32,pin_match::Hash(pin.bytes)});
+}
 inline U VerifyPins(U base,std::string_view image){
     if(!base||image!="5bab2dccf313b1b89f41957aab679a618be8a135e65cff9bfd40ce0069ec8d31")return 0;
     U mask{};for(unsigned i=0;i<TapCount;++i)

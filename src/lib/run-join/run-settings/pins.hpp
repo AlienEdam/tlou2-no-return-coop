@@ -3,14 +3,14 @@
 #include <cstddef>
 #include <cstdint>
 namespace settings_pin {
-struct Range {std::uintptr_t rva;std::size_t length;std::uint64_t fingerprint;};
-inline constexpr Range ModifierCreate{0x1bcb690,0x124,0x9af4a5651dd4e032ULL};
-inline constexpr Range ModifierResize{0x1bcfd30,0x2c0,0x6ca03bc08922e555ULL};
-inline constexpr Range ModifierSet{0x1bcfb70,0x1b6,0x23e6fb01b025c117ULL};
-inline constexpr Range SeedNative{0x104ddc0,0x8a,0x65e4e38b783b11fbULL}; // rogue-set-prng-seed: every script seed call; argv[0] is the seed
-inline constexpr Range DictionarySet{0x1bd9540,0x42c,0x7b67a51ce5243e6dULL}; // native dictionary setter: removes on a tag-0 box, stores otherwise
-inline constexpr Range RemoveEntry{0x1bd92f0,0x68,0x5227d5276ae9c5c4ULL}; // dictionary entry removal called by the setter
-inline constexpr Range EraseEntry{0x316130,0x86,0x39ee2ca4fca46530ULL}; // shifts later entries down and lowers the count; never reallocates
-inline constexpr Range ReleaseOldValue{0x1bd8180,0x80,0xf7717cb58664ddfaULL}; // old value release: nothing for tags below 0xd
-inline constexpr Range SortedStore{0x2c4380,0x161,0x06d568d8335c13adULL}; // sorted store used when rollback puts a field back
+struct Range {std::uintptr_t rva;std::size_t length;std::uint64_t fingerprint;const char* name{};};
+inline constexpr Range ModifierCreate{0x1bcb690,0x124,0x9af4a5651dd4e032ULL,"ModifierCreate"};
+inline constexpr Range ModifierResize{0x1bcfd30,0x2c0,0x6ca03bc08922e555ULL,"ModifierResize"};
+inline constexpr Range ModifierSet{0x1bcfb70,0x1b6,0x23e6fb01b025c117ULL,"ModifierSet"};
+inline constexpr Range SeedNative{0x104ddc0,0x8a,0x65e4e38b783b11fbULL,"SeedNative"}; // rogue-set-prng-seed: every script seed call; argv[0] is the seed
+inline constexpr Range DictionarySet{0x1bd9540,0x42c,0x7b67a51ce5243e6dULL,"DictionarySet"}; // native dictionary setter: removes on a tag-0 box, stores otherwise
+inline constexpr Range RemoveEntry{0x1bd92f0,0x68,0x5227d5276ae9c5c4ULL,"RemoveEntry"}; // dictionary entry removal called by the setter
+inline constexpr Range EraseEntry{0x316130,0x86,0x39ee2ca4fca46530ULL,"EraseEntry"}; // shifts later entries down and lowers the count; never reallocates
+inline constexpr Range ReleaseOldValue{0x1bd8180,0x80,0xf7717cb58664ddfaULL,"ReleaseOldValue"}; // old value release: nothing for tags below 0xd
+inline constexpr Range SortedStore{0x2c4380,0x161,0x06d568d8335c13adULL,"SortedStore"}; // sorted store used when rollback puts a field back
 }

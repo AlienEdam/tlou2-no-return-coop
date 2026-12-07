@@ -399,6 +399,18 @@ static VOID Unfreeze(PFROZEN_THREADS pThreads)
 }
 
 //-------------------------------------------------------------------------
+static MH_PATCH_GUARD g_patchGuard;
+static MH_PATCH_OBSERVER g_patchObserver;
+
+static BOOL OriginalIntact(PHOOK_ENTRY hook)
+{
+    LPBYTE address = (LPBYTE)hook->pTarget - (hook->patchAbove ? sizeof(JMP_REL) : 0);
+    SIZE_T size = sizeof(JMP_REL) + (hook->patchAbove ? sizeof(JMP_REL_SHORT) : 0);
+    if (memcmp(address, hook->backup, size) == 0) return TRUE;
+    if (g_patchObserver) g_patchObserver(address, NULL, size);
+    return FALSE;
+}
+
 static MH_STATUS EnableHookLL(UINT pos, BOOL enable)
 {
     PHOOK_ENTRY pHook = &g_hooks.pItems[pos];
@@ -406,8 +418,7 @@ static MH_STATUS EnableHookLL(UINT pos, BOOL enable)
     SIZE_T patchSize    = sizeof(JMP_REL);
     LPBYTE pPatchTarget = (LPBYTE)pHook->pTarget;
 
-    // Refuse a changed call instruction instead of overwriting another owner.
-    if (enable && pHook->pCallTarget && memcmp(pPatchTarget, pHook->backup, sizeof(JMP_REL)) != 0)
+    if (enable && !OriginalIntact(pHook))
         return MH_ERROR_UNSUPPORTED_FUNCTION;
 
     if (pHook->patchAbove)
@@ -440,6 +451,7 @@ static MH_STATUS EnableHookLL(UINT pos, BOOL enable)
             memcpy(pPatchTarget, pHook->backup, sizeof(JMP_REL));
     }
 
+    if (enable && g_patchObserver) g_patchObserver(pPatchTarget, pPatchTarget, patchSize);
     VirtualProtect(pPatchTarget, patchSize, oldProtect, &oldProtect);
 
     // Just-in-case measure.
@@ -469,10 +481,21 @@ static MH_STATUS EnableAllHooksLL(BOOL enable)
     if (first != INVALID_HOOK_POS)
     {
         FROZEN_THREADS threads;
+        if (enable)
+            for (i = first; i < g_hooks.size; ++i)
+                if (!g_hooks.pItems[i].isEnabled && !OriginalIntact(&g_hooks.pItems[i]))
+                    return MH_ERROR_UNSUPPORTED_FUNCTION;
         status = Freeze(&threads, ALL_HOOKS_POS, enable ? ACTION_ENABLE : ACTION_DISABLE);
         if (status == MH_OK)
         {
-            for (i = first; i < g_hooks.size; ++i)
+            if (enable)
+                for (i = first; i < g_hooks.size; ++i)
+                    if (!g_hooks.pItems[i].isEnabled && !OriginalIntact(&g_hooks.pItems[i]))
+                    {
+                        status = MH_ERROR_UNSUPPORTED_FUNCTION;
+                        break;
+                    }
+            for (i = first; status == MH_OK && i < g_hooks.size; ++i)
             {
                 if (g_hooks.pItems[i].isEnabled != enable)
                 {
@@ -589,6 +612,14 @@ MH_STATUS WINAPI MH_Uninitialize(VOID)
 }
 
 //-------------------------------------------------------------------------
+VOID WINAPI MH_SetPatchGuard(MH_PATCH_GUARD guard, MH_PATCH_OBSERVER observer)
+{
+    EnterSpinLock();
+    g_patchGuard = guard;
+    g_patchObserver = observer;
+    LeaveSpinLock();
+}
+
 static MH_STATUS CreateHook(LPVOID pTarget, LPVOID pDetour, LPVOID *ppOriginal, LPVOID pCallTarget)
 {
     MH_STATUS status = MH_OK;
@@ -597,6 +628,11 @@ static MH_STATUS CreateHook(LPVOID pTarget, LPVOID pDetour, LPVOID *ppOriginal, 
 
     if (g_hHeap != NULL)
     {
+        if (g_patchGuard && !g_patchGuard(pTarget, 1))
+        {
+            LeaveSpinLock();
+            return MH_ERROR_UNSUPPORTED_FUNCTION;
+        }
         if (pCallTarget)
         {
             BYTE call[5];
@@ -630,7 +666,10 @@ static MH_STATUS CreateHook(LPVOID pTarget, LPVOID pDetour, LPVOID *ppOriginal, 
                     ct.pDetour     = pDetour;
                     ct.pTrampoline = pBuffer;
                     if (CreateTrampolineFunction(&ct)
-                        && (!pCallTarget || (!ct.patchAbove && ct.nIP == 2 && ct.oldIPs[1] == 5)))
+                        && (!pCallTarget || (!ct.patchAbove && ct.nIP == 2 && ct.oldIPs[1] == 5))
+                        && (!g_patchGuard || g_patchGuard(
+                            (LPBYTE)pTarget - (ct.patchAbove ? sizeof(JMP_REL) : 0),
+                            sizeof(JMP_REL) + (ct.patchAbove ? sizeof(JMP_REL_SHORT) : 0))))
                     {
                         PHOOK_ENTRY pHook = AddHookEntry();
                         if (pHook != NULL)

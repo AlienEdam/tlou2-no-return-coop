@@ -1,4 +1,5 @@
 #pragma once
+#include "pin_match.hpp"
 #include "player_shot_events.hpp"
 #include "audio.hpp"
 #include "lib/enemy/pose_wire.hpp"
@@ -201,11 +202,7 @@ inline constexpr std::array Pinned{pins::TracerSpawnSite,pins::TracerEndSite,pin
     pins::LocatorInit,pins::LocatorSet,pins::LocatorPosition};
 inline bool Verify(Ptr image){
     for(const auto& p:Pinned){
-        std::uint64_t h=14695981039346656037ULL;
-        std::array<std::uint8_t,96> bytes{};
-        if(p.bytes>bytes.size()||!id::Read(image+p.rva,bytes))return false;
-        for(unsigned i=0;i<p.bytes;++i)h=(h^bytes[i])*1099511628211ULL;
-        if(h!=p.hash)return false;
+        if(!::standalone::pin_match::Matches(image,{p.name,p.rva,p.bytes,p.hash}))return false;
     }
     return true;
 }

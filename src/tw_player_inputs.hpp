@@ -52,16 +52,7 @@ inline std::atomic<std::uintptr_t> sprintActor{};
 inline std::atomic<std::uint32_t> sprintGeneration{};
 
 inline bool Matches(std::uintptr_t base,const Pin& pin){
-    if(!base||!pin.length||pin.rva>UINTPTR_MAX-base||pin.length-1>UINTPTR_MAX-base-pin.rva)return false;
-    std::array<std::uint8_t,0x500> bytes{};
-    std::uint64_t hash=0xcbf29ce484222325ULL;
-    for(std::size_t offset=0;offset<pin.length;){
-        const auto count=(std::min)(bytes.size(),pin.length-offset);
-        if(!mem::ReadBytes(base+pin.rva+offset,bytes.data(),count))return false;
-        for(std::size_t i=0;i<count;++i)hash=(hash^bytes[i])*0x100000001b3ULL;
-        offset+=count;
-    }
-    return hash==pin.fingerprint;
+    return ::standalone::pin_match::Matches(base,{pin.name,pin.rva,pin.length,pin.fingerprint});
 }
 inline bool Invoke(Query query,void* vm,const std::uint64_t* arg,std::uint64_t& result){
     alignas(16) std::uint64_t out[2]{};

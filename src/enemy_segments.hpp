@@ -1,4 +1,5 @@
 #pragma once
+#include "pin_match.hpp"
 #include "enemy_animation.hpp"
 #include "segment_lossless.hpp"
 #include "runner_swing_names.hpp"
@@ -446,10 +447,8 @@ template<class Sign,class Transmit> void Send(const nr_enemy::Link& l,std::uint6
     if(tx.header.index==tx.header.count){tx.payload.clear();++sent;}
 }
 inline bool Install(std::uintptr_t base){
-    constexpr std::uintptr_t addr=0x1699bd0;std::array<std::uint8_t,0x60> bytes{};
-    if(!nr_enemy::Read(base+addr,bytes))return false;
-    std::uint64_t hash=14695981039346656037ULL;for(auto b:bytes)hash=(hash^b)*1099511628211ULL;
-    if(hash!=0x2ee98b21d70a7495ULL||MH_CreateHook(reinterpret_cast<void*>(base+addr),reinterpret_cast<void*>(&Hook),
+    constexpr std::uintptr_t addr=0x1699bd0;
+    if(!::standalone::pin_match::Matches(base,{"present enemy segments",addr,0x60,0x2ee98b21d70a7495ULL})||MH_CreateHook(reinterpret_cast<void*>(base+addr),reinterpret_cast<void*>(&Hook),
         reinterpret_cast<void**>(&original))!=MH_OK)return false;
     a::presentedSegments=&Presenting;return true;
 }

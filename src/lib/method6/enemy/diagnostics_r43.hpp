@@ -1,4 +1,5 @@
 #pragma once
+#include "../../../pin_match.hpp"
 // r43 diagnostics for the Join module. Ideas from Twelve Weeks (GPL-3.0, https://twelve-weeks.com) tools/ext/stall_diag.c,
 // tools/ext/hookreg.h and the dead puppet guard in tools/ext/t2r-ext.c dc_call; rewritten for this module. Nothing here changes
 // what the game does: the frame hook only stamps a heartbeat, everything else reads.
@@ -232,12 +233,10 @@ inline DWORD WINAPI Watch(void*){
     }
     if(stallHandle)CloseHandle(stallHandle);return 0;
 }
-inline std::uint64_t Fnv40(const unsigned char* p){std::uint64_t h=0xcbf29ce484222325ULL;for(unsigned i=0;i<40;++i)h=(h^p[i])*0x100000001b3ULL;return h;}
 // Before MH_EnableHook(MH_ALL_HOOKS). The watchdog thread starts once the frame hook exists.
 inline bool InstallWatchdog(const std::wstring& folder,bool wanted){
     if(!wanted){watchReason="off";return false;}
-    unsigned char head[40]{};
-    if(!ReadBytes(game+FrameRva,head,40)||Fnv40(head)!=FrameFnv40){watchReason="pin_mismatch";return false;}
+    if(!::standalone::pin_match::Matches(game,{"watchdog frame",FrameRva,40,FrameFnv40})){watchReason="pin_mismatch";return false;}
     if(MH_CreateHook(reinterpret_cast<void*>(game+FrameRva),reinterpret_cast<void*>(&FrameHook),reinterpret_cast<void**>(&frameOriginal))!=MH_OK){watchReason="hook_refused";return false;}
     logFolder=folder;watchThread=CreateThread(nullptr,0,&Watch,nullptr,0,nullptr);
     watchReason=watchThread?"installed":"thread_refused";return watchThread!=nullptr;
