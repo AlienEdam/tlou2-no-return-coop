@@ -40,10 +40,13 @@ def check(config, package, receipt):
         for index, profile in enumerate(cfg["profiles"]):
             with ZipFile(profile["parent"]) as parent:
                 binary = parent.read("NoReturnStandalone.asi")
-                helper = parent.read("NoReturnFreezeCapture-r206.exe")
-                predecessor = json.loads(parent.read("MANIFEST.json"))
-                if digest(helper) != predecessor["freezeHelperSha256"] or digest(helper) != profile.get("helperSha256", predecessor["freezeHelperSha256"]):
-                    raise ValueError("Predecessor freeze helper receipt mismatch")
+            # Upgraders retain their previously installed helper. Its source package
+            # may differ from the package supplying the installed plugin.
+            with ZipFile(profile.get("helperPackage", profile["parent"])) as source:
+                helper = source.read("NoReturnFreezeCapture-r206.exe")
+                source_hash = json.loads(source.read("MANIFEST.json"))["freezeHelperSha256"]
+                if digest(helper) != source_hash or source_hash != profile.get("helperSha256", source_hash):
+                    raise ValueError("Installed freeze helper receipt mismatch")
             loader = Path(profile["loader"]).read_bytes()
             if digest(binary) != profile["pluginSha256"] or digest(loader) != profile["loaderSha256"]:
                 raise ValueError("Predecessor or loader receipt mismatch")

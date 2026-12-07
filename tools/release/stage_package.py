@@ -131,6 +131,10 @@ def package(parent, parent_digest, receipt_path, output, upgrade):
             raise ValueError("Missing mapped pin audit: " + profile)
         audits[profile] = records[0]
     checks[topic]["mappedPinAudits"] = audits
+    scaled = reports["offline-tests.json"]["scaledAssault"]
+    if (len({tuple(slot) for slot in scaled["slots"]}) != 6 or scaled["deaths"] != 6 or scaled["waveEnds"] != 1):
+        raise ValueError("Missing settled mixed Assault wave")
+    checks[topic]["scaledAssault"] = scaled
     old.update(version="standalone-" + version, sourceCommit=head, sourceSha256=digest(archive),
                pluginSha256=receipt["pluginSha256"], freezeHelperSha256=receipt["helperSha256"],
                installedUpgrade=upgrade, pluginImports=imported_dlls(files["NoReturnStandalone.asi"]), nativeGameplayValidated=False,

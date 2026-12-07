@@ -5,6 +5,7 @@ enum class Edit { Clock,Spawn,Full,Health,Garage,Attached,Detached,Split,Attacke
 struct Route {
     const char* manager;const char* state;const char* track;unsigned index,kind;Id event,hash;
     Edit edit;std::array<unsigned,2> strings{};
+    Id moduleId{Sid(manager)},ownerId{edit==Edit::Garage?Sid("ss-bloater-king-proto"):moduleId};
 };
 constexpr Route routes[]{
     {"ss-survival-manager","survival-wave-active","survival-loop",12,0,0,0x5443a92befdaf625,Edit::Clock,{48,49}},
@@ -43,6 +44,10 @@ inline void Hunted(Code c,Edit edit){
     }
     auto stock=c.Redirect(17);
     c.Event(es::Cap,1,{1});c.body.push_back(stock); // below cap in r0
+    c.Event(es::RecheckCap,33,{0});auto keepPause=c.JumpTo(IfNot,33);
+    c.Field("get-boolean","survival-hit-max-enemies?",33);auto clearAlready=c.JumpTo(IfNot,33);
+    c.Op(U16,33);c.SetField("set-boolean","survival-hit-max-enemies?",33);
+    c.Here(clearAlready);c.Here(keepPause);
     c.Event(es::Rate,32);c.Float(33,1);c.Op(34,33,32,33);c.JumpTo(If,33,18);
     c.Field("get-int32","survival-time-countdown",35);
     c.Op(U16,43);c.Call(Sid("get-current-time"),34,{43});
@@ -131,19 +136,19 @@ inline bool LocateRule(Id schema,const Route& r,Slot& slot){
     return slot.address!=0;
 }
 inline bool EnsureRules(Id schema,Id name){
-    if(std::none_of(std::begin(routes),std::end(routes),[&](const auto& r){return Sid(r.manager)==name;}))return true;
+    const auto first=std::find_if(std::begin(routes),std::end(routes),[&](const auto& r){return r.moduleId==name||r.ownerId==name;});
+    if(first==std::end(routes))return true;
     static std::mutex lock;static std::vector<std::unique_ptr<Program>> storage;
     struct Installed {Id schema{};Slot first{};};
     static std::array<Installed,std::size(routes)> installed{};
     std::lock_guard g(lock);
-    Id owner{};if(!mem::Read(schema,owner)||owner!=name)return false;
-    const auto first=std::find_if(std::begin(routes),std::end(routes),[&](auto& r){return Sid(r.manager)==name;});
+    Id owner{};if(!mem::Read(schema,owner)||owner!=first->ownerId)return false;
     auto& previous=installed[first-std::begin(routes)];
     Id active{};
     if(previous.schema==schema&&mem::Read(previous.first.address,active)&&active==previous.first.replacement)return true;
     std::vector<Slot> slots;
     for(const auto& r:routes){
-        if(Sid(r.manager)!=name)continue;
+        if(r.ownerId!=owner)continue;
         Slot slot{};Lambda fn{};
         if(!LocateRule(schema,r,slot)||!mem::Read(slot.original,fn)||fn.kind!=Sid("function")||
            fn.marker!=0xdeadbeef1337f00dULL||!fn.count||fn.count>2048||fn.symbols!=fn.code+8ULL*fn.count||

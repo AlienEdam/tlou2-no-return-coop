@@ -60,7 +60,7 @@ inline void Roster(Code c){
     c.Call(Sid("darray-count"),23,{3});
     c.Op(Move,24,23);c.Op(U16,26);c.Op(U16,27);c.Op(U16,35);
     c.Mode(28);c.Event(es::Width,25,{28});
-    c.Op(U16,29,1);c.Op(30,29,25,29);auto ordinary=c.JumpTo(IfNot,29);
+    auto ordinary=c.JumpTo(IfNot,25);
     c.Event(es::Token,27);c.Event(es::BeginGroup,35,{28});c.Event(es::Limit,24,{23,25});
     c.Here(ordinary);c.Resume(160,stock);
     // Both arrays are indexed by the same original row on every pass. Retail
@@ -70,10 +70,11 @@ inline void Roster(Code c){
 
     stock=c.Redirect(298);
     auto vanilla=c.JumpTo(IfNot,27);
-    c.Event(es::Continue,29,{27,28});
+    c.Event(es::Continue,29,{27,28,9});
     auto stillPaired=c.JumpTo(If,29);
     c.Op(32,29,7,23);c.JumpTo(IfNot,29,557);auto finishOriginal=c.JumpTo(Branch,0);
-    c.Here(stillPaired);
+    c.Here(stillPaired);c.Op(U16,29,1);c.Op(Equal,29,25,29);
+    auto unmultiplied=c.JumpTo(If,29);
     auto anchored=c.JumpTo(If,26);
     c.Op(32,29,7,23);c.JumpTo(IfNot,29,557);auto first=c.JumpTo(Branch,0);
     c.Here(anchored);
@@ -95,7 +96,7 @@ inline void Roster(Code c){
     c.Op(Move,10,26);std::vector<unsigned> retired;
     c.Point(10,36,retired);c.Event(es::Near,29,{32,33,34,36,37,38});c.JumpTo(IfNot,29,557);
     for(auto j:retired)c.body[j]=To(c.body[j],557);
-    c.Here(found);c.Here(first);c.Event(es::Marker,29,{27,10});c.Here(finishOriginal);c.Here(vanilla);
+    c.Here(found);c.Here(first);c.Here(unmultiplied);c.Event(es::Marker,29,{27,10});c.Here(finishOriginal);c.Here(vanilla);
     c.Resume(298,stock);
 
     stock=c.Redirect(306);

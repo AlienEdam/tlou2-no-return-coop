@@ -362,9 +362,8 @@ try{
         if([IO.File]::Exists($loaderPath)){
             $loaderHash=FileHash $loaderPath
             $activeSha=FileHash $active
-            if($loaderHash -ceq $manifest.installedUpgrade.pc1Loader){$ExpectedPluginSha256=$manifest.installedUpgrade.plugin}
-            elseif($loaderHash -ceq $manifest.installedUpgrade.pc2Loader){$ExpectedPluginSha256=$manifest.installedUpgrade.peerPlugin}
-            if($ExpectedPluginSha256 -and ($activeSha -ceq $manifest.pluginSha256 -or $previousBuilds.ContainsKey($activeSha))){
+            $loaders=@($manifest.loaderSha256,$manifest.installedUpgrade.pc1Loader,$manifest.installedUpgrade.pc2Loader,$manifest.installedUpgrade.pc3Loader)
+            if($loaders -ccontains $loaderHash -and ($activeSha -ceq $manifest.pluginSha256 -or $previousBuilds.ContainsKey($activeSha))){
                 $ExpectedPluginSha256=$activeSha
             }
         }
@@ -382,7 +381,7 @@ try{
             if($item.Name -eq 'NoReturnFreezeCapture-r206.exe' -and $ExpectedPluginSha256 -and
                ($ExpectedPluginSha256 -ceq $manifest.pluginSha256 -or $previousBuilds.ContainsKey($ExpectedPluginSha256)) -and
                $manifest.installedUpgrade.compatibleFreezeHelpers -ccontains $existing){continue}
-            if($item.Name -eq 'winmm.dll' -and $existing -ceq $manifest.installedUpgrade.pc1Loader -and
+            if($item.Name -eq 'winmm.dll' -and @($manifest.loaderSha256,$manifest.installedUpgrade.pc1Loader,$manifest.installedUpgrade.pc2Loader,$manifest.installedUpgrade.pc3Loader) -ccontains $existing -and
                $ExpectedPluginSha256 -and ($ExpectedPluginSha256 -ceq $manifest.pluginSha256 -or $previousBuilds.ContainsKey($ExpectedPluginSha256))){continue}
             if($existing -ne $item.Hash){
                 if($item.Name -ne 'NoReturnStandalone.asi' -or !$previousBuilds.ContainsKey($existing)){throw ("Another file already occupies "+$dest+". Select a clean test profile.")}

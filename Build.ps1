@@ -300,6 +300,10 @@ try {
     if($env:NR_ENCOUNTER_MODULES){
         & "$out\standalone-tests.exe" encounter-scaling-scripts $env:NR_ENCOUNTER_MODULES "$out\encounter-scripts"
         if($LASTEXITCODE){throw 'Encounter scaling retail scripts failed'}
+        if($env:NR_R227_ROSTER){
+            & $Python -B "$root\tools\test_encounter_scaling_vm.py" "$out\encounter-scripts" "$env:NR_R227_ROSTER\roster-retail-rewritten.bin"
+            if($LASTEXITCODE){throw 'Compiled encounter scaling VM checks failed'}
+        }
     }
     & $Python -B "$root\tools\loopback.py" "$out\standalone-tests.exe" "$out\offline-tests.json" $RetailExecutable
     if($LASTEXITCODE){throw 'Two-process loopback failed'}

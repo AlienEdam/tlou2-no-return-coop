@@ -12,6 +12,13 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a){
         if(s.rate==1){std::lock_guard g(es::clockLock);es::clock={};}
         *out=std::bit_cast<std::uint32_t>(s.rate);return true;
     }
+    if(cmd==es::RecheckCap&&a.size()==2){
+        std::lock_guard g(es::clockLock);
+        const bool scaled=s.cap!=1||s.rate!=1;
+        *out=a[1]&&(scaled||es::huntedWasScaled);
+        if(scaled||a[1])es::huntedWasScaled=scaled;
+        return true;
+    }
     if(cmd==es::Cap&&a.size()==2){
         *out=a[1]>INT_MAX?a[1]:(std::min)(std::uint64_t{INT_MAX},a[1]*s.cap);return true;
     }
@@ -21,7 +28,10 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a){
     }
     if(cmd==es::Boss||cmd==es::Secondary||cmd==es::ResetBoss){
         std::lock_guard g(es::bossLock);
-        if(cmd==es::ResetBoss&&a.size()==1)es::fight={};
+        if(cmd==es::ResetBoss&&a.size()==1){
+            es::fight={};
+            std::lock_guard clockGuard(es::clockLock);es::clock={};es::huntedWasScaled=false;
+        }
         if(cmd==es::Boss&&a.size()==2)*out=es::fight.Factor(a[1]==4,s.boss);
         if(cmd==es::Secondary&&a.size()==4&&a[1]<2)
             *out=es::fight.Secondary(static_cast<unsigned>(a[1]),es::Float(a[2]),es::Float(a[3]));
@@ -31,13 +41,18 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a){
     const auto scope=enemies::WaveScope(link);
     const auto version=enemies::scopeVersion.load();
     const bool active=!nj::practiceProfile&&link.Fresh(now)&&enemies::waveOrders.Active(scope,link.host);
-    const auto width=[&](std::uint64_t mode){return active?(mode==0?s.assault:mode==3?s.capture:1u):1u;};
+    const auto width=[&](std::uint64_t mode){
+        if(!active)return 0u;
+        if(mode==0&&s.assault>1)return s.assault;
+        if(mode==3&&s.capture>1)return s.capture;
+        return mode==1&&(s.cap!=1||s.rate!=1)?1u:0u;
+    };
     if(cmd==es::Width&&a.size()==2)*out=width(a[1]);
     if(cmd==es::Token&&a.size()==1)*out=active?version:0;
     if(cmd==es::BeginGroup&&a.size()==2&&a[1]==0&&width(0)>1)*out=assault_director::director.BeginScaled(scope);
     if(cmd==es::EndGroup&&a.size()==3&&a[1]==version&&a[2]<=assault_director::Limit)
         assault_director::director.EndScaled(scope,static_cast<unsigned>(a[2]),now);
-    if(cmd==es::Continue&&a.size()==3)*out=version&&a[1]==version&&width(a[2])>1;
+    if(cmd==es::Continue&&a.size()==4)*out=version&&a[1]==version&&width(a[2])&&wave_spawns::WaveTemplate(a[3]);
     if(cmd==es::Marker&&a.size()==3&&active&&link.host&&a[1]==version)es::doorways.Mark(version,a[2]);
     if(cmd==es::Limit&&a.size()==3&&a[1]<=INT_MAX&&a[2]>=1&&a[2]<=8){
         const unsigned count=static_cast<unsigned>(a[1]),factor=static_cast<unsigned>(a[2]);

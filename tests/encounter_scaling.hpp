@@ -71,7 +71,7 @@ inline void Scripts(const std::filesystem::path& dir,const std::filesystem::path
     std::vector<std::vector<std::uint8_t>> mapped;
     std::vector<Id> visited;unsigned checked{};
     for(auto& rule:sc::scaling_vm::routes){
-        auto manager=es::Sid(rule.manager);
+        auto manager=rule.ownerId;
         if(std::find(visited.begin(),visited.end(),manager)!=visited.end())continue;
         visited.push_back(manager);
         std::ifstream file(dir/(std::string(rule.manager)+".bin"),std::ios::binary);
@@ -88,7 +88,7 @@ inline void Scripts(const std::filesystem::path& dir,const std::filesystem::path
             std::memcpy(data.data()+off,&ptr,8);
         }
         Check(sc::scaling_vm::EnsureRules(base+schema,manager)&&sc::scaling_vm::EnsureRules(base+schema,manager),"install pinned manager actions twice");
-        for(auto& r:sc::scaling_vm::routes)if(es::Sid(r.manager)==manager){
+        for(auto& r:sc::scaling_vm::routes)if(r.ownerId==manager){
             sc::Slot slot{};Check(sc::scaling_vm::LocateRule(base+schema,r,slot),"locate installed action");
             auto fn=reinterpret_cast<const sc::Lambda*>(slot.original);
             Check(fn->count&&fn->code&&(fn->code<base||fn->code>=base+bytes),"action uses the compiled overlay");
@@ -112,8 +112,9 @@ inline void Endpoint(bool guest,unsigned port){
     ej::Digest key{};key.front()=37;ej::Signer signer(key);
     es::Channel channel;channel.Link({Room.host,Room.guest,19,!guest},guest?es::Settings{}:es::Settings{3,2,3,4,1.5f});
     auto ledger=std::make_unique<ws::Ledger>();auto director=std::make_unique<ad::Director>();
-    ej::EnemyBook book;book.Link(Room.run,true);book.EnterStandaloneEncounter();
+    ej::EnemyBook book;book.Configure(guest?ej::Role::Join:ej::Role::Host,true);book.Link(Room.run,true);book.EnterStandaloneEncounter();
     ledger->Link(Room,!guest);director->Link(Room,!guest);director->Negotiate(Room);
+    if(guest)Check(director->Gate(Room,Map,ad::Site::First,1,0,GetTickCount64())==ad::Answer::Wait,"guest registers its local map before the first host birth");
     auto send=[&](auto wire){return udp.Send(peer,wire);};
     auto sign=[&](auto bytes){return signer.ExtensionMac(bytes);};
     auto verified=[&](auto bytes,auto mac){const auto expected=sign(bytes);return std::equal(expected.begin(),expected.end(),mac.begin(),mac.end());};

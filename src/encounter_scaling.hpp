@@ -100,10 +100,12 @@ inline constexpr Id Width=Sid("nr-encounter-row-factor"),Limit=Sid("nr-encounter
     Rate=Sid("nr-hunted-rate"),Cap=Sid("nr-hunted-cap"),Tick=Sid("nr-hunted-tick"),Boss=Sid("nr-boss-factor"),
     ResetBoss=Sid("nr-boss-reset"),Secondary=Sid("nr-boss-secondary");
 inline constexpr Id Marker=Sid("nr-encounter-authored-marker"),BeginGroup=Sid("nr-assault-scale-begin"),EndGroup=Sid("nr-assault-scale-end");
-inline constexpr std::array Commands{Width,Limit,Token,Continue,Near,Rate,Cap,Tick,Boss,ResetBoss,Secondary,Marker,BeginGroup,EndGroup};
+inline constexpr Id RecheckCap=Sid("nr-hunted-recheck-cap");
+inline constexpr std::array Commands{Width,Limit,Token,Continue,Near,Rate,Cap,Tick,Boss,ResetBoss,Secondary,Marker,BeginGroup,EndGroup,RecheckCap};
 inline float Float(Id bits){return std::bit_cast<float>(static_cast<std::uint32_t>(bits));}
 inline HuntedClock clock;
 inline std::mutex clockLock,bossLock;
+inline bool huntedWasScaled{};
 struct Fight {
     unsigned factor{};
     std::array<unsigned,2> scaledMaximum{};
