@@ -14,6 +14,26 @@ def digest(data):
     return sha256(data).hexdigest()
 
 
+def stamp_version(data, revision):
+    if b"@VERSION@" not in data:
+        raise ValueError("Missing @VERSION@ in release template")
+    return data.replace(b"@VERSION@", revision.encode("ascii"))
+
+
+def upgrade_history(parent, upgrade):
+    # The authenticated parent ZIP carries its own previously accepted releases.
+    history = dict(parent["installedUpgrade"].get("predecessors", {}))
+    additions = list(upgrade.get("predecessors", {}).items())
+    additions.append((parent["version"].removeprefix("standalone-"), parent["pluginSha256"]))
+    for revision, plugin in additions:
+        if history.setdefault(revision, plugin) != plugin:
+            raise ValueError(f"Conflicting predecessor fingerprint for {revision}")
+    if not all(re.fullmatch(r"r[1-9][0-9]*", name) and re.fullmatch(r"[0-9a-f]{64}", value)
+               for name, value in history.items()):
+        raise ValueError("Invalid predecessor revision or fingerprint")
+    return dict(upgrade, predecessors=history)
+
+
 def imported_dlls(image):
     """Read the import directory of the linked 64-bit plugin."""
     pe, = struct.unpack_from("<I", image, 0x3c)
@@ -45,7 +65,8 @@ def imported_dlls(image):
 def package(parent, parent_digest, receipt_path, output, upgrade):
     receipt = json.loads(receipt_path.read_bytes())
     version = receipt["revision"]
-    if not receipt["passed"] or not re.fullmatch(r"r[1-9][0-9]*", version):
+    if (not receipt["passed"] or not re.fullmatch(r"r[1-9][0-9]*", version)
+            or Path("VERSION").read_text(encoding="ascii").rstrip("\n") != version):
         raise ValueError("Invalid guarded build receipt")
     def git(*args):
         return subprocess.check_output(["git", *args])
@@ -73,6 +94,7 @@ def package(parent, parent_digest, receipt_path, output, upgrade):
             raise ValueError("Parent manifest mismatch")
     if upgrade["sourceParent"] != old["pluginSha256"] or receipt["retailSha256"] != old["gameSha256"]:
         raise ValueError("Upgrade receipts differ from selected parent or retail image")
+    upgrade = upgrade_history(old, upgrade)
     files[notice] = Path("src/third_party/miniupnpc/LICENSE").read_bytes()
     old["thirdParty"]["internetJoin"] = dict(name="miniupnpc", license="BSD-3-Clause", notice=notice)
     for name in ("Install-Standalone.ps1", "Set-Runner-Practice.ps1", "README.txt", "LICENSE.txt"):
@@ -91,6 +113,7 @@ def package(parent, parent_digest, receipt_path, output, upgrade):
         for name in ("Install-Standalone.ps1", "Set-Runner-Practice.ps1", "README.txt"):
             if z.read(name).replace(b"\r\n", b"\n") != files[name].replace(b"\r\n", b"\n"):
                 raise ValueError(f"Source ZIP and package differ: {name}")
+            files[name] = stamp_version(files[name], version)
     files["NoReturn-Standalone-" + version + "-source.zip"] = archive
     log = receipt_path.parent / "verified-build.log"
     if digest(log.read_bytes()) != receipt["logSha256"]:

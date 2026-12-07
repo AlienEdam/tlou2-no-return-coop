@@ -40,9 +40,11 @@ def check(config, package, receipt):
         for index, profile in enumerate(cfg["profiles"]):
             with ZipFile(profile["parent"]) as parent:
                 binary = parent.read("NoReturnStandalone.asi")
-                helper = parent.read("NoReturnFreezeCapture-r206.exe")
-                predecessor = json.loads(parent.read("MANIFEST.json"))
-                if digest(helper) != predecessor["freezeHelperSha256"] or digest(helper) != profile.get("helperSha256", predecessor["freezeHelperSha256"]):
+            # An upgrade can keep an installed helper from an earlier package.
+            with ZipFile(profile.get("helperPackage", profile["parent"])) as helper_package:
+                helper = helper_package.read("NoReturnFreezeCapture-r206.exe")
+                helper_hash = json.loads(helper_package.read("MANIFEST.json"))["freezeHelperSha256"]
+                if digest(helper) != helper_hash or helper_hash != profile.get("helperSha256", helper_hash):
                     raise ValueError("Predecessor freeze helper receipt mismatch")
             loader = Path(profile["loader"]).read_bytes()
             if digest(binary) != profile["pluginSha256"] or digest(loader) != profile["loaderSha256"]:
@@ -56,8 +58,11 @@ def check(config, package, receipt):
             loader_time = (work / "winmm.dll").stat().st_mtime_ns
             settings = work / "NoReturnStandalone.ini"
             settings.write_bytes(b"[NoReturnStandalone]\r\n")
-            subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-                            str(setup / "Install-Standalone.ps1"), "-GameDirectory", str(work)], check=True)
+            installed = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                                        str(setup / "Install-Standalone.ps1"), "-GameDirectory", str(work)],
+                                       check=True, stdout=subprocess.PIPE, text=True)
+            if installed.stdout.splitlines() != [f"Standalone {version} is ready in {work}"]:
+                raise ValueError(f"Unexpected installer output: {installed.stdout}")
             if (digest((work / "NoReturnStandalone.asi").read_bytes()) != verify["pluginSha256"]
                     or (work / "winmm.dll").read_bytes() != loader
                     or (work / "winmm.dll").stat().st_mtime_ns != loader_time

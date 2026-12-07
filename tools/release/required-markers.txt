@@ -323,3 +323,4 @@ PASS r272 retail pin mismatches require stock disk bytes, a supported entry jump
 PASS r272 ordinary startup accepts the pre-existing stow hook and audits every registered pin once
 PASS r272 practice startup attributes the late stow hook and preserves all installed hooks
 PASS r272 entry jump decoding respects signed displacement and instruction boundaries
+PASS @VERSION@ plugin status and movement JSON use the release version

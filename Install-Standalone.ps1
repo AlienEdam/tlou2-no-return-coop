@@ -352,6 +352,12 @@ try{
         '9b45bd51ec69e4fb84d12b4585771ee113643e77476302e883f21ebbf573c308'='r48'
         '220958757d2b77dc68578332b0a4c59131f77f8aa6d3d14a554c03b1a1253a7e'='r47'
     }
+    foreach($release in $manifest.installedUpgrade.predecessors.PSObject.Properties){
+        if($release.Name -cnotmatch '^r[1-9][0-9]*$' -or $release.Value -cnotmatch '^[0-9a-f]{64}$'){
+            throw 'Invalid package predecessor.'
+        }
+        $previousBuilds[[string]$release.Value]=$release.Name
+    }
     if($manifest.r46PluginSha256 -cmatch '^[0-9a-f]{64}$'){
         $previousBuilds[[string]$manifest.r46PluginSha256]='r46'
     }
@@ -362,6 +368,7 @@ try{
             $activeSha=FileHash $active
             if($loaderHash -ceq $manifest.installedUpgrade.pc1Loader){$ExpectedPluginSha256=$manifest.installedUpgrade.plugin}
             elseif($loaderHash -ceq $manifest.installedUpgrade.pc2Loader){$ExpectedPluginSha256=$manifest.installedUpgrade.peerPlugin}
+            elseif($loaderHash -ceq $manifest.loaderSha256 -and ($activeSha -ceq $manifest.pluginSha256 -or $previousBuilds.ContainsKey($activeSha))){$ExpectedPluginSha256=$activeSha}
             if($ExpectedPluginSha256 -and ($activeSha -ceq $manifest.pluginSha256 -or $previousBuilds.ContainsKey($activeSha))){
                 $ExpectedPluginSha256=$activeSha
             }
@@ -431,4 +438,4 @@ try{
     }
     if(!$PreservePackSelection){Park-JacksonPack}
 }finally{$guard.Dispose()}
-Write-Output ("Standalone r272 is ready in "+$game)
+Write-Output ("Standalone @VERSION@ is ready in "+$game)

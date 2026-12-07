@@ -10,6 +10,10 @@ function CheckGame {
 }
 CheckGame
 New-Item -ItemType Directory -Force -Path $out | Out-Null
+$revision = [IO.File]::ReadAllText((Join-Path $root 'VERSION')).TrimEnd([char[]]@(13,10))
+if ($revision -cnotmatch '\Ar[1-9][0-9]*\z') { throw 'VERSION must contain one release number such as r123.' }
+$header = '#define NR_STANDALONE_BUILD "standalone-' + $revision + '"'
+[IO.File]::WriteAllLines((Join-Path $out 'standalone_version.hpp'), @('#pragma once', $header), [Text.Encoding]::ASCII)
 $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
 $vc=$null
 foreach($instance in ((& $vswhere -all -products * -format json | ConvertFrom-Json) | Sort-Object installationVersion -Descending)){
@@ -177,6 +181,8 @@ try {
     CheckGame
     & "$out\standalone-tests.exe"
     if($LASTEXITCODE){throw 'Standalone fixture failed'}
+    & "$out\standalone-tests.exe" release-version $revision "$out\NoReturnStandalone.asi"
+    if($LASTEXITCODE){throw 'Standalone release identity fixture failed'}
     Compile "$root\tools\internet_igd_test.cpp" 'internet-igd-test'
     & $link /nologo /INCREMENTAL:NO "/OUT:$out\internet-igd-test.exe" "$out\internet-igd-test.obj" @upnpObjects @libs
     if($LASTEXITCODE){throw 'Loopback IGD fixture link failed'}

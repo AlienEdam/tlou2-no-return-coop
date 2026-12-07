@@ -1018,9 +1018,11 @@ void TestInfectedClipBanks();
 #include "infected_root_life.hpp"
 #include "infected_navigation.hpp"
 #include "runner_chase.hpp"
+#include "release_version.hpp"
 int main(int argc,char** argv){
     ArchivedArchetypes();
     try {
+        if(argc==4&&std::string_view(argv[1])=="release-version")return release_version_tests::Run(argv[2],argv[3]);
         if(argc==4&&std::string_view(argv[1])=="r224-order-replay")return r224_tests::Archive(argv[2],argv[3]);
         if(argc==2&&std::string_view(argv[1])=="paired-body-placement"){r197_tests::Run();return 0;}
         if(argc==3&&std::string_view(argv[1])=="whole-action-replay"){r208_tests::Run(argv[2]);return 0;}

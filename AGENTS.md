@@ -50,4 +50,4 @@ The script builds `build\NoReturnStandalone.asi` and runs every test, including 
 3. `Build.ps1` must pass. In the pull request say what changed, which checks ran and what needs a two-PC session.
 4. Update `docs/STATUS.md` or `docs/DESIGN.md` when a fact there changes. Replace outdated text; don't append history.
 
-Maintainers number releases. A release bumps `standalone-rNNN` in `src/standalone.cpp` (1x) and `src/session.inl` (2x), the first line of `README.txt`, and `Install-Standalone.ps1`, adding the previous plugin's SHA-256 to `$previousBuilds`.
+Maintainers set the release number in `VERSION`. A version bump changes only that file. `Build.ps1` generates the plugin header in `build/`. The release packager stamps `@VERSION@` in the player README and PowerShell scripts, and carries forward the verified parent plugin hashes for upgrades. The embedded Git source archive keeps the templates.

@@ -1,6 +1,6 @@
 # Status
 
-Revision **r272**, 7 December 2026. The paired gameplay baseline is r268.
+The current release is recorded in [VERSION](../VERSION). The paired gameplay baseline is r268.
 
 ## Works in two-PC play
 

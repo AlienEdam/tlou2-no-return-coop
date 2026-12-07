@@ -1,3 +1,4 @@
+#include "standalone_version.hpp"
 #include "start_report.hpp"
 #include <winsock2.h>
 #include <windows.h>
@@ -126,7 +127,7 @@ inline std::atomic<bool> callbacksReady{};
 inline std::filesystem::path statusPath;
 inline void Save(std::string json){status_writer::Post(statusPath,std::move(json));}
 inline void State(const char* label) {
-    Save(std::string("{\"build\":\"standalone-r272\",\"state\":\"")+label+"\",\"nativeGameplayValidated\":false}");
+    Save(std::string("{\"build\":\"" NR_STANDALONE_BUILD "\",\"state\":\"")+label+"\",\"nativeGameplayValidated\":false}");
 }
 void __fastcall MovementFrame() noexcept {
     if(!callbacksReady)return;
@@ -1059,7 +1060,7 @@ inline std::string RefusedState(std::uintptr_t base){
     const auto& audit=pin_audit::worker;
     const auto rva=audit.failure.name?audit.failure.rva:start_report::pinRva.load();
     const auto length=audit.failure.name?audit.failure.size:static_cast<std::size_t>(start_report::pinLength.load());
-    out<<"{\"build\":\"standalone-r272\",\"state\":\"retail_binding_refused\",\"nativeGameplayValidated\":false,\"refusedAtLine\":"
+    out<<"{\"build\":\"" NR_STANDALONE_BUILD "\",\"state\":\"retail_binding_refused\",\"nativeGameplayValidated\":false,\"refusedAtLine\":"
        <<start_report::refusedLine.load()<<",\"pinRva\":"<<rva<<",\"pinLength\":"<<length;
     if(audit.failure.name)
         out<<",\"pinName\":"<<std::quoted(audit.failure.name)<<",\"expectedHash\":"<<audit.failure.expected

@@ -64,7 +64,7 @@ def main():
         raise ValueError("Commit the build inputs on the feature branch first")
     before = source_fingerprint()
     branch = git("branch", "--show-current").decode().strip()
-    version = Path("README.txt").read_text().splitlines()[0].split()[-1]
+    version = Path("VERSION").read_text(encoding="ascii").rstrip("\n")
     if branch != version:
         raise ValueError("Version and checked-out branch differ")
     started = datetime.now(timezone.utc).isoformat()
@@ -92,6 +92,7 @@ def main():
     if result.returncode:
         raise RuntimeError("\n".join(lines[-16:]))
     required = Path(__file__).with_name("required-markers.txt").read_text(encoding="utf-8").splitlines()
+    required = [s.replace("@VERSION@", version) for s in required]
     missing = [s for s in required if not any(line.startswith(s) for line in lines)]
     if missing or not any(s.startswith("PASS " + version + " ") for s in required):
         raise ValueError(f"Missing required revision checks: {missing}")

@@ -1,4 +1,4 @@
-"""Create a topic worktree at a release tag and update its public version fields."""
+"""Prepare a release worktree and bump its single VERSION file."""
 import argparse
 from hashlib import sha256
 import json
@@ -25,29 +25,10 @@ def prepare(root, parent, revision, package, digest, parent_ref=None):
         plugin = sha256(z.read("NoReturnStandalone.asi")).hexdigest()
     if manifest["version"] != "standalone-" + parent or manifest["pluginSha256"] != plugin:
         raise ValueError("Invalid parent manifest or plugin")
-    edits = {}
-    for name, old, new in [
-        ("README.txt", f"No Return Standalone {parent}", f"No Return Standalone {revision}"),
-        ("src/session.inl", "standalone-" + parent, "standalone-" + revision),
-        ("src/standalone.cpp", "standalone-" + parent, "standalone-" + revision),
-        ("Set-Runner-Practice.ps1", "standalone-" + parent, "standalone-" + revision),
-        ("Set-Runner-Practice.ps1", "Use the " + parent + " package.", "Use the " + revision + " package."),
-        ("Install-Standalone.ps1", f"Standalone {parent} is ready", f"Standalone {revision} is ready"),
-    ]:
-        path = root / name
-        data = edits.get(path, path.read_bytes())
-        if old.encode() not in data:
-            raise ValueError(f"Expected parent version in {name}")
-        edits[path] = data.replace(old.encode(), new.encode(), 1 if name == "README.txt" else -1)
-    path = root / "Install-Standalone.ps1"
-    old = edits[path]
-    key = b"$previousBuilds=@{"
-    if old.count(key) != 1 or plugin.encode() in old:
-        raise ValueError("Unexpected predecessor table")
-    newline = b"\r\n" if b"\r\n" in old else b"\n"
-    edits[path] = old.replace(key, key + newline + f"        '{plugin}'='{parent}'".encode())
-    for path, data in edits.items():
-        path.write_bytes(data)
+    path = root / "VERSION"
+    if path.read_text(encoding="ascii").rstrip("\n") != parent:
+        raise ValueError("VERSION differs from the selected parent")
+    path.write_bytes((revision + "\n").encode("ascii"))
 
 
 if __name__ == "__main__":
