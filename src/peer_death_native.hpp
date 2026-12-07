@@ -95,7 +95,7 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
                 observed->healthBinding=target.component;
                 const auto& action=observed->victim;
                 if(action.instance&&!observed->rescueStruggle){
-                    const auto check=[&](std::array<std::uint64_t,2>& clips){
+                    const auto check=[&](std::array<std::uint64_t,2>& clips,unsigned& registeredSeat){
                         victim_roots::Action live{};
                         std::array<mem::Handle,4> roles{};
                         if(!victim_roots::ReadCurrent(subject,subjectBody,live)||live.instance!=action.instance||
@@ -104,13 +104,22 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
                            !victim_roots::NoActor(roles[3])||victim_roots::NoActor(roles[0])||
                            !(roles[0]==mem::Seat(0)||roles[0]==mem::Seat(1)))return false;
                         const auto def=tw_player_dodge_root::CurrentDefinition(live);
-                        return victim_roots::RoleClip(def,0,clips[0])&&victim_roots::RoleClip(def,1,clips[1])&&
-                               terminal_tracks::Matches(clips)&&bound();
+                        if(!victim_roots::RoleClip(def,0,clips[0])||!victim_roots::RoleClip(def,1,clips[1])||
+                           !terminal_tracks::Matches(clips)||!bound())return false;
+                        // The registered victim can outlive the attacker's controller allocation.
+                        const unsigned seat=roles[0]==mem::Seat(0)?0:1;
+                        const auto body=mem::Player(seat);
+                        const auto attacker=guest_combat::Identify(body);
+                        if(attacker.handle!=roles[0]||!attacker.Matches(body)||mem::Seat(seat)!=roles[0])return false;
+                        registeredSeat=1u<<seat;
+                        return bound();
                     };
                     std::array<std::uint64_t,2> clips{},again{};
-                    if(check(clips)){
+                    unsigned seat{},confirmedSeat{};
+                    if(check(clips,seat)){
                         const auto phase=bystander::clips::Script{base,context}.CurrentPhase(subject.id,clips[1]);
-                        if(!check(again)||clips!=again)return {};
+                        if(!check(again,confirmedSeat)||clips!=again||seat!=confirmedSeat)return {};
+                        observed->terminalSeat=seat;
                         observed->terminalVictim=true;
                         observed->victimFinished=phase&&*phase>=1.f;
                     }

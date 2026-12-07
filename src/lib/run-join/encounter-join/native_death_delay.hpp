@@ -20,6 +20,7 @@ struct NativeDeathObservation {
     bool rescueStruggle{};
     bool terminalVictim{},victimFinished{};
     std::uintptr_t healthBinding{};
+    unsigned terminalSeat{};
 };
 // A script can still name both characters after one of their controllers has
 // advanced, or name neither while both controllers are playing the same action.
@@ -68,6 +69,7 @@ public:
         unsigned startedOn{};
         std::uint64_t endedMove{};
         bool victimReleased{};
+        const char* roleExit{};
     };
 private:
     struct Pending {Subject subject;NativeMeleeAction action;Tick began;bool terminal{},released{};};
@@ -93,7 +95,9 @@ public:
         const auto& action=observed.victim;
         Decision result{};
         if(!who.id||!who.peer||!who.generation||!now||!action.Valid()||observed.sharedSeats>3||
-           (!action.instance&&observed.sharedSeats)){result.wait=true;return result;}
+           (!action.instance&&(observed.sharedSeats||observed.terminalSeat||observed.terminalVictim))){result.wait=true;return result;}
+        if(observed.terminalSeat>2||(!observed.terminalVictim&&observed.terminalSeat)){result.wait=true;return result;}
+        const unsigned seats=observed.sharedSeats?observed.sharedSeats:observed.terminalSeat;
         Pending* vacant{};
         for(auto& p:pending_){
             if(p.subject==who){
@@ -106,19 +110,20 @@ public:
                         p.action=action;result.wait=true;return result;
                     }
                     p.released=true;result.victimReleased=true;result.endedMove=p.action.move;
+                    result.roleExit=same&&action.move==p.action.move&&observed.victimFinished?"evaluated victim end":"victim controller changed";
                     return result;
                 }
                 if(same && !observed.rescueStruggle && now-p.began<4000){result.wait=true;return result;}
                 result.endedMove=p.action.move;
                 result.limit=same && !observed.rescueStruggle;
-                if(p.terminal&&result.limit){p.released=true;result.victimReleased=true;return result;}
+                if(p.terminal&&result.limit){p.released=true;result.victimReleased=true;result.roleExit="hold limit";return result;}
                 p={};
             }
             if(!vacant&&!p.subject.id)vacant=&p;
         }
         // A confirmed kill by the rescuer ends the infected's repeating grip.
         // The caller rechecks and cancels this exact action before applying death.
-        if(observed.rescueStruggle || !observed.sharedSeats || result.limit)return result;
+        if(observed.rescueStruggle || !seats || result.limit)return result;
         Recent* first{};
         Recent* reusable{};
         for(auto& r:recent_){
@@ -131,9 +136,10 @@ public:
         if(!vacant || now-first->first>=2500){result.limit=true;return result;}
         *vacant={who,action,now,observed.terminalVictim,false};
         if(observed.terminalVictim&&observed.victimFinished){
-            vacant->released=true;result.endedMove=action.move;result.victimReleased=true;return result;
+            vacant->released=true;result.endedMove=action.move;result.victimReleased=true;
+            result.roleExit="evaluated victim end";return result;
         }
-        result.startedOn=observed.sharedSeats;
+        result.startedOn=seats;
         result.wait=true;
         return result;
     }
