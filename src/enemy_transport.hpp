@@ -270,7 +270,7 @@ template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
         return r15_awareness::channel.authority.HostShot(live,version,binding,now);
     });
     const bool ordinary=!native_join::practiceProfile;
-    r97_melee::victimRoots.Send(live,version,now,sign,transmit,true,true,true,true,ordinary,ordinary,ordinary,ordinary,ordinary,ordinary,ordinary);
+    r97_melee::victimRoots.Send(live,version,now,sign,transmit,true,true,true,true,ordinary,ordinary,ordinary,ordinary,ordinary,ordinary,ordinary,ordinary);
     if(ordinary)
         r97_melee::playerDodges.Send<r97_melee::PlayerCatalogue::IncludeRescueFamilies>(live,version,now,sign,transmit,true);
     else r97_melee::playerDodges.Send<r97_melee::PlayerCatalogue::IncludeBodyPlacement>(live,version,now,sign,transmit,true);

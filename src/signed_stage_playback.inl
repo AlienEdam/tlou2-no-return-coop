@@ -120,7 +120,7 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
         const bool orderedStrike=first.phase.index&&first.performers&&
             !terminal_tracks::Matches({first.performers->player.clip,first.performers->infected.clip})&&first.performers->player.role==0&&first.performers->infected.role==1&&
             (!r.link.host||r.nativePlayerAttack)&&receivedEpisode&&SignedPredecessor(received.move,first);
-        const bool chain=r.unified&&infected_archetype::Stalker(first.spawner)&&
+        const bool chain=r.unified&&(infected_archetype::Stalker(first.spawner)||RunnerKnifeStage(first))&&
             melee::ValidPlayerMelee(first)&&!PresentationFinisher(first)&&
             !melee::EnemyDirectedDodge(first.name)&&!h.trace.placement.issued&&!h.trace.placement.verified&&
             (pendingOpening||orderedStrike);

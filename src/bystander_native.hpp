@@ -218,9 +218,10 @@ inline LayerPhases SampleDisplayed(const clips::Script& game,const Stage& s,cons
     if(readRoles)*readRoles=mask;
     return layers;
 }
-inline bool StalkerChain(const melee::Move& m){
-    return m.phase.index&&!m.ended&&infected_archetype::Stalker(m.spawner)&&
-        melee::ValidPlayerMelee(m)&&!melee::EnemyDirectedDodge(m.name)&&!pd::PresentationFinisher(m);
+inline bool MeasuredMeleeStage(const melee::Move& m,Id scope){
+    if(m.ended||!melee::ValidPlayerMelee(m)||melee::EnemyDirectedDodge(m.name)||pd::PresentationFinisher(m))return false;
+    if(infected_archetype::Stalker(m.spawner))return m.phase.index!=0;
+    return pd::RunnerKnifeStage(m)&&melee::victimRoots.SupportsRunnerStagePlacement(scope);
 }
 inline void MeasureTerminal(Frame& f,Id scope,Id now,const Pair& pair){
     f.terminalRoles.reset();
@@ -276,7 +277,7 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
            (link.host?owner.move.hostId:owner.move.guestId)==owner.pair.enemy.id&&
            (link.host?owner.move.guestId:owner.move.hostId)==owner.pair.peer){
             signedPair=owner.pair;playerWire=owner.move.serial;signedAction=owner.last;
-            if(StalkerChain(owner.move))chainMove=owner.move;
+            if(MeasuredMeleeStage(owner.move,scope))chainMove=owner.move;
         }
     }
     bool chain=false;
@@ -898,8 +899,9 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
         if(f.released&&s.stage<terminal.draw.stage.stage)return;
         EndTerminal(f.sequence,false);
     }
-    const bool chainFrame=!signedTerminal&&!f.released&&s.victim==1&&infected_archetype::Stalker(s.target.spawner)&&
-        ValidTerminalMeasurement(f)&&f.terminalRoles->wire==f.sequence&&melee::playerDodges.SupportsChainPlacement(scope);
+    const bool chainFrame=!signedTerminal&&!f.released&&s.victim==1&&
+        (infected_archetype::Stalker(s.target.spawner)||(infected_archetype::Runner(s.target.spawner)&&
+         melee::victimRoots.SupportsRunnerStagePlacement(scope)))&&ValidTerminalMeasurement(f)&&f.terminalRoles->wire==f.sequence&&melee::playerDodges.SupportsChainPlacement(scope);
     if(!link.host&&chainFrame){PlaceNativeChain(game,link,scope,now,row);return;}
     if(!link.host&&!signedTerminal&&(s.victim!=0||!infected_archetype::Clicker(s.target.spawner)))return;
     const auto localEnemy=link.host?s.target.host:s.target.guest;

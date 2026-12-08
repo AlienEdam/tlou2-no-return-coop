@@ -1,16 +1,25 @@
 // The existing paired packet carries the owner's two measured rigs and evaluated layer phases.
-// The signed native stage owns the animation. Only its nonphysical infected victim can be placed here.
-inline ChainEntry chainEntry;
+// The signed native stage owns the animation. Only verified observer copies can receive placement.
+inline ChainEntry chainEntry,impactFrame;
+struct ImpactCurves {
+    Id scope{},action{},stage{};
+    std::array<Id,2> clips{};
+    std::array<ClipRoot,2> roots{};
+    std::array<float,2> lastPhase{-1.f,-1.f};
+};
+inline ImpactCurves impactCurves{};
 inline void PlaceNativeChain(const clips::Script& game,const nr_enemy::Link& link,Id scope,Id now,const Received& row){
     const auto& f=row.frame;const auto& s=f.move;const auto wire=s.ticket.playerWire;
     const auto& copy=pd::mirror;
     const auto& m=copy.last;const auto& p=copy.pair;
-    if(copy.scope!=scope||copy.closed||copy.lastSignedPlayback!=wire||!StalkerChain(m)||!ChainTicket(m,s,link.host)||
+    if(copy.scope!=scope||copy.closed||copy.lastSignedPlayback!=wire||!MeasuredMeleeStage(m,scope)||!ChainTicket(m,s,link.host)||
        (m.performers&&copy.confirmedPairSerial!=wire)){
         Journal(now,f,"awaiting matching signed chain readback",f.elapsed,0,{},"no bystander write");
         return;
     }
-    if(chainEntry.scope==scope&&chainEntry.handledWire>=wire)return;
+    const bool impact=infected_archetype::Runner(m.spawner);
+    const auto& seen=impact?impactFrame:chainEntry;
+    if(seen.scope==scope&&seen.handledWire>=(impact?f.sequence:wire))return;
     std::optional<Action> checkedEnemy;
     const auto bound=[&]{
         const auto at=GetTickCount64();
@@ -36,6 +45,44 @@ inline void PlaceNativeChain(const clips::Script& game,const nr_enemy::Link& lin
     };
     PlacedPhases placement{};LayerPhases layers=MissingLayers;
     const auto& owner=*f.terminalRoles;
+    if(impact){
+        if(!bound())return;
+        if(impactCurves.scope!=scope||impactCurves.action!=s.action||impactCurves.stage!=s.stage||impactCurves.clips!=s.clips)
+            impactCurves={scope,s.action,s.stage,s.clips};
+        Roots shown{},targets{};
+        const std::array<Id,2> ids{p.attacker.id,p.defender.id};
+        const std::array<const guest_combat::Actor*,2> actors{&p.attacker,&p.defender};
+        const std::array<std::uintptr_t,2> bodies{p.attackerBody,p.defenderBody};
+        for(unsigned i=0;i<2;++i){
+            if(!Displayed(*actors[i],bodies[i],shown[i]))return;
+            layers[i]=game.CurrentPhase(ids[i],s.clips[i]).value_or(-1.f);
+            auto& root=impactCurves.roots[i];
+            const auto curve=[&](float phase,Pose& world){
+                if(root.initialized&&std::abs(phase-impactCurves.lastPhase[i])*s.seconds[i]>.15f)root={};
+                if(!root.World(s.reference,phase,[&](float t,Pose& out){return game.Aligned(ids[i],s.clips[i],{},t,out);},world))return false;
+                impactCurves.lastPhase[i]=phase;return true;
+            };
+            const auto target=ImpactRoleTarget(owner,i,layers[i],s.seconds[i],curve);
+            Pose delta{};
+            if(!target||!pair_alignment::Relative(shown[i],*target,delta)||!pair_alignment::Valid(delta))return;
+            targets[i]=*target;
+        }
+        // Validate both roles before touching either copy. A partially completed
+        // placement can retry against both displayed readbacks until the sample expires.
+        unsigned verified{};
+        for(unsigned i=0;i<2;++i){
+            if(!bound())break;
+            if(!pair_alignment::SamePlayerPose(shown[i],targets[i],.0144f,.99862953f)&&!game.Place(ids[i],targets[i]))break;
+            Pose actual{};
+            if(!bound()||!Displayed(*actors[i],bodies[i],actual))break;
+            placement.expected[i]=targets[i];placement.sourceWire[i]=owner.wire;placement.sourceRender[i]=owner.render;
+            placement.Observe(i,now,s.clips[i],layers[i],actual);
+            if(pair_alignment::SamePlayerPose(actual,targets[i],.0144f,.99862953f))verified|=1u<<i;
+        }
+        if(verified==3)impactFrame.Handled(scope,f.sequence);
+        Journal(now,f,"measured signed impact roles",f.elapsed,0,Traced(p),"native signed playback",-1.f,layers,placement,verified);
+        return;
+    }
     placement.expected[1]=owner.world[1];placement.sourceWire[1]=owner.wire;placement.sourceRender[1]=owner.render;
     Roots shown{};const char* reason="chain participants or source unavailable";
     unsigned verified{};

@@ -46,6 +46,24 @@ struct SoloStrike {
     bool operator==(const SoloStrike&)const=default;
     static constexpr unsigned Bytes=45;
 };
+// World locator of the infected at a physical defender's signed stage edge.
+struct SwingOrigin {
+    nr_enemy::Pose world{};
+    std::uint32_t infectedGeneration{},defenderGeneration{};
+    bool operator==(const SwingOrigin&)const=default;
+    bool Valid()const{return infectedGeneration&&defenderGeneration&&nr_enemy::Valid(world);}
+    static constexpr unsigned Bytes=36;
+};
+// The nonterminal player's signed edge uses a common reference and an ordered offset.
+struct KnifeEdge {
+    paired_body::Pose infected{},playerRelative{};
+    std::array<std::uint32_t,2> generations{};
+    unsigned components{15}; // Position and facing, first for the player, then the infected.
+    bool Valid()const{return components&&components<=15&&generations[0]&&generations[1]&&r97_commands::ValidRoot(infected)&&pair_alignment::Valid(playerRelative);}
+    bool operator==(const KnifeEdge&)const=default;
+    static constexpr unsigned Bytes=65;
+};
+inline bool NegotiatedRunnerStage(Id scope);
 struct Move {
     Id serial{},spawner{},hostId{},guestId{},name{},alignment{};
     std::uint16_t ordinal{};
@@ -63,6 +81,8 @@ struct Move {
     std::optional<paired_body::Anchor> partnerRelative{};
     std::optional<paired_body::Pose> inputBasis{}; // Signed owner infected world pose for any optional stock inputs.
     std::optional<SoloStrike> solo{};
+    std::optional<SwingOrigin> swingOrigin{};
+    std::optional<KnifeEdge> knifeEdge{};
     bool operator==(const Move&)const=default;
 };
 // P1 owns the enemies. Only P1 can identify an enemy attack directed at P2 on P1's screen.
@@ -275,6 +295,15 @@ inline bool ValidPlayerMelee(const Move& m){
     return PlayerMeleeName(m.phase.root)&&m.phase.root!=PlayerDodgeRoot&&PlayerMeleeName(m.phase.previous)&&
         (m.phase.index!=1||m.phase.previous==m.phase.root);
 }
+// A stock single-performer dodge records the selected infected although it has no victim clip.
+inline bool ContextualRunnerOpening(const Move& m){
+    return !m.ended&&!m.phase.index&&!m.performers&&infected_archetype::Runner(m.spawner)&&
+           EnemyDirectedDodge(m.name)&&ValidPlayerMelee(m);
+}
+inline bool ValidKnifePayload(const Move& m){
+    return m.knifeEdge&&m.knifeEdge->Valid()&&infected_archetype::Runner(m.spawner)&&ValidPlayerMelee(m)&&
+        (!EnemyDirectedDodge(m.name)||(ContextualRunnerOpening(m)&&!(m.knifeEdge->components&3u)));
+}
 inline bool FreeSwing(const Move& m){
     return !m.spawner&&!m.ordinal&&!m.hostId&&!m.guestId&&!m.npcAttacks&&!m.partnerTarget&&!m.witnessedPair&&
            !m.alignment&&!m.precedingSwing&&!m.runnerReaction&&m.phase==AttackPhase{}&&(m.ended||!m.playedMs)&&FreeSwingName(m.name);
@@ -385,7 +414,8 @@ class Messages {
     static constexpr unsigned LocalRunnerHitsCapability=6;
     static constexpr unsigned StalkerCombosCapability=7,StalkerBranchesCapability=8;
     static constexpr unsigned RunnerOpeningFramesCapability=9,RunnerStrikeFramesCapability=10;
-    static constexpr unsigned GenericInputFramesCapability=11,SoloStrikeCapability=12;
+    static constexpr unsigned GenericInputFramesCapability=11,SoloStrikeCapability=12,SwingOriginCapability=13;
+    bool offeredSwingOrigin_{},peerSwingOrigin_{};
     static constexpr unsigned DodgeCatalogueCapability=2; // NRD1 has its own receipt space.
     static constexpr unsigned FreeSwingCapability=3,InfectedFrameCapability=4,WindupFrameCapability=5,KnifeFinishHealthCapability=6;
     static constexpr unsigned ContactFramesCapability=7,DodgeFramesCapability=8,BackHeadStabCapability=9,DodgeCounterFramesCapability=10,DebitFinisherCapability=11,NativePairCapability=12,InfectedLeadCapability=13;
@@ -431,6 +461,7 @@ class Messages {
             advertisedRescue_=peerRescue_=false;
             advertisedRescueFamilies_=peerRescueFamilies_=false;
             advertisedChainPlacement_=peerChainPlacement_=false;
+            offeredSwingOrigin_=peerSwingOrigin_=false;
             peerCapability_=0;hostPlaysStalkerCombos_=peerTracksStalkerBranches_=peerRunnerOpeningFrames_=peerRunnerStrikeFrames_=peerGenericFrames_=false;defenseArrival_.store(false,std::memory_order_release);
         }
         return true;
@@ -503,6 +534,10 @@ public:
     }
     bool SupportsTerminalRoles(Id scope){
         std::lock_guard guard(lock_);return scope&&scope==scope_&&advertisedTerminalRoles_&&peerCapability_>=TerminalRolesCapability;
+    }
+    bool SupportsRunnerStagePlacement(Id scope){
+        std::lock_guard guard(lock_);
+        return victimRoots_&&scope&&scope==scope_&&offeredSwingOrigin_&&peerSwingOrigin_;
     }
     bool SupportsChainPlacement(Id scope){
         std::lock_guard guard(lock_);
@@ -623,6 +658,14 @@ public:
     Id Publish(Id scope,Id now,Move m,Id* wireSerial=nullptr){
         if(wireSerial)*wireSerial=0;
         std::lock_guard guard(lock_);if(!Select(scope))return false;Expire(outgoing_,now);
+        if(m.knifeEdge){
+            if(!playerDodges_||!NegotiatedRunnerStage(scope)||(!m.ended&&m.phase.index))m.knifeEdge.reset();
+            else if(!ValidKnifePayload(m))return 0;
+        }
+        if(m.swingOrigin){
+            if(!victimRoots_||!offeredSwingOrigin_||!peerSwingOrigin_)m.swingOrigin.reset();
+            else if(m.solo||!TimedRunnerSwing(m)||!m.swingOrigin->Valid())return 0;
+        }
         if(m.solo&&(!victimRoots_||!peerSolo_||!offerSolo_||!ValidVictimPhase(m)))return 0;
         if(m.performers&&(!playerDodges_||peerCapability_<(m.performers->player.role?InfectedLeadCapability:NativePairCapability)||!ValidPerformers(*m.performers,m.name)))return 0;
         if(m.partnerRelative){
@@ -739,7 +782,8 @@ public:
                                            bool advertiseExtendedContacts=false,bool advertiseAuthoredContacts=false,
                                            bool advertiseLocalRunnerHits=false,bool advertiseStalkerCombos=false,
                                            bool advertiseStalkerBranches=false,bool advertiseRunnerOpeningFrames=false,
-                                           bool advertiseRunnerStrikeFrames=false,bool advertiseGenericFrames=false,bool advertiseSolo=false){
+                                           bool advertiseRunnerStrikeFrames=false,bool advertiseGenericFrames=false,bool advertiseSolo=false,
+                                           bool advertiseSwingOrigin=false){
         if(!link.Fresh(now))return;
         if(Phased())rendered_stage::journal.Route(scope,link.hostBoot,link.joinBoot,link.run,link.encounter);
         Id ack{},age{};Move move{};bool sendCapability=false,peerRunnerTiming=false,localRunnerHits=false;
@@ -754,6 +798,7 @@ public:
              if constexpr(catalogue>=PlayerCatalogue::IncludeAssaultMembers)advertisedMembers_=playerDodges_;
              if constexpr(catalogue>=PlayerCatalogue::IncludeBystanderPair)advertisedBystander_=playerDodges_;
              if(advertiseSolo&&victimRoots_)offerSolo_=true;
+             if(advertiseSwingOrigin&&victimRoots_)offeredSwingOrigin_=true;
              if constexpr(catalogue>=PlayerCatalogue::IncludeWaveTest)advertisedWaveTest_=playerDodges_;
              if constexpr(catalogue>=PlayerCatalogue::IncludeHostReaction)advertisedHostReaction_=playerDodges_;
              if constexpr(catalogue>=PlayerCatalogue::IncludeGrabRoots)advertisedGrabRoots_=playerDodges_;
@@ -768,11 +813,25 @@ public:
              if(!head.sent||LocalObservationAge(now,head.sent)>=35){head.sent=now;move=head.move;age=LocalObservationAge(now,head.at);}
          }}
         auto emit=[&](unsigned receipt,const Move& m){
-            nr_enemy::pose::Out w;w.bytes.reserve(128);w.Put(playerDodges_?0x3144524e:victimRoots_?0x3256524e:0x344d524e,4);w.Put(playerDodges_?(m.partnerRelative?7:m.performers?6:5):victimRoots_?(m.solo?5:4):3,1);w.Put(link.host,1);w.Put(receipt,1);w.Put(receipt?0:age/4,1);
+            nr_enemy::pose::Out w;w.bytes.reserve(128);w.Put(playerDodges_?0x3144524e:victimRoots_?0x3256524e:0x344d524e,4);w.Put(playerDodges_?((m.partnerRelative?7:m.performers?6:5)+(m.knifeEdge?3:0)):victimRoots_?(m.swingOrigin?6:m.solo?5:4):3,1);w.Put(link.host,1);w.Put(receipt,1);w.Put(receipt?0:age/4,1);
             w.Put(link.hostBoot,8);w.Put(link.joinBoot,8);w.Put(link.run,4);w.Put(link.encounter,4);w.Put(m.serial,8);
             if(!receipt){w.Put(m.spawner,8);w.Put(m.ordinal,2);w.Put(m.npcAttacks,1);w.Put(unsigned(m.partnerTarget)|(unsigned(m.ended)<<1)|(unsigned(m.witnessedPair)<<2)|(unsigned(m.phase.index!=0)<<3)|(unsigned(m.precedingSwing!=0)<<4)|(unsigned(m.startFrame.has_value())<<5)|(unsigned(m.windupFrames.has_value())<<6)|(unsigned(m.contactFrames.has_value())<<7),1);
                 const bool timed=playerDodges_||(victimRoots_&&(ClickerFrenzy(m.name)||(peerRunnerTiming&&TimedRunnerSwing(m))));
                 w.Put(m.hostId,8);w.Put(m.guestId,8);w.Put(m.name,8);w.Put(timed?m.playedMs:m.alignment,8);w.Put(m.episode,8);
+                if(m.knifeEdge){
+                    w.Put(m.knifeEdge->components,1);
+                    for(auto gen:m.knifeEdge->generations)w.Put(gen,4);
+                    for(const auto* pose:{&m.knifeEdge->infected,&m.knifeEdge->playerRelative}){
+                        for(unsigned i=0;i<3;++i)w.F32(pose->position[i]);
+                        for(float q:pose->rotation)w.F32(q);
+                    }
+                }
+                if(m.swingOrigin){
+                    const auto& origin=*m.swingOrigin;
+                    w.Put(origin.infectedGeneration,4);w.Put(origin.defenderGeneration,4);
+                    for(float x:origin.world.position)w.F32(x);
+                    for(float x:origin.world.rotation)w.F32(x);
+                }
                 if(m.solo){const auto& s=*m.solo;
                     w.Put(s.clip,8);w.Put(s.observedAt,8);w.Put(s.sequence,8);w.Put(s.step,4);w.Put(s.context,4);
                     w.Put(s.previousGeneration,4);w.Put(s.actionGeneration,4);w.Put(s.bodyGeneration,4);w.Put(s.hasDefender,1);
@@ -878,6 +937,7 @@ public:
             if(victimRoots_&&advertiseRunnerOpeningFrames)emit(RunnerOpeningFramesCapability,capability);
             if(victimRoots_&&advertiseRunnerStrikeFrames)emit(RunnerStrikeFramesCapability,capability);
             if(victimRoots_&&advertiseSolo)emit(SoloStrikeCapability,capability);
+            if(victimRoots_&&advertiseSwingOrigin)emit(SwingOriginCapability,capability);
             if(victimRoots_&&advertiseGenericFrames)emit(GenericInputFramesCapability,capability);
             if(victimRoots_&&advertiseRunnerContacts){
                 emit(ContactCapability,capability);
@@ -894,23 +954,28 @@ public:
         if(!(playerDodges_?DodgeMarker(b):victimRoots_?RootMarker(b):Marker(b)))return false;
         // A contact adds two 28-byte poses. A phase and a free-opening ID cannot coexist.
         // R159: a signed runner reaction phase can also carry its own two inputs (208 bytes).
-        const bool placement=playerDodges_&&b.size()>4&&b[4]==7;
+        const bool knifeEdge=playerDodges_&&b.size()>4&&b[4]>=8&&b[4]<=10;
+        if(knifeEdge&&(b.size()<124+KnifeEdge::Bytes||!NegotiatedRunnerStage(scope)))return true;
+        const unsigned format=b.size()>4?b[4]-(knifeEdge?3u:0u):0;
+        const bool placement=playerDodges_&&format==7;
         if(placement&&b.size()<124+42+paired_body::WireBytes)return true;
-        const bool extended=playerDodges_&&b.size()>42&&(b[4]==6||placement);
+        const bool extended=playerDodges_&&b.size()>42&&(format==6||placement);
         const bool inputBasis=placement&&(b[51]&0xe0u);
         const bool solo=victimRoots_&&b.size()>4&&b[4]==5;
         if(solo&&b.size()!=144+SoloStrike::Bytes)return true;
-        const auto bodySize=b.size()-(solo?SoloStrike::Bytes:0u)-(extended?42u:0u)-(placement?paired_body::WireBytes:0u)-(inputBasis?28u:0u);
+        const bool swingOrigin=victimRoots_&&b.size()>4&&b[4]==6;
+        if(swingOrigin&&b.size()<124+SwingOrigin::Bytes)return true;
+        const auto bodySize=b.size()-(knifeEdge?KnifeEdge::Bytes:0u)-(swingOrigin?SwingOrigin::Bytes:0u)-(solo?SoloStrike::Bytes:0u)-(extended?42u:0u)-(placement?paired_body::WireBytes:0u)-(inputBasis?28u:0u);
         const bool contactSize=(victimRoots_&&(bodySize==180||bodySize==200||bodySize==208))||(playerDodges_&&(bodySize==180||bodySize==188||bodySize==196||
                                                bodySize==200||bodySize==204||bodySize==216));
         if(!link.Fresh(now)||(!contactSize&&bodySize!=72&&bodySize!=124&&(!Phased()||bodySize!=144)&&
            (!playerDodges_||(bodySize!=132&&bodySize!=140&&bodySize!=148&&bodySize!=160&&bodySize!=176))&&(!victimRoots_||bodySize!=152)))return true;
         const auto payload=b.first(b.size()-32);if(!verify(payload,b.last(32)))return true;
         nr_enemy::pose::In r{payload};r.Get(4);
-        if(r.Get(1)!=(playerDodges_?(placement?7u:extended?6u:5u):victimRoots_?(solo?5u:4u):3u)||r.Get(1)!=static_cast<unsigned>(!link.host))return true;
+        if(r.Get(1)!=(playerDodges_?((placement?7u:extended?6u:5u)+(knifeEdge?3u:0u)):victimRoots_?(swingOrigin?6u:solo?5u:4u):3u)||r.Get(1)!=static_cast<unsigned>(!link.host))return true;
         const auto receipt=r.Get(1),age=r.Get(1)*4;
-        const auto lastSupported=victimRoots_?SoloStrikeCapability:(playerDodges_?TerminalRolesCapability:1u);
-        if(extended&&(!link.host||receipt))return true;
+        const auto lastSupported=victimRoots_?SwingOriginCapability:(playerDodges_?TerminalRolesCapability:1u);
+        if(((knifeEdge||swingOrigin)&&receipt)||(extended&&(!link.host||receipt)))return true;
         const bool rescueCapability=playerDodges_&&receipt==RescueCapability;
         const bool rescueFamilies=playerDodges_&&receipt==RescueFamiliesCapability;
         const bool chainCapability=playerDodges_&&receipt==ChainPlacementCapability;
@@ -921,6 +986,26 @@ public:
             const Id allowed=playerDodges_?0xffu:victimRoots_?0x8fu:0x07u;
             if(npc>1||(flags&~allowed))return true;
             m.npcAttacks=npc!=0;m.partnerTarget=(flags&1)!=0;m.ended=(flags&2)!=0;m.witnessedPair=(flags&4)!=0;m.hostId=r.Get(8);m.guestId=r.Get(8);m.name=r.Get(8);m.alignment=r.Get(8);m.episode=r.Get(8);
+            if(knifeEdge){
+                KnifeEdge edge{};edge.components=static_cast<unsigned>(r.Get(1));
+                for(auto& gen:edge.generations)gen=static_cast<std::uint32_t>(r.Get(4));
+                for(auto* pose:{&edge.infected,&edge.playerRelative}){
+                    pose->position[3]=1.f;
+                    for(unsigned i=0;i<3;++i)pose->position[i]=r.F32();
+                    for(auto& q:pose->rotation)q=r.F32();
+                }
+                if(!edge.Valid())return true;
+                m.knifeEdge=edge;
+            }
+            if(swingOrigin){
+                SwingOrigin origin;
+                origin.infectedGeneration=static_cast<std::uint32_t>(r.Get(4));
+                origin.defenderGeneration=static_cast<std::uint32_t>(r.Get(4));
+                for(auto& x:origin.world.position)x=r.F32();
+                for(auto& x:origin.world.rotation)x=r.F32();
+                if(!origin.Valid())return true;
+                m.swingOrigin=origin;
+            }
             if(solo){SoloStrike info{};
                 info.clip=r.Get(8);info.observedAt=r.Get(8);info.sequence=r.Get(8);
                 info.step=static_cast<std::uint32_t>(r.Get(4));info.context=static_cast<std::uint32_t>(r.Get(4));
@@ -957,7 +1042,7 @@ public:
                 m.phase.root=r.Get(8);m.phase.previous=r.Get(8);m.phase.index=static_cast<std::uint32_t>(r.Get(4));
                 if(!m.phase.index)return true;
             }
-            if(victimRoots_&&(b.size()==152||b.size()==208)){m.runnerReaction=r.Get(8);if(!m.runnerReaction)return true;}
+            if(victimRoots_&&(bodySize==152||bodySize==208)){m.runnerReaction=r.Get(8);if(!m.runnerReaction)return true;}
             if(flags&16){m.precedingSwing=r.Get(8);if(!m.precedingSwing)return true;}
             if(flags&32){
                 infected_melee_frame::Frame f{};
@@ -990,7 +1075,9 @@ public:
                 if(placement&&m.partnerRelative->proofOf&&(m.partnerRelative->proofOf<m.episode||m.partnerRelative->proofOf>=m.serial))return true;
                 m.playedMs=static_cast<std::uint32_t>(m.alignment);m.alignment=0;
                 if(!ValidPlayerAction(m))return true;
+                if(knifeEdge&&((!m.ended&&m.phase.index)||!ValidKnifePayload(m)))return true;
             }else if(victimRoots_){
+                if(swingOrigin&&!TimedRunnerSwing(m))return true;
                 if(ClickerFrenzy(m.name)||TimedRunnerSwing(m)){
                     if(m.alignment>UINT32_MAX||(!m.ended&&m.alignment))return true;
                     m.playedMs=static_cast<std::uint32_t>(m.alignment);m.alignment=0;
@@ -1009,6 +1096,7 @@ public:
                 if(rescueCapability){peerRescue_=true;return true;}
                 if(rescueFamilies){peerRescueFamilies_=true;return true;}
                 if(chainCapability){peerChainPlacement_=true;return true;}
+                if(victimRoots_&&receipt==SwingOriginCapability){peerSwingOrigin_=true;return true;}
                 if(victimRoots_&&receipt==SoloStrikeCapability){peerSolo_=true;return true;}
                 if(victimRoots_&&receipt==GenericInputFramesCapability){
                     peerGenericFrames_=true;
@@ -1043,6 +1131,7 @@ public:
         }
         // R108 can send its original guest-owned phases without the new bidirectional advertisement.
         if(solo&&(!peerSolo_||!offerSolo_))return true;
+        if(swingOrigin&&(!peerSwingOrigin_||!offeredSwingOrigin_))return true;
         if(victimRoots_&&!solo&&StalkerTellInPhase(m)&&!peerTracksStalkerBranches_&&
            (!link.host||!stalker_swings::LegacyStage(RootName(m),m.phase.index,m.phase.previous,m.name)))return true;
         if(placement&&!NegotiatedPlacement())return true;
@@ -1091,6 +1180,8 @@ public:
     static bool Marker(std::span<const std::uint8_t> b){return b.size()>=4&&std::memcmp(b.data(),"NRM4",4)==0;}
 };
 inline Messages messages,victimRoots{true},playerDodges{Stream::PlayerDodges};
+// The victim stream negotiates this feature for both signed melee channels in the same scope.
+inline bool NegotiatedRunnerStage(Id scope){return victimRoots.SupportsRunnerStagePlacement(scope);}
 inline std::atomic<Id> observations{},starts{},confirmed{},conflicts{},unbound{},relativeStarts{};
 struct OwnedMove {
     std::atomic<Id> scope{},enemy{},until{};

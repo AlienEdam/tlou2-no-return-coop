@@ -9,6 +9,9 @@
 #include "runner_contact.hpp"
 #include "runner_contact_evidence.hpp"
 #include "swing_contact_binding.hpp"
+#include "swing_origin.hpp"
+#include "bystander_clips.hpp"
+#include "bystander_lease.hpp"
 #include "melee_getter.hpp"
 #include "coop_revive_target.hpp"
 
@@ -78,6 +81,15 @@ inline const char* BindingFailure(const Pair& p,unsigned seat,const nr_enemy::Li
 }
 inline bool Bound(const Pair& p,unsigned seat,const nr_enemy::Link& link,Id version,Id now){
     return !BindingFailure(p,seat,link,version,now);
+}
+inline Id PublishOwnedSwing(const nr_enemy::Link& link,Id scope,Id now,Move move,const Pair& pair){
+    if(!move.solo&&melee::TimedRunnerSwing(move)&&melee::victimRoots.SupportsRunnerStagePlacement(scope)&&
+       Bound(pair,0,link,scope,now)){
+        const auto world=infected_melee_frame::ReadWorldInput(pair.attackerBody+0x100);
+        if(world&&Bound(pair,0,link,scope,GetTickCount64()))
+            move.swingOrigin=melee::SwingOrigin{*world,pair.attacker.handle.generation,pair.defender.handle.generation};
+    }
+    return melee::victimRoots.Publish(scope,now,move);
 }
 inline bool FollowOwnerBody(Pair& actors,void* context,const nr_enemy::View& view){
     if(!melee::Bound(view)||view.key!=actors.enemy||view.peerId!=actors.peer)return false;
@@ -227,7 +239,7 @@ inline std::uintptr_t ObserveContact(void* args,const Descriptor& d,const Pair& 
         decision.episode=owner.move.episode;decision.phase=owner.move.phase.index;
         if(const auto* why=witness.AdvanceRefusal(scope,p,owner.move,owner.action,next)){note(why);return;}
         if(!melee::victimRoots.SupportsRunnerContacts(scope,&next)){note("signed contact variant not negotiated");return;}
-        const bool queued=melee::victimRoots.Publish(scope,now,next)!=0;
+        const bool queued=PublishOwnedSwing(link,scope,now,next,p)!=0;
         note(queued?"published":"publication queue refused contact");
         owner.action=witness.follow;owner.move=next;owner.last=queued?now:0;
         history.Note(next,link.host?"host-owner-phase":"guest-phase",link,0,"runner contact and victim reaction confirmed",
@@ -247,7 +259,10 @@ inline bool EndOwner(Owner& row,Id now,const char* reason=nullptr,Id localMove=0
             row.move.playedMs=static_cast<std::uint32_t>(std::min<Id>(UINT32_MAX,LocalObservationAge(now,row.started)));
     }
     auto m=row.move;m.ended=true;m.contactFrames.reset();
-    if(!melee::victimRoots.Publish(row.scope,now,m))return false;
+    // A superseding native action owns its new locator. End the signed stage without borrowing it.
+    const auto queued=row.endLocalMove&&row.endLocalMove!=m.name?melee::victimRoots.Publish(row.scope,now,m):
+        PublishOwnedSwing(row.link,row.scope,now,m,row.pair);
+    if(!queued)return false;
     history.Note(m,row.link.host?"host-owner-ended":"guest-ended",row.link,0,
         row.endReason?row.endReason:reason,row.endLocalMove?row.endLocalMove:localMove);
     ++(row.link.host?hostOwnerEnds:ownerEnds);row={};return true;
@@ -490,14 +505,14 @@ inline std::uintptr_t Selected(void* args,bool continuation){
             // Preserve the last published owner stage so it can still end on that peer.
             if(melee::StalkerTellInPhase(move)&&!melee::victimRoots.CanPublishStalkerStage(version,move))return;
             // A full queue can retry the observed phase on the next script poll.
-            const auto queued=melee::victimRoots.Publish(version,committedAt,move);
+            const auto queued=PublishOwnedSwing(link,version,committedAt,move,pair);
             row.action=accepted;row.move=move;row.last=queued?committedAt:0;
             if(ContactStrikeStage(move))row.strikeBegan=committedAt;
             NoteAcceptedStage(move,link.host?"host-owner-phase":"guest-phase",link,pair,0,version,accepted,
                               alreadyTracked?nullptr:"native windup sequence verified at strike selection");return;
         }
         if(row.move.episode&&!EndOwner(row,committedAt,"another native action committed",d.name))return;
-        move.episode=melee::victimRoots.Publish(version,committedAt,move);
+        move.episode=PublishOwnedSwing(link,version,committedAt,move,pair);
         if(move.episode){
             row={version,committedAt,move,pair,accepted,link,committedAt};
             bool boundDefender{};
@@ -1282,6 +1297,31 @@ inline void CheckPendingHostStrike(void* context,const nr_enemy::Link& link,Id s
     }
 }
 #include "runner_contact_native.inl"
+// One placement per received wire, before the contact retry queue. Stock owns selection and damage.
+inline std::array<SwingOriginTrack,Slots> swingOrigins{};
+inline void PresentSwingOrigin(void* context,const nr_enemy::Link& link,Id scope,Id seen,const Move& move,const nr_enemy::View& view){
+    if(!move.swingOrigin||!melee::TimedRunnerSwing(move)||!melee::Bound(view))return;
+    const auto actors=melee::Actors(context,view,1);
+    const Pair pair{view.key,view.peerId,actors.enemy,actors.player,actors.enemyBody,actors.playerBody};
+    const auto now=GetTickCount64();
+    auto& track=swingOrigins[view.slot];
+    if(!Bound(pair,1,link,scope,now)||!track.Accept(scope,move,pair))return;
+    const auto allowed=[&]{
+        const auto tick=GetTickCount64();
+        if(tick<seen||tick-seen>150||!Bound(pair,1,link,scope,tick)||bystander::Enemy(pair.attackerBody)||
+           !MirrorIsFree(context,pair)||coop_revive_target::IsPatient(coop_revive_target::CurrentFrame(tick),1,pair.defenderBody))return false;
+        Action npc{},partner{},physical{};
+        const auto local=mem::Player(0);
+        return ReadCurrent(pair,npc)&&ReadCurrent(pair.defender,pair.defenderBody,partner)&&
+               ReadCurrent(guest_combat::Identify(local),local,physical)&&SeparatePhysicalAction(physical,npc,partner)&&
+               (!npc.instance||npc.name==move.name||npc.name==move.phase.previous||npc.name==melee::RootName(move));
+    };
+    if(!allowed())return;
+    const auto local=infected_melee_frame::ReadWorldInput(pair.attackerBody+0x100);
+    if(!local)return;
+    const auto target=SwingPlacement(*local,*move.swingOrigin);
+    if(target&&allowed())bystander::clips::Script{mem::game,context}.Place(pair.attacker.id,*target);
+}
 struct WaitingSolo {Move move{};Id room{},seen{};};
 inline std::array<WaitingSolo,Slots> waitingSolo{};
 inline std::array<std::array<coop_revive_target::RetiredAttack,2>,Slots> retiredPatientAttacks{};
@@ -1546,6 +1586,7 @@ inline void Script(void* context,Id now,bool held){
         if(m.partnerTarget){apply(m,seen);continue;}
         const auto view=enemies::book.TrialView(m.spawner,m.ordinal);
         if(view.slot<Slots&&SameEnemy(m,view,link.host)){
+            PresentSwingOrigin(context,link,scope,seen,m,view);
             contactQueue.Receive(view.slot,m,seen,apply,traceWait);
         }
     }
@@ -1669,7 +1710,7 @@ inline void Script(void* context,Id now,bool held){
         if(observedSwing.episode){
             // Both script actor IDs and the native successor were checked outside the lock.
             // A concurrent commit already updated this row if the snapshot comparison failed above.
-            if(!melee::victimRoots.Publish(scope,now,observedSwing))continue;
+            if(!PublishOwnedSwing(link,scope,now,observedSwing,actors))continue;
             row.move=observedSwing;row.action=active;row.pair=actors;row.last=now;row.soloClip=soloClip;
             if(ContactStrikeStage(observedSwing))row.strikeBegan=now;
             NoteAcceptedStage(observedSwing,link.host?"host-owner-phase":"guest-phase",link,actors,0,scope,active,observedSwing.solo?"observed single-role infected successor":"observed runner advancing from windup to strike",active.name);
@@ -1704,7 +1745,7 @@ inline void Script(void* context,Id now,bool held){
         }
         row.pair=actors;
         if(!link.host)offers[i].Open(v,scope,now,110,row.move.name);
-        if(now>=row.last&&now-row.last>=100&&melee::victimRoots.Publish(scope,now,row.move))row.last=now;
+        if(now>=row.last&&now-row.last>=100&&PublishOwnedSwing(link,scope,now,row.move,actors))row.last=now;
     }
 }
 inline bool Prepare(std::uintptr_t base){

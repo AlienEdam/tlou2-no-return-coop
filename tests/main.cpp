@@ -937,6 +937,7 @@ void TestInfectedClipBanks();
 #include "stalker_chest.hpp"
 #include "terminal_handoffs.hpp"
 #include "stalker_motion_chain.hpp"
+#include "runner_stage_placement.hpp"
 #include "ordinary_infected_motion.hpp"
 #include "ordinary_gap_follow.hpp"
 #include "stalker_playback.hpp"
@@ -1050,6 +1051,11 @@ void TestInfectedClipBanks();
 int main(int argc,char** argv){
     ArchivedArchetypes();
     try {
+        if(argc==4&&std::string_view(argv[1])=="runner-stage-rebind"){runner_stage_tests::RebindArchive(argv[2],argv[3]);return 0;}
+        if(argc==4&&std::string_view(argv[1])=="runner-stage-order"){runner_stage_tests::Order(argv[2],argv[3]);return 0;}
+        if(argc==4&&std::string_view(argv[1])=="runner-stage-gates"){runner_stage_tests::Gates(argv[2],argv[3]);return 0;}
+        if(argc==2&&std::string_view(argv[1])=="runner-stage-check"){runner_stage_tests::Run();return 0;}
+        if(argc==4&&std::string_view(argv[1])=="runner-stage-replay"){runner_stage_tests::Replay(argv[2],argv[3]);return 0;}
         if(argc==3&&std::string_view(argv[1])=="player-collision-solver"){partner_collision_solver_tests::Run(argv[2]);return 0;}
         if(argc==4&&std::string_view(argv[1])=="release-version")return release_version_tests::Run(argv[2],argv[3]);
         if(argc==4&&std::string_view(argv[1])=="scaled-assault"){encounter_scaling_tests::Endpoint(std::string_view(argv[2])=="guest",std::stoul(argv[3]));return 0;}
@@ -1280,6 +1286,7 @@ int main(int argc,char** argv){
     r276_tests::Run();
     stalker_motion_chain_tests::Run();
     ordinary_gap_follow_tests::Run();
+    runner_stage_tests::Run();
     ordinary_infected_motion_tests::Run();
     r245_tests::Run();
     r248_stalker_tests::Run();

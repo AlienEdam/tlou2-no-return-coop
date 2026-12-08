@@ -400,3 +400,4 @@ PASS r308 rescue reservation on PC1 press 1, named refusals across 16 archived t
 PASS r310 corroborated ordinary corrections follow one moving host source through navigation hand-back
 PASS r310 runner and stalker native navigation advances before the frame writer without a second relocation
 PASS r310 leased stalker script recovery converges from the evaluated rig while the native body is parked
+PASS r311 bilateral signed runner swing origins, ordered knife rebind and phase-correct measured impact roles

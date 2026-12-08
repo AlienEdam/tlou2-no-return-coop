@@ -350,10 +350,13 @@ inline void RetainOwnerDodge(const nr_enemy::Link& link,Id at,Id move){
     if(tw_player_dodge_root::MovesPlayer(move))
         tw_trace::tape.RetainOwnerDodge(link.hostBoot,link.joinBoot,link.run,at);
 }
+inline void CaptureKnifeEdge(const nr_enemy::Link&,Id,Id,const Pair&,const Action&,Move&);
 inline bool EndOwner(const nr_enemy::Link& link,Id now,melee::Messages& stream=melee::playerDodges,const char* reason=nullptr,
                      std::optional<Id> releasedAt={}){
     auto m=owner.move;m.ended=true;m.partnerRelative.reset();
     m.playedMs=static_cast<std::uint32_t>(std::min<Id>(UINT32_MAX,LocalObservationAge(releasedAt.value_or(now),owner.started)));
+    m.knifeEdge.reset();
+    if(!releasedAt||LocalObservationAge(now,*releasedAt)<=150)CaptureKnifeEdge(link,owner.scope,now,owner.pair,owner.last,m);
     if(!stream.Publish(owner.scope,now,m,&m.serial))return false;
     infected_melee_draw::RetireSignedEntry(0,owner.scope,m);
     infected_melee_draw::AdvanceImpact(owner.scope,0,m,link);
@@ -1013,6 +1016,7 @@ inline bool ReadPlacementBody(std::uintptr_t body,paired_body::Pose& out){
     out={{world.position[0],world.position[1],world.position[2],1.f},world.rotation};
     return r97_commands::ValidRoot(out);
 }
+#include "runner_knife_edge.inl"
 inline bool ScriptCommit(void* args,std::uintptr_t& value){
     auto* r=replay.Any()?const_cast<Replay*>(replay.Current()):nullptr;
     if(!r)return false;
@@ -1160,6 +1164,7 @@ inline void ObserveCommittedOwner(const nr_enemy::Link& link,Id scope,Id committ
             outgoing.inputBasis=sourceInfected;
         }
         if(melee::StalkerIcePick(outgoing))reportedPositions.startFrame=outgoing.startFrame;
+        CaptureKnifeEdge(link,scope,committedAt,pair,action,outgoing);
         const auto episode=stream.Publish(scope,committedAt,outgoing,serial);
         if(episode&&serial&&*serial&&pair.defenderBody&&r20_off_guard::Infected(pair.defenderBody)&&PlayerBound(pair,0,link,scope,committedAt)){
             auto signedMove=outgoing;
@@ -2382,6 +2387,7 @@ inline void Collect(void* context,Id now,bool held,bool checkTeardown=true){
     if(link.host)bystander::attackRoutes.episodes.Begin(link.hostBoot,link.joinBoot,link.run);
     bool playerAttacks=true;
     while(waiting.size()<32&&melee::playerDodges.Take(scope,now,m,&seen,&first,&playerAttacks)){
+        if(m.knifeEdge)PresentKnifeEdge(context,link,scope,seen,m);
         const auto choice=link.host&&melee::playerDodges.SupportsBystander(scope)?
             bystander::attackRoutes.Receive(scope,m,first,playerAttacks,melee_trace::alternate.load()):bystander::AttackChoice{};
         if(link.host&&choice.playerRole>=0)melee_trace::Edge(melee_trace::Route,static_cast<melee_trace::H>(choice.Bystander()),

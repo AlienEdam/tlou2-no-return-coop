@@ -19,6 +19,21 @@ inline bool ChainTicket(const melee::Move& m,const Stage& s,bool observerHost){
         s.clips==std::array<Id,2>{pair.player.clip,pair.infected.clip}&&
         s.ticket.generation==std::array<std::uint32_t,2>{pair.player.generation,pair.infected.generation};
 }
+// Both native clips keep running. Transport only the motion between the owner's
+// measured layer phase and the observer's current phase onto the signed world root.
+template<class Curve>
+inline std::optional<Pose> ImpactRoleTarget(const MeasuredTerminal& owner,unsigned role,
+                                          float local,float seconds,Curve curve){
+    if(role>=2||!owner.wire||!owner.render||!ValidPose(owner.world[role])||!Duration(seconds)||
+       !(local>=0.f&&local<=1.f)||!(owner.phase[role]>=0.f&&owner.phase[role]<=1.f))return {};
+    const float delta=std::abs(local-owner.phase[role])*seconds;
+    if(delta>.15f)return {};
+    if(delta<=.0167f)return owner.world[role];
+    Pose first{},last{},target{};
+    if(!curve(owner.phase[role],first)||!curve(local,last)||
+       !RoleCalibration{owner.world[role],first,owner.wire}.At(last,target))return {};
+    return target;
+}
 struct ChainEntry {
     Id scope{},handledWire{};
     enum class Decision { Wait, Aligned, Place };
