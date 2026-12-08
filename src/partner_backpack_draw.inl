@@ -161,29 +161,32 @@ template<class Current> bool PresentWorn(const Binding& viewer,const Binding& ta
     if(!PresentChildren(viewer,target,actor,prop,wear,current,StockChild,SetChild))return false;
     ++confirmedWorn;return true;
 }
-// Read the submitted prop and each worn surface selected by this outfit.
-inline bool VisibleOpenSwap(const Binding& target,std::uint64_t(*wornName)(Ptr)=WornPart){
-    DrawParts prop{},body{};
-    if(!Parts(target.prop,prop)||SubmittedPart(prop)!=DrawState::Visible||!Parts(target.actor,body))return false;
+// Inspect every worn surface selected by this outfit in the submitted view.
+inline DrawState SubmittedWorn(const Binding& target,std::uint64_t(*wornName)(Ptr)){
+    DrawParts body{};if(!Parts(target.actor,body))return DrawState::Unavailable;
     bool hidden=false;
     if(const auto name=wornName(target.actor)){
         const auto state=SubmittedPart(body,name);
-        if(state==DrawState::Visible)return false;
+        if(state==DrawState::Visible)return state;
         hidden=state==DrawState::Hidden;
     }
-    Children children{};
-    if(!ChildrenOf(target.actor,children))return false;
+    Children children{};if(!ChildrenOf(target.actor,children))return DrawState::Unavailable;
     for(unsigned which=0;children.count&&which<2;++which){
         unsigned index{};std::uint64_t name{};
-        if(!StockChild(target.actor,children,which,index,name))return false;
+        if(!StockChild(target.actor,children,which,index,name))return DrawState::Unavailable;
         if(!name)break;
         const auto child=ChildAt(children,index);
         if(!child)continue;
-        DrawParts part{};
-        if(!Parts(child,part)||SubmittedPart(part)!=DrawState::Hidden)return false;
+        DrawParts part{};if(!Parts(child,part))return DrawState::Unavailable;
+        const auto state=SubmittedPart(part);
+        if(state!=DrawState::Hidden)return state;
         hidden=true;
     }
-    return hidden;
+    return hidden?DrawState::Hidden:DrawState::Unavailable;
+}
+inline bool VisibleOpenSwap(const Binding& target,std::uint64_t(*wornName)(Ptr)=WornPart){
+    DrawParts prop{};return Parts(target.prop,prop)&&SubmittedPart(prop)==DrawState::Visible&&
+        SubmittedWorn(target,wornName)==DrawState::Hidden;
 }
 // A streamed model may have been hidden while its asynchronous create event completed.
 // Repair just the ordinary viewport after the native owner commit. Respect other channels.

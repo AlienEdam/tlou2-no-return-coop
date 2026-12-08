@@ -29,7 +29,7 @@ struct OutfitRow {
     Event last{},firstWrongLook{};
     Gate lastGate{Gate::Count};
     unsigned comparisons{},phaseUnavailable{},phaseZeroBoth{},phaseAdvanced{},phaseStatic{},phaseRegressed{};
-    ProbePair firstStationary{},lastPair{};
+    ProbePair firstStationary{},lastPair{},lastMoved{};
     std::array<std::uint64_t,unsigned(FrameMark::Count)> frameCounts{},latestFrame{};
     float maxLidMotion{};
     std::uint64_t fallbackOwnerSpanUs{},coveredFrames{},lastCoveredFrame{},probeWindows{},frameOverflows{};
@@ -86,7 +86,8 @@ public:
     void Compare(const Event& e,const ProbePair& p,bool moved){
         std::lock_guard guard(lock_);auto* r=Find({e.outfit,e.art,false});if(!r)return;
         ++r->comparisons;r->lastPair=p;r->maxLidMotion=(std::max)(r->maxLidMotion,p.travel);
-        if(!moved&&!r->firstStationary.end)r->firstStationary=p;
+        if(moved)r->lastMoved=p;
+        else if(!r->firstStationary.end)r->firstStationary=p;
         if(p.startPhase<0||p.endPhase<0)++r->phaseUnavailable;
         else if(p.startPhase==0&&p.endPhase==0)++r->phaseZeroBoth;
         else if(p.endPhase>p.startPhase)++r->phaseAdvanced;
@@ -155,6 +156,7 @@ public:
                <<",\"phaseZeroBoth\":"<<r.phaseZeroBoth<<",\"phaseAdvanced\":"<<r.phaseAdvanced
                <<",\"phaseStatic\":"<<r.phaseStatic<<",\"phaseRegressed\":"<<r.phaseRegressed<<",\"firstStationary\":";
             Pair(out,r.firstStationary);out<<",\"lastComparison\":";Pair(out,r.lastPair);
+            out<<",\"lastMovingComparison\":";Pair(out,r.lastMoved);
             out<<",\"holdingDraws\":"<<r.holdingDraws<<",\"ownerFloors\":"<<r.physicalFloors
                <<",\"observerFloors\":"<<r.observerFloors<<",\"pairedHolding\":"<<r.paired<<",\"worstOwnerRelativeM\":";
             if(r.paired)Point(out,r.worstOwner);else out<<"null";out<<",\"worstObserverRelativeM\":";

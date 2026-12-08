@@ -98,9 +98,9 @@ inline void Open(bool guest,bool patrol=false){
     const auto r=b::playRequest.load();Check(r.binding==binding&&r.bag.art==art,"signed owner look reaches the VM request");
     std::optional<PanelRig> panel;std::optional<JoelRig> joelRig;
     if(guest)panel.emplace(peerProp);else joelRig.emplace(peerProp);
-    const auto& keys=guest?ellieStand:joelStand;
+    const auto& retailKeys=guest?ellieStand:joelStand;
     const auto pose=[&](const t::Point& point){if(panel)panel->Set(point);else joelRig->Set(point);};
-    pose(keys[0].point);
+    pose(retailKeys[0].point);
     b::PropLayer layer{};std::uint64_t lastClip{};unsigned plays{};
     const auto play=[&](std::uint64_t clip,float,float){lastClip=clip;layer.playing=clip;++plays;return true;};
     float nativePhase=patrol?0.f:.5f;
@@ -125,9 +125,9 @@ inline void Open(bool guest,bool patrol=false){
     std::array<b::Ptr,2> job{0,peer.prop};
     for(unsigned i=1;i<std::size(ellieStand);++i){
         ++native_join::shared.frames;
-        b::probe_skin::Published(Addr(job),[&](b::Ptr){pose(keys[i].point);return b::Ptr{7};});
-        nativePhase=keys[i].phase;
-        b::ConfirmClip(layer,r,now-66+keys[i].ms,play,read,live);
+        b::probe_skin::Published(Addr(job),[&](b::Ptr){pose(retailKeys[i].point);return b::Ptr{7};});
+        nativePhase=retailKeys[i].phase;
+        b::ConfirmClip(layer,r,now-66+retailKeys[i].ms,play,read,live);
         if(i+1<std::size(ellieStand))Check(!b::Proved(r,now),"the same 66 ms gate governs each retail curve");
     }
     display();display();
@@ -153,24 +153,36 @@ inline void Open(bool guest,bool patrol=false){
     };
     close();ownerUs+=200000;
     const auto firstUs=ownerUs;
-    display();display();
-    ownerUs=firstUs+80000;display();ownerUs=firstUs+159999;display();
+    display();display();pose(retailKeys[0].point);nativePhase=0;
+    const auto stalledBefore=gate(b::evidence::Gate::LidStationary);
+    const auto stall=[&](unsigned ms){
+        if(!guest)return; // The reverse control withholds VM service entirely.
+        ++native_join::shared.frames;
+        const auto req=b::playRequest.load();
+        b::ConfirmClip(layer,req,now+10+ms,play,read,live);
+        Check(!b::Proved(req,now),"a continuously stationary hidden panel never publishes proof");
+    };
+    stall(0);ownerUs=firstUs+80000;display();stall(66);
+    ownerUs=firstUs+159999;display();stall(132);
+    Check(gate(b::evidence::Gate::LidStationary)==stalledBefore+(guest?2:0),"two measured static Ellie windows or zero serviced Joel windows");
     Check(!pub::Visible(peer.prop)&&pub::Visible(peer.actor)&&!b::playRequest.load().revealedWithoutProof,
           "signed Holding below the bound and repeated displays keep the worn bag");
-    // A late/opening request with no VM result must still reach the actual swap.
+    // Both missing evaluation and repeated static output must yield to the signed hold.
     ownerUs=firstUs+160000;
     if(patrol){
         const auto rolled=gate(b::evidence::Gate::SwapRolledBack);b::stockEnter=DuplicateEnter;display();
         Check(!pub::Visible(peer.prop)&&pub::Visible(peer.actor)&&gate(b::evidence::Gate::SwapRolledBack)==rolled+1&&
               gate(b::evidence::Gate::RevealFallback)==fallbackCount,"a double-bag stock result is stowed in the same presentation");
-        b::stockEnter=pub::Enter;ownerUs+=10000;
+        b::stockEnter=pub::Enter;ownerUs+=10000;display();
+        Check(!pub::Visible(peer.prop)&&pub::Visible(peer.actor),"a rejected swap cannot thrash on the next packet");
+        ownerUs=firstUs+260000;
     }
     display();display();
     Check(pub::Visible(peer.prop)&&!pub::Visible(peer.actor)&&gate(b::evidence::Gate::RevealFallback)==fallbackCount+1&&
           gate(b::evidence::Gate::RevealProof)==proofCount,"one observed signed-Holding fallback with a hidden worn bag");
     auto fallback=b::playRequest.load();auto before=plays;
     Check(fallback.revealedWithoutProof,"the VM receives the same confirmed fallback route");
-    b::ConfirmClip(layer,fallback,now+1,play,read,live);
+    b::ConfirmClip(layer,fallback,now+170,play,read,live);
     Check(plays==before||lastClip==twin,"visible fallback never restarts the diagnostic intro");
     Check(!b::Proved(fallback,now),"a fallback cannot manufacture a motion proof");
     close();
@@ -234,6 +246,8 @@ inline void SignedTiming(){
     Check(!observe(1490000)&&!observe(1649999),"a backward owner clock starts a fresh hold");
     ++bag.propHandle.generation;
     Check(!observe(1650000)&&!observe(1700000)&&!observe(0),"a rebound prop and a missing source cannot inherit a hold");
+    Check(!opening.Observe(bag,17,89,true,2000000,71)&&!opening.Observe(bag,17,89,true,2160000,72),
+          "a different source life starts a fresh hold");
 }
 inline void HiddenSkin(){
     using namespace backpack_drawn_tests;
