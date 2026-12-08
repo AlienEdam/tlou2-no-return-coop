@@ -1241,6 +1241,9 @@ DWORD WINAPI RunWorker(void* module) {
         encounter_scaling::configured=encounter_scaling::Parse(encounterIni);
         const auto iniPath=folder/L"NoReturnStandalone.ini";
     ConfigureClickerStrikeTrace(GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceClickerStrikeChoice",0,iniPath.c_str())!=0);
+        wchar_t traversalMode[24]{};
+        GetPrivateProfileStringW(L"NoReturnStandalone",L"PartnerTraversalRoot",L"legacy",traversalMode,static_cast<DWORD>(std::size(traversalMode)),iniPath.c_str());
+        player_traversal::mode.store(player_traversal::ParseMode(traversalMode));
         constexpr std::array types{L"Runner",L"Stalker",L"Clicker",L"Shambler",L"Bloater"};
         for(unsigned i=0;i<types.size();++i){
             const unsigned value=GetPrivateProfileIntW(L"NoReturnStandalone",types[i],0,iniPath.c_str());

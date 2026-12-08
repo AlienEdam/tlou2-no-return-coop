@@ -1,17 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "tw_player_trace.hpp"
+#include "player_traversal_policy.hpp"
+#include <deque>
 #include <cmath>
 #include <limits>
 
 namespace standalone::player_traversal {
-using Id=std::uint64_t;
 constexpr float Missing=std::numeric_limits<float>::quiet_NaN();
-enum class Gate : unsigned { Owner, Ordinary, Dodge, Cover, Knife, SignedHold, Held, Paired, Unverified, Parent, Stale };
-constexpr const char* Gates[]{"physical","ordinary","contextual dodge","cover impact","knife impact",
-    "non-dodge hold","held","paired controller","unverified controller","attached parent","stale or dead owner"};
-enum class Action : unsigned { Other, Jump, Climb, Drop, Fall, FallingGrab, ClimbJump, Vault, Clamber };
-constexpr const char* Actions[]{"other","jump","ledge climb up","ledge drop","fall","falling grab","unclassified stock traversal","stock vault","stock clamber"};
 struct Subject {
     tw_trace::Scope scope{};
     Id lease{};
@@ -26,9 +22,10 @@ struct Values {
     float wire{Missing},target{Missing},body{Missing},rig{Missing};
     bool admitted{};
     Ground ground{};
+    Action traversal{};Gate policyGate{Gate::Ordinary};bool ownerPolicy{};
     static bool Equal(float a,float b){return a==b||(std::isnan(a)&&std::isnan(b));}
     bool operator==(const Values& b)const{
-        return gate==b.gate&&fresh==b.fresh&&placed==b.placed&&admitted==b.admitted&&Equal(wire,b.wire)&&
+        return traversal==b.traversal&&policyGate==b.policyGate&&ownerPolicy==b.ownerPolicy&&gate==b.gate&&fresh==b.fresh&&placed==b.placed&&admitted==b.admitted&&Equal(wire,b.wire)&&
             Equal(target,b.target)&&Equal(body,b.body)&&Equal(rig,b.rig)&&Equal(ground.before,b.ground.before)&&
             Equal(ground.requested,b.ground.requested)&&Equal(ground.after,b.ground.after);
     }
@@ -46,15 +43,40 @@ inline bool CanExtend(const Span& span,const Span& next){
 }
 // One writer at frame admission, with a nonblocking readback from each completed attachment.
 // Constant heights compact across consecutive draws. A full bank keeps the earlier evidence.
+struct Counts {
+    Id frames{},committed{},admitted{};
+    std::array<Id,std::size(Gates)> premises{},refused{};
+};
 class Journal {
-    static constexpr unsigned MaxSpans=65536,MaxSubjects=256,MaxEpisodes=1024;
+public:
+    struct Snapshot {
+        Id host{},guest{},lost{},missed{},missedEntries{},revision{},episodeCount{},firstEpisode{};
+        std::array<Id,std::size(Gates)> gateFrames{};
+        std::array<Id,2> frames{};
+        std::array<Id,3> stock{};
+        std::array<Counts,std::size(Actions)> controls{};
+        std::vector<Id> missedTimes;
+        std::vector<Subject> subjects;
+        std::array<std::vector<Span>,2> spans;
+        std::vector<Episode> episodes;
+    };
+private:
+    static constexpr unsigned MaxSpans=65536,Invalid=UINT32_MAX;
     std::mutex mutex_;
-    std::array<Subject,MaxSubjects> subjects_{};
+    std::vector<Subject> subjects_;
     std::array<std::vector<Span>,2> spans_;
-    std::array<unsigned,2> current_{MaxSubjects,MaxSubjects};
+    std::array<unsigned,2> current_{Invalid,Invalid};
     std::array<Pending,2> pending_{};
-    std::array<Episode,MaxEpisodes> episodes_{};
-    unsigned subjectCount_{},episodeCount_{},active_{MaxEpisodes};
+    std::vector<Episode> episodes_;
+    unsigned active_{Invalid};
+    std::array<Id,2> frames_{};
+    std::array<Id,3> stock_{};
+    std::array<Counts,std::size(Actions)> controls_{};
+    // The writer owns inflight_ until Append commits it. A re-pair seals the outgoing boot pair.
+    std::deque<Snapshot> sealed_;
+    Snapshot inflight_;
+    Id drainedRevision_{},drainedMissed_{},drainedEntries_{},sentEpisodes_{};
+    std::atomic<Id> batches_{},writeErrors_{};
     Id host_{},guest_{},frame_{},lost_{},revision_{};
     std::atomic<Id> missedCallbacks_{},missedEntries_{};
     std::array<std::atomic<Id>,2048> missedTimes_{};
@@ -67,27 +89,37 @@ class Journal {
     Id lastActionUs_{},lastNativeUs_{};
     unsigned Find(const Subject& key,unsigned seat){
         auto& index=current_[seat];
-        if(index<subjectCount_&&subjects_[index]==key)return index;
-        for(unsigned i=0;i<subjectCount_;++i)if(subjects_[i]==key)return index=i;
-        if(subjectCount_==MaxSubjects){++lost_;return MaxSubjects;}
-        subjects_[subjectCount_]=key;return index=subjectCount_++;
+        if(index<subjects_.size()&&subjects_[index]==key)return index;
+        for(unsigned i=0;i<subjects_.size();++i)if(subjects_[i]==key)return index=i;
+        subjects_.push_back(key);return index=static_cast<unsigned>(subjects_.size()-1);
     }
     void Start(unsigned subject,Action action,Id us,bool entry){
-        if(episodeCount_==MaxEpisodes){++lost_;active_=MaxEpisodes;return;}
-        active_=episodeCount_++;
-        lastNativeUs_=entry?us:0;
-        episodes_[active_]={subject,action,us,us,0,0,entry?1u:0u};lastActionUs_=us;++revision_;
+        active_=static_cast<unsigned>(episodes_.size());lastNativeUs_=entry?us:0;
+        episodes_.push_back({subject,action,us,us,0,0,entry?1u:0u});
+        if(entry)++stock_[2];
+        lastActionUs_=us;++revision_;
     }
     void Finish(unsigned seat){
         auto& p=pending_[seat];if(!p.point.frame)return;
         auto point=p.point;if(p.observedUs)point.us=p.observedUs;
         const Span span{p.subject,point,point,p.values};
-        if(seat==1)++gateFrames_[static_cast<unsigned>(p.values.gate)];
+        ++frames_[seat];
+        if(seat==1){
+            const auto& v=p.values;
+            ++gateFrames_[static_cast<unsigned>(v.gate)];
+            if(Traversing(v.traversal)){
+                auto& count=controls_[static_cast<unsigned>(v.traversal)];
+                ++count.frames;++count.premises[static_cast<unsigned>(v.gate)];
+                if(v.admitted)++count.admitted;
+                if(v.admitted&&v.ownerPolicy)++count.committed;
+                else if(!v.admitted||mode.load()==Mode::Owner)++count.refused[static_cast<unsigned>(v.policyGate)];
+            }
+        }
         auto& bank=spans_[seat];
         if(!bank.empty()&&CanExtend(bank.back(),span))bank.back().last=point;
         else if(bank.size()<MaxSpans)bank.push_back(span);
         else ++lost_;
-        if(seat==0&&active_<episodeCount_){
+        if(seat==0&&active_<episodes_.size()){
             auto& e=episodes_[active_];
             if(e.subject==p.subject&&point.us>=e.first&&point.us<=lastActionUs_+TailUs){
                 e.last=point.us;++e.frames;if(std::isfinite(p.values.rig))++e.draws;
@@ -96,13 +128,20 @@ class Journal {
         p={};++revision_;
     }
 public:
+    void FinishPending(){
+        std::lock_guard g(mutex_);Finish(0);Finish(1);frame_=0;
+    }
     void Session(Id host,Id guest){
         std::lock_guard g(mutex_);
         if(host==host_&&guest==guest_)return;
-        // Reserve on pairing so that appending a frame never grows or initializes a large bank.
+        Finish(0);Finish(1);
+        if(Dirty()){sealed_.emplace_back();TakeLocked(sealed_.back());}
+        // Two banks alternate between the frame thread and the status writer.
         for(auto& bank:spans_){bank.clear();bank.reserve(MaxSpans);}
-        host_=host;guest_=guest;pending_={};current_.fill(MaxSubjects);lastNativeUs_=0;
-        subjectCount_=episodeCount_=0;active_=MaxEpisodes;previousAction_={};lastActionUs_=0;
+        host_=host;guest_=guest;pending_={};current_.fill(Invalid);lastNativeUs_=0;
+        subjects_.clear();episodes_.clear();subjects_.reserve(32);episodes_.reserve(64);
+        frames_={};stock_={};controls_={};drainedRevision_=drainedEntries_=drainedMissed_=sentEpisodes_=0;
+        active_=Invalid;previousAction_={};lastActionUs_=0;
         lost_=0;missedCallbacks_=0;missedEntries_=0;gateFrames_={};frame_=0;
         for(auto& f:missedTimes_)f.store(0,std::memory_order_relaxed);
         ++revision_;
@@ -115,16 +154,16 @@ public:
         if(!subject.scope||!subject.lease||!subject.generation||subject.scope.hostBoot!=host_||
            subject.scope.guestBoot!=guest_||p.frame!=frame_||!p.us)return;
         const unsigned seat=subject.physical?0:1;
-        const auto index=Find(subject,seat);if(index==MaxSubjects)return;
+        const auto index=Find(subject,seat);
         pending_[seat]={index,p,v};
         if(!subject.physical)return;
-        if(active_<episodeCount_&&(episodes_[active_].subject!=index||p.us>lastActionUs_+TailUs)){
+        if(active_<episodes_.size()&&(episodes_[active_].subject!=index||p.us>lastActionUs_+TailUs)){
             auto& e=episodes_[active_];e.closed=e.subject==index&&e.last+MaxGapUs>=lastActionUs_+TailUs;
-            active_=MaxEpisodes;previousAction_={};
+            active_=Invalid;previousAction_={};
         }
         if(action!=Action::Other){
-            if(active_==MaxEpisodes||(previousAction_==Action::Other&&p.us>lastActionUs_+MaxGapUs)){
-                if(active_<episodeCount_){auto& e=episodes_[active_];e.closed=e.subject==index&&p.us>=e.last&&p.us-e.last<=MaxGapUs;}
+            if(active_==Invalid||(previousAction_==Action::Other&&p.us>lastActionUs_+MaxGapUs)){
+                if(active_<episodes_.size()){auto& e=episodes_[active_];e.closed=e.subject==index&&p.us>=e.last&&p.us-e.last<=MaxGapUs;}
                 Start(index,action,p.us,false);
             }
             lastActionUs_=p.us;
@@ -132,34 +171,41 @@ public:
         previousAction_=action;
     }
     void NativeEntry(Id lease,unsigned generation,Id us){
-        std::unique_lock g(mutex_,std::try_to_lock);
-        if(!g){++missedEntries_;return;}
+        std::lock_guard g(mutex_);
         const auto index=current_[0];
-        if(index>=subjectCount_||subjects_[index].lease!=lease||subjects_[index].generation!=generation){++missedEntries_;return;}
+        if(index>=subjects_.size()||subjects_[index].lease!=lease||subjects_[index].generation!=generation){++missedEntries_;return;}
         // Each retail entry is distinct, including two vaults separated by a short plateau.
-        if(active_<episodeCount_&&episodes_[active_].subject==index&&!episodes_[active_].nativeEntries&&
+        if(active_<episodes_.size()&&episodes_[active_].subject==index&&!episodes_[active_].nativeEntries&&
            us>=episodes_[active_].first&&us-episodes_[active_].first<=MaxGapUs){
-            auto& e=episodes_[active_];e.action=Action::ClimbJump;++e.nativeEntries;lastActionUs_=lastNativeUs_=us;++revision_;
+            auto& e=episodes_[active_];e.action=Action::ClimbJump;++e.nativeEntries;++stock_[2];lastActionUs_=lastNativeUs_=us;++revision_;
         }else{
-            if(active_<episodeCount_){auto& e=episodes_[active_];e.closed=e.subject==index&&us>=e.last&&us-e.last<=MaxGapUs;}
+            if(active_<episodes_.size()){auto& e=episodes_[active_];e.closed=e.subject==index&&us>=e.last&&us-e.last<=MaxGapUs;}
             Start(index,Action::ClimbJump,us,true);
         }
     }
     void StockEvent(Id lease,unsigned generation,Id entryUs,Action action){
         if(action!=Action::Vault&&action!=Action::Clamber)return;
-        std::unique_lock g(mutex_,std::try_to_lock);
-        if(!g){++missedEntries_;return;}
-        if(active_>=episodeCount_||lastNativeUs_!=entryUs){++missedEntries_;return;}
+        std::lock_guard g(mutex_);
+        if(active_>=episodes_.size()||lastNativeUs_!=entryUs){++missedEntries_;return;}
         auto& e=episodes_[active_];
         const auto& subject=subjects_[e.subject];
         if(e.action!=Action::ClimbJump||e.nativeEntries!=1||subject.lease!=lease||subject.generation!=generation){
             ++missedEntries_;return;
         }
-        e.action=action;++revision_;
+        e.action=action;--stock_[2];++stock_[action==Action::Vault?0:1];++revision_;
+    }
+    Action OwnerAction(Id lease,unsigned generation,Id now) {
+        std::lock_guard g(mutex_);
+        if(active_>=episodes_.size()||now<lastActionUs_||now-lastActionUs_>TailUs)return Action::Other;
+        const auto& e=episodes_[active_];const auto& subject=subjects_[e.subject];
+        return subject.lease==lease&&subject.generation==generation?e.action:Action::Other;
     }
     void SetResult(Id frame,bool placed,bool admitted,float target){
         std::lock_guard g(mutex_);auto& p=pending_[1];
-        if(p.point.frame==frame){p.values.placed=placed;p.values.admitted=admitted;p.values.target=target;}
+        if(p.point.frame==frame){
+            p.values.placed=placed;p.values.admitted=admitted;p.values.target=target;
+            if(p.values.ownerPolicy&&!admitted)p.values.policyGate=Gate::Admission;
+        }
     }
     Token Attachment(unsigned seat,Id lease){
         std::unique_lock g(mutex_,std::try_to_lock);
@@ -184,31 +230,55 @@ public:
         p.observedUs=us;p.values.body=body;p.values.rig=rig;
         p.values.ground=p.groundUs&&p.groundUs<=us?p.ground:Ground{};
     }
-    struct Snapshot {
-        Id host{},guest{},lost{},missed{},missedEntries{},revision{};
-        std::array<Id,std::size(Gates)> gateFrames{};
-        std::vector<Id> missedTimes;
-        std::vector<Subject> subjects;
-        std::array<std::vector<Span>,2> spans;
-        std::vector<Episode> episodes;
-    };
+
+private:
+    bool Dirty()const{
+        return host_&&guest_&&(frames_[0]||frames_[1]||!episodes_.empty()||missedEntries_.load())&&
+            (revision_!=drainedRevision_||missedCallbacks_.load()!=drainedMissed_||missedEntries_.load()!=drainedEntries_);
+    }
+    void Describe(Snapshot& s,unsigned first,bool details){
+        s.host=host_;s.guest=guest_;s.lost=lost_;s.missed=missedCallbacks_.load();s.revision=revision_;
+        s.missedEntries=missedEntries_.load();s.gateFrames=gateFrames_;s.frames=frames_;s.controls=controls_;
+        s.stock=stock_;s.episodeCount=episodes_.size();s.firstEpisode=first;s.subjects=subjects_;
+        s.episodes.assign(episodes_.begin()+first,episodes_.end());s.missedTimes.clear();
+        if(details)for(Id i=0;i<s.missed&&i<missedTimes_.size();++i)
+            s.missedTimes.push_back(missedTimes_[i].load(std::memory_order_acquire));
+    }
+    void TakeLocked(Snapshot& s){
+        // The last emitted event can change label, grow or close between drains.
+        Describe(s,sentEpisodes_?static_cast<unsigned>(sentEpisodes_-1):0,true);
+        for(unsigned i=0;i<2;++i)spans_[i].swap(s.spans[i]);
+        sentEpisodes_=episodes_.size();drainedRevision_=s.revision;drainedMissed_=s.missed;drainedEntries_=s.missedEntries;
+    }
+public:
     Snapshot Read(bool details){
         Snapshot s;
-        // Size allocation stays on the status worker, outside the render callback lock.
-        std::array<unsigned,2> sizes{};
-        {std::lock_guard g(mutex_);for(unsigned i=0;i<2;++i)sizes[i]=static_cast<unsigned>(spans_[i].size());}
-        if(details)for(unsigned i=0;i<2;++i)s.spans[i].reserve(sizes[i]+2);
-        if(details)s.missedTimes.reserve(missedTimes_.size());
-        s.subjects.reserve(MaxSubjects);s.episodes.reserve(MaxEpisodes);
         std::lock_guard g(mutex_);
-        s.host=host_;s.guest=guest_;s.lost=lost_;s.missed=missedCallbacks_.load();s.revision=revision_;
-        s.missedEntries=missedEntries_.load();s.gateFrames=gateFrames_;
-        if(details)for(Id i=0;i<s.missed&&i<missedTimes_.size();++i)s.missedTimes.push_back(missedTimes_[i].load(std::memory_order_acquire));
-        s.subjects.assign(subjects_.begin(),subjects_.begin()+subjectCount_);
-        s.episodes.assign(episodes_.begin(),episodes_.begin()+episodeCount_);
-        if(details)for(unsigned i=0;i<2;++i)s.spans[i].assign(spans_[i].begin(),spans_[i].end());
+        const auto count=static_cast<unsigned>(episodes_.size());
+        Describe(s,!details&&count>64?count-64:0,details);
+        if(details)s.spans=spans_;
         return s;
     }
+    // Exactly one consumer, the status writer. A failed or short append retries the same batch.
+    template<class Sink> void Drain(Sink&& sink){
+        for(;;){
+            if(!inflight_.host){
+                for(auto& bank:inflight_.spans){bank.clear();bank.reserve(MaxSpans);}
+                std::lock_guard g(mutex_);
+                if(!sealed_.empty()){
+                    inflight_=std::move(sealed_.front());sealed_.pop_front();
+                }else if(Dirty())TakeLocked(inflight_);
+                else return;
+            }
+            const auto n=batches_.load()+1;
+            if(!sink(n,inflight_)){++writeErrors_;return;}
+            batches_=n;inflight_.host=0;
+            // A continuously advancing renderer still yields to other status work.
+            std::lock_guard g(mutex_);if(sealed_.empty())return;
+        }
+    }
+    Id Batches()const{return batches_.load();}
+    Id WriteErrors()const{return writeErrors_.load();}
     Id Revision(){std::lock_guard g(mutex_);return revision_;}
 };
 inline Journal journal;
@@ -227,11 +297,25 @@ inline void Write(std::ostream& o,const Journal::Snapshot& s,bool detail){
         o<<"[\""<<k.node<<"\",\""<<k.sub<<"\",\""<<k.look<<"\","<<k.start<<','<<k.stream<<','
          <<x.lease<<','<<x.generation<<','<<int(x.physical)<<']';
     }
-    std::array<Id,3> stock{};
-    for(const auto& e:s.episodes){
-        if(e.nativeEntries)stock[e.action==Action::Vault?0:e.action==Action::Clamber?1:2]+=e.nativeEntries;
+    const auto& stock=s.stock;
+    o<<"],\"frameCounts\":["<<s.frames[0]<<','<<s.frames[1]<<"],\"episodeCount\":"<<s.episodeCount<<",\"firstEpisode\":"<<s.firstEpisode
+     <<",\"revision\":"<<s.revision<<",\"droppedRecords\":"<<s.lost+s.missed+s.missedEntries<<",\"mode\":\""<<(mode.load()==Mode::Owner?"owner":"legacy")<<"\"";
+    if(!detail)o<<",\"journalVersion\":1";
+    o<<",\"traversalDecisions\":{";bool comma=false;
+    for(unsigned i=1;i<s.controls.size();++i){
+        const auto& c=s.controls[i];if(!c.frames)continue;
+        if(comma)o<<',';comma=true;
+        o<<'"'<<Actions[i]<<"\":{\"frames\":"<<c.frames<<",\"committedFrames\":"<<c.admitted
+         <<",\"ownerCommittedFrames\":"<<c.committed;
+        const auto gates=[&](const char* key,const auto& counts){
+            o<<",\""<<key<<"\":{";bool next=false;
+            for(unsigned j=0;j<counts.size();++j)if(counts[j]){
+                if(next)o<<',';next=true;o<<'"'<<Gates[j]<<"\":"<<counts[j];
+            }o<<'}';
+        };
+        gates("legacyGates",c.premises);gates("refusals",c.refused);o<<'}';
     }
-    o<<"],\"stockEntries\":{\"vault\":"<<stock[0]<<",\"clamber\":"<<stock[1]<<",\"unclassified\":"<<stock[2]<<"},\"episodes\":[";
+    o<<"},\"stockEntries\":{\"vault\":"<<stock[0]<<",\"clamber\":"<<stock[1]<<",\"unclassified\":"<<stock[2]<<"},\"episodes\":[";
     for(size_t i=0;i<s.episodes.size();++i){
         const auto& e=s.episodes[i];if(i)o<<',';
         o<<"{\"subject\":"<<e.subject<<",\"action\":\""<<Actions[static_cast<unsigned>(e.action)]<<"\",\"firstUs\":"<<e.first
@@ -247,7 +331,9 @@ inline void Write(std::ostream& o,const Journal::Snapshot& s,bool detail){
             o<<'['<<row.subject<<','<<row.first.frame<<','<<row.last.frame<<','<<row.first.us<<','<<row.last.us<<','
              <<row.first.seq<<','<<row.last.seq<<",\""<<Gates[static_cast<unsigned>(v.gate)]<<"\","<<int(v.fresh)<<','
              <<int(v.placed)<<',';Number(o,v.wire);o<<',';Number(o,v.target);o<<',';Number(o,v.body);o<<',';Number(o,v.rig);o<<','<<int(v.admitted)<<',';
-            Number(o,v.ground.before);o<<',';Number(o,v.ground.requested);o<<',';Number(o,v.ground.after);o<<']';
+            Number(o,v.ground.before);o<<',';Number(o,v.ground.requested);o<<',';Number(o,v.ground.after);
+            if(Traversing(v.traversal))o<<",\""<<Actions[static_cast<unsigned>(v.traversal)]<<"\",\""<<Gates[static_cast<unsigned>(v.policyGate)]<<"\","<<int(v.ownerPolicy);
+            o<<']';
         }o<<']';
     }
     o<<'}';

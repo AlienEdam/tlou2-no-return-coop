@@ -45,6 +45,15 @@ class SnapshotCollection(unittest.TestCase):
             r=digest.copy_evidence(src,root/"saved",Path(src.name),0,lambda:None,True)
             self.assertEqual((r["kind"],r["processId"],r["processCreationFiletime"]),("enemyMotion",17,200))
 
+    def test_player_traversal_journal(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root/"NoReturnStandalone.player-traversal.17.200.jsonl"
+            path.write_bytes(b'{"v":1}\n')
+            self.assertIn((path,Path(path.name)),list(digest.crash_files(root,False,0,lambda:None,lambda e:None)))
+            row = digest.copy_evidence(path,root/"saved",Path(path.name),0,lambda:None,True)
+            self.assertEqual((row["kind"],row["processId"],row["processCreationFiletime"]),("playerTraversal",17,200))
+
     def test_unattributed_legacy_snapshot(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

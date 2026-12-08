@@ -1,5 +1,6 @@
 #pragma once
 #include "../src/player_traversal.hpp"
+#include "player_traversal_encounter.hpp"
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -69,6 +70,7 @@ inline void WriteSeat(const std::filesystem::path& file,bool host){
 inline void Run(const std::filesystem::path& path){
     WriteSeat(path/"LAN/NoReturnStandalone.movement.json",true);
     WriteSeat(path/"PC1/NoReturnStandalone.movement.json",false);
+    player_traversal_encounter_tests::Generate(path);
     std::cout<<"PASS r333 passive traversal captures both completed rigs across held roots, stale callbacks and ordinary travel\n";
 }
 }

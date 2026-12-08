@@ -1,11 +1,80 @@
 """Exercise the compiled player root journals against independent two-seat draws."""
 from collections import defaultdict
 from copy import deepcopy
+import hashlib
 import json
 from pathlib import Path
 import sys
 
-from player_traversal import Clocks, compare, score
+from player_traversal import Clocks, IncompleteJournal, compare, read_traversal, score
+
+
+def encounter_checks(folder):
+    metrics = {}
+    for fixture in ("legacy","owner","whole-encounter"):
+        run=folder/fixture
+        duration=630 if fixture=="whole-encounter" else 6
+        summaries={}
+        ranges={}
+        for seat in ("LAN","PC1"):
+            place=run/seat
+            doc=json.loads((place/"NoReturnStandalone.movement.json").read_bytes())
+            pid,birth=doc["processId"],doc["processCreationFiletime"]
+            summary=doc["playerTraversal"]
+            rows=[]
+            for i in range(duration//2+4):
+                sent=2_499_000+i*2_000_000
+                at=1_000_000+i*2_000_000 if seat=="LAN" else sent+2000
+                rows.append([17,29,1,1,sent,at,int(seat=="LAN"),1])
+            (place/f"NoReturnStandalone.enemy-motion.{pid}.{birth}.jsonl").write_text(
+                json.dumps(dict(v=1,batch=1,clocks=rows))+"\n",encoding="utf-8")
+            data=(place/f"NoReturnStandalone.player-traversal.{pid}.{birth}.jsonl").read_bytes()
+            complete=read_traversal(data,pid,birth,summary)
+            assert complete["droppedRecords"]==0 and summary["droppedRecords"]==0
+            summaries[seat]=summary["traversalDecisions"]
+            if fixture=="whole-encounter":
+                assert summary["episodeCount"]==13 and summary["frameCounts"]==[75600,75600]
+                assert len(complete["episodes"])==13 and all(e["closed"] for e in complete["episodes"])
+                for subject in (0,1):
+                    previous=0
+                    base=1000000 if seat=="LAN" else 2500000
+                    for row in (r for r in complete["spans"] if r[0]==subject):
+                        assert row[1]==previous+1 and row[3]==base+row[1]*8333+1000
+                        assert row[4]==base+row[2]*8333+1000 and row[13] is not None
+                        previous=row[2]
+                    assert previous==75600
+                chunks=data.splitlines(keepends=True)
+                for broken in (b"".join(chunks[:-1]),b"".join(chunks[:2]+chunks[3:]),data[:-1]):
+                    try:
+                        read_traversal(broken,pid,birth,summary)
+                    except IncompleteJournal:
+                        pass
+                    else:
+                        raise AssertionError("accepted an incomplete whole-encounter traversal journal")
+                spans=[(e["firstUs"],e["lastUs"]) for e in complete["episodes"]]
+                ranges[seat]=dict(batches=len(chunks),framesPerRole=previous,
+                    durationSeconds=(previous-1)*.008333,firstEntryUs=spans[0][0],lastEntryUs=spans[-1][0],
+                    vaults=summary["stockEntries"]["vault"],clambers=summary["stockEntries"]["clamber"],dropped=summary["droppedRecords"])
+        result=score(run)
+        (run/"scores.json").write_text(json.dumps(result,indent=2)+"\n",encoding="utf-8")
+        if fixture=="whole-encounter":
+            assert result["vaultOutcome"]==result["outcome"]=="pass" and result["vaultEntries"]==13 and len(result["episodes"])==26
+            metrics[fixture]=dict(seats=ranges,episodes=26,vaults=13,clambers=13,coverage="every frame on both seats")
+            continue
+        vault=next(e for e in result["episodes"] if e["action"]=="stock vault")
+        decisions=summaries["PC1"]["stock vault"]
+        assert decisions["legacyGates"]["unverified controller"]==39
+        if fixture=="legacy":
+            assert result["vaultOutcome"]=="fail" and abs(vault["peakGapM"]-.90)<1.e-5
+            assert decisions["refusals"]["unverified controller"]==39
+            assert vault["worst"]["observerDecision"]["gate"]=="unverified controller"
+        else:
+            assert result["vaultOutcome"]==result["outcome"]=="pass" and vault["peakGapM"]<.0001
+            assert decisions["frames"]==decisions["ownerCommittedFrames"] and not decisions["refusals"]
+        metrics[fixture]=dict(vaultOutcome=result["vaultOutcome"],gapM=vault["peakGapM"],decisions=decisions)
+    (folder/"review-checks.json").write_text(json.dumps(metrics,indent=2)+"\n",encoding="utf-8")
+    print("PASS r333 10-minute traversal journal retains every independent draw and stock entry on both seats")
+    print("PASS r333 owner mode closes the native 0.90 m vault gap and legacy preserves the reviewed scorer result")
 
 
 def run(folder):
@@ -30,6 +99,8 @@ def run(folder):
         d = data["guest"]["playerTraversal"]
         return [r for r in d["spans"] if not d["subjects"][r[0]][7]]
     original = score(folder)
+    canonical=json.dumps(original,sort_keys=True,separators=(',',':')).encode()
+    assert hashlib.sha256(canonical).hexdigest()=='65135b11854339aae035f70d8805a6f036c6036fe680f1a1dacf89b208780a92'
     cases = {r["owner"]:r for r in original["episodes"]}
     assert original["outcome"] == original["vaultOutcome"] == "fail" and original["vaultEntries"] == 1
     assert cases["host"]["outcome"] == "fail" and abs(cases["host"]["peakGapM"]-.9)<1e-5
@@ -98,6 +169,7 @@ def run(folder):
     assert compare({"host":{},"guest":{}},mapping)["outcome"] == "unmeasured"
     (folder/"scores.json").write_text(json.dumps(original,indent=2)+"\n",encoding="utf-8")
     print("PASS r333 traversal heights compare independent physical and observer draws within 0.15 m on both seats")
+    encounter_checks(folder)
 
 
 if __name__ == "__main__":

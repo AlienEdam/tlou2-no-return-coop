@@ -70,12 +70,13 @@ inline bool AliveAtFrame(std::uintptr_t actor,mem::Handle expected){
     return actor&&mem::Resolve(expected)==actor&&mem::Read(actor,table)&&table==mem::game+tw_player_locator::PlayerVtable&&
            NativeAlive(actor)&&mem::Resolve(expected)==actor;
 }
-enum class RootMode {Blocked,Ordinary,ContextualDodge,CoverImpact,KnifeImpact};
+enum class RootMode {Blocked,Ordinary,ContextualDodge,CoverImpact,KnifeImpact,Traversal};
 struct RootAccess {
     RootMode mode{RootMode::Blocked};
     Id epoch{};
     tw_player_dodge_root::Episode dodge{};
     bool afterImpactDeath{};
+    player_traversal::Witness traversal{};
     bool operator==(const RootAccess&)const=default;
     template<class Fn> void ApplyOrdinary(Fn&& fn)const{if(mode==RootMode::Ordinary)fn();}
 };
@@ -127,7 +128,7 @@ public:
 inline bool StillOrdinary(std::uintptr_t actor,Id now){
     return !r97_players::Held(actor,now)&&tw_player_paired::Ordinary(actor);
 }
-inline RootAccess Access(std::uintptr_t actor,Id now,bool newFrame=false,player_traversal::Gate* refusal=nullptr){
+inline RootAccess LegacyAccess(std::uintptr_t actor,Id now,bool newFrame,player_traversal::Gate* refusal){
     using Gate=player_traversal::Gate;
     auto blocked=[&](Gate reason){if(refusal)*refusal=reason;return RootAccess{};};
     if(r97_players::NonDodgeHeld(actor,now)){tw_player_dodge_world::Clear();return blocked(Gate::SignedHold);}
@@ -163,6 +164,36 @@ inline RootAccess Access(std::uintptr_t actor,Id now,bool newFrame=false,player_
     }
     return {RootMode::ContextualDodge,epoch,dodge};
 }
+// Only the locator may use a positively identified solo non-PlayerRow. The ordinary
+// animation path and all signed root owners retain their original eligibility checks.
+inline RootAccess WithTraversal(std::uintptr_t actor,Id now,RootAccess legacy,player_traversal::Gate reason,
+        const player_traversal::Witness& witness,player_traversal::Gate* outcome=nullptr){
+    namespace tr=player_traversal;
+    auto decline=[&](tr::Gate gate){if(outcome)*outcome=gate;return RootAccess{};};
+    if(tr::mode.load(std::memory_order_relaxed)!=tr::Mode::Owner||!witness.signal)return legacy;
+    if(legacy.mode!=RootMode::Ordinary&&legacy.mode!=RootMode::Blocked)return legacy;
+    if(legacy.mode==RootMode::Blocked&&reason!=tr::Gate::Unverified)return legacy;
+    if(!witness.Fresh(actor,now))return decline(tr::Gate::Stale);
+    if(!witness.signal.solo||r97_players::ExclusiveFrame(actor)||r97_players::NonDodgeHeld(actor,now))
+        return decline(tr::Gate::SignedHold);
+    if(r97_players::Held(actor,now))return decline(tr::Gate::Held);
+    const auto state=tw_player_paired::Classify(mem::game,actor,true);
+    if(state!=tw_player_paired::State::Ordinary)
+        return decline(state==tw_player_paired::State::Paired?tr::Gate::Paired:tr::Gate::Unverified);
+    commit::Parent parent{};
+    if(!mem::Read(actor+0x100,parent)||!commit::Unparented(parent))return decline(tr::Gate::Parent);
+    if(legacy.mode==RootMode::Blocked)legacy.mode=RootMode::Traversal;
+    legacy.traversal=witness;
+    if(outcome)*outcome=tr::Gate::Ordinary;
+    return legacy;
+}
+inline RootAccess Access(std::uintptr_t actor,Id now,bool newFrame=false,player_traversal::Gate* refusal=nullptr,
+        const player_traversal::Witness& witness={}){
+    auto reason=player_traversal::Gate::Unverified;
+    const auto legacy=LegacyAccess(actor,now,newFrame,&reason);
+    if(refusal)*refusal=reason;
+    return WithTraversal(actor,now,legacy,reason,witness,refusal);
+}
 inline RootMode Mode(std::uintptr_t actor,Id now){return Access(actor,now).mode;}
 inline bool __fastcall Select(std::uintptr_t actor,std::uint32_t generation,commit::Selection& selected) noexcept{
     // Called with the adapter's nonblocking reader lock inside the stock cache update.
@@ -173,7 +204,7 @@ inline bool __fastcall Select(std::uintptr_t actor,std::uint32_t generation,comm
     if(now>current.expires){++expired;return false;}
     Health live{};
     std::uint64_t look{},pending{};std::uint8_t changing{};
-    if(!native_join::shared.actorAllowed.load(std::memory_order_acquire)||Access(actor,now)!=current.access||
+    if(!native_join::shared.actorAllowed.load(std::memory_order_acquire)||Access(actor,now,false,nullptr,current.access.traversal)!=current.access||
        current.local==current.partner||mem::Seat(1)!=current.partner||mem::Seat(0)!=current.local||
        mem::Resolve(current.partner)!=actor||!mem::Resolve(current.local)||mem::Resolve(current.local)==actor||
        !mem::Read(actor+0x180,look)||look!=current.look||!mem::Read(actor+0x5230,pending)||pending||
@@ -182,7 +213,7 @@ inline bool __fastcall Select(std::uintptr_t actor,std::uint32_t generation,comm
 }
 inline bool Publish(Id ticket,Id session,Id serial,Id now,Id received,Id look,std::uintptr_t actor,mem::Handle local,
                     mem::Handle partner,const Health& life,const Body& desired,RootAccess access={RootMode::Ordinary,0},std::uint32_t lower=0,std::uint32_t upper=0){
-    if(!Fresh(now,received)||!serial||!look||access.mode==RootMode::Blocked||Access(actor,now)!=access)return false;
+    if(!Fresh(now,received)||!serial||!look||access.mode==RootMode::Blocked||Access(actor,now,false,nullptr,access.traversal)!=access)return false;
     Target update{serial,received+native_join::ReplicaReportMs,look,actor,local,partner,life,{},access,lower,upper};
     if(!commit::ReadAccepted(actor,desired,update.frame)){++rejected;return false;}
     bool admitted=false;

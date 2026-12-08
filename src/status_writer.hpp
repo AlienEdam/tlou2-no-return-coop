@@ -9,6 +9,7 @@
 #include <winsock2.h>
 #include <windows.h>
 #include "enemy_motion_file.hpp"
+#include "player_traversal_file.hpp"
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -67,7 +68,10 @@ inline DWORD WINAPI Run(void*){
         std::filesystem::path path;std::string text;bool have{};
         {std::lock_guard g(lock);if(pending){path=std::move(pendingPath);text=std::move(pendingText);pending=false;have=true;}}
         if(have)motionFolder=path.parent_path();
-        if(!motionFolder.empty())enemy_motion::Flush(motionFolder);
+        if(!motionFolder.empty()){
+            enemy_motion::Flush(motionFolder);
+            player_traversal::Flush(motionFolder);
+        }
         if(have){
             const auto begin=Micros();
             const bool written=Write(path,text);

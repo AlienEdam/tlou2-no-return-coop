@@ -91,7 +91,7 @@ inline void TraceSession(bool paired,bool isHost,std::uint64_t host,std::uint64_
     // Only the network worker changes this pair. An attempt ID is local and is never exported.
     const auto last=publicSession.load();
     if(!paired||!host||!guest||host==guest){
-        if(last){ground_motion::reader.store(nullptr);tw_player_root_owner::Session(0);publicSession.store({});}
+        if(last){player_traversal::journal.FinishPending();ground_motion::reader.store(nullptr);tw_player_root_owner::Session(0);publicSession.store({});}
         return;
     }
     if(last&&last->host==host&&last->guest==guest)return;
@@ -149,11 +149,13 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     const bool ownerObserved=ownerToken&&scope&&tw_player_root_owner::AliveAtFrame(local,lease->local)&&
         TracePresentation(lease,SeatRole::Local,local,ownerToken.look,ownerPose);
     auto refusal=player_traversal::Gate::Unverified;
-    const auto rootAccess=tw_player_root_owner::Access(partner,now,true,&refusal);
-    const bool canPlace=rootAccess.mode!=tw_player_root_owner::RootMode::Blocked;
+    auto rootAccess=tw_player_root_owner::Access(partner,now,true,&refusal);
+    const auto legacyGate=player_traversal::Decision(rootAccess.mode,refusal);
+    auto policyGate=legacyGate;
+    bool canPlace=rootAccess.mode!=tw_player_root_owner::RootMode::Blocked;
     static bystander::NativeRootEdge nativeRoot;
     if(rootAccess.mode!=tw_player_root_owner::RootMode::Ordinary)nativeRoot.Hold(partner);
-    if(!canPlace)tw_trace::tape.Hold(lease->traceId);
+    if(!canPlace&&player_traversal::mode.load()==player_traversal::Mode::Legacy)tw_trace::tape.Hold(lease->traceId);
     const auto previous=tw_trace::tape.Previous(lease->traceId,tick);
     const bool partnerObserved=previous&&scope&&canPlace&&tw_player_root_owner::AliveAtFrame(partner,lease->partner)&&
         TracePresentation(lease,SeatRole::Partner,partner,previous.look,partnerPose);
@@ -172,6 +174,16 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     const bool reviving=capable&&coop_revive::channel.NeedsPlayerOverlap(now);
     const bool rescuing=capable&&grapple_rescue::PlayersOverlap(lease->local,lease->partner,now);
     RefreshCollision(scope,*lease,haveRemote?&latest:nullptr,haveDelta?seconds:0.,reviving,rescuing);
+    if(player_traversal::mode.load()==player_traversal::Mode::Owner){
+        if(haveRemote&&latest.traversal&&scope&&scope->ticket==lease->ticket){
+            player_traversal::Witness witness{latest.traversal,partner,latest.received,latest.traversalEpoch,&tw_state::frames.traversalEpoch};
+            if(reviving||rescuing||!revive_tracks::drawing.AllowsOrdinary(1,partner,lease->partner.generation,now))
+                witness.signal.solo=false;
+            rootAccess=tw_player_root_owner::WithTraversal(partner,now,rootAccess,legacyGate,witness,&policyGate);
+            canPlace=rootAccess.mode!=tw_player_root_owner::RootMode::Blocked;
+        }
+        if(!canPlace)tw_trace::tape.Hold(lease->traceId);
+    }
     static partner_head::Resume ordinaryPresentation;
     if(haveRemote&&(rootAccess.mode!=tw_player_root_owner::RootMode::Ordinary||r97_players::ExclusiveFrame(partner))){
         ordinaryPresentation.Hold(lease->traceId,latest.owner.stream,latest.lifeStartSeq,latest.seq);
@@ -252,10 +264,20 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
             outgoing.locator.position,outgoing.locator.rotation,outgoing.flags,inputs);
         if(capturedBody||!outgoing.ownerAlive||lastStream==outgoing.owner.stream){
             outgoing.at=now;outgoing.sourceUs=r97_players::Micros();outgoing.cachedLocator=!capturedBody;
-            if(scope&&outgoing.ownerAlive)
+            if(scope&&outgoing.ownerAlive){
+                const auto state=player_traversal::PhysicalState(local);
                 player_traversal::journal.Open({TraceScope(scope,*lease,outgoing.owner),lease->traceId,lease->local.generation,true},
-                    {tick,outgoing.sourceUs,outgoing.seq},{player_traversal::Gate::Owner,capturedBody,false,outgoing.locator.position[1]},
-                    player_traversal::PhysicalState(local));
+                    {tick,outgoing.sourceUs,outgoing.seq},{player_traversal::Gate::Owner,capturedBody,false,outgoing.locator.position[1]},state);
+                if(capturedBody&&tw_state::frames.traversalPeer.load()){
+                    auto action=player_traversal::journal.OwnerAction(lease->traceId,lease->local.generation,outgoing.sourceUs);
+                    if(action!=player_traversal::Action::Vault&&action!=player_traversal::Action::Clamber&&player_traversal::Traversing(state))action=state;
+                    if(player_traversal::Traversing(action)){
+                        const bool solo=ownerFree&&!reviving&&!rescuing&&!r97_players::Held(local,now)&&
+                            CollisionAction(0,local,lease->local,now)==Why::Ready&&collision::native::Unattached(local);
+                        outgoing.traversal={action,solo};
+                    }
+                }
+            }
             tw_trace::tape.Owner(TraceScope(scope,*lease,outgoing.owner),lease->traceId,tick,outgoing.seq,capturedBody&&outgoing.ownerAlive,
                                  outgoing.locator,scope&&outgoing.ownerAlive?scope->serial:0,now);
             tw_state::frames.Publish(std::move(outgoing));
@@ -263,10 +285,11 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     }
     if(haveRemote&&scope&&scope->ticket==lease->ticket){
         const bool live=latest.ownerAlive&&tw_player_root_owner::Fresh(now,latest.received);
+        player_traversal::Values sample{live?legacyGate:player_traversal::Gate::Stale,live&&!latest.cachedLocator,false,latest.ownerLocator.position[1]};
+        sample.traversal=latest.traversal.action;sample.policyGate=live?policyGate:player_traversal::Gate::Stale;
+        sample.ownerPolicy=bool(rootAccess.traversal.signal);
         player_traversal::journal.Open({TraceScope(scope,*lease,latest.owner),lease->traceId,lease->partner.generation,false},
-            {tick,r97_players::Micros(),latest.seq},
-            {live?player_traversal::Decision(rootAccess.mode,refusal):player_traversal::Gate::Stale,
-             live&&!latest.cachedLocator,false,latest.ownerLocator.position[1]});
+            {tick,r97_players::Micros(),latest.seq},sample);
         player_traversal::watchedCopy.store(partner,std::memory_order_relaxed);
     }
     if(!haveRemote||!scope||scope->ticket!=lease->ticket||!latest.ownerAlive||!tw_player_root_owner::Fresh(now,latest.received)){
@@ -303,7 +326,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
         lease->verified=0;tw_trace::tape.Hold(lease->traceId);return;
     }
     if(partnerObserved&&tw_player_root_owner::Fresh(GetTickCount64(),latest.received)&&
-       tw_player_root_owner::Access(partner,GetTickCount64())==rootAccess)
+       tw_player_root_owner::Access(partner,GetTickCount64(),false,nullptr,rootAccess.traversal)==rootAccess)
         CommitNext(scope,lease,previous,latest.owner.stream,latest.lifeStartSeq,partnerPose);
     tw_movement::Display draw;
     if(!tw_state::frames.DrawPrepared(lease->ticket,lease->place,lease->look,tw_movement::NowMs(),
@@ -313,7 +336,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     tw_trace::tape.BeforeSet(lease->traceId);
     bool placed=false;
     float submittedY=player_traversal::Missing;
-    if(draw.locatorValid&&SeatsCurrent(local,partner)&&scope==publicSession.load()&&tw_player_root_owner::Access(partner,GetTickCount64())==rootAccess){
+    if(draw.locatorValid&&SeatsCurrent(local,partner)&&scope==publicSession.load()&&tw_player_root_owner::Access(partner,GetTickCount64(),false,nullptr,rootAccess.traversal)==rootAccess){
         priorPlacement.Retire();
         tw_player_root_commit::NetworkSetScope ownPlacement;
         // r220 (GOAL 62): arm the glide from where native animation left the copy.
@@ -322,18 +345,18 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
         auto locator=draw.locator;
         const bystander::Pose stream{{locator.position[0],locator.position[1],locator.position[2],1},locator.rotation};
         bystander::Pose shown{};
-        if(bystander::handbacks.Present(bystander::Destination::PlayerStream,partner,stream,shown)){
+        if(!rootAccess.traversal.signal&&bystander::handbacks.Present(bystander::Destination::PlayerStream,partner,stream,shown)){
             for(unsigned i=0;i<3;++i)locator.position[i]=shown.position[i];
             locator.rotation=shown.rotation;
         }
         submittedY=locator.position[1];
         placed=ApplyLocator(partner,locator,expected,[&]{
-            if(rootAccess.mode==tw_player_root_owner::RootMode::Ordinary)return true;
+            if(rootAccess.mode==tw_player_root_owner::RootMode::Ordinary&&!rootAccess.traversal.signal)return true;
             const auto at=GetTickCount64();
             tw_player_root_owner::Health life{};
             return native_join::shared.actorAllowed.load()&&scope==publicSession.load()&&lease==publishedBinding.load()&&
                    tw_player_root_owner::Fresh(at,latest.received)&&tw_player_root_owner::HasLife(partner,life)&&
-                   tw_player_root_owner::Access(partner,at)==rootAccess;
+                   tw_player_root_owner::Access(partner,at,false,nullptr,rootAccess.traversal)==rootAccess;
         });
     }
     if(!SeatsCurrent(local,partner)||lease!=publishedBinding.load())return;

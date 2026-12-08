@@ -361,6 +361,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
             out<<",\"playerFaceStreams\":"<<r97_players::FaceStreamStatus();
             out<<",\"partnerHeadPose\":"<<r97_players::HeadPoseStatus();
             out<<",\"playerTraversal\":";player_traversal::Write(out,player_traversal::journal.Read(false),false);
+            out<<",\"playerTraversalFile\":{\"batches\":"<<player_traversal::journal.Batches()<<",\"writeFailures\":"<<player_traversal::journal.WriteErrors()<<'}';
             out<<",\"playerRootOwnership\":"<<tw_player_root_owner::Status()<<",\"playerMovementTraceSummary\":"<<tw_trace::tape.Summary()
                <<",\"statusWriter\":"<<status_writer::Json()<<"}";
             auto statusText=out.str();
@@ -374,11 +375,11 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
             const bool due=player_traversal::journal.Revision()!=heightRevision&&(leaving||now-heightSavedAt>=4000);
             if(tw_trace::tape.TakeJson(trace,now,leaving)||due){
                 if(trace.empty())trace=tw_trace::tape.Json();
-                const auto heights=player_traversal::journal.Read(true);
+                const auto heights=player_traversal::journal.Read(false);
                 std::ostringstream document;document.imbue(std::locale::classic());
                 document<<"{\"build\":\"" NR_STANDALONE_BUILD "\",\"role\":\""<<(lastTraceHost?"host":"guest")
                         <<"\",\"playerMovementTrace\":"<<trace<<",\"playerTraversal\":";
-                player_traversal::Write(document,heights,true);document<<'}';
+                player_traversal::Write(document,heights,false);document<<'}';
                 if(SaveFile(movementPath,StampSnapshot(document.str()))){heightRevision=heights.revision;heightSavedAt=now;}
                 else tw_trace::tape.RetrySave();
             }

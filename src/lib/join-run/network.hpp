@@ -52,6 +52,7 @@ class Network {
         const bool guest=shared.flow.Client();
         if(!movement::Open(wire,guest,animationKey_,h,payload))return true;
         movementPing_.ObserveHeader(h);
+        if(h.kind==movement::Kind::TraversalHello)return true;
         standalone::partner_backpack::negotiated.store(movementPing_.DetailsSupported(),std::memory_order_relaxed);
         standalone::partner_backpack::inventoryPeer.store(movementPing_.InventorySupported(),std::memory_order_relaxed);
         standalone::partner_backpack::drawTrackPeer.store(movementPing_.BagTrackSupported(),std::memory_order_release);
@@ -75,6 +76,8 @@ class Network {
         const bool guest=shared.flow.Client();
         const auto stamp=standalone::tw_movement::NowMs();
         if(movementPing_.Due(stamp)){
+            movement::Header capability{movement::Kind::TraversalHello};capability.seq=1;
+            udp_.Send(peer_,movement::Wrap(capability,guest,animationKey_,{}));
             const auto data=reinterpret_cast<const std::uint8_t*>(&stamp);
             if(udp_.Send(peer_,movement::Wrap(movement::ClockHeader(movement::Kind::Ping),guest,animationKey_,{data,sizeof(stamp)})))
                 standalone::melee_trace::Control(standalone::melee_trace::BracketSend,2,std::bit_cast<std::uint64_t>(stamp),0,!guest);
@@ -85,6 +88,7 @@ class Network {
                frame.owner.place!=shared.local.place||(now>frame.at&&now-frame.at>250))continue;
             movement::Header h{movement::Kind::State,frame.owner,frame.seq,frame.sourceUs};
             h.cachedLocator=frame.cachedLocator&&movement::frames.collisionPeer.load(std::memory_order_relaxed);
+            if(movement::frames.traversalPeer.load(std::memory_order_acquire))h.traversal=frame.traversal;
             h.collisionShape=movement::frames.collisionShapePeer.load(std::memory_order_acquire)?frame.collisionShape:0;
             if(udp_.Send(peer_,movement::Wrap(h,guest,animationKey_,movement::Encode(frame,movementPing_.HeadSupported(),movementPing_.DetailsSupported(),
                 movementPing_.InventorySupported(),movementPing_.InventoryLegsSupported(),movementPing_.BagTrackSupported()))))++movement::frames.stateSent;

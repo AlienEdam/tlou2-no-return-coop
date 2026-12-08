@@ -126,7 +126,7 @@ class Track:
 def tracks(doc):
     rows = defaultdict(list)
     for row in doc["spans"]:
-        if len(row) != 18 or not 0 <= row[0] < len(doc["subjects"]):
+        if len(row) not in (18,21) or not 0 <= row[0] < len(doc["subjects"]):
             raise ValueError("invalid traversal subject or row")
         rows[row[0]].append(row)
     lost = sorted(doc.get("missedCallbackTimesUs", []))
@@ -245,6 +245,56 @@ def compare(documents, clocks):
                 unclassifiedEntries=pending, limitM=LIMIT, losses=losses, episodes=events)
 
 
+class IncompleteJournal(ValueError):
+    """The collection lacks enough consecutive committed batches to score this encounter."""
+
+
+def read_traversal(data, pid, birth, summary):
+    if not data or not data.endswith(b"\n"):
+        raise IncompleteJournal("traversal journal ends before the last complete batch")
+    pair = tuple(summary[k] for k in ("hostBoot","guestBoot"))
+    subjects, episodes, banks, frames = [], [], defaultdict(list), [0,0]
+    last = None
+    for number, line in enumerate(data.splitlines(), 1):
+        block = json.loads(line)
+        if block.get("v") != 1 or block.get("batch") != number:
+            raise IncompleteJournal("discontinuous traversal journal")
+        if (block.get("processId"),str(block.get("birth"))) != (pid,str(birth)):
+            raise ValueError("traversal journal process identity differs from movement snapshot")
+        part = block["journal"]
+        if tuple(part[k] for k in ("hostBoot","guestBoot")) != pair:
+            continue
+        if part["schema"] != 1 or part["subjects"][:len(subjects)] != subjects:
+            raise IncompleteJournal("traversal subject history was replaced")
+        subjects = part["subjects"]
+        first = part["firstEpisode"]
+        if not 0 <= first <= len(episodes) or first+len(part["episodes"]) != part["episodeCount"]:
+            raise IncompleteJournal("missing traversal entries")
+        episodes[first:] = part["episodes"]
+        for row in part["spans"]:
+            if len(row) not in (18,21) or not 0 <= row[0] < len(subjects) or row[2] < row[1]:
+                raise ValueError("invalid traversal draw batch")
+            seat = 0 if subjects[row[0]][7] else 1
+            frames[seat] += row[2]-row[1]+1
+            row=row[:18]  # Score the historical draw fields independently of supplementary policy counters.
+            bank = banks[row[0]]
+            # A writer wake can split a constant span. Restore its original endpoints
+            # so scoring is independent of the disk flush cadence.
+            prior = bank[-1] if bank else None
+            if (prior and prior[2]+1==row[1] and 0<row[3]-prior[4]<=MAX_FRAME_US and prior[7:]==row[7:]):
+                prior[2],prior[4],prior[6]=row[2],row[4],row[6]
+            else:
+                bank.append(row)
+        if not part["lost"] and frames != part["frameCounts"]:
+            raise IncompleteJournal("missing traversal draws within a batch")
+        last=part
+    if (not last or any(have<need for have,need in zip(last["frameCounts"],summary["frameCounts"]))
+            or last["episodeCount"] < summary["episodeCount"] or last["revision"] < summary["revision"]
+            or last["droppedRecords"] < summary["droppedRecords"]):
+        raise IncompleteJournal("traversal journal stops before the movement snapshot")
+    return dict(last,subjects=subjects,episodes=episodes,spans=[row for bank in banks.values() for row in bank])
+
+
 def score(session):
     documents, rooms = {}, defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
     manifest_file = session/"manifest.json"
@@ -269,6 +319,13 @@ def score(session):
         height = doc.get("playerTraversal")
         if not height:
             continue
+        if height.get("journalVersion") == 1:
+            path=folder/f"NoReturnStandalone.player-traversal.{doc['processId']}.{doc['processCreationFiletime']}.jsonl"
+            try:
+                height=read_traversal(checked(seat,path),doc['processId'],doc['processCreationFiletime'],height)
+            except (FileNotFoundError,IncompleteJournal) as problem:
+                return dict(outcome="unmeasured",vaultOutcome="unmeasured",reason=f"{seat} {problem}",episodes=[])
+            doc['playerTraversal']=height
         pair = [int(height[k]) for k in ("hostBoot","guestBoot")]
         trace = doc["playerMovementTrace"]
         if (trace.get("role") != role or [int(trace[k]) for k in ("hostBoot","guestBoot")] != pair):
