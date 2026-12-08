@@ -16,6 +16,7 @@
 #include "infected_navigation.hpp"
 #include "ordinary_locator.hpp"
 #include "enemy_puppet_motion.hpp"
+#include "playback_options.hpp"
 #include "tw_player_locator.hpp"
 #include "host_hit_reach.hpp"
 #include "retail_pins.hpp"
@@ -790,6 +791,9 @@ inline enemy_motion::RootAction OrdinaryRootOwner(const Track* t,const enemy_ani
     using R=enemy_motion::RootAuthority;
     if(r97_melee::Owns(m.scope,m.id,now)||paired_melee::channel.Protect(m,now)||
        r97_melee::defense.MayOwn(m.actor)||r97_melee::visual.MayOwn(m.actor)||bystander::Enemy(m.actor))return {R::Signed};
+    // Reference playback can own the infected without acquiring a native paired-action lease.
+    if(copyMotion.load(std::memory_order_relaxed)==ordinary_locator::CopyMotion::Puppet&&
+       playback_options::Holds(m.actor,now))return {R::Signed};
     const auto physical=readPhysicalAction.load();
     const auto reader=readRootController.load();
     if(!physical||!reader)return {R::Unreadable};

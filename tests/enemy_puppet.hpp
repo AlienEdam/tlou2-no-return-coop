@@ -102,4 +102,39 @@ inline void ClockControls(){
     Require(model.Draw(model.shown,&sample,3,132,3,132)==D::Spatial&&model.shown.position[0]==30,
             "a confirmed host relocation has its exact landing");
 }
+
+template<class Clock>
+void ReferencePriority(const standalone::enemy_animation::Map& map,standalone::infected_archetype::Kind kind,Id now,Clock clock){
+    namespace opts=standalone::playback_options;
+    namespace en=standalone::enemies;
+    using D=puppet::Decision;
+    using S=puppet::Site;
+    static std::uintptr_t heldBody;
+    static Id through;
+    heldBody=map.actor;through=now;
+    const auto priorReader=opts::referenceHold.exchange(+[](std::uintptr_t body,Id at){return heldBody==body&&at<=through;});
+    const bool priorReference=opts::reference.exchange(true),priorRoot=opts::ownerRoot.load();
+    unsigned writes{};
+    const auto present=[&](S site,bool acquireAtWrite=false){
+        return en::DrivePuppet(map,kind,site,now,clock,[&](const auto&,const auto& current){
+            if(acquireAtWrite)heldBody=map.actor;
+            if(!current())return false;
+            ++writes;return true;
+        },nullptr);
+    };
+    for(bool ownerRoot:{false,true}){
+        opts::ownerRoot=ownerRoot;
+        for(auto site:{S::Setter,S::Navigation,S::Presenter})
+            Require(present(site)==D::Signed&&writes==0,"the live signed role owns its infected at every puppet writer");
+    }
+    heldBody=0;
+    Require(present(S::Presenter,true)==D::Changed&&writes==0,"a signed reference acquired at submission cancels puppet placement");
+    through=now-1;
+    Require(present(S::Presenter)==D::Follow&&writes==1,"an expired reference gives the infected back to puppet playback");
+    heldBody=map.actor+1;through=now;
+    Require(present(S::Presenter)==D::Follow&&writes==2,"a reference on a different body leaves this puppet free");
+    heldBody=map.actor;opts::reference=false;
+    Require(present(S::Presenter)==D::Follow&&writes==3,"native pair playback ignores the reference reader");
+    opts::referenceHold=priorReader;opts::reference=priorReference;opts::ownerRoot=priorRoot;
+}
 }

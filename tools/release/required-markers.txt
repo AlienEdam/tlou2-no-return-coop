@@ -467,3 +467,8 @@ PASS r338 enemy puppet render budget and protected native setters for stalker
 PASS r338 enemy puppet render budget and protected native setters for clicker
 PASS r338 enemy puppet render budget and protected native setters for shambler
 PASS r338 enemy puppet render budget and protected native setters for bloater
+PASS r339 signed reference excludes puppet writes for runner
+PASS r339 signed reference excludes puppet writes for stalker
+PASS r339 signed reference excludes puppet writes for clicker
+PASS r339 signed reference excludes puppet writes for shambler
+PASS r339 signed reference excludes puppet writes for bloater
