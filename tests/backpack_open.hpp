@@ -46,7 +46,8 @@ inline void Open(bool guest){
     b::ConfirmClip(layer,r,now,play,read,live);display();display();
     const auto twin=guest?inv::Sid("crouch-craft-idle--backpack"):inv::Sid("abby-crouch-craft-idle--backpack");
     Check(plays==3&&lastClip==twin&&b::opened==opened+1&&b::measure::clipStarts==starts+1&&
-          swap.opens==1&&pub::Visible(peer.prop)&&!pub::Visible(peer.actor),"one stock open swaps the visible models after measured travel");
+          swap.opens==1&&peerProp.draw.control[0x48]==std::byte{3}&&peerBody.draw.control[0x48]==std::byte{2}&&
+          pub::Visible(peer.prop)&&!pub::Visible(peer.actor),"one stock open swaps the visible models after measured travel");
     std::printf("Backpack open %s stockOpens=%u visibleLoose=1 bodyWorn=0 clipStarts=1 stationaryOpens=0\n",
         guest?"Ellie-to-Joel":"Joel-to-Ellie",swap.opens);
     b::ReleaseAuthority();b::presented={};b::stockEnter=enter;pub::stock=nullptr;

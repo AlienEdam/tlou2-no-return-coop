@@ -14,7 +14,7 @@ inline std::uint64_t __fastcall Stock(void* a,void* b,void* src,unsigned segment
 }
 inline bool Check(std::uintptr_t base,bool installed){
     constexpr std::array<std::uint8_t,5> original{0xe8,0xd8,0xeb,0xff,0xff},empty{0xe8,0x43,0xee,0xff,0xff};
-    constexpr std::array<std::uint8_t,5> entry{0x55,0x53,0x56,0x57,0x41};
+    constexpr std::array<std::uint8_t,5> entry{0x40,0x55,0x53,0x56,0x57};
     const auto* call=reinterpret_cast<const std::uint8_t*>(base+0x169aff3);
     if(std::memcmp(reinterpret_cast<const void*>(base+0x169ad88),empty.data(),empty.size())||
        std::memcmp(reinterpret_cast<const void*>(base+0x1699bd0),entry.data(),entry.size()))return false;

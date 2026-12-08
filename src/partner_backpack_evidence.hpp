@@ -15,7 +15,7 @@ struct ResourceRow {
     const char* check{};
     std::array<char,128> package{};
     int lastState{},firstPendingState{};
-    unsigned nativeLoaded{},nativeTotal{};
+    unsigned nativeLoaded{},nativeTotal{},firstPendingLoaded{},firstPendingTotal{};
 };
 class ResourceHistory {
     std::mutex lock_;
@@ -38,7 +38,10 @@ public:
         ++row->observations;row->lastState=state;row->lastMs=now;
         row->nativeLoaded=loaded;row->nativeTotal=total;
         if(pending){
-            if(!row->pending){row->firstPendingState=state;row->firstPendingMs=now;}
+            if(!row->pending){
+                row->firstPendingState=state;row->firstPendingMs=now;
+                row->firstPendingLoaded=loaded;row->firstPendingTotal=total;
+            }
             ++row->pending;
         }
     }
@@ -53,6 +56,7 @@ public:
                <<"\",\"n\":"<<r.observations<<",\"pending\":"<<r.pending<<",\"firstPendingState\":";
             if(r.pending)out<<r.firstPendingState;else out<<"null";
             out<<",\"firstPendingMs\":"<<r.firstPendingMs<<",\"lastState\":"<<r.lastState<<",\"lastMs\":"<<r.lastMs
+               <<",\"firstPendingLoaded\":"<<r.firstPendingLoaded<<",\"firstPendingTotal\":"<<r.firstPendingTotal
                <<",\"nativeLoaded\":"<<r.nativeLoaded<<",\"nativeTotal\":"<<r.nativeTotal<<'}';
         }
         out<<"]}";

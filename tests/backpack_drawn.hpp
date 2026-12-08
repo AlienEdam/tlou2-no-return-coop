@@ -189,6 +189,11 @@ inline void Replay(bool guest){
             if(!guest){CheckFloor(0,origin[1]-.02f,7101);CheckFloor(1,origin[1]-.02f,7102);}
             // Leave both world roots bit-identical and move only the skin drawn by stock.
             auto floating=capture(1,k,expected,true);
+            std::ostringstream pair;
+            pair<<"{\"signedOwner\":";bp::measure::SampleJson(pair,expected);
+            pair<<",\"observer\":";bp::measure::SampleJson(pair,observed);
+            pair<<",\"floatedObserver\":";bp::measure::SampleJson(pair,floating);pair<<'}';
+            std::printf("Backpack holding samples %s %s\n",guest?"guest":"host",pair.str().c_str());
             Check(bp::measure::Distance(floating.relative,expected.relative)>1.09f,"matching publication with a floating skin must fail");
             std::printf("Backpack float control %s matchedRoots=1 measuredError=%.5f m\n",guest?"guest-owner":"host-owner",bp::measure::Distance(floating.relative,expected.relative));
             d::watched[1]=0;std::uint64_t result{};

@@ -239,7 +239,7 @@ static void Observe(unsigned seat,const std::uint32_t* words,int length,std::uin
 static void ObserveMissingCraft(const std::uint32_t* words,int length){
     namespace e=partner_backpack::evidence;
     const auto until=e::ownerListUntil.load(std::memory_order_acquire);
-    if(!until)return;
+    if(!until||!words||length<4)return;
     const auto now=GetTickCount64();
     if(now>=until||!Current())return;
     const auto request=e::ownerRequest.load();

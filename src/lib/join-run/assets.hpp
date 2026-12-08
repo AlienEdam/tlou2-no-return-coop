@@ -66,8 +66,15 @@ public:
             if(InBasePlan(plan,name))continue;
             bool held=false;for(unsigned h=0;h<count_;++h)if(std::strcmp(held_[h].data(),name)==0){held=true;break;}
             if(held)continue;
-            if(count_==held_.size()){detail.check="supplemental_asset_budget_reached";return -1;}
-            if(additions==4){ready=false;continue;}
+            if(count_==held_.size()){
+                detail.check="supplemental_asset_budget_reached";
+                if(bagArt)standalone::partner_backpack::evidence::resources.Observe(bagArt,detail.check,name,-1,true,now);
+                return -1;
+            }
+            if(additions==4){
+                if(bagArt)standalone::partner_backpack::evidence::resources.Observe(bagArt,"wantDeferredByPollBudget",name,state,true,now);
+                ready=false;continue;
+            }
             CopyName(held_[count_],name);
             if(backend_.WantName(held_[count_].data())!=1){detail.check="native_dependency_request_refused";CopyName(detail.missing,name);return -1;}
             ++count_;++additions;CopyName(detail.lastRequested,name);
