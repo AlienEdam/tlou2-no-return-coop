@@ -3,6 +3,18 @@
 #include <array>
 #include <cstdint>
 namespace standalone::retail {
+namespace motion_writer {
+inline constexpr std::uintptr_t MatrixCommit=0x1354f50, RootLocalPoseReturn=0x1d5a89f,
+    JobMatrixReturn=0x17b9a68;
+inline constexpr pin_match::Pin Pins[]{
+    {"frame group copies all four submitted rows to the destination",MatrixCommit,0xcf,0xa40ae0e8a7940172ULL},
+    {"UpdateRootLocator saves the returned navigation pose at actor+0x1d60",0x1d59820,30,0xc1abb5cf284aa66fULL},
+    {"UpdateRootLocator submits its computed local pose",RootLocalPoseReturn-16,16,0x1a52c073ceef7a39ULL},
+    {"animation job 0x40 passes the resolved actor body to the frame group",JobMatrixReturn-33,33,0x6385b698890a325aULL},
+    {"frame group selects the instance world matrix",0x15746eb,11,0xa0c296970cc6fc36ULL},
+    {"frame group tail-calls the measured matrix commit",0x15747bc,5,0xb9d88aa03e202c31ULL},
+};
+}
 namespace stability {
 inline constexpr std::uintptr_t Scheduler = 0x4249f80, GroupManager = 0x8e04d40;
 inline constexpr std::uintptr_t Push = 0x15ba850, Disable = 0x15ba930, Pop = 0x15be730;

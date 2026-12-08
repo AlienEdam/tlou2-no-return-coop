@@ -1,0 +1,69 @@
+"""Join locally measured body setters and matrix stores to consecutive guest draws."""
+from bisect import bisect_left, bisect_right
+from collections import defaultdict
+from itertools import accumulate
+from math import dist
+
+
+def same(a, b):
+    return a is not None and b is not None and dist(a, b) <= .001
+
+
+class WriterIntervals:
+    def __init__(self, calls, recorded_sources):
+        self.recorded_sources = recorded_sources
+        self.groups = {}
+        groups = defaultdict(list)
+        for call in calls:
+            groups[call["segment"], call["generation"]].append(call)
+        for key, entries in groups.items():
+            entries.sort(key=lambda c: c["beginUs"])
+            self.groups[key] = ([c["beginUs"] for c in entries],
+                                list(accumulate((c["endUs"] for c in entries),max)),entries)
+
+    def between(self, previous, current):
+        out = {"result": "writer capture unavailable", "calls": []}
+        if current.segment[:-1] not in self.recorded_sources:
+            return out
+        out["result"] = "no matching matrix store"
+        if not all(current.binding[1:3]) or previous.binding[1:3] != current.binding[1:3]:
+            out["result"] = "draw binding changed"
+            return out
+        starts, latest_end, entries = self.groups.get((current.segment, current.gen), ([], [], []))
+        calls = out["calls"] = [c for c in entries[bisect_left(latest_end,previous.us):bisect_right(starts,current.us)]
+            if c["endUs"] >= previous.us and c["binding"][1:3] == current.binding[1:3]]
+        if any(c["beginUs"] <= previous.us or c["endUs"] >= current.us or
+               not previous.frame <= c["firstFrame"] <= c["lastFrame"] <= current.frame for c in calls):
+            out["result"] = "call crosses a draw boundary"
+            return out
+        matrices = [c for c in calls if c["matrix"]]
+        if len(matrices) > 1:
+            out["result"] = "multiple matrix stores"
+            return out
+        if not matrices:
+            return out
+        matrix = matrices[0]
+        if not (same(matrix["before"], previous.rig) and same(matrix["after"], current.rig)
+                and same(matrix["submitted"], current.rig)):
+            return out
+        out.update(result="matrix store matches drawn step", matrixSite=matrix["site"],
+                   matrixCallerRva=matrix["callerRva"])
+        bodies = [c for c in calls if not c["matrix"] and c["beginUs"] <= matrix["endUs"]]
+        if len(bodies) == 1:
+            body = bodies[0]
+            if (body["endUs"] < matrix["beginUs"] and body["binding"] == matrix["binding"]
+                    and same(body["before"], previous.rig) and same(body["otherAtEntry"], previous.rig)
+                    and same(body["after"], matrix["otherAtEntry"]) and same(body["after"], current.rig)):
+                out.update(result="body setter and matrix store match drawn step", bodySite=body["site"],
+                           bodyCallerRva=body["callerRva"])
+        return out
+
+
+def peer_step(previous, current, prior_match, match):
+    if not prior_match or not match or prior_match[1:] != match[1:]:
+        return {"direction": "host draw unavailable"}
+    before, after = dist(previous.rig, prior_match[0]), dist(current.rig, match[0])
+    delta = after-before
+    return dict(direction="farther" if delta > .30 else "closer" if delta < -.30 else "within 0.30 m change",
+                hostGeneration=match[1], hostBefore=prior_match[0], hostAfter=match[0],
+                gapBeforeM=before, gapAfterM=after)

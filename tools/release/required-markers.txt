@@ -427,3 +427,4 @@ PASS r323 a signed death has one four-second window across controller changes on
 PASS r323 signed lethal blood and injury precede the measured zero HP on either receiver
 PASS r323 verified actor relocation preserves a pending death and rejects reused identities and duplicate blows
 PASS r323 host death page delivery remains observable before a guest actor exists
+PASS r324 witnessed body and matrix writes reproduce the 21.586 m guest departure against LAN and reject a recycled handle

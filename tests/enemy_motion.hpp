@@ -32,12 +32,7 @@ inline Point ReadEvaluated(Point recorded){
     Check(anim::TraceSkeletonWith(0x1000,result,read),"evaluate the captured instance matrix");
     return result.position;
 }
-inline void Run(){
-    const motion::Room room{17,29,1,2};
-    motion::Actor who{room,5454861603677196160ull,14514635994184636453ull,14514635994184636453ull,0,57,2,false};
-    const auto wrong=ReadEvaluated(After),owner=ReadEvaluated(Host);
-    Check(motion::Distance(wrong,owner)>13&&motion::Distance(ReadEvaluated(Before),owner)<.25f,
-          "other-seat rig distinguishes guest jump with matching body locators");
+inline std::filesystem::path FixtureFolder(){
     constexpr auto variable=L"NR_ENEMY_MOTION_FIXTURE";
     const auto length=GetEnvironmentVariableW(variable,nullptr,0);
     std::wstring fixture(length,L'\0');
@@ -46,6 +41,15 @@ inline void Run(){
         Check(copied&&copied+1==length,"read paired fixture output path");
         fixture.resize(copied);
     }
+    return fixture;
+}
+inline void Run(){
+    const motion::Room room{17,29,1,2};
+    motion::Actor who{room,5454861603677196160ull,14514635994184636453ull,14514635994184636453ull,0,57,2,false};
+    const auto wrong=ReadEvaluated(After),owner=ReadEvaluated(Host);
+    Check(motion::Distance(wrong,owner)>13&&motion::Distance(ReadEvaluated(Before),owner)<.25f,
+          "other-seat rig distinguishes guest jump with matching body locators");
+    const auto fixture=FixtureFolder();
     for(bool host:{true,false}){
         motion::Journal journal;
         journal.SetRoom(room);

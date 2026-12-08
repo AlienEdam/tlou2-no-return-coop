@@ -64,6 +64,16 @@ struct Relocation {
     Point before{},after{},target{};
     Id navFrame{};
 };
+// A call's source and destination are sampled separately. The second read is
+// the body at matrix entry, or the displayed rig at body-setter entry.
+struct WriterCall {
+    Actor actor{};
+    Id beginUs{},endUs{},firstFrame{},lastFrame{},callerRva{};
+    const char* site{};
+    bool matrix{};
+    Point before{},after{};
+    std::optional<Point> submitted,otherAtEntry,navigationResult;
+};
 inline Id Micros(double ms){
     return std::isfinite(ms)&&ms>0&&ms<1.e14?static_cast<Id>(ms*1000.+.5):0;
 }
@@ -86,8 +96,9 @@ struct Batch {
     std::vector<Draw> draws;
     std::vector<Clock> clocks;
     std::vector<Relocation> relocations;
-    bool Empty()const{return draws.empty()&&clocks.empty()&&relocations.empty()&&boundaries.empty();}
-    void Clear(){draws.clear();clocks.clear();relocations.clear();boundaries.clear();}
+    std::vector<WriterCall> writers;
+    bool Empty()const{return draws.empty()&&clocks.empty()&&relocations.empty()&&boundaries.empty()&&writers.empty();}
+    void Clear(){draws.clear();clocks.clear();relocations.clear();boundaries.clear();writers.clear();}
     std::string Encode(Id seq)const{
         std::ostringstream out;
         out.imbue(std::locale::classic());out.precision(std::numeric_limits<float>::max_digits10);
@@ -124,6 +135,15 @@ struct Batch {
             out<<'['<<actorId(e.actor)<<','<<e.frame<<','<<e.us<<','<<label(e.cause)<<','<<label(e.nav)<<',';
             WritePoint(out,e.before);out<<',';WritePoint(out,e.after);out<<',';WritePoint(out,e.target);out<<','<<e.navFrame<<']';
         }
+        out<<"],\"writes\":[";comma=false;
+        for(const auto& w:writers){
+            if(comma)out<<',';comma=true;
+            out<<'['<<actorId(w.actor)<<','<<w.beginUs<<','<<w.endUs<<','<<w.firstFrame<<','<<w.lastFrame
+               <<','<<w.matrix<<','<<label(w.site)<<','<<w.callerRva<<',';
+            WritePoint(out,w.before);out<<',';WritePoint(out,w.after);
+            for(const auto* p:{&w.submitted,&w.otherAtEntry,&w.navigationResult}){out<<',';if(*p)WritePoint(out,**p);else out<<"null";}
+            out<<']';
+        }
         out<<"],\"actors\":[";comma=false;
         for(const auto& a:actors){
             if(comma)out<<',';comma=true;
@@ -156,11 +176,63 @@ class Journal {
     std::atomic<Id> observed_{},dropped_{},saved_{},errors_{},batches_{},relocations_{};
     // Backpressure only. Successfully drained batches have no encounter-length limit.
     static constexpr size_t QueueLimit=131072,DetailLimit=4096;
+    // Keep the last living identity by rig: the body and model can both move
+    // without changing this instance or its handle. The bitset only rejects
+    // unrelated engine calls. Every match must pass the exact lookup as well.
+    std::map<Id,Actor> watched_;
+    std::array<std::atomic<Id>,4> rigBits_{};
+    static auto RigBit(Id rig){return ((rig>>4)^(rig>>12)^(rig>>20))&255;}
+    void Watch(const Draw& d){
+        const auto& a=d.actor;
+        if(a.host||!a.rigAddress||!a.handle||!a.guestId||!a.hostId)return;
+        auto it=watched_.find(a.rigAddress);
+        if(!d.alive){
+            if(it!=watched_.end()&&it->second.handle==a.handle&&it->second.generation==a.generation)watched_.erase(it);
+            return;
+        }
+        if(it==watched_.end()&&watched_.size()>=DetailLimit){++writerDrops;return;}
+        auto& watch=it==watched_.end()?watched_[a.rigAddress]:it->second;
+        watch=a;watch.segment=segment_;
+        const auto bit=RigBit(a.rigAddress);
+        if(!(rigBits_[bit/64].load(std::memory_order_relaxed)&(Id{1}<<(bit%64))))
+            rigBits_[bit/64].fetch_or(Id{1}<<(bit%64),std::memory_order_relaxed);
+    }
 public:
     std::atomic<Id> rosterBusy{},unstableReads{};
+    std::array<std::atomic<Id>,2> writerCalls{},writerChanges{};
+    std::atomic<Id> writerBusy{},writerInvalid{},writerDrops{};
+    bool MayWatch(Id rig)const{
+        const auto bit=RigBit(rig);
+        return rig&&(rigBits_[bit/64].load(std::memory_order_relaxed)&(Id{1}<<(bit%64)));
+    }
+    Actor WatchedRig(Id rig){
+        if(!MayWatch(rig))return {};
+        std::unique_lock g(lock_,std::try_to_lock);
+        if(!g){++writerBusy;return {};}
+        const auto it=watched_.find(rig);
+        return it==watched_.end()?Actor{}:it->second;
+    }
+    void Writer(const WriterCall& w){
+        const auto channel=static_cast<unsigned>(w.matrix);
+        ++writerCalls[channel];
+        if(Distance(w.before,w.after)<=.25f)return;
+        ++writerChanges[channel];
+        std::unique_lock g(lock_,std::try_to_lock);
+        if(!g){++writerDrops;return;}
+        const auto& a=w.actor;
+        const auto it=watched_.find(a.rigAddress);
+        if(a.room!=room_||a.segment!=segment_||it==watched_.end()){++writerInvalid;return;}
+        const auto& live=it->second;
+        if(live.handle!=a.handle||live.generation!=a.generation||live.spawner!=a.spawner||
+           live.occurrence!=a.occurrence||live.guestId!=a.guestId||live.hostId!=a.hostId){++writerInvalid;return;}
+        if(active_.writers.size()>=QueueLimit){++writerDrops;return;}
+        active_.writers.push_back(w);
+    }
     void SetRoom(Room r){
         std::lock_guard g(lock_);
         if(room_==r)return;
+        watched_.clear();
+        for(auto& bits:rigBits_)bits.store(0,std::memory_order_relaxed);
         if(room_)active_.boundaries.push_back({room_,false,roomDraws_,roomDrops_,segment_});
         room_=r;roomDraws_=roomDrops_=0;
         if(room_)active_.boundaries.push_back({room_,true,0,0,++segment_});
@@ -178,6 +250,7 @@ public:
         if(!d.actor.room||!d.frame||!d.us||!d.actor.generation||!d.actor.spawner)return;
         std::lock_guard g(lock_);
         if(d.actor.room!=room_)return;
+        Watch(d);
         ++observed_;++roomDraws_;
         if(active_.draws.size()>=QueueLimit){++dropped_;++roomDrops_;return;}
         active_.draws.emplace_back(d).actor.segment=segment_;
@@ -208,6 +281,9 @@ public:
         out<<"{\"sampleEveryFrames\":1,\"observations\":"<<observed_<<",\"savedDraws\":"<<saved_
            <<",\"batches\":"<<batches_<<",\"queueDrops\":"<<dropped_<<",\"writeFailures\":"<<errors_
            <<",\"busyRosterReads\":"<<rosterBusy<<",\"unstableDrawReads\":"<<unstableReads
+           <<",\"writerCalls\":{\"body\":"<<writerCalls[0]<<",\"matrix\":"<<writerCalls[1]
+           <<",\"bodyChangesOver25cm\":"<<writerChanges[0]<<",\"matrixChangesOver25cm\":"<<writerChanges[1]
+           <<",\"lookupBusy\":"<<writerBusy<<",\"invalidated\":"<<writerInvalid<<",\"dropped\":"<<writerDrops<<'}'
            <<",\"relocationCount\":"<<count<<",\"additionalRelocationsInMotionFile\":"<<count-detail.size()
            <<",\"relocations\":[";
         bool comma=false;

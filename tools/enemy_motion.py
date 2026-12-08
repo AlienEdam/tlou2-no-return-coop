@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import re
+from enemy_motion_writers import WriterIntervals, peer_step
 
 FILE = re.compile(r"NoReturnStandalone\.enemy-motion\.(\d+)\.(\d+)\.jsonl", re.I)
 MAX_DRAW_US = 125_000
@@ -59,6 +60,9 @@ class Capture:
         self.issues = []
         self.boundaries = defaultdict(list)
         self.draw_counts = Counter()
+        self.writers = defaultdict(list)
+        self.writer_sources = set()
+        self.writer_counters = {}
 
     def batch(self, b, source, host):
         labels = b["labels"]
@@ -89,6 +93,18 @@ class Capture:
             self.relocations[key].append(dict(frame=frame, us=us, generation=gen, cause=labels[cause],
                 navigation=labels[nav], navigationFrame=nav_frame, bodyBefore=point(before), bodyAfter=point(after),
                 target=point(target),segment=segment))
+        if "writes" in b and not host:
+            self.writer_sources.add(source)
+        for i, begin, end, first, last, matrix, site, caller, before, after, submitted, other, nav_result in b.get("writes", []):
+            key, gen, binding, segment = actor(i)
+            if host or not (0 < begin <= end and 0 < first <= last and all(binding)) or matrix not in (0, 1):
+                raise ValueError("invalid guest motion writer identity or interval")
+            if before is None or after is None:
+                raise ValueError("missing guest motion writer readback")
+            self.writers[key].append(dict(segment=segment,generation=gen,binding=binding,beginUs=begin,endUs=end,
+                firstFrame=first,lastFrame=last,matrix=bool(matrix),site=labels[site],callerRva=caller,
+                before=point(before),after=point(after),submitted=point(submitted),otherAtEntry=point(other),
+                navigationResult=point(nav_result)))
         for hb, gb, run, enc, sent, at, host_receive, segment in b["clocks"]:
             room = (hb, gb, run, enc)
             if host != bool(host_receive) or not all(room) or min(sent, at) <= 0:
@@ -233,7 +249,7 @@ def totals():
                 outOfPlaceDrawConditions=Counter())
 
 
-def measure(key, host, guest, clock, events, row, episodes, jumps):
+def measure(key, host, guest, clock, events, row, episodes, jumps, writers):
     reference = HostDraws(host)
     row["hostDraws"] += len(host)
     row["guestDraws"] += len(guest)
@@ -282,7 +298,8 @@ def measure(key, host, guest, clock, events, row, episodes, jumps):
                                for frame in (prev.frame,d.frame) for e in signed[d.segment,d.gen,frame])
                 row["signedStepsOver1m" if verified else "unsignedStepsOver1m"] += 1
                 jumps.append(dict(target=key, generation=d.gen, frames=[prev.frame,d.frame], metres=step,
-                    signedRelocation=verified, previousRig=prev.rig, previousBinding=prev.binding, **witness(d)))
+                    signedRelocation=verified, previousRig=prev.rig, previousBinding=prev.binding,
+                    peerDraw=peer_step(prev,d,previous_match,matched), writerPath=writers.between(prev,d), **witness(d)))
         if not (step_ok and matched and previous_match and matched[1:] == previous_match[1:]):
             if prev and prev.alive and d.us >= prev.us:
                 row["unmeasuredMs"] += (d.us-prev.us)/1000
@@ -302,6 +319,9 @@ def measure(key, host, guest, clock, events, row, episodes, jumps):
                     if episode is None or episode["endGuestUs"] != start:
                         episode = dict(target=key, hostGeneration=matched[1], guestGeneration=d.gen,
                                        startGuestUs=start, startHostUs=clock.host_time(start,d.segment)[0], maxGapM=0.)
+                        crossed = math.dist(prev.rig,previous_match[0]) <= 2
+                        episode["entry"] = dict(crossedFromWithin2m=crossed,frames=[prev.frame,d.frame],
+                            peerDraw=peer_step(prev,d,previous_match,matched),writerPath=writers.between(prev,d))
                         episodes.append(episode)
                     episode["endGuestUs"] = end
                     episode["endHostUs"] = clock.host_time(end,d.segment)[0]
@@ -335,8 +355,9 @@ def score_capture(capture, births=()):
         if not host or not guest:
             missing.append(dict(target=key, archetype=kind, hostDraws=len(host),guestDraws=len(guest)))
         events = capture.relocations[key]
+        writers = WriterIntervals(capture.writers[key], capture.writer_sources)
         measure(key, host, guest, clocks.get(key[:4]) if all(key[6:]) else None,
-                events,row,episodes,jumps)
+                events,row,episodes,jumps,writers)
         relocations.extend(dict(occurrenceKey=key, archetype=kind, **e) for e in events)
     coverage=[]
     for source,room in sorted(set(capture.draw_counts)|set(capture.boundaries)):
@@ -350,7 +371,20 @@ def score_capture(capture, births=()):
     for row in rows.values():
         if not row["pairedMs"]:
             row["over2Ms"]=row["over5Ms"]=None
+    for jump in jumps:
+        kind = capture.kinds[jump["target"]] - {"untyped"}
+        row = rows[next(iter(kind)) if len(kind)==1 else "untyped"]
+        if not jump["signedRelocation"]:
+            row.setdefault("unsignedStepDirections",Counter())[jump["peerDraw"]["direction"]] += 1
+            row.setdefault("unsignedStepWriterPaths",Counter())[jump["writerPath"]["result"]] += 1
+    for episode in episodes:
+        entry = episode["entry"]
+        path = entry["writerPath"]
+        if (entry["crossedFromWithin2m"] and entry["peerDraw"]["direction"]=="farther"
+                and path["result"]=="body setter and matrix store match drawn step"):
+            episode["cause"] = path["bodySite"]+" followed by "+path["matrixSite"]+" at departure"
     return dict(files=capture.files, issues=capture.issues, captureCoverage=coverage, byArchetype=rows,
+                writerCoverage=list(capture.writer_counters.values()),
                 clocks=[dict(room=room,anchors=len(c.anchors),rejected=c.rejected) for room,c in clocks.items()],
                 missingOccurrences=missing, episodes=episodes, guestStepsOver1m=jumps, relocations=relocations)
 
@@ -385,6 +419,8 @@ def score_session(folder, seats, statuses, classify):
                 if all(k[:5]) and all(k[6:]):
                     births.add((k,classify(b.get("archetype"))))
             stats = snapshot.get("enemyMotion",{})
+            if "writerCalls" in stats and role=="guest":
+                cap.writer_counters[name,proc]=dict(seat=name,process=proc,**stats["writerCalls"])
             if stats.get("queueDrops"):
                 cap.issues.append(f"{name} PID {proc[0]} reports {stats['queueDrops']} motion queue drops")
         receipts = {v["path"]:v["sha256"] for v in machines.get(name,{}).get("files",[])
@@ -421,4 +457,9 @@ def markdown(result):
     complete=sum(r["closedAndDrained"] for r in result["captureCoverage"])
     out += ["", f"{len(result['episodes'])} out-of-place episodes. {len(result['missingOccurrences'])} occurrences lack a draw stream on at least one seat. {complete}/{len(result['captureCoverage'])} seat/encounter journals have a recorded end and every observed draw. The JSON includes each episode’s endpoints, maximum gap and guest writer observations."]
     out.extend("- "+issue for issue in result["issues"])
+    for kind,row in result["byArchetype"].items():
+        if row.get("unsignedStepDirections"):
+            directions=", ".join(f"{n} {label}" for label,n in sorted(row["unsignedStepDirections"].items()))
+            paths=", ".join(f"{n} {label}" for label,n in sorted(row["unsignedStepWriterPaths"].items()))
+            out.append(f"- {kind.capitalize()} unsigned steps on paired draws or with missing host coverage: {directions}. Writer evidence: {paths}.")
     return out

@@ -5,6 +5,7 @@ import math
 import os
 from pathlib import Path
 import tempfile
+import struct
 import unittest
 
 import enemy_motion as motion
@@ -143,6 +144,91 @@ class EnemyMotionTests(unittest.TestCase):
             (folder/"manifest.json").write_text(json.dumps(manifest))
             with self.assertRaisesRegex(ValueError,"SHA-256"):
                 motion.score_session(folder,{"LAN":"LAN","PC1":"PC1"},statuses,lambda _:None)
+
+    def test_retail_body_and_matrix_writer_routes(self):
+        name=os.environ.get("NR_R225_RETAIL")
+        if not name:
+            self.skipTest("verified offline retail file supplied by the feature guard")
+        import retail
+        functions={}
+        read=retail.image(Path(name),functions)
+        def branch(address, opcode=0xe8):
+            data=read(address,5)
+            self.assertEqual(data[0],opcode)
+            return address+5+struct.unpack_from("<i",data,1)[0]
+        # The original solver result and the later submitted local pose are separate inputs.
+        self.assertEqual(branch(0x1d59828),0x1d4ed90)
+        self.assertEqual(read(0x1d5982d,17),bytes.fromhex("48 8d bb 60 1d 00 00 c5 fc 10 44 24 70 c5 fc 11 07"))
+        self.assertEqual(branch(0x1d5a89a),0x1dc93f0)
+        self.assertEqual(branch(0x1d5a95d),0x1dc9450)
+        # The tail jump passes instance+0x40 and preserves the animation job's return address.
+        self.assertEqual(branch(0x17b9a53),0x133db30)
+        self.assertEqual(branch(0x17b9a63),0x15745d0)
+        self.assertEqual(read(0x15746f2,4),bytes.fromhex("48 83 c1 40"))
+        self.assertEqual(branch(0x15747bc,0xe9),0x1354f50)
+        self.assertEqual([functions[rva] for rva in (0x1354f50,0x1354f86,0x1354fee)],
+                         [0x1354f86,0x1354fee,0x135501f])
+        self.assertEqual(read(0x135500a,10),bytes.fromhex("c5 f8 10 4f 30 c5 f8 11 4b 30"))
+
+    def test_writer_path_needs_the_body_and_submitted_matrix_through_the_draw(self):
+        def example():
+            g=batch(False)
+            ibody=len(g["labels"])
+            g["labels"].extend(["UpdateRootLocator local pose","animation job 0x40 matrix commit"])
+            t=START+STEP
+            before,after=[3,1,2],[9,1,2]
+            g["writes"]=[
+                [0,t+500,t+600,102,102,0,ibody,0x1d5a89f,before,after,after,before,before],
+                [0,t+800,t+900,102,102,1,ibody+1,0x17b9a68,before,after,after,after,None]]
+            return g
+        def jump(g, h=None):
+            return results(batch(True) if h is None else h,g)["guestStepsOver1m"][0]
+        good=jump(example())
+        self.assertEqual(good["writerPath"]["bodyCallerRva"],0x1d5a89f)
+        self.assertEqual(good["peerDraw"]["gapAfterM"],6)
+        self.assertEqual(good["peerDraw"]["direction"],"farther")
+        self.assertEqual(results(batch(True),example())["episodes"][0]["cause"],
+                         "UpdateRootLocator local pose followed by animation job 0x40 matrix commit at departure")
+        for field,value in ((10,[7,1,2]),(8,[7,1,2]),(9,[7,1,2]),(1,START),(4,105)):
+            g=example()
+            g["writes"][1][field]=value
+            self.assertNotIn("matrixSite",jump(g)["writerPath"])
+        for field,value in ((2,START+STEP+850),(9,[7,1,2]),(11,[7,1,2])):
+            g=example()
+            g["writes"][0][field]=value
+            self.assertNotIn("bodySite",jump(g)["writerPath"])
+        g=example()
+        g["writes"].append(list(g["writes"][1]))
+        self.assertEqual(jump(g)["writerPath"]["result"],"multiple matrix stores")
+        for index in (8,12,13,15):  # generation, handle, rig, pairing interval
+            g=example()
+            g["actors"].append(list(g["actors"][0]))
+            g["actors"][1][index]+=1
+            g["writes"][0][0]=g["writes"][1][0]=1
+            self.assertFalse(jump(g)["writerPath"]["calls"])
+        h=batch(True)
+        h["draws"]=[d for d in h["draws"] if d[1]!=102]
+        self.assertEqual(jump(example(),h)["peerDraw"]["direction"],"host draw unavailable")
+        self.assertEqual(jump(batch(False))["writerPath"]["result"],"writer capture unavailable")
+
+    def test_compiled_body_then_matrix_against_independent_lan_draws(self):
+        name=os.environ.get("NR_ENEMY_MOTION_FIXTURE")
+        if not name:
+            self.skipTest("compiled writer fixture supplied by the feature guard")
+        c=motion.Capture()
+        for seat,host in (("LAN",True),("PC1",False)):
+            path,=(Path(name)/"writers"/seat).glob("*.jsonl")
+            c.read(path,(seat,1,100),host,None)
+        r=motion.score_capture(c)
+        jump,=r["guestStepsOver1m"]
+        expected=math.dist((-89.4583206,3.73300624,187.001465),(-83.881897,3.73299694,207.854294))
+        self.assertAlmostEqual(jump["peerDraw"]["gapAfterM"],expected,places=4)
+        self.assertAlmostEqual(jump["peerDraw"]["gapBeforeM"],0,places=4)
+        self.assertEqual(jump["writerPath"]["bodyCallerRva"],0x1d5a89f)
+        self.assertEqual(jump["writerPath"]["matrixCallerRva"],0x17b9a68)
+        self.assertEqual(jump["writerPath"]["calls"][0]["navigationResult"],jump["previousRig"])
+        self.assertFalse(jump["signedRelocation"])
+        (Path(name)/"writers"/"paired-measurement.json").write_text(json.dumps(r,indent=2)+"\n")
 
     def test_compiled_archived_rig_readback(self):
         name=os.environ.get("NR_ENEMY_MOTION_FIXTURE")

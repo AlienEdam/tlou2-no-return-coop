@@ -4,6 +4,7 @@
 #include "animation_native.hpp"
 #include "enemy_animation.hpp"
 #include "paired_phase_evidence.hpp"
+#include "enemy_motion_writers.hpp"
 
 namespace standalone::rendered_native {
 namespace mem=native_join::native;
@@ -411,11 +412,19 @@ inline std::array<TransformWriter,std::size(tw_player_root_commit::Writers)> sto
 template<unsigned I> inline std::uintptr_t __fastcall Transform(std::uintptr_t actor,const void* value){
     const auto* label=I==0&&ordinary_transition::ordinaryFrameSetter?"ordinary frame object locator":tw_player_root_commit::Writers[I].name;
     ordinary_transition::WriterBracket bracket(actor,label,reinterpret_cast<std::uintptr_t>(_ReturnAddress()));
+    const auto error=GetLastError();
+    motion_writes::Probe probe;
+    // Pose and position setters take XYZ first. BoundFrame and rotation arguments do not.
+    probe.Begin(actor,false,label,reinterpret_cast<Id>(_ReturnAddress()),
+                (I==1||I==2||I==5||I==6)?reinterpret_cast<Id>(value):0);
+    SetLastError(error);
+    std::uintptr_t result;
     if constexpr(I==1){
         melee_trace::Call edge(melee_trace::World,actor,melee_trace::Word(value),0,0,_ReturnAddress());
-        return edge.Result(stockTransform[I](actor,value));
-    }
-    return stockTransform[I](actor,value);
+        result=edge.Result(stockTransform[I](actor,value));
+    }else result=stockTransform[I](actor,value);
+    const auto after=GetLastError();probe.End();SetLastError(after);
+    return result;
 }
 using TeleportFn=std::uint64_t*(__fastcall*)(std::uint64_t*,std::uint64_t,const std::uint64_t*,void*);
 inline TeleportFn stockTeleport{};
@@ -718,6 +727,8 @@ template<class Hook> bool Prepare(std::uintptr_t base,bool practice,Hook hook){
        !hook(0xdb7fa0,&animation::copy_evaluation::LocatorChanged,animation::copy_evaluation::stockChanged))return false;
     if(!practice){
         constexpr TransformWriter callbacks[]{Transform<0>,Transform<1>,Transform<2>,Transform<3>,Transform<4>,Transform<5>,Transform<6>};
+        for(const auto& pin:retail::motion_writer::Pins)if(!pin_match::Matches(base,pin))return false;
+        if(!hook(retail::motion_writer::MatrixCommit,&motion_writes::Publish,motion_writes::stockMatrix))return false;
         static_assert(std::size(callbacks)==std::size(tw_player_root_commit::Writers));
         for(unsigned i=0;i<std::size(callbacks);++i){
             const auto& pin=tw_player_root_commit::Writers[i];
