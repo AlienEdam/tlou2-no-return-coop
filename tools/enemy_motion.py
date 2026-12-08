@@ -1,7 +1,7 @@
 """Compare living post-pose infected draws using the two PCs' local motion journals."""
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import math
@@ -163,8 +163,15 @@ def consecutive(a, b):
 def latest(draws):
     # A final job may publish twice in one render. Keep its last readback.
     by_frame = {}
+    ambiguous = set()
     for d in sorted(draws, key=lambda d: d.us):
-        by_frame[d.segment,d.frame] = d
+        key = (d.segment,d.frame)
+        prior = by_frame.get(key)
+        if prior and prior.alive and d.alive and (prior.gen,prior.binding[1]) != (d.gen,d.binding[1]):
+            ambiguous.add(key)
+        by_frame[key] = d
+    for key in ambiguous:
+        by_frame[key] = replace(by_frame[key],rig=None,writer="multiple live bindings in one render")
     return sorted(by_frame.values(), key=lambda d: d.us)
 
 
@@ -294,9 +301,10 @@ def measure(key, host, guest, clock, events, row, episodes, jumps):
                     start, end = prev.us+lo*dt, prev.us+hi*dt
                     if episode is None or episode["endGuestUs"] != start:
                         episode = dict(target=key, hostGeneration=matched[1], guestGeneration=d.gen,
-                                       startGuestUs=start, maxGapM=0.)
+                                       startGuestUs=start, startHostUs=clock.host_time(start,d.segment)[0], maxGapM=0.)
                         episodes.append(episode)
                     episode["endGuestUs"] = end
+                    episode["endHostUs"] = clock.host_time(end,d.segment)[0]
                     for fraction, sample, host_root in ((lo,prev,previous_match[0]),(hi,d,matched[0])):
                         gap = math.sqrt(sum((x+fraction*(y-x))**2 for x,y in zip(a,b)))
                         if gap > episode["maxGapM"]:
@@ -352,6 +360,10 @@ def score_session(folder, seats, statuses, classify):
     births = set()
     manifest = folder/"manifest.json"
     machines = json.loads(manifest.read_bytes()).get("machines",{}) if manifest.exists() else {}
+    if not any("enemyMotion" in s for s in statuses.values()) and not any(
+            next((folder/name).glob("NoReturnStandalone.enemy-motion.*.*.jsonl"),None) for name in seats.values()
+    ) and not any(r.get("kind")=="enemyMotion" for m in machines.values() for r in m.get("files",[]) if isinstance(r,dict)):
+        return score_capture(cap)
     for seat, name in seats.items():
         directory = folder/name
         status = statuses.get(seat,{})
@@ -376,7 +388,9 @@ def score_session(folder, seats, statuses, classify):
             if stats.get("queueDrops"):
                 cap.issues.append(f"{name} PID {proc[0]} reports {stats['queueDrops']} motion queue drops")
         receipts = {v["path"]:v["sha256"] for v in machines.get(name,{}).get("files",[])
-                    if FILE.fullmatch(v.get("path",""))}
+                    if isinstance(v,dict) and FILE.fullmatch(v.get("path",""))}
+        if status.get("enemyMotion",{}).get("observations") and not any(directory.glob("NoReturnStandalone.enemy-motion.*.*.jsonl")):
+            cap.issues.append(f"{name} recorded enemy motion but its process journal is missing")
         for path in sorted(directory.glob("NoReturnStandalone.enemy-motion.*.*.jsonl")):
             match = FILE.fullmatch(path.name)
             if not match:

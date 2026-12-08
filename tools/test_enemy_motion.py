@@ -99,6 +99,18 @@ class EnemyMotionTests(unittest.TestCase):
         self.assertTrue(all(e["startGuestUs"]>=START+3*STEP or e["endGuestUs"]<=START+3*STEP
                             for e in v["episodes"]))
 
+    def test_two_live_handles_for_one_frame_are_unscored(self):
+        g=batch(False)
+        g["actors"].append(list(g["actors"][0]))
+        g["actors"][1][12]+=1
+        duplicate=list(g["draws"][3])
+        duplicate[0]=1
+        duplicate[2]+=2
+        g["draws"].append(duplicate)
+        row=results(batch(True),g)["byArchetype"]["stalker"]
+        self.assertEqual(row["matchedDraws"],6)
+        self.assertEqual(row["pairedMs"],80)
+
     def test_signed_exemption_needs_matching_frame_generation_and_host_draw(self):
         for label,gen,target,expected in ((4,71,3,1),(5,71,3,0),(4,72,3,0),(4,71,8,0)):
             g=batch(False)

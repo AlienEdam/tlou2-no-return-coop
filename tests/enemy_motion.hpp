@@ -1,6 +1,5 @@
 #pragma once
 #include "../src/enemy_motion_journal.hpp"
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 
@@ -39,7 +38,14 @@ inline void Run(){
     const auto wrong=ReadEvaluated(After),owner=ReadEvaluated(Host);
     Check(motion::Distance(wrong,owner)>13&&motion::Distance(ReadEvaluated(Before),owner)<.25f,
           "other-seat rig distinguishes guest jump with matching body locators");
-    const auto* fixture=std::getenv("NR_ENEMY_MOTION_FIXTURE");
+    constexpr auto variable=L"NR_ENEMY_MOTION_FIXTURE";
+    const auto length=GetEnvironmentVariableW(variable,nullptr,0);
+    std::wstring fixture(length,L'\0');
+    if(length){
+        const auto copied=GetEnvironmentVariableW(variable,fixture.data(),length);
+        Check(copied&&copied+1==length,"read paired fixture output path");
+        fixture.resize(copied);
+    }
     for(bool host:{true,false}){
         motion::Journal journal;
         journal.SetRoom(room);
@@ -60,7 +66,7 @@ inline void Run(){
         journal.Drain([&](const std::string& batch){failed=batch;return false;});
         journal.Drain([&](const std::string& batch){encoded=batch;return true;});
         Check(encoded==failed&&journal.Status().find("\"savedDraws\":6")!=std::string::npos,"retry preserves complete motion batch");
-        if(fixture){
+        if(!fixture.empty()){
             const auto dir=std::filesystem::path(fixture)/(host?"LAN":"PC1");
             std::filesystem::create_directories(dir);
             std::ofstream out(dir/(host?"NoReturnStandalone.enemy-motion.11.22.jsonl":"NoReturnStandalone.enemy-motion.33.44.jsonl"),std::ios::binary);
