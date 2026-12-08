@@ -426,6 +426,8 @@ class Messages {
     bool advertisedPlayerLayer_{},advertisedTerminalRoles_{},advertisedRescue_{},peerRescue_{};
     // Independent of the cumulative catalogue. Concurrent features may negotiate separately.
     static constexpr unsigned RescueCapability=0x73,RescueFamiliesCapability=0x74,RescueReadinessCapability=0x75,ChainPlacementCapability=0xa9;
+    static constexpr unsigned RescueCapability=0x73,RescueFamiliesCapability=0x74,ChainPlacementCapability=0xa9,LethalContactCapability=0xb6;
+    bool peerLethalContact_{};
     bool advertisedChainPlacement_{},peerChainPlacement_{};
     bool advertisedRescueFamilies_{},peerRescueFamilies_{};
     bool advertisedRescueReadiness_{},peerRescueReadiness_{};
@@ -463,6 +465,7 @@ class Messages {
             advertisedRescueFamilies_=peerRescueFamilies_=false;
             advertisedRescueReadiness_=peerRescueReadiness_=false;
             advertisedChainPlacement_=peerChainPlacement_=false;
+            advertisedChainPlacement_=peerChainPlacement_=peerLethalContact_=false;
             offeredSwingOrigin_=peerSwingOrigin_=false;
             peerCapability_=0;hostPlaysStalkerCombos_=peerTracksStalkerBranches_=peerRunnerOpeningFrames_=peerRunnerStrikeFrames_=peerGenericFrames_=false;defenseArrival_.store(false,std::memory_order_release);
         }
@@ -540,6 +543,9 @@ public:
     bool SupportsRunnerStagePlacement(Id scope){
         std::lock_guard guard(lock_);
         return victimRoots_&&scope&&scope==scope_&&offeredSwingOrigin_&&peerSwingOrigin_;
+    }
+    bool SupportsLethalContact(Id scope){
+        std::lock_guard guard(lock_);return scope&&scope==scope_&&advertisedChainPlacement_&&peerLethalContact_;
     }
     bool SupportsChainPlacement(Id scope){
         std::lock_guard guard(lock_);
@@ -890,6 +896,8 @@ public:
                 if constexpr(catalogue>=PlayerCatalogue::IncludeRescueFamilies)emit(RescueFamiliesCapability,capability);
                 if constexpr(catalogue>=PlayerCatalogue::IncludeRescueReadiness)emit(RescueReadinessCapability,capability);
                 emit(ChainPlacementCapability,capability);
+                emit(ChainPlacementCapability,capability);
+                emit(LethalContactCapability,capability);
             }
             if constexpr(catalogue>=PlayerCatalogue::IncludeBystanderTicket){
                 if(playerDodges_)emit(BystanderTicketCapability,capability);
@@ -989,6 +997,8 @@ public:
         const bool rescueReadiness=playerDodges_&&receipt==RescueReadinessCapability;
         const bool chainCapability=playerDodges_&&receipt==ChainPlacementCapability;
         if((receipt>lastSupported&&!rescueCapability&&!rescueFamilies&&!rescueReadiness&&!chainCapability)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
+        const bool lethalCapability=playerDodges_&&receipt==LethalContactCapability;
+        if((receipt>lastSupported&&!rescueCapability&&!rescueFamilies&&!chainCapability&&!lethalCapability)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
         Move m;m.serial=r.Get(8);if(!m.serial)return true;
         if(!receipt){m.spawner=r.Get(8);m.ordinal=static_cast<std::uint16_t>(r.Get(2));const auto npc=r.Get(1);
             const auto flags=r.Get(1);
@@ -1106,6 +1116,8 @@ public:
                 if(rescueFamilies){peerRescueFamilies_=true;return true;}
                 if(rescueReadiness){peerRescueReadiness_=true;return true;}
                 if(chainCapability){peerChainPlacement_=true;return true;}
+                if(chainCapability){peerChainPlacement_=true;return true;}
+                if(lethalCapability){peerLethalContact_=true;return true;}
                 if(victimRoots_&&receipt==SwingOriginCapability){peerSwingOrigin_=true;return true;}
                 if(victimRoots_&&receipt==SoloStrikeCapability){peerSolo_=true;return true;}
                 if(victimRoots_&&receipt==GenericInputFramesCapability){

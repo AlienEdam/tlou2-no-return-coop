@@ -410,3 +410,4 @@ PASS r315 bounded per-launch status and movement preserve PID reuse and archive 
 PASS r315 a new pairing can spawn partners on the previous pairing's completed start number
 PASS r316 paired death clip and resting rig scoring with independent body generations
 PASS r316 owner finisher continues through mirror death on both seats with a fixed handover deadline
+PASS r316 signed lethal blow carries the killing weapon joint point and ray with one bound stock entry

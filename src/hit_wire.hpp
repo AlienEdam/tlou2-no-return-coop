@@ -18,9 +18,10 @@ using WorldBulletDatagram=std::array<std::uint8_t,Payload+48+32>;
 using MeasuredImpactDatagram=std::array<std::uint8_t,Payload+56+32>;
 using HealthDatagram=std::array<std::uint8_t,Payload+8+32>;
 using HostWoundDatagram=std::array<std::uint8_t,Payload+20+32>;
-inline bool IsHostWound(Bytes w){return w.size()>=4&&w[0]=='N'&&w[1]=='H'&&w[2]=='H'&&w[3]=='9';}
+inline bool IsBlow(Bytes w){return w.size()>=4&&w[0]=='N'&&(w[1]=='H'||w[1]=='G')&&w[2]=='L'&&w[3]=='1';}
+inline bool IsHostWound(Bytes w){if(IsBlow(w))return w[1]=='H';return w.size()>=4&&w[0]=='N'&&w[1]=='H'&&w[2]=='H'&&w[3]=='9';}
 inline bool IsWire(Bytes w) {
-    return clicker_reaction::IsWire(w)||IsHostWound(w)||(w.size()>=4&&w[0]=='N'&&w[1]=='G'&&w[2]=='H'&&w[3]>='4'&&w[3]<='9');
+    return IsBlow(w)||clicker_reaction::IsWire(w)||IsHostWound(w)||(w.size()>=4&&w[0]=='N'&&w[1]=='G'&&w[2]=='H'&&w[3]>='4'&&w[3]<='9');
 }
 template<class Packet=Datagram> inline Packet Encode(const Digest& key,Kind kind,const Event& e,unsigned age) {
     constexpr bool shot=std::is_same_v<Packet,BulletDatagram>;
@@ -72,8 +73,8 @@ template<class Packet=Datagram> inline Packet Encode(const Digest& key,Kind kind
     const auto mac=encounter_join::Hmac(key,Bytes(w).first(body));
     std::copy(mac.begin(),mac.end(),w.begin()+body);return w;
 }
-inline bool Decode(const Digest& key,Bytes w,Kind& kind,Event& e,unsigned& age) {
-    if(!IsWire(w)||clicker_reaction::IsWire(w))return false;
+inline bool DecodeBase(const Digest& key,Bytes w,Kind& kind,Event& e,unsigned& age) {
+    if(!IsWire(w)||IsBlow(w)||clicker_reaction::IsWire(w))return false;
     const bool measuredImpact=w[1]=='G'&&w[3]=='9';
     const bool shot=w[3]=='5',melee=w[3]=='6',world=w[3]=='7'||measuredImpact;
     const bool wound=IsHostWound(w),health=wound||w[3]=='8';
@@ -121,6 +122,32 @@ inline bool Decode(const Digest& key,Bytes w,Kind& kind,Event& e,unsigned& age) 
     }
     return Valid(e)&&age<ReceiptLife(e);
 }
+// An r316 peer can attach the native contact to the measured terminal packet.
+inline constexpr unsigned BlowHeader=54;
+inline std::vector<std::uint8_t> EncodeBlow(const Digest& key,Bytes inner,const Blow& hit){
+    std::vector<std::uint8_t> w(BlowHeader+inner.size()+32);
+    w[0]='N';w[1]=inner[1];w[2]='L';w[3]='1';
+    w[4]=static_cast<std::uint8_t>(hit.cause);w[5]=static_cast<std::uint8_t>(hit.detail);
+    std::memcpy(&w[6],&hit.weapon,8);std::memcpy(&w[14],&hit.joint,8);
+    std::memcpy(&w[22],hit.point.data(),16);std::memcpy(&w[38],hit.ray.data(),16);
+    std::copy(inner.begin(),inner.end(),w.begin()+BlowHeader);
+    const auto digest=encounter_join::Hmac(key,Bytes(w).first(w.size()-32));
+    std::copy(digest.begin(),digest.end(),w.end()-32);return w;
+}
+inline bool Decode(const Digest& key,Bytes w,Kind& kind,Event& e,unsigned& age){
+    if(!IsBlow(w))return DecodeBase(key,w,kind,e,age);
+    if(w.size()<BlowHeader+HealthDatagram{}.size()+32||w.size()>BlowHeader+MeasuredImpactDatagram{}.size()+32)return false;
+    const auto inner=w.subspan(BlowHeader,w.size()-BlowHeader-32);
+    if(inner[1]!=w[1]||IsBlow(inner)||!DecodeBase(key,inner,kind,e,age)||!e.health.Valid()||e.health.after!=0)return false;
+    const auto mac=encounter_join::Hmac(key,w.first(w.size()-32));
+    unsigned diff{};for(unsigned i=0;i<32;++i)diff|=mac[i]^w[w.size()-32+i];
+    if(diff)return false;
+    Blow hit;hit.cause=static_cast<BlowCause>(w[4]);hit.detail=static_cast<BlowDetail>(w[5]);
+    std::memcpy(&hit.weapon,&w[6],8);std::memcpy(&hit.joint,&w[14],8);
+    std::memcpy(hit.point.data(),&w[22],16);std::memcpy(hit.ray.data(),&w[38],16);
+    if(!hit.Valid()||(e.hostContact&&e.hostContact.weapon!=hit.weapon)||(e.bullet.weapon&&e.bullet.weapon!=hit.weapon))return false;
+    e.blow=hit;return true;
+}
 enum class Origin {Guest,Host};
 class Channel {
     struct Slot {Event event{};Time at{},sent{},due{};Kind kind{Kind::Request};bool busy{};Progress progress{};unsigned originAge{};
@@ -141,7 +168,12 @@ class Channel {
     Scope scope_{};
     Time linkedAt_{},lastReady_{};
     const Origin origin_;
-    bool receiver_{},paired_{},ready_{},hostReactions_{};
+    bool receiver_{},paired_{},ready_{},hostReactions_{},lethalContacts_{};
+    void AttachBlow(Event& e)const{
+        if(!lethalContacts_||!captureBlow||!e.health.Valid()||e.health.after!=0)return;
+        auto hit=captureBlow(origin_==Origin::Host?e.target.hostId:e.target.guestId);
+        if(hit.Valid()&&(!e.hostContact||e.hostContact.weapon==hit.weapon)&&(!e.bullet.weapon||e.bullet.weapon==hit.weapon))e.blow=hit;
+    }
     bool LocalHost()const{return origin_==Origin::Host?!receiver_:receiver_;}
     static void TraceImpact(const Event& e,bool incoming){
         namespace mt=melee_trace;
@@ -184,7 +216,7 @@ class Channel {
         highest_=(std::max)(highest_,event.serial);
         if(highest_-event.serial<receipts_.size())receipts_[event.serial%receipts_.size()]={event,kind};
     }
-    std::uint64_t Enqueue(Scope scope,Target target,Cause cause,float amount,Time now,std::uint64_t move=0,Time observed=0,BulletImpact bullet={},MeleeImpact melee={},BulletOrigin origin={},HealthChange health={},HostContact contact={}){
+    std::uint64_t Enqueue(Scope scope,Target target,Cause cause,float amount,Time now,std::uint64_t move=0,Time observed=0,BulletImpact bullet={},MeleeImpact melee={},BulletOrigin origin={},HealthChange health={},HostContact contact={},Blow authored={}){
         std::lock_guard lock(mutex_);
         Event e{scope,next_+1,target,amount,cause,move,bullet,melee,health,contact};
         // now is the native contact time. The network thread can refresh this same
@@ -193,10 +225,14 @@ class Channel {
         const Time latest=(std::max)(now,linkedAt_);
         if((origin_==Origin::Host)!=bool(contact)||receiver_||!paired_||scope_!=scope||!lastReady_||
            latest<lastReady_||latest-lastReady_>=LifeMs||!now||born>now||latest-born>=LifeMs||!Valid(e))return false;
-        if(auto s=Empty()){++next_;*s={e,born};s->origin=origin;++queued;TraceImpact(e,false);return e.serial;}
+        if(auto s=Empty()){
+            if(lethalContacts_&&authored.Valid()&&e.health.Valid()&&e.health.after==0&&e.hostContact.weapon==authored.weapon)e.blow=authored;
+            else AttachBlow(e);
+            ++next_;*s={e,born};s->origin=origin;++queued;TraceImpact(e,false);return e.serial;}
         ++overflow;return false;
     }
 public:
+    static inline Blow (*captureBlow)(std::uint64_t){};
     explicit Channel(Origin origin=Origin::Guest):origin_(origin){}
     std::atomic<std::uint64_t> queued{},applied{},refused{},acknowledged{},expired{},overflow{},duplicates{},retried{};
     std::string ReceiptsJson(Cause cause)const{
@@ -306,9 +342,9 @@ public:
         std::lock_guard lock(mutex_);Reset();scope_={};linkedAt_=0;
         key_=encounter_join::Hmac(key,{reinterpret_cast<const std::uint8_t*>(label.data()),label.size()});paired_=true;
     }
-    void Link(Scope scope,bool host,Time now,bool ready=true,bool hostReactions=false) {
+    void Link(Scope scope,bool host,Time now,bool ready=true,bool hostReactions=false,bool lethalContacts=false) {
         std::lock_guard lock(mutex_);
-        ready_=ready&&static_cast<bool>(scope);hostReactions_=ready_&&hostReactions;
+        ready_=ready&&static_cast<bool>(scope);hostReactions_=ready_&&hostReactions;lethalContacts_=ready_&&lethalContacts;
         const bool receive=origin_==Origin::Host?!host:host;
         if(scope){if(scope!=scope_||receive!=receiver_)Reset();scope_=scope;receiver_=receive;}
         if(ready_&&paired_)lastReady_=now;
@@ -333,8 +369,8 @@ public:
         if(!change.Valid()||!response.world||response.world->kind!=1)return 0;
         return Enqueue(scope,target,Cause::Bullet,raw,now,0,0,response,{},{},change);
     }
-    std::uint64_t QueueHostWound(Scope scope,Target target,Cause cause,HealthChange change,HostContact contact,Time now){
-        return Measured(cause)&&contact?Enqueue(scope,target,cause,change.before-change.after,now,0,0,{},{},{},change,contact):0;
+    std::uint64_t QueueHostWound(Scope scope,Target target,Cause cause,HealthChange change,HostContact contact,Time now,Blow authored={}){
+        return Measured(cause)&&contact?Enqueue(scope,target,cause,change.before-change.after,now,0,0,{},{},{},change,contact,authored):0;
     }
     std::uint64_t QueueBullet(Scope scope,Target target,float amount,Time now,const BulletImpact& bullet,BulletOrigin origin={}){
         if(bullet.world&&(!origin||bullet.world->kind))return 0;
@@ -359,7 +395,7 @@ public:
         }
         if(!match)return false;
         match->event.bullet=observed;
-        if(match->pendingBulletHealth.Valid())match->event.health=match->pendingBulletHealth;
+        if(match->pendingBulletHealth.Valid()){match->event.health=match->pendingBulletHealth;AttachBlow(match->event);}
         return true;
     }
     void FinishBullet(Scope scope,std::uint64_t serial,BulletOrigin origin,bool healthSeen,HealthChange change={},bool unknownReaction=false,
@@ -383,6 +419,7 @@ public:
                 s->pendingBulletHealth=change;
             }
         }
+        AttachBlow(e);
         s->dispatched=true;s->healthSeen|=healthSeen;
     }
     std::uint64_t QueueWeaponMelee(Scope scope,Target target,float amount,Time now,const MeleeImpact& melee){
@@ -477,7 +514,7 @@ public:
     }
     template<class Send> void Flush(Time now,Send&& send) {
         std::array<clicker_reaction::Packet,8> witness{};unsigned witnesses{};
-        std::array<std::variant<Datagram,BulletDatagram,MeleeDatagram,WorldBulletDatagram,MeasuredImpactDatagram,HealthDatagram,HostWoundDatagram>,24> batch{};unsigned n{};
+        std::array<std::variant<Datagram,BulletDatagram,MeleeDatagram,WorldBulletDatagram,MeasuredImpactDatagram,HealthDatagram,HostWoundDatagram,std::vector<std::uint8_t>>,24> batch{};unsigned n{};
         {
             std::lock_guard lock(mutex_);if(!Fresh(now))return;
             if(!receiver_&&(origin_==Origin::Guest||hostReactions_))clicker_reaction::ledger.Pending(scope_,now,[&](const auto& k,const auto& w){
@@ -502,6 +539,10 @@ public:
                 else if(s.event.cause==Cause::Bullet)batch[n++]=Encode<BulletDatagram>(key_,s.kind,s.event,static_cast<unsigned>(age));
                 else if(s.event.cause==Cause::WeaponMelee)batch[n++]=Encode<MeleeDatagram>(key_,s.kind,s.event,static_cast<unsigned>(age));
                 else batch[n++]=Encode(key_,s.kind,s.event,static_cast<unsigned>(age));
+                if(s.event.blow.weapon){
+                    auto extended=std::visit([&](const auto& w){return EncodeBlow(key_,Bytes(w),s.event.blow);},batch[n-1]);
+                    batch[n-1]=std::move(extended);
+                }
                 s.sent=now;
                 if(receiver_)s={}; // Duplicate requests can always regenerate their receipt.
             }

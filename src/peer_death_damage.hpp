@@ -7,24 +7,28 @@ namespace mem=native_join::native;
 using Id=std::uint64_t;
 using Receipt=encounter_join::PeerDeathDamage;
 using Pin=encounter_start_pin::Target;
-inline constexpr std::uintptr_t Amount=0x2affea8,DebitMethod=0x1d4fbb0,CurrentHp=0x1fec030,MaxHp=0x1fec2c0;
+inline constexpr std::uintptr_t CurrentHp=0x1fec030,MaxHp=0x1fec2c0;
 inline constexpr std::uintptr_t Services=0x1270a80,FindProcess=0x4a8d90;
 inline constexpr std::array Pins{
     Pin{"npc-alive script ID lookup",0x6304c1,66,0x8743a077bb68cd02ULL},
     Pin{"service lookup",Services,14,0xa5a5ddf8cfb071fcULL},
     Pin{"process registry lookup",FindProcess,760,0xf0d043dc640727e2ULL},
-    Pin{"NPC health debit",DebitMethod,65,0x6e5f7965137648f2ULL},
+    Pin{"positional lethal attack caller",0x64ca50,0x29f,0xc1909141bd72ad28ULL},
+    Pin{"projectile specialization and dispatch ABI",0x924077,0x7f,0x6c601b29a073c8b7ULL},
+    Pin{"stock weapon ID argument",0x92c742,0x5a,0x5df4ad6012c75bc3ULL},
+    Pin{"stock wound count and first joint",0x3bbc95,0x7a,0xf1efd8a33909daeaULL},
+    Pin{"named body region lookup",0x3bbfc3,0x10,0xb5546e71074ab1c9ULL},
+    Pin{"attack constructor",0x394c10,0xd7,0x7a3d718565962519ULL},
+    Pin{"attack dispatch",0x395360,0x1f3,0xdcabfb3806bd3e96ULL},
+    Pin{"attack destructor",0x395010,0xb,0xaf7e947a1067fa87ULL},
+    Pin{"enable NPC ragdoll",0x64a290,0xe3,0x22da69732e1f0f94ULL},
     Pin{"NPC current HP",CurrentHp,149,0x8f053e39976b60a1ULL},
     Pin{"NPC maximum HP",MaxHp,10,0xf97e1b226db3544cULL}
 };
 inline bool Verify(std::uintptr_t base){
-    float amount{};
-    if(!mem::Read(base+Amount,amount)||amount!=10000.f)return false;
     if(!std::all_of(Pins.begin(),Pins.end(),[&](const auto& pin){return enemies::Matches(base,pin);}))return false;
     return tw_player_locator::MatchImagePointers(base,[&](std::uintptr_t image){
         std::uintptr_t fn{};
-        for(auto table:enemy_death::retail::Classes)
-            if(!mem::Read(base+table+0x12f0,fn)||fn!=image+DebitMethod)return false;
         const auto table=base+guest_combat::HealthVtable;
         return mem::Read(table+0xb8,fn)&&fn==image+CurrentHp&&mem::Read(table+0xc8,fn)&&fn==image+MaxHp;
     });
@@ -76,32 +80,9 @@ inline int ReadHp(std::uintptr_t base,std::uintptr_t component){
     __try{return reinterpret_cast<Get>(base+CurrentHp)(component);}
     __except(NR_FREEZE_FILTER(109, r15_context::NativeException(GetExceptionCode()))){return -1;}
 }
-inline bool Invoke(std::uintptr_t base,std::uintptr_t body,float amount,int& after){
-    using Debit=int(__fastcall*)(std::uintptr_t,float,std::uint8_t,std::uint8_t,std::uint8_t);
-    __try{after=reinterpret_cast<Debit>(base+DebitMethod)(body,amount,0,1,0);return true;}
-    __except(NR_FREEZE_FILTER(110, r15_context::NativeException(GetExceptionCode()))){return false;}
-}
-template<class Current,class Attempt,class Abandon> bool Apply(std::uintptr_t base,const Target& target,Current current,Receipt& receipt,Attempt attempt,Abandon abandon){
-    if(!Supported(base,target)||!current()||!target.Same())return false;
-    std::uintptr_t healthTable{},hp{},max{};float amount{};
-    if(!mem::Read(target.component,healthTable)||!healthTable||
-       !mem::Read(healthTable+0xb8,hp)||!mem::Read(healthTable+0xc8,max)||
-       !tw_player_locator::MatchImagePointers(base,[&](auto image){return hp==image+CurrentHp&&max==image+MaxHp;})||
-       !mem::Read(base+Amount,amount)||!std::isfinite(amount)||amount<=0.f)return false;
-    const auto before=ReadHp(base,target.component);
-    std::uintptr_t tableAgain{};
-    if(before<=0||!current()||!target.Same()||!mem::Read(target.component,tableAgain)||tableAgain!=healthTable)return false;
-    if(!attempt())return false;
-    if(!target.Same()){abandon();return false;}
-    const enemies::HealthScope mirror(target.actor.id);
-    // The confirmed-death helper marks the resolved NPC before the health call.
-    mem::Write(target.body+0x32,std::uint8_t{1});
-    int after{};
-    if(!Invoke(base,target.body,amount,after))return false;
-    receipt={amount,before,target.Same()?std::optional<int>{after}:std::nullopt};
-    return true;
-}
-template<class Current> bool Apply(std::uintptr_t base,const Target& target,Current current,Receipt& receipt){
-    return Apply(base,target,current,receipt,[]{return true;},[]{});
+inline std::optional<int> ReadAfter(std::uintptr_t base,std::uintptr_t hp){
+    using Get=int(__fastcall*)(std::uintptr_t);
+    __try{return reinterpret_cast<Get>(base+CurrentHp)(hp);}
+    __except(NR_FREEZE_FILTER(110, r15_context::NativeException(GetExceptionCode()))){return {};}
 }
 }

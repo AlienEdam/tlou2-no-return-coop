@@ -1030,6 +1030,7 @@ void TestInfectedClipBanks();
 #include "runner_hit_position.hpp"
 #include "guest_runner_position.hpp"
 #include "infected_finisher_order.hpp"
+#include "lethal_blow.hpp"
 #include "knife_finish_health.hpp"
 #include "hit_service_clock.hpp"
 #include "runner_motion_clock.hpp"
@@ -1173,6 +1174,7 @@ int main(int argc,char** argv){
             knife_windup_tests::Run();
             guest_runner_position_tests::Run();
             infected_finisher_order_tests::Run();
+            lethal_blow_tests::Run();
             provisional_flinch_tests::Run([](const auto&... args){return standalone::player_dodge::PlayerPairFromReadings(args...);});
             infected_knife_combo_tests::Run();
             first_knife_impact_tests::Run();

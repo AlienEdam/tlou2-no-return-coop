@@ -7,6 +7,8 @@
 #include "terminal_tracks.hpp"
 #include "bystander_clips.hpp"
 
+#include "lethal_blow_native.hpp"
+
 namespace standalone::enemies {
 inline std::optional<EnemyReading> Game::ReadHeldEnemyLife(std::uint64_t id,std::uint32_t generation){
     if(!context||!worldActive||!native_join::shared.actorAllowed)return {};
@@ -165,6 +167,10 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
         if(!victim_roots::ReadCurrent(subject,subjectBody,action)||!action.instance||action.name!=npc.move)return {};
         return {relation,{subjectBody,partnerBody,action.instance,action.name,subject.handle.generation,partner.handle.generation}};
     };
+    const lethal_contacts::Key blowKey{guest_combat::Scope(initial),
+        {row.key.spawner,row.key.occurrence,initial.host?peer:id,initial.host?id:peer},
+        {row.key.book,subject.handle.generation,subject.handle.slot,target.component}};
+    hits::Blow blow{};
     ej::PeerDeathDamage damage{};
     ej::DeathReading accepted{};
     bool observationChanged{};
@@ -186,14 +192,17 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
             if(ordinary&&initial.host&&row.guestDeathReported)return false;
             return (!infected||stillEligible())&&Die(id);
         }
-        return peer_death_damage::Apply(base,target,stillEligible,damage,[&]{
+        if(!lethal_contacts::Ready(row.slot,blowKey,row.reportedShot,GetTickCount64(),blow)){
+            observationChanged=true;return false;
+        }
+        return lethal_blow::Apply(base,*this,target,initial,blow,stillEligible,damage,[&]{
             if constexpr(requires{current(false,subject.handle.generation,true);})
                 return current(false,subject.handle.generation,true);
             else return current(false,subject.handle.generation);
         },[&]{
             if constexpr(requires{current(false,subject.handle.generation,false,true);})
                 current(false,subject.handle.generation,false,true);
-        });
+        },[&]{return lethal_contacts::Claim(row.slot,blowKey);});
     },current);
     result.recheckBeforeDamage=infected&&!result.issued&&(result.recheckBeforeDamage||observationChanged);
     result.damage=damage;

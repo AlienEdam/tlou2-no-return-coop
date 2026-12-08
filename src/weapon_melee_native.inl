@@ -264,8 +264,12 @@ inline void WeaponResponse(NpcResponse next,void* victim,void* event,void* scrat
         inherited->victim!=shot.victim||inherited->weapon!=shot.weapon||inherited->trace!=shot.token);
     if(owns)enemy_wound_surface::Exchange(&source);
     SetLastError(saved);
+    auto frame=ReadBlow(event,victim);
+    auto* previousBlow=physicalBlow.Set(&frame);
+    if(previousBlow&&frame.event==previousBlow->event&&frame.victim==previousBlow->victim&&
+       frame.hit.Complete()&&previousBlow->hit.weapon==frame.hit.weapon)previousBlow->hit=frame.hit;
     __try{ScopedWeaponResponse(next,victim,event,scratch,a,b);}
-    __finally{if(owns)enemy_wound_surface::Exchange(inherited);gunshot_trace::active.Set(prior);}
+    __finally{physicalBlow.Set(previousBlow);if(owns)enemy_wound_surface::Exchange(inherited);gunshot_trace::active.Set(prior);}
 }
 inline void HumanResponseImplementation(void* v,void* e,void* out,std::uintptr_t a,std::uintptr_t b){
     WeaponResponse(originalHumanResponse,v,e,out,a,b);

@@ -2,6 +2,37 @@
 #include "../src/peer_death_damage.hpp"
 #include "../src/host_hit_writes.hpp"
 
+namespace standalone::peer_death_damage::historical_fixture {
+inline constexpr std::uintptr_t Amount=0x2affea8,DebitMethod=0x1d4fbb0;
+inline bool Invoke(std::uintptr_t base,std::uintptr_t body,float amount,int& after){
+    using Debit=int(__fastcall*)(std::uintptr_t,float,std::uint8_t,std::uint8_t,std::uint8_t);
+    __try{after=reinterpret_cast<Debit>(base+DebitMethod)(body,amount,0,1,0);return true;}
+    __except(NR_FREEZE_FILTER(110, r15_context::NativeException(GetExceptionCode()))){return false;}
+}
+template<class Current,class Attempt,class Abandon> bool Apply(std::uintptr_t base,const Target& target,Current current,Receipt& receipt,Attempt attempt,Abandon abandon){
+    if(!Supported(base,target)||!current()||!target.Same())return false;
+    std::uintptr_t healthTable{},hp{},max{};float amount{};
+    if(!mem::Read(target.component,healthTable)||!healthTable||
+       !mem::Read(healthTable+0xb8,hp)||!mem::Read(healthTable+0xc8,max)||
+       !tw_player_locator::MatchImagePointers(base,[&](auto image){return hp==image+CurrentHp&&max==image+MaxHp;})||
+       !mem::Read(base+Amount,amount)||!std::isfinite(amount)||amount<=0.f)return false;
+    const auto before=ReadHp(base,target.component);
+    std::uintptr_t tableAgain{};
+    if(before<=0||!current()||!target.Same()||!mem::Read(target.component,tableAgain)||tableAgain!=healthTable)return false;
+    if(!attempt())return false;
+    if(!target.Same()){abandon();return false;}
+    const enemies::HealthScope mirror(target.actor.id);
+    // The confirmed-death helper marks the resolved NPC before the health call.
+    mem::Write(target.body+0x32,std::uint8_t{1});
+    int after{};
+    if(!Invoke(base,target.body,amount,after))return false;
+    receipt={amount,before,target.Same()?std::optional<int>{after}:std::nullopt};
+    return true;
+}
+template<class Current> bool Apply(std::uintptr_t base,const Target& target,Current current,Receipt& receipt){
+    return historical_fixture::Apply(base,target,current,receipt,[]{return true;},[]{});
+}
+}
 namespace r52_native {bool Initialize();std::uintptr_t RetailBase();void Close();}
 namespace r60_death_tests {
 namespace debit=standalone::peer_death_damage;
@@ -44,7 +75,7 @@ struct Enemy {
     bool Dead(){const auto state=retail::Invoke(base,Address(body));Check(state.has_value(),"stock NPC death predicate returned");return *state;}
     template<class Gate> bool Apply(const debit::Target& target,Gate gate,debit::Receipt& receipt){
         receiving=this;
-        const bool entered=debit::Apply(base,target,gate,receipt);
+        const bool entered=debit::historical_fixture::Apply(base,target,gate,receipt);
         receiving=nullptr;
         return entered;
     }

@@ -45,6 +45,22 @@ struct HostContact {
     bool operator==(const HostContact&)const=default;
     explicit operator bool()const{return weapon&&std::isfinite(raw)&&raw>0.f&&raw<=1000000.f;}
 };
+enum class BlowCause : std::uint8_t {Unknown,Gun,Headshot,Melee,Finisher,Explosive,Count};
+enum class BlowDetail : std::uint8_t {Complete,MissingPart,MissingPoint,MissingDirection,MissingWeapon,MissingContact,AmbiguousPart,Count};
+struct Blow {
+    std::uint64_t weapon{},joint{};
+    std::array<float,4> point{},ray{};
+    BlowCause cause{};
+    BlowDetail detail{BlowDetail::MissingContact};
+    bool operator==(const Blow&)const=default;
+    bool Complete()const{return detail==BlowDetail::Complete;}
+    bool Valid()const{
+        if(!weapon||cause>=BlowCause::Count||detail>=BlowDetail::Count)return false;
+        if(!Complete())return !joint&&point==std::array<float,4>{}&&ray==std::array<float,4>{};
+        const float norm=ray[0]*ray[0]+ray[1]*ray[1]+ray[2]*ray[2];
+        return joint&&BulletWorld::ValidPoint(point)&&std::abs(norm-1.f)<.025f&&std::abs(ray[3])<=1.01f;
+    }
+};
 struct Event {
     Scope scope{};
     std::uint64_t serial{};
@@ -56,6 +72,7 @@ struct Event {
     MeleeImpact melee{};
     HealthChange health{};
     HostContact hostContact{};
+    Blow blow{};
     bool operator==(const Event&)const=default;
 };
 inline bool HasMeasuredImpact(const Event& e){return e.cause==Cause::Bullet&&e.health.Valid();}

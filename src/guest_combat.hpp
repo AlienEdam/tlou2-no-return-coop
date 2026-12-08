@@ -17,6 +17,7 @@
 #include "lib/method6/enemy/player_feedback_pins.hpp"
 
 #include "relocated_lethal.hpp"
+#include "lethal_contacts.hpp"
 
 namespace standalone::guest_combat {
 using Native=std::uint64_t*(__fastcall*)(std::uint64_t*,std::uint64_t,const std::uint64_t*,void*);
@@ -58,9 +59,10 @@ inline hits::Scope Scope(const nr_enemy::Link& l){return {l.hostBoot,l.joinBoot,
 inline void Link(std::uint64_t now) {
     const auto l=enemies::CurrentLink();
     const bool fresh=l.Fresh(now);
-    channel.Link(Scope(l),l.host,now,fresh);
+    const bool lethal=r97_melee::playerDodges.SupportsLethalContact(enemies::scopeVersion.load());
+    channel.Link(Scope(l),l.host,now,fresh,false,lethal);
     const bool hostReactions=r97_melee::playerDodges.SupportsHostClickerReactions(enemies::scopeVersion.load());
-    host_wounds::channel.Link(Scope(l),l.host,now,fresh,hostReactions);
+    host_wounds::channel.Link(Scope(l),l.host,now,fresh,hostReactions,lethal);
     const auto scope=!l.host&&l.enabled&&native_join::shared.actorAllowed?Scope(l):hits::Scope{};
     copies.Select(scope);activeGuest.store(static_cast<bool>(scope),std::memory_order_release);
     activeHost.store(l.host&&l.enabled&&static_cast<bool>(Scope(l))&&native_join::shared.actorAllowed,std::memory_order_release);
@@ -251,6 +253,7 @@ inline bool HostReplicaContact(std::uintptr_t event,std::uintptr_t victim,std::u
 using DodgeContact=bool(*)(std::uintptr_t,std::uintptr_t,std::uint64_t);
 inline DodgeContact replicaDodgeContact{};
 inline DodgeContact replicaFreeContact{};
+#include "lethal_contact_native.inl"
 #include "weapon_melee_native.inl"
 inline std::uint8_t PresentReplicaFinisher(void* event,void* victim,DWORD error){
     const auto body=reinterpret_cast<std::uintptr_t>(victim);
@@ -318,8 +321,10 @@ inline std::uint8_t DispatchFrom(void* event,void* victim,std::uintptr_t caller)
     auto* previousShot=gunshot_trace::active.Set(shot.token?&shot:nullptr);
     auto* previous=ReplicaMarker::active;ReplicaMarker::active=nullptr;
     SetLastError(saved);
+    auto frame=ReadBlow(event,victim);
+    auto* previousBlow=physicalBlow.Set(&frame);
     __try{return DispatchClassified(event,victim,caller);}
-    __finally{ReplicaMarker::active=previous;gunshot_trace::active.Set(previousShot);}
+    __finally{physicalBlow.Set(previousBlow);ReplicaMarker::active=previous;gunshot_trace::active.Set(previousShot);}
 }
 inline std::uint8_t DispatchHookImplementation(void* event,void* victim, void* callerAddress){
     return DispatchFrom(event,victim,reinterpret_cast<std::uintptr_t>(callerAddress)-native::game);
@@ -533,6 +538,7 @@ inline bool HealthMethodsMatch(std::uintptr_t base){
     });
 }
 inline bool Install(std::uintptr_t base) {
+    hits::Channel::captureBlow=CapturedBlow;
     copies.SetReaders([]{return native::Seat(0);},[](const nr_enemy::Key& key){return enemies::book.TrialView(key.spawner,key.occurrence);});
     using encounter_start_pin::Target;
     for(const auto& pin:{nr_feedback::pins::LocatorInit,nr_feedback::pins::LocatorSet})
@@ -580,6 +586,8 @@ inline void Script(void* context,std::uint64_t now,bool held) {
                 ++healthOnlyReceipts;
                 if(!p.issued)++healthOnlySettledReceipts;
             }
+            if(result!=hits::Result::Refused&&p.victim)
+                lethal_contacts::Remember(e,p.victim,enemies::book.Local(e.target.hostId),true);
             if(p.issued&&game.issuedSource)p.source=game.issuedSource;
             if(runner_trace::Runner(e.target.hostId)&&result!=hits::Result::Retry){
                 runner_trace::Push(runner_trace::Kind::NetworkHit,static_cast<unsigned>(result),
@@ -620,6 +628,8 @@ inline void Script(void* context,std::uint64_t now,bool held) {
     host_wounds::channel.DrainCurrent(GetTickCount64,[&](const hits::Event& hit,hits::Progress& progress){
         GuestWoundWorld world{context};GuestWoundTarget target{world,native::game,originalHealth};
         const auto result=host_wounds::Settle(hit,progress,target);
+        if(result!=hits::Result::Refused&&progress.victim&&!progress.wound.rosterOnly)
+            lethal_contacts::Remember(hit,progress.victim,enemies::book.Local(hit.target.guestId),false);
         if(result==hits::Result::Applied&&hit.health.after>0&&progress.victim&&progress.wound.observed&&
            !progress.wound.rosterOnly&&progress.wound.after==hit.health.after){
             const auto& stamp=progress.victim;

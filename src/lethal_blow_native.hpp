@@ -1,0 +1,76 @@
+#pragma once
+#include "guest_combat.hpp"
+#include "peer_death_damage.hpp"
+
+namespace standalone::lethal_blow {
+namespace gc=guest_combat;
+namespace mem=native_join::native;
+inline constexpr float Lethal=1000000.f;
+inline constexpr encounter_start_pin::Target Ragdoll{"npc-set-ragdoll-allowed",0x64a290,0xe3,0x22da69732e1f0f94ULL};
+using Frame=std::array<std::uint8_t,0x50>;
+inline void Fill(gc::WeaponAttack& attack,std::uintptr_t image,mem::Handle source,const hits::Blow& hit,
+                 const Frame& targetFrame,const Frame& sourceFrame){
+    // The retail projectile specialization follows the base constructor.
+    attack.Put(0,image+gc::HitEvent);attack.Put(8,source.slot);attack.Put(0x10,source.generation);
+    attack.Put(0x20,hit.weapon);attack.Put(0x40,Lethal);
+    attack.Put(0x8e0,targetFrame);attack.Put(0x950,sourceFrame);
+    attack.Put(0x9a0,1u);attack.Put(0x9a8,hit.weapon);
+    if(hit.Complete()){
+        attack.Put(0x44,1u);attack.Put(0x48,1u);attack.Put(0x50,hit.joint);
+        attack.Put(0x110,hit.point);attack.Put(0x120,hit.ray);attack.Put(0x150,Lethal);
+        if(hit.cause==hits::BlowCause::Headshot)attack.Put(0x9b4,std::uint8_t{1});
+    }
+}
+inline bool Fire(gc::Dispatch dispatch,gc::WeaponAttack& attack,std::uintptr_t body){
+    __try{dispatch(attack.data.data(),reinterpret_cast<void*>(body));return true;}
+    __except(NR_FREEZE_FILTER(110,r15_context::NativeException(GetExceptionCode()))){return false;}
+}
+template<class Current,class Reserve,class Abandon,class Claim>
+bool Apply(std::uintptr_t base,enemies::Game& game,const peer_death_damage::Target& t,const nr_enemy::Link& link,
+           hits::Blow hit,Current current,peer_death_damage::Receipt& receipt,Reserve reserve,Abandon abandon,Claim claim){
+    const auto slot=mem::Seat(1);const auto body=mem::Resolve(slot);
+    const auto source=gc::Identify(body);
+    const auto bound=[&]{
+        return current()&&t.Same()&&source.id&&source.id!=t.actor.id&&slot!=mem::Seat(0)&&
+            t.actor.handle!=mem::Seat(0)&&t.actor.handle!=slot&&source.handle==slot&&
+            source.Matches(body)&&mem::Seat(1)==slot&&animation::OwnedEncounterPartner(slot,body,link.run);
+    };
+    std::uintptr_t hpTable{};
+    if(!gc::original||!bound()||!mem::Read(t.component,hpTable)||hpTable!=base+gc::HealthVtable)return false;
+    const auto before=peer_death_damage::ReadHp(base,t.component);
+    if(before<=0)return false;
+    bool held=false,stock=false;
+    if(!hit.weapon){
+        std::uintptr_t inventory{};equipment::Reader reader;
+        if(mem::Read(body+0x2f60,inventory)&&inventory){
+            const auto item=equipment::Observe(reader,base,slot,body,inventory,false);
+            if(item.valid&&!item.switching&&item.id){hit.weapon=item.id;held=true;}
+        }
+        if(!hit.weapon){hit.weapon=nr_runner::Sid("pistol-beretta");stock=true;}
+    }
+    Frame from{},to{};
+    if(!hit.Valid()||!mem::Read(body+0x100,from)||!mem::Read(t.body+0x100,to))return false;
+    gc::WeaponAttack attack{};
+    if(!gc::ConstructWeapon(reinterpret_cast<gc::WeaponMeleeMethods::Init>(base+gc::AttackInitRva),attack,0))return false;
+    struct Cleanup {
+        std::uintptr_t base;gc::WeaponAttack& attack;
+        ~Cleanup(){gc::DestroyWeapon(reinterpret_cast<gc::WeaponMeleeMethods::Destroy>(base+gc::AttackDestroyRva),attack);}
+    } cleanup{base,attack};
+    if(attack.Get<std::uintptr_t>(0)!=base+gc::AttackBaseTable||attack.Get<unsigned>(0x18)!=0)return false;
+    Fill(attack,base,slot,hit,to,from);
+    if(!bound()||!reserve())return false;
+    if(!bound()){abandon();return false;}
+    const std::uint64_t args[]{t.actor.id,1,0};game.Call(Ragdoll,3,args);
+    if(game.Faulted()||!bound()||peer_death_damage::ReadHp(base,t.component)<=0||!claim()){abandon();return false;}
+    const enemies::HealthScope mirror(t.actor.id);const gc::ScopedDebit signedHit(t.component);
+    ++lethal_contacts::causes[static_cast<unsigned>(hit.cause)];
+    ++lethal_contacts::details[static_cast<unsigned>(hit.detail)];
+    if(held)++lethal_contacts::heldWeapon;
+    if(stock)++lethal_contacts::stockWeapon;
+    const bool returned=Fire(gc::original,attack,t.body);
+    if(returned)++lethal_contacts::returned;else ++lethal_contacts::faulted;
+    receipt={Lethal,before,returned&&t.Same()?peer_death_damage::ReadAfter(base,t.component):std::nullopt};
+    if(receipt.after&&*receipt.after<=0)++lethal_contacts::nativeZero;
+    return true;
+}
+}

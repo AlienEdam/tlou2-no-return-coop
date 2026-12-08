@@ -40,7 +40,7 @@ struct Fight {
         const auto saved=actor.methods[0x18/8];actor.methods[0x18/8]=reinterpret_cast<std::uintptr_t>(&PhysicalDebit);
         r60_death_tests::Enemy::receiving=&actor;
         int after{};
-        const bool returned=debit::Invoke(actor.base,r60_death_tests::Enemy::Address(actor.body),2000.f,after);
+        const bool returned=debit::historical_fixture::Invoke(actor.base,r60_death_tests::Enemy::Address(actor.body),2000.f,after);
         actor.methods[0x18/8]=saved;r60_death_tests::Enemy::receiving=nullptr;
         Check(returned&&after==0&&actor.Dead(),"stock NPC method and local native death complete the host finish");++localHits;
     }
