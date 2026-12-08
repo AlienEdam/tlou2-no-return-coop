@@ -269,8 +269,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
                 player_traversal::journal.Open({TraceScope(scope,*lease,outgoing.owner),lease->traceId,lease->local.generation,true},
                     {tick,outgoing.sourceUs,outgoing.seq},{player_traversal::Gate::Owner,capturedBody,false,outgoing.locator.position[1]},state);
                 if(capturedBody&&tw_state::frames.traversalPeer.load()){
-                    auto action=player_traversal::journal.OwnerAction(lease->traceId,lease->local.generation,outgoing.sourceUs);
-                    if(action!=player_traversal::Action::Vault&&action!=player_traversal::Action::Clamber&&player_traversal::Traversing(state))action=state;
+                    const auto action=player_traversal::journal.OwnerAction(lease->traceId,lease->local.generation,outgoing.sourceUs,state);
                     if(player_traversal::Traversing(action)){
                         const bool solo=ownerFree&&!reviving&&!rescuing&&!r97_players::Held(local,now)&&
                             CollisionAction(0,local,lease->local,now)==Why::Ready&&collision::native::Unattached(local);

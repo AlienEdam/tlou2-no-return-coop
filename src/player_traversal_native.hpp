@@ -28,9 +28,9 @@ inline Action PhysicalState(std::uintptr_t actor){
        definition&&mem::Read(definition+0x18,name))action=StateName(name);
     return mem::Read(actor+0x98,confirm)&&confirm==machine?action:Action::Other;
 }
-inline Gate Decision(tw_player_root_owner::RootMode mode,Gate blocked){
+inline Gate Decision(tw_player_root_owner::RootMode rootMode,Gate blocked){
     using Mode=tw_player_root_owner::RootMode;
-    switch(mode){
+    switch(rootMode){
     case Mode::Ordinary:return Gate::Ordinary;
     case Mode::ContextualDodge:return Gate::Dodge;
     case Mode::CoverImpact:return Gate::Cover;

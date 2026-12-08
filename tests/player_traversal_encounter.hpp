@@ -165,15 +165,23 @@ struct SeatFile {
 inline void ModeSeat(const std::filesystem::path& dir,bool host,tr::Mode mode){
     tr::mode=mode;SeatFile seat(dir,host);CopyFixture physicalCopy;
     if(mode==tr::Mode::Owner)physicalCopy.Gates();
+    tr::Journal sender;sender.Session(17,29);auto remotePhysical=seat.copy;remotePhysical.physical=true;
     for(unsigned n=1;n<=230;++n){
         const auto us=(host?1000000ULL:2500000ULL)+n*20000ULL;
         seat.journal.Frame(n);
         const auto ramp=n<30?0.f:n<50?(n-30)*.045f:.9f;
-        const bool moving=n>=30&&n<=50,window=n>=30&&n<=175;
+        const auto sampled=n>=30&&n<=50?tr::Action::Jump:tr::Action::Other;
         const auto ownerKind=host?tr::Action::Vault:tr::Action::Clamber,copyKind=host?tr::Action::Clamber:tr::Action::Vault;
-        seat.Physical(n,us,(host?4.f:9.f)+ramp,moving?tr::Action::Jump:tr::Action::Other,n==31?ownerKind:tr::Action::Other);
+        seat.Physical(n,us,(host?4.f:9.f)+ramp,sampled,n==31?ownerKind:tr::Action::Other);
         const float stream=(host?9.f:4.f)+ramp;const bool floor=!host&&n>=42&&n<=80;
-        auto draw=physicalCopy.Step(n,stream,floor,window?copyKind:tr::Action::Other);
+        sender.Frame(n);sender.Open(remotePhysical,{n,us,n},{tr::Gate::Owner,true,false,stream},sampled);
+        if(n==31){
+            sender.NativeEntry(remotePhysical.lease,remotePhysical.generation,us);
+            sender.StockEvent(remotePhysical.lease,remotePhysical.generation,us,copyKind);
+        }
+        sender.Post(sender.Attachment(0,remotePhysical.lease),us+1000,stream,PhysicalDraw(stream));
+        const auto signedAction=sender.OwnerAction(remotePhysical.lease,remotePhysical.generation,us,sampled);
+        auto draw=physicalCopy.Step(n,stream,floor,signedAction);
         seat.journal.Open(seat.copy,{n,us,n},draw.evidence);
         const auto token=seat.journal.Attachment(1,seat.copy.lease);
         if(floor)seat.journal.GroundWrite(token,us+500,{stream,4.f,draw.after});

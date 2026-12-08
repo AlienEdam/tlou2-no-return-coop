@@ -194,11 +194,13 @@ public:
         }
         e.action=action;--stock_[2];++stock_[action==Action::Vault?0:1];++revision_;
     }
-    Action OwnerAction(Id lease,unsigned generation,Id now) {
+    Action OwnerAction(Id lease,unsigned generation,Id now,Action sampled) {
         std::lock_guard g(mutex_);
         if(active_>=episodes_.size()||now<lastActionUs_||now-lastActionUs_>TailUs)return Action::Other;
         const auto& e=episodes_[active_];const auto& subject=subjects_[e.subject];
-        return subject.lease==lease&&subject.generation==generation?e.action:Action::Other;
+        if(subject.lease!=lease||subject.generation!=generation)return Action::Other;
+        if(e.action==Action::Vault||e.action==Action::Clamber)return e.action;
+        return Traversing(sampled)?sampled:e.action;
     }
     void SetResult(Id frame,bool placed,bool admitted,float target){
         std::lock_guard g(mutex_);auto& p=pending_[1];
