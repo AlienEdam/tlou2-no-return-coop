@@ -125,7 +125,7 @@ inline Card CurrentCard(){
 }
 inline bool Closing(std::uint32_t start,bool detached=false){
     const auto current=actors::encounterStart.load();
-    return !start||(current!=start&&(!detached||current))||actors::departing||actors::leavingEncounter.load()==start;
+    return !start||(current!=start&&(!detached||current))||actors::departing||encounter_outcome::journal.ClosingStart()==start;
 }
 inline bool Dead(const Seat& seat,bool& dead){
     __try{dead=(stockDead?stockDead:reinterpret_cast<DeadFn>(mem::game+CharacterDead.rva))(seat.body);return true;}

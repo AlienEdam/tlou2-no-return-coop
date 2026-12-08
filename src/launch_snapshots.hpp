@@ -48,7 +48,9 @@ inline void Prune(const fs::path& folder,const std::string& stem){
     for(fs::directory_iterator it(folder,ec),end;!ec&&it!=end;it.increment(ec)){
         const auto filename=it->path().filename().wstring();
         if(!std::all_of(filename.begin(),filename.end(),[](wchar_t x){return x>0&&x<128;}))continue;
-        const std::string ascii(filename.begin(),filename.end());
+        std::string ascii;
+        ascii.reserve(filename.size());
+        for(const auto ch:filename)ascii.push_back(static_cast<char>(ch));
         std::string_view tail(ascii);
         if(!tail.starts_with(prefix))continue;
         tail.remove_prefix(prefix.size());

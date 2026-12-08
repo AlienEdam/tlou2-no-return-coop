@@ -29,7 +29,7 @@ inline PartnerAction PlanPartner(bool owned,bool paired,bool sameAttempt,bool tr
 // the won run into "Encounter Failed". Once the statistics page starts, each PC treats the
 // encounter as left: it releases its partner and holds until the hideout, where a fresh
 // partner is spawned once both PCs share it, exactly as after R6's outbound release.
-constexpr bool ReturningFromEncounter(bool encounterScene,std::uint32_t start,std::uint32_t leaving){
+constexpr bool ReturningFromEncounter(bool encounterScene,std::uint32_t start,std::uint64_t leaving){
     return encounterScene&&start&&start==leaving;
 }
 // r221 (GOAL 66): fallback when post-flow was missed. A partner placed in an encounter that

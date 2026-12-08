@@ -52,7 +52,7 @@ class Journal {
     mutable std::mutex mutex_;
     std::array<Encounter,16> records_{};
     Id count_{};
-    std::atomic<Id> active_{};
+    std::atomic<Id> active_{},postFlowToken_{},postFlowStart_{};
     static Point& At(Encounter& e,Event kind){return e.points[static_cast<unsigned>(kind)];}
     static void Record(Point& point,const Sample& sample){
         if(!point.count++)point.first=sample;
@@ -70,6 +70,10 @@ class Journal {
     }
 public:
     Id Active()const{return active_.load(std::memory_order_acquire);}
+    Id ClosingStart()const{
+        const auto token=Active();
+        return token&&postFlowToken_.load(std::memory_order_acquire)==token?postFlowStart_.load():0;
+    }
     // The encounter producer is suspended on disconnect. Its last *local*
     // failed result still belongs to this attempt until a new encounter begins.
     bool FailedScoreTicket(Id token,Id ticket,bool scoreStarted)const{
@@ -101,6 +105,10 @@ public:
            returning&&!At(e,Event::FirstReturnBanner).count)
             Record(At(e,Event::FirstReturnBanner),s);
         Record(At(e,kind),s);
+        if(kind==Event::PostFlow&&s.liveSequence==e.sequence){
+            postFlowStart_=e.sequence;
+            postFlowToken_.store(token,std::memory_order_release);
+        }
     }
     std::string Json()const{
         decltype(records_) copy;Id n;

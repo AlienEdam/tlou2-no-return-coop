@@ -682,11 +682,6 @@ void __fastcall AssaultTimerTick(assault_clock::Id instance){
     observe();SetLastError(error);
 }
 void ObserveOutcome(encounter_outcome::Event event,std::uint64_t symbol=0,std::uint64_t argument=0){
-    // r219 (GOAL 61): the won encounter is over. Release the partner before the trip back.
-    // r221 (GOAL 66): only after retail post-flow completes. The score screen locked on both PCs
-    // in r220 when the partner was retired 16 ms after the statistics page started.
-    if(event==encounter_outcome::Event::PostFlow)
-        actors::leavingEncounter.store(actors::encounterStart.load());
     if(event==encounter_outcome::Event::Count||!encounter_outcome::journal.Active())return;
     std::uint64_t issuingEvent{};
     if(assaultEventLayout){

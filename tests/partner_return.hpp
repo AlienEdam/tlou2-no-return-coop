@@ -26,6 +26,22 @@ inline void Run(){
           "r219 during the encounter the partner is kept as before");
     Check(eo::Message(eo::Sid("npc-died"))==eo::Event::NpcDied&&
           std::string(eo::Names[static_cast<unsigned>(eo::Event::NpcDied)])=="npc died","r219 the npc-died event is recorded by name");
+    eo::Journal journal;
+    eo::Sample completed{};completed.liveSequence=1;
+    journal.Begin(3,1,101,completed);
+    const auto old=journal.Active();
+    journal.Note(old,eo::Event::PostFlow,completed);
+    Check(journal.ClosingStart()==1,"completed first pairing still releases its encounter partner");
+    journal.Suspend();
+    Check(!journal.ClosingStart(),"unpaired return marker is inactive");
+    journal.Begin(5,1,101,completed);
+    journal.Note(old,eo::Event::PostFlow,completed);
+    const bool inherited=standalone::ReturningFromEncounter(true,1,journal.ClosingStart());
+    Check(!inherited&&standalone::PlanPartner(false,true,true,inherited,false,true,true)==PartnerAction::Present,
+          "same map and start on a fresh pairing can spawn both partner replicas");
+    journal.Note(journal.Active(),eo::Event::PostFlow,completed);
+    Check(journal.ClosingStart()==1,"the second pairing owns its own completed return");
+    std::cout<<"PASS r315 a new pairing can spawn partners on the previous pairing's completed start number\n";
     std::cout<<Marker<<'\n';
 }
 }

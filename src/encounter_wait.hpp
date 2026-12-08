@@ -161,7 +161,11 @@ public:
         Decision decision;
         const auto key=in.authorized&&in.seq?in.Key():0;
         if(key!=key_){
-            if(loaded_&&!left_&&!finished_)End(in.failure==nj::Failure::Disconnected?Reason::Disconnected:Reason::Left);
+            if(Entering()){
+                const bool lost=in.failure==nj::Failure::EntryPeerLeft||in.failure==nj::Failure::Disconnected;
+                if(lost)lastTimeoutCause_=reason_;
+                End(lost?Reason::Disconnected:Reason::Left);
+            }
             Reset(key);
         }
         if(!key||left_)return decision;

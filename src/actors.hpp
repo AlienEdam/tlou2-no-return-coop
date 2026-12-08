@@ -33,8 +33,6 @@ inline thread_local bool spawningPartner{};
 inline std::atomic<std::uintptr_t> registeringActor{};
 inline std::atomic<std::uintptr_t> cameraPartner{};
 inline std::atomic<bool> departing{};
-// r219: the encounter start whose statistics page has begun (see ReturningFromEncounter).
-inline std::atomic<std::uint32_t> leavingEncounter{};
 inline std::atomic<unsigned> returnReleases{};
 inline std::atomic_flag updating=ATOMIC_FLAG_INIT;
 inline std::atomic<std::uint64_t> scripts{};
@@ -218,7 +216,7 @@ inline void Frame(std::uint64_t now,void* vm) {
     const bool peerLook=nr::FindLook(other.look)!=nullptr,fresh=received&&now>=received&&now-received<=1000;
     const bool samePlace=SamePlace(scene,place,other.scene,other.place),paused=native::Paused();
     const bool present=local&&hasBody&&boards&&peerLook&&fresh&&other.bodyReady&&samePlace&&!paused;
-    const bool returning=ReturningFromEncounter(scene==Scene::Encounter,place.start,leavingEncounter.load())||
+    const bool returning=ReturningFromEncounter(scene==Scene::Encounter,place.start,encounter_outcome::journal.ClosingStart())||
                          CarriedIntoHub(scene==Scene::Hub,owned.slot!=0,ownedPlace.start);
     if(paired&&!owned.slot&&!departing&&!returning) {
         partner_wait::Inputs in{};

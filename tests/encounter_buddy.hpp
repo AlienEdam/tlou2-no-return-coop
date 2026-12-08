@@ -52,7 +52,7 @@ inline void Run(const std::filesystem::path& dir,const std::filesystem::path& ou
     std::filesystem::create_directories(output);
     // Use a real directory and repeated PID with different creation times.
     const auto history=output/std::to_string(GetTickCount64());
-    std::filesystem::create_directory(history);
+    Check(std::filesystem::create_directory(history),"fresh launch history fixture");
     namespace archive=standalone::snapshots;
     for(const std::string stem:{"NoReturnStandalone.status","NoReturnStandalone.movement"}){
         auto live=history/(stem+".json");
