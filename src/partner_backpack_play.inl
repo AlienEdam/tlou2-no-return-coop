@@ -1,0 +1,52 @@
+struct PropLayer {
+    Binding bag{};std::uint64_t binding{},last{},probe{},started{};std::uint8_t clip{};
+    bool ready{};float phase{};backpack_track::Point lid{};
+    std::uint64_t playing{};
+};
+inline PropLayer layer;
+inline bool Lid(const Binding& bag,backpack_track::Point& p){
+    const auto v=MeshOf(bag);unsigned index{};
+    if(!v.rows||!drawing::NamedIndex(v,backpack_track::Sid("lid_a"),index))return false;
+    // Model space excludes motion of the character and its prop locator.
+    using Getter=const player_math::Matrix*(__fastcall*)(Ptr,unsigned);
+    __try{
+        const auto matrix=reinterpret_cast<Ptr>(reinterpret_cast<Getter>(mem::game+retail::modelJoint)(v.group+0x40,index));
+        Ptr models{};
+        return mem::Read(v.group+0xf0,models)&&models&&matrix==models+64ull*index&&
+            mem::Read(matrix+48,p)&&backpack_track::Bounded(p,8)&&MeshOf(bag)==v;
+    }__except(NR_FREEZE_FILTER(71,EXCEPTION_EXECUTE_HANDLER)){return false;}
+}
+template<class Play,class Read> bool DriveClip(PropLayer& state,const PlayRequest& r,std::uint64_t now,Play play,Read lid){
+    using namespace backpack_track;
+    if(!r.sample.clip||r.sample.clip>Clips.size())return false;
+    if(!SameInstance(state.bag,r.bag)||state.binding!=r.binding||now<state.last||now-state.last>220){
+        state={};state.bag=r.bag;state.binding=r.binding;
+    }
+    state.last=now;const auto& clip=Clips[r.sample.clip-1];
+    if(!state.ready){
+        if(state.probe&&now-state.probe<66)return false;
+        Point current{};if(!lid(current))return false;
+        if(state.probe&&std::abs(current[0]-state.lid[0])+std::abs(current[1]-state.lid[1])+std::abs(current[2]-state.lid[2])>.003f){state.ready=true;++measure::proofs;}
+        else{
+            // Twelve Weeks proves that a hidden prop accepts animation with the
+            // take-off clip at half phase, then checks lid_a four frames later.
+            const auto index=unsigned(r.sample.clip-1);
+            const auto bank=index/16*16, slot=index%16;
+            const auto intro=slot<12?slot/3*3:slot<14?0u:9u;
+            const auto probeClip=Clips[bank+intro].prop;
+            if(!play(probeClip,.5f))return false;
+            state.probe=now;state.lid=current;return false;
+        }
+    }
+    const auto phase=r.sample.phase;
+    const bool wrapped=clip.loop&&state.phase>phase+.5f;
+    // Restart on a clip transition, a loop wrap, or a large owner phase
+    // correction. An advancing normal layer continues without a frame restart.
+    const float duration=r.sample.seconds;
+    const float predicted=state.phase+float(now-state.started)/(1000.f*duration);
+    if(state.clip!=r.sample.clip||wrapped||std::abs(predicted-phase)>.10f){
+        if(!play(clip.prop,phase)){++measure::clipMisses;return false;}
+        state.clip=r.sample.clip;state.phase=phase;state.started=now;++measure::clipStarts;
+    }
+    return true;
+}

@@ -53,6 +53,7 @@ class Network {
         movementPing_.ObserveHeader(h);
         standalone::partner_backpack::negotiated.store(movementPing_.DetailsSupported(),std::memory_order_relaxed);
         standalone::partner_backpack::inventoryPeer.store(movementPing_.InventorySupported(),std::memory_order_relaxed);
+        standalone::partner_backpack::drawTrackPeer.store(movementPing_.BagTrackSupported(),std::memory_order_release);
         if(h.kind==movement::Kind::Ping){
             std::uint64_t echo{};if(payload.size()==sizeof(echo)){std::memcpy(&echo,payload.data(),sizeof(echo));
                 standalone::melee_trace::Control(standalone::melee_trace::BracketReceive,2,echo,0,guest);}
@@ -83,7 +84,7 @@ class Network {
             h.cachedLocator=frame.cachedLocator&&movement::frames.collisionPeer.load(std::memory_order_relaxed);
             h.collisionShape=movement::frames.collisionShapePeer.load(std::memory_order_acquire)?frame.collisionShape:0;
             if(udp_.Send(peer_,movement::Wrap(h,guest,animationKey_,movement::Encode(frame,movementPing_.HeadSupported(),movementPing_.DetailsSupported(),
-                movementPing_.InventorySupported(),movementPing_.InventoryLegsSupported()))))++movement::frames.stateSent;
+                movementPing_.InventorySupported(),movementPing_.InventoryLegsSupported(),movementPing_.BagTrackSupported()))))++movement::frames.stateSent;
             if(frame.commands.empty())continue;
             h.kind=movement::Kind::Animation;
             if(udp_.Send(peer_,movement::Wrap(h,guest,animationKey_,frame.commands)))++movement::frames.commandsSent;
@@ -156,7 +157,7 @@ class Network {
             retired_->until=now+3000;retired_->leave=shared.leavePending;
         }
         pendingBoard_.store({});boardInbox_.Clear();
-        standalone::tw_state::frames.Disconnect();movementPing_.Reset();standalone::partner_backpack::negotiated.store(false,std::memory_order_release);standalone::partner_backpack::inventoryPeer.store(false,std::memory_order_release);
+        standalone::tw_state::frames.Disconnect();movementPing_.Reset();standalone::partner_backpack::drawTrackPeer=false;standalone::partner_backpack::negotiated.store(false,std::memory_order_release);standalone::partner_backpack::inventoryPeer.store(false,std::memory_order_release);
         SecureZeroMemory(animationKey_.data(),animationKey_.size());
         shared.local.readyStart=0;
         player_anim::ClearPlayback();player_anim::outbound.store({});
@@ -177,7 +178,7 @@ class Network {
     }
     void Paired(const join_flow::Bytes32& key,join_flow::Endpoint endpoint,std::uint16_t port,bool client,std::uint64_t now) {
         standalone::melee_trace::Control(standalone::melee_trace::Pair,client,shared.flow.Attempt(),now);
-        peer_=endpoint;control_.Start(key,client);connectedAt_=now;sentAt_=0;animationKey_=key;movementPing_.Reset();standalone::partner_backpack::negotiated.store(false,std::memory_order_release);standalone::partner_backpack::inventoryPeer.store(false,std::memory_order_release);
+        peer_=endpoint;control_.Start(key,client);connectedAt_=now;sentAt_=0;animationKey_=key;movementPing_.Reset();standalone::partner_backpack::drawTrackPeer=false;standalone::partner_backpack::negotiated.store(false,std::memory_order_release);standalone::partner_backpack::inventoryPeer.store(false,std::memory_order_release);
         // The guest deliberately selected the host's external service ports. The host learns the
         // guest's gameplay return port on the other socket from this pairing's signed Hello.
         join_flow::pairing.Set(endpoint.ip,client?target_.port:port,key);

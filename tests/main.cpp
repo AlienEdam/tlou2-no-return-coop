@@ -979,6 +979,7 @@ void TestInfectedClipBanks();
 #include "backpack.hpp"
 #include "backpack_handoff.hpp"
 #include "backpack_publication.hpp"
+#include "backpack_drawn.hpp"
 #include "player_collision.hpp"
 #include "partner_collision_solver.hpp"
 #include "collision_ingress.hpp"
@@ -1330,6 +1331,7 @@ int main(int argc,char** argv){
     r267_backpack_tests::Run();
     backpack_handoff_tests::Run();
     backpack_publication_tests::Run();
+    backpack_drawn_tests::Run();
     r267_player_collision_tests::Run();
     r267_collision_ingress_tests::Run();
     r267_wound_tests::Run();

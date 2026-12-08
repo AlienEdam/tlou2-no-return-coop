@@ -88,7 +88,13 @@ inline constexpr std::uintptr_t propAttachmentJob=0x1e66a10,propCompleteCall=0x1
     propPoseJob=0x1159e50,propPublishCall=0x1159f7b,propPublish=0x1e61e60,
     groupWorldCommit=0x1354f50,wornChildName=0xda71b0,wornChildLookup=0x1e22ea0,
     hideWornChild=0x1482880,showWornChild=0x14881c0,showWornPart=0x1488380;
+inline constexpr std::uintptr_t placeFrameGroup=0x15745d0;
 inline constexpr pin_match::Pin inventoryRenderPins[]{
+    {"apply the authored frame group offset to the object locator",placeFrameGroup,0x1f1,0x766ff11d95e9f38cULL},
+    {"segment skin palette destination and source range",0x1699d88,0xb5,0x351628c8e84c3d74ULL},
+    {"skin palette uses the segment inverse bind and model matrices",0x218a680,0x13b,0xf26adbb0b8a7763aULL},
+    {"final three affine skin rows per joint",0x21925c0,0x26c,0x15e113468a23e797ULL},
+    {"evaluated model joint to world",0x1353420,0x20b,0x57f9734d6973d691ULL},
     {"prop attachment writes its locator and renderer before its own completion",propAttachmentJob,0xc7,0x04f4ce92de7d0bd6ULL},
     {"final prop completion call",propCompleteCall,5,0xeff88709c972f20fULL},
     {"backpack-specific job registration",0x1158cb0,0x2c,0xaa94f974ef4319f2ULL},

@@ -176,6 +176,16 @@ bool FaceClip(uintptr_t actor,uintptr_t skel,uintptr_t /*table*/,uint64_t name,u
     return true;
 }
 }
+namespace standalone::backpack_track {
+void OwnerLayer(std::uintptr_t ac,std::uint8_t clip,float frame,unsigned n,float fps) noexcept {
+    namespace bag=partner_backpack;
+    if(!clip||n<2||!std::isfinite(fps)||fps<1||fps>240||!std::isfinite(frame)||frame<0||frame>n-1||
+       !Current()||!ac||publishedAC[0].load()!=ac)return;
+    const auto actor=publishedActor[0].load();const auto generation=publishedGeneration[0].load();
+    if(actor&&generation&&Rd<unsigned>(actor+0x94)==generation)
+        bag::drawing::craft.store({actor,generation,GetTickCount64(),clip,frame/(n-1),float(n-1)/fps});
+}
+}
 namespace standalone::tw_idle_face {
 static Layer Classify(std::uint64_t name) noexcept {
     struct Known {std::uint64_t sid{}; Layer layer{Layer::Other};};

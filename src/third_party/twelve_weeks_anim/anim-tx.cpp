@@ -11,6 +11,7 @@
 #include "anim-internal.hpp"
 #include "../../tw_player_pose_copy.hpp"
 #include "../../tw_player_idle_face.hpp"
+#include "../../partner_backpack_track.hpp"
 
 static const uint64_t SID_base = 0x9A7CE19BAA54C278ull; // SID("base")
 static uint64_t GetLayer(uint64_t obj, uint64_t nameSID) {
@@ -137,6 +138,8 @@ void CaptureLocalList(uintptr_t a3, uint32_t cursorIn, uint32_t cursorOut) {
     uint32_t o = 0;
     uint32_t headers = 0, terms = 0;
     bool copiedBase = false;
+    const bool trackBag=standalone::backpack_track::negotiated.load(std::memory_order_relaxed);
+    std::uint8_t craft{};uintptr_t craftArt{};float craftFrame{};
 
 #define TX_SKIP() do { TxPublish(nullptr, 0); return; } while (0)
 
@@ -174,6 +177,9 @@ void CaptureLocalList(uintptr_t a3, uint32_t cursorIn, uint32_t cursorOut) {
             // The lookup key includes the clip's own skeleton, which may
             // differ from the base layer for gesture or retargeted clips.
             out[o + 1] = Rd<uint32_t>(p + ANIM_SKELID);
+            if(const auto id=trackBag?standalone::backpack_track::ClipId(nameId):0){
+                craft=id;craftArt=p;std::memcpy(&craftFrame,t+i+5,sizeof(craftFrame));
+            }
             o += sz;
             break;
         }
@@ -287,6 +293,10 @@ void CaptureLocalList(uintptr_t a3, uint32_t cursorIn, uint32_t cursorOut) {
     if (copiedBase && !AnimListValid(out, o)) { TxPublish(nullptr, 0); return; }
 
     TxPublish(out, (long)o);
+    if(craft){
+        const auto data=Rd<uintptr_t>(craftArt+0x38);
+        standalone::backpack_track::OwnerLayer(g_localAC,craft,craftFrame,PerformerFrameCount(craftArt),Rd<float>(data+0x1c));
+    }
     standalone::tw_idle_face::OwnerTemplate(out,static_cast<int>(o),g_localSkel,g_txGen.load(std::memory_order_relaxed));
 }
 

@@ -50,7 +50,7 @@ static_assert(sizeof(partner_head::Pose)==56&&offsetof(partner_head::Pose,rotati
 constexpr std::uint32_t HeadVersion=0x31444850u; // "PHD1" in a signed clock header
 constexpr std::uint64_t PartnerCollisionCapability=0x314c4f4352504eULL;
 constexpr std::uint32_t CollisionShapeVersion=0x324c4f43; // COL2, clock packets only
-inline Header ClockHeader(Kind kind){Header h{kind};h.seq=CollisionShapeVersion;h.owner.stream=HeadVersion;h.owner.look=partner_hideout::Capability;h.owner.place.node=partner_hideout::InventoryCapability;h.owner.place.sub=PartnerCollisionCapability;h.owner.place.start=partner_hideout::LegCapability;return h;}
+inline Header ClockHeader(Kind kind){Header h{kind};h.seq=CollisionShapeVersion;h.owner.stream=HeadVersion;h.owner.look=partner_hideout::Capability;h.owner.place.node=partner_hideout::InventoryCapability;h.owner.place.sub=PartnerCollisionCapability;h.owner.place.start=partner_hideout::LegCapability;h.sourceUs=backpack_track::Capability;return h;}
 constexpr std::size_t MaxDatagram=HeaderBytes+MaxCommands+TagBytes;
 inline bool Marker(Span b){return b.size()>=4&&!std::memcmp(b.data(),"TWM1",4);}
 inline bool CommandsValid(Span b){
@@ -102,10 +102,11 @@ inline bool Open(Span b,bool receiverGuest,const join_flow::Bytes32& key,Header&
     h.seq=static_cast<std::uint32_t>(read(12,4));h.sourceUs=read(44,8);h.cachedLocator=b[6]!=0;h.collisionShape=b[7];
     return true;
 }
-inline Datagram Encode(const Frame& f,bool supportsHead=false,bool supportsDetails=false,bool supportsInventory=false,bool supportsLegs=false){
+inline Datagram Encode(const Frame& f,bool supportsHead=false,bool supportsDetails=false,bool supportsInventory=false,bool supportsLegs=false,bool supportsTrack=false){
     const bool withHead=supportsHead&&f.ownerAlive&&partner_head::Valid(f.head)&&partner_head::SpineValid(f.spine.data(),4);
     auto details=f.details;
     if(!supportsLegs)details.inventory.body.legs={};
+    if(!supportsTrack)details.inventory.track={};
     if(details.pose.rig!=f.head.skeleton||details.pose.hierarchy!=f.head.hierarchy)details.pose={};
     const auto inventoryBytes=supportsInventory&&f.ownerAlive?partner_hideout::InventoryBytes(details.inventory):0;
     if(inventoryBytes)details.bag={};
@@ -451,24 +452,26 @@ inline Channel frames;
 class PingClock {
     double sent_{},rtt_{};
     bool pending_{};
-    bool peerHead_{},peerDetails_{},peerInventory_{},peerLegs_{};
+    bool peerHead_{},peerDetails_{},peerInventory_{},peerLegs_{},peerBagTrack_{};
     std::atomic<unsigned> measuredOneWay_{};
 public:
     bool HeadSupported()const{return peerHead_;}
     bool DetailsSupported()const{return peerDetails_;}
     bool InventorySupported()const{return peerInventory_;}
     bool InventoryLegsSupported()const{return peerLegs_;}
+    bool BagTrackSupported()const{return peerBagTrack_;}
     void ObserveHeader(const Header& h){
         if((h.kind==Kind::Ping||h.kind==Kind::Pong)&&h.owner.stream==HeadVersion){
             peerHead_=true;peerDetails_=h.owner.look==partner_hideout::Capability;
             peerInventory_=peerDetails_&&h.owner.place.node==partner_hideout::InventoryCapability;
             peerLegs_=peerInventory_&&h.owner.place.start==partner_hideout::LegCapability;
+            peerBagTrack_=peerInventory_&&h.sourceUs==backpack_track::Capability;
             frames.collisionPeer.store(h.owner.place.sub==PartnerCollisionCapability,std::memory_order_release);
             frames.collisionShapePeer.store(h.owner.place.sub==PartnerCollisionCapability&&h.seq==CollisionShapeVersion,std::memory_order_release);
         }
     }
     unsigned MeasuredOneWay() const{return measuredOneWay_.load(std::memory_order_relaxed);}
-    void Reset(){sent_=rtt_=0.;pending_=peerHead_=peerDetails_=peerInventory_=peerLegs_=false;frames.oneWayMs=60.;frames.measuredTransitMs=0.;frames.collisionPeer.store(false,std::memory_order_release);frames.collisionShapePeer=false;measuredOneWay_=0;}
+    void Reset(){sent_=rtt_=0.;pending_=peerHead_=peerDetails_=peerInventory_=peerLegs_=peerBagTrack_=false;frames.oneWayMs=60.;frames.measuredTransitMs=0.;frames.collisionPeer.store(false,std::memory_order_release);frames.collisionShapePeer=false;measuredOneWay_=0;}
     bool Due(double now){if(sent_&&now-sent_<2000.)return false;sent_=now;pending_=true;return true;}
     bool Pong(double echo,double now){
         const auto sample=now-echo;

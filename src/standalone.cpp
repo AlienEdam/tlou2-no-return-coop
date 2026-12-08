@@ -74,6 +74,7 @@
 #include "lobby_report.hpp"
 #include "enemy_ping_game.hpp"
 #include "encounter_spawn_native.hpp"
+#include "partner_backpack_service.hpp"
 #include "coop_revive_game.hpp"
 #include "runner_trace.hpp"
 #include "melee_trace_client.hpp"

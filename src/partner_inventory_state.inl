@@ -21,6 +21,7 @@ struct Inventory {
     Pose body{};
     Bag bag{};
     BagMesh mesh{};
+    backpack_track::Sample track{};
 };
 inline bool Acting(InventoryPhase p){
     return p==InventoryPhase::Opening||p==InventoryPhase::Holding||p==InventoryPhase::Returning;
@@ -55,6 +56,7 @@ inline Inventory At(const Inventory& a,const Inventory& b,float fraction){
     Inventory out=a;
     out.body=At(a.body,b.body,fraction);
     out.bag=At(a.bag,b.bag,fraction);
+    out.track=backpack_track::At(a.track,b.track,fraction);
     if(a.bag.art==b.bag.art&&a.mesh.count&&a.mesh.count==b.mesh.count&&a.mesh.names==b.mesh.names&&
        a.mesh.rig==b.mesh.rig&&a.mesh.hierarchy==b.mesh.hierarchy){
         for(unsigned i=0;i<out.mesh.count;++i){
@@ -66,15 +68,15 @@ inline Inventory At(const Inventory& a,const Inventory& b,float fraction){
 }
 inline std::size_t InventoryBytes(const Inventory& v){
     if(v.phase<InventoryPhase::Worn||v.phase>InventoryPhase::Returning||!Coherent(v.phase,v.bag))return 0;
-    return 3+(Valid(v.body)&&Acting(v.phase)?8+BodyBytes+(ValidLegs(v.body.legs)?LegBytes:0)+(GripValid(v.body.grip)?GripBytes(v.body.grip.mask):0):0)+
+    return 3+(backpack_track::Valid(v.track)?backpack_track::WireBytes:0)+(Valid(v.body)&&Acting(v.phase)?8+BodyBytes+(ValidLegs(v.body.legs)?LegBytes:0)+(GripValid(v.body.grip)?GripBytes(v.body.grip.mask):0):0)+
         (Art(v.bag.art)?BagBytes+(Track(v.bag)?TrackBytes:0):0)+
         (Acting(v.phase)&&Art(v.bag.art)&&v.bag.off&&MeshValid(v.mesh)?16+10*v.mesh.count:0);
 }
 inline std::size_t InventoryShape(unsigned meta,unsigned count,unsigned grip){
     const auto phase=static_cast<InventoryPhase>(meta&7);
-    if(phase<InventoryPhase::Worn||phase>InventoryPhase::Returning||(meta&0x80)||((meta&64)&&!(meta&8)))return 0;
+    if(phase<InventoryPhase::Worn||phase>InventoryPhase::Returning||((meta&64)&&!(meta&8)))return 0;
     if((meta&8)&&!Acting(phase))return 0;
     if((meta&32)&&!(meta&16))return 0;
     if(count>MaxBagJoints||(count&&(!(meta&16)||!Acting(phase)))||(grip&&!(meta&8)))return 0;
-    return 3+((meta&8)?8+BodyBytes+GripBytes(grip):0)+((meta&64)?LegBytes:0)+((meta&16)?BagBytes:0)+((meta&32)?TrackBytes:0)+(count?16+10*count:0);
+    return 3+((meta&128)?backpack_track::WireBytes:0)+((meta&8)?8+BodyBytes+GripBytes(grip):0)+((meta&64)?LegBytes:0)+((meta&16)?BagBytes:0)+((meta&32)?TrackBytes:0)+(count?16+10*count:0);
 }

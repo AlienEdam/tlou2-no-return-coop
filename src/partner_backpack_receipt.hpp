@@ -1,4 +1,5 @@
 #pragma once
+#include "partner_backpack_measure.hpp"
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -51,6 +52,7 @@ template<class Out> inline void WriteReceipt(Out& out){
     }
     out<<"},\"matchedPublicationPhases\":";WritePhases(out,publishedPhases);
     out<<",\"maximumPublishedRootErrorMm\":";WritePhases(out,maxRootErrorMm);
+    out<<",\"drawnBackpack\":";measure::Write(out);
     out<<",\"replacedPrivateLook\":"<<replacedLook.load()<<'}';
 }
 }

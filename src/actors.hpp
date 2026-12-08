@@ -249,6 +249,7 @@ inline void Frame(std::uint64_t now,void* vm) {
         if(owned!=owner&&native::Seat(0)==owner&&native::Seat(1)==owned&&actor){
             if(authenticated&&paired&&present&&assets&&!departing&&!retiring){
                 assets->RetainInventoryBanks(now);
+                partner_backpack::ServiceDrawnBag(owner,owned,now,vm);
                 partner_backpack::ServiceBag(owner,owned,now,assets.get(),[](void* data,std::uint64_t art){
                     return static_cast<appearance::NativeAssets*>(data)->PollBackpack(art);
                 });

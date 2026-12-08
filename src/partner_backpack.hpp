@@ -18,6 +18,7 @@ using Handle=mem::Handle;
 using Bag=partner_hideout::Bag;
 using Ptr=std::uintptr_t;
 inline std::atomic<bool> ready{},negotiated{},inventoryPeer{};
+inline auto& drawTrackPeer=backpack_track::negotiated;
 struct Binding {
     Handle owner{},propHandle{};
     Ptr actor{},control{},prop{};
@@ -63,6 +64,7 @@ inline bool SameInstance(const Binding& a,const Binding& b){
     return a.actor&&a.actor==b.actor&&a.control==b.control&&a.prop==b.prop&&a.art==b.art&&
         Same(a.owner,b.owner)&&Same(a.propHandle,b.propHandle);
 }
+inline void CaptureDraw(Handle owner,partner_hideout::Inventory& v);
 #include "partner_inventory_mesh.inl"
 inline bool RenderWorld(Ptr actor,native_join::Body& out,Ptr expectedGroup=0,Ptr expectedAsset=0){
     Ptr group{},asset{},again{},resource{};
@@ -114,7 +116,9 @@ inline Bag Capture(Handle h){
     if(v.active){
         // The owner sees the completed actor and prop drawings. Mixing one rendered
         // root with one simulation root introduces an artificial parent-space offset.
-        if(RenderWorld(v.actor,actor)&&RenderWorld(v.prop,prop)){
+        if(drawTrackPeer.load(std::memory_order_acquire)){
+            if(ReadBoundWorld(v.actor,actor)&&ReadBoundWorld(v.prop,prop))Relative(actor,prop,bag);
+        }else if(RenderWorld(v.actor,actor)&&RenderWorld(v.prop,prop)){
             if(Relative(actor,prop,bag))++capturedRendered;
         }else if(!inventoryPeer.load(std::memory_order_relaxed)&&ReadWorld(v.actor,actor)&&ReadWorld(v.prop,prop)){
             Relative(actor,prop,bag);
@@ -185,6 +189,7 @@ inline bool HeldRemote(Ptr control,Ptr prop){
         !r97_players::ExclusiveFrame(peer.actor)&&!r97_players::Held(peer.actor,now);
 }
 #include "partner_backpack_draw.inl"
+#include "partner_backpack_palette.inl"
 // Both ordinary callers set DL alone. The stock controller consumes that byte.
 inline void LeaveFrom(Ptr ctrl,std::uint8_t force,Ptr caller){
     const auto saved=GetLastError();
@@ -265,7 +270,42 @@ struct Attempts {
         owner=h;prop=item;last=change;at=now;return true;
     }
 };
+// Twelve Weeks composes two bound locators. Stock FrameGroup placement then
+// adds the prop's authored offset, including its non-rigid basis.
+template<class Read,class Set,class Stage> bool PlaceLocator(Ptr actor,Ptr prop,const Bag& track,Read read,Set set,Stage stage){
+    native_join::Body player{},target{},seen{};
+    if(!read(actor,player)||!Placed(player,track,target)||!read(prop,seen))return false;
+    float error=0;for(unsigned i=0;i<3;++i){float d=seen.v[i]-target.v[i];error+=d*d;}
+    if(error>.000001f||std::abs(tw_movement::detail::Dot(Rotation(seen),Rotation(target)))<.99999f)
+        if(!set(target))return false;
+    return stage(target);
+}
+template<class Current> bool ApplyLocator(const Binding& bag,const Bag& track,Current current){
+    namespace loc=tw_player_locator;
+    if(loc::preparedBase.load()!=mem::game||!partner_hideout::Track(track))return false;
+    const auto valid=[&]{return current()&&SameInstance(bag,Bound(mem::Seat(1)))&&
+        PrivatePartner(ControllerOrProp(mem::Seat(0)),bag);};
+    if(!valid())return false;
+    const auto base=mem::game;
+    const loc::detail::Calls calls{reinterpret_cast<loc::detail::InitParent>(base+loc::ParentConstructor.rva),
+        reinterpret_cast<loc::detail::MakeFrame>(base+loc::FrameConstructor.rva),
+        reinterpret_cast<loc::detail::SetFrame>(base+loc::ObjectSetter.rva),reinterpret_cast<loc::detail::Finish>(base+0x3582e0)};
+    const auto set=[&](const native_join::Body& target){return loc::detail::ApplyTo(bag.prop,target,calls,valid);};
+    const auto stage=[&](const native_join::Body& target){
+        Ptr group{},other{};const auto viewer=ControllerOrProp(mem::Seat(0));
+        if(!valid()||!mem::Read(bag.prop+0x1c0,group)||!group)return false;
+        for(const auto body:{bag.actor,viewer.actor,viewer.prop})
+            if(body&&(!mem::Read(body+0x1c0,other)||other==group))return false;
+        alignas(32) const auto world=target;
+        using Place=void(__fastcall*)(Ptr,const native_join::Body*,bool);
+        __try{reinterpret_cast<Place>(base+retail::backpack::placeFrameGroup)(group,&world,true);}
+        __except(NR_FREEZE_FILTER(71,EXCEPTION_EXECUTE_HANDLER)){return false;}
+        return true;
+    };
+    return PlaceLocator(bag.actor,bag.prop,track,ReadBoundWorld,set,stage);
+}
 template<class Current> bool SetRoot(const Binding& v,const Bag& wanted,Current current){
+    if(drawTrackPeer.load())return ApplyLocator(v,wanted,current);
     namespace loc=tw_player_locator;
     native_join::Body body{},seen{},target{};
     if(!partner_hideout::Track(wanted)||!RenderWorld(v.actor,body)||!RenderWorld(v.prop,seen)||!Placed(body,wanted,target))return false;
@@ -352,6 +392,7 @@ template<class Current> void Apply(Handle local,Handle remote,Bag desired,Curren
         if(desired.off)SetRoot(result,desired,current);
     }else ++refused;
 }
+#include "partner_backpack_play.inl"
 struct RemoteBag {
     Handle owner{},prop{};std::uint64_t binding{},art{};
     bool Owns(Handle h,std::uint64_t key)const{return key&&binding==key&&Same(owner,h);}
@@ -459,6 +500,13 @@ template<class Commit> FloorCheck RefreshMesh(Ptr updated,FloorPass pass,Commit 
     return FloorCheck::Matched;
 }
 inline void RefreshMesh(Ptr updated,FloorPass pass=FloorPass::Presentation){
+    if(drawTrackPeer.load()){
+        if(!updated||wantedProp.load()!=updated)return;
+        FinalMesh offer{};
+        {std::unique_lock lock(meshLock,std::try_to_lock);if(!lock)return;offer=meshToRender;}
+        if(offer.target.prop==updated)ApplyLocator(offer.target,offer.bag,[&]{return MeshAccess(offer.target)==FloorCheck::Matched;});
+        return;
+    }
     RefreshMesh(updated,pass,CommitGroupWorld);
 }
 // A stock publication can reenter the presenter. Hold no mutex over the call,
@@ -500,6 +548,9 @@ template<class Commit,class Publish> Ptr PublishPropJob(Ptr job,Commit commit,Pu
     Ptr prop{};
     if(!expected||!job||!mem::Read(job+8,prop)||prop!=expected){SetLastError(error);return publish(job);}
     ++publicationCallbacks;
+    if(drawTrackPeer.load()){
+        RefreshMesh(prop,FloorPass::Publication);SetLastError(error);return publish(job);
+    }
     Publication pending{};
     pending.check=RefreshMesh(prop,FloorPass::Publication,commit,&pending);
     SetLastError(error);
@@ -512,6 +563,7 @@ template<class Commit,class Publish> Ptr PublishPropJob(Ptr job,Commit commit,Pu
 inline Ptr __fastcall PublishProp(Ptr job){return PublishPropJob(job,CommitGroupWorld,stockPublish);}
 inline void ReleaseAuthority(){
     demand.store({},std::memory_order_release);
+    playRequest.store({});clipProof.store({});drawing::watched[1]=0;
     wantedActor.store(0,std::memory_order_release);wantedProp.store(0,std::memory_order_release);
     remoteBound.store({},std::memory_order_release);bagOwnsCarry.store({},std::memory_order_release);
 }
@@ -539,18 +591,36 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
         ReleaseAuthority();presented={};Apply(local,remote,legacy,current);return;
     }
     ++displayPhases[static_cast<unsigned>(v.phase)];
+    const bool tracking=drawTrackPeer.load()&&v.track.enabled;
     if(v.phase==partner_hideout::InventoryPhase::Unknown||!current()){Restore(local,remote,binding,current);return;}
     if(!v.bag.art||!v.bag.off){
         if(v.phase==partner_hideout::InventoryPhase::Holding&&!v.bag.art)return;
-        Restore(local,remote,binding,current);
+        const bool warming=tracking&&v.track.clip&&v.track.stage==backpack_track::Stage::Opening;
+        if(!warming||presented.Owns(remote,binding))Restore(local,remote,binding,current);
         if(v.bag.art&&current()){
             Offer(local,remote,v.bag,GetTickCount64());Apply(local,remote,v.bag,current);
+            auto worn=Bound(remote);
+            if(warming){
+                auto loose=v.bag;loose.off=true;worn=EnsureProp(local,remote,loose,current);
+                if(worn.art==loose.art&&PrivatePartner(ControllerOrProp(local),worn)&&current())
+                    playRequest.store({worn,v.track,GetTickCount64()+180,binding});
+            }
+            if(tracking&&worn.prop&&!worn.visible&&!worn.active&&worn.art==v.bag.art&&current())
+                drawing::Watch(1,worn,false,v.track.stage,v.track,GetTickCount64());
         }
         return;
     }
     const auto copy=EnsureProp(local,remote,v.bag,current);
     if(!copy.actor||copy.art!=v.bag.art||!PrivatePartner(ControllerOrProp(local),copy)||!current())return;
     const auto now=GetTickCount64();
+    if(tracking){
+        PlayRequest request{copy,v.track,now+180,binding};playRequest.store(request);
+        const bool showing=presented.Owns(remote,binding)&&presented.art==copy.art&&Same(presented.prop,copy.propHandle);
+        if(!Proved(request,now)&&!showing){
+            if(copy.active||copy.visible)Apply(local,remote,{copy.art,false},current);
+            return;
+        }
+    }
     presented={remote,copy.propHandle,binding,copy.art};
     remoteBound.store({remote,copy.propHandle,copy.control,now+180},std::memory_order_release);
     Apply(local,remote,v.bag,current);
@@ -568,6 +638,7 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
             wantedActor.store(live.actor,std::memory_order_release);
             wantedProp.store(live.prop,std::memory_order_release);
         }
+        if(tracking)drawing::Watch(1,live,true,v.track.stage,v.track,now);
         RefreshMesh(live.prop);
     }else{
         wantedActor.store(0,std::memory_order_release);wantedProp.store(0,std::memory_order_release);

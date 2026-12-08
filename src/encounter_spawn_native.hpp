@@ -64,6 +64,27 @@ class Game {
     }
 public:
     explicit Game(void* vm):vm_(vm){}
+    // Sample one vertical collision ray at the measured point. The pool flips
+    // between submission and readback, and may be recycled two frames later.
+    bool CastGround(Point top,Point bottom,Id ignore,physics::CastTicket& ticket)const{
+        physics::RayPool pool{};
+        if(!Call(physics::retail::Bindings[physics::retail::Frame].entry.rva,{},ticket.frame)||!physics::Game::ReadPool(false,pool))return false;
+        ticket.pool=pool.current;
+        return Cast(pool.current,Frame(top),Frame(bottom),0,ignore,ticket.number);
+    }
+    physics::PhysicsPhase GroundHit(const physics::CastTicket& ticket,float& fraction,Id& entity)const{
+        physics::RayPool previous{};Id frame{},empty{},value{};
+        if(!Call(physics::retail::Bindings[physics::retail::Frame].entry.rva,{},frame)||
+           !physics::Game::ReadPool(true,previous))return physics::PhysicsPhase::Expired;
+        const auto phase=physics::Phase(ticket,frame,previous.current);
+        if(phase!=physics::PhysicsPhase::Previous)return phase;
+        if(!nr_runner::RayInPreviousFrame(ticket.pool,previous.current,ticket.number,previous.first,previous.count)||
+           !Call(retail::spawn::spawnUnobstructed.rva,{ticket.number},empty)||empty||
+           !Call(physics::retail::Bindings[physics::retail::Hit].entry.rva,{ticket.number},entity)||
+           !Call(retail::spawn::spawnHitFraction.rva,{ticket.number},value))return physics::PhysicsPhase::Expired;
+        fraction=std::bit_cast<float>(static_cast<unsigned>(value));
+        return std::isfinite(fraction)&&fraction>=0&&fraction<=1?phase:physics::PhysicsPhase::Expired;
+    }
     mem::Handle Owner()const{return mem::Seat(0);}
     bool PlayerPoint(Point& p)const{return Position(Locator(Boss),p);}
     bool MarkerPoint(Id marker,Point& p)const{return Position(Locator(marker),p);}

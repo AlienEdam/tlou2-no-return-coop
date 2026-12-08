@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "partner_head_pose.hpp"
+#include "partner_backpack_track.hpp"
 #include "lib/join-run/menu_document.hpp"
 #include <algorithm>
 #include <bit>

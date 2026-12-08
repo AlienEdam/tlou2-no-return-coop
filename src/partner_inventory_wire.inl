@@ -14,11 +14,13 @@ inline void WriteInventory(std::uint8_t* dest,const Inventory& v){
     const bool body=Acting(v.phase)&&Valid(v.body);
     const bool bag=Art(v.bag.art);
     const bool legs=body&&ValidLegs(v.body.legs);
-    *dest++=static_cast<std::uint8_t>(static_cast<unsigned>(v.phase)|(body?8:0)|(bag?16:0)|(bag&&Track(v.bag)?32:0)|(legs?64:0));
+    const bool track=backpack_track::Valid(v.track);
+    *dest++=static_cast<std::uint8_t>(static_cast<unsigned>(v.phase)|(body?8:0)|(bag?16:0)|(bag&&Track(v.bag)?32:0)|(legs?64:0)|(track?128:0));
     const auto count=static_cast<std::uint8_t>(Acting(v.phase)&&bag&&v.bag.off&&MeshValid(v.mesh)?v.mesh.count:0);
     *dest++=count;
     const auto grip=static_cast<std::uint8_t>(body&&GripValid(v.body.grip)?v.body.grip.mask:0);
     *dest++=grip;
+    if(track){backpack_track::Write(dest,v.track);dest+=backpack_track::WireBytes;}
     if(body){std::memcpy(dest,&v.body.rig,4);std::memcpy(dest+4,&v.body.hierarchy,4);dest+=8;}
     Frame frame{};if(body)frame.pose=v.body;frame.bag=v.bag;
     Write(dest,frame);
@@ -34,6 +36,8 @@ inline void WriteInventory(std::uint8_t* dest,const Inventory& v){
 inline bool ReadInventory(std::span<const std::uint8_t> bytes,Inventory& v){
     if(bytes.size()<3||InventoryShape(bytes.front(),bytes[1],bytes[2])!=bytes.size())return false;
     const auto meta=bytes.front(),count=bytes[1],grip=bytes[2];bytes=bytes.subspan(3);partner_head::Pose identity{};
+    backpack_track::Sample track{};
+    if(meta&128){if(!backpack_track::Read(bytes.data(),track))return false;bytes=bytes.subspan(backpack_track::WireBytes);}
     if(meta&8){
         std::memcpy(&identity.skeleton,bytes.data(),4);std::memcpy(&identity.hierarchy,bytes.data()+4,4);
         if(!identity.skeleton||!identity.hierarchy)return false;
@@ -43,7 +47,8 @@ inline bool ReadInventory(std::span<const std::uint8_t> bytes,Inventory& v){
     Frame decoded{};if(!Read(bytes.first(bytes.size()-extra),identity,decoded))return false;
     if(bool(meta&8)!=Valid(decoded.pose)||bool(meta&16)!=Art(decoded.bag.art)||bool(meta&32)!=Track(decoded.bag))return false;
     v={static_cast<InventoryPhase>(meta&7),decoded.pose,decoded.bag};
-    if(!Coherent(v.phase,v.bag))return false;
+    v.track=track;
+    if(!Coherent(v.phase,v.bag)||(track.drawn&&track.loose!=v.bag.off))return false;
     bytes=bytes.last(extra);v.body.grip.mask=grip;
     if(meta&64){
         v.body.legs.present=true;
