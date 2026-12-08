@@ -435,3 +435,4 @@ PASS r326 terminal writer results follow the matching observer role and complete
 PASS r328 owner rescue restores the verified helper or takes the stock no-match path on either seat
 PASS rescue helper use guards late and repeated preparation across both seats, characters and grab variants
 PASS rescue stock helper, verified replacement and missing-row early-out all return normally
+PASS r329 per-outfit backpack probes distinguish native phase, completed hidden skin and the visible stock swap

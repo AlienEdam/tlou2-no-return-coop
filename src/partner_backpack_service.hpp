@@ -43,25 +43,27 @@ template<class Game> void MeasureGround(unsigned seat,std::uint64_t now,Game& ga
     c.pending=game.CastGround({p[0],c.top,p[2]},{p[0],c.bottom,p[2]},id,c.ticket);
 }
 inline void ServiceDrawnBag(Handle local,Handle peer,std::uint64_t now,void* vm,native_join::appearance::NativeAssets& assets){
-    if(!drawTrackPeer.load()||!inventoryPeer.load()||!negotiated.load())return;
     const auto r=playRequest.load();
     const auto note=[&](evidence::Gate gate){
-        if(r.binding)evidence::Note(gate,PlayEvent(r));
+        if(r.binding||r.bag.art)evidence::Note(gate,PlayEvent(r));
     };
+    if(!drawTrackPeer.load()||!inventoryPeer.load()||!negotiated.load()){note(evidence::Gate::Capability);return;}
+    note(evidence::Gate::ServiceSeen);
     if(!vm||!r15_context::OwnsIdleFrame()){note(evidence::Gate::VmUnavailable);return;}
     if(r.binding&&now<r.until)assets.ObserveInventoryBanks(r.bag.art,now);
     if(encounter_spawn::available){
         encounter_spawn::Game ground(vm);MeasureGround(0,now,ground);MeasureGround(1,now,ground);
     }
     static const bool scripts=bystander::clips::Verify(mem::game);
-    if(!scripts){note(evidence::Gate::VmUnavailable);return;}
+    if(!scripts){note(evidence::Gate::Scripts);return;}
     const auto live=[&]{
-        if(!r.binding)return false;
+        if(!r.binding){note(evidence::Gate::NoBinding);return false;}
         const auto fresh=playRequest.load();
         if(r.binding!=fresh.binding||!SameInstance(r.bag,fresh.bag)||r.sample.clip!=fresh.sample.clip||
            !(fresh.sample.loose||fresh.sample.stage==backpack_track::Stage::Opening)){note(evidence::Gate::RequestChanged);return false;}
         if(GetTickCount64()>=fresh.until){note(evidence::Gate::Expired);return false;}
-        if(!Same(local,mem::Seat(0))||!Same(peer,mem::Seat(1))||!SameInstance(r.bag,Bound(peer))||
+        if(!Same(local,mem::Seat(0))||!Same(peer,mem::Seat(1))){note(evidence::Gate::ActorRebound);return false;}
+        if(!SameInstance(r.bag,Bound(peer))||
            !PrivatePartner(ControllerOrProp(local),r.bag)){note(evidence::Gate::PrivateBinding);return false;}
         if(r97_players::ExclusiveFrame(r.bag.actor)||r97_players::Held(r.bag.actor,now)||
            !revive_tracks::drawing.AllowsOrdinary(1,r.bag.actor,peer.generation,now)){note(evidence::Gate::Occupied);return false;}
@@ -71,6 +73,7 @@ inline void ServiceDrawnBag(Handle local,Handle peer,std::uint64_t now,void* vm,
     if(!live()){
         if(layer.playing&&SameInstance(layer.bag,Bound(peer))&&PrivatePartner(ControllerOrProp(local),layer.bag)&&
            mem::Read(layer.bag.prop+0xc0,id)&&id)api.Fade(id,layer.playing,.08f);
+        if(layer.skinWindow)probe_skin::End(layer.skinWindow);
         layer={};clipProof.store({});return;
     }
     if(!mem::Read(r.bag.prop+0xc0,id)||!id){note(evidence::Gate::NoEntity);return;}
@@ -83,7 +86,7 @@ inline void ServiceDrawnBag(Handle local,Handle peer,std::uint64_t now,void* vm,
             {Sid("abby-crouch-craft-idle--backpack"),Sid("abby-crouch-craft-generic^idle--backpack"),Sid("backpack-loop")},
             {Sid("abby-stand^craft-outro--backpack"),Sid("abby-crouch-craft-outro--backpack"),Sid("backpack-outro")}}};
         const auto twin=std::find_if(Clips.begin(),Clips.end(),[&](auto c){return c.prop==clip;});
-        if(twin==Clips.end())return false;
+        if(twin==Clips.end()){evidence::Note(evidence::Gate::NoTwin,PlayEvent(r,clip));return false;}
         const auto stage=static_cast<unsigned>(twin->stage)-1;
         const auto& fb=fallback[stage];
         const auto abby=Clips[BankSize+(twin-Clips.begin())%BankSize].prop;
@@ -100,6 +103,12 @@ inline void ServiceDrawnBag(Handle local,Handle peer,std::uint64_t now,void* vm,
         }
         layer.playing=pick;return true;
     };
-    ConfirmClip(layer,r,now,play,[&](auto& p){return Lid(r,p);},live);
+    const auto readJoint=[&](LidSample& sample){
+        if(!Lid(r,sample))return false;
+        // Capture the phase on the submitted private entity only at probe endpoints.
+        if(layer.playing&&live())sample.nativePhase=api.CurrentPhase(id,layer.playing).value_or(-1.f);
+        return true;
+    };
+    ConfirmClip(layer,r,now,play,readJoint,live);
 }
 }

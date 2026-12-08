@@ -92,22 +92,29 @@ inline void WriteOwnerLists(std::ostream& out){
 
 enum class Gate : unsigned { OwnerBinding,OwnerClipMissing,OwnerClip,PeerClipMissing,PeerClip,PropMissing,
     WrongLook,PrivateBinding,WaitForLid,VmUnavailable,Expired,RequestChanged,Occupied,NoEntity,
-    NoDuration,ProbeRefused,LidRig,LidJoint,LidRead,LidStationary,LidMoved,LayerRefused,LayerStarted,PeerUntracked,ControllerNotReady,DrawPrivacy,OpenIssued,ProbeStarted,NativePlayRefused,LayerReset,PanelRead,PanelMoved,ProbeRigChanged,Count };
+    NoDuration,ProbeRefused,LidRig,LidJoint,LidRead,LidStationary,LidMoved,LayerRefused,LayerStarted,PeerUntracked,ControllerNotReady,DrawPrivacy,OpenIssued,ProbeStarted,NativePlayRefused,LayerReset,PanelRead,PanelMoved,ProbeRigChanged,
+    Capability,UnknownPhase,NoBagLook,OwnerWorn,NoRequest,NoBinding,Scripts,ClipIndex,NoTwin,ProbeDelay,ProbeBaseline,ProbeBaselineMissing,ProbeFollowupMissing,UnsupportedRig,PanelAbsent,Proof,SwapVisible,SwapUnmeasured,AssetWait,AssetFault,ActorRebound,ProbeSubmitted,WarmDeferred,
+    ServiceSeen,AssetContext,DemandChanged,SpawnController,AssetInterval,CreateInterval,SpawnIneligible,SpawnWorld,CreateFailed,SpawnUnconfirmed,OfferClosed,SpawnGuard,Count };
 inline constexpr std::array gateNames{"ownerBindingUnavailable","ownerClipMissing","ownerClipPresent","peerClipMissing","peerClipPresent",
     "privatePropMissing","wrongPropLook","privateBindingRefused","waitingForLid","vmUnavailable","expiredRequest","changedRequest",
     "actorOccupied","missingPropEntity","noCandidateDuration","probePlayRefused","lidRigUnavailable","lidJointAbsent",
     "lidReadFailed","lidStationary","lidMoved","layerPlayRefused","layerStarted","peerTrackAbsent","stockControllerUnavailable","sharedDrawRefused","stockOpenIssued","probeStarted","nativePlayRefused","probeStateReset",
-    "ellieTopPanelRead","ellieTopPanelMoved","probeRigChanged"};
+    "ellieTopPanelRead","ellieTopPanelMoved","probeRigChanged",
+    "openCapabilityUnavailable","inventoryPhaseUnknown","signedBagLookMissing","ownerBagStillWorn","noVmPlayRequest","presentationBindingMissing","playbackScriptsUnavailable","invalidBodyClip","propTwinNotFound","waitingForProbeInterval","probeBaselineTaken","probeBaselineUnavailable","probeFollowupUnavailable","openingJointRigUnsupported","openingPanelJointMissing","currentClipProofPublished","visibleLooseAndHiddenWorn","visibleSwapUnconfirmed","bagResourcePollPending","bagResourcePollRefused","playbackSeatChanged","vmRequestSubmitted","openingWarmupDeferred",
+    "vmRequestServiced","resourceServiceUnavailable","propDemandChanged","spawnControllerUnavailable","waitingForResourcePoll","waitingForPropCreate","propCreateIneligible","propSpawnWorldUnavailable","propCreateFailed","createdPropUnconfirmed","propDemandClosed","propFactoryUnavailable"};
 static_assert(gateNames.size()==static_cast<unsigned>(Gate::Count));
 struct Event {
     std::uint64_t art{},binding{},tick{},propClip{};
     unsigned actorGeneration{},propGeneration{},bodyClip{};
     float lidTravelM{};
+    std::uint64_t outfit{},boundArt{};
 };
+#include "partner_backpack_outfits.inl"
 struct GateRow {std::atomic<std::uint64_t> count{};std::atomic<Event> last{};};
 inline std::array<GateRow,gateNames.size()> gates;
 inline void Note(Gate gate,const Event& event){
     const auto index=static_cast<unsigned>(gate);
+    outfits.GateHit(gate,event);
     auto& row=gates[index];row.count.fetch_add(1,std::memory_order_relaxed);
     static thread_local std::array<Event,gateNames.size()> previous{};
     auto& last=previous[index];

@@ -87,38 +87,63 @@ inline void FinishReplacement(Handle local,Handle remote){
 inline void ServiceBag(Handle local,Handle remote,std::uint64_t now,void* assets,BagResourcePoll poll){
     FinishReplacement(local,remote);
     const auto r=demand.load(std::memory_order_acquire);
-    if(!assets||!poll||!Same(r.local,local)||!Same(r.peer,remote)||!ValidRequest(r,now))return;
+    using evidence::Gate;
+    const auto note=[&](Gate gate){
+        if(!r.opened||!r.art)return;
+        Binding subject{};subject.owner=r.peer;subject.actor=mem::Resolve(r.peer);
+        auto event=BagEvent(subject);event.art=r.art;evidence::Note(gate,event);
+    };
+    if(!assets||!poll){note(Gate::AssetContext);return;}
+    if(!Same(r.local,local)||!Same(r.peer,remote)||!ValidRequest(r,now)){
+        static thread_local std::uint64_t lastInvalidUntil{};
+        if(r.until!=lastInvalidUntil){note(now>=r.until?Gate::Expired:Gate::DemandChanged);lastInvalidUntil=r.until;}
+        return;
+    }
     const auto n=Controller(remote);
-    if(!n.actor||!n.control||r97_players::ExclusiveFrame(n.actor)||r97_players::Held(n.actor,now)||
-       !revive_tracks::drawing.AllowsOrdinary(1,n.actor,remote.generation,now))return;
+    if(!n.actor||!n.control){note(Gate::SpawnController);return;}
+    if(r97_players::ExclusiveFrame(n.actor)||r97_players::Held(n.actor,now)||
+       !revive_tracks::drawing.AllowsOrdinary(1,n.actor,remote.generation,now)){note(Gate::Occupied);return;}
     static thread_local BagRequest previous{};
     static thread_local std::uint64_t nextPoll{},nextCreate{};
     if(!previous.Matches(r)){previous=r;nextPoll=nextCreate=0;loadedBag.store({},std::memory_order_release);}
     if(!loadedBag.load(std::memory_order_acquire).Matches(r)){
-        if(now<nextPoll)return;
+        if(now<nextPoll){note(Gate::AssetInterval);return;}
         nextPoll=now+250;
-        if(poll(assets,r.art)!=1){++pendingAssets;return;}
-        if(!r.Matches(demand.load(std::memory_order_acquire))||!ValidRequest(r,GetTickCount64()))return;
+        const auto state=poll(assets,r.art);
+        if(state!=1){
+            ++pendingAssets;
+            note(state<0?Gate::AssetFault:Gate::AssetWait);
+            return;
+        }
+        if(!r.Matches(demand.load(std::memory_order_acquire))||!ValidRequest(r,GetTickCount64())){note(Gate::DemandChanged);return;}
         loadedBag.store(r,std::memory_order_release);++readyAssets;
     }
-    if(!r.opened||now<nextCreate||!SpawnReady(n))return;
+    if(!r.opened)return;
+    if(now<nextCreate){note(Gate::CreateInterval);return;}
+    if(!SpawnReady(n)){note(Gate::SpawnGuard);return;}
     const auto physical=ControllerOrProp(local),before=Bound(remote);
     const bool replace=DifferentWorn(physical,before,r.art);
-    if(!replace&&!CanSpawn(physical,n,{r.art,true}))return;
+    if(!replace&&!CanSpawn(physical,n,{r.art,true})){
+        if(!before.prop||before.art!=r.art)note(Gate::SpawnIneligible);
+        return;
+    }
     alignas(32) native_join::Body world{};
-    if(!ReadWorld(n.actor,world))return;
+    if(!ReadWorld(n.actor,world)){note(Gate::SpawnWorld);return;}
     const auto still=demand.load(std::memory_order_acquire);const auto current=Controller(remote);
-    if(!r.Matches(still)||!still.opened||!ValidRequest(still,GetTickCount64())||current.actor!=n.actor||current.control!=n.control)return;
+    if(!r.Matches(still)||!still.opened||!ValidRequest(still,GetTickCount64())||current.actor!=n.actor||current.control!=n.control){
+        note(still.opened?Gate::DemandChanged:Gate::OfferClosed);return;
+    }
     const auto unchanged=[&]{
         const auto check=Bound(remote);
         return SameInstance(check,before)&&DifferentWorn(ControllerOrProp(local),check,r.art);
     };
-    if(replace?!unchanged():!CanSpawn(Controller(local),current,{r.art,true}))return;
+    if(replace?!unchanged():!CanSpawn(Controller(local),current,{r.art,true})){note(Gate::DemandChanged);return;}
     ++spawnAttempts;nextCreate=now+600;
-    if(!CreateOnVm(current,world,r))return;
+    if(!CreateOnVm(current,world,r)){note(Gate::CreateFailed);return;}
     if(replace){replacing={before,local,r.art};FinishReplacement(local,remote);}
     const auto seen=Bound(remote);
     if(seen.actor==n.actor&&seen.control==n.control&&seen.art==r.art)++spawnReadbacks;
+    else note(Gate::SpawnUnconfirmed);
 }
 template<class Current> Binding EnsureProp(Handle local,Handle remote,const Bag& wanted,Current current){
     const auto found=Bound(remote);

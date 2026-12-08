@@ -37,13 +37,15 @@ inline const standalone::player_math::Matrix* __fastcall FixtureModelJoint(b::Pt
     return reinterpret_cast<const standalone::player_math::Matrix*>(models)+index;
 }
 
-inline void Open(bool guest){
+inline void Open(bool guest,bool patrol=false){
     using namespace backpack_drawn_tests;
     ControllerImage image;TestSeats seats(image.base);
     constexpr auto ellie=inv::Sid("backpack-ellie-16"),joel=inv::Sid("backpack-abby");
-    const auto art=guest?ellie:joel;
+    const auto art=patrol?inv::Sid("backpack-ellie"):guest?ellie:joel;
+    const auto outfit=patrol?inv::Sid("ellie-patrol"):guest?inv::Sid("ellie-seattle-skin"):inv::Sid("joel");
     Player viewer(image.base,guest?401:501,guest?joel:ellie),actor(image.base,guest?402:502,art);
     const auto local=viewer.Bind(image.base),peer=actor.Bind(image.base);
+    Put(peer.actor+0x180,outfit);
     seats.Set(local.owner,peer.owner);image.Bind(peer);
     SkinJob peerBody(peer.actor,Worn),peerProp(peer.prop,art);
     SkinJob localBody(local.actor,Worn),localProp(local.prop,local.art);
@@ -64,16 +66,24 @@ inline void Open(bool guest){
     if(guest){panel.emplace(peerProp);panel->Set(panelTracks[0].half);}
     b::PropLayer layer{};std::uint64_t lastClip{};unsigned plays{};
     const auto play=[&](std::uint64_t clip,float,float){lastClip=clip;layer.playing=clip;++plays;return true;};
-    const auto read=[&](b::LidSample& sample){return b::Lid(r,sample,FixtureModelJoint);};
+    float nativePhase=patrol?0.f:.5f;
+    const auto read=[&](b::LidSample& sample){
+        sample.nativePhase=nativePhase;return b::Lid(r,sample,FixtureModelJoint);
+    };
     const auto gate=[](b::evidence::Gate g){return b::evidence::gates[unsigned(g)].count.load();};
     const auto panelReads=gate(b::evidence::Gate::PanelRead),panelProofs=gate(b::evidence::Gate::PanelMoved);
     const auto now=GetTickCount64();const auto live=[]{return true;};
     const auto stationary=b::evidence::gates[static_cast<unsigned>(b::evidence::Gate::LidStationary)].count.load();
     b::ConfirmClip(layer,r,now-145,play,read,live);
+    const auto delay=gate(b::evidence::Gate::ProbeDelay);
+    b::ConfirmClip(layer,r,now-120,play,read,live);
+    Check(gate(b::evidence::Gate::ProbeDelay)==delay+1&&plays==1,"a 25 ms wait is accounted without restarting stock");
+    if(guest&&!patrol)nativePhase=.55f;
     b::ConfirmClip(layer,r,now-75,play,read,live);
     display();
     Check(!swap.opens&&!pub::Visible(peer.prop)&&plays==2&&b::evidence::gates[
           static_cast<unsigned>(b::evidence::Gate::LidStationary)].count==stationary+1,"stationary stock lid keeps the costume worn");
+    Check(!b::VisibleOpenSwap(peer,Costume),"the still-worn stock model prevents a visible-open score");
     if(guest)panel->Set(panelTracks[0].later);
     else peerProp.models[2*16+12]=.012f;
     b::ConfirmClip(layer,r,now,play,read,live);display();display();
@@ -83,8 +93,12 @@ inline void Open(bool guest){
           pub::Visible(peer.prop)&&!pub::Visible(peer.actor),"one stock open swaps the visible models after measured travel");
     Check(gate(b::evidence::Gate::PanelRead)==panelReads+(guest?4:0)&&
           gate(b::evidence::Gate::PanelMoved)==panelProofs+(guest?1:0),"only the missing-lid Ellie rig used the retail top panel");
+    Check(b::VisibleOpenSwap(peer,Costume),"the visible loose and hidden named worn masks agree with the stock fixture");
+    pub::Mask(peerBody.draw,true);
+    Check(!b::VisibleOpenSwap(peer,Costume),"a second visible worn bag fails even after a stock clip start");
+    pub::Mask(peerBody.draw,false);
     std::printf("Backpack open %s stockOpens=%u visibleLoose=1 bodyWorn=0 clipStarts=1 stationaryOpens=0\n",
-        guest?"Ellie-to-Joel":"Joel-to-Ellie",swap.opens);
+        patrol?"Patrol-Ellie-to-Joel":guest?"Ellie-to-Joel":"Joel-to-Ellie",swap.opens);
     b::ReleaseAuthority();b::presented={};b::stockEnter=enter;pub::stock=nullptr;
 }
 
@@ -119,6 +133,37 @@ inline void PanelControls(){
     Check(!b::DriveClip(layer,r,2066,play,read)&&!layer.ready,"a replaced rig table cannot manufacture motion");
 }
 
+inline void HiddenSkin(){
+    using namespace backpack_drawn_tests;
+    ControllerImage image;TestSeats seats(image.base);
+    const auto art=inv::Sid("backpack-ellie");
+    Player viewer(image.base,951,inv::Sid("backpack-abby")),actor(image.base,972,art);
+    const auto local=viewer.Bind(image.base),peer=actor.Bind(image.base);
+    seats.Set(local.owner,peer.owner);SkinJob skin(peer.prop,art),other(local.prop,local.art);
+    const auto stock=b::stockSkinCopy;b::stockSkinCopy=SkinJob::Stock;
+    b::drawing::watched[0]=0;b::drawing::watched[1]=0;
+    const auto token=b::probe_skin::Begin(peer,b::MeshOf(peer),1);
+    const auto visible=b::measure::paletteReads[1].load();
+    auto copy=[&](SkinJob& job,Point position){
+        job.model=position;Put(Addr(job.ctx)+0xc8,0u);SkinJob::running=&job;
+        const auto old=job.calls;
+        Check(b::CopyDrawnSegment(job.ctx.data(),nullptr,job.src.data(),0,8)==73&&GetLastError()==423&&job.calls==old+1,
+              "the observed hidden skin call forwards once with its stock return and last error");
+    };
+    copy(other,{4,2,1});copy(skin,{.4f,.3f,.2f});copy(skin,{.4f,.32f,.2f});
+    const auto reads=b::probe_skin::End(token);
+    Check(reads.matched==2&&reads.planned==2&&reads.completed==2&&
+          std::abs(reads.first[1]-.3f)<.00001f&&std::abs(reads.last[1]-.32f)<.00001f&&
+          b::measure::paletteReads[1]==visible,"completed hidden skin follows stock while visible draw counts stay zero");
+    const auto old=b::probe_skin::Begin(peer,b::MeshOf(peer),1);
+    Put(Addr(skin.ctx)+0xc8,0u);
+    const auto plan=b::probe_skin::Before(Addr(skin.ctx),Addr(skin.src),0,8);
+    const auto next=b::probe_skin::Begin(peer,b::MeshOf(peer),1);
+    Put(Addr(skin.ctx)+0xc8,1u);b::probe_skin::After(plan,Addr(skin.ctx));
+    Check(b::probe_skin::End(old).completed==0&&b::probe_skin::End(next).completed==0,
+          "a previous probe completion cannot be credited to a later window");
+    b::stockSkinCopy=stock;
+}
 inline void Resources(){
     namespace a=native_join::appearance;
     // The test registry supplies the answers independently of the asset poll.
@@ -146,7 +191,10 @@ inline void Resources(){
 inline void Run(){
     const bool ready=b::ready.exchange(true),peer=b::inventoryPeer.exchange(true),base=b::negotiated.exchange(true),
         track=b::drawTrackPeer.exchange(true);
-    Resources();Open(true);Open(false);PanelControls();
+    Resources();Open(true);Open(true,true);Open(false);PanelControls();HiddenSkin();
+    std::ostringstream outcomes;b::evidence::outfits.Write(outcomes);
+    std::printf("Backpack outfit fixture %s\n",outcomes.str().c_str());
+    std::puts("PASS r329 per-outfit backpack probes distinguish native phase, completed hidden skin and the visible stock swap");
     b::ready=ready;b::inventoryPeer=peer;b::negotiated=base;b::drawTrackPeer=track;
     std::puts("PASS r326 retail Ellie top-panel motion admits the private bag in all four stances and preserves Joel's lid proof");
     std::puts("PASS r319 both signed backpack directions swap visible stock models and retain named pending evidence");

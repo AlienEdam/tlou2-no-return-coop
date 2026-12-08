@@ -26,7 +26,10 @@ struct Binding {
     bool active{},visible{},option{};
 };
 inline evidence::Event BagEvent(const Binding& bag,std::uint64_t binding=0,unsigned clip=0){
-    return {bag.art,binding,GetTickCount64(),0,bag.owner.generation,bag.propHandle.generation,clip};
+    evidence::Event event{bag.art,binding,GetTickCount64(),0,bag.owner.generation,bag.propHandle.generation,clip};
+    event.boundArt=bag.art;
+    if(bag.actor)mem::Read(bag.actor+0x180,event.outfit);
+    return event;
 }
 inline bool Same(const Handle& a,const Handle& b){return a.slot&&a.slot==b.slot&&a.generation&&a.generation==b.generation;}
 template<class Reader,class Resolve> Binding Inspect(Ptr base,Handle seat,Reader read,Resolve resolve){
@@ -579,7 +582,9 @@ template<class Commit,class Publish> Ptr PublishPropJob(Ptr job,Commit commit,Pu
 inline Ptr __fastcall PublishProp(Ptr job){return PublishPropJob(job,CommitGroupWorld,stockPublish);}
 inline void ReleaseAuthority(){
     demand.store({},std::memory_order_release);
-    playRequest.store({});clipProof.store({});drawing::watched[1]=0;
+    const auto previous=playRequest.exchange({});
+    if(previous.bag.art)evidence::Note(evidence::Gate::NoRequest,PlayEvent(previous));
+    probe_skin::Cancel();clipProof.store({});drawing::watched[1]=0;
     wantedActor.store(0,std::memory_order_release);wantedProp.store(0,std::memory_order_release);
     remoteBound.store({},std::memory_order_release);bagOwnsCarry.store({},std::memory_order_release);
 }
@@ -603,27 +608,49 @@ template<class Current> void Restore(Handle local,Handle remote,std::uint64_t bi
 }
 template<class Current> void DrawInventory(Handle local,Handle remote,std::uint64_t binding,const partner_hideout::Inventory& v,
                                           Bag legacy,Current current){
+    using evidence::Gate;
+    const auto noteOffer=[&](Gate gate,const Binding& candidate=Binding{}){
+        auto bag=candidate;
+        if(!bag.actor)bag.actor=mem::Resolve(remote);
+        auto event=BagEvent(bag,binding,v.track.clip);event.art=v.bag.art;event.actorGeneration=remote.generation;
+        evidence::Note(gate,event);
+    };
     if(!inventoryPeer.load(std::memory_order_relaxed)){
+        if(v.bag.off||v.track.clip)noteOffer(Gate::Capability);
         ReleaseAuthority();presented={};Apply(local,remote,legacy,current);return;
     }
     ++displayPhases[static_cast<unsigned>(v.phase)];
     const bool tracking=drawTrackPeer.load()&&v.track.enabled;
-    if(v.phase==partner_hideout::InventoryPhase::Unknown||!current()){Restore(local,remote,binding,current);return;}
+    const bool opening=v.bag.off||v.track.clip||v.phase==partner_hideout::InventoryPhase::Opening;
+    if(v.phase==partner_hideout::InventoryPhase::Unknown||!current()){
+        if(opening)noteOffer(v.phase==partner_hideout::InventoryPhase::Unknown?Gate::UnknownPhase:Gate::RequestChanged);
+        Restore(local,remote,binding,current);return;
+    }
     if(!v.bag.art||!v.bag.off){
+        if(!v.bag.art&&(opening||v.phase==partner_hideout::InventoryPhase::Holding))noteOffer(Gate::NoBagLook);
         if(v.phase==partner_hideout::InventoryPhase::Holding&&!v.bag.art)return;
         const bool warming=tracking&&v.track.clip&&v.track.stage==backpack_track::Stage::Opening;
+        if(opening&&!warming&&v.bag.art)noteOffer(!tracking?Gate::PeerUntracked:!v.track.clip?Gate::PeerClipMissing:Gate::OwnerWorn);
         if(!warming||presented.Owns(remote,binding))Restore(local,remote,binding,current);
         if(v.bag.art&&current()){
             Offer(local,remote,v.bag,GetTickCount64());Apply(local,remote,v.bag,current);
             auto worn=Bound(remote);
             if(warming){
                 auto loose=v.bag;loose.off=true;worn=EnsureProp(local,remote,loose,current);
-                if(worn.art==loose.art&&PrivatePartner(ControllerOrProp(local),worn)&&current())
-                    playRequest.store({worn,v.track,GetTickCount64()+180,binding});
+                if(!worn.prop)noteOffer(Gate::PropMissing,worn);
+                else if(worn.art!=loose.art)noteOffer(Gate::WrongLook,worn);
+                else if(!PrivatePartner(ControllerOrProp(local),worn))noteOffer(Gate::PrivateBinding,worn);
+                else if(!current())noteOffer(Gate::RequestChanged,worn);
+                else{
+                    const auto event=BagEvent(worn,binding,v.track.clip);
+                    playRequest.store({worn,v.track,GetTickCount64()+180,binding,event.outfit});
+                    evidence::Note(Gate::ProbeSubmitted,event);
+                }
             }
             if(tracking&&worn.prop&&!worn.visible&&!worn.active&&worn.art==v.bag.art&&current())
                 drawing::Watch(1,worn,false,v.track.stage,v.track,GetTickCount64());
         }
+        else if(warming&&v.bag.art)noteOffer(Gate::WarmDeferred);
         if(tracking&&!v.bag.art&&!v.bag.off&&current()){
             const auto worn=drawing::DrawBinding(remote,false);
             if(worn.actor&&!worn.prop)drawing::Watch(1,worn,false,v.track.stage,v.track,GetTickCount64());
@@ -631,9 +658,9 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
         return;
     }
     const auto copy=EnsureProp(local,remote,v.bag,current);
-    auto event=BagEvent(copy,binding,v.track.clip);
+    auto subject=copy;if(!subject.actor)subject.actor=mem::Resolve(remote);
+    auto event=BagEvent(subject,binding,v.track.clip);
     event.art=v.bag.art;event.actorGeneration=remote.generation;
-    using evidence::Gate;
     evidence::Note(!tracking?Gate::PeerUntracked:v.track.clip?Gate::PeerClip:Gate::PeerClipMissing,event);
     if(!copy.actor){evidence::Note(Gate::PropMissing,event);return;}
     if(copy.art!=v.bag.art){evidence::Note(Gate::WrongLook,event);return;}
@@ -641,7 +668,8 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
     if(!current()){evidence::Note(Gate::RequestChanged,event);return;}
     const auto now=GetTickCount64();
     if(tracking){
-        PlayRequest request{copy,v.track,now+180,binding};playRequest.store(request);
+        PlayRequest request{copy,v.track,now+180,binding,event.outfit};playRequest.store(request);
+        evidence::Note(Gate::ProbeSubmitted,event);
         const bool showing=presented.Owns(remote,binding)&&presented.art==copy.art&&Same(presented.prop,copy.propHandle);
         if(!Proved(request,now)&&!showing){
             evidence::Note(Gate::WaitForLid,event);
@@ -657,7 +685,10 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
         static thread_local Handle probed{};static thread_local std::uint64_t nextProbe{};
         if(!Same(probed,live.propHandle)||now>=nextProbe){
             probed=live.propHandle;nextProbe=now+100;
-            PresentParts(live,[&]{return current()&&HeldRemote(live.control,live.prop);});
+            const auto still=[&]{return current()&&HeldRemote(live.control,live.prop);};
+            PresentParts(live,still);
+            if(still()&&VisibleOpenSwap(live)&&still())evidence::Note(Gate::SwapVisible,event);
+            else evidence::Note(Gate::SwapUnmeasured,event);
         }
         {
             std::unique_lock guard(meshLock,std::try_to_lock);

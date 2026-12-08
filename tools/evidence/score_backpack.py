@@ -17,6 +17,42 @@ def point(sample):
     return None
 
 
+def outfit_directions(physical, observer):
+    """Pair the same costume and bag across independent physical and observer processes."""
+    def rows(report, physical_seat):
+        return {(r["outfit"], r["bagLook"]): r for r in report["rows"] if r["physical"] == physical_seat}
+
+    owners = rows(physical, True)
+    viewers = rows(observer, False)
+    scores = []
+    for outfit, bag in sorted(owners.keys() | viewers.keys()):
+        owner = owners.get((outfit, bag), {})
+        viewer = viewers.get((outfit, bag), {})
+        source = owner.get("gates", {})
+        seen = viewer.get("gates", {})
+        detached = sum(source.get(k, 0) for k in ("ownerClipPresent", "ownerClipMissing", "ownerBindingUnavailable"))
+        received = sum(seen.get(k, 0) for k in ("peerClipPresent", "peerClipMissing", "peerTrackAbsent"))
+        if not detached and not received:
+            continue
+        opening = placement = "missing"
+        measured = None
+        if outfit and bag and detached and received:
+            opening = "pass" if all(seen.get(k) for k in (
+                "layerStarted", "lidMoved", "visibleLooseAndHiddenWorn")) else "fail"
+            a = point({"loose": True, "relativeM": viewer.get("worstOwnerRelativeM")})
+            b = point({"loose": True, "relativeM": viewer.get("worstObserverRelativeM")})
+            if a is not None and b is not None and viewer.get("pairedHolding"):
+                measured = math.dist(a, b)
+                if all((owner.get("holdingDraws"), owner.get("ownerFloors"),
+                        viewer.get("ownerFloors"), viewer.get("observerFloors"))):
+                    placement = "pass" if measured <= 0.05 else "fail"
+        scores.append({"outfit": outfit, "bagLook": bag, "physicalDetached": detached, "receivedLoose": received,
+                       "opening": opening, "holdingPlacement": placement, "worstHoldingErrorM": measured,
+                       "gates": seen, "firstStationary": viewer.get("firstStationary"),
+                       "lastComparison": viewer.get("lastComparison")})
+    return scores
+
+
 def direction(physical, observer):
     source = physical["drawnBackpack"]
     display = observer["drawnBackpack"]
@@ -48,12 +84,21 @@ def direction(physical, observer):
     placement = "missing"
     if matching and distance is not None and all(counts.values()):
         placement = "pass" if distance <= 0.05 else "fail"
-    return {"bagLook": physical["ownerBagLook"], "matchingObservedLook": matching,
+    result = {"bagLook": physical["ownerBagLook"], "matchingObservedLook": matching,
             "physicalDetachedSamples": detached, "observerHoldingSamples": incoming,
             "confirmedOpen": opens, "propClipStarts": clips, "lidMotionProofs": lids,
             "visiblePropMaskReadbacks": masks, "wornRowHidden": worn, "opening": opening,
             **counts, "signedOwnerRelativeM": owner, "observerRelativeM": seen,
             "worstHoldingErrorM": distance, "holdingPlacement": placement}
+    if "outfits" in source or "outfits" in display:
+        src = source.get("outfits", {"rows": [], "overflow": 1})
+        dst = display.get("outfits", {"rows": [], "overflow": 1})
+        result["outfits"] = rows = outfit_directions(src, dst)
+        complete = bool(rows) and not (src["overflow"] or dst["overflow"])
+        for key in ("opening", "holdingPlacement"):
+            result[key] = ("fail" if any(row[key] == "fail" for row in rows) else
+                           "pass" if complete and all(row[key] == "pass" for row in rows) else "missing")
+    return result
 
 
 def score(session):

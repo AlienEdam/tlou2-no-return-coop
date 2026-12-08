@@ -95,6 +95,7 @@ inline void Write(std::ostream& out){
         out<<'"'<<watchNames[i]<<"\":["<<watches[i][0]<<','<<watches[i][1]<<']';
     }
     out<<"},\"openGates\":";evidence::WriteGates(out);
+    out<<",\"outfits\":";evidence::outfits.Write(out);
     out<<",\"ownerListsWithoutCraft\":";evidence::WriteOwnerLists(out);
     out<<",\"resources\":";evidence::resources.Write(out);out<<'}';
 }

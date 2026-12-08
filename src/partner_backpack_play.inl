@@ -1,6 +1,8 @@
 struct LidSample {
     MeshView mesh{};
     std::uint64_t joint{};
+    unsigned index{};
+    float nativePhase{-1};
     backpack_track::Point position{};
     bool SameJoint(const LidSample& other)const{
         return joint==other.joint&&mesh.prop==other.mesh.prop&&mesh.generation==other.mesh.generation&&
@@ -12,7 +14,8 @@ inline constexpr auto packTop=backpack_track::Sid("pack_top_bm");
 struct PropLayer {
     Binding bag{};std::uint64_t binding{},last{},probe{},started{};std::uint8_t clip{};
     bool ready{};float phase{};LidSample lid{};
-    std::uint64_t playing{};
+    std::uint64_t playing{},skinWindow{};
+    unsigned probeBodyClip{};
     std::array<std::uint64_t,backpack_track::Clips.size()> resolved{};
 };
 inline PropLayer layer;
@@ -28,7 +31,11 @@ inline bool Lid(const PlayRequest& request,LidSample& sample,
         evidence::Note(evidence::Gate::LidJoint,PlayEvent(request));
         // Ellie's matching retail skeleton and clip bank animate a top panel.
         // Its parent-relative translation excludes both prop and character motion.
-        if(v.rig!=0x1a01b39eu||v.hierarchy!=0xfc9a47cau||!drawing::NamedIndex(v,packTop,index))return false;
+        if(v.rig!=0x1a01b39eu||v.hierarchy!=0xfc9a47cau){
+            evidence::Note(evidence::Gate::UnsupportedRig,PlayEvent(request));return false;
+        }
+        if(!drawing::NamedIndex(v,packTop,index)){evidence::Note(evidence::Gate::PanelAbsent,PlayEvent(request));return false;}
+        sample.index=index;
         sample.joint=packTop;
         if(mem::Read(v.rows+48ull*index+32,sample.position)&&backpack_track::Bounded(sample.position,8)&&MeshOf(bag)==v){
             evidence::Note(evidence::Gate::PanelRead,PlayEvent(request));
@@ -37,6 +44,7 @@ inline bool Lid(const PlayRequest& request,LidSample& sample,
         evidence::Note(evidence::Gate::LidRead,PlayEvent(request));
         return false;
     }
+    sample.index=index;
     auto& p=sample.position;
     // Model space excludes motion of the character and its prop locator.
     __try{
@@ -49,21 +57,34 @@ inline bool Lid(const PlayRequest& request,LidSample& sample,
 }
 template<class Play,class Read> bool DriveClip(PropLayer& state,const PlayRequest& r,std::uint64_t now,Play play,Read lid){
     using namespace backpack_track;
-    if(!r.sample.clip||r.sample.clip>Clips.size())return false;
+    if(!r.sample.clip||r.sample.clip>Clips.size()){evidence::Note(evidence::Gate::ClipIndex,PlayEvent(r));return false;}
     if(!SameInstance(state.bag,r.bag)||state.binding!=r.binding||now<state.last||now-state.last>220){
         evidence::Note(evidence::Gate::LayerReset,PlayEvent(r));
+        if(state.skinWindow)probe_skin::End(state.skinWindow);
         state={};state.bag=r.bag;state.binding=r.binding;
     }
     state.last=now;const auto& clip=Clips[r.sample.clip-1];
     if(!state.ready){
-        if(state.probe&&now-state.probe<66)return false;
+        if(state.probe&&now-state.probe<66){evidence::Note(evidence::Gate::ProbeDelay,PlayEvent(r,state.playing));return false;}
         if(state.probe){
             LidSample current{};
-            if(!lid(current)){state.probe=0;return false;}
+            const auto skins=probe_skin::End(state.skinWindow);
+            if(!lid(current)){
+                evidence::Note(evidence::Gate::ProbeFollowupMissing,PlayEvent(r,state.playing));
+                state.probe=0;return false;
+            }
             if(current.SameJoint(state.lid)){
                 const auto& a=state.lid.position;const auto& b=current.position;
                 const float moved=std::abs(b[0]-a[0])+std::abs(b[1]-a[1])+std::abs(b[2]-a[2]);
                 const auto event=PlayEvent(r,state.playing,moved);
+                evidence::ProbePair pair{};
+                pair.start=state.probe;pair.end=now;pair.clip=state.playing;pair.joint=current.joint;
+                pair.rig=current.mesh.rig;pair.hierarchy=current.mesh.hierarchy;pair.jointIndex=current.index;
+                pair.startBodyClip=state.probeBodyClip;pair.endBodyClip=r.sample.clip;
+                pair.actorGeneration=r.bag.owner.generation;pair.propGeneration=r.bag.propHandle.generation;
+                pair.startPhase=state.lid.nativePhase;pair.endPhase=current.nativePhase;
+                pair.before=a;pair.after=b;pair.travel=moved;pair.skin=skins;
+                evidence::outfits.Compare(event,pair,moved>.003f);
                 evidence::Note(moved>.003f?evidence::Gate::LidMoved:evidence::Gate::LidStationary,event);
                 if(moved>.003f){
                     if(current.joint==packTop)evidence::Note(evidence::Gate::PanelMoved,event);
@@ -78,7 +99,15 @@ template<class Play,class Read> bool DriveClip(PropLayer& state,const PlayReques
             const auto probeClip=Clips[index/BankSize*BankSize+IntroSlot(index)].prop;
             if(!play(probeClip,.5f,0.f)){evidence::Note(evidence::Gate::ProbeRefused,PlayEvent(r,probeClip));return false;}
             evidence::Note(evidence::Gate::ProbeStarted,PlayEvent(r,state.playing));
-            state.probe=lid(state.lid)?now:0;return false;
+            state.lid={};
+            if(lid(state.lid)){
+                state.probe=now;state.probeBodyClip=r.sample.clip;
+                state.skinWindow=probe_skin::Begin(r.bag,state.lid.mesh,state.lid.index);
+                evidence::Note(evidence::Gate::ProbeBaseline,PlayEvent(r,state.playing));
+            }else{
+                state.probe=0;evidence::Note(evidence::Gate::ProbeBaselineMissing,PlayEvent(r,state.playing));
+            }
+            return false;
         }
     }
     const auto phase=r.sample.phase;
@@ -102,6 +131,8 @@ template<class Play,class Read> bool DriveClip(PropLayer& state,const PlayReques
 
 template<class Play,class Read,class Current>
 void ConfirmClip(PropLayer& state,const PlayRequest& r,std::uint64_t now,Play play,Read lid,Current live){
-    if(DriveClip(state,r,now,play,lid)&&live())
+    if(DriveClip(state,r,now,play,lid)&&live()){
         clipProof.store({r.bag.owner,r.bag.propHandle,r.binding,now+180,r.sample.clip});
+        evidence::Note(evidence::Gate::Proof,PlayEvent(r,state.playing));
+    }
 }

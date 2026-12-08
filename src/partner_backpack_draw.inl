@@ -161,6 +161,30 @@ template<class Current> bool PresentWorn(const Binding& viewer,const Binding& ta
     if(!PresentChildren(viewer,target,actor,prop,wear,current,StockChild,SetChild))return false;
     ++confirmedWorn;return true;
 }
+// Read the submitted prop and each worn surface selected by this outfit.
+inline bool VisibleOpenSwap(const Binding& target,std::uint64_t(*wornName)(Ptr)=WornPart){
+    DrawParts prop{},body{};
+    if(!Parts(target.prop,prop)||SubmittedPart(prop)!=DrawState::Visible||!Parts(target.actor,body))return false;
+    bool hidden=false;
+    if(const auto name=wornName(target.actor)){
+        const auto state=SubmittedPart(body,name);
+        if(state==DrawState::Visible)return false;
+        hidden=state==DrawState::Hidden;
+    }
+    Children children{};
+    if(!ChildrenOf(target.actor,children))return false;
+    for(unsigned which=0;children.count&&which<2;++which){
+        unsigned index{};std::uint64_t name{};
+        if(!StockChild(target.actor,children,which,index,name))return false;
+        if(!name)break;
+        const auto child=ChildAt(children,index);
+        if(!child)continue;
+        DrawParts part{};
+        if(!Parts(child,part)||SubmittedPart(part)!=DrawState::Hidden)return false;
+        hidden=true;
+    }
+    return hidden;
+}
 // A streamed model may have been hidden while its asynchronous create event completed.
 // Repair just the ordinary viewport after the native owner commit. Respect other channels.
 template<class Current> bool PresentParts(const Binding& target,Current current){
