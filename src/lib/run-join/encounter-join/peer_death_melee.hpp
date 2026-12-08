@@ -29,8 +29,9 @@ DeathReading ClassifyNativeDeath(std::uintptr_t body,std::uint32_t generation,
     if(!observed)return {};
     const auto delay=observe(*observed);
     if(!delay)return {};
+    if(delay->signedWait&&observed->signedPlayback&&!observed->rescueStruggle)return {MeleeAtDeath::LocalPair};
     if(delay->victimReleased)return NativeDeathReading(body,generation,{});
-    if(delay->wait||reserved())return {MeleeAtDeath::LocalPair};
+    if(delay->wait||delay->signedWait||(!delay->expired&&reserved()))return {MeleeAtDeath::LocalPair};
     return NativeDeathReading(body,generation,observed->victim);
 }
 struct PeerDeathDamage {

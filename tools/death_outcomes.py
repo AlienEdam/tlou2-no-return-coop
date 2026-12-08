@@ -1,0 +1,253 @@
+"""Compare peer deaths and witnessed stock effects on the two process-matched seats."""
+from collections import Counter, defaultdict
+import json
+
+import enemy_motion
+
+
+def roster(status):
+    return status.get("enemies", {}).get("roster", {})
+
+
+def read_motion(folder, seats, statuses):
+    capture = enemy_motion.Capture()
+    path = folder / "manifest.json"
+    machines = json.loads(path.read_bytes()).get("machines", {}) if path.exists() else {}
+    for seat, status in statuses.items():
+        pid, birth = status.get("processId"), status.get("processCreationFiletime")
+        if not pid or not birth or status.get("role") not in ("host", "guest"):
+            continue
+        name = seats[seat]
+        member = folder / name / f"NoReturnStandalone.enemy-motion.{pid}.{birth}.jsonl"
+        if not member.is_file():
+            continue
+        receipts = [f["sha256"] for f in machines.get(name, {}).get("files", [])
+                    if isinstance(f, dict) and f.get("path") == member.name and f.get("sha256")]
+        if path.exists() and len(receipts) != 1:
+            capture.issues.append(f"{name}/{member.name} has no unique collector receipt")
+            continue
+        capture.read(member, (name, pid, birth), status["role"] == "host", receipts[0] if receipts else None)
+    return capture
+
+
+def indexed(rows, target):
+    result = defaultdict(list)
+    for row in rows:
+        key = target(row)
+        if key:
+            result[key].append(row)
+    return result
+
+
+def side(status, target):
+    book = roster(status)
+    dispatch = status.get("infectedLethalBlows", {}).get("dispatches", {})
+    return dict(events=indexed(book.get("deathHistory", []), target),
+                settlements=indexed(book.get("deathSettlements", {}).get("rows", []), target),
+                draws=indexed(status.get("enemyDeathDraws", {}).get("rows", []), target),
+                blows=indexed(dispatch.get("rows", []), target),
+                fullDispatch=dispatch.get("total") == len(dispatch.get("rows", [])),
+                notices=indexed(book.get("guestDeathNotices", []), target))
+
+
+def specimen(data, key, actor, verified_pose):
+    events = data["events"][key]
+    deaths = [e for e in events if e["event"] == "dead"]
+    rows = data["draws"][key]
+    first = None
+    if len(deaths) == 1:
+        died = deaths[0]["tick"]
+        gen = deaths[0].get("victimGeneration")
+        candidates = [r for r in rows if verified_pose(r, actor) and r.get("draws", 0) > 0
+                      and died <= r["firstTick"] <= r["lastTick"] and
+                      (r["generation"] == gen if gen else
+                       0 < r.get("precedingLiveTick", 0) <= died <= r["firstTick"] <= r["precedingLiveTick"] + 150)]
+        first = min(candidates, key=lambda r: r["firstTick"], default=None)
+    blows = data["blows"][key]
+    return dict(nativeDeathTicks=[e["tick"] for e in deaths],
+                physicalKills=[r for r in blows if r.get("physical") and r.get("hpBefore", 0) > 0 and r.get("hpAfter") == 0],
+                mirrorBlows=[r for r in blows if r.get("physical") == 0], fullDispatch=data["fullDispatch"],
+                firstCorpse=first, events=events, settlements=data["settlements"][key],
+                guestNotices=data["notices"][key])
+
+
+def draw_us(clocks, seat, status, room, tick):
+    stamp = clocks.from_tick(seat, room, tick) if tick else None
+    if not stamp:
+        return None
+    trace, qpc = stamp
+    if (trace.pid, trace.birth) != (status.get("processId"), status.get("processCreationFiletime")):
+        return None
+    return qpc * 1_000_000 / trace.freq
+
+
+def compare_draws(key, host, guest, captures, clock, clocks, roles, statuses, limit):
+    result = dict(lastGuestLive=None, guestLiveBeyondLimit=0, visibleDelayMs=None, passed=None)
+    if not host["firstCorpse"] or not clock:
+        return result
+    hs, gs = roles["host"], roles["guest"]
+    hc, gc = host["firstCorpse"], guest["firstCorpse"]
+    hu = draw_us(clocks, hs, statuses[hs], key[:4], hc["firstTick"])
+    if hu is None:
+        return result
+    # Clock segments and generations must belong to these exact process launches.
+    host_draws = [d for d in captures[True] if d.gen == hc["generation"]]
+    host_segments = {d.segment for d in host_draws if abs(d.us-hu) <= 150_000}
+    gens = {e["victimGeneration"] for e in guest["events"] if e.get("victimGeneration")}
+    if gc:
+        gens.add(gc["generation"])
+    if len(gens) != 1 or len(host_segments) != 1:
+        return result
+    draws = [d for d in captures[False] if d.gen in gens and d.drawn()]
+    def measured(us, segment):
+        timing = clock.host_time(us, segment)
+        if not timing or timing[2] not in host_segments:
+            return None
+        delta = (timing[0]-hu)/1000
+        # Two local uptime-to-QPC conversions, each quantized to a Windows tick.
+        error = 32 + timing[1]/1000
+        return dict(ms=round(delta, 3), uncertaintyMs=round(error, 3))
+    # The signed notice is already on this PC. Its local monotonic clock can still
+    # prove a long living draw when the later cross-seat clock bracket is missing.
+    notices = [r["noticeTick"] for r in guest["settlements"] if r.get("noticeTick")]
+    if not notices:
+        notices = [tick for e in guest["events"] for tick in e.get("hostDeathQueueTicks", [])]
+    notice_us = draw_us(clocks, gs, statuses[gs], key[:4], min(notices)) if notices else None
+    if notice_us is not None and draws:
+        last = max(draws, key=lambda d:d.us)
+        if last.us >= notice_us:
+            result["lastLiveAfterLocalNoticeMs"] = round((last.us - notice_us)/1000, 3)
+            result["lastLiveAfterLocalNoticeFrame"] = last.frame
+    for d in draws:
+        delay = measured(d.us, d.segment)
+        if delay and delay["ms"]-delay["uncertaintyMs"] > 0:
+            if not result["lastGuestLive"] or d.us > result["lastGuestLive"]["us"]:
+                result["lastGuestLive"] = dict(**delay, us=d.us, frame=d.frame, generation=d.gen, rig=d.rig)
+            if delay["ms"]-delay["uncertaintyMs"] > limit:
+                result["guestLiveBeyondLimit"] += 1
+    if gc:
+        gu = draw_us(clocks, gs, statuses[gs], key[:4], gc["firstTick"])
+        if gu is not None:
+            periods = {d.segment for d in draws if abs(d.us-gu) <= 150_000}
+            if len(periods) == 1:
+                result["visibleDelayMs"] = measured(gu, next(iter(periods)))
+    delta = result["visibleDelayMs"]
+    if result.get("lastLiveAfterLocalNoticeMs", 0)-16 > limit or result["guestLiveBeyondLimit"] or (delta and delta["ms"]-delta["uncertaintyMs"] > limit):
+        result["passed"] = False
+    elif delta and delta["ms"]+delta["uncertaintyMs"] <= limit:
+        result["passed"] = True
+    return result
+
+
+def effects(owner, observer, target):
+    """Join a physical output to the actual observer resource, generation and native return."""
+    physical, remote = owner.get("enemyWoundEffects", {}), observer.get("enemyWoundEffects", {})
+    host = owner.get("role") == "host"
+    def history(wire):
+        return indexed((dict(x, hostId=x.get("hostEnemy"), guestId=x.get("guestEnemy"))
+                        for x in wire.get("history", []) if x.get("hostShot") == host), target)
+    local_rows, remote_rows = history(physical), history(remote)
+    counts = {}
+    for bucket in ("lethal", "nonlethal", "unknown"):
+        counts[bucket] = dict(contacts=0, blood=Counter(), injury=Counter())
+    trace = owner.get("gunshotTrace", {})
+    by_id = defaultdict(list)
+    for ev in trace.get("events", []):
+        by_id[ev.get("id")].append(ev)
+    details = []
+    for hit in trace.get("contacts", []):
+        key = target(hit)
+        if not key or bool(hit.get("hostOrigin")) != host:
+            continue
+        before, after = hit.get("beforeHp"), hit.get("afterHp")
+        bucket = "unknown" if before is None or after is None or before <= 0 else "lethal" if after == 0 else "nonlethal"
+        counts[bucket]["contacts"] += 1
+        contact = dict(target=key, id=hit["id"], hitSerial=hit.get("hitSerial"), tick=hit["tick"],
+                       beforeHp=before, afterHp=after, bucket=bucket, outputs=[],
+                       stages=[e["stage"] for e in by_id[hit["id"]]])
+        for e in by_id[hit["id"]]:
+            if e["stage"] not in ("native blood emitter", "native CPU blood stamp", "native injury applied"):
+                continue
+            kind = int(e["stage"] != "native injury applied")
+            serial = e.get("effectSerial", 0)
+            n = counts[bucket]["blood" if kind else "injury"]
+            n["captured"] += 1
+            def same(x):
+                return serial and x["serial"] == serial and x["kind"] == kind
+            queued = [x for x in local_rows[key] if same(x) and x["stage"] == "queued" and
+                      x.get("effect") == e.get("effect") and x.get("localGeneration") == hit.get("generation")]
+            observed = dict(serial=serial, kind=kind, queued=bool(queued))
+            if len(queued) == 1:
+                receipt = queued[0]
+                signed = [x for x in remote_rows[key] if same(x) and x.get("hash") == receipt.get("hash")]
+                delivered = any(x["stage"] == "received" for x in signed)
+                # A matching remote receipt proves a send even on older builds without first-send rows.
+                sent = delivered or any(same(x) and x["stage"] == "first send" and x.get("hash") == receipt.get("hash")
+                                        for x in local_rows[key])
+                shown = [x for x in signed if x["stage"] == "presented" and x.get("localGeneration") and
+                         x.get("effect") == receipt.get("effect")]
+                acknowledged = any(same(x) and x["stage"] == "acknowledged" and x.get("hash") == receipt.get("hash")
+                                   for x in local_rows[key])
+                observed.update(sent=sent, received=delivered, presented=len(shown), acknowledged=acknowledged,
+                                receivedTick=next((x["at"] for x in signed if x["stage"] == "received"), None))
+                for label, value in (("sent", sent), ("received", delivered), ("presented", len(shown)), ("acknowledged", acknowledged)):
+                    n[label] += int(value)
+                if len(shown) == 1:
+                    x = shown[0]
+                    observed.update(presentedTick=x["at"], life=x.get("reason"), nativeResult=x.get("nativeResult"))
+                    n[x.get("reason") or "HP unavailable"] += 1
+                    n[x.get("nativeResult") or "native match unmeasured"] += 1
+            contact["outputs"].append(observed)
+        details.append(contact)
+    return dict(byContact=counts, contacts=details,
+                overwrittenContacts=trace.get("overwrittenContacts"), overwrittenEvents=trace.get("overwrittenEvents"),
+                ownerTotals={k:physical.get(k) for k in ("blood","injury")},
+                observerTotals={k:remote.get(k) for k in ("blood","injury")},
+                nativeBloodMatches=observer.get("enemyWoundBlood", {}).get("nativeMatches"),
+                nativeWoundMatches=observer.get("enemyWoundNative", {}).get("alreadyVerified"))
+
+
+def score(folder, seats, statuses, clocks, target, verified_pose, limit):
+    roles = {s.get("role"):seat for seat,s in statuses.items()}
+    result = dict(limitMs=limit, occurrences=[], effects={}, issues=[])
+    if "host" not in roles or "guest" not in roles:
+        result["issues"].append("Missing paired seat")
+        return result
+    cap = read_motion(folder, seats, statuses)
+    result["issues"] = cap.issues
+    shared = {room:enemy_motion.SharedClock(exchanges) for room,exchanges in cap.clocks.items()}
+    states = {role:side(statuses[roles[role]], target) for role in ("host","guest")}
+    keys = set(states["host"]["events"]) | set(states["guest"]["settlements"])
+    for key in sorted(keys):
+        h = specimen(states["host"], key, key[-2], verified_pose)
+        g = specimen(states["guest"], key, key[-1], verified_pose)
+        if not h["nativeDeathTicks"] and not g["settlements"]:
+            continue
+        killers = [seat for seat,s in (("host",h),("guest",g)) if s["physicalKills"]]
+        source = killers[0] if len(killers) == 1 else "unresolved"
+        timing = compare_draws(key,h,g,cap.draws[key],shared.get(key[:4]),clocks,roles,statuses,limit)
+        result["occurrences"].append(dict(target=key, physicalKiller=source, host=h, guest=g, timing=timing))
+    for a,b in (("host","guest"),("guest","host")):
+        result["effects"][a+"To"+b.title()] = effects(statuses[roles[a]],statuses[roles[b]],target)
+    return result
+
+
+def markdown(result):
+    out = ["", "## Peer death presentation", "",
+           "| Run / encounter | Host actor | Host death to guest draw (ms) | Last living guest draw after host death (ms) |",
+           "|---|---:|---:|---:|"]
+    for row in result["occurrences"]:
+        if row["physicalKiller"] == "guest" and row["timing"]["passed"] is not False:
+            continue
+        k, timing = row["target"], row["timing"]
+        def display(m):
+            return f"{m['ms']:.0f} +/- {m['uncertaintyMs']:.0f}" if m else "unmeasured"
+        out.append(f"| {k[2]} / {k[3]} | {k[-2]} | {display(timing['visibleDelayMs'])} | {display(timing['lastGuestLive'])} |")
+    out.extend(["", "| Physical shooter | Contact | Hits | Blood captured / sent / presented | Injury captured / sent / presented |",
+                "|---|---|---:|---:|---:|"])
+    for direction, rows in result["effects"].items():
+        for bucket, c in rows["byContact"].items():
+            def chain(kind):
+                return " / ".join(str(c[kind].get(k, 0)) for k in ("captured","sent","presented"))
+            out.append(f"| {direction} | {bucket} | {c['contacts']} | {chain('blood')} | {chain('injury')} |")
+    return out

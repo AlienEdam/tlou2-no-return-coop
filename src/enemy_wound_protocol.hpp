@@ -14,7 +14,9 @@ enum class Decision {Pending,Presented,Refused};
 struct Verdict {
     Decision state;
     const char* reason;
-    constexpr Verdict(Decision value,const char* detail=nullptr):state(value),reason(detail){}
+    const char* nativeResult{};
+    constexpr Verdict(Decision value,const char* detail=nullptr,const char* output=nullptr):
+        state(value),reason(detail),nativeResult(output){}
     constexpr operator Decision()const{return state;}
 };
 struct CaptureResult {

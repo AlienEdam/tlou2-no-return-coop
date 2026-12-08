@@ -55,7 +55,26 @@ inline CaptureResult RouteCapture(std::uintptr_t shooter,std::uintptr_t victim,c
     return channel.QueueEffect(Scope(link),target,outcome,now,actor.generation,now,trace!=0);
 }
 inline void EnableCapture(unsigned mask=3){routeCapture.store(RouteCapture,std::memory_order_release);channel.SetLocalFeatures(mask);}
-template<class Show> void Present(void* context,Id now,Show&& show){
+inline int PresentationLife(const Body& body){
+    const auto actor=identity::Resolve({body.handle,body.key.id,body.generation});
+    const auto who=guest_combat::Identify(actor);
+    std::uintptr_t component{};float hp{};
+    return actor&&who.id==body.key.id&&who.handle.generation==body.generation&&
+        guest_combat::ReadHealth(mem::game,who,actor,0,component,hp)?(hp>0?1:0):-1;
+}
+struct WoundFrame {
+    struct Applied {Header h;Body body;Id epoch;};
+    std::array<Applied,12> living{};
+    unsigned count{};
+    void Remember(const Header& h,const Body& body,Id epoch){
+        if(count<living.size())living[count++]={h,body,epoch};
+    }
+    template<class Life,class Note> void Finish(Life life,Note note){
+        for(unsigned i=0;i<count;++i)if(life(living[i])==0)note(living[i]);
+        count=0;
+    }
+};
+template<class Show> void Present(void* context,Id now,WoundFrame& frame,Show&& show){
     if(!context||!enemies::worldActive||!native_join::shared.actorAllowed)return;
     channel.Drain(now,[&](const Header& h,const Outcome& fields,Id epoch,std::uint32_t& generation)->Verdict{
         const auto link=enemies::CurrentLink();
@@ -75,19 +94,14 @@ template<class Show> void Present(void* context,Id now,Show&& show){
         const auto actor=identity::Resolve({body.handle,row.key.id,body.generation});
         if(!actor)return {Decision::Pending,"observer body moved during presentation"};
         if(actor==mem::Player(0)||actor==mem::Player(1))return {Decision::Refused,"wound target resolved to a player"};
-        const auto life=[&]()->int{
-            std::uintptr_t component{};float hp{};
-            const auto who=guest_combat::Identify(actor);
-            return who.id==row.key.id&&who.handle.generation==body.generation&&
-                guest_combat::ReadHealth(mem::game,who,actor,0,component,hp)?(hp>0?1:0):-1;
-        };
-        const int before=life();
+        const int before=PresentationLife(body);
         const Presenting replay;const Verdict result=show(actor,fields);
         if(result!=Decision::Presented||result.reason)return result;
-        const int after=life();
-        if(before<0||after<0)return {Decision::Presented,"stock presentation, native HP unavailable"};
+        const int after=PresentationLife(body);
+        if(before==1&&after==1)frame.Remember(h,body,epoch);
+        if(before<0||after<0)return {Decision::Presented,"stock presentation, native HP unavailable",result.nativeResult};
         return {Decision::Presented,before==0?"stock presentation after native zero HP":
-            after==0?"native zero HP during stock presentation":"stock presentation on living body"};
+            after==0?"native zero HP during stock presentation":"stock presentation on living body",result.nativeResult};
     });
 }
 }

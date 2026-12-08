@@ -346,7 +346,7 @@ inline enemy_wounds::Verdict Present(Ptr victim,const Fields& f,Id now){
     if(AssetJoint(asset)!=f.joint)return {Decision::Refused,"local wound joint differs"};
     const auto eligible=LocalModel(victim,asset,f);
     if(eligible!=Decision::Presented)return {eligible,"local model lacks the selected wound table"};
-    if(lastAppearance.Covers(body,model,asset,appearanceEpoch.load(),now,f,before)){++seenAppearance;return Decision::Presented;}
+    if(lastAppearance.Covers(body,model,asset,appearanceEpoch.load(),now,f,before)){++seenAppearance;return {Decision::Presented,nullptr,"existing wound read back"};}
     alignas(16) Descriptor chosen{};
     const auto prepared=MakeDescriptor(victim,asset,f,chosen);
     if(prepared!=Decision::Presented)return {prepared,"local wound descriptor or joint does not match"};
@@ -372,7 +372,7 @@ inline enemy_wounds::Verdict Present(Ptr victim,const Fields& f,Id now){
     Levels after{};
     if(f.changedRegions&&replay.finalEpoch==appearanceEpoch.load()&&ident::Read(victim+0x1a40,after))
         lastAppearance={body,model,asset,replay.finalEpoch,now,f,after};
-    ++reconciled;return Decision::Presented;
+    ++reconciled;return {Decision::Presented,nullptr,"stock injury applied and verified"};
 }
 inline bool Install(Ptr base){
     if(image)return image==base&&selectOriginal&&describeOriginal&&applyOriginal&&lookupOriginal&&bestOriginal;

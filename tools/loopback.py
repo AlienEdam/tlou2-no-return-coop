@@ -502,8 +502,9 @@ def main(exe, report):
             rows = [r for r in result["roster"]["deathHistory"] if r["hostId"] == target]
             holds = [r["tick"] for r in rows if r["event"] == "infected_death_held_partner_action"]
             ended = [r["tick"] for r in rows if r["event"] == "infected_death_action_ended"]
-            assert len(holds) == len(ended) == 2 and ended[0] == holds[1]
-            assert [b-a for a,b in zip(holds,ended)] == [437, expected-437]
+            assert len(holds) == len(ended) == 1 and ended[0] - holds[0] == expected
+            settlement, = [r for r in result["roster"]["deathSettlements"]["rows"] if r["hostId"] == target]
+            assert settlement["samples"]["controller changed in hold"] >= 1
             assert [r["event"] for r in rows].count("kill_ordered") == [r["event"] for r in rows].count("kill_landed") == 1
             assert not any(r["event"] == "infected_death_action_released" for r in rows)
             if os.getenv("NR_DEATH_TEST_RETAIL"):

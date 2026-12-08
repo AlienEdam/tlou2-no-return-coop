@@ -21,6 +21,7 @@
 #include "join_core.hpp"
 #include "peer_death_melee.hpp"
 #include "guest_death_notices.hpp"
+#include "death_settlement.hpp"
 #include "../../enemy/types.hpp"
 
 namespace encounter_join {
@@ -202,6 +203,7 @@ private:
         bool repaired{},replacement{},deathHeld{},deathOrderCanConfirm{};
         bool guestProofRecorded{},guestProofChecked{},guestRosterCredit{},awaitingQueuedFinisher{};
         PlayerLethal playerLethal{};
+        std::uint64_t deathReceipt{};
         DeathAction releasedAction{};
         HostDeathOrder hostOrder{};
         std::uint32_t terminalGeneration{},observedHostGeneration{};
@@ -265,6 +267,8 @@ private:
         std::uint32_t victimGeneration{};
         const char* roleEvidence{};
     };
+    static_assert(MaxEnemies<=NativeDeathDelays::Slots);
+    DeathSettlements settlements_{};
     NativeDeathDelays nativeDeathDelays_{};
     std::atomic<bool> haveHeldGuestDeaths_{};
     std::atomic<bool> newGuestCredit_{};
@@ -287,6 +291,8 @@ private:
     std::array<Plan,MaxEnemies> plans_{}; // here, not on a script thread's stack
 
     void Note(EnemyEventKind kind,const Mine& m,std::uint64_t now,std::uint64_t value=0,PeerDeathDamage damage={},const char* roleEvidence=nullptr) {
+        if(kind==EnemyEventKind::Dead)settlements_.Dead(m.deathReceipt,now);
+        if(kind==EnemyEventKind::Ordered)settlements_.Issued(m.deathReceipt,now);
         const bool terminal=NativeDeathEvent(kind)||kind==EnemyEventKind::Dead||kind==EnemyEventKind::Held||kind==EnemyEventKind::ReplicaReleased||
                             kind==EnemyEventKind::Ordered||kind==EnemyEventKind::Landed||kind==EnemyEventKind::GaveUp||
                             kind==EnemyEventKind::GuestProof||kind==EnemyEventKind::GuestProofChecked;
@@ -354,6 +360,13 @@ private:
         }
         guestNotices_.RecordDecision(key,d,now,receipt,advanced);
     }
+    void BeginDeathReceipt(Mine& m,const Theirs& peer,std::uint64_t at){
+        if(m.deathReceipt||!at||!m.id||!peer.id||!PeerLive()||!ourBoot_||!theirSender_)return;
+        const bool host=role_==Role::Host;
+        m.deathReceipt=settlements_.Begin(host?ourBoot_:theirSender_,host?theirSender_:ourBoot_,seq_,epoch_,
+            m.spawner,m.occurrence,host?m.id:peer.id,host?peer.id:m.id,at);
+        if(m.dead)settlements_.Dead(m.deathReceipt,m.diedAt);
+    }
     void ApplyBoundGuestProof(Mine& m,Theirs& t,std::uint64_t now,bool receipt=false) {
         if(!t.deathTarget||t.deathTarget!=m.id)return;
         const GuestNoticeKey key{ourBoot_,theirSender_,m.spawner,m.id,t.id,t.bulletSerial,seq_,epoch_,m.occurrence};
@@ -374,6 +387,7 @@ private:
         const bool peerAdvanced=t.flags==EnemyAlive;
         const bool credit=standaloneEncounter_&&m.terminalGeneration&&m.observedHostGeneration==m.terminalGeneration;
         record(credit?"credited bound host occurrence":"awaiting host body generation",credit);
+        BeginDeathReceipt(m,t,t.proofAt);
         if(credit){m.guestRosterCredit=true;m.dirty=true;newGuestCredit_=true;haveHeldGuestDeaths_=true;}
         // The ordinary peer row may already say dead. It never supplies host credit.
         if(peerAdvanced){t.firstDeadAt=t.proofAt;t.flags=EnemyDead;}
@@ -420,7 +434,13 @@ private:
     }
     void TrackHostDeath(unsigned slot,const Theirs* peer) {
         auto& m=mine_[slot];
-        if(m.hostOrder.tracked || !HostDeathPair(m,peer))return;
+        if(m.hostOrder.tracked)return;
+        if(peer&&peer->flags==EnemyDead&&(!m.directorTarget||m.directorTarget==peer->id)&&
+           (!m.boundPeer||m.boundPeer==peer->id)){
+            BeginDeathReceipt(m,*peer,peer->firstDeadAt);
+            if(!m.boundPeer)settlements_.Sample(m.deathReceipt,DeathGate::Unbound,peer->receivedAt);
+        }
+        if(!HostDeathPair(m,peer))return;
         m.hostOrder.tracked=true;
         if(std::find(hostOrderSlots_.begin(),hostOrderSlots_.end(),slot)==hostOrderSlots_.end())
             hostOrderSlots_.push_back(slot);
@@ -453,7 +473,12 @@ private:
                 const nr_enemy::Key key{seq_,epoch_,generation_,m.spawner,m.id,m.occurrence};
                 const auto visual=noticeVisual_(key,plan.slot,m.boundPeer,m.terminalGeneration,now);
                 m.awaitingQueuedFinisher=visual.queued.value_or(true);
-                if(m.awaitingQueuedFinisher){newGuestCredit_=true;return;}
+                if(m.awaitingQueuedFinisher){
+                    settlements_.Sample(m.deathReceipt,DeathGate::QueuedFinisher,now);
+                    if(!NativeDeathDelays::Expired(t->proofAt,now)){newGuestCredit_=true;return;}
+                    settlements_.Sample(m.deathReceipt,DeathGate::Deadline,now);
+                    m.awaitingQueuedFinisher=false;
+                }
             }
             if(hostAuthority_&&role_==Role::Host&&t->bulletSerial&&m.bulletSerial!=t->bulletSerial&&
                (now<t->proofAt||now-t->proofAt<GuestBulletWaitMs))return;
@@ -609,7 +634,10 @@ private:
         if(plan.hostOrder&&(!HostDeathPair(m,t)||!m.hostOrder.tracked))return false;
         if(role_==Role::Host&&m.terminalGeneration&&m.observedHostGeneration&&m.terminalGeneration!=m.observedHostGeneration)return false;
         if(actorGeneration){
-            if(m.terminalGeneration&&m.terminalGeneration!=actorGeneration)return false;
+            if(m.terminalGeneration&&m.terminalGeneration!=actorGeneration){
+                settlements_.Sample(m.deathReceipt,DeathGate::TargetGenerationChanged,plan.hostOrder?lastHostFrame_:polledAt_,actorGeneration);
+                return false;
+            }
             m.terminalGeneration=actorGeneration;
         }
         if(abandoned&&role_==Role::Host&&m.guestRosterCredit){
@@ -682,7 +710,9 @@ private:
                 auto& m=mine_[plan.slot];
                 if(m.id!=plan.id||m.boundPeer!=plan.peerId||theirSender_!=plan.peerBoot)continue;
                 if(plan.reading.killed){Commit(plan,now);continue;}
-                if(!plan.reading.alive)continue;
+                if(!plan.reading.alive){
+                    settlements_.Sample(m.deathReceipt,DeathGate::LifeUnavailable,now,m.terminalGeneration);continue;
+                }
                 auto& order=m.hostOrder;
                 if(order.count<HostDeathMaxOffers && (!order.count ||
                    (now>order.ticks[order.count-1] && now-order.ticks[order.count-1]>HostDeathRetryMs))){
@@ -698,6 +728,8 @@ private:
             if(m.id!=plan.id||m.boundPeer!=plan.peerId||theirSender_!=plan.peerBoot||!HostDeathPair(m,Find(m.spawner,m.occurrence)))continue;
             // Several offers can arrive during one local move. Only a single stock call waits for its release.
             // A controller can change after reserving the last offer, before any native damage.
+            if(!plan.deathIssued&&m.deathDispatchAt==now&&!m.hostOrder.pending)
+                settlements_.Sample(m.deathReceipt,DeathGate::ReservedWithoutBlow,now,m.terminalGeneration);
             if(plan.deathHeld||plan.recheckDeath)m.hostOrder.pending=true;
             RecordDeathAttempt(m,plan,now);
         }
@@ -863,6 +895,13 @@ private:
         v.peerAlive=t&&(t->flags&EnemyAlive)&&!(t->flags&EnemyFriendly);return v;
     }
 public:
+    void DeathSample(const nr_enemy::View& expected,DeathGate gate,std::uint64_t now,unsigned generation){
+        std::lock_guard guard(lock_);
+        if(expected.slot>=mineCount_)return;
+        const auto current=ViewLocked(expected.slot);
+        if(current.key==expected.key&&current.peerId==expected.peerId&&current.peerKilled)
+            settlements_.Sample(mine_[expected.slot].deathReceipt,gate,now,generation);
+    }
     std::optional<NativeDeathDelays::Decision> ObserveNativeDeath(const nr_enemy::View& expected,
             std::uint32_t actorGeneration, NativeDeathObservation observed, std::uint64_t now) {
         std::lock_guard guard(lock_);
@@ -876,10 +915,23 @@ public:
         if(observed.healthBinding){
             if(m.deathHealthBinding&&m.deathHealthBinding!=observed.healthBinding&&
                !(host&&m.guestRosterCredit&&!m.settlementAttempted&&!m.dieAttempts&&
-                 (!observed.victim.instance||observed.victimFinished)))return {};
+                 (!observed.victim.instance||observed.victimFinished))){
+                settlements_.Sample(m.deathReceipt,DeathGate::HealthBindingChanged,now,actorGeneration);return {};
+            }
             m.deathHealthBinding=observed.healthBinding;
         }
-        const auto decision=nativeDeathDelays_.Observe({m.id,m.boundPeer,actorGeneration,expected.slot},observed,now);
+        const auto* peer=Find(m.spawner,m.occurrence);
+        const auto notice=host?peer->proofAt:peer->firstDeadAt;
+        const auto decision=nativeDeathDelays_.Observe({m.id,m.boundPeer,actorGeneration,expected.slot},observed,now,notice);
+        const auto sample=[&](DeathGate gate){settlements_.Sample(m.deathReceipt,gate,now,actorGeneration);};
+        if(decision.startedOn&1)sample(DeathGate::NativePhysical);
+        if(decision.startedOn&2)sample(DeathGate::NativePartner);
+        if(observed.signedReservation)sample(DeathGate::SignedReservation);
+        if(observed.signedPlayback)sample(DeathGate::SignedPlayback);
+        if(decision.continued)sample(DeathGate::ControllerChanged);
+        if(decision.blockedRearm)sample(DeathGate::RearmBlocked);
+        if(decision.expired&&(observed.sharedSeats||observed.terminalSeat||observed.signedPlayback||observed.signedReservation))
+            sample(DeathGate::Deadline);
         m.terminalVictimReleased|=decision.victimReleased;
         if(host&&(decision.startedOn||decision.victimReleased))haveHeldGuestDeaths_=true;
         if(decision.endedMove)Note(decision.limit?EnemyEventKind::NativeHoldLimit:EnemyEventKind::NativeHoldEnded,
@@ -1395,7 +1447,7 @@ private:
             }
             out+='}';
         }
-        out+="],\"deathHistoryTotal\":"+num(deathCount_)+",\"deathHistory\":[";
+        out+="],\"deathSettlements\":"+settlements_.Json()+",\"deathHistoryTotal\":"+num(deathCount_)+",\"deathHistory\":[";
         const auto first=deathCount_>(deathHistory_.size())?deathCount_-deathHistory_.size():0;
         for(auto i=first;i<deathCount_;++i){
             const auto& r=deathHistory_[i%deathHistory_.size()];const auto& e=r.event;

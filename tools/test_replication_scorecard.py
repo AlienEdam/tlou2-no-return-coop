@@ -246,11 +246,13 @@ class ScorecardTests(unittest.TestCase):
             death.update(killer)
             sc.score_outcomes(key, {"LAN":h}, {}, set(), {})
         self.assertEqual(key.row(VICTIM,"death")["metrics"]["cause"], dict(passed=1,eligible=2,missing=1))
-        for duration, expected in ((1000, True), (1001, False)):
+        for duration, expected in ((1000, True), (4000, True), (4001, False)):
             ev = [dict(tick=10,event="infected_death_held_physical_action"),
-                  dict(tick=10+duration,event="infected_death_action_released")]
+                  dict(tick=10+duration,event="dead")]
             self.assertEqual(sc.death_hold(ev,True), (expected,duration))
         self.assertEqual(sc.death_hold([dict(tick=2000,event="dead")],False),(None,None))
+        self.assertEqual(sc.death_hold([dict(tick=20,event="kill_held_local_pair"),
+            dict(tick=200,event="kill_ordered")],True),(None,None))
 
     def test_episode_family_without_move_catalog(self):
         c = dict(room=VICTIM[:4], spawn=55, occ=4, host=59, guest=61, episode=1, channel=1,

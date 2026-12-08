@@ -12,7 +12,7 @@ class Channel {
         Header h{};
         Outcome fields{};
         Id at{},next{},fingerprint{};
-        bool busy{};std::uint32_t generation{};const char* waiting{};bool deferred{};
+        bool busy{};std::uint32_t generation{};const char* waiting{};bool deferred{},firstSend{};
     };
     struct Seen {
         Id serial{},fingerprint{},previous{};
@@ -22,8 +22,8 @@ class Channel {
         Id joint{};
     };
     struct Chain {hits::Target target{};unsigned type{};Id serial{},at{};};
-    struct Count {Id queued{},sent{},received{},acknowledged{},presented{},refused{},expired{},deferred{},resumed{},deferredExpired{};};
-    struct Observation {Header h{};Id fingerprint{},at{};const char* stage{};std::uint32_t generation{};std::optional<Outcome> fields;const char* reason{};};
+    struct Count {Id queued{},sent{},received{},acknowledged{},presented{},refused{},expired{},deferred{},resumed{},deferredExpired{},beforeFrameDeath{};};
+    struct Observation {Header h{};Id fingerprint{},at{};const char* stage{};std::uint32_t generation{};std::optional<Outcome> fields;const char* reason{};const char* nativeResult{};};
     mutable std::mutex lock_;
     Room room_{};bool usable_{};
     Id helloSent_{},helloReceived_{},signedRoomMiss_{},restored_{};
@@ -32,7 +32,7 @@ class Channel {
     std::array<Seen,Capacity*2> seen_{};
     std::array<Chain,Capacity*2> sentTo_{},shownOn_{};
     std::array<Count,2> counts_{};
-    std::array<Observation,128> history_{};
+    std::array<Observation,256> history_{};
     Id highest_{},nextSerial_{},historyCount_{},duplicates_{},mismatch_{},full_{};
     unsigned localFeatures_{},peerFeatures_{},echoedFeatures_{};
     Id helloDue_{},heardAt_{},surfaceHeardAt_{},surfaceDue_{};
@@ -48,8 +48,8 @@ class Channel {
         return (usable_&&room_.Ready(now))&&heardAt_&&LocalObservationAge(now,heardAt_)<=4500&&
             (localFeatures_&peerFeatures_&echoedFeatures_&flag)==flag;
     }
-    void Note(const Header& h,Id fingerprint,Id now,const char* stage,const Outcome* fields=nullptr,std::uint32_t generation=0,const char* reason=nullptr){
-        history_[historyCount_++%history_.size()]={h,fingerprint,now,stage,generation,fields?std::optional(*fields):std::nullopt,reason};
+    void Note(const Header& h,Id fingerprint,Id now,const char* stage,const Outcome* fields=nullptr,std::uint32_t generation=0,const char* reason=nullptr,const char* nativeResult=nullptr){
+        history_[historyCount_++%history_.size()]={h,fingerprint,now,stage,generation,fields?std::optional(*fields):std::nullopt,reason,nativeResult};
     }
     static Id Age(const Delivery& d,Id now){return d.h.age+LocalObservationAge(now,d.at);}
     static Chain& For(std::array<Chain,Capacity*2>& rows,const Header& h){
@@ -112,6 +112,9 @@ class Channel {
                 Note(d.h,d.fingerprint,now,"capability restored for witnessed output",nullptr,d.generation);
             }
             h=d.h;fields=d.fields;h.age=static_cast<unsigned>(Age(d,now));d.next=now+RetryMs;
+            if(!d.firstSend){
+                d.firstSend=true;Note(h,d.fingerprint,now,"first send",nullptr,d.generation);
+            }
             ++counts_[h.type].sent;return true;
         }
         return false;
@@ -266,8 +269,14 @@ public:
             }
             auto& count=counts_[event.h.type];
             if(result==Decision::Presented)++count.presented;else ++count.refused;
-            Note(event.h,event.fingerprint,now,result==Decision::Presented?"presented":"refused",&event.fields,generation,result.reason);in_.erase(it);
+            Note(event.h,event.fingerprint,now,result==Decision::Presented?"presented":"refused",&event.fields,generation,result.reason,result.nativeResult);in_.erase(it);
         }
+    }
+    void AfterFrameDeath(const Header& h,Id epoch,Id now,unsigned generation){
+        std::lock_guard lock(lock_);
+        if(epoch!=room_.generation||!Fits(h,room_)||h.type>=counts_.size())return;
+        ++counts_[h.type].beforeFrameDeath;
+        Note(h,0,now,"living presentation followed by same-frame zero HP",nullptr,generation);
     }
     std::string Json()const{
         decltype(history_) history;decltype(counts_) counts;Id duplicates{},mismatch{},full{},total{},helloSent{},helloReceived{},roomMiss{},restored{};std::size_t outgoing{},incoming{};unsigned local{},peer{},echo{};
@@ -284,9 +293,9 @@ public:
             s+="\"captured\":"+std::to_string(c.queued)+",\"sent\":"+std::to_string(c.sent)+",\"acknowledged\":"+
                 std::to_string(c.acknowledged)+",\"received\":"+std::to_string(c.received)+",\"presented\":"+
                 std::to_string(c.presented)+",\"refused\":"+std::to_string(c.refused)+",\"expired\":"+std::to_string(c.expired)+",\"witnessedDuringCapabilityGap\":"+
-                std::to_string(c.deferred)+",\"resumedAfterGap\":"+std::to_string(c.resumed)+",\"expiredDuringGap\":"+std::to_string(c.deferredExpired)+"}";
+                std::to_string(c.deferred)+",\"resumedAfterGap\":"+std::to_string(c.resumed)+",\"expiredDuringGap\":"+std::to_string(c.deferredExpired)+",\"presentedBeforeSameFrameDeath\":"+std::to_string(c.beforeFrameDeath)+"}";
         }
-        s+=",\"history\":[";
+        s+=",\"historyTotal\":"+std::to_string(total)+",\"history\":[";
         const Id first=total>history.size()?total-history.size():0;
         for(Id i=first;i<total;++i){
             const auto& item=history[i%history.size()];const Header& h=item.h;if(i>first)s+=",";
@@ -300,6 +309,7 @@ public:
                 ",\"previous\":"+std::to_string(h.previous)+",\"localGeneration\":"+std::to_string(item.generation)+
                 ",\"at\":"+std::to_string(item.at)+",\"stage\":\""+item.stage+"\"";
             if(item.reason)s+=",\"reason\":\""+std::string(item.reason)+"\"";
+            if(item.nativeResult)s+=",\"nativeResult\":\""+std::string(item.nativeResult)+"\"";
             if(item.fields)s+=",\"effect\":"+std::visit([](const auto& v)->std::string{
                 if constexpr(requires{Details(v);})return Details(v);else return "{}";},*item.fields);
             s+="}";

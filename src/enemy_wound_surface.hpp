@@ -334,7 +334,7 @@ inline enemy_wounds::Verdict Present(Ptr victim,const Fields& f){
     if(matched){
         if(f.kind==Kind::Spray&&LiveParticle(h,f.group))
             Remember(h,f,{0,victim,0,f.material,f.effectClass,f.noMesh,true},body,true,now,epoch);
-        ++nativeMatches;return Decision::Presented;
+        ++nativeMatches;return {Decision::Presented,nullptr,"matching local blood submission"};
     }
     if(identity::Resolve(body)!=victim||epoch!=enemy_wounds::Epoch())return {Decision::Refused,"blood target or room changed"};
     const auto drawn=Draw(base,victim,f,authored,h);
@@ -342,7 +342,7 @@ inline enemy_wounds::Verdict Present(Ptr victim,const Fields& f){
     {std::lock_guard lock(gate);covered.Add(key,f,true,now,h);}
     if(f.kind==Kind::Spray){++netSprays;Remember(h,f,{0,victim,0,f.material,f.effectClass,f.noMesh,true},body,true,now,epoch);}
     else ++netStamps;
-    return Decision::Presented;
+    return {Decision::Presented,nullptr,f.kind==Kind::Spray?"stock emitter handle verified":"stock surface submission accepted"};
 }
 inline void Install(Ptr base,DecalFn stock){
     if(Ready()||!stock||!Verify(base))return;

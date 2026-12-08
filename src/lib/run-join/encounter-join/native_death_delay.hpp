@@ -21,6 +21,7 @@ struct NativeDeathObservation {
     bool terminalVictim{},victimFinished{};
     std::uintptr_t healthBinding{};
     unsigned terminalSeat{};
+    bool signedReservation{},signedPlayback{};
 };
 // A script can still name both characters after one of their controllers has
 // advanced, or name neither while both controllers are playing the same action.
@@ -58,6 +59,9 @@ template<class Holds> bool MarkHeldVictim(NativeDeathObservation& observed,Holds
 class NativeDeathDelays {
 public:
     using Tick=std::uint64_t;
+    static constexpr unsigned Slots=128;
+    static constexpr Tick MaxHoldMs=4000;
+    static bool Expired(Tick notice,Tick now){return notice && now>=notice && now-notice>=MaxHoldMs;}
     struct Subject {
         std::uint64_t id{},peer{};
         std::uint32_t generation{};
@@ -70,12 +74,17 @@ public:
         std::uint64_t endedMove{};
         bool victimReleased{};
         const char* roleExit{};
+        bool continued{},blockedRearm{},expired{},signedWait{};
     };
 private:
     struct Pending {Subject subject;NativeMeleeAction action;Tick began;bool terminal{},released{};};
-    struct Recent {Subject subject;Tick first;};
+    struct Window {
+        Subject subject{};
+        Tick notice{};
+        bool nativeClosed{},signedSeen{},signedClosed{};
+    };
     std::array<Pending,8> pending_{};
-    std::array<Recent,8> recent_{};
+    std::array<Window,Slots> windows_{};
 public:
     using Subjects=std::array<Subject,8>;
     unsigned PendingSubjects(Subjects& out)const{
@@ -89,51 +98,65 @@ public:
     }
     void Forget(std::uint64_t id){
         for(auto& p:pending_)if(p.subject.id==id)p={};
-        for(auto& r:recent_)if(r.subject.id==id)r={};
+        for(auto& w:windows_)if(w.subject.id==id)w={};
     }
-    Decision Observe(Subject who, NativeDeathObservation observed, Tick now) {
+    Decision Observe(Subject who, NativeDeathObservation observed, Tick now, Tick notice=0) {
         const auto& action=observed.victim;
         Decision result{};
         if(!who.id||!who.peer||!who.generation||!now||!action.Valid()||observed.sharedSeats>3||
            (!action.instance&&(observed.sharedSeats||observed.terminalSeat||observed.terminalVictim))){result.wait=true;return result;}
         if(observed.terminalSeat>2||(!observed.terminalVictim&&observed.terminalSeat)){result.wait=true;return result;}
         const unsigned seats=observed.sharedSeats?observed.sharedSeats:observed.terminalSeat;
+        if(who.slot>=windows_.size()){result.wait=true;return result;}
+        auto& w=windows_[who.slot];
+        if(w.subject!=who){
+            // The book validates generations. A stale observation cannot replace an active slot.
+            for(const auto& p:pending_)if(p.subject.id&&p.subject.slot==who.slot)
+                return result;
+            w={who,notice?notice:now};
+        }
+        if(now<w.notice){result.wait=true;return result;}
+        result.expired=Expired(w.notice,now);
+        const bool signedActive=observed.signedReservation||observed.signedPlayback;
+        if(w.signedSeen&&!signedActive)w.signedClosed=true;
+        if(signedActive)w.signedSeen=true;
+        result.signedWait=signedActive&&!w.signedClosed&&!result.expired;
+        result.blockedRearm=signedActive&&(w.signedClosed||result.expired);
         Pending* vacant{};
         for(auto& p:pending_){
             if(p.subject==who){
                 if(now<p.began){result.wait=true;return result;}
                 if(p.released){result.victimReleased=true;return result;}
                 const bool same=action.SameAllocation(p.action);
+                const bool sameTerminal=observed.terminalVictim&&action.move==p.action.move;
                 p.terminal|=same&&observed.terminalVictim;
-                if(p.terminal&&(!same||action.move!=p.action.move||observed.victimFinished)){
-                    if(observed.terminalVictim&&action.move==p.action.move&&!observed.victimFinished&&now-p.began<4000){
-                        p.action=action;result.wait=true;return result;
-                    }
-                    p.released=true;result.victimReleased=true;result.endedMove=p.action.move;
-                    result.roleExit=same&&action.move==p.action.move&&observed.victimFinished?"evaluated victim end":"victim controller changed";
-                    return result;
+                // Contiguous controller changes can belong to the same paired move.
+                // They share the original notice and produce only one hold entry and exit.
+                const bool successor=!same&&seats&&now-w.notice<2500;
+                const bool playing=p.terminal?(sameTerminal&&!observed.victimFinished):(same||successor);
+                if(playing&&!observed.rescueStruggle&&!result.expired){
+                    result.continued=!same;
+                    p.action=action;
+                    p.terminal|=observed.terminalVictim;
+                    result.wait=true;return result;
                 }
-                if(same && !observed.rescueStruggle && now-p.began<4000){result.wait=true;return result;}
                 result.endedMove=p.action.move;
-                result.limit=same && !observed.rescueStruggle;
-                if(p.terminal&&result.limit){p.released=true;result.victimReleased=true;result.roleExit="hold limit";return result;}
+                result.limit=result.expired;
+                w.nativeClosed=true;
+                if(p.terminal){
+                    result.roleExit=result.limit?"hold limit":sameTerminal&&observed.victimFinished?
+                        "evaluated victim end":"victim controller changed";
+                    p.released=true;result.victimReleased=true;return result;
+                }
                 p={};
             }
             if(!vacant&&!p.subject.id)vacant=&p;
         }
-        // A confirmed kill by the rescuer ends the infected's repeating grip.
-        // The caller rechecks and cancels this exact action before applying death.
-        if(observed.rescueStruggle || !seats || result.limit)return result;
-        Recent* first{};
-        Recent* reusable{};
-        for(auto& r:recent_){
-            if(r.subject==who){first=&r;break;}
-            if(!reusable&&(!r.subject.id||(now>=r.first&&now-r.first>=10000)))reusable=&r;
+        if(observed.rescueStruggle||!seats)return result;
+        if(w.nativeClosed||result.expired){
+            result.blockedRearm=true;result.limit=result.expired;return result;
         }
-        if(!first){first=reusable?reusable:&recent_.front();*first={who,now};}
-        if(now<first->first){result.wait=true;return result;}
-        if(now-first->first>=10000)first->first=now;
-        if(!vacant || now-first->first>=2500){result.limit=true;return result;}
+        if(!vacant){result.limit=true;return result;}
         *vacant={who,action,now,observed.terminalVictim,false};
         if(observed.terminalVictim&&observed.victimFinished){
             vacant->released=true;result.endedMove=action.move;result.victimReleased=true;

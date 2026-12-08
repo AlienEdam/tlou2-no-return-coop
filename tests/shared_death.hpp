@@ -42,17 +42,17 @@ inline void Units(){
     }
     Delays time;
     observe(time,100,move,1);
-    Check(observe(time,2599,other,2).startedOn==2,"new partner action can start just inside the renewal budget");
-    Check(observe(time,6598,other,0).wait,"the renewed action receives its own four seconds");
-    const auto capped=observe(time,6599,other,2);
-    Check(!capped.wait&&capped.limit&&capped.endedMove==chest,"unchanged action reaches the four-second cap");
-    Check(!observe(time,6600,other,2).wait,"the same timed-out action cannot reopen on immediate recheck");
+    const auto next=observe(time,2599,other,2);
+    Check(next.continued&&!next.startedOn&&next.wait,"a continuous successor keeps the original notice");
+    Check(observe(time,4099,other,0).wait,"the original four second window remains open");
+    const auto capped=observe(time,4100,other,2);
+    Check(!capped.wait&&capped.limit&&capped.endedMove==chest,"the notice bounds every allocation");
+    Check(observe(time,10100,move,1).blockedRearm&&!time.Holding(subject.id),"a duplicate ten seconds later cannot reopen a death");
     Delays turnover;observe(turnover,100,move,2);
-    Check(!observe(turnover,2600,other,1).wait,"a new action cannot reopen at the 2.5-second boundary");
-    Check(observe(turnover,10100,move,1).wait,"the old serial's budget expires after ten seconds");
-    Check(observe(turnover,10099,move,1).wait,"backwards clock cannot release a pending action");
+    Check(!observe(turnover,2600,other,1).wait,"a late unrelated allocation cannot extend the move");
+    Check(!observe(turnover,10100,move,1).wait,"a closed native role stays closed for the same body");
     turnover.Forget(subject.id);
-    Check(!turnover.Holding(subject.id),"completed local death frees its slot");
+    Check(observe(turnover,10101,move,1).startedOn==1,"a new encounter can reuse the slot");
     Delays busy;
     for(unsigned i=0;i<8;++i)Check(busy.Observe({i+1,99,3,i},{move,2},100+i).wait,"eight independent pending enemies");
     Delays::Subjects subjects{};

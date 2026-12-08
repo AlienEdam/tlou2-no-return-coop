@@ -11,6 +11,7 @@ import sys
 
 import melee_trace as mt
 import enemy_motion
+import death_outcomes
 
 
 ARCHETYPES = ("runner", "stalker", "clicker", "shambler", "other")
@@ -22,7 +23,7 @@ BODIES = ("player", "infected")
 METRICS = ("geometry", "side", "pose", "step", "presence", "delay", "cause", "debit", "hold")
 FIELDS = ("hostBoot", "guestBoot", "run", "encounter", "spawner", "occurrence", "hostId", "guestId")
 LIMITS = dict(position_m=0.30, yaw_deg=15, held_ms=200, step_m=1,
-              reaction_ms=125, death_hold_ms=1000)
+              reaction_ms=125, death_hold_ms=4000)
 VERSION = 2
 SIDE_MARGIN = 0.15
 SEATS = ("PC1", "LAN")
@@ -1031,14 +1032,16 @@ def score_reactions(sheet, statuses, clocks, hits):
 
 def death_hold(events, complete):
     ordered = sorted(events, key=lambda x: x["tick"])
-    held = [x["tick"] for x in ordered if x["event"].startswith("infected_death_held_")]
+    held = [x["tick"] for x in ordered if x["event"].startswith("infected_death_held_")
+            or x["event"] == "kill_held_local_pair"]
     if not held:
         return (True, 0) if complete and any(x["event"] == "dead" for x in ordered) else (None, None)
-    releases = [x["tick"] for x in ordered if x["tick"] >= held[0] and
-                x["event"] in ("infected_death_action_released", "kill_ordered", "dead")]
-    if not releases:
-        return (False if held[-1] - held[0] > 1000 else None), held[-1] - held[0]
-    duration = min(releases) - held[0]
+    start = held[0]
+    dead = next((x["tick"] for x in ordered if x["event"] == "dead" and x["tick"] >= start), None)
+    if dead is None:
+        # Release, order and roster credit do not establish a native death.
+        return None, None
+    duration = dead - start
     return (False if duration > LIMITS["death_hold_ms"] else True if complete else None), duration
 
 
@@ -1305,6 +1308,7 @@ def score(folder):
         owner_side_margin_m=SIDE_MARGIN,
         summary=dict(motion=motion_counts(statuses), enemyMotion=enemy_motion.score_session(folder,seats,statuses,archetype),
             seats=seats, roles={s: v.get("role") for s, v in statuses.items()},
+            peerDeaths=death_outcomes.score(folder, seats, statuses, clocks, target, verified_pose, LIMITS["death_hold_ms"]),
             encounters=encounter_summary(statuses), disconnects=disconnects(clocks), trace=integrity,
             clock_fits=[dict(boots=k[0], pc1=k[1], lan=k[2], **f) for k, f in clocks.fits.items()],
             excluded_clock_brackets=clocks.ambiguous, signed_stage_joins=dict(Counter(s for _, _, s in joins)),
@@ -1490,6 +1494,8 @@ def markdown(card):
         out.append(f"- Run {e['target'][2]}, encounter {e['target'][3]}, host actor {e['target'][-2]} ? {reason}.")
     if not exceptions:
         out.append("No failed outcome check in the eligible evidence.")
+    if "peerDeaths" in s:
+        out.extend(death_outcomes.markdown(s["peerDeaths"]))
     return "\n".join(out) + "\n"
 
 

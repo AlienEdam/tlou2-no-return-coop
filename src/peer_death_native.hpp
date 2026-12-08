@@ -76,9 +76,11 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
     peer_death_damage::Target target{};
     bool infected{};
     if(ordinary){
-        if(!worldActive||!native_join::shared.actorAllowed||!initial.Fresh(GetTickCount64()))return {};
+        if(!worldActive||!native_join::shared.actorAllowed||!initial.Fresh(GetTickCount64())){
+            book.DeathSample(row,ej::DeathGate::StaleLink,GetTickCount64(),0);return {};
+        }
         target=peer_death_damage::Identify(peer_death_damage::Resolve(base,id),id);
-        if(!target.actor.id)return {};
+        if(!target.actor.id){book.DeathSample(row,ej::DeathGate::TargetUnavailable,GetTickCount64(),0);return {};}
         subject=target.actor;subjectBody=target.body;
         infected=r20_off_guard::Infected(subjectBody);
         if(!infected&&infected_finisher_order::observer.Holds(version,GetTickCount64(),row.key,peer,subject))return {true};
@@ -92,7 +94,11 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
                 return version==scopeVersion.load()&&worldActive&&native_join::shared.actorAllowed&&
                        live.Same(initial)&&live.Fresh(GetTickCount64())&&target.Same()&&current(false,subject.handle.generation);
             };
-            auto observed=InfectedDeathObservation(subject,subjectBody,bound,ReadDeathSeat);
+            bool seatUnavailable=false;
+            auto observed=InfectedDeathObservation(subject,subjectBody,bound,[&](unsigned i,mem::Handle& h){
+                const bool ok=ReadDeathSeat(i,h);
+                seatUnavailable|=!ok||(!i&&!h.slot);return ok;
+            });
             if(observed){
                 observed->healthBinding=target.component;
                 const auto& action=observed->victim;
@@ -133,12 +139,15 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
                     {initial.host?id:peer,initial.host?peer:id,action.move,subject.handle.generation,observed->sharedSeats},version);
             }
             const auto now=GetTickCount64();
-            const auto reading=ej::ClassifyNativeDeath(subjectBody,subject.handle.generation,observed,[&](const auto& sample){
+            if(!observed)book.DeathSample(row,seatUnavailable?ej::DeathGate::SeatUnavailable:
+                ej::DeathGate::UnstableActions,now,subject.handle.generation);
+            if(observed){
+                observed->signedReservation=infected_finisher_order::observer.Holds(version,now,row.key,peer,subject);
+                observed->signedPlayback=infected_finisher_order::observer.PlayingDeath(version,now,row.key,peer,subject);
+            }
+            return ej::ClassifyNativeDeath(subjectBody,subject.handle.generation,observed,[&](const auto& sample){
                 return book.ObserveNativeDeath(row,subject.handle.generation,sample,now);
-            },[&]{return infected_finisher_order::observer.Holds(version,now,row.key,peer,subject);});
-            if(observed&&!observed->rescueStruggle&&
-               infected_finisher_order::observer.PlayingDeath(version,now,row.key,peer,subject))return {ej::MeleeAtDeath::LocalPair};
-            return reading;
+            },[]{return false;});
         }
         const auto localSeat=mem::Seat(0),partnerSeat=mem::Seat(1);
         const auto localBody=mem::Resolve(localSeat),partnerBody=mem::Resolve(partnerSeat);
@@ -176,9 +185,12 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
     bool observationChanged{};
     auto result=ej::SettlePeerDeath(previous,[&]{
         accepted=inspect();
+        if(accepted.state==ej::MeleeAtDeath::Unavailable)
+            book.DeathSample(row,ej::DeathGate::ObservationUnavailable,GetTickCount64(),subject.handle.generation);
         if(ordinary&&peer_death_damage::Supported(base,target)&&
            (accepted.state==ej::MeleeAtDeath::Free||ej::NeedsRelease(accepted.state))&&
            !lethal_contacts::Ready(row.slot,blowKey,row.reportedShot,GetTickCount64(),blow)){
+            book.DeathSample(row,ej::DeathGate::ContactPending,GetTickCount64(),subject.handle.generation);
             observationChanged=true;return ej::DeathReading{};
         }
         return accepted;
@@ -187,7 +199,9 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
         if(!ej::NeedsRelease(again.state)||again.action!=action||!current(false)){
             observationChanged=true;return false;
         }
-        return victim_roots::AbortExact(subject,subjectBody,{action.instance,action.move,{},action.actionGeneration});
+        const bool cancelled=victim_roots::AbortExact(subject,subjectBody,{action.instance,action.move,{},action.actionGeneration});
+        if(!cancelled)book.DeathSample(row,ej::DeathGate::CancelRefused,GetTickCount64(),subject.handle.generation);
+        return cancelled;
     },[&]{
         const auto stillEligible=[&]{
             const auto reading=inspect();
@@ -200,7 +214,8 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
             if(ordinary&&initial.host&&row.guestDeathReported)return false;
             return (!infected||stillEligible())&&Die(id);
         }
-        return lethal_blow::Apply(base,*this,target,initial,blow,stillEligible,damage,[&]{
+        book.DeathSample(row,ej::DeathGate::BeforeBlow,GetTickCount64(),subject.handle.generation);
+        const bool issued=lethal_blow::Apply(base,*this,target,initial,blow,stillEligible,damage,[&]{
             if constexpr(requires{current(false,subject.handle.generation,true);})
                 return current(false,subject.handle.generation,true);
             else return current(false,subject.handle.generation);
@@ -208,6 +223,8 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
             if constexpr(requires{current(false,subject.handle.generation,false,true);})
                 current(false,subject.handle.generation,false,true);
         },[&]{return lethal_contacts::Claim(row.slot,blowKey);},blowKey);
+        if(!issued)book.DeathSample(row,ej::DeathGate::StockNotIssued,GetTickCount64(),subject.handle.generation);
+        return issued;
     },current);
     result.recheckBeforeDamage=infected&&!result.issued&&(result.recheckBeforeDamage||observationChanged);
     result.damage=damage;

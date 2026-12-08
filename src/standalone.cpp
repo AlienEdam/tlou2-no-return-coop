@@ -477,6 +477,21 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
         freeze::Span invocation(freeze::Op::Collect);
         player_dodge::Collect(context,now,held);
     });
+    enemy_wounds::WoundFrame woundFrame;
+    // Both seats submit stock outputs already received for this frame before either
+    // the roster or the guest hit service can drive the target to zero HP.
+    if(context&&!held&&nj::shared.actorAllowed&&enemies::worldActive.load(std::memory_order_relaxed)){
+        host_frame::Timer woundCost(Part::Effects);
+        enemy_wounds::Present(context,now,woundFrame,[now](std::uintptr_t victim,const enemy_wounds::Outcome& outcome){
+            return std::visit([victim,now](const auto& fields){
+                using Fields=std::decay_t<decltype(fields)>;
+                if constexpr(std::is_same_v<Fields,enemy_wound_native::Fields>)
+                    return enemy_wound_native::Present(victim,fields,now);
+                else
+                    return enemy_wound_surface::Present(victim,fields);
+            },outcome);
+        });
+    }
     host_frame::Measure(Part::Enemies,[&]{
         host_hang::Step watching(host_hang::Scope::EnemyScript);
         enemies::Script(context,caller,symbol,held,[](wave_spawns::Scope scope){
@@ -495,6 +510,12 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
         bystander::native::UpdateFinisherVisual(context,GetTickCount64(),held);
     });
     host_frame::Measure(Part::Hits,[&]{guest_combat::Script(context,now,held);});
+    woundFrame.Finish([](const enemy_wounds::WoundFrame::Applied& a){
+        return a.epoch==enemies::scopeVersion.load()&&nj::shared.actorAllowed&&enemies::worldActive?
+            enemy_wounds::PresentationLife(a.body):-1;
+    },[now](const enemy_wounds::WoundFrame::Applied& a){
+        enemy_wounds::channel.AfterFrameDeath(a.h,a.epoch,now,a.body.generation);
+    });
     host_frame::Measure(Part::Paired,[&]{paired_melee::ObserveScript(context,now,held);});
     host_frame::Measure(Part::Contact,[&]{r17_contact::Script(context,now,held);});
     host_frame::Measure(Part::Awareness,[&]{r15_awareness::Script(context,now,held);});
@@ -520,15 +541,6 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
                         ended=!bound();return phase;
                     });
             }
-            enemy_wounds::Present(context,now,[now](std::uintptr_t victim,const enemy_wounds::Outcome& outcome){
-                return std::visit([victim,now](const auto& fields){
-                    using Fields=std::decay_t<decltype(fields)>;
-                    if constexpr(std::is_same_v<Fields,enemy_wound_native::Fields>)
-                        return enemy_wound_native::Present(victim,fields,now);
-                    else
-                        return enemy_wound_surface::Present(victim,fields);
-                },outcome);
-            });
         }
         enemy_shots::Pump(now);
         player_throw_impact::Pump(now);

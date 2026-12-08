@@ -1030,6 +1030,7 @@ void TestInfectedClipBanks();
 #include "cover_trace.hpp"
 #include "playing_finisher.hpp"
 #include "shared_death.hpp"
+#include "death_settlement.hpp"
 #include "runner_hit_position.hpp"
 #include "guest_runner_position.hpp"
 #include "infected_finisher_order.hpp"
@@ -1193,6 +1194,7 @@ int main(int argc,char** argv){
             cover_trace_tests::Run();
             playing_finisher_tests::Run();
             shared_death_tests::Units();
+            death_settlement_tests::Run();
             runner_hit_position_tests::Run();
             knife_finish_health_tests::Run();
             hit_service_clock_tests::Run();
