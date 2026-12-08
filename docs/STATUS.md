@@ -1,9 +1,6 @@
 # Status
 
-The table includes the paired r306 firearm test and earlier checks of other features. The release number is in [VERSION](../VERSION).
-The r306 two-PC session confirmed that the partner’s backpack still stayed on the character. The backpack correction below awaits paired play. The release number is in [VERSION](../VERSION).
 The table identifies the builds used for each two-PC observation. The release number is in [VERSION](../VERSION).
-The ordinary infected movement row includes the paired r306 session. The release number is in [VERSION](../VERSION).
 
 ## Works in two-PC play
 
