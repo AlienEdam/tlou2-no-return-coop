@@ -41,12 +41,13 @@ inline constexpr pin_match::Pin Pins[]{
 }
 namespace motion_writer {
 inline constexpr std::uintptr_t MatrixCommit=0x1354f50, RootLocalPoseReturn=0x1d5a89f,
-    JobMatrixReturn=0x17b9a68;
+    JobMatrixReturn=0x17b9a68, ActorMatrixReturn=0x17b88c6;
 inline constexpr pin_match::Pin Pins[]{
     {"frame group copies all four submitted rows to the destination",MatrixCommit,0xcf,0xa40ae0e8a7940172ULL},
     {"UpdateRootLocator saves the returned navigation pose at actor+0x1d60",0x1d59820,30,0xc1abb5cf284aa66fULL},
     {"UpdateRootLocator submits its computed local pose",RootLocalPoseReturn-16,16,0x1a52c073ceef7a39ULL},
     {"animation job 0x40 passes the resolved actor body to the frame group",JobMatrixReturn-33,33,0x6385b698890a325aULL},
+    {"actor frame update submits its composed bound frame to the frame group",ActorMatrixReturn-33,33,0x59bea7e9701d80fbULL},
     {"frame group selects the instance world matrix",0x15746eb,11,0xa0c296970cc6fc36ULL},
     {"frame group tail-calls the measured matrix commit",0x15747bc,5,0xb9d88aa03e202c31ULL},
 };

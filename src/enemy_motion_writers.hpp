@@ -84,6 +84,8 @@ template<class Read=NativeRead> struct Probe {
             call.navigationResult=PointAt(a.bodyAddress+0x1d60);
         }else if(matrix&&call.callerRva==retail::motion_writer::JobMatrixReturn){
             call.site=enemy_motion::JobMatrixStore;
+        }else if(matrix&&call.callerRva==retail::motion_writer::ActorMatrixReturn){
+            call.site=enemy_motion::ActorMatrixStore;
         }
         call.otherAtEntry=Read::Position(a.bodyAddress,!matrix);
         const auto value=Read::Position(a.bodyAddress,matrix);

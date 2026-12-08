@@ -947,6 +947,7 @@ void TestInfectedClipBanks();
 #include "ordinary_gap_follow.hpp"
 #include "enemy_motion.hpp"
 #include "enemy_motion_writers.hpp"
+#include "stalker_root_locator.hpp"
 #include "stalker_playback.hpp"
 #include "stalker_handoff.hpp"
 #include "run_outcome.hpp"
@@ -1308,6 +1309,7 @@ int main(int argc,char** argv){
     ordinary_gap_follow_tests::Run();
     enemy_motion_tests::Run();
     enemy_motion_tests::WriterReplay();
+    stalker_root_tests::Run();
     runner_stage_tests::Run();
     ordinary_infected_motion_tests::Run();
     r245_tests::Run();

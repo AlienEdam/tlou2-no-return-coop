@@ -452,3 +452,4 @@ PASS r333 traversal heights compare independent physical and observer draws with
 PASS r333 traversal owner uses signed solo XYZ through the native cache and preserves protected root gates
 PASS r333 10-minute traversal journal retains every independent draw and stock entry on both seats
 PASS r333 owner mode closes the native 0.90 m vault gap and legacy preserves the reviewed scorer result
+PASS r330 guest stalker stays on the LAN draw through the archived 27.450 m stock root write

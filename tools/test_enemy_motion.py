@@ -43,6 +43,31 @@ def results(host=None,guest=None):
 
 
 class EnemyMotionTests(unittest.TestCase):
+    def test_stalker_limits_keep_encounters_and_missing_draws_separate(self):
+        capture = motion.Capture()
+        for index in range(3):
+            for host, seat in ((True,"LAN"),(False,"PC1")):
+                poses = [(j,3.) for j in range(-2,20)] if host else [
+                    (j,3.+(6 if index==1 and j%2 else 0)) for j in range(11)]
+                b = batch(host,poses)
+                room = [14+index,23,4,1]
+                b["actors"][0][:4] = room
+                segment = b["actors"][0][-1]
+                for anchor in b["clocks"]:
+                    anchor[:4] = room
+                b["rooms"] = [[*room,1,0,0,segment]]
+                if index!=2:
+                    b["rooms"].append([*room,0,len(poses),0,segment])
+                else:
+                    b["clocks"] = []
+                capture.batch(b,(seat,1+index,90),host)
+        good, bad, partial = motion.score_capture(capture)["stalkerEncounters"]
+        self.assertEqual((good["over2Percent"],good["unsignedStepsUnder10"],good["pairedTimeUnder5Percent"]),(0,True,True))
+        self.assertEqual((bad["unsignedStepsOver1m"],bad["unsignedStepsUnder10"],bad["pairedTimeUnder5Percent"]),(10,False,False))
+        self.assertAlmostEqual(bad["over2Percent"],100*2/3)
+        self.assertIsNone(partial["over2Percent"])
+        self.assertIsNone(partial["unsignedStepsUnder10"])
+
     def test_time_thresholds_and_actual_rigs_on_both_seats(self):
         for reversed_roles in (False,True):
             c=motion.Capture()
@@ -196,6 +221,8 @@ class EnemyMotionTests(unittest.TestCase):
         # The tail jump passes instance+0x40 and preserves the animation job's return address.
         self.assertEqual(branch(0x17b9a53),0x133db30)
         self.assertEqual(branch(0x17b9a63),0x15745d0)
+        self.assertEqual(branch(0x17b88b1),0x133db30)
+        self.assertEqual(branch(0x17b88c1),0x15745d0)
         self.assertEqual(read(0x15746f2,4),bytes.fromhex("48 83 c1 40"))
         self.assertEqual(branch(0x15747bc,0xe9),0x1354f50)
         self.assertEqual([functions[rva] for rva in (0x1354f50,0x1354f86,0x1354fee)],

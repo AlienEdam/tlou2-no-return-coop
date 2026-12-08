@@ -343,6 +343,8 @@ def score_capture(capture, births=()):
         if all(len(capture.sources[room][s]) == 1 for s in (True,False)):
             clocks[room] = SharedClock(exchanges)
     rows = {kind:totals() for kind in KINDS}
+    stalker_rooms = defaultdict(Counter)
+    room_fields = ("pairedMs", "over2Ms", "unmeasuredMs", "unsignedStepsOver1m", "guestConsecutiveSteps")
     episodes, jumps, relocations, missing = [], [], [], []
     for key, kind in births:
         if kind in KINDS:
@@ -358,8 +360,13 @@ def score_capture(capture, births=()):
             missing.append(dict(target=key, archetype=kind, hostDraws=len(host),guestDraws=len(guest)))
         events = capture.relocations[key]
         writers = WriterIntervals(capture.writers[key], capture.writer_sources)
+        before = {f:row[f] for f in room_fields} if kind=="stalker" else {}
         measure(key, host, guest, clocks.get(key[:4]) if all(key[6:]) else None,
                 events,row,episodes,jumps,writers)
+        if before:
+            room_row = stalker_rooms[key[:4]]
+            for field, previous in before.items():
+                room_row[field] += row[field]-previous
         relocations.extend(dict(occurrenceKey=key, archetype=kind, **e) for e in events)
     coverage=[]
     for source,room in sorted(set(capture.draw_counts)|set(capture.boundaries)):
@@ -389,7 +396,23 @@ def score_capture(capture, births=()):
                 and peer["gapHoldingGuestStillM"]<=2<peer["gapAfterM"] and peer["guestStepContributionM"]>.30
                 and path["result"]=="body setter and matrix store match drawn step"):
             episode["cause"] = path["bodySite"]+" followed by "+path["matrixSite"]+" at departure"
-    return dict(files=capture.files, issues=capture.issues, captureCoverage=coverage, byArchetype=rows,
+    stalker_encounters = []
+    for room, values in sorted(stalker_rooms.items()):
+        journals = [c for c in coverage if c["room"]==room]
+        closed = (all(len(capture.sources[room][role])==1 for role in (False,True)) and
+                  len({c["seat"] for c in journals})==2 and all(c["closedAndDrained"] for c in journals))
+        percent = 100*values["over2Ms"]/values["pairedMs"] if values["pairedMs"] else None
+        # An observed breach is reportable even if the process ended early.
+        # A partial or empty journal cannot establish a low whole-encounter count.
+        count = values["unsignedStepsOver1m"]
+        steps_met = None
+        if count>=10:
+            steps_met = False
+        elif closed and percent is not None and values["guestConsecutiveSteps"]:
+            steps_met = True
+        stalker_encounters.append(dict(room=room, **values, over2Percent=percent, bothJournalsClosed=closed,
+            pairedTimeUnder5Percent=percent<5 if percent is not None else None, unsignedStepsUnder10=steps_met))
+    return dict(files=capture.files, issues=capture.issues, captureCoverage=coverage, byArchetype=rows, stalkerEncounters=stalker_encounters,
                 writerCoverage=list(capture.writer_counters.values()),
                 clocks=[dict(room=room,anchors=len(c.anchors),rejected=c.rejected) for room,c in clocks.items()],
                 missingOccurrences=missing, episodes=episodes, guestStepsOver1m=jumps, relocations=relocations)
@@ -473,6 +496,15 @@ def markdown(result):
         if row["occurrences"]:
             times = [f"{row[k]/1000:.3f}" if row["pairedMs"] else "—" for k in ("pairedMs","over2Ms","over5Ms")]
             out.append("| "+" | ".join([kind,*times,f"{row['unmeasuredMs']/1000:.3f}",str(row["unsignedStepsOver1m"])])+" |")
+    if result["stalkerEncounters"]:
+        out += ["", "The stalker targets are below 5% of paired time beyond 2 m and fewer than 10 unsigned steps over 1 m per encounter.", "",
+                "| Stalker encounter (host boot / guest boot / run / encounter) | Paired s | Time >2 m | Unsigned steps >1 m | Both journals closed |",
+                "|---|---:|---:|---:|---|"]
+        for r in result["stalkerEncounters"]:
+            room = " / ".join(map(str,r["room"]))
+            percent = "unmeasured" if r["over2Percent"] is None else f"{r['over2Percent']:.2f}%"
+            closed = "yes" if r["bothJournalsClosed"] else "no"
+            out.append(f"| {room} | {r['pairedMs']/1000:.3f} | {percent} | {r['unsignedStepsOver1m']} | {closed} |")
     complete=sum(r["closedAndDrained"] for r in result["captureCoverage"])
     out += ["", f"{len(result['episodes'])} out-of-place episodes. {len(result['missingOccurrences'])} occurrences lack a draw stream on at least one seat. {complete}/{len(result['captureCoverage'])} seat/encounter journals have a recorded end and every observed draw. The JSON includes each episode’s endpoints, maximum gap and guest writer observations."]
     out.extend("- "+issue for issue in result["issues"])

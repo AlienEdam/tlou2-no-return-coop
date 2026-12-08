@@ -77,6 +77,21 @@ struct WriterCall {
 };
 inline constexpr char RootLocalSetter[]="UpdateRootLocator local pose";
 inline constexpr char JobMatrixStore[]="animation job 0x40 matrix commit";
+inline constexpr char ActorMatrixStore[]="actor frame group matrix commit";
+struct StalkerRootCounts {
+    std::atomic<Id> mapped{}, measured{}, stockOver1m{}, stockAwayOver1m{}, replaced{}, replacedAwayOver1m{};
+    std::atomic<Id> noSource{}, localAction{}, unknownAction{}, invalidBinding{}, changed{}, busy{};
+    std::atomic<Id> bodyReads{}, bodyOver1m{}, matrixReads{}, matrixOver1m{};
+    void Write(std::ostream& out) const {
+        out<<"{\"mappedCalls\":"<<mapped<<",\"measuredProposals\":"<<measured
+           <<",\"stockFromRigOver1m\":"<<stockOver1m<<",\"stockAwayFromHostOver1m\":"<<stockAwayOver1m
+           <<",\"translationsReplaced\":"<<replaced<<",\"awayProposalsReplaced\":"<<replacedAwayOver1m
+           <<",\"noFreshHostPair\":"<<noSource<<",\"localAction\":"<<localAction<<",\"unreadableAction\":"<<unknownAction
+           <<",\"invalidBindingOrParent\":"<<invalidBinding<<",\"ownershipChanged\":"<<changed<<",\"historyBusy\":"<<busy
+           <<",\"bodyReadbacks\":"<<bodyReads<<",\"bodyOver1m\":"<<bodyOver1m
+           <<",\"actorMatrixReadbacks\":"<<matrixReads<<",\"actorMatrixOver1m\":"<<matrixOver1m<<'}';
+    }
+};
 inline Id Micros(double ms){
     return std::isfinite(ms)&&ms>0&&ms<1.e14?static_cast<Id>(ms*1000.+.5):0;
 }
@@ -204,6 +219,7 @@ public:
     std::atomic<Id> rosterBusy{},unstableReads{};
     std::array<std::atomic<Id>,2> writerCalls{},writerChanges{},writerMetreSteps{};
     std::atomic<Id> rootLocalMetreSteps{},jobMatrixMetreSteps{};
+    StalkerRootCounts stalkerRoot;
     std::atomic<Id> writerBusy{},writerInvalid{},writerDrops{};
     bool MayWatch(Id rig)const{
         const auto bit=RigBit(rig);
@@ -220,6 +236,14 @@ public:
         const auto channel=static_cast<unsigned>(w.matrix);
         ++writerCalls[channel];
         const auto delta=Distance(w.before,w.after);
+        if(w.actor.kind==2 && w.site==RootLocalSetter){
+            ++stalkerRoot.bodyReads;
+            if(delta>1.f)++stalkerRoot.bodyOver1m;
+        }
+        if(w.actor.kind==2 && w.site==ActorMatrixStore){
+            ++stalkerRoot.matrixReads;
+            if(delta>1.f)++stalkerRoot.matrixOver1m;
+        }
         if(delta<=.001f)return;
         ++writerChanges[channel];
         if(delta>1.f){
@@ -295,7 +319,9 @@ public:
            <<",\"bodyChangesOver1mm\":"<<writerChanges[0]<<",\"matrixChangesOver1mm\":"<<writerChanges[1]
            <<",\"bodyStepsOver1m\":"<<writerMetreSteps[0]<<",\"matrixStepsOver1m\":"<<writerMetreSteps[1]
            <<",\"updateRootLocatorBodyOver1m\":"<<rootLocalMetreSteps<<",\"job40MatrixOver1m\":"<<jobMatrixMetreSteps
-           <<",\"lookupBusy\":"<<writerBusy<<",\"invalidated\":"<<writerInvalid<<",\"dropped\":"<<writerDrops<<'}'
+           <<",\"stalkerRootLocator\":";
+        stalkerRoot.Write(out);
+        out<<",\"lookupBusy\":"<<writerBusy<<",\"invalidated\":"<<writerInvalid<<",\"dropped\":"<<writerDrops<<'}'
            <<",\"relocationCount\":"<<count<<",\"additionalRelocationsInMotionFile\":"<<count-detail.size()
            <<",\"relocations\":[";
         bool comma=false;

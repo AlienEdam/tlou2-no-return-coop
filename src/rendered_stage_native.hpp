@@ -4,7 +4,7 @@
 #include "animation_native.hpp"
 #include "enemy_animation.hpp"
 #include "paired_phase_evidence.hpp"
-#include "enemy_motion_writers.hpp"
+#include "stalker_root_locator.hpp"
 
 namespace standalone::rendered_native {
 namespace mem=native_join::native;
@@ -414,6 +414,7 @@ template<unsigned I> inline std::uintptr_t __fastcall Transform(std::uintptr_t a
     const auto* label=I==0&&ordinary_transition::ordinaryFrameSetter?"ordinary frame object locator":tw_player_root_commit::Writers[I].name;
     auto* caller=_ReturnAddress();
     ordinary_transition::WriterBracket bracket(actor,label,reinterpret_cast<std::uintptr_t>(caller));
+    if constexpr(I==2)return stalker_root::Submit(actor,reinterpret_cast<Id>(caller),value,stockTransform[I]);
     const auto forward=[&]{
         if constexpr(I==1){
             melee_trace::Call edge(melee_trace::World,actor,melee_trace::Word(value),0,0,caller);
