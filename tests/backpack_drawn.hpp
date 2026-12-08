@@ -204,7 +204,7 @@ inline void Replay(bool guest){
                 std::abs(applied.v[1]-origin[1]-k.root[1])<.00001f,"object setter receives the owner's independent bound root track");
             bp::PropLayer layer{};bp::PlayRequest request{copy,expected,1900,54};unsigned plays{};std::uint64_t clip{};float phase{};
             float blend{};auto play=[&](auto id,float t,float b){++plays;clip=id;phase=t;blend=b;return true;};Point lid{};
-            auto read=[&](auto& p){p=lid;return true;};
+            auto read=[&](auto& sample){sample.position=lid;return true;};
             Check(!bp::DriveClip(layer,request,1000,play,read)&&phase==.5f&&!bp::DriveClip(layer,request,1030,play,read)&&plays==1&&
                 !bp::DriveClip(layer,request,1068,play,read)&&plays==2,
                 "unmoving hidden prop cannot take the worn mesh");

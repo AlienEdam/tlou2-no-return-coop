@@ -937,6 +937,7 @@ void TestInfectedClipBanks();
 #include "stalker_combat.hpp"
 #include "stalker_chest.hpp"
 #include "terminal_handoffs.hpp"
+#include "finisher_draw_pass.hpp"
 #include "stalker_motion_chain.hpp"
 #include "runner_stage_placement.hpp"
 #include "ordinary_infected_motion.hpp"
@@ -1296,6 +1297,7 @@ int main(int argc,char** argv){
     r243_tests::Run();
     r244_tests::Run();
     r276_tests::Run();
+    finisher_draw_pass_tests::Run();
     stalker_motion_chain_tests::Run();
     ordinary_gap_follow_tests::Run();
     enemy_motion_tests::Run();

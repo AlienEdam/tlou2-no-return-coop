@@ -1,5 +1,6 @@
 #pragma once
 #include "bystander_lease.hpp"
+#include "terminal_tracks.hpp"
 #include "melee_trace_pose.hpp"
 #include "tw_player_trace.hpp"
 #include <map>
@@ -13,6 +14,10 @@ struct Body {
 using Bodies=std::array<Body,2>; // player, infected
 struct Rig {Id tick{},frame{};tw_trace::Pose pose{};};
 struct Passes {std::array<Rig,2> rig{};};
+struct TerminalPass {
+    Id scope{},wire{};
+    const char* result{};
+};
 struct Point {
     Id tick{},wire{};
     Stage stage{};
@@ -31,6 +36,8 @@ struct Point {
     };
     std::array<Ordinary,2> ordinary{};
     Passes ordinaryRigs{};
+    bool terminalObserver{};
+    std::array<TerminalPass,2> terminalPass{};
 };
 struct Phase {Point entry{},full{},release{},refusal{};};
 struct Combat {
@@ -46,6 +53,7 @@ class Journal {
     struct Pending {
         Id serial{},scope{},tick{};Bodies bodies{};
         std::array<Passes*,5> destinations{};
+        std::array<Point*,3> terminalPoints{};
     };
     std::mutex lock_;
     std::map<Key,Phase> phases_;
@@ -67,7 +75,7 @@ class Journal {
         exitMask_.store(mask,std::memory_order_relaxed);
         ordinaryWatch.store(mask,std::memory_order_relaxed);
     }
-    template<class Read> void AfterExit(Id scope,Id now,Id frame,unsigned role,Id actor,Read read){
+    template<class Read> void AfterExit(Id scope,Id now,Id frame,unsigned role,Id actor,Read read,TerminalPass pass){
         if(!(exitMask_.load(std::memory_order_relaxed)&(1u<<role)))return;
         Point* point{};Body body{};
         {
@@ -92,7 +100,11 @@ class Journal {
         const auto it=std::find_if(exits_.begin(),exits_.end(),[&](const auto& w){return w.point==point&&w.role==role;});
         if(it==exits_.end())return;
         auto& first=point->post.rig[role];
-        if(!first.tick){first={now,frame,rig};point->exitState[role]="awaiting next draw";return;}
+        if(!first.tick){
+            first={now,frame,rig};point->exitState[role]="awaiting next draw";
+            if(point->terminalObserver)point->terminalPass[role]=pass;
+            return;
+        }
         if(frame<=first.frame)return;
         if(!point->nextDraw.rig[role].tick){
             point->nextDraw.rig[role]={now,frame,rig};point->exitState[role]="two distinct draws";
@@ -134,6 +146,16 @@ class Journal {
         if(p.weight<0)out<<"null";else out<<p.weight;
         WriteStage(out,p.stage,p.wire);WriteRoleEvidence(out,p.stage.roles);
         out<<",\"postRigs\":";WriteBodies(out,p.bodies,p.post);
+        if(p.terminalObserver){
+            out<<",\"terminalDrawPass\":[";
+            for(unsigned i=0;i<2;++i){
+                if(i)out<<',';
+                const auto& pass=p.terminalPass[i];
+                if(!pass.result){out<<"null";continue;}
+                out<<"{\"scope\":"<<pass.scope<<",\"wire\":"<<pass.wire<<",\"result\":\""<<pass.result<<"\"}";
+            }
+            out<<']';
+        }
         const auto locators=[&](const auto& pair){
             out<<'[';
             for(unsigned i=0;i<2;++i){
@@ -210,7 +232,7 @@ public:
     }
     void Close(){
         std::lock_guard g(lock_);
-        for(auto& pending:pending_){++pending.serial;pending.destinations={};}
+        for(auto& pending:pending_){++pending.serial;pending.destinations={};pending.terminalPoints={};}
         wanted_=0;
         for(const auto& w:exits_){
             if(!w.point->nextDraw.rig[w.role].tick)w.point->exitState[w.role]="scope ended";
@@ -254,17 +276,20 @@ public:
         if(phases_.size()>=PhaseLimit&&!phases_.contains(key)){++lostPhases_;return;}
         auto& phase=phases_[key];
         unsigned n=0;
+        const auto terminalObserver=[&]{return !owner&&f.move.victim==1&&terminal_tracks::Matches(f.move.clips);};
         const auto keep=[&](Point& p){
             if(p.tick)return;
             p={now,f.sequence,f.move,writer,reason,weight,bodies,{}};
             p.placed=placed;p.exitLayer=layers;
+            p.terminalObserver=terminalObserver();
+            if(p.terminalObserver)pending.terminalPoints[n]=&p;
             pending.destinations[n++]=&p.post;
         };
         if(f.released){
             auto& p=phase.release;
             if(!p.tick){
                 p={now,f.sequence,f.move,writer,reason,weight,bodies,{}};
-                p.exitLayer=layers;p.placed=placed;
+                p.exitLayer=layers;p.placed=placed;p.terminalObserver=terminalObserver();
                 for(unsigned i=0;i<2;++i){
                     p.exitState[i]=bodies[i].actor?"awaiting release draw":"body unavailable";
                     if(bodies[i].actor)exits_.push_back({scope,&p,i});
@@ -299,9 +324,9 @@ public:
         const auto mask=wanted_.load(std::memory_order_relaxed);
         return ((mask|(mask>>2)|exitMask_.load(std::memory_order_relaxed))&(1u<<i))!=0;
     }
-    template<class Read> void After(Id scope,Id now,Id frame,unsigned i,Id actor,Read read){
+    template<class Read> void After(Id scope,Id now,Id frame,unsigned i,Id actor,Read read,TerminalPass pass={}){
         if(!Wants(i)||!actor||!frame)return;
-        AfterExit(scope,now,frame,i,actor,read);
+        AfterExit(scope,now,frame,i,actor,read,pass);
         for(unsigned side=0;side<pending_.size();++side){
             const unsigned bit=1u<<(i+2*side);
             if(!(wanted_.load(std::memory_order_relaxed)&bit))continue;
@@ -319,6 +344,7 @@ public:
             std::lock_guard g(lock_);
             if(pending.serial!=serial||!(wanted_.load()&bit))continue;
             for(auto* out:pending.destinations)if(out)out->rig[i]={now,frame,rig};
+            for(auto* point:pending.terminalPoints)if(point)point->terminalPass[i]=pass;
             wanted_.fetch_and(~bit);
         }
     }

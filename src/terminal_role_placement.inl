@@ -18,6 +18,8 @@ struct TerminalDraw {
     std::array<Action,2> actions{};
     std::array<std::optional<Pose>,2> world{};
     std::shared_ptr<TerminalRigs> rigs;
+    Id wire{};
+    evidence::TerminalPass Pass(const char* result)const{return {scope,wire,result};}
 };
 inline std::atomic<std::shared_ptr<const TerminalDraw>> terminalDraw;
 struct TerminalPlayback {
@@ -32,26 +34,36 @@ struct TerminalPlayback {
     FinalRoleDraws finalDraws;
 };
 inline TerminalPlayback terminal;
-inline bool TerminalCurrent(const TerminalDraw& d,unsigned i,Id at){
-    if(i>1||!scopeLive||!scopeLive(d.scope)||at>d.through||!d.world[i])return false;
+inline const char* TerminalRefusal(const TerminalDraw& d,unsigned i,Id at){
+    if(i>1||!scopeLive||!scopeLive(d.scope))return "placement scope ended";
+    if(at>d.through)return "placement expired";
+    if(!d.world[i])return "no role target";
     const auto& p=d.pair;
     const auto& actor=i?p.defender:p.attacker;
     const auto body=i?p.defenderBody:p.attackerBody;
     const auto physical=mem::Player(0);
-    if(!physical||physical==body||p.attackerBody!=mem::Player(1)||!actor.Matches(body))return false;
+    if(!physical||physical==body||p.attackerBody!=mem::Player(1))return "seat binding changed";
+    if(!actor.Matches(body))return "role body changed";
     tw_player_paired::detail::Process live{};
     if(i){
         const auto slot=infected_melee_draw::ControllerActionSlot(mem::game,body);
-        if(!slot||!tw_player_paired::detail::Resolve(slot,live))return false;
+        if(!slot)return "infected controller slot unavailable";
+        if(!tw_player_paired::detail::Resolve(slot,live))return "infected controller action unavailable";
     }else{
         const auto seen=tw_player_paired::detail::Observe(mem::game,body,true);
-        if(seen.state==tw_player_paired::State::Unverified)return false;
+        if(seen.state==tw_player_paired::State::Unverified)return "player controller unverified";
         live=seen.action;
     }
     const auto& action=d.actions[i];std::uintptr_t def{};Id move{},clip{};
-    return action.instance&&live.live==action.instance&&live.generation==action.generation&&
-        mem::Read(action.instance+0xe90,def)&&def&&mem::Read(def,move)&&move==action.name&&
-        pd::RoleClip(def,i,clip)&&clip==d.stage.clips[i]&&pd::PairRoles(action,p)&&actor.Matches(body);
+    if(!action.instance||live.live!=action.instance||live.generation!=action.generation)return "controller action changed";
+    if(!mem::Read(action.instance+0xe90,def)||!def||!mem::Read(def,move))return "action definition unreadable";
+    if(move!=action.name)return "controller move changed";
+    if(!pd::RoleClip(def,i,clip)||clip!=d.stage.clips[i])return "role clip unavailable or changed";
+    if(!pd::PairRoles(action,p))return "registered role pair changed";
+    return actor.Matches(body)?nullptr:"role body changed during check";
+}
+inline bool TerminalCurrent(const TerminalDraw& d,unsigned i,Id at){
+    return !TerminalRefusal(d,i,at);
 }
 inline void ReleaseTerminalRole(unsigned i,Id wire,bool handback){
     if(terminal.retired&(1u<<i))return;
@@ -109,6 +121,7 @@ inline unsigned NativeTerminal(const clips::Script& game,const nr_enemy::Link& l
         EndTerminal(f.sequence,false);return 0;
     }
     d.through=terminal.ending?(std::min)(now+150,terminal.deadline):row.at+150-row.queueMs-transit;
+    d.wire=f.sequence;
     const auto frame=ordinary_transition::Frame();
     unsigned verified{};terminal.layers=MissingLayers;
     for(unsigned i=0;i<2;++i){

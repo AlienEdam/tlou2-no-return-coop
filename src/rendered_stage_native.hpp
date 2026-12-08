@@ -365,7 +365,8 @@ inline void OrdinaryWrite(unsigned role,std::uintptr_t actor,const bystander::Po
     }
     bystander::evidence::journal.Ordinary(scope,role,{actor,who.id,who.handle.slot,who.handle.generation},RenderFrame(),pose,writer);
 }
-inline void AfterPairPass(unsigned role,std::uintptr_t actor,Id now){
+using TerminalPass=bystander::evidence::TerminalPass;
+inline void AfterPairPass(unsigned role,std::uintptr_t actor,Id now,Id writerFrame,TerminalPass pass){
     auto& log=bystander::evidence::journal;
     if(!log.Wants(role)||!actor||!native_join::shared.actorAllowed.load())return;
     const auto scope=enemies::scopeVersion.load(),frame=RenderFrame();
@@ -385,7 +386,7 @@ inline void AfterPairPass(unsigned role,std::uintptr_t actor,Id now){
         return mem::Read(actor+0x1c0,rig)&&rig&&animation::TraceSkeleton(actor,out)&&
             mem::Read(actor+0x1c0,again)&&again==rig&&Current(binding,b.id)&&frame==RenderFrame()&&
             scope==enemies::scopeVersion.load()&&native_join::shared.actorAllowed.load();
-    });
+    },writerFrame==frame?pass:TerminalPass{});
 }
 inline void ProbeWriter(ordinary_transition::WriterBracket& bracket,bool after){
     if(!enemies::worldActive||native_join::practiceProfile)return;
@@ -524,42 +525,53 @@ inline void TraceWindowPost(unsigned role,Id actor,mem::Handle job,Id now){
        frame==render()&&valid())
         mt::ExistingDraw(role,v.key.scope,actor,v.id,static_cast<unsigned>(v.generation),frame,pose,now);
 }
-inline void PlaceTerminalEnemy(mem::Handle job,Id now){
+inline TerminalPass PlaceTerminalEnemy(mem::Handle job,Id now){
     namespace by=bystander::native;
     namespace ea=enemy_animation;
     const auto d=by::terminalDraw.load();
-    if(!d||!d->world[1]||job!=d->pair.defender.handle||!by::TerminalCurrent(*d,1,now))return;
+    if(!d||job!=d->pair.defender.handle)return {0,0,"no published terminal for this body"};
+    if(const auto reason=by::TerminalRefusal(*d,1,now))return d->Pass(reason);
     const auto body=d->pair.defenderBody;
     unsigned index{};ea::Map m{};
     if(!ea::worldJoint||!ea::Find(body,0,0,index,m)||m.scope!=d->scope||m.handle!=job.slot||m.generation!=job.generation||
-       m.id!=d->pair.defender.id||m.spawner!=d->stage.target.spawner||m.occurrence!=d->stage.target.occurrence)return;
+       m.id!=d->pair.defender.id||m.spawner!=d->stage.target.spawner||m.occurrence!=d->stage.target.occurrence)
+        return d->Pass("mapped enemy unavailable");
     auto& s=ea::slots[index];
-    if(s.busy.test_and_set())return;
+    if(s.busy.test_and_set())return d->Pass("enemy slot busy");
     struct Release {std::atomic_flag& flag;~Release(){flag.clear();}} release{s.busy};
     const auto same=[&]{return ea::StillMapped(m,job.slot)&&ea::Bind(m,s.layout,GetTickCount64(),true);};
     const auto current=[&]{return by::terminalDraw.load()==d&&by::TerminalCurrent(*d,1,GetTickCount64());};
-    if(!same()||!current()||s.rootView.actor.load())return;
+    if(!same())return d->Pass("mapped rig or cached layout unavailable");
+    if(!current())return d->Pass("lease changed before root read");
+    if(s.rootView.actor.load())return d->Pass("another root writer active");
     auto& layout=s.layout;victim_root::Matrix original{},corrected{};player_math::Pose before{};
-    if(!mem::Read(layout.instance+0x40,original)||!animation::ValidRoot(original)||!player_math::RigidRoot(original,before))return;
+    if(!mem::Read(layout.instance+0x40,original)||!animation::ValidRoot(original)||!player_math::RigidRoot(original,before))
+        return d->Pass("rig root unreadable");
     const auto basis=pair_alignment::FromNative(before.position,before.rotation);
     const auto& wanted=*d->world[1];
-    if(pair_alignment::SamePlayerPose(basis,wanted)){if(current())d->rigs->Record(1,basis);return;}
-    if(!victim_root::Rebase(original,basis,wanted,corrected)||!current())return;
+    if(pair_alignment::SamePlayerPose(basis,wanted)){
+        if(!current())return d->Pass("lease changed after root read");
+        d->rigs->Record(1,basis);return d->Pass("root already aligned");
+    }
+    if(!victim_root::Rebase(original,basis,wanted,corrected))return d->Pass("root rebase refused");
+    if(!current())return d->Pass("lease changed before root write");
     const victim_root::Buffers buffers{layout.instance,layout.worldMask,layout.rig.count,layout.rig.core};
     if(victim_root::Replace(buffers,original,corrected,ea::worldJoint)&&current()){
         bystander::Pose drawn{};
-        if(by::Displayed(d->pair.defender,body,drawn)&&current())d->rigs->Record(1,drawn);
-        return;
+        if(!by::Displayed(d->pair.defender,body,drawn)||!current())return d->Pass("root written without readback");
+        d->rigs->Record(1,drawn);return d->Pass("root written and read back");
     }
     if(same())victim_root::Replace(buffers,corrected,original,ea::worldJoint);
+    return d->Pass("write failed or lease changed during write");
 }
 #include "runner_finisher_draw.inl"
 #include "death_draw_native.inl"
 #include "gunshot_draw_native.inl"
 inline void AfterJob(void* data){
     const auto now=GetTickCount64();
-    PlaceTerminalEnemy(Job(data),now);
-    if(bystander::evidence::journal.Wants(1))AfterPairPass(1,mem::Resolve(Job(data)),now);
+    const auto writerFrame=bystander::evidence::journal.Wants(1)?RenderFrame():0;
+    const auto pass=PlaceTerminalEnemy(Job(data),now);
+    if(bystander::evidence::journal.Wants(1))AfterPairPass(1,mem::Resolve(Job(data)),now,writerFrame,pass);
     const auto postJob=Job(data);TraceWindowPost(1,0,postJob,now);ObserveOrdinary(postJob);
     ObserveVisibility(postJob,now,false);
     if(gunshot_draw::runnerFinisher.load(std::memory_order_relaxed))runner_finish_draw::Post(postJob,now);
@@ -589,16 +601,23 @@ inline void AfterJob(void* data){
 }
 // A scripted locator places the player body. An authored grab layer can still
 // evaluate its skeleton against a different world reference in the same frame.
-inline void PlaceGrabPartnerRig(std::uintptr_t actor,Id now){
+inline TerminalPass PlaceGrabPartnerRig(std::uintptr_t actor,Id now){
     namespace by=bystander;
     namespace anim=animation;
-    if(!actor)return;
+    if(!actor)return {};
     const auto grab=by::leasedCopy.load(std::memory_order_acquire)==actor?by::drawing.load():nullptr;
     const bool authored=grab&&by::HasGrabRig(*grab,actor,now);
     const auto terminal=by::native::terminalDraw.load();
-    const bool signedRole=!authored&&terminal&&actor==terminal->pair.attackerBody&&by::native::TerminalCurrent(*terminal,0,now);
+    const bool target=terminal&&actor==terminal->pair.attackerBody;
+    const char* refusal=!authored&&target?by::native::TerminalRefusal(*terminal,0,now):nullptr;
+    const bool signedRole=!authored&&target&&!refusal;
     const auto returned=authored||signedRole?std::nullopt:by::handbacks.GrabReturn(actor,now);
-    if(!authored&&!signedRole&&!returned)return;
+    const auto outcome=[&](const char* result)->TerminalPass{
+        if(!target)return {0,0,"no published terminal for this body"};
+        if(authored)return terminal->Pass("authored grab owns the player");
+        return terminal->Pass(refusal?refusal:result);
+    };
+    if(!authored&&!signedRole&&!returned)return outcome("no placement");
     const auto seats=anim::publishedBinding.load();
     const auto current=[&]{
         Id id{};
@@ -613,39 +632,47 @@ inline void PlaceGrabPartnerRig(std::uintptr_t actor,Id now){
             tw_player_root_owner::StillOrdinary(actor,at)&&!by::Copy(actor)&&by::handbacks.GrabReturn(actor,at)==returned;
     };
     std::unique_lock lock(anim::renderLock,std::try_to_lock);
-    if(!lock||!current()){++by::grabRigMissed;return;}
+    if(!lock){++by::grabRigMissed;return outcome("player render lock busy");}
+    if(!current()){++by::grabRigMissed;return outcome("lease changed before root read");}
     const auto local=mem::Resolve(seats->local);
     anim::Layout layout{};
     anim::Matrix original{},corrected{};
     player_math::Pose before{};
     if(!anim::PrivateRig(*seats,local,actor,now,layout)||layout.rig.look!=seats->look||
        !mem::Read(layout.instance+0x40,original)||!anim::ValidRoot(original)||!player_math::RigidRoot(original,before)){
-        ++by::grabRigMissed;return;
+        ++by::grabRigMissed;return outcome("private rig or root unavailable");
     }
     const auto basis=pair_alignment::FromNative(before.position,before.rotation);
     const auto& desired=signedRole?*terminal->world[0]:authored?*grab->grabbedPlayerRig:returned->pose;
     if(pair_alignment::SamePlayerPose(basis,desired)){
-        if(signedRole&&current())terminal->rigs->Record(0,basis);
-        ++by::grabRigMatched;return;
+        ++by::grabRigMatched;
+        if(signedRole){
+            if(!current())return outcome("lease changed after root read");
+            terminal->rigs->Record(0,basis);
+        }
+        return outcome("root already aligned");
     }
     const auto sameLayout=[&]{
         anim::Layout check{};
         return anim::publishedBinding.load()==seats&&anim::PrivateRig(*seats,local,actor,GetTickCount64(),check)&&check==layout;
     };
     if(!victim_root::Rebase(original,basis,desired,corrected)||!sameLayout()||!current()){
-        ++by::grabRigMissed;return;
+        ++by::grabRigMissed;return outcome("root rebase or lease recheck refused");
     }
     const victim_root::Buffers buffers{layout.instance,layout.worldMask,layout.rig.total,layout.rig.core};
     const auto solve=reinterpret_cast<victim_root::GetJoint>(mem::game+retail::worldJoint);
     if(victim_root::Replace<anim::MaxBones>(buffers,original,corrected,solve)&&current()){
         by::Pose drawn{};
-        if(signedRole&&by::native::Displayed(terminal->pair.attacker,actor,drawn)&&current())terminal->rigs->Record(0,drawn);
-        ++by::grabRigCorrected;return;
+        ++by::grabRigCorrected;
+        if(signedRole&&by::native::Displayed(terminal->pair.attacker,actor,drawn)&&current()){
+            terminal->rigs->Record(0,drawn);return outcome("root written and read back");
+        }
+        return outcome("root written without readback");
     }
     // An overlapping stage may retire during a joint evaluation. Restore only
     // this exact matrix while both storage ranges still belong to these seats.
     if(sameLayout())victim_root::Replace<anim::MaxBones>(buffers,corrected,original,solve);
-    ++by::grabRigMissed;
+    ++by::grabRigMissed;return outcome("write failed or lease changed during write");
 }
 inline player_draw::Fact ReferencePose(std::uintptr_t actor,Id instance){
     using player_draw::Fact;
@@ -687,11 +714,12 @@ inline void PlayerDraw(std::uintptr_t actor,bool physical,Id now){
 }
 inline void AfterSeat(std::uintptr_t actor,bool physical){
     const auto now=GetTickCount64();
-    if(!physical)PlaceGrabPartnerRig(actor,now);
+    const auto writerFrame=!physical&&bystander::evidence::journal.Wants(0)?RenderFrame():0;
+    const auto pass=physical?TerminalPass{}:PlaceGrabPartnerRig(actor,now);
     PlayerDraw(actor,physical,now);
     TraceWindowPost(0,actor,{},now);
     if(bystander::evidence::journal.Wants(0)&&actor==mem::Player(physical?0:1))
-        AfterPairPass(0,actor,now);
+        AfterPairPass(0,actor,now,writerFrame,pass);
     if(!journal.Hot(now)||!actor||mem::Player(physical?0:1)!=actor)return;
     journal.Observe(enemies::scopeVersion.load(),now,physical?Pass::Physical:Pass::Partner,[](const Stage&){return true;},
         [](const auto& r,Sample& sample){return SampleStage(r,sample,{});});

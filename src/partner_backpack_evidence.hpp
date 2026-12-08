@@ -92,11 +92,12 @@ inline void WriteOwnerLists(std::ostream& out){
 
 enum class Gate : unsigned { OwnerBinding,OwnerClipMissing,OwnerClip,PeerClipMissing,PeerClip,PropMissing,
     WrongLook,PrivateBinding,WaitForLid,VmUnavailable,Expired,RequestChanged,Occupied,NoEntity,
-    NoDuration,ProbeRefused,LidRig,LidJoint,LidRead,LidStationary,LidMoved,LayerRefused,LayerStarted,PeerUntracked,ControllerNotReady,DrawPrivacy,OpenIssued,ProbeStarted,NativePlayRefused,LayerReset,Count };
+    NoDuration,ProbeRefused,LidRig,LidJoint,LidRead,LidStationary,LidMoved,LayerRefused,LayerStarted,PeerUntracked,ControllerNotReady,DrawPrivacy,OpenIssued,ProbeStarted,NativePlayRefused,LayerReset,PanelRead,PanelMoved,ProbeRigChanged,Count };
 inline constexpr std::array gateNames{"ownerBindingUnavailable","ownerClipMissing","ownerClipPresent","peerClipMissing","peerClipPresent",
     "privatePropMissing","wrongPropLook","privateBindingRefused","waitingForLid","vmUnavailable","expiredRequest","changedRequest",
     "actorOccupied","missingPropEntity","noCandidateDuration","probePlayRefused","lidRigUnavailable","lidJointAbsent",
-    "lidReadFailed","lidStationary","lidMoved","layerPlayRefused","layerStarted","peerTrackAbsent","stockControllerUnavailable","sharedDrawRefused","stockOpenIssued","probeStarted","nativePlayRefused","probeStateReset"};
+    "lidReadFailed","lidStationary","lidMoved","layerPlayRefused","layerStarted","peerTrackAbsent","stockControllerUnavailable","sharedDrawRefused","stockOpenIssued","probeStarted","nativePlayRefused","probeStateReset",
+    "ellieTopPanelRead","ellieTopPanelMoved","probeRigChanged"};
 static_assert(gateNames.size()==static_cast<unsigned>(Gate::Count));
 struct Event {
     std::uint64_t art{},binding{},tick{},propClip{};

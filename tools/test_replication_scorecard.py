@@ -102,6 +102,29 @@ class ScorecardTests(unittest.TestCase):
         self.assertAlmostEqual(row["windows"]["entry"]["player"]["errors"]["yaw_deg"]["p90"], 14.8)
         self.assertTrue(sc.mt.metric(pose(0, 179), pose(0, -179))[2])
 
+    def test_finisher_side_keeps_endpoint_and_independent_draw(self):
+        # Episode 93. The signed endpoint and the first paired-writer draw occurred at different times.
+        source = ([-115.987442, 4.16667986, 180.620163, 0, -.0327652059, 0, .999463081],
+                  [-116.247963, 4.23859739, 181.47525, 0, .999552846, 0, .0299014971])
+        endpoint = ([-115.873177, 4.1635766, 179.380325, 0, -.174506068, 0, .984656096],
+                    [-116.247963, 4.23859739, 181.47525, 0, .984656096, 0, .174506173])
+        drawn_owner = ([-115.990715, 4.17506742, 180.714676, 0, -.0299015455, 0, .999552846],
+                       [-116.212967, 4.21663761, 181.544662, 0, .999552846, 0, .0299014971])
+        after = ([-115.987442, 4.16667986, 180.620163, 0, -.0327652432, 0, .999463081],
+                 [-116.247963, 4.23859644, 181.47525, 0, .999552846, 0, .0299015176])
+        roles = list(zip(source, endpoint))
+        self.assertFalse(sc.lateral(roles))
+        self.assertAlmostEqual(sc.lateral_offsets(roles)[1], .36797573, places=5)
+        point = dict(signedWire=1346, playerWire=93, comparison={"ownerPostRigs": [{"renderFrame": 35457}]},
+                     postRigs=[{"renderFrame": 38414}])
+        detail = sc.finisher_side_detail("signed endpoint", roles, point, dict(zip(sc.BODIES, zip(drawn_owner, after))), 1)
+        self.assertAlmostEqual(detail["roles"]["player"]["metres"], 1.2450961, places=5)
+        self.assertAlmostEqual(detail["postJob"]["roles"]["player"]["metres"], .094941, places=4)
+        self.assertEqual(detail["postJob"]["playerWire"], 93)
+        self.assertGreater(detail["postJob"]["owner_m"] * detail["postJob"]["observer_m"], 0)
+        self.assertNotIn("terminalDrawPass", detail["postJob"])
+        self.assertNotIn("postJob", sc.finisher_side_detail("signed endpoint", roles, None, {}, 8))
+
     def test_mirrored_side_and_ambiguous_side(self):
         self.assertTrue(sc.lateral([(pose(0), pose(8)), (pose(1), pose(9))]))
         self.assertFalse(sc.lateral([(pose(0), pose(0)), (pose(1), pose(-1))]))

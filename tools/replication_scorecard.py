@@ -556,17 +556,21 @@ def writer_index(paired):
     return index
 
 
-def writer_geometry(index, c, observer, flag):
+def writer_point(index, c, observer, flag):
     if not observer:
-        return {}, False
+        return None
     choices = index.get((trace_target(c), observer["trace"].seat, c["channel"], c["wire"], flag), [])
     if not choices:
-        return {}, False
+        return None
     first = min(x["tick"] for x in choices)
     unique = [x for x in choices if x["tick"] == first]
-    if len(unique) != 1:
+    return unique[0] if len(unique) == 1 else None
+
+
+def writer_geometry(index, c, observer, flag):
+    p = writer_point(index, c, observer, flag)
+    if not p:
         return {}, False
-    p = unique[0]
     ordinary = flag == 64
     compare = p.get("firstOrdinaryComparison" if ordinary else "comparison") or {}
     if compare.get("verdict") not in ("within tolerance", "outside tolerance"):
@@ -577,6 +581,31 @@ def writer_geometry(index, c, observer, flag):
     if a[0]["renderFrame"] != a[1]["renderFrame"] or b[0]["renderFrame"] != b[1]["renderFrame"]:
         return {}, False
     return {role: (x["xyzQuat"], y["xyzQuat"]) for role, x, y in zip(BODIES, a, b)}, True
+
+
+def finisher_side_detail(source, poses, point, after, flag):
+    # Both roles must share one render per PC. The expected poses come from the performer.
+    def errors(role_pairs):
+        result = {}
+        for role, pair in zip(BODIES, role_pairs):
+            metres, degrees, passed = mt.metric(*pair)
+            result[role] = dict(metres=metres, yawDegrees=degrees, passed=passed)
+        return result
+
+    detail = dict(source=source, roles=errors(poses))
+    if point and after:
+        paired = [after[role] for role in BODIES]
+        owner, observer = lateral_offsets(paired)
+        ordinary = flag == 64
+        comparison = point["firstOrdinaryComparison" if ordinary else "comparison"]
+        local = point["firstOrdinaryRigs" if ordinary else "postRigs"]
+        detail["postJob"] = dict(signedWire=point.get("signedWire"), playerWire=point.get("playerWire"),
+                                 infectedWire=point.get("infectedWire"), ownerFrame=comparison["ownerPostRigs"][0]["renderFrame"],
+                                 observerFrame=local[0]["renderFrame"], owner_m=owner, observer_m=observer,
+                                 roles=errors(paired))
+        if not ordinary and "terminalDrawPass" in point:
+            detail["postJob"]["terminalDrawPass"] = point["terminalDrawPass"]
+    return detail
 
 
 def pose_run_verdict(case, role, runs):
@@ -692,8 +721,13 @@ def score_stages(sheet, stages, joins, paired, statuses, terminals=()):
                     record(row["metrics"]["side"], side)
                 if side is False:
                     a, b = lateral_offsets(poses)
-                    row["evidence"].append(dict(metric="side", window=name, target=key, episode=c["episode"],
-                        wire=c["wire"], phase=c["phase"], owner_m=a, observer_m=b))
+                    failure = dict(metric="side", window=name, target=key, episode=c["episode"],
+                                   wire=c["wire"], phase=c["phase"], owner_m=a, observer_m=b)
+                    if family == "finisher or execution":
+                        basis = "completed trace" if aligned else "signed endpoint" if coframed else "paired writer"
+                        point = writer_point(writers, c, observer, flag) if writer_aligned else None
+                        failure["finisherDraw"] = finisher_side_detail(basis, poses, point, signed_writer, flag)
+                    row["evidence"].append(failure)
             ordinary_pair = values.get("infected") or signed_writer.get("infected")
             if flag == 64 and ordinary_pair:
                 sheet.geometry(sheet.row(key, "ordinary motion"), name, "infected", ordinary_pair)
@@ -1440,6 +1474,18 @@ def markdown(card):
     for r, e in failures:
         out.append(f"- {r['archetype']} · {r['family']} · {e['window']} · actor {e['target'][-2]} · "
                    f"episode {e['episode']} phase {e['phase']} wire {e['wire']} · owner {e['owner_m']:+.5f} m, observer {e['observer_m']:+.5f} m.")
+        detail = e.get("finisherDraw")
+        if detail:
+            roles = detail["roles"]
+            out[-1] += (f" {detail['source'].capitalize()}. Player yaw error {roles['player']['yawDegrees']:.1f} degrees, "
+                        f"infected yaw error {roles['infected']['yawDegrees']:.1f} degrees.")
+            if draw := detail.get("postJob"):
+                out[-1] += (f" Paired draw on signed wire {draw['signedWire']}, player wire {draw['playerWire']} "
+                            f"(owner {draw['owner_m']:+.3f} m, observer {draw['observer_m']:+.3f} m).")
+                if passes := draw.get("terminalDrawPass"):
+                    for role, result in zip(BODIES, passes):
+                        if result:
+                            out[-1] += f" {role.capitalize()} post-job result was {result['result']} (wire {result['wire']})."
     if not failures:
         out.append("No eligible window failed the side check.")
     if card.get("baseline", {}).get("legacySide"):
