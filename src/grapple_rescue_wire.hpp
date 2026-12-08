@@ -5,7 +5,7 @@ namespace standalone::grapple_rescue {
 using Bytes=std::span<const std::uint8_t>;
 inline constexpr unsigned HeaderBytes=86,DecisionBytes=2,DrawBytes=40,MacBytes=32;
 inline bool RescueBody(Bytes b){
-    return (b.size()==HeaderBytes||b.size()==HeaderBytes+DecisionBytes||b.size()==HeaderBytes+3*DrawBytes)&&
+    return (b.size()==HeaderBytes||b.size()==HeaderBytes+DecisionBytes||b.size()==HeaderBytes+3*DrawBytes||b.size()==HeaderBytes+3*DrawBytes+28)&&
         b[0]=='N'&&b[1]=='G'&&b[2]=='R'&&b[3]=='1';
 }
 // The legacy guest hit reaction shares this tag. Both dispatchers see signed packets.
@@ -24,6 +24,10 @@ inline auto Encode(const nr_enemy::Link& link,const Message& m,unsigned age){
         out.Put(d.clip,8);out.Put(std::bit_cast<std::uint32_t>(d.phase),4);
         for(unsigned i=0;i<3;++i)out.Put(std::bit_cast<std::uint32_t>(d.world.position[i]),4);
         for(float q:d.world.rotation)out.Put(std::bit_cast<std::uint32_t>(q),4);
+    }
+    if(m.reference){
+        for(unsigned i=0;i<3;++i)out.Put(std::bit_cast<std::uint32_t>(m.reference->position[i]),4);
+        for(float q:m.reference->rotation)out.Put(std::bit_cast<std::uint32_t>(q),4);
     }
     return out.bytes;
 }
@@ -46,6 +50,12 @@ inline bool Decode(Bytes bytes,const nr_enemy::Link& link,Message& m){
         d.clip=in.Get(8);d.phase=in.F32();for(unsigned i=0;i<3;++i)d.world.position[i]=in.F32();
         for(auto& q:d.world.rotation)q=in.F32();
     }
+    m.reference.reset();
+    if(bytes.size()==HeaderBytes+3*DrawBytes+28){
+        auto& ref=m.reference.emplace();
+        for(unsigned i=0;i<3;++i)ref.position[i]=in.F32();
+        for(auto& q:ref.rotation)q=in.F32();
+    }
     return in.ok&&in.at==bytes.size()&&Valid(m,!link.host);
 }
 // Independent, monotonic snapshots. A lost request, decision or END is repeated.
@@ -65,9 +75,9 @@ class Channel {
         return true;
     }
 public:
-    void Publish(Id scope,Id now,Attempt id,Step step,const RescueDraws& draws={},bool placement=false,Family family=Family::Knife,std::optional<ClipDecision> decision={}){
+    void Publish(Id scope,Id now,Attempt id,Step step,const RescueDraws& draws={},bool placement=false,Family family=Family::Knife,std::optional<ClipDecision> decision={},std::optional<bystander::Pose> reference={}){
         std::lock_guard guard(lock_);if(!Select(scope))return;
-        Message next{id,step,draws,++sequence_,now,0,placement,family,decision};
+        Message next{id,step,draws,++sequence_,now,0,placement,family,decision,reference};
         if(step==Step::Passed){passed_[id.press%passed_.size()]={next,0};return;}
         auto& row=outgoing_[Lane(step)];
         if(row.id!=id||row.step!=step)sent_[Lane(step)]=0;
@@ -113,11 +123,11 @@ public:
         for(const auto& m:passRows)transmit(m);
     }
     template<class Verify> bool Receive(Bytes bytes,const nr_enemy::Link& link,Id scope,Id now,Verify verify,bool extended=false,bool decisions=false,
-                                     void (*notePassed)(Id,const Message&)=nullptr){
+                                     void (*notePassed)(Id,const Message&)=nullptr,bool withReference=false){
         if(!link.Fresh(now)||!Marker(bytes))return false;
         const auto body=bytes.first(bytes.size()-MacBytes);Message next{};
         if(!verify(body,bytes.last(MacBytes))||!Decode(body,link,next)||(!extended&&next.family!=Family::Knife)||
-           (next.decision&&!decisions))return false;
+           (next.decision&&!decisions)||(next.reference&&!withReference))return false;
         std::unique_lock guard(lock_);if(!Select(scope))return false;
         if(next.step==Step::Passed){
             auto& seen=receivedPass_[next.id.press%receivedPass_.size()];

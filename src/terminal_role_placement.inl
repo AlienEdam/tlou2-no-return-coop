@@ -19,9 +19,26 @@ struct TerminalDraw {
     std::array<std::optional<Pose>,2> world{};
     std::shared_ptr<TerminalRigs> rigs;
     Id wire{};
+    bool reference{},rescue{};
     evidence::TerminalPass Pass(const char* result)const{return {scope,wire,result};}
 };
-inline std::atomic<std::shared_ptr<const TerminalDraw>> terminalDraw;
+inline std::atomic<std::shared_ptr<const TerminalDraw>> terminalDraw,referenceDraw;
+inline std::array<std::atomic<Id>,2> referenceRigReads{},nativeRigReads{},referenceRoleSets{};
+inline std::atomic<Id> referencePresent{},referenceMissing{},referenceDeclines{},nativeFrames{},nativeWithReference{},rescueReferenceFrames{};
+inline std::shared_ptr<const TerminalDraw> PresentedDraw(unsigned role,std::uintptr_t body,mem::Handle job={}){
+    if(playback_options::reference.load(std::memory_order_relaxed)){
+        const auto d=referenceDraw.load();
+        if(d&&(role?d->pair.defender.handle==job:d->pair.attackerBody==body))return d;
+    }
+    return terminalDraw.load();
+}
+inline bool StillPublished(const std::shared_ptr<const TerminalDraw>& d){
+    return (d->reference?referenceDraw:terminalDraw).load()==d;
+}
+inline void RecordRig(const TerminalDraw& d,unsigned role,const Pose& drawn){
+    d.rigs->Record(role,drawn);
+    if(d.reference)++referenceRigReads[role];else ++nativeRigReads[role];
+}
 struct TerminalPlayback {
     TerminalDraw draw{};
     std::array<ClipRoot,2> roots{};
@@ -45,6 +62,15 @@ inline const char* TerminalRefusal(const TerminalDraw& d,unsigned i,Id at){
     const auto physical=mem::Player(0);
     if(!physical||physical==body||p.attackerBody!=mem::Player(1))return "seat binding changed";
     if(!actor.Matches(body))return "role body changed";
+    if(d.reference){
+        if(!p.attacker.Matches(p.attackerBody)||!p.defender.Matches(p.defenderBody)||
+           p.defenderBody==physical||p.attackerBody==p.defenderBody||localConflict.load()==d.stage.action)
+            return "reference participants changed";
+        const auto a=pd::StageController(guest_combat::Identify(physical),physical);
+        const auto e=pd::StageController(p.defender,p.defenderBody);
+        if(!a||!e||(!d.rescue&&InP1Fight(p,*a,*e)))return "physical fight or unreadable participants";
+        return nullptr;
+    }
     tw_player_paired::detail::Process live{};
     if(i){
         const auto slot=infected_melee_draw::ControllerActionSlot(mem::game,body);

@@ -214,6 +214,7 @@ struct Message {
     bool placement{};
     Family family{Family::Knife};
     std::optional<ClipDecision> decision{};
+    std::optional<bystander::Pose> reference{};
     bool CarriesPlacement() const{return placement||step==Step::Phase;}
     unsigned RoleMask() const{
         unsigned mask{};for(unsigned i=0;i<draws.size();++i)if(draws[i].clip)mask|=1u<<i;
@@ -228,6 +229,7 @@ inline bool Valid(const Message& m,bool senderHost){
     if(!g||!m.sequence||m.step<Step::Offer||m.step>Step::Passed||m.family>Family::Fists||
        (m.family!=Family::Knife&&m.step<Step::Started)||
        (m.step==Step::Offer)!=(m.id.press==0)||g.victimHost!=((Lane(m.step)==1||m.step==Step::Passed)?!senderHost:senderHost))return false;
+    if(m.reference&&((m.step!=Step::Phase&&m.step!=Step::Released)||(m.RoleMask()&6)!=6||!bystander::ValidPose(*m.reference)))return false;
     if(m.step==Step::Passed&&!m.decision)return false;
     if(m.decision){
         const auto& d=*m.decision;

@@ -927,6 +927,7 @@ void TestInfectedClipBanks();
 #include "clicker_wound_layer.hpp"
 #include "clicker_grab_roots.hpp"
 #include "owner_role_draws.hpp"
+#include "reference_playback.hpp"
 #include "grabbed_partner.hpp"
 #include "clicker_fend_off.hpp"
 #include "clicker_performer.hpp"
@@ -1064,6 +1065,7 @@ void TestInfectedClipBanks();
 int main(int argc,char** argv){
     ArchivedArchetypes();
     try {
+        if(argc==4&&std::string_view(argv[1])=="pair-reference-replay"){reference_playback_tests::Replay(argv[2],argv[3]);return 0;}
         if(argc==4&&std::string_view(argv[1])=="runner-stage-rebind"){runner_stage_tests::RebindArchive(argv[2],argv[3]);return 0;}
         if(argc==4&&std::string_view(argv[1])=="runner-stage-order"){runner_stage_tests::Order(argv[2],argv[3]);return 0;}
         if(argc==4&&std::string_view(argv[1])=="runner-stage-gates"){runner_stage_tests::Gates(argv[2],argv[3]);return 0;}
@@ -1297,6 +1299,7 @@ int main(int argc,char** argv){
     r231_tests::Run();
     r232_tests::Run();
     owner_role_draw_tests::Run();
+    reference_playback_tests::Run();
     r233_tests::Run();
     r234_tests::Run();
     r235_tests::Run();

@@ -118,7 +118,8 @@ inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,
         const auto scope=scopeVersion.load();const auto link=channel.Context(now);
         if(grapple_rescue::Marker(bytes)){
             if(!r97_melee::playerDodges.SupportsRescue(scope)||!grapple_rescue::channel.Receive(bytes,link,scope,now,verify,
-                r97_melee::playerDodges.SupportsRescueFamilies(scope),r97_melee::playerDodges.SupportsRescueReadiness(scope),&grapple_rescue::NoteRefusal))++channel.rejectPeer;
+                r97_melee::playerDodges.SupportsRescueFamilies(scope),r97_melee::playerDodges.SupportsRescueReadiness(scope),&grapple_rescue::NoteRefusal,
+                    playback_options::reference.load()&&r97_melee::playerDodges.SupportsEscapeRoots(scope)))++channel.rejectPeer;
             return true;
         }
         if(enemy_wounds::Marker(bytes)){
@@ -146,7 +147,9 @@ inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,
             if(!r97_melee::playerDodges.SupportsBystander(scope)||
                !stream.Receive(bytes,link,scope,now,verify,r97_melee::playerDodges.SupportsBystanderTicket(scope),
                                r97_melee::playerDodges.SupportsGrabRoots(scope),r97_melee::playerDodges.SupportsPlayerLayer(scope),
-                               r97_melee::playerDodges.SupportsTerminalRoles(scope),r97_melee::playerDodges.SupportsEscapeRoots(scope)))++channel.rejectPeer;
+                               r97_melee::playerDodges.SupportsTerminalRoles(scope),r97_melee::playerDodges.SupportsEscapeRoots(scope),
+                               bystander::HostFormat(bytes[3])==link.host?r97_melee::playerDodges.PeerWantsReference(scope):
+                               playback_options::reference.load()&&r97_melee::playerDodges.SupportsEscapeRoots(scope)))++channel.rejectPeer;
             return true;
         }
         if(player_shots::Marker(bytes)){player_shots::channel.Receive(bytes,now,verify);return true;}
@@ -288,8 +291,10 @@ template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
         const bool layers=r97_melee::playerDodges.SupportsPlayerLayer(version);
         const bool terminals=r97_melee::playerDodges.SupportsTerminalRoles(version);
         const bool escapes=r97_melee::playerDodges.SupportsEscapeRoots(version);
-        bystander::channel.SendFrames(live,version,now,sign,transmit,tickets,grabs,layers,terminals,escapes);
-        if(grabs)bystander::hostGrabs.SendFrames(live,version,now,sign,transmit,tickets,true,layers,terminals,escapes);
+        const bool requested=r97_melee::playerDodges.PeerWantsReference(version);
+        const bool receiveReference=escapes&&playback_options::reference.load();
+        bystander::channel.SendFrames(live,version,now,sign,transmit,tickets,grabs,layers,terminals,escapes,live.host?receiveReference:requested);
+        if(grabs)bystander::hostGrabs.SendFrames(live,version,now,sign,transmit,tickets,true,layers,terminals,escapes,live.host?requested:receiveReference);
     }
     if(ordinary&&r97_melee::playerDodges.SupportsRescue(version))grapple_rescue::channel.SendFrames(live,version,now,sign,transmit);
     r97_melee::messages.Send(live,version,now,sign,transmit);

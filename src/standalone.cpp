@@ -1243,7 +1243,12 @@ DWORD WINAPI RunWorker(void* module) {
     ConfigureClickerStrikeTrace(GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceClickerStrikeChoice",0,iniPath.c_str())!=0);
         wchar_t traversalMode[24]{};
         GetPrivateProfileStringW(L"NoReturnStandalone",L"PartnerTraversalRoot",L"legacy",traversalMode,static_cast<DWORD>(std::size(traversalMode)),iniPath.c_str());
-        player_traversal::mode.store(player_traversal::ParseMode(traversalMode));
+        wchar_t rootMode[24]{}, pairMode[24]{};
+        GetPrivateProfileStringW(L"NoReturnStandalone",L"PartnerRoot",L"",rootMode,static_cast<DWORD>(std::size(rootMode)),iniPath.c_str());
+        GetPrivateProfileStringW(L"NoReturnStandalone",L"SignedPairPlayback",L"native",pairMode,static_cast<DWORD>(std::size(pairMode)),iniPath.c_str());
+        playback_options::Configure(pairMode,rootMode,traversalMode);
+        playback_options::referenceHold.store(&bystander::native::ReferenceHolds);
+        player_traversal::mode.store(playback_options::ownerRoot ? player_traversal::Mode::Owner : player_traversal::Mode::Legacy);
         enemies::ReadRootLocatorOption(iniPath.c_str());
         constexpr std::array types{L"Runner",L"Stalker",L"Clicker",L"Shambler",L"Bloater"};
         for(unsigned i=0;i<types.size();++i){

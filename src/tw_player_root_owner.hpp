@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "tw_player_root_commit.hpp"
+#include "playback_options.hpp"
 #include "player_traversal.hpp"
 #include "tw_player_paired.hpp"
 #include "tw_player_dodge_root.hpp"
@@ -70,7 +71,7 @@ inline bool AliveAtFrame(std::uintptr_t actor,mem::Handle expected){
     return actor&&mem::Resolve(expected)==actor&&mem::Read(actor,table)&&table==mem::game+tw_player_locator::PlayerVtable&&
            NativeAlive(actor)&&mem::Resolve(expected)==actor;
 }
-enum class RootMode {Blocked,Ordinary,ContextualDodge,CoverImpact,KnifeImpact,Traversal};
+enum class RootMode {Blocked,Ordinary,ContextualDodge,CoverImpact,KnifeImpact,Traversal,Owner};
 struct RootAccess {
     RootMode mode{RootMode::Blocked};
     Id epoch{};
@@ -187,11 +188,24 @@ inline RootAccess WithTraversal(std::uintptr_t actor,Id now,RootAccess legacy,pl
     if(outcome)*outcome=tr::Gate::Ordinary;
     return legacy;
 }
+inline bool OwnerMayPlace(player_traversal::Gate gate,bool referenceSelected,bool referenceOwns){
+    using G=player_traversal::Gate;
+    return !referenceOwns&&(referenceSelected||(gate!=G::SignedHold&&gate!=G::Paired));
+}
+inline std::array<std::atomic<Id>,std::size(player_traversal::Gates)> ownerFrames{},ownerSubmitted{},ownerReadBack{};
+inline std::atomic<Id> referenceYields{},nativePairYields{},cachedOwnerFrames{};
+inline RootAccess GeneralAccess(std::uintptr_t actor,Id now,RootAccess legacy,player_traversal::Gate gate){
+    if(!OwnerMayPlace(gate,playback_options::reference.load(),playback_options::Holds(actor,now)))return {};
+    if(legacy.mode==RootMode::Blocked)legacy.mode=RootMode::Owner;
+    return legacy;
+}
 inline RootAccess Access(std::uintptr_t actor,Id now,bool newFrame=false,player_traversal::Gate* refusal=nullptr,
         const player_traversal::Witness& witness={}){
     auto reason=player_traversal::Gate::Unverified;
     const auto legacy=LegacyAccess(actor,now,newFrame,&reason);
     if(refusal)*refusal=reason;
+    if(playback_options::ownerRoot.load(std::memory_order_relaxed))return GeneralAccess(actor,now,legacy,reason);
+    if(playback_options::Holds(actor,now))return {};
     return WithTraversal(actor,now,legacy,reason,witness,refusal);
 }
 inline RootMode Mode(std::uintptr_t actor,Id now){return Access(actor,now).mode;}
@@ -233,7 +247,15 @@ inline bool Publish(Id ticket,Id session,Id serial,Id now,Id received,Id look,st
     return admitted;
 }
 inline std::string Status(){
-    return "{\"admittedFrames\":"+std::to_string(published.load())+",\"admissionReadbackMisses\":"+std::to_string(rejected.load())+
+    std::string states="[";
+    for(unsigned i=0;i<ownerFrames.size();++i){
+        if(i)states+=",";
+        states+="{\"state\":\""+std::string(player_traversal::Gates[i])+"\",\"frames\":"+std::to_string(ownerFrames[i].load())+
+            ",\"submitted\":"+std::to_string(ownerSubmitted[i].load())+",\"readBack\":"+std::to_string(ownerReadBack[i].load())+"}";
+    }
+    return "{\"partnerRoot\":\""+std::string(playback_options::ownerRoot?"owner":"legacy")+"\",\"ownerStates\":"+states+
+        "],\"referenceYields\":"+std::to_string(referenceYields.load())+",\"nativePairYields\":"+std::to_string(nativePairYields.load())+
+        ",\"cachedOwnerFrames\":"+std::to_string(cachedOwnerFrames.load())+",\"admittedFrames\":"+std::to_string(published.load())+",\"admissionReadbackMisses\":"+std::to_string(rejected.load())+
         ",\"nativeCorrections\":"+std::to_string(commit::corrected.load())+",\"nativeAlreadyMatched\":"+std::to_string(commit::same.load())+
         ",\"foreignParentPasses\":"+std::to_string(commit::foreignParent.load())+",\"staleRechecks\":"+std::to_string(commit::stale.load())+
         ",\"networkSetPasses\":"+std::to_string(commit::ownSet.load())+",\"busyPasses\":"+std::to_string(commit::busy.load())+

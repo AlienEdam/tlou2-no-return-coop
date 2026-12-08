@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+#include "bystander_pair.hpp"
+#include "playback_options.hpp"
+
+namespace standalone::bystander {
+inline bool UsesReference(const Frame& f){return playback_options::reference.load(std::memory_order_relaxed)&&f.referencePhases.has_value();}
+struct ReferenceLayers {
+    std::array<ClipRoot,2> curves{};
+    std::array<bool,2> started{};
+    LayerPhases phases=MissingLayers;
+    Roots world{};
+
+    template<class Script,class Current>
+    const char* Draw(const Script& api,const Stage& stage,const std::array<Id,2>& entities,
+                     const LayerPhases& owner,float age,Current current){
+        if(const auto* why=SourceRefusal(stage))return why;
+        if(!ValidPose(stage.reference)||!std::isfinite(age)||age<0||age>.15001f)return "reference expired";
+        for(unsigned role=0;role<2;++role){
+            if(!(owner[role]>=0&&owner[role]<=1))return "signed phase missing";
+            if(!Duration(api.Seconds(entities[role],stage.clips[role])))return "observer clip unavailable";
+            phases[role]=(std::min)(1.f,owner[role]+age/stage.seconds[role]);
+            const auto sample=[&](float phase,Pose& out){return api.Aligned(entities[role],stage.clips[role],{},phase,out);};
+            if(!curves[role].World(stage.reference,phases[role],sample,world[role]))return "clip align channel unavailable";
+        }
+        for(unsigned role:{1-stage.victim,stage.victim}){
+            const auto live=api.CurrentPhase(entities[role],stage.clips[role]);
+            if(!started[role]||!live||std::abs(*live-phases[role])*stage.seconds[role]>.04f){
+                if(!current()||!api.PlayLayer(entities[role],stage.clips[role],&stage.reference,phases[role],0.f,current))
+                    return "signed layer refused";
+                started[role]=true;
+            }
+        }
+        for(unsigned role=0;role<2;++role){
+            if(!current()||!api.Place(entities[role],world[role]))return "role locator refused";
+        }
+        return current()?nullptr:"performer changed";
+    }
+};
+}

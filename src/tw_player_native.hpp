@@ -149,9 +149,19 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     const bool ownerObserved=ownerToken&&scope&&tw_player_root_owner::AliveAtFrame(local,lease->local)&&
         TracePresentation(lease,SeatRole::Local,local,ownerToken.look,ownerPose);
     auto refusal=player_traversal::Gate::Unverified;
-    auto rootAccess=tw_player_root_owner::Access(partner,now,true,&refusal);
+    namespace root=tw_player_root_owner;
+    const bool generalOwner=playback_options::ownerRoot.load();
+    auto rootAccess=root::LegacyAccess(partner,now,true,&refusal);
     const auto legacyGate=player_traversal::Decision(rootAccess.mode,refusal);
     auto policyGate=legacyGate;
+    if(generalOwner){
+        ++root::ownerFrames[static_cast<unsigned>(legacyGate)];
+        rootAccess=root::GeneralAccess(partner,now,rootAccess,legacyGate);
+        if(rootAccess.mode==root::RootMode::Blocked){
+            if(playback_options::Holds(partner,now))++root::referenceYields;
+            else ++root::nativePairYields;
+        }
+    }else if(playback_options::Holds(partner,now))rootAccess={};
     bool canPlace=rootAccess.mode!=tw_player_root_owner::RootMode::Blocked;
     static bystander::NativeRootEdge nativeRoot;
     if(rootAccess.mode!=tw_player_root_owner::RootMode::Ordinary)nativeRoot.Hold(partner);
@@ -174,7 +184,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     const bool reviving=capable&&coop_revive::channel.NeedsPlayerOverlap(now);
     const bool rescuing=capable&&grapple_rescue::PlayersOverlap(lease->local,lease->partner,now);
     RefreshCollision(scope,*lease,haveRemote?&latest:nullptr,haveDelta?seconds:0.,reviving,rescuing);
-    if(player_traversal::mode.load()==player_traversal::Mode::Owner){
+    if(!generalOwner&&player_traversal::mode.load()==player_traversal::Mode::Owner){
         if(haveRemote&&latest.traversal&&scope&&scope->ticket==lease->ticket){
             player_traversal::Witness witness{latest.traversal,partner,latest.received,latest.traversalEpoch,&tw_state::frames.traversalEpoch};
             if(reviving||rescuing||!revive_tracks::drawing.AllowsOrdinary(1,partner,lease->partner.generation,now))
@@ -286,7 +296,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
         const bool live=latest.ownerAlive&&tw_player_root_owner::Fresh(now,latest.received);
         player_traversal::Values sample{live?legacyGate:player_traversal::Gate::Stale,live&&!latest.cachedLocator,false,latest.ownerLocator.position[1]};
         sample.traversal=latest.traversal.action;sample.policyGate=live?policyGate:player_traversal::Gate::Stale;
-        sample.ownerPolicy=bool(rootAccess.traversal.signal);
+        sample.ownerPolicy=generalOwner||bool(rootAccess.traversal.signal);
         player_traversal::journal.Open({TraceScope(scope,*lease,latest.owner),lease->traceId,lease->partner.generation,false},
             {tick,r97_players::Micros(),latest.seq},sample);
         player_traversal::watchedCopy.store(partner,std::memory_order_relaxed);
@@ -320,7 +330,8 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
             tw_trace::tape.ObserveContact(TraceScope(scope,*lease,latest.owner),lease->traceId,now,latest.seq,latest.lifeStartSeq,
                                         contactHeld,r97_players::NonDodgeHeld(partner,now),canPlace,actual);
     }
-    if(!canPlace||!partnerAlive){
+    if(generalOwner&&latest.cachedLocator)++root::cachedOwnerFrames;
+    if(!canPlace||!partnerAlive||(generalOwner&&latest.cachedLocator)){
         partner_backpack::ReleaseAuthority();r97_players::ShowInventory(partner,{});
         lease->verified=0;tw_trace::tape.Hold(lease->traceId);return;
     }
@@ -339,18 +350,18 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
         priorPlacement.Retire();
         tw_player_root_commit::NetworkSetScope ownPlacement;
         // r220 (GOAL 62): arm the glide from where native animation left the copy.
-        if(rootAccess.mode==tw_player_root_owner::RootMode::Ordinary&&nativeRoot.Take(partner)&&bystander::returnCopyFromNative)
+        if(!generalOwner&&rootAccess.mode==tw_player_root_owner::RootMode::Ordinary&&nativeRoot.Take(partner)&&bystander::returnCopyFromNative)
             bystander::returnCopyFromNative(partner);
-        auto locator=draw.locator;
+        auto locator=generalOwner?latest.ownerLocator:draw.locator;
         const bystander::Pose stream{{locator.position[0],locator.position[1],locator.position[2],1},locator.rotation};
         bystander::Pose shown{};
-        if(!rootAccess.traversal.signal&&bystander::handbacks.Present(bystander::Destination::PlayerStream,partner,stream,shown)){
+        if(!generalOwner&&!rootAccess.traversal.signal&&bystander::handbacks.Present(bystander::Destination::PlayerStream,partner,stream,shown)){
             for(unsigned i=0;i<3;++i)locator.position[i]=shown.position[i];
             locator.rotation=shown.rotation;
         }
         submittedY=locator.position[1];
         placed=ApplyLocator(partner,locator,expected,[&]{
-            if(rootAccess.mode==tw_player_root_owner::RootMode::Ordinary&&!rootAccess.traversal.signal)return true;
+            if(!generalOwner&&rootAccess.mode==tw_player_root_owner::RootMode::Ordinary&&!rootAccess.traversal.signal)return !playback_options::Holds(partner,GetTickCount64());
             const auto at=GetTickCount64();
             tw_player_root_owner::Health life{};
             return native_join::shared.actorAllowed.load()&&scope==publicSession.load()&&lease==publishedBinding.load()&&
@@ -366,7 +377,13 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     tw_player_root_owner::Health partnerLife{};
     const bool admitted=placed&&tw_player_root_owner::HasLife(partner,partnerLife)&&
         tw_player_root_owner::Publish(lease->ticket,scope->serial,tick,now,latest.received,lease->look,partner,
-                                      lease->local,lease->partner,partnerLife,expected,rootAccess,draw.sourceSeq,draw.upperSeq);
+                                      lease->local,lease->partner,partnerLife,expected,rootAccess,
+                                      generalOwner?latest.seq:draw.sourceSeq,generalOwner?latest.seq:draw.upperSeq);
+    if(generalOwner){
+        const auto gate=static_cast<unsigned>(legacyGate);
+        if(placed)++root::ownerSubmitted[gate];
+        if(admitted)++root::ownerReadBack[gate];
+    }
     player_traversal::journal.SetResult(tick,placed,admitted,submittedY);
     rootAccess.ApplyOrdinary([&]{
         if(!tw_player_root_owner::StillOrdinary(partner,GetTickCount64()))return;

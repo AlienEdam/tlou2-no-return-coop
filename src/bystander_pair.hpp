@@ -105,6 +105,7 @@ struct Frame {
     std::optional<Pose> grabbedPlayer; // Same owner draw as infected, ordered by performer.
     clicker_pose::Sample playerLayer{}; // Evaluated on the physical player's rig for this clip.
     std::optional<MeasuredTerminal> terminalRoles{};
+    std::optional<std::array<float,2>> referencePhases; // Evaluated owner phases on the negotiated reference stream.
     const char* anchorEvidence{}; // Local capture decision, excluded from the wire.
 };
 // The stock save has a helper/infected sync action and a separate victim action.

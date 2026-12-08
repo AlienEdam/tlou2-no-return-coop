@@ -1,6 +1,7 @@
 // Player-only host for Twelve Weeks 461f22b. The original command generator,
 // bit codec, ring, playback clock and snapshot emitter are compiled alongside it.
 #include "players.hpp"
+#include "playback_options.hpp"
 #include "player_draw_evidence.hpp"
 #include "coop_revive_performers.hpp"
 #include "tw_movement.hpp"
@@ -538,6 +539,7 @@ static uintptr_t CreateBaseFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
     const auto s=remote?1u:0u;
     if(!Current()||!actor||Rd<uintptr_t>(actor+GO_ANIMCONTROL)!=ac||
        Rd<uint32_t>(actor+0x94)!=publishedGeneration[s].load(std::memory_order_acquire))return original(ac,ctx,list);
+    if(remote&&standalone::playback_options::Holds(actor,GetTickCount64()))return original(ac,ctx,list);
     bool sharedStanding=false;
     clicker_pose::Demand demand{};
     if(remote&&g_animSyncEnabled&&actor==publishedActor[1].load(std::memory_order_acquire)){

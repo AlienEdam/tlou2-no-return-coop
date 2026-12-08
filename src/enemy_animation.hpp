@@ -1,4 +1,5 @@
 #pragma once
+#include "playback_options.hpp"
 #include "victim_phase.hpp"
 #include "victim_root.hpp"
 #include "readable_pages.hpp"
@@ -536,7 +537,7 @@ inline void Render(void* data,unsigned type,bool before){
     std::uintptr_t handle{},actor{};std::uint32_t generation{};
     if(!nr_enemy::Read(at+0x1b8,handle)||!nr_enemy::Read(at+0x1c0,generation)||!generation||!nr_enemy::Read(handle+8,actor))return;
     Map m;unsigned index{};if(!Find(actor,0,0,index,m)||m.generation!=generation||m.scope!=activeScope.load())return;
-    if(bystander::Enemy(actor))return;
+    if(bystander::Enemy(actor)||playback_options::Holds(actor,GetTickCount64()))return;
     auto& s=slots[index];if(s.busy.test_and_set())return;
     struct Release {std::atomic_flag& flag;~Release(){flag.clear();}} release{s.busy};
     const Timing timing{framePeakUs};const auto now=GetTickCount64();

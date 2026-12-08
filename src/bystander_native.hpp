@@ -3,6 +3,7 @@
 #include "clicker_strike_search.hpp"
 #include "status_writer.hpp"
 #include "bystander_clips.hpp"
+#include "pair_reference.hpp"
 #include "bystander_performers.hpp"
 #include "bystander_lease.hpp"
 #include "terminal_tracks.hpp"
@@ -277,6 +278,10 @@ inline void EndSource(const clips::Script& game,Id scope,Id now){
         // The native controllers can clear before END. Carry the last measured render with its original age and wire.
         sampled=source.rootAt;end.anchorEvidence="last registered escape draw";
     }
+    if(end.referencePhases){
+        if(same&&mask==3&&source.lastPlaced.clip==end.move.clips&&phases[0]>=0&&phases[1]>=0)*end.referencePhases=phases;
+        else sampled=source.rootAt; // Retained final phases keep the previous observation's age.
+    }
     if(watchRunnerFinish)watchRunnerFinish(game.context,enemies::channel.Raw(),scope,now,end,true);
     FromOwner(source.hostOwned).Publish(scope,sampled,end,true);
     evidence::journal.Writer(scope,now,end,true,Traced(source.actors),"native owner","signed release",-1,false,phases,source.lastPlaced,0u);
@@ -338,9 +343,10 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
     const auto hostDef=link.host&&physicalFirst?tw_player_dodge_root::CurrentDefinition(*player):0;
     const bool terminalTracks=hostDef&&pd::RoleClip(hostDef,0,hostAttackerClip)&&pd::RoleClip(hostDef,1,hostVictimClip)&&
         terminal_tracks::Matches({hostAttackerClip,hostVictimClip});
+    const bool wantsReference=melee::playerDodges.PeerWantsReference(scope);
     const bool hostFinish=link.host&&physicalFirst&&(terminalTracks||(playerWire&&pd::PresentationFinisher(player->name)))&&
                           melee::playerDodges.SupportsPlayerLayer(scope);
-    if(link.host&&!physicalSecond&&!retainedGrab&&!hostFinish&&!(physicalFirst&&chain)){EndSource(game,scope,now);return;}
+    if(link.host&&!wantsReference&&!physicalSecond&&!retainedGrab&&!hostFinish&&!(physicalFirst&&chain)){EndSource(game,scope,now);return;}
     auto other=roles[first?1:0];
     if(vr::NoActor(other)&&playerWire)other=signedPair.defender.handle;
     if(vr::NoActor(other)){EndSource(game,scope,now);return;}
@@ -351,9 +357,9 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
     const Pair actors{v.key,v.peerId,physical,enemy,body,infected};
     const bool hostEscape=link.host&&physicalSecond&&infected_archetype::Runner(v.key.spawner)&&
         (player->name==melee::EllieStandingEscape||player->name==melee::AbbyStandingEscape)&&melee::playerDodges.SupportsEscapeRoots(scope);
-    if(link.host&&!terminalTracks&&!infected_archetype::Clicker(v.key.spawner)&&!hostEscape&&!(chain&&signedPair==actors)){EndSource(game,scope,now);return;}
+    if(link.host&&!wantsReference&&!terminalTracks&&!infected_archetype::Clicker(v.key.spawner)&&!hostEscape&&!(chain&&signedPair==actors)){EndSource(game,scope,now);return;}
     if(playerWire&&signedPair!=actors)playerWire=0;
-    if(hostFinish&&!terminalTracks&&!playerWire){EndSource(game,scope,now);return;}
+    if(!wantsReference&&hostFinish&&!terminalTracks&&!playerWire){EndSource(game,scope,now);return;}
     if(!pd::PlayerBound(actors,0,link,scope,now)){
         if(v.key&&(v.killed||v.peerKilled))EndSource(game,scope,now);
         return;
@@ -504,6 +510,9 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
     if(!sampledAt)return;
     unsigned measuredRoles{};
     const auto ownerLayers=SampleDisplayed(game,stage,actors,*player,enemyController,now,lastPlaced,&measuredRoles);
+    if(wantsReference){
+        f.referencePhases=tracks&&measuredRoles==3&&lastPlaced.clip==stage.clips?ownerLayers:MissingLayers;
+    }
     MeasureTerminal(f,scope,now,actors,lastPlaced,ownerLayers,measuredRoles,tracks&&(first||RunnerEscape(stage)));
     if(watchRunnerFinish)watchRunnerFinish(game.context,link,scope,now,f,true);
     if((measuredRoles&1)&&playerClip&&ownerLayers[0]>=0&&
@@ -520,7 +529,7 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
     if(tracks&&stage.solved&&(OwnerGrabRoots(stage,!link.host)||(RunnerEscape(stage)&&f.terminalRoles))&&CaptureGrabRoots(f,lastPlaced,measuredRoles)&&
        infected_archetype::Stalker(target.spawner))++stalkerOwnerRoots;
     // Reverse entries need the owner's measured grab, terminal player layer or chain roles.
-    if(link.host&&opening&&!f.grabbedPlayer&&!(hostFinish&&f.playerLayer.Valid())&&!(chain&&f.terminalRoles)&&!(hostEscape&&f.terminalRoles))return;
+    if(link.host&&!wantsReference&&opening&&!f.grabbedPlayer&&!(hostFinish&&f.playerLayer.Valid())&&!(chain&&f.terminalRoles)&&!(hostEscape&&f.terminalRoles))return;
     if(!pd::PlayerBound(actors,0,link,scope,GetTickCount64())||pd::StageController(physical,body)!=player||
        pd::StageController(enemy,infected)!=observedEnemy)return;
     source.lastPlaced=lastPlaced;source.definitionClips={playerClip,authoredOther};
@@ -579,10 +588,11 @@ inline void Journal(Id now,const Frame& f,const char* why,float elapsed,float we
     std::lock_guard guard(historyLock);
     history[written++%history.size()]={now,f.sequence,f.move,writer,why,elapsed,weight};
 }
+inline std::string ReferenceStatus();
 inline std::string Status(){
     const auto phases=status_writer::History(status_writer::PhaseEvidence,[]{return evidence::journal.Json();});
     std::lock_guard guard(historyLock);
-    std::ostringstream out;out<<"{\"frames\":"<<written<<",\"bystanderPlayerAttacks\":"<<int(requestedPlayerAttacks.load())<<",\"nativeRootReturns\":"<<nativeRootReturns.load()<<",\"nativeRootRearms\":"<<nativeRootRearms.load()<<",\"rows\":[";
+    std::ostringstream out;out<<"{\"signedPairPlayback\":\""<<(playback_options::reference?"reference":"native")<<"\",\"playbackWriters\":"<<ReferenceStatus()<<",\"frames\":"<<written<<",\"bystanderPlayerAttacks\":"<<int(requestedPlayerAttacks.load())<<",\"nativeRootReturns\":"<<nativeRootReturns.load()<<",\"nativeRootRearms\":"<<nativeRootRearms.load()<<",\"rows\":[";
     const auto first=written>(Id)history.size()?written-history.size():0;
     for(auto i=first;i<written;++i){
         const auto& s=history[i%history.size()];
@@ -964,6 +974,7 @@ inline void ObserveClickerStrike(const clips::Script& game,const nr_enemy::Link&
     enemy_stun::signedActions.Put(enemy_stun::SubjectOf({s.target.spawner,s.target.host,s.target.guest,s.target.occurrence},
         link,binding.generation),event,wire,s.move);
 }
+#include "pair_reference_playback.inl"
 inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scope,Id now,Received row){
     auto& f=row.frame;auto& s=f.move;
     if(watchRunnerFinish)watchRunnerFinish(game.context,link,scope,now,f,false);
@@ -984,6 +995,14 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
             ++coop_revive_target::staleReplays;return;
         }
     }
+    if(UsesReference(f)){
+        if(active.playing)Drop(game,true);
+        if(terminal.draw.scope)EndTerminal(f.sequence,false);
+        if(tail.scope)EndTail(false);
+        ObserveReference(game,link,scope,now,row);return;
+    }
+    ++nativeFrames;
+    if(s.solved)++nativeWithReference;
     if(refusedStalker.scope==scope&&refusedStalker.target==s.target&&refusedStalker.action==s.action&&refusedStalker.stage==s.stage){
         if(f.released)current.reset();
         return;
@@ -1552,6 +1571,9 @@ inline void Script(void* context,Id now,bool held){
     gunshot_draw::Expire(now);
     const clips::Script game{mem::game,context};
     const auto scope=enemies::scopeVersion.load();const auto link=enemies::CurrentLink();
+    if(referencePlayback.draw.scope&&(scope!=referencePlayback.draw.scope||now>referencePlayback.draw.through||
+       (referencePlayback.endFrame&&ordinary_transition::Frame()>referencePlayback.endFrame)))
+        EndReference(game,scope==referencePlayback.draw.scope&&referencePlayback.endFrame);
     if(scriptScope!=scope){
         gunshot_draw::Reset();
         evidence::journal.Close();EndTail(false);EndTerminal(0,false);
@@ -1559,6 +1581,7 @@ inline void Script(void* context,Id now,bool held){
     }
     if(held||!context||!r15_context::OwnsIdleFrame())return;
     if(native_join::practiceProfile||!melee::SameRoute(link,scope,now)||!melee::playerDodges.SupportsBystander(scope)){
+        if(referencePlayback.draw.scope)EndReference(game,false);
         if(active.playing||current||source.last.sequence){Drop(game,true);current.reset();ClearSource();}
         EndTail(false);EndTerminal(0,false);handbacks.Cancel();
         return;

@@ -533,7 +533,7 @@ inline void TraceWindowPost(unsigned role,Id actor,mem::Handle job,Id now){
 inline TerminalPass PlaceTerminalEnemy(mem::Handle job,Id now){
     namespace by=bystander::native;
     namespace ea=enemy_animation;
-    const auto d=by::terminalDraw.load();
+    const auto d=by::PresentedDraw(1,0,job);
     if(!d||job!=d->pair.defender.handle)return {0,0,"no published terminal for this body"};
     if(const auto reason=by::TerminalRefusal(*d,1,now))return d->Pass(reason);
     const auto body=d->pair.defenderBody;
@@ -545,7 +545,7 @@ inline TerminalPass PlaceTerminalEnemy(mem::Handle job,Id now){
     if(s.busy.test_and_set())return d->Pass("enemy slot busy");
     struct Release {std::atomic_flag& flag;~Release(){flag.clear();}} release{s.busy};
     const auto same=[&]{return ea::StillMapped(m,job.slot)&&ea::Bind(m,s.layout,GetTickCount64(),true);};
-    const auto current=[&]{return by::terminalDraw.load()==d&&by::TerminalCurrent(*d,1,GetTickCount64());};
+    const auto current=[&]{return by::StillPublished(d)&&by::TerminalCurrent(*d,1,GetTickCount64());};
     if(!same())return d->Pass("mapped rig or cached layout unavailable");
     if(!current())return d->Pass("lease changed before root read");
     if(s.rootView.actor.load())return d->Pass("another root writer active");
@@ -556,7 +556,7 @@ inline TerminalPass PlaceTerminalEnemy(mem::Handle job,Id now){
     const auto& wanted=*d->world[1];
     if(pair_alignment::SamePlayerPose(basis,wanted)){
         if(!current())return d->Pass("lease changed after root read");
-        d->rigs->Record(1,basis);return d->Pass("root already aligned");
+        by::RecordRig(*d,1,basis);return d->Pass("root already aligned");
     }
     if(!victim_root::Rebase(original,basis,wanted,corrected))return d->Pass("root rebase refused");
     if(!current())return d->Pass("lease changed before root write");
@@ -564,7 +564,7 @@ inline TerminalPass PlaceTerminalEnemy(mem::Handle job,Id now){
     if(victim_root::Replace(buffers,original,corrected,ea::worldJoint)&&current()){
         bystander::Pose drawn{};
         if(!by::Displayed(d->pair.defender,body,drawn)||!current())return d->Pass("root written without readback");
-        d->rigs->Record(1,drawn);return d->Pass("root written and read back");
+        by::RecordRig(*d,1,drawn);return d->Pass("root written and read back");
     }
     if(same())victim_root::Replace(buffers,corrected,original,ea::worldJoint);
     return d->Pass("write failed or lease changed during write");
@@ -611,8 +611,8 @@ inline TerminalPass PlaceGrabPartnerRig(std::uintptr_t actor,Id now){
     namespace anim=animation;
     if(!actor)return {};
     const auto grab=by::leasedCopy.load(std::memory_order_acquire)==actor?by::drawing.load():nullptr;
-    const bool authored=grab&&by::HasGrabRig(*grab,actor,now);
-    const auto terminal=by::native::terminalDraw.load();
+    const auto terminal=by::native::PresentedDraw(0,actor);
+    const bool authored=!(terminal&&terminal->reference)&&grab&&by::HasGrabRig(*grab,actor,now);
     const bool target=terminal&&actor==terminal->pair.attackerBody;
     const char* refusal=!authored&&target?by::native::TerminalRefusal(*terminal,0,now):nullptr;
     const bool signedRole=!authored&&target&&!refusal;
@@ -628,7 +628,7 @@ inline TerminalPass PlaceGrabPartnerRig(std::uintptr_t actor,Id now){
         Id id{};
         if(!seats||seats!=anim::publishedBinding.load()||!native_join::shared.actorAllowed.load()||!mem::Read(actor+0xc0,id))return false;
         const auto at=GetTickCount64();
-        if(signedRole)return by::native::terminalDraw.load()==terminal&&seats->partner==terminal->pair.attacker.handle&&
+        if(signedRole)return by::native::StillPublished(terminal)&&seats->partner==terminal->pair.attacker.handle&&
             by::native::TerminalCurrent(*terminal,0,at);
         if(authored)return grab==by::drawing.load()&&by::HasGrabRig(*grab,actor,at)&&seats->partner==grab->playerHandle&&
             by::Copy(actor)&&id==grab->copyId;
@@ -653,7 +653,7 @@ inline TerminalPass PlaceGrabPartnerRig(std::uintptr_t actor,Id now){
         ++by::grabRigMatched;
         if(signedRole){
             if(!current())return outcome("lease changed after root read");
-            terminal->rigs->Record(0,basis);
+            by::native::RecordRig(*terminal,0,basis);
         }
         return outcome("root already aligned");
     }
@@ -670,7 +670,7 @@ inline TerminalPass PlaceGrabPartnerRig(std::uintptr_t actor,Id now){
         by::Pose drawn{};
         ++by::grabRigCorrected;
         if(signedRole&&by::native::Displayed(terminal->pair.attacker,actor,drawn)&&current()){
-            terminal->rigs->Record(0,drawn);return outcome("root written and read back");
+            by::native::RecordRig(*terminal,0,drawn);return outcome("root written and read back");
         }
         return outcome("root written without readback");
     }

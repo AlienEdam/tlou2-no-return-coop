@@ -265,6 +265,7 @@ inline void ObserveExit(Id now){
 }
 inline Id ownerStart{},lastNative{},lastRequest{},waitingRequest{};inline unsigned lastMask{},landmarks{};
 inline RescueDraws lastOwnerDraw{};
+inline bystander::MoveReference rescueReference;
 inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
     const auto prior=live.grab;
     live=ObserveGrab(api.context,link);
@@ -311,7 +312,7 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
         }
         lastRequest=request.sequence;
         if(newPress&&owner.last==request.id&&outcome==Step::Started){
-            started=live;ownerStart=lastNative=now;lastPhase=0;lastMask=landmarks=0;lastOwnerDraw={};
+            started=live;ownerStart=lastNative=now;lastPhase=0;lastMask=landmarks=0;lastOwnerDraw={};rescueReference={};
             if(placed)journal.Note("owner start placement",runtimeScope,request.id,0,live.cast.Ids(),live.cast.Gens(),&entry);
         }
         if(newPress){
@@ -339,11 +340,21 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
         lastNative=now;
         const auto phase=draws[0].phase;const unsigned mark=phase>=.95f?4u:phase>=.5f?2u:1u;
         if(mask!=lastMask||!(landmarks&mark)){journal.Note("owner evaluated roles",runtimeScope,owner.last,mask,c.Ids(),c.Gens(),&draws);landmarks|=mark;}
-        if(mask!=lastMask||now-lastPhase>=25){channel.Publish(runtimeScope,now,owner.last,Step::Phase,draws,false,started.family);lastPhase=now;}
+        if(mask!=lastMask||now-lastPhase>=25){
+            std::optional<Pose> ref;
+            if((mask&6)==6&&r97_melee::playerDodges.PeerWantsReference(runtimeScope)){
+                const auto& d=draws[bystander::Grabbed];float solved=-1;
+                if(bystander::SamplePlacedReference(rescueReference,d.world,d.phase,api.Seconds(c.actor[1].id,d.clip),solved,
+                    [&](float t,Pose& out){return api.Aligned(c.actor[1].id,d.clip,{},t,out);}))ref=rescueReference.world;
+            }
+            channel.Publish(runtimeScope,now,owner.last,Step::Phase,draws,false,started.family,{},ref);lastPhase=now;
+        }
         lastMask=mask;lastOwnerDraw=draws;
     }
     if(!bound||(!nativeMask&&now-lastNative>(lastMask?120u:350u))||now-ownerStart>30000){
-        owner.Release();channel.Publish(runtimeScope,now,owner.last,Step::Released,lastOwnerDraw,lastMask!=0,started.family);
+        owner.Release();
+        const auto endReference=(lastMask&6)==6&&lastNative&&now>=lastNative&&now-lastNative<=150?rescueReference.world:std::nullopt;
+        channel.Publish(runtimeScope,endReference?lastNative:now,owner.last,Step::Released,lastOwnerDraw,lastMask!=0,started.family,{},endReference);
         journal.Note("owner released",runtimeScope,owner.last,lastMask,c.Ids(),c.Gens(),lastMask?&lastOwnerDraw:nullptr);
         AfterRelease(owner.last,c,true,now,started.family);started={};clearWatch.store({});nativeSync.store({});
     }
@@ -358,7 +369,7 @@ struct Presentation {
 inline Presentation showing;
 inline Id retiredPresentation{};
 inline Id LeaseAction(const Attempt& id){return (Id{1}<<63)|id.press;}
-inline bool OwnsPair(Id scope,const Target& target){return showing.lease&&scope==runtimeScope&&target==showing.id.grab.target;}
+inline bool OwnsPair(Id scope,const Target& target){return (showing.lease||(playback_options::reference.load()&&showing.id.press))&&scope==runtimeScope&&target==showing.id.grab.target;}
 inline bool CompatibleObserver(const Cast& c,const Move& m){
     for(unsigned i=0;i<3;++i){
         const auto a=pd::StageController(c.actor[i],c.body[i]);Id clip{};
@@ -371,6 +382,7 @@ inline bool CompatibleObserver(const Cast& c,const Move& m){
 }
 inline void EndPresentation(const Script& api,Id now){
     auto& p=showing;if(!p.id.press)return;
+    if(bn::referencePlayback.draw.rescue&&!bn::referencePlayback.endFrame)bn::EndReference(api,true);
     observerSync.store({});
     retiredPresentation=(std::max)(retiredPresentation,p.id.press);
     for(unsigned i=0;i<3;++i)if(p.ours[i]&&p.cast.actor[i].Matches(p.cast.body[i])&&
@@ -398,7 +410,33 @@ inline void Present(const Script& api,const nr_enemy::Link& link,const Message& 
         p.id=msg.id;p.cast=c;p.family=msg.family;
         observerSync.store(std::make_shared<const NativeSync>(NativeSync{runtimeScope,now+30000,msg.id,c,msg.family}));
     }
-    if(p.id!=msg.id||p.family!=msg.family||p.cast!=c||msg.sequence==p.lastPacket)return;
+    if(p.id!=msg.id||p.family!=msg.family||p.cast!=c)return;
+    if(playback_options::reference.load()){
+        if(msg.sequence!=p.lastPacket){p.seen=now;p.lastPacket=msg.sequence;}
+        if(!msg.reference||!msg.Fresh(now,150)){
+            if(!msg.reference)++bn::referenceMissing;
+            ++bn::referenceDeclines;
+            if(bn::referencePlayback.draw.rescue)bn::EndReference(api,false);
+            return;
+        }
+        ++bn::referencePresent;
+        const auto view=enemies::book.TrialView(msg.id.grab.target.spawner,msg.id.grab.target.occurrence);
+        bn::Pair pair{view.key,view.peerId,c.actor[1],c.actor[2],c.body[1],c.body[2]};
+        bystander::Stage stage{};stage.target=msg.id.grab.target;stage.action=LeaseAction(msg.id);stage.stage=msg.id.grab.token;
+        const auto& move=msg.id.grab.Stock(msg.family);stage.move=move.victim;stage.enemyMove=move.sync;
+        stage.clips={msg.draws[1].clip,msg.draws[2].clip};stage.victim=0;stage.reference=*msg.reference;stage.solved=true;
+        stage.ticket.allocation=msg.id.grab.token;stage.ticket.generation={c.actor[1].handle.generation,c.actor[2].handle.generation};
+        stage.seconds={api.Seconds(c.actor[1].id,stage.clips[0]),api.Seconds(c.actor[2].id,stage.clips[1])};
+        const auto currentCast=[&]{return msg.Fresh(GetTickCount64(),150)&&c.Bound(false)&&runtimeScope==enemies::scopeVersion.load()&&
+            ResolveCast(api.context,link,msg.id.grab.target,false)==c&&CompatibleObserver(c,move);};
+        const auto age=msg.age+now-msg.received;
+        const auto why=bn::DrawReference(api,runtimeScope,msg.sequence,now+150-age,stage,pair,
+            {msg.draws[1].phase,msg.draws[2].phase},msg.step==Step::Released?0.f:float(age)*.001f,true,currentCast);
+        if(why)++bn::referenceDeclines;
+        else{++bn::rescueReferenceFrames;if(msg.step==Step::Released)bn::referencePlayback.endFrame=ordinary_transition::Frame();}
+        return;
+    }
+    if(msg.sequence==p.lastPacket)return;
     p.lastPacket=msg.sequence;p.seen=now;
     const auto current=[&]{return c.Bound(false)&&runtimeScope==enemies::scopeVersion.load()&&
         r97_melee::SameRoute(link,runtimeScope,GetTickCount64());};
@@ -520,7 +558,7 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
          }
      }else if(!choice.deferred&&!choice.down&&choice.state!=Step::Started&&now>traceUntil)watching=false;
     }
-    if(play)Present(api,link,reply,cast,now);
+    if(play||(ended&&playback_options::reference.load()&&reply.reference&&showing.id==reply.id))Present(api,link,reply,cast,now);
     if(showing.id.press&&(ended||now-showing.seen>350))EndPresentation(api,now);
 }
 inline void ScriptTick(void* vm,Id now,bool held){
