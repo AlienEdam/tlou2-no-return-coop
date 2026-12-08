@@ -265,7 +265,7 @@ inline void WeaponResponse(NpcResponse next,void* victim,void* event,void* scrat
     if(owns)enemy_wound_surface::Exchange(&source);
     SetLastError(saved);
     auto frame=ReadBlow(event,victim);
-    auto* previousBlow=physicalBlow.Set(&frame);
+    auto* previousBlow=physicalBlow.Set(&frame);frame.parent=previousBlow;
     if(previousBlow&&frame.event==previousBlow->event&&frame.victim==previousBlow->victim&&
        frame.hit.Complete()&&previousBlow->hit.weapon==frame.hit.weapon)previousBlow->hit=frame.hit;
     __try{ScopedWeaponResponse(next,victim,event,scratch,a,b);}

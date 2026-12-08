@@ -1036,6 +1036,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     };
     if(!world_resources::native::Install(base,player_throw_mine::stockPickup,player_throw_mine::stockRetire))
         return start_report::Refused(__LINE__);
+    enemy_wound_native::selectedLethalJoint=guest_combat::SelectedLethalJoint;
     const unsigned injury=enemy_wound_native::Install(base)?static_cast<unsigned>(enemy_wounds::Feature::Injury):0u;
     const unsigned blood=enemy_wound_surface::Ready()?static_cast<unsigned>(enemy_wounds::Feature::Blood):0u;
     enemy_wounds::EnableCapture(injury|blood);

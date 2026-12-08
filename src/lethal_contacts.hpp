@@ -56,7 +56,7 @@ inline bool Claim(unsigned index,const Key& key){
     if(!s||s->issued)return false;
     s->issued=true;return true;
 }
-inline std::array<std::atomic<unsigned>,static_cast<unsigned>(BlowCause::Count)> causes{};
+inline std::array<std::atomic<unsigned>,static_cast<unsigned>(BlowCause::Count)> causes{},weaponOnly{},nativeDeaths{};
 inline std::array<std::atomic<unsigned>,static_cast<unsigned>(BlowDetail::Count)> details{};
 inline std::atomic<unsigned> returned{},accepted{},faulted{},nativeZero{},heldWeapon{},stockWeapon{};
 inline std::string Status(){
@@ -67,7 +67,8 @@ inline std::string Status(){
         for(unsigned i=0;i<names.size();++i){if(i)out+=",";out+="\""+std::string(names[i])+"\":"+std::to_string(totals[i].load());}
         return out+"}";
     };
-    return "{\"issuedByCause\":"+counts(causeNames,causes)+",\"detail\":"+counts(detailNames,details)+
+    return "{\"issuedByCause\":"+counts(causeNames,causes)+",\"weaponOnlyByCause\":"+counts(causeNames,weaponOnly)+
+        ",\"zeroHpByCause\":"+counts(causeNames,nativeDeaths)+",\"detail\":"+counts(detailNames,details)+
         ",\"returned\":"+std::to_string(returned.load())+",\"acceptedByStock\":"+std::to_string(accepted.load())+",\"faulted\":"+std::to_string(faulted.load())+
         ",\"zeroHpReadbacks\":"+std::to_string(nativeZero.load())+",\"heldWeaponFallback\":"+
         std::to_string(heldWeapon.load())+",\"berettaFallback\":"+std::to_string(stockWeapon.load())+"}";

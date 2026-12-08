@@ -322,7 +322,7 @@ inline std::uint8_t DispatchFrom(void* event,void* victim,std::uintptr_t caller)
     auto* previous=ReplicaMarker::active;ReplicaMarker::active=nullptr;
     SetLastError(saved);
     auto frame=ReadBlow(event,victim);
-    auto* previousBlow=physicalBlow.Set(&frame);
+    auto* previousBlow=physicalBlow.Set(&frame);frame.parent=previousBlow;
     __try{return DispatchClassified(event,victim,caller);}
     __finally{physicalBlow.Set(previousBlow);ReplicaMarker::active=previous;gunshot_trace::active.Set(previousShot);}
 }

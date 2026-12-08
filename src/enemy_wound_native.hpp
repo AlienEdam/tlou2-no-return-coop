@@ -17,6 +17,7 @@
 namespace standalone::enemy_wound_native {
 namespace ident=r15_audio::identity;
 using Ptr=std::uintptr_t;
+inline void (*selectedLethalJoint)(Ptr,Ptr,Ptr,Id,Id,Id){};
 using Decision=enemy_wounds::Decision;
 inline constexpr Ptr Select=0x3c1340,Describe=0x3bca40,Apply=0x3be960,ApplyNamed=0x3c1c90;
 inline constexpr Ptr FromAttack=0x3eefd5,FromSelection=0x3be82c,FromNamed=0x3c201f,PairLookup=0x13b9520;
@@ -280,6 +281,8 @@ inline Ptr __fastcall ApplyHook(Ptr out,Ptr record,Ptr actor,std::uint8_t mode,P
     std::uint8_t severity{};
     if(prepared&&out&&ret==out&&ident::Read(out+0x18,severity)&&ident::Read(actor+0x1a40,after)){
         if(Observed(fields,before,after,severity,secondary!=0)){
+            if(fields.contact&&selectedLethalJoint)
+                selectedLethalJoint(hit,actor,shot->shooter,fields.weapon,fields.joint,shot->trace);
             const auto delivery=enemy_wounds::Capture(shot->shooter,actor,fields,GetTickCount64(),shot->trace);
             gunshot_trace::journal.Output(shot->trace,"native injury applied",fields.effect,delivery.serial,fields);
             if(delivery.serial)++captured;else gunshot_trace::journal.Note(shot->trace,delivery.reason,fields.effect);

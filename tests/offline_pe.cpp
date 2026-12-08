@@ -483,8 +483,9 @@ int wmain(int argc,wchar_t** argv) {
         for(const auto offset:{0x18,0x20,0x58})
             if(!RejectAltered(base,0x2fc1050+offset,&standalone::VerifyEnemyHealthMethods))return 96;
         if(!standalone::VerifyPeerDeathDamage(base))return 97;
-        constexpr std::array<unsigned,12> deathDamagePins{0x6304c1,0x1270a80,0x4a8d90,0x1d4fbb0,0x1fec030,0x1fec2c0,
-            0x2affea8,0x2b9e658+0x12f0,0x2b9c020+0x12f0,0x2badd30+0x12f0,0x2fc1050+0xb8,0x2fc1050+0xc8};
+        constexpr std::array deathDamagePins{0x6304c1,0x1270a80,0x4a8d90,0x1fec030,0x1fec2c0,
+            0x64ca50,0x924077,0x92c742,0x3bbc95,0x48bc7b,0x3bbfc3,0x394c10,0x395360,0x395010,0x64a290,
+            0x2fc1050+0xb8,0x2fc1050+0xc8};
         for(const auto rva:deathDamagePins)if(!RejectAltered(base,rva,&standalone::VerifyPeerDeathDamage))return 98;
         if(!standalone::VerifyEnemyDeathPresentation(base))return 88;
         for(const auto rva:{0x3f24d0,0x2b9e658+0xce0,0x2b9c020+0xce0,0x2badd30+0xce0})
@@ -586,7 +587,7 @@ int wmain(int argc,wchar_t** argv) {
         std::ofstream out{std::filesystem::path(argv[2])};
         out<<"{\"passed\":true";
         scope267::Fields(out,ordinary);
-        out<<",\"profile\":\"ordinary\",\"ordinaryWriterSites\":8,\"enemyMarkerHudBindingChecks\":32,\"stockMarkerCacheRemainsNative\":true,\"reviveTargetHooksInstalledAndRestored\":4,\"physicalMeleePlacementReady\":true,\"playerGunHookEntries\":6,\"molotovHookEntries\":4,\"mineHookEntries\":5,\"throwableFullRangeTailChecks\":2,\"flamePhysicalHookEntries\":1,\"flameTamperChecks\":6,\"surfaceHookEntries\":6,\"surfaceTamperChecks\":6,\"arrowBurstHookEntries\":1,\"playerLocatorTamperCases\":3,\"enemyStunPinChecks\":6,\"enemyAwarenessPinChecks\":5,\"enemyContinuationPinChecks\":2,\"enemyDeathPredicatePinChecks\":4,\"enemyHealthMethodChecks\":3,\"peerDeathDamagePinChecks\":"<<deathDamagePins.size()<<",\"peerDeathAmount\":10000,\"playerDodgePinChecks\":3,\"playerParticipantPinChecks\":10,\"enemyWeaponPinChecks\":8,\"enemyShotPinChecks\":9,\"assaultTimerPinChecks\":8,\"assaultHudPinChecks\":1,\"playerHitFeedbackPinChecks\":17,\"playerRootCommitTamperCases\":"<<rootPins.size()<<",\"secondRetailImageView\":true,\"gameplaySites\":"<<gameplay.size()
+        out<<",\"profile\":\"ordinary\",\"ordinaryWriterSites\":8,\"enemyMarkerHudBindingChecks\":32,\"stockMarkerCacheRemainsNative\":true,\"reviveTargetHooksInstalledAndRestored\":4,\"physicalMeleePlacementReady\":true,\"playerGunHookEntries\":6,\"molotovHookEntries\":4,\"mineHookEntries\":5,\"throwableFullRangeTailChecks\":2,\"flamePhysicalHookEntries\":1,\"flameTamperChecks\":6,\"surfaceHookEntries\":6,\"surfaceTamperChecks\":6,\"arrowBurstHookEntries\":1,\"playerLocatorTamperCases\":3,\"enemyStunPinChecks\":6,\"enemyAwarenessPinChecks\":5,\"enemyContinuationPinChecks\":2,\"enemyDeathPredicatePinChecks\":4,\"enemyHealthMethodChecks\":3,\"peerDeathDamagePinChecks\":"<<deathDamagePins.size()<<",\"peerDeathBlowAmount\":1000000,\"playerDodgePinChecks\":3,\"playerParticipantPinChecks\":10,\"enemyWeaponPinChecks\":8,\"enemyShotPinChecks\":9,\"assaultTimerPinChecks\":8,\"assaultHudPinChecks\":1,\"playerHitFeedbackPinChecks\":17,\"playerRootCommitTamperCases\":"<<rootPins.size()<<",\"secondRetailImageView\":true,\"gameplaySites\":"<<gameplay.size()
            <<",\"retiredReviveInteractionHooksStock\":3,\"circularReviveHudBindingChecks\":"<<ring::Pins.size()
            <<",\"terminalCameraBindingMutations\":"<<death_camera_proof::Pins.size()<<",\"terminalCameraCallsInstalledAndRestored\":3"
            <<",\"r259EnvironmentInputBindings\":"<<environmentPins.size()<<",\"r259EnvironmentHooksInstalledAndRestored\":"<<environmentHooks.size()

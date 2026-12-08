@@ -17,6 +17,7 @@ inline constexpr std::array Pins{
     Pin{"projectile specialization and dispatch ABI",0x924077,0x7f,0x6c601b29a073c8b7ULL},
     Pin{"stock weapon ID argument",0x92c742,0x5a,0x5df4ad6012c75bc3ULL},
     Pin{"stock wound count and first joint",0x3bbc95,0x7a,0xf1efd8a33909daeaULL},
+    Pin{"stock NPC reaction tests projectile headshot bit",0x48bc7b,8,0x53b3f17644657f4aULL},
     Pin{"named body region lookup",0x3bbfc3,0x10,0xb5546e71074ab1c9ULL},
     Pin{"attack constructor",0x394c10,0xd7,0x7a3d718565962519ULL},
     Pin{"attack dispatch",0x395360,0x1f3,0xdcabfb3806bd3e96ULL},

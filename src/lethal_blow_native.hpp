@@ -31,12 +31,13 @@ bool Apply(std::uintptr_t base,enemies::Game& game,const peer_death_damage::Targ
     const auto slot=mem::Seat(1);const auto body=mem::Resolve(slot);
     const auto source=gc::Identify(body);
     const auto bound=[&]{
-        return current()&&t.Same()&&source.id&&source.id!=t.actor.id&&slot!=mem::Seat(0)&&
+        std::uintptr_t healthTable{};
+        return current()&&t.Same()&&peer_death_damage::Resolve(base,t.actor.id)==t.body&&
+            mem::Read(t.component,healthTable)&&healthTable==base+gc::HealthVtable&&source.id&&source.id!=t.actor.id&&slot!=mem::Seat(0)&&
             t.actor.handle!=mem::Seat(0)&&t.actor.handle!=slot&&source.handle==slot&&
             source.Matches(body)&&mem::Seat(1)==slot&&animation::OwnedEncounterPartner(slot,body,link.run);
     };
-    std::uintptr_t hpTable{};
-    if(!gc::original||!bound()||!mem::Read(t.component,hpTable)||hpTable!=base+gc::HealthVtable)return false;
+    if(!gc::original||!bound())return false;
     const auto before=peer_death_damage::ReadHp(base,t.component);
     if(before<=0)return false;
     bool held=false,stock=false;
@@ -63,7 +64,9 @@ bool Apply(std::uintptr_t base,enemies::Game& game,const peer_death_damage::Targ
     const std::uint64_t args[]{t.actor.id,1,0};game.Call(Ragdoll,3,args);
     if(game.Faulted()||!bound()||peer_death_damage::ReadHp(base,t.component)<=0||!claim()){abandon();return false;}
     const enemies::HealthScope mirror(t.actor.id);const gc::ScopedDebit signedHit(t.component);
-    ++lethal_contacts::causes[static_cast<unsigned>(hit.cause)];
+    const auto cause=static_cast<unsigned>(hit.cause);
+    ++lethal_contacts::causes[cause];
+    if(!hit.Complete())++lethal_contacts::weaponOnly[cause];
     ++lethal_contacts::details[static_cast<unsigned>(hit.detail)];
     if(held)++lethal_contacts::heldWeapon;
     if(stock)++lethal_contacts::stockWeapon;
@@ -72,7 +75,7 @@ bool Apply(std::uintptr_t base,enemies::Game& game,const peer_death_damage::Targ
     if(returned&&result)++lethal_contacts::accepted;
     if(returned)++lethal_contacts::returned;else ++lethal_contacts::faulted;
     receipt={Lethal,before,returned&&t.Same()?peer_death_damage::ReadAfter(base,t.component):std::nullopt};
-    if(receipt.after&&*receipt.after<=0)++lethal_contacts::nativeZero;
+    if(receipt.after&&*receipt.after<=0){++lethal_contacts::nativeZero;++lethal_contacts::nativeDeaths[cause];}
     return true;
 }
 }

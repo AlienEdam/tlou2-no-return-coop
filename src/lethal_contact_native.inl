@@ -3,19 +3,27 @@ struct PhysicalBlow {
     std::uintptr_t event{},body{};
     Actor victim{},shooter{};
     hits::Blow hit{};
+    std::uint64_t trace{},selectedJoint{};
+    bool ownerPart{},conflict{};
+    PhysicalBlow* parent{};
 };
 inline enemy_wound_fiber::Slot<PhysicalBlow> physicalBlow;
-inline hits::Blow ReadImpactFields(std::uintptr_t event,unsigned type,hits::Blow hit){
+inline hits::Blow ReadImpactFields(std::uintptr_t event,unsigned type,hits::Blow hit,bool projectile,std::uint64_t selectedJoint=0){
     using C=hits::BlowCause;using D=hits::BlowDetail;
+    std::uint8_t flags{};
+    if(projectile&&type==0&&native::Read(event+0x9b4,flags)&&(flags&1))hit.cause=C::Headshot;
     // Retail wound selection iterates the joint names at +0x50 using count +0x48.
     // Multiple registered regions do not identify a unique part for this impact.
     unsigned count{},points{};std::uint64_t joint{};
-    if(!native::Read(event+0x48,count)||!count)return hit;
-    if(count!=1){hit.detail=D::AmbiguousPart;return hit;}
-    if(!native::Read(event+0x50,joint)||!joint)return hit;
+    if(selectedJoint)joint=selectedJoint;
+    else{
+        if(!native::Read(event+0x48,count)||!count)return hit;
+        if(count!=1){hit.detail=D::AmbiguousPart;return hit;}
+        if(!native::Read(event+0x50,joint)||!joint)return hit;
+    }
     if(type==0&&(joint==nr_runner::Sid("head")||joint==nr_runner::Sid("Head")))hit.cause=C::Headshot;
     std::array<float,4> point{},ray{};
-    if(!native::Read(event+0x44,points)||!points||!native::Read(event+0x110,point)||!hits::BulletWorld::ValidPoint(point)){
+    if((!selectedJoint&&(!native::Read(event+0x44,points)||!points))||!native::Read(event+0x110,point)||!hits::BulletWorld::ValidPoint(point)){
         hit.detail=D::MissingPoint;return hit;
     }
     auto complete=hit;
@@ -43,8 +51,30 @@ inline PhysicalBlow ReadBlow(void* packet,void* target){
     if(type==1&&native::Read(f.event+0x40,raw)&&
        NativeFinisherMarker(NativeCause(native::game,f.event,true),raw))f.hit.cause=C::Finisher;
     f.hit.detail=D::MissingPart;
-    f.hit=ReadImpactFields(f.event,type,f.hit);
+    f.hit=ReadImpactFields(f.event,type,f.hit,table==native::game+HitEvent);
+    f.ownerPart=f.hit.Complete();
+    f.trace=gunshot_trace::Token(native::Resolve(local),f.body,f.hit.weapon);
     return f;
+}
+// Called only after the owner wound selected a verified asset and changed native
+// injury state. A sibling contact on the same actor has no right to that joint.
+inline void SelectedLethalJoint(std::uintptr_t event,std::uintptr_t body,std::uintptr_t shooter,
+                                std::uint64_t weapon,std::uint64_t joint,std::uint64_t trace){
+    std::uintptr_t table{};
+    if(!event||!joint||!native::Read(event,table))return;
+    for(auto* f=physicalBlow.Get();f;f=f->parent){
+        if(f->body!=body||f->hit.weapon!=weapon||!f->victim.Matches(body)||!f->shooter.Matches(shooter)||
+           (f->event!=event&&(!trace||f->trace!=trace)))break;
+        if(f->ownerPart||f->conflict)continue;
+        if(f->selectedJoint&&f->selectedJoint!=joint){
+            f->conflict=true;const auto cause=f->hit.cause;
+            f->hit={};f->hit.weapon=weapon;f->hit.cause=cause;f->hit.detail=hits::BlowDetail::AmbiguousPart;
+            continue;
+        }
+        f->selectedJoint=joint;
+        hits::Blow header;header.weapon=weapon;header.cause=f->hit.cause;header.detail=hits::BlowDetail::MissingPart;
+        f->hit=ReadImpactFields(event,0,header,table==native::game+HitEvent,joint);
+    }
 }
 inline hits::Blow CapturedBlow(std::uint64_t id){
     const auto* f=physicalBlow.Get();

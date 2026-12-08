@@ -1,4 +1,15 @@
 // Included in guest_combat.hpp after ReplicaMarker and before DispatchClassified.
+inline std::uint8_t ObservedThrow(Dispatch next,void* event,void* victim,std::uintptr_t component,bool& credited){
+    namespace audio=r15_host_audio;
+    audio::Watch watch{};watch.component=component;
+    auto* prior=audio::contactWatch.Get();audio::Begin(watch,prior);audio::contactWatch.Set(&watch);
+    __try{return effectiveContact.Get()?WithEffective(nullptr,next,event,victim):next(event,victim);}
+    __finally{
+        const auto saved=GetLastError();
+        audio::contactWatch.Set(prior);credited=audio::End(watch);
+        SetLastError(saved);
+    }
+}
 inline bool PlayerThrowDamage(void* event,void* victim,bool host,std::uint64_t now,DWORD saved,std::uint8_t& result){
     namespace ti=player_throw_impact;
     if(!event||!victim||(!ti::objects.Recent(now)&&!ti::scriptOrigin)||!enemies::worldActive||!native_join::shared.actorAllowed)return false;
@@ -43,9 +54,12 @@ inline bool PlayerThrowDamage(void* event,void* victim,bool host,std::uint64_t n
         std::uintptr_t checked{};float before{},after{};
         const bool observe=item&&r97_melee::playerDodges.SupportsLethalContact(version)&&
             ReadHealth(native::game,target,v,component,checked,before)&&before>0;
-        result=effectiveContact.Get()?WithEffective(nullptr,original,event,victim):original(event,victim);
+        bool credited{};
+        SetLastError(saved);
+        if(observe)result=ObservedThrow(original,event,victim,component,credited);
+        else result=effectiveContact.Get()?WithEffective(nullptr,original,event,victim):original(event,victim);
         const auto returnedError=GetLastError();
-        if(observe&&target.Matches(v)&&version==enemies::scopeVersion.load()&&
+        if(credited&&target.Matches(v)&&version==enemies::scopeVersion.load()&&
            enemies::book.Local(target.id).key==key&&ReadHealth(native::game,target,v,component,checked,after)&&after==0){
             auto blow=CapturedBlow(target.id);
             if(blow.weapon!=item){blow={};blow.weapon=item;blow.detail=hits::BlowDetail::MissingPart;}
