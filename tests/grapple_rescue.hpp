@@ -2,6 +2,7 @@
 #include "../src/grapple_rescue_input.hpp"
 #include "../src/enemy_stun.hpp"
 #include "grapple_rescue_press.hpp"
+#include "rescue_owner_search.hpp"
 #include "rescue_clip_residency.hpp"
 #include "finisher_clip_residency.hpp"
 #include <fstream>
@@ -245,6 +246,8 @@ inline void Physical(f::State& s){
     def[0]=grab.Stock().sync;track[4]=grab.Stock().clips[0];def[0x70/8]=reinterpret_cast<Id>(infTrack.data());infTrack[4]=grab.Stock().clips[2];
     Check(g::SyncDefinition(&selected,c,grab.Stock()),"stock helper and infected continuation can pass the ordinary bystander filter");
     infTrack[4]=grab.Stock().clips[1];Check(!g::SyncDefinition(&selected,c,grab.Stock()),"another paired animation keeps normal bystander arbitration");
+    insertOnPoll=true;
+    rescue_owner_search_tests::Replay(scope,c,tick,insertions);
     g::ResetInput(scope);g::stockPoll=savedPoll;g::stockButton=savedButton;g::stockEnqueue=savedQueue;
     f::Store(s.host.address+0x3108,Id{});
 }

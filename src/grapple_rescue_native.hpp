@@ -207,9 +207,11 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
     if(s.searched&&s.witness.rearApproach.value_or(false))++ownerRearApproachSearches;
     journal.Note(submitted?(s.accepted?"stock start accepted":"stock commit interrupted"):"stock start declined",
                  runtimeScope,id,move.entry,c.Ids(),c.Gens(),nullptr,submitted?nullptr:
-                 !invoked?beforeCall:!s.searched?"named search not observed":!s.predicateSeen?MissingPredicate(s):
+                 !invoked?beforeCall:!s.searched?"named search not observed":s.witness.preparationRefusal?s.witness.preparationRefusal:
+                 !s.predicateSeen?MissingPredicate(s):
                  !s.passedPredicate?"entry predicate returned false":!s.selected?"selected definition or roles refused":"constructor did not accept",&s.witness);
     if(submitted)return Trial::Started;
+    if(s.witness.preparationRefusal){failure=Refusal::Binding;return Trial::Refused;}
     if(s.committing||game.Faulted()){failure=Refusal::StockFault;return Trial::Refused;}
     if(const auto reason=CommitRefusal(context)){failure=ReasonCode(reason);return Trial::Refused;}
     failure=Refusal::StockFit;return Trial::Next;
