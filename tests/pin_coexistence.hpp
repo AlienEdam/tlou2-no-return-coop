@@ -113,7 +113,7 @@ inline bool StagingRace(std::uintptr_t base) {
     audit::worker.racedAt=0;
     return WriteFixture(at,{&originalByte,1}) && audit::worker.Ready();
 }
-inline bool AfterEnable(std::uintptr_t base,bool early) {
+inline bool AfterEnable(std::uintptr_t base,bool early,const char* profile) {
     audit::EndChecks();
     auto& result=audit::worker;
     result.Enabled(1000);
@@ -127,7 +127,7 @@ inline bool AfterEnable(std::uintptr_t base,bool early) {
         (result.lateJson.find(pin.name)==std::string::npos || result.lateJson.find(expectedModule)==std::string::npos ||
          std::count(result.lateJson.begin(),result.lateJson.end(),'{')!=1)) return false;
     if (!Put(base,original) || result.AuditDue(32000)) return false;
-    std::cout<<"Mapped pin audit "<<(early?"ordinary":"practice")<<" ";
+    std::cout<<"Mapped pin audit "<<profile<<" ";
     std::ostringstream data; result.Status(data);
     std::cout<<'{'<<data.str().substr(1)<<"}\n";
     std::puts(early ? "PASS r272 ordinary startup accepts the pre-existing stow hook and audits every registered pin once"

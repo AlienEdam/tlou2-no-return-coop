@@ -555,7 +555,7 @@ int wmain(int argc,wchar_t** argv) {
         const auto ordinaryBefore=snapshot(gameplay);const auto diagnosticBefore=snapshot(practiceOnly);
         if(!pin_coexistence::Start(base,argv[1],true))return 272;
         if(!standalone::Prepare(base,false,boundary_support::FileHash(argv[1]))||!standalone::PhysicalMeleePlacementReady()||
-           !pin_coexistence::BeforeEnable()||!pin_coexistence::StagingRace(base)||MH_EnableHook(MH_ALL_HOOKS)!=MH_OK||!pin_coexistence::AfterEnable(base,true))return 23;
+           !pin_coexistence::BeforeEnable()||!pin_coexistence::StagingRace(base)||MH_EnableHook(MH_ALL_HOOKS)!=MH_OK||!pin_coexistence::AfterEnable(base,true,clickerTrace?"ordinary-clicker-trace":"ordinary"))return 23;
         if(!inputRoutes(true))return 318;
         if(!woundEntriesActive())return 64;
     if(!glassMatch(true))return 141;
@@ -664,7 +664,7 @@ int wmain(int argc,wchar_t** argv) {
     if(!fullEntry(0x1feb9a0,0x92)||!fullEntry(0x1d4fbb0,0x41)||!fullEntry(0xe7c350,0xa0)||
        !fullEntry(0xe7c4a0,0xae)||!fullEntry(0xe7c550,0xae)||!fullEntry(0x11b6ed0,0x914)||
        !fullEntry(0x1feb7d0,0x1cb)||!fullEntry(0x1fecf70,0x84))return 18;
-    if(!pin_coexistence::BeforeEnable()||!pin_coexistence::StagingRace(base)||MH_EnableHook(MH_ALL_HOOKS)!=MH_OK||!pin_coexistence::AfterEnable(base,false)){std::cerr<<"enabling mapped hooks failed\n";return 6;}
+    if(!pin_coexistence::BeforeEnable()||!pin_coexistence::StagingRace(base)||MH_EnableHook(MH_ALL_HOOKS)!=MH_OK||!pin_coexistence::AfterEnable(base,false,"practice")){std::cerr<<"enabling mapped hooks failed\n";return 6;}
     if(!woundEntriesActive())return 64;
     if(!glassMatch(true))return 141;
     if(!partnerHooksMatch(true))return 66;

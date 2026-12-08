@@ -125,11 +125,15 @@ def package(parent, parent_digest, receipt_path, output, upgrade):
         raise ValueError("Build log and receipt differ")
     markers = [s for s in log.read_text(encoding="utf-8-sig").splitlines() if s.startswith("PASS " + version + " ")]
     reports = {name: json.loads((Path("build") / name).read_bytes()) for name in (
-        "offline-tests.json", "ordinary-map.json", "retail-map.json", "player-shot-loopback.json",
+        "offline-tests.json", "ordinary-map.json", "ordinary-clicker-trace-map.json", "retail-map.json", "player-shot-loopback.json",
         "r97-animation-fixtures.json", "tw-duplex-comparison.json")}
     ordinary, practice = reports["ordinary-map.json"], reports["retail-map.json"]
+    clicker_trace = reports["ordinary-clicker-trace-map.json"]
     if not (markers and reports["offline-tests.json"]["passed"] and len(reports["offline-tests.json"]["cases"]) == 4
             and ordinary["passed"] and ordinary["profile"] == "ordinary" and ordinary["secondRetailImageView"]
+            and ordinary["clickerTraceDetours"] == 0 and clicker_trace["clickerTraceDetours"] == 3
+            and clicker_trace["passed"] and clicker_trace["profile"] == "ordinary" and clicker_trace["secondRetailImageView"]
+            and clicker_trace["practiceOnlySitesLeftStock"] == ordinary["practiceOnlySitesLeftStock"] == 13
             and ordinary["ordinaryWriterSites"] == practice["ordinaryWriterSitesLeftStock"] == 8
             and practice["passed"] and practice["allStartupHooksInstalledAndRemoved"]
             and reports["player-shot-loopback.json"]["passed"]
@@ -148,7 +152,7 @@ def package(parent, parent_digest, receipt_path, output, upgrade):
     checks["r270InternetJoin"] = dict(requiredMarkers=[line for line in log_lines if line.startswith("PASS r270 ")],
                                       realRouterValidated=False)
     audits = {}
-    for profile in ("ordinary", "practice"):
+    for profile in ("ordinary", "ordinary-clicker-trace", "practice"):
         prefix = "Mapped pin audit " + profile + " "
         records = [json.loads(line[len(prefix):]) for line in log_lines if line.startswith(prefix)]
         if len(records) != 1 or not records[0]["latePatchAuditComplete"] or not records[0]["auditedPinCount"]:

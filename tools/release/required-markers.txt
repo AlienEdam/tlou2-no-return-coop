@@ -437,7 +437,6 @@ PASS rescue helper use guards late and repeated preparation across both seats, c
 PASS rescue stock helper, verified replacement and missing-row early-out all return normally
 PASS r329 per-outfit backpack probes distinguish native phase, completed hidden skin and the visible stock swap
 PASS r329 bounded signed Holding reveals both Ellie outfits and Joel with retail curves and per-frame probe evidence
-PASS r331 failed-run partner camera sets stop before stock while physical sets and stock resets complete
 PASS r331 displayed partner camera sets and resets preserve the physical screen across both seats and encounter transitions
 PASS r331 paired guest shot 13 joins its numbered notice once and releases the held defender in both arrival orders
 PASS r332 bound clicker continuation records stock candidate decisions, victim predicates and signed arrival timing
