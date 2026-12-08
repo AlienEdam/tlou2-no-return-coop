@@ -607,7 +607,7 @@ template<class Current> void Restore(Handle local,Handle remote,std::uint64_t bi
     }
 }
 template<class Current> void DrawInventory(Handle local,Handle remote,std::uint64_t binding,const partner_hideout::Inventory& v,
-                                          Bag legacy,Current current){
+                                          Bag legacy,Current current,drawing::WornName wornName=WornPart){
     using evidence::Gate;
     const auto noteOffer=[&](Gate gate,const Binding& candidate=Binding{}){
         auto bag=candidate;
@@ -683,11 +683,14 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
     const auto live=Bound(remote);
     if(live.active&&live.visible&&SameInstance(copy,live)&&current()){
         static thread_local Handle probed{};static thread_local std::uint64_t nextProbe{};
-        if(!Same(probed,live.propHandle)||now>=nextProbe){
+        const bool poll=!Same(probed,live.propHandle)||now>=nextProbe;
+        const auto still=[&]{return current()&&HeldRemote(live.control,live.prop);};
+        if(poll){
             probed=live.propHandle;nextProbe=now+100;
-            const auto still=[&]{return current()&&HeldRemote(live.control,live.prop);};
             PresentParts(live,still);
-            if(still()&&VisibleOpenSwap(live)&&still())evidence::Note(Gate::SwapVisible,event);
+        }
+        if(!copy.active||!copy.visible||poll){
+            if(still()&&VisibleOpenSwap(live,wornName)&&still())evidence::Note(Gate::SwapVisible,event);
             else evidence::Note(Gate::SwapUnmeasured,event);
         }
         {

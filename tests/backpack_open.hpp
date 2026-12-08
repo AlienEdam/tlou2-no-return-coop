@@ -42,7 +42,7 @@ inline void Open(bool guest,bool patrol=false){
     ControllerImage image;TestSeats seats(image.base);
     constexpr auto ellie=inv::Sid("backpack-ellie-16"),joel=inv::Sid("backpack-abby");
     const auto art=patrol?inv::Sid("backpack-ellie"):guest?ellie:joel;
-    const auto outfit=patrol?inv::Sid("ellie-patrol"):guest?inv::Sid("ellie-seattle-skin"):inv::Sid("joel");
+    const auto outfit=patrol?inv::Sid("ellie-patrol"):guest?inv::Sid("ellie-seattle-skin"):inv::Sid("joel-player-t1-hospital");
     Player viewer(image.base,guest?401:501,guest?joel:ellie),actor(image.base,guest?402:502,art);
     const auto local=viewer.Bind(image.base),peer=actor.Bind(image.base);
     Put(peer.actor+0x180,outfit);
@@ -59,7 +59,7 @@ inline void Open(bool guest,bool patrol=false){
     inv::Inventory packet{};packet.phase=inv::InventoryPhase::Holding;packet.bag={art,true};
     packet.track=Signed(physical,packet.bag,guest);
     const auto binding=guest?741u:914u;
-    const auto display=[&]{b::DrawInventory(local.owner,peer.owner,binding,packet,{},[]{return true;});};
+    const auto display=[&]{b::DrawInventory(local.owner,peer.owner,binding,packet,{},[]{return true;},Costume);};
     display();Check(!swap.opens&&!pub::Visible(peer.prop),"signed request keeps an unproved loose prop hidden");
     const auto r=b::playRequest.load();Check(r.binding==binding&&r.bag.art==art,"signed owner look reaches the VM request");
     std::optional<PanelRig> panel;
@@ -71,6 +71,7 @@ inline void Open(bool guest,bool patrol=false){
         sample.nativePhase=nativePhase;return b::Lid(r,sample,FixtureModelJoint);
     };
     const auto gate=[](b::evidence::Gate g){return b::evidence::gates[unsigned(g)].count.load();};
+    const auto visibleBefore=gate(b::evidence::Gate::SwapVisible);
     const auto panelReads=gate(b::evidence::Gate::PanelRead),panelProofs=gate(b::evidence::Gate::PanelMoved);
     const auto now=GetTickCount64();const auto live=[]{return true;};
     const auto stationary=b::evidence::gates[static_cast<unsigned>(b::evidence::Gate::LidStationary)].count.load();
@@ -93,7 +94,8 @@ inline void Open(bool guest,bool patrol=false){
           pub::Visible(peer.prop)&&!pub::Visible(peer.actor),"one stock open swaps the visible models after measured travel");
     Check(gate(b::evidence::Gate::PanelRead)==panelReads+(guest?4:0)&&
           gate(b::evidence::Gate::PanelMoved)==panelProofs+(guest?1:0),"only the missing-lid Ellie rig used the retail top panel");
-    Check(b::VisibleOpenSwap(peer,Costume),"the visible loose and hidden named worn masks agree with the stock fixture");
+    Check(b::VisibleOpenSwap(peer,Costume)&&gate(b::evidence::Gate::SwapVisible)>visibleBefore,
+          "the normal presenter credits the observed loose and worn masks to this opening");
     pub::Mask(peerBody.draw,true);
     Check(!b::VisibleOpenSwap(peer,Costume),"a second visible worn bag fails even after a stock clip start");
     pub::Mask(peerBody.draw,false);

@@ -21,7 +21,8 @@ struct OutfitKey {
 struct OutfitRow {
     OutfitKey key{};
     std::array<std::uint64_t,gateNames.size()> counts{};
-    Event last{};
+    Event last{},firstWrongLook{};
+    Gate lastGate{Gate::Count};
     unsigned comparisons{},phaseUnavailable{},phaseZeroBoth{},phaseAdvanced{},phaseStatic{},phaseRegressed{};
     ProbePair firstStationary{},lastPair{};
     std::uint64_t holdingDraws{},physicalFloors{},observerFloors{},paired{};
@@ -59,7 +60,10 @@ public:
         if(!e.art&&!e.outfit)return;
         const bool physical=gate==Gate::OwnerBinding||gate==Gate::OwnerClipMissing||gate==Gate::OwnerClip;
         std::lock_guard guard(lock_);
-        if(auto* r=Find({e.outfit,e.art,physical})){++r->counts[unsigned(gate)];r->last=e;}
+        if(auto* r=Find({e.outfit,e.art,physical})){
+            ++r->counts[unsigned(gate)];r->last=e;r->lastGate=gate;
+            if(gate==Gate::WrongLook&&!r->firstWrongLook.tick)r->firstWrongLook=e;
+        }
     }
     void Compare(const Event& e,const ProbePair& p,bool moved){
         std::lock_guard guard(lock_);auto* r=Find({e.outfit,e.art,false});if(!r)return;
@@ -92,7 +96,10 @@ public:
             OutfitRow r;{std::lock_guard guard(lock_);r=rows_[i];}
             if(i)out<<',';
             out<<"{\"outfit\":"<<r.key.outfit<<",\"bagLook\":"<<r.key.bag<<",\"physical\":"<<(r.key.physical?"true":"false")
-               <<",\"lastBoundBagLook\":"<<r.last.boundArt<<",\"lastMs\":"<<r.last.tick<<",\"lastBinding\":"<<r.last.binding
+               <<",\"lastGate\":";
+            if(r.lastGate==Gate::Count)out<<"null";else out<<'"'<<gateNames[unsigned(r.lastGate)]<<'"';
+            out<<",\"firstWrongBoundBagLook\":"<<r.firstWrongLook.boundArt
+               <<",\"firstWrongLookMs\":"<<r.firstWrongLook.tick<<",\"lastBoundBagLook\":"<<r.last.boundArt<<",\"lastMs\":"<<r.last.tick<<",\"lastBinding\":"<<r.last.binding
                <<",\"lastActorGeneration\":"<<r.last.actorGeneration<<",\"lastPropGeneration\":"<<r.last.propGeneration<<",\"gates\":{";
             bool first=true;
             for(unsigned g=0;g<r.counts.size();++g)if(r.counts[g]){

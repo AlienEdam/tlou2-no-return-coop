@@ -101,7 +101,28 @@ def direction(physical, observer):
     return result
 
 
-def score(session):
+def required_results(directions, required):
+    results = []
+    for owner, outfit in required:
+        if owner not in ("PC1", "LAN") or not outfit:
+            raise ValueError("A required outfit needs an owner seat (PC1 or LAN) and its retail look name")
+        sid = 0xcbf29ce484222325
+        for byte in outfit.encode("utf-8"):
+            sid = (sid ^ byte) * 0x100000001b3 & 0xffffffffffffffff
+        peer = "LAN" if owner == "PC1" else "PC1"
+        rows = [r for r in directions[f"{owner}-to-{peer}"].get("outfits", []) if r["outfit"] == sid]
+        outcomes = {r[key] for r in rows for key in ("opening", "holdingPlacement")}
+        result = "missing"
+        if "fail" in outcomes:
+            result = "fail"
+        elif outcomes == {"pass"}:
+            result = "pass"
+        results.append({"owner": owner, "outfit": outfit, "outfitSid": sid,
+                        "observedBags": [r["bagLook"] for r in rows], "result": result})
+    return results
+
+
+def score(session, required=()):
     manifest = json.loads((session / "manifest.json").read_bytes())
     seats = {}
     hashes = {}
@@ -122,16 +143,22 @@ def score(session):
     bags = {k: status["partnerHeadPose"]["ownerSpecificBackpack"] for k, status in seats.items()}
     directions = {f"{owner}-to-{peer}": direction(bags[owner], bags[peer])
                   for owner, peer in (("PC1", "LAN"), ("LAN", "PC1"))}
-    return {"revision": manifest["revision"], "collection": session.name,
+    result = {"revision": manifest["revision"], "collection": session.name,
             "limitM": 0.05, "statusSha256": hashes, "directions": directions,
-            "passed": all(row["opening"] == row["holdingPlacement"] == "pass"
-                          for row in directions.values())}
+            "passed": all(row["opening"] == row["holdingPlacement"] == "pass" for row in directions.values())}
+    if required:
+        requested = required_results(directions, required)
+        result["requiredOutfits"] = requested
+        result["passed"] = result["passed"] and all(row["result"] == "pass" for row in requested)
+    return result
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("session", type=Path)
+    parser.add_argument("--require-outfit", nargs=2, action="append", default=[], metavar=("OWNER", "LOOK"),
+                        help="require the named physical PC1 or LAN outfit to have a visible open and paired Holding draw")
     args = parser.parse_args()
-    result = score(args.session)
+    result = score(args.session, args.require_outfit)
     print(json.dumps(result, indent=2, allow_nan=False))
     raise SystemExit(0 if result["passed"] else 1)
