@@ -103,8 +103,8 @@ inline void ClockControls(){
             "a confirmed host relocation has its exact landing");
 }
 
-template<class Clock>
-void ReferencePriority(const standalone::enemy_animation::Map& map,standalone::infected_archetype::Kind kind,Id now,Clock clock){
+template<class Clock,class StockSetter>
+void ReferencePriority(const standalone::enemy_animation::Map& map,standalone::infected_archetype::Kind kind,Id now,Clock clock,StockSetter stockSetter){
     namespace opts=standalone::playback_options;
     namespace en=standalone::enemies;
     using D=puppet::Decision;
@@ -124,7 +124,8 @@ void ReferencePriority(const standalone::enemy_animation::Map& map,standalone::i
     };
     for(bool ownerRoot:{false,true}){
         opts::ownerRoot=ownerRoot;
-        for(auto site:{S::Setter,S::Navigation,S::Presenter})
+        Require(stockSetter(),"the native setter passes through the stock pose while a signed reference owns this infected");
+        for(auto site:{S::Navigation,S::Presenter})
             Require(present(site)==D::Signed&&writes==0,"the live signed role owns its infected at every puppet writer");
     }
     heldBody=0;

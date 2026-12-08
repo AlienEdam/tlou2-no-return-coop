@@ -396,7 +396,8 @@ inline void Run(unsigned kind=2){
     Require(submit(step,stockStep,caller)==stockStep,"an ownership change at submission yields to stock");
     retireOnRead=0;
     ++stalkerScene.render.frame;Read::tick+=16;samples(wire);
-    enemy_puppet_tests::ReferencePriority(stalkerScene.map,static_cast<Kind>(kind),Read::tick,Read::Uptime);
+    enemy_puppet_tests::ReferencePriority(stalkerScene.map,static_cast<Kind>(kind),Read::tick,Read::Uptime,
+        [&]{return submit(step,stockStep,caller)==stockStep;});
     std::cout<<"PASS r339 signed reference excludes puppet writes for "<<motion::Kind(kind)<<"\n";
     choose(L"local");std::filesystem::remove(config);
     std::cout<<"PASS r338 enemy puppet render budget and protected native setters for "<<motion::Kind(kind)<<"\n";
