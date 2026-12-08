@@ -102,7 +102,99 @@ inline void Runner(const Recorded& r){
     }
     Check(!r232_tests::Close(r.oldObserver[1],r.nextOwner[1]),"the archived runner failed the same facing limit before placement");
 }
+inline void CorrectionLimits(){
+    Roots shown{},owner{};
+    for(unsigned role=0;role<2;++role){
+        owner={};owner[role].position[0]=.40f;
+        Check(!StalkerCorrection(shown,owner),"the inclusive distance limit admits either role");
+        owner[role].position[0]=.401f;
+        Check(StalkerCorrection(shown,owner)==StalkerCorrectionDistance,"a distant player or infected cannot acquire placement");
+        owner={};owner[role].rotation={0,1,0,0};
+        Check(StalkerCorrection(shown,owner)==StalkerCorrectionHeading,"a reversed role exceeds the heading limit");
+    }
+    std::puts("PASS r332 standing stalker entry rejects excessive correction on either displayed role");
+}
+inline void EscapeCapability(){
+    namespace melee=standalone::r97_melee;
+    melee::Messages host{melee::Stream::PlayerDodges},guest{melee::Stream::PlayerDodges};
+    const auto advertise=[](auto catalogue,melee::Messages& from,melee::Messages& to,bool hostOwns,Id tick){
+        auto sender=r232_tests::Link(hostOwns),receiver=r232_tests::Link(!hostOwns);
+        sender.at=receiver.at=tick;
+        auto deliver=[&](Bytes packet){to.Receive(packet,receiver,1,tick,r232_tests::Verify);return true;};
+        from.Send<decltype(catalogue)::value>(sender,1,tick,r232_tests::Sign,deliver,true);
+    };
+    using Old=std::integral_constant<melee::PlayerCatalogue,melee::PlayerCatalogue::IncludeRescueReadiness>;
+    using New=std::integral_constant<melee::PlayerCatalogue,melee::PlayerCatalogue::IncludeEscapeRoots>;
+    advertise(New{},host,guest,true,1000);advertise(Old{},guest,host,false,1000);
+    Check(!host.SupportsEscapeRoots(1)&&!guest.SupportsEscapeRoots(1),"an older peer preserves the existing path at both ends");
+    advertise(New{},guest,host,false,4000);
+    Check(host.SupportsEscapeRoots(1)&&guest.SupportsEscapeRoots(1)&&!guest.SupportsEscapeRoots(2),
+          "only two matching offers in this encounter authorize escape anchors");
+}
+inline void EscapeDraws(){
+    wchar_t path[MAX_PATH]{};
+    const auto length=GetEnvironmentVariableW(L"NR_ESCAPE_ROLE_DRAWS",path,MAX_PATH);
+    if(!length)return;
+    Check(length<MAX_PATH,"standing escape archive path fits");
+    std::ifstream file{std::filesystem::path(path)};
+    unsigned hostRows{},guestRows{},ends{},run{},episode{},wire{},previous{},host{},released{};
+    while(file>>run>>episode>>wire>>previous>>host>>released){
+        auto f=r232_tests::Example();auto& s=f.move;
+        file>>s.move>>s.target.spawner>>s.target.host>>s.target.guest>>s.target.occurrence;
+        s.enemyMove=s.move;s.victim=0;s.action=s.stage=s.ticket.allocation=episode;
+        f.sequence=previous;f.grabbedPlayer.reset();f.playerLayer={};
+        Roots source{},expected{},old{};
+        for(auto poses:{&source,&expected,&old})for(auto& p:*poses){
+            for(unsigned k=0;k<3;++k)file>>p.position[k];
+            for(auto& q:p.rotation)file>>q;
+            Check(file.good()&&ValidPose(p),"a recorded root and rotation are complete");
+        }
+        PlacedPhases sample;sample.sampledFrame=previous;
+        for(unsigned i=0;i<2;++i)sample.Observe(i,100,s.clips[i],.5f,source[i]);
+        Check(StandingEscapePair(s)&&UseDisplayedTerminal(f,sample,{.5f,.5f},3,true),"both registered escape roles supply the signed frame");
+        auto packet=f;packet.sequence=wire;packet.released=released!=0;
+        if(released){
+            packet.terminalRoles.reset();
+            auto other=f;++other.move.ticket.generation[0];
+            Check(!RetainEscapeRelease(packet,other,true,31)&&!RetainEscapeRelease(packet,f,false,31)&&
+                  !RetainEscapeRelease(packet,f,true,151)&&RetainEscapeRelease(packet,f,true,31),
+                  "only the same two live bindings can retain a fresh final escape render");
+        }
+        const auto bytes=r232_tests::Signed(Encode(r232_tests::Link(host!=0),packet,false,0,true,true,host!=0,true,true,true));
+        Channel observer(host!=0);
+        Check(bytes[3]==(host?'8':'7')&&!observer.Receive(bytes,r232_tests::Link(!host),1,102,r232_tests::Verify,true,true,true,true)&&
+              observer.Receive(bytes,r232_tests::Link(!host),1,102,r232_tests::Verify,true,true,true,true,true),
+              "each seat requires the separate capability before accepting escape roots");
+        const auto signedRow=observer.Pop(1);
+        Check(signedRow&&ValidTerminalMeasurement(signedRow->frame),"signed measurements survive both directions");
+        const auto& m=*signedRow->frame.terminalRoles;
+        for(unsigned i=0;i<2;++i){
+            Pose target{};
+            if(released){
+                const auto end=EscapeEndpoint(signedRow->frame,i,true,previous);
+                Check(end&&!EscapeEndpoint(signedRow->frame,i,false,previous)&&!EscapeEndpoint(signedRow->frame,i,true,wire+1),
+                      "the endpoint retains its source wire and cannot predate an acquired role");
+                target=*end;
+            }else{
+                RoleCalibration calibration{m.world[i],old[i],m.wire};
+                Check(calibration.At(old[i],target),"the sampled layer uses its own correction");
+            }
+            const auto drawn=ReadDraw(i,old[i],target);
+            const auto metres=r207_tests::Distance(drawn,expected[i]);
+            const auto heading=Degrees(Yaw(drawn)-Yaw(expected[i]));
+            std::printf("r332 escape draw %u %u %u %u %u %.6f %.5f\n",run,episode,wire,i,released,metres,heading);
+            Check(r232_tests::Close(drawn,expected[i]),"escape rig and warm joint agree with the later independent owner render");
+        }
+        if(host)++hostRows;else ++guestRows;
+        ends+=released;
+    }
+    Check(file.eof()&&hostRows==8&&guestRows==4&&ends==3,"all three signed escapes include three live comparisons and a release");
+    std::puts("PASS r332 signed runner shove and release match independent drawings on both observer seats");
+}
 inline void Run(){
+    CorrectionLimits();
+    EscapeCapability();
+    EscapeDraws();
     wchar_t path[MAX_PATH]{};
     const auto len=GetEnvironmentVariableW(L"NR_OWNER_ROLE_DRAWS",path,MAX_PATH);
     if(!len)return;

@@ -71,7 +71,7 @@ inline void RecordPhysicalMelee(Id pad,bool pressed,bool contextual){
         enemy_stun::meleeInputs.Put(subject,outcome,0,0,queued);
         const auto tick=GetTickCount64();
         const bool clicker=generation&&infected_archetype::Clicker(who.spawner);
-        if(clicker)clicker_strike_search::Arm({scope,link.hostBoot,link.joinBoot,who.spawner,who.hostId,who.guestId,tick,
+        if(clicker&&clicker_strike_search::enabled)clicker_strike_search::Arm({scope,link.hostBoot,link.joinBoot,who.spawner,who.hostId,who.guestId,tick,
             link.run,link.encounter,who.ordinal,mem::Seat(0),target});
         if(!generation||clicker)
             clicker_strike_choice::journal.Press(subject,scope,controller,tick,ordinary_transition::Frame(),contextual);

@@ -282,7 +282,7 @@ public:
         if(phases_.size()>=PhaseLimit&&!phases_.contains(key)){++lostPhases_;return;}
         auto& phase=phases_[key];
         unsigned n=0;
-        const auto terminalObserver=[&]{return !owner&&f.move.victim==1&&terminal_tracks::Matches(f.move.clips);};
+        const auto terminalObserver=[&]{return !owner&&((f.move.victim==1&&terminal_tracks::Matches(f.move.clips))||(f.terminalRoles&&StandingEscapePair(f.move)));};
         const auto anchor=[&](Point& p){
             p.anchorEvidence=owner?f.anchorEvidence:(f.terminalRoles?"received owner anchor":"no anchor on received wire");
             if(ValidTerminalMeasurement(f)){

@@ -973,6 +973,7 @@ bool VerifyEnemyStuns(std::uintptr_t base){
     return std::all_of(enemy_stun::Pins.begin(),enemy_stun::Pins.end(),
         [base](const auto& pin){return enemies::Matches(base,pin);});
 }
+void ConfigureClickerStrikeTrace(bool enabled){clicker_strike_search::enabled=enabled;}
 bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     practice::SetEnabled(withPractice);
     practice::onVmFunction=&runner_trace::Vm;
@@ -1239,6 +1240,7 @@ DWORD WINAPI RunWorker(void* module) {
         std::ifstream encounterIni(folder/L"NoReturnCoopEncounters.ini",std::ios::binary);
         encounter_scaling::configured=encounter_scaling::Parse(encounterIni);
         const auto iniPath=folder/L"NoReturnStandalone.ini";
+    ConfigureClickerStrikeTrace(GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceClickerStrikeChoice",0,iniPath.c_str())!=0);
         constexpr std::array types{L"Runner",L"Stalker",L"Clicker",L"Shambler",L"Bloater"};
         for(unsigned i=0;i<types.size();++i){
             const unsigned value=GetPrivateProfileIntW(L"NoReturnStandalone",types[i],0,iniPath.c_str());

@@ -443,3 +443,7 @@ PASS r331 paired guest shot 13 joins its numbered notice once and releases the h
 PASS r332 bound clicker continuation records stock candidate decisions, victim predicates and signed arrival timing
 PASS r332 four standing stalker entries and both runner terminal phases meet both owner draw limits on signed replay
 PASS r332 ordinary clicker search, gather and fit hooks install and restore with thirteen practice sites intact
+PASS r332 default ordinary profile leaves all three stock clicker trace sites untouched
+PASS r332 optional stock trace propagates exceptions and measures unarmed forwarding
+PASS r332 standing stalker entry rejects excessive correction on either displayed role
+PASS r332 signed runner shove and release match independent drawings on both observer seats

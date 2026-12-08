@@ -29,7 +29,38 @@ inline unsigned char __fastcall Fit(Id definition,Id scratch,unsigned char mode,
     SetLastError(872);
     return move==search::Chest?1:0;
 }
+inline __declspec(noinline) unsigned char __fastcall FlatFind(void*,void*){return 41;}
+inline __declspec(noinline) void __fastcall FlatGather(Id,Id,Id,Id,Id){}
+inline __declspec(noinline) unsigned char __fastcall FlatFit(Id,Id,unsigned char,Id,Id,Id,Id,Id,unsigned char,unsigned,unsigned char){return 43;}
+template<class Call> double NanoCost(Call call){
+    constexpr unsigned count=300000;
+    LARGE_INTEGER frequency{},start{},end{};QueryPerformanceFrequency(&frequency);QueryPerformanceCounter(&start);
+    for(unsigned i=0;i<count;++i)call();
+    QueryPerformanceCounter(&end);
+    return 1.e9*double(end.QuadPart-start.QuadPart)/(double(frequency.QuadPart)*count);
+}
+template<class Fn,class Call> void UnarmedCost(const char* name,Fn original,Fn observed,Call call){
+    std::array<double,7> stock{},hook{};
+    for(unsigned i=0;i<stock.size();++i){
+        Fn volatile selected=i%2?observed:original;
+        const auto first=NanoCost([&]{call(selected);});
+        selected=i%2?original:observed;
+        const auto second=NanoCost([&]{call(selected);});
+        stock[i]=i%2?second:first;hook[i]=i%2?first:second;
+    }
+    std::sort(stock.begin(),stock.end());std::sort(hook.begin(),hook.end());
+    std::printf("r332 unarmed trace %s stock-ns %.3f hook-ns %.3f\n",name,stock[3],hook[3]);
+}
+inline bool StockException(void* params){
+    __try{search::Find(params,nullptr);}
+    __except(GetExceptionCode()==0xe0332001?EXCEPTION_EXECUTE_HANDLER:EXCEPTION_CONTINUE_SEARCH){return true;}
+    return false;
+}
 inline void Run(fixture::State& actors){
+    const auto priorScope=search::currentScope;
+    search::currentScope=[]()->Id{return 19;};
+    const bool wasEnabled=search::enabled;
+    search::enabled=true;
     namespace stun=standalone::enemy_stun;
     alignas(16) std::array<std::byte,0x1160> parent{};
     alignas(16) std::array<std::byte,0x310> groups{};
@@ -78,8 +109,7 @@ inline void Run(fixture::State& actors){
         const auto at=params+0x40+i*0x1270;
         fixture::Store(at+0x140,roles[i]);fixture::Store(at+0x1260,static_cast<std::uint8_t>(i+1));
     }
-    const auto priorFind=search::stockFind;const auto priorScope=search::currentScope;
-    search::currentScope=[]()->Id{return 19;};
+    const auto priorFind=search::stockFind;
     search::stockFind=[](void* p,void*)->unsigned char{
         Check(search::ByParams(reinterpret_cast<Id>(p))!=nullptr,"the common stock search includes a separately initiated physical pair");
         SetLastError(873);return 1;
@@ -87,10 +117,39 @@ inline void Run(fixture::State& actors){
     Check(search::Find(parameters->data(),&selected)==1&&GetLastError()==873,"script-initiated searches retain their actual result and last error");
     const auto& scriptRow=search::rows[(search::serial-1)%search::rows.size()];
     Check(!scriptRow.parentMove&&scriptRow.snapshotPair&&scriptRow.selected==chest,"a separate stock search records its selected move and both actor bindings");
+    const auto changing=search::Begin(params,19);search::End(changing,true,reinterpret_cast<Id>(&selected),20);
+    Check(changing&&!search::rows[(changing-1)%search::rows.size()].selected&&!search::inFlight.load(),
+          "a stock search returning in another room supplies no candidate result to the old press");
+    auto expired=press;expired.tick-=1201;search::Arm(expired);
+    Check(!search::Begin(params,19),"an expired press cannot arm a fresh stock search");
+    press.tick=GetTickCount64();search::Arm(press);
+    search::stockFind=[](void*,void*)->unsigned char{RaiseException(0xe0332001,0,0,nullptr);return 0;};
+    Check(StockException(parameters->data())&&!search::inFlight.load()&&!search::ByParams(params)&&
+          search::rows[(search::serial-1)%search::rows.size()].interrupted,"stock exception reaches its caller and releases the traced search");
+    search::stockGather=[](Id,Id,Id,Id,Id){RaiseException(0xe0332001,0,0,nullptr);};
+    search::stockFind=[](void* p,void*)->unsigned char{
+        const auto address=reinterpret_cast<Id>(p);search::Gather(address,0,address,71,72);return 0;
+    };
+    Check(StockException(parameters->data())&&!search::inFlight.load(),"a stock gather fault leaves the outer search and exception intact");
+    search::stockFit=[](Id,Id,unsigned char,Id,Id,Id,Id,Id,unsigned char,unsigned,unsigned char)->unsigned char{
+        Check(search::activeFits.Current()!=nullptr,"the candidate owns this fiber before the fault");
+        RaiseException(0xe0332001,0,0,nullptr);return 0;
+    };
+    search::stockFind=[](void* p,void*)->unsigned char{
+        const Id definition=search::Sync;
+        return search::Fit(reinterpret_cast<Id>(&definition),11,12,reinterpret_cast<Id>(p),14,15,16,17,18,19,20);
+    };
+    Check(StockException(parameters->data())&&!search::inFlight.load()&&!search::activeFits.Any()&&!search::activeFits.Current(),
+          "a stock fit fault restores the prior fiber and propagates through the search");
     fixture::Store(params+0x40+0x1270+0x140,roles[0]);
     Check(!search::Begin(params,19),"an unrelated physical stock search is excluded");
+    search::through=0;search::stockFind=&FlatFind;search::stockGather=&FlatGather;search::stockFit=&FlatFit;
+    UnarmedCost("Search",search::stockFind,&search::Find,[](auto fn){fn(nullptr,nullptr);});
+    UnarmedCost("Gather",search::stockGather,&search::Gather,[](auto fn){fn(0,0,0,0,0);});
+    UnarmedCost("Fit",search::stockFit,&search::Fit,[](auto fn){fn(0,0,0,0,0,0,0,0,0,0,0);});
+    std::puts("PASS r332 optional stock trace propagates exceptions and measures unarmed forwarding");
     search::stockFind=priorFind;search::currentScope=priorScope;
-    search::through=0;search::stockFit=priorFit;search::stockGather=priorGather;
+    search::enabled=wasEnabled;search::through=0;search::stockFit=priorFit;search::stockGather=priorGather;
     stun::Journal observations;stun::Subject who{};who.generation=81;
     observations.Put(who,"host-cleared");const auto clear=observations.LastHostClear(who);
     auto recycled=who;++recycled.generation;

@@ -29,6 +29,7 @@ struct TerminalPlayback {
     LayerPhases layers=MissingLayers;
     std::array<RoleCalibration,2> calibration{};
     unsigned retired{};
+    Id divergentWire{},verifiedWire{};
     std::optional<Received> ending;
     Id deadline{};
     FinalRoleDraws finalDraws;
@@ -58,14 +59,14 @@ inline const char* TerminalRefusal(const TerminalDraw& d,unsigned i,Id at){
     if(!action.instance||live.live!=action.instance||live.generation!=action.generation)return "controller action changed";
     if(!mem::Read(action.instance+0xe90,def)||!def||!mem::Read(def,move))return "action definition unreadable";
     if(move!=action.name)return "controller move changed";
-    if(!pd::RoleClip(def,i,clip)||clip!=d.stage.clips[i])return "role clip unavailable or changed";
-    if(!pd::PairRoles(action,p))return "registered role pair changed";
+    if(!pd::RoleClip(def,d.stage.victim==0?1-i:i,clip)||clip!=d.stage.clips[i])return "role clip unavailable or changed";
+    if(!pd::PairRoles(action,pd::NativeOrder(p,d.stage.victim==0)))return "registered role pair changed";
     return actor.Matches(body)?nullptr:"role body changed during check";
 }
 inline bool TerminalCurrent(const TerminalDraw& d,unsigned i,Id at){
     return !TerminalRefusal(d,i,at);
 }
-inline void ReleaseTerminalRole(unsigned i,Id wire,bool handback){
+inline void ReleaseTerminalRole(unsigned i,Id wire,bool handback,const std::optional<Pose>& endpoint={}){
     if(terminal.retired&(1u<<i))return;
     terminal.retired|=1u<<i;
     auto& d=terminal.draw;d.world[i].reset();
@@ -75,7 +76,7 @@ inline void ReleaseTerminalRole(unsigned i,Id wire,bool handback){
     const auto controller=pd::StageController(actor,body);
     if(!controller||(controller->instance&&*controller!=d.actions[i]))return;
     const auto drawn=d.rigs->Read(i);
-    const auto& last=drawn?drawn:terminal.shown.locator[i];
+    const auto& last=endpoint?endpoint:drawn?drawn:terminal.shown.locator[i];
     if(last)ArmReturn(d.scope,d.stage,wire,actor,body,i?Destination::RunnerAI:Destination::PlayerStream,
                       last,terminal.shown.phase[i],d.stage.clips[i]);
 }
@@ -88,16 +89,17 @@ inline void EndTerminal(Id wire,bool handback){
 inline unsigned NativeTerminal(const clips::Script& game,const nr_enemy::Link& link,Id scope,Id now,
                                const Received& row,const Pair& p){
     const auto& f=row.frame;const auto& s=f.move;
-    if(!s.solved||s.victim!=1||!terminal_tracks::Matches(s.clips)||!s.ticket.allocation||
+    const bool escape=RunnerEscape(s);
+    if(!s.solved||(!escape&&(s.victim!=1||!terminal_tracks::Matches(s.clips)))||!s.ticket.allocation||
        !s.ticket.generation[0]||!s.ticket.generation[1])return 0;
     const bool same=terminal.draw.scope==scope&&terminal.draw.pair==p&&SameTerminal(terminal.draw.stage,s);
-    if(!same&&f.released)return 0;
+    if(!same&&(f.released||(escape&&!ValidTerminalMeasurement(f))))return 0;
     if(!same){
         if(!p.attackerBody||!p.defenderBody||!pd::PlayerBound(p,1,link,scope,now))return 0;
         const auto a=pd::StageController(p.attacker,p.attackerBody);
         const auto b=pd::StageController(p.defender,p.defenderBody);
         const auto roles=a&&b?pd::ObservePerformers(p,*a,1,&*b):std::nullopt;
-        if(!roles||roles->player.role!=0||roles->infected.role!=1||roles->player.move!=s.move||
+        if(!roles||roles->player.role!=(escape?1u:0u)||roles->infected.role!=(escape?0u:1u)||roles->player.move!=s.move||
            roles->infected.move!=s.enemyMove||roles->player.clip!=s.clips[0]||roles->infected.clip!=s.clips[1])return 0;
         EndTerminal(f.sequence,false);
         terminal.draw={scope,0,s,p,{*a,*b},{},std::make_shared<TerminalRigs>()};
@@ -128,11 +130,16 @@ inline unsigned NativeTerminal(const clips::Script& game,const nr_enemy::Link& l
         if(terminal.retired&(1u<<i))continue;
         const auto& actor=i?p.defender:p.attacker;
         const auto body=i?p.defenderBody:p.attackerBody;
-        if(terminal.finalDraws.Passed(i,frame)){ReleaseTerminalRole(i,f.sequence,true);continue;}
+        if((!escape||terminal.ending)&&terminal.finalDraws.Passed(i,frame)){ReleaseTerminalRole(i,f.sequence,true);continue;}
         if(!actor.Matches(body)){ReleaseTerminalRole(i,f.sequence,false);continue;}
         const auto live=pd::StageController(actor,body);
         if(!live){d.world[i].reset();continue;}
-        if(*live!=d.actions[i]||!pd::PairRoles(*live,p)){ReleaseTerminalRole(i,f.sequence,true);continue;}
+        if(*live!=d.actions[i]||!pd::PairRoles(*live,pd::NativeOrder(p,escape))){
+            std::optional<Pose> endRoot;
+            if(escape&&!live->instance)endRoot=EscapeEndpoint(f,i,FreshRunnerSample(row,now,transit,150),terminal.calibration[i].wire);
+            if(endRoot)++escapeEndAnchors;
+            ReleaseTerminalRole(i,f.sequence,true,endRoot);continue;
+        }
         const auto phase=game.CurrentPhase(actor.id,s.clips[i]);
         if(!phase){d.world[i].reset();continue;}
         Pose expected{};
@@ -145,6 +152,7 @@ inline unsigned NativeTerminal(const clips::Script& game,const nr_enemy::Link& l
             anchor={f.terminalRoles->world[i],atOwnerPhase,f.terminalRoles->wire};
             terminal.shown.sourceWire[i]=anchor.wire;terminal.shown.sourceRender[i]=f.terminalRoles->render;
         }
+        if(escape&&!anchor.wire){d.world[i].reset();continue;}
         if(anchor.wire){
             Pose corrected{};
             if(!anchor.At(expected,corrected)){d.world[i].reset();continue;}
@@ -154,14 +162,19 @@ inline unsigned NativeTerminal(const clips::Script& game,const nr_enemy::Link& l
         d.world[i]=expected;
         if(!TerminalCurrent(d,i,GetTickCount64())){d.world[i].reset();continue;}
         Pose shown{};
-        if(Displayed(actor,body,shown)&&!pair_alignment::SamePlayerPose(shown,expected)&&
-           TerminalCurrent(d,i,GetTickCount64()))game.Place(actor.id,expected);
+        if(Displayed(actor,body,shown)&&!pair_alignment::SamePlayerPose(shown,expected)&&TerminalCurrent(d,i,GetTickCount64())){
+            if(escape&&terminal.divergentWire!=f.sequence&&Degrees(Yaw(shown)-Yaw(expected))>30.f){
+                terminal.divergentWire=f.sequence;++escapeDifferentHeading;
+            }
+            game.Place(actor.id,expected);
+        }
         if(TerminalCurrent(d,i,GetTickCount64())&&Displayed(actor,body,shown)){
             terminal.shown.Observe(i,now,s.clips[i],*phase,shown);
             if(anchor.wire&&pair_alignment::SamePlayerPose(shown,expected,.09f,.99144486f))verified|=1u<<i;
         }
         terminal.finalDraws.Observe(i,frame,*phase);
     }
+    if(escape&&verified==3u&&terminal.verifiedWire!=f.sequence){terminal.verifiedWire=f.sequence;++escapeBothReadBack;}
     if(terminal.retired==3u){terminalDraw.store({});terminal.ending.reset();}
     else terminalDraw.store(std::make_shared<const TerminalDraw>(d));
     return verified;

@@ -310,7 +310,7 @@ inline bool FreeSwing(const Move& m){
 }
 inline bool ValidPlayerAction(const Move& m){return FreeSwing(m)||ValidPlayerDodge(m)||ValidPlayerMelee(m);}
 enum class Stream {PlayerDodges};
-enum class PlayerCatalogue {Paired,IncludeFreeSwings,IncludeInfectedFrames,IncludeWindupFrames,IncludeKnifeFinishHealth,IncludeContactFrames,IncludeDodgeFrames,IncludeBackHeadStab,IncludeDodgeCounterFrames,IncludeDebitFinishers,IncludeNativePairs,IncludeInfectedLead,IncludeBodyPlacement,IncludeAssaultDirector,IncludeAssaultMembers,IncludeBystanderPair,IncludeBystanderTicket,IncludeWaveTest,IncludeHostReaction,IncludeGrabRoots,IncludePlayerLayer,IncludeTerminalRoles,IncludeRescueFamilies,IncludeRescueReadiness};
+enum class PlayerCatalogue {Paired,IncludeFreeSwings,IncludeInfectedFrames,IncludeWindupFrames,IncludeKnifeFinishHealth,IncludeContactFrames,IncludeDodgeFrames,IncludeBackHeadStab,IncludeDodgeCounterFrames,IncludeDebitFinishers,IncludeNativePairs,IncludeInfectedLead,IncludeBodyPlacement,IncludeAssaultDirector,IncludeAssaultMembers,IncludeBystanderPair,IncludeBystanderTicket,IncludeWaveTest,IncludeHostReaction,IncludeGrabRoots,IncludePlayerLayer,IncludeTerminalRoles,IncludeRescueFamilies,IncludeRescueReadiness,IncludeEscapeRoots};
 inline bool DodgeCounterStage(const Move& m){return m.name==DodgeBackCounter&&m.phase.index!=0;}
 inline bool ValidContactFrames(const Move& m){
     const bool pairedCounter=DodgeCounterStage(m)&&ValidPlayerDodge(m)&&!m.startFrame;
@@ -425,9 +425,9 @@ class Messages {
     static constexpr unsigned HostReactionCapability=22,GrabRootsCapability=23,PlayerLayerCapability=24,TerminalRolesCapability=25;
     bool advertisedPlayerLayer_{},advertisedTerminalRoles_{},advertisedRescue_{},peerRescue_{};
     // Independent of the cumulative catalogue. Concurrent features may negotiate separately.
-    static constexpr unsigned RescueCapability=0x73,RescueFamiliesCapability=0x74,RescueReadinessCapability=0x75,ChainPlacementCapability=0xa9,LethalContactCapability=0xb6;
+    static constexpr unsigned RescueCapability=0x73,RescueFamiliesCapability=0x74,RescueReadinessCapability=0x75,ChainPlacementCapability=0xa9,LethalContactCapability=0xb6,EscapeRootsCapability=0xb7;
     bool peerLethalContact_{};
-    bool advertisedChainPlacement_{},peerChainPlacement_{};
+    bool advertisedChainPlacement_{},peerChainPlacement_{},advertisedEscapeRoots_{},peerEscapeRoots_{};
     bool advertisedRescueFamilies_{},peerRescueFamilies_{};
     bool advertisedRescueReadiness_{},peerRescueReadiness_{};
     bool advertisedWaveTest_{},advertisedHostReaction_{},advertisedGrabRoots_{};
@@ -463,7 +463,7 @@ class Messages {
             advertisedRescue_=peerRescue_=false;
             advertisedRescueFamilies_=peerRescueFamilies_=false;
             advertisedRescueReadiness_=peerRescueReadiness_=false;
-            advertisedChainPlacement_=peerChainPlacement_=peerLethalContact_=false;
+            advertisedChainPlacement_=peerChainPlacement_=peerLethalContact_=advertisedEscapeRoots_=peerEscapeRoots_=false;
             offeredSwingOrigin_=peerSwingOrigin_=false;
             peerCapability_=0;hostPlaysStalkerCombos_=peerTracksStalkerBranches_=peerRunnerOpeningFrames_=peerRunnerStrikeFrames_=peerGenericFrames_=false;defenseArrival_.store(false,std::memory_order_release);
         }
@@ -544,6 +544,10 @@ public:
     }
     bool SupportsLethalContact(Id scope){
         std::lock_guard guard(lock_);return scope&&scope==scope_&&advertisedChainPlacement_&&peerLethalContact_;
+    }
+    bool SupportsEscapeRoots(Id scope){
+        std::lock_guard guard(lock_);
+        return scope&&scope==scope_&&advertisedEscapeRoots_&&peerEscapeRoots_&&peerCapability_>=TerminalRolesCapability;
     }
     bool SupportsChainPlacement(Id scope){
         std::lock_guard guard(lock_);
@@ -814,6 +818,7 @@ public:
              if constexpr(catalogue>=PlayerCatalogue::IncludeGrabRoots)advertisedGrabRoots_=playerDodges_;
              if constexpr(catalogue>=PlayerCatalogue::IncludePlayerLayer)advertisedPlayerLayer_=playerDodges_;
              if constexpr(catalogue>=PlayerCatalogue::IncludeTerminalRoles)advertisedTerminalRoles_=playerDodges_;
+             if constexpr(catalogue>=PlayerCatalogue::IncludeEscapeRoots)advertisedEscapeRoots_=playerDodges_;
              if constexpr(catalogue>=PlayerCatalogue::IncludeTerminalRoles)advertisedRescue_=advertisedChainPlacement_=playerDodges_;
              if constexpr(catalogue>=PlayerCatalogue::IncludeRescueFamilies)advertisedRescueFamilies_=playerDodges_;
              if constexpr(catalogue>=PlayerCatalogue::IncludeRescueReadiness)advertisedRescueReadiness_=playerDodges_;
@@ -895,6 +900,7 @@ public:
                 if constexpr(catalogue>=PlayerCatalogue::IncludeRescueReadiness)emit(RescueReadinessCapability,capability);
                 emit(ChainPlacementCapability,capability);
                 emit(LethalContactCapability,capability);
+                if constexpr(catalogue>=PlayerCatalogue::IncludeEscapeRoots)emit(EscapeRootsCapability,capability);
             }
             if constexpr(catalogue>=PlayerCatalogue::IncludeBystanderTicket){
                 if(playerDodges_)emit(BystanderTicketCapability,capability);
@@ -992,9 +998,10 @@ public:
         const bool rescueCapability=playerDodges_&&receipt==RescueCapability;
         const bool rescueFamilies=playerDodges_&&receipt==RescueFamiliesCapability;
         const bool rescueReadiness=playerDodges_&&receipt==RescueReadinessCapability;
-        const bool chainCapability=playerDodges_&&receipt==ChainPlacementCapability;
+        const bool escapeCapability=playerDodges_&&receipt==EscapeRootsCapability;
+            const bool chainCapability=playerDodges_&&receipt==ChainPlacementCapability;
         const bool lethalCapability=playerDodges_&&receipt==LethalContactCapability;
-        if((receipt>lastSupported&&!rescueCapability&&!rescueFamilies&&!rescueReadiness&&!chainCapability&&!lethalCapability)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
+        if((receipt>lastSupported&&!rescueCapability&&!rescueFamilies&&!rescueReadiness&&!chainCapability&&!lethalCapability&&!escapeCapability)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
         Move m;m.serial=r.Get(8);if(!m.serial)return true;
         if(!receipt){m.spawner=r.Get(8);m.ordinal=static_cast<std::uint16_t>(r.Get(2));const auto npc=r.Get(1);
             const auto flags=r.Get(1);
@@ -1111,6 +1118,7 @@ public:
                 if(rescueCapability){peerRescue_=true;return true;}
                 if(rescueFamilies){peerRescueFamilies_=true;return true;}
                 if(rescueReadiness){peerRescueReadiness_=true;return true;}
+                if(escapeCapability){peerEscapeRoots_=true;return true;}
                 if(chainCapability){peerChainPlacement_=true;return true;}
                 if(lethalCapability){peerLethalContact_=true;return true;}
                 if(victimRoots_&&receipt==SwingOriginCapability){peerSwingOrigin_=true;return true;}

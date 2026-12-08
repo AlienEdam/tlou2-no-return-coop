@@ -140,8 +140,14 @@ inline std::string Report(){
        <<",\"terminalObservedBeforeSignedStart\":"<<bystander::native::terminalBeforeStart
        <<",\"terminalConfirmedAfterQueue\":"<<bystander::native::terminalSameFrameStarts
        <<",\"terminalBothRolesReadBackAfterQueue\":"<<bystander::native::terminalSameFramePlaced
+       <<",\"guestRunnerClipUnavailableAtEntry\":"<<bystander::native::guestRunnerClipUnavailable
+       <<",\"escapeOwnerSamples\":"<<bystander::native::escapeOwnerSamples
+       <<",\"escapeHeadingOver30\":"<<bystander::native::escapeDifferentHeading
+       <<",\"escapeBothRolesReadBack\":"<<bystander::native::escapeBothReadBack
+       <<",\"escapeEndRolesAnchored\":"<<bystander::native::escapeEndAnchors
        <<",\"stalkerOwnerRootPairs\":"<<bystander::native::stalkerOwnerRoots
        <<",\"stalkerDivergentMeasuredEntries\":"<<bystander::native::stalkerDivergentEntries
+       <<",\"stalkerCorrectionRefusals\":"<<bystander::native::stalkerCorrectionRefusals
        <<",\"stalkerBothRootsSubmitted\":"<<bystander::native::stalkerRootsPlaced
        <<",\"ownerDisplayedAnchor\":"<<bystander::native::measuredFromDisplayedRoles<<",\"ownerAnchorMissing\":"<<bystander::native::missingTerminalAnchor<<",\"rows\":[";
     for(auto i=first;i<end;++i){

@@ -29,12 +29,12 @@ inline bool Valid(const Frame& f){
         (!s.solved||(s.enemyMove&&s.clips[0]&&s.clips[1]&&Duration(s.seconds[0])&&Duration(s.seconds[1])));
 }
 inline auto Encode(const nr_enemy::Link& link,const Frame& f,bool ack,unsigned age,bool withTicket=false,
-                   bool withGrabRoots=false,bool hostOwned=false,bool withPlayerLayer=false,bool withTerminalRoles=false){
+                   bool withGrabRoots=false,bool hostOwned=false,bool withPlayerLayer=false,bool withTerminalRoles=false,bool withEscapeRoots=false){
     nr_enemy::pose::Out w;
     const auto& s=f.move;
     const bool measured=withGrabRoots&&withTicket&&GrabPairSample(f);
     const bool layer=withTicket&&withGrabRoots&&withPlayerLayer&&(f.playerLayer.Valid()||(hostOwned&&s.victim==1));
-    const bool terminal=withTerminalRoles&&withPlayerLayer&&withGrabRoots&&withTicket&&ValidTerminalMeasurement(f);
+    const bool terminal=withTerminalRoles&&withPlayerLayer&&withGrabRoots&&withTicket&&ValidTerminalMeasurement(f)&&(s.victim==1||withEscapeRoots);
     const unsigned format=terminal?(hostOwned?'8':'7'):layer?(hostOwned?'6':'5'):hostOwned?'4':measured?'3':withTicket?'2':'1';
     w.Put((format<<24)|0x0050424eu,4);w.Put(ack,1);
     w.Put((measured?8u:0u)|(s.victim<<2)|(s.solved?2u:0u)|(f.released?1u:0u),1);
@@ -116,7 +116,7 @@ inline bool Decode(Bytes b,const nr_enemy::Link& link,Received& incoming){
         f.playerLayer={number(),number()};
         if(f.playerLayer.Valid()){
             if(!s.clips[0]||f.released)return false;
-        }else if(f.playerLayer.phase!=-1.f||f.playerLayer.seconds!=0.f||(b[3]<'7'&&!hostOwned)||s.victim!=1)return false;
+        }else if(f.playerLayer.phase!=-1.f||f.playerLayer.seconds!=0.f||(b[3]<'7'&&!hostOwned)||(s.victim!=1&&(b[3]<'7'||!StandingEscapePair(s))))return false;
     }
     f.terminalRoles.reset();
     if(b[3]>='7'){
@@ -167,12 +167,13 @@ public:
             edges_.push_back(latest_);
         }
     }
-    template<class Verify> bool Receive(Bytes bytes,const nr_enemy::Link& link,Id scope,Id now,Verify verify,bool withTicket=false,bool withGrabRoots=false,bool withPlayerLayer=false,bool withTerminalRoles=false){
+    template<class Verify> bool Receive(Bytes bytes,const nr_enemy::Link& link,Id scope,Id now,Verify verify,bool withTicket=false,bool withGrabRoots=false,bool withPlayerLayer=false,bool withTerminalRoles=false,bool withEscapeRoots=false){
         Received row{};row.at=now;
         if(!link.Fresh(now)||!Marker(bytes)||HostFormat(bytes[3])!=hostOwned_||(bytes[3]>='5'&&!withPlayerLayer)||(bytes[3]>='7'&&!withTerminalRoles)||
            (bytes[3]!='1'&&!withTicket)||(bytes[3]>='3'&&!withGrabRoots))return false;
         const unsigned size=PayloadSize(bytes[3]);
         if(bytes.size()!=size+TagBytes||!verify(bytes.first(size),bytes.last(TagBytes))||!Decode(bytes.first(size),link,row))return false;
+        if(row.frame.terminalRoles&&row.frame.move.victim==0&&!withEscapeRoots)return false;
         if(link.host)row.frame.move.playerAttacksMode=ReadAttackMode(scope,row.frame.move.action,true)?1:0;
         std::lock_guard lock(mutex_);
         if(!Select(scope))return false;
@@ -196,7 +197,7 @@ public:
         if(!Select(scope)||incoming_.empty())return {};
         auto row=incoming_.front();incoming_.pop_front();return row;
     }
-    template<class Sign,class Send> void SendFrames(const nr_enemy::Link& link,Id scope,Id now,Sign sign,Send transmit,bool withTicket=false,bool withGrabRoots=false,bool withPlayerLayer=false,bool withTerminalRoles=false){
+    template<class Sign,class Send> void SendFrames(const nr_enemy::Link& link,Id scope,Id now,Sign sign,Send transmit,bool withTicket=false,bool withGrabRoots=false,bool withPlayerLayer=false,bool withTerminalRoles=false,bool withEscapeRoots=false){
         if(!link.Fresh(now)||(hostOwned_&&(!withTicket||!withGrabRoots)))return;
         const bool ack=link.host!=hostOwned_;
         std::array<Received,2> send{};unsigned count{};
@@ -216,7 +217,7 @@ public:
         for(unsigned i=0;i<count;++i){
             const auto& row=send[i];
             auto packet=Encode(link,row.frame,ack,static_cast<unsigned>((std::min<Id>)(now>=row.at?now-row.at:0,UINT32_MAX)),
-                               withTicket&&row.frame.move.ticket.allocation,withGrabRoots,hostOwned_,withPlayerLayer,withTerminalRoles);
+                               withTicket&&row.frame.move.ticket.allocation,withGrabRoots,hostOwned_,withPlayerLayer,withTerminalRoles,withEscapeRoots);
             const auto mac=sign(Bytes(packet));packet.insert(packet.end(),mac.begin(),mac.end());transmit(Bytes(packet));
         }
     }

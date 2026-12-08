@@ -314,6 +314,9 @@ try {
         CheckGame
         & "$out\standalone-retail-map.exe" $RetailExecutable "$out\ordinary-map.json" --ordinary
         if($LASTEXITCODE){throw "Ordinary profile image check failed at stage $LASTEXITCODE"}
+        CheckGame
+        & "$out\standalone-retail-map.exe" $RetailExecutable "$out\ordinary-clicker-trace-map.json" --ordinary-clicker-trace
+        if($LASTEXITCODE){throw "Optional clicker trace image check failed at stage $LASTEXITCODE"}
     }
     if($env:NR_ENCOUNTER_START_MODULES){
         $spawnReplay=Join-Path $env:TEMP 'encounter-spawn-replay'

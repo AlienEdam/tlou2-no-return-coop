@@ -32,7 +32,7 @@
 #include "../src/melee_trace.hpp"
 #include <memory>
 #include "../src/off_guard_core.hpp"
-namespace standalone {bool EnemyWoundHooksReady();bool PhysicalMeleePlacementReady();bool VerifyEnemyStuns(std::uintptr_t);bool VerifyPlayerMeleeParticipants(std::uintptr_t);bool VerifyEnemyHealthMethods(std::uintptr_t base);bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash);bool VerifyPlayerLocator(std::uintptr_t base);bool VerifyPlayerRootCommit(std::uintptr_t base);bool VerifyEnemyAwareness(std::uintptr_t base);bool VerifyEnemyContinuation(std::uintptr_t base);bool VerifyEnemyDeathPresentation(std::uintptr_t base);bool VerifyPeerDeathDamage(std::uintptr_t base);bool VerifyPlayerDodge(std::uintptr_t base);bool VerifyPlayerFeedback(std::uintptr_t base);bool VerifyAssaultClocks(std::uintptr_t base);bool VerifyAssaultHud(std::uintptr_t base);bool VerifyEnemyWeapons(std::uintptr_t base);bool VerifyEnemyShots(std::uintptr_t base);}
+namespace standalone {void ConfigureClickerStrikeTrace(bool);bool EnemyWoundHooksReady();bool PhysicalMeleePlacementReady();bool VerifyEnemyStuns(std::uintptr_t);bool VerifyPlayerMeleeParticipants(std::uintptr_t);bool VerifyEnemyHealthMethods(std::uintptr_t base);bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash);bool VerifyPlayerLocator(std::uintptr_t base);bool VerifyPlayerRootCommit(std::uintptr_t base);bool VerifyEnemyAwareness(std::uintptr_t base);bool VerifyEnemyContinuation(std::uintptr_t base);bool VerifyEnemyDeathPresentation(std::uintptr_t base);bool VerifyPeerDeathDamage(std::uintptr_t base);bool VerifyPlayerDodge(std::uintptr_t base);bool VerifyPlayerFeedback(std::uintptr_t base);bool VerifyAssaultClocks(std::uintptr_t base);bool VerifyAssaultHud(std::uintptr_t base);bool VerifyEnemyWeapons(std::uintptr_t base);bool VerifyEnemyShots(std::uintptr_t base);}
 namespace standalone {bool VerifyRevive(std::uintptr_t);bool VerifyEnemyMarking(std::uintptr_t);bool VerifyThrowableRanges(std::uintptr_t);bool VerifyFlamethrower(std::uintptr_t);bool VerifyStaticBulletSurface(std::uintptr_t);}
 namespace standalone {bool VerifyFailedBoard(std::uintptr_t);bool VerifyPartnerSelection(std::uintptr_t);}
 namespace standalone {bool VerifyR15AwarenessBindings(std::uintptr_t);}
@@ -249,7 +249,9 @@ static bool CheckLayerPlaybackQuery(std::uintptr_t base) {
 #include "../src/retail_pins.hpp"
 #include "pin_coexistence.hpp"
 int wmain(int argc,wchar_t** argv) {
-    const bool ordinary=argc==4&&std::wstring_view(argv[3])==L"--ordinary";
+    const bool clickerTrace=argc==4&&std::wstring_view(argv[3])==L"--ordinary-clicker-trace";
+    const bool ordinary=clickerTrace||(argc==4&&std::wstring_view(argv[3])==L"--ordinary");
+    if(clickerTrace)standalone::ConfigureClickerStrikeTrace(true);
     if(argc!=3&&!ordinary)return 1;
     const auto file=CreateFileW(argv[1],GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
     if(file==INVALID_HANDLE_VALUE)return 2;
@@ -569,7 +571,7 @@ int wmain(int argc,wchar_t** argv) {
         for(size_t i=0;i<hooked.size();++i)if(hooked[i]==traceBefore[i])return 226;
         if(!ReadDodgeCalls(base,"ordinary"))return 205;
         const auto applied=snapshot(gameplay);
-        for(std::size_t i=0;i<gameplay.size();++i)if(applied[i]==ordinaryBefore[i])return 24;
+        for(std::size_t i=0;i<gameplay.size();++i)if((applied[i]!=ordinaryBefore[i])!=(i>=3||clickerTrace))return 24;
         if(snapshot(practiceOnly)!=diagnosticBefore||snapshot(stockCamera)!=cameraBefore)return 25;
         if(MH_DisableHook(MH_ALL_HOOKS)!=MH_OK||MH_Uninitialize()!=MH_OK)return 26;
         if(!inputRoutes(false))return 318;
@@ -594,13 +596,14 @@ int wmain(int argc,wchar_t** argv) {
         trace::memory=nullptr;
         std::cout<<"r225 mapped retail: 42 full pins and eleven new installed/restored tap sites passed\n";
         if(snapshot(gameplay)!=ordinaryBefore||snapshot(practiceOnly)!=diagnosticBefore||snapshot(stockCamera)!=cameraBefore)return 27;
-        std::puts("PASS r332 ordinary clicker search, gather and fit hooks install and restore with thirteen practice sites intact");
+        std::puts(clickerTrace?"PASS r332 ordinary clicker search, gather and fit hooks install and restore with thirteen practice sites intact":
+            "PASS r332 default ordinary profile leaves all three stock clicker trace sites untouched");
         if(!CheckLayerPlaybackQuery(base))return 204;
         UnmapViewOfFile(reinterpret_cast<void*>(base));CloseHandle(image);CloseHandle(file);
         std::ofstream out{std::filesystem::path(argv[2])};
-        out<<"{\"passed\":true";
+        out<<"{\"passed\":true,\"clickerTraceDetours\":"<<(clickerTrace?3:0);
         scope267::Fields(out,ordinary);
-        out<<",\"profile\":\"ordinary\",\"ordinaryWriterSites\":8,\"enemyMarkerHudBindingChecks\":32,\"stockMarkerCacheRemainsNative\":true,\"reviveTargetHooksInstalledAndRestored\":4,\"physicalMeleePlacementReady\":true,\"playerGunHookEntries\":6,\"molotovHookEntries\":4,\"mineHookEntries\":5,\"throwableFullRangeTailChecks\":2,\"flamePhysicalHookEntries\":1,\"flameTamperChecks\":6,\"surfaceHookEntries\":6,\"surfaceTamperChecks\":6,\"arrowBurstHookEntries\":1,\"playerLocatorTamperCases\":3,\"enemyStunPinChecks\":6,\"enemyAwarenessPinChecks\":5,\"enemyContinuationPinChecks\":2,\"enemyDeathPredicatePinChecks\":4,\"enemyHealthMethodChecks\":3,\"peerDeathDamagePinChecks\":"<<deathDamagePins.size()<<",\"peerDeathBlowAmount\":1000000,\"playerDodgePinChecks\":3,\"playerParticipantPinChecks\":10,\"enemyWeaponPinChecks\":8,\"enemyShotPinChecks\":9,\"assaultTimerPinChecks\":8,\"assaultHudPinChecks\":1,\"playerHitFeedbackPinChecks\":17,\"playerRootCommitTamperCases\":"<<rootPins.size()<<",\"secondRetailImageView\":true,\"gameplaySites\":"<<gameplay.size()
+        out<<",\"profile\":\"ordinary\",\"ordinaryWriterSites\":8,\"enemyMarkerHudBindingChecks\":32,\"stockMarkerCacheRemainsNative\":true,\"reviveTargetHooksInstalledAndRestored\":4,\"physicalMeleePlacementReady\":true,\"playerGunHookEntries\":6,\"molotovHookEntries\":4,\"mineHookEntries\":5,\"throwableFullRangeTailChecks\":2,\"flamePhysicalHookEntries\":1,\"flameTamperChecks\":6,\"surfaceHookEntries\":6,\"surfaceTamperChecks\":6,\"arrowBurstHookEntries\":1,\"playerLocatorTamperCases\":3,\"enemyStunPinChecks\":6,\"enemyAwarenessPinChecks\":5,\"enemyContinuationPinChecks\":2,\"enemyDeathPredicatePinChecks\":4,\"enemyHealthMethodChecks\":3,\"peerDeathDamagePinChecks\":"<<deathDamagePins.size()<<",\"peerDeathBlowAmount\":1000000,\"playerDodgePinChecks\":3,\"playerParticipantPinChecks\":10,\"enemyWeaponPinChecks\":8,\"enemyShotPinChecks\":9,\"assaultTimerPinChecks\":8,\"assaultHudPinChecks\":1,\"playerHitFeedbackPinChecks\":17,\"playerRootCommitTamperCases\":"<<rootPins.size()<<",\"secondRetailImageView\":true,\"gameplaySitesChecked\":"<<gameplay.size()<<",\"gameplaySites\":"<<(gameplay.size()-(clickerTrace?0:3))
            <<",\"retiredReviveInteractionHooksStock\":3,\"circularReviveHudBindingChecks\":"<<ring::Pins.size()
            <<",\"terminalCameraBindingMutations\":"<<death_camera_proof::Pins.size()<<",\"terminalCameraCallsInstalledAndRestored\":3"
            <<",\"r259EnvironmentInputBindings\":"<<environmentPins.size()<<",\"r259EnvironmentHooksInstalledAndRestored\":"<<environmentHooks.size()

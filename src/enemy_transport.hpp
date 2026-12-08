@@ -146,7 +146,7 @@ inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,
             if(!r97_melee::playerDodges.SupportsBystander(scope)||
                !stream.Receive(bytes,link,scope,now,verify,r97_melee::playerDodges.SupportsBystanderTicket(scope),
                                r97_melee::playerDodges.SupportsGrabRoots(scope),r97_melee::playerDodges.SupportsPlayerLayer(scope),
-                               r97_melee::playerDodges.SupportsTerminalRoles(scope)))++channel.rejectPeer;
+                               r97_melee::playerDodges.SupportsTerminalRoles(scope),r97_melee::playerDodges.SupportsEscapeRoots(scope)))++channel.rejectPeer;
             return true;
         }
         if(player_shots::Marker(bytes)){player_shots::channel.Receive(bytes,now,verify);return true;}
@@ -280,15 +280,16 @@ template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
     const bool ordinary=!native_join::practiceProfile;
     r97_melee::victimRoots.Send(live,version,now,sign,transmit,true,true,true,true,ordinary,ordinary,ordinary,ordinary,ordinary,ordinary,ordinary,ordinary);
     if(ordinary)
-        r97_melee::playerDodges.Send<r97_melee::PlayerCatalogue::IncludeRescueReadiness>(live,version,now,sign,transmit,true);
+        r97_melee::playerDodges.Send<r97_melee::PlayerCatalogue::IncludeEscapeRoots>(live,version,now,sign,transmit,true);
     else r97_melee::playerDodges.Send<r97_melee::PlayerCatalogue::IncludeBodyPlacement>(live,version,now,sign,transmit,true);
     if(ordinary&&r97_melee::playerDodges.SupportsBystander(version)){
         const bool tickets=r97_melee::playerDodges.SupportsBystanderTicket(version);
         const bool grabs=r97_melee::playerDodges.SupportsGrabRoots(version);
         const bool layers=r97_melee::playerDodges.SupportsPlayerLayer(version);
         const bool terminals=r97_melee::playerDodges.SupportsTerminalRoles(version);
-        bystander::channel.SendFrames(live,version,now,sign,transmit,tickets,grabs,layers,terminals);
-        if(grabs)bystander::hostGrabs.SendFrames(live,version,now,sign,transmit,tickets,true,layers,terminals);
+        const bool escapes=r97_melee::playerDodges.SupportsEscapeRoots(version);
+        bystander::channel.SendFrames(live,version,now,sign,transmit,tickets,grabs,layers,terminals,escapes);
+        if(grabs)bystander::hostGrabs.SendFrames(live,version,now,sign,transmit,tickets,true,layers,terminals,escapes);
     }
     if(ordinary&&r97_melee::playerDodges.SupportsRescue(version))grapple_rescue::channel.SendFrames(live,version,now,sign,transmit);
     r97_melee::messages.Send(live,version,now,sign,transmit);

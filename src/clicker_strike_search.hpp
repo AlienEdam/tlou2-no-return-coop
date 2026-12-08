@@ -28,10 +28,12 @@ struct Search {
     Press press{};
     Id serial{},params{},at{},selected{},ended{},parentMove{},requestedMove{};
     unsigned searchMode{};
-    bool found{},gathered{},groupsRead{},boundAtStart{},boundAtReturn{},snapshotPair{};
+    bool interrupted{},found{},gathered{},groupsRead{},boundAtStart{},boundAtReturn{},snapshotPair{};
     std::array<bool,2> listed{};
     std::array<FitReading,2> fit{};
 };
+// Read once at startup. Ordinary play creates none of the three trace detours.
+inline bool enabled{};
 inline std::mutex lock;
 inline Press lastPress;
 inline std::atomic<Id> through{};
@@ -39,6 +41,7 @@ inline std::array<Search,32> rows{};
 inline Id serial{},lost{},pressCount{};
 inline std::atomic<unsigned> inFlight{};
 inline void Arm(const Press& press){
+    if(!enabled)return;
     std::lock_guard guard(lock);
     lastPress=press;++pressCount;
     through.store(press.tick+1200);
@@ -80,8 +83,8 @@ inline Id Begin(Id params,Id scope){
     const bool intro=parent&&mem::Read(parent+0xe90,def)&&def&&mem::Read(def,name)&&name==Intro&&
         mem::Read(parent+0x1108,roles)&&SameRole(roles[0],press.player)&&
         (!roles[1].slot||SameRole(roles[1],press.enemy));
-    if(!snapshots&&!intro)return 0;
     const bool bound=Bound(press);
+    if(!snapshots&&!(intro&&(roles[1].slot||bound)))return 0;
     std::lock_guard guard(lock);
     if(lastPress.scope!=scope||lastPress.tick!=press.tick||lastPress.enemy!=press.enemy)return 0;
     for(const auto& attempt:rows)if(attempt.params==params)return 0;
@@ -96,15 +99,22 @@ inline Search* ByParams(Id params){
     for(auto& row:rows)if(row.params==params&&params)return &row;
     return nullptr;
 }
-inline void End(Id token,bool found,Id output,Id scope){
+inline bool Current(const Search& row,Id scope){
+    const auto now=GetTickCount64();const auto& p=row.press;
+    return p.scope==scope&&p.tick==lastPress.tick&&p.scope==lastPress.scope&&now>=p.tick&&now-p.tick<=1200&&
+        SameRole(p.player,lastPress.player)&&SameRole(p.enemy,lastPress.enemy)&&
+        mem::Resolve(p.player)==mem::Player(0)&&mem::Resolve(p.enemy)!=mem::Player(1);
+}
+inline void End(Id token,bool found,Id output,Id scope,bool interrupted=false){
     if(!token)return;
-    Id definition{},name{};
-    if(found&&output&&mem::Read(output,definition)&&definition)mem::Read(definition,name);
     std::lock_guard guard(lock);
     auto& row=rows[(token-1)%rows.size()];
     if(row.serial!=token||!row.params)return;
-    row.found=found;row.selected=name;row.ended=GetTickCount64();row.params=0;
-    row.boundAtReturn=row.press.scope==scope&&Bound(row.press);--inFlight;
+    const bool current=!interrupted&&Current(row,scope);
+    Id definition{};
+    if(current&&found&&output&&mem::Read(output,definition)&&definition)mem::Read(definition,row.selected);
+    row.interrupted=interrupted;row.found=found;row.ended=GetTickCount64();row.params=0;
+    row.boundAtReturn=current&&Bound(row.press);--inFlight;
 }
 using FindFn=unsigned char(__fastcall*)(void*,void*);
 inline FindFn stockFind{};
@@ -114,10 +124,17 @@ inline unsigned char __fastcall Find(void* params,void* output){
     const auto before=GetLastError();
     const auto token=Begin(reinterpret_cast<Id>(params),currentScope());
     SetLastError(before);
-    const auto result=stockFind(params,output);
-    const auto after=GetLastError();
-    if(token)End(token,result!=0,reinterpret_cast<Id>(output),currentScope());
-    SetLastError(after);
+    if(!token)return stockFind(params,output);
+    unsigned char result{};
+    bool returned=false;
+    __try{
+        result=stockFind(params,output);
+        returned=true;
+    }__finally{
+        const auto error=GetLastError();
+        End(token,returned&&result,reinterpret_cast<Id>(output),returned?currentScope():0,!returned);
+        SetLastError(error);
+    }
     return result;
 }
 // The gather returns groups of move IDs. A short read is distinct from an empty list.
@@ -129,7 +146,7 @@ inline void __fastcall Gather(Id params,Id list,Id owner,Id positions,Id state){
     const auto error=GetLastError();
     {
         std::lock_guard guard(lock);
-        if(auto* row=ByParams(params)){
+        if(auto* row=ByParams(params);row&&currentScope&&Current(*row,currentScope())){
             row->gathered=true;
             int groups{},total{},read{};
             bool ok=list&&mem::Read(list+0x300,groups)&&mem::Read(list+0x304,total)&&
@@ -148,7 +165,7 @@ inline void __fastcall Gather(Id params,Id list,Id owner,Id positions,Id state){
     }
     SetLastError(error);
 }
-struct FitCall { Id token{},enemy{};unsigned role{};mutable FitReading observation{}; };
+struct FitCall { Id token{},enemy{},scope{},pressTick{};unsigned role{};mutable FitReading observation{}; };
 inline r21_enemy_evaluation::FiberValues<FitCall> activeFits;
 inline void CopyText(Id at,std::array<char,144>& out){
     if(!at)return;
@@ -159,9 +176,9 @@ inline void CopyText(Id at,std::array<char,144>& out){
     }
 }
 // Called only inside the original VM dispatch. Record what this candidate's own script read or reported.
-inline void VmResult(Id object,const Id* args,unsigned count,const Id* out,bool ok){
+inline void RecordVmResult(Id object,const Id* args,unsigned count,const Id* out,bool ok){
     const auto* f=activeFits.Current();
-    if(!f||!args||!object)return;
+    if(!f||!args||!object||!currentScope||currentScope()!=f->scope||GetTickCount64()-f->pressTick>1200)return;
     Id native{};if(!mem::Read(object+8,native))return;
     if(native==mem::game+0x640210&&ok&&count&&out){
         Id actor{},answer{};
@@ -176,6 +193,12 @@ inline void VmResult(Id object,const Id* args,unsigned count,const Id* out,bool 
         }
     }
 }
+inline void VmResult(Id object,const Id* args,unsigned count,const Id* out,bool ok){
+    if(!enabled||!activeFits.Any())return;
+    const auto error=GetLastError();
+    RecordVmResult(object,args,count,out,ok);
+    SetLastError(error);
+}
 using FitFn=unsigned char(__fastcall*)(Id,Id,unsigned char,Id,Id,Id,Id,Id,unsigned char,unsigned,unsigned char);
 inline FitFn stockFit{};
 inline unsigned char __fastcall Fit(Id definition,Id scratch,unsigned char mode,Id params,Id a,Id b,Id c,Id d,
@@ -187,8 +210,8 @@ inline unsigned char __fastcall Fit(Id definition,Id scratch,unsigned char mode,
     Id move{};
     if(definition&&mem::Read(definition,move)&&(move==Sync||move==Chest)){
         std::lock_guard guard(lock);
-        if(auto* row=ByParams(params)){
-            sample.token=row->serial;sample.enemy=row->press.guestId;sample.role=move==Chest;
+        if(auto* row=ByParams(params);row&&currentScope&&Current(*row,currentScope())){
+            sample.token=row->serial;sample.enemy=row->press.guestId;sample.scope=row->press.scope;sample.pressTick=row->press.tick;sample.role=move==Chest;
         }
     }
     unsigned char result{};
@@ -199,7 +222,7 @@ inline unsigned char __fastcall Fit(Id definition,Id scratch,unsigned char mode,
     if(sample.token){
         std::lock_guard guard(lock);
         auto* row=ByParams(params);
-        if(row&&row->serial==sample.token){
+        if(row&&row->serial==sample.token&&currentScope&&Current(*row,currentScope())){
             auto& v=row->fit[sample.role];++v.examined;v.accepted+=result!=0;
             v.stunReads+=sample.observation.stunReads;
             if(sample.observation.stunReads)v.lastStun=sample.observation.lastStun;
@@ -212,6 +235,7 @@ inline unsigned char __fastcall Fit(Id definition,Id scratch,unsigned char mode,
     return result;
 }
 inline bool Prepare(Id base,Id (*scope)()){
+    if(!enabled)return true;
     namespace pins=retail::clicker_search;
     for(const auto& pin:pins::Pins)if(!pin_match::Matches(base,pin))return false;
     if(!activeFits.Prepare()||!scope)return false;
@@ -226,7 +250,7 @@ inline bool Prepare(Id base,Id (*scope)()){
 inline std::string Json(){
     decltype(rows) snapshot;Id end{},dropped{},pressed{};
     {std::lock_guard guard(lock);snapshot=rows;end=serial;dropped=lost;pressed=pressCount;}
-    std::ostringstream out;out<<"{\"total\":"<<end<<",\"overwritten\":"<<(end>rows.size()?end-rows.size():0)
+    std::ostringstream out;out<<"{\"enabled\":"<<(enabled?"true":"false")<<",\"total\":"<<end<<",\"overwritten\":"<<(end>rows.size()?end-rows.size():0)
        <<",\"armedInputs\":"<<pressed<<",\"busyDrops\":"<<dropped<<",\"continuations\":[";
     const Id first=end>rows.size()?end-rows.size():0;
     for(Id i=first;i<end;++i){
@@ -236,7 +260,7 @@ inline std::string Json(){
            <<",\"generation\":"<<p.enemy.generation<<",\"press\":"<<p.tick<<",\"search\":"<<r.serial<<",\"tick\":"<<r.at
            <<",\"requestedMove\":"<<r.requestedMove<<",\"searchMode\":"<<r.searchMode<<",\"parentMove\":"<<r.parentMove<<",\"physicalAndTargetInSnapshots\":"<<r.snapshotPair
            <<",\"bindingConfirmedAtSearch\":"<<r.boundAtStart<<",\"returnTick\":"<<r.ended<<",\"bindingConfirmedAtReturn\":"<<r.boundAtReturn<<",\"gathered\":"<<r.gathered
-           <<",\"completeCandidateList\":"<<r.groupsRead<<",\"stockFound\":"<<r.found<<",\"selected\":"<<r.selected<<",\"candidates\":[";
+           <<",\"completeCandidateList\":"<<r.groupsRead<<",\"interrupted\":"<<r.interrupted<<",\"stockFound\":"<<r.found<<",\"selected\":"<<r.selected<<",\"candidates\":[";
         for(unsigned j=0;j<2;++j){
             const auto& v=r.fit[j];if(j)out<<',';
             out<<"{\"move\":"<<(j?Chest:Sync)<<",\"listed\":";

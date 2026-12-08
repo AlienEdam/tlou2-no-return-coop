@@ -120,16 +120,31 @@ using RescueDraws=std::array<RescueDraw,RescueRoleCount>;
 inline bool StandingVictimPair(const Stage& s){
     return r97_melee::StandingVictimRoles(s.move,s.enemyMove,s.victim);
 }
+inline bool StandingEscapePair(const Stage& s){
+    return StandingVictimPair(s)&&(s.move==r97_melee::EllieStandingEscape||s.move==r97_melee::AbbyStandingEscape);
+}
 inline bool ValidPose(const Pose& p){
     return p.position[3]==1.f&&std::all_of(p.position.begin(),p.position.begin()+3,
         [](float x){return std::isfinite(x)&&std::abs(x)<100000.f;})&&player_math::Unit(p.rotation);
 }
 inline bool ValidTerminalMeasurement(const Frame& f){
-    if(!f.terminalRoles||!f.terminalRoles->wire||f.terminalRoles->wire>f.sequence||!f.terminalRoles->render||!f.move.solved||f.move.victim!=1||!f.move.clips[0]||!f.move.clips[1]||
+    if(!f.terminalRoles||!f.terminalRoles->wire||f.terminalRoles->wire>f.sequence||!f.terminalRoles->render||!f.move.solved||(f.move.victim!=1&&!StandingEscapePair(f.move))||!f.move.clips[0]||!f.move.clips[1]||
        !f.move.ticket.allocation||!f.move.ticket.generation[0]||!f.move.ticket.generation[1])return false;
+    if(StandingEscapePair(f.move)&&f.terminalRoles->wire<f.move.stage)return false;
     for(unsigned i=0;i<2;++i)
         if(!ValidPose(f.terminalRoles->world[i])||!(f.terminalRoles->phase[i]>=0.f&&f.terminalRoles->phase[i]<=1.f))return false;
     return true;
+}
+inline bool RetainEscapeRelease(Frame& end,const Frame& previous,bool sameBodies,Id age){
+    if(!sameBodies||age>150||!end.released||end.terminalRoles||!StandingEscapePair(end.move)||
+       previous.released||previous.sequence>=end.sequence||!SameTerminal(end.move,previous.move)||
+       !ValidTerminalMeasurement(previous)||previous.terminalRoles->wire!=previous.sequence)return false;
+    end.terminalRoles=previous.terminalRoles;return true;
+}
+inline std::optional<Pose> EscapeEndpoint(const Frame& end,unsigned role,bool fresh,Id acquiredWire){
+    if(role>1||!fresh||!acquiredWire||!end.released||!StandingEscapePair(end.move)||
+       !ValidTerminalMeasurement(end)||end.terminalRoles->wire<acquiredWire)return {};
+    return end.terminalRoles->world[role];
 }
 inline bool Duration(float seconds){return seconds>.2f&&seconds<30.f;}
 inline bool GrabPairSample(const Frame& f){
@@ -460,6 +475,19 @@ inline bool WithinGrabEntrance(const Roots& displayed,const Roots& solved){
            std::hypot(a.position[0]-b.position[0],a.position[1]-b.position[1],a.position[2]-b.position[2])>.30f)return false;
     }
     return true;
+}
+// Both displayed bodies must be within reach of the same signed owner sample.
+inline constexpr char StalkerCorrectionDistance[]="stalker grab owner correction exceeds 0.40 m";
+inline constexpr char StalkerCorrectionHeading[]="stalker grab owner correction exceeds 120 degrees";
+inline const char* StalkerCorrection(const Roots& shown,const Roots& owner){
+    for(unsigned i=0;i<2;++i){
+        const auto& a=shown[i];const auto& b=owner[i];
+        if(!ValidPose(a)||!ValidPose(b)||
+           std::hypot(a.position[0]-b.position[0],a.position[1]-b.position[1],a.position[2]-b.position[2])>.40f)
+            return StalkerCorrectionDistance;
+        if(Degrees(Yaw(a)-Yaw(b))>120.f)return StalkerCorrectionHeading;
+    }
+    return nullptr;
 }
 // A standing pair's clip reference orders its two animations. Its owner's
 // sampled world roots also cover the approach while the two clips blend in.
