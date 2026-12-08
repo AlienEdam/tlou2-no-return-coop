@@ -19,6 +19,7 @@ inline std::optional<Point> PointAt(Id address){
     return {};
 }
 struct NativeRead {
+    static Id Uptime(){return GetTickCount64();}
     static Id Frame(){return enemies::WaveFrame();}
     static Id Time(){return enemy_motion::Micros(tw_movement::NowMs());}
     static std::optional<Point> Position(Id actor,bool matrix){

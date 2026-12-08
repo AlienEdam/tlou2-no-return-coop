@@ -30,7 +30,8 @@ inline en::ClickerPerformer Owner(const en::Track& track,const enemy_animation::
     return action==Action::Chase?State::Free:State::Committed;
 }
 
-inline bool Select(Id actor,const void* argument,Pose& selected){
+template<class Read>
+bool Select(Id actor,const void* argument,Pose& selected){
     if(!en::worldActive || enemy_animation::host || native_join::practiceProfile ||
        !enemy_animation::nativeCommands || !native_join::shared.actorAllowed)return false;
     unsigned slot{};
@@ -38,7 +39,7 @@ inline bool Select(Id actor,const void* argument,Pose& selected){
     if(!enemy_animation::Find(actor,0,0,slot,map) || !infected_archetype::Stalker(map.spawner))return false;
     auto& counts=enemy_motion::journal.stalkerRoot;
     ++counts.mapped;
-    const auto now=GetTickCount64(),frame=en::OrdinaryFrame();
+    const auto now=Read::Uptime(),frame=en::OrdinaryFrame();
     const auto link=en::channel.Raw();
     en::Track track{};
     if(!en::LookupTrack(map,now,track) || !Fresh(track,map,link,now)){++counts.noSource;return false;}
@@ -72,19 +73,33 @@ inline bool Select(Id actor,const void* argument,Pose& selected){
         else ++counts.localAction;
         return false;
     };
-    if(!free(now))return false;
-    if(!bound()){++counts.invalidBinding;return false;}
-
     auto& history=en::rootHistory[track.rosterSlot];
     if(!TryAcquireSRWLockExclusive(&history.lock)){++counts.busy;return false;}
     const en::ReleaseRoot release{&history.lock};
     const bool sameHistory=history.actor==map && history.key==track.key && history.ownership==track.ownership &&
         history.admission==track.admission;
+    if(!free(now)){
+        if(sameHistory)history.stalkerRootFrame=0;
+        return false;
+    }
+    if(!bound()){
+        if(sameHistory)history.stalkerRootFrame=0;
+        ++counts.invalidBinding;return false;
+    }
     auto budget=history.displayActor==map && history.displayKey==track.key?history.display:enemy_roots::OrdinaryDisplay{};
-    // The stock body can be far from both PCs' draws. Start from the evaluated rig
-    // and share this frame's allowance with the navigation and ordinary frame writers.
-    const auto placed=budget.Select(displayed,host,frame,now,false,false);
-    const auto at=GetTickCount64();
+    // netsmooth.c hands off from what was displayed before the buffer took over.
+    // Advance its blend once per render frame, within the ordinary writers' shared limit.
+    auto entrance=history.stalkerRootEntrance;
+    const auto last=sameHistory?history.stalkerRootFrame:0;
+    if(!last || frame<last || frame-last>1 || now<entrance.frameAt || now-entrance.frameAt>150)
+        entrance.Stock(now);
+    auto target=host;
+    if(!entrance.buffered || frame!=last){
+        const auto blend=entrance.Draw({displayed.position,displayed.rotation},{host.position,host.rotation},now);
+        target.position=blend.position;
+    }
+    const auto placed=budget.Select(displayed,target,frame,now,false,false);
+    const auto at=Read::Uptime();
     en::Track live{};
     const auto route=en::channel.Raw();
     tw_player_root_commit::Parent again{};
@@ -95,11 +110,17 @@ inline bool Select(Id actor,const void* argument,Pose& selected){
        !en::worldActive || !native_join::shared.actorAllowed || native_join::practiceProfile ||
        !enemy_animation::nativeCommands || !infected_archetype::Stalker(map.spawner) ||
        !mem::Read(actor+0x100,again) || !tw_player_root_commit::SameParent(parent,again) || !bound()){
+        if(sameHistory)history.stalkerRootFrame=0;
         ++counts.changed;return false;
     }
-    if(!free(at))return false;
+    if(!free(at)){
+        if(sameHistory)history.stalkerRootFrame=0;
+        return false;
+    }
     history.Select(live,map,at);
     history.display=budget;
+    history.stalkerRootEntrance=entrance;
+    history.stalkerRootFrame=frame;
     if(enemy_roots::Distance(selected,*placed)<=.001f)return false;
     std::copy_n(placed->position.begin(),3,selected.position.begin());
     ++counts.replaced;
@@ -118,7 +139,7 @@ Id Submit(Id actor,Id caller,const void* argument,Stock stock){
     if(motion_writes::WatchingBody(actor))
         probe.Begin(actor,Input::Local,"local pose",caller,reinterpret_cast<Id>(argument));
     alignas(16) Pose selected{};
-    if(Select(actor,argument,selected)){
+    if(Select<Read>(actor,argument,selected)){
         argument=&selected;
         probe.call.submitted=ordinary_transition::Position(selected.position);
     }

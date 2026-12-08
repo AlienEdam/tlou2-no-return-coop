@@ -8,6 +8,10 @@ using namespace guest_chase_tests;
 namespace root=standalone::stalker_root;
 inline constexpr xyz LanDraw{260.312653f,13.7607899f,-76.0688553f};
 inline constexpr xyz PcStock{242.541931f,13.7607908f,-96.9906464f};
+struct ReplayClock : enemy_motion_tests::ReplayRead {
+    inline static Id tick{};
+    static Id Uptime(){return tick;}
+};
 
 inline void Run(){
     ArchivedArchetypes();
@@ -46,16 +50,18 @@ inline void Run(){
     });
     nr_enemy::Signer signer{encounter_join::Digest{19,8,11}};
     nr_enemy::Link link{hostBoot,guestBoot,view.key.run,view.key.encounter,GetTickCount64(),true,false,true};
+    using Read=ReplayClock;
+    Read::tick=link.at;
     Id serial=1;
     en::channel.Reset();en::channel.LinkState(link);
     const auto send=[&](nr_enemy::Packet packet){
         nr_enemy::Packet verified{};
-        Require(signer.Read(signer.Sign(packet),verified)&&en::channel.Receive(verified,GetTickCount64()),"signed host input");
+        Require(signer.Read(signer.Sign(packet),verified)&&en::channel.Receive(verified,Read::tick),"signed host input");
     };
     nr_enemy::Packet offer{nr_enemy::Kind::Offer,true,hostBoot,guestBoot,serial,link.run,link.encounter};
     offer.capabilities=nr_enemy::CapAuthority;send(offer);
     const auto samples=[&](xyz wire,unsigned age=0){
-        link.at=GetTickCount64();en::channel.LinkState(link);stalkerScene.track.observed=link.at;
+        link.at=Read::tick;en::channel.LinkState(link);stalkerScene.track.observed=link.at;
         for(unsigned i=0;i<2;++i){
             nr_enemy::Sample s{};s.sequence=++serial;s.spawner=spawner;s.occurrence=view.key.occurrence;
             s.capturedUs=static_cast<std::uint32_t>(serial*16000);s.age=age;s.poseReady=true;
@@ -68,7 +74,6 @@ inline void Run(){
     };
     const Id caller=mem::game+standalone::retail::motion_writer::RootLocalPoseReturn;
     namespace motion=standalone::enemy_motion;
-    using Read=enemy_motion_tests::ReplayRead;
     const motion::Room room{hostBoot,guestBoot,link.run,link.encounter};
     const auto instance=Address(stalkerScene.npc.instance),model=stalkerScene.body+0x200;
     Put(stalkerScene.body+0x1b0,model);
@@ -138,9 +143,22 @@ inline void Run(){
     constexpr xyz wire{253.300049f,13.7607899f,-92.5465622f},lan{253.300049f,13.7607899f,-92.5465622f};
     stalkerScene.render.frame+=2;samples(wire);
     const auto first=submit(previous,stockStep,caller);
-    Require(standalone::enemy_motion::Distance(first,previous)<=1.f &&
-            standalone::enemy_motion::Distance(first,lan)<standalone::enemy_motion::Distance(previous,lan) &&
-            submit(first,stockStep,caller)==first,"one displayed step closes toward the independent LAN rig");
+    Require(motion::Distance(first,previous)<.001f && submit(first,stockStep,caller)==first,
+            "the Twelve Weeks entrance starts exactly at the displayed rig with one budget per frame");
+    float largestDrawStep{};
+    const auto advance=[&](xyz drawn,const xyz& proposal,const xyz& received){
+        largestDrawStep=0;
+        for(unsigned i=0;i<100 && motion::Distance(drawn,received)>.001f;++i){
+            Read::tick+=16;++stalkerScene.render.frame;samples(received);
+            const auto next=submit(drawn,proposal,caller);
+            largestDrawStep=(std::max)(largestDrawStep,motion::Distance(drawn,next));
+            Require(motion::Distance(drawn,next)<=1.f && motion::Distance(next,received)<=motion::Distance(drawn,received)+.001f,
+                    "successive evaluated roots converge within the shared frame limit");
+            drawn=next;
+        }
+        return drawn;
+    };
+    Require(motion::Distance(advance(first,stockStep,wire),lan)<.001f,"buffered placement converges to LAN after taking over");
     const auto file=enemy_motion_tests::FixtureFolder(L"NR_STALKER_ROOT_CASES");
     if(!file.empty()){
         std::ifstream input(file);
@@ -155,7 +173,12 @@ inline void Run(){
             const auto distance=standalone::enemy_motion::Distance;
             Require(distance(prior,drawn)<=1.f&&distance(peer,drawn)<distance(peer,stockPose),
                     "evaluated guest step stays below one metre and reduces the archived LAN error");
-            output<<std::setprecision(9)<<frame<<'\t'<<drawn[0]<<'\t'<<drawn[1]<<'\t'<<drawn[2]<<'\n';++n;
+            const auto startedAt=Read::tick;
+            const auto settled=advance(drawn,stockPose,received);
+            Require(distance(settled,peer)<=.30f,"continued host samples converge within 0.30 m of the separate LAN draw");
+            output<<std::setprecision(9)<<frame<<'\t'<<drawn[0]<<'\t'<<drawn[1]<<'\t'<<drawn[2]
+                  <<'\t'<<settled[0]<<'\t'<<settled[1]<<'\t'<<settled[2]
+                  <<'\t'<<largestDrawStep<<'\t'<<Read::tick-startedAt<<'\n';++n;
         }
         Require(input.eof()&&n&&output.good(),"archived stalker readbacks saved");
     }

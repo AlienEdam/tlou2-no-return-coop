@@ -662,6 +662,8 @@ struct RootHistory {
     enemy_animation::Map actor{};nr_enemy::Key key{};std::uint64_t ownership{};enemy_roots::Follow follow{};
     infected_navigation::Playback navigation{};
     ordinary_locator::Entrance bufferedNavigation{};
+    ordinary_locator::Entrance stalkerRootEntrance{};
+    std::uint64_t stalkerRootFrame{};
     ordinary_locator::Return jumpGlide{};
     enemy_roots::OrdinaryDisplay display{};
     RootPose lastCommitted{};
@@ -690,12 +692,14 @@ struct RootHistory {
         return now-sharedSince<10000?action:SharedAction{};
     }
     void YieldPhysical(const enemy_animation::Map& map,const RootPose& native,SharedAction action,std::uint64_t now){
+        stalkerRootFrame=0;
         follow.Local(native,now);navigation.Released(native,now);bufferedNavigation.Stock(now);jumpGlide={};display={};gapFollow={};lastPhysicalDraw=now;
         infected_playback_trace::journal.Note(map,false,infected_playback_trace::Stage::SharedMeleeRoot,{now,0},action.name);
     }
     void Select(const Track& track,const enemy_animation::Map& map,std::uint64_t now){
         if(key==track.key&&actor==map&&ownership==track.ownership&&admission==track.admission)return;
         admission=track.admission;committed=false;
+        stalkerRootFrame=0;
         navigationCheck=navigationFrame=0;navigationPerformer=ClickerPerformer::Unknown;
         sharedSince=lastPhysicalDraw=0;performerOwned=false;navigation={};bufferedNavigation={};jumpGlide={};navigationShared=false;
         if(displayActor!=map||displayKey!=track.key){display={};gapFollow={};displayActor=map;displayKey=track.key;}
