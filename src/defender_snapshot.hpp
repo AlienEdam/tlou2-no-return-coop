@@ -153,8 +153,12 @@ inline void* CopyDirected(void* destination,const void* from){
     return result;
 }
 using CopiedRow=void(*)(std::uintptr_t,std::uintptr_t);
-inline CopiedRow observeCopy{};
+inline CopiedRow observeCopyInput{},observeCopy{};
 inline void* __fastcall Copy(void* destination,const void* from){
+    if(observeCopyInput){
+        melee_trace::ErrorState preserve;
+        observeCopyInput(reinterpret_cast<std::uintptr_t>(destination),reinterpret_cast<std::uintptr_t>(from));
+    }
     auto* result=CopyDirected(destination,from);
     if(observeCopy&&result==destination){
         const auto error=GetLastError();

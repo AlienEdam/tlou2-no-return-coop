@@ -21,7 +21,9 @@ struct Selection {
     Id failedLine{},unverifiedLine{};
     SearchWitness witness{};
     void (*capturePredicatePoses)(const Selection&){};
-    Id preparingHelperRow{};
+    Id searchList{},preparingHelperRow{};
+    unsigned preparePass{};
+    HelperCopy pendingCopy{};
 };
 inline thread_local Selection* selecting{};
 inline Selection* ThisSelection(){return selecting&&selecting->fiber==GetCurrentFiber()?selecting:nullptr;}

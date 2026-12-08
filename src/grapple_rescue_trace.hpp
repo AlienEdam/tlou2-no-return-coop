@@ -7,20 +7,31 @@
 namespace standalone::grapple_rescue {
 inline std::atomic<Id> soloTargetPresses{},noStockSearch{},noStockPredicate{};
 inline std::atomic<Id> rearApproachReservations{},ownerRearApproachSearches{};
-inline std::atomic<Id> ownerPreparedHelperEmpties{};
+inline std::atomic<Id> ownerPreparedHelperEmpties{},ownerStockPreparations{},ownerRepeatedPreparations{};
+inline std::atomic<Id> ownerHelperUseChecks{},ownerEmptyHelperAtUse{},ownerHelperUseRefusals{};
+inline std::atomic<Id> ownerHelperGetterCalls{},ownerNullHelperGetterResults{};
 struct SearchRole {
     Id actor{};
     unsigned generation{};
-    bool prepared{},matches{},emptyHandle{};
+    bool prepared{},matches{},emptyHandle{},handleRead{};
+    Id slot{};
 };
 struct HelperCopy {
     bool selfVerified{},handleRead{},emptyHandle{};
     unsigned generation{};
+    Id slot{};
+    SearchRole before{},after{};
 };
 struct SearchWitness {
     std::array<SearchRole,2> before{},after{};
     std::optional<std::array<SearchRole,2>> prepared;
     std::optional<HelperCopy> helperCopy;
+    std::optional<std::array<SearchRole,2>> atUse;
+    unsigned preparations{},changedPass{},getterCalls{},getterMonitorMask{};
+    const char* changeStep{};
+    const char* registeredHelperType{"unobserved"};
+    const char* helperGetter{"unobserved"};
+    bool getterReturnedHelper{},getterReturnedNull{},countedPreparationLoss{};
     const char* preparationRefusal{};
     unsigned candidates{},named{},enabled{},vmCalls{};
     Id predicate{},vmHelper{},vmInfected{};
@@ -56,7 +67,11 @@ public:
             <<",\"reservedSinglePerformerTarget\":"<<soloTargetPresses.load()<<",\"startWithoutSearch\":"<<noStockSearch.load()
             <<",\"searchWithoutPredicate\":"<<noStockPredicate.load()<<",\"rearApproachReservations\":"<<rearApproachReservations.load()
             <<",\"ownerRearApproachSearches\":"<<ownerRearApproachSearches.load()
-            <<",\"ownerPreparedHelperEmpties\":"<<ownerPreparedHelperEmpties.load()<<",\"events\":[";
+            <<",\"ownerPreparedHelperEmpties\":"<<ownerPreparedHelperEmpties.load()
+            <<",\"ownerStockPreparations\":"<<ownerStockPreparations.load()<<",\"ownerRepeatedPreparations\":"<<ownerRepeatedPreparations.load()
+            <<",\"ownerHelperUseChecks\":"<<ownerHelperUseChecks.load()<<",\"ownerEmptyHelperAtUse\":"<<ownerEmptyHelperAtUse.load()
+            <<",\"ownerHelperUseRefusals\":"<<ownerHelperUseRefusals.load()<<",\"ownerHelperGetterCalls\":"<<ownerHelperGetterCalls.load()
+            <<",\"ownerNullHelperGetterResults\":"<<ownerNullHelperGetterResults.load()<<",\"events\":[";
         const Id first=count_>(Id)rows_.size()?count_-rows_.size():0;
         for(Id i=first;i<count_;++i){
             const auto& r=rows_[i%rows_.size()];const auto& g=r.id.grab;
@@ -72,22 +87,29 @@ public:
                  <<",\"vmInfected\":"<<w.vmInfected<<",\"found\":"<<w.found;
                 if(w.rearApproach)s<<",\"ownerRearApproach\":"<<*w.rearApproach;
                 if(w.preparationRefusal)s<<",\"preparationRefusal\":\""<<w.preparationRefusal<<'"';
+                s<<",\"stockPreparations\":"<<w.preparations<<",\"registeredHelperType\":\""<<w.registeredHelperType
+                 <<"\",\"helperGetter\":\""<<w.helperGetter<<"\",\"getterCalls\":"<<w.getterCalls<<",\"getterMonitorMask\":"<<w.getterMonitorMask
+                 <<",\"getterReturnedHelper\":"<<w.getterReturnedHelper<<",\"getterReturnedNull\":"<<w.getterReturnedNull;
+                if(w.changeStep)s<<",\"helperChangeStep\":\""<<w.changeStep<<"\",\"changePass\":"<<w.changedPass;
                 if(w.helperCopy){
                     const auto& copy=*w.helperCopy;
                     s<<",\"helperCopy\":{\"selfVerified\":"<<copy.selfVerified<<",\"handleRead\":"<<copy.handleRead
-                     <<",\"emptyHandle\":"<<copy.emptyHandle<<",\"generation\":"<<copy.generation<<'}';
+                     <<",\"emptyHandle\":"<<copy.emptyHandle<<",\"slot\":"<<copy.slot<<",\"generation\":"<<copy.generation
+                     <<",\"beforeRead\":"<<copy.before.handleRead<<",\"beforeSlot\":"<<copy.before.slot<<",\"beforeGeneration\":"<<copy.before.generation
+                     <<",\"afterRead\":"<<copy.after.handleRead<<",\"afterSlot\":"<<copy.after.slot<<",\"afterGeneration\":"<<copy.after.generation<<'}';
                 }
                 const auto roles=[&](const char* key,const auto& pair){
                     s<<",\""<<key<<"\":[";
                     for(unsigned n=0;n<pair.size();++n){
                         const auto& role=pair[n];if(n)s<<',';
-                        s<<"{\"actor\":"<<role.actor<<",\"generation\":"<<role.generation
+                        s<<"{\"actor\":"<<role.actor<<",\"handleRead\":"<<role.handleRead<<",\"slot\":"<<role.slot<<",\"generation\":"<<role.generation
                          <<",\"prepared\":"<<role.prepared<<",\"matches\":"<<role.matches<<",\"emptyHandle\":"<<role.emptyHandle<<'}';
                     }
                     s<<']';
                 };
                 roles("before",w.before);
                 if(w.prepared)roles("prepared",*w.prepared);
+                if(w.atUse)roles("atHelperUse",*w.atUse);
                 roles("after",w.after);s<<'}';
             }
             if(r.actors[0])s<<",\"actors\":["<<r.actors[0]<<','<<r.actors[1]<<','<<r.actors[2]<<"],\"generations\":["

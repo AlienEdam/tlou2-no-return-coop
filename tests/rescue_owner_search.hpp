@@ -1,124 +1,273 @@
 #pragma once
 #include "../src/player_dodge_native.hpp"
 #include "../src/grapple_rescue_input.hpp"
+#include "rescue_clip_residency.hpp"
+#include <fstream>
+#ifdef NR_RESCUE_ARCHIVE_COMPARISON
+#include "archived_rescue_selectors.hpp"
+#endif
 
 namespace rescue_owner_search_tests {
 namespace g=standalone::grapple_rescue;
+namespace guard=g::search;
 namespace pd=standalone::player_dodge;
 namespace f=r21_enemy_evaluation_fixture;
+namespace owner=standalone::r24_melee_owner;
 using g::Id;
 using Handle=g::mem::Handle;
 using f::Store;
 
 constexpr Id HelperId=2390881404679526655ULL,VictimId=5008278420455340480ULL;
-constexpr Id EnemyId=14514635994184636453ULL,Spawner=5454861603677196160ULL,Entry=16868930705577167174ULL;
-enum class Case {EmptyHelper,Healthy,EmptyEnemy,StaleHelper,BadInput,AlreadyReady,RefreshOff,OtherCursor};
-using ResolveRow=Id(__fastcall*)(Id);
+constexpr Id EnemyId=14514635994184636453ULL,Spawner=5454861603677196160ULL;
+enum class Case {EmptyHelper,Fit,Decline,EmptyEnemy,StaleHelper,BadInput,Corrected,Ready,NoRefresh,OtherCursor,
+                 LateEmpty,Repeated,NullResult,GetterPlayer,GetterCharacter,GetterNet};
 struct Observed {
     Case test{};
-    Id helperRow{},enemyRow{},helperBody{},enemyBody{},preparedHelper{},preparedEnemy{};
-    unsigned preparations{},selections{};
+    Id helperRow{},enemyRow{},helperBody{},enemyBody{},helperId{},enemyId{};
+    Handle helper{};
+    unsigned preparations{},finds{},safeUses{},nullUses{},fits{};
+    bool guarded{};
 };
 inline thread_local Observed* observing{};
-inline ResolveRow retailResolve{};
-
+inline guard::Resolve retailResolve{};
+struct CounterSet {
+    Id prepare=g::ownerStockPreparations.load(),repeat=g::ownerRepeatedPreparations.load(),loss=g::ownerPreparedHelperEmpties.load(),
+       use=g::ownerHelperUseChecks.load(),empty=g::ownerEmptyHelperAtUse.load(),refused=g::ownerHelperUseRefusals.load(),
+       getters=g::ownerHelperGetterCalls.load(),nullGetters=g::ownerNullHelperGetterResults.load();
+    CounterSet Since(const CounterSet& a) const{
+        return {prepare-a.prepare,repeat-a.repeat,loss-a.loss,use-a.use,empty-a.empty,refused-a.refused,getters-a.getters,nullGetters-a.nullGetters};
+    }
+};
+struct Result {
+    Observed calls;
+    CounterSet counters;
+    g::SearchWitness witness;
+    bool selected{};
+};
+inline Id __fastcall Getter(Id){return observing->test==Case::GetterCharacter?0:observing->helperBody;}
+inline Id __fastcall Resolve(Id row){return observing->test==Case::NullResult?0:retailResolve(row);}
+inline void* __fastcall Copy(void* to,const void* from){
+    Handle h{};
+    Check(g::mem::Read(reinterpret_cast<Id>(from)+0x140,h),"fixture snapshot source");
+    Store(reinterpret_cast<Id>(to)+0x140,h);
+    return to;
+}
 inline void __fastcall Prepare(void* list,std::uint32_t mode){
     auto& o=*observing;
-    Check(reinterpret_cast<Id>(list)==(std::min)(o.helperRow,o.enemyRow)&&mode==0xffffffffu,"original retail list and mode");
+    Check(reinterpret_cast<Id>(list)==(std::min)(o.helperRow,o.enemyRow)&&mode==0xffffffffu,"stock received the original list and mode");
     ++o.preparations;
-    if(o.test==Case::EmptyHelper)Store(o.helperRow+0x140,Handle{});
-    if(o.test==Case::EmptyEnemy)Store(o.enemyRow+0x140,Handle{});
-    if(o.test==Case::StaleHelper)Store(o.helperRow+0x148,1u);
-    alignas(16) std::array<std::byte,0x150> source{};
+    if(o.test>=Case::GetterPlayer){
+        const unsigned kind=static_cast<unsigned>(o.test)-static_cast<unsigned>(Case::GetterPlayer);
+        std::array<Id,12> participant{};
+        participant[0]=g::mem::game+guard::typeTables[kind];
+        const std::array<guard::Resolve,3> getters{&guard::ParticipantGetter<0>,&guard::ParticipantGetter<1>,&guard::ParticipantGetter<2>};
+        participant[8]=o.enemyId;
+        const auto foreign=getters[kind](reinterpret_cast<Id>(participant.data()));
+        participant[8]=o.helperId;
+        Check(getters[kind](reinterpret_cast<Id>(participant.data()))==foreign,"typed getter result forwarded");
+    }
     Handle copied{};
-    Check(g::mem::Read(o.helperRow+0x140,copied),"copied fixture row");
+    Check(g::mem::Read(o.helperRow+0x140,copied),"fixture helper input");
+    if(o.test==Case::EmptyHelper||(o.test==Case::Repeated&&o.preparations==2))copied={};
+    if(o.test==Case::StaleHelper)++copied.generation;
+    if(o.test==Case::Corrected)copied=o.helper;
+    alignas(16) std::array<std::byte,0x150> source{};
     Store(reinterpret_cast<Id>(source.data())+0x140,copied);
-    pd::Copied(o.helperRow,reinterpret_cast<Id>(source.data()));
-    Store(o.helperRow+0x1266,std::uint8_t{1});
-    Store(o.enemyRow+0x1266,std::uint8_t{1});
-    o.preparedHelper=retailResolve(o.helperRow);
-    o.preparedEnemy=retailResolve(o.enemyRow);
+    standalone::r25_defender_snapshot::Copy(reinterpret_cast<void*>(o.helperRow),source.data());
+    if(o.test==Case::EmptyEnemy)Store(o.enemyRow+0x140,Handle{});
+    Store(o.helperRow+0x1266,std::uint8_t{1});Store(o.enemyRow+0x1266,std::uint8_t{1});
 }
 inline Id* __fastcall FitPass(Id* out,Id,unsigned,const Id*){*out=1;return out;}
-inline std::uint8_t __fastcall Find(void*,void* output){
+inline std::uint8_t __fastcall Find(void* params,void* output){
     auto& o=*observing;
-    ++o.selections;
-    Check(retailResolve(o.helperRow)==o.helperBody&&retailResolve(o.enemyRow)==o.enemyBody,
-          "both actors at the stock selector match the independent retail resolver");
-    if(o.test==Case::Healthy){
+    ++o.finds;
+    auto* list=static_cast<std::byte*>(params)+0x40;
+    if(o.test!=Case::NoRefresh)owner::PrepareRows(list,0xffffffffu);
+    if(o.test==Case::Repeated)owner::PrepareRows(list,0xffffffffu);
+    if(o.test==Case::LateEmpty)Store(o.helperRow+0x140,Handle{});
+    const Id helper=o.guarded?guard::HelperAtUse(o.helperRow):retailResolve(o.helperRow);
+    // The baseline stops on the observed null return. The WER supplies the historical outcome.
+    if(!helper){++o.nullUses;return 0;}
+    Check(helper==o.helperBody&&retailResolve(o.enemyRow)==o.enemyBody,"selection body agrees with the independent resolver");
+    ++o.safeUses;
+    const bool fit=o.test==Case::Fit||o.test==Case::Corrected;
+    if(fit){
         const Id def=*static_cast<const Id*>(output);
-        std::array<Id,16> args{def,HelperId,EnemyId};
+        std::array<Id,16> args{def,o.helperId,o.enemyId};
         Id answer{};
         g::EvaluateFit(&answer,0x18368,16,args.data());
-        Check(answer==1,"stock fit fixture returned its answer");
+        Check(answer==1,"controlled fit returned its answer");++o.fits;
     }
     SetLastError(746);
-    return o.test==Case::Healthy?1:0;
+    return fit?1:0;
 }
-
-inline bool Search(const g::Attempt& press,Case test){
-    const bool host=press.grab.victimHost;
-    // Generations come from each PC's own r327 status. On a reversed owner, the local player is the victim.
-    f::Body helper{HelperId,host?33373u:47104u},victim{VictimId,host?29256u:42220u},enemy{EnemyId,host?42539u:54864u};
+inline Result Search(const g::Attempt& press,g::Family family,Case test,std::array<Id,3> ids,std::array<unsigned,3> gens,
+                     owner::FindFn adapter=&pd::FindPlayerMove,bool guarded=true){
+    f::Body helper{ids[0],gens[0]},victim{ids[1],gens[1]},enemy{ids[2],gens[2]};
     const auto table=g::mem::game+0x41227b0;
     const std::array savedSeats{g::mem::Seat(0),g::mem::Seat(1)};
     Store(table,victim.Seat());Store(table+sizeof(Handle),helper.Seat());
     g::Cast cast;
     cast.body={helper.address,victim.address,enemy.address};
     for(unsigned i=0;i<3;++i)cast.actor[i]=standalone::guest_combat::Identify(cast.body[i]);
-
+    const auto& move=press.grab.Stock(family);
     alignas(16) std::array<std::byte,0x4b00> block{};
     const auto params=reinterpret_cast<Id>(block.data())+0x40,list=params+0x40;
-    const bool reversed=test==Case::Healthy;
-    Observed o{test,list+(reversed?0x1270:0),list+(reversed?0:0x1270),helper.address,enemy.address};
-    Store(list+0x49c0,2u);Store(list+0x49d0,std::uint8_t(test!=Case::RefreshOff));
-    Store(params+0x4a40,Entry);Store(params+0x4a58,0xffffffffu);
+    const bool reversed=test==Case::Fit;
+    Observed o{test,list+(reversed?0x1270:0),list+(reversed?0:0x1270),helper.address,enemy.address,ids[0],ids[2],helper.Target()};
+    o.guarded=guarded;
+    Store(list+0x49c0,2u);Store(list+0x49d0,std::uint8_t(test!=Case::NoRefresh));
+    Store(params+0x4a40,move.entry);Store(params+0x4a58,0xffffffffu);
     Store(o.helperRow+0x1260,std::uint8_t{1});Store(o.enemyRow+0x1260,std::uint8_t{2});
-    Store(o.helperRow+0x140,test==Case::BadInput?victim.Target():helper.Target());Store(o.enemyRow+0x140,enemy.Target());
-    if(test==Case::AlreadyReady){
-        Store(o.helperRow+0x1266,std::uint8_t{1});Store(o.enemyRow+0x1266,std::uint8_t{1});
-    }
-    const std::array<Id,8> args{HelperId,EnemyId,Entry,helper.address+0x100,1,0,0,0};
-    auto other=args;
+    Store(o.helperRow+0x140,test==Case::BadInput||test==Case::Corrected?victim.Target():helper.Target());
+    Store(o.enemyRow+0x140,enemy.Target());
+    if(test==Case::Ready){Store(o.helperRow+0x1266,std::uint8_t{1});Store(o.enemyRow+0x1266,std::uint8_t{1});}
+    const std::array<Id,8> args{ids[0],ids[2],move.entry,helper.address+0x100,1,0,0,0};auto other=args;
     Store(params-0x38,standalone::melee_arguments::Cursor{test==Case::OtherCursor?other.data():args.data(),8,8});
     g::Selection s{};
-    s.attempt=press;s.family=g::Family::Fists;s.actors=cast.Ids();s.args=args.data();s.fiber=GetCurrentFiber();
+    s.attempt=press;s.family=family;s.actors=cast.Ids();s.args=args.data();s.fiber=GetCurrentFiber();
     for(unsigned i=0;i<3;++i)s.handles[i]=cast.actor[i].handle;
     s.binding=&cast;s.current=[](const void* p){return static_cast<const g::Cast*>(p)->Bound(true);};
     const auto prior=std::exchange(g::selecting,&s);
     observing=&o;
-    const auto empties=g::ownerPreparedHelperEmpties.load();
-    std::array<Id,20> definition{};
-    std::array<Id,5> track{};Id predicate=0x18368;
+    const CounterSet before;
+    std::array<Id,20> definition{};std::array<Id,5> track{};Id predicate=0x18368;
     std::array<Id,2> predicates{1,reinterpret_cast<Id>(&predicate)};
-    definition[0]=Entry;definition[1]=g::Symbol("buddy-melee-struggle-saves");
+    definition[0]=move.entry;definition[1]=g::Symbol("buddy-melee-struggle-saves");
     definition[0x68/8]=reinterpret_cast<Id>(track.data());definition[0x80/8]=reinterpret_cast<Id>(predicates.data());
-    track[4]=g::Symbol("buddy-m-fist-saves-abby-inf-open-struggle-intro--buddy-m");
-    struct Result {Id definition;std::array<Handle,4> roles;};
-    Result output{reinterpret_cast<Id>(definition.data()),{helper.Target(),enemy.Target(),{}, {}}};
-    const bool found=pd::FindPlayerMove(reinterpret_cast<void*>(params),&output)!=0;
-    const auto stockError=GetLastError();
+    track[4]=move.intro;
+    struct Output {Id definition;std::array<Handle,4> roles;};
+    Output out{reinterpret_cast<Id>(definition.data()),{helper.Target(),enemy.Target(),{}, {}}};
+    const bool found=adapter(reinterpret_cast<void*>(params),&out)!=0;
+    const auto error=GetLastError();
     observing=nullptr;g::selecting=prior;
     Store(table,savedSeats[0]);Store(table+sizeof(Handle),savedSeats[1]);
-
-    const bool prepared=test==Case::EmptyHelper||test==Case::EmptyEnemy||test==Case::StaleHelper||test==Case::Healthy;
-    const bool admitted=test==Case::Healthy||test==Case::AlreadyReady||test==Case::RefreshOff||test==Case::OtherCursor;
-    Check(o.preparations==unsigned(prepared)&&o.selections==unsigned(admitted),"unsafe rows never reach Find and valid rows proceed once");
-    Check(bool(s.witness.preparationRefusal)==!admitted&&!s.committing,"each stopped search names the refusal before commit");
-    Check(found==(test==Case::Healthy)&&s.selected==(found?&output:nullptr),"valid stock fit selects the original output once");
-    Check(!admitted||stockError==746,"stock return preserves the native last error");
-    Check(g::ownerPreparedHelperEmpties==empties+unsigned(test==Case::EmptyHelper),"premise counts only a matching helper becoming empty");
-    if(test==Case::EmptyHelper){
-        Check(s.witness.before[0].matches&&s.witness.before[0].generation==helper.gen&&
-              s.witness.before[1].matches&&s.witness.before[1].generation==enemy.gen,"archived input role identities");
-        Check(o.preparedHelper==0&&o.preparedEnemy==enemy.address&&s.witness.prepared&&
-              (*s.witness.prepared)[0].prepared&&(*s.witness.prepared)[0].emptyHandle&&(*s.witness.prepared)[1].matches&&
-              s.witness.helperCopy&&s.witness.helperCopy->handleRead&&s.witness.helperCopy->emptyHandle&&
-              std::string_view(s.witness.preparationRefusal)=="stock preparation cleared the rescue helper handle",
-              "retail resolver and owner evidence agree on the archived empty helper");
-    }
-    return found;
+    if(o.safeUses)Check(error==746,"stock last error preserved");
+    Check(found==(s.selected==&out),"selected the original output or declined");
+    return {o,CounterSet{}.Since(before),s.witness,found};
 }
+inline void Controls(const g::Attempt& tap,g::Family family,const std::array<unsigned,3>& gens){
+    for(auto test:{Case::Fit,Case::Decline,Case::EmptyEnemy,Case::StaleHelper,Case::BadInput,Case::Corrected,
+                   Case::Ready,Case::NoRefresh,Case::OtherCursor,Case::LateEmpty,Case::Repeated,Case::NullResult,
+                   Case::GetterPlayer,Case::GetterCharacter,Case::GetterNet}){
+        const auto r=Search(tap,family,test,{HelperId,VictimId,EnemyId},gens);
+        const bool refused=test==Case::EmptyEnemy||test==Case::StaleHelper||test==Case::BadInput||
+                           test==Case::LateEmpty||test==Case::Repeated||test==Case::NullResult;
+        Check(r.calls.finds==1&&r.calls.preparations==(test==Case::NoRefresh?0u:test==Case::Repeated?2u:1u),"only stock schedules preparation");
+        Check(r.calls.safeUses==unsigned(!refused)&&r.calls.nullUses==0&&r.counters.refused==unsigned(refused),"guard precedes the unsafe consumer");
+        Check(r.counters.use==unsigned(test!=Case::OtherCursor)&&r.counters.repeat==unsigned(test==Case::Repeated),"only the exact search counts");
+        Check(r.selected==(test==Case::Fit||test==Case::Corrected)&&r.calls.fits==unsigned(r.selected),"fit and input repair remain eligible");
+        if(test==Case::Corrected)Check(!r.witness.before[0].matches&&(*r.witness.atUse)[0].matches,"input mismatch may be repaired by stock");
+        if(test==Case::LateEmpty)Check(r.counters.loss==0&&r.counters.empty==1&&std::string_view(r.witness.changeStep)=="after stock preparation","late loss at use");
+        if(test==Case::Repeated)Check(r.counters.loss==1&&r.counters.empty==1&&r.witness.changedPass==2,"loss on a second preparation");
+        if(test>=Case::GetterPlayer){
+            const unsigned k=static_cast<unsigned>(test)-static_cast<unsigned>(Case::GetterPlayer);
+            Check(r.counters.getters==1&&r.counters.nullGetters==unsigned(k==1)&&r.witness.helperGetter==guard::typeNames[k]&&
+                  r.witness.getterReturnedHelper==(k!=1),"only the bound helper getter contributes its native return");
+        }
+    }
+}
+
+#ifdef NR_RESCUE_ARCHIVE_COMPARISON
+struct ArchivedPress {
+    unsigned release{},serial{},coveredBy{};
+    g::Grab grab{};
+    std::string gate;
+    std::array<Id,3> actors{};
+    std::array<unsigned,3> generations{};
+    std::array<g::Pose,2> poses{};
+    bool measured{};
+    std::vector<Id> entries;
+};
+inline ArchivedPress ReadPress(const std::string& line){
+    std::istringstream in(line);
+    ArchivedPress row;
+    unsigned wall{},count{};
+    auto& g=row.grab;
+    in>>row.release>>row.serial>>g.token>>g.victimHost>>wall>>g.target.spawner>>g.target.occurrence>>g.target.host>>g.target.guest
+      >>row.gate>>row.coveredBy>>row.measured;
+    g.variant=wall?standalone::grapple_rescue::Variant::Wall:standalone::grapple_rescue::Variant::Open;
+    for(auto& n:row.actors)in>>n;
+    for(auto& n:row.generations)in>>n;
+    for(auto& pose:row.poses){
+        for(unsigned i=0;i<3;++i)in>>pose.position[i];
+        pose.position[3]=1;
+        for(auto& n:pose.rotation)in>>n;
+    }
+    in>>count;
+    Check(count<=3,"bounded recorded stock family count");
+    for(unsigned i=0;i<count;++i){Id entry{};in>>entry;row.entries.push_back(entry);}
+    Check(bool(in)&&row.serial&&bool(g),"complete archived rescue row");
+    return row;
+}
+template<class Poll>
+void Archive(Id scope,const g::Cast& cast,Poll poll,unsigned& insertions){
+    wchar_t path[MAX_PATH]{};
+    Check(GetEnvironmentVariableW(L"NR_RESCUE_ARCHIVE_PRESSES",path,MAX_PATH)>0,"archived rescue input path");
+    std::ifstream input(path);
+    Check(input.good(),"open archived rescue inputs");
+    std::string line;
+    unsigned total{};
+    while(std::getline(input,line)){
+        const auto row=ReadPress(line);++total;
+        for(unsigned which=0;which<3;++which){
+            const std::array<owner::FindFn,3> adapters{&archived_rescue_base::FindPlayerMove,&archived_rescue_previous::FindPlayerMove,&pd::FindPlayerMove};
+            g::ResetInput(scope);g::inputEnabled=true;g::nextPress=row.serial-1;
+            g::Candidate offer{scope,GetTickCount64(),row.grab,cast,g::Reach::Contact};
+            if(row.measured)offer.reach=g::MeasureReach(row.poses[0],row.poses[1],&offer.admittedByApproach);
+            if(row.gate=="other")offer.helperRefusal="helper swing has another participant";
+            if(row.gate=="occupied")offer.helperRefusal="helper melee action occupied";
+            g::offered.store(std::make_shared<const g::Candidate>(offer));
+            if(row.coveredBy)Check(g::choice.Reserve(row.grab,row.coveredBy,GetTickCount64()),"preceding recorded reservation");
+            const auto before=insertions;
+            poll(false);poll(true);
+            unsigned finds{},safe{},unsafe{},refused{};
+            std::string outcome;
+            if(row.coveredBy){
+                Check(g::choice.current.press==row.coveredBy&&insertions==before,"covered tap joins the original command");
+                outcome="covered";
+            }else if(!g::choice.deferred){
+                Check(insertions==before+1&&offer.Refusal(),"ordinary input passed once");
+                outcome=offer.Refusal();
+            }else{
+                Check(g::choice.current.press==row.serial&&insertions==before,"reserved the recorded physical serial");
+                const auto tap=g::choice.current;
+                g::OwnerChoice ownerChoice;
+                const auto result=ownerChoice.Decide(tap,row.grab,row.gate!="expired",false,[&]{
+                    for(const Id entry:row.entries){
+                        g::Family family=g::Family::Knife;
+                        for(auto candidate:{g::Family::Knife,g::Family::Blade,g::Family::Fists})
+                            if(row.grab.Stock(candidate).entry==entry)family=candidate;
+                        Check(row.grab.Stock(family).entry==entry,"recorded owner entry belongs to this grab");
+                        const auto r=Search(tap,family,row.gate=="crash"?Case::EmptyHelper:Case::Decline,
+                                            row.actors,row.generations,adapters[which],which==2);
+                        finds+=r.calls.finds;safe+=r.calls.safeUses;unsafe+=r.calls.nullUses;
+                        refused+=r.witness.preparationRefusal!=nullptr;
+                        if(unsafe||refused){outcome=unsafe?"null at historical use":r.witness.preparationRefusal;break;}
+                    }
+                    return false;
+                });
+                if(outcome.empty())outcome=row.gate=="expired"?"expired":row.entries.empty()?"reserved; fit unrecorded":"stock declined";
+                if((!unsafe&&!row.entries.empty())||row.gate=="expired"){
+                    Check(g::choice.Reply(tap,result),"return recorded refusal to helper");poll(false);poll(false);
+                    Check(insertions==before+1,"restore one physical command");
+                }
+            }
+            if(row.gate=="crash"){
+                Check(which==0?(unsafe==1&&finds==1):which==1?(refused==1&&!finds):(refused==1&&finds==1&&!safe&&!unsafe),
+                      "recorded crash distinguishes the three selector revisions");
+            }else{
+                Check(!unsafe&&!refused&&safe==row.entries.size(),"all historically attempted entries remain eligible");
+                if(row.gate=="facing")Check((outcome=="reserved; fit unrecorded")==offer.admittedByApproach,"measured rear approach");
+            }
+            std::cout<<"RESCUE-PRESS\t"<<row.release<<'\t'<<row.serial<<'\t'<<which<<'\t'<<outcome<<'\t'
+                     <<finds<<'\t'<<safe<<'\t'<<unsafe<<'\t'<<refused<<'\t'<<(insertions-before)<<'\n';
+        }
+    }
+    Check(total==42,"all physical presses across the three archives");
+    std::puts("PASS archived rescue comparison joins 42 physical presses to the r327, previous r328 and revised selectors");
+}
+#endif
 
 template<class Poll>
 void Replay(Id scope,const g::Cast& helperCast,Poll poll,unsigned& insertions){
@@ -129,53 +278,101 @@ void Replay(Id scope,const g::Cast& helperCast,Poll poll,unsigned& insertions){
     HANDLE map=CreateFileMappingW(file,nullptr,PAGE_READONLY|SEC_IMAGE,0,0,nullptr);
     Check(map!=nullptr,"archived retail resolver mapping");
     auto view=MapViewOfFile(map,FILE_MAP_READ,0,0,0);Check(view!=nullptr,"retail image view");
+    namespace pin=standalone::retail::rescue_search;
     const auto base=reinterpret_cast<Id>(view);
+    // Validate the existing call target against the same pinned offline fixture.
     std::uint8_t opcode{};std::int32_t disp{};
-    Check(g::mem::Read(base+0xe41c32,opcode)&&opcode==0xe8&&g::mem::Read(base+0xe41c33,disp)&&
-          0xe41c37+disp==0xe51920,"retail call immediately before the WER read");
-    retailResolve=reinterpret_cast<ResolveRow>(base+0xe51920);
-    const auto oldPrepare=std::exchange(standalone::r24_melee_owner::originalPrepare,&Prepare);
+    Check(g::mem::Read(base+pin::HelperUseCall,opcode)&&opcode==0xe8&&g::mem::Read(base+pin::HelperUseCall+1,disp)&&
+          pin::HelperUseCall+5+disp==pin::ResolveRow,"final actor resolver in the supported image");
+    retailResolve=reinterpret_cast<guard::Resolve>(base+pin::ResolveRow);
+    namespace snapshot=standalone::r25_defender_snapshot;
+    const auto oldPrepare=std::exchange(owner::originalPrepare,&Prepare);
+    const auto oldObserver=std::exchange(owner::observePreparation,&guard::Preparation);
+    const auto oldCopy=std::exchange(snapshot::originalCopy,&Copy);
+    const auto oldBefore=std::exchange(snapshot::observeCopyInput,&guard::BeforeCopy);
+    const auto oldAfter=std::exchange(snapshot::observeCopy,&pd::Copied);
+    const auto oldResolve=std::exchange(guard::stockResolve,&Resolve);
+    const auto oldGetters=guard::stockGetters;guard::stockGetters.fill(&Getter);
+    const auto oldMask=std::exchange(guard::getterMask,7u);
     const auto oldFind=std::exchange(pd::originalPlayerFind,&Find);
     const auto oldEvaluate=std::exchange(g::evaluate,&FitPass);
     const auto previousSerial=g::nextPress;
     nr_enemy::Signer auth{ej::Digest{}};
     const auto sign=[&](g::Bytes b){return auth.Mac(b);};
     const auto verify=[&](g::Bytes b,g::Bytes tag){auto mac=auth.Mac(b);return std::equal(mac.begin(),mac.end(),tag.begin(),tag.end());};
-    for(bool host:{false,true}){
+    for(bool host:{false,true})for(bool joel:{false,true})for(auto variant:{g::Variant::Open,g::Variant::Wall}){
         g::ResetInput(scope);g::inputEnabled=true;g::nextPress=0;
-        const g::Grab grab{{Spawner,EnemyId,EnemyId,0},1,g::Variant::Open,host};
+        for(unsigned lane=0;lane<4;++lane)g::channel.Clear(scope,lane);
+        const auto family=joel?g::Family::Fists:g::Family::Knife;
+        constexpr Id ellieLook=0x1b8811323cbfdd13ULL,joelLook=0x75dbb2fe9cc07dfeULL;
+        rescue_clip_residency_tests::Registry helping,grabbed;
+        rescue_clip_residency_tests::Warm(helping,joel?joelLook:ellieLook);
+        rescue_clip_residency_tests::Warm(grabbed,joel?ellieLook:joelLook);
+        const g::Grab grab{{Spawner,EnemyId,EnemyId,0},1,variant,host};
+        const bool wall=variant==g::Variant::Wall;
+        const auto entry=g::Symbol(joel?(wall?"buddy-m-fists-struggle-save-wall-inf":"buddy-m-fists-struggle-save-open-inf"):
+                                      (wall?"buddy-f-knife-struggle-save-wall-inf-wall":"buddy-f-knife-struggle-save-open-inf"));
+        Check(grab.Stock(family).entry==entry,"character-specific family and open/wall definition");
+        const std::array<unsigned,3> gens=host?std::array{33373u,29256u,42539u}:std::array{47104u,42220u,54864u};
         g::Candidate offer{scope,GetTickCount64(),grab,helperCast};
         auto& h=offer.placement[0].world;auto& e=offer.placement[2].world;
         h.position={-415.203f,14.702f,-166.984f,1};h.rotation={0,-.427956f,0,.9038f};
         e.position={-415.995f,14.702f,-166.382f,1};e.rotation={0,-.131331f,0,.991339f};
-        offer.reach=g::MeasureReach(h,e);offer.decision=g::ClipDecision{g::FamilyBit(g::Family::Fists)};
+        offer.reach=g::MeasureReach(h,e);offer.decision=g::ClipDecision{g::FamilyBit(family)};
         g::offered.store(std::make_shared<const g::Candidate>(offer));
         const auto before=insertions;poll(false);poll(true);
         const auto tap=g::choice.current;
-        Check(tap.grab==grab&&tap.press==1&&g::choice.deferred&&insertions==before,"LAN press 1 reserved before the ordinary queue");
+        Check(tap.grab==grab&&tap.press==1&&g::choice.deferred&&insertions==before,"press reserved before the ordinary queue");
         const auto now=GetTickCount64();
-        nr_enemy::Link owner{11,22,2,1,now,true,host,true},helper=owner;helper.host=!host;
+        nr_enemy::Link ownerLink{11,22,2,1,now,true,host,true},helper=ownerLink;helper.host=!host;
         g::Channel remote;
-        g::channel.SendFrames(helper,scope,now,sign,[&](g::Bytes packet){remote.Receive(packet,owner,scope,now,verify,true,true);});
+        g::channel.SendFrames(helper,scope,now,sign,[&](g::Bytes packet){remote.Receive(packet,ownerLink,scope,now,verify,true,true);});
         const auto received=remote.Latest(scope,1);
-        Check(received.id==tap&&received.step==g::Step::Request&&received.decision==offer.decision,"physical queue request reached its signed owner route");
+        Check(received.id==tap&&received.step==g::Step::Request&&received.decision==offer.decision,"signed owner receives the same character family");
         g::OwnerChoice decision;
-        const auto attempt=[&]{return Search(received.id,Case::EmptyHelper);};
-        const auto result=decision.Decide(received.id,grab,true,false,attempt);
-        Check(result==g::Step::Ordinary&&decision.Decide(received.id,grab,true,false,[]{Check(false,"duplicate owner search");return true;})==result,
-              "one owner disposition for the reserved press");
-        remote.Publish(scope,now,tap,result,{},false,g::Family::Knife,g::ClipDecision{0,g::Refusal::Binding});
+        const auto result=decision.Decide(tap,grab,true,false,[&]{
+            const auto r=Search(tap,family,Case::EmptyHelper,{HelperId,VictimId,EnemyId},gens);
+            const auto& w=r.witness;
+            Check(!r.selected&&r.calls.finds==1&&!r.calls.safeUses&&!r.calls.nullUses&&r.calls.preparations==1,"stock enters once; no unsafe consumer");
+            Check(r.counters.prepare==1&&!r.counters.repeat&&r.counters.loss==1&&r.counters.use==1&&r.counters.empty==1&&
+                  r.counters.refused==1&&!r.counters.getters&&!r.counters.nullGetters,"isolated crash press status deltas");
+            Check(w.before[0].matches&&w.before[0].generation==gens[0]&&w.before[1].matches&&w.before[1].generation==gens[2]&&
+                  w.prepared&&(*w.prepared)[0].prepared&&(*w.prepared)[0].emptyHandle&&(*w.prepared)[1].matches&&w.atUse&&(*w.atUse)[0].emptyHandle&&
+                  w.helperCopy&&w.helperCopy->handleRead&&w.helperCopy->emptyHandle&&w.helperCopy->before.matches&&w.helperCopy->after.emptyHandle&&
+                  std::string_view(w.changeStep)=="stock snapshot copy"&&std::string_view(w.preparationRefusal)=="rescue helper handle empty at use",
+                  "before/copy/after/final readback and precise refusal");
+            if(!host&&joel&&!wall){
+                auto event=std::make_unique<g::Journal>();
+                event->Note("offline owner search",scope,tap,entry,{}, {},nullptr,w.preparationRefusal,&w);
+                std::cout<<"RESCUE-STATUS "<<event->Json()<<'\n';
+                const auto& d=r.counters;
+                std::cout<<"RESCUE-DELTA "<<d.prepare<<' '<<d.repeat<<' '<<d.loss<<' '<<d.use<<' '<<d.empty
+                         <<' '<<d.refused<<' '<<d.getters<<' '<<d.nullGetters<<'\n';
+            }
+            return r.selected;
+        });
+        Check(result==g::Step::Ordinary&&decision.Decide(tap,grab,true,false,[]{Check(false,"duplicate owner search");return true;})==result,
+              "one disposition for a reserved press");
+        remote.Publish(scope,now,tap,result,{},false,family,g::ClipDecision{0,g::Refusal::Binding});
         g::Channel receiver;
-        remote.SendFrames(owner,scope,now,sign,[&](g::Bytes packet){receiver.Receive(packet,helper,scope,now,verify,true,true);});
+        remote.SendFrames(ownerLink,scope,now,sign,[&](g::Bytes packet){receiver.Receive(packet,helper,scope,now,verify,true,true);});
         const auto reply=receiver.Reply(scope,tap);
-        Check(reply.decision&&reply.decision->refusal==g::Refusal::Binding&&g::choice.Reply(reply.id,reply.step),"refusal reaches the original helper");
+        Check(reply.decision&&reply.decision->refusal==g::Refusal::Binding&&g::choice.Reply(reply.id,reply.step),"binding refusal reaches the physical helper");
         poll(false);poll(false);
-        Check(insertions==before+1&&!g::choice.deferred,"one restored physical command on the helper");
-        for(auto control:{Case::Healthy,Case::EmptyEnemy,Case::StaleHelper,Case::BadInput,Case::AlreadyReady,Case::RefreshOff,Case::OtherCursor})
-            Search(tap,control);
+        Check(insertions==before+1&&!g::choice.deferred,"one restored command on the physical helper");
+        Controls(tap,family,gens);
+        std::cout<<"RESCUE-MATRIX "<<(host?"host":"guest")<<' '<<(joel?"Joel":"Ellie")<<' '<<(wall?"wall":"open")
+                 <<" stock=1 unsafe=0 restored=1 validFit=1\n";
     }
-    g::nextPress=previousSerial;g::evaluate=oldEvaluate;pd::originalPlayerFind=oldFind;standalone::r24_melee_owner::originalPrepare=oldPrepare;
+#ifdef NR_RESCUE_ARCHIVE_COMPARISON
+    Archive(scope,helperCast,poll,insertions);
+#endif
+    g::nextPress=previousSerial;g::evaluate=oldEvaluate;pd::originalPlayerFind=oldFind;
+    owner::originalPrepare=oldPrepare;owner::observePreparation=oldObserver;
+    snapshot::originalCopy=oldCopy;snapshot::observeCopyInput=oldBefore;snapshot::observeCopy=oldAfter;
+    guard::stockResolve=oldResolve;guard::stockGetters=oldGetters;guard::getterMask=oldMask;
     retailResolve=nullptr;UnmapViewOfFile(view);CloseHandle(map);CloseHandle(file);
     std::puts("PASS r328 owner rescue search refuses the archived empty helper and restores one command on either seat");
+    std::puts("PASS rescue helper use guards late and repeated preparation across both seats, characters and grab variants");
 }
 }

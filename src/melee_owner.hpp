@@ -118,10 +118,13 @@ inline void PrepareRowsImplementation(void* list,std::uint32_t mode){
     }
     Preparation job{list,mode};SetLastError(error);preparations.Within(next,&RunPreparation,&job);
 }
+using PreparationObserver=void(*)(void*,std::uint32_t,PrepareFn);
+inline PreparationObserver observePreparation{};
 inline void __fastcall PrepareRows(void* list,std::uint32_t mode){
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::PrepareRows,mt::Word(list),mode,0,0,_ReturnAddress(),-1);
-    PrepareRowsImplementation(list,mode);
+    if(observePreparation)observePreparation(list,mode,&PrepareRowsImplementation);
+    else PrepareRowsImplementation(list,mode);
 }
 struct Finding {FindFn call{};void* params{};void* output{};std::uint8_t result{};};
 inline void __fastcall RunFinding(void* data){

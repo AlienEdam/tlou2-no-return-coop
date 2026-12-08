@@ -1,5 +1,6 @@
 #pragma once
 #include "grapple_rescue_selection.hpp"
+#include "rescue_search_guard.hpp"
 #include "melee_strike_guard.hpp"
 #include "victim_roots_native.hpp"
 #include "melee_arguments.hpp"
@@ -1445,15 +1446,7 @@ struct Continuation {
 inline r21_enemy_evaluation::FiberValues<Continuation> continuations;
 inline std::atomic<Id> continuationsRepaired{},continuationsRefused{},deadTargetContinuations{};
 inline void Copied(std::uintptr_t row,std::uintptr_t source){
-    if(auto* rescue=grapple_rescue::ThisSelection();rescue&&row&&row==rescue->preparingHelperRow){
-        mem::Handle handle{};
-        auto& copy=rescue->witness.helperCopy.emplace();
-        copy.handleRead=source&&mem::Read(source+participants::snapshot::HandleOffset,handle);
-        copy.emptyHandle=copy.handleRead&&!handle.slot&&!handle.generation;
-        copy.generation=handle.generation;
-        const auto helper=mem::Resolve(rescue->handles[0]),victim=mem::Resolve(rescue->handles[1]);
-        copy.selfVerified=source&&helper&&victim&&participants::snapshot::SelfSource(victim,helper,source);
-    }
+    grapple_rescue::search::AfterCopy(row);
     if(vr::expected.Any()){
         auto* enemy=const_cast<vr::Replay*>(vr::expected.Current());
         if(enemy&&enemy->copied.row==row)enemy->copied.source=source;
@@ -1527,71 +1520,22 @@ inline std::uint8_t FindPlayerMoveImplementation(void* params,void* output){
     if(!found)r->refusal=r->move.performers?"signed definitions or clips unavailable to the native selector":"native move search declined the prepared participants";
     return found;
 }
-inline std::array<grapple_rescue::SearchRole,2> RescueSearchRoles(const grapple_rescue::Selection& s,participants::Rows rows){
-    std::array<grapple_rescue::SearchRole,2> result{};
-    const std::array addresses{rows.attacker,rows.defender};
-    for(unsigned i=0;i<addresses.size();++i){
-        mem::Handle handle{};
-        if(!addresses[i]||!mem::Read(addresses[i]+participants::snapshot::HandleOffset,handle))continue;
-        auto& role=result[i];
-        role.generation=handle.generation;role.prepared=participants::Prepared(addresses[i]);
-        role.emptyHandle=!handle.slot&&!handle.generation;
-        role.actor=guest_combat::Identify(mem::Resolve(handle)).id;
-        role.matches=role.actor==s.actors[i?2:0]&&grapple_rescue::SameActor(handle,s.handles[i?2:0]);
-    }
-    return result;
-}
-inline const char* PrepareRescueSearch(grapple_rescue::Selection& s,std::uintptr_t params){
-    const auto list=params+0x40;
-    const auto rows=participants::Roles(list);
-    auto& w=s.witness;
-    w.before=RescueSearchRoles(s,rows);
-    if(!rows.attacker)return "rescue search requires one helper and one infected row";
-    if(!w.before[0].matches)return "rescue helper input handle missing or changed";
-    if(!w.before[1].matches)return "rescue infected input handle missing or changed";
-    Id move{};std::uint32_t mode{};std::uint8_t refresh{};
-    if(!mem::Read(params+0x4a40,move)||move!=s.attempt.grab.Stock(s.family).entry)
-        return "rescue search entry changed";
-    if(!s.current||!s.current(s.binding))return "rescue binding changed before preparation";
-    if(!mem::Read(list+0x49d0,refresh)||!mem::Read(params+0x4a58,mode))return "rescue preparation flags unreadable";
-    // Retail Find resolves the attacker immediately after this copy. Completed rows are skipped on re-entry.
-    if(refresh&&!(w.before[0].prepared&&w.before[1].prepared)){
-        if(!r24_melee_owner::originalPrepare)return "stock rescue preparation unavailable";
-        s.preparingHelperRow=rows.attacker;
-        r24_melee_owner::originalPrepare(reinterpret_cast<void*>(list),mode);
-        s.preparingHelperRow=0;
-    }
-    const auto after=participants::Roles(list);
-    const auto& ready=w.prepared.emplace(RescueSearchRoles(s,after));
-    if(after!=rows)return "rescue participant rows changed during preparation";
-    if(ready[0].prepared&&ready[0].emptyHandle){
-        ++grapple_rescue::ownerPreparedHelperEmpties;
-        return "stock preparation cleared the rescue helper handle";
-    }
-    if(!ready[0].matches)return "prepared rescue helper handle missing or changed";
-    if(!ready[1].matches)return "prepared rescue infected handle missing or changed";
-    if(refresh&&(!ready[0].prepared||!ready[1].prepared))return "stock rescue participant preparation incomplete";
-    if(!s.current(s.binding))return "rescue binding changed during preparation";
-    return nullptr;
-}
 inline std::uint8_t __fastcall FindPlayerMove(void* params,void* output){
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::ScriptFind,mt::Word(params),mt::Word(output),0,0,_ReturnAddress(),mt::Active(mt::ScriptFind)?(mt::SearchSubject(mt::Word(params))):-1);
     mt::SearchInputs(edge,mt::Word(params));
     auto* rescue=grapple_rescue::ThisSelection();
     const bool own=rescue&&!rescue->entered&&participants::OwnScriptArgs(mt::Word(params),rescue->args);
-    if(own){
-        mt::ErrorState preserve;
-        rescue->searched=rescue->entered=true;
-        rescue->witness.preparationRefusal=PrepareRescueSearch(*rescue,mt::Word(params));
-    }
-    std::uint8_t result{};
-    if(!own||!rescue->witness.preparationRefusal)result=FindPlayerMoveImplementation(params,output);
+    if(own)rescue->searched=rescue->entered=true;
+    // A nested script cursor must not inherit the outer rescue's final-read guard.
+    grapple_rescue::search::ScopedList nested(own?nullptr:rescue,0);
+    auto result=own?grapple_rescue::search::Find(*rescue,params,output,&FindPlayerMoveImplementation):
+                    FindPlayerMoveImplementation(params,output);
     if(own){
         mt::ErrorState preserve;
         rescue->entered=false;
         rescue->witness.found=result!=0;
-        rescue->witness.after=RescueSearchRoles(*rescue,participants::Roles(mt::Word(params)+0x40));
+        rescue->witness.after=grapple_rescue::search::Roles(*rescue,participants::Roles(mt::Word(params)+0x40));
         if(result&&grapple_rescue::Selected(*rescue,output))rescue->selected=output;
         else result=0;
     }
@@ -2900,6 +2844,7 @@ inline bool Prepare(std::uintptr_t base,std::string_view imageHash){
         reinterpret_cast<void*>(originalPlayerFind),reinterpret_cast<void*>(&FindPlayerMove))!=MH_OK)return false;
     if(MH_CreateCallHook(reinterpret_cast<void*>(base+participants::Pins[6].rva),
         reinterpret_cast<void*>(originalPlayerFind),reinterpret_cast<void*>(&FindContinuation))!=MH_OK)return false;
+    if(!grapple_rescue::search::Prepare(base))return false;
     r25_defender_snapshot::observeCopy=&Copied;
     if(std::all_of(std::begin(infected_melee_draw::Pins),std::end(infected_melee_draw::Pins),
                    [base](const auto& pin){return enemies::Matches(base,pin);})){

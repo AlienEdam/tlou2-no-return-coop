@@ -3,6 +3,10 @@
 #include <array>
 #include <cstdint>
 namespace standalone::retail {
+namespace rescue_search {
+// The participant-preparation pin also covers the final helper resolver call.
+inline constexpr std::uintptr_t HelperUseCall=0xe41c32, ResolveRow=0xe51920;
+}
 namespace motion_writer {
 inline constexpr std::uintptr_t MatrixCommit=0x1354f50, RootLocalPoseReturn=0x1d5a89f,
     JobMatrixReturn=0x17b9a68;
