@@ -137,6 +137,12 @@ inline std::string Report(){
        <<"],\"retailResidentOnRawMiss\":["<<player_dodge::stockRoleConfirmed[0]<<','<<player_dodge::stockRoleConfirmed[1]
        <<"],\"retailMissingOnRawMiss\":["<<player_dodge::stockRoleMissing[0]<<','<<player_dodge::stockRoleMissing[1]
        <<"],\"ownerCompletedAnchor\":"<<bystander::native::measuredFromCompletedDraw
+       <<",\"terminalObservedBeforeSignedStart\":"<<bystander::native::terminalBeforeStart
+       <<",\"terminalConfirmedAfterQueue\":"<<bystander::native::terminalSameFrameStarts
+       <<",\"terminalBothRolesReadBackAfterQueue\":"<<bystander::native::terminalSameFramePlaced
+       <<",\"stalkerOwnerRootPairs\":"<<bystander::native::stalkerOwnerRoots
+       <<",\"stalkerDivergentMeasuredEntries\":"<<bystander::native::stalkerDivergentEntries
+       <<",\"stalkerBothRootsSubmitted\":"<<bystander::native::stalkerRootsPlaced
        <<",\"ownerDisplayedAnchor\":"<<bystander::native::measuredFromDisplayedRoles<<",\"ownerAnchorMissing\":"<<bystander::native::missingTerminalAnchor<<",\"rows\":[";
     for(auto i=first;i<end;++i){
         const auto& r=snapshot[i%snapshot.size()];const auto& w=r.watch;if(i!=first)out<<',';

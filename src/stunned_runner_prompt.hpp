@@ -3,6 +3,7 @@
 #include <mutex>
 #include <string_view>
 #include "player_hit_feedback_native.hpp"
+#include "clicker_strike_search.hpp"
 #include "off_guard.hpp"
 #include "enemy_stun.hpp"
 #include "clicker_strike_choice.hpp"
@@ -68,8 +69,12 @@ inline void RecordPhysicalMelee(Id pad,bool pressed,bool contextual){
     if(scope==enemies::scopeVersion.load()&&mem::Player(0)==physical){
         const auto subject=enemy_stun::SubjectOf(who,link,generation);
         enemy_stun::meleeInputs.Put(subject,outcome,0,0,queued);
-        if(!generation||infected_archetype::Clicker(who.spawner))
-            clicker_strike_choice::journal.Press(subject,scope,controller,GetTickCount64(),ordinary_transition::Frame(),contextual);
+        const auto tick=GetTickCount64();
+        const bool clicker=generation&&infected_archetype::Clicker(who.spawner);
+        if(clicker)clicker_strike_search::Arm({scope,link.hostBoot,link.joinBoot,who.spawner,who.hostId,who.guestId,tick,
+            link.run,link.encounter,who.ordinal,mem::Seat(0),target});
+        if(!generation||clicker)
+            clicker_strike_choice::journal.Press(subject,scope,controller,tick,ordinary_transition::Frame(),contextual);
     }
 }
 using ChooseTarget=void*(__fastcall*)(Id,void*);
@@ -237,6 +242,7 @@ inline Route __fastcall Check(std::uintptr_t controller,std::uintptr_t target,Id
 }
 inline bool Prepare(std::uintptr_t base){
     for(const auto& pin:Pins)if(!enemies::Matches(base,pin))return false;
+    if(!clicker_strike_search::Prepare(base,[]()->Id{return enemies::scopeVersion.load();}))return false;
     stockChooseTarget=reinterpret_cast<ChooseTarget>(base+0xec4fb0);
     if(MH_CreateCallHook(reinterpret_cast<void*>(base+0xed0158),reinterpret_cast<void*>(stockChooseTarget),
                          reinterpret_cast<void*>(&ObserveTarget))!=MH_OK)return false;
@@ -249,7 +255,9 @@ inline std::string Stats(){
     std::ostringstream out;
     out<<"{\"partnerChoicesSkipped\":"<<skipped<<",\"queuedInputsDiscarded\":"<<discarded
        <<",\"queueClearFaults\":"<<clearFaults<<",\"bothLabelsSelected\":"<<PresenterJson()
-       <<",\"clickerStrikeChoice\":"<<clicker_strike_choice::journal.Json()<<"}";
+       <<",\"clickerStrikeChoice\":"<<clicker_strike_choice::journal.Json()
+       <<",\"clickerStrikeSearch\":"<<clicker_strike_search::Json()
+       <<",\"hostStrikeTiming\":"<<enemy_stun::strikeTiming.Json()<<"}";
     return out.str();
 }
 }

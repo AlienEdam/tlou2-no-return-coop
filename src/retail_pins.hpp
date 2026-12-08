@@ -8,6 +8,17 @@ namespace rescue_search {
 inline constexpr std::uintptr_t CheckedRowCall=0xe41c19,UseRowCall=0xe41c2a,AttackerRow=0xe51870;
 inline constexpr std::uintptr_t HelperUseCall=0xe41c32, ResolveRow=0xe51920;
 }
+namespace clicker_search {
+inline constexpr std::uintptr_t Search=0xe41b10, Fit=0xe3f760, GatherCall=0xe41fbe, Gather=0xe51b50;
+inline constexpr pin_match::Pin Pins[]{
+    {"retail FindMeleeMove entry",Search,40,0x05a479974efebfc7ULL},
+    {"melee candidate fit entry",Fit,0x2f,0xecccc5678e42f5c3ULL},
+    {"stock candidate and original search parameters passed to fit",0xe4275d,0x61,0xa1981297f7038077ULL},
+    {"stock search retains its original parameter address",0xe41b89,0xe,0xd5f031187252edc2ULL},
+    {"stock candidate gather entry",Gather,40,0x1c305662328b8e30ULL},
+    {"stock move search gathers its candidate groups",GatherCall,5,0x669929003e210487ULL}
+};
+}
 namespace motion_writer {
 inline constexpr std::uintptr_t MatrixCommit=0x1354f50, RootLocalPoseReturn=0x1d5a89f,
     JobMatrixReturn=0x17b9a68;

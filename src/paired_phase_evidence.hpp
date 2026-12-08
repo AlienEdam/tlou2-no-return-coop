@@ -36,6 +36,8 @@ struct Point {
     };
     std::array<Ordinary,2> ordinary{};
     Passes ordinaryRigs{};
+    Id ownerAnchorWire{},ownerAnchorRender{};
+    const char* anchorEvidence{};
     bool terminalObserver{};
     std::array<TerminalPass,2> terminalPass{};
 };
@@ -146,6 +148,10 @@ class Journal {
         if(p.weight<0)out<<"null";else out<<p.weight;
         WriteStage(out,p.stage,p.wire);WriteRoleEvidence(out,p.stage.roles);
         out<<",\"postRigs\":";WriteBodies(out,p.bodies,p.post);
+        if(p.stage.victim==1&&terminal_tracks::Matches(p.stage.clips)){
+            out<<",\"ownerAnchorWire\":"<<p.ownerAnchorWire<<",\"ownerAnchorRender\":"<<p.ownerAnchorRender;
+            if(p.anchorEvidence)out<<",\"anchorEvidence\":\""<<p.anchorEvidence<<'"';
+        }
         if(p.terminalObserver){
             out<<",\"terminalDrawPass\":[";
             for(unsigned i=0;i<2;++i){
@@ -277,10 +283,17 @@ public:
         auto& phase=phases_[key];
         unsigned n=0;
         const auto terminalObserver=[&]{return !owner&&f.move.victim==1&&terminal_tracks::Matches(f.move.clips);};
+        const auto anchor=[&](Point& p){
+            p.anchorEvidence=owner?f.anchorEvidence:(f.terminalRoles?"received owner anchor":"no anchor on received wire");
+            if(ValidTerminalMeasurement(f)){
+                p.ownerAnchorWire=f.terminalRoles->wire;
+                p.ownerAnchorRender=f.terminalRoles->render;
+            }
+        };
         const auto keep=[&](Point& p){
             if(p.tick)return;
             p={now,f.sequence,f.move,writer,reason,weight,bodies,{}};
-            p.placed=placed;p.exitLayer=layers;
+            anchor(p);p.placed=placed;p.exitLayer=layers;
             p.terminalObserver=terminalObserver();
             if(p.terminalObserver)pending.terminalPoints[n]=&p;
             pending.destinations[n++]=&p.post;
@@ -289,7 +302,7 @@ public:
             auto& p=phase.release;
             if(!p.tick){
                 p={now,f.sequence,f.move,writer,reason,weight,bodies,{}};
-                p.exitLayer=layers;p.placed=placed;p.terminalObserver=terminalObserver();
+                anchor(p);p.exitLayer=layers;p.placed=placed;p.terminalObserver=terminalObserver();
                 for(unsigned i=0;i<2;++i){
                     p.exitState[i]=bodies[i].actor?"awaiting release draw":"body unavailable";
                     if(bodies[i].actor)exits_.push_back({scope,&p,i});

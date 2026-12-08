@@ -5,6 +5,7 @@
 #include "guest_hit_owners.hpp"
 #include "runner_trace.hpp"
 #include "stun_observation.hpp"
+#include "clicker_strike_search.hpp"
 #include "script_context.hpp"
 #include "third_party/minhook/include/MinHook.h"
 #include <intrin.h>
@@ -183,6 +184,8 @@ inline bool Dispatch(void* object,const Id* argv,unsigned argc,Id* result,void* 
         }
     }
     SetLastError(before);const auto ok=dispatchStock?dispatchStock(object,argv,argc,result,context,caller):original(object,argv,argc,result,context);const auto after=GetLastError();
+    if(clicker_strike_search::activeFits.Any())
+        clicker_strike_search::VmResult(reinterpret_cast<Id>(object),argv,argc,result,ok);
     if(ok&&wave){const auto replacement=room.Wave(token);if(replacement)*result=replacement;}
     if(ok&&runner&&room.Live(token)&&room.id.load()==runner&&runner_trace::Runner(runner)){
         Id answer{};

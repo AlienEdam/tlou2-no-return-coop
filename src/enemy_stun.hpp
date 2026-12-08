@@ -3,6 +3,8 @@
 #include "perception_native.hpp"
 #include "awareness_state.hpp"
 #include <array>
+#include <cmath>
+#include <string_view>
 #include <mutex>
 #include <sstream>
 
@@ -60,6 +62,16 @@ public:
     void Put(const Subject& subject,const char* event,Id wire=0,Id move=0,unsigned queued=0,Id controllerMove=0,unsigned controllerGeneration=0){
         std::lock_guard guard(mutex_);notes_[total_++%notes_.size()]={subject,event,GetTickCount64(),wire,move,queued,controllerMove,controllerGeneration};
     }
+    Id LastHostClear(const Subject& subject){
+        if(!subject.generation)return 0;
+        std::lock_guard guard(mutex_);
+        const auto count=(std::min)(total_,Id(notes_.size()));
+        for(Id i=0;i<count;++i){
+            const auto& n=notes_[(total_-1-i)%notes_.size()];
+            if(n.subject==subject)return std::string_view(n.event)=="host-cleared"?n.tick:0;
+        }
+        return 0;
+    }
     std::string Json(){
         std::array<Note,64> notes{};Id end{};
         {std::lock_guard guard(mutex_);notes=notes_;end=total_;}
@@ -78,6 +90,45 @@ public:
 };
 inline Journal journal;
 inline Journal meleeInputs,signedActions;
+
+// The victim's native read and its own last clear use one clock. The attacker's
+// observed press is joined offline by signed wire and the send/ack bracket.
+inline const char* StrikeWindow(Stun state,Id arrival,Id lastClear,double oneWay){
+    if(state==Stun::Active)return "active at native read";
+    if(state!=Stun::Clear||!arrival||!lastClear||!std::isfinite(oneWay)||oneWay<0)return "stun window unmeasured";
+    if(arrival<lastClear)return "arrival preceded observed clear";
+    // Twelve Weeks SHIV_STUN_GRACE is 0.5 seconds beyond the peer's playout.
+    return static_cast<double>(arrival-lastClear)<=oneWay+500.0?"inside post-stun window":"outside post-stun window";
+}
+class StrikeTiming {
+    struct Sample {Subject who;Id episode,wire,move,arrival,read,clear;Stun state;double oneWay;};
+    std::mutex mutex_;
+    std::array<Sample,64> samples_{};
+    Id total_{};
+public:
+    void Record(const Subject& who,Id episode,Id wire,Id move,Id arrival,Id read,Stun state,Id clear,double oneWay){
+        std::lock_guard guard(mutex_);
+        samples_[total_++%samples_.size()]={who,episode,wire,move,arrival,read,clear,state,
+            std::isfinite(oneWay)&&oneWay>=0?oneWay:-1.0};
+    }
+    std::string Json(){
+        decltype(samples_) rows;Id end;
+        {std::lock_guard guard(mutex_);rows=samples_;end=total_;}
+        std::ostringstream out;out<<"{\"total\":"<<end<<",\"graceMs\":500,\"arrivals\":[";
+        const auto first=end>rows.size()?end-rows.size():0;
+        for(auto i=first;i<end;++i){
+            const auto& r=rows[i%rows.size()];const auto& s=r.who;if(i!=first)out<<',';
+            out<<"{\"hostBoot\":"<<s.hostBoot<<",\"guestBoot\":"<<s.guestBoot<<",\"run\":"<<s.run
+               <<",\"encounter\":"<<s.encounter<<",\"spawner\":"<<s.target.spawner<<",\"occurrence\":"<<s.target.ordinal
+               <<",\"hostId\":"<<s.target.hostId<<",\"guestId\":"<<s.target.guestId<<",\"generation\":"<<s.generation
+               <<",\"episode\":"<<r.episode<<",\"wire\":"<<r.wire<<",\"move\":"<<r.move<<",\"arrival\":"<<r.arrival
+               <<",\"nativeReadTick\":"<<r.read<<",\"lastObservedClear\":"<<r.clear<<",\"oneWayMs\":"<<r.oneWay
+               <<",\"window\":\""<<StrikeWindow(r.state,r.arrival,r.clear,r.oneWay)<<"\"}";
+        }
+        return out.str()+"]}";
+    }
+};
+inline StrikeTiming strikeTiming;
 struct ButtonEdge {
     Id scope{},actor{};bool known{},down{};
     bool Rise(Id epoch,Id physical,bool pressed){

@@ -138,7 +138,7 @@ inline nr_enemy::View PlayerIdentityBinding(const Pair& p,unsigned seat,const nr
     return v;
 }
 inline std::optional<bool> FinisherTargetKilled(void* context,const Pair& p,const nr_enemy::Link& link,Id scope);
-inline void (*signedClickerInput)(void*,const nr_enemy::Link&,Id,Id,const Move&){};
+inline void (*signedClickerInput)(void*,const nr_enemy::Link&,Id,Id,Id,const Move&){};
 inline bool PlayerBound(const Pair& p,unsigned seat,const nr_enemy::Link& link,Id scope,Id now,const Move* stage=nullptr,void* context=nullptr,const char** reason=nullptr){
     const auto refused=[&](const char* why){if(reason)*reason=why;return false;};
     if(reason)*reason=nullptr;
@@ -2396,7 +2396,7 @@ inline void Collect(void* context,Id now,bool held,bool checkTeardown=true){
     bool playerAttacks=true;
     while(waiting.size()<32&&melee::playerDodges.Take(scope,now,m,&seen,&first,&playerAttacks)){
         if(link.host&&signedClickerInput&&!m.ended&&infected_archetype::Clicker(m.spawner))
-            signedClickerInput(context,link,scope,now,m);
+            signedClickerInput(context,link,scope,now,seen,m);
         if(m.knifeEdge)PresentKnifeEdge(context,link,scope,seen,m);
         const auto choice=link.host&&melee::playerDodges.SupportsBystander(scope)?
             bystander::attackRoutes.Receive(scope,m,first,playerAttacks,melee_trace::alternate.load()):bystander::AttackChoice{};

@@ -925,6 +925,7 @@ void TestInfectedClipBanks();
 #include "clicker_motion_wounds.hpp"
 #include "clicker_wound_layer.hpp"
 #include "clicker_grab_roots.hpp"
+#include "owner_role_draws.hpp"
 #include "grabbed_partner.hpp"
 #include "clicker_fend_off.hpp"
 #include "clicker_performer.hpp"
@@ -1287,6 +1288,7 @@ int main(int argc,char** argv){
     r230_tests::Run();
     r231_tests::Run();
     r232_tests::Run();
+    owner_role_draw_tests::Run();
     r233_tests::Run();
     r234_tests::Run();
     r235_tests::Run();

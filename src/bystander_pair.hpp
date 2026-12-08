@@ -84,6 +84,13 @@ inline bool ContinuedFinisher(const Stage& prior,const Stage& next){
         prior.clips==next.clips&&prior.ticket.generation[0]&&prior.ticket.generation[1]&&
         prior.ticket.generation==next.ticket.generation&&prior.ticket.allocation&&next.ticket.allocation>=prior.ticket.allocation;
 }
+struct TerminalStartWait {
+    Id scope{},wire{};
+    bool Matches(Id currentScope,Id bystanderWire,const Stage& s,bool ended,Id playedWire,Id move,const Target& target)const{
+        return scope&&scope==currentScope&&wire==bystanderWire&&!ended&&s.solved&&s.victim==1&&
+            s.ticket.playerWire&&s.ticket.playerWire==playedWire&&s.move==move&&s.target==target;
+    }
+};
 struct MeasuredTerminal {
     Roots world{};
     std::array<float,2> phase{};
@@ -98,6 +105,7 @@ struct Frame {
     std::optional<Pose> grabbedPlayer; // Same owner draw as infected, ordered by performer.
     clicker_pose::Sample playerLayer{}; // Evaluated on the physical player's rig for this clip.
     std::optional<MeasuredTerminal> terminalRoles{};
+    const char* anchorEvidence{}; // Local capture decision, excluded from the wire.
 };
 // The stock save has a helper/infected sync action and a separate victim action.
 // Keep the three evaluated layers in performer order, including during the helper's intro.
@@ -141,8 +149,12 @@ inline bool StandingReleaseMatches(const Stage& held,const Frame& end,Id lastWir
         StandingVictimPair(end.move)&&SameTerminal(held,end.move)&&held.move==end.move.move&&
         held.ticket.allocation&&held.ticket.generation[0]&&held.ticket.generation[1];
 }
-inline bool MeasuredGrabEntrance(const Frame& frame,bool fresh,bool clicker,Roots& placement){
-    if(!fresh||!clicker||!GrabPairSample(frame))return false;
+// A registered standing grab uses the same two owner roots on a stalker and a clicker.
+inline bool UsesOwnerGrabRoots(const Stage& s,bool clicker,bool stalker){
+    return s.victim==0&&(clicker||(stalker&&StandingVictimPair(s)));
+}
+inline bool MeasuredGrabEntrance(const Frame& frame,bool fresh,bool ownerRoots,Roots& placement){
+    if(!fresh||!ownerRoots||!GrabPairSample(frame))return false;
     placement={*frame.grabbedPlayer,frame.infected};
     return true;
 }
@@ -212,6 +224,15 @@ struct PlacedPhases {
         locator[i]=shown;tick[i]=now;
     }
 };
+inline bool CaptureGrabRoots(Frame& f,const PlacedPhases& shown,unsigned roles){
+    if(roles!=3||!shown.sampledFrame||!shown.locator[0]||!shown.locator[1])return false;
+    const auto streamRoot=f.infected;
+    f.grabbedPlayer=shown.locator[0];
+    f.infected=*shown.locator[1];
+    if(GrabPairSample(f))return true;
+    f.infected=streamRoot;f.grabbedPlayer.reset();
+    return false;
+}
 inline bool UseDisplayedTerminal(Frame& f,const PlacedPhases& shown,const LayerPhases& phases,unsigned measured,bool registered){
     f.terminalRoles.reset();
     if(!registered||measured!=3||!shown.sampledFrame||shown.clip!=f.move.clips||!shown.locator[0]||!shown.locator[1])return false;
@@ -442,15 +463,15 @@ inline bool WithinGrabEntrance(const Roots& displayed,const Roots& solved){
 }
 // A standing pair's clip reference orders its two animations. Its owner's
 // sampled world roots also cover the approach while the two clips blend in.
-inline const char* GrabEntrance(const Frame& f,bool fresh,bool clicker,bool authored,
+inline const char* GrabEntrance(const Frame& f,bool fresh,bool ownerRoots,bool authored,
                                 const Roots& shown,Roots& local,Roots& aligned){
     const bool standing=StandingVictimPair(f.move);
-    if((standing||!authored)&&MeasuredGrabEntrance(f,fresh,clicker,aligned)){
+    if((standing||!authored)&&MeasuredGrabEntrance(f,fresh,ownerRoots,aligned)){
         local=shown;
         return nullptr;
     }
     if(!authored)return "authored align unavailable";
-    if(clicker&&!standing){local=shown;return nullptr;}
+    if(ownerRoots&&!standing){local=shown;return nullptr;}
     if(WithinGrabEntrance(local,aligned)&&WithinGrabEntrance(shown,aligned))return nullptr;
     return "grab reference outside entry tolerance";
 }

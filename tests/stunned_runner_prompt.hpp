@@ -1,6 +1,7 @@
 #pragma once
 #include "../src/stunned_runner_prompt.hpp"
 #include "enemy_evaluation.hpp"
+#include "clicker_continuation.hpp"
 #include "awareness.hpp"
 
 namespace stunned_runner_prompt_tests {
@@ -122,6 +123,7 @@ inline void Exercise(f::State& actors){
               "journal reports only verified partner choices and queued inputs");
     };
     Clicker(actors,local,ctrl,enemy);
+    clicker_continuation_tests::Run(actors);
     const auto dual=[&](bool skip){ask(ctrl,enemy,g::GrabLabel,g::StrikeLabel,skip);};
     const auto savedHost=standalone::guest_combat::activeHost.load(),savedGuest=standalone::guest_combat::activeGuest.load();
     for(bool host:{true,false}){

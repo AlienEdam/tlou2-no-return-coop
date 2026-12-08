@@ -440,3 +440,6 @@ PASS r329 bounded signed Holding reveals both Ellie outfits and Joel with retail
 PASS r331 failed-run partner camera sets stop before stock while physical sets and stock resets complete
 PASS r331 displayed partner camera sets and resets preserve the physical screen across both seats and encounter transitions
 PASS r331 paired guest shot 13 joins its numbered notice once and releases the held defender in both arrival orders
+PASS r332 bound clicker continuation records stock candidate decisions, victim predicates and signed arrival timing
+PASS r332 four standing stalker entries and both runner terminal phases meet both owner draw limits on signed replay
+PASS r332 ordinary clicker search, gather and fit hooks install and restore with thirteen practice sites intact

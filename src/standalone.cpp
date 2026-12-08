@@ -507,6 +507,7 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
         host_hang::Step watching(host_hang::Scope::SignedStages);
         freeze::Span invocation(freeze::Op::Service);
         player_dodge::Script(context,GetTickCount64(),held);
+        bystander::native::AfterSignedStart(context,GetTickCount64(),held);
         bystander::native::UpdateFinisherVisual(context,GetTickCount64(),held);
     });
     host_frame::Measure(Part::Hits,[&]{guest_combat::Script(context,now,held);});
