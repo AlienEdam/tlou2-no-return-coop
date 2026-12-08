@@ -404,3 +404,6 @@ PASS r311 bilateral signed runner swing origins, ordered knife rebind and phase-
 PASS r314 paired rescue banks, first reserved open and wall presses, continuous grab identity and mirrored refusals
 PASS r314 partner melee packages, observer finisher role refusals and scored runner episodes 100 and 126
 PASS r313 backpack follows the stock prop clip and both seats measure its final skin independently of the locator
+PASS r315 Holdout hides only the ally name and bar before the stock HUD fade
+PASS r315 missing arrival and absent replicas end both entry waits and return through the frame callback
+PASS r315 bounded per-launch status and movement preserve PID reuse and archive collisions

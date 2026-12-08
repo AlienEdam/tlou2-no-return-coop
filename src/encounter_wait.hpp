@@ -122,9 +122,27 @@ struct Decision {
     nj::Failure fail=nj::Failure::None;
     std::uint32_t seenStart{},elapsed=nj::UnknownElapsed;
 };
+// A signed departure has already been agreed before either map can load.
+inline constexpr std::uint64_t ArrivalMs=60000;
+// The frame callback survives a quiet script VM. Retry the stock request until
+// the selected task confirms menu arrival, or the player starts another attempt.
+class MenuReturn {
+    std::uint64_t attempt_{},next_{};
+public:
+    template<class AtMenu,class Quit>
+    bool Step(std::uint64_t attempt,std::uint64_t now,AtMenu atMenu,Quit quit){
+        if(!attempt)return false;
+        if(attempt!=attempt_){attempt_=attempt;next_=0;}
+        if(now<next_)return false;
+        if(atMenu())return true;
+        next_=now+3000;
+        quit();
+        return false;
+    }
+};
 class Controller {
     ej::Barrier barrier_;
-    std::uint64_t key_{},loaded_{};
+    std::uint64_t key_{},loaded_{},departed_{};
     bool finished_{},left_{};
     Reason reason_=Reason::Idle,lastEnd_=Reason::Idle,lastTimeoutCause_=Reason::Idle;
     std::uint32_t lastEndSeq_{};
@@ -133,11 +151,12 @@ class Controller {
         lastEnd_=why;lastEndSeq_=static_cast<std::uint32_t>(key_);reason_=why;
     }
     void Reset(std::uint64_t key){
-        key_=key;loaded_=0;finished_=left_=false;barrier_={};reason_=Reason::Idle;
+        key_=key;loaded_=departed_=0;finished_=left_=false;barrier_={};reason_=Reason::Idle;
     }
 public:
     Reason State() const{return reason_;}
     bool Pending() const{return key_&&!left_&&!finished_;}
+    bool Entering() const {return Pending()&&(departed_||loaded_);}
     Decision Step(const Observation& in,const Reading& reading) {
         Decision decision;
         const auto key=in.authorized&&in.seq?in.Key():0;
@@ -146,9 +165,17 @@ public:
             Reset(key);
         }
         if(!key||left_)return decision;
+        const bool committed=in.here.readyStart==in.seq&&in.peer.readyStart==in.seq;
+        if(!departed_&&(committed||in.here.scene==nj::Scene::Encounter))departed_=in.now;
+        const bool expired=!finished_&&departed_&&in.now>=departed_&&in.now-departed_>=ArrivalMs;
+        auto timeout=[&](Reason cause){
+            lastTimeoutCause_=cause;End(Reason::TimedOut);left_=true;++timeouts_;
+            decision.fail=nj::Failure::EncounterWait;return decision;
+        };
         if(!in.following){
+            if(expired)return timeout(Reason::StartFailed);
             if(loaded_&&!finished_){
-                End(Reason::StartFailed);left_=true;decision.fail=nj::Failure::TimedOut;
+                End(Reason::StartFailed);left_=true;decision.fail=nj::Failure::EncounterWait;
             }
             return decision;
         }
@@ -156,7 +183,8 @@ public:
             if(loaded_&&(in.here.scene==nj::Scene::Hub||in.here.scene==nj::Scene::Menu)){
                 if(!finished_)End(Reason::Left);
                 left_=true;
-            }else reason_=Reason::LocalLoad;
+            }else if(expired)return timeout(Reason::LocalLoad);
+            else reason_=Reason::LocalLoad;
             return decision;
         }
         if(!loaded_){loaded_=in.now;++entries_;}
@@ -167,10 +195,7 @@ public:
         const bool actorsReady=missing==Reason::Released;
         decision.seenStart=actorsReady?in.seq:0;
         const bool agreed=actorsReady&&in.peer.partnerSeenStart==in.seq;
-        if(!finished_&&!agreed&&in.now-loaded_>=ej::MaxHoldMs){
-            lastTimeoutCause_=actorsReady?Reason::Acknowledgement:missing;
-            End(Reason::TimedOut);left_=true;++timeouts_;decision.fail=nj::Failure::EncounterWait;return decision;
-        }
+        if(!agreed&&expired)return timeout(actorsReady?Reason::Acknowledgement:missing);
         ej::BridgeView bridge;bridge.known=true;bridge.encounter=true;bridge.armed=actorsReady;
         ej::BarrierInputs b;b.now=in.now;b.seq=in.seq;b.bridge=&bridge;
         b.following=b.loaded=b.peerPresent=true;
@@ -201,6 +226,7 @@ public:
         std::ostringstream out;
         out<<"{\"reason\":\""<<Name(reason_)<<"\",\"start\":"<<static_cast<std::uint32_t>(key_)
            <<",\"waiting\":"<<(clock.Held(now)?"true":"false")<<",\"waitStartedAt\":"<<loaded_
+           <<",\"departureObservedAt\":"<<departed_<<",\"deadlineMs\":"<<ArrivalMs
            <<",\"lastOutcome\":\""<<Name(lastEnd_)<<"\",\"lastOutcomeStart\":"<<lastEndSeq_
            <<",\"lastTimeoutCause\":\""<<Name(lastTimeoutCause_)<<"\",\"entries\":"<<entries_
            <<",\"releases\":"<<releases_<<",\"timeouts\":"<<timeouts_<<",\"nativeHoldFrames\":"<<clock.holdCalls
@@ -219,6 +245,7 @@ inline void Service(Controller& state,std::uint64_t now,std::uint32_t epoch,cons
     in.here=join.local;in.peer=join.other;in.failure=join.flow.Error();
     const auto decision=state.Step(in,clock.Sample(in.Key(),now));
     join.pendingEntryStart=state.Pending()?in.seq:0;
+    join.entryInProgress=state.Entering();
     join.local.partnerSeenStart=decision.seenStart;
     join.local.clockStart=decision.elapsed!=nj::UnknownElapsed?in.seq:0;
     join.local.entryElapsedMs=decision.elapsed;

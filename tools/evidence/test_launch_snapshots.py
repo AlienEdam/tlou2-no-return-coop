@@ -1,0 +1,37 @@
+"""Collect two launches of the same PID and retain the current pair as the primary reports."""
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import session_digest as digest
+
+
+class SnapshotCollection(unittest.TestCase):
+    def test_relaunch(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source, destination = root / "source", root / "collected"
+            source.mkdir()
+            expected = {}
+            for stem in (digest.STATUS, digest.MOVEMENT):
+                for birth in (100, 200, None):
+                    name = stem.replace(".json", f".17.{birth}.json") if birth else stem
+                    data = json.dumps({"processId": 17, "processCreationFiletime": birth or 300}).encode()
+                    (source / name).write_bytes(data)
+                    expected[name] = hashlib.sha256(data).hexdigest()
+            (source / "NoReturnStandalone.status.17.invalid.json").touch()
+            # All inputs are disposable. Avoid checking any machine running a game.
+            with patch.object(digest, "require_local_exit"):
+                result = digest.collect(source, destination, 0, False, lambda: None)
+            self.assertEqual(result["warnings"], [])
+            self.assertEqual({r["path"]: r["sha256"] for r in result["files"]}, expected)
+            self.assertCountEqual([r["kind"] for r in result["files"] if "kind" in r],
+                                  ["statusSnapshot", "movementSnapshot"] * 2)
+            self.assertFalse(any("firstError" in r for r in result["files"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

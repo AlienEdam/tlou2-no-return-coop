@@ -275,7 +275,7 @@ public:
                 continue;
             }
             if(control_.Active()&&from==peer_&&control_.Receive(bytes,now,packet)) {
-                if(packet.kind==ControlKind::Leave){udp_.Send(from,control_.Encode(ControlKind::LeaveAck,shared.local));shared.Apply(shared.flow.RemoteLeave());}
+                if(packet.kind==ControlKind::Leave){udp_.Send(from,control_.Encode(ControlKind::LeaveAck,shared.local));shared.Apply(shared.flow.RemoteLeave(shared.entryInProgress));}
                 continue;
             }
             // Pre-pair traffic is limited to the fixed-size availability exchange and NRJP handshake.
@@ -325,7 +325,8 @@ public:
         const auto last=(std::max)(connectedAt_,control_.SeenAt());
         const bool expired=control_.Active()&&now>=last&&now-last>=expiry;
         if(control_.Active())TraceLoop(now,expiry,expired);
-        shared.Apply(shared.flow.Tick(now,expired));
+        if(expired&&shared.entryInProgress)shared.Fail(Failure::EntryPeerLeft);
+        else shared.Apply(shared.flow.Tick(now,expired));
         if(shared.resetPending)Reset(now);
     }
     // All arguments are copied out of the existing authenticated run channel on

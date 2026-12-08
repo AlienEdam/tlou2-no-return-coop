@@ -48,6 +48,11 @@ struct Shared {
     Presence local,other;
     std::uint64_t otherAt{};
     std::uint32_t pendingEntryStart{};
+    bool entryInProgress{};
+    std::atomic<std::uint64_t> entryReturnAttempt{},entryReturnCalls{},entryMenuConfirmed{};
+    bool EntryReturnCurrent() const {
+        return entryReturnAttempt&&entryReturnAttempt==flow.Attempt()&&flow.State()==Stage::Failed;
+    }
     std::atomic<bool> signedStartRequired{};
     std::atomic<std::uint64_t> transitionSince{};
     std::atomic<Hub> admittedHostHub{Hub::Unknown};
@@ -104,6 +109,10 @@ struct Shared {
     // Caller holds mutex; effects only schedule work, never call game functions.
     void Apply(Effects e) {
         if(e.unpair){
+            entryInProgress=false;
+            const auto why=flow.Error();
+            entryReturnAttempt=(flow.EndedStage()==Stage::Joined&&
+                (why==Failure::EncounterWait||why==Failure::EntryPeerLeft||why==Failure::EncounterClock))?flow.Attempt():0;
             EndRecord record{flow.Attempt(),frames.load(),flow.EndedStage(),flow.Error(),local.scene,peerScene,
                 spawnCheck.load(),assetState.load(),assetLoaded.load(),assetTotal.load(),trampolineBytes.load(),
                 controllers.load(),controllerSlot.load(),trampolinePrefix.load(),boardsMatch,rulesMatch,
@@ -141,6 +150,7 @@ inline const char* FailureText(Failure e) {
     case Failure::Incompatible:return "The two players need the same Native Join Run build and matching run settings.";
     case Failure::Unavailable:return "No game is available at this IP address. Check the address and make sure your friend has started a run and entered the hideout.";
     case Failure::TimedOut:return "The join attempt timed out. Choose Join Run to try again.";
+    case Failure::EntryPeerLeft:return "The partner left or stopped responding during encounter entry. The session has ended.";
     case Failure::EncounterWait:return "Both players could not finish entering the encounter in time. The session has ended.";
     case Failure::EncounterClock:return "The game could not wait for the other player in this encounter. The session has ended.";
     case Failure::NativeRefused:return "The partner could not be created in this hideout. The session has ended.";
@@ -151,7 +161,7 @@ inline const char* FailureText(Failure e) {
 inline const char* FailureTitle(Failure e) {
     if(e==Failure::Unavailable)return "NO GAMES AVAILABLE";
     if(e==Failure::Disconnected)return "CONNECTION LOST";
-    if(e==Failure::EncounterWait||e==Failure::EncounterClock)return "ENCOUNTER WAIT ENDED";
+    if(e==Failure::EncounterWait||e==Failure::EncounterClock||e==Failure::EntryPeerLeft)return "ENCOUNTER WAIT ENDED";
     return "UNABLE TO JOIN";
 }
 }

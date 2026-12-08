@@ -169,6 +169,45 @@ inline void WaitingAndCleanup(){
     x.clockFault=true;
     Check(ctrl.Step(x,{}).fail==nj::Failure::EncounterClock&&ctrl.State()==wait::Reason::ClockFailure,"a refused retail hold ends the wait without reporting both players ready");
 }
+inline void MissingArrival(){
+    // r312's second pairing sent body-ready on both PCs, with neither spawned bit set.
+    for(bool localLoads:{false,true})for(bool bothLoad:{false,true}){
+        wait::Controller gate;wait::Observation x;
+        x.now=100;x.epoch=5;x.seq=1;x.authorized=x.fresh=x.following=true;
+        x.here=Ready(1,x.now);x.peer=x.here;
+        x.here.readyStart=x.peer.readyStart=1;
+        if(bothLoad)x.here.spawned=x.peer.spawned=false;
+        else (localLoads?x.peer:x.here).scene=nj::Scene::Loading;
+        const auto expected=bothLoad?wait::Reason::LocalReplica:localLoads?wait::Reason::PeerLoad:wait::Reason::LocalLoad;
+        Check(gate.Step(x,{}).fail==nj::Failure::None&&gate.State()==expected,"record the missing entry condition");
+        x.now+=wait::ArrivalMs-1;
+        Check(gate.Step(x,{}).fail==nj::Failure::None,"allow progress through the last millisecond");
+        ++x.now;
+        const auto expired=gate.Step(x,{});
+        Check(expired.mode==wait::Mode::Idle&&expired.fail==nj::Failure::EncounterWait&&!gate.Entering()&&
+              gate.Json(x.now).find(std::string("lastTimeoutCause\":\"")+wait::Name(expected))!=std::string::npos,
+              "record the cause once and withdraw clock ownership");
+        Check(gate.Step(x,{}).fail==nj::Failure::None,"terminal entry cannot rearm");
+    }
+    nj::Shared host,guest;
+    Check(host.flow.AcceptHost(true,true,10),"host accepted");
+    host.flow.Observe(nj::Scene::Hub,true,true);
+    guest.flow.Join(true,true,10);auto ticket=guest.flow.Attempt();
+    guest.flow.Available(ticket,true,true);guest.flow.CharacterConfirmed(20);guest.flow.Connected(ticket,30);
+    guest.flow.Rules(ticket,true,true,40);guest.flow.StartRun();guest.flow.Observe(nj::Scene::Hub,true,true);
+    host.Fail(nj::Failure::EncounterWait);guest.entryInProgress=true;
+    guest.Apply(guest.flow.RemoteLeave(guest.entryInProgress));
+    Check(host.leavePending&&!guest.leavePending&&guest.flow.Error()==nj::Failure::EntryPeerLeft,"signed Leave ends peer entry once");
+    for(auto* seat:{&host,&guest}){
+        wait::MenuReturn recovery;unsigned calls=0;bool menu=false;
+        auto frame=[&](unsigned now){return recovery.Step(seat->EntryReturnCurrent()?seat->flow.Attempt():0,now,
+            [&]{return menu;},[&]{if(++calls==2)menu=true;});};
+        Check(!frame(100)&&!frame(200)&&calls==1&&!frame(3100)&&frame(6100)&&calls==2,
+              "frame-only recovery retries unavailable stock menu and confirms arrival");
+        seat->NewRun();Check(!frame(10000)&&calls==2,"new attempt cannot inherit menu return");
+    }
+    std::cout<<"PASS r315 missing arrival and absent replicas end both entry waits and return through the frame callback\n";
+}
 inline void Lease(){
     wait::ClockLease lease;GameClock game;
     const auto key=(std::uint64_t{17}<<32)|2u;
@@ -198,5 +237,5 @@ inline void Lease(){
 }
 }
 inline void PartnerEntryWaitUnits(){
-    entry_fixture::ClockDispatch();entry_fixture::Wire();entry_fixture::WaitingAndCleanup();entry_fixture::Lease();
+    entry_fixture::ClockDispatch();entry_fixture::Wire();entry_fixture::WaitingAndCleanup();entry_fixture::MissingArrival();entry_fixture::Lease();
 }

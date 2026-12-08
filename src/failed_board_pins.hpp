@@ -21,8 +21,11 @@ inline constexpr unsigned FocusComponent=0x1b3d410;
 inline constexpr unsigned Pop=0x1b3c890;
 inline constexpr unsigned FirstScoreChild=0x1e8f5e0;
 inline constexpr unsigned QuitToMainMenu=0x421940;
+inline constexpr unsigned MenuTaskLookup=0x1b73890;
 inline constexpr unsigned CommandActive=0xd4c710;
 inline constexpr std::array Pins{
+    tw_player_inputs::detail::Pin{"stock menu task lookup",MenuTaskLookup,0xb0,0x3517a8f5b4a6985eULL},
+    tw_player_inputs::detail::Pin{"stock menu task active check",0x1be3b80,8,0x2fb6c079085c2616ULL},
     tw_player_inputs::detail::Pin{"quit-to-main-menu",QuitToMainMenu,0x7e,0x2fa841507d1c222eULL},
     tw_player_inputs::detail::Pin{"quit-to-main-menu registration",0x88f00,0x50,0xae1b8b5c4e8d3df9ULL},
     tw_player_inputs::detail::Queries[tw_player_inputs::detail::Command].entry,

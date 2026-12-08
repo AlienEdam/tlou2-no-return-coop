@@ -224,6 +224,8 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
             out<<"{\"build\":\"" NR_STANDALONE_BUILD "\",\"state\":\"running\",\"nativeGameplayValidated\":false,\"join\":"<<nj::network.Status()
                <<",\"role\":\""<<(role==Role::Host?"host":"guest")<<"\",\"runLive\":"<<(run.live?"true":"false")
                <<",\"encounterSequence\":"<<session->CurrentSeq()<<",\"startsSeen\":"<<hooks.posted.count
+               <<",\"entryReturnAttempt\":"<<nj::shared.entryReturnAttempt<<",\"entryReturnCalls\":"<<nj::shared.entryReturnCalls
+               <<",\"entryMenuConfirmed\":"<<nj::shared.entryMenuConfirmed
                <<",\"startsSentToGame\":"<<hooks.latch.Sends()<<",\"boardImport\":"<<boardImport<<",\"boardReason\":"<<boardReason
                <<",\"seedRules\":{\"forced\":"<<hooks.rules.seedForced<<",\"applied\":"<<hooks.rules.applied
                <<",\"refused\":"<<hooks.rules.notApplied<<",\"reason\":\""<<ApplyReasonName(hooks.rules.reason.load())
@@ -359,8 +361,8 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
             std::string trace;
             if(tw_trace::tape.TakeJson(trace,now,traceWasPresent&&!tracePresent)){
                 const std::string header=lastTraceHost?"host":"guest";
-                if(!SaveFile(statusPath.parent_path()/L"NoReturnStandalone.movement.json",
-                         "{\"build\":\"" NR_STANDALONE_BUILD "\",\"role\":\""+header+"\",\"playerMovementTrace\":"+trace+"}"))tw_trace::tape.RetrySave();
+                if(!SaveFile(movementPath,
+                         snapshotPrefix+"\"build\":\"" NR_STANDALONE_BUILD "\",\"role\":\""+header+"\",\"playerMovementTrace\":"+trace+"}"))tw_trace::tape.RetrySave();
             }
         }
         traceWasPresent=tracePresent;

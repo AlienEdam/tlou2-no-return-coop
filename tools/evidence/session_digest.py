@@ -37,6 +37,7 @@ def remote_seat(folder):
     return choices[0] if choices else "LAN"
 
 
+LAUNCH_FILE = re.compile(r"NoReturnStandalone\.(status|movement)\.\d+\.\d+\.json", re.I)
 HANG_FILE = re.compile(r"NoReturnStandalone\.hang\.\d+\.\d+\.(json|dmp)", re.I)
 MELEE_TRACE_FILE = re.compile(r"NoReturnStandalone\.trace\.\d+\.\d+\.bin", re.I)
 FREEZE_FILE = re.compile(r"NoReturnStandalone\.freeze\.\d+\.\d+\.(?:bin|\d+\.[12]\.(?:dmp|json))", re.I)
@@ -173,6 +174,8 @@ def copy_evidence(source, destination, relative, cutoff, pulse, diagnostic=False
         record["kind"] = "hostHangReceipt" if hang[1].lower() == "json" else "hostHangDump"
     elif MELEE_TRACE_FILE.fullmatch(source.name):
         record["kind"] = "meleeTrace"
+    elif launch := LAUNCH_FILE.fullmatch(source.name):
+        record["kind"] = launch[1].lower() + "Snapshot"
     elif diagnostic and FREEZE_FILE.fullmatch(source.name):
         record["kind"] = "freezeJournal" if source.suffix.lower()==".bin" else "freezeSample"
     elif diagnostic and source.name.casefold() in {startup_archive.TRACE.casefold(),startup_archive.CLOCK.casefold()}:
@@ -198,7 +201,7 @@ def crash_files(folder, local, cutoff, pulse, on_error):
     for path in walk_files(folder, pulse, on_error):
         relative = path.relative_to(folder)
         name = path.name.lower()
-        if (HANG_FILE.fullmatch(name) or FREEZE_FILE.fullmatch(name) or MELEE_TRACE_FILE.fullmatch(name) or
+        if ((len(relative.parts) == 1 and LAUNCH_FILE.fullmatch(name)) or HANG_FILE.fullmatch(name) or FREEZE_FILE.fullmatch(name) or MELEE_TRACE_FILE.fullmatch(name) or
                 name in {startup_archive.TRACE.lower(), startup_archive.CLOCK.lower(), "coop-crash.log", "t2r_fatal.txt"} or
                 path.suffix.lower() in {".dmp", ".mdmp", ".hdmp"} or
                 ("fatal" in name or "crash" in name or

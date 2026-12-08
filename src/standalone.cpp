@@ -19,6 +19,7 @@
 #include "frame_cost.hpp"
 #include "host_hang_watchdog.hpp"
 #include "freeze_client.hpp"
+#include "launch_snapshots.hpp"
 #include "lib/run-join/run-settings/settings_core.hpp"
 #include "lib/run-join/run-settings/pins.hpp"
 #include "lib/run-join/world-import/board_import.hpp"
@@ -131,7 +132,12 @@ using NameFn=std::uintptr_t(__fastcall*)(std::uintptr_t,std::uint64_t,std::uintp
 inline NameFn originalName{};
 inline std::atomic<bool> callbacksReady{};
 inline std::filesystem::path statusPath;
-inline void Save(std::string json){status_writer::Post(statusPath,std::move(json));}
+inline std::filesystem::path movementPath;
+inline std::string snapshotPrefix;
+inline void Save(std::string json){
+    json.replace(0,1,snapshotPrefix);
+    status_writer::Post(statusPath,std::move(json));
+}
 inline void State(const char* label) {
     Save(std::string("{\"build\":\"" NR_STANDALONE_BUILD "\",\"state\":\"")+label+"\",\"nativeGameplayValidated\":false}");
 }
@@ -144,6 +150,36 @@ void __fastcall MovementFrame() noexcept {
     }
     catch(...){++animation::captureRefused;}
 }
+// The pinned zero-argument quit-to-main-menu wrapper uses only its result pointer.
+// It checks the main-menu task before dispatch, even while scripts are quiet.
+void ServiceEntryReturn(std::uint64_t now){
+    auto& join=nj::shared;
+    const auto attempt=join.entryReturnAttempt.load();
+    if(!attempt)return;
+    {
+        std::lock_guard lock(join.mutex);
+        if(!join.EntryReturnCurrent()){join.entryReturnAttempt=0;return;}
+    }
+    static entry_wait::MenuReturn recovery;
+    const auto confirmed=recovery.Step(attempt,now,[&]{
+        if(!failed_board::supported||nj::native::CurrentScene()!=nj::Scene::Menu)return false;
+        using Lookup=std::uintptr_t(__fastcall*)(std::uintptr_t,std::uint64_t,std::uint64_t);
+        const auto lookup=reinterpret_cast<Lookup>(gameBase+failed_board::retail::MenuTaskLookup);
+        const auto task=lookup(gameBase+0x933c850,Sid("main-menu"),Sid("menu"));
+        unsigned state{};
+        return task&&nj::native::Read(task+0x60,state)&&state==3;
+    },[&]{
+        if(!failed_board::supported)return;
+        std::uint64_t ignored{};
+        if(failed_board::Hud{nullptr}.Call(failed_board::retail::QuitToMainMenu,{},ignored))++join.entryReturnCalls;
+    });
+    if(confirmed){
+        std::lock_guard lock(join.mutex);
+        if(join.EntryReturnCurrent()&&join.entryReturnAttempt==attempt){
+            join.entryReturnAttempt=0;++join.entryMenuConfirmed;join.failurePending=true;
+        }
+    }
+}
 void __fastcall GameFrame(void* component) {
     originalFrameCall(component);
     static thread_local bool busy{};
@@ -154,6 +190,7 @@ void __fastcall GameFrame(void* component) {
     enemy_ping::channel.ObserveFrameGap(previousBeat,beat);
     try {
         const auto now=GetTickCount64();actors::PublishScene(now);
+        ServiceEntryReturn(now);
         world_resources::native::Frame(now);
         nj::ui::Frame();
     }
@@ -1177,7 +1214,10 @@ DWORD WINAPI RunWorker(void* module) {
         pin_audit::StartupResources releaseStartup;
         const bool snapshotOk=pin_audit::worker.Snapshot(gameBase);
         const auto folder=std::filesystem::path(boundary_support::ModulePath(static_cast<HMODULE>(module))).parent_path();
-        statusPath=folder/L"NoReturnStandalone.status.json";
+        const snapshots::Owner launch{GetCurrentProcessId(),freeze::Birth(GetCurrentProcess())};
+        snapshotPrefix=snapshots::Prefix(launch);
+        statusPath=snapshots::Rotate(folder,"NoReturnStandalone.status",launch);
+        movementPath=snapshots::Rotate(folder,"NoReturnStandalone.movement",launch);
         tw_player_root_commit::ReadCopyPassOption((folder/L"NoReturnStandalone.ini").c_str());
         player_dodge::bystanderSignedOrder.store(GetPrivateProfileIntW(L"NoReturnStandalone",L"BystanderSignedOrder",1,
             (folder/L"NoReturnStandalone.ini").c_str())!=0);

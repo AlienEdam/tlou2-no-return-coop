@@ -17,7 +17,7 @@ struct Action {
     unsigned header, code, count, words;
     Id hash;
     unsigned slots[2];
-    Edit edits[4];
+    Edit edits[8];
 };
 // The two zone functions have two state bindings each. The exported helpers
 // also have a global definition which the VM resolves by name.
@@ -42,10 +42,19 @@ inline constexpr Action HoldoutActions[]{
     {0xc878, 0x14c18, 17, 22, 0x2c8a77d0aecfead4ULL, {0xa6d8, 0xab58}, {{0, 0x15, 0x0}}},
     // Lock ally zone (two states)
     {0xc8d0, 0x14cc8, 10, 14, 0xb95ca993a0975fd7ULL, {0xa6e8, 0xab68}, {{0, 0x15, 0x0}}},
-    // Set ally health bar title
-    {0xded0, 0x16d70, 13, 18, 0xbb028cd7c23e67e8ULL, {0xa460}, {{0, 0x15, 0x0}}},
-    // Set ally health bar percent
-    {0xd2c8, 0x160c8, 7, 9, 0xc8a5b7e48b64f54aULL, {0xa470}, {{0, 0x15, 0x0}}},
+    // Stock creates the hidden defense HUD at wave-active action 0 and fades it in at 4.
+    // Use actions 2 and 3 to hide the two ally-only children on this widget instance.
+    {0xded0, 0x16d70, 13, 18, 0xbb028cd7c23e67e8ULL, {0xa460}, {
+        {1,0x10115,vm::Ins(vm::Symbol,1,1)}, {2,0x20215,vm::Ins(vm::U16,2)},
+        {3,0x3034a,vm::Ins(vm::Move,49,1)}, {4,0x4044a,vm::Ins(vm::Move,50,2)},
+        {5,0x33143,vm::Ins(vm::FastCall,0,0,2)}, {6,0x43243,vm::Ins(vm::Ret)},
+        {13,Sid("hud-defense-set-buddy-healthbar-title"),Sid("gui2-set-widget-visible")},
+        {14,Sid("player-select-find-name-cipher"),Sid("canvas.hudRoot.hud-defense1.group.name-group")}}},
+    // Hide the bar container, including its background and fill.
+    {0xd2c8, 0x160c8, 7, 9, 0xc8a5b7e48b64f54aULL, {0xa470}, {
+        {1,0x10140,vm::Ins(vm::Symbol,1,1)}, {5,0x200001b,vm::Ins(vm::FastCall,0,0,2)},
+        {7,Sid("hud-defense-set-buddy-healthbar-percent"),Sid("gui2-set-widget-visible")},
+        {8,0x3f800000,Sid("canvas.hudRoot.hud-defense1.group.health-bar-group")}}},
     // Show ally-zone reminder
     {0xbc18, 0x12a28, 7, 9, 0xc63cb541a0961aa8ULL, {0xa8d0}, {{0, 0x15, 0x0}}},
     // Highlight the ally
@@ -178,7 +187,11 @@ inline bool PrepareReady(Id schema){
 }
 
 struct Changes {
-    vm::Slot slots[std::size(HoldoutActions)+3]{};
+    std::array<vm::Slot,[] {
+        size_t n=0;
+        for(const auto& action:HoldoutActions)for(const auto& edit:action.edits)if(edit.stock)++n;
+        return n;
+    }()> slots{};
     unsigned count{};
 };
 

@@ -7,7 +7,7 @@
 namespace native_join {
 enum class Scene : std::uint8_t { Menu, Loading, Hub, Encounter, Other };
 enum class Stage : std::uint8_t { Solo, CheckingHost, Selecting, Connecting, AwaitingRules, ConfirmingRun, LoadingRun, Joined, Ending, Failed, EnteringAddress };
-enum class Failure : std::uint8_t { None, MissingAddress, Unavailable, Incompatible, Cancelled, TimedOut, NativeRefused, Disconnected, PromptUnavailable, MenuTransition, EncounterWait, EncounterClock };
+enum class Failure : std::uint8_t { None, MissingAddress, Unavailable, Incompatible, Cancelled, TimedOut, NativeRefused, Disconnected, PromptUnavailable, MenuTransition, EncounterWait, EncounterClock, EntryPeerLeft };
 struct Effects {
     bool probe{},select{},connect{},continueRun{},unpair{},removeActor{},sendLeave{},showFailure{},promptAddress{};
 };
@@ -97,7 +97,7 @@ public:
         }
         return {};
     }
-    Effects RemoteLeave() {return paired_?End(Failure::Disconnected,false,true):Effects{};}
+    Effects RemoteLeave(bool entering=false) {return paired_?End(entering?Failure::EntryPeerLeft:Failure::Disconnected,false,true):Effects{};}
     Effects Leave() {return End(Failure::None,true,false);}
     Effects Fail(std::uint64_t ticket,Failure why) {
         if(ticket!=attempt_||stage_==Stage::Solo||stage_==Stage::Failed) return {};

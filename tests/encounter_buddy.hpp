@@ -1,6 +1,7 @@
 #pragma once
 #include "../src/encounter_buddy.hpp"
 #include "encounter_scaling.hpp"
+#include "../src/launch_snapshots.hpp"
 
 namespace buddy_tests {
 namespace buddy=standalone::encounter_buddy;
@@ -49,6 +50,32 @@ inline void Run(const std::filesystem::path& dir,const std::filesystem::path& ou
     const auto ready=ReadWord(manager.live,0x2758,8);
     Check(ready!=stockReady,"ready event uses the installed action");
     std::filesystem::create_directories(output);
+    // Use a real directory and repeated PID with different creation times.
+    const auto history=output/std::to_string(GetTickCount64());
+    std::filesystem::create_directory(history);
+    namespace archive=standalone::snapshots;
+    for(const std::string stem:{"NoReturnStandalone.status","NoReturnStandalone.movement"}){
+        auto live=history/(stem+".json");
+        std::ofstream(live)<<"{\"build\":\"legacy\"}";
+        for(unsigned birth=1;birth<=12;++birth){
+            auto target=archive::Rotate(history,stem,{123,birth});
+            Check(target==live,"previous launch archived before the new write");
+            std::ofstream(target)<<archive::Prefix({123,birth})<<"\"value\":"<<birth<<"}";
+        }
+        // Legacy birth is a real file time and the synthetic IDs are small; it is retained.
+        unsigned count=0;
+        for(const auto& file:std::filesystem::directory_iterator(history)){
+            auto filename=file.path().filename().string();
+            if(filename.starts_with(stem+".")&&file.path()!=live)++count;
+        }
+        Check(count==8&&archive::Identity(live).birth==12&&archive::Identity(archive::Named(history,stem,{123,11})).birth==11,
+              "bounded history and correct launch owner for each snapshot");
+        auto duplicate=archive::Named(history,stem,{123,12});std::ofstream(duplicate)<<"already archived";
+        Check(archive::Rotate(history,stem,{321,13})==archive::Named(history,stem,{321,13})&&
+              archive::Identity(live).birth==12,"collision preserves previous evidence and redirects new writes");
+    }
+    std::filesystem::remove_all(history);
+    std::cout<<"PASS r315 bounded per-launch status and movement preserve PID reuse and archive collisions\n";
     auto saveReceiver=[&](unsigned slot,const char* name){
         const auto* fn=reinterpret_cast<const buddy::vm::Lambda*>(ReadWord(manager.live,slot,8));
         std::ofstream program(output/name,std::ios::binary);
@@ -98,8 +125,8 @@ inline void Run(const std::filesystem::path& dir,const std::filesystem::path& ou
     };
     Check(!buddy::Select(buddy::Holdout,lookup,interrupted)&&defense.live==initial,"partial Holdout edit rolls back");
     writes=0;
-    Check(select(buddy::Holdout)&&writes==29,"all 29 Holdout instructions committed");
-    Check(select(buddy::Holdout)&&writes==29,"duplicate ready does not reapply edits");
+    Check(select(buddy::Holdout)&&writes==buddy::Changes{}.slots.size(),"all Holdout edits committed");
+    Check(select(buddy::Holdout)&&writes==buddy::Changes{}.slots.size(),"duplicate ready does not reapply edits");
     auto portable=defense.disk;
     auto expected=initial;
     for(const auto& action:buddy::HoldoutActions)for(const auto& edit:action.edits)if(edit.stock){

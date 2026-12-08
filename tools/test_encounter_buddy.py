@@ -311,6 +311,37 @@ def main(fixtures, output):
         v.death = [sid("stalker"), sid(killer)]
         assert v.result(lev_kill) == (sid("completed") if killer == "lev" else "returned")
         assert v.stats.get(sid("meta-yara-lev-kills-count"), 0) == int(killer == "lev")
+    # Recreate the widget as the retail creator leaves it: the root is hidden but
+    # both default ally children would draw when the whole root fades in.
+    class HudReplay(Replay):
+        def call(self, name, args):
+            if name == sid("hud-defense-create"):
+                self.visible = dict.fromkeys(self.children, True)
+                self.shown = False
+            elif name == sid("gui2-set-widget-visible"):
+                child, visible = args
+                assert child in self.visible
+                self.visible[child] = bool(visible)
+            elif name == sid("hud-defense-fade-in"):
+                self.shown = True
+                self.first_draw = self.visible.copy()
+            elif name == sid("menu2-player-menu-active?"):
+                return False
+            else:
+                return super().call(name, args)
+            return 0
+
+    for seat in ("host", "guest"):
+        hud = HudReplay(modules, receiver)
+        root = "canvas.hudRoot.hud-defense1.group."
+        name, bar, alert, background = hud.children = [sid(root + part) for part in
+            ("name-group", "health-bar-group", "alert-group", "background")]
+        for step in range(5):
+            hud.action(DEFENSE, "defense-wave-active", step, track="defense-active-track")
+        assert hud.shown and hud.first_draw == {name: False, bar: False, alert: True, background: True}
+        hud.action(DEFENSE, "defense-wave-active", 0, kind=2, event="backpack-closed")
+        assert hud.visible == hud.first_draw
+    print("PASS r315 Holdout hides only the ally name and bar before the stock HUD fade")
     print("PASS r284 five retail ready events, empty Holdout countdown, reinforcements, victory and failure")
 
 
