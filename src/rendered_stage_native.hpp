@@ -157,6 +157,10 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
         if(animation::TraceBody(actor,body))d.body=ordinary_transition::Position(body.position);
         d.context=ordinary_transition::journal.MotionContext(b.scope,actor,b.id,h.generation,s.frame);
         if(!s.host){
+            if(d.actor.kind==static_cast<unsigned>(infected_archetype::Kind::Stalker)&&enemy_motion::journal.NeedsDrawState(d)){
+                d.drawState=enemies::SampleRootState(d.actor,now);
+                if(d.context.navFrame==d.frame)d.drawState->solver=d.context.nav;
+            }
             const auto wire=enemies::channel.TryMotionEvidence(row.key.spawner,row.key.occurrence);
             if(wire&&wire->hostBoot==room.hostBoot&&wire->joinBoot==room.guestBoot&&wire->run==room.run&&
                wire->encounter==room.encounter&&wire->received&&now>=wire->received){

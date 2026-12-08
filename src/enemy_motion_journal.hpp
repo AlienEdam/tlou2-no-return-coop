@@ -41,15 +41,6 @@ struct Context {
     std::optional<Point> stock,beforeJob;
     Id navFrame{},callerRva{};
 };
-struct Draw {
-    Actor actor{};
-    Id frame{},us{};
-    std::optional<Point> rig;
-    Context context{};
-    int wireAgeMs=-1;
-    bool visible{},alive{};
-    std::optional<Point> body,wire;
-};
 struct Clock {
     Room room{};
     Id sentUs{},atUs{};
@@ -76,6 +67,27 @@ struct RootAction {
     bool Unknown()const{return reason==RootAuthority::Unreadable||reason==RootAuthority::Unobserved;}
     bool operator==(const RootAction&)const=default;
 };
+enum class OwnerState : unsigned { Free, Committed, Unknown };
+inline constexpr const char* OwnerNames[]{"Free","Committed","Unknown"};
+inline OwnerState State(RootAction a){
+    return a.Allowed()?OwnerState::Free:a.Unknown()?OwnerState::Unknown:OwnerState::Committed;
+}
+struct Navigation {const char* action="Unreadable";Id move{};};
+struct RootSample {
+    Navigation navigation{};
+    RootAction owner{RootAuthority::Unreadable};
+    const char* solver="unobserved on this frame";
+};
+struct Draw {
+    Actor actor{};
+    Id frame{},us{};
+    std::optional<Point> rig;
+    Context context{};
+    int wireAgeMs=-1;
+    bool visible{},alive{};
+    std::optional<Point> body,wire;
+    std::optional<RootSample> drawState;
+};
 struct WriterCall {
     Actor actor{};
     Id beginUs{},endUs{},firstFrame{},lastFrame{},callerRva{};
@@ -86,6 +98,9 @@ struct WriterCall {
     bool submittedInWorld{};
     RootAction rootAction{};
     std::optional<Point> stockProposal;
+    std::optional<RootSample> setterState;
+    const char* disposition="observed stock writer";
+    bool replaced{};
 };
 inline constexpr char RootLocalSetter[]="UpdateRootLocator local pose";
 inline constexpr char JobMatrixStore[]="animation job 0x40 matrix commit";
@@ -96,11 +111,31 @@ struct InfectedRootCounts {
     std::atomic<Id> mapped{}, measured{}, stockOver1m{}, stockAwayOver1m{}, replaced{}, replacedAwayOver1m{};
     std::atomic<Id> noSource{}, localAction{}, unknownAction{}, invalidBinding{}, changed{}, busy{};
     std::atomic<Id> bodyReads{}, bodyOver1m{}, matrixReads{}, matrixOver1m{};
+    std::array<std::atomic<Id>,3> replacedFramesByOwner{};
+    std::mutex replacementLock;
+    Id replacementScope{},replacementFrame{};
+    unsigned replacementOwners{};
+    // Writers of one archetype can run on different workers in the same render.
+    template<class Current> bool CountReplacement(Id scope,Id frame,RootAction owner,Current current){
+        const std::lock_guard g(replacementLock);
+        if(!current())return false;
+        if(scope!=replacementScope||frame!=replacementFrame){
+            replacementScope=scope;replacementFrame=frame;replacementOwners=0;
+        }
+        const auto index=static_cast<unsigned>(State(owner)),bit=1u<<index;
+        if(!(replacementOwners&bit)){replacementOwners|=bit;++replacedFramesByOwner[index];}
+        return true;
+    }
     void Write(std::ostream& out) const {
         out<<"{\"ownerReads\":{";
         for(unsigned i=1;i<ownerReads.size();++i){
             if(i>1)out<<',';
             out<<'\"'<<RootReasons[i]<<"\":"<<ownerReads[i];
+        }
+        out<<"},\"replacedFramesByOwner\":{";
+        for(unsigned i=0;i<replacedFramesByOwner.size();++i){
+            if(i)out<<',';
+            out<<std::quoted(OwnerNames[i])<<':'<<replacedFramesByOwner[i];
         }
         out<<"},\"presentationFrames\":"<<presentationFrames<<",\"legacyGlideStarts\":"<<legacyGlideStarts<<",\"bufferedEntrancesOver1m\":"<<largeBufferedEntrances<<",\"mappedCalls\":"<<mapped<<",\"measuredProposals\":"<<measured
            <<",\"stockFromRigOver1m\":"<<stockOver1m<<",\"stockAwayFromHostOver1m\":"<<stockAwayOver1m
@@ -197,6 +232,22 @@ struct Batch {
             out<<'['<<i<<','<<label(RootReasons[static_cast<unsigned>(w.rootAction.reason)])<<','<<w.rootAction.move<<',';
             WritePoint(out,*w.stockProposal);out<<']';
         }
+        const auto writeState=[&](unsigned index,const RootSample& sample){
+            out<<'['<<index<<','<<label(sample.navigation.action)<<','<<sample.navigation.move<<','
+               <<label(OwnerNames[static_cast<unsigned>(State(sample.owner))])<<','
+               <<label(RootReasons[static_cast<unsigned>(sample.owner.reason)])<<','<<sample.owner.move<<','<<label(sample.solver);
+        };
+        out<<"],\"setterStates\":[";comma=false;
+        for(unsigned i=0;i<writers.size();++i){
+            const auto& w=writers[i];if(!w.setterState)continue;
+            if(comma)out<<',';comma=true;writeState(i,*w.setterState);
+            out<<','<<w.replaced<<','<<label(w.disposition)<<']';
+        }
+        out<<"],\"drawStates\":[";comma=false;
+        for(unsigned i=0;i<draws.size();++i){
+            if(!draws[i].drawState)continue;
+            if(comma)out<<',';comma=true;writeState(i,*draws[i].drawState);out<<']';
+        }
         out<<"],\"actors\":[";comma=false;
         for(const auto& a:actors){
             if(comma)out<<',';comma=true;
@@ -232,7 +283,8 @@ class Journal {
     // Keep the last living identity by rig: the body and model can both move
     // without changing this instance or its handle. The bitset only rejects
     // unrelated engine calls. Every match must pass the exact lookup as well.
-    std::map<Id,Actor> watched_;
+    struct WatchRow {Actor actor{};std::optional<Point> lastRig;Id frame{};};
+    std::map<Id,WatchRow> watched_;
     std::array<std::atomic<Id>,4> rigBits_{};
     static auto RigBit(Id rig){return ((rig>>4)^(rig>>12)^(rig>>20))&255;}
     void Watch(const Draw& d){
@@ -240,12 +292,12 @@ class Journal {
         if(a.host||!a.rigAddress||!a.handle||!a.guestId||!a.hostId)return;
         auto it=watched_.find(a.rigAddress);
         if(!d.alive){
-            if(it!=watched_.end()&&it->second.handle==a.handle&&it->second.generation==a.generation)watched_.erase(it);
+            if(it!=watched_.end()&&it->second.actor.handle==a.handle&&it->second.actor.generation==a.generation)watched_.erase(it);
             return;
         }
         if(it==watched_.end()&&watched_.size()>=DetailLimit){++writerDrops;return;}
         auto& watch=it==watched_.end()?watched_[a.rigAddress]:it->second;
-        watch=a;watch.segment=segment_;
+        watch.actor=a;watch.actor.segment=segment_;watch.frame=d.frame;watch.lastRig=d.visible?d.rig:std::nullopt;
         const auto bit=RigBit(a.rigAddress);
         if(!(rigBits_[bit/64].load(std::memory_order_relaxed)&(Id{1}<<(bit%64))))
             rigBits_[bit/64].fetch_or(Id{1}<<(bit%64),std::memory_order_relaxed);
@@ -260,12 +312,22 @@ public:
         const auto bit=RigBit(rig);
         return rig&&(rigBits_[bit/64].load(std::memory_order_relaxed)&(Id{1}<<(bit%64)));
     }
+    bool NeedsDrawState(const Draw& d){
+        if(!d.rig||!d.visible)return false;
+        std::unique_lock g(lock_,std::try_to_lock);
+        if(!g)return true;
+        const auto it=watched_.find(d.actor.rigAddress);
+        if(it==watched_.end())return false;
+        const auto& row=it->second;
+        return row.actor.handle==d.actor.handle&&row.actor.generation==d.actor.generation&&
+            (row.frame==d.frame||(row.frame+1==d.frame&&row.lastRig&&Distance(*row.lastRig,*d.rig)>1.f));
+    }
     Actor WatchedRig(Id rig){
         if(!MayWatch(rig))return {};
         std::unique_lock g(lock_,std::try_to_lock);
         if(!g){++writerBusy;return {};}
         const auto it=watched_.find(rig);
-        return it==watched_.end()?Actor{}:it->second;
+        return it==watched_.end()?Actor{}:it->second.actor;
     }
     void Writer(const WriterCall& w){
         const auto channel=static_cast<unsigned>(w.matrix);
@@ -280,7 +342,7 @@ public:
             if(delta>1.f)++infectedRoots[w.actor.kind].matrixOver1m;
         }
         const bool proposal=w.stockProposal&&w.otherAtEntry&&Distance(*w.stockProposal,*w.otherAtEntry)>.30f;
-        if(delta<=.001f&&!proposal)return;
+        if(delta<=.001f&&!proposal&&!(w.site==RootLocalSetter&&w.setterState))return;
         if(delta>.001f)++writerChanges[channel];
         if(delta>1.f){
             ++writerMetreSteps[channel];
@@ -292,7 +354,7 @@ public:
         const auto& a=w.actor;
         const auto it=watched_.find(a.rigAddress);
         if(a.room!=room_||a.segment!=segment_||it==watched_.end()){++writerInvalid;return;}
-        const auto& live=it->second;
+        const auto& live=it->second.actor;
         if(live.handle!=a.handle||live.generation!=a.generation||live.spawner!=a.spawner||
            live.occurrence!=a.occurrence||live.guestId!=a.guestId||live.hostId!=a.hostId){++writerInvalid;return;}
         if(active_.writers.size()>=QueueLimit){++writerDrops;return;}

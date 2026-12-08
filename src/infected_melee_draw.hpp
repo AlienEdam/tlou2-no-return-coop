@@ -188,7 +188,7 @@ inline enemies::ClickerPerformer ClickerPerformerFor(const enemy_animation::Map&
 // The near-guest runner remains ordinary AI. Both player controllers can acquire
 // a two-character action, including when the other PC initiated the finisher.
 inline runner_guest_position::Action IndependentAction(std::uintptr_t body,Id id,std::uint32_t generation,
-                                                      bool runnerSwingOnly,bool protectSelectedTarget=false,Id* soloMove=nullptr){
+                                                      bool runnerSwingOnly,bool protectSelectedTarget=false,Id* soloMove=nullptr,Id* observedMove=nullptr){
     using Stage=runner_guest_position::Action;
     const auto base=mem::game;
     const auto slot=ControllerActionSlot(base,body);
@@ -199,6 +199,7 @@ inline runner_guest_position::Action IndependentAction(std::uintptr_t body,Id id
     if(action.live){
         std::uintptr_t def{};Id name{};
         if(!mem::Read(action.live+0xe90,def)||!def||!mem::Read(def,name)||!name)return Stage::Unreadable;
+        if(observedMove)*observedMove=name;
         if(soloMove){
             *soloMove=name;
             std::array<mem::Handle,2> roles{};
@@ -248,6 +249,17 @@ inline runner_guest_position::Action IndependentRunner(std::uintptr_t body,Id id
 }
 inline runner_guest_position::Action NavigationAction(std::uintptr_t body,Id id,std::uint32_t generation){
     return IndependentAction(body,id,generation,false);
+}
+inline enemy_motion::Navigation SetterNavigation(std::uintptr_t body,Id id,std::uint32_t generation){
+    using A=runner_guest_position::Action;
+    Id move{};
+    const auto action=IndependentAction(body,id,generation,false,enemy_animation::Family(body)==1,nullptr,&move);
+    switch(action){
+        case A::Chase:return {"Chase",0};
+        case A::Swing:return {"Swing",move};
+        case A::Engaged:return {"Engaged",move};
+        default:return {};
+    }
 }
 inline runner_guest_position::Action NavigationForSpawner(std::uintptr_t body,Id id,std::uint32_t generation,Id spawner){
     (void)spawner;

@@ -36,6 +36,7 @@ class Draw:
     nav_frame: int
     caller: int
     segment: tuple
+    draw_state: dict | None = None
 
     def drawn(self):
         return self.alive and self.visible and self.rig is not None
@@ -62,6 +63,7 @@ class Capture:
         self.draw_counts = Counter()
         self.writers = defaultdict(list)
         self.writer_sources = set()
+        self.state_sources = set()
         self.writer_counters = {}
         self.glide_starts = []
         self.has_glide_journal = False
@@ -82,14 +84,37 @@ class Capture:
             self.kinds[key].add(kind)
             return key, gen, tuple(descriptor[11:15]), (*source,descriptor[15])
 
-        for i, frame, us, alive, visible, rig, nav, writer, root, owner, age, body, wire, stock, before, nav_frame, caller in b["draws"]:
+        def states(field, count):
+            decoded = {}
+            for idx, nav, move, owner, reason, owner_move, solver, *rest in b.get(field, []):
+                if host or not 0 <= idx < count or idx in decoded:
+                    raise ValueError("invalid motion state reference")
+                if labels[owner] not in ("Free", "Committed", "Unknown") or min(move, owner_move) < 0:
+                    raise ValueError("invalid motion owner state")
+                state = dict(navigationAction=labels[nav], navigationMove=move, ownerState=labels[owner],
+                             ownerReason=labels[reason], ownerMove=owner_move, sameFrameSolver=labels[solver])
+                if field == "setterStates":
+                    replaced, disposition = rest
+                    if replaced not in (0, 1):
+                        raise ValueError("invalid root replacement flag")
+                    state.update(replaced=bool(replaced), disposition=labels[disposition])
+                elif rest:
+                    raise ValueError("invalid draw state")
+                decoded[idx] = state
+            return decoded
+
+        if not host and "setterStates" in b:
+            self.state_sources.add(source)
+        draw_states = states("drawStates", len(b["draws"]))
+        for index, values in enumerate(b["draws"]):
+            i, frame, us, alive, visible, rig, nav, writer, root, owner, age, body, wire, stock, before, nav_frame, caller = values
             key, gen, binding, segment = actor(i)
             self.draw_counts[segment,key[:4]] += 1
             if frame <= 0 or us <= 0:
                 raise ValueError("invalid motion draw time")
             self.draws[key][host].append(Draw(frame, us, gen, alive, visible, point(rig),
                 labels[nav], labels[writer], labels[root], labels[owner], age,
-                point(body), point(wire), point(stock), point(before), binding, nav_frame, caller, segment))
+                point(body), point(wire), point(stock), point(before), binding, nav_frame, caller, segment, draw_states.get(index)))
         for i, frame, us, cause, nav, before, after, target, nav_frame in b["relocations"]:
             key, gen, _, segment = actor(i)
             self.relocations[key].append(dict(frame=frame, us=us, generation=gen, cause=labels[cause],
@@ -104,6 +129,7 @@ class Capture:
         if "writes" in b and not host:
             self.writer_sources.add(source)
         writes = b.get("writes", [])
+        setter_states = states("setterStates", len(writes))
         actions = {}
         for idx, reason, move, proposal in b.get("rootActions", []):
             if not 0 <= idx < len(writes) or idx in actions or writes[idx][5] or writes[idx][7] != 0x1D5A89F:
@@ -120,7 +146,8 @@ class Capture:
             self.writers[key].append(dict(segment=segment,generation=gen,binding=binding,beginUs=begin,endUs=end,
                 firstFrame=first,lastFrame=last,matrix=bool(matrix),site=labels[site],callerRva=caller,
                 before=point(before),after=point(after),submitted=point(submitted),otherAtEntry=point(other),
-                navigationResult=point(nav_result),submittedInWorld=bool(in_world),**actions.get(index, {})))
+                navigationResult=point(nav_result),submittedInWorld=bool(in_world),**actions.get(index, {}),
+                **({"setterState": setter_states[index]} if index in setter_states else {})))
         for hb, gb, run, enc, sent, at, host_receive, segment in b["clocks"]:
             room = (hb, gb, run, enc)
             if host != bool(host_receive) or not all(room) or min(sent, at) <= 0:
@@ -313,9 +340,10 @@ def measure(key, host, guest, clock, events, row, episodes, jumps, writers):
                                prev.us <= e["us"] <= d.us and math.dist(e["target"],d.rig) <= .30
                                for frame in (prev.frame,d.frame) for e in signed[d.segment,d.gen,frame])
                 row["signedStepsOver1m" if verified else "unsignedStepsOver1m"] += 1
+                path = writers.between(prev, d)
                 jumps.append(dict(target=key, generation=d.gen, frames=[prev.frame,d.frame], metres=step,
                     signedRelocation=verified, previousRig=prev.rig, previousBinding=prev.binding,
-                    peerDraw=peer_step(prev,d,previous_match,matched), writerPath=writers.between(prev,d), **witness(d)))
+                    peerDraw=peer_step(prev,d,previous_match,matched), writerPath=path, **writers.step_state(prev, d, path), **witness(d)))
         if not (step_ok and matched and previous_match and matched[1:] == previous_match[1:]):
             if prev and prev.alive and d.us >= prev.us:
                 row["unmeasuredMs"] += (d.us-prev.us)/1000
@@ -374,7 +402,7 @@ def score_capture(capture, births=()):
         if not host or not guest:
             missing.append(dict(target=key, archetype=kind, hostDraws=len(host),guestDraws=len(guest)))
         events = capture.relocations[key]
-        writers = WriterIntervals(capture.writers[key], capture.writer_sources)
+        writers = WriterIntervals(capture.writers[key], capture.writer_sources, capture.state_sources)
         before = {f:row[f] for f in room_fields} if kind=="stalker" else {}
         measure(key, host, guest, clocks.get(key[:4]) if all(key[6:]) else None,
                 events,row,episodes,jumps,writers)

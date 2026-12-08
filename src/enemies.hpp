@@ -761,9 +761,21 @@ inline bool OrdinaryHostPair(const Track& t,const enemy_animation::Map& m,const 
     return t.ordinaryInfected&&t.prior.sequence>=t.firstMotionSequence&&t.prior.look==m.look&&t.current.look==m.look&&
         DefenseSample(t,m,link,now)&&enemy_roots::Corroborated(t.prior,t.current,link,t.boundAt,now);
 }
+inline std::atomic<bool> experimentalInfectedRoot{};
+inline void ReadRootLocatorOption(const wchar_t* ini){
+    wchar_t value[16]{};
+    GetPrivateProfileStringW(L"NoReturnStandalone",L"ExperimentalInfectedRoot",L"0",value,16,ini);
+    experimentalInfectedRoot.store(std::wstring_view(value)==L"1");
+}
+inline bool RootLocatorEnabled(infected_archetype::Kind kind){
+    return kind==infected_archetype::Kind::Stalker ||
+        (experimentalInfectedRoot.load() && infected_archetype::OrdinaryRoot(kind));
+}
+using SetterNavigationReader=enemy_motion::Navigation(*)(std::uintptr_t,std::uint64_t,std::uint32_t);
+inline std::atomic<SetterNavigationReader> readSetterNavigation{};
 using RootControllerReader=enemy_motion::RootAction(*)(std::uintptr_t,std::uint64_t,std::uint32_t);
 inline std::atomic<RootControllerReader> readRootController{};
-inline enemy_motion::RootAction OrdinaryRootOwner(const Track& t,const enemy_animation::Map& m,std::uint64_t now){
+inline enemy_motion::RootAction OrdinaryRootOwner(const Track* t,const enemy_animation::Map& m,std::uint64_t now){
     using R=enemy_motion::RootAuthority;
     if(r97_melee::Owns(m.scope,m.id,now)||paired_melee::channel.Protect(m,now)||
        r97_melee::defense.MayOwn(m.actor)||r97_melee::visual.MayOwn(m.actor)||bystander::Enemy(m.actor))return {R::Signed};
@@ -771,10 +783,36 @@ inline enemy_motion::RootAction OrdinaryRootOwner(const Track& t,const enemy_ani
     const auto reader=readRootController.load();
     if(!physical||!reader)return {R::Unreadable};
     if(physical(m).attached)return {R::Attached};
-    const auto state=OrdinaryPerformer(t,m);
+    if(!t)return {R::Unreadable};
+    const auto state=OrdinaryPerformer(*t,m);
     if(state==ClickerPerformer::Unknown)return {R::Unreadable};
     if(state==ClickerPerformer::Committed)return {R::Performer};
     return reader(m.actor,m.id,m.generation);
+}
+inline enemy_motion::RootAction OrdinaryRootOwner(const Track& t,const enemy_animation::Map& m,std::uint64_t now){
+    return OrdinaryRootOwner(&t,m,now);
+}
+inline enemy_motion::RootSample SampleRootState(const enemy_motion::Actor& a,std::uint64_t now,
+                                              bool navigation=true,bool ownership=true,std::uint64_t frame=0){
+    enemy_motion::RootSample state{};
+    enemy_animation::Map m{};
+    unsigned slot{};
+    if(a.host||!enemy_animation::Find(a.bodyAddress,0,0,slot,m)||m.scope!=scopeVersion.load()||
+       m.handle!=a.handle||m.id!=a.guestId||m.generation!=a.generation||m.peerId!=a.hostId||
+       m.spawner!=a.spawner||m.occurrence!=a.occurrence)return state;
+    if(navigation){
+        if(const auto nav=readSetterNavigation.load())state.navigation=nav(m.actor,m.id,m.generation);
+        if(frame){
+            const auto ctx=ordinary_transition::journal.MotionContext(m.scope,m.actor,m.id,m.generation,frame);
+            if(ctx.navFrame==frame)state.solver=ctx.nav;
+        }
+    }
+    Track t{};
+    if(ownership){
+        const bool tracked=LookupTrack(m,now,t)&&t.key.run==a.room.run&&t.key.encounter==a.room.encounter;
+        state.owner=OrdinaryRootOwner(tracked?&t:nullptr,m,now);
+    }
+    return enemy_animation::StillMapped(m,m.handle)&&m.scope==scopeVersion.load()?state:enemy_motion::RootSample{};
 }
 inline bool IndependentRootSpace(std::uintptr_t actor){
     tw_player_root_commit::Parent parent{};
@@ -895,8 +933,7 @@ inline bool OrdinaryPlacement(const RootHistory& h,enemy_roots::OrdinaryDisplay&
         const auto& blended=handoff->Target(*rig,{target.position,target.rotation},frame,now);
         std::copy_n(blended.position.begin(),3,target.position.begin());
     }
-    const bool bounded=handoff||h.rootBlend.Recent(frame,now)||
-        (readRootController.load()&&infected_archetype::OrdinaryRoot(infected_archetype::registry.Find(map.spawner)));
+    const bool bounded=readRootController.load()&&RootLocatorEnabled(infected_archetype::registry.Find(map.spawner));
     const auto selected=display.Select(rig?std::optional{RootPose{rig->position,rig->rotation}}:std::nullopt,
                                        target,frame,now,false,measured&&finalWriter,bounded);
     if(!selected)return false;
@@ -1062,8 +1099,8 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
         return t.key.run==route.run&&t.key.encounter==route.encounter&&(channel.PeerCapabilities()&nr_enemy::CapAuthority)&&
             DefenseSample(t,map,route,at)&&t.current.look==map.look&&t.current.age<=t.current.received-t.boundAt;
     };
-    const bool capable=fresh&&!visual&&!warped&&readRootController.load()&&infected_archetype::OrdinaryRoot(rootKind);
-    const auto rootSource=ordinary_locator::SelectRootSource(capable,true,presentationSource(chosen,rootLink,now),pairSource);
+    const bool capable=fresh&&!visual&&!warped&&readRootController.load()&&RootLocatorEnabled(rootKind);
+    const auto rootSource=ordinary_locator::SelectRootSource(capable,true,capable&&presentationSource(chosen,rootLink,now),pairSource);
     const bool stream=rootSource==ordinary_locator::RootSource::HostPair||rootSource==ordinary_locator::RootSource::HostPresentation;
     const auto rootAction=stream?OrdinaryRootOwner(chosen,map,now):enemy_motion::RootAction{};
     if(stream&&!rootAction.Allowed()){h.rootBlend={};return false;}
@@ -1921,7 +1958,7 @@ inline std::string Status(){
         ",\"rootsAtNativeDrawTime\":"+number(drawTimedRoots)+",\"r97TimelineRootDraws\":"+number(commandRoots)+",\"hostRenderRootCaptures\":"+number(projectionReads)+",\"parkedPendingHost\":"+number(parked)+",\"hostSamples\":"+number(channel.captures)+",\"motionPacketsSent\":"+number(channel.sent)+
         ",\"motionPacketsReceived\":"+number(channel.received)+",\"rootApplications\":"+number(rootsApplied)+",\"rootRefusals\":"+number(rootRefused)+
         ",\"pairedRenderRoots\":"+number(enemy_animation::shownVictimRoots)+",\"pairedRenderRootsRestored\":"+number(enemy_animation::restoredVictimRoots)+
-        ",\"postBlendRoots\":"+number(rootBoundaries)+",\"poseRootsVerified\":"+number(visualRoots)+",\"motionFallbackRoots\":"+number(fallbackRoots)+",\"ordinaryJumpGlides\":"+number(ordinaryJumpGlides)+",\"motionCorrections\":"+infected_motion_counts::counts.Json()+",\"timedTargetRefusals\":"+number(timedTargetRefusals)+",\"postBlendRootWrites\":"+number(rootWrites)+
+        ",\"postBlendRoots\":"+number(rootBoundaries)+",\"poseRootsVerified\":"+number(visualRoots)+",\"motionFallbackRoots\":"+number(fallbackRoots)+",\"ordinaryJumpGlides\":"+number(ordinaryJumpGlides)+",\"experimentalInfectedRoot\":"+(experimentalInfectedRoot.load()?"true":"false")+",\"motionCorrections\":"+infected_motion_counts::counts.Json()+",\"timedTargetRefusals\":"+number(timedTargetRefusals)+",\"postBlendRootWrites\":"+number(rootWrites)+
         ",\"boundedRootCorrections\":"+number(boundedRoots)+",\"hostRelocations\":"+number(hostRelocations)+",\"localRootObservations\":"+number(nativeHandoffs)+",\"guestDefenseRenderRoots\":"+number(defenseRoots)+
         ",\"guestDefensePhysicalPreparations\":"+number(defensePrepared)+",\"guestDefenseReleaseRoots\":"+number(defenseHandoffs)+",\"guestDefenseAnimatedRoots\":"+number(defenseAnimated)+
         ",\"infectedNavigation\":"+NavigationJson()+",\"guestInfectedRecovery\":"+InfectedRecoveryJson()+",\"guestRunnerPositionWrites\":"+number(guestRunnerWrites)+",\"guestRunnerNativeActionYields\":"+number(guestRunnerProtected)+

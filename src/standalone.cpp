@@ -1244,6 +1244,7 @@ DWORD WINAPI RunWorker(void* module) {
         wchar_t traversalMode[24]{};
         GetPrivateProfileStringW(L"NoReturnStandalone",L"PartnerTraversalRoot",L"legacy",traversalMode,static_cast<DWORD>(std::size(traversalMode)),iniPath.c_str());
         player_traversal::mode.store(player_traversal::ParseMode(traversalMode));
+        enemies::ReadRootLocatorOption(iniPath.c_str());
         constexpr std::array types{L"Runner",L"Stalker",L"Clicker",L"Shambler",L"Bloater"};
         for(unsigned i=0;i<types.size();++i){
             const unsigned value=GetPrivateProfileIntW(L"NoReturnStandalone",types[i],0,iniPath.c_str());

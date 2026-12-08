@@ -42,7 +42,8 @@ inline void Run(RunnerScene& s){
     const auto file=enemy_motion_tests::FixtureFolder(L"NR_INFECTED_ROOT_REPLAY");
     if(file.empty())return;
     std::ifstream in(file);
-    std::ofstream out(enemy_motion_tests::FixtureFolder()/"runner-root-draws.tsv");
+    const bool enabled=en::RootLocatorEnabled(standalone::infected_archetype::Kind::Runner);
+    std::ofstream out(enemy_motion_tests::FixtureFolder()/(enabled?"runner-root-draws.tsv":"runner-default-draws.tsv"));
     out<<std::setprecision(9);
     Frame r{},previous{};
     xyz observed{},shown{};
@@ -68,7 +69,7 @@ inline void Run(RunnerScene& s){
             loc::Pose result{};
             const auto& oldTarget=r.fresh?r.wire:r.frameDestination;
             if(r.frameWriter)loc::GuardJump(oldGlide,pose(observed),pose(oldTarget),false,static_cast<double>(now),result,&oldStarted,true);
-            const auto source=loc::SelectRootSource(true,r.frameWriter,r.fresh,r.twoPackets);
+            const auto source=loc::SelectRootSource(enabled,r.frameWriter,r.fresh,r.twoPackets);
             if(source==loc::RootSource::HostPair||source==loc::RootSource::HostPresentation){
                 // The original frame object setter is the independent proof that the ordinary
                 // presenter already selected a destination. Single-packet input never grants
@@ -84,7 +85,8 @@ inline void Run(RunnerScene& s){
                         "runner frame uses the measured rig and the production ordinary placement budget");
                 std::copy_n(target.position.begin(),3,next.begin());
                 fallback={};
-            }else if(source==loc::RootSource::FrameTimeline){
+            }else if(enabled&&source==loc::RootSource::FrameTimeline){
+                // With the feature off, r.actual is the completed output of this archived legacy route.
                 history.rootBlend={};
                 if(loc::GuardJump(fallback,pose(shown),pose(oldTarget),false,static_cast<double>(now),result,&newStarted,true)){
                     auto target=BodyAt(oldTarget);target.position=result.position;
@@ -115,6 +117,11 @@ inline void Run(RunnerScene& s){
     Require(in.eof()&&out.good()&&rows,"runner frames and evaluated destinations saved");
     for(unsigned i=2;i<=4;++i){
         const auto& t=runs[i];
+        if(!enabled){
+            Require(!t.buffered && t.recorded.all==t.candidate.all && t.recorded.away==t.candidate.away,
+                    "default runner uses the captured timeline output in every stationary-LAN interval");
+            continue;
+        }
         std::cout<<"Archived runner run "<<i<<" active ms "<<t.activeMs<<" legacy starts "<<t.legacy
                  <<" revised legacy starts "<<t.revised<<" buffered frames "<<t.buffered<<" buffered entrances over 1 m "<<t.largeEntrance
                  <<" stationary-LAN stock slides "<<t.recorded.all<<" away "<<t.recorded.away
@@ -122,6 +129,10 @@ inline void Run(RunnerScene& s){
         Require(t.buffered&&t.legacy&&Id{60000}*t.revised<2*t.activeMs,"runner fallback glide starts below two per guest-active minute");
         Require(t.recorded.all&&Id{60000}*t.candidate.away<2*t.activeMs,
                 "runner completed-rig slides away from stationary LAN below two per guest-active minute");
+    }
+    if(!enabled){
+        std::cout<<"PASS r330 default runner keeps the archived rig across all three runs\n";
+        return;
     }
     std::cout<<"PASS r330 archived runner glide starts and slides away from the LAN draw stay below two per guest-active minute\n";
 }

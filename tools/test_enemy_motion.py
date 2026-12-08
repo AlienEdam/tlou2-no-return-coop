@@ -287,6 +287,40 @@ class EnemyMotionTests(unittest.TestCase):
         self.assertEqual(jump(example(),h)["peerDraw"]["direction"],"host draw unavailable")
         self.assertEqual(jump(batch(False))["writerPath"]["result"],"writer capture unavailable")
 
+    def test_setter_attribution_keeps_matrix_draw_and_missing_evidence_distinct(self):
+        guest = batch(False)
+        t = START+STEP
+        a, b = [3,1,2], [9,1,2]
+        guest["labels"].extend(["local pose","matrix","Swing","Committed","signed action","owner retained stock",
+                                "Chase","Free","ordinary AI","observed stock writer","Unknown","unreadable controller"])
+        guest["writes"] = [[0,t+50,t+60,102,102,0,6,0x1d5a89f,a,a,a,a,a,1],
+                           [0,t+71,t+80,102,102,0,6,0x1d5a89f,a,b,b,a,a,1],
+                           [0,t+90,t+99,102,102,1,7,0x17b88c6,a,b,b,b,None,1]]
+        guest["setterStates"] = [[0,12,0,13,14,0,0,0,15],[1,8,192,9,10,0,0,0,11],[2,12,0,13,14,0,0,0,15]]
+        guest["drawStates"] = [[2,12,0,16,17,0,0]]
+        def step():
+            return results(batch(True),guest)["guestStepsOver1m"][0]["setterAttribution"]
+        record=step()
+        self.assertEqual(record["atSetter"]["state"]["navigationMove"],192)
+        self.assertEqual(record["atSetter"]["state"]["ownerState"],"Committed")
+        self.assertEqual(record["atMatrix"]["state"]["ownerState"],"Free")
+        self.assertEqual(record["atDraw"]["ownerState"],"Unknown")
+        guest["writes"][0][9]=b
+        self.assertIsNone(step()["atSetter"])
+        guest["writes"]=guest["writes"][-1:]
+        guest["setterStates"]=[[0,12,0,13,14,0,0,0,15]]
+        self.assertEqual(step()["coverage"],"matrix matched, no body setter observed")
+        self.assertIsNone(step()["atSetter"])
+        guest["writes"][0][1]=t
+        self.assertEqual(step()["coverage"],"call crosses a draw boundary")
+        guest["actors"].append(list(guest["actors"][0]))
+        guest["actors"][1][8]+=1
+        guest["writes"][0][0]=1
+        self.assertEqual(step()["coverage"],"no matching setter")
+        guest["writes"].clear()
+        with self.assertRaises(ValueError):
+            step()
+
     def test_root_authority_journal_references_the_actual_setter(self):
         folder = os.environ.get("NR_ENEMY_MOTION_FIXTURE")
         if not folder:
@@ -300,6 +334,30 @@ class EnemyMotionTests(unittest.TestCase):
         for reason in ("unreadable controller","committed performer","combat controller","native participant or selected target"):
             self.assertTrue(any(w["rootAuthority"]==reason and w["stockProposal"]==w["after"] for w in calls),reason)
         self.assertTrue(any(w["rootAuthority"]=="independent solo controller" and w["nativeMove"]==902 for w in calls))
+
+        all_calls=[w for group in capture.writers.values() for w in group]
+        measured=[w["setterState"] for w in all_calls if w["callerRva"]==0x1d5a89f]
+        self.assertTrue(measured)
+        for state in measured:
+            if state["disposition"] == "unmapped or unsupported":
+                self.assertEqual(state["ownerState"],"Unknown")
+            else:
+                self.assertEqual((state["navigationAction"],state["navigationMove"]),("Swing",903))
+        for disposition in ("stock already matched","owner retained stock","no fresh host pair","invalid binding or parent",
+                            "history busy","owner changed before submission","replaced translation"):
+            self.assertTrue(any(s["disposition"]==disposition for s in measured),disposition)
+        self.assertTrue(any(w["matrix"] and "setterState" in w for w in all_calls))
+        for kind in ("runner","stalker","clicker","shambler","bloater"):
+            fixture=motion.Capture()
+            fixture.read(Path(folder)/f"root-decisions-{kind}.jsonl",("PC1",1,100),False,None)
+            observed=[w for group in fixture.writers.values() for w in group if w.get("setterState",{}).get("replaced")]
+            summary=json.loads((Path(folder)/f"root-frames-{kind}.json").read_bytes())
+            self.assertEqual(summary["replacedFramesByOwner"],dict(Free=len({w["firstFrame"] for w in observed}),
+                                                                    Committed=0,Unknown=0))
+            self.assertGreater(summary["translationsReplaced"],summary["replacedFramesByOwner"]["Free"])
+            default=[w for group in fixture.writers.values() for w in group
+                     if w.get("setterState",{}).get("disposition")=="disabled by configuration"]
+            self.assertEqual(bool(default),kind!="stalker")
 
     def test_compiled_body_then_matrix_against_independent_lan_draws(self):
         name=os.environ.get("NR_ENEMY_MOTION_FIXTURE")

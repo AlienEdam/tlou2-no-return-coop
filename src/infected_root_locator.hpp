@@ -9,8 +9,10 @@ using Id=enemy_motion::Id;
 
 template<class Read>
 bool Select(Id actor,const void* argument,Pose& selected,enemy_motion::WriterCall& witness){
+    witness.disposition="inactive guest";
     if(!en::worldActive || enemy_animation::host || native_join::practiceProfile ||
        !enemy_animation::nativeCommands || !native_join::shared.actorAllowed)return false;
+    witness.disposition="unmapped or unsupported";
     unsigned slot{};
     enemy_animation::Map map{};
     if(!enemy_animation::Find(actor,0,0,slot,map))return false;
@@ -18,12 +20,13 @@ bool Select(Id actor,const void* argument,Pose& selected,enemy_motion::WriterCal
     if(!infected_archetype::OrdinaryRoot(kind))return false;
     auto& counts=enemy_motion::journal.infectedRoots[static_cast<unsigned>(kind)];
     ++counts.mapped;
+    if(!en::RootLocatorEnabled(kind)){witness.disposition="disabled by configuration";return false;}
     const auto now=Read::Uptime(),frame=en::OrdinaryFrame();
     const auto link=en::channel.Raw();
     en::Track track{};
     if(!en::LookupTrack(map,now,track)||
        ordinary_locator::SelectRootSource(true,false,false,en::FreshRootPair(track,map,link,now))!=ordinary_locator::RootSource::HostPair){
-        ++counts.noSource;return false;
+        witness.disposition="no fresh host pair";++counts.noSource;return false;
     }
     const auto word=track.admission.Read();
     const auto bound=[&]{
@@ -35,6 +38,7 @@ bool Select(Id actor,const void* argument,Pose& selected,enemy_motion::WriterCal
             enemy_animation::GuestControls(map,track.binding) &&
             enemy_death::retail::ReadBound(enemy_animation::game,actor,map.id,map.generation)==enemy_death::Life::Alive;
     };
+    witness.disposition="invalid binding or parent";
     tw_player_root_commit::Parent parent{};
     tw_movement::Locator rig{};
     if(!argument || !frame || !mem::Read(reinterpret_cast<Id>(argument),selected) || !nr_enemy::pose::Finite(selected) ||
@@ -59,16 +63,18 @@ bool Select(Id actor,const void* argument,Pose& selected,enemy_motion::WriterCal
         return witness.rootAction;
     };
     auto& history=en::rootHistory[track.rosterSlot];
-    if(!TryAcquireSRWLockExclusive(&history.lock)){++counts.busy;return false;}
+    if(!TryAcquireSRWLockExclusive(&history.lock)){witness.disposition="history busy";++counts.busy;return false;}
     const en::ReleaseRoot release{&history.lock};
     const bool sameHistory=history.actor==map && history.key==track.key && history.ownership==track.ownership &&
         history.admission==track.admission;
     const auto initial=inspect(now);
     if(!initial.Allowed()){
+        witness.disposition="owner retained stock";
         if(sameHistory)history.rootBlend={};
         return false;
     }
     if(!bound()){
+        witness.rootAction={enemy_motion::RootAuthority::Unreadable};
         if(sameHistory)history.rootBlend={};
         ++counts.invalidBinding;return false;
     }
@@ -83,6 +89,7 @@ bool Select(Id actor,const void* argument,Pose& selected,enemy_motion::WriterCal
     en::Track live{};
     const auto route=en::channel.Raw();
     tw_player_root_commit::Parent again{};
+    witness.disposition="changed before submission";
     if(!placed || frame!=en::OrdinaryFrame() || !link.Same(route) || !en::LookupTrack(map,at,live) ||
        live.key!=track.key || live.binding!=track.binding || live.ownership!=track.ownership ||
        live.admission!=track.admission || live.current.sequence!=track.current.sequence ||
@@ -90,19 +97,27 @@ bool Select(Id actor,const void* argument,Pose& selected,enemy_motion::WriterCal
        !en::worldActive || !native_join::shared.actorAllowed || native_join::practiceProfile ||
        !enemy_animation::nativeCommands || infected_archetype::registry.Find(map.spawner)!=kind ||
        !mem::Read(actor+0x100,again) || !tw_player_root_commit::SameParent(parent,again) || !bound()){
+        witness.rootAction={enemy_motion::RootAuthority::Unreadable};
         if(sameHistory)history.rootBlend={};
         ++counts.changed;return false;
     }
     if(inspect(at)!=initial){
+        witness.disposition="owner changed before submission";
         ++counts.changed;
         if(sameHistory)history.rootBlend={};
         return false;
+    }
+    const bool replace=enemy_roots::Distance(selected,*placed)>.001f;
+    if(replace&&!counts.CountReplacement(map.scope,frame,initial,[&]{return en::scopeVersion==map.scope&&en::OrdinaryFrame()==frame;})){
+        witness.rootAction={enemy_motion::RootAuthority::Unreadable};++counts.changed;return false;
     }
     if((!sameHistory||!history.rootBlend.Recent(frame,now))&&blend.largeEntrance)++counts.largeBufferedEntrances;
     history.Select(live,map,at);
     history.display=budget;
     history.rootBlend=blend;
-    if(enemy_roots::Distance(selected,*placed)<=.001f)return false;
+    if(!replace){witness.disposition="stock already matched";return false;}
+    witness.disposition="replaced translation";
+    witness.replaced=true;
     std::copy_n(placed->position.begin(),3,selected.position.begin());
     ++counts.replaced;
     if(away)++counts.replacedAwayOver1m;
@@ -118,11 +133,16 @@ Id Submit(Id actor,Id caller,const void* argument,Stock stock){
     const auto error=GetLastError();
     motion_writes::Probe<Read> probe;
     if(motion_writes::WatchingBody(actor))
-        probe.Begin(actor,Input::Local,"local pose",caller,reinterpret_cast<Id>(argument));
+        probe.Begin(actor,Input::Local,"local pose",caller,reinterpret_cast<Id>(argument),true);
     alignas(16) Pose selected{};
     if(Select<Read>(actor,argument,selected,probe.call)){
         argument=&selected;
         probe.call.submitted=ordinary_transition::Position(selected.position);
+    }
+    if(probe.call.setterState){
+        const auto decision=probe.call.rootAction;
+        probe.call.setterState->owner=decision.reason!=enemy_motion::RootAuthority::Unobserved?decision:
+            en::SampleRootState(probe.call.actor,Read::Uptime(),false,true).owner;
     }
     SetLastError(error);
     const auto result=stock(actor,argument);

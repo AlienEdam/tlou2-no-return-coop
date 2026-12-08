@@ -44,7 +44,12 @@ template<class Read=NativeRead> struct Probe {
             mem::Read(rig+0x28,asset)&&asset==resource&&
             mem::Read(a.bodyAddress+0x1b0,model)&&model==a.model;
     }
-    void Begin(Id receiver,Input kind,const char* label,Id returnAddress,Id input){
+    void SampleState(Id now,bool ownership){
+        if(call.beginUs&&(call.site==enemy_motion::RootLocalSetter||
+                call.actor.kind==static_cast<unsigned>(infected_archetype::Kind::Stalker)))
+            call.setterState=enemies::SampleRootState(call.actor,now,true,ownership,call.firstFrame);
+    }
+    void Begin(Id receiver,Input kind,const char* label,Id returnAddress,Id input,bool deferState=false){
         if(!receiver||!enemies::worldActive||enemy_animation::host||native_join::practiceProfile)return;
         const bool matrix=kind==Input::Matrix;
         Id rig{};
@@ -92,6 +97,8 @@ template<class Read=NativeRead> struct Probe {
         const auto value=Read::Position(a.bodyAddress,matrix);
         if(!value||!Bound()){++enemy_motion::journal.writerInvalid;return;}
         call.before=*value;call.beginUs=start;
+        if constexpr(requires { Read::Uptime(); })SampleState(Read::Uptime(),!deferState);
+        else SampleState(GetTickCount64(),!deferState);
     }
     void End(){
         if(!call.beginUs)return;

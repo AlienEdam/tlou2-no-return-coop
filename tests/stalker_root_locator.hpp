@@ -23,6 +23,20 @@ inline void Run(unsigned kind=2){
     const std::array<Id,6> archetype{0,encounter_start::Sid("infected-runner"),encounter_start::Sid("infected-stalker"),
         encounter_start::Sid("infected-clicker"),encounter_start::Sid("infected-shambler"),encounter_start::Sid("infected-bloater")};
     Require(kind>0&&kind<recipe.size(),"registered infected kind");
+    using Kind=standalone::infected_archetype::Kind;
+    const auto config=std::filesystem::temp_directory_path()/(L"r330-root-"+std::to_wstring(GetCurrentProcessId())+L".ini");
+    {std::ofstream empty(config);empty<<"[NoReturnStandalone]\n";}
+    en::ReadRootLocatorOption(config.c_str());
+    const auto enabled=[&]{return en::RootLocatorEnabled(static_cast<Kind>(kind));};
+    Require(enabled()==(kind==2),"only registered stalkers start enabled");
+    const auto option=[&](const wchar_t* value){
+        Require(WritePrivateProfileStringW(L"NoReturnStandalone",L"ExperimentalInfectedRoot",value,config.c_str())!=0,
+                "write isolated fixture INI");
+        en::ReadRootLocatorOption(config.c_str());
+    };
+    for(const auto value:{L"0",L"invalid",L"10"}){
+        option(value);Require(enabled()==(kind==2),"only the explicit opt-in enables another archetype");
+    }
     const auto spawner=recipe[kind];
     const Id registryScope=70000+kind;
     standalone::infected_archetype::registry.Begin(registryScope);
@@ -45,6 +59,10 @@ inline void Run(unsigned kind=2){
         const Id independent=encounter_start::Sid("fixture-independent-locomotion");
         stalkerScene.f.SetAction(independent,rootLineage);stalkerScene.NpcAction(stalkerScene.PlayerAction());
         Put(Address(stalkerScene.f.action)+0x1108,std::array<mem::Handle,2>{});
+        const auto navigation=standalone::infected_melee_draw::SetterNavigation(stalkerScene.body,
+            stalkerScene.track.binding.id,stalkerScene.track.binding.generation);
+        Require(std::string_view(navigation.action)=="Swing"&&navigation.move==independent,
+                "native setter reads the independent navigation move definition");
         Require(inspect()==standalone::enemy_motion::RootAction{Reason::Solo,independent},"read the actual unpaired controller move");
         Put(Address(stalkerScene.f.action)+0x1108,std::array<mem::Handle,2>{stalkerScene.f.enemyHandle,stalkerScene.f.physical.handle});
         Require(inspect().reason==Reason::Participant,"a named second role keeps stock control");
@@ -77,6 +95,9 @@ inline void Run(unsigned kind=2){
     using Reason=standalone::enemy_motion::RootAuthority;
     static standalone::enemy_motion::RootAction rootAction;
     rootAction={Reason::AI};
+    const auto oldNav=en::readSetterNavigation.exchange(+[](std::uintptr_t,Id,std::uint32_t){
+        return standalone::enemy_motion::Navigation{"Swing",903};
+    });
     const auto oldRoot=en::readRootController.exchange(+[](std::uintptr_t,Id,std::uint32_t){return rootAction;});
     static en::ClickerPerformer performer;
     static bool attached;
@@ -148,6 +169,22 @@ inline void Run(unsigned kind=2){
     };
     auto& counts=standalone::enemy_motion::journal.infectedRoots[kind];
     stalkerScene.render.frame=15230;samples(LanDraw);
+    if(kind!=2){
+        Require(submit(LanDraw,PcStock,caller)==PcStock&&!counts.replaced,
+                "default native setter retains the stock landing even with a fresh host pair and free ownership");
+        en::RootHistory base{};base.displayActor=stalkerScene.map;
+        auto nearTarget=BodyAt(LanDraw);nearTarget.position[0]+=.9f;
+        const auto expected=nearTarget.position;const char* origin{};
+        stalkerScene.npc.Evaluated(BodyAt(LanDraw));
+        Require(en::OrdinaryPlacement(base,base.display,stalkerScene.map,stalkerScene.render.frame,Read::tick,
+                    nearTarget,false,true,origin)&&nearTarget.position==expected,"default ordinary writer retains its sub-metre placement");
+        if(kind==1)infected_root_replay::Run(stalkerScene);
+    }
+    option(L"1");
+    Require(enabled()&&!en::RootLocatorEnabled(Kind::Unknown)&&!en::RootLocatorEnabled(Kind::Ambiguous),
+            "the opt-in requires a registered unambiguous archetype");
+    if(kind==2)option(L"0");
+    std::filesystem::remove(config);
     const auto away=counts.replacedAwayOver1m.load();
     Require(submit(LanDraw,PcStock,caller+1)==PcStock,"another stock caller reproduces the archived guest landing");
     const auto bodyBefore=counts.bodyOver1m.load(),matrixBefore=counts.matrixOver1m.load();
@@ -162,12 +199,27 @@ inline void Run(unsigned kind=2){
             counts.bodyReads==bodyRead+1&&counts.matrixReads==matrixRead+1&&
             counts.bodyOver1m==bodyBefore+1&&counts.matrixOver1m==matrixBefore+1,
             "PC1 frame 15230 stays on the independently measured LAN draw");
+    const auto frameTotal=[&]{return counts.replacedFramesByOwner[0].load();};
+    const auto firstFrame=frameTotal();
+    Require(firstFrame==1 && submit(LanDraw,PcStock,caller)==LanDraw && frameTotal()==firstFrame,
+            "two actual substitutions of one archetype in the same render count once");
+    Require(submit(LanDraw,LanDraw,caller)==LanDraw && frameTotal()==firstFrame,"matching stock adds no frame");
     const auto stock=[&]{stalkerScene.render.frame+=2;Require(submit(LanDraw,PcStock,caller)==PcStock,"retail owns this translation");};
+    auto& held=en::rootHistory[view.slot].lock;
+    AcquireSRWLockExclusive(&held);stock();ReleaseSRWLockExclusive(&held);
     performer=en::ClickerPerformer::Unknown;stock();performer=en::ClickerPerformer::Committed;stock();
     performer=en::ClickerPerformer::Free;
     for(auto reason:{Reason::Participant,Reason::Combat,Reason::Unreadable}){rootAction={reason,901};stock();}
+    Require(frameTotal()==firstFrame && !counts.replacedFramesByOwner[1] && !counts.replacedFramesByOwner[2],
+            "committed and unknown stock passes never count as replacements");
     rootAction={Reason::Solo,902};stalkerScene.render.frame+=2;
     Require(submit(LanDraw,PcStock,caller)==LanDraw,"independent active controller follows the host from the displayed rig");
+    Require(frameTotal()==firstFrame+1,"a solo replacement in the next render counts as Free");
+    motion::InfectedRootCounts scoped{};
+    const auto current=[]{return true;};
+    Require(scoped.CountReplacement(1,7,{Reason::AI},current)&&scoped.CountReplacement(1,7,{Reason::Solo},current)&&
+            scoped.CountReplacement(2,7,{Reason::AI},current)&&!scoped.CountReplacement(2,8,{Reason::AI},[]{return false;})&&
+            scoped.replacedFramesByOwner[0]==2,"same-frame actor or reason changes deduplicate, a new scope gets its own frame");
     rootAction={Reason::AI};
     attached=true;stock();attached=false;retireOnRead=freeReads+2;stock();retireOnRead=0;
     ea::host=true;stock();ea::host=false;native_join::practiceProfile=true;stock();native_join::practiceProfile=false;
@@ -280,6 +332,11 @@ inline void Run(unsigned kind=2){
         log<<batch;
         return log.good();
     });
+    if(!folder.empty()){
+        std::ofstream totals(folder/(std::string("root-frames-")+motion::Kind(kind)+".json"));
+        counts.Write(totals);
+    }
+    en::readSetterNavigation=oldNav;
     en::readClickerPerformer=oldPerformer;en::readRootController=oldRoot;en::readPhysicalAction=oldPhysical;
     native_join::practiceProfile=practice;native_join::shared.actorAllowed=allowed;ea::nativeCommands=commands;
     en::book.Link(0,false);en::channel.Reset();r52_native::Close();

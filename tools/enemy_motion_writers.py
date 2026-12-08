@@ -10,7 +10,8 @@ def same(a, b):
 
 
 class WriterIntervals:
-    def __init__(self, calls, recorded_sources):
+    def __init__(self, calls, recorded_sources, state_sources=()):
+        self.state_sources = state_sources
         self.recorded_sources = recorded_sources
         self.groups = {}
         groups = defaultdict(list)
@@ -48,7 +49,8 @@ class WriterIntervals:
             return out
         out.update(result="matrix store matches drawn step", matrixSite=matrix["site"],
                    matrixCallerRva=matrix["callerRva"])
-        bodies = [c for c in calls if not c["matrix"] and c["beginUs"] <= matrix["endUs"]]
+        bodies = [c for c in calls if not c["matrix"] and c["beginUs"] <= matrix["endUs"]
+                  and ("setterState" not in c or not same(c["before"], c["after"]))]
         if len(bodies) == 1:
             body = bodies[0]
             if (body["submittedInWorld"] and same(body["submitted"], body["after"])
@@ -58,6 +60,36 @@ class WriterIntervals:
                 out.update(result="body setter and matrix store match drawn step", bodySite=body["site"],
                            bodyCallerRva=body["callerRva"])
         return out
+
+    def step_state(self, previous, current, path):
+        if current.segment[:-1] not in self.state_sources:
+            return {}
+        result = dict(atSetter=None, atMatrix=None, atDraw=current.draw_state)
+        calls = path["calls"]
+        if previous.binding != current.binding or any(c["binding"] != current.binding for c in calls):
+            result["coverage"] = "binding changed in draw interval"
+        elif path["result"] == "call crosses a draw boundary":
+            result["coverage"] = "call crosses a draw boundary"
+        else:
+            def sample(c):
+                return dict(site=c["site"], callerRva=c["callerRva"], beginUs=c["beginUs"], endUs=c["endUs"],
+                            firstFrame=c["firstFrame"], lastFrame=c["lastFrame"], state=c.get("setterState"))
+            bodies = [c for c in calls if not c["matrix"]]
+            matrices = [c for c in calls if c["matrix"]]
+            if "matrixSite" in path:
+                result["atMatrix"] = sample(matrices[0])
+            if "bodySite" in path:
+                body, = [c for c in bodies if c["beginUs"] <= matrices[0]["endUs"]
+                         and ("setterState" not in c or not same(c["before"], c["after"]))]
+                result["atSetter"] = sample(body)
+                result["coverage"] = "body setter and matrix match"
+            elif bodies:
+                result["coverage"] = "body setter observed, causal chain unresolved"
+            elif result["atMatrix"]:
+                result["coverage"] = "matrix matched, no body setter observed"
+            else:
+                result["coverage"] = "multiple matrix stores" if len(matrices)>1 else "no matching setter"
+        return {"setterAttribution": result}
 
 
 def peer_step(previous, current, prior_match, match):
