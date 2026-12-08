@@ -112,9 +112,11 @@ inline void Exercise(actors::State& bodies){
         call(bodies.partner.address,false,false,Change::Recycle);
         actors::Store(bodies.partner.address+0x94,bodies.partner.gen);
         call(bodies.other.address,false);call(std::uintptr_t{},false);
+        const auto decisions=cam::Stats();
+        Check(decisions.find("\"reason\":\"failed run partner active camera\",\"failedEncounter\":"+std::to_string(token))!=std::string::npos&&
+              decisions.find("\"reason\":\"displayed partner camera\"")!=std::string::npos,
+              "the retained failed and generic decisions identify the screen owner after the next encounter");
     }
-    Check(cam::Stats().find("\"reason\":\"failed run partner active camera\"")!=std::string::npos,
-          "the failed-run subset names the intercepted native encounter");
     standalone::enemies::scopeVersion=initialScope;
     bodies.partner.gen=initialGeneration;actors::Store(bodies.partner.address+0x94,initialGeneration);
     actors::Store(partnerSeat,bodies.partner.Seat());

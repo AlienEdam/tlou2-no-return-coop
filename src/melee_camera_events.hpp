@@ -99,7 +99,9 @@ inline Decision Script(Id owner,Participants pair){
 inline constexpr unsigned PerBucket=8;
 class Journal {
     struct Bucket {std::array<Event,PerBucket> rows{};Id count{};};
-    using Buckets=std::array<Bucket,SiteNames.size()*SeatNames.size()*2>;
+    static constexpr auto GeneralBuckets=SiteNames.size()*SeatNames.size()*2;
+    // Retain the failure premise through the later generic requests on the way to the hideout.
+    using Buckets=std::array<Bucket,GeneralBuckets+2>;
     mutable std::mutex lock_;
     Buckets buckets_{};
     Id total_{};
@@ -109,7 +111,8 @@ class Journal {
     }
 public:
     void Add(Event e){
-        const auto i=(static_cast<unsigned>(e.site)*SeatNames.size()+static_cast<unsigned>(e.seat))*2+(e.target?1:0);
+        const auto group=e.failedEncounter?GeneralBuckets:(static_cast<unsigned>(e.site)*SeatNames.size()+static_cast<unsigned>(e.seat))*2;
+        const auto i=group+(e.target?1:0);
         std::lock_guard guard(lock_);
         auto& b=buckets_[i];e.serial=++total_;b.rows[b.count++%PerBucket]=e;
     }
