@@ -358,6 +358,15 @@ class EnemyMotionTests(unittest.TestCase):
             default=[w for group in fixture.writers.values() for w in group
                      if w.get("setterState",{}).get("disposition")=="disabled by configuration"]
             self.assertEqual(bool(default),kind!="stalker")
+            calls=[w for group in fixture.writers.values() for w in group if w.get("setterState")]
+            reasons=summary["copyMotionFrames"]["setter"]
+            for decision in ("puppet host stream","puppet hold displayed","puppet hold while history busy",
+                             "signed action","native hit reaction","signed host stun","dead or unreadable life","changed before write"):
+                frames={w["firstFrame"] for w in calls if w["setterState"]["disposition"]==decision}
+                self.assertTrue(frames,(kind,decision))
+                self.assertEqual(reasons[decision],len(frames),(kind,decision))
+            for site in ("navigation","presenter"):
+                self.assertGreater(summary["copyMotionFrames"][site]["puppet host stream"],0)
 
     def test_compiled_body_then_matrix_against_independent_lan_draws(self):
         name=os.environ.get("NR_ENEMY_MOTION_FIXTURE")

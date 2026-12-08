@@ -1,5 +1,10 @@
 // Included inside enemies, after SetFrameLocator. Every ordinary writer uses this
 // transaction. Signed actions and physics keep their existing native call sites.
+inline r20_awareness::Binding PuppetStunBinding(const enemy_animation::Map& map,const Track& track){
+    return {{map.spawner,map.peerId,map.id,map.occurrence},track.key.book,{map.id,map.handle,map.generation},
+        r20_awareness::Identity(guest_combat::Identify(native_join::native::Player(0))),
+        r20_awareness::Identity(guest_combat::Identify(native_join::native::Player(1)))};
+}
 template<class Clock,class Write>
 enemy_puppet::Decision DrivePuppet(const enemy_animation::Map& map,infected_archetype::Kind kind,enemy_puppet::Site site,
         std::uint64_t now,Clock clock,Write write,enemy_motion::WriterCall* witness,const r97_commands::Actor* job=nullptr){
@@ -16,12 +21,21 @@ enemy_puppet::Decision DrivePuppet(const enemy_animation::Map& map,infected_arch
     if(!frame||!worldActive||enemy_animation::host||native_join::practiceProfile||!enemy_animation::nativeCommands||
        !native_join::shared.actorAllowed||!LookupTrack(map,now,track)||!track.ordinaryInfected)return finish(D::Binding);
     auto& h=rootHistory[track.rosterSlot];
-    if(!TryAcquireSRWLockExclusive(&h.lock))return finish(D::Busy);
-    const ReleaseRoot release{&h.lock};
-    h.Select(track,map,now);
-    const auto refuse=[&](D d){h.puppet={};return finish(d);};
+    std::optional<ReleaseRoot> lock;
+    if(TryAcquireSRWLockExclusive(&h.lock)){
+        lock.emplace(&h.lock);
+        h.Select(track,map,now);
+    }
+    const auto refuse=[&](D d){if(lock)h.puppet={};return finish(d);};
     const auto link=channel.Raw();
     const auto word=track.admission.Read();
+    const auto floor=track.admission.gate?track.admission.gate->Floor(track.admission.lease):0;
+    const auto pastFence=[&](std::uint64_t at){
+        if(!floor||(lock&&h.committedAdmission==word))return true;
+        r97_roots::Draw draw{};
+        return r97_commands::Drawn({map.scope,map.spawner,map.occurrence},map.actor,map.id,map.generation,at,draw)&&
+            ordinary_binding::AfterFloor(draw.sequence,floor);
+    };
     const auto bound=[&](const Track& live,std::uint64_t at){
         const auto route=channel.Raw();
         const auto v=book.TryTrialAt(track.rosterSlot);
@@ -30,7 +44,7 @@ enemy_puppet::Decision DrivePuppet(const enemy_animation::Map& map,infected_arch
             (channel.PeerCapabilities()&nr_enemy::CapAuthority)&&live.ordinaryInfected&&
             live.key==track.key&&live.binding==track.binding&&live.peerId==map.peerId&&live.ownership==track.ownership&&
             live.rosterSlot==track.rosterSlot&&live.admission==track.admission&&live.admission.Read()==word&&
-            (!live.admission.gate||(word&&ordinary_binding::Gate::State(word)==ordinary_binding::Mode::Ready))&&
+            (!live.admission.gate||(word&&ordinary_binding::Gate::State(word)==ordinary_binding::Mode::Ready&&pastFence(at)))&&
             (!job||(job->admission==live.admission&&job->room==enemy_death::Room{route.hostBoot,route.joinBoot,route.run,route.encounter,live.key.book}))&&
             v.key==live.key&&v.paired&&v.peerId==map.peerId&&v.alive&&v.peerAlive&&!v.friendly&&!v.killed&&!v.peerKilled&&
             worldActive&&native_join::shared.actorAllowed&&!enemy_animation::host&&!native_join::practiceProfile&&enemy_animation::nativeCommands&&
@@ -41,9 +55,7 @@ enemy_puppet::Decision DrivePuppet(const enemy_animation::Map& map,infected_arch
     if(!owner.Allowed())return refuse(owner.reason==R::Signed?D::Signed:owner.Unknown()?D::Unknown:D::Controller);
     if(owner.move&&r97_melee::RecordedInfectedReaction(owner.move))return refuse(D::Reaction);
     if(!bound(track,now))return refuse(D::Binding);
-    const r20_awareness::Binding sight{{map.spawner,map.peerId,map.id,map.occurrence},track.key.book,
-        {map.id,map.handle,map.generation},r20_awareness::Identity(guest_combat::Identify(native_join::native::Player(0))),
-        r20_awareness::Identity(guest_combat::Identify(native_join::native::Player(1)))};
+    const auto sight=PuppetStunBinding(map,track);
     const auto stunned=[&](std::uint64_t at){
         const auto state=r15_awareness::channel.authority.ReadGuestState(link,map.scope,sight,at);
         return state&&state->stun==r20_awareness::Stun::Active;
@@ -61,10 +73,14 @@ enemy_puppet::Decision DrivePuppet(const enemy_animation::Map& map,infected_arch
         return DefenseSample(t,map,link,at)&&t.current.look==map.look&&t.current.age<=t.current.received-t.boundAt;
     };
     const bool hasSource=fresh(track,now);
-    auto next=h.puppet;
+    // A reentrant setter or a script-side lock cannot wait for the owning writer.
+    // A validated zero-step hold suppresses local travel without reading that writer's history.
+    auto next=lock&&h.committedAdmission==word?h.puppet:enemy_puppet::Playback{};
     const auto sample=HostMotionSample(track,map,now);
-    auto decision=next.Draw(displayed,hasSource?&sample:nullptr,track.current.sequence,track.current.received,frame,now);
-    if(h.display.warpFrame==frame){
+    auto decision=D::BusyHold;
+    if(lock)decision=next.Draw(displayed,hasSource?&sample:nullptr,track.current.sequence,track.current.received,frame,now);
+    else next.shown=displayed;
+    if(lock&&h.display.warpFrame==frame){
         next.frame=frame;next.at=now;next.shown=h.display.shown;next.last=decision=D::Spatial;
     }
     const auto current=[&]{
@@ -72,13 +88,16 @@ enemy_puppet::Decision DrivePuppet(const enemy_animation::Map& map,infected_arch
         Track live{};
         tw_player_root_commit::Parent again{};
         return OrdinaryFrame()==frame&&LookupTrack(map,at,live)&&bound(live,at)&&
-            live.current.sequence==track.current.sequence&&fresh(live,at)==hasSource&&alive()&&
+            live.current.sequence==track.current.sequence&&live.current.capturedUs==track.current.capturedUs&&
+            live.current.received==track.current.received&&fresh(live,at)==hasSource&&alive()&&
             native_join::native::Read(map.actor+0x100,again)&&tw_player_root_commit::SameParent(parent,again)&&
             OrdinaryRootOwner(live,map,at)==owner&&!stunned(at);
     };
     if(!current()||!write(next.shown,current))return refuse(D::Changed);
-    h.puppet=next;
-    h.Committed(next.shown,track.current.capturedUs,word);
+    if(lock){
+        h.puppet=next;
+        h.Committed(next.shown,track.current.capturedUs,word);
+    }
     ordinary_transition::journal.Root(map,frame,enemy_puppet::Names[static_cast<unsigned>(decision)],track.current.capturedUs,
         ordinary_transition::Position(next.shown.position),{},hasSource?std::optional{track.current.pose.position}:std::nullopt);
     if(decision==D::Spatial&&h.display.warpFrame!=frame){

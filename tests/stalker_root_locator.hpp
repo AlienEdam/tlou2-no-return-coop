@@ -358,13 +358,22 @@ inline void Run(unsigned kind=2){
             "the ordinary presenter cannot spend a second movement budget");
     ++stalkerScene.render.frame;Read::tick+=16;samples(wire,151);
     Require(submit(step,stockStep,caller)==step,"a stale host packet holds the displayed pose at the native setter");
+    {
+        auto& busy=en::rootHistory[stalkerScene.track.rosterSlot];
+        AcquireSRWLockExclusive(&busy.lock);
+        const en::ReleaseRoot release{&busy.lock};
+        Require(submit(step,stockStep,caller)==step,"a busy root writer holds the rig instead of accepting the local navigation proposal");
+    }
     ++stalkerScene.render.frame;Read::tick+=16;samples(wire);
     for(auto reason:{Reason::Signed,Reason::Participant,Reason::Combat,Reason::Unreadable}){
         rootAction={reason,911};Require(submit(step,stockStep,caller)==stockStep,"protected or unknown owners retain the native setter");
     }
-    rootAction={Reason::Solo,r97_melee::InfectedReactionNames.front()};
+    rootAction={Reason::Solo,standalone::r97_melee::InfectedReactionNames.front()};
     Require(submit(step,stockStep,caller)==stockStep,"a native hit reaction retains its root");
-    rootAction={Reason::AI};r52_native::Health(false);
+    rootAction={Reason::AI};
+    enemy_puppet_tests::SignedStun(en::PuppetStunBinding(stalkerScene.map,stalkerScene.track),link,stalkerScene.scope,view.slot,Read::tick,
+        [&]{Require(submit(step,stockStep,caller)==stockStep,"a live signed stun keeps the stock root");});
+    r52_native::Health(false);
     Require(submit(step,stockStep,caller)==stockStep,"a dead body retains stock physics");
     r52_native::Health(true);
     retireOnRead=freeReads+2;

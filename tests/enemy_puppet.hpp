@@ -4,6 +4,7 @@
 #include <iomanip>
 
 namespace enemy_puppet_tests {
+using guest_chase_tests::Require;
 namespace puppet=standalone::enemy_puppet;
 namespace loc=standalone::ordinary_locator;
 using Id=std::uint64_t;
@@ -18,7 +19,8 @@ inline void Archive(const char* input,const char* output){
     puppet::Pose recorded{},wire{},shown{};
     puppet::Playback playback;
     out<<std::setprecision(9);
-    while(in>>track>>frame>>now>>continuous>>ordinary>>fresh>>spatial>>seq>>received){
+    while(in>>track){
+        in>>frame>>now>>continuous>>ordinary>>fresh>>spatial>>seq>>received;
         for(auto* pose:{&recorded,&wire})
             for(unsigned i=0;i<3;++i)in>>pose->position[i];
         Require(bool(in),"complete enemy puppet replay input");
@@ -40,6 +42,30 @@ inline void Archive(const char* input,const char* output){
     }
     Require(rows&&in.eof()&&out.good(),"complete chronological puppet readbacks");
     std::cout<<"PASS archived enemy puppet and local controls on "<<rows<<" draws\n";
+}
+
+template<class Readback> void SignedStun(const standalone::r20_awareness::Binding& guest,nr_enemy::Link route,
+                                        Id scope,unsigned slot,Id at,Readback readback){
+    namespace awareness=standalone::r20_awareness;
+    auto& receiver=standalone::r15_awareness::channel.authority;
+    auto sender=std::make_unique<awareness::Authority>();
+    auto from=route;from.host=true;auto host=guest;host.npc.id=guest.target.hostId;
+    Require(host.Valid(true)&&guest.Valid(false),"stun receipt identifies both physical players and the mapped infected");
+    receiver.Begin(route,scope,at,true);sender->Begin(from,scope,at,true);
+    sender->ObserveHost(from,scope,slot,host,at,false,{},0,awareness::Stun::Active);
+    receiver.Guest(route,scope,slot,guest,at);
+    nr_enemy::Signer signer{encounter_join::Digest{19,27}};
+    auto sign=[&](auto bytes){return signer.Mac(bytes);};
+    auto verify=[&](auto bytes,auto mac){auto check=sign(bytes);return std::equal(check.begin(),check.end(),mac.begin(),mac.end());};
+    for(unsigned i=0;i<2;++i){
+        auto request=[&](auto data){sender->Receive(data,from,scope,at,verify);};
+        auto answer=[&](auto data){receiver.Receive(data,route,scope,at,verify);};
+        receiver.Send(route,scope,at,sign,request);sender->Send(from,scope,at,sign,answer);
+    }
+    const auto proof=receiver.ReadGuestState(route,scope,guest,at);
+    Require(proof&&proof->stun==awareness::Stun::Active,"authenticated stun reaches the guest for this generation");
+    readback();
+    receiver.Begin(route,scope,at,false);
 }
 
 inline void ClockControls(){

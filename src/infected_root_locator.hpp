@@ -156,11 +156,17 @@ Id Submit(Id actor,Id caller,const void* argument,Stock stock){
                 if(!argument||!mem::Read(reinterpret_cast<Id>(argument),selected)||!nr_enemy::pose::Finite(selected))return false;
                 const auto stockXYZ=ordinary_transition::Position(selected.position);
                 probe.call.stockProposal=stockXYZ;
-                probe.call.submitted=ordinary_transition::Position(pose.position);
-                const bool replaced=enemy_roots::Distance(selected,pose)>.001f||selected.rotation!=pose.rotation;
+                const bool replaced=enemy_roots::Distance(selected,pose)>.001f;
                 std::copy_n(pose.position.begin(),3,selected.position.begin());
                 selected.rotation=pose.rotation;
                 if(!current())return false;
+                auto& counts=enemy_motion::journal.infectedRoots[static_cast<unsigned>(puppetKind)];
+                const auto frame=en::OrdinaryFrame();
+                if(replaced&&!counts.CountReplacement(map.scope,frame,probe.call.rootAction,[&]{
+                    return map.scope==en::scopeVersion.load()&&frame==en::OrdinaryFrame();
+                }))return false;
+                if(replaced)++counts.replaced;
+                probe.call.submitted=ordinary_transition::Position(pose.position);
                 probe.call.replaced=replaced;
                 SetLastError(error);
                 result=stock(actor,&selected);

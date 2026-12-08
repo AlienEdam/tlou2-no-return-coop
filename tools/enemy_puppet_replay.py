@@ -69,7 +69,7 @@ def prepare(session, out):
         for track, key, kind, rows in modeled_tracks(cap):
             spatial = landings(cap, key)
             writers = WriterIntervals(cap.writers[key], cap.writer_sources)
-            has_writer = any(s[:3] in cap.writer_sources for s in [d.segment for d in rows])
+            has_writer = any(d.segment[:3] in cap.writer_sources for d in rows)
             host = motion.HostDraws(motion.latest(cap.draws[key][True]))
             clock = motion.SharedClock(cap.clocks[key[:4]])
             prev = last_packet = None

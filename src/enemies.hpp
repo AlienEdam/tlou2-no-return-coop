@@ -985,7 +985,7 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
     if(copyMotion.load(std::memory_order_relaxed)==ordinary_locator::CopyMotion::Puppet){
         const auto kind=infected_archetype::registry.Find(map.spawner);
         if(PuppetKind(kind)&&!enemy_animation::host&&enemy_animation::nativeCommands&&!native_join::practiceProfile){
-            auto decision=DrivePuppet(map,kind,enemy_puppet::Site::Presenter,now,[]{return GetTickCount64();},
+            const auto decision=DrivePuppet(map,kind,enemy_puppet::Site::Presenter,now,[]{return GetTickCount64();},
                 [&](const RootPose& pose,const auto& current){
                     if(frameActor&&(frameActor->actor!=map.actor||frameActor->generation!=map.generation||
                        frameActor->admission.Read()==0))return false;
