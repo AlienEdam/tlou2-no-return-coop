@@ -51,7 +51,8 @@ inline bool PlayerThrowDamage(void* event,void* victim,bool host,std::uint64_t n
         // The real host bottle owns every enemy burn debit, including guest throws.
         // Run the stock impact and retain its authored damage and feedback.
         const auto item=ti::TrackedItem(weapon)?weapon:ti::scriptOrigin?ti::scriptOrigin->item:0;
-        std::uintptr_t checked{};float before{},after{};
+        std::uintptr_t checked{};float before{},after{},nominal{};
+        if(!amountType||!native::Read(e+0x40,nominal)||!std::isfinite(nominal)||nominal<=0.f||nominal>1000000.f)nominal=0.f;
         const bool observe=item&&r97_melee::playerDodges.SupportsLethalContact(version)&&
             ReadHealth(native::game,target,v,component,checked,before)&&before>0;
         bool credited{};
@@ -65,7 +66,7 @@ inline bool PlayerThrowDamage(void* event,void* victim,bool host,std::uint64_t n
             if(blow.weapon!=item){blow={};blow.weapon=item;blow.detail=hits::BlowDetail::MissingPart;}
             blow.cause=hits::BlowCause::Explosive;
             host_wounds::channel.QueueHostWound(Scope(l),{key.spawner,key.occurrence,row.peerId,target.id},
-                hits::Cause::MeasuredBullet,{before,after},{item,before},now,blow);
+                hits::Cause::MeasuredExplosive,{before,after},{item,nominal},now,blow);
         }
         SetLastError(returnedError);
     }else{

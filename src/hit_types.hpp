@@ -10,10 +10,10 @@ using Time=std::uint64_t;
 constexpr Time LifeMs=3000,RetryMs=85,ObserveMs=45;
 constexpr float MaxAmount=5000.f;
 enum class Kind:std::uint8_t {Request=1,Applied,Refused};
-enum class Cause:std::uint8_t {Contact=1,Finisher,Melee,StockMelee,Opening,HealthOnly,Bullet,WeaponMelee,MeasuredBullet,MeasuredMelee,SwitchbladeFinishHealth};
+enum class Cause:std::uint8_t {Contact=1,Finisher,Melee,StockMelee,Opening,HealthOnly,Bullet,WeaponMelee,MeasuredBullet,MeasuredMelee,SwitchbladeFinishHealth,MeasuredExplosive};
 constexpr float SwitchbladeFinishAmount=15000.f;
 constexpr std::uint64_t SwitchbladeWeapon=0xc7774a1b137f27cdULL;
-inline bool Measured(Cause c){return c==Cause::MeasuredBullet||c==Cause::MeasuredMelee||c==Cause::SwitchbladeFinishHealth;}
+inline bool Measured(Cause c){return c==Cause::MeasuredBullet||c==Cause::MeasuredMelee||c==Cause::SwitchbladeFinishHealth||c==Cause::MeasuredExplosive;}
 inline bool HealthWrite(Cause c){return c==Cause::HealthOnly||Measured(c);}
 struct HealthChange {
     float before{},after{};
@@ -43,7 +43,8 @@ struct Target {
 struct HostContact {
     std::uint64_t weapon{};float raw{};
     bool operator==(const HostContact&)const=default;
-    explicit operator bool()const{return weapon&&std::isfinite(raw)&&raw>0.f&&raw<=1000000.f;}
+    // A terminal explosive can identify its owner and item without a typed nominal amount.
+    explicit operator bool()const{return weapon&&std::isfinite(raw)&&raw>=0.f&&raw<=1000000.f;}
 };
 enum class BlowCause : std::uint8_t {Unknown,Gun,Headshot,Melee,Finisher,Explosive,Count};
 enum class BlowDetail : std::uint8_t {Complete,MissingPart,MissingPoint,MissingDirection,MissingWeapon,MissingContact,AmbiguousPart,Count};
@@ -83,7 +84,9 @@ inline Time ReceiptLife(const Event& e){return TerminalImpact(e)||e.cause==Cause
 inline float DebitAmount(const Event& e){return HasMeasuredImpact(e)?e.health.before-e.health.after:e.amount;}
 inline bool Valid(const Event& e){
     if(!e.scope||!e.serial||!e.target)return false;
-    if(e.hostContact!=HostContact{}&&(!e.hostContact||!Measured(e.cause)))return false;
+    if(e.hostContact!=HostContact{}&&(!e.hostContact||!Measured(e.cause)||
+       (e.hostContact.raw==0.f&&e.cause!=Cause::MeasuredExplosive)))return false;
+    if(e.cause==Cause::MeasuredExplosive&&(!e.hostContact||e.health.after!=0.f))return false;
     if(e.cause==Cause::SwitchbladeFinishHealth)
         return !e.move&&e.hostContact==HostContact{}&&e.bullet==BulletImpact{}&&e.melee==MeleeImpact{}&&
                e.amount==SwitchbladeFinishAmount&&e.health.Valid()&&e.health.after==0.f&&e.health.before<=e.amount;

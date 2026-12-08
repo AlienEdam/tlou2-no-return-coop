@@ -42,6 +42,7 @@ inline void Remember(const Event& e,const Stamp& stamp,const nr_enemy::View& row
     std::lock_guard guard(lock);auto* s=Bound(row.slot,{e.scope,e.target,stamp});
     if(!s||s->issued)return;
     if(s->serial&&s->serial!=e.serial&&!row.reportedShot){s->ambiguous=true;return;}
+    if(row.reportedShot==e.serial)s->ambiguous=false;
     s->serial=e.serial;s->hit=hit;
 }
 inline bool Ready(unsigned index,const Key& key,std::uint64_t shot,std::uint64_t now,Blow& hit){

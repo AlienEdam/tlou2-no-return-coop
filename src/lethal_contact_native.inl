@@ -35,7 +35,7 @@ inline hits::Blow ReadImpactFields(std::uintptr_t event,unsigned type,hits::Blow
 }
 inline PhysicalBlow ReadBlow(void* packet,void* target){
     PhysicalBlow f;
-    if(issuingComponent||(!activeHost&&!activeGuest)||!packet||!target)return f;
+    if(!captureLethalContacts.load(std::memory_order_relaxed)||issuingComponent||(!activeHost&&!activeGuest)||!packet||!target)return f;
     f.event=reinterpret_cast<std::uintptr_t>(packet);f.body=reinterpret_cast<std::uintptr_t>(target);
     const auto local=native::Seat(0);
     const auto physical=r15_audio::identity::BodyOf(native::Resolve(local));

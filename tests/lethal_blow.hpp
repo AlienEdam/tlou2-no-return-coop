@@ -74,6 +74,12 @@ inline void Run(){
     h::Digest digest{};const auto inner=h::Encode<h::HostWoundDatagram>(digest,h::Kind::Request,e,10);
     auto wire=h::EncodeBlow(digest,inner,hit);h::Kind kind{};h::Event read;unsigned age{};
     Check(h::Decode(digest,wire,kind,read,age)&&read.blow==hit&&read.target==pair&&read.serial==17,"authenticated terminal contact");
+    h::Event explosion=e;explosion.cause=h::Cause::MeasuredExplosive;explosion.hostContact.raw=0;
+    h::Blow explosive=hit;explosive.cause=h::BlowCause::Explosive;
+    const auto basePacket=h::Encode<h::HostWoundDatagram>(digest,h::Kind::Request,explosion,10);
+    Check(!h::Decode(digest,basePacket,kind,read,age)&&
+          h::Decode(digest,h::EncodeBlow(digest,basePacket,explosive),kind,read,age)&&read.blow==explosive&&
+          read.cause==h::Cause::MeasuredExplosive&&!read.hostContact.raw,"signed throw retains its item without inventing nominal damage");
     wire[14]^=1;Check(!h::Decode(digest,wire,kind,read,age),"altered joint rejected");
     nr_enemy::View row;row.key={3,4,5,55,101,2};row.slot=47;row.peerId=201;row.paired=true;
     const h::Stamp stamp{5,8,99,77};const lc::Key key{scope,pair,stamp};

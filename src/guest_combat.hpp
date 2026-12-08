@@ -50,7 +50,7 @@ inline HealthSet originalSet{};
 inline Throw originalThrow{};
 inline hits::Channel channel;
 inline ProtectedCopies copies;
-inline std::atomic<bool> activeGuest{},activeHost{};
+inline std::atomic<bool> activeGuest{},activeHost{},captureLethalContacts{};
 inline std::atomic<std::uint64_t> hostContacts{},hostContactMisses{},copyContactsBlocked{};
 inline std::atomic<std::uint64_t> hostReplicaMeleeBlocked{},hostReplicaHealthOnlyBlocked{};
 inline std::atomic<std::uint64_t> hostReplicaBulletBlocked{},hostBulletDispatches{};
@@ -60,6 +60,7 @@ inline void Link(std::uint64_t now) {
     const auto l=enemies::CurrentLink();
     const bool fresh=l.Fresh(now);
     const bool lethal=r97_melee::playerDodges.SupportsLethalContact(enemies::scopeVersion.load());
+    captureLethalContacts.store(fresh&&lethal,std::memory_order_relaxed);
     channel.Link(Scope(l),l.host,now,fresh,false,lethal);
     const bool hostReactions=r97_melee::playerDodges.SupportsHostClickerReactions(enemies::scopeVersion.load());
     host_wounds::channel.Link(Scope(l),l.host,now,fresh,hostReactions,lethal);
@@ -67,7 +68,7 @@ inline void Link(std::uint64_t now) {
     copies.Select(scope);activeGuest.store(static_cast<bool>(scope),std::memory_order_release);
     activeHost.store(l.host&&l.enabled&&static_cast<bool>(Scope(l))&&native_join::shared.actorAllowed,std::memory_order_release);
 }
-inline void Clear() {activeHost=false;activeGuest=false;copies.Select({});channel.Clear();host_wounds::channel.Clear();}
+inline void Clear() {captureLethalContacts=false;activeHost=false;activeGuest=false;copies.Select({});channel.Clear();host_wounds::channel.Clear();}
 inline bool Amount(std::uintptr_t event,float& amount) {
     std::uintptr_t type{};
     return native::Read(event,type)&&(type==native::game+0x2b39e80||type==native::game+0x2c518d8)&&

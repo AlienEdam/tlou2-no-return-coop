@@ -4,6 +4,7 @@
 #include "melee_trace.hpp"
 #include "lib/run-join/encounter-join/join_net.hpp"
 #include <variant>
+#include <vector>
 
 // Each stream authenticates a single direction for one paired spawn. The receiving
 // script thread settles the native outcome before sending an acknowledgment.
@@ -135,7 +136,7 @@ inline std::vector<std::uint8_t> EncodeBlow(const Digest& key,Bytes inner,const 
     std::copy(digest.begin(),digest.end(),w.end()-32);return w;
 }
 inline bool Decode(const Digest& key,Bytes w,Kind& kind,Event& e,unsigned& age){
-    if(!IsBlow(w))return DecodeBase(key,w,kind,e,age);
+    if(!IsBlow(w))return DecodeBase(key,w,kind,e,age)&&e.cause!=Cause::MeasuredExplosive;
     if(w.size()<BlowHeader+HealthDatagram{}.size()+32||w.size()>BlowHeader+MeasuredImpactDatagram{}.size()+32)return false;
     const auto inner=w.subspan(BlowHeader,w.size()-BlowHeader-32);
     if(inner[1]!=w[1]||IsBlow(inner)||!DecodeBase(key,inner,kind,e,age)||!e.health.Valid()||e.health.after!=0)return false;
@@ -145,7 +146,7 @@ inline bool Decode(const Digest& key,Bytes w,Kind& kind,Event& e,unsigned& age){
     Blow hit;hit.cause=static_cast<BlowCause>(w[4]);hit.detail=static_cast<BlowDetail>(w[5]);
     std::memcpy(&hit.weapon,&w[6],8);std::memcpy(&hit.joint,&w[14],8);
     std::memcpy(hit.point.data(),&w[22],16);std::memcpy(hit.ray.data(),&w[38],16);
-    if(!hit.Valid()||(e.hostContact&&e.hostContact.weapon!=hit.weapon)||(e.bullet.weapon&&e.bullet.weapon!=hit.weapon))return false;
+    if((e.cause==Cause::MeasuredExplosive&&hit.cause!=BlowCause::Explosive)||!hit.Valid()||(e.hostContact&&e.hostContact.weapon!=hit.weapon)||(e.bullet.weapon&&e.bullet.weapon!=hit.weapon))return false;
     e.blow=hit;return true;
 }
 enum class Origin {Guest,Host};
@@ -222,6 +223,8 @@ class Channel {
         Event e{scope,next_+1,target,amount,cause,move,bullet,melee,health,contact};
         // now is the native contact time. The network thread can refresh this same
         // connection before the contact returns. Preserve the contact's original age.
+        if(cause==Cause::MeasuredExplosive&&(!lethalContacts_||!authored.Valid()||
+           authored.cause!=BlowCause::Explosive||authored.weapon!=contact.weapon))return false;
         const Time born=observed?observed:now;
         const Time latest=(std::max)(now,linkedAt_);
         if((origin_==Origin::Host)!=bool(contact)||receiver_||!paired_||scope_!=scope||!lastReady_||
@@ -263,8 +266,8 @@ public:
                     case WoundState::DeathReported:state="awaiting-local-death";break;
                     default:break;
                 }
-                out+=",\"attack\":\""+std::string(e.cause==Cause::MeasuredBullet?"bullet":"melee")+"\",\"weaponId\":\""+std::to_string(e.hostContact.weapon)+"\""+
-                     ",\"rawAmount\":"+std::to_string(e.hostContact.raw)+",\"hostBeforeHp\":"+std::to_string(e.health.before)+",\"hostAfterHp\":"+std::to_string(e.health.after);
+                out+=",\"attack\":\""+std::string(e.cause==Cause::MeasuredExplosive?"explosive":e.cause==Cause::MeasuredBullet?"bullet":"melee")+"\",\"weaponId\":\""+std::to_string(e.hostContact.weapon)+"\""+
+                     ",\"rawAmount\":"+(e.hostContact.raw>0?std::to_string(e.hostContact.raw):"null")+",\"hostBeforeHp\":"+std::to_string(e.health.before)+",\"hostAfterHp\":"+std::to_string(e.health.after);
                 if(!r.host)out+=",\"guestOutcome\":\""+std::string(state)+"\",\"guestBeforeHp\":"+(r.wound.observed?std::to_string(r.wound.before):"null")+
                                 ",\"guestAfterHp\":"+(r.wound.observed?std::to_string(r.wound.after):"null")+
                                 ",\"guestRosterOnly\":"+(r.wound.rosterOnly?"true":"false");
