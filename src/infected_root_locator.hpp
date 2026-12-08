@@ -21,7 +21,10 @@ bool Select(Id actor,const void* argument,Pose& selected,enemy_motion::WriterCal
     const auto now=Read::Uptime(),frame=en::OrdinaryFrame();
     const auto link=en::channel.Raw();
     en::Track track{};
-    if(!en::LookupTrack(map,now,track) || !en::FreshRootPair(track,map,link,now)){++counts.noSource;return false;}
+    if(!en::LookupTrack(map,now,track)||
+       ordinary_locator::SelectRootSource(true,false,false,en::FreshRootPair(track,map,link,now))!=ordinary_locator::RootSource::HostPair){
+        ++counts.noSource;return false;
+    }
     const auto word=track.admission.Read();
     const auto bound=[&]{
         const auto view=en::book.TryTrialAt(track.rosterSlot);
@@ -95,6 +98,7 @@ bool Select(Id actor,const void* argument,Pose& selected,enemy_motion::WriterCal
         if(sameHistory)history.rootBlend={};
         return false;
     }
+    if((!sameHistory||!history.rootBlend.Recent(frame,now))&&blend.largeEntrance)++counts.largeBufferedEntrances;
     history.Select(live,map,at);
     history.display=budget;
     history.rootBlend=blend;

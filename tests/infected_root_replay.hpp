@@ -5,15 +5,16 @@ using namespace guest_chase_tests;
 namespace loc=standalone::ordinary_locator;
 struct Frame {
     unsigned run{},track{};
-    Id frame{},us{};
+    Id frame{},us{},activeMs{};
     bool continuous{},fresh{},ordinary{},spatial{},pairedDraw{},twoPackets{},setter{},frameWriter{};
-    xyz actual{},wire{},lan{};
+    xyz actual{},wire{},lan{},frameDestination{};
 };
 inline bool Read(std::istream& in,Frame& r){
     if(!(in>>r.run))return false;
     in>>r.track>>r.frame>>r.us>>r.continuous>>r.fresh>>r.ordinary>>r.spatial>>r.pairedDraw>>r.twoPackets>>r.setter>>r.frameWriter;
-    for(auto* point:{&r.actual,&r.wire,&r.lan})for(auto& value:*point)in>>value;
-    Require(bool(in),"complete two-seat runner frame");
+    for(auto* point:{&r.actual,&r.wire,&r.lan,&r.frameDestination})for(auto& value:*point)in>>value;
+    in>>r.activeMs;
+    Require(bool(in)&&r.run>=2&&r.run<=4&&r.activeMs,"complete two-seat runner frame");
     return true;
 }
 inline void Run(RunnerScene& s){
@@ -26,6 +27,8 @@ inline void Run(RunnerScene& s){
     xyz observed{},shown{};
     loc::Return oldGlide{},fallback{};
     en::RootHistory history{};
+    struct Totals { Id activeMs{};unsigned legacy{},revised{},buffered{},largeEntrance{}; };
+    std::array<Totals,5> runs{};
     unsigned rows{};
     while(Read(in,r)){
         const bool continuous=r.continuous&&previous.run==r.run&&previous.track==r.track;
@@ -35,27 +38,38 @@ inline void Run(RunnerScene& s){
         }
         const auto pose=[](const xyz& x){const auto p=BodyAt(x);return loc::Pose{p.position,p.rotation};};
         const auto now=r.us/1000;
-        bool oldStarted{},newStarted{};
+        bool oldStarted{},newStarted{},takeover{};
+        bool corrected{};
+        float priorError{};
         auto next=r.actual;
-        if(continuous&&r.fresh&&r.ordinary&&!r.spatial){
+        if(continuous&&r.ordinary&&!r.spatial&&(r.frameWriter||(r.fresh&&r.setter))){
             loc::Pose result{};
-            if(r.frameWriter)loc::GuardJump(oldGlide,pose(observed),pose(r.wire),false,static_cast<double>(now),result,&oldStarted,true);
-            if((r.frameWriter||r.setter)&&r.twoPackets){
+            const auto& oldTarget=r.fresh?r.wire:r.frameDestination;
+            if(r.frameWriter)loc::GuardJump(oldGlide,pose(observed),pose(oldTarget),false,static_cast<double>(now),result,&oldStarted,true);
+            const auto source=loc::SelectRootSource(true,r.frameWriter,r.fresh,r.twoPackets);
+            if(source==loc::RootSource::HostPair||source==loc::RootSource::HostPresentation){
+                // The original frame object setter is the independent proof that the ordinary
+                // presenter already selected a destination. Single-packet input never grants
+                // permission to replace a retail root setter.
+                const auto& destination=r.twoPackets?r.wire:r.frameDestination;
+                takeover=!history.rootBlend.Recent(r.frame,now);
+                priorError=r.pairedDraw?standalone::enemy_motion::Distance(shown,r.lan):0;
+                corrected=true;
                 s.render.frame=r.frame;s.npc.Evaluated(BodyAt(shown));
-                auto target=BodyAt(r.wire);
+                auto target=BodyAt(destination);
                 const char* origin=nullptr;
                 Require(en::OrdinaryPlacement(history,history.display,s.map,r.frame,now,target,false,true,origin,&history.rootBlend),
                         "runner frame uses the measured rig and the production ordinary placement budget");
                 std::copy_n(target.position.begin(),3,next.begin());
                 fallback={};
-            }else if(r.frameWriter){
+            }else if(source==loc::RootSource::FrameTimeline){
                 history.rootBlend={};
-                if(loc::GuardJump(fallback,pose(shown),pose(r.wire),false,static_cast<double>(now),result,&newStarted,true)){
-                    auto target=BodyAt(r.wire);target.position=result.position;
+                if(loc::GuardJump(fallback,pose(shown),pose(oldTarget),false,static_cast<double>(now),result,&newStarted,true)){
+                    auto target=BodyAt(oldTarget);target.position=result.position;
                     s.render.frame=r.frame;s.npc.Evaluated(BodyAt(shown));
                     const char* origin=nullptr;
                     Require(en::OrdinaryPlacement(history,history.display,s.map,r.frame,now,target,false,true,origin),
-                            "runner fallback retains the existing displayed-root hand-back");
+                            "uncorroborated frame timeline keeps its measured legacy readback");
                     std::copy_n(target.position.begin(),3,next.begin());
                 }
             }
@@ -67,9 +81,20 @@ inline void Run(RunnerScene& s){
         Require(standalone::animation::TraceSkeleton(s.body,completed),"read completed runner matrix after placement");
         out<<r.run<<' '<<r.track<<' '<<r.frame<<' '<<oldStarted<<' '<<newStarted;
         for(auto x:completed.position)out<<' '<<x;
-        out<<'\n';
+        const bool largeEntrance=corrected&&takeover&&history.rootBlend.largeEntrance;
+        out<<' '<<corrected<<' '<<takeover<<' '<<priorError<<' '<<largeEntrance<<'\n';
+        auto& total=runs[r.run];
+        Require(!total.activeMs||total.activeMs==r.activeMs,"same guest active clock throughout each runner replay");
+        total.activeMs=r.activeMs;total.legacy+=oldStarted;total.revised+=newStarted;
+        total.buffered+=corrected;total.largeEntrance+=largeEntrance;
         observed=r.actual;shown=completed.position;previous=r;++rows;
     }
     Require(in.eof()&&out.good()&&rows,"runner frames and evaluated destinations saved");
+    for(unsigned i=2;i<=4;++i){
+        const auto& t=runs[i];
+        std::cout<<"Archived runner run "<<i<<" active ms "<<t.activeMs<<" legacy starts "<<t.legacy
+                 <<" revised legacy starts "<<t.revised<<" buffered frames "<<t.buffered<<" buffered entrances over 1 m "<<t.largeEntrance<<"\n";
+        Require(t.buffered&&t.legacy&&Id{60000}*t.revised<2*t.activeMs,"runner fallback glide starts below two per guest-active minute");
+    }
 }
 }

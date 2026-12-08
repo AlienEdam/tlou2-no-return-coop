@@ -28,6 +28,14 @@ inline void Run(unsigned kind=2){
     standalone::infected_archetype::registry.Begin(registryScope);
     standalone::infected_archetype::registry.Observe(registryScope,spawner,archetype[kind]);
     if(kind==1){
+        namespace loc=standalone::ordinary_locator;
+        using Source=loc::RootSource;
+        Require(loc::SelectRootSource(true,false,true,false)==Source::Stock&&
+                loc::SelectRootSource(true,false,false,true)==Source::HostPair&&
+                loc::SelectRootSource(true,true,true,false)==Source::HostPresentation&&
+                loc::SelectRootSource(true,true,false,false)==Source::FrameTimeline&&
+                loc::SelectRootSource(false,true,true,true)==Source::FrameTimeline,
+                "a single host destination belongs only to its ordinary frame writer");
         using Reason=standalone::enemy_motion::RootAuthority;
         const auto inspect=[&]{return standalone::infected_melee_draw::OrdinaryRootController(stalkerScene.body,
             stalkerScene.track.binding.id,stalkerScene.track.binding.generation);};
@@ -264,10 +272,12 @@ inline void Run(unsigned kind=2){
     }
     journal.SetRoom({});
     const auto folder=enemy_motion_tests::FixtureFolder();
+    std::ofstream log;
+    if(!folder.empty())log.open(folder/(std::string("root-decisions-")+motion::Kind(kind)+".jsonl"));
     journal.Drain([&](const auto& batch){
         if(folder.empty())return true;
-        std::ofstream log(folder/(std::string("root-decisions-")+motion::Kind(kind)+".jsonl"));
-        log<<batch<<'\n';return log.good();
+        log<<batch;
+        return log.good();
     });
     en::readClickerPerformer=oldPerformer;en::readRootController=oldRoot;en::readPhysicalAction=oldPhysical;
     native_join::practiceProfile=practice;native_join::shared.actorAllowed=allowed;ea::nativeCommands=commands;

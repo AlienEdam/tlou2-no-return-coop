@@ -92,7 +92,7 @@ inline constexpr char JobMatrixStore[]="animation job 0x40 matrix commit";
 inline constexpr char ActorMatrixStore[]="actor frame group matrix commit";
 struct InfectedRootCounts {
     std::array<std::atomic<Id>,static_cast<unsigned>(RootAuthority::Count)> ownerReads{};
-    std::atomic<Id> presentationFrames{},legacyGlideStarts{};
+    std::atomic<Id> presentationFrames{},legacyGlideStarts{},largeBufferedEntrances{};
     std::atomic<Id> mapped{}, measured{}, stockOver1m{}, stockAwayOver1m{}, replaced{}, replacedAwayOver1m{};
     std::atomic<Id> noSource{}, localAction{}, unknownAction{}, invalidBinding{}, changed{}, busy{};
     std::atomic<Id> bodyReads{}, bodyOver1m{}, matrixReads{}, matrixOver1m{};
@@ -102,7 +102,7 @@ struct InfectedRootCounts {
             if(i>1)out<<',';
             out<<'\"'<<RootReasons[i]<<"\":"<<ownerReads[i];
         }
-        out<<"},\"presentationFrames\":"<<presentationFrames<<",\"legacyGlideStarts\":"<<legacyGlideStarts<<",\"mappedCalls\":"<<mapped<<",\"measuredProposals\":"<<measured
+        out<<"},\"presentationFrames\":"<<presentationFrames<<",\"legacyGlideStarts\":"<<legacyGlideStarts<<",\"bufferedEntrancesOver1m\":"<<largeBufferedEntrances<<",\"mappedCalls\":"<<mapped<<",\"measuredProposals\":"<<measured
            <<",\"stockFromRigOver1m\":"<<stockOver1m<<",\"stockAwayFromHostOver1m\":"<<stockAwayOver1m
            <<",\"translationsReplaced\":"<<replaced<<",\"awayProposalsReplaced\":"<<replacedAwayOver1m
            <<",\"noFreshHostPair\":"<<noSource<<",\"localAction\":"<<localAction<<",\"unreadableAction\":"<<unknownAction

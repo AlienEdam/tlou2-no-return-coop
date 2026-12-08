@@ -133,6 +133,7 @@ def run(session, out, all_launches):
                 # second authenticated packet or a read of the native controller.
                 free = row.owner == "host ordinary" and nav not in COMMITTED | AMBIGUOUS | {"committed native action","committed or unreadable",
                         "navigation action unreadable","infected performer unreadable","no current navigation track","ordinary navigation ownership released"}
+                free = free and (key,row.gen,row.frame) not in exact_moves
                 if not continuous:
                     previous_packet = last_packet = None
                 if fresh:
@@ -141,12 +142,16 @@ def run(session, out, all_launches):
                         previous_packet,last_packet = last_packet,(arrived,row.wire)
                 pair = bool(fresh and previous_packet and 0 < last_packet[0]-previous_packet[0] <= 150000
                             and 0 <= row.us-previous_packet[0] <= 150000 and dist(previous_packet[1],row.wire) <= 4)
-                own_calls = path.get("calls", [])
+                own_calls = [w for w in path.get("calls", []) if continuous and prev.us < w["beginUs"] <= w["endUs"] < row.us
+                             and prev.frame <= w["firstFrame"] <= w["lastFrame"] <= row.frame]
                 setter = any(w["callerRva"]==ROOT_SETTER for w in own_calls)
-                ordinary = any(w["site"]=="ordinary frame object locator" for w in own_calls)
+                ordinary_call = next((w for w in reversed(own_calls) if w["site"]=="ordinary frame object locator"
+                                      and w["submittedInWorld"] and w["submitted"] is not None),None)
+                ordinary = ordinary_call is not None
                 phases[(bool(continuous),bool(fresh),bool(free))] += 1
                 vals = [tracks,row.frame,row.us,int(bool(continuous)),int(fresh),int(free),int(spatial),int(bool(remote)),int(pair),int(setter),int(ordinary),
-                        *row.rig,*(row.wire or (0,0,0)),*(remote[0] if remote else (0,0,0))]
+                        *row.rig,*(row.wire or (0,0,0)),*(remote[0] if remote else (0,0,0)),
+                        *(ordinary_call["submitted"] if ordinary else (0,0,0))]
                 replay.write(" ".join(map(str,vals))+"\n")
                 prev = row
     en = status["PC1"]["enemies"]
@@ -161,11 +166,25 @@ def run(session, out, all_launches):
     print(session.name, len(jumps), dict(report["navigationCounts"]), dict(tally), flush=True)
 
 
+def pack_runs(directory, output):
+    with output.open("wb") as stream:
+        for number in (2,3,4):
+            recording = directory / f"r327-run{number}"
+            active_ms = json.loads((recording / "audit.json").read_bytes())["guestActiveMs"]
+            with (recording / "runner-frames.tsv").open("rb") as source:
+                for line in source:
+                    stream.write(f"{number} ".encode("ascii") + line.rstrip() + f" {active_ms}\n".encode("ascii"))
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("session", type=Path)
     ap.add_argument("output", type=Path)
     ap.add_argument("--all-launches", action="store_true")
+    ap.add_argument("--pack-runs", action="store_true", help="combine the three scored run directories into the native replay input")
     args = ap.parse_args()
+    if args.pack_runs:
+        pack_runs(args.session,args.output)
+        raise SystemExit(0)
     args.output.mkdir(parents=True,exist_ok=True)
     run(args.session, args.output, args.all_launches)

@@ -31,17 +31,30 @@ struct Entrance {
     }
 };
 
+inline float Metres(const Pose& a,const Pose& b){
+    return std::hypot(a.position[0]-b.position[0],a.position[1]-b.position[1],a.position[2]-b.position[2]);
+}
+enum class RootSource { Stock, FrameTimeline, HostPair, HostPresentation };
+inline RootSource SelectRootSource(bool capable,bool frameWriter,bool currentPresentation,bool hostPair){
+    if(capable&&hostPair)return RootSource::HostPair;
+    if(capable&&frameWriter&&currentPresentation)return RootSource::HostPresentation;
+    return frameWriter?RootSource::FrameTimeline:RootSource::Stock;
+}
 // Both ordinary writers reuse one displayed-pose handoff per render and binding.
 struct RootBlend {
     Entrance entrance{};
     std::uint64_t frame{};
     Pose target{};
+    bool largeEntrance{};
     bool Recent(std::uint64_t draw,std::uint64_t now)const{
         return frame&&draw>=frame&&draw-frame<=1&&now>=entrance.frameAt&&now-entrance.frameAt<=150;
     }
     const Pose& Target(const Pose& displayed,const Pose& host,std::uint64_t draw,std::uint64_t now){
         const bool continuous=Recent(draw,now);
-        if(!continuous)entrance.Stock(now);
+        if(!continuous){
+            entrance.Stock(now);
+            largeEntrance=Metres(displayed,host)>1.f;
+        }
         if(!continuous||draw!=frame)target=entrance.Draw(displayed,host,now);
         frame=draw;
         return target;
@@ -59,9 +72,6 @@ inline bool SameDestination(const Pose& a,const Pose& b){
 // (paired.c:570-646, which snaps at 4 m or more). r217: 2.41 m and 2.17 m single-frame
 // steps when the buffered host target leapt ahead of the drawn infected.
 inline constexpr float JumpMetres=1.f;
-inline float Metres(const Pose& a,const Pose& b){
-    return std::hypot(a.position[0]-b.position[0],a.position[1]-b.position[1],a.position[2]-b.position[2]);
-}
 // The guest can resume chasing from a parked navigation result while its last
 // evaluated rig is still on the host path. Correct the input to native navigation
 // until the two destinations agree. Local navigation continues to choose facing.

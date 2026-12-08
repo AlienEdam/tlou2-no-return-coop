@@ -1053,8 +1053,18 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
         }
     }
     const auto rootKind=infected_archetype::registry.Find(map.spawner);
-    const bool stream=fresh&&!visual&&!warped&&hostPair&&readRootController.load()&&infected_archetype::OrdinaryRoot(rootKind)&&
-        FreshRootPair(chosen,map,channel.Raw(),now);
+    // The setter can replace a stock proposal only with two corroborated host poses.
+    // This presenter also has an already-accepted host destination of its own. Keep
+    // that destination's authority and approach it from the same displayed position.
+    const auto rootLink=channel.Raw();
+    const bool pairSource=hostPair&&FreshRootPair(chosen,map,rootLink,now);
+    const auto presentationSource=[&](const Track& t,const nr_enemy::Link& route,std::uint64_t at){
+        return t.key.run==route.run&&t.key.encounter==route.encounter&&(channel.PeerCapabilities()&nr_enemy::CapAuthority)&&
+            DefenseSample(t,map,route,at)&&t.current.look==map.look&&t.current.age<=t.current.received-t.boundAt;
+    };
+    const bool capable=fresh&&!visual&&!warped&&readRootController.load()&&infected_archetype::OrdinaryRoot(rootKind);
+    const auto rootSource=ordinary_locator::SelectRootSource(capable,true,presentationSource(chosen,rootLink,now),pairSource);
+    const bool stream=rootSource==ordinary_locator::RootSource::HostPair||rootSource==ordinary_locator::RootSource::HostPresentation;
     const auto rootAction=stream?OrdinaryRootOwner(chosen,map,now):enemy_motion::RootAction{};
     if(stream&&!rootAction.Allowed()){h.rootBlend={};return false;}
     if(!stream&&!visual)h.rootBlend={};
@@ -1107,16 +1117,18 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
     }
     auto blend=h.rootBlend;
     if(stream){
-        if(!IndependentRootSpace(map.actor)||!recoverySafe())return false;
-        std::copy_n(chosen.current.pose.position.begin(),3,desired.position.begin());
+        if(!IndependentRootSpace(map.actor)||enemy_death::retail::ReadBound(base,map.actor,map.id,map.generation)!=enemy_death::Life::Alive)return false;
+        if(pairSource)std::copy_n(chosen.current.pose.position.begin(),3,desired.position.begin());
+        else std::copy_n(target.position.begin(),3,desired.position.begin());
     }
     const auto streamCurrent=[&]{
         if(!stream)return true;
         const auto at=(std::max)(now,GetTickCount64());
         Track live{};
         return LookupTrack(map,at,live)&&live.key==chosen.key&&live.binding==chosen.binding&&live.ownership==chosen.ownership&&
-            live.admission==chosen.admission&&live.current.sequence==chosen.current.sequence&&FreshRootPair(live,map,channel.Raw(),at)&&
-            IndependentRootSpace(map.actor)&&OrdinaryRootOwner(live,map,at)==rootAction&&recoverySafe();
+            live.admission==chosen.admission&&live.current.sequence==chosen.current.sequence&&rootLink.Same(channel.Raw())&&
+            (pairSource?FreshRootPair(live,map,rootLink,at):presentationSource(live,rootLink,at))&&IndependentRootSpace(map.actor)&&
+            OrdinaryRootOwner(live,map,at)==rootAction&&enemy_death::retail::ReadBound(base,map.actor,map.id,map.generation)==enemy_death::Life::Alive;
     };
     auto displayBudget=h.display;
     if(chosen.ordinaryInfected&&(!OrdinaryPlacement(h,displayBudget,map,frame,now,desired,warped,frameActor!=nullptr,recoverySource,stream?&blend:nullptr)||
@@ -1141,7 +1153,9 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
        (admission&&chosen.admission.Read()!=admission))return false;
     h.display=displayBudget;
     if(stream){
-        if(h.rootBlend.frame!=frame)++enemy_motion::journal.infectedRoots[static_cast<unsigned>(rootKind)].presentationFrames;
+        auto& counts=enemy_motion::journal.infectedRoots[static_cast<unsigned>(rootKind)];
+        if(h.rootBlend.frame!=frame)++counts.presentationFrames;
+        if(!h.rootBlend.Recent(frame,now)&&blend.largeEntrance)++counts.largeBufferedEntrances;
         h.rootBlend=blend;h.jumpGlide={};
     }
     h.gapFollow=gap;
