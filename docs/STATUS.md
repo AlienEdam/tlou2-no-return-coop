@@ -1,7 +1,7 @@
 # Status
 
-r320 is a local feature branch based on r317. Its offline checks cover physical rescue retries,
-stock lethal contact fields, and signed finisher observations. Paired gameplay validation is pending.
+The combined release covers Holdout stability, backpack draws, rescue retries, lethal effects,
+clicker and runner melee, and per-enemy motion. These changes await paired gameplay validation.
 
 The table identifies the builds used for each two-PC observation. The release number is in [VERSION](../VERSION).
 
