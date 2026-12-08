@@ -1,5 +1,6 @@
 #pragma once
 #include "host_hang_markers.hpp"
+#include "scheduler_waits.hpp"
 #include <dbghelp.h>
 #include <filesystem>
 #include <fstream>
@@ -54,7 +55,8 @@ struct Incident {
     DWORD pid{}, workerThread{};
     int paused{-1}, foreground{-1};
     std::string stem;
-    void Write(std::ostream& out, DumpState state, DWORD error) const {
+    scheduler_waits::Sample waitSample{};
+    void Write(std::ostream& out, DumpState state, DWORD error, const scheduler_waits::Sample* later=nullptr) const {
         out << "{\"marker\":";
         WriteMarker(out, marker);
         out << ",\"detectedTick\":" << detected << ",\"staleMs\":" << detected - marker.progress
@@ -64,8 +66,13 @@ struct Incident {
             << ",\"paused\":" << BoolOrNull(paused) << ",\"foreground\":" << BoolOrNull(foreground)
             << ",\"dumpState\":\"" << DumpNames[static_cast<size_t>(state)] << "\",\"dumpError\":" << error
             << ",\"dumpFlags\":" << (state==DumpState::ReceiptOnly?0u:static_cast<unsigned>(DumpType)) << ",\"dumpFile\":";
-        if(state==DumpState::ReceiptOnly)out<<"null}";
-        else out<<'\"'<<stem<<".dmp\"}";
+        if(state==DumpState::ReceiptOnly)out<<"null";
+        else out<<'\"'<<stem<<".dmp\"";
+        out<<",\"schedulerAtStall\":";
+        if(waitSample.tick) scheduler_waits::Write(out,waitSample); else out<<"null";
+        out<<",\"schedulerFollowup\":";
+        if(later) scheduler_waits::Write(out,*later); else out<<"null";
+        out<<'}';
     }
 };
 class Watchdog {
@@ -75,6 +82,8 @@ class Watchdog {
     // Only the diagnostic worker captures. The status worker may read the immutable first record
     // after publication, even if DbgHelp or the much larger ordinary status writer subsequently stalls.
     Incident first_{};
+    scheduler_waits::Sample later_{};
+    std::atomic<bool> laterReady_{};
     std::atomic_flag polling_ = ATOMIC_FLAG_INIT;
     std::atomic<unsigned> receiptCount_{};
     Tick lastReceiptEncounter_{},lastReceiptFrame_{},lastReceiptProgress_{},lastPaused_{},lastFileStamp_{};
@@ -87,9 +96,20 @@ public:
     template<class Pause, class Dumper>
     void Poll(const std::filesystem::path& folder, Tick now, Pause pause, const Dumper& dumper) {
         pollTick_.store(now, std::memory_order_relaxed);
-        if (State() != DumpState::Watching || polling_.test_and_set(std::memory_order_acquire)) return;
+        if (polling_.test_and_set(std::memory_order_acquire)) return;
         struct Unlock { std::atomic_flag& flag; ~Unlock(){flag.clear(std::memory_order_release);} } unlock{polling_};
-        if (State() != DumpState::Watching) return;
+        const auto current=State();
+        if (current!=DumpState::Watching) {
+            if ((current==DumpState::Written || current==DumpState::Failed) && !laterReady_.load() &&
+                first_.waitSample.tick && now>=first_.detected+freeze::SampleGapMs) {
+                later_=scheduler_waits::ReadIncident(now,journal_.frameBeat.load());
+                laterReady_.store(true,std::memory_order_release);
+                std::ostringstream out;
+                first_.Write(out,current,error_,&later_);
+                SaveFile(folder/(first_.stem+".json"),out.str());
+            }
+            return;
+        }
         const auto stale = journal_.Stale(now);
         if (!stale) return;
         const auto paused=pause();
@@ -131,6 +151,7 @@ public:
         }
         if(stale->scope==Scope::Between && journal_.frameBeat.load(std::memory_order_relaxed)!=frame)return;
         if(pause()==1){lastPaused_=now;return;}
+        if(scheduler_waits::verifiedImage.load()) incident.waitSample=scheduler_waits::ReadIncident(now,frame);
         first_=incident;
         state_.store(DumpState::Writing, std::memory_order_release);
         save(DumpState::Writing, 0);
@@ -159,7 +180,9 @@ public:
         if (const auto m = journal_.Read()) WriteMarker(out, *m); else out << "null";
         out << ",\"firstStale\":";
         if (state == DumpState::Watching) out << "null";
-        else first_.Write(out, state, state == DumpState::Failed ? error_ : 0);
+        else first_.Write(out, state, state == DumpState::Failed ? error_ : 0,
+                          laterReady_.load(std::memory_order_acquire)?&later_:nullptr);
+        out<<",\"schedulerPinsReady\":"<<(scheduler_waits::verifiedImage.load()?"true":"false");
         out << '}';
     }
 };

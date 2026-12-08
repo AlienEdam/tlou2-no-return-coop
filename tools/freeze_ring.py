@@ -10,11 +10,18 @@ OPS = ("between-callbacks", "vm-callback", "signed-collect", "signed-service", "
 KEYS = ("tick", "threadId", "encounter", "callbackId", "serviceId", "invocationId", "frameSerial",
         "symbol", "spawner", "occurrence", "episode", "phase", "wire", "operation", "entry", "open")
 EXCEPTION_KEYS = ("tick", "threadId", "site", "code", "moduleBase", "faultRva", "faultAddress")
+PREFIX_WORDS = 268+1+512*17+1+2048*8+2
+GROUP_KEYS = ("tick", "threadId", "frameTick", "call", "event", "callerRva", "actor", "seat", "stack",
+              "group", "slot", "count", "reading", "activeCalls", "component", "generation")
+GROUP_EVENTS = ("enable-before", "enable-after", "disable-before", "disable-after", "retail-assertion",
+                "partner-enable-skipped", "partner-disable-skipped")
+GROUP_READINGS = ("unreadable", "absent", "present", "changed-slot")
 
 def decode(path, catalog=None):
     data=Path(path).read_bytes()
     words=memoryview(data).cast("Q")
-    if len(words)!=268+1+512*17+1+2048*8+2 or struct.unpack_from("<2Q",data)!=(0x31474e495246524e,1):
+    extended = len(words)==PREFIX_WORDS+9+256*17 and words[PREFIX_WORDS]==0x315052475443414e
+    if (len(words)!=PREFIX_WORDS and not extended) or tuple(words[:2])!=(0x31474e495246524e,1):
         raise ValueError("Invalid Standalone freeze ring header or size")
     def ring(offset,count,keys):
         total=words[offset]; rows=[]; size=1+len(keys)
@@ -31,14 +38,31 @@ def decode(path, catalog=None):
         sites={int(r["site"]):r for r in csv.DictReader(src,delimiter="\t")}
     for e in exceptions["rows"]:
         base=e["moduleBase"]
-        e["module"]="process image" if base and base==words[-2] else "NoReturnStandalone.asi" if base and base==words[-1] else None
+        e["module"]="process image" if base and base==words[PREFIX_WORDS-2] else "NoReturnStandalone.asi" if base and base==words[PREFIX_WORDS-1] else None
         e["faultOrigin"]=("inside engine call" if e["module"]=="process image" else
                           "own guarded read" if e["site"] in (9,26,87) else "other or unknown")
         origin=sites.get(e["site"])
         if origin:e.update(source=origin["file"],parentLine=int(origin["r205Line"]))
-    return dict(pid=words[2],processCreationFiletime=words[3],encounter=words[4],gameFrameTick=words[6],
+    result=dict(pid=words[2],processCreationFiletime=words[3],encounter=words[4],gameFrameTick=words[6],
                 gameTid=words[9],networkTid=words[10],statusTid=words[11],renderTids=[n for n in words[12:268] if n],
                 events=events,exceptions=exceptions)
+    if extended:
+        group=ring(PREFIX_WORDS+8,256,GROUP_KEYS)
+        group.update(zip(("calls","overlappingActorCalls","retailAssertions","partnerEnableSkipped",
+                          "partnerDisableSkipped","physicalEnableForwarded","physicalDisableForwarded"),
+                         words[PREFIX_WORDS+1:PREFIX_WORDS+8]))
+        for row in group["rows"]:
+            row["event"]=GROUP_EVENTS[row["event"]]
+            row["seat"]=("unknown","physical","partner")[row["seat"]]
+            row["reading"]=GROUP_READINGS[row["reading"]]
+            if row["reading"]!="present":
+                row["count"]=None
+            elif row["count"]>=1<<63:
+                row["count"]-=1<<64
+            if row["slot"]==(1<<64)-1:
+                row["slot"]=None
+        result["actionGroups"]=group
+    return result
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument("journal",type=Path)

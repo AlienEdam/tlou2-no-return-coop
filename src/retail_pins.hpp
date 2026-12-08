@@ -3,6 +3,30 @@
 #include <array>
 #include <cstdint>
 namespace standalone::retail {
+namespace stability {
+inline constexpr std::uintptr_t Scheduler = 0x4249f80, GroupManager = 0x8e04d40;
+inline constexpr std::uintptr_t Push = 0x15ba850, Disable = 0x15ba930, Pop = 0x15be730;
+inline constexpr std::uintptr_t ActorPushReturn = 0xae9026, ActorPopReturn = 0xae902d;
+inline constexpr std::uintptr_t ReportCall = 0x15be9e5, ReportTarget = 0x122f1e0;
+inline constexpr std::array SchedulerPins{
+    pin_match::Pin{"completed job counter and wake table",0x126e0ca,0x46,0x04764ed1f15e55d4ULL},
+    pin_match::Pin{"waiting job keys, two counters and thresholds",0x126f030,0x108,0xa484734b9743ffffULL},
+    pin_match::Pin{"waiting array list, counter and threshold",0x126f3da,0x55,0x5d7e3b621168354dULL},
+    pin_match::Pin{"job function and argument",0x126e015,8,0xa44bc371799e5523ULL},
+    pin_match::Pin{"counter registration source and value",0x1234a7d,0x32,0x6503da9f58c60b90ULL},
+    pin_match::Pin{"suspended fiber slot in wait record",0x126ea6d,0x90,0x12abd218d6c91f40ULL},
+    pin_match::Pin{"ordinary worker timed idle wait",0x126ef48,0x27,0x1f452736b800a9a8ULL},
+};
+inline constexpr std::array ActionPins{
+    pin_match::Pin{"shared action command manager",0x15baad0,8,0x769249a96e6223f8ULL},
+    pin_match::Pin{"enable action group",Push,0x88,0x538bba59f4f81458ULL},
+    pin_match::Pin{"select matching action group",Pop,0x82,0x8d3d3da70832772aULL},
+    pin_match::Pin{"action group signed count check",0x15be833,0x20,0x3ba2022d03e37eeeULL},
+    pin_match::Pin{"action group failed check and breakpoint",0x15be9bf,0x2d,0xe046a62bf1628fdeULL},
+    pin_match::Pin{"player component toggles group two",0xae8ffb,0x36,0x64adb8e59d5eb350ULL},
+    pin_match::Pin{"disable forwards to group stack",0x15ba930,12,0x4d5648313d1ab0d3ULL},
+};
+}
 namespace melee_blend {
 inline constexpr std::uintptr_t Call=0xe2e58e, Script=0x1355de0;
 inline constexpr pin_match::Pin ArgumentsAndCall{

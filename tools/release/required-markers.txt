@@ -411,3 +411,6 @@ PASS r315 a new pairing can spawn partners on the previous pairing's completed s
 PASS r316 paired death clip and resting rig scoring with independent body generations
 PASS r316 owner finisher continues through mirror death on both seats with a fixed handover deadline
 PASS r316 signed lethal blow carries the killing weapon joint point and ray with one bound stock entry
+PASS r318 only the recorded partner lifetime skips its two physical input group calls
+PASS r318 stale frames capture bounded retail job and array dependencies with native counter values
+PASS r318 player input call sites forward to stock and restore the retail breakpoint path

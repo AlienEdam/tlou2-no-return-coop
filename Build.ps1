@@ -118,6 +118,11 @@ try {
     & $assembler /nologo /c "/Fo$out\breakable-glass.obj" "$src\breakable_glass.asm"
     if($LASTEXITCODE){throw 'Breakable glass adapter assembly failed'}
     $twObjects+=Join-Path $out 'breakable-glass.obj'
+    Compile "$src\action_group_observer.cpp" 'action-group-observer'
+    $twObjects+=Join-Path $out 'action-group-observer.obj'
+    & $assembler /nologo /c "/Fo$out\action-group-entry.obj" "$src\action_group_observer.asm"
+    if($LASTEXITCODE){throw 'Action group observer assembly failed'}
+    $twObjects+=Join-Path $out 'action-group-entry.obj'
     Compile "$src\player_dodge_callback.cpp" 'player-dodge-callback-native'
     $twObjects+=Join-Path $out 'player-dodge-callback-native.obj'
     & $assembler /nologo /c "/Fo$out\player-dodge-callback.obj" "$src\player_dodge_callback.asm"

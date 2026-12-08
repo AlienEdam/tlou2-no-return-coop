@@ -352,6 +352,8 @@ int wmain(int argc,wchar_t** argv) {
     constexpr std::array<std::uintptr_t,2> projectorCopies{0x2a2054,0x2a42b4};
     const auto beforeBackpack=ReadHooks(base,backpackEntries);
     const auto beforeProjectorCopies=ReadHooks(base,projectorCopies);
+    constexpr std::array<std::uintptr_t,3> actionCalls{0xae9021,0xae9028,0x15be9e5};
+    const auto stockActionCalls=ReadHooks(base,actionCalls);
     const auto callsMatch=[&](const auto& sites,const auto& original,bool installed){
         const auto actual=ReadHooks(base,sites);
         for(std::size_t index=0;index<actual.size();++index){
@@ -360,6 +362,11 @@ int wmain(int argc,wchar_t** argv) {
         return true;
     };
     const auto drawStock=ReadHooks(base,scope267::bagDraw);
+    const auto inputRoutes=[&](bool active){
+        return callsMatch(actionCalls,stockActionCalls,active) &&
+               *reinterpret_cast<const unsigned char*>(base+0x15be9ea)==0xcc &&
+               *reinterpret_cast<const unsigned char*>(base+0x15be730)==0x57;
+    };
     const auto factoryStock=ReadHooks(base,scope267::bagFactory);
     const auto collisionStock=ReadHooks(base,scope267::collisionCalls);
     const auto captureStock=ReadHooks(base,scope267::woundCapture);
@@ -546,6 +553,7 @@ int wmain(int argc,wchar_t** argv) {
         if(!pin_coexistence::Start(base,argv[1],true))return 272;
         if(!standalone::Prepare(base,false,boundary_support::FileHash(argv[1]))||!standalone::PhysicalMeleePlacementReady()||
            !pin_coexistence::BeforeEnable()||!pin_coexistence::StagingRace(base)||MH_EnableHook(MH_ALL_HOOKS)!=MH_OK||!pin_coexistence::AfterEnable(base,true))return 23;
+        if(!inputRoutes(true))return 318;
         if(!woundEntriesActive())return 64;
     if(!glassMatch(true))return 141;
     if(!partnerHooksMatch(true))return 66;
@@ -563,6 +571,8 @@ int wmain(int argc,wchar_t** argv) {
         for(std::size_t i=0;i<gameplay.size();++i)if(applied[i]==ordinaryBefore[i])return 24;
         if(snapshot(practiceOnly)!=diagnosticBefore||snapshot(stockCamera)!=cameraBefore)return 25;
         if(MH_DisableHook(MH_ALL_HOOKS)!=MH_OK||MH_Uninitialize()!=MH_OK)return 26;
+        if(!inputRoutes(false))return 318;
+        std::puts("PASS r318 player input call sites forward to stock and restore the retail breakpoint path");
         if(!CheckHooks(base,injuryAndBloodEntries,woundBefore,false))return 64;
     if(!glassMatch(false))return 141;
     std::puts("PASS r295 breakable physics hooks activate and restore on the mapped retail image");

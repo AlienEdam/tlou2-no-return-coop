@@ -18,6 +18,7 @@
 #include "encounter_scaling_channel.hpp"
 #include "frame_cost.hpp"
 #include "host_hang_watchdog.hpp"
+#include "action_group_observer.hpp"
 #include "freeze_client.hpp"
 #include "launch_snapshots.hpp"
 #include "lib/run-join/run-settings/settings_core.hpp"
@@ -966,6 +967,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     practice::matchesRoom=&PracticeMatches;
     gameBase=base;
     nj::native::game=gameBase;
+    scheduler_waits::Prepare(base);
     encounter_spawn::available=!withPractice&&encounter_spawn::Verify(base);
     // The DC00 global definition lookup used by the VM is already pinned for melee.
     const auto& definition=r24_enemy_leaves::Pins[9];
@@ -1005,6 +1007,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
         return RangePinned({w.entry,w.length,w.fingerprint,w.entry==script_clock::CurrentTime.entry?"current time":"clock multiplier"});
     }))return start_report::Refused(__LINE__);
     if(!tw_player_root_owner::Verify(base)||!tw_player_locator::Prepare(base)||!tw_player_weapon::Verify(base)||MH_Initialize()!=MH_OK||!nj::ui::Prepare()||
+       !action_group::Prepare(base)||
        !tw_player_root_commit::Prepare(base,&tw_player_root_owner::Select)||
        !tw_player_inputs::Prepare(base)||
        !partner_collision::native::Prepare(base,&tw_player_native::CollisionRoom)||

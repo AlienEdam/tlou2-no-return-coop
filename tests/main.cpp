@@ -889,6 +889,7 @@ void TestInfectedClipBanks();
 #include "infected_clips.hpp"
 #include "paired_body_placement.hpp"
 #include "host_hang.hpp"
+#include "holdout_stability.hpp"
 #include "admitted_placement.hpp"
 #include "relocated_infected.hpp"
 #include "attribution.hpp"
@@ -1238,6 +1239,8 @@ int main(int argc,char** argv){
             r195_tests::Run();
             r197_tests::Run();
             r198_tests::Run();
+            holdout_stability_tests::Input();
+            holdout_stability_tests::Scheduler();
             r199_tests::Run();
             r200_tests::Run();
             r201_tests::Run();

@@ -348,6 +348,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
                <<",\"animationReceived\":"<<tw_state::frames.commandsReceived<<",\"animationApplied\":"<<animation::applied
                <<",\"animationRigRefusals\":"<<animation::rigRejected<<",\"animationCaptureRefusals\":"<<animation::captureRefused<<",\"frameCost\":";
             frameCost.Write(out);
+            out<<",\"actionGroupStability\":";action_group::Status(out);
             if(role==Role::Host){out<<",\"hostFrameCosts\":";host_frame::journal.Write(out,GetTickCount64());}
             if(role==Role::Host){out<<",\"hostHangWatchdog\":";host_hang::watchdog.WriteStatus(out);}
             if(runner_approach::enabled.load(std::memory_order_relaxed))out<<",\"runnerApproach\":"<<runner_approach::journal.Json();

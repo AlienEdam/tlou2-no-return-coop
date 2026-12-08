@@ -1,5 +1,6 @@
 #pragma once
 #include "freeze_telemetry.hpp"
+#include "action_group_journal.hpp"
 #include <filesystem>
 #include <new>
 #include <string>
@@ -27,15 +28,17 @@ inline DWORD Start(const std::filesystem::path& folder,const std::filesystem::pa
     HANDLE file=CreateFileW(ring.c_str(),GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,
         nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
     if(file==INVALID_HANDLE_VALUE)return GetLastError();
-    HANDLE mapping=CreateFileMappingW(file,nullptr,PAGE_READWRITE,0,sizeof(Shared),nullptr);
+    HANDLE mapping=CreateFileMappingW(file,nullptr,PAGE_READWRITE,0,sizeof(action_group::File),nullptr);
     DWORD error=mapping?0:GetLastError();
     CloseHandle(file);
     if(!mapping)return error;
-    auto view=MapViewOfFile(mapping,FILE_MAP_ALL_ACCESS,0,0,sizeof(Shared));
+    auto view=MapViewOfFile(mapping,FILE_MAP_ALL_ACCESS,0,0,sizeof(action_group::File));
     error=view?0:GetLastError();CloseHandle(mapping);
     if(!view)return error;
     // Keep the view for the lifetime of the game, including during an SEH filter.
-    auto* state=::new(view) Shared{};
+    auto* journalFile=::new(view) action_group::File{};
+    auto* state=&journalFile->prefix;
+    action_group::journal.store(&journalFile->actionGroups,std::memory_order_release);
     state->pid=pid;state->birth=birth;state->gameBase=reinterpret_cast<Word>(GetModuleHandleW(nullptr));
     state->pluginBase=reinterpret_cast<Word>(plugin);state->version=Format;state->magic=Magic;
     shared.store(state,std::memory_order_release);
