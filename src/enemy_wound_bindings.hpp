@@ -55,12 +55,12 @@ inline CaptureResult RouteCapture(std::uintptr_t shooter,std::uintptr_t victim,c
     return channel.QueueEffect(Scope(link),target,outcome,now,actor.generation,now,trace!=0);
 }
 inline void EnableCapture(unsigned mask=3){routeCapture.store(RouteCapture,std::memory_order_release);channel.SetLocalFeatures(mask);}
-inline int PresentationLife(const Body& body){
+inline int PresentationLife(const Body& body,std::uintptr_t image=mem::game){
     const auto actor=identity::Resolve({body.handle,body.key.id,body.generation});
     const auto who=guest_combat::Identify(actor);
     std::uintptr_t component{};float hp{};
     return actor&&who.id==body.key.id&&who.handle.generation==body.generation&&
-        guest_combat::ReadHealth(mem::game,who,actor,0,component,hp)?(hp>0?1:0):-1;
+        guest_combat::ReadHealth(image,who,actor,0,component,hp)?(hp>0?1:0):-1;
 }
 struct WoundFrame {
     struct Applied {Header h;Body body;Id epoch;};

@@ -22,7 +22,14 @@ struct NativeDeathObservation {
     std::uintptr_t healthBinding{};
     unsigned terminalSeat{};
     bool signedReservation{},signedPlayback{};
+    std::uintptr_t verifiedBody{},verifiedEntry{};
 };
+// A relocated allocation can keep its registry entry and generation. A component
+// swapped in place or a new actor in a recycled entry is a different premise.
+inline bool MovedDeathBinding(std::uintptr_t oldBody,std::uintptr_t oldEntry,std::uintptr_t oldHealth,
+                              std::uintptr_t body,std::uintptr_t entry,std::uintptr_t health){
+    return oldBody&&body&&oldBody!=body&&oldEntry&&oldEntry==entry&&oldHealth&&health&&oldHealth!=health;
+}
 // A script can still name both characters after one of their controllers has
 // advanced, or name neither while both controllers are playing the same action.
 template<class Read, class Bound>
@@ -117,7 +124,7 @@ public:
         }
         if(now<w.notice){result.wait=true;return result;}
         result.expired=Expired(w.notice,now);
-        const bool signedActive=observed.signedReservation||observed.signedPlayback;
+        const bool signedActive=observed.signedReservation||(observed.signedPlayback&&!observed.rescueStruggle);
         if(w.signedSeen&&!signedActive)w.signedClosed=true;
         if(signedActive)w.signedSeen=true;
         result.signedWait=signedActive&&!w.signedClosed&&!result.expired;
@@ -154,7 +161,10 @@ public:
         }
         if(observed.rescueStruggle||!seats)return result;
         if(w.nativeClosed||result.expired){
-            result.blockedRearm=true;result.limit=result.expired;return result;
+            result.blockedRearm=true;result.limit=result.expired;
+            // Retail distinguishes the terminal victim from the surviving attacker.
+            result.victimReleased=observed.terminalVictim;
+            return result;
         }
         if(!vacant){result.limit=true;return result;}
         *vacant={who,action,now,observed.terminalVictim,false};

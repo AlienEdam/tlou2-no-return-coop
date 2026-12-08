@@ -47,7 +47,8 @@ def side(status, target):
                 draws=indexed(status.get("enemyDeathDraws", {}).get("rows", []), target),
                 blows=indexed(dispatch.get("rows", []), target),
                 fullDispatch=dispatch.get("total") == len(dispatch.get("rows", [])),
-                notices=indexed(book.get("guestDeathNotices", []), target))
+                notices=indexed(book.get("guestDeathNotices", []), target),
+                incomingHits=indexed(status.get("guestEnemyHits", {}).get("hostWoundHistory", []), target))
 
 
 def specimen(data, key, actor, verified_pose):
@@ -68,7 +69,9 @@ def specimen(data, key, actor, verified_pose):
                 physicalKills=[r for r in blows if r.get("physical") and r.get("hpBefore", 0) > 0 and r.get("hpAfter") == 0],
                 mirrorBlows=[r for r in blows if r.get("physical") == 0], fullDispatch=data["fullDispatch"],
                 firstCorpse=first, events=events, settlements=data["settlements"][key],
-                guestNotices=data["notices"][key])
+                guestNotices=data["notices"][key],
+                hostTerminalHits=[r for r in data["incomingHits"][key] if r.get("hostBeforeHp",0)>0 and
+                                  r.get("hostAfterHp")==0 and r.get("receiverService",{}).get("receivedTick")])
 
 
 def draw_us(clocks, seat, status, room, tick):
@@ -83,30 +86,20 @@ def draw_us(clocks, seat, status, room, tick):
 
 def compare_draws(key, host, guest, captures, clock, clocks, roles, statuses, limit):
     result = dict(lastGuestLive=None, guestLiveBeyondLimit=0, visibleDelayMs=None, passed=None)
-    if not host["firstCorpse"] or not clock:
-        return result
     hs, gs = roles["host"], roles["guest"]
     hc, gc = host["firstCorpse"], guest["firstCorpse"]
-    hu = draw_us(clocks, hs, statuses[hs], key[:4], hc["firstTick"])
-    if hu is None:
-        return result
-    # Clock segments and generations must belong to these exact process launches.
-    host_draws = [d for d in captures[True] if d.gen == hc["generation"]]
-    host_segments = {d.segment for d in host_draws if abs(d.us-hu) <= 150_000}
     gens = {e["victimGeneration"] for e in guest["events"] if e.get("victimGeneration")}
     if gc:
         gens.add(gc["generation"])
-    if len(gens) != 1 or len(host_segments) != 1:
+    if not gens and guest["hostTerminalHits"]:
+        # A signed terminal contact and a single uninterrupted actor identity
+        # in this launch can identify a still-living victim without a corpse row.
+        bindings = {(d.gen,d.binding[1]) for d in captures[False] if d.drawn() and d.binding[1]}
+        if len(bindings) == 1:
+            gens.add(next(iter(bindings))[0])
+    if len(gens) != 1:
         return result
     draws = [d for d in captures[False] if d.gen in gens and d.drawn()]
-    def measured(us, segment):
-        timing = clock.host_time(us, segment)
-        if not timing or timing[2] not in host_segments:
-            return None
-        delta = (timing[0]-hu)/1000
-        # Two local uptime-to-QPC conversions, each quantized to a Windows tick.
-        error = 32 + timing[1]/1000
-        return dict(ms=round(delta, 3), uncertaintyMs=round(error, 3))
     # The signed notice is already on this PC. Its local monotonic clock can still
     # prove a long living draw when the later cross-seat clock bracket is missing.
     notices = [r["noticeTick"] for r in guest["settlements"] if r.get("noticeTick")]
@@ -118,6 +111,34 @@ def compare_draws(key, host, guest, captures, clock, clocks, roles, statuses, li
         if last.us >= notice_us:
             result["lastLiveAfterLocalNoticeMs"] = round((last.us - notice_us)/1000, 3)
             result["lastLiveAfterLocalNoticeFrame"] = last.frame
+    hits = guest["hostTerminalHits"]
+    if hits and draws:
+        first_hit = min(r["receiverService"]["receivedTick"] for r in hits)
+        hit_us = draw_us(clocks, gs, statuses[gs], key[:4], first_hit)
+        last = max(draws, key=lambda d:d.us)
+        if hit_us is not None and last.us >= hit_us:
+            result["lastLiveAfterHostHitMs"] = round((last.us-hit_us)/1000,3)
+            result["lastLiveAfterHostHitFrame"] = last.frame
+    if result.get("lastLiveAfterLocalNoticeMs", 0)-16 > limit:
+        result["passed"] = False
+    if not hc or not clock:
+        return result
+    hu = draw_us(clocks, hs, statuses[hs], key[:4], hc["firstTick"])
+    if hu is None:
+        return result
+    # Clock segments and generations must belong to these exact process launches.
+    host_draws = [d for d in captures[True] if d.gen == hc["generation"]]
+    host_segments = {d.segment for d in host_draws if abs(d.us-hu) <= 150_000}
+    if len(host_segments) != 1:
+        return result
+    def measured(us, segment):
+        timing = clock.host_time(us, segment)
+        if not timing or timing[2] not in host_segments:
+            return None
+        delta = (timing[0]-hu)/1000
+        # Two local uptime-to-QPC conversions, each quantized to a Windows tick.
+        error = 32 + timing[1]/1000
+        return dict(ms=round(delta, 3), uncertaintyMs=round(error, 3))
     for d in draws:
         delay = measured(d.us, d.segment)
         if delay and delay["ms"]-delay["uncertaintyMs"] > 0:
@@ -132,7 +153,7 @@ def compare_draws(key, host, guest, captures, clock, clocks, roles, statuses, li
             if len(periods) == 1:
                 result["visibleDelayMs"] = measured(gu, next(iter(periods)))
     delta = result["visibleDelayMs"]
-    if result.get("lastLiveAfterLocalNoticeMs", 0)-16 > limit or result["guestLiveBeyondLimit"] or (delta and delta["ms"]-delta["uncertaintyMs"] > limit):
+    if result["passed"] is False or result["guestLiveBeyondLimit"] or (delta and delta["ms"]-delta["uncertaintyMs"] > limit):
         result["passed"] = False
     elif delta and delta["ms"]+delta["uncertaintyMs"] <= limit:
         result["passed"] = True
@@ -166,7 +187,7 @@ def effects(owner, observer, target):
                        beforeHp=before, afterHp=after, bucket=bucket, outputs=[],
                        stages=[e["stage"] for e in by_id[hit["id"]]])
         for e in by_id[hit["id"]]:
-            if e["stage"] not in ("native blood emitter", "native CPU blood stamp", "native injury applied"):
+            if e["stage"] not in ("native blood emitter", "native world stamp", "native injury applied"):
                 continue
             kind = int(e["stage"] != "native injury applied")
             serial = e.get("effectSerial", 0)
@@ -234,15 +255,17 @@ def score(folder, seats, statuses, clocks, target, verified_pose, limit):
 
 def markdown(result):
     out = ["", "## Peer death presentation", "",
-           "| Run / encounter | Host actor | Host death to guest draw (ms) | Last living guest draw after host death (ms) |",
-           "|---|---:|---:|---:|"]
+           "| Run / encounter | Host actor | Host death to guest draw (ms) | Last living guest draw after host death (ms) | Last living draw after received lethal hit (ms) | Four-second limit |",
+           "|---|---:|---:|---:|---:|---|"]
     for row in result["occurrences"]:
         if row["physicalKiller"] == "guest" and row["timing"]["passed"] is not False:
             continue
         k, timing = row["target"], row["timing"]
         def display(m):
             return f"{m['ms']:.0f} +/- {m['uncertaintyMs']:.0f}" if m else "unmeasured"
-        out.append(f"| {k[2]} / {k[3]} | {k[-2]} | {display(timing['visibleDelayMs'])} | {display(timing['lastGuestLive'])} |")
+        local = timing.get("lastLiveAfterHostHitMs")
+        verdict = {None:"unmeasured", True:"pass", False:"fail"}[timing["passed"]]
+        out.append(f"| {k[2]} / {k[3]} | {k[-2]} | {display(timing['visibleDelayMs'])} | {display(timing['lastGuestLive'])} | {local if local is not None else 'unmeasured'} | {verdict} |")
     out.extend(["", "| Physical shooter | Contact | Hits | Blood captured / sent / presented | Injury captured / sent / presented |",
                 "|---|---|---:|---:|---:|"])
     for direction, rows in result["effects"].items():

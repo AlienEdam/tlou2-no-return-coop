@@ -8,7 +8,8 @@ enum class DeathGate : unsigned {
     Unbound, QueuedFinisher, NativePhysical, NativePartner, SignedReservation, SignedPlayback,
     ControllerChanged, RearmBlocked, Deadline, ObservationUnavailable, HealthBindingChanged,
     ContactPending, CancelRefused, BeforeBlow, StockNotIssued, ReservedWithoutBlow, SeatUnavailable,
-    TargetUnavailable, LifeUnavailable, StaleLink, TargetGenerationChanged, UnstableActions, Count
+    TargetUnavailable, LifeUnavailable, StaleLink, TargetGenerationChanged, UnstableActions,
+    MovedRoleBinding, MovedContactBinding, ContactBindingChanged, ContactClaimed, Count
 };
 
 // One receipt per occurrence, retained across encounter resets. Samples are counted on
@@ -48,7 +49,9 @@ public:
             "signed reservation","signed playback","controller changed in hold","rearm blocked","deadline reached",
             "observation unavailable","health binding changed","contact pending","cancel refused","before stock blow",
             "stock blow not issued","reserved without stock blow","seat handle unavailable","actor or health target unavailable",
-            "stock life unavailable","room not current","target generation changed","action allocation or binding unstable"};
+            "stock life unavailable","room not current","target generation changed","action allocation or binding unstable",
+            "same actor moved with role health component","same actor moved with contact health component",
+            "contact identity or component differs","contact already issued"};
         static_assert(names.size()==static_cast<unsigned>(DeathGate::Count));
         std::string out="{\"total\":"+std::to_string(total_)+",\"rows\":[";
         const auto first=total_>rows_.size()?total_-rows_.size():0;

@@ -27,8 +27,49 @@ inline void Run(){
         Delays late;
         auto admitted=late.Observe(subject,{move,seat},notice+3900,notice);
         Check(admitted.wait&&!late.Observe(subject,{move,seat},notice+4000,notice).wait,"late first poll keeps the original deadline");
+        Delays terminal;
+        Observation victim{move,seat};victim.terminalVictim=true;victim.terminalSeat=seat;
+        auto released=terminal.Observe(subject,victim,notice+4100,notice);
+        Check(released.expired&&released.victimReleased&&!released.wait,"late terminal role never cancels the surviving attacker");
+        Delays rescue;
+        Observation held{move,seat};held.rescueStruggle=true;held.signedPlayback=true;
+        auto freed=rescue.Observe(subject,held,notice+10,notice);
+        Check(!freed.wait&&!freed.signedWait,"signed playback does not turn a rescuer's release into a finisher hold");
     }
     std::cout<<"PASS r323 a signed death has one four-second window across controller changes on both seats\n";
+
+    namespace lc=standalone::lethal_contacts;
+    namespace hits=standalone::hits;
+    using B=lc::BindingStatus;
+    using Actor=r60_death_tests::Enemy;
+    namespace gc=standalone::guest_combat;
+    constexpr unsigned slot=111;
+    constexpr Id image=0x10000000;
+    Actor oldBody{},movedBody{};
+    oldBody.Init(image,17,70,100);movedBody.Init(image,17,70,100);
+    Actor::Put(oldBody.health,0,image+gc::HealthVtable);Actor::Put(movedBody.health,0,image+gc::HealthVtable);
+    const lc::Key original{{332,333,2,1},{901,1,17,87},{4,6,Actor::Address(oldBody.entry),Actor::Address(oldBody.health)}};
+    const Id oldAddress=gc::VerifiedDeathBody(image,17,original.victim);
+    Check(oldAddress==Actor::Address(oldBody.body),"first positive HP belongs to the original retail identity");
+    Actor::Put(movedBody.body,0x80,Actor::Address(oldBody.entry));
+    oldBody.entry[1]=Actor::Address(movedBody.body);
+    auto relocated=original;relocated.victim.component=Actor::Address(movedBody.health);
+    const Id movedAddress=gc::VerifiedDeathBody(image,17,relocated.victim);
+    Check(movedAddress==Actor::Address(movedBody.body)&&!gc::VerifiedDeathBody(image,17,original.victim),
+          "the original handle resolves a new body and only the new stock health component");
+    hits::Blow selected{};
+    Check(lc::CheckDeathBinding(slot,original,oldAddress)==B::Current,"original component and actor enrolled");
+    Check(!lc::Ready(slot,original,0,100,selected),"first notice waits for contact");
+    Check(!lc::Ready(slot,relocated,0,26141,selected),"the original exact-stamp lookup never recovers a moved health component");
+    Check(lc::CheckDeathBinding(slot,relocated,oldAddress)==B::ComponentChanged&&
+          lc::CheckDeathBinding(slot,relocated,0)==B::ComponentChanged,"an in-place swap and unverified body stay refused");
+    auto recycled=relocated;++recycled.victim.generation;
+    Check(lc::CheckDeathBinding(slot,recycled,movedAddress)==B::IdentityChanged,"recycled actors cannot inherit the death");
+    Check(lc::CheckDeathBinding(slot,relocated,movedAddress)==B::Moved&&lc::Ready(slot,relocated,0,4000,selected),
+          "one live identity at its verified new body keeps the original contact wait");
+    Check(lc::Claim(slot,relocated)&&!lc::Claim(slot,relocated)&&
+          lc::CheckDeathBinding(slot,original,oldAddress)==B::Issued,"an issued stock blow never transfers or repeats");
+    std::cout<<"PASS r323 verified actor relocation preserves a pending death and rejects reused identities and duplicate blows\n";
 
     namespace w=standalone::enemy_wounds;
     namespace wire=r262_enemy_wound_delivery_tests;
@@ -43,23 +84,28 @@ inline void Run(){
             Check(tx->QueueEffect(scope,wire::A,observed,now,45,now).serial!=0,"stock output queued");
         auto packets=wire::Take(*tx,now);
         wire::Deliver(*rx,packets,now);wire::Deliver(*rx,packets,now);
+        Actor fixture{};
+        fixture.Init(image,host?wire::A.guestId:wire::A.hostId,70,100);
+        Actor::Put(fixture.health,0,image+gc::HealthVtable);
+        w::Body body{};body.key.id=fixture.id;body.handle=Actor::Address(fixture.entry);body.generation=6;
         w::WoundFrame frame;
         unsigned presented{};
         rx->Drain(now,[&](const w::Header& h,const w::Outcome& f,Id epoch,unsigned& generation){
             Check(epoch==peer.generation&&h.target==wire::A&&f==stock[h.type==1?0:1],"receiver got the physical stock payload");
-            generation=91;
-            w::Body body{};body.generation=generation;
+            generation=body.generation;
+            Check(w::PresentationLife(body,image)==1,"observer's original native component is still living at presentation");
             frame.Remember(h,body,epoch);++presented;
             return w::Verdict{w::Decision::Presented,"stock presentation on living body","fixture stock return"};
         });
         unsigned reads{},zeros{};
-        auto read=[&](const w::WoundFrame::Applied& a){++reads;return a.body.generation==91?0:-1;};
+        fixture.HP(0);
+        auto read=[&](const w::WoundFrame::Applied& a){++reads;return w::PresentationLife(a.body,image);};
         auto note=[&](const w::WoundFrame::Applied& a){++zeros;rx->AfterFrameDeath(a.h,a.epoch,now,a.body.generation);};
         frame.Finish(read,note);frame.Finish(read,note);
         const auto dump=rx->Json();
         Check(presented==2&&reads==2&&zeros==2&&dump.find("\"presentedBeforeSameFrameDeath\":1")!=std::string::npos,
               "two witnessed outputs preceded the native zero on the same body");
-        w::Body stale{};stale.generation=92;frame.Remember({},stale,peer.generation);frame.Finish(read,note);
+        auto stale=body;++stale.generation;frame.Remember({},stale,peer.generation);frame.Finish(read,note);
         Check(zeros==2,"an unavailable or recycled observer cannot supply the zero-HP readback");
     }
     std::cout<<"PASS r323 signed lethal blood and injury precede the measured zero HP on either receiver\n";

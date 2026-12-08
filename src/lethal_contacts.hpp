@@ -1,5 +1,6 @@
 #pragma once
 #include "hit_types.hpp"
+#include "lib/run-join/encounter-join/native_death_delay.hpp"
 #include "lib/enemy/types.hpp"
 #include <atomic>
 #include <mutex>
@@ -17,6 +18,7 @@ struct Slot {
     Key key{};Blow hit{};
     std::uint64_t serial{},waiting{};
     bool issued{},ambiguous{};
+    std::uintptr_t verifiedBody{};
 };
 inline std::mutex lock;
 inline std::array<Slot,128> slots{};
@@ -27,7 +29,7 @@ inline Slot* Bound(unsigned index,const Key& key){
         slot={key};
     return slot.key==key?&slot:nullptr;
 }
-inline void Remember(const Event& e,const Stamp& stamp,const nr_enemy::View& row,bool host){
+inline void Remember(const Event& e,const Stamp& stamp,const nr_enemy::View& row,bool host,std::uintptr_t verifiedBody=0){
     if(!e.health.Valid()||e.health.after!=0||!row.paired||row.friendly||
        row.key.id!=(host?e.target.hostId:e.target.guestId)||row.peerId!=(host?e.target.guestId:e.target.hostId)||
        row.key.book!=stamp.book||row.key.spawner!=e.target.spawner||row.key.occurrence!=e.target.occurrence||
@@ -43,9 +45,32 @@ inline void Remember(const Event& e,const Stamp& stamp,const nr_enemy::View& row
     if(row.reportedShot&&row.reportedShot!=e.serial)return;
     std::lock_guard guard(lock);auto* s=Bound(row.slot,{e.scope,e.target,stamp});
     if(!s||s->issued)return;
+    if(verifiedBody&&!s->verifiedBody)s->verifiedBody=verifiedBody;
     if(s->serial&&s->serial!=e.serial&&!row.reportedShot){s->ambiguous=true;return;}
     if(row.reportedShot==e.serial)s->ambiguous=false;
     s->serial=e.serial;s->hit=hit;
+}
+enum class BindingStatus {Current, Moved, ComponentChanged, IdentityChanged, Issued};
+// Called only from a positively dead peer's roster path, with the actor resolved
+// through its current retail registry entry and the stock health class verified.
+inline BindingStatus CheckDeathBinding(unsigned index,const Key& key,std::uintptr_t verifiedBody){
+    std::lock_guard guard(lock);
+    if(auto* exact=Bound(index,key)){
+        if(exact->issued)return BindingStatus::Issued;
+        if(!exact->verifiedBody)exact->verifiedBody=verifiedBody;
+        return BindingStatus::Current;
+    }
+    if(index>=slots.size()||!key.victim)return BindingStatus::IdentityChanged;
+    auto& slot=slots[index];
+    if(slot.key.scope!=key.scope||slot.key.target!=key.target||slot.key.victim.book!=key.victim.book||
+       slot.key.victim.generation!=key.victim.generation||slot.key.victim.entry!=key.victim.entry)
+        return BindingStatus::IdentityChanged;
+    if(slot.issued)return BindingStatus::Issued;
+    if(!encounter_join::MovedDeathBinding(slot.verifiedBody,slot.key.victim.entry,slot.key.victim.component,
+                                          verifiedBody,key.victim.entry,key.victim.component))
+        return BindingStatus::ComponentChanged;
+    slot.key.victim=key.victim;slot.verifiedBody=verifiedBody;
+    return BindingStatus::Moved;
 }
 inline bool Ready(unsigned index,const Key& key,std::uint64_t shot,std::uint64_t now,Blow& hit){
     std::lock_guard guard(lock);auto* s=Bound(index,key);

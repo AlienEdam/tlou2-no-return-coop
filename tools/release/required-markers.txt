@@ -425,3 +425,4 @@ PASS r321 independent host and guest evaluated rigs expose the archived stalker 
 PASS r321 whole encounter motion batches retain 210000 draws across drains and a failed write retries in order
 PASS r323 a signed death has one four-second window across controller changes on both seats
 PASS r323 signed lethal blood and injury precede the measured zero HP on either receiver
+PASS r323 verified actor relocation preserves a pending death and rejects reused identities and duplicate blows

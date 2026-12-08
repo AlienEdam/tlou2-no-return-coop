@@ -207,7 +207,7 @@ private:
         DeathAction releasedAction{};
         HostDeathOrder hostOrder{};
         std::uint32_t terminalGeneration{},observedHostGeneration{};
-        std::uintptr_t deathHealthBinding{};
+        std::uintptr_t deathHealthBinding{},deathActorBody{},deathActorEntry{};
         bool terminalVictimReleased{}, settlementAttempted{};
         std::uint64_t boundHostBoot{},boundGuestBoot{};
         std::uint64_t boundPeer{},deathTarget{},deathDispatchAt{},pairHeldAt{},mirroredGuest{},mirroredShot{};
@@ -913,10 +913,18 @@ public:
         if(m.terminalGeneration!=actorGeneration||m.boundHostBoot!=(host?ourBoot_:theirSender_)||
            m.boundGuestBoot!=(host?theirSender_:ourBoot_)||(host&&!v.guestDeathReported))return {};
         if(observed.healthBinding){
-            if(m.deathHealthBinding&&m.deathHealthBinding!=observed.healthBinding&&
-               !(host&&m.guestRosterCredit&&!m.settlementAttempted&&!m.dieAttempts&&
-                 (!observed.victim.instance||observed.victimFinished))){
-                settlements_.Sample(m.deathReceipt,DeathGate::HealthBindingChanged,now,actorGeneration);return {};
+            if(m.deathHealthBinding&&m.deathHealthBinding!=observed.healthBinding){
+                settlements_.Sample(m.deathReceipt,DeathGate::HealthBindingChanged,now,actorGeneration);
+                const bool moved=!host&&!m.dieAttempts&&MovedDeathBinding(m.deathActorBody,m.deathActorEntry,
+                    m.deathHealthBinding,observed.verifiedBody,observed.verifiedEntry,observed.healthBinding);
+                const bool hostReleased=host&&m.guestRosterCredit&&!m.settlementAttempted&&!m.dieAttempts&&
+                    (!observed.victim.instance||observed.victimFinished);
+                if(!moved&&!hostReleased)return {};
+                if(moved)settlements_.Sample(m.deathReceipt,DeathGate::MovedRoleBinding,now,actorGeneration);
+                m.deathActorBody=m.deathActorEntry=0;
+            }
+            if(observed.verifiedBody&&!m.deathActorBody){
+                m.deathActorBody=observed.verifiedBody;m.deathActorEntry=observed.verifiedEntry;
             }
             m.deathHealthBinding=observed.healthBinding;
         }

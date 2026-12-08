@@ -272,6 +272,7 @@ public:
                                 ",\"guestAfterHp\":"+(r.wound.observed?std::to_string(r.wound.after):"null")+
                                 ",\"guestRosterOnly\":"+(r.wound.rosterOnly?"true":"false");
             }else if(Measured(e.cause))out+=",\"attack\":\""+std::string(e.cause==Cause::MeasuredBullet?"bullet":"melee")+"\",\"guestBeforeHp\":"+std::to_string(e.health.before)+",\"guestAfterHp\":"+std::to_string(e.health.after);
+            if(r.wound.retirementReason)out+=",\"retirementReason\":\""+std::string(r.wound.retirementReason)+"\"";
             if(Measured(e.cause)&&r.service.received){
                 if(r.firstRefusal)out+=",\"firstRefusal\":\""+std::string(r.firstRefusal)+"\"";
                 const auto& service=r.service;

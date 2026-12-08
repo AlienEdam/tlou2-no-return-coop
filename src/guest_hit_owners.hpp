@@ -62,6 +62,13 @@ inline bool ReadHealth(std::uintptr_t base,const Actor& victim,std::uintptr_t ad
     component=storage;value=static_cast<float>((std::min)(std::int64_t(hp),maximum))+fraction;
     if(capacity)*capacity=static_cast<float>(maximum);return true;
 }
+inline std::uintptr_t VerifiedDeathBody(std::uintptr_t base,std::uint64_t id,const hits::Stamp& stamp){
+    if(!stamp||!id)return 0;
+    const Actor expected{{stamp.entry,stamp.generation,0},id};
+    const auto body=native::Resolve(expected.handle);
+    std::uintptr_t component{};float hp{};
+    return ReadHealth(base,expected,body,stamp.component,component,hp)&&component==stamp.component?body:0;
+}
 struct Copy {
     nr_enemy::Key key{};Actor actor{};std::uint64_t hostId{};std::uintptr_t component{};bool eligible{};
     hits::Target Target()const{return {key.spawner,key.occurrence,actor.id,hostId};}

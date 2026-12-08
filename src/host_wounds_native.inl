@@ -25,10 +25,13 @@ template<class World> struct GuestWoundTarget {
            row.key.occurrence!=e.target.occurrence||row.key.id!=e.target.guestId||
            row.peerId!=e.target.hostId||row.friendly||(prior&&row.key.book!=prior.book))return {S::Stale};
         const bool terminalReceipt=prior&&e.health.after==0;
-        const host_wounds::Reading retired{S::Retired,prior,0,row.peerKilled,row.killed};
-        if(rosterOnly)return terminalReceipt?retired:host_wounds::Reading{S::Stale};
+        const auto retired=[&](const char* reason){
+            return terminalReceipt?host_wounds::Reading{S::Retired,prior,0,row.peerKilled,row.killed,reason}:
+                                   host_wounds::Reading{S::Stale};
+        };
+        if(rosterOnly)return retired("prior terminal binding retired");
         if(prior&&NativeHost::Recycled(prior,e.target.guestId))
-            return terminalReceipt?retired:host_wounds::Reading{S::Stale};
+            return retired("original entry now identifies another actor");
         if(row.killed)return {S::Dead,prior,0,row.peerKilled,true};
         if(!row.alive||(!row.peerAlive&&!row.peerKilled))return {};
         const auto bound=world.Find(row.key.id);
@@ -36,12 +39,13 @@ template<class World> struct GuestWoundTarget {
         const auto actor=Identify(bound.actor);
         if(actor.handle==native::Seat(0)||actor.handle==native::Seat(1))return {S::Stale};
         if(bound.id!=row.key.id||actor.id!=row.key.id||actor.handle.generation!=bound.generation)
-            return terminalReceipt?retired:host_wounds::Reading{S::Stale};
+            return retired(!actor.id?"registry actor failed identity readback":"registry actor identity or generation differs");
         std::uintptr_t component{};float hp{};
         if(!ReadHealth(image,actor,bound.actor,0,component,hp))return {};
         const hits::Stamp stamp{row.key.book,actor.handle.generation,actor.handle.slot,component};
         if(practice::Exact(actor.id,component))return {S::Stale};
-        if(prior&&stamp!=prior)return terminalReceipt?retired:host_wounds::Reading{S::Stale};
+        if(prior&&stamp!=prior)return retired(stamp.entry!=prior.entry?"registry handle changed":
+            stamp.generation!=prior.generation?"registry generation changed":"same handle and generation changed health component");
         RetainMeasuredGunBody(e,row,bound.actor);
         return {S::Alive,stamp,hp,row.peerKilled};
     }

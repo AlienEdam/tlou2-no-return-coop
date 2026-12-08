@@ -85,6 +85,11 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
         infected=r20_off_guard::Infected(subjectBody);
         if(!infected&&infected_finisher_order::observer.Holds(version,GetTickCount64(),row.key,peer,subject))return {true};
     }
+    const lethal_contacts::Key blowKey{guest_combat::Scope(initial),
+        {row.key.spawner,row.key.occurrence,initial.host?peer:id,initial.host?id:peer},
+        {row.key.book,subject.handle.generation,subject.handle.slot,target.component}};
+    const auto verifiedBody=!initial.host&&infected&&peer_death_damage::Supported(base,target)?
+        guest_combat::VerifiedDeathBody(base,id,blowKey.victim):0;
     const auto inspect=[&]()->ej::DeathReading {
         const auto link=CurrentLink();
         if(!link.Fresh(GetTickCount64())||!link.Same(initial)||version!=scopeVersion.load()||!worldActive||!native_join::shared.actorAllowed)return {};
@@ -101,6 +106,9 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
             });
             if(observed){
                 observed->healthBinding=target.component;
+                if(verifiedBody==subjectBody){
+                    observed->verifiedBody=verifiedBody;observed->verifiedEntry=subject.handle.slot;
+                }
                 const auto& action=observed->victim;
                 if(action.instance&&!observed->rescueStruggle){
                     const auto check=[&](std::array<std::uint64_t,2>& clips,unsigned& registeredSeat){
@@ -176,9 +184,6 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
         if(!victim_roots::ReadCurrent(subject,subjectBody,action)||!action.instance||action.name!=npc.move)return {};
         return {relation,{subjectBody,partnerBody,action.instance,action.name,subject.handle.generation,partner.handle.generation}};
     };
-    const lethal_contacts::Key blowKey{guest_combat::Scope(initial),
-        {row.key.spawner,row.key.occurrence,initial.host?peer:id,initial.host?id:peer},
-        {row.key.book,subject.handle.generation,subject.handle.slot,target.component}};
     hits::Blow blow{};
     ej::PeerDeathDamage damage{};
     ej::DeathReading accepted{};
@@ -188,10 +193,18 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
         if(accepted.state==ej::MeleeAtDeath::Unavailable)
             book.DeathSample(row,ej::DeathGate::ObservationUnavailable,GetTickCount64(),subject.handle.generation);
         if(ordinary&&peer_death_damage::Supported(base,target)&&
-           (accepted.state==ej::MeleeAtDeath::Free||ej::NeedsRelease(accepted.state))&&
-           !lethal_contacts::Ready(row.slot,blowKey,row.reportedShot,GetTickCount64(),blow)){
-            book.DeathSample(row,ej::DeathGate::ContactPending,GetTickCount64(),subject.handle.generation);
-            observationChanged=true;return ej::DeathReading{};
+           (accepted.state==ej::MeleeAtDeath::Free||ej::NeedsRelease(accepted.state))){
+            if(!initial.host&&verifiedBody&&target.Same()){
+                using S=lethal_contacts::BindingStatus;
+                const auto bind=lethal_contacts::CheckDeathBinding(row.slot,blowKey,verifiedBody);
+                if(bind!=S::Current)book.DeathSample(row,bind==S::Moved?ej::DeathGate::MovedContactBinding:
+                    bind==S::Issued?ej::DeathGate::ContactClaimed:ej::DeathGate::ContactBindingChanged,
+                    GetTickCount64(),subject.handle.generation);
+            }
+            if(!lethal_contacts::Ready(row.slot,blowKey,row.reportedShot,GetTickCount64(),blow)){
+                book.DeathSample(row,ej::DeathGate::ContactPending,GetTickCount64(),subject.handle.generation);
+                observationChanged=true;return ej::DeathReading{};
+            }
         }
         return accepted;
     },[&](const ej::DeathAction& action){

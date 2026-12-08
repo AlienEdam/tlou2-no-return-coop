@@ -54,6 +54,8 @@ inline void Units(){
     alignas(16) auto replacement=f.health[slot];
     native::Write(f.bodies[slot]->Address()+0x610,reinterpret_cast<std::uintptr_t>(replacement.data()));
     Check(f.Accept(event,component)==R::Retry&&component.wound.rosterOnly,"component change uses only the bound roster");
+    Check(component.wound.retirementReason&&std::string_view(component.wound.retirementReason)==
+          "same handle and generation changed health component","same-actor component retirement retains its actual reason");
     native::Write(f.bodies[slot]->Address()+0x610,f.Hp(slot));
     row.killed=row.peerKilled=true;
     Check(f.Accept(event,component)==R::Applied&&component.wound.rosterOnly&&!f.writes,"restored pointer cannot reopen the native path");

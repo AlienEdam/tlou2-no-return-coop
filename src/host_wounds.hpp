@@ -10,6 +10,7 @@ struct Reading {
     hits::Stamp victim{};
     float hp{};
     bool hostDeath{},localDeath{};
+    const char* retirementReason{};
 };
 
 // The roster and this stream can arrive in either order. On a surviving enemy
@@ -25,6 +26,7 @@ template<class Game> hits::Result Settle(const hits::Event& hit,hits::Progress& 
     if(state.state==State::Retired){
         // Only the two roster deaths can finish a receipt after its binding changes.
         // The replacement body must never receive the original damage.
+        if(!p.wound.rosterOnly)p.wound.retirementReason=state.retirementReason;
         p.wound.rosterOnly=true;
         if(!state.hostDeath||!state.localDeath)return R::Retry;
         p.wound.after=0;

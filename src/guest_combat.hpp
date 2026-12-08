@@ -632,8 +632,10 @@ inline void Script(void* context,std::uint64_t now,bool held) {
     host_wounds::channel.DrainCurrent(GetTickCount64,[&](const hits::Event& hit,hits::Progress& progress){
         GuestWoundWorld world{context};GuestWoundTarget target{world,native::game,originalHealth};
         const auto result=host_wounds::Settle(hit,progress,target);
-        if(result!=hits::Result::Refused&&progress.victim&&!progress.wound.rosterOnly)
-            lethal_contacts::Remember(hit,progress.victim,enemies::book.Local(hit.target.guestId),false);
+        if(result!=hits::Result::Refused&&hit.health.after==0&&progress.victim&&!progress.wound.rosterOnly){
+            const auto body=VerifiedDeathBody(native::game,hit.target.guestId,progress.victim);
+            lethal_contacts::Remember(hit,progress.victim,enemies::book.Local(hit.target.guestId),false,body);
+        }
         if(result==hits::Result::Applied&&hit.health.after>0&&progress.victim&&progress.wound.observed&&
            !progress.wound.rosterOnly&&progress.wound.after==hit.health.after){
             const auto& stamp=progress.victim;

@@ -125,7 +125,7 @@ struct BulletOrigin {
     explicit operator bool()const{return player&&victim;}
 };
 enum class WoundState {Waiting,Changed,AlreadyIncluded,DeathObserved,DeathReported};
-struct WoundReadback {float before{},after{};bool observed{},rosterOnly{};WoundState state{};};
+struct WoundReadback {float before{},after{};bool observed{},rosterOnly{};WoundState state{};const char* retirementReason{};};
 struct ReceiverService {
     Time received{},firstCheck{},lastCheck{};
     std::uint64_t waitedForSerial{};

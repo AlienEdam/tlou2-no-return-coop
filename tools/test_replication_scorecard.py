@@ -254,6 +254,28 @@ class ScorecardTests(unittest.TestCase):
         self.assertEqual(sc.death_hold([dict(tick=20,event="kill_held_local_pair"),
             dict(tick=200,event="kill_ordered")],True),(None,None))
 
+    def test_rendered_peer_death_with_no_guest_death_or_hold(self):
+        from types import SimpleNamespace as NS
+        import death_outcomes as death
+        seg = (1, 2, 3, 1)
+        def draw(t, gen, address):
+            return NS(us=t, gen=gen, segment=seg, binding=(address, 62, 0, 0),
+                      drawn=lambda: True, frame=t//1000, rig=(0, 0, 0))
+        clocks = NS(from_tick=lambda seat, room, tick: (NS(pid=2, birth=3, freq=1_000_000), tick*1000))
+        shared = NS(host_time=lambda us, period: (us, 1000, seg))
+        host = dict(firstCorpse=dict(firstTick=1000, generation=71))
+        guest = dict(firstCorpse=None, settlements=[], events=[],
+                     hostTerminalHits=[dict(receiverService=dict(receivedTick=1000))])
+        statuses = {s:dict(processId=2,processCreationFiletime=3) for s in ("PC1","LAN")}
+        samples = {True:[draw(998000,71,60)], False:[draw(1100000,8,50),draw(5120000,8,51)]}
+        def measure():
+            return death.compare_draws(VICTIM,host,guest,samples,shared,clocks,
+                {"host":"LAN","guest":"PC1"},statuses,4000)
+        self.assertIs(measure()["passed"], False)
+        self.assertEqual(measure()["lastGuestLive"]["frame"],5120)
+        samples[False].append(draw(5200000,9,52))
+        self.assertIsNone(measure()["passed"])
+
     def test_episode_family_without_move_catalog(self):
         c = dict(room=VICTIM[:4], spawn=55, occ=4, host=59, guest=61, episode=1, channel=1,
                  issuer=2, phase=0, ended=False, rescue=[], grab_held=False, family=5,
