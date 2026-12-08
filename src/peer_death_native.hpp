@@ -174,7 +174,15 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
     ej::PeerDeathDamage damage{};
     ej::DeathReading accepted{};
     bool observationChanged{};
-    auto result=ej::SettlePeerDeath(previous,[&]{accepted=inspect();return accepted;},[&](const ej::DeathAction& action){
+    auto result=ej::SettlePeerDeath(previous,[&]{
+        accepted=inspect();
+        if(ordinary&&peer_death_damage::Supported(base,target)&&
+           (accepted.state==ej::MeleeAtDeath::Free||ej::NeedsRelease(accepted.state))&&
+           !lethal_contacts::Ready(row.slot,blowKey,row.reportedShot,GetTickCount64(),blow)){
+            observationChanged=true;return ej::DeathReading{};
+        }
+        return accepted;
+    },[&](const ej::DeathAction& action){
         const auto again=inspect();
         if(!ej::NeedsRelease(again.state)||again.action!=action||!current(false)){
             observationChanged=true;return false;
@@ -191,9 +199,6 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
         if(!ordinary||!peer_death_damage::Supported(base,target)){
             if(ordinary&&initial.host&&row.guestDeathReported)return false;
             return (!infected||stillEligible())&&Die(id);
-        }
-        if(!lethal_contacts::Ready(row.slot,blowKey,row.reportedShot,GetTickCount64(),blow)){
-            observationChanged=true;return false;
         }
         return lethal_blow::Apply(base,*this,target,initial,blow,stillEligible,damage,[&]{
             if constexpr(requires{current(false,subject.handle.generation,true);})

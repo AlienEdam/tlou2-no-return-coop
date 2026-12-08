@@ -160,8 +160,9 @@ class Channel {
     std::array<HealthReceipt,16> measuredHistory_{};
     unsigned measuredCount_{};
     unsigned healthHistoryCount_{},bulletHistoryCount_{},meleeHistoryCount_{};
-    std::array<Slot,96> slots_{};
-    std::array<Receipt,256> receipts_{};
+    // Keep the bounded retransmit and deduplication rings off native worker stacks.
+    std::vector<Slot> slots_;
+    std::vector<Receipt> receipts_;
     std::uint64_t highest_{},next_{},generation_{};
     mutable std::mutex mutex_;
     Digest key_{};
@@ -204,7 +205,7 @@ class Channel {
         if(e.cause==Cause::Bullet)bulletHistory_[bulletHistoryCount_++%bulletHistory_.size()]={e,now,kind,LocalHost(),progress.bullet,{},timedOut};
         if(e.cause==Cause::WeaponMelee)meleeHistory_[meleeHistoryCount_++%meleeHistory_.size()]={e,now,kind,LocalHost(),{},progress.melee,timedOut};
     }
-    void Reset() {slots_={};receipts_={};highest_=next_=lastReady_=0;++generation_;}
+    void Reset() {std::fill(slots_.begin(),slots_.end(),Slot{});std::fill(receipts_.begin(),receipts_.end(),Receipt{});highest_=next_=lastReady_=0;++generation_;}
     bool Fresh(Time now) const {return paired_&&ready_&&scope_&&now>=linkedAt_&&now-linkedAt_<=500;}
     Slot* Empty() {for(auto& s:slots_)if(!s.event.serial)return &s;return nullptr;}
     Slot* Find(std::uint64_t serial) {for(auto& s:slots_)if(s.event.serial==serial)return &s;return nullptr;}
@@ -233,7 +234,7 @@ class Channel {
     }
 public:
     static inline Blow (*captureBlow)(std::uint64_t){};
-    explicit Channel(Origin origin=Origin::Guest):origin_(origin){}
+    explicit Channel(Origin origin=Origin::Guest):slots_(96),receipts_(256),origin_(origin){}
     std::atomic<std::uint64_t> queued{},applied{},refused{},acknowledged{},expired{},overflow{},duplicates{},retried{};
     std::string ReceiptsJson(Cause cause)const{
         std::lock_guard lock(mutex_);

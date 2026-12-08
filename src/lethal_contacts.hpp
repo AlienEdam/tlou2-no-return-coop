@@ -1,7 +1,9 @@
 #pragma once
 #include "hit_types.hpp"
 #include "lib/enemy/types.hpp"
+#include <atomic>
 #include <mutex>
+#include <string>
 
 namespace standalone::lethal_contacts {
 using namespace hits;
@@ -56,7 +58,7 @@ inline bool Claim(unsigned index,const Key& key){
 }
 inline std::array<std::atomic<unsigned>,static_cast<unsigned>(BlowCause::Count)> causes{};
 inline std::array<std::atomic<unsigned>,static_cast<unsigned>(BlowDetail::Count)> details{};
-inline std::atomic<unsigned> returned{},faulted{},nativeZero{},heldWeapon{},stockWeapon{};
+inline std::atomic<unsigned> returned{},accepted{},faulted{},nativeZero{},heldWeapon{},stockWeapon{};
 inline std::string Status(){
     constexpr std::array causeNames{"unknown","gun","headshot","melee","finisher","explosive"};
     constexpr std::array detailNames{"complete","missing body part","missing position","missing direction","missing killing weapon","missing terminal contact","ambiguous body part"};
@@ -66,7 +68,7 @@ inline std::string Status(){
         return out+"}";
     };
     return "{\"issuedByCause\":"+counts(causeNames,causes)+",\"detail\":"+counts(detailNames,details)+
-        ",\"returned\":"+std::to_string(returned.load())+",\"faulted\":"+std::to_string(faulted.load())+
+        ",\"returned\":"+std::to_string(returned.load())+",\"acceptedByStock\":"+std::to_string(accepted.load())+",\"faulted\":"+std::to_string(faulted.load())+
         ",\"zeroHpReadbacks\":"+std::to_string(nativeZero.load())+",\"heldWeaponFallback\":"+
         std::to_string(heldWeapon.load())+",\"berettaFallback\":"+std::to_string(stockWeapon.load())+"}";
 }

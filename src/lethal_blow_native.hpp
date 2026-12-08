@@ -21,8 +21,8 @@ inline void Fill(gc::WeaponAttack& attack,std::uintptr_t image,mem::Handle sourc
         if(hit.cause==hits::BlowCause::Headshot)attack.Put(0x9b4,std::uint8_t{1});
     }
 }
-inline bool Fire(gc::Dispatch dispatch,gc::WeaponAttack& attack,std::uintptr_t body){
-    __try{dispatch(attack.data.data(),reinterpret_cast<void*>(body));return true;}
+inline bool Fire(gc::Dispatch dispatch,gc::WeaponAttack& attack,std::uintptr_t body,std::uint8_t& result){
+    __try{result=dispatch(attack.data.data(),reinterpret_cast<void*>(body));return true;}
     __except(NR_FREEZE_FILTER(110,r15_context::NativeException(GetExceptionCode()))){return false;}
 }
 template<class Current,class Reserve,class Abandon,class Claim>
@@ -67,7 +67,9 @@ bool Apply(std::uintptr_t base,enemies::Game& game,const peer_death_damage::Targ
     ++lethal_contacts::details[static_cast<unsigned>(hit.detail)];
     if(held)++lethal_contacts::heldWeapon;
     if(stock)++lethal_contacts::stockWeapon;
-    const bool returned=Fire(gc::original,attack,t.body);
+    std::uint8_t result{};
+    const bool returned=Fire(gc::original,attack,t.body,result);
+    if(returned&&result)++lethal_contacts::accepted;
     if(returned)++lethal_contacts::returned;else ++lethal_contacts::faulted;
     receipt={Lethal,before,returned&&t.Same()?peer_death_damage::ReadAfter(base,t.component):std::nullopt};
     if(receipt.after&&*receipt.after<=0)++lethal_contacts::nativeZero;
