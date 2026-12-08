@@ -37,7 +37,7 @@ def remote_seat(folder):
     return choices[0] if choices else "LAN"
 
 
-LAUNCH_FILE = re.compile(r"NoReturnStandalone\.(status|movement)\.\d+\.\d+\.json", re.I)
+LAUNCH_FILE = re.compile(r"NoReturnStandalone\.(status|movement)\.(\d+)\.(\d+)\.json", re.I)
 HANG_FILE = re.compile(r"NoReturnStandalone\.hang\.\d+\.\d+\.(json|dmp)", re.I)
 MELEE_TRACE_FILE = re.compile(r"NoReturnStandalone\.trace\.\d+\.\d+\.bin", re.I)
 FREEZE_FILE = re.compile(r"NoReturnStandalone\.freeze\.\d+\.\d+\.(?:bin|\d+\.[12]\.(?:dmp|json))", re.I)
@@ -176,6 +176,9 @@ def copy_evidence(source, destination, relative, cutoff, pulse, diagnostic=False
         record["kind"] = "meleeTrace"
     elif launch := LAUNCH_FILE.fullmatch(source.name):
         record["kind"] = launch[1].lower() + "Snapshot"
+        pid, stamp = int(launch[2]), int(launch[3])
+        record["processId"] = pid or None
+        record["processCreationFiletime" if pid else "previousWriteFiletime"] = stamp
     elif diagnostic and FREEZE_FILE.fullmatch(source.name):
         record["kind"] = "freezeJournal" if source.suffix.lower()==".bin" else "freezeSample"
     elif diagnostic and source.name.casefold() in {startup_archive.TRACE.casefold(),startup_archive.CLOCK.casefold()}:

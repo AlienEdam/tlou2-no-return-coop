@@ -30,7 +30,21 @@ class SnapshotCollection(unittest.TestCase):
             self.assertEqual({r["path"]: r["sha256"] for r in result["files"]}, expected)
             self.assertCountEqual([r["kind"] for r in result["files"] if "kind" in r],
                                   ["statusSnapshot", "movementSnapshot"] * 2)
+            for report in result["files"]:
+                if "kind" in report:
+                    self.assertEqual(report["processId"], 17)
+                    self.assertIn(report["processCreationFiletime"], (100, 200))
             self.assertFalse(any("firstError" in r for r in result["files"]))
+
+    def test_unattributed_legacy_snapshot(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "NoReturnStandalone.status.0.500.json"
+            source.write_bytes(b'{"build":"legacy"}')
+            report = digest.copy_evidence(source, root / "copy", Path(source.name), 0, lambda: None, True)
+            self.assertIsNone(report["processId"])
+            self.assertEqual(report["previousWriteFiletime"], 500)
+            self.assertNotIn("processCreationFiletime", report)
 
 
 if __name__ == "__main__":

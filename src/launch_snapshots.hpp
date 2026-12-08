@@ -1,9 +1,11 @@
 #pragma once
+#include <windows.h>
 #include <algorithm>
 #include <charconv>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace standalone::snapshots {
@@ -41,7 +43,7 @@ inline Owner Identity(const fs::path& file){
 inline fs::path Named(const fs::path& folder,const std::string& stem,Owner id){
     return folder/(stem+"."+std::to_string(id.pid)+"."+std::to_string(id.birth)+".json");
 }
-inline void Prune(const fs::path& folder,const std::string& stem){
+inline void Prune(const fs::path& folder,const std::string& stem,size_t keep){
     const auto prefix=stem+".";
     std::vector<std::pair<Number,fs::path>> archived;
     std::error_code ec;
@@ -58,18 +60,21 @@ inline void Prune(const fs::path& folder,const std::string& stem){
         if(NumberAt(tail,id.pid,'.')&&NumberAt(tail,id.birth,'.')&&tail=="json"&&it->is_regular_file(ec))
             archived.emplace_back(id.birth,it->path());
     }
-    if(ec||archived.size()<=8)return;
+    if(ec||archived.size()<=keep)return;
     std::sort(archived.begin(),archived.end());
-    for(size_t i=0;i<archived.size()-8;++i)fs::remove(archived[i].second,ec);
+    for(size_t i=0;i<archived.size()-keep;++i)fs::remove(archived[i].second,ec);
 }
 inline fs::path Rotate(const fs::path& folder,const std::string& stem,Owner current){
     const auto live=folder/(stem+".json");
     std::error_code ec;
+    bool available=true;
     if(fs::exists(live,ec)){
-        const auto old=Identity(live);
-        if(!old.birth||!MoveFileW(live.c_str(),Named(folder,stem,old).c_str()))
-            return Named(folder,stem,current); // Preserve the previous file on collision or sharing failure.
-    }else if(ec)return Named(folder,stem,current);
-    Prune(folder,stem);return live;
+        const bool regular=fs::is_regular_file(fs::symlink_status(live,ec));
+        const auto old=regular?Identity(live):Owner{};
+        available=old.birth&&MoveFileW(live.c_str(),Named(folder,stem,old).c_str());
+    }else available=!ec;
+    // A locked canonical file still counts as a previous launch.
+    Prune(folder,stem,available?8:7);
+    return available?live:Named(folder,stem,current);
 }
 }

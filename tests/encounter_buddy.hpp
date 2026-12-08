@@ -73,6 +73,18 @@ inline void Run(const std::filesystem::path& dir,const std::filesystem::path& ou
         auto duplicate=archive::Named(history,stem,{123,12});std::ofstream(duplicate)<<"already archived";
         Check(archive::Rotate(history,stem,{321,13})==archive::Named(history,stem,{321,13})&&
               archive::Identity(live).birth==12,"collision preserves previous evidence and redirects new writes");
+        const HANDLE reader=CreateFileW(live.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
+        Check(reader!=INVALID_HANDLE_VALUE,"hold previous snapshot open across launches");
+        for(unsigned birth=14;birth<30;++birth){
+            const auto target=archive::Rotate(history,stem,{321,birth});
+            Check(target==archive::Named(history,stem,{321,birth}),"locked canonical redirects the new snapshot");
+            std::ofstream(target)<<archive::Prefix({321,birth})<<"\"retained\":true}";
+        }
+        CloseHandle(reader);
+        count=0;
+        for(const auto& file:std::filesystem::directory_iterator(history))
+            if(file.path().filename().string().starts_with(stem+"."))++count;
+        Check(count==9&&archive::Identity(live).birth==12,"persistent sharing failure keeps a bounded history");
     }
     std::filesystem::remove_all(history);
     std::cout<<"PASS r315 bounded per-launch status and movement preserve PID reuse and archive collisions\n";
