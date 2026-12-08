@@ -10,6 +10,7 @@ import struct
 import sys
 
 import melee_trace as mt
+import enemy_motion
 
 
 ARCHETYPES = ("runner", "stalker", "clicker", "shambler", "other")
@@ -1302,7 +1303,8 @@ def score(folder):
         build=next((v.get("build") for v in statuses.values()), None), limits=LIMITS,
         supported="r225 schema 1 and later schema 2 archives",
         owner_side_margin_m=SIDE_MARGIN,
-        summary=dict(motion=motion_counts(statuses), seats=seats, roles={s: v.get("role") for s, v in statuses.items()},
+        summary=dict(motion=motion_counts(statuses), enemyMotion=enemy_motion.score_session(folder,seats,statuses,archetype),
+            seats=seats, roles={s: v.get("role") for s, v in statuses.items()},
             encounters=encounter_summary(statuses), disconnects=disconnects(clocks), trace=integrity,
             clock_fits=[dict(boots=k[0], pc1=k[1], lan=k[2], **f) for k, f in clocks.fits.items()],
             excluded_clock_brackets=clocks.ambiguous, signed_stage_joins=dict(Counter(s for _, _, s in joins)),
@@ -1427,6 +1429,8 @@ def markdown(card):
                                    + [fmt(counts[k]) for k in ("relocationsPerMinute", "glidesPerMinute")]) + " |")
     for name, delta in card.get("baseline", {}).get("motion", {}).items():
         out.append(f"- {name} changed from {delta['before']} to {delta['after']} ({delta['delta']:+d}).")
+    if "enemyMotion" in s:
+        out.extend(enemy_motion.markdown(s["enemyMotion"]))
     out.extend(["", "## Paired side", "", "Owner offsets under 0.15 m are centred and excluded from the side denominator.", ""])
     failures = [(r, e) for r in card["rows"] for e in r["evidence"] if e["metric"] == "side"]
     for r, e in failures:

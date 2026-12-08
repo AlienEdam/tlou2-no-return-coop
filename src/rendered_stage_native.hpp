@@ -96,14 +96,17 @@ inline bool RestoreMask(std::uintptr_t model,std::uint8_t views,std::uint8_t mas
     __try{return !(model&1)&&_InterlockedCompareExchange16(reinterpret_cast<volatile short*>(model+0x48),desired,expected)==expected;}
     __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
-inline bool VisibilityOf(mem::Handle h,nr_enemy::View& row,VisibilitySample& s){
+inline bool VisibilityOf(mem::Handle h,nr_enemy::View& row,VisibilitySample& s,bool requirePair=true){
     const auto scope=enemies::scopeVersion.load();
     if(!scope||!enemies::worldActive||!native_join::shared.actorAllowed||!h.slot||!h.generation)return false;
     const auto actor=mem::Resolve(h);
     Id id{},model{},rig{},again{};
     if(!actor||!mem::Read(actor+0xc0,id)||!id||enemy_animation::Family(actor)!=1)return false;
-    if(!enemies::book.TryLocal(id,row))return false;
-    if(!row.key||!row.paired||row.friendly||!row.peerId||row.slot>=visibilitySlots.size()||
+    if(!enemies::book.TryLocal(id,row)){
+        if(!requirePair)++enemy_motion::journal.rosterBusy;
+        return false;
+    }
+    if(!row.key||(requirePair&&(!row.paired||!row.peerId))||row.friendly||row.slot>=visibilitySlots.size()||
        !mem::Read(actor+0x1c0,rig)||!rig)return false;
     const auto state=QueryVisibility(actor,model);
     if(!state.known||state.frame<=0||!mem::Read(actor+0x1c0,again)||again!=rig||
@@ -137,10 +140,61 @@ inline void ApplyShow(VisibilitySlot& slot,mem::Handle h,const VisibilitySample&
     }
 }
 void ObserveDeadDraw(mem::Handle,const nr_enemy::View&,const VisibilitySample&,Id,Id);
+inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const VisibilitySample& s,Id now){
+    const auto room=enemy_motion::journal.CurrentRoom();
+    if(!room||room.run!=row.key.run||room.encounter!=row.key.encounter)return;
+    const auto actor=mem::Resolve(h);
+    const auto& b=s.body;
+    enemy_motion::Draw d{};
+    d.actor={room,s.spawner,s.host?b.id:s.peer,s.host?s.peer:b.id,s.occurrence,h.generation,
+             static_cast<unsigned>(infected_archetype::registry.Find(s.spawner)),s.host,actor,h.slot,b.rig,b.model};
+    d.frame=s.frame;d.us=enemy_motion::Micros(tw_movement::NowMs());
+    d.alive=s.living;d.visible=s.visible&&(b.mask&b.views);
+    if(s.living){
+        tw_trace::Pose rig{},body{};
+        if(animation::TraceSkeleton(actor,rig))d.rig=ordinary_transition::Position(rig.position);
+        if(animation::TraceBody(actor,body))d.body=ordinary_transition::Position(body.position);
+        d.context=ordinary_transition::journal.MotionContext(b.scope,actor,b.id,h.generation,s.frame);
+        if(!s.host){
+            const auto wire=enemies::channel.TryMotionEvidence(s.spawner,s.occurrence);
+            if(wire&&wire->hostBoot==room.hostBoot&&wire->joinBoot==room.guestBoot&&wire->run==room.run&&
+               wire->encounter==room.encounter&&wire->received&&now>=wire->received){
+                d.wireAgeMs=static_cast<int>((std::min<Id>)(2147483647,wire->age+now-wire->received));
+                d.wire=wire->pose.position;
+            }
+        }
+    }
+    Id rigAgain{},modelAgain{};
+    if(s.frame==enemies::WaveFrame()&&b.scope==enemies::scopeVersion.load()&&Current({actor,h.slot,h.generation},b.id)&&
+       mem::Read(actor+0x1c0,rigAgain)&&rigAgain==b.rig&&mem::Read(actor+0x1b0,modelAgain)&&modelAgain==b.model)
+        enemy_motion::journal.Observe(d);
+    else ++enemy_motion::journal.unstableReads;
+}
 inline void ObserveVisibility(mem::Handle h,Id now,bool signedStage){
     std::unique_lock g(commandLock,std::try_to_lock);
     nr_enemy::View row{};VisibilitySample s{};
-    if(!g||!VisibilityOf(h,row,s))return;
+    if(signedStage&&!g)return;
+    if(!VisibilityOf(h,row,s,signedStage)){
+        if(!signedStage&&row.key&&!row.friendly){
+            if(g)g.unlock();
+            const auto room=enemy_motion::journal.CurrentRoom();
+            const auto actor=mem::Resolve(h),frame=enemies::WaveFrame();
+            const bool host=enemy_animation::host.load();
+            if(room.run==row.key.run&&room.encounter==row.key.encounter&&Current({actor,h.slot,h.generation},row.key.id)){
+                enemy_motion::Draw missing{};
+                missing.actor={room,row.key.spawner,host?row.key.id:row.peerId,host?row.peerId:row.key.id,
+                    row.key.occurrence,h.generation,static_cast<unsigned>(infected_archetype::registry.Find(row.key.spawner)),host};
+                missing.frame=frame;missing.us=enemy_motion::Micros(tw_movement::NowMs());missing.alive=row.alive&&!row.killed;
+                enemy_motion::journal.Observe(missing);
+            }
+        }
+        return;
+    }
+    if(!g||!row.paired||!row.peerId){
+        if(g)g.unlock();
+        if(!signedStage)ObserveMotionDraw(h,row,s,now);
+        return;
+    }
     auto& slot=visibilitySlots[row.slot];
     const auto previous=slot.track.last;
     if(!s.SameActor(previous))slot.lastLiveDraw=0;
@@ -152,6 +206,7 @@ inline void ObserveVisibility(mem::Handle h,Id now,bool signedStage){
     }
     ApplyShow(slot,h,s,now);
     g.unlock();
+    if(!signedStage)ObserveMotionDraw(h,row,s,now);
     if(!signedStage&&!s.living&&row.killed)ObserveDeadDraw(h,row,s,now,precedingLive);
 }
 using SetVisibleFn=void*(__fastcall*)(void*,std::uintptr_t,std::uint8_t);

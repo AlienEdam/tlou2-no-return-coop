@@ -7,6 +7,7 @@
 #include "../../tw_player_state.hpp"
 #include "../../partner_backpack.hpp"
 #include "../../player_shot_events.hpp"
+#include "../../enemy_motion_journal.hpp"
 #include <mswsock.h>
 #include "../combined/join_window.hpp"
 #include "../action-follow/look_catalog.hpp"
@@ -56,10 +57,12 @@ class Network {
         standalone::partner_backpack::drawTrackPeer.store(movementPing_.BagTrackSupported(),std::memory_order_release);
         if(h.kind==movement::Kind::Ping){
             std::uint64_t echo{};if(payload.size()==sizeof(echo)){std::memcpy(&echo,payload.data(),sizeof(echo));
+                if(!guest)standalone::enemy_motion::journal.Timing(true,std::bit_cast<double>(echo),arrival);
                 standalone::melee_trace::Control(standalone::melee_trace::BracketReceive,2,echo,0,guest);}
             udp_.Send(peer_,movement::Wrap(movement::ClockHeader(movement::Kind::Pong),guest,animationKey_,payload));
         }else if(h.kind==movement::Kind::Pong){
-            double echo{};std::memcpy(&echo,payload.data(),sizeof(echo));movementPing_.Pong(echo,arrival);
+            double echo{};std::memcpy(&echo,payload.data(),sizeof(echo));
+            if(movementPing_.Pong(echo,arrival)&&guest)standalone::enemy_motion::journal.Timing(false,echo,arrival);
             standalone::melee_trace::Control(standalone::melee_trace::BracketAck,2,std::bit_cast<std::uint64_t>(echo),0,!guest);
         }else if(MovementAllowed(now)&&h.owner.look==control_.Peer().look&&h.owner.place==control_.Peer().place){
             movement::frames.Receive(h,payload,shared.flow.Attempt(),now,arrival);

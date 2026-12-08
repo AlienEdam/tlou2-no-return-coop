@@ -552,6 +552,7 @@ inline void PlaceSignedBirth(Game& game,wave_spawns::Scope scope,const wave_spaw
     }
     if(!nr_enemy::pose::Finite(target))return;
     const bool correct=!RootMatches(actual,target);
+    const auto birthBefore=ordinary_transition::Position(actual.position);
     if(correct){
         r15_context::Scope allow;
         if(!allow||game.PeerDeathState(body.id)!=encounter_join::PeerDeath::Ready||!current()||
@@ -569,6 +570,12 @@ inline void PlaceSignedBirth(Game& game,wave_spawns::Scope scope,const wave_spaw
                 RememberOrdinaryLanding(view,{body.actor,body.id,look,birth.spawner,version,body.generation,
                     birth.occurrence,birth.hostId,body.handle},actual,verified.tick);
             ++signedBirthCorrections;++initialRoots;
+            const auto subject=enemy_motion::GuestActor(birth.spawner,birth.occurrence,birth.hostId,body.id,body.generation,
+                static_cast<unsigned>(infected_archetype::registry.Find(birth.spawner)));
+            if(subject.room==enemy_motion::Room{scope.host,scope.guest,scope.run,scope.encounter})
+                enemy_motion::journal.Relocated({subject,WaveFrame(),enemy_motion::Micros(tw_movement::NowMs()),
+                    "signed birth","birth placement",birthBefore,ordinary_transition::Position(actual.position),
+                    ordinary_transition::Position(target.position)});
             infected_motion_counts::counts.Note(infected_archetype::registry.Find(birth.spawner),
                 infected_motion_counts::Event::SignedBirth,enemy_animation::Family(body.actor)==2);
         }
@@ -897,6 +904,7 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
     const ReleaseRoot release{&h.lock};
     RootPose target{},actual{};
     if(!enemy_animation::GuestControls(map,chosen.binding)||!enemy_animation::ReadRoot(map.actor,actual)){++rootRefused;return false;}
+    const auto bodyBefore=ordinary_transition::Position(actual.position);
     if(!enemy_animation::GuestControls(map,chosen.binding)||paired_melee::channel.Protect(map,now))return false;
     h.Select(chosen,map,now);
     if(const auto action=h.Physical(chosen,map,now);action.attached){
@@ -1099,6 +1107,14 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
     if(remaining>.01f){++boundedRoots;enemy_animation::Peak(maxCorrectionMm,static_cast<std::uint64_t>(remaining*1000.f));}
     if(warped||beganGap){
         ++hostRelocations;
+        const auto subject=enemy_motion::GuestActor(map.spawner,map.occurrence,map.peerId,map.id,map.generation,
+            static_cast<unsigned>(infected_archetype::registry.Find(map.spawner)));
+        if(subject.room.run==chosen.key.run&&subject.room.encounter==chosen.key.encounter&&scopeVersion==map.scope){
+            const auto context=ordinary_transition::journal.MotionContext(map.scope,map.actor,map.id,map.generation,frame);
+            enemy_motion::journal.Relocated({subject,frame,enemy_motion::Micros(tw_movement::NowMs()),
+                warped?"confirmed host teleport":"corroborated ordinary gap",context.nav,bodyBefore,
+                ordinary_transition::Position(actual.position),ordinary_transition::Position((warped?followed:target).position),context.navFrame});
+        }
         infected_motion_counts::counts.Note(infected_archetype::registry.Find(map.spawner),
             infected_motion_counts::Event::Relocation,enemy_animation::Family(map.actor)==2);
     }

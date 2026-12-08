@@ -421,3 +421,5 @@ PASS r320 physical rescue retry preserves registered performers and stunned-targ
 PASS r320 retail headshot bit survives a missing joint without inventing impact geometry
 PASS r320 observed stock blood and injury survive a capability gap once on the same pair
 PASS r320 runner wires 9 45 288 owner anchor replay against twelve independently captured role draws
+PASS r321 independent host and guest evaluated rigs expose the archived stalker jump with matching body locators
+PASS r321 whole encounter motion batches retain 210000 draws across drains and a failed write retries in order

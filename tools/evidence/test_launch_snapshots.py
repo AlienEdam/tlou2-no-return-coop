@@ -36,6 +36,15 @@ class SnapshotCollection(unittest.TestCase):
                     self.assertIn(report["processCreationFiletime"], (100, 200))
             self.assertFalse(any("firstError" in r for r in result["files"]))
 
+    def test_enemy_motion_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            src=root/"NoReturnStandalone.enemy-motion.17.200.jsonl"
+            src.write_bytes(b'{}\n')
+            self.assertIn((src,Path(src.name)),list(digest.crash_files(root,False,0,lambda:None,lambda e:None)))
+            r=digest.copy_evidence(src,root/"saved",Path(src.name),0,lambda:None,True)
+            self.assertEqual((r["kind"],r["processId"],r["processCreationFiletime"]),("enemyMotion",17,200))
+
     def test_unattributed_legacy_snapshot(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

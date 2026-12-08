@@ -8,6 +8,7 @@
 // happens here. The worker builds only the live part and hands the text over.
 #include <winsock2.h>
 #include <windows.h>
+#include "enemy_motion_file.hpp"
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -17,7 +18,7 @@
 #include <mutex>
 #include <string>
 namespace standalone::status_writer {
-enum Kind:unsigned{PhaseEvidence,WholeActions,StageReceipts,PlayerDraws,KindCount};
+enum Kind:unsigned{PhaseEvidence,WholeActions,StageReceipts,PlayerDraws,EnemyMotion,KindCount};
 using Format=std::string(*)();
 struct Stats{
     std::atomic<std::uint64_t> buildUs{},buildPeakUs{},formatUs{},formatPeakUs{},writeUs{},writePeakUs{},
@@ -60,10 +61,13 @@ inline void Refresh(){
 }
 inline DWORD WINAPI Run(void*){
     SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
+    std::filesystem::path motionFolder;
     for(;;){
         WaitForSingleObject(wake,1000);
         std::filesystem::path path;std::string text;bool have{};
         {std::lock_guard g(lock);if(pending){path=std::move(pendingPath);text=std::move(pendingText);pending=false;have=true;}}
+        if(have)motionFolder=path.parent_path();
+        if(!motionFolder.empty())enemy_motion::Flush(motionFolder);
         if(have){
             const auto begin=Micros();
             const bool written=Write(path,text);

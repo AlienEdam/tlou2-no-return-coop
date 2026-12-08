@@ -40,6 +40,7 @@ def remote_seat(folder):
 LAUNCH_FILE = re.compile(r"NoReturnStandalone\.(status|movement)\.(\d+)\.(\d+)\.json", re.I)
 HANG_FILE = re.compile(r"NoReturnStandalone\.hang\.\d+\.\d+\.(json|dmp)", re.I)
 MELEE_TRACE_FILE = re.compile(r"NoReturnStandalone\.trace\.\d+\.\d+\.bin", re.I)
+ENEMY_MOTION_FILE = re.compile(r"NoReturnStandalone\.enemy-motion\.(\d+)\.(\d+)\.jsonl", re.I)
 FREEZE_FILE = re.compile(r"NoReturnStandalone\.freeze\.\d+\.\d+\.(?:bin|\d+\.[12]\.(?:dmp|json))", re.I)
 TIMEOUT = 10
 BLOCK = 1024 * 1024
@@ -174,6 +175,8 @@ def copy_evidence(source, destination, relative, cutoff, pulse, diagnostic=False
         record["kind"] = "hostHangReceipt" if hang[1].lower() == "json" else "hostHangDump"
     elif MELEE_TRACE_FILE.fullmatch(source.name):
         record["kind"] = "meleeTrace"
+    elif motion := ENEMY_MOTION_FILE.fullmatch(source.name):
+        record.update(kind="enemyMotion", processId=int(motion[1]), processCreationFiletime=int(motion[2]))
     elif launch := LAUNCH_FILE.fullmatch(source.name):
         record["kind"] = launch[1].lower() + "Snapshot"
         pid, stamp = int(launch[2]), int(launch[3])
@@ -204,7 +207,8 @@ def crash_files(folder, local, cutoff, pulse, on_error):
     for path in walk_files(folder, pulse, on_error):
         relative = path.relative_to(folder)
         name = path.name.lower()
-        if ((len(relative.parts) == 1 and LAUNCH_FILE.fullmatch(name)) or HANG_FILE.fullmatch(name) or FREEZE_FILE.fullmatch(name) or MELEE_TRACE_FILE.fullmatch(name) or
+        if ((len(relative.parts) == 1 and (LAUNCH_FILE.fullmatch(name) or ENEMY_MOTION_FILE.fullmatch(name))) or
+                HANG_FILE.fullmatch(name) or FREEZE_FILE.fullmatch(name) or MELEE_TRACE_FILE.fullmatch(name) or
                 name in {startup_archive.TRACE.lower(), startup_archive.CLOCK.lower(), "coop-crash.log", "t2r_fatal.txt"} or
                 path.suffix.lower() in {".dmp", ".mdmp", ".hdmp"} or
                 ("fatal" in name or "crash" in name or
@@ -1270,6 +1274,7 @@ def legacy_melee_digest(folder):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("revision", nargs="?", help="Standalone revision, e.g. r159")
+    parser.add_argument("--workspace", type=Path, default=ROOT, help="Workspace containing the revision's features directory")
     parser.add_argument("--label", default="", help="Optional note for the digest and manifest")
     parser.add_argument("--melee", action="store_true", help="Compare melee in a saved session")
     parser.add_argument("--startup", action="store_true", help="Join a saved startup WER, archive-open result and observed file holders")
@@ -1301,9 +1306,9 @@ def main(argv=None):
         parser.error("--session requires --melee")
     if not args.revision or not re.fullmatch(r"r[1-9][0-9]*", args.revision):
         parser.error("revision must be in the form r159")
-    revisions = list((ROOT / "features").glob(f"standalone-no-return-????????-{args.revision}"))
+    revisions = list((args.workspace / "features").glob(f"standalone-no-return-????????-{args.revision}"))
     if not revisions:
-        revisions = list((ROOT / "Temp").glob(f"standalone-no-return-????????-{args.revision}"))
+        revisions = list((args.workspace / "Temp").glob(f"standalone-no-return-????????-{args.revision}"))
     if len(revisions) != 1:
         parser.error(f"expected one feature directory for {args.revision}, found {len(revisions)}")
     if os.name != "nt":

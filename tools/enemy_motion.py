@@ -1,0 +1,405 @@
+"""Compare living post-pose infected draws using the two PCs' local motion journals."""
+from bisect import bisect_left, bisect_right
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+import hashlib
+import json
+import math
+import re
+
+FILE = re.compile(r"NoReturnStandalone\.enemy-motion\.(\d+)\.(\d+)\.jsonl", re.I)
+MAX_DRAW_US = 125_000
+MAX_CLOCK_GAP_US = 6_000_000
+MAX_CLOCK_ERROR_US = 25_000
+KINDS = ("runner", "stalker", "clicker", "shambler", "bloater", "untyped")
+
+
+@dataclass(slots=True)
+class Draw:
+    frame: int
+    us: int
+    gen: int
+    alive: bool
+    visible: bool
+    rig: tuple | None
+    nav: str
+    writer: str
+    root: str
+    owner: str
+    age: int
+    body: tuple | None
+    wire: tuple | None
+    stock: tuple | None
+    before_job: tuple | None
+    binding: tuple
+    nav_frame: int
+    caller: int
+
+    def drawn(self):
+        return self.alive and self.visible and self.rig is not None
+
+
+def point(value):
+    if value is None:
+        return None
+    if len(value) != 3 or not all(isinstance(v, (float, int)) and math.isfinite(v) for v in value):
+        raise ValueError("invalid enemy motion position")
+    return tuple(value)
+
+
+class Capture:
+    def __init__(self):
+        self.draws = defaultdict(lambda: defaultdict(list))
+        self.relocations = defaultdict(list)
+        self.clocks = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
+        self.kinds = defaultdict(set)
+        self.sources = defaultdict(lambda: defaultdict(set))
+        self.files = []
+        self.issues = []
+        self.boundaries = defaultdict(list)
+        self.draw_counts = Counter()
+
+    def batch(self, b, source, host):
+        labels = b["labels"]
+        actors = b["actors"]
+
+        def actor(i):
+            descriptor = actors[i]
+            key = descriptor[:8]
+            gen, kind, role = descriptor[8:11]
+            if (len(key) != 8 or not all(key[:5]) or gen <= 0 or role != int(host)
+                    or kind not in KINDS or not key[6 if host else 7]):
+                raise ValueError("invalid motion actor or role")
+            key = tuple(key)
+            self.sources[key[:4]][host].add(source)
+            self.kinds[key].add(kind)
+            return key, gen, tuple(descriptor[11:15])
+
+        for i, frame, us, alive, visible, rig, nav, writer, root, owner, age, body, wire, stock, before, nav_frame, caller in b["draws"]:
+            key, gen, binding = actor(i)
+            self.draw_counts[source,key[:4]] += 1
+            if frame <= 0 or us <= 0:
+                raise ValueError("invalid motion draw time")
+            self.draws[key][host].append(Draw(frame, us, gen, alive, visible, point(rig),
+                labels[nav], labels[writer], labels[root], labels[owner], age,
+                point(body), point(wire), point(stock), point(before), binding, nav_frame, caller))
+        for i, frame, us, cause, nav, before, after, target, nav_frame in b["relocations"]:
+            key, gen, _ = actor(i)
+            self.relocations[key].append(dict(frame=frame, us=us, generation=gen, cause=labels[cause],
+                navigation=labels[nav], navigationFrame=nav_frame, bodyBefore=point(before), bodyAfter=point(after), target=point(target)))
+        for hb, gb, run, enc, sent, at, host_receive in b["clocks"]:
+            room = (hb, gb, run, enc)
+            if host != bool(host_receive) or not all(room) or min(sent, at) <= 0:
+                raise ValueError("invalid motion clock role or room")
+            self.sources[room][host].add(source)
+            self.clocks[room][sent][host].append(at)
+        for hb, gb, run, enc, opened, count, drops in b.get("rooms",[]):
+            self.boundaries[source,(hb,gb,run,enc)].append((opened,count,drops))
+
+    def read(self, path, source, host, expected):
+        digest = hashlib.sha256()
+        count = 0
+        # Verify before admitting any observations from this file.
+        if expected is not None:
+            with path.open("rb") as f:
+                for block in iter(lambda: f.read(1024 * 1024), b""):
+                    digest.update(block)
+            if digest.hexdigest() != expected:
+                raise ValueError("motion journal SHA-256 differs from collector manifest")
+        with path.open("rb") as f:
+            for line in f:
+                if not line.endswith(b"\n"):
+                    self.issues.append(f"{path.name} has an incomplete final batch")
+                    break
+                b = json.loads(line)
+                if b.get("v") != 1 or b["batch"] != count + 1:
+                    raise ValueError("unsupported or discontinuous motion journal")
+                self.batch(b, source, host)
+                count += 1
+        self.files.append(dict(seat=source[0], file=path.name, batches=count))
+
+
+class SharedClock:
+    """Each host receive lies between an authenticated guest send and its accepted echo."""
+    def __init__(self, exchanges):
+        self.anchors = []
+        self.rejected = 0
+        for sent, sides in sorted(exchanges.items()):
+            if len(sides[True]) == len(sides[False]) == 1:
+                host, ack = sides[True][0], sides[False][0]
+                error = (ack - sent) / 2
+                if 0 < error <= MAX_CLOCK_ERROR_US:
+                    self.anchors.append((sent + error, host, error))
+                    continue
+            self.rejected += 1
+        self.times = [a[0] for a in self.anchors]
+
+    def host_time(self, us):
+        i = bisect_right(self.times, us)
+        if i == 0 or len(self.times) < 2:
+            return None
+        if i == len(self.times):
+            if us != self.times[-1]:
+                return None
+            i -= 1
+        a, b = self.anchors[i-1:i+1]
+        width, advance = b[0] - a[0], b[1] - a[1]
+        if not (0 < width <= MAX_CLOCK_GAP_US and advance > 0
+                and abs(advance - width) <= a[2] + b[2] + width * .001):
+            return None
+        t = (us - a[0]) / width
+        return a[1] + t * advance, (1-t) * a[2] + t * b[2]
+
+
+def consecutive(a, b):
+    return (a.gen == b.gen and b.frame == a.frame + 1 and 0 < b.us-a.us <= MAX_DRAW_US
+            and a.drawn() and b.drawn())
+
+
+def latest(draws):
+    # A final job may publish twice in one render. Keep its last readback.
+    by_frame = {}
+    for d in sorted(draws, key=lambda d: d.us):
+        by_frame[d.frame] = d
+    return sorted(by_frame.values(), key=lambda d: d.us)
+
+
+class HostDraws:
+    def __init__(self, rows):
+        self.rows = rows
+        self.times = [d.us for d in rows]
+        # A prefix sum also checks every interval crossed by the clock error bounds.
+        self.breaks = [0]
+        for a, b in zip(rows, rows[1:]):
+            good = consecutive(a, b) and math.dist(a.rig, b.rig) <= 1
+            self.breaks.append(self.breaks[-1] + int(not good))
+
+    def at(self, us, error):
+        left = bisect_right(self.times, us-error)-1
+        right = bisect_left(self.times, us+error)
+        if left < 0 or right >= len(self.rows) or self.breaks[left] != self.breaks[right]:
+            return None
+        i = bisect_left(self.times, us)
+        b = self.rows[i]
+        if b.us == us:
+            return (b.rig, b.gen, self.breaks[i]) if b.drawn() else None
+        a = self.rows[i-1]
+        t = (us-a.us)/(b.us-a.us)
+        return tuple(x+t*(y-x) for x, y in zip(a.rig, b.rig)), b.gen, self.breaks[i]
+
+
+def outside(a, b, threshold):
+    """Fractional intervals outside the sphere for a linearly interpolated relative root."""
+    v = tuple(y-x for x, y in zip(a,b))
+    aa = sum(x*x for x in v)
+    bb = 2*sum(x*y for x, y in zip(a,v))
+    cc = sum(x*x for x in a)-threshold*threshold
+    cuts = [0., 1.]
+    disc = bb*bb-4*aa*cc
+    if aa and disc > 0:
+        cuts += [t for sign in (-1,1) if 0 < (t := (-bb+sign*math.sqrt(disc))/(2*aa)) < 1]
+    cuts.sort()
+    spans = []
+    for lo, hi in zip(cuts, cuts[1:]):
+        mid = (lo+hi)*.5
+        if (aa*mid+bb)*mid+cc > 0:
+            spans.append((lo,hi))
+    return spans
+
+
+def witness(d):
+    return dict(frame=d.frame, navigation=d.nav, writer=d.writer, rootBranch=d.root, owner=d.owner,
+                hostPacketAgeMs=d.age if d.age >= 0 else None, guestRig=d.rig, body=d.body,
+                receivedHost=d.wire, stockNavigation=d.stock, beforeNativeJob=d.before_job,
+                bodyHandleRigModel=d.binding, navigationFrame=d.nav_frame, writerCallerRva=d.caller)
+
+
+def totals():
+    return dict(occurrences=0, hostDraws=0, guestDraws=0, hostObservedMs=0., matchedDraws=0, pairedMs=0.,
+                over2Ms=0., over5Ms=0., unmeasuredMs=0., unknownDraws=Counter(),
+                guestConsecutiveSteps=0, unsignedStepsOver1m=0, signedStepsOver1m=0,
+                outOfPlaceDrawConditions=Counter())
+
+
+def measure(key, host, guest, clock, events, row, episodes, jumps):
+    reference = HostDraws(host)
+    row["hostDraws"] += len(host)
+    row["guestDraws"] += len(guest)
+    row["hostObservedMs"] += sum((b.us-a.us)/1000 for a,b in zip(host,host[1:]) if consecutive(a,b))
+    times_guest = [d.us for d in guest]
+    for e in events:
+        e["drawnGapBeforeM"] = e["drawnGapAfterM"] = None
+        i = bisect_left(times_guest,e["us"])
+        if not clock or not 0 < i < len(guest):
+            continue
+        a,b = guest[i-1:i+1]
+        if not consecutive(a,b) or b.gen != e["generation"]:
+            continue
+        for d,field in ((a,"drawnGapBeforeM"),(b,"drawnGapAfterM")):
+            timing = clock.host_time(d.us)
+            paired = reference.at(*timing) if timing else None
+            if paired:
+                e[field] = math.dist(d.rig,paired[0])
+    prev = previous_match = episode = None
+    signed = defaultdict(list)
+    for e in events:
+        if e["cause"] in ("confirmed host teleport","signed birth"):
+            signed[e["generation"],e["frame"]].append(e)
+    for d in guest:
+        times = clock.host_time(d.us) if clock else None
+        matched = reference.at(*times) if times and d.drawn() else None
+        if not matched:
+            reason = ("dead" if not d.alive else "hidden or rig unavailable" if not d.drawn()
+                      else "unbound occurrence" if not all(key[6:]) else "missing peer draw" if not host
+                      else "clock unavailable" if not times else "host draw gap or discontinuity")
+            row["unknownDraws"][reason] += 1
+        else:
+            row["matchedDraws"] += 1
+            if math.dist(d.rig,matched[0]) > 2:
+                for label, condition in (("navigation",d.nav),("root",d.root),("writer",d.writer)):
+                    row["outOfPlaceDrawConditions"][label+" / "+condition] += 1
+                freshness = "wire age unavailable" if d.age < 0 else "wire older than 150 ms" if d.age > 150 else "wire at most 150 ms"
+                row["outOfPlaceDrawConditions"][freshness] += 1
+        step_ok = prev is not None and consecutive(prev,d)
+        if step_ok:
+            row["guestConsecutiveSteps"] += 1
+            step = math.dist(prev.rig,d.rig)
+            if step > 1:
+                verified = matched is not None and math.dist(matched[0],d.rig) <= .30 and any(
+                               prev.us <= e["us"] <= d.us and math.dist(e["target"],d.rig) <= .30
+                               for frame in (prev.frame,d.frame) for e in signed[d.gen,frame])
+                row["signedStepsOver1m" if verified else "unsignedStepsOver1m"] += 1
+                jumps.append(dict(target=key, generation=d.gen, frames=[prev.frame,d.frame], metres=step,
+                    signedRelocation=verified, previousRig=prev.rig, previousBinding=prev.binding, **witness(d)))
+        if not (step_ok and matched and previous_match and matched[1:] == previous_match[1:]):
+            if prev and prev.alive and d.us >= prev.us:
+                row["unmeasuredMs"] += (d.us-prev.us)/1000
+            episode = None
+        else:
+            a = tuple(x-y for x,y in zip(prev.rig,previous_match[0]))
+            b = tuple(x-y for x,y in zip(d.rig,matched[0]))
+            dt = d.us-prev.us
+            row["pairedMs"] += dt/1000
+            for threshold in (5,2):
+                spans = outside(a,b,threshold)
+                row[f"over{threshold}Ms"] += sum(hi-lo for lo,hi in spans)*dt/1000
+                if threshold != 2:
+                    continue
+                for lo,hi in spans:
+                    start, end = prev.us+lo*dt, prev.us+hi*dt
+                    if episode is None or episode["endGuestUs"] != start:
+                        episode = dict(target=key, hostGeneration=matched[1], guestGeneration=d.gen,
+                                       startGuestUs=start, maxGapM=0.)
+                        episodes.append(episode)
+                    episode["endGuestUs"] = end
+                    for fraction, sample, host_root in ((lo,prev,previous_match[0]),(hi,d,matched[0])):
+                        gap = math.sqrt(sum((x+fraction*(y-x))**2 for x,y in zip(a,b)))
+                        if gap > episode["maxGapM"]:
+                            episode.update(maxGapM=gap, evidence=witness(sample), hostRig=host_root,
+                                           cause="unresolved", observedRootBranch=sample.root, clockUncertaintyUs=times[1])
+                if not spans or spans[-1][1] < 1:
+                    episode = None
+        prev, previous_match = d, matched
+
+
+def score_capture(capture, births=()):
+    clocks = {}
+    for room, exchanges in capture.clocks.items():
+        if all(len(capture.sources[room][s]) == 1 for s in (True,False)):
+            clocks[room] = SharedClock(exchanges)
+    rows = {kind:totals() for kind in KINDS}
+    episodes, jumps, relocations, missing = [], [], [], []
+    for key, kind in births:
+        if kind in KINDS:
+            capture.kinds[key].add(kind)
+    for key, kinds in sorted(capture.kinds.items()):
+        known = kinds-{"untyped"}
+        kind = next(iter(known)) if len(known)==1 else "untyped"
+        sides = capture.draws[key]
+        host, guest = latest(sides[True]), latest(sides[False])
+        row = rows[kind]
+        row["occurrences"] += 1
+        if not host or not guest:
+            missing.append(dict(target=key, archetype=kind, hostDraws=len(host),guestDraws=len(guest)))
+        events = capture.relocations[key]
+        measure(key, host, guest, clocks.get(key[:4]) if all(key[6:]) else None,
+                events,row,episodes,jumps)
+        relocations.extend(dict(occurrenceKey=key, archetype=kind, **e) for e in events)
+    coverage=[]
+    for source,room in sorted(set(capture.draw_counts)|set(capture.boundaries)):
+        markers=capture.boundaries[source,room]
+        closes=[(count,drops) for opened,count,drops in markers if not opened]
+        recorded=capture.draw_counts[source,room]
+        complete=(bool(markers) and markers[-1][0]==0 and sum(bool(e[0]) for e in markers)==len(closes)
+                  and all(not drops for _,drops in closes) and sum(count for count,_ in closes)==recorded)
+        coverage.append(dict(seat=source[0],process=source[1:],room=room,recordedDraws=recorded,
+                             closedAndDrained=complete))
+    for row in rows.values():
+        if not row["pairedMs"]:
+            row["over2Ms"]=row["over5Ms"]=None
+    return dict(files=capture.files, issues=capture.issues, captureCoverage=coverage, byArchetype=rows,
+                clocks=[dict(room=room,anchors=len(c.anchors),rejected=c.rejected) for room,c in clocks.items()],
+                missingOccurrences=missing, episodes=episodes, guestStepsOver1m=jumps, relocations=relocations)
+
+
+def score_session(folder, seats, statuses, classify):
+    cap = Capture()
+    births = set()
+    manifest = folder/"manifest.json"
+    machines = json.loads(manifest.read_bytes()).get("machines",{}) if manifest.exists() else {}
+    for seat, name in seats.items():
+        directory = folder/name
+        status = statuses.get(seat,{})
+        if not directory.is_dir():
+            continue
+        launches = {}
+        snapshots = [status]
+        for path in directory.glob("NoReturnStandalone.status.*.*.json"):
+            snapshots.append(json.loads(path.read_bytes()))
+        for snapshot in snapshots:
+            if snapshot.get("build") != status.get("build"):
+                continue
+            proc = snapshot.get("processId"),snapshot.get("processCreationFiletime")
+            role = snapshot.get("role")
+            if all(proc) and role in ("host","guest"):
+                launches[proc] = role == "host"
+            for b in snapshot.get("enemies",{}).get("waveSpawnOrder",{}).get("history",[]):
+                k = tuple(b.get(n,0) for n in ("hostBoot","guestBoot","run","encounter","spawner","occurrence","hostId","guestId"))
+                if all(k[:5]) and all(k[6:]):
+                    births.add((k,classify(b.get("archetype"))))
+            stats = snapshot.get("enemyMotion",{})
+            if stats.get("queueDrops"):
+                cap.issues.append(f"{name} PID {proc[0]} reports {stats['queueDrops']} motion queue drops")
+        receipts = {v["path"]:v["sha256"] for v in machines.get(name,{}).get("files",[])
+                    if FILE.fullmatch(v.get("path",""))}
+        for path in sorted(directory.glob("NoReturnStandalone.enemy-motion.*.*.jsonl")):
+            match = FILE.fullmatch(path.name)
+            if not match:
+                continue
+            proc = tuple(map(int,match.groups()))
+            if proc not in launches:
+                cap.issues.append(f"{name}/{path.name} has no matching launch status")
+                continue
+            if manifest.exists() and path.name not in receipts:
+                cap.issues.append(f"{name}/{path.name} is absent from the collector manifest")
+                continue
+            cap.read(path,(name,*proc),launches[proc],receipts.get(path.name))
+        cap.issues.extend(f"{name}/{p} is missing" for p in receipts if not (directory/p).is_file())
+    return score_capture(cap,births)
+
+
+def markdown(result):
+    out = ["", "## Living enemy positions on the shared clock", ""]
+    if not result["files"]:
+        return out+["Paired drawn-root time is unavailable in this archive."]
+    out += ["Times are enemy-seconds. Durations interpolate consecutive visible guest draws against the host’s evaluated rig. Missing coverage includes gaps in either draw stream and in the clock brackets.", "",
+            "| Archetype | Paired s | >2 m s | >5 m s | Unmeasured s | Guest steps >1 m without a verified relocation |",
+            "|---|---:|---:|---:|---:|---:|"]
+    for kind,row in result["byArchetype"].items():
+        if row["occurrences"]:
+            times = [f"{row[k]/1000:.3f}" if row["pairedMs"] else "—" for k in ("pairedMs","over2Ms","over5Ms")]
+            out.append("| "+" | ".join([kind,*times,f"{row['unmeasuredMs']/1000:.3f}",str(row["unsignedStepsOver1m"])])+" |")
+    complete=sum(r["closedAndDrained"] for r in result["captureCoverage"])
+    out += ["", f"{len(result['episodes'])} out-of-place episodes. {len(result['missingOccurrences'])} occurrences lack a draw stream on at least one seat. {complete}/{len(result['captureCoverage'])} seat/encounter journals have a recorded end and every observed draw. The JSON includes each episode’s endpoints, maximum gap and guest writer observations."]
+    out.extend("- "+issue for issue in result["issues"])
+    return out

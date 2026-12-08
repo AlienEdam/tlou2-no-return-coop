@@ -1,5 +1,6 @@
 #pragma once
 #include "commands.hpp"
+#include "enemy_motion_journal.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -99,24 +100,29 @@ class Journal {
         return a.key==b.key&&a.actor==b.actor&&a.id==b.id&&a.peerId==b.peerId&&a.room==b.room&&
             a.look==b.look&&a.nativeHandle==b.nativeHandle&&a.generation==b.generation;
     }
-    static void Finish(Row& r,FrameRow f,Summaries& summaries){
-        if(!f.postObserved)return;
-        auto it=summaries.find(Key(r.actor));
-        const auto& previous=r.previousPost;
+    static const char* RigWriter(const FrameRow& previous,const FrameRow& f){
+        const char* writer=nullptr;
         const auto moved=[](const std::optional<XYZ>& a,const std::optional<XYZ>& b){return a&&b&&*a!=*b;};
         const auto& pass=f.posePass;
-        if(moved(pass[3],f.rig))f.rigWriter="after evaluated core replay";
-        else if(moved(pass[2],pass[3]))f.rigWriter="evaluated core replay";
-        else if(!pass[3]&&moved(pass[2],f.rig))f.rigWriter="after ordinary placement";
-        else if(moved(pass[1],pass[2]))f.rigWriter="ordinary body placement";
-        else if(!pass[2]&&moved(pass[1],f.rig))f.rigWriter="other post-job presentation";
-        else if(moved(pass[0],pass[1]))f.rigWriter="retail animation job 0x10";
-        else if(previous.frame+1==f.frame&&moved(previous.rig,pass[0]))f.rigWriter="between evaluated jobs";
+        if(moved(pass[3],f.rig))writer="after evaluated core replay";
+        else if(moved(pass[2],pass[3]))writer="evaluated core replay";
+        else if(!pass[3]&&moved(pass[2],f.rig))writer="after ordinary placement";
+        else if(moved(pass[1],pass[2]))writer="ordinary body placement";
+        else if(!pass[2]&&moved(pass[1],f.rig))writer="other post-job presentation";
+        else if(moved(pass[0],pass[1]))writer="retail animation job 0x10";
+        else if(previous.frame+1==f.frame&&moved(previous.rig,pass[0]))writer="between evaluated jobs";
         // Only attribute the step when the measured call brackets BOTH observed endpoints.
         const auto& w=f.gap.largest;
         if(previous.frame+1==f.frame&&f.gap.afterFrame==previous.frame&&previous.rig&&pass[0]&&f.rig&&
            w.rigBefore&&w.rigAfter&&f.gap.metres>.001f&&Distance(*previous.rig,*w.rigBefore)<.001f&&
-           Distance(*pass[0],*w.rigAfter)<.001f&&Distance(*f.rig,*pass[0])<.001f)f.rigWriter=w.name;
+           Distance(*pass[0],*w.rigAfter)<.001f&&Distance(*f.rig,*pass[0])<.001f)writer=w.name;
+        return writer;
+    }
+    static void Finish(Row& r,FrameRow f,Summaries& summaries){
+        if(!f.postObserved)return;
+        auto it=summaries.find(Key(r.actor));
+        const auto& previous=r.previousPost;
+        f.rigWriter=RigWriter(previous,f);
         if(it!=summaries.end()&&previous.rig&&f.rig&&previous.frame+1==f.frame){
             const float delta=Distance(*previous.rig,*f.rig);
             auto& s=it->second;
@@ -252,6 +258,33 @@ public:
         addressMask_.store(mask,std::memory_order_relaxed);
     }
     bool MaybeAddress(Id actor)const{return actor&&(addressMask_.load(std::memory_order_relaxed)&Bit(actor));}
+    enemy_motion::Context MotionContext(Id scope,Id actor,Id id,unsigned gen,Id frame){
+        enemy_motion::Context ctx;
+        if(!frame||!MaybeAddress(actor))return ctx;
+        std::unique_lock guard(lock_,std::try_to_lock);
+        if(!guard)return ctx;
+        for(const auto& r:rows_){
+            if(r.actor.key.scope!=scope||r.actor.actor!=actor||r.actor.id!=id||r.actor.generation!=gen)continue;
+            const auto& f=r.pending[frame%r.pending.size()];
+            if(f.frame!=frame)continue;
+            for(unsigned back=0;back<r.pending.size()&&frame>back;++back){
+                const auto& nav=r.pending[(frame-back)%r.pending.size()];
+                if(nav.frame==frame-back&&nav.navigation){ctx.nav=nav.navigation;ctx.navFrame=nav.frame;break;}
+            }
+            if(f.root)ctx.root=f.root;
+            if(f.owner)ctx.owner=f.owner;
+            ctx.stock=f.stock;ctx.beforeJob=f.posePass[0];
+            if(f.postObserved){
+                const auto& prior=r.pending[(frame-1)%r.pending.size()];
+                if(const auto* writer=RigWriter(prior,f)){
+                    ctx.writer=writer;
+                    if(writer==f.gap.largest.name)ctx.callerRva=f.gap.largest.caller;
+                }
+            }
+            break;
+        }
+        return ctx;
+    }
     void Job(Id scope,std::uintptr_t actor,Id id,unsigned generation,Id frame,Id epoch,unsigned seq,Id time,const char* path){
         Note(scope,actor,id,generation,frame,[&](Row& r,FrameRow& f){r.epoch=f.epoch=epoch;f.sequence=seq;f.limbUs=time;f.draw=path;});
     }

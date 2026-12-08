@@ -56,6 +56,16 @@ public:
         for(const auto& slot:incoming_)if(slot.sample.spawner==spawner&&slot.sample.occurrence==occurrence&&Valid(slot.sample)){result=slot.sample;break;}
         ReleaseSRWLockShared(&lock_);return result;
     }
+    // Optional draw evidence must never wait for the network worker.
+    std::optional<Sample> TryMotionEvidence(std::uint64_t spawner,std::uint16_t occurrence){
+        if(!TryAcquireSRWLockShared(&lock_))return {};
+        std::optional<Sample> result;
+        for(const auto& slot:incoming_)if(slot.sample.spawner==spawner&&slot.sample.occurrence==occurrence){
+            if(slot.sample.poseReady&&Fits(slot.sample,link_)&&Valid(slot.sample))result=slot.sample;
+            break;
+        }
+        ReleaseSRWLockShared(&lock_);return result;
+    }
     bool Receive(const Packet& p,Clock now){
         Packet checked;if(!Decode(Encode(p),checked)){++rejected;++rejectForm;return false;}
         AcquireSRWLockExclusive(&lock_);

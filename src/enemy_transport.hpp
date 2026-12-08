@@ -15,6 +15,7 @@
 #include "player_shot_events.hpp"
 #include "breakable_glass_room.hpp"
 #include "enemy_ping.hpp"
+#include "enemy_motion_journal.hpp"
 #include "enemy_wound_wire.hpp"
 #include "coop_revive.hpp"
 #include "coop_death_scene.hpp"
@@ -46,6 +47,7 @@ inline std::atomic<std::uint64_t> scopeVersion{1};
 
 inline nr_enemy::Link CurrentLink(){return channel.Context(GetTickCount64());}
 inline void Clear(){
+    enemy_motion::journal.SetRoom({});
     coop_revive::channel.Disconnect(GetTickCount64());
     coop_death::channel.Disconnect();
     enemy_ping::channel.Set({},GetTickCount64());
@@ -79,7 +81,11 @@ inline void Link(const encounter_join::Session& session,std::uint64_t now,bool n
     const nr_enemy::Link link{host?session.Boot():session.PeerBoot(),host?session.PeerBoot():session.Boot(),
         session.CurrentSeq(),book.TrialEpoch(),now,following,host,nativeRun};
     if(ScopeChanged(prior,link)){++scopeVersion;infected_archetype::registry.Begin(scopeVersion.load());enemy_animation::active=false;paired_melee::channel.Reset();}
-    if(ScopeChanged(prior,link))melee_trace::RoomState(scopeVersion.load(),host,hostBoot,joinBoot,link.run,link.encounter);
+    if(ScopeChanged(prior,link)){
+        melee_trace::RoomState(scopeVersion.load(),host,hostBoot,joinBoot,link.run,link.encounter);
+        enemy_motion::journal.SetRoom(link.enabled&&link.connected?
+            enemy_motion::Room{hostBoot,joinBoot,link.run,link.encounter}:enemy_motion::Room{});
+    }
     channel.LinkState(link);
     player_shots::Body physical{};
     const enemy_ping::Room encounterBodies{link,scopeVersion.load(),player_shots::channel.EncounterIncarnations(link,now,&physical),

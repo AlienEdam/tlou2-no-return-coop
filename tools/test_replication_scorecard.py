@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 import replication_scorecard as sc
+from test_enemy_motion import EnemyMotionTests
 from melee_trace_fixture import Mapping
 
 
