@@ -287,6 +287,20 @@ class EnemyMotionTests(unittest.TestCase):
         self.assertEqual(jump(example(),h)["peerDraw"]["direction"],"host draw unavailable")
         self.assertEqual(jump(batch(False))["writerPath"]["result"],"writer capture unavailable")
 
+    def test_root_authority_journal_references_the_actual_setter(self):
+        folder = os.environ.get("NR_ENEMY_MOTION_FIXTURE")
+        if not folder:
+            self.skipTest("compiled root authority journal supplied by the feature guard")
+        path = Path(folder)/"root-decisions-stalker.jsonl"
+        capture = motion.Capture()
+        capture.read(path, ("PC1",1,100), False, None)
+        calls = [w for group in capture.writers.values() for w in group if "rootAuthority" in w]
+        self.assertTrue(any(w["rootAuthority"]=="ordinary AI" and w["before"]==w["after"] and
+                            math.dist(w["stockProposal"],w["after"])>27 for w in calls))
+        for reason in ("unreadable controller","committed performer","combat controller","native participant or selected target"):
+            self.assertTrue(any(w["rootAuthority"]==reason and w["stockProposal"]==w["after"] for w in calls),reason)
+        self.assertTrue(any(w["rootAuthority"]=="independent solo controller" and w["nativeMove"]==902 for w in calls))
+
     def test_compiled_body_then_matrix_against_independent_lan_draws(self):
         name=os.environ.get("NR_ENEMY_MOTION_FIXTURE")
         if not name:

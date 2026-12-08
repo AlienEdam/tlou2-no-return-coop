@@ -1114,6 +1114,9 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="infected-navigation"){
             infected_navigation_tests::Run();guest_chase_tests::Run();return 0;
         }
+        if(argc==3&&std::string_view(argv[1])=="infected-root-locator"){
+            stalker_root_tests::Run(static_cast<unsigned>(std::stoul(argv[2])));return 0;
+        }
         if(argc==2&&std::string_view(argv[1])=="stalker-root-locator"){
             stalker_root_tests::Run();return 0;
         }

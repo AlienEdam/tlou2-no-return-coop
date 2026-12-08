@@ -1,11 +1,13 @@
 #pragma once
 #include "enemy_motion_writers.hpp"
 #include "runner_chase.hpp"
-#include "../src/stalker_root_locator.hpp"
+#include "../src/infected_root_locator.hpp"
+
+#include "infected_root_replay.hpp"
 
 namespace stalker_root_tests {
 using namespace guest_chase_tests;
-namespace root=standalone::stalker_root;
+namespace root=standalone::infected_root;
 inline constexpr xyz LanDraw{260.312653f,13.7607899f,-76.0688553f};
 inline constexpr xyz PcStock{242.541931f,13.7607908f,-96.9906464f};
 struct ReplayClock : enemy_motion_tests::ReplayRead {
@@ -13,10 +15,35 @@ struct ReplayClock : enemy_motion_tests::ReplayRead {
     static Id Uptime(){return tick;}
 };
 
-inline void Run(){
+inline void Run(unsigned kind=2){
     ArchivedArchetypes();
     RunnerScene stalkerScene;
-    const auto spawner=standalone::stalker_swings::Spawner;
+    const std::array<Id,6> recipe{0,standalone::runner_swing::Spawner,standalone::stalker_swings::Spawner,
+        standalone::infected_navigation::ClickerSpawner,94004,94005};
+    const std::array<Id,6> archetype{0,encounter_start::Sid("infected-runner"),encounter_start::Sid("infected-stalker"),
+        encounter_start::Sid("infected-clicker"),encounter_start::Sid("infected-shambler"),encounter_start::Sid("infected-bloater")};
+    Require(kind>0&&kind<recipe.size(),"registered infected kind");
+    const auto spawner=recipe[kind];
+    const Id registryScope=70000+kind;
+    standalone::infected_archetype::registry.Begin(registryScope);
+    standalone::infected_archetype::registry.Observe(registryScope,spawner,archetype[kind]);
+    if(kind==1){
+        using Reason=standalone::enemy_motion::RootAuthority;
+        const auto inspect=[&]{return standalone::infected_melee_draw::OrdinaryRootController(stalkerScene.body,
+            stalkerScene.track.binding.id,stalkerScene.track.binding.generation);};
+        stalkerScene.f.Rows(false);stalkerScene.NpcAction({});
+        Require(inspect().reason==Reason::AI,"a native AI solver can change tactic without acquiring an action");
+        const Id independent=encounter_start::Sid("fixture-independent-locomotion");
+        stalkerScene.f.SetAction(independent,rootLineage);stalkerScene.NpcAction(stalkerScene.PlayerAction());
+        Put(Address(stalkerScene.f.action)+0x1108,std::array<mem::Handle,2>{});
+        Require(inspect()==standalone::enemy_motion::RootAction{Reason::Solo,independent},"read the actual unpaired controller move");
+        Put(Address(stalkerScene.f.action)+0x1108,std::array<mem::Handle,2>{stalkerScene.f.enemyHandle,stalkerScene.f.physical.handle});
+        Require(inspect().reason==Reason::Participant,"a named second role keeps stock control");
+        Put(Address(stalkerScene.f.action)+0x1108,std::array<mem::Handle,2>{});
+        stalkerScene.f.SetAction(standalone::runner_swing::RunningSwingEntry,rootLineage);
+        Require(inspect().reason==Reason::Combat,"actual solo attack preserves native translation");
+        stalkerScene.NpcAction({});
+    }
     const auto view=PairRunner(GetTickCount64(),spawner);
     Put(stalkerScene.body+0xc0,runnerId);
     Put(Address(stalkerScene.f.enemyRow)+0x40,runnerId);
@@ -38,12 +65,14 @@ inline void Run(){
     standalone::tw_player_root_commit::Parent parent{};parent.pose.v[7]=1.f;Put(stalkerScene.body+0x100,parent);
     const auto commands=ea::nativeCommands.exchange(true),practice=native_join::practiceProfile.exchange(false);
     const auto allowed=native_join::shared.actorAllowed.exchange(true);
-    static NavigationAction action;
+    using Reason=standalone::enemy_motion::RootAuthority;
+    static standalone::enemy_motion::RootAction rootAction;
+    rootAction={Reason::AI};
+    const auto oldRoot=en::readRootController.exchange(+[](std::uintptr_t,Id,std::uint32_t){return rootAction;});
     static en::ClickerPerformer performer;
     static bool attached;
     static unsigned freeReads,retireOnRead;
-    action=NavigationAction::Chase;performer=en::ClickerPerformer::Free;attached=false;freeReads=retireOnRead=0;
-    const auto oldAction=en::readNavigationAction.exchange(+[](std::uintptr_t,Id,std::uint32_t,Id){return action;});
+    performer=en::ClickerPerformer::Free;attached=false;freeReads=retireOnRead=0;
     const auto oldPhysical=en::readPhysicalAction.exchange(+[](const ea::Map&){return en::SharedAction{attached,0};});
     const auto oldPerformer=en::readClickerPerformer.exchange(+[](const ea::Map&,unsigned){
         return ++freeReads==retireOnRead?en::ClickerPerformer::Committed:performer;
@@ -78,7 +107,7 @@ inline void Run(){
     const auto instance=Address(stalkerScene.npc.instance),model=stalkerScene.body+0x200;
     Put(stalkerScene.body+0x1b0,model);
     const motion::Actor watched{room,spawner,view.peerId,runnerId,view.key.occurrence,stalkerScene.map.generation,
-        2,false,stalkerScene.body,stalkerScene.map.handle,instance,model};
+        kind,false,stalkerScene.body,stalkerScene.map.handle,instance,model};
     auto& journal=motion::journal;
     journal.SetRoom(room);
     journal.Observe({watched,15229,1000000,LanDraw,{},16,true,true,LanDraw,LanDraw});
@@ -108,7 +137,7 @@ inline void Run(){
         Require(standalone::animation::TraceSkeleton(stalkerScene.body,drawn),"evaluated destination readback");
         return drawn.position;
     };
-    auto& counts=standalone::enemy_motion::journal.stalkerRoot;
+    auto& counts=standalone::enemy_motion::journal.infectedRoots[kind];
     stalkerScene.render.frame=15230;samples(LanDraw);
     const auto away=counts.replacedAwayOver1m.load();
     Require(submit(LanDraw,PcStock,caller+1)==PcStock,"another stock caller reproduces the archived guest landing");
@@ -126,7 +155,11 @@ inline void Run(){
             "PC1 frame 15230 stays on the independently measured LAN draw");
     const auto stock=[&]{stalkerScene.render.frame+=2;Require(submit(LanDraw,PcStock,caller)==PcStock,"retail owns this translation");};
     performer=en::ClickerPerformer::Unknown;stock();performer=en::ClickerPerformer::Committed;stock();
-    performer=en::ClickerPerformer::Free;action=NavigationAction::Swing;stock();action=NavigationAction::Chase;
+    performer=en::ClickerPerformer::Free;
+    for(auto reason:{Reason::Participant,Reason::Combat,Reason::Unreadable}){rootAction={reason,901};stock();}
+    rootAction={Reason::Solo,902};stalkerScene.render.frame+=2;
+    Require(submit(LanDraw,PcStock,caller)==LanDraw,"independent active controller follows the host from the displayed rig");
+    rootAction={Reason::AI};
     attached=true;stock();attached=false;retireOnRead=freeReads+2;stock();retireOnRead=0;
     ea::host=true;stock();ea::host=false;native_join::practiceProfile=true;stock();native_join::practiceProfile=false;
     Put(stalkerScene.body+0x108,Id{1});stock();Put(stalkerScene.body+0x108,Id{});
@@ -135,8 +168,8 @@ inline void Run(){
     samples(LanDraw,151);stock();samples(LanDraw);
     en::tracks[0].current.occurrence++;stock();en::tracks[0]=stalkerScene.track;
     const auto mapped=counts.mapped.load();
-    maps[0].spawner=standalone::runner_swing::Spawner;ea::MapActors(maps,1,false);stock();
-    Require(counts.mapped==mapped,"a runner never enters the stalker guard");
+    maps[0].spawner=649029;ea::MapActors(maps,1,false);stock();
+    Require(counts.mapped==mapped,"an unregistered recipe never enters the infected guard");
     maps[0]=stalkerScene.map;ea::MapActors(maps,1,false);
     // PC1 frame 13588 starts away from LAN. A second setter in the same frame gets one budget.
     constexpr xyz previous{244.608459f,13.4730072f,-96.1369858f},stockStep{242.562027f,13.1617002f,-96.9823456f};
@@ -146,13 +179,16 @@ inline void Run(){
     Require(motion::Distance(first,previous)<.001f && submit(first,stockStep,caller)==first,
             "the Twelve Weeks entrance starts exactly at the displayed rig with one budget per frame");
     float largestDrawStep{};
+    std::ofstream distribution;
+    unsigned distributionCase{};
     const auto advance=[&](xyz drawn,const xyz& proposal,const xyz& received){
         largestDrawStep=0;
         for(unsigned i=0;i<100 && motion::Distance(drawn,received)>.001f;++i){
             Read::tick+=16;++stalkerScene.render.frame;samples(received);
             const auto next=submit(drawn,proposal,caller);
             largestDrawStep=(std::max)(largestDrawStep,motion::Distance(drawn,next));
-            Require(motion::Distance(drawn,next)<=1.f && motion::Distance(next,received)<=motion::Distance(drawn,received)+.001f,
+            if(distributionCase)distribution<<distributionCase<<' '<<i+1<<' '<<std::setprecision(9)<<motion::Distance(drawn,next)<<'\n';
+            Require(motion::Distance(drawn,next)<=.5761f && motion::Distance(next,received)<=motion::Distance(drawn,received)+.001f,
                     "successive evaluated roots converge within the shared frame limit");
             drawn=next;
         }
@@ -160,16 +196,44 @@ inline void Run(){
     };
     Require(motion::Distance(advance(first,stockStep,wire),lan)<.001f,"buffered placement converges to LAN after taking over");
     const auto file=enemy_motion_tests::FixtureFolder(L"NR_STALKER_ROOT_CASES");
-    if(!file.empty()){
+    if(kind==2&&!file.empty()){
         std::ifstream input(file);
+        distribution.open(enemy_motion_tests::FixtureFolder()/"stalker-root-step-distribution.tsv");
+        std::ofstream legacy(enemy_motion_tests::FixtureFolder()/"stalker-root-prior-budget.tsv");
+        const auto unknownBefore=counts.unknownAction.load(),localBefore=counts.localAction.load();
+        const auto freeBefore=counts.ownerReads[static_cast<unsigned>(Reason::AI)].load();
         std::ofstream output(enemy_motion_tests::FixtureFolder()/"stalker-root-draws.tsv");
         unsigned frame{},n{};
         while(input>>frame){
             xyz prior{},stockPose{},received{},peer{};
             for(auto* p:{&prior,&stockPose,&received,&peer})
                 for(auto& x:*p)Require(bool(input>>x),"complete archived setter endpoints");
+            // Reconstruct the reviewed budget on the same captured inputs. Keep its
+            // proximity-to-target switch visible beside the new rendered readbacks.
+            standalone::ordinary_locator::RootBlend oldBlend{};
+            standalone::enemy_roots::OrdinaryDisplay oldBudget{};
+            auto oldPose=BodyAt(prior);
+            const auto packetPose=BodyAt(received);
+            for(unsigned i=0;i<=100;++i){
+                const Id t=16*(Id{i}+1);
+                const auto& blend=oldBlend.Target({oldPose.position,oldPose.rotation},{packetPose.position,packetPose.rotation},i+1,t);
+                const Pose wanted{blend.position,blend.rotation};
+                const auto result=oldBudget.Select(oldPose,wanted,i+1,t,false,false);
+                Require(result.has_value(),"prior displayed budget control");
+                legacy<<std::setprecision(9)<<frame<<' '<<i<<' '<<standalone::enemy_roots::Distance(oldPose,*result)
+                      <<' '<<standalone::enemy_roots::Distance(oldPose,wanted)<<' '<<oldBudget.limitedFrame<<'\n';
+                oldPose=*result;
+                if(standalone::enemy_roots::Distance(oldPose,packetPose)<=.001f)break;
+            }
             samples(received);stalkerScene.render.frame+=2;
+            performer=en::ClickerPerformer::Unknown;
+            Require(submit(prior,stockPose,caller)==stockPose,"unreadable owner preserves the archived body and rig");
+            performer=en::ClickerPerformer::Committed;
+            Require(submit(prior,stockPose,caller)==stockPose,"committed owner preserves the archived body and rig");
+            performer=en::ClickerPerformer::Free;
+            distributionCase=frame;
             const auto drawn=submit(prior,stockPose,caller);
+            distribution<<frame<<" 0 "<<standalone::enemy_motion::Distance(prior,drawn)<<'\n';
             const auto distance=standalone::enemy_motion::Distance;
             Require(distance(prior,drawn)<=1.f&&distance(peer,drawn)<distance(peer,stockPose),
                     "evaluated guest step stays below one metre and reduces the archived LAN error");
@@ -180,13 +244,35 @@ inline void Run(){
                   <<'\t'<<settled[0]<<'\t'<<settled[1]<<'\t'<<settled[2]
                   <<'\t'<<largestDrawStep<<'\t'<<Read::tick-startedAt<<'\n';++n;
         }
-        Require(input.eof()&&n&&output.good(),"archived stalker readbacks saved");
+        Require(input.eof()&&n&&output.good()&&distribution.good()&&legacy.good(),"archived stalker readbacks saved");
+        Require(counts.unknownAction==unknownBefore+n&&counts.localAction==localBefore+n,
+                "every archived refusal is separately counted and returned stock");
+        std::cout<<"Archived stalker Owner reads free "<<counts.ownerReads[static_cast<unsigned>(Reason::AI)]-freeBefore
+                 <<" unknown "<<counts.unknownAction-unknownBefore<<" committed "<<counts.localAction-localBefore<<"\n";
+    }
+    if(kind==1){
+        // Run 4, PC1 frame 13041. LAN interpolation is independent of the received packet.
+        constexpr xyz prior{-273.563995f,15.6033688f,-410.013275f},proposal{-273.654358f,15.6121168f,-410.090332f};
+        constexpr xyz packet{-272.898682f,15.5318804f,-409.424255f},remote{-273.209763f,15.565114f,-409.656468f};
+        samples(packet);stalkerScene.render.frame+=2;
+        Require(submit(prior,proposal,caller+1)==proposal,"stock runner reaches the archived displaced rig");
+        const auto readback=submit(prior,proposal,caller);
+        Require(standalone::enemy_motion::Distance(readback,prior)<.001f&&
+                standalone::enemy_motion::Distance(readback,remote)+.11f<standalone::enemy_motion::Distance(proposal,remote),
+                "ordinary runner readback removes the independently measured departure");
+        infected_root_replay::Run(stalkerScene);
     }
     journal.SetRoom({});
-    journal.Drain([](const auto&){return true;});
-    en::readClickerPerformer=oldPerformer;en::readNavigationAction=oldAction;en::readPhysicalAction=oldPhysical;
+    const auto folder=enemy_motion_tests::FixtureFolder();
+    journal.Drain([&](const auto& batch){
+        if(folder.empty())return true;
+        std::ofstream log(folder/(std::string("root-decisions-")+motion::Kind(kind)+".jsonl"));
+        log<<batch<<'\n';return log.good();
+    });
+    en::readClickerPerformer=oldPerformer;en::readRootController=oldRoot;en::readPhysicalAction=oldPhysical;
     native_join::practiceProfile=practice;native_join::shared.actorAllowed=allowed;ea::nativeCommands=commands;
     en::book.Link(0,false);en::channel.Reset();r52_native::Close();
-    std::cout<<"PASS r330 guest stalker stays on the LAN draw through the archived 27.450 m stock root write\n";
+    std::cout<<"PASS r330 shared root readbacks for "<<motion::Kind(kind)<<" with free, committed and unknown ownership\n";
+    if(kind==2)std::cout<<"PASS r330 guest stalker stays on the LAN draw through the archived 27.450 m stock root write\n";
 }
 }

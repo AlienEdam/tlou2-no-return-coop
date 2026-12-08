@@ -61,13 +61,19 @@ struct GapFollow {
         return ongoing?GapStep::Continue:outside?GapStep::Begin:GapStep::None;
     }
 };
+// Standalone's speed limit supplements the Twelve Weeks 100 ms entrance. It
+// also bounds the final sub-metre correction and a long scheduling interval.
+inline float CorrectionBudget(float gap,Clock elapsed){
+    const float seconds=.001f*static_cast<float>((std::min)(elapsed,Clock{33}));
+    return (std::min)(.65f,std::clamp(gap*5.f,12.f,36.f)*seconds);
+}
 inline Pose Approach(const Pose& from,const Pose& to,Clock elapsed){
     if(!elapsed)return from;
     const float seconds=.001f*static_cast<float>((std::min)(elapsed,Clock{33}));
     const float distance=Distance(from,to);
     // Follow ordinary locomotion directly. Close larger disagreements promptly without crossing
     // the whole gap on an animation job, including the first job after a long scheduling stall.
-    const float step=(std::min)(.65f,std::clamp(distance*5.f,12.f,36.f)*seconds);
+    const float step=CorrectionBudget(distance,elapsed);
     Pose out=to;
     if(distance>step)for(unsigned i=0;i<3;++i)out.position[i]=from.position[i]+(to.position[i]-from.position[i])*step/distance;
     float dot{},a{},b{};
@@ -84,16 +90,16 @@ struct OrdinaryDisplay {
     Pose origin{},shown{};
     bool closing{},limitedFrame{},sampledAtWrite{};
     std::optional<Pose> Select(const std::optional<Pose>& rig,const Pose& target,Clock drawFrame,Clock now,
-                               bool spatial,bool finalWriter){
+                               bool spatial,bool finalWriter,bool bounded=false){
         if(!drawFrame||drawFrame<frame||!nr_enemy::pose::Finite(target))return {};
         if(spatial)return Place(target,target,drawFrame,now,true);
         if(warpFrame==drawFrame)return shown;
-        if(rig&&nr_enemy::pose::Finite(*rig))return Place(*rig,target,drawFrame,now,false,finalWriter);
+        if(rig&&nr_enemy::pose::Finite(*rig))return Place(*rig,target,drawFrame,now,false,finalWriter,bounded);
         // A committed body is not another evaluated draw. Spend no budget until
         // this binding supplies a rig again.
         return frame?std::optional{shown}:std::nullopt;
     }
-    Pose Place(const Pose& drawn,const Pose& target,Clock drawFrame,Clock now,bool warped,bool frameWrite=false){
+    Pose Place(const Pose& drawn,const Pose& target,Clock drawFrame,Clock now,bool warped,bool frameWrite=false,bool bounded=false){
         if(!drawFrame||!nr_enemy::pose::Finite(drawn)||!nr_enemy::pose::Finite(target))return target;
         if(warped){*this={};frame=warpFrame=drawFrame;at=now;shown=target;return shown;}
         if(warpFrame==drawFrame||drawFrame<frame)return shown;
@@ -112,7 +118,7 @@ struct OrdinaryDisplay {
             if(Distance(shown,drawn)>1.f)origin=drawn;
             else finishProvisional=true;
         }
-        limitedFrame|=Distance(origin,target)>1.f;
+        limitedFrame|=bounded||Distance(origin,target)>1.f;
         Pose next=limitedFrame?Approach(origin,target,elapsed):target;
         if(finishProvisional){
             const float remaining=(std::max)(0.f,Distance(origin,next)-Distance(origin,shown));

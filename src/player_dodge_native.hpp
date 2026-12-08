@@ -2856,6 +2856,7 @@ inline bool Prepare(std::uintptr_t base,std::string_view imageHash){
             enemy_animation::selectionPresentation=&enemies::SelectionPresentation;
             enemies::readPhysicalAction.store(&infected_melee_draw::PhysicalAction,std::memory_order_release);
             enemies::readIndependentRunner.store(&infected_melee_draw::IndependentRunner,std::memory_order_release);
+            enemies::readRootController.store(&infected_melee_draw::OrdinaryRootController,std::memory_order_release);
             enemies::readNavigationAction.store(&infected_melee_draw::NavigationForSpawner,std::memory_order_release);
             tw_player_root_owner::readPartnerImpact.store(&PartnerImpactRoot,std::memory_order_release);
         }

@@ -66,6 +66,16 @@ struct Relocation {
 };
 // A call's source and destination are sampled separately. The second read is
 // the body at matrix entry, or the displayed rig at body-setter entry.
+enum class RootAuthority : unsigned { Unobserved, AI, Solo, Signed, Attached, Performer, Participant, Combat, Unreadable, Count };
+inline constexpr const char* RootReasons[]{"not inspected","ordinary AI","independent solo controller","signed action",
+    "attached physical action","committed performer","native participant or selected target","combat controller","unreadable controller"};
+struct RootAction {
+    RootAuthority reason=RootAuthority::Unobserved;
+    Id move{};
+    bool Allowed()const{return reason==RootAuthority::AI||reason==RootAuthority::Solo;}
+    bool Unknown()const{return reason==RootAuthority::Unreadable||reason==RootAuthority::Unobserved;}
+    bool operator==(const RootAction&)const=default;
+};
 struct WriterCall {
     Actor actor{};
     Id beginUs{},endUs{},firstFrame{},lastFrame{},callerRva{};
@@ -74,16 +84,25 @@ struct WriterCall {
     Point before{},after{};
     std::optional<Point> submitted,otherAtEntry,navigationResult;
     bool submittedInWorld{};
+    RootAction rootAction{};
+    std::optional<Point> stockProposal;
 };
 inline constexpr char RootLocalSetter[]="UpdateRootLocator local pose";
 inline constexpr char JobMatrixStore[]="animation job 0x40 matrix commit";
 inline constexpr char ActorMatrixStore[]="actor frame group matrix commit";
-struct StalkerRootCounts {
+struct InfectedRootCounts {
+    std::array<std::atomic<Id>,static_cast<unsigned>(RootAuthority::Count)> ownerReads{};
+    std::atomic<Id> presentationFrames{},legacyGlideStarts{};
     std::atomic<Id> mapped{}, measured{}, stockOver1m{}, stockAwayOver1m{}, replaced{}, replacedAwayOver1m{};
     std::atomic<Id> noSource{}, localAction{}, unknownAction{}, invalidBinding{}, changed{}, busy{};
     std::atomic<Id> bodyReads{}, bodyOver1m{}, matrixReads{}, matrixOver1m{};
     void Write(std::ostream& out) const {
-        out<<"{\"mappedCalls\":"<<mapped<<",\"measuredProposals\":"<<measured
+        out<<"{\"ownerReads\":{";
+        for(unsigned i=1;i<ownerReads.size();++i){
+            if(i>1)out<<',';
+            out<<'\"'<<RootReasons[i]<<"\":"<<ownerReads[i];
+        }
+        out<<"},\"presentationFrames\":"<<presentationFrames<<",\"legacyGlideStarts\":"<<legacyGlideStarts<<",\"mappedCalls\":"<<mapped<<",\"measuredProposals\":"<<measured
            <<",\"stockFromRigOver1m\":"<<stockOver1m<<",\"stockAwayFromHostOver1m\":"<<stockAwayOver1m
            <<",\"translationsReplaced\":"<<replaced<<",\"awayProposalsReplaced\":"<<replacedAwayOver1m
            <<",\"noFreshHostPair\":"<<noSource<<",\"localAction\":"<<localAction<<",\"unreadableAction\":"<<unknownAction
@@ -113,10 +132,12 @@ struct Batch {
     std::vector<Boundary> boundaries;
     std::vector<Draw> draws;
     std::vector<Clock> clocks;
+    struct Glide {Actor actor;Id frame,us;Point from,target,first;};
+    std::vector<Glide> glides;
     std::vector<Relocation> relocations;
     std::vector<WriterCall> writers;
-    bool Empty()const{return draws.empty()&&clocks.empty()&&relocations.empty()&&boundaries.empty()&&writers.empty();}
-    void Clear(){draws.clear();clocks.clear();relocations.clear();boundaries.clear();writers.clear();}
+    bool Empty()const{return draws.empty()&&clocks.empty()&&relocations.empty()&&boundaries.empty()&&writers.empty()&&glides.empty();}
+    void Clear(){draws.clear();clocks.clear();relocations.clear();boundaries.clear();writers.clear();glides.clear();}
     std::string Encode(Id seq)const{
         std::ostringstream out;
         out.imbue(std::locale::classic());out.precision(std::numeric_limits<float>::max_digits10);
@@ -153,6 +174,12 @@ struct Batch {
             out<<'['<<actorId(e.actor)<<','<<e.frame<<','<<e.us<<','<<label(e.cause)<<','<<label(e.nav)<<',';
             WritePoint(out,e.before);out<<',';WritePoint(out,e.after);out<<',';WritePoint(out,e.target);out<<','<<e.navFrame<<']';
         }
+        out<<"],\"glides\":[";comma=false;
+        for(const auto& g:glides){
+            if(comma)out<<',';comma=true;
+            out<<'['<<actorId(g.actor)<<','<<g.frame<<','<<g.us<<',';WritePoint(out,g.from);
+            out<<',';WritePoint(out,g.target);out<<',';WritePoint(out,g.first);out<<']';
+        }
         out<<"],\"writes\":[";comma=false;
         for(const auto& w:writers){
             if(comma)out<<',';comma=true;
@@ -161,6 +188,14 @@ struct Batch {
             WritePoint(out,w.before);out<<',';WritePoint(out,w.after);
             for(const auto* p:{&w.submitted,&w.otherAtEntry,&w.navigationResult}){out<<',';if(*p)WritePoint(out,**p);else out<<"null";}
             out<<','<<w.submittedInWorld<<']';
+        }
+        out<<"],\"rootActions\":[";comma=false;
+        for(unsigned i=0;i<writers.size();++i){
+            const auto& w=writers[i];
+            if(!w.stockProposal)continue;
+            if(comma)out<<',';comma=true;
+            out<<'['<<i<<','<<label(RootReasons[static_cast<unsigned>(w.rootAction.reason)])<<','<<w.rootAction.move<<',';
+            WritePoint(out,*w.stockProposal);out<<']';
         }
         out<<"],\"actors\":[";comma=false;
         for(const auto& a:actors){
@@ -219,7 +254,7 @@ public:
     std::atomic<Id> rosterBusy{},unstableReads{};
     std::array<std::atomic<Id>,2> writerCalls{},writerChanges{},writerMetreSteps{};
     std::atomic<Id> rootLocalMetreSteps{},jobMatrixMetreSteps{};
-    StalkerRootCounts stalkerRoot;
+    std::array<InfectedRootCounts,6> infectedRoots;
     std::atomic<Id> writerBusy{},writerInvalid{},writerDrops{};
     bool MayWatch(Id rig)const{
         const auto bit=RigBit(rig);
@@ -236,16 +271,17 @@ public:
         const auto channel=static_cast<unsigned>(w.matrix);
         ++writerCalls[channel];
         const auto delta=Distance(w.before,w.after);
-        if(w.actor.kind==2 && w.site==RootLocalSetter){
-            ++stalkerRoot.bodyReads;
-            if(delta>1.f)++stalkerRoot.bodyOver1m;
+        if(w.actor.kind>0 && w.actor.kind<infectedRoots.size() && w.site==RootLocalSetter){
+            ++infectedRoots[w.actor.kind].bodyReads;
+            if(delta>1.f)++infectedRoots[w.actor.kind].bodyOver1m;
         }
-        if(w.actor.kind==2 && w.site==ActorMatrixStore){
-            ++stalkerRoot.matrixReads;
-            if(delta>1.f)++stalkerRoot.matrixOver1m;
+        if(w.actor.kind>0 && w.actor.kind<infectedRoots.size() && w.site==ActorMatrixStore){
+            ++infectedRoots[w.actor.kind].matrixReads;
+            if(delta>1.f)++infectedRoots[w.actor.kind].matrixOver1m;
         }
-        if(delta<=.001f)return;
-        ++writerChanges[channel];
+        const bool proposal=w.stockProposal&&w.otherAtEntry&&Distance(*w.stockProposal,*w.otherAtEntry)>.30f;
+        if(delta<=.001f&&!proposal)return;
+        if(delta>.001f)++writerChanges[channel];
         if(delta>1.f){
             ++writerMetreSteps[channel];
             if(w.site==RootLocalSetter)++rootLocalMetreSteps;
@@ -289,6 +325,12 @@ public:
         if(active_.draws.size()>=QueueLimit){++dropped_;++roomDrops_;return;}
         active_.draws.emplace_back(d).actor.segment=segment_;
     }
+    void StartedGlide(const Batch::Glide& event){
+        if(!event.actor.room||!event.actor.generation||!event.frame)return;
+        std::unique_lock guard(lock_,std::try_to_lock);
+        if(!guard||active_.glides.size()>=QueueLimit){++writerDrops;return;}
+        if(event.actor.room==room_)active_.glides.emplace_back(event).actor.segment=segment_;
+    }
     void Relocated(const Relocation& e){
         if(!e.actor.room||!e.actor.generation)return;
         std::lock_guard g(lock_);
@@ -320,7 +362,13 @@ public:
            <<",\"bodyStepsOver1m\":"<<writerMetreSteps[0]<<",\"matrixStepsOver1m\":"<<writerMetreSteps[1]
            <<",\"updateRootLocatorBodyOver1m\":"<<rootLocalMetreSteps<<",\"job40MatrixOver1m\":"<<jobMatrixMetreSteps
            <<",\"stalkerRootLocator\":";
-        stalkerRoot.Write(out);
+        infectedRoots[2].Write(out);
+        out<<",\"infectedRootLocator\":{";
+        for(unsigned i=1;i<infectedRoots.size();++i){
+            if(i>1)out<<',';
+            out<<'\"'<<Kind(i)<<"\":";infectedRoots[i].Write(out);
+        }
+        out<<'}';
         out<<",\"lookupBusy\":"<<writerBusy<<",\"invalidated\":"<<writerInvalid<<",\"dropped\":"<<writerDrops<<'}'
            <<",\"relocationCount\":"<<count<<",\"additionalRelocationsInMotionFile\":"<<count-detail.size()
            <<",\"relocations\":[";

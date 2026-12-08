@@ -63,6 +63,8 @@ class Capture:
         self.writers = defaultdict(list)
         self.writer_sources = set()
         self.writer_counters = {}
+        self.glide_starts = []
+        self.has_glide_journal = False
 
     def batch(self, b, source, host):
         labels = b["labels"]
@@ -93,9 +95,22 @@ class Capture:
             self.relocations[key].append(dict(frame=frame, us=us, generation=gen, cause=labels[cause],
                 navigation=labels[nav], navigationFrame=nav_frame, bodyBefore=point(before), bodyAfter=point(after),
                 target=point(target),segment=segment))
+        if "glides" in b and not host:
+            self.has_glide_journal = True
+            for idx, frame, us, before, target, first in b["glides"]:
+                key, gen, _, segment = actor(idx)
+                self.glide_starts.append(dict(target=key, generation=gen, frame=frame, us=us, segment=segment,
+                                              displayed=point(before), requested=point(target), firstDraw=point(first)))
         if "writes" in b and not host:
             self.writer_sources.add(source)
-        for i, begin, end, first, last, matrix, site, caller, before, after, submitted, other, nav_result, in_world in b.get("writes", []):
+        writes = b.get("writes", [])
+        actions = {}
+        for idx, reason, move, proposal in b.get("rootActions", []):
+            if not 0 <= idx < len(writes) or idx in actions or writes[idx][5] or writes[idx][7] != 0x1D5A89F:
+                raise ValueError("invalid root action writer reference")
+            actions[idx] = dict(rootAuthority=labels[reason], nativeMove=move, stockProposal=point(proposal))
+        for index, values in enumerate(writes):
+            i, begin, end, first, last, matrix, site, caller, before, after, submitted, other, nav_result, in_world = values
             key, gen, binding, segment = actor(i)
             if (host or not (0 < begin <= end and 0 < first <= last and all(binding))
                     or matrix not in (0,1) or in_world not in (0,1)):
@@ -105,7 +120,7 @@ class Capture:
             self.writers[key].append(dict(segment=segment,generation=gen,binding=binding,beginUs=begin,endUs=end,
                 firstFrame=first,lastFrame=last,matrix=bool(matrix),site=labels[site],callerRva=caller,
                 before=point(before),after=point(after),submitted=point(submitted),otherAtEntry=point(other),
-                navigationResult=point(nav_result),submittedInWorld=bool(in_world)))
+                navigationResult=point(nav_result),submittedInWorld=bool(in_world),**actions.get(index, {})))
         for hb, gb, run, enc, sent, at, host_receive, segment in b["clocks"]:
             room = (hb, gb, run, enc)
             if host != bool(host_receive) or not all(room) or min(sent, at) <= 0:
@@ -415,7 +430,8 @@ def score_capture(capture, births=()):
     return dict(files=capture.files, issues=capture.issues, captureCoverage=coverage, byArchetype=rows, stalkerEncounters=stalker_encounters,
                 writerCoverage=list(capture.writer_counters.values()),
                 clocks=[dict(room=room,anchors=len(c.anchors),rejected=c.rejected) for room,c in clocks.items()],
-                missingOccurrences=missing, episodes=episodes, guestStepsOver1m=jumps, relocations=relocations)
+                missingOccurrences=missing, episodes=episodes, guestStepsOver1m=jumps, relocations=relocations,
+                **({"ordinaryGlideStarts": capture.glide_starts} if capture.has_glide_journal else {}))
 
 
 def score_session(folder, seats, statuses, classify):

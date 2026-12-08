@@ -43,6 +43,7 @@ public:
     }
 };
 inline Registry registry;
+constexpr bool OrdinaryRoot(Kind kind){return kind>=Kind::Runner&&kind<=Kind::Bloater;}
 inline bool Runner(Id s){return registry.Find(s)==Kind::Runner;}
 inline bool Stalker(Id s){return registry.Find(s)==Kind::Stalker;}
 inline bool Clicker(Id s){return registry.Find(s)==Kind::Clicker;}

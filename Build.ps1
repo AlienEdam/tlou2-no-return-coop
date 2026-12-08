@@ -228,6 +228,10 @@ try {
         if($LASTEXITCODE){throw 'Infected navigation output checks failed'}
         & "$out\standalone-tests.exe" stalker-root-locator
         if($LASTEXITCODE){throw 'Stalker root locator readback checks failed'}
+        foreach($kind in 1,3,4,5){
+            & "$out\standalone-tests.exe" infected-root-locator $kind
+            if($LASTEXITCODE){throw "Infected root readback checks failed for kind $kind"}
+        }
     } finally { $env:NR_DEATH_TEST_RETAIL=$savedDeathImage }
     CheckGame
     & "$out\standalone-tests.exe" guest-throw-reactions

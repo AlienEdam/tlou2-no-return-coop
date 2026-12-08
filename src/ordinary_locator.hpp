@@ -31,6 +31,23 @@ struct Entrance {
     }
 };
 
+// Both ordinary writers reuse one displayed-pose handoff per render and binding.
+struct RootBlend {
+    Entrance entrance{};
+    std::uint64_t frame{};
+    Pose target{};
+    bool Recent(std::uint64_t draw,std::uint64_t now)const{
+        return frame&&draw>=frame&&draw-frame<=1&&now>=entrance.frameAt&&now-entrance.frameAt<=150;
+    }
+    const Pose& Target(const Pose& displayed,const Pose& host,std::uint64_t draw,std::uint64_t now){
+        const bool continuous=Recent(draw,now);
+        if(!continuous)entrance.Stock(now);
+        if(!continuous||draw!=frame)target=entrance.Draw(displayed,host,now);
+        frame=draw;
+        return target;
+    }
+};
+
 // paired.c:570-646. The local navigation writer supplies its first real
 // destination. Only the displayed offset is owned here; neither AI nor combat
 // decisions are transferred to the peer.
