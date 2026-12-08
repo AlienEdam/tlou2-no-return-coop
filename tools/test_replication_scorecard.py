@@ -278,6 +278,25 @@ class ScorecardTests(unittest.TestCase):
         self.assertEqual(sc.death_hold([dict(tick=20,event="kill_held_local_pair"),
             dict(tick=200,event="kill_ordered")],True),(None,None))
 
+    def test_guest_only_kill_needs_independent_host_life(self):
+        import death_outcomes as death
+        guest = dict(nativeDeathTicks=[200], physicalKills=[{}], firstCorpse={"generation":3})
+        binding = dict(authority=True,bound=True,registeredHostId=VICTIM[-2],boundGuestId=VICTIM[-1],
+                       observedGeneration=18,registeredGeneration=18)
+        host = dict(nativeDeathTicks=[],firstCorpse=None,guestNotices=[dict(bulletSerial=13,received=900,
+                    firstTick=1000,first=binding)])
+        blow = dict(generation=18,returned=True,hpBefore=100,hpAfter=100,tick=6000)
+        check = lambda rows: death.guest_kill_outcome(VICTIM,guest,host,rows,4000)
+        self.assertEqual((check([blow])["passed"],check([blow])["msAfterNotice"]),(False,5000))
+        for changes in ({"tick":5000},{"hpAfter":0},{"returned":False},{"generation":19}):
+            self.assertIsNone(check([dict(blow,**changes)])["passed"])
+        self.assertIsNone(check([])["passed"])
+        binding["boundGuestId"] += 1
+        self.assertIsNone(check([blow])["passed"])
+        host["nativeDeathTicks"] = [1200]
+        self.assertTrue(check([])["passed"])
+        self.assertFalse(check([])["hostCorpse"])
+
     def test_rendered_peer_death_with_no_guest_death_or_hold(self):
         from types import SimpleNamespace as NS
         import death_outcomes as death

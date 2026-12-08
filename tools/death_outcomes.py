@@ -78,6 +78,34 @@ def specimen(data, key, actor, verified_pose):
                                   r.get("hostAfterHp")==0 and r.get("receiverService",{}).get("receivedTick")])
 
 
+def guest_kill_outcome(key, guest, host, host_blows, limit):
+    result = dict(passed=None, guestCorpse=bool(guest["firstCorpse"]), hostCorpse=bool(host["firstCorpse"]))
+    if len(guest["nativeDeathTicks"]) != 1 or len(guest["physicalKills"]) != 1:
+        return result
+    if len(host["nativeDeathTicks"]) == 1:
+        return dict(result, passed=True, basis="both native deaths")
+    if host["nativeDeathTicks"]:
+        return result
+    notices = [n for n in host["guestNotices"] if n.get("bulletSerial") and n.get("received") and n.get("firstTick")]
+    if len(notices) != 1:
+        return result
+    notice, = notices
+    bound = notice.get("first") or {}
+    gen = bound.get("observedGeneration")
+    if not (bound.get("authority") and bound.get("bound") and gen and gen == bound.get("registeredGeneration")
+            and bound.get("registeredHostId") == key[-2] and bound.get("boundGuestId") == key[-1]):
+        return result
+    # Both timestamps are native host uptime. A missing death or a stale roster HP field cannot prove survival.
+    living = [r for r in host_blows if r.get("generation") == gen and r.get("returned") and (r.get("hpBefore") or 0) > 0
+              and (r.get("hpAfter") or 0) > 0 and r.get("tick",0) > notice["firstTick"] + limit]
+    if living:
+        last = max(living, key=lambda r:r["tick"])
+        result.update(passed=False, basis="host native HP after guest death notice", shot=notice["bulletSerial"],
+                      generation=gen, hp=last["hpAfter"], hostTick=last["tick"],
+                      msAfterNotice=last["tick"] - notice["firstTick"])
+    return result
+
+
 def draw_us(clocks, seat, status, room, tick):
     stamp = clocks.from_tick(seat, room, tick) if tick else None
     if not stamp:
@@ -242,16 +270,19 @@ def score(folder, seats, statuses, clocks, target, verified_pose, limit):
     result["issues"] = cap.issues
     shared = {room:enemy_motion.SharedClock(exchanges) for room,exchanges in cap.clocks.items()}
     states = {role:side(statuses[roles[role]], target) for role in ("host","guest")}
-    keys = set(states["host"]["events"]) | set(states["guest"]["settlements"])
+    keys = set(states["host"]["events"]) | set(states["guest"]["events"]) | set(states["guest"]["settlements"])
     for key in sorted(keys):
         h = specimen(states["host"], key, key[-2], verified_pose)
         g = specimen(states["guest"], key, key[-1], verified_pose)
-        if not h["nativeDeathTicks"] and not g["settlements"]:
+        if not h["nativeDeathTicks"] and not g["nativeDeathTicks"] and not g["settlements"]:
             continue
         killers = [seat for seat,s in (("host",h),("guest",g)) if s["physicalKills"]]
         source = killers[0] if len(killers) == 1 else "unresolved"
         timing = compare_draws(key,h,g,cap.draws[key],shared.get(key[:4]),clocks,roles,statuses,limit)
-        result["occurrences"].append(dict(target=key, physicalKiller=source, host=h, guest=g, timing=timing))
+        occurrence = dict(target=key, physicalKiller=source, host=h, guest=g, timing=timing)
+        if source == "guest":
+            occurrence["guestKillOutcome"] = guest_kill_outcome(key, g, h, states["host"]["blows"][key], limit)
+        result["occurrences"].append(occurrence)
     for a,b in (("host","guest"),("guest","host")):
         result["effects"][a+"To"+b.title()] = effects(statuses[roles[a]],statuses[roles[b]],target)
     return result
@@ -270,6 +301,13 @@ def markdown(result):
         local = timing.get("lastLiveAfterHostHitMs")
         verdict = {None:"unmeasured", True:"pass", False:"fail"}[timing["passed"]]
         out.append(f"| {k[2]} / {k[3]} | {k[-2]} | {display(timing['visibleDelayMs'])} | {display(timing['lastGuestLive'])} | {local if local is not None else 'unmeasured'} | {verdict} |")
+    for row in result["occurrences"]:
+        outcome = row.get("guestKillOutcome", {})
+        if outcome.get("passed") is False:
+            key = row["target"]
+            out.append(f"\nGuest shot {outcome['shot']} killed spawner {key[4]}, occurrence {key[5]} "
+                       f"(run {key[2]}, encounter {key[3]}). The host still measured {outcome['hp']} HP "
+                       f"{outcome['msAfterNotice'] / 1000:.3f} s after receiving the guest's death notice.")
     out.extend(["", "| Physical shooter | Contact | Hits | Blood captured / sent / presented | Injury captured / sent / presented |",
                 "|---|---|---:|---:|---:|"])
     for direction, rows in result["effects"].items():

@@ -26,9 +26,9 @@ struct Scene : host_hit_fixture::Roster {
     ej::NativeDeathDelays delays;
     unsigned Generation()const{return guest?guestGeneration:hostGeneration;}
     ej::EnemyReading ReadEnemy(Id id)const{
-        const auto i=std::find(births.begin(),births.end(),id)-births.begin();
-        Check(i<births.size(),"the native observer sees a registered birth");
-        return corpse[i]?ej::EnemyReading{false,true}:ej::EnemyReading{true,false,true,1,2,3,float(id==births[targetSlot]?hp:100)};
+        const auto found=std::find(births.begin(),births.end(),id);
+        Check(found!=births.end(),"the native observer sees a registered birth");
+        return corpse[found-births.begin()]?ej::EnemyReading{false,true}:ej::EnemyReading{true,false,true,1,2,3,float(id==births[targetSlot]?hp:100)};
     }
     ej::EnemyReading ReadEnemyLife(Id id)const{return ReadEnemy(id);}
     std::optional<ej::EnemyReading> ReadHeldEnemyLife(Id id,unsigned generation)const{
@@ -96,7 +96,7 @@ struct Fixture {
     }
     void Counts(unsigned calls)const{
         const auto& s=scene;
-        Check(s.debits==calls&&s.hp==(calls?0:100)&&s.corpse[targetSlot]==bool(calls),
+        Check(s.debits==calls&&s.hp==(calls?0u:100u)&&s.corpse[targetSlot]==bool(calls),
               "native debit, HP and corpse agree independently of the roster");
         for(unsigned i=0;i<births.size();++i)
             Check(book->Local(births[i]).killed==s.corpse[i],"independent native life agrees for all twelve births");
@@ -130,7 +130,7 @@ inline void GuestKill(bool noticeFirst,bool finisher=false,Id noticeSerial=13){
         Check(f.scene.holding&&f.scene.debits==0,"the physical player's own finisher still plays");
         f.scene.holding=false;f.Frame(first+500);
     }
-    if(noticeSerial==13)Check(f.scene.debits==1&&f.scene.releases==!finisher,
+    if(noticeSerial==13)Check(f.scene.debits==1&&f.scene.releases==(finisher?0u:1u),
                               "the common native path released the defender before the old three-second shot wait");
     for(unsigned i=1;i<900;++i)f.Notice(first+(last-first)*i/899);
     f.Frame(last+205);f.Frame(last+505);f.Counts(noticeSerial==13);

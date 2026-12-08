@@ -68,13 +68,13 @@ inline mem::Handle CameraPartner(std::uintptr_t player,bool* seatOnly=nullptr){
     std::uintptr_t type{};
     if(!mem::Read(player+0xc0,name)||name!=eval::PartnerId||!mem::Read(player,type)||type!=mem::game+0x2cfc988)return {};
     const auto partner=mem::Seat(1);
-    const bool seated=partner.generation==self.generation&&mem::Resolve(partner)==player&&mem::Resolve(self)==player;
+    const bool seated=partner.generation==self.generation&&mem::Resolve(partner)==player&&
+                      mem::Resolve(self)==player&&mem::Seat(1)==partner;
     if(!seated&&!navigation::IsPartner(player))return {};
     mem::Handle currentPhysical{};
     if(!mem::Read(mem::game+0x41227b0,currentPhysical))return {};
     currentPhysical.reserved=0;
-    if(currentPhysical!=physical||navigation::Self(player)!=self||
-       (seated&&mem::Seat(1)!=partner))return {};
+    if(currentPhysical==self||mem::Resolve(currentPhysical)==player||navigation::Self(player)!=self)return {};
     if(seatOnly){
         const auto lease=animation::publishedBinding.load(std::memory_order_acquire);
         *seatOnly=!lease||!lease->ticket||!lease->place.start||!lease->look||lease->local!=physical||lease->partner!=partner;

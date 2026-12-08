@@ -1163,7 +1163,7 @@ def score_outcomes(sheet, statuses, hits, lethal, families):
             for end in ("first", "last"):
                 r = event.get(end) or {}
                 if (r.get("authority") and r.get("bound") and r.get("playerLethalSerial")
-                        and r.get("playerLethalKind") in ("wound", "bullet", "melee")):
+                        and r.get("playerLethalKind") in ("wound", "bullet", "melee", "paired measured bullet")):
                     causes[key].add(True)
         for event in status.get("meleeTrace", {}).get("clickerNativeDeaths", []):
             key = target(dict(event, hostId=event.get("victim"), guestId=event.get("peerVictim")))
