@@ -33,9 +33,9 @@ inline void ObserveCompaction(Compact stock,Word manager) {
 }
 inline Word Note(Event kind,Word op,Word body,Word handle,Word generation,Word detail=0) noexcept {
     if (!op) op=++ids;
-    const auto* shared=freeze::shared.load(std::memory_order_acquire);
-    Current().rows.Put({GetTickCount64(),GetCurrentThreadId(),shared?shared->frame.load():0,
-        shared?shared->encounter.load():0,op,static_cast<Word>(kind),body,handle,generation,detail,
+    const auto* freezeState=freeze::shared.load(std::memory_order_acquire);
+    Current().rows.Put({GetTickCount64(),GetCurrentThreadId(),freezeState?freezeState->frame.load():0,
+        freezeState?freezeState->encounter.load():0,op,static_cast<Word>(kind),body,handle,generation,detail,
         compactEntered.load(),compactExited.load(),compactDepth});
     return op;
 }
