@@ -1,0 +1,71 @@
+#pragma once
+#include "../src/enemy_puppet_motion.hpp"
+#include <fstream>
+#include <iomanip>
+
+namespace enemy_puppet_tests {
+namespace puppet=standalone::enemy_puppet;
+namespace loc=standalone::ordinary_locator;
+using Id=std::uint64_t;
+
+// Modeled inputs carry the guest's received packet and its recorded stock landing.
+// The independent host draw is deliberately absent from this file.
+inline void Archive(const char* input,const char* output){
+    std::ifstream in(input);
+    std::ofstream out(output);
+    unsigned track{},priorTrack{},ordinary{},fresh{},spatial{},continuous{};
+    Id frame{},now{},seq{},received{},rows{};
+    puppet::Pose recorded{},wire{},shown{};
+    puppet::Playback playback;
+    out<<std::setprecision(9);
+    while(in>>track>>frame>>now>>continuous>>ordinary>>fresh>>spatial>>seq>>received){
+        for(auto* pose:{&recorded,&wire})
+            for(unsigned i=0;i<3;++i)in>>pose->position[i];
+        Require(bool(in),"complete enemy puppet replay input");
+        const bool active=track==priorTrack&&continuous&&ordinary&&!spatial;
+        const bool local=loc::SelectRootSource(true,false,fresh,false,loc::CopyMotion::Local)==loc::RootSource::Stock;
+        // A retained frame uses the original journal's exact decimal readback during scoring.
+        Require(local,"local replay preserves the archived, already evaluated rig");
+        auto reason=puppet::Decision::LocalStock;
+        if(!active){
+            playback={};shown=recorded;
+        }else{
+            const standalone::enemy_roots::Sample packet{wire,track,0,static_cast<std::uint32_t>(seq),static_cast<std::uint32_t>(received*1000)};
+            reason=playback.Draw(shown,fresh?&packet:nullptr,seq,received,frame,now);
+            shown=playback.shown;
+        }
+        out<<track<<' '<<frame<<' '<<local<<' '<<static_cast<unsigned>(reason);
+        for(unsigned i=0;i<3;++i)out<<' '<<shown.position[i];
+        out<<'\n';priorTrack=track;++rows;
+    }
+    Require(rows&&in.eof()&&out.good(),"complete chronological puppet readbacks");
+    std::cout<<"PASS archived enemy puppet and local controls on "<<rows<<" draws\n";
+}
+
+inline void ClockControls(){
+    puppet::Playback model;
+    puppet::Pose rig{},arrival{};arrival.position[0]=20;arrival.rotation={0,1,0,0};
+    standalone::enemy_roots::Sample sample{arrival,11,0,1,100000};
+    using D=puppet::Decision;
+    Require(model.Draw(rig,&sample,1,100,1,100)==D::Follow&&model.shown.position==rig.position,
+            "a fresh stream begins at the displayed transform");
+    model.Draw(rig,&sample,1,100,2,116);
+    Require(model.shown.position[0]>0&&model.shown.position[0]<=.5761f&&model.shown.rotation!=rig.rotation,
+            "one bounded step blends translation and rotation");
+    auto once=model.shown;
+    model.Draw(arrival,nullptr,0,0,2,126);
+    Require(model.shown.position==once.position&&model.shown.rotation==once.rotation,"all writers reuse the same pose");
+    Require(model.Draw(once,nullptr,0,0,3,132)==D::Hold&&model.shown.position==once.position,"packet loss holds the displayed rig");
+    sample.sequence=2;sample.capturedUs=148000;sample.body.position[0]=21;
+    Require(model.Draw(once,&sample,2,148,4,148)==D::Follow,"a recovered stream begins at the held rig");
+    sample.sequence=1;sample.capturedUs=100000;
+    Require(model.Draw(once,&sample,1,100,5,164)==D::Hold,"a reordered packet cannot move the copy");
+    model={};sample.body=rig;sample.sequence=1;sample.capturedUs=100000;
+    model.Draw(rig,&sample,1,100,1,100);
+    sample.body.position[0]=30;sample.sequence=2;sample.capturedUs=116000;
+    Require(model.Draw(rig,&sample,2,116,2,116)==D::Follow&&model.shown.position[0]<1,"one large host packet is bounded");
+    sample.sequence=3;sample.capturedUs=132000;
+    Require(model.Draw(model.shown,&sample,3,132,3,132)==D::Spatial&&model.shown.position[0]==30,
+            "a confirmed host relocation has its exact landing");
+}
+}

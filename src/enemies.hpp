@@ -15,6 +15,7 @@
 #include "infected_position_recovery.hpp"
 #include "infected_navigation.hpp"
 #include "ordinary_locator.hpp"
+#include "enemy_puppet_motion.hpp"
 #include "tw_player_locator.hpp"
 #include "host_hit_reach.hpp"
 #include "retail_pins.hpp"
@@ -664,6 +665,7 @@ struct RootHistory {
     infected_navigation::Playback navigation{};
     ordinary_locator::Entrance bufferedNavigation{};
     ordinary_locator::RootBlend rootBlend{};
+    enemy_puppet::Playback puppet{};
     ordinary_locator::Return jumpGlide{};
     enemy_roots::OrdinaryDisplay display{};
     RootPose lastCommitted{};
@@ -692,6 +694,7 @@ struct RootHistory {
         return now-sharedSince<10000?action:SharedAction{};
     }
     void YieldPhysical(const enemy_animation::Map& map,const RootPose& native,SharedAction action,std::uint64_t now){
+        puppet={};
         rootBlend={};
         follow.Local(native,now);navigation.Released(native,now);bufferedNavigation.Stock(now);jumpGlide={};display={};gapFollow={};lastPhysicalDraw=now;
         infected_playback_trace::journal.Note(map,false,infected_playback_trace::Stage::SharedMeleeRoot,{now,0},action.name);
@@ -699,6 +702,7 @@ struct RootHistory {
     void Select(const Track& track,const enemy_animation::Map& map,std::uint64_t now){
         if(key==track.key&&actor==map&&ownership==track.ownership&&admission==track.admission)return;
         admission=track.admission;committed=false;
+        puppet={};
         rootBlend={};
         navigationCheck=navigationFrame=0;navigationPerformer=ClickerPerformer::Unknown;
         sharedSince=lastPhysicalDraw=0;performerOwned=false;navigation={};bufferedNavigation={};jumpGlide={};navigationShared=false;
@@ -727,6 +731,7 @@ inline void RememberOrdinaryLanding(const nr_enemy::View& view,const enemy_anima
     if(!frame||scopeVersion!=map.scope||native_join::native::Resolve({map.handle,map.generation,0})!=map.actor)return;
     h.displayActor=map;h.displayKey=view.key;h.gapFollow={};
     h.display.Place(landing,landing,frame,now,true);h.rootBlend={};
+    h.puppet={};
     if(h.actor==map&&h.key==view.key){
         h.follow.Local(landing,now);h.bufferedNavigation={};h.jumpGlide={};h.navigation={};
         if(h.committed)h.lastCommitted=landing;
@@ -762,10 +767,16 @@ inline bool OrdinaryHostPair(const Track& t,const enemy_animation::Map& m,const 
         DefenseSample(t,m,link,now)&&enemy_roots::Corroborated(t.prior,t.current,link,t.boundAt,now);
 }
 inline std::atomic<bool> experimentalInfectedRoot{};
+inline std::atomic<ordinary_locator::CopyMotion> copyMotion{ordinary_locator::CopyMotion::Local};
+inline bool PuppetKind(infected_archetype::Kind kind){
+    return copyMotion.load(std::memory_order_relaxed)==ordinary_locator::CopyMotion::Puppet&&infected_archetype::OrdinaryRoot(kind);
+}
 inline void ReadRootLocatorOption(const wchar_t* ini){
     wchar_t value[16]{};
     GetPrivateProfileStringW(L"NoReturnStandalone",L"ExperimentalInfectedRoot",L"0",value,16,ini);
     experimentalInfectedRoot.store(std::wstring_view(value)==L"1");
+    GetPrivateProfileStringW(L"NoReturnStandalone",L"EnemyCopyMotion",L"local",value,16,ini);
+    copyMotion.store(_wcsicmp(value,L"puppet")==0?ordinary_locator::CopyMotion::Puppet:ordinary_locator::CopyMotion::Local);
 }
 inline bool RootLocatorEnabled(infected_archetype::Kind kind){
     return kind==infected_archetype::Kind::Stalker ||
@@ -968,8 +979,22 @@ template<class Current> inline bool SetFrameLocator(const enemy_animation::Map& 
     ordinary_transition::WriterBracket bracket(m.actor,"ordinary locator and completion",0);
     return locator::detail::ApplyTo(m.actor,world,calls,bound,[]{return true;});
 }
+#include "enemy_puppet_writer.inl"
 inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,std::uint64_t now,const nr_enemy::pose::Frame* source,
                         const r97_commands::Actor* frameActor){
+    if(copyMotion.load(std::memory_order_relaxed)==ordinary_locator::CopyMotion::Puppet){
+        const auto kind=infected_archetype::registry.Find(map.spawner);
+        if(PuppetKind(kind)&&!enemy_animation::host&&enemy_animation::nativeCommands&&!native_join::practiceProfile){
+            auto decision=DrivePuppet(map,kind,enemy_puppet::Site::Presenter,now,[]{return GetTickCount64();},
+                [&](const RootPose& pose,const auto& current){
+                    if(frameActor&&(frameActor->actor!=map.actor||frameActor->generation!=map.generation||
+                       frameActor->admission.Read()==0))return false;
+                    return SetFrameLocator(map,pose,current);
+                },nullptr,frameActor);
+            if(enemy_puppet::Driven(decision)){enemy_animation::Presented(map,now);++rootsApplied;return true;}
+            if(decision!=enemy_puppet::Decision::Signed)return false;
+        }
+    }
     ++rootBoundaries;Track chosen;
     if(r97_melee::Owns(map.scope,map.id,now)||paired_melee::channel.Protect(map,now)||!LookupTrack(map,now,chosen))return false;
     auto& h=rootHistory[chosen.rosterSlot];if(!TryAcquireSRWLockExclusive(&h.lock))return false;
@@ -1421,6 +1446,14 @@ struct PoseAdapter : nr_enemy::Adapter {
         recentGuestRunner[view.slot]={view.key,b,scope,view.peerId,link.hostBoot,link.joinBoot,motion.at,step};
     }
     void CheckInfectedRecovery(const nr_enemy::Link& link,const nr_enemy::View& view,const nr_enemy::Binding& leaseBinding){
+        if(copyMotion.load(std::memory_order_relaxed)==ordinary_locator::CopyMotion::Puppet){
+            const auto kind=infected_archetype::registry.Find(view.key.spawner);
+            if(PuppetKind(kind)){
+                enemy_motion::journal.infectedRoots[static_cast<unsigned>(kind)].copyMotion.Note(enemy_puppet::Site::Recovery,
+                    enemy_puppet::Decision::Delegated,scopeVersion.load(),OrdinaryFrame());
+                return;
+            }
+        }
         if(!physical.id||!enemy_animation::nativeCommands||!writeNativeRoot||native_join::practiceProfile||
            !infected_recovery::Supported(view.key.spawner)||view.slot>=infectedRecoverySlots.size()||
            !view.paired||!view.peerId||!view.alive||!view.peerAlive||view.friendly)return;
@@ -1958,6 +1991,7 @@ inline std::string Status(){
         ",\"rootsAtNativeDrawTime\":"+number(drawTimedRoots)+",\"r97TimelineRootDraws\":"+number(commandRoots)+",\"hostRenderRootCaptures\":"+number(projectionReads)+",\"parkedPendingHost\":"+number(parked)+",\"hostSamples\":"+number(channel.captures)+",\"motionPacketsSent\":"+number(channel.sent)+
         ",\"motionPacketsReceived\":"+number(channel.received)+",\"rootApplications\":"+number(rootsApplied)+",\"rootRefusals\":"+number(rootRefused)+
         ",\"pairedRenderRoots\":"+number(enemy_animation::shownVictimRoots)+",\"pairedRenderRootsRestored\":"+number(enemy_animation::restoredVictimRoots)+
+        ",\"enemyCopyMotion\":\""+(copyMotion.load()==ordinary_locator::CopyMotion::Puppet?"puppet":"local")+"\""+
         ",\"postBlendRoots\":"+number(rootBoundaries)+",\"poseRootsVerified\":"+number(visualRoots)+",\"motionFallbackRoots\":"+number(fallbackRoots)+",\"ordinaryJumpGlides\":"+number(ordinaryJumpGlides)+",\"experimentalInfectedRoot\":"+(experimentalInfectedRoot.load()?"true":"false")+",\"motionCorrections\":"+infected_motion_counts::counts.Json()+",\"timedTargetRefusals\":"+number(timedTargetRefusals)+",\"postBlendRootWrites\":"+number(rootWrites)+
         ",\"boundedRootCorrections\":"+number(boundedRoots)+",\"hostRelocations\":"+number(hostRelocations)+",\"localRootObservations\":"+number(nativeHandoffs)+",\"guestDefenseRenderRoots\":"+number(defenseRoots)+
         ",\"guestDefensePhysicalPreparations\":"+number(defensePrepared)+",\"guestDefenseReleaseRoots\":"+number(defenseHandoffs)+",\"guestDefenseAnimatedRoots\":"+number(defenseAnimated)+

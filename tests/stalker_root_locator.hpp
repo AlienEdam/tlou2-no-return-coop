@@ -4,6 +4,7 @@
 #include "../src/infected_root_locator.hpp"
 
 #include "infected_root_replay.hpp"
+#include "enemy_puppet.hpp"
 
 namespace stalker_root_tests {
 using namespace guest_chase_tests;
@@ -154,7 +155,8 @@ inline void Run(unsigned kind=2){
         const auto result=root::Submit<Read>(stalkerScene.body,site,&input,[&](Id actor,const void* value){
             Require(GetLastError()==23&&actor==stalkerScene.body,"local pose setter receives stock caller state");
             const auto* pose=static_cast<const Pose*>(value);
-            Require(pose->rotation==input.rotation&&pose->position[3]==input.position[3],"stock orientation and fourth lane");
+            Require((en::PuppetKind(static_cast<Kind>(kind))||pose->rotation==input.rotation)&&pose->position[3]==input.position[3],
+                    "only puppet may drive orientation and both modes retain the fourth lane");
             Actor::Write(reinterpret_cast<void*>(actor),pose);++calls;SetLastError(35);return Id{79};
         });
         Require(calls==1&&result==79&&GetLastError()==35,"one stock result and outgoing last error");
@@ -184,7 +186,6 @@ inline void Run(unsigned kind=2){
     Require(enabled()&&!en::RootLocatorEnabled(Kind::Unknown)&&!en::RootLocatorEnabled(Kind::Ambiguous),
             "the opt-in requires a registered unambiguous archetype");
     if(kind==2)option(L"0");
-    std::filesystem::remove(config);
     const auto away=counts.replacedAwayOver1m.load();
     Require(submit(LanDraw,PcStock,caller+1)==PcStock,"another stock caller reproduces the archived guest landing");
     const auto bodyBefore=counts.bodyOver1m.load(),matrixBefore=counts.matrixOver1m.load();
@@ -323,6 +324,54 @@ inline void Run(unsigned kind=2){
                 "ordinary runner readback removes the independently measured departure");
         infected_root_replay::Run(stalkerScene);
     }
+    using namespace standalone::enemy_puppet;
+    const auto choose=[&](const wchar_t* value){
+        Require(WritePrivateProfileStringW(L"NoReturnStandalone",L"EnemyCopyMotion",value,config.c_str())!=0,"write copy motion option");
+        en::ReadRootLocatorOption(config.c_str());
+    };
+    choose(L"unsupported");
+    Require(!en::PuppetKind(static_cast<Kind>(kind)),"invalid mode selects local");
+    option(L"0");choose(L"puppet");
+    Require(en::PuppetKind(static_cast<Kind>(kind))&&!en::PuppetKind(Kind::Ambiguous),"puppet works independently of the legacy opt-in");
+    enemy_puppet_tests::ClockControls();
+    rootAction={Reason::AI};performer=en::ClickerPerformer::Free;
+    Read::tick=GetTickCount64();stalkerScene.render.frame+=3;samples(wire);
+    const auto start=submit(previous,stockStep,caller);
+    Require(motion::Distance(start,previous)<.001f&&stalkerScene.npc.Position().rotation==BodyAt(previous).rotation,
+            "first puppet setter takes the displayed transform");
+    const auto oldStep=en::originalNavigationStep;en::originalNavigationStep=Stock;stockRoot=BodyAt(stockStep);
+    stockActor=stalkerScene.body;stockLocator=&stalkerScene.track;stockState=&stalkerScene.map;stockJob=&link;
+    Pose nav{},second{};
+    const auto beforeNav=originalCalls;
+    const auto returned=en::InfectedNavigationStep(&nav,stockActor,stockLocator,stockState,stockJob,&second,5);
+    Require(returned==&nav&&originalCalls==beforeNav+1&&nav.position==second.position&&
+            motion::Distance(standalone::ordinary_transition::Position(nav.position),start)<.001f,
+            "the stock solver runs once and both navigation outputs reuse the setter's pose");
+    en::originalNavigationStep=oldStep;
+    ++stalkerScene.render.frame;Read::tick+=16;samples(wire);
+    const auto step=submit(start,stockStep,caller);
+    Require(motion::Distance(start,step)>.001f&&motion::Distance(start,step)<=.5761f,"puppet advances under the render budget");
+    Pose presented{};
+    const auto disposition=en::DrivePuppet(stalkerScene.map,static_cast<Kind>(kind),Site::Presenter,Read::tick,Read::Uptime,
+        [&](const Pose& value,const auto& current){presented=value;return current();},nullptr);
+    Require(disposition==Decision::Follow&&motion::Distance(standalone::ordinary_transition::Position(presented.position),step)<.001f,
+            "the ordinary presenter cannot spend a second movement budget");
+    ++stalkerScene.render.frame;Read::tick+=16;samples(wire,151);
+    Require(submit(step,stockStep,caller)==step,"a stale host packet holds the displayed pose at the native setter");
+    ++stalkerScene.render.frame;Read::tick+=16;samples(wire);
+    for(auto reason:{Reason::Signed,Reason::Participant,Reason::Combat,Reason::Unreadable}){
+        rootAction={reason,911};Require(submit(step,stockStep,caller)==stockStep,"protected or unknown owners retain the native setter");
+    }
+    rootAction={Reason::Solo,r97_melee::InfectedReactionNames.front()};
+    Require(submit(step,stockStep,caller)==stockStep,"a native hit reaction retains its root");
+    rootAction={Reason::AI};r52_native::Health(false);
+    Require(submit(step,stockStep,caller)==stockStep,"a dead body retains stock physics");
+    r52_native::Health(true);
+    retireOnRead=freeReads+2;
+    Require(submit(step,stockStep,caller)==stockStep,"an ownership change at submission yields to stock");
+    retireOnRead=0;
+    choose(L"local");std::filesystem::remove(config);
+    std::cout<<"PASS r338 enemy puppet render budget and protected native setters for "<<motion::Kind(kind)<<"\n";
     journal.SetRoom({});
     const auto folder=enemy_motion_tests::FixtureFolder();
     std::ofstream log;

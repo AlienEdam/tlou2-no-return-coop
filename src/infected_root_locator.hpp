@@ -19,6 +19,13 @@ bool Select(Id actor,const void* argument,Pose& selected,enemy_motion::WriterCal
     const auto kind=infected_archetype::registry.Find(map.spawner);
     if(!infected_archetype::OrdinaryRoot(kind))return false;
     auto& counts=enemy_motion::journal.infectedRoots[static_cast<unsigned>(kind)];
+    struct LocalFrame {
+        enemy_puppet::Counts& counts;
+        Id scope,frame;
+        const enemy_motion::WriterCall& call;
+        ~LocalFrame(){counts.Note(enemy_puppet::Site::Setter,call.replaced?enemy_puppet::Decision::LocalCorrection:
+            enemy_puppet::Decision::LocalStock,scope,frame);}
+    } localFrame{counts.copyMotion,map.scope,en::OrdinaryFrame(),witness};
     ++counts.mapped;
     if(!en::RootLocatorEnabled(kind)){witness.disposition="disabled by configuration";return false;}
     const auto now=Read::Uptime(),frame=en::OrdinaryFrame();
@@ -135,6 +142,37 @@ Id Submit(Id actor,Id caller,const void* argument,Stock stock){
     if(motion_writes::WatchingBody(actor))
         probe.Begin(actor,Input::Local,"local pose",caller,reinterpret_cast<Id>(argument),true);
     alignas(16) Pose selected{};
+    unsigned slot{};
+    enemy_animation::Map map{};
+    const auto puppetKind=en::copyMotion.load(std::memory_order_relaxed)==ordinary_locator::CopyMotion::Puppet&&
+        !enemy_animation::host&&!native_join::practiceProfile&&enemy_animation::Find(actor,0,0,slot,map)?
+        infected_archetype::registry.Find(map.spawner):infected_archetype::Kind::Unknown;
+    if(en::PuppetKind(puppetKind)){
+        using namespace enemy_puppet;
+        Id result{};
+        DWORD after{};
+        const auto decision=en::DrivePuppet(map,puppetKind,Site::Setter,Read::Uptime(),Read::Uptime,
+            [&](const Pose& pose,const auto& current){
+                if(!argument||!mem::Read(reinterpret_cast<Id>(argument),selected)||!nr_enemy::pose::Finite(selected))return false;
+                const auto stockXYZ=ordinary_transition::Position(selected.position);
+                probe.call.stockProposal=stockXYZ;
+                probe.call.submitted=ordinary_transition::Position(pose.position);
+                const bool replaced=enemy_roots::Distance(selected,pose)>.001f||selected.rotation!=pose.rotation;
+                std::copy_n(pose.position.begin(),3,selected.position.begin());
+                selected.rotation=pose.rotation;
+                if(!current())return false;
+                probe.call.replaced=replaced;
+                SetLastError(error);
+                result=stock(actor,&selected);
+                after=GetLastError();
+                return true;
+            },&probe.call);
+        if(probe.call.setterState)probe.call.setterState->owner=probe.call.rootAction;
+        if(!Driven(decision)){
+            SetLastError(error);result=stock(actor,argument);after=GetLastError();
+        }
+        probe.End();SetLastError(after);return result;
+    }
     if(Select<Read>(actor,argument,selected,probe.call)){
         argument=&selected;
         probe.call.submitted=ordinary_transition::Position(selected.position);

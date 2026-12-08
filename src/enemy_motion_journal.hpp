@@ -1,4 +1,5 @@
 #pragma once
+#include "enemy_copy_decisions.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -106,6 +107,7 @@ inline constexpr char RootLocalSetter[]="UpdateRootLocator local pose";
 inline constexpr char JobMatrixStore[]="animation job 0x40 matrix commit";
 inline constexpr char ActorMatrixStore[]="actor frame group matrix commit";
 struct InfectedRootCounts {
+    enemy_puppet::Counts copyMotion;
     std::array<std::atomic<Id>,static_cast<unsigned>(RootAuthority::Count)> ownerReads{};
     std::atomic<Id> presentationFrames{},legacyGlideStarts{},largeBufferedEntrances{};
     std::atomic<Id> mapped{}, measured{}, stockOver1m{}, stockAwayOver1m{}, replaced{}, replacedAwayOver1m{};
@@ -127,7 +129,9 @@ struct InfectedRootCounts {
         return true;
     }
     void Write(std::ostream& out) const {
-        out<<"{\"ownerReads\":{";
+        out<<"{\"copyMotionFrames\":";
+        copyMotion.Write(out);
+        out<<",\"ownerReads\":{";
         for(unsigned i=1;i<ownerReads.size();++i){
             if(i>1)out<<',';
             out<<'\"'<<RootReasons[i]<<"\":"<<ownerReads[i];

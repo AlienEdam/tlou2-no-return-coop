@@ -3,6 +3,8 @@
 The combined release guards rescue evaluation and partner camera requests, can reveal a stationary backpack from the owner's signed Holding phase, and links a lethal guest shot to its target during a host grab.
 Stalker copies use bounded root correction by default. Finishers, standing stalker grabs and standing runner escapes can use the owner's measured roots.
 Both seats record traversal height. The per-seat SignedPairPlayback setting selects native (default) or reference. PartnerRoot selects legacy (default) or owner. PartnerTraversalRoot is an alias. The explicit PartnerRoot value wins. ExperimentalInfectedRoot defaults to 0. Paired gameplay for the prototypes remains open.
+Guest enemy copies default to `EnemyCopyMotion=local`, which includes the bounded stalker correction. Setting `EnemyCopyMotion=puppet` under `[NoReturnStandalone]` selects host-root playback for ordinary registered infected at startup. The body setter, navigation result and frame presenter share one displayed transform per render. Movement during signed actions stays with the performer. Paired puppet playback and visible runner twitch await a two-PC comparison. Finishers, standing stalker grabs and standing runner escapes can use the owner's measured roots.
+Both seats record traversal height. PartnerTraversalRoot defaults to legacy and ExperimentalInfectedRoot defaults to 0. These changes have offline coverage. Paired gameplay remains open.
 
 The table identifies the builds used for each two-PC observation. The release number is in [VERSION](../VERSION).
 
