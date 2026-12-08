@@ -11,12 +11,12 @@ using Id=std::uint64_t;
 
 // Modeled inputs carry the guest's received packet and its recorded stock landing.
 // The independent host draw is deliberately absent from this file.
-inline void Archive(const char* input,const char* output){
+inline void Archive(const char* input,const char* output,bool nativeDisplacement){
     std::ifstream in(input);
     std::ofstream out(output);
     unsigned track{},priorTrack{},ordinary{},fresh{},spatial{},continuous{};
     Id frame{},now{},seq{},received{},rows{};
-    puppet::Pose recorded{},wire{},shown{};
+    puppet::Pose recorded{},previousRecorded{},wire{},shown{};
     puppet::Playback playback;
     out<<std::setprecision(9);
     while(in>>track){
@@ -24,13 +24,21 @@ inline void Archive(const char* input,const char* output){
         for(auto* pose:{&recorded,&wire})
             for(unsigned i=0;i<3;++i)in>>pose->position[i];
         Require(bool(in),"complete enemy puppet replay input");
-        const bool active=track==priorTrack&&continuous&&ordinary&&!spatial;
+        const bool sameBody=track==priorTrack&&continuous;
+        const bool active=sameBody&&ordinary&&!spatial;
         const bool local=loc::SelectRootSource(true,false,fresh,false,loc::CopyMotion::Local)==loc::RootSource::Stock;
         // A retained frame uses the original journal's exact decimal readback during scoring.
         Require(local,"local replay preserves the archived, already evaluated rig");
         auto reason=puppet::Decision::LocalStock;
         if(!active){
-            playback={};shown=recorded;
+            playback={};
+            if(nativeDisplacement&&sameBody&&!spatial){
+                // The first yield starts at the last puppet rig. Each following yield
+                // carries only this same body's recorded frame-to-frame displacement.
+                for(unsigned i=0;i<3;++i)
+                    shown.position[i]=static_cast<float>(double(shown.position[i])+
+                        (double(recorded.position[i])-previousRecorded.position[i]));
+            }else shown=recorded;
         }else{
             const standalone::enemy_roots::Sample packet{wire,track,0,static_cast<std::uint32_t>(seq),static_cast<std::uint32_t>(received*1000)};
             reason=playback.Draw(shown,fresh?&packet:nullptr,seq,received,frame,now);
@@ -38,7 +46,7 @@ inline void Archive(const char* input,const char* output){
         }
         out<<track<<' '<<frame<<' '<<local<<' '<<static_cast<unsigned>(reason);
         for(unsigned i=0;i<3;++i)out<<' '<<shown.position[i];
-        out<<'\n';priorTrack=track;++rows;
+        out<<'\n';previousRecorded=recorded;priorTrack=track;++rows;
     }
     Require(rows&&in.eof()&&out.good(),"complete chronological puppet readbacks");
     std::cout<<"PASS archived enemy puppet and local controls on "<<rows<<" draws\n";

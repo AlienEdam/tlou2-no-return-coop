@@ -6,9 +6,11 @@ import os
 from pathlib import Path
 import tempfile
 import struct
+import subprocess
 import unittest
 
 import enemy_motion as motion
+import enemy_puppet_replay as puppet
 
 
 ROOM = [14, 23, 4, 1]
@@ -43,6 +45,79 @@ def results(host=None,guest=None):
 
 
 class EnemyMotionTests(unittest.TestCase):
+    def test_far_time_uses_the_ending_decision_and_fractional_crossings(self):
+        c=motion.Capture()
+        c.batch(batch(True),("LAN",1,90),True)
+        c.batch(batch(False),("PC1",2,40),False)
+        rows=motion.latest(c.draws[KEY][False])
+        labels={102:"signed action trace",105:"hold stale host packet"}
+        strata={(KEY,d.segment,d.frame,d.us,d.gen):("stalker",labels.get(d.frame,"stream")) for d in rows}
+        buckets=puppet.FarTime(strata)
+        result=motion.score_capture(c,observe_interval=buckets.interval)
+        buckets.reconcile(result["byArchetype"])
+        for edge in labels.values():
+            row=buckets.rows["stalker"][edge]
+            self.assertEqual((row["intervals"],row["pairedMs"]),(1,20))
+            self.assertAlmostEqual(row["over2Ms"],40/3)
+            self.assertAlmostEqual(row["over5Ms"],10/3)
+        self.assertEqual(buckets.rows["stalker"]["stream"]["over5Ms"],40)
+        rows[2].visible=False
+        hidden=puppet.FarTime(strata)
+        result=motion.score_capture(c,observe_interval=hidden.interval)
+        hidden.reconcile(result["byArchetype"])
+        self.assertNotIn("signed action trace",hidden.rows["stalker"])
+        self.assertEqual(result["byArchetype"]["stalker"]["unmeasuredMs"],40)
+
+    def test_puppet_reason_uses_current_owner_and_packet_evidence(self):
+        c=motion.Capture()
+        c.batch(batch(False),("PC1",2,40),False)
+        prev,d=motion.latest(c.draws[KEY][False])[:2]
+        d.nav="native participant navigation"
+        d.owner="unobserved"
+        self.assertEqual(puppet.frame_reason("runner",prev,d,False,None),"committed native participant")
+        d.nav_frame-=1
+        self.assertEqual(puppet.frame_reason("runner",prev,d,False,None),"owner unobserved")
+        self.assertEqual(puppet.frame_reason("runner",prev,d,False,"signed action trace"),"signed action trace")
+        d.owner="host ordinary"
+        self.assertEqual(puppet.frame_reason("runner",prev,d,False,None),puppet.ORDINARY)
+        d.binding=(*d.binding[:3],d.binding[3]+1)
+        self.assertEqual(puppet.frame_reason("runner",prev,d,False,None),puppet.REBIND)
+        self.assertEqual(puppet.frame_reason("runner",prev,d,True,None),puppet.SPATIAL)
+        d.age=151
+        self.assertEqual(puppet.decision_label("hold displayed",puppet.ORDINARY,d),"hold stale host packet")
+        d.wire=None
+        self.assertEqual(puppet.decision_label("hold displayed",puppet.ORDINARY,d),"hold missing host position")
+
+    def test_native_yield_displacement_reentry_and_anchor_boundaries(self):
+        if not os.environ.get("NR_ENEMY_MOTION_FIXTURE"):
+            self.skipTest("compiled enemy replay supplied by the feature guard")
+        exe=Path(__file__).resolve().parents[1]/"build/standalone-tests.exe"
+        # Track, frame, consecutive, ordinary, signed landing, recorded XYZ.
+        rows=[(1,1,0,0,0,(0,0,0)),(1,2,1,1,0,(0,0,0)),(1,3,1,1,0,(10,0,0)),
+              (1,4,1,0,0,(10.25,-.25,.5)),(1,5,1,0,0,(10.5,.1,.4)),
+              (1,6,1,1,0,(11,0,0)),(1,7,1,1,0,(12,0,0)),(1,8,1,0,1,(80,10,5)),
+              (1,11,0,0,0,(-10,2,-1)),(2,12,1,0,0,(100,2,9))]
+        with tempfile.TemporaryDirectory() as folder:
+            src=Path(folder)/"input.tsv"
+            with src.open("w",encoding="ascii") as stream:
+                for track,f,cont,ordinary,signed,xyz in rows:
+                    print(track,f,100+16*f,cont,ordinary,1,signed,1,100,*xyz,20,0,0,file=stream)
+            def run(command):
+                dst=Path(folder)/command
+                subprocess.run([str(exe),command,str(src),str(dst)],check=True,capture_output=True)
+                return [tuple(map(float,line.split()[4:])) for line in dst.read_text().splitlines()]
+            legacy,relative=run("enemy-puppet-replay"),run("enemy-puppet-displacement")
+        self.assertGreater(relative[2][0],0)
+        self.assertEqual(legacy[2],relative[2])
+        self.assertEqual(legacy[3],rows[3][-1])
+        for i in (3,4):
+            native=tuple(y-x for x,y in zip(rows[i-1][-1],rows[i][-1]))
+            actual=tuple(y-x for x,y in zip(relative[i-1],relative[i]))
+            self.assertLess(math.dist(actual,native),1e-6)
+        self.assertEqual(relative[5],relative[4])
+        self.assertGreater(relative[6][0],relative[5][0])
+        self.assertEqual(relative[7:],[r[-1] for r in rows[7:]])
+
     def test_stalker_limits_keep_encounters_and_missing_draws_separate(self):
         capture = motion.Capture()
         for index in range(3):

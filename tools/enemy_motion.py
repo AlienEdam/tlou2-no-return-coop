@@ -292,7 +292,7 @@ def totals():
                 outOfPlaceDrawConditions=Counter())
 
 
-def measure(key, host, guest, clock, events, row, episodes, jumps, writers):
+def measure(key, host, guest, clock, events, row, episodes, jumps, writers, observe_interval=None):
     reference = HostDraws(host)
     row["hostDraws"] += len(host)
     row["guestDraws"] += len(guest)
@@ -355,9 +355,13 @@ def measure(key, host, guest, clock, events, row, episodes, jumps, writers):
             row["pairedMs"] += dt/1000
             for threshold in (5,2):
                 spans = outside(a,b,threshold)
-                row[f"over{threshold}Ms"] += sum(hi-lo for lo,hi in spans)*dt/1000
-                if threshold != 2:
+                outside_ms = sum(hi-lo for lo,hi in spans)*dt/1000
+                row[f"over{threshold}Ms"] += outside_ms
+                if threshold == 5:
+                    over5_ms = outside_ms
                     continue
+                if observe_interval is not None:
+                    observe_interval(key,d,dt/1000,outside_ms,over5_ms)
                 for lo,hi in spans:
                     start, end = prev.us+lo*dt, prev.us+hi*dt
                     if episode is None or episode["endGuestUs"] != start:
@@ -380,7 +384,7 @@ def measure(key, host, guest, clock, events, row, episodes, jumps, writers):
         prev, previous_match = d, matched
 
 
-def score_capture(capture, births=()):
+def score_capture(capture, births=(), *, observe_interval=None):
     clocks = {}
     for room, exchanges in capture.clocks.items():
         if all(len(capture.sources[room][s]) == 1 for s in (True,False)):
@@ -405,7 +409,7 @@ def score_capture(capture, births=()):
         writers = WriterIntervals(capture.writers[key], capture.writer_sources, capture.state_sources)
         before = {f:row[f] for f in room_fields} if kind=="stalker" else {}
         measure(key, host, guest, clocks.get(key[:4]) if all(key[6:]) else None,
-                events,row,episodes,jumps,writers)
+                events,row,episodes,jumps,writers,observe_interval)
         if before:
             room_row = stalker_rooms[key[:4]]
             for field, previous in before.items():
