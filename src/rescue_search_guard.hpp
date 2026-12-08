@@ -135,6 +135,18 @@ struct RefusedAtUse {};
     if(w.prepared&&(*w.prepared)[0].matches)Changed(w,"after stock preparation",w.preparations);
     Refuse(s,"rescue helper handle empty at use");
 }
+inline void CheckUseRows(Selection& s,Id row,bool resolverReturned){
+    const auto rows=parts::Roles(s.searchList);
+    auto& w=s.witness;
+    const auto& ready=w.atUse.emplace(Roles(s,rows));
+    if(!row||row!=rows.attacker)Refuse(s,"rescue helper row missing or changed at use");
+    if(ready[0].emptyHandle){
+        if(resolverReturned)Changed(w,"stock helper resolver",w.preparations);
+        EmptyAtUse(s);
+    }
+    if(!ready[0].matches)Refuse(s,"rescue helper handle unreadable or changed at use");
+    if(!ready[1].matches)Refuse(s,"rescue infected handle missing or changed at use");
+}
 inline Id __fastcall HelperAtUse(Id row){
     auto* s=ThisSelection();
     if(!s||!s->searchList||(row&&row!=s->searchList&&row!=s->searchList+parts::snapshot::RowStride))
@@ -143,13 +155,7 @@ inline Id __fastcall HelperAtUse(Id row){
     {
         melee_trace::ErrorState preserve;
         ++ownerHelperUseChecks;
-        const auto rows=parts::Roles(s->searchList);
-        auto& w=s->witness;
-        const auto& ready=w.atUse.emplace(Roles(*s,rows));
-        if(!row||row!=rows.attacker)Refuse(*s,"rescue helper row missing or changed at use");
-        if(ready[0].emptyHandle)EmptyAtUse(*s);
-        if(!ready[0].matches)Refuse(*s,"rescue helper handle unreadable or changed at use");
-        if(!ready[1].matches)Refuse(*s,"rescue infected handle missing or changed at use");
+        CheckUseRows(*s,row,false);
         Id move{};
         if(!mem::Read(s->searchList-0x40+0x4a40,move)||move!=s->attempt.grab.Stock(s->family).entry)
             Refuse(*s,"rescue search entry changed at use");
@@ -157,12 +163,9 @@ inline Id __fastcall HelperAtUse(Id row){
         expected=mem::Resolve(s->handles[0]);
     }
     const auto actor=stockResolve(row);
-    if(!actor){
-        melee_trace::ErrorState preserve;
-        const auto& final=s->witness.atUse.emplace(Roles(*s,parts::Roles(s->searchList)));
-        if(final[0].emptyHandle)EmptyAtUse(*s);
-        Refuse(*s,"stock resolver returned no rescue helper at use");
-    }
+    melee_trace::ErrorState preserve;
+    CheckUseRows(*s,row,true);
+    if(!actor)Refuse(*s,"stock resolver returned no rescue helper at use");
     if(actor!=expected)Refuse(*s,"stock resolver returned a different rescue helper at use");
     return actor;
 }
