@@ -226,6 +226,8 @@ try {
         CheckGame
         & "$out\standalone-tests.exe" infected-navigation
         if($LASTEXITCODE){throw 'Infected navigation output checks failed'}
+        & "$out\standalone-tests.exe" stalker-root-locator
+        if($LASTEXITCODE){throw 'Stalker root locator readback checks failed'}
     } finally { $env:NR_DEATH_TEST_RETAIL=$savedDeathImage }
     CheckGame
     & "$out\standalone-tests.exe" guest-throw-reactions
