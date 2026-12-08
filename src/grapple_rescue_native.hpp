@@ -380,6 +380,15 @@ inline bool CompatibleObserver(const Cast& c,const Move& m){
     }
     return true;
 }
+// The final visual sample can outlive the physical helper reservation by one render.
+inline std::atomic<std::shared_ptr<const NativeSync>> finalReferenceCast;
+inline bool ReferenceCastCurrent(const bn::TerminalDraw& draw,Id now){
+    auto live=observerSync.load();
+    if(!live)live=finalReferenceCast.load();
+    return live&&live->scope==draw.scope&&now<=live->through&&LeaseAction(live->id)==draw.stage.action&&
+        live->id.grab.target==draw.stage.target&&live->cast.actor[1]==draw.pair.attacker&&live->cast.actor[2]==draw.pair.defender&&
+        live->cast.Bound(false)&&CompatibleObserver(live->cast,live->id.grab.Stock(live->family));
+}
 inline void EndPresentation(const Script& api,Id now){
     auto& p=showing;if(!p.id.press)return;
     if(bn::referencePlayback.draw.rescue&&!bn::referencePlayback.endFrame)bn::EndReference(api,true);
@@ -408,12 +417,14 @@ inline void Present(const Script& api,const nr_enemy::Link& link,const Message& 
     }
     if(!p.id.press){
         p.id=msg.id;p.cast=c;p.family=msg.family;
+        finalReferenceCast.store({});
         observerSync.store(std::make_shared<const NativeSync>(NativeSync{runtimeScope,now+30000,msg.id,c,msg.family}));
     }
     if(p.id!=msg.id||p.family!=msg.family||p.cast!=c)return;
     if(playback_options::reference.load()){
         if(msg.sequence!=p.lastPacket){p.seen=now;p.lastPacket=msg.sequence;}
-        if(!msg.reference||!msg.Fresh(now,150)){
+        const auto transit=static_cast<Id>(tw_state::frames.oneWayMs.load());
+        if(!msg.reference||transit>150||!msg.Fresh(now,150-transit)){
             if(!msg.reference)++bn::referenceMissing;
             ++bn::referenceDeclines;
             if(bn::referencePlayback.draw.rescue)bn::EndReference(api,false);
@@ -427,13 +438,20 @@ inline void Present(const Script& api,const nr_enemy::Link& link,const Message& 
         stage.clips={msg.draws[1].clip,msg.draws[2].clip};stage.victim=0;stage.reference=*msg.reference;stage.solved=true;
         stage.ticket.allocation=msg.id.grab.token;stage.ticket.generation={c.actor[1].handle.generation,c.actor[2].handle.generation};
         stage.seconds={api.Seconds(c.actor[1].id,stage.clips[0]),api.Seconds(c.actor[2].id,stage.clips[1])};
-        const auto currentCast=[&]{return msg.Fresh(GetTickCount64(),150)&&c.Bound(false)&&runtimeScope==enemies::scopeVersion.load()&&
+        const auto currentCast=[&]{return msg.Fresh(GetTickCount64(),150-transit)&&c.Bound(false)&&runtimeScope==enemies::scopeVersion.load()&&
             ResolveCast(api.context,link,msg.id.grab.target,false)==c&&CompatibleObserver(c,move);};
-        const auto age=msg.age+now-msg.received;
+        const auto age=msg.age+now-msg.received+transit;
         const auto why=bn::DrawReference(api,runtimeScope,msg.sequence,now+150-age,stage,pair,
             {msg.draws[1].phase,msg.draws[2].phase},msg.step==Step::Released?0.f:float(age)*.001f,true,currentCast);
         if(why)++bn::referenceDeclines;
-        else{++bn::rescueReferenceFrames;if(msg.step==Step::Released)bn::referencePlayback.endFrame=ordinary_transition::Frame();}
+        else{
+            ++bn::rescueReferenceFrames;
+            if(msg.step==Step::Released){
+                const auto& d=bn::referencePlayback.draw;
+                finalReferenceCast.store(std::make_shared<const NativeSync>(NativeSync{d.scope,d.through,msg.id,c,msg.family}));
+                bn::referencePlayback.endFrame=ordinary_transition::Frame();
+            }
+        }
         return;
     }
     if(msg.sequence==p.lastPacket)return;

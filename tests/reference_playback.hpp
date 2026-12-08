@@ -58,6 +58,22 @@ inline void Run(){
         const auto row=observer.Pop(1);Check(row&&row->frame.referencePhases==f.referencePhases&&row->frame.move.reference==f.move.reference,"owner reference and both phases round trip");
         Check(recv(bytes,true)&&!observer.Pop(1),"duplicate does not restart pair");
     }
+    for(bool nativeSeatIsHost:{false,true}){
+        namespace melee=standalone::r97_melee;
+        melee::Messages nativeSeat{melee::Stream::PlayerDodges},refSeat{melee::Stream::PlayerDodges};
+        const auto nativeLink=Link(nativeSeatIsHost),refLink=Link(!nativeSeatIsHost);
+        std::vector<std::vector<std::uint8_t>> regular,wanted;
+        auto collect=[](auto& packets){return [&packets](Bytes b){packets.emplace_back(b.begin(),b.end());return true;};};
+        auto nativeOut=collect(regular),referenceOut=collect(wanted);
+        opts::reference=false;
+        nativeSeat.Send<melee::PlayerCatalogue::IncludeEscapeRoots>(nativeLink,1,nativeLink.at,Sign,nativeOut,true);
+        opts::reference=true;
+        refSeat.Send<melee::PlayerCatalogue::IncludeEscapeRoots>(refLink,1,refLink.at,Sign,referenceOut,true);
+        for(const auto& b:regular)refSeat.Receive(b,refLink,1,refLink.at,Verify);
+        for(const auto& b:wanted)nativeSeat.Receive(b,nativeLink,1,nativeLink.at,Verify);
+        Check(nativeSeat.PeerWantsReference(1)&&!refSeat.PeerWantsReference(1)&&!nativeSeat.PeerWantsReference(2),
+              "only the requesting observer activates the scoped reference producer on the opposite seat");
+    }
     Script api;
     for(unsigned i=0;i<2;++i){Pose a{},b{};a.position[0]=float(i);b=a;b.position[2]=2;api.channels[i]={{0,a},{1,b}};}
     f.move.reference={};f.move.reference.position[1]=3;f.move.seconds={1,1};
@@ -79,6 +95,23 @@ inline void ReadPose(std::istream& in,Pose& p){
     for(unsigned i=0;i<3;++i)in>>p.position[i];p.position[3]=1;
     for(auto& q:p.rotation)in>>q;
     Check(bool(in)&&ValidPose(p),"valid archived input pose");
+}
+inline void ReplayRoots(const char* input,const char* output){
+    using namespace tw_player_root_owner;
+    std::ifstream in(input);std::ofstream out(output);
+    Check(in.good()&&out.good(),"open archived partner roots");out<<std::setprecision(10);
+    unsigned index{},gate{},live{};
+    while(in>>index>>gate>>live){
+        std::array<std::array<double,3>,3> choices{};
+        for(auto& xyz:choices)for(auto& v:xyz)in>>v;
+        Check(bool(in)&&gate<=unsigned(player_traversal::Gate::Admission)&&live<=1,"valid root gate and role");
+        for(unsigned mode=0;mode<4;++mode){
+            const auto writer=ChooseWriter(mode&1,mode&2,(mode&2)&&live,static_cast<player_traversal::Gate>(gate));
+            const auto& xyz=choices[unsigned(writer)];
+            out<<index<<' '<<mode<<' '<<unsigned(writer)<<' '<<xyz[0]<<' '<<xyz[1]<<' '<<xyz[2]<<'\n';
+        }
+    }
+    Check(in.eof()&&out.good(),"complete archived root replay");
 }
 inline void Replay(const char* input,const char* output){
     std::ifstream in(input);std::ofstream out(output);Check(in.good()&&out.good(),"open archived role fixtures");

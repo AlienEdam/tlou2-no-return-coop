@@ -81,6 +81,15 @@ inline void Exchange(bool victimHost,g::Variant variant,g::Family family=g::Fami
     sender.Publish(1,1033,id,Step::Phase,poses,false,family);auto phase=take(sender,own,1033);
     if(family!=g::Family::Knife)Check(!receiver.Receive(phase,help,1,1034,verify),"legacy rescue cannot consume an extended family");
     Check(receiver.Receive(phase,help,1,1034,verify,true)&&receiver.Reply(1).family==family&&receiver.Reply(1).draws==poses,"three distinct roots, facings, clips and phases round trip");
+    auto shared=receiver.Reply(1);shared.reference=standalone::bystander::Pose{};shared.reference->position[1]=2;
+    auto extended=g::Encode(own,shared,0);const auto tag=sign(extended);
+    extended.insert(extended.end(),tag.begin(),tag.end());g::Channel referenceReceiver;
+    auto damaged=extended;damaged.back()^=1;
+    Check(!referenceReceiver.Receive(extended,help,1,1034,verify,true)&&
+          !referenceReceiver.Receive(damaged,help,1,1034,verify,true,false,nullptr,true)&&
+          referenceReceiver.Receive(extended,help,1,1034,verify,true,false,nullptr,true)&&
+          referenceReceiver.Reply(1).reference==shared.reference&&referenceReceiver.Reply(1).draws==poses,
+          "only a requesting rescue observer can receive the authenticated common reference with three ordered roles");
     auto swapped=receiver.Reply(1);std::swap(swapped.draws[1],swapped.draws[2]);
     Check(!g::Valid(swapped,victimHost),"swapped victim and infected roles refused");
     swapped=receiver.Reply(1);swapped.draws[2].phase=NAN;Check(!g::Valid(swapped,victimHost),"invalid phase refused");

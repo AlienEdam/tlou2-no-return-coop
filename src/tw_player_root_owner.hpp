@@ -192,10 +192,21 @@ inline bool OwnerMayPlace(player_traversal::Gate gate,bool referenceSelected,boo
     using G=player_traversal::Gate;
     return !referenceOwns&&(referenceSelected||(gate!=G::SignedHold&&gate!=G::Paired));
 }
+enum class PartnerWriter {Legacy, Owner, Reference};
+inline PartnerWriter ChooseWriter(bool owner,bool referenceSelected,bool referenceOwns,player_traversal::Gate gate){
+    if(referenceOwns)return PartnerWriter::Reference;
+    return owner&&OwnerMayPlace(gate,referenceSelected,false)?PartnerWriter::Owner:PartnerWriter::Legacy;
+}
 inline std::array<std::atomic<Id>,std::size(player_traversal::Gates)> ownerFrames{},ownerSubmitted{},ownerReadBack{};
 inline std::atomic<Id> referenceYields{},nativePairYields{},cachedOwnerFrames{};
 inline RootAccess GeneralAccess(std::uintptr_t actor,Id now,RootAccess legacy,player_traversal::Gate gate){
-    if(!OwnerMayPlace(gate,playback_options::reference.load(),playback_options::Holds(actor,now)))return {};
+    using G=player_traversal::Gate;
+    const bool reference=playback_options::reference.load();
+    if(!reference&&(gate==G::Held||gate==G::Parent)&&tw_player_paired::Classify(mem::game,actor,true)==tw_player_paired::State::Paired)
+        gate=G::Paired;
+    const auto writer=ChooseWriter(true,reference,playback_options::Holds(actor,now),gate);
+    if(writer==PartnerWriter::Reference)return {};
+    if(writer==PartnerWriter::Legacy)return legacy;
     if(legacy.mode==RootMode::Blocked)legacy.mode=RootMode::Owner;
     return legacy;
 }
@@ -208,6 +219,12 @@ inline RootAccess Access(std::uintptr_t actor,Id now,bool newFrame=false,player_
     if(playback_options::Holds(actor,now))return {};
     return WithTraversal(actor,now,legacy,reason,witness,refusal);
 }
+inline bool StillPermitted(std::uintptr_t actor,Id now,const RootAccess& access){
+    const auto live=Access(actor,now,false,nullptr,access.traversal);
+    // The world-space setter itself can take a copy off a parent. Finish its admitted
+    // write when that is the only state transition. Signed and special roles still recheck exactly.
+    return live==access||(playback_options::ownerRoot&&access.mode==RootMode::Owner&&live.mode==RootMode::Ordinary);
+}
 inline RootMode Mode(std::uintptr_t actor,Id now){return Access(actor,now).mode;}
 inline bool __fastcall Select(std::uintptr_t actor,std::uint32_t generation,commit::Selection& selected) noexcept{
     // Called with the adapter's nonblocking reader lock inside the stock cache update.
@@ -218,7 +235,7 @@ inline bool __fastcall Select(std::uintptr_t actor,std::uint32_t generation,comm
     if(now>current.expires){++expired;return false;}
     Health live{};
     std::uint64_t look{},pending{};std::uint8_t changing{};
-    if(!native_join::shared.actorAllowed.load(std::memory_order_acquire)||Access(actor,now,false,nullptr,current.access.traversal)!=current.access||
+    if(!native_join::shared.actorAllowed.load(std::memory_order_acquire)||!StillPermitted(actor,now,current.access)||
        current.local==current.partner||mem::Seat(1)!=current.partner||mem::Seat(0)!=current.local||
        mem::Resolve(current.partner)!=actor||!mem::Resolve(current.local)||mem::Resolve(current.local)==actor||
        !mem::Read(actor+0x180,look)||look!=current.look||!mem::Read(actor+0x5230,pending)||pending||
@@ -227,7 +244,7 @@ inline bool __fastcall Select(std::uintptr_t actor,std::uint32_t generation,comm
 }
 inline bool Publish(Id ticket,Id session,Id serial,Id now,Id received,Id look,std::uintptr_t actor,mem::Handle local,
                     mem::Handle partner,const Health& life,const Body& desired,RootAccess access={RootMode::Ordinary,0},std::uint32_t lower=0,std::uint32_t upper=0){
-    if(!Fresh(now,received)||!serial||!look||access.mode==RootMode::Blocked||Access(actor,now,false,nullptr,access.traversal)!=access)return false;
+    if(!Fresh(now,received)||!serial||!look||access.mode==RootMode::Blocked||!StillPermitted(actor,now,access))return false;
     Target update{serial,received+native_join::ReplicaReportMs,look,actor,local,partner,life,{},access,lower,upper};
     if(!commit::ReadAccepted(actor,desired,update.frame)){++rejected;return false;}
     bool admitted=false;

@@ -24,7 +24,7 @@ struct TerminalDraw {
 };
 inline std::atomic<std::shared_ptr<const TerminalDraw>> terminalDraw,referenceDraw;
 inline std::array<std::atomic<Id>,2> referenceRigReads{},nativeRigReads{},referenceRoleSets{};
-inline std::atomic<Id> referencePresent{},referenceMissing{},referenceDeclines{},nativeFrames{},nativeWithReference{},rescueReferenceFrames{};
+inline std::atomic<Id> referencePresent{},referenceMissing{},referenceDeclines{},nativeFrames{},nativeWithReference{},compatibilityNativeFrames{},rescueReferenceFrames{};
 inline std::shared_ptr<const TerminalDraw> PresentedDraw(unsigned role,std::uintptr_t body,mem::Handle job={}){
     if(playback_options::reference.load(std::memory_order_relaxed)){
         const auto d=referenceDraw.load();
@@ -52,6 +52,7 @@ struct TerminalPlayback {
     FinalRoleDraws finalDraws;
 };
 inline TerminalPlayback terminal;
+inline bool (*rescueReferenceCurrent)(const TerminalDraw&,Id){};
 inline const char* TerminalRefusal(const TerminalDraw& d,unsigned i,Id at){
     if(i>1||!scopeLive||!scopeLive(d.scope))return "placement scope ended";
     if(at>d.through)return "placement expired";
@@ -66,6 +67,7 @@ inline const char* TerminalRefusal(const TerminalDraw& d,unsigned i,Id at){
         if(!p.attacker.Matches(p.attackerBody)||!p.defender.Matches(p.defenderBody)||
            p.defenderBody==physical||p.attackerBody==p.defenderBody||localConflict.load()==d.stage.action)
             return "reference participants changed";
+        if(d.rescue)return rescueReferenceCurrent&&rescueReferenceCurrent(d,at)?nullptr:"rescue cast changed";
         const auto a=pd::StageController(guest_combat::Identify(physical),physical);
         const auto e=pd::StageController(p.defender,p.defenderBody);
         if(!a||!e||(!d.rescue&&InP1Fight(p,*a,*e)))return "physical fight or unreadable participants";

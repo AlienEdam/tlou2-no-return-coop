@@ -48,6 +48,7 @@ struct Combat {
     std::optional<BodyFlags> applied;
     const char* operation{};const char* outcome{};
 };
+inline std::array<std::atomic<Id>,2> nativeObservedRoles{},nativeObservedWithReference{};
 class Journal {
     using Key=std::array<Id,10>;
     using SourceKey=std::array<Id,2>; // scope, bystander wire
@@ -56,6 +57,7 @@ class Journal {
         Id serial{},scope{},tick{};Bodies bodies{};
         std::array<Passes*,5> destinations{};
         std::array<Point*,3> terminalPoints{};
+        bool nativeObserver{},referencePresent{};
     };
     std::mutex lock_;
     std::map<Key,Phase> phases_;
@@ -253,6 +255,8 @@ public:
         std::lock_guard g(lock_);
         auto& pending=pending_[owner];
         pending={pending.serial+1,scope,now,bodies,{}};
+        pending.nativeObserver=!owner&&!refused&&writer&&std::string_view(writer)!="owner reference";
+        pending.referencePresent=f.move.solved;
         const unsigned shift=owner?2u:0u;
         wanted_.fetch_and(~(3u<<shift));
         if(!exits_.empty()){
@@ -356,6 +360,7 @@ public:
             melee_trace::ExistingDraw(i,scope,actor,expected.id,expected.generation,frame,rig,now);
             std::lock_guard g(lock_);
             if(pending.serial!=serial||!(wanted_.load()&bit))continue;
+            if(pending.nativeObserver){++nativeObservedRoles[i];if(pending.referencePresent)++nativeObservedWithReference[i];}
             for(auto* out:pending.destinations)if(out)out->rig[i]={now,frame,rig};
             for(auto* point:pending.terminalPoints)if(point)point->terminalPass[i]=pass;
             wanted_.fetch_and(~bit);

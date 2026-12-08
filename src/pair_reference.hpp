@@ -10,10 +10,12 @@ struct ReferenceLayers {
     std::array<bool,2> started{};
     LayerPhases phases=MissingLayers;
     Roots world{};
+    unsigned placedMask{};
 
     template<class Script,class Current>
     const char* Draw(const Script& api,const Stage& stage,const std::array<Id,2>& entities,
                      const LayerPhases& owner,float age,Current current){
+        placedMask=0;
         if(const auto* why=SourceRefusal(stage))return why;
         if(!ValidPose(stage.reference)||!std::isfinite(age)||age<0||age>.15001f)return "reference expired";
         for(unsigned role=0;role<2;++role){
@@ -33,6 +35,7 @@ struct ReferenceLayers {
         }
         for(unsigned role=0;role<2;++role){
             if(!current()||!api.Place(entities[role],world[role]))return "role locator refused";
+            placedMask|=1u<<role;
         }
         return current()?nullptr:"performer changed";
     }

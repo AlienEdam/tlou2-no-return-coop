@@ -1002,6 +1002,7 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
         ObserveReference(game,link,scope,now,row);return;
     }
     ++nativeFrames;
+    if(playback_options::reference.load()&&!f.referencePhases)++compatibilityNativeFrames;
     if(s.solved)++nativeWithReference;
     if(refusedStalker.scope==scope&&refusedStalker.target==s.target&&refusedStalker.action==s.action&&refusedStalker.stage==s.stage){
         if(f.released)current.reset();

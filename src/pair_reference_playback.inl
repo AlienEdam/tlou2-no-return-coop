@@ -5,6 +5,7 @@ struct ReferencePlayback {
     Id endFrame{};
 };
 inline ReferencePlayback referencePlayback;
+inline std::atomic<Id> referencePartial{},referenceRestored{};
 inline bool ReferenceHolds(std::uintptr_t body,Id now){
     const auto draw=referenceDraw.load();
     if(!draw||!body)return false;
@@ -39,8 +40,18 @@ inline const char* DrawReference(const clips::Script& api,Id scope,Id wire,Id th
         state.draw.rigs=std::make_shared<TerminalRigs>();
     }
     auto& d=state.draw;
+    Roots before{};
+    if(!current()||!Displayed(p.attacker,p.attackerBody,before[0])||!Displayed(p.defender,p.defenderBody,before[1])){
+        EndReference(api,false);return "reference participants changed before placement";
+    }
     const auto why=state.layers.Draw(api,s,{p.attacker.id,p.defender.id},phases,age,current);
-    if(why){EndReference(api,false);return why;}
+    if(why){
+        if(state.layers.placedMask){
+            ++referencePartial;
+            for(unsigned i=0;i<2;++i)if((state.layers.placedMask&(1u<<i))&&current()&&api.Place(i?p.defender.id:p.attacker.id,before[i]))++referenceRestored;
+        }
+        EndReference(api,false);return why;
+    }
     d.wire=wire;d.through=through;
     for(unsigned i=0;i<2;++i){d.world[i]=state.layers.world[i];++referenceRoleSets[i];}
     handbacks.Cancel(p.attackerBody);handbacks.Cancel(p.defenderBody);
@@ -86,7 +97,11 @@ inline void ObserveReference(const clips::Script& api,const nr_enemy::Link& link
 inline std::string ReferenceStatus(){
     std::ostringstream out;
     out<<"{\"nativeFrames\":"<<nativeFrames<<",\"nativeWithReference\":"<<nativeWithReference
+       <<",\"compatibilityNativeFrames\":"<<compatibilityNativeFrames
+       <<",\"nativeObservedRoleDraws\":["<<evidence::nativeObservedRoles[0]<<','<<evidence::nativeObservedRoles[1]<<"]"
+       <<",\"nativeRoleDrawsWithReference\":["<<evidence::nativeObservedWithReference[0]<<','<<evidence::nativeObservedWithReference[1]<<"]"
        <<",\"referencePresent\":"<<referencePresent<<",\"referenceMissing\":"<<referenceMissing
+       <<",\"partialPlacements\":"<<referencePartial<<",\"restoredRoleLocators\":"<<referenceRestored
        <<",\"referenceDeclines\":"<<referenceDeclines<<",\"rescueReferenceFrames\":"<<rescueReferenceFrames
        <<",\"referenceRoleSets\":["<<referenceRoleSets[0]<<','<<referenceRoleSets[1]<<"]"
        <<",\"referenceRigReadbacks\":["<<referenceRigReads[0]<<','<<referenceRigReads[1]<<"]"

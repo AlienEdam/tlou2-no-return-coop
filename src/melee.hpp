@@ -549,7 +549,7 @@ public:
     }
     bool PeerWantsReference(Id scope){
         std::lock_guard guard(lock_);
-        return scope && scope == scope_ && peerWantsReference_ && advertisedEscapeRoots_ && peerEscapeRoots_;
+        return scope && scope == scope_ && peerWantsReference_ && advertisedEscapeRoots_ && peerEscapeRoots_ && peerCapability_>=TerminalRolesCapability;
     }
     bool SupportsEscapeRoots(Id scope){
         std::lock_guard guard(lock_);

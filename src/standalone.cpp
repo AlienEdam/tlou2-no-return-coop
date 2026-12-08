@@ -1247,6 +1247,7 @@ DWORD WINAPI RunWorker(void* module) {
         GetPrivateProfileStringW(L"NoReturnStandalone",L"PartnerRoot",L"",rootMode,static_cast<DWORD>(std::size(rootMode)),iniPath.c_str());
         GetPrivateProfileStringW(L"NoReturnStandalone",L"SignedPairPlayback",L"native",pairMode,static_cast<DWORD>(std::size(pairMode)),iniPath.c_str());
         playback_options::Configure(pairMode,rootMode,traversalMode);
+        bystander::native::rescueReferenceCurrent=&grapple_rescue::ReferenceCastCurrent;
         playback_options::referenceHold.store(&bystander::native::ReferenceHolds);
         player_traversal::mode.store(playback_options::ownerRoot ? player_traversal::Mode::Owner : player_traversal::Mode::Legacy);
         enemies::ReadRootLocatorOption(iniPath.c_str());

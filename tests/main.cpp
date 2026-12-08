@@ -1065,6 +1065,7 @@ void TestInfectedClipBanks();
 int main(int argc,char** argv){
     ArchivedArchetypes();
     try {
+        if(argc==4&&std::string_view(argv[1])=="partner-root-replay"){reference_playback_tests::ReplayRoots(argv[2],argv[3]);return 0;}
         if(argc==4&&std::string_view(argv[1])=="pair-reference-replay"){reference_playback_tests::Replay(argv[2],argv[3]);return 0;}
         if(argc==4&&std::string_view(argv[1])=="runner-stage-rebind"){runner_stage_tests::RebindArchive(argv[2],argv[3]);return 0;}
         if(argc==4&&std::string_view(argv[1])=="runner-stage-order"){runner_stage_tests::Order(argv[2],argv[3]);return 0;}

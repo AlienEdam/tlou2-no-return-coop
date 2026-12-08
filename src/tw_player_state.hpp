@@ -435,14 +435,21 @@ public:
                        [&]{return PresentRemote(nowMs,deltaMs,latest,shown);});
     }
     bool DrawPrepared(std::uint64_t ticket,Place place,std::uint64_t look,double nowMs,double deltaMs,Remote& latest,
-                      tw_movement::Display& shown){
+                      tw_movement::Display& shown,bool ownerLocator=false){
         std::shared_lock epoch(lifetime_);
         std::lock_guard render(render_);
         {
             std::lock_guard lock(mutex_);
             if(!Active(ticket,place,look))return false;
         }
-        return PresentRemote(nowMs,deltaMs,latest,shown);
+        const bool drawn=PresentRemote(nowMs,deltaMs,latest,shown);
+        if(!ownerLocator)return drawn;
+        if(!renderedState_||!remote_.ownerAlive||remote_.cachedLocator||!remote_.seq)return false;
+        // Animation keeps its buffered command clock. The raw world root has the
+        // identity and timestamp of the most recently received physical frame.
+        shown.locator=remote_.ownerLocator;shown.locatorValid=true;shown.sourceSeq=shown.upperSeq=remote_.seq;
+        shown.fraction=0;shown.buffered=false;shown.sourceInterpolated=true;latest.sourceUs=remote_.sourceUs;
+        return true;
     }
     template<class DecodeCommands,class DispatchTime>
     bool PumpWith(std::uint64_t ticket,Place place,std::uint64_t look,DecodeCommands&& decode,DispatchTime&& stamp,Remote* latest=nullptr){
