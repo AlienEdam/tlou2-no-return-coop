@@ -95,15 +95,15 @@ inline Live ObserveGrab(void* vm,const nr_enemy::Link& link){
     lifetime.witnessFrame=frame;
     return next;
 }
-inline Reach BodyReach(const Cast& c){
+inline Reach BodyReach(const Cast& c,bool* byApproach=nullptr){
     Pose helper{},enemy{};
-    if(pd::ReadPlacementBody(c.body[0],helper)&&pd::ReadPlacementBody(c.body[2],enemy))return MeasureReach(helper,enemy);
+    if(pd::ReadPlacementBody(c.body[0],helper)&&pd::ReadPlacementBody(c.body[2],enemy))return MeasureReach(helper,enemy,byApproach);
     return Reach::Unmeasured;
 }
-inline Reach DisplayedReach(const Cast& c,RescueDraws& draws){
+inline Reach DisplayedReach(const Cast& c,RescueDraws& draws,bool* byApproach=nullptr){
     if(!bn::Displayed(c.actor[0],c.body[0],draws[0].world)||
        !bn::Displayed(c.actor[2],c.body[2],draws[2].world))return Reach::Unmeasured;
-    return MeasureReach(draws[0].world,draws[2].world);
+    return MeasureReach(draws[0].world,draws[2].world,byApproach);
 }
 inline Reach OwnerReach(const Cast& c){
     const auto body=BodyReach(c);
@@ -172,8 +172,20 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
     Selection s{id,runtimeScope,c.Ids(),{c.actor[0].handle,c.actor[1].handle,c.actor[2].handle},args.data(),GetCurrentFiber()};
     clearWatch.store(std::make_shared<const ClearWatch>(ClearWatch{runtimeScope,GetTickCount64()+30000,id,c.Ids()}));
     s.family=context.family;s.binding=&context;s.current=&AtCommit;s.armSync=&ArmSync;
+    s.capturePredicatePoses=[](const Selection& active){
+        const auto& cast=static_cast<const StartContext*>(active.binding)->grab.cast;
+        RescueDraws poses{};
+        if(!cast.Bound(true))return;
+        for(unsigned role=0;role<3;++role)if(!pd::ReadPlacementBody(cast.body[role],poses[role].world))return;
+        journal.Note("owner predicate input locators",active.scope,active.attempt,active.witness.predicate,cast.Ids(),cast.Gens(),&poses);
+    };
     RescueDraws inputs{};bool bodyInputs=true;
     for(unsigned role=0;role<3;++role)bodyInputs&=pd::ReadPlacementBody(c.body[role],inputs[role].world);
+    if(bodyInputs){
+        bool rearApproach{};
+        MeasureReach(inputs[0].world,inputs[2].world,&rearApproach);
+        s.witness.rearApproach=rearApproach;
+    }
     journal.Note("owner stock input locators",runtimeScope,id,move.entry,c.Ids(),c.Gens(),bodyInputs?&inputs:nullptr);
     constexpr encounter_start_pin::Target start{"start-melee-action",0xe79ec0,40,0x716ef03ff791eac9ULL};
     auto* prior=selecting;selecting=&s;
@@ -192,10 +204,11 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
     if(!submitted){clearWatch.store({});nativeSync.store({});}
     if(!submitted&&!s.searched)++noStockSearch;
     if(s.searched&&!s.predicateSeen)++noStockPredicate;
+    if(s.searched&&s.witness.rearApproach.value_or(false))++ownerRearApproachSearches;
     journal.Note(submitted?(s.accepted?"stock start accepted":"stock commit interrupted"):"stock start declined",
                  runtimeScope,id,move.entry,c.Ids(),c.Gens(),nullptr,submitted?nullptr:
-                 !invoked?beforeCall:!s.searched?"named search not observed":!s.predicateSeen?"entry predicate not observed":
-                 !s.passedPredicate?"entry predicate returned false":!s.selected?"selected definition or roles refused":"constructor did not accept");
+                 !invoked?beforeCall:!s.searched?"named search not observed":!s.predicateSeen?MissingPredicate(s):
+                 !s.passedPredicate?"entry predicate returned false":!s.selected?"selected definition or roles refused":"constructor did not accept",&s.witness);
     if(submitted)return Trial::Started;
     if(s.committing||game.Faulted()){failure=Refusal::StockFault;return Trial::Refused;}
     if(const auto reason=CommitRefusal(context)){failure=ReasonCode(reason);return Trial::Refused;}
@@ -461,8 +474,8 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
         const auto c=reuse?previous->cast:ResolveCast(api.context,link,offer.id.grab.target,false);
         Candidate candidate{runtimeScope,stamp,offer.id.grab,c};
         if(c.Bound(false)){
-            candidate.reach=DisplayedReach(c,candidate.placement);
-            if(candidate.reach==Reach::Unmeasured)candidate.reach=BodyReach(c);
+            candidate.reach=DisplayedReach(c,candidate.placement,&candidate.admittedByApproach);
+            if(candidate.reach==Reach::Unmeasured)candidate.reach=BodyReach(c,&candidate.admittedByApproach);
             else candidate.measured=bn::Displayed(c.actor[1],c.body[1],candidate.placement[1].world);
             candidate.helperRefusal=HelperRefusal(c,&candidate.soloTarget);
         }

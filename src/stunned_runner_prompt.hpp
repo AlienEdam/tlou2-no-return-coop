@@ -5,6 +5,8 @@
 #include "player_hit_feedback_native.hpp"
 #include "off_guard.hpp"
 #include "enemy_stun.hpp"
+#include "clicker_strike_choice.hpp"
+#include "ordinary_transition.hpp"
 #include "melee_camera.hpp"
 #include "tw_player_paired.hpp"
 
@@ -19,8 +21,15 @@ inline constexpr std::array Pins{
     Pin{"both contextual labels selected",LabelsReady,32,0xa39ec372bc24619aULL},
     Pin{"stock contextual strike input name",0xe8efb0,32,0x0a160ae88505a23cULL},
     Pin{"stock target-cache update after contextual choices",CacheTail,32,0xa7d1cd2c2546035aULL},
+    Pin{"physical presenter requests the stock contextual candidate",0xed0158,5,0xd5856a06007e214cULL},
+    Pin{"candidate range reads the remote stun fact",0xec5474,0x88,0xacc28ecce658c01bULL},
+    Pin{"candidate options read the same remote stun fact",0xec38f0,0x32,0xf863761dfc75a44bULL},
+    Pin{"native stun or separate fact and physical strike option at label selection",0xed0440,0x6a,0x1b9bbff293c4322cULL},
 };
-using CheckFn=bool(__fastcall*)(std::uintptr_t,std::uintptr_t,Id,Id);
+enum class Route : unsigned {Stock,SkipPartner,AddStrike};
+struct StockCandidate {mem::Handle target{};std::uint8_t options{};};
+static_assert(offsetof(StockCandidate,options)==0x10);
+using CheckFn=Route(__fastcall*)(std::uintptr_t,std::uintptr_t,Id,Id,const StockCandidate*,unsigned);
 extern "C" CheckFn NrStunnedPromptCheck;
 extern "C" void* NrStunnedPromptStock;
 extern "C" void* NrStunnedPromptSkip;
@@ -56,8 +65,28 @@ inline void RecordPhysicalMelee(Id pad,bool pressed,bool contextual){
     if(contextual)outcome=generation?(infected_archetype::Clicker(who.spawner)?
         "stock contextual strike input on clicker":"stock contextual strike input on other occurrence"):
         "stock contextual strike input without verified target";
-    if(scope==enemies::scopeVersion.load()&&mem::Player(0)==physical)
-        enemy_stun::meleeInputs.Put(enemy_stun::SubjectOf(who,link,generation),outcome,0,0,queued);
+    if(scope==enemies::scopeVersion.load()&&mem::Player(0)==physical){
+        const auto subject=enemy_stun::SubjectOf(who,link,generation);
+        enemy_stun::meleeInputs.Put(subject,outcome,0,0,queued);
+        if(!generation||infected_archetype::Clicker(who.spawner))
+            clicker_strike_choice::journal.Press(subject,scope,controller,GetTickCount64(),ordinary_transition::Frame(),contextual);
+    }
+}
+using ChooseTarget=void*(__fastcall*)(Id,void*);
+inline ChooseTarget stockChooseTarget{};
+inline void* __fastcall ObserveTarget(Id controller,void* output){
+    const auto result=stockChooseTarget(controller,output);
+    if(!guest_combat::activeGuest.load()||!enemies::worldActive.load()||native_join::practiceProfile)return result;
+    melee_trace::ErrorState preserve;
+    Id owner{},actual{};const auto physical=mem::Player(0);
+    if(!physical||!controller||!output||!mem::Read(controller+0x118,owner)||owner!=physical||
+       !mem::Read(physical+0x3108,actual)||actual!=controller)return result;
+    StockCandidate candidate{};
+    if(!mem::Read(reinterpret_cast<Id>(output),candidate))return result;
+    const auto actor=guest_combat::Identify(mem::Resolve(candidate.target));
+    clicker_strike_choice::journal.Target({enemies::scopeVersion.load(),controller,GetTickCount64(),
+        ordinary_transition::Frame(),actor.id,candidate.target.generation,candidate.options});
+    return result;
 }
 inline void PhysicalMeleeSample(Id pad,bool pressed){RecordPhysicalMelee(pad,pressed,false);}
 using InputRead=bool(__fastcall*)(Id,Id,bool);
@@ -161,11 +190,56 @@ bool Guard(std::uintptr_t controller,std::uintptr_t target,Id grab,Id strike,Loo
     NotePresenter(controller,target,observedOwner,outcome);
     SetLastError(error);return partner;
 }
-inline bool __fastcall Check(std::uintptr_t controller,std::uintptr_t target,Id grab,Id strike){
-    return Guard(controller,target,grab,strike,enemies::FindLocal);
+template<class Lookup,class AtSlot>
+inline bool GuestClickerChoice(Id controller,Id target,Id grab,Id strike,const StockCandidate* selected,bool nativeOrFact,
+                              const nr_enemy::Link& link,Id scope,r20_awareness::Authority& authority,Lookup lookup,AtSlot atSlot){
+    const Id now=GetTickCount64(),physical=mem::Player(0),partner=mem::Player(1);
+    Id owner{},ownedController{},table{};mem::Handle handle{};
+    if(!physical||!partner||!controller||!target||target==physical||target==partner||
+       !mem::Read(controller+0x118,owner)||owner!=physical||!mem::Read(physical+0x3108,ownedController)||
+       ownedController!=controller||!mem::Read(controller,table)||table!=mem::game+tw_player_paired::ControllerTable||
+       !mem::Read(controller+0x1530,handle)||mem::Resolve(handle)!=target)return false;
+    if(!scope||link.host||!link.Fresh(now))return false;
+    const auto actor=guest_combat::Identify(target);const auto view=lookup(actor.id);
+    const auto who=r15_awareness::Paired(view,link);
+    if(!who||!infected_archetype::Clicker(who.spawner)||view.peerKilled||view.guestDeathReported||actor.id!=who.guestId||
+       handle.generation!=actor.handle.generation||!actor.Matches(target))return false;
+    const auto local=guest_combat::Identify(physical),peer=guest_combat::Identify(partner);
+    const r20_awareness::Binding binding{who,view.key.book,r20_awareness::Identity(actor),r20_awareness::Identity(local),r20_awareness::Identity(peer)};
+    const auto state=authority.ReadGuestState(link,scope,binding,now);
+    const auto host=state?state->stun:enemy_stun::Stun::Unknown;
+    // With a queued choice retail can keep its cached target while the finder visits another actor.
+    // The option byte and handle must come from the same presenter invocation.
+    StockCandidate candidate{};
+    if(!selected||!mem::Read(reinterpret_cast<Id>(selected),candidate))return false;
+    const bool sameCandidate=candidate.target.generation==handle.generation&&mem::Resolve(candidate.target)==target;
+    const bool add=sameCandidate&&clicker_strike_choice::NeedsHostStun(candidate.options,nativeOrFact,strike,host);
+    if(add){
+        const auto current=atSlot(view.slot);
+        if(current.key!=view.key||current.peerId!=view.peerId||!r97_melee::Bound(current)||current.peerKilled||current.killed||
+           current.guestDeathReported||!enemies::worldActive.load()||scope!=enemies::scopeVersion.load()||
+           !actor.Matches(target)||mem::Resolve(handle)!=target||mem::Player(0)!=physical||mem::Player(1)!=partner||
+           !local.Matches(physical)||!peer.Matches(partner)||!mem::Read(controller+0x1530,handle)||mem::Resolve(handle)!=target||
+           mem::Resolve(candidate.target)!=target||authority.Revision(view.slot)!=state->revision||GetTickCount64()>=state->expiresAt)return false;
+    }
+    clicker_strike_choice::journal.Observe({enemy_stun::SubjectOf(who,link,handle.generation),now,ordinary_transition::Frame(),
+        state?state->origin:0,state?state->revision:0,grab,strike,add?StrikeLabel:strike,candidate.options,host,nativeOrFact,sameCandidate});
+    return add;
+}
+inline Route __fastcall Check(std::uintptr_t controller,std::uintptr_t target,Id grab,Id strike,const StockCandidate* selected,unsigned nativeOrFact){
+    const auto error=GetLastError();
+    const bool add=guest_combat::activeGuest.load()&&!native_join::practiceProfile&&enemies::worldActive.load()&&
+        GuestClickerChoice(controller,target,grab,strike,selected,nativeOrFact!=0,enemies::channel.Raw(),enemies::scopeVersion.load(),
+            r15_awareness::channel.authority,enemies::FindLocal,[](unsigned slot){return enemies::book.TrialAt(slot);});
+    SetLastError(error);
+    if(add)return Route::AddStrike;
+    return Guard(controller,target,grab,strike,enemies::FindLocal)?Route::SkipPartner:Route::Stock;
 }
 inline bool Prepare(std::uintptr_t base){
     for(const auto& pin:Pins)if(!enemies::Matches(base,pin))return false;
+    stockChooseTarget=reinterpret_cast<ChooseTarget>(base+0xec4fb0);
+    if(MH_CreateCallHook(reinterpret_cast<void*>(base+0xed0158),reinterpret_cast<void*>(stockChooseTarget),
+                         reinterpret_cast<void*>(&ObserveTarget))!=MH_OK)return false;
     stockInput=reinterpret_cast<InputRead>(base+retail::meleeCommandRead);
     if(MH_CreateCallHook(reinterpret_cast<void*>(base+0xed0789),reinterpret_cast<void*>(stockInput),reinterpret_cast<void*>(&ContextualStrike))!=MH_OK)return false;
     NrStunnedPromptCheck=&Check;NrStunnedPromptSkip=reinterpret_cast<void*>(base+CacheTail);
@@ -174,7 +248,8 @@ inline bool Prepare(std::uintptr_t base){
 inline std::string Stats(){
     std::ostringstream out;
     out<<"{\"partnerChoicesSkipped\":"<<skipped<<",\"queuedInputsDiscarded\":"<<discarded
-       <<",\"queueClearFaults\":"<<clearFaults<<",\"bothLabelsSelected\":"<<PresenterJson()<<"}";
+       <<",\"queueClearFaults\":"<<clearFaults<<",\"bothLabelsSelected\":"<<PresenterJson()
+       <<",\"clickerStrikeChoice\":"<<clicker_strike_choice::journal.Json()<<"}";
     return out.str();
 }
 }

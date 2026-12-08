@@ -162,11 +162,16 @@ public:
         if(row.state&&row.state->expiresAt>now)return row.state;
         return {};
     }
-    Id GuestWeapon(const nr_enemy::Link& link,Id scope,const Binding& binding,Id now){
+    std::optional<State> ReadGuestState(const nr_enemy::Link& link,Id scope,const Binding& binding,Id now){
         std::lock_guard guard(mutex_);
-        if(link.host||!binding.Valid(false)||!Current(link,scope,now))return 0;
+        if(link.host||!binding.Valid(false)||!Current(link,scope,now))return {};
         const auto* row=Find(binding.target);
-        return row&&row->live&&row->binding==binding&&row->state&&row->state->expiresAt>now?row->state->weapon:0;
+        if(row&&row->live&&row->binding==binding&&row->state&&row->state->expiresAt>now)return row->state;
+        return {};
+    }
+    Id GuestWeapon(const nr_enemy::Link& link,Id scope,const Binding& binding,Id now){
+        const auto state=ReadGuestState(link,scope,binding,now);
+        return state?state->weapon:0;
     }
     Counts Stats(){std::lock_guard guard(mutex_);return counts_;}
     ShotTicket HostShot(const nr_enemy::Link& link,Id scope,const Binding& binding,Id now){

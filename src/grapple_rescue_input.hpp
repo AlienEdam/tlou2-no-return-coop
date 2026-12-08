@@ -94,7 +94,7 @@ struct Candidate {
     const char* helperRefusal{};
     std::optional<ClipDecision> decision{};
     Id clipOfferSequence{};
-    bool soloTarget{};
+    bool soloTarget{},admittedByApproach{};
     const char* Refusal() const{
         if(reach==Reach::Unmeasured)return "helper or infected placement unavailable";
         if(reach==Reach::Behind)return "infected outside helper facing";
@@ -216,6 +216,10 @@ inline void __fastcall Queue(Id queue,Id sid,const Vector* direction,const Vecto
          if(!reason){
              saved={c->cast.actor[0],polling->body,queue,inputScope,d,s,time,merge,flag};reservedCast=c->cast;reservedWithReadiness=c->decision.has_value();
              if(c->soloTarget){++soloTargetPresses;journal.Note("reserved tap during single-performer targeted swing",inputScope,observed,0,c->cast.Ids(),c->cast.Gens());}
+             if(c->admittedByApproach){
+                 ++rearApproachReservations;
+                 journal.Note("reserved by stock rear approach",inputScope,observed,0,c->cast.Ids(),c->cast.Gens(),c->measured?&c->placement:nullptr);
+             }
              channel.Publish(inputScope,mappedAt,choice.current,Step::Request,{},false,Family::Knife,c->decision);
              journal.Note("original queue entry reserved",inputScope,choice.current);
              SetLastError(error);return;
@@ -293,11 +297,13 @@ inline bool PrepareInput(Id base){
     const auto ptr=[&](Id offset){return reinterpret_cast<void*>(base+offset);};
     stockPoll=reinterpret_cast<Poll>(ptr(retail::meleePoll));stockButton=reinterpret_cast<ReadButton>(ptr(retail::meleeCommandRead));
     stockEnqueue=reinterpret_cast<Enqueue>(ptr(retail::meleeEnqueue));evaluate=reinterpret_cast<Evaluate>(ptr(0x1355de0));
+    stockCandidateEnabled=reinterpret_cast<CandidateEnabled>(ptr(0xe84e50));
     observePhysicalCommit=&ObservedCommit;melee_trace::observeHelperSearch=&ObservedSearch;
     return MH_CreateCallHook(ptr(retail::meleePollCall),ptr(retail::meleePoll),reinterpret_cast<void*>(&PollInput))==MH_OK&&
         MH_CreateCallHook(ptr(retail::meleeComboCall),ptr(retail::meleeCommandRead),reinterpret_cast<void*>(&Combo))==MH_OK&&
         MH_CreateCallHook(ptr(retail::meleeQueueCall),ptr(retail::meleeEnqueue),reinterpret_cast<void*>(&Queue))==MH_OK&&
         MH_CreateCallHook(ptr(0xe3ff18),ptr(0x1355de0),reinterpret_cast<void*>(&EvaluateFit))==MH_OK&&
+        MH_CreateCallHook(ptr(0xe3f7e5),ptr(0xe84e50),reinterpret_cast<void*>(&CandidateInSearch))==MH_OK&&
         MH_CreateHook(ptr(retail::meleeClearOne),reinterpret_cast<void*>(&ClearCommand),reinterpret_cast<void**>(&stockClear))==MH_OK&&
         MH_CreateHook(ptr(0xe68170),reinterpret_cast<void*>(&FitFailure),reinterpret_cast<void**>(&stockDebugFailure))==MH_OK;
 }

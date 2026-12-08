@@ -428,3 +428,5 @@ PASS r323 signed lethal blood and injury precede the measured zero HP on either 
 PASS r323 verified actor relocation preserves a pending death and rejects reused identities and duplicate blows
 PASS r323 host death page delivery remains observable before a guest actor exists
 PASS r324 witnessed body and matrix writes reproduce the 21.586 m guest departure against LAN and reject a recycled handle
+PASS r325 archived rescue approach reaches the physical queue and a stock refusal restores one command
+PASS r325 authenticated clicker stun reaches the physical retail strike label with stale and mismatched controls

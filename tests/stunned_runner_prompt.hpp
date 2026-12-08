@@ -1,26 +1,88 @@
 #pragma once
 #include "../src/stunned_runner_prompt.hpp"
 #include "enemy_evaluation.hpp"
+#include "awareness.hpp"
 
 namespace stunned_runner_prompt_tests {
 namespace g=standalone::stunned_runner_prompt;
 namespace f=r21_enemy_evaluation_fixture;
 namespace off=standalone::r20_off_guard;
 using g::Id;
-extern "C" int NrTestStunnedPrompt(std::uintptr_t,std::uintptr_t,Id,Id);
+extern "C" int NrTestStunnedPrompt(std::uintptr_t,std::uintptr_t,Id,Id,const g::StockCandidate* =nullptr,unsigned=0);
 extern "C" void NrTestStunnedPromptStock();
 extern "C" void NrTestStunnedPromptSkip();
 inline nr_enemy::View row{};
 inline bool remap{};
 inline unsigned reads{};
-inline bool __fastcall FixtureCheck(std::uintptr_t controller,std::uintptr_t target,Id grab,Id strike){
+inline g::Route __fastcall FixtureCheck(std::uintptr_t controller,std::uintptr_t target,Id grab,Id strike,const g::StockCandidate*,unsigned){
     return g::Guard(controller,target,grab,strike,[](Id id){
         auto current=row;++reads;
         if(id!=row.key.id)return nr_enemy::View{};
         if(remap&&reads==2)++current.peerId;
         SetLastError(913);
         return current;
-    });
+    })?g::Route::SkipPartner:g::Route::Stock;
+}
+using Pair=r15_awareness_fixture::EngagementPair;
+inline Pair* clickerPair{};
+inline bool changeSlot{};
+inline g::Route __fastcall ClickerCheck(Id controller,Id target,Id grab,Id strike,const g::StockCandidate* selected,unsigned nativeOrFact){
+    const auto link=Pair::Link(false,GetTickCount64());
+    const bool add=g::GuestClickerChoice(controller,target,grab,strike,selected,nativeOrFact!=0,link,Pair::GuestScope,
+        clickerPair->p2.authority,[](Id){return row;},[](unsigned){
+            auto view=row;if(changeSlot)++view.peerId;return view;
+        });
+    return add?g::Route::AddStrike:g::Route::Stock;
+}
+inline void Clicker(f::State& actors,Id local,Id partner,Id body){
+    using standalone::enemy_stun::Stun;
+    constexpr Id spawner=8646814886783720135ull;
+    const auto initial=row;
+    auto pair=std::make_unique<Pair>();clickerPair=pair.get();
+    const auto actor=standalone::guest_combat::Identify(body);
+    const auto first=standalone::guest_combat::Identify(actors.host.address),second=standalone::guest_combat::Identify(actors.partner.address);
+    pair->guest={{spawner,17821509623394298461ull,actor.id,1},25,standalone::r20_awareness::Identity(actor),
+        standalone::r20_awareness::Identity(first),standalone::r20_awareness::Identity(second)};
+    pair->host.target=pair->guest.target;pair->host.npc.id=pair->host.target.hostId;
+    row.key={3,4,25,spawner,actor.id,1};row.peerId=pair->host.npc.id;row.slot=Pair::GuestSlot;
+    row.alive=row.peerAlive=row.paired=true;row.health=6;
+    const auto oldScope=standalone::enemies::scopeVersion.exchange(Pair::GuestScope);
+    const bool oldWorld=standalone::enemies::worldActive.exchange(true);
+    const auto saved=g::NrStunnedPromptCheck;g::NrStunnedPromptCheck=&ClickerCheck;
+    const Id now=GetTickCount64();
+    pair->p1.authority.ObserveHost(Pair::Link(true,Pair::H),Pair::HostScope,Pair::HostSlot,pair->host,Pair::H,false,{},0,Stun::Active);
+    pair->Read(now);pair->Round(Pair::H,now);
+    auto chosen=actors.npc.Target();
+    const auto show=[&](Id controller,Id grab,Id strike,std::uint8_t options,unsigned nativeOrFact){
+        const g::StockCandidate found{chosen,options};
+        return NrTestStunnedPrompt(controller,body,grab,strike,&found,nativeOrFact);
+    };
+    Check(show(local,0,0,0x10,0)==1,"a bind without the host stun keeps the stock result");
+    pair->Round(Pair::H+1,now+1);
+    // Retail 0xed0489..0xed04aa: bit 0x10 admits a strike when native stun is active.
+    // All other candidate flags and the ordinary physical input are stock-owned.
+    Check(show(local,0,0,0x10,0)==3,"the physical stock tail receives the retail strike label from the authenticated host stun");
+    Check(show(local,0,0,0x08,0)==1&&show(partner,0,0,0x10,0)==1&&show(local,g::GrabLabel,g::StrikeLabel,0x14,1)==1,
+          "missing retail option, partner and existing stock strike keep their labels");
+    chosen=actors.partner.Target();
+    Check(show(local,0,0,0x10,0)==1,"a queued clicker cannot borrow a different candidate's strike option");
+    chosen=actors.npc.Target();++chosen.generation;
+    Check(show(local,0,0,0x10,0)==1,"a recycled candidate cannot supply an option to the cached clicker");
+    chosen=actors.npc.Target();
+    changeSlot=true;Check(show(local,0,0,0x10,0)==1,"a remapped roster cannot authorize the label");changeSlot=false;
+    auto stale=actors.npc.Target();++stale.generation;f::Store(local+0x1530,stale);
+    Check(show(local,0,0,0x10,0)==1,"recycled controller target keeps stock input");
+    f::Store(local+0x1530,actors.npc.Target());
+    auto moved=pair->guest;++moved.npc.generation;
+    Check(!pair->p2.authority.ReadGuestState(Pair::Link(false,now+2),Pair::GuestScope,moved,now+2)&&
+          !pair->p2.authority.ReadGuestState(Pair::Link(false,now+1000),Pair::GuestScope,pair->guest,now+1000),
+          "stun proof expires and is bound to the two local generations");
+    pair->p1.authority.UpdateHostStun(Pair::Link(true,Pair::H+2),Pair::HostScope,Pair::HostSlot,pair->host,Pair::H+2,Stun::Clear);
+    pair->Deliver(pair->Send(true,Pair::H+2),false,now+2);
+    Check(show(local,0,0,0x10,0)==1,"the owner's clear removes the extra choice");
+    g::NrStunnedPromptCheck=saved;standalone::enemies::worldActive=oldWorld;standalone::enemies::scopeVersion=oldScope;
+    row=initial;clickerPair=nullptr;
+    std::puts("PASS r325 authenticated clicker stun reaches the physical retail strike label with stale and mismatched controls");
 }
 inline void Exercise(f::State& actors){
     const auto base=g::mem::game;
@@ -59,6 +121,7 @@ inline void Exercise(f::State& actors){
         Check(g::skipped.load()==skipped+unsigned(partner)&&g::discarded.load()==dropped+count,
               "journal reports only verified partner choices and queued inputs");
     };
+    Clicker(actors,local,ctrl,enemy);
     const auto dual=[&](bool skip){ask(ctrl,enemy,g::GrabLabel,g::StrikeLabel,skip);};
     const auto savedHost=standalone::guest_combat::activeHost.load(),savedGuest=standalone::guest_combat::activeGuest.load();
     for(bool host:{true,false}){

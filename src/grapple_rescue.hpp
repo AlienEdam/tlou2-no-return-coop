@@ -140,14 +140,24 @@ inline unsigned Lane(Step s){
 }
 inline constexpr Id PressLife=350,OfferLife=180;
 enum class Reach { Unmeasured, Behind, Distant, Approach, Contact };
-inline Reach MeasureReach(const Pose& helper,const Pose& enemy){
+inline Reach MeasureReach(const Pose& helper,const Pose& enemy,bool* admittedByApproach=nullptr){
+    if(admittedByApproach)*admittedByApproach=false;
     if(!bystander::ValidPose(helper)||!bystander::ValidPose(enemy))return Reach::Unmeasured;
     const auto& a=helper.position;const auto& b=enemy.position;
     const float dx=b[0]-a[0],dy=b[1]-a[1],dz=b[2]-a[2];
     const float distance=std::hypot(dx,dz);
     const auto forward=player_math::Rotate(helper.rotation,{0,0,1,0});
-    if(distance<=.001f||dx*forward[0]+dz*forward[2]<=0.f)return Reach::Behind;
-    if(std::hypot(distance,dy)<1.6f)return Reach::Contact; // All six retail entry predicates.
+    if(distance<=.001f)return Reach::Behind;
+    const float length=std::hypot(distance,dy);
+    if(dx*forward[0]+dz*forward[2]<=0.f){
+        // Retail compares the defender's negative Z to defender -> attacker. It turns
+        // the attacker's locator toward the defender for its second angle test.
+        const auto axis=player_math::Rotate(enemy.rotation,{0,0,1,0});
+        constexpr float cos55=.573576436f;
+        if(length>=1.6f||dx*axis[0]+dy*axis[1]+dz*axis[2]<length*cos55)return Reach::Behind;
+        if(admittedByApproach)*admittedByApproach=true;
+    }
+    if(length<1.6f)return Reach::Contact;
     // Twelve Weeks' walking lock-on distance and height bound the input reservation.
     if(distance<=2.6f&&std::abs(dy)<=1.2f)return Reach::Approach;
     return Reach::Distant;

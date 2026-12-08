@@ -19,6 +19,8 @@ struct Selection {
     Family family{Family::Knife};
     bool searched{},predicateSeen{},insidePredicate{};
     Id failedLine{},unverifiedLine{};
+    SearchWitness witness{};
+    void (*capturePredicatePoses)(const Selection&){};
 };
 inline thread_local Selection* selecting{};
 inline Selection* ThisSelection(){return selecting&&selecting->fiber==GetCurrentFiber()?selecting:nullptr;}
@@ -28,6 +30,31 @@ inline bool SameActor(mem::Handle a,mem::Handle b){
 }
 using Evaluate=Id*(__fastcall*)(Id*,Id,unsigned,const Id*);
 inline Evaluate evaluate{};
+using CandidateEnabled=bool(__fastcall*)(const void*);
+inline CandidateEnabled stockCandidateEnabled{};
+inline bool __fastcall CandidateInSearch(const void* definition){
+    const bool enabled=stockCandidateEnabled(definition);
+    if(auto* s=ThisSelection();s&&s->entered){
+        melee_trace::ErrorState preserve;
+        ++s->witness.candidates;
+        Id name{};
+        if(definition&&mem::Read(reinterpret_cast<Id>(definition),name)&&name==s->attempt.grab.Stock(s->family).entry){
+            ++s->witness.named;
+            if(enabled)++s->witness.enabled;
+        }
+    }
+    return enabled;
+}
+inline const char* MissingPredicate(const Selection& s){
+    const auto& w=s.witness;
+    if(!w.before[0].matches||!w.before[1].matches)return "named search input role missing or changed";
+    if(!w.after[0].matches||!w.after[1].matches)return "stock preparation lost a named search role";
+    if(!w.candidates)return "no candidate reached the stock definition gate";
+    if(!w.named)return "requested entry absent from evaluated candidates";
+    if(!w.enabled)return "stock definition registry refused the requested entry";
+    if(!w.vmCalls)return "named candidate did not reach its script predicate";
+    return "named predicate received a different actor pair";
+}
 // All six retail entry lambdas use these source lines in buddy-standing-macros.dcx.
 inline const char* FitCondition(Id line){
     switch(line){
@@ -69,11 +96,20 @@ inline Id* __fastcall EvaluateFit(Id* out,Id fn,unsigned count,const Id* args){
     auto* s=ThisSelection();bool bound=false,previous=false;
     if(s){
         melee_trace::ErrorState preserve;
-        Id helper{},enemy{};
-        bound=s->entered&&count==16&&args&&mem::Read(reinterpret_cast<Id>(args+1),helper)&&
-            mem::Read(reinterpret_cast<Id>(args+2),enemy)&&helper==s->actors[0]&&enemy==s->actors[2];
+        Id definition{},name{},helper{},enemy{};
+        const bool named=s->entered&&count==16&&args&&mem::Read(reinterpret_cast<Id>(args),definition)&&definition&&
+            mem::Read(definition,name)&&name==s->attempt.grab.Stock(s->family).entry;
+        if(named){
+            ++s->witness.vmCalls;s->witness.predicate=fn;
+            mem::Read(reinterpret_cast<Id>(args+1),helper);mem::Read(reinterpret_cast<Id>(args+2),enemy);
+            s->witness.vmHelper=helper;s->witness.vmInfected=enemy;
+        }
+        bound=named&&helper==s->actors[0]&&enemy==s->actors[2];
         previous=std::exchange(s->insidePredicate,bound);
-        if(bound){s->predicateSeen=true;s->failedLine=s->unverifiedLine=0;}
+        if(bound){
+            s->predicateSeen=true;s->failedLine=s->unverifiedLine=0;
+            if(s->capturePredicatePoses)s->capturePredicatePoses(*s);
+        }
     }
     const auto result=evaluate(out,fn,count,args);
     if(s)s->insidePredicate=previous;

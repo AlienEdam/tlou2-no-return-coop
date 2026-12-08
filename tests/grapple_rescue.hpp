@@ -187,6 +187,32 @@ inline void Physical(f::State& s){
     Check(insertions==3&&!c.Bound(false),"recycled infected cannot capture the physical input");
     f::Store(s.npc.address+0x94,s.npc.gen);tick(false);
 
+    // PC1 press 25. The retail script compares the infected's rear axis to the approach.
+    // These are the archived displayed locators, including the helper's side-on rotation.
+    g::Candidate rear{scope,GetTickCount64(),grab,c};
+    rear.placement[0].world.position={-105.857f,4.1523f,184.720f,1.f};
+    rear.placement[0].world.rotation={0,.200292f,0,.979736f};
+    rear.placement[2].world.position={-106.678f,4.15732f,184.856f,1.f};
+    rear.placement[2].world.rotation={0,-.669592f,0,.742729f};
+    rear.reach=g::MeasureReach(rear.placement[0].world,rear.placement[2].world,&rear.admittedByApproach);
+    Check(rear.reach==g::Reach::Contact&&rear.admittedByApproach,"press 25 is inside the retail 1.6 m and 55 degree gates");
+    g::offered.store(std::make_shared<const g::Candidate>(rear));
+    const auto beforeReserved=g::rearApproachReservations.load();const auto beforeOrdinary=insertions;
+    tick(false);tick(true);tick(true);
+    Check(g::choice.deferred&&insertions==beforeOrdinary&&g::rearApproachReservations==beforeReserved+1,
+          "one mapped tap reserves the stock candidate without starting a free swing");
+    Check(g::choice.Reply(g::choice.current,Step::Ordinary),"stock can decline the reserved approach");
+    tick(false);tick(false);
+    Check(insertions==beforeOrdinary+1,"a stock refusal restores the original command once");
+    // Press 1 was both outside contact range and on the wrong side of the infected.
+    g::Pose earlyHelper{},earlyInfected{};
+    earlyHelper.position={-106.278f,4.32713f,191.246f,1.f};earlyHelper.rotation={0,.939326f,0,-.343026f};
+    earlyInfected.position={-104.475f,4.32713f,190.723f,1.f};earlyInfected.rotation={0,-.67624f,0,.736681f};
+    bool overrideUsed=true;
+    Check(g::MeasureReach(earlyHelper,earlyInfected,&overrideUsed)==g::Reach::Behind&&!overrideUsed,
+          "archived front-side approach retains the original free swing");
+    std::puts("PASS r325 archived rescue approach reaches the physical queue and a stock refusal restores one command");
+
     std::array<Id,20> def{};std::array<Id,5> track{};std::array<Id,2> list{};Id fn=0x1234;
     struct Result {Id def;std::array<g::mem::Handle,4> actors;};
     Result selected{reinterpret_cast<Id>(def.data()),{s.host.Seat(),s.npc.Target(),{}, {}}};
@@ -231,7 +257,7 @@ inline void Retail(){
     auto view=MapViewOfFile(mapping,FILE_MAP_READ,0,0,0);Check(view!=nullptr,"rescue image view");auto base=reinterpret_cast<Id>(view);
     for(const auto& pin:standalone::retail::grappleInputPins)Check(standalone::pin_match::Matches(base,pin),pin.name);
     const auto target=[&](Id call){int disp{};std::uint8_t op{};Check(g::mem::Read(base+call,op)&&op==0xe8&&g::mem::Read(base+call+1,disp),"stock direct call");return call+5+disp;};
-    Check(target(0xece12c)==0xece150&&target(0xece261)==0x1d9d2e0&&target(0xece2c8)==0xec1ef0&&target(0xe3ff18)==0x1355de0,"four retail rescue call targets");
+    Check(target(0xece12c)==0xece150&&target(0xece261)==0x1d9d2e0&&target(0xece2c8)==0xec1ef0&&target(0xe3ff18)==0x1355de0&&target(0xe3f7e5)==0xe84e50,"retail input, definition and predicate call targets");
     UnmapViewOfFile(view);CloseHandle(mapping);CloseHandle(imageFile);
     std::ifstream input(std::filesystem::path(module),std::ios::binary);Check(input.good(),"archived stock rescue module");
     std::vector<char> bytes{std::istreambuf_iterator<char>(input),std::istreambuf_iterator<char>()};

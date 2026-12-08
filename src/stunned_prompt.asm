@@ -15,8 +15,8 @@ RestorePresenter MACRO
     movdqu xmm3,[rsp+90h]
     movdqu xmm4,[rsp+0a0h]
     movdqu xmm5,[rsp+0b0h]
-    mov rax,[rsp+20h]
-    mov rcx,[rsp+28h]
+    mov rax,[rsp+58h]
+    mov rcx,[rsp+0c0h]
     mov rdx,[rsp+30h]
     mov r8,[rsp+38h]
     mov r9,[rsp+40h]
@@ -29,8 +29,12 @@ ENDM
 NrStunnedPromptDispatch PROC
     pushfq
     sub rsp,0c8h
+    mov [rsp+58h],rax
+    mov [rsp+0c0h],rcx
+    lea rax,[rbp-30h]                  ; same stock result holds the candidate handle and option byte
     mov [rsp+20h],rax
-    mov [rsp+28h],rcx
+    movzx eax,cl                       ; native stun or stock alternate fact
+    mov [rsp+28h],eax
     mov [rsp+30h],rdx
     mov [rsp+38h],r8
     mov [rsp+40h],r9
@@ -47,8 +51,12 @@ NrStunnedPromptDispatch PROC
     mov r8,rdi                         ; authored grab label
     mov r9,rsi                         ; authored strike label
     call QWORD PTR [NrStunnedPromptCheck]
-    test al,al
-    jnz partnerChoices
+    cmp eax,1
+    je partnerChoices
+    cmp eax,2
+    jne keepLabels
+    mov rsi,06ecd5c09e080c29dh          ; stock strike label, consumed by the original tail
+keepLabels:
     RestorePresenter
     jmp QWORD PTR [NrStunnedPromptStock]
 partnerChoices:

@@ -1518,17 +1518,37 @@ inline std::uint8_t FindPlayerMoveImplementation(void* params,void* output){
     if(!found)r->refusal=r->move.performers?"signed definitions or clips unavailable to the native selector":"native move search declined the prepared participants";
     return found;
 }
+inline std::array<grapple_rescue::SearchRole,2> RescueSearchRoles(const grapple_rescue::Selection& s,void* params){
+    const auto rows=participants::Roles(reinterpret_cast<std::uintptr_t>(params)+0x40);
+    std::array<grapple_rescue::SearchRole,2> result{};
+    const std::array addresses{rows.attacker,rows.defender};
+    for(unsigned i=0;i<addresses.size();++i){
+        mem::Handle handle{};
+        if(!addresses[i]||!mem::Read(addresses[i]+participants::snapshot::HandleOffset,handle))continue;
+        auto& role=result[i];
+        role.generation=handle.generation;role.prepared=participants::Prepared(addresses[i]);
+        role.actor=guest_combat::Identify(mem::Resolve(handle)).id;
+        role.matches=role.actor==s.actors[i?2:0]&&grapple_rescue::SameActor(handle,s.handles[i?2:0]);
+    }
+    return result;
+}
 inline std::uint8_t __fastcall FindPlayerMove(void* params,void* output){
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::ScriptFind,mt::Word(params),mt::Word(output),0,0,_ReturnAddress(),mt::Active(mt::ScriptFind)?(mt::SearchSubject(mt::Word(params))):-1);
     mt::SearchInputs(edge,mt::Word(params));
     auto* rescue=grapple_rescue::ThisSelection();
     const bool own=rescue&&!rescue->entered&&participants::OwnScriptArgs(mt::Word(params),rescue->args);
-    if(own)rescue->searched=rescue->entered=true;
+    if(own){
+        mt::ErrorState preserve;
+        rescue->searched=rescue->entered=true;
+        rescue->witness.before=RescueSearchRoles(*rescue,params);
+    }
     auto result=FindPlayerMoveImplementation(params,output);
     if(own){
         mt::ErrorState preserve;
         rescue->entered=false;
+        rescue->witness.found=result!=0;
+        rescue->witness.after=RescueSearchRoles(*rescue,params);
         if(result&&grapple_rescue::Selected(*rescue,output))rescue->selected=output;
         else result=0;
     }

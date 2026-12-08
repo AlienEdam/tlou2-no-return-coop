@@ -6,6 +6,19 @@
 
 namespace standalone::grapple_rescue {
 inline std::atomic<Id> soloTargetPresses{},noStockSearch{},noStockPredicate{};
+inline std::atomic<Id> rearApproachReservations{},ownerRearApproachSearches{};
+struct SearchRole {
+    Id actor{};
+    unsigned generation{};
+    bool prepared{},matches{};
+};
+struct SearchWitness {
+    std::array<SearchRole,2> before{},after{};
+    unsigned candidates{},named{},enabled{},vmCalls{};
+    Id predicate{},vmHelper{},vmInfected{};
+    bool found{};
+    std::optional<bool> rearApproach{};
+};
 struct TraceRow {
     Id tick{},frame{},scope{};
     Attempt id{};
@@ -16,6 +29,7 @@ struct TraceRow {
     RescueDraws draws{};
     bool measured{};
     const char* reason{};
+    std::optional<SearchWitness> search{};
 };
 class Journal {
     std::mutex mutex_;
@@ -24,15 +38,16 @@ class Journal {
 public:
     void Note(const char* event,Id scope,const Attempt& id,Id value=0,
               std::array<Id,3> actors={},std::array<unsigned,3> gens={},const RescueDraws* draws=nullptr,
-              const char* reason=nullptr){
+              const char* reason=nullptr,const SearchWitness* search=nullptr){
         std::lock_guard lock(mutex_);
         rows_[count_++%rows_.size()]={melee_trace::Now(),ordinary_transition::Frame(),scope,id,event,value,actors,gens,
-                                      draws?*draws:RescueDraws{},draws!=nullptr,reason};
+                                      draws?*draws:RescueDraws{},draws!=nullptr,reason,search?std::optional{*search}:std::nullopt};
     }
     std::string Json(){
         std::ostringstream s;std::lock_guard lock(mutex_);s<<"{\"total\":"<<count_
             <<",\"reservedSinglePerformerTarget\":"<<soloTargetPresses.load()<<",\"startWithoutSearch\":"<<noStockSearch.load()
-            <<",\"searchWithoutPredicate\":"<<noStockPredicate.load()<<",\"events\":[";
+            <<",\"searchWithoutPredicate\":"<<noStockPredicate.load()<<",\"rearApproachReservations\":"<<rearApproachReservations.load()
+            <<",\"ownerRearApproachSearches\":"<<ownerRearApproachSearches.load()<<",\"events\":[";
         const Id first=count_>(Id)rows_.size()?count_-rows_.size():0;
         for(Id i=first;i<count_;++i){
             const auto& r=rows_[i%rows_.size()];const auto& g=r.id.grab;
@@ -41,6 +56,23 @@ public:
                 <<",\"target\":["<<g.target.spawner<<','<<g.target.occurrence<<','<<g.target.host<<','<<g.target.guest
                 <<"],\"variant\":\""<<(g.variant==Variant::Wall?"wall":"open")<<"\",\"value\":"<<r.value;
             if(r.reason)s<<",\"reason\":\""<<r.reason<<'\"';
+            if(r.search){
+                const auto& w=*r.search;
+                s<<",\"stockSearch\":{\"candidates\":"<<w.candidates<<",\"named\":"<<w.named<<",\"enabled\":"<<w.enabled
+                 <<",\"namedVmCalls\":"<<w.vmCalls<<",\"predicate\":"<<w.predicate<<",\"vmHelper\":"<<w.vmHelper
+                 <<",\"vmInfected\":"<<w.vmInfected<<",\"found\":"<<w.found;
+                if(w.rearApproach)s<<",\"ownerRearApproach\":"<<*w.rearApproach;
+                const auto roles=[&](const char* key,const auto& pair){
+                    s<<",\""<<key<<"\":[";
+                    for(unsigned n=0;n<pair.size();++n){
+                        const auto& role=pair[n];if(n)s<<',';
+                        s<<"{\"actor\":"<<role.actor<<",\"generation\":"<<role.generation
+                         <<",\"prepared\":"<<role.prepared<<",\"matches\":"<<role.matches<<'}';
+                    }
+                    s<<']';
+                };
+                roles("before",w.before);roles("after",w.after);s<<'}';
+            }
             if(r.actors[0])s<<",\"actors\":["<<r.actors[0]<<','<<r.actors[1]<<','<<r.actors[2]<<"],\"generations\":["
                            <<r.generations[0]<<','<<r.generations[1]<<','<<r.generations[2]<<']';
             if(r.measured){s<<",\"helperVictimInfected\":[";

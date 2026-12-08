@@ -1,0 +1,102 @@
+#pragma once
+#include "awareness.hpp"
+
+namespace standalone::clicker_strike_choice {
+using enemy_stun::Id;
+using enemy_stun::Stun;
+using enemy_stun::Subject;
+
+// The target finder already accepts stunned-remote. Only the final label decision
+// lacks that input. Retail still owns the candidate, reach, button and move start.
+inline bool NeedsHostStun(unsigned options,bool nativeOrFact,Id stockStrike,Stun host){
+    return host==Stun::Active&&!stockStrike&&!nativeOrFact&&(options&0x10)!=0;
+}
+struct Choice {
+    Subject subject{};
+    Id tick{},frame{},origin{},revision{},grab{},stockStrike{},strike{};
+    unsigned options{};
+    Stun host{Stun::Unknown};
+    bool nativeOrFact{},sameCandidate{};
+    bool SameDecision(const Choice& o)const{
+        return subject==o.subject&&origin==o.origin&&revision==o.revision&&grab==o.grab&&stockStrike==o.stockStrike&&
+            strike==o.strike&&options==o.options&&host==o.host&&nativeOrFact==o.nativeOrFact&&sameCandidate==o.sameCandidate;
+    }
+};
+struct Candidate {
+    Id scope{},controller{},tick{},frame{},actor{};
+    unsigned generation{},options{};
+};
+struct Event {
+    Choice choice{};
+    Id tick{},frame{};
+    const char* kind{};
+    bool measured{};
+    std::optional<Candidate> candidate{};
+};
+class Journal {
+    std::mutex lock_;
+    std::array<Event,128> rows_{};
+    Choice latest_{};
+    Candidate candidate_{};
+    Id total_{},added_{},noOption_{},differentCandidate_{},unmeasuredPresses_{};
+    void Put(const Choice& c,Id tick,Id frame,const char* kind,bool measured){
+        rows_[total_++%rows_.size()]={c,tick,frame,kind,measured};
+    }
+public:
+    void Target(const Candidate& c){
+        std::lock_guard guard(lock_);candidate_=c;
+    }
+    void Observe(const Choice& c){
+        std::lock_guard guard(lock_);
+        if(c.strike!=c.stockStrike)++added_;
+        if(c.host==Stun::Active&&!(c.options&0x10))++noOption_;
+        if(c.host==Stun::Active&&!c.sameCandidate)++differentCandidate_;
+        if(!c.SameDecision(latest_)||c.tick<latest_.tick||c.tick-latest_.tick>100)
+            Put(c,c.tick,c.frame,"retail labels",true);
+        latest_=c;
+    }
+    void Press(const Subject& who,Id scope,Id controller,Id tick,Id frame,bool contextual){
+        std::lock_guard guard(lock_);
+        const bool measured=latest_.subject==who&&latest_.frame&&frame>=latest_.frame&&frame-latest_.frame<=1&&
+            tick>=latest_.tick&&tick-latest_.tick<=100;
+        if(!measured)++unmeasuredPresses_;
+        Choice c=measured?latest_:Choice{};c.subject=who;
+        Put(c,tick,frame,contextual?"contextual input":"mapped press",measured);
+        if(candidate_.scope==scope&&candidate_.controller==controller&&candidate_.frame&&frame>=candidate_.frame&&
+           frame-candidate_.frame<=1&&tick>=candidate_.tick&&tick-candidate_.tick<=100)
+            rows_[(total_-1)%rows_.size()].candidate=candidate_;
+    }
+    std::string Json(){
+        std::array<Event,128> rows{};Id total{},added{},noOption{},different{},unmeasured{};
+        {
+            std::lock_guard guard(lock_);
+            rows=rows_;total=total_;added=added_;noOption=noOption_;different=differentCandidate_;unmeasured=unmeasuredPresses_;
+        }
+        std::ostringstream out;
+        out<<"{\"hostStunAddedStrikeLabels\":"<<added<<",\"hostStunnedWithoutStrikeOption\":"<<noOption
+           <<",\"hostStunnedCandidateMismatch\":"<<different<<",\"inputsWithoutRecentLabels\":"<<unmeasured<<",\"total\":"<<total<<",\"history\":[";
+        const Id first=total>rows.size()?total-rows.size():0;
+        for(Id i=first;i<total;++i){
+            const auto& e=rows[i%rows.size()];const auto& c=e.choice;const auto& s=c.subject;
+            if(i!=first)out<<',';
+            out<<"{\"event\":\""<<e.kind<<"\",\"tick\":"<<e.tick<<",\"frame\":"<<e.frame<<",\"hostBoot\":"<<s.hostBoot
+               <<",\"guestBoot\":"<<s.guestBoot<<",\"run\":"<<s.run<<",\"encounter\":"<<s.encounter
+               <<",\"spawner\":"<<s.target.spawner<<",\"occurrence\":"<<s.target.ordinal<<",\"hostId\":"<<s.target.hostId
+               <<",\"guestId\":"<<s.target.guestId<<",\"generation\":"<<s.generation<<",\"labelsMeasured\":"<<e.measured;
+            if(e.measured)out<<",\"labelTick\":"<<c.tick<<",\"labelFrame\":"<<c.frame<<",\"ownerStun\":\""
+                <<(c.host==Stun::Active?"active":c.host==Stun::Clear?"clear":"unknown")<<"\",\"origin\":"<<c.origin
+                <<",\"revision\":"<<c.revision<<",\"optionBits\":"<<c.options<<",\"nativeOrFact\":"<<c.nativeOrFact
+                <<",\"selectedCandidateMatches\":"<<c.sameCandidate<<",\"grabLabel\":"<<c.grab
+                <<",\"stockStrikeLabel\":"<<c.stockStrike<<",\"strikeLabel\":"<<c.strike;
+            if(e.candidate){
+                const auto& v=*e.candidate;
+                out<<",\"candidateTick\":"<<v.tick<<",\"candidateFrame\":"<<v.frame<<",\"candidateId\":"<<v.actor
+                   <<",\"candidateGeneration\":"<<v.generation<<",\"candidateOptions\":"<<v.options;
+            }
+            out<<'}';
+        }
+        return out.str()+"]}";
+    }
+};
+inline Journal journal;
+}
