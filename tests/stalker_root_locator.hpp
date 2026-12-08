@@ -33,6 +33,7 @@ inline void Run(unsigned kind=2){
         Require(loc::SelectRootSource(true,false,true,false)==Source::Stock&&
                 loc::SelectRootSource(true,false,false,true)==Source::HostPair&&
                 loc::SelectRootSource(true,true,true,false)==Source::HostPresentation&&
+                loc::SelectRootSource(true,true,true,true)==Source::HostPresentation&&
                 loc::SelectRootSource(true,true,false,false)==Source::FrameTimeline&&
                 loc::SelectRootSource(false,true,true,true)==Source::FrameTimeline,
                 "a single host destination belongs only to its ordinary frame writer");

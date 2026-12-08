@@ -1118,7 +1118,7 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
     auto blend=h.rootBlend;
     if(stream){
         if(!IndependentRootSpace(map.actor)||enemy_death::retail::ReadBound(base,map.actor,map.id,map.generation)!=enemy_death::Life::Alive)return false;
-        if(pairSource)std::copy_n(chosen.current.pose.position.begin(),3,desired.position.begin());
+        if(rootSource==ordinary_locator::RootSource::HostPair)std::copy_n(chosen.current.pose.position.begin(),3,desired.position.begin());
         else std::copy_n(target.position.begin(),3,desired.position.begin());
     }
     const auto streamCurrent=[&]{
@@ -1127,7 +1127,7 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
         Track live{};
         return LookupTrack(map,at,live)&&live.key==chosen.key&&live.binding==chosen.binding&&live.ownership==chosen.ownership&&
             live.admission==chosen.admission&&live.current.sequence==chosen.current.sequence&&rootLink.Same(channel.Raw())&&
-            (pairSource?FreshRootPair(live,map,rootLink,at):presentationSource(live,rootLink,at))&&IndependentRootSpace(map.actor)&&
+            (rootSource==ordinary_locator::RootSource::HostPair?FreshRootPair(live,map,rootLink,at):presentationSource(live,rootLink,at))&&IndependentRootSpace(map.actor)&&
             OrdinaryRootOwner(live,map,at)==rootAction&&enemy_death::retail::ReadBound(base,map.actor,map.id,map.generation)==enemy_death::Life::Alive;
     };
     auto displayBudget=h.display;

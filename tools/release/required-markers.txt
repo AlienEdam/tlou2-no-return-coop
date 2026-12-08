@@ -458,3 +458,4 @@ PASS r330 shared root readbacks for stalker with free, committed and unknown own
 PASS r330 shared root readbacks for clicker with free, committed and unknown ownership
 PASS r330 shared root readbacks for shambler with free, committed and unknown ownership
 PASS r330 shared root readbacks for bloater with free, committed and unknown ownership
+PASS r330 archived runner glide starts and slides away from the LAN draw stay below two per guest-active minute

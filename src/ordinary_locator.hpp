@@ -36,8 +36,10 @@ inline float Metres(const Pose& a,const Pose& b){
 }
 enum class RootSource { Stock, FrameTimeline, HostPair, HostPresentation };
 inline RootSource SelectRootSource(bool capable,bool frameWriter,bool currentPresentation,bool hostPair){
-    if(capable&&hostPair)return RootSource::HostPair;
+    // The presenter already selected its host timeline destination. A newer packet
+    // corroborates that source; only the native setter needs a replacement target.
     if(capable&&frameWriter&&currentPresentation)return RootSource::HostPresentation;
+    if(capable&&hostPair)return RootSource::HostPair;
     return frameWriter?RootSource::FrameTimeline:RootSource::Stock;
 }
 // Both ordinary writers reuse one displayed-pose handoff per render and binding.

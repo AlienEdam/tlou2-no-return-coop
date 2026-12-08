@@ -17,6 +17,27 @@ inline bool Read(std::istream& in,Frame& r){
     Require(bool(in)&&r.run>=2&&r.run<=4&&r.activeMs,"complete two-seat runner frame");
     return true;
 }
+struct SlideCounts {unsigned all{},away{};};
+struct PairedWindow {
+    xyz lan{},recorded{},revised{};
+    bool open{},crossedRecorded{},crossedRevised{};
+    void Observe(bool consecutive,const Frame& r,const xyz& drawn,SlideCounts& oldCounts,SlideCounts& newCounts){
+        if(!consecutive||!r.pairedDraw||r.spatial)open=false;
+        if(!r.pairedDraw||r.spatial)return;
+        const auto distance=standalone::enemy_motion::Distance;
+        if(!open||distance(lan,r.lan)>.30f){
+            lan=r.lan;recorded=r.actual;revised=drawn;open=true;crossedRecorded=crossedRevised=false;
+        }
+        const auto movement=[&](const xyz& origin,const xyz& current,bool& crossed,SlideCounts& counts){
+            if(crossed||distance(origin,current)<=1.f)return;
+            crossed=true;++counts.all;
+            // Hold the independent host endpoint constant to isolate guest motion.
+            if(distance(current,r.lan)>distance(origin,r.lan)+.30f)++counts.away;
+        };
+        movement(recorded,r.actual,crossedRecorded,oldCounts);
+        movement(revised,drawn,crossedRevised,newCounts);
+    }
+};
 inline void Run(RunnerScene& s){
     const auto file=enemy_motion_tests::FixtureFolder(L"NR_INFECTED_ROOT_REPLAY");
     if(file.empty())return;
@@ -27,7 +48,8 @@ inline void Run(RunnerScene& s){
     xyz observed{},shown{};
     loc::Return oldGlide{},fallback{};
     en::RootHistory history{};
-    struct Totals { Id activeMs{};unsigned legacy{},revised{},buffered{},largeEntrance{}; };
+    struct Totals {Id activeMs{};unsigned legacy{},revised{},buffered{},largeEntrance{};SlideCounts recorded{},candidate{};};
+    PairedWindow stationary;
     std::array<Totals,5> runs{};
     unsigned rows{};
     while(Read(in,r)){
@@ -51,7 +73,7 @@ inline void Run(RunnerScene& s){
                 // The original frame object setter is the independent proof that the ordinary
                 // presenter already selected a destination. Single-packet input never grants
                 // permission to replace a retail root setter.
-                const auto& destination=r.twoPackets?r.wire:r.frameDestination;
+                const auto& destination=source==loc::RootSource::HostPair?r.wire:r.frameDestination;
                 takeover=!history.rootBlend.Recent(r.frame,now);
                 priorError=r.pairedDraw?standalone::enemy_motion::Distance(shown,r.lan):0;
                 corrected=true;
@@ -87,14 +109,20 @@ inline void Run(RunnerScene& s){
         Require(!total.activeMs||total.activeMs==r.activeMs,"same guest active clock throughout each runner replay");
         total.activeMs=r.activeMs;total.legacy+=oldStarted;total.revised+=newStarted;
         total.buffered+=corrected;total.largeEntrance+=largeEntrance;
+        stationary.Observe(continuous,r,completed.position,total.recorded,total.candidate);
         observed=r.actual;shown=completed.position;previous=r;++rows;
     }
     Require(in.eof()&&out.good()&&rows,"runner frames and evaluated destinations saved");
     for(unsigned i=2;i<=4;++i){
         const auto& t=runs[i];
         std::cout<<"Archived runner run "<<i<<" active ms "<<t.activeMs<<" legacy starts "<<t.legacy
-                 <<" revised legacy starts "<<t.revised<<" buffered frames "<<t.buffered<<" buffered entrances over 1 m "<<t.largeEntrance<<"\n";
+                 <<" revised legacy starts "<<t.revised<<" buffered frames "<<t.buffered<<" buffered entrances over 1 m "<<t.largeEntrance
+                 <<" stationary-LAN stock slides "<<t.recorded.all<<" away "<<t.recorded.away
+                 <<" revised slides "<<t.candidate.all<<" away "<<t.candidate.away<<"\n";
         Require(t.buffered&&t.legacy&&Id{60000}*t.revised<2*t.activeMs,"runner fallback glide starts below two per guest-active minute");
+        Require(t.recorded.all&&Id{60000}*t.candidate.away<2*t.activeMs,
+                "runner completed-rig slides away from stationary LAN below two per guest-active minute");
     }
+    std::cout<<"PASS r330 archived runner glide starts and slides away from the LAN draw stay below two per guest-active minute\n";
 }
 }
