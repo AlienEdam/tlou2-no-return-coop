@@ -189,6 +189,23 @@ class EnemyMotionTests(unittest.TestCase):
         self.assertEqual(good["peerDraw"]["direction"],"farther")
         self.assertEqual(results(batch(True),example())["episodes"][0]["cause"],
                          "UpdateRootLocator local pose followed by animation job 0x40 matrix commit at departure")
+        # The guest actually moves toward the host. Host travel alone crosses 2 m.
+        # Both observed setters still match the guest draw in this interval.
+        h=batch(True,[(j,1.2 if j<=1 else .4) for j in range(-2,9)])
+        g=example()
+        for draw in g["draws"]:
+            if draw[5][0]==9:
+                draw[5]=[2.85,1,2]
+        for call in g["writes"]:
+            call[9]=call[10]=[2.85,1,2]
+        g["writes"][1][11]=[2.85,1,2]
+        episode=results(h,g)["episodes"][0]
+        entry=episode["entry"]
+        self.assertEqual(entry["writerPath"]["result"],"body setter and matrix store match drawn step")
+        self.assertEqual(entry["peerDraw"]["direction"],"farther")
+        self.assertAlmostEqual(entry["peerDraw"]["gapHoldingGuestStillM"],2.6)
+        self.assertAlmostEqual(entry["peerDraw"]["guestStepContributionM"],-.15)
+        self.assertEqual(episode["cause"],"unresolved")
         for field,value in ((10,[7,1,2]),(8,[7,1,2]),(9,[7,1,2]),(1,START),(4,105)):
             g=example()
             g["writes"][1][field]=value

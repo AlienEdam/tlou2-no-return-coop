@@ -382,7 +382,11 @@ def score_capture(capture, births=()):
     for episode in episodes:
         entry = episode["entry"]
         path = entry["writerPath"]
-        if (entry["crossedFromWithin2m"] and entry["peerDraw"]["direction"]=="farther"
+        peer = entry["peerDraw"]
+        # Compare both guest draws to the same ending host draw so host travel
+        # alone cannot establish the cause of a threshold crossing.
+        if (entry["crossedFromWithin2m"] and peer["direction"]=="farther"
+                and peer["gapHoldingGuestStillM"]<=2<peer["gapAfterM"] and peer["guestStepContributionM"]>.30
                 and path["result"]=="body setter and matrix store match drawn step"):
             episode["cause"] = path["bodySite"]+" followed by "+path["matrixSite"]+" at departure"
     return dict(files=capture.files, issues=capture.issues, captureCoverage=coverage, byArchetype=rows,

@@ -64,7 +64,9 @@ def peer_step(previous, current, prior_match, match):
     if not prior_match or not match or prior_match[1:] != match[1:]:
         return {"direction": "host draw unavailable"}
     before, after = dist(previous.rig, prior_match[0]), dist(current.rig, match[0])
+    held = dist(previous.rig, match[0])
     delta = after-before
     return dict(direction="farther" if delta > .30 else "closer" if delta < -.30 else "within 0.30 m change",
                 hostGeneration=match[1], hostBefore=prior_match[0], hostAfter=match[0],
-                gapBeforeM=before, gapAfterM=after)
+                gapBeforeM=before, gapAfterM=after, gapHoldingGuestStillM=held,
+                guestStepContributionM=after-held)
