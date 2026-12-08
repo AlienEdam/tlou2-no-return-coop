@@ -348,7 +348,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
         if(detailsAllowed)partner_backpack::DrawInventory(lease->local,lease->partner,lease->traceId,inventory,latest.details.bag,[&]{
             return peerFree()&&lease==publishedBinding.load()&&scope==publicSession.load()&&SeatsCurrent(local,partner)&&
                 tw_player_root_owner::StillOrdinary(partner,GetTickCount64())&&!r97_players::ExclusiveFrame(partner);
-        });
+        },partner_backpack::WornPart,latest.inventorySourceUs,(std::uint64_t(latest.owner.stream)<<32)|latest.lifeStartSeq);
         r97_players::ApplyFrame(partner,draw.vectorsValid?draw.vectors.data():nullptr,ordinary?arm.Feather(flags[11]*(1.f/255.f)):0.f,
                                 ordinary?&latest.head:nullptr,ordinary&&held&&arm.support);
     });

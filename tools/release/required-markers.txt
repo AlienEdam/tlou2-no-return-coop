@@ -436,3 +436,4 @@ PASS r328 owner rescue restores the verified helper or takes the stock no-match 
 PASS rescue helper use guards late and repeated preparation across both seats, characters and grab variants
 PASS rescue stock helper, verified replacement and missing-row early-out all return normally
 PASS r329 per-outfit backpack probes distinguish native phase, completed hidden skin and the visible stock swap
+PASS r329 bounded signed Holding reveals both Ellie outfits and Joel with retail curves and per-frame probe evidence

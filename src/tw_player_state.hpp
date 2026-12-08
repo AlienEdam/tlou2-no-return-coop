@@ -163,7 +163,7 @@ struct Remote {
     Flags shownFlags{};std::uint64_t shownWeapon{};bool handSample{};partner_hideout::Frame details{};
     Locator ownerLocator{};bool cachedLocator{};
     partner_collision::Shape collisionShape{};
-    std::uint64_t collisionEpoch{};
+    std::uint64_t collisionEpoch{},inventorySourceUs{};
 };
 class Channel {
     struct Arrival {Frame frame;Kind kind{};double atMs{};};
@@ -256,11 +256,13 @@ class Channel {
         const auto* a=Source(shown.sourceSeq);
         if(shown.locatorValid&&a){
             const auto* hand=shown.fraction>=1.f?Source(shown.upperSeq):a;
-            if(hand){latest.shownFlags=hand->flags;latest.shownWeapon=hand->weapon;latest.handSample=true;latest.details.bag=hand->details.bag;latest.details.inventory=hand->details.inventory;}
+            if(hand){latest.shownFlags=hand->flags;latest.shownWeapon=hand->weapon;latest.handSample=true;latest.details.bag=hand->details.bag;latest.details.inventory=hand->details.inventory;latest.inventorySourceUs=hand->us;}
         }
         if(shown.locatorValid&&a){
             if(const auto* b=Source(shown.upperSeq))latest.details.inventory=partner_hideout::At(a->details.inventory,b->details.inventory,shown.fraction);
-            if(!partner_hideout::Acting(remote_.details.inventory.phase))latest.details.inventory=remote_.details.inventory;
+            if(!partner_hideout::Acting(remote_.details.inventory.phase)){
+                latest.details.inventory=remote_.details.inventory;latest.inventorySourceUs=remote_.sourceUs;
+            }
         }
         if(shown.locatorValid&&shown.vectorsValid&&a){
             const auto* b=Source(shown.upperSeq);

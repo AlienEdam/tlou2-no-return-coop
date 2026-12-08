@@ -59,7 +59,7 @@ inline void ServiceDrawnBag(Handle local,Handle peer,std::uint64_t now,void* vm,
     const auto live=[&]{
         if(!r.binding){note(evidence::Gate::NoBinding);return false;}
         const auto fresh=playRequest.load();
-        if(r.binding!=fresh.binding||!SameInstance(r.bag,fresh.bag)||r.sample.clip!=fresh.sample.clip||
+        if(r.binding!=fresh.binding||r.openingEpoch!=fresh.openingEpoch||r.revealedWithoutProof!=fresh.revealedWithoutProof||!SameInstance(r.bag,fresh.bag)||r.sample.clip!=fresh.sample.clip||
            !(fresh.sample.loose||fresh.sample.stage==backpack_track::Stage::Opening)){note(evidence::Gate::RequestChanged);return false;}
         if(GetTickCount64()>=fresh.until){note(evidence::Gate::Expired);return false;}
         if(!Same(local,mem::Seat(0))||!Same(peer,mem::Seat(1))){note(evidence::Gate::ActorRebound);return false;}
@@ -104,10 +104,8 @@ inline void ServiceDrawnBag(Handle local,Handle peer,std::uint64_t now,void* vm,
         layer.playing=pick;return true;
     };
     const auto readJoint=[&](LidSample& sample){
-        if(!Lid(r,sample))return false;
-        // Capture the phase on the submitted private entity only at probe endpoints.
         if(layer.playing&&live())sample.nativePhase=api.CurrentPhase(id,layer.playing).value_or(-1.f);
-        return true;
+        return Lid(r,sample);
     };
     ConfirmClip(layer,r,now,play,readJoint,live);
 }

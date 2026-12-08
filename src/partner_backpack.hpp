@@ -9,6 +9,7 @@
 #include "players.hpp"
 #include "coop_revive_track_render.hpp"
 #include "partner_backpack_vm.hpp"
+#include "lib/join-run/shared.hpp"
 #include <intrin.h>
 #include <atomic>
 #include <mutex>
@@ -417,6 +418,25 @@ struct RemoteBag {
     bool Owns(Handle h,std::uint64_t key)const{return key&&binding==key&&Same(owner,h);}
 };
 inline thread_local RemoteBag presented{};
+enum class RevealRoute {Waiting,Proof,SignedHold};
+struct Opening {
+    RemoteBag bag{};
+    std::uint64_t firstUs{},lastUs{},outfit{},sourceLife{};
+    RevealRoute route{RevealRoute::Waiting};
+    bool recorded{};
+    bool Observe(const Binding& copy,std::uint64_t binding,std::uint64_t look,
+                 bool signedHolding,std::uint64_t sourceUs,std::uint64_t life=0){
+        if(sourceLife!=life||!bag.Owns(copy.owner,binding)||!Same(bag.prop,copy.propHandle)||bag.art!=copy.art||outfit!=look){
+            *this={};bag={copy.owner,copy.propHandle,binding,copy.art};outfit=look;sourceLife=life;
+        }
+        if(!signedHolding||!sourceUs){firstUs=lastUs=0;return false;}
+        // Use the signed source clock. Repeated presentation of a single packet earns no time.
+        if(!lastUs||sourceUs<lastUs||sourceUs-lastUs>180000)firstUs=sourceUs;
+        lastUs=sourceUs;
+        return sourceUs-firstUs>=160000;
+    }
+};
+inline thread_local Opening openingAttempt{};
 struct FinalMesh {
     Binding target{};partner_hideout::BagMesh pose{};Bag bag{};
     partner_hideout::InventoryPhase phase{};std::uint64_t binding{};
@@ -579,11 +599,14 @@ template<class Commit,class Publish> Ptr PublishPropJob(Ptr job,Commit commit,Pu
     SetLastError(stockError);
     return result;
 }
-inline Ptr __fastcall PublishProp(Ptr job){return PublishPropJob(job,CommitGroupWorld,stockPublish);}
+inline Ptr __fastcall PublishProp(Ptr job){
+    return probe_skin::Published(job,[](Ptr j){return PublishPropJob(j,CommitGroupWorld,stockPublish);});
+}
 inline void ReleaseAuthority(){
+    openingAttempt={};
     demand.store({},std::memory_order_release);
     const auto previous=playRequest.exchange({});
-    if(previous.bag.art)evidence::Note(evidence::Gate::NoRequest,PlayEvent(previous));
+    if(previous.bag.art){++openingEpoch;evidence::Note(evidence::Gate::NoRequest,PlayEvent(previous));}
     probe_skin::Cancel();clipProof.store({});drawing::watched[1]=0;
     wantedActor.store(0,std::memory_order_release);wantedProp.store(0,std::memory_order_release);
     remoteBound.store({},std::memory_order_release);bagOwnsCarry.store({},std::memory_order_release);
@@ -607,7 +630,7 @@ template<class Current> void Restore(Handle local,Handle remote,std::uint64_t bi
     }
 }
 template<class Current> void DrawInventory(Handle local,Handle remote,std::uint64_t binding,const partner_hideout::Inventory& v,
-                                          Bag legacy,Current current,drawing::WornName wornName=WornPart){
+                                          Bag legacy,Current current,drawing::WornName wornName=WornPart,std::uint64_t sourceUs=0,std::uint64_t sourceLife=0){
     using evidence::Gate;
     const auto noteOffer=[&](Gate gate,const Binding& candidate=Binding{}){
         auto bag=candidate;
@@ -627,6 +650,7 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
         Restore(local,remote,binding,current);return;
     }
     if(!v.bag.art||!v.bag.off){
+        openingAttempt={};
         if(!v.bag.art&&(opening||v.phase==partner_hideout::InventoryPhase::Holding))noteOffer(Gate::NoBagLook);
         if(v.phase==partner_hideout::InventoryPhase::Holding&&!v.bag.art)return;
         const bool warming=tracking&&v.track.clip&&v.track.stage==backpack_track::Stage::Opening;
@@ -643,7 +667,7 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
                 else if(!current())noteOffer(Gate::RequestChanged,worn);
                 else{
                     const auto event=BagEvent(worn,binding,v.track.clip);
-                    playRequest.store({worn,v.track,GetTickCount64()+180,binding,event.outfit});
+                    playRequest.store({worn,v.track,GetTickCount64()+180,binding,event.outfit,false,openingEpoch.load()});
                     evidence::Note(Gate::ProbeSubmitted,event);
                 }
             }
@@ -662,22 +686,35 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
     auto event=BagEvent(subject,binding,v.track.clip);
     event.art=v.bag.art;event.actorGeneration=remote.generation;
     evidence::Note(!tracking?Gate::PeerUntracked:v.track.clip?Gate::PeerClip:Gate::PeerClipMissing,event);
-    if(!copy.actor){evidence::Note(Gate::PropMissing,event);return;}
-    if(copy.art!=v.bag.art){evidence::Note(Gate::WrongLook,event);return;}
-    if(!PrivatePartner(ControllerOrProp(local),copy)){evidence::Note(Gate::PrivateBinding,event);return;}
-    if(!current()){evidence::Note(Gate::RequestChanged,event);return;}
+    const auto refusedOffer=[&](Gate why){openingAttempt={};evidence::Note(why,event);};
+    if(!copy.actor){refusedOffer(Gate::PropMissing);return;}
+    if(copy.art!=v.bag.art){refusedOffer(Gate::WrongLook);return;}
+    if(!PrivatePartner(ControllerOrProp(local),copy)){refusedOffer(Gate::PrivateBinding);return;}
+    if(!current()){refusedOffer(Gate::RequestChanged);return;}
+    if(!tracking)openingAttempt={};
     const auto now=GetTickCount64();
     if(tracking){
-        PlayRequest request{copy,v.track,now+180,binding,event.outfit};playRequest.store(request);
-        evidence::Note(Gate::ProbeSubmitted,event);
-        const bool showing=presented.Owns(remote,binding)&&presented.art==copy.art&&Same(presented.prop,copy.propHandle);
-        if(!Proved(request,now)&&!showing){
+        const bool held=v.phase==partner_hideout::InventoryPhase::Holding&&v.track.loose&&v.track.stage!=backpack_track::Stage::Returning;
+        const bool due=openingAttempt.Observe(copy,binding,event.outfit,held,sourceUs,sourceLife);
+        PlayRequest request{copy,v.track,now+180,binding,event.outfit,false,openingEpoch.load()};
+        if(!openingAttempt.recorded){
+            if(Proved(request,now))openingAttempt.route=RevealRoute::Proof;
+            else openingAttempt.route=due?RevealRoute::SignedHold:RevealRoute::Waiting;
+        }
+        request.revealedWithoutProof=openingAttempt.route==RevealRoute::SignedHold;
+        playRequest.store(request);evidence::Note(Gate::ProbeSubmitted,event);
+        if(openingAttempt.route==RevealRoute::Waiting){
             evidence::Note(Gate::WaitForLid,event);
             if(copy.active||copy.visible)Apply(local,remote,{copy.art,false},current);
             return;
         }
     }
-    presented={remote,copy.propHandle,binding,copy.art};
+    if(tracking&&openingAttempt.route==RevealRoute::SignedHold&&copy.active&&!copy.visible){
+        DrawParts body{},prop{};
+        if(!Parts(copy.actor,body)||!Parts(copy.prop,prop)||!PresentWorn(ControllerOrProp(local),copy,body,prop,false,current)){
+            evidence::Note(Gate::SwapUnmeasured,event);return;
+        }
+    }
     remoteBound.store({remote,copy.propHandle,copy.control,now+180},std::memory_order_release);
     Apply(local,remote,v.bag,current);
     const auto live=Bound(remote);
@@ -685,14 +722,33 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
         static thread_local Handle probed{};static thread_local std::uint64_t nextProbe{};
         const bool poll=!Same(probed,live.propHandle)||now>=nextProbe;
         const auto still=[&]{return current()&&HeldRemote(live.control,live.prop);};
-        if(poll){
+        const bool first=tracking&&!openingAttempt.recorded;
+        if(poll||first){
             probed=live.propHandle;nextProbe=now+100;
             PresentParts(live,still);
         }
-        if(!copy.active||!copy.visible||poll){
-            if(still()&&VisibleOpenSwap(live,wornName)&&still())evidence::Note(Gate::SwapVisible,event);
-            else evidence::Note(Gate::SwapUnmeasured,event);
+        if(first||!copy.active||!copy.visible||poll){
+            if(still()&&VisibleOpenSwap(live,wornName)&&still()){
+                evidence::Note(Gate::SwapVisible,event);
+                if(first){
+                    if(openingAttempt.route==RevealRoute::SignedHold)
+                        evidence::outfits.FallbackSpan(event,openingAttempt.lastUs-openingAttempt.firstUs);
+                    evidence::Note(openingAttempt.route==RevealRoute::SignedHold?Gate::RevealFallback:Gate::RevealProof,event);
+                    openingAttempt.recorded=true;
+                }
+            }else{
+                evidence::Note(Gate::SwapUnmeasured,event);
+                if(tracking&&openingAttempt.route==RevealRoute::SignedHold&&current()){
+                    remoteBound.store({});wantedProp.store(0);wantedActor.store(0);
+                    Apply(local,remote,{copy.art,false},current);
+                    const auto stowed=Bound(remote);
+                    if(SameInstance(copy,stowed)&&!stowed.active&&!stowed.visible)
+                        evidence::Note(Gate::SwapRolledBack,event);
+                    openingAttempt.recorded=false;presented={};return;
+                }
+            }
         }
+        presented={remote,copy.propHandle,binding,copy.art};
         {
             std::unique_lock guard(meshLock,std::try_to_lock);
             if(!guard)return;
@@ -704,6 +760,9 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
         RefreshMesh(live.prop);
     }else{
         wantedActor.store(0,std::memory_order_release);wantedProp.store(0,std::memory_order_release);
+        if(tracking&&openingAttempt.route==RevealRoute::SignedHold&&SameInstance(copy,live)&&(live.active||live.visible)&&current()){
+            remoteBound.store({});Apply(local,remote,{copy.art,false},current);
+        }
     }
 }
 }

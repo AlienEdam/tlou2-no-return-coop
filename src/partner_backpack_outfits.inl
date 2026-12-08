@@ -1,7 +1,12 @@
 // Included in partner_backpack::evidence. A later outfit or a successful reverse
 // direction must not overwrite the evidence for a failed opening.
 using ProbePoint=std::array<float,3>;
+enum class FrameMark : unsigned {Sample,PoseJob,Skinned,PhaseRead,PhaseAdvanced,Evaluated,Count};
+struct FrameReading {unsigned flags{};float phase{-1},motion{-1};};
 struct SkinReads {
+    std::uint64_t firstFrame{},lastFrame{};
+    unsigned outsideFrameWindow{};
+    std::array<FrameReading,24> frames{};
     unsigned matched{},planned{},completed{};
     ProbePoint first{},last{};
 };
@@ -9,7 +14,7 @@ struct ProbePair {
     std::uint64_t start{},end{},clip{},joint{};
     unsigned rig{},hierarchy{},jointIndex{},startBodyClip{},endBodyClip{};
     unsigned actorGeneration{},propGeneration{};
-    float startPhase{-1},endPhase{-1},travel{};
+    float startPhase{-1},endPhase{-1},travel{},requestedPhase{};
     ProbePoint before{},after{};
     SkinReads skin{};
 };
@@ -25,6 +30,9 @@ struct OutfitRow {
     Gate lastGate{Gate::Count};
     unsigned comparisons{},phaseUnavailable{},phaseZeroBoth{},phaseAdvanced{},phaseStatic{},phaseRegressed{};
     ProbePair firstStationary{},lastPair{};
+    std::array<std::uint64_t,unsigned(FrameMark::Count)> frameCounts{},latestFrame{};
+    float maxLidMotion{};
+    std::uint64_t fallbackOwnerSpanUs{},coveredFrames{},lastCoveredFrame{},probeWindows{},frameOverflows{};
     std::uint64_t holdingDraws{},physicalFloors{},observerFloors{},paired{};
     float worstSquared{};
     ProbePoint worstOwner{},worstObserver{};
@@ -48,12 +56,22 @@ class OutfitHistory {
            <<",\"jointSid\":"<<p.joint<<",\"rig\":"<<p.rig<<",\"hierarchy\":"<<p.hierarchy
            <<",\"jointIndex\":"<<p.jointIndex<<",\"actorGeneration\":"<<p.actorGeneration
            <<",\"propGeneration\":"<<p.propGeneration<<",\"startBodyClip\":"<<p.startBodyClip<<",\"endBodyClip\":"<<p.endBodyClip
-           <<",\"nativePhaseBefore\":";Phase(out,p.startPhase);out<<",\"nativePhaseAfter\":";Phase(out,p.endPhase);
+           <<",\"requestedIntroPhase\":"<<p.requestedPhase<<",\"nativePhaseBefore\":";Phase(out,p.startPhase);out<<",\"nativePhaseAfter\":";Phase(out,p.endPhase);
         out<<",\"jointBeforeM\":";Point(out,p.before);out<<",\"jointAfterM\":";Point(out,p.after);
         out<<",\"jointTravelL1M\":"<<p.travel<<",\"matchedSkinCalls\":"<<p.skin.matched
            <<",\"jointSkinPlans\":"<<p.skin.planned<<",\"completedJointSkins\":"<<p.skin.completed<<",\"firstSkinModelM\":";
         if(p.skin.completed)Point(out,p.skin.first);else out<<"null";out<<",\"lastSkinModelM\":";
-        if(p.skin.completed)Point(out,p.skin.last);else out<<"null";out<<'}';
+        if(p.skin.completed)Point(out,p.skin.last);else out<<"null";
+        out<<",\"firstFrame\":"<<p.skin.firstFrame<<",\"lastFrame\":"<<p.skin.lastFrame
+           <<",\"frameWindowOverflow\":"<<p.skin.outsideFrameWindow<<",\"frames\":[";
+        for(unsigned i=0;p.skin.firstFrame&&i<p.skin.frames.size()&&p.skin.firstFrame+i<=p.skin.lastFrame;++i){
+            if(i)out<<',';const auto& f=p.skin.frames[i];
+            out<<"{\"frame\":"<<p.skin.firstFrame+i<<",\"sampled\":"<<bool(f.flags&1)
+               <<",\"poseJobCompleted\":"<<bool(f.flags&2)<<",\"jointSkinCompleted\":"<<bool(f.flags&4)
+               <<",\"evaluationObserved\":"<<bool(f.flags&(1u<<unsigned(FrameMark::Evaluated)))
+               <<",\"nativePhase\":";Phase(out,f.phase);out<<",\"lidMotionL1M\":";Phase(out,f.motion);out<<'}';
+        }
+        out<<"]}";
     }
 public:
     void GateHit(Gate gate,const Event& e){
@@ -67,13 +85,32 @@ public:
     }
     void Compare(const Event& e,const ProbePair& p,bool moved){
         std::lock_guard guard(lock_);auto* r=Find({e.outfit,e.art,false});if(!r)return;
-        ++r->comparisons;r->lastPair=p;
+        ++r->comparisons;r->lastPair=p;r->maxLidMotion=(std::max)(r->maxLidMotion,p.travel);
         if(!moved&&!r->firstStationary.end)r->firstStationary=p;
         if(p.startPhase<0||p.endPhase<0)++r->phaseUnavailable;
         else if(p.startPhase==0&&p.endPhase==0)++r->phaseZeroBoth;
         else if(p.endPhase>p.startPhase)++r->phaseAdvanced;
         else if(p.endPhase<p.startPhase)++r->phaseRegressed;
         else ++r->phaseStatic;
+    }
+    void Frame(const Event& event,std::uint64_t frame,FrameMark mark,float motion=-1){
+        if(!frame)return;
+        std::lock_guard guard(lock_);auto* r=Find({event.outfit,event.art,false});if(!r)return;
+        const auto n=unsigned(mark);
+        if(frame>r->latestFrame[n]){++r->frameCounts[n];r->latestFrame[n]=frame;}
+        if(motion>=0)r->maxLidMotion=(std::max)(r->maxLidMotion,motion);
+    }
+    void Window(const Event& event,const SkinReads& s){
+        if(!s.firstFrame||s.lastFrame<s.firstFrame)return;
+        std::lock_guard guard(lock_);auto* r=Find({event.outfit,event.art,false});if(!r)return;
+        ++r->probeWindows;if(s.outsideFrameWindow)++r->frameOverflows;
+        const auto first=(std::max)(s.firstFrame,r->lastCoveredFrame+1);
+        if(first<=s.lastFrame)r->coveredFrames+=s.lastFrame-first+1;
+        r->lastCoveredFrame=(std::max)(r->lastCoveredFrame,s.lastFrame);
+    }
+    void FallbackSpan(const Event& event,std::uint64_t span){
+        std::lock_guard guard(lock_);
+        if(auto* r=Find({event.outfit,event.art,false}))r->fallbackOwnerSpanUs=span;
     }
     void Draw(OutfitKey key,const ProbePoint& seen,bool floor,const ProbePoint* expected,bool ownerFloor){
         std::lock_guard guard(lock_);auto* r=Find(key);if(!r)return;
@@ -105,7 +142,16 @@ public:
             for(unsigned g=0;g<r.counts.size();++g)if(r.counts[g]){
                 if(!first)out<<',';first=false;out<<'"'<<gateNames[g]<<"\":"<<r.counts[g];
             }
-            out<<"},\"comparisons\":"<<r.comparisons<<",\"phaseUnavailable\":"<<r.phaseUnavailable
+            out<<"},\"probeWindows\":"<<r.probeWindows<<",\"probeFramesInWindows\":"<<r.coveredFrames
+               <<",\"truncatedFrameWindows\":"<<r.frameOverflows<<",\"probeFramesObserved\":"<<r.frameCounts[unsigned(FrameMark::Sample)]
+               <<",\"probeFramesEvaluated\":"<<r.frameCounts[unsigned(FrameMark::Evaluated)]
+               <<",\"probePoseJobFrames\":"<<r.frameCounts[unsigned(FrameMark::PoseJob)]
+               <<",\"probeFramesSkinned\":"<<r.frameCounts[unsigned(FrameMark::Skinned)]
+               <<",\"probePhaseReadFrames\":"<<r.frameCounts[unsigned(FrameMark::PhaseRead)]
+               <<",\"probePhaseAdvancedFrames\":"<<r.frameCounts[unsigned(FrameMark::PhaseAdvanced)]
+               <<",\"maximumLidMotionL1M\":"<<r.maxLidMotion<<",\"fallbackReveals\":"<<r.counts[unsigned(Gate::RevealFallback)]
+               <<",\"proofReveals\":"<<r.counts[unsigned(Gate::RevealProof)]<<",\"lastFallbackOwnerSpanUs\":"<<r.fallbackOwnerSpanUs
+               <<",\"comparisons\":"<<r.comparisons<<",\"phaseUnavailable\":"<<r.phaseUnavailable
                <<",\"phaseZeroBoth\":"<<r.phaseZeroBoth<<",\"phaseAdvanced\":"<<r.phaseAdvanced
                <<",\"phaseStatic\":"<<r.phaseStatic<<",\"phaseRegressed\":"<<r.phaseRegressed<<",\"firstStationary\":";
             Pair(out,r.firstStationary);out<<",\"lastComparison\":";Pair(out,r.lastPair);

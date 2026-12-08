@@ -210,16 +210,17 @@ inline void CaptureDraw(Handle owner,partner_hideout::Inventory& v){
     track=draw.sample;
     if(partner_hideout::Track(draw.locator))v.bag=draw.locator;
 }
-struct PlayRequest {Binding bag{};backpack_track::Sample sample{};std::uint64_t until{},binding{},outfit{};};
+struct PlayRequest {Binding bag{};backpack_track::Sample sample{};std::uint64_t until{},binding{},outfit{};bool revealedWithoutProof{};std::uint64_t openingEpoch{};};
+inline std::atomic<std::uint64_t> openingEpoch{1};
 inline std::atomic<PlayRequest> playRequest{};
 inline evidence::Event PlayEvent(const PlayRequest& request,std::uint64_t clip=0,float travel=0){
     const auto& bag=request.bag;
     return {bag.art,request.binding,GetTickCount64(),clip,bag.owner.generation,bag.propHandle.generation,
             request.sample.clip,travel,request.outfit,bag.art};
 }
-struct ClipProof {Handle player{},prop{};std::uint64_t binding{},until{};std::uint8_t clip{};};
+struct ClipProof {Handle player{},prop{};std::uint64_t binding{},until{};std::uint8_t clip{};std::uint64_t openingEpoch{};};
 inline std::atomic<ClipProof> clipProof{};
 inline bool Proved(const PlayRequest& r,std::uint64_t now){
-    const auto proof=clipProof.load();return proof.binding==r.binding&&proof.clip==r.sample.clip&&
+    const auto proof=clipProof.load();return proof.binding==r.binding&&proof.openingEpoch==r.openingEpoch&&proof.clip==r.sample.clip&&
         Same(proof.player,r.bag.owner)&&Same(proof.prop,r.bag.propHandle)&&now<proof.until;
 }

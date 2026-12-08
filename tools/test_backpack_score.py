@@ -30,6 +30,19 @@ class BackpackScoreTests(unittest.TestCase):
         self.assertAlmostEqual(1.10, by_outfit[self.seattle]["worstHoldingErrorM"])
         self.assertEqual(("pass", "pass"), (by_outfit[self.patrol]["opening"], by_outfit[self.patrol]["holdingPlacement"]))
 
+    def test_fallback_requires_a_drawn_swap_and_never_implies_lid_proof(self):
+        viewer = self.observer(self.patrol, .003)
+        viewer["gates"] = {"peerClipPresent": 4, "visibleLooseAndHiddenWorn": 1}
+        viewer.update(fallbackReveals=1, proofReveals=0, maximumLidMotionL1M=0)
+        def result():
+            return outfit_directions({"rows": [self.physical(self.patrol)]}, {"rows": [viewer]})[0]
+        self.assertEqual(("pass", 0), (result()["opening"], result()["proofReveals"]))
+        viewer["gates"]["visibleLooseAndHiddenWorn"] = 0
+        self.assertEqual("fail", result()["opening"])
+        viewer["gates"]["visibleLooseAndHiddenWorn"] = 5
+        viewer["fallbackReveals"] = 0
+        self.assertEqual("fail", result()["opening"])
+
     def test_wholly_missing_requested_outfit(self):
         scores = outfit_directions({"rows": [self.physical(self.patrol)]}, {"rows": [self.observer(self.patrol, .003)]})
         directions = {"PC1-to-LAN": {"outfits": scores}, "LAN-to-PC1": {"outfits": []}}

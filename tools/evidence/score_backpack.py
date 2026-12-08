@@ -37,8 +37,13 @@ def outfit_directions(physical, observer):
         opening = placement = "missing"
         measured = None
         if outfit and bag and detached and received:
-            opening = "pass" if all(seen.get(k) for k in (
-                "layerStarted", "lidMoved", "visibleLooseAndHiddenWorn")) else "fail"
+            if "fallbackReveals" in viewer or "proofReveals" in viewer:
+                visible = seen.get("visibleLooseAndHiddenWorn", 0)
+                opening = "pass" if visible and (viewer.get("proofReveals", 0)
+                                                 or viewer.get("fallbackReveals", 0)) else "fail"
+            else:
+                opening = "pass" if all(seen.get(k) for k in (
+                    "layerStarted", "lidMoved", "visibleLooseAndHiddenWorn")) else "fail"
             a = point({"loose": True, "relativeM": viewer.get("worstOwnerRelativeM")})
             b = point({"loose": True, "relativeM": viewer.get("worstObserverRelativeM")})
             if a is not None and b is not None and viewer.get("pairedHolding"):
@@ -48,6 +53,12 @@ def outfit_directions(physical, observer):
                     placement = "pass" if measured <= 0.05 else "fail"
         scores.append({"outfit": outfit, "bagLook": bag, "physicalDetached": detached, "receivedLoose": received,
                        "opening": opening, "holdingPlacement": placement, "worstHoldingErrorM": measured,
+                       "proofReveals": viewer.get("proofReveals"), "fallbackReveals": viewer.get("fallbackReveals"),
+                       "probeFramesObserved": viewer.get("probeFramesObserved"),
+                       "probeFramesEvaluated": viewer.get("probeFramesEvaluated"),
+                       "probeFramesSkinned": viewer.get("probeFramesSkinned"),
+                       "probePhaseAdvancedFrames": viewer.get("probePhaseAdvancedFrames"),
+                       "maximumLidMotionL1M": viewer.get("maximumLidMotionL1M"),
                        "gates": seen, "firstStationary": viewer.get("firstStationary"),
                        "lastComparison": viewer.get("lastComparison")})
     return scores

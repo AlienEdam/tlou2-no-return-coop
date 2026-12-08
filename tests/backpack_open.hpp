@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "backpack_drawn.hpp"
+#include "backpack_retail_curves.hpp"
 
 namespace backpack_open_tests {
 namespace b=standalone::partner_backpack;
@@ -37,6 +38,37 @@ inline const standalone::player_math::Matrix* __fastcall FixtureModelJoint(b::Pt
     return reinterpret_cast<const standalone::player_math::Matrix*>(models)+index;
 }
 
+// Index 127 is the recorded PC1 NamedIndex result for lid_a on the 182-row Abby rig.
+struct JoelRig {
+    std::array<std::array<std::uint64_t,2>,182> names{};
+    std::array<standalone::player_math::Matrix,182> models{};
+    static constexpr unsigned joint=127;
+    explicit JoelRig(backpack_drawn_tests::SkinJob& job){
+        using namespace backpack_drawn_tests;
+        names[3][0]=inv::Sid("spinec");names[joint][0]=inv::Sid("lid_a");
+        Put(Addr(job.asset)+0x34,0x345c7ea2u);Put(Addr(job.hier)+4,0x86c053c3u);
+        Put(Addr(job.asset)+0x44,182u);Put(Addr(job.hier)+0x10,std::uint16_t{182});
+        Put(Addr(job.asset)+0x68,Addr(names));Put(job.group.Address()+0xf0,Addr(models));
+    }
+    void Set(const t::Point& p){std::copy(p.begin(),p.end(),models[joint].begin()+12);}
+};
+inline void __fastcall DuplicateEnter(b::Ptr control,std::uint8_t option,std::uint8_t force){
+    pub::Enter(control,option,force);pub::Mask(pub::stock->worn,true);
+}
+// Exercise the authenticated time and inventory together through the ordinary presenter.
+inline void SignedDisplay(const b::Binding& local,const b::Binding& peer,unsigned binding,
+                          const inv::Inventory& inventory,bool guest,std::uint64_t ownerUs){
+    namespace state=standalone::tw_state;
+    state::Frame f{};f.ownerAlive=true;f.locator.rotation[3]=1;f.details.inventory=inventory;
+    auto bytes=state::Encode(f,true,true,true,true,true);
+    join_flow::Bytes32 key{};key[3]=83;
+    state::Header h{state::Kind::State,f.owner,5,ownerUs},seen{};state::Span payload{};state::Frame decoded{};
+    const auto wire=state::Wrap(h,guest,key,bytes);
+    Check(state::Open(wire,!guest,key,seen,payload)&&state::Decode(payload,decoded),"owner phase and clock are signed together");
+    b::DrawInventory(local.owner,peer.owner,binding,decoded.details.inventory,{},[]{return true;},
+                     backpack_drawn_tests::Costume,seen.sourceUs);
+}
+
 inline void Open(bool guest,bool patrol=false){
     using namespace backpack_drawn_tests;
     ControllerImage image;TestSeats seats(image.base);
@@ -50,7 +82,8 @@ inline void Open(bool guest,bool patrol=false){
     SkinJob peerBody(peer.actor,Worn),peerProp(peer.prop,art);
     SkinJob localBody(local.actor,Worn),localProp(local.prop,local.art);
     pub::StockSwap swap{peer,peerProp.draw,peerBody.draw};swap.Show(false,0);
-    const auto enter=b::stockEnter;b::stockEnter=pub::Enter;pub::stock=&swap;
+    const auto enter=b::stockEnter;const auto leave=b::stockLeave;
+    b::stockEnter=pub::Enter;b::stockLeave=pub::Leave;pub::stock=&swap;
     const auto opened=b::opened.load(),starts=b::measure::clipStarts.load();
     b::ReleaseAuthority();b::presented={};
     t::Sample physical{};physical.enabled=true;physical.loose=true;physical.stage=t::Stage::Holding;
@@ -59,11 +92,15 @@ inline void Open(bool guest,bool patrol=false){
     inv::Inventory packet{};packet.phase=inv::InventoryPhase::Holding;packet.bag={art,true};
     packet.track=Signed(physical,packet.bag,guest);
     const auto binding=guest?741u:914u;
-    const auto display=[&]{b::DrawInventory(local.owner,peer.owner,binding,packet,{},[]{return true;},Costume);};
+    std::uint64_t ownerUs=1000000;
+    const auto display=[&]{SignedDisplay(local,peer,binding,packet,guest,ownerUs);};
     display();Check(!swap.opens&&!pub::Visible(peer.prop),"signed request keeps an unproved loose prop hidden");
     const auto r=b::playRequest.load();Check(r.binding==binding&&r.bag.art==art,"signed owner look reaches the VM request");
-    std::optional<PanelRig> panel;
-    if(guest){panel.emplace(peerProp);panel->Set(panelTracks[0].half);}
+    std::optional<PanelRig> panel;std::optional<JoelRig> joelRig;
+    if(guest)panel.emplace(peerProp);else joelRig.emplace(peerProp);
+    const auto& keys=guest?ellieStand:joelStand;
+    const auto pose=[&](const t::Point& point){if(panel)panel->Set(point);else joelRig->Set(point);};
+    pose(keys[0].point);
     b::PropLayer layer{};std::uint64_t lastClip{};unsigned plays{};
     const auto play=[&](std::uint64_t clip,float,float){lastClip=clip;layer.playing=clip;++plays;return true;};
     float nativePhase=patrol?0.f:.5f;
@@ -75,24 +112,30 @@ inline void Open(bool guest,bool patrol=false){
     const auto panelReads=gate(b::evidence::Gate::PanelRead),panelProofs=gate(b::evidence::Gate::PanelMoved);
     const auto now=GetTickCount64();const auto live=[]{return true;};
     const auto stationary=b::evidence::gates[static_cast<unsigned>(b::evidence::Gate::LidStationary)].count.load();
-    b::ConfirmClip(layer,r,now-145,play,read,live);
+    ++native_join::shared.frames;b::ConfirmClip(layer,r,now-140,play,read,live);
     const auto delay=gate(b::evidence::Gate::ProbeDelay);
-    b::ConfirmClip(layer,r,now-120,play,read,live);
+    ++native_join::shared.frames;b::ConfirmClip(layer,r,now-115,play,read,live);
     Check(gate(b::evidence::Gate::ProbeDelay)==delay+1&&plays==1,"a 25 ms wait is accounted without restarting stock");
     if(guest&&!patrol)nativePhase=.55f;
-    b::ConfirmClip(layer,r,now-75,play,read,live);
+    ++native_join::shared.frames;b::ConfirmClip(layer,r,now-66,play,read,live);
     display();
     Check(!swap.opens&&!pub::Visible(peer.prop)&&plays==2&&b::evidence::gates[
           static_cast<unsigned>(b::evidence::Gate::LidStationary)].count==stationary+1,"stationary stock lid keeps the costume worn");
     Check(!b::VisibleOpenSwap(peer,Costume),"the still-worn stock model prevents a visible-open score");
-    if(guest)panel->Set(panelTracks[0].later);
-    else peerProp.models[2*16+12]=.012f;
-    b::ConfirmClip(layer,r,now,play,read,live);display();display();
+    std::array<b::Ptr,2> job{0,peer.prop};
+    for(unsigned i=1;i<std::size(ellieStand);++i){
+        ++native_join::shared.frames;
+        b::probe_skin::Published(Addr(job),[&](b::Ptr){pose(keys[i].point);return b::Ptr{7};});
+        nativePhase=keys[i].phase;
+        b::ConfirmClip(layer,r,now-66+keys[i].ms,play,read,live);
+        if(i+1<std::size(ellieStand))Check(!b::Proved(r,now),"the same 66 ms gate governs each retail curve");
+    }
+    display();display();
     const auto twin=guest?inv::Sid("crouch-craft-idle--backpack"):inv::Sid("abby-crouch-craft-idle--backpack");
     Check(plays==3&&lastClip==twin&&b::opened==opened+1&&b::measure::clipStarts==starts+1&&
           swap.opens==1&&peerProp.draw.control[0x48]==std::byte{3}&&peerBody.draw.control[0x48]==std::byte{2}&&
           pub::Visible(peer.prop)&&!pub::Visible(peer.actor),"one stock open swaps the visible models after measured travel");
-    Check(gate(b::evidence::Gate::PanelRead)==panelReads+(guest?4:0)&&
+    Check(gate(b::evidence::Gate::PanelRead)==panelReads+(guest?8:0)&&
           gate(b::evidence::Gate::PanelMoved)==panelProofs+(guest?1:0),"only the missing-lid Ellie rig used the retail top panel");
     Check(b::VisibleOpenSwap(peer,Costume)&&gate(b::evidence::Gate::SwapVisible)>visibleBefore,
           "the normal presenter credits the observed loose and worn masks to this opening");
@@ -101,7 +144,39 @@ inline void Open(bool guest,bool patrol=false){
     pub::Mask(peerBody.draw,false);
     std::printf("Backpack open %s stockOpens=%u visibleLoose=1 bodyWorn=0 clipStarts=1 stationaryOpens=0\n",
         patrol?"Patrol-Ellie-to-Joel":guest?"Ellie-to-Joel":"Joel-to-Ellie",swap.opens);
-    b::ReleaseAuthority();b::presented={};b::stockEnter=enter;pub::stock=nullptr;
+    const auto proofCount=gate(b::evidence::Gate::RevealProof);
+    const auto fallbackCount=gate(b::evidence::Gate::RevealFallback);
+    const auto close=[&]{
+        auto worn=packet;worn.phase=inv::InventoryPhase::Worn;worn.bag={art,false};worn.track={};
+        SignedDisplay(local,peer,binding,worn,guest,ownerUs);
+        Check(!pub::Visible(peer.prop)&&pub::Visible(peer.actor),"signed stow restores the worn bag");
+    };
+    close();ownerUs+=200000;
+    const auto firstUs=ownerUs;
+    display();display();
+    ownerUs=firstUs+80000;display();ownerUs=firstUs+159999;display();
+    Check(!pub::Visible(peer.prop)&&pub::Visible(peer.actor)&&!b::playRequest.load().revealedWithoutProof,
+          "signed Holding below the bound and repeated displays keep the worn bag");
+    // A late/opening request with no VM result must still reach the actual swap.
+    ownerUs=firstUs+160000;
+    if(patrol){
+        const auto rolled=gate(b::evidence::Gate::SwapRolledBack);b::stockEnter=DuplicateEnter;display();
+        Check(!pub::Visible(peer.prop)&&pub::Visible(peer.actor)&&gate(b::evidence::Gate::SwapRolledBack)==rolled+1&&
+              gate(b::evidence::Gate::RevealFallback)==fallbackCount,"a double-bag stock result is stowed in the same presentation");
+        b::stockEnter=pub::Enter;ownerUs+=10000;
+    }
+    display();display();
+    Check(pub::Visible(peer.prop)&&!pub::Visible(peer.actor)&&gate(b::evidence::Gate::RevealFallback)==fallbackCount+1&&
+          gate(b::evidence::Gate::RevealProof)==proofCount,"one observed signed-Holding fallback with a hidden worn bag");
+    auto fallback=b::playRequest.load();auto before=plays;
+    Check(fallback.revealedWithoutProof,"the VM receives the same confirmed fallback route");
+    b::ConfirmClip(layer,fallback,now+1,play,read,live);
+    Check(plays==before||lastClip==twin,"visible fallback never restarts the diagnostic intro");
+    Check(!b::Proved(fallback,now),"a fallback cannot manufacture a motion proof");
+    close();
+    std::printf("Backpack signed fallback %s fallbackReveals=1 duplicateVisible=0 deadlineUs=160000\n",
+        patrol?"Patrol-Ellie-to-Joel":guest?"Ellie-to-Joel":"Joel-to-Ellie");
+    b::ReleaseAuthority();b::presented={};b::stockEnter=enter;b::stockLeave=leave;pub::stock=nullptr;
 }
 
 inline void PanelControls(){
@@ -135,6 +210,31 @@ inline void PanelControls(){
     Check(!b::DriveClip(layer,r,2066,play,read)&&!layer.ready,"a replaced rig table cannot manufacture motion");
 }
 
+inline void FlatIntro(){
+    using namespace backpack_drawn_tests;
+    ControllerImage image;Player actor(image.base,711,inv::Sid("backpack-abby"));
+    const auto bag=actor.Bind(image.base);SkinJob prop(bag.prop,bag.art);JoelRig rig(prop);
+    b::PlayRequest r{};r.bag=bag;r.binding=812;r.sample.clip=t::ClipId(inv::Sid("abby-crouch-craft-intro"));
+    r.sample.seconds=47.f/30;r.sample.phase=.25f;r.sample.stage=t::Stage::Opening;
+    b::PropLayer layer{};std::vector<float> anchors;
+    const auto play=[&](auto id,float phase,float){layer.playing=id;anchors.push_back(phase);
+        rig.Set(phase==.5f?joelCrouchHalf[0].point:joelCrouchQuarter[0].point);return true;};
+    const auto read=[&](b::LidSample& s){return b::Lid(r,s,FixtureModelJoint);};
+    ++native_join::shared.frames;Check(!b::DriveClip(layer,r,1000,play,read),"take the retail crouch baseline");
+    rig.Set(joelCrouchHalf[4].point);++native_join::shared.frames;
+    Check(!b::DriveClip(layer,r,1066,play,read)&&anchors==std::vector<float>{.5f,.25f},"flat half-phase retries at the signed opening phase");
+    rig.Set(joelCrouchQuarter[4].point);++native_join::shared.frames;
+    Check(b::DriveClip(layer,r,1132,play,read)&&layer.ready,"the independent quarter-phase curve supplies lid proof");
+}
+inline void SignedTiming(){
+    b::Opening opening{};b::Binding bag{};bag.owner={1,41};bag.propHandle={2,43};bag.art=117;
+    auto observe=[&](std::uint64_t t,bool holding=true){return opening.Observe(bag,17,89,holding,t);};
+    Check(!observe(1000000)&&!observe(1159999)&&!observe(1159999)&&observe(1160000),"deadline uses advancing signed time only");
+    Check(!observe(1170000,false)&&!observe(1180000)&&!observe(1500000),"a close or a source gap restarts the hold");
+    Check(!observe(1490000)&&!observe(1649999),"a backward owner clock starts a fresh hold");
+    ++bag.propHandle.generation;
+    Check(!observe(1650000)&&!observe(1700000)&&!observe(0),"a rebound prop and a missing source cannot inherit a hold");
+}
 inline void HiddenSkin(){
     using namespace backpack_drawn_tests;
     ControllerImage image;TestSeats seats(image.base);
@@ -144,7 +244,14 @@ inline void HiddenSkin(){
     seats.Set(local.owner,peer.owner);SkinJob skin(peer.prop,art),other(local.prop,local.art);
     const auto stock=b::stockSkinCopy;b::stockSkinCopy=SkinJob::Stock;
     b::drawing::watched[0]=0;b::drawing::watched[1]=0;
-    const auto token=b::probe_skin::Begin(peer,b::MeshOf(peer),1);
+    const auto frame=++native_join::shared.frames;
+    auto event=b::BagEvent(peer,77,1);event.outfit=inv::Sid("hidden-skin-control");
+    const auto token=b::probe_skin::Begin(peer,b::MeshOf(peer),1,event);
+    b::probe_skin::Sample(token,frame,.5f,0,nullptr);
+    std::array<Ptr,2> job{0,peer.prop},foreign{0,local.prop};
+    const auto publish=[](Ptr){SetLastError(59);return Ptr{31};};
+    Check(b::probe_skin::Published(Addr(foreign),publish)==31&&b::probe_skin::Published(Addr(job),publish)==31&&
+          b::probe_skin::Published(Addr(job),publish)==31&&GetLastError()==59,"duplicate and foreign pose jobs forward normally");
     const auto visible=b::measure::paletteReads[1].load();
     auto copy=[&](SkinJob& job,Point position){
         job.model=position;Put(Addr(job.ctx)+0xc8,0u);SkinJob::running=&job;
@@ -152,9 +259,11 @@ inline void HiddenSkin(){
         Check(b::CopyDrawnSegment(job.ctx.data(),nullptr,job.src.data(),0,8)==73&&GetLastError()==423&&job.calls==old+1,
               "the observed hidden skin call forwards once with its stock return and last error");
     };
-    copy(other,{4,2,1});copy(skin,{.4f,.3f,.2f});copy(skin,{.4f,.32f,.2f});
+    copy(other,{4,2,1});copy(skin,{.4f,.3f,.2f});
+    ++native_join::shared.frames;b::probe_skin::Sample(token,frame+1,.54f,.004f,nullptr);copy(skin,{.4f,.32f,.2f});
     const auto reads=b::probe_skin::End(token);
-    Check(reads.matched==2&&reads.planned==2&&reads.completed==2&&
+    Check(reads.firstFrame==frame&&reads.lastFrame==frame+1&&(reads.frames[0].flags&7)==7&&(reads.frames[1].flags&7)==5&&
+          reads.matched==2&&reads.planned==2&&reads.completed==2&&
           std::abs(reads.first[1]-.3f)<.00001f&&std::abs(reads.last[1]-.32f)<.00001f&&
           b::measure::paletteReads[1]==visible,"completed hidden skin follows stock while visible draw counts stay zero");
     const auto old=b::probe_skin::Begin(peer,b::MeshOf(peer),1);
@@ -193,11 +302,14 @@ inline void Resources(){
 inline void Run(){
     const bool ready=b::ready.exchange(true),peer=b::inventoryPeer.exchange(true),base=b::negotiated.exchange(true),
         track=b::drawTrackPeer.exchange(true);
-    Resources();Open(true);Open(true,true);Open(false);PanelControls();HiddenSkin();
+    const auto priorFrame=native_join::shared.frames.load();
+    Resources();Open(true);Open(true,true);Open(false);PanelControls();FlatIntro();SignedTiming();HiddenSkin();
     std::ostringstream outcomes;b::evidence::outfits.Write(outcomes);
     std::printf("Backpack outfit fixture %s\n",outcomes.str().c_str());
     std::puts("PASS r329 per-outfit backpack probes distinguish native phase, completed hidden skin and the visible stock swap");
+    native_join::shared.frames=priorFrame;
     b::ready=ready;b::inventoryPeer=peer;b::negotiated=base;b::drawTrackPeer=track;
+    std::puts("PASS r329 bounded signed Holding reveals both Ellie outfits and Joel with retail curves and per-frame probe evidence");
     std::puts("PASS r326 retail Ellie top-panel motion admits the private bag in all four stances and preserves Joel's lid proof");
     std::puts("PASS r319 both signed backpack directions swap visible stock models and retain named pending evidence");
 }

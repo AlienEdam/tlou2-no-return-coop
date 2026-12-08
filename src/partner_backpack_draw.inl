@@ -196,11 +196,13 @@ template<class Current> bool PresentParts(const Binding& target,Current current)
     if(!(actor.primary&actor.secondary&actor.available&prop.secondary&prop.available&1u))return false;
     const auto status=SubmittedPart(prop);
     if(status==DrawState::Hidden&&!(prop.primary&1u)&&current()){
+        // Both updates belong to one presentation. Hide the worn surfaces first on a repair.
+        if(!PresentWorn(ControllerOrProp(mem::Seat(0)),target,actor,prop,false,current))return false;
         __try{SetModel(target.prop,true,0);}__except(NR_FREEZE_FILTER(71,EXCEPTION_EXECUTE_HANDLER)){return false;}
         ++repairedDraw;
         if(!Parts(target.prop,prop)||SubmittedPart(prop)!=DrawState::Visible)return false;
-    }else if(status!=DrawState::Visible)return false;
-    ++confirmedDraw;
-    if(!current())return false;
-    return PresentWorn(ControllerOrProp(mem::Seat(0)),target,actor,prop,false,current);
+        ++confirmedDraw;return current();
+    }
+    if(status!=DrawState::Visible)return false;
+    ++confirmedDraw;return PresentWorn(ControllerOrProp(mem::Seat(0)),target,actor,prop,false,current);
 }
