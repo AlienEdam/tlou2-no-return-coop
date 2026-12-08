@@ -5,6 +5,11 @@
 
 namespace standalone::bystander {
 inline bool UsesReference(const Frame& f){return playback_options::reference.load(std::memory_order_relaxed)&&f.referencePhases.has_value();}
+inline bool UpdateReferenceEnd(LayerPhases& retained,bool sameCast,bool sampled,const LayerPhases& observed){
+    if(!sameCast){retained=MissingLayers;return false;}
+    if(!sampled||!std::ranges::all_of(observed,[](float v){return v>=0.f&&v<=1.f;}))return false;
+    retained=observed;return true;
+}
 struct ReferenceLayers {
     std::array<ClipRoot,2> curves{};
     std::array<bool,2> started{};

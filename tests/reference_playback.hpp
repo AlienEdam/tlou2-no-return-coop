@@ -80,6 +80,10 @@ inline void Run(){
     ReferenceLayers layers;Check(!layers.Draw(api,f.move,api.ids,*f.referencePhases,0,[]{return true;}),"place both ordered clips");
     Check(api.plays==2&&api.sets==2&&api.placed[0].position[1]==3&&std::abs(api.placed[1].position[2]-.7f)<.001f&&api.animated==*f.referencePhases,"signed phases drive both authored root channels");
     Check(!layers.Draw(api,f.move,api.ids,*f.referencePhases,0,[]{return true;})&&api.plays==2,"duplicate phases do not restart layers");
+    auto endPhases=*f.referencePhases;
+    Check(!UpdateReferenceEnd(endPhases,true,false,MissingLayers)&&endPhases==*f.referencePhases,"retained END keeps its original sample on the same cast");
+    Check(UpdateReferenceEnd(endPhases,true,true,{.7f,.9f})&&endPhases==LayerPhases{.7f,.9f},"final signed phases replace a retained sample");
+    Check(!UpdateReferenceEnd(endPhases,false,true,{1,1})&&endPhases==MissingLayers,"a changed cast cannot supply either retained END role");
     const auto count=api.sets;
     Check(layers.Draw(api,f.move,api.ids,{-1,.2f},0,[]{return true;})&&layers.Draw(api,f.move,api.ids,*f.referencePhases,.151f,[]{return true;})&&
           layers.Draw(api,f.move,api.ids,*f.referencePhases,0,[]{return false;})&&api.sets==count,"missing, stale and physical takeover cannot place either role");

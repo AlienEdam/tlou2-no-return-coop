@@ -278,10 +278,8 @@ inline void EndSource(const clips::Script& game,Id scope,Id now){
         // The native controllers can clear before END. Carry the last measured render with its original age and wire.
         sampled=source.rootAt;end.anchorEvidence="last registered escape draw";
     }
-    if(end.referencePhases){
-        if(same&&mask==3&&source.lastPlaced.clip==end.move.clips&&phases[0]>=0&&phases[1]>=0)*end.referencePhases=phases;
-        else sampled=source.rootAt; // Retained final phases keep the previous observation's age.
-    }
+    if(end.referencePhases&&!UpdateReferenceEnd(*end.referencePhases,same,mask==3&&source.lastPlaced.clip==end.move.clips,phases))
+        sampled=source.rootAt; // Retention keeps its observation age, and a different cast invalidates both phases.
     if(watchRunnerFinish)watchRunnerFinish(game.context,enemies::channel.Raw(),scope,now,end,true);
     FromOwner(source.hostOwned).Publish(scope,sampled,end,true);
     evidence::journal.Writer(scope,now,end,true,Traced(source.actors),"native owner","signed release",-1,false,phases,source.lastPlaced,0u);
@@ -579,12 +577,15 @@ inline std::mutex historyLock;
 inline Id written{};
 inline void Journal(Id now,const Frame& f,const char* why,float elapsed,float weight=0,
                     const evidence::Bodies& bodies={},const char* actual=nullptr,float releaseWeight=-1.f,
-                    LayerPhases exitLayers=MissingLayers,PlacedPhases placed={},std::optional<unsigned> signedRoles={}){
+                    LayerPhases exitLayers=MissingLayers,PlacedPhases placed={},std::optional<unsigned> signedRoles={},
+                    std::optional<bool> referencePlaced={}){
     const bool host=enemies::CurrentLink().host;
     const char* writer=actual?actual:playback.writer==Writer::AI?(host?"P1-AI":"P2-AI"):
         playback.writer==Writer::Authored?"authored-pair":(host?"P2-stream":"P1-stream");
-    evidence::journal.Writer(scriptScope,now,f,false,bodies,writer,why,
-        f.released?releaseWeight:playback.writer==Writer::Authored?weight:-1.f,playback.writer==Writer::OwnerStream,exitLayers,placed,signedRoles);
+    const float nativeWeight=f.released?releaseWeight:playback.writer==Writer::Authored?weight:-1.f;
+    const float drawnWeight=referencePlaced.has_value()?(*referencePlaced?weight:-1.f):nativeWeight;
+    const bool refused=referencePlaced.has_value()?!*referencePlaced:playback.writer==Writer::OwnerStream;
+    evidence::journal.Writer(scriptScope,now,f,false,bodies,writer,why,drawnWeight,refused,exitLayers,placed,signedRoles);
     std::lock_guard guard(historyLock);
     history[written++%history.size()]={now,f.sequence,f.move,writer,why,elapsed,weight};
 }

@@ -64,7 +64,7 @@ inline void ObserveReference(const clips::Script& api,const nr_enemy::Link& link
     auto& state=referencePlayback;
     const auto fail=[&](const char* why){
         ++referenceDeclines;EndReference(api,false);
-        Journal(now,f,why,Clock(row,now),0,{},"native / no reference draw",-1,MissingLayers,{},0u);
+        Journal(now,f,why,Clock(row,now),0,{},"reference declined",-1,MissingLayers,{},0u,false);
         if(f.released)current.reset();
     };
     if(f.released&&(!state.draw.scope||!SameTerminal(state.draw.stage,s))){current.reset();return;}
@@ -91,7 +91,7 @@ inline void ObserveReference(const clips::Script& api,const nr_enemy::Link& link
     if(why){fail(why);return;}
     PlacedPhases placed{};
     for(unsigned i=0;i<2;++i)placed.Observe(i,now,s.clips[i],state.layers.phases[i],state.layers.world[i]);
-    Journal(now,f,f.released?"signed reference END":"signed role phases",Clock(row,now),1,Traced(p),"owner reference",1,state.layers.phases,placed,3u);
+    Journal(now,f,f.released?"signed reference END":"signed role phases",Clock(row,now),1,Traced(p),"owner reference",1,state.layers.phases,placed,3u,true);
     if(f.released){state.endFrame=ordinary_transition::Frame();current.reset();}
 }
 inline std::string ReferenceStatus(){
