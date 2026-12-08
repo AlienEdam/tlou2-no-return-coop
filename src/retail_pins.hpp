@@ -4,7 +4,8 @@
 #include <cstdint>
 namespace standalone::retail {
 namespace rescue_search {
-// The participant-preparation pin also covers the final helper resolver call.
+// The nullable row query, repeated lookup and resolver share the verified preparation region.
+inline constexpr std::uintptr_t CheckedRowCall=0xe41c19,UseRowCall=0xe41c2a,AttackerRow=0xe51870;
 inline constexpr std::uintptr_t HelperUseCall=0xe41c32, ResolveRow=0xe51920;
 }
 namespace motion_writer {

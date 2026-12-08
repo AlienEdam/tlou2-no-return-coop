@@ -9,6 +9,7 @@ inline std::atomic<Id> soloTargetPresses{},noStockSearch{},noStockPredicate{};
 inline std::atomic<Id> rearApproachReservations{},ownerRearApproachSearches{};
 inline std::atomic<Id> ownerPreparedHelperEmpties{},ownerStockPreparations{},ownerRepeatedPreparations{};
 inline std::atomic<Id> ownerHelperUseChecks{},ownerEmptyHelperAtUse{},ownerHelperUseRefusals{};
+inline std::atomic<Id> helperStockAtUse{},helperRestoredAtUse{},helperStockEarlyOuts{};
 inline std::atomic<Id> ownerHelperGetterCalls{},ownerNullHelperGetterResults{};
 struct SearchRole {
     Id actor{};
@@ -33,6 +34,9 @@ struct SearchWitness {
     const char* helperGetter{"unobserved"};
     bool getterReturnedHelper{},getterReturnedNull{},countedPreparationLoss{};
     const char* preparationRefusal{};
+    const char* helperUsePath{"unobserved"};
+    const char* helperUseReason{};
+    bool helperRestored{};
     unsigned candidates{},named{},enabled{},vmCalls{};
     Id predicate{},vmHelper{},vmInfected{};
     bool found{};
@@ -70,7 +74,9 @@ public:
             <<",\"ownerPreparedHelperEmpties\":"<<ownerPreparedHelperEmpties.load()
             <<",\"ownerStockPreparations\":"<<ownerStockPreparations.load()<<",\"ownerRepeatedPreparations\":"<<ownerRepeatedPreparations.load()
             <<",\"ownerHelperUseChecks\":"<<ownerHelperUseChecks.load()<<",\"ownerEmptyHelperAtUse\":"<<ownerEmptyHelperAtUse.load()
-            <<",\"ownerHelperUseRefusals\":"<<ownerHelperUseRefusals.load()<<",\"ownerHelperGetterCalls\":"<<ownerHelperGetterCalls.load()
+            <<",\"helperStockAtUse\":"<<helperStockAtUse.load()<<",\"helperRestoredAtUse\":"<<helperRestoredAtUse.load()
+          <<",\"helperStockEarlyOuts\":"<<helperStockEarlyOuts.load()
+          <<",\"ownerHelperUseRefusals\":"<<ownerHelperUseRefusals.load()<<",\"ownerHelperGetterCalls\":"<<ownerHelperGetterCalls.load()
             <<",\"ownerNullHelperGetterResults\":"<<ownerNullHelperGetterResults.load()<<",\"events\":[";
         const Id first=count_>(Id)rows_.size()?count_-rows_.size():0;
         for(Id i=first;i<count_;++i){
@@ -90,6 +96,8 @@ public:
                 s<<",\"stockPreparations\":"<<w.preparations<<",\"registeredHelperType\":\""<<w.registeredHelperType
                  <<"\",\"helperGetter\":\""<<w.helperGetter<<"\",\"getterCalls\":"<<w.getterCalls<<",\"getterMonitorMask\":"<<w.getterMonitorMask
                  <<",\"getterReturnedHelper\":"<<w.getterReturnedHelper<<",\"getterReturnedNull\":"<<w.getterReturnedNull;
+                s<<",\"helperUsePath\":\""<<w.helperUsePath<<'"';
+                if(w.helperUseReason)s<<",\"helperUseReason\":\""<<w.helperUseReason<<'"';
                 if(w.changeStep)s<<",\"helperChangeStep\":\""<<w.changeStep<<"\",\"changePass\":"<<w.changedPass;
                 if(w.helperCopy){
                     const auto& copy=*w.helperCopy;

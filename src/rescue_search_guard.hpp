@@ -8,7 +8,7 @@ namespace standalone::grapple_rescue::search {
 namespace parts=player_melee_participants;
 namespace paired=tw_player_paired;
 using Resolve=Id(__fastcall*)(Id);
-inline Resolve stockResolve{};
+inline Resolve stockResolve{},stockAttackerRow{};
 inline constexpr std::array typeTables{paired::PlayerRow,paired::CharacterRow,paired::NetCharacterRow};
 inline constexpr std::array typeNames{"Player","Character","NetCharacter"};
 inline std::array<Resolve,3> stockGetters{};
@@ -123,57 +123,105 @@ template<unsigned Kind> Id __fastcall ParticipantGetter(Id participant){
     return result;
 }
 
-struct RefusedAtUse {};
-[[noreturn]] inline void Refuse(Selection& s,const char* reason){
-    s.witness.preparationRefusal=reason;
-    ++ownerHelperUseRefusals;
-    throw RefusedAtUse{};
-}
-[[noreturn]] inline void EmptyAtUse(Selection& s){
-    auto& w=s.witness;
-    ++ownerEmptyHelperAtUse;
-    if(w.prepared&&(*w.prepared)[0].matches)Changed(w,"after stock preparation",w.preparations);
-    Refuse(s,"rescue helper handle empty at use");
-}
-inline void CheckUseRows(Selection& s,Id row,bool resolverReturned){
-    const auto rows=parts::Roles(s.searchList);
-    auto& w=s.witness;
-    const auto& ready=w.atUse.emplace(Roles(s,rows));
-    if(!row||row!=rows.attacker)Refuse(s,"rescue helper row missing or changed at use");
-    if(ready[0].emptyHandle){
-        if(resolverReturned)Changed(w,"stock helper resolver",w.preparations);
-        EmptyAtUse(s);
+inline Id NoMatch(Selection& s,const char* reason){
+    s.checkedHelper={};
+    if(!s.witness.preparationRefusal){
+        ++ownerHelperUseRefusals;
+        ++helperStockEarlyOuts;
+        s.witness.preparationRefusal=reason;
+        s.witness.helperUsePath="stock no-match";
     }
-    if(!ready[0].matches)Refuse(s,"rescue helper handle unreadable or changed at use");
-    if(!ready[1].matches)Refuse(s,"rescue infected handle missing or changed at use");
+    return 0;
 }
-inline Id __fastcall HelperAtUse(Id row){
+inline Id VerifiedHelper(const Selection& s){
+    const Id body=mem::Resolve(s.handles[0]);
+    if(!body)return 0;
+    const auto actor=guest_combat::Identify(body);
+    return actor.id==s.actors[0]&&actor.handle.generation==s.handles[0].generation&&
+           SameActor(actor.handle,s.handles[0])&&actor.Matches(body)?body:0;
+}
+inline const char* UseContext(const Selection& s,Id row,parts::Rows rows,const std::array<SearchRole,2>& roles){
+    if(!row||rows.attacker!=row)return "rescue helper row missing or changed at use";
+    if(!roles[0].handleRead)return "rescue helper row unreadable at use";
+    if(!roles[1].matches)return "rescue infected handle missing or changed at use";
+    Id entry{};
+    if(!mem::Read(s.searchList-0x40+0x4a40,entry)||entry!=s.attempt.grab.Stock(s.family).entry)
+        return "rescue search entry changed at use";
+    if(!s.current||!s.current(s.binding))return "rescue binding changed at use";
+    return nullptr;
+}
+// Stock tests the first attacker-row lookup for absence. Resolve once at that
+// nullable boundary. A zero return lets Find run its own missing-row path.
+inline Id __fastcall CheckedHelperRow(Id list){
+    const Id row=stockAttackerRow(list);
     auto* s=ThisSelection();
-    if(!s||!s->searchList||(row&&row!=s->searchList&&row!=s->searchList+parts::snapshot::RowStride))
-        return stockResolve(row);
+    if(!s||!list||list!=s->searchList)return row;
+    auto& w=s->witness;
     Id expected{};
+    SearchRole input{};
     {
         melee_trace::ErrorState preserve;
         ++ownerHelperUseChecks;
-        CheckUseRows(*s,row,false);
-        Id move{};
-        if(!mem::Read(s->searchList-0x40+0x4a40,move)||move!=s->attempt.grab.Stock(s->family).entry)
-            Refuse(*s,"rescue search entry changed at use");
-        if(!s->current||!s->current(s->binding))Refuse(*s,"rescue binding changed at use");
-        expected=mem::Resolve(s->handles[0]);
+        s->checkedHelper={};
+        if(w.preparationRefusal)return 0;
+        const auto rows=parts::Roles(list);
+        const auto& before=w.atUse.emplace(Roles(*s,rows));
+        input=before[0];
+        if(input.emptyHandle){
+            ++ownerEmptyHelperAtUse;
+            if(w.prepared&&(*w.prepared)[0].matches)Changed(w,"after stock preparation",w.preparations);
+        }
+        expected=VerifiedHelper(*s);
+        if(!expected)return NoMatch(*s,"bound rescue helper no longer resolves at use");
+        if(const char* reason=UseContext(*s,row,rows,before))return NoMatch(*s,reason);
     }
-    const auto actor=stockResolve(row);
+    // The stock resolver may clear the row or return a different actor. Do not
+    // call it on an unrelated actor or pass its result directly to the consumer.
+    const Id resolved=input.matches?stockResolve(row):0;
     melee_trace::ErrorState preserve;
-    CheckUseRows(*s,row,true);
-    if(!actor)Refuse(*s,"stock resolver returned no rescue helper at use");
-    if(actor!=expected)Refuse(*s,"stock resolver returned a different rescue helper at use");
-    return actor;
+    const auto rows=parts::Roles(list);
+    const auto& after=w.atUse.emplace(Roles(*s,rows));
+    if(after[0].emptyHandle&&!input.emptyHandle){
+        ++ownerEmptyHelperAtUse;
+        Changed(w,"stock helper resolver",w.preparations);
+    }
+    if(VerifiedHelper(*s)!=expected)return NoMatch(*s,"bound rescue helper changed during resolution");
+    if(const char* reason=UseContext(*s,row,rows,after))return NoMatch(*s,reason);
+    const bool restored=!input.matches||!after[0].matches||resolved!=expected;
+    if(restored)w.helperUseReason=input.emptyHandle||after[0].emptyHandle?"empty helper row":
+        !input.matches||!after[0].matches?"changed helper row":!resolved?"empty stock resolver result":"different stock resolver result";
+    s->checkedHelper={row,expected,restored};
+    return row;
+}
+// Between the stock null check and its actor use, these two call sites consume
+// the same result. Neither re-enters the resolver or changes the search row.
+inline Id __fastcall RowForHelperUse(Id list){
+    auto* s=ThisSelection();
+    if(s&&list&&list==s->searchList&&s->checkedHelper.actor)return s->checkedHelper.row;
+    return stockAttackerRow(list);
+}
+inline Id __fastcall HelperAtUse(Id row){
+    auto* s=ThisSelection();
+    if(!s||!s->searchList||!row||row!=s->checkedHelper.row||!s->checkedHelper.actor)return stockResolve(row);
+    const auto checked=std::exchange(s->checkedHelper,CheckedHelper{});
+    if(checked.restored){
+        ++helperRestoredAtUse;
+        s->witness.helperRestored=true;
+        s->witness.helperUsePath="verified helper";
+    }else{
+        ++helperStockAtUse;
+        s->witness.helperUsePath="stock helper";
+    }
+    return checked.actor;
 }
 struct ScopedList {
     Selection* s{};
     Id previous{};
-    ScopedList(Selection* selection,Id list):s(selection),previous(s?std::exchange(s->searchList,list):0){}
-    ~ScopedList(){if(s)s->searchList=previous;}
+    CheckedHelper priorHelper{};
+    ScopedList(Selection* selection,Id list):s(selection){
+        if(s){previous=std::exchange(s->searchList,list);priorHelper=std::exchange(s->checkedHelper,CheckedHelper{});}
+    }
+    ~ScopedList(){if(s){s->searchList=previous;s->checkedHelper=priorHelper;}}
 };
 inline std::uint8_t Find(Selection& s,void* params,void* output,r24_melee_owner::FindFn find){
     const auto list=reinterpret_cast<Id>(params)+0x40;
@@ -183,15 +231,20 @@ inline std::uint8_t Find(Selection& s,void* params,void* output,r24_melee_owner:
         const auto rows=parts::Roles(list);
         s.witness.before=Roles(s,rows);
         // Rows may acquire or replace their handles in stock preparation.
-        if(!rows.attacker){s.witness.preparationRefusal="rescue search requires one helper and one infected row";return 0;}
+        if(!rows.attacker)return static_cast<std::uint8_t>(NoMatch(s,"rescue search requires one helper and one infected row"));
     }
-    try{return find(params,output);}
-    catch(const RefusedAtUse&){return 0;}
+    const auto result=find(params,output);
+    return s.witness.preparationRefusal?0:result;
 }
 inline bool Prepare(Id base){
     namespace pin=retail::rescue_search;
     stockResolve=reinterpret_cast<Resolve>(base+pin::ResolveRow);
-    if(MH_CreateCallHook(reinterpret_cast<void*>(base+pin::HelperUseCall),reinterpret_cast<void*>(stockResolve),
+    stockAttackerRow=reinterpret_cast<Resolve>(base+pin::AttackerRow);
+    if(MH_CreateCallHook(reinterpret_cast<void*>(base+pin::CheckedRowCall),reinterpret_cast<void*>(stockAttackerRow),
+                         reinterpret_cast<void*>(&CheckedHelperRow))!=MH_OK||
+       MH_CreateCallHook(reinterpret_cast<void*>(base+pin::UseRowCall),reinterpret_cast<void*>(stockAttackerRow),
+                         reinterpret_cast<void*>(&RowForHelperUse))!=MH_OK||
+       MH_CreateCallHook(reinterpret_cast<void*>(base+pin::HelperUseCall),reinterpret_cast<void*>(stockResolve),
                          reinterpret_cast<void*>(&HelperAtUse))!=MH_OK)return false;
     r24_melee_owner::observePreparation=&Preparation;
     parts::snapshot::observeCopyInput=&BeforeCopy;

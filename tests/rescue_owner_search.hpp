@@ -20,22 +20,25 @@ using f::Store;
 constexpr Id HelperId=2390881404679526655ULL,VictimId=5008278420455340480ULL;
 constexpr Id EnemyId=14514635994184636453ULL,Spawner=5454861603677196160ULL;
 enum class Case {EmptyHelper,Fit,Decline,EmptyEnemy,StaleHelper,BadInput,Corrected,Ready,NoRefresh,OtherCursor,
-                 LateEmpty,Repeated,NullResult,ResolverClears,ResolverReturnsOld,GetterPlayer,GetterCharacter,GetterNet};
+                 LateEmpty,Repeated,NullResult,ResolverClears,ResolverReturnsOld,RetiredHelper,RetiredInResolver,WrongResolver,MissingRow,ChangedEntry,RestoredFit,GetterPlayer,GetterCharacter,GetterNet};
 struct Observed {
     Case test{};
     Id helperRow{},enemyRow{},helperBody{},enemyBody{},helperId{},enemyId{};
     Handle helper{};
     unsigned preparations{},finds{},safeUses{},nullUses{},fits{};
     bool guarded{};
+    unsigned normalReturns{},missingRows{},resolverCalls{};
 };
 inline thread_local Observed* observing{};
 inline guard::Resolve retailResolve{};
 struct CounterSet {
     Id prepare=g::ownerStockPreparations.load(),repeat=g::ownerRepeatedPreparations.load(),loss=g::ownerPreparedHelperEmpties.load(),
        use=g::ownerHelperUseChecks.load(),empty=g::ownerEmptyHelperAtUse.load(),refused=g::ownerHelperUseRefusals.load(),
-       getters=g::ownerHelperGetterCalls.load(),nullGetters=g::ownerNullHelperGetterResults.load();
+       getters=g::ownerHelperGetterCalls.load(),nullGetters=g::ownerNullHelperGetterResults.load(),
+       stock=g::helperStockAtUse.load(),restored=g::helperRestoredAtUse.load(),early=g::helperStockEarlyOuts.load();
     CounterSet Since(const CounterSet& a) const{
-        return {prepare-a.prepare,repeat-a.repeat,loss-a.loss,use-a.use,empty-a.empty,refused-a.refused,getters-a.getters,nullGetters-a.nullGetters};
+        return {prepare-a.prepare,repeat-a.repeat,loss-a.loss,use-a.use,empty-a.empty,refused-a.refused,getters-a.getters,nullGetters-a.nullGetters,
+                stock-a.stock,restored-a.restored,early-a.early};
     }
 };
 struct Result {
@@ -46,12 +49,15 @@ struct Result {
 };
 inline Id __fastcall Getter(Id){return observing->test==Case::GetterCharacter?0:observing->helperBody;}
 inline Id __fastcall Resolve(Id row){
+    ++observing->resolverCalls;
     if(observing->test==Case::ResolverClears)Store(row+0x140,Handle{});
     const Id actor=retailResolve(row);
     if(observing->test==Case::ResolverReturnsOld){
         Check(actor==observing->helperBody,"resolver captured the bound helper before its row cleared");
         Store(row+0x140,Handle{});
     }
+    if(observing->test==Case::RetiredInResolver)Store(observing->helperBody+0x94,observing->helper.generation+1);
+    if(observing->test==Case::WrongResolver)return observing->enemyBody;
     return observing->test==Case::NullResult?0:actor;
 }
 inline void* __fastcall Copy(void* to,const void* from){
@@ -76,7 +82,7 @@ inline void __fastcall Prepare(void* list,std::uint32_t mode){
     }
     Handle copied{};
     Check(g::mem::Read(o.helperRow+0x140,copied),"fixture helper input");
-    if(o.test==Case::EmptyHelper||(o.test==Case::Repeated&&o.preparations==2))copied={};
+    if(o.test==Case::EmptyHelper||o.test==Case::RestoredFit||(o.test==Case::Repeated&&o.preparations==2))copied={};
     if(o.test==Case::StaleHelper)++copied.generation;
     if(o.test==Case::Corrected)copied=o.helper;
     alignas(16) std::array<std::byte,0x150> source{};
@@ -93,12 +99,23 @@ inline std::uint8_t __fastcall Find(void* params,void* output){
     if(o.test!=Case::NoRefresh)owner::PrepareRows(list,0xffffffffu);
     if(o.test==Case::Repeated)owner::PrepareRows(list,0xffffffffu);
     if(o.test==Case::LateEmpty)Store(o.helperRow+0x140,Handle{});
-    const Id helper=o.guarded?guard::HelperAtUse(o.helperRow):retailResolve(o.helperRow);
+    if(o.test==Case::RetiredHelper)Store(o.helperBody+0x94,o.helper.generation+1);
+    if(o.test==Case::MissingRow)Store(o.helperRow+0x1260,std::uint8_t{2});
+    if(o.test==Case::ChangedEntry)Store(reinterpret_cast<Id>(params)+0x4a40,Id{});
+    const Id listId=reinterpret_cast<Id>(list);
+    if(o.guarded&&!guard::CheckedHelperRow(listId)){
+        ++o.missingRows;
+        Check(!g::CandidateInSearch(output),"a canceled search cannot submit a later candidate");
+        ++o.normalReturns;
+        // Exercise the outer fail-closed return even if a generic candidate is reported.
+        return o.test==Case::MissingRow?1:0;
+    }
+    const Id helper=o.guarded?guard::HelperAtUse(guard::RowForHelperUse(listId)):retailResolve(o.helperRow);
     // The baseline stops on the observed null return. The WER supplies the historical outcome.
-    if(!helper){++o.nullUses;return 0;}
+    if(!helper){++o.nullUses;++o.normalReturns;return 0;}
     Check(helper==o.helperBody&&retailResolve(o.enemyRow)==o.enemyBody,"selection body agrees with the independent resolver");
     ++o.safeUses;
-    const bool fit=o.test==Case::Fit||o.test==Case::Corrected;
+    const bool fit=o.test==Case::Fit||o.test==Case::Corrected||o.test==Case::RestoredFit;
     if(fit){
         const Id def=*static_cast<const Id*>(output);
         std::array<Id,16> args{def,o.helperId,o.enemyId};
@@ -106,7 +123,7 @@ inline std::uint8_t __fastcall Find(void* params,void* output){
         g::EvaluateFit(&answer,0x18368,16,args.data());
         Check(answer==1,"controlled fit returned its answer");++o.fits;
     }
-    SetLastError(746);
+    ++o.normalReturns;SetLastError(746);
     return fit?1:0;
 }
 inline Result Search(const g::Attempt& press,g::Family family,Case test,std::array<Id,3> ids,std::array<unsigned,3> gens,
@@ -156,22 +173,33 @@ inline Result Search(const g::Attempt& press,g::Family family,Case test,std::arr
 }
 inline void Controls(const g::Attempt& tap,g::Family family,const std::array<unsigned,3>& gens){
     for(auto test:{Case::Fit,Case::Decline,Case::EmptyEnemy,Case::StaleHelper,Case::BadInput,Case::Corrected,
-                   Case::Ready,Case::NoRefresh,Case::OtherCursor,Case::LateEmpty,Case::Repeated,Case::NullResult,Case::ResolverClears,Case::ResolverReturnsOld,
-                   Case::GetterPlayer,Case::GetterCharacter,Case::GetterNet}){
+                   Case::Ready,Case::NoRefresh,Case::OtherCursor,Case::LateEmpty,Case::Repeated,Case::NullResult,Case::ResolverClears,
+                   Case::ResolverReturnsOld,Case::RetiredHelper,Case::RetiredInResolver,Case::WrongResolver,Case::MissingRow,
+                   Case::ChangedEntry,Case::RestoredFit,Case::GetterPlayer,Case::GetterCharacter,Case::GetterNet}){
         const auto r=Search(tap,family,test,{HelperId,VictimId,EnemyId},gens);
-        const bool refused=test==Case::EmptyEnemy||test==Case::StaleHelper||test==Case::BadInput||
-                           test==Case::LateEmpty||test==Case::Repeated||test==Case::NullResult||test==Case::ResolverClears||test==Case::ResolverReturnsOld;
+        const bool early=test==Case::EmptyEnemy||test==Case::RetiredHelper||test==Case::RetiredInResolver||
+                         test==Case::MissingRow||test==Case::ChangedEntry;
+        const bool restore=test==Case::StaleHelper||test==Case::BadInput||test==Case::LateEmpty||test==Case::Repeated||
+                           test==Case::NullResult||test==Case::ResolverClears||test==Case::ResolverReturnsOld||
+                           test==Case::WrongResolver||test==Case::RestoredFit;
+        const bool fit=test==Case::Fit||test==Case::Corrected||test==Case::RestoredFit;
         Check(r.calls.finds==1&&r.calls.preparations==(test==Case::NoRefresh?0u:test==Case::Repeated?2u:1u),"only stock schedules preparation");
-        Check(r.calls.safeUses==unsigned(!refused)&&r.calls.nullUses==0&&r.counters.refused==unsigned(refused),"guard precedes the unsafe consumer");
-        Check(r.counters.use==unsigned(test!=Case::OtherCursor)&&r.counters.repeat==unsigned(test==Case::Repeated),"only the exact search counts");
-        Check(r.selected==(test==Case::Fit||test==Case::Corrected)&&r.calls.fits==unsigned(r.selected),"fit and input repair remain eligible");
+        Check(r.calls.normalReturns==1&&r.calls.missingRows==unsigned(early)&&r.calls.safeUses==unsigned(!early)&&
+              !r.calls.nullUses&&r.counters.early==unsigned(early)&&r.counters.refused==unsigned(early),"all three paths return normally");
+        Check(r.counters.use==unsigned(test!=Case::OtherCursor)&&r.counters.repeat==unsigned(test==Case::Repeated)&&
+              r.counters.restored==unsigned(restore)&&r.counters.stock==unsigned(!early&&!restore&&test!=Case::OtherCursor),
+              "verified, stock and missing-row routes are mutually exclusive");
+        Check(r.selected==fit&&r.calls.fits==unsigned(fit),"restoration preserves the original fit decision");
+        if(early)Check(r.witness.preparationRefusal&&std::string_view(r.witness.helperUsePath)=="stock no-match","named no-match");
+        if(restore)Check(!r.witness.preparationRefusal&&r.witness.helperRestored&&r.witness.helperUseReason&&
+                         std::string_view(r.witness.helperUsePath)=="verified helper","restored only a verified live helper");
+        if(test==Case::RetiredInResolver)Check(r.calls.resolverCalls==1&&!r.calls.safeUses,"generation rechecked after the resolver");
+        if(test==Case::RetiredHelper)Check(!r.calls.resolverCalls&&!r.calls.safeUses,"no stale actor read for a retired helper");
         if(test==Case::Corrected)Check(!r.witness.before[0].matches&&(*r.witness.atUse)[0].matches,"input mismatch may be repaired by stock");
         if(test==Case::LateEmpty)Check(r.counters.loss==0&&r.counters.empty==1&&std::string_view(r.witness.changeStep)=="after stock preparation","late loss at use");
         if(test==Case::ResolverClears||test==Case::ResolverReturnsOld)
             Check(r.counters.loss==0&&r.counters.empty==1&&(*r.witness.atUse)[0].emptyHandle&&
-                  std::string_view(r.witness.changeStep)=="stock helper resolver"&&
-                  std::string_view(r.witness.preparationRefusal)=="rescue helper handle empty at use",
-                  "both null and nonzero resolver returns preserve the named final-read refusal");
+                  std::string_view(r.witness.changeStep)=="stock helper resolver"&&r.calls.resolverCalls==1,"verify both return shapes once");
         if(test==Case::Repeated)Check(r.counters.loss==1&&r.counters.empty==1&&r.witness.changedPass==2,"loss on a second preparation");
         if(test>=Case::GetterPlayer){
             const unsigned k=static_cast<unsigned>(test)-static_cast<unsigned>(Case::GetterPlayer);
@@ -276,7 +304,7 @@ void Archive(Id scope,const g::Cast& cast,Poll poll,unsigned& insertions){
             }
             const auto before=insertions;
             poll(false);poll(true);
-            unsigned finds{},safe{},unsafe{},refused{};
+            unsigned finds{},safe{},unsafe{},refused{},stock{},restores{},early{},returns{};
             std::string outcome;
             if(row.coveredBy){
                 Check(g::choice.current.press==row.coveredBy&&insertions==before,"covered tap joins the original command");
@@ -298,6 +326,9 @@ void Archive(Id scope,const g::Cast& cast,Poll poll,unsigned& insertions){
                                             row.actors,row.generations,adapters[which],which==2);
                         finds+=r.calls.finds;safe+=r.calls.safeUses;unsafe+=r.calls.nullUses;
                         refused+=r.witness.preparationRefusal!=nullptr;
+                        stock+=static_cast<unsigned>(r.counters.stock);restores+=static_cast<unsigned>(r.counters.restored);
+                        early+=static_cast<unsigned>(r.counters.early);returns+=r.calls.normalReturns;
+                        if(which==2&&row.gate=="crash"&&r.counters.restored)outcome="verified helper; fit unrecorded";
                         if(unsafe||refused){outcome=unsafe?"null at historical use":r.witness.preparationRefusal;break;}
                     }
                     return false;
@@ -309,12 +340,13 @@ void Archive(Id scope,const g::Cast& cast,Poll poll,unsigned& insertions){
                 }
             }
             if(row.gate=="crash"){
-                Check(which==0?(unsafe==1&&finds==1):which==1?(refused==1&&!finds):(refused==1&&finds==1&&!safe&&!unsafe),
+                Check(which==0?(unsafe==1&&finds==1):which==1?(refused==1&&!finds):(!refused&&finds==1&&safe==1&&!unsafe&&restores==1&&!early&&returns==1),
                       "recorded crash distinguishes the three selector revisions");
             }else{
                 Check(!unsafe&&!refused&&safe==row.entries.size(),"all historically attempted entries remain eligible");
                 if(row.gate=="facing")Check((outcome=="reserved; fit unrecorded")==offer.admittedByApproach,"measured rear approach");
             }
+            if(which==2)std::cout<<"RESCUE-ROUTE\t"<<row.release<<'\t'<<row.serial<<'\t'<<stock<<'\t'<<restores<<'\t'<<early<<'\t'<<returns<<'\n';
             std::cout<<"RESCUE-PRESS\t"<<row.release<<'\t'<<row.serial<<'\t'<<which<<'\t'<<outcome<<'\t'
                      <<finds<<'\t'<<safe<<'\t'<<unsafe<<'\t'<<refused<<'\t'<<(insertions-before)<<'\n';
         }
@@ -346,6 +378,7 @@ void Replay(Id scope,const g::Cast& helperCast,Poll poll,unsigned& insertions){
     const auto oldCopy=std::exchange(snapshot::originalCopy,&Copy);
     const auto oldBefore=std::exchange(snapshot::observeCopyInput,&guard::BeforeCopy);
     const auto oldAfter=std::exchange(snapshot::observeCopy,&pd::Copied);
+    const auto oldLookup=std::exchange(guard::stockAttackerRow,reinterpret_cast<guard::Resolve>(base+pin::AttackerRow));
     const auto oldResolve=std::exchange(guard::stockResolve,&Resolve);
     const auto oldGetters=guard::stockGetters;guard::stockGetters.fill(&Getter);
     const auto oldMask=std::exchange(guard::getterMask,7u);
@@ -388,36 +421,36 @@ void Replay(Id scope,const g::Cast& helperCast,Poll poll,unsigned& insertions){
         const auto result=decision.Decide(tap,grab,true,false,[&]{
             const auto r=Search(tap,family,Case::EmptyHelper,{HelperId,VictimId,EnemyId},gens);
             const auto& w=r.witness;
-            Check(!r.selected&&r.calls.finds==1&&!r.calls.safeUses&&!r.calls.nullUses&&r.calls.preparations==1,"stock enters once; no unsafe consumer");
+            Check(!r.selected&&r.calls.finds==1&&r.calls.safeUses==1&&!r.calls.nullUses&&r.calls.preparations==1&&r.calls.normalReturns==1,"verified helper reached stock once; clean return");
             Check(r.counters.prepare==1&&!r.counters.repeat&&r.counters.loss==1&&r.counters.use==1&&r.counters.empty==1&&
-                  r.counters.refused==1&&!r.counters.getters&&!r.counters.nullGetters,"isolated crash press status deltas");
+                  !r.counters.refused&&!r.counters.getters&&!r.counters.nullGetters&&r.counters.restored==1&&!r.counters.stock&&!r.counters.early,"isolated crash press status deltas");
             Check(w.before[0].matches&&w.before[0].generation==gens[0]&&w.before[1].matches&&w.before[1].generation==gens[2]&&
                   w.prepared&&(*w.prepared)[0].prepared&&(*w.prepared)[0].emptyHandle&&(*w.prepared)[1].matches&&w.atUse&&(*w.atUse)[0].emptyHandle&&
                   w.helperCopy&&w.helperCopy->handleRead&&w.helperCopy->emptyHandle&&w.helperCopy->before.matches&&w.helperCopy->after.emptyHandle&&
-                  std::string_view(w.changeStep)=="stock snapshot copy"&&std::string_view(w.preparationRefusal)=="rescue helper handle empty at use",
-                  "before/copy/after/final readback and precise refusal");
+                  std::string_view(w.changeStep)=="stock snapshot copy"&&!w.preparationRefusal&&w.helperRestored&&std::string_view(w.helperUseReason)=="empty helper row",
+                  "before/copy/after/final readback and independently restored helper");
             if(!host&&joel&&!wall){
                 auto event=std::make_unique<g::Journal>();
                 event->Note("offline owner search",scope,tap,entry,{}, {},nullptr,w.preparationRefusal,&w);
                 std::cout<<"RESCUE-STATUS "<<event->Json()<<'\n';
                 const auto& d=r.counters;
                 std::cout<<"RESCUE-DELTA "<<d.prepare<<' '<<d.repeat<<' '<<d.loss<<' '<<d.use<<' '<<d.empty
-                         <<' '<<d.refused<<' '<<d.getters<<' '<<d.nullGetters<<'\n';
+                         <<' '<<d.refused<<' '<<d.getters<<' '<<d.nullGetters<<' '<<d.stock<<' '<<d.restored<<' '<<d.early<<'\n';
             }
             return r.selected;
         });
         Check(result==g::Step::Ordinary&&decision.Decide(tap,grab,true,false,[]{Check(false,"duplicate owner search");return true;})==result,
               "one disposition for a reserved press");
-        remote.Publish(scope,now,tap,result,{},false,g::Family::Knife,g::ClipDecision{0,g::Refusal::Binding});
+        remote.Publish(scope,now,tap,result,{},false,g::Family::Knife,g::ClipDecision{0,g::Refusal::StockFit});
         g::Channel receiver;
         remote.SendFrames(ownerLink,scope,now,sign,[&](g::Bytes packet){receiver.Receive(packet,helper,scope,now,verify,true,true);});
         const auto reply=receiver.Reply(scope,tap);
-        Check(reply.decision&&reply.decision->refusal==g::Refusal::Binding&&g::choice.Reply(reply.id,reply.step),"binding refusal reaches the physical helper");
+        Check(reply.decision&&reply.decision->refusal==g::Refusal::StockFit&&g::choice.Reply(reply.id,reply.step),"controlled stock fit refusal reaches the physical helper");
         poll(false);poll(false);
         Check(insertions==before+1&&!g::choice.deferred,"one restored command on the physical helper");
         Controls(tap,family,gens);
         std::cout<<"RESCUE-MATRIX "<<(host?"host":"guest")<<' '<<(joel?"Joel":"Ellie")<<' '<<(wall?"wall":"open")
-                 <<" stock=1 unsafe=0 restored=1 validFit=1\n";
+                 <<" stock=1 unsafe=0 restored=1 validFit=1 verifiedHelper=1 noMatchWhenRetired=1 restoredFit=1\n";
     }
 #ifdef NR_RESCUE_ARCHIVE_COMPARISON
     Archive(scope,helperCast,poll,insertions);
@@ -425,10 +458,11 @@ void Replay(Id scope,const g::Cast& helperCast,Poll poll,unsigned& insertions){
     g::nextPress=previousSerial;g::evaluate=oldEvaluate;pd::originalPlayerFind=oldFind;
     owner::originalPrepare=oldPrepare;owner::observePreparation=oldObserver;
     snapshot::originalCopy=oldCopy;snapshot::observeCopyInput=oldBefore;snapshot::observeCopy=oldAfter;
-    guard::stockResolve=oldResolve;guard::stockGetters=oldGetters;guard::getterMask=oldMask;
+    guard::stockAttackerRow=oldLookup;guard::stockResolve=oldResolve;guard::stockGetters=oldGetters;guard::getterMask=oldMask;
     retailResolve=nullptr;UnmapViewOfFile(view);CloseHandle(map);CloseHandle(file);
-    std::puts("PASS r328 owner rescue search refuses the archived empty helper and restores one command on either seat");
+    std::puts("PASS r328 owner rescue restores the verified helper or takes the stock no-match path on either seat");
     std::puts("PASS rescue helper use guards late and repeated preparation across both seats, characters and grab variants");
     std::puts("PASS final rescue helper row is checked after both null and nonzero resolver returns");
+    std::puts("PASS rescue stock helper, verified replacement and missing-row early-out all return normally");
 }
 }

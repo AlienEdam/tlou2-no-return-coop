@@ -4,6 +4,7 @@
 
 namespace standalone::grapple_rescue {
 namespace mem=native_join::native;
+struct CheckedHelper {Id row{},actor{};bool restored{};};
 struct Selection {
     Attempt attempt{};Id scope{};
     std::array<Id,3> actors{};
@@ -24,6 +25,7 @@ struct Selection {
     Id searchList{},preparingHelperRow{};
     unsigned preparePass{};
     HelperCopy pendingCopy{};
+    CheckedHelper checkedHelper{};
 };
 inline thread_local Selection* selecting{};
 inline Selection* ThisSelection(){return selecting&&selecting->fiber==GetCurrentFiber()?selecting:nullptr;}
@@ -36,6 +38,7 @@ inline Evaluate evaluate{};
 using CandidateEnabled=bool(__fastcall*)(const void*);
 inline CandidateEnabled stockCandidateEnabled{};
 inline bool __fastcall CandidateInSearch(const void* definition){
+    if(auto* s=ThisSelection();s&&s->entered&&s->searchList&&s->witness.preparationRefusal)return false;
     const bool enabled=stockCandidateEnabled(definition);
     if(auto* s=ThisSelection();s&&s->entered){
         melee_trace::ErrorState preserve;
@@ -51,7 +54,7 @@ inline bool __fastcall CandidateInSearch(const void* definition){
 inline const char* MissingPredicate(const Selection& s){
     const auto& w=s.witness;
     if(!w.atUse&&(!w.before[0].matches||!w.before[1].matches))return "named search input role missing or changed";
-    if(!w.after[0].matches||!w.after[1].matches)return "stock preparation lost a named search role";
+    if((!w.after[0].matches&&!w.helperRestored)||!w.after[1].matches)return "stock preparation lost a named search role";
     if(!w.candidates)return "no candidate reached the stock definition gate";
     if(!w.named)return "requested entry absent from evaluated candidates";
     if(!w.enabled)return "stock definition registry refused the requested entry";
