@@ -271,6 +271,10 @@ try {
     if($LASTEXITCODE){throw 'Two independent game-frame timelines did not produce matching movement and facing in both directions'}
     & $Python -B "$root\tools\test_tw_player_trace.py"
     if($LASTEXITCODE){throw 'Role-specific player transform analyzer fixtures failed'}
+    & "$out\standalone-tests.exe" player-traversal "$out\player-traversal"
+    if($LASTEXITCODE){throw 'Player traversal draw fixture failed'}
+    & $Python -B "$root\tools\test_player_traversal.py" "$out\player-traversal"
+    if($LASTEXITCODE){throw 'Paired player traversal height comparison failed'}
     Compile "$root\tests\partner_footsteps.cpp" 'partner-footsteps-tests'
     Compile "$src\third_party\twelve_weeks_anim\anim-fx.cpp" 'tw-vendor-anim-fx-fixture'
     $footstepObjects=@('partner-footsteps-tests','tw-vendor-anim-fx-fixture','tw-vendor-anim-rx','tw-vendor-anim-tx',

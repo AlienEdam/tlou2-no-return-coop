@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "tw_player_root_commit.hpp"
+#include "player_traversal.hpp"
 #include "tw_player_paired.hpp"
 #include "tw_player_dodge_root.hpp"
 #include "tw_player_dodge_world.hpp"
@@ -126,8 +127,10 @@ public:
 inline bool StillOrdinary(std::uintptr_t actor,Id now){
     return !r97_players::Held(actor,now)&&tw_player_paired::Ordinary(actor);
 }
-inline RootAccess Access(std::uintptr_t actor,Id now,bool newFrame=false){
-    if(r97_players::NonDodgeHeld(actor,now)){tw_player_dodge_world::Clear();return {};}
+inline RootAccess Access(std::uintptr_t actor,Id now,bool newFrame=false,player_traversal::Gate* refusal=nullptr){
+    using Gate=player_traversal::Gate;
+    auto blocked=[&](Gate reason){if(refusal)*refusal=reason;return RootAccess{};};
+    if(r97_players::NonDodgeHeld(actor,now)){tw_player_dodge_world::Clear();return blocked(Gate::SignedHold);}
     const bool held=r97_players::Held(actor,now);
     tw_player_dodge_root::Episode dodge{};
     const auto session=sessionForDodge.load(std::memory_order_acquire);
@@ -138,22 +141,25 @@ inline RootAccess Access(std::uintptr_t actor,Id now,bool newFrame=false){
             commit::Parent parent{};
             if(mem::Read(actor+0x100,parent)&&commit::Unparented(parent))
                 return contact;
-            return {};
+            return blocked(Gate::Parent);
         }
     }
     auto epoch=tw_player_dodge_root::Current(actor,now,session,&dodge);
+    Gate reason=held?Gate::Held:Gate::Unverified;
     if(!held&&(!epoch||dodge.participants!=tw_player_dodge_root::Participants::IndependentSolo)){
-        if(tw_player_paired::Ordinary(actor))return {RootMode::Ordinary,0};
+        const auto state=tw_player_paired::Classify(mem::game,actor);
+        if(state==tw_player_paired::State::Ordinary)return {RootMode::Ordinary,0};
+        if(state==tw_player_paired::State::Paired)reason=Gate::Paired;
         epoch=0;
     }
     if(!epoch)epoch=tw_player_dodge_world::Current(actor,now,session,dodge,newFrame);
     commit::Parent parent{};
-    if(!epoch)return {};
+    if(!epoch)return blocked(reason);
     if(!mem::Read(actor+0x100,parent)||!commit::Unparented(parent)){
         if(dodge.participants==tw_player_dodge_root::Participants::OwnerWorld)
             tw_player_dodge_world::Revoke(epoch,tw_player_dodge_world::Gate::Attachment);
         else tw_player_dodge_world::ParentChanged(actor,session,dodge);
-        return {};
+        return blocked(Gate::Parent);
     }
     return {RootMode::ContextualDodge,epoch,dodge};
 }
@@ -174,15 +180,16 @@ inline bool __fastcall Select(std::uintptr_t actor,std::uint32_t generation,comm
        !mem::Read(actor+0x5239,changing)||changing||!HasLife(actor,live)||live!=current.life)return false;
     selected={current.serial,current.frame,current.lowerSeq,current.upperSeq};return true;
 }
-inline void Publish(Id ticket,Id session,Id serial,Id now,Id received,Id look,std::uintptr_t actor,mem::Handle local,
+inline bool Publish(Id ticket,Id session,Id serial,Id now,Id received,Id look,std::uintptr_t actor,mem::Handle local,
                     mem::Handle partner,const Health& life,const Body& desired,RootAccess access={RootMode::Ordinary,0},std::uint32_t lower=0,std::uint32_t upper=0){
-    if(!Fresh(now,received)||!serial||!look||access.mode==RootMode::Blocked||Access(actor,now)!=access)return;
+    if(!Fresh(now,received)||!serial||!look||access.mode==RootMode::Blocked||Access(actor,now)!=access)return false;
     Target update{serial,received+native_join::ReplicaReportMs,look,actor,local,partner,life,{},access,lower,upper};
-    if(!commit::ReadAccepted(actor,desired,update.frame)){++rejected;return;}
+    if(!commit::ReadAccepted(actor,desired,update.frame)){++rejected;return false;}
+    bool admitted=false;
     commit::Change([&]{
         if(MatchesSession(ticket,session)&&native_join::shared.actorAllowed.load()&&local!=partner&&mem::Seat(0)==local&&
            mem::Resolve(partner)==actor&&mem::Seat(1)==partner){
-            target=update;passActor.store(actor,std::memory_order_release);++published;
+            target=update;passActor.store(actor,std::memory_order_release);++published;admitted=true;
             if(access.mode==RootMode::CoverImpact)++coverImpactPlacements;
             if(access.mode==RootMode::KnifeImpact)++knifeImpactPlacements;
             if(access.afterImpactDeath)++afterDeathImpactPlacements;
@@ -192,6 +199,7 @@ inline void Publish(Id ticket,Id session,Id serial,Id now,Id received,Id look,st
             }
         }
     });
+    return admitted;
 }
 inline std::string Status(){
     return "{\"admittedFrames\":"+std::to_string(published.load())+",\"admissionReadbackMisses\":"+std::to_string(rejected.load())+

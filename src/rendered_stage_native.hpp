@@ -776,6 +776,9 @@ template<class Hook> bool Prepare(std::uintptr_t base,bool practice,Hook hook){
     bystander::observeOrdinary=&OrdinaryWrite;
     ordinary_transition::frameClock=&RenderFrame;
     enemy_animation::ordinaryPoseBoundary=&OrdinaryPoseBoundary;
+    animation::visibleTraversalRig=[](std::uintptr_t actor){
+        std::uintptr_t component{};const auto view=QueryVisibility(actor,component);return view.known&&view.visible;
+    };
     animation::stageAfterAttachment=&AfterSeat;enemy_animation::stageAfterJob=&AfterJob;enemy_animation::observeJob=&AroundJob;
     return true;
 }

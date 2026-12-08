@@ -910,7 +910,7 @@ template<class Fn> bool Hook(std::uintptr_t rva,Fn callback,Fn& original) {
 }
 bool VerifyPlayerLocator(std::uintptr_t base){return tw_player_locator::Verify(base);}
 bool VerifyEnemyHealthMethods(std::uintptr_t base){return guest_combat::HealthMethodsMatch(base);}
-bool VerifyPlayerRootCommit(std::uintptr_t base){return tw_player_root_commit::Verify(base)&&tw_player_root_owner::Verify(base);}
+bool VerifyPlayerRootCommit(std::uintptr_t base){return tw_player_root_commit::Verify(base)&&tw_player_root_owner::Verify(base)&&player_traversal::Verify(base);}
 bool VerifyPeerDeathDamage(std::uintptr_t base){return peer_death_damage::Verify(base);}
 bool VerifyEnemyDeathPresentation(std::uintptr_t base){return enemy_death::retail::Verify(base);}
 bool VerifyAssaultClocks(std::uintptr_t base){return std::all_of(assault_clock::retail::Pins.begin(),assault_clock::retail::Pins.end(),[&](const auto& p){return enemies::Matches(base,p);});}
@@ -1022,7 +1022,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     }))return start_report::Refused(__LINE__);
     if(!tw_player_root_owner::Verify(base)||!tw_player_locator::Prepare(base)||!tw_player_weapon::Verify(base)||MH_Initialize()!=MH_OK||!nj::ui::Prepare()||
        !action_group::Prepare(base)||
-       !tw_player_root_commit::Prepare(base,&tw_player_root_owner::Select)||
+       !tw_player_root_commit::Prepare(base,&tw_player_root_owner::Select)||!player_traversal::Prepare(base)||
        !tw_player_inputs::Prepare(base)||
        !partner_collision::native::Prepare(base,&tw_player_native::CollisionRoom)||
        !tw_player_frame::Prepare(base,&MovementFrame))return start_report::Refused(__LINE__);

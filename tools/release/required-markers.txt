@@ -447,3 +447,5 @@ PASS r332 default ordinary profile leaves all three stock clicker trace sites un
 PASS r332 optional stock trace propagates exceptions and measures unarmed forwarding
 PASS r332 standing stalker entry rejects excessive correction on either displayed role
 PASS r332 signed runner shove and release match independent drawings on both observer seats
+PASS r333 passive traversal captures both completed rigs across held roots, stale callbacks and ordinary travel
+PASS r333 traversal heights compare independent physical and observer draws within 0.15 m on both seats

@@ -360,6 +360,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
             pin_audit::worker.Status(out);
             out<<",\"playerFaceStreams\":"<<r97_players::FaceStreamStatus();
             out<<",\"partnerHeadPose\":"<<r97_players::HeadPoseStatus();
+            out<<",\"playerTraversal\":";player_traversal::Write(out,player_traversal::journal.Read(false),false);
             out<<",\"playerRootOwnership\":"<<tw_player_root_owner::Status()<<",\"playerMovementTraceSummary\":"<<tw_trace::tape.Summary()
                <<",\"statusWriter\":"<<status_writer::Json()<<"}";
             auto statusText=out.str();
@@ -368,10 +369,18 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
             host_hang::journal.statusEnd.store(GetTickCount64(),std::memory_order_relaxed);
             Save(std::move(statusText));
             std::string trace;
-            if(tw_trace::tape.TakeJson(trace,now,traceWasPresent&&!tracePresent)){
-                const std::string header=lastTraceHost?"host":"guest";
-                if(!SaveFile(movementPath,
-                         StampSnapshot("{\"build\":\"" NR_STANDALONE_BUILD "\",\"role\":\""+header+"\",\"playerMovementTrace\":"+trace+"}")))tw_trace::tape.RetrySave();
+            static std::uint64_t heightRevision{},heightSavedAt{};
+            const bool leaving=traceWasPresent&&!tracePresent;
+            const bool due=player_traversal::journal.Revision()!=heightRevision&&(leaving||now-heightSavedAt>=4000);
+            if(tw_trace::tape.TakeJson(trace,now,leaving)||due){
+                if(trace.empty())trace=tw_trace::tape.Json();
+                const auto heights=player_traversal::journal.Read(true);
+                std::ostringstream document;document.imbue(std::locale::classic());
+                document<<"{\"build\":\"" NR_STANDALONE_BUILD "\",\"role\":\""<<(lastTraceHost?"host":"guest")
+                        <<"\",\"playerMovementTrace\":"<<trace<<",\"playerTraversal\":";
+                player_traversal::Write(document,heights,true);document<<'}';
+                if(SaveFile(movementPath,StampSnapshot(document.str()))){heightRevision=heights.revision;heightSavedAt=now;}
+                else tw_trace::tape.RetrySave();
             }
         }
         traceWasPresent=tracePresent;

@@ -728,6 +728,7 @@ inline bool TracePresentation(const LeasePtr& lease,SeatRole role,std::uintptr_t
 }
 #include "copy_evaluation.inl"
 inline void (*stageAfterAttachment)(std::uintptr_t,bool){};
+inline bool (*visibleTraversalRig)(std::uintptr_t){};
 using ActorUpdate=std::uintptr_t(__fastcall*)(void*);
 inline ActorUpdate original{};
 inline std::uintptr_t __fastcall Attachments(void* actor){
@@ -737,6 +738,8 @@ inline std::uintptr_t __fastcall Attachments(void* actor){
     const auto role=lease&&native_join::shared.actorAllowed.load()?AttachmentRole(address,*lease):SeatRole::Other;
     const bool owner=role==SeatRole::Local;
     const auto entry=role==SeatRole::Other?tw_trace::Token{}:tw_trace::tape.Attachment(owner,lease->traceId);
+    const auto height=role==SeatRole::Other?player_traversal::Token{}:
+        player_traversal::journal.Attachment(owner?0u:1u,lease->traceId);
     const auto copyEntry=role==SeatRole::Partner?copy_evaluation::Begin(address):copy_evaluation::Entry{};
     // If an earlier native pass has already displaced the copy, let the stock attachment
     // evaluation consume its accepted locator on this frame. Also bracket the attachment itself.
@@ -769,6 +772,14 @@ inline std::uintptr_t __fastcall Attachments(void* actor){
     }
     if(role!=SeatRole::Other&&stageAfterAttachment&&lease==publishedBinding.load()&&native_join::shared.actorAllowed.load())
         stageAfterAttachment(address,owner);
+    if(height){
+        tw_trace::Observation pose{};
+        const bool valid=TracePresentation(lease,role,address,height.look,pose,TracePurpose::Passive);
+        const bool visible=valid&&pose.hasRig&&visibleTraversalRig&&visibleTraversalRig(address);
+        player_traversal::journal.Post(height,r97_players::Micros(),
+            valid&&pose.hasBody?pose.body.position[1]:player_traversal::Missing,
+            visible?pose.rig.position[1]:player_traversal::Missing);
+    }
     SetLastError(error);
     return result;
 }

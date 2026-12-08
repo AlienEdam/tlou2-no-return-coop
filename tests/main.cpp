@@ -341,6 +341,7 @@ static void PartnerWaitDiagnostics() {
 #include "tw_root_commit.hpp"
 #include "tw_root_hardware.hpp"
 #include "tw_root_owner.hpp"
+#include "player_traversal.hpp"
 #include "tw_ingress.hpp"
 #include "tw_player_animation.hpp"
 #include "aim_face_assets.hpp"
@@ -1431,6 +1432,7 @@ int main(int argc,char** argv){
             std::cout<<"PASS player idle face archive playback and rig isolation in both network directions\n";
             return 0;
         }
+        if(argc==3&&std::string_view(argv[1])=="player-traversal"){player_traversal_tests::Run(argv[2]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="guest-throw-reactions"){r77_throw_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="infected-clip-banks"){TestInfectedClipBanks();std::cout<<"PASS r79 infected clip banks, source identity, native fallback and exact host phase\n";return 0;}
         if(argc==2&&std::string_view(argv[1])=="clicker-frenzy-controls"){r78_frenzy::MotionAndRecordingControls();r78_frenzy::TimingControls();std::cout<<"PASS r78 clicker timing and ownership controls\n";return 0;}
