@@ -1,7 +1,9 @@
 # Status
 
-The combined release covers Holdout stability, backpack draws, rescue retries, lethal effects,
-clicker and runner melee, and per-enemy motion. These changes await paired gameplay validation.
+The combined release bounds enemy death holds, presents queued kill effects before damage,
+uses retail rescue approach rules and signed clicker stun at strike selection, and checks
+Ellie's opening backpack panel. Traces record enemy body writers and runner finisher
+placement. These changes await paired gameplay validation.
 
 The table identifies the builds used for each two-PC observation. The release number is in [VERSION](../VERSION).
 
