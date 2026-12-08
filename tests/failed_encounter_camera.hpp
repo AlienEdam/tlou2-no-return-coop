@@ -17,6 +17,7 @@ struct Probe {
     bool skip{};
     unsigned updates{},sets{},resets{};
     int screen{},active{},reset{},result{};
+    std::uintptr_t directSelector{};
 };
 inline Probe* probe{};
 
@@ -24,7 +25,7 @@ inline void* __fastcall StockSelection(void* screen,const char*,unsigned,const c
                                       const void* selector,const void*,const void*){
     auto& p=*probe;
     Check(screen==&p.screen&&GetLastError()==163,"stock receives the physical screen and entry error");
-    if(selector==&p.active){++p.sets;p.screen=53;}
+    if(selector==&p.active||selector==&p.directSelector){++p.sets;p.screen=53;}
     else{Check(selector==&p.reset,"stock receives the original reset selector");++p.resets;p.screen=27;}
     SetLastError(291);return &p.result;
 }
@@ -66,6 +67,20 @@ inline void Exercise(actors::State& bodies){
     const auto both=[&](bool failed=false){
         call(bodies.partner.address,true,failed);call(bodies.host.address,false);
     };
+    p.directSelector=cam::mem::game+cam::MeleeSelector;
+    const auto direct=[&](std::uintptr_t player,bool skip){
+        std::array<std::uint8_t,0x120> controller{};
+        std::memcpy(controller.data()+0x118,&player,sizeof(player));
+        for(unsigned site=0;site<cam::directCalls.size();++site){
+            const auto source=cam::directCalls[site].rva==0xec8ca9?reinterpret_cast<std::uintptr_t>(controller.data()):player;
+            const auto generic=cam::partnerCameraRequestsSkipped.load(),premise=cam::failedRunPartnerSetsSkipped.load();
+            const auto sets=p.sets;p.screen=44;SetLastError(163);
+            const auto result=cam::SelectDirect(&p.screen,"camera",59,"melee",&p.directSelector,nullptr,nullptr,source,site);
+            Check(result==(skip?nullptr:&p.result)&&GetLastError()==(skip?163u:291u)&&p.screen==(skip?44:53)&&
+                  p.sets==sets+!skip&&cam::partnerCameraRequestsSkipped==generic+skip&&cam::failedRunPartnerSetsSkipped==premise,
+                  "direct melee selections follow the physical screen owner while co-op is revoked or the partner retires");
+        }
+    };
     auto& world=standalone::enemies::worldActive;auto& allowed=native_join::shared.actorAllowed;
     const auto partnerSeat=cam::mem::game+0x41227c0,physicalSeat=cam::mem::game+0x41227b0;
     for(const bool host:{false,true}){
@@ -94,11 +109,14 @@ inline void Exercise(actors::State& bodies){
         call(bodies.partner.address,true,false,Change::CloseBoard);
         both(); // Post-failure results after the failed-board lease closed.
         world=true;allowed=false;both(); // A disconnect can close the actor gate first.
+        Check(!cam::IsRemoteRequester(bodies.partner.address),"a revoked co-op seat cannot own a combat input or HUD");
+        direct(bodies.partner.address,true);direct(bodies.host.address,false);
         flow->Begin(2,2,44,{120,2});
         flow->Note(flow->Active(),outcome::Message(outcome::Sid("rogue-run-abandoned")),{130,2});
         flow->Suspend();world=false;both(); // Quit to menu while both seats still resolve.
         actors::Store(partnerSeat,cam::mem::Handle{});both(); // Late hideout worker after seat removal.
         actors::Store(bodies.partner.address+0x0c,std::uint8_t{1});both(); // Retail has marked this body retired.
+        direct(bodies.partner.address,true);direct(bodies.host.address,false);
         actors::Store(bodies.partner.address+0x0c,std::uint8_t{});
         actors::Store(physicalSeat,cam::mem::Handle{});call(bodies.partner.address,true); // Menu unloads the physical seat.
         actors::Store(physicalSeat,bodies.host.Seat());actors::Store(partnerSeat,bodies.partner.Seat());

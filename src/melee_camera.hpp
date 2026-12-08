@@ -56,6 +56,10 @@ inline std::atomic<Id> partnerCameraRequestsSkipped{},failedRunPartnerSetsSkippe
 
 inline std::atomic<Id> seatOnlyUpdates{},lastSeatOnlyAt{};
 inline std::array<std::atomic<Id>,4> directSkipped{},lastDirectAt{};
+inline bool MissingAnimationBinding(mem::Handle physical,mem::Handle partner){
+    const auto lease=animation::publishedBinding.load(std::memory_order_acquire);
+    return !lease||!lease->ticket||!lease->place.start||!lease->look||lease->local!=physical||lease->partner!=partner;
+}
 // Camera ownership follows the retail seat, including a worker still using a retired partner.
 inline mem::Handle CameraPartner(std::uintptr_t player,bool* seatOnly=nullptr){
     if(!player)return {};
@@ -75,14 +79,26 @@ inline mem::Handle CameraPartner(std::uintptr_t player,bool* seatOnly=nullptr){
     if(!mem::Read(mem::game+0x41227b0,currentPhysical))return {};
     currentPhysical.reserved=0;
     if(currentPhysical==self||mem::Resolve(currentPhysical)==player||navigation::Self(player)!=self)return {};
-    if(seatOnly){
-        const auto lease=animation::publishedBinding.load(std::memory_order_acquire);
-        *seatOnly=!lease||!lease->ticket||!lease->place.start||!lease->look||lease->local!=physical||lease->partner!=partner;
-    }
+    if(seatOnly)*seatOnly=MissingAnimationBinding(physical,partner);
     return self;
 }
+// Input locks, HUD and animated directors still require a live co-op seat.
 inline bool IsRemoteRequester(std::uintptr_t player,bool* seatOnly=nullptr){
-    return CameraPartner(player,seatOnly).slot!=0;
+    if(!player||!enemies::worldActive.load(std::memory_order_acquire)||
+       !native_join::shared.actorAllowed.load(std::memory_order_acquire))return false;
+    const auto localSeat=mem::Seat(0),partnerSeat=mem::Seat(1);
+    const auto local=mem::Resolve(localSeat);
+    if(!local||local==player||localSeat==partnerSeat||mem::Resolve(partnerSeat)!=player)return false;
+    const auto localActor=guest_combat::Identify(local),remoteActor=guest_combat::Identify(player);
+    std::uintptr_t type{};
+    if(localActor.id!=eval::PlayerId||remoteActor.id!=eval::PartnerId||
+       !mem::Read(player,type)||type!=mem::game+0x2cfc988||
+       !localActor.Matches(local)||!remoteActor.Matches(player)||
+       mem::Seat(0)!=localSeat||mem::Seat(1)!=partnerSeat||
+       mem::Resolve(localSeat)!=local||mem::Resolve(partnerSeat)!=player||
+       !native_join::shared.actorAllowed.load(std::memory_order_acquire)||!enemies::worldActive.load(std::memory_order_acquire))return false;
+    if(seatOnly)*seatOnly=MissingAnimationBinding(localSeat,partnerSeat);
+    return true;
 }
 using AnimatedFn=void(__fastcall*)(std::uintptr_t,Id);
 inline AnimatedFn nativeAnimated{};
@@ -165,7 +181,7 @@ inline void* __fastcall SelectDirect(void* camera,const char* file,unsigned line
     if(site<directCalls.size()&&mem::Read(reinterpret_cast<std::uintptr_t>(selector),choice)&&choice==mem::game+MeleeSelector){
         // The EC8CA9 caller holds its requesting player on the controller. The other three supply the player directly.
         if(directCalls[site].rva==0xec8ca9&&(!source||!mem::Read(source+0x118,player)))player=0;
-        const bool skip=IsRemoteRequester(player);
+        const bool skip=CameraPartner(player).slot!=0;
         const auto sourceSite=static_cast<melee_camera_events::Site>(static_cast<unsigned>(melee_camera_events::Site::Direct0)+site);
         auto decision=melee_camera_events::Begin(sourceSite,player);
         if(skip){
