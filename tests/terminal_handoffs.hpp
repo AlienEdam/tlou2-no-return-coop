@@ -60,7 +60,16 @@ inline void Completion(){
         Check(NR_TestCompletedPass(input,end)==0x276&&NR_CompletedProgram[seat]==44,"exact stock terminal ran before the evaluation receipt");
         NR_ProgramEnd[seat]=0;NR_CompletedProgram[seat]=0;
     }
-    Check(completions==6,"each original stock finalizer ran exactly once");
+    for(unsigned slot:{0u,31u}){
+        const auto lane=34u+slot;
+        const Id end=0x3000+slot;
+        NR_DeathPrograms=1u<<slot;NR_ProgramSerial[lane]=57;NR_ProgramEnd[lane]=end;
+        block[3]=1;NR_TestCompletedPass(input,end);block[3]=0;
+        Check(!NR_CompletedProgram[lane],"another joint block cannot certify a death draw");
+        Check(NR_TestCompletedPass(input,end)==0x276&&NR_CompletedProgram[lane]==57,"completed local death program in the right lane");
+        NR_DeathPrograms=0;NR_ProgramEnd[lane]=0;NR_CompletedProgram[lane]=0;
+    }
+    Check(completions==10,"each original stock finalizer ran exactly once");
     NR_StockProgramEnd=saved;NR_ProgramCaller=caller;
 }
 inline void Run(){

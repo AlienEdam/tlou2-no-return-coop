@@ -131,9 +131,12 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
                     {initial.host?id:peer,initial.host?peer:id,action.move,subject.handle.generation,observed->sharedSeats},version);
             }
             const auto now=GetTickCount64();
-            return ej::ClassifyNativeDeath(subjectBody,subject.handle.generation,observed,[&](const auto& sample){
+            const auto reading=ej::ClassifyNativeDeath(subjectBody,subject.handle.generation,observed,[&](const auto& sample){
                 return book.ObserveNativeDeath(row,subject.handle.generation,sample,now);
             },[&]{return infected_finisher_order::observer.Holds(version,now,row.key,peer,subject);});
+            if(observed&&!observed->rescueStruggle&&
+               infected_finisher_order::observer.PlayingDeath(version,now,row.key,peer,subject))return {ej::MeleeAtDeath::LocalPair};
+            return reading;
         }
         const auto localSeat=mem::Seat(0),partnerSeat=mem::Seat(1);
         const auto localBody=mem::Resolve(localSeat),partnerBody=mem::Resolve(partnerSeat);

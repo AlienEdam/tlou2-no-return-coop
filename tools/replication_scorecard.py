@@ -1030,6 +1030,57 @@ def death_hold(events, complete):
     return (False if duration > LIMITS["death_hold_ms"] else True if complete else None), duration
 
 
+def score_death_draws(sheet, statuses, victims):
+    """Join each local renderer to its own registered death and actor generation."""
+    sides = {}
+    for status in statuses.values():
+        role = status.get("role")
+        if role not in ("host", "guest"):
+            continue
+        deaths, draws = defaultdict(set), defaultdict(list)
+        for event in status.get("enemies", {}).get("roster", {}).get("deathHistory", []):
+            if event.get("event") == "dead":
+                deaths[target(event)].add((number(event.get("victimGeneration")), number(event["tick"])))
+        for draw in status.get("enemyDeathDraws", {}).get("rows", []):
+            draws[target(draw)].append(draw)
+        sides[role] = deaths, draws
+    for key in sorted(victims):
+        row = sheet.row(key, "death")
+        if not row:
+            continue
+        clips, poses = {}, {}
+        for role, (deaths, draws) in sides.items():
+            if len(deaths[key]) != 1 or len(draws[key]) != 1:
+                continue
+            generation, died = next(iter(deaths[key]))
+            draw = draws[key][0]
+            first, last = number(draw.get("firstTick")), number(draw.get("lastTick"))
+            pose = verified_pose(draw, key[-2 if role == "host" else -1])
+            preceding = number(draw.get("precedingLiveTick"))
+            generation_ok = (number(draw.get("generation")) == generation if generation else
+                             bool(draw.get("generation") and preceding and preceding <= died <= first <= preceding + 150))
+            if (not pose or not generation_ok or not died
+                    or not died <= first <= last or last - first > 4000):
+                continue
+            # Compare only early visible, completed single-clip programs. A missing or
+            # blended command graph and a definition/desired clip cannot establish a match.
+            if (draw.get("clipFrame") and draw.get("clip") and
+                    first <= number(draw.get("clipTick")) <= min(last, died + 150)):
+                clips[role] = number(draw["clip"])
+            still = number(draw.get("stillSince"))
+            if (number(draw.get("draws")) >= 3 and first <= still and last - still >= 350
+                    and last - died >= 1000):
+                poses[role] = pose
+        match = clips["host"] == clips["guest"] if len(clips) == 2 else None
+        record(row["metrics"]["pose"], match)
+        row["evidence"].append(dict(metric="early drawn death clip", target=key, clips=clips, passed=match))
+        pair = [poses["host"], poses["guest"]] if len(poses) == 2 else None
+        sheet.geometry(row, "observed rest", "infected", pair)
+        result = mt.metric(*pair) if pair else (None, None, None)
+        row["evidence"].append(dict(metric="observed death rest", target=key, position_m=result[0],
+                                    yaw_deg=result[1], passed=result[2]))
+
+
 def score_outcomes(sheet, statuses, hits, lethal, families):
     for (victim, origin, serial), debits in hits.items():
         verdict = debits == 1 if debits is not None else None
@@ -1077,6 +1128,7 @@ def score_outcomes(sheet, statuses, hits, lethal, families):
                 if any(p[:4] == key[:4] and p[-1] == number(event["nativeKiller"])
                        for p in sheet.births.ids):
                     causes[key].add(False)
+    score_death_draws(sheet, statuses, terminal)
     for key in terminal | set(guest_events):
         row = sheet.row(key, "death")
         if not row:

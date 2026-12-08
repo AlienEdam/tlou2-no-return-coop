@@ -61,8 +61,8 @@ inline Fact ReferenceJoint(const std::array<float,12>& a,const std::array<float,
 struct Watch {Id scope{},episode{},wire{},move{},through{};bool ended{};bool operator==(const Watch&)const=default;};
 using EndPass=std::uintptr_t(__fastcall*)(std::uintptr_t,std::uintptr_t);
 extern "C" {
-    extern std::atomic<Id> NR_ProgramEnd[34],NR_ProgramSerial[34],NR_CompletedProgram[34],NR_ProgramCaller;
-    extern std::atomic<std::uint32_t> NR_WoundPrograms;
+    extern std::atomic<Id> NR_ProgramEnd[66],NR_ProgramSerial[66],NR_CompletedProgram[66],NR_ProgramCaller;
+    extern std::atomic<std::uint32_t> NR_DeathPrograms,NR_WoundPrograms;
     extern EndPass NR_StockProgramEnd;
     std::uintptr_t __fastcall NR_ObserveProgramEnd(std::uintptr_t,std::uintptr_t);
 }

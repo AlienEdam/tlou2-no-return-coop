@@ -27,15 +27,18 @@ inline Id Fingerprint(std::span<const std::uint32_t> words){
     for(auto word:words)hash=(hash^word)*1099511628211ULL;
     return hash;
 }
-inline bool Completed(unsigned i,const Graph& graph,Id rig,Id frame){
-    if(!graph.serial||!graph.end||graph.rig!=rig||graph.frame!=frame||graph.end!=player_draw::NR_ProgramEnd[i+2].load()||
-       graph.serial!=player_draw::NR_ProgramSerial[i+2].load()||graph.serial!=player_draw::NR_CompletedProgram[i+2].load())return false;
+inline bool ProgramCompleted(unsigned lane,const Graph& graph,Id rig,Id frame){
+    if(!graph.serial||!graph.end||graph.rig!=rig||graph.frame!=frame||graph.end!=player_draw::NR_ProgramEnd[lane].load()||
+       graph.serial!=player_draw::NR_ProgramSerial[lane].load()||graph.serial!=player_draw::NR_CompletedProgram[lane].load())return false;
     thread_local std::array<std::uint32_t,1280> words;
     return graph.count&&graph.count<=words.size()&&native_join::native::ReadBytes(graph.begin,words.data(),graph.count*4ull)&&
            graph.fingerprint==Fingerprint(std::span<const std::uint32_t>(words).first(graph.count))&&
-           graph.serial==player_draw::NR_ProgramSerial[i+2].load();
+           graph.serial==player_draw::NR_ProgramSerial[lane].load();
 }
-inline Graph ReadGraph(const Watch& w,Id frame,Id ctx,Id list,Id result,bool peer,Id& terminator){
+inline bool Completed(unsigned i,const Graph& graph,Id rig,Id frame){
+    return ProgramCompleted(i+2,graph,rig,frame);
+}
+inline Graph ReadGraph(const Watch& w,Id frame,Id ctx,Id list,Id result,bool peer,Id& terminator,Id* singleClip=nullptr){
     Id base{},resource{},rig{},model{},hier{},mirror{};unsigned count{},hierarchy{};
     if(!frame||!result||!native_join::native::Read(list,base)||!base||result<=base||(result-base)%4||
        !native_join::native::Read(list+12,count)||!native_join::native::Read(ctx,resource)||!resource||!native_join::native::Read(w.actor+0x1c0,rig)||!rig||
@@ -46,12 +49,19 @@ inline Graph ReadGraph(const Watch& w,Id frame,Id ctx,Id list,Id result,bool pee
     if(first>=count||count-first<4||count-first>words.size())return {};
     const auto n=static_cast<size_t>(count-first);
     if(!native_join::native::ReadBytes(result-4,words.data(),n*4)||words[n-2]!=0x00020004u)return {};
+    Id firstSymbol{};bool mixed{};
     const auto present=player_draw::OutputLayer(std::span<const std::uint32_t>(words).first(n),[&](Id asset){
         Id data{},symbol{};unsigned authored{};
         if(!asset||!native_join::native::Read(asset+0x18,symbol)||!symbol||!native_join::native::Read(asset+0x38,data)||!data||
-           !native_join::native::Read(data+4,authored)||authored!=hierarchy)return Fact::Unknown;
+           !native_join::native::Read(data+4,authored)||authored!=hierarchy){mixed=true;return Fact::Unknown;}
+        if(singleClip){
+            if(!firstSymbol)firstSymbol=symbol;
+            mixed|=symbol!=firstSymbol;
+            return Fact::Yes;
+        }
         return symbol==w.clip?Fact::Yes:Fact::No;
     },true);
+    if(singleClip&&present==Fact::Yes&&!mixed)*singleClip=firstSymbol;
     terminator=base+4ull*(count-2);
     return {0,frame,rig,peer?Writer::Peer:Writer::Native,present,terminator,result-4,
             Fingerprint(std::span<const std::uint32_t>(words).first(n)),static_cast<unsigned>(n)};

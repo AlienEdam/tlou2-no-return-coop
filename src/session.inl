@@ -283,6 +283,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
                <<",\"playerHitFeedback\":"<<player_feedback::journal.Json()
                <<",\"bystanderPairFrames\":"<<bystander::native::Status()
                <<",\"infectedVisibility\":"<<rendered_native::VisibilityJson()
+               <<",\"enemyDeathDraws\":"<<rendered_native::death_draw::Report()
                <<",\"playerDrawEvidence\":"<<status_writer::History(status_writer::PlayerDraws,[]{return player_draw::journal.Report();})
                <<",\"meleeTrace\":"<<melee_trace::Status()
                 <<",\"absorbedExceptionSites\":"<<freeze::SiteTotalsJson()

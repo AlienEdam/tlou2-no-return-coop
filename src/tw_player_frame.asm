@@ -50,6 +50,7 @@ EXTERN NR_ProgramEnd:QWORD
 EXTERN NR_ProgramSerial:QWORD
 EXTERN NR_CompletedProgram:QWORD
 EXTERN NR_ProgramCaller:QWORD
+EXTERN NR_DeathPrograms:DWORD
 EXTERN NR_WoundPrograms:DWORD
 EXTERN NR_StockProgramEnd:QWORD
 PUBLIC NR_ObserveProgramEnd
@@ -63,13 +64,29 @@ NR_ObserveProgramEnd PROC FRAME
     cmp r12,QWORD PTR [NR_ProgramEnd]
     je check_caller0
     cmp r12,QWORD PTR [NR_ProgramEnd+8]
-    jne check_wounds
+    jne wound_scan
     mov r10d,8
     jmp check_caller
 check_wounds:
-    mov r11d,DWORD PTR [NR_WoundPrograms]
+    mov r11d,DWORD PTR [NR_DeathPrograms]
     test r11d,r11d
     jz forward_only
+    lea r9,NR_ProgramEnd
+next_death:
+    bsf r10d,r11d
+    cmp r12,QWORD PTR [r9+r10*8+272]
+    je death_found
+    btr r11d,r10d
+    test r11d,r11d
+    jnz next_death
+    jmp forward_only
+death_found:
+    lea r10,[r10*8+272]
+    jmp check_caller
+wound_scan:
+    mov r11d,DWORD PTR [NR_WoundPrograms]
+    test r11d,r11d
+    jz check_wounds
     lea r9,NR_ProgramEnd
 next_wound:
     bsf r10d,r11d
@@ -78,7 +95,7 @@ next_wound:
     btr r11d,r10d
     test r11d,r11d
     jnz next_wound
-    jmp forward_only
+    jmp check_wounds
 wound_found:
     lea r10,[r10*8+16]
     jmp check_caller

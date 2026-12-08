@@ -134,6 +134,32 @@ inline void Play(const order::KnifeFinish& names,bool receiverHost,bool hitFirst
 }
 inline void Run(){
     for(const auto& pair:order::Recorded)for(bool host:{true,false})for(bool first:{true,false})Play(pair,host,first);
+    for(bool host:{false,true}){
+        namespace m=standalone::r97_melee;
+        m::Move stage{};stage.name=m::BackHeadStabFinisher;stage.episode=stage.serial=1;
+        stage.spawner=200;stage.hostId=201;stage.guestId=202;stage.witnessedPair=true;
+        stage.performers=m::NativePair{{stage.name,61,17,0},{stage.name,62,19,1}};
+        nr_enemy::View row{};row.key={1,2,3,200,host?201ull:202ull,0};row.peerId=host?202:201;
+        row.paired=row.alive=row.peerKilled=true;
+        const standalone::guest_combat::Actor actor{{0x1000,8},row.key.id};
+        order::Order fence;
+        const auto playing=[&](Id now){return fence.PlayingDeath(5,now,row.key,row.peerId,actor);};
+        fence.Receive(5,1000,stage,row,host,actor);
+        Require(!playing(1000),"an offer alone cannot keep the victim alive");
+        fence.Decided(5,1001,stage,true);
+        for(unsigned n=1;n<=9;++n){
+            stage.phase={stage.name,stage.name,n};++stage.serial;
+            const Id at=1000+400*n;
+            fence.Receive(5,at,stage,row,host,actor);
+            Require(playing(at),"fresh ordered owner samples retain the identified finisher");
+        }
+        Require(!fence.PlayingDeath(5,4610,row.key,row.peerId,{{0x1000,9},row.key.id}),"a recycled victim is independent");
+        Require(!playing(5000),"continuations cannot move the four-second ceiling");
+        stage.ended=true;++stage.serial;
+        fence.Receive(5,4620,stage,row,host,actor);
+        Require(!playing(4620),"a matching owner END hands back immediately");
+    }
+    std::puts("PASS r316 owner finisher continues through mirror death on both seats with a fixed handover deadline");
     std::puts("PASS r119 recorded chest and neck finishers before terminal damage in both delivery orders on both observers");
 }
 }

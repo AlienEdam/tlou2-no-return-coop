@@ -63,6 +63,7 @@ struct VisibilityEvent {
 };
 struct VisibilitySlot {
     infected_visibility::Track track{};
+    Id lastLiveDraw{};
     VisibilityEvent firstChange{};
     VisibilitySample awaitDraw{};
 };
@@ -135,16 +136,23 @@ inline void ApplyShow(VisibilitySlot& slot,mem::Handle h,const VisibilitySample&
         slot.awaitDraw=fresh;
     }
 }
+void ObserveDeadDraw(mem::Handle,const nr_enemy::View&,const VisibilitySample&,Id,Id);
 inline void ObserveVisibility(mem::Handle h,Id now,bool signedStage){
     std::unique_lock g(commandLock,std::try_to_lock);
     nr_enemy::View row{};VisibilitySample s{};
     if(!g||!VisibilityOf(h,row,s))return;
     auto& slot=visibilitySlots[row.slot];
+    const auto previous=slot.track.last;
+    if(!s.SameActor(previous))slot.lastLiveDraw=0;
+    if(s.living)slot.lastLiveDraw=(!signedStage&&s.visible)?now:slot.lastLiveDraw;
+    const Id precedingLive=!s.living&&s.SameActor(previous)&&previous.living?slot.lastLiveDraw:0;
     RecordVisibility(slot,s,now,0,signedStage?"signed stage readback":"ordinary post-pose readback");
     if(!signedStage&&slot.awaitDraw.frame&&s.frame>=slot.awaitDraw.frame&&s.visible&&(s.body.mask&s.body.views)){
         RecordVisibility(slot,s,now,slot.track.caller,"visible draw after show",true);slot.awaitDraw={};
     }
     ApplyShow(slot,h,s,now);
+    g.unlock();
+    if(!signedStage&&!s.living&&row.killed)ObserveDeadDraw(h,row,s,now,precedingLive);
 }
 using SetVisibleFn=void*(__fastcall*)(void*,std::uintptr_t,std::uint8_t);
 inline SetVisibleFn stockSetVisible{};
@@ -484,6 +492,7 @@ inline void PlaceTerminalEnemy(mem::Handle job,Id now){
     }
     if(same())victim_root::Replace(buffers,corrected,original,ea::worldJoint);
 }
+#include "death_draw_native.inl"
 #include "gunshot_draw_native.inl"
 inline void AfterJob(void* data){
     const auto now=GetTickCount64();
@@ -643,7 +652,7 @@ template<class Hook> bool Prepare(std::uintptr_t base,bool practice,Hook hook){
     for(const auto& pin:Pins)if(!tw_player_inputs::detail::Matches(base,pin))return false;
     if(!practice){
         player_draw::NR_ProgramCaller.store(base+0x169b189);
-        gunshot_draw::inspectCommands.store(&wound_draw::Inspect);
+        gunshot_draw::inspectCommands.store(&death_draw::Inspect);
         enemy_animation::preserveWoundCore=&wound_draw::PreserveCore;
         if(!hook(0x218b310,&player_draw::NR_ObserveProgramEnd,player_draw::NR_StockProgramEnd))return false;
     }

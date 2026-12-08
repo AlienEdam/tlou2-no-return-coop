@@ -205,6 +205,36 @@ class ScorecardTests(unittest.TestCase):
         results, _, _ = sc.health_evidence({"PC1":g, "LAN":h}, {}, {}, {})
         self.assertEqual([results[VICTIM,"guest",i] for i in range(1,5)], [0, 2, 1, None])
 
+    def test_death_clip_and_observed_rest(self):
+        h, g = status(True), status(False)
+        for state, actor, gen, x in ((h,59,3,0), (g,61,9,0.29)):
+            state["enemies"]["roster"]["deathHistory"] = [dict(TARGET, event="dead", victimGeneration=gen, tick=100)]
+            state["enemyDeathDraws"] = dict(rows=[dict(TARGET, id=actor, generation=gen, firstTick=110,
+                lastTick=1500, stillSince=1000, draws=70, clip=4, clipFrame=20, clipTick=150, renderedXYZQuat=pose(x))])
+        def verdicts():
+            result = sheet()
+            sc.score_death_draws(result, {"LAN":h, "PC1":g}, {VICTIM})
+            return [e["passed"] for e in result.row(VICTIM, "death")["evidence"]]
+        self.assertEqual(verdicts(), [True, True])
+        draw = g["enemyDeathDraws"]["rows"][0]
+        draw.update(clip=7, renderedXYZQuat=pose(.31, 16))
+        self.assertEqual(verdicts(), [False, False])
+        draw.update(stillSince=1490, clipTick=410)
+        self.assertEqual(verdicts(), [None, None])
+        draw.update(clipTick=150, stillSince=1000, generation=10)
+        self.assertEqual(verdicts(), [None, None])
+        draw.update(generation=9, precedingLiveTick=95)
+        del g["enemies"]["roster"]["deathHistory"][0]["victimGeneration"]
+        self.assertEqual(verdicts(), [False, False])
+        draw.update(precedingLiveTick=0)
+        self.assertEqual(verdicts(), [None, None])
+        draw.update(precedingLiveTick=95)
+        g["enemyDeathDraws"]["rows"].append(draw)
+        self.assertEqual(verdicts(), [None, None])
+        del g["enemyDeathDraws"]
+        self.assertEqual(verdicts(), [None, None])
+        print("PASS r316 paired death clip and resting rig scoring with independent body generations")
+
     def test_death_credit_and_guest_hold(self):
         h = status(True)
         death = dict(TARGET, authority="host npc-died", victim=59, peerVictim=61, bodyGeneration=8)
