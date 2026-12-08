@@ -269,6 +269,7 @@ private:
     };
     static_assert(MaxEnemies<=NativeDeathDelays::Slots);
     DeathSettlements settlements_{};
+    HostDeathPages hostDeathPages_{};
     NativeDeathDelays nativeDeathDelays_{};
     std::atomic<bool> haveHeldGuestDeaths_{};
     std::atomic<bool> newGuestCredit_{};
@@ -1333,6 +1334,9 @@ public:
         if(deaths){*deaths=page;deaths->guestDeaths=true;}
         auto take=[&](Mine& m){
             m.sentIn=serial_;m.dirty=false;page.entries[page.count++]=Entry(m,now);
+            const auto& entry=page.entries[page.count-1];
+            if(standaloneEncounter_&&role_==Role::Host&&entry.flags==EnemyDead)
+                hostDeathPages_.Note(page,entry,HostDeathPages::Stage::Built,now,m.boundPeer);
             if(!deaths||!m.deathTarget||!PeerLive())return;
             if(m.bulletOpen){
                 if(now<m.bulletAt||now-m.bulletAt<GuestBulletWaitMs)return;
@@ -1366,6 +1370,10 @@ public:
             for(unsigned i=0;i<page.count;++i)ReceiveGuestNotice(page,page.entries[i],now);
             return;
         }
+        if(hostAuthority_&&role_==Role::Join&&page.role==Role::Host){
+            for(unsigned i=0;i<page.count;++i)if(page.entries[i].flags==EnemyDead)
+                hostDeathPages_.Note(page,page.entries[i],HostDeathPages::Stage::Received,now);
+        }
         if(page.role==role_ || !following_ || page.seq!=seq_){++pagesOther_;return;}
         const bool sameSender=haveTheirs_ && page.sender==theirSender_;
         if(sameSender && page.epoch<theirEpoch_){++pagesOther_;return;}
@@ -1390,9 +1398,13 @@ public:
             t->receivedAt=now;t->sampleAgeMs=e.sampleAgeMs;
             t->x=e.x;t->y=e.y;t->z=e.z;t->health=e.health;
             if(standaloneEncounter_&&role_==Role::Join&&e.flags==EnemyDead){
+                std::uint64_t local{};
                 for(unsigned slot=0;slot<mineCount_;++slot){
-                    if(mine_[slot].spawner==e.spawner&&mine_[slot].occurrence==e.occurrence){TrackHostDeath(slot,t);break;}
+                    const auto& m=mine_[slot];
+                    if(m.spawner!=e.spawner||m.occurrence!=e.occurrence)continue;
+                    local=m.id;TrackHostDeath(slot,t);break;
                 }
+                hostDeathPages_.Note(page,e,HostDeathPages::Stage::Admitted,now,local);
             }
         }
     }
@@ -1455,7 +1467,7 @@ private:
             }
             out+='}';
         }
-        out+="],\"deathSettlements\":"+settlements_.Json()+",\"deathHistoryTotal\":"+num(deathCount_)+",\"deathHistory\":[";
+        out+="],\"hostDeathPages\":"+hostDeathPages_.Json()+",\"deathSettlements\":"+settlements_.Json()+",\"deathHistoryTotal\":"+num(deathCount_)+",\"deathHistory\":[";
         const auto first=deathCount_>(deathHistory_.size())?deathCount_-deathHistory_.size():0;
         for(auto i=first;i<deathCount_;++i){
             const auto& r=deathHistory_[i%deathHistory_.size()];const auto& e=r.event;

@@ -76,4 +76,56 @@ public:
         return out+"]}";
     }
 };
+
+// A death can arrive before the guest has a local occurrence to attach to it.
+// Keep transport observations keyed only by the identifiers actually on the host page.
+class HostDeathPages {
+    using Id=std::uint64_t;
+public:
+    enum class Stage {Built, Received, Admitted};
+private:
+    struct Key {
+        Id hostBoot{},guestBoot{},spawner{},hostId{};unsigned run{},encounter{},occurrence{};
+        bool operator==(const Key&)const=default;
+    };
+    struct Row {
+        Key key{};Id first{},last{},guestId{};unsigned firstSerial{},lastSerial{},built{},received{},admitted{},missingLocal{};
+    };
+    std::array<Row,128> rows_{};
+    Id total_{};
+public:
+    template<class Page,class Entry> void Note(const Page& p,const Entry& e,Stage stage,Id now,Id local=0){
+        const Key key{p.sender,p.receiver,e.spawner,e.id,p.seq,p.epoch,e.occurrence};
+        if(!key.hostBoot||!key.guestBoot||!key.spawner||!key.hostId||!now)return;
+        Row* row{};
+        const Id first=total_>rows_.size()?total_-rows_.size():0;
+        for(Id i=total_;i>first;--i){
+            auto& candidate=rows_[(i-1)%rows_.size()];
+            if(candidate.key==key){row=&candidate;break;}
+        }
+        if(!row){row=&rows_[total_++%rows_.size()];*row={key,now,now,0,p.serial};}
+        row->last=now;row->lastSerial=p.serial;
+        if(stage==Stage::Built)++row->built;
+        if(stage==Stage::Received)++row->received;
+        if(stage==Stage::Admitted){++row->admitted;if(!local)++row->missingLocal;}
+        if(local)row->guestId=local;
+    }
+    std::string Json()const{
+        std::string out="{\"total\":"+std::to_string(total_)+",\"rows\":[";
+        const Id first=total_>rows_.size()?total_-rows_.size():0;
+        for(Id i=first;i<total_;++i){
+            const auto& row=rows_[i%rows_.size()];const auto& k=row.key;
+            if(i!=first)out+=',';
+            out+="{\"hostBoot\":"+std::to_string(k.hostBoot)+",\"guestBoot\":"+std::to_string(k.guestBoot)+
+                ",\"run\":"+std::to_string(k.run)+",\"encounter\":"+std::to_string(k.encounter)+
+                ",\"spawner\":"+std::to_string(k.spawner)+",\"occurrence\":"+std::to_string(k.occurrence)+
+                ",\"hostId\":"+std::to_string(k.hostId)+",\"guestId\":"+std::to_string(row.guestId)+
+                ",\"firstTick\":"+std::to_string(row.first)+",\"lastTick\":"+std::to_string(row.last)+
+                ",\"firstSerial\":"+std::to_string(row.firstSerial)+",\"lastSerial\":"+std::to_string(row.lastSerial)+
+                ",\"built\":"+std::to_string(row.built)+",\"received\":"+std::to_string(row.received)+
+                ",\"admitted\":"+std::to_string(row.admitted)+",\"missingLocal\":"+std::to_string(row.missingLocal)+"}";
+        }
+        return out+"]}";
+    }
+};
 }

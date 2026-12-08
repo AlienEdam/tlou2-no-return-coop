@@ -581,6 +581,15 @@ def main(exe, report):
     host_deaths = {e["hostId"] for e in retry_host["deathHistory"] if e["event"] == "dead"}
     guest_deaths = [e for e in retry_guest["deathHistory"] if e["event"] == "dead"]
     assert len(guest_deaths) == len(host_deaths) == 7 and {e["hostId"] for e in guest_deaths} == host_deaths
+    for seat, endpoint in (("host", retry_host), ("guest", retry_guest)):
+        terminal = {r["hostId"]: r for r in endpoint["hostDeathPages"]["rows"]}
+        assert set(terminal) == host_deaths
+        for other in guest_deaths:
+            page = terminal[other["hostId"]]
+            if seat == "host":
+                assert page["built"] >= 1 and not page["received"]
+            else:
+                assert page["received"] >= page["admitted"] >= 1 and page["guestId"] == other["guestId"]
     assert all("hostDeathQueueTicks" not in e for e in retry_host["deathHistory"])
     assert sum(len(e["hostDeathQueueTicks"])-1 for e in guest_deaths) == 6
     print("PASS r59 two-process Jackson host death queues and independent guest death confirmation")

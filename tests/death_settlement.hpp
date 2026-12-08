@@ -38,6 +38,28 @@ inline void Run(){
     }
     std::cout<<"PASS r323 a signed death has one four-second window across controller changes on both seats\n";
 
+    namespace pages=r59_host_death_tests;
+    auto recordedHost=std::make_unique<EnemyBook>(),waitingGuest=std::make_unique<EnemyBook>();
+    pages::Scene scene;
+    pages::Start(*recordedHost,scene);
+    scene.dead[0]=true;pages::Frame(*recordedHost,scene,pages::Origin+500);
+    const auto terminalPage=pages::Page(*recordedHost,scene,pages::Origin+500);
+    const auto sender=recordedHost->Json();
+    Check(sender.find("\"built\":1,\"received\":0")!=std::string::npos,"host built a terminal page from a native dead reading");
+    waitingGuest->Configure(ej::Role::Join,true,EnemyFollow::Off);waitingGuest->HostAuthority(true);
+    waitingGuest->Link(59,true);waitingGuest->EnterStandaloneEncounter();
+    const auto receivedAt=pages::Origin+530;
+    ej::Digest secret{};secret[0]=71;ej::Signer sign(secret);
+    const auto wire=sign.SignEnemies(terminalPage);ej::EnemyPage checked{};
+    Check(sign.Authentic(wire)&&ej::DecodeEnemies(std::span<const std::uint8_t>(wire).first(ej::EnemyPayloadBytes),checked),
+          "guest verifies the other seat's terminal page before recording arrival");
+    pages::Receive(*waitingGuest,checked,receivedAt);
+    const auto receiver=waitingGuest->Json();
+    Check(receiver.find("\"hostId\":"+std::to_string(pages::Hosts[0])+",\"guestId\":0")!=std::string::npos&&
+          receiver.find("\"built\":0,\"received\":2,\"admitted\":1,\"missingLocal\":1")!=std::string::npos,
+          "a duplicate authenticated host page and an absent guest occurrence remain distinguishable");
+    std::cout<<"PASS r323 host death page delivery remains observable before a guest actor exists\n";
+
     namespace lc=standalone::lethal_contacts;
     namespace hits=standalone::hits;
     using B=lc::BindingStatus;

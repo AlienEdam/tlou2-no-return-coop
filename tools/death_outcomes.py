@@ -42,7 +42,10 @@ def indexed(rows, target):
 def side(status, target):
     book = roster(status)
     dispatch = status.get("infectedLethalBlows", {}).get("dispatches", {})
-    return dict(events=indexed(book.get("deathHistory", []), target),
+    # Host pages carry no guest actor ID. Only the other seat can supply that binding.
+    pages = indexed(book.get("hostDeathPages", {}).get("rows", []),
+                    lambda r: (target(dict(r, guestId=1)) or ())[:-1])
+    return dict(hostPages=pages, events=indexed(book.get("deathHistory", []), target),
                 settlements=indexed(book.get("deathSettlements", {}).get("rows", []), target),
                 draws=indexed(status.get("enemyDeathDraws", {}).get("rows", []), target),
                 blows=indexed(dispatch.get("rows", []), target),
@@ -69,6 +72,7 @@ def specimen(data, key, actor, verified_pose):
                 physicalKills=[r for r in blows if r.get("physical") and r.get("hpBefore", 0) > 0 and r.get("hpAfter") == 0],
                 mirrorBlows=[r for r in blows if r.get("physical") == 0], fullDispatch=data["fullDispatch"],
                 firstCorpse=first, events=events, settlements=data["settlements"][key],
+                hostDeathPages=[r for r in data["hostPages"][key[:-1]] if r.get("guestId") in (None,0,key[-1])],
                 guestNotices=data["notices"][key],
                 hostTerminalHits=[r for r in data["incomingHits"][key] if r.get("hostBeforeHp",0)>0 and
                                   r.get("hostAfterHp")==0 and r.get("receiverService",{}).get("receivedTick")])
