@@ -81,12 +81,32 @@ class EnemyMotionTests(unittest.TestCase):
         d.owner="host ordinary"
         self.assertEqual(puppet.frame_reason("runner",prev,d,False,None),puppet.ORDINARY)
         d.binding=(*d.binding[:3],d.binding[3]+1)
+        self.assertTrue(puppet.same_drawn_rig(prev,d))
+        self.assertEqual(puppet.frame_reason("runner",prev,d,False,None),puppet.SAME_RIG_REBIND)
+        d.binding=(d.binding[0],d.binding[1],d.binding[2]+1,d.binding[3])
+        self.assertFalse(puppet.same_drawn_rig(prev,d))
         self.assertEqual(puppet.frame_reason("runner",prev,d,False,None),puppet.REBIND)
+        d.binding=(d.binding[0],0,d.binding[2],d.binding[3])
+        self.assertEqual(puppet.frame_reason("runner",prev,d,False,None),puppet.UNBOUND_RIG)
         self.assertEqual(puppet.frame_reason("runner",prev,d,True,None),puppet.SPATIAL)
         d.age=151
         self.assertEqual(puppet.decision_label("hold displayed",puppet.ORDINARY,d),"hold stale host packet")
         d.wire=None
         self.assertEqual(puppet.decision_label("hold displayed",puppet.ORDINARY,d),"hold missing host position")
+
+    def test_positive_stun_needs_a_matching_clear_and_local_clock_witnesses(self):
+        fields=("hostBoot","guestBoot","run","encounter","spawner","occurrence","hostId","guestId")
+        identity=dict(zip(fields,KEY),generation=71)
+        events=[dict(identity,tick=1010,event="guest-stun-readback"),dict(identity,tick=1050,event="guest-clear-readback")]
+        anchors=[(tick,(tick+250)*1000) for tick in (1000,1020,1040,1060)]
+        windows=puppet.stun_windows(events,anchors)[KEY,71]
+        self.assertEqual(puppet.stun_at(windows,1280000),"guest stun between clock witnesses")
+        self.assertEqual(puppet.stun_at(windows,1265000),"guest stun in calibrated readback window")
+        self.assertEqual(puppet.stun_at(windows,1260000),"stun transition timing uncertain")
+        self.assertIsNone(puppet.stun_at(windows,1305000))
+        self.assertFalse(puppet.stun_windows(events,[]))
+        events[-1]["generation"]+=1
+        self.assertFalse(puppet.stun_windows(events,anchors))
 
     def test_native_yield_displacement_reentry_and_anchor_boundaries(self):
         if not os.environ.get("NR_ENEMY_MOTION_FIXTURE"):

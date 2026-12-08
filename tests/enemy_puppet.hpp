@@ -24,17 +24,17 @@ inline void Archive(const char* input,const char* output,bool nativeDisplacement
         for(auto* pose:{&recorded,&wire})
             for(unsigned i=0;i<3;++i)in>>pose->position[i];
         Require(bool(in),"complete enemy puppet replay input");
-        const bool sameBody=track==priorTrack&&continuous;
-        const bool active=sameBody&&ordinary&&!spatial;
+        const bool sameDrawnRig=track==priorTrack&&continuous;
+        const bool active=sameDrawnRig&&ordinary&&!spatial;
         const bool local=loc::SelectRootSource(true,false,fresh,false,loc::CopyMotion::Local)==loc::RootSource::Stock;
         // A retained frame uses the original journal's exact decimal readback during scoring.
         Require(local,"local replay preserves the archived, already evaluated rig");
         auto reason=puppet::Decision::LocalStock;
         if(!active){
             playback={};
-            if(nativeDisplacement&&sameBody&&!spatial){
-                // The first yield starts at the last puppet rig. Each following yield
-                // carries only this same body's recorded frame-to-frame displacement.
+            if(nativeDisplacement&&sameDrawnRig&&!spatial){
+                // A writer can lose its body mapping while the same rig remains visible.
+                // Carry that rig's native displacement from the previous displayed position.
                 for(unsigned i=0;i<3;++i)
                     shown.position[i]=static_cast<float>(double(shown.position[i])+
                         (double(recorded.position[i])-previousRecorded.position[i]));

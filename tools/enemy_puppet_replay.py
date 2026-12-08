@@ -1,5 +1,6 @@
 """Compare ordinary enemy root playback on the two encounter launches in a collector archive."""
 import argparse
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from dataclasses import replace
 from hashlib import sha256
@@ -21,9 +22,11 @@ ZERO = (0., 0., 0.)
 DECISIONS = {0: "retained", 2: "stream", 3: "hold displayed", 4: "corroborated warp"}
 ORDINARY = "ordinary owner inferred"
 START = "new segment or missing previous draw"
-REBIND = "binding changed"
+REBIND = "drawn rig or handle changed"
+SAME_RIG_REBIND = "body or model changed on same drawn rig"
+UNBOUND_RIG = "unbound drawn rig"
 SPATIAL = "recorded signed spatial landing"
-ANCHORS = {START, REBIND, SPATIAL}
+ANCHORS = {START, REBIND, UNBOUND_RIG, SPATIAL}
 NAV_YIELDS = {
     "signed or attached melee navigation": "signed or attached melee",
     "native participant navigation": "committed native participant",
@@ -48,16 +51,85 @@ def digest(path):
     return sha256(path.read_bytes()).hexdigest()
 
 
+def stun_windows(history, anchors):
+    """Join positive readbacks to their own clear/cleanup, bounded by this process's tick/QPC witnesses."""
+    anchors=sorted(anchors)  # (GetTickCount64 milliseconds, QPC microseconds)
+    ticks=[tick for tick,_ in anchors]
+    offsets=[qpc/1000-tick for tick,qpc in anchors]
+    low,high=(min(offsets),max(offsets)) if offsets else (0.,0.)
+    def event_bounds(tick):
+        left,right=bisect_left(ticks,tick)-1,bisect_right(ticks,tick)
+        if left<0 or right==len(ticks) or high-low>2*motion.MAX_CLOCK_ERROR_US/1000:
+            return None
+        # Allow one observed offset span for tick quantization, plus the scorer's
+        # 0.1% clock-rate tolerance over the distance to the nearer bracketing anchor.
+        margin=max(1.,high-low)+.001*min(tick-ticks[left],ticks[right]-tick)
+        begin=max(anchors[left][1],(tick+low-margin)*1000)
+        end=min(anchors[right][1],(tick+high+margin)*1000)
+        return (begin,end) if begin<=end else None
+    opened,windows={},defaultdict(list)
+    for event in history:
+        key=tuple(event[k] for k in ("hostBoot","guestBoot","run","encounter","spawner","occurrence","hostId","guestId"))
+        who=(key,event["generation"])
+        tick=event["tick"]
+        if event["event"]=="guest-stun-readback":
+            opened.setdefault(who,tick)
+        elif event["event"] in ("guest-clear-readback","guest-cleanup-readback") and who in opened:
+            start=opened.pop(who)
+            if tick<=start:
+                continue
+            a,b=event_bounds(start),event_bounds(tick)
+            interior=[q for t,q in anchors if start<t<tick]
+            if a and b and a[1]<b[0]:
+                windows[who].append((a[0],a[1],b[0],b[1],min(interior,default=None),max(interior,default=None)))
+            elif len(interior)>=2:
+                lo,hi=min(interior),max(interior)
+                windows[who].append((lo,lo,hi,hi,lo,hi))
+    return windows
+
+
+def stun_at(windows,us):
+    for enter_lo,enter_hi,exit_lo,exit_hi,first,last in windows:
+        if first is not None and first<=us<=last:
+            return "guest stun between clock witnesses"
+        if enter_hi<=us<=exit_lo:
+            return "guest stun in calibrated readback window"
+        if enter_lo<=us<=exit_hi:
+            return "stun transition timing uncertain"
+    return None
+
+
 def traces(session, capture):
     receipts = json.loads((session / "manifest.json").read_bytes())["machines"]["PC1"]["files"]
     inputs = {file["path"]:file["sha256"] for file in receipts}
-    stages, names = {}, {}
+    stages, names, stuns, stun_sources = {}, {}, {}, {}
     for admitted in capture.files:
         if admitted["seat"] != "PC1":
             continue
         name = admitted["file"].replace(".enemy-motion.", ".trace.").replace(".jsonl", ".bin")
         trace = Trace(session / "PC1" / name, "PC1", inputs[name])
         names[name] = inputs[name]
+        choices=[]
+        for filename in (name.replace(".trace.",".status.").replace(".bin",".json"),"NoReturnStandalone.status.json"):
+            path=session/"PC1"/filename
+            if filename not in inputs:
+                continue
+            raw=path.read_bytes()
+            if sha256(raw).hexdigest()!=inputs[filename]:
+                raise ValueError("guest stun status fingerprint changed")
+            status=json.loads(raw)
+            if status.get("role")=="guest" and (status.get("processId"),status.get("processCreationFiletime"))==trace.identity[1:]:
+                journal=status.get("enemies",{}).get("sharedAwareness",{}).get("enemyStuns",{})
+                choices.append((journal.get("total",0),filename,journal.get("history",[])))
+        if choices:
+            total,filename,history=max(choices,key=lambda item:item[0])
+            anchors=[(tick,q*1_000_000/trace.freq) for q,tick in trace.clock_anchors]
+            anchors.extend((s["uptime"],s["q"]*1_000_000/trace.freq) for s in trace.samples if s["uptime"])
+            windows=stun_windows(history,anchors)
+            for (key,gen),intervals in windows.items():
+                stuns[trace.identity,key,gen]=intervals
+            stun_sources[filename]=dict(sha256=inputs[filename],events=total,retained=len(history),
+                matchedWindows=sum(map(len,windows.values())),clockAnchors=len(anchors))
         for row in trace.samples:
             if row["entity"] == row["guest"] and row["move"]:
                 key = (*row["room"], row["spawn"], row["occ"], row["host"], row["guest"])
@@ -73,7 +145,7 @@ def traces(session, capture):
                     else:
                         priority, label = 1, "action trace without signed receipt"
                 stages[identity] = max(stages.get(identity, (-1, "")), (priority, label))
-    return {key: value[1] for key, value in stages.items()}, names
+    return {key: value[1] for key, value in stages.items()}, names, stuns, stun_sources
 
 
 def modeled_tracks(cap):
@@ -93,17 +165,30 @@ def reason_identity(track, draw):
     return "\t".join(map(str, (track, draw.frame, draw.us, draw.gen, *draw.segment[1:], *draw.binding)))
 
 
-def frame_reason(kind, prev, draw, spatial, stage):
+def same_drawn_rig(prev, draw):
+    # The production writer join uses the live handle and rendered rig instance.
+    # A body/model relocation can retire the writer's binding while these draws continue.
+    return (prev is not None and motion.consecutive(prev,draw) and all(draw.binding[1:3])
+            and prev.binding[1:3] == draw.binding[1:3])
+
+
+def frame_reason(kind, prev, draw, spatial, stage, stun=None):
     if spatial:
         return SPATIAL
     if prev is None or not motion.consecutive(prev, draw):
         return START
-    if prev.binding != draw.binding:
+    if not all(prev.binding[1:3]) or not all(draw.binding[1:3]):
+        return UNBOUND_RIG
+    if prev.binding[1:3] != draw.binding[1:3]:
         return REBIND
+    if prev.binding != draw.binding:
+        return SAME_RIG_REBIND
     if kind not in KINDS:
         return "untyped actor"
     if stage:
         return stage
+    if stun:
+        return stun
     if draw.nav_frame == draw.frame and draw.nav in NAV_YIELDS:
         return NAV_YIELDS[draw.nav]
     if draw.owner == "local":
@@ -117,7 +202,7 @@ def prepare(session, out):
     cap, status = read_seats(session, False)
     if cap.issues or {row["seat"] for row in cap.files} != {"PC1", "LAN"}:
         raise ValueError(f"incomplete or invalid current-launch input: {cap.issues}")
-    stages, trace_inputs = traces(session, cap)
+    stages, trace_inputs, stuns, stun_sources = traces(session, cap)
     reasons, writer_coverage, chains = defaultdict(Counter), defaultdict(Counter), defaultdict(Counter)
     frames = out / "puppet-input.tsv"
     reason_file = out / "puppet-reasons.tsv"
@@ -139,7 +224,9 @@ def prepare(session, out):
                     serial = 0
                     last_packet = None
                 signed = (d.segment, d.gen, d.frame) in spatial
-                reason = frame_reason(kind, prev, d, signed, stages.get((d.segment[:3],key,d.gen,d.frame)))
+                body=(d.segment[:3],key,d.gen)
+                stun=stun_at(stuns.get(body,()),d.us)
+                reason = frame_reason(kind, prev, d, signed, stages.get((*body,d.frame)),stun)
                 print(reason_identity(track, d), reason, sep="\t", file=labels)
                 if continuous:
                     path = writers.between(prev,d)
@@ -165,13 +252,13 @@ def prepare(session, out):
                         serial += 1
                         last_packet=(arrived,d.wire)
                 reasons[kind][reason]+=1
-                values = (track,d.frame,now,int(continuous),int(reason==ORDINARY),int(signed),
+                values = (track,d.frame,now,int(same_drawn_rig(prev,d)),int(reason==ORDINARY),int(signed),
                           serial,last_packet[0] if last_packet else 0)
                 # Position and age are recorder inputs. Host draw is reserved exclusively for scoring.
                 print(*values[:5],int(fresh),*values[5:],*d.rig,*(d.wire or ZERO),file=stream)
                 prev=d
     save(out/"puppet-input.json",dict(session=session.name,journals=cap.files,traces=trace_inputs,inputsSha256=digest(frames),
-        reasonsSha256=digest(reason_file),
+        reasonsSha256=digest(reason_file),stunSources=stun_sources,
         launch={seat:s["processId"] for seat,s in status.items()},guestActiveMs=status["PC1"]["enemies"]["motionCorrections"]["guestActiveMs"],
         framePremises=reasons,writerCoverage=writer_coverage,strictWriterChains=chains))
 
@@ -252,7 +339,7 @@ def apply_mode(cap, output, mode, reason_file):
                 use_recorded = mode == "local" or (retained and (mode == "puppet" or premise in ANCHORS))
                 shown = d.rig if use_recorded else tuple(map(float,fields[4:]))
                 if mode == "puppetDisplacement" and retained and premise not in ANCHORS:
-                    if prev is None or not motion.consecutive(prev,d) or prev.binding != d.binding:
+                    if not same_drawn_rig(prev,d):
                         raise ValueError("native displacement crossed an identity or visibility boundary")
                     native_step = tuple(b-a for a,b in zip(prev.rig,d.rig))
                     projected_step = tuple(b-a for a,b in zip(prev_shown,shown))
