@@ -383,11 +383,11 @@ inline bool CompatibleObserver(const Cast& c,const Move& m){
 // The final visual sample can outlive the physical helper reservation by one render.
 inline std::atomic<std::shared_ptr<const NativeSync>> finalReferenceCast;
 inline bool ReferenceCastCurrent(const bn::TerminalDraw& draw,Id now){
-    auto live=observerSync.load();
-    if(!live)live=finalReferenceCast.load();
-    return live&&live->scope==draw.scope&&now<=live->through&&LeaseAction(live->id)==draw.stage.action&&
-        live->id.grab.target==draw.stage.target&&live->cast.actor[1]==draw.pair.attacker&&live->cast.actor[2]==draw.pair.defender&&
-        live->cast.Bound(false)&&CompatibleObserver(live->cast,live->id.grab.Stock(live->family));
+    auto castSnapshot=observerSync.load();
+    if(!castSnapshot)castSnapshot=finalReferenceCast.load();
+    return castSnapshot&&castSnapshot->scope==draw.scope&&now<=castSnapshot->through&&LeaseAction(castSnapshot->id)==draw.stage.action&&
+        castSnapshot->id.grab.target==draw.stage.target&&castSnapshot->cast.actor[1]==draw.pair.attacker&&castSnapshot->cast.actor[2]==draw.pair.defender&&
+        castSnapshot->cast.Bound(false)&&CompatibleObserver(castSnapshot->cast,castSnapshot->id.grab.Stock(castSnapshot->family));
 }
 inline void EndPresentation(const Script& api,Id now){
     auto& p=showing;if(!p.id.press)return;
