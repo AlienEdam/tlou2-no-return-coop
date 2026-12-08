@@ -96,7 +96,7 @@ inline void Replay(bool guest){
     Player physical(image.base,guest?70:20,art),partner(image.base,guest?81:31,art);
     const auto local=physical.Bind(image.base),copy=partner.Bind(image.base);seats.Set(local.owner,copy.owner);
     SkinJob ownBody(local.actor,Worn),ownProp(local.prop,art),otherBody(copy.actor,Worn),otherProp(copy.prop,art);
-    const Point origin{7.f,3.5f,-2.f};const float yaw=guest?1.57079632679f:-1.57079632679f;
+    const Point origin{7.f,3.5f,-2.f};image.Bind(copy);const float yaw=guest?1.57079632679f:-1.57079632679f;
     const auto clear=[&]{for(unsigned i=0;i<2;++i){d::watched[i]=0;d::latest[i].store({});}};
     clear();
     auto capture=[&](unsigned seat,const Key& k,track::Sample expected,bool floated){
@@ -107,10 +107,21 @@ inline void Replay(bool guest){
         Point shift=Reference(origin,{k.stage,k.loose,k.phase,k.root,{},{}},guest);
         Put(job.group.Address()+0x40,World(shift[0],shift[1],shift[2],yaw));job.model=k.model;
         if(floated)job.model[1]+=1.10f;
+        else if(seat)job.model[0]+=.003f;
         const auto now=GetTickCount64();
-        auto t=d::Watch(seat,bp::Bound(binding.owner),k.loose,k.stage,expected,now,Costume);
+        d::Target t{};
+        if(seat&&k.loose){
+            inv::Inventory incoming{};incoming.phase=k.stage==Stage::Returning?inv::InventoryPhase::Returning:inv::InventoryPhase::Holding;
+            incoming.bag={art,true,false,true,k.root,{0,0,0,1}};incoming.track=expected;
+            constexpr std::uint64_t lease=847;
+            bp::clipProof.store({copy.owner,copy.propHandle,lease,now+180,expected.clip});
+            bp::DrawInventory(local.owner,copy.owner,lease,incoming,{},[]{return true;});
+            t=d::targets[1].load();
+        }else t=d::Watch(seat,bp::Bound(binding.owner),k.loose,k.stage,expected,now,Costume);
         Check(t.joint==1&&t.object==(k.loose?binding.prop:binding.actor),"selected visible articulated spinec");
-        const auto truth=Reference(origin,k,guest);d::floors[seat].store({binding.actor,t.object,binding.owner.generation,now,{truth[0],origin[1]-.02f,truth[2]}});
+        auto truth=Reference(origin,k,guest);
+        if(seat&&!floated)truth[2]+=guest?-.003f:.003f;
+        d::floors[seat].store({binding.actor,t.object,binding.owner.generation,now,{truth[0],origin[1]-.02f,truth[2]}});
         Put(Addr(job.ctx)+0xc8,0u);job.palette[1].fill(99);SkinJob::running=&job;std::uint64_t result{};
         const auto calls=job.calls;
         Check(bp::ObserveBagPalette(SkinJob::Stock,job.ctx.data(),nullptr,job.src.data(),0,8,result)&&
@@ -129,11 +140,20 @@ inline void Replay(bool guest){
         authored.clip=k.stage==Stage::Worn?0:static_cast<std::uint8_t>((guest?16:0)+static_cast<unsigned>(k.stage));
         authored.phase=k.phase;authored.seconds=authored.clip?2.f:0.f;
         inv::Bag bag{art,k.loose,false,k.loose,k.root,{0,0,0,1}};
-        auto owner=capture(0,k,authored,false);const auto expected=Signed(owner,bag,guest);
+        auto owner=capture(0,k,authored,false);
+        if(k.loose){
+            inv::Inventory sampled{};sampled.phase=k.stage==Stage::Returning?inv::InventoryPhase::Returning:inv::InventoryPhase::Holding;
+            sampled.bag=bag;
+            d::craft.store({local.actor,local.owner.generation,GetTickCount64(),authored.clip,authored.phase,authored.seconds});
+            bp::ObserveInventory(local.owner,sampled);
+            Check(sampled.track.drawn&&sampled.track.stage==k.stage&&!sampled.mesh.count,"normal owner inventory takes its prior final draw and craft phase");
+            owner=sampled.track;
+        }
+        const auto expected=Signed(owner,bag,guest);
         Check(expected.drawn&&!Signed(owner,bag,guest,false).enabled,"older clock offer omits extension");
         const auto observed=capture(1,k,expected,false);
         const auto delta=bp::measure::Distance(observed.relative,expected.relative);
-        Check(delta<.05f,"two independent drawn joints within five centimetres");
+        Check(std::abs(delta-.003f)<.0001f&&delta<.05f,"two independent drawn joints within five centimetres");
         std::printf("Backpack skin %s stage=%u loose=%u ownerHeight=%.5f observerHeight=%.5f relativeError=%.6f recordedError=%.6f m\n",
             guest?"guest-owner":"host-owner",static_cast<unsigned>(k.stage),k.loose,owner.height,observed.height,delta,bp::measure::Distance(observed.relative,k.golden));
         if(k.stage==Stage::Holding){
@@ -150,12 +170,13 @@ inline void Replay(bool guest){
             bp::PropLayer layer{};bp::PlayRequest request{copy,expected,1900,54};unsigned plays{};std::uint64_t clip{};float phase{};
             auto play=[&](auto id,float t){++plays;clip=id;phase=t;return true;};Point lid{};
             auto read=[&](auto& p){p=lid;return true;};
-            Check(!bp::DriveClip(layer,request,1000,play,read)&&phase==.5f&&!bp::DriveClip(layer,request,1068,play,read)&&plays==1,
+            Check(!bp::DriveClip(layer,request,1000,play,read)&&phase==.5f&&!bp::DriveClip(layer,request,1030,play,read)&&plays==1&&
+                !bp::DriveClip(layer,request,1068,play,read)&&plays==2,
                 "unmoving hidden prop cannot take the worn mesh");
             lid[0]=.013f;
-            Check(bp::DriveClip(layer,request,1080,play,read)&&clip==track::Clips[expected.clip-1].prop&&std::abs(phase-expected.phase)<.0001f&&plays==2,
+            Check(bp::DriveClip(layer,request,1140,play,read)&&clip==track::Clips[expected.clip-1].prop&&std::abs(phase-expected.phase)<.0001f&&plays==3,
                 "proved prop plays the matching body clip twin at the signed owner phase");
-            Check(bp::DriveClip(layer,request,1090,play,read)&&plays==2,"held clip continues without a restart");
+            Check(bp::DriveClip(layer,request,1150,play,read)&&plays==3,"held clip continues without a restart");
         }
     }
     std::ostringstream status;bp::measure::Write(status);

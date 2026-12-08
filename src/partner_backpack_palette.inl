@@ -6,10 +6,21 @@ struct Craft {Ptr actor{};unsigned generation{};std::uint64_t tick{};std::uint8_
 inline std::atomic<Craft> craft{};
 struct Target {
     Binding binding{};Ptr object{},group{},asset{},hier{},locals{},models{};unsigned joint{};
-    std::uint64_t worn{},until{};bool loose{};Stage stage{};Sample expected{};
+    std::uint64_t worn{},until{};Handle child{};unsigned childSlot{};bool loose{};Stage stage{};Sample expected{};
 };
+inline Binding DrawBinding(Handle seat,bool loose){
+    auto b=Bound(seat);
+    if(b.prop||loose)return b;
+    b=Controller(seat);std::uint8_t active{};
+    if(!b.actor||mem::Resolve(b.propHandle)||!mem::Read(b.control+0x190,active)||active)return {};
+    return b;
+}
+inline bool SameDrawBinding(const Binding& a,const Binding& b){
+    if(a.prop||b.prop)return SameInstance(a,b);
+    return a.actor&&a.actor==b.actor&&a.control==b.control&&Same(a.owner,b.owner)&&a.propHandle==b.propHandle;
+}
 inline bool SameDraw(const Target& a,const Target& b){
-    return SameInstance(a.binding,b.binding)&&a.object==b.object&&a.group==b.group&&a.asset==b.asset&&
+    return a.child==b.child&&a.worn==b.worn&&SameDrawBinding(a.binding,b.binding)&&a.object==b.object&&a.group==b.group&&a.asset==b.asset&&
         a.hier==b.hier&&a.locals==b.locals&&a.models==b.models&&a.joint==b.joint&&a.loose==b.loose&&a.stage==b.stage;
 }
 struct Observation {Target target{};std::uint64_t tick{};Sample sample{};Bag locator{};};
@@ -31,23 +42,40 @@ using WornName=std::uint64_t(*)(Ptr);
 inline Target Watch(unsigned seat,const Binding& bag,bool loose,Stage stage,const Sample& expected,std::uint64_t now,WornName wornName=WornPart){
     Target target{};target.binding=bag;target.object=loose?bag.prop:bag.actor;target.loose=loose;target.stage=stage;
     target.expected=expected;target.until=now+180;
+    if(!loose){
+        target.worn=wornName(bag.actor);DrawParts body{};
+        if(!target.worn||!Parts(bag.actor,body)||SubmittedPart(body,target.worn)!=DrawState::Visible){
+            Children kids{};bool found=false;
+            if(ChildrenOf(bag.actor,kids))for(unsigned which=0;which<2;++which){
+                unsigned slot{};std::uint64_t name{};
+                if(!StockChild(bag.actor,kids,which,slot,name)||!name)break;
+                const auto child=ChildAt(kids,slot);DrawParts parts{};
+                if(!child||child==bag.actor||child==bag.prop||!Parts(child,parts)||SubmittedPart(parts)!=DrawState::Visible)continue;
+                auto candidate=bag;candidate.prop=child;unsigned spine{};
+                if(!NamedIndex(MeshOf(candidate),Sid("spinec"),spine))continue;
+                if(!mem::Read(kids.rows+0x28ull*slot+8,target.child)||mem::Resolve(target.child)!=child)continue;
+                target.object=child;target.childSlot=slot;target.worn=0;found=true;break;
+            }
+            if(!found){watched[seat]=0;return {};}
+        }
+    }
     auto rig=bag;rig.prop=target.object;const auto view=MeshOf(rig);
     if(!view.rows||!NamedIndex(view,Sid("spinec"),target.joint)||!mem::Read(view.group+0xf0,target.models)||!target.models){
         watched[seat].store(0);return {};
     }
     target.group=view.group;target.asset=view.asset;target.hier=view.hier;target.locals=view.rows;
-    if(!loose){
-        target.worn=wornName(bag.actor);
-        if(!target.worn){watched[seat]=0;return {};}
-    }
     targets[seat].store(target);watchedModels[seat].store(target.models);watched[seat].store(view.rows);return target;
 }
 inline bool Visible(unsigned seat,const Target& t){
-    if(!SameInstance(Bound(mem::Seat(seat)),t.binding))return false;
+    if(!SameDrawBinding(DrawBinding(mem::Seat(seat),t.loose),t.binding))return false;
+    if(t.child.slot){
+        Children kids{};
+        if(!ChildrenOf(t.binding.actor,kids)||ChildAt(kids,t.childSlot)!=t.object||mem::Resolve(t.child)!=t.object)return false;
+    }
     Ptr group{},asset{};DrawParts draw{};
     if(!mem::Read(t.object+0x1c0,group)||group!=t.group||!mem::Read(group+0x28,asset)||asset!=t.asset||
         !Parts(t.object,draw)||SubmittedPart(draw,t.worn)!=DrawState::Visible)return false;
-    const auto live=Bound(mem::Seat(seat));return SameInstance(live,t.binding)&&live.active==t.loose&&live.visible==t.loose;
+    const auto live=DrawBinding(mem::Seat(seat),t.loose);return SameDrawBinding(live,t.binding)&&live.active==t.loose&&live.visible==t.loose;
 }
 struct Output {Ptr palette{},inverse{},entry{},header{};unsigned segment{};};
 inline bool OutputFor(const Target& t,Ptr ctx,Ptr src,unsigned seg,Ptr entries,Output& out){
@@ -117,8 +145,8 @@ inline bool ObserveBagPalette(CopyPalette copy,void* context,void* other,void* i
 inline void CaptureDraw(Handle owner,partner_hideout::Inventory& v){
     using namespace drawing;
     auto& track=v.track;track.enabled=true;
-    const auto bag=Bound(owner);const auto now=GetTickCount64();const auto layer=craft.load();
-    if(v.phase==partner_hideout::InventoryPhase::Unknown||!Same(owner,mem::Seat(0))||!bag.prop||
+    const auto bag=DrawBinding(owner,v.bag.off);const auto now=GetTickCount64();const auto layer=craft.load();
+    if(v.phase==partner_hideout::InventoryPhase::Unknown||!Same(owner,mem::Seat(0))||!bag.actor||
        v.bag.art!=bag.art||bag.active!=v.bag.off||bag.visible!=v.bag.off){watched[0]=0;return;}
     if(partner_hideout::Acting(v.phase)&&layer.actor==bag.actor&&layer.generation==owner.generation&&now>=layer.tick&&now-layer.tick<130){
         track.clip=layer.clip;track.phase=layer.phase;track.seconds=layer.seconds;

@@ -14,7 +14,7 @@ inline void MeasureGround(unsigned seat,std::uint64_t now,encounter_spawn::Game&
     const auto target=targets[seat].load();
     if(!watched[seat].load()||now>=target.until){c={};return;}
     if(c.pending){
-        if(!SameInstance(target.binding,c.target.binding)||target.object!=c.target.object)c={};
+        if(!SameDrawBinding(target.binding,c.target.binding)||target.object!=c.target.object)c={};
         else{
             float fraction{};std::uint64_t hit{};const auto status=game.GroundHit(c.ticket,fraction,hit);
             if(status==ray::PhysicsPhase::Waiting)return;

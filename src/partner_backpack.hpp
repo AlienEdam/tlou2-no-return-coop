@@ -114,8 +114,7 @@ inline Bag Capture(Handle h){
     Bag bag{v.art,v.active,v.active&&v.option};
     native_join::Body actor{},prop{};
     if(v.active){
-        // The owner sees the completed actor and prop drawings. Mixing one rendered
-        // root with one simulation root introduces an artificial parent-space offset.
+        // The negotiated track composes two bound locators in one space.
         if(drawTrackPeer.load(std::memory_order_acquire)){
             if(ReadBoundWorld(v.actor,actor)&&ReadBoundWorld(v.prop,prop))Relative(actor,prop,bag);
         }else if(RenderWorld(v.actor,actor)&&RenderWorld(v.prop,prop)){
@@ -607,6 +606,10 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
             }
             if(tracking&&worn.prop&&!worn.visible&&!worn.active&&worn.art==v.bag.art&&current())
                 drawing::Watch(1,worn,false,v.track.stage,v.track,GetTickCount64());
+        }
+        if(tracking&&!v.bag.art&&!v.bag.off&&current()){
+            const auto worn=drawing::DrawBinding(remote,false);
+            if(worn.actor&&!worn.prop)drawing::Watch(1,worn,false,v.track.stage,v.track,GetTickCount64());
         }
         return;
     }
