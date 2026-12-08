@@ -103,6 +103,8 @@ inline std::string ReferenceStatus(){
        <<",\"referencePresent\":"<<referencePresent<<",\"referenceMissing\":"<<referenceMissing
        <<",\"partialPlacements\":"<<referencePartial<<",\"restoredRoleLocators\":"<<referenceRestored
        <<",\"referenceDeclines\":"<<referenceDeclines<<",\"rescueReferenceFrames\":"<<rescueReferenceFrames
+       <<",\"rescueNativeObservedRoles\":["<<rescueNativeObserved[0]<<','<<rescueNativeObserved[1]<<','<<rescueNativeObserved[2]<<"]"
+       <<",\"rescueHelperWithoutReference\":"<<rescuePhysicalHelper[0]<<",\"rescueHelperWithReference\":"<<rescuePhysicalHelper[1]
        <<",\"referenceRoleSets\":["<<referenceRoleSets[0]<<','<<referenceRoleSets[1]<<"]"
        <<",\"referenceRigReadbacks\":["<<referenceRigReads[0]<<','<<referenceRigReads[1]<<"]"
        <<",\"nativeTerminalRigReadbacks\":["<<nativeRigReads[0]<<','<<nativeRigReads[1]<<"]}";

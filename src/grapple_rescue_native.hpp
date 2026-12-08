@@ -422,24 +422,34 @@ inline void Present(const Script& api,const nr_enemy::Link& link,const Message& 
     }
     if(p.id!=msg.id||p.family!=msg.family||p.cast!=c)return;
     if(playback_options::reference.load()){
-        if(msg.sequence!=p.lastPacket){p.seen=now;p.lastPacket=msg.sequence;}
+        const bool freshPacket=msg.sequence!=p.lastPacket;
+        if(freshPacket){p.seen=now;p.lastPacket=msg.sequence;}
+        if(msg.reference)++bn::referencePresent;else ++bn::referenceMissing;
         const auto transit=static_cast<Id>(tw_state::frames.oneWayMs.load());
+        const auto& move=msg.id.grab.Stock(msg.family);
+        const auto currentCast=[&]{return transit<=150&&msg.Fresh(GetTickCount64(),150-transit)&&c.Bound(false)&&
+            runtimeScope==enemies::scopeVersion.load()&&ResolveCast(api.context,link,msg.id.grab.target,false)==c&&CompatibleObserver(c,move);};
+        if(freshPacket&&msg.step==Step::Phase&&currentCast()){
+            const auto& helper=msg.draws[0];
+            const auto phase=NativePresentationLayer(api,c.actor[0].id,helper,now,p.clips[0],p.ours[0],p.adjusted[0],currentCast);
+            Pose displayed{};
+            if(phase&&currentCast()&&bn::Displayed(c.actor[0],c.body[0],displayed)){
+                p.lastDraw[0]={helper.clip,*phase,displayed};p.lastMeasured|=1u;
+                ++bn::rescuePhysicalHelper[bool(msg.reference)];
+            }
+        }
         if(!msg.reference||transit>150||!msg.Fresh(now,150-transit)){
-            if(!msg.reference)++bn::referenceMissing;
             ++bn::referenceDeclines;
             if(bn::referencePlayback.draw.rescue)bn::EndReference(api,false);
             return;
         }
-        ++bn::referencePresent;
         const auto view=enemies::book.TrialView(msg.id.grab.target.spawner,msg.id.grab.target.occurrence);
         bn::Pair pair{view.key,view.peerId,c.actor[1],c.actor[2],c.body[1],c.body[2]};
         bystander::Stage stage{};stage.target=msg.id.grab.target;stage.action=LeaseAction(msg.id);stage.stage=msg.id.grab.token;
-        const auto& move=msg.id.grab.Stock(msg.family);stage.move=move.victim;stage.enemyMove=move.sync;
+        stage.move=move.victim;stage.enemyMove=move.sync;
         stage.clips={msg.draws[1].clip,msg.draws[2].clip};stage.victim=0;stage.reference=*msg.reference;stage.solved=true;
         stage.ticket.allocation=msg.id.grab.token;stage.ticket.generation={c.actor[1].handle.generation,c.actor[2].handle.generation};
         stage.seconds={api.Seconds(c.actor[1].id,stage.clips[0]),api.Seconds(c.actor[2].id,stage.clips[1])};
-        const auto currentCast=[&]{return msg.Fresh(GetTickCount64(),150-transit)&&c.Bound(false)&&runtimeScope==enemies::scopeVersion.load()&&
-            ResolveCast(api.context,link,msg.id.grab.target,false)==c&&CompatibleObserver(c,move);};
         const auto age=msg.age+now-msg.received+transit;
         const auto why=bn::DrawReference(api,runtimeScope,msg.sequence,now+150-age,stage,pair,
             {msg.draws[1].phase,msg.draws[2].phase},msg.step==Step::Released?0.f:float(age)*.001f,true,currentCast);
@@ -460,28 +470,17 @@ inline void Present(const Script& api,const nr_enemy::Link& link,const Message& 
         r97_melee::SameRoute(link,runtimeScope,GetTickCount64());};
     RescueDraws observed{};unsigned mask{};
     for(unsigned i=0;i<3;++i){
-        const auto& d=msg.draws[i];const auto who=c.actor[i].id;
-        if(!d.clip)continue;
-        const float seconds=api.Seconds(who,d.clip);
-        if(!seconds||!current())continue;
-        auto phase=api.CurrentPhase(who,d.clip);
-        const bool entering=p.clips[i]!=d.clip;
-        const bool drifting=p.ours[i]==d.clip&&now-p.adjusted[i]>=160&&
-            (!phase||std::abs(*phase-d.phase)*seconds>.15f);
-        if(entering||drifting){
-            if(drifting||!(phase&&*phase>0&&std::abs(*phase-d.phase)*seconds<=.15f)){
-                if(!api.PlayLayer(who,d.clip,nullptr,d.phase,.08f,current))continue;
-                p.ours[i]=d.clip;p.adjusted[i]=now;
-            }
-            p.clips[i]=d.clip;
-            phase=api.CurrentPhase(who,d.clip);
-        }
+        const auto& d=msg.draws[i];
+        const auto phase=NativePresentationLayer(api,c.actor[i].id,d,now,p.clips[i],p.ours[i],p.adjusted[i],current);
         if(phase){
             observed[i].clip=d.clip;observed[i].phase=*phase;mask|=1u<<i;
         }
     }
     if(mask&&!Worlds(c,observed))mask=0;
-    if(mask){p.lastDraw=observed;p.lastMeasured=mask;}
+    if(mask){
+        p.lastDraw=observed;p.lastMeasured=mask;
+        for(unsigned i=0;i<3;++i)if(mask&(1u<<i))++bn::rescueNativeObserved[i];
+    }
     // Anchor the two observer bodies to the physical helper's local placement.
     // Only the two copies can receive a locator from this operation.
     if((mask&7)==7&&current()){

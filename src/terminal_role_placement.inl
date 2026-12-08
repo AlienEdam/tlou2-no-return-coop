@@ -24,6 +24,8 @@ struct TerminalDraw {
 };
 inline std::atomic<std::shared_ptr<const TerminalDraw>> terminalDraw,referenceDraw;
 inline std::array<std::atomic<Id>,2> referenceRigReads{},nativeRigReads{},referenceRoleSets{};
+inline std::array<std::atomic<Id>,3> rescueNativeObserved{};
+inline std::array<std::atomic<Id>,2> rescuePhysicalHelper{};
 inline std::atomic<Id> referencePresent{},referenceMissing{},referenceDeclines{},nativeFrames{},nativeWithReference{},compatibilityNativeFrames{},rescueReferenceFrames{};
 inline std::shared_ptr<const TerminalDraw> PresentedDraw(unsigned role,std::uintptr_t body,mem::Handle job={}){
     if(playback_options::reference.load(std::memory_order_relaxed)){

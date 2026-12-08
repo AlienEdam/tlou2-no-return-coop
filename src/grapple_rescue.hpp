@@ -16,6 +16,27 @@ constexpr Id Symbol(std::string_view text){
     for(unsigned char c:text)value=(value^c)*1099511628211ULL;
     return value;
 }
+// r337's rescue helper plays the stock clip locally. This layer never places a body.
+template<class ScriptAPI,class Current>
+inline std::optional<float> NativePresentationLayer(const ScriptAPI& api,Id who,const bystander::RescueDraw& sample,
+        Id now,Id& lastClip,Id& ourClip,Id& adjusted,Current current){
+    if(!sample.clip)return {};
+    const float seconds=api.Seconds(who,sample.clip);
+    if(!seconds||!current())return {};
+    auto phase=api.CurrentPhase(who,sample.clip);
+    const bool entering=lastClip!=sample.clip;
+    const bool drifting=ourClip==sample.clip&&now-adjusted>=160&&
+                        (!phase||std::abs(*phase-sample.phase)*seconds>.15f);
+    if(entering||drifting){
+        if(drifting||!(phase&&*phase>0&&std::abs(*phase-sample.phase)*seconds<=.15f)){
+            if(!api.PlayLayer(who,sample.clip,nullptr,sample.phase,.08f,current))return {};
+            ourClip=sample.clip;adjusted=now;
+        }
+        lastClip=sample.clip;
+        phase=api.CurrentPhase(who,sample.clip);
+    }
+    return phase;
+}
 enum class Variant : unsigned char { Open, Wall };
 enum class Family : unsigned char { Knife, Blade, Fists };
 struct Move {

@@ -461,3 +461,4 @@ PASS r330 archived runner glide starts and slides away from the LAN draw stay be
 PASS r330 default runner keeps the archived rig across all three runs
 PASS r334 negotiated owner reference places both measured clip phases on either observer
 PASS r334 partner root switch retains native pairs and yields only to a live reference in reference mode
+PASS r334 physical rescue helper retains its stock layer while the two copy roles use the reference

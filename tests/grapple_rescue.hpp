@@ -14,6 +14,28 @@ using g::Id;
 using g::Step;
 using Packet=std::vector<std::uint8_t>;
 
+struct PhysicalHelperLayerFixture {
+    mutable unsigned plays{};
+    mutable std::optional<float> phase;
+    float Seconds(Id helper,Id clip)const{return helper==17&&clip==41?1.f:0.f;}
+    std::optional<float> CurrentPhase(Id,Id)const{return phase;}
+    template<class Current> bool PlayLayer(Id,Id,const g::Pose* reference,float start,float,Current current)const{
+        if(reference||!current())return false;
+        ++plays;phase=start;return true;
+    }
+};
+inline void PhysicalHelperLayer(){
+    PhysicalHelperLayerFixture api;
+    Id lastClip{},ourClip{},adjusted{};standalone::bystander::RescueDraw signedHelper{41,.4f,{}};
+    const auto draw=[&](Id now,bool bound){return g::NativePresentationLayer(api,17,signedHelper,now,lastClip,ourClip,adjusted,[&]{return bound;});};
+    Check(!draw(100,false)&&!api.plays&&draw(101,true)==.4f&&api.plays==1,"signed helper phase starts its stock layer without a locator");
+    Check(draw(102,true)==.4f&&api.plays==1,"duplicate helper phase keeps playing the stock layer");
+    api.phase=.1f;
+    Check(draw(302,true)==.4f&&api.plays==2,"helper drift corrects at the existing native threshold");
+    lastClip=ourClip=0;api.phase=.42f;
+    Check(draw(500,true)==.42f&&api.plays==2,"already-playing physical helper keeps its native phase");
+    std::puts("PASS r334 physical rescue helper retains its stock layer while the two copy roles use the reference");
+}
 inline void Capability(){
     namespace melee=standalone::r97_melee;
     nr_enemy::Link host{11,22,3,4,1000,true,true,true},guest=host;guest.host=false;
@@ -347,7 +369,7 @@ inline void HoldAndSelection(){
     Check(g::MeasureReach(helper,enemy)==g::Reach::Contact,"PC1 press 14 faces the displayed runner within one metre");
 }
 inline void Run(){
-    Capability();
+    PhysicalHelperLayer();Capability();
     HoldAndSelection();
     for(bool host:{false,true})for(auto v:{g::Variant::Open,g::Variant::Wall})for(auto f:{g::Family::Blade,g::Family::Fists})Exchange(host,v,f);
     std::cout<<"PASS r302 signed hold continuity, displayed reach, stale release and negotiated stock families on both seats\n";
