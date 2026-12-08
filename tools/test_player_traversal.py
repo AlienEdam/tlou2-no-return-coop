@@ -31,12 +31,32 @@ def run(folder):
         return [r for r in d["spans"] if not d["subjects"][r[0]][7]]
     original = score(folder)
     cases = {r["owner"]:r for r in original["episodes"]}
-    assert original["outcome"] == "fail"
+    assert original["outcome"] == original["vaultOutcome"] == "fail" and original["vaultEntries"] == 1
     assert cases["host"]["outcome"] == "fail" and abs(cases["host"]["peakGapM"]-.9)<1e-5
     assert cases["host"]["blockedHigherOwnerDraws"] and cases["host"]["observerGateDraws"]["held"] == 39
     decision = cases["host"]["worst"]["observerDecision"]
     assert decision["gate"] == "held" and decision["collisionRequestedY"] == decision["collisionAfterY"] == 4.
     assert cases["guest"]["outcome"] == "pass" and abs(cases["guest"]["peakGapM"]-.025)<1e-5
+
+    assert docs["host"]["playerTraversal"]["stockEntries"] == {"vault":1,"clamber":0,"unclassified":0}
+    assert docs["guest"]["playerTraversal"]["stockEntries"] == {"vault":0,"clamber":1,"unclassified":0}
+    only_climbs = deepcopy(docs)
+    only_climbs["host"]["playerTraversal"]["episodes"].clear()
+    assert compare(only_climbs,mapping)["outcome"] == "pass"
+    assert compare(only_climbs,mapping)["vaultOutcome"] == "unmeasured"
+    one_vault = only_climbs["guest"]["playerTraversal"]["episodes"][0]
+    one_vault["action"] = "stock vault"
+    assert compare(only_climbs,mapping)["vaultOutcome"] == "pass"
+    only_climbs["guest"]["playerTraversal"]["missedCallbacks"] = 1
+    assert compare(only_climbs,mapping)["vaultOutcome"] == "unmeasured"
+    only_climbs["guest"]["playerTraversal"]["missedCallbackTimesUs"] = [2_500_000+40*20_000]
+    assert compare(only_climbs,mapping)["vaultOutcome"] == "unmeasured"
+    only_climbs["guest"]["playerTraversal"]["missedCallbackTimesUs"] = [2_500_000+2100*20_000]
+    assert compare(only_climbs,mapping)["vaultOutcome"] == "pass"
+    only_climbs["guest"]["playerTraversal"]["missedCallbacks"] = 0
+    only_climbs["guest"]["playerTraversal"]["missedCallbackTimesUs"] = []
+    one_vault["action"] = "unclassified stock traversal"
+    assert compare(only_climbs,mapping)["vaultOutcome"] == "unmeasured"
 
     poison = deepcopy(docs)
     for doc in poison.values():

@@ -65,7 +65,8 @@ class Draw:
 
 
 class Track:
-    def __init__(self, rows):
+    def __init__(self, rows, lost_times):
+        self.lost_times = lost_times
         self.draws = []
         for index, r in enumerate(rows):
             _, first, last, begin, end, *_ = r
@@ -88,8 +89,14 @@ class Track:
 
     def covers(self, lo, hi):
         a, b = bisect_right(self.times, lo)-1, bisect_left(self.times, hi)
-        return (0 <= a <= b < len(self.times) and self.draws[a].rig is not None
-                and self.draws[b].rig is not None and self.breaks[a] == self.breaks[b])
+        if not (0 <= a <= b < len(self.times) and self.draws[a].rig is not None
+                and self.draws[b].rig is not None and self.breaks[a] == self.breaks[b]):
+            return False
+        if self.lost_times is None:
+            return False
+        # A callback can race the frame boundary. Exclude one supported frame period either side.
+        return (bisect_left(self.lost_times,lo-MAX_FRAME_US) ==
+                bisect_right(self.lost_times,hi+MAX_FRAME_US))
 
     def at(self, us):
         if not self.covers(us, us):
@@ -122,7 +129,10 @@ def tracks(doc):
         if len(row) != 18 or not 0 <= row[0] < len(doc["subjects"]):
             raise ValueError("invalid traversal subject or row")
         rows[row[0]].append(row)
-    return {i: Track(v) for i, v in rows.items()}
+    lost = sorted(doc.get("missedCallbackTimesUs", []))
+    if len(lost) != doc["missedCallbacks"] or any(f <= 0 for f in lost):
+        lost = None
+    return {i: Track(v,lost) for i, v in rows.items()}
 
 
 def episode_score(ep, owner, other, run, host, clocks):
@@ -205,7 +215,7 @@ def episode_score(ep, owner, other, run, host, clocks):
 def compare(documents, clocks):
     height = {role: data.get("playerTraversal") for role, data in documents.items()}
     if not all(height.values()):
-        return dict(outcome="unmeasured", reason="paired traversal journals unavailable", episodes=[])
+        return dict(outcome="unmeasured", vaultOutcome="unmeasured", reason="paired traversal journals unavailable", episodes=[])
     pair = tuple(height["host"][k] for k in ("hostBoot","guestBoot"))
     if (not all(int(v) for v in pair) or pair[0] == pair[1] or
         any(d.get("schema") != 1 or (d["hostBoot"],d["guestBoot"]) != pair for d in height.values())):
@@ -226,7 +236,13 @@ def compare(documents, clocks):
     outcomes = {r["outcome"] for r in events}
     all_seen = not any(v["lost"] or v["missedNativeEntries"] for v in losses.values())
     outcome = "fail" if "fail" in outcomes else ("pass" if all_seen and outcomes == {"pass"} else "unmeasured")
-    return dict(outcome=outcome, limitM=LIMIT, losses=losses, episodes=events)
+    vaults = [r for r in events if r["action"] == "stock vault" and r["nativeEntries"]]
+    pending = sum(r["nativeEntries"] for r in events if r["action"] == "unclassified stock traversal")
+    vaults_scored = {r["outcome"] for r in vaults}
+    vault_outcome = ("fail" if "fail" in vaults_scored else "pass" if
+                     all_seen and not pending and vaults_scored == {"pass"} else "unmeasured")
+    return dict(outcome=outcome, vaultOutcome=vault_outcome, vaultEntries=len(vaults),
+                unclassifiedEntries=pending, limitM=LIMIT, losses=losses, episodes=events)
 
 
 def score(session):

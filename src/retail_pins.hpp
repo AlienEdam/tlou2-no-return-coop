@@ -21,12 +21,16 @@ inline constexpr pin_match::Pin Pins[]{
 }
 namespace traversal {
 inline constexpr std::uintptr_t RootRead=0xdef982,GetWorld=0x133db30,
-    CollisionWrite=0x1d3788e,SetWorldPosition=0x1dc9470;
+    CollisionWrite=0x1d3788e,SetWorldPosition=0x1dc9470,
+    EventCall=0xdf022f,SendEvent=0x1a4d8c0,VaultLabel=0x2d06ae8,ClamberLabel=0x2d06b00;
 inline constexpr pin_match::Pin Pins[]{
     {"collision solver passes its world position to the resolved body",0x1d377b0,227,0x5de345424ce7d4f5ULL},
     {"ClimbJump controller and player argument",0xdef92c,10,0xfc9cba284362f6aeULL},
     {"ClimbJump reads its player's world BoundFrame",0xdef970,23,0x001da8254e4b2256ULL},
     {"same routine selects the vault or clamber event",0xdf01f7,61,0x8c1cb446e7b463deULL},
+    {"stock event forwards six parameters and returns",0x1a4d8c0,280,0x133b4d8db9be9ddfULL},
+    {"retail vault event name",0x2d06ae8,18,0x5da468574e2b12e2ULL},
+    {"retail clamber event name",0x2d06b00,20,0xfa51adb0f80e5660ULL},
     {"stock current process state name comparison",0x13413d0,33,0x79d2422b1e3b050bULL},
     {"stock enclosing process state name comparison",0x1341430,35,0x52cc444b06600a33ULL},
     {"retail Jump and Fall state tests",0xad6039,33,0xebdf96471e3a49b6ULL},

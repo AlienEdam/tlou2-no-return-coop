@@ -40,14 +40,39 @@ inline Gate Decision(tw_player_root_owner::RootMode mode,Gate blocked){
 }
 using GetWorld=void*(__fastcall*)(void*,native_join::Body*);
 inline GetWorld stockGetWorld{};
+struct ClimbCall {std::uintptr_t out{},actor{};Id lease{},entryUs{};unsigned generation{};};
+inline thread_local ClimbCall climbCall{};
 inline void* __fastcall ClimbRoot(void* frame,native_join::Body* out) noexcept{
     void* result=stockGetWorld(frame,out);
     const auto error=GetLastError();
     const auto lease=animation::publishedBinding.load(std::memory_order_acquire);
     const auto actor=reinterpret_cast<std::uintptr_t>(frame)-0x100;
-    if(result==out&&lease&&native_join::shared.actorAllowed.load()&&mem::Seat(0)==lease->local&&
-       mem::Resolve(lease->local)==actor&&mem::Resolve(lease->partner)!=actor)
-        journal.NativeEntry(lease->traceId,lease->local.generation,r97_players::Micros());
+    climbCall={};
+    if(result==out&&out&&lease&&native_join::shared.actorAllowed.load()&&mem::Seat(0)==lease->local&&
+       mem::Resolve(lease->local)==actor&&mem::Resolve(lease->partner)!=actor){
+        const auto us=r97_players::Micros();
+        climbCall={reinterpret_cast<std::uintptr_t>(out),actor,lease->traceId,us,lease->local.generation};
+        journal.NativeEntry(lease->traceId,lease->local.generation,us);
+    }
+    SetLastError(error);return result;
+}
+using SendEvent=std::uintptr_t(__fastcall*)(void*,const char*,std::uintptr_t,std::uintptr_t,void*,unsigned);
+inline SendEvent stockEvent{};
+inline std::uintptr_t vaultLabel{},clamberLabel{};
+inline std::uintptr_t __fastcall ClimbEvent(void* receiver,const char* label,std::uintptr_t third,
+        std::uintptr_t fourth,void* pose,unsigned flags) noexcept{
+    const auto saved=climbCall;climbCall={};
+    const auto result=stockEvent(receiver,label,third,fourth,pose,flags);
+    const auto error=GetLastError();
+    // Retail passes [rbp+0x10] to the root read and [rbp+0x2e0] to its selected event.
+    // Both that activation and the physical actor lease must agree.
+    const auto name=reinterpret_cast<std::uintptr_t>(label);
+    if(saved.out&&reinterpret_cast<std::uintptr_t>(pose)==saved.out+0x2d0&&(name==vaultLabel||name==clamberLabel)){
+        const auto lease=animation::publishedBinding.load();
+        if(lease&&lease->traceId==saved.lease&&lease->local.generation==saved.generation&&native_join::shared.actorAllowed&&
+           mem::Seat(0)==lease->local&&mem::Resolve(lease->local)==saved.actor&&mem::Resolve(lease->partner)!=saved.actor)
+            journal.StockEvent(saved.lease,saved.generation,saved.entryUs,name==vaultLabel?Action::Vault:Action::Clamber);
+    }
     SetLastError(error);return result;
 }
 using PositionWriter=std::uintptr_t(__fastcall*)(std::uintptr_t,const float*);
@@ -75,9 +100,14 @@ inline std::uintptr_t __fastcall CollisionPosition(std::uintptr_t actor,const fl
 }
 inline bool Prepare(std::uintptr_t base){
     if(!Verify(base))return false;
+    callbackClock=&r97_players::Micros;
+    stockEvent=reinterpret_cast<SendEvent>(base+retail::traversal::SendEvent);
+    vaultLabel=base+retail::traversal::VaultLabel;clamberLabel=base+retail::traversal::ClamberLabel;
     stockGetWorld=reinterpret_cast<GetWorld>(base+retail::traversal::GetWorld);
     stockPosition=reinterpret_cast<PositionWriter>(base+retail::traversal::SetWorldPosition);
-    return MH_CreateCallHook(reinterpret_cast<void*>(base+retail::traversal::CollisionWrite),
+    return MH_CreateCallHook(reinterpret_cast<void*>(base+retail::traversal::EventCall),
+        reinterpret_cast<void*>(stockEvent),reinterpret_cast<void*>(&ClimbEvent))==MH_OK&&
+        MH_CreateCallHook(reinterpret_cast<void*>(base+retail::traversal::CollisionWrite),
         reinterpret_cast<void*>(stockPosition),reinterpret_cast<void*>(&CollisionPosition))==MH_OK&&
         MH_CreateCallHook(reinterpret_cast<void*>(base+retail::traversal::RootRead),
         reinterpret_cast<void*>(stockGetWorld),reinterpret_cast<void*>(&ClimbRoot))==MH_OK;
