@@ -212,6 +212,13 @@ struct PlacedPhases {
         locator[i]=shown;tick[i]=now;
     }
 };
+inline bool UseDisplayedTerminal(Frame& f,const PlacedPhases& shown,const LayerPhases& phases,unsigned measured,bool registered){
+    f.terminalRoles.reset();
+    if(!registered||measured!=3||!shown.sampledFrame||shown.clip!=f.move.clips||!shown.locator[0]||!shown.locator[1])return false;
+    f.terminalRoles=MeasuredTerminal{{*shown.locator[0],*shown.locator[1]},phases,f.sequence,shown.sampledFrame};
+    if(ValidTerminalMeasurement(f))return true;
+    f.terminalRoles.reset();return false;
+}
 // paired.c psync_tick: the sampled layer owns placement. The move clock
 // substitutes only for a finished or lost layer. A legitimate zero is an entrance.
 struct LayerClock {

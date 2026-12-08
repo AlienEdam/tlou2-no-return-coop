@@ -9,4 +9,5 @@ using BuildCommands=Address(*)(Address,Address,Address,bool,bool&);
 using InspectCommands=Address(*)(Address,Address,Address,BuildCommands);
 inline std::atomic<InspectCommands> inspectCommands{};
 inline std::atomic<std::uint32_t> activeMask{},deathMask{};
+inline std::atomic<bool> runnerFinisher{};
 }

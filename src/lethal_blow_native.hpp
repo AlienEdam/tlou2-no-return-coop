@@ -19,8 +19,8 @@ inline void Fill(gc::WeaponAttack& attack,std::uintptr_t image,mem::Handle sourc
     if(hit.Complete()){
         attack.Put(0x44,1u);attack.Put(0x48,1u);attack.Put(0x50,hit.joint);
         attack.Put(0x110,hit.point);attack.Put(0x120,hit.ray);attack.Put(0x150,Lethal);
-        if(hit.cause==hits::BlowCause::Headshot)attack.Put(0x9b4,std::uint8_t{1});
     }
+    if(hit.cause==hits::BlowCause::Headshot)attack.Put(0x9b4,std::uint8_t{1});
 }
 inline bool Fire(gc::Dispatch dispatch,gc::WeaponAttack& attack,std::uintptr_t body,std::uint8_t& result){
     __try{result=dispatch(attack.data.data(),reinterpret_cast<void*>(body));return true;}
@@ -28,7 +28,7 @@ inline bool Fire(gc::Dispatch dispatch,gc::WeaponAttack& attack,std::uintptr_t b
 }
 template<class Current,class Reserve,class Abandon,class Claim>
 bool Apply(std::uintptr_t base,enemies::Game& game,const peer_death_damage::Target& t,const nr_enemy::Link& link,
-           hits::Blow hit,Current current,peer_death_damage::Receipt& receipt,Reserve reserve,Abandon abandon,Claim claim){
+           hits::Blow hit,Current current,peer_death_damage::Receipt& receipt,Reserve reserve,Abandon abandon,Claim claim,const lethal_contacts::Key& evidenceKey={}){
     const auto slot=mem::Seat(1);const auto body=mem::Resolve(slot);
     const auto source=gc::Identify(body);
     const auto bound=[&]{
@@ -78,13 +78,20 @@ bool Apply(std::uintptr_t base,enemies::Game& game,const peer_death_damage::Targ
     if(held)++lethal_contacts::heldWeapon;
     if(stock)++lethal_contacts::stockWeapon;
     std::uint8_t result{};
+    if(!hit.Complete()&&hit.cause==hits::BlowCause::Headshot)++lethal_contacts::weaponOnlyHeadshotFlag;
+    lethal_contacts::DispatchEvidence observed{evidenceKey,hit,reinterpret_cast<std::uintptr_t>(attack.data.data()),t.body,GetTickCount64()};
+    auto* previous=lethal_contacts::dispatch.Set(&observed);
     const auto blow=note(Activity::BlowEntered,0);
     const bool returned=Fire(gc::original,attack,t.body,result);
     note(returned?Activity::BlowReturned:Activity::BlowFault,blow);
+    lethal_contacts::dispatch.Set(previous);
     if(returned&&result)++lethal_contacts::accepted;
     if(returned)++lethal_contacts::returned;else ++lethal_contacts::faulted;
     receipt={Lethal,before,returned&&t.Same()?peer_death_damage::ReadAfter(base,t.component):std::nullopt};
     if(receipt.after&&*receipt.after<=0){++lethal_contacts::nativeZero;++lethal_contacts::nativeDeaths[cause];}
+    observed.hpBefore=static_cast<float>(before);observed.hpAfter=static_cast<float>(receipt.after.value_or(-1));
+    observed.returned=returned;observed.zero=receipt.after&&*receipt.after<=0;
+    lethal_contacts::Record(observed);
     return true;
 }
 }

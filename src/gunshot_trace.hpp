@@ -85,7 +85,7 @@ class Journal {
             else if(evict)reason="contact retired before target was measured";
             else{
                 const auto result=enemy_wounds::channel.QueueEffect(row.contact.scope,row.contact.target,effect.fields,now,
-                    row.contact.victim.generation,effect.at);
+                    row.contact.victim.generation,effect.at,true);
                 serial=result.serial;reason=result.reason;
             }
             events_[observations_++%events_.size()]={effect.token,now,0,serial,
@@ -122,7 +122,7 @@ public:
         const auto& c=row.contact;
         if(row.token!=token||c.source!=Source::Damage||c.scope!=scope||c.shooter!=shooter||c.victim!=victim||
            now<c.at||now-c.at>=enemy_wounds::LifetimeMs)return {0,"owner effect does not match the physical damage contact"};
-        if(row.hitSerial&&row.hp.Valid())return enemy_wounds::channel.QueueEffect(scope,c.target,fields,now,victim.generation);
+        if(row.hitSerial&&row.hp.Valid())return enemy_wounds::channel.QueueEffect(scope,c.target,fields,now,victim.generation,now,true);
         if(waiting_.size()>=enemy_wounds::Capacity)return {0,"unbound owner effect queue full"};
         waiting_.push_back({token,now,fields});
         return {0,"owner output awaits measured hit",true};

@@ -52,7 +52,7 @@ inline CaptureResult RouteCapture(std::uintptr_t shooter,std::uintptr_t victim,c
     if(identity::Resolve(actor)!=victim)return {0,"capture body changed"};
     if(enemies::book.TrialView(row.key.spawner,row.key.occurrence).key!=row.key||
        epoch!=enemies::scopeVersion.load()||mem::Player(0)!=shooter)return {0,"capture room or shooter changed"};
-    return channel.QueueEffect(Scope(link),target,outcome,now,actor.generation);
+    return channel.QueueEffect(Scope(link),target,outcome,now,actor.generation,now,trace!=0);
 }
 inline void EnableCapture(unsigned mask=3){routeCapture.store(RouteCapture,std::memory_order_release);channel.SetLocalFeatures(mask);}
 template<class Show> void Present(void* context,Id now,Show&& show){
@@ -75,7 +75,19 @@ template<class Show> void Present(void* context,Id now,Show&& show){
         const auto actor=identity::Resolve({body.handle,row.key.id,body.generation});
         if(!actor)return {Decision::Pending,"observer body moved during presentation"};
         if(actor==mem::Player(0)||actor==mem::Player(1))return {Decision::Refused,"wound target resolved to a player"};
-        const Presenting replay;return show(actor,fields);
+        const auto life=[&]()->int{
+            std::uintptr_t component{};float hp{};
+            const auto who=guest_combat::Identify(actor);
+            return who.id==row.key.id&&who.handle.generation==body.generation&&
+                guest_combat::ReadHealth(mem::game,who,actor,0,component,hp)?(hp>0?1:0):-1;
+        };
+        const int before=life();
+        const Presenting replay;const Verdict result=show(actor,fields);
+        if(result!=Decision::Presented||result.reason)return result;
+        const int after=life();
+        if(before<0||after<0)return {Decision::Presented,"stock presentation, native HP unavailable"};
+        return {Decision::Presented,before==0?"stock presentation after native zero HP":
+            after==0?"native zero HP during stock presentation":"stock presentation on living body"};
     });
 }
 }

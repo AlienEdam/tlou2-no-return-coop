@@ -137,6 +137,7 @@ inline nr_enemy::View PlayerIdentityBinding(const Pair& p,unsigned seat,const nr
     return v;
 }
 inline std::optional<bool> FinisherTargetKilled(void* context,const Pair& p,const nr_enemy::Link& link,Id scope);
+inline void (*signedClickerInput)(void*,const nr_enemy::Link&,Id,Id,const Move&){};
 inline bool PlayerBound(const Pair& p,unsigned seat,const nr_enemy::Link& link,Id scope,Id now,const Move* stage=nullptr,void* context=nullptr,const char** reason=nullptr){
     const auto refused=[&](const char* why){if(reason)*reason=why;return false;};
     if(reason)*reason=nullptr;
@@ -1523,7 +1524,7 @@ inline std::uint8_t __fastcall FindPlayerMove(void* params,void* output){
     mt::SearchInputs(edge,mt::Word(params));
     auto* rescue=grapple_rescue::ThisSelection();
     const bool own=rescue&&!rescue->entered&&participants::OwnScriptArgs(mt::Word(params),rescue->args);
-    if(own)rescue->entered=true;
+    if(own)rescue->searched=rescue->entered=true;
     auto result=FindPlayerMoveImplementation(params,output);
     if(own){
         mt::ErrorState preserve;
@@ -2387,6 +2388,8 @@ inline void Collect(void* context,Id now,bool held,bool checkTeardown=true){
     if(link.host)bystander::attackRoutes.episodes.Begin(link.hostBoot,link.joinBoot,link.run);
     bool playerAttacks=true;
     while(waiting.size()<32&&melee::playerDodges.Take(scope,now,m,&seen,&first,&playerAttacks)){
+        if(link.host&&signedClickerInput&&!m.ended&&infected_archetype::Clicker(m.spawner))
+            signedClickerInput(context,link,scope,now,m);
         if(m.knifeEdge)PresentKnifeEdge(context,link,scope,seen,m);
         const auto choice=link.host&&melee::playerDodges.SupportsBystander(scope)?
             bystander::attackRoutes.Receive(scope,m,first,playerAttacks,melee_trace::alternate.load()):bystander::AttackChoice{};

@@ -5,6 +5,7 @@
 #include "guest_hit_owners.hpp"
 #include "native_melee_action.hpp"
 #include "retail_pins.hpp"
+#include "tw_player_paired.hpp"
 
 namespace standalone::grapple_rescue {
 using Actor=guest_combat::Actor;
@@ -21,12 +22,29 @@ struct Cast {
     std::array<Id,3> Ids() const{return {actor[0].id,actor[1].id,actor[2].id};}
     std::array<unsigned,3> Gens() const{return {actor[0].handle.generation,actor[1].handle.generation,actor[2].handle.generation};}
 };
-inline const char* HelperActionRefusal(const Cast& cast,const victim_roots::Action& action){
+inline bool OnlySwingTarget(const Cast& cast,const victim_roots::Action& action,const std::array<mem::Handle,4>& roles){
+    if(!SameActor(roles[1],cast.actor[2].handle)||roles[2].slot||roles[2].generation||roles[3].slot||roles[3].generation)return false;
+    Id def{},move{},first{},clip{},second{};
+    if(!mem::Read(action.instance+0xe90,def)||!def||!mem::Read(def,move)||move!=action.name||
+       !mem::Read(def+0x68,first)||!first||!mem::Read(first+0x20,clip)||!clip||!mem::Read(def+0x70,second)||second)return false;
+    const auto registered=tw_player_paired::detail::Observe(mem::game,cast.body[0],true);
+    if(registered.state!=tw_player_paired::State::Ordinary||registered.action.live!=action.instance||
+       registered.action.generation!=action.generation)return false;
+    unsigned helpers{};
+    for(const auto& row:registered.rows){
+        if(!row.address)continue;
+        if(row.process.live!=cast.body[0]||row.process.generation!=cast.actor[0].handle.generation||row.id!=cast.actor[0].id)return false;
+        ++helpers;
+    }
+    return helpers==1&&cast.actor[0].Matches(cast.body[0])&&cast.actor[2].Matches(cast.body[2]);
+}
+inline const char* HelperActionRefusal(const Cast& cast,const victim_roots::Action& action,bool* targetOnly=nullptr){
     if(!action.instance)return nullptr;
     if(!r97_melee::FreeSwingName(action.name))return "helper melee action occupied";
     std::array<mem::Handle,4> roles{};
     if(!mem::Read(action.instance+0x1108,roles))return "helper swing roles unreadable";
     if(!SameActor(roles[0],cast.actor[0].handle))return "helper swing performer changed";
+    if(OnlySwingTarget(cast,action,roles)){if(targetOnly)*targetOnly=true;return nullptr;}
     for(unsigned i=1;i<roles.size();++i)
         if(roles[i].slot||roles[i].generation)return "helper swing has another participant";
     return nullptr;
@@ -76,6 +94,7 @@ struct Candidate {
     const char* helperRefusal{};
     std::optional<ClipDecision> decision{};
     Id clipOfferSequence{};
+    bool soloTarget{};
     const char* Refusal() const{
         if(reach==Reach::Unmeasured)return "helper or infected placement unavailable";
         if(reach==Reach::Behind)return "infected outside helper facing";
@@ -133,8 +152,12 @@ inline void ResetInput(Id scope){
     std::lock_guard lock(inputLock);inputScope=scope;choice={};saved={};reservedCast={};reservedWithReadiness=false;watching=false;traceUntil=0;
     tracePress={};mappedPress={};edgeOffer.reset();traceHelper={};comboDown=comboKnown=false;inputEnabled=false;offered.store({});clearWatch.store({});
 }
+inline void (*physicalMeleeSample)(Id,bool){};
 inline bool __fastcall Combo(Id pad,Id name,bool mode){
     const bool result=stockButton(pad,name,mode);
+    if(physicalMeleeSample&&mode&&name==Symbol("melee-attack-combo")){
+        melee_trace::ErrorState preserve;physicalMeleeSample(pad,result);
+    }
     if(polling&&mode&&name==Symbol("melee-attack-combo")&&pad==polling->body+0x4cb0){
         melee_trace::ErrorState preserve;polling->tested=true;polling->pressed=result;
         const auto c=offered.load();
@@ -192,6 +215,7 @@ inline void __fastcall Queue(Id queue,Id sid,const Vector* direction,const Vecto
          if(!reason&&!choice.Reserve(c->grab,observed.press,mappedAt))reason="another rescue owns the melee command";
          if(!reason){
              saved={c->cast.actor[0],polling->body,queue,inputScope,d,s,time,merge,flag};reservedCast=c->cast;reservedWithReadiness=c->decision.has_value();
+             if(c->soloTarget){++soloTargetPresses;journal.Note("reserved tap during single-performer targeted swing",inputScope,observed,0,c->cast.Ids(),c->cast.Gens());}
              channel.Publish(inputScope,mappedAt,choice.current,Step::Request,{},false,Family::Knife,c->decision);
              journal.Note("original queue entry reserved",inputScope,choice.current);
              SetLastError(error);return;
@@ -274,6 +298,7 @@ inline bool PrepareInput(Id base){
         MH_CreateCallHook(ptr(retail::meleeComboCall),ptr(retail::meleeCommandRead),reinterpret_cast<void*>(&Combo))==MH_OK&&
         MH_CreateCallHook(ptr(retail::meleeQueueCall),ptr(retail::meleeEnqueue),reinterpret_cast<void*>(&Queue))==MH_OK&&
         MH_CreateCallHook(ptr(0xe3ff18),ptr(0x1355de0),reinterpret_cast<void*>(&EvaluateFit))==MH_OK&&
-        MH_CreateHook(ptr(retail::meleeClearOne),reinterpret_cast<void*>(&ClearCommand),reinterpret_cast<void**>(&stockClear))==MH_OK;
+        MH_CreateHook(ptr(retail::meleeClearOne),reinterpret_cast<void*>(&ClearCommand),reinterpret_cast<void**>(&stockClear))==MH_OK&&
+        MH_CreateHook(ptr(0xe68170),reinterpret_cast<void*>(&FitFailure),reinterpret_cast<void**>(&stockDebugFailure))==MH_OK;
 }
 }

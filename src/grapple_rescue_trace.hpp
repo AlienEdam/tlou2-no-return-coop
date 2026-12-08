@@ -5,6 +5,7 @@
 #include <sstream>
 
 namespace standalone::grapple_rescue {
+inline std::atomic<Id> soloTargetPresses{},noStockSearch{},noStockPredicate{};
 struct TraceRow {
     Id tick{},frame{},scope{};
     Attempt id{};
@@ -29,7 +30,9 @@ public:
                                       draws?*draws:RescueDraws{},draws!=nullptr,reason};
     }
     std::string Json(){
-        std::ostringstream s;std::lock_guard lock(mutex_);s<<"{\"total\":"<<count_<<",\"events\":[";
+        std::ostringstream s;std::lock_guard lock(mutex_);s<<"{\"total\":"<<count_
+            <<",\"reservedSinglePerformerTarget\":"<<soloTargetPresses.load()<<",\"startWithoutSearch\":"<<noStockSearch.load()
+            <<",\"searchWithoutPredicate\":"<<noStockPredicate.load()<<",\"events\":[";
         const Id first=count_>(Id)rows_.size()?count_-rows_.size():0;
         for(Id i=first;i<count_;++i){
             const auto& r=rows_[i%rows_.size()];const auto& g=r.id.grab;

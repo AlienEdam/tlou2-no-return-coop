@@ -215,7 +215,7 @@ inline void Script(void* context,Id now,bool held){
             if(!stillBound()){forget();continue;}
             if(stun!=r20_awareness::Stun::Unknown&&stun!=slot.lastStun){
                 if(stun==r20_awareness::Stun::Active||slot.lastStun==r20_awareness::Stun::Active)
-                    noteStun(enemy_stun::SubjectOf(target,link),stun==r20_awareness::Stun::Active?"host-stunned":"host-cleared");
+                    noteStun(enemy_stun::SubjectOf(target,link,npc.handle.generation),stun==r20_awareness::Stun::Active?"host-stunned":"host-cleared");
                 slot.lastStun=stun;
             }
             if(ordinary)channel.authority.UpdateHostStun(link,version,index,proof,now,stun);
@@ -273,7 +273,7 @@ inline void Script(void* context,Id now,bool held){
                     enemy_stun::Facts facts{stunGame};
                     const auto current=[&]{return state&&state->expiresAt>stunGame.Tick()&&
                         channel.authority.Revision(index)==state->revision&&stillBound();};
-                    enemy_stun::guestFacts.Follow(index,version,enemy_stun::SubjectOf(target,link),npc,
+                    enemy_stun::guestFacts.Follow(index,version,enemy_stun::SubjectOf(target,link,npc.handle.generation),npc,
                         state?&*state:nullptr,now,facts,current,noteStun);
                 }
                 Id selected{};

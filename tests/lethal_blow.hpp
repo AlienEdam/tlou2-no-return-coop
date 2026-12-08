@@ -37,6 +37,9 @@ inline void gc_fixture(const standalone::hits::Blow& hit){
           "the guarded dispatcher preserves the retail byte result");
     auto fallback=hit;fallback.detail=standalone::hits::BlowDetail::MissingPart;fallback.joint=0;fallback.point={};fallback.ray={};
     gc::WeaponAttack b{};lb::Fill(b,0x10000,{123,5},fallback,target,source);
+    Check(b.Get<std::uint8_t>(0x9b4)==1,"retail headshot flag survives a signed killing hit with no unique body part");
+    auto gun=fallback;gun.cause=h::BlowCause::Gun;gc::WeaponAttack plain{};lb::Fill(plain,0x10000,{123,5},gun,target,source);
+    Check(!plain.Get<std::uint8_t>(0x9b4),"an ordinary firearm fallback has no headshot flag");
     Check(b.Get<std::uint64_t>(0x20)==hit.weapon&&!b.Get<unsigned>(0x44)&&!b.Get<unsigned>(0x48),"weapon-only fallback has no fabricated hit list");
 }
 inline standalone::hits::Blow captured{};
@@ -88,6 +91,7 @@ inline void Run(){
     e.blow=hit;lc::Remember(e,stamp,row,false);
     Check(lc::Ready(row.slot,key,0,20,selected)&&selected==hit,"wound after roster matches occurrence");
     gc_fixture(hit);
+    std::puts("PASS r320 retail headshot bit survives a missing joint without inventing impact geometry");
     Check(lc::Claim(row.slot,key)&&!lc::Claim(row.slot,key),"one stock entry per bound occurrence");
     auto replacement=key;++replacement.victim.generation;
     Check(!lc::Ready(row.slot,replacement,0,900,selected),"replacement generation refused");

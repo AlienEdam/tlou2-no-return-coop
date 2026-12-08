@@ -667,7 +667,18 @@ def score_stages(sheet, stages, joins, paired, statuses, terminals=()):
             if not (expected or seen or journal or raw or signed_writer):
                 continue
             for role in roles:
-                sheet.geometry(row, name, role, values.get(role) or raw.get(role) or journal.get(role) or signed_writer.get(role))
+                sources = (("completed trace", values), ("signed endpoint", raw),
+                           ("action journal", journal), ("paired writer", signed_writer))
+                origin, poses = next(((label, data[role]) for label, data in sources if data.get(role)), (None, None))
+                sheet.geometry(row, name, role, poses)
+                if family == "finisher or execution":
+                    distance, yaw, passed = mt.metric(*poses) if poses else (None, None, None)
+                    row.setdefault("landmarks", []).append({
+                        "target": list(key), "issuer": c["issuer"], "episode": c["episode"], "channel": c["channel"],
+                        "wire": c["wire"], "phase": c["phase"], "move": c["move"], "window": name, "role": role,
+                        "source": origin, "ownerPose": poses[0] if poses else None, "observerPose": poses[1] if poses else None,
+                        "metres": distance, "yawDegrees": yaw, "passed": passed,
+                    })
             if len(roles) == 2:
                 # Journal endpoint poses may come from separate jobs on the same PC.
                 source = values if aligned else raw if coframed else signed_writer if writer_aligned else {}

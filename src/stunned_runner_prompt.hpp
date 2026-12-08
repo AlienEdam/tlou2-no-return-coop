@@ -4,6 +4,7 @@
 #include <string_view>
 #include "player_hit_feedback_native.hpp"
 #include "off_guard.hpp"
+#include "enemy_stun.hpp"
 #include "melee_camera.hpp"
 #include "tw_player_paired.hpp"
 
@@ -26,6 +27,48 @@ extern "C" void* NrStunnedPromptSkip;
 extern "C" void NrStunnedPromptDispatch();
 inline std::atomic<Id> skipped{},discarded{},clearFaults{};
 
+inline void RecordPhysicalMelee(Id pad,bool pressed,bool contextual){
+    const auto physical=mem::Player(0);
+    if(!physical||pad!=physical+0x4cb0||!enemies::worldActive.load())return;
+    const auto scope=enemies::scopeVersion.load();
+    const auto link=enemies::channel.Raw();
+    if(!scope||link.host||!link.Fresh(GetTickCount64()))return;
+    static std::mutex guard;static std::array<enemy_stun::ButtonEdge,2> buttons;
+    {std::lock_guard lock(guard);auto& button=buttons[contextual];
+     const bool first=button.scope!=scope||button.actor!=physical||!button.known;
+     if(!button.Rise(scope,physical,pressed)&&!(contextual&&first&&pressed))return;}
+    Id controller{},owner{},table{};mem::Handle target{};
+    enemy_stun::Target who{};unsigned generation{};std::uint16_t queued{};
+    const char* outcome="guest melee pressed, no verified controller target";
+    if(mem::Read(physical+0x3108,controller)&&controller&&mem::Read(controller,table)&&
+       table==mem::game+tw_player_paired::ControllerTable&&mem::Read(controller+0x118,owner)&&owner==physical&&
+       mem::Read(controller+0x1530,target)){
+        mem::Read(controller+0x15a3,queued);
+        const auto body=mem::Resolve(target);const auto actor=guest_combat::Identify(body);
+        if(body&&body!=physical&&body!=mem::Player(1)&&actor.id&&actor.handle.generation==target.generation&&mem::Resolve(target)==body&&actor.Matches(body)){
+            const auto row=enemies::FindLocal(actor.id);
+            if(r97_melee::Bound(row)&&row.key.id==actor.id&&actor.Matches(body)){
+                who={row.key.spawner,row.peerId,actor.id,row.key.occurrence};generation=target.generation;
+                outcome=infected_archetype::Clicker(who.spawner)?"guest melee pressed against clicker":"guest melee pressed against other occurrence";
+            }
+        }
+    }
+    if(contextual)outcome=generation?(infected_archetype::Clicker(who.spawner)?
+        "stock contextual strike input on clicker":"stock contextual strike input on other occurrence"):
+        "stock contextual strike input without verified target";
+    if(scope==enemies::scopeVersion.load()&&mem::Player(0)==physical)
+        enemy_stun::meleeInputs.Put(enemy_stun::SubjectOf(who,link,generation),outcome,0,0,queued);
+}
+inline void PhysicalMeleeSample(Id pad,bool pressed){RecordPhysicalMelee(pad,pressed,false);}
+using InputRead=bool(__fastcall*)(Id,Id,bool);
+inline InputRead stockInput{};
+inline bool __fastcall ContextualStrike(Id pad,Id symbol,bool mode){
+    const bool pressed=stockInput(pad,symbol,mode);
+    if(!mode&&symbol==0xb7cdaeb146f30125ULL){
+        const auto saved=GetLastError();RecordPhysicalMelee(pad,pressed,true);SetLastError(saved);
+    }
+    return pressed;
+}
 struct PresenterEvidence {
     Id scope{},ownerId{},targetId{};
     std::uintptr_t controller{},ownerBody{},targetBody{};
@@ -123,6 +166,8 @@ inline bool __fastcall Check(std::uintptr_t controller,std::uintptr_t target,Id 
 }
 inline bool Prepare(std::uintptr_t base){
     for(const auto& pin:Pins)if(!enemies::Matches(base,pin))return false;
+    stockInput=reinterpret_cast<InputRead>(base+retail::meleeCommandRead);
+    if(MH_CreateCallHook(reinterpret_cast<void*>(base+0xed0789),reinterpret_cast<void*>(stockInput),reinterpret_cast<void*>(&ContextualStrike))!=MH_OK)return false;
     NrStunnedPromptCheck=&Check;NrStunnedPromptSkip=reinterpret_cast<void*>(base+CacheTail);
     return MH_CreateHook(reinterpret_cast<void*>(base+LabelsReady),reinterpret_cast<void*>(&NrStunnedPromptDispatch),&NrStunnedPromptStock)==MH_OK;
 }

@@ -1,5 +1,8 @@
 # Status
 
+r320 is a local feature branch based on r317. Its offline checks cover physical rescue retries,
+stock lethal contact fields, and signed finisher observations. Paired gameplay validation is pending.
+
 The table identifies the builds used for each two-PC observation. The release number is in [VERSION](../VERSION).
 
 ## Works in two-PC play

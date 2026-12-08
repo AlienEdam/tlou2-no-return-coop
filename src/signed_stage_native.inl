@@ -214,10 +214,6 @@ inline StageSample StageActors(Replay& r,const Action& returned){
         (*player==*enemy||(player->lineage.Valid()&&player->lineage==enemy->lineage))&&
         (InfectedFirst(m)?native.copy.defender==q.partner&&native.enemy.attacker==q.infected:
          native.copy.attacker==q.partner&&native.enemy.defender==q.infected);
-    if(m.performers&&!InfectedFirst(m))
-        if(const auto* why=FinisherClipRefusal(p,{m.performers->player.clip,m.performers->infected.clip})){
-            s.decision={StageBranch::Preserve,why};return s;
-        }
     const auto twoTrack=m.performers&&player->name==m.name&&pairedControllers;
     if(twoTrack){
         if(const auto* failure=PlayingPairResources(r,*player,*enemy)){

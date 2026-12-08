@@ -383,7 +383,7 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
 }
 inline std::uintptr_t __fastcall Hook(std::uintptr_t ac,std::uintptr_t ctx,std::uintptr_t list){
     namespace draw=::standalone::gunshot_draw;
-    if(draw::activeMask.load(std::memory_order_relaxed)||draw::deathMask.load(std::memory_order_relaxed))if(const auto inspect=draw::inspectCommands.load()){
+    if(draw::activeMask.load(std::memory_order_relaxed)||draw::deathMask.load(std::memory_order_relaxed)||draw::runnerFinisher.load(std::memory_order_relaxed))if(const auto inspect=draw::inspectCommands.load()){
         return inspect(ac,ctx,list,+[](std::uintptr_t a,std::uintptr_t c,std::uintptr_t l,bool native,bool& peer){
             return BuildJob(a,c,l,&nr_replay::LookupExact,native,&peer);
         });

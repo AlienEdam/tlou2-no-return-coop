@@ -227,7 +227,9 @@ inline constexpr pin_match::Pin grappleInputPins[]{
     {"fifth argument sets the inverse condition override",0xe7a102,0x1a,0xf677acdfb5346b69ULL},
     {"selection calls the definition predicate and rejects a failed required check",0xe3fef3,0x70,0x8073823858bb6e77ULL},
     {"invalidate-single-melee-command-queue registration",0x167f10,0x50,0x2d06580adb477d7aULL},
-    {"invalidate the named command on the resolved actor",meleeClearOne,0xbe,0x72071a69b45ffd11ULL}
+    {"invalidate the named command on the resolved actor",meleeClearOne,0xbe,0x72071a69b45ffd11ULL},
+    {"melee-debug-text-file-line-fail registration",0x165450,0x50,0x176899b3bedad5b1ULL},
+    {"stock melee predicate failure reads expression, file and line",0xe68170,0xab,0x91649b924731f2a0ULL}
 };
 struct Pin {std::uintptr_t at; std::uint64_t hash; const char* name{};};
 inline constexpr std::uintptr_t controllerVelocity=0x1d379f0;

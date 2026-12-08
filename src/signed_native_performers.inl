@@ -54,12 +54,17 @@ inline const char* CheckPairResources(const melee::NativePair& signedPair,const 
     }
     return nullptr;
 }
+inline std::array<std::atomic<Id>,2> rawRoleMiss{},stockRoleConfirmed{},stockRoleMissing{};
 inline const char* FinisherClipRefusal(const Pair& p,const terminal_tracks::Pair& clips){
-    return terminal_tracks::MissingRole(clips,[&](unsigned slot,Id clip){
+    if(!terminal_tracks::Matches(clips))return nullptr;
+    std::array<bool,2> available{};
+    for(unsigned slot=0;slot<2;++slot){
         const auto& actor=slot?p.defender:p.attacker;
         const auto body=slot?p.defenderBody:p.attackerBody;
-        return body&&actor.Matches(body)&&r97_players::HasDrawableRole(body,clip)&&actor.Matches(body);
-    });
+        available[slot]=body&&actor.Matches(body)&&r97_players::HasDrawableRole(body,clips[slot])&&actor.Matches(body);
+        if(!available[slot])++rawRoleMiss[slot];
+    }
+    return terminal_tracks::MissingRole(clips,[&](unsigned slot,Id){return available[slot];});
 }
 inline const char* ReadyPerformers(Replay& r,void* args){
     const auto& signedPair=*r.move.performers;
@@ -77,10 +82,16 @@ inline const char* ReadyPerformers(Replay& r,void* args){
         b=local&&local->name==(InfectedFirst(r.move)?signedPair.player.move:signedPair.infected.move)&&PairRoles(*local,ordered)?tw_player_dodge_root::CurrentDefinition(*local):0;
     }
     if(InfectedFirst(r.move))std::swap(a,b);
-    else if(const auto* why=FinisherClipRefusal(r.pair,{signedPair.player.clip,signedPair.infected.clip}))return why;
     if(!pairHasClip)return "stock animation residency check unavailable";
-    return CheckPairResources(signedPair,r.pair,a,b,[](auto body,Id clip,auto def,bool attacker){
-        return pairHasClip(reinterpret_cast<void*>(body),clip,reinterpret_cast<const void*>(def),attacker?1:0)!=0;
+    return CheckPairResources(signedPair,r.pair,a,b,[&](auto body,Id clip,auto def,bool attacker){
+        const bool resident=pairHasClip(reinterpret_cast<void*>(body),clip,reinterpret_cast<const void*>(def),attacker?1:0)!=0;
+        if(!InfectedFirst(r.move)&&terminal_tracks::Matches({signedPair.player.clip,signedPair.infected.clip})&&
+           !r97_players::HasDrawableRole(body,clip)){
+            const unsigned role=body==r.pair.attackerBody?0:1;
+            ++rawRoleMiss[role];
+            if(resident)++stockRoleConfirmed[role];else ++stockRoleMissing[role];
+        }
+        return resident;
     });
 }
 inline bool SameLocalPerformers(const melee::NativePair& signedPair,const melee::NativePair& local){

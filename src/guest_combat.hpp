@@ -324,7 +324,10 @@ inline std::uint8_t DispatchFrom(void* event,void* victim,std::uintptr_t caller)
     SetLastError(saved);
     auto frame=ReadBlow(event,victim);
     auto* previousBlow=physicalBlow.Set(&frame);frame.parent=previousBlow;
-    __try{return DispatchClassified(event,victim,caller);}
+    __try{
+        const auto result=DispatchClassified(event,victim,caller);const auto error=GetLastError();
+        FinishPhysical(frame);SetLastError(error);return result;
+    }
     __finally{physicalBlow.Set(previousBlow);ReplicaMarker::active=previous;gunshot_trace::active.Set(previousShot);}
 }
 inline std::uint8_t DispatchHookImplementation(void* event,void* victim, void* callerAddress){

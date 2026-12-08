@@ -417,3 +417,7 @@ PASS r318 player input call sites forward to stock and restore the retail breakp
 PASS r318 process operations retain lifetime and timing against the stock compaction call
 PASS r319 populated retail skin job reaches the backpack observer and restores stock in both profiles
 PASS r319 both signed backpack directions swap visible stock models and retain named pending evidence
+PASS r320 physical rescue retry preserves registered performers and stunned-target input edges
+PASS r320 retail headshot bit survives a missing joint without inventing impact geometry
+PASS r320 observed stock blood and injury survive a capability gap once on the same pair
+PASS r320 runner wires 9 45 288 owner anchor replay against twelve independently captured role draws

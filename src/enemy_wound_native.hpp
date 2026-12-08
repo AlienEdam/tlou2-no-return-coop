@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "enemy_wound_native_fields.hpp"
+#include "lethal_contacts.hpp"
 #include "enemy_wound_native_pins.hpp"
 #include "enemy_wound_blood_scope.hpp"
 #include "enemy_wound_wire.hpp"
@@ -127,6 +128,8 @@ inline bool AttackSelector(Ptr caller){
     return caller==FromAttack||caller==retail::gunshot::NpcWoundReturn;
 }
 inline Ptr SelectFrom(Ptr out,Ptr hit,Ptr actor,Ptr caller){
+    lethal_contacts::Selector(hit,actor,false);
+    if(auto* physical=guest_combat::PhysicalAttack(hit,actor))++physical->observation.selectors;
     const auto* frame=gunshot_trace::active.Get();
     Id trace=frame&&frame->victim==actor&&frame->event==hit?frame->token:0;
     const auto unowned=[&](const char* reason){
@@ -160,7 +163,7 @@ inline Ptr SelectFrom(Ptr out,Ptr hit,Ptr actor,Ptr caller){
         gunshot_trace::journal.Note(trace,"injury peer unavailable");
     }
     if(guest_combat::issuingComponent&&MirroredFirearm(injury,guest_combat::issuingComponent,actor,source,enemy_wound_actor::ResolveHandle(image+0x41227c0))){
-        ++suppressed;return Empty(out);
+        ++suppressed;lethal_contacts::Selector(hit,actor,true);return Empty(out);
     }
     if(!physical){++unidentified;return unowned("injury shooter mismatch");}
     const Ptr shooter=ident::Resolve(source);
@@ -267,11 +270,21 @@ inline Ptr __fastcall ApplyHook(Ptr out,Ptr record,Ptr actor,std::uint8_t mode,P
     Owner* shot=observing.Get();
     if(!shot||from!=image+FromSelection||shot->actor!=actor||shot->hit!=hit||mode!=2){
         if(shot)gunshot_trace::journal.Note(shot->trace,"injury applier provenance rejected");
-        return applyOriginal(out,record,actor,mode,hit,secondary,emitted);
+        auto* physical=from==image+FromSelection&&mode==2?guest_combat::PhysicalAttack(hit,actor):nullptr;
+        Levels before{},after{};
+        const bool measured=physical&&ident::Read(actor+0x1a40,before);
+        const auto result=applyOriginal(out,record,actor,mode,hit,secondary,emitted);const auto error=GetLastError();
+        if(physical){
+            ++physical->observation.injuryApplications;
+            if(measured&&result==out&&guest_combat::PhysicalAttack(hit,actor)==physical&&ident::Read(actor+0x1a40,after))
+                for(unsigned i=0;i<Regions;++i)if(before[i]!=after[i])physical->observation.changedRegions|=1u<<i;
+        }
+        SetLastError(error);return result;
     }
     Fields fields{};
     Levels before{};
     ++shot->appliers;
+    if(auto* physical=guest_combat::PhysicalAttack(hit,actor))++physical->observation.injuryApplications;
     const char* failure="initial wound regions unreadable";
     const bool prepared=SelectedFields(*shot,record,fields,[&](Id name,Id table){return ModelAsset(name,table,actor);},&failure)&&
         ident::Read(actor+0x1a40,before);
@@ -281,6 +294,7 @@ inline Ptr __fastcall ApplyHook(Ptr out,Ptr record,Ptr actor,std::uint8_t mode,P
     std::uint8_t severity{};
     if(prepared&&out&&ret==out&&ident::Read(out+0x18,severity)&&ident::Read(actor+0x1a40,after)){
         if(Observed(fields,before,after,severity,secondary!=0)){
+            if(auto* physical=guest_combat::PhysicalAttack(hit,actor))physical->observation.changedRegions|=fields.changedRegions;
             if(fields.contact&&selectedLethalJoint)
                 selectedLethalJoint(hit,actor,shot->shooter,fields.weapon,fields.joint,shot->trace);
             const auto delivery=enemy_wounds::Capture(shot->shooter,actor,fields,GetTickCount64(),shot->trace);

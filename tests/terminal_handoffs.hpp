@@ -70,6 +70,14 @@ inline void Completion(){
         NR_DeathPrograms=0;NR_ProgramEnd[lane]=0;NR_CompletedProgram[lane]=0;
     }
     Check(completions==10,"each original stock finalizer ran exactly once");
+    block[3]=0;
+    NR_ProgramEnd[66]=0x8877;NR_ProgramSerial[66]=97;NR_CompletedProgram[66]=0;
+    NR_ProgramEnd[4]=0x8877;NR_ProgramSerial[4]=84;NR_CompletedProgram[4]=0;NR_WoundPrograms=4;
+    block[3]=1;NR_TestCompletedPass(input,0x8877);
+    Check(!NR_CompletedProgram[66]&&!NR_CompletedProgram[4],"another joint block cannot certify either overlapping watcher");
+    block[3]=0;NR_TestCompletedPass(input,0x8877);
+    Check(NR_CompletedProgram[66]==97&&NR_CompletedProgram[4]==84,"one real stock finalizer certifies both matching programs");
+    NR_WoundPrograms=0;NR_ProgramEnd[4]=0;NR_ProgramEnd[66]=0;NR_CompletedProgram[4]=0;NR_CompletedProgram[66]=0;
     NR_StockProgramEnd=saved;NR_ProgramCaller=caller;
 }
 inline void Run(){

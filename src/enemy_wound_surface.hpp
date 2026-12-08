@@ -184,8 +184,12 @@ inline void Witness(const Source& src,identity::Body body,const Fields& f,Partic
     if(!body||identity::Resolve(body)!=src.victim){gunshot_trace::journal.Note(src.trace,"blood victim retired",f.group);return;}
     const auto stage=f.kind==Kind::Spray?"native blood emitter":"native world stamp";
     if(traceOnly||!epoch||epoch!=enemy_wounds::Epoch()){
-        gunshot_trace::journal.Output(src.trace,stage,f.group,0,f);
+        enemy_wounds::CaptureResult delivery{};
+        if(!traceOnly&&!epoch&&!src.peer&&src.trace)
+            delivery=enemy_wounds::Capture(src.shooter,src.victim,f,now,src.trace);
+        gunshot_trace::journal.Output(src.trace,stage,f.group,delivery.serial,f);
         Remember(particle,f,src,body,false,now,epoch,true);
+        if(delivery.serial){if(f.kind==Kind::Spray)++ownerSprays;else ++ownerStamps;return;}
         gunshot_trace::journal.Note(src.trace,traceOnly?"parent emitter had no signed delivery":"blood peer epoch unavailable",f.group);return;
     }
     if(src.peer){

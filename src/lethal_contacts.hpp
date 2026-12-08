@@ -4,6 +4,8 @@
 #include <atomic>
 #include <mutex>
 #include <string>
+#include <sstream>
+#include "enemy_wound_fiber.hpp"
 
 namespace standalone::lethal_contacts {
 using namespace hits;
@@ -60,6 +62,41 @@ inline bool Claim(unsigned index,const Key& key){
 inline std::array<std::atomic<unsigned>,static_cast<unsigned>(BlowCause::Count)> causes{},weaponOnly{},nativeDeaths{};
 inline std::array<std::atomic<unsigned>,static_cast<unsigned>(BlowDetail::Count)> details{};
 inline std::atomic<unsigned> returned{},accepted{},faulted{},nativeZero{},heldWeapon{},stockWeapon{};
+struct DispatchEvidence {
+    Key key{};Blow blow{};std::uintptr_t event{},body{};std::uint64_t tick{};
+    unsigned selectors{},suppressed{};bool zero{},returned{};
+    bool physical{};unsigned injuryApplications{},changedRegions{};float hpBefore{-1},hpAfter{-1};
+};
+inline enemy_wound_fiber::Slot<DispatchEvidence> dispatch;
+inline std::array<DispatchEvidence,128> dispatched{};
+inline std::uint64_t dispatchCount{};
+inline void Selector(std::uintptr_t event,std::uintptr_t actor,bool suppressed){
+    if(auto* d=dispatch.Get();d&&event==d->event&&actor==d->body){
+        if(suppressed)++d->suppressed;else ++d->selectors;
+    }
+}
+inline void Record(const DispatchEvidence& d){
+    std::lock_guard guard(lock);dispatched[dispatchCount++%dispatched.size()]=d;
+}
+inline std::string DispatchJson(){
+    decltype(dispatched) copy{};std::uint64_t count{};
+    {std::lock_guard guard(lock);copy=dispatched;count=dispatchCount;}
+    std::ostringstream out;out<<"{\"total\":"<<count<<",\"rows\":[";
+    const auto first=count>copy.size()?count-copy.size():0;
+    for(auto i=first;i<count;++i){
+        const auto& d=copy[i%copy.size()];const auto& k=d.key;
+        if(i!=first)out<<',';
+        out<<"{\"tick\":"<<d.tick<<",\"hostBoot\":"<<k.scope.hostBoot<<",\"guestBoot\":"<<k.scope.guestBoot
+           <<",\"run\":"<<k.scope.run<<",\"encounter\":"<<k.scope.encounter<<",\"spawner\":"<<k.target.spawner
+           <<",\"occurrence\":"<<k.target.occurrence<<",\"hostId\":"<<k.target.hostId<<",\"guestId\":"<<k.target.guestId
+           <<",\"generation\":"<<k.victim.generation<<",\"cause\":"<<unsigned(d.blow.cause)<<",\"detail\":"<<unsigned(d.blow.detail)
+           <<",\"weapon\":"<<d.blow.weapon<<",\"joint\":"<<d.blow.joint<<",\"selectorCalls\":"<<d.selectors
+           <<",\"physical\":"<<d.physical<<",\"stockInjuryCalls\":"<<d.injuryApplications<<",\"changedRegions\":"<<d.changedRegions
+           <<",\"hpBefore\":"<<d.hpBefore<<",\"hpAfter\":"<<d.hpAfter<<",\"suppressedSelectors\":"<<d.suppressed<<",\"returned\":"<<d.returned<<",\"zeroHp\":"<<d.zero<<'}';
+    }
+    out<<"]}";return out.str();
+}
+inline std::atomic<unsigned> weaponOnlyHeadshotFlag{};
 inline std::string Status(){
     constexpr std::array causeNames{"unknown","gun","headshot","melee","finisher","explosive"};
     constexpr std::array detailNames{"complete","missing body part","missing position","missing direction","missing killing weapon","missing terminal contact","ambiguous body part"};
@@ -68,7 +105,7 @@ inline std::string Status(){
         for(unsigned i=0;i<names.size();++i){if(i)out+=",";out+="\""+std::string(names[i])+"\":"+std::to_string(totals[i].load());}
         return out+"}";
     };
-    return "{\"issuedByCause\":"+counts(causeNames,causes)+",\"weaponOnlyByCause\":"+counts(causeNames,weaponOnly)+
+    return "{\"dispatches\":"+DispatchJson()+",\"weaponOnlyHeadshotFlag\":"+std::to_string(weaponOnlyHeadshotFlag.load())+",\"issuedByCause\":"+counts(causeNames,causes)+",\"weaponOnlyByCause\":"+counts(causeNames,weaponOnly)+
         ",\"zeroHpByCause\":"+counts(causeNames,nativeDeaths)+",\"detail\":"+counts(detailNames,details)+
         ",\"returned\":"+std::to_string(returned.load())+",\"acceptedByStock\":"+std::to_string(accepted.load())+",\"faulted\":"+std::to_string(faulted.load())+
         ",\"zeroHpReadbacks\":"+std::to_string(nativeZero.load())+",\"heldWeaponFallback\":"+

@@ -223,11 +223,17 @@ inline bool MeasuredMeleeStage(const melee::Move& m,Id scope){
     if(infected_archetype::Stalker(m.spawner))return m.phase.index!=0;
     return pd::RunnerKnifeStage(m)&&melee::victimRoots.SupportsRunnerStagePlacement(scope);
 }
-inline void MeasureTerminal(Frame& f,Id scope,Id now,const Pair& pair){
+inline std::atomic<Id> measuredFromCompletedDraw{},measuredFromDisplayedRoles{},missingTerminalAnchor{};
+inline void (*watchRunnerFinish)(void*,const nr_enemy::Link&,Id,Id,const Frame&,bool){};
+inline void MeasureTerminal(Frame& f,Id scope,Id now,const Pair& pair,const PlacedPhases& shown,
+                            const LayerPhases& phases,unsigned measured,bool registered){
     f.terminalRoles.reset();
     if(!f.move.solved||f.move.victim!=1||!terminal_tracks::Matches(f.move.clips))return;
     f.terminalRoles=evidence::journal.OwnerMeasurement(scope,now,f,Traced(pair));
-    if(!ValidTerminalMeasurement(f))f.terminalRoles.reset();
+    if(ValidTerminalMeasurement(f)){++measuredFromCompletedDraw;return;}
+    f.terminalRoles.reset();
+    if(UseDisplayedTerminal(f,shown,phases,measured,registered)){++measuredFromDisplayedRoles;return;}
+    ++missingTerminalAnchor;
 }
 inline void EndSource(const clips::Script& game,Id scope,Id now){
     if(!source.last.sequence)return;
@@ -243,7 +249,8 @@ inline void EndSource(const clips::Script& game,Id scope,Id now){
     auto phases=MissingLayers;
     unsigned mask{};
     if(same)phases=SampleDisplayed(game,end.move,source.actors,*a,*b,now,source.lastPlaced,&mask);
-    end.terminalRoles.reset();if(same)MeasureTerminal(end,scope,now,source.actors);
+    end.terminalRoles.reset();if(same)MeasureTerminal(end,scope,now,source.actors,source.lastPlaced,phases,mask,*a==source.player&&*b==source.enemy);
+    if(watchRunnerFinish)watchRunnerFinish(game.context,enemies::channel.Raw(),scope,now,end,true);
     FromOwner(source.hostOwned).Publish(scope,sampled,end,true);
     evidence::journal.Writer(scope,now,end,true,Traced(source.actors),"native owner","signed release",-1,false,phases,source.lastPlaced,0u);
     ClearSource();
@@ -467,7 +474,8 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
     if(!sampledAt)return;
     unsigned measuredRoles{};
     const auto ownerLayers=SampleDisplayed(game,stage,actors,*player,enemyController,now,lastPlaced,&measuredRoles);
-    MeasureTerminal(f,scope,now,actors);
+    MeasureTerminal(f,scope,now,actors,lastPlaced,ownerLayers,measuredRoles,tracks&&first&&playerWire);
+    if(watchRunnerFinish)watchRunnerFinish(game.context,link,scope,now,f,true);
     if((measuredRoles&1)&&playerClip&&ownerLayers[0]>=0&&
        ((first&&tracks&&terminal_tracks::Matches(stage.clips))||
         (infected_archetype::Clicker(target.spawner)&&(!first||(playerWire&&pd::PresentationFinisher(move.name)))))){
@@ -867,8 +875,53 @@ inline const char* Start(const clips::Script& game,const nr_enemy::Link& link,Id
     active.playing=true;playback.entrance=entrance;playback.writer=Writer::Authored;
     return nullptr;
 }
+inline void ReceivedClickerMove(void* context,const nr_enemy::Link& link,Id scope,Id now,const melee::Move& m){
+    const enemy_stun::Target target{m.spawner,m.hostId,m.guestId,m.ordinal};
+    auto reason="signed player move received, host stun unmeasured";unsigned generation{},controllerGeneration{};Id controllerMove{};
+    const auto view=enemies::book.TrialView(m.spawner,m.ordinal);
+    if(context&&link.Fresh(now)&&scope==enemies::scopeVersion.load()&&view.key.id==m.hostId&&view.peerId==m.guestId){
+        const auto binding=enemies::Resolve(context,view.key);const auto actor=guest_combat::Identify(binding.actor);
+        if(actor.id==m.hostId&&actor.handle.generation==binding.generation&&actor.Matches(binding.actor)&&
+           r17_perception::CanUseProcessManager(enemies::base)){
+            enemies::Game game{context};const auto stun=enemy_stun::ReadHost(game,actor.id);
+            if(actor.Matches(binding.actor)&&scope==enemies::scopeVersion.load()){
+                generation=binding.generation;
+                if(const auto live=pd::StageController(actor,binding.actor)){
+                    controllerMove=live->name;controllerGeneration=live->generation;
+                }
+                if(stun==enemy_stun::Stun::Active)reason="signed player move received, host stunned";
+                if(stun==enemy_stun::Stun::Clear)reason="signed player move received, host clear";
+            }
+        }
+    }
+    enemy_stun::signedActions.Put(enemy_stun::SubjectOf(target,link,generation),reason,m.serial,m.name,0,controllerMove,controllerGeneration);
+}
+inline void ObserveClickerStrike(const clips::Script& game,const nr_enemy::Link& link,Id scope,Id now,const Frame& f){
+    const auto& s=f.move;
+    if(!link.host||!game.context||!scope||!link.Fresh(now)||!infected_archetype::Clicker(s.target.spawner)||f.released)return;
+    const auto wire=s.ticket.playerWire?s.ticket.playerWire:s.ticket.infectedWire;
+    static Id lastScope{},lastAction{},lastStage{},lastWire{};
+    if(lastScope==scope&&lastAction==s.action&&lastStage==s.stage&&lastWire==wire)return;
+    const auto view=enemies::book.TrialView(s.target.spawner,s.target.occurrence);
+    if(!melee::Bound(view)||view.key.id!=s.target.host||view.peerId!=s.target.guest)return;
+    const auto binding=enemies::Resolve(game.context,view.key);
+    const auto actor=guest_combat::Identify(binding.actor);
+    if(!actor.id||actor.id!=s.target.host||actor.handle.generation!=binding.generation||!actor.Matches(binding.actor))return;
+    if(!r17_perception::CanUseProcessManager(enemies::base))return;
+    enemies::Game script{game.context};const auto stun=enemy_stun::ReadHost(script,actor.id);
+    if(!actor.Matches(binding.actor)||scope!=enemies::scopeVersion.load())return;
+    lastScope=scope;lastAction=s.action;lastStage=s.stage;lastWire=wire;
+    const char* event=s.victim==0?(stun==enemy_stun::Stun::Active?"received clicker grab, host stunned":
+        stun==enemy_stun::Stun::Clear?"received clicker grab, host clear":"received clicker grab, host stun unknown"):
+        (stun==enemy_stun::Stun::Active?"received player attack, host stunned":
+        stun==enemy_stun::Stun::Clear?"received player attack, host clear":"received player attack, host stun unknown");
+    enemy_stun::signedActions.Put(enemy_stun::SubjectOf({s.target.spawner,s.target.host,s.target.guest,s.target.occurrence},
+        link,binding.generation),event,wire,s.move);
+}
 inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scope,Id now,Received row){
     auto& f=row.frame;auto& s=f.move;
+    if(watchRunnerFinish)watchRunnerFinish(game.context,link,scope,now,f,false);
+    ObserveClickerStrike(game,link,scope,now,f);
     if(rescuePresenting&&rescuePresenting(scope,s.target))return;
     static Id lastPatientScope{};
     if(!f.released&&s.victim==0&&(coop_revive_target::active.load()||lastPatientScope==scope)){
@@ -942,10 +995,9 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
             pd::mirror.lastSignedPlayback==s.ticket.playerWire&&pd::mirror.last.name==s.move;
         if(native&&signedTerminal&&(confirmed||attachedFinisher||f.released||(terminal.draw.scope==scope&&SameTerminal(terminal.draw.stage,s)))){
             if(!placedPair.attackerBody&&SameTerminal(terminal.draw.stage,s))placedPair=terminal.draw.pair;
-            const char* missing=f.released?nullptr:pd::FinisherClipRefusal(placedPair,s.clips);
-            if(missing){EndTerminal(f.sequence,true);Journal(now,f,missing,elapsed,0,bodies,"no verified writer");return;}
             const unsigned measured=NativeTerminal(game,link,scope,now,row,placedPair);
-            Journal(now,f,"signed terminal reference",elapsed,0,bodies,"native signed playback",-1.f,terminal.layers,terminal.shown,measured);
+            Journal(now,f,measured?"signed terminal placement measured":"signed terminal placement unverified",elapsed,0,bodies,
+                    measured?"native signed playback":"no verified placement",-1.f,terminal.layers,terminal.shown,measured);
             if(f.released)current.reset();
             return;
         }
@@ -1103,11 +1155,9 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
     const auto ca=pd::StageController(copy,copyBody);
     const bool localFight=physical&&ea&&InP1Fight(p,*physical,*ea);
     if(!link.host&&signedTerminal&&!localFight&&!active.playing&&ca&&ea&&pd::PairRoles(*ca,p)&&pd::PairRoles(*ea,p)){
-        if(const auto* missing=pd::FinisherClipRefusal(p,s.clips)){
-            EndTerminal(f.sequence,true);Journal(now,f,missing,elapsed,0,Traced(p),"no verified writer");return;
-        }
         const unsigned measured=NativeTerminal(game,link,scope,now,row,p);
-        Journal(now,f,"signed terminal reference",elapsed,0,Traced(p),"native signed playback",-1.f,terminal.layers,terminal.shown,measured);
+        Journal(now,f,measured?"signed terminal placement measured":"signed terminal placement unverified",elapsed,0,Traced(p),
+                measured?"native signed playback":"no verified placement",-1.f,terminal.layers,terminal.shown,measured);
         return;
     }
     const bool committed=localConflict.load()==s.action;

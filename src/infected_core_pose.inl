@@ -90,7 +90,7 @@ inline void ApplyCore(Slot& slot,const Map& m,std::uintptr_t handle,Clock now,p:
     if(!worldJoint||!StillMapped(m,handle)||!GuestControls(m)||paired_melee::channel.Protect(m,now)||
        (localMeleeOwnsRoot&&localMeleeOwnsRoot(m,now))||CoreWindow(m,false,now)!=window)return;
     if(CommitGuestCore(m,[&]{
-        const bool watching=gunshot_draw::activeMask.load(std::memory_order_relaxed)&&preserveWoundCore;
+        const bool watching=(gunshot_draw::activeMask.load(std::memory_order_relaxed)||gunshot_draw::runnerFinisher.load(std::memory_order_relaxed))&&preserveWoundCore;
         if(watching&&preserveWoundCore(m,gunshot_draw::CoreWrite::Before))return false;
         const bool wrote=WriteLocals(slot.layout,frame,nullptr);
         if(watching)preserveWoundCore(m,wrote?gunshot_draw::CoreWrite::Applied:gunshot_draw::CoreWrite::Unverified);

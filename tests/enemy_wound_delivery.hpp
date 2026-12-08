@@ -140,8 +140,42 @@ inline void OlderPeer(){
     ++host.bodies[0];host.link.at=guest.link.at=now+5010;a->Set(host,now+5010);b->Set(guest,now+5010);Pair(*a,*b,now+5010);
     Check(b->Epoch()&&b->Epoch()!=original,"same run and enemy after player respawn receives a fresh visual lineage token");
 }
+inline void Gap(){
+    constexpr Id initial=2000,gap=initial+5000;
+    auto tx=std::make_unique<w::Channel>(),rx=std::make_unique<w::Channel>();
+    auto sender=Room(true,initial),receiver=Room(false,initial);
+    tx->Set(sender,initial);rx->Set(receiver,initial);Pair(*tx,*rx,initial);
+    sender.link.at=receiver.link.at=gap;
+    tx->Set(sender,gap);rx->Set(receiver,gap);
+    const auto scope=w::Scope(sender.link);
+    Check(!tx->Supports(w::Feature::Blood,gap)&&!tx->Queue(scope,A,Spray(),gap,74),"an unmeasured output cannot bridge a stale negotiation");
+    const auto spray=tx->QueueEffect(scope,A,Spray(),gap,74,gap,true);
+    const auto injury=tx->QueueEffect(scope,A,Injury(),gap,74,gap,true);
+    Check(spray.serial&&injury.serial,"both witnessed stock outputs retained once");
+    const auto waiting=Take(*tx,gap);
+    for(const auto& packet:waiting){
+        w::Header h{};w::Outcome fields{};
+        Check(w::Decode(w::Bytes(packet).first(packet.size()-w::MacSize),h,fields)&&h.kind!=w::Kind::Offer,
+              "no dormant offer goes on the wire before capability returns");
+    }
+    Deliver(*rx,waiting,gap);Deliver(*tx,Take(*rx,gap),gap);
+    const auto sent=Take(*tx,gap+1);
+    Deliver(*rx,sent,gap+1);Deliver(*rx,sent,gap+1);
+    unsigned presented{};
+    rx->Drain(gap+1,[&](const auto& h,const auto& fields,Id,std::uint32_t& generation){
+        Check(h.target==A&&((h.serial==spray.serial&&w::Fingerprint(fields)==w::Fingerprint(Spray()))||
+              (h.serial==injury.serial&&w::Fingerprint(fields)==w::Fingerprint(Injury()))),"stock output, serial and occurrence survive the gap");
+        generation=81;++presented;return w::Decision::Presented;
+    });
+    Check(presented==2,"duplicate deliveries produce one presentation per original stock output");
+    sender.link.at=gap+5001;tx->Set(sender,gap+5001);
+    Check(tx->QueueEffect(scope,B,Spray(),gap+5001,86,gap+5001,true).serial,"second witnessed effect retained");
+    ++sender.bodies[0];tx->Set(sender,gap+5002);
+    Check(tx->Json().find(R"("expiredDuringGap":1)")!=std::string::npos,"seat change expires dormant output");
+}
 inline void Run(){
     RunDirection(true);RunDirection(false);Reorder();PendingAndRetirement();OlderPeer();
+    Gap();std::puts("PASS r320 observed stock blood and injury survive a capability gap once on the same pair");
     std::puts("PASS r262 bilateral signed enemy wound delivery, ordered once-only visuals and generation-checked corpses");
 }
 }

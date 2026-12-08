@@ -112,7 +112,45 @@ inline void Replay(unsigned episode,std::span<const Sample> rows,std::span<const
     std::cout<<"Finisher episode "<<episode<<" owner clip "<<Ellie[0]<<" draws "<<draws<<"/"<<rows.size()
              <<" max root m "<<worstDistance<<" yaw deg "<<worstYaw<<" (cross-episode clip fixture)\n";
 }
+// r317 run 2, PC1 owner. Inputs are the owner's sampled locators. Targets are
+// independent completed-rig captures at entry and release. The zero-phase
+// replay tests the brief stationary opening, not a simulated observer draw.
+inline void RecordedTerminalAnchors(){
+    struct Row {Id wire,frame;terminal::Pair clips;by::Roots source,entryDraw,releaseDraw;};
+    const Row rows[]{
+        {9, 22430, {10379155562923261742ULL, 12768149704274710631ULL},
+         by::Roots{by::Pose{{-414.336273f,-13.8010387f,-55.3498268f,1.0f},{0.0f,-0.796883166f,0.0f,0.604133427f}}, by::Pose{{-415.095886f,-13.7210054f,-55.7748299f,1.0f},{0.0f,0.604133308f,0.0f,0.796883285f}}},
+         by::Roots{by::Pose{{-414.336273f,-13.8010387f,-55.3498268f,1.0f},{0.0f,-0.796883404f,0.0f,0.604133189f}}, by::Pose{{-415.096893f,-13.7210054f,-55.771843f,1.0f},{0.0f,0.604133308f,0.0f,0.796883285f}}},
+         by::Roots{by::Pose{{-414.568909f,-13.7858162f,-55.419754f,1.0f},{0.0f,-0.796883345f,0.0f,0.604133248f}}, by::Pose{{-415.218353f,-13.7863035f,-55.7931328f,1.0f},{0.0f,0.604133308f,0.0f,0.796883285f}}}},
+        {45, 39996, {11531136798680099091ULL, 17790744625084183350ULL},
+         by::Roots{by::Pose{{6.34423113f,2.10446835f,-225.145828f,1.0f},{0.0f,-0.0113761527f,0.0f,0.999935269f}}, by::Pose{{6.1280098f,2.08409238f,-224.453629f,1.0f},{0.0f,-0.0113761555f,0.0f,0.999935269f}}},
+         by::Roots{by::Pose{{6.34423113f,2.10446835f,-225.145828f,1.0f},{0.0f,-0.0113761527f,0.0f,0.999935269f}}, by::Pose{{6.13097572f,2.08409238f,-224.44989f,1.0f},{0.0f,-0.0113761565f,0.0f,0.999935269f}}},
+         by::Roots{by::Pose{{6.35059738f,2.1045804f,-225.127228f,1.0f},{0.0f,-0.0113761527f,0.0f,0.999935269f}}, by::Pose{{6.13240004f,2.09317994f,-224.438522f,1.0f},{0.0f,-0.0113761555f,0.0f,0.999935269f}}}},
+        {288, 47975, {2390677971123262123ULL, 14277101488118004634ULL},
+         by::Roots{by::Pose{{22.25424f,2.33429074f,-258.35849f,1.0f},{0.0f,0.223223969f,0.0f,0.974767208f}}, by::Pose{{22.1939545f,2.33684754f,-257.690216f,1.0f},{0.0f,0.974767148f,0.0f,-0.223224014f}}},
+         by::Roots{by::Pose{{22.25424f,2.33429074f,-258.35849f,1.0f},{0.0f,0.223223969f,0.0f,0.974767208f}}, by::Pose{{22.2137146f,2.33684754f,-257.668274f,1.0f},{0.0f,0.974767148f,0.0f,-0.223224014f}}},
+         by::Roots{by::Pose{{22.3031521f,2.33329225f,-258.325439f,1.0f},{0.0f,0.223223969f,0.0f,0.974767208f}}, by::Pose{{22.2246475f,2.33684754f,-257.655334f,1.0f},{0.0f,0.974767148f,0.0f,-0.223224014f}}}}
+    };
+    for(const auto& row:rows){
+        by::Frame frame{};frame.sequence=row.wire;frame.move.solved=true;frame.move.victim=1;
+        frame.move.ticket.allocation=1;frame.move.ticket.generation={14,18};frame.move.clips=row.clips;
+        by::PlacedPhases seen{};seen.sampledFrame=row.frame;
+        for(unsigned i=0;i<2;++i)seen.Observe(i,1,row.clips[i],0,row.source[i]);
+        Check(terminal::Matches(row.clips)&&by::UseDisplayedTerminal(frame,seen,{0,0},3,true),"both signed owner roles survived acquisition");
+        for(unsigned i=0;i<2;++i)for(const auto* expected:{&row.entryDraw[i],&row.releaseDraw[i]}){
+            const auto& input=frame.terminalRoles->world[i];
+            Check(standalone::pair_alignment::SamePlayerPose(input,*expected,.09f,.99144486f),"owner input bounded by independently completed entry and release rig");
+        }
+        frame.terminalRoles.reset();
+        Check(!by::UseDisplayedTerminal(frame,seen,{0,-1},3,true)&&!frame.terminalRoles,"absent infected layer stays unmeasured");
+        Check(!by::UseDisplayedTerminal(frame,seen,{0,0},1,true)&&!by::UseDisplayedTerminal(frame,seen,{0,0},3,false),
+              "one displayed role or an unregistered target cannot supply a pair");
+    }
+    std::puts("PASS r320 runner wires 9 45 288 owner anchor replay against twelve independently captured role draws");
+}
+
 inline void Run(){
+    RecordedTerminalAnchors();
     namespace appearance=native_join::appearance;
     appearance::PartnerAnimationBanks host,guest;Registry onJoel,onEllie;
     const auto valid=[]{return true;};

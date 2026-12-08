@@ -47,18 +47,18 @@ template<class Game> struct Facts {
 };
 
 struct Subject {
-    Target target{};Id hostBoot{},guestBoot{};std::uint32_t run{},encounter{};
+    Target target{};Id hostBoot{},guestBoot{};std::uint32_t run{},encounter{},generation{};
     bool operator==(const Subject&)const=default;
 };
-inline Subject SubjectOf(const Target& target,const nr_enemy::Link& link){
-    return {target,link.hostBoot,link.joinBoot,link.run,link.encounter};
+inline Subject SubjectOf(const Target& target,const nr_enemy::Link& link,unsigned generation=0){
+    return {target,link.hostBoot,link.joinBoot,link.run,link.encounter,generation};
 }
-struct Note {Subject subject{};const char* event{};};
+struct Note {Subject subject{};const char* event{};Id tick{},wire{},move{};unsigned queued{};Id controllerMove{};unsigned controllerGeneration{};};
 class Journal {
     std::mutex mutex_;std::array<Note,64> notes_{};Id total_{};
 public:
-    void Put(const Subject& subject,const char* event){
-        std::lock_guard guard(mutex_);notes_[total_++%notes_.size()]={subject,event};
+    void Put(const Subject& subject,const char* event,Id wire=0,Id move=0,unsigned queued=0,Id controllerMove=0,unsigned controllerGeneration=0){
+        std::lock_guard guard(mutex_);notes_[total_++%notes_.size()]={subject,event,GetTickCount64(),wire,move,queued,controllerMove,controllerGeneration};
     }
     std::string Json(){
         std::array<Note,64> notes{};Id end{};
@@ -70,12 +70,22 @@ public:
             if(i!=first)out<<',';
             out<<"{\"hostBoot\":"<<s.hostBoot<<",\"guestBoot\":"<<s.guestBoot<<",\"run\":"<<s.run
                <<",\"encounter\":"<<s.encounter<<",\"spawner\":"<<s.target.spawner<<",\"occurrence\":"<<s.target.ordinal
-               <<",\"hostId\":"<<s.target.hostId<<",\"guestId\":"<<s.target.guestId<<",\"event\":\""<<n.event<<"\"}";
+               <<",\"generation\":"<<s.generation<<",\"tick\":"<<n.tick<<",\"wire\":"<<n.wire
+               <<",\"hostControllerMove\":"<<n.controllerMove<<",\"hostControllerGeneration\":"<<n.controllerGeneration<<",\"move\":"<<n.move<<",\"queuedBytes\":"<<n.queued<<",\"hostId\":"<<s.target.hostId<<",\"guestId\":"<<s.target.guestId<<",\"event\":\""<<n.event<<"\"}";
         }
         return out.str()+"]}";
     }
 };
 inline Journal journal;
+inline Journal meleeInputs,signedActions;
+struct ButtonEdge {
+    Id scope{},actor{};bool known{},down{};
+    bool Rise(Id epoch,Id physical,bool pressed){
+        if(scope!=epoch||actor!=physical){scope=epoch;actor=physical;known=false;}
+        const bool edge=known&&pressed&&!down;
+        down=pressed;known=true;return edge;
+    }
+};
 
 struct Lease {Actor actor{};Subject subject{};Id scope{},origin{},until{};};
 class GuestFacts {

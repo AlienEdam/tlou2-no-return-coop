@@ -111,10 +111,10 @@ inline Reach OwnerReach(const Cast& c){
     RescueDraws displayed{};
     return DisplayedReach(c,displayed);
 }
-inline const char* HelperRefusal(const Cast& c){
+inline const char* HelperRefusal(const Cast& c,bool* targetOnly=nullptr){
     const auto current=pd::StageController(c.actor[0],c.body[0]);
     if(!current)return "helper melee controller unreadable";
-    return HelperActionRefusal(c,*current);
+    return HelperActionRefusal(c,*current,targetOnly);
 }
 struct StartContext {const Live& grab;const nr_enemy::Link& link;Id scope,deadline;Family family;};
 inline void ArmSync(const void* raw,const Attempt& id){
@@ -172,18 +172,30 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
     Selection s{id,runtimeScope,c.Ids(),{c.actor[0].handle,c.actor[1].handle,c.actor[2].handle},args.data(),GetCurrentFiber()};
     clearWatch.store(std::make_shared<const ClearWatch>(ClearWatch{runtimeScope,GetTickCount64()+30000,id,c.Ids()}));
     s.family=context.family;s.binding=&context;s.current=&AtCommit;s.armSync=&ArmSync;
+    RescueDraws inputs{};bool bodyInputs=true;
+    for(unsigned role=0;role<3;++role)bodyInputs&=pd::ReadPlacementBody(c.body[role],inputs[role].world);
+    journal.Note("owner stock input locators",runtimeScope,id,move.entry,c.Ids(),c.Gens(),bodyInputs?&inputs:nullptr);
     constexpr encounter_start_pin::Target start{"start-melee-action",0xe79ec0,40,0x716ef03ff791eac9ULL};
     auto* prior=selecting;selecting=&s;
-    const auto invoke=[&]{if(AtCommit(&context)&&tw_player_inputs::detail::IsLocalContext(c.body[1]))
-        game.Call(start,args.size(),args.data());return true;};
+    const char* beforeCall="victim script context not entered";bool invoked=false;
+    const auto invoke=[&]{
+        if(!AtCommit(&context))beforeCall="commit binding or attempt changed";
+        else if(!tw_player_inputs::detail::IsLocalContext(c.body[1]))beforeCall="victim is outside local script context";
+        else{invoked=true;game.Call(start,args.size(),args.data());}
+        return true;
+    };
     if(tw_player_inputs::detail::IsLocalContext(c.body[1]))invoke();
     else{equipment::Context actorContext;equipment::InScope(actorContext,c.body[1],invoke);}
     selecting=prior;
     // A fault after entering the native constructor is an interruption; a second action is unsafe.
     const bool submitted=s.accepted||(s.committing&&game.Faulted());
     if(!submitted){clearWatch.store({});nativeSync.store({});}
+    if(!submitted&&!s.searched)++noStockSearch;
+    if(s.searched&&!s.predicateSeen)++noStockPredicate;
     journal.Note(submitted?(s.accepted?"stock start accepted":"stock commit interrupted"):"stock start declined",
-                 runtimeScope,id,move.entry,c.Ids(),c.Gens());
+                 runtimeScope,id,move.entry,c.Ids(),c.Gens(),nullptr,submitted?nullptr:
+                 !invoked?beforeCall:!s.searched?"named search not observed":!s.predicateSeen?"entry predicate not observed":
+                 !s.passedPredicate?"entry predicate returned false":!s.selected?"selected definition or roles refused":"constructor did not accept");
     if(submitted)return Trial::Started;
     if(s.committing||game.Faulted()){failure=Refusal::StockFault;return Trial::Refused;}
     if(const auto reason=CommitRefusal(context)){failure=ReasonCode(reason);return Trial::Refused;}
@@ -452,7 +464,7 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
             candidate.reach=DisplayedReach(c,candidate.placement);
             if(candidate.reach==Reach::Unmeasured)candidate.reach=BodyReach(c);
             else candidate.measured=bn::Displayed(c.actor[1],c.body[1],candidate.placement[1].world);
-            candidate.helperRefusal=HelperRefusal(c);
+            candidate.helperRefusal=HelperRefusal(c,&candidate.soloTarget);
         }
         if(offer.decision){
             candidate.clipOfferSequence=offer.sequence;

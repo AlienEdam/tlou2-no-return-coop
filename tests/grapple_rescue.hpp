@@ -1,5 +1,6 @@
 #pragma once
 #include "../src/grapple_rescue_input.hpp"
+#include "../src/enemy_stun.hpp"
 #include "grapple_rescue_press.hpp"
 #include "rescue_clip_residency.hpp"
 #include "finisher_clip_residency.hpp"
@@ -137,6 +138,30 @@ inline void Physical(f::State& s){
     f::Store(swingAt+0x1108+sizeof(g::mem::Handle),s.npc.Target());
     Check(std::string_view(g::HelperActionRefusal(c,solo))=="helper swing has another participant",
         "a helper fighting another actor keeps the physical fight");
+    {
+        std::array<std::uint8_t,0x100> definition{},track{},row{};
+        std::array<Id,2> actionSlot{0,swingAt};
+        const auto at=[](auto& v){return reinterpret_cast<Id>(v.data());};
+        const auto base=g::mem::game;
+        const auto originalTable=*reinterpret_cast<Id*>(s.host.address);
+        f::Store(s.host.address,base+standalone::tw_player_locator::PlayerVtable);
+        f::Store(controller,base+standalone::tw_player_paired::ControllerTable);
+        f::Store(controller+0x130,g::mem::Handle{at(actionSlot),17});
+        f::Store(swingAt+0x94,17u);solo.generation=17;
+        f::Store(swingAt+0xe90,at(definition));f::Store(at(definition),solo.name);
+        f::Store(at(definition)+0x68,at(track));f::Store(at(track)+0x20,Id{144});
+        f::Store(swingAt+0x10e8,at(row));f::Store(at(row),base+standalone::tw_player_paired::PlayerRow);
+        f::Store(at(row)+0x10,swingAt);f::Store(at(row)+0x40,c.actor[0].id);f::Store(at(row)+0xd0,c.actor[0].handle);
+        bool targetOnly{};
+        Check(!g::HelperActionRefusal(c,solo,&targetOnly)&&targetOnly,"single registered helper may retry against the signed infected target");
+        f::Store(at(definition)+0x70,at(track));
+        Check(g::HelperActionRefusal(c,solo),"an authored second track stays occupied");
+        f::Store(at(definition)+0x70,Id{});f::Store(at(row)+0xd0,c.actor[2].handle);f::Store(at(row)+0x40,c.actor[2].id);
+        Check(g::HelperActionRefusal(c,solo),"target registered as a performer is not a solo helper");
+        f::Store(at(row)+0xd0,c.actor[0].handle);f::Store(at(row)+0x40,c.actor[0].id);
+        ++solo.generation;Check(g::HelperActionRefusal(c,solo),"recycled helper action remains occupied");
+        f::Store(controller+0x130,g::mem::Handle{});f::Store(s.host.address,originalTable);
+    }
     const auto offer=[&](bool facing){g::offered.store(std::make_shared<const g::Candidate>(
         g::Candidate{scope,GetTickCount64(),grab,c,facing?g::Reach::Contact:g::Reach::Distant}));};
     const auto tick=[&](bool down){pressed=down;g::PollInput(queue,s.host.address);};
@@ -293,7 +318,28 @@ inline void Run(){
     e.position[2]=1.61f;Check(g::MeasureReach(h,e)==g::Reach::Approach,"enemy outside stock contact range");
     e.position[2]=-1;Check(g::MeasureReach(h,e)==g::Reach::Behind,"infected behind helper");
     std::cout<<"PASS r283 both helper seats, signed three-role phases, held input, retry, stale grab, interruption and single outcome\n";
+    {
+        standalone::enemy_stun::ButtonEdge edge;
+        Check(!edge.Rise(1,12,true)&&!edge.Rise(1,12,false)&&edge.Rise(1,12,true)&&!edge.Rise(1,12,true),
+              "physical melee press is distinct from a held input and a presenter callback");
+        Check(!edge.Rise(2,12,true)&&!edge.Rise(2,14,true),"room and physical actor changes require a new edge");
+    }
+    {
+        static constexpr char source[]="t2r/src/game/scriptx/melee/buddy-standing/imports/buddy-standing-macros.dcx";
+        const auto stock=g::stockDebugFailure;
+        g::stockDebugFailure=+[](Id* out,Id,const Id*,void*)->Id*{*out=713;return out;};
+        g::Selection selection{};selection.fiber=GetCurrentFiber();selection.insidePredicate=true;
+        auto* prior=g::selecting;g::selecting=&selection;
+        Id value{},args[]{0,0,1350};
+        Check(g::FitFailure(&value,3,args,nullptr)==&value&&value==713&&!selection.failedLine&&selection.unverifiedLine==1350,
+              "unverified VM source cannot name a stock fit condition");
+        args[1]=reinterpret_cast<Id>(source);args[2]=1379;
+        g::FitFailure(&value,3,args,nullptr);
+        Check(selection.failedLine==1379&&std::string_view(g::FitCondition(1379))=="line of motion","exact retail macro and line name the rejected condition");
+        g::selecting=prior;g::stockDebugFailure=stock;
+    }
     f::NativeBoundary(&Physical);
+    std::puts("PASS r320 physical rescue retry preserves registered performers and stunned-target input edges");
     std::cout<<"PASS r283 physical melee queue replay by value and exact stock predicate, cast and clip at commit\n";
     Retail();
 }

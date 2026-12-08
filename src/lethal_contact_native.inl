@@ -6,6 +6,7 @@ struct PhysicalBlow {
     std::uint64_t trace{},selectedJoint{};
     bool ownerPart{},conflict{};
     PhysicalBlow* parent{};
+    lethal_contacts::DispatchEvidence observation{};
 };
 inline enemy_wound_fiber::Slot<PhysicalBlow> physicalBlow;
 inline hits::Blow ReadImpactFields(std::uintptr_t event,unsigned type,hits::Blow hit,bool projectile,std::uint64_t selectedJoint=0){
@@ -53,8 +54,31 @@ inline PhysicalBlow ReadBlow(void* packet,void* target){
     f.hit.detail=D::MissingPart;
     f.hit=ReadImpactFields(f.event,type,f.hit,table==native::game+HitEvent);
     f.ownerPart=f.hit.Complete();
+    const auto link=enemies::channel.Raw();
+    if(link.Fresh(GetTickCount64())){
+        const auto row=enemies::FindLocal(f.victim.id);
+        if(row.key.id==f.victim.id&&row.peerId){
+            auto& d=f.observation;
+            d.key.scope={link.hostBoot,link.joinBoot,link.run,link.encounter};
+            d.key.target={row.key.spawner,row.key.occurrence,link.host?row.peerId:f.victim.id,link.host?f.victim.id:row.peerId};
+            d.key.victim.generation=f.victim.handle.generation;d.physical=true;d.tick=GetTickCount64();
+            std::uintptr_t component{};float hp{};
+            if(ReadHealth(native::game,f.victim,f.body,0,component,hp)){d.hpBefore=hp;d.key.victim.component=component;}
+        }
+    }
     f.trace=gunshot_trace::Token(native::Resolve(local),f.body,f.hit.weapon);
     return f;
+}
+inline PhysicalBlow* PhysicalAttack(std::uintptr_t event,std::uintptr_t body){
+    auto* f=physicalBlow.Get();
+    return f&&f->observation.physical&&f->event==event&&f->body==body&&f->victim.Matches(body)?f:nullptr;
+}
+inline void FinishPhysical(PhysicalBlow& f){
+    auto& d=f.observation;if(!d.physical)return;
+    std::uintptr_t component{};float hp{};
+    if(d.key.victim.component&&ReadHealth(native::game,f.victim,f.body,d.key.victim.component,component,hp))d.hpAfter=hp;
+    d.zero=d.hpBefore>0&&d.hpAfter==0;d.returned=true;d.blow=f.hit;
+    if(d.zero||f.hit.cause==hits::BlowCause::Melee||f.hit.cause==hits::BlowCause::Finisher)lethal_contacts::Record(d);
 }
 // Called only after the owner wound selected a verified asset and changed native
 // injury state. A sibling contact on the same actor has no right to that joint.

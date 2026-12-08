@@ -207,7 +207,7 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
         },[&]{
             if constexpr(requires{current(false,subject.handle.generation,false,true);})
                 current(false,subject.handle.generation,false,true);
-        },[&]{return lethal_contacts::Claim(row.slot,blowKey);});
+        },[&]{return lethal_contacts::Claim(row.slot,blowKey);},blowKey);
     },current);
     result.recheckBeforeDamage=infected&&!result.issued&&(result.recheckBeforeDamage||observationChanged);
     result.damage=damage;

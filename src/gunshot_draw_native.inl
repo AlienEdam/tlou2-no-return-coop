@@ -34,6 +34,7 @@ inline Address Inspect(Address ac,Address ctx,Address list,BuildCommands build){
                 mask&=mask-1;
             }
         }
+        if(gunshot_draw::runnerFinisher.load())runner_finish_draw::Built(ac,ctx,list,result,peer);
         SetLastError(error);return result;
     };
     if(i<0)return buildOnce(false);
@@ -59,6 +60,7 @@ inline Address Inspect(Address ac,Address ctx,Address list,BuildCommands build){
     SetLastError(after);return result;
 }
 inline bool PreserveCore(const enemy_animation::Map& m,CoreWrite stage){
+    if(gunshot_draw::runnerFinisher.load())runner_finish_draw::Core(m,stage);
     const auto now=GetTickCount64();
     const int i=Find(now,[&](const Watch& w){return w.actor==m.actor&&w.generation==m.generation&&w.scope==m.scope;});
     if(i<0)return false;

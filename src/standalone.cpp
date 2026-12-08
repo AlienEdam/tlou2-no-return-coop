@@ -1096,6 +1096,8 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
         if(!grapple_rescue::PrepareInput(base))return start_report::Refused(__LINE__);
         bystander::native::rescuePresenting=&grapple_rescue::OwnsPair;
         grapple_rescue::ownerSync=&grapple_rescue::AllowSync;
+        grapple_rescue::physicalMeleeSample=&stunned_runner_prompt::PhysicalMeleeSample;
+        player_dodge::signedClickerInput=&bystander::native::ReceivedClickerMove;
     }
     if(!r24_enemy_events::Prepare(base))return start_report::Refused(__LINE__);
     if(!r25_defender_snapshot::Prepare(base))return start_report::Refused(__LINE__);

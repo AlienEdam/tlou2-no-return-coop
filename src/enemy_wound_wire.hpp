@@ -12,7 +12,7 @@ class Channel {
         Header h{};
         Outcome fields{};
         Id at{},next{},fingerprint{};
-        bool busy{};std::uint32_t generation{};const char* waiting{};
+        bool busy{};std::uint32_t generation{};const char* waiting{};bool deferred{};
     };
     struct Seen {
         Id serial{},fingerprint{},previous{};
@@ -22,7 +22,7 @@ class Channel {
         Id joint{};
     };
     struct Chain {hits::Target target{};unsigned type{};Id serial{},at{};};
-    struct Count {Id queued{},sent{},received{},acknowledged{},presented{},refused{},expired{};};
+    struct Count {Id queued{},sent{},received{},acknowledged{},presented{},refused{},expired{},deferred{},resumed{},deferredExpired{};};
     struct Observation {Header h{};Id fingerprint{},at{};const char* stage{};std::uint32_t generation{};std::optional<Outcome> fields;const char* reason{};};
     mutable std::mutex lock_;
     Room room_{};bool usable_{};
@@ -32,7 +32,7 @@ class Channel {
     std::array<Seen,Capacity*2> seen_{};
     std::array<Chain,Capacity*2> sentTo_{},shownOn_{};
     std::array<Count,2> counts_{};
-    std::array<Observation,48> history_{};
+    std::array<Observation,128> history_{};
     Id highest_{},nextSerial_{},historyCount_{},duplicates_{},mismatch_{},full_{};
     unsigned localFeatures_{},peerFeatures_{},echoedFeatures_{};
     Id helloDue_{},heardAt_{},surfaceHeardAt_{},surfaceDue_{};
@@ -83,6 +83,7 @@ class Channel {
     void Expire(auto& rows,Id now){
         std::erase_if(rows,[&](const Delivery& d){
             if(d.busy||Age(d,now)<LifetimeMs)return false;
+            if(d.deferred)++counts_[d.h.type].deferredExpired;
             ++counts_[d.h.type].expired;Note(d.h,d.fingerprint,now,"expired",nullptr,d.generation,d.waiting?d.waiting:"effect lifetime elapsed");return true;
         });
     }
@@ -93,6 +94,7 @@ class Channel {
     }
     bool Next(Id now,Header& h,Outcome& fields){
         std::lock_guard lock(lock_);
+        Expire(out_,now);
         if(!(usable_&&room_.Ready(now)))return false;
         if(localFeatures_&&now>=helloDue_){
             h={Scope(room_.link),room_.bodies,{},1,0,0,Kind::Hello,localFeatures_|(peerFeatures_<<2),room_.link.host};
@@ -103,8 +105,12 @@ class Channel {
             surfaceDue_=now+1500;return true;
         }
         if(!receipts_.empty()){h=receipts_.back();receipts_.pop_back();return true;}
-        Expire(out_,now);
         for(auto& d:out_)if(now>=d.next){
+            if(d.deferred){
+                if(!Negotiated(1u<<d.h.type,now))continue;
+                d.deferred=false;d.waiting=nullptr;++counts_[d.h.type].resumed;
+                Note(d.h,d.fingerprint,now,"capability restored for witnessed output",nullptr,d.generation);
+            }
             h=d.h;fields=d.fields;h.age=static_cast<unsigned>(Age(d,now));d.next=now+RetryMs;
             ++counts_[h.type].sent;return true;
         }
@@ -125,7 +131,7 @@ public:
         const bool changed=!r.Same(room_);
         if(!changed&&!usable_&&r.Ready(now))++restored_;
         if(changed){
-            for(const auto& d:out_){++counts_[d.h.type].expired;Note(d.h,d.fingerprint,now,"room-ended",nullptr,0,"sender room changed");}
+            for(const auto& d:out_){if(d.deferred)++counts_[d.h.type].deferredExpired;++counts_[d.h.type].expired;Note(d.h,d.fingerprint,now,"room-ended",nullptr,0,"sender room changed");}
             for(const auto& d:in_){++counts_[d.h.type].expired;Note(d.h,d.fingerprint,now,"room-ended",nullptr,0,"observer room changed");}
             out_.clear();in_.clear();receipts_.clear();sentTo_={};shownOn_={};
             peerFeatures_=echoedFeatures_=0;helloDue_=heardAt_=surfaceDue_=surfaceHeardAt_=0;
@@ -149,14 +155,19 @@ public:
     bool Supports(Feature feature,Id now)const{
         std::lock_guard lock(lock_);return Negotiated(static_cast<unsigned>(feature),now);
     }
-    CaptureResult QueueEffect(hits::Scope scope,hits::Target target,const Outcome& fields,Id now,std::uint32_t generation,Id observedAt=0){
+    CaptureResult QueueEffect(hits::Scope scope,hits::Target target,const Outcome& fields,Id now,std::uint32_t generation,Id observedAt=0,bool physicalWitness=false){
         if(!observedAt)observedAt=now;
         if(now<observedAt||now-observedAt>=LifetimeMs)return {0,"owner output expired before target binding"};
         if(!scope||!target)return {0,"effect lacks paired occurrence"};
         if(!Valid(fields))return {0,"invalid native effect fields"};
         std::lock_guard lock(lock_);
-        if(!Negotiated(1u<<fields.index(),now))return {0,"effect capability unavailable"};
+        const auto flag=1u<<fields.index();
+        const bool deferred=!Negotiated(flag,now);
         if(Scope(room_.link)!=scope)return {0,"capture room changed"};
+        if(deferred&&(!physicalWitness||!generation||!room_.generation||!room_.bodies[0]||!room_.bodies[1]||
+           !heardAt_||LocalObservationAge(now,heardAt_)>4500+LifetimeMs||
+           (localFeatures_&peerFeatures_&echoedFeatures_&flag)!=flag))
+            return {0,"effect capability unavailable"};
         if(nextSerial_==UINT64_MAX)return {0,"effect serial exhausted"};
         Expire(out_,now);
         if(out_.size()>=Capacity){++full_;return {0,"outgoing effect queue full"};}
@@ -165,7 +176,10 @@ public:
         if(last.serial&&LocalObservationAge(now,last.at)<LifetimeMs)h.previous=last.serial;
         last.serial=h.serial;last.at=now;
         const auto fingerprint=Fingerprint(fields);
-        out_.push_back({h,fields,observedAt,now,fingerprint,false,generation});++counts_[h.type].queued;Note(h,fingerprint,now,"queued",&fields,generation);
+        const char* waiting=deferred?"awaiting original peer capability":nullptr;
+        out_.push_back({h,fields,observedAt,now,fingerprint,false,generation,waiting,deferred});
+        if(deferred)++counts_[h.type].deferred;
+        ++counts_[h.type].queued;Note(h,fingerprint,now,"queued",&fields,generation,waiting);
         return {h.serial,nullptr};
     }
     Id Queue(hits::Scope scope,hits::Target target,const Outcome& fields,Id now,std::uint32_t generation=0){
@@ -269,7 +283,8 @@ public:
             const auto& c=counts[i];s+=i?",\"blood\":{":",\"injury\":{";
             s+="\"captured\":"+std::to_string(c.queued)+",\"sent\":"+std::to_string(c.sent)+",\"acknowledged\":"+
                 std::to_string(c.acknowledged)+",\"received\":"+std::to_string(c.received)+",\"presented\":"+
-                std::to_string(c.presented)+",\"refused\":"+std::to_string(c.refused)+",\"expired\":"+std::to_string(c.expired)+"}";
+                std::to_string(c.presented)+",\"refused\":"+std::to_string(c.refused)+",\"expired\":"+std::to_string(c.expired)+",\"witnessedDuringCapabilityGap\":"+
+                std::to_string(c.deferred)+",\"resumedAfterGap\":"+std::to_string(c.resumed)+",\"expiredDuringGap\":"+std::to_string(c.deferredExpired)+"}";
         }
         s+=",\"history\":[";
         const Id first=total>history.size()?total-history.size():0;

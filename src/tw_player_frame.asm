@@ -70,7 +70,7 @@ NR_ObserveProgramEnd PROC FRAME
 check_wounds:
     mov r11d,DWORD PTR [NR_DeathPrograms]
     test r11d,r11d
-    jz forward_only
+    jz check_finisher
     lea r9,NR_ProgramEnd
 next_death:
     bsf r10d,r11d
@@ -79,7 +79,11 @@ next_death:
     btr r11d,r10d
     test r11d,r11d
     jnz next_death
-    jmp forward_only
+check_finisher:
+    cmp r12,QWORD PTR [NR_ProgramEnd+528]
+    jne forward_only
+    mov r10d,528
+    jmp check_caller
 death_found:
     lea r10,[r10*8+272]
     jmp check_caller
@@ -110,6 +114,12 @@ check_caller:
     jne forward_only
     cmp WORD PTR [r11],2
     jb forward_only
+    mov QWORD PTR [rsp+30h],0
+    cmp r12,QWORD PTR [NR_ProgramEnd+528]
+    jne save_primary
+    mov r11,QWORD PTR [NR_ProgramSerial+528]
+    mov QWORD PTR [rsp+30h],r11
+save_primary:
     mov QWORD PTR [rsp+20h],r10
     lea r11,NR_ProgramSerial
     mov r11,QWORD PTR [r11+r10]
@@ -125,6 +135,16 @@ check_caller:
     jne finished
     lea r9,NR_CompletedProgram
     mov QWORD PTR [r9+r10],r11
+    ; A wound or dying actor can share this completed program with a signed
+    ; finisher. Certify each original serial only while its terminator survives.
+    mov r11,QWORD PTR [rsp+30h]
+    test r11,r11
+    jz finished
+    cmp r12,QWORD PTR [NR_ProgramEnd+528]
+    jne finished
+    cmp r11,QWORD PTR [NR_ProgramSerial+528]
+    jne finished
+    mov QWORD PTR [NR_CompletedProgram+528],r11
 finished:
     add rsp,38h
     ret
