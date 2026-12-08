@@ -30,7 +30,7 @@ struct Actor {
     Id spawner{},hostId{},guestId{};
     unsigned occurrence{},generation{},kind{};
     bool host{};
-    Id bodyAddress{},handle{},rigAddress{},model{};
+    Id bodyAddress{},handle{},rigAddress{},model{},segment{};
     auto operator<=>(const Actor&)const=default;
 };
 struct Context {
@@ -54,6 +54,7 @@ struct Clock {
     Room room{};
     Id sentUs{},atUs{};
     bool hostReceive{};
+    Id segment{};
 };
 struct Relocation {
     Actor actor{};
@@ -80,7 +81,7 @@ inline void WritePoint(std::ostream& out,const Point& p){
     out<<'['<<p[0]<<','<<p[1]<<','<<p[2]<<']';
 }
 struct Batch {
-    struct Boundary {Room room;bool opened;Id draws,drops;};
+    struct Boundary {Room room;bool opened;Id draws,drops,segment;};
     std::vector<Boundary> boundaries;
     std::vector<Draw> draws;
     std::vector<Clock> clocks;
@@ -129,19 +130,19 @@ struct Batch {
             out<<'[';WriteRoom(out,a.room);
             out<<','<<a.spawner<<','<<a.occurrence<<','<<a.hostId<<','<<a.guestId<<','<<a.generation
                <<','<<std::quoted(Kind(a.kind))<<','<<a.host<<','<<a.bodyAddress<<','<<a.handle
-               <<','<<a.rigAddress<<','<<a.model<<']';
+               <<','<<a.rigAddress<<','<<a.model<<','<<a.segment<<']';
         }
         out<<"],\"labels\":[";comma=false;
         for(auto s:names){if(comma)out<<',';comma=true;out<<std::quoted(s);}
         out<<"],\"clocks\":[";comma=false;
         for(const auto& c:clocks){
             if(comma)out<<',';comma=true;
-            out<<'[';WriteRoom(out,c.room);out<<','<<c.sentUs<<','<<c.atUs<<','<<c.hostReceive<<']';
+            out<<'[';WriteRoom(out,c.room);out<<','<<c.sentUs<<','<<c.atUs<<','<<c.hostReceive<<','<<c.segment<<']';
         }
         out<<"],\"rooms\":[";comma=false;
         for(const auto& e:boundaries){
             if(comma)out<<',';comma=true;
-            out<<'[';WriteRoom(out,e.room);out<<','<<e.opened<<','<<e.draws<<','<<e.drops<<']';
+            out<<'[';WriteRoom(out,e.room);out<<','<<e.opened<<','<<e.draws<<','<<e.drops<<','<<e.segment<<']';
         }
         out<<"]}\n";return out.str();
     }
@@ -149,7 +150,7 @@ struct Batch {
 class Journal {
     std::mutex lock_;
     Room room_{};
-    Id roomDraws_{},roomDrops_{};
+    Id roomDraws_{},roomDrops_{},segment_{};
     Batch active_,writing_; // Only the status writer touches writing_ after the swap.
     std::vector<Relocation> detail_;
     std::atomic<Id> observed_{},dropped_{},saved_{},errors_{},batches_{},relocations_{};
@@ -160,9 +161,9 @@ public:
     void SetRoom(Room r){
         std::lock_guard g(lock_);
         if(room_==r)return;
-        if(room_)active_.boundaries.push_back({room_,false,roomDraws_,roomDrops_});
+        if(room_)active_.boundaries.push_back({room_,false,roomDraws_,roomDrops_,segment_});
         room_=r;roomDraws_=roomDrops_=0;
-        if(room_)active_.boundaries.push_back({room_,true,0,0});
+        if(room_)active_.boundaries.push_back({room_,true,0,0,++segment_});
     }
     Room CurrentRoom(){std::lock_guard g(lock_);return room_;}
     void Timing(bool hostReceive,double echo,double arrival){
@@ -171,7 +172,7 @@ public:
         std::lock_guard g(lock_);
         if(!room_)return;
         if(active_.clocks.size()>=QueueLimit){++dropped_;return;}
-        active_.clocks.push_back({room_,sent,at,hostReceive});
+        active_.clocks.push_back({room_,sent,at,hostReceive,segment_});
     }
     void Observe(const Draw& d){
         if(!d.actor.room||!d.frame||!d.us||!d.actor.generation||!d.actor.spawner)return;
@@ -179,7 +180,7 @@ public:
         if(d.actor.room!=room_)return;
         ++observed_;++roomDraws_;
         if(active_.draws.size()>=QueueLimit){++dropped_;++roomDrops_;return;}
-        active_.draws.push_back(d);
+        active_.draws.emplace_back(d).actor.segment=segment_;
     }
     void Relocated(const Relocation& e){
         if(!e.actor.room||!e.actor.generation)return;
@@ -188,7 +189,7 @@ public:
         ++relocations_;
         if(detail_.size()<DetailLimit)detail_.push_back(e);
         if(active_.relocations.size()>=QueueLimit){++dropped_;return;}
-        active_.relocations.push_back(e);
+        active_.relocations.emplace_back(e).actor.segment=segment_;
     }
     template<class Sink> void Drain(Sink sink){
         if(writing_.Empty()){

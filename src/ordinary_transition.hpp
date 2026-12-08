@@ -266,11 +266,11 @@ public:
         for(const auto& r:rows_){
             if(r.actor.key.scope!=scope||r.actor.actor!=actor||r.actor.id!=id||r.actor.generation!=gen)continue;
             const auto& f=r.pending[frame%r.pending.size()];
-            if(f.frame!=frame)continue;
             for(unsigned back=0;back<r.pending.size()&&frame>back;++back){
                 const auto& nav=r.pending[(frame-back)%r.pending.size()];
                 if(nav.frame==frame-back&&nav.navigation){ctx.nav=nav.navigation;ctx.navFrame=nav.frame;break;}
             }
+            if(f.frame!=frame)break;
             if(f.root)ctx.root=f.root;
             if(f.owner)ctx.owner=f.owner;
             ctx.stock=f.stock;ctx.beforeJob=f.posePass[0];

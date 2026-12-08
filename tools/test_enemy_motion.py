@@ -23,14 +23,14 @@ def batch(host, samples=None):
     # domain. Deliberately give both sides the same (wrong) command and body.
     labels = ["stock navigation", "between evaluated jobs", "no ordinary root observed", "host native",
               "signed birth", "corroborated ordinary gap"]
-    actor = [*KEY, 19 if host else 71, "stalker", int(host), 120, 44, 56, 73]
+    actor = [*KEY, 19 if host else 71, "stalker", int(host), 120, 44, 56, 73, 8 if host else 3]
     draws = []
     for i,x in (samples if samples is not None else
                 ([(j,3.) for j in range(-2,9)] if host else list(enumerate((3,3,9,9,9,3,3))))):
         rig = [x,1,2]
         draws.append([0,i+100,START+i*STEP+(OFFSET if host else 0),1,1,rig,0,1,2,3,5,
                       [80,1,2],[80,1,2],None,rig,i+100,0])
-    clocks = [[*ROOM, t, t+OFFSET+1000 if host else t+2000, int(host)] for t in (500000,2500000)]
+    clocks = [[*ROOM, t, t+OFFSET+1000 if host else t+2000, int(host),actor[-1]] for t in (500000,2500000)]
     return dict(v=1,batch=1,draws=draws,relocations=[],actors=[actor],labels=labels,clocks=clocks)
 
 
@@ -81,6 +81,9 @@ class EnemyMotionTests(unittest.TestCase):
         self.assertEqual(len(v["missingOccurrences"]),2)
 
     def test_host_gap_cannot_be_filled_with_guest_command(self):
+        h,g=batch(True),batch(False)
+        h["clocks"][1][-1]+=1
+        self.assertEqual(results(h,g)["byArchetype"]["stalker"]["matchedDraws"],0)
         h,g=batch(True),batch(False)
         h["draws"]=[d for d in h["draws"] if d[1] != 103]
         r=results(h,g)["byArchetype"]["stalker"]
@@ -146,6 +149,8 @@ class EnemyMotionTests(unittest.TestCase):
         self.assertAlmostEqual(jump["metres"],13.4744091,places=4)
         self.assertEqual(r["byArchetype"]["stalker"]["unsignedStepsOver1m"],1)
         self.assertGreater(r["byArchetype"]["stalker"]["over5Ms"],0)
+        self.assertEqual(len(r["captureCoverage"]),2)
+        self.assertTrue(all(s["closedAndDrained"] for s in r["captureCoverage"]))
         (Path(name)/"paired-measurement.json").write_text(json.dumps(r,indent=2)+"\n")
 
 

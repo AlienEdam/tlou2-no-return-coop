@@ -34,6 +34,7 @@ class Draw:
     binding: tuple
     nav_frame: int
     caller: int
+    segment: tuple
 
     def drawn(self):
         return self.alive and self.visible and self.rig is not None
@@ -73,28 +74,29 @@ class Capture:
             key = tuple(key)
             self.sources[key[:4]][host].add(source)
             self.kinds[key].add(kind)
-            return key, gen, tuple(descriptor[11:15])
+            return key, gen, tuple(descriptor[11:15]), (*source,descriptor[15])
 
         for i, frame, us, alive, visible, rig, nav, writer, root, owner, age, body, wire, stock, before, nav_frame, caller in b["draws"]:
-            key, gen, binding = actor(i)
-            self.draw_counts[source,key[:4]] += 1
+            key, gen, binding, segment = actor(i)
+            self.draw_counts[segment,key[:4]] += 1
             if frame <= 0 or us <= 0:
                 raise ValueError("invalid motion draw time")
             self.draws[key][host].append(Draw(frame, us, gen, alive, visible, point(rig),
                 labels[nav], labels[writer], labels[root], labels[owner], age,
-                point(body), point(wire), point(stock), point(before), binding, nav_frame, caller))
+                point(body), point(wire), point(stock), point(before), binding, nav_frame, caller, segment))
         for i, frame, us, cause, nav, before, after, target, nav_frame in b["relocations"]:
-            key, gen, _ = actor(i)
+            key, gen, _, segment = actor(i)
             self.relocations[key].append(dict(frame=frame, us=us, generation=gen, cause=labels[cause],
-                navigation=labels[nav], navigationFrame=nav_frame, bodyBefore=point(before), bodyAfter=point(after), target=point(target)))
-        for hb, gb, run, enc, sent, at, host_receive in b["clocks"]:
+                navigation=labels[nav], navigationFrame=nav_frame, bodyBefore=point(before), bodyAfter=point(after),
+                target=point(target),segment=segment))
+        for hb, gb, run, enc, sent, at, host_receive, segment in b["clocks"]:
             room = (hb, gb, run, enc)
             if host != bool(host_receive) or not all(room) or min(sent, at) <= 0:
                 raise ValueError("invalid motion clock role or room")
             self.sources[room][host].add(source)
-            self.clocks[room][sent][host].append(at)
-        for hb, gb, run, enc, opened, count, drops in b.get("rooms",[]):
-            self.boundaries[source,(hb,gb,run,enc)].append((opened,count,drops))
+            self.clocks[room][sent][host].append((at,(*source,segment)))
+        for hb, gb, run, enc, opened, count, drops, segment in b.get("rooms",[]):
+            self.boundaries[(*source,segment),(hb,gb,run,enc)].append((opened,count,drops))
 
     def read(self, path, source, host, expected):
         digest = hashlib.sha256()
@@ -126,15 +128,15 @@ class SharedClock:
         self.rejected = 0
         for sent, sides in sorted(exchanges.items()):
             if len(sides[True]) == len(sides[False]) == 1:
-                host, ack = sides[True][0], sides[False][0]
+                (host,hp),(ack,gp) = sides[True][0], sides[False][0]
                 error = (ack - sent) / 2
                 if 0 < error <= MAX_CLOCK_ERROR_US:
-                    self.anchors.append((sent + error, host, error))
+                    self.anchors.append((sent + error, host, error, gp, hp))
                     continue
             self.rejected += 1
         self.times = [a[0] for a in self.anchors]
 
-    def host_time(self, us):
+    def host_time(self, us, period):
         i = bisect_right(self.times, us)
         if i == 0 or len(self.times) < 2:
             return None
@@ -143,16 +145,18 @@ class SharedClock:
                 return None
             i -= 1
         a, b = self.anchors[i-1:i+1]
+        if a[3:] != b[3:] or a[3] != period:
+            return None
         width, advance = b[0] - a[0], b[1] - a[1]
         if not (0 < width <= MAX_CLOCK_GAP_US and advance > 0
                 and abs(advance - width) <= a[2] + b[2] + width * .001):
             return None
         t = (us - a[0]) / width
-        return a[1] + t * advance, (1-t) * a[2] + t * b[2]
+        return a[1] + t * advance, (1-t) * a[2] + t * b[2], a[4]
 
 
 def consecutive(a, b):
-    return (a.gen == b.gen and b.frame == a.frame + 1 and 0 < b.us-a.us <= MAX_DRAW_US
+    return (a.segment == b.segment and a.gen == b.gen and b.frame == a.frame + 1 and 0 < b.us-a.us <= MAX_DRAW_US
             and a.drawn() and b.drawn())
 
 
@@ -160,7 +164,7 @@ def latest(draws):
     # A final job may publish twice in one render. Keep its last readback.
     by_frame = {}
     for d in sorted(draws, key=lambda d: d.us):
-        by_frame[d.frame] = d
+        by_frame[d.segment,d.frame] = d
     return sorted(by_frame.values(), key=lambda d: d.us)
 
 
@@ -174,10 +178,11 @@ class HostDraws:
             good = consecutive(a, b) and math.dist(a.rig, b.rig) <= 1
             self.breaks.append(self.breaks[-1] + int(not good))
 
-    def at(self, us, error):
+    def at(self, us, error, period):
         left = bisect_right(self.times, us-error)-1
         right = bisect_left(self.times, us+error)
-        if left < 0 or right >= len(self.rows) or self.breaks[left] != self.breaks[right]:
+        if (left < 0 or right >= len(self.rows) or self.breaks[left] != self.breaks[right]
+                or self.rows[left].segment != period or self.rows[right].segment != period):
             return None
         i = bisect_left(self.times, us)
         b = self.rows[i]
@@ -233,10 +238,10 @@ def measure(key, host, guest, clock, events, row, episodes, jumps):
         if not clock or not 0 < i < len(guest):
             continue
         a,b = guest[i-1:i+1]
-        if not consecutive(a,b) or b.gen != e["generation"]:
+        if not consecutive(a,b) or b.gen != e["generation"] or b.segment != e["segment"]:
             continue
         for d,field in ((a,"drawnGapBeforeM"),(b,"drawnGapAfterM")):
-            timing = clock.host_time(d.us)
+            timing = clock.host_time(d.us,d.segment)
             paired = reference.at(*timing) if timing else None
             if paired:
                 e[field] = math.dist(d.rig,paired[0])
@@ -244,9 +249,9 @@ def measure(key, host, guest, clock, events, row, episodes, jumps):
     signed = defaultdict(list)
     for e in events:
         if e["cause"] in ("confirmed host teleport","signed birth"):
-            signed[e["generation"],e["frame"]].append(e)
+            signed[e["segment"],e["generation"],e["frame"]].append(e)
     for d in guest:
-        times = clock.host_time(d.us) if clock else None
+        times = clock.host_time(d.us,d.segment) if clock else None
         matched = reference.at(*times) if times and d.drawn() else None
         if not matched:
             reason = ("dead" if not d.alive else "hidden or rig unavailable" if not d.drawn()
@@ -267,7 +272,7 @@ def measure(key, host, guest, clock, events, row, episodes, jumps):
             if step > 1:
                 verified = matched is not None and math.dist(matched[0],d.rig) <= .30 and any(
                                prev.us <= e["us"] <= d.us and math.dist(e["target"],d.rig) <= .30
-                               for frame in (prev.frame,d.frame) for e in signed[d.gen,frame])
+                               for frame in (prev.frame,d.frame) for e in signed[d.segment,d.gen,frame])
                 row["signedStepsOver1m" if verified else "unsignedStepsOver1m"] += 1
                 jumps.append(dict(target=key, generation=d.gen, frames=[prev.frame,d.frame], metres=step,
                     signedRelocation=verified, previousRig=prev.rig, previousBinding=prev.binding, **witness(d)))
@@ -332,7 +337,7 @@ def score_capture(capture, births=()):
         recorded=capture.draw_counts[source,room]
         complete=(bool(markers) and markers[-1][0]==0 and sum(bool(e[0]) for e in markers)==len(closes)
                   and all(not drops for _,drops in closes) and sum(count for count,_ in closes)==recorded)
-        coverage.append(dict(seat=source[0],process=source[1:],room=room,recordedDraws=recorded,
+        coverage.append(dict(seat=source[0],process=source[1:3],segment=source[3],room=room,recordedDraws=recorded,
                              closedAndDrained=complete))
     for row in rows.values():
         if not row["pairedMs"]:

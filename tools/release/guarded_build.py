@@ -74,6 +74,7 @@ def main():
         text=True).strip()
     env = os.environ.copy()
     env.update(config["environment"])
+    env["NR_ENEMY_MOTION_FIXTURE"] = str(evidence / "enemy-motion-fixture")
     env["NR_R202_FINGERPRINT"] = before
     log = evidence / "verified-build.log"
     argv = [executable, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "Build.ps1",

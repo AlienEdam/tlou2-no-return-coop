@@ -519,7 +519,7 @@ def short(value, limit=280):
     return cleaned if len(cleaned) <= limit else cleaned[:limit - 3] + "..."
 
 
-def digest(revision, label, folder, staging, machines, build):
+def digest(revision, label, folder, staging, machines, build, workspace=ROOT):
     lines = [f"Standalone {revision} session {folder.name}" + (f" | {short(label, 120)}" if label else "")]
     sections, totals = {}, {}
     for pc, result in machines.items():
@@ -556,7 +556,7 @@ def digest(revision, label, folder, staging, machines, build):
             section = section[:max_per_pc - 1] + [f"  {omitted} more lines in manifest/evidence"]
         lines.extend(section)
     lines.extend(comparisons)
-    lines.append(f"Evidence | {folder.relative_to(ROOT).as_posix()}/manifest.json")
+    lines.append(f"Evidence | {folder.relative_to(workspace).as_posix()}/manifest.json")
     return [short(line) for line in lines]
 
 
@@ -1360,12 +1360,12 @@ def main(argv=None):
                 observed = read_json(staging / peer / STATUS)
                 if observed.get("role") != "host" or observed.get("build") != build:
                     raise ValueError(f"{peer} journal does not identify the requested host and build")
-            lines = digest(args.revision, args.label, folder, staging, machines, build)
+            lines = digest(args.revision, args.label, folder, staging, machines, build,args.workspace)
             manifest = {
                 "revision": args.revision, "collectedUtc": now.isoformat(), "label": args.label,
-                "installedUtc": readback["utc"], "installedReadback": receipt.relative_to(ROOT).as_posix(),
+                "installedUtc": readback["utc"], "installedReadback": receipt.relative_to(args.workspace).as_posix(),
                 "machines": machines, "digest": lines, "remoteMachine": peer,
-                "installedReceipts": {k: p.relative_to(ROOT).as_posix() for k, p in sources.items()},
+                "installedReceipts": {k: p.relative_to(args.workspace).as_posix() for k, p in sources.items()},
             }
             (staging / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
             staging.rename(folder)

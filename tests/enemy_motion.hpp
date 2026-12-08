@@ -55,6 +55,7 @@ inline void Run(){
             journal.Observe(draw);
         }
         if(!host)journal.Relocated({who,43644,1064000,"corroborated ordinary gap","no current navigation track",After,Before,Host});
+        journal.SetRoom({});
         std::string failed,encoded;
         journal.Drain([&](const std::string& batch){failed=batch;return false;});
         journal.Drain([&](const std::string& batch){encoded=batch;return true;});
