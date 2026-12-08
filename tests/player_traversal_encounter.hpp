@@ -22,7 +22,7 @@ using Body=native_join::Body;
 
 inline Body Pose(float y){return {{2.f,y,7.f,1.f,0,0,0,1.f}};}
 inline math::Matrix Skin(const Body& body){
-    return math::MatrixFromAffine({tw_root_hardware_tests::ToPose(body),{1.f,0.f,0.f,1.f,0.f,1.f}});
+    return math::MatrixFrom(tw_root_hardware_tests::ToPose(body));
 }
 inline float PhysicalDraw(float y){
     math::Pose read{};Require(math::RigidRoot(Skin(Pose(y)),read),"physical traversal rig");return read.position[1];
