@@ -20,7 +20,7 @@ using f::Store;
 constexpr Id HelperId=2390881404679526655ULL,VictimId=5008278420455340480ULL;
 constexpr Id EnemyId=14514635994184636453ULL,Spawner=5454861603677196160ULL;
 enum class Case {EmptyHelper,Fit,Decline,EmptyEnemy,StaleHelper,BadInput,Corrected,Ready,NoRefresh,OtherCursor,
-                 LateEmpty,Repeated,NullResult,GetterPlayer,GetterCharacter,GetterNet};
+                 LateEmpty,Repeated,NullResult,ResolverClears,GetterPlayer,GetterCharacter,GetterNet};
 struct Observed {
     Case test{};
     Id helperRow{},enemyRow{},helperBody{},enemyBody{},helperId{},enemyId{};
@@ -45,7 +45,10 @@ struct Result {
     bool selected{};
 };
 inline Id __fastcall Getter(Id){return observing->test==Case::GetterCharacter?0:observing->helperBody;}
-inline Id __fastcall Resolve(Id row){return observing->test==Case::NullResult?0:retailResolve(row);}
+inline Id __fastcall Resolve(Id row){
+    if(observing->test==Case::ResolverClears)Store(row+0x140,Handle{});
+    return observing->test==Case::NullResult?0:retailResolve(row);
+}
 inline void* __fastcall Copy(void* to,const void* from){
     Handle h{};
     Check(g::mem::Read(reinterpret_cast<Id>(from)+0x140,h),"fixture snapshot source");
@@ -148,17 +151,17 @@ inline Result Search(const g::Attempt& press,g::Family family,Case test,std::arr
 }
 inline void Controls(const g::Attempt& tap,g::Family family,const std::array<unsigned,3>& gens){
     for(auto test:{Case::Fit,Case::Decline,Case::EmptyEnemy,Case::StaleHelper,Case::BadInput,Case::Corrected,
-                   Case::Ready,Case::NoRefresh,Case::OtherCursor,Case::LateEmpty,Case::Repeated,Case::NullResult,
+                   Case::Ready,Case::NoRefresh,Case::OtherCursor,Case::LateEmpty,Case::Repeated,Case::NullResult,Case::ResolverClears,
                    Case::GetterPlayer,Case::GetterCharacter,Case::GetterNet}){
         const auto r=Search(tap,family,test,{HelperId,VictimId,EnemyId},gens);
         const bool refused=test==Case::EmptyEnemy||test==Case::StaleHelper||test==Case::BadInput||
-                           test==Case::LateEmpty||test==Case::Repeated||test==Case::NullResult;
+                           test==Case::LateEmpty||test==Case::Repeated||test==Case::NullResult||test==Case::ResolverClears;
         Check(r.calls.finds==1&&r.calls.preparations==(test==Case::NoRefresh?0u:test==Case::Repeated?2u:1u),"only stock schedules preparation");
         Check(r.calls.safeUses==unsigned(!refused)&&r.calls.nullUses==0&&r.counters.refused==unsigned(refused),"guard precedes the unsafe consumer");
         Check(r.counters.use==unsigned(test!=Case::OtherCursor)&&r.counters.repeat==unsigned(test==Case::Repeated),"only the exact search counts");
         Check(r.selected==(test==Case::Fit||test==Case::Corrected)&&r.calls.fits==unsigned(r.selected),"fit and input repair remain eligible");
         if(test==Case::Corrected)Check(!r.witness.before[0].matches&&(*r.witness.atUse)[0].matches,"input mismatch may be repaired by stock");
-        if(test==Case::LateEmpty)Check(r.counters.loss==0&&r.counters.empty==1&&std::string_view(r.witness.changeStep)=="after stock preparation","late loss at use");
+        if(test==Case::LateEmpty||test==Case::ResolverClears)Check(r.counters.loss==0&&r.counters.empty==1&&std::string_view(r.witness.changeStep)=="after stock preparation","late loss at use");
         if(test==Case::Repeated)Check(r.counters.loss==1&&r.counters.empty==1&&r.witness.changedPass==2,"loss on a second preparation");
         if(test>=Case::GetterPlayer){
             const unsigned k=static_cast<unsigned>(test)-static_cast<unsigned>(Case::GetterPlayer);

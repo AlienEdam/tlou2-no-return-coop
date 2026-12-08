@@ -50,7 +50,7 @@ inline bool __fastcall CandidateInSearch(const void* definition){
 }
 inline const char* MissingPredicate(const Selection& s){
     const auto& w=s.witness;
-    if(!w.before[0].matches||!w.before[1].matches)return "named search input role missing or changed";
+    if(!w.atUse&&(!w.before[0].matches||!w.before[1].matches))return "named search input role missing or changed";
     if(!w.after[0].matches||!w.after[1].matches)return "stock preparation lost a named search role";
     if(!w.candidates)return "no candidate reached the stock definition gate";
     if(!w.named)return "requested entry absent from evaluated candidates";
