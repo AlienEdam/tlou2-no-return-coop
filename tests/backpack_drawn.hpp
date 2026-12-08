@@ -118,7 +118,8 @@ inline void CheckFloor(unsigned seat,float floorY,std::uint64_t id){
 inline void Replay(bool guest){
     ControllerImage image;TestSeats seats(image.base);
     const auto old=bp::drawTrackPeer.exchange(true);
-    const std::uint64_t art=guest?16040498924694527984ULL:17827133528458102741ULL;
+    const auto stock=bp::stockSkinCopy;bp::stockSkinCopy=SkinJob::Stock;
+    const std::uint64_t art=guest?17827133528458102741ULL:16040498924694527984ULL;
     Player physical(image.base,guest?70:20,art),partner(image.base,guest?81:31,art);
     const auto local=physical.Bind(image.base),copy=partner.Bind(image.base);seats.Set(local.owner,copy.owner);
     SkinJob ownBody(local.actor,Worn),ownProp(local.prop,art),otherBody(copy.actor,Worn),otherProp(copy.prop,art);
@@ -148,10 +149,12 @@ inline void Replay(bool guest){
         auto truth=Reference(origin,k,guest);
         if(seat&&!floated)truth[2]+=guest?-.003f:.003f;
         d::floors[seat].store({binding.actor,t.object,binding.owner.generation,now,{truth[0],origin[1]-.02f,truth[2]}});
-        Put(Addr(job.ctx)+0xc8,0u);job.palette[1].fill(99);SkinJob::running=&job;std::uint64_t result{};
+        Put(Addr(job.ctx)+0xc8,0u);job.palette[1].fill(99);SkinJob::running=&job;
         const auto calls=job.calls;
-        Check(bp::ObserveBagPalette(SkinJob::Stock,job.ctx.data(),nullptr,job.src.data(),0,8,result)&&
-              result==73&&GetLastError()==423&&job.calls==calls+1,"observe after one original skin output");
+        const auto reads=bp::measure::paletteReads[seat].load();
+        const auto result=bp::CopyDrawnSegment(job.ctx.data(),nullptr,job.src.data(),0,8);
+        Check(result==73&&GetLastError()==423&&job.calls==calls+1&&bp::measure::paletteReads[seat]==reads+1,
+              "registered callback observes one completed stock palette and preserves its return");
         auto got=d::latest[seat].load().sample;
         Check(got.drawn&&got.floor&&got.loose==k.loose,"visible palette and independent floor sample");
         if(!floated){
@@ -163,7 +166,7 @@ inline void Replay(bool guest){
     };
     for(const auto& k:keys){
         track::Sample authored{};authored.enabled=true;authored.stage=k.stage;authored.loose=k.loose;
-        authored.clip=k.stage==Stage::Worn?0:static_cast<std::uint8_t>((guest?track::BankSize:0)+static_cast<unsigned>(k.stage));
+        authored.clip=k.stage==Stage::Worn?0:static_cast<std::uint8_t>((guest?0:track::BankSize)+static_cast<unsigned>(k.stage));
         authored.phase=k.phase;authored.seconds=authored.clip?2.f:0.f;
         inv::Bag bag{art,k.loose,false,k.loose,k.root,{0,0,0,1}};
         auto owner=capture(0,k,authored,false);
@@ -212,7 +215,7 @@ inline void Replay(bool guest){
     std::ostringstream status;bp::measure::Write(status);
     Check(status.str().find("\"p90\":")!=std::string::npos&&status.str().find("\"ownerObserverDrawnDistanceM\"")!=std::string::npos,"status retains both outcomes");
     std::printf("Backpack draw distributions %s %s\n",guest?"guest-owner":"host-owner",status.str().c_str());
-    clear();bp::drawTrackPeer=old;
+    clear();bp::drawTrackPeer=old;bp::stockSkinCopy=stock;
 }
 inline void Run(){
     state::PingClock clock;auto offer=state::ClockHeader(state::Kind::Ping);

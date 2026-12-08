@@ -25,6 +25,9 @@ struct Binding {
     std::uint64_t art{};
     bool active{},visible{},option{};
 };
+inline evidence::Event BagEvent(const Binding& bag,std::uint64_t binding=0,unsigned clip=0){
+    return {bag.art,binding,GetTickCount64(),0,bag.owner.generation,bag.propHandle.generation,clip};
+}
 inline bool Same(const Handle& a,const Handle& b){return a.slot&&a.slot==b.slot&&a.generation&&a.generation==b.generation;}
 template<class Reader,class Resolve> Binding Inspect(Ptr base,Handle seat,Reader read,Resolve resolve){
     Binding v;v.owner=seat;v.actor=resolve(seat);Ptr type{},controllerOwner{};
@@ -217,6 +220,7 @@ inline CompleteFn stockComplete{},stockPublish{};
 inline Ptr __fastcall SubmitBag(Ptr descriptor,Ptr errors);
 inline Ptr __fastcall CompleteProp(Ptr prop);
 inline Ptr __fastcall PublishProp(Ptr job);
+inline std::uint64_t __fastcall CopyDrawnSegment(void* context,void* other,void* input,unsigned segment,unsigned flags);
 inline bool Prepare(Ptr base){
     if(!Verify(base))return false;
     stockEnter=reinterpret_cast<EnterFn>(base+0xaff010);
@@ -255,6 +259,13 @@ inline bool Prepare(Ptr base){
         MH_RemoveHook(reinterpret_cast<void*>(base+retail::backpack::propCompleteCall));
         MH_RemoveHook(reinterpret_cast<void*>(base+0xafda1e));MH_RemoveHook(singleton);MH_RemoveHook(fn);
         MH_RemoveHook(hide);MH_RemoveHook(show);MH_RemoveHook(leave);return false;
+    }
+    stockSkinCopy=reinterpret_cast<CopyPalette>(base+retail::backpack::skinCopy);
+    if(MH_CreateCallHook(reinterpret_cast<void*>(base+retail::backpack::skinCopyCall),reinterpret_cast<void*>(stockSkinCopy),
+                         reinterpret_cast<void*>(&CopyDrawnSegment))!=MH_OK){
+        for(const Ptr site:{retail::backpack::propPublishCall,retail::backpack::propCompleteCall,Ptr{0xafda1e}})
+            MH_RemoveHook(reinterpret_cast<void*>(base+site));
+        MH_RemoveHook(singleton);MH_RemoveHook(fn);MH_RemoveHook(hide);MH_RemoveHook(show);MH_RemoveHook(leave);return false;
     }
     ready.store(true,std::memory_order_release);return true;
 }
@@ -373,15 +384,21 @@ template<class Current> void Apply(Handle local,Handle remote,Bag desired,Curren
        Transition(localNow,copyNow,desired)!=change)return;
     DrawParts bodyDraw{},propDraw{};
     const bool streamed=Parts(copy.actor,bodyDraw)&&Parts(copy.prop,propDraw);
-    if(streamed&&!PrivateDraws(localNow,copyNow,bodyDraw,propDraw))return;
+    if(streamed&&!PrivateDraws(localNow,copyNow,bodyDraw,propDraw)){
+        if(change==Change::Open)evidence::Note(evidence::Gate::DrawPrivacy,BagEvent(copy));
+        return;
+    }
     // Enter/Leave use the No Return partner's own PlayerBackpackAnimCtrl,
     // unlike an NPC puppet. Never open UI, change inventory or emulate TAB.
     __try{
         if(change==Change::ShowProp||change==Change::HideProp){
             if(!streamed)return;
             SetModel(copy.prop,desired.off,0);
-        }else if(!StockReady(copy))return;
-        else if(change==Change::Open){
+        }else if(!StockReady(copy)){
+            if(change==Change::Open)evidence::Note(evidence::Gate::ControllerNotReady,BagEvent(copy));
+            return;
+        }else if(change==Change::Open){
+            evidence::Note(evidence::Gate::OpenIssued,BagEvent(copy));
             stockEnter(copy.control,desired.option,0);
         }else stockLeave(copy.control,0);
     }__except(NR_FREEZE_FILTER(71,EXCEPTION_EXECUTE_HANDLER)){++refused;return;}
@@ -614,12 +631,20 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
         return;
     }
     const auto copy=EnsureProp(local,remote,v.bag,current);
-    if(!copy.actor||copy.art!=v.bag.art||!PrivatePartner(ControllerOrProp(local),copy)||!current())return;
+    auto event=BagEvent(copy,binding,v.track.clip);
+    event.art=v.bag.art;event.actorGeneration=remote.generation;
+    using evidence::Gate;
+    evidence::Note(!tracking?Gate::PeerUntracked:v.track.clip?Gate::PeerClip:Gate::PeerClipMissing,event);
+    if(!copy.actor){evidence::Note(Gate::PropMissing,event);return;}
+    if(copy.art!=v.bag.art){evidence::Note(Gate::WrongLook,event);return;}
+    if(!PrivatePartner(ControllerOrProp(local),copy)){evidence::Note(Gate::PrivateBinding,event);return;}
+    if(!current()){evidence::Note(Gate::RequestChanged,event);return;}
     const auto now=GetTickCount64();
     if(tracking){
         PlayRequest request{copy,v.track,now+180,binding};playRequest.store(request);
         const bool showing=presented.Owns(remote,binding)&&presented.art==copy.art&&Same(presented.prop,copy.propHandle);
         if(!Proved(request,now)&&!showing){
+            evidence::Note(Gate::WaitForLid,event);
             if(copy.active||copy.visible)Apply(local,remote,{copy.art,false},current);
             return;
         }

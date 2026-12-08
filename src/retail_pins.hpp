@@ -118,8 +118,10 @@ inline constexpr std::uintptr_t propAttachmentJob=0x1e66a10,propCompleteCall=0x1
     groupWorldCommit=0x1354f50,wornChildName=0xda71b0,wornChildLookup=0x1e22ea0,
     hideWornChild=0x1482880,showWornChild=0x14881c0,showWornPart=0x1488380;
 inline constexpr std::uintptr_t placeFrameGroup=0x15745d0;
+inline constexpr std::uintptr_t skinCopyCall=0x169aff3,skinCopy=0x1699bd0;
 inline constexpr pin_match::Pin inventoryRenderPins[]{
     {"apply the authored frame group offset to the object locator",placeFrameGroup,0x1f1,0x766ff11d95e9f38cULL},
+    {"animation job submits the populated segment",skinCopyCall,5,0x6630fb89d05d9528ULL},
     {"segment skin palette destination and source range",0x1699d88,0xb5,0x351628c8e84c3d74ULL},
     {"skin palette uses the segment inverse bind and model matrices",0x218a680,0x13b,0xf26adbb0b8a7763aULL},
     {"final three affine skin rows per joint",0x21925c0,0x26c,0x15e113468a23e797ULL},

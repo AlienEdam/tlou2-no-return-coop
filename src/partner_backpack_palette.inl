@@ -40,6 +40,10 @@ inline bool NamedIndex(const MeshView& v,std::uint64_t name,unsigned& joint){
 }
 using WornName=std::uint64_t(*)(Ptr);
 inline Target Watch(unsigned seat,const Binding& bag,bool loose,Stage stage,const Sample& expected,std::uint64_t now,WornName wornName=WornPart){
+    using measure::WatchGate;
+    const auto missed=[seat](WatchGate why){
+        measure::WatchResult(why,seat);watched[seat].store(0);return Target{};
+    };
     Target target{};target.binding=bag;target.object=loose?bag.prop:bag.actor;target.loose=loose;target.stage=stage;
     target.expected=expected;target.until=now+180;
     if(!loose){
@@ -56,13 +60,14 @@ inline Target Watch(unsigned seat,const Binding& bag,bool loose,Stage stage,cons
                 if(!mem::Read(kids.rows+0x28ull*slot+8,target.child)||mem::Resolve(target.child)!=child)continue;
                 target.object=child;target.childSlot=slot;target.worn=0;found=true;break;
             }
-            if(!found){watched[seat]=0;return {};}
+            if(!found)return missed(WatchGate::WornSurface);
         }
     }
     auto rig=bag;rig.prop=target.object;const auto view=MeshOf(rig);
-    if(!view.rows||!NamedIndex(view,Sid("spinec"),target.joint)||!mem::Read(view.group+0xf0,target.models)||!target.models){
-        watched[seat].store(0);return {};
-    }
+    if(!view.rows)return missed(WatchGate::Rig);
+    if(!NamedIndex(view,Sid("spinec"),target.joint))return missed(WatchGate::Joint);
+    if(!mem::Read(view.group+0xf0,target.models)||!target.models)return missed(WatchGate::Models);
+    measure::WatchResult(loose?WatchGate::LooseReady:WatchGate::WornReady,seat);
     target.group=view.group;target.asset=view.asset;target.hier=view.hier;target.locals=view.rows;
     targets[seat].store(target);watchedModels[seat].store(target.models);watched[seat].store(view.rows);return target;
 }
@@ -118,6 +123,7 @@ inline bool ObserveBagPalette(CopyPalette copy,void* context,void* other,void* i
     using namespace drawing;
     if(!(flags&8)||seg>=32||!input||!context||!drawTrackPeer.load(std::memory_order_relaxed))return false;
     const Ptr a=watched[0].load(),b=watched[1].load();if(!a&&!b)return false;
+    measure::watchedSkinJobs.fetch_add(1,std::memory_order_relaxed);
     const auto saved=GetLastError();const Ptr ctx=reinterpret_cast<Ptr>(context),src=reinterpret_cast<Ptr>(input);
     Ptr entries{},local{},model{};
     if(!mem::Read(ctx+0x40,entries)||!entries||!mem::Read(entries,local)||!mem::Read(entries+8,model)){
@@ -127,8 +133,11 @@ inline bool ObserveBagPalette(CopyPalette copy,void* context,void* other,void* i
     const bool peer=b&&((local&&local==b)||(model&&model==watchedModels[1].load()));
     if(own==peer){SetLastError(saved);return false;}
     const unsigned seat=own?0:1;const auto target=targets[seat].load();Output output{};
+    measure::matchingBuffers[seat].fetch_add(1,std::memory_order_relaxed);
     if((local&&target.locals!=local)||GetTickCount64()>=target.until||(model&&model!=target.models)||
-       !OutputFor(target,ctx,src,seg,entries,output)){SetLastError(saved);return false;}
+       !OutputFor(target,ctx,src,seg,entries,output)){
+        measure::rejectedPlan[seat].fetch_add(1,std::memory_order_relaxed);SetLastError(saved);return false;
+    }
     SetLastError(saved);result=copy(context,other,input,seg,flags);const auto error=GetLastError();
     const auto now=GetTickCount64();Sample seen{};
     const auto current=targets[seat].load();
@@ -142,15 +151,35 @@ inline bool ObserveBagPalette(CopyPalette copy,void* context,void* other,void* i
     }else ++measure::paletteMisses[seat];
     SetLastError(error);return true;
 }
+// Only the retail call with a populated source reaches this wrapper. The
+// scheduler's other call passes a null source and cannot write a skin.
+inline std::uint64_t __fastcall CopyDrawnSegment(void* context,void* other,void* input,unsigned segment,unsigned flags){
+    if(drawTrackPeer.load(std::memory_order_relaxed)){
+        measure::paletteDispatches.fetch_add(1,std::memory_order_relaxed);
+        std::uint64_t result{};
+        if(ObserveBagPalette(stockSkinCopy,context,other,input,segment,flags,result))return result;
+    }
+    return stockSkinCopy(context,other,input,segment,flags);
+}
 inline void CaptureDraw(Handle owner,partner_hideout::Inventory& v){
     using namespace drawing;
     auto& track=v.track;track.enabled=true;
     const auto bag=DrawBinding(owner,v.bag.off);const auto now=GetTickCount64();const auto layer=craft.load();
     if(v.phase==partner_hideout::InventoryPhase::Unknown||!Same(owner,mem::Seat(0))||!bag.actor||
-       v.bag.art!=bag.art||bag.active!=v.bag.off||bag.visible!=v.bag.off){watched[0]=0;return;}
+       v.bag.art!=bag.art||bag.active!=v.bag.off||bag.visible!=v.bag.off){
+        if(v.bag.off)evidence::Note(evidence::Gate::OwnerBinding,{v.bag.art,0,now,0,owner.generation});
+        watched[0]=0;return;
+    }
     if(partner_hideout::Acting(v.phase)&&layer.actor==bag.actor&&layer.generation==owner.generation&&now>=layer.tick&&now-layer.tick<130){
         track.clip=layer.clip;track.phase=layer.phase;track.seconds=layer.seconds;
     }
+    if(v.bag.off){
+        evidence::Note(track.clip?evidence::Gate::OwnerClip:evidence::Gate::OwnerClipMissing,BagEvent(bag,0,track.clip));
+        if(!track.clip){
+            evidence::ownerRequest.store({bag.actor,bag.art,owner.generation,static_cast<unsigned>(v.phase)});
+            evidence::ownerListUntil.store(now+100,std::memory_order_release);
+        }else evidence::ownerListUntil.store(0,std::memory_order_release);
+    }else evidence::ownerListUntil.store(0,std::memory_order_release);
     track.loose=v.bag.off;
     track.stage=track.clip?Clips[track.clip-1].stage:static_cast<Stage>(static_cast<unsigned>(v.phase)-1);
     const auto target=Watch(0,bag,v.bag.off,track.stage,track,now);
@@ -162,6 +191,10 @@ inline void CaptureDraw(Handle owner,partner_hideout::Inventory& v){
 }
 struct PlayRequest {Binding bag{};backpack_track::Sample sample{};std::uint64_t until{},binding{};};
 inline std::atomic<PlayRequest> playRequest{};
+inline evidence::Event PlayEvent(const PlayRequest& request,std::uint64_t clip=0,float travel=0){
+    auto event=BagEvent(request.bag,request.binding,request.sample.clip);
+    event.propClip=clip;event.lidTravelM=travel;return event;
+}
 struct ClipProof {Handle player{},prop{};std::uint64_t binding{},until{};std::uint8_t clip{};};
 inline std::atomic<ClipProof> clipProof{};
 inline bool Proved(const PlayRequest& r,std::uint64_t now){

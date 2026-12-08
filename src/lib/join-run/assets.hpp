@@ -2,6 +2,7 @@
 #include "ui.hpp"
 #include "../action-follow/appearance_assets.hpp"
 #include "../../partner_backpack_banks.hpp"
+#include "../../partner_backpack_evidence.hpp"
 
 namespace native_join::appearance {
 // Matches the string-list ABI used by LookDependenciesReady -> CollectLook.
@@ -51,11 +52,14 @@ template<class Backend> class Supplemental {
     unsigned count_{};
 public:
     explicit Supplemental(Backend& backend):backend_(backend){}
-    int Poll(const Dependencies& deps,const nr::AppearanceAssetPlan& plan,AssetDetail& detail){
+    int Poll(const Dependencies& deps,const nr::AppearanceAssetPlan& plan,AssetDetail& detail,std::uint64_t bagArt=0){
+        const auto now=bagArt?GetTickCount64():0;
         if(!deps.Valid()){detail.check="invalid_native_dependency_list";return -1;}
         unsigned additions=0;bool ready=true;detail.missing.fill(0);detail.missingState=0;
         for(int i=0;i<deps.list.count;++i){
             const char* name=deps.names[i];const int state=backend_.State(name);
+            if(bagArt)standalone::partner_backpack::evidence::resources.Observe(
+                bagArt,"dependencyState",name,state,state!=2&&state!=5,now);
             if(state<0){detail.check="native_dependency_query_fault";CopyName(detail.missing,name);return -1;}
             if(state==5)continue; // Same non-package state skipped by LookDependenciesReady.
             if(state!=2){ready=false;if(!detail.missing[0]){CopyName(detail.missing,name);detail.missingState=static_cast<unsigned>(state);}}
@@ -102,6 +106,7 @@ class NativeAssets:public nr::NativeAppearanceAssets {
     RetainedBaseWants baseWants_;
     std::uint64_t nextInventoryWant_{};
     bool inventoryWantsHeld_{};
+    std::uint64_t sampledBagArt_{},nextBagBankSample_{};
     bool Systems(std::uintptr_t& registry,std::uintptr_t& manager)const{
         std::uintptr_t cache{};std::uint32_t buckets{};
         return native::Read(game_+nr::profile::AssetRegistry,registry)&&registry>=0x10000&&!(registry&7)&&
@@ -137,6 +142,15 @@ public:
         nextInventoryWant_=now+250;
         inventoryWantsHeld_=standalone::backpack_clips::RetainBanks(nr::AppearancePackages,[this](auto index){return Want(index);});
     }
+    void ObserveInventoryBanks(std::uint64_t art,std::uint64_t now){
+        if(sampledBagArt_==art&&now<nextBagBankSample_)return;
+        sampledBagArt_=art;nextBagBankSample_=now+500;
+        for(const auto* name:nr::AppearancePackages){
+            if(!standalone::backpack_clips::Bank(name))continue;
+            const int state=State(name);
+            standalone::partner_backpack::evidence::resources.Observe(art,"animationBankState",name,state,state!=2,now);
+        }
+    }
     AssetDetail detail;
     PartnerAnimationBanks partnerBanks;
     explicit NativeAssets(std::uintptr_t game):nr::NativeAppearanceAssets(game),game_(game),supplemental_(*this){}
@@ -159,23 +173,31 @@ public:
         return false;
     }
     int PollBackpack(std::uint64_t art){
-        std::uintptr_t registry{},manager{};if(!Systems(registry,manager))return 0;
+        auto& history=standalone::partner_backpack::evidence::resources;
+        const auto now=GetTickCount64();
+        const auto result=[&](int code,const char* check,const char* name="",unsigned loaded=0,unsigned total=0){
+            history.Observe(art,check,name,code,code!=1,now,loaded,total);
+            return code;
+        };
+        std::uintptr_t registry{},manager{};if(!Systems(registry,manager))return result(0,"assetSystems");
         nr::AppearanceAssetPlan plan{};
         for(std::uint16_t i=0;i<std::size(nr::AppearancePackages);++i){
             const char* name=nr::AppearancePackages[i];
             if(std::string_view(name).starts_with("backpack-")&&nr::AppearancePackageId(name)==art){
-                if(Want(i)!=1)return 0;
+                if(Want(i)!=1)return result(0,"baseWant",name);
                 plan.packages[plan.count++]=i;break;
             }
         }
-        if(!plan.count&&!DeclaredBackpack(art))return -1;
+        if(!plan.count&&!DeclaredBackpack(art))return result(-1,"undeclaredBagLook");
         std::array<std::uint64_t,4> reference{};std::uint64_t type{};
         if(!Resolve(art,reference)||reference[0]<0x10008||(reference[0]&7u)||
-           !native::Read(reference[0]-8,type)||type!=0xbf24e1b6bade9dccULL)return 0;
+           !native::Read(reference[0]-8,type)||type!=0xbf24e1b6bade9dccULL)return result(0,"lookRecord");
         auto collector=reference;Dependencies deps;AssetDetail report{};
-        if(!Collect(collector,deps.list))return 0;
-        const int extra=supplemental_.Poll(deps,plan,report);
-        return extra==1?NativeReady(reference,report):extra;
+        if(!Collect(collector,deps.list))return result(0,"collectDependencies");
+        const int extra=supplemental_.Poll(deps,plan,report,art);
+        if(extra!=1)return result(extra,report.check,report.missing.data());
+        const int native=NativeReady(reference,report);
+        return result(native,"nativeLookReady","",report.nativeLoaded,report.nativeTotal);
     }
     int Want(std::uint16_t index){
         std::uintptr_t registry{},manager{};if(!Systems(registry,manager))return -1;

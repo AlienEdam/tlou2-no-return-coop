@@ -415,3 +415,5 @@ PASS r318 only the recorded partner lifetime skips its two physical input group 
 PASS r318 stale frames capture bounded retail job and array dependencies with native counter values
 PASS r318 player input call sites forward to stock and restore the retail breakpoint path
 PASS r318 process operations retain lifetime and timing against the stock compaction call
+PASS r319 populated retail skin job reaches the backpack observer and restores stock in both profiles
+PASS r319 both signed backpack directions swap visible stock models and retain named pending evidence

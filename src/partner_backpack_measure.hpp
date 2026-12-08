@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "partner_backpack_track.hpp"
+#include "partner_backpack_evidence.hpp"
 #include <algorithm>
 #include <mutex>
 #include <ostream>
@@ -38,11 +39,17 @@ struct Distribution {
 };
 struct Phase {
     Distribution physicalHeight,ownerHeight,observerHeight,relativeError,worldError;
-    Sample local{},owner{},observer{};
+    Sample local{},owner{},observer{},worstOwner{},worstObserver{};
 };
 inline std::mutex mutex;
 inline std::array<Phase,4> phases{};
 inline std::atomic<std::uint64_t> paletteReads[2]{},paletteMisses[2]{},floorMisses[2]{},unpaired{},clipStarts{},clipMisses{},proofs{};
+inline std::atomic<std::uint64_t> paletteDispatches{},watchedSkinJobs{},matchingBuffers[2]{},rejectedPlan[2]{};
+enum class WatchGate : unsigned { WornSurface,Rig,Joint,Models,WornReady,LooseReady,Count };
+inline constexpr std::array watchNames{"wornSurfaceUnavailable","rigUnavailable","spineJointUnavailable","modelsUnavailable","wornReady","looseReady"};
+static_assert(watchNames.size()==static_cast<unsigned>(WatchGate::Count));
+inline std::array<std::array<std::atomic<std::uint64_t>,2>,watchNames.size()> watches{};
+inline void WatchResult(WatchGate gate,unsigned seat){watches[static_cast<unsigned>(gate)][seat].fetch_add(1,std::memory_order_relaxed);}
 inline void PointJson(std::ostream& out,const Point& p){out<<'['<<p[0]<<','<<p[1]<<','<<p[2]<<']';}
 inline void SampleJson(std::ostream& out,const Sample& s){
     if(!s.drawn){out<<"null";return;}
@@ -57,12 +64,18 @@ inline void Record(unsigned seat,const Sample& seen,const Sample& expected){
     p.observer=seen;if(seen.floor)p.observerHeight.Add(seen.height);
     if(!expected.drawn||expected.loose!=seen.loose||expected.stage!=seen.stage){++unpaired;return;}
     p.owner=expected;if(expected.floor)p.ownerHeight.Add(expected.height);
-    p.relativeError.Add(Distance(seen.relative,expected.relative));
+    const float distance=Distance(seen.relative,expected.relative);
+    if(!p.relativeError.count||distance>p.relativeError.maximum){
+        p.worstOwner=expected;p.worstObserver=seen;
+    }
+    p.relativeError.Add(distance);
     p.worldError.Add(Distance(seen.world,expected.world));
 }
 inline void Write(std::ostream& out){
     std::array<Phase,4> snapshot;{std::lock_guard lock(mutex);snapshot=phases;}
-    out<<"{\"quantileWindow\":512,\"paletteReads\":["<<paletteReads[0]<<','<<paletteReads[1]
+    out<<"{\"quantileWindow\":512,\"paletteDispatches\":"<<paletteDispatches.load()
+       <<",\"watchedSkinJobs\":"<<watchedSkinJobs.load()<<",\"matchingBuffers\":["<<matchingBuffers[0]<<','<<matchingBuffers[1]
+       <<"],\"rejectedPlan\":["<<rejectedPlan[0]<<','<<rejectedPlan[1]<<"],\"paletteReads\":["<<paletteReads[0]<<','<<paletteReads[1]
        <<"],\"paletteUnavailable\":["<<paletteMisses[0]<<','<<paletteMisses[1]<<"],\"floorUnavailable\":["
        <<floorMisses[0]<<','<<floorMisses[1]<<"],\"unpaired\":"<<unpaired<<",\"propClipStarts\":"<<clipStarts
        <<",\"propClipRefusals\":"<<clipMisses<<",\"lidMotionProofs\":"<<proofs<<",\"phases\":{";
@@ -72,8 +85,17 @@ inline void Write(std::ostream& out){
         out<<",\"ownerHeightM\":";p.ownerHeight.Write(out);out<<",\"observerHeightM\":";p.observerHeight.Write(out);
         out<<",\"ownerObserverDrawnDistanceM\":";p.relativeError.Write(out);out<<",\"worldDistanceM\":";p.worldError.Write(out);
         out<<",\"lastPhysical\":";SampleJson(out,p.local);out<<",\"lastOwner\":";SampleJson(out,p.owner);
-        out<<",\"lastObserver\":";SampleJson(out,p.observer);out<<'}';
+        out<<",\"lastObserver\":";SampleJson(out,p.observer);
+        out<<",\"worstPairedOwner\":";SampleJson(out,p.worstOwner);
+        out<<",\"worstPairedObserver\":";SampleJson(out,p.worstObserver);out<<'}';
     }
-    out<<"}}";
+    out<<"},\"watch\":{";
+    for(unsigned i=0;i<watchNames.size();++i){
+        if(i)out<<',';
+        out<<'"'<<watchNames[i]<<"\":["<<watches[i][0]<<','<<watches[i][1]<<']';
+    }
+    out<<"},\"openGates\":";evidence::WriteGates(out);
+    out<<",\"ownerListsWithoutCraft\":";evidence::WriteOwnerLists(out);
+    out<<",\"resources\":";evidence::resources.Write(out);out<<'}';
 }
 }

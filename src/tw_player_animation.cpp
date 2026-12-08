@@ -234,7 +234,40 @@ static void Observe(unsigned seat,const std::uint32_t* words,int length,std::uin
     }
     faceHistory[seat][bank].Record(binding,stamp,marks,mapped,serial);
 }
+// Retain the actual names and source namespaces in a physical player's completed
+// template when an open bag has no matching craft sample. Nothing is sent on the wire.
+static void ObserveMissingCraft(const std::uint32_t* words,int length){
+    namespace e=partner_backpack::evidence;
+    const auto until=e::ownerListUntil.load(std::memory_order_acquire);
+    if(!until)return;
+    const auto now=GetTickCount64();
+    if(now>=until||!Current())return;
+    const auto request=e::ownerRequest.load();
+    if(request.phase>=e::ownerLists.size()||publishedActor[0].load()!=request.actor||
+       publishedGeneration[0].load()!=request.generation)return;
+    static thread_local e::OwnerRequest previous{};static thread_local std::uint64_t next{};
+    if(previous.actor==request.actor&&previous.generation==request.generation&&previous.phase==request.phase&&
+       previous.art==request.art&&now<next)return;
+    previous=request;next=now+200;
+    e::OwnerList list{};list.request=request;list.tick=now;
+    for(int at=0;at<length;){
+        const auto size=CmdSize(words[at]);
+        if(!size||size>static_cast<unsigned>(length-at))return;
+        if(CmdOp(words[at])==OP_CLIP&&size==6){
+            std::uint64_t sid{};std::memcpy(&sid,words+at+2,sizeof(sid));
+            const auto source=words[at+1];
+            const auto end=list.clips.begin()+list.count;
+            if(std::none_of(list.clips.begin(),end,[&](const auto& clip){return clip.sid==sid&&clip.source==source;})){
+                if(list.count<list.clips.size())list.clips[list.count++]={sid,source};
+                else ++list.omitted;
+            }
+        }
+        at+=size;
+    }
+    e::ownerLists[request.phase].store(list);
+}
 void OwnerTemplate(const std::uint32_t* words,int length,std::uintptr_t skeleton,std::uint32_t serial) noexcept {
+    ObserveMissingCraft(words,length);
     Observe(0,words,length,skeleton,GetTickCount(),serial);
 }
 void ObserverList(const std::uint32_t* words,int length,std::uintptr_t skeleton,std::uint32_t stamp,std::uint32_t serial) noexcept {

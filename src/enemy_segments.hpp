@@ -1,6 +1,5 @@
 #pragma once
 #include "pin_match.hpp"
-#include "partner_backpack_vm.hpp"
 #include "enemy_animation.hpp"
 #include "segment_lossless.hpp"
 #include "runner_swing_names.hpp"
@@ -249,8 +248,6 @@ inline bool Select(Slot& s,Clock now){
 using CopyOut=std::uint64_t(__fastcall*)(void*,void*,void*,unsigned,unsigned);
 inline CopyOut original{};
 inline std::uint64_t __fastcall Hook(void* ctx,void* other,void* input,unsigned seg,unsigned flags){
-    std::uint64_t bagResult{};
-    if(partner_backpack::ObserveBagPalette(original,ctx,other,input,seg,flags,bagResult))return bagResult;
     if(!a::active.load()||seg>=5||!(flags&8)||!input)return original(ctx,other,input,seg,flags);
     const auto error=GetLastError();const auto c=reinterpret_cast<std::uintptr_t>(ctx),src=reinterpret_cast<std::uintptr_t>(input);
     std::uintptr_t entries{},lo{},mo{};unsigned index=a::Slots,version{},cycle{};Job job;bool record=false,checkRows=false;

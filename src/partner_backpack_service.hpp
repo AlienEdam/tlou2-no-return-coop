@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "partner_backpack.hpp"
+#include "lib/join-run/assets.hpp"
 #include "bystander_clips.hpp"
 #include "encounter_spawn_native.hpp"
 
@@ -41,20 +42,30 @@ template<class Game> void MeasureGround(unsigned seat,std::uint64_t now,Game& ga
     c.target=target;c.at=p;c.top=root.v[1]+.40f;c.bottom=root.v[1]-1.5f;
     c.pending=game.CastGround({p[0],c.top,p[2]},{p[0],c.bottom,p[2]},id,c.ticket);
 }
-inline void ServiceDrawnBag(Handle local,Handle peer,std::uint64_t now,void* vm){
-    if(!vm||!r15_context::OwnsIdleFrame()||!drawTrackPeer.load()||!inventoryPeer.load()||!negotiated.load())return;
+inline void ServiceDrawnBag(Handle local,Handle peer,std::uint64_t now,void* vm,native_join::appearance::NativeAssets& assets){
+    if(!drawTrackPeer.load()||!inventoryPeer.load()||!negotiated.load())return;
+    const auto r=playRequest.load();
+    const auto note=[&](evidence::Gate gate){
+        if(r.binding)evidence::Note(gate,PlayEvent(r));
+    };
+    if(!vm||!r15_context::OwnsIdleFrame()){note(evidence::Gate::VmUnavailable);return;}
+    if(r.binding&&now<r.until)assets.ObserveInventoryBanks(r.bag.art,now);
     if(encounter_spawn::available){
         encounter_spawn::Game ground(vm);MeasureGround(0,now,ground);MeasureGround(1,now,ground);
     }
     static const bool scripts=bystander::clips::Verify(mem::game);
-    if(!scripts)return;
-    const auto r=playRequest.load();
+    if(!scripts){note(evidence::Gate::VmUnavailable);return;}
     const auto live=[&]{
+        if(!r.binding)return false;
         const auto fresh=playRequest.load();
-        return r.binding&&r.binding==fresh.binding&&SameInstance(r.bag,fresh.bag)&&r.sample.clip==fresh.sample.clip&&(fresh.sample.loose||fresh.sample.stage==backpack_track::Stage::Opening)&&GetTickCount64()<fresh.until&&
-            Same(local,mem::Seat(0))&&Same(peer,mem::Seat(1))&&SameInstance(r.bag,Bound(peer))&&
-            PrivatePartner(ControllerOrProp(local),r.bag)&&!r97_players::ExclusiveFrame(r.bag.actor)&&
-            !r97_players::Held(r.bag.actor,now)&&revive_tracks::drawing.AllowsOrdinary(1,r.bag.actor,peer.generation,now);
+        if(r.binding!=fresh.binding||!SameInstance(r.bag,fresh.bag)||r.sample.clip!=fresh.sample.clip||
+           !(fresh.sample.loose||fresh.sample.stage==backpack_track::Stage::Opening)){note(evidence::Gate::RequestChanged);return false;}
+        if(GetTickCount64()>=fresh.until){note(evidence::Gate::Expired);return false;}
+        if(!Same(local,mem::Seat(0))||!Same(peer,mem::Seat(1))||!SameInstance(r.bag,Bound(peer))||
+           !PrivatePartner(ControllerOrProp(local),r.bag)){note(evidence::Gate::PrivateBinding);return false;}
+        if(r97_players::ExclusiveFrame(r.bag.actor)||r97_players::Held(r.bag.actor,now)||
+           !revive_tracks::drawing.AllowsOrdinary(1,r.bag.actor,peer.generation,now)){note(evidence::Gate::Occupied);return false;}
+        return true;
     };
     const bystander::clips::Script api{mem::game,vm};std::uint64_t id{};
     if(!live()){
@@ -62,7 +73,7 @@ inline void ServiceDrawnBag(Handle local,Handle peer,std::uint64_t now,void* vm)
            mem::Read(layer.bag.prop+0xc0,id)&&id)api.Fade(id,layer.playing,.08f);
         layer={};clipProof.store({});return;
     }
-    if(!mem::Read(r.bag.prop+0xc0,id)||!id)return;
+    if(!mem::Read(r.bag.prop+0xc0,id)||!id){note(evidence::Gate::NoEntity);return;}
     const auto play=[&](std::uint64_t clip,float phase,float blend){
         using namespace backpack_track;
         // Twelve Weeks probes the owner's twin, the Abby stance twin, and then
@@ -79,15 +90,16 @@ inline void ServiceDrawnBag(Handle local,Handle peer,std::uint64_t now,void* vm)
         const std::array candidates{clip,abby,fb[0],fb[1],fb[2]};
         auto& pick=layer.resolved[twin-Clips.begin()];
         if(!pick){
-            pick=clip;
             for(auto it=candidates.begin();it!=candidates.end();++it){
                 if(std::find(candidates.begin(),it,*it)==it&&api.Seconds(id,*it)>0){pick=*it;break;}
             }
+            if(!pick){pick=clip;evidence::Note(evidence::Gate::NoDuration,PlayEvent(r,clip));}
         }
-        if(!api.PlayLayer(id,pick,nullptr,phase,blend,live))return false;
+        if(!api.PlayLayer(id,pick,nullptr,phase,blend,live)){
+            evidence::Note(evidence::Gate::NativePlayRefused,PlayEvent(r,pick));return false;
+        }
         layer.playing=pick;return true;
     };
-    if(DriveClip(layer,r,now,play,[&](auto& p){return Lid(r.bag,p);})&&live())
-        clipProof.store({peer,r.bag.propHandle,r.binding,now+180,r.sample.clip});
+    ConfirmClip(layer,r,now,play,[&](auto& p){return Lid(r,p);},live);
 }
 }

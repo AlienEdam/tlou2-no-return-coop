@@ -15,6 +15,7 @@
 #include "../src/lib/join-run/address_geometry_pins.hpp"
 #include "../src/partner_flashlight_pins.hpp"
 #include "../src/partner_backpack_pins.hpp"
+#include "backpack_palette_route.hpp"
 #include "../src/enemy_wound_native_pins.hpp"
 #include "../src/enemy_wound_surface_pins.hpp"
 #include "../src/equipment_carry_checks.hpp"
@@ -304,7 +305,7 @@ int wmain(int argc,wchar_t** argv) {
         const auto* ntHeader=reinterpret_cast<const IMAGE_NT_HEADERS64*>(address+dosHeader->e_lfanew);
         return bag::Verify(address,ntHeader->OptionalHeader.ImageBase);
     };
-    if(!verifyBag(base))return 66;
+    if(!verifyBag(base)||!RejectAltered(base,0x169aff3,verifyBag)||!backpack_palette_route::Check(base,false))return 66;
     for(const auto& pin:bag::Pins)if(!RejectAltered(base,pin.rva,verifyBag))return 66;
     for(const auto at:{0x2c99d98+0xb8,0x2c99d98+0xc0,0x2da2f90+0x1f0})
         if(!RejectAltered(base,at,verifyBag))return 66;
@@ -374,7 +375,7 @@ int wmain(int argc,wchar_t** argv) {
     if(!scope267::OriginalCallTargets(scope267::bagFactory,std::array<std::uintptr_t,3>{0x14cd790,standalone::retail::backpack::propComplete,standalone::retail::backpack::propPublish},factoryStock)||
        !scope267::OriginalCallTargets(scope267::collisionCalls,scope267::collisionTargets,collisionStock))return 132;
     const auto r267RoutesMatch=[&](bool installed){
-        return CheckHooks(base,scope267::bagDraw,drawStock,installed)&&callsMatch(scope267::bagFactory,factoryStock,installed)&&
+        return backpack_palette_route::Check(base,installed)&&CheckHooks(base,scope267::bagDraw,drawStock,installed)&&callsMatch(scope267::bagFactory,factoryStock,installed)&&
                callsMatch(scope267::collisionCalls,collisionStock,installed)&&
                CheckHooks(base,scope267::woundCapture,captureStock,installed)&&
                CheckHooks(base,scope267::listeners,listenerStock,installed&&ordinary);
@@ -580,6 +581,7 @@ int wmain(int argc,wchar_t** argv) {
     if(!inventoryAndLightMatch(false))return 67;
     if(!r267RoutesMatch(false)||!r268RoutesMatch(false))return 134;
     std::puts("PASS r267 backpack model and collision movement routes install and restore");
+    std::puts("PASS r319 populated retail skin job reaches the backpack observer and restores stock in both profiles");
     std::puts("PASS r267 firearm wound capture and reaction listener policy match the selected profile");
     std::puts("PASS r264 flashlight scene copies and backpack entries install and restore on the mapped retail image");
     std::puts("PASS r262 wound and blood hooks activate and restore on the retail image");
@@ -680,6 +682,7 @@ int wmain(int argc,wchar_t** argv) {
     if(!inventoryAndLightMatch(false))return 67;
     if(!r267RoutesMatch(false)||!r268RoutesMatch(false))return 134;
     std::puts("PASS r267 backpack model and collision movement routes install and restore");
+    std::puts("PASS r319 populated retail skin job reaches the backpack observer and restores stock in both profiles");
     std::puts("PASS r267 firearm wound capture and reaction listener policy match the selected profile");
     std::puts("PASS r264 flashlight scene copies and backpack entries install and restore on the mapped retail image");
     std::puts("PASS r262 wound and blood hooks activate and restore on the retail image");
