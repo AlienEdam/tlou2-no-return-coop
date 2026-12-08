@@ -2,6 +2,7 @@
 #pragma once
 #include "backpack_drawn.hpp"
 #include "backpack_retail_curves.hpp"
+#include <thread>
 
 namespace backpack_open_tests {
 namespace b=standalone::partner_backpack;
@@ -45,6 +46,7 @@ struct JoelRig {
     static constexpr unsigned joint=127;
     explicit JoelRig(backpack_drawn_tests::SkinJob& job){
         using namespace backpack_drawn_tests;
+        models[joint]=standalone::player_math::IdentityMatrix;
         names[3][0]=inv::Sid("spinec");names[joint][0]=inv::Sid("lid_a");
         Put(Addr(job.asset)+0x34,0x345c7ea2u);Put(Addr(job.hier)+4,0x86c053c3u);
         Put(Addr(job.asset)+0x44,182u);Put(Addr(job.hier)+0x10,std::uint16_t{182});
@@ -54,6 +56,13 @@ struct JoelRig {
 };
 inline void __fastcall DuplicateEnter(b::Ptr control,std::uint8_t option,std::uint8_t force){
     pub::Enter(control,option,force);pub::Mask(pub::stock->worn,true);
+}
+inline void __fastcall PartialLeave(b::Ptr control,std::uint8_t force){
+    pub::Leave(control,force);pub::Mask(pub::stock->loose,true);
+}
+inline void __fastcall HideLoose(b::Ptr prop,int view,bool secondary){
+    Check(prop==pub::stock->peer.prop&&view==0&&!secondary,"rollback addresses only the ordinary private loose model");
+    pub::Mask(pub::stock->loose,false);
 }
 // Exercise the authenticated time and inventory together through the ordinary presenter.
 inline void SignedDisplay(const b::Binding& local,const b::Binding& peer,unsigned binding,
@@ -82,7 +91,7 @@ inline void Open(bool guest,bool patrol=false){
     SkinJob peerBody(peer.actor,Worn),peerProp(peer.prop,art);
     SkinJob localBody(local.actor,Worn),localProp(local.prop,local.art);
     pub::StockSwap swap{peer,peerProp.draw,peerBody.draw};swap.Show(false,0);
-    const auto enter=b::stockEnter;const auto leave=b::stockLeave;
+    const auto enter=b::stockEnter;const auto leave=b::stockLeave;const auto hide=b::stockModelHide;
     b::stockEnter=pub::Enter;b::stockLeave=pub::Leave;pub::stock=&swap;
     const auto opened=b::opened.load(),starts=b::measure::clipStarts.load();
     b::ReleaseAuthority();b::presented={};
@@ -170,14 +179,20 @@ inline void Open(bool guest,bool patrol=false){
     // Both missing evaluation and repeated static output must yield to the signed hold.
     ownerUs=firstUs+160000;
     if(patrol){
-        const auto rolled=gate(b::evidence::Gate::SwapRolledBack);b::stockEnter=DuplicateEnter;display();
+        const auto rolled=gate(b::evidence::Gate::SwapRolledBack);b::stockEnter=DuplicateEnter;
+        b::stockLeave=PartialLeave;b::stockModelHide=HideLoose;display();
         Check(!pub::Visible(peer.prop)&&pub::Visible(peer.actor)&&gate(b::evidence::Gate::SwapRolledBack)==rolled+1&&
               gate(b::evidence::Gate::RevealFallback)==fallbackCount,"a double-bag stock result is stowed in the same presentation");
-        b::stockEnter=pub::Enter;ownerUs+=10000;display();
+        b::stockEnter=pub::Enter;b::stockLeave=pub::Leave;b::stockModelHide=hide;ownerUs+=10000;display();
         Check(!pub::Visible(peer.prop)&&pub::Visible(peer.actor),"a rejected swap cannot thrash on the next packet");
         ownerUs=firstUs+260000;
     }
-    display();display();
+    if(!guest){
+        // Successive serialized presentation callbacks can use different OS threads.
+        std::thread nextPresenter(display);nextPresenter.join();
+        Check(pub::Visible(peer.prop)&&!pub::Visible(peer.actor),"a new callback thread inherits the signed hold and swaps once");
+    }else display();
+    display();
     Check(pub::Visible(peer.prop)&&!pub::Visible(peer.actor)&&gate(b::evidence::Gate::RevealFallback)==fallbackCount+1&&
           gate(b::evidence::Gate::RevealProof)==proofCount,"one observed signed-Holding fallback with a hidden worn bag");
     auto fallback=b::playRequest.load();auto before=plays;
@@ -188,7 +203,7 @@ inline void Open(bool guest,bool patrol=false){
     close();
     std::printf("Backpack signed fallback %s fallbackReveals=1 duplicateVisible=0 deadlineUs=160000\n",
         patrol?"Patrol-Ellie-to-Joel":guest?"Ellie-to-Joel":"Joel-to-Ellie");
-    b::ReleaseAuthority();b::presented={};b::stockEnter=enter;b::stockLeave=leave;pub::stock=nullptr;
+    b::ReleaseAuthority();b::presented={};b::stockEnter=enter;b::stockLeave=leave;b::stockModelHide=hide;pub::stock=nullptr;
 }
 
 inline void PanelControls(){

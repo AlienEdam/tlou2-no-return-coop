@@ -141,7 +141,7 @@ inline void Replay(bool guest){
             inv::Inventory incoming{};incoming.phase=k.stage==Stage::Returning?inv::InventoryPhase::Returning:inv::InventoryPhase::Holding;
             incoming.bag={art,true,false,true,k.root,{0,0,0,1}};incoming.track=expected;
             constexpr std::uint64_t lease=847;
-            bp::clipProof.store({copy.owner,copy.propHandle,lease,now+180,expected.clip});
+            bp::clipProof.store({copy.owner,copy.propHandle,lease,now+180,expected.clip,bp::openingEpoch.load()});
             bp::DrawInventory(local.owner,copy.owner,lease,incoming,{},[]{return true;});
             t=d::targets[1].load();
         }else t=d::Watch(seat,bp::Bound(binding.owner),k.loose,k.stage,expected,now,Costume);

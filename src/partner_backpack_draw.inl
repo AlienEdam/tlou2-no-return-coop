@@ -188,6 +188,21 @@ inline bool VisibleOpenSwap(const Binding& target,std::uint64_t(*wornName)(Ptr)=
     DrawParts prop{};return Parts(target.prop,prop)&&SubmittedPart(prop)==DrawState::Visible&&
         SubmittedWorn(target,wornName)==DrawState::Hidden;
 }
+// If stock leave changed only its control flags, suppress the private loose draw
+// before restoring the worn surfaces. Credit only the submitted masks.
+template<class Current> bool RestoreWornDraw(const Binding& viewer,const Binding& target,
+        std::uint64_t(*wornName)(Ptr),Current current){
+    DrawParts loose{},body{};
+    if(!current()||!Parts(target.prop,loose)||!Parts(target.actor,body)||!PrivateDraws(viewer,target,body,loose))return false;
+    if(SubmittedPart(loose)==DrawState::Visible){
+        if(!stockModelHide||!current())return false;
+        __try{stockModelHide(target.prop,0,false);}__except(NR_FREEZE_FILTER(71,EXCEPTION_EXECUTE_HANDLER)){return false;}
+    }
+    if(!current()||!Parts(target.prop,loose)||SubmittedPart(loose)!=DrawState::Hidden)return false;
+    if(SubmittedWorn(target,wornName)!=DrawState::Visible)PresentWorn(viewer,target,body,loose,true,current);
+    return current()&&Parts(target.prop,loose)&&SubmittedPart(loose)==DrawState::Hidden&&
+        SubmittedWorn(target,wornName)==DrawState::Visible&&current();
+}
 // A streamed model may have been hidden while its asynchronous create event completed.
 // Repair just the ordinary viewport after the native owner commit. Respect other channels.
 template<class Current> bool PresentParts(const Binding& target,Current current){

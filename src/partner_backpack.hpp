@@ -417,7 +417,8 @@ struct RemoteBag {
     Handle owner{},prop{};std::uint64_t binding{},art{};
     bool Owns(Handle h,std::uint64_t key)const{return key&&binding==key&&Same(owner,h);}
 };
-inline thread_local RemoteBag presented{};
+// The normal presenter and release run under tw_player_native::renderLock, including callback hand-offs.
+inline RemoteBag presented{};
 enum class RevealRoute {Waiting,Proof,SignedHold};
 struct Opening {
     RemoteBag bag{};
@@ -436,7 +437,7 @@ struct Opening {
         return sourceUs-firstUs>=160000;
     }
 };
-inline thread_local Opening openingAttempt{};
+inline Opening openingAttempt{};
 struct FinalMesh {
     Binding target{};partner_hideout::BagMesh pose{};Bag bag{};
     partner_hideout::InventoryPhase phase{};std::uint64_t binding{};
@@ -744,8 +745,9 @@ template<class Current> void DrawInventory(Handle local,Handle remote,std::uint6
                     remoteBound.store({});wantedProp.store(0);wantedActor.store(0);
                     Apply(local,remote,{copy.art,false},current);
                     const auto stowed=Bound(remote);
-                    if(SameInstance(copy,stowed)&&!stowed.active&&!stowed.visible)
-                        evidence::Note(Gate::SwapRolledBack,event);
+                    const auto same=[&]{return current()&&Same(mem::Seat(0),local)&&Same(mem::Seat(1),remote)&&SameInstance(copy,Bound(remote));};
+                    const bool restored=SameInstance(copy,stowed)&&RestoreWornDraw(ControllerOrProp(local),stowed,wornName,same);
+                    evidence::Note(restored?Gate::SwapRolledBack:Gate::SwapRollbackUnmeasured,event);
                     openingAttempt.recorded=false;openingAttempt.rejectedUs=sourceUs;presented={};return;
                 }
             }
