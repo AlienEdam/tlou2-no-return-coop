@@ -95,16 +95,17 @@ class Capture:
                 target=point(target),segment=segment))
         if "writes" in b and not host:
             self.writer_sources.add(source)
-        for i, begin, end, first, last, matrix, site, caller, before, after, submitted, other, nav_result in b.get("writes", []):
+        for i, begin, end, first, last, matrix, site, caller, before, after, submitted, other, nav_result, in_world in b.get("writes", []):
             key, gen, binding, segment = actor(i)
-            if host or not (0 < begin <= end and 0 < first <= last and all(binding)) or matrix not in (0, 1):
+            if (host or not (0 < begin <= end and 0 < first <= last and all(binding))
+                    or matrix not in (0,1) or in_world not in (0,1)):
                 raise ValueError("invalid guest motion writer identity or interval")
             if before is None or after is None:
                 raise ValueError("missing guest motion writer readback")
             self.writers[key].append(dict(segment=segment,generation=gen,binding=binding,beginUs=begin,endUs=end,
                 firstFrame=first,lastFrame=last,matrix=bool(matrix),site=labels[site],callerRva=caller,
                 before=point(before),after=point(after),submitted=point(submitted),otherAtEntry=point(other),
-                navigationResult=point(nav_result)))
+                navigationResult=point(nav_result),submittedInWorld=bool(in_world)))
         for hb, gb, run, enc, sent, at, host_receive, segment in b["clocks"]:
             room = (hb, gb, run, enc)
             if host != bool(host_receive) or not all(room) or min(sent, at) <= 0:
@@ -321,6 +322,7 @@ def measure(key, host, guest, clock, events, row, episodes, jumps, writers):
                                        startGuestUs=start, startHostUs=clock.host_time(start,d.segment)[0], maxGapM=0.)
                         crossed = math.dist(prev.rig,previous_match[0]) <= 2
                         episode["entry"] = dict(crossedFromWithin2m=crossed,frames=[prev.frame,d.frame],
+                            guestBefore=prev.rig,guestAfter=d.rig,navigation=d.nav,navigationFrame=d.nav_frame,
                             peerDraw=peer_step(prev,d,previous_match,matched),writerPath=writers.between(prev,d))
                         episodes.append(episode)
                     episode["endGuestUs"] = end

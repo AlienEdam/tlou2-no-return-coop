@@ -2,11 +2,17 @@
 #include "enemies.hpp"
 #include "guest_hit_owners.hpp"
 #include "retail_pins.hpp"
+#include "tw_player_root_commit.hpp"
 
 namespace standalone::motion_writes {
 namespace mem=native_join::native;
 using enemy_motion::Id;
 using enemy_motion::Point;
+inline bool WatchingBody(Id actor){
+    Id rig{};
+    return actor&&enemies::worldActive&&!enemy_animation::host&&!native_join::practiceProfile&&
+        mem::Read(actor+0x1c0,rig)&&enemy_motion::journal.MayWatch(rig);
+}
 inline std::optional<Point> PointAt(Id address){
     Point p{};
     if(address&&mem::Read(address,p)&&std::all_of(p.begin(),p.end(),[](float n){return std::isfinite(n);}))return p;
@@ -22,9 +28,12 @@ struct NativeRead {
     }
 };
 
+enum class Input {None,World,Local,BoundFrame,Matrix};
 template<class Read=NativeRead> struct Probe {
     enemy_motion::WriterCall call{};
     Id scope{},resource{};
+    bool checkParent{};
+    tw_player_root_commit::Parent parent{};
     bool Bound()const{
         const auto& a=call.actor;
         Id rig{},model{},asset{};
@@ -34,8 +43,9 @@ template<class Read=NativeRead> struct Probe {
             mem::Read(rig+0x28,asset)&&asset==resource&&
             mem::Read(a.bodyAddress+0x1b0,model)&&model==a.model;
     }
-    void Begin(Id receiver,bool matrix,const char* label,Id returnAddress,Id input){
+    void Begin(Id receiver,Input kind,const char* label,Id returnAddress,Id input){
         if(!receiver||!enemies::worldActive||enemy_animation::host||native_join::practiceProfile)return;
+        const bool matrix=kind==Input::Matrix;
         Id rig{};
         if(matrix){
             if(receiver<0x40)return;
@@ -54,12 +64,26 @@ template<class Read=NativeRead> struct Probe {
         if(!call.firstFrame||!Bound()){++enemy_motion::journal.writerInvalid;return;}
         call.callerRva=returnAddress>=mem::game&&returnAddress-mem::game<0x4000000?returnAddress-mem::game:0;
         call.matrix=matrix;call.site=label;
-        call.submitted=PointAt(input);
+        if(kind==Input::BoundFrame){
+            tw_player_root_commit::Frame argument{};
+            if(input&&mem::Read(input,argument)){
+                const auto& v=argument.local.v;
+                if(std::isfinite(v[0])&&std::isfinite(v[1])&&std::isfinite(v[2])){
+                    call.submitted=Point{v[0],v[1],v[2]};
+                    call.submittedInWorld=tw_player_root_commit::Unparented(argument.parent);
+                }
+            }
+        }else if(kind!=Input::None){
+            call.submitted=PointAt(input);
+            checkParent=kind==Input::Local;
+            call.submittedInWorld=call.submitted&&(!checkParent||
+                (mem::Read(a.bodyAddress+0x100,parent)&&tw_player_root_commit::Unparented(parent)));
+        }
         if(!matrix&&call.callerRva==retail::motion_writer::RootLocalPoseReturn){
-            call.site="UpdateRootLocator local pose";
+            call.site=enemy_motion::RootLocalSetter;
             call.navigationResult=PointAt(a.bodyAddress+0x1d60);
         }else if(matrix&&call.callerRva==retail::motion_writer::JobMatrixReturn){
-            call.site="animation job 0x40 matrix commit";
+            call.site=enemy_motion::JobMatrixStore;
         }
         call.otherAtEntry=Read::Position(a.bodyAddress,!matrix);
         const auto value=Read::Position(a.bodyAddress,matrix);
@@ -74,6 +98,10 @@ template<class Read=NativeRead> struct Probe {
         if(!position||!Bound()||call.lastFrame<call.firstFrame||call.endUs<call.beginUs){
             ++enemy_motion::journal.writerInvalid;return;
         }
+        if(checkParent&&call.submittedInWorld){
+            tw_player_root_commit::Parent again{};
+            call.submittedInWorld=mem::Read(call.actor.bodyAddress+0x100,again)&&tw_player_root_commit::SameParent(parent,again);
+        }
         call.after=*position;
         enemy_motion::journal.Writer(call);
     }
@@ -81,14 +109,27 @@ template<class Read=NativeRead> struct Probe {
 
 using MatrixCommit=void(__fastcall*)(Id,Id,bool);
 inline MatrixCommit stockMatrix{};
-inline void __fastcall Publish(Id destination,Id source,bool invalidate){
+template<class Read=NativeRead,class Stock>
+inline Id AroundBody(Id actor,Input input,const char* label,Id caller,Id value,Stock&& stock){
+    const auto error=GetLastError();
+    if(!WatchingBody(actor)){SetLastError(error);return stock();}
+    Probe<Read> probe;
+    probe.Begin(actor,input,label,caller,value);
+    SetLastError(error);const auto result=stock();const auto after=GetLastError();
+    probe.End();SetLastError(after);return result;
+}
+template<class Read=NativeRead,class Stock>
+inline void AroundMatrix(Id destination,Id source,bool invalidate,Id caller,Stock&& stock){
     if(destination<0x40||!enemy_motion::journal.MayWatch(destination-0x40)){
-        stockMatrix(destination,source,invalidate);return;
+        stock(destination,source,invalidate);return;
     }
     const auto error=GetLastError();
-    Probe probe;
-    probe.Begin(destination,true,"frame group matrix commit",reinterpret_cast<Id>(_ReturnAddress()),source?source+0x30:0);
-    SetLastError(error);stockMatrix(destination,source,invalidate);const auto after=GetLastError();
+    Probe<Read> probe;
+    probe.Begin(destination,Input::Matrix,"frame group matrix commit",caller,source?source+0x30:0);
+    SetLastError(error);stock(destination,source,invalidate);const auto after=GetLastError();
     probe.End();SetLastError(after);
+}
+inline void __fastcall Publish(Id destination,Id source,bool invalidate){
+    AroundMatrix(destination,source,invalidate,reinterpret_cast<Id>(_ReturnAddress()),stockMatrix);
 }
 }

@@ -43,7 +43,7 @@ class WriterIntervals:
         if not matrices:
             return out
         matrix = matrices[0]
-        if not (same(matrix["before"], previous.rig) and same(matrix["after"], current.rig)
+        if not (matrix["submittedInWorld"] and same(matrix["before"], previous.rig) and same(matrix["after"], current.rig)
                 and same(matrix["submitted"], current.rig)):
             return out
         out.update(result="matrix store matches drawn step", matrixSite=matrix["site"],
@@ -51,7 +51,8 @@ class WriterIntervals:
         bodies = [c for c in calls if not c["matrix"] and c["beginUs"] <= matrix["endUs"]]
         if len(bodies) == 1:
             body = bodies[0]
-            if (body["endUs"] < matrix["beginUs"] and body["binding"] == matrix["binding"]
+            if (body["submittedInWorld"] and same(body["submitted"], body["after"])
+                    and body["endUs"] < matrix["beginUs"] and body["binding"] == matrix["binding"]
                     and same(body["before"], previous.rig) and same(body["otherAtEntry"], previous.rig)
                     and same(body["after"], matrix["otherAtEntry"]) and same(body["after"], current.rig)):
                 out.update(result="body setter and matrix store match drawn step", bodySite=body["site"],

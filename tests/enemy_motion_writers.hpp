@@ -34,6 +34,7 @@ inline void WriterReplay(){
     const Id resource=instance+0x100,model=actor+0x200,guestId=14514635994184636453ull;
     const auto set=[](Id address,const auto& value){std::memcpy(reinterpret_cast<void*>(address),&value,sizeof(value));};
     set(actor+0xc0,guestId);set(actor+0x1b0,model);set(actor+0x1c0,instance);set(instance+0x28,resource);
+    set(actor+0x12c,1.f); // identity rotation in the fixture's unparented BoundFrame
     set(actor+0x130,LanRoot);set(actor+0x1d60,LanRoot);
     const anim::Matrix initial{1,0,0,0,0,1,0,0,0,0,1,0,LanRoot[0],LanRoot[1],LanRoot[2],1};
     set(instance+0x40,initial);
@@ -55,24 +56,49 @@ inline void WriterReplay(){
     auto prior=who;prior.bodyAddress=actor+16;prior.model=model+16;
     ReplayRead::frame=18281;ReplayRead::us=1000000;
     journal.Observe({prior,ReplayRead::frame,ReplayRead::Time(),ReplayRead::Position(actor,true),{},1,true,true,LanRoot,LanRoot});
-    writes::Probe<ReplayRead> setter;
     ReplayRead::frame++;ReplayRead::us+=3100;
-    setter.Begin(actor,false,"local pose",native::game+pin::RootLocalPoseReturn,reinterpret_cast<Id>(&PcLanding));
-    set(actor+0x130,PcLanding);setter.End();
-    Check(setter.call.beginUs&&setter.call.before==LanRoot&&setter.call.after==PcLanding&&
-          setter.call.otherAtEntry==LanRoot&&setter.call.navigationResult==LanRoot,"observed body moves first under the surviving handle");
+    using writes::Input;
+    {
+        const Id parentHandle=97;
+        set(actor+0x108,parentHandle);
+        writes::Probe<ReplayRead> local;
+        local.Begin(actor,Input::Local,"local pose",native::game+pin::RootLocalPoseReturn,reinterpret_cast<Id>(&PcLanding));
+        Check(local.call.beginUs&&local.call.submitted==PcLanding&&!local.call.submittedInWorld,
+              "a parented local input cannot establish a world-space translation");
+        set(actor+0x108,Id{});
+        writes::Probe<ReplayRead> rebound;
+        rebound.Begin(actor,Input::Local,"local pose",native::game+pin::RootLocalPoseReturn,reinterpret_cast<Id>(&PcLanding));
+        set(actor+0x108,parentHandle);rebound.End();
+        Check(rebound.call.beginUs&&!rebound.call.submittedInWorld,"a changed parent invalidates the original world-space comparison");
+        set(actor+0x108,Id{});
+    }
+    const auto bodyStarts=journal.rootLocalMetreSteps.load(),matrixStarts=journal.jobMatrixMetreSteps.load();
+    unsigned bodyCalls{},matrixCalls{};
+    SetLastError(23);
+    const auto returned=writes::AroundBody<ReplayRead>(actor,Input::Local,"local pose",native::game+pin::RootLocalPoseReturn,
+        reinterpret_cast<Id>(&PcLanding),[&]{
+            Check(GetLastError()==23,"incoming last error arrives at body setter");
+            ++bodyCalls;set(actor+0x130,PcLanding);SetLastError(35);return Id{79};
+        });
+    Check(returned==79&&bodyCalls==1&&GetLastError()==35&&journal.rootLocalMetreSteps==bodyStarts+1&&
+          ReplayRead::Position(actor,true)==LanRoot,"body setter returns stock exactly once while the rig is still at the prior draw");
     auto landing=initial;std::copy(PcLanding.begin(),PcLanding.end(),landing.begin()+12);
-    writes::Probe<ReplayRead> matrix;
     ReplayRead::us+=1600;
-    matrix.Begin(instance+0x40,true,"frame group matrix commit",native::game+pin::JobMatrixReturn,reinterpret_cast<Id>(&landing[12]));
-    set(instance+0x40,landing);matrix.End();
+    SetLastError(42);
+    writes::AroundMatrix<ReplayRead>(instance+0x40,reinterpret_cast<Id>(landing.data()),true,native::game+pin::JobMatrixReturn,
+        [&](Id destination,Id source,bool invalidate){
+            Check(GetLastError()==42&&invalidate&&source==reinterpret_cast<Id>(landing.data())&&destination==instance+0x40,
+                  "matrix writer preserves the actual destination, source and cache flag");
+            ++matrixCalls;std::memcpy(reinterpret_cast<void*>(destination),reinterpret_cast<const void*>(source),sizeof(landing));
+            SetLastError(51);
+        });
+    Check(GetLastError()==51&&matrixCalls==1&&journal.jobMatrixMetreSteps==matrixStarts+1,"matrix writer forwards stock once");
     const auto drawn=ReplayRead::Position(actor,true);
-    Check(matrix.call.before==LanRoot&&matrix.call.submitted==PcLanding&&matrix.call.otherAtEntry==PcLanding&&
-          drawn==PcLanding&&motion::Distance(*drawn,LanRoot)>21.58f,"completed matrix moves away from the independent LAN root");
+    Check(drawn==PcLanding&&motion::Distance(*drawn,LanRoot)>21.58f,"completed matrix moves away from the independent LAN root");
     journal.Observe({who,18282,1016000,drawn,{},1,true,true,PcLanding,LanRoot});
     const auto changed=journal.writerChanges[1].load(),invalid=journal.writerInvalid.load();
     writes::Probe<ReplayRead> stale;
-    stale.Begin(instance+0x40,true,"test store",0,reinterpret_cast<Id>(&initial[12]));
+    stale.Begin(instance+0x40,Input::Matrix,"test store",0,reinterpret_cast<Id>(&initial[12]));
     set(actor+0x94,body.handle.generation+1);set(instance+0x40,initial);stale.End();
     Check(journal.writerChanges[1]==changed&&journal.writerInvalid==invalid+1,"a recycled handle cannot sign the matrix readback");
     flush(journal,"PC1");

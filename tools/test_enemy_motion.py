@@ -178,8 +178,8 @@ class EnemyMotionTests(unittest.TestCase):
             t=START+STEP
             before,after=[3,1,2],[9,1,2]
             g["writes"]=[
-                [0,t+500,t+600,102,102,0,ibody,0x1d5a89f,before,after,after,before,before],
-                [0,t+800,t+900,102,102,1,ibody+1,0x17b9a68,before,after,after,after,None]]
+                [0,t+500,t+600,102,102,0,ibody,0x1d5a89f,before,after,after,before,before,1],
+                [0,t+800,t+900,102,102,1,ibody+1,0x17b9a68,before,after,after,after,None,1]]
             return g
         def jump(g, h=None):
             return results(batch(True) if h is None else h,g)["guestStepsOver1m"][0]
@@ -193,7 +193,7 @@ class EnemyMotionTests(unittest.TestCase):
             g=example()
             g["writes"][1][field]=value
             self.assertNotIn("matrixSite",jump(g)["writerPath"])
-        for field,value in ((2,START+STEP+850),(9,[7,1,2]),(11,[7,1,2])):
+        for field,value in ((2,START+STEP+850),(9,[7,1,2]),(10,[6,1,2]),(11,[7,1,2]),(13,0)):
             g=example()
             g["writes"][0][field]=value
             self.assertNotIn("bodySite",jump(g)["writerPath"])

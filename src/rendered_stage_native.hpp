@@ -411,20 +411,17 @@ using TransformWriter=std::uintptr_t(__fastcall*)(std::uintptr_t,const void*);
 inline std::array<TransformWriter,std::size(tw_player_root_commit::Writers)> stockTransform{};
 template<unsigned I> inline std::uintptr_t __fastcall Transform(std::uintptr_t actor,const void* value){
     const auto* label=I==0&&ordinary_transition::ordinaryFrameSetter?"ordinary frame object locator":tw_player_root_commit::Writers[I].name;
-    ordinary_transition::WriterBracket bracket(actor,label,reinterpret_cast<std::uintptr_t>(_ReturnAddress()));
-    const auto error=GetLastError();
-    motion_writes::Probe probe;
-    // Pose and position setters take XYZ first. BoundFrame and rotation arguments do not.
-    probe.Begin(actor,false,label,reinterpret_cast<Id>(_ReturnAddress()),
-                (I==1||I==2||I==5||I==6)?reinterpret_cast<Id>(value):0);
-    SetLastError(error);
-    std::uintptr_t result;
-    if constexpr(I==1){
-        melee_trace::Call edge(melee_trace::World,actor,melee_trace::Word(value),0,0,_ReturnAddress());
-        result=edge.Result(stockTransform[I](actor,value));
-    }else result=stockTransform[I](actor,value);
-    const auto after=GetLastError();probe.End();SetLastError(after);
-    return result;
+    auto* caller=_ReturnAddress();
+    ordinary_transition::WriterBracket bracket(actor,label,reinterpret_cast<std::uintptr_t>(caller));
+    const auto forward=[&]{
+        if constexpr(I==1){
+            melee_trace::Call edge(melee_trace::World,actor,melee_trace::Word(value),0,0,caller);
+            return edge.Result(stockTransform[I](actor,value));
+        }else return stockTransform[I](actor,value);
+    };
+    using motion_writes::Input;
+    constexpr Input inputs[]{Input::BoundFrame,Input::World,Input::Local,Input::None,Input::None,Input::World,Input::Local};
+    return motion_writes::AroundBody(actor,inputs[I],label,reinterpret_cast<Id>(caller),reinterpret_cast<Id>(value),forward);
 }
 using TeleportFn=std::uint64_t*(__fastcall*)(std::uint64_t*,std::uint64_t,const std::uint64_t*,void*);
 inline TeleportFn stockTeleport{};

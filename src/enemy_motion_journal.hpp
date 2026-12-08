@@ -73,7 +73,10 @@ struct WriterCall {
     bool matrix{};
     Point before{},after{};
     std::optional<Point> submitted,otherAtEntry,navigationResult;
+    bool submittedInWorld{};
 };
+inline constexpr char RootLocalSetter[]="UpdateRootLocator local pose";
+inline constexpr char JobMatrixStore[]="animation job 0x40 matrix commit";
 inline Id Micros(double ms){
     return std::isfinite(ms)&&ms>0&&ms<1.e14?static_cast<Id>(ms*1000.+.5):0;
 }
@@ -142,7 +145,7 @@ struct Batch {
                <<','<<w.matrix<<','<<label(w.site)<<','<<w.callerRva<<',';
             WritePoint(out,w.before);out<<',';WritePoint(out,w.after);
             for(const auto* p:{&w.submitted,&w.otherAtEntry,&w.navigationResult}){out<<',';if(*p)WritePoint(out,**p);else out<<"null";}
-            out<<']';
+            out<<','<<w.submittedInWorld<<']';
         }
         out<<"],\"actors\":[";comma=false;
         for(const auto& a:actors){
@@ -199,7 +202,8 @@ class Journal {
     }
 public:
     std::atomic<Id> rosterBusy{},unstableReads{};
-    std::array<std::atomic<Id>,2> writerCalls{},writerChanges{};
+    std::array<std::atomic<Id>,2> writerCalls{},writerChanges{},writerMetreSteps{};
+    std::atomic<Id> rootLocalMetreSteps{},jobMatrixMetreSteps{};
     std::atomic<Id> writerBusy{},writerInvalid{},writerDrops{};
     bool MayWatch(Id rig)const{
         const auto bit=RigBit(rig);
@@ -215,8 +219,14 @@ public:
     void Writer(const WriterCall& w){
         const auto channel=static_cast<unsigned>(w.matrix);
         ++writerCalls[channel];
-        if(Distance(w.before,w.after)<=.25f)return;
+        const auto delta=Distance(w.before,w.after);
+        if(delta<=.001f)return;
         ++writerChanges[channel];
+        if(delta>1.f){
+            ++writerMetreSteps[channel];
+            if(w.site==RootLocalSetter)++rootLocalMetreSteps;
+            if(w.site==JobMatrixStore)++jobMatrixMetreSteps;
+        }
         std::unique_lock g(lock_,std::try_to_lock);
         if(!g){++writerDrops;return;}
         const auto& a=w.actor;
@@ -282,7 +292,9 @@ public:
            <<",\"batches\":"<<batches_<<",\"queueDrops\":"<<dropped_<<",\"writeFailures\":"<<errors_
            <<",\"busyRosterReads\":"<<rosterBusy<<",\"unstableDrawReads\":"<<unstableReads
            <<",\"writerCalls\":{\"body\":"<<writerCalls[0]<<",\"matrix\":"<<writerCalls[1]
-           <<",\"bodyChangesOver25cm\":"<<writerChanges[0]<<",\"matrixChangesOver25cm\":"<<writerChanges[1]
+           <<",\"bodyChangesOver1mm\":"<<writerChanges[0]<<",\"matrixChangesOver1mm\":"<<writerChanges[1]
+           <<",\"bodyStepsOver1m\":"<<writerMetreSteps[0]<<",\"matrixStepsOver1m\":"<<writerMetreSteps[1]
+           <<",\"updateRootLocatorBodyOver1m\":"<<rootLocalMetreSteps<<",\"job40MatrixOver1m\":"<<jobMatrixMetreSteps
            <<",\"lookupBusy\":"<<writerBusy<<",\"invalidated\":"<<writerInvalid<<",\"dropped\":"<<writerDrops<<'}'
            <<",\"relocationCount\":"<<count<<",\"additionalRelocationsInMotionFile\":"<<count-detail.size()
            <<",\"relocations\":[";
