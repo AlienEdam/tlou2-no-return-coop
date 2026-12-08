@@ -189,7 +189,7 @@ inline void MissingArrival(){
               "record the cause once and withdraw clock ownership");
         Check(gate.Step(x,{}).fail==nj::Failure::None,"terminal entry cannot rearm");
     }
-    nj::Shared host,guest;
+    nj::Shared host,guest;host.entryReturnSupported=guest.entryReturnSupported=true;
     Check(host.flow.AcceptHost(true,true,10),"host accepted");
     host.flow.Observe(nj::Scene::Hub,true,true);
     guest.flow.Join(true,true,10);auto ticket=guest.flow.Attempt();

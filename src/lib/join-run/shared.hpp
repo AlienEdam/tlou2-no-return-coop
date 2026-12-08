@@ -48,7 +48,7 @@ struct Shared {
     Presence local,other;
     std::uint64_t otherAt{};
     std::uint32_t pendingEntryStart{};
-    bool entryInProgress{};
+    bool entryInProgress{},entryReturnSupported{};
     std::atomic<std::uint64_t> entryReturnAttempt{},entryReturnCalls{},entryMenuConfirmed{};
     bool EntryReturnCurrent() const {
         return entryReturnAttempt&&entryReturnAttempt==flow.Attempt()&&flow.State()==Stage::Failed;
@@ -111,7 +111,7 @@ struct Shared {
         if(e.unpair){
             entryInProgress=false;
             const auto why=flow.Error();
-            entryReturnAttempt=(flow.EndedStage()==Stage::Joined&&
+            entryReturnAttempt=(entryReturnSupported&&flow.EndedStage()==Stage::Joined&&
                 (why==Failure::EncounterWait||why==Failure::EntryPeerLeft||why==Failure::EncounterClock))?flow.Attempt():0;
             EndRecord record{flow.Attempt(),frames.load(),flow.EndedStage(),flow.Error(),local.scene,peerScene,
                 spawnCheck.load(),assetState.load(),assetLoaded.load(),assetTotal.load(),trampolineBytes.load(),

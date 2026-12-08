@@ -23,11 +23,19 @@ inline constexpr unsigned FirstScoreChild=0x1e8f5e0;
 inline constexpr unsigned QuitToMainMenu=0x421940;
 inline constexpr unsigned MenuTaskLookup=0x1b73890;
 inline constexpr unsigned CommandActive=0xd4c710;
-inline constexpr std::array Pins{
+inline constexpr tw_player_inputs::detail::Pin QuitEntry{"quit-to-main-menu",QuitToMainMenu,0x7e,0x2fa841507d1c222eULL};
+inline constexpr tw_player_inputs::detail::Pin QuitRegistration{"quit-to-main-menu registration",0x88f00,0x50,0xae1b8b5c4e8d3df9ULL};
+inline constexpr std::array MenuReturnPins{
     tw_player_inputs::detail::Pin{"stock menu task lookup",MenuTaskLookup,0xb0,0x3517a8f5b4a6985eULL},
     tw_player_inputs::detail::Pin{"stock menu task active check",0x1be3b80,8,0x2fb6c079085c2616ULL},
-    tw_player_inputs::detail::Pin{"quit-to-main-menu",QuitToMainMenu,0x7e,0x2fa841507d1c222eULL},
-    tw_player_inputs::detail::Pin{"quit-to-main-menu registration",0x88f00,0x50,0xae1b8b5c4e8d3df9ULL},
+    QuitEntry,QuitRegistration,
+};
+inline bool MenuReturnSupported(std::uintptr_t image){
+    return image&&std::all_of(MenuReturnPins.begin(),MenuReturnPins.end(),
+        [&](const auto& p){return tw_player_inputs::detail::Matches(image,p);});
+}
+inline constexpr std::array Pins{
+    QuitEntry,QuitRegistration,
     tw_player_inputs::detail::Queries[tw_player_inputs::detail::Command].entry,
     tw_player_inputs::detail::Queries[tw_player_inputs::detail::Command].registration,
     tw_player_inputs::detail::Pin{"menu2-get-current-tab",0x2021010,0xb6,0xb7aacc25aaddd2a3ULL},

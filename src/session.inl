@@ -224,6 +224,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
             out<<"{\"build\":\"" NR_STANDALONE_BUILD "\",\"state\":\"running\",\"nativeGameplayValidated\":false,\"join\":"<<nj::network.Status()
                <<",\"role\":\""<<(role==Role::Host?"host":"guest")<<"\",\"runLive\":"<<(run.live?"true":"false")
                <<",\"encounterSequence\":"<<session->CurrentSeq()<<",\"startsSeen\":"<<hooks.posted.count
+               <<",\"entryReturnSupported\":"<<(nj::shared.entryReturnSupported?"true":"false")
                <<",\"entryReturnAttempt\":"<<nj::shared.entryReturnAttempt<<",\"entryReturnCalls\":"<<nj::shared.entryReturnCalls
                <<",\"entryMenuConfirmed\":"<<nj::shared.entryMenuConfirmed
                <<",\"startsSentToGame\":"<<hooks.latch.Sends()<<",\"boardImport\":"<<boardImport<<",\"boardReason\":"<<boardReason
@@ -362,7 +363,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
             if(tw_trace::tape.TakeJson(trace,now,traceWasPresent&&!tracePresent)){
                 const std::string header=lastTraceHost?"host":"guest";
                 if(!SaveFile(movementPath,
-                         snapshotPrefix+"\"build\":\"" NR_STANDALONE_BUILD "\",\"role\":\""+header+"\",\"playerMovementTrace\":"+trace+"}"))tw_trace::tape.RetrySave();
+                         StampSnapshot("{\"build\":\"" NR_STANDALONE_BUILD "\",\"role\":\""+header+"\",\"playerMovementTrace\":"+trace+"}")))tw_trace::tape.RetrySave();
             }
         }
         traceWasPresent=tracePresent;

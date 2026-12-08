@@ -613,9 +613,11 @@ inline void Frame() {
             if(s==Stage::Selecting||s==Stage::Connecting||s==Stage::AwaitingRules||s==Stage::ConfirmingRun)shared.Cancel();
             shared.characterPopped=false;
         }
-        failure=shared.failurePending;shared.progressPending=false;
+        // The loader can briefly report Menu before the actual main-menu task is active.
+        const bool returning=shared.EntryReturnCurrent();
+        failure=shared.failurePending&&!returning;shared.progressPending=false;
         select=shared.selectPending&&shared.selectTicket==shared.flow.Attempt()&&shared.flow.State()==Stage::Selecting;
-        restore=shared.restoreTypePending;previousType=shared.previousType;
+        restore=shared.restoreTypePending&&!returning;previousType=shared.previousType;
         const auto s=shared.flow.State();ended=s==Stage::Solo||s==Stage::Failed;
         if(s==Stage::LoadingRun||s==Stage::Joined)pendingDifficulty={};
     }

@@ -134,10 +134,11 @@ inline std::atomic<bool> callbacksReady{};
 inline std::filesystem::path statusPath;
 inline std::filesystem::path movementPath;
 inline std::string snapshotPrefix;
-inline void Save(std::string json){
+inline std::string StampSnapshot(std::string json){
     json.replace(0,1,snapshotPrefix);
-    status_writer::Post(statusPath,std::move(json));
+    return json;
 }
+inline void Save(std::string json){status_writer::Post(statusPath,StampSnapshot(std::move(json)));}
 inline void State(const char* label) {
     Save(std::string("{\"build\":\"" NR_STANDALONE_BUILD "\",\"state\":\"")+label+"\",\"nativeGameplayValidated\":false}");
 }
@@ -162,14 +163,13 @@ void ServiceEntryReturn(std::uint64_t now){
     }
     static entry_wait::MenuReturn recovery;
     const auto confirmed=recovery.Step(attempt,now,[&]{
-        if(!failed_board::supported||nj::native::CurrentScene()!=nj::Scene::Menu)return false;
+        if(nj::native::CurrentScene()!=nj::Scene::Menu)return false;
         using Lookup=std::uintptr_t(__fastcall*)(std::uintptr_t,std::uint64_t,std::uint64_t);
         const auto lookup=reinterpret_cast<Lookup>(gameBase+failed_board::retail::MenuTaskLookup);
         const auto task=lookup(gameBase+0x933c850,Sid("main-menu"),Sid("menu"));
         unsigned state{};
         return task&&nj::native::Read(task+0x60,state)&&state==3;
     },[&]{
-        if(!failed_board::supported)return;
         std::uint64_t ignored{};
         if(failed_board::Hud{nullptr}.Call(failed_board::retail::QuitToMainMenu,{},ignored))++join.entryReturnCalls;
     });
@@ -972,6 +972,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     if(RangePinned({definition.rva,definition.length,definition.fingerprint,definition.name}))
         encounter_buddy::definition=reinterpret_cast<encounter_buddy::Definition>(base+definition.rva);
     enemy_ping_game::available=VerifyEnemyMarking(base);
+    nj::shared.entryReturnSupported=failed_board::retail::MenuReturnSupported(base);
     failed_board::supported=VerifyFailedBoard(base);
     if(!VerifyRevive(base))return start_report::Refused(__LINE__);
     for(const auto& pin:nj::pin::All)if(!nj::native::Match(pin))return start_report::Refused(__LINE__);
