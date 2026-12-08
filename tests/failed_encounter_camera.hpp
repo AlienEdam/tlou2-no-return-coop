@@ -87,6 +87,8 @@ inline void Exercise(native::State& actors){
     standalone::guest_combat::activeHost=true;
     standalone::enemies::worldActive=true;
     native_join::shared.actorAllowed=false;
+    call(actors.partner.address,false); // A closed actor gate alone was not the recorded premise.
+    standalone::enemies::worldActive=false;
     call(actors.partner.address,true);
     call(actors.partner.address,false,Change::ReplaceGeneration);
     native::Store(actors.partner.address+0x94,actors.partner.gen);
@@ -94,6 +96,7 @@ inline void Exercise(native::State& actors){
     call(actors.partner.address,false,Change::CloseBoard);
     call(actors.partner.address,false);
     native_join::shared.actorAllowed=true;
+    standalone::enemies::worldActive=true;
     nav::current=current;nav::previous=previous;nav::constructing=constructing;
     cam::remoteUpdates.Close();cam::nativeSet=oldSet;cam::nativeUpdate=oldUpdate;probe=nullptr;
 }

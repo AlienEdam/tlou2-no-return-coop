@@ -56,6 +56,8 @@ def compare(session, host_seat, host_pid, guest_seat, guest_pid, encounter):
         return dict(result, missingGuestEvents=missing, reason="guest native transition is incomplete")
     if min(actual[n] for n in RETURN) < max(actual[n] for n in FAILURE):
         return dict(result, outcome="different", reason="guest return observations preceded the failure")
+    if result["guestLaunchCrash"]:
+        return dict(result, returnMilestonesMatched=True, reason="guest returned; the launch WER needs encounter attribution")
     return dict(result, outcome="matched", reason="both seats reached the hideout and statistics after the failure")
 
 

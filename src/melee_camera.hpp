@@ -115,7 +115,8 @@ inline void __fastcall Update(void* controller,std::uintptr_t player){
     const bool remote=IsRemoteRequester(player,&seatOnly);
     if(seatOnly){++seatOnlyUpdates;lastSeatOnlyAt=GetTickCount64();}
     Request request{player,remote};
-    if(!remote&&player&&(request.failedEncounter=failed_board::lifetime.Active())!=0){
+    if(!remote&&player&&(request.failedEncounter=failed_board::lifetime.Active())!=0&&
+       !enemies::worldActive.load(std::memory_order_acquire)){
         const auto partner=mem::Seat(1);
         if(partner.slot&&mem::Resolve(partner)==player)request.failedPartner=partner;
     }
@@ -124,7 +125,8 @@ inline void __fastcall Update(void* controller,std::uintptr_t player){
 inline bool FailedRunPartnerSet(const Request& request,const melee_camera_events::Decision& decision){
     const auto& e=decision.event;
     // The results board can outlive worldActive while the same displayed partner still runs its melee update.
-    return request.failedPartner.slot&&!e.paired&&e.seat==melee_camera_events::Seat::Partner&&
+    return request.failedPartner.slot&&!e.paired&&!enemies::worldActive.load(std::memory_order_acquire)&&
+           e.seat==melee_camera_events::Seat::Partner&&
            e.requester==eval::PartnerId&&e.physicalActor==eval::PlayerId&&
            navigation::IsPartner(request.player)&&mem::Seat(0)==decision.physical&&
            mem::Seat(1)==request.failedPartner&&mem::Resolve(request.failedPartner)==request.player&&
