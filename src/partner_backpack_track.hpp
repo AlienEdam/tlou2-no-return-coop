@@ -29,14 +29,29 @@ struct Clip {std::uint64_t body,prop;Stage stage;bool loop;};
     NR_BAG_SET(prefix,"supine-craft-intro","supine-craft-intro","supine-craft-idle","supine-craft-outro"), \
     Clip{Sid(prefix "lg-stand^craft-intro"),Sid(prefix "stand^craft-intro--backpack"),Stage::Opening,false}, \
     Clip{Sid(prefix "lg-stand^craft-outro"),Sid(prefix "stand^craft-outro--backpack"),Stage::Returning,false}, \
+    Clip{Sid(prefix "lg-crouch-craft-intro"),Sid(prefix "crouch-craft-intro--backpack"),Stage::Opening,false}, \
+    Clip{Sid(prefix "lg-crouch-craft-outro"),Sid(prefix "crouch-craft-outro--backpack"),Stage::Returning,false}, \
     Clip{Sid(prefix "lg-supine-craft-intro"),Sid(prefix "supine-craft-intro--backpack"),Stage::Opening,false}, \
     Clip{Sid(prefix "lg-supine-craft-outro"),Sid(prefix "supine-craft-outro--backpack"),Stage::Returning,false}
 inline constexpr std::array Clips{NR_BAG_BANK(""),NR_BAG_BANK("abby-")};
 #undef NR_BAG_BANK
 #undef NR_BAG_SET
+inline constexpr unsigned BankSize=static_cast<unsigned>(Clips.size()/2);
+inline unsigned IntroSlot(unsigned clip){
+    const auto slot=clip%BankSize;
+    // Ordinary rows contain intro/loop/outro, large-weapon rows intro/outro.
+    constexpr std::array<unsigned,3> largeIntro{0,3,9};
+    return slot<12?slot/3*3:largeIntro[(slot-12)/2];
+}
 inline std::uint8_t ClipId(std::uint64_t name){
-    for(unsigned i=0;i<Clips.size();++i)if(Clips[i].body==name)return static_cast<std::uint8_t>(i+1);
-    return 0;
+    struct Cached {std::uint64_t name{};std::uint8_t clip{};};
+    static thread_local std::array<Cached,64> cache{};
+    auto& entry=cache[(name^(name>>32))%cache.size()];
+    if(entry.name!=name){
+        entry={name,0};
+        for(unsigned i=0;i<Clips.size();++i)if(Clips[i].body==name){entry.clip=static_cast<std::uint8_t>(i+1);break;}
+    }
+    return entry.clip;
 }
 struct Sample {
     std::uint8_t clip{};float phase{},seconds{};

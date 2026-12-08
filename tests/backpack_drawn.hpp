@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "backpack_publication.hpp"
+#include "../src/partner_backpack_service.hpp"
 
 namespace backpack_drawn_tests {
 namespace bp=standalone::partner_backpack;
@@ -89,6 +90,31 @@ inline track::Sample Signed(track::Sample s,const inv::Bag& prop,bool guest,bool
     Check(state::Open(packet,!guest,key,opened,payload)&&state::Decode(payload,remote),"signed bag draw packet accepted");
     return remote.details.inventory.track;
 }
+// A horizontal collision plane is independent of the palette or locator math.
+struct FloorPlane {
+    using Position=standalone::encounter_spawn::Point;
+    using Ticket=standalone::enemy_ping_hud::CastTicket;
+    Position top{},bottom{};float floorY{};std::uint64_t ignored{},hit{};unsigned casts{};
+    bool CastGround(Position from,Position to,std::uint64_t ignore,Ticket&){
+        top=from;bottom=to;ignored=ignore;++casts;return from.y>floorY&&to.y<floorY;
+    }
+    auto GroundHit(const Ticket&,float& fraction,std::uint64_t& entity){
+        fraction=(top.y-floorY)/(top.y-bottom.y);entity=hit;
+        return standalone::enemy_ping_hud::PhysicsPhase::Previous;
+    }
+};
+inline void CheckFloor(unsigned seat,float floorY,std::uint64_t id){
+    FloorPlane ground{};ground.floorY=floorY;
+    const auto sample=d::latest[seat].load();const auto now=sample.tick;
+    Put(sample.target.binding.actor+0xc0,id);d::floors[seat].store({});
+    bp::MeasureGround(seat,now,ground);bp::MeasureGround(seat,now+1,ground);
+    const auto floor=d::floors[seat].load();
+    Check(ground.casts==1&&ground.ignored==id&&ground.top.x==sample.sample.world[0]&&ground.bottom.z==sample.sample.world[2]&&
+        floor.object==sample.target.object&&std::abs(floor.position[1]-floorY)<.0001f,"ground service casts through the drawn joint and resolves the independent collision plane");
+    d::floors[seat].store({});ground.hit=id;
+    bp::MeasureGround(seat,now+60,ground);bp::MeasureGround(seat,now+61,ground);
+    Check(ground.casts==2&&!d::floors[seat].load().tick,"a hit on the player cannot become the floor");
+}
 inline void Replay(bool guest){
     ControllerImage image;TestSeats seats(image.base);
     const auto old=bp::drawTrackPeer.exchange(true);
@@ -137,7 +163,7 @@ inline void Replay(bool guest){
     };
     for(const auto& k:keys){
         track::Sample authored{};authored.enabled=true;authored.stage=k.stage;authored.loose=k.loose;
-        authored.clip=k.stage==Stage::Worn?0:static_cast<std::uint8_t>((guest?16:0)+static_cast<unsigned>(k.stage));
+        authored.clip=k.stage==Stage::Worn?0:static_cast<std::uint8_t>((guest?track::BankSize:0)+static_cast<unsigned>(k.stage));
         authored.phase=k.phase;authored.seconds=authored.clip?2.f:0.f;
         inv::Bag bag{art,k.loose,false,k.loose,k.root,{0,0,0,1}};
         auto owner=capture(0,k,authored,false);
@@ -157,6 +183,7 @@ inline void Replay(bool guest){
         std::printf("Backpack skin %s stage=%u loose=%u ownerHeight=%.5f observerHeight=%.5f relativeError=%.6f recordedError=%.6f m\n",
             guest?"guest-owner":"host-owner",static_cast<unsigned>(k.stage),k.loose,owner.height,observed.height,delta,bp::measure::Distance(observed.relative,k.golden));
         if(k.stage==Stage::Holding){
+            if(!guest){CheckFloor(0,origin[1]-.02f,7101);CheckFloor(1,origin[1]-.02f,7102);}
             // Leave both world roots bit-identical and move only the skin drawn by stock.
             auto floating=capture(1,k,expected,true);
             Check(bp::measure::Distance(floating.relative,expected.relative)>1.09f,"matching publication with a floating skin must fail");
@@ -168,7 +195,7 @@ inline void Replay(bool guest){
                 [&](const auto& to){applied=to;written=true;return true;},[&](const auto& to){staged=to.v==applied.v;return true;})&&written&&staged&&
                 std::abs(applied.v[1]-origin[1]-k.root[1])<.00001f,"object setter receives the owner's independent bound root track");
             bp::PropLayer layer{};bp::PlayRequest request{copy,expected,1900,54};unsigned plays{};std::uint64_t clip{};float phase{};
-            auto play=[&](auto id,float t){++plays;clip=id;phase=t;return true;};Point lid{};
+            float blend{};auto play=[&](auto id,float t,float b){++plays;clip=id;phase=t;blend=b;return true;};Point lid{};
             auto read=[&](auto& p){p=lid;return true;};
             Check(!bp::DriveClip(layer,request,1000,play,read)&&phase==.5f&&!bp::DriveClip(layer,request,1030,play,read)&&plays==1&&
                 !bp::DriveClip(layer,request,1068,play,read)&&plays==2,
@@ -177,13 +204,24 @@ inline void Replay(bool guest){
             Check(bp::DriveClip(layer,request,1140,play,read)&&clip==track::Clips[expected.clip-1].prop&&std::abs(phase-expected.phase)<.0001f&&plays==3,
                 "proved prop plays the matching body clip twin at the signed owner phase");
             Check(bp::DriveClip(layer,request,1150,play,read)&&plays==3,"held clip continues without a restart");
+            request.sample.clip=track::ClipId(track::Sid("abby-lg-crouch-craft-outro"));
+            Check(request.sample.clip&&track::IntroSlot(request.sample.clip-1)==3&&bp::DriveClip(layer,request,1170,play,read)&&
+                clip==track::Sid("abby-crouch-craft-outro--backpack")&&blend==.20f,"crouched large-weapon outro uses its own stance twin and stock transition blend");
         }
     }
     std::ostringstream status;bp::measure::Write(status);
     Check(status.str().find("\"p90\":")!=std::string::npos&&status.str().find("\"ownerObserverDrawnDistanceM\"")!=std::string::npos,"status retains both outcomes");
+    std::printf("Backpack draw distributions %s %s\n",guest?"guest-owner":"host-owner",status.str().c_str());
     clear();bp::drawTrackPeer=old;
 }
 inline void Run(){
+    state::PingClock clock;auto offer=state::ClockHeader(state::Kind::Ping);
+    const auto oldCollision=state::frames.collisionPeer.load(),oldShape=state::frames.collisionShapePeer.load();
+    clock.ObserveHeader(offer);
+    Check(clock.BagTrackSupported()&&clock.InventoryLegsSupported(),"r313 clock advertises drawn backpack and leg tracks");
+    offer.sourceUs=0;clock.ObserveHeader(offer);
+    Check(!clock.BagTrackSupported()&&clock.InventoryLegsSupported(),"r312 clock retains legs and legacy bag rows");
+    state::frames.collisionPeer=oldCollision;state::frames.collisionShapePeer=oldShape;
     Replay(false);Replay(true);
     std::puts("PASS r313 backpack follows the stock prop clip and both seats measure its final skin independently of the locator");
 }

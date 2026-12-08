@@ -5,7 +5,7 @@
 #include "encounter_spawn_native.hpp"
 
 namespace standalone::partner_backpack {
-inline void MeasureGround(unsigned seat,std::uint64_t now,encounter_spawn::Game& game){
+template<class Game> void MeasureGround(unsigned seat,std::uint64_t now,Game& game){
     using namespace drawing;
     namespace ray=enemy_ping_hud;
     struct Cast {bool pending{};Target target{};Point at{};float top{},bottom{};ray::CastTicket ticket{};};
@@ -63,7 +63,7 @@ inline void ServiceDrawnBag(Handle local,Handle peer,std::uint64_t now,void* vm)
         layer={};clipProof.store({});return;
     }
     if(!mem::Read(r.bag.prop+0xc0,id)||!id)return;
-    const auto play=[&](std::uint64_t clip,float phase){
+    const auto play=[&](std::uint64_t clip,float phase,float blend){
         using namespace backpack_track;
         // Twelve Weeks probes the owner's twin, the Abby stance twin, and then
         // these stock fallbacks. Some playable props report zero for every duration.
@@ -75,13 +75,16 @@ inline void ServiceDrawnBag(Handle local,Handle peer,std::uint64_t now,void* vm)
         if(twin==Clips.end())return false;
         const auto stage=static_cast<unsigned>(twin->stage)-1;
         const auto& fb=fallback[stage];
-        const auto abby=Clips[16+(twin-Clips.begin())%16].prop;
+        const auto abby=Clips[BankSize+(twin-Clips.begin())%BankSize].prop;
         const std::array candidates{clip,abby,fb[0],fb[1],fb[2]};
-        auto pick=clip;
-        for(auto it=candidates.begin();it!=candidates.end();++it){
-            if(std::find(candidates.begin(),it,*it)==it&&api.Seconds(id,*it)>0){pick=*it;break;}
+        auto& pick=layer.resolved[twin-Clips.begin()];
+        if(!pick){
+            pick=clip;
+            for(auto it=candidates.begin();it!=candidates.end();++it){
+                if(std::find(candidates.begin(),it,*it)==it&&api.Seconds(id,*it)>0){pick=*it;break;}
+            }
         }
-        if(!api.PlayLayer(id,pick,nullptr,phase,0,live))return false;
+        if(!api.PlayLayer(id,pick,nullptr,phase,blend,live))return false;
         layer.playing=pick;return true;
     };
     if(DriveClip(layer,r,now,play,[&](auto& p){return Lid(r.bag,p);})&&live())

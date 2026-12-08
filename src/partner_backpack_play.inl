@@ -2,6 +2,7 @@ struct PropLayer {
     Binding bag{};std::uint64_t binding{},last{},probe{},started{};std::uint8_t clip{};
     bool ready{};float phase{};backpack_track::Point lid{};
     std::uint64_t playing{};
+    std::array<std::uint64_t,backpack_track::Clips.size()> resolved{};
 };
 inline PropLayer layer;
 inline bool Lid(const Binding& bag,backpack_track::Point& p){
@@ -25,17 +26,18 @@ template<class Play,class Read> bool DriveClip(PropLayer& state,const PlayReques
     state.last=now;const auto& clip=Clips[r.sample.clip-1];
     if(!state.ready){
         if(state.probe&&now-state.probe<66)return false;
-        Point current{};if(!lid(current))return false;
-        if(state.probe&&std::abs(current[0]-state.lid[0])+std::abs(current[1]-state.lid[1])+std::abs(current[2]-state.lid[2])>.003f){state.ready=true;++measure::proofs;}
-        else{
+        if(state.probe){
+            Point current{};if(!lid(current))return false;
+            const float moved=std::abs(current[0]-state.lid[0])+std::abs(current[1]-state.lid[1])+std::abs(current[2]-state.lid[2]);
+            if(moved>.003f){state.ready=true;++measure::proofs;}
+        }
+        if(!state.ready){
             // Twelve Weeks proves that a hidden prop accepts animation with the
             // take-off clip at half phase, then checks lid_a four frames later.
             const auto index=unsigned(r.sample.clip-1);
-            const auto bank=index/16*16, slot=index%16;
-            const auto intro=slot<12?slot/3*3:slot<14?0u:9u;
-            const auto probeClip=Clips[bank+intro].prop;
-            if(!play(probeClip,.5f))return false;
-            state.probe=now;state.lid=current;return false;
+            const auto probeClip=Clips[index/BankSize*BankSize+IntroSlot(index)].prop;
+            if(!play(probeClip,.5f,0.f))return false;
+            state.probe=lid(state.lid)?now:0;return false;
         }
     }
     const auto phase=r.sample.phase;
@@ -45,7 +47,10 @@ template<class Play,class Read> bool DriveClip(PropLayer& state,const PlayReques
     const float duration=r.sample.seconds;
     const float predicted=state.phase+float(now-state.started)/(1000.f*duration);
     if(state.clip!=r.sample.clip||wrapped||std::abs(predicted-phase)>.10f){
-        if(!play(clip.prop,phase)){++measure::clipMisses;return false;}
+        float blend=0;
+        if(state.clip&&state.clip!=r.sample.clip)blend=clip.stage==Stage::Opening?.25f:.20f;
+        else if(state.clip&&clip.loop&&(wrapped||predicted>=1.f))blend=.15f;
+        if(!play(clip.prop,phase,blend)){++measure::clipMisses;return false;}
         state.clip=r.sample.clip;state.phase=phase;state.started=now;++measure::clipStarts;
     }
     return true;
