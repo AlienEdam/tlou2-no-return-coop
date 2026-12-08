@@ -176,10 +176,9 @@ struct ArchivedPress {
     unsigned release{},serial{},coveredBy{};
     g::Grab grab{};
     std::string gate;
-    std::array<Id,3> actors{};
-    std::array<unsigned,3> generations{};
+    std::array<Id,3> physicalActors{},actors{};
+    std::array<unsigned,3> physicalGenerations{},generations{};
     std::array<g::Pose,2> poses{};
-    bool measured{};
     std::vector<Id> entries;
 };
 inline ArchivedPress ReadPress(const std::string& line){
@@ -188,7 +187,9 @@ inline ArchivedPress ReadPress(const std::string& line){
     unsigned wall{},count{};
     auto& g=row.grab;
     in>>row.release>>row.serial>>g.token>>g.victimHost>>wall>>g.target.spawner>>g.target.occurrence>>g.target.host>>g.target.guest
-      >>row.gate>>row.coveredBy>>row.measured;
+      >>row.gate>>row.coveredBy;
+    for(auto& n:row.physicalActors)in>>n;
+    for(auto& n:row.physicalGenerations)in>>n;
     g.variant=wall?standalone::grapple_rescue::Variant::Wall:standalone::grapple_rescue::Variant::Open;
     for(auto& n:row.actors)in>>n;
     for(auto& n:row.generations)in>>n;
@@ -203,6 +204,43 @@ inline ArchivedPress ReadPress(const std::string& line){
     Check(bool(in)&&row.serial&&bool(g),"complete archived rescue row");
     return row;
 }
+// Keep the physical poll's native queue/controller while binding this recording's
+// three actor identities and both seat aliases. Owner search builds the other PC's cast.
+class PhysicalCast {
+    g::Cast previous_;
+    std::array<Handle,2> seats_{g::mem::Seat(0),g::mem::Seat(1)};
+    const Id table_=g::mem::game+0x41227b0;
+public:
+    g::Cast cast;
+    PhysicalCast(const g::Cast& previous,const ArchivedPress& row):previous_(previous),cast(previous){
+        for(unsigned i=0;i<cast.body.size();++i){
+            Store(cast.body[i]+0xc0,row.physicalActors[i]);
+            Store(cast.body[i]+0x94,row.physicalGenerations[i]);
+            cast.actor[i]=standalone::guest_combat::Identify(cast.body[i]);
+            if(i<seats_.size()){
+                auto seat=seats_[i];seat.generation=row.physicalGenerations[i];
+                Store(table_+i*sizeof(Handle),seat);
+            }
+        }
+        Check(cast.Bound(false)&&cast.Ids()==row.physicalActors&&cast.Gens()==row.physicalGenerations,"recorded physical cast bound");
+    }
+    ~PhysicalCast(){
+        for(unsigned i=0;i<cast.body.size();++i){
+            Store(cast.body[i]+0xc0,previous_.actor[i].id);
+            Store(cast.body[i]+0x94,previous_.actor[i].handle.generation);
+        }
+        Store(table_,seats_[0]);Store(table_+sizeof(Handle),seats_[1]);
+    }
+};
+inline const char* Occupancy(const g::Cast& cast,const ArchivedPress& row){
+    if(row.gate!="other"&&row.gate!="occupied")return nullptr;
+    alignas(16) std::array<std::byte,0x1160> action{};
+    const auto at=reinterpret_cast<Id>(action.data());
+    Store(at+0x1108,cast.actor[0].handle);
+    Store(at+0x1108+sizeof(Handle),cast.actor[2].handle);
+    const Id move=row.gate=="other"?standalone::r97_melee::FreePlayerSwings.front():row.grab.Stock().sync;
+    return g::HelperActionRefusal(cast,standalone::victim_roots::Action{at,move});
+}
 template<class Poll>
 void Archive(Id scope,const g::Cast& cast,Poll poll,unsigned& insertions){
     wchar_t path[MAX_PATH]{};
@@ -213,15 +251,19 @@ void Archive(Id scope,const g::Cast& cast,Poll poll,unsigned& insertions){
     unsigned total{};
     while(std::getline(input,line)){
         const auto row=ReadPress(line);++total;
+        const PhysicalCast physical(cast,row);
         for(unsigned which=0;which<3;++which){
             const std::array<owner::FindFn,3> adapters{&archived_rescue_base::FindPlayerMove,&archived_rescue_previous::FindPlayerMove,&pd::FindPlayerMove};
             g::ResetInput(scope);g::inputEnabled=true;g::nextPress=row.serial-1;
-            g::Candidate offer{scope,GetTickCount64(),row.grab,cast,g::Reach::Contact};
-            if(row.measured)offer.reach=g::MeasureReach(row.poses[0],row.poses[1],&offer.admittedByApproach);
-            if(row.gate=="other")offer.helperRefusal="helper swing has another participant";
-            if(row.gate=="occupied")offer.helperRefusal="helper melee action occupied";
+            g::Candidate offer{scope,GetTickCount64(),row.grab,physical.cast};
+            offer.reach=g::MeasureReach(row.poses[0],row.poses[1],&offer.admittedByApproach);
+            offer.helperRefusal=Occupancy(physical.cast,row);
             g::offered.store(std::make_shared<const g::Candidate>(offer));
-            if(row.coveredBy)Check(g::choice.Reserve(row.grab,row.coveredBy,GetTickCount64()),"preceding recorded reservation");
+            if(row.coveredBy){
+                g::nextPress=row.coveredBy-1;poll(false);poll(true);
+                Check(g::choice.deferred&&g::choice.current.press==row.coveredBy,"preceding physical reservation");
+                g::nextPress=row.serial-1;
+            }
             const auto before=insertions;
             poll(false);poll(true);
             unsigned finds{},safe{},unsafe{},refused{};
@@ -356,7 +398,7 @@ void Replay(Id scope,const g::Cast& helperCast,Poll poll,unsigned& insertions){
         });
         Check(result==g::Step::Ordinary&&decision.Decide(tap,grab,true,false,[]{Check(false,"duplicate owner search");return true;})==result,
               "one disposition for a reserved press");
-        remote.Publish(scope,now,tap,result,{},false,family,g::ClipDecision{0,g::Refusal::Binding});
+        remote.Publish(scope,now,tap,result,{},false,g::Family::Knife,g::ClipDecision{0,g::Refusal::Binding});
         g::Channel receiver;
         remote.SendFrames(ownerLink,scope,now,sign,[&](g::Bytes packet){receiver.Receive(packet,helper,scope,now,verify,true,true);});
         const auto reply=receiver.Reply(scope,tap);

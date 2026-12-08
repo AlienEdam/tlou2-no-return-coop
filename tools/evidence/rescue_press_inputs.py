@@ -63,7 +63,10 @@ def press_inputs(root, release, geometries, crash):
         queue, = [x for x in taps if x["event"] in ("ordinary queue pass-through", "original queue entry reserved", "press covered by existing rescue")]
         attempts = [x for x in remote if x["event"] == "stock start declined"]
         reason = queue.get("reason", "")
-        pose, covered = None, 0
+        rose, = [x for x in taps if x["event"] == "mapped combo rose"]
+        assert rose["frame"] == edge["frame"] and rose["actors"] == edge["actors"]
+        pose = [rose["helperVictimInfected"][i] for i in (0, 2)]
+        covered = 0
         if queue["event"] == "press covered by existing rescue":
             gate, covered = "covered", queue["value"]
         elif reason == "infected outside helper facing":
@@ -71,7 +74,7 @@ def press_inputs(root, release, geometries, crash):
             assert release == 322
             item = next(x for x in geometries["facing"] if tuple(x["key"]) == key(edge))
             assert item["frame"] == edge["frame"]
-            pose = item["poses"]
+            assert pose == item["poses"]
         elif reason == "helper swing has another participant":
             gate = "other"
         elif reason == "helper melee action occupied":
@@ -89,13 +92,13 @@ def press_inputs(root, release, geometries, crash):
         if release == 322 and attempts:
             matched = [x for x in geometries["attempts"] if x["press"] == edge["press"] and x["target"] == edge["target"]]
             assert [x["entry"] for x in matched] == [x["value"] for x in attempts]
-            pose = [matched[0]["physicalCast"][i] for i in (0, 2)]
+            assert matched[0]["physicalFrame"] == edge["frame"]
         if release == 327:
-            pose = next(x["helperVictimInfected"] for x in taps if "helperVictimInfected" in x)
-            pose = [pose[i] for i in (0, 2)]
+            assert pose == [crash["paired"]["helperPose"]["helperVictimInfected"][i] for i in (0, 2)]
         actor = attempts[0] if attempts else edge
         row = dict(release=release, press=edge["press"], grab=edge["grab"], host=edge["victimHost"], variant=edge["variant"],
                    target=edge["target"], frame=edge["frame"], gate=gate, coveredBy=covered, poses=pose,
+                   physicalActors=edge["actors"], physicalGenerations=edge["generations"],
                    actors=actor["actors"], generations=actor["generations"], entries=[x["value"] for x in attempts],
                    ownerFrames=[x["frame"] for x in attempts], reasons=[x.get("reason") for x in attempts],
                    gateMask=queue["value"], recordedRestores=sum(x["event"] == "original queue entry restored" for x in taps))
@@ -128,9 +131,9 @@ def main():
     assert sum(len(r["entries"]) for r in all_rows if r["release"] == 322) == 14
     lines = []
     for r in all_rows:
-        poses = [v for p in r["poses"] for v in p[2:9]] if r["poses"] else [0] * 14
+        poses = [v for p in r["poses"] for v in p[2:9]]
         cols = [r["release"], r["press"], r["grab"], r["host"], int(r["variant"] == "wall"), *r["target"],
-                r["gate"], r["coveredBy"], int(bool(r["poses"])), *r["actors"], *r["generations"], *poses,
+                r["gate"], r["coveredBy"], *r["physicalActors"], *r["physicalGenerations"], *r["actors"], *r["generations"], *poses,
                 len(r["entries"]), *r["entries"]]
         lines.append(" ".join(map(str, cols)))
     (out / "presses.tsv").write_text("\n".join(lines) + "\n", encoding="ascii")
