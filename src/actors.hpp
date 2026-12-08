@@ -11,6 +11,7 @@
 #include "encounter_wait.hpp"
 #include "local_hud.hpp"
 #include "partner_navigation.hpp"
+#include "process_activity.hpp"
 #include "partner_wait.hpp"
 #include "body_read.hpp"
 #include "lib/method6/enemy/infected_clip_banks.hpp"
@@ -67,7 +68,10 @@ inline bool BodyOf(Handle h,Body& body) {
 }
 inline void ForgetOwned() {
     partner_flashlight::Reset();
-    if(owned.slot)encounter_outcome::Observe(encounter_outcome::Event::Removed,encounterStart.load(),owned.slot,owned.generation);
+    if(owned.slot){
+        process_activity::Note(process_activity::Event::LifetimeForgotten,0,0,owned.slot,owned.generation);
+        encounter_outcome::Observe(encounter_outcome::Event::Removed,encounterStart.load(),owned.slot,owned.generation);
+    }
     animation::Bind({});registeringActor=0;cameraPartner=0;
     owned={};ownerLife={};ownedPlace={};ownedTicket=ownedLook=0;retiring=false;shared.actorPresent=false;
 }
@@ -81,16 +85,23 @@ inline void RemoveOwned() {
     animation::Bind({});
     if(!owned.slot)return;
     registeringActor=0;
-    if(!native::Resolve(owned)||native::Seat(1)!=owned){ForgetOwned();return;}
+    const auto body=native::Resolve(owned);
+    if(!body||native::Seat(1)!=owned){ForgetOwned();return;}
     if(retiring||native::Seat(0)==owned)return;
     encounter_outcome::Observe(encounter_outcome::Event::Retirement,encounterStart.load(),owned.slot,owned.generation);
     retiring=true;
+    const auto life=owned;
+    const auto op=process_activity::Note(process_activity::Event::RetireEntered,0,body,life.slot,life.generation);
     __try {
         // Retail deferred process removal consumes a generation-checked handle.
         using Remove=void(__fastcall*)(const Handle*);
         reinterpret_cast<Remove>(native::game+0x1341480)(&owned);
+        process_activity::Note(process_activity::Event::RetireReturned,op,body,life.slot,life.generation);
         ++cleanupRequests;++shared.removals;
-    } __except(NR_FREEZE_FILTER(40, EXCEPTION_EXECUTE_HANDLER)) {++refused;}
+    } __except(NR_FREEZE_FILTER(40, EXCEPTION_EXECUTE_HANDLER)) {
+        process_activity::Note(process_activity::Event::RetireFault,op,body,life.slot,life.generation);
+        ++refused;
+    }
 }
 inline bool Create(Handle owner,Place place,std::uint64_t ticket,std::uint64_t look,const Body& body) {
     if(!look||!nr::FindLook(look)||!ValidBody(body)||!native::Resolve(owner)||
@@ -104,13 +115,18 @@ inline bool Create(Handle owner,Place place,std::uint64_t ticket,std::uint64_t l
     // The retail spawner accepts two current frames and a 64-byte option block.
     // Use only locally constructed data. No peer-supplied handle or script address.
     registeringActor=0;
+    const auto op=process_activity::Note(process_activity::Event::SpawnEntered,0,0,0,0,look);
     __try {
         spawningPartner=true;
         __try {reinterpret_cast<Spawn>(native::game+pin::SpawnPlayer.rva)(&result,1,&frame,&frame,look,&extra);}
         __finally {spawningPartner=false;native::Write(lookField,localSelection);}
-    } __except(NR_FREEZE_FILTER(41, EXCEPTION_EXECUTE_HANDLER)) {navigation::EndConstruction(0,{});registeringActor=0;cameraPartner=0;return false;}
+    } __except(NR_FREEZE_FILTER(41, EXCEPTION_EXECUTE_HANDLER)) {
+        process_activity::Note(process_activity::Event::SpawnFault,op,0,result.slot,result.generation,look);
+        navigation::EndConstruction(0,{});registeringActor=0;cameraPartner=0;return false;
+    }
     result.reserved=0;
     const auto actor=native::Resolve(result);
+    process_activity::Note(process_activity::Event::SpawnReturned,op,actor,result.slot,result.generation,look);
     if(!actor||result!=native::Seat(1)||result==owner){navigation::EndConstruction(0,{});registeringActor=0;cameraPartner=0;return false;}
     navigation::EndConstruction(actor,result);
     owned=result;ownerLife=owner;ownedPlace=place;ownedTicket=ticket;ownedLook=look;retiring=false;

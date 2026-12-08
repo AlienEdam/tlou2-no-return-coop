@@ -39,6 +39,7 @@ inline DWORD Start(const std::filesystem::path& folder,const std::filesystem::pa
     auto* journalFile=::new(view) action_group::File{};
     auto* state=&journalFile->prefix;
     action_group::journal.store(&journalFile->actionGroups,std::memory_order_release);
+    process_activity::mapped.store(&journalFile->processActivity,std::memory_order_release);
     state->pid=pid;state->birth=birth;state->gameBase=reinterpret_cast<Word>(GetModuleHandleW(nullptr));
     state->pluginBase=reinterpret_cast<Word>(plugin);state->version=Format;state->magic=Magic;
     shared.store(state,std::memory_order_release);

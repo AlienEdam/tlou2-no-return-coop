@@ -414,3 +414,4 @@ PASS r316 signed lethal blow carries the killing weapon joint point and ray with
 PASS r318 only the recorded partner lifetime skips its two physical input group calls
 PASS r318 stale frames capture bounded retail job and array dependencies with native counter values
 PASS r318 player input call sites forward to stock and restore the retail breakpoint path
+PASS r318 process operations retain lifetime and timing against the stock compaction call

@@ -1,5 +1,6 @@
 #pragma once
 #include "freeze_telemetry.hpp"
+#include "process_activity.hpp"
 #include <cstddef>
 
 namespace standalone::action_group {
@@ -21,8 +22,14 @@ struct Journal {
 struct File {
     freeze::Shared prefix;
     Journal actionGroups;
+    process_activity::Journal processActivity;
 };
 static_assert(offsetof(File,actionGroups)==sizeof(freeze::Shared));
 static_assert(sizeof(Journal)==(8+1+256*17)*sizeof(Word));
 inline std::atomic<Journal*> journal{};
+inline Journal memory;
+inline Journal* Current() noexcept {
+    auto* mapped=journal.load(std::memory_order_acquire);
+    return mapped?mapped:&memory;
+}
 }

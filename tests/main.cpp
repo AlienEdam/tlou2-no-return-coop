@@ -1241,6 +1241,7 @@ int main(int argc,char** argv){
             r198_tests::Run();
             holdout_stability_tests::Input();
             holdout_stability_tests::Scheduler();
+            holdout_stability_tests::Activity();
             r199_tests::Run();
             r200_tests::Run();
             r201_tests::Run();

@@ -1,6 +1,7 @@
 #pragma once
 #include "guest_combat.hpp"
 #include "peer_death_damage.hpp"
+#include "process_activity.hpp"
 
 namespace standalone::lethal_blow {
 namespace gc=guest_combat;
@@ -61,7 +62,13 @@ bool Apply(std::uintptr_t base,enemies::Game& game,const peer_death_damage::Targ
     Fill(attack,base,slot,hit,to,from);
     if(!bound()||!reserve())return false;
     if(!bound()){abandon();return false;}
+    using Activity=process_activity::Event;
+    const auto note=[&](Activity event,std::uint64_t op){
+        return process_activity::Note(event,op,t.body,t.actor.handle.slot,t.actor.handle.generation,t.actor.id);
+    };
+    const auto ragdoll=note(Activity::RagdollEntered,0);
     const std::uint64_t args[]{t.actor.id,1,0};game.Call(Ragdoll,3,args);
+    note(game.Faulted()?Activity::RagdollFault:Activity::RagdollReturned,ragdoll);
     if(game.Faulted()||!bound()||peer_death_damage::ReadHp(base,t.component)<=0||!claim()){abandon();return false;}
     const enemies::HealthScope mirror(t.actor.id);const gc::ScopedDebit signedHit(t.component);
     const auto cause=static_cast<unsigned>(hit.cause);
@@ -71,7 +78,9 @@ bool Apply(std::uintptr_t base,enemies::Game& game,const peer_death_damage::Targ
     if(held)++lethal_contacts::heldWeapon;
     if(stock)++lethal_contacts::stockWeapon;
     std::uint8_t result{};
+    const auto blow=note(Activity::BlowEntered,0);
     const bool returned=Fire(gc::original,attack,t.body,result);
+    note(returned?Activity::BlowReturned:Activity::BlowFault,blow);
     if(returned&&result)++lethal_contacts::accepted;
     if(returned)++lethal_contacts::returned;else ++lethal_contacts::faulted;
     receipt={Lethal,before,returned&&t.Same()?peer_death_damage::ReadAfter(base,t.component):std::nullopt};

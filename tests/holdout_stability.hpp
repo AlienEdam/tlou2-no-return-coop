@@ -73,6 +73,27 @@ inline void Input() {
     ag::journal.store(oldLog); nav::current=previousCurrent; nav::previous=previousOld; nav::mem::game=previousGame;
     std::puts("PASS r318 only the recorded partner lifetime skips its two physical input group calls");
 }
+inline Word compactManager{};
+inline void RetailCompaction(Word manager) {
+    compactManager=manager;
+    standalone::process_activity::Note(standalone::process_activity::Event::LifetimeForgotten,0,0,0x123456,42750);
+}
+inline void Activity() {
+    namespace pa=standalone::process_activity;
+    auto log=std::make_unique<pa::Journal>();
+    auto* old=pa::mapped.exchange(log.get());
+    const auto enter=pa::compactEntered.load(),exit=pa::compactExited.load();
+    const auto op=pa::Note(pa::Event::RetireEntered,0,0x2222,0x123456,42750);
+    pa::ObserveCompaction(&RetailCompaction,0x12345678);
+    pa::Note(pa::Event::RetireReturned,op,0x2222,0x123456,42750);
+    const auto s=pa::Latest();
+    Check(compactManager==0x12345678 && s.count==3 && s.rows[0][4]==s.rows[2][4] &&
+          s.rows[0][7]==0x123456 && s.rows[0][8]==42750 && s.rows[0][12]==0 &&
+          s.rows[1][10]==enter+1 && s.rows[1][11]==exit && s.rows[1][12]==1 &&
+          s.rows[2][11]==exit+1 && s.rows[2][12]==0,"native compaction and actor lifetime chronology");
+    pa::mapped.store(old);
+    std::puts("PASS r318 process operations retain lifetime and timing against the stock compaction call");
+}
 inline void Scheduler() {
     const Word image=0x140000000, scheduler=0x30000000, table=scheduler+0x5e00;
     const Word job=0x444000, counter=0x555000, node=0x666000, array=0x777000;

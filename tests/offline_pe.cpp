@@ -352,7 +352,7 @@ int wmain(int argc,wchar_t** argv) {
     constexpr std::array<std::uintptr_t,2> projectorCopies{0x2a2054,0x2a42b4};
     const auto beforeBackpack=ReadHooks(base,backpackEntries);
     const auto beforeProjectorCopies=ReadHooks(base,projectorCopies);
-    constexpr std::array<std::uintptr_t,3> actionCalls{0xae9021,0xae9028,0x15be9e5};
+    constexpr std::array<std::uintptr_t,4> actionCalls{0xae9021,0xae9028,0x15be9e5,0x2ba3c2};
     const auto stockActionCalls=ReadHooks(base,actionCalls);
     const auto callsMatch=[&](const auto& sites,const auto& original,bool installed){
         const auto actual=ReadHooks(base,sites);
@@ -365,7 +365,7 @@ int wmain(int argc,wchar_t** argv) {
     const auto inputRoutes=[&](bool active){
         return callsMatch(actionCalls,stockActionCalls,active) &&
                *reinterpret_cast<const unsigned char*>(base+0x15be9ea)==0xcc &&
-               *reinterpret_cast<const unsigned char*>(base+0x15be730)==0x57;
+               std::memcmp(reinterpret_cast<const void*>(base+0x15be730),"\x40\x57\x41\x55\x41\x56\x41\x57",8)==0;
     };
     const auto factoryStock=ReadHooks(base,scope267::bagFactory);
     const auto collisionStock=ReadHooks(base,scope267::collisionCalls);

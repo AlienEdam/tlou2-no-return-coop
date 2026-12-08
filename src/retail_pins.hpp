@@ -8,6 +8,11 @@ inline constexpr std::uintptr_t Scheduler = 0x4249f80, GroupManager = 0x8e04d40;
 inline constexpr std::uintptr_t Push = 0x15ba850, Disable = 0x15ba930, Pop = 0x15be730;
 inline constexpr std::uintptr_t ActorPushReturn = 0xae9026, ActorPopReturn = 0xae902d;
 inline constexpr std::uintptr_t ReportCall = 0x15be9e5, ReportTarget = 0x122f1e0;
+inline constexpr std::uintptr_t CompactCall = 0x2ba3c2, Compact = 0x14476d0;
+inline constexpr std::array CompactionPins{
+    pin_match::Pin{"game loop invokes process manager compaction",0x2ba3ba,18,0x7641c21c4bd5405cULL},
+    pin_match::Pin{"registered ProcessMgr::CompactProcessMemory",0x1447700,0x2f,0xb92a8307d811d5e2ULL},
+};
 inline constexpr std::array SchedulerPins{
     pin_match::Pin{"completed job counter and wake table",0x126e0ca,0x46,0x04764ed1f15e55d4ULL},
     pin_match::Pin{"waiting job keys, two counters and thresholds",0x126f030,0x108,0xa484734b9743ffffULL},

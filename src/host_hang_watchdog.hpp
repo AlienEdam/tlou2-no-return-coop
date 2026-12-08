@@ -1,6 +1,7 @@
 #pragma once
 #include "host_hang_markers.hpp"
 #include "scheduler_waits.hpp"
+#include "process_activity.hpp"
 #include <dbghelp.h>
 #include <filesystem>
 #include <fstream>
@@ -56,6 +57,7 @@ struct Incident {
     int paused{-1}, foreground{-1};
     std::string stem;
     scheduler_waits::Sample waitSample{};
+    process_activity::Snapshot activity{};
     void Write(std::ostream& out, DumpState state, DWORD error, const scheduler_waits::Sample* later=nullptr) const {
         out << "{\"marker\":";
         WriteMarker(out, marker);
@@ -72,6 +74,8 @@ struct Incident {
         if(waitSample.tick) scheduler_waits::Write(out,waitSample); else out<<"null";
         out<<",\"schedulerFollowup\":";
         if(later) scheduler_waits::Write(out,*later); else out<<"null";
+        out<<",\"processActivityAtStall\":";
+        if(state!=DumpState::ReceiptOnly) process_activity::Write(out,activity); else out<<"null";
         out<<'}';
     }
 };
@@ -152,6 +156,7 @@ public:
         if(stale->scope==Scope::Between && journal_.frameBeat.load(std::memory_order_relaxed)!=frame)return;
         if(pause()==1){lastPaused_=now;return;}
         if(scheduler_waits::verifiedImage.load()) incident.waitSample=scheduler_waits::ReadIncident(now,frame);
+        incident.activity=process_activity::Latest();
         first_=incident;
         state_.store(DumpState::Writing, std::memory_order_release);
         save(DumpState::Writing, 0);

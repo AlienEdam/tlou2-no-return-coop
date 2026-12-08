@@ -16,11 +16,17 @@ GROUP_KEYS = ("tick", "threadId", "frameTick", "call", "event", "callerRva", "ac
 GROUP_EVENTS = ("enable-before", "enable-after", "disable-before", "disable-after", "retail-assertion",
                 "partner-enable-skipped", "partner-disable-skipped")
 GROUP_READINGS = ("unreadable", "absent", "present", "changed-slot")
+PROCESS_KEYS = ("tick","threadId","frameTick","encounter","operation","event","body","handle","generation",
+                "detail","compactEntered","compactExited","inCompactionOnThisThread")
+PROCESS_EVENTS = ("spawn-enter","spawn-return","spawn-fault","retire-enter","retire-return","retire-fault",
+                  "lifetime-forgotten","ragdoll-enter","ragdoll-return","ragdoll-fault","blow-enter","blow-return","blow-fault")
 
 def decode(path, catalog=None):
     data=Path(path).read_bytes()
     words=memoryview(data).cast("Q")
-    extended = len(words)==PREFIX_WORDS+9+256*17 and words[PREFIX_WORDS]==0x315052475443414e
+    group_end = PREFIX_WORDS+9+256*17
+    process = len(words)==group_end+2+128*14 and words[group_end]==0x31534f52504c524e
+    extended = (len(words)==group_end or process) and words[PREFIX_WORDS]==0x315052475443414e
     if (len(words)!=PREFIX_WORDS and not extended) or tuple(words[:2])!=(0x31474e495246524e,1):
         raise ValueError("Invalid Standalone freeze ring header or size")
     def ring(offset,count,keys):
@@ -62,6 +68,12 @@ def decode(path, catalog=None):
             if row["slot"]==(1<<64)-1:
                 row["slot"]=None
         result["actionGroups"]=group
+    if process:
+        activity=ring(group_end+1,128,PROCESS_KEYS)
+        for row in activity["rows"]:
+            row["event"]=PROCESS_EVENTS[row["event"]]
+            row["inCompactionOnThisThread"]=bool(row["inCompactionOnThisThread"])
+        result["processActivity"]=activity
     return result
 
 if __name__=="__main__":

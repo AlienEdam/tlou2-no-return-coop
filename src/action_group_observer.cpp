@@ -12,6 +12,10 @@ extern "C" Word NrGroupDisable(Word,unsigned,Word,Word);
 extern "C" void NrGroupAssertion();
 extern "C" { void* NrGroupReportTarget{}; }
 static Native originalEnable{}, originalDisable{};
+static process_activity::Compact originalCompact{};
+static void CompactProcesses(Word manager) {
+    process_activity::ObserveCompaction(originalCompact,manager);
+}
 static Word imageBase{};
 static std::atomic<bool> installed{};
 static std::atomic<unsigned> active{};
@@ -63,36 +67,31 @@ Word Dispatch(bool enable,Native stock,Word expectedManager,Word manager,unsigne
     if (manager!=expectedManager || group!=2) return stock(manager,group,third,fourth);
     const auto saved=GetLastError();
     const auto actor=Identify(component);
-    auto* log=journal.load(std::memory_order_acquire);
+    auto* log=Current();
     const bool partner=actor.seat==Seat::Partner;
     const Word caller=enable ? pins::ActorPushReturn : pins::ActorPopReturn;
     const Word stack=manager+0x88;
-    Word call{};
-    if (log) {
-        call=log->calls.fetch_add(1,std::memory_order_relaxed)+1;
-        const unsigned concurrent=active.fetch_add(1,std::memory_order_relaxed)+1;
-        if (concurrent>1) ++log->overlapping;
-        Record(*log,call,enable?Event::EnableBefore:Event::DisableBefore,caller,actor,stack,group,
-               Observe(stack,group),concurrent);
-    }
+    const Word call=log->calls.fetch_add(1,std::memory_order_relaxed)+1;
+    const unsigned concurrent=active.fetch_add(1,std::memory_order_relaxed)+1;
+    if (concurrent>1) ++log->overlapping;
+    Record(*log,call,enable?Event::EnableBefore:Event::DisableBefore,caller,actor,stack,group,
+           Observe(stack,group),concurrent);
     SetLastError(saved);
     __try {
         // Both retail callers ignore RAX. The replica has its own animation and no local input device.
         const Word result=partner ? 0 : stock(manager,group,third,fourth);
         const auto lastError=GetLastError();
-        if (log) {
-            Event event=enable ? Event::EnableAfter : Event::DisableAfter;
-            if (partner) {
-                ++(enable?log->partnerEnables:log->partnerDisables);
-                event=enable ? Event::PartnerEnableSkipped : Event::PartnerDisableSkipped;
-            } else if (actor.seat==Seat::Physical) {
-                ++(enable?log->physicalEnables:log->physicalDisables);
-            }
-            Record(*log,call,event,caller,actor,stack,group,Observe(stack,group),active.load());
+        Event event=enable ? Event::EnableAfter : Event::DisableAfter;
+        if (partner) {
+            ++(enable?log->partnerEnables:log->partnerDisables);
+            event=enable ? Event::PartnerEnableSkipped : Event::PartnerDisableSkipped;
+        } else if (actor.seat==Seat::Physical) {
+            ++(enable?log->physicalEnables:log->physicalDisables);
         }
+        Record(*log,call,event,caller,actor,stack,group,Observe(stack,group),active.load());
         SetLastError(lastError);
         return result;
-    } __finally { if (log) active.fetch_sub(1,std::memory_order_relaxed); }
+    } __finally { active.fetch_sub(1,std::memory_order_relaxed); }
 }
 extern "C" Word NrObserveGroupEnable(Word manager,unsigned group,Word third,Word fourth,Word component) {
     return Dispatch(true,originalEnable,imageBase+pins::GroupManager,manager,group,third,fourth,component);
@@ -102,7 +101,7 @@ extern "C" Word NrObserveGroupDisable(Word manager,unsigned group,Word third,Wor
 }
 extern "C" void NrObserveGroupAssertion(Word stack,unsigned group,unsigned slot) noexcept {
     const auto saved=GetLastError();
-    if (auto* log=journal.load(); log && group==2 && stack==imageBase+pins::GroupManager+0x88) {
+    if (auto* log=Current(); group==2 && stack==imageBase+pins::GroupManager+0x88) {
         ++log->assertions;
         Record(*log,0,Event::RetailAssertion,pins::ReportCall,{},stack,group,Observe(stack,group,slot),active.load());
     }
@@ -110,29 +109,33 @@ extern "C" void NrObserveGroupAssertion(Word stack,unsigned group,unsigned slot)
 }
 bool Prepare(std::uintptr_t image) {
     for (auto pin:pins::ActionPins) if (!pin_match::Matches(image,pin)) return false;
+    for (auto pin:pins::CompactionPins) if (!pin_match::Matches(image,pin)) return false;
     imageBase=image;
     originalEnable=reinterpret_cast<Native>(image+pins::Push);
     originalDisable=reinterpret_cast<Native>(image+pins::Disable);
+    originalCompact=reinterpret_cast<process_activity::Compact>(image+pins::Compact);
     NrGroupReportTarget=reinterpret_cast<void*>(image+pins::ReportTarget);
     const bool ok=MH_CreateCallHook(reinterpret_cast<void*>(image+pins::ActorPushReturn-5),
                       reinterpret_cast<void*>(originalEnable),reinterpret_cast<void*>(&NrGroupEnable))==MH_OK &&
         MH_CreateCallHook(reinterpret_cast<void*>(image+pins::ActorPopReturn-5),
                       reinterpret_cast<void*>(originalDisable),reinterpret_cast<void*>(&NrGroupDisable))==MH_OK &&
         MH_CreateCallHook(reinterpret_cast<void*>(image+pins::ReportCall),NrGroupReportTarget,
-                          reinterpret_cast<void*>(&NrGroupAssertion))==MH_OK;
+                          reinterpret_cast<void*>(&NrGroupAssertion))==MH_OK &&
+        MH_CreateCallHook(reinterpret_cast<void*>(image+pins::CompactCall),reinterpret_cast<void*>(originalCompact),
+                          reinterpret_cast<void*>(&CompactProcesses))==MH_OK;
     installed=ok;
     return ok;
 }
 void Status(std::ostream& out) {
-    const auto* log=journal.load(std::memory_order_acquire);
+    const auto* log=Current();
     out<<"{\"hooksPrepared\":"<<(installed.load()?"true":"false")
-       <<",\"journalMapped\":"<<(log?"true":"false")
-       <<",\"groupTwoCalls\":"<<(log?log->calls.load():0)
-       <<",\"overlappingActorCalls\":"<<(log?log->overlapping.load():0)
-       <<",\"partnerEnableSkipped\":"<<(log?log->partnerEnables.load():0)
-       <<",\"partnerDisableSkipped\":"<<(log?log->partnerDisables.load():0)
-       <<",\"physicalEnableForwarded\":"<<(log?log->physicalEnables.load():0)
-       <<",\"physicalDisableForwarded\":"<<(log?log->physicalDisables.load():0)
-       <<",\"retailNonpositiveBranches\":"<<(log?log->assertions.load():0)<<'}';
+       <<",\"journalMapped\":"<<(journal.load()?"true":"false")
+       <<",\"groupTwoCalls\":"<<log->calls.load()
+       <<",\"overlappingActorCalls\":"<<log->overlapping.load()
+       <<",\"partnerEnableSkipped\":"<<log->partnerEnables.load()
+       <<",\"partnerDisableSkipped\":"<<log->partnerDisables.load()
+       <<",\"physicalEnableForwarded\":"<<log->physicalEnables.load()
+       <<",\"physicalDisableForwarded\":"<<log->physicalDisables.load()
+       <<",\"retailNonpositiveBranches\":"<<log->assertions.load()<<'}';
 }
 }
