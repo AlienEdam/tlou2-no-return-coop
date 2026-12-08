@@ -131,6 +131,7 @@ public:
                 out<<",\"physicalGeneration\":";id(e.physicalGeneration);out<<",\"requester\":";id(e.requester);
                 out<<",\"target\":";id(e.target);out<<",\"attacker\":";id(e.pair.attacker);out<<",\"defender\":";id(e.pair.defender);
                 if(e.failedEncounter)out<<",\"reason\":\"failed run partner active camera\",\"failedEncounter\":"<<e.failedEncounter;
+                else if(e.skipped&&e.seat==Seat::Partner&&e.site!=Site::LookLock)out<<",\"reason\":\"displayed partner camera\"";
                 out<<",\"lookBefore\":";LookJson(out,e.before);out<<",\"lookAfter\":";LookJson(out,e.after);out<<'}';
             }
         }

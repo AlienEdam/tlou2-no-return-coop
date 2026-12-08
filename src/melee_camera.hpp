@@ -47,35 +47,42 @@ inline UpdateFn nativeUpdate{};
 inline SetFn nativeSet{};
 struct Request {
     std::uintptr_t player{};
-    bool remote{};
+    mem::Handle partner{};
     Id failedEncounter{};
-    mem::Handle failedPartner{};
 };
 inline eval::FiberValues<Request> remoteUpdates;
 inline std::atomic<Id> setSkipped{},resetSkipped{},stockSet{},stockReset{};
-inline std::atomic<Id> failedRunPartnerSetsSkipped{};
+inline std::atomic<Id> partnerCameraRequestsSkipped{},failedRunPartnerSetsSkipped{};
 
 inline std::atomic<Id> seatOnlyUpdates{},lastSeatOnlyAt{};
 inline std::array<std::atomic<Id>,4> directSkipped{},lastDirectAt{};
-inline bool IsRemoteRequester(std::uintptr_t player,bool* seatOnly=nullptr){
-    if(!player||!enemies::worldActive.load(std::memory_order_acquire)||
-       !native_join::shared.actorAllowed.load(std::memory_order_acquire))return false;
-    const auto localSeat=mem::Seat(0),partnerSeat=mem::Seat(1);
-    const auto local=mem::Resolve(localSeat);
-    if(!local||local==player||localSeat==partnerSeat||mem::Resolve(partnerSeat)!=player)return false;
-    const auto localActor=guest_combat::Identify(local),remoteActor=guest_combat::Identify(player);
+// Camera ownership follows the retail seat, including a worker still using a retired partner.
+inline mem::Handle CameraPartner(std::uintptr_t player,bool* seatOnly=nullptr){
+    if(!player)return {};
+    mem::Handle physical{};
+    if(!mem::Read(mem::game+0x41227b0,physical))return {};
+    physical.reserved=0;
+    const auto self=navigation::Self(player);
+    if(!self.slot||!self.generation||physical==self||mem::Resolve(physical)==player)return {};
+    Id name{};
     std::uintptr_t type{};
-    if(localActor.id!=eval::PlayerId||remoteActor.id!=eval::PartnerId||
-       !mem::Read(player,type)||type!=mem::game+0x2cfc988||
-       !localActor.Matches(local)||!remoteActor.Matches(player)||
-       mem::Seat(0)!=localSeat||mem::Seat(1)!=partnerSeat||
-       mem::Resolve(localSeat)!=local||mem::Resolve(partnerSeat)!=player||
-       !native_join::shared.actorAllowed.load(std::memory_order_acquire)||!enemies::worldActive.load(std::memory_order_acquire))return false;
+    if(!mem::Read(player+0xc0,name)||name!=eval::PartnerId||!mem::Read(player,type)||type!=mem::game+0x2cfc988)return {};
+    const auto partner=mem::Seat(1);
+    const bool seated=partner.generation==self.generation&&mem::Resolve(partner)==player&&mem::Resolve(self)==player;
+    if(!seated&&!navigation::IsPartner(player))return {};
+    mem::Handle currentPhysical{};
+    if(!mem::Read(mem::game+0x41227b0,currentPhysical))return {};
+    currentPhysical.reserved=0;
+    if(currentPhysical!=physical||navigation::Self(player)!=self||
+       (seated&&mem::Seat(1)!=partner))return {};
     if(seatOnly){
         const auto lease=animation::publishedBinding.load(std::memory_order_acquire);
-        *seatOnly=!lease||!lease->ticket||!lease->place.start||!lease->look||lease->local!=localSeat||lease->partner!=partnerSeat;
+        *seatOnly=!lease||!lease->ticket||!lease->place.start||!lease->look||lease->local!=physical||lease->partner!=partner;
     }
-    return true;
+    return self;
+}
+inline bool IsRemoteRequester(std::uintptr_t player,bool* seatOnly=nullptr){
+    return CameraPartner(player,seatOnly).slot!=0;
 }
 using AnimatedFn=void(__fastcall*)(std::uintptr_t,Id);
 inline AnimatedFn nativeAnimated{};
@@ -112,25 +119,18 @@ inline void __fastcall Update(void* controller,std::uintptr_t player){
     // The pending camera request belongs to the player that began this update.
     // A nested local update masks that ownership, including after a seat change.
     bool seatOnly=false;
-    const bool remote=IsRemoteRequester(player,&seatOnly);
+    Request request{player,CameraPartner(player,&seatOnly)};
     if(seatOnly){++seatOnlyUpdates;lastSeatOnlyAt=GetTickCount64();}
-    Request request{player,remote};
-    if(!remote&&player&&(request.failedEncounter=failed_board::lifetime.Active())!=0&&
-       !enemies::worldActive.load(std::memory_order_acquire)){
-        const auto partner=mem::Seat(1);
-        if(partner.slot&&mem::Resolve(partner)==player)request.failedPartner=partner;
-    }
+    if(request.partner.slot&&!enemies::worldActive.load(std::memory_order_acquire))
+        request.failedEncounter=failed_board::lifetime.Active();
     remoteUpdates.Within(&request,&StockUpdate,&call);
 }
-inline bool FailedRunPartnerSet(const Request& request,const melee_camera_events::Decision& decision){
-    const auto& e=decision.event;
-    // The results board can outlive worldActive while the same displayed partner still runs its melee update.
-    return request.failedPartner.slot&&!e.paired&&!enemies::worldActive.load(std::memory_order_acquire)&&
-           e.seat==melee_camera_events::Seat::Partner&&
-           e.requester==eval::PartnerId&&e.physicalActor==eval::PlayerId&&
-           navigation::IsPartner(request.player)&&mem::Seat(0)==decision.physical&&
-           mem::Seat(1)==request.failedPartner&&mem::Resolve(request.failedPartner)==request.player&&
-           failed_board::lifetime.Active()==request.failedEncounter;
+inline void RecordPartnerSkip(melee_camera_events::Decision& decision){
+    // A retiring seat can disappear between its last scheduled update and the journal read.
+    decision.event.seat=melee_camera_events::Seat::Partner;
+    decision.event.requester=eval::PartnerId;
+    ++partnerCameraRequestsSkipped;
+    melee_camera_events::Finish(decision,true);
 }
 template<bool Reset>
 inline void* __fastcall Select(void* camera,const char* file,unsigned line,const char* caller,
@@ -139,15 +139,16 @@ inline void* __fastcall Select(void* camera,const char* file,unsigned line,const
     const auto* request=remoteUpdates.Any()?remoteUpdates.Current():nullptr;
     const auto site=Reset?melee_camera_events::Site::Reset:melee_camera_events::Site::Set;
     auto decision=melee_camera_events::Begin(site,request?request->player:0);
-    if constexpr(!Reset){
-        if(request&&!request->remote&&FailedRunPartnerSet(*request,decision)){
-            decision.event.failedEncounter=request->failedEncounter;
-            ++failedRunPartnerSetsSkipped;
+    if(request&&request->partner.slot&&CameraPartner(request->player)==request->partner){
+        if constexpr(!Reset){
+            if(request->failedEncounter&&!enemies::worldActive.load(std::memory_order_acquire)&&
+               failed_board::lifetime.Active()==request->failedEncounter){
+                decision.event.failedEncounter=request->failedEncounter;
+                ++failedRunPartnerSetsSkipped;
+            }
         }
-    }
-    if(request&&(request->remote||decision.event.failedEncounter)){
         (Reset?resetSkipped:setSkipped).fetch_add(1,std::memory_order_relaxed);
-        melee_camera_events::Finish(decision,true);
+        RecordPartnerSkip(decision);
         SetLastError(error);return nullptr;
     }
     (Reset?stockReset:stockSet).fetch_add(1,std::memory_order_relaxed);
@@ -169,7 +170,7 @@ inline void* __fastcall SelectDirect(void* camera,const char* file,unsigned line
         auto decision=melee_camera_events::Begin(sourceSite,player);
         if(skip){
             ++directSkipped[site];lastDirectAt[site]=GetTickCount64();
-            melee_camera_events::Finish(decision,true);
+            RecordPartnerSkip(decision);
             SetLastError(error);return nullptr;
         }
         SetLastError(error);
@@ -200,7 +201,7 @@ inline std::string Stats(){
     std::ostringstream out;
     out<<"{\"remoteSetSkipped\":"<<setSkipped<<",\"remoteResetSkipped\":"<<resetSkipped
        <<",\"stockSet\":"<<stockSet<<",\"stockReset\":"<<stockReset
-       <<",\"failedRunPartnerSetsSkipped\":"<<failedRunPartnerSetsSkipped
+       <<",\"partnerCameraRequestsSkipped\":"<<partnerCameraRequestsSkipped<<",\"failedRunPartnerSetsSkipped\":"<<failedRunPartnerSetsSkipped
        <<",\"animatedPartnerStartsSkipped\":"<<animatedSkipped<<",\"seatOnlyCameraUpdates\":"<<seatOnlyUpdates<<",\"lastSeatOnlyTick\":"<<lastSeatOnlyAt<<",\"directMeleeSelections\":[";
     for(std::size_t i=0;i<directCalls.size();++i){
         if(i)out<<',';

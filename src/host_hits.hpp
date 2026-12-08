@@ -10,6 +10,20 @@ struct Observation {
     std::optional<std::uint64_t> mirroredGuestShot{};
     const char* reason{};
 };
+// A paired move may postpone stock damage past the bullet's issue window. Keep
+// its signed lethal measurement for the same numbered death page. The roster
+// independently decides when this victim can receive the one native death.
+template<class Book,class Row>
+bool RecordPairedLethalShot(Book& book,const Event& e,const Row& row,const Stamp& body,
+                           float hp,Time received,Time now){
+    if(!TerminalImpact(e)||!Valid(e)||!body||!std::isfinite(hp)||hp<=0.f||DebitAmount(e)<hp||
+       !row.key||row.key.run!=e.scope.run||row.key.encounter!=e.scope.encounter||
+       row.key.spawner!=e.target.spawner||row.key.occurrence!=e.target.occurrence||
+       row.key.id!=e.target.hostId||row.peerId!=e.target.guestId||row.key.book!=body.book||
+       row.observedHostGeneration!=body.generation||(row.reportedShot&&row.reportedShot!=e.serial))return false;
+    return book.NotePlayerLethal(row,e.scope.hostBoot,e.scope.guestBoot,e.target.guestId,
+        {e.serial,received,body.generation,true,false,false,true},now);
+}
 class HostResolver {
     struct Remainder {Target target{};Stamp victim{};float fraction{};};
     std::array<Remainder,128> tally_{};

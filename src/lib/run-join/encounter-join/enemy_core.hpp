@@ -283,7 +283,7 @@ private:
     std::uint64_t deathCount_{},ourBoot_{};
     std::uint64_t polls_{},pagesSent_{},pagesReceived_{},pagesOther_{},ignoredSpawns_{},failedSpawns_{},overflow_{},eventsLost_{};
     std::uint64_t killsOrdered_{},killsLanded_{},killsFailed_{},moves_{},movesLate_{},movesFailed_{},leashes_{},leashesFailed_{},leashesHeld_{},driftLoggedAt_{},walks_{},walksFailed_{},healthLowered_{};
-    std::uint64_t stalePlans_{},duplicateEntries_{},terminalRegressions_{},guestDeathsReceived_{},pairDeathHolds_{};
+    std::uint64_t stalePlans_{},duplicateEntries_{},terminalRegressions_{},guestDeathsReceived_{},pairDeathHolds_{},pairedLethalShots_{};
     float maxDrift_{},driftSum_{},driftLargest_{};
     std::uint32_t driftCount_{};
     // Only the one thread inside AfterFrame touches these.
@@ -481,7 +481,8 @@ private:
                     m.awaitingQueuedFinisher=false;
                 }
             }
-            if(hostAuthority_&&role_==Role::Host&&t->bulletSerial&&m.bulletSerial!=t->bulletSerial&&
+            const bool pairedShot=m.guestRosterCredit&&m.playerLethal.pairedBullet&&m.playerLethal.serial==t->bulletSerial;
+            if(hostAuthority_&&role_==Role::Host&&t->bulletSerial&&m.bulletSerial!=t->bulletSerial&&!pairedShot&&
                (now<t->proofAt||now-t->proofAt<GuestBulletWaitMs))return;
             if(role_==Role::Join&&m.replacement&&!m.boundPeer)return;
             plan.peerId=t->id;plan.peerBoot=theirSender_;plan.deathShot=t->bulletSerial;plan.previousAction=m.releasedAction;
@@ -991,6 +992,9 @@ public:
         if(!guestId||role_!=Role::Host||!hostAuthority_||view.slot>=mineCount_)return false;
         const auto current=ViewLocked(view.slot);
         if(!current.key||current.key!=view.key||!current.paired||current.peerId!=guestId||!current.alive||current.friendly)return false;
+        const auto& m=mine_[view.slot];
+        // Once the measured shot and notice join, the common death path owns its native debit.
+        if(bullet&&m.guestRosterCredit&&m.playerLethal.pairedBullet&&m.playerLethal.serial==bullet)return false;
         const auto* peer=Find(view.key.spawner,view.key.occurrence);
         if(peer&&peer->bulletSerial&&peer->bulletSerial!=bullet&&(now<peer->proofAt||now-peer->proofAt<GuestBulletWaitMs))return false;
         return ReserveTerminalCall(mine_[view.slot],now);
@@ -1054,7 +1058,7 @@ public:
         std::lock_guard guard(lock_);
         if(role_!=Role::Host||!hostAuthority_||!standaloneEncounter_||!act_||stopped_||!following_||
            !host||!guest||host!=ourBoot_||guest!=theirSender_||!PeerLive()||view.slot>=mineCount_||
-           !cause.Matches(cause.relocated?cause.serial:0,cause.generation,now,now))return false;
+           !cause.Matches(cause.relocated||cause.pairedBullet?cause.serial:0,cause.generation,now,now))return false;
         const auto row=ViewLocked(view.slot);
         auto& m=mine_[view.slot];
         if(!view.key||row.key!=view.key||!row.alive||row.friendly||!row.paired||row.peerId!=guestId||
@@ -1064,7 +1068,10 @@ public:
         // A relocated binding can authorize only its already received, numbered notice.
         if(cause.relocated&&(row.reportedShot!=cause.serial||m.dead||m.gone||!m.alive))return false;
         if(m.playerLethal.serial>cause.serial)return false;
-        if(m.playerLethal.serial!=cause.serial||cause.relocated)m.playerLethal=cause;
+        if(m.playerLethal.serial!=cause.serial||cause.relocated){
+            if(cause.pairedBullet)++pairedLethalShots_;
+            m.playerLethal=cause;
+        }
         if(auto* t=const_cast<Theirs*>(Find(m.spawner,m.occurrence));t&&t->deathTarget)ApplyBoundGuestProof(m,*t,now);
         return !cause.relocated||m.guestRosterCredit;
     }
@@ -1447,6 +1454,7 @@ private:
             +",\"pagesOther\":"+num(pagesOther_)+",\"ignoredSpawns\":"+num(ignoredSpawns_)+",\"failedSpawns\":"+num(failedSpawns_)+",\"overflow\":"+num(overflow_)
             +",\"eventsLost\":"+num(eventsLost_)+",\"killsOrdered\":"+num(killsOrdered_)+",\"killsLanded\":"+num(killsLanded_)+",\"killsFailed\":"+num(killsFailed_)
             +",\"guestNativeDeathsReceived\":"+num(guestDeathsReceived_)+",\"peerDeathsHeldForLocalPair\":"+num(pairDeathHolds_)
+            +",\"pairedLethalShotsLinked\":"+num(pairedLethalShots_)
             +",\"moves\":"+num(moves_)+",\"movesLate\":"+num(movesLate_)+",\"movesFailed\":"+num(movesFailed_)+",\"followOn\":"+yes(FollowOn())+",\"walks\":"+num(walks_)+",\"walksFailed\":"+num(walksFailed_)+",\"healthLowered\":"+num(healthLowered_)+",\"leashes\":"+num(leashes_)+",\"leashesHeld\":"+num(leashesHeld_)+",\"leashesFailed\":"+num(leashesFailed_)
             +",\"stalePlans\":"+num(stalePlans_)+",\"duplicateEntries\":"+num(duplicateEntries_)+",\"terminalRegressions\":"+num(terminalRegressions_)
             +",\"role\":\""+(role_==Role::Host?"host":"guest")+"\",\"retained\":"+yes(retained)+",\"nativeDead\":"+num(nativeDead)+",\"wireVersion\":"+num(EnemyVersion)+",\"maxDrift\":"+real(maxDrift_)+",\"list\":[";

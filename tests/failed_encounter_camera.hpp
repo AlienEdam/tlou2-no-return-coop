@@ -1,107 +1,128 @@
 #pragma once
 #include "melee_camera.hpp"
+#include "coop_death_scene.hpp"
+#include "encounter_outcome.hpp"
 
 namespace failed_encounter_camera_tests {
 namespace cam=standalone::r26_melee_camera;
 namespace nav=standalone::navigation;
-namespace native=r21_enemy_evaluation_fixture;
+namespace actors=r21_enemy_evaluation_fixture;
+namespace death=standalone::coop_death;
 namespace board=standalone::failed_board;
 
-enum class Change { None, ReplaceGeneration, CloseBoard };
+enum class Change { None, CloseBoard, Recycle, BecomePhysical };
 struct Probe {
-    native::State& actors;
+    actors::State& bodies;
     Change change{};
-    unsigned selections{},resets{},updates{};
-    int screen{},setSelector{},resetSelector{},result{};
-    bool expectedSkip{};
+    bool skip{};
+    unsigned updates{},sets{},resets{};
+    int screen{},active{},reset{},result{};
 };
 inline Probe* probe{};
 
 inline void* __fastcall StockSelection(void* screen,const char*,unsigned,const char*,
                                       const void* selector,const void*,const void*){
     auto& p=*probe;
-    Check(screen==&p.screen&&GetLastError()==163,"the stock camera receives the original destination and entry error");
-    if(selector==&p.setSelector)++p.selections;
-    else {Check(selector==&p.resetSelector,"the stock camera receives the original reset");++p.resets;}
-    SetLastError(291);
-    return &p.result;
+    Check(screen==&p.screen&&GetLastError()==163,"stock receives the physical screen and entry error");
+    if(selector==&p.active){++p.sets;p.screen=53;}
+    else{Check(selector==&p.reset,"stock receives the original reset selector");++p.resets;p.screen=27;}
+    SetLastError(291);return &p.result;
 }
-
 inline void __fastcall StockUpdate(void* controller,std::uintptr_t){
     auto& p=*probe;
-    Check(controller==&p&&GetLastError()==79,"the player's original camera controller still runs");
-    ++p.updates;
+    Check(controller==&p&&GetLastError()==79,"the native controller receives its own update");++p.updates;
     if(p.change==Change::CloseBoard)board::lifetime.Finish(board::lifetime.Active());
-    if(p.change==Change::ReplaceGeneration){
-        auto next=p.actors.partner.Seat();
-        ++next.generation;
-        native::Store(p.actors.partner.address+0x94,next.generation);
-        native::Store(cam::mem::game+0x41227c0,next);
-        nav::EndConstruction(p.actors.partner.address,nav::Self(p.actors.partner.address));
-    }
+    if(p.change==Change::Recycle)actors::Store(p.bodies.partner.address+0x94,p.bodies.partner.gen+1);
+    if(p.change==Change::BecomePhysical)actors::Store(cam::mem::game+0x41227b0,p.bodies.partner.Seat());
+    p.screen=44;SetLastError(163);
+    auto* result=cam::Select<false>(&p.screen,"camera",59,"melee",&p.active,nullptr,nullptr);
+    Check(result==(p.skip?nullptr:&p.result)&&GetLastError()==(p.skip?163u:291u)&&p.screen==(p.skip?44:53),
+          "the active stock screen change belongs to the physical requester");
     SetLastError(163);
-    const auto result=cam::Select<false>(&p.screen,"camera",59,"melee",&p.setSelector,nullptr,nullptr);
-    const auto error=GetLastError();
-    Check(result==(p.expectedSkip?nullptr:&p.result)&&error==(p.expectedSkip?163u:291u),
-          "the active selection preserves the stock result or declines the failed partner request");
-    SetLastError(163);
-    const auto reset=cam::Select<true>(&p.screen,"camera",59,"melee",&p.resetSelector,nullptr,nullptr);
-    Check(reset==&p.result&&GetLastError()==291,"the post-failure reset still returns from stock");
+    result=cam::Select<true>(&p.screen,"camera",59,"melee",&p.reset,nullptr,nullptr);
+    Check(result==(p.skip?nullptr:&p.result)&&GetLastError()==(p.skip?163u:291u)&&p.screen==(p.skip?44:27),
+          "the stock reset can change the physical screen only for its owner");
     SetLastError(731);
 }
 
-inline void Exercise(native::State& actors){
-    Probe p{actors};probe=&p;
-    const auto oldSet=cam::nativeSet;
-    const auto oldUpdate=cam::nativeUpdate;
+inline void Exercise(actors::State& bodies){
+    const auto initialScope=standalone::enemies::scopeVersion.load();
+    const auto initialGeneration=bodies.partner.gen;
+    Probe p{bodies};probe=&p;
+    const auto oldSet=cam::nativeSet;const auto oldUpdate=cam::nativeUpdate;
     const auto current=nav::current,previous=nav::previous,constructing=nav::constructing;
     nav::current={};nav::previous={};nav::constructing={};
     cam::nativeSet=&StockSelection;cam::nativeUpdate=&StockUpdate;
-    Check(cam::remoteUpdates.Prepare(),"the failed-run camera fixture has an update scope");
-    const auto call=[&](std::uintptr_t requester,bool skip,Change change=Change::None){
-        const auto sets=p.selections,resets=p.resets,updates=p.updates;
-        const auto premise=cam::failedRunPartnerSetsSkipped.load();
-        p.expectedSkip=skip;p.change=change;
-        SetLastError(79);
-        cam::Update(&p,requester);
-        Check(GetLastError()==731&&!cam::remoteUpdates.Any()&&p.updates==updates+1&&p.resets==resets+1&&
-              p.selections==sets+(skip?0u:1u)&&cam::failedRunPartnerSetsSkipped.load()==premise+(skip?1u:0u),
-              "the stock set and reset calls, completed update and premise count agree");
+    Check(cam::remoteUpdates.Prepare(),"the camera controller has a fiber-local scope");
+    const auto call=[&](auto player,bool skip,bool failed=false,Change change=Change::None){
+        const auto generic=cam::partnerCameraRequestsSkipped.load(),premise=cam::failedRunPartnerSetsSkipped.load();
+        const auto sets=p.sets,resets=p.resets,updates=p.updates;
+        p.change=change;p.skip=skip;SetLastError(79);cam::Update(&p,player);
+        Check(GetLastError()==731&&!cam::remoteUpdates.Any()&&p.updates==updates+1&&
+              p.sets==sets+!skip&&p.resets==resets+!skip&&
+              cam::partnerCameraRequestsSkipped==generic+(skip?2:0)&&cam::failedRunPartnerSetsSkipped==premise+failed,
+              "the two screen operations, completed controller and distinct premise counters agree");
     };
-    // PC1 forwarded eight completed partner sets followed by the ninth, interrupted stock call.
-    standalone::enemies::worldActive=false;
-    board::lifetime.Fail(1);
-    call(actors.partner.address,false); // A seat without a recorded construction.
-    nav::EndConstruction(actors.partner.address,nav::Self(actors.partner.address));
-    standalone::guest_combat::activeHost=false;
-    for(unsigned i=0;i<9;++i)call(actors.partner.address,true);
-    const auto stats=cam::Stats();
-    Check(stats.find("\"reason\":\"failed run partner active camera\",\"failedEncounter\":1")!=std::string::npos,
-          "a post-failure camera refusal names the native encounter");
-    call(actors.host.address,false);
-    call(actors.other.address,false);
-    call(0,false);
-    native::Store(cam::mem::game+0x41227b0,actors.partner.Seat());
-    call(actors.partner.address,false); // The physical seat takes precedence.
-    native::Store(cam::mem::game+0x41227b0,actors.host.Seat());
-    standalone::guest_combat::activeHost=true;
-    standalone::enemies::worldActive=true;
-    native_join::shared.actorAllowed=false;
-    call(actors.partner.address,false); // A closed actor gate alone was not the recorded premise.
-    standalone::enemies::worldActive=false;
-    call(actors.partner.address,true);
-    call(actors.partner.address,false,Change::ReplaceGeneration);
-    native::Store(actors.partner.address+0x94,actors.partner.gen);
-    native::Store(cam::mem::game+0x41227c0,actors.partner.Seat());
-    call(actors.partner.address,false,Change::CloseBoard);
-    call(actors.partner.address,false);
-    native_join::shared.actorAllowed=true;
-    standalone::enemies::worldActive=true;
+    const auto both=[&](bool failed=false){
+        call(bodies.partner.address,true,failed);call(bodies.host.address,false);
+    };
+    auto& world=standalone::enemies::worldActive;auto& allowed=native_join::shared.actorAllowed;
+    const auto partnerSeat=cam::mem::game+0x41227c0,physicalSeat=cam::mem::game+0x41227b0;
+    for(const bool host:{false,true}){
+        standalone::guest_combat::activeHost=host;
+        actors::Store(physicalSeat,bodies.host.Seat());actors::Store(partnerSeat,bodies.partner.Seat());
+        world=true;allowed=true;both();
+        nav::EndConstruction(bodies.partner.address,nav::Self(bodies.partner.address));
+        for(const auto cause:{death::Cause::GuestOut,death::Cause::HostOut}){
+            const death::Key key{41,82,1,host?2u:1u,{41,82},{3,4},cause};
+            death::channel.Begin(key,host,100);
+            Check(death::channel.Active()==(key.VictimHost()==host?death::Mode::Owner:death::Mode::Observer),
+                  "either player's death opens the physical or observed death camera without a failed board");
+            both();death::channel.Retire();
+        }
+        namespace outcome=standalone::encounter_outcome;
+        auto flow=std::make_unique<outcome::Journal>();
+        outcome::Sample sample{110,1};
+        flow->Begin(1,1,42,sample);
+        flow->Note(flow->Active(),outcome::Message(outcome::Sid("encounter-complete")),sample);
+        world=false;both();
+        flow->Note(flow->Active(),outcome::Message(outcome::Sid("started-animating-post-scores")),sample);
+        Check(!board::lifetime.Active(),"success and its results never acquire a failed-run token");both();
+        const unsigned token=host?2:1;
+        board::lifetime.Fail(token);world=false;
+        for(int i=0;i<9;++i)both(true); // Eight completed stock sets and the interrupted ninth in run 2.
+        call(bodies.partner.address,true,false,Change::CloseBoard);
+        both(); // Post-failure results after the failed-board lease closed.
+        world=true;allowed=false;both(); // A disconnect can close the actor gate first.
+        flow->Begin(2,2,44,{120,2});
+        flow->Note(flow->Active(),outcome::Message(outcome::Sid("rogue-run-abandoned")),{130,2});
+        flow->Suspend();world=false;both(); // Quit to menu while both seats still resolve.
+        actors::Store(partnerSeat,cam::mem::Handle{});both(); // Late hideout worker after seat removal.
+        actors::Store(bodies.partner.address+0x0c,std::uint8_t{1});both(); // Retail has marked this body retired.
+        actors::Store(bodies.partner.address+0x0c,std::uint8_t{});
+        actors::Store(physicalSeat,cam::mem::Handle{});call(bodies.partner.address,true); // Menu unloads the physical seat.
+        actors::Store(physicalSeat,bodies.host.Seat());actors::Store(partnerSeat,bodies.partner.Seat());
+        ++bodies.partner.gen;actors::Store(bodies.partner.address+0x94,bodies.partner.gen);
+        actors::Store(partnerSeat,bodies.partner.Seat());
+        nav::EndConstruction(bodies.partner.address,nav::Self(bodies.partner.address));
+        ++standalone::enemies::scopeVersion;flow->Begin(3,3,45,{140,3});
+        world=true;allowed=true;both(); // A new encounter and a new partner generation.
+        call(bodies.partner.address,false,false,Change::BecomePhysical);
+        actors::Store(physicalSeat,bodies.host.Seat());
+        call(bodies.partner.address,false,false,Change::Recycle);
+        actors::Store(bodies.partner.address+0x94,bodies.partner.gen);
+        call(bodies.other.address,false);call(std::uintptr_t{},false);
+    }
+    Check(cam::Stats().find("\"reason\":\"failed run partner active camera\"")!=std::string::npos,
+          "the failed-run subset names the intercepted native encounter");
+    standalone::enemies::scopeVersion=initialScope;
+    bodies.partner.gen=initialGeneration;actors::Store(bodies.partner.address+0x94,initialGeneration);
+    actors::Store(partnerSeat,bodies.partner.Seat());
     nav::current=current;nav::previous=previous;nav::constructing=constructing;
     cam::remoteUpdates.Close();cam::nativeSet=oldSet;cam::nativeUpdate=oldUpdate;probe=nullptr;
 }
 inline void Run(){
-    native::NativeBoundary(&Exercise);
-    std::puts("PASS r331 failed-run partner camera sets stop before stock while physical sets and stock resets complete");
+    actors::NativeBoundary(&Exercise);
+    std::puts("PASS r331 displayed partner camera sets and resets preserve the physical screen across both seats and encounter transitions");
 }
 }

@@ -123,6 +123,38 @@ class EnemyMotionTests(unittest.TestCase):
         g["relocations"]=[[0,102,START+2*STEP-2,4,0,[3,1,2],[9,1,2],[9,1,2],102]]
         self.assertEqual(results(batch(True),g)["byArchetype"]["stalker"]["signedStepsOver1m"],0)
 
+    def test_solo_launch_snapshot_cannot_replace_the_role_that_recorded_motion(self):
+        for host in (True, False):
+            role = "host" if host else "guest"
+            other = "guest" if host else "host"
+            with self.subTest(role=role), tempfile.TemporaryDirectory() as temp:
+                folder = Path(temp)
+                seat = folder/"PC1"
+                seat.mkdir()
+                launch = dict(build="local", processId=7, processCreationFiletime=15)
+                played = dict(launch, role=role, enemyMotion=dict(observations=7, writerCalls={"body": 18}))
+                idle = dict(launch, role=other, enemyMotion=dict(observations=0, writerCalls={"body": 0}))
+                pinned = seat/"NoReturnStandalone.status.7.15.json"
+                journal = seat/"NoReturnStandalone.enemy-motion.7.15.jsonl"
+                journal.write_text(json.dumps(batch(host))+"\n")
+                def score(current, older):
+                    pinned.write_text(json.dumps(older))
+                    return motion.score_session(folder, {"PC1":"PC1"}, {"PC1":current}, lambda _: None)
+                for current, older in ((played,idle), (idle,played)):
+                    result = score(current, older)
+                    self.assertEqual((len(result["files"]),result["issues"]), (1,[]))
+                    if host:
+                        self.assertEqual(result["writerCoverage"], [])
+                    else:
+                        self.assertEqual(result["writerCoverage"][0]["body"],18)
+                conflict = dict(played, role=other)
+                result = score(played, conflict)
+                self.assertEqual(result["files"], [])
+                self.assertIn("conflicting launch roles", result["issues"][0])
+                journal.write_text(json.dumps(batch(not host))+"\n")
+                with self.assertRaisesRegex(ValueError, "invalid motion actor or role"):
+                    score(played, idle)
+
     def test_journal_manifest_crash_tail_and_unobserved_occurrence(self):
         with tempfile.TemporaryDirectory() as temp:
             folder=Path(temp);statuses={};manifest={"machines":{}}

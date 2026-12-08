@@ -409,7 +409,9 @@ def score_session(folder, seats, statuses, classify):
         status = statuses.get(seat,{})
         if not directory.is_dir():
             continue
-        launches = {}
+        roles = defaultdict(set)
+        observed_roles = defaultdict(set)
+        writer_samples = {}
         snapshots = [status]
         for path in directory.glob("NoReturnStandalone.status.*.*.json"):
             snapshots.append(json.loads(path.read_bytes()))
@@ -418,17 +420,24 @@ def score_session(folder, seats, statuses, classify):
                 continue
             proc = snapshot.get("processId"),snapshot.get("processCreationFiletime")
             role = snapshot.get("role")
-            if all(proc) and role in ("host","guest"):
-                launches[proc] = role == "host"
+            stats = snapshot.get("enemyMotion", {})
+            if all(proc) and role in ("host", "guest"):
+                roles[proc].add(role)
+                if stats.get("observations", 0) or stats.get("savedDraws", 0):
+                    observed_roles[proc].add(role)
             for b in snapshot.get("enemies",{}).get("waveSpawnOrder",{}).get("history",[]):
                 k = tuple(b.get(n,0) for n in ("hostBoot","guestBoot","run","encounter","spawner","occurrence","hostId","guestId"))
                 if all(k[:5]) and all(k[6:]):
                     births.add((k,classify(b.get("archetype"))))
-            stats = snapshot.get("enemyMotion",{})
-            if "writerCalls" in stats and role=="guest":
-                cap.writer_counters[name,proc]=dict(seat=name,process=proc,**stats["writerCalls"])
+            if "writerCalls" in stats and role == "guest":
+                count = stats.get("observations", 0)
+                if proc not in writer_samples or count > writer_samples[proc][0]:
+                    writer_samples[proc] = count, stats["writerCalls"]
             if stats.get("queueDrops"):
                 cap.issues.append(f"{name} PID {proc[0]} reports {stats['queueDrops']} motion queue drops")
+        for proc, (_, counters) in writer_samples.items():
+            if (observed_roles[proc] or roles[proc]) == {"guest"}:
+                cap.writer_counters[name,proc] = dict(seat=name,process=proc,**counters)
         receipts = {v["path"]:v["sha256"] for v in machines.get(name,{}).get("files",[])
                     if isinstance(v,dict) and FILE.fullmatch(v.get("path",""))}
         if status.get("enemyMotion",{}).get("observations") and not any(directory.glob("NoReturnStandalone.enemy-motion.*.*.jsonl")):
@@ -438,13 +447,17 @@ def score_session(folder, seats, statuses, classify):
             if not match:
                 continue
             proc = tuple(map(int,match.groups()))
-            if proc not in launches:
+            launch_roles = observed_roles[proc] or roles[proc]
+            if not launch_roles:
                 cap.issues.append(f"{name}/{path.name} has no matching launch status")
+                continue
+            if len(launch_roles) != 1:
+                cap.issues.append(f"{name}/{path.name} has conflicting launch roles")
                 continue
             if manifest.exists() and path.name not in receipts:
                 cap.issues.append(f"{name}/{path.name} is absent from the collector manifest")
                 continue
-            cap.read(path,(name,*proc),launches[proc],receipts.get(path.name))
+            cap.read(path,(name,*proc),"host" in launch_roles,receipts.get(path.name))
         cap.issues.extend(f"{name}/{p} is missing" for p in receipts if not (directory/p).is_file())
     return score_capture(cap,births)
 

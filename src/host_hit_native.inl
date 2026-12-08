@@ -266,8 +266,17 @@ struct NativeHost {
         const bool terminal=e.cause==hits::Cause::Finisher||
             (requested>=obs.health&&!practice::Exact(victim.id,obs.victim.component));
         enemies::Game game{context};
-        if(terminal&&game.PeerDeathState(victim.id)!=encounter_join::PeerDeath::Ready){
-            bulletWaitReason="waiting for local paired action";return false;
+        if(terminal){
+            const auto state=game.PeerDeathState(victim.id);
+            if(state!=encounter_join::PeerDeath::Ready){
+                if(state==encounter_join::PeerDeath::Paired&&hits::TerminalImpact(e)&&
+                   InfectedHealthTarget(native::game,address)){
+                    std::uintptr_t component{};float hp{};
+                    if(ReadHealth(native::game,victim,address,obs.victim.component,component,hp)&&current())
+                        hits::RecordPairedLethalShot(enemies::book,e,row,obs.victim,hp,receivedAt,GetTickCount64());
+                }
+                bulletWaitReason="waiting for local paired action";return false;
+            }
         }
         issuedSource={source.handle.slot,source.handle.generation,source.id};
         // Leave the receipt pending until the immortal runner has refilled enough to measure this hit.

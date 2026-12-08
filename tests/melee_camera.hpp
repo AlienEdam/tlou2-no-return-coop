@@ -90,8 +90,8 @@ inline void Exercise(baseFixture::State& actors){
     Store(actors.partner.address+0x180,cam::Id{19});Store(actors.partner.address+0x5239,std::uint8_t{1});
     update(actors.partner.address,true);
     Store(actors.partner.address+0x180,cam::Id{45});Store(actors.partner.address+0x5239,std::uint8_t{});
-    native_join::shared.actorAllowed=false;update(actors.partner.address,false);native_join::shared.actorAllowed=true;
-    standalone::enemies::worldActive=false;update(actors.partner.address,false);standalone::enemies::worldActive=true;
+    native_join::shared.actorAllowed=false;update(actors.partner.address,true);native_join::shared.actorAllowed=true;
+    standalone::enemies::worldActive=false;update(actors.partner.address,true);standalone::enemies::worldActive=true;
     standalone::guest_combat::activeHost=false;update(actors.partner.address,true);standalone::guest_combat::activeHost=true;
     const bool wasFiber=IsThreadAFiber()!=FALSE;
     s.mainFiber=wasFiber?GetCurrentFiber():ConvertThreadToFiber(nullptr);s.otherFiber=CreateFiber(0,&OtherFiber,nullptr);

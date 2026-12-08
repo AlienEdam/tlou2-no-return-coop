@@ -1002,6 +1002,7 @@ void TestInfectedClipBanks();
 #include "melee_blend.hpp"
 #include "infected_visibility.hpp"
 #include "relocated_lethal.hpp"
+#include "paired_lethal_shot.hpp"
 #include "start_state.hpp"
 #include "internet_join.hpp"
 #include "join_code.hpp"
@@ -1369,6 +1370,7 @@ int main(int argc,char** argv){
         melee_blend_tests::Run(inputs);
         infected_visibility_tests::Run(inputs);
         relocated_lethal_tests::Run(inputs);
+        paired_lethal_shot_tests::Run();
     }
     r269_tests::Run();
     pin_entry_tests::Run();
