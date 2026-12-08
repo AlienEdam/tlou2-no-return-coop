@@ -59,6 +59,7 @@ struct Event {
     std::optional<Direction> before,after;
     Site site{};Seat seat{Seat::Unknown};
     bool skipped{},paired{},host{};
+    Id failedEncounter{};
 };
 struct Decision {Event event;mem::Handle physical;};
 inline Decision Begin(Site site,std::uintptr_t requester,Participants pair){
@@ -129,6 +130,7 @@ public:
                    <<SeatNames[static_cast<unsigned>(e.seat)]<<"\",\"physicalActor\":";id(e.physicalActor);
                 out<<",\"physicalGeneration\":";id(e.physicalGeneration);out<<",\"requester\":";id(e.requester);
                 out<<",\"target\":";id(e.target);out<<",\"attacker\":";id(e.pair.attacker);out<<",\"defender\":";id(e.pair.defender);
+                if(e.failedEncounter)out<<",\"reason\":\"failed run partner active camera\",\"failedEncounter\":"<<e.failedEncounter;
                 out<<",\"lookBefore\":";LookJson(out,e.before);out<<",\"lookAfter\":";LookJson(out,e.after);out<<'}';
             }
         }

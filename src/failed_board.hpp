@@ -23,6 +23,8 @@ public:
     }
 };
 
+inline Lifetime lifetime;
+
 enum class Remedy {None, AskTutorial, PushBackground, PushScores, ShowScores, FocusScores};
 struct Incarnation {Id slot{};unsigned generation{};Id topSlot{};unsigned topGeneration{};bool operator==(const Incarnation&)const=default;};
 struct Frame {

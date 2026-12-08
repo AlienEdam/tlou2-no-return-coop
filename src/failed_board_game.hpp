@@ -18,7 +18,6 @@ inline constexpr Id Stack=Sid("hudMenuStack"),Score=Sid("t2r-menu-post/page-scor
 inline constexpr Id ScorePage=Sid("canvas.hudRoot.hudMenuStack.t2r-menu-post/page-scores");
 inline constexpr Id Background=Sid("canvas.hudRoot.hudMenuStack.t2r-menu-post/page-bg");
 inline constexpr Id DeathCard=Sid("tutorial-pause-card-death");
-inline Lifetime lifetime;
 inline std::atomic<Id> tutorialFor{};
 inline bool supported{};
 inline std::atomic<unsigned> heldFrames{},tutorialRetries{},backgroundRequests{},scoreRequests{},showRequests{},focusRequests{};

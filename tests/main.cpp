@@ -861,6 +861,7 @@ void TestInfectedClipBanks();
 #include "finisher_occupancy.hpp"
 #include "runner_contact.hpp"
 #include "finisher_camera.hpp"
+#include "failed_encounter_camera.hpp"
 #include "signed_knife_chain.hpp"
 #include "signed_flinch.hpp"
 #include "signed_occupancy.hpp"
@@ -1218,6 +1219,7 @@ int main(int argc,char** argv){
             finisher_occupancy_tests::Run();
             runner_contact_parent_tests::Run();
             finisher_camera_tests::Run();
+            failed_encounter_camera_tests::Run();
         signed_knife_chain_tests::Run();
             signed_flinch_tests::Run();
             signed_occupancy_tests::Run();

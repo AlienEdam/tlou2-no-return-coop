@@ -1,5 +1,7 @@
 #pragma once
 #include "melee_camera_events.hpp"
+#include "failed_board.hpp"
+#include "partner_navigation.hpp"
 #include "third_party/minhook/include/MinHook.h"
 
 namespace standalone::r26_melee_camera {
@@ -43,9 +45,15 @@ inline const std::array<DirectCall,4> directCalls{{
 }};
 inline UpdateFn nativeUpdate{};
 inline SetFn nativeSet{};
-struct Request {std::uintptr_t player{};bool remote{};};
+struct Request {
+    std::uintptr_t player{};
+    bool remote{};
+    Id failedEncounter{};
+    mem::Handle failedPartner{};
+};
 inline eval::FiberValues<Request> remoteUpdates;
 inline std::atomic<Id> setSkipped{},resetSkipped{},stockSet{},stockReset{};
+inline std::atomic<Id> failedRunPartnerSetsSkipped{};
 
 inline std::atomic<Id> seatOnlyUpdates{},lastSeatOnlyAt{};
 inline std::array<std::atomic<Id>,4> directSkipped{},lastDirectAt{};
@@ -106,8 +114,21 @@ inline void __fastcall Update(void* controller,std::uintptr_t player){
     bool seatOnly=false;
     const bool remote=IsRemoteRequester(player,&seatOnly);
     if(seatOnly){++seatOnlyUpdates;lastSeatOnlyAt=GetTickCount64();}
-    const Request request{player,remote};
+    Request request{player,remote};
+    if(!remote&&player&&(request.failedEncounter=failed_board::lifetime.Active())!=0){
+        const auto partner=mem::Seat(1);
+        if(partner.slot&&mem::Resolve(partner)==player)request.failedPartner=partner;
+    }
     remoteUpdates.Within(&request,&StockUpdate,&call);
+}
+inline bool FailedRunPartnerSet(const Request& request,const melee_camera_events::Decision& decision){
+    const auto& e=decision.event;
+    // The results board can outlive worldActive while the same displayed partner still runs its melee update.
+    return request.failedPartner.slot&&!e.paired&&e.seat==melee_camera_events::Seat::Partner&&
+           e.requester==eval::PartnerId&&e.physicalActor==eval::PlayerId&&
+           navigation::IsPartner(request.player)&&mem::Seat(0)==decision.physical&&
+           mem::Seat(1)==request.failedPartner&&mem::Resolve(request.failedPartner)==request.player&&
+           failed_board::lifetime.Active()==request.failedEncounter;
 }
 template<bool Reset>
 inline void* __fastcall Select(void* camera,const char* file,unsigned line,const char* caller,
@@ -116,7 +137,13 @@ inline void* __fastcall Select(void* camera,const char* file,unsigned line,const
     const auto* request=remoteUpdates.Any()?remoteUpdates.Current():nullptr;
     const auto site=Reset?melee_camera_events::Site::Reset:melee_camera_events::Site::Set;
     auto decision=melee_camera_events::Begin(site,request?request->player:0);
-    if(request&&request->remote){
+    if constexpr(!Reset){
+        if(request&&!request->remote&&FailedRunPartnerSet(*request,decision)){
+            decision.event.failedEncounter=request->failedEncounter;
+            ++failedRunPartnerSetsSkipped;
+        }
+    }
+    if(request&&(request->remote||decision.event.failedEncounter)){
         (Reset?resetSkipped:setSkipped).fetch_add(1,std::memory_order_relaxed);
         melee_camera_events::Finish(decision,true);
         SetLastError(error);return nullptr;
@@ -171,6 +198,7 @@ inline std::string Stats(){
     std::ostringstream out;
     out<<"{\"remoteSetSkipped\":"<<setSkipped<<",\"remoteResetSkipped\":"<<resetSkipped
        <<",\"stockSet\":"<<stockSet<<",\"stockReset\":"<<stockReset
+       <<",\"failedRunPartnerSetsSkipped\":"<<failedRunPartnerSetsSkipped
        <<",\"animatedPartnerStartsSkipped\":"<<animatedSkipped<<",\"seatOnlyCameraUpdates\":"<<seatOnlyUpdates<<",\"lastSeatOnlyTick\":"<<lastSeatOnlyAt<<",\"directMeleeSelections\":[";
     for(std::size_t i=0;i<directCalls.size();++i){
         if(i)out<<',';
