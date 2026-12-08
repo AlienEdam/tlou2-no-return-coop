@@ -87,8 +87,8 @@ inline void Run(){
         "unknown looks and lost bindings cannot query or want a facial bank");
     Check(banks.Poll(Swim,100,young,current,identify)&&banks.Status().faceTotal==1&&banks.Status().faceWanted==1&&
         !banks.Status().faceReady&&std::string_view(banks.Status().facePackage)==YoungEllieFace&&
-        banks.Status().meleeWanted==2&&young.wants.size()==3&&banks.WaitingForFace(Swim,100),
-        "the mounted look requests the young facial bank and the two existing melee banks");
+        banks.Status().meleeWanted==8&&young.wants.size()==9&&banks.WaitingForFace(Swim,100),
+        "the mounted look requests the young facial bank, Ellie melee and the shared paired-action banks");
     int held{};
     Check(banks.KnownWant(YoungEllieFace,young,held)&&held==1&&young.wants[YoungEllieFace]==1&&
         !banks.Poll(Swim,1099,young,current,identify)&&resolutions==1&&!banks.WaitingForFace(Swim,2600),

@@ -36,9 +36,9 @@ struct HoldLifetime {
     Grab grab{};
     std::array<Actor,3> actors{};
     victim_roots::Action action{};
-    Id episode{},serial{};
+    Id episode{},serial{},witnessFrame{};
     bool sharedLastFrame{};
-    Grab Bind(Grab observed,const std::array<Actor,3>& current,const victim_roots::Action& native,Id ownerEpisode,bool sharedAction){
+    Grab Bind(Grab observed,const std::array<Actor,3>& current,const victim_roots::Action& native,Id ownerEpisode,bool sharedAction,bool witnessed=false){
         const bool sameCast=grab&&grab.target==observed.target&&grab.variant==observed.variant&&
             grab.victimHost==observed.victimHost&&actors==current;
         const bool sameAllocation=action.instance&&action.instance==native.instance&&action.generation&&
@@ -47,14 +47,20 @@ struct HoldLifetime {
         if(sameCast&&episode&&!ownerEpisode)return {};
         const bool nativeSuccessor=sharedLastFrame&&sharedAction&&action.instance!=native.instance&&action.name==native.name&&
             victim_roots::Follows(native.lineage,action.lineage);
-        const bool sameHold=episode&&ownerEpisode?episode==ownerEpisode:(sameAllocation||nativeSuccessor);
+        // Both controllers can rebuild the same stock loop between script ticks, independently of
+        // allocation or phase numbering. The caller must have witnessed this pair continuously.
+        const bool compatibleLineage=!action.lineage.Valid()||!native.lineage.Valid()||
+            (native.lineage.id==action.lineage.id&&native.lineage.context==action.lineage.context&&native.lineage.step>=action.lineage.step);
+        const bool sameLoop=witnessed&&compatibleLineage&&action.name==native.name&&
+            action.generation&&native.generation&&action.instance&&native.instance;
+        const bool sameHold=episode&&ownerEpisode?episode==ownerEpisode:(sameAllocation||nativeSuccessor||sameLoop);
         const bool continued=sameCast&&sameHold;
         observed.token=continued?grab.token:++serial;
         if(!continued||ownerEpisode)episode=ownerEpisode;
         actors=current;action=native;grab=observed;sharedLastFrame=sharedAction;
         return grab;
     }
-    void End(){grab={};episode=0;sharedLastFrame=false;}
+    void End(){grab={};episode=witnessFrame=0;sharedLastFrame=false;}
 };
 struct NativeSync {Id scope{},through{};Attempt id{};Cast cast{};Family family{Family::Knife};};
 inline std::atomic<std::shared_ptr<const NativeSync>> nativeSync,observerSync;
@@ -68,6 +74,8 @@ inline bool PlayersOverlap(mem::Handle physical,mem::Handle partner,Id now){
 struct Candidate {
     Id scope{},at{};Grab grab{};Cast cast{};Reach reach{};RescueDraws placement{};bool measured{};
     const char* helperRefusal{};
+    std::optional<ClipDecision> decision{};
+    Id clipOfferSequence{};
     const char* Refusal() const{
         if(reach==Reach::Unmeasured)return "helper or infected placement unavailable";
         if(reach==Reach::Behind)return "infected outside helper facing";
@@ -113,6 +121,7 @@ inline std::atomic<bool> inputEnabled{};
 struct ClearWatch { Id scope{},through{};Attempt id{};std::array<Id,3> actors{};};
 inline std::atomic<std::shared_ptr<const ClearWatch>> clearWatch;
 inline Cast reservedCast;
+inline bool reservedWithReadiness{};
 inline std::atomic<bool> watching{};
 struct PollFrame {Id queue{},body{};bool tested{},pressed{};};
 inline thread_local PollFrame* polling{};
@@ -121,7 +130,7 @@ inline bool SameQueue(Id body,Id queue){
         queue==ctl+0x1a0&&mem::Read(ctl+0x118,owner)&&owner==body;
 }
 inline void ResetInput(Id scope){
-    std::lock_guard lock(inputLock);inputScope=scope;choice={};saved={};reservedCast={};watching=false;traceUntil=0;
+    std::lock_guard lock(inputLock);inputScope=scope;choice={};saved={};reservedCast={};reservedWithReadiness=false;watching=false;traceUntil=0;
     tracePress={};mappedPress={};edgeOffer.reset();traceHelper={};comboDown=comboKnown=false;inputEnabled=false;offered.store({});clearWatch.store({});
 }
 inline bool __fastcall Combo(Id pad,Id name,bool mode){
@@ -182,8 +191,8 @@ inline void __fastcall Queue(Id queue,Id sid,const Vector* direction,const Vecto
              reason="original melee command unreadable";
          if(!reason&&!choice.Reserve(c->grab,observed.press,mappedAt))reason="another rescue owns the melee command";
          if(!reason){
-             saved={c->cast.actor[0],polling->body,queue,inputScope,d,s,time,merge,flag};reservedCast=c->cast;
-             channel.Publish(inputScope,mappedAt,choice.current,Step::Request);
+             saved={c->cast.actor[0],polling->body,queue,inputScope,d,s,time,merge,flag};reservedCast=c->cast;reservedWithReadiness=c->decision.has_value();
+             channel.Publish(inputScope,mappedAt,choice.current,Step::Request,{},false,Family::Knife,c->decision);
              journal.Note("original queue entry reserved",inputScope,choice.current);
              SetLastError(error);return;
          }
@@ -191,6 +200,10 @@ inline void __fastcall Queue(Id queue,Id sid,const Vector* direction,const Vecto
          const auto& latest=c?*c:sample;
          const unsigned mask=(latest.reach!=Reach::Contact?1u:0u)|(latest.helperRefusal?2u:0u);
          journal.Note("ordinary queue pass-through",inputScope,observed,mask,latest.cast.Ids(),latest.cast.Gens(),nullptr,reason);
+         if(sample.decision){
+             const ClipDecision declined{0,ReasonCode(reason)};
+             channel.Publish(inputScope,now,observed,Step::Passed,{},false,Family::Knife,declined);
+         }
      }}
     pass();
 }
@@ -211,7 +224,7 @@ inline void __fastcall PollInput(Id queue,Id body){
          searchBegins=searchEnds=0;
      }}
     if(replay.queue){
-        journal.Note("original queue entry restored",replay.scope,attempt,0,{}, {},nullptr,"grab owner authorized ordinary melee");
+        journal.Note("original queue entry restored",replay.scope,attempt);
         stockEnqueue(queue,Symbol("melee-attack"),&replay.direction,&replay.strength,QueueTime(body,replay.time),replay.merge,replay.flag);
     }
     PollFrame frame{queue,body};auto* prior=polling;polling=&frame;

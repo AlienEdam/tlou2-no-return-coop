@@ -42,10 +42,10 @@ inline void Run(){
             pending.Poll(festival,101,changing,valid,identify)&&changing.records[face].requests==1,
             "native asset callbacks that lose their player keep the single held want and never publish stale readiness");
     }
-    Check(banks.Poll(festival,100,r,valid,identify)&&banks.WaitingForFace(festival,100)&&r.records.size()==3&&
+    Check(banks.Poll(festival,100,r,valid,identify)&&banks.WaitingForFace(festival,100)&&r.records.size()==8&&
         std::string_view(banks.Status().facePackage)==face&&banks.Status().faceTotal==1&&banks.Status().faceWanted==1&&
-        !banks.Status().faceReady&&banks.Status().meleeWanted==2&&banks.Status().meleeReady==1,
-        "Jesse's pre-spawn poll requests the peer face and both infected-melee retarget banks");
+        !banks.Status().faceReady&&banks.Status().meleeWanted==7&&banks.Status().meleeReady==1,
+        "Jesse's pre-spawn poll requests his face and the shared paired melee banks");
     int existing{};
     Check(banks.KnownWant(face,r,existing)&&existing==1&&r.records[face].requests==1&&
         !banks.KnownWant("unrelated-level",r,existing),"collector shares a retained face reference without acquiring arbitrary packages");

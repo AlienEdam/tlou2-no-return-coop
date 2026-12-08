@@ -75,14 +75,66 @@ template<class Available> Id MissingClip(const Move& move,Available available){
     for(unsigned i=0;i<move.clips.size();++i)if(!available(i,move.clips[i]))return move.clips[i];
     return 0;
 }
+constexpr unsigned FamilyBit(Family family){return 1u<<static_cast<unsigned>(family);}
+inline constexpr unsigned AllFamilies=FamilyBit(Family::Knife)|FamilyBit(Family::Blade)|FamilyBit(Family::Fists);
+template<class Available> unsigned ReadyFamilies(const Grab& grab,unsigned offered,Available available){
+    unsigned ready{};
+    for(auto family:{Family::Knife,Family::Blade,Family::Fists}){
+        const auto bit=FamilyBit(family);
+        if((offered&bit)&&!MissingClip(grab.Stock(family),available))ready|=bit;
+    }
+    return ready;
+}
+// These values travel only between peers which advertised rescue readiness.
+enum class Refusal : std::uint8_t {
+    None,OwnerClips,HelperClips,StockFit,StartFrame,Expired,Canceled,Changed,Ended,Legacy,
+    Encounter,Infected,Hold,Occupied,SwingRoles,SwingPerformer,SwingPartner,Controller,
+    Behind,Unmeasured,Distance,Contact,Held,QueueExpired,EdgeExpired,OfferEnded,QueueScope,
+    QueueGrab,OfferExpired,Binding,Command,Reserved,StockFault,NoReadiness,Count
+};
+inline constexpr std::array RefusalNames{
+    "", "grab owner cannot resolve rescue role clips", "helper cannot resolve offered rescue role clips",
+    "stock rescue fit declined", "stock start frame unavailable", "melee press expired before stock commit",
+    "request canceled", "grab token changed", "grab ended or unverified", "grab owner authorized ordinary melee",
+    "rescue encounter changed", "infected binding changed", "victim hold changed", "helper melee action occupied",
+    "helper swing roles unreadable", "helper swing performer changed", "helper swing has another participant",
+    "helper melee controller unreadable", "infected outside helper facing", "helper or infected placement unavailable",
+    "infected outside melee acquisition range", "helper outside stock rescue range", "button held before grab offer",
+    "melee press expired before queue", "grab offer expired at press", "grab offer ended before queue",
+    "encounter changed before queue", "grab changed before queue", "grab offer expired before queue",
+    "rescue actor binding unavailable or changed", "original melee command unreadable",
+    "another rescue owns the melee command", "stock rescue evaluation interrupted", "helper clip readiness not yet received"
+};
+static_assert(RefusalNames.size()==static_cast<unsigned>(Refusal::Count));
+inline const char* Name(Refusal reason){return RefusalNames[static_cast<unsigned>(reason)];}
+inline Refusal ReasonCode(std::string_view reason){
+    const auto found=std::find(RefusalNames.begin(),RefusalNames.end(),reason);
+    return found==RefusalNames.end()?Refusal::StockFault:static_cast<Refusal>(found-RefusalNames.begin());
+}
+struct ClipDecision {
+    unsigned families{};
+    Refusal refusal{};
+    bool operator==(const ClipDecision&) const=default;
+};
+template<class Available> ClipDecision HelperClips(const Grab& grab,unsigned offered,Available available){
+    const auto ready=ReadyFamilies(grab,offered,available);
+    return {ready,ready?Refusal::None:offered?Refusal::HelperClips:Refusal::OwnerClips};
+}
+template<class Try> std::optional<Family> SelectForPress(bool extended,const std::optional<ClipDecision>& request,Try attempt){
+    return SelectStock(extended,[&](Family family){
+        if(request&&!(request->families&FamilyBit(family)))return Trial::Next;
+        return attempt(family);
+    });
+}
 struct Attempt {
     Grab grab{};
     Id press{}; // Monotonic on the helper within this authenticated encounter.
     bool operator==(const Attempt&) const=default;
 };
-enum class Step : unsigned char {Offer=1,Request,Cancel,Ordinary,Started,Phase,Released};
+enum class Step : unsigned char {Offer=1,Request,Cancel,Ordinary,Started,Phase,Released,Passed};
 inline unsigned Lane(Step s){
     if(s==Step::Offer)return 0;
+    if(s==Step::Passed)return 4;
     if(s==Step::Request||s==Step::Cancel)return 1;
     return s==Step::Phase||s==Step::Released?3:2;
 }
@@ -129,11 +181,13 @@ struct HelperChoice {
 };
 struct OwnerChoice {
     Attempt last{};
+    Id rejectedWhileBusy{};
     Step result{Step::Ordinary};
     template<class Start> Step Decide(const Attempt& id,const Grab& live,bool fresh,bool cancel,Start start,
                                       bool waitingForContact=false){
         if(!id.press||id.press<=last.press)return id==last?result:Step::Ordinary;
-        if(result==Step::Started)return Step::Ordinary;
+        if(id.press<=rejectedWhileBusy)return Step::Ordinary;
+        if(result==Step::Started){rejectedWhileBusy=id.press;return Step::Ordinary;}
         if(!cancel&&fresh&&live&&id.grab==live&&waitingForContact)return Step::Request;
         last=id;result=Step::Ordinary;
         if(!cancel&&fresh&&live&&id.grab==live&&start())result=Step::Started;
@@ -149,6 +203,7 @@ struct Message {
     unsigned age{};
     bool placement{};
     Family family{Family::Knife};
+    std::optional<ClipDecision> decision{};
     bool CarriesPlacement() const{return placement||step==Step::Phase;}
     unsigned RoleMask() const{
         unsigned mask{};for(unsigned i=0;i<draws.size();++i)if(draws[i].clip)mask|=1u<<i;
@@ -160,9 +215,23 @@ struct Message {
 };
 inline bool Valid(const Message& m,bool senderHost){
     const auto& g=m.id.grab;
-    if(!g||!m.sequence||m.step<Step::Offer||m.step>Step::Released||m.family>Family::Fists||
+    if(!g||!m.sequence||m.step<Step::Offer||m.step>Step::Passed||m.family>Family::Fists||
        (m.family!=Family::Knife&&m.step<Step::Started)||
-       (m.step==Step::Offer)!=(m.id.press==0)||g.victimHost!=(Lane(m.step)==1?!senderHost:senderHost))return false;
+       (m.step==Step::Offer)!=(m.id.press==0)||g.victimHost!=((Lane(m.step)==1||m.step==Step::Passed)?!senderHost:senderHost))return false;
+    if(m.step==Step::Passed&&!m.decision)return false;
+    if(m.decision){
+        const auto& d=*m.decision;
+        if(d.families>AllFamilies||d.refusal>=Refusal::Count||m.CarriesPlacement()||m.family!=Family::Knife)return false;
+        switch(m.step){
+            case Step::Offer: if(d.refusal!=Refusal::None)return false;break;
+            case Step::Request:
+                if(d.families?d.refusal!=Refusal::None:(d.refusal!=Refusal::OwnerClips&&d.refusal!=Refusal::HelperClips))return false;
+                break;
+            case Step::Cancel: if(d.families||d.refusal!=Refusal::Expired)return false;break;
+            case Step::Ordinary: case Step::Passed: if(d.families||d.refusal==Refusal::None)return false;break;
+            default:return false;
+        }
+    }
     if(!m.CarriesPlacement())return true;
     if(m.step!=Step::Phase&&m.step!=Step::Started&&m.step!=Step::Released)return false;
     bool observed=false;

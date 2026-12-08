@@ -15,6 +15,7 @@
 #include "../../partner_backpack_clips.hpp"
 #include "../../tw_player_pose_copy.hpp"
 #include "../../players.hpp"
+#include "../../paired_melee_assets.hpp"
 #include "../../lib/method6/enemy/player_face.hpp"
 #include <bitset>
 #include "net-debug.hpp"
@@ -375,6 +376,30 @@ static uintptr_t LookupAnimExact(uint32_t skelId, uint64_t nameId) {
 
 uintptr_t TwLookupExact(uint32_t source, uint64_t name) { return LookupAnimExact(source,name); }
 
+static standalone::clicker_pose::ResolvedClip FinisherRoleClip(uintptr_t actor,uintptr_t job,uint64_t clip){
+    const auto rig=Rd<uint32_t>(job+SKEL_SKELID),hierarchy=SkelHierId(job);
+    if(!g_base||!San(actor)||!San(job)||!rig||!hierarchy)return {};
+    const auto asset=standalone::paired_melee_assets::Resolve(rig,clip,LookupAnimExact,[&]{
+        const auto tables=tw_anim_host::TablesForActor(actor);
+        return tables.skel==job?LookupAnimPtr(tables.table,clip):0;
+    },[&](uintptr_t art){
+        const auto data=Rd<uintptr_t>(art+0x38);
+        return San(data)&&Rd<uint64_t>(art+0x18)==clip&&Rd<uint32_t>(data+4)==hierarchy&&PerformerFrameCount(art)>=2;
+    });
+    return {asset,PerformerFrameCount(asset)};
+}
+
+bool standalone::r97_players::HasDrawableRole(uintptr_t actor,uint64_t clip){
+    if(!g_base||!San(actor))return false;
+    const auto instance=Rd<uintptr_t>(actor+0x1c0);
+    const auto rig=San(instance)?Rd<uintptr_t>(instance+0x28):0;
+    if(!San(rig))return false;
+    const auto hierarchy=Rd<uintptr_t>(rig+0x50);
+    return San(hierarchy)&&Rd<uintptr_t>(instance+0xd8)==hierarchy&&FinisherRoleClip(actor,rig,clip).animation&&
+           Rd<uintptr_t>(actor+0x1c0)==instance&&Rd<uintptr_t>(instance+0x28)==rig&&
+           Rd<uintptr_t>(instance+0xd8)==hierarchy&&Rd<uintptr_t>(rig+0x50)==hierarchy;
+}
+
 // A paired player does not need an ordinary replay bank. Resolve on the
 // skeleton the engine is rendering and publish one full-weight body track.
 uintptr_t DrawPlayerRole(uintptr_t actor,uintptr_t control,uintptr_t ctx,uintptr_t list,
@@ -382,6 +407,7 @@ uintptr_t DrawPlayerRole(uintptr_t actor,uintptr_t control,uintptr_t ctx,uintptr
     const auto job=Rd<uintptr_t>(ctx);
     const auto rig=Rd<uint32_t>(job+SKEL_SKELID);
     return standalone::clicker_pose::DrawRole(demand,rig,[&](uint32_t skeleton,uint64_t clip){
+        if(demand.role==standalone::clicker_pose::Role::Finisher)return FinisherRoleClip(actor,job,clip);
         auto asset=LookupAnimExact(skeleton,clip);
         if(!asset){
             const auto tables=tw_anim_host::ReplayTables(actor,job);

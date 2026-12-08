@@ -765,6 +765,7 @@ inline const char* Start(const clips::Script& game,const nr_enemy::Link& link,Id
     Roots local{},aligned{};
     if(!pd::PlayerBound(p,1,link,scope,now)||!pd::ReadPlacementBody(p.attackerBody,local[0])||
        !pd::ReadPlacementBody(p.defenderBody,local[1]))return "participant unavailable";
+    if(s.victim==1)if(const auto* why=pd::FinisherClipRefusal(p,s.clips))return why;
     for(unsigned i=0;i<2;++i)
         if(!Duration(game.Seconds(entities[i],s.clips[i])))return "clip unavailable";
     std::array<ClipRoot,2> placements{};
@@ -895,7 +896,12 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
         }
     }
     const bool signedTerminal=s.solved&&s.victim==1&&terminal_tracks::Matches(s.clips);
-    if(terminal.draw.scope&&(!SameTerminal(terminal.draw.stage,s)||terminal.draw.scope!=scope)){
+    // A coalesced player wire can advance the source stage while the same two native roles still play.
+    const bool attachedFinisher=signedTerminal&&!f.released&&terminal.draw.scope==scope&&now<=terminal.draw.through&&
+        ContinuedFinisher(terminal.draw.stage,s)&&FreshRunnerSample(row,now,static_cast<Id>(tw_state::frames.oneWayMs.load()),150)&&
+        pd::StageController(terminal.draw.pair.attacker,terminal.draw.pair.attackerBody)==terminal.draw.actions[0]&&
+        pd::StageController(terminal.draw.pair.defender,terminal.draw.pair.defenderBody)==terminal.draw.actions[1];
+    if(terminal.draw.scope&&!attachedFinisher&&(!SameTerminal(terminal.draw.stage,s)||terminal.draw.scope!=scope)){
         if(f.released&&s.stage<terminal.draw.stage.stage)return;
         EndTerminal(f.sequence,false);
     }
@@ -934,8 +940,10 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
         }
         const bool confirmed=native&&s.ticket.playerWire&&pd::mirror.scope==scope&&
             pd::mirror.lastSignedPlayback==s.ticket.playerWire&&pd::mirror.last.name==s.move;
-        if(native&&signedTerminal&&(confirmed||f.released||(terminal.draw.scope==scope&&SameTerminal(terminal.draw.stage,s)))){
+        if(native&&signedTerminal&&(confirmed||attachedFinisher||f.released||(terminal.draw.scope==scope&&SameTerminal(terminal.draw.stage,s)))){
             if(!placedPair.attackerBody&&SameTerminal(terminal.draw.stage,s))placedPair=terminal.draw.pair;
+            const char* missing=f.released?nullptr:pd::FinisherClipRefusal(placedPair,s.clips);
+            if(missing){EndTerminal(f.sequence,true);Journal(now,f,missing,elapsed,0,bodies,"no verified writer");return;}
             const unsigned measured=NativeTerminal(game,link,scope,now,row,placedPair);
             Journal(now,f,"signed terminal reference",elapsed,0,bodies,"native signed playback",-1.f,terminal.layers,terminal.shown,measured);
             if(f.released)current.reset();
@@ -1095,6 +1103,9 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
     const auto ca=pd::StageController(copy,copyBody);
     const bool localFight=physical&&ea&&InP1Fight(p,*physical,*ea);
     if(!link.host&&signedTerminal&&!localFight&&!active.playing&&ca&&ea&&pd::PairRoles(*ca,p)&&pd::PairRoles(*ea,p)){
+        if(const auto* missing=pd::FinisherClipRefusal(p,s.clips)){
+            EndTerminal(f.sequence,true);Journal(now,f,missing,elapsed,0,Traced(p),"no verified writer");return;
+        }
         const unsigned measured=NativeTerminal(game,link,scope,now,row,p);
         Journal(now,f,"signed terminal reference",elapsed,0,Traced(p),"native signed playback",-1.f,terminal.layers,terminal.shown,measured);
         return;

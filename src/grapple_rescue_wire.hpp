@@ -3,9 +3,9 @@
 
 namespace standalone::grapple_rescue {
 using Bytes=std::span<const std::uint8_t>;
-inline constexpr unsigned HeaderBytes=86,DrawBytes=40,MacBytes=32;
+inline constexpr unsigned HeaderBytes=86,DecisionBytes=2,DrawBytes=40,MacBytes=32;
 inline bool RescueBody(Bytes b){
-    return (b.size()==HeaderBytes||b.size()==HeaderBytes+3*DrawBytes)&&
+    return (b.size()==HeaderBytes||b.size()==HeaderBytes+DecisionBytes||b.size()==HeaderBytes+3*DrawBytes)&&
         b[0]=='N'&&b[1]=='G'&&b[2]=='R'&&b[3]=='1';
 }
 // The legacy guest hit reaction shares this tag. Both dispatchers see signed packets.
@@ -19,6 +19,7 @@ inline auto Encode(const nr_enemy::Link& link,const Message& m,unsigned age){
     out.Put(m.sequence,8);out.Put(g.token,8);out.Put(m.id.press,8);
     out.Put(g.target.spawner,8);out.Put(g.target.host,8);out.Put(g.target.guest,8);
     out.Put(g.target.occurrence,2);out.Put(age,4);
+    if(m.decision){out.Put(m.decision->families,1);out.Put(static_cast<unsigned>(m.decision->refusal),1);}
     if(m.CarriesPlacement())for(const auto& d:m.draws){
         out.Put(d.clip,8);out.Put(std::bit_cast<std::uint32_t>(d.phase),4);
         for(unsigned i=0;i<3;++i)out.Put(std::bit_cast<std::uint32_t>(d.world.position[i]),4);
@@ -38,6 +39,8 @@ inline bool Decode(Bytes bytes,const nr_enemy::Link& link,Message& m){
     m.sequence=in.Get(8);g.token=in.Get(8);m.id.press=in.Get(8);
     g.target.spawner=in.Get(8);g.target.host=in.Get(8);g.target.guest=in.Get(8);
     g.target.occurrence=static_cast<std::uint16_t>(in.Get(2));m.age=static_cast<unsigned>(in.Get(4));
+    if(bytes.size()==HeaderBytes+DecisionBytes)
+        m.decision=ClipDecision{static_cast<unsigned>(in.Get(1)),static_cast<Refusal>(in.Get(1))};
     m.placement=in.at<bytes.size();
     if(m.placement)for(auto& d:m.draws){
         d.clip=in.Get(8);d.phase=in.F32();for(unsigned i=0;i<3;++i)d.world.position[i]=in.F32();
@@ -52,17 +55,23 @@ class Channel {
     Id scope_{},sequence_{};
     std::array<Message,4> outgoing_{},incoming_{};
     std::array<Id,4> sent_{};
+    // A direct pass must not overwrite an outstanding request or a later tap's diagnosis.
+    struct Passed {Message message{};Id sent{};};
+    std::array<Passed,32> passed_{};
+    std::array<Id,32> receivedPass_{};
     bool Select(Id scope){
         if(!scope||scope<scope_)return false;
-        if(scope!=scope_){scope_=scope;sequence_=0;outgoing_={};incoming_={};sent_={};}
+        if(scope!=scope_){scope_=scope;sequence_=0;outgoing_={};incoming_={};sent_={};passed_={};receivedPass_={};}
         return true;
     }
 public:
-    void Publish(Id scope,Id now,Attempt id,Step step,const RescueDraws& draws={},bool placement=false,Family family=Family::Knife){
+    void Publish(Id scope,Id now,Attempt id,Step step,const RescueDraws& draws={},bool placement=false,Family family=Family::Knife,std::optional<ClipDecision> decision={}){
         std::lock_guard guard(lock_);if(!Select(scope))return;
+        Message next{id,step,draws,++sequence_,now,0,placement,family,decision};
+        if(step==Step::Passed){passed_[id.press%passed_.size()]={next,0};return;}
         auto& row=outgoing_[Lane(step)];
         if(row.id!=id||row.step!=step)sent_[Lane(step)]=0;
-        row={id,step,draws,++sequence_,now,0,placement,family};
+        row=next;
     }
     void Clear(Id scope,unsigned lane){
         std::lock_guard guard(lock_);if(Select(scope))outgoing_[lane]={};
@@ -74,27 +83,50 @@ public:
         std::lock_guard guard(lock_);if(!Select(scope))return {};
         return incoming_[2].sequence>incoming_[3].sequence?incoming_[2]:incoming_[3];
     }
+    Message Reply(Id scope,const Attempt& id){
+        std::lock_guard guard(lock_);if(!Select(scope))return {};
+        const auto& start=incoming_[2];const auto& phase=incoming_[3];
+        if(phase.id==id&&(start.id!=id||phase.sequence>start.sequence))return phase;
+        return start.id==id?start:Message{};
+    }
     template<class Sign,class Send> void SendFrames(const nr_enemy::Link& link,Id scope,Id now,Sign sign,Send send){
         std::array<Message,4> rows{};
+        std::vector<Message> passRows;
         {std::lock_guard guard(lock_);if(!link.Fresh(now)||!Select(scope))return;
-         for(unsigned i=0;i<rows.size();++i){
+         for(unsigned i=0;i<outgoing_.size();++i){
              const auto& row=outgoing_[i];if(!row.sequence||now<row.received)continue;
              const auto age=now-row.received;
              if(row.step==Step::Started&&age>2000)continue;
              const unsigned interval=age>1500?1000u:row.step==Step::Phase?25u:40u;
              if(sent_[i]&&now-sent_[i]<interval)continue;
              rows[i]=row;sent_[i]=now;
+         }
+         for(auto& item:passed_){
+             if(!item.message.Fresh(now,2000)||(item.sent&&now-item.sent<100))continue;
+             passRows.push_back(item.message);item.sent=now;
          }}
-        for(const auto& m:rows)if(m.sequence){
+        const auto transmit=[&](const Message& m){
             auto bytes=Encode(link,m,static_cast<unsigned>((std::min<Id>)(now-m.received,UINT32_MAX)));
             const auto tag=sign(Bytes(bytes));bytes.insert(bytes.end(),tag.begin(),tag.end());send(Bytes(bytes));
-        }
+        };
+        for(const auto& m:rows)if(m.sequence)transmit(m);
+        for(const auto& m:passRows)transmit(m);
     }
-    template<class Verify> bool Receive(Bytes bytes,const nr_enemy::Link& link,Id scope,Id now,Verify verify,bool extended=false){
-        if(!link.Fresh(now)||(bytes.size()!=HeaderBytes+MacBytes&&bytes.size()!=HeaderBytes+3*DrawBytes+MacBytes))return false;
+    template<class Verify> bool Receive(Bytes bytes,const nr_enemy::Link& link,Id scope,Id now,Verify verify,bool extended=false,bool decisions=false,
+                                     void (*notePassed)(Id,const Message&)=nullptr){
+        if(!link.Fresh(now)||!Marker(bytes))return false;
         const auto body=bytes.first(bytes.size()-MacBytes);Message next{};
-        if(!verify(body,bytes.last(MacBytes))||!Decode(body,link,next)||(!extended&&next.family!=Family::Knife))return false;
-        std::lock_guard guard(lock_);if(!Select(scope))return false;
+        if(!verify(body,bytes.last(MacBytes))||!Decode(body,link,next)||(!extended&&next.family!=Family::Knife)||
+           (next.decision&&!decisions))return false;
+        std::unique_lock guard(lock_);if(!Select(scope))return false;
+        if(next.step==Step::Passed){
+            auto& seen=receivedPass_[next.id.press%receivedPass_.size()];
+            if(next.id.press>seen&&next.age<=2000){
+                seen=next.id.press;guard.unlock();
+                if(notePassed)notePassed(scope,next);
+            }
+            return true;
+        }
         auto& last=incoming_[Lane(next.step)];
         if(next.sequence>last.sequence){next.received=now;last=next;}
         return true;

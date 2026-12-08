@@ -310,7 +310,7 @@ inline bool FreeSwing(const Move& m){
 }
 inline bool ValidPlayerAction(const Move& m){return FreeSwing(m)||ValidPlayerDodge(m)||ValidPlayerMelee(m);}
 enum class Stream {PlayerDodges};
-enum class PlayerCatalogue {Paired,IncludeFreeSwings,IncludeInfectedFrames,IncludeWindupFrames,IncludeKnifeFinishHealth,IncludeContactFrames,IncludeDodgeFrames,IncludeBackHeadStab,IncludeDodgeCounterFrames,IncludeDebitFinishers,IncludeNativePairs,IncludeInfectedLead,IncludeBodyPlacement,IncludeAssaultDirector,IncludeAssaultMembers,IncludeBystanderPair,IncludeBystanderTicket,IncludeWaveTest,IncludeHostReaction,IncludeGrabRoots,IncludePlayerLayer,IncludeTerminalRoles,IncludeRescueFamilies};
+enum class PlayerCatalogue {Paired,IncludeFreeSwings,IncludeInfectedFrames,IncludeWindupFrames,IncludeKnifeFinishHealth,IncludeContactFrames,IncludeDodgeFrames,IncludeBackHeadStab,IncludeDodgeCounterFrames,IncludeDebitFinishers,IncludeNativePairs,IncludeInfectedLead,IncludeBodyPlacement,IncludeAssaultDirector,IncludeAssaultMembers,IncludeBystanderPair,IncludeBystanderTicket,IncludeWaveTest,IncludeHostReaction,IncludeGrabRoots,IncludePlayerLayer,IncludeTerminalRoles,IncludeRescueFamilies,IncludeRescueReadiness};
 inline bool DodgeCounterStage(const Move& m){return m.name==DodgeBackCounter&&m.phase.index!=0;}
 inline bool ValidContactFrames(const Move& m){
     const bool pairedCounter=DodgeCounterStage(m)&&ValidPlayerDodge(m)&&!m.startFrame;
@@ -425,9 +425,10 @@ class Messages {
     static constexpr unsigned HostReactionCapability=22,GrabRootsCapability=23,PlayerLayerCapability=24,TerminalRolesCapability=25;
     bool advertisedPlayerLayer_{},advertisedTerminalRoles_{},advertisedRescue_{},peerRescue_{};
     // Independent of the cumulative catalogue. Concurrent features may negotiate separately.
-    static constexpr unsigned RescueCapability=0x73,RescueFamiliesCapability=0x74,ChainPlacementCapability=0xa9;
+    static constexpr unsigned RescueCapability=0x73,RescueFamiliesCapability=0x74,RescueReadinessCapability=0x75,ChainPlacementCapability=0xa9;
     bool advertisedChainPlacement_{},peerChainPlacement_{};
     bool advertisedRescueFamilies_{},peerRescueFamilies_{};
+    bool advertisedRescueReadiness_{},peerRescueReadiness_{};
     bool advertisedWaveTest_{},advertisedHostReaction_{},advertisedGrabRoots_{};
     bool advertisedPlacement_{},advertisedDirector_{},advertisedMembers_{},advertisedBystander_{},advertisedTicket_{};
     bool NegotiatedPlacement()const{return playerDodges_&&advertisedPlacement_&&peerCapability_>=BodyPlacementCapability;}
@@ -460,6 +461,7 @@ class Messages {
             advertisedHostReaction_=advertisedGrabRoots_=advertisedPlayerLayer_=advertisedTerminalRoles_=false;
             advertisedRescue_=peerRescue_=false;
             advertisedRescueFamilies_=peerRescueFamilies_=false;
+            advertisedRescueReadiness_=peerRescueReadiness_=false;
             advertisedChainPlacement_=peerChainPlacement_=false;
             offeredSwingOrigin_=peerSwingOrigin_=false;
             peerCapability_=0;hostPlaysStalkerCombos_=peerTracksStalkerBranches_=peerRunnerOpeningFrames_=peerRunnerStrikeFrames_=peerGenericFrames_=false;defenseArrival_.store(false,std::memory_order_release);
@@ -545,6 +547,10 @@ public:
     }
     bool SupportsRescue(Id scope){
         std::lock_guard guard(lock_);return scope&&scope==scope_&&advertisedRescue_&&peerRescue_;
+    }
+    bool SupportsRescueReadiness(Id scope){
+        std::lock_guard guard(lock_);
+        return scope&&scope==scope_&&advertisedRescueReadiness_&&peerRescueReadiness_&&advertisedRescueFamilies_&&peerRescueFamilies_&&advertisedRescue_&&peerRescue_;
     }
     bool SupportsRescueFamilies(Id scope){
         std::lock_guard guard(lock_);
@@ -806,6 +812,7 @@ public:
              if constexpr(catalogue>=PlayerCatalogue::IncludeTerminalRoles)advertisedTerminalRoles_=playerDodges_;
              if constexpr(catalogue>=PlayerCatalogue::IncludeTerminalRoles)advertisedRescue_=advertisedChainPlacement_=playerDodges_;
              if constexpr(catalogue>=PlayerCatalogue::IncludeRescueFamilies)advertisedRescueFamilies_=playerDodges_;
+             if constexpr(catalogue>=PlayerCatalogue::IncludeRescueReadiness)advertisedRescueReadiness_=playerDodges_;
         if constexpr(catalogue>=PlayerCatalogue::IncludeBystanderTicket)advertisedTicket_=playerDodges_;
          }
          if(!outgoing_.empty()){
@@ -881,6 +888,7 @@ public:
             if constexpr(catalogue>=PlayerCatalogue::IncludeTerminalRoles)if(playerDodges_){
                 emit(RescueCapability,capability);
                 if constexpr(catalogue>=PlayerCatalogue::IncludeRescueFamilies)emit(RescueFamiliesCapability,capability);
+                if constexpr(catalogue>=PlayerCatalogue::IncludeRescueReadiness)emit(RescueReadinessCapability,capability);
                 emit(ChainPlacementCapability,capability);
             }
             if constexpr(catalogue>=PlayerCatalogue::IncludeBystanderTicket){
@@ -978,8 +986,9 @@ public:
         if(((knifeEdge||swingOrigin)&&receipt)||(extended&&(!link.host||receipt)))return true;
         const bool rescueCapability=playerDodges_&&receipt==RescueCapability;
         const bool rescueFamilies=playerDodges_&&receipt==RescueFamiliesCapability;
+        const bool rescueReadiness=playerDodges_&&receipt==RescueReadinessCapability;
         const bool chainCapability=playerDodges_&&receipt==ChainPlacementCapability;
-        if((receipt>lastSupported&&!rescueCapability&&!rescueFamilies&&!chainCapability)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
+        if((receipt>lastSupported&&!rescueCapability&&!rescueFamilies&&!rescueReadiness&&!chainCapability)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
         Move m;m.serial=r.Get(8);if(!m.serial)return true;
         if(!receipt){m.spawner=r.Get(8);m.ordinal=static_cast<std::uint16_t>(r.Get(2));const auto npc=r.Get(1);
             const auto flags=r.Get(1);
@@ -1095,6 +1104,7 @@ public:
             if(m.serial==1){
                 if(rescueCapability){peerRescue_=true;return true;}
                 if(rescueFamilies){peerRescueFamilies_=true;return true;}
+                if(rescueReadiness){peerRescueReadiness_=true;return true;}
                 if(chainCapability){peerChainPlacement_=true;return true;}
                 if(victimRoots_&&receipt==SwingOriginCapability){peerSwingOrigin_=true;return true;}
                 if(victimRoots_&&receipt==SoloStrikeCapability){peerSolo_=true;return true;}

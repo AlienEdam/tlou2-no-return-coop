@@ -54,6 +54,13 @@ inline const char* CheckPairResources(const melee::NativePair& signedPair,const 
     }
     return nullptr;
 }
+inline const char* FinisherClipRefusal(const Pair& p,const terminal_tracks::Pair& clips){
+    return terminal_tracks::MissingRole(clips,[&](unsigned slot,Id clip){
+        const auto& actor=slot?p.defender:p.attacker;
+        const auto body=slot?p.defenderBody:p.attackerBody;
+        return body&&actor.Matches(body)&&r97_players::HasDrawableRole(body,clip)&&actor.Matches(body);
+    });
+}
 inline const char* ReadyPerformers(Replay& r,void* args){
     const auto& signedPair=*r.move.performers;
     if(!r.link.host||!args||r.selectedOpening!=args||!Allowed(r)||
@@ -70,6 +77,7 @@ inline const char* ReadyPerformers(Replay& r,void* args){
         b=local&&local->name==(InfectedFirst(r.move)?signedPair.player.move:signedPair.infected.move)&&PairRoles(*local,ordered)?tw_player_dodge_root::CurrentDefinition(*local):0;
     }
     if(InfectedFirst(r.move))std::swap(a,b);
+    else if(const auto* why=FinisherClipRefusal(r.pair,{signedPair.player.clip,signedPair.infected.clip}))return why;
     if(!pairHasClip)return "stock animation residency check unavailable";
     return CheckPairResources(signedPair,r.pair,a,b,[](auto body,Id clip,auto def,bool attacker){
         return pairHasClip(reinterpret_cast<void*>(body),clip,reinterpret_cast<const void*>(def),attacker?1:0)!=0;

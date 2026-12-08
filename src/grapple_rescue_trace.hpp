@@ -50,4 +50,7 @@ public:
     }
 };
 inline Journal journal;
+inline void NoteRefusal(Id scope,const Message& message){
+    journal.Note("rescue refused",scope,message.id,0,{}, {},nullptr,Name(message.decision?message.decision->refusal:Refusal::Legacy));
+}
 }

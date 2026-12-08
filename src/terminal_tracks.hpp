@@ -14,4 +14,11 @@ inline constexpr Pair pairs[] = {
 inline bool Matches(const Pair& clips){
     return std::binary_search(std::begin(pairs),std::end(pairs),clips);
 }
+template<class Available>
+const char* MissingRole(const Pair& clips,Available available){
+    if(!Matches(clips))return nullptr;
+    if(!available(0,clips[0]))return "finisher player role clip unavailable on observer";
+    if(!available(1,clips[1]))return "finisher infected role clip unavailable on observer";
+    return nullptr;
+}
 }

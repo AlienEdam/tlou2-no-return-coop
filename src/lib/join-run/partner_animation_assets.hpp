@@ -1,14 +1,12 @@
 #pragma once
 #include "../action-follow/look_catalog.hpp"
-#include "../../tw_face_banks.hpp"
+#include "../../paired_melee_assets.hpp"
 #include <array>
 #include <cstdint>
 #include <string_view>
 
 namespace native_join::appearance {
-// r97 requests the face matching the peer's actual outfit. Both infected-melee
-// banks are shared retarget sources, irrespective of the selected character.
-inline constexpr std::array MeleeBanks{"anim-melee-abby-inf-t2","anim-melee-ellie-inf-t2"};
+namespace melee_assets=standalone::paired_melee_assets;
 // The mounted LookData names the selected body. Its dependency list can also
 // contain donor skeletons, so a matching package somewhere in that list is insufficient.
 template<class Read>
@@ -47,13 +45,14 @@ struct PartnerBankStatus {
 };
 class PartnerAnimationBanks {
     static constexpr auto FaceCount=std::size(tw_face_stream::Packages);
-    static constexpr auto Count=FaceCount+MeleeBanks.size();
+    static constexpr auto Count=FaceCount+melee_assets::Banks.count;
     std::array<bool,Count> held_{};
     std::uint64_t look_{},started_{},lastPoll_{};
     bool polled_{};
     PartnerBankStatus status_;
     static const char* Name(std::size_t i){
-        return i<FaceCount?tw_face_stream::Packages[i]:MeleeBanks[i-FaceCount];
+        if(i<FaceCount)return tw_face_stream::Packages[i];
+        return melee_assets::index::Names[melee_assets::Banks.entries[i-FaceCount].package];
     }
     template<class Backend> int Acquire(std::size_t i,Backend& backend){
         if(held_[i])return 1;
@@ -98,7 +97,10 @@ public:
                 poll(i,updated.faceUnknown,updated.faceWanted,updated.faceReady);
             }
         }
-        for(auto i=FaceCount;i<Count;++i)poll(i,updated.meleeUnknown,updated.meleeWanted,updated.meleeReady);
+        for(unsigned i=0;i<melee_assets::Banks.count;++i){
+            if(melee_assets::Banks.entries[i].For(family))
+                poll(FaceCount+i,updated.meleeUnknown,updated.meleeWanted,updated.meleeReady);
+        }
         if(!current())return false;
         if(rig&&rig->family==family)tw_face_stream::Request(*rig);
         if(look_!=look||now<lastPoll_)started_=now;

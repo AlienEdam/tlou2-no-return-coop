@@ -56,7 +56,7 @@ inline bool LastPass(Id press,const char* reason){
         row.find("\"press\":"+std::to_string(press)+",")!=std::string::npos&&
         row.find(std::string("\"reason\":\"")+reason+"\"")!=std::string::npos;
 }
-inline g::Message ReceiveRequest(const g::Grab& grab,Id scope,Id pressedAt,Id receivedAt){
+inline g::Message ReceiveRequest(const g::Grab& grab,Id scope,Id pressedAt,Id receivedAt,bool decisions=false){
     const nr_enemy::Link helper{.hostBoot=11,.joinBoot=22,.run=3,.encounter=4,
                                 .at=pressedAt,.connected=true,.host=!grab.victimHost,.enabled=true};
     auto victim=helper;
@@ -66,7 +66,7 @@ inline g::Message ReceiveRequest(const g::Grab& grab,Id scope,Id pressedAt,Id re
     const auto verify=[&](g::Bytes b,g::Bytes tag){const auto mac=sign(b);return std::equal(mac.begin(),mac.end(),tag.begin(),tag.end());};
     g::Channel received;
     g::channel.SendFrames(helper,scope,pressedAt+1,sign,[&](g::Bytes packet){
-        Check(received.Receive(packet,victim,scope,receivedAt,verify),"grab owner verifies the queued physical request");
+        Check(received.Receive(packet,victim,scope,receivedAt,verify,decisions,decisions),"grab owner verifies the queued physical request");
     });
     const auto request=received.Latest(scope,1);
     Check(request.step==Step::Request&&request.id==g::choice.current&&request.id.grab==grab,

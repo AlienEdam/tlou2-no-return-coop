@@ -78,6 +78,12 @@ inline bool SameTerminal(const Stage& a,const Stage& b){
     return a.target==b.target&&a.action==b.action&&a.stage==b.stage&&a.ticket.allocation==b.ticket.allocation&&
         a.ticket.generation==b.ticket.generation&&a.clips==b.clips&&a.reference==b.reference;
 }
+inline bool ContinuedFinisher(const Stage& prior,const Stage& next){
+    return prior.action&&prior.action==next.action&&prior.target==next.target&&prior.victim==1&&next.victim==1&&
+        prior.solved&&next.solved&&prior.stage&&next.stage>prior.stage&&prior.move==next.move&&prior.enemyMove==next.enemyMove&&
+        prior.clips==next.clips&&prior.ticket.generation[0]&&prior.ticket.generation[1]&&
+        prior.ticket.generation==next.ticket.generation&&prior.ticket.allocation&&next.ticket.allocation>=prior.ticket.allocation;
+}
 struct MeasuredTerminal {
     Roots world{};
     std::array<float,2> phase{};

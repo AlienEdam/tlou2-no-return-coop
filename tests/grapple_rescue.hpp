@@ -1,6 +1,8 @@
 #pragma once
 #include "../src/grapple_rescue_input.hpp"
 #include "grapple_rescue_press.hpp"
+#include "rescue_clip_residency.hpp"
+#include "finisher_clip_residency.hpp"
 #include <fstream>
 
 namespace grapple_rescue_tests {
@@ -171,16 +173,18 @@ inline void Physical(f::State& s){
     scan.passedPredicate=fn;Check(g::Selected(scan,&selected),"actual selected entry, predicate, track and roles authorize commit");
     g::Cast victimCast=c;
     std::swap(victimCast.body[0],victimCast.body[1]);std::swap(victimCast.actor[0],victimCast.actor[1]);
-    const auto stockFit=[&](const g::Attempt& tap){
+    const auto stockFit=[&](const g::Attempt& tap,g::Family family=g::Family::Knife){
         g::Selection decision=scan;
-        decision.attempt=tap;decision.binding=&victimCast;
+        decision.attempt=tap;decision.family=family;decision.binding=&victimCast;
         decision.current=[](const void* ptr){return static_cast<const g::Cast*>(ptr)->Bound(true);};
         decision.handles={victimCast.actor[0].handle,victimCast.actor[1].handle,victimCast.actor[2].handle};
         Result stockResult{selected.def,{decision.handles[0],decision.handles[2],{}, {}}};
-        def[0]=tap.grab.Stock().entry;track[4]=tap.grab.Stock().intro;
+        def[0]=tap.grab.Stock(family).entry;track[4]=tap.grab.Stock(family).intro;
         return g::Selected(decision,&stockResult);
     };
     grapple_rescue_press_tests::Replay(scope,c,tick,insertions,insertOnPoll,stockFit);
+    rescue_clip_residency_tests::Replay(scope,c,tick,insertions,insertOnPoll,stockFit);
+    finisher_clip_residency_tests::Run();
     def[0]=grab.Stock().entry;track[4]=grab.Stock().intro;
     fit=false;Check(!g::Selected(scan,&selected),"late escape or death fails the final live guard");
     fit=true;track[4]=grab.Stock().clips[0];Check(!g::Selected(scan,&selected),"wrong entry animation fails closed");
