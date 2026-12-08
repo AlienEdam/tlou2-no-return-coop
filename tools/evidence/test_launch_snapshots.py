@@ -36,6 +36,43 @@ class SnapshotCollection(unittest.TestCase):
                     self.assertIn(report["processCreationFiletime"], (100, 200))
             self.assertFalse(any("firstError" in r for r in result["files"]))
 
+    def test_build_matched_status_reaches_every_digest_reader(self):
+        expected = "standalone-r339"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            session = root / "saved"
+            machines = {}
+            snapshots = {}
+            def write(seat, name, build, role, after_install=True):
+                path = session / seat / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                payload = {"build": build, "role": role, "enemies": {"wholePairedActions": {}}}
+                path.write_text(json.dumps(payload), encoding="utf-8")
+                machines[seat]["files"].append({"path": name, "modifiedUtc": "2026-12-08", "afterInstall": after_install})
+                snapshots[path] = path.read_bytes()
+            for seat, role in (("PC1", "guest"), ("LAN", "host")):
+                machines[seat] = {"state": "collected", "warnings": [], "files": []}
+                write(seat, digest.STATUS, "standalone-r327", "host")
+                for pid, creation, build in [(17, 90, expected), (6612, 1000, expected),
+                                              (99, 2000, "standalone-r320"), (0, 3000, expected)]:
+                    write(seat, f"NoReturnStandalone.status.{pid}.{creation}.json", build, role)
+            chosen = "NoReturnStandalone.status.6612.1000.json"
+            lines = digest.digest("r339", "", session, session, machines, expected, root, host="LAN")
+            for seat in machines:
+                self.assertEqual(machines[seat]["selectedStatus"], chosen)
+                self.assertTrue(any(line.startswith(seat + " ") and chosen in line for line in lines))
+            self.assertTrue((session / "paired-actions.json").is_file())
+            (session / "manifest.json").write_text(json.dumps({"revision": "r339"}), encoding="utf-8")
+            self.assertEqual(digest.melee_digest(session), digest.retained_melee_lines(digest.retained_actions(session, expected)))
+            self.assertTrue(all(p.read_bytes() == original for p, original in snapshots.items()))
+            write("PC1", digest.STATUS, expected, "guest")
+            self.assertEqual(digest.select_status(session / "PC1", expected)[0], digest.STATUS)
+            files = {row["path"]: row for row in machines["LAN"]["files"]}
+            files[chosen]["afterInstall"] = False
+            self.assertEqual(digest.select_status(session / "LAN", expected, files)[0],
+                             "NoReturnStandalone.status.17.90.json")
+            self.assertEqual(digest.select_status(session / "LAN", "standalone-r999", files), (None, None))
+
     def test_enemy_motion_file(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder)

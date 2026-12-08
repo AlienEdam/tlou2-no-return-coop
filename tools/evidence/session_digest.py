@@ -119,6 +119,34 @@ def read_json(path):
         return json.load(source)
 
 
+def select_status(folder, build, files=None, warnings=None):
+    """Prefer the main report, then matching process snapshots by numeric creation time."""
+    names = files if files is not None else (p.name for p in folder.glob("NoReturnStandalone.status.*.json"))
+    snapshots = []
+    for name in names:
+        match = LAUNCH_FILE.fullmatch(name)
+        if match and match[1].lower() == "status" and int(match[2]) and int(match[3]):
+            snapshots.append((int(match[3]), int(match[2]), name))
+    for name in [STATUS, *(item[2] for item in sorted(snapshots, reverse=True))]:
+        if files is not None and (name not in files or not files[name]["afterInstall"]):
+            continue
+        try:
+            status = read_json(folder / name)
+            if not isinstance(status, dict):
+                raise ValueError("expected a JSON object")
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError) as error:
+            if warnings is not None:
+                warnings.append(f"{name}: {error}")
+            continue
+        if status.get("build") == build:
+            return name, status
+        if name == STATUS and warnings is not None:
+            warnings.append(f"{name}: build={status.get('build', 'unknown')}, expected {build}")
+    return None, None
+
+
 def utc_time(timestamp):
     return datetime.fromtimestamp(timestamp, timezone.utc).isoformat(timespec="seconds")
 
@@ -389,29 +417,26 @@ def encounter_outcome_lines(status):
     return lines
 
 
-def summarize_machine(pc, folder, result, build):
+def summarize_machine(pc, folder, result, build, selected=None):
     if result["state"] != "collected":
         return [f"{pc} {result['state']} | {result['reason']}"], None
 
     actor_lines = []
     files = {record["path"]: record for record in result["files"]}
-    payloads = {}
-    for name in (STATUS, MOVEMENT):
-        record = files.get(name)
-        if not record:
-            continue
+    status_name, status = selected or select_status(folder / pc, build, files, result["warnings"])
+    result["selectedStatus"] = status_name
+    movement = {}
+    record = files.get(MOVEMENT)
+    if record:
         try:
-            payload = read_json(folder / pc / name)
+            payload = read_json(folder / pc / MOVEMENT)
             if not isinstance(payload, dict):
                 raise ValueError("expected a JSON object")
             if payload.get("build") != build or not record["afterInstall"]:
-                raise ValueError(f"build={payload.get('build', 'unknown')}, "
-                                 f"afterInstall={record['afterInstall']}")
-            payloads[name] = payload
+                raise ValueError(f"build={payload.get('build', 'unknown')}, afterInstall={record['afterInstall']}")
+            movement = payload
         except (OSError, ValueError) as error:
-            result["warnings"].append(f"{name}: {error}")
-    status = payloads.get(STATUS)
-    movement = payloads.get(MOVEMENT, {})
+            result["warnings"].append(f"{MOVEMENT}: {error}")
     if status is None:
         actor_lines.append(f"{pc} | {build} status unavailable")
         totals = None
@@ -420,7 +445,7 @@ def summarize_machine(pc, folder, result, build):
         if movement and movement.get("role") != role:
             result["warnings"].append("movement role differs from status")
             movement = {}
-        actor_lines.append(f"{pc} {build} {role} | {session_span(movement, files[STATUS])}")
+        actor_lines.append(f"{pc} {build} {role} | {session_span(movement, files[status_name])} | {status_name}")
         actor_lines.extend(encounter_outcome_lines(status))
         enemies = status.get("enemies", {})
         hits = status.get("guestEnemyHits", {})
@@ -522,11 +547,16 @@ def short(value, limit=280):
     return cleaned if len(cleaned) <= limit else cleaned[:limit - 3] + "..."
 
 
-def digest(revision, label, folder, staging, machines, build, workspace=ROOT):
+def digest(revision, label, folder, staging, machines, build, workspace=ROOT, host=None):
     lines = [f"Standalone {revision} session {folder.name}" + (f" | {short(label, 120)}" if label else "")]
-    sections, totals = {}, {}
+    sections, totals, selected = {}, {}, {}
     for pc, result in machines.items():
-        sections[pc], totals[pc] = summarize_machine(pc, staging, result, build)
+        if result["state"] == "collected":
+            files = {row["path"]: row for row in result["files"]}
+            selected[pc] = select_status(staging / pc, build, files, result["warnings"])
+            if pc == host and (not selected[pc][1] or selected[pc][1].get("role") != "host"):
+                raise ValueError(f"{pc} journal does not identify the requested host and build")
+        sections[pc], totals[pc] = summarize_machine(pc, staging, result, build, selected.get(pc))
         if result["state"]=="collected":
             try:
                 result["startupArchive"] = startup_archive.correlate(staging/pc)
@@ -548,7 +578,7 @@ def digest(revision, label, folder, staging, machines, build, workspace=ROOT):
             for name in ("enemy deaths (roster)", "successful guest hits")
             if None not in (left[name], right[name]) and left[name] != right[name]
         ]
-    whole = retained_actions(staging, build)
+    whole = retained_actions(staging, build, selected)
     if whole is not None:
         (staging / "paired-actions.json").write_text(json.dumps(whole, indent=2) + "\n", encoding="utf-8")
         comparisons.append(f"Paired action evidence | {len(whole['actions'])} actions | paired-actions.json")
@@ -1006,13 +1036,18 @@ def first_ordinary_draw(owner, observer, target):
     return result
 
 
-def retained_actions(folder, expected_build=None):
+def retained_actions(folder, expected_build=None, selected=None):
     sides = {}
     for pc in ("PC1", remote_seat(folder)):
-        path = folder / pc / STATUS
-        if not path.is_file():
+        if selected is not None:
+            status = selected.get(pc, (None, None))[1]
+        elif expected_build:
+            _, status = select_status(folder / pc, expected_build)
+        else:
+            path = folder / pc / STATUS
+            status = read_json(path) if path.is_file() else None
+        if status is None:
             continue
-        status = read_json(path)
         table = status.get("enemies", {}).get("wholePairedActions")
         if table is None:
             continue
@@ -1175,16 +1210,24 @@ def retained_melee_lines(report):
 
 
 def melee_digest(folder):
-    retained = retained_actions(folder)
+    manifest = folder / "manifest.json"
+    revision = read_json(manifest).get("revision") if manifest.is_file() else None
+    build = f"standalone-{revision}" if revision else None
+    retained = retained_actions(folder, build)
     if retained is not None:
         return retained_melee_lines(retained)
-    return legacy_melee_digest(folder)
+    return legacy_melee_digest(folder, build)
 
 
-def legacy_melee_digest(folder):
+def legacy_melee_digest(folder, build=None):
     statuses, traces, pcs = {}, {}, {}
     for pc in ("PC1", remote_seat(folder)):
-        status = read_json(folder / pc / STATUS)
+        if build:
+            _, status = select_status(folder / pc, build)
+            if status is None:
+                raise ValueError(f"{pc} has no status of build {build}")
+        else:
+            status = read_json(folder / pc / STATUS)
         movement = read_json(folder / pc / MOVEMENT)
         role = status["role"]
         trace = movement["playerMovementTrace"]
@@ -1359,11 +1402,7 @@ def main(argv=None):
             require_local_exit()
             pc1 = collect(PC1, staging / "PC1", cutoff, True, lambda: None)
             machines = {"PC1": pc1, peer: lan}
-            if args.host and lan["state"] == "collected" and (staging / peer / STATUS).is_file():
-                observed = read_json(staging / peer / STATUS)
-                if observed.get("role") != "host" or observed.get("build") != build:
-                    raise ValueError(f"{peer} journal does not identify the requested host and build")
-            lines = digest(args.revision, args.label, folder, staging, machines, build,args.workspace)
+            lines = digest(args.revision, args.label, folder, staging, machines, build, args.workspace, args.host)
             manifest = {
                 "revision": args.revision, "collectedUtc": now.isoformat(), "label": args.label,
                 "installedUtc": readback["utc"], "installedReadback": receipt.relative_to(args.workspace).as_posix(),
