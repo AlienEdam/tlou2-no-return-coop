@@ -32,8 +32,7 @@ inline Point ReadEvaluated(Point recorded){
     Check(anim::TraceSkeletonWith(0x1000,result,read),"evaluate the captured instance matrix");
     return result.position;
 }
-inline std::filesystem::path FixtureFolder(){
-    constexpr auto variable=L"NR_ENEMY_MOTION_FIXTURE";
+inline std::filesystem::path FixtureFolder(const wchar_t* variable=L"NR_ENEMY_MOTION_FIXTURE"){
     const auto length=GetEnvironmentVariableW(variable,nullptr,0);
     std::wstring fixture(length,L'\0');
     if(length){

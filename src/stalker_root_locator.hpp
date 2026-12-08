@@ -93,6 +93,7 @@ inline bool Select(Id actor,const void* argument,Pose& selected){
        live.admission!=track.admission || live.current.sequence!=track.current.sequence ||
        !Fresh(live,map,route,at) || (sameHistory && !history.follow.AcceptsSource(track.current.capturedUs,at,true)) ||
        !en::worldActive || !native_join::shared.actorAllowed || native_join::practiceProfile ||
+       !enemy_animation::nativeCommands || !infected_archetype::Stalker(map.spawner) ||
        !mem::Read(actor+0x100,again) || !tw_player_root_commit::SameParent(parent,again) || !bound()){
         ++counts.changed;return false;
     }
@@ -106,14 +107,14 @@ inline bool Select(Id actor,const void* argument,Pose& selected){
     return true;
 }
 
-template<class Stock>
+template<class Read=motion_writes::NativeRead,class Stock>
 Id Submit(Id actor,Id caller,const void* argument,Stock stock){
     using motion_writes::Input;
     if(caller!=mem::game+retail::motion_writer::RootLocalPoseReturn)
-        return motion_writes::AroundBody(actor,Input::Local,"local pose",caller,reinterpret_cast<Id>(argument),
+        return motion_writes::AroundBody<Read>(actor,Input::Local,"local pose",caller,reinterpret_cast<Id>(argument),
             [&]{return stock(actor,argument);});
     const auto error=GetLastError();
-    motion_writes::Probe<> probe;
+    motion_writes::Probe<Read> probe;
     if(motion_writes::WatchingBody(actor))
         probe.Begin(actor,Input::Local,"local pose",caller,reinterpret_cast<Id>(argument));
     alignas(16) Pose selected{};

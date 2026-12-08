@@ -496,7 +496,7 @@ def markdown(result):
         if row["occurrences"]:
             times = [f"{row[k]/1000:.3f}" if row["pairedMs"] else "—" for k in ("pairedMs","over2Ms","over5Ms")]
             out.append("| "+" | ".join([kind,*times,f"{row['unmeasuredMs']/1000:.3f}",str(row["unsignedStepsOver1m"])])+" |")
-    if result["stalkerEncounters"]:
+    if result.get("stalkerEncounters"):
         out += ["", "The stalker targets are below 5% of paired time beyond 2 m and fewer than 10 unsigned steps over 1 m per encounter.", "",
                 "| Stalker encounter (host boot / guest boot / run / encounter) | Paired s | Time >2 m | Unsigned steps >1 m | Both journals closed |",
                 "|---|---:|---:|---:|---|"]
