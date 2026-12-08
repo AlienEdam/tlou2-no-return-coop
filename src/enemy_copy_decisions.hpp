@@ -9,13 +9,13 @@ namespace standalone::enemy_puppet {
 enum class Site : unsigned { Setter, Navigation, Presenter, Recovery, Count };
 enum class Decision : unsigned {
     LocalStock, LocalCorrection, Follow, Hold, Spatial, Signed, Controller, Unknown, Binding,
-    Life, Parent, Rig, BusyHold, Changed, Delegated, Reaction, Stun, Count
+    Life, Parent, Rig, BusyHold, Changed, Delegated, Reaction, Stun, Ragdoll, PhysicsUnreadable, Count
 };
 inline constexpr const char* Sites[]{"setter","navigation","presenter","recovery"};
 inline constexpr const char* Names[]{"local stock","local bounded correction","puppet host stream","puppet hold displayed",
     "signed spatial landing","signed action","native action","unknown owner","binding or route unavailable",
     "dead or unreadable life","parented or unreadable space","missing displayed rig","puppet hold while history busy","changed before write",
-    "ordinary root delegated to puppet","native hit reaction","signed host stun"};
+    "ordinary root delegated to puppet","native hit reaction","signed host stun","physics-driven ragdoll","unreadable ragdoll state"};
 inline bool Driven(Decision d){return d==Decision::Follow||d==Decision::Hold||d==Decision::Spatial||d==Decision::BusyHold;}
 
 class Counts {

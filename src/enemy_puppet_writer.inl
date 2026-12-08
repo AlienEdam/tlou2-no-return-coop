@@ -1,5 +1,19 @@
 // Included inside enemies, after SetFrameLocator. Every ordinary writer uses this
 // transaction. Signed actions and physics keep their existing native call sites.
+struct PuppetPhysics {
+    std::uintptr_t composite{};
+    std::uint32_t motion{};
+    bool operator==(const PuppetPhysics&)const=default;
+};
+inline std::optional<PuppetPhysics> ReadPuppetPhysics(std::uintptr_t actor){
+    using namespace standalone::retail::motion_writer;
+    PuppetPhysics state{};
+    std::uintptr_t confirm{};
+    if(!native_join::native::Read(actor+RagdollComposite,state.composite)||
+       (state.composite&&!native_join::native::Read(state.composite+CompositeMotion,state.motion))||
+       !native_join::native::Read(actor+RagdollComposite,confirm)||confirm!=state.composite)return std::nullopt;
+    return state;
+}
 inline r20_awareness::Binding PuppetStunBinding(const enemy_animation::Map& map,const Track& track){
     return {{map.spawner,map.peerId,map.id,map.occurrence},track.key.book,{map.id,map.handle,map.generation},
         r20_awareness::Identity(guest_combat::Identify(native_join::native::Player(0))),
@@ -63,6 +77,9 @@ enemy_puppet::Decision DrivePuppet(const enemy_animation::Map& map,infected_arch
     if(stunned(now))return refuse(D::Stun);
     const auto alive=[&]{return enemy_death::retail::ReadBound(enemy_animation::game,map.actor,map.id,map.generation)==enemy_death::Life::Alive;};
     if(!alive())return refuse(D::Life);
+    const auto physics=ReadPuppetPhysics(map.actor);
+    if(!physics)return refuse(D::PhysicsUnreadable);
+    if(physics->motion==standalone::retail::motion_writer::PhysicsDriven)return refuse(D::Ragdoll);
     tw_player_root_commit::Parent parent{};
     if(!native_join::native::Read(map.actor+0x100,parent)||!tw_player_root_commit::Unparented(parent))return refuse(D::Parent);
     tw_movement::Locator rig{};
@@ -89,7 +106,7 @@ enemy_puppet::Decision DrivePuppet(const enemy_animation::Map& map,infected_arch
         tw_player_root_commit::Parent again{};
         return OrdinaryFrame()==frame&&LookupTrack(map,at,live)&&bound(live,at)&&
             live.current.sequence==track.current.sequence&&live.current.capturedUs==track.current.capturedUs&&
-            live.current.received==track.current.received&&fresh(live,at)==hasSource&&alive()&&
+            live.current.received==track.current.received&&fresh(live,at)==hasSource&&alive()&&ReadPuppetPhysics(map.actor)==physics&&
             native_join::native::Read(map.actor+0x100,again)&&tw_player_root_commit::SameParent(parent,again)&&
             OrdinaryRootOwner(live,map,at)==owner&&!stunned(at);
     };

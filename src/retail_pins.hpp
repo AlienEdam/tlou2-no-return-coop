@@ -40,6 +40,9 @@ inline constexpr pin_match::Pin Pins[]{
 };
 }
 namespace motion_writer {
+// The pinned retail physicalizer reads the character's composite, then tests its four-byte motion type.
+inline constexpr std::uintptr_t RagdollComposite=0x898, CompositeMotion=0x68;
+inline constexpr std::uint32_t PhysicsDriven=3;
 inline constexpr std::uintptr_t MatrixCommit=0x1354f50, RootLocalPoseReturn=0x1d5a89f,
     JobMatrixReturn=0x17b9a68, ActorMatrixReturn=0x17b88c6;
 inline constexpr pin_match::Pin Pins[]{

@@ -229,6 +229,20 @@ class EnemyMotionTests(unittest.TestCase):
                          [0x1354f86,0x1354fee,0x135501f])
         self.assertEqual(read(0x135500a,10),bytes.fromhex("c5 f8 10 4f 30 c5 f8 11 4b 30"))
 
+    def test_retail_ragdoll_motion_state(self):
+        name=os.environ.get("NR_R225_RETAIL")
+        if not name:
+            self.skipTest("verified offline retail file supplied by the feature guard")
+        import retail
+        functions={}
+        read=retail.image(Path(name),functions)
+        physicalize=0x1ceb020
+        code=read(physicalize,functions[physicalize]-physicalize)
+        self.assertEqual(hashlib.sha256(code).hexdigest(),"e1a0ba96de248e494eb4bab6dd2b11cc34d2d0ad1e164a7ff6b4d8b893ccf2e4")
+        # This retail routine tests the motion enum on the very composite loaded from the actor.
+        self.assertEqual(struct.unpack("<I",read(0x1ceb09a+3,4))[0],0x898)
+        self.assertEqual(tuple(read(0x1ceb0c7+2,2)),(0x68,3))
+
     def test_writer_path_needs_the_body_and_submitted_matrix_through_the_draw(self):
         def example():
             g=batch(False)
@@ -361,7 +375,8 @@ class EnemyMotionTests(unittest.TestCase):
             calls=[w for group in fixture.writers.values() for w in group if w.get("setterState")]
             reasons=summary["copyMotionFrames"]["setter"]
             for decision in ("puppet host stream","puppet hold displayed","puppet hold while history busy",
-                             "signed action","native hit reaction","signed host stun","dead or unreadable life","changed before write"):
+                             "signed action","native hit reaction","signed host stun","dead or unreadable life",
+                             "physics-driven ragdoll","unreadable ragdoll state","changed before write"):
                 frames={w["firstFrame"] for w in calls if w["setterState"]["disposition"]==decision}
                 self.assertTrue(frames,(kind,decision))
                 self.assertEqual(reasons[decision],len(frames),(kind,decision))

@@ -376,6 +376,22 @@ inline void Run(unsigned kind=2){
     r52_native::Health(false);
     Require(submit(step,stockStep,caller)==stockStep,"a dead body retains stock physics");
     r52_native::Health(true);
+    {
+        using namespace standalone::retail::motion_writer;
+        alignas(16) std::array<std::uint8_t,0x90> composite{};
+        Put(stalkerScene.body+RagdollComposite,Address(composite));
+        Put(Address(composite)+CompositeMotion,PhysicsDriven);
+        Require(submit(step,stockStep,caller)==stockStep,"a living physics-driven ragdoll keeps the stock root");
+        Put(stalkerScene.body+RagdollComposite,Id{1});
+        Require(submit(step,stockStep,caller)==stockStep,"an unreadable ragdoll composite keeps the stock root");
+        Put(stalkerScene.body+RagdollComposite,Address(composite));
+        Put(Address(composite)+CompositeMotion,std::uint32_t{});
+        Require(submit(step,stockStep,caller)==step,"an animated composite resumes at the displayed location");
+        const auto changed=en::DrivePuppet(stalkerScene.map,static_cast<Kind>(kind),Site::Presenter,Read::tick,Read::Uptime,
+            [&](const Pose&,const auto& current){Put(Address(composite)+CompositeMotion,PhysicsDriven);return current();},nullptr);
+        Require(changed==Decision::Changed,"physics taking the body at submission cancels puppet movement");
+        Put(stalkerScene.body+RagdollComposite,Id{});
+    }
     retireOnRead=freeReads+2;
     Require(submit(step,stockStep,caller)==stockStep,"an ownership change at submission yields to stock");
     retireOnRead=0;
