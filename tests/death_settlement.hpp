@@ -50,8 +50,8 @@ inline void Run(){
     waitingGuest->Link(59,true);waitingGuest->EnterStandaloneEncounter();
     const auto receivedAt=pages::Origin+530;
     ej::Digest secret{};secret[0]=71;ej::Signer sign(secret);
-    const auto wire=sign.SignEnemies(terminalPage);ej::EnemyPage checked{};
-    Check(sign.Authentic(wire)&&ej::DecodeEnemies(std::span<const std::uint8_t>(wire).first(ej::EnemyPayloadBytes),checked),
+    const auto signedPage=sign.SignEnemies(terminalPage);ej::EnemyPage checked{};
+    Check(sign.Authentic(signedPage)&&ej::DecodeEnemies(std::span<const std::uint8_t>(signedPage).first(ej::EnemyPayloadBytes),checked),
           "guest verifies the other seat's terminal page before recording arrival");
     pages::Receive(*waitingGuest,checked,receivedAt);
     const auto receiver=waitingGuest->Json();
