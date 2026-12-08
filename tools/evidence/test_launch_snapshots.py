@@ -62,8 +62,13 @@ class SnapshotCollection(unittest.TestCase):
                 self.assertEqual(machines[seat]["selectedStatus"], chosen)
                 self.assertTrue(any(line.startswith(seat + " ") and chosen in line for line in lines))
             self.assertTrue((session / "paired-actions.json").is_file())
-            (session / "manifest.json").write_text(json.dumps({"revision": "r339"}), encoding="utf-8")
-            self.assertEqual(digest.melee_digest(session), digest.retained_melee_lines(digest.retained_actions(session, expected)))
+            manifest = {"revision": "r339", "machines": machines}
+            (session / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            # An extra matching report copied into the archive later cannot replace its recorded source.
+            extra = session / "PC1" / "NoReturnStandalone.status.55.2100.json"
+            extra.write_text(json.dumps({"build": expected, "role": "host", "enemies": {"wholePairedActions": {}}}))
+
+            self.assertEqual(digest.melee_digest(session), digest.retained_melee_lines(digest.read_json(session / "paired-actions.json")))
             self.assertTrue(all(p.read_bytes() == original for p, original in snapshots.items()))
             write("PC1", digest.STATUS, expected, "guest")
             self.assertEqual(digest.select_status(session / "PC1", expected)[0], digest.STATUS)

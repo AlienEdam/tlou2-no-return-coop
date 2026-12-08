@@ -171,6 +171,27 @@ inline Result Search(const g::Attempt& press,g::Family family,Case test,std::arr
     Check(found==(s.selected==&out),"selected the original output or declined");
     return {o,CounterSet{}.Since(before),s.witness,found};
 }
+inline void CheckRegistration(){
+    const auto& pins=standalone::retail::rescue_search::UsePins;
+    for(std::size_t bad=0;bad<pins.size();++bad){
+        std::vector<Id> registered,removed;
+        auto create=[&](std::size_t i){registered.push_back(pins[i].rva);return i!=bad;};
+        auto remove=[&](const auto& p){removed.push_back(p.rva);};
+        const auto mismatch=guard::RegisterUses([&](const auto& p){return p.rva!=pins[bad].rva;},create,remove);
+        Check(mismatch.site==pins[bad].name&&std::string_view(mismatch.failure)=="byte pin mismatch"&&
+              registered.empty()&&removed.empty(),"pin mismatch refused before the first registration");
+        const auto refused=guard::RegisterUses([](const auto&){return true;},create,remove);
+        Check(refused.site==pins[bad].name&&std::string_view(refused.failure)=="call registration failed"&&
+              registered.size()==bad+1&&removed.size()==bad,"registration failure named its site");
+        for(std::size_t i=0;i<bad;++i)
+            Check(removed[i]==pins[bad-1-i].rva,"rolled back only this attempt's completed registrations");
+    }
+    std::size_t count{};
+    const auto ready=guard::RegisterUses([](const auto&){return true;},
+        [&](std::size_t i){return i==count++;},[](const auto&){Check(false,"unexpected successful guard rollback");});
+    Check(!ready.failure&&count==pins.size(),"complete use set registered once");
+    std::puts("PASS r340 rescue guard preflights every registered use and rolls back each partial failure");
+}
 inline void Controls(const g::Attempt& tap,g::Family family,const std::array<unsigned,3>& gens){
     for(auto test:{Case::Fit,Case::Decline,Case::EmptyEnemy,Case::StaleHelper,Case::BadInput,Case::Corrected,
                    Case::Ready,Case::NoRefresh,Case::OtherCursor,Case::LateEmpty,Case::Repeated,Case::NullResult,Case::ResolverClears,
@@ -378,6 +399,7 @@ void Replay(Id scope,const g::Cast& helperCast,Poll poll,unsigned& insertions){
     const auto oldCopy=std::exchange(snapshot::originalCopy,&Copy);
     const auto oldBefore=std::exchange(snapshot::observeCopyInput,&guard::BeforeCopy);
     const auto oldAfter=std::exchange(snapshot::observeCopy,&pd::Copied);
+    CheckRegistration();
     const auto oldLookup=std::exchange(guard::stockAttackerRow,reinterpret_cast<guard::Resolve>(base+pin::AttackerRow));
     const auto oldResolve=std::exchange(guard::stockResolve,&Resolve);
     const auto oldGetters=guard::stockGetters;guard::stockGetters.fill(&Getter);

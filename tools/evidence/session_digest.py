@@ -1210,24 +1210,33 @@ def retained_melee_lines(report):
 
 
 def melee_digest(folder):
-    manifest = folder / "manifest.json"
-    revision = read_json(manifest).get("revision") if manifest.is_file() else None
-    build = f"standalone-{revision}" if revision else None
-    retained = retained_actions(folder, build)
+    path = folder / "manifest.json"
+    manifest = read_json(path) if path.is_file() else {}
+    revision = manifest.get("revision")
+    build = f"standalone-{revision}" if isinstance(revision, str) and re.fullmatch(r"r[1-9][0-9]*", revision) else None
+    selected = None
+    if build:
+        selected = {}
+        for pc in ("PC1", remote_seat(folder)):
+            machine = manifest.get("machines", {}).get(pc, {})
+            files = None
+            if "selectedStatus" in machine:
+                files = {row["path"]: row for row in machine["files"]}
+            selected[pc] = select_status(folder / pc, build, files)
+            if "selectedStatus" in machine and selected[pc][0] != machine["selectedStatus"]:
+                raise ValueError(f"{pc} status differs from the session manifest")
+    retained = retained_actions(folder, build, selected)
     if retained is not None:
         return retained_melee_lines(retained)
-    return legacy_melee_digest(folder, build)
+    return legacy_melee_digest(folder, selected)
 
 
-def legacy_melee_digest(folder, build=None):
+def legacy_melee_digest(folder, selected=None):
     statuses, traces, pcs = {}, {}, {}
     for pc in ("PC1", remote_seat(folder)):
-        if build:
-            _, status = select_status(folder / pc, build)
-            if status is None:
-                raise ValueError(f"{pc} has no status of build {build}")
-        else:
-            status = read_json(folder / pc / STATUS)
+        status = read_json(folder / pc / STATUS) if selected is None else selected[pc][1]
+        if status is None:
+            raise ValueError(f"{pc} has no matching session status")
         movement = read_json(folder / pc / MOVEMENT)
         role = status["role"]
         trace = movement["playerMovementTrace"]

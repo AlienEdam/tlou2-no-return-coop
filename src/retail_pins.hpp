@@ -7,6 +7,11 @@ namespace rescue_search {
 // The nullable row query, repeated lookup and resolver share the verified preparation region.
 inline constexpr std::uintptr_t CheckedRowCall=0xe41c19,UseRowCall=0xe41c2a,AttackerRow=0xe51870;
 inline constexpr std::uintptr_t HelperUseCall=0xe41c32, ResolveRow=0xe51920;
+inline constexpr std::array UsePins{
+    pin_match::Pin{"rescue nullable helper row",CheckedRowCall,5,0x1bdc350fd7b34e81ULL},
+    pin_match::Pin{"rescue repeated helper row",UseRowCall,5,0xa094899ea404898aULL},
+    pin_match::Pin{"rescue first helper resolution",HelperUseCall,5,0x7e321f129dc98862ULL}
+};
 }
 namespace clicker_search {
 inline constexpr std::uintptr_t Search=0xe41b10, Fit=0xe3f760, GatherCall=0xe41fbe, Gather=0xe51b50;

@@ -1183,6 +1183,9 @@ inline std::string RefusedState(std::uintptr_t base){
     const auto length=audit.failure.name?audit.failure.size:static_cast<std::size_t>(start_report::pinLength.load());
     out<<"{\"build\":\"" NR_STANDALONE_BUILD "\",\"state\":\"retail_binding_refused\",\"nativeGameplayValidated\":false,\"refusedAtLine\":"
        <<start_report::refusedLine.load()<<",\"pinRva\":"<<rva<<",\"pinLength\":"<<length;
+    if(const auto& failure=grapple_rescue::search::registration;failure.failure)
+        out<<",\"rescueGuardRefusal\":"<<std::quoted(failure.failure)
+           <<",\"rescueGuardSite\":"<<std::quoted(failure.site);
     if(audit.failure.name)
         out<<",\"pinName\":"<<std::quoted(audit.failure.name)<<",\"expectedHash\":"<<audit.failure.expected
            <<",\"observedHash\":"<<audit.observed;

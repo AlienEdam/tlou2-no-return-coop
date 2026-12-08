@@ -236,16 +236,41 @@ inline std::uint8_t Find(Selection& s,void* params,void* output,r24_melee_owner:
     const auto result=find(params,output);
     return s.witness.preparationRefusal?0:result;
 }
+// Registration runs on the startup worker before MinHook enables the set.
+struct Registration {
+    const char* failure{};
+    const char* site{};
+};
+inline Registration registration;
+template<class Match,class Create,class Remove>
+Registration RegisterUses(Match match,Create create,Remove remove){
+    const auto& pins=retail::rescue_search::UsePins;
+    for(const auto& pin:pins)
+        if(!match(pin))return {"byte pin mismatch",pin.name};
+    for(std::size_t i=0;i<pins.size();++i){
+        if(create(i))continue;
+        const auto* failed=pins[i].name;
+        while(i>0)remove(pins[--i]);
+        return {"call registration failed",failed};
+    }
+    return {};
+}
 inline bool Prepare(Id base){
     namespace pin=retail::rescue_search;
-    stockResolve=reinterpret_cast<Resolve>(base+pin::ResolveRow);
-    stockAttackerRow=reinterpret_cast<Resolve>(base+pin::AttackerRow);
-    if(MH_CreateCallHook(reinterpret_cast<void*>(base+pin::CheckedRowCall),reinterpret_cast<void*>(stockAttackerRow),
-                         reinterpret_cast<void*>(&CheckedHelperRow))!=MH_OK||
-       MH_CreateCallHook(reinterpret_cast<void*>(base+pin::UseRowCall),reinterpret_cast<void*>(stockAttackerRow),
-                         reinterpret_cast<void*>(&RowForHelperUse))!=MH_OK||
-       MH_CreateCallHook(reinterpret_cast<void*>(base+pin::HelperUseCall),reinterpret_cast<void*>(stockResolve),
-                         reinterpret_cast<void*>(&HelperAtUse))!=MH_OK)return false;
+    constexpr std::array<Resolve,3> callbacks{&CheckedHelperRow,&RowForHelperUse,&HelperAtUse};
+    constexpr std::array callees{pin::AttackerRow,pin::AttackerRow,pin::ResolveRow};
+    static_assert(pin::UsePins.size()==callbacks.size()&&callbacks.size()==callees.size());
+    const auto address=[base](Id rva){return reinterpret_cast<void*>(base+rva);};
+    registration=RegisterUses(
+        [base](const auto& p){return pin_match::Matches(base,p);},
+        [&](std::size_t i){
+            return MH_CreateCallHook(address(pin::UsePins[i].rva),address(callees[i]),
+                                     reinterpret_cast<void*>(callbacks[i]))==MH_OK;
+        },
+        [&](const auto& p){MH_RemoveHook(address(p.rva));});
+    if(registration.failure)return false;
+    stockResolve=reinterpret_cast<Resolve>(address(pin::ResolveRow));
+    stockAttackerRow=reinterpret_cast<Resolve>(address(pin::AttackerRow));
     r24_melee_owner::observePreparation=&Preparation;
     parts::snapshot::observeCopyInput=&BeforeCopy;
     if(paired::Verify(base)){
