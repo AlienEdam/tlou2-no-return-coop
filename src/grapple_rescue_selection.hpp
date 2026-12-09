@@ -118,15 +118,20 @@ inline fit_capture::Pending BeforeFit(const search_capture::Rating& rating,Id fn
 inline Id* ForwardFit(Id* out,Id fn,unsigned count,const Id* args){
     if(!search_capture::Enabled())return evaluate(out,fn,count,args);
     const auto before=GetLastError();const auto* at=search_capture::ratings.Current();
-    if(!at){SetLastError(before);return evaluate(out,fn,count,args);}
-    const auto rating=*at;
+    if(!at&&!search_capture::fitVm){SetLastError(before);return evaluate(out,fn,count,args);}
+    auto rating=at?*at:search_capture::Rating{};
+    if(!at){
+        rating.worker=true;
+        Id definition{};
+        if(count==16&&args&&mem::Read(reinterpret_cast<Id>(args),definition)&&definition)mem::Read(definition,rating.move);
+    }
     auto pending=BeforeFit(rating,fn,count,args);Id* result{};bool returned=false;
     SetLastError(before);
     __try{result=evaluate(out,fn,count,args);returned=true;}
     __finally{
         const auto after=GetLastError();Id answer{};
         const bool measured=returned&&out&&result==out&&mem::Read(reinterpret_cast<Id>(out),answer);
-        fit_capture::End(pending,returned,measured?answer:UINT64_MAX);
+        fit_capture::End(pending,returned,measured?static_cast<unsigned>(answer)!=0:UINT64_MAX);
         if(search_capture::rescue)search_capture::Note(rating.key,[&](auto& search){
             if(search.press.press)if(auto* leaf=search.Entry(rating.move)){
                 leaf->predicate=fn;if(measured)++(static_cast<unsigned>(answer)?leaf->vmYes:leaf->vmNo);

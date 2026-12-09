@@ -1706,7 +1706,18 @@ inline void CaptureHost(nr_enemy::Adapter& native,const nr_enemy::Link& link,std
             }
             continue;
         }
-        const auto reading=native.Read(view.key.id);if(!reading.valid)continue;
+        const auto reading=native.Read(view.key.id);
+        if(!reading.valid){
+            if(view.paired&&view.peerId&&channel.WantsBoundMotion(now)&&infected_archetype::OrdinaryRoot(infected_archetype::registry.Find(view.key.spawner))){
+                const auto binding=native.RootIdentity(view.key.id);
+                const auto map=enemy_animation::Mapping(binding,view.key,scope,view.peerId);
+                RootPose pose{};
+                if(binding.id==view.key.id&&map.handle&&enemy_animation::ReadRoot(map.actor,pose)&&
+                   native_join::native::Resolve({map.handle,map.generation,0})==map.actor&&guest_combat::Identify(map.actor).id==map.id)
+                    CaptureHostMotion(map,pose,now,static_cast<std::uint32_t>(enemy_animation::Micros()),{});
+            }
+            continue;
+        }
         if(view.observedHostGeneration!=reading.binding.generation)book.ObserveHostGeneration(view,reading.binding.generation,now);
         const auto waveScope=WaveScope(link);
         if(waveOrders.NeedsSignature(waveScope,view.key.id)){

@@ -23,6 +23,7 @@ struct State {
     Pose lastSubmitted{};Source chosenSource{};
     Time observedFrame{},refusals{},guestLook{},rigAt{};unsigned refusedSender{},receiverSkeleton{};
     const char* observedWriter="unobserved";std::array<float,3> proposed{};
+    std::array<float,4> proposedRotation{};Time proposalFrame{};
     std::optional<Pose> beforeJump;
     bool outage{},wasOwned{};
     void NewBody(Body next,Time now){
@@ -30,7 +31,7 @@ struct State {
         lastSequence=look=written=writtenFrame=teleports=births=lastDraw=missed=maxMissed=maxAge=requested=reacquired=yields=ends=offerFrame=offers=duplicates=0;
         phases={};latestOwner=Owner::Unknown;lastSite=Site::None;beforeJump.reset();outage=wasOwned=false;
         chosenSource={};offerWires={};observedFrame=refusals=guestLook=rigAt=refusedSender=receiverSkeleton=0;
-        observedWriter="unobserved";proposed={};lastSubmitted={};
+        observedWriter="unobserved";proposed={};proposedRotation={};proposalFrame=0;lastSubmitted={};
     }
 };
 inline std::array<State,encounter_join::MaxEnemies> slots;
@@ -66,7 +67,7 @@ inline void Roster(nr_enemy::Adapter& native,const nr_enemy::Link& link,std::uin
         const auto& v=roster[i];auto prior=bodies[i].load();Body next{};
         if(v.key){
             if(prior.hostBoot==link.hostBoot&&prior.guestBoot==link.joinBoot&&prior.scope==scope&&Matches(prior,v)&&Resolve(prior))continue;
-            const auto binding=native.IdentityBinding(v.key.id);
+            const auto binding=native.RootIdentity(v.key.id);
             if(binding.id==v.key.id&&binding.actor){
                 const auto m=enemy_animation::Mapping(binding,v.key,scope,v.peerId);
                 if(m.handle&&guest_combat::Identify(m.actor).Matches(m.actor))
@@ -219,13 +220,17 @@ inline void AnimationRefusal(Time scope,Time spawner,unsigned occurrence,Time id
         return;
     }
 }
+inline void Proposal(const Body& b,const RootPose& p){
+    auto& s=slots[b.slot];std::lock_guard lock(s.mutex);
+    if(s.body==b){s.proposalFrame=OrdinaryFrame();s.proposed={p.position[0],p.position[1],p.position[2]};s.proposedRotation=p.rotation;}
+}
 inline void ObservedWrite(const enemy_motion::WriterCall& w){
     if(!Enabled()||w.actor.host)return;
     nr_enemy::View v{};
     if(!book.TryLocal(w.actor.guestId,v)||!v.key)return;
     auto& s=slots[v.slot];std::lock_guard lock(s.mutex);
     if(s.body.key!=v.key||s.body.generation!=w.actor.generation||s.body.handle!=w.actor.handle)return;
-    s.observedFrame=w.lastFrame;s.observedWriter=w.site;
+    s.observedFrame=w.lastFrame;s.observedWriter=w.replaced&&w.disposition?w.disposition:w.site;
     if(w.stockProposal)s.proposed=*w.stockProposal;
     else if(w.submitted)s.proposed=*w.submitted;
 }
@@ -251,7 +256,8 @@ inline void Draw(const nr_enemy::View& v,enemy_motion::Draw& d){
     d.hostRoot={OwnerNames[static_cast<unsigned>(owner)],writer,PhaseNames[static_cast<unsigned>(phase)],
         {sample.sequence,sample.captured,sample.received,age,s.maxAge,s.missed,s.maxMissed,s.requested,s.reacquired,
         s.offers,s.yields,s.ends,s.duplicates,s.refusals,s.sourceGeneration,s.look,s.guestLook,s.sourceSkeleton,
-        s.receiverSkeleton,s.refusedSender,s.births,s.teleports},s.phases,s.proposed,s.lastSubmitted.position};
+        s.receiverSkeleton,s.refusedSender,s.births,s.teleports},s.phases,s.proposed,s.lastSubmitted.position,
+        s.proposedRotation,s.lastSubmitted.rotation,s.proposalFrame==frame,wrote};
 }
 inline bool Present(const Body& b,const Map& m,std::uint64_t now){
     return Drive(b,m,Site::Presenter,now,[&](const RootPose& pose,const auto& current){return SetFrameLocator(m,pose,current);});

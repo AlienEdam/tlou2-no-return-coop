@@ -314,6 +314,7 @@ template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
         for(unsigned i=0;i<count;++i){
             const auto& s=samples[i];
             const auto kind=bound&&s.sourceId&&s.targetId&&s.sourceGeneration?nr_enemy::Kind::BoundMotion:nr_enemy::Kind::Observation;
+            if(!s.look&&kind!=nr_enemy::Kind::BoundMotion)continue;
             nr_enemy::Packet p{kind,true,live.hostBoot,live.joinBoot,++serial,live.run,live.encounter,s};
             if(transmit(authentication->Sign(p)))++channel.sent;
         }

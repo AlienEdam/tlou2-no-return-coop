@@ -150,6 +150,7 @@ Id Submit(Id actor,Id caller,const void* argument,Stock stock){
         const bool wrote=map.actor&&en::host_root::Drive(bound,map,host_motion::Site::Setter,Read::Uptime(),
             [&](const Pose& host,const auto& current){
                 if(!argument||!mem::Read(reinterpret_cast<Id>(argument),selected)||!current())return false;
+                en::host_root::Proposal(bound,selected);
                 probe.call.stockProposal=ordinary_transition::Position(selected.position);
                 std::copy_n(host.position.begin(),3,selected.position.begin());selected.rotation=host.rotation;
                 probe.call.submitted=ordinary_transition::Position(selected.position);probe.call.replaced=true;

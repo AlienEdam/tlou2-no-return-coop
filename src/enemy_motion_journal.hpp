@@ -247,7 +247,13 @@ struct Batch {
                 for(unsigned n=0;n<h.fields.size();++n)out<<",\""<<host_motion::EvidenceFields[n]<<"\":"<<h.fields[n];
                 out<<",\"phaseCounts\":[";
                 for(unsigned n=0;n<h.phases.size();++n){if(n)out<<',';out<<h.phases[n];}
-                out<<"],\"proposed\":";WritePoint(out,h.proposed);out<<",\"submitted\":";WritePoint(out,h.submitted);out<<'}';
+                out<<"],\"proposed\":";if(h.haveProposal)WritePoint(out,h.proposed);else out<<"null";
+                out<<",\"submitted\":";if(h.haveSubmission)WritePoint(out,h.submitted);else out<<"null";
+                const auto rotate=[&](const auto& q,bool known){
+                    if(!known){out<<"null";return;}out<<'['<<q[0]<<','<<q[1]<<','<<q[2]<<','<<q[3]<<']';
+                };
+                out<<",\"proposedRotation\":";rotate(h.proposedRotation,h.haveProposal);
+                out<<",\"submittedRotation\":";rotate(h.submittedRotation,h.haveSubmission);out<<'}';
             }
         }
         out<<"],\"relocations\":[";comma=false;

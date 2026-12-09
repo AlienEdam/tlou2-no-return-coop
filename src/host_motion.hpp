@@ -26,6 +26,7 @@ struct DrawEvidence {
     std::array<Time,EvidenceFields.size()> fields{};
     std::array<Time,5> phases{};
     std::array<float,3> proposed{},submitted{};
+    std::array<float,4> proposedRotation{},submittedRotation{};bool haveProposal{},haveSubmission{};
 };
 struct Source {
     Pose pose{};

@@ -118,7 +118,7 @@ def decode(path, catalog=None):
                                  words[process_end+1:process_end+6]))
         result["partnerVelocity"] = velocity_rows
     if fit:
-        keys = ("serial","event","tick","thread","fiber","search","params","wire","episode","phase",
+        keys = ("fitSerial","event","tick","thread","fiber","search","params","wire","episode","phase",
                 "job","counter","move","predicate","vmContext","actorA","generationA","actorB","generationB","answer")
         entries = ring(fit_offset+1,512,keys)
         opened = []

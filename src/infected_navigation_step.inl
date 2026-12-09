@@ -297,7 +297,7 @@ inline RootPose* InfectedNavigationStepImplementation(RootPose* out,std::uintptr
             if(map.actor)host_root::Drive(body,map,host_motion::Site::Navigation,GetTickCount64(),
                 [&](const RootPose& pose,const auto& current){
                     if(!current())return false;
-                    CommitNavigation(out,secondary,actor,pose);return true;
+                    host_root::Proposal(body,*out);CommitNavigation(out,secondary,actor,pose);return true;
                 });
             return result;
         }

@@ -41,7 +41,18 @@ inline bool RawPose(const Binding& b,Pose& out){
     std::memcpy(out.position.data(),locator.data()+48,12);std::memcpy(out.rotation.data(),locator.data()+64,16);
     return Valid(out)&&Read(b.actor+0x100,again)&&again==locator&&RawBinding(b.actor,current)&&current==b;
 }
-struct ResolveCall {const std::uint64_t* argv{};std::uint64_t argc{},id{};std::uintptr_t caller{};Binding expected{},found{};unsigned observations{};bool refused{};};
+inline bool RootBinding(std::uintptr_t actor,Binding& result){
+    Binding b{};b.actor=actor;std::uintptr_t slot{},current{};unsigned char flags{};
+    if(!actor||(actor&7)||!Read(actor+0xc,flags)||(flags&1)||!Read(actor+0x80,slot)||!slot||(slot&7)||
+       !Read(slot+8,current)||current!=actor||!Read(actor+0x94,b.generation)||!b.generation||
+       !Read(actor+0xc0,b.id)||!b.id)return false;
+    Read(actor+0x180,b.look);
+    std::uint64_t verifyId{};unsigned verifyGeneration{};
+    if(!Read(slot+8,current)||current!=actor||!Read(actor+0xc0,verifyId)||verifyId!=b.id||
+       !Read(actor+0x94,verifyGeneration)||verifyGeneration!=b.generation)return false;
+    result=b;return true;
+}
+struct ResolveCall {const std::uint64_t* argv{};std::uint64_t argc{},id{};std::uintptr_t caller{};Binding expected{},found{};unsigned observations{};bool refused{},rootOnly{};};
 // npc-teleport-to (0x64d140) resolves its NPC with 0x402a60 and returns to 0x64d199.
 inline constexpr std::uintptr_t TeleportRva=0x64d140,TeleportResolved=0x64d199,OnScreenRva=0xd4bf60;
 class LookupGate {
@@ -63,7 +74,8 @@ public:
         const bool readOnly=pc==0x63b679||pc==0x63b93b;
         const bool consumer=readOnly||pc==0x64a5cd||pc==0x633f1d||pc==0x64249c||pc==TeleportResolved;
         if(!consumer)return actor;
-        Binding b;const bool valid=RawBinding(reinterpret_cast<std::uintptr_t>(actor),b);
+        Binding b;const auto at=reinterpret_cast<std::uintptr_t>(actor);
+        const bool valid=readOnly&&call&&caller==call->caller&&call->rootOnly?RootBinding(at,b):RawBinding(at,b);
         if(call&&caller==call->caller){
             ++observed;++call->observations;std::uintptr_t argv{};unsigned argc{},cursor{};std::uint64_t id{};
             if(!valid||!Read(reinterpret_cast<std::uintptr_t>(parsed),argv)||argv!=reinterpret_cast<std::uintptr_t>(call->argv)
@@ -94,12 +106,12 @@ inline bool GuardedNative(Native fn,std::uint64_t* out,std::uint64_t argc,const 
 }
 class Adapter {
     std::uintptr_t game_;void* context_;unsigned thread_;
-    bool Call(std::uintptr_t rva,std::uintptr_t returned,std::span<const std::uint64_t> args,const Binding& expected,std::uint64_t& answer,Binding& found){
+    bool Call(std::uintptr_t rva,std::uintptr_t returned,std::span<const std::uint64_t> args,const Binding& expected,std::uint64_t& answer,Binding& found,bool rootOnly=false){
         if(!context_||thread_!=GetCurrentThreadId()||LookupGate::active||args.empty())return false;
-        ResolveCall scope{args.data(),args.size(),args[0],game_+returned,expected};LookupGate::active=&scope;
+        ResolveCall scope{args.data(),args.size(),args[0],game_+returned,expected};scope.rootOnly=rootOnly;LookupGate::active=&scope;
         std::uint64_t out[2]{};const auto ok=GuardedNative(reinterpret_cast<Native>(game_+rva),out,args.size(),args.data(),context_);
         LookupGate::active=nullptr;found=scope.found;answer=out[0];
-        return ok&&!scope.refused&&scope.observations==1&&found;
+        return ok&&!scope.refused&&scope.observations==1&&(rootOnly?found.id!=0:static_cast<bool>(found));
     }
 public:
     Adapter(std::uintptr_t game,void* context):game_(game),context_(context),thread_(GetCurrentThreadId()){}
@@ -119,6 +131,10 @@ public:
         if(!nr_enemy::Read(found.behavior+0x84,script)||!nr_enemy::Read(found.actor+0x4560,priority)||!nr_enemy::Read(found.perception+0x38,perception)
             ||!RawPose(found,r.pose)||!RawBinding(found.actor,again)||again!=found)return r;
         r.scriptFlags=script;r.priority=priority;r.perceptionFlags=perception;r.valid=true;return r;
+    }
+    Binding RootIdentity(std::uint64_t id){
+        Binding found;std::uint64_t ignored{};
+        return Call(0x63b620,0x63b679,std::span(&id,1),{},ignored,found,true)?found:Binding{};
     }
     Binding IdentityBinding(std::uint64_t id){
         Binding found;std::uint64_t mode{};

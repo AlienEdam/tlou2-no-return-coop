@@ -145,16 +145,21 @@ inline void Run(unsigned kind=2){
     if(kind==1){
         namespace hr=en::host_root;namespace hm=standalone::host_motion;
         const auto& map=stalkerScene.map;
-        const auto oldHost=en::requestHostMotion.exchange(true);
+        Require(WritePrivateProfileStringW(L"NoReturnStandalone",L"EnemyCopyMotion",L"host",config.c_str())!=0,"set host motion fixture INI");
+        en::ReadRootLocatorOption(config.c_str());
+        Require(en::copyMotion==standalone::ordinary_locator::CopyMotion::Host&&en::requestHostMotion,"read host motion startup option");
         const auto oldWorld=en::worldActive.exchange(true);
         const auto oldController=hr::controller.exchange(+[](std::uintptr_t,Id,std::uint32_t){return rootAction;});
         const hr::Body bound{view.key,map.scope,link.hostBoot,link.joinBoot,view.peerId,map.handle,map.generation,view.slot};
+        nr_enemy::Binding identityOnly{};const auto lookAt=map.actor+0x180;
+        Put(lookAt,Id{});Require(nr_enemy::RootBinding(map.actor,identityOnly)&&identityOnly.id==map.id&&!identityOnly.look,
+            "the spatial binding survives an absent look and animation metadata");Put(lookAt,map.look);
         hr::Publish(view.slot,bound,ea::Micros()-500000);
         hr::Body found{};ea::Map resolved{};Require(hr::ForActor(map.actor,found,resolved)&&found==bound&&resolved==map,"roster resolves without animation admission");
         const auto authenticated=[&](xyz pos){
             nr_enemy::Sample s{};s.sequence=++serial;s.spawner=spawner;s.occurrence=view.key.occurrence;
             s.sourceId=view.peerId;s.targetId=view.key.id;s.sourceGeneration=207;s.sourceSkeleton=92;
-            s.look=map.look+71;s.capturedUs=static_cast<std::uint32_t>(serial*16000);s.poseReady=true;
+            s.look=0;s.capturedUs=static_cast<std::uint32_t>(serial*16000);s.poseReady=true;
             s.pose.position=pos;s.pose.rotation={0,.70710678f,0,.70710678f};
             nr_enemy::Packet p{nr_enemy::Kind::BoundMotion,true,hostBoot,guestBoot,serial,link.run,link.encounter,s},decoded{};
             Require(signer.Read(signer.Sign(p),decoded)&&en::channel.Receive(decoded,GetTickCount64()),"scoped host payload authenticated");
@@ -172,7 +177,20 @@ inline void Run(unsigned kind=2){
                 return current();
             });
         };
-        for(auto site:{hm::Site::Setter,hm::Site::Navigation,hm::Site::Presenter})Require(submitHost(site,LanDraw),"all host root writers use the roster");
+        const auto stockInput=BodyAt(PcStock);
+        Pose bodyOutput{};unsigned forwards{};
+        const auto stockResult=root::Submit<Read>(map.actor,caller,&stockInput,[&](Id,const void* value){
+            ++forwards;bodyOutput=*static_cast<const Pose*>(value);return Id{19};
+        });
+        Require(stockResult==19&&forwards==1&&standalone::ordinary_transition::Position(bodyOutput.position)==LanDraw&&bodyOutput.rotation[1]>.70f,"stock body setter receives the verified host pose once");
+        const auto savedStep=en::originalNavigationStep;en::originalNavigationStep=Stock;stockRoot=stockInput;
+        stockActor=map.actor;stockLocator=&stalkerScene.track;stockState=&stalkerScene.map;stockJob=&link;
+        Pose mainNav{},otherNav{};const auto beforeSolver=originalCalls;
+        const auto* returned=en::InfectedNavigationStep(&mainNav,stockActor,stockLocator,stockState,stockJob,&otherNav,5);
+        en::originalNavigationStep=savedStep;
+        Require(returned==&mainNav&&originalCalls==beforeSolver+1&&mainNav.position==bodyOutput.position&&otherNav.position==mainNav.position&&
+            mainNav.rotation==bodyOutput.rotation&&otherNav.rotation==mainNav.rotation,"stock navigation computes both outputs and host motion commits the selected root");
+        Require(submitHost(hm::Site::Presenter,LanDraw),"final presentation uses the same selection");
         rootAction={Reason::Participant,44};
         Require(!submitHost(hm::Site::Setter,LanDraw),"native paired owner overrides a cached pose");
         authenticated(PcStock);rootAction={Reason::AI};++stalkerScene.render.frame;
@@ -188,7 +206,9 @@ inline void Run(unsigned kind=2){
         en::scopeVersion.store(savedScope);
         hr::Birth(view,ea::Micros());++stalkerScene.render.frame;
         Require(!submitHost(hm::Site::Presenter,PcStock),"signed birth invalidates the old stream");
-        hr::Publish(view.slot,{},ea::Micros());hr::controller=oldController;en::worldActive=oldWorld;en::requestHostMotion=oldHost;
+        hr::Publish(view.slot,{},ea::Micros());hr::controller=oldController;en::worldActive=oldWorld;
+        Require(WritePrivateProfileStringW(L"NoReturnStandalone",L"EnemyCopyMotion",nullptr,config.c_str())!=0,"restore default motion");
+        en::ReadRootLocatorOption(config.c_str());
         std::puts("PASS r347 matched roster drives three ordinary writers through animation refusal");
     }
     Read::us=1016000;

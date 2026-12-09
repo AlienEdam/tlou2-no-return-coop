@@ -64,7 +64,7 @@ struct Sample {
     std::uint64_t lookSinceSequence{};std::uint32_t lookSinceUs{};
 };
 inline bool Valid(const Sample& s){
-    if(!s.hostBoot||!s.joinBoot||s.hostBoot==s.joinBoot||!s.sequence||!s.run||!s.encounter||!s.spawner||!s.look||!Valid(s.pose))return false;
+    if(!s.hostBoot||!s.joinBoot||s.hostBoot==s.joinBoot||!s.sequence||!s.run||!s.encounter||!s.spawner||(!s.look&&!(s.sourceId&&s.targetId&&s.sourceGeneration))||!Valid(s.pose))return false;
     if(!Valid(s.attack)||(s.attack.episode&&(!s.poseReady||s.capturedUs-s.attack.capturedUs>AttackCarryUs)))return false;
     float norm{};for(float f:s.velocity){if(!std::isfinite(f))return false;norm+=f*f;}return norm<=400;
 }

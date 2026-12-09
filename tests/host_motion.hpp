@@ -33,8 +33,8 @@ inline void Run(){
     Check(!render.Select(stream,5,hm::Owner::Ordinary,1360000,1360000).Ready()&&!stream.Push(b),"outage does not freeze or resurrect an old trajectory");
     Check(stream.Push(Source(4,1400000,7))&&render.Select(stream,6,hm::Owner::Ordinary,1400000,1400000).pose.position[0]==7,"clean reacquisition");
     for(unsigned i=1;i<=12;++i)Check(stream.Push(Source(4+i,1400000+140000ull*i,7.f+50.f*i)),"long interval stream");
-    auto far=stream.Draw(3180000,3180000);
-    Check(far.Ready()&&std::abs(far.pose.position[0]-607.75f)<.0001,"absolute displacement cap");
+    auto projected=stream.Draw(3180000,3180000);
+    Check(projected.Ready()&&std::abs(projected.pose.position[0]-607.75f)<.0001,"absolute displacement cap");
     std::puts("PASS r347 host pose interpolation signed handback expiry and prediction bounds");
 
     sc::Press press{19,781,911,2,{101,102,103},{10,20,30}};
