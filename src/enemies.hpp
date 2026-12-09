@@ -1,5 +1,6 @@
 #pragma once
 #include "prototype_decisions.hpp"
+#include "enemy_shots.hpp"
 #include "tw_player_root_commit.hpp"
 #include "start_report.hpp"
 #include "encounter_scaling.hpp"
@@ -1168,9 +1169,10 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
             desired={shown.position,shown.rotation};
         if(started){
             ++ordinaryJumpGlides;
-            if(infected_archetype::OrdinaryRoot(rootKind)){
-                ++enemy_motion::journal.infectedRoots[static_cast<unsigned>(rootKind)].legacyGlideStarts;
-                const auto subject=enemy_motion::GuestActor(map.spawner,map.occurrence,map.peerId,map.id,map.generation,static_cast<unsigned>(rootKind));
+            const bool human=enemy_animation::Family(map.actor)==2;
+            if(infected_archetype::OrdinaryRoot(rootKind)||human){
+                if(!human)++enemy_motion::journal.infectedRoots[static_cast<unsigned>(rootKind)].legacyGlideStarts;
+                const auto subject=enemy_motion::GuestActor(map.spawner,map.occurrence,map.peerId,map.id,map.generation,human?enemy_motion::Human:static_cast<unsigned>(rootKind));
                 if(subject.room.run==chosen.key.run&&subject.room.encounter==chosen.key.encounter&&scopeVersion==map.scope)
                     enemy_motion::journal.StartedGlide({subject,frame,enemy_motion::Micros(tw_movement::NowMs()),
                         ordinary_transition::Position(displayed.position),proposed,ordinary_transition::Position(shown.position)});
@@ -1226,6 +1228,7 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
             return false;
         }
         if(admission&&chosen.admission.Read()!=admission)return false;
+        enemy_motion::StreamWriter streamWriter(map.actor);
         const bool wrote=frameActor?SetFrameLocator(map,desired,[&]{
             return frameOwns()&&streamCurrent()&&(!followingGap||recoverySafe())&&enemy_death::retail::ReadBound(enemy_animation::game,map.actor,map.id,map.generation)==enemy_death::Life::Alive;
         }):streamCurrent()&&PerformerAllows(chosen,map)&&(!chosen.ordinaryInfected||sameOrdinary())&&(!followingGap||recoverySafe())&&SetOrdinaryRoot(map.spawner,chosen.binding,desired);

@@ -37,6 +37,8 @@ class Draw:
     caller: int
     segment: tuple
     draw_state: dict | None = None
+    yaw: float | None = None
+    human_state: tuple | None = None
 
     def drawn(self):
         return self.alive and self.visible and self.rig is not None
@@ -77,7 +79,7 @@ class Capture:
             key = descriptor[:8]
             gen, kind, role = descriptor[8:11]
             if (len(key) != 8 or not all(key[:5]) or gen <= 0 or role != int(host)
-                    or kind not in KINDS or not key[6 if host else 7]):
+                    or (kind not in KINDS and kind != "human") or not key[6 if host else 7]):
                 raise ValueError("invalid motion actor or role")
             key = tuple(key)
             self.sources[key[:4]][host].add(source)
@@ -106,6 +108,13 @@ class Capture:
         if not host and "setterStates" in b:
             self.state_sources.add(source)
         draw_states = states("drawStates", len(b["draws"]))
+        human = {}
+        for idx, yaw, tick, behavior, move, flags, shooting in b.get("humanDraws", []):
+            if (not 0 <= idx < len(b["draws"]) or idx in human or actors[b["draws"][idx][0]][9] != "human"
+                    or (yaw is not None and (not math.isfinite(yaw) or abs(yaw) > 180.001))
+                    or min(tick, behavior, move, flags) < 0 or flags > 63 or shooting not in (0, 1)):
+                raise ValueError("invalid human draw observation")
+            human[idx] = yaw, (tick, behavior, move, flags, shooting)
         for index, values in enumerate(b["draws"]):
             i, frame, us, alive, visible, rig, nav, writer, root, owner, age, body, wire, stock, before, nav_frame, caller = values
             key, gen, binding, segment = actor(i)
@@ -114,7 +123,8 @@ class Capture:
                 raise ValueError("invalid motion draw time")
             self.draws[key][host].append(Draw(frame, us, gen, alive, visible, point(rig),
                 labels[nav], labels[writer], labels[root], labels[owner], age,
-                point(body), point(wire), point(stock), point(before), binding, nav_frame, caller, segment, draw_states.get(index)))
+                point(body), point(wire), point(stock), point(before), binding, nav_frame, caller, segment, draw_states.get(index),
+                *human.get(index, (None, None))))
         for i, frame, us, cause, nav, before, after, target, nav_frame in b["relocations"]:
             key, gen, _, segment = actor(i)
             self.relocations[key].append(dict(frame=frame, us=us, generation=gen, cause=labels[cause],
@@ -235,14 +245,25 @@ def latest(draws):
 
 
 class HostDraws:
-    def __init__(self, rows):
+    def __init__(self, rows, include_corpses=False):
         self.rows = rows
+        self.include_corpses = include_corpses
         self.times = [d.us for d in rows]
         # A prefix sum also checks every interval crossed by the clock error bounds.
         self.breaks = [0]
         for a, b in zip(rows, rows[1:]):
-            good = consecutive(a, b) and math.dist(a.rig, b.rig) <= 1
+            good = self.continuous(a, b) and math.dist(a.rig, b.rig) <= 1
             self.breaks.append(self.breaks[-1] + int(not good))
+
+    def visible(self, d):
+        return d.visible and d.rig is not None if self.include_corpses else d.drawn()
+
+    def continuous(self, a, b):
+        if not self.include_corpses:
+            return consecutive(a, b)
+        return (a.segment == b.segment and a.gen == b.gen and a.alive == b.alive
+                and a.binding[1:3] == b.binding[1:3] and b.frame == a.frame + 1
+                and 0 < b.us-a.us <= MAX_DRAW_US and self.visible(a) and self.visible(b))
 
     def at(self, us, error, period):
         left = bisect_right(self.times, us-error)-1
@@ -253,7 +274,7 @@ class HostDraws:
         i = bisect_left(self.times, us)
         b = self.rows[i]
         if b.us == us:
-            return (b.rig, b.gen, self.breaks[i]) if b.drawn() else None
+            return (b.rig, b.gen, self.breaks[i]) if self.visible(b) else None
         a = self.rows[i-1]
         t = (us-a.us)/(b.us-a.us)
         return tuple(x+t*(y-x) for x, y in zip(a.rig, b.rig)), b.gen, self.breaks[i]
@@ -397,6 +418,8 @@ def score_capture(capture, births=(), *, observe_interval=None):
         if kind in KINDS:
             capture.kinds[key].add(kind)
     for key, kinds in sorted(capture.kinds.items()):
+        if kinds - {"untyped"} == {"human"}:
+            continue  # These occurrences are measured from the selected peer journals in human_replication.
         known = kinds-{"untyped"}
         kind = next(iter(known)) if len(known)==1 else "untyped"
         sides = capture.draws[key]
@@ -466,7 +489,7 @@ def score_capture(capture, births=(), *, observe_interval=None):
                 **({"ordinaryGlideStarts": capture.glide_starts} if capture.has_glide_journal else {}))
 
 
-def score_session(folder, seats, statuses, classify):
+def score_session(folder, seats, statuses, classify, selected_only=False):
     cap = Capture()
     births = set()
     manifest = folder/"manifest.json"
@@ -487,6 +510,8 @@ def score_session(folder, seats, statuses, classify):
         for path in directory.glob("NoReturnStandalone.status.*.*.json"):
             snapshots.append(json.loads(path.read_bytes()))
         for snapshot in snapshots:
+            if selected_only and any(snapshot.get(k) != status.get(k) for k in ("processId", "processCreationFiletime")):
+                continue
             if snapshot.get("build") != status.get("build"):
                 continue
             proc = snapshot.get("processId"),snapshot.get("processCreationFiletime")
@@ -518,6 +543,8 @@ def score_session(folder, seats, statuses, classify):
             if not match:
                 continue
             proc = tuple(map(int,match.groups()))
+            if selected_only and proc != (status.get("processId"),status.get("processCreationFiletime")):
+                continue
             launch_roles = observed_roles[proc] or roles[proc]
             if not launch_roles:
                 cap.issues.append(f"{name}/{path.name} has no matching launch status")

@@ -719,7 +719,7 @@ inline void Script(void* context,std::uint64_t now,bool held) {
     }
 }
 inline std::string Status() {
-    return "{\"requests\":"+std::to_string(channel.queued.load())+",\"processed\":"+std::to_string(channel.applied.load())+
+    return "{\"relayByTarget\":"+channel.RelayJson()+",\"requests\":"+std::to_string(channel.queued.load())+",\"processed\":"+std::to_string(channel.applied.load())+
         ",\"acknowledged\":"+std::to_string(channel.acknowledged.load())+",\"refused\":"+std::to_string(channel.refused.load())+
         ",\"expired\":"+std::to_string(channel.expired.load())+",\"overflow\":"+std::to_string(channel.overflow.load())+
         ",\"duplicates\":"+std::to_string(channel.duplicates.load())+",\"replicaContactsBlocked\":"+std::to_string(blocked.load())+

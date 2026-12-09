@@ -34,6 +34,22 @@ struct Actor {
     Id bodyAddress{},handle{},rigAddress{},model{},segment{};
     auto operator<=>(const Actor&)const=default;
 };
+// The infected registry uses 6 for an ambiguous recipe. Only the native actor class proves a human.
+inline constexpr unsigned Human=7;
+struct HumanSample {
+    Id scope{},id{},tick{},behavior{},melee{};
+    unsigned generation{},flags{};
+};
+enum HumanFlags : unsigned { Aware=1, Combat=2, Cover=4, Stun=8, Melee=16, Incomplete=32 };
+inline std::array<std::atomic<HumanSample>,128> humanSamples{};
+struct Emission {Id scope{},id{},frame{};unsigned generation{};};
+inline std::array<std::atomic<Emission>,128> emissions{};
+inline thread_local Id streamBody{};
+struct StreamWriter {
+    Id previous;
+    explicit StreamWriter(Id body):previous(streamBody){streamBody=body;}
+    ~StreamWriter(){streamBody=previous;}
+};
 struct Context {
     const char* nav="unobserved";
     const char* writer="unobserved";
@@ -88,6 +104,9 @@ struct Draw {
     bool visible{},alive{};
     std::optional<Point> body,wire;
     std::optional<RootSample> drawState;
+    std::optional<float> humanYaw;
+    HumanSample humanState{};
+    bool shooting{};
 };
 struct WriterCall {
     Actor actor{};
@@ -102,6 +121,7 @@ struct WriterCall {
     std::optional<RootSample> setterState;
     const char* disposition="observed stock writer";
     bool replaced{};
+    const char* humanOrigin{};
 };
 inline constexpr char RootLocalSetter[]="UpdateRootLocator local pose";
 inline constexpr char JobMatrixStore[]="animation job 0x40 matrix commit";
@@ -158,7 +178,7 @@ inline float Distance(const Point& a,const Point& b){
 }
 inline const char* Kind(unsigned kind){
     constexpr const char* names[]{"untyped","runner","stalker","clicker","shambler","bloater"};
-    return kind<std::size(names)?names[kind]:"untyped";
+    return kind==Human?"human":kind<std::size(names)?names[kind]:"untyped";
 }
 inline void WriteRoom(std::ostream& out,const Room& r){
     out<<r.hostBoot<<','<<r.guestBoot<<','<<r.run<<','<<r.encounter;
@@ -206,6 +226,15 @@ struct Batch {
                 out<<',';if(*value)WritePoint(out,**value);else out<<"null";
             }
             out<<','<<d.context.navFrame<<','<<d.context.callerRva<<']';
+        }
+        out<<"],\"humanDraws\":[";comma=false;
+        for(unsigned i=0;i<draws.size();++i){
+            const auto& d=draws[i];if(d.actor.kind!=Human)continue;
+            if(comma)out<<',';comma=true;
+            out<<'['<<i<<',';
+            if(d.humanYaw)out<<*d.humanYaw;else out<<"null";
+            const auto& state=d.humanState;
+            out<<','<<state.tick<<','<<state.behavior<<','<<state.melee<<','<<state.flags<<','<<d.shooting<<']';
         }
         out<<"],\"relocations\":[";comma=false;
         for(const auto& e:relocations){
@@ -312,6 +341,39 @@ public:
     std::atomic<Id> rootLocalMetreSteps{},jobMatrixMetreSteps{};
     std::array<InfectedRootCounts,6> infectedRoots;
     std::atomic<Id> writerBusy{},writerInvalid{},writerDrops{};
+    struct HumanWriterKey {
+        Room room;Id spawner,host,guest;unsigned occurrence,generation;
+        auto operator<=>(const HumanWriterKey&)const=default;
+    };
+private:
+    std::mutex humanWriterLock_;
+    std::map<HumanWriterKey,std::map<std::string_view,std::array<Id,2>>> humanWriters_;
+    std::atomic<Id> humanWriterDrops_{};
+public:
+    void HumanWriter(const Actor& a,const char* reason,bool moved=false){
+        if(a.kind!=Human)return;
+        std::unique_lock lock(humanWriterLock_,std::try_to_lock);
+        if(!lock){++humanWriterDrops_;return;}
+        const HumanWriterKey k{a.room,a.spawner,a.hostId,a.guestId,a.occurrence,a.generation};
+        if(humanWriters_.size()>=4096&&!humanWriters_.contains(k)){++humanWriterDrops_;return;}
+        auto& counts=humanWriters_[k][reason];++counts[0];counts[1]+=moved;
+    }
+    void WriteHumanWriters(std::ostream& out){
+        decltype(humanWriters_) counts;
+        {const std::lock_guard lock(humanWriterLock_);counts=humanWriters_;}
+        out<<",\"byArchetype\":{\"human\":{\"dropped\":"<<humanWriterDrops_<<",\"occurrences\":[";
+        bool comma=false;
+        for(const auto& [k,reasons]:counts){
+            if(comma)out<<',';comma=true;out<<"{\"target\":[";WriteRoom(out,k.room);
+            out<<','<<k.spawner<<','<<k.occurrence<<','<<k.host<<','<<k.guest<<"],\"generation\":"<<k.generation<<",\"dispositions\":{";
+            bool next=false;
+            for(const auto& [why,n]:reasons){
+                if(next)out<<',';next=true;out<<std::quoted(why)<<":{\"calls\":"<<n[0]<<",\"changedOver1mm\":"<<n[1]<<'}';
+            }
+            out<<"}}";
+        }
+        out<<"]}}";
+    }
     bool MayWatch(Id rig)const{
         const auto bit=RigBit(rig);
         return rig&&(rigBits_[bit/64].load(std::memory_order_relaxed)&(Id{1}<<(bit%64)));
@@ -337,6 +399,7 @@ public:
         const auto channel=static_cast<unsigned>(w.matrix);
         ++writerCalls[channel];
         const auto delta=Distance(w.before,w.after);
+        if(w.actor.kind==Human)HumanWriter(w.actor,w.humanOrigin?w.humanOrigin:"refused: writer unavailable",delta>.001f);
         if(w.actor.kind>0 && w.actor.kind<infectedRoots.size() && w.site==RootLocalSetter){
             ++infectedRoots[w.actor.kind].bodyReads;
             if(delta>1.f)++infectedRoots[w.actor.kind].bodyOver1m;
@@ -435,6 +498,7 @@ public:
             out<<'\"'<<Kind(i)<<"\":";infectedRoots[i].Write(out);
         }
         out<<'}';
+        WriteHumanWriters(out);
         out<<",\"lookupBusy\":"<<writerBusy<<",\"invalidated\":"<<writerInvalid<<",\"dropped\":"<<writerDrops<<'}'
            <<",\"relocationCount\":"<<count<<",\"additionalRelocationsInMotionFile\":"<<count-detail.size()
            <<",\"relocations\":[";

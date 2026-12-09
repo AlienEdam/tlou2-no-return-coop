@@ -1,6 +1,8 @@
 #pragma once
 #include "awareness_state.hpp"
 #include <deque>
+#include <map>
+#include <iomanip>
 #include <sstream>
 
 namespace standalone::enemy_shots {
@@ -41,13 +43,21 @@ struct Note {
 };
 class Journal {
     std::mutex mutex_;std::array<Note,160> rows_{};Id count_{};
+    using Key=std::array<Id,9>;
+    std::map<Key,std::map<std::string_view,Id>> byTarget_;
+    Id uncounted_{};
 public:
     void Add(Note r){
         std::lock_guard lock(mutex_);r.order=++count_;rows_[(count_-1)%rows_.size()]=r;
+        const Key key{r.link.hostBoot,r.link.joinBoot,r.link.run,r.link.encounter,r.enemy.spawner,
+                      r.enemy.ordinal,r.enemy.hostId,r.enemy.guestId,static_cast<Id>(r.player)};
+        if(byTarget_.size()<4096||byTarget_.contains(key))++byTarget_[key][r.action];
+        else ++uncounted_;
     }
     std::string Json(){
         std::array<Note,160> copy;Id end{};
-        {std::lock_guard lock(mutex_);copy=rows_;end=count_;}
+        decltype(byTarget_) totals;Id lost{};
+        {std::lock_guard lock(mutex_);copy=rows_;end=count_;totals=byTarget_;lost=uncounted_;}
         const Id begin=end>copy.size()?end-copy.size():0;
         std::ostringstream out;out<<"{\"total\":"<<end<<",\"events\":[";
         for(auto i=begin;i<end;++i){
@@ -57,6 +67,14 @@ public:
                <<",\"occurrence\":"<<r.enemy.ordinal<<",\"hostId\":"<<r.enemy.hostId<<",\"guestId\":"<<r.enemy.guestId
                <<",\"shot\":"<<r.shot<<",\"weapon\":"<<r.weapon<<",\"targetPlayer\":"<<static_cast<unsigned>(r.player)
                <<",\"event\":\""<<r.action<<"\",\"aimMovedM\":"<<r.moved<<",\"emitted\":"<<(r.emitted?"true":"false")<<",\"nativeCalls\":"<<r.nativeCalls<<"}";
+        }
+        out<<"],\"uncounted\":"<<lost<<",\"byTarget\":[";bool comma=false;
+        for(const auto& [k,events]:totals){
+            if(comma)out<<',';comma=true;out<<"{\"target\":[";
+            for(unsigned i=0;i<8;++i){if(i)out<<',';out<<k[i];}
+            out<<"],\"targetPlayer\":"<<k[8]<<",\"events\":{";bool next=false;
+            for(const auto& [name,n]:events){if(next)out<<',';next=true;out<<std::quoted(name)<<':'<<n;}
+            out<<"}}";
         }
         out<<"]}";return out.str();
     }
@@ -147,6 +165,7 @@ public:
             const auto local=lookup(e.binding.target,e.proof);
             if(!local||!local->Valid(false)||local->target!=e.binding.target)return true;
             e.binding=*local;pending_.push_back(e);ack_=accepted_=e.serial;
+            journal.Add({l,e.binding.target,e.serial,e.shot.weapon,0,e.shot.player,"guest-received"});
         }
         return true;
     }

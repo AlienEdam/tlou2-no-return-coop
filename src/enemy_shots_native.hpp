@@ -59,23 +59,46 @@ inline std::optional<Vec> Position(Ptr body){
 }
 struct Replay {Context context{};Id origin{};mutable unsigned emissions{};};
 inline r21_enemy_evaluation::FiberValues<Replay> replay;
+// Observe the actual emission even when the existing replay binding rejects this human or its gun.
+inline void ObserveHumanEmission(Ptr gun,Ptr body,Ptr args,Id now,bool hostRecorded){
+    if(!gun||!body||!args||!Ordinary()||enemy_animation::Family(body)!=2)return;
+    const auto scope=enemies::scopeVersion.load();const auto link=enemies::CurrentLink();
+    if(!link.Fresh(now))return;
+    const auto actor=guest_combat::Identify(body);
+    const auto view=enemies::FindLocal(actor.id);
+    const auto target=r15_awareness::Paired(view,link);
+    mem::Handle source{},aimed{};Id weapon{};
+    if(!target||view.slot>=enemy_motion::emissions.size()||!actor.Matches(body)||
+       !mem::Read(args+0x40,source)||source.slot!=actor.handle.slot||source.generation!=actor.handle.generation||mem::Resolve(source)!=body)return;
+    const auto frame=enemies::WaveFrame();
+    if(!frame||scope!=enemies::scopeVersion.load())return;
+    enemy_motion::emissions[view.slot].store({scope,actor.id,frame,actor.handle.generation});
+    if(!link.host||hostRecorded||!mem::Read(args+0x50,aimed)||!mem::Read(gun+0x840,weapon)||!weapon)return;
+    const auto victim=mem::Resolve(aimed);
+    auto player=Player::World;
+    if(victim&&victim==mem::Player(0))player=Player::Host;
+    else if(victim&&victim==mem::Player(1))player=Player::Guest;
+    if(scope==enemies::scopeVersion.load()&&actor.Matches(body)&&r15_awareness::Paired(enemies::FindLocal(actor.id),link)==target)
+        journal.Add({link,target,0,weapon,0,player,"host-fired-without-relay",0,true,1});
+}
 inline Ptr __fastcall Emit(Ptr gun,Ptr body,Ptr args,Ptr output,float scale){
     const auto error=GetLastError();const auto now=GetTickCount64();
     if(player_fire_twelve_weeks::Emitting(gun,body,args,now)){SetLastError(error);return 0;}
+    bool hostRecorded=false;
     if(auto c=Bound(body,now,true);c&&gun==c->gun){
         if(c->link.host){
             Parameters stock;Shot shot;
             if(mem::Read(args,stock)&&ReadShot(stock,c->weapon,c->shooter,c->npc.handle.generation,c->seats,mem::Resolve,Position,shot)){
                 const auto ticket=r15_awareness::channel.authority.HostShot(c->link,c->scope,c->binding,now);
                 const auto id=channel.Publish(c->link,c->scope,now,c->binding,shot,ticket);
-                if(id){
-                    journal.Add({c->link,c->binding.target,id,c->weapon,0,shot.player,"host-emitted",0,true,1});
-                }
+                journal.Add({c->link,c->binding.target,id,c->weapon,0,shot.player,id?"host-emitted":"host-unpublished",0,true,1});
+                hostRecorded=true;
             }
         }else if(const auto* frame=replay.Current();frame&&frame->context.scope==c->scope&&frame->context.binding==c->binding&&frame->context.gun==gun){
             ++frame->emissions;
         }
     }
+    ObserveHumanEmission(gun,body,args,now,hostRecorded);
     SetLastError(error);return stockEmit(gun,body,args,output,scale);
 }
 inline Ptr __fastcall Attempt(Ptr body,Ptr target,Ptr options,std::uint8_t flags){

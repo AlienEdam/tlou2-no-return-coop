@@ -485,3 +485,7 @@ PASS r342 changed host HP is reobserved before one signed lethal dispatch
 PASS r342 fired but unconfirmed shot expires refused and duplicate never debits
 PASS r342 provisional lethal claim rolls back before one ordinary death and roster credit
 PASS r342 four normal controller stores and the consumed player probe verified in the pinned retail image
+PASS r343 human draw and writer observation preserves stock arguments and identity
+PASS r343 hand-calculated human position yaw duration steps glides and coverage
+PASS r343 human state switch and per-slot 100 ms budget bound all retail queries
+PASS r343 bound human state reads leave controller and resource caches unchanged

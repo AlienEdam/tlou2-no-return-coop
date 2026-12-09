@@ -45,7 +45,7 @@ template<class Read=NativeRead> struct Probe {
             mem::Read(a.bodyAddress+0x1b0,model)&&model==a.model;
     }
     void SampleState(Id now,bool ownership){
-        if(call.beginUs&&(call.site==enemy_motion::RootLocalSetter||
+        if(call.actor.kind!=enemy_motion::Human&&call.beginUs&&(call.site==enemy_motion::RootLocalSetter||
                 call.actor.kind==static_cast<unsigned>(infected_archetype::Kind::Stalker)))
             call.setterState=enemies::SampleRootState(call.actor,now,true,ownership,call.firstFrame);
     }
@@ -59,15 +59,16 @@ template<class Read=NativeRead> struct Probe {
         }else if(!mem::Read(receiver+0x1c0,rig))return;
         auto a=enemy_motion::journal.WatchedRig(rig);
         if(!a.handle)return;
+        const auto refuse=[&](const char* reason){enemy_motion::journal.HumanWriter(a,reason);++enemy_motion::journal.writerInvalid;};
         const auto start=Read::Time();
         scope=enemies::scopeVersion.load();
         a.bodyAddress=mem::Resolve({a.handle,a.generation,0});
         if(!a.bodyAddress||(!matrix&&a.bodyAddress!=receiver)||
            !mem::Read(a.bodyAddress+0x1b0,a.model)||!a.model||
-           !mem::Read(rig+0x28,resource)||!resource){++enemy_motion::journal.writerInvalid;return;}
+           !mem::Read(rig+0x28,resource)||!resource){refuse("refused: binding or rig resource");return;}
         call.actor=a;
         call.firstFrame=Read::Frame();
-        if(!call.firstFrame||!Bound()){++enemy_motion::journal.writerInvalid;return;}
+        if(!call.firstFrame||!Bound()){refuse("refused: frame or binding");return;}
         call.callerRva=returnAddress>=mem::game&&returnAddress-mem::game<0x4000000?returnAddress-mem::game:0;
         call.matrix=matrix;call.site=label;
         if(kind==Input::BoundFrame){
@@ -95,7 +96,14 @@ template<class Read=NativeRead> struct Probe {
         }
         call.otherAtEntry=Read::Position(a.bodyAddress,!matrix);
         const auto value=Read::Position(a.bodyAddress,matrix);
-        if(!value||!Bound()){++enemy_motion::journal.writerInvalid;return;}
+        if(!value||!Bound()){refuse("refused: entry readback");return;}
+        if(a.kind==enemy_motion::Human){
+            const auto now=GetTickCount64();
+            if(enemy_motion::streamBody==a.bodyAddress)call.humanOrigin="host stream";
+            else if(r97_melee::Owns(scope,a.guestId,now)||playback_options::Holds(a.bodyAddress,now))
+                call.humanOrigin="signed action";
+            else call.humanOrigin=call.callerRva?"native local":"refused: unknown caller";
+        }
         call.before=*value;call.beginUs=start;
         if constexpr(requires { Read::Uptime(); })SampleState(Read::Uptime(),!deferState);
         else SampleState(GetTickCount64(),!deferState);
@@ -106,6 +114,7 @@ template<class Read=NativeRead> struct Probe {
         call.lastFrame=Read::Frame();
         call.endUs=Read::Time();
         if(!position||!Bound()||call.lastFrame<call.firstFrame||call.endUs<call.beginUs){
+            enemy_motion::journal.HumanWriter(call.actor,"refused: exit readback or binding");
             ++enemy_motion::journal.writerInvalid;return;
         }
         if(checkParent&&call.submittedInWorld){

@@ -97,12 +97,15 @@ inline bool RestoreMask(std::uintptr_t model,std::uint8_t views,std::uint8_t mas
     __try{return !(model&1)&&_InterlockedCompareExchange16(reinterpret_cast<volatile short*>(model+0x48),desired,expected)==expected;}
     __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
-inline bool VisibilityOf(mem::Handle h,nr_enemy::View& row,VisibilitySample& s,bool requirePair=true){
+inline bool VisibilityOf(mem::Handle h,nr_enemy::View& row,VisibilitySample& s,bool requirePair=true,unsigned* observedFamily=nullptr){
     const auto scope=enemies::scopeVersion.load();
     if(!scope||!enemies::worldActive||!native_join::shared.actorAllowed||!h.slot||!h.generation)return false;
     const auto actor=mem::Resolve(h);
     Id id{},model{},rig{},again{};
-    if(!actor||!mem::Read(actor+0xc0,id)||!id||enemy_animation::Family(actor)!=1)return false;
+    if(!actor||!mem::Read(actor+0xc0,id)||!id)return false;
+    const auto family=enemy_animation::Family(actor);
+    if(observedFamily)*observedFamily=family;
+    if(family!=1&&!(observedFamily&&family==2))return false;
     if(!enemies::book.TryLocal(id,row)){
         if(!requirePair)++enemy_motion::journal.rosterBusy;
         return false;
@@ -141,19 +144,33 @@ inline void ApplyShow(VisibilitySlot& slot,mem::Handle h,const VisibilitySample&
     }
 }
 void ObserveDeadDraw(mem::Handle,const nr_enemy::View&,const VisibilitySample&,Id,Id);
-inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const VisibilitySample& s,Id now){
+inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const VisibilitySample& s,Id now,bool human=false){
     const auto room=enemy_motion::journal.CurrentRoom();
     if(!room||room.run!=row.key.run||room.encounter!=row.key.encounter)return;
     const auto actor=mem::Resolve(h);
     const auto& b=s.body;
     enemy_motion::Draw d{};
     d.actor={room,s.spawner,s.host?b.id:s.peer,s.host?s.peer:b.id,s.occurrence,h.generation,
-             static_cast<unsigned>(infected_archetype::registry.Find(s.spawner)),s.host,actor,h.slot,b.rig,b.model};
+             human?enemy_motion::Human:static_cast<unsigned>(infected_archetype::registry.Find(s.spawner)),s.host,actor,h.slot,b.rig,b.model};
     d.frame=s.frame;d.us=enemy_motion::Micros(tw_movement::NowMs());
     d.alive=s.living;d.visible=s.visible&&(b.mask&b.views);
-    if(s.living){
+    if(s.living||human){
         tw_trace::Pose rig{},body{};
-        if(animation::TraceSkeleton(actor,rig))d.rig=ordinary_transition::Position(rig.position);
+        if(animation::TraceSkeleton(actor,rig)){
+            d.rig=ordinary_transition::Position(rig.position);
+            if(human){
+                const auto& q=rig.rotation;
+                const auto x=2.f*(q[0]*q[2]+q[3]*q[1]),z=1.f-2.f*(q[0]*q[0]+q[1]*q[1]);
+                if(std::hypot(x,z)>.0001f)d.humanYaw=std::atan2(x,z)*57.2957795f;
+            }
+        }
+        if(human&&row.slot<enemy_motion::humanSamples.size()){
+            const auto sample=enemy_motion::humanSamples[row.slot].load();
+            if(sample.scope==b.scope&&sample.id==b.id&&sample.generation==h.generation&&
+               sample.tick&&now>=sample.tick&&now-sample.tick<=250)d.humanState=sample;
+            const auto fire=enemy_motion::emissions[row.slot].load();
+            d.shooting=fire.scope==b.scope&&fire.id==b.id&&fire.generation==h.generation&&fire.frame==s.frame;
+        }
         if(animation::TraceBody(actor,body))d.body=ordinary_transition::Position(body.position);
         d.context=ordinary_transition::journal.MotionContext(b.scope,actor,b.id,h.generation,s.frame);
         if(!s.host){
@@ -179,7 +196,8 @@ inline void ObserveVisibility(mem::Handle h,Id now,bool signedStage){
     std::unique_lock g(commandLock,std::try_to_lock);
     nr_enemy::View row{};VisibilitySample s{};
     if(signedStage&&!g)return;
-    if(!VisibilityOf(h,row,s,signedStage)){
+    unsigned family{};
+    if(!VisibilityOf(h,row,s,signedStage,signedStage?nullptr:&family)){
         if(!signedStage&&row.key&&!row.friendly){
             if(g)g.unlock();
             const auto room=enemy_motion::journal.CurrentRoom();
@@ -188,11 +206,19 @@ inline void ObserveVisibility(mem::Handle h,Id now,bool signedStage){
             if(room.run==row.key.run&&room.encounter==row.key.encounter&&Current({actor,h.slot,h.generation},row.key.id)){
                 enemy_motion::Draw missing{};
                 missing.actor={room,row.key.spawner,host?row.key.id:row.peerId,host?row.peerId:row.key.id,
-                    row.key.occurrence,h.generation,static_cast<unsigned>(infected_archetype::registry.Find(row.key.spawner)),host};
+                    row.key.occurrence,h.generation,family==2?enemy_motion::Human:static_cast<unsigned>(infected_archetype::registry.Find(row.key.spawner)),host};
                 missing.frame=frame;missing.us=enemy_motion::Micros(tw_movement::NowMs());missing.alive=row.alive&&!row.killed;
                 enemy_motion::journal.Observe(missing);
             }
         }
+        return;
+    }
+    if(family==2){
+        if(g)g.unlock();
+        ObserveMotionDraw(h,row,s,now,true);
+        if(!s.living&&row.killed&&row.paired&&row.peerId&&
+           enemy_death::retail::ReadBound(mem::game,mem::Resolve(h),s.body.id,h.generation)==enemy_death::Life::Dead)
+            ObserveDeadDraw(h,row,s,now,0);
         return;
     }
     if(!g||!row.paired||!row.peerId){

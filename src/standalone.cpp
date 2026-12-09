@@ -1250,6 +1250,7 @@ DWORD WINAPI RunWorker(void* module) {
             const auto link=enemies::CurrentLink();
             return link.Fresh(GetTickCount64())&&link.hostBoot==host&&link.joinBoot==guest&&link.run==run?link.encounter:0;
         };
+        human_state::enabled.store(human_state::FromIni(iniPath.c_str()),std::memory_order_relaxed);
         partner_velocity::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"TracePartnerVelocity",0,iniPath.c_str())==1;
         ConfigureClickerStrikeTrace(GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceClickerStrikeChoice",0,iniPath.c_str())!=0);
         wchar_t traversalMode[24]{};

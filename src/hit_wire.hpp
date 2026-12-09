@@ -4,6 +4,9 @@
 #include "melee_trace.hpp"
 #include "lib/run-join/encounter-join/join_net.hpp"
 #include <variant>
+#include <map>
+#include <sstream>
+#include <iomanip>
 #include <vector>
 
 // Each stream authenticates a single direction for one paired spawn. The receiving
@@ -171,6 +174,21 @@ class Channel {
     Time linkedAt_{},lastReady_{};
     const Origin origin_;
     bool receiver_{},paired_{},ready_{},hostReactions_{},lethalContacts_{};
+    // Counts survive encounter resets. The complete target and the local seat disambiguate recycled serials.
+    using RelayKey=std::array<Time,10>;
+    std::map<RelayKey,std::map<std::string_view,Time>> relay_;
+    unsigned relayLost_{};
+    void NoteRelay(const Event& e,const char* step){
+        if(origin_!=Origin::Guest)return;
+        unsigned family{};
+        if(e.cause==Cause::Bullet||e.cause==Cause::MeasuredBullet)family=1;
+        else if(IsMelee(e.cause)||e.cause==Cause::MeasuredMelee||e.cause==Cause::SwitchbladeFinishHealth)family=2;
+        else return;
+        const RelayKey k{e.scope.hostBoot,e.scope.guestBoot,e.scope.run,e.scope.encounter,e.target.spawner,
+            e.target.occurrence,e.target.hostId,e.target.guestId,family,receiver_};
+        if(relay_.size()<4096||relay_.contains(k))++relay_[k][step];
+        else ++relayLost_;
+    }
     void AttachBlow(Event& e)const{
         if(!lethalContacts_||!captureBlow||!e.health.Valid()||e.health.after!=0)return;
         auto hit=captureBlow(origin_==Origin::Host?e.target.hostId:e.target.guestId);
@@ -340,6 +358,20 @@ public:
         }
         return out+"]";
     }
+    std::string RelayJson()const{
+        decltype(relay_) rows;unsigned lost{};
+        {const std::lock_guard lock(mutex_);rows=relay_;lost=relayLost_;}
+        std::ostringstream out;out<<"{\"uncounted\":"<<lost<<",\"rows\":[";bool comma=false;
+        for(const auto& [k,events]:rows){
+            if(comma)out<<',';comma=true;out<<"{\"target\":[";
+            for(unsigned i=0;i<8;++i){if(i)out<<',';out<<k[i];}
+            out<<"],\"attack\":"<<std::quoted(k[8]==1?"shot":"melee")<<",\"host\":"<<k[9]<<",\"events\":{";
+            bool next=false;
+            for(const auto& [reason,count]:events){if(next)out<<',';next=true;out<<std::quoted(reason)<<':'<<count;}
+            out<<"}}";
+        }
+        out<<"]}";return out.str();
+    }
     std::string HealthReceiptsJson(bool bullets=false)const{return ReceiptsJson(bullets?Cause::Bullet:Cause::HealthOnly);}
     void Clear() {std::lock_guard lock(mutex_);Reset();SecureZeroMemory(key_.data(),key_.size());scope_={};paired_=false;linkedAt_=0;}
     void Pair(const Digest& key) {
@@ -460,6 +492,7 @@ public:
             if(delta>=receipts_.size()){slot->kind=Kind::Refused;++duplicates;}
             else if(saved.event.serial==e.serial){slot->kind=saved.event==e?saved.kind:Kind::Refused;++duplicates;}
         }
+        if(slot->kind==Kind::Request)NoteRelay(e,"received");
         return true;
     }
     template<class Apply> void Drain(Time now,Apply&& apply) {
@@ -513,6 +546,8 @@ public:
                 if(result==Result::Retry){s->due=completed+ObserveMs;++retried;continue;}
                 s->kind=result==Result::Applied?Kind::Applied:Kind::Refused;Mark(work,s->kind);
                 RecordHealthReceipt(work,s->kind,completed,s->progress);
+                NoteRelay(work,result==Result::Applied?"applied":progress.firstRefusal?progress.firstRefusal:
+                    progress.bullet.waitReason?progress.bullet.waitReason:"stock settlement refused");
                 if(result==Result::Applied)++applied;else ++refused;
             }
         }
@@ -532,7 +567,11 @@ public:
                 if(age>=ReceiptLife(s.event)){
                     if((Measured(s.event.cause)||s.event.cause==Cause::WeaponMelee||s.event.bullet.world)&&s.kind==Kind::Request)
                         RecordHealthReceipt(s.event,Kind::Refused,now,s.progress,true);
-                    if(receiver_&&s.kind==Kind::Request)Mark(s.event,Kind::Refused);
+                    if(receiver_&&s.kind==Kind::Request){
+                        Mark(s.event,Kind::Refused);
+                        NoteRelay(s.event,s.progress.firstRefusal?s.progress.firstRefusal:
+                            s.progress.bullet.waitReason?s.progress.bullet.waitReason:"receipt expired");
+                    }
                     s={};++expired;continue;
                 }
                 if(n==batch.size()||(receiver_&&s.kind==Kind::Request)||(s.sent&&now-s.sent<RetryMs))continue;
@@ -548,6 +587,7 @@ public:
                     auto extended=std::visit([&](const auto& w){return EncodeBlow(key_,Bytes(w),s.event.blow);},batch[n-1]);
                     batch[n-1]=std::move(extended);
                 }
+                if(!receiver_&&!s.sent)NoteRelay(s.event,"sent");
                 s.sent=now;
                 if(receiver_)s={}; // Duplicate requests can always regenerate their receipt.
             }

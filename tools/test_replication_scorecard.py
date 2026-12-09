@@ -10,6 +10,7 @@ import unittest
 
 import replication_scorecard as sc
 from test_enemy_motion import EnemyMotionTests
+from test_human_replication import HumanReplicationTests
 from test_backpack_score import BackpackScoreTests
 from melee_trace_fixture import Mapping
 

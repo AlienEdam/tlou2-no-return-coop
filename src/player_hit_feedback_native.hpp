@@ -59,6 +59,7 @@ struct HitFrame {
     Players players{};Owner owner{Owner::Unknown};Id id{};
     std::uintptr_t event{},body{},component{};Amount amount{};
     const HitFrame* parent{};Record record{};
+    Id humanProjectileWeapon{};
     victim_roots::Pair runnerPair{};unsigned runnerSlot{victim_roots::Slots};
     victim_roots::PhysicalContactEvidence* contactAtHit{};
 };
@@ -132,6 +133,12 @@ inline void IdentifySource(HitFrame& h){
        actor.handle.generation!=handle.generation||!actor.Matches(body)||mem::Resolve(handle)!=body)return;
     auto& r=h.record;r.attackerHost=r.link.host?v.key.id:v.peerId;r.attackerGuest=r.link.host?v.peerId:v.key.id;
     r.spawner=v.key.spawner;r.occurrence=v.key.occurrence;
+    if(!r.link.host&&h.owner==Owner::Physical&&enemy_animation::Family(body)==2){
+        Id type{},weapon{};unsigned attack{};
+        if(mem::Read(h.event,type)&&type==mem::game+guest_combat::HitEvent&&
+           mem::Read(h.event+0x18,attack)&&attack==0&&mem::Read(h.event+0x20,weapon))
+            h.humanProjectileWeapon=weapon;
+    }
     if(!r.link.host&&h.owner==Owner::Physical&&infected_archetype::Runner(v.key.spawner)){
         h.runnerPair={v.key,v.peerId,actor,h.players.physical,body,h.body};h.runnerSlot=v.slot;
     }
@@ -162,7 +169,15 @@ inline void __fastcall RunHit(void* raw){
     });
     r.original=h.amount.original;r.presented=h.amount.presented;r.amountKnown=h.amount.known;
     const auto after=GetLastError();
-    if(Current(h.players)){r.hpAfter=ReadHealth(h);r.finished=GetTickCount64();journal.Add(r);}
+    if(Current(h.players)){
+        r.hpAfter=ReadHealth(h);r.finished=GetTickCount64();journal.Add(r);
+        if(h.humanProjectileWeapon&&!EnclosingAmount(h)){
+            const auto outcome=r.hpAfter<0||r.hpBefore<0?"projectile-hp-unreadable":
+                r.hpAfter<r.hpBefore?"projectile-hp-applied":"projectile-no-hp-drop";
+            enemy_shots::journal.Add({r.link,{r.spawner,r.attackerHost,r.attackerGuest,static_cast<std::uint16_t>(r.occurrence)},0,
+                h.humanProjectileWeapon,0,enemy_shots::Player::Guest,outcome});
+        }
+    }
     SetLastError(after);
 }
 inline std::uintptr_t HitImplementation(std::uintptr_t body,std::uintptr_t source,std::uintptr_t event,std::uintptr_t extra){

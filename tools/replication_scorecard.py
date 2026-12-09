@@ -12,6 +12,7 @@ import sys
 import melee_trace as mt
 import enemy_motion
 import death_outcomes
+import human_replication
 
 
 ARCHETYPES = ("runner", "stalker", "clicker", "shambler", "other")
@@ -68,6 +69,9 @@ def archetype(value):
 class Births:
     def __init__(self, statuses):
         self.ids = defaultdict(set)
+        self.human_evidence = human_replication.birth_evidence(statuses, target, number)
+        for key in self.human_evidence:
+            self.ids[key[:-1]].add((key[-1], "human"))
         rooms = set()
         historic = {}
         for status in statuses.values():
@@ -172,7 +176,7 @@ class Sheet:
         self.humans = set()
         self.unclassified = Counter()
         self.unassigned_steps = []
-        for kind in ARCHETYPES:
+        for kind in (*ARCHETYPES, *(("human",) if births.human_evidence else ())):
             for family in FAMILIES:
                 self.rows[kind, family] = dict(archetype=kind, family=family,
                     metrics={m: counter() for m in METRICS}, windows={}, evidence=[])
@@ -182,13 +186,14 @@ class Sheet:
             kind = self.births.get(key)
             if kind == "human":
                 self.humans.add(key)
-                return None
             if kind:
                 return self.rows[kind, family]
             self.untyped.add(key)
         return None
 
     def geometry(self, row, window, role, poses):
+        if row["archetype"] == "human" and role == "infected":
+            role = "human"
         measure = None
         if poses:
             distance, yaw, measure = mt.metric(*poses)
@@ -196,6 +201,7 @@ class Sheet:
         detail = row["windows"].setdefault(window, {}).setdefault(role, counter())
         record(detail, measure)
         record(row["metrics"]["geometry"], measure)
+        return role
 
     def finish(self):
         for (kind, family), row in self.rows.items():
@@ -213,7 +219,7 @@ def read_json(path):
     return json.loads(path.read_bytes())
 
 
-def load_archive(folder):
+def load_archive(folder, selected_only=False):
     if not folder.is_dir() or not any((folder / s).is_dir() for s in (*SEATS, "PC2")):
         raise ValueError("expected a collected session directory containing seat folders")
     paths = {s: folder / s for s in SEATS}
@@ -221,11 +227,18 @@ def load_archive(folder):
         paths["LAN"] = folder / "PC2"
     statuses, traces, issues = {}, [], []
     manifest = (folder / "manifest.json").is_file()
+    machines = read_json(folder / "manifest.json").get("machines", {}) if manifest else {}
     hashes = mt.manifest_hashes(folder)
     seen = set()
     for seat, directory in paths.items():
-        status = directory / "NoReturnStandalone.status.json"
+        machine = machines.get(directory.name, {})
+        chosen = machine.get("selectedStatus", "NoReturnStandalone.status.json")
+        if not re.fullmatch(r"NoReturnStandalone\.status(?:\.\d+\.\d+)?\.json", chosen):
+            raise ValueError("invalid collector status filename")
+        status = directory / chosen
         if status.is_file():
+            if "selectedStatus" in machine:
+                human_replication.verify_selected(status, machine)
             statuses[seat] = read_json(status)
         else:
             issues.append(f"{directory.name} status missing")
@@ -236,6 +249,10 @@ def load_archive(folder):
             try:
                 if manifest and member not in hashes:
                     raise ValueError("trace absent from collector manifest")
+                if selected_only:
+                    proc = statuses.get(seat, {})
+                    if path.name != f"NoReturnStandalone.trace.{proc.get('processId')}.{proc.get('processCreationFiletime')}.bin":
+                        continue
                 traces.append(mt.Trace(path, seat, hashes.get(member)))
             except (OSError, ValueError, struct.error) as exc:
                 issues.append(f"{directory.name}/{path.name} | {exc}")
@@ -665,9 +682,6 @@ def score_stages(sheet, stages, joins, paired, statuses, terminals=()):
         key = trace_target(c)
         episode = (key, c["channel"], c["issuer"], c["episode"])
         matched_episodes.add(episode)
-        if sheet.births.get(key) == "human":
-            sheet.humans.add(key)
-            continue
         family = stage_family(c, chains, swings, finishers, terminals)
         if not family:
             sheet.unclassified["signed offers or stages without confirmed action roles"] += 1
@@ -701,12 +715,12 @@ def score_stages(sheet, stages, joins, paired, statuses, terminals=()):
                 sources = (("completed trace", values), ("signed endpoint", raw),
                            ("action journal", journal), ("paired writer", signed_writer))
                 origin, poses = next(((label, data[role]) for label, data in sources if data.get(role)), (None, None))
-                sheet.geometry(row, name, role, poses)
+                participant = sheet.geometry(row, name, role, poses)
                 if family == "finisher or execution":
                     distance, yaw, passed = mt.metric(*poses) if poses else (None, None, None)
                     row.setdefault("landmarks", []).append({
                         "target": list(key), "issuer": c["issuer"], "episode": c["episode"], "channel": c["channel"],
-                        "wire": c["wire"], "phase": c["phase"], "move": c["move"], "window": name, "role": role,
+                        "wire": c["wire"], "phase": c["phase"], "move": c["move"], "window": name, "role": participant,
                         "source": origin, "ownerPose": poses[0] if poses else None, "observerPose": poses[1] if poses else None,
                         "metres": distance, "yawDegrees": yaw, "passed": passed,
                     })
@@ -1317,9 +1331,22 @@ def motion_counts(statuses):
     return dict(totals=totals, byArchetype=result, guestActiveMs=elapsed)
 
 
-def score(folder):
-    statuses, traces, paired, issues, seats = load_archive(folder)
-    sheet = Sheet(Births(statuses))
+def score(folder, selected_only=False, humans_only=False):
+    statuses, traces, paired, issues, seats = load_archive(folder, selected_only)
+    births = Births(statuses)
+    capture = death_outcomes.read_motion(folder, seats, statuses)
+    for key, kinds in capture.kinds.items():
+        if kinds - {"untyped"} == {"human"}:
+            births.ids[key[:-1]].add((key[-1], "human"))
+            births.human_evidence[key] = "proven: native class on completed pose job"
+    if humans_only:
+        for s in statuses.values():
+            for r in s.get("enemies", {}).get("waveSpawnOrder", {}).get("history", []):
+                key = target(r)
+                if key and births.get(key) is None and not archetype(r.get("archetype")):
+                    births.ids[key[:-1]].add((key[-1], "human"))
+                    births.human_evidence[key] = "inferred: signed birth in a user-declared humans-only session"
+    sheet = Sheet(births)
     clocks = Clocks(traces)
     stages = [c for t in traces for c in mt.read_cases(t)]
     joins = mt.join(stages)
@@ -1336,19 +1363,22 @@ def score(folder):
         undrained=t.queued-t.drained, unadmitted_cases=t.uncounted, censored_cases=len(t.censored),
         loss=[x for x in t.loss if not x.startswith("case (")],
         disabled_taps=[name for i, name in enumerate(mt.TAPS) if not t.enabled & (1 << i)]) for t in traces]
+    human = human_replication.score(capture, statuses, births, target, sid, quantile)
     return dict(scorecard_version=VERSION, session=folder.name,
         build=next((v.get("build") for v in statuses.values()), None), limits=LIMITS,
         supported="r225 schema 1 and later schema 2 archives",
         owner_side_margin_m=SIDE_MARGIN,
-        summary=dict(motion=motion_counts(statuses), enemyMotion=enemy_motion.score_session(folder,seats,statuses,archetype),
+        summary=dict(motion=motion_counts(statuses), enemyMotion=enemy_motion.score_session(folder,seats,statuses,archetype,selected_only),
+            **({"humanReplication":human} if human else {}),
             seats=seats, roles={s: v.get("role") for s, v in statuses.items()},
-            peerDeaths=death_outcomes.score(folder, seats, statuses, clocks, target, verified_pose, LIMITS["death_hold_ms"]),
+            peerDeaths=death_outcomes.score(folder, seats, statuses, clocks, target, verified_pose, LIMITS["death_hold_ms"], capture),
             encounters=encounter_summary(statuses), disconnects=disconnects(clocks), trace=integrity,
             clock_fits=[dict(boots=k[0], pc1=k[1], lan=k[2], **f) for k, f in clocks.fits.items()],
             excluded_clock_brackets=clocks.ambiguous, signed_stage_joins=dict(Counter(s for _, _, s in joins)),
             terminal_stages=[list(row) for row in sorted(terminals) if not row[-1]],
             paired_status_episodes=len(paired.get("actions", [])), status_overflow=paired.get("overflow", {}),
-            unclassified=dict(sheet.unclassified), untyped_targets=sorted(sheet.untyped), excluded_human_targets=sorted(sheet.humans),
+            unclassified=dict(sheet.unclassified), untyped_targets=sorted(sheet.untyped),
+            **({"human_targets":sorted(births.human_evidence)} if human else {"excluded_human_targets":[]}),
             unassigned_steps=sheet.unassigned_steps, issues=issues), rows=sheet.finish())
 
 
@@ -1356,7 +1386,8 @@ def apply_baseline(card, baseline):
     if baseline.get("scorecard_version") not in (1, VERSION) or baseline.get("limits") != card["limits"]:
         raise ValueError("baseline has a different scorecard version or thresholds")
     old = {(r["archetype"], r["family"]): r for r in baseline["rows"]}
-    if len(baseline["rows"]) != len(old) or set(old) != {(r["archetype"], r["family"]) for r in card["rows"]}:
+    comparable = {(r["archetype"], r["family"]) for r in card["rows"] if r["archetype"] != "human"}
+    if len(baseline["rows"]) != len(old) or {k for k in old if k[0] != "human"} != comparable:
         raise ValueError("baseline has missing, duplicate or unknown rows")
     card["baseline"] = dict(session=baseline["session"], build=baseline["build"], legacySide=baseline.get("scorecard_version") == 1)
     current = card.get("summary", {}).get("motion", {})
@@ -1368,7 +1399,9 @@ def apply_baseline(card, baseline):
             if prior is not None and now is not None:
                 comp[name] = dict(before=prior, after=now, delta=now-prior)
     for row in card["rows"]:
-        before = old[row["archetype"], row["family"]]
+        before = old.get((row["archetype"], row["family"]))
+        if before is None:
+            continue
         changes, worse = {}, []
         def compare(name, a, b):
             if a == b:
@@ -1505,8 +1538,10 @@ def markdown(card):
                    f"{t['lost_mailbox']} lost pose submissions, {t['censored_cases']} censored cases.")
     out.append(f"- Shared clock fits {len(s['clock_fits'])}. Excluded incomplete or ambiguous brackets "
                f"{s['excluded_clock_brackets']}.")
-    out.append(f"- Unresolved archetypes {len(s['untyped_targets'])}. Verified human occurrences excluded "
-               f"{len(s['excluded_human_targets'])}.")
+    if "humanReplication" in s:
+        out.extend(human_replication.markdown(s["humanReplication"]))
+    else:
+        out.append(f"- Unresolved archetypes {len(s['untyped_targets'])}. Verified human occurrences excluded 0.")
     for fault in s["issues"]:
         out.append("- " + fault)
     out.extend(["", "## Geometry by landmark and participant", "",
@@ -1550,9 +1585,11 @@ def main(argv=None):
     p.add_argument("--session", required=True, type=Path)
     p.add_argument("--baseline", type=Path)
     p.add_argument("--output-dir", type=Path, help="save a separate scorecard and preserve the archive")
+    p.add_argument("--selected-launches", action="store_true", help="restrict traces and motion to the collector-selected processes")
+    p.add_argument("--humans-only", action="store_true", help="label untyped signed births in a known humans-only session as inferred")
     args = p.parse_args(argv)
     try:
-        card = score(args.session)
+        card = score(args.session, args.selected_launches or args.humans_only, args.humans_only)
         if args.baseline:
             base = read_json(args.baseline)
             if base.get("scorecard_version") == 1 and base.get("session") == args.baseline.parent.name:

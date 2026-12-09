@@ -244,6 +244,9 @@ inline bool ApplyPlayerHit(Game& game,const nr_enemy::Hit& hit,const nr_enemy::L
         PlayerContext scope(actor);
         if(!scope.entered||!ConfirmPlayerDamage(game,key.id,current,damage,&health))return false;
         runner_trace::PlayerContact(2,key.id,key.spawner,hit.serial,hit.amount,key.occurrence,hit.grab,hit.ranged,health.before,health.after);
+        if(hit.ranged&&enemy_animation::Family(binding.actor)==2)
+            enemy_shots::journal.Add({link,{key.spawner,view.peerId,key.id,key.occurrence},hit.serial,0,0,
+                enemy_shots::Player::Guest,"ranged-notice-hp-applied"});
         ++playerHitHealthDrops;++playerHitsApplied;return true;
     }))return false;
     TraceVictimDecision(hit,view,verdict,now);

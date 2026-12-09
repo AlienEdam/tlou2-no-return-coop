@@ -3,6 +3,11 @@
 #include <array>
 #include <cstdint>
 namespace standalone::retail {
+namespace human_observation {
+// Script getters on the supported retail image. Failure disables only this observation.
+inline constexpr pin_match::Pin Behavior{"npc-get-current-behavior",0x639340,153,0x31e71c309f61aed6ULL};
+inline constexpr pin_match::Pin Cover{"npc-in-cover?",0x63e090,181,0xd049b736bd55b853ULL};
+}
 namespace rescue_search {
 // The nullable row query, repeated lookup and resolver share the verified preparation region.
 inline constexpr std::uintptr_t CheckedRowCall=0xe41c19,UseRowCall=0xe41c2a,AttackerRow=0xe51870;

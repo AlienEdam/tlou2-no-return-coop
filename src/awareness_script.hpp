@@ -1,5 +1,6 @@
 #pragma once
 #include "awareness.hpp"
+#include "human_state_queries.hpp"
 #include "audio.hpp"
 #include "enemy_awareness_native.hpp"
 #include "guest_combat.hpp"
@@ -69,6 +70,8 @@ inline void Script(void* context,Id now,bool held){
     static unsigned cursor{},book{};
     static bool pursuing{};
     static std::array<Slot,encounter_join::MaxEnemies> slots{};
+    static std::array<human_state::SlotGate,encounter_join::MaxEnemies> humanPolls{};
+    static_assert(humanPolls.size()<=enemy_motion::humanSamples.size());
     static std::array<guest_combat::Actor,2> previousEyes{};
     const auto link=enemies::CurrentLink();
     const auto version=enemies::scopeVersion.load();
@@ -181,6 +184,14 @@ inline void Script(void* context,Id now,bool held){
                 eyes.Live()&&npc.Matches(binding.actor);
         };
         if(!stillBound()){forget();++refused;continue;}
+        humanPolls[index].Poll(human_state::enabled.load(std::memory_order_relaxed),GetTickCount64(),
+            [&]{return enemy_animation::Family(binding.actor)==2;},[&](Id sampledAt){
+                static const bool verified=human_state::Verified(enemies::base);
+                if(!verified)return;
+                human_state::Subject probe{enemies::base,binding.actor};
+                const auto sample=human_state::Read(probe,version,npc.id,npc.handle.generation,sampledAt,observation);
+                if(stillBound())enemy_motion::humanSamples[index].store(sample);
+            });
         const auto down=coop_revive_target::Mask(coop_revive_target::CurrentFrame(now),eyes.owners);
         if(down)pursuing=true;
         if(down&1u)exposure_cue::tracker.Suspend();

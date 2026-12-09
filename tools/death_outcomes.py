@@ -260,13 +260,13 @@ def effects(owner, observer, target):
                 nativeWoundMatches=observer.get("enemyWoundNative", {}).get("alreadyVerified"))
 
 
-def score(folder, seats, statuses, clocks, target, verified_pose, limit):
+def score(folder, seats, statuses, clocks, target, verified_pose, limit, capture=None):
     roles = {s.get("role"):seat for seat,s in statuses.items()}
     result = dict(limitMs=limit, occurrences=[], effects={}, issues=[])
     if "host" not in roles or "guest" not in roles:
         result["issues"].append("Missing paired seat")
         return result
-    cap = read_motion(folder, seats, statuses)
+    cap = capture if capture is not None else read_motion(folder, seats, statuses)
     result["issues"] = cap.issues
     shared = {room:enemy_motion.SharedClock(exchanges) for room,exchanges in cap.clocks.items()}
     states = {role:side(statuses[roles[role]], target) for role in ("host","guest")}
