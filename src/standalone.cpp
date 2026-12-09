@@ -71,6 +71,7 @@
 #include "stunned_runner_prompt.hpp"
 #include "dodge_challenge_journal.hpp"
 #include "enemy_leaves.hpp"
+#include "rescue_capture_native.hpp"
 #include "contact_script.hpp"
 #include "active_difficulty.hpp"
 #include "lobby_report.hpp"
@@ -975,6 +976,7 @@ bool VerifyEnemyStuns(std::uintptr_t base){
         [base](const auto& pin){return enemies::Matches(base,pin);});
 }
 void ConfigureClickerStrikeTrace(bool enabled){clicker_strike_search::enabled=enabled;}
+void ConfigureRescueCaptures(bool search,bool fit){search_capture::rescue=search;search_capture::fitVm=fit;}
 bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     practice::SetEnabled(withPractice);
     practice::onVmFunction=&runner_trace::Vm;
@@ -1120,7 +1122,9 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     if(!r25_partner_probe::Prepare(base))return start_report::Refused(__LINE__);
     if(!r26_melee_camera::Prepare(base))return start_report::Refused(__LINE__);
     if(!r22_enemy_candidates::Prepare(base,withPractice))return start_report::Refused(__LINE__);
-    if(withPractice&&(!r23_enemy_clip_checks::Prepare(base)||!r24_enemy_leaves::Prepare(base)))return start_report::Refused(__LINE__);
+    if(withPractice&&!r23_enemy_clip_checks::Prepare(base))return start_report::Refused(__LINE__);
+    if((withPractice||search_capture::rescue)&&!r24_enemy_leaves::Prepare(base))return start_report::Refused(__LINE__);
+    if(!rescue_capture_native::Prepare(base))return start_report::Refused(__LINE__);
     if(!Hook(offGuard.rva,&r20_off_guard::Eligibility,r20_off_guard::original))return start_report::Refused(__LINE__);
     if(!RangePinned({0xe08ccf,33,0x038b23f84698e3afULL,"landing selection"})||!RangePinned({0xe093e9,177,0x5e6a54e9778274f5ULL,"landing continuation"}))return start_report::Refused(__LINE__);
     NrLandingWithoutAnimation=reinterpret_cast<void*>(base+0xe093e9);
@@ -1251,6 +1255,8 @@ DWORD WINAPI RunWorker(void* module) {
             return link.Fresh(GetTickCount64())&&link.hostBoot==host&&link.joinBoot==guest&&link.run==run?link.encounter:0;
         };
         human_state::enabled.store(human_state::FromIni(iniPath.c_str()),std::memory_order_relaxed);
+        search_capture::rescue=GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceRescueSearch",0,iniPath.c_str())==1;
+        search_capture::fitVm=GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceFitVm",0,iniPath.c_str())==1;
         partner_velocity::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"TracePartnerVelocity",0,iniPath.c_str())==1;
         ConfigureClickerStrikeTrace(GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceClickerStrikeChoice",0,iniPath.c_str())!=0);
         wchar_t traversalMode[24]{};
@@ -1266,9 +1272,9 @@ DWORD WINAPI RunWorker(void* module) {
         finisher_victim::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"FinisherVictimHold",0,iniPath.c_str())==1;
         if(finisher_victim::enabled)r97_players::BindFinisherVictim(&bystander::native::DrawHeldVictim);
         prototype_decisions::tracePuppet=GetPrivateProfileIntW(L"NoReturnStandalone",L"TracePuppetBinding",0,iniPath.c_str())==1;
-        prototype_decisions::traceFlinch=GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceFlinchDecisions",0,iniPath.c_str())==1;
+        prototype_decisions::traceFlinch=enemies::requestHostMotion.load()||GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceFlinchDecisions",0,iniPath.c_str())==1;
         prototype_decisions::bundle=(playback_options::ownerRoot?1u:0u)|(playback_options::reference?2u:0u)|
-            (enemies::copyMotion==ordinary_locator::CopyMotion::Puppet?4u:0u);
+            (enemies::requestHostMotion.load()?8u:enemies::copyMotion==ordinary_locator::CopyMotion::Puppet?4u:0u);
         constexpr std::array types{L"Runner",L"Stalker",L"Clicker",L"Shambler",L"Bloater"};
         for(unsigned i=0;i<types.size();++i){
             const unsigned value=GetPrivateProfileIntW(L"NoReturnStandalone",types[i],0,iniPath.c_str());

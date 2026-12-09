@@ -9,13 +9,14 @@ class Channel {
     // dev4. P1: its enemies' recent hits on P2's character, each sent in every pass for HitLifeMs.
     // P2: hits not yet applied, and the serials already taken, so a resent hit lands once.
     unsigned localCapabilities_{},peerCapabilities_{};bool peerOffered_{};
+    Clock rootRequestAt_{};std::uint64_t rootRequestSerial_{};
     std::array<HitSlot,16> outHits_{};std::uint64_t hitSerial_{};unsigned outNext_{};
     std::array<Hit,32> inbox_{};unsigned inboxCount_{};std::uint64_t highestHit_{},seenHitBits_{};
     static bool SameEnemy(const Sample& a,const Sample& b){return a.spawner==b.spawner&&a.occurrence==b.occurrence;}
     static Slot* Find(std::array<Slot,128>& slots,const Sample& s){
         Slot* empty=nullptr;for(auto& slot:slots){if(slot.sample.spawner&&SameEnemy(slot.sample,s))return &slot;if(!slot.sample.spawner&&!empty)empty=&slot;}return empty;
     }
-    void ClearHits(){outHits_={};outNext_=0;inbox_={};inboxCount_=0;highestHit_=seenHitBits_=0;peerCapabilities_=0;peerOffered_=false;}
+    void ClearHits(){outHits_={};outNext_=0;inbox_={};inboxCount_=0;highestHit_=seenHitBits_=0;peerCapabilities_=0;peerOffered_=false;rootRequestAt_=rootRequestSerial_=0;}
 public:
     std::atomic<std::uint64_t> received{},rejected{},sent{},captures{},capacityRejected{};
     // dev7: why packets were turned away, one count each (dev17 could only say how many).
@@ -33,6 +34,11 @@ public:
     void SetCapabilities(unsigned capabilities){AcquireSRWLockExclusive(&lock_);localCapabilities_=capabilities&CapKnown;ReleaseSRWLockExclusive(&lock_);}
     // What the other PC last offered for this link; nothing until it has offered.
     unsigned PeerCapabilities(){AcquireSRWLockShared(&lock_);const auto v=peerOffered_?peerCapabilities_:0u;ReleaseSRWLockShared(&lock_);return v;}
+    bool WantsBoundMotion(Clock now){
+        AcquireSRWLockShared(&lock_);
+        const bool wanted=link_.host&&rootRequestAt_&&now>=rootRequestAt_&&now-rootRequestAt_<=PeerFreshMs;
+        ReleaseSRWLockShared(&lock_);return wanted;
+    }
     void Capture(const Sample& sample,Clock at){if(!TryAcquireSRWLockExclusive(&lock_))return;
         if(Valid(sample)&&Fits(sample,link_)){
             if(auto* slot=Find(outgoing_,sample)){
@@ -78,6 +84,10 @@ public:
         }
         bool duplicate=false;
         if(accepted&&p.kind==Kind::Offer){accepted=p.serial>offerSerial_;if(!accepted)++rejectOfferOld;if(accepted){offerSerial_=p.serial;peerCapabilities_=p.capabilities;peerOffered_=true;}}
+        else if(accepted&&p.kind==Kind::RootInterest){
+            accepted=link_.host&&!p.host&&p.serial>rootRequestSerial_;
+            if(accepted){rootRequestAt_=now;rootRequestSerial_=p.serial;}
+        }
         else if(accepted&&p.kind==Kind::Hit){
             // A resent hit is not news: it neither renews the peer nor lands twice.
             const auto serial=p.hit.serial;

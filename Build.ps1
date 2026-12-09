@@ -6,7 +6,7 @@ $out=Join-Path $root 'build'
 $src=Join-Path $root 'src'
 function CheckGame {
     # The user allows builds during play (2026-12-03). Yield to the game: idle CPU priority, inherited by every compiler process.
-    if(@(Get-Process tlou-ii -ErrorAction SilentlyContinue | Where-Object {$_.Threads.Count -gt 0}).Count){$self=[Diagnostics.Process]::GetCurrentProcess();if($self.PriorityClass -ne 'Idle'){$self.PriorityClass='Idle'}}
+    if(@(Get-Process tlou-ii -ErrorAction SilentlyContinue).Count){$self=[Diagnostics.Process]::GetCurrentProcess();if($self.PriorityClass -ne 'Idle'){$self.PriorityClass='Idle'}}
 }
 CheckGame
 New-Item -ItemType Directory -Force -Path $out | Out-Null
@@ -118,6 +118,11 @@ try {
     & $assembler /nologo /c "/Fo$out\breakable-glass.obj" "$src\breakable_glass.asm"
     if($LASTEXITCODE){throw 'Breakable glass adapter assembly failed'}
     $twObjects+=Join-Path $out 'breakable-glass.obj'
+    & $assembler /nologo /c "/Fo$out\rescue-search-gates.obj" "$src\rescue_search_gates.asm"
+    if($LASTEXITCODE){throw 'Rescue search observation assembly failed'}
+    $twObjects+=Join-Path $out 'rescue-search-gates.obj'
+    Compile "$src\rescue_search_observer.cpp" 'rescue-search-observer'
+    $twObjects+=Join-Path $out 'rescue-search-observer.obj'
     Compile "$src\action_group_observer.cpp" 'action-group-observer'
     $twObjects+=Join-Path $out 'action-group-observer.obj'
     & $assembler /nologo /c "/Fo$out\action-group-entry.obj" "$src\action_group_observer.asm"
@@ -196,6 +201,8 @@ try {
     CheckGame
     & "$out\standalone-tests.exe"
     if($LASTEXITCODE){throw 'Standalone fixture failed'}
+    & "$out\standalone-tests.exe" r347-controls
+    if($LASTEXITCODE){throw 'Host motion and optional capture controls failed'}
     & "$out\standalone-tests.exe" release-version $revision "$out\NoReturnStandalone.asi"
     if($LASTEXITCODE){throw 'Standalone release identity fixture failed'}
     Compile "$root\tools\internet_igd_test.cpp" 'internet-igd-test'
@@ -332,6 +339,10 @@ try {
         CheckGame
         & "$out\standalone-retail-map.exe" $RetailExecutable "$out\ordinary-clicker-trace-map.json" --ordinary-clicker-trace
         if($LASTEXITCODE){throw "Optional clicker trace image check failed at stage $LASTEXITCODE"}
+        foreach($switches in '00','10','01','11'){
+            & "$out\standalone-retail-map.exe" $RetailExecutable "$out\rescue-captures-$switches.json" "--captures-$switches"
+            if($LASTEXITCODE){throw "Capture switch matrix $switches failed at stage $LASTEXITCODE"}
+        }
     }
     if($env:NR_ENCOUNTER_START_MODULES){
         $spawnReplay=Join-Path $env:TEMP 'encounter-spawn-replay'

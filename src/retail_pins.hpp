@@ -38,6 +38,18 @@ inline constexpr pin_match::Pin Pins[]{
     {"stock move search gathers its candidate groups",GatherCall,5,0x669929003e210487ULL}
 };
 }
+namespace rescue_capture {
+inline constexpr std::array Gates{
+    pin_match::Pin{"Find common pair veto",0xe41f07,6,0x1a5a96887dfca786ULL},
+    pin_match::Pin{"Find defender state A veto",0xe41f5e,6,0xea459b197bc9c5acULL},
+    pin_match::Pin{"Find defender state B veto",0xe41f78,6,0x5962bc2b8f05600eULL}
+};
+inline constexpr std::array NamedLookups{
+    pin_match::Pin{"explicit move lookup during gather",0xe51be9,5,0x55c8e4ca1d881a9eULL},
+    pin_match::Pin{"named set lookup during gather",0xe51c22,5,0x56cfb8f5072e86e3ULL}
+};
+inline constexpr pin_match::Pin RatingWorker{"stock candidate rating job",0xe40930,40,0xbab928e97eeaf860ULL};
+}
 namespace traversal {
 inline constexpr std::uintptr_t RootRead=0xdef982,GetWorld=0x133db30,
     CollisionWrite=0x1d3788e,SetWorldPosition=0x1dc9470,

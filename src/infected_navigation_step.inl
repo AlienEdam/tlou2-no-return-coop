@@ -291,6 +291,17 @@ inline RootPose* InfectedNavigationStepImplementation(RootPose* out,std::uintptr
     }
     const auto scope=scopeVersion.load();
     const bool guest=worldActive&&!enemy_animation::host&&enemy_animation::nativeCommands&&!native_join::practiceProfile;
+    if(guest&&host_root::Enabled()){
+        host_root::Body body{};enemy_animation::Map map{};
+        if(host_root::ForActor(actor,body,map)){
+            if(map.actor)host_root::Drive(body,map,host_motion::Site::Navigation,GetTickCount64(),
+                [&](const RootPose& pose,const auto& current){
+                    if(!current())return false;
+                    CommitNavigation(out,secondary,actor,pose);return true;
+                });
+            return result;
+        }
+    }
     if(guest&&copyMotion.load(std::memory_order_relaxed)==ordinary_locator::CopyMotion::Puppet){
         enemy_animation::Map map{};unsigned slot{};
         if(enemy_animation::Find(actor,0,0,slot,map)){

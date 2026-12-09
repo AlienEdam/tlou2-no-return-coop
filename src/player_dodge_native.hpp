@@ -2857,6 +2857,7 @@ inline bool Prepare(std::uintptr_t base,std::string_view imageHash){
             enemies::readPhysicalAction.store(&infected_melee_draw::PhysicalAction,std::memory_order_release);
             enemies::readIndependentRunner.store(&infected_melee_draw::IndependentRunner,std::memory_order_release);
             enemies::readRootController.store(&infected_melee_draw::OrdinaryRootController,std::memory_order_release);
+            enemies::host_root::controller.store(&infected_melee_draw::HostRootController,std::memory_order_release);
             enemies::readSetterNavigation.store(&infected_melee_draw::SetterNavigation);
             enemies::readNavigationAction.store(&infected_melee_draw::NavigationForSpawner,std::memory_order_release);
             tw_player_root_owner::readPartnerImpact.store(&PartnerImpactRoot,std::memory_order_release);

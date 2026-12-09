@@ -126,6 +126,7 @@ template<unsigned Kind> Id __fastcall ParticipantGetter(Id participant){
 inline Id NoMatch(Selection& s,const char* reason){
     s.checkedHelper={};
     if(!s.witness.preparationRefusal){
+        if(search_capture::rescue&&s.searchList)search_capture::Early(s.searchList-0x40,reason);
         ++ownerHelperUseRefusals;
         ++helperStockEarlyOuts;
         s.witness.preparationRefusal=reason;

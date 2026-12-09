@@ -489,3 +489,11 @@ PASS r343 human draw and writer observation preserves stock arguments and identi
 PASS r343 hand-calculated human position yaw duration steps glides and coverage
 PASS r343 human state switch and per-slot 100 ms budget bound all retail queries
 PASS r343 bound human state reads leave controller and resource caches unchanged
+PASS r347 host pose interpolation signed handback expiry and prediction bounds
+PASS r347 matched roster drives three ordinary writers through animation refusal
+PASS r347 search tickets join both rating lanes and retain the original press
+PASS r347 fit entries survive an interrupted or outstanding ordinary rating
+PASS r347 capture switches 00 preserve and restore the offline retail sites
+PASS r347 capture switches 10 preserve and restore the offline retail sites
+PASS r347 capture switches 01 preserve and restore the offline retail sites
+PASS r347 capture switches 11 preserve and restore the offline retail sites

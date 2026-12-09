@@ -5,7 +5,8 @@ namespace nr_enemy {
 constexpr std::size_t PayloadBytes=224,WireBytes=PayloadBytes+32;
 static_assert(WireBytes!=encounter_join::WireBytes&&WireBytes!=encounter_join::EnemyWireBytes&&WireBytes!=encounter_join::FriendWireBytes&&WireBytes!=encounter_join::RulesWireBytes);
 // NEC3 (dev4): an offer carries the sender's capabilities, and P1 sends hits. NEC2 peers fail authentication.
-enum class Kind:unsigned {Offer=1,Observation=2,Hit=3};
+enum class Kind:unsigned {Offer=1,Observation=2,Hit=3,RootInterest=4,BoundMotion=5};
+inline bool Motion(Kind k){return k==Kind::Observation||k==Kind::BoundMotion;}
 struct Packet {Kind kind{Kind::Offer};bool host{};std::uint64_t hostBoot{},joinBoot{},serial{};std::uint32_t run{},encounter{};Sample sample{};unsigned capabilities{};Hit hit{};};
 using Payload=std::array<std::uint8_t,PayloadBytes>;using Wire=std::array<std::uint8_t,WireBytes>;
 inline constexpr std::uint32_t WireMagic=0x3743454e; // NEC7 carries the attacker and contact timing alongside the hit.
@@ -17,11 +18,12 @@ inline Payload Encode(const Packet& p){
     put(WireMagic,4);put(WireVersion,2);put(static_cast<unsigned>(p.kind),1);put(p.host?1:2,1);
     put(p.hostBoot,8);put(p.joinBoot,8);put(p.run,4);put(p.encounter,4);put(p.serial,8);
     put(p.kind==Kind::Offer?p.capabilities:0,4);
-    if(p.kind==Kind::Observation){const auto& s=p.sample;put(s.sequence,8);put(s.spawner,8);put(s.occurrence,2);put(s.look,8);put(s.age,4);put(s.poseReady,1);
+    if(Motion(p.kind)){const auto& s=p.sample;put(s.sequence,8);put(s.spawner,8);put(s.occurrence,2);put(s.look,8);put(s.age,4);put(s.poseReady,1);
         for(float f:s.pose.position)real(f);for(float f:s.pose.rotation)real(f);for(float f:s.velocity)real(f);put(s.capturedUs,4);
         const auto& a=s.attack;put(a.episode,8);
         if(a.episode){put(a.name,8);put(a.hostId,8);put(a.guestId,8);put(a.generation,4);put(a.capturedUs,4);
             for(float f:a.relative.position)real(f);for(float f:a.relative.rotation)real(f);}
+        if(p.kind==Kind::BoundMotion){put(s.sourceId,8);put(s.targetId,8);put(s.sourceGeneration,4);put(s.sourceSkeleton,4);}
     }
     else if(p.kind==Kind::Hit){const auto& h=p.hit;put(h.serial,8);put(h.spawner,8);put(h.occurrence,2);real(h.amount);put(h.age,4);put((h.grab?1u:0u)|(h.ranged?2u:0u),1);
         const auto& a=h.attack;put(a.hostId,8);put(a.guestId,8);put(a.episode,8);put(a.move,8);put(a.capturedUs,4);put(static_cast<unsigned>(a.cause),1);}
@@ -38,13 +40,17 @@ inline bool Decode(std::span<const std::uint8_t> bytes,Packet& out){
     const auto capabilities=get(4);
     if(p.kind==Kind::Offer){if(capabilities&~std::uint64_t{CapKnown})return false;p.capabilities=static_cast<unsigned>(capabilities);}
     else if(capabilities)return false;
-    if(p.kind==Kind::Observation){
+    if(Motion(p.kind)){
         if(!p.host)return false;auto& s=p.sample;s.hostBoot=p.hostBoot;s.joinBoot=p.joinBoot;s.run=p.run;s.encounter=p.encounter;
         s.sequence=get(8);s.spawner=get(8);s.occurrence=static_cast<std::uint16_t>(get(2));s.look=get(8);s.age=static_cast<unsigned>(get(4));const auto ordinary=get(1);
         if(ordinary>1)return false;s.poseReady=ordinary==1;for(auto& f:s.pose.position)f=real();for(auto& f:s.pose.rotation)f=real();for(auto& f:s.velocity)f=real();s.capturedUs=static_cast<std::uint32_t>(get(4));
         auto& a=s.attack;a.episode=get(8);
         if(a.episode){a.name=get(8);a.hostId=get(8);a.guestId=get(8);a.generation=static_cast<std::uint32_t>(get(4));
             a.capturedUs=static_cast<std::uint32_t>(get(4));for(auto& f:a.relative.position)f=real();for(auto& f:a.relative.rotation)f=real();}
+        if(p.kind==Kind::BoundMotion){
+            s.sourceId=get(8);s.targetId=get(8);s.sourceGeneration=static_cast<unsigned>(get(4));s.sourceSkeleton=static_cast<unsigned>(get(4));
+            if(!s.sourceId||!s.targetId||!s.sourceGeneration||!s.poseReady)return false;
+        }
         if(!Valid(s))return false;
     }else if(p.kind==Kind::Hit){
         // Only P1 runs the enemies, so only P1 reports their hits.
@@ -52,7 +58,8 @@ inline bool Decode(std::span<const std::uint8_t> bytes,Packet& out){
         auto& a=h.attack;a.hostId=get(8);a.guestId=get(8);a.episode=get(8);a.move=get(8);
         a.capturedUs=static_cast<std::uint32_t>(get(4));a.cause=static_cast<HitCause>(get(1));
         if(!Valid(h))return false;
-    }else if(p.kind!=Kind::Offer)return false;
+    }else if(p.kind==Kind::RootInterest){if(p.host)return false;}
+    else if(p.kind!=Kind::Offer)return false;
     for(;at<bytes.size();++at)if(bytes[at])return false;out=p;return true;
 }
 class Signer {

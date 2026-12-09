@@ -2,6 +2,7 @@
 #include "lib/join-run/native_memory.hpp"
 #include "retail_pins.hpp"
 #include "enemy_evaluation_fiber.hpp"
+#include "search_capture.hpp"
 #include "third_party/minhook/include/MinHook.h"
 #include <array>
 #include <atomic>
@@ -119,7 +120,7 @@ inline void End(Id token,bool found,Id output,Id scope,bool interrupted=false){
 using FindFn=unsigned char(__fastcall*)(void*,void*);
 inline FindFn stockFind{};
 inline Id (*currentScope)(){};
-inline unsigned char __fastcall Find(void* params,void* output){
+inline unsigned char __fastcall FindClicker(void* params,void* output){
     if(!through.load(std::memory_order_relaxed)||!currentScope)return stockFind(params,output);
     const auto before=GetLastError();
     const auto token=Begin(reinterpret_cast<Id>(params),currentScope());
@@ -137,11 +138,31 @@ inline unsigned char __fastcall Find(void* params,void* output){
     }
     return result;
 }
+struct CaptureFind {void* params{};void* out{};unsigned char result{};bool returned{};};
+inline void TraceFindCall(void* ptr){
+    auto& f=*static_cast<CaptureFind*>(ptr);
+    f.result=FindClicker(f.params,f.out);f.returned=true;
+}
+inline unsigned char __fastcall Find(void* params,void* output){
+    namespace sc=search_capture;
+    if(!sc::Enabled())return FindClicker(params,output);
+    const auto before=GetLastError();const auto p=reinterpret_cast<Id>(params);
+    const auto press=sc::rescue&&sc::identify?sc::identify(p):sc::Press{};
+    const auto key=sc::Begin(p,press,freeze::context);
+    CaptureFind f{params,output};
+    SetLastError(before);
+    __try{sc::finds.Within(key?&key:nullptr,&TraceFindCall,&f);}
+    __finally{const auto after=GetLastError();sc::End(key,f.returned,f.result!=0,reinterpret_cast<Id>(output));SetLastError(after);}
+    return f.result;
+}
 // The gather returns groups of move IDs. A short read is distinct from an empty list.
 using GatherFn=void(__fastcall*)(Id,Id,Id,Id,Id);
 inline GatherFn stockGather{};
 inline void __fastcall Gather(Id params,Id list,Id owner,Id positions,Id state){
     stockGather(params,list,owner,positions,state);
+    if(search_capture::rescue&&params==owner){
+        const auto last=GetLastError();search_capture::Gather(params,list);SetLastError(last);
+    }
     if(!inFlight.load(std::memory_order_relaxed)||params!=owner)return;
     const auto error=GetLastError();
     {
@@ -201,7 +222,7 @@ inline void VmResult(Id object,const Id* args,unsigned count,const Id* out,bool 
 }
 using FitFn=unsigned char(__fastcall*)(Id,Id,unsigned char,Id,Id,Id,Id,Id,unsigned char,unsigned,unsigned char);
 inline FitFn stockFit{};
-inline unsigned char __fastcall Fit(Id definition,Id scratch,unsigned char mode,Id params,Id a,Id b,Id c,Id d,
+inline unsigned char __fastcall FitClicker(Id definition,Id scratch,unsigned char mode,Id params,Id a,Id b,Id c,Id d,
                                     unsigned char e,unsigned index,unsigned char flags){
     if(!inFlight.load(std::memory_order_relaxed))
         return stockFit(definition,scratch,mode,params,a,b,c,d,e,index,flags);
@@ -234,8 +255,29 @@ inline unsigned char __fastcall Fit(Id definition,Id scratch,unsigned char mode,
     SetLastError(error);
     return result;
 }
+inline unsigned char __fastcall Fit(Id definition,Id scratch,unsigned char mode,Id params,Id a,Id b,Id c,Id d,
+                                    unsigned char e,unsigned index,unsigned char flags){
+    namespace sc=search_capture;
+    if(!sc::Enabled())return FitClicker(definition,scratch,mode,params,a,b,c,d,e,index,flags);
+    const auto last=GetLastError();
+    sc::Rating rating{sc::Lookup(params)};
+    rating.worker=reinterpret_cast<Id>(_ReturnAddress())==mem::game+0xe409fe;
+    rating.common=a;
+    if(rating.key&&definition)mem::Read(definition,rating.move);
+    sc::Note(rating.key,[&](auto& search){
+        rating.wire=search.parent.wire;rating.episode=search.parent.episode;rating.phase=search.parent.phase;
+        if(search.press.press)if(auto* leaf=search.Entry(rating.move))++(rating.worker?leaf->worker:leaf->serial);
+    });
+    unsigned char result{};
+    auto run=[&]{result=FitClicker(definition,scratch,mode,params,a,b,c,d,e,index,flags);};
+    SetLastError(last);sc::ratings.Within(rating.key?&rating:nullptr,[](void* p){(*static_cast<decltype(run)*>(p))();},&run);
+    const auto after=GetLastError();
+    sc::Note(rating.key,[&](auto& search){if(search.press.press)if(auto* leaf=search.Entry(rating.move))++(result?leaf->accepted:leaf->declined);});
+    SetLastError(after);return result;
+}
 inline bool Prepare(Id base,Id (*scope)()){
-    if(!enabled)return true;
+    if(!enabled&&!search_capture::Enabled())return true;
+    if(search_capture::Enabled()&&(!search_capture::ratings.Prepare()||!search_capture::finds.Prepare()))return false;
     namespace pins=retail::clicker_search;
     for(const auto& pin:pins::Pins)if(!pin_match::Matches(base,pin))return false;
     if(!activeFits.Prepare()||!scope)return false;

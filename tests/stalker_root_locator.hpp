@@ -142,6 +142,55 @@ inline void Run(unsigned kind=2){
     auto& journal=motion::journal;
     journal.SetRoom(room);
     journal.Observe({watched,15229,1000000,LanDraw,{},16,true,true,LanDraw,LanDraw});
+    if(kind==1){
+        namespace hr=en::host_root;namespace hm=standalone::host_motion;
+        const auto& map=stalkerScene.map;
+        const auto oldHost=en::requestHostMotion.exchange(true);
+        const auto oldWorld=en::worldActive.exchange(true);
+        const auto oldController=hr::controller.exchange(+[](std::uintptr_t,Id,std::uint32_t){return rootAction;});
+        const hr::Body bound{view.key,map.scope,link.hostBoot,link.joinBoot,view.peerId,map.handle,map.generation,view.slot};
+        hr::Publish(view.slot,bound,ea::Micros()-500000);
+        hr::Body found{};ea::Map resolved{};Require(hr::ForActor(map.actor,found,resolved)&&found==bound&&resolved==map,"roster resolves without animation admission");
+        const auto authenticated=[&](xyz pos){
+            nr_enemy::Sample s{};s.sequence=++serial;s.spawner=spawner;s.occurrence=view.key.occurrence;
+            s.sourceId=view.peerId;s.targetId=view.key.id;s.sourceGeneration=207;s.sourceSkeleton=92;
+            s.look=map.look+71;s.capturedUs=static_cast<std::uint32_t>(serial*16000);s.poseReady=true;
+            s.pose.position=pos;s.pose.rotation={0,.70710678f,0,.70710678f};
+            nr_enemy::Packet p{nr_enemy::Kind::BoundMotion,true,hostBoot,guestBoot,serial,link.run,link.encounter,s},decoded{};
+            Require(signer.Read(signer.Sign(p),decoded)&&en::channel.Receive(decoded,GetTickCount64()),"scoped host payload authenticated");
+            hr::Receive(decoded.sample,map.scope,ea::Micros());
+        };
+        stalkerScene.render.frame=15220;authenticated(LanDraw);
+        hr::AnimationRefusal(map.scope,spawner,view.key.occurrence,map.id,map.generation,92,37);
+        const auto submitHost=[&](hm::Site site,xyz expected){
+            return hr::Drive(bound,map,site,GetTickCount64(),[&](const Pose& selected,const auto& current){
+                Require(standalone::ordinary_transition::Position(selected.position)==expected&&selected.rotation[1]>.70f,"same host position and rotation");
+                if(site==hm::Site::Navigation){
+                    Pose first{},second{};en::CommitNavigation(&first,&second,map.actor,selected);
+                    Require(first.position==second.position&&first.rotation==second.rotation,"both full navigation outputs");
+                }
+                return current();
+            });
+        };
+        for(auto site:{hm::Site::Setter,hm::Site::Navigation,hm::Site::Presenter})Require(submitHost(site,LanDraw),"all host root writers use the roster");
+        rootAction={Reason::Participant,44};
+        Require(!submitHost(hm::Site::Setter,LanDraw),"native paired owner overrides a cached pose");
+        authenticated(PcStock);rootAction={Reason::AI};++stalkerScene.render.frame;
+        Require(submitHost(hm::Site::Presenter,PcStock),"newest buffered host sample on handback");
+        auto moved=std::make_unique<std::array<std::uint8_t,0x280>>();
+        std::memcpy(moved->data(),reinterpret_cast<void*>(map.actor),moved->size());
+        const auto relocated=reinterpret_cast<Id>(moved->data());
+        Put(map.handle+8,relocated);
+        Require(hr::Resolve(bound)&&hr::Resolve(bound)->actor==relocated&&!hr::Drive(bound,map,hm::Site::Setter,GetTickCount64(),[](const auto&,const auto&){return true;}),"moved address rejects the old native destination");
+        Put(relocated+0x94,map.generation+1);Require(!hr::Resolve(bound),"recycled generation is refused");
+        Put(map.handle+8,map.actor);
+        const auto savedScope=en::scopeVersion.fetch_add(1);Require(!hr::Resolve(bound),"new room invalidates the actor");
+        en::scopeVersion.store(savedScope);
+        hr::Birth(view,ea::Micros());++stalkerScene.render.frame;
+        Require(!submitHost(hm::Site::Presenter,PcStock),"signed birth invalidates the old stream");
+        hr::Publish(view.slot,{},ea::Micros());hr::controller=oldController;en::worldActive=oldWorld;en::requestHostMotion=oldHost;
+        std::puts("PASS r347 matched roster drives three ordinary writers through animation refusal");
+    }
     Read::us=1016000;
     const auto submit=[&](const xyz& before,const xyz& proposal,Id site){
         auto input=BodyAt(proposal);

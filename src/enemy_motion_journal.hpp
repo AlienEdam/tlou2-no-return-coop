@@ -1,5 +1,6 @@
 #pragma once
 #include "enemy_copy_decisions.hpp"
+#include "host_motion.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -107,6 +108,7 @@ struct Draw {
     std::optional<float> humanYaw;
     HumanSample humanState{};
     bool shooting{};
+    host_motion::DrawEvidence hostRoot{};
 };
 struct WriterCall {
     Actor actor{};
@@ -235,6 +237,18 @@ struct Batch {
             if(d.humanYaw)out<<*d.humanYaw;else out<<"null";
             const auto& state=d.humanState;
             out<<','<<state.tick<<','<<state.behavior<<','<<state.melee<<','<<state.flags<<','<<d.shooting<<']';
+        }
+        if(std::any_of(draws.begin(),draws.end(),[](const Draw& d){return d.hostRoot.owner!=nullptr;})){
+            out<<"],\"hostRootDraws\":[";comma=false;
+            for(unsigned i=0;i<draws.size();++i){
+                const auto& h=draws[i].hostRoot;if(!h.owner)continue;
+                if(comma)out<<',';comma=true;
+                out<<"{\"draw\":"<<i<<",\"owner\":\""<<h.owner<<"\",\"writer\":\""<<h.writer<<"\",\"pose\":\""<<h.phase<<'"';
+                for(unsigned n=0;n<h.fields.size();++n)out<<",\""<<host_motion::EvidenceFields[n]<<"\":"<<h.fields[n];
+                out<<",\"phaseCounts\":[";
+                for(unsigned n=0;n<h.phases.size();++n){if(n)out<<',';out<<h.phases[n];}
+                out<<"],\"proposed\":";WritePoint(out,h.proposed);out<<",\"submitted\":";WritePoint(out,h.submitted);out<<'}';
+            }
         }
         out<<"],\"relocations\":[";comma=false;
         for(const auto& e:relocations){

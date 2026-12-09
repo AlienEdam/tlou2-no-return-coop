@@ -1,5 +1,6 @@
 #pragma once
 #include "enemy_clip_checks.hpp"
+#include "search_capture.hpp"
 #include <intrin.h>
 
 namespace standalone::r24_enemy_leaves {
@@ -50,7 +51,7 @@ inline const prior::Attempt* Joined(const void* owner){
     return scopes::searches.Read(owner).serial==call->leaves.serial&&prior::StillMapped(call->subject)?call:nullptr;
 }
 inline const void* OwnerAt(const void* slot,unsigned index){
-    return scopes::searches.Any()?FindOwner(reinterpret_cast<std::uintptr_t>(slot),game+Pins[index].rva+5):nullptr;
+    return scopes::searches.Any()||search_capture::active.load()?FindOwner(reinterpret_cast<std::uintptr_t>(slot),game+Pins[index].rva+5):nullptr;
 }
 struct TypedCall {
     Id id{};std::uint8_t option{};void* result{};
@@ -93,15 +94,22 @@ inline void* TypedFor(const void* owner,Id sid,std::uint8_t option,unsigned rout
     SetLastError(last);return attempt.result;
 }
 template<unsigned Site> void* __fastcall Typed(Id sid,std::uint8_t option){
-    if(!scopes::searches.Any()&&!rawFrames.Any())return nativeTyped(sid,option);
+    if(!scopes::searches.Any()&&!rawFrames.Any()&&!search_capture::active.load())return nativeTyped(sid,option);
     const auto last=GetLastError();const auto owner=OwnerAt(_AddressOfReturnAddress(),Site);SetLastError(last);
-    return TypedFor(owner,sid,option,Site==3?2u:1u);
+    auto* result=TypedFor(owner,sid,option,Site==3?2u:1u);
+    const auto after=GetLastError();
+    if(search_capture::rescue)search_capture::Note(search_capture::Lookup(reinterpret_cast<Id>(owner)),[&](auto& s){
+        if(auto* e=s.Entry(sid))++(result?e->typedPass:e->typedMiss);
+    });
+    SetLastError(after);return result;
 }
 inline void* __fastcall Set(Id sid,std::uint8_t mode,void* context){
     void* const result=nativeSet(sid,mode,context);
-    if(!scopes::searches.Any())return result;
+    if(!scopes::searches.Any()&&!search_capture::active.load())return result;
     const auto last=GetLastError();
-    if(const auto* call=Joined(OwnerAt(_AddressOfReturnAddress(),0)))
+    const auto owner=OwnerAt(_AddressOfReturnAddress(),0);
+    search_capture::Exclusions(reinterpret_cast<Id>(owner),reinterpret_cast<Id>(result),0x10,0x18,1);
+    if(const auto* call=Joined(owner))
         call->leaves.MarkList(&data::Leaf::global,reinterpret_cast<std::uintptr_t>(result),0x10,0x18);
     SetLastError(last);return result;
 }
@@ -118,9 +126,13 @@ inline void ActorList(const void* owner,const void* actor,void* result){
 }
 template<unsigned Site> void* __fastcall Actor(void* actor){
     void* const result=nativeActor(actor);
-    if(!scopes::searches.Any())return result;
+    if(!scopes::searches.Any()&&!search_capture::active.load())return result;
     const auto last=GetLastError();
-    ActorList(OwnerAt(_AddressOfReturnAddress(),Site),actor,result);
+    const auto owner=OwnerAt(_AddressOfReturnAddress(),Site);
+    const auto params=reinterpret_cast<Id>(owner);Id source{},list{};
+    if(search_capture::rescue&&params&&result&&mem::Read(params,source)&&source==reinterpret_cast<Id>(actor)&&
+       mem::Read(reinterpret_cast<Id>(result)+0xb8,list))search_capture::Exclusions(params,list,0,8,2);
+    ActorList(owner,actor,result);
     SetLastError(last);return result;
 }
 inline bool Prepare(std::uintptr_t base){

@@ -70,7 +70,7 @@ def main():
     started = datetime.now(timezone.utc).isoformat()
     executable = sys.argv[2]
     running = subprocess.check_output([executable, "-NoProfile", "-Command",
-        "@(Get-Process -Name tlou-ii -ErrorAction SilentlyContinue | Where-Object {$_.Threads.Count -gt 0}).Count"],
+        "@(Get-Process -Name tlou-ii -ErrorAction SilentlyContinue).Count"],
         text=True).strip()
     env = os.environ.copy()
     env.update(config["environment"])

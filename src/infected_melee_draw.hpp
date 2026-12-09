@@ -230,6 +230,14 @@ inline runner_guest_position::Action IndependentAction(std::uintptr_t body,Id id
        !tw_player_paired::detail::Resolve(slot,after)||after!=action)return Stage::Unreadable;
     return action.live?Stage::Swing:Stage::Chase;
 }
+inline enemy_motion::RootAction HostRootController(std::uintptr_t body,Id id,std::uint32_t generation){
+    using A=runner_guest_position::Action;using R=enemy_motion::RootAuthority;
+    Id move{};
+    const auto state=IndependentAction(body,id,generation,false,false,&move);
+    if(state==A::Unreadable)return {R::Unreadable,move};
+    if(state==A::Engaged)return {R::Participant,move};
+    return {state==A::Chase?R::AI:R::Solo,move};
+}
 inline enemy_motion::RootAction OrdinaryRootController(std::uintptr_t body,Id id,std::uint32_t generation){
     using R=enemy_motion::RootAuthority;
     using A=runner_guest_position::Action;

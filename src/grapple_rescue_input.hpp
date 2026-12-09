@@ -292,7 +292,23 @@ inline Id* __fastcall ClearCommand(Id* out,Id count,const Id* args,void* vm){
     }
     return stockClear(out,count,args,vm);
 }
+inline search_capture::Press TracePress(Id params){
+    search_capture::Press p{};
+    if(const auto* s=ThisSelection();s&&s->entered&&s->searchList==params+0x40){
+        p={s->attempt.press,s->scope,s->attempt.grab.Stock(s->family).entry,enemies::channel.Raw().host?1ull:2ull,s->actors};
+        for(unsigned i=0;i<3;++i)p.generations[i]=s->handles[i].generation;
+    }else if(watching.load()){
+        std::unique_lock guard(inputLock,std::try_to_lock);if(!guard)return p;
+        mem::Handle helper{};
+        if(edgeOffer&&tracePress.press&&GetTickCount64()<=traceUntil&&inputScope==enemies::scopeVersion.load()&&
+           mem::Read(params+0x180,helper)&&SameActor(helper,traceHelper.handle)){
+            p={tracePress.press,inputScope,0,enemies::channel.Raw().host?1ull:2ull,edgeOffer->cast.Ids(),edgeOffer->cast.Gens()};
+        }
+    }
+    return p;
+}
 inline bool PrepareInput(Id base){
+    if(search_capture::rescue)search_capture::identify=&TracePress;
     for(auto pin:retail::grappleInputPins)if(!pin_match::Matches(base,pin))return false;
     const auto ptr=[&](Id offset){return reinterpret_cast<void*>(base+offset);};
     stockPoll=reinterpret_cast<Poll>(ptr(retail::meleePoll));stockButton=reinterpret_cast<ReadButton>(ptr(retail::meleeCommandRead));

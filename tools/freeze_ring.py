@@ -27,8 +27,12 @@ def decode(path, catalog=None):
     words=memoryview(data).cast("Q")
     group_end = PREFIX_WORDS+9+256*17
     process_end = group_end+2+128*14
-    velocity = len(words)==process_end+7+256*43 and words[process_end]==0x31564c4556524e
-    process = (len(words)==process_end or velocity) and words[group_end]==0x31534f52504c524e
+    fit_size = 4 + 512*21 + 64*21
+    fit_offset = len(words) - fit_size
+    fit = fit_offset in (process_end, process_end+7+256*43) and words[fit_offset]==0x314d56544946524e
+    prefix_end = fit_offset if fit else len(words)
+    velocity = prefix_end==process_end+7+256*43 and words[process_end]==0x31564c4556524e
+    process = (prefix_end==process_end or velocity) and words[group_end]==0x31534f52504c524e
     extended = (len(words)==group_end or process) and words[PREFIX_WORDS]==0x315052475443414e
     if (len(words)!=PREFIX_WORDS and not extended) or tuple(words[:2])!=(0x31474e495246524e,1):
         raise ValueError("Invalid Standalone freeze ring header or size")
@@ -113,6 +117,18 @@ def decode(path, catalog=None):
         velocity_rows.update(zip(("latchedSerial","consumedSerial","missing","overlap","rolled"),
                                  words[process_end+1:process_end+6]))
         result["partnerVelocity"] = velocity_rows
+    if fit:
+        keys = ("serial","event","tick","thread","fiber","search","params","wire","episode","phase",
+                "job","counter","move","predicate","vmContext","actorA","generationA","actorB","generationB","answer")
+        entries = ring(fit_offset+1,512,keys)
+        opened = []
+        for i in range(64):
+            at = fit_offset+2+512*21+i*21
+            tag = words[at]
+            if tag and not tag & 1 and words[at+1] == tag//2:
+                opened.append(dict(zip(keys, words[at+1:at+21])))
+        entries.update(outstanding=opened, total=words[-2], overflow=words[-1])
+        result["workerFit"] = entries
     return result
 
 if __name__=="__main__":

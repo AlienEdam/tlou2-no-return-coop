@@ -1,4 +1,5 @@
 #include "commands.hpp"
+#include "host_motion.hpp"
 #include "pair_clock.hpp"
 #include "pair_alignment.hpp"
 #include "local_observation_time.hpp"
@@ -736,6 +737,8 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
         if(!view.empty())sample.innerTag=view.front();
         sample.detail=detail;
         ordinaryRefusals.Add(reason,sample,bound!=nullptr);
+        if(!r.episode)if(const auto note=standalone::host_motion::refused.load(std::memory_order_relaxed))
+            note(scope,r.spawner,r.ordinal,sample.actor,sample.generation,senderSkeleton,receiverSkeleton);
         return false;
     };
     if(!pair_alignment::ValidRecord(r))return false;

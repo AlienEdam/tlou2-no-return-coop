@@ -20,7 +20,16 @@ class History {
     std::deque<Row> rows_;
     using Key=std::array<Id,5>;
     std::map<Key,Row*> byWire_;
-    std::array<std::map<std::string,Id>,8> flinches_;
+    std::array<std::map<std::string,Id>,12> flinches_;
+    using Stage=std::array<Id,5>;
+    std::array<std::deque<Stage>,3> stages_;
+    std::array<Id,3> totals_{};
+    template<class Move> void Count(Id scope,const Move& m,unsigned lane){
+        const Stage key{scope,m.episode,m.phase.index,m.hostId,m.guestId};
+        auto& queue=stages_[lane];if(std::find(queue.begin(),queue.end(),key)!=queue.end())return;
+        if(queue.size()==512)queue.pop_front();
+        queue.push_back(key);++totals_[lane];
+    }
     std::map<Key,unsigned> countedFlinches_;
     static std::string Quote(const char* s){return s?"\""+std::string(s)+"\"":"null";}
     static std::string SampleJson(const Trace::Sample& s){
@@ -39,6 +48,9 @@ class History {
             "\",\"attacker\":\""+std::to_string(d.action.attacker)+"\",\"defender\":\""+std::to_string(d.action.defender)+"\"}";
     }
 public:
+    template<class Move> void FlinchStage(Id scope,const Move& move,unsigned lane){
+        std::lock_guard guard(lock_);Count(scope,move,lane);
+    }
     template<class Link,class Move>
     void Put(const Link& link,const Move& m,Id arrival,Id now,const Trace& trace,
              const char* outcome,const char* why){
@@ -61,7 +73,8 @@ public:
            r97_melee::RecordedInfectedReaction(m.name)&&outcome&&
            (std::string_view(outcome)=="started"||std::string_view(outcome)=="preserved"||
             std::string_view(outcome)=="expired"||std::string_view(outcome)=="coalesced"||std::string_view(outcome)=="native-refused")){
-            const auto modes=prototype_decisions::bundle.load(std::memory_order_relaxed)&7u;
+            const auto modes=(std::min)(11u,prototype_decisions::bundle.load(std::memory_order_relaxed));
+            if(modes>=8&&std::string_view(outcome)=="started")Count(link.hostBoot^link.joinBoot^link.run^link.encounter,m,2);
             if(countedFlinches_.try_emplace(key,modes).second){
                 const bool started=std::string_view(outcome)=="started";
                 ++flinches_[modes][started?"started":why?why:outcome];
@@ -72,10 +85,14 @@ public:
     }
     std::string Flinches(){
         std::lock_guard guard(lock_);std::ostringstream out;out<<'[';
-        for(unsigned mode=0;mode<flinches_.size();++mode){
+        const bool host=prototype_decisions::bundle.load()>=8;
+        for(unsigned mode=0;mode<(host?12u:8u);++mode){
             if(mode)out<<',';
             out<<"{\"partnerRoot\":\""<<(mode&1?"owner":"legacy")<<"\",\"pairPlayback\":\""<<(mode&2?"reference":"native")
-               <<"\",\"enemyMotion\":\""<<(mode&4?"puppet":"local")<<"\",\"decisions\":{";
+               <<"\",\"enemyMotion\":\""<<(mode&8?"host":mode&4?"puppet":"local")<<"\"";
+            if(host&&mode==prototype_decisions::bundle.load())
+                out<<",\"localPhysicalAccepted\":"<<totals_[0]<<",\"peerWireArrived\":"<<totals_[1]<<",\"peerNativeStarted\":"<<totals_[2];
+            out<<",\"decisions\":{";
             bool comma=false;for(const auto& [why,n]:flinches_[mode]){
                 if(comma)out<<',';comma=true;out<<'"'<<why<<"\":"<<n;
             }

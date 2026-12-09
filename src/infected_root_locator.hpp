@@ -144,6 +144,21 @@ Id Submit(Id actor,Id caller,const void* argument,Stock stock){
     alignas(16) Pose selected{};
     unsigned slot{};
     enemy_animation::Map map{};
+    en::host_root::Body bound{};
+    if(en::host_root::ForActor(actor,bound,map)){
+        Id result{};DWORD after{};
+        const bool wrote=map.actor&&en::host_root::Drive(bound,map,host_motion::Site::Setter,Read::Uptime(),
+            [&](const Pose& host,const auto& current){
+                if(!argument||!mem::Read(reinterpret_cast<Id>(argument),selected)||!current())return false;
+                probe.call.stockProposal=ordinary_transition::Position(selected.position);
+                std::copy_n(host.position.begin(),3,selected.position.begin());selected.rotation=host.rotation;
+                probe.call.submitted=ordinary_transition::Position(selected.position);probe.call.replaced=true;
+                SetLastError(error);result=stock(actor,&selected);after=GetLastError();return true;
+            });
+        probe.call.disposition=wrote?"host body setter":"native body setter";
+        if(!wrote){SetLastError(error);result=stock(actor,argument);after=GetLastError();}
+        probe.End();SetLastError(after);return result;
+    }
     const auto puppetKind=en::copyMotion.load(std::memory_order_relaxed)==ordinary_locator::CopyMotion::Puppet&&
         !enemy_animation::host&&!native_join::practiceProfile&&enemy_animation::Find(actor,0,0,slot,map)?
         infected_archetype::registry.Find(map.spawner):infected_archetype::Kind::Unknown;

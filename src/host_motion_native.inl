@@ -1,0 +1,261 @@
+// Included in enemies after SetFrameLocator. The guest roster supplies the handle,
+// independently of whether the animation receiver has ever accepted a clip.
+namespace host_root {
+using namespace host_motion;
+using Map=enemy_animation::Map;
+struct Body {
+    nr_enemy::Key key{};
+    std::uint64_t scope{},hostBoot{},guestBoot{},peer{},handle{};
+    unsigned generation{},slot{};
+    bool operator==(const Body&)const=default;
+};
+struct State {
+    std::mutex mutex;
+    Body body{};
+    History stream;
+    Render render;
+    unsigned sourceGeneration{},sourceSkeleton{};
+    std::uint64_t lastSequence{},look{},boundAt{},written{},writtenFrame{},teleports{},births{};
+    std::uint64_t lastDraw{},missed{},maxMissed{},maxAge{},requested{},reacquired{},yields{},ends{},offerFrame{},offers{},duplicates{};
+    std::array<std::uint64_t,5> phases{};std::array<Time,2> offerWires{};
+    Owner latestOwner=Owner::Unknown;
+    Site lastSite=Site::None;
+    Pose lastSubmitted{};Source chosenSource{};
+    Time observedFrame{},refusals{},guestLook{};unsigned refusedSender{},receiverSkeleton{};
+    const char* observedWriter="unobserved";std::array<float,3> proposed{};
+    std::optional<Pose> beforeJump;
+    bool outage{},wasOwned{};
+    void NewBody(Body next,Time now){
+        body=next;boundAt=now;stream.Reset();render={};sourceGeneration=sourceSkeleton=0;
+        lastSequence=look=written=writtenFrame=teleports=births=lastDraw=missed=maxMissed=maxAge=requested=reacquired=yields=ends=offerFrame=offers=duplicates=0;
+        phases={};latestOwner=Owner::Unknown;lastSite=Site::None;beforeJump.reset();outage=wasOwned=false;
+        chosenSource={};offerWires={};observedFrame=refusals=guestLook=refusedSender=receiverSkeleton=0;
+        observedWriter="unobserved";proposed={};lastSubmitted={};
+    }
+};
+inline std::array<State,encounter_join::MaxEnemies> slots;
+inline std::array<std::atomic<Body>,encounter_join::MaxEnemies> bodies;
+inline bool Enabled(){return requestHostMotion.load(std::memory_order_relaxed)&&!enemy_animation::host&&!native_join::practiceProfile;}
+inline bool Eligible(const nr_enemy::View& v){
+    return v.key&&v.paired&&v.peerId&&v.alive&&v.peerAlive&&!v.friendly&&!v.killed&&!v.peerKilled&&!v.guestDeathReported&&
+        infected_archetype::OrdinaryRoot(infected_archetype::registry.Find(v.key.spawner));
+}
+inline bool Matches(const Body& b,const nr_enemy::View& v){
+    return v.slot==b.slot&&v.key==b.key&&v.peerId==b.peer&&Eligible(v);
+}
+inline std::optional<Map> Resolve(const Body& b){
+    if(!b.handle||!b.generation||!b.scope||b.scope!=scopeVersion.load())return {};
+    const native_join::native::Handle h{b.handle,b.generation,0};
+    const auto actor=native_join::native::Resolve(h);
+    const auto who=guest_combat::Identify(actor);
+    std::uint64_t look{};
+    if(who.id!=b.key.id||who.handle!=h||!who.Matches(actor))return {};
+    nr_enemy::Read(actor+0x180,look);
+    return Map{actor,who.id,look,b.key.spawner,b.scope,b.generation,b.key.occurrence,b.peer,b.handle};
+}
+inline void Publish(unsigned slot,Body next,Time us){
+    auto& state=slots[slot];std::lock_guard guard(state.mutex);
+    if(state.body==next)return;
+    state.NewBody(next,us);bodies[slot].store(next);
+}
+inline void Roster(nr_enemy::Adapter& native,const nr_enemy::Link& link,std::uint64_t scope,bool active){
+    const auto us=enemy_animation::Micros();
+    std::array<nr_enemy::View,encounter_join::MaxEnemies> roster{};
+    if(active)book.VisitAnimationRoster([&](const nr_enemy::View& v,bool gone){if(!gone&&Eligible(v))roster[v.slot]=v;});
+    for(unsigned i=0;i<roster.size();++i){
+        const auto& v=roster[i];auto prior=bodies[i].load();Body next{};
+        if(v.key){
+            if(prior.hostBoot==link.hostBoot&&prior.guestBoot==link.joinBoot&&prior.scope==scope&&Matches(prior,v)&&Resolve(prior))continue;
+            const auto binding=native.IdentityBinding(v.key.id);
+            if(binding.id==v.key.id&&binding.actor){
+                const auto m=enemy_animation::Mapping(binding,v.key,scope,v.peerId);
+                if(m.handle&&guest_combat::Identify(m.actor).Matches(m.actor))
+                    next={v.key,scope,link.hostBoot,link.joinBoot,v.peerId,m.handle,m.generation,i};
+            }
+        }
+        if(next!=prior)Publish(i,next,us);
+    }
+}
+inline void Receive(const nr_enemy::Sample& sample,std::uint64_t scope,Time received){
+    nr_enemy::View view{};
+    if(!Enabled()||!sample.sourceGeneration||!book.TryLocal(sample.targetId,view)||!Eligible(view)||
+       view.peerId!=sample.sourceId||view.key.spawner!=sample.spawner||view.key.occurrence!=sample.occurrence)return;
+    auto& s=slots[view.slot];std::lock_guard guard(s.mutex);
+    if(!Matches(s.body,view)||s.body.scope!=scope||s.body.hostBoot!=sample.hostBoot||s.body.guestBoot!=sample.joinBoot||
+       s.body.key.run!=sample.run||s.body.key.encounter!=sample.encounter||sample.sequence<=s.lastSequence||
+       received<s.boundAt||received-s.boundAt<Time(sample.age)*1000)return;
+    if(s.sourceGeneration&&s.sourceGeneration!=sample.sourceGeneration){
+        s.stream.Reset(s.lastSequence);s.render={};s.beforeJump.reset();
+    }
+    const auto old=s.stream.Latest();
+    if(old&&s.beforeJump&&nr_enemy::Distance2(old->pose,sample.pose)<=16.f&&nr_enemy::Distance2(*s.beforeJump,sample.pose)>16.f){
+        s.stream.Reset(s.lastSequence);s.beforeJump.reset();++s.teleports;s.render={};
+    }else if(old&&nr_enemy::Distance2(old->pose,sample.pose)>16.f)s.beforeJump=old->pose;
+    else s.beforeJump.reset();
+    if(s.stream.Push({sample.pose,sample.sequence,received,Time(sample.age)*1000,sample.capturedUs})){
+        s.lastSequence=sample.sequence;s.look=sample.look;s.sourceGeneration=sample.sourceGeneration;s.sourceSkeleton=sample.sourceSkeleton;
+    }
+}
+inline void Birth(const nr_enemy::View& v,Time us){
+    if(!Enabled()||!v.key||v.slot>=slots.size())return;
+    auto& s=slots[v.slot];std::lock_guard guard(s.mutex);
+    if(Matches(s.body,v)){s.stream.Reset(s.lastSequence);s.render={};s.boundAt=us;s.beforeJump.reset();++s.births;}
+}
+inline bool ForActor(std::uintptr_t actor,Body& body,Map& map){
+    if(!Enabled()||!actor)return false;
+    const auto who=guest_combat::Identify(actor);nr_enemy::View v{};
+    if(!who.id)return false;
+    if(!book.TryLocal(who.id,v)||!v.key){
+        for(auto& cell:bodies){
+            const auto b=cell.load();
+            if(b.handle&&b.key.id==who.id&&b.handle==who.handle.slot&&b.scope==scopeVersion.load())return true;
+        }
+        return false;
+    }
+    if(v.slot>=bodies.size()||!infected_archetype::OrdinaryRoot(infected_archetype::registry.Find(v.key.spawner)))return false;
+    body=bodies[v.slot].load();
+    const auto m=Resolve(body);
+    if(m&&m->actor==actor&&Matches(body,v))map=*m;
+    return true; // A known infected must never fall through to a competing ordinary writer.
+}
+using Controller=enemy_motion::RootAction(*)(std::uintptr_t,std::uint64_t,std::uint32_t);
+inline std::atomic<Controller> controller{};
+inline Owner Inspect(const Body& b,const Map& m,std::uint64_t now){
+    const auto route=channel.Raw();
+    if(!m.actor||!worldActive||!native_join::shared.actorAllowed||!Enabled()||!enemy_animation::nativeCommands||
+       route.host||!route.Fresh(now)||route.hostBoot!=b.hostBoot||route.joinBoot!=b.guestBoot||route.run!=b.key.run||
+       route.encounter!=b.key.encounter||!(channel.PeerCapabilities()&nr_enemy::CapAuthority)||
+       !Matches(b,book.TryTrialAt(b.slot))||bodies[b.slot].load()!=b||Resolve(b)!=m)return Owner::Identity;
+    const auto life=enemy_death::retail::ReadBound(enemy_animation::game,m.actor,m.id,m.generation);
+    if(life!=enemy_death::Life::Alive)return life==enemy_death::Life::Dead?Owner::Dead:Owner::Unknown;
+    const auto physics=ReadPuppetPhysics(m.actor);
+    if(!physics)return Owner::Unknown;
+    if(physics->motion==standalone::retail::motion_writer::PhysicsDriven)return Owner::Physics;
+    if(bystander::Enemy(m.actor)||playback_options::Holds(m.actor,now)||paired_melee::channel.Protect(m,now)||
+       r97_melee::OwnsGrabRoot(m.scope,m.id,m.actor,m.generation,now))return Owner::Signed;
+    r97_melee::VisualPhase phase{};
+    const auto owns=[&](auto& observer){
+        return observer.MayOwn(m.actor)&&observer.Read(false,m.scope,now,phase)&&phase.enemyActor==m.actor&&
+            phase.enemyGeneration==m.generation&&phase.hostId==m.peerId&&phase.guestId==m.id;
+    };
+    if(owns(r97_melee::visual)||owns(r97_melee::defense))return Owner::Signed;
+    if(const auto physical=readPhysicalAction.load();physical&&physical(m).attached)return Owner::Attached;
+    if(!IndependentRootSpace(m.actor))return Owner::Space;
+    const auto reader=controller.load();
+    if(!reader)return Owner::Unknown;
+    const auto native=reader(m.actor,m.id,m.generation);
+    if(native.reason==enemy_motion::RootAuthority::Participant||native.reason==enemy_motion::RootAuthority::Signed)return Owner::Signed;
+    if(native.Unknown())return Owner::Unknown;
+    if(native.move&&r97_melee::RecordedInfectedReaction(native.move))return Owner::Reaction;
+    Track t{};t.key=b.key;
+    const auto stun=r15_awareness::channel.authority.ReadGuestState(route,m.scope,PuppetStunBinding(m,t),now);
+    return stun&&stun->stun==r20_awareness::Stun::Active?Owner::Reaction:Owner::Ordinary;
+}
+struct Stamp {Time frame{},us{};};
+inline std::atomic<Stamp> presentation{};
+inline bool Acquired(Owner o){return o==Owner::Signed||o==Owner::Reaction||o==Owner::Attached;}
+template<class Write> bool Drive(const Body& b,const Map& m,Site site,std::uint64_t now,Write write){
+    if(!m.actor||b.slot>=slots.size())return false;
+    const auto frame=OrdinaryFrame(),us=enemy_animation::Micros();if(!frame)return false;
+    const auto owner=Inspect(b,m,now);auto& s=slots[b.slot];Choice selected{};
+    unsigned generation{};Time birth{};
+    const auto guestSkeleton=r97_commands::ReceiverSkeleton(m.actor);
+    {
+        std::lock_guard guard(s.mutex);
+        if(s.body!=b)return false;
+        const auto start=presentation.load();
+        if(s.render.frame!=frame||s.render.owner!=owner){
+            if(const auto* wire=s.stream.Latest())s.chosenSource=*wire;
+        }
+        s.guestLook=m.look;if(guestSkeleton)s.receiverSkeleton=guestSkeleton;
+        selected=s.render.Select(s.stream,frame,owner,start.frame==frame?(std::min)(us,start.us):us,us);
+        generation=s.sourceGeneration;birth=s.boundAt;s.latestOwner=owner;
+        if(Acquired(owner)&&!s.wasOwned){++s.yields;s.wasOwned=true;}
+        if(owner==Owner::Ordinary&&s.wasOwned){++s.ends;s.wasOwned=false;}
+    }
+    if(!selected.Ready())return false;
+    const auto current=[&]{
+        if(OrdinaryFrame()!=frame||Inspect(b,m,GetTickCount64())!=Owner::Ordinary)return false;
+        std::lock_guard guard(s.mutex);
+        const auto* latest=s.stream.Latest();
+        return s.body==b&&s.sourceGeneration==generation&&s.boundAt==birth&&s.render.frame==frame&&
+            s.render.owner==Owner::Ordinary&&latest&&Age(*latest,enemy_animation::Micros())<=FreshUs;
+    };
+    const RootPose pose{{selected.pose.position[0],selected.pose.position[1],selected.pose.position[2],1.f},selected.pose.rotation};
+    if(!current()||!write(pose,current))return false;
+    {
+        std::lock_guard guard(s.mutex);
+        if(s.body!=b)return false;
+        if(s.writtenFrame==frame&&s.lastSite==site)++s.duplicates;
+        s.writtenFrame=frame;s.lastSite=site;s.lastSubmitted=selected.pose;++s.written;
+        s.observedFrame=frame;s.observedWriter=SiteNames[static_cast<unsigned>(site)];
+    }
+    ordinary_transition::journal.Root(m,frame,site==Site::Setter?"host body setter":site==Site::Navigation?"host navigation":"host presentation",
+        0,ordinary_transition::Position(pose.position),{},selected.pose.position);
+    return true;
+}
+inline void Offer(Time scope,Time spawner,unsigned occurrence,Time host,Time guest,Time serial,bool owner,bool end){
+    if(end||!Enabled())return;
+    for(auto& cell:bodies){
+        const auto b=cell.load();
+        if(!b.handle||b.scope!=scope||b.key.spawner!=spawner||b.key.occurrence!=occurrence||b.peer!=host||b.key.id!=guest)continue;
+        auto& s=slots[b.slot];std::lock_guard guard(s.mutex);
+        if(s.body==b&&s.offerWires[owner]!=serial){s.offerWires[owner]=serial;++s.offers;}
+        return;
+    }
+}
+inline void AnimationRefusal(Time scope,Time spawner,unsigned occurrence,Time id,unsigned gen,unsigned sender,unsigned receiver){
+    if(!Enabled())return;
+    for(auto& cell:bodies){
+        const auto b=cell.load();
+        if(!b.handle||b.scope!=scope||b.key.spawner!=spawner||b.key.occurrence!=occurrence||(id&&b.key.id!=id)||(gen&&gen!=b.generation))continue;
+        auto& s=slots[b.slot];std::lock_guard lock(s.mutex);
+        if(s.body==b){++s.refusals;s.refusedSender=sender;s.receiverSkeleton=receiver;}
+        return;
+    }
+}
+inline void ObservedWrite(const enemy_motion::WriterCall& w){
+    if(!Enabled()||w.actor.host)return;
+    nr_enemy::View v{};
+    if(!book.TryLocal(w.actor.guestId,v)||!v.key)return;
+    auto& s=slots[v.slot];std::lock_guard lock(s.mutex);
+    if(s.body.key!=v.key||s.body.generation!=w.actor.generation||s.body.handle!=w.actor.handle)return;
+    s.observedFrame=w.lastFrame;s.observedWriter=w.site;
+    if(w.stockProposal)s.proposed=*w.stockProposal;
+    else if(w.submitted)s.proposed=*w.submitted;
+}
+inline void Draw(const nr_enemy::View& v,enemy_motion::Draw& d){
+    if(!Enabled()||d.actor.host||!v.key||v.slot>=slots.size())return;
+    auto& s=slots[v.slot];std::lock_guard lock(s.mutex);
+    if(s.body.key!=v.key||s.body.generation!=d.actor.generation)return;
+    const auto& sample=s.chosenSource;const auto frame=d.frame;
+    const bool selected=s.render.frame==frame;
+    const auto phase=selected?s.render.choice.phase:Phase::Missing;
+    const auto owner=selected?s.render.owner:(d.alive?Owner::Identity:Owner::Dead);
+    const bool wrote=s.writtenFrame==frame;
+    const bool missing=d.alive&&!Acquired(owner)&&owner!=Owner::Physics&&(!wrote||!d.rig);
+    if(frame>s.lastDraw){
+        s.missed+=s.lastDraw?frame-s.lastDraw-1:0;s.maxMissed=(std::max)(s.maxMissed,s.missed);
+        if(missing){if(!s.outage)++s.requested;s.outage=true;++s.missed;}
+        else {if(s.outage&&wrote){++s.reacquired;s.outage=false;}s.missed=0;}
+        s.maxMissed=(std::max)(s.maxMissed,s.missed);s.lastDraw=frame;
+        if(owner==Owner::Ordinary)++s.phases[static_cast<unsigned>(phase)];
+    }
+    const auto age=sample.sequence?Age(sample,enemy_animation::Micros()):0;s.maxAge=(std::max)(s.maxAge,age);
+    const char* writer=s.observedFrame==frame?s.observedWriter:wrote?SiteNames[static_cast<unsigned>(s.lastSite)]:"unobserved";
+    d.hostRoot={OwnerNames[static_cast<unsigned>(owner)],writer,PhaseNames[static_cast<unsigned>(phase)],
+        {sample.sequence,sample.captured,sample.received,age,s.maxAge,s.missed,s.maxMissed,s.requested,s.reacquired,
+        s.offers,s.yields,s.ends,s.duplicates,s.refusals,s.sourceGeneration,s.look,s.guestLook,s.sourceSkeleton,
+        s.receiverSkeleton,s.refusedSender,s.births,s.teleports},s.phases,s.proposed,s.lastSubmitted.position};
+}
+inline bool Present(const Body& b,const Map& m,std::uint64_t now){
+    return Drive(b,m,Site::Presenter,now,[&](const RootPose& pose,const auto& current){return SetFrameLocator(m,pose,current);});
+}
+inline void Frame(std::uint64_t now){
+    presentation.store({OrdinaryFrame(),enemy_animation::Micros()});
+    for(auto& cell:bodies){
+        const auto b=cell.load();
+        if(const auto m=Resolve(b))Present(b,*m,now);
+    }
+}
+}

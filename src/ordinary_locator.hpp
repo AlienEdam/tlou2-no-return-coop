@@ -34,7 +34,7 @@ struct Entrance {
 inline float Metres(const Pose& a,const Pose& b){
     return std::hypot(a.position[0]-b.position[0],a.position[1]-b.position[1],a.position[2]-b.position[2]);
 }
-enum class CopyMotion { Local, Puppet };
+enum class CopyMotion { Local, Puppet, Host };
 enum class RootSource { Stock, FrameTimeline, HostPair, HostPresentation, PuppetStream, PuppetHold };
 inline RootSource SelectRootSource(bool capable,bool frameWriter,bool currentPresentation,bool hostPair,
                                    CopyMotion mode=CopyMotion::Local){

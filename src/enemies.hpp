@@ -1,5 +1,6 @@
 #pragma once
 #include "prototype_decisions.hpp"
+#include "search_capture.hpp"
 #include "enemy_shots.hpp"
 #include "tw_player_root_commit.hpp"
 #include "start_report.hpp"
@@ -18,6 +19,7 @@
 #include "infected_navigation.hpp"
 #include "ordinary_locator.hpp"
 #include "enemy_puppet_motion.hpp"
+#include "host_motion.hpp"
 #include "playback_options.hpp"
 #include "tw_player_locator.hpp"
 #include "host_hit_reach.hpp"
@@ -525,6 +527,7 @@ inline bool RootMatches(const RootPose& a,const RootPose& b){
     return distance<=.000001f&&dot*dot>=.99999f*aa*bb;
 }
 inline void RememberOrdinaryLanding(const nr_enemy::View&,const enemy_animation::Map&,const RootPose&,std::uint64_t);
+namespace host_root {inline void Birth(const nr_enemy::View&,std::uint64_t);}
 inline void PlaceSignedBirth(Game& game,wave_spawns::Scope scope,const wave_spawns::Birth& birth,
                             wave_spawns::LocalBody body,std::uint64_t now){
     const auto seen=waveOrders.PlacementBinding(scope,birth,body);
@@ -566,6 +569,7 @@ inline void PlaceSignedBirth(Game& game,wave_spawns::Scope scope,const wave_spaw
     const wave_spawns::PlacementReadback verified{game.Tick(),{actual.position[0],actual.position[1],actual.position[2]},correct,now-seen>500};
     if(current()&&waveOrders.PlacementBinding(scope,birth,body,&verified)){
         ++signedBirthReadbacks;
+        if(requestHostMotion.load())host_root::Birth(book.TrialView(birth.spawner,birth.occurrence),enemy_animation::Micros());
         if(correct){
             CancelReleasedMotion(body.actor);
             const auto view=book.TrialView(birth.spawner,birth.occurrence);
@@ -624,6 +628,8 @@ inline void CaptureHostMotion(const enemy_animation::Map& map,const RootPose& ro
     nr_enemy::Sample sample{};sample.hostBoot=link.hostBoot;sample.joinBoot=link.joinBoot;sample.run=link.run;
     sample.encounter=link.encounter;sample.spawner=map.spawner;sample.occurrence=map.occurrence;sample.look=map.look;
     sample.sequence=++hostRootSequence;sample.capturedUs=us;sample.poseReady=true;sample.attack=attack;
+    sample.sourceId=map.id;sample.targetId=map.peerId;sample.sourceGeneration=map.generation;
+    if(channel.WantsBoundMotion(now))sample.sourceSkeleton=r97_commands::ReceiverSkeleton(map.actor);
     sample.pose.position={root.position[0],root.position[1],root.position[2]};sample.pose.rotation=root.rotation;
     channel.Capture(sample,now);++projectionReads;r97_roots::Wake();
 }
@@ -791,12 +797,20 @@ inline std::atomic<ordinary_locator::CopyMotion> copyMotion{ordinary_locator::Co
 inline bool PuppetKind(infected_archetype::Kind kind){
     return copyMotion.load(std::memory_order_relaxed)==ordinary_locator::CopyMotion::Puppet&&infected_archetype::OrdinaryRoot(kind);
 }
+namespace host_root {
+inline void AnimationRefusal(std::uint64_t,std::uint64_t,unsigned,std::uint64_t,unsigned,unsigned,unsigned);
+inline void Offer(std::uint64_t,std::uint64_t,unsigned,std::uint64_t,std::uint64_t,std::uint64_t,bool,bool);
+}
 inline void ReadRootLocatorOption(const wchar_t* ini){
     wchar_t value[16]{};
     GetPrivateProfileStringW(L"NoReturnStandalone",L"ExperimentalInfectedRoot",L"0",value,16,ini);
     experimentalInfectedRoot.store(std::wstring_view(value)==L"1");
     GetPrivateProfileStringW(L"NoReturnStandalone",L"EnemyCopyMotion",L"local",value,16,ini);
-    copyMotion.store(_wcsicmp(value,L"puppet")==0?ordinary_locator::CopyMotion::Puppet:ordinary_locator::CopyMotion::Local);
+    using M=ordinary_locator::CopyMotion;
+    const auto mode=_wcsicmp(value,L"host")==0?M::Host:_wcsicmp(value,L"puppet")==0?M::Puppet:M::Local;
+    copyMotion.store(mode);requestHostMotion.store(mode==M::Host);
+    host_motion::refused.store(mode==M::Host?&host_root::AnimationRefusal:nullptr);
+    host_motion::offered.store(mode==M::Host?&host_root::Offer:nullptr);
 }
 inline bool RootLocatorEnabled(infected_archetype::Kind kind){
     return kind==infected_archetype::Kind::Stalker ||
@@ -1003,8 +1017,13 @@ template<class Current> inline bool SetFrameLocator(const enemy_animation::Map& 
     return locator::detail::ApplyTo(m.actor,world,calls,bound,[]{return true;});
 }
 #include "enemy_puppet_writer.inl"
+#include "host_motion_native.inl"
 inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,std::uint64_t now,const nr_enemy::pose::Frame* source,
                         const r97_commands::Actor* frameActor){
+    if(host_root::Enabled()&&infected_archetype::OrdinaryRoot(infected_archetype::registry.Find(map.spawner))){
+        host_root::Body body{};enemy_animation::Map resolved{};
+        return host_root::ForActor(map.actor,body,resolved)&&resolved.actor&&host_root::Present(body,resolved,now);
+    }
     if(copyMotion.load(std::memory_order_relaxed)==ordinary_locator::CopyMotion::Puppet){
         const auto kind=infected_archetype::registry.Find(map.spawner);
         if(PuppetKind(kind)&&!enemy_animation::host&&enemy_animation::nativeCommands&&!native_join::practiceProfile){
@@ -1302,16 +1321,18 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
 inline void OrdinaryMovementFrame(std::uint64_t now){
     if(!worldActive||enemy_animation::host||!enemy_animation::nativeCommands||native_join::practiceProfile||!native_join::shared.actorAllowed)return;
     std::array<r97_commands::Actor,enemy_animation::Slots> jobs{};
+    if(host_root::Enabled())host_root::Frame(now);
     const auto count=r97_commands::OrdinaryFrameActors(scopeVersion.load(),jobs);
     for(const auto& job:std::span(jobs).first(count)){
         const enemy_animation::Map m{job.actor,job.id,job.look,job.key.spawner,job.key.scope,job.generation,job.key.occurrence,job.peerId,job.nativeHandle};
-        PresentRoot(m,nullptr,now,nullptr,&job);
+        if(!host_root::Enabled()||!infected_archetype::OrdinaryRoot(infected_archetype::registry.Find(m.spawner)))PresentRoot(m,nullptr,now,nullptr,&job);
     }
 }
 
 // Twelve Weeks issues the ordinary world locator in the game-frame receiver.
 // The post-animation callback can then replay locals against that locator.
 inline bool AfterOrdinaryRoot(const enemy_animation::Map& m,const RootPose* visual,std::uint64_t now,const nr_enemy::pose::Frame* source){
+    if(host_root::Enabled()&&infected_archetype::OrdinaryRoot(infected_archetype::registry.Find(m.spawner)))return PresentRoot(m,visual,now,source);
     if(visual||!enemy_animation::nativeCommands||native_join::practiceProfile)return PresentRoot(m,visual,now,source);
     Track track{};if(!LookupTrack(m,now,track))return false;
     if(!track.admission.gate)return PresentRoot(m,visual,now,source);
@@ -1471,6 +1492,7 @@ struct PoseAdapter : nr_enemy::Adapter {
         recentGuestRunner[view.slot]={view.key,b,scope,view.peerId,link.hostBoot,link.joinBoot,motion.at,step};
     }
     void CheckInfectedRecovery(const nr_enemy::Link& link,const nr_enemy::View& view,const nr_enemy::Binding& leaseBinding){
+        if(host_root::Enabled()&&infected_archetype::OrdinaryRoot(infected_archetype::registry.Find(view.key.spawner)))return;
         if(copyMotion.load(std::memory_order_relaxed)==ordinary_locator::CopyMotion::Puppet){
             const auto kind=infected_archetype::registry.Find(view.key.spawner);
             if(PuppetKind(kind)){
@@ -1706,6 +1728,8 @@ inline void CaptureHost(nr_enemy::Adapter& native,const nr_enemy::Link& link,std
         sample.hostBoot=link.hostBoot;sample.joinBoot=link.joinBoot;sample.run=view.key.run;sample.encounter=view.key.encounter;
         sample.sequence=++hostRootSequence;sample.capturedUs=static_cast<std::uint32_t>(enemy_animation::Micros());sample.spawner=view.key.spawner;sample.occurrence=view.key.occurrence;sample.look=reading.binding.look;
         sample.pose=reading.pose;sample.poseReady=true;
+        sample.sourceId=view.key.id;sample.targetId=view.peerId;sample.sourceGeneration=reading.binding.generation;
+        if(channel.WantsBoundMotion(now))sample.sourceSkeleton=r97_commands::ReceiverSkeleton(reading.binding.actor);
         const auto& prev=previous[slot];
         if(nr_enemy::Fits(prev,link)&&prev.spawner==sample.spawner&&prev.occurrence==sample.occurrence&&prev.look==sample.look&&now>prev.received&&now-prev.received<=150){
             const auto dt=float(now-prev.received)*.001f;
@@ -1742,6 +1766,7 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
     PoseAdapter native(base,context);
     static std::uint64_t scriptFrame{};
     native.scriptFrame=++scriptFrame;
+    if(requestHostMotion.load()&&!link.host)host_root::Roster(native,link,version,active&&authority&&link.Fresh(now)&&!native_join::practiceProfile);
     BeginChaseFrame(native.scriptFrame);
     native.recoveryDue=recoverySweep.Due(active&&authority&&!native_join::practiceProfile,link,version,now);
     native.rootCandidates=game.rootCandidates;
@@ -1997,6 +2022,7 @@ inline std::string Status(){
         ",\"lethalStageTiming\":"+lethal_timing::history.Json()+
         (prototype_decisions::tracePuppet.load()?",\"runnerPuppetRefusals\":"+prototype_decisions::runners.Json():"")+
         (prototype_decisions::traceFlinch.load()?",\"flinchesByMode\":"+signed_stage::history.Flinches():"")+
+        (search_capture::rescue?",\"rescueSearchTickets\":"+search_capture::Json():"")+
         ",\"signedStageDecisions\":"+signed_stage::history.Json()+
         ",\"wholePairedActions\":"+status_writer::History(status_writer::WholeActions,[]{return rendered_stage::journal.WholeJson();})+
         ",\"CopyPassReassert\":"+(tw_player_root_commit::copyPassReassert.load()?"true":"false")+
@@ -2018,7 +2044,7 @@ inline std::string Status(){
         ",\"rootsAtNativeDrawTime\":"+number(drawTimedRoots)+",\"r97TimelineRootDraws\":"+number(commandRoots)+",\"hostRenderRootCaptures\":"+number(projectionReads)+",\"parkedPendingHost\":"+number(parked)+",\"hostSamples\":"+number(channel.captures)+",\"motionPacketsSent\":"+number(channel.sent)+
         ",\"motionPacketsReceived\":"+number(channel.received)+",\"rootApplications\":"+number(rootsApplied)+",\"rootRefusals\":"+number(rootRefused)+
         ",\"pairedRenderRoots\":"+number(enemy_animation::shownVictimRoots)+",\"pairedRenderRootsRestored\":"+number(enemy_animation::restoredVictimRoots)+
-        ",\"enemyCopyMotion\":\""+(copyMotion.load()==ordinary_locator::CopyMotion::Puppet?"puppet":"local")+"\""+
+        ",\"enemyCopyMotion\":\""+(requestHostMotion.load()?"host":copyMotion.load()==ordinary_locator::CopyMotion::Puppet?"puppet":"local")+"\""+
         ",\"postBlendRoots\":"+number(rootBoundaries)+",\"poseRootsVerified\":"+number(visualRoots)+",\"motionFallbackRoots\":"+number(fallbackRoots)+",\"ordinaryJumpGlides\":"+number(ordinaryJumpGlides)+",\"experimentalInfectedRoot\":"+(experimentalInfectedRoot.load()?"true":"false")+",\"motionCorrections\":"+infected_motion_counts::counts.Json()+",\"timedTargetRefusals\":"+number(timedTargetRefusals)+",\"postBlendRootWrites\":"+number(rootWrites)+
         ",\"boundedRootCorrections\":"+number(boundedRoots)+",\"hostRelocations\":"+number(hostRelocations)+",\"localRootObservations\":"+number(nativeHandoffs)+",\"guestDefenseRenderRoots\":"+number(defenseRoots)+
         ",\"guestDefensePhysicalPreparations\":"+number(defensePrepared)+",\"guestDefenseReleaseRoots\":"+number(defenseHandoffs)+",\"guestDefenseAnimatedRoots\":"+number(defenseAnimated)+

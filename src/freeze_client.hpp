@@ -1,6 +1,8 @@
 #pragma once
 #include "freeze_telemetry.hpp"
 #include "partner_velocity.hpp"
+#include "fit_capture.hpp"
+#include "search_capture.hpp"
 #include <filesystem>
 #include <new>
 #include <string>
@@ -28,7 +30,8 @@ inline DWORD Start(const std::filesystem::path& folder,const std::filesystem::pa
     HANDLE file=CreateFileW(ring.c_str(),GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,
         nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
     if(file==INVALID_HANDLE_VALUE)return GetLastError();
-    const auto bytes=partner_velocity::enabled.load()?sizeof(partner_velocity::Extended):sizeof(action_group::File);
+    const auto prefixBytes=partner_velocity::enabled.load()?sizeof(partner_velocity::Extended):sizeof(action_group::File);
+    const auto bytes=prefixBytes+(search_capture::fitVm?sizeof(fit_capture::Journal):0);
     HANDLE mapping=CreateFileMappingW(file,nullptr,PAGE_READWRITE,0,static_cast<DWORD>(bytes),nullptr);
     DWORD error=mapping?0:GetLastError();
     CloseHandle(file);
@@ -46,6 +49,7 @@ inline DWORD Start(const std::filesystem::path& folder,const std::filesystem::pa
             reinterpret_cast<Word>(plugin)+reinterpret_cast<const IMAGE_DOS_HEADER*>(plugin)->e_lfanew)->OptionalHeader.SizeOfImage;
         partner_velocity::journal.store(&extended->velocity,std::memory_order_release);
     }else journalFile=::new(view) action_group::File{};
+    if(search_capture::fitVm)fit_capture::journal.store(::new(static_cast<char*>(view)+prefixBytes) fit_capture::Journal{});
     auto* state=&journalFile->prefix;
     action_group::journal.store(&journalFile->actionGroups,std::memory_order_release);
     process_activity::mapped.store(&journalFile->processActivity,std::memory_order_release);

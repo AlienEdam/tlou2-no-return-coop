@@ -122,6 +122,7 @@ template<class Read=NativeRead> struct Probe {
             call.submittedInWorld=mem::Read(call.actor.bodyAddress+0x100,again)&&tw_player_root_commit::SameParent(parent,again);
         }
         call.after=*position;
+        enemies::host_root::ObservedWrite(call);
         enemy_motion::journal.Writer(call);
     }
 };

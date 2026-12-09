@@ -1,6 +1,7 @@
 #pragma once
 #include "finisher_victim_ticket.hpp"
 #include "signed_stage_history.hpp"
+#include "host_motion.hpp"
 #include "playback_options.hpp"
 #include "bystander_attack_option.hpp"
 #include "rendered_stage.hpp"
@@ -760,6 +761,10 @@ public:
         if(!Valid(m)||(playerDodges_&&!ValidPlayerAction(m))||(!Phased()&&m.phase!=AttackPhase{})||outgoing_.size()>=32)return 0;
         outgoing_.push_back({m,now,0});
         if(wireSerial)*wireSerial=m.serial;
+        if(playerDodges_||victimRoots_)if(const auto note=host_motion::offered.load())
+            note(scope_,m.spawner,m.ordinal,m.hostId,m.guestId,m.serial,true,m.ended);
+        if(playerDodges_&&prototype_decisions::bundle.load()>=8&&!m.ended&&RecordedInfectedReaction(m.name))
+            signed_stage::history.FlinchStage(scope_,m,0);
         RecordSignedTrace(m,now,true,scope_,playerDodges_,victimRoots_);WatchRender(m,now,true);TraceStage(m,now,"published");return m.episode;
     }
     struct Load {std::size_t depth{},peakIncoming{};Id oldest{},expiries{},maxExpiredAge{};};
@@ -1164,6 +1169,9 @@ public:
         if(receipt){if(!outgoing_.empty()&&outgoing_.front().move.serial==m.serial){if(playerDodges_||victimRoots_)melee_trace::Control(melee_trace::BracketAck,playerDodges_?1:0,m.serial,scope,link.host);TraceStage(outgoing_.front().move,now,"acknowledged");outgoing_.pop_front();++wireAcknowledged;}return true;}
         if((playerDodges_||victimRoots_)&&m.serial&&tracedReceived_[m.serial%tracedReceived_.size()]!=m.serial){
             tracedReceived_[m.serial%tracedReceived_.size()]=m.serial;
+            if(const auto note=host_motion::offered.load())note(scope_,m.spawner,m.ordinal,m.hostId,m.guestId,m.serial,false,m.ended);
+            if(playerDodges_&&prototype_decisions::bundle.load()>=8&&!m.ended&&RecordedInfectedReaction(m.name))
+                signed_stage::history.FlinchStage(scope_,m,1);
             RecordSignedTrace(m,now,false,scope_,playerDodges_,victimRoots_);
         }
         // R108 can send its original guest-owned phases without the new bidirectional advertisement.

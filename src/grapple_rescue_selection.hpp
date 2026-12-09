@@ -1,5 +1,7 @@
 #pragma once
 #include "grapple_rescue_trace.hpp"
+#include "search_capture.hpp"
+#include "fit_capture.hpp"
 #include "lib/join-run/native_memory.hpp"
 
 namespace standalone::grapple_rescue {
@@ -98,6 +100,42 @@ inline Id* __fastcall FitFailure(Id* out,Id count,const Id* args,void* vm){
     }
     return stockDebugFailure(out,count,args,vm);
 }
+inline fit_capture::Pending BeforeFit(const search_capture::Rating& rating,Id fn,unsigned count,const Id* args){
+    if(!search_capture::fitVm)return {};
+    const auto job=rating.worker?fit_capture::WorkerJob():std::array<Id,2>{};
+    fit_capture::Fields f{0,0,0,0,reinterpret_cast<Id>(GetCurrentFiber()),rating.key.serial,rating.key.params,
+        rating.wire,rating.episode,rating.phase,job[0],job[1],rating.move,fn,r15_context::Current().context};
+    if(count==16&&args&&rating.common){
+        for(unsigned i=0;i<2;++i){
+            Id argument{},body{},id{},slot{};unsigned gen{};
+            if(mem::Read(reinterpret_cast<Id>(args+i+1),argument)&&mem::Read(rating.common+0x1f8+8*i,body)&&body&&
+               mem::Read(body+0xc0,id)&&id==argument&&mem::Read(body+0x80,slot)&&mem::Read(body+0x94,gen)&&
+               mem::Resolve({slot,gen,0})==body){f[15+2*i]=id;f[16+2*i]=gen;}
+        }
+    }
+    return fit_capture::Enter(f);
+}
+inline Id* ForwardFit(Id* out,Id fn,unsigned count,const Id* args){
+    if(!search_capture::Enabled())return evaluate(out,fn,count,args);
+    const auto before=GetLastError();const auto* at=search_capture::ratings.Current();
+    if(!at){SetLastError(before);return evaluate(out,fn,count,args);}
+    const auto rating=*at;
+    auto pending=BeforeFit(rating,fn,count,args);Id* result{};bool returned=false;
+    SetLastError(before);
+    __try{result=evaluate(out,fn,count,args);returned=true;}
+    __finally{
+        const auto after=GetLastError();Id answer{};
+        const bool measured=returned&&out&&result==out&&mem::Read(reinterpret_cast<Id>(out),answer);
+        fit_capture::End(pending,returned,measured?answer:UINT64_MAX);
+        if(search_capture::rescue)search_capture::Note(rating.key,[&](auto& search){
+            if(search.press.press)if(auto* leaf=search.Entry(rating.move)){
+                leaf->predicate=fn;if(measured)++(static_cast<unsigned>(answer)?leaf->vmYes:leaf->vmNo);
+            }
+        });
+        SetLastError(after);
+    }
+    return result;
+}
 inline Id* __fastcall EvaluateFit(Id* out,Id fn,unsigned count,const Id* args){
     auto* s=ThisSelection();bool bound=false,previous=false;
     if(s){
@@ -117,7 +155,7 @@ inline Id* __fastcall EvaluateFit(Id* out,Id fn,unsigned count,const Id* args){
             if(s->capturePredicatePoses)s->capturePredicatePoses(*s);
         }
     }
-    const auto result=evaluate(out,fn,count,args);
+    const auto result=ForwardFit(out,fn,count,args);
     if(s)s->insidePredicate=previous;
     if(bound&&result==out){
         melee_trace::ErrorState preserve;

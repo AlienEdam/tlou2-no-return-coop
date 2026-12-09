@@ -249,18 +249,49 @@ static bool CheckLayerPlaybackQuery(std::uintptr_t base) {
 }
 #include "../src/retail_pins.hpp"
 #include "pin_coexistence.hpp"
+namespace standalone {void ConfigureRescueCaptures(bool,bool);}
+static int CaptureSwitches(std::uintptr_t base,const wchar_t* image,const wchar_t* output,std::wstring_view switches){
+    const bool rescue=switches[0]==L'1',fit=switches[1]==L'1';
+    standalone::ConfigureRescueCaptures(rescue,fit);
+    namespace retail=standalone::retail;
+    const std::array<std::uintptr_t,14> sites{retail::clicker_search::Search,retail::clicker_search::Gather,retail::clicker_search::Fit,
+        retail::rescue_capture::Gates[0].rva,retail::rescue_capture::Gates[1].rva,retail::rescue_capture::Gates[2].rva,
+        retail::rescue_capture::NamedLookups[0].rva,retail::rescue_capture::NamedLookups[1].rva,
+        0xe41fe3,0xe4225e,0xe4264a,0xe422b3,0xe426a3,0xe8ecdf};
+    auto sample=[&]{
+        std::array<std::array<unsigned char,6>,14> bytes{};
+        for(size_t i=0;i<sites.size();++i)std::memcpy(bytes[i].data(),reinterpret_cast<const void*>(base+sites[i]),bytes[i].size());
+        return bytes;
+    };
+    const auto before=sample();
+    if(!standalone::Prepare(base,false,boundary_support::FileHash(image))||MH_EnableHook(MH_ALL_HOOKS)!=MH_OK)return 81;
+    const auto after=sample();unsigned changed{};
+    for(size_t i=0;i<sites.size();++i){
+        const bool expected=i<3?rescue||fit:rescue;
+        if((after[i]!=before[i])!=expected)return 82;
+        changed+=expected;
+    }
+    if(MH_DisableHook(MH_ALL_HOOKS)!=MH_OK||sample()!=before||MH_Uninitialize()!=MH_OK)return 83;
+    std::ofstream receipt{std::filesystem::path(output)};
+    receipt<<"{\"search\":"<<rescue<<",\"fit\":"<<fit<<",\"changed\":"<<changed<<",\"restored\":14,\"gameInstructionsExecuted\":false}\n";
+    std::cout<<"PASS r347 capture switches "<<rescue<<fit<<" preserve and restore the offline retail sites\n";
+    return receipt.good()?0:84;
+}
 int wmain(int argc,wchar_t** argv) {
     const bool clickerTrace=argc==4&&std::wstring_view(argv[3])==L"--ordinary-clicker-trace";
     const bool ordinary=clickerTrace||(argc==4&&std::wstring_view(argv[3])==L"--ordinary");
     if(clickerTrace)standalone::ConfigureClickerStrikeTrace(true);
     standalone::partner_velocity::enabled=clickerTrace;
-    if(argc!=3&&!ordinary)return 1;
+    const auto arg=argc==4?std::wstring_view(argv[3]):std::wstring_view{};
+    const bool captures=arg==L"--captures-00"||arg==L"--captures-10"||arg==L"--captures-01"||arg==L"--captures-11";
+    if(argc!=3&&!ordinary&&!captures)return 1;
     const auto file=CreateFileW(argv[1],GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
     if(file==INVALID_HANDLE_VALUE)return 2;
     const auto image=CreateFileMappingW(file,nullptr,PAGE_READONLY|SEC_IMAGE,0,0,nullptr);
     if(!image)return 3;
     const auto base=reinterpret_cast<std::uintptr_t>(MapViewOfFile(image,FILE_MAP_READ,0,0,0));
     if(!base)return 4;
+    if(captures)return CaptureSwitches(base,argv[1],argv[2],arg.substr(11));
     if(!standalone::retail::resource::WorldResourcesVerified(base))return 146;
     for(const auto& pin:standalone::retail::resource::worldResourcePins)
         if(!RejectAltered(base,pin.rva,&standalone::retail::resource::WorldResourcesVerified))return 146;

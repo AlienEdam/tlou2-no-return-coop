@@ -188,8 +188,10 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
     }
     Id rigAgain{},modelAgain{};
     if(s.frame==enemies::WaveFrame()&&b.scope==enemies::scopeVersion.load()&&Current({actor,h.slot,h.generation},b.id)&&
-       mem::Read(actor+0x1c0,rigAgain)&&rigAgain==b.rig&&mem::Read(actor+0x1b0,modelAgain)&&modelAgain==b.model)
+       mem::Read(actor+0x1c0,rigAgain)&&rigAgain==b.rig&&mem::Read(actor+0x1b0,modelAgain)&&modelAgain==b.model){
+        if(!human)enemies::host_root::Draw(row,d);
         enemy_motion::journal.Observe(d);
+    }
     else ++enemy_motion::journal.unstableReads;
 }
 inline void ObserveVisibility(mem::Handle h,Id now,bool signedStage){
@@ -208,6 +210,7 @@ inline void ObserveVisibility(mem::Handle h,Id now,bool signedStage){
                 missing.actor={room,row.key.spawner,host?row.key.id:row.peerId,host?row.peerId:row.key.id,
                     row.key.occurrence,h.generation,family==2?enemy_motion::Human:static_cast<unsigned>(infected_archetype::registry.Find(row.key.spawner)),host};
                 missing.frame=frame;missing.us=enemy_motion::Micros(tw_movement::NowMs());missing.alive=row.alive&&!row.killed;
+                if(family!=2)enemies::host_root::Draw(row,missing);
                 enemy_motion::journal.Observe(missing);
             }
         }

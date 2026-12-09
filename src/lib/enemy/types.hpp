@@ -57,6 +57,9 @@ inline bool Valid(const AttackRoot& r){
 struct Sample {
     std::uint64_t hostBoot{},joinBoot{},sequence{},spawner{},look{};std::uint32_t run{},encounter{},age{};
     std::uint16_t occurrence{};Pose pose{};std::array<float,3> velocity{};bool poseReady{};Clock received{};std::uint32_t capturedUs{};AttackRoot attack{};
+    // The optional bound observation includes the two roster IDs and the host lifetime.
+    std::uint64_t sourceId{},targetId{};
+    std::uint32_t sourceGeneration{},sourceSkeleton{};
     // Receiver-only floor for this continuous host appearance, including body-only updates.
     std::uint64_t lookSinceSequence{};std::uint32_t lookSinceUs{};
 };
