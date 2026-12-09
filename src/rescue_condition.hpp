@@ -1,7 +1,10 @@
 #pragma once
 #include "lib/join-run/native_memory.hpp"
 #include "enemy_evaluation_fiber.hpp"
+#include <algorithm>
 #include <array>
+#include <atomic>
+#include <utility>
 #include <bit>
 #include <cmath>
 #include <optional>
@@ -78,7 +81,7 @@ inline bool Program(W lambda,W code,unsigned words,W first,W second=0){
 }
 struct Frame {
     W fn{},definition{},root{},code{},child{},childCode{};
-    unsigned role{},expectLine{};bool weaponCheck{},awaitChild{};
+    unsigned role{},expectLine{},previousChildPc{UINT32_MAX};bool weaponCheck{},awaitChild{};
     Observation obs{};
 };
 inline r21_enemy_evaluation::FiberValues<Frame*> frames;
@@ -119,15 +122,19 @@ inline void Step(Frame& f,W frame,W code,unsigned pc){
         f.awaitChild=false;W fn{};const auto& a=f.obs.actors[f.role];
         if(mem::Read(frame+8,fn)&&Register(frame,49)==a.actor&&Register(frame,50)==(f.weaponCheck?a.weaponMask:a.characterMask)&&
            Program(fn,code,f.weaponCheck?1112:495,f.weaponCheck?0xa0439c45e66876bdULL:0xa985eded5dca6781ULL)){
-            f.child=frame;f.childCode=code;
+            f.child=frame;f.childCode=code;f.previousChildPc=UINT32_MAX;
         }
     }
     if(frame!=f.child||code!=f.childCode)return;
+    const auto previous=std::exchange(f.previousChildPc,pc);
     auto& actor=f.obs.actors[f.role];
     if(f.weaponCheck){
         if(pc==60)actor.weapon=Register(frame,4);
         if(pc==86)actor.weaponProcess=Register(frame,5);
     }else{
+        // Several branch targets also follow an unexecuted type getter. A result belongs
+        // to the script only when this very child executed its call or equality first.
+        if(!pc||previous!=pc-1)return;
         if(pc==12)actor.characterWeapon=Register(frame,3);
         for(unsigned i=0;i<std::size(Types);++i)if(Types[i].next==pc){
             const auto value=Register(frame,3);if(!value)break;

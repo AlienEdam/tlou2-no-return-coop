@@ -204,13 +204,16 @@ struct Host : host_hit_fixture::Roster {
 inline void VictimPairControls(){
     auto c=contacts[0];c.hostBoot+=300;c.hp=100;c.generation=61801;c.guestGeneration=62588;
     c.spawner=5454861603677196160ULL;c.occurrence=1;c.guestId=c.hostId=14514634894673008242ULL;c.serial=13;
-    for(unsigned kind=0;kind<3;++kind){
+    for(unsigned kind=0;kind<5;++kind){
         ++c.hostBoot;auto host=std::make_unique<Host>(c);auto& f=*host;f.SetRole(Physical::Target);
-        if(kind!=1){
+        const bool gun=kind==0||kind==2||kind==3;
+        if(gun){
             auto shot=terminal_replay_tests::Run4Bullet();shot.scope=f.e.scope;shot.target=f.e.target;shot.serial=13;shot.health={100,0};
             shot.blow={shot.bullet.weapon,terminal_replay_tests::head,terminal_replay_tests::point,
-                       terminal_replay_tests::ray,h::BlowCause::Headshot,h::BlowDetail::Complete};f.e=shot;
-        }
+                       terminal_replay_tests::ray,h::BlowCause::Headshot,h::BlowDetail::Complete};
+            if(kind==3)shot.blow={shot.bullet.weapon,0,{},{},h::BlowCause::Gun,h::BlowDetail::MissingPart};
+            f.e=shot;
+        }else if(kind==4){f.e.finisher={};f.e.blow.cause=h::BlowCause::Melee;}
         if(kind==2){
             f.actors[0].roles[1]=f.actors[2].actor.handle;f.actors[2].action=f.actors[1].action;
             f.actors[2].roles=f.actors[0].roles;f.actors[1].action={};f.actors[1].roles={};
@@ -221,7 +224,7 @@ inline void VictimPairControls(){
             f.ReturnInput();Check(f.deaths==1&&f.releaseAnimations==1&&f.ordinaryInputReturns==1&&!f.Row().terminalFinisher,"local P1 rescue uses ordinary stock");
             continue;
         }
-        if(kind)f.ReceiveStage(StageWire(c));else{
+        if(kind==1)f.ReceiveStage(StageWire(c));else if(gun){
             auto unmeasured=f.e;unmeasured.health={};h::Progress p{};
             Check(!f.AdmitFinisher(unmeasured,p)&&!f.Row().terminalFinisher,"raw damage alone cannot authorize a lethal blow");
             f.Notice(13);
@@ -236,7 +239,7 @@ inline void VictimPairControls(){
         tf::releases.OrdinaryInput(f.e.scope,f.PlayerReading(),[&](unsigned i){return f.book->TrialAt(i);},[&](auto&){return !f.actors[0].action.instance;},f.now);
         Check(count(tf::Note::VictimHit)==1&&count(tf::Note::VictimEntry)==1&&count(tf::Note::GrabEnded)==1&&count(tf::Note::ControlRestored)==0,
               "stock release animation is distinct from return to ordinary input");
-        f.ReturnInput();f.channel.Receive(wire,f.now);f.Drain();f.Notice(kind?0:13);
+        f.ReturnInput();f.channel.Receive(wire,f.now);f.Drain();f.Notice(gun?13:0);
         f.ReceiveStage(StageWire(c,&OriginalEnd(c)));++f.now;f.Poll();f.ReturnInput();
         Check(f.advances==1&&f.deaths==1&&f.writes==1&&f.ordinaryInputReturns==1&&count(tf::Note::ControlRestored)==1&&
               count(tf::Note::GrabEnded)==1&&!f.actors[1].action.instance,"ordinary P1 controller and all once-only readbacks");

@@ -144,6 +144,15 @@ inline void Run(){
                    (trial>=5&&(o.actors[0].characterWeapon!=3311||o.actors[0].characterMask!=1))||
                    (trial>=6&&(o.actors[1].characterWeapon!=4422||!o.actors[1].typeReads))||
                    (trial>=7&&o.actors[0].weaponMask!=(trial==13?256:1))||(trial>=8&&o.actors[1].weaponMask!=(trial==13?256:1)))passed=false;
+                if(trial>=5&&o.actors[0].typeReads)passed=false;
+                if(trial>=6){
+                    W reads{},yes{};for(unsigned j=0;j<std::size(rc::Types);++j){
+                        const auto next=rc::Types[j].next;
+                        if(next==410||next==415||next==420||next==425)reads|=W{1}<<j;
+                        if(next==425)yes|=W{1}<<j;
+                    }
+                    if(o.actors[1].typeReads!=reads||o.actors[1].typeTrue!=yes)passed=false;
+                }
                 if(trial==13){if(o.actors[0].weapon!=g::Symbol("brick")||o.actors[1].weapon!=4422||
                     o.actors[0].weaponProcess!=911||o.actors[1].weaponProcess!=922)passed=false;}
                 else if(o.actors[0].weapon||o.actors[1].weapon)passed=false;

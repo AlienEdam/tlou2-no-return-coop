@@ -185,12 +185,20 @@ public:
     template<class LookupLife,class PairEnded>
     void OrdinaryInput(const Scope& scope,const PhysicalWitness& player,LookupLife resolve,PairEnded pairEnded,std::uint64_t now){
         if(!Pending())return;
-        for(unsigned i=0;i<slots_.size();++i){
-            ReleaseWatch w;{std::lock_guard guard(mutex_);w=slots_[i];}
+        std::array<unsigned,128> active{};unsigned count{};
+        {std::lock_guard guard(mutex_);for(unsigned i=0;i<slots_.size();++i)if(slots_[i].hit)active[count++]=i;}
+        for(unsigned n=0;n<count;++n){
+            const auto i=active[n];ReleaseWatch w;{std::lock_guard guard(mutex_);w=slots_[i];}
             if(!w.hit)continue;
             const auto row=resolve(i);
             const bool same=scope==w.life.scope&&w.life==Identity(scope,w.life.target,row)&&player.player==w.initial.player&&
                 player.slot==w.initial.slot&&player.generation==w.initial.generation;
+            const auto& t=w.life.target;
+            const bool replaced=scope!=w.life.scope||player.player!=w.initial.player||player.slot!=w.initial.slot||
+                player.generation!=w.initial.generation||(row.key&&(row.key.book!=w.life.book||row.key.id!=t.hostId||
+                row.key.spawner!=t.spawner||row.key.occurrence!=t.occurrence))||
+                (row.paired&&row.peerId!=t.guestId)||(row.observedHostGeneration&&row.observedHostGeneration!=w.life.generation);
+            if(!same&&!replaced)continue;
             const bool departed=same&&row.killed&&(!w.initial.action||player.action!=w.initial.action||
                 player.actionGeneration!=w.initial.actionGeneration)&&(w.ended||pairEnded(w));
             std::lock_guard guard(mutex_);auto& slot=slots_[i];
@@ -233,9 +241,9 @@ std::optional<Result> AdmitPair(Book& book,const Event& e,Progress& p,const nr_e
     const auto life=Identity(e.scope,e.target,row);
     if(!life.generation||!row.alive)return {};
     if(p.finisherGeneration&&(p.finisherBook!=life.book||p.finisherGeneration!=life.generation))return Result::Refused;
+    if(!e.health.Valid()&&(!row.guestDeathReported||row.reportedShot!=e.serial))return {};
     Binding b{};float hp=-1;observe(b,hp);
     if(!b.stamp||b.stamp.generation!=life.generation||!(hp>0)||!std::isfinite(hp))return {};
-    if(!e.health.Valid()&&(!row.guestDeathReported||row.reportedShot!=e.serial))return {};
     const auto role=roles(b);
     if(role!=Physical::Target&&role!=Physical::Role)return {};
     p.finisherBook=life.book;p.finisherGeneration=life.generation;
@@ -243,8 +251,9 @@ std::optional<Result> AdmitPair(Book& book,const Event& e,Progress& p,const nr_e
     const bool gun=e.cause==Cause::Bullet||e.cause==Cause::MeasuredBullet;
     if(!signedHit.blow.Valid()){
         signedHit.blow={};
-        signedHit.blow.weapon=gun?e.bullet.weapon:e.cause==Cause::SwitchbladeFinishHealth?SwitchbladeWeapon:e.melee.weapon;
-        signedHit.blow.cause=gun?BlowCause::Gun:BlowCause::Melee;
+        const bool knife=e.cause==Cause::SwitchbladeFinishHealth;
+        signedHit.blow.weapon=e.hostContact.weapon?e.hostContact.weapon:knife?SwitchbladeWeapon:gun?e.bullet.weapon:e.melee.weapon;
+        signedHit.blow.cause=gun?BlowCause::Gun:knife?BlowCause::Finisher:BlowCause::Melee;
         signedHit.blow.detail=signedHit.blow.weapon?BlowDetail::MissingPart:BlowDetail::MissingWeapon;
     }
     if(role==Physical::Target)journal.Record(life,Note::VictimHit,now,&e,true);
