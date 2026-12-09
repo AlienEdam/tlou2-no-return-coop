@@ -92,7 +92,7 @@ def main():
                 stream.write(b"PASS offline replication scorecard tests\n")
                 stream.flush()
                 result = subprocess.run([sys.executable, "-E", "-B", "tools/test_partner_velocity_evidence.py",
-                                         env["NR_PARTNER_VELOCITY_FIXTURE"]],
+                                         env["NR_PARTNER_VELOCITY_FIXTURE"], str(retail)],
                                         env=env, stdout=stream, stderr=subprocess.STDOUT)
     lines = log.read_text(encoding="utf-8-sig", errors="replace").splitlines()
     if result.returncode:

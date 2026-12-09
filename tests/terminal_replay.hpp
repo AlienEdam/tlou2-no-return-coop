@@ -17,13 +17,20 @@ struct ShotHost {
     std::unique_ptr<guest_combat::WeaponAttack> attack=std::make_unique<guest_combat::WeaponAttack>();
     h::Observation Inspect(const h::Event&,const h::Progress&){return live;}
     bool Confirm(const h::Event&,const h::Observation&){return true;}
+    static std::uint8_t __fastcall Stock(void* event,void* victim){
+        auto& host=*static_cast<ShotHost*>(victim);
+        Check(host.attack->data.data()==event&&host.live.health==42&&!host.ordinary,"lethal stock call enters on positive HP");
+        ++host.dispatches;return 1;
+    }
     bool Issue(const h::Event& e,const h::Observation&,unsigned,h::ShotRoute route){
         selected=route;
         const auto dispatched=h::TerminalIssue(route,false,[&]{
             if(!lethal_contacts::ClaimShot(live.slot,{e.scope,e.target,live.victim},e.serial,[&]{++credits;return true;}))return false;
             const lethal_blow::Frame frame{};
             lethal_blow::Fill(*attack,0x10000,{10,11},e.blow,frame,frame);
-            ++dispatches;bulletApplication.entered=bulletApplication.terminalDispatched=bulletApplication.terminalReturned=true;
+            std::uint8_t result{};
+            Check(lethal_blow::Fire(Stock,*attack,reinterpret_cast<std::uintptr_t>(this),result)&&result==1,"observed one native dispatcher call");
+            bulletApplication.entered=bulletApplication.terminalDispatched=bulletApplication.terminalReturned=true;
             return true;
         });
         if(dispatched&&!*dispatched)return false;
@@ -101,7 +108,7 @@ inline void Victim(){
 }
 inline void Velocity(){
     using namespace partner_velocity;
-    auto file=std::make_unique<Extended>();auto* log=&file->velocity;Identity id{11,22,1,1,23,17974,192};
+    auto file=std::make_unique<Extended>();auto* log=&file->velocity;Identity id{11,22,1,1,23,155461,624098776960ULL};
     Row r=Start(id,Event::WriterBefore);r.fields=partner_velocity::Velocity;r.velocity=Bits({1,2,3});
     r.site=0x1d379f4;r.callerModule=1;r.caller=0x1234;r.frame=18;r.invocation=15;
     for(unsigned i=0;i<260;++i)Put(*log,r);
@@ -111,10 +118,14 @@ inline void Velocity(){
     r.velocity=Bits({-804014784512.f,0,289040826368.f});r.squared=std::bit_cast<unsigned>(1.0663158963429809e20f);
     r.interval=std::bit_cast<unsigned>(.012086f);++r.actor.generation;Put(*log,r);--r.actor.generation;Put(*log,r);Put(*log,r);
     Check(log->latched==first&&log->consumer==262&&log->rows.next==262,"only the original generation's consumer follows the latch");
-    if(const char* target=std::getenv("NR_PARTNER_VELOCITY_FIXTURE")){
+    constexpr auto name=L"NR_PARTNER_VELOCITY_FIXTURE";
+    if(const DWORD needed=GetEnvironmentVariableW(name,nullptr,0)){
+        std::wstring target(needed,L'\0');
+        const auto count=GetEnvironmentVariableW(name,target.data(),needed);
+        Check(count&&count<needed,"read the private capture fixture destination");target.resize(count);
         file->original.prefix.magic=freeze::Magic;file->original.prefix.version=freeze::Format;
         file->original.prefix.pid=100;file->original.prefix.birth=200;
-        std::ofstream archive(target,std::ios::binary);
+        std::ofstream archive(std::filesystem::path(target),std::ios::binary);
         archive.write(reinterpret_cast<const char*>(file.get()),sizeof(*file));
         Check(static_cast<bool>(archive),"write the exact mapped capture structure for the independent decoder");
     }

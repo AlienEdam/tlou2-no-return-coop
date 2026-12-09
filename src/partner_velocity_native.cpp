@@ -49,8 +49,11 @@ extern "C" void NrVelocitySelected(float value){
         auto& r=f->row;
         // The pinned normal controller compares the returned scalar with 1e-4f.
         // Its below-or-unordered arm uses the direct store.
-        r.site=value>1.e-4f?AdjustedStore:DirectStore;
-        Sample(r,f->controller+0x5a0,Velocity,r.velocity);Put(*f->journal,r);
+        r.site=value>1.e-4f?AdjustedStore:DirectStore;W live{};
+        if(Current(r.actor)&&mem::Read(r.actor.body+0x50c0,live)&&live==f->controller)
+            Sample(r,live+0x5a0,Velocity,r.velocity);
+        else ++f->journal->missing;
+        Put(*f->journal,r);
     }
     SetLastError(error);
 }

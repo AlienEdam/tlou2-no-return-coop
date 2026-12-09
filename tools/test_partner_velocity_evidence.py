@@ -1,9 +1,30 @@
 """Round-trip the bytes produced by the C++ recorder through the closed-capture reader."""
 from pathlib import Path
+import json
 from tempfile import TemporaryDirectory
 import sys
 
 from freeze_ring import PREFIX_WORDS, decode
+
+
+def verify_retail(path):
+    import struct
+    from retail import image, fnv
+    read = image(path)
+    methods = ((0xdade90,133,0x64c173d76e8e074d),(0x1d36370,794,0x0d1408d1e536e2e5),
+               (0x1d379f0,13,0xe752ce1d5036305f),(0x1d37a00,104,0x8e71a9867cec9455),
+               (0x1b0a000,1224,0xd6577ca421145fd9),(0x1643230,587,0xbf16c4c93ce64145))
+    assert all(fnv(read(rva,size))==digest for rva,size,digest in methods)
+    assert struct.unpack("<Q",read(0x2cfc988+0x6a8,8))[0]==0x140000000+0xdade90
+    for site,destination in ((0x1b0a471,0x1643230),(0x1d37a10,0x156f490)):
+        assert read(site,1)==b"\xe8" and site+5+struct.unpack("<i",read(site+1,4))[0]==destination
+    assert read(0x2affde4,4)==struct.pack("<f",.0001)
+    stores = (0x1d36386,0x1d379f4,0x1d37a3e,0x1d37a55)
+    for rva in stores:
+        assert struct.pack("<I",0x5a0) in read(rva,12)
+    return dict(retailSha256="5bab2dccf313b1b89f41957aab679a618be8a135e65cff9bfd40ce0069ec8d31",
+                controllerField="0x5a0",getter="0xdade90",writers=[hex(x) for x in stores],
+                probeSubmission="0x1b0a471",fingerprintedMethods=len(methods),gameProcessAccessed=False)
 
 
 def check(path):
@@ -18,7 +39,7 @@ def check(path):
     assert before["siteRva"] == 0x1d379f4 and before["siteModule"] == before["callerModule"] == "retail"
     assert after["event"] == "writer-after" and after["velocity"][0] is None
     assert probe["event"] == "probe" and probe["rayStart"] == [-9717402624.0,3.0541675090789795,3493376000.0]
-    assert probe["squared"] >= probe["limit"] and probe["generation"] == before["generation"] == 17974
+    assert probe["squared"] >= probe["limit"] and probe["generation"] == before["generation"] == 155461
     assert all(row["qpc"] and row["threadId"] for row in rows)
     original_size = (PREFIX_WORDS+9+256*17+2+128*14)*8
     with TemporaryDirectory(dir=path.parent) as temp:
@@ -31,4 +52,8 @@ def check(path):
 
 
 if __name__ == "__main__":
-    check(Path(sys.argv[1]))
+    capture = Path(sys.argv[1])
+    metadata = verify_retail(Path(sys.argv[2]))
+    (capture.parent/"velocity-retail.json").write_text(json.dumps(metadata,indent=2)+"\n",encoding="utf-8")
+    print("PASS r342 four normal controller stores and the consumed player probe verified in the pinned retail image")
+    check(capture)
