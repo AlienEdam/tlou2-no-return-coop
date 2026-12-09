@@ -1,5 +1,5 @@
 // Included in standalone::enemies. Only this observation owns the physical-player fence.
-inline terminal_finisher::Physical FinisherPhysical(const peer_death_damage::Target& target){
+inline terminal_finisher::Physical FinisherPhysical(const peer_death_damage::Target& target,terminal_finisher::PhysicalWitness* witness=nullptr){
     namespace mem=native_join::native;
     using Role=terminal_finisher::Physical;
     struct Reading {
@@ -21,7 +21,33 @@ inline terminal_finisher::Physical FinisherPhysical(const peer_death_damage::Tar
     };
     std::array<Reading,3> a{},b{};
     if(!sample(a)||!sample(b)||a!=b)return Role::Unavailable;
-    return terminal_finisher::ClassifyPhysical(a);
+    auto decision=terminal_finisher::ClassifyPhysical(a);
+    const auto enemy=a[0].actor.handle,player=a[1].actor.handle;
+    const auto offensive=[&](const Reading& r){return r.action.instance&&r.roles[0]==player&&r.roles[1]==enemy;};
+    if(decision!=Role::Target&&a[1].action.instance&&!offensive(a[0])&&!offensive(a[1])&&
+       r28_grab::InfectedHoldsPlayer(mem::game,target.body,enemy.generation,mem::Resolve(player),player.generation,0))decision=Role::Target;
+    if(witness&&decision==Role::Target){
+        const auto& local=a[1];const auto& h=local.actor.handle;
+        *witness={local.actor.id,h.slot,local.action.instance,h.generation,local.action.generation,a[0].action.instance};
+    }
+    return decision;
+}
+inline void ObserveReturnedPhysicalInput(std::uintptr_t body){
+    namespace tf=terminal_finisher;namespace mem=native_join::native;
+    if(!tf::releases.Pending()||!body||body!=mem::Player(0))return;
+    const auto link=CurrentLink();const auto player=guest_combat::Identify(body);
+    victim_roots::Action action{},again{};
+    if(!link.host||!link.Fresh(GetTickCount64())||!player.id||player.handle!=mem::Seat(0)||
+       !victim_roots::ReadCurrent(player,body,action)||!victim_roots::ReadCurrent(player,body,again)||
+       action!=again||!player.Matches(body)||body!=mem::Player(0))return;
+    tf::releases.OrdinaryInput(guest_combat::Scope(link),{player.id,player.handle.slot,action.instance,player.handle.generation,action.generation},
+        [](unsigned i){return book.TrialAt(i);},[&](const tf::ReleaseWatch& w){
+            const auto actor=peer_death_damage::Resolve(base,w.life.target.hostId);
+            if(!actor)return true; // The roster already observed native death of this original generation.
+            const auto target=peer_death_damage::Identify(actor,w.life.target.hostId);
+            if(!target.actor.id||target.actor.handle.generation!=w.life.generation)return false;
+            return FinisherPhysical(target)==tf::Physical::Released;
+        },GetTickCount64());
 }
 template<class Current>
 encounter_join::DeathAttempt ServiceTerminalFinisher(Game& game,const nr_enemy::View& row,const nr_enemy::Link& link,Current current){
@@ -46,13 +72,15 @@ encounter_join::DeathAttempt ServiceTerminalFinisher(Game& game,const nr_enemy::
         return prior.book==live.stamp.book&&prior.generation==a.handle.generation&&
             guest_combat::PriorHandleCurrentOrVacant(prior,a)&&currentBody();
     };
-    const auto roles=[&]{return currentBody()?FinisherPhysical(target):tf::Physical::Unavailable;};
+    tf::PhysicalWitness captured{};auto role=tf::Physical::Unavailable;
+    const auto roles=[&]{captured={};return role=currentBody()?FinisherPhysical(target,&captured):tf::Physical::Unavailable;};
     result.issued=tf::Service(row.slot,c,live,hp,continuity,roles,[&](const lethal_contacts::Key& key,auto safe,P& why,bool& zero){
+        const bool prepareRagdoll=role==tf::Physical::Released;
         const auto fresh=[&]{
             float latest{};std::uintptr_t hpComponent{};
             if(!currentBody()){why=P::TargetBinding;return false;}
             if(!guest_combat::ReadHealth(base,a,target.body,target.component,hpComponent,latest)||latest!=hp){why=P::HpChanged;return false;}
-            if(!safe()){why=P::PeerDeath;return false;}
+            if(!safe()||(prepareRagdoll&&role==tf::Physical::Target)){why=P::PeerDeath;return false;}
             return true;
         };
         // ClaimShot rolls back its provisional slot on any failed validation. The common
@@ -65,8 +93,9 @@ encounter_join::DeathAttempt ServiceTerminalFinisher(Game& game,const nr_enemy::
         };
         bool returned=false,writerZero=false;
         const bool entered=lethal_blow::Apply(base,game,target,link,c.event.blow,fresh,result.damage,
-            []{return true;},[]{},claim,key,&returned,&why,&writerZero);
+            []{return true;},[]{},claim,key,&returned,&why,&writerZero,prepareRagdoll);
         zero=entered&&returned&&writerZero&&result.damage.after&&*result.damage.after==0;
+        if(zero&&role==tf::Physical::Target)tf::releases.Arm(row.slot,life,c.event.serial,captured);
         return entered;
     },now);
     result.held=!result.issued;

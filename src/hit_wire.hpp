@@ -490,10 +490,10 @@ public:
         Kind kind{};Event e{};unsigned age{};
         if(!Fresh(now)||!Decode(key_,wire,kind,e,age)||e.scope!=scope_||(e.finisher&&!terminalFinishers_)||(kind==Kind::Request)!=receiver_)return true;
         terminal_finisher::Life life{};
-        if(receiver_&&e.finisher){
+        if(receiver_&&(e.finisher||(origin_==Origin::Guest&&terminal_finisher::PossiblePairHit(e)))){
             const auto epoch=generation_;
             lock.unlock();life=terminal_finisher::Snapshot(e.scope,e.target);lock.lock();
-            if(epoch!=generation_||!receiver_||e.scope!=scope_||!terminalFinishers_||!Fresh(now))return true;
+            if(epoch!=generation_||!receiver_||e.scope!=scope_||(e.finisher&&!terminalFinishers_)||!Fresh(now))return true;
         }
         auto slot=Find(e.serial);
         if(!receiver_){

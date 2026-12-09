@@ -502,3 +502,5 @@ PASS r348 archived signed finisher returns preserve only the continuous same-lif
 PASS r348 per-shot evidence separates blocked or unserviced heads, five followers, emission and retirement
 PASS r352 thirteen guest physical zeros produce thirteen single host deaths and roster advances
 PASS r352 reordered proof, occupied holds, scoped rebind, readback and legacy controls
+PASS r352 guest headshot and finisher interrupt the P1 victim pair once and preserve the stock mirror
+PASS r352 nine worker rescue conditions report their actual script line and operands

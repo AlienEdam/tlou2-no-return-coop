@@ -88,6 +88,7 @@ inline const char* FitCondition(Id line){
 using DebugFailure=Id*(__fastcall*)(Id*,Id,const Id*,void*);
 inline DebugFailure stockDebugFailure{};
 inline Id* __fastcall FitFailure(Id* out,Id count,const Id* args,void* vm){
+    if(search_capture::rescue){melee_trace::ErrorState preserve;rescue_condition::Failure(count,args);}
     if(auto* s=ThisSelection();s&&s->insidePredicate&&!s->failedLine&&count==3&&args){
         melee_trace::ErrorState preserve;Id line{};
         static constexpr char source[]="t2r/src/game/scriptx/melee/buddy-standing/imports/buddy-standing-macros.dcx";
@@ -115,10 +116,30 @@ inline fit_capture::Pending BeforeFit(const search_capture::Rating& rating,Id fn
     }
     return fit_capture::Enter(f);
 }
+inline bool BindCondition(const search_capture::Rating& r,Id fn,unsigned count,const Id* args,rescue_condition::Frame& f){
+    if(!search_capture::rescue||!r.key||!r.move||!fn||count!=16||!args)return false;
+    std::array<Id,3> ids{};Id move{},list{},items{},predicate{};unsigned predicates{};
+    if(!mem::Read(reinterpret_cast<Id>(args),ids)||!ids[0]||!mem::Read(ids[0],move)||move!=r.move||
+       !mem::Read(ids[0]+0x80,list)||!list||!mem::Read(list,predicates)||predicates!=1||
+       !mem::Read(list+8,items)||!items||!mem::Read(items,predicate)||predicate!=fn)return false;
+    std::array<Id,2> boundIds{};std::array<unsigned,2> generations{};
+    for(unsigned i=0;i<2;++i){
+        Id body{},slot{};
+        if(!r.common||!mem::Read(r.common+0x1f8+8*i,body)||!body||!mem::Read(body+0xc0,boundIds[i])||
+           !mem::Read(body+0x80,slot)||!mem::Read(body+0x94,generations[i])||mem::Resolve({slot,generations[i],0})!=body)return false;
+    }
+    search_capture::Note(r.key,[&](const auto& search){
+        if(!search.press.press||search.press.move!=move||search.press.actors[0]!=boundIds[0]||search.press.actors[2]!=boundIds[1]||
+           search.press.generations[0]!=generations[0]||search.press.generations[2]!=generations[1])return;
+        f.fn=fn;f.definition=ids[0];f.obs.worker=r.worker;
+        for(unsigned i=0;i<2;++i){f.obs.actors[i].actor=ids[1+i];f.obs.actors[i].boundActor=boundIds[i];}
+    });
+    return f.fn!=0;
+}
 inline Id* ForwardFit(Id* out,Id fn,unsigned count,const Id* args){
     if(!search_capture::Enabled())return evaluate(out,fn,count,args);
     const auto before=GetLastError();const auto* at=search_capture::ratings.Current();
-    if(!at&&!search_capture::fitVm){SetLastError(before);return evaluate(out,fn,count,args);}
+    if(!at&&!search_capture::fitVm&&!rescue_condition::Current()){SetLastError(before);return evaluate(out,fn,count,args);}
     auto rating=at?*at:search_capture::Rating{};
     if(!at){
         rating.worker=true;
@@ -126,14 +147,21 @@ inline Id* ForwardFit(Id* out,Id fn,unsigned count,const Id* args){
         if(count==16&&args&&mem::Read(reinterpret_cast<Id>(args),definition)&&definition)mem::Read(definition,rating.move);
     }
     auto pending=BeforeFit(rating,fn,count,args);Id* result{};bool returned=false;
+    rescue_condition::Frame frame{};auto* bound=BindCondition(rating,fn,count,args,frame)?&frame:nullptr;
+    auto previous=search_capture::rescue?rescue_condition::frames.Current():nullptr;
+    if(bound)rescue_condition::NrRescueFrameCount.fetch_add(1,std::memory_order_release);
+    if(bound||previous)rescue_condition::frames.Set(bound?&bound:nullptr);
     SetLastError(before);
     __try{result=evaluate(out,fn,count,args);returned=true;}
     __finally{
         const auto after=GetLastError();Id answer{};
+        if(bound||previous)rescue_condition::frames.Set(previous);
+        if(bound)rescue_condition::NrRescueFrameCount.fetch_sub(1,std::memory_order_release);
         const bool measured=returned&&out&&result==out&&mem::Read(reinterpret_cast<Id>(out),answer);
         fit_capture::End(pending,returned,measured?static_cast<unsigned>(answer)!=0:UINT64_MAX);
         if(search_capture::rescue)search_capture::Note(rating.key,[&](auto& search){
             if(search.press.press)if(auto* leaf=search.Entry(rating.move)){
+                if(bound&&measured&&!static_cast<unsigned>(answer)&&frame.obs.line&&!search.failedCondition)search.failedCondition=frame.obs;
                 leaf->predicate=fn;if(measured)++(static_cast<unsigned>(answer)?leaf->vmYes:leaf->vmNo);
             }
         });

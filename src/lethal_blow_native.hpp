@@ -29,7 +29,7 @@ inline bool Fire(gc::Dispatch dispatch,gc::WeaponAttack& attack,std::uintptr_t b
 template<class Current,class Reserve,class Abandon,class Claim>
 bool Apply(std::uintptr_t base,enemies::Game& game,const peer_death_damage::Target& t,const nr_enemy::Link& link,
            hits::Blow hit,Current current,peer_death_damage::Receipt& receipt,Reserve reserve,Abandon abandon,Claim claim,const lethal_contacts::Key& evidenceKey={},bool* returnedNative=nullptr,
-           hits::ShotPrecondition* failure=nullptr,bool* writerZero=nullptr){
+           hits::ShotPrecondition* failure=nullptr,bool* writerZero=nullptr,bool prepareRagdoll=true){
     using P=hits::ShotPrecondition;
     const auto refuse=[&](P why){if(failure)*failure=why;return false;};
     const auto slot=mem::Seat(1);const auto body=mem::Resolve(slot);
@@ -83,10 +83,12 @@ bool Apply(std::uintptr_t base,enemies::Game& game,const peer_death_damage::Targ
     const auto note=[&](Activity event,std::uint64_t op){
         return process_activity::Note(event,op,t.body,t.actor.handle.slot,t.actor.handle.generation,t.actor.id);
     };
-    const auto ragdoll=note(Activity::RagdollEntered,0);
-    const std::uint64_t args[]{t.actor.id,1,0};game.Call(Ragdoll,3,args);
-    note(game.Faulted()?Activity::RagdollFault:Activity::RagdollReturned,ragdoll);
-    if(game.Faulted()){abandon();return refuse(P::Ragdoll);}
+    if(prepareRagdoll){
+        const auto ragdoll=note(Activity::RagdollEntered,0);
+        const std::uint64_t args[]{t.actor.id,1,0};game.Call(Ragdoll,3,args);
+        note(game.Faulted()?Activity::RagdollFault:Activity::RagdollReturned,ragdoll);
+        if(game.Faulted()){abandon();return refuse(P::Ragdoll);}
+    }
     if(!bound()){abandon();return false;}
     if(peer_death_damage::ReadHp(base,t.component)<=0){abandon();return refuse(P::PositiveHp);}
     if(!claim()){abandon();return false;}

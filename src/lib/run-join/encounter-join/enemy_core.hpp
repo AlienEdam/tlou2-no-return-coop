@@ -1012,7 +1012,7 @@ public:
     // The authenticated stage and physical zero are one independent proof of the guest death.
     // Publish it through the same occurrence latch and pending-native service as a death notice.
     TerminalCredit AcceptTerminalFinisher(const nr_enemy::View& expected,std::uint64_t host,std::uint64_t guest,
-                                          std::uint64_t serial,std::uint32_t generation,std::uint64_t now){
+                                          std::uint64_t serial,std::uint32_t generation,std::uint64_t now,bool numberedShot=false){
         using R=TerminalCredit;
         std::lock_guard guard(lock_);
         if(!serial||!now||!generation||!host||!guest||host!=ourBoot_||guest!=theirSender_||
@@ -1025,12 +1025,12 @@ public:
         if(m.terminalGeneration!=generation||m.observedHostGeneration!=generation)return R::Conflict;
         if(m.terminalFinisher)return m.terminalFinisher==serial?R::Duplicate:R::Conflict;
         auto* t=const_cast<Theirs*>(Find(m.spawner,m.occurrence));
-        if(!t||(t->deathTarget&&(t->deathTarget!=m.id||t->bulletSerial)))return R::Conflict;
+        if(!t||(t->deathTarget&&(t->deathTarget!=m.id||(t->bulletSerial&&(!numberedShot||t->bulletSerial!=serial)))))return R::Conflict;
         if(m.dead){m.terminalFinisher=serial;return R::AlreadyDead;}
         if(!row.alive||m.gone||(t->flags!=EnemyAlive&&t->flags!=EnemyDead))return R::Unavailable;
         const bool credited=m.guestRosterCredit;
-        m.playerLethal={serial,now,generation,false,true};
-        if(!t->deathTarget){t->deathTarget=m.id;t->bulletSerial=0;t->proofAt=now;}
+        m.playerLethal={serial,now,generation,numberedShot,!numberedShot};
+        if(!t->deathTarget){t->deathTarget=m.id;t->bulletSerial=numberedShot?serial:0;t->proofAt=now;}
         // An older uncredited notice may have exhausted its short cause-matching window.
         // Only this authenticated terminal result may settle it after that window.
         m.terminalFinisher=serial;

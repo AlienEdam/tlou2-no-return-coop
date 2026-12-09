@@ -7,7 +7,8 @@ namespace pins=retail::rescue_capture;
 using W=sc::W;
 extern "C" {
 void NrPairVeto();void NrStateVetoA();void NrStateVetoB();
-extern void* NrSearchStock[3];
+void NrRescueVmStep();
+extern void* NrSearchStock[4];
 }
 inline void LookupSource(const char* observed){
     const DWORD error=GetLastError();
@@ -25,6 +26,8 @@ inline void* __fastcall Set(W id,unsigned char mode,void* ctx){
 inline bool Prepare(W base){
     if(sc::fitVm&&(!scheduler_waits::verifiedImage.load()||!pin_match::Matches(base,pins::RatingWorker)))return false;
     if(!sc::rescue)return true;
+    if(!pin_match::Matches(base,pins::RescueVmDispatch)||!rescue_condition::frames.Prepare()||
+       MH_CreateHook(reinterpret_cast<void*>(base+pins::RescueVmDispatch.rva),reinterpret_cast<void*>(&NrRescueVmStep),&NrSearchStock[3])!=MH_OK)return false;
     for(const auto& pin:r24_enemy_leaves::Pins)if(!enemies::Matches(base,pin))return false;
     for(const auto& pin:pins::NamedLookups)if(!pin_match::Matches(base,pin))return false;
     const std::array observers{&NrPairVeto,&NrStateVetoA,&NrStateVetoB};

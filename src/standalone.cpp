@@ -1252,6 +1252,10 @@ DWORD WINAPI RunWorker(void* module) {
         encounter_scaling::configured=encounter_scaling::Parse(encounterIni);
         const auto iniPath=folder/L"NoReturnStandalone.ini";
         guest_combat::terminalGuestDispatch=&lethal_blow::HostShot;
+        terminal_finisher::probePhysical=[](std::uintptr_t body,std::uint64_t id,terminal_finisher::PhysicalWitness* witness){
+            return enemies::FinisherPhysical(peer_death_damage::Identify(body,id),witness);
+        };
+        terminal_finisher::observePhysicalInput=&enemies::ObserveReturnedPhysicalInput;
         partner_velocity::encounterFor=[](std::uint64_t host,std::uint64_t guest,std::uint64_t run)->std::uint64_t{
             const auto link=enemies::CurrentLink();
             return link.Fresh(GetTickCount64())&&link.hostBoot==host&&link.joinBoot==guest&&link.run==run?link.encounter:0;

@@ -133,12 +133,23 @@ struct NativeHost {
     std::optional<hits::Result> AdmitFinisher(const hits::Event& e,hits::Progress& p){
         if(!Current(e))return hits::Result::Retry;
         row=enemies::book.TrialView(e.target.spawner,e.target.occurrence);
-        return terminal_finisher::Admit(enemies::book,e,p,row,GetTickCount64(),[&](terminal_finisher::Binding& b,float& hp){
+        const auto observe=[&](terminal_finisher::Binding& b,float& hp){
             std::uintptr_t component{};
             if(!row.killed&&LookupHitBody(context,e.target.hostId,victim,address)&&InfectedHealthTarget(native::game,address)&&
                ReadHealth(native::game,victim,address,0,component,hp)&&!practice::Exact(victim.id,component))
                 b={{row.key.book,victim.handle.generation,victim.handle.slot,component},address};
-        });
+        };
+        const auto now=GetTickCount64();
+        auto result=e.finisher?terminal_finisher::Admit(enemies::book,e,p,row,now,observe):
+            terminal_finisher::AdmitPair(enemies::book,e,p,row,now,observe,[&](const auto& b){
+                return terminal_finisher::probePhysical?terminal_finisher::probePhysical(b.body,e.target.hostId,nullptr):
+                    terminal_finisher::Physical::Unavailable;
+            });
+        if(result==hits::Result::Applied&&!row.killed){
+            enemies::Game world{context};
+            enemies::book.AfterStandaloneFrame(world,encounter_join::VmCallSite,1);
+        }
+        return result;
     }
     hits::Observation Read(const hits::Event& e,const hits::Progress& p){
         using H=hits::Health;

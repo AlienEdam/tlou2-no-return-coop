@@ -241,9 +241,16 @@ inline float QueueTime(Id body,float original){
        mem::Read(mem::game+0x2af562c,unit))return static_cast<float>(tick)*unit;
     return original;
 }
+inline void PollWithReleaseReadback(Id queue,Id body){
+    stockPoll(queue,body);
+    if(terminal_finisher::releases.Pending()&&terminal_finisher::observePhysicalInput){
+        melee_trace::ErrorState preserve;
+        if(SameQueue(body,queue))terminal_finisher::observePhysicalInput(body);
+    }
+}
 inline void __fastcall PollInput(Id queue,Id body){
     const auto error=GetLastError();
-    if((!inputEnabled.load()&&!watching.load())||!SameQueue(body,queue)){SetLastError(error);stockPoll(queue,body);return;}
+    if((!inputEnabled.load()&&!watching.load())||!SameQueue(body,queue)){SetLastError(error);PollWithReleaseReadback(queue,body);return;}
     Command replay{};Attempt attempt{};
     {std::lock_guard lock(inputLock);
      if(inputScope==enemies::scopeVersion.load()&&choice.state==Step::Ordinary&&saved.queue==queue&&
@@ -256,7 +263,7 @@ inline void __fastcall PollInput(Id queue,Id body){
         stockEnqueue(queue,Symbol("melee-attack"),&replay.direction,&replay.strength,QueueTime(body,replay.time),replay.merge,replay.flag);
     }
     PollFrame frame{queue,body};auto* prior=polling;polling=&frame;
-    SetLastError(error);stockPoll(queue,body);polling=prior;
+    SetLastError(error);PollWithReleaseReadback(queue,body);polling=prior;
 }
 inline void ObservedCommit(void* args,Id result){
     if(!watching.load()||!result||!args)return;

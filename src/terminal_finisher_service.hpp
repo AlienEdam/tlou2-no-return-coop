@@ -2,13 +2,17 @@
 #include "lethal_contacts.hpp"
 
 namespace standalone::terminal_finisher {
-enum class Physical { Unavailable, Target, Role, Released };
 template<class Actors> Physical ClassifyPhysical(const Actors& a){
     const auto& victim=a[0];const auto& local=a[1];const auto& partner=a[2];
     const auto namesActor=[](const auto& r,auto h){return r.action.instance&&
         std::any_of(r.roles.begin(),r.roles.end(),[&](auto role){return role==h;});};
-    if(victim.action.instance&&victim.roles[0]==victim.actor.handle&&
-       victim.roles[1]==local.actor.handle)return Physical::Target;
+    const auto ordered=[](const auto& r,auto attacker,auto defender){
+        return r.action.instance&&r.roles[0]==attacker&&r.roles[1]==defender;
+    };
+    if(ordered(local,local.actor.handle,victim.actor.handle)||ordered(victim,local.actor.handle,victim.actor.handle))
+        return Physical::Role;
+    if(ordered(victim,victim.actor.handle,local.actor.handle)||ordered(local,victim.actor.handle,local.actor.handle))
+        return Physical::Target;
     if(namesActor(victim,local.actor.handle)||namesActor(local,victim.actor.handle)||namesActor(local,partner.actor.handle)||
        namesActor(partner,local.actor.handle)||(local.action.instance&&
        (local.action.instance==victim.action.instance||local.action.instance==partner.action.instance)))return Physical::Role;
@@ -41,17 +45,18 @@ bool Service(unsigned slot,const Claim& c,Binding live,float hp,Continuous conti
     if(hp==0){journal.Record(c.life,Note::PriorEntry,now,nullptr,true);return false;}
     if(!(hp>0)||!std::isfinite(hp))return refuse(P::PositiveHp);
     journal.Record(c.life,Note::CreditedAlive,now,nullptr,true);
-    if(hp>c.event.health.before)journal.Record(c.life,Note::HpAbove,now,nullptr,true);
+    if(c.event.health.Valid()&&hp>c.event.health.before)journal.Record(c.life,Note::HpAbove,now,nullptr,true);
     const lethal_contacts::Key key{c.life.scope,c.life.target,live.stamp};
     const auto prepare=lethal_contacts::BindFinisher(slot,key,live.body,c.event,continuous);
     if(prepare!=P::None)return refuse(prepare);
     if(c.current!=live)journal.Bind(slot,c,live);
+    Physical atEntry=Physical::Unavailable;
     const auto safe=[&]{
-        const auto p=roles();
+        const auto p=atEntry=roles();
+        if(p==Physical::Target){journal.Record(c.life,Note::VictimHit,now,&c.event,true);return true;}
         if(p==Physical::Released)return true;
-        const auto n=p==Physical::Target?Note::TargetHold:p==Physical::Role?Note::RoleHold:Note::Unavailable;
-        journal.Predicate(c.life,c.current,live,n,p==Physical::Target?"infected target is P1":
-            p==Physical::Role?"P1 physical role is active":"physical controller identity unavailable",now);
+        const auto n=p==Physical::Role?Note::RoleHold:Note::Unavailable;
+        journal.Predicate(c.life,c.current,live,n,p==Physical::Role?"P1 physical role is active":"physical controller identity unavailable",now);
         return false;
     };
     if(!safe())return false;
@@ -59,6 +64,7 @@ bool Service(unsigned slot,const Claim& c,Binding live,float hp,Continuous conti
     const bool entered=dispatch(key,safe,why,zero);
     if(!entered)return refuse(why==P::None?P::TargetBinding:why);
     journal.Record(c.life,Note::Entry,now,nullptr,true);
+    if(atEntry==Physical::Target)journal.Record(c.life,Note::VictimEntry,now,&c.event,true);
     if(zero)journal.Record(c.life,Note::Zero,now,nullptr,true);
     return true;
 }

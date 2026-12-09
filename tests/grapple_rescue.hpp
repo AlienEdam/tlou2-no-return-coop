@@ -289,6 +289,7 @@ inline void Retail(){
     Check(imageFile!=INVALID_HANDLE_VALUE,"archived rescue retail image");
     HANDLE mapping=CreateFileMappingW(imageFile,nullptr,PAGE_READONLY|SEC_IMAGE,0,0,nullptr);Check(mapping!=nullptr,"rescue image mapping");
     auto view=MapViewOfFile(mapping,FILE_MAP_READ,0,0,0);Check(view!=nullptr,"rescue image view");auto base=reinterpret_cast<Id>(view);
+    Check(standalone::pin_match::Matches(base,standalone::retail::rescue_capture::RescueVmDispatch),"rescue observation dispatch ABI on archived retail");
     for(const auto& pin:standalone::retail::grappleInputPins)Check(standalone::pin_match::Matches(base,pin),pin.name);
     const auto target=[&](Id call){int disp{};std::uint8_t op{};Check(g::mem::Read(base+call,op)&&op==0xe8&&g::mem::Read(base+call+1,disp),"stock direct call");return call+5+disp;};
     Check(target(0xece12c)==0xece150&&target(0xece261)==0x1d9d2e0&&target(0xece2c8)==0xec1ef0&&target(0xe3ff18)==0x1355de0&&target(0xe3f7e5)==0xe84e50,"retail input, definition and predicate call targets");

@@ -1,5 +1,6 @@
 #pragma once
 #include "terminal_guest_shot.hpp"
+#include "terminal_finisher.hpp"
 #include <array>
 #include <optional>
 
@@ -125,7 +126,8 @@ class HostResolver {
         if(!Valid(e))return Refuse(p,"invalid measured hit event");
         if(scope_!=e.scope){scope_=e.scope;tally_={};}
         if constexpr(requires{game.AdmitFinisher(e,p);}){
-            if(e.finisher&&!p.issued&&!p.ordinaryFinisher)if(auto result=game.AdmitFinisher(e,p))return *result;
+            if(!p.issued&&!p.ordinaryFinisher&&(e.finisher||terminal_finisher::PossiblePairHit(e)))
+                if(auto result=game.AdmitFinisher(e,p))return *result;
         }
         const auto current=game.Inspect(e,p);
         // The guest's terminal roster update may already have reached the same target.

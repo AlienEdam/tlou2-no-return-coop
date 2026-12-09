@@ -7,6 +7,14 @@
 
 namespace standalone::terminal_finisher {
 using namespace hits;
+enum class Physical { Unavailable, Target, Role, Released };
+struct PhysicalWitness {
+    std::uint64_t player{},slot{},action{};unsigned generation{},actionGeneration{};std::uintptr_t infectedAction{};
+    bool operator==(const PhysicalWitness&)const=default;
+};
+using ProbePhysical=Physical(*)(std::uintptr_t,std::uint64_t,PhysicalWitness*);
+inline ProbePhysical probePhysical{};
+
 struct Life {
     Scope scope{};Target target{};
     unsigned book{},generation{};
@@ -31,11 +39,11 @@ struct Stage {
 enum class Join { Missing, Mismatch, Recycled, Exact };
 enum class Note { Joined, Missing, Mismatch, StageDuplicate, HitDuplicate, NoticeDuplicate, HpAbove, TargetHold,
     RoleHold, CreditedAlive, Binding, Claimed, Ambiguous, Serial, Timer, Unavailable, Rebound, Entry, Zero,
-    Dead, Transition, Retired, PriorEntry, ExistingCredit, Count };
+    Dead, Transition, Retired, PriorEntry, ExistingCredit, VictimHit, VictimEntry, GrabEnded, ControlRestored, Count };
 inline constexpr std::array names{"joinedPhysicalZeros","missingStageIdentity","mismatchedStageIdentity","duplicateStage",
     "duplicateHit","duplicateNotice","hostHpAboveOwnerLoss","physicalTargetHold","otherPhysicalRoleHold","creditedAlive",
     "readyBinding","readyClaim","readyAmbiguous","readySerial","readyTimer","unavailable","sameLifeRebind","stockEntry",
-    "attributableZero","nativeDeath","rosterTransition","generationRetired","priorStockEntry","existingCredit"};
+    "attributableZero","nativeDeath","rosterTransition","generationRetired","priorStockEntry","existingCredit","guestLethalOnP1Victim","appliedImmediately","grabsEndedByDeath","p1ControlRestored"};
 static_assert(names.size()==static_cast<unsigned>(Note::Count));
 struct Binding {Stamp stamp{};std::uintptr_t body{};bool operator==(const Binding&)const=default;};
 struct Claim {Life life{};Event event{};Binding original{},current{};bool retired{};};
@@ -129,6 +137,9 @@ public:
         if(n==Note::Retired)c.retired=true;
         auto& r=Row(c.life);r.tick=at;Count(r,n,n!=Note::NoticeDuplicate);
     }
+    std::array<unsigned,names.size()> Counts(const Life& life){
+        std::lock_guard guard(mutex_);for(const auto& r:rows_)if(r.life==life)return r.counts;return {};
+    }
     template<class Labels> std::string Json(const Labels& labels){
         std::vector<Evidence> rows;rows.reserve(rows_.size());decltype(totals_) totals;
         {std::lock_guard guard(mutex_);totals=totals_;
@@ -156,7 +167,89 @@ public:
     }
 };
 inline Journal journal;
+struct ReleaseWatch {
+    Life life{};PhysicalWitness initial{};std::uint64_t hit{};bool ended{};
+};
+class ReleaseReadbacks {
+    std::mutex mutex_;std::array<ReleaseWatch,128> slots_{};
+    std::atomic<unsigned> pending_{};
+public:
+    bool Pending()const{return pending_.load(std::memory_order_relaxed)!=0;}
+    void Arm(unsigned slot,const Life& life,std::uint64_t hit,PhysicalWitness initial){
+        if(slot>=slots_.size()||!hit||!initial.player||(!initial.action&&!initial.infectedAction))return;
+        std::lock_guard guard(mutex_);auto& w=slots_[slot];
+        if(w.hit==hit&&w.life==life)return;
+        if(!w.hit)++pending_;
+        w={life,initial,hit};
+    }
+    template<class LookupLife,class PairEnded>
+    void OrdinaryInput(const Scope& scope,const PhysicalWitness& player,LookupLife resolve,PairEnded pairEnded,std::uint64_t now){
+        if(!Pending())return;
+        for(unsigned i=0;i<slots_.size();++i){
+            ReleaseWatch w;{std::lock_guard guard(mutex_);w=slots_[i];}
+            if(!w.hit)continue;
+            const auto row=resolve(i);
+            const bool same=scope==w.life.scope&&w.life==Identity(scope,w.life.target,row)&&player.player==w.initial.player&&
+                player.slot==w.initial.slot&&player.generation==w.initial.generation;
+            const bool departed=same&&row.killed&&(!w.initial.action||player.action!=w.initial.action||
+                player.actionGeneration!=w.initial.actionGeneration)&&(w.ended||pairEnded(w));
+            std::lock_guard guard(mutex_);auto& slot=slots_[i];
+            if(slot.life!=w.life||slot.hit!=w.hit)continue;
+            if(departed&&!slot.ended){slot.ended=true;journal.Record(w.life,Note::GrabEnded,now,nullptr,true);}
+            if(departed&&!player.action)journal.Record(w.life,Note::ControlRestored,now,nullptr,true);
+            if(!same||(departed&&!player.action)){slot={};--pending_;}
+        }
+    }
+};
+inline ReleaseReadbacks releases;
+inline void (*observePhysicalInput)(std::uintptr_t){};
 
+inline bool PossiblePairHit(const Event& e){
+    if(e.health.Valid())return e.health.after==0&&(e.cause==Cause::Bullet||e.cause==Cause::MeasuredBullet||
+        e.cause==Cause::MeasuredMelee||e.cause==Cause::SwitchbladeFinishHealth);
+    return e.cause==Cause::Bullet||e.cause==Cause::WeaponMelee;
+}
+template<class Book> Result ReserveContact(Book& book,const Event& e,const nr_enemy::View& row,const Life& life,
+                                           Binding first,float hp,std::uint64_t now,bool numberedShot){
+    using R=typename Book::TerminalCredit;
+    const auto result=book.AcceptTerminalFinisher(row,e.scope.hostBoot,e.scope.guestBoot,e.serial,life.generation,now,numberedShot);
+    if(result==R::Unavailable){journal.Record(life,Note::Unavailable,now,&e);return Result::Retry;}
+    if(result==R::Conflict){journal.Record(life,Note::Serial,now,&e);return Result::Refused;}
+    if(e.finisher)journal.Record(life,Note::Joined,now,&e,true);
+    if(result==R::Duplicate){journal.Record(life,Note::HitDuplicate,now,&e);return Result::Applied;}
+    journal.Retain(row.slot,{life,e,first,first});
+    if(result==R::AlreadyDead){journal.Record(life,Note::Dead,now,&e,true);return Result::Applied;}
+    journal.Record(life,result==R::Existing?Note::ExistingCredit:Note::Transition,now,&e,true);
+    if(hp>0)journal.Record(life,Note::CreditedAlive,now,&e,true);
+    if(e.health.Valid()&&hp>e.health.before)journal.Record(life,Note::HpAbove,now,&e,true);
+    return Result::Applied;
+}
+// Only a numbered physical hit or a measured terminal HP write can enter this route.
+// Sparse P1 readings retain the existing stock gates. The signed finisher uses its own stage join.
+template<class Book,class Observe,class Roles>
+std::optional<Result> AdmitPair(Book& book,const Event& e,Progress& p,const nr_enemy::View& row,std::uint64_t now,
+                                Observe observe,Roles roles){
+    if(e.finisher||!PossiblePairHit(e))return {};
+    const auto life=Identity(e.scope,e.target,row);
+    if(!life.generation||!row.alive)return {};
+    Binding b{};float hp=-1;observe(b,hp);
+    if(!b.stamp||b.stamp.generation!=life.generation||!(hp>0)||!std::isfinite(hp))return {};
+    if(!e.health.Valid()&&DebitAmount(e)<hp)return {};
+    const auto role=roles(b);
+    if(role!=Physical::Target&&role!=Physical::Role)return {};
+    if(p.finisherGeneration&&(p.finisherBook!=life.book||p.finisherGeneration!=life.generation))return Result::Refused;
+    p.finisherBook=life.book;p.finisherGeneration=life.generation;
+    auto signedHit=e;
+    const bool gun=e.cause==Cause::Bullet||e.cause==Cause::MeasuredBullet;
+    if(!signedHit.blow.Valid()){
+        signedHit.blow={};
+        signedHit.blow.weapon=gun?e.bullet.weapon:e.cause==Cause::SwitchbladeFinishHealth?SwitchbladeWeapon:e.melee.weapon;
+        signedHit.blow.cause=gun?BlowCause::Gun:BlowCause::Melee;
+        signedHit.blow.detail=signedHit.blow.weapon?BlowDetail::MissingPart:BlowDetail::MissingWeapon;
+    }
+    if(role==Physical::Target)journal.Record(life,Note::VictimHit,now,&e,true);
+    return ReserveContact(book,signedHit,row,life,b,hp,now,gun);
+}
 // The hit channel acknowledges transfer to the durable roster reservation. The roster
 // independently observes native death, including after the channel's ACK has expired.
 template<class Book,class ObserveBinding>
@@ -184,17 +277,6 @@ std::optional<Result> Admit(Book& book,const Event& e,Progress& p,const nr_enemy
     if(first.stamp&&first.stamp.generation!=life.generation){
         journal.Record(life,Note::Retired,now,&e,true);return Result::Refused;
     }
-    using R=typename Book::TerminalCredit;
-    const auto result=book.AcceptTerminalFinisher(row,e.scope.hostBoot,e.scope.guestBoot,e.serial,life.generation,now);
-    if(result==R::Unavailable){journal.Record(life,Note::Unavailable,now,&e);return Result::Retry;}
-    if(result==R::Conflict){journal.Record(life,Note::Serial,now,&e);return Result::Refused;}
-    journal.Record(life,Note::Joined,now,&e,true);
-    if(result==R::Duplicate){journal.Record(life,Note::HitDuplicate,now,&e);return Result::Applied;}
-    journal.Retain(row.slot,{life,e,first,first});
-    if(result==R::AlreadyDead){journal.Record(life,Note::Dead,now,&e,true);return Result::Applied;}
-    journal.Record(life,result==R::Existing?Note::ExistingCredit:Note::Transition,now,&e,true);
-    if(hp>0)journal.Record(life,Note::CreditedAlive,now,&e,true);
-    if(hp>e.health.before)journal.Record(life,Note::HpAbove,now,&e,true);
-    return Result::Applied;
+    return ReserveContact(book,e,row,life,first,hp,now,false);
 }
 }

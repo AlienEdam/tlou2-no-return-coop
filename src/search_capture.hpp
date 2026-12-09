@@ -2,6 +2,7 @@
 #include "freeze_telemetry.hpp"
 #include "lib/join-run/native_memory.hpp"
 #include "enemy_evaluation_fiber.hpp"
+#include "rescue_condition.hpp"
 #include <mutex>
 #include <sstream>
 
@@ -27,6 +28,7 @@ struct Search {
     unsigned leaves{},unreadable{},unlisted{};
     bool active{},found{},interrupted{},ambiguous{};
     std::array<Leaf,64> entries{};
+    std::optional<rescue_condition::Observation> failedCondition;
     Leaf* Entry(W move){
         if(!move)return nullptr;
         for(unsigned i=0;i<leaves;++i)if(entries[i].move==move)return &entries[i];
@@ -142,7 +144,9 @@ inline std::string Json(){
                <<",\"typedPass\":"<<e.typedPass<<",\"caller\":"<<e.serial<<",\"worker\":"<<e.worker<<",\"predicate\":"<<e.predicate
                <<",\"scriptYes\":"<<e.vmYes<<",\"scriptNo\":"<<e.vmNo<<",\"accepted\":"<<e.accepted<<",\"declined\":"<<e.declined<<'}';
         }
-        out<<"]}";
+        out<<"],\"failedCondition\":";
+        if(s.failedCondition)rescue_condition::Json(out,*s.failedCondition);else out<<"null";
+        out<<'}';
     }
     out<<"],\"unavailable\":"<<dropped<<'}';return out.str();
 }

@@ -18,6 +18,7 @@ inline h::Event Contact(const RecordedContact& c){
 inline Wire HitWire(const h::Event& e){
     constexpr std::string_view label="Standalone-r23-guest-enemy-hit";
     const auto key=ej::Hmac(testKey,{reinterpret_cast<const std::uint8_t*>(label.data()),label.size()});
+    if(e.cause==h::Cause::Bullet){const auto shot=h::Encode<h::MeasuredImpactDatagram>(key,h::Kind::Request,e,0);return h::EncodeBlow(key,shot,e.blow);}
     const auto bytes=h::Encode<h::HealthDatagram>(key,h::Kind::Request,e,0);
     return h::EncodeBlow(key,bytes,e.blow,e.finisher);
 }
@@ -55,6 +56,7 @@ struct Host : host_hit_fixture::Roster {
     nr_enemy::Link link{};
     h::Event e;tf::Binding bound{};std::array<Controller,3> actors{};
     float hp,entryHp{};unsigned originalGeneration,writes{},deaths{},advances{},ordinary{};
+    unsigned releasing{},releaseAnimations{},ordinaryInputReturns{};
     bool terminal{},unconfirmed{},stable{true},injectedRefusal{};
     static inline Host* active{};
     explicit Host(const RecordedContact& c):e(Contact(c)),hp(c.hp),originalGeneration(c.generation){
@@ -122,7 +124,9 @@ struct Host : host_hit_fixture::Roster {
         }
     }
     std::optional<h::Result> AdmitFinisher(const h::Event& hit,h::Progress& p){
-        return tf::Admit(*book,hit,p,Row(),now,[&](tf::Binding& b,float& value){b=bound;value=hp;});
+        const auto observe=[&](tf::Binding& b,float& value){b=bound;value=hp;};
+        if(hit.finisher)return tf::Admit(*book,hit,p,Row(),now,observe);
+        return tf::AdmitPair(*book,hit,p,Row(),now,observe,[&](auto){return tf::ClassifyPhysical(actors);});
     }
     h::Observation Inspect(const h::Event&,const h::Progress&){return {h::Health::Alive,bound.stamp,Row().slot,hp};}
     bool Issue(const h::Event&,const h::Observation&,unsigned){++ordinary;return false;}
@@ -134,11 +138,11 @@ struct Host : host_hit_fixture::Roster {
         Check(!terminal||closed,"wave credit survives refusal or delayed readback");
         if(closed&&!terminal)++advances;terminal=closed;
     }
-    void Notice(){
+    void Notice(std::uint64_t shot=0){
         ej::EnemyPage p{};p.guestDeaths=true;p.role=ej::Role::Join;p.sender=e.scope.guestBoot;p.receiver=e.scope.hostBoot;
         p.seq=e.scope.run;p.epoch=e.scope.encounter;p.total=p.count=1;
         auto& r=p.entries[0];r.spawner=e.target.spawner;r.occurrence=e.target.occurrence;r.id=e.target.guestId;
-        r.deathTarget=e.target.hostId;r.flags=ej::EnemyDead;book->Receive(p,now);CheckWave();
+        r.deathTarget=e.target.hostId;r.bulletSerial=shot;r.flags=ej::EnemyDead;book->Receive(p,now);CheckWave();
     }
     ej::EnemyReading ReadEnemy(std::uint64_t id)const{
         return id==e.target.hostId?ej::EnemyReading{hp>0||unconfirmed,hp==0&&!unconfirmed,true,1,2,3,hp}:reading;
@@ -150,8 +154,19 @@ struct Host : host_hit_fixture::Roster {
         auto& self=*static_cast<Host*>(victim);auto* packet=static_cast<std::uint8_t*>(event);
         float amount{};std::uint64_t weapon{},joint{};std::memcpy(&amount,packet+0x40,4);
         std::memcpy(&weapon,packet+0x20,8);std::memcpy(&joint,packet+0x50,8);
-        Check(weapon==self.e.blow.weapon&&!joint&&amount==lethal_blow::Lethal,"signed weapon-only stock lethal packet");
-        self.entryHp=self.hp;++self.writes;if(!self.unconfirmed)self.Attack(amount);return 1;
+        Check(weapon==self.e.blow.weapon&&joint==self.e.blow.joint&&amount==lethal_blow::Lethal&&
+              (packet[0x9b4]!=0)==(self.e.blow.cause==h::BlowCause::Headshot),"signed stock lethal packet");
+        self.entryHp=self.hp;++self.writes;if(!self.unconfirmed)self.Attack(amount);
+        // Retail substitute owns cleanup. It sees only the delivered packet, its local HP and live controller rows.
+        const auto& infected=self.actors[0];
+        if(self.entryHp>0&&self.hp==0&&infected.action.instance&&infected.roles[0]==infected.actor.handle){
+            for(unsigned i=1;i<3;++i)if(infected.roles[1]==self.actors[i].actor.handle){
+                self.releasing=i;++self.releaseAnimations;
+                self.actors[i].action.instance=0x78000;self.actors[i].action.generation=25;
+                self.actors[i].roles={};self.actors[0].action={};self.actors[0].roles={};
+            }
+        }
+        return 1;
     }
     void Attack(float amount){
         const float before=hp;hp=(std::max)(0.f,hp-amount);
@@ -168,20 +183,65 @@ struct Host : host_hit_fixture::Roster {
                 });
                 if(why!=tf::P::None)return false;
                 auto packet=std::make_unique<guest_combat::WeaponAttack>();lethal_blow::Fill(*packet,0,actors[2].actor.handle,e.blow,{},{});
-                const float before=hp;std::uint8_t answer{};
+                const bool grabbed=actors[0].roles[1]==actors[1].actor.handle;
+                const auto prior=PlayerReading();const float before=hp;std::uint8_t answer{};
                 Check(lethal_blow::Fire(Stock,*packet,reinterpret_cast<std::uintptr_t>(this),answer)&&answer,"one stock entry");
                 zero=!unconfirmed&&hp==0;outcome.damage={lethal_blow::Lethal,static_cast<int>(before),zero?std::optional<int>{0}:std::nullopt};
+                if(grabbed&&zero)tf::releases.Arm(row.slot,claim.life,e.serial,prior);
                 return true;
             },now);
         outcome.held=!outcome.issued;return outcome;
     }
+    tf::PhysicalWitness PlayerReading()const{
+        const auto& a=actors[1];return {a.actor.id,a.actor.handle.slot,a.action.instance,a.actor.handle.generation,a.action.generation};
+    }
+    void ReturnInput(){
+        if(releasing){actors[releasing].action={};actors[releasing].roles={};releasing=0;++ordinaryInputReturns;}
+        tf::releases.OrdinaryInput(e.scope,PlayerReading(),[&](unsigned i){return book->TrialAt(i);},[&](auto&){return !actors[0].action.instance;},now);
+    }
     void Poll(){book->AfterStandaloneFrame(*this,ej::VmCallSite,1);CheckWave();}
 };
+inline void VictimPairControls(){
+    auto c=contacts[0];c.hostBoot+=300;c.hp=100;c.generation=61801;c.guestGeneration=62588;
+    c.spawner=5454861603677196160ULL;c.occurrence=1;c.guestId=c.hostId=14514634894673008242ULL;c.serial=13;
+    for(unsigned kind=0;kind<3;++kind){
+        ++c.hostBoot;auto host=std::make_unique<Host>(c);auto& f=*host;f.SetRole(Physical::Target);
+        if(kind!=1){
+            auto shot=terminal_replay_tests::Run4Bullet();shot.scope=f.e.scope;shot.target=f.e.target;shot.serial=13;shot.health={100,0};
+            shot.blow={shot.bullet.weapon,terminal_replay_tests::head,terminal_replay_tests::point,
+                       terminal_replay_tests::ray,h::BlowCause::Headshot,h::BlowDetail::Complete};f.e=shot;
+        }
+        if(kind==2){
+            f.actors[0].roles[1]=f.actors[2].actor.handle;f.actors[2].action=f.actors[1].action;
+            f.actors[2].roles=f.actors[0].roles;f.actors[1].action={};f.actors[1].roles={};
+            auto packet=std::make_unique<guest_combat::WeaponAttack>();
+            lethal_blow::Fill(*packet,0,f.actors[1].actor.handle,f.e.blow,{},{});
+            Check(pin_match::Hash(packet->data)==0x0ea7cd7a3a8cd62dULL,"entire 2560-byte mirrored stock event agrees with r348");
+            std::uint8_t answer{};Check(lethal_blow::Fire(Host::Stock,*packet,reinterpret_cast<std::uintptr_t>(&f),answer)&&answer,"mirrored stock callback");
+            f.ReturnInput();Check(f.deaths==1&&f.releaseAnimations==1&&f.ordinaryInputReturns==1&&!f.Row().terminalFinisher,"local P1 rescue uses ordinary stock");
+            continue;
+        }
+        if(kind)f.ReceiveStage(StageWire(c));else f.Notice(13);
+        const auto wire=HitWire(f.e);f.channel.Receive(wire,f.now);f.Drain();f.Poll();
+        Check(f.writes==1&&f.deaths==1&&f.releasing==1&&f.releaseAnimations==1&&!f.ordinaryInputReturns,"occupied P1 victim receives the lethal packet immediately");
+        f.now+=ej::EnemyPollMs+1;f.Poll();
+        const auto life=tf::Identity(f.e.scope,f.e.target,f.Row());
+        const auto count=[&](tf::Note n){return tf::journal.Counts(life)[static_cast<unsigned>(n)];};
+        tf::releases.OrdinaryInput(f.e.scope,f.PlayerReading(),[&](unsigned i){return f.book->TrialAt(i);},[&](auto&){return !f.actors[0].action.instance;},f.now);
+        Check(count(tf::Note::VictimHit)==1&&count(tf::Note::VictimEntry)==1&&count(tf::Note::GrabEnded)==1&&count(tf::Note::ControlRestored)==0,
+              "stock release animation is distinct from return to ordinary input");
+        f.ReturnInput();f.channel.Receive(wire,f.now);f.Drain();f.Notice(kind?0:13);
+        f.ReceiveStage(StageWire(c,&OriginalEnd(c)));++f.now;f.Poll();f.ReturnInput();
+        Check(f.advances==1&&f.deaths==1&&f.writes==1&&f.ordinaryInputReturns==1&&count(tf::Note::ControlRestored)==1&&
+              count(tf::Note::GrabEnded)==1&&!f.actors[1].action.instance,"ordinary P1 controller and all once-only readbacks");
+    }
+    std::cout<<"PASS r352 guest headshot and finisher interrupt the P1 victim pair once and preserve the stock mirror\n";
+}
 inline void Controls(){
-    auto c=contacts[12];c.hostBoot+=17;c.occupied=Physical::Target;
+    auto c=contacts[12];c.hostBoot+=17;c.occupied=Physical::Role;
     {
         auto host=std::make_unique<Host>(c);auto& f=*host;
-        f.ReceiveStage(StageWire(c));f.channel.Receive(HitWire(f.e),f.now);f.Drain();f.CheckWave();
+        f.SetRole(Physical::Role);f.ReceiveStage(StageWire(c));f.channel.Receive(HitWire(f.e),f.now);f.Drain();f.CheckWave();
         f.now+=9000;f.Poll();Check(f.terminal&&!f.writes,"durable terminal proof waits beyond all receipt and presentation deadlines");
         f.SetRole(Physical::Released);f.injectedRefusal=true;++f.now;f.Poll();
         Check(!f.writes&&f.terminal,"provisional dispatch rolls back without spending the occurrence");
@@ -195,7 +255,7 @@ inline void Controls(){
     ++c.hostBoot;
     {
         auto host=std::make_unique<Host>(c);auto& f=*host;
-        f.ReceiveStage(StageWire(c));f.channel.Receive(HitWire(f.e),f.now);f.Drain();f.CheckWave();f.Poll();
+        f.SetRole(Physical::Role);f.ReceiveStage(StageWire(c));f.channel.Receive(HitWire(f.e),f.now);f.Drain();f.CheckWave();f.Poll();
         ++f.bound.stamp.generation;f.book->ObserveHostGeneration(f.Row(),f.bound.stamp.generation,++f.now);
         f.SetRole(Physical::Released);f.now+=5000;f.Poll();
         Check(!f.writes&&!f.deaths&&f.advances==1,"replacement generation never inherits the old lethal call");
@@ -250,7 +310,7 @@ inline void Controls(){
 }
 inline void Run(){
     const auto originalLookup=tf::lookup;
-    unsigned totalDeaths{},totalAdvances{},runTwoNotices{},targetHolds{};
+    unsigned totalDeaths{},totalAdvances{},runTwoNotices{},victimEntries{};
     for(const auto& c:contacts){
         auto host=std::make_unique<Host>(c);auto& f=*host;const auto wire=HitWire(f.e);auto stage=StageWire(c);
         auto bad=stage;bad.back()^=1;f.ReceiveStage(bad);
@@ -272,29 +332,23 @@ inline void Run(){
         f.channel.Receive(wire,f.now);f.ExpectAppliedAck();
         if(c.wire!=10)for(unsigned i=0;i<c.notices;++i)f.Notice();
         if(c.arm==2)runTwoNotices+=c.notices;
-        const auto occupied=f.actors;f.Poll();
-        if(c.occupied!=Physical::Released){
-            Check(!f.writes&&f.hp==c.hp&&f.actors==occupied,"P1's target and controller survive every occupied pass");
-            if(c.occupied==Physical::Target)++targetHolds;
-            auto currentRoles=occupied;
-            for(const auto& s:followingStages)if(s.contactWire==c.wire&&s.episode==c.episode&&!s.ended){
-                f.now=(std::max)(f.now,s.tick);f.SetRecordedRoles(s.wire);currentRoles=f.actors;
-                f.ReceiveStage(StageWire(c,&s));f.Poll();
-                Check(!f.writes&&f.actors==currentRoles,"recorded following rear stage preserves the fighting host");
-            }
-            if(c.wire==148){
-                const auto& end=OriginalEnd(c);f.now=end.tick;f.ReceiveStage(StageWire(c,&end));f.Poll();
-                Check(!f.writes&&f.actors==currentRoles,"a signed END cannot release the host's own controller");
-            }
-            if(c.wire==10){
-                f.now=495283734;f.bound.stamp.component+=128;f.stable=false;f.SetRole(Physical::Released);f.Poll();
-                Check(!f.writes&&f.terminal,"binding refusal retained the existing credit and live HP");
-                f.stable=true;
-            }
+        const auto occupied=f.actors;
+        if(c.wire==10){f.bound.stamp.component+=128;f.stable=false;f.Poll();
+            Check(!f.writes&&f.terminal&&f.actors==occupied,"binding refusal retains existing wire-10 credit");f.stable=true;++f.now;}
+        f.Poll();
+        if(c.occupied==Physical::Role){
+            Check(!f.writes&&f.hp==c.hp&&f.actors==occupied,"P1 offensive or unidentified physical role is protected");
             f.SetRole(Physical::Released);++f.now;f.Poll();
+        }else if(c.occupied==Physical::Target){
+            ++victimEntries;Check(f.writes==1&&f.releaseAnimations==1&&f.releasing==1,"stock lethal dispatch began P1 victim release while occupied");
+            for(const auto& s:followingStages)if(s.contactWire==c.wire&&s.episode==c.episode&&!s.ended){
+                f.ReceiveStage(StageWire(c,&s));f.Poll();Check(f.writes==1&&f.releasing==1,"following signed stage leaves release with stock");
+            }
         }
         Check(f.writes==1&&f.deaths==1&&f.hp==0&&f.entryHp==c.hp,"one causal dispatch uses independent host HP");
         f.now+=ej::EnemyPollMs+1;f.Poll();
+        f.ReturnInput();f.ReturnInput();
+        if(c.occupied==Physical::Target)Check(f.ordinaryInputReturns==1&&!f.actors[1].action.instance,"one stock return to ordinary after the observed death");
         f.now=(std::max)(f.now,c.end);f.ReceiveStage(StageWire(c,&OriginalEnd(c)));
         f.Attack(999);f.channel.Receive(wire,f.now);f.Drain();f.Notice();++f.now;f.Poll();
         Check(f.Row().killed&&f.deaths==1&&f.writes==1&&f.advances==1,"later P1 attack, signed END and duplicate receipt preserve the original outcome");
@@ -302,8 +356,8 @@ inline void Run(){
         std::cout<<"Finisher replay "<<c.arm<<" wire "<<c.wire<<" hit "<<c.serial<<" hostHp "<<f.entryHp<<" -> "<<f.hp
             <<" stock "<<f.writes<<" deaths "<<f.deaths<<" advances "<<f.advances<<" noticeDeliveries "<<c.notices<<"\n";
     }
-    Check(totalDeaths==13&&totalAdvances==13&&runTwoNotices==325&&targetHolds==2,"independent owner-zero population and run-2 duplicate counts");
-    Controls();tf::lookup=originalLookup;Host::active=nullptr;
+    Check(totalDeaths==13&&totalAdvances==13&&runTwoNotices==325&&victimEntries==2,"independent owner-zero population and run-2 duplicate counts");
+    Controls();VictimPairControls();tf::lookup=originalLookup;Host::active=nullptr;
     std::cout<<"PASS r352 thirteen guest physical zeros produce thirteen single host deaths and roster advances\n";
 }
 }
