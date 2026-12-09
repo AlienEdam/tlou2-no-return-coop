@@ -2,6 +2,7 @@
 #include "../src/host_motion.hpp"
 #include "../src/fit_capture.hpp"
 #include "../src/search_capture.hpp"
+#include "rescue_capture_controls.hpp"
 #include <fstream>
 #include <iomanip>
 #include <thread>
@@ -50,6 +51,7 @@ inline void Run(){
     sc::End(x,true,true,0);Check(!sc::Lookup(12345),"completed registration retired");
     const auto history=sc::Json();Check(history.find("\"press\":19")!=std::string::npos&&history.find("\"worker\":1")!=std::string::npos&&history.find("\"predicate\":501")!=std::string::npos,"worker belongs to the original rescue press");
     sc::rescue=false;
+    rescue_capture_controls::Run();
     std::puts("PASS r347 search tickets join both rating lanes and retain the original press");
     auto log=std::make_unique<fit::Journal>();fit::journal.store(log.get());
     fit::Fields fields{};fields[5]=x.serial;fields[10]=93;fields[11]=94;fields[12]=302;fields[13]=501;

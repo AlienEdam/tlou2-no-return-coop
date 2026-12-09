@@ -134,7 +134,10 @@ public:
     std::optional<Packet> OutgoingAt(unsigned index,std::uint64_t serial,Clock now){
         if(index>=outgoing_.size())return {};AcquireSRWLockShared(&lock_);const auto l=link_;auto slot=outgoing_[index];ReleaseSRWLockShared(&lock_);
         if(!l.host||!l.Fresh(now)||!slot.at||now<slot.at||now-slot.at>SampleFreshMs||!Valid(slot.sample)||!Fits(slot.sample,l))return {};
-        slot.sample.age=static_cast<unsigned>(now-slot.at);return Packet{Kind::Observation,true,l.hostBoot,l.joinBoot,serial,l.run,l.encounter,slot.sample};
+        const auto& sample=slot.sample;
+        const auto kind=WantsBoundMotion(now)&&sample.sourceId&&sample.targetId&&sample.sourceGeneration?Kind::BoundMotion:Kind::Observation;
+        if(!sample.look&&kind==Kind::Observation)return {};
+        slot.sample.age=static_cast<unsigned>(now-slot.at);return Packet{kind,true,l.hostBoot,l.joinBoot,serial,l.run,l.encounter,slot.sample};
     }
     std::optional<Packet> Outgoing(std::uint64_t serial,Clock now){return OutgoingAt(0,serial,now);}
     // P1, script thread: one of its enemies hit P2's character here. Only while this link is live and P1 allows hits.

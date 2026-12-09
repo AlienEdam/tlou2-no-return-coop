@@ -25,11 +25,11 @@ struct State {
     const char* observedWriter="unobserved";std::array<float,3> proposed{};
     std::array<float,4> proposedRotation{};Time proposalFrame{};
     std::optional<Pose> beforeJump;
-    bool outage{},wasOwned{};
+    bool outage{},wasOwned{},awaitOrdinary{};Time signedEnds{},lastEndWire{},firstOrdinaryDraw{};
     void NewBody(Body next,Time now){
         body=next;boundAt=now;stream.Reset();render={};sourceGeneration=sourceSkeleton=0;
         lastSequence=look=written=writtenFrame=teleports=births=lastDraw=missed=maxMissed=maxAge=requested=reacquired=yields=ends=offerFrame=offers=duplicates=0;
-        phases={};latestOwner=Owner::Unknown;lastSite=Site::None;beforeJump.reset();outage=wasOwned=false;
+        phases={};latestOwner=Owner::Unknown;lastSite=Site::None;beforeJump.reset();outage=wasOwned=awaitOrdinary=false;signedEnds=lastEndWire=firstOrdinaryDraw=0;
         chosenSource={};offerWires={};observedFrame=refusals=guestLook=rigAt=refusedSender=receiverSkeleton=0;
         observedWriter="unobserved";proposed={};proposedRotation={};proposalFrame=0;lastSubmitted={};
     }
@@ -86,7 +86,8 @@ inline void Receive(const nr_enemy::Sample& sample,std::uint64_t scope,Time rece
        s.body.key.run!=sample.run||s.body.key.encounter!=sample.encounter||sample.sequence<=s.lastSequence||
        received<s.boundAt||received-s.boundAt<Time(sample.age)*1000)return;
     if(s.sourceGeneration&&s.sourceGeneration!=sample.sourceGeneration){
-        s.stream.Reset(s.lastSequence);s.render={};s.beforeJump.reset();
+        const auto floor=s.lastSequence;
+        s.NewBody(s.body,received);s.lastSequence=floor;s.stream.Reset(floor);
     }
     const auto old=s.stream.Latest();
     if(old&&s.beforeJump&&nr_enemy::Distance2(old->pose,sample.pose)<=16.f&&nr_enemy::Distance2(*s.beforeJump,sample.pose)>16.f){
@@ -176,7 +177,7 @@ template<class Write> bool Drive(const Body& b,const Map& m,Site site,std::uint6
         selected=s.render.Select(s.stream,frame,owner,start.frame==frame?(std::min)(us,start.us):us,us);
         generation=s.sourceGeneration;birth=s.boundAt;s.latestOwner=owner;
         if(Acquired(owner)&&!s.wasOwned){++s.yields;s.wasOwned=true;}
-        if(owner==Owner::Ordinary&&s.wasOwned){++s.ends;s.wasOwned=false;}
+        if(owner==Owner::Ordinary&&s.wasOwned){++s.ends;s.wasOwned=false;s.awaitOrdinary=true;}
     }
     if(!selected.Ready())return false;
     const auto current=[&]{
@@ -194,6 +195,7 @@ template<class Write> bool Drive(const Body& b,const Map& m,Site site,std::uint6
         if(s.body!=b)return true;
         if(s.writtenFrame==frame&&s.lastSite==site)++s.duplicates;
         s.writtenFrame=frame;s.lastSite=site;s.lastSubmitted=selected.pose;++s.written;
+        if(s.awaitOrdinary){s.firstOrdinaryDraw=frame;s.awaitOrdinary=false;}
         s.observedFrame=frame;s.observedWriter=SiteNames[static_cast<unsigned>(site)];
     }
     ordinary_transition::journal.Root(m,frame,site==Site::Setter?"host body setter":site==Site::Navigation?"host navigation":"host presentation",
@@ -201,12 +203,15 @@ template<class Write> bool Drive(const Body& b,const Map& m,Site site,std::uint6
     return true;
 }
 inline void Offer(Time scope,Time spawner,unsigned occurrence,Time host,Time guest,Time wireNumber,bool owner,bool end){
-    if(end||!Enabled())return;
+    if(!Enabled())return;
     for(auto& cell:bodies){
         const auto b=cell.load();
         if(!b.handle||b.scope!=scope||b.key.spawner!=spawner||b.key.occurrence!=occurrence||b.peer!=host||b.key.id!=guest)continue;
         auto& s=slots[b.slot];std::lock_guard guard(s.mutex);
-        if(s.body==b&&s.offerWires[owner]!=wireNumber){s.offerWires[owner]=wireNumber;++s.offers;}
+        if(s.body==b&&s.offerWires[owner]!=wireNumber){
+            s.offerWires[owner]=wireNumber;
+            if(end){s.lastEndWire=wireNumber;++s.signedEnds;}else ++s.offers;
+        }
         return;
     }
 }
@@ -256,7 +261,7 @@ inline void Draw(const nr_enemy::View& v,enemy_motion::Draw& d){
     d.hostRoot={OwnerNames[static_cast<unsigned>(owner)],writer,PhaseNames[static_cast<unsigned>(phase)],
         {sample.sequence,sample.captured,sample.received,age,s.maxAge,s.missed,s.maxMissed,s.requested,s.reacquired,
         s.offers,s.yields,s.ends,s.duplicates,s.refusals,s.sourceGeneration,s.look,s.guestLook,s.sourceSkeleton,
-        s.receiverSkeleton,s.refusedSender,s.births,s.teleports},s.phases,s.proposed,s.lastSubmitted.position,
+        s.receiverSkeleton,s.refusedSender,s.births,s.teleports,s.signedEnds,s.offerWires[1],s.offerWires[0],s.lastEndWire,s.firstOrdinaryDraw},s.phases,s.proposed,s.lastSubmitted.position,
         s.proposedRotation,s.lastSubmitted.rotation,s.proposalFrame==frame,wrote};
 }
 inline bool Present(const Body& b,const Map& m,std::uint64_t now){

@@ -20,7 +20,7 @@ using RefusalSink=void(*)(Time,Time,unsigned,Time,unsigned,unsigned,unsigned);
 inline std::atomic<RefusalSink> refused{};
 using OfferSink=void(*)(Time,Time,unsigned,Time,Time,Time,bool,bool);
 inline std::atomic<OfferSink> offered{};
-inline constexpr std::array EvidenceFields{"sequence","captureUs","receiveUs","ageUs","maxAgeUs","missed","maxMissed","requests","reacquired","offers","accepted","ends","duplicates","animationRefusals","hostGeneration","hostLook","guestLook","hostSkeleton","guestSkeleton","refusedSkeleton","births","relocations"};
+inline constexpr std::array EvidenceFields{"sequence","captureUs","receiveUs","ageUs","maxAgeUs","missed","maxMissed","requests","reacquired","offers","accepted","handbacks","duplicates","animationRefusals","hostGeneration","hostLook","guestLook","hostSkeleton","guestSkeleton","refusedSkeleton","births","relocations","signedEnds","lastOwnerOffer","lastPeerOffer","lastEndWire","firstOrdinaryDraw"};
 struct DrawEvidence {
     const char* owner{};const char* writer{};const char* phase{};
     std::array<Time,EvidenceFields.size()> fields{};

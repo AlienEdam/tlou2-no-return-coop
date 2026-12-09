@@ -1777,7 +1777,7 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
     PoseAdapter native(base,context);
     static std::uint64_t scriptFrame{};
     native.scriptFrame=++scriptFrame;
-    if(requestHostMotion.load()&&!link.host)host_root::Roster(native,link,version,active&&authority&&link.Fresh(now)&&!native_join::practiceProfile);
+    if(requestHostMotion.load()&&!link.host)host_root::Roster(native,link,version,active&&authority&&!native_join::practiceProfile);
     BeginChaseFrame(native.scriptFrame);
     native.recoveryDue=recoverySweep.Due(active&&authority&&!native_join::practiceProfile,link,version,now);
     native.rootCandidates=game.rootCandidates;

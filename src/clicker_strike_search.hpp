@@ -255,13 +255,13 @@ inline unsigned char __fastcall FitClicker(Id definition,Id scratch,unsigned cha
     SetLastError(error);
     return result;
 }
-inline unsigned char __fastcall Fit(Id definition,Id scratch,unsigned char mode,Id params,Id a,Id b,Id c,Id d,
+inline unsigned char FitObserved(bool worker,Id definition,Id scratch,unsigned char mode,Id params,Id a,Id b,Id c,Id d,
                                     unsigned char e,unsigned index,unsigned char flags){
     namespace sc=search_capture;
     if(!sc::Enabled())return FitClicker(definition,scratch,mode,params,a,b,c,d,e,index,flags);
     const auto last=GetLastError();
     sc::Rating rating{sc::Lookup(params)};
-    rating.worker=reinterpret_cast<Id>(_ReturnAddress())==mem::game+0xe409fe;
+    rating.worker=worker;
     rating.common=a;
     if(rating.key&&definition)mem::Read(definition,rating.move);
     sc::Note(rating.key,[&](auto& search){
@@ -274,6 +274,10 @@ inline unsigned char __fastcall Fit(Id definition,Id scratch,unsigned char mode,
     const auto after=GetLastError();
     sc::Note(rating.key,[&](auto& search){if(search.press.press)if(auto* leaf=search.Entry(rating.move))++(result?leaf->accepted:leaf->declined);});
     SetLastError(after);return result;
+}
+inline unsigned char __fastcall Fit(Id definition,Id scratch,unsigned char mode,Id params,Id a,Id b,Id c,Id d,
+                                    unsigned char e,unsigned index,unsigned char flags){
+    return FitObserved(reinterpret_cast<Id>(_ReturnAddress())==mem::game+0xe409fe,definition,scratch,mode,params,a,b,c,d,e,index,flags);
 }
 inline bool Prepare(Id base,Id (*scope)()){
     if(!enabled&&!search_capture::Enabled())return true;
