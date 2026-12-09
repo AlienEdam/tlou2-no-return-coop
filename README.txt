@@ -15,11 +15,12 @@ Play
    LAN and VPN use UDP ports 28772 and 28773.
 3. Both players arrive in the host's hideout and pick the encounter from the host's board.
 
-Paired host-motion test
-In NoReturnStandalone.ini under [NoReturnStandalone], use PartnerRoot=legacy and
-SignedPairPlayback=native on both PCs. Run one arm with EnemyCopyMotion=local
-and the other with EnemyCopyMotion=host. Match the map, seed, roles and loadout.
-Missing or unknown motion settings use local. The earlier puppet option remains available.
+Infected movement
+EnemyCopyMotion=host is the default in NoReturnStandalone.ini. The guest follows
+signed host movement for ordinary infected. Use local or puppet to select an earlier mode.
+A missing, empty or unknown value selects host. Status records unknown values and
+the active mode. Without fresh bound motion from the host, the guest uses local movement.
+Human enemies keep their existing movement. The host can supply either guest setting.
 TraceRescueSearch=1 records rescue searches. TraceFitVm=1 adds worker fit records
 to the private crash and freeze journal. Both diagnostic switches default to 0.
 

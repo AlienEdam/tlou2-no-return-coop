@@ -515,3 +515,6 @@ PASS r356 ordinary stock burst witness, copied projectile identity, missing mask
 PASS r356 stock actor mask event retains authored UV, index and joint through source, wire and immutable local event
 PASS r357 six stock rescue programs cover every failure, bind refusal, unmatched root, pass and disabled trace
 PASS r357 archived shooter wounds, blood on all thirteen hits and single classified refusal for an older mask request
+PASS r357 human holder shot, melee and finisher settle once through 313 notices and preserve offensive P1
+PASS r357 invalid JOIN presses defer feedback and preserve the valid next submission
+PASS r357 infected motion defaults to host with scoped capability and local fallback

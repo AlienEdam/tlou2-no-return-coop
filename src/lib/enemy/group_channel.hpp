@@ -9,14 +9,15 @@ class Channel {
     // dev4. P1: its enemies' recent hits on P2's character, each sent in every pass for HitLifeMs.
     // P2: hits not yet applied, and the serials already taken, so a resent hit lands once.
     unsigned localCapabilities_{},peerCapabilities_{};bool peerOffered_{};
-    Clock rootRequestAt_{};std::uint64_t rootRequestSerial_{};
+    std::atomic<std::uint64_t> motionEpoch_{1};
+    Clock boundMotionAt_{},rootRequestAt_{};std::uint64_t rootRequestSerial_{};
     std::array<HitSlot,16> outHits_{};std::uint64_t hitSerial_{};unsigned outNext_{};
     std::array<Hit,32> inbox_{};unsigned inboxCount_{};std::uint64_t highestHit_{},seenHitBits_{};
     static bool SameEnemy(const Sample& a,const Sample& b){return a.spawner==b.spawner&&a.occurrence==b.occurrence;}
     static Slot* Find(std::array<Slot,128>& slots,const Sample& s){
         Slot* empty=nullptr;for(auto& slot:slots){if(slot.sample.spawner&&SameEnemy(slot.sample,s))return &slot;if(!slot.sample.spawner&&!empty)empty=&slot;}return empty;
     }
-    void ClearHits(){outHits_={};outNext_=0;inbox_={};inboxCount_=0;highestHit_=seenHitBits_=0;peerCapabilities_=0;peerOffered_=false;rootRequestAt_=rootRequestSerial_=0;}
+    void ClearHits(){outHits_={};outNext_=0;inbox_={};inboxCount_=0;highestHit_=seenHitBits_=0;peerCapabilities_=0;peerOffered_=false;boundMotionAt_=rootRequestAt_=rootRequestSerial_=0;++motionEpoch_;}
 public:
     std::atomic<std::uint64_t> received{},rejected{},sent{},captures{},capacityRejected{};
     // dev7: why packets were turned away, one count each (dev17 could only say how many).
@@ -24,6 +25,9 @@ public:
         rejectEncounter{},rejectOfferOld{},rejectSample{};
     std::atomic<std::uint64_t> hitsQueued{},hitsQueueRefused{},hitsSent{},hitsReceived{},hitDuplicates{},hitInboxFull{};
     void LinkState(Link link){AcquireSRWLockExclusive(&lock_);if(!link.Same(link_)){outgoing_={};incoming_={};peerAt_=offerSerial_=0;ClearHits();}
+        else if(link_.connected!=link.connected||link_.enabled!=link.enabled||link_.host!=link.host){
+            boundMotionAt_=rootRequestAt_=rootRequestSerial_=0;++motionEpoch_;
+        }
         link_=link;ReleaseSRWLockExclusive(&lock_);}
     // dev5: a pairing change (join code) forgets everything about the old friend, even if the boot pair were reused:
     // enemy slots, queued and received hits, offers and peer capabilities. Counters are kept for the status file.
@@ -34,6 +38,12 @@ public:
     void SetCapabilities(unsigned capabilities){AcquireSRWLockExclusive(&lock_);localCapabilities_=capabilities&CapKnown;ReleaseSRWLockExclusive(&lock_);}
     // What the other PC last offered for this link; nothing until it has offered.
     unsigned PeerCapabilities(){AcquireSRWLockShared(&lock_);const auto v=peerOffered_?peerCapabilities_:0u;ReleaseSRWLockShared(&lock_);return v;}
+    std::uint64_t MotionEpoch()const{return motionEpoch_.load(std::memory_order_relaxed);}
+    bool HasBoundMotion(Clock now,Clock maxAge){
+        AcquireSRWLockShared(&lock_);
+        const bool fresh=!link_.host&&link_.Fresh(now)&&boundMotionAt_&&now>=boundMotionAt_&&now-boundMotionAt_<=maxAge;
+        ReleaseSRWLockShared(&lock_);return fresh;
+    }
     bool WantsBoundMotion(Clock now){
         AcquireSRWLockShared(&lock_);
         const bool wanted=link_.host&&rootRequestAt_&&now>=rootRequestAt_&&now-rootRequestAt_<=PeerFreshMs;
@@ -114,6 +124,7 @@ public:
                 next.lookSinceSequence=sameLook?prior.lookSinceSequence:next.sequence;
                 next.lookSinceUs=sameLook?prior.lookSinceUs:(next.attack.episode?next.attack.capturedUs:next.capturedUs);
                 next.received=now;slot->sample=next;slot->at=now;slot->serial=p.serial;
+                if(p.kind==Kind::BoundMotion&&now>=next.age)boundMotionAt_=(std::max)(boundMotionAt_,now-next.age);
             }else if(!slot)++capacityRejected;
         }
         // Duplicate/stale samples never renew either the entity or peer lease.

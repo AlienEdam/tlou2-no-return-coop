@@ -10,6 +10,7 @@
 #include "runner_trace.hpp"
 #include "third_party/minhook/include/MinHook.h"
 #include <mutex>
+#include <iomanip>
 #include "enemy_transport.hpp"
 #include "enemy_wound_pins.hpp"
 #include "enemy_wound_fiber.hpp"
@@ -810,6 +811,23 @@ inline bool OrdinaryHostPair(const Track& t,const enemy_animation::Map& m,const 
 }
 inline std::atomic<bool> experimentalInfectedRoot{};
 inline std::atomic<ordinary_locator::CopyMotion> copyMotion{ordinary_locator::CopyMotion::Local};
+inline std::mutex motionSettingMutex;
+inline std::string unknownMotionSetting;
+inline std::string MotionStatus(){
+    const auto mode=copyMotion.load();
+    const char* selected=mode==ordinary_locator::CopyMotion::Host?"host":mode==ordinary_locator::CopyMotion::Puppet?"puppet":"local";
+    const bool configured=mode==ordinary_locator::CopyMotion::Host;
+    const auto link=channel.Raw();
+    const bool following=configured&&!native_join::practiceProfile&&!link.host&&link.connected&&channel.HasBoundMotion(GetTickCount64(),host_motion::FreshUs/1000);
+    const char* why=!configured?"explicit setting":native_join::practiceProfile?"practice mode":
+        link.host?"host simulates its own actors":!link.connected?"waiting for peer":
+        !following?"peer has supplied no fresh bound motion":"fresh authenticated bound motion";
+    const char* effective=!configured?selected:following?"host":"local";
+    std::lock_guard guard(motionSettingMutex);
+    return std::string(",\"enemyCopyMotion\":\"")+selected+"\",\"infectedMotionEffective\":\""+effective+
+        "\",\"infectedMotionReason\":\""+why+"\",\"unknownEnemyCopyMotion\":"+
+        (unknownMotionSetting.empty()?"null":("\""+unknownMotionSetting+"\""));
+}
 inline bool PuppetKind(infected_archetype::Kind kind){
     return copyMotion.load(std::memory_order_relaxed)==ordinary_locator::CopyMotion::Puppet&&infected_archetype::OrdinaryRoot(kind);
 }
@@ -821,9 +839,20 @@ inline void ReadRootLocatorOption(const wchar_t* ini){
     wchar_t value[16]{};
     GetPrivateProfileStringW(L"NoReturnStandalone",L"ExperimentalInfectedRoot",L"0",value,16,ini);
     experimentalInfectedRoot.store(std::wstring_view(value)==L"1");
-    GetPrivateProfileStringW(L"NoReturnStandalone",L"EnemyCopyMotion",L"local",value,16,ini);
+    std::wstring setting(64,L'\0');
+    while(GetPrivateProfileStringW(L"NoReturnStandalone",L"EnemyCopyMotion",L"",setting.data(),static_cast<DWORD>(setting.size()),ini)==setting.size()-1&&setting.size()<32768)
+        setting.resize(setting.size()*2);
+    setting.resize(std::wcslen(setting.c_str()));
     using M=ordinary_locator::CopyMotion;
-    const auto mode=_wcsicmp(value,L"host")==0?M::Host:_wcsicmp(value,L"puppet")==0?M::Puppet:M::Local;
+    const auto mode=_wcsicmp(setting.c_str(),L"local")==0?M::Local:_wcsicmp(setting.c_str(),L"puppet")==0?M::Puppet:M::Host;
+    std::ostringstream unknown;
+    if(mode==M::Host&&!setting.empty()&&_wcsicmp(setting.c_str(),L"host")!=0){
+        for(wchar_t c:setting){
+            if(c>=32&&c<127&&c!=L'"'&&c!=L'\\')unknown<<static_cast<char>(c);
+            else unknown<<"\\u"<<std::hex<<std::setw(4)<<std::setfill('0')<<static_cast<unsigned>(c);
+        }
+    }
+    {std::lock_guard guard(motionSettingMutex);unknownMotionSetting=unknown.str();}
     copyMotion.store(mode);requestHostMotion.store(mode==M::Host);
     host_motion::refused.store(mode==M::Host?&host_root::AnimationRefusal:nullptr);
     host_motion::offered.store(mode==M::Host?&host_root::Offer:nullptr);
@@ -2093,7 +2122,7 @@ inline std::string Status(){
         ",\"rootsAtNativeDrawTime\":"+number(drawTimedRoots)+",\"r97TimelineRootDraws\":"+number(commandRoots)+",\"hostRenderRootCaptures\":"+number(projectionReads)+",\"parkedPendingHost\":"+number(parked)+",\"hostSamples\":"+number(channel.captures)+",\"motionPacketsSent\":"+number(channel.sent)+
         ",\"motionPacketsReceived\":"+number(channel.received)+",\"rootApplications\":"+number(rootsApplied)+",\"rootRefusals\":"+number(rootRefused)+
         ",\"pairedRenderRoots\":"+number(enemy_animation::shownVictimRoots)+",\"pairedRenderRootsRestored\":"+number(enemy_animation::restoredVictimRoots)+
-        ",\"enemyCopyMotion\":\""+(requestHostMotion.load()?"host":copyMotion.load()==ordinary_locator::CopyMotion::Puppet?"puppet":"local")+"\""+
+        MotionStatus()+
         ",\"postBlendRoots\":"+number(rootBoundaries)+",\"poseRootsVerified\":"+number(visualRoots)+",\"motionFallbackRoots\":"+number(fallbackRoots)+",\"ordinaryJumpGlides\":"+number(ordinaryJumpGlides)+",\"experimentalInfectedRoot\":"+(experimentalInfectedRoot.load()?"true":"false")+",\"motionCorrections\":"+infected_motion_counts::counts.Json()+",\"timedTargetRefusals\":"+number(timedTargetRefusals)+",\"postBlendRootWrites\":"+number(rootWrites)+
         ",\"boundedRootCorrections\":"+number(boundedRoots)+",\"hostRelocations\":"+number(hostRelocations)+",\"localRootObservations\":"+number(nativeHandoffs)+",\"guestDefenseRenderRoots\":"+number(defenseRoots)+
         ",\"guestDefensePhysicalPreparations\":"+number(defensePrepared)+",\"guestDefenseReleaseRoots\":"+number(defenseHandoffs)+",\"guestDefenseAnimatedRoots\":"+number(defenseAnimated)+

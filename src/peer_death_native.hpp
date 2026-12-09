@@ -56,7 +56,7 @@ std::optional<encounter_join::NativeDeathObservation> InfectedDeathObservation(
         return true;
     },stable,r97_melee::StandingStruggle);
     if(observed&&encounter_join::MarkHeldVictim(*observed,[&](unsigned seat){
-        return seats[seat].slot&&r28_grab::InfectedHoldsPlayer(mem::game,victimBody,victim.handle.generation,
+        return seats[seat].slot&&r28_grab::EnemyHoldsPlayer(mem::game,victimBody,victim.handle.generation,
                                                                bodies[seat+1],actors[seat+1].handle.generation,seat)&&stable();
     }))r28_grab::roleRescues.fetch_add(1,std::memory_order_relaxed);
     return observed;

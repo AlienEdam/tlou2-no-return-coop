@@ -28,6 +28,11 @@ inline void Run(unsigned kind=2){
     const auto config=std::filesystem::temp_directory_path()/(L"r330-root-"+std::to_wstring(GetCurrentProcessId())+L".ini");
     {std::ofstream empty(config);empty<<"[NoReturnStandalone]\n";}
     en::ReadRootLocatorOption(config.c_str());
+    Require(en::requestHostMotion&&en::copyMotion==standalone::ordinary_locator::CopyMotion::Host,"missing mode selects host");
+    Require(WritePrivateProfileStringW(L"NoReturnStandalone",L"EnemyCopyMotion",L"",config.c_str())!=0,"explicit empty mode");
+    en::ReadRootLocatorOption(config.c_str());Require(en::requestHostMotion,"empty mode selects host");
+    Require(WritePrivateProfileStringW(L"NoReturnStandalone",L"EnemyCopyMotion",L"local",config.c_str())!=0,"explicit archived local mode");
+    en::ReadRootLocatorOption(config.c_str());Require(!en::requestHostMotion,"local overrides the default");
     const auto enabled=[&]{return en::RootLocatorEnabled(static_cast<Kind>(kind));};
     Require(enabled()==(kind==2),"only registered stalkers start enabled");
     const auto option=[&](const wchar_t* value){
@@ -163,9 +168,25 @@ inline void Run(unsigned kind=2){
             s.pose.position=pos;s.pose.rotation={0,.70710678f,0,.70710678f};
             nr_enemy::Packet p{nr_enemy::Kind::BoundMotion,true,hostBoot,guestBoot,serial,link.run,link.encounter,s},decoded{};
             Require(signer.Read(signer.Sign(p),decoded)&&en::channel.Receive(decoded,GetTickCount64()),"scoped host payload authenticated");
-            hr::Receive(decoded.sample,map.scope,ea::Micros());
+            hr::Receive(decoded.sample,map.scope,ea::Micros());return decoded;
         };
-        stalkerScene.render.frame=15220;authenticated(LanDraw);
+        Require(!en::channel.HasBoundMotion(GetTickCount64(),hm::FreshUs/1000)&&en::MotionStatus().find("no fresh bound motion")!=std::string::npos,"ordinary offers leave the guest on the named local fallback");
+        stalkerScene.render.frame=15220;const auto firstBound=authenticated(LanDraw);
+        Require(en::channel.HasBoundMotion(GetTickCount64(),hm::FreshUs/1000),"authenticated bound sample enables ordinary guest host motion");
+        native_join::practiceProfile=true;
+        Require(!hr::Enabled()&&en::MotionStatus().find("practice mode")!=std::string::npos,"practice uses local simulation");
+        native_join::practiceProfile=false;
+        auto remote=std::make_unique<nr_enemy::Channel>();
+        auto authority=link;authority.host=true;remote->LinkState(authority);
+        nr_enemy::Packet interest{nr_enemy::Kind::RootInterest,false,hostBoot,guestBoot,1,link.run,link.encounter},request{};
+        Require(signer.Read(signer.Sign(interest),request)&&remote->Receive(request,Read::tick)&&remote->WantsBoundMotion(Read::tick),"host configured local still serves a requesting guest");
+        auto peer=std::make_unique<nr_enemy::Channel>();peer->LinkState(link);
+        Require(peer->Receive(firstBound,Read::tick)&&peer->HasBoundMotion(Read::tick,hm::FreshUs/1000),"peer supplies a bound sample");
+        auto reconnect=link;reconnect.connected=false;peer->LinkState(reconnect);peer->LinkState(link);
+        Require(!peer->HasBoundMotion(Read::tick,hm::FreshUs/1000),"reconnect clears peer evidence");
+        auto nextRoom=link;++nextRoom.encounter;peer->LinkState(nextRoom);
+        Require(!peer->Receive(firstBound,Read::tick)&&!peer->HasBoundMotion(Read::tick,hm::FreshUs/1000),"new encounter rejects the old bound sample");
+        std::puts("PASS r357 infected motion defaults to host with scoped capability and local fallback");
         hr::AnimationRefusal(map.scope,spawner,view.key.occurrence,map.id,map.generation,92,37);
         const auto submitHost=[&](hm::Site site,xyz expected){
             return hr::Drive(bound,map,site,GetTickCount64(),[&](const Pose& selected,const auto& current){
@@ -207,7 +228,7 @@ inline void Run(unsigned kind=2){
         hr::Birth(view,ea::Micros());++stalkerScene.render.frame;
         Require(!submitHost(hm::Site::Presenter,PcStock),"signed birth invalidates the old stream");
         hr::Publish(view.slot,{},ea::Micros());hr::controller=oldController;en::worldActive=oldWorld;
-        Require(WritePrivateProfileStringW(L"NoReturnStandalone",L"EnemyCopyMotion",nullptr,config.c_str())!=0,"restore default motion");
+        Require(WritePrivateProfileStringW(L"NoReturnStandalone",L"EnemyCopyMotion",L"local",config.c_str())!=0,"select explicit local for archived control");
         en::ReadRootLocatorOption(config.c_str());
         std::puts("PASS r347 matched roster drives three ordinary writers through animation refusal");
     }
@@ -399,7 +420,7 @@ inline void Run(unsigned kind=2){
         en::ReadRootLocatorOption(config.c_str());
     };
     choose(L"unsupported");
-    Require(!en::PuppetKind(static_cast<Kind>(kind)),"invalid mode selects local");
+    Require(en::requestHostMotion&&en::MotionStatus().find("unsupported")!=std::string::npos,"invalid setting records its value and selects host");
     option(L"0");choose(L"puppet");
     Require(en::PuppetKind(static_cast<Kind>(kind))&&!en::PuppetKind(Kind::Ambiguous),"puppet works independently of the legacy opt-in");
     enemy_puppet_tests::ClockControls();

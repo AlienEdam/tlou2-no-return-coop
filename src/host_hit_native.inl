@@ -31,12 +31,18 @@ inline void ServiceRelocatedShot(void* context,hits::Scope scope,std::uint64_t n
     if(!shot.SameLife(row)||row.reportedShot!=shot.serial)return;
     Actor victim{};std::uintptr_t body{},component{};float hp{};
     if(!LookupHitBody(context,row.key.id,victim,body)||!PriorHandleCurrentOrVacant(shot.original,victim)||
-       (enemy_animation::Family(body)!=2&&!InfectedHealthTarget(native::game,body))||!ReadHealth(native::game,victim,body,0,component,hp)||
+       !enemy_animation::Family(body)||!ReadHealth(native::game,victim,body,0,component,hp)||
        practice::Exact(victim.id,component))return;
     const hits::Stamp fresh{row.key.book,victim.handle.generation,victim.handle.slot,component};
     enemies::Game game{context};
     const bool human=enemy_animation::Family(body)==2;
-    const bool ready=game.PeerDeathState(victim.id)==encounter_join::PeerDeath::Ready;
+    const auto maySettle=[&]{
+        if(native_join::practiceProfile.load())return false;
+        if(game.PeerDeathState(victim.id)==encounter_join::PeerDeath::Ready)return true;
+        return human&&terminal_finisher::probePhysical&&
+            terminal_finisher::probePhysical(body,victim.id,nullptr)==terminal_finisher::Physical::Target;
+    };
+    const bool ready=maySettle();
     if(!ready&&human)terminal_finisher::journal.Record(terminal_finisher::Identity(scope,shot.target,row),
         terminal_finisher::Note::RoleHold,now,&shot.contact,true);
     if(!shot.CanSettle(row,fresh,hp,ready))return;
@@ -49,7 +55,7 @@ inline void ServiceRelocatedShot(void* context,hits::Scope scope,std::uint64_t n
     if(human){
         const auto live=enemies::book.TrialView(shot.target.spawner,shot.target.occurrence);
         const auto settled=terminal_finisher::ReserveRelocatedHuman(enemies::book,shot,live,{fresh,body},hp,
-            game.PeerDeathState(victim.id)==encounter_join::PeerDeath::Ready&&victim.Matches(body)&&enemy_animation::Family(body)==2,
+            maySettle()&&victim.Matches(body)&&enemy_animation::Family(body)==2,
             PriorHandleCurrentOrVacant(shot.original,victim),now);
         if(settled!=hits::Result::Retry)relocatedShots.Finish(shot);
         return;
@@ -144,11 +150,17 @@ struct NativeHost {
     }
     std::optional<hits::Result> AdmitFinisher(const hits::Event& e,hits::Progress& p){
         if(!Current(e))return hits::Result::Retry;
+        if(native_join::practiceProfile.load())return {};
         row=enemies::book.TrialView(e.target.spawner,e.target.occurrence);
+        const bool found=!row.killed&&LookupHitBody(context,e.target.hostId,victim,address);
+        if(!row.killed&&!found){
+            if(e.finisher)return hits::Result::Retry;
+            return {};
+        }
+        if(found&&!terminal_finisher::SupportedVictim(enemy_animation::Family(address),practice::Exact(victim.id),row.friendly))return {};
         const auto observe=[&](terminal_finisher::Binding& b,float& hp){
             std::uintptr_t component{};
-            if(!row.killed&&LookupHitBody(context,e.target.hostId,victim,address)&&InfectedHealthTarget(native::game,address)&&
-               ReadHealth(native::game,victim,address,0,component,hp)&&!practice::Exact(victim.id,component))
+            if(found&&ReadHealth(native::game,victim,address,0,component,hp)&&!practice::Exact(victim.id,component))
                 b={{row.key.book,victim.handle.generation,victim.handle.slot,component},address};
         };
         const auto now=GetTickCount64();
@@ -224,7 +236,7 @@ struct NativeHost {
             if(human&&pendingImpact)terminal_finisher::journal.StampChange(terminal_finisher::Identity(e.scope,e.target,row),
                 e,p.victim,stamp,GetTickCount64());
             if(pendingImpact&&hp>0&&PriorHandleCurrentOrVacant(p.victim,victim)&&
-               (human||InfectedHealthTarget(native::game,address))&&!practice::Exact(victim.id,component))
+               terminal_finisher::SupportedVictim(enemy_animation::Family(address),practice::Exact(victim.id,component),row.friendly))
                 relocatedShots.Remember(e,p,row,stamp);
             return {pendingImpact?H::TerminalUnconfirmed:H::Refused,{},0,0,0,0,{},"original actor or health binding changed"};
         }
@@ -327,7 +339,7 @@ struct NativeHost {
             const auto state=game.PeerDeathState(victim.id);
             if(state!=encounter_join::PeerDeath::Ready){
                 if(state==encounter_join::PeerDeath::Paired&&hits::TerminalImpact(e)&&
-                   InfectedHealthTarget(native::game,address)){
+                   !native_join::practiceProfile.load()&&terminal_finisher::SupportedVictim(enemy_animation::Family(address),practice::Exact(victim.id,obs.victim.component),row.friendly)){
                     std::uintptr_t component{};float hp{};
                     if(ReadHealth(native::game,victim,address,obs.victim.component,component,hp)&&current())
                         hits::RecordPairedLethalShot(enemies::book,e,row,obs.victim,hp,receivedAt,GetTickCount64());

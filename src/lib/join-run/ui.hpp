@@ -320,11 +320,10 @@ inline void __fastcall BoxMessageHook(void* page,const void* message) {
             prompt.attempt.outcome=address_entry::Outcome::Failed;CloseAddress();return;
         }
         const std::string value=text.data();const std::wstring wide(value.begin(),value.end());
-        if(!prompt.attempt.Accept(ticket,wide)){
+        if(!prompt.attempt.Submit(ticket,wide,shared.frames.load())){
             ++shared.addressInvalid;
             shared.addressCheck="invalid_address";
-            native_address::SetText(native_address::Member(reinterpret_cast<std::uintptr_t>(page),0x950),native_address::Invalid);
-            native::TakeFocus(field);return;
+            return;
         }
         shared.addressCheck="submitted";
     }
@@ -406,11 +405,15 @@ inline void AddressFrame(Scene scene) {
     if(prompt.page){
         if(!current||ticket!=prompt.attempt.ticket){prompt.attempt.Cancel();CloseAddress();return;}
         if(!prompt.closing&&shared.frames>prompt.created+1){
+            if(prompt.pageLife.Get()!=reinterpret_cast<std::uintptr_t>(prompt.page))return;
             // Native button bindings can apply their stock YES/NO text after
             // construction. Set the actual bound labels after activation.
             if(!native_address::ButtonLabels(reinterpret_cast<std::uintptr_t>(prompt.page)))++shared.addressLabelFailures;
             const auto field=prompt.field.Get();
-            if(!prompt.focused){
+            if(prompt.attempt.TakeInvalid(ticket,shared.frames.load())&&field){
+                native_address::SetText(native_address::Member(reinterpret_cast<std::uintptr_t>(prompt.page),0x950),native_address::Invalid);
+                if(native::TakeFocus(field)&&native::FocusedWidget()==field)prompt.focused=true;
+            }else if(!prompt.focused){
                 if(field&&native::TakeFocus(field)&&native::FocusedWidget()==field){prompt.focused=true;shared.addressCheck="editing";}
                 else if(GetTickCount64()-prompt.openedAt>5000){prompt.attempt.outcome=address_entry::Outcome::Failed;CloseAddress();}
             }

@@ -88,7 +88,7 @@ Phase NativePhase(std::uintptr_t game,std::uintptr_t enemyActor,std::uint32_t en
     };
     return ResolveNative(enemyActor,playerActor,bound,action,sides);
 }
-bool InfectedHoldsPlayer(std::uintptr_t game,std::uintptr_t enemyActor,std::uint32_t enemyGeneration,
+bool EnemyHoldsPlayer(std::uintptr_t game,std::uintptr_t enemyActor,std::uint32_t enemyGeneration,
                          std::uintptr_t playerActor,std::uint32_t playerGeneration,unsigned seat){
     namespace mem=native_join::native;
     if(seat>1||!enemyGeneration||!playerGeneration||!playerActor||!enemyActor||playerActor==enemyActor||

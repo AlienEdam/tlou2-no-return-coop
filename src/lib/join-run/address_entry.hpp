@@ -22,6 +22,19 @@ struct Attempt {
         join_flow::Endpoint parsed{};if(!Parse(value,port,parsed))return false;
         text=value;destination=parsed;outcome=Outcome::Accepted;return true;
     }
-    void Cancel(){if(outcome==Outcome::Editing)outcome=Outcome::Cancelled;}
+    // A button callback may still be unwinding stock navigation. Re-resolve its
+    // page and field on the next UI frame before changing either widget.
+    std::optional<std::uint64_t> invalidAt;
+    bool Submit(std::uint64_t current,const std::wstring& value,std::uint64_t frame){
+        if(current!=ticket||outcome!=Outcome::Editing)return false;
+        if(Accept(current,value)){invalidAt.reset();return true;}
+        if(!invalidAt)invalidAt=frame;
+        return false;
+    }
+    bool TakeInvalid(std::uint64_t current,std::uint64_t frame){
+        if(!invalidAt||frame<=*invalidAt)return false;
+        invalidAt.reset();return outcome==Outcome::Editing&&current==ticket;
+    }
+    void Cancel(){invalidAt.reset();if(outcome==Outcome::Editing)outcome=Outcome::Cancelled;}
 };
 }

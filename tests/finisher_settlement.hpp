@@ -55,6 +55,7 @@ struct Host : host_hit_fixture::Roster {
     melee::Messages stages{melee::Stream::PlayerDodges};
     nr_enemy::Link link{};
     h::Event e;tf::Binding bound{};std::array<Controller,3> actors{};
+    unsigned family{1};
     float hp,entryHp{};unsigned originalGeneration,writes{},deaths{},advances{},ordinary{};
     unsigned releasing{},releaseAnimations{},ordinaryInputReturns{};
     bool terminal{},unconfirmed{},stable{true},injectedRefusal{};
@@ -124,6 +125,7 @@ struct Host : host_hit_fixture::Roster {
         }
     }
     std::optional<h::Result> AdmitFinisher(const h::Event& hit,h::Progress& p){
+        if(!tf::SupportedVictim(family,false,Row().friendly))return {};
         const auto observe=[&](tf::Binding& b,float& value){b=bound;value=hp;};
         if(hit.finisher)return tf::Admit(*book,hit,p,Row(),now,observe);
         return tf::AdmitPair(*book,hit,p,Row(),now,observe,[&](auto){return tf::ClassifyPhysical(actors);});
@@ -201,6 +203,50 @@ struct Host : host_hit_fixture::Roster {
     }
     void Poll(){book->AfterStandaloneFrame(*this,ej::VmCallSite,1);CheckWave();}
 };
+inline void HumanVictim(){
+    // The first variant is the archived guest shot and its 313 numbered notices.
+    // The others change just the cause, stock part or ordered physical role.
+    auto c=contacts[0];c.hostBoot=15531573206062550374ULL;c.guestBoot=16966198244578188447ULL;
+    c.run=c.encounter=1;c.spawner=492604962505519556ULL;c.occurrence=0;c.guestId=c.hostId=9494768692265860641ULL;
+    c.generation=35495;c.guestGeneration=23250;c.serial=8;c.at=26996656;c.hp=c.loss=100;
+    c.weapon=2480600429267913356ULL;
+    Check(!tf::SupportedVictim(2,true,false)&&!tf::SupportedVictim(2,false,true)&&
+          !tf::SupportedVictim(0,false,false)&&!tf::SupportedVictim(3,false,false),"practice, friendly and unsupported exclusions");
+    const auto originalGame=enemy_animation::game;
+    enemy_animation::game=0x10000000;
+    for(unsigned i=0;i<3;++i){
+        const auto table=enemy_animation::game+enemy_death::retail::Classes[i];
+        Check(enemy_animation::Family(reinterpret_cast<std::uintptr_t>(&table))==(i?2u:1u),"all three verified retail enemy tables");
+    }
+    enemy_animation::game=originalGame;
+    for(unsigned i=0;i<5;++i){
+        c.guestBoot+=i!=0;auto host=std::make_unique<Host>(c);auto& f=*host;f.family=2;
+        const bool offensive=i==4;
+        f.SetRole(offensive?Physical::Role:Physical::Target);
+        Check(tf::ClassifyPhysical(f.actors)==(offensive?tf::Physical::Role:tf::Physical::Target),"ordered human P1 attacker and defender roles");
+        const bool gun=i==0||i==3||offensive;
+        if(gun){
+            const std::array<float,4> point{400.290161f,3.002869f,238.127472f,2.973882f};
+            const std::array<float,4> ray{-.645973f,-.028610f,.762824f,-.009605f};
+            h::Event shot{f.e.scope,c.serial,f.e.target,1020,h::Cause::Bullet};shot.health={100,0};
+            shot.bullet={c.weapon,{},{ray[0],ray[1],ray[2]},h::BulletWorld{point,ray[3],1,0}};
+            shot.blow={c.weapon,0,{},{},i==3?h::BlowCause::Gun:h::BlowCause::Headshot,h::BlowDetail::MissingPart};f.e=shot;
+        }else if(i==1){f.ReceiveStage(StageWire(c));}
+        else{f.e.finisher={};f.e.blow.cause=h::BlowCause::Melee;}
+        const auto payload=HitWire(f.e);f.channel.Receive(payload,f.now);f.Drain();f.Poll();
+        if(offensive){
+            Check(!f.deaths&&!f.writes&&f.hp==100,"P1's offensive human action remains active");
+            f.SetRole(Physical::Released);f.now+=ej::EnemyPollMs+1;f.Poll();
+        }else{
+            Check(f.releasing==1&&f.releaseAnimations==1,"stock ended the human hold");
+            f.ReturnInput();Check(f.ordinaryInputReturns==1,"P1 regained ordinary input");
+        }
+        for(unsigned n=0;n<(i==0?313u:2u);++n){f.Notice(gun?c.serial:0);++f.now;}
+        f.channel.Receive(payload,f.now);f.Drain();f.now+=ej::EnemyPollMs+1;f.Poll();
+        Check(f.hp==0&&f.writes==1&&f.deaths==1&&f.advances==1&&!f.ordinary,"human kill gives one stock death and one occurrence credit");
+    }
+    std::puts("PASS r357 human holder shot, melee and finisher settle once through 313 notices and preserve offensive P1");
+}
 inline void VictimPairControls(){
     auto c=contacts[0];c.hostBoot+=300;c.hp=100;c.generation=61801;c.guestGeneration=62588;
     c.spawner=5454861603677196160ULL;c.occurrence=1;c.guestId=c.hostId=14514634894673008242ULL;c.serial=13;
@@ -366,7 +412,7 @@ inline void Run(){
             <<" stock "<<f.writes<<" deaths "<<f.deaths<<" advances "<<f.advances<<" noticeDeliveries "<<c.notices<<"\n";
     }
     Check(totalDeaths==13&&totalAdvances==13&&runTwoNotices==325&&victimEntries==2,"independent owner-zero population and run-2 duplicate counts");
-    Controls();VictimPairControls();tf::lookup=originalLookup;Host::active=nullptr;
+    Controls();VictimPairControls();HumanVictim();tf::lookup=originalLookup;Host::active=nullptr;
     std::cout<<"PASS r352 thirteen guest physical zeros produce thirteen single host deaths and roster advances\n";
 }
 }

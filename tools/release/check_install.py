@@ -24,7 +24,7 @@ def check(config, package, receipt):
         root = Path(folder)
         setup = root / "setup"
         for name in ("MANIFEST.json", "Install-Standalone.ps1", "NoReturnStandalone.asi",
-                     "NoReturnFreezeCapture-r206.exe", "loader/winmm.dll", "NoReturnCoopEncounters.ini"):
+                     "NoReturnFreezeCapture-r206.exe", "loader/winmm.dll", "NoReturnCoopEncounters.ini", "NoReturnStandalone.ini"):
             z.extract(name, setup)
         manifest = json.loads(z.read("MANIFEST.json"))
         feature = manifest["testBuildStatus"]["feature"]

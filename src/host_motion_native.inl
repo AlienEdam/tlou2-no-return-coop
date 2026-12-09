@@ -13,6 +13,7 @@ struct State {
     std::mutex mutex;
     Body body{};
     History stream;
+    std::uint64_t motionEpoch{};
     Render render;
     unsigned sourceGeneration{},sourceSkeleton{};
     std::uint64_t lastSequence{},look{},boundAt{},written{},writtenFrame{},teleports{},births{};
@@ -110,8 +111,13 @@ inline void Receive(const nr_enemy::Sample& sample,std::uint64_t scope,Time rece
        view.peerId!=sample.sourceId||view.key.spawner!=sample.spawner||view.key.occurrence!=sample.occurrence)return;
     auto& s=slots[view.slot];std::lock_guard guard(s.mutex);
     if(!Matches(s.body,view)||s.body.scope!=scope||s.body.hostBoot!=sample.hostBoot||s.body.guestBoot!=sample.joinBoot||
-       s.body.key.run!=sample.run||s.body.key.encounter!=sample.encounter||sample.sequence<=s.lastSequence||
+       s.body.key.run!=sample.run||s.body.key.encounter!=sample.encounter||
        received<s.boundAt||received-s.boundAt<Time(sample.age)*1000)return;
+    const auto epoch=channel.MotionEpoch();
+    if(s.motionEpoch!=epoch){
+        s.stream.Reset();s.render={};s.beforeJump.reset();s.lastSequence=0;s.motionEpoch=epoch;
+    }
+    if(sample.sequence<=s.lastSequence)return;
     if(s.sourceGeneration&&s.sourceGeneration!=sample.sourceGeneration){
         const auto floor=s.lastSequence;
         s.NewBody(s.body,received,State::Generation);s.lastSequence=floor;s.stream.Reset(floor);
@@ -213,7 +219,7 @@ template<class Write> bool Drive(const Body& b,const Map& m,Site site,std::uint6
     const auto guestSkeleton=sampleRig?r97_commands::ReceiverSkeleton(m.actor):0u;
     {
         std::lock_guard guard(s.mutex);
-        if(s.body!=b)return false;
+        if(s.body!=b||s.motionEpoch!=channel.MotionEpoch())return false;
         const auto start=presentation.load();
         s.guestLook=m.look;if(guestSkeleton)s.receiverSkeleton=guestSkeleton;
         const auto previous=s.render.choice.phase;
@@ -235,7 +241,7 @@ template<class Write> bool Drive(const Body& b,const Map& m,Site site,std::uint6
         }
         std::lock_guard guard(s.mutex);
         const auto* latest=s.stream.Latest();
-        return s.body==b&&s.sourceGeneration==generation&&s.boundAt==birth&&s.render.frame==frame&&
+        return s.body==b&&s.motionEpoch==channel.MotionEpoch()&&s.sourceGeneration==generation&&s.boundAt==birth&&s.render.frame==frame&&
             s.render.owner==Owner::Ordinary&&s.render.serial==selection&&latest;
     };
     const RootPose pose{{selected.pose.position[0],selected.pose.position[1],selected.pose.position[2],1.f},selected.pose.rotation};

@@ -132,6 +132,14 @@ inline void EditingAndClipboard(){
     clipboard.value=L"999.4.4.4";dispatch(33,Keys({'a','v'}));native_join::address_entry::Attempt attempt;
     attempt.ticket=5;attempt.port=34100;
     Require(!attempt.Accept(5,clipboard.value)&&attempt.outcome==native_join::address_entry::Outcome::Editing,"invalid IPv4 remains editable at submit");
+    // Mouse, keyboard and controller OK messages use the same submit callback.
+    for(const auto* invalid:{L"",L"   ",L"not a join code"}){
+        Require(!attempt.Submit(5,invalid,40)&&!attempt.Submit(5,invalid,40)&&!attempt.TakeInvalid(5,40),"invalid and repeated presses leave widgets alone in the callback frame");
+        Require(attempt.TakeInvalid(5,41)&&!attempt.TakeInvalid(5,42),"one deferred validation message and focus request per burst");
+    }
+    Require(!attempt.Submit(5,L"",43)&&!attempt.TakeInvalid(6,44),"stale ticket cannot restore focus");
+    Require(!attempt.Submit(5,L"",45)&&attempt.Submit(5,L"192.168.1.7:34100",45)&&!attempt.TakeInvalid(5,46),"valid submit clears a pending invalid message");
+    std::puts("PASS r357 invalid JOIN presses defer feedback and preserve the valid next submission");
     const auto counts=clipboard.reads;dispatch(34,{});Require(clipboard.reads==counts,"holding the shortcut has no repeat paste");
     auto raw=Keys({0x80,0x89,0x8e,';',0x9c,0xb3,'c','v'});
     auto filtered=keys::FilterKeys(raw,false,true);

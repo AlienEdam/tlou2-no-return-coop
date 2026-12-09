@@ -25,7 +25,7 @@ Phase NativePhase(std::uintptr_t game,std::uintptr_t enemyActor,std::uint32_t en
                   std::uintptr_t playerActor,std::uint32_t playerGeneration,unsigned seat);
 // r218 (GOAL 60): role, not move. True when this seated player's current native action
 // names the infected as attacker and the player as defender: the infected holds the player.
-bool InfectedHoldsPlayer(std::uintptr_t game,std::uintptr_t enemyActor,std::uint32_t enemyGeneration,
+bool EnemyHoldsPlayer(std::uintptr_t game,std::uintptr_t enemyActor,std::uint32_t enemyGeneration,
                          std::uintptr_t playerActor,std::uint32_t playerGeneration,unsigned seat);
 inline std::atomic<std::uint64_t> roleRescues{};
 inline bool OwnsNativeDamage(std::uintptr_t game,std::uintptr_t enemyActor,std::uint32_t enemyGeneration,

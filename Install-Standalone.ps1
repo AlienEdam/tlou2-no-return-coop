@@ -82,6 +82,7 @@ try{
         @{Name='winmm.dll'; Source='loader\winmm.dll'; Hash=$manifest.loaderSha256},
         @{Name='NoReturnFreezeCapture-r206.exe'; Source='NoReturnFreezeCapture-r206.exe'; Hash=$manifest.freezeHelperSha256},
         @{Name='NoReturnStandalone.asi'; Source='NoReturnStandalone.asi'; Hash=$manifest.pluginSha256},
+        @{Name='NoReturnStandalone.ini'; Source='NoReturnStandalone.ini'; Hash=$manifest.standaloneIniSha256; Defaults=$true},
         @{Name='NoReturnCoopEncounters.ini'; Source='NoReturnCoopEncounters.ini'; Hash=$manifest.encounterIniSha256; Defaults=$true}
     )
     $pending=@()

@@ -221,6 +221,9 @@ public:
 inline ReleaseReadbacks releases;
 inline void (*observePhysicalInput)(std::uintptr_t){};
 
+inline bool SupportedVictim(unsigned family,bool practice,bool friendly){
+    return (family==1||family==2)&&!practice&&!friendly;
+}
 inline bool PossiblePairHit(const Event& e){
     if(e.health.Valid())return e.health.after==0&&(e.cause==Cause::Bullet||e.cause==Cause::MeasuredBullet||
         e.cause==Cause::MeasuredMelee||e.cause==Cause::SwitchbladeFinishHealth);

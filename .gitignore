@@ -17,6 +17,7 @@ src/third_party/minhook/src/hde/
 private-evidence/
 *.ini
 !/NoReturnCoopEncounters.ini
+!/NoReturnStandalone.ini
 *.log
 *.jsonl
 *.dmp

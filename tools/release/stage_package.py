@@ -85,6 +85,8 @@ def package(parent, parent_digest, receipt_path, output, upgrade):
                  "Twelve-Weeks-NOTICE.txt", "NoReturnFreezeCapture-r206.exe", "NoReturnStandalone.asi",
                  "loader/LICENSE.txt", "loader/winmm.dll"}
         notice = "licenses/miniupnpc.txt"
+        if "NoReturnStandalone.ini" in z.namelist():
+            fixed.add("NoReturnStandalone.ini")
         if "NoReturnCoopEncounters.ini" in z.namelist():
             fixed.add("NoReturnCoopEncounters.ini")
         if notice in z.namelist():
@@ -99,6 +101,8 @@ def package(parent, parent_digest, receipt_path, output, upgrade):
     upgrade = upgrade_history(old, upgrade)
     files["NoReturnCoopEncounters.ini"] = Path("NoReturnCoopEncounters.ini").read_bytes()
     old["encounterIniSha256"] = digest(files["NoReturnCoopEncounters.ini"])
+    files["NoReturnStandalone.ini"] = Path("NoReturnStandalone.ini").read_bytes()
+    old["standaloneIniSha256"] = digest(files["NoReturnStandalone.ini"])
     files[notice] = Path("src/third_party/miniupnpc/LICENSE").read_bytes()
     old["thirdParty"]["internetJoin"] = dict(name="miniupnpc", license="BSD-3-Clause", notice=notice)
     for name in ("Install-Standalone.ps1", "Set-Runner-Practice.ps1", "README.txt", "LICENSE.txt"):
@@ -114,7 +118,7 @@ def package(parent, parent_digest, receipt_path, output, upgrade):
         tracked = set(git("ls-tree", "-r", "--name-only", head).decode().splitlines())
         if z.testzip() or {p for p in z.namelist() if not p.endswith("/")} != tracked or z.comment.decode() != head:
             raise ValueError("Source archive does not match the guarded commit")
-        for name in ("Install-Standalone.ps1", "Set-Runner-Practice.ps1", "README.txt", "NoReturnCoopEncounters.ini"):
+        for name in ("Install-Standalone.ps1", "Set-Runner-Practice.ps1", "README.txt", "NoReturnCoopEncounters.ini", "NoReturnStandalone.ini"):
             if z.read(name).replace(b"\r\n", b"\n") != files[name].replace(b"\r\n", b"\n"):
                 raise ValueError(f"Source ZIP and package differ: {name}")
         for name in ("Install-Standalone.ps1", "Set-Runner-Practice.ps1", "README.txt"):

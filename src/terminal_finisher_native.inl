@@ -25,7 +25,7 @@ inline terminal_finisher::Physical FinisherPhysical(const peer_death_damage::Tar
     const auto enemy=a[0].actor.handle,player=a[1].actor.handle;
     const auto offensive=[&](const Reading& r){return r.action.instance&&r.roles[0]==player&&r.roles[1]==enemy;};
     if(decision!=Role::Target&&a[1].action.instance&&!offensive(a[0])&&!offensive(a[1])&&
-       r28_grab::InfectedHoldsPlayer(mem::game,target.body,enemy.generation,mem::Resolve(player),player.generation,0))decision=Role::Target;
+       r28_grab::EnemyHoldsPlayer(mem::game,target.body,enemy.generation,mem::Resolve(player),player.generation,0))decision=Role::Target;
     if(witness&&decision==Role::Target){
         const auto& local=a[1];const auto& h=local.actor.handle;
         *witness={local.actor.id,h.slot,local.action.instance,h.generation,local.action.generation,a[0].action.instance};
@@ -65,8 +65,8 @@ encounter_join::DeathAttempt ServiceTerminalFinisher(Game& game,const nr_enemy::
         return connection.host&&connection.Same(link)&&connection.Fresh(GetTickCount64())&&worldActive&&native_join::shared.actorAllowed&&
             !native_join::practiceProfile.load()&&current(false,life.generation)&&target.Same()&&
             peer_death_damage::Resolve(base,row.key.id)==target.body&&peer_death_damage::Supported(base,target)&&
-            (c.relocatedHuman?(enemy_animation::Family(target.body)==2&&row.reportedShot==c.event.serial&&
-                guest_combat::PriorHandleCurrentOrVacant(c.original.stamp,a)):guest_combat::InfectedHealthTarget(base,target.body))&&!practice::Exact(a.id,target.component);
+            (!c.relocatedHuman||(enemy_animation::Family(target.body)==2&&row.reportedShot==c.event.serial&&
+                guest_combat::PriorHandleCurrentOrVacant(c.original.stamp,a)))&&!practice::Exact(a.id,target.component);
     };
     if(currentBody())guest_combat::ReadHealth(base,a,target.body,target.component,component,hp);
     const auto continuity=[&](const hits::Stamp& prior){
@@ -77,10 +77,14 @@ encounter_join::DeathAttempt ServiceTerminalFinisher(Game& game,const nr_enemy::
     const auto roles=[&]{
         captured={};role=tf::Physical::Unavailable;
         if(!currentBody())return role;
+        role=FinisherPhysical(target,&captured);
         if(c.relocatedHuman){
-            if(game.PeerDeathState(a.id)==encounter_join::PeerDeath::Ready&&hp<=c.event.health.before)
-                role=tf::Physical::Released;
-        }else role=FinisherPhysical(target,&captured);
+            if(hp>c.event.health.before)return tf::Physical::Unavailable;
+            if(role!=tf::Physical::Target&&role!=tf::Physical::Role){
+                role=game.PeerDeathState(a.id)==encounter_join::PeerDeath::Ready?
+                    tf::Physical::Released:tf::Physical::Unavailable;
+            }
+        }
         return role;
     };
     result.issued=tf::Service(row.slot,c,live,hp,continuity,roles,[&](const lethal_contacts::Key& key,auto safe,P& why,bool& zero){
