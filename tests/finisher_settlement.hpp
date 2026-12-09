@@ -221,9 +221,15 @@ inline void VictimPairControls(){
             f.ReturnInput();Check(f.deaths==1&&f.releaseAnimations==1&&f.ordinaryInputReturns==1&&!f.Row().terminalFinisher,"local P1 rescue uses ordinary stock");
             continue;
         }
-        if(kind)f.ReceiveStage(StageWire(c));else f.Notice(13);
+        if(kind)f.ReceiveStage(StageWire(c));else{
+            auto unmeasured=f.e;unmeasured.health={};h::Progress p{};
+            Check(!f.AdmitFinisher(unmeasured,p)&&!f.Row().terminalFinisher,"raw damage alone cannot authorize a lethal blow");
+            f.Notice(13);
+        }
         const auto wire=HitWire(f.e);f.channel.Receive(wire,f.now);f.Drain();f.Poll();
-        Check(f.writes==1&&f.deaths==1&&f.releasing==1&&f.releaseAnimations==1&&!f.ordinaryInputReturns,"occupied P1 victim receives the lethal packet immediately");
+        if(f.writes!=1||f.deaths!=1||f.releasing!=1||f.releaseAnimations!=1||f.ordinaryInputReturns)
+            throw std::runtime_error("immediate victim settlement "+std::to_string(kind)+" serial "+std::to_string(f.Row().terminalFinisher)+
+                " stock "+std::to_string(f.writes)+" credit "+std::to_string(f.advances)+" ordinary "+std::to_string(f.ordinary));
         f.now+=ej::EnemyPollMs+1;f.Poll();
         const auto life=tf::Identity(f.e.scope,f.e.target,f.Row());
         const auto count=[&](tf::Note n){return tf::journal.Counts(life)[static_cast<unsigned>(n)];};

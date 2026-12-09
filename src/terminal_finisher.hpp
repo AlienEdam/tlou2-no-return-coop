@@ -207,7 +207,7 @@ inline void (*observePhysicalInput)(std::uintptr_t){};
 inline bool PossiblePairHit(const Event& e){
     if(e.health.Valid())return e.health.after==0&&(e.cause==Cause::Bullet||e.cause==Cause::MeasuredBullet||
         e.cause==Cause::MeasuredMelee||e.cause==Cause::SwitchbladeFinishHealth);
-    return e.cause==Cause::Bullet||e.cause==Cause::WeaponMelee;
+    return e.cause==Cause::Bullet; // An older impact needs its independently numbered death notice.
 }
 template<class Book> Result ReserveContact(Book& book,const Event& e,const nr_enemy::View& row,const Life& life,
                                            Binding first,float hp,std::uint64_t now,bool numberedShot){
@@ -232,12 +232,12 @@ std::optional<Result> AdmitPair(Book& book,const Event& e,Progress& p,const nr_e
     if(e.finisher||!PossiblePairHit(e))return {};
     const auto life=Identity(e.scope,e.target,row);
     if(!life.generation||!row.alive)return {};
+    if(p.finisherGeneration&&(p.finisherBook!=life.book||p.finisherGeneration!=life.generation))return Result::Refused;
     Binding b{};float hp=-1;observe(b,hp);
     if(!b.stamp||b.stamp.generation!=life.generation||!(hp>0)||!std::isfinite(hp))return {};
-    if(!e.health.Valid()&&DebitAmount(e)<hp)return {};
+    if(!e.health.Valid()&&(!row.guestDeathReported||row.reportedShot!=e.serial))return {};
     const auto role=roles(b);
     if(role!=Physical::Target&&role!=Physical::Role)return {};
-    if(p.finisherGeneration&&(p.finisherBook!=life.book||p.finisherGeneration!=life.generation))return Result::Refused;
     p.finisherBook=life.book;p.finisherGeneration=life.generation;
     auto signedHit=e;
     const bool gun=e.cause==Cause::Bullet||e.cause==Cause::MeasuredBullet;

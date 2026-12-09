@@ -1029,11 +1029,12 @@ public:
         if(m.dead){m.terminalFinisher=serial;return R::AlreadyDead;}
         if(!row.alive||m.gone||(t->flags!=EnemyAlive&&t->flags!=EnemyDead))return R::Unavailable;
         const bool credited=m.guestRosterCredit;
-        m.playerLethal={serial,now,generation,numberedShot,!numberedShot};
+        m.playerLethal={serial,now,generation,numberedShot,!numberedShot,false,numberedShot};
         if(!t->deathTarget){t->deathTarget=m.id;t->bulletSerial=numberedShot?serial:0;t->proofAt=now;}
         // An older uncredited notice may have exhausted its short cause-matching window.
         // Only this authenticated terminal result may settle it after that window.
         m.terminalFinisher=serial;
+        if(credited){m.guestProofChecked=false;newGuestCredit_=true;haveHeldGuestDeaths_=true;}
         ApplyBoundGuestProof(m,*t,now);
         return credited?R::Existing:R::New;
     }

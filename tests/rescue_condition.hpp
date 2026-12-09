@@ -25,7 +25,7 @@ struct Script {
         header[0]=reinterpret_cast<W>(code);header[1]=reinterpret_cast<W>(pool);
     }
 };
-struct Context {Script& root;Script& character;Script& weapon;unsigned fail;bool foreign{},nested{};unsigned calls{},failures{};};
+struct Context {Script& root;Script& character;Script& weapon;unsigned fail;bool foreign{},nested{},restrictedWeapons{};unsigned calls{},failures{};};
 inline thread_local Context* current{};
 inline W floatBits(float n){return std::bit_cast<std::uint32_t>(n);}
 inline W* __fastcall Debug(W* out,W,const W*,void*){++current->failures;*out=0;return out;}
@@ -38,6 +38,8 @@ inline W Execute(Context& c,const Script& script,const Args& args){
         const unsigned pc=static_cast<unsigned>(frame.pc);
         if(root&&pc>=251)return c.failures?0:1;
         if(pc>=static_cast<unsigned>(script.header[6]>>32))throw std::runtime_error("rescue script escaped fixture");
+        // A separate dependency fixture supplies a restrictive weapon mask so both stock getters actually run.
+        if(root&&c.restrictedWeapons&&(pc==209||pc==235))r[50]=256;
         if(auto* f=rc::Current())rc::Step(*f,reinterpret_cast<W>(&frame),script.header[0],pc);
         const W word=script.code[pc];const unsigned op=word&255,d=(word>>8)&255,a=(word>>16)&255,b=(word>>24)&255;
         ++frame.pc;
@@ -75,6 +77,11 @@ inline W Execute(Context& c,const Script& script,const Args& args){
                 const unsigned line=(weapon?1345:1342)+(argv[0]==702);
                 r[d]=line!=c.fail;
             }else if(name==sym("npc-get-weapon"))r[d]=argv[0]==701?3311:4422;
+            else if(name==sym("is-player?"))r[d]=argv[0]==701;
+            else if(name==sym("is-npc?"))r[d]=argv[0]==702;
+            else if(name==sym("get-player-best-melee-weapon"))r[d]=sym("brick");
+            else if(name==sym("get-player-best-melee-weapon-id"))r[d]=911;
+            else if(name==sym("npc-get-weapon-process-id"))r[d]=922;
             else if(name==sym("npc-stalker?"))r[d]=argv[0]==702;
             else r[d]=0;
             break;
@@ -103,13 +110,13 @@ inline void Run(){
     std::array<W,20> def{};std::array<W,2> list{};W item=root.Id();list={1,reinterpret_cast<W>(&item)};
     def[0]=move;def[16]=reinterpret_cast<W>(list.data());
     // The caller owns the ticket. Evaluation, stock failure notification and operand reads take place on a fresh worker.
-    for(unsigned trial=0;trial<13;++trial){
-        const unsigned fail=trial<9?rc::Lines[trial]:trial==9?0:1343;
+    for(unsigned trial=0;trial<14;++trial){
+        const unsigned fail=trial<9?rc::Lines[trial]:trial==9?0:trial==13?1346:1343;
         sc::rescue=trial!=11;const bool wrongActor=trial==12;
         const auto key=sc::Begin(0x40000+trial,{900+trial,77,move,2,{701,707,702},{41,57,42}},{});
-        bool passed=false;
-        std::thread worker([&]{
-            Context context{root,character,weapon,fail,trial==10,true};current=&context;
+        bool passed=false;std::exception_ptr fault;
+        std::thread worker([&]{try{
+            Context context{root,character,weapon,fail,trial==10,true,trial==13};current=&context;
             Args argv{};argv[0]=reinterpret_cast<W>(def.data());argv[1]=701;argv[2]=fail==1323?0:702;argv[13]=fail==1322?0:0x81;
             auto& common=rescue_capture_controls::common;
             auto rating=sc::Rating{key,move,reinterpret_cast<W>(common.data()),0,0,0,true};sc::ratings.Set(&rating);
@@ -118,7 +125,7 @@ inline void Run(){
             if(wrongActor)std::swap(common[0x1f8/8],common[0x200/8]);
             passed=returned==&result&&result==static_cast<W>(!fail)&&context.calls==1&&context.failures==(fail?1u:0u)&&!rc::Current();
             sc::ratings.Set(nullptr);current=nullptr;
-        });worker.join();
+        }catch(...){fault=std::current_exception();}});worker.join();if(fault)std::rethrow_exception(fault);
         bool observed=false;sc::Note(key,[&](auto& s){
             observed=s.failedCondition.has_value();
             if(observed){
@@ -128,11 +135,13 @@ inline void Run(){
                    (trial<4&&o.facing)||(trial>=4&&o.facing!=floatBits(fail==1334?108.f:74.f))||
                    (trial>=5&&(o.actors[0].characterWeapon!=3311||o.actors[0].characterMask!=1))||
                    (trial>=6&&(o.actors[1].characterWeapon!=4422||!o.actors[1].typeReads))||
-                   (trial>=7&&o.actors[0].weaponMask!=1)||(trial>=8&&o.actors[1].weaponMask!=1)||
-                   o.actors[0].weapon||o.actors[1].weapon)passed=false;
+                   (trial>=7&&o.actors[0].weaponMask!=(trial==13?256:1))||(trial>=8&&o.actors[1].weaponMask!=(trial==13?256:1)))passed=false;
+                if(trial==13){if(o.actors[0].weapon!=g::Symbol("brick")||o.actors[1].weapon!=4422||
+                    o.actors[0].weaponProcess!=911||o.actors[1].weaponProcess!=922)passed=false;}
+                else if(o.actors[0].weapon||o.actors[1].weapon)passed=false;
             }
         });sc::End(key,true,false,0);
-        if(!passed||observed!=(trial<9))throw std::runtime_error("rescue worker condition fixture "+std::to_string(trial));
+        if(!passed||observed!=(trial<9||trial==13))throw std::runtime_error("rescue worker condition fixture "+std::to_string(trial));
     }
     sc::rescue=previous;g::evaluate=savedEval;g::stockDebugFailure=savedDebug;
     std::cout<<"PASS r352 nine worker rescue conditions report their actual script line and operands\n";
