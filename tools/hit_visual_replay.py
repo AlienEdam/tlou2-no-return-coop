@@ -135,14 +135,16 @@ def main():
     assert len(calls) == len(ledger["contacts"]) == 64 and counts["nonlethal"] == 24 and counts["unknown"] == 6
     assert counts["stockInjury"] == counts["stockBlood"] == 35 and len(sources) == 70
     assert counts["burstRequest"] == 33 and counts["maskRequest"] == 0 and sorted(named) == [[1,11],[1,26],[2,22]]
+    expected_issues = len(sources) + counts["burstRequest"]
+    assert sum(calls.values()) == expected_issues
     result = dict(passed=True, gameplayMeasured=False, ledgerSha256=LEDGER, executableSha256=digest(args.exe),
                   fixtureSha256=digest(src), outputSha256=digest(dest), summaries=counts, strata=classes, namedLethals=named,
-                  peerStockComponents=len(sources), extraIssues=sum(calls.values())-136, numericHpChanges=0,
+                  peerStockComponents=len(sources), extraIssues=sum(calls.values())-expected_issues, numericHpChanges=0,
                   damageEntrypointsAvailableToPresenter=0, contacts=details,
                   placement="World contact projected through a translated identity-pose fixture. Historical joint pose and GPU pixels are unavailable.",
                   stockComparison="All peer-journal fields compared; original unlogged native bits and sub-decimal float precision are unavailable.")
     (args.out / "hit-visual-replay.json").write_text(json.dumps(result, indent=2) + "\n")
-    print("PASS r356 64 physical contacts, 70 peer-witnessed stock components, 33 requests per channel, 24 survivors, three named lethal misses, zero extra issues or HP changes")
+    print("PASS r356 64 physical contacts, 70 peer-witnessed stock components, 33 burst requests, zero unwitnessed masks, 24 survivors, three named lethal misses, zero extra issues or HP changes")
 
 
 if __name__ == "__main__":

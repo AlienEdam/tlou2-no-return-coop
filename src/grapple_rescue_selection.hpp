@@ -163,10 +163,10 @@ inline Id* ForwardFit(Id* out,Id fn,unsigned count,const Id* args){
         const bool measured=returned&&out&&result==out&&mem::Read(reinterpret_cast<Id>(out),answer);
         fit_capture::End(pending,returned,measured?static_cast<unsigned>(answer)!=0:UINT64_MAX);
         if(search_capture::rescue)search_capture::Note(rating.key,[&](auto& search){
-            if(search.press.press)if(auto* leaf=search.Entry(rating.move)){
-                if(search.press.move==rating.move&&measured&&!static_cast<unsigned>(answer)){
-                    search.failedConditions.push_back(frame.obs);
-                }
+            if(!search.press.press)return;
+            if(search.press.move==rating.move&&measured&&!static_cast<unsigned>(answer))
+                search.failedConditions.push_back(frame.obs);
+            if(auto* leaf=search.Entry(rating.move)){
                 leaf->predicate=fn;if(measured)++(static_cast<unsigned>(answer)?leaf->vmYes:leaf->vmNo);
             }
         });

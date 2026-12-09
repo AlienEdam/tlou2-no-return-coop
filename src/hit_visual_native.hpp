@@ -51,7 +51,7 @@ inline void Present(void* context,Id now){
         if(bound!=Decision::Presented)return {bound,b.generation};
         Id look{};
         unsigned skeleton{};
-        if(!p.part.Blood()){id::Read(actor+0x180,look);skeleton=nr_replay::TwinSkeleton(actor);}
+        if(!p.part.Blood()){id::Read(actor+0x180,look);skeleton=r97_commands::ReceiverSkeleton(actor);}
         if(Family(enemy_animation::Family(actor))!=p.impact.family)return {{Decision::Refused,"local model family differs"},b.generation,-1,-1,look,skeleton};
         const enemy_wounds::Presenting scoped;
         auto result=Isolated(b.generation,[&]{return Hp(b);},[&]()->Verdict{

@@ -1075,7 +1075,7 @@ int main(int argc,char** argv){
     ArchivedArchetypes();
     try {
         if(argc==4&&std::string_view(argv[1])=="hit-visual-replay"){r356_tests::Archive(argv[2],argv[3]);return 0;}
-        if(argc==2&&std::string_view(argv[1])=="hit-visual-checks"){r356_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="hit-visual-checks"){r356_tests::Run();attached_wound_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="finisher-settlement"){finisher_tests::Run();return 0;}
         if(argc==4&&std::string_view(argv[1])=="infected-body-tape"){body_archive::Playback(argv[2],argv[3]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="infected-body-render"){infected_render_tests::Run();return 0;}

@@ -38,7 +38,7 @@ inline W Execute(Context& c,const Script& script,const Args& args){
     const bool root=&script==&c.root;
     std::array<W,3> gameplayDefinition{};const W def=reinterpret_cast<W>(gameplayDefinition.data());
     const auto sym=[](const char* s){return g::Symbol(s);};
-    gameplayDefinition[2]=sym("melee-npc-grab-struggle-one-shot");
+    if(root)gameplayDefinition[2]=sym("melee-npc-grab-struggle-one-shot");
     const auto number=[](W v){return std::bit_cast<float>(static_cast<unsigned>(v));};
     for(unsigned budget=0;budget<1800;++budget){
         const unsigned pc=static_cast<unsigned>(frame.pc);
@@ -52,7 +52,7 @@ inline W Execute(Context& c,const Script& script,const Args& args){
         case 0:return r[a];
         case 12:r[d]=a+256*b;break;
         case 15:case 79:case 81:{
-            if(r[a]<def||r[a]>def+16)throw std::runtime_error("weapon definition field outside fixture");
+            if(r[a]<def||r[a]>def+16)throw std::runtime_error("stock dependency field outside fixture at PC "+std::to_string(pc)+" trial "+std::to_string(c.fail));
             W value{};std::memcpy(&value,reinterpret_cast<const void*>(r[a]),op==79?4:8);r[d]=value;break;
         }
         case 21:case 63:case 64:case 74:r[d]=script.pool[a];break;
@@ -192,6 +192,55 @@ inline void BindRefusals(W fn,W move){
     sc::Note(key,[&](auto& s){s.press=good;++s.press.move;});expect("pressed move differs from rating");
     sc::End(key,true,false,0);expect("ticket unavailable or ambiguous");
 }
+inline void Expect(bool ok,const char* field,unsigned failed){
+    if(!ok)throw std::runtime_error(std::string("rescue operand ")+field+" on "+std::to_string(failed));
+}
+inline rc::Value CallResult(const rc::Observation& o,std::string_view name){
+    for(unsigned i=0;i<std::size(rc::Calls);++i)
+        if(name==rc::Calls[i].name&&o.calls[i].reached)return o.calls[i].result;
+    return {};
+}
+inline void CheckOperands(const rc::Observation& o,unsigned fail,bool foreign,bool restricted){
+    Expect(o.rootMatched&&!o.bindRefusal&&o.lastRootPc==577,"root return",fail);
+    Expect(o.line==(foreign?0:fail)&&o.attackData==(fail==1322?0:0x81),"stock line and attack",fail);
+    Expect(o.actors[0].boundActor==701&&o.actors[1].boundActor==702,"actors",fail);
+    if(fail>=1326)Expect(o.approach==floatBits(fail==1326?67.f:32.f),"approach",fail);
+    if(fail>=1334)Expect(o.facing==floatBits(fail==1334?108.f:74.f),"facing",fail);
+    if(fail>=1342)Expect(o.actors[0].characterWeapon==3311&&!o.actors[0].typeReads&&o.actors[0].characterMask==1,"helper check",fail);
+    if(fail>=1343){
+        W reads{},yes{},extendedReads{};
+        for(unsigned j=0;j<std::size(rc::Types);++j){
+            const auto pc=rc::Types[j].next;
+            if(pc==410||pc==415||pc==420||pc==425)reads|=W{1}<<j;
+            if(pc==425)yes|=W{1}<<j;
+            if(pc==298||pc==304||pc==310)extendedReads|=W{1}<<j;
+        }
+        Expect(o.actors[1].characterWeapon==4422,"defender weapon getter",fail);
+        if(o.actors[1].characterMask==0x20000000u)
+            Expect(o.actors[1].typeReads==reads&&o.actors[1].typeTrue==yes,"defender check",fail);
+        else
+            Expect(o.actors[1].characterMask==0x20100000u&&o.actors[1].typeReads==extendedReads&&!o.actors[1].typeTrue,"extended defender mask",fail);
+    }
+    if(fail>=1345)Expect(o.actors[0].weaponMask==(restricted?256:1),"helper weapon mask",fail);
+    if(fail>=1346)Expect(o.actors[1].weaponMask==(restricted?256:1),"defender weapon mask",fail);
+    if(restricted){
+        Expect(o.actors[0].weapon==g::Symbol("brick")&&o.actors[1].weapon==4422,"weapon identities",fail);
+        Expect(o.actors[0].weaponProcess==911&&o.actors[1].weaponProcess==922,"weapon processes",fail);
+    }else Expect(!o.actors[0].weapon&&!o.actors[1].weapon,"skipped weapon getters",fail);
+    if(fail>=1348)Expect(CallResult(o,"infected alive")==W(fail!=1348),"infected alive",fail);
+    if(fail>=1350){
+        Expect(o.distance==floatBits(fail==1350?2.2f:.85f),"distance",fail);
+        Expect(o.rangeMin==floatBits(0)&&o.rangeMax==floatBits(1.6f),"range bounds",fail);
+    }
+    if(fail>=1351)Expect(CallResult(o,"victim struggle")==W(fail!=1351),"victim struggle",fail);
+    if(fail>=1353){
+        Expect(o.referenceResult==W(fail!=1353),"reference result",fail);
+        Expect(CallResult(o,"physical player reference").has_value()||CallResult(o,"infected reference locator").has_value(),"reference source",fail);
+    }
+    if(fail>=1379)Expect(CallResult(o,"line of motion")==W(fail!=1379),"line of motion",fail);
+    if(fail>=1381)Expect(CallResult(o,"cached navigation reference")==0x941&&CallResult(o,"navigation clearance")==W(fail!=1381),"navigation",fail);
+    if(fail==1383)Expect(CallResult(o,"active save fact")==1,"active save",fail);
+}
 inline void Run(){
     auto rootBlob=Read(L"NR_RESCUE_STOCK"),childBlob=Read(L"NR_R352_RESCUE_CHECKS");if(rootBlob.empty()||childBlob.empty())return;
     Script character(childBlob,0x28980),weapon(childBlob,0x433e8);
@@ -208,6 +257,9 @@ inline void Run(){
             const bool foreign=trial==17,off=trial==18,wrongActor=trial==19,unmatched=trial==20,restricted=trial==21;
             sc::rescue=!off;
             const auto key=sc::Begin(0x40000+trial,{900+trial,77,move,2,{701,707,702},{41,57,42}},{});
+            if(trial==15)sc::Note(key,[](sc::Search& search){
+                for(unsigned i=0;i<search.entries.size();++i)search.Entry(1000+i);
+            });
             bool passed=false;std::exception_ptr fault;
             std::thread worker([&]{try{
                 Context context{root,character,weapon,fail,foreign,true,restricted};current=&context;
@@ -226,44 +278,18 @@ inline void Run(){
                 passed=context.calls==attempts&&context.failures==(fail?attempts:0)&&context.stockLine==fail&&!rc::Current();
                 sc::ratings.Set(nullptr);current=nullptr;
             }catch(...){fault=std::current_exception();}});worker.join();if(fault)std::rethrow_exception(fault);
-            sc::Note(key,[&](const auto& search){
-                if(search.failedConditions.size()!=(!fail||off?0:trial==15?2:1)){passed=false;return;}
-                for(const auto& o:search.failedConditions){
-                    if(!o.worker){passed=false;continue;}
-                    if(wrongActor){passed=passed&&o.bindRefusal&&std::string_view(o.bindRefusal)=="ticket actor differs"&&!o.rootMatched&&!o.lastRootPc;continue;}
-                    if(unmatched){passed=passed&&!o.bindRefusal&&o.rootRefusal&&!o.rootMatched&&!o.lastRootPc;continue;}
-                    if(!o.rootMatched||o.bindRefusal||o.lastRootPc!=577||o.line!=(foreign?0:fail)||o.attackData!=(fail==1322?0:0x81)||
-                       o.actors[0].boundActor!=701||o.actors[1].boundActor!=702){passed=false;continue;}
-                    const auto result=[&](std::string_view name)->rc::Value{
-                        for(unsigned i=0;i<std::size(rc::Calls);++i)if(name==rc::Calls[i].name&&o.calls[i].reached)return o.calls[i].result;
-                        return {};
-                    };
-                    if(fail>=1343){
-                        W reads{},yes{};for(unsigned j=0;j<std::size(rc::Types);++j){
-                            const auto pc=rc::Types[j].next;
-                            if(pc==410||pc==415||pc==420||pc==425)reads|=W{1}<<j;
-                            if(pc==425)yes|=W{1}<<j;
-                        }
-                        if(o.actors[1].typeReads!=reads||o.actors[1].typeTrue!=yes)passed=false;
-                    }
-                    if((fail>=1326&&o.approach!=floatBits(fail==1326?67.f:32.f))||(fail>=1334&&o.facing!=floatBits(fail==1334?108.f:74.f))||
-                       (fail>=1342&&(o.actors[0].characterWeapon!=3311||o.actors[0].typeReads))||
-                       (fail>=1343&&(o.actors[1].characterWeapon!=4422||!o.actors[1].typeReads))||
-                       (fail>=1342&&o.actors[0].characterMask!=1)||
-                       (fail>=1345&&o.actors[0].weaponMask!=(restricted?256:1))||
-                       (fail>=1346&&o.actors[1].weaponMask!=(restricted?256:1))||
-                       (restricted&&(o.actors[0].weapon!=g::Symbol("brick")||o.actors[1].weapon!=4422||
-                                     o.actors[0].weaponProcess!=911||o.actors[1].weaponProcess!=922))||
-                       (!restricted&&(o.actors[0].weapon||o.actors[1].weapon))||
-                       (fail>=1348&&result("infected alive")!=W(fail!=1348))||
-                       (fail>=1350&&(o.distance!=floatBits(fail==1350?2.2f:.85f)||o.rangeMin!=floatBits(0)||o.rangeMax!=floatBits(1.6f)))||
-                       (fail>=1351&&result("victim struggle")!=W(fail!=1351))||
-                       (fail>=1353&&(o.referenceResult!=W(fail!=1353)||(!result("physical player reference")&&!result("infected reference locator"))))||
-                       (fail>=1379&&result("line of motion")!=W(fail!=1379))||
-                       (fail>=1381&&(result("cached navigation reference")!=0x941||result("navigation clearance")!=W(fail!=1381)))||
-                       (fail==1383&&result("active save fact")!=1))passed=false;
-                }
-            });sc::End(key,true,false,0);
+            std::vector<rc::Observation> outcomes;
+            sc::Note(key,[&](const sc::Search& search){outcomes=search.failedConditions;});
+            sc::End(key,true,false,0);
+            Expect(outcomes.size()==(!fail||off?0:trial==15?2:1),"one record per explicit NO",fail);
+            for(const auto& o:outcomes){
+                Expect(o.worker,"worker",fail);
+                if(wrongActor){
+                    Expect(o.bindRefusal&&std::string_view(o.bindRefusal)=="ticket actor differs"&&!o.rootMatched&&!o.lastRootPc,"bind refusal",fail);
+                }else if(unmatched){
+                    Expect(!o.bindRefusal&&o.rootRefusal&&!o.rootMatched&&!o.lastRootPc,"unmatched root",fail);
+                }else CheckOperands(o,fail,foreign,restricted);
+            }
             if(!passed)throw std::runtime_error("rescue worker condition "+std::to_string(trial)+" script "+std::to_string(offset));
         }
     }

@@ -37,7 +37,7 @@ def build(score, output):
             evidence = dict(direction=direction, serial=hit["hitSerial"], contact=hit["id"], tick=hit["tick"],
                             target=key, hp=[hit["beforeHp"], hit["afterHp"]], expectedStockWounds=applied,
                             stockAppliedEvents=applied, selectorReturnedEmpty=empty, capturedStockWounds=len(real),
-                            sourceCaptureComplete=True, confirmedVisiblePixels=None,
+                            sourceJournalUntruncated=True, confirmedVisiblePixels=None,
                             dispatcherJoint=dispatch[0]["joint"] if len(dispatch) == 1 else None,
                             attachedComponents=wounds, blood=[p for p in parts if p["kind"] in (1, 2, 5)])
             hits.append(evidence)
