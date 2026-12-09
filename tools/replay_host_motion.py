@@ -61,7 +61,7 @@ def main():
         totals[kind] = t = {k:sum(r[k] for r in selected) for k in ("actualMs","actualOver5Ms","modelMs","modelOver2Ms","modelOver5Ms","unknownMs","protectedMs")}
         if not (abs(t["actualMs"]-actual)<20 and t["modelMs"]>minimum and t["modelOver5Ms"]==0 and t["actualOver5Ms"]>20000):
             raise ValueError(f"{kind} failed preregistered replay: {t}")
-    receipt = dict(build="r347",inputs=sources,executableSha256=research.digest(args.exe),researchSha256=research.digest(args.research),
+    receipt = dict(build=(Path(__file__).resolve().parents[1]/"VERSION").read_text().strip(),inputs=sources,executableSha256=research.digest(args.exe),researchSha256=research.digest(args.research),
                    observationSha256=research.digest(obs),outputSha256=research.digest(poses),totals=totals,occurrences=rows,
                    protected="archived native/signed pose",gameplayMeasured=False)
     (args.out/"run-b-replay.json").write_text(json.dumps(receipt,indent=2)+"\n")

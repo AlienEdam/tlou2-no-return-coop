@@ -127,6 +127,40 @@ template<class Read=NativeRead> struct Probe {
     }
 };
 
+// Submit through the original writer, preserving the ABI and all non-spatial
+// fields of its argument. An attaching BoundFrame belongs to stock immediately.
+template<unsigned I,class Stock> bool HostTransform(Id actor,const void* input,Id caller,Stock stock,Id& result){
+    namespace hr=enemies::host_root;
+    if(!hr::Enabled()||!input)return false;
+    Id rig{};hr::Body body{};hr::Map map{};
+    if(!mem::Read(actor+0x1c0,rig)||!hr::ForRig(rig,body,map)||map.actor!=actor)return false;
+    const auto saved=GetLastError();DWORD after=saved;
+    const bool wrote=hr::Drive(body,map,host_motion::Site::Setter,GetTickCount64(),
+        [&](const auto& pose,const auto& current){
+            alignas(16) tw_player_root_commit::Frame argument{};
+            alignas(16) enemies::RootPose spatial{};
+            alignas(16) std::array<float,4> lane{};
+            const void* selected{};
+            if constexpr(I==0){
+                if(!mem::Read(reinterpret_cast<Id>(input),argument)||!tw_player_root_commit::Unparented(argument.parent))return false;
+                std::copy_n(pose.position.begin(),3,argument.local.v.begin());
+                std::copy(pose.rotation.begin(),pose.rotation.end(),argument.local.v.begin()+4);
+                selected=&argument;
+            }else if constexpr(I==1||I==2){
+                if(!mem::Read(reinterpret_cast<Id>(input),spatial))return false;
+                hr::Proposal(body,spatial);std::copy_n(pose.position.begin(),3,spatial.position.begin());
+                spatial.rotation=pose.rotation;selected=&spatial;
+            }else{
+                if(!mem::Read(reinterpret_cast<Id>(input),lane))return false;
+                if constexpr(I==3||I==4)lane=pose.rotation;
+                else std::copy_n(pose.position.begin(),3,lane.begin());
+                selected=lane.data();
+            }
+            if(!current())return false;
+            SetLastError(saved);result=stock(actor,selected);after=GetLastError();return true;
+        });
+    SetLastError(wrote?after:saved);(void)caller;return wrote;
+}
 using MatrixCommit=void(__fastcall*)(Id,Id,bool);
 inline MatrixCommit stockMatrix{};
 template<class Read=NativeRead,class Stock>
@@ -140,6 +174,21 @@ inline Id AroundBody(Id actor,Input input,const char* label,Id caller,Id value,S
 }
 template<class Read=NativeRead,class Stock>
 inline void AroundMatrix(Id destination,Id source,bool invalidate,Id caller,Stock&& stock){
+    namespace hr=enemies::host_root;
+    if(destination>=0x40 && source && hr::Enabled()){
+        hr::Body body{};hr::Map map{};
+        const auto saved=GetLastError();DWORD after=saved;
+        if(hr::ForRig(destination-0x40,body,map)&&hr::Drive(body,map,host_motion::Site::Matrix,GetTickCount64(),
+                [&](const auto& pose,const auto& current){
+            alignas(16) player_math::Matrix matrix{};player_math::Affine local{};Id rig{};
+            if(!mem::Read(source,matrix)||!player_math::DecomposeAffine(matrix,local))return false;
+            local.rigid={pose.position,pose.rotation};
+            matrix=player_math::MatrixFromAffine(local);
+            if(!current()||!mem::Read(map.actor+0x1c0,rig)||rig!=destination-0x40)return false;
+            SetLastError(saved);stock(destination,reinterpret_cast<Id>(&matrix),invalidate);after=GetLastError();return true;
+        })){SetLastError(after);return;}
+        SetLastError(saved);
+    }
     if(destination<0x40||!enemy_motion::journal.MayWatch(destination-0x40)){
         stock(destination,source,invalidate);return;
     }

@@ -1,5 +1,6 @@
 #include "commands.hpp"
 #include "host_motion.hpp"
+#include "infected_render_evidence.hpp"
 #include "pair_clock.hpp"
 #include "pair_alignment.hpp"
 #include "local_observation_time.hpp"
@@ -391,14 +392,20 @@ void EnableDeathPresentation(std::uintptr_t base,bool ordinary){
     lifeBase=base;
     nr_replay::ordinaryDraw.store(+[](unsigned i,std::uintptr_t actor,std::uint64_t epoch,std::uint32_t seq,std::int64_t time,bool held){
         const auto& v=visible[i];
-        if(v.epoch.load()==epoch&&v.ordinaryVictim)
-            ordinary_transition::journal.Job(v.scope,actor,v.id,v.generation,ordinary_transition::Frame(),epoch,seq,time,held?"held pose":"host command");
+        if(v.epoch.load()==epoch&&v.ordinaryVictim){
+            const auto frame=ordinary_transition::Frame();
+            infected_render::journal.Job({v.scope,v.spawner,v.occurrence},frame,v.id,v.peer,v.generation,seq,time,held);
+            ordinary_transition::journal.Job(v.scope,actor,v.id,v.generation,frame,epoch,seq,time,held?"held pose":"host command");
+        }
     });
     nr_census::StandaloneEnemyFrame hook=[](unsigned i,std::uintptr_t actor,std::uint64_t epoch,std::uint64_t now,nr_census::EnemyJob event){
         if(event==nr_census::EnemyJob::Before)return deathFrames.UseNative(i,actor,epoch,now,
             [](const enemy_death::Identity& identity){return enemy_death::retail::Read(lifeBase,identity);});
-        if(event==nr_census::EnemyJob::Native&&visible[i].epoch.load()==epoch&&visible[i].ordinaryVictim)
-            ordinary_transition::journal.Job(visible[i].scope,actor,visible[i].id,visible[i].generation,ordinary_transition::Frame(),epoch,0,0,"stock job");
+        if(event==nr_census::EnemyJob::Native&&visible[i].epoch.load()==epoch&&visible[i].ordinaryVictim){
+            const auto& v=visible[i];const auto frame=ordinary_transition::Frame();
+            infected_render::journal.Job({v.scope,v.spawner,v.occurrence},frame,v.id,v.peer,v.generation,0,0,false);
+            ordinary_transition::journal.Job(v.scope,actor,v.id,v.generation,frame,epoch,0,0,"stock job");
+        }
         deathFrames.Result(i,actor,epoch,now,event==nr_census::EnemyJob::Native);return false;
     };
     nr_census::standaloneEnemyFrame.store(ordinary?hook:nullptr,std::memory_order_release);
@@ -737,6 +744,7 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
         if(!view.empty())sample.innerTag=view.front();
         sample.detail=detail;
         ordinaryRefusals.Add(reason,sample,bound!=nullptr);
+        if(!r.episode)infected_render::journal.Refused({scope,r.spawner,r.ordinal},ordinary_transition::Frame(),static_cast<unsigned>(reason));
         if(!r.episode)if(const auto note=standalone::host_motion::refused.load(std::memory_order_relaxed))
             note(scope,r.spawner,r.ordinal,sample.actor,sample.generation,senderSkeleton,receiverSkeleton);
         return false;
@@ -863,6 +871,8 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
             }
             if(RecordReceipts(row)){
                 const Mark mark{r.sequence,r.captureUs,Fingerprint(r.payload),r.payload.size()==1&&r.payload.front()==nr_replay::human::Native};
+                if(!r.episode&&!a.human)infected_render::journal.Stored({scope,r.spawner,r.ordinal},ordinary_transition::Frame(),
+                    a.id,a.peerId,a.generation,{r.sequence,r.captureUs,mark.fingerprint});
                 row.marks[row.markCount++%row.marks.size()]=mark;
                 Save(2,i,row,mark);
             }
@@ -936,6 +946,7 @@ Arrival ReceiveAuthenticated(std::uint64_t scope,const Record& r,const Phase& ph
         }
         const auto outcome=arrival==Arrival::Stored?ordinary::Outcome::Stored:arrival==Arrival::Buffered?
             ordinary::Outcome::Deferred:decision.suppressed?ordinary::Outcome::Suppressed:ordinary::Outcome::Refused;
+        infected_render::journal.Arrived({scope,r.spawner,r.ordinal},ordinary_transition::Frame(),decision.detail?decision.detail:"refused");
         ordinaryArrivals.Note(scope,{r.spawner,r.ordinal},{now,r.sequence},decision,outcome);
         return arrival;
     }

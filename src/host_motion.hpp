@@ -3,6 +3,7 @@
 #include "lib/enemy/types.hpp"
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <array>
 #include <limits>
 
@@ -12,15 +13,15 @@ using Pose=nr_enemy::Pose;
 constexpr Time FreshUs=150000;
 enum class Phase { Missing, Fresh, Interpolated, Extrapolated, Expired };
 enum class Owner { Ordinary, Signed, Attached, Reaction, Dead, Physics, Identity, Space, Unknown };
-enum class Site { None, Setter, Navigation, Presenter };
+enum class Site { None, Setter, Navigation, Presenter, Matrix };
 inline constexpr const char* PhaseNames[]{"missing","fresh","interpolated","extrapolated","expired"};
 inline constexpr const char* OwnerNames[]{"ordinary","signed","attached","reaction","dead","physics","identity","space","unverified"};
-inline constexpr const char* SiteNames[]{"unobserved","host body setter","host navigation","host presentation"};
+inline constexpr const char* SiteNames[]{"unobserved","host body setter","host navigation","host presentation","host rig matrix"};
 using RefusalSink=void(*)(Time,Time,unsigned,Time,unsigned,unsigned,unsigned);
 inline std::atomic<RefusalSink> refused{};
 using OfferSink=void(*)(Time,Time,unsigned,Time,Time,Time,bool,bool);
 inline std::atomic<OfferSink> offered{};
-inline constexpr std::array EvidenceFields{"sequence","captureUs","receiveUs","ageUs","maxAgeUs","missed","maxMissed","requests","reacquired","offers","accepted","handbacks","duplicates","animationRefusals","hostGeneration","hostLook","guestLook","hostSkeleton","guestSkeleton","refusedSkeleton","births","relocations","signedEnds","lastOwnerOffer","lastPeerOffer","lastEndWire","firstOrdinaryDraw"};
+inline constexpr std::array EvidenceFields{"sequence","captureUs","receiveUs","ageUs","maxAgeUs","missed","maxMissed","requests","reacquired","offers","accepted","handbacks","duplicates","animationRefusals","hostGeneration","hostLook","guestLook","hostSkeleton","guestSkeleton","refusedSkeleton","births","relocations","signedEnds","lastOwnerOffer","lastPeerOffer","lastEndWire","firstOrdinaryDraw","lowerSequence","resetMask"};
 struct DrawEvidence {
     const char* owner{};const char* writer{};const char* phase{};
     std::array<Time,EvidenceFields.size()> fields{};
@@ -37,6 +38,7 @@ struct Choice {
     Pose pose{};
     Phase phase=Phase::Missing;
     Time age{};
+    Source upper{};Time lowerSequence{};
     bool Ready()const{return phase==Phase::Fresh||phase==Phase::Interpolated||phase==Phase::Extrapolated;}
 };
 inline Time Age(const Source& src,Time now){
@@ -85,6 +87,13 @@ public:
         samples_[count_++]=s;
         return true;
     }
+    // Half an observed packet interval, capped at one 16 ms render, supplies
+    // interpolation brackets without advancing the body beyond received data.
+    Time DisplayAt(Time present)const{
+        if(!count_)return present;
+        const auto lag=static_cast<Time>((std::min)(interval_*.5,16000.));
+        return (std::max)(samples_[0].received,present>lag?present-lag:0);
+    }
     Choice Draw(Time present,Time now){
         const auto* b=Latest();
         if(!b)return {};
@@ -98,36 +107,26 @@ public:
             const auto& a=samples_[i-1];const auto& end=samples_[i];
             if(present>=end.received)continue;
             const auto t=double(present-a.received)/double(end.received-a.received);
-            return {Blend(a.pose,end.pose,t),Phase::Interpolated,age};
+            return {Blend(a.pose,end.pose,t),Phase::Interpolated,Age(end,now),end,a.sequence};
         }
-        Choice out{b->pose,Phase::Fresh,age};
-        if(count_<2||present<=b->received)return out;
-        const auto& a=samples_[count_-2];
-        const double distance=std::sqrt(nr_enemy::Distance2(a.pose,b->pose));
-        if(distance==0.)return out;
-        const double dt=static_cast<double>(b->received-a.received);
-        const double ahead=(std::min)({double(present-b->received),.7*interval_,75000.});
-        const double step=(std::min)({distance/dt* ahead,.000012*ahead,.75});
-        for(unsigned i=0;i<3;++i)
-            out.pose.position[i]+=static_cast<float>((b->pose.position[i]-a.pose.position[i])*step/distance);
-        out.phase=Phase::Extrapolated;
-        return out;
+        return {b->pose,Phase::Fresh,age,*b,b->sequence};
     }
 };
 // One choice per render, also when several writers run or a packet arrives
 // mid-render. A real owner transition invalidates that choice immediately.
 struct Render {
-    Time frame{};
+    Time frame{},serial{};
     Owner owner=Owner::Unknown;
     Choice choice{};
     Choice Select(History& stream,Time next,Owner who,Time present,Time now){
-        if(next!=frame||who!=owner){
-            if(who==Owner::Ordinary&&(owner==Owner::Signed||owner==Owner::Attached||owner==Owner::Reaction)){
+        if(next!=frame||who!=owner||(!choice.Ready()&&who==Owner::Ordinary&&stream.Latest())){
+            const bool handback=who==Owner::Ordinary && frame && owner!=Owner::Ordinary;
+            if(handback){
                 stream.KeepLatest();
                 if(const auto* b=stream.Latest())present=(std::max)(present,b->received);
             }
-            frame=next;owner=who;
-            choice=who==Owner::Ordinary?stream.Draw(present,now):Choice{};
+            ++serial;frame=next;owner=who;
+            choice=who==Owner::Ordinary?stream.Draw(handback?present:stream.DisplayAt(present),now):Choice{};
         }
         return choice;
     }

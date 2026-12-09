@@ -263,7 +263,9 @@ inline std::uint64_t* GuestDirectorWave(Game& game,Native original,std::uint64_t
     wave_spawns::Placement placement{};placement.spawner=args[0];
     if(birth.hasPoint){placement.impose=true;placement.point=birth.point;placement.rotation=birth.rotation;}
     const auto key=birth.slot?WaveKey(scope,birth):encounter_join::EnemyBook::SpawnReservation{};
-    r97_look::Spawn look;r97_look::Begin(look,LookKey(key,link,scopeVersion.load()),&placement);
+    if(!birth.slot&&infected_archetype::OrdinaryRoot(infected_archetype::registry.Find(stock[0])))
+        r97_look::EarlyConstructor(ConsumeBirthDeadline(scopeVersion.load(),stock[0]));
+    r97_look::Spawn look;r97_look::Begin(look,LookKey(key,link,scopeVersion.load()),&placement,birth.hostId);
     auto* result=r97_look::Call(&look,original,out,count,args.data(),game.context);
     const auto error=GetLastError();const auto body=result&&*result?VmWaveBody(*result):wave_spawns::LocalBody{};
     const auto now=game.Tick();bool registered=false;
@@ -356,12 +358,11 @@ inline std::uint64_t* GuestWave(Game& game,Native original,std::uint64_t* out,st
     if(!TestConstructorAllowed(game,s,args[0],bool(choice))){*out=0;return out;}
     wave_spawns::Placement placement{};placement.spawner=args[0];
     if(choice&&choice.birth.hasPoint){placement.impose=true;placement.point=choice.birth.point;placement.rotation=choice.birth.rotation;}
-    r97_look::Spawn look;r97_look::Begin(look,LookKey(key,link,version),&placement);
     const bool replacement=choice&&waveOrders.NeedsReplacement(s,choice.birth);
     if(choice){
         const auto live=replacement?book.HostWave(key,game.Tick(),false):std::nullopt;
         if(!waveOrders.BeginConstructor(s,choice.birth,live&&live->id==choice.birth.hostId,{WaveFrame(),game.Tick()})){
-            r97_look::Commit(look,false,0,false);*out=0;return out;
+            *out=0;return out;
         }
     }
     struct ConstructorGuard {
@@ -371,6 +372,9 @@ inline std::uint64_t* GuestWave(Game& game,Native original,std::uint64_t* out,st
             const auto saved=GetLastError();waveOrders.EndConstructor(scope,birth,unregisteredReturn);SetLastError(saved);
         }
     } owner{s,choice.birth};
+    if(!choice&&infected_archetype::OrdinaryRoot(infected_archetype::registry.Find(stock[0])))
+        r97_look::EarlyConstructor(ConsumeBirthDeadline(scopeVersion.load(),stock[0]));
+    r97_look::Spawn look;r97_look::Begin(look,LookKey(key,link,version),&placement,choice.birth.hostId);
     std::uint64_t* result{};
     if(repair){
         if(r97_look::Guarded(look,original,out,count,args.data(),game.context))result=out;
@@ -469,7 +473,7 @@ inline bool FirstDirectorBody(Game& game,const nr_enemy::Link& link,wave_spawns:
     const auto latest=director.Current(s);
     if(!TestConstructorAllowed(game,s,birth.spawner,true))return false;
     if(!latest||!SameWave(s,false)||!director.GuestEnabled(s)||!waveMembers.BeginFirstBody(*latest,birth,book,game.Tick()))return false;
-    r97_look::Spawn look;r97_look::Begin(look,LookKey(key,link,scopeVersion.load()),&placement);
+    r97_look::Spawn look;r97_look::Begin(look,LookKey(key,link,scopeVersion.load()),&placement,birth.hostId);
     std::uint64_t out[2]{};
     const bool returned=r97_look::Guarded(look,original,out,args.size(),args.data(),game.context);
     const auto body=VmWaveBody(returned?out[0]:0);bool recorded=false;

@@ -23,10 +23,9 @@ inline void Run(){
     b.pose.rotation={0,1,0,0};
     Check(stream.Push(a)&&stream.Push(b)&&!stream.Push(a),"authenticated samples must remain ordered");
     const auto middle=render.Select(stream,1,hm::Owner::Ordinary,1050000,1100000);
-    Check(middle.phase==hm::Phase::Interpolated&&middle.pose.position[0]==25&&std::abs(middle.pose.rotation[1]-.7071f)<.001f,"host position and orientation interpolate");
+    Check(middle.phase==hm::Phase::Interpolated&&std::abs(middle.pose.position[0]-17.f)<.001f&&middle.pose.rotation[1]>0.f&&middle.pose.rotation[1]<.7071f,"host position and orientation interpolate");
     const auto edge=render.Select(stream,2,hm::Owner::Ordinary,1180000,1180000);
-    const double limit=.000012*.7*(.8*33000+.2*100000);
-    Check(edge.phase==hm::Phase::Extrapolated&&std::abs(edge.pose.position[0]-50-limit)<.0001,"live edge speed and smoothed horizon");
+    Check(edge.phase==hm::Phase::Fresh&&edge.pose.position[0]==50,"live edge holds the newest authenticated root");
     for(const auto owner:{hm::Owner::Signed,hm::Owner::Attached,hm::Owner::Reaction,hm::Owner::Physics,hm::Owner::Dead,hm::Owner::Space})
         Check(!render.Select(stream,2,owner,1180000,1180000).Ready(),"owner transition suppresses a cached ordinary root");
     Check(stream.Push(Source(3,1200000,53)),"buffer through signed action");
@@ -36,7 +35,7 @@ inline void Run(){
     Check(stream.Push(Source(4,1400000,7))&&render.Select(stream,6,hm::Owner::Ordinary,1400000,1400000).pose.position[0]==7,"clean reacquisition");
     for(unsigned i=1;i<=12;++i)Check(stream.Push(Source(4+i,1400000+140000ull*i,7.f+50.f*i)),"long interval stream");
     auto projected=stream.Draw(3180000,3180000);
-    Check(projected.Ready()&&std::abs(projected.pose.position[0]-607.75f)<.0001,"absolute displacement cap");
+    Check(projected.Ready()&&std::abs(projected.pose.position[0]-607.f)<.0001,"zero prediction beyond the last observation");
     std::puts("PASS r347 host pose interpolation signed handback expiry and prediction bounds");
 
     sc::Press press{19,781,911,2,{101,102,103},{10,20,30}};

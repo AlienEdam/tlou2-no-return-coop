@@ -12,7 +12,7 @@ namespace nr_appearance::gate {
 using Adapter = bool(__fastcall*)(void*, const std::uint64_t*, std::uint32_t, std::uint64_t*, void*);
 using HasTls = bool(__fastcall*)(unsigned);
 using GetTls = void(__fastcall*)(unsigned, std::uintptr_t*);
-using Query = bool(*)(std::uint64_t);
+using Query = bool(*)(std::uint64_t,std::uint64_t);
 inline Adapter original{};
 inline HasTls hasTls{};
 inline GetTls getTls{};
@@ -101,7 +101,7 @@ inline bool Call(void* object, const std::uint64_t* argv, std::uint32_t argc, st
     FrameCall frame{};
     if (!Inspect(object, argv, argc, result, context, frame)) { ++refused; return original(object, argv, argc, result, context); }
     std::uint64_t spawner{};
-    if (!native::Read(reinterpret_cast<std::uintptr_t>(argv), spawner) || !waiting(spawner)) return original(object, argv, argc, result, context);
+    if (!native::Read(reinterpret_cast<std::uintptr_t>(argv), spawner) || !waiting(spawner,frame.frame)) return original(object, argv, argc, result, context);
     // Use the native adapter to establish/restore its TLS scope as usual, but
     // direct wait-one-frame's boolean to call-local storage, never the actor slot.
     Function wait{native::game + 0x2e5c490, native::game + 0x2000840};

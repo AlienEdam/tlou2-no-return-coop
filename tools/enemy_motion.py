@@ -69,6 +69,7 @@ class Capture:
         self.writer_counters = {}
         self.glide_starts = []
         self.has_glide_journal = False
+        self.infected_renders = {}
 
     def batch(self, b, source, host):
         labels = b["labels"]
@@ -115,6 +116,14 @@ class Capture:
                     or min(tick, behavior, move, flags) < 0 or flags > 63 or shooting not in (0, 1)):
                 raise ValueError("invalid human draw observation")
             human[idx] = yaw, (tick, behavior, move, flags, shooting)
+        host_roots = {r["draw"]: r for r in b.get("hostRootDraws", ())}
+        for witness in b.get("infectedRenderDraws", ()):
+            idx = witness["draw"]
+            if host or not 0 <= idx < len(b["draws"]):
+                raise ValueError("invalid guest infected render")
+            actor_index, frame, us = b["draws"][idx][:3]
+            key, generation, _, segment = actor(actor_index)
+            self.infected_renders[key, generation, segment, frame, us] = witness, host_roots.get(idx, {})
         for index, values in enumerate(b["draws"]):
             i, frame, us, alive, visible, rig, nav, writer, root, owner, age, body, wire, stock, before, nav_frame, caller = values
             key, gen, binding, segment = actor(i)
@@ -482,11 +491,15 @@ def score_capture(capture, births=(), *, observe_interval=None):
             steps_met = True
         stalker_encounters.append(dict(room=room, **values, over2Percent=percent, bothJournalsClosed=closed,
             pairedTimeUnder5Percent=percent<5 if percent is not None else None, unsignedStepsUnder10=steps_met))
-    return dict(files=capture.files, issues=capture.issues, captureCoverage=coverage, byArchetype=rows, stalkerEncounters=stalker_encounters,
+    result = dict(files=capture.files, issues=capture.issues, captureCoverage=coverage, byArchetype=rows, stalkerEncounters=stalker_encounters,
                 writerCoverage=list(capture.writer_counters.values()),
                 clocks=[dict(room=room,anchors=len(c.anchors),rejected=c.rejected) for room,c in clocks.items()],
                 missingOccurrences=missing, episodes=episodes, guestStepsOver1m=jumps, relocations=relocations,
                 **({"ordinaryGlideStarts": capture.glide_starts} if capture.has_glide_journal else {}))
+    if capture.infected_renders:
+        from infected_render_score import score
+        result["infectedRender"] = score(capture, latest, consecutive)
+    return result
 
 
 def score_session(folder, seats, statuses, classify, selected_only=False):
@@ -580,6 +593,13 @@ def markdown(result):
             percent = "unmeasured" if r["over2Percent"] is None else f"{r['over2Percent']:.2f}%"
             closed = "yes" if r["bothJournalsClosed"] else "no"
             out.append(f"| {room} | {r['pairedMs']/1000:.3f} | {percent} | {r['unsignedStepsOver1m']} | {closed} |")
+    if "infectedRender" in result:
+        out += ["", "| Ordinary infected | Eligible enemy-s | Glide s | Unresolved moving s | Twitches / min | 1 cm / min | Contrary writers | Prediction reversals |",
+                "|---|---:|---:|---:|---:|---:|---:|---:|"]
+        for kind,r in result["infectedRender"]["archetypes"].items():
+            def rate(k): return f"{r[k]:.2f}" if r[k] is not None else "unscored"
+            out.append(f"| {kind} | {r['eligibleUs']/1e6:.3f} | {r['glideUs']/1e6:.3f} | {r['unknownMovementUs']/1e6:.3f} | "
+                       f"{rate('fullPerMinute')} | {rate('geometry1cmPerMinute')} | {r['contraryFinalWriters']} | {r['predictionReversals']} |")
     complete=sum(r["closedAndDrained"] for r in result["captureCoverage"])
     out += ["", f"{len(result['episodes'])} out-of-place episodes. {len(result['missingOccurrences'])} occurrences lack a draw stream on at least one seat. {complete}/{len(result['captureCoverage'])} seat/encounter journals have a recorded end and every observed draw. The JSON includes each episode’s endpoints, maximum gap and guest writer observations."]
     out.extend("- "+issue for issue in result["issues"])

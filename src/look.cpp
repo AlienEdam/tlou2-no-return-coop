@@ -15,7 +15,7 @@ AppearanceScope admission;
 void PublishNativeLink(){
     const auto& l=admission.Current();an::Link(l.hostBoot,l.guestBoot,l.run,l.encounter,l.active&&l.encounter,l.host);
 }
-an::ScriptSpawn Prepare(const Key& key){
+an::ScriptSpawn Prepare(const Key& key,Id signedHost=0){
     an::ScriptSpawn result{};
     if(key.run!=key.admission.run||key.encounter!=key.admission.encounter||!key.generation||!key.spawner)return result;
     AcquireSRWLockExclusive(&admissionLock);
@@ -23,7 +23,7 @@ an::ScriptSpawn Prepare(const Key& key){
     const bool admitted=admission.Enter(key.admission);
     if(admitted&&previous!=admission.Current().encounter)PublishNativeLink();
     ReleaseSRWLockExclusive(&admissionLock);
-    if(!admitted)return result;
+    if(!admitted){if(signedHost&&!key.admission.host)++an::variants[an::Invalidated];return result;}
     const auto& a=key.admission;
     nr_appearance::Context current{a.hostBoot,a.guestBoot,a.run,a.encounter,{}};
     // The game's scene selector runs outside both locks. A worker may revoke
@@ -36,7 +36,8 @@ an::ScriptSpawn Prepare(const Key& key){
             an::matches.SetContext(current,a.host);
             result.key={current,key.spawner,key.ordinal};result.generation=key.generation;
             result.epoch=an::matches.Epoch();result.host=a.host;result.valid=bool(result.key);
-        }else{an::matches.SetContext({},a.host);++an::noBook;}
+            if(!a.host&&signedHost)an::ReserveBody(result,signedHost,GetTickCount64());
+        }else{an::matches.SetContext({},a.host);++an::noBook;if(signedHost&&!a.host)++an::variants[an::Invalidated];}
         ReleaseSRWLockExclusive(&an::mutex);
     }
     ReleaseSRWLockExclusive(&admissionLock);return result;
@@ -72,8 +73,11 @@ bool Wait(const Key& key,bool hostSpawnExpected){
     const bool wait=s.epoch==an::matches.Epoch()&&an::matches.WaitBeforeSpawn(s.key,GetTickCount64(),hostSpawnExpected);
     ReleaseSRWLockExclusive(&an::mutex);return wait;
 }
-void Begin(Spawn& s,const Key& key,wave_spawns::Placement* wave){
-    std::construct_at(reinterpret_cast<an::ScriptSpawn*>(s.state.data()),Prepare(key))->wave=wave;
+static_assert(BirthWaitMs==nr_appearance::SpawnWaitMs && RecipeWaitMs==nr_appearance::ConfirmedSpawnWaitMs);
+void EarlyConstructor(bool timedOut){++an::variants[timedOut?an::BirthTimeout:an::Early];}
+void VerifyPairs(void* context,ReadPair read){an::VerifyPairs(context,read);}
+void Begin(Spawn& s,const Key& key,wave_spawns::Placement* wave,Id signedHost){
+    std::construct_at(reinterpret_cast<an::ScriptSpawn*>(s.state.data()),Prepare(key,signedHost))->wave=wave;
 }
 Id* Call(Spawn* s,Script original,Id* out,Id argc,const Id* args,void* context){
     return an::ScriptCall(original,out,argc,args,context,s?Entry(*s):nullptr);
@@ -102,6 +106,7 @@ bool Receive(std::span<const std::uint8_t> bytes,Id now){
 std::string Status(){return "{\"native\":"+an::Json()+",\"spawnGate\":"+gate::Json()+"}";}
 }
 #ifdef NR_WAVE_CONSTRUCTOR_FIXTURE
+#include "../tests/infected_constructor_native.inl"
 namespace r40_wave_tests {
 std::uintptr_t InvokeConstructor(nr_appearance::native::Spawn target,void* spawner,const void* frame){
     namespace an=nr_appearance::native;

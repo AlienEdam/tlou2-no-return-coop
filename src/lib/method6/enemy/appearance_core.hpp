@@ -24,9 +24,10 @@ inline constexpr std::uint64_t ClickerArchetype = 0x31b3bea33bf90b83ULL;
 inline constexpr std::uint64_t ShamblerArchetype = 0x4e4d676d5bb22cc8ULL;
 inline constexpr std::uint64_t BloaterArchetype = 0xa39a35e992387f55ULL;
 inline bool Supported(std::uint64_t archetype) {
-    return archetype == RunnerArchetype || archetype == StalkerArchetype || archetype == ClickerArchetype || archetype == ShamblerArchetype;
+    return archetype == RunnerArchetype || archetype == StalkerArchetype || archetype == ClickerArchetype ||
+        archetype == ShamblerArchetype || archetype == 0xfc26a7e6d5c71eb0ULL /* infected-shambler-wave-manager */ || archetype == BloaterArchetype;
 }
-inline bool KnownInfected(std::uint64_t archetype) { return Supported(archetype) || archetype == BloaterArchetype; }
+inline bool KnownInfected(std::uint64_t archetype) { return Supported(archetype); }
 // r77 (r70 Holdout: 4 of 8 human copies refused every P1 animation list for a different body rig; humans had no
 // appearance pairing, so each PC chose its own body). Human and Seraphite classes resolve their look through the
 // same native resolver (vtable slot +0x278 = 0x509190) as the infected, so the same recipe pairs their bodies.
@@ -183,7 +184,8 @@ public:
     struct Slot {
         Key key{}; Appearance source{}, actual{}, reported{};
         Clock captured{}, expires{}, changed{}, sent{}, waitingSince{}, gateFinished{}, offerReceived{};
-        std::uint64_t receivedSerial{}, token{}, resultSerial{};
+        std::uint64_t receivedSerial{}, token{}, resultSerial{}, constructorAt{}, pairAt{};
+        std::uint32_t guestGeneration{};
         Outcome outcome{}, reportedOutcome{};
         bool hasOffer{}, attempted{}, inFlight{}, committed{}, hostResult{}, skip{}, acknowledged{}, ackPending{}, waiting{}, gateTimedOut{}, gateExtended{}, hostExpected{};
     };
@@ -314,6 +316,25 @@ public:
         s->inFlight = true; s->token = ++nextToken_;
         return {key, s->source, epoch_, s->token};
     }
+    // The birth and offer arrive on independent authenticated channels. Join before
+    // entering the allocator, while the wave ledger exclusively owns this birth.
+    Ticket ReserveBody(const Key& key, std::uint64_t hostActor, Clock now) {
+        const auto* slot = Find(key);
+        if (!slot || !hostActor || key.context != context_ || host_ || slot->gateTimedOut ||
+            slot->source.body != BodyInfected || slot->source.actorId != hostActor) return {};
+        auto ticket=Begin(key, now);
+        if(ticket)Find(key)->constructorAt=now;
+        return ticket;
+    }
+    void PairObserved(const Ticket& t,Clock now,unsigned gen){
+        if(CurrentTicket(t)){auto* s=Find(t.key);s->pairAt=now;s->guestGeneration=gen;}
+    }
+    bool CurrentTicket(const Ticket& t) {
+        if (!t || t.epoch != epoch_ || t.key.context != context_) return false;
+        const auto* s = Find(t.key);
+        return s && s->inFlight && s->token == t.token && s->outcome != Outcome::Conflict;
+    }
+    const Slot* Lookup(const Key& key) { return Find(key); }
     bool Finish(const Ticket& ticket, const Appearance& actual, Outcome outcome, Clock now) {
         if (!ticket || ticket.epoch != epoch_ || ticket.key.context != context_ || host_) { ++counts.rejected; return false; }
         auto* s = Find(ticket.key);

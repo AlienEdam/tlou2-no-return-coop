@@ -206,6 +206,8 @@ class Ledger {
         for(const auto& p:pending_)if(p.body)used=(std::max)(used,unsigned(p.claim));
         return (std::min)(used,Capacity);
     }
+    struct ConstructorWait { Id frame{}, spawner{}, since{}; };
+    std::array<ConstructorWait, Capacity> constructorWaits_{};
     void ClearWait(){waitSlot_=0;waitSince_=0;}
     bool Open(const Birth& b)const{
         if(!b.slot||b.slot>contiguous_)return false;
@@ -267,7 +269,7 @@ public:
                 history_.push_back({scope_,e.birth.spawner,e.birth.hostId,e.createdGuestId,e.signature.archetype,e.birth.occurrence});
             }
         }
-        scope_=s;host_=host;awaitingDraw_=0;slots_={};pending_={};claims_={};counts_={};contacts_=0;
+        scope_=s;host_=host;constructorWaits_={};awaitingDraw_=0;slots_={};pending_={};claims_={};counts_={};contacts_=0;
         total_=contiguous_=sendCursor_=pendingCursor_=placementCursor_=missedWatermark_=0;peerAt_=nextMaintenance_=hostSample_=emptySent_=0;ClearWait();
     }
     bool Active(Scope s,bool host)const{std::lock_guard guard(mutex_);return bool(s)&&s==scope_&&host_==host;}
@@ -392,6 +394,24 @@ public:
         if(now<waitSince_||now-waitSince_<(awaitingBody?BodyWaitMs:total_?LaterWaitMs:OpeningWaitMs))return true;
         if(i>=contiguous_&&total_)missedWatermark_=contiguous_+1;
         return false;
+    }
+    // A coroutine owns its deadline even when another VM lane consumes a slot.
+    // The coordinator can deliver birth, signature and look on different passes.
+    bool Wait(Scope scope, Id now, Id vmFrame, Id spawner, bool missing, Id budget) {
+        std::lock_guard guard(mutex_);
+        if (!Guest(scope) || !vmFrame || !spawner) return false;
+        ConstructorWait* free = nullptr;
+        for (auto& entry : constructorWaits_) {
+            if (entry.frame == vmFrame && entry.spawner == spawner) {
+                if (missing && now >= entry.since && now - entry.since < budget) return true;
+                entry = {};
+                return false;
+            }
+            if (!entry.frame || (now >= entry.since && now - entry.since > 60000)) free = &entry;
+        }
+        if (!missing || !free) return false;
+        *free = {vmFrame, spawner, now};
+        return true;
     }
     bool RememberEarly(Scope s,Id spawner,LocalBody body,Id now,const Point* point=nullptr,const Point* observed=nullptr,Id frame=0){
         if(!body||!WaveTemplate(spawner))return false;

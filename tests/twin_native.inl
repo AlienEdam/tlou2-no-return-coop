@@ -36,12 +36,13 @@ void Begin(bool isHost,std::uint64_t enemy){
     SetRig(LocalSkin,LocalSkin,false);
     cmd::SetActors(std::span(&mapped,1),isHost,mapped.key.scope,Count());cmd::Refresh(mapped.key.scope,Count());
 }
-bool JobDrewHost(bool changeDuringLookup=false,bool woundOpportunity=false){
+bool JobDrewHost(bool changeDuringLookup=false,bool woundOpportunity=false,std::uintptr_t jobSkeleton=0){
     std::array<std::uint32_t,128> words{};Job job{Address(words)};const auto before=stockCalls;
-    auto skel=Address(actor.skel);
+    auto skel=jobSkeleton?jobSkeleton:Address(actor.skel);
     auto lookup=[&](std::uint32_t id,std::uint64_t clip){
         if(changeDuringLookup)Set(visibleSkin,0x34,OtherSkin);
-        return (id==LocalSkin||id==OtherSkin)&&clip==99?Address(actor.clip):std::uintptr_t{};
+        std::uint32_t clipSkeleton{};nr_replay::ReadD(Address(actor.clip)+nr_census::ClipSkelId,clipSkeleton);
+        return id==clipSkeleton&&clip==99?Address(actor.clip):std::uintptr_t{};
     };
     bool fromPeer{};
     const auto result=nr_census::BuildJob(Address(actor.control),Address(skel),Address(job),lookup,woundOpportunity,&fromPeer);

@@ -542,3 +542,5 @@ float R80CommandJob(std::uintptr_t control,std::uintptr_t resource,bool publishe
     Require(nr_census::BuildJob(control,Address(resource),Address(job),lookup)&&job.cursor==10,"complete ordinary infected command job");
     return nr_replay::F(words[7]);
 }
+
+#include "infected_body_playback.inl"

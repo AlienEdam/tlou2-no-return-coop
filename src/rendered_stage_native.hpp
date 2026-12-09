@@ -158,10 +158,13 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
         tw_trace::Pose rig{},body{};
         if(animation::TraceSkeleton(actor,rig)){
             d.rig=ordinary_transition::Position(rig.position);
-            if(human){
+            {
                 const auto& q=rig.rotation;
                 const auto x=2.f*(q[0]*q[2]+q[3]*q[1]),z=1.f-2.f*(q[0]*q[0]+q[1]*q[1]);
-                if(std::hypot(x,z)>.0001f)d.humanYaw=std::atan2(x,z)*57.2957795f;
+                if(std::hypot(x,z)>.0001f){
+                    const auto yaw=std::atan2(x,z)*57.2957795f;
+                    if(human)d.humanYaw=yaw;else d.renderedYaw=yaw;
+                }
             }
         }
         if(human&&row.slot<enemy_motion::humanSamples.size()){
@@ -189,7 +192,23 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
     Id rigAgain{},modelAgain{};
     if(s.frame==enemies::WaveFrame()&&b.scope==enemies::scopeVersion.load()&&Current({actor,h.slot,h.generation},b.id)&&
        mem::Read(actor+0x1c0,rigAgain)&&rigAgain==b.rig&&mem::Read(actor+0x1b0,modelAgain)&&modelAgain==b.model){
-        if(!human)enemies::host_root::Draw(row,d);
+        if(!human&&!s.host){
+            enemies::host_root::Draw(row,d);
+            d.infectedRender=true;
+            d.animation=infected_render::journal.Read({b.scope,row.key.spawner,row.key.occurrence},d.frame,b.id,s.peer,h.generation);
+            if(d.hostRoot.owner)d.renderOwner=d.hostRoot.owner;
+            else if(const auto inspect=enemies::host_root::controller.load()){
+                const auto action=inspect(actor,b.id,h.generation);
+                if(!action.Unknown())d.renderOwner=enemy_motion::RootReasons[static_cast<unsigned>(action.reason)];
+            }
+            if(d.rig){
+                const auto landed=[&](const auto& point){
+                    float sq{};for(unsigned i=0;i<3;++i){const auto delta=(*d.rig)[i]-point[i];sq+=delta*delta;}
+                    return sq<=.000001f;
+                };
+                if(d.animation.writer && landed(d.animation.finalWrite))d.renderWriter=d.animation.writer;
+            }
+        }
         enemy_motion::journal.Observe(d);
     }
     else ++enemy_motion::journal.unstableReads;
@@ -447,6 +466,9 @@ template<unsigned I> inline std::uintptr_t __fastcall Transform(std::uintptr_t a
     const auto* label=I==0&&ordinary_transition::ordinaryFrameSetter?"ordinary frame object locator":tw_player_root_commit::Writers[I].name;
     auto* caller=_ReturnAddress();
     ordinary_transition::WriterBracket bracket(actor,label,reinterpret_cast<std::uintptr_t>(caller));
+    Id hostResult{};
+    if((I!=2 || reinterpret_cast<Id>(caller)!=mem::game+retail::motion_writer::RootLocalPoseReturn) &&
+        motion_writes::HostTransform<I>(actor,value,reinterpret_cast<Id>(caller),stockTransform[I],hostResult))return hostResult;
     if constexpr(I==2)return infected_root::Submit(actor,reinterpret_cast<Id>(caller),value,stockTransform[I]);
     const auto forward=[&]{
         if constexpr(I==1){

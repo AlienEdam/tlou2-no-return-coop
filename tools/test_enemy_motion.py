@@ -45,6 +45,28 @@ def results(host=None,guest=None):
 
 
 class EnemyMotionTests(unittest.TestCase):
+    def test_infected_glide_requires_measured_jobs_and_resolves_writers(self):
+        guest=batch(False,[(i,.02*i) for i in range(13)])
+        guest["hostRootDraws"]=[dict(draw=i,owner="ordinary",pose="fresh",submitted=row[5],sequence=i+1)
+                                for i,row in enumerate(guest["draws"])]
+        guest["infectedRenderDraws"]=[dict(draw=i,yaw=0,writer="host stream",owner="ordinary",stockJobs=1)
+                                      for i in range(13)]
+        def measure():
+            return results(guest=guest)["infectedRender"]
+        r=measure()
+        self.assertEqual(r["archetypes"]["stalker"]["glideUs"],240000)
+        self.assertEqual(len(r["streaks"][0]["frames"]),12)
+        guest["infectedRenderDraws"][6].update(stockJobs=0,yaw=None)
+        row=measure()["archetypes"]["stalker"]
+        self.assertEqual((row["glideUs"],row["unknownMovementUs"]),(0,240000))
+        self.assertIsNone(row["fullPerMinute"])
+        guest["hostRootDraws"][7].update(submitted=[.21,1,2],resetMask=32)
+        result=measure()
+        self.assertAlmostEqual(result["contrary"][0]["metres"],.07)
+        guest["hostRootDraws"][0]["submitted"]=[1.,1,2]
+        self.assertEqual([r["frame"] for r in measure()["contrary"]],[100,107])
+        self.assertEqual(result["resets"][0]["reason"],"signed or physical handback")
+
     def test_far_time_uses_the_ending_decision_and_fractional_crossings(self):
         c=motion.Capture()
         c.batch(batch(True),("LAN",1,90),True)

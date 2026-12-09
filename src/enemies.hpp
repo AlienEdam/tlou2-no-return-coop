@@ -191,8 +191,15 @@ inline r97_look::Key LookKey(const encounter_join::EnemyBook::SpawnReservation& 
     const bool active=link.connected&&link.enabled&&k.run==link.run&&(!link.encounter||k.encounter==link.encounter);
     return {k.run,k.encounter,k.generation,k.spawner,k.occurrence,{version,link.hostBoot,link.joinBoot,k.run,k.encounter,active,link.host}};
 }
+struct BirthDeadline {std::uint64_t version{},spawner{};};
+inline thread_local BirthDeadline birthDeadline{};
+inline bool ConsumeBirthDeadline(std::uint64_t version,std::uint64_t spawner){
+    const auto deadline=birthDeadline;birthDeadline={};
+    return deadline.version==version&&deadline.spawner==spawner;
+}
 #include "wave_spawn_native.inl"
-inline bool WaitForLook(std::uint64_t spawner){
+inline bool WaitForLook(std::uint64_t spawner,std::uint64_t vmFrame){
+    birthDeadline={};
     const auto version=scopeVersion.load();
     auto link=channel.Raw();
     if(link.host||!link.connected||!link.enabled||!link.hostBoot||!link.joinBoot||!link.run)return false;
@@ -203,14 +210,21 @@ inline bool WaitForLook(std::uint64_t spawner){
         if(!worldActive.load())return false;
         const auto s=WaveScope(link);
         const auto ordinal=assault_director::director.Ordinal(s);
-        if(ordinal&&assault_director::director.GuestEnabled(s)){
-            const auto pick=waveMembers.Next(s,ordinal,assault_director::director.Current(s));
-            return pick.choice&&r97_look::Wait(LookKey(WaveKey(s,pick.choice.birth),link,version),true);
+        const bool managed=ordinal&&assault_director::director.GuestEnabled(s);
+        const auto state=managed?assault_director::director.Current(s):std::nullopt;
+        const auto pick=managed?waveMembers.Next(s,ordinal,state,false,state&&state->test!=wave_test::Counts{}?spawner:0):assault_members::Pick{};
+        const auto choice=managed?pick.choice:DirectorChoice(s);
+        const bool open=choice&&!choice.terminal&&!HostClosedSlot(s,choice);
+        const bool missingLook=open&&!choice.body&&r97_look::Wait(LookKey(WaveKey(s,choice.birth),link,version),true);
+        const auto kind=infected_archetype::registry.Find(choice?choice.birth.spawner:spawner);
+        if(infected_archetype::OrdinaryRoot(kind)){
+            const bool unsignedBirth=!choice&&!pick.exhausted;
+            const bool missing=unsignedBirth||missingLook||(open&&!managed&&!choice.signature&&waveOrders.AwaitingSignature(s,choice,now));
+            const bool wait=waveOrders.Wait(s,now,vmFrame,spawner,missing,open?r97_look::RecipeWaitMs:r97_look::BirthWaitMs);
+            if(unsignedBirth&&!wait)birthDeadline={version,spawner};
+            if(missing||managed||!open||!choice.body)return wait;
         }
-        const auto choice=waveOrders.Peek(s);
-        const bool open=choice&&!HostClosedSlot(s,choice);
-        const bool missingLook=open&&!choice.body&&
-            r97_look::Wait(LookKey(WaveKey(s,choice.birth),link,version),true);
+        if(managed)return missingLook;
         const bool awaitingBody=open&&choice.body&&!SameWaveBody(choice.body)&&
             !book.WaveTerminal(WaveKey(s,choice.birth),choice.body.id,false);
         return waveOrders.Wait(s,now,missingLook,awaitingBody?choice.body:wave_spawns::LocalBody{});
@@ -289,7 +303,7 @@ inline std::uint64_t* __fastcall Spawn(std::uint64_t* out,std::uint64_t count,co
     // Reconcile a different guest location against the host's actual live body.
     auto placement=HostWavePlacement(scope,initial[0],ordered);
     placement.authoredOnly=authored;
-    r97_look::Spawn look;r97_look::Begin(look,LookKey(request.key,scope,version),ordered?&placement:nullptr);
+    r97_look::Spawn look;r97_look::Begin(look,LookKey(request.key,scope,version),ordered?&placement:nullptr,!scope.host&&wave?request.hostId:0);
     auto* result=r97_look::Call(&look,original,out,count,argv,context);
     const auto error=GetLastError();std::uint64_t recordedId{};unsigned hostSlot{};
     if(result&&*result&&request.key.run){
@@ -1778,6 +1792,16 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
     static std::uint64_t scriptFrame{};
     native.scriptFrame=++scriptFrame;
     if(requestHostMotion.load()&&!link.host)host_root::Roster(native,link,version,active&&authority&&!native_join::practiceProfile);
+    if(active&&!link.host)r97_look::VerifyPairs(&native,+[](void* adapter,std::uint64_t hostBoot,std::uint64_t guestBoot,std::uint32_t run,
+            std::uint32_t encounter,std::uint64_t spawner,unsigned occurrence)->r97_look::PairBody{
+        const auto route=channel.Raw();
+        if(route.host||route.hostBoot!=hostBoot||route.joinBoot!=guestBoot||route.run!=run||route.encounter!=encounter)return {};
+        const auto v=book.TrialView(spawner,static_cast<std::uint16_t>(occurrence));
+        if(!v.key||!v.paired||v.key.run!=run||v.key.encounter!=encounter)return {};
+        const auto binding=static_cast<PoseAdapter*>(adapter)->RootIdentity(v.key.id);
+        if(binding.id!=v.key.id)return {};
+        return {v.peerId,v.key.id,binding.actor,binding.generation};
+    });
     BeginChaseFrame(native.scriptFrame);
     native.recoveryDue=recoverySweep.Due(active&&authority&&!native_join::practiceProfile,link,version,now);
     native.rootCandidates=game.rootCandidates;

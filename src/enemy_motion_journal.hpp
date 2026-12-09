@@ -1,6 +1,7 @@
 #pragma once
 #include "enemy_copy_decisions.hpp"
 #include "host_motion.hpp"
+#include "infected_render_evidence.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -109,6 +110,11 @@ struct Draw {
     HumanSample humanState{};
     bool shooting{};
     host_motion::DrawEvidence hostRoot{};
+    std::optional<float> renderedYaw;
+    bool infectedRender{};
+    infected_render::Frame animation{};
+    const char* renderOwner=nullptr;
+    const char* renderWriter=nullptr;
 };
 struct WriterCall {
     Actor actor{};
@@ -249,11 +255,38 @@ struct Batch {
                 for(unsigned n=0;n<h.phases.size();++n){if(n)out<<',';out<<h.phases[n];}
                 out<<"],\"proposed\":";if(h.haveProposal)WritePoint(out,h.proposed);else out<<"null";
                 out<<",\"submitted\":";if(h.haveSubmission)WritePoint(out,h.submitted);else out<<"null";
+                out<<",\"correction\":";
+                if(h.haveProposal&&h.haveSubmission)WritePoint(out,Point{h.submitted[0]-h.proposed[0],h.submitted[1]-h.proposed[1],h.submitted[2]-h.proposed[2]});
+                else out<<"null";
+                out<<",\"finalDisplacement\":";
+                if(h.haveSubmission&&draws[i].rig){const auto& r=*draws[i].rig;
+                    WritePoint(out,Point{r[0]-h.submitted[0],r[1]-h.submitted[1],r[2]-h.submitted[2]});
+                }else out<<"null";
                 const auto rotate=[&](const auto& q,bool known){
                     if(!known){out<<"null";return;}out<<'['<<q[0]<<','<<q[1]<<','<<q[2]<<','<<q[3]<<']';
                 };
                 out<<",\"proposedRotation\":";rotate(h.proposedRotation,h.haveProposal);
                 out<<",\"submittedRotation\":";rotate(h.submittedRotation,h.haveSubmission);out<<'}';
+            }
+        }
+        if(std::any_of(draws.begin(),draws.end(),[](const Draw& d){return d.infectedRender;})){
+            out<<"],\"infectedRenderDraws\":[";comma=false;
+            for(unsigned i=0;i<draws.size();++i){
+                const auto& d=draws[i];if(!d.infectedRender)continue;
+                if(comma)out<<',';comma=true;
+                const auto& f=d.animation;
+                out<<"{\"draw\":"<<i<<",\"yaw\":";
+                if(d.renderedYaw)out<<*d.renderedYaw;else out<<"null";
+                const auto labelOrNull=[&](const char* value){if(value)out<<std::quoted(value);else out<<"null";};
+                out<<",\"owner\":";labelOrNull(d.renderOwner);
+                out<<",\"writer\":";labelOrNull(d.renderWriter);
+                out<<",\"arrival\":"<<std::quoted(f.disposition)<<",\"arrivals\":"<<f.arrivals<<",\"refusals\":[";
+                for(unsigned n=0;n<f.refusals.size();++n){if(n)out<<',';out<<f.refusals[n];}
+                const auto mark=[&](const infected_render::Mark& m){
+                    if(!m.sequence)out<<"null";else out<<'['<<m.sequence<<','<<m.capture<<','<<m.hash<<']';
+                };
+                out<<"],\"stored\":";mark(f.stored);out<<",\"drawn\":";mark(f.drawn);
+                out<<",\"clock\":"<<f.clock<<",\"hostJobs\":"<<f.hostJobs<<",\"heldJobs\":"<<f.heldJobs<<",\"stockJobs\":"<<f.stockJobs<<'}';
             }
         }
         out<<"],\"relocations\":[";comma=false;

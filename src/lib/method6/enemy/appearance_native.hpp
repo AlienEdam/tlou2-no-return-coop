@@ -52,9 +52,70 @@ inline std::atomic<std::uint64_t> busy{}, nativeCalls{}, nativeRefused{}, unsupp
 struct ScriptSpawn {
     Key key{}; std::uint32_t generation{}; std::uint64_t epoch{};
     bool host{}, completed{}, valid{};
+    std::uint64_t signedHost{}; Snapshot constructed{};
     Appearance actual{}; Matches::Ticket ticket{}; Outcome outcome{Outcome::NativeRefused};
     standalone::wave_spawns::Placement* wave{};
 };
+enum VariantResult : unsigned { Reserved, Matched, BirthTimeout, RecipeTimeout, Early, WrongHost, Duplicate,
+    MissingAsset, Invalidated, Unmatched, ChangedGeneration, WrongLook, WrongSkeleton, NativeUnavailable, VariantCount };
+inline constexpr const char* VariantNames[]{"reserved","matched","birthTimeout","recipeTimeout","unmatchedEarlyConstructor",
+    "hostActorMismatch","duplicateOrConflict","missingAsset","invalidated","unmatchedPair","generationChanged",
+    "visibleLookMismatch","bodySkeletonMismatch","nativeUnavailable"};
+inline std::array<std::atomic<std::uint64_t>,VariantCount> variants{};
+struct PendingBody { Matches::Ticket ticket{}; Snapshot constructed{}; Appearance actual{}; Clock deadline{}; };
+inline std::array<PendingBody,Capacity> pendingBodies{};
+inline std::atomic<unsigned> pendingCount{};
+inline void ReserveBody(ScriptSpawn& s,std::uint64_t hostId,Clock now) {
+    s.signedHost=hostId;
+    const auto* row=matches.Lookup(s.key);
+    if(row && (row->skip || (row->hasOffer && row->source.body==BodyHuman)))return;
+    s.ticket=matches.ReserveBody(s.key,hostId,now);
+    if(s.ticket){++variants[Reserved];return;}
+    if(row && row->hasOffer && row->source.actorId!=hostId)++variants[WrongHost];
+    else if(row && (row->attempted || row->outcome==Outcome::Conflict))++variants[Duplicate];
+    else ++variants[RecipeTimeout];
+}
+// A later roster pass can be the first place the two actor IDs are known.
+// Native reads and the roster probe run outside the appearance lock.
+template<class ReadPair> void VerifyPairs(void* context,ReadPair readPair) {
+    if(!pendingCount.load(std::memory_order_acquire))return;
+    const auto now=GetTickCount64();
+    for(unsigned i=0;i<pendingBodies.size();++i){
+        AcquireSRWLockShared(&mutex);
+        const auto pending=pendingBodies[i];
+        ReleaseSRWLockShared(&mutex);
+        if(!pending.ticket)continue;
+        const auto& t=pending.ticket;const auto& k=t.key;const auto& c=k.context;
+        const auto pair=readPair(context,c.hostBoot,c.joinBoot,c.run,c.encounter,k.spawner,k.occurrence);
+        VariantResult result=Unmatched;
+        if(pair.host!=t.source.actorId && pair.guest)result=WrongHost;
+        else if(pair.guest==pending.constructed.id && pair.generation && pair.actor){
+            Snapshot current{};std::uint64_t look{};std::uintptr_t rig{},asset{},again{};unsigned skeleton{};
+            if(!Actor(pair.actor,current)||current.id!=pair.guest||current.handle!=pending.constructed.handle||
+               current.generation!=pair.generation||current.generation!=pending.constructed.generation)result=ChangedGeneration;
+            else if(!Read(pair.actor+0x180,look)||look!=t.source.look.look)result=WrongLook;
+            else if(!Read(pair.actor+0x1c0,rig)||!rig||(!Read(rig+0x1b0,asset)||!asset) && (!Read(rig+0x28,asset)||!asset) || !Read(asset+0x34,skeleton)||
+                    skeleton!=t.source.geometry.skeleton||!Read(pair.actor+0x1c0,again)||again!=rig)result=WrongSkeleton;
+            else {
+                current.look.look=look;SourceCheck check{};
+                result=SourceLive(current,check)?Matched:ChangedGeneration;
+            }
+        }
+        AcquireSRWLockExclusive(&mutex);
+        auto& slot=pendingBodies[i];
+        if(slot.ticket.token==t.token){
+            if(!matches.CurrentTicket(t))result=Invalidated;
+            else if(now>=pending.deadline)result=Unmatched;
+            else if(!pair.guest){ReleaseSRWLockExclusive(&mutex);continue;}
+            matches.PairObserved(t,now,pair.generation);
+            auto outcome=result==Matched?Outcome::Applied:result==WrongSkeleton?Outcome::RigMismatch:Outcome::NativeRefused;
+            if(result!=Invalidated&&!matches.Finish(t,pending.actual,outcome,now)&&result==Matched)
+                result=pending.actual.geometry!=t.source.geometry?WrongSkeleton:WrongLook;
+            ++variants[result];slot={};--pendingCount;
+        }
+        ReleaseSRWLockExclusive(&mutex);
+    }
+}
 inline thread_local ScriptSpawn* script{};
 inline thread_local unsigned scriptDepth{};
 struct Scope {
@@ -78,13 +139,16 @@ inline std::uint64_t* ScriptCall(ScriptNative original, std::uint64_t* out, std:
 }
 inline bool TicketCurrent(const Matches::Ticket& ticket) {
     AcquireSRWLockShared(&mutex);
-    const bool valid = ticket.epoch == matches.Epoch() && ticket.key.context == matches.Current();
+    const bool valid = matches.CurrentTicket(ticket);
     ReleaseSRWLockShared(&mutex); return valid;
 }
 inline void Link(std::uint64_t hostBoot, std::uint64_t joinBoot, std::uint32_t run, std::uint32_t encounter, bool enabled, bool host) {
     Context next; if (enabled) { next.hostBoot = hostBoot; next.joinBoot = joinBoot; next.run = run; next.encounter = encounter; }
     AcquireSRWLockExclusive(&mutex);
-    if (next != link || host != linkHost) { link = next; linkHost = host; matches.SetContext({}, host); }
+    if (next != link || host != linkHost) {
+        link = next; linkHost = host; matches.SetContext({}, host);
+        for(auto& p:pendingBodies)if(p.ticket){p={};--pendingCount;++variants[Invalidated];}
+    }
     ReleaseSRWLockExclusive(&mutex);
 }
 inline void Observe() {
@@ -116,10 +180,26 @@ inline void ApplyCompletion(const Completion& completion) {
     const auto actorId = completion.actorId;
     const auto now = completion.at;
     // Caller holds mutex. A completion from an old lifetime is discarded.
-    if (!s.valid || s.epoch != matches.Epoch() || s.key.context != matches.Current()) return;
+    if (!s.valid || s.epoch != matches.Epoch() || s.key.context != matches.Current()) {
+        if(s.signedHost && s.ticket)++variants[Invalidated];
+        return;
+    }
     const bool nativeSucceeded = completion.nativeSucceeded;
     if (!nativeSucceeded) {
+        if(s.signedHost && s.ticket)++variants[NativeUnavailable];
         matches.SpawnFailed(s.key, s.epoch); return;
+    }
+    if (s.signedHost && s.ticket && s.ticket.source.body==BodyInfected) {
+        if(!matches.CurrentTicket(s.ticket)){++variants[Invalidated];matches.Finish(s.ticket,{},Outcome::NativeRefused,now);return;}
+        if(s.completed && s.constructed.actor && s.outcome==Outcome::Applied && (!recorded || actorId==s.actual.actorId)){
+            for(auto& p:pendingBodies)if(!p.ticket){
+                p={s.ticket,s.constructed,s.actual,now+OfferLife};++pendingCount;return;
+            }
+        }
+        ++variants[s.outcome==Outcome::AssetsUnavailable?MissingAsset:s.outcome==Outcome::RigMismatch?WrongSkeleton:
+            s.outcome==Outcome::HeaderMismatch?WrongLook:NativeUnavailable];
+        matches.Finish(s.ticket,s.actual,s.outcome==Outcome::Applied?Outcome::NativeRefused:s.outcome,now);
+        return;
     }
     if (!s.completed) {
         if (s.host && recorded) matches.CaptureSkip(s.key, now);
@@ -165,7 +245,10 @@ inline void RunnerCall(void* actor, void* output, void* info, std::uint64_t requ
         if (scope->script->host) scope->capture = true;
         else {
             AcquireSRWLockExclusive(&mutex);
-            if (scope->script->epoch == matches.Epoch()) scope->ticket = matches.Begin(scope->script->key, GetTickCount64());
+            if (scope->script->epoch == matches.Epoch()) {
+                if(body==BodyInfected && scope->script->signedHost)scope->ticket=scope->script->ticket;
+                else scope->ticket=matches.Begin(scope->script->key, GetTickCount64());
+            }
             ReleaseSRWLockExclusive(&mutex);
         }
     }
@@ -230,7 +313,8 @@ inline void Finish(Scope& scope, std::uintptr_t result) {
         if (!Valid(scope.result.geometry)) { if (scope.body == BodyHuman) scope.result.geometry = {}; else scope.outcome = Outcome::RigMismatch; }
         if (scope.outcome == Outcome::Applied && !SourceLive(scope.result, lifetime)) scope.outcome = Outcome::NativeRefused;
     }
-    s.completed = true; s.ticket = scope.ticket; s.outcome = scope.outcome;
+    s.completed = true; if(scope.ticket)s.ticket = scope.ticket; s.outcome = scope.outcome;
+    if(currentBody)s.constructed=current;
     s.actual = {scope.archetype, scope.result.id, scope.result.look, scope.result.geometry, scope.body};
     if (scope.outcome != Outcome::Applied) ++nativeRefused;
     if (scope.body == BodyHuman) { if (scope.outcome != Outcome::Applied) ++humanRefused; else if (scope.capture) ++humanOffers; else ++humanApplied; }
@@ -304,7 +388,8 @@ inline std::string AppearanceJson(const Appearance& a) {
         ",\"count\":" + std::to_string(g.count) + ",\"core\":" + std::to_string(g.core) + ",\"layout\":[" + layout + "]}";
 }
 inline std::string Json() {
-    struct Row { Key key{}; bool hasOffer{}; Outcome outcome{}; Appearance expected{}, actual{}; };
+    struct Row { Key key{}; bool hasOffer{}; Outcome outcome{}; Appearance expected{}, actual{};
+        Clock offered{},constructed{},paired{};unsigned generation{};bool timedOut{}; };
     std::array<Row, Capacity> snapshot{};
     AcquireSRWLockShared(&mutex);
     const auto counters = matches.counts;
@@ -313,7 +398,7 @@ inline std::string Json() {
     if(const auto* s=matches.LastResolved(lastHost))last=*s;
     for (unsigned i = 0; i < count; ++i) {
         const auto& s = *matches.At(i);
-        snapshot[i] = {s.key, s.hasOffer, s.outcome, s.source, s.actual};
+        snapshot[i] = {s.key, s.hasOffer, s.outcome, s.source, s.actual,s.offerReceived,s.constructorAt,s.pairAt,s.guestGeneration,s.gateTimedOut};
     }
     ReleaseSRWLockShared(&mutex);
     std::string lastJson="null";
@@ -337,9 +422,14 @@ inline std::string Json() {
         rows += "{\"spawner\":\"" + Hex(s.key.spawner) + "\",\"occurrence\":" + std::to_string(s.key.occurrence) +
             ",\"run\":" + std::to_string(s.key.context.run) + ",\"encounter\":" + std::to_string(s.key.context.encounter) +
             ",\"offer\":" + (s.hasOffer ? "true" : "false") + ",\"outcome\":\"" + Name(s.outcome) + "\",\"expected\":" +
-            AppearanceJson(s.expected) + ",\"actual\":" + AppearanceJson(s.actual) + "}";
+            AppearanceJson(s.expected) + ",\"actual\":" + AppearanceJson(s.actual) + ",\"recipeReceivedTick\":"+std::to_string(s.offered)+
+            ",\"reservationTick\":"+std::to_string(s.constructed)+",\"pairReadbackTick\":"+std::to_string(s.paired)+
+            ",\"guestGeneration\":"+std::to_string(s.generation)+",\"timedOut\":"+(s.timedOut?"true":"false")+"}";
     }
-    return "{\"kind\":\"dev27-enemy-appearance\",\"ready\":" + std::string(ready ? "true" : "false") +
+    std::string variant="{";
+    for(unsigned i=0;i<VariantCount;++i){if(i)variant+=',';variant+='"'+std::string(VariantNames[i])+"\":"+std::to_string(variants[i].load());}
+    variant+="}";
+    return "{\"bodyVariantReservations\":"+variant+",\"kind\":\"dev27-enemy-appearance\",\"ready\":" + std::string(ready ? "true" : "false") +
         ",\"role\":\"" + (host ? "host" : "client") + "\",\"hostBoot\":\"" + Hex(context.hostBoot) +
         "\",\"joinBoot\":\"" + Hex(context.joinBoot) + "\",\"activeContext\":" + (context ? "true" : "false") +
         ",\"scene\":{\"world\":\"" + Hex(context.scene.world) + "\",\"node\":\"" + Hex(context.scene.node) +

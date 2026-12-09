@@ -504,3 +504,6 @@ PASS r352 thirteen guest physical zeros produce thirteen single host deaths and 
 PASS r352 reordered proof, occupied holds, scoped rebind, readback and legacy controls
 PASS r352 guest headshot and finisher interrupt the P1 victim pair once and preserve the stock mirror
 PASS r352 nine worker rescue conditions report their actual script line and operands
+PASS r353 archived construction order, guest asset resolution and independent visible skeleton
+PASS r353 aligned native command source store draw and physical ownership controls
+PASS r353 one ordinary pose per render, no extrapolation and immediate signed handback
