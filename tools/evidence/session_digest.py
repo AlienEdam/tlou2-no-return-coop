@@ -120,14 +120,26 @@ def read_json(path):
 
 
 def select_status(folder, build, files=None, warnings=None):
-    """Prefer the main report, then matching process snapshots by numeric creation time."""
+    """Pick the newest launch of the expected build: the main report or a per-process snapshot.
+
+    The guest writes only per-process snapshots, and a short relaunch can replace the host's
+    main report, so the main file is ranked by its own recorded process creation time.
+    """
     names = files if files is not None else (p.name for p in folder.glob("NoReturnStandalone.status.*.json"))
     snapshots = []
     for name in names:
         match = LAUNCH_FILE.fullmatch(name)
         if match and match[1].lower() == "status" and int(match[2]) and int(match[3]):
             snapshots.append((int(match[3]), int(match[2]), name))
-    for name in [STATUS, *(item[2] for item in sorted(snapshots, reverse=True))]:
+    main_created = -1
+    try:
+        main = read_json(folder / STATUS)
+        if isinstance(main, dict) and isinstance(main.get("processCreationFiletime"), int):
+            main_created = main["processCreationFiletime"]
+    except (OSError, ValueError):
+        pass
+    ranked = sorted([*snapshots, (main_created, 0, STATUS)], reverse=True)
+    for name in [item[2] for item in ranked]:
         if files is not None and (name not in files or not files[name]["afterInstall"]):
             continue
         try:

@@ -70,8 +70,12 @@ class SnapshotCollection(unittest.TestCase):
 
             self.assertEqual(digest.melee_digest(session), digest.retained_melee_lines(digest.read_json(session / "paired-actions.json")))
             self.assertTrue(all(p.read_bytes() == original for p, original in snapshots.items()))
-            write("PC1", digest.STATUS, expected, "guest")
+            # The main report is ranked by its own creation time against the snapshots.
+            main = session / "PC1" / digest.STATUS
+            main.write_text(json.dumps({"build": expected, "role": "guest", "processCreationFiletime": 5000}), encoding="utf-8")
             self.assertEqual(digest.select_status(session / "PC1", expected)[0], digest.STATUS)
+            main.write_text(json.dumps({"build": expected, "role": "guest", "processCreationFiletime": 10}), encoding="utf-8")
+            self.assertEqual(digest.select_status(session / "PC1", expected)[0], "NoReturnStandalone.status.55.2100.json")
             files = {row["path"]: row for row in machines["LAN"]["files"]}
             files[chosen]["afterInstall"] = False
             self.assertEqual(digest.select_status(session / "LAN", expected, files)[0],
