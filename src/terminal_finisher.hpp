@@ -1,0 +1,200 @@
+#pragma once
+#include "hit_types.hpp"
+#include "lib/enemy/types.hpp"
+#include <mutex>
+#include <vector>
+#include <sstream>
+
+namespace standalone::terminal_finisher {
+using namespace hits;
+struct Life {
+    Scope scope{};Target target{};
+    unsigned book{},generation{};
+    bool operator==(const Life&)const=default;
+};
+inline Life Identity(const Scope& scope,const Target& target,const nr_enemy::View& row){
+    if(!scope||!target||!row.key||!row.paired||row.friendly||row.key.run!=scope.run||
+       row.key.encounter!=scope.encounter||row.key.spawner!=target.spawner||row.key.occurrence!=target.occurrence||
+       row.key.id!=target.hostId||row.peerId!=target.guestId)return {scope,target};
+    return {scope,target,row.key.book,row.observedHostGeneration};
+}
+using Lookup=nr_enemy::View(*)(std::uint64_t,std::uint16_t);
+inline Lookup lookup{};
+inline Life Snapshot(const Scope& scope,const Target& target){
+    return Identity(scope,target,lookup?lookup(target.spawner,target.occurrence):nr_enemy::View{});
+}
+struct Stage {
+    Life life{};std::uint64_t episode{},wire{},move{};
+    unsigned phase{},playerRole{},guestGeneration{};
+    bool operator==(const Stage&)const=default;
+};
+enum class Join { Missing, Mismatch, Recycled, Exact };
+enum class Note { Joined, Missing, Mismatch, StageDuplicate, HitDuplicate, NoticeDuplicate, HpAbove, TargetHold,
+    RoleHold, CreditedAlive, Binding, Claimed, Ambiguous, Serial, Timer, Unavailable, Rebound, Entry, Zero,
+    Dead, Transition, Retired, PriorEntry, ExistingCredit, Count };
+inline constexpr std::array names{"joinedPhysicalZeros","missingStageIdentity","mismatchedStageIdentity","duplicateStage",
+    "duplicateHit","duplicateNotice","hostHpAboveOwnerLoss","physicalTargetHold","otherPhysicalRoleHold","creditedAlive",
+    "readyBinding","readyClaim","readyAmbiguous","readySerial","readyTimer","unavailable","sameLifeRebind","stockEntry",
+    "attributableZero","nativeDeath","rosterTransition","generationRetired","priorStockEntry","existingCredit"};
+static_assert(names.size()==static_cast<unsigned>(Note::Count));
+struct Binding {Stamp stamp{};std::uintptr_t body{};bool operator==(const Binding&)const=default;};
+struct Claim {Life life{};Event event{};Binding original{},current{};bool retired{};};
+struct Evidence {
+    Life life{};std::uint64_t hit{},episode{},wire{},tick{};
+    unsigned phase{};Binding old{},current{};const char* last{};
+    std::uint64_t readySerial{},requestedSerial{},waitingSince{};
+    std::array<unsigned,names.size()> counts{};
+    std::array<unsigned,64> refusals{};
+};
+class Journal {
+    std::mutex mutex_;
+    std::array<Stage,1024> stages_{};
+    std::array<Claim,128> claims_{};
+    std::array<Evidence,256> rows_{};
+    unsigned next_{};
+    std::array<std::uint64_t,names.size()> totals_{};
+    Evidence& Row(const Life& life){
+        for(auto& r:rows_)if(r.life==life)return r;
+        auto& r=rows_[next_++%rows_.size()];r={};r.life=life;return r;
+    }
+    void Count(Evidence& r,Note n,bool once){
+        const auto i=static_cast<unsigned>(n);
+        if(!once||!r.counts[i]){++r.counts[i];++totals_[i];}
+    }
+public:
+    void StageReceived(Stage stage,bool retransmit){
+        if(!stage.life.book||!stage.life.generation||!stage.wire)return;
+        std::lock_guard guard(mutex_);
+        auto& s=stages_[stage.wire%stages_.size()];
+        if(retransmit){if(s==stage)Count(Row(stage.life),Note::StageDuplicate,false);return;}
+        s=stage;
+    }
+    Join Match(const Life& life,const FinisherStage& p){
+        std::lock_guard guard(mutex_);
+        const auto& s=stages_[p.wire%stages_.size()];
+        if(!s.wire||s.wire!=p.wire||s.life.scope!=life.scope)return Join::Missing;
+        if(s.life.target!=life.target||s.episode!=p.episode||s.move!=p.move||s.phase!=p.phase||s.playerRole!=p.playerRole||
+           (s.guestGeneration&&s.guestGeneration!=p.guestGeneration))
+            return Join::Mismatch;
+        return s.life==life?Join::Exact:Join::Recycled;
+    }
+    void Record(const Life& life,Note n,std::uint64_t at,const Event* event=nullptr,bool once=false){
+        std::lock_guard guard(mutex_);auto& r=Row(life);r.tick=at;
+        if(event){r.hit=event->serial;r.episode=event->finisher.episode;r.wire=event->finisher.wire;r.phase=event->finisher.phase;}
+        Count(r,n,once);
+    }
+    void Retain(unsigned slot,const Claim& c){
+        if(slot>=claims_.size())return;
+        std::lock_guard guard(mutex_);auto& existing=claims_[slot];
+        if(existing.life!=c.life||existing.event.serial!=c.event.serial){
+            existing=c;auto& r=Row(c.life);r.old=c.original;r.current=c.current;
+        }
+    }
+    Claim Get(unsigned slot,const Life& life,std::uint64_t serial){
+        std::lock_guard guard(mutex_);
+        if(slot>=claims_.size())return {};
+        const auto& c=claims_[slot];return c.life==life&&c.event.serial==serial?c:Claim{};
+    }
+    void Bind(unsigned slot,const Claim& claim,Binding next){
+        std::lock_guard guard(mutex_);auto& c=claims_[slot];
+        if(c.life!=claim.life||c.event.serial!=claim.event.serial)return;
+        if(c.current.stamp&&c.current!=next){auto& r=Row(c.life);r.old=c.current;r.current=next;
+            r.last="verified same-life binding";Count(r,Note::Rebound,false);}
+        if(!c.original.stamp){c.original=next;Row(c.life).current=next;}
+        c.current=next;
+    }
+    void Predicate(const Life& life,Binding prior,Binding current,Note n,const char* why,std::uint64_t now,unsigned predicate=0,std::uint64_t serial=0,std::uint64_t requested=0,std::uint64_t waiting=0){
+        std::lock_guard guard(mutex_);auto& r=Row(life);
+        r.old=prior;r.current=current;r.last=why;r.tick=now;Count(r,n,false);
+        r.readySerial=serial;r.requestedSerial=requested;r.waitingSince=waiting;
+        if(predicate&&predicate<r.refusals.size())++r.refusals[predicate];
+    }
+    Claim ForComponent(std::uintptr_t component){
+        std::lock_guard guard(mutex_);Claim match{};
+        for(const auto& c:claims_)if(c.event.serial&&!c.retired&&component==c.current.stamp.component){
+            if(match.event.serial)return {};
+            match=c;
+        }
+        return match;
+    }
+    void Retire(unsigned slot,const Claim& claim,std::uint64_t now){
+        std::lock_guard guard(mutex_);auto& c=claims_[slot];
+        if(c.life!=claim.life||c.event.serial!=claim.event.serial)return;
+        c.retired=true;auto& r=Row(c.life);r.tick=now;Count(r,Note::Retired,true);
+    }
+    void Observe(const nr_enemy::View& row,Note n,std::uint64_t at){
+        std::lock_guard guard(mutex_);if(row.slot>=claims_.size())return;
+        auto& c=claims_[row.slot];
+        if(!row.terminalFinisher||c.event.serial!=row.terminalFinisher||c.life!=Identity(c.life.scope,c.life.target,row))return;
+        if(n==Note::Retired)c.retired=true;
+        auto& r=Row(c.life);r.tick=at;Count(r,n,n!=Note::NoticeDuplicate);
+    }
+    template<class Labels> std::string Json(const Labels& labels){
+        std::vector<Evidence> rows;rows.reserve(rows_.size());decltype(totals_) totals;
+        {std::lock_guard guard(mutex_);totals=totals_;
+            for(const auto& r:rows_)if(r.life.scope)rows.push_back(r);}
+        std::ostringstream out;
+        const auto binding=[&](Binding b){out<<'['<<b.stamp.book<<','<<b.stamp.generation<<','<<b.stamp.entry<<','<<b.body<<','<<b.stamp.component<<']';};
+        const auto counts=[&](const auto& c){out<<'{';bool comma=false;for(unsigned i=0;i<c.size();++i)if(c[i]){
+            if(comma)out<<',';comma=true;out<<'"'<<names[i]<<"\":"<<c[i];}out<<'}';};
+        out<<"{\"totals\":";counts(totals);out<<",\"rows\":[";bool comma=false;
+        for(const auto& r:rows){
+            if(comma)out<<',';comma=true;const auto& l=r.life;const auto& t=l.target;
+            out<<"{\"hostBoot\":"<<l.scope.hostBoot<<",\"guestBoot\":"<<l.scope.guestBoot<<",\"run\":"<<l.scope.run
+               <<",\"encounter\":"<<l.scope.encounter<<",\"spawner\":"<<t.spawner<<",\"occurrence\":"<<t.occurrence
+               <<",\"guestId\":"<<t.guestId<<",\"hostId\":"<<t.hostId<<",\"book\":"<<l.book<<",\"generation\":"<<l.generation
+               <<",\"hit\":"<<r.hit<<",\"episode\":"<<r.episode<<",\"phase\":"<<r.phase<<",\"wire\":"<<r.wire
+               <<",\"tick\":"<<r.tick<<",\"slotSerial\":"<<r.readySerial<<",\"requestedSerial\":"<<r.requestedSerial
+               <<",\"waitingSince\":"<<r.waitingSince<<",\"lastPredicate\":\""<<(r.last?r.last:"")<<"\",\"oldBinding\":";
+            binding(r.old);out<<",\"currentBinding\":";binding(r.current);out<<",\"events\":";counts(r.counts);
+            out<<",\"refusals\":{";bool sep=false;
+            for(unsigned i=1;i<labels.size()&&i<r.refusals.size();++i)if(r.refusals[i]){
+                if(sep)out<<',';sep=true;out<<'"'<<labels[i]<<"\":"<<r.refusals[i];}
+            out<<"}}";
+        }
+        out<<"]}";return out.str();
+    }
+};
+inline Journal journal;
+
+// The hit channel acknowledges transfer to the durable roster reservation. The roster
+// independently observes native death, including after the channel's ACK has expired.
+template<class Book,class ObserveBinding>
+std::optional<Result> Admit(Book& book,const Event& e,Progress& p,const nr_enemy::View& row,
+                            std::uint64_t now,ObserveBinding observe){
+    if(!e.finisher||p.ordinaryFinisher)return {};
+    auto life=Identity(e.scope,e.target,row);
+    if(!life.generation)return Result::Retry;
+    if(!p.finisherGeneration){p.finisherBook=life.book;p.finisherGeneration=life.generation;}
+    const auto match=journal.Match(life,e.finisher);
+    if(p.finisherBook!=life.book||p.finisherGeneration!=life.generation||match==Join::Recycled){
+        journal.Record(life,Note::Retired,now,&e,true);return Result::Refused;
+    }
+    if(match!=Join::Exact){
+        journal.Record(life,match==Join::Missing?Note::Missing:Note::Mismatch,now,&e,true);
+        // Keep the ordinary measured path for an unverified contact. Give the two streams
+        // the full original hit window to meet; a later receipt is never a second write.
+        const auto received=p.service.received;
+        if(match==Join::Missing&&received&&now>=received&&
+           now-received+p.service.senderAge+ObserveMs<LifeMs)return Result::Retry;
+        p.ordinaryFinisher=true;return {};
+    }
+    Binding first{};float hp{};
+    observe(first,hp);
+    if(first.stamp&&first.stamp.generation!=life.generation){
+        journal.Record(life,Note::Retired,now,&e,true);return Result::Refused;
+    }
+    using R=typename Book::TerminalCredit;
+    const auto result=book.AcceptTerminalFinisher(row,e.scope.hostBoot,e.scope.guestBoot,e.serial,life.generation,now);
+    if(result==R::Unavailable){journal.Record(life,Note::Unavailable,now,&e);return Result::Retry;}
+    if(result==R::Conflict){journal.Record(life,Note::Serial,now,&e);return Result::Refused;}
+    journal.Record(life,Note::Joined,now,&e,true);
+    if(result==R::Duplicate){journal.Record(life,Note::HitDuplicate,now,&e);return Result::Applied;}
+    journal.Retain(row.slot,{life,e,first,first});
+    if(result==R::AlreadyDead){journal.Record(life,Note::Dead,now,&e,true);return Result::Applied;}
+    journal.Record(life,result==R::Existing?Note::ExistingCredit:Note::Transition,now,&e,true);
+    if(hp>0)journal.Record(life,Note::CreditedAlive,now,&e,true);
+    if(hp>e.health.before)journal.Record(life,Note::HpAbove,now,&e,true);
+    return Result::Applied;
+}
+}

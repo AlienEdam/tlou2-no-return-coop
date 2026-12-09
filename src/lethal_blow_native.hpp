@@ -29,7 +29,7 @@ inline bool Fire(gc::Dispatch dispatch,gc::WeaponAttack& attack,std::uintptr_t b
 template<class Current,class Reserve,class Abandon,class Claim>
 bool Apply(std::uintptr_t base,enemies::Game& game,const peer_death_damage::Target& t,const nr_enemy::Link& link,
            hits::Blow hit,Current current,peer_death_damage::Receipt& receipt,Reserve reserve,Abandon abandon,Claim claim,const lethal_contacts::Key& evidenceKey={},bool* returnedNative=nullptr,
-           hits::ShotPrecondition* failure=nullptr){
+           hits::ShotPrecondition* failure=nullptr,bool* writerZero=nullptr){
     using P=hits::ShotPrecondition;
     const auto refuse=[&](P why){if(failure)*failure=why;return false;};
     const auto slot=mem::Seat(1);const auto body=mem::Resolve(slot);
@@ -104,6 +104,7 @@ bool Apply(std::uintptr_t base,enemies::Game& game,const peer_death_damage::Targ
     const auto blow=note(Activity::BlowEntered,0);
     const bool returned=Fire(gc::original,attack,t.body,result);
     if(returnedNative)*returnedNative=returned;
+    if(writerZero)*writerZero=observed.writerZero;
     note(returned?Activity::BlowReturned:Activity::BlowFault,blow);
     lethal_contacts::dispatch.Set(previous);
     if(returned&&result)++lethal_contacts::accepted;

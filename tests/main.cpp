@@ -1047,6 +1047,7 @@ void TestInfectedClipBanks();
 #include "infected_finisher_order.hpp"
 #include "lethal_blow.hpp"
 #include "terminal_replay.hpp"
+#include "finisher_settlement.hpp"
 #include "knife_finish_health.hpp"
 #include "hit_service_clock.hpp"
 #include "runner_motion_clock.hpp"
@@ -1069,6 +1070,7 @@ void TestInfectedClipBanks();
 int main(int argc,char** argv){
     ArchivedArchetypes();
     try {
+        if(argc==2&&std::string_view(argv[1])=="finisher-settlement"){finisher_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="r347-controls"){r347_tests::Run();return 0;}
         if(argc==4&&std::string_view(argv[1])=="host-motion-replay"){r347_tests::Replay(argv[2],argv[3]);return 0;}
         if(argc==4&&std::string_view(argv[1])=="partner-root-replay"){reference_playback_tests::ReplayRoots(argv[2],argv[3]);return 0;}
@@ -1205,6 +1207,7 @@ int main(int argc,char** argv){
             infected_finisher_order_tests::Run();
             lethal_blow_tests::Run();
             terminal_replay_tests::Run();
+            finisher_tests::Run();
             provisional_flinch_tests::Run([](const auto&... args){return standalone::player_dodge::PlayerPairFromReadings(args...);});
             infected_knife_combo_tests::Run();
             first_knife_impact_tests::Run();

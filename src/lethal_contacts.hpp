@@ -1,5 +1,6 @@
 #pragma once
 #include "terminal_guest_shot.hpp"
+#include "terminal_finisher.hpp"
 #include "lib/run-join/encounter-join/native_death_delay.hpp"
 #include "lib/enemy/types.hpp"
 #include <atomic>
@@ -73,12 +74,36 @@ inline BindingStatus CheckDeathBinding(unsigned index,const Key& key,std::uintpt
     slot.key.victim=key.victim;slot.verifiedBody=verifiedBody;
     return BindingStatus::Moved;
 }
-inline bool Ready(unsigned index,const Key& key,std::uint64_t shot,std::uint64_t now,Blow& hit){
-    std::lock_guard guard(lock);auto* s=Bound(index,key);
-    if(!s||s->issued)return false;
-    if(s->serial&&!s->ambiguous&&(!shot||shot==s->serial)){hit=s->hit;return true;}
+enum class Readiness { Contact, TimerElapsed, Binding, Claimed, Ambiguous, Serial, Timer };
+struct ReadySample {Readiness result{};Key prior{};std::uint64_t serial{},waiting{};bool ambiguous{};std::uintptr_t body{};};
+inline bool Ready(unsigned index,const Key& key,std::uint64_t shot,std::uint64_t now,Blow& hit,ReadySample* sample=nullptr){
+    std::lock_guard guard(lock);
+    const auto prior=index<slots.size()?slots[index]:Slot{};
+    auto* s=Bound(index,key);
+    const auto result=[&](Readiness why,bool ready){
+        if(sample)*sample={why,prior.key,prior.serial,s?s->waiting:prior.waiting,prior.ambiguous,prior.verifiedBody};
+        return ready;
+    };
+    if(!s)return result(Readiness::Binding,false);
+    if(s->issued)return result(Readiness::Claimed,false);
+    if(s->serial&&!s->ambiguous&&(!shot||shot==s->serial)){hit=s->hit;return result(Readiness::Contact,true);}
     if(!s->waiting)s->waiting=now;
-    return now>=s->waiting&&now-s->waiting>=250;
+    if(now>=s->waiting&&now-s->waiting>=250)return result(Readiness::TimerElapsed,true);
+    return result(s->ambiguous?Readiness::Ambiguous:s->serial&&shot!=s->serial?Readiness::Serial:Readiness::Timer,false);
+}
+// A joined physical result resolves an ambiguous, unissued contact. A stock entry is final.
+template<class Continuous>
+ShotPrecondition BindFinisher(unsigned index,const Key& key,std::uintptr_t body,const Event& event,Continuous continuous){
+    using P=ShotPrecondition;
+    if(index>=slots.size()||!key.victim)return P::ClaimBinding;
+    std::lock_guard guard(lock);
+    auto& s=slots[index];
+    if(s.key.scope!=key.scope||s.key.target!=key.target||s.key.victim.book!=key.victim.book)s={key};
+    if(s.key.victim.generation!=key.victim.generation)return P::ObservedGeneration;
+    if(s.issued)return P::ClaimIssued;
+    if(s.key.victim!=key.victim&&!continuous(s.key.victim))return P::ClaimBinding;
+    s.key=key;s.verifiedBody=body;s.hit=event.blow;s.serial=event.serial;s.ambiguous=false;s.waiting=0;
+    return P::None;
 }
 inline bool Claim(unsigned index,const Key& key){
     std::lock_guard guard(lock);auto* s=Bound(index,key);
@@ -91,7 +116,7 @@ inline std::atomic<unsigned> returned{},accepted{},faulted{},nativeZero{},heldWe
 struct DispatchEvidence {
     Key key{};Blow blow{};std::uintptr_t event{},body{};std::uint64_t tick{};
     unsigned selectors{},suppressed{};bool zero{},returned{};
-    bool physical{};unsigned injuryApplications{},changedRegions{};float hpBefore{-1},hpAfter{-1};
+    bool physical{};unsigned injuryApplications{},changedRegions{};float hpBefore{-1},hpAfter{-1};bool writerZero{};
 };
 inline enemy_wound_fiber::Slot<DispatchEvidence> dispatch;
 inline std::array<DispatchEvidence,128> dispatched{};
@@ -149,6 +174,30 @@ ShotPrecondition ClaimShot(unsigned index,const Key& key,std::uint64_t serial,Va
 inline std::array<std::atomic<unsigned>,static_cast<unsigned>(hits::ShotRoute::Count)> shotFallback{};
 inline std::atomic<unsigned> terminalGuns{},terminalHeadshots{};
 inline std::atomic<unsigned> weaponOnlyHeadshotFlag{};
+struct HealthZero {
+    std::uintptr_t component{},caller{},actor{};
+    Scope scope{};Target target{};
+    std::uint64_t tick{},weapon{},hit{};unsigned generation{};
+    float before{};const char* method{};const char* module{};const char* owner{};
+};
+inline std::array<HealthZero,128> healthZeros{};
+inline std::uint64_t zeroCount{};
+inline void RecordZero(const HealthZero& z){
+    std::lock_guard guard(lock);healthZeros[zeroCount++%healthZeros.size()]=z;
+}
+inline std::string ZeroJson(){
+    std::ostringstream out;std::lock_guard guard(lock);out<<"{\"total\":"<<zeroCount<<",\"rows\":[";
+    const auto begin=zeroCount>healthZeros.size()?zeroCount-healthZeros.size():0;
+    for(auto i=begin;i<zeroCount;++i){const auto& z=healthZeros[i];if(i!=begin)out<<',';
+        out<<"{\"tick\":"<<z.tick<<",\"component\":"<<z.component<<",\"body\":"<<z.actor<<",\"generation\":"<<z.generation
+           <<",\"hostBoot\":"<<z.scope.hostBoot<<",\"guestBoot\":"<<z.scope.guestBoot<<",\"run\":"<<z.scope.run
+           <<",\"encounter\":"<<z.scope.encounter<<",\"hostId\":"<<z.target.hostId<<",\"guestId\":"<<z.target.guestId
+           <<",\"spawner\":"<<z.target.spawner<<",\"occurrence\":"<<z.target.occurrence<<",\"settlementSerial\":"<<z.hit
+           <<",\"beforeHp\":"<<z.before<<",\"afterHp\":0,\"weapon\":"<<z.weapon<<",\"method\":\""<<z.method
+           <<"\",\"owner\":\""<<z.owner<<"\",\"module\":\""<<z.module<<"\",\"callerOffset\":"<<z.caller<<'}';
+    }
+    out<<"]}";return out.str();
+}
 inline std::string Status(){
     constexpr std::array causeNames{"unknown","gun","headshot","melee","finisher","explosive"};
     constexpr std::array detailNames{"complete","missing body part","missing position","missing direction","missing killing weapon","missing terminal contact","ambiguous body part"};
@@ -169,7 +218,7 @@ inline std::string Status(){
         preconditions+="\""+std::string(ShotPreconditionNames[i])+"\":"+std::to_string(lethalPreconditionFallback[i].load());
     }
     preconditions+="}";
-    return "{\"terminalGuestShots\":{\"gun\":"+std::to_string(terminalGuns.load())+",\"headshot\":"+
+    return "{\"nativeZeroWriters\":"+ZeroJson()+",\"terminalFinishers\":"+terminal_finisher::journal.Json(ShotPreconditionNames)+",\"terminalGuestShots\":{\"gun\":"+std::to_string(terminalGuns.load())+",\"headshot\":"+
         std::to_string(terminalHeadshots.load())+",\"fallbacks\":"+fallback+",\"lethalPreconditionFallback\":"+preconditions+"},\"dispatches\":"+DispatchJson()+",\"weaponOnlyHeadshotFlag\":"+std::to_string(weaponOnlyHeadshotFlag.load())+",\"issuedByCause\":"+counts(causeNames,causes)+",\"weaponOnlyByCause\":"+counts(causeNames,weaponOnly)+
         ",\"zeroHpByCause\":"+counts(causeNames,nativeDeaths)+",\"detail\":"+counts(detailNames,details)+
         ",\"returned\":"+std::to_string(returned.load())+",\"acceptedByStock\":"+std::to_string(accepted.load())+",\"faulted\":"+std::to_string(faulted.load())+

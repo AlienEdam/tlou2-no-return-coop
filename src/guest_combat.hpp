@@ -61,7 +61,7 @@ inline void Link(std::uint64_t now) {
     const bool fresh=l.Fresh(now);
     const bool lethal=r97_melee::playerDodges.SupportsLethalContact(enemies::scopeVersion.load());
     captureLethalContacts.store(fresh&&lethal,std::memory_order_relaxed);
-    channel.Link(Scope(l),l.host,now,fresh,false,lethal);
+    channel.Link(Scope(l),l.host,now,fresh,false,lethal,r97_melee::playerDodges.SupportsTerminalFinisher(enemies::scopeVersion.load()));
     const bool hostReactions=r97_melee::playerDodges.SupportsHostClickerReactions(enemies::scopeVersion.load());
     host_wounds::channel.Link(Scope(l),l.host,now,fresh,hostReactions,lethal);
     const auto scope=!l.host&&l.enabled&&native_join::shared.actorAllowed?Scope(l):hits::Scope{};
@@ -438,10 +438,12 @@ inline void HealthHookImplementation(void* component,float amount,std::uint8_t a
     originalHealth(component,amount,a,b,c,d);
     if(currentEffective){const auto saved=GetLastError();currentEffective->firearmHealth.EndWrite(body);SetLastError(saved);}
 }
+#include "native_zero_writer.inl"
 inline void __fastcall HealthHook(void* component,float amount,std::uint8_t a,std::uint8_t b,std::uint8_t c,std::uint8_t d){
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::Health,mt::Word(component),mt::Bits(amount),mt::Pack(a,b),mt::Pack(c,d),_ReturnAddress(),-1);
     auto* caller=_ReturnAddress();
+    const NativeZeroWriter writer(component,caller,"health debit");
     coop_revive_health::Debit(component,amount,a,b,c,d,originalPredict,[&]{HealthHookImplementation(component,amount,a,b,c,d,caller);});
 }
 inline std::uint8_t PredictHookImplementation(void* component,float amount,std::uint8_t a,std::uint8_t b,std::uint8_t c){
@@ -492,6 +494,7 @@ inline void __fastcall SetHook(void* component,int amount){
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::SetHealth,mt::Word(component),static_cast<mt::U>(amount),0,0,_ReturnAddress(),-1);
     const auto saved=GetLastError();
+    const NativeZeroWriter writer(component,_ReturnAddress(),"health set");
     const bool managed=coop_revive_health::Set(component,amount,GetTickCount64());SetLastError(saved);
     if(managed){originalSet(component,amount);return;}
     SetHookImplementation(component,amount);
@@ -543,6 +546,13 @@ inline bool HealthMethodsMatch(std::uintptr_t base){
 }
 inline bool Install(std::uintptr_t base) {
     hits::Channel::captureBlow=CapturedBlow;
+    terminal_finisher::lookup=[](std::uint64_t spawner,std::uint16_t occurrence){return enemies::book.TrialView(spawner,occurrence);};
+    encounter_join::EnemyBook::terminalObservation=[](const nr_enemy::View& v,encounter_join::EnemyBook::TerminalObservation what,std::uint64_t at){
+        using O=encounter_join::EnemyBook::TerminalObservation;
+        // The book owns its lock here. Read only the independent proof for this slot.
+        terminal_finisher::journal.Observe(v,what==O::Notice?terminal_finisher::Note::NoticeDuplicate:
+            what==O::NativeDeath?terminal_finisher::Note::Dead:terminal_finisher::Note::Retired,at);
+    };
     copies.SetReaders([]{return native::Seat(0);},[](const nr_enemy::Key& key){return enemies::book.TrialView(key.spawner,key.occurrence);});
     using encounter_start_pin::Target;
     for(const auto& pin:{nr_feedback::pins::LocatorInit,nr_feedback::pins::LocatorSet})

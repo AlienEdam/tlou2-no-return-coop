@@ -189,6 +189,9 @@ inline std::string EnemyEventLine(const EnemyEvent& e) {
 
 class EnemyBook {
 public:
+    enum class TerminalCredit { Unavailable, Conflict, New, Existing, AlreadyDead, Duplicate };
+    enum class TerminalObservation { Notice, NativeDeath, Recycled };
+    inline static void (*terminalObservation)(const nr_enemy::View&,TerminalObservation,std::uint64_t){};
     using NoticeVisual=GuestNoticeVisual(*)(const nr_enemy::Key&,unsigned,std::uint64_t,std::uint32_t,std::uint64_t);
 private:
     struct HostDeathOrder {
@@ -203,6 +206,7 @@ private:
         bool repaired{},replacement{},deathHeld{},deathOrderCanConfirm{};
         bool guestProofRecorded{},guestProofChecked{},guestRosterCredit{},awaitingQueuedFinisher{};
         PlayerLethal playerLethal{};
+        std::uint64_t terminalFinisher{};
         std::uint64_t deathReceipt{};
         DeathAction releasedAction{};
         HostDeathOrder hostOrder{};
@@ -235,7 +239,7 @@ private:
         DeathAction previousAction{},releasedAction{};
         PeerDeathDamage damage{};
         bool die{},readFaction{},friendly{},moveWorked{},leash{},leashHidden{},leashWorked{},walk{},walkWorked{},lowered{};
-        bool pairedRoot{};
+        bool pairedRoot{},skipCommit{};std::uint32_t finisherGeneration{};
         float toX{},toY{},toZ{},lowerTo{};
         EnemyReading reading{};
     };
@@ -292,7 +296,11 @@ private:
     std::array<Plan,MaxEnemies> plans_{}; // here, not on a script thread's stack
 
     void Note(EnemyEventKind kind,const Mine& m,std::uint64_t now,std::uint64_t value=0,PeerDeathDamage damage={},const char* roleEvidence=nullptr) {
-        if(kind==EnemyEventKind::Dead)settlements_.Dead(m.deathReceipt,now);
+        if(kind==EnemyEventKind::Dead){
+            settlements_.Dead(m.deathReceipt,now);
+            if(m.terminalFinisher&&terminalObservation)
+                terminalObservation(ViewLocked(static_cast<unsigned>(&m-mine_.data())),TerminalObservation::NativeDeath,now);
+        }
         if(kind==EnemyEventKind::Ordered)settlements_.Issued(m.deathReceipt,now);
         const bool terminal=NativeDeathEvent(kind)||kind==EnemyEventKind::Dead||kind==EnemyEventKind::Held||kind==EnemyEventKind::ReplicaReleased||
                             kind==EnemyEventKind::Ordered||kind==EnemyEventKind::Landed||kind==EnemyEventKind::GaveUp||
@@ -382,7 +390,7 @@ private:
             record("host body generation changed");return;
         }
         if(deathAuthority_==GuestDeathAuthority::PlayerLethal&&
-           !m.playerLethal.Matches(t.bulletSerial,m.observedHostGeneration,t.proofAt,now)){
+           !m.terminalFinisher&&!m.playerLethal.Matches(t.bulletSerial,m.observedHostGeneration,t.proofAt,now)){
             record("no linked player lethal wound or finisher");return;
         }
         const bool peerAdvanced=t.flags==EnemyAlive;
@@ -416,7 +424,12 @@ private:
         else if(!m->seen||!m->factionRead||m->friendly||m->gone)why="host body unavailable or friendly";
         else if(m->terminalGeneration&&m->observedHostGeneration&&m->terminalGeneration!=m->observedHostGeneration)
             why="host body generation changed";
-        if(why){Notice(key,m,t,now,why,true);return;}
+        if(why){
+            if(m&&m->terminalFinisher&&terminalObservation&&t&&key.hostId==m->id&&key.guestId==m->boundPeer&&
+               key.hostBoot==m->boundHostBoot&&key.guestBoot==m->boundGuestBoot&&!key.shot&&page.seq==seq_&&page.epoch==epoch_)
+                terminalObservation(ViewLocked(static_cast<unsigned>(m-mine_.data())),TerminalObservation::Notice,now);
+            Notice(key,m,t,now,why,true);return;
+        }
         // A director member may die before its first ordinary guest page. The signed
         // death names both bodies, and the ordinary roster independently names the guest.
         if(!m->boundPeer&&m->directorMember&&t->flags==EnemyDead&&t->recipe==WaveSpawnRecipe&&
@@ -468,7 +481,7 @@ private:
                 m.guestProofChecked=true;
                 Note(EnemyEventKind::GuestProofChecked,m,now);
             }
-            if(m.guestRosterCredit&&noticeVisual_){
+            if(m.guestRosterCredit&&!m.terminalFinisher&&noticeVisual_){
                 // The roster runs before the signed-stage script. Leave an already received
                 // finisher its original window, even on a priority death poll.
                 const nr_enemy::Key key{seq_,epoch_,generation_,m.spawner,m.id,m.occurrence};
@@ -488,7 +501,7 @@ private:
             plan.peerId=t->id;plan.peerBoot=theirSender_;plan.deathShot=t->bulletSerial;plan.previousAction=m.releasedAction;
             #if defined(NR_NATIVE_COMBAT_R1) && defined(NR_NATIVE_ENEMY_CANDIDATE1)
             if(peerDeathPending){
-                if(peerDeathPending(m.id,now))return;
+                if(!m.terminalFinisher&&peerDeathPending(m.id,now))return;
                 // The roster and the authenticated cause travel independently. A duplicate page
                 // must never restart this short wait. A missing cause still reaches the stock death.
                 if(hostAuthority_&&role_==Role::Join&&!m.dieAttempts&&WaitingForDeathCause(t->firstDeadAt,now))return;
@@ -544,7 +557,7 @@ private:
     }
     void Commit(const Plan& plan,std::uint64_t now) {
         auto& m=mine_[plan.slot];
-        if(m.id!=plan.id||m.dead||m.gone)return;
+        if(plan.skipCommit||m.id!=plan.id||m.dead||m.gone)return;
         const auto& r=plan.reading;
         m.sampleAt=now;
         if(plan.readFaction && r.alive) {
@@ -579,7 +592,7 @@ private:
                 // NPCs can leave the alive list before npc-killed? updates. Keep
                 // polling the same ID across that transition, without killing a despawn.
                 if(!m.absentSince)m.absentSince=now;
-                if(!m.directorMember&&(!hostAuthority_||(now>=m.absentSince&&now-m.absentSince>=1000))){
+                if(!m.terminalFinisher&&!m.directorMember&&(!hostAuthority_||(now>=m.absentSince&&now-m.absentSince>=1000))){
                     m.gone=true;Note(EnemyEventKind::Gone,m,now);
                 }
             }
@@ -812,6 +825,7 @@ private:
                 if(newCreditsOnly&&(!m.guestRosterCredit||(m.guestProofChecked&&!m.awaitingQueuedFinisher)))continue;
                 auto& plan=plans_[count++];
                 plan={};plan.slot=i;plan.id=m.id;plan.readFaction=!m.factionRead;
+                if(m.terminalFinisher)plan.finisherGeneration=m.terminalGeneration;
                 if(act_ && !paused && PeerLive() && m.seen && !m.friendly)Decide(m,plan,now,nativePlacement);
             }
         }
@@ -819,7 +833,13 @@ private:
         std::uint64_t playerFaction{};
         for(std::uint32_t i=0;i<count && !natives.Faulted();++i) {
             auto& plan=plans_[i];
-            plan.reading=natives.ReadEnemy(plan.id);
+            if constexpr(requires{natives.ReadHeldEnemyLife(plan.id,plan.finisherGeneration);}){
+                if(plan.finisherGeneration){
+                    const auto original=natives.ReadHeldEnemyLife(plan.id,plan.finisherGeneration);
+                    if(!original){plan.skipCommit=true;continue;}
+                    plan.reading=*original;
+                }else plan.reading=natives.ReadEnemy(plan.id);
+            }else plan.reading=natives.ReadEnemy(plan.id);
             if(!plan.reading.alive)continue;
             if(plan.readFaction) {
                 if(!havePlayer){playerFaction=natives.Faction(PlayerSymbol);havePlayer=true;}
@@ -886,7 +906,7 @@ private:
         if(slot>=mineCount_||!following_||!seq_||!epoch_)return v;
         const auto& m=mine_[slot];const auto* t=Find(m.spawner,m.occurrence);
         v.key={seq_,epoch_,generation_,m.spawner,m.id,m.occurrence};v.sampled=m.sampleAt;v.following=following_;v.slot=slot;
-        v.health=m.health;v.killed=m.dead;v.observedHostGeneration=m.observedHostGeneration;
+        v.health=m.health;v.killed=m.dead;v.observedHostGeneration=m.observedHostGeneration;v.terminalFinisher=m.terminalFinisher;
         v.paired=t&&PeerLive()&&(!m.directorTarget||m.directorTarget==t->id);v.alive=m.seen&&m.alive&&!m.gone&&!m.dead;v.friendly=!m.factionRead||m.friendly;
         if(v.paired){
             v.peerId=t->id;
@@ -979,6 +999,8 @@ public:
         if(m.id!=view.key.id||m.spawner!=view.key.spawner||m.occurrence!=view.key.occurrence||m.dead||m.gone)return;
         if(!m.terminalGeneration)m.terminalGeneration=actorGeneration;
         if(m.observedHostGeneration==actorGeneration)return;
+        if(m.terminalFinisher&&m.observedHostGeneration&&terminalObservation)
+            terminalObservation(ViewLocked(view.slot),TerminalObservation::Recycled,now);
         m.observedHostGeneration=actorGeneration;
         auto* t=const_cast<Theirs*>(Find(m.spawner,m.occurrence));
         if(t&&PeerLive()&&m.boundPeer==t->id&&t->deathTarget&&!m.guestRosterCredit)ApplyBoundGuestProof(m,*t,now);
@@ -987,12 +1009,41 @@ public:
         std::unique_lock guard(lock_,std::try_to_lock);
         return guard?ViewLocked(slot):nr_enemy::View{};
     }
+    // The authenticated stage and physical zero are one independent proof of the guest death.
+    // Publish it through the same occurrence latch and pending-native service as a death notice.
+    TerminalCredit AcceptTerminalFinisher(const nr_enemy::View& expected,std::uint64_t host,std::uint64_t guest,
+                                          std::uint64_t serial,std::uint32_t generation,std::uint64_t now){
+        using R=TerminalCredit;
+        std::lock_guard guard(lock_);
+        if(!serial||!now||!generation||!host||!guest||host!=ourBoot_||guest!=theirSender_||
+           !hostAuthority_||role_!=Role::Host||!standaloneEncounter_||!following_||!act_||stopped_||
+           !PeerLive()||expected.slot>=mineCount_)return R::Unavailable;
+        const auto row=ViewLocked(expected.slot);
+        auto& m=mine_[expected.slot];
+        if(!expected.key||row.key!=expected.key||row.friendly||!row.paired||!row.peerId||row.peerId!=expected.peerId||
+           m.boundHostBoot!=host||m.boundGuestBoot!=guest||m.boundPeer!=row.peerId)return R::Unavailable;
+        if(m.terminalGeneration!=generation||m.observedHostGeneration!=generation)return R::Conflict;
+        if(m.terminalFinisher)return m.terminalFinisher==serial?R::Duplicate:R::Conflict;
+        auto* t=const_cast<Theirs*>(Find(m.spawner,m.occurrence));
+        if(!t||(t->deathTarget&&(t->deathTarget!=m.id||t->bulletSerial)))return R::Conflict;
+        if(m.dead){m.terminalFinisher=serial;return R::AlreadyDead;}
+        if(!row.alive||m.gone||(t->flags!=EnemyAlive&&t->flags!=EnemyDead))return R::Unavailable;
+        const bool credited=m.guestRosterCredit;
+        m.playerLethal={serial,now,generation,false,true};
+        if(!t->deathTarget){t->deathTarget=m.id;t->bulletSerial=0;t->proofAt=now;}
+        // An older uncredited notice may have exhausted its short cause-matching window.
+        // Only this authenticated terminal result may settle it after that window.
+        m.terminalFinisher=serial;
+        ApplyBoundGuestProof(m,*t,now);
+        return credited?R::Existing:R::New;
+    }
     bool ReserveHostHitDeath(const nr_enemy::View& view,std::uint64_t guestId,std::uint64_t now,std::uint64_t bullet=0){
         std::lock_guard guard(lock_);
         if(!guestId||role_!=Role::Host||!hostAuthority_||view.slot>=mineCount_)return false;
         const auto current=ViewLocked(view.slot);
         if(!current.key||current.key!=view.key||!current.paired||current.peerId!=guestId||!current.alive||current.friendly)return false;
         const auto& m=mine_[view.slot];
+        if(m.terminalFinisher)return false;
         // Once the measured shot and notice join, the common death path owns its native debit.
         if(bullet&&m.guestRosterCredit&&m.playerLethal.pairedBullet&&m.playerLethal.serial==bullet)return false;
         const auto* peer=Find(view.key.spawner,view.key.occurrence);

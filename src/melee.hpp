@@ -1,5 +1,6 @@
 #pragma once
 #include "finisher_victim_ticket.hpp"
+#include "terminal_finisher.hpp"
 #include "signed_stage_history.hpp"
 #include "host_motion.hpp"
 #include "playback_options.hpp"
@@ -428,8 +429,8 @@ class Messages {
     static constexpr unsigned HostReactionCapability=22,GrabRootsCapability=23,PlayerLayerCapability=24,TerminalRolesCapability=25;
     bool advertisedPlayerLayer_{},advertisedTerminalRoles_{},advertisedRescue_{},peerRescue_{};
     // Independent of the cumulative catalogue. Concurrent features may negotiate separately.
-    static constexpr unsigned RescueCapability=0x73,RescueFamiliesCapability=0x74,RescueReadinessCapability=0x75,ChainPlacementCapability=0xa9,LethalContactCapability=0xb6,EscapeRootsCapability=0xb7,ReferenceRequest=0xb8;
-    bool peerLethalContact_{};
+    static constexpr unsigned RescueCapability=0x73,RescueFamiliesCapability=0x74,RescueReadinessCapability=0x75,ChainPlacementCapability=0xa9,LethalContactCapability=0xb6,EscapeRootsCapability=0xb7,ReferenceRequest=0xb8,TerminalFinisherCapability=0xb9;
+    bool peerLethalContact_{},peerTerminalFinisher_{};
     bool peerWantsReference_{};
     bool advertisedChainPlacement_{},peerChainPlacement_{},advertisedEscapeRoots_{},peerEscapeRoots_{};
     bool advertisedRescueFamilies_{},peerRescueFamilies_{};
@@ -467,7 +468,7 @@ class Messages {
             advertisedRescue_=peerRescue_=false;
             advertisedRescueFamilies_=peerRescueFamilies_=false;
             advertisedRescueReadiness_=peerRescueReadiness_=false;
-            peerWantsReference_=advertisedChainPlacement_=peerChainPlacement_=peerLethalContact_=advertisedEscapeRoots_=peerEscapeRoots_=false;
+            peerWantsReference_=advertisedChainPlacement_=peerChainPlacement_=peerLethalContact_=peerTerminalFinisher_=advertisedEscapeRoots_=peerEscapeRoots_=false;
             offeredSwingOrigin_=peerSwingOrigin_=false;
             peerCapability_=0;hostPlaysStalkerCombos_=peerTracksStalkerBranches_=peerRunnerOpeningFrames_=peerRunnerStrikeFrames_=peerGenericFrames_=false;defenseArrival_.store(false,std::memory_order_release);
         }
@@ -548,6 +549,9 @@ public:
     }
     bool SupportsLethalContact(Id scope){
         std::lock_guard guard(lock_);return scope&&scope==scope_&&advertisedChainPlacement_&&peerLethalContact_;
+    }
+    bool SupportsTerminalFinisher(Id scope){
+        std::lock_guard guard(lock_);return scope&&scope==scope_&&advertisedChainPlacement_&&peerLethalContact_&&peerTerminalFinisher_;
     }
     bool PeerWantsReference(Id scope){
         std::lock_guard guard(lock_);
@@ -912,6 +916,7 @@ public:
                 if constexpr(catalogue>=PlayerCatalogue::IncludeRescueReadiness)emit(RescueReadinessCapability,capability);
                 emit(ChainPlacementCapability,capability);
                 emit(LethalContactCapability,capability);
+                emit(TerminalFinisherCapability,capability);
                 if constexpr(catalogue>=PlayerCatalogue::IncludeEscapeRoots){
                     emit(EscapeRootsCapability,capability);
                     if(standalone::playback_options::reference.load())emit(ReferenceRequest,capability);
@@ -1016,8 +1021,9 @@ public:
         const bool referenceRequest=playerDodges_&&receipt==ReferenceRequest;
         const bool escapeCapability=playerDodges_&&receipt==EscapeRootsCapability;
             const bool chainCapability=playerDodges_&&receipt==ChainPlacementCapability;
+        const bool terminalCapability=playerDodges_&&receipt==TerminalFinisherCapability;
         const bool lethalCapability=playerDodges_&&receipt==LethalContactCapability;
-        if((receipt>lastSupported&&!rescueCapability&&!rescueFamilies&&!rescueReadiness&&!chainCapability&&!lethalCapability&&!escapeCapability&&!referenceRequest)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
+        if((receipt>lastSupported&&!rescueCapability&&!rescueFamilies&&!rescueReadiness&&!chainCapability&&!lethalCapability&&!terminalCapability&&!escapeCapability&&!referenceRequest)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
         Move m;m.serial=r.Get(8);if(!m.serial)return true;
         if(!receipt){m.spawner=r.Get(8);m.ordinal=static_cast<std::uint16_t>(r.Get(2));const auto npc=r.Get(1);
             const auto flags=r.Get(1);
@@ -1128,6 +1134,14 @@ public:
         if(!r.ok||r.at!=payload.size())return true;
         const bool bystanderPlayerAttacks=!(link.host&&playerDodges_&&!receipt&&m.spawner&&age<=500)||
             bystander::ReadAttackMode(scope,m.episode,false);
+        terminal_finisher::Stage terminalStage{};
+        if(link.host&&playerDodges_&&!receipt&&!m.ended&&m.performers&&ValidPlayerMelee(m)&&SupportsTerminalFinisher(scope)){
+            // Read the book before taking the stage lock. Its notice observers can read this queue.
+            const hits::Target target{m.spawner,m.ordinal,m.guestId,m.hostId};
+            terminalStage={terminal_finisher::Snapshot({link.hostBoot,link.joinBoot,link.run,link.encounter},target),
+                m.episode,m.serial,m.name,m.phase.index,m.performers->player.role,
+                m.partnerRelative?m.partnerRelative->infectedBodyGeneration:0u};
+        }
         std::lock_guard guard(lock_);if(!Select(scope))return true;
         if(receipt>=TimingCapability){
             if(m.serial==1){
@@ -1137,6 +1151,7 @@ public:
                 if(referenceRequest){peerWantsReference_=true;return true;}
                 if(escapeCapability){peerEscapeRoots_=true;return true;}
                 if(chainCapability){peerChainPlacement_=true;return true;}
+                if(terminalCapability){peerTerminalFinisher_=true;return true;}
                 if(lethalCapability){peerLethalContact_=true;return true;}
                 if(victimRoots_&&receipt==SwingOriginCapability){peerSwingOrigin_=true;return true;}
                 if(victimRoots_&&receipt==SoloStrikeCapability){peerSolo_=true;return true;}
@@ -1192,6 +1207,7 @@ public:
             if(m.serial>received_)StageAbandoned(m,link,now>=age?now-age:0,now,signed_stage::Branch::Expired,"expired on receipt");
             TraceStage(m,now,"expired-on-receipt");return true;
         }
+        if(m.serial<=received_&&terminalStage.wire)terminal_finisher::journal.StageReceived(terminalStage,true);
         if(m.serial==received_){TraceStage(m,now,"ignored-duplicate");ack_=m.serial;return true;}
         if(m.serial<received_){TraceStage(m,now,"ignored-out-of-order");return true;}
         Expire(incoming_,now);
@@ -1213,6 +1229,7 @@ public:
         if(Phased())rendered_stage::journal.Route(scope,link.hostBoot,link.joinBoot,link.run,link.encounter);
         if(playerDodges_||victimRoots_)melee_trace::Control(melee_trace::BracketReceive,playerDodges_?1:0,m.serial,scope,!link.host);
         incomingLink_=link;received_=ack_=m.serial;++wireAccepted;
+        if(terminalStage.wire)terminal_finisher::journal.StageReceived(terminalStage,false);
         if(playerDodges_&&(finisher_victim::enabled.load(std::memory_order_relaxed)||finisher_release::enabled.load(std::memory_order_relaxed)))
             finisher_victim::received.store({scope_,m.episode,m.serial,m.name,m.spawner,m.ordinal,m.hostId,m.guestId,m.ended});
         if(playerDodges_)pendingPlayer_=m.ended?Queued{}:incoming_.back();

@@ -178,11 +178,11 @@ public:
     }
     nr_enemy::Key Find(hits::Scope scope,const Actor& actor){return FindCopy(scope,actor).key;}
     std::uint64_t QueueMeasured(hits::Scope scope,const Copy& copy,const Actor& player,hits::Cause cause,hits::HealthChange change,
-                       std::uint64_t now,hits::Channel& channel){
+                       std::uint64_t now,hits::Channel& channel,hits::FinisherStage stage={},hits::Blow physical={}){
         if(!change.Valid()||!CurrentOwner(player)||!CurrentTarget(copy))return false;
         std::lock_guard lock(mutex_);
         if(!scope||scope_!=scope)return false;
-        for(const auto& bound:copies_)if(LiveCopy(bound,copy))return channel.QueueMeasured(scope,copy.Target(),cause,change,now);
+        for(const auto& bound:copies_)if(LiveCopy(bound,copy))return channel.QueueMeasured(scope,copy.Target(),cause,change,now,stage,physical);
         return false;
     }
     std::uint64_t QueueMeasuredImpact(hits::Scope scope,const Copy& copy,const Actor& player,float raw,

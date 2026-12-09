@@ -73,6 +73,15 @@ inline PhysicalBlow* PhysicalAttack(std::uintptr_t event,std::uintptr_t body){
     auto* f=physicalBlow.Get();
     return f&&f->observation.physical&&f->event==event&&f->body==body&&f->victim.Matches(body)?f:nullptr;
 }
+inline hits::Blow PhysicalFinisher(const EffectiveContact& contact,hits::HealthChange change){
+    auto* f=PhysicalAttack(contact.nativeEvent,contact.victim);
+    if(!f||!change.Valid()||change.after!=0||contact.childLoss||f->shooter!=contact.local||
+       f->victim!=contact.copy.actor||f->hit.cause!=hits::BlowCause::Finisher||f->hit.weapon!=contact.weapon||
+       !f->shooter.Matches(native::Player(0))||f->observation.key.scope!=contact.scope||
+       f->observation.key.target!=contact.copy.Target()||f->observation.key.victim.component!=contact.component||
+       f->observation.hpBefore!=change.before)return {};
+    return f->hit;
+}
 inline void FinishPhysical(PhysicalBlow& f){
     auto& d=f.observation;if(!d.physical)return;
     std::uintptr_t component{};float hp{};
@@ -98,6 +107,7 @@ inline void SelectedLethalJoint(std::uintptr_t event,std::uintptr_t body,std::ui
         f->selectedJoint=joint;
         hits::Blow header;header.weapon=weapon;header.cause=f->hit.cause;header.detail=hits::BlowDetail::MissingPart;
         f->hit=ReadImpactFields(event,0,header,table==native::game+HitEvent,joint);
+        if(header.cause==hits::BlowCause::Finisher)f->hit.cause=header.cause;
     }
 }
 inline hits::Blow CapturedBlow(std::uint64_t id){

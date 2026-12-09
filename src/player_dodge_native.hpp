@@ -1297,6 +1297,7 @@ inline void ObservePhysicalDebit(guest_combat::EffectiveContact& hit,Id now,bool
             if(owner.scope==scope&&owner.pair==actors&&owner.last==*action&&owner.move.episode&&owner.move.serial){
                 sample.episode=owner.move.episode;sample.phase=owner.move.phase.index;sample.serial=owner.move.serial;
                 sample.root=owner.move.phase.root;sample.previous=owner.move.phase.previous;
+                sample.playerRole=owner.move.performers?owner.move.performers->player.role:2;
             }
         }
     }
@@ -1306,6 +1307,7 @@ inline void ObservePhysicalDebit(guest_combat::EffectiveContact& hit,Id now,bool
         ObserveCommittedOwner(link,scope,now,actors,view,sample.action,sample.action.lineage,melee::playerDodges,{},&stage);
         sample.episode=stage.episode;sample.phase=stage.phase.index;sample.root=stage.phase.root;
         sample.previous=stage.phase.previous;sample.serial=stage.serial;
+        sample.playerRole=stage.performers?stage.performers->player.role:2;
         sample.reason=stage.episode?"signed physical melee stage":"physical stage could not be queued";
     }
     if(lethal){
@@ -2874,6 +2876,7 @@ inline bool Prepare(std::uintptr_t base,std::string_view imageHash){
                    [base](const auto& pin){return enemies::Matches(base,pin);})){
         if(tw_player_paired::Verify(base)){
             guest_combat::observeDebitAction=&ObservePhysicalDebit;
+            guest_combat::physicalFinisher=&guest_combat::PhysicalFinisher;
             enemies::readClickerPerformer.store(&infected_melee_draw::ClickerPerformerFor);
             enemies::readEntryStamps.store(&infected_melee_draw::EntryStampsFor);
             enemies::readClickerOpening.store(&infected_melee_draw::SoloClickerOpening);

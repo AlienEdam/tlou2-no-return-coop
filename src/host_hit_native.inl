@@ -130,6 +130,16 @@ struct NativeHost {
         }
         return lastObservation;
     }
+    std::optional<hits::Result> AdmitFinisher(const hits::Event& e,hits::Progress& p){
+        if(!Current(e))return hits::Result::Retry;
+        row=enemies::book.TrialView(e.target.spawner,e.target.occurrence);
+        return terminal_finisher::Admit(enemies::book,e,p,row,GetTickCount64(),[&](terminal_finisher::Binding& b,float& hp){
+            std::uintptr_t component{};
+            if(!row.killed&&LookupHitBody(context,e.target.hostId,victim,address)&&InfectedHealthTarget(native::game,address)&&
+               ReadHealth(native::game,victim,address,0,component,hp)&&!practice::Exact(victim.id,component))
+                b={{row.key.book,victim.handle.generation,victim.handle.slot,component},address};
+        });
+    }
     hits::Observation Read(const hits::Event& e,const hits::Progress& p){
         using H=hits::Health;
         if(!Current(e))return {};

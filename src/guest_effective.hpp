@@ -20,9 +20,11 @@ struct DebitAction {
     std::uint32_t phase{};
     const char* reason{};
     bool paired{};
+    std::uint8_t playerRole{2};
 };
 using ObserveDebitAction=void(*)(EffectiveContact&,std::uint64_t,bool);
 inline ObserveDebitAction observeDebitAction{};
+inline hits::Blow (*physicalFinisher)(const EffectiveContact&,hits::HealthChange){};
 struct NativeHitObservation {
     hits::Scope scope{};hits::Target target{};std::uint64_t at{},weapon{};
     hits::Cause cause{};float raw{},before{},after{};std::optional<std::uint32_t> zone{};
@@ -159,7 +161,20 @@ struct EffectiveContact {
                     change.after==0.f&&change.before<=rawAmount&&!childLoss&&!meleeResponseSeen&&
                     InfectedHealthTarget(image,victim);
                 const auto route=knife?hits::Cause::SwitchbladeFinishHealth:measuredCause;
-                serial=copies->QueueMeasured(scope,copy,local,route,change,now,*channel);
+                hits::FinisherStage stage{};
+                hits::Blow physical{};
+                if(physicalFinisher&&measuredCause==hits::Cause::MeasuredMelee&&change.after==0){
+                    physical=physicalFinisher(*this,change);
+                    if(physical.Valid()&&ownerAction.paired&&ownerAction.serial&&ownerAction.playerRole<2)stage={ownerAction.episode,ownerAction.serial,ownerAction.action.name,ownerAction.phase,
+                                               copy.actor.handle.generation,ownerAction.playerRole};
+                }
+                serial=copies->QueueMeasured(scope,copy,local,route,change,now,*channel,stage,physical);
+                if(physical.Valid()&&!stage){
+                    const terminal_finisher::Life life{scope,copy.Target(),copy.key.book,copy.actor.handle.generation};
+                    hits::Event missed{};missed.serial=serial;missed.finisher.episode=ownerAction.episode;
+                    missed.finisher.phase=ownerAction.phase;missed.finisher.wire=ownerAction.serial;
+                    terminal_finisher::journal.Record(life,terminal_finisher::Note::Missing,now,&missed,true);
+                }
             }
         }
         ReportCombinedRemainder(now);

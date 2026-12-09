@@ -124,6 +124,9 @@ class HostResolver {
     template<class Game> Result StepOnce(const Event& e,Progress& p,Game& game){
         if(!Valid(e))return Refuse(p,"invalid measured hit event");
         if(scope_!=e.scope){scope_=e.scope;tally_={};}
+        if constexpr(requires{game.AdmitFinisher(e,p);}){
+            if(e.finisher&&!p.issued&&!p.ordinaryFinisher)if(auto result=game.AdmitFinisher(e,p))return *result;
+        }
         const auto current=game.Inspect(e,p);
         // The guest's terminal roster update may already have reached the same target.
         // Acknowledge the measured result without replaying a reaction on a dead body.

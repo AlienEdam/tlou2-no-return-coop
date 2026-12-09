@@ -1,5 +1,5 @@
 #pragma once
-#include "hit_types.hpp"
+#include "terminal_finisher.hpp"
 #include "clicker_reaction_wire.hpp"
 #include "melee_trace.hpp"
 #include "lib/run-join/encounter-join/join_net.hpp"
@@ -22,7 +22,7 @@ using WorldBulletDatagram=std::array<std::uint8_t,Payload+48+32>;
 using MeasuredImpactDatagram=std::array<std::uint8_t,Payload+56+32>;
 using HealthDatagram=std::array<std::uint8_t,Payload+8+32>;
 using HostWoundDatagram=std::array<std::uint8_t,Payload+20+32>;
-inline bool IsBlow(Bytes w){return w.size()>=4&&w[0]=='N'&&(w[1]=='H'||w[1]=='G')&&w[2]=='L'&&w[3]=='1';}
+inline bool IsBlow(Bytes w){return w.size()>=4&&w[0]=='N'&&(w[1]=='H'||w[1]=='G')&&w[2]=='L'&&(w[3]=='1'||(w[1]=='G'&&w[3]=='2'));}
 inline bool IsHostWound(Bytes w){if(IsBlow(w))return w[1]=='H';return w.size()>=4&&w[0]=='N'&&w[1]=='H'&&w[2]=='H'&&w[3]=='9';}
 inline bool IsWire(Bytes w) {
     return IsBlow(w)||clicker_reaction::IsWire(w)||IsHostWound(w)||(w.size()>=4&&w[0]=='N'&&w[1]=='G'&&w[2]=='H'&&w[3]>='4'&&w[3]<='9');
@@ -77,7 +77,7 @@ template<class Packet=Datagram> inline Packet Encode(const Digest& key,Kind kind
     const auto mac=encounter_join::Hmac(key,Bytes(w).first(body));
     std::copy(mac.begin(),mac.end(),w.begin()+body);return w;
 }
-inline bool DecodeBase(const Digest& key,Bytes w,Kind& kind,Event& e,unsigned& age) {
+inline bool DecodeBase(const Digest& key,Bytes w,Kind& kind,Event& e,unsigned& age,bool terminalEnvelope=false) {
     if(!IsWire(w)||IsBlow(w)||clicker_reaction::IsWire(w))return false;
     const bool measuredImpact=w[1]=='G'&&w[3]=='9';
     const bool shot=w[3]=='5',melee=w[3]=='6',world=w[3]=='7'||measuredImpact;
@@ -124,25 +124,33 @@ inline bool DecodeBase(const Digest& key,Bytes w,Kind& kind,Event& e,unsigned& a
             if(!HasMeasuredImpact(e))return false;
         }
     }
-    return Valid(e)&&age<ReceiptLife(e);
+    return Valid(e)&&age<(terminalEnvelope?2*LifeMs:ReceiptLife(e));
 }
 // An r316 peer can attach the native contact to the measured terminal packet.
 inline constexpr unsigned BlowHeader=54;
-inline std::vector<std::uint8_t> EncodeBlow(const Digest& key,Bytes inner,const Blow& hit){
-    std::vector<std::uint8_t> w(BlowHeader+inner.size()+32);
-    w[0]='N';w[1]=inner[1];w[2]='L';w[3]='1';
+inline std::vector<std::uint8_t> EncodeBlow(const Digest& key,Bytes inner,const Blow& hit,const FinisherStage& stage={}){
+    const unsigned header=BlowHeader+(stage?33u:0u);
+    std::vector<std::uint8_t> w(header+inner.size()+32);
+    w[0]='N';w[1]=inner[1];w[2]='L';w[3]=stage?'2':'1';
     w[4]=static_cast<std::uint8_t>(hit.cause);w[5]=static_cast<std::uint8_t>(hit.detail);
     std::memcpy(&w[6],&hit.weapon,8);std::memcpy(&w[14],&hit.joint,8);
     std::memcpy(&w[22],hit.point.data(),16);std::memcpy(&w[38],hit.ray.data(),16);
-    std::copy(inner.begin(),inner.end(),w.begin()+BlowHeader);
+    if(stage){
+        auto* p=w.data()+BlowHeader;
+        std::memcpy(p,&stage.episode,8);std::memcpy(p+8,&stage.wire,8);std::memcpy(p+16,&stage.move,8);
+        std::memcpy(p+24,&stage.phase,4);std::memcpy(p+28,&stage.guestGeneration,4);p[32]=stage.playerRole;
+    }
+    std::copy(inner.begin(),inner.end(),w.begin()+header);
     const auto digest=encounter_join::Hmac(key,Bytes(w).first(w.size()-32));
     std::copy(digest.begin(),digest.end(),w.end()-32);return w;
 }
 inline bool Decode(const Digest& key,Bytes w,Kind& kind,Event& e,unsigned& age){
     if(!IsBlow(w))return DecodeBase(key,w,kind,e,age)&&e.cause!=Cause::MeasuredExplosive;
-    if(w.size()<BlowHeader+HealthDatagram{}.size()+32||w.size()>BlowHeader+MeasuredImpactDatagram{}.size()+32)return false;
-    const auto inner=w.subspan(BlowHeader,w.size()-BlowHeader-32);
-    if(inner[1]!=w[1]||IsBlow(inner)||!DecodeBase(key,inner,kind,e,age)||!e.health.Valid()||e.health.after!=0)return false;
+    const bool terminal=w[3]=='2';
+    const unsigned header=BlowHeader+(terminal?33u:0u);
+    if(w.size()<header+HealthDatagram{}.size()+32||w.size()>header+MeasuredImpactDatagram{}.size()+32)return false;
+    const auto inner=w.subspan(header,w.size()-header-32);
+    if(inner[1]!=w[1]||IsBlow(inner)||!DecodeBase(key,inner,kind,e,age,terminal)||!e.health.Valid()||e.health.after!=0)return false;
     const auto mac=encounter_join::Hmac(key,w.first(w.size()-32));
     unsigned diff{};for(unsigned i=0;i<32;++i)diff|=mac[i]^w[w.size()-32+i];
     if(diff)return false;
@@ -150,7 +158,14 @@ inline bool Decode(const Digest& key,Bytes w,Kind& kind,Event& e,unsigned& age){
     std::memcpy(&hit.weapon,&w[6],8);std::memcpy(&hit.joint,&w[14],8);
     std::memcpy(hit.point.data(),&w[22],16);std::memcpy(hit.ray.data(),&w[38],16);
     if((e.cause==Cause::MeasuredExplosive&&hit.cause!=BlowCause::Explosive)||!hit.Valid()||(e.hostContact&&e.hostContact.weapon!=hit.weapon)||(e.bullet.weapon&&e.bullet.weapon!=hit.weapon))return false;
-    e.blow=hit;return true;
+    e.blow=hit;
+    if(terminal){
+        auto& s=e.finisher;const auto* p=w.data()+BlowHeader;
+        std::memcpy(&s.episode,p,8);std::memcpy(&s.wire,p+8,8);std::memcpy(&s.move,p+16,8);
+        std::memcpy(&s.phase,p+24,4);std::memcpy(&s.guestGeneration,p+28,4);s.playerRole=p[32];
+        return s&&Valid(e);
+    }
+    return true;
 }
 enum class Origin {Guest,Host};
 class Channel {
@@ -173,7 +188,7 @@ class Channel {
     Scope scope_{};
     Time linkedAt_{},lastReady_{};
     const Origin origin_;
-    bool receiver_{},paired_{},ready_{},hostReactions_{},lethalContacts_{};
+    bool receiver_{},paired_{},ready_{},hostReactions_{},lethalContacts_{},terminalFinishers_{};
     // Counts survive encounter resets. The complete target and the local seat disambiguate recycled serials.
     using RelayKey=std::array<Time,10>;
     std::map<RelayKey,std::map<std::string_view,Time>> relay_;
@@ -236,20 +251,21 @@ class Channel {
         highest_=(std::max)(highest_,event.serial);
         if(highest_-event.serial<receipts_.size())receipts_[event.serial%receipts_.size()]={event,kind};
     }
-    std::uint64_t Enqueue(Scope scope,Target target,Cause cause,float amount,Time now,std::uint64_t move=0,Time observed=0,BulletImpact bullet={},MeleeImpact melee={},BulletOrigin origin={},HealthChange health={},HostContact contact={},Blow authored={}){
+    std::uint64_t Enqueue(Scope scope,Target target,Cause cause,float amount,Time now,std::uint64_t move=0,Time observed=0,BulletImpact bullet={},MeleeImpact melee={},BulletOrigin origin={},HealthChange health={},HostContact contact={},Blow authored={},FinisherStage stage={}){
         std::lock_guard lock(mutex_);
         Event e{scope,next_+1,target,amount,cause,move,bullet,melee,health,contact};
         // now is the native contact time. The network thread can refresh this same
         // connection before the contact returns. Preserve the contact's original age.
         if(cause==Cause::MeasuredExplosive&&(!lethalContacts_||!authored.Valid()||
            authored.cause!=BlowCause::Explosive||authored.weapon!=contact.weapon))return false;
+        if(terminalFinishers_&&stage){e.finisher=stage;e.blow=authored;}
         const Time born=observed?observed:now;
         const Time latest=(std::max)(now,linkedAt_);
         if((origin_==Origin::Host)!=bool(contact)||receiver_||!paired_||scope_!=scope||!lastReady_||
            latest<lastReady_||latest-lastReady_>=LifeMs||!now||born>now||latest-born>=LifeMs||!Valid(e))return false;
         if(auto s=Empty()){
             if(lethalContacts_&&authored.Valid()&&e.health.Valid()&&e.health.after==0&&e.hostContact.weapon==authored.weapon)e.blow=authored;
-            else AttachBlow(e);
+            else if(!e.finisher)AttachBlow(e);
             ++next_;*s={e,born};s->origin=origin;++queued;TraceImpact(e,false);return e.serial;}
         ++overflow;return false;
     }
@@ -379,9 +395,9 @@ public:
         std::lock_guard lock(mutex_);Reset();scope_={};linkedAt_=0;
         key_=encounter_join::Hmac(key,{reinterpret_cast<const std::uint8_t*>(label.data()),label.size()});paired_=true;
     }
-    void Link(Scope scope,bool host,Time now,bool ready=true,bool hostReactions=false,bool lethalContacts=false) {
+    void Link(Scope scope,bool host,Time now,bool ready=true,bool hostReactions=false,bool lethalContacts=false,bool terminalFinishers=false) {
         std::lock_guard lock(mutex_);
-        ready_=ready&&static_cast<bool>(scope);hostReactions_=ready_&&hostReactions;lethalContacts_=ready_&&lethalContacts;
+        ready_=ready&&static_cast<bool>(scope);hostReactions_=ready_&&hostReactions;lethalContacts_=ready_&&lethalContacts;terminalFinishers_=lethalContacts_&&terminalFinishers&&origin_==Origin::Guest;
         const bool receive=origin_==Origin::Host?!host:host;
         if(scope){if(scope!=scope_||receive!=receiver_)Reset();scope_=scope;receiver_=receive;}
         if(ready_&&paired_)lastReady_=now;
@@ -398,9 +414,9 @@ public:
     bool QueueHealthOnly(Scope scope,Target target,float amount,Time observed,Time now){
         return Enqueue(scope,target,Cause::HealthOnly,amount,now,0,observed)!=0;
     }
-    std::uint64_t QueueMeasured(Scope scope,Target target,Cause cause,HealthChange change,Time now){
+    std::uint64_t QueueMeasured(Scope scope,Target target,Cause cause,HealthChange change,Time now,FinisherStage stage={},Blow physical={}){
         const float amount=cause==Cause::SwitchbladeFinishHealth?SwitchbladeFinishAmount:change.before-change.after;
-        return Measured(cause)?Enqueue(scope,target,cause,amount,now,0,0,{},{},{},change):0;
+        return Measured(cause)?Enqueue(scope,target,cause,amount,now,0,0,{},{},{},change,{},physical,stage):0;
     }
     std::uint64_t QueueMeasuredImpact(Scope scope,Target target,float raw,const BulletImpact& response,HealthChange change,Time now){
         if(!change.Valid()||!response.world||response.world->kind!=1)return 0;
@@ -464,7 +480,7 @@ public:
     }
     bool Receive(Bytes wire,Time now) {
         if(!IsWire(wire)||(IsHostWound(wire)||clicker_reaction::HostWire(wire))!=(origin_==Origin::Host))return false;
-        std::lock_guard lock(mutex_);
+        std::unique_lock lock(mutex_);
         if(clicker_reaction::IsWire(wire)){
             clicker_reaction::Key id{};clicker_reaction::Witness w{};
             if(receiver_&&(origin_==Origin::Guest||hostReactions_)&&Fresh(now)&&clicker_reaction::Decode(key_,wire,id,w)&&id.scope==scope_&&
@@ -472,7 +488,13 @@ public:
             return true;
         }
         Kind kind{};Event e{};unsigned age{};
-        if(!Fresh(now)||!Decode(key_,wire,kind,e,age)||e.scope!=scope_||(kind==Kind::Request)!=receiver_)return true;
+        if(!Fresh(now)||!Decode(key_,wire,kind,e,age)||e.scope!=scope_||(e.finisher&&!terminalFinishers_)||(kind==Kind::Request)!=receiver_)return true;
+        terminal_finisher::Life life{};
+        if(receiver_&&e.finisher){
+            const auto epoch=generation_;
+            lock.unlock();life=terminal_finisher::Snapshot(e.scope,e.target);lock.lock();
+            if(epoch!=generation_||!receiver_||e.scope!=scope_||!terminalFinishers_||!Fresh(now))return true;
+        }
         auto slot=Find(e.serial);
         if(!receiver_){
             if(slot&&slot->event==e&&((!slot->origin&&origin_!=Origin::Host)||slot->sent)){
@@ -480,9 +502,11 @@ public:
             }
             return true;
         }
-        if(slot){++duplicates;return true;}
+        if(slot){if(e.finisher&&e==slot->event)terminal_finisher::journal.Record(life,terminal_finisher::Note::HitDuplicate,now,&e);
+            ++duplicates;return true;}
         slot=Empty();if(!slot){++overflow;return true;}
         *slot={e,now};slot->originAge=age;
+        slot->progress.finisherBook=life.book;slot->progress.finisherGeneration=life.generation;
         // Anchor every authenticated player action to its first local receipt; duplicate requests never refresh it.
         slot->progress.service.received=now;
         slot->progress.service.senderAge=age;
@@ -493,6 +517,7 @@ public:
             else if(saved.event.serial==e.serial){slot->kind=saved.event==e?saved.kind:Kind::Refused;++duplicates;}
         }
         if(slot->kind==Kind::Request)NoteRelay(e,"received");
+        else if(e.finisher)terminal_finisher::journal.Record(life,terminal_finisher::Note::HitDuplicate,now,&e);
         return true;
     }
     template<class Apply> void Drain(Time now,Apply&& apply) {
@@ -584,7 +609,7 @@ public:
                 else if(s.event.cause==Cause::WeaponMelee)batch[n++]=Encode<MeleeDatagram>(key_,s.kind,s.event,static_cast<unsigned>(age));
                 else batch[n++]=Encode(key_,s.kind,s.event,static_cast<unsigned>(age));
                 if(s.event.blow.weapon){
-                    auto extended=std::visit([&](const auto& w){return EncodeBlow(key_,Bytes(w),s.event.blow);},batch[n-1]);
+                    auto extended=std::visit([&](const auto& w){return EncodeBlow(key_,Bytes(w),s.event.blow,s.event.finisher);},batch[n-1]);
                     batch[n-1]=std::move(extended);
                 }
                 if(!receiver_&&!s.sent)NoteRelay(s.event,"sent");

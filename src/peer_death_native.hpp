@@ -8,6 +8,7 @@
 #include "bystander_clips.hpp"
 
 #include "lethal_blow_native.hpp"
+#include "terminal_finisher_service.hpp"
 
 namespace standalone::enemies {
 inline std::optional<EnemyReading> Game::ReadHeldEnemyLife(std::uint64_t id,std::uint32_t generation){
@@ -60,6 +61,7 @@ std::optional<encounter_join::NativeDeathObservation> InfectedDeathObservation(
     }))r28_grab::roleRescues.fetch_add(1,std::memory_order_relaxed);
     return observed;
 }
+#include "terminal_finisher_native.inl"
 template<class Current>
 encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_t peer,
     const encounter_join::DeathAction& previous,Current current){
@@ -72,6 +74,8 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
     std::uintptr_t subjectBody{};
     if(!context||practice::Exact(id)||!row.key||!row.paired||!row.alive||row.friendly||row.peerId!=peer||
        initial.run!=row.key.run||initial.encounter!=row.key.encounter)return {};
+    if(initial.host&&row.terminalFinisher)
+        return ServiceTerminalFinisher(*this,row,initial,current);
     const bool ordinary=!native_join::practiceProfile.load();
     peer_death_damage::Target target{};
     bool infected{};
@@ -201,7 +205,16 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
                     bind==S::Issued?ej::DeathGate::ContactClaimed:ej::DeathGate::ContactBindingChanged,
                     GetTickCount64(),subject.handle.generation);
             }
-            if(!lethal_contacts::Ready(row.slot,blowKey,row.reportedShot,GetTickCount64(),blow)){
+            lethal_contacts::ReadySample why{};
+            if(!lethal_contacts::Ready(row.slot,blowKey,row.reportedShot,GetTickCount64(),blow,&why)){
+                if(initial.host&&row.guestDeathReported){
+                    using S=lethal_contacts::Readiness;using N=terminal_finisher::Note;
+                    const auto reason=why.result;
+                    const auto n=reason==S::Binding?N::Binding:reason==S::Claimed?N::Claimed:reason==S::Ambiguous?N::Ambiguous:
+                        reason==S::Serial?N::Serial:N::Timer;
+                    terminal_finisher::journal.Predicate(terminal_finisher::Identity(blowKey.scope,blowKey.target,row),
+                        {why.prior.victim,why.body},{blowKey.victim,subjectBody},n,terminal_finisher::names[static_cast<unsigned>(n)],GetTickCount64(),0,why.serial,row.reportedShot,why.waiting);
+                }
                 book.DeathSample(row,ej::DeathGate::ContactPending,GetTickCount64(),subject.handle.generation);
                 observationChanged=true;return ej::DeathReading{};
             }

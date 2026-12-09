@@ -62,6 +62,14 @@ struct Blow {
         return joint&&BulletWorld::ValidPoint(point)&&std::abs(norm-1.f)<.025f&&std::abs(ray[3])<=1.01f;
     }
 };
+// A signed player-stage edge, explicitly identified inside the same physical HP call.
+struct FinisherStage {
+    std::uint64_t episode{},wire{},move{};
+    std::uint32_t phase{},guestGeneration{};
+    std::uint8_t playerRole{};
+    bool operator==(const FinisherStage&)const=default;
+    explicit operator bool()const{return episode&&wire>=episode&&move&&guestGeneration&&playerRole<2;}
+};
 struct Event {
     Scope scope{};
     std::uint64_t serial{};
@@ -74,16 +82,20 @@ struct Event {
     HealthChange health{};
     HostContact hostContact{};
     Blow blow{};
+    FinisherStage finisher{};
     bool operator==(const Event&)const=default;
 };
 inline bool HasMeasuredImpact(const Event& e){return e.cause==Cause::Bullet&&e.health.Valid();}
 inline bool TerminalImpact(const Event& e){return HasMeasuredImpact(e)&&e.health.after==0.f;}
 // A separate death page can spend three seconds waiting for the original impact.
 // During the second interval only that numbered death or its still-live reaction can settle.
-inline Time ReceiptLife(const Event& e){return TerminalImpact(e)||e.cause==Cause::SwitchbladeFinishHealth?2*LifeMs:LifeMs;}
+inline Time ReceiptLife(const Event& e){return e.finisher||TerminalImpact(e)||e.cause==Cause::SwitchbladeFinishHealth?2*LifeMs:LifeMs;}
 inline float DebitAmount(const Event& e){return HasMeasuredImpact(e)?e.health.before-e.health.after:e.amount;}
 inline bool Valid(const Event& e){
     if(!e.scope||!e.serial||!e.target)return false;
+    if(e.finisher!=FinisherStage{}&&(!e.finisher||
+       (e.cause!=Cause::MeasuredMelee&&e.cause!=Cause::SwitchbladeFinishHealth)||!e.health.Valid()||e.health.after!=0||
+       !e.blow.Valid()||e.blow.cause!=BlowCause::Finisher||e.hostContact!=HostContact{}))return false;
     if(e.hostContact!=HostContact{}&&(!e.hostContact||!Measured(e.cause)||
        (e.hostContact.raw==0.f&&e.cause!=Cause::MeasuredExplosive)))return false;
     if(e.cause==Cause::MeasuredExplosive&&(!e.hostContact||e.health.after!=0.f))return false;
@@ -137,5 +149,5 @@ struct ShotRetry {
     unsigned servicePasses{};
     bool ordinary{};
 };
-struct Progress {Stamp victim{};float before{};bool issued{};std::uint64_t otherBefore{},oursBefore{};Source source{};BulletApplication bullet{};MeleeApplication melee{};WoundReadback wound{};bool knifeReadbackOnly{};ReceiverService service{};const char* firstRefusal{};ShotRetry terminalRetry{};};
+struct Progress {Stamp victim{};float before{};bool issued{};std::uint64_t otherBefore{},oursBefore{};Source source{};BulletApplication bullet{};MeleeApplication melee{};WoundReadback wound{};bool knifeReadbackOnly{};ReceiverService service{};const char* firstRefusal{};ShotRetry terminalRetry{};unsigned finisherBook{},finisherGeneration{};bool ordinaryFinisher{};};
 }

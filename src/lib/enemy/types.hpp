@@ -11,7 +11,7 @@ struct Key {
     explicit operator bool()const{return run&&encounter&&book&&spawner&&id;}
     bool operator==(const Key&)const=default;
 };
-struct View {Key key{};Clock sampled{};bool following{},paired{},alive{},friendly{},peerAlive{};unsigned slot{};float health{};std::uint64_t peerId{};bool killed{},guestDeathReported{},peerKilled{};std::uint32_t observedHostGeneration{};std::uint64_t reportedShot{};};
+struct View {Key key{};Clock sampled{};bool following{},paired{},alive{},friendly{},peerAlive{};unsigned slot{};float health{};std::uint64_t peerId{};bool killed{},guestDeathReported{},peerKilled{};std::uint32_t observedHostGeneration{};std::uint64_t reportedShot{},terminalFinisher{};};
 struct Pose {std::array<float,3> position{};std::array<float,4> rotation{0,0,0,1};bool operator==(const Pose&)const=default;};
 inline bool Valid(const Pose& p){float norm{};for(float f:p.position)if(!std::isfinite(f)||std::fabs(f)>100000)return false;
     for(float f:p.rotation){if(!std::isfinite(f))return false;norm+=f*f;}return norm>.99f&&norm<1.01f;}
