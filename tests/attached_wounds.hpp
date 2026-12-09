@@ -2,7 +2,13 @@
 #include "hit_visuals.hpp"
 
 namespace attached_wound_tests {
-using namespace r356_tests;
+namespace v=standalone::hit_visuals;
+namespace w=standalone::enemy_wounds;
+namespace d=r262_enemy_wound_delivery_tests;
+using r356_tests::Receive;
+using r356_tests::Send;
+using v::Id;
+using d::Check;
 inline void Run(){
     wchar_t path[MAX_PATH]{};
     if(!GetEnvironmentVariableW(L"NR_ATTACHED_WOUND_HITS",path,MAX_PATH))return;
@@ -45,9 +51,9 @@ inline void Run(){
     Check(rx.Receive(bytes,1000,d::Verify),"legacy cosmetic record authenticates");
     auto unexpected=[](const auto&)->v::Verdict{throw std::runtime_error("legacy guess issued a visual");};
     rx.Drain(1001,[&](const v::Packet& request,Id)->v::Result{
-        return {v::RenderComponent(request,unexpected,unexpected,unexpected),3,30,30,721};
+        return {v::RenderComponent(request,unexpected,unexpected,unexpected),3,30,30,721,81};
     });
-    Check(rx.Receive(bytes,1002,d::Verify)&&rx.Json().find("\"reason\":\"shooter supplied no stock wound\",\"joint\":34,\"bodyLook\":721,\"count\":1")!=std::string::npos,
+    Check(rx.Receive(bytes,1002,d::Verify)&&rx.Json().find("\"reason\":\"shooter supplied no stock wound\",\"joint\":34,\"bodyLook\":721,\"skeleton\":81,\"count\":1")!=std::string::npos,
           "one refusal, classified by actual joint and visible look");
     std::puts("PASS r357 archived shooter wounds, blood on all thirteen hits and single classified refusal for an older mask request");
 }

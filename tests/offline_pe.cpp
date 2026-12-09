@@ -259,7 +259,7 @@ static int CaptureSwitches(std::uintptr_t base,const wchar_t* image,const wchar_
         retail::rescue_capture::NamedLookups[0].rva,retail::rescue_capture::NamedLookups[1].rva,
         0xe41fe3,0xe4225e,0xe4264a,0xe422b3,0xe426a3,0xe8ecdf,retail::rescue_capture::RescueVmDispatch.rva};
     auto sample=[&]{
-        std::array<std::array<unsigned char,6>,sites.size()> bytes{};
+        std::array<std::array<unsigned char,6>,std::tuple_size_v<decltype(sites)>> bytes{};
         for(size_t i=0;i<sites.size();++i)std::memcpy(bytes[i].data(),reinterpret_cast<const void*>(base+sites[i]),bytes[i].size());
         return bytes;
     };

@@ -50,14 +50,15 @@ inline void Present(void* context,Id now){
         const auto bound=enemy_wounds::ResolveVisual(context,h,epoch,now,b,actor,current);
         if(bound!=Decision::Presented)return {bound,b.generation};
         Id look{};
-        if(!p.part.Blood())id::Read(actor+0x180,look);
-        if(Family(enemy_animation::Family(actor))!=p.impact.family)return {{Decision::Refused,"local model family differs"},b.generation,-1,-1,look};
+        unsigned skeleton{};
+        if(!p.part.Blood()){id::Read(actor+0x180,look);skeleton=nr_replay::TwinSkeleton(actor);}
+        if(Family(enemy_animation::Family(actor))!=p.impact.family)return {{Decision::Refused,"local model family differs"},b.generation,-1,-1,look,skeleton};
         const enemy_wounds::Presenting scoped;
         auto result=Isolated(b.generation,[&]{return Hp(b);},[&]()->Verdict{
             if(!current())return {Decision::Refused,"visual room retired before submission"};
             return Show(actor,{b.handle,b.key.id,b.generation},p,now);
         });
-        result.look=look;return result;
+        result.look=look;result.skeleton=skeleton;return result;
     });
 }
 }

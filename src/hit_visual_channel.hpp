@@ -12,18 +12,18 @@ inline std::atomic<bool> available{};
 struct Counts {
     Id hits{},stock{},derived{},sent{},received{},presented{},duplicates{},refused{},retried{},both{};
     std::map<std::string,Id> reasons;
-    std::map<std::tuple<std::string,Id,Id>,Id> woundRefusals;
+    std::map<std::tuple<std::string,Id,Id,unsigned>,Id> woundRefusals;
     Id unclassifiedWoundRefusals{};
 };
 struct Sample {
     Key key{};unsigned ordinal{},localGeneration{};Id at{},fingerprint{};
     const char* stage{};const char* reason{};float hpBefore{-1},hpAfter{-1};
-    unsigned family{},kind{};bool lethal{};Id component{},joint{},look{};unsigned packetAge{};Vec point{},ray{};bool located{};
+    unsigned family{},kind{};bool lethal{};Id component{},joint{},look{};unsigned packetAge{},skeleton{};Vec point{},ray{};bool located{};
 };
 struct Result {
     Verdict verdict;
     unsigned generation{};
-    float before{-1},after{-1};Id look{};
+    float before{-1},after{-1};Id look{};unsigned skeleton{};
 };
 template<class Read,class Render> Result Isolated(unsigned generation,Read read,Render render){
     const float before=read();
@@ -39,6 +39,7 @@ class Channel {
         Packet header;std::vector<Component> parts;
         std::uint64_t mask{},done{};Id expires{},next{};unsigned cursor{},shown{};
         std::array<Id,MaxComponents> retry{};std::array<const char*,MaxComponents> pending{};
+        std::array<Id,MaxComponents> pendingLook{};std::array<unsigned,MaxComponents> pendingSkeleton{};
         bool ready{},busy{};
     };
     struct Seen {Key key;Id digest;unsigned total;Impact impact;Id sprays{};};
@@ -63,19 +64,19 @@ class Channel {
         }
         return p.impact.joint;
     }
-    static void WoundRefusal(Counts& count,const Packet& p,const char* why,Id look){
+    static void WoundRefusal(Counts& count,const Packet& p,const char* why,Id look,unsigned skeleton){
         if(p.part.Blood()||(!p.digest)||(!p.part.Derived()&&!Valid(p.part)))return;
-        auto key=std::make_tuple(std::string(why),Joint(p),look);
+        auto key=std::make_tuple(std::string(why),Joint(p),look,skeleton);
         auto it=count.woundRefusals.find(key);
         if(it!=count.woundRefusals.end())++it->second;
         else if(count.woundRefusals.size()<256)count.woundRefusals.emplace(std::move(key),1);
         else ++count.unclassifiedWoundRefusals;
     }
-    void Note(const Packet& p,Id now,const char* stage,const char* reason=nullptr,unsigned gen=0,float before=-1,float after=-1,Id look=0){
-        samples_[history_++%samples_.size()]={p.key,p.ordinal,gen,now,p.digest,stage,reason,before,after,unsigned(p.impact.family),p.part.kind==Kind::Blood&&std::get<1>(p.part.stock).kind==enemy_wound_blood::Kind::WorldDecal?5u:unsigned(p.part.kind),p.impact.hp.after==0,Mix(p.part),Joint(p),look,p.age,p.impact.point,p.impact.ray,p.impact.located};
+    void Note(const Packet& p,Id now,const char* stage,const char* reason=nullptr,unsigned gen=0,float before=-1,float after=-1,Id look=0,unsigned skeleton=0){
+        samples_[history_++%samples_.size()]={p.key,p.ordinal,gen,now,p.digest,stage,reason,before,after,unsigned(p.impact.family),p.part.kind==Kind::Blood&&std::get<1>(p.part.stock).kind==enemy_wound_blood::Kind::WorldDecal?5u:unsigned(p.part.kind),p.impact.hp.after==0,Mix(p.part),Joint(p),look,p.age,skeleton,p.impact.point,p.impact.ray,p.impact.located};
     }
-    void Refuse(const Packet& p,Id now,const char* why){
-        auto& c=Count(p.key,p.impact);++c.refused;++c.reasons[why];WoundRefusal(c,p,why,0);Note(p,now,"refused",why);
+    void Refuse(const Packet& p,Id now,const char* why,Id look=0,unsigned skeleton=0){
+        auto& c=Count(p.key,p.impact);++c.refused;++c.reasons[why];WoundRefusal(c,p,why,look,skeleton);Note(p,now,"refused",why,0,-1,-1,look,skeleton);
     }
     static void Retain(std::vector<Seen>& rows,Id& high,const Packet& p){
         high=(std::max)(high,p.key.damage);
@@ -94,7 +95,7 @@ class Channel {
             if(i.busy||now<i.expires)return false;
             if(!i.ready){Refuse(i.header,now,"incomplete record expired");return true;}
             for(unsigned n=0;n<i.header.total;++n)if(!(i.done&(Id{1}<<n))){auto p=i.header;p.ordinal=n;p.part=i.parts[n];
-                Refuse(p,now,i.pending[n]?i.pending[n]:"presentation expired");}return true;});
+                Refuse(p,now,i.pending[n]?i.pending[n]:"presentation expired",i.pendingLook[n],i.pendingSkeleton[n]);}return true;});
     }
 public:
     void Set(Room r,bool capable,Id now){
@@ -211,13 +212,14 @@ public:
             it->busy=false;
             if(r.verdict==Decision::Pending){it->retry[p.ordinal]=now+1;
                 if(it->pending[p.ordinal]!=r.verdict.reason)Note(p,now,"preparing",r.verdict.reason,r.generation);
-                it->pending[p.ordinal]=r.verdict.reason;continue;}
+                it->pending[p.ordinal]=r.verdict.reason;
+                if(r.look)it->pendingLook[p.ordinal]=r.look;if(r.skeleton)it->pendingSkeleton[p.ordinal]=r.skeleton;continue;}
             it->done|=Id{1}<<p.ordinal;
             auto& c=Count(p.key,p.impact);
             if(r.verdict==Decision::Presented){++c.presented;
                 if(p.part.kind!=Kind::Blood||std::get<1>(p.part.stock).kind==enemy_wound_blood::Kind::Spray)it->shown|=p.part.Blood()?1u:2u;}
-            else{const char* why=r.verdict.reason?r.verdict.reason:"native refusal";++c.refused;++c.reasons[why];WoundRefusal(c,p,why,r.look);}
-            Note(p,now,r.verdict==Decision::Presented?"presented":"refused",r.verdict.reason?r.verdict.reason:r.verdict.nativeResult,r.generation,r.before,r.after,r.look);
+            else{const char* why=r.verdict.reason?r.verdict.reason:"native refusal";++c.refused;++c.reasons[why];WoundRefusal(c,p,why,r.look,r.skeleton);}
+            Note(p,now,r.verdict==Decision::Presented?"presented":"refused",r.verdict.reason?r.verdict.reason:r.verdict.nativeResult,r.generation,r.before,r.after,r.look,r.skeleton);
             if(it->done==(UINT64_MAX>>(64-p.total))){if(!p.key.child&&it->shown==3)++c.both;in_.erase(it);}
         }
     }
@@ -233,7 +235,7 @@ public:
              <<",\"duplicatesSuppressed\":"<<c.duplicates<<",\"retransmitted\":"<<c.retried<<",\"refused\":"<<c.refused<<",\"reasons\":{";
             bool comma=false;for(const auto& [reason,total]:c.reasons){if(comma)o<<',';comma=true;o<<'"'<<reason<<"\":"<<total;}o<<"},\"woundRefusals\":[";
             comma=false;for(const auto& [key,total]:c.woundRefusals){if(comma)o<<',';comma=true;
-                o<<"{\"reason\":\""<<std::get<0>(key)<<"\",\"joint\":"<<std::get<1>(key)<<",\"bodyLook\":"<<std::get<2>(key)<<",\"count\":"<<total<<'}';}
+                o<<"{\"reason\":\""<<std::get<0>(key)<<"\",\"joint\":"<<std::get<1>(key)<<",\"bodyLook\":"<<std::get<2>(key)<<",\"skeleton\":"<<std::get<3>(key)<<",\"count\":"<<total<<'}';}
             o<<"],\"woundRefusalOverflow\":"<<c.unclassifiedWoundRefusals<<'}';}
         o<<"],\"history\":[";bool comma=false;
         for(const auto& s:rows){if(comma)o<<',';comma=true;const auto& k=s.key;
@@ -242,7 +244,7 @@ public:
              <<",\"guestEnemy\":"<<k.target.guestId<<",\"hostEnemy\":"<<k.target.hostId<<",\"damageSerial\":"<<k.damage
              <<",\"child\":"<<k.child<<",\"ownerGeneration\":"<<k.generation<<",\"localGeneration\":"<<s.localGeneration<<",\"ordinal\":"<<s.ordinal<<",\"planHash\":"<<s.fingerprint<<",\"componentHash\":"<<s.component<<",\"componentKind\":"<<s.kind
              <<",\"family\":"<<s.family<<",\"lethal\":"<<(s.lethal?"true":"false")
-             <<",\"joint\":"<<s.joint<<",\"bodyLook\":"<<s.look<<",\"senderAgeAtSendMs\":"<<s.packetAge
+             <<",\"joint\":"<<s.joint<<",\"bodyLook\":"<<s.look<<",\"skeleton\":"<<s.skeleton<<",\"senderAgeAtSendMs\":"<<s.packetAge
              <<",\"located\":"<<(s.located?"true":"false")<<",\"bodyLocalPoint\":["<<s.point[0]<<','<<s.point[1]<<','<<s.point[2]
              <<"],\"bodyLocalRay\":["<<s.ray[0]<<','<<s.ray[1]<<','<<s.ray[2]<<']'
              <<",\"at\":"<<s.at<<",\"stage\":\""<<s.stage<<"\",\"reason\":\""<<(s.reason?s.reason:"")
