@@ -10,7 +10,7 @@ using Id=std::uint64_t;
 enum class Release { Keep, End, Lease, Body, Physical, Asset, Count };
 inline constexpr const char* names[]{"held","signed player END","signed lease lost","body or rig changed","physical takeover","clip unavailable"};
 struct Clock {
-    Id since{},deadline{},episode{},wire{};
+    Id since{},episode{},wire{};
     float phase{},seconds{};
     float At(Id now)const{return std::clamp(phase+static_cast<float>(now-since)*.001f/seconds,0.f,1.f);}
     clicker_pose::Demand Demand(Id clip,Id scope,Id now)const{
@@ -20,7 +20,7 @@ struct Clock {
         if(ended)return Release::End;
         if(!sameBody)return Release::Body;
         if(physical)return Release::Physical;
-        if(!sameLease||now<since||now>deadline)return Release::Lease;
+        if(!sameLease||now<since)return Release::Lease;
         return Release::Keep;
     }
 };

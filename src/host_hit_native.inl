@@ -234,8 +234,8 @@ struct NativeHost {
                 infected_finisher_order::observer.ReserveDebit(scope,now,row,victim,e,currentHp);
             if(!infected_finisher_order::observer.AllowsHealthWrite(scope,now,row,victim,e,currentHp,
                 [&]{return health.PeerDeathState(victim.id)==encounter_join::PeerDeath::Ready;}))return false;
-            if(route==hits::ShotRoute::Lethal)
-                return terminalGuestDispatch&&terminalGuestDispatch(*this,e,obs);
+            if(auto selected=hits::TerminalIssue(route,false,[&]{return terminalGuestDispatch&&terminalGuestDispatch(*this,e,obs);}))
+                return *selected;
             countFallback();
             const int traceSubject=melee_trace::Subject(address);if(traceSubject>=0)melee_trace::bodies[traceSubject].component=component;
             const ScopedDebit replay(component);
@@ -315,8 +315,8 @@ struct NativeHost {
             const bool reactionOnly=worldShot&&hits::TerminalImpact(e)&&obs.mirroredGuestShot==e.serial;
             const auto hp=obs.victim.component;
             if(practice::Exact(victim.id,hp))return false;
-            if(!reactionOnly&&route==hits::ShotRoute::Lethal)
-                return terminalGuestDispatch&&terminalGuestDispatch(*this,e,obs);
+            if(auto selected=hits::TerminalIssue(route,reactionOnly,[&]{return terminalGuestDispatch&&terminalGuestDispatch(*this,e,obs);}))
+                return *selected;
             bulletWaitReason="weapon response or exact damage reservation unavailable";
             const auto methods=WeaponMethods(native::game,address);
             const auto bound=[&]{return current()&&WeaponMethods(native::game,address)==methods&&

@@ -49,7 +49,7 @@ class HostResolver {
             }
             if(current.state==Health::Alive&&current.health==0){
                 p.bullet.readHealth=true;p.bullet.after=0;
-                return Result::Applied;
+                return Result::Retry;
             }
             return Result::Retry;
         }

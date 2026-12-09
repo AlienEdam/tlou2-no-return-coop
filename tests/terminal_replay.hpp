@@ -14,17 +14,20 @@ struct ShotHost {
     h::BulletApplication bulletApplication{};
     unsigned dispatches{},ordinary{},credits{};
     h::ShotRoute selected{};
-    guest_combat::WeaponAttack attack{};
+    std::unique_ptr<guest_combat::WeaponAttack> attack=std::make_unique<guest_combat::WeaponAttack>();
     h::Observation Inspect(const h::Event&,const h::Progress&){return live;}
     bool Confirm(const h::Event&,const h::Observation&){return true;}
     bool Issue(const h::Event& e,const h::Observation&,unsigned,h::ShotRoute route){
         selected=route;
-        if(route==h::ShotRoute::Lethal){
+        const auto dispatched=h::TerminalIssue(route,false,[&]{
             if(!lethal_contacts::ClaimShot(live.slot,{e.scope,e.target,live.victim},e.serial,[&]{++credits;return true;}))return false;
             const lethal_blow::Frame frame{};
-            lethal_blow::Fill(attack,0x10000,{10,11},e.blow,frame,frame);
+            lethal_blow::Fill(*attack,0x10000,{10,11},e.blow,frame,frame);
             ++dispatches;bulletApplication.entered=bulletApplication.terminalDispatched=bulletApplication.terminalReturned=true;
-        }else{
+            return true;
+        });
+        if(dispatched&&!*dispatched)return false;
+        if(!dispatched){
             ++ordinary;++credits;
             auto& b=bulletApplication;b.entered=b.guestSource=b.stockEvent=true;b.stockWeapon=e.bullet.weapon;b.stockAmount=e.amount;
             b.nativeAttack.debitReturned=b.nativeAttack.responseEntered=b.nativeAttack.responseReturned=true;
@@ -51,9 +54,9 @@ inline void Shot(unsigned example,h::Blow contact){
     resolver.Step(read,progress,game);
     Check(game.credits==1&&game.dispatches+game.ordinary==1,"repeated service kept the same kill and credit");
     if(example<2){
-        Check(game.dispatches==1&&!game.ordinary&&game.attack.Get<std::uint64_t>(0x50)==(example?55:head)&&
-              game.attack.Get<std::uint8_t>(0x9b4)==(example?0:1)&&game.attack.Get<std::uint64_t>(0x20)==weapon&&
-              game.attack.Get<std::array<float,4>>(0x110)==point&&game.attack.Get<std::array<float,4>>(0x120)==ray,
+        Check(game.dispatches==1&&!game.ordinary&&game.attack->Get<std::uint64_t>(0x50)==(example?55:head)&&
+              game.attack->Get<std::uint8_t>(0x9b4)==(example?0:1)&&game.attack->Get<std::uint64_t>(0x20)==weapon&&
+              game.attack->Get<std::array<float,4>>(0x110)==point&&game.attack->Get<std::array<float,4>>(0x120)==ray,
               "retail dispatcher receives the archived joint, cause, weapon, contact and ray before a generic debit");
         Check(!lethal_contacts::Claim(game.live.slot,{scope,target,game.live.victim}),"later roster death cannot enter the dispatcher twice");
     }else Check(!game.dispatches&&game.ordinary==1&&game.selected==(example==2?h::ShotRoute::MissingPart:h::ShotRoute::MissingContact),
@@ -76,8 +79,9 @@ inline void Reverse(){
 inline void Victim(){
     using R=finisher_victim::Release;
     constexpr std::uint64_t entry=464510093,corpse=464510125,end=464512343,clip=15237286554238442876ULL;
-    finisher_victim::Clock clock{entry,entry+3500,117,121,0.f,2.6f};
+    finisher_victim::Clock clock{entry,117,121,0.f,2.6f};
     unsigned frames=0,deadFrames=0;
+    Check(clock.Check(end+5000,true,true,false,false)==R::Keep&&clock.At(end+5000)==1.f,"terminal frame remains under the live signed lease until END");
     for(auto now=entry;now<end;now+=16){
         Check(clock.Check(now,true,true,false,false)==R::Keep,"signed victim survives native death");
         const auto d=clock.Demand(clip,12,now);bool missing=false;
@@ -97,8 +101,9 @@ inline void Victim(){
 }
 inline void Velocity(){
     using namespace partner_velocity;
-    auto log=std::make_unique<Journal>();Identity id{11,22,1,1,23,17974,192};
+    auto file=std::make_unique<Extended>();auto* log=&file->velocity;Identity id{11,22,1,1,23,17974,192};
     Row r=Start(id,Event::WriterBefore);r.fields=partner_velocity::Velocity;r.velocity=Bits({1,2,3});
+    r.site=0x1d379f4;r.callerModule=1;r.caller=0x1234;r.frame=18;r.invocation=15;
     for(unsigned i=0;i<260;++i)Put(*log,r);
     r.event=static_cast<W>(Event::WriterAfter);r.velocity=Bits({std::numeric_limits<float>::quiet_NaN(),1,1});Put(*log,r);
     const auto first=log->latched.load();Check(first==261&&log->rolled==5,"first nonfinite and rollover recorded");
@@ -106,6 +111,13 @@ inline void Velocity(){
     r.velocity=Bits({-804014784512.f,0,289040826368.f});r.squared=std::bit_cast<unsigned>(1.0663158963429809e20f);
     r.interval=std::bit_cast<unsigned>(.012086f);++r.actor.generation;Put(*log,r);--r.actor.generation;Put(*log,r);Put(*log,r);
     Check(log->latched==first&&log->consumer==262&&log->rows.next==262,"only the original generation's consumer follows the latch");
+    if(const char* target=std::getenv("NR_PARTNER_VELOCITY_FIXTURE")){
+        file->original.prefix.magic=freeze::Magic;file->original.prefix.version=freeze::Format;
+        file->original.prefix.pid=100;file->original.prefix.birth=200;
+        std::ofstream archive(target,std::ios::binary);
+        archive.write(reinterpret_cast<const char*>(file.get()),sizeof(*file));
+        Check(static_cast<bool>(archive),"write the exact mapped capture structure for the independent decoder");
+    }
     auto second=std::make_unique<Journal>();Put(*second,r);
     Check(second->consumer==1&&second->latched==1,"measured run-3 probe limit latches without a prior nonfinite input");
 }
@@ -120,7 +132,7 @@ inline void Decisions(){
     Check(summary.find("\"missing authority capability\":2")!=std::string::npos&&
           summary.find("\"live handle changed\":1")!=std::string::npos,"two runners retain their distinct gate refusals");
     signed_stage::History history;nr_enemy::Link link{};link.hostBoot=1;link.joinBoot=2;link.run=link.encounter=1;
-    melee::Move move{};move.serial=4;move.episode=2;move.name=r97_melee::InfectedReactionNames.front();
+    r97_melee::Move move{};move.serial=4;move.episode=2;move.name=r97_melee::InfectedReactionNames.front();
     const auto initial=history.Flinches();history.Put(link,move,1,1,{},"preserved","attacker body changed");
     Check(history.Flinches()==initial,"default off produces no mode totals");
     pd::traceFlinch=true;pd::bundle=7;history.Put(link,move,1,2,{},"waited","reach");

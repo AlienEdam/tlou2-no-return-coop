@@ -76,6 +76,7 @@ def main():
     env.update(config["environment"])
     env["NR_ENEMY_MOTION_FIXTURE"] = str(evidence / "enemy-motion-fixture")
     env["NR_R202_FINGERPRINT"] = before
+    env["NR_PARTNER_VELOCITY_FIXTURE"] = str(evidence / "partner-velocity-fixture.bin")
     log = evidence / "verified-build.log"
     argv = [executable, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "Build.ps1",
             "-Python", sys.executable, "-RetailExecutable", str(retail),
@@ -89,6 +90,10 @@ def main():
                                     env=env, stdout=stream, stderr=subprocess.STDOUT)
             if result.returncode == 0:
                 stream.write(b"PASS offline replication scorecard tests\n")
+                stream.flush()
+                result = subprocess.run([sys.executable, "-E", "-B", "tools/test_partner_velocity_evidence.py",
+                                         env["NR_PARTNER_VELOCITY_FIXTURE"]],
+                                        env=env, stdout=stream, stderr=subprocess.STDOUT)
     lines = log.read_text(encoding="utf-8-sig", errors="replace").splitlines()
     if result.returncode:
         raise RuntimeError("\n".join(lines[-16:]))

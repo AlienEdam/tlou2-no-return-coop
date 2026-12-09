@@ -16,10 +16,14 @@ inline constexpr Pin pins[]{
     {"mesh job receives calculated ray",0x1643230,587,0xbf16c4c93ce64145ULL}
 };
 extern "C" {
-    void NrVelocityReset();void NrVelocitySet();void NrVelocityAdjust();void NrVelocityProbe();
-    void* NrVelocityTargets[4]{};
+    void NR_SelectPinnedLocalLocator(const void* entry);
+    void NrVelocityReset();void NrVelocitySet();void NrVelocityAdjust();void NrVelocityProbe();void NrVelocitySelector();
+    void* NrVelocityTargets[5]{};
 }
-struct WriterFrame { Journal* journal;W controller,prior;Row row; };
+struct WriterFrame {Journal* journal;W controller,prior;WriterFrame* enclosing;Row row;};
+inline thread_local WriterFrame* activeWriter{};
+inline constexpr W ResetStore=0x1d36386,SetStore=0x1d379f4,AdjustedStore=0x1d37a3e,DirectStore=0x1d37a55;
+inline constexpr W SelectCall=0x1d37a10,SelectTarget=0x156f490;
 static_assert(sizeof(WriterFrame)<=384);
 static bool Current(const Identity& id){
     const auto slot=mem::Seat(1);
@@ -29,13 +33,24 @@ static bool Current(const Identity& id){
 extern "C" void NrVelocityBefore(WriterFrame* storage,W controller,unsigned method,W caller){
     const auto error=GetLastError();
     auto* f=::new(storage) WriterFrame;
-    f->journal=nullptr;
+    f->journal=nullptr;f->enclosing=activeWriter;activeWriter=f;
     const auto id=who.load();W live{};
     if(auto* j=journal.load();j&&id.body&&Current(id)&&mem::Read(id.body+0x50c0,live)&&live==controller){
         f->journal=j;f->controller=controller;f->prior=parent;
         auto& r=f->row;r=Start(id,Event::WriterBefore,++calls);parent=r.invocation;
-        r.site=pins[method+1].rva;Caller(r,caller);++inside;
-        Sample(r,controller+0x5a0,Velocity,r.velocity);Put(*j,r);
+        r.site=method==0?ResetStore:method==1?SetStore:0;Caller(r,caller);++inside;
+        if(r.site){Sample(r,controller+0x5a0,Velocity,r.velocity);Put(*j,r);}
+    }
+    SetLastError(error);
+}
+extern "C" void NrVelocitySelected(float value){
+    const auto error=GetLastError();
+    if(auto* f=activeWriter;f&&f->journal&&!f->row.site){
+        auto& r=f->row;
+        // The pinned normal controller compares the returned scalar with 1e-4f.
+        // Its below-or-unordered arm uses the direct store.
+        r.site=value>1.e-4f?AdjustedStore:DirectStore;
+        Sample(r,f->controller+0x5a0,Velocity,r.velocity);Put(*f->journal,r);
     }
     SetLastError(error);
 }
@@ -47,8 +62,10 @@ extern "C" void NrVelocityAfter(WriterFrame* f){
         if(Current(r.actor)&&mem::Read(r.actor.body+0x50c0,live)&&live==f->controller){
             Sample(r,live+0x5a0,Velocity,r.velocity);
         }else ++j->missing;
-        Put(*j,r);--inside;parent=f->prior;
+        if(r.site)Put(*j,r);else ++j->missing;
+        --inside;parent=f->prior;
     }
+    activeWriter=f->enclosing;
     SetLastError(error);
 }
 extern "C" void NrVelocityRay(W actor,const Vec* consumed,const Vec* ray,float seconds){
@@ -78,12 +95,20 @@ bool Prepare(W base){
     const std::array observers{&NrVelocityReset,&NrVelocitySet,&NrVelocityAdjust};
     unsigned registered=0;
     for(;registered<observers.size();++registered){
-        if(MH_CreateHook(reinterpret_cast<void*>(base+pins[registered+1].rva),reinterpret_cast<void*>(observers[registered]),
-                         &NrVelocityTargets[registered])!=MH_OK)break;
+        auto* entry=reinterpret_cast<void*>(base+pins[registered+1].rva);
+        if(registered==1)NR_SelectPinnedLocalLocator(entry);
+        const auto result=MH_CreateHook(entry,reinterpret_cast<void*>(observers[registered]),&NrVelocityTargets[registered]);
+        if(registered==1)NR_SelectPinnedLocalLocator(nullptr);
+        if(result!=MH_OK)break;
     }
     NrVelocityTargets[3]=reinterpret_cast<void*>(base+pins[6].rva);
-    if(registered==3&&MH_CreateCallHook(reinterpret_cast<void*>(base+pins[5].rva),NrVelocityTargets[3],
-                                         reinterpret_cast<void*>(&NrVelocityProbe))==MH_OK)return true;
+    NrVelocityTargets[4]=reinterpret_cast<void*>(base+SelectTarget);
+    if(registered==3&&MH_CreateCallHook(reinterpret_cast<void*>(base+SelectCall),NrVelocityTargets[4],
+                                         reinterpret_cast<void*>(&NrVelocitySelector))==MH_OK){
+        if(MH_CreateCallHook(reinterpret_cast<void*>(base+pins[5].rva),NrVelocityTargets[3],
+                             reinterpret_cast<void*>(&NrVelocityProbe))==MH_OK)return true;
+        MH_RemoveHook(reinterpret_cast<void*>(base+SelectCall));
+    }
     while(registered)MH_RemoveHook(reinterpret_cast<void*>(base+pins[registered--].rva));
     return false;
 }

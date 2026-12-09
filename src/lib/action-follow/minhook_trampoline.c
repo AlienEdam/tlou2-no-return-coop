@@ -61,9 +61,10 @@ static UINT LocalLocatorCopySize(const void *entry, UINT offset)
 {
     static const BYTE position[] = {0xc5,0xf8,0x10,0x02,0xc5,0xf8,0x11,0x81,0x30,0x01,0x00,0x00};
     static const BYTE rotation[] = {0xc5,0xf8,0x10,0x02,0xc5,0xf8,0x11,0x81,0x40,0x01,0x00,0x00};
+    static const BYTE velocity[] = {0xc5,0xf8,0x10,0x02,0xc5,0xf8,0x11,0x81,0xa0,0x05,0x00,0x00};
     if (entry != pinnedLocalLocator || (offset != 0 && offset != 4))
         return 0;
-    if (memcmp(entry,position,sizeof(position)) && memcmp(entry,rotation,sizeof(rotation)))
+    if (memcmp(entry,position,sizeof(position)) && memcmp(entry,rotation,sizeof(rotation)) && memcmp(entry,velocity,sizeof(velocity)))
         return 0;
     // vmovups xmm0,[rdx] and vmovups [rcx+disp32],xmm0. Neither operand depends on RIP.
     return offset ? 8 : 4;

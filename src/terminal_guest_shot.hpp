@@ -6,6 +6,13 @@ namespace standalone::hits {
 // has its own serial and cannot supply a missing field by proximity in time.
 enum class ShotRoute { Ordinary, Lethal, MissingContact, MissingPart, MissingPoint, MissingDirection,
                        MissingWeapon, AmbiguousPart, CauseMismatch, WeaponMismatch, InvalidContact, Count };
+// A false return from native means "retry this dispatcher"; it must never
+// drop into an ordinary damage call on the same positive-HP observation.
+template<class Dispatch>
+std::optional<bool> TerminalIssue(ShotRoute route,bool settled,Dispatch dispatch){
+    if(route!=ShotRoute::Lethal||settled)return std::nullopt;
+    return dispatch();
+}
 inline constexpr const char* ShotReasons[]{"ordinary","lethal","missing terminal contact","missing body part",
     "missing position","missing direction","missing weapon","ambiguous body part","cause mismatch",
     "weapon mismatch","invalid contact"};

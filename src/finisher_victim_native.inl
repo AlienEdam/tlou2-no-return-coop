@@ -31,7 +31,9 @@ inline bool VictimTaken(const HeldVictim& h){
     const auto local=mem::Player(0);
     const auto action=pd::StageController(guest_combat::Identify(local),local);
     const auto enemy=pd::StageController(h.pair.defender,h.pair.defenderBody);
-    return !action||!enemy||InP1Fight(h.pair,*action,*enemy);
+    // A corpse can retire its melee action while its original rig still draws.
+    // The physical player's own participant slots continue to identify takeover.
+    return !action||InP1Fight(h.pair,*action,enemy.value_or(Action{}));
 }
 inline void UpdateHeldVictim(void* context,Id now,bool suspended){
     if(!finisher_victim::enabled.load(std::memory_order_relaxed))return;
@@ -66,8 +68,7 @@ inline void UpdateHeldVictim(void* context,Id now,bool suspended){
     if(!std::isfinite(phase)||phase<0||phase>1)return;
     auto h=std::make_shared<HeldVictim>();
     h->scope=scope;h->action=d->stage.action;h->clip=d->stage.clips[1];h->pair=d->pair;h->signedPlayer=signedPlayer;
-    h->clock={now,now+static_cast<Id>(1000.f*(std::max)(d->stage.seconds[0],d->stage.seconds[1]))+500,
-              signedPlayer.episode,signedPlayer.wire,phase,d->stage.seconds[1]};
+    h->clock={now,signedPlayer.episode,signedPlayer.wire,phase,d->stage.seconds[1]};
     if(!mem::Read(h->pair.defenderBody+0x1b8,h->control)||!h->control||!mem::Read(h->pair.defenderBody+0x1c0,h->rig)||!h->rig||
        !VictimBodies(*h)||VictimTaken(*h)||!r97_players::HasDrawableRole(h->pair.defenderBody,h->clip))return;
     lastVictimLease=identity;lastVictimFrame=0;heldVictim.store(h);++victimStarts;
@@ -89,7 +90,7 @@ inline std::uintptr_t DrawHeldVictim(std::uintptr_t control,std::uintptr_t conte
     const auto h=heldVictim.load();
     if(!h||control!=h->control)return 0;
     const auto now=GetTickCount64();const auto& clock=h->clock;
-    if(now<clock.since||now>clock.deadline)return 0;
+    if(now<clock.since)return 0;
     const auto demand=clock.Demand(h->clip,h->scope,now);
     if(!VictimProgramCurrent(h->pair.defenderBody,control,demand))return 0;
     bool missing=false;

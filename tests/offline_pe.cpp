@@ -1,6 +1,7 @@
 // Exercise startup against a private image mapping. This executable does not
 // run any instruction from the mapped game or open a game process.
 #include <windows.h>
+#include "../src/partner_velocity.hpp"
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -252,6 +253,7 @@ int wmain(int argc,wchar_t** argv) {
     const bool clickerTrace=argc==4&&std::wstring_view(argv[3])==L"--ordinary-clicker-trace";
     const bool ordinary=clickerTrace||(argc==4&&std::wstring_view(argv[3])==L"--ordinary");
     if(clickerTrace)standalone::ConfigureClickerStrikeTrace(true);
+    standalone::partner_velocity::enabled=clickerTrace;
     if(argc!=3&&!ordinary)return 1;
     const auto file=CreateFileW(argv[1],GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
     if(file==INVALID_HANDLE_VALUE)return 2;
@@ -372,6 +374,13 @@ int wmain(int argc,wchar_t** argv) {
     };
     const auto factoryStock=ReadHooks(base,scope267::bagFactory);
     const auto collisionStock=ReadHooks(base,scope267::collisionCalls);
+    constexpr std::array<std::uintptr_t,3> velocityMethods{0x1d36370,0x1d379f0,0x1d37a00};
+    constexpr std::array<std::uintptr_t,2> velocityCalls{0x1d37a10,0x1b0a471};
+    const auto velocityMethodBytes=ReadHooks(base,velocityMethods);
+    const auto velocityCallBytes=ReadHooks(base,velocityCalls);
+    const auto velocitiesMatch=[&](bool installed){
+        return CheckHooks(base,velocityMethods,velocityMethodBytes,installed)&&callsMatch(velocityCalls,velocityCallBytes,installed);
+    };
     const auto captureStock=ReadHooks(base,scope267::woundCapture);
     const auto listenerStock=ReadHooks(base,scope267::listeners);
     if(!scope267::OriginalCallTargets(scope267::bagFactory,std::array<std::uintptr_t,3>{0x14cd790,standalone::retail::backpack::propComplete,standalone::retail::backpack::propPublish},factoryStock)||
@@ -556,6 +565,7 @@ int wmain(int argc,wchar_t** argv) {
         if(!pin_coexistence::Start(base,argv[1],true))return 272;
         if(!standalone::Prepare(base,false,boundary_support::FileHash(argv[1]))||!standalone::PhysicalMeleePlacementReady()||
            !pin_coexistence::BeforeEnable()||!pin_coexistence::StagingRace(base)||MH_EnableHook(MH_ALL_HOOKS)!=MH_OK||!pin_coexistence::AfterEnable(base,true,clickerTrace?"ordinary-clicker-trace":"ordinary"))return 23;
+        if(!velocitiesMatch(clickerTrace))return 42;
         if(!inputRoutes(true))return 318;
         if(!woundEntriesActive())return 64;
     if(!glassMatch(true))return 141;
@@ -574,6 +584,8 @@ int wmain(int argc,wchar_t** argv) {
         for(std::size_t i=0;i<gameplay.size();++i)if((applied[i]!=ordinaryBefore[i])!=(i>=3||clickerTrace))return 24;
         if(snapshot(practiceOnly)!=diagnosticBefore||snapshot(stockCamera)!=cameraBefore)return 25;
         if(MH_DisableHook(MH_ALL_HOOKS)!=MH_OK||MH_Uninitialize()!=MH_OK)return 26;
+        if(!velocitiesMatch(false))return 42;
+        if(clickerTrace)std::puts("PASS r342 optional partner velocity writers and probe install and restore on the mapped retail image");
         if(!inputRoutes(false))return 318;
         std::puts("PASS r318 player input call sites forward to stock and restore the retail breakpoint path");
         if(!CheckHooks(base,injuryAndBloodEntries,woundBefore,false))return 64;

@@ -91,6 +91,7 @@ def decode(path, catalog=None):
             return value if math.isfinite(value) else None
         for row in velocity_rows["rows"]:
             row["event"] = events[row["event"]]
+            row["siteModule"] = "retail" if row["siteRva"] else None
             row["callerModule"] = ("unresolved","retail","plugin")[row["callerModule"]]
             fields = row["fields"]
             for index,v in enumerate(vectors):

@@ -60,7 +60,7 @@ public:
         if(prototype_decisions::traceFlinch.load(std::memory_order_relaxed)&&!m.ended&&
            r97_melee::RecordedInfectedReaction(m.name)&&outcome&&
            (std::string_view(outcome)=="started"||std::string_view(outcome)=="preserved"||
-            std::string_view(outcome)=="expired"||std::string_view(outcome)=="coalesced"||std::string_view(outcome)=="refused")){
+            std::string_view(outcome)=="expired"||std::string_view(outcome)=="coalesced"||std::string_view(outcome)=="native-refused")){
             const auto modes=prototype_decisions::bundle.load(std::memory_order_relaxed)&7u;
             if(countedFlinches_.try_emplace(key,modes).second){
                 const bool started=std::string_view(outcome)=="started";

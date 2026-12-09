@@ -3,6 +3,7 @@
 EXTERN NrVelocityBefore:PROC
 EXTERN NrVelocityAfter:PROC
 EXTERN NrVelocityRay:PROC
+EXTERN NrVelocitySelected:PROC
 EXTERN NrVelocityTargets:QWORD
 .code
 SaveArguments MACRO
@@ -69,4 +70,19 @@ NrVelocityProbe PROC FRAME
     add rsp,88h
     jmp QWORD PTR [NrVelocityTargets+24]
 NrVelocityProbe ENDP
+
+; The original selector's scalar return chooses one of the two adjustment stores.
+NrVelocitySelector PROC FRAME
+    sub rsp,48h
+    .allocstack 48h
+    .endprolog
+    call QWORD PTR [NrVelocityTargets+32]
+    mov [rsp+20h],rax
+    movaps [rsp+30h],xmm0
+    call NrVelocitySelected
+    mov rax,[rsp+20h]
+    movaps xmm0,[rsp+30h]
+    add rsp,48h
+    ret
+NrVelocitySelector ENDP
 END
