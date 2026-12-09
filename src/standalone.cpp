@@ -1109,7 +1109,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     };
         bystander::scopeLive=[](std::uint64_t scope){return scope==enemies::scopeVersion.load()&&enemies::worldActive&&nj::shared.actorAllowed&&!actors::departing;};
         bystander::returnCopyFromNative=[](std::uintptr_t body,const finisher_release::Stream& stream){
-            bystander::native::ReturnCopyFromNative(enemies::scopeVersion.load(),body,stream);
+            bystander::native::ReturnCopyFromNative(enemies::scopeVersion.load(),body,&stream);
         };
         if(!VerifyPlayerMeleeParticipants(base)||!VerifyPlayerDodge(base)||!victim_roots::Prepare(base)||!player_dodge::Prepare(base,imageHash)||!player_feedback::Prepare(base))return start_report::Refused(__LINE__);
         if(!partner_grab_prompt::Prepare(base)||!stunned_runner_prompt::Prepare(base))return start_report::Refused(__LINE__);

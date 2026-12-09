@@ -165,7 +165,9 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
             if(playback_options::Holds(partner,now))++root::referenceYields;
             else ++root::nativePairYields;
         }
-    }else if(playback_options::Holds(partner,now))rootAccess={};
+    }
+    const bool referenceHeld=!generalOwner&&playback_options::Holds(partner,now);
+    if(referenceHeld)rootAccess={};
     bool canPlace=rootAccess.mode!=tw_player_root_owner::RootMode::Blocked;
     static bystander::NativeRootEdge nativeRoot;
     if(rootAccess.mode!=tw_player_root_owner::RootMode::Ordinary)nativeRoot.Hold(partner);
@@ -189,13 +191,15 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     if(haveDelta)r97_players::FrameDelta(seconds);
     tw_state::Remote latest;
     const bool haveRemote=tw_state::frames.Pump(lease->ticket,lease->place,lease->look,partner,&latest);
-    const bool releaseLive=!generalOwner&&haveRemote&&scope&&scope->ticket==lease->ticket&&latest.ownerAlive&&
+    const bool releaseLive=!generalOwner&&!referenceHeld&&haveRemote&&scope&&scope->ticket==lease->ticket&&latest.ownerAlive&&
         !latest.cachedLocator&&root::Fresh(now,latest.received);
     const finisher_release::Stream releaseStream{lease->traceId,tick,now,latest.received,latest.continuity,latest.teleports,
         partner,lease->partner,latest.owner.stream,latest.lifeStartSeq,latest.seq,releaseLive};
     if(releaseLive){
         using enum player_traversal::Gate;
-        finisher_release::tracker.Observe(releaseStream,legacyGate==Held||legacyGate==Paired||legacyGate==SignedHold);
+        const bool nativeHeld=legacyGate==Held||legacyGate==Paired||legacyGate==SignedHold;
+        if(nativeHeld||legacyGate==Ordinary)finisher_release::tracker.Observe(releaseStream,nativeHeld);
+        else finisher_release::tracker.Lost();
     }else finisher_release::tracker.Lost();
     namespace collision=partner_collision;
     using Why=collision::Reason;
@@ -393,6 +397,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
                    root::StillPermitted(partner,at,rootAccess);
         });
         submission.Finish(partner_velocity::Event::Readback,partner+0x130);
+        if(finisher_release::measurements.Wants(tick))finisher_release::measurements.Submitted(lease->traceId,tick,placed);
     }
     if(!SeatsCurrent(local,partner)||lease!=publishedBinding.load())return;
     if(placed&&rootAccess.mode==tw_player_root_owner::RootMode::Ordinary&&bystander::WantsOrdinary(0)){

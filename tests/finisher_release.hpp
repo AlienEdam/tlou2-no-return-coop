@@ -66,6 +66,7 @@ inline std::array<Pose,5> Draw(const Archive& a,bool enabled,Change change,bool 
     slot.finisher=proof;slot.wire=proof?proof->wire:0;slot.glide.from=a.from;
     hands->Arm(slot,1000);
     std::array<Pose,5> out{};
+    by::Handback legacy{};legacy.from=a.from;bool legacyArmed=true;
     const int times[]{0,150,450,899,901};
     for(unsigned i=0;i<out.size();++i){
         auto target=a.target;
@@ -73,6 +74,10 @@ inline std::array<Pose,5> Draw(const Archive& a,bool enabled,Change change,bool 
         Pose shown{};
         const bool used=hands->Draw(slot.destination,slot.body,1000.+times[i],target,shown,&f.stream);
         out[i]=used?shown:target;
+        Pose baseline=target;
+        if(legacyArmed)legacyArmed=legacy.Draw(target,1000.+times[i],baseline);
+        if(!proof||a.episode!=21)
+            Check(out[i]==baseline,"each component matches the original generic Draw on fixed and moving targets");
         if(i==0&&proof){
             auto rig=out[i];rig.position[1]+=.125f;
             fr::measurements.Post(f.stream.lease,f.stream.frame,slot.body,slot.handle,rig);

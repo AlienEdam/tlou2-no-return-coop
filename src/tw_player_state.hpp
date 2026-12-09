@@ -209,7 +209,9 @@ class Channel {
     ground_motion::Samples footMotion_;
     placement_clock::Samples placementSamples_;
     void ClearReceiver(){
+        const auto continuity=remote_.continuity+1,teleports=remote_.teleports;
         owner_={};stateSeq_={};animationSeq_={};remote_={};renderedState_=false;
+        remote_.continuity=continuity;remote_.teleports=teleports;
         ++collisionEpoch_;++traversalEpoch;queuedTraversal_={};
         queuedLifeStart_=0;queuedPhysical_=false;stampCount_=stampNext_=0;inbound_.clear();
         footMotion_.Reset();placementSamples_={};tw_movement::peer.Reset();

@@ -133,6 +133,7 @@ class Measurements {
         Handle handle{};std::uintptr_t body{};
         Pose from{},shown{},rig{};
         bool post{};float offset{};double started{},converged{-1};
+        std::optional<bool> submitted{};
     };
     std::mutex lock_;
     std::array<Row,64> rows_{};
@@ -147,6 +148,12 @@ public:
         waitingFrame_=stream.frame;
     }
     bool Wants(Id frame)const{return frame&&waitingFrame_.load(std::memory_order_relaxed)==frame;}
+    void Submitted(Id lease,Id frame,bool placed){
+        std::lock_guard guard(lock_);
+        if(!count_)return;
+        auto& r=rows_[(count_-1)%rows_.size()];
+        if(r.frame==frame&&r.lease==lease)r.submitted=placed;
+    }
     void Post(Id lease,Id frame,std::uintptr_t body,Handle handle,const Pose& rig){
         if(!Wants(frame))return;
         std::lock_guard guard(lock_);
@@ -174,6 +181,8 @@ public:
                <<",\"firstAngleDeg\":"<<Angle(r.from,r.shown)<<",\"firstPostPassRigDeltaM\":";
             if(r.post)out<<Distance(r.from,r.rig);else out<<"null";
             out<<",\"submittedToRigM\":";if(r.post)out<<Distance(r.shown,r.rig);else out<<"null";
+            out<<",\"firstPostPassRigAngleDeg\":";if(r.post)out<<Angle(r.from,r.rig);else out<<"null";
+            out<<",\"placementSucceeded\":";if(r.submitted)out<<(*r.submitted?"true":"false");else out<<"null";
             out<<",\"convergedMs\":";if(r.converged>=0)out<<r.converged;else out<<"null";
             out<<'}';
         }
