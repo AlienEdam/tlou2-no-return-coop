@@ -2460,15 +2460,20 @@ inline void Script(void* context,Id now,bool held){
             bystander::Stage stage{};
             stage.action=next.episode;stage.stage=next.phase.index;stage.move=next.name;
             stage.target=bystander::SignedTarget(next);stage.ticket.playerWire=next.serial;stage.victim=1;
+            if(next.performers){
+                stage.ticket.generation={next.performers->player.generation,next.performers->infected.generation};
+                stage.clips={next.performers->player.clip,next.performers->infected.clip};
+            }
             const bool finisher=!head.attackRoute.Bystander()&&next.witnessedPair&&!next.npcAttacks&&!next.partnerTarget&&
-                next.episode&&next.serial&&stage.target&&PresentationFinisher(next)&&LocalObservationAge(now,head.arrival)<=500;
+                next.episode&&next.serial&&stage.target&&PresentationFinisher(next);
+            const bool fresh=LocalObservationAge(now,head.arrival)<=500;
             finisher_release::Actor partner{};
-            if(finisher){
+            if(finisher&&fresh){
                 const auto body=mem::Player(1);
                 const auto actor=guest_combat::Identify(body);
                 if(actor.Matches(body)&&animation::OwnedEncounterPartner(actor.handle,body,link.run))partner={body,actor.handle,actor.id};
             }
-            finisher_release::tracker.StageSeen({scope,next.serial,stage,partner},next.ended,finisher);
+            finisher_release::tracker.StageSeen({scope,next.serial,stage,partner,{},head.arrival},next.ended,finisher,fresh);
         };
         if(!next.ended)observeRelease();
         if(next.ended)infected_melee_draw::RetireSignedEntry(1,scope,next);

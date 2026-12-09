@@ -56,8 +56,9 @@ public:
                         serial,shot.weapon,static_cast<Id>(shot.player));
     }
     void Update(const ShotService& s){std::lock_guard lock(mutex_);service_.Update(s);}
-    void Finish(Id token,Id age,const char* reason,unsigned calls=0,Id blocker=0,Gate gate=Gate::None){
-        std::lock_guard lock(mutex_);service_.Finish(token,age,reason,calls,blocker,gate);
+    void Failed(Id token,Gate gate){std::lock_guard lock(mutex_);service_.Failed(token,gate);}
+    void Finish(Id token,Id age,const char* reason,unsigned calls=0,QueueBlocker blocker={}){
+        std::lock_guard lock(mutex_);service_.Finish(token,age,reason,calls,blocker);
     }
     void Add(Note r){
         std::lock_guard lock(mutex_);r.order=++count_;rows_[(count_-1)%rows_.size()]=r;
@@ -96,7 +97,7 @@ public:
 };
 inline Journal journal;
 using Ticket=r20_awareness::ShotTicket;
-struct Event {Id serial{},at{};Binding binding{};Ticket proof{};Shot shot{};ShotService service{};};
+struct Event {Id serial{},at{};Binding binding{};Ticket proof{};Shot shot{};ShotService service{};QueueBlocker blocker{};};
 inline Gate ReplayBinding(const Binding& current,Id currentScope,Id held,const Event& expected,Id scope){
     if(current!=expected.binding){
         if(current.target!=expected.binding.target||current.book!=expected.binding.book)return Gate::Map;
@@ -144,14 +145,21 @@ class Channel {
         }
         return route_.Same(link)&&route_.host==link.host;
     }
+    // Sender ages can differ. A follower's deadline can pass while its head is still eligible.
+    // Inspect the bounded queue only when the head leaves. Preserve the first blocker across promotions.
+    void LeavingHead(Id now){
+        const auto& head=pending_.front();
+        for(size_t i=1;i<pending_.size();++i){
+            auto& e=pending_[i];
+            if(!e.blocker.serial&&LocalObservationAge(now,e.at)>=LifeMs)
+                e.blocker={head.serial,head.service.token,head.service.failed};
+        }
+    }
     void Expire(const Link& l,Id now){
-        Id blocker{};Gate gate{};
+        if(!l.host&&!pending_.empty()&&LocalObservationAge(now,pending_.front().at)>=LifeMs)LeavingHead(now);
         while(!pending_.empty()&&LocalObservationAge(now,pending_.front().at)>=LifeMs){
             const auto& e=pending_.front();
-            if(!l.host){
-                evidence_.Finish(e.service.token,LocalObservationAge(now,e.at),"shot-expired",0,blocker,gate);
-                if(!blocker){blocker=e.serial;gate=e.service.failed;}
-            }
+            if(!l.host)evidence_.Finish(e.service.token,LocalObservationAge(now,e.at),"shot-expired",0,e.blocker);
             evidence_.Add({l,e.binding.target,e.serial,e.shot.weapon,0,e.shot.player,"shot-expired"});
             pending_.pop_front();lastSent_=0;
         }
@@ -214,13 +222,18 @@ public:
     }
     void Failed(const Event& attempt,Gate gate){
         std::lock_guard lock(mutex_);
-        if(pending_.empty()||pending_.front().service.token!=attempt.service.token)return;
-        auto& service=pending_.front().service;
-        if(service.failed==Gate::None){service.failed=gate;evidence_.Update(service);}
+        if(!pending_.empty()&&pending_.front().service.token==attempt.service.token){
+            auto& service=pending_.front().service;
+            if(service.failed!=Gate::None)return;
+            service.failed=gate;
+        }
+        // Authenticated intake can expire this token while the service thread evaluates stock.
+        evidence_.Failed(attempt.service.token,gate);
     }
     bool Consume(const Link& l,Id scope,Id serial,Id now,const char* reason="consumed"){
         std::lock_guard lock(mutex_);if(l.host||!Select(l,scope,now))return false;Expire(l,now);
         if(pending_.empty()||pending_.front().serial!=serial)return false;
+        LeavingHead(now);
         const auto& e=pending_.front();
         if(reason)evidence_.Finish(e.service.token,LocalObservationAge(now,e.at),reason);
         pending_.pop_front();return true;

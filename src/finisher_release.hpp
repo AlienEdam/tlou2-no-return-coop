@@ -23,12 +23,14 @@ struct Stream {
     Handle handle{};
     std::uint32_t owner{},life{},seq{};
     bool live{};
+    Id renderInterval{},lastBreak{},lastTeleport{};
 };
 struct End {
     Id scope{},wire{};
     Stage stage{};
     Actor partner{};
     Stream held{};
+    Id stageArrival{};
     bool Current(const finisher_victim::PlayerStage& latest)const{
         return wire&&latest.ended&&scope==latest.scope&&wire==latest.wire&&stage.action==latest.episode&&
             stage.move==latest.move&&stage.target==bystander::Target{latest.spawner,latest.host,latest.guest,
@@ -43,8 +45,9 @@ inline Refusal Continuity(const End& end,const Stream& stream){
         return Refusal::Rebind;
     if(!held.live||!stream.live||!held.owner||!held.life||held.owner!=stream.owner||held.life!=stream.life)
         return Refusal::Continuity;
-    if(held.teleports!=stream.teleports)return Refusal::Teleport;
-    if(held.continuity!=stream.continuity||stream.received<held.received||
+    if(held.teleports!=stream.teleports||(end.stageArrival&&stream.lastTeleport>=end.stageArrival))return Refusal::Teleport;
+    if(held.continuity!=stream.continuity||held.renderInterval!=stream.renderInterval||
+       (end.stageArrival&&stream.lastBreak>=end.stageArrival)||stream.received<held.received||
        static_cast<std::int32_t>(stream.seq-held.seq)<=0)return Refusal::Continuity;
     return Refusal::None;
 }
@@ -57,7 +60,7 @@ class Tracker {
     Id signedEnds_{},qualified_{};
 public:
     // Script service can revisit a waiting stage. A newer authenticated stage supersedes it.
-    void StageSeen(End row,bool ended,bool nativeFinisher){
+    void StageSeen(End row,bool ended,bool nativeFinisher,bool fresh=true){
         std::lock_guard guard(lock_);
         if(row.scope==seenScope_&&row.wire<=seenWire_)return;
         seenScope_=row.scope;seenWire_=row.wire;
@@ -65,16 +68,20 @@ public:
         ready_=false;pending_={};
         if(nativeFinisher&&ended){
             ++signedEnds_;
-            if(!previous_.wire||previous_.scope!=row.scope||previous_.stage.action!=row.stage.action||
+            if(!fresh)++refusals_[unsigned(Refusal::Continuity)];
+            else if(!previous_.wire||previous_.scope!=row.scope||previous_.stage.action!=row.stage.action||
                previous_.stage.stage!=row.stage.stage||previous_.stage.move!=row.stage.move||
                previous_.stage.target!=row.stage.target||previous_.wire>=row.wire)++refusals_[unsigned(Refusal::Episode)];
-            else if(!row.partner||previous_.partner!=row.partner)++refusals_[unsigned(Refusal::Rebind)];
-            else{row.held=previous_.held;pending_=row;ready_=true;}
+            else if(!row.partner||previous_.partner!=row.partner||
+                (previous_.stage.ticket.generation[0]&&row.stage.ticket.generation[0]&&
+                 previous_.stage.ticket.generation[0]!=row.stage.ticket.generation[0]))++refusals_[unsigned(Refusal::Rebind)];
+            else{row.held=previous_.held;row.stageArrival=previous_.stageArrival;pending_=row;ready_=true;}
         }
         if(!ended&&previous_.scope==row.scope&&previous_.stage.action==row.stage.action&&
-           previous_.stage.target==row.stage.target&&previous_.partner==row.partner&&previous_.stage.move==row.stage.move)
-            row.held=previous_.held;
-        previous_=nativeFinisher&&!ended?row:End{};
+           previous_.stage.target==row.stage.target&&previous_.partner==row.partner&&previous_.stage.move==row.stage.move){
+            row.held=previous_.held;row.stageArrival=previous_.stageArrival;
+        }
+        previous_=nativeFinisher&&fresh&&!ended?row:End{};
         watching_=previous_.wire!=0;
     }
     void Observe(const Stream& stream,bool held){
@@ -160,7 +167,7 @@ public:
         if(!count_)return;
         auto& r=rows_[(count_-1)%rows_.size()];
         if(r.post||r.lease!=lease||r.frame!=frame||r.handle!=handle||r.body!=body)return;
-        r.rig=rig;r.post=true;++postCount_;waitingFrame_=0;
+        r.rig=rig;r.post=true;++postCount_;
     }
     void Complete(const End& end,double now){
         std::lock_guard guard(lock_);

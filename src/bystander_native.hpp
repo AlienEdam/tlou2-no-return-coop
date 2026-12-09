@@ -676,7 +676,8 @@ inline void ReturnCopyFromNative(Id scope,std::uintptr_t body,const finisher_rel
     Stage stage{};stage.action=NativeRootReturn;
     const bool rearm=handbacks.Holds(Destination::PlayerStream,body);
     const auto end=stream?finisher_release::ForReturn(finisher_release::tracker,scope,{body,actor.handle,actor.id},*stream):std::nullopt;
-    ArmReturn(scope,end?end->stage:stage,end?end->wire:0,actor,body,Destination::PlayerStream,{},-1.f,0,false,0,end);
+    // Keep the native return's arbitration key. The signed ticket qualifies only its drawing policy.
+    ArmReturn(scope,stage,0,actor,body,Destination::PlayerStream,{},-1.f,0,false,0,end);
     if(handbacks.Holds(Destination::PlayerStream,body))++(rearm?nativeRootRearms:nativeRootReturns);
 }
 inline void ReturnCopyFromNative(Id scope,std::uintptr_t body){ReturnCopyFromNative(scope,body,nullptr);}

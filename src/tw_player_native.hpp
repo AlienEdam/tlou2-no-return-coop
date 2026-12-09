@@ -131,14 +131,18 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     const auto lease=publishedBinding.load(std::memory_order_acquire);
     static std::uint64_t serial{};
     const auto tick=++serial;
+    static std::uint64_t releaseInterval{};
+    const auto breakRelease=[&](finisher_release::Refusal why=finisher_release::Refusal::Continuity){
+        ++releaseInterval;finisher_release::tracker.Lost(why);
+    };
     player_traversal::watchedCopy.store(0,std::memory_order_relaxed);
     player_traversal::journal.Frame(tick);
     tw_trace::tape.BeginTick(lease?lease->traceId:0,tick);
     if(partner_velocity::enabled&&(!lease||!native_join::shared.actorAllowed))partner_velocity::Bind({},frameNumber,0);
-    if(!lease||!native_join::shared.actorAllowed){finisher_release::tracker.Lost();partner_collision::native::Clear(partner_collision::Reason::NoSession);r97_players::CollectHideout(0);r97_players::ShowHideout(0,{});contactSamples={};r97_players::StateAlive(false);tw_player_inputs::Reset();return;}
+    if(!lease||!native_join::shared.actorAllowed){breakRelease();partner_collision::native::Clear(partner_collision::Reason::NoSession);r97_players::CollectHideout(0);r97_players::ShowHideout(0,{});contactSamples={};r97_players::StateAlive(false);tw_player_inputs::Reset();return;}
     const auto local=mem::Resolve(lease->local),partner=mem::Resolve(lease->partner);
     if(!SeatsCurrent(local,partner)||!ReplicaReady(partner,lease->look)){
-        finisher_release::tracker.Lost(finisher_release::Refusal::Rebind);
+        breakRelease(finisher_release::Refusal::Rebind);
         if(partner_velocity::enabled)partner_velocity::Bind({},frameNumber,0);
         partner_collision::native::Clear(partner_collision::Reason::Changed);
         r97_players::CollectHideout(0);r97_players::ShowHideout(0,{});
@@ -176,7 +180,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     const bool partnerObserved=previous&&scope&&canPlace&&tw_player_root_owner::AliveAtFrame(partner,lease->partner)&&
         TracePresentation(lease,SeatRole::Partner,partner,previous.look,partnerPose);
     std::uint64_t ownLook{};
-    if(!mem::Read(local+0x180,ownLook)||!ownLook){partner_collision::native::Clear(partner_collision::Reason::Changed);r97_players::CollectHideout(0);r97_players::ShowHideout(0,{});return;}
+    if(!mem::Read(local+0x180,ownLook)||!ownLook){breakRelease();partner_collision::native::Clear(partner_collision::Reason::Changed);r97_players::CollectHideout(0);r97_players::ShowHideout(0,{});return;}
     float seconds{};
     tw_state::Frame outgoing;
     const bool inputs=tw_player_inputs::ReadLocal(local,frameNumber,outgoing.flags,seconds);
@@ -194,13 +198,14 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     const bool releaseLive=!generalOwner&&!referenceHeld&&haveRemote&&scope&&scope->ticket==lease->ticket&&latest.ownerAlive&&
         !latest.cachedLocator&&root::Fresh(now,latest.received);
     const finisher_release::Stream releaseStream{lease->traceId,tick,now,latest.received,latest.continuity,latest.teleports,
-        partner,lease->partner,latest.owner.stream,latest.lifeStartSeq,latest.seq,releaseLive};
+        partner,lease->partner,latest.owner.stream,latest.lifeStartSeq,latest.seq,releaseLive,releaseInterval,
+        latest.lastBreak,latest.lastTeleport};
     if(releaseLive){
         using enum player_traversal::Gate;
         const bool nativeHeld=legacyGate==Held||legacyGate==Paired||legacyGate==SignedHold;
         if(nativeHeld||legacyGate==Ordinary)finisher_release::tracker.Observe(releaseStream,nativeHeld);
-        else finisher_release::tracker.Lost();
-    }else finisher_release::tracker.Lost();
+        else breakRelease();
+    }else breakRelease();
     namespace collision=partner_collision;
     using Why=collision::Reason;
     const bool capable=tw_state::frames.collisionPeer.load();
@@ -380,7 +385,8 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
         auto locator=draw.locator;
         const bystander::Pose stream{{locator.position[0],locator.position[1],locator.position[2],1},locator.rotation};
         bystander::Pose shown{};
-        if(!generalOwner&&!rootAccess.traversal.signal&&bystander::handbacks.Present(bystander::Destination::PlayerStream,partner,stream,shown,&releaseStream)){
+        const auto ordinaryStream=rootAccess.mode==tw_player_root_owner::RootMode::Ordinary?&releaseStream:nullptr;
+        if(!generalOwner&&!rootAccess.traversal.signal&&bystander::handbacks.Present(bystander::Destination::PlayerStream,partner,stream,shown,ordinaryStream)){
             for(unsigned i=0;i<3;++i)locator.position[i]=shown.position[i];
             locator.rotation=shown.rotation;
         }

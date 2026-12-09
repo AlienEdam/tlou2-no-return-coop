@@ -153,9 +153,11 @@ class Handbacks {
     std::atomic<bool> armed_{};
     void Note(const ReturnLocator& s,double now,const char* event){
         const float elapsed=s.frames?static_cast<float>((std::max)(0.,now-s.glide.first)*.001):0.f;
-        journal_[records_++%journal_.size()]={static_cast<Id>(now),s.scope,s.action,s.stage,s.entity,s.destination,
+        const auto& provenance=s.finisher?s.finisher->stage:s.provenance;
+        journal_[records_++%journal_.size()]={static_cast<Id>(now),s.scope,s.finisher?provenance.action:s.action,
+            s.finisher?provenance.stage:s.stage,s.entity,s.destination,
             s.glide.metres,s.glide.degrees,s.glide.seconds,elapsed,static_cast<float>((std::max)(0.,now-s.armedMs)*.001),s.frames,event,
-            s.wire,s.provenance,{},s.handle,s.glide.from,{},s.exitPhase,s.clip};
+            s.finisher?s.finisher->wire:s.wire,provenance,{},s.handle,s.glide.from,{},s.exitPhase,s.clip};
     }
 public:
     bool Armed()const{return armed_.load();}
@@ -173,7 +175,7 @@ public:
     bool HoldsOther(Destination destination,std::uintptr_t body,Id action){
         if(!armed_.load())return false;
         std::lock_guard guard(lock_);
-        return std::any_of(slots_.begin(),slots_.end(),[&](const auto& s){return s.body==body&&s.destination==destination&&s.action!=action&&!s.finisher;});
+        return std::any_of(slots_.begin(),slots_.end(),[&](const auto& s){return s.body==body&&s.destination==destination&&s.action!=action;});
     }
     bool Holds(Destination destination,std::uintptr_t body){
         if(!armed_.load())return false;

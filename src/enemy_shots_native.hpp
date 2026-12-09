@@ -200,9 +200,7 @@ inline void Pump(Id now){
         replay.Within(&call.frame,Commit,&call);
         const bool emitted=call.frame.emissions!=0;
         const auto reason=call.frame.emissions>1?"multiple-emissions":emitted?"guest-emitted":call.entered?"commit-without-emission":"stock-unavailable";
-        if(call.failure!=Gate::None&&e->service.failed==Gate::None){
-            auto service=e->service;service.failed=call.failure;journal.Update(service);
-        }
+        if(call.failure!=Gate::None)journal.Failed(e->service.token,call.failure);
         journal.Finish(e->service.token,LocalObservationAge(consumedAt,e->at),reason,call.frame.emissions);
         journal.Add({l,b.target,e->serial,s.weapon,0,s.player,reason,moved,emitted,call.frame.emissions});
     }

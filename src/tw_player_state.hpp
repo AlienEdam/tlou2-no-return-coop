@@ -171,7 +171,7 @@ struct Remote {
     std::uint64_t collisionEpoch{},inventorySourceUs{};
     player_traversal::Signal traversal{};
     std::uint64_t traversalEpoch{};
-    std::uint64_t continuity{},teleports{};
+    std::uint64_t continuity{},teleports{},lastBreak{},lastTeleport{};
 };
 class Channel {
     struct Arrival {Frame frame;Kind kind{};double atMs{};};
@@ -322,6 +322,7 @@ class Channel {
                 stampCount_=stampNext_=0;
             }
             auto continuity=remote_.continuity,teleports=remote_.teleports;
+            auto lastBreak=remote_.lastBreak,lastTeleport=remote_.lastTeleport;
             decltype(tw_movement::peer)::StateEvidence movement{};
             if(f.ownerAlive){
                 if(!tw_movement::peer.State(f.seq,f.locator,f.spineValid?&f.spine:nullptr,arrival,&movement))continue;
@@ -331,10 +332,12 @@ class Channel {
                 stampCount_=(std::min)(stampCount_+1,stamps_.size());
             }
             if(!movement.predecessor||!renderedState_||!f.ownerAlive||f.cachedLocator||f.owner.stream!=remote_.owner.stream||
-               f.lifeStartSeq!=remote_.lifeStartSeq||f.at<remote_.received||f.at-remote_.received>native_join::ReplicaReportMs)++continuity;
-            if(movement.teleported)++teleports;
+               f.lifeStartSeq!=remote_.lifeStartSeq||f.at<remote_.received||f.at-remote_.received>native_join::ReplicaReportMs){
+                ++continuity;lastBreak=f.at;
+            }
+            if(movement.teleported){++teleports;lastTeleport=f.at;}
             remote_={f.owner,f.flags,f.seq,f.sourceUs,f.at,f.weapon,f.ownerAlive,f.lifeStartSeq};remote_.details=f.details;remote_.ownerLocator=f.locator;remote_.cachedLocator=f.cachedLocator;
-            remote_.continuity=continuity;remote_.teleports=teleports;
+            remote_.continuity=continuity;remote_.teleports=teleports;remote_.lastBreak=lastBreak;remote_.lastTeleport=lastTeleport;
             remote_.collisionShape=f.collisionShape;remote_.collisionEpoch=f.collisionEpoch;
             remote_.traversal=f.traversal;remote_.traversalEpoch=f.traversalEpoch;
             renderedState_=true;

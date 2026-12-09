@@ -74,8 +74,15 @@ inline void Units(){
     s.aim[2]=NAN;Check(!s.Valid(),"nonfinite native aim cannot enter the channel");
     std::cout<<"PASS r68 enemy gunfire target, role, correction, local weapon records and replacement actors\n";
 }
-inline void ServiceEvidence(bool pump,unsigned lastSerial,bool eligible=false,bool retire=false){
-    auto pair=std::make_unique<Pair>();pair->Prime();
+enum class ServiceSchedule { Blocked, Unserviced, Eligible, Retired, OlderFollower, ExpiryDuringService };
+inline void ServiceEvidence(ServiceSchedule schedule,unsigned lastSerial){
+    using enum ServiceSchedule;
+    const bool pump=schedule==Blocked||schedule==OlderFollower;
+    const bool eligible=schedule==Eligible||schedule==OlderFollower,retire=schedule==Retired;
+    auto pair=std::make_unique<Pair>();
+    const es::Target target{11288121080509118904ULL,6128708888206916346ULL,6128708888206916346ULL,1};
+    pair->host.target=pair->guest.target=target;
+    pair->host.npc.id=target.hostId;pair->guest.npc.id=target.guestId;pair->Prime();
     auto journal=std::make_unique<es::Journal>();
     es::Channel tx,rx(*journal);
     const auto h=Pair::H+2,g=Pair::G+2;
@@ -85,10 +92,11 @@ inline void ServiceEvidence(bool pump,unsigned lastSerial,bool eligible=false,bo
     const auto verify=[&](auto bytes,auto mac){const auto expected=sign(bytes);return std::equal(expected.begin(),expected.end(),mac.begin(),mac.end());};
     const auto ticket=[&](const auto& binding){return pair->p1.authority.HostShot(host,Pair::HostScope,binding,h);};
     const auto lookup=[&](const auto& target,auto proof){return pair->p2.authority.GuestShot(guest,Pair::GuestScope,target,proof,g);};
-    const auto shot=Observed(true,0);
+    auto shot=Observed(true,0);shot.weapon=18116839947850705236ULL;
     for(Id serial=1;serial<=lastSerial;++serial){
         Check(tx.Publish(host,Pair::HostScope,h,pair->host,shot,ticket(pair->host))==serial,"numbered fixture shot");
-        tx.Send(host,Pair::HostScope,h+senderAge,sign,[&](auto bytes){rx.Receive(bytes,guest,Pair::GuestScope,g,verify,lookup);},ticket);
+        const auto age=senderAge+(schedule==OlderFollower&&serial==7?10:0);
+        tx.Send(host,Pair::HostScope,h+age,sign,[&](auto bytes){rx.Receive(bytes,guest,Pair::GuestScope,g,verify,lookup);},ticket);
         rx.Send(guest,Pair::GuestScope,g,sign,[&](auto bytes){tx.Receive(bytes,host,Pair::HostScope,h+senderAge,verify,lookup);},ticket);
         if(serial<=5)Check(rx.Consume(guest,Pair::GuestScope,serial,g),"five earlier controls drained");
     }
@@ -117,28 +125,45 @@ inline void ServiceEvidence(bool pump,unsigned lastSerial,bool eligible=false,bo
             journal->Finish(head->service.token,now-head->at,"guest-emitted",emissions);
         }
     }
+    std::optional<es::Event> inFlight;
+    if(schedule==ExpiryDuringService)inFlight=rx.Front(Pair::Link(false,deadline-1),Pair::GuestScope,deadline-1);
     Check(!rx.Front(Pair::Link(false,deadline),Pair::GuestScope,deadline)&&emissions==unsigned(eligible),"overdue head cannot discharge");
-    const auto doc=journal->Json();auto pos=doc.find("\"shotService\":");
+    if(inFlight)rx.Failed(*inFlight,es::ReplayBinding(inFlight->binding,Pair::GuestScope,shot.weapon+1,*inFlight,Pair::GuestScope));
+    const auto doc=journal->Json();const std::string field="\"shotService\":";
+    auto pos=doc.find(field);Check(pos!=std::string::npos,"service table is present");
+    const char* name="blocked";
+    if(schedule==Unserviced)name="unserviced";
+    else if(schedule==Eligible)name="eligible";
+    else if(schedule==Retired)name="retired";
+    else if(schedule==OlderFollower)name="older-follower";
+    else if(schedule==ExpiryDuringService)name="expiry-during-service";
+    else if(lastSerial==11)name="five-followers";
+    const auto start=pos+field.size();
+    std::cout<<"SHOT_SERVICE_REPLAY "<<name<<' '<<doc.substr(start,doc.size()-start-1)<<'\n';
     for(unsigned serial=6;serial<=lastSerial;++serial){
         pos=doc.find("\"shot\":"+std::to_string(serial)+",",pos);
         Check(pos!=std::string::npos,"each authenticated serial retains one ordered summary");
         auto row=doc.substr(pos,doc.find('}',pos)-pos);
         const auto has=[&](const std::string& value){return row.find(value)!=std::string::npos;};
-        Check(has("\"senderAgeMs\":7,")&&has("\"acceptedTick\":"+std::to_string(g)+",")&&
+        const bool older=schedule==OlderFollower&&serial==7;
+        Check(has(older?"\"senderAgeMs\":17,":"\"senderAgeMs\":7,")&&has("\"acceptedTick\":"+std::to_string(g)+",")&&
               has("\"headAtAcceptance\":6,")&&has("\"queuePlace\":"+std::to_string(serial-5)+","),"acceptance, sender age and place");
-        if(eligible||retire){
+        if(serial==6&&(eligible||retire)){
             Check(has(eligible?"\"terminalReason\":\"guest-emitted\"":"\"terminalReason\":\"binding-retired\"")&&has("\"terminalAgeMs\":1499,")&&
                   has(eligible?"\"nativeCalls\":1":"\"nativeCalls\":0"),"eligible and retired heads have independent terminal results");
         }else{
-            Check(has("\"terminalReason\":\"shot-expired\"")&&has("\"terminalAgeMs\":1500,")&&has("\"nativeCalls\":0"),"archived expiry order and zero emissions");
+            Check(has("\"terminalReason\":\"shot-expired\"")&&has(older?"\"terminalAgeMs\":1510,":"\"terminalAgeMs\":1500,")&&has("\"nativeCalls\":0"),"archived expiry order and zero emissions");
             if(serial==6&&pump){
                 Check(has("\"serviceAttempts\":41,")&&has("\"firstFailedPredicate\":\"held versus expected weapon\"")&&
                     has("\"firstServiceTick\":"+std::to_string(g+1)+",")&&has("\"lastServiceTick\":"+std::to_string(g+1481)+","),
                     "serviced head reports first and last visit and its first rejecting predicate");
+            }else if(serial==6&&schedule==ExpiryDuringService){
+                Check(has("\"serviceAttempts\":1,")&&has("\"firstFailedPredicate\":\"held versus expected weapon\""),
+                      "the exact token retains a service result returned after concurrent expiry");
             }else{
                 Check(has("\"firstServiceTick\":null")&&has("\"lastServiceTick\":null")&&
                       has(serial==6?"\"serviceState\":\"no-service\"":"\"serviceState\":\"never-front\""),"unvisited head and followers are distinct");
-                if(serial!=6)Check(has("\"blockedByHead\":6,")&&has(pump?"\"blockingPredicate\":\"held versus expected weapon\"":"\"blockingPredicate\":null"),
+                if(serial!=6)Check(has("\"blockedByHead\":6,")&&has(pump||inFlight?"\"blockingPredicate\":\"held versus expected weapon\"":"\"blockingPredicate\":null"),
                     "each expired follower identifies its actual head and observed predicate");
             }
         }
@@ -146,8 +171,21 @@ inline void ServiceEvidence(bool pump,unsigned lastSerial,bool eligible=false,bo
     }
 }
 inline void ServiceTests(){
-    ServiceEvidence(true,10);ServiceEvidence(false,10);ServiceEvidence(true,11);
-    ServiceEvidence(false,6,true);ServiceEvidence(false,6,false,true);
+    using enum ServiceSchedule;
+    ServiceEvidence(Blocked,10);ServiceEvidence(Unserviced,10);ServiceEvidence(Blocked,11);
+    ServiceEvidence(Eligible,6);ServiceEvidence(Retired,6);
+    ServiceEvidence(OlderFollower,7);ServiceEvidence(ExpiryDuringService,10);
+    auto bounded=std::make_unique<es::ServiceHistory>();
+    es::ShotService s{};
+    for(Id i=1;i<=257;++i){
+        bounded->Accept(s,{1,2,3,4,5,6,7,8},i,9,1);
+        bounded->Finish(s.token,12,"guest-emitted",1);
+    }
+    bounded->Failed(1,es::Gate::Gun);
+    std::ostringstream out;bounded->Write(out);
+    Check(out.str().find("\"dropped\":1,")!=std::string::npos&&out.str().find("\"shot\":1,")==std::string::npos&&
+          out.str().find("\"firstFailureTotals\":{}")!=std::string::npos&&out.str().find("\"guest-emitted\":257")!=std::string::npos,
+          "wrap counts lost rows, preserves terminal totals and cannot relabel a recycled token");
     std::cout<<"PASS r348 per-shot evidence separates blocked or unserviced heads, five followers, emission and retirement\n";
 }
 inline void Endpoint(bool guest,unsigned port,std::string_view mode){

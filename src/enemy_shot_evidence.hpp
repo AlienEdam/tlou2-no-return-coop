@@ -23,14 +23,14 @@ struct ShotService {
     Id token{},accepted{},senderAge{},head{},place{},first{},last{},attempts{};
     Gate failed{};
 };
+struct QueueBlocker {Id serial{},token{};Gate failure{};};
 // Access is serialized by Journal. A token belongs to exactly one full-key row, even after wrap.
 class ServiceHistory {
     struct Row {
         std::array<Id,8> target{};
         Id serial{},weapon{},player{};
         ShotService service{};
-        Id terminalAge{},blockingHead{};
-        Gate blockingGate{};
+        Id terminalAge{};QueueBlocker blocker{};
         const char* terminal{};
         unsigned nativeCalls{};
     };
@@ -48,16 +48,18 @@ public:
         rows_[(count_-1)%rows_.size()]={target,serial,weapon,player,service};
     }
     void Update(const ShotService& service){
-        if(auto* row=Find(service.token)){
-            if(service.failed!=Gate::None&&row->service.failed==Gate::None)++predicates_[Name(service.failed)];
-            row->service=service;
+        if(auto* row=Find(service.token))row->service=service;
+    }
+    void Failed(Id token,Gate failure){
+        if(auto* row=Find(token);row&&failure!=Gate::None&&row->service.failed==Gate::None){
+            row->service.failed=failure;++predicates_[Name(failure)];
         }
     }
-    void Finish(Id token,Id age,const char* reason,unsigned calls,Id blocker=0,Gate blockingGate=Gate::None){
+    void Finish(Id token,Id age,const char* reason,unsigned calls,QueueBlocker blocker={}){
         if(auto* row=Find(token)){
             if(row->terminal)return;
             row->terminal=reason;row->terminalAge=age;row->nativeCalls=calls;
-            row->blockingHead=blocker;row->blockingGate=blockingGate;
+            row->blocker=blocker;
             ++outcomes_[reason];
         }
     }
@@ -77,9 +79,14 @@ public:
             out<<",\"firstFailedPredicate\":";if(s.failed!=Gate::None)out<<std::quoted(Name(s.failed));else out<<"null";
             out<<",\"terminalAgeMs\":";if(row.terminal)out<<row.terminalAge;else out<<"null";
             out<<",\"terminalReason\":";if(row.terminal)out<<std::quoted(row.terminal);else out<<"null";
-            out<<",\"serviceState\":"<<std::quoted(s.attempts?"attempted":row.blockingHead?"never-front":row.terminal?"no-service":"pending")
-               <<",\"blockedByHead\":"<<row.blockingHead<<",\"blockingPredicate\":";
-            if(row.blockingGate!=Gate::None)out<<std::quoted(Name(row.blockingGate));else out<<"null";
+            out<<",\"serviceState\":"<<std::quoted(s.attempts?"attempted":row.blocker.serial?"never-front":row.terminal?"no-service":"pending")
+               <<",\"blockedByHead\":"<<row.blocker.serial<<",\"blockingPredicate\":";
+            auto blockingGate=row.blocker.failure;
+            if(row.blocker.token){
+                const auto& head=rows_[(row.blocker.token-1)%rows_.size()];
+                if(head.service.token==row.blocker.token)blockingGate=head.service.failed;
+            }
+            if(blockingGate!=Gate::None)out<<std::quoted(Name(blockingGate));else out<<"null";
             out<<",\"nativeCalls\":"<<row.nativeCalls<<'}';
         }
         const auto totals=[&](const auto& counts){
