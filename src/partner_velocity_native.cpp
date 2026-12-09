@@ -76,6 +76,7 @@ extern "C" void NrVelocityRay(W actor,const Vec* consumed,const Vec* ray,float s
     if(auto* j=journal.load();j&&id.body==actor&&Current(id)){
         Row r=Start(id,Event::Probe,++calls);r.site=pins[5].rva;r.callerModule=1;r.caller=pins[5].rva;
         r.interval=std::bit_cast<unsigned>(seconds);r.fields|=Interval;
+        Sample(r,actor+0x130,Previous,r.previous);
         Sample(r,reinterpret_cast<W>(consumed),Velocity,r.velocity);Vec point{};
         if(mem::Read(reinterpret_cast<W>(ray),point)){
             r.ray=Bits(point);r.fields|=Ray;

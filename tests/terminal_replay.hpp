@@ -116,6 +116,12 @@ inline void Velocity(){
     const auto first=log->latched.load();Check(first==261&&log->rolled==5,"first nonfinite and rollover recorded");
     r=Start(id,Event::Probe);r.fields=Ray|partner_velocity::Velocity|Interval;r.ray=Bits({-9717402624.f,3.0541675f,3493376000.f});
     r.velocity=Bits({-804014784512.f,0,289040826368.f});r.squared=std::bit_cast<unsigned>(1.0663158963429809e20f);
+    auto foreign=GetModuleHandleW(L"kernel32.dll");
+    auto address=GetProcAddress(foreign,"GetTickCount64");MEMORY_BASIC_INFORMATION region{};
+    Check(address&&VirtualQuery(reinterpret_cast<const void*>(address),&region,sizeof(region))!=0,"fixture caller belongs to an image");
+    Caller(r,reinterpret_cast<W>(address));
+    Check(r.callerModule==reinterpret_cast<W>(region.AllocationBase)&&r.callerModule+r.caller==reinterpret_cast<W>(address),
+          "external caller retains its module base and relative offset");
     r.interval=std::bit_cast<unsigned>(.012086f);++r.actor.generation;Put(*log,r);--r.actor.generation;Put(*log,r);Put(*log,r);
     Check(log->latched==first&&log->consumer==262&&log->rows.next==262,"only the original generation's consumer follows the latch");
     constexpr auto name=L"NR_PARTNER_VELOCITY_FIXTURE";

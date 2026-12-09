@@ -92,7 +92,14 @@ def decode(path, catalog=None):
         for row in velocity_rows["rows"]:
             row["event"] = events[row["event"]]
             row["siteModule"] = "retail" if row["siteRva"] else None
-            row["callerModule"] = ("unresolved","retail","plugin")[row["callerModule"]]
+            module = row["callerModule"]
+            if module > 2:
+                row["callerModuleBase"] = module
+                row["callerModule"] = "mapped image"
+            else:
+                row["callerModule"] = ("unresolved","retail","plugin")[module]
+            if module:
+                row["callerRva"] = row["caller"]
             fields = row["fields"]
             for index,v in enumerate(vectors):
                 raw = [row.pop(f"{v}{n}") for n in range(3)]

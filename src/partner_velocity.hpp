@@ -44,7 +44,13 @@ inline bool Bad(const std::array<W,3>& a){
 inline void Caller(Row& r,W pc){
     if(pc>=game&&pc-game<gameSize){r.callerModule=1;r.caller=pc-game;}
     else if(pc>=plugin&&pc-plugin<pluginSize){r.callerModule=2;r.caller=pc-plugin;}
-    else {r.callerModule=0;r.caller=pc;}
+    else {
+        MEMORY_BASIC_INFORMATION region{};
+        if(pc&&VirtualQuery(reinterpret_cast<const void*>(pc),&region,sizeof(region))&&region.Type==MEM_IMAGE){
+            const auto base=reinterpret_cast<W>(region.AllocationBase);
+            r.callerModule=base;r.caller=pc-base;
+        }else {r.callerModule=0;r.caller=pc;}
+    }
 }
 inline void Put(Journal& j,Row r){
     const bool probe=r.event==static_cast<W>(Event::Probe);

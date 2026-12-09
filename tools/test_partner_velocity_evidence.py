@@ -38,6 +38,7 @@ def check(path):
     assert before["velocityBits"] == [0x3f800000,0x40000000,0x40400000]
     assert before["siteRva"] == 0x1d379f4 and before["siteModule"] == before["callerModule"] == "retail"
     assert after["event"] == "writer-after" and after["velocity"][0] is None
+    assert probe["callerModule"]=="mapped image" and probe["callerModuleBase"]>2 and probe["callerRva"]==probe["caller"]
     assert probe["event"] == "probe" and probe["rayStart"] == [-9717402624.0,3.0541675090789795,3493376000.0]
     assert probe["squared"] >= probe["limit"] and probe["generation"] == before["generation"] == 155461
     assert all(row["qpc"] and row["threadId"] for row in rows)
