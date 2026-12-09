@@ -144,6 +144,24 @@ Id Submit(Id actor,Id caller,const void* argument,Stock stock){
     alignas(16) Pose selected{};
     unsigned slot{};
     enemy_animation::Map map{};
+    if(argument&&enemy_animation::Family(actor)==2&&enemy_animation::Find(actor,0,0,slot,map)&&
+       mem::Read(reinterpret_cast<Id>(argument),selected)){
+        Pose target{};
+        const auto now=Read::Uptime();
+        // A world callback may arrive after this frame's final matrix. Run the
+        // same presenter decision here while the proposed local pose can still be replaced.
+        if(!enemy_animation::host&&en::human_root::NeedsDecision(map,en::OrdinaryFrame(),now))
+            en::PresentRoot(map,nullptr,now,nullptr,nullptr,&selected);
+        if(en::human_root::Take(map,target,now)){
+            probe.call.stockProposal=ordinary_transition::Position(selected.position);
+            human_root_rules::Apply(selected,target);
+            probe.call.submitted=ordinary_transition::Position(selected.position);
+            probe.call.humanOrigin="authorized human correction";probe.call.replaced=true;
+            probe.call.disposition="authorized human correction";
+            SetLastError(error);const auto result=stock(actor,&selected);const auto after=GetLastError();
+            probe.End();SetLastError(after);return result;
+        }
+    }
     en::host_root::Body bound{};
     if(en::host_root::ForActor(actor,bound,map)){
         Id result{};DWORD after{};

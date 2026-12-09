@@ -10,7 +10,7 @@ using enemy_motion::Id;
 using enemy_motion::Point;
 inline bool WatchingBody(Id actor){
     Id rig{};
-    return actor&&enemies::worldActive&&!enemy_animation::host&&!native_join::practiceProfile&&
+    return actor&&enemies::worldActive&&!native_join::practiceProfile&&
         mem::Read(actor+0x1c0,rig)&&enemy_motion::journal.MayWatch(rig);
 }
 inline std::optional<Point> PointAt(Id address){
@@ -38,8 +38,8 @@ template<class Read=NativeRead> struct Probe {
     bool Bound()const{
         const auto& a=call.actor;
         Id rig{},model{},asset{};
-        return scope==enemies::scopeVersion.load()&&enemies::worldActive&&!enemy_animation::host&&
-            guest_combat::Actor{{a.handle,a.generation,0},a.guestId}.Matches(a.bodyAddress)&&
+        return scope==enemies::scopeVersion.load()&&enemies::worldActive&&a.host==enemy_animation::host&&
+            guest_combat::Actor{{a.handle,a.generation,0},a.host?a.hostId:a.guestId}.Matches(a.bodyAddress)&&
             mem::Read(a.bodyAddress+0x1c0,rig)&&rig==a.rigAddress&&
             mem::Read(rig+0x28,asset)&&asset==resource&&
             mem::Read(a.bodyAddress+0x1b0,model)&&model==a.model;
@@ -50,7 +50,7 @@ template<class Read=NativeRead> struct Probe {
             call.setterState=enemies::SampleRootState(call.actor,now,true,ownership,call.firstFrame);
     }
     void Begin(Id receiver,Input kind,const char* label,Id returnAddress,Id input,bool deferState=false){
-        if(!receiver||!enemies::worldActive||enemy_animation::host||native_join::practiceProfile)return;
+        if(!receiver||!enemies::worldActive||native_join::practiceProfile)return;
         const bool matrix=kind==Input::Matrix;
         Id rig{};
         if(matrix){
@@ -58,7 +58,7 @@ template<class Read=NativeRead> struct Probe {
             rig=receiver-0x40;
         }else if(!mem::Read(receiver+0x1c0,rig))return;
         auto a=enemy_motion::journal.WatchedRig(rig);
-        if(!a.handle)return;
+        if(!a.handle||(a.host&&a.kind!=enemy_motion::Human))return;
         const auto refuse=[&](const char* reason){enemy_motion::journal.HumanWriter(a,reason);++enemy_motion::journal.writerInvalid;};
         const auto start=Read::Time();
         scope=enemies::scopeVersion.load();

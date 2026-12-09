@@ -358,6 +358,9 @@ def score(cap, statuses, births, target, sid, quantile):
         if key in keys and r.get("cause")=="signed birth":
             placement.append(dict(target=key,frame=r["frame"],generation=r["generation"],
                                   beforeM=r.get("bodyGapBeforeM"),afterM=r.get("bodyGapAfterM")))
+    if any(d.presentation is not None for key in keys for side in cap.draws[key].values() for d in side):
+        from human_presentation import score as presentation_score
+        result["defaultPresentation"] = presentation_score(cap, keys, statuses)
     result["signedBirthBodyGaps"] = sorted(placement,key=lambda r:-r["beforeM"])
     return result
 
@@ -405,4 +408,18 @@ def markdown(result):
     zero=[r for r in c["dispatches"] if r["zeroHp"]]
     out.append(f"Retained dispatches {len(c['dispatches'])}, zero-HP readbacks {len(zero)}, "
                f"zero-HP headshot rows {sum(r['headshot'] for r in zero)}, retained completed corpse records {len(c['corpsePresentations'])}.")
+    if "defaultPresentation" in result:
+        out.extend(["", "### Completed human presentation", "",
+                    "| Occurrence | Guest matching / different / native / missing / unavailable | Paired source matching / different / unavailable | Matched setter, matrix and draw |",
+                    "|---|---:|---:|---:|"])
+        for item in result["defaultPresentation"]["occurrences"]:
+            if "historicalEvidence" in item:
+                target=item["target"]
+                out.append(f"| {target[2]}.{target[3]} / {target[4]}.{target[5]} | final clip unknown | unavailable | 0 |")
+                continue
+            a=item["evaluated"]["guest"];j=item["pairedSource"]
+            counts=" / ".join(str(a[k]) for k in ("matching","different","native-owned","unresolved required layer","unavailable"))
+            joined=" / ".join(str(j.get(k,0)) for k in ("matching","different","unavailable"))
+            target=item["target"]
+            out.append(f"| {target[2]}.{target[3]} / {target[4]}.{target[5]} | {counts} | {joined} | {item['root'].get('allThree',0)} |")
     return out

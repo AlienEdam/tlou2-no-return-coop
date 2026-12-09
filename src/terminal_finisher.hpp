@@ -46,13 +46,14 @@ inline constexpr std::array names{"joinedPhysicalZeros","missingStageIdentity","
     "attributableZero","nativeDeath","rosterTransition","generationRetired","priorStockEntry","existingCredit","guestLethalOnP1Victim","appliedImmediately","grabsEndedByDeath","p1ControlRestored"};
 static_assert(names.size()==static_cast<unsigned>(Note::Count));
 struct Binding {Stamp stamp{};std::uintptr_t body{};bool operator==(const Binding&)const=default;};
-struct Claim {Life life{};Event event{};Binding original{},current{};bool retired{};};
+struct Claim {Life life{};Event event{};Binding original{},current{};bool retired{};bool relocatedHuman{};};
 struct Evidence {
     Life life{};std::uint64_t hit{},episode{},wire{},tick{};
     unsigned phase{};Binding old{},current{};const char* last{};
     std::uint64_t readySerial{},requestedSerial{},waitingSince{};
     std::array<unsigned,names.size()> counts{};
     std::array<unsigned,64> refusals{};
+    unsigned changedStamp{};
 };
 class Journal {
     std::mutex mutex_;
@@ -85,6 +86,11 @@ public:
            (s.guestGeneration&&s.guestGeneration!=p.guestGeneration))
             return Join::Mismatch;
         return s.life==life?Join::Exact:Join::Recycled;
+    }
+    void StampChange(const Life& life,const Event& e,const Stamp& old,const Stamp& current,std::uint64_t now){
+        std::lock_guard guard(mutex_);auto& r=Row(life);r.tick=now;r.hit=e.serial;
+        r.changedStamp|=unsigned(old.book!=current.book)|(unsigned(old.generation!=current.generation)<<1)|
+            (unsigned(old.entry!=current.entry)<<2)|(unsigned(old.component!=current.component)<<3);
     }
     void Record(const Life& life,Note n,std::uint64_t at,const Event* event=nullptr,bool once=false){
         std::lock_guard guard(mutex_);auto& r=Row(life);r.tick=at;
@@ -157,7 +163,10 @@ public:
                <<",\"hit\":"<<r.hit<<",\"episode\":"<<r.episode<<",\"phase\":"<<r.phase<<",\"wire\":"<<r.wire
                <<",\"tick\":"<<r.tick<<",\"slotSerial\":"<<r.readySerial<<",\"requestedSerial\":"<<r.requestedSerial
                <<",\"waitingSince\":"<<r.waitingSince<<",\"lastPredicate\":\""<<(r.last?r.last:"")<<"\",\"oldBinding\":";
-            binding(r.old);out<<",\"currentBinding\":";binding(r.current);out<<",\"events\":";counts(r.counts);
+            binding(r.old);out<<",\"changedStampMembers\":[";bool any=false;
+            constexpr std::array members{"book","generation","handleSlot","healthComponent"};
+            for(unsigned i=0;i<members.size();++i)if(r.changedStamp&(1u<<i)){if(any)out<<',';any=true;out<<'"'<<members[i]<<'"';}
+            out<<"],\"currentBinding\":";binding(r.current);out<<",\"events\":";counts(r.counts);
             out<<",\"refusals\":{";bool sep=false;
             for(unsigned i=1;i<labels.size()&&i<r.refusals.size();++i)if(r.refusals[i]){
                 if(sep)out<<',';sep=true;out<<'"'<<labels[i]<<"\":"<<r.refusals[i];}
@@ -218,19 +227,35 @@ inline bool PossiblePairHit(const Event& e){
     return e.cause==Cause::Bullet; // An older impact needs its independently numbered death notice.
 }
 template<class Book> Result ReserveContact(Book& book,const Event& e,const nr_enemy::View& row,const Life& life,
-                                           Binding first,float hp,std::uint64_t now,bool numberedShot){
+                                           Binding first,float hp,std::uint64_t now,bool numberedShot,bool relocatedHuman=false){
     using R=typename Book::TerminalCredit;
     const auto result=book.AcceptTerminalFinisher(row,e.scope.hostBoot,e.scope.guestBoot,e.serial,life.generation,now,numberedShot);
     if(result==R::Unavailable){journal.Record(life,Note::Unavailable,now,&e);return Result::Retry;}
     if(result==R::Conflict){journal.Record(life,Note::Serial,now,&e);return Result::Refused;}
     if(e.finisher)journal.Record(life,Note::Joined,now,&e,true);
     if(result==R::Duplicate){journal.Record(life,Note::HitDuplicate,now,&e);return Result::Applied;}
-    journal.Retain(row.slot,{life,e,first,first});
+    journal.Retain(row.slot,{life,e,first,first,false,relocatedHuman});
     if(result==R::AlreadyDead){journal.Record(life,Note::Dead,now,&e,true);return Result::Applied;}
     journal.Record(life,result==R::Existing?Note::ExistingCredit:Note::Transition,now,&e,true);
     if(hp>0)journal.Record(life,Note::CreditedAlive,now,&e,true);
     if(e.health.Valid()&&hp>e.health.before)journal.Record(life,Note::HpAbove,now,&e,true);
     return Result::Applied;
+}
+// Admission needs both the original pre-entry contact and the independently
+// numbered death notice. Reserve through the same durable roster latch as finishers.
+template<class Book,class Proof>
+Result ReserveRelocatedHuman(Book& book,const Proof& shot,const nr_enemy::View& row,
+                             Binding live,float hp,bool ready,bool priorVacantOrCurrent,std::uint64_t now){
+    if(!priorVacantOrCurrent||!shot.CanSettle(row,live.stamp,hp,ready)||!live.body)return Result::Retry;
+    auto e=shot.contact;
+    if(!TerminalImpact(e)||e.serial!=shot.serial||e.scope!=shot.scope||e.target!=shot.target)return Result::Refused;
+    if(!e.blow.Valid()){
+        e.blow={};e.blow.weapon=e.bullet.weapon;e.blow.cause=BlowCause::Gun;
+        e.blow.detail=e.blow.weapon?BlowDetail::MissingPart:BlowDetail::MissingWeapon;
+    }
+    const auto life=Identity(e.scope,e.target,row);
+    journal.StampChange(life,e,shot.original,live.stamp,now);
+    return ReserveContact(book,e,row,life,{shot.original,0},hp,now,true,true);
 }
 // Only a numbered physical hit or a measured terminal HP write can enter this route.
 // Sparse P1 readings retain the existing stock gates. The signed finisher uses its own stage join.

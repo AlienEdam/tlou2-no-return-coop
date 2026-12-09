@@ -191,7 +191,15 @@ inline runner_guest_position::Action IndependentAction(std::uintptr_t body,Id id
                                                       bool runnerSwingOnly,bool protectSelectedTarget=false,Id* soloMove=nullptr,Id* observedMove=nullptr){
     using Stage=runner_guest_position::Action;
     const auto base=mem::game;
-    const auto slot=ControllerActionSlot(base,body);
+    const auto slotFor=[&]()->std::uintptr_t{
+        if(enemy_animation::Family(body)!=2)return ControllerActionSlot(base,body);
+        std::uintptr_t table{},agent{},data{},ctl{},method{};
+        if(!mem::Read(body,table)||!mem::Read(table+0xe90,method)||method!=base+0x4d1c90||
+           !mem::Read(body+0x1bc8,agent)||!agent||!mem::Read(agent+8,data)||!data||!mem::Read(data+0x28,ctl)||!ctl||
+           !mem::Read(ctl,table)||!mem::Read(table+0xe8,method)||method!=base+0x623810)return 0;
+        return ctl+0x18;
+    };
+    const auto slot=slotFor();
     tw_player_paired::detail::Process action{};
     const auto identity=guest_combat::Identify(body);
     if(!slot||!id||identity.id!=id||identity.handle.generation!=generation||!identity.Matches(body)||
@@ -226,7 +234,7 @@ inline runner_guest_position::Action IndependentAction(std::uintptr_t body,Id id
         }
     }
     tw_player_paired::detail::Process after{};
-    if(!identity.Matches(body)||ControllerActionSlot(base,body)!=slot||
+    if(!identity.Matches(body)||slotFor()!=slot||
        !tw_player_paired::detail::Resolve(slot,after)||after!=action)return Stage::Unreadable;
     return action.live?Stage::Swing:Stage::Chase;
 }

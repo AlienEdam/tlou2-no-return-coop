@@ -39,6 +39,7 @@ class Draw:
     draw_state: dict | None = None
     yaw: float | None = None
     human_state: tuple | None = None
+    presentation: dict | None = None
 
     def drawn(self):
         return self.alive and self.visible and self.rig is not None
@@ -116,6 +117,12 @@ class Capture:
                     or min(tick, behavior, move, flags) < 0 or flags > 63 or shooting not in (0, 1)):
                 raise ValueError("invalid human draw observation")
             human[idx] = yaw, (tick, behavior, move, flags, shooting)
+        presentation = {}
+        for observation in b.get("humanPresentation", ()):
+            idx = observation["draw"]
+            if idx not in human or idx in presentation:
+                raise ValueError("invalid human presentation draw")
+            presentation[idx] = observation
         host_roots = {r["draw"]: r for r in b.get("hostRootDraws", ())}
         for witness in b.get("infectedRenderDraws", ()):
             idx = witness["draw"]
@@ -133,7 +140,7 @@ class Capture:
             self.draws[key][host].append(Draw(frame, us, gen, alive, visible, point(rig),
                 labels[nav], labels[writer], labels[root], labels[owner], age,
                 point(body), point(wire), point(stock), point(before), binding, nav_frame, caller, segment, draw_states.get(index),
-                *human.get(index, (None, None))))
+                *human.get(index, (None, None)), presentation.get(index)))
         for i, frame, us, cause, nav, before, after, target, nav_frame in b["relocations"]:
             key, gen, _, segment = actor(i)
             self.relocations[key].append(dict(frame=frame, us=us, generation=gen, cause=labels[cause],

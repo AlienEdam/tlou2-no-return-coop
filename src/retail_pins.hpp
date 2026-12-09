@@ -8,6 +8,13 @@ namespace human_observation {
 inline constexpr pin_match::Pin Behavior{"npc-get-current-behavior",0x639340,153,0x31e71c309f61aed6ULL};
 inline constexpr pin_match::Pin Cover{"npc-in-cover?",0x63e090,181,0xd049b736bd55b853ULL};
 }
+namespace human_replication {
+inline constexpr pin_match::Pin CoverPosition{"cover resource position getter",0x1d79ae0,0x10,0x20ce5c4b7ad6d233ULL};
+inline constexpr pin_match::Pin CoverLocator{"cover point transformed by record locator",0x1d79110,0x8f,0xccc31431578904aaULL};
+inline constexpr pin_match::Pin CoverParent{"cover record attached process and generation",0x1d79fe0,0x37,0x95b465a2fc1455d3ULL};
+inline constexpr pin_match::Pin ReleasePoint{"stock NPC emission release point",0x11835eb,0x1d,0xdb107aaa1b7acb01ULL};
+inline constexpr pin_match::Pin LaunchLatch{"stock emitter consumes the vector override",0x118cf6e,0x84,0xe3820dd767fe4d00ULL};
+}
 namespace rescue_search {
 // The nullable row query, repeated lookup and resolver share the verified preparation region.
 inline constexpr std::uintptr_t CheckedRowCall=0xe41c19,UseRowCall=0xe41c2a,AttackerRow=0xe51870;

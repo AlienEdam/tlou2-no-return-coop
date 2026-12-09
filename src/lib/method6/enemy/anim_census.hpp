@@ -389,7 +389,7 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
     }
     SetLastError(error);return answer;
 }
-inline std::uintptr_t __fastcall Hook(std::uintptr_t ac,std::uintptr_t ctx,std::uintptr_t list){
+inline std::uintptr_t BuildSelected(std::uintptr_t ac,std::uintptr_t ctx,std::uintptr_t list){
     namespace draw=::standalone::gunshot_draw;
     if(draw::activeMask.load(std::memory_order_relaxed)||draw::deathMask.load(std::memory_order_relaxed)||draw::runnerFinisher.load(std::memory_order_relaxed))if(const auto inspect=draw::inspectCommands.load()){
         return inspect(ac,ctx,list,+[](std::uintptr_t a,std::uintptr_t c,std::uintptr_t l,bool native,bool& peer){
@@ -397,6 +397,11 @@ inline std::uintptr_t __fastcall Hook(std::uintptr_t ac,std::uintptr_t ctx,std::
         });
     }
     return BuildJob(ac,ctx,list,&nr_replay::LookupExact);
+}
+inline std::uintptr_t __fastcall Hook(std::uintptr_t ac,std::uintptr_t ctx,std::uintptr_t list){
+    namespace layers=::standalone::human_layers;
+    if(layers::active.load(std::memory_order_relaxed)&&layers::inspect)return layers::inspect(ac,ctx,list,BuildSelected);
+    return BuildSelected(ac,ctx,list);
 }
 // Before MH_EnableHook(MH_ALL_HOOKS). A pin mismatch (another build, or another mod already hooked it) only leaves the census out.
 inline bool Install(std::uintptr_t game,bool wanted){

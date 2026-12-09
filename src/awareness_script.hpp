@@ -189,7 +189,15 @@ inline void Script(void* context,Id now,bool held){
                 static const bool verified=human_state::Verified(enemies::base);
                 if(!verified)return;
                 human_state::Subject probe{enemies::base,binding.actor};
-                const auto sample=human_state::Read(probe,version,npc.id,npc.handle.generation,sampledAt,observation);
+                auto sample=human_state::Read(probe,version,npc.id,npc.handle.generation,sampledAt,observation);
+                sample.coverHandle=probe.anchor.handle;sample.anchor=probe.anchor.entity;
+                sample.anchorLocated=probe.anchor.located;
+                if(sample.anchorLocated){
+                    std::copy_n(probe.anchor.pose.begin(),3,sample.anchorPosition.begin());
+                    std::copy_n(probe.anchor.pose.begin()+4,4,sample.anchorFacing.begin());
+                }
+                sample.navKnown=native_join::native::Read(binding.actor+0x1d60,sample.navChoice)&&
+                    std::all_of(sample.navChoice.begin(),sample.navChoice.end(),[](float x){return std::isfinite(x);});
                 if(stillBound())enemy_motion::humanSamples[index].store(sample);
             });
         const auto down=coop_revive_target::Mask(coop_revive_target::CurrentFrame(now),eyes.owners);

@@ -22,6 +22,7 @@
 // limit, anim_census.hpp PlayerHook) and the last good list is held for up to 1.5 s when the newest cannot be drawn.
 #include "anim_replay_core.hpp"
 #include "clip_fallback.hpp"
+#include "../../../human_layers.hpp"
 #include "clip_miss_log.hpp"
 #include "infected_clip_banks.hpp"
 #include "infected_clip_journal.hpp"
@@ -252,6 +253,7 @@ inline void Publish(unsigned slot,const std::uint32_t* list,std::uint32_t n,std:
         ownerJobAt.store(GetTickCount64(),std::memory_order_relaxed);ownerJobEpoch.store(tag.epoch,std::memory_order_relaxed);
         ownerAction.store(b.action,std::memory_order_release);
     }
+    if(tag.epoch&&slot<OwnerPlayerSlot)if(auto* t=standalone::human_layers::tracing.Get())t->result.captureUs=us;
     if(n)std::memcpy(b.d.data(),list,n*4ull);b.n=n;b.us=us;b.tag=tag;b.captureBinding=capture;
     const auto changed=tag.rig?0u:DowngradeFeathers(b.d.data(),b.n);
     std::atomic_thread_fence(std::memory_order_release);
@@ -593,8 +595,13 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     bool usedFace=false;
     std::int64_t sourceEvidence{};
     auto& nativeCounts=nativeGaps[player?0:epoch?2:1];
+    auto* layerTrace=twin&&epoch?standalone::human_layers::tracing.Get():nullptr;
+    if(layerTrace&&layerTrace->actor!=copyAddress)layerTrace=nullptr;
     const auto resolve=[&](std::uint32_t* words,std::uint32_t count,bool held)->std::uint32_t{
         if(issue&&!held&&!continuing)*issue={};
+        if(layerTrace)layerTrace->expected=standalone::human_layers::Output({words,count},[](std::uint64_t id,float phase){
+            return standalone::human_layers::Layer{id,phase,1,0};
+        });
         if(!ListValid(words,count,rich)){++counters.rxInvalid;return 0;}
         std::uint32_t o=0;std::uintptr_t playerTable{};bool tableTried=false;nr_player_assets::LayerTables peerLayers{};
         const auto baseTable=[&]{
@@ -610,6 +617,12 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             journalKey.binding=binding;journalKey.bodySkeleton=rig.skeleton;journalKey.jobHierarchy=hierId;
         }
         const auto refuse=[&]{
+            if(layerTrace&&(layers.refused==ClipFallback::Refusal::FootPlacement||layers.refused==ClipFallback::Refusal::FinalPose))
+            {
+                layerTrace->result.required=true;layerTrace->result.fallback=true;
+                layerTrace->result.fallbacks|=layers.refused==ClipFallback::Refusal::FootPlacement?
+                    standalone::human_layers::RequiredFeet:standalone::human_layers::RequiredOutput;
+            }
             if(player)switch(layers.refused){
             case ClipFallback::Refusal::FootPlacement:++playerRefusedFootPlacement;break;
             case ClipFallback::Refusal::FinalPose:++playerRefusedFinalPose;break;
@@ -728,6 +741,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
                 if(fallback&&!layers.Command(words+o,infected))return refuse();
                 o+=sz;}
             i+=sz;}
+        if(layers.missing&&layerTrace){layerTrace->result.fallback=true;layerTrace->result.fallbacks|=standalone::human_layers::EmptyOptional;}
         if(layers.missing){if(player){++playerFallbackLists;playerLayersZeroed+=layers.zeroed;}
             else{++enemyFallbackLists;enemyLayersZeroed+=layers.zeroed;}}
         return o;
@@ -810,6 +824,15 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             const bool heldPose=mix==Mix::Hold||(hold&&mix==Mix::Normal&&!continuing);
             p.display={copyAddress,binding,stream,nowMs,displayTime,recovery,mix!=Mix::Normal||continuing,rootClock.timeline,heldPose,pick.sequence};ReleaseSRWLockExclusive(&p.displayLock);
         }
+        if(layerTrace){
+            auto& evidence=layerTrace->result;evidence.peer=true;evidence.sequence=pick.sequence;
+            evidence.after=blend.newer.sequence;evidence.alpha=blend.alpha;
+            if(blend.older.sequence)evidence.sequence=blend.older.sequence;
+            evidence.fallback|=hold||mix!=Mix::Normal;
+            if(hold||mix==Mix::Hold)evidence.fallbacks|=standalone::human_layers::Held;
+            if(mix==Mix::Recover)evidence.fallbacks|=standalone::human_layers::Recovery;
+            if(blend.newer.sequence)layerTrace->expected={}; // The two endpoint weights belong to the composed job.
+        }
         if(guardedTwin){if(const auto note=ordinaryDraw.load())note(slot,copyAddress,binding,pick.sequence,displayTime,hold||mix==Mix::Hold);}
         ++counters.frames;if(epoch)++humanFrames;drawnAt[slot].store(nowMs,std::memory_order_relaxed);Note(slot,true);
         if(epoch)humanDrawEpoch[slot].store(epoch,std::memory_order_release);
@@ -834,6 +857,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     // last cleanly drawn one for at most PlayerHoldMs (their kAnimStaleMs) instead of a one-frame switch to the copy's own
     // animation; older than that, the copy's own CreateAnimCmds runs.
     const auto fail=[&]()->std::uintptr_t{
+        if(layerTrace){layerTrace->result.fallback=true;layerTrace->result.fallbacks|=standalone::human_layers::NativeRetry;}
         pf::Set(pf::FailCalled);if(revoked)pf::Set(pf::Revoked);
         if(revoked||(!enemyHold&&(!player||!playerHoldLastGood.load(std::memory_order_relaxed)))){Note(slot,false);return 0;}
         if(cached.busy.exchange(true,std::memory_order_acquire)){Note(slot,false);return 0;}
@@ -903,6 +927,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         for(unsigned k=0;k<4;++k)d->c[k]=pick[k]<0?INT32_MIN:pf::Clamp32(m[pick[k]].t-T);
         d->d[0]=before<0?0:r.e[before].sequence;d->d[1]=after<0?0:r.e[after].sequence;d->e[0]=kept;
     }
+    if(layerTrace&&before>=0)layerTrace->result.requested=r.e[before].sequence;
     if(newest<0){++counters.empty;pf::Path(pf::Empty);return fail();}
     const auto ageTime=rootClock.first?(std::max)(T,rootClock.Target(nowUs)):T;
     if((rootClock.first&&before<0)||(epoch&&(before<0||ageTime-m[before].t>human::MaxHoldUs))){++counters.stale;pf::Path(pf::Stale);return fail();}

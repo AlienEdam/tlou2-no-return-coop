@@ -174,8 +174,12 @@ inline void __fastcall RunHit(void* raw){
         if(h.humanProjectileWeapon&&!EnclosingAmount(h)){
             const auto outcome=r.hpAfter<0||r.hpBefore<0?"projectile-hp-unreadable":
                 r.hpAfter<r.hpBefore?"projectile-hp-applied":"projectile-no-hp-drop";
-            enemy_shots::journal.Add({r.link,{r.spawner,r.attackerHost,r.attackerGuest,static_cast<std::uint16_t>(r.occurrence)},0,
-                h.humanProjectileWeapon,0,enemy_shots::Player::Guest,outcome});
+            const auto* parent=enemy_shots::contactSource.Get();
+            const auto serial=parent&&parent->scope==h.players.scope&&parent->weapon==h.humanProjectileWeapon&&
+                guest_combat::Identify(parent->shooter).id==r.attackerGuest?parent->serial:0;
+            enemy_shots::journal.CountItem(h.humanProjectileWeapon,outcome);
+            enemy_shots::journal.Add({r.link,{r.spawner,r.attackerHost,r.attackerGuest,static_cast<std::uint16_t>(r.occurrence)},serial,
+                h.humanProjectileWeapon,0,enemy_shots::Player::Guest,outcome,0,false,0,{},{},{},r.hit,r.hpBefore,r.hpAfter});
         }
     }
     SetLastError(after);

@@ -31,17 +31,29 @@ inline void ServiceRelocatedShot(void* context,hits::Scope scope,std::uint64_t n
     if(!shot.SameLife(row)||row.reportedShot!=shot.serial)return;
     Actor victim{};std::uintptr_t body{},component{};float hp{};
     if(!LookupHitBody(context,row.key.id,victim,body)||!PriorHandleCurrentOrVacant(shot.original,victim)||
-       !InfectedHealthTarget(native::game,body)||!ReadHealth(native::game,victim,body,0,component,hp)||
+       (enemy_animation::Family(body)!=2&&!InfectedHealthTarget(native::game,body))||!ReadHealth(native::game,victim,body,0,component,hp)||
        practice::Exact(victim.id,component))return;
     const hits::Stamp fresh{row.key.book,victim.handle.generation,victim.handle.slot,component};
     enemies::Game game{context};
-    if(!shot.CanSettle(row,fresh,hp,game.PeerDeathState(victim.id)==encounter_join::PeerDeath::Ready))return;
+    const bool human=enemy_animation::Family(body)==2;
+    const bool ready=game.PeerDeathState(victim.id)==encounter_join::PeerDeath::Ready;
+    if(!ready&&human)terminal_finisher::journal.Record(terminal_finisher::Identity(scope,shot.target,row),
+        terminal_finisher::Note::RoleHold,now,&shot.contact,true);
+    if(!shot.CanSettle(row,fresh,hp,ready))return;
     // Query native life separately. A local lethal hit or a new paired action owns its normal path.
     const auto life=game.ReadEnemyLife(victim.id);
     const auto link=enemies::CurrentLink();
     if(game.Faulted()||!life.alive||life.killed||!link.host||!link.Fresh(now)||Scope(link)!=scope||
        !enemies::worldActive||!native_join::shared.actorAllowed||
        !ReadHealth(native::game,victim,body,component,component,hp))return;
+    if(human){
+        const auto live=enemies::book.TrialView(shot.target.spawner,shot.target.occurrence);
+        const auto settled=terminal_finisher::ReserveRelocatedHuman(enemies::book,shot,live,{fresh,body},hp,
+            game.PeerDeathState(victim.id)==encounter_join::PeerDeath::Ready&&victim.Matches(body)&&enemy_animation::Family(body)==2,
+            PriorHandleCurrentOrVacant(shot.original,victim),now);
+        if(settled!=hits::Result::Retry)relocatedShots.Finish(shot);
+        return;
+    }
     if(shot.Credit(enemies::book,row,fresh,hp,true,now))
         relocatedShots.Finish(shot);
 }
@@ -208,8 +220,11 @@ struct NativeHost {
         if((e.cause==hits::Cause::Finisher||hits::HealthWrite(e.cause))&&practice::Exact(victim.id,component))return {H::Refused,{},0,0,0,0,{},"practice owns the health component"};
         const hits::Stamp stamp{row.key.book,victim.handle.generation,victim.handle.slot,component};
         if(p.victim&&p.victim!=stamp){
+            const bool human=enemy_animation::Family(address)==2;
+            if(human&&pendingImpact)terminal_finisher::journal.StampChange(terminal_finisher::Identity(e.scope,e.target,row),
+                e,p.victim,stamp,GetTickCount64());
             if(pendingImpact&&hp>0&&PriorHandleCurrentOrVacant(p.victim,victim)&&
-               InfectedHealthTarget(native::game,address)&&!practice::Exact(victim.id,component))
+               (human||InfectedHealthTarget(native::game,address))&&!practice::Exact(victim.id,component))
                 relocatedShots.Remember(e,p,row,stamp);
             return {pendingImpact?H::TerminalUnconfirmed:H::Refused,{},0,0,0,0,{},"original actor or health binding changed"};
         }

@@ -30,11 +30,11 @@ inline bool GunMethod(Ptr gun){
     Ptr table{},method{};return mem::game&&mem::Read(gun,table)&&table>=mem::game+0x2a8c000&&table<=mem::game+0x35407d4-0xc70&&
         mem::Read(table+0xc68,method)&&method==mem::game+CommitSite.rva;
 }
-inline std::optional<Context> Bound(Ptr shooter,Id now,bool needGun,Gate* failure=nullptr){
+inline std::optional<Context> Bound(Ptr shooter,Id now,bool needGun,Gate* failure=nullptr,bool projectile=false){
     const auto fail=[&](Gate reason)->std::optional<Context>{if(failure)*failure=reason;return {};};
     if(!shooter)return fail(Gate::Shooter);
     if(!Ordinary())return fail(Gate::Authority);
-    if(!enemy_weapons::Supported(shooter))return fail(Gate::ShooterType);
+    if(!enemy_weapons::Supported(shooter)&&!(projectile&&enemy_animation::Family(shooter)==2))return fail(Gate::ShooterType);
     Context c;c.scope=enemies::scopeVersion.load();c.link=enemies::CurrentLink();
     if(!c.link.Fresh(now))return fail(Gate::Authority);
     c.npc=guest_combat::Identify(shooter);c.shooter=shooter;
@@ -42,9 +42,12 @@ inline std::optional<Context> Bound(Ptr shooter,Id now,bool needGun,Gate* failur
     unsigned slot{};enemy_animation::Map map{};
     if(!target)return fail(Gate::Map);
     if(!c.npc.Matches(shooter))return fail(Gate::Generation);
-    if(!enemy_animation::Find(shooter,0,0,slot,map)||map.scope!=c.scope||map.id!=c.npc.id)return fail(Gate::Map);
-    if(map.generation!=c.npc.handle.generation)return fail(Gate::Generation);
-    if(map.spawner!=target.spawner||map.occurrence!=target.ordinal||map.peerId!=view.peerId)return fail(Gate::Map);
+    if(enemy_animation::Find(shooter,0,0,slot,map)){
+        if(map.scope!=c.scope||map.id!=c.npc.id||map.spawner!=target.spawner||map.occurrence!=target.ordinal||map.peerId!=view.peerId)return fail(Gate::Map);
+        if(map.generation!=c.npc.handle.generation)return fail(Gate::Generation);
+    }else if(!projectile)return fail(Gate::Map);
+    if(projectile&&(!view.alive||view.killed||view.friendly||enemy_animation::Family(shooter)!=2||
+       enemy_death::retail::ReadBound(mem::game,shooter,c.npc.id,c.npc.handle.generation)!=enemy_death::Life::Alive))return fail(Gate::Generation);
     c.seats={mem::Player(0),mem::Player(1)};
     const auto first=guest_combat::Identify(c.seats[0]),second=guest_combat::Identify(c.seats[1]);
     c.binding={target,view.key.book,r20_awareness::Identity(c.npc),r20_awareness::Identity(first),r20_awareness::Identity(second)};
@@ -53,9 +56,14 @@ inline std::optional<Context> Bound(Ptr shooter,Id now,bool needGun,Gate* failur
     if(needGun){
         const auto get=reinterpret_cast<enemy_weapons::GetObject>(mem::game+enemy_weapons::HeldMethod.rva);
         if(!enemy_weapons::TryObject(get,shooter,c.gun)||!c.gun)return fail(Gate::Gun);
-        if(!GunMethod(c.gun))return fail(Gate::GunMethod);
+        if(projectile){
+            Ptr table{},emit{},joint{};
+            if(!mem::Read(c.gun,table)||table<mem::game+0x2a8c000||table>mem::game+0x35407d4-0xc78||
+               !mem::Read(table+0xc70,emit)||emit!=mem::game+EmitSite.rva||
+               !mem::Read(table+0xc58,joint)||joint!=mem::game+player_fire_twelve_weeks::WorldJoint.rva)return fail(Gate::ProjectileMethod);
+        }else if(!GunMethod(c.gun))return fail(Gate::GunMethod);
         if(!mem::Read(c.gun+0x840,c.weapon)||!c.weapon)return fail(Gate::WeaponId);
-        if(!enemy_weapons::CallObject(reinterpret_cast<enemy_weapons::GetObject>(mem::game+Settings.rva),c.gun))return fail(Gate::Settings);
+        if(!projectile&&!enemy_weapons::CallObject(reinterpret_cast<enemy_weapons::GetObject>(mem::game+Settings.rva),c.gun))return fail(Gate::Settings);
         if(enemy_weapons::CallObject(get,shooter)!=c.gun)return fail(Gate::HeldChanged);
     }
     if(!c.npc.Matches(shooter))return fail(Gate::Generation);
@@ -65,10 +73,21 @@ inline std::optional<Context> Bound(Ptr shooter,Id now,bool needGun,Gate* failur
 inline std::optional<Vec> Position(Ptr body){
     Vec v{};return enemies::PlayerPosition(body,v)?std::optional<Vec>(v):std::nullopt;
 }
-struct Replay {Context context{};Id origin{};mutable unsigned emissions{};};
+struct Replay {Context context{};Id origin{},serial{};mutable unsigned emissions{};const Launch* launch{};};
+inline std::optional<Launch> ReadLaunch(const Context& c,Ptr args,Ptr release,float scale,Gate& failure){
+    using namespace player_fire_twelve_weeks;
+    shot::Event e=Source(Gun{{},{},{},c.shooter,c.gun,c.weapon},args);
+    if(!(e.origin&8)){failure=Gate::Velocity;return {};}
+    Origin(e,c.gun);
+    Vec position{};
+    if(!(e.origin&2)||!mem::Read(release,position)){failure=Gate::Release;return {};}
+    Launch v{position,e.direction,e.rotation,scale};
+    if(!v.Valid()){failure=Gate::Release;return {};}
+    return v;
+}
 inline r21_enemy_evaluation::FiberValues<Replay> replay;
 // Observe the actual emission even when the existing replay binding rejects this human or its gun.
-inline void ObserveHumanEmission(Ptr gun,Ptr body,Ptr args,Id now,bool hostRecorded){
+inline void ObserveHumanEmission(Ptr gun,Ptr body,Ptr args,Id now,bool hostRecorded,Gate first,Gate refused){
     if(!gun||!body||!args||!Ordinary()||enemy_animation::Family(body)!=2)return;
     const auto scope=enemies::scopeVersion.load();const auto link=enemies::CurrentLink();
     if(!link.Fresh(now))return;
@@ -86,27 +105,70 @@ inline void ObserveHumanEmission(Ptr gun,Ptr body,Ptr args,Id now,bool hostRecor
     auto player=Player::World;
     if(victim&&victim==mem::Player(0))player=Player::Host;
     else if(victim&&victim==mem::Player(1))player=Player::Guest;
-    if(scope==enemies::scopeVersion.load()&&actor.Matches(body)&&r15_awareness::Paired(enemies::FindLocal(actor.id),link)==target)
-        journal.Add({link,target,0,weapon,0,player,"host-fired-without-relay",0,true,1});
+    if(scope==enemies::scopeVersion.load()&&actor.Matches(body)&&r15_awareness::Paired(enemies::FindLocal(actor.id),link)==target){
+        journal.Add({link,target,0,weapon,0,player,"host-fired-without-relay",0,true,1,first,refused});
+        journal.CountItem(weapon,Name(refused==Gate::None?first:refused));
+    }
 }
 inline Ptr __fastcall Emit(Ptr gun,Ptr body,Ptr args,Ptr output,float scale){
     const auto error=GetLastError();const auto now=GetTickCount64();
     if(player_fire_twelve_weeks::Emitting(gun,body,args,now)){SetLastError(error);return 0;}
-    bool hostRecorded=false;
-    if(auto c=Bound(body,now,true);c&&gun==c->gun){
+    Gate first{},refused{};
+    auto c=Bound(body,now,true,&first);
+    bool recorded=false;
+    if(c&&gun!=c->gun)first=Gate::Emitter;
+    if(c&&gun==c->gun){
         if(c->link.host){
             Parameters stock;Shot shot;
-            if(mem::Read(args,stock)&&ReadShot(stock,c->weapon,c->shooter,c->npc.handle.generation,c->seats,mem::Resolve,Position,shot)){
-                const auto ticket=r15_awareness::channel.authority.HostShot(c->link,c->scope,c->binding,now);
-                const auto id=channel.Publish(c->link,c->scope,now,c->binding,shot,ticket);
-                journal.Add({c->link,c->binding.target,id,c->weapon,0,shot.player,id?"host-emitted":"host-unpublished",0,true,1});
-                hostRecorded=true;
+            if(!mem::Read(args,stock))first=Gate::Parameters;
+            else if(ReadShot(stock,c->weapon,body,c->npc.handle.generation,c->seats,mem::Resolve,Position,shot,&first)){
+                const bool capable=r97_melee::playerDodges.SupportsNpcLaunch(c->scope);
+                if(capable&&enemy_animation::Family(body)==2){
+                    Gate reason{};
+                    const auto held=Bound(body,now,true,&reason,true);
+                    if(held&&held->gun==gun)shot.launch=ReadLaunch(*held,args,output,scale,reason);
+                }
+                const auto proof=r15_awareness::channel.authority.HostShot(c->link,c->scope,c->binding,now);
+                const auto id=channel.Publish(c->link,c->scope,now,c->binding,shot,proof,capable);
+                if(shot.launch)journal.CountItem(c->weapon,id?"published":Name(Gate::Queue));
+                journal.Add({c->link,c->binding.target,id,c->weapon,0,shot.player,id?"host-emitted":"host-unpublished",0,true,1,
+                    id?Gate::None:Gate::Queue,Gate::None,shot.launch});
+                recorded=true;
             }
         }else if(const auto* frame=replay.Current();frame&&frame->context.scope==c->scope&&frame->context.binding==c->binding&&frame->context.gun==gun){
-            ++frame->emissions;
+            ++frame->emissions;recorded=true;
         }
     }
-    ObserveHumanEmission(gun,body,args,now,hostRecorded);
+    if(!recorded&&enemy_animation::Family(body)==2){
+        auto local=Bound(body,now,true,&refused,true);
+        if(local&&gun!=local->gun){refused=Gate::Emitter;local.reset();}
+        if(local){
+            const auto& owner=*local;
+            if(!owner.link.host&&r97_melee::playerDodges.SupportsNpcLaunch(owner.scope)&&
+               r15_awareness::channel.authority.GuestWeapon(owner.link,owner.scope,owner.binding,now)){
+                journal.CountItem(owner.weapon,"independent launch suppressed");
+                SetLastError(error);return 0;
+            }
+            const auto launch=ReadLaunch(owner,args,output,scale,refused);
+            if(launch){
+                const bool capable=r97_melee::playerDodges.SupportsNpcLaunch(owner.scope);
+                Parameters stock;Shot shot;
+                if(!capable)refused=Gate::Capability;
+                else if(!mem::Read(args,stock))refused=Gate::Parameters;
+                else if(ReadShot(stock,owner.weapon,body,owner.npc.handle.generation,owner.seats,mem::Resolve,Position,shot,&refused,launch)){
+                    if(owner.link.host){
+                        const auto proof=r15_awareness::channel.authority.HostShot(owner.link,owner.scope,owner.binding,now);
+                        const auto serial=channel.Publish(owner.link,owner.scope,now,owner.binding,shot,proof,capable);
+                        refused=serial?Gate::None:Gate::Queue;
+                        journal.Add({owner.link,owner.binding.target,serial,owner.weapon,0,shot.player,serial?"host-emitted":"host-unpublished",
+                            0,true,1,first,refused,launch});
+                        journal.CountItem(owner.weapon,serial?"published":Name(refused));recorded=true;
+                    }
+                }
+            }
+        }
+    }
+    ObserveHumanEmission(gun,body,args,now,recorded,first,refused);
     SetLastError(error);return stockEmit(gun,body,args,output,scale);
 }
 inline Ptr __fastcall Attempt(Ptr body,Ptr target,Ptr options,std::uint8_t flags){
@@ -131,10 +193,43 @@ inline void StockFire(Ptr gun,Ptr npc){
     __try{reinterpret_cast<CommitFn>(mem::game+CommitSite.rva)(gun,npc,true);}
     __except(NR_FREEZE_FILTER(63, r15_context::NativeException(GetExceptionCode()))){}
 }
+// The fourth stock emitter argument is the release point, copied by the caller
+// from its world locator. Stock consumes the armed velocity before constructing flight.
+inline bool StockLaunch(Ptr gun,Ptr body,const Parameters& params,Ptr origin,float scale){
+    __try{stockEmit(gun,body,reinterpret_cast<Ptr>(&params),origin,scale);return true;}
+    __except(NR_FREEZE_FILTER(63,r15_context::NativeException(GetExceptionCode()))){return false;}
+}
+template<class Current>
+bool NativeLaunch(const Context& c,const Parameters& params,const Launch& launch,Current current){
+    using namespace player_fire_twelve_weeks;
+    shot::Event value{};value.origin=8;value.direction=launch.velocity;
+    LaunchLatch prior{};
+    alignas(16) std::array<float,4> origin{launch.position[0],launch.position[1],launch.position[2],1.f};
+    const auto held=[&]{
+        const auto get=reinterpret_cast<enemy_weapons::GetObject>(mem::game+enemy_weapons::HeldMethod.rva);
+        Id item{};
+        return c.npc.Matches(c.shooter)&&enemy_weapons::CallObject(get,c.shooter)==c.gun&&
+            mem::Read(c.gun+0x840,item)&&item==c.weapon;
+    };
+    return WithLaunch([&]{return SetLaunch(c.gun,value,prior);},held,[&]{
+        if(!current())return false;
+        journal.CountItem(c.weapon,"native launch entries");
+        if(!StockLaunch(c.gun,c.shooter,params,reinterpret_cast<Ptr>(origin.data()),launch.scale)||!held())return false;
+        std::uint8_t armed{};std::array<float,4> consumed{};
+        return mem::Read(c.gun+0xf30,armed)&&!armed&&mem::Read(c.gun+0xf40,consumed)&&consumed==std::array<float,4>{};
+    },[&]{
+        const bool vector=mem::Write(c.gun+0xf40,prior.velocity);
+        const bool armed=mem::Write(c.gun+0xf30,prior.armed);
+        LaunchLatch after{};
+        const bool restored=vector&&armed&&mem::Read(c.gun+0xf40,after.velocity)&&mem::Read(c.gun+0xf30,after.armed)&&
+            prior.velocity==after.velocity&&prior.armed==after.armed;
+        journal.CountItem(c.weapon,restored?"velocity restored":"velocity restore unconfirmed");
+    });
+}
 inline void __fastcall Commit(void* opaque){
     auto& call=*static_cast<Call*>(opaque);const auto& c=call.frame.context;
     const auto current=[&]{
-        const auto fresh=Bound(c.shooter,GetTickCount64(),true,&call.failure);
+        const auto fresh=Bound(c.shooter,GetTickCount64(),true,&call.failure,call.frame.launch!=nullptr);
         if(!fresh)return false;
         if(fresh->scope!=c.scope)call.failure=Gate::Authority;
         else if(fresh->binding!=c.binding)call.failure=Gate::Generation;
@@ -144,6 +239,17 @@ inline void __fastcall Commit(void* opaque){
         else if(!r15_awareness::channel.authority.GuestShotOwner(fresh->link,fresh->scope,fresh->binding,call.frame.origin,GetTickCount64()))call.failure=Gate::Authority;
         return call.failure==Gate::None;
     };
+    if(call.frame.launch){
+        if(!current()||!r97_melee::playerDodges.SupportsNpcLaunch(c.scope))return;
+        call.entered=true;
+        ContactContext source{c.scope,c.shooter,c.weapon,call.frame.serial};
+        const auto prior=contactSource.Set(&source);
+        const bool launched=NativeLaunch(c,*call.args,*call.frame.launch,current);
+        contactSource.Set(prior);
+        if(launched)++call.frame.emissions;
+        else call.failure=Gate::Velocity;
+        return;
+    }
     Issue(*call.args,current,[&](const Parameters& p){
             if(StockCopy(c.gun,p))return true;
             call.failure=Gate::ParameterCopy;return false;
@@ -167,7 +273,7 @@ inline void Pump(Id now){
         }
         const auto shooter=mem::Resolve({b.npc.slot,b.npc.generation});
         Gate failure{};
-        auto c=Bound(shooter,now,true,&failure);
+        auto c=Bound(shooter,now,true,&failure,e->shot.launch.has_value());
         if(c)failure=ReplayBinding(c->binding,c->scope,c->weapon,*e,scope);
         if(failure!=Gate::None){
             channel.Failed(*e,failure);
@@ -189,11 +295,12 @@ inline void Pump(Id now){
             target=guest_combat::Identify(c->seats[seat]).handle;
             if(!target.slot||mem::Resolve(target)!=c->seats[seat]){channel.Failed(*e,Gate::SeatTarget);return;}
         }
-        Call call;call.frame.context=*c;call.frame.origin=e->proof.origin;
+        Call call;call.frame.context=*c;call.frame.origin=e->proof.origin;call.frame.serial=e->serial;
         Parameters params;call.args=&params;
         if(!mem::Read(c->gun+0xdb0,params)){channel.Failed(*e,Gate::Parameters);return;}
         float moved{};const auto aim=Aim(s,s.hasAnchor?Position(c->seats[0]):std::nullopt,moved);
-        Restore(params,s,aim,c->npc.handle,target);
+        const auto launch=Restore(params,s,aim,c->npc.handle,target);
+        call.frame.launch=launch?&*launch:nullptr;
         // Consume before entering stock. A fault after the projectile was created must never fire it a second time.
         const auto consumedAt=GetTickCount64();
         if(!channel.Consume(l,scope,e->serial,consumedAt,nullptr))return;
@@ -202,10 +309,13 @@ inline void Pump(Id now){
         const auto reason=call.frame.emissions>1?"multiple-emissions":emitted?"guest-emitted":call.entered?"commit-without-emission":"stock-unavailable";
         if(call.failure!=Gate::None)journal.Failed(e->service.token,call.failure);
         journal.Finish(e->service.token,LocalObservationAge(consumedAt,e->at),reason,call.frame.emissions);
-        journal.Add({l,b.target,e->serial,s.weapon,0,s.player,reason,moved,emitted,call.frame.emissions});
+        if(s.launch)journal.CountItem(s.weapon,emitted?"launched":Name(call.failure==Gate::None?Gate::ReplayContext:call.failure));
+        journal.Add({l,b.target,e->serial,s.weapon,0,s.player,reason,moved,emitted,call.frame.emissions,Gate::None,call.failure,s.launch});
     }
 }
 inline bool Verify(Ptr image){
+    for(const auto& pin:{retail::human_replication::ReleasePoint,retail::human_replication::LaunchLatch})
+        if(!pin_match::Matches(image,pin))return false;
     for(const auto& p:{EmitSite,AttemptSite,CopySite,CommitSite,Settings,NativeAim,VictimSite})if(!enemies::Matches(image,p))return false;
     return tw_player_locator::MatchImagePointers(image,[image](Ptr code){
         for(const auto table:{0x2da3df0,0x2dae510}){Ptr fn{};if(!mem::Read(image+table+0xc68,fn)||fn!=code+CommitSite.rva)return false;}

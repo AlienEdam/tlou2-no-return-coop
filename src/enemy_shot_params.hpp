@@ -13,9 +13,10 @@ struct alignas(32) Parameters {
 };
 template<class Resolve,class Root>
 inline bool ReadShot(const Parameters& local,Id weapon,std::uintptr_t source,std::uint32_t generation,
-                     const std::array<std::uintptr_t,2>& hostSeats,Resolve resolve,Root root,Shot& shot){
+                     const std::array<std::uintptr_t,2>& hostSeats,Resolve resolve,Root root,Shot& shot,Gate* why=nullptr,const std::optional<Launch>& launch={}){
     const auto shooter=local.Get<mem::Handle>(0x40),target=local.Get<mem::Handle>(0x50),tracking=local.Get<mem::Handle>(0x100);
-    if(resolve(shooter)!=source||shooter.generation!=generation)return false;
+    if(resolve(shooter)!=source||shooter.generation!=generation){if(why)*why=Gate::SourceHandle;return false;}
+    shot.launch=launch;
     const auto targetBody=resolve(target);
     shot.weapon=weapon;
     shot.player=targetBody==hostSeats[0]?Player::Host:targetBody==hostSeats[1]?Player::Guest:Player::World;
@@ -28,9 +29,10 @@ inline bool ReadShot(const Parameters& local,Id weapon,std::uintptr_t source,std
     shot.trackTarget=shot.player!=Player::World&&tracking.slot&&resolve(tracking)==targetBody;
     shot.counts=local.Get<decltype(shot.counts)>(0x60);shot.tuning=local.Get<decltype(shot.tuning)>(0x68);
     shot.flags=local.Get<std::uint32_t>(0x88)&0x1ffff;
-    return shot.Valid();
+    if(shot.Valid())return true;
+    if(why)*why=Gate::ShotFields;return false;
 }
-inline void Restore(Parameters& params,const Shot& shot,const Vec& aim,mem::Handle shooter,mem::Handle target){
+inline std::optional<Launch> Restore(Parameters& params,const Shot& shot,const Vec& aim,mem::Handle shooter,mem::Handle target){
     params.Put(0x40,shooter);params.Put(0x50,target);params.Put(0x100,shot.trackTarget?target:mem::Handle{});
     params.Put(0x10,static_cast<std::uint8_t>(shot.hasAim));
     params.Put(0x30,static_cast<std::uint8_t>(!shot.hasAim&&shot.hasDirection));
@@ -40,6 +42,7 @@ inline void Restore(Parameters& params,const Shot& shot,const Vec& aim,mem::Hand
     // An ordinary aimed bullet uses its explicit world point and current target.
     params.Put(0xa0,std::uint8_t{});params.Put(0x120,std::uint8_t{});
     params.Put(0x60,shot.counts);params.Put(0x68,shot.tuning);params.Put(0x88,shot.flags);
+    return shot.launch;
 }
 // The stock assignment returns its destination. Check the actor and weapon again
 // before the discharge, since the engine may have replaced either object.
@@ -47,6 +50,14 @@ template<class Current,class Copy,class Fire>
 bool Issue(const Parameters& params,Current current,Copy copy,Fire fire){
     if(!current()||!copy(params)||!current())return false;
     fire();return true;
+}
+// Restore only the same live local weapon. A failed final recheck cannot fire.
+template<class Arm,class Current,class Emit,class RestoreLatch>
+bool WithLaunch(Arm arm,Current current,Emit emit,RestoreLatch restore){
+    if(!current()||!arm())return false;
+    const bool called=current()&&emit();
+    if(current())restore();
+    return called;
 }
 inline bool LocalPlayerContact(bool ordinary,bool paired,std::uintptr_t caller,unsigned attack,Id weapon){
     return ordinary&&paired&&caller==0x11a0af3&&attack==0&&weapon;

@@ -11,12 +11,13 @@ using Id=std::uint64_t;
 // These are results of predicates the replay already evaluates, in its original order.
 enum class Gate { None, Authority, Shooter, ShooterType, Map, Generation, SeatBinding, Partner,
                   Gun, GunMethod, WeaponId, Settings, HeldChanged, ExpectedWeapon, LocalAction,
-                  PairedAction, SeatTarget, Parameters, ReplayContext, ParameterCopy };
+                  PairedAction, SeatTarget, Parameters, ReplayContext, ParameterCopy, Emitter, Release, Velocity, Capability, Queue, SourceHandle, ShotFields, ProjectileMethod };
 inline constexpr const char* Name(Gate gate){
     constexpr const char* names[]{"none","authority","shooter","shooter class","map","generation","seat binding",
         "partner ownership","gun","gun method","gun weapon id","gun settings","held weapon changed",
         "held versus expected weapon","local melee animation","paired animation","seat target","gun parameters",
-        "replay context","stock parameter copy"};
+        "replay context","stock parameter copy","held versus emitting object","release transform","launch velocity",
+        "launch capability","publication queue","emitting handle","shot fields","native projectile method"};
     return names[static_cast<unsigned>(gate)];
 }
 struct ShotService {

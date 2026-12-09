@@ -1,4 +1,5 @@
 #pragma once
+#include "human_root_rules.hpp"
 #include "prototype_decisions.hpp"
 #include "search_capture.hpp"
 #include "enemy_shots.hpp"
@@ -23,6 +24,7 @@
 #include "playback_options.hpp"
 #include "tw_player_locator.hpp"
 #include "host_hit_reach.hpp"
+#include "human_state_native.hpp"
 #include "retail_pins.hpp"
 #include "lib/run-join/encounter-join/pins.hpp"
 #include "lib/enemy/group.hpp"
@@ -1032,8 +1034,9 @@ template<class Current> inline bool SetFrameLocator(const enemy_animation::Map& 
 }
 #include "enemy_puppet_writer.inl"
 #include "host_motion_native.inl"
+#include "human_root.inl"
 inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,std::uint64_t now,const nr_enemy::pose::Frame* source,
-                        const r97_commands::Actor* frameActor){
+                        const r97_commands::Actor* frameActor,const RootPose* setterProposal=nullptr){
     if(host_root::Enabled()&&infected_archetype::OrdinaryRoot(infected_archetype::registry.Find(map.spawner))){
         host_root::Body body{};enemy_animation::Map resolved{};
         return host_root::ForActor(map.actor,body,resolved)&&resolved.actor&&host_root::Present(body,resolved,now);
@@ -1098,6 +1101,7 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
         h.performerOwned=false;
     }
     if(chosen.admission.Holding()){
+        if(human_root::setterInstalled.load(std::memory_order_acquire)&&enemy_animation::Family(map.actor)==2)return false;
         h.rootBlend={};h.bufferedNavigation.Stock(now);
         if(!h.HeldFor(chosen.admission)||!LiveHeldBody(map,chosen.binding,chosen.admission))return false;
         auto held=h.lastCommitted;
@@ -1252,7 +1256,7 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
     auto displayBudget=h.display;
     if(chosen.ordinaryInfected&&(!OrdinaryPlacement(h,displayBudget,map,frame,now,desired,warped,frameActor!=nullptr,recoverySource,stream?&blend:nullptr)||
        !sameOrdinary()||!streamCurrent()))return false;
-    if(frameActor||!RootMatches(actual,desired)){
+    if(frameActor||!RootMatches(actual,desired)||(setterProposal&&!RootMatches(*setterProposal,desired))){
         if(!worldActive.load()||scopeVersion.load()!=map.scope||!enemy_animation::GuestControls(map,chosen.binding)||
            r97_melee::Owns(map.scope,map.id,now)||paired_melee::channel.Protect(map,now))return false;
         // The game can attach the two actors while the host sample is being selected.
@@ -1261,6 +1265,13 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
             return false;
         }
         if(admission&&chosen.admission.Read()!=admission)return false;
+        if(human_root::setterInstalled.load(std::memory_order_acquire)&&enemy_animation::Family(map.actor)==2){
+            if(!fresh||!streamCurrent()||!PerformerAllows(chosen,map)||!sameOrdinary()||(followingGap&&!recoverySafe()))return false;
+            // A later presenter can accept another source. Only a returned native
+            // setter supplies an observed body and a completed rig for this frame.
+            if(human_root::Authorize(map,chosen,desired,frame,now))h.follow=next;
+            return false;
+        }
         enemy_motion::StreamWriter streamWriter(map.actor);
         const bool wrote=frameActor?SetFrameLocator(map,desired,[&]{
             return frameOwns()&&streamCurrent()&&(!followingGap||recoverySafe())&&enemy_death::retail::ReadBound(enemy_animation::game,map.actor,map.id,map.generation)==enemy_death::Life::Alive;
@@ -2053,6 +2064,9 @@ inline std::string Status(){
     const auto number=[](const auto& v){return std::to_string(v.load());};
     const auto order=waveOrders.ReportJson();
     return "{\"installed\":"+std::string(installed?"true":"false")+",\"authorityPairs\":"+number(activePairs)+",\"owned\":"+number(owned)+
+        ",\"humanRoot\":{\"offered\":"+number(human_root::offered)+",\"lateWorldWrites\":"+number(human_root::late)+
+        ",\"consumed\":"+number(human_root::consumed)+",\"protectedYields\":"+number(human_root::yields)+
+        ",\"signedYields\":"+number(human_root::signedYields)+",\"attachedYields\":"+number(human_root::attachedYields)+",\"stale\":"+number(human_root::stale)+"}"+
         ",\"guestVictimRoots\":"+victim_roots::Stats()+",\"playerDodgeHistory\":"+player_dodge::journal.Json()+
         ",\"lethalStageTiming\":"+lethal_timing::history.Json()+
         (prototype_decisions::tracePuppet.load()?",\"runnerPuppetRefusals\":"+prototype_decisions::runners.Json():"")+

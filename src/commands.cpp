@@ -497,6 +497,10 @@ void Acknowledge(unsigned i,std::uint64_t now){
     if(!a.sequence||(after&&!b.sequence))return;
     if(row.phase.key.episode)++reverseDrawn;
     row.lastDrawSequence=first;row.lastDrawAfter=after;row.lastDrawTime=draw.time;
+    if(row.body.human&&row.body.ordinaryTwin&&!row.phase.key.episode&&human_layers::active.load()){
+        human_layers::MarkSource({row.body.actor,row.body.key.scope,row.body.generation,a.sequence,a.captureUs});
+        if(b.sequence)human_layers::MarkSource({row.body.actor,row.body.key.scope,row.body.generation,b.sequence,b.captureUs});
+    }
     Save(3,i,row,a,b,mixed?blend.alpha:0.f,draw.gap);
 }
 static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::uint64_t now,std::uint64_t arrivalMs,
@@ -693,7 +697,10 @@ bool Take(unsigned i,std::uint64_t scope,std::uint64_t nowUs,Record& r,const Pha
     r.episode=row.phase.key.episode;r.name=row.phase.name;r.hostId=row.phase.hostId;r.guestId=row.phase.guestId;
     r.rootUs=root.capturedUs;r.root=root.pose;r.playerRelative=root.relative;
     if(++wireSequence==0)++wireSequence;
-    r.sequence=wireSequence;return true;
+    r.sequence=wireSequence;
+    if(actor.human&&actor.ordinaryTwin&&!r.episode&&standalone::human_layers::active.load())
+        standalone::human_layers::MarkSource({actor.actor,scope,actor.generation,r.sequence,r.captureUs});
+    return true;
 }
 void Sent(const Record& r){
     if(!r.episode&&!runner_trace::Hot()&&!enemy_animation_samples::Selected(r.sequence))return;
@@ -863,6 +870,8 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
                 row.lastRootTime=rootTime;row.lastRootUs=r.rootUs;
             }
             high=r.sequence;
+            if(a.human&&a.ordinaryTwin&&!r.episode&&human_layers::active.load())
+                human_layers::MarkSource({a.actor,a.key.scope,a.generation,r.sequence,r.captureUs});
             if(stream){
                 stream->Fence(r.sequence);
                 if(a.admission.gate&&!a.admission.gate->Fresh(admission,r.sequence))

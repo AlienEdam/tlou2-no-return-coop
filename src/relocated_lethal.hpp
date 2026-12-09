@@ -10,7 +10,10 @@ namespace standalone::hits {
 struct RelocatedLethal {
     Scope scope{};Target target{};Stamp original{};
     Time serial{},received{};float before{};
-    bool operator==(const RelocatedLethal&)const=default;
+    Event contact{};
+    bool operator==(const RelocatedLethal& s)const{
+        return scope==s.scope&&target==s.target&&original==s.original&&serial==s.serial&&received==s.received;
+    }
     bool Changed(const Stamp& current)const{
         return original&&current&&original.book==current.book&&original.generation==current.generation&&
                original!=current;
@@ -38,7 +41,7 @@ class RelocatedShots {
 public:
     void Remember(const Event& e,const Progress& progress,const nr_enemy::View& row,const Stamp& fresh){
         if(progress.issued||!TerminalImpact(e)||!Valid(e)||!progress.service.received)return;
-        RelocatedLethal shot{e.scope,e.target,progress.victim,e.serial,progress.service.received,e.health.before};
+        RelocatedLethal shot{e.scope,e.target,progress.victim,e.serial,progress.service.received,e.health.before,e};
         if(!shot.Changed(fresh)||!shot.SameLife(row))return;
         std::lock_guard g(lock_);
         std::erase_if(pending_,[&](const auto& p){return p.scope!=e.scope;});

@@ -65,7 +65,8 @@ encounter_join::DeathAttempt ServiceTerminalFinisher(Game& game,const nr_enemy::
         return connection.host&&connection.Same(link)&&connection.Fresh(GetTickCount64())&&worldActive&&native_join::shared.actorAllowed&&
             !native_join::practiceProfile.load()&&current(false,life.generation)&&target.Same()&&
             peer_death_damage::Resolve(base,row.key.id)==target.body&&peer_death_damage::Supported(base,target)&&
-            guest_combat::InfectedHealthTarget(base,target.body)&&!practice::Exact(a.id,target.component);
+            (c.relocatedHuman?(enemy_animation::Family(target.body)==2&&row.reportedShot==c.event.serial&&
+                guest_combat::PriorHandleCurrentOrVacant(c.original.stamp,a)):guest_combat::InfectedHealthTarget(base,target.body))&&!practice::Exact(a.id,target.component);
     };
     if(currentBody())guest_combat::ReadHealth(base,a,target.body,target.component,component,hp);
     const auto continuity=[&](const hits::Stamp& prior){
@@ -73,7 +74,15 @@ encounter_join::DeathAttempt ServiceTerminalFinisher(Game& game,const nr_enemy::
             guest_combat::PriorHandleCurrentOrVacant(prior,a)&&currentBody();
     };
     tf::PhysicalWitness captured{};auto role=tf::Physical::Unavailable;
-    const auto roles=[&]{captured={};return role=currentBody()?FinisherPhysical(target,&captured):tf::Physical::Unavailable;};
+    const auto roles=[&]{
+        captured={};role=tf::Physical::Unavailable;
+        if(!currentBody())return role;
+        if(c.relocatedHuman){
+            if(game.PeerDeathState(a.id)==encounter_join::PeerDeath::Ready&&hp<=c.event.health.before)
+                role=tf::Physical::Released;
+        }else role=FinisherPhysical(target,&captured);
+        return role;
+    };
     result.issued=tf::Service(row.slot,c,live,hp,continuity,roles,[&](const lethal_contacts::Key& key,auto safe,P& why,bool& zero){
         const bool prepareRagdoll=role==tf::Physical::Released;
         const auto fresh=[&]{

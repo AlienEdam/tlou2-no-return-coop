@@ -1,0 +1,114 @@
+// The normal builder runs once. Its exact returned span and the interpreter's
+// completed op-04 receipt must both belong to this render and this bound rig.
+namespace human_job {
+namespace hl=human_layers;
+constexpr unsigned Lane(unsigned i){return 67+i;}
+inline void Clear(unsigned i){
+    player_draw::NR_HumanPrograms.fetch_and(~(1u<<i));
+    player_draw::NR_ProgramEnd[Lane(i)].store(0);++player_draw::NR_ProgramSerial[Lane(i)];
+    hl::watches[i]={};hl::active.fetch_and(~(1u<<i));
+}
+inline hl::Result Draw(const enemy_motion::Draw& d,Id scope,Id now){
+    const auto& a=d.actor;
+    const auto entity=a.host?a.hostId:a.guestId;
+    Id control{};
+    if(!a.bodyAddress||!mem::Read(a.bodyAddress+0x1b8,control)||!control)return {};
+    std::unique_lock guard(hl::mutex,std::try_to_lock);if(!guard)return {};
+    unsigned empty=32;
+    for(unsigned i=0;i<32;++i){
+        auto& w=hl::watches[i];auto& s=w.state;
+        if(s.actor&&(scope!=s.scope||now>s.at+500))Clear(i);
+        if(!s.actor){if(empty==32)empty=i;continue;}
+        if(s.actor!=a.bodyAddress||s.scope!=scope||s.entity!=entity||s.generation!=a.generation||s.rig!=a.rigAddress||s.control!=control)continue;
+        if(!d.alive){Clear(i);return {};}
+        s.at=now;s.frame=d.frame;
+        const auto& p=w.program;
+        if(!d.visible||!p.serial||p.frame!=d.frame||p.rig!=a.rigAddress||
+           p.serial!=player_draw::NR_ProgramSerial[Lane(i)].load()||p.serial!=player_draw::NR_CompletedProgram[Lane(i)].load())return {};
+        auto r=p.result;r.completed=true;
+        r.outcome=hl::Compare(r,p.expected);
+        if(a.host&&r.captureUs){
+            const auto& mark=hl::captures[(r.captureUs^(r.captureUs>>12))%hl::captures.size()];
+            if(mark.us==r.captureUs&&mark.actor==s.actor&&mark.scope==scope&&mark.generation==s.generation)r.sequence=mark.seq;
+        }
+        if(r.sequence){
+            const auto& mark=hl::marks[r.sequence%hl::marks.size()];
+            if(mark.seq==r.sequence&&mark.actor==s.actor&&mark.scope==scope&&mark.generation==s.generation)r.captureUs=mark.us;
+        }
+        if(r.requested){
+            const auto& mark=hl::marks[r.requested%hl::marks.size()];
+            if(mark.seq==r.requested&&mark.actor==s.actor&&mark.scope==scope&&mark.generation==s.generation)r.requestedCapture=mark.us;
+        }
+        if(r.after){
+            const auto& mark=hl::marks[r.after%hl::marks.size()];
+            if(mark.seq==r.after&&mark.actor==s.actor&&mark.scope==scope&&mark.generation==s.generation)r.afterCaptureUs=mark.us;
+        }
+        return r;
+    }
+    if(empty<32&&d.alive){
+        hl::watches[empty].state={scope,a.bodyAddress,entity,a.rigAddress,control,d.frame,now,a.generation};
+        hl::active.fetch_or(1u<<empty);
+    }
+    return {};
+}
+inline Id Inspect(Id ac,Id ctx,Id list,hl::Builder build){
+    const auto error=GetLastError();const auto now=GetTickCount64();unsigned index=32;Id serial{},frame{};
+    hl::State state{};hl::Snapshots snapshots{};
+    {
+        std::unique_lock lock(hl::mutex,std::try_to_lock);
+        if(lock){
+            auto mask=hl::active.load();
+            while(mask){const unsigned i=std::countr_zero(mask);mask&=mask-1;auto& s=hl::watches[i].state;
+                if(s.scope!=enemies::scopeVersion.load()||now>s.at+500){Clear(i);continue;}
+                if(s.control==ac){
+                    auto& w=hl::watches[i];const auto previous=w.program.serial;
+                    if(previous&&previous!=w.saved&&player_draw::NR_CompletedProgram[Lane(i)].load()==previous){
+                        w.snapshots=w.pending;w.saved=previous;
+                    }
+                    if(!previous||previous==w.saved)snapshots=w.snapshots;
+                    index=i;state=s;break;
+                }
+            }
+        }
+    }
+    if(index<32){
+        frame=RenderFrame();serial=++player_draw::NR_ProgramSerial[Lane(index)];
+        player_draw::NR_ProgramEnd[Lane(index)].store(0);
+    }
+    hl::Trace trace{};trace.actor=state.actor;
+    auto* prior=hl::tracing.Set(index<32?&trace:nullptr);
+    SetLastError(error);const auto result=build(ac,ctx,list);const auto after=GetLastError();
+    hl::tracing.Set(prior);
+    Id base{},rig{},resource{},jobResource{},ctl{},id{},hier{};unsigned count{},gen{},hierId{};
+    Id end{};
+    if(result&&mem::Read(list,base)&&base&&mem::Read(list+12,count)&&count>=2){
+        end=base+4ull*(count-2);
+        auto mask=player_draw::NR_HumanPrograms.load();
+        while(mask){const unsigned i=std::countr_zero(mask);mask&=mask-1;Id old=end;
+            player_draw::NR_ProgramEnd[Lane(i)].compare_exchange_strong(old,0);}
+    }
+    if(index<32&&end&&result>=base+4&&result<=end&&(result-base)%4==0&&frame==RenderFrame()&&
+       mem::Read(state.actor+0x94,gen)&&gen==state.generation&&mem::Read(state.actor+0xc0,id)&&id==state.entity&&
+       mem::Read(state.actor+0x1b8,ctl)&&ctl==ac&&mem::Read(state.actor+0x1c0,rig)&&rig==state.rig&&
+       mem::Read(rig+0x28,resource)&&resource&&mem::Read(ctx,jobResource)&&resource==jobResource&&
+       mem::Read(resource+0x50,hier)&&hier&&mem::Read(hier+4,hierId)){
+        const auto n=count-((result-base)/4-1);thread_local std::array<unsigned,1280> words;
+        if(n<=words.size()&&n>=4&&mem::ReadBytes(result-4,words.data(),n*4)&&words[n-2]==0x20004){
+            trace.result.actual=hl::Output(std::span(words).first(n),[&](Id asset,float phase){
+                Id clip{},data{};unsigned authored{};std::uint16_t frames{};
+                if(!asset||!mem::Read(asset+0x18,clip)||!clip||!mem::Read(asset+0x38,data)||!data||
+                   !mem::Read(data+4,authored)||authored!=hierId||!mem::Read(data+0x22,frames)||frames<2)return hl::Layer{};
+                return hl::Layer{clip,phase,1,frames};
+            },&snapshots);
+            std::unique_lock guard(hl::mutex,std::try_to_lock);
+            if(guard&&hl::watches[index].state.actor==state.actor&&hl::watches[index].state.generation==state.generation&&
+               hl::watches[index].state.scope==state.scope&&player_draw::NR_ProgramSerial[Lane(index)].load()==serial){
+                hl::watches[index].pending=snapshots;
+                hl::watches[index].program={serial,frame,rig,state.actor,trace.result,trace.expected};
+                player_draw::NR_ProgramEnd[Lane(index)].store(end);player_draw::NR_HumanPrograms.fetch_or(1u<<index);
+            }
+        }
+    }
+    SetLastError(after);return result;
+}
+}

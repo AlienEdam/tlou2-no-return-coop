@@ -9,7 +9,7 @@ namespace standalone::human_state {
 using Id=std::uint64_t;
 using Target=encounter_start_pin::Target;
 inline constexpr Id IntervalMs=100;
-inline std::atomic<bool> enabled{true};
+
 
 inline bool FromIni(const wchar_t* path){
     return GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceHumanState",1,path)==1;
@@ -37,7 +37,7 @@ inline bool Verified(std::uintptr_t base){
     for(const auto& p:{Behavior,Cover,Combat,Stun,Move})
         if(!pin_match::Matches(base,{p.name,p.rva,p.length,p.fingerprint}))return false;
     for(const auto& p:{native::MovementMode,native::CoverRecord,native::CombatRecord,native::ContactClock,
-                       native::StunPredicate})if(!pin_match::Matches(base,p))return false;
+                       native::StunPredicate,retail::human_replication::CoverParent,retail::human_replication::CoverPosition,retail::human_replication::CoverLocator})if(!pin_match::Matches(base,p))return false;
     return true;
 }
 
@@ -47,7 +47,8 @@ struct Subject {
         if(native::mem::Read(body+0x1bc8,agent)&&agent)native::mem::Read(agent+8,data);
     }
     auto Behavior()const{return native::Behavior(body);}
-    auto Cover()const{return native::Cover(base,body);}
+    mutable native::Anchor anchor{};
+    auto Cover()const{return native::Cover(base,body,&anchor);}
     auto Combat()const{return native::SelectedCombat(base,body);}
     auto Stun()const{return native::Stun(base,agent,data);}
     auto Melee()const{return native::Melee(base,body,data);}

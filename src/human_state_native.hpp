@@ -2,6 +2,9 @@
 #include "lib/join-run/native_memory.hpp"
 #include <optional>
 
+#include <atomic>
+namespace standalone::human_state { inline std::atomic<bool> enabled{true}; }
+
 namespace standalone::human_state::native {
 namespace mem=native_join::native;
 using Ptr=std::uintptr_t;
@@ -28,7 +31,16 @@ inline std::optional<Id> Behavior(Ptr actor){
        !mem::Read(active+0x38,behavior)||(behavior&&!mem::Read(behavior+0x20,name)))return {};
     return name;
 }
-inline std::optional<bool> Cover(Ptr base,Ptr actor){
+struct Anchor {
+    unsigned handle{UINT32_MAX};Id entity{};mem::Handle parent{};
+    std::array<float,8> pose{};bool located{};
+};
+inline void ReadCoverPose(Ptr base,Ptr record,Ptr table,Anchor& found){
+    if(!Method(table,0xc8,base+0x1d79ae0)||!mem::Read(record+0xd0,found.pose))return;
+    float norm{};for(unsigned i=4;i<8;++i)norm+=found.pose[i]*found.pose[i];
+    found.located=std::all_of(found.pose.begin(),found.pose.end(),[](float v){return std::isfinite(v)&&std::abs(v)<=100000.f;})&&std::abs(norm-1.f)<.02f;
+}
+inline std::optional<bool> Cover(Ptr base,Ptr actor,Anchor* anchor=nullptr){
     Ptr movement{},record{};unsigned mode{},kind{},handle{},flags{};
     if(!mem::Read(actor+0x1bc0,movement)||!movement||!Invoke(base+MovementMode.rva,mode,movement))return {};
     if(mode==1||mode==2)return false;
@@ -37,7 +49,27 @@ inline std::optional<bool> Cover(Ptr base,Ptr actor){
     if(!mem::Read(movement+0x7c8,handle))return {};
     if(handle==UINT32_MAX)return false;
     if(!Invoke(base+CoverRecord.rva,record,base+0x939aca0,handle)||(record&&!mem::Read(record+0x70,flags)))return {};
-    return record&&flags==0;
+    if(!record||flags)return false;
+    if(anchor){
+        unsigned current{},kindAgain{};Ptr active{},table{};
+        if(mem::Read(record+0x74,current)&&current==handle){
+            Anchor found{};found.handle=handle;
+            // The cover-position leaf returns the first half. The stock point
+            // transform consumes the adjacent quaternion from this same locator.
+            if(mem::Read(record,table))ReadCoverPose(base,record,table,found);
+            mem::Handle parent{};
+            if(mem::Read(record,table)&&Method(table,0x1a0,base+0x1d7af00)&&mem::Read(record+0xf0,parent)){
+                const auto entity=mem::Resolve(parent);
+                if(entity&&mem::Read(entity+0xc0,found.entity)&&found.entity&&mem::Resolve(parent)==entity)found.parent=parent;
+                else found.entity=0;
+            }
+            std::array<float,8> again{};
+            if(found.located&&(!mem::Read(record+0xd0,again)||again!=found.pose))found.located=false;
+            if(mem::Read(actor+0x1bc0,active)&&active==movement&&mem::Read(active+0x7cc,kindAgain)&&kindAgain==kind&&
+               mem::Read(active+0x7c8,current)&&current==handle&&mem::Read(record+0x74,current)&&current==handle)*anchor=found;
+        }
+    }
+    return true;
 }
 struct Contact {
     Id owner{};std::uint16_t first{},second{};std::uint32_t unused{};

@@ -143,6 +143,7 @@ inline void ApplyShow(VisibilitySlot& slot,mem::Handle h,const VisibilitySample&
         slot.awaitDraw=fresh;
     }
 }
+namespace human_job {inline human_layers::Result Draw(const enemy_motion::Draw&,Id,Id);}
 void ObserveDeadDraw(mem::Handle,const nr_enemy::View&,const VisibilitySample&,Id,Id);
 inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const VisibilitySample& s,Id now,bool human=false){
     const auto room=enemy_motion::journal.CurrentRoom();
@@ -209,6 +210,7 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
                 if(d.animation.writer && landed(d.animation.finalWrite))d.renderWriter=d.animation.writer;
             }
         }
+        if(human&&human_state::enabled.load(std::memory_order_relaxed))d.layers=human_job::Draw(d,b.scope,now);
         enemy_motion::journal.Observe(d);
     }
     else ++enemy_motion::journal.unstableReads;
@@ -620,6 +622,7 @@ inline TerminalPass PlaceTerminalEnemy(mem::Handle job,Id now){
     if(same())victim_root::Replace(buffers,corrected,original,ea::worldJoint);
     return d->Pass("write failed or lease changed during write");
 }
+#include "human_layer_native.inl"
 #include "runner_finisher_draw.inl"
 #include "death_draw_native.inl"
 #include "gunshot_draw_native.inl"
@@ -800,6 +803,7 @@ template<class Hook> bool Prepare(std::uintptr_t base,bool practice,Hook hook){
     if(!practice){
         player_draw::NR_ProgramCaller.store(base+0x169b189);
         gunshot_draw::inspectCommands.store(&death_draw::Inspect);
+        human_layers::inspect=&human_job::Inspect;
         enemy_animation::preserveWoundCore=&wound_draw::PreserveCore;
         bystander::native::watchRunnerFinish=&runner_finish_draw::Arm;
         if(!hook(0x218b310,&player_draw::NR_ObserveProgramEnd,player_draw::NR_StockProgramEnd))return false;
@@ -828,6 +832,7 @@ template<class Hook> bool Prepare(std::uintptr_t base,bool practice,Hook hook){
         }
         if(!enemies::Matches(base,enemies::ep::TeleportTo)||!hook(enemies::ep::TeleportTo.rva,&Teleport,stockTeleport))return false;
         ordinary_transition::WriterBracket::probe=&ProbeWriter;
+        enemies::human_root::setterInstalled.store(true,std::memory_order_release);
     }
     bystander::observeOrdinary=&OrdinaryWrite;
     ordinary_transition::frameClock=&RenderFrame;

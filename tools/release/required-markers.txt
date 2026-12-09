@@ -507,3 +507,6 @@ PASS r352 nine worker rescue conditions report their actual script line and oper
 PASS r353 archived construction order, guest asset resolution and independent visible skeleton
 PASS r353 aligned native command source store draw and physical ownership controls
 PASS r353 one ordinary pose per render, no extrapolation and immediate signed handback
+PASS r354 eight NPC release identities and both targets round-trip with finite fixture velocities and zero duplicate entries
+PASS r354 guest bullet five and 821 notices settle one same-life human death and one credit
+PASS r354 frame 32351 single setter and evaluated base material phase weight fallback and ownership

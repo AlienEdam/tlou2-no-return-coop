@@ -52,6 +52,7 @@ EXTERN NR_CompletedProgram:QWORD
 EXTERN NR_ProgramCaller:QWORD
 EXTERN NR_DeathPrograms:DWORD
 EXTERN NR_WoundPrograms:DWORD
+EXTERN NR_HumanPrograms:DWORD
 EXTERN NR_StockProgramEnd:QWORD
 PUBLIC NR_ObserveProgramEnd
 ; R12 in the pinned retail interpreter points at the actual op-04. Accept only
@@ -81,8 +82,24 @@ next_death:
     jnz next_death
 check_finisher:
     cmp r12,QWORD PTR [NR_ProgramEnd+528]
-    jne forward_only
+    jne check_humans
     mov r10d,528
+    jmp check_caller
+check_humans:
+    mov r11d,DWORD PTR [NR_HumanPrograms]
+    test r11d,r11d
+    jz forward_only
+    lea r9,NR_ProgramEnd
+next_human:
+    bsf r10d,r11d
+    cmp r12,QWORD PTR [r9+r10*8+536]
+    je human_found
+    btr r11d,r10d
+    test r11d,r11d
+    jnz next_human
+    jmp forward_only
+human_found:
+    lea r10,[r10*8+536]
     jmp check_caller
 death_found:
     lea r10,[r10*8+272]

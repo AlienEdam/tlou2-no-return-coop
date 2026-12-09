@@ -173,7 +173,7 @@ inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,
         }
         if(enemy_shots::Marker(bytes))return enemy_shots::channel.Receive(bytes,link,scope,now,verify,[&](const auto& target,auto proof){
             return r15_awareness::channel.authority.GuestShot(link,scope,target,proof,now);
-        });
+        },r97_melee::playerDodges.SupportsNpcLaunch(scope));
         if(wave_spawns::Marker(bytes)){
             wave_spawns::Message msg;
             const bool extended=bytes.size()==sizeof(wave_spawns::TransformPayload)+32;

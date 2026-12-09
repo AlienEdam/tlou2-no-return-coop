@@ -1,6 +1,7 @@
 #pragma once
 #include "enemy_copy_decisions.hpp"
 #include "host_motion.hpp"
+#include "human_layers.hpp"
 #include "infected_render_evidence.hpp"
 #include <algorithm>
 #include <array>
@@ -41,6 +42,8 @@ inline constexpr unsigned Human=7;
 struct HumanSample {
     Id scope{},id{},tick{},behavior{},melee{};
     unsigned generation{},flags{};
+    unsigned coverHandle{UINT32_MAX};Id anchor{};Point anchorPosition{};std::array<float,4> anchorFacing{};bool anchorLocated{};
+    Point navChoice{};bool navKnown{};
 };
 enum HumanFlags : unsigned { Aware=1, Combat=2, Cover=4, Stun=8, Melee=16, Incomplete=32 };
 inline std::array<std::atomic<HumanSample>,128> humanSamples{};
@@ -108,11 +111,14 @@ struct Draw {
     std::optional<RootSample> drawState;
     std::optional<float> humanYaw;
     HumanSample humanState{};
+    human_layers::Result layers{};
     bool shooting{};
     host_motion::DrawEvidence hostRoot{};
     std::optional<float> renderedYaw;
     bool infectedRender{};
     infected_render::Frame animation{};
+    const char* humanBodyWriter{};const char* humanVisualWriter{};Id bodyWriteFrame{},matrixFrame{};
+    bool setterMatch{},matrixMatch{},drawMatch{};std::optional<float> drawnStep;
     const char* renderOwner=nullptr;
     const char* renderWriter=nullptr;
 };
@@ -244,6 +250,24 @@ struct Batch {
             const auto& state=d.humanState;
             out<<','<<state.tick<<','<<state.behavior<<','<<state.melee<<','<<state.flags<<','<<d.shooting<<']';
         }
+        if(std::any_of(draws.begin(),draws.end(),[](const Draw& d){return d.actor.kind==Human;})){
+            out<<"],\"humanPresentation\":[";comma=false;
+            for(unsigned i=0;i<draws.size();++i){
+                const auto& d=draws[i];if(d.actor.kind!=Human)continue;
+                const auto& h=d.humanState;if(comma)out<<',';comma=true;
+                out<<"{\"draw\":"<<i<<",\"coverHandle\":";if(h.coverHandle!=UINT32_MAX)out<<h.coverHandle;else out<<"null";
+                out<<",\"coverEntity\":";if(h.anchor)out<<h.anchor;else out<<"null";
+                out<<",\"anchorPosition\":";if(h.anchorLocated)WritePoint(out,h.anchorPosition);else out<<"null";
+                out<<",\"anchorFacing\":";if(h.anchorLocated)out<<'['<<h.anchorFacing[0]<<','<<h.anchorFacing[1]<<','<<h.anchorFacing[2]<<','<<h.anchorFacing[3]<<']';else out<<"null";
+                out<<",\"navChoice\":";if(h.navKnown)WritePoint(out,h.navChoice);else out<<"null";
+                out<<",\"bodyWriter\":"<<std::quoted(d.humanBodyWriter?d.humanBodyWriter:"unavailable")<<",\"bodyFrame\":"<<d.bodyWriteFrame
+                   <<",\"visualWriter\":"<<std::quoted(d.humanVisualWriter?d.humanVisualWriter:"unavailable")<<",\"matrixFrame\":"<<d.matrixFrame
+                   <<",\"setterMatched\":"<<d.setterMatch<<",\"matrixMatched\":"<<d.matrixMatch<<",\"drawMatched\":"<<d.drawMatch
+                   <<",\"drawnStep\":";if(d.drawnStep)out<<*d.drawnStep;else out<<"null";
+                out<<",\"localAiBehavior\":"<<h.behavior<<",\"localAiMove\":"<<h.melee<<",\"localAiFlags\":"<<h.flags<<",\"aiSampleTick\":"<<h.tick;
+                out<<",\"animation\":";human_layers::Write(out,d.layers);out<<'}';
+            }
+        }
         if(std::any_of(draws.begin(),draws.end(),[](const Draw& d){return d.hostRoot.owner!=nullptr;})){
             out<<"],\"hostRootDraws\":[";comma=false;
             for(unsigned i=0;i<draws.size();++i){
@@ -369,13 +393,16 @@ class Journal {
     // Keep the last living identity by rig: the body and model can both move
     // without changing this instance or its handle. The bitset only rejects
     // unrelated engine calls. Every match must pass the exact lookup as well.
-    struct WatchRow {Actor actor{};std::optional<Point> lastRig;Id frame{};};
+    struct WatchRow {Actor actor{};std::optional<Point> lastRig;Id frame{};
+        const char* bodyWriter{};const char* visualWriter{};Id bodyFrame{},matrixFrame{},acceptedFrame{};
+        Point destination{},matrixPosition{};bool setterMatch{},matrixMatch{};
+    };
     std::map<Id,WatchRow> watched_;
     std::array<std::atomic<Id>,4> rigBits_{};
     static auto RigBit(Id rig){return ((rig>>4)^(rig>>12)^(rig>>20))&255;}
     void Watch(const Draw& d){
         const auto& a=d.actor;
-        if(a.host||!a.rigAddress||!a.handle||!a.guestId||!a.hostId)return;
+        if((a.host&&a.kind!=Human)||!a.rigAddress||!a.handle||!a.guestId||!a.hostId)return;
         auto it=watched_.find(a.rigAddress);
         if(!d.alive){
             if(it!=watched_.end()&&it->second.actor.handle==a.handle&&it->second.actor.generation==a.generation)watched_.erase(it);
@@ -383,6 +410,7 @@ class Journal {
         }
         if(it==watched_.end()&&watched_.size()>=DetailLimit){++writerDrops;return;}
         auto& watch=it==watched_.end()?watched_[a.rigAddress]:it->second;
+        if(watch.actor.handle!=a.handle||watch.actor.generation!=a.generation||watch.actor.room!=a.room)watch={};
         watch.actor=a;watch.actor.segment=segment_;watch.frame=d.frame;watch.lastRig=d.visible?d.rig:std::nullopt;
         const auto bit=RigBit(a.rigAddress);
         if(!(rigBits_[bit/64].load(std::memory_order_relaxed)&(Id{1}<<(bit%64))))
@@ -452,6 +480,26 @@ public:
         const auto channel=static_cast<unsigned>(w.matrix);
         ++writerCalls[channel];
         const auto delta=Distance(w.before,w.after);
+        if(w.actor.kind==Human&&w.firstFrame==w.lastFrame){
+            std::unique_lock guard(lock_,std::try_to_lock);
+            if(guard){
+                auto it=watched_.find(w.actor.rigAddress);
+                if(it!=watched_.end()){
+                    auto& s=it->second;
+                    if(s.actor.room==w.actor.room&&s.actor.handle==w.actor.handle&&s.actor.generation==w.actor.generation){
+                        if(w.matrix){s.visualWriter=w.site;s.matrixFrame=w.lastFrame;s.matrixPosition=w.after;
+                            s.matrixMatch=s.acceptedFrame==w.lastFrame&&Distance(w.after,s.destination)<=.15f;
+                        }else{
+                            s.bodyWriter=w.humanOrigin?w.humanOrigin:w.site;s.bodyFrame=w.lastFrame;
+                            if(w.replaced&&w.site==RootLocalSetter&&w.submitted){
+                                s.acceptedFrame=w.lastFrame;s.destination=*w.submitted;s.setterMatch=Distance(w.after,s.destination)<=.15f;
+                                s.matrixMatch=s.matrixFrame==w.lastFrame&&Distance(s.matrixPosition,s.destination)<=.15f;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if(w.actor.kind==Human)HumanWriter(w.actor,w.humanOrigin?w.humanOrigin:"refused: writer unavailable",delta>.001f);
         if(w.actor.kind>0 && w.actor.kind<infectedRoots.size() && w.site==RootLocalSetter){
             ++infectedRoots[w.actor.kind].bodyReads;
@@ -498,10 +546,22 @@ public:
         if(active_.clocks.size()>=QueueLimit){++dropped_;return;}
         active_.clocks.push_back({room_,sent,at,hostReceive,segment_});
     }
-    void Observe(const Draw& d){
+    void Observe(Draw d){
         if(!d.actor.room||!d.frame||!d.us||!d.actor.generation||!d.actor.spawner)return;
         std::lock_guard g(lock_);
         if(d.actor.room!=room_)return;
+        if(d.actor.kind==Human){
+            const auto it=watched_.find(d.actor.rigAddress);
+            if(it!=watched_.end()){
+                const auto& s=it->second;
+                if(s.actor.room==d.actor.room&&s.actor.handle==d.actor.handle&&s.actor.generation==d.actor.generation){
+                    d.humanBodyWriter=s.bodyWriter;d.humanVisualWriter=s.visualWriter;d.bodyWriteFrame=s.bodyFrame;d.matrixFrame=s.matrixFrame;
+                    if(s.acceptedFrame==d.frame){d.setterMatch=s.setterMatch;d.matrixMatch=s.matrixMatch&&s.matrixFrame==d.frame;
+                        d.drawMatch=d.visible&&d.rig&&d.body&&Distance(*d.rig,s.destination)<=.15f&&Distance(*d.body,s.destination)<=.15f;}
+                    if(d.visible&&d.rig&&s.lastRig&&s.frame+1==d.frame)d.drawnStep=Distance(*d.rig,*s.lastRig);
+                }
+            }
+        }
         Watch(d);
         ++observed_;++roomDraws_;
         if(active_.draws.size()>=QueueLimit){++dropped_;++roomDrops_;return;}

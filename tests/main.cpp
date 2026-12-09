@@ -1049,6 +1049,7 @@ void TestInfectedClipBanks();
 #include "lethal_blow.hpp"
 #include "terminal_replay.hpp"
 #include "finisher_settlement.hpp"
+#include "r354_humans.hpp"
 #include "knife_finish_health.hpp"
 #include "hit_service_clock.hpp"
 #include "runner_motion_clock.hpp"
@@ -1337,6 +1338,7 @@ int main(int argc,char** argv){
     human_replication_tests::Run();
     finisher_release_tests::Run();
     r68_shots::ServiceTests();
+    r354_tests::Run();
     enemy_motion_tests::WriterReplay();
     runner_stage_tests::Run();
     ordinary_infected_motion_tests::Run();
