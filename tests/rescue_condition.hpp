@@ -33,6 +33,7 @@ inline W Execute(Context& c,const Script& script,const Args& args){
     struct VmFrame {W pc{},lambda{},reserved{};std::array<W,65> r{};} frame;
     frame.lambda=script.Id();auto& r=frame.r;std::copy(args.begin(),args.end(),r.begin()+49);
     const bool root=&script==&c.root;
+    std::array<W,3> gameplayDefinition{};const W def=reinterpret_cast<W>(gameplayDefinition.data());
     const auto sym=[](const char* s){return g::Symbol(s);};
     for(unsigned budget=0;budget<1800;++budget){
         const unsigned pc=static_cast<unsigned>(frame.pc);
@@ -46,6 +47,10 @@ inline W Execute(Context& c,const Script& script,const Args& args){
         switch(op){
         case 0:return r[a];
         case 12:r[d]=a+256*b;break;
+        case 15:case 79:{
+            if(r[a]<def||r[a]>def+16)throw std::runtime_error("weapon definition field outside fixture");
+            W value{};std::memcpy(&value,reinterpret_cast<const void*>(r[a]),op==15?8:4);r[d]=value;break;
+        }
         case 21:case 63:case 64:case 74:r[d]=script.pool[a];break;
         case 65:r[d]=reinterpret_cast<W>(script.bytes.data()+script.pool[a]);break;
         case 29:r[d]=r[a]==r[b];break;
@@ -55,7 +60,9 @@ inline W Execute(Context& c,const Script& script,const Args& args){
         case 47:if(!r[a])frame.pc=d+256*b;break;
         case 48:r[d]=!r[a];break;
         case 49:r[d]=r[a]&r[b];break;
+        case 59:r[d]=r[a]+b;break;
         case 67:r[d]=r[a];break;
+        case 93:if(!r[d])throw std::runtime_error("missing stock weapon definition in fixture");break;
         case 90:r[d]=r[a]!=r[b];break;
         case 27:case 28:{
             Args argv{};std::copy_n(r.begin()+49,b,argv.begin());const W name=r[a];
@@ -77,6 +84,7 @@ inline W Execute(Context& c,const Script& script,const Args& args){
                 const unsigned line=(weapon?1345:1342)+(argv[0]==702);
                 r[d]=line!=c.fail;
             }else if(name==sym("npc-get-weapon"))r[d]=argv[0]==701?3311:4422;
+            else if(name==sym("lookup-weapon-gameplay-def"))r[d]=def;
             else if(name==sym("is-player?"))r[d]=argv[0]==701;
             else if(name==sym("is-npc?"))r[d]=argv[0]==702;
             else if(name==sym("get-player-best-melee-weapon"))r[d]=sym("brick");
@@ -86,7 +94,7 @@ inline W Execute(Context& c,const Script& script,const Args& args){
             else r[d]=0;
             break;
         }
-        default:throw std::runtime_error("unmodeled retail rescue condition opcode");
+        default:throw std::runtime_error("unmodeled rescue opcode "+std::to_string(op)+" at "+std::to_string(pc));
         }
     }
     throw std::runtime_error("rescue fixture exceeded its condition block");
