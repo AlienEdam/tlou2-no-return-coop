@@ -480,4 +480,8 @@ PASS r342 crash ring retains preceding partner stores and same-generation consum
 PASS r342 per-runner setter predicates and final flinch reasons retain independent mode totals
 PASS r342 optional partner velocity writers and probe install and restore on the mapped retail image
 PASS r342 closed crash and freeze journal decodes retained producer and consumer and preserves the r340 prefix
+PASS r342 persistent lethal precondition gives one ordinary kill on fresh HP before expiry
+PASS r342 changed host HP is reobserved before one signed lethal dispatch
+PASS r342 fired but unconfirmed shot expires refused and duplicate never debits
+PASS r342 provisional lethal claim rolls back before one ordinary death and roster credit
 PASS r342 four normal controller stores and the consumed player probe verified in the pinned retail image

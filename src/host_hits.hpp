@@ -121,8 +121,7 @@ class HostResolver {
             return attributable?Result::Applied:Refuse(p,"native debit could not be attributed to this hit");
         return Result::Retry;
     }
-public:
-    template<class Game> Result Step(const Event& e,Progress& p,Game& game){
+    template<class Game> Result StepOnce(const Event& e,Progress& p,Game& game){
         if(!Valid(e))return Refuse(p,"invalid measured hit event");
         if(scope_!=e.scope){scope_=e.scope;tally_={};}
         const auto current=game.Inspect(e,p);
@@ -193,13 +192,17 @@ public:
         const auto amount=static_cast<unsigned>(total);
         if(IsContact(e.cause)&&!amount){tally.fraction=total;return Result::Applied;}
         const auto issue=[&]{
-            if constexpr(requires{game.Issue(e,current,amount,ShotRoute::Ordinary);})
-                return game.Issue(e,current,amount,TerminalShotRoute(e,current.health));
-            else return game.Issue(e,current,amount);
+            ShotPrecondition why{};
+            if constexpr(requires{game.Issue(e,current,amount,ShotRoute::Ordinary,why);}){
+                const auto route=p.terminalRetry.ordinary?ShotRoute::Ordinary:TerminalShotRoute(e,current.health);
+                const bool entered=game.Issue(e,current,amount,route,why);
+                if(!entered&&route==ShotRoute::Lethal&&why!=ShotPrecondition::None)PreconditionRefused(p,why);
+                return entered;
+            }else return game.Issue(e,current,amount);
         };
         if(!issue()){
             if constexpr(requires{game.bulletWaitReason;}){
-                if(TerminalImpact(e)&&game.bulletWaitReason)p.bullet.waitReason=game.bulletWaitReason;
+                if(TerminalImpact(e)&&game.bulletWaitReason&&p.terminalRetry.reason==ShotPrecondition::None)p.bullet.waitReason=game.bulletWaitReason;
             }
             return Result::Retry;
         }
@@ -218,6 +221,14 @@ public:
         p.before=current.health;p.issued=true;p.otherBefore=current.otherDebits;p.oursBefore=current.ownDebits;
         if(IsContact(e.cause))tally.fraction=total-amount;
         return Observe(e,p,game.Inspect(e,p),game,true);
+    }
+public:
+    template<class Game> Result Step(const Event& e,Progress& p,Game& game){
+        const bool alreadyOrdinary=p.terminalRetry.ordinary;
+        const auto result=StepOnce(e,p,game);
+        // A pre-entry failure may invalidate the HP and actor we just inspected.
+        if(result==Result::Retry&&!alreadyOrdinary&&p.terminalRetry.ordinary)return StepOnce(e,p,game);
+        return result;
     }
 };
 }

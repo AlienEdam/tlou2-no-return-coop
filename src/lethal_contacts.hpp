@@ -19,6 +19,7 @@ struct Slot {
     std::uint64_t serial{},waiting{};
     bool issued{},ambiguous{};
     std::uintptr_t verifiedBody{};
+    std::uint64_t pendingShot{};
 };
 inline std::mutex lock;
 inline std::array<Slot,128> slots{};
@@ -121,12 +122,29 @@ inline std::string DispatchJson(){
     }
     out<<"]}";return out.str();
 }
-// A single critical section joins the two ownership claims. If the roster
-// cannot reserve the debit, the other death path can still claim this contact.
-template<class Reserve> bool ClaimShot(unsigned index,const Key& key,std::uint64_t serial,Reserve reserve){
-    std::lock_guard guard(lock);auto* slot=Bound(index,key);
-    if(!slot||slot->issued||slot->ambiguous||(slot->serial&&slot->serial!=serial)||!reserve())return false;
-    slot->serial=serial;slot->issued=true;return true;
+// Block the independent death path while revalidating the shot outside the lock.
+// The roster reservation is the last fallible operation before Fire.
+template<class Validate,class Reserve>
+ShotPrecondition ClaimShot(unsigned index,const Key& key,std::uint64_t serial,Validate validate,Reserve reserve){
+    using P=ShotPrecondition;
+    {
+        std::lock_guard guard(lock);auto* slot=Bound(index,key);
+        if(!slot)return P::ClaimBinding;
+        if(slot->issued)return P::ClaimIssued;
+        if(slot->ambiguous)return P::ClaimAmbiguous;
+        if(!serial||(slot->serial&&slot->serial!=serial))return P::ClaimSerial;
+        slot->issued=true;slot->pendingShot=serial;
+    }
+    auto why=validate();
+    std::lock_guard guard(lock);auto& slot=slots[index];
+    if(slot.key!=key||slot.pendingShot!=serial)return P::ClaimBinding;
+    if(why==P::None&&!reserve())why=P::RosterReservation;
+    slot.pendingShot=0;
+    if(why!=P::None){
+        slot.issued=false;
+        return why;
+    }
+    slot.serial=serial;return P::None;
 }
 inline std::array<std::atomic<unsigned>,static_cast<unsigned>(hits::ShotRoute::Count)> shotFallback{};
 inline std::atomic<unsigned> terminalGuns{},terminalHeadshots{};
@@ -144,8 +162,15 @@ inline std::string Status(){
         if(i>2)fallback+=",";
         fallback+="\""+std::string(hits::ShotReasons[i])+"\":"+std::to_string(shotFallback[i].load());
     }
+    fallback+="}";
+    std::string preconditions="{";
+    for(unsigned i=1;i<ShotPreconditionNames.size();++i){
+        if(i>1)preconditions+=",";
+        preconditions+="\""+std::string(ShotPreconditionNames[i])+"\":"+std::to_string(lethalPreconditionFallback[i].load());
+    }
+    preconditions+="}";
     return "{\"terminalGuestShots\":{\"gun\":"+std::to_string(terminalGuns.load())+",\"headshot\":"+
-        std::to_string(terminalHeadshots.load())+",\"fallbacks\":"+fallback+"}},\"dispatches\":"+DispatchJson()+",\"weaponOnlyHeadshotFlag\":"+std::to_string(weaponOnlyHeadshotFlag.load())+",\"issuedByCause\":"+counts(causeNames,causes)+",\"weaponOnlyByCause\":"+counts(causeNames,weaponOnly)+
+        std::to_string(terminalHeadshots.load())+",\"fallbacks\":"+fallback+",\"lethalPreconditionFallback\":"+preconditions+"},\"dispatches\":"+DispatchJson()+",\"weaponOnlyHeadshotFlag\":"+std::to_string(weaponOnlyHeadshotFlag.load())+",\"issuedByCause\":"+counts(causeNames,causes)+",\"weaponOnlyByCause\":"+counts(causeNames,weaponOnly)+
         ",\"zeroHpByCause\":"+counts(causeNames,nativeDeaths)+",\"detail\":"+counts(detailNames,details)+
         ",\"returned\":"+std::to_string(returned.load())+",\"acceptedByStock\":"+std::to_string(accepted.load())+",\"faulted\":"+std::to_string(faulted.load())+
         ",\"zeroHpReadbacks\":"+std::to_string(nativeZero.load())+",\"heldWeaponFallback\":"+
