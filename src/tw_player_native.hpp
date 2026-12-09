@@ -135,9 +135,10 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     player_traversal::journal.Frame(tick);
     tw_trace::tape.BeginTick(lease?lease->traceId:0,tick);
     if(partner_velocity::enabled&&(!lease||!native_join::shared.actorAllowed))partner_velocity::Bind({},frameNumber,0);
-    if(!lease||!native_join::shared.actorAllowed){partner_collision::native::Clear(partner_collision::Reason::NoSession);r97_players::CollectHideout(0);r97_players::ShowHideout(0,{});contactSamples={};r97_players::StateAlive(false);tw_player_inputs::Reset();return;}
+    if(!lease||!native_join::shared.actorAllowed){finisher_release::tracker.Lost();partner_collision::native::Clear(partner_collision::Reason::NoSession);r97_players::CollectHideout(0);r97_players::ShowHideout(0,{});contactSamples={};r97_players::StateAlive(false);tw_player_inputs::Reset();return;}
     const auto local=mem::Resolve(lease->local),partner=mem::Resolve(lease->partner);
     if(!SeatsCurrent(local,partner)||!ReplicaReady(partner,lease->look)){
+        finisher_release::tracker.Lost(finisher_release::Refusal::Rebind);
         if(partner_velocity::enabled)partner_velocity::Bind({},frameNumber,0);
         partner_collision::native::Clear(partner_collision::Reason::Changed);
         r97_players::CollectHideout(0);r97_players::ShowHideout(0,{});
@@ -188,6 +189,14 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     if(haveDelta)r97_players::FrameDelta(seconds);
     tw_state::Remote latest;
     const bool haveRemote=tw_state::frames.Pump(lease->ticket,lease->place,lease->look,partner,&latest);
+    const bool releaseLive=!generalOwner&&haveRemote&&scope&&scope->ticket==lease->ticket&&latest.ownerAlive&&
+        !latest.cachedLocator&&root::Fresh(now,latest.received);
+    const finisher_release::Stream releaseStream{lease->traceId,tick,now,latest.received,latest.continuity,latest.teleports,
+        partner,lease->partner,latest.owner.stream,latest.lifeStartSeq,latest.seq,releaseLive};
+    if(releaseLive){
+        using enum player_traversal::Gate;
+        finisher_release::tracker.Observe(releaseStream,legacyGate==Held||legacyGate==Paired||legacyGate==SignedHold);
+    }else finisher_release::tracker.Lost();
     namespace collision=partner_collision;
     using Why=collision::Reason;
     const bool capable=tw_state::frames.collisionPeer.load();
@@ -360,12 +369,14 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
         priorPlacement.Retire();
         tw_player_root_commit::NetworkSetScope ownPlacement;
         // r220 (GOAL 62): arm the glide from where native animation left the copy.
-        if(!generalOwner&&rootAccess.mode==tw_player_root_owner::RootMode::Ordinary&&nativeRoot.Take(partner)&&bystander::returnCopyFromNative)
-            bystander::returnCopyFromNative(partner);
+        if(!generalOwner&&rootAccess.mode==tw_player_root_owner::RootMode::Ordinary){
+            if(nativeRoot.Take(partner)&&bystander::returnCopyFromNative)bystander::returnCopyFromNative(partner,releaseStream);
+            else finisher_release::tracker.Lost();
+        }
         auto locator=draw.locator;
         const bystander::Pose stream{{locator.position[0],locator.position[1],locator.position[2],1},locator.rotation};
         bystander::Pose shown{};
-        if(!generalOwner&&!rootAccess.traversal.signal&&bystander::handbacks.Present(bystander::Destination::PlayerStream,partner,stream,shown)){
+        if(!generalOwner&&!rootAccess.traversal.signal&&bystander::handbacks.Present(bystander::Destination::PlayerStream,partner,stream,shown,&releaseStream)){
             for(unsigned i=0;i<3;++i)locator.position[i]=shown.position[i];
             locator.rotation=shown.rotation;
         }

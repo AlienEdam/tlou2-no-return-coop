@@ -1,5 +1,6 @@
 #pragma once
 #include "melee_trace.hpp"
+#include "finisher_release.hpp"
 #include "player_playback.hpp"
 #include "players.hpp"
 #include "tw_player_state.hpp"
@@ -776,6 +777,10 @@ inline std::uintptr_t __fastcall Attachments(void* actor){
         tw_trace::Observation pose{};
         const bool valid=TracePresentation(lease,role,address,height.look,pose,TracePurpose::Passive);
         const bool visible=valid&&pose.hasRig&&visibleTraversalRig&&visibleTraversalRig(address);
+        if(visible&&role==SeatRole::Partner&&finisher_release::measurements.Wants(height.frame)){
+            const auto& p=pose.rig.position;
+            finisher_release::measurements.Post(height.lease,height.frame,address,lease->partner,{{p[0],p[1],p[2],1},pose.rig.rotation});
+        }
         player_traversal::journal.Post(height,r97_players::Micros(),
             valid&&pose.hasBody?pose.body.position[1]:player_traversal::Missing,
             visible?pose.rig.position[1]:player_traversal::Missing);

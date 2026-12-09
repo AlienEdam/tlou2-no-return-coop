@@ -498,3 +498,5 @@ PASS r347 capture switches 10 preserve and restore the offline retail sites
 PASS r347 capture switches 01 preserve and restore the offline retail sites
 PASS r347 capture switches 11 preserve and restore the offline retail sites
 PASS r347 worker fit journal round trips with both diagnostic prefixes
+PASS r348 archived signed finisher returns preserve only the continuous same-life offset
+PASS r348 per-shot evidence separates blocked or unserviced heads, five followers, emission and retirement

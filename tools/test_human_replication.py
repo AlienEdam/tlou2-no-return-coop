@@ -121,3 +121,15 @@ class HumanReplicationTests(unittest.TestCase):
         self.assertEqual((m["sent"],m["received"],m["applied"],m["refusedByReason"]),(3,3,2,{"victim retired":1}))
         self.assertEqual([(d["headshot"],d["joint"]) for d in c["dispatches"] if d["zeroHp"]],[(True,123)])
         self.assertEqual(c["corpsePresentations"][0]["clip"],55)
+
+    def test_shot_service_is_optional_and_scoped_to_the_human_and_target_seat(self):
+        statuses={"guest": dict(role="guest", enemyGunfire={})}
+        def score():
+            return human.combat(statuses,{KEY},sc.target)["hostShotsAtGuest"]
+        self.assertNotIn("shotService",score())
+        row=dict(target=list(KEY),targetPlayer=1,shot=7,headAtAcceptance=6,blockedByHead=6,
+                 blockingPredicate="held versus expected weapon",firstServiceTick=None,terminalReason="shot-expired")
+        statuses["guest"]["enemyGunfire"]["shotService"]=dict(dropped=2,rows=[
+            row,dict(row,targetPlayer=0),dict(row,target=[*KEY[:-1],99])])
+        self.assertEqual(score()["shotService"],[row])
+        self.assertEqual(score()["serviceRowsDroppedAllTargets"],2)

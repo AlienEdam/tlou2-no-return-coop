@@ -497,11 +497,15 @@ public:
         options.maxPredictionMs=std::clamp(options.maxPredictionMs,0.,200.);
         options_=options;
     }
-    bool State(uint32_t seq,const Locator& root,const Vectors* roots,double arrivalMs){
+    struct StateEvidence {bool predecessor{},teleported{};};
+    bool State(uint32_t seq,const Locator& root,const Vectors* roots,double arrivalMs,StateEvidence* evidence=nullptr){
         if(!std::isfinite(arrivalMs))return false;
         std::lock_guard lock(mutex_);
         if(!stock_.Push(seq,root,roots,arrivalMs))return false;
-        if(detail::Finite(root.position)&&detail::Finite(root.rotation))stream_.State(seq,root,roots,arrivalMs);
+        if(detail::Finite(root.position)&&detail::Finite(root.rotation)){
+            stream_.State(seq,root,roots,arrivalMs);
+            if(evidence)*evidence={stream_.n>1,stream_.samples[(stream_.n-1)%stream_.Capacity].teleported};
+        }
         return true;
     }
     // Invoke before the animation decoder. On a confirmed sender-clock change the

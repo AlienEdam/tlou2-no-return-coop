@@ -624,7 +624,8 @@ inline std::string Status(){
            <<",\"drawsPastFirstFrame\":"<<r97_players::performerPastFirstFrame[role].load(std::memory_order_relaxed)<<'}';
     }
     out<<"],\"finisherRecoveryBody\":"<<r97_players::finisherRecoveryBody.load()<<",\"finisherRecoveryNative\":"<<r97_players::finisherRecoveryNative.load()<<",\"finisherRecoveryHeld\":"<<r97_players::finisherRecoveryHeld.load()
-       <<"}"<<VictimHoldStatus()<<",\"handbacks\":"<<handbacks.Status()<<",\"phaseEvidence\":"<<phases<<'}';return out.str();
+       <<"}"<<VictimHoldStatus()<<",\"finisherRelease\":"<<finisher_release::measurements.Status()
+       <<",\"handbacks\":"<<handbacks.Status()<<",\"phaseEvidence\":"<<phases<<'}';return out.str();
 }
 inline bool ReturnBodyAlive(const ReturnLocator& slot){
     const bool copy=slot.destination==Destination::PlayerStream;
@@ -639,9 +640,9 @@ inline bool ReturnBodyAlive(const ReturnLocator& slot){
     return guest_combat::ReadHealth(mem::game,actor,slot.body,0,component,health)&&health>0&&
            mem::Read(slot.body+0x9dc,down)&&!(down&1)&&actor.Matches(slot.body);
 }
-inline void ArmReturn(Id scope,const Stage& stage,Id wire,const guest_combat::Actor& actor,std::uintptr_t body,Destination to,const std::optional<Pose>& committed={},float phase=-1.f,Id clip=0,bool clickerEscape=false,Id fendOffThrough=0){
+inline void ArmReturn(Id scope,const Stage& stage,Id wire,const guest_combat::Actor& actor,std::uintptr_t body,Destination to,const std::optional<Pose>& committed={},float phase=-1.f,Id clip=0,bool clickerEscape=false,Id fendOffThrough=0,const std::optional<finisher_release::End>& finisher={}){
     ReturnLocator slot{scope,stage.action,stage.stage,actor.id,body,actor.handle,to};
-    slot.wire=wire;slot.provenance=stage;
+    slot.wire=wire;slot.provenance=stage;slot.finisher=finisher;
     if(clickerEscape&&to==Destination::RunnerAI&&stage.victim==0&&!StandingVictimPair(stage)&&infected_archetype::Clicker(stage.target.spawner))
         slot.escape.emplace();
     if(!ReturnBodyAlive(slot))return;
@@ -659,16 +660,17 @@ inline void ArmReturn(Id scope,const Stage& stage,Id wire,const guest_combat::Ac
 // locator snapped it (r217: 73.5 degrees and 0.683 m in 47 ms). A pair's own hand-back
 // keeps priority. The action id marks this kind of return in the hand-back journal.
 inline constexpr Id NativeRootReturn=~Id{0};
-inline void ReturnCopyFromNative(Id scope,std::uintptr_t body){
+inline void ReturnCopyFromNative(Id scope,std::uintptr_t body,const finisher_release::Stream& stream={}){
     // r223 (GOAL 70): a pair's own hand-back keeps priority. Our own earlier return is
     // re-armed from the newly displayed pose: in r220 native animation reclaimed the copy
     // mid-glide, the wall-clock glide expired unseen, and the copy snapped (A878, 104 deg).
-    if(!body||handbacks.HoldsOther(Destination::PlayerStream,body,NativeRootReturn))return;
+    if(!body||handbacks.HoldsOther(Destination::PlayerStream,body,NativeRootReturn)){finisher_release::tracker.Lost();return;}
     const auto actor=guest_combat::Identify(body);
-    if(!actor.id||!actor.Matches(body))return;
+    if(!actor.id||!actor.Matches(body)){finisher_release::tracker.Lost(finisher_release::Refusal::Rebind);return;}
     Stage stage{};stage.action=NativeRootReturn;
     const bool rearm=handbacks.Holds(Destination::PlayerStream,body);
-    ArmReturn(scope,stage,0,actor,body,Destination::PlayerStream);
+    const auto end=finisher_release::ForReturn(finisher_release::tracker,scope,{body,actor.handle,actor.id},stream);
+    ArmReturn(scope,end?end->stage:stage,end?end->wire:0,actor,body,Destination::PlayerStream,{},-1.f,0,false,0,end);
     if(handbacks.Holds(Destination::PlayerStream,body))++(rearm?nativeRootRearms:nativeRootReturns);
 }
 struct CopyTail {

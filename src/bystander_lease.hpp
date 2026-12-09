@@ -1,5 +1,6 @@
 #pragma once
 #include "bystander_pair.hpp"
+#include "finisher_release.hpp"
 #include "clicker_grab_takeover.hpp"
 #include "tw_movement.hpp"
 #include "lib/join-run/native_memory.hpp"
@@ -62,7 +63,7 @@ inline bool FinalStreamSample(const Lease& prior,Id scope,const Frame& end){
 inline std::atomic<std::uintptr_t> leasedEnemy{},leasedCopy{};
 inline std::atomic<Id> localConflict{};
 // r220 (GOAL 62): set by the bystander runtime; arms a copy hand-back from its displayed pose.
-inline void (*returnCopyFromNative)(std::uintptr_t){};
+inline void (*returnCopyFromNative)(std::uintptr_t,const finisher_release::Stream&){};
 // r220 (GOAL 62): remembers the copy whose root left ordinary placement (a native hold,
 // contact or dodge). The first ordinary frame afterwards takes the edge exactly once.
 struct NativeRootEdge {
@@ -107,6 +108,7 @@ struct ReturnLocator {
     float exitPhase{-1.f};Id clip{};
     std::optional<ClickerEscapeOffset> escape{};
     std::optional<FendOffDraw> fendOff{};
+    std::optional<finisher_release::End> finisher{};
 };
 inline double UptimeMs(){return static_cast<double>(GetTickCount64());}
 inline void WriteStage(std::ostream& out,const Stage& s,Id wire){
@@ -171,7 +173,7 @@ public:
     bool HoldsOther(Destination destination,std::uintptr_t body,Id action){
         if(!armed_.load())return false;
         std::lock_guard guard(lock_);
-        return std::any_of(slots_.begin(),slots_.end(),[&](const auto& s){return s.body==body&&s.destination==destination&&s.action!=action;});
+        return std::any_of(slots_.begin(),slots_.end(),[&](const auto& s){return s.body==body&&s.destination==destination&&s.action!=action&&!s.finisher;});
     }
     bool Holds(Destination destination,std::uintptr_t body){
         if(!armed_.load())return false;
@@ -224,7 +226,7 @@ public:
         });
         armed_.store(!slots_.empty());
     }
-    bool Draw(Destination destination,std::uintptr_t body,double now,const Pose& target,Pose& shown){
+    bool Draw(Destination destination,std::uintptr_t body,double now,const Pose& target,Pose& shown,const finisher_release::Stream* stream=nullptr){
         if(!armed_.load())return false;
         std::lock_guard guard(lock_);
         auto s=std::find_if(slots_.begin(),slots_.end(),[&](const auto& slot){return slot.body==body&&slot.destination==destination;});
@@ -248,7 +250,21 @@ public:
                 Note(*s,now,"complete");
                 slots_.erase(s);armed_.store(!slots_.empty());return false;
             }
-            if(s->glide.Draw(target,now,shown,false,s->escape?&*s->escape:nullptr)){
+            if(s->finisher){
+                using namespace finisher_release;
+                const auto why=!s->finisher->Current(finisher_victim::received.load())?Refusal::Episode:
+                    stream?Continuity(*s->finisher,*stream):Refusal::Continuity;
+                if(why!=Refusal::None){
+                    tracker.DrawDecision(why);s->finisher.reset();
+                    if(!first&&s->glide.metres>4.f){
+                        Note(*s,now,"finisher return interrupted");slots_.erase(s);armed_.store(!slots_.empty());return false;
+                    }
+                }else if(first)tracker.DrawDecision(Refusal::None);
+            }
+            const bool blending=s->glide.Draw(target,now,shown,s->finisher.has_value(),s->escape?&*s->escape:nullptr);
+            if(s->finisher&&first)
+                finisher_release::measurements.First(*s->finisher,*stream,now,s->glide.metres,s->glide.from,blending?shown:target);
+            if(blending){
                 if(s->fendOff)s->fendOff->pose=shown;
                 ++s->frames;
                 if(first){
@@ -263,6 +279,7 @@ public:
                 return true;
             }
             const char* end=!first?"complete":s->glide.metres>4.f?"teleport":"already aligned";
+            if(s->finisher)finisher_release::measurements.Complete(*s->finisher,now);
             Note(*s,now,end);
             if(first){
                 auto& row=journal_[(records_-1)%journal_.size()];row.firstTarget=target;row.shown=target;
@@ -270,8 +287,8 @@ public:
         }else Note(*s,now,"scope, combat or body ended");
         slots_.erase(s);armed_.store(!slots_.empty());return false;
     }
-    bool Present(Destination destination,std::uintptr_t body,const Pose& target,Pose& shown){
-        return Armed()&&Draw(destination,body,UptimeMs(),target,shown);
+    bool Present(Destination destination,std::uintptr_t body,const Pose& target,Pose& shown,const finisher_release::Stream* stream=nullptr){
+        return Armed()&&Draw(destination,body,UptimeMs(),target,shown,stream);
     }
     std::string Status(){
         std::lock_guard guard(lock_);

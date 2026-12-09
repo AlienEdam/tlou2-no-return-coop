@@ -2124,6 +2124,7 @@ struct Waiting {
     bool opensPlacement{};
     bystander::AttackChoice attackRoute{};
     bool nativeStartIssued{};
+    Id releaseObservedWire{};
 };
 #include "signed_stage_playback.inl"
 inline std::deque<Waiting> waiting;
@@ -2453,9 +2454,27 @@ inline void Script(void* context,Id now,bool held){
     for(std::size_t index=0;index<waiting.size();){
         auto& head=waiting[index];
         const auto& next=head.move;
+        const auto observeRelease=[&]{
+            if(!finisher_release::enabled.load(std::memory_order_relaxed)||head.releaseObservedWire==next.serial)return;
+            head.releaseObservedWire=next.serial;
+            bystander::Stage stage{};
+            stage.action=next.episode;stage.stage=next.phase.index;stage.move=next.name;
+            stage.target=bystander::SignedTarget(next);stage.ticket.playerWire=next.serial;stage.victim=1;
+            const bool finisher=!head.attackRoute.Bystander()&&next.witnessedPair&&!next.npcAttacks&&!next.partnerTarget&&
+                next.episode&&next.serial&&stage.target&&PresentationFinisher(next)&&LocalObservationAge(now,head.arrival)<=500;
+            finisher_release::Actor partner{};
+            if(finisher){
+                const auto body=mem::Player(1);
+                const auto actor=guest_combat::Identify(body);
+                if(actor.Matches(body)&&animation::OwnedEncounterPartner(actor.handle,body,link.run))partner={body,actor.handle,actor.id};
+            }
+            finisher_release::tracker.StageSeen({scope,next.serial,stage,partner},next.ended,finisher);
+        };
+        if(!next.ended)observeRelease();
         if(next.ended)infected_melee_draw::RetireSignedEntry(1,scope,next);
         host_frame::Timer holdCost(host_frame::Part::Hold,InfectedFirst(next));
         const auto consume=[&]{
+            if(next.ended)observeRelease();
             if(next.ended&&head.attackRoute.mode>=0&&!head.attackRoute.Bystander()){
                 head.trace.orderChecked=true;head.trace.lastReceivedSerial=receivedStage.scope==scope?receivedStage.move.serial:0;
                 head.trace.lastPlayedSerial=mirror.scope==scope?mirror.lastSignedPlayback:0;

@@ -1108,7 +1108,9 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
         phase=*sample;return true;
     };
         bystander::scopeLive=[](std::uint64_t scope){return scope==enemies::scopeVersion.load()&&enemies::worldActive&&nj::shared.actorAllowed&&!actors::departing;};
-        bystander::returnCopyFromNative=[](std::uintptr_t body){bystander::native::ReturnCopyFromNative(enemies::scopeVersion.load(),body);};
+        bystander::returnCopyFromNative=[](std::uintptr_t body,const finisher_release::Stream& stream){
+            bystander::native::ReturnCopyFromNative(enemies::scopeVersion.load(),body,stream);
+        };
         if(!VerifyPlayerMeleeParticipants(base)||!VerifyPlayerDodge(base)||!victim_roots::Prepare(base)||!player_dodge::Prepare(base,imageHash)||!player_feedback::Prepare(base))return start_report::Refused(__LINE__);
         if(!partner_grab_prompt::Prepare(base)||!stunned_runner_prompt::Prepare(base))return start_report::Refused(__LINE__);
         if(!grapple_rescue::PrepareInput(base))return start_report::Refused(__LINE__);
@@ -1270,6 +1272,7 @@ DWORD WINAPI RunWorker(void* module) {
         player_traversal::mode.store(playback_options::ownerRoot ? player_traversal::Mode::Owner : player_traversal::Mode::Legacy);
         enemies::ReadRootLocatorOption(iniPath.c_str());
         finisher_victim::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"FinisherVictimHold",0,iniPath.c_str())==1;
+        finisher_release::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"FinisherReleaseBlend",1,iniPath.c_str())==1;
         if(finisher_victim::enabled)r97_players::BindFinisherVictim(&bystander::native::DrawHeldVictim);
         prototype_decisions::tracePuppet=GetPrivateProfileIntW(L"NoReturnStandalone",L"TracePuppetBinding",0,iniPath.c_str())==1;
         prototype_decisions::traceFlinch=enemies::requestHostMotion.load()||GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceFlinchDecisions",0,iniPath.c_str())==1;

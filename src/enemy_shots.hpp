@@ -1,7 +1,9 @@
 #pragma once
 #include "awareness_state.hpp"
+#include "enemy_shot_evidence.hpp"
 #include <deque>
 #include <map>
+#include <memory>
 #include <iomanip>
 #include <sstream>
 
@@ -46,7 +48,17 @@ class Journal {
     using Key=std::array<Id,9>;
     std::map<Key,std::map<std::string_view,Id>> byTarget_;
     Id uncounted_{};
+    ServiceHistory service_;
 public:
+    void Accept(ShotService& s,const Link& l,const Target& t,Id serial,const Shot& shot){
+        std::lock_guard lock(mutex_);
+        service_.Accept(s,{l.hostBoot,l.joinBoot,l.run,l.encounter,t.spawner,t.ordinal,t.hostId,t.guestId},
+                        serial,shot.weapon,static_cast<Id>(shot.player));
+    }
+    void Update(const ShotService& s){std::lock_guard lock(mutex_);service_.Update(s);}
+    void Finish(Id token,Id age,const char* reason,unsigned calls=0,Id blocker=0,Gate gate=Gate::None){
+        std::lock_guard lock(mutex_);service_.Finish(token,age,reason,calls,blocker,gate);
+    }
     void Add(Note r){
         std::lock_guard lock(mutex_);r.order=++count_;rows_[(count_-1)%rows_.size()]=r;
         const Key key{r.link.hostBoot,r.link.joinBoot,r.link.run,r.link.encounter,r.enemy.spawner,
@@ -57,7 +69,8 @@ public:
     std::string Json(){
         std::array<Note,160> copy;Id end{};
         decltype(byTarget_) totals;Id lost{};
-        {std::lock_guard lock(mutex_);copy=rows_;end=count_;totals=byTarget_;lost=uncounted_;}
+        const auto service=std::make_unique<ServiceHistory>();
+        {std::lock_guard lock(mutex_);copy=rows_;end=count_;totals=byTarget_;lost=uncounted_;*service=service_;}
         const Id begin=end>copy.size()?end-copy.size():0;
         std::ostringstream out;out<<"{\"total\":"<<end<<",\"events\":[";
         for(auto i=begin;i<end;++i){
@@ -76,12 +89,23 @@ public:
             for(const auto& [name,n]:events){if(next)out<<',';next=true;out<<std::quoted(name)<<':'<<n;}
             out<<"}}";
         }
-        out<<"]}";return out.str();
+        out<<']';
+        service->Write(out);
+        out<<'}';return out.str();
     }
 };
 inline Journal journal;
 using Ticket=r20_awareness::ShotTicket;
-struct Event {Id serial{},at{};Binding binding{};Ticket proof{};Shot shot{};};
+struct Event {Id serial{},at{};Binding binding{};Ticket proof{};Shot shot{};ShotService service{};};
+inline Gate ReplayBinding(const Binding& current,Id currentScope,Id held,const Event& expected,Id scope){
+    if(current!=expected.binding){
+        if(current.target!=expected.binding.target||current.book!=expected.binding.book)return Gate::Map;
+        if(current.npc!=expected.binding.npc)return Gate::Generation;
+        return Gate::SeatBinding;
+    }
+    if(currentScope!=scope)return Gate::Authority;
+    return held==expected.shot.weapon?Gate::None:Gate::ExpectedWeapon;
+}
 inline constexpr Id LifeMs=1500,RetryMs=65;
 inline constexpr unsigned Header=40,Body=130,Mac=32;
 inline bool Marker(std::span<const std::uint8_t> data){return data.size()>=4&&std::memcmp(data.data(),"NES1",4)==0;}
@@ -108,23 +132,32 @@ inline bool Read(nr_enemy::pose::In& in,Event& e,Id now){
     return bits<16&&t&&e.proof.origin&&e.proof.ticket&&s.Valid()&&in.ok;
 }
 class Channel {
+    Journal& evidence_;
     std::mutex mutex_;Link route_{};Id scope_{},next_{},accepted_{},ack_{},lastSent_{};
     std::deque<Event> pending_;
     bool Select(const Link& link,Id scope,Id now){
         if(!scope||scope<scope_||!link.Fresh(now))return false;
         if(scope!=scope_){
+            if(!route_.host)for(const auto& e:pending_)
+                evidence_.Finish(e.service.token,LocalObservationAge(now,e.at),"scope changed");
             route_=link;scope_=scope;pending_.clear();accepted_=ack_=lastSent_=0;
         }
         return route_.Same(link)&&route_.host==link.host;
     }
     void Expire(const Link& l,Id now){
+        Id blocker{};Gate gate{};
         while(!pending_.empty()&&LocalObservationAge(now,pending_.front().at)>=LifeMs){
             const auto& e=pending_.front();
-            journal.Add({l,e.binding.target,e.serial,e.shot.weapon,0,e.shot.player,"shot-expired"});
+            if(!l.host){
+                evidence_.Finish(e.service.token,LocalObservationAge(now,e.at),"shot-expired",0,blocker,gate);
+                if(!blocker){blocker=e.serial;gate=e.service.failed;}
+            }
+            evidence_.Add({l,e.binding.target,e.serial,e.shot.weapon,0,e.shot.player,"shot-expired"});
             pending_.pop_front();lastSent_=0;
         }
     }
 public:
+    explicit Channel(Journal& evidence=journal):evidence_(evidence){}
     Id Publish(const Link& l,Id scope,Id now,const Binding& b,const Shot& s,Ticket proof={}){
         if(!l.host||!b.Valid(true)||!s.Valid())return 0;
         std::lock_guard lock(mutex_);if(!Select(l,scope,now))return 0;Expire(l,now);
@@ -164,18 +197,32 @@ public:
         else if(e.serial>accepted_&&pending_.size()<128){
             const auto local=lookup(e.binding.target,e.proof);
             if(!local||!local->Valid(false)||local->target!=e.binding.target)return true;
-            e.binding=*local;pending_.push_back(e);ack_=accepted_=e.serial;
-            journal.Add({l,e.binding.target,e.serial,e.shot.weapon,0,e.shot.player,"guest-received"});
+            e.binding=*local;
+            e.service={0,now,LocalObservationAge(now,e.at),pending_.empty()?e.serial:pending_.front().serial,pending_.size()+1};
+            evidence_.Accept(e.service,l,e.binding.target,e.serial,e.shot);
+            pending_.push_back(e);ack_=accepted_=e.serial;
+            evidence_.Add({l,e.binding.target,e.serial,e.shot.weapon,0,e.shot.player,"guest-received"});
         }
         return true;
     }
     std::optional<Event> Front(const Link& l,Id scope,Id now){
         std::lock_guard lock(mutex_);if(l.host||!Select(l,scope,now))return {};Expire(l,now);
-        return pending_.empty()?std::nullopt:std::optional<Event>(pending_.front());
+        if(pending_.empty())return {};
+        auto& e=pending_.front();auto& s=e.service;
+        if(!s.attempts)s.first=now;
+        ++s.attempts;s.last=now;evidence_.Update(s);return e;
     }
-    bool Consume(const Link& l,Id scope,Id serial,Id now){
+    void Failed(const Event& attempt,Gate gate){
+        std::lock_guard lock(mutex_);
+        if(pending_.empty()||pending_.front().service.token!=attempt.service.token)return;
+        auto& service=pending_.front().service;
+        if(service.failed==Gate::None){service.failed=gate;evidence_.Update(service);}
+    }
+    bool Consume(const Link& l,Id scope,Id serial,Id now,const char* reason="consumed"){
         std::lock_guard lock(mutex_);if(l.host||!Select(l,scope,now))return false;Expire(l,now);
         if(pending_.empty()||pending_.front().serial!=serial)return false;
+        const auto& e=pending_.front();
+        if(reason)evidence_.Finish(e.service.token,LocalObservationAge(now,e.at),reason);
         pending_.pop_front();return true;
     }
 };

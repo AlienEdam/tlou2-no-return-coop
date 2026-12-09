@@ -1,5 +1,6 @@
 #pragma once
 #include "enemy_weapons.hpp"
+#include "enemy_shot_evidence.hpp"
 #include "guest_combat.hpp"
 #include "awareness.hpp"
 
@@ -45,12 +46,15 @@ inline Ptr Controller(const Actor& actor,Ptr body){
        CallObject(reinterpret_cast<GetObject>(mem::game+OwnerMethod.rva),c)!=body||!actor.Matches(body))return 0;
     return c;
 }
-inline bool Eligible(const Actor& actor,Ptr body,const nr_enemy::View& view,Id scope,Id now){
+inline bool Eligible(const Actor& actor,Ptr body,const nr_enemy::View& view,Id scope,Id now,enemy_shots::Gate* failure=nullptr){
     unsigned index{};enemy_animation::Map map{};
-    return enemy_animation::Find(body,0,0,index,map)&&map.scope==scope&&map.id==actor.id&&map.peerId==view.peerId&&
-        map.generation==actor.handle.generation&&map.spawner==view.key.spawner&&map.occurrence==view.key.occurrence&&
-        !(enemy_animation::localMeleeOwnsRoot&&enemy_animation::localMeleeOwnsRoot(map,now))&&
-        !paired_melee::channel.Protect(map,now);
+    using enum enemy_shots::Gate;
+    const auto fail=[&](enemy_shots::Gate reason){if(failure)*failure=reason;return false;};
+    if(!enemy_animation::Find(body,0,0,index,map)||map.scope!=scope||map.id!=actor.id||map.peerId!=view.peerId)return fail(Map);
+    if(map.generation!=actor.handle.generation)return fail(Generation);
+    if(map.spawner!=view.key.spawner||map.occurrence!=view.key.occurrence)return fail(Map);
+    if(enemy_animation::localMeleeOwnsRoot&&enemy_animation::localMeleeOwnsRoot(map,now))return fail(LocalAction);
+    return !paired_melee::channel.Protect(map,now)||fail(PairedAction);
 }
 inline bool Ordered(Ptr controller,Id requested){
     if(native_join::practiceProfile||!enemies::worldActive||!native_join::shared.actorAllowed)return false;

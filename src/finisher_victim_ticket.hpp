@@ -2,6 +2,8 @@
 #include <atomic>
 #include <cstdint>
 
+namespace standalone::finisher_release { inline std::atomic<bool> enabled{true}; }
+
 namespace standalone::finisher_victim {
 using Id=std::uint64_t;
 inline std::atomic<bool> enabled{};

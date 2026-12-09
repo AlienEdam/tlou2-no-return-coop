@@ -322,7 +322,12 @@ def combat(statuses, keys, target):
                           refusedByReason={k:v for k,v in h.items() if k not in ("received","applied")},
                           population="occurrence counters" if full else "retained receipts, lower bounds")
     fired = sum(host[k] for k in ("host-emitted","host-unpublished","host-fired-without-relay"))
-    return dict(hostShotsAtGuest=dict(fired=fired if available["host"] else None,
+    service = gun_tables["guest"].get("shotService")
+    evidence = {}
+    if service is not None:
+        evidence["shotService"] = [row for row in service["rows"] if tuple(row["target"]) in keys and row["targetPlayer"] == 1]
+        evidence["serviceRowsDroppedAllTargets"] = service["dropped"]
+    return dict(hostShotsAtGuest=dict(**evidence, fired=fired if available["host"] else None,
                 received=guest["guest-received"] if current else None,
                 receivedLowerBound=len(received_inferred) if available["guest"] and not current else None,
                 presented=guest["guest-emitted"]+guest["multiple-emissions"] if available["guest"] else None,
