@@ -134,7 +134,7 @@ struct ReceiverService {
 enum class ShotPrecondition:std::uint8_t;
 struct ShotRetry {
     ShotPrecondition reason{};
-    unsigned refusals{};
+    unsigned servicePasses{};
     bool ordinary{};
 };
 struct Progress {Stamp victim{};float before{};bool issued{};std::uint64_t otherBefore{},oursBefore{};Source source{};BulletApplication bullet{};MeleeApplication melee{};WoundReadback wound{};bool knifeReadbackOnly{};ReceiverService service{};const char* firstRefusal{};ShotRetry terminalRetry{};};

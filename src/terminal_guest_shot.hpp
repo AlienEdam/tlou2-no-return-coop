@@ -42,19 +42,18 @@ static_assert(ShotPreconditionNames.size()==static_cast<unsigned>(ShotPreconditi
 inline std::array<std::atomic<unsigned>,ShotPreconditionNames.size()> lethalPreconditionFallback{};
 // Three service passes normally span 90 ms, within the 3000 ms damage window.
 // If the next 45 ms check would miss that window, re-observe for fallback now.
-inline constexpr unsigned MaxLethalAttempts=3;
-inline void PreconditionRefused(Progress& p,ShotPrecondition why){
+inline constexpr unsigned LethalRetryPasses=3;
+inline bool SelectOrdinaryFallback(Progress& p){
     auto& retry=p.terminalRetry;
-    retry.reason=why;
-    ++retry.refusals;
-    p.bullet.waitReason=ShotPreconditionNames[static_cast<unsigned>(why)];
+    if(p.issued||retry.ordinary||retry.reason==ShotPrecondition::None)return false;
+    ++retry.servicePasses;
     const auto& service=p.service;
     const bool lastChance=service.received&&service.lastCheck>=service.received&&
         service.lastCheck-service.received+service.senderAge>=LifeMs-ObserveMs;
-    if(!retry.ordinary&&(retry.refusals>=MaxLethalAttempts||lastChance)){
-        retry.ordinary=true;
-        ++lethalPreconditionFallback[static_cast<unsigned>(why)];
-    }
+    if(retry.servicePasses<LethalRetryPasses&&!lastChance)return false;
+    retry.ordinary=true;
+    ++lethalPreconditionFallback[static_cast<unsigned>(retry.reason)];
+    return true;
 }
 inline bool IssuedShot(ShotOutcome outcome,BulletApplication& application){
     if(outcome==ShotOutcome::NotEntered)return false;

@@ -196,7 +196,10 @@ class HostResolver {
             if constexpr(requires{game.Issue(e,current,amount,ShotRoute::Ordinary,why);}){
                 const auto route=p.terminalRetry.ordinary?ShotRoute::Ordinary:TerminalShotRoute(e,current.health);
                 const bool entered=game.Issue(e,current,amount,route,why);
-                if(!entered&&route==ShotRoute::Lethal&&why!=ShotPrecondition::None)PreconditionRefused(p,why);
+                if(!entered&&route==ShotRoute::Lethal&&why!=ShotPrecondition::None){
+                    p.terminalRetry.reason=why;
+                    p.bullet.waitReason=ShotPreconditionNames[static_cast<unsigned>(why)];
+                }
                 return entered;
             }else return game.Issue(e,current,amount);
         };
@@ -224,10 +227,10 @@ class HostResolver {
     }
 public:
     template<class Game> Result Step(const Event& e,Progress& p,Game& game){
-        const bool alreadyOrdinary=p.terminalRetry.ordinary;
         const auto result=StepOnce(e,p,game);
-        // A pre-entry failure may invalidate the HP and actor we just inspected.
-        if(result==Result::Retry&&!alreadyOrdinary&&p.terminalRetry.ordinary)return StepOnce(e,p,game);
+        // Even a temporarily unavailable observation spends a pass after the first refusal.
+        // Re-enter the normal observation gates before permitting the ordinary debit.
+        if(result==Result::Retry&&SelectOrdinaryFallback(p))return StepOnce(e,p,game);
         return result;
     }
 };

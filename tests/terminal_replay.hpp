@@ -200,6 +200,19 @@ inline void DispatchRecovery(){
         Check(resolver.Step(shot,p,host)==Result::Applied&&host.attempts==1&&host.ordinary==1&&
               host.ordinaryInspection>host.lastRefusalInspection,"late arrival uses its last open issue interval");
     }
+    {
+        h::HostResolver resolver;h::Progress p{};ShotHost host(shot,ShotCase::GenerationMissing);
+        Check(resolver.Step(shot,p,host)==Result::Retry,"pre-entry refusal starts the service budget");
+        host.live.state=h::Health::Wait;host.now+=45;
+        Check(resolver.Step(shot,p,host)==Result::Retry&&!p.terminalRetry.ordinary,"one temporarily unavailable observation");
+        host.now+=45;
+        Check(resolver.Step(shot,p,host)==Result::Retry&&p.terminalRetry.ordinary&&host.attempts==1&&
+              !host.ordinary&&!host.deaths,"unavailable observations consume the bound without debiting");
+        host.book->ObserveHostGeneration(host.row,host.live.victim.generation,host.now);host.live.state=h::Health::Alive;
+        host.now+=45;
+        Check(resolver.Step(shot,p,host)==Result::Applied&&host.attempts==1&&!host.dispatches&&
+              host.ordinary==1&&host.credits==1,"recovered authority permits only the selected ordinary path");
+    }
     std::puts("PASS r342 persistent lethal precondition gives one ordinary kill on fresh HP before expiry");
     {
         const auto before=count(Predicate::HpChanged);
