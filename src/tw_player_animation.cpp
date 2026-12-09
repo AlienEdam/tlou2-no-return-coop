@@ -534,6 +534,10 @@ bool ReturningPerformer(uintptr_t actor,uintptr_t ac,const clicker_pose::Demand&
         Rd<uintptr_t>(k.instance+0x28)==k.resource&&Rd<uintptr_t>(k.instance+0xd8)==k.hierarchy&&
         Rd<uintptr_t>(k.resource+0x50)==k.hierarchy&&tw_player_paired::Ordinary(actor);
 }
+uintptr_t VictimProgram(uintptr_t actor,uintptr_t control,uintptr_t ctx,uintptr_t list,
+                       const clicker_pose::Demand& demand,VictimCurrent current,bool& missing){
+    return DrawPlayerRole(actor,control,ctx,list,demand,missing,false,0,current);
+}
 static uintptr_t CreateBaseFrame(bool remote,uintptr_t actor,uintptr_t ac,uintptr_t ctx,uintptr_t list,NativeCreate original){
     if(!original)return 0;
     const auto s=remote?1u:0u;

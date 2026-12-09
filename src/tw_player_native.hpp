@@ -5,6 +5,7 @@
 #include "tw_player_inputs.hpp"
 #include "partner_backpack.hpp"
 #include "tw_player_locator.hpp"
+#include "partner_velocity.hpp"
 #include "tw_player_weapon.hpp"
 #include "bystander_lease.hpp"
 #include "player_gait_rest.hpp"
@@ -133,9 +134,11 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     player_traversal::watchedCopy.store(0,std::memory_order_relaxed);
     player_traversal::journal.Frame(tick);
     tw_trace::tape.BeginTick(lease?lease->traceId:0,tick);
+    if(partner_velocity::enabled&&(!lease||!native_join::shared.actorAllowed))partner_velocity::Bind({},frameNumber,0);
     if(!lease||!native_join::shared.actorAllowed){partner_collision::native::Clear(partner_collision::Reason::NoSession);r97_players::CollectHideout(0);r97_players::ShowHideout(0,{});contactSamples={};r97_players::StateAlive(false);tw_player_inputs::Reset();return;}
     const auto local=mem::Resolve(lease->local),partner=mem::Resolve(lease->partner);
     if(!SeatsCurrent(local,partner)||!ReplicaReady(partner,lease->look)){
+        if(partner_velocity::enabled)partner_velocity::Bind({},frameNumber,0);
         partner_collision::native::Clear(partner_collision::Reason::Changed);
         r97_players::CollectHideout(0);r97_players::ShowHideout(0,{});
         contactSamples={};
@@ -175,6 +178,13 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     tw_state::Frame outgoing;
     const bool inputs=tw_player_inputs::ReadLocal(local,frameNumber,outgoing.flags,seconds);
     const bool haveDelta=inputs||tw_player_inputs::FrameDelta(seconds);
+    if(partner_velocity::enabled.load(std::memory_order_relaxed)){
+        const auto encounter=scope&&scope->ticket==lease->ticket&&partner_velocity::encounterFor?
+            partner_velocity::encounterFor(scope->host,scope->guest,lease->place.start):0;
+        partner_velocity::Identity id{};
+        if(encounter)id={scope->host,scope->guest,lease->place.start,encounter,lease->partner.slot,lease->partner.generation,partner};
+        partner_velocity::Bind(id,frameNumber,haveDelta?seconds:0);
+    }
     if(haveDelta)r97_players::FrameDelta(seconds);
     tw_state::Remote latest;
     const bool haveRemote=tw_state::frames.Pump(lease->ticket,lease->place,lease->look,partner,&latest);
@@ -360,6 +370,9 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
             locator.rotation=shown.rotation;
         }
         submittedY=locator.position[1];
+        partner_velocity::RootSpan submission(partner,partner_velocity::Event::Submit,tw_player_locator::ObjectSetter.rva,reinterpret_cast<std::uintptr_t>(_ReturnAddress()),
+            static_cast<unsigned>(rootAccess.mode),static_cast<unsigned>(policyGate),draw.sourceSeq,
+            now>=latest.received?now-latest.received:0,true,locator.position.data());
         placed=ApplyLocator(partner,locator,expected,[&]{
             if(!generalOwner&&rootAccess.mode==tw_player_root_owner::RootMode::Ordinary&&!rootAccess.traversal.signal)return !playback_options::Holds(partner,GetTickCount64());
             const auto at=GetTickCount64();
@@ -368,6 +381,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
                    tw_player_root_owner::Fresh(at,latest.received)&&tw_player_root_owner::HasLife(partner,life)&&
                    root::StillPermitted(partner,at,rootAccess);
         });
+        submission.Finish(partner_velocity::Event::Readback,partner+0x130);
     }
     if(!SeatsCurrent(local,partner)||lease!=publishedBinding.load())return;
     if(placed&&rootAccess.mode==tw_player_root_owner::RootMode::Ordinary&&bystander::WantsOrdinary(0)){

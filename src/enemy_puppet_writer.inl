@@ -31,9 +31,27 @@ enemy_puppet::Decision DrivePuppet(const enemy_animation::Map& map,infected_arch
         if(witness)witness->disposition=enemy_puppet::Names[static_cast<unsigned>(d)];
         return d;
     };
+    using B=prototype_decisions::Binding;
+    const bool trace=prototype_decisions::tracePuppet.load(std::memory_order_relaxed)&&
+        site==enemy_puppet::Site::Setter&&infected_archetype::Runner(map.spawner);
+    B reason=B::Ready;
+    const auto binding=[&](B why){
+        const auto result=finish(D::Binding);
+        if(trace){
+            prototype_decisions::runners.Note({map.scope,map.spawner,map.occurrence,map.peerId,map.id,map.generation},why);
+            if(witness)witness->disposition=prototype_decisions::reasons[static_cast<unsigned>(why)];
+        }
+        return result;
+    };
     Track track{};
-    if(!frame||!worldActive||enemy_animation::host||native_join::practiceProfile||!enemy_animation::nativeCommands||
-       !native_join::shared.actorAllowed||!LookupTrack(map,now,track)||!track.ordinaryInfected)return finish(D::Binding);
+    if(!frame)return binding(B::Frame);
+    if(!worldActive)return binding(B::World);
+    if(enemy_animation::host)return binding(B::Host);
+    if(native_join::practiceProfile)return binding(B::Practice);
+    if(!enemy_animation::nativeCommands)return binding(B::Commands);
+    if(!native_join::shared.actorAllowed)return binding(B::Actors);
+    if(!LookupTrack(map,now,track,trace?&reason:nullptr))return binding(reason);
+    if(!track.ordinaryInfected)return binding(B::Family);
     auto& h=rootHistory[track.rosterSlot];
     std::optional<ReleaseRoot> lock;
     if(TryAcquireSRWLockExclusive(&h.lock)){
@@ -53,22 +71,34 @@ enemy_puppet::Decision DrivePuppet(const enemy_animation::Map& map,infected_arch
     const auto bound=[&](const Track& live,std::uint64_t at){
         const auto route=channel.Raw();
         const auto v=book.TryTrialAt(track.rosterSlot);
-        return !route.host&&link.Same(route)&&link.hostBoot==route.hostBoot&&link.joinBoot==route.joinBoot&&
-            route.Fresh(at)&&route.run==live.key.run&&route.encounter==live.key.encounter&&
-            (channel.PeerCapabilities()&nr_enemy::CapAuthority)&&live.ordinaryInfected&&
-            live.key==track.key&&live.binding==track.binding&&live.peerId==map.peerId&&live.ownership==track.ownership&&
-            live.rosterSlot==track.rosterSlot&&live.admission==track.admission&&live.admission.Read()==word&&
-            (!live.admission.gate||(word&&ordinary_binding::Gate::State(word)==ordinary_binding::Mode::Ready&&pastFence(at)))&&
-            (!job||(job->admission==live.admission&&job->room==enemy_death::Room{route.hostBoot,route.joinBoot,route.run,route.encounter,live.key.book}))&&
-            v.key==live.key&&v.paired&&v.peerId==map.peerId&&v.alive&&v.peerAlive&&!v.friendly&&!v.killed&&!v.peerKilled&&
-            worldActive&&native_join::shared.actorAllowed&&!enemy_animation::host&&!native_join::practiceProfile&&enemy_animation::nativeCommands&&
-            map.scope==scopeVersion.load()&&enemy_animation::StillMapped(map,map.handle)&&enemy_animation::GuestControls(map,live.binding);
+        const auto failed=[&](B why){reason=why;return false;};
+        if(route.host||!link.Same(route)||link.hostBoot!=route.hostBoot||link.joinBoot!=route.joinBoot)return failed(B::Epoch);
+        if(!route.Fresh(at))return failed(B::Freshness);
+        if(route.run!=live.key.run||route.encounter!=live.key.encounter)return failed(B::Epoch);
+        if(!(channel.PeerCapabilities()&nr_enemy::CapAuthority))return failed(B::Capability);
+        if(!live.ordinaryInfected)return failed(B::Family);
+        if(live.key!=track.key||live.binding!=track.binding||live.peerId!=map.peerId)return failed(B::Identity);
+        if(live.ownership!=track.ownership)return failed(B::Ownership);
+        if(live.rosterSlot!=track.rosterSlot)return failed(B::Roster);
+        if(live.admission!=track.admission||live.admission.Read()!=word||
+           (live.admission.gate&&(!word||ordinary_binding::Gate::State(word)!=ordinary_binding::Mode::Ready||!pastFence(at))))return failed(B::Admission);
+        if(job&&(job->admission!=live.admission||job->room!=enemy_death::Room{route.hostBoot,route.joinBoot,route.run,route.encounter,live.key.book}))return failed(B::Job);
+        if(v.key!=live.key||!v.paired||v.peerId!=map.peerId||!v.alive||!v.peerAlive||v.friendly||v.killed||v.peerKilled)return failed(B::Roster);
+        if(!worldActive)return failed(B::World);
+        if(!native_join::shared.actorAllowed)return failed(B::Actors);
+        if(enemy_animation::host)return failed(B::Host);
+        if(native_join::practiceProfile)return failed(B::Practice);
+        if(!enemy_animation::nativeCommands)return failed(B::Commands);
+        if(map.scope!=scopeVersion.load())return failed(B::Scope);
+        if(!enemy_animation::StillMapped(map,map.handle))return failed(B::Handle);
+        if(!enemy_animation::GuestControls(map,live.binding))return failed(B::GuestControl);
+        return true;
     };
     const auto owner=OrdinaryRootOwner(track,map,now);
     if(witness)witness->rootAction=owner;
     if(!owner.Allowed())return refuse(owner.reason==R::Signed?D::Signed:owner.Unknown()?D::Unknown:D::Controller);
     if(owner.move&&r97_melee::RecordedInfectedReaction(owner.move))return refuse(D::Reaction);
-    if(!bound(track,now))return refuse(D::Binding);
+    if(!bound(track,now)){if(lock)h.puppet={};return binding(reason);}
     const auto sight=PuppetStunBinding(map,track);
     const auto stunned=[&](std::uint64_t at){
         const auto state=r15_awareness::channel.authority.ReadGuestState(link,map.scope,sight,at);

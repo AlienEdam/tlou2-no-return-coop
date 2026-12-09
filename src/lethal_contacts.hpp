@@ -1,5 +1,5 @@
 #pragma once
-#include "hit_types.hpp"
+#include "terminal_guest_shot.hpp"
 #include "lib/run-join/encounter-join/native_death_delay.hpp"
 #include "lib/enemy/types.hpp"
 #include <atomic>
@@ -121,6 +121,15 @@ inline std::string DispatchJson(){
     }
     out<<"]}";return out.str();
 }
+// A single critical section joins the two ownership claims. If the roster
+// cannot reserve the debit, the other death path can still claim this contact.
+template<class Reserve> bool ClaimShot(unsigned index,const Key& key,std::uint64_t serial,Reserve reserve){
+    std::lock_guard guard(lock);auto* slot=Bound(index,key);
+    if(!slot||slot->issued||slot->ambiguous||(slot->serial&&slot->serial!=serial)||!reserve())return false;
+    slot->serial=serial;slot->issued=true;return true;
+}
+inline std::array<std::atomic<unsigned>,static_cast<unsigned>(hits::ShotRoute::Count)> shotFallback{};
+inline std::atomic<unsigned> terminalGuns{},terminalHeadshots{};
 inline std::atomic<unsigned> weaponOnlyHeadshotFlag{};
 inline std::string Status(){
     constexpr std::array causeNames{"unknown","gun","headshot","melee","finisher","explosive"};
@@ -130,7 +139,13 @@ inline std::string Status(){
         for(unsigned i=0;i<names.size();++i){if(i)out+=",";out+="\""+std::string(names[i])+"\":"+std::to_string(totals[i].load());}
         return out+"}";
     };
-    return "{\"dispatches\":"+DispatchJson()+",\"weaponOnlyHeadshotFlag\":"+std::to_string(weaponOnlyHeadshotFlag.load())+",\"issuedByCause\":"+counts(causeNames,causes)+",\"weaponOnlyByCause\":"+counts(causeNames,weaponOnly)+
+    std::string fallback="{";
+    for(unsigned i=2;i<shotFallback.size();++i){
+        if(i>2)fallback+=",";
+        fallback+="\""+std::string(hits::ShotReasons[i])+"\":"+std::to_string(shotFallback[i].load());
+    }
+    return "{\"terminalGuestShots\":{\"gun\":"+std::to_string(terminalGuns.load())+",\"headshot\":"+
+        std::to_string(terminalHeadshots.load())+",\"fallbacks\":"+fallback+"}},\"dispatches\":"+DispatchJson()+",\"weaponOnlyHeadshotFlag\":"+std::to_string(weaponOnlyHeadshotFlag.load())+",\"issuedByCause\":"+counts(causeNames,causes)+",\"weaponOnlyByCause\":"+counts(causeNames,weaponOnly)+
         ",\"zeroHpByCause\":"+counts(causeNames,nativeDeaths)+",\"detail\":"+counts(detailNames,details)+
         ",\"returned\":"+std::to_string(returned.load())+",\"acceptedByStock\":"+std::to_string(accepted.load())+",\"faulted\":"+std::to_string(faulted.load())+
         ",\"zeroHpReadbacks\":"+std::to_string(nativeZero.load())+",\"heldWeaponFallback\":"+

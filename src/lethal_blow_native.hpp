@@ -28,7 +28,7 @@ inline bool Fire(gc::Dispatch dispatch,gc::WeaponAttack& attack,std::uintptr_t b
 }
 template<class Current,class Reserve,class Abandon,class Claim>
 bool Apply(std::uintptr_t base,enemies::Game& game,const peer_death_damage::Target& t,const nr_enemy::Link& link,
-           hits::Blow hit,Current current,peer_death_damage::Receipt& receipt,Reserve reserve,Abandon abandon,Claim claim,const lethal_contacts::Key& evidenceKey={}){
+           hits::Blow hit,Current current,peer_death_damage::Receipt& receipt,Reserve reserve,Abandon abandon,Claim claim,const lethal_contacts::Key& evidenceKey={},bool* returnedNative=nullptr){
     const auto slot=mem::Seat(1);const auto body=mem::Resolve(slot);
     const auto source=gc::Identify(body);
     const auto bound=[&]{
@@ -83,6 +83,7 @@ bool Apply(std::uintptr_t base,enemies::Game& game,const peer_death_damage::Targ
     auto* previous=lethal_contacts::dispatch.Set(&observed);
     const auto blow=note(Activity::BlowEntered,0);
     const bool returned=Fire(gc::original,attack,t.body,result);
+    if(returnedNative)*returnedNative=returned;
     note(returned?Activity::BlowReturned:Activity::BlowFault,blow);
     lethal_contacts::dispatch.Set(previous);
     if(returned&&result)++lethal_contacts::accepted;
@@ -92,6 +93,49 @@ bool Apply(std::uintptr_t base,enemies::Game& game,const peer_death_damage::Targ
     observed.hpBefore=static_cast<float>(before);observed.hpAfter=static_cast<float>(receipt.after.value_or(-1));
     observed.returned=returned;observed.zero=receipt.after&&*receipt.after<=0;
     lethal_contacts::Record(observed);
+    return true;
+}
+// Enter from the existing signed hit resolver, after its paired-action and HP gates.
+inline bool HostShot(gc::NativeHost& host,const hits::Event& event,const hits::Observation& seen){
+    const auto body=host.address;
+    const auto target=peer_death_damage::Identify(body,event.target.hostId);
+    const auto link=enemies::CurrentLink();
+    const lethal_contacts::Key key{event.scope,event.target,seen.victim};
+    const auto current=[&]{
+        const auto row=enemies::book.TrialAt(seen.slot);
+        return host.Current(event)&&row.key==host.row.key&&row.alive&&!row.killed&&!row.friendly&&
+            row.paired&&row.peerId==event.target.guestId&&(!row.reportedShot||row.reportedShot==event.serial)&&
+            row.key.book==seen.victim.book&&row.observedHostGeneration==seen.victim.generation&&
+            target.actor==host.victim&&target.actor.handle.slot==seen.victim.entry&&
+            target.actor.handle.generation==seen.victim.generation&&target.component==seen.victim.component&&
+            target.Same()&&peer_death_damage::ReadHp(mem::game,target.component)==seen.health;
+    };
+    if(!target.body||!peer_death_damage::Supported(mem::game,target)||!current())return false;
+    enemies::Game game{host.context};
+    const auto reserve=[&]{
+        return game.PeerDeathState(target.actor.id)==encounter_join::PeerDeath::Ready&&current();
+    };
+    const auto claim=[&]{return lethal_contacts::ClaimShot(seen.slot,key,event.serial,[&]{
+        return enemies::book.ReserveHostHitDeath(host.row,event.target.guestId,GetTickCount64(),event.serial);
+    });};
+    peer_death_damage::Receipt receipt{};
+    const auto source=mem::Seat(1);const auto shooter=mem::Resolve(source);
+    const enemy_wound_surface::OwnerScope observed(shooter,body,event.blow.weapon,true);
+    bool returned=false;
+    if(!Apply(mem::game,game,target,link,event.blow,current,receipt,reserve,[]{},claim,key,&returned))return false;
+    auto& applied=host.bulletApplication;
+    applied.entered=applied.terminalDispatched=true;
+    applied.returned=applied.terminalReturned=returned;
+    applied.before=seen.health;
+    if(receipt.after){applied.readHealth=true;applied.after=static_cast<float>(*receipt.after);}
+    if(receipt.after&&*receipt.after==0){
+        host.NoteLethal(event,true);
+        gc::NoteBullet(host.row.key,event.target.guestId,event.serial,GetTickCount64(),encounter_join::BulletPhase::HostApplied);
+    }
+    host.issuedSource={source.slot,source.generation,gc::Identify(shooter).id};
+    if(event.blow.cause==hits::BlowCause::Headshot)++lethal_contacts::terminalHeadshots;
+    else ++lethal_contacts::terminalGuns;
+    ++gc::hostBulletDispatches;++gc::dispatches;
     return true;
 }
 }

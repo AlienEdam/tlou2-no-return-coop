@@ -1,0 +1,90 @@
+#include "tw_player_locator.hpp"
+#include "partner_velocity.hpp"
+#include <intrin.h>
+#include <new>
+
+namespace standalone::partner_velocity {
+namespace mem=native_join::native;
+using Pin=tw_player_locator::Pin;
+inline constexpr Pin pins[]{
+    {"player probe velocity in player space",0xdade90,133,0x64c173d76e8e074dULL},
+    {"controller reset",0x1d36370,794,0x0d1408d1e536e2e5ULL},
+    {"controller velocity assignment",0x1d379f0,13,0xe752ce1d5036305fULL},
+    {"controller velocity adjustment",0x1d37a00,104,0x8e71a9867cec9455ULL},
+    {"ground probe inputs and job submission",0x1b0a000,1224,0xd6577ca421145fd9ULL},
+    {"ground probe submits ray",0x1b0a471,5,0xb88d8c9b7e947788ULL},
+    {"mesh job receives calculated ray",0x1643230,587,0xbf16c4c93ce64145ULL}
+};
+extern "C" {
+    void NrVelocityReset();void NrVelocitySet();void NrVelocityAdjust();void NrVelocityProbe();
+    void* NrVelocityTargets[4]{};
+}
+struct WriterFrame { Journal* journal;W controller,prior;Row row; };
+static_assert(sizeof(WriterFrame)<=384);
+static bool Current(const Identity& id){
+    const auto slot=mem::Seat(1);
+    return id.body&&slot.slot==id.handle&&slot.generation==id.generation&&mem::Resolve(slot)==id.body&&
+        mem::Player(0)!=id.body&&who.load()==id;
+}
+extern "C" void NrVelocityBefore(WriterFrame* storage,W controller,unsigned method,W caller){
+    const auto error=GetLastError();
+    auto* f=::new(storage) WriterFrame;
+    f->journal=nullptr;
+    const auto id=who.load();W live{};
+    if(auto* j=journal.load();j&&id.body&&Current(id)&&mem::Read(id.body+0x50c0,live)&&live==controller){
+        f->journal=j;f->controller=controller;f->prior=parent;
+        auto& r=f->row;r=Start(id,Event::WriterBefore,++calls);parent=r.invocation;
+        r.site=pins[method+1].rva;Caller(r,caller);++inside;
+        Sample(r,controller+0x5a0,Velocity,r.velocity);Put(*j,r);
+    }
+    SetLastError(error);
+}
+extern "C" void NrVelocityAfter(WriterFrame* f){
+    const auto error=GetLastError();
+    if(auto* j=f->journal){
+        auto& r=f->row;r.event=static_cast<W>(Event::WriterAfter);W live{};
+        r.previous=r.velocity;r.fields=(r.fields&Interval)|((r.fields&Velocity)?Previous:0);
+        if(Current(r.actor)&&mem::Read(r.actor.body+0x50c0,live)&&live==f->controller){
+            Sample(r,live+0x5a0,Velocity,r.velocity);
+        }else ++j->missing;
+        Put(*j,r);--inside;parent=f->prior;
+    }
+    SetLastError(error);
+}
+extern "C" void NrVelocityRay(W actor,const Vec* consumed,const Vec* ray,float seconds){
+    const auto error=GetLastError();const auto id=who.load();
+    if(auto* j=journal.load();j&&id.body==actor&&Current(id)){
+        Row r=Start(id,Event::Probe,++calls);r.site=pins[5].rva;r.callerModule=1;r.caller=pins[5].rva;
+        r.interval=std::bit_cast<unsigned>(seconds);r.fields|=Interval;
+        Sample(r,reinterpret_cast<W>(consumed),Velocity,r.velocity);Vec point{};
+        if(mem::Read(reinterpret_cast<W>(ray),point)){
+            r.ray=Bits(point);r.fields|=Ray;
+            const float length=point[0]*point[0]+point[1]*point[1]+point[2]*point[2];
+            r.squared=std::bit_cast<unsigned>(length);
+        }else ++j->missing;
+        Put(*j,r);
+    }
+    SetLastError(error);
+}
+bool Prepare(W base){
+    if(!enabled.load())return true;
+    for(const auto& pin:pins)if(!tw_player_inputs::detail::Matches(base,pin))return false;
+    if(!tw_player_locator::MatchImagePointers(base,[&](auto image){
+        W getter{};return mem::Read(base+tw_player_locator::PlayerVtable+0x6a8,getter)&&getter==image+pins[0].rva;
+    }))return false;
+    const auto* dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    game=base;gameSize=reinterpret_cast<const IMAGE_NT_HEADERS*>(base+dos->e_lfanew)->OptionalHeader.SizeOfImage;
+    readVec=[](W at,Vec& v){return mem::Read(at,v);};sameActor=Current;
+    const std::array observers{&NrVelocityReset,&NrVelocitySet,&NrVelocityAdjust};
+    unsigned registered=0;
+    for(;registered<observers.size();++registered){
+        if(MH_CreateHook(reinterpret_cast<void*>(base+pins[registered+1].rva),reinterpret_cast<void*>(observers[registered]),
+                         &NrVelocityTargets[registered])!=MH_OK)break;
+    }
+    NrVelocityTargets[3]=reinterpret_cast<void*>(base+pins[6].rva);
+    if(registered==3&&MH_CreateCallHook(reinterpret_cast<void*>(base+pins[5].rva),NrVelocityTargets[3],
+                                         reinterpret_cast<void*>(&NrVelocityProbe))==MH_OK)return true;
+    while(registered)MH_RemoveHook(reinterpret_cast<void*>(base+pins[registered--].rva));
+    return false;
+}
+}

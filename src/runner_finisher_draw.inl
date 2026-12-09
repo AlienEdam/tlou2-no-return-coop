@@ -49,7 +49,7 @@ inline void Arm(void* context,const nr_enemy::Link& link,Id scope,Id now,const b
            w.clip==s.clips[1]&&r.target==s.target){
             if(current.load()!=w||!Bound(w))return;
             r.lastWire=f.sequence;
-            if(f.released&&!r.released){r.released=now;r.releaseWire=f.sequence;through.store(now+300);}
+            if(f.released&&!r.released){r.released=now;r.releaseWire=f.sequence;through.store(now+(finisher_victim::enabled.load()&&!owner?4000:300));}
             else if(!r.released)through.store(now+4000);
             return;
         }

@@ -2,6 +2,7 @@
 import argparse
 import csv
 import json
+import math
 from pathlib import Path
 import struct
 
@@ -25,7 +26,9 @@ def decode(path, catalog=None):
     data=Path(path).read_bytes()
     words=memoryview(data).cast("Q")
     group_end = PREFIX_WORDS+9+256*17
-    process = len(words)==group_end+2+128*14 and words[group_end]==0x31534f52504c524e
+    process_end = group_end+2+128*14
+    velocity = len(words)==process_end+7+256*43 and words[process_end]==0x31564c4556524e
+    process = (len(words)==process_end or velocity) and words[group_end]==0x31534f52504c524e
     extended = (len(words)==group_end or process) and words[PREFIX_WORDS]==0x315052475443414e
     if (len(words)!=PREFIX_WORDS and not extended) or tuple(words[:2])!=(0x31474e495246524e,1):
         raise ValueError("Invalid Standalone freeze ring header or size")
@@ -74,6 +77,34 @@ def decode(path, catalog=None):
             row["event"]=PROCESS_EVENTS[row["event"]]
             row["inCompactionOnThisThread"]=bool(row["inCompactionOnThisThread"])
         result["processActivity"]=activity
+    if velocity:
+        scalars = ("qpc","tick","frame","threadId","event","invocation","parent","siteRva","callerModule",
+                   "caller","network","mode","reason","packet","age","hostBoot","guestBoot","run","encounter",
+                   "handle","generation","body","interval","fields","overlap")
+        vectors = ("previous","requested","readback","velocity","rayStart")
+        keys = scalars+tuple(f"{v}{n}" for v in vectors for n in range(3))+("squared","limit")
+        events = ("birth","retired","root-submit","root-readback","commit-before","commit-after",
+                  "writer-before","writer-after","probe")
+        velocity_rows = ring(process_end+6,256,keys)
+        def floating(raw):
+            value = struct.unpack("<f",struct.pack("<I",raw & 0xffffffff))[0]
+            return value if math.isfinite(value) else None
+        for row in velocity_rows["rows"]:
+            row["event"] = events[row["event"]]
+            row["callerModule"] = ("unresolved","retail","plugin")[row["callerModule"]]
+            fields = row["fields"]
+            for index,v in enumerate(vectors):
+                raw = [row.pop(f"{v}{n}") for n in range(3)]
+                if fields & (1<<index):
+                    row[v] = [floating(x) for x in raw]
+                    row[v+"Bits"] = raw
+            for v in ("interval","squared","limit"):
+                raw = row.pop(v)
+                if v=="limit" or fields & (32 if v=="interval" else 16):
+                    row[v],row[v+"Bits"] = floating(raw),raw
+        velocity_rows.update(zip(("latchedSerial","consumedSerial","missing","overlap","rolled"),
+                                 words[process_end+1:process_end+6]))
+        result["partnerVelocity"] = velocity_rows
     return result
 
 if __name__=="__main__":

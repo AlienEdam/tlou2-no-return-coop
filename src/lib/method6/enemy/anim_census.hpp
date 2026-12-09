@@ -287,6 +287,8 @@ inline std::atomic<std::uint64_t> playerLists{},playerReplayed{},playerPublished
 // Method6 suites and the enemy seats continue to use their own native jobs.
 using StandalonePlayerCreate=std::uintptr_t(__fastcall*)(bool,std::uintptr_t,std::uintptr_t,std::uintptr_t,std::uintptr_t,CreateAnimCmds);
 inline std::atomic<StandalonePlayerCreate> standalonePlayerCreate{};
+using VictimCreate=std::uintptr_t(*)(std::uintptr_t,std::uintptr_t,std::uintptr_t);
+inline std::atomic<VictimCreate> finisherVictimCreate{};
 enum class EnemyJob {Before,Replayed,Native};
 using StandaloneEnemyFrame=bool(*)(unsigned,std::uintptr_t,std::uint64_t,std::uint64_t,EnemyJob);
 inline std::atomic<StandaloneEnemyFrame> standaloneEnemyFrame{};
@@ -327,6 +329,12 @@ inline std::uintptr_t PlayerHook(unsigned index,std::uintptr_t ac,std::uintptr_t
 template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uintptr_t ctx,std::uintptr_t list,Lookup lookup,
                                                      bool preferNative=false,bool* usedPeer=nullptr){
     if(!armed.load(std::memory_order_relaxed)||!ac||!list)return PlayerOrNative(ac,ctx,list);
+    if(const auto build=finisherVictimCreate.load(std::memory_order_acquire)){
+        const auto error=GetLastError();
+        const auto result=build(ac,ctx,list);
+        SetLastError(error);
+        if(result){if(usedPeer)*usedPeer=true;return result;}
+    }
     if(const auto role=standaloneFrameRole.load(std::memory_order_acquire)){
         std::uintptr_t actor{};
         const auto seat=role(ac,actor);

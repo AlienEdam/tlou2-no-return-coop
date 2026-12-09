@@ -2,6 +2,8 @@
 #include "signed_stage_rule.hpp"
 #include "rendered_stage.hpp"
 #include "host_frame_cost.hpp"
+#include "prototype_decisions.hpp"
+#include "player_melee_names.hpp"
 #include <map>
 #include <algorithm>
 #include <deque>
@@ -18,6 +20,8 @@ class History {
     std::deque<Row> rows_;
     using Key=std::array<Id,5>;
     std::map<Key,Row*> byWire_;
+    std::array<std::map<std::string,Id>,8> flinches_;
+    std::map<Key,unsigned> countedFlinches_;
     static std::string Quote(const char* s){return s?"\""+std::string(s)+"\"":"null";}
     static std::string SampleJson(const Trace::Sample& s){
         const auto reading=[](const Reading& r){
@@ -47,13 +51,37 @@ public:
         if(inserted){
             if(rows_.size()>=256){
                 const auto& old=rows_.front();
-                byWire_.erase(Key{old.hostBoot,old.guestBoot,old.run,old.encounter,old.wire});
+                const Key expired{old.hostBoot,old.guestBoot,old.run,old.encounter,old.wire};
+                countedFlinches_.erase(expired);byWire_.erase(expired);
                 rows_.pop_front();
             }
             found->second=&rows_.emplace_back();
         }
+        if(prototype_decisions::traceFlinch.load(std::memory_order_relaxed)&&!m.ended&&
+           r97_melee::RecordedInfectedReaction(m.name)&&outcome&&
+           (std::string_view(outcome)=="started"||std::string_view(outcome)=="preserved"||
+            std::string_view(outcome)=="expired"||std::string_view(outcome)=="coalesced"||std::string_view(outcome)=="refused")){
+            const auto modes=prototype_decisions::bundle.load(std::memory_order_relaxed)&7u;
+            if(countedFlinches_.try_emplace(key,modes).second){
+                const bool started=std::string_view(outcome)=="started";
+                ++flinches_[modes][started?"started":why?why:outcome];
+            }
+        }
         *found->second={link.hostBoot,link.joinBoot,link.run,link.encounter,m.serial,m.episode,m.phase.index,m.name,
                       m.hostId,m.guestId,arrival,now,trace,outcome,why,m.partnerRelative.has_value()};
+    }
+    std::string Flinches(){
+        std::lock_guard guard(lock_);std::ostringstream out;out<<'[';
+        for(unsigned mode=0;mode<flinches_.size();++mode){
+            if(mode)out<<',';
+            out<<"{\"partnerRoot\":\""<<(mode&1?"owner":"legacy")<<"\",\"pairPlayback\":\""<<(mode&2?"reference":"native")
+               <<"\",\"enemyMotion\":\""<<(mode&4?"puppet":"local")<<"\",\"decisions\":{";
+            bool comma=false;for(const auto& [why,n]:flinches_[mode]){
+                if(comma)out<<',';comma=true;out<<'"'<<why<<"\":"<<n;
+            }
+            out<<"}}";
+        }
+        out<<']';return out.str();
     }
     std::string Json(){
         decltype(rows_) snapshot;

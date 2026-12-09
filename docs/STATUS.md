@@ -1,5 +1,7 @@
 # Status
 
+r342 routes a fully measured terminal guest gunshot through one stock lethal attack on the host. Incomplete contact uses the existing debit and reports the missing field. Under `[NoReturnStandalone]`, `FinisherVictimHold=1` keeps the bound signed victim clip through the remote player’s END. `TracePartnerVelocity=1` adds the displayed partner journal to crash and freeze captures. `TracePuppetBinding=1` and `TraceFlinchDecisions=1` report runner refusal predicates and flinch outcomes by mode. All four switches default to 0.
+
 The combined release guards rescue evaluation and partner camera requests, can reveal a stationary backpack from the owner's signed Holding phase, and links a lethal guest shot to its target during a host grab.
 Stalker copies use bounded root correction by default. Finishers, standing stalker grabs and standing runner escapes can use the owner's measured roots.
 Both seats record traversal height. Under `[NoReturnStandalone]`, `SignedPairPlayback` selects `native` (default) or `reference`, and `PartnerRoot` selects `legacy` (default) or `owner`. An explicit `PartnerRoot` takes precedence over the older `PartnerTraversalRoot` alias. `ExperimentalInfectedRoot` defaults to 0.

@@ -270,7 +270,18 @@ def check(file, emit=False):
     assert target(0xeb9e78) == 0xeb8120
     assert target(0xeb828b) == target(0xeb82e1) == 0x1b25190
     assert target(0xedd34a) == 0xedd010 and functions[0xedd010] == 0xedd1c4
-    result={"ownerMeleeCameraCallTargetsVerified":True,"stockProbeQueueSlots":2,"stockPartnerProbeCycleVerified":True,"stockDefenderRowVerified":True,"retailDifficultyCommitVerified":True,"gameSha256":EXPECTED,"inheritedBindings":count,"standaloneBindings":len(hashes),
+    # Normal player/controller motion path, independently checked against the pinned image.
+    velocity_methods = ((0xdade90,133,0x64c173d76e8e074d),(0x1d36370,794,0x0d1408d1e536e2e5),
+                        (0x1d379f0,13,0xe752ce1d5036305f),(0x1d37a00,104,0x8e71a9867cec9455),
+                        (0x1b0a000,1224,0xd6577ca421145fd9),(0x1643230,587,0xbf16c4c93ce64145))
+    for offset,size,checksum in velocity_methods:
+        assert fnv(read(offset,size))==checksum
+    assert struct.unpack("<Q",read(0x2cfc988+0x6a8,8))[0]==0x140000000+0xdade90
+    assert target(0x1b0a471)==0x1643230
+    controller_writers=(0x1d36370+0x16,0x1d379f0+4,0x1d37a00+0x3e,0x1d37a00+0x55)
+    for store in controller_writers:
+        assert struct.pack("<I",0x5a0) in read(store,12)
+    result={"partnerVelocityStoreRvas":[hex(x) for x in controller_writers],"partnerVelocityGetterAndProbe":True,"ownerMeleeCameraCallTargetsVerified":True,"stockProbeQueueSlots":2,"stockPartnerProbeCycleVerified":True,"stockDefenderRowVerified":True,"retailDifficultyCommitVerified":True,"gameSha256":EXPECTED,"inheritedBindings":count,"standaloneBindings":len(hashes),
             "stockSlotRegistration":True,"retailCallTargetsVerified":True,"pairedCrashHudChainVerified":True,
             "infectedOffGuardSelectorVerified":True,
             "pairedCrashNavigationChainVerified":True,"infectedActorAndDisconnectedHudVerified":True,"r97Contracts":sorted(r97_contracts),

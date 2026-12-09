@@ -42,6 +42,7 @@ struct BulletApplication {
     bool sawMirroredDeath{},healthAlreadySettled{},confirmationOnly{},damageWindowClosed{},reactionOnly{};
     const char* waitReason{};
     bool entered{},returned{},readHealth{},killed{},stockEvent{},guestSource{},anonymousAtEntry{},withheld{};
+    bool terminalDispatched{},terminalReturned{};
     MeleeApplication nativeAttack{};
     std::array<float,4> responsePoint{},responseRay{};
     std::uint32_t responseKind{},responseZone{};

@@ -7,6 +7,7 @@
 #include "bystander_performers.hpp"
 #include "bystander_lease.hpp"
 #include "terminal_tracks.hpp"
+#include "finisher_victim_hold.hpp"
 #include "knife_chain_placement.hpp"
 #include "bystander_wire.hpp"
 #include "bystander_combat.hpp"
@@ -590,6 +591,7 @@ inline void Journal(Id now,const Frame& f,const char* why,float elapsed,float we
     history[written++%history.size()]={now,f.sequence,f.move,writer,why,elapsed,weight};
 }
 inline std::string ReferenceStatus();
+inline std::string VictimHoldStatus();
 inline std::string Status(){
     const auto phases=status_writer::History(status_writer::PhaseEvidence,[]{return evidence::journal.Json();});
     std::lock_guard guard(historyLock);
@@ -622,7 +624,7 @@ inline std::string Status(){
            <<",\"drawsPastFirstFrame\":"<<r97_players::performerPastFirstFrame[role].load(std::memory_order_relaxed)<<'}';
     }
     out<<"],\"finisherRecoveryBody\":"<<r97_players::finisherRecoveryBody.load()<<",\"finisherRecoveryNative\":"<<r97_players::finisherRecoveryNative.load()<<",\"finisherRecoveryHeld\":"<<r97_players::finisherRecoveryHeld.load()
-       <<"},\"handbacks\":"<<handbacks.Status()<<",\"phaseEvidence\":"<<phases<<'}';return out.str();
+       <<"}"<<VictimHoldStatus()<<",\"handbacks\":"<<handbacks.Status()<<",\"phaseEvidence\":"<<phases<<'}';return out.str();
 }
 inline bool ReturnBodyAlive(const ReturnLocator& slot){
     const bool copy=slot.destination==Destination::PlayerStream;
@@ -976,6 +978,7 @@ inline void ObserveClickerStrike(const clips::Script& game,const nr_enemy::Link&
         link,binding.generation),event,wire,s.move);
 }
 #include "pair_reference_playback.inl"
+#include "finisher_victim_native.inl"
 inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scope,Id now,Received row){
     auto& f=row.frame;auto& s=f.move;
     if(watchRunnerFinish)watchRunnerFinish(game.context,link,scope,now,f,false);

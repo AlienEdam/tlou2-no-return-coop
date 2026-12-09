@@ -1,4 +1,5 @@
 #pragma once
+#include "finisher_victim_ticket.hpp"
 #include "signed_stage_history.hpp"
 #include "playback_options.hpp"
 #include "bystander_attack_option.hpp"
@@ -1204,6 +1205,8 @@ public:
         if(Phased())rendered_stage::journal.Route(scope,link.hostBoot,link.joinBoot,link.run,link.encounter);
         if(playerDodges_||victimRoots_)melee_trace::Control(melee_trace::BracketReceive,playerDodges_?1:0,m.serial,scope,!link.host);
         incomingLink_=link;received_=ack_=m.serial;++wireAccepted;
+        if(playerDodges_&&finisher_victim::enabled.load(std::memory_order_relaxed))
+            finisher_victim::received.store({scope_,m.episode,m.serial,m.name,m.spawner,m.ordinal,m.hostId,m.guestId,m.ended});
         if(playerDodges_)pendingPlayer_=m.ended?Queued{}:incoming_.back();
         WatchRender(m,now,false);TraceStage(m,now,"received");
         // Service a fresh authenticated opening/end on the next admitted guest script callback.

@@ -67,6 +67,9 @@ inline bool ConfirmAppliedPlayerDebit(const hits::Event& e,const nr_enemy::View&
         {e.serial,received,generation,e.cause==hits::Cause::Bullet,false},now);
 }
 
+struct NativeHost;
+using TerminalGuestDispatch=bool(*)(NativeHost&,const hits::Event&,const hits::Observation&);
+inline TerminalGuestDispatch terminalGuestDispatch{};
 struct NativeHost {
     void* context{};
     nr_enemy::View row{};
@@ -114,7 +117,7 @@ struct NativeHost {
             const bool liveTerminal=!p.issued&&state==H::Alive&&hits::TerminalImpact(e);
             if(observingIssued||observingGuestDeath||liveTerminal)
                 lastObservation.mirroredGuestShot=enemies::book.MirroredGuestShot(row,e.target.guestId);
-        }else if(e.cause==hits::Cause::SwitchbladeFinishHealth&&lastObservation.state==hits::Health::MirroredGuestKill){
+        }else if((e.cause==hits::Cause::SwitchbladeFinishHealth||p.bullet.terminalDispatched)&&lastObservation.state==hits::Health::MirroredGuestKill){
             lastObservation.mirroredGuestShot=enemies::book.MirroredGuestShot(row,e.target.guestId);
         }
         return lastObservation;
@@ -191,7 +194,7 @@ struct NativeHost {
         }
         return {H::Alive,stamp,row.slot,hp,watch.other.load(),watch.ours.load()};
     }
-    bool Issue(const hits::Event& e,const hits::Observation& obs,unsigned amount){
+    bool Issue(const hits::Event& e,const hits::Observation& obs,unsigned amount,hits::ShotRoute route){
         struct WoundScope {
             clicker_reaction::Sample sample{};clicker_reaction::Sample* prior{clicker_reaction::observing.Get()};
             const hits::Event& event;Actor actor{};
@@ -210,6 +213,10 @@ struct NativeHost {
                     actor.handle.generation,sample.body,sample,event.bullet.world?event.bullet.world->zone:UINT32_MAX,GetTickCount64(),survivingBullet,!infected_archetype::Clicker(event.target.spawner));
             }
         } witness(e,victim,address);
+        const auto countFallback=[&]{
+            if(route!=hits::ShotRoute::Ordinary&&route!=hits::ShotRoute::Lethal)
+                ++lethal_contacts::shotFallback[static_cast<unsigned>(route)];
+        };
         if(hits::HealthWrite(e.cause)){
             // This event has no reaction descriptor. Set only this object's HP.
             // The independent death message still waits for the receiver's paired move.
@@ -221,12 +228,15 @@ struct NativeHost {
             enemies::Game health{context};
             if(e.cause==hits::Cause::SwitchbladeFinishHealth&&!InfectedHealthTarget(native::game,address))return false;
             const auto scope=enemies::scopeVersion.load(),now=GetTickCount64();
-            if(hits::Measured(e.cause)&&e.health.Valid()&&e.health.after==0.f&&e.amount>=currentHp&&currentHp>0.f)
+            if(route!=hits::ShotRoute::Lethal&&hits::Measured(e.cause)&&e.health.Valid()&&e.health.after==0.f&&e.amount>=currentHp&&currentHp>0.f)
                 NoteLethal(e,e.cause==hits::Cause::MeasuredBullet);
             if(e.health.after==0.f&&r97_melee::playerDodges.SupportsDebitFinishers(scope)&&InfectedHealthTarget(native::game,address))
                 infected_finisher_order::observer.ReserveDebit(scope,now,row,victim,e,currentHp);
             if(!infected_finisher_order::observer.AllowsHealthWrite(scope,now,row,victim,e,currentHp,
                 [&]{return health.PeerDeathState(victim.id)==encounter_join::PeerDeath::Ready;}))return false;
+            if(route==hits::ShotRoute::Lethal)
+                return terminalGuestDispatch&&terminalGuestDispatch(*this,e,obs);
+            countFallback();
             const int traceSubject=melee_trace::Subject(address);if(traceSubject>=0)melee_trace::bodies[traceSubject].component=component;
             const ScopedDebit replay(component);
             health.SetHealth(victim.id,(std::max)(0.f,currentHp-e.amount));
@@ -305,6 +315,8 @@ struct NativeHost {
             const bool reactionOnly=worldShot&&hits::TerminalImpact(e)&&obs.mirroredGuestShot==e.serial;
             const auto hp=obs.victim.component;
             if(practice::Exact(victim.id,hp))return false;
+            if(!reactionOnly&&route==hits::ShotRoute::Lethal)
+                return terminalGuestDispatch&&terminalGuestDispatch(*this,e,obs);
             bulletWaitReason="weapon response or exact damage reservation unavailable";
             const auto methods=WeaponMethods(native::game,address);
             const auto bound=[&]{return current()&&WeaponMethods(native::game,address)==methods&&
@@ -325,6 +337,7 @@ struct NativeHost {
             const bool issued=ApplyWeaponAttack(native::game,e,seat,reinterpret_cast<void*>(address),methods,bound,reserve,applied,
                                                worldShot?&bulletApplication:nullptr,reactionOnly);
             if(issued&&worldShot){
+                if(!reactionOnly)countFallback();
                 ++hostBulletDispatches;
                 if(applied.debitReturned&&(terminal||row.guestDeathReported))
                     NoteBullet(row.key,e.target.guestId,e.serial,GetTickCount64(),encounter_join::BulletPhase::HostApplied);

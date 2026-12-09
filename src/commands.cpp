@@ -82,6 +82,7 @@ void Pair(Id host,Id guest,bool active,std::uint32_t revision){
         seenAt=ownerTime=heldUntil=0;
     }
 }
+void BindFinisherVictim(VictimCreate create){nr_census::finisherVictimCreate.store(create,std::memory_order_release);}
 void Bind(std::uintptr_t local,std::uintptr_t peer,Id ticket,Id node,Id sub,std::uint32_t start){
     if(!installed)return;
     const auto scene=local&&peer&&local!=peer&&ticket?Scene(node,sub,start):0;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "tw_player_locator.hpp"
+#include "partner_velocity.hpp"
 #include <atomic>
 #include <cstring>
 
@@ -129,21 +130,28 @@ inline void Protect(std::uintptr_t base,Select select,std::uintptr_t source){
     if(mem::Write(source+offsetof(Frame,local),wanted.frame.local))++corrected;
     else ++stale;
 }
-inline void* Dispatch(std::uintptr_t base,Select select,Copy original,void* destination,const void* source) noexcept {
+inline void* Dispatch(std::uintptr_t base,Select select,Copy original,void* destination,const void* source,std::uintptr_t caller=0) noexcept {
     const auto error=GetLastError();
     const auto from=reinterpret_cast<std::uintptr_t>(source);
     if(base&&select&&from>=0x10100&&reinterpret_cast<std::uintptr_t>(destination)==base+Cache+sizeof(Frame)){
+        partner_velocity::RootSpan observation(from-0x100,partner_velocity::Event::CommitBefore,Call,caller,0,0,0,0,
+            networkSetDepth!=0,reinterpret_cast<const float*>(from+offsetof(Frame,local)));
         if(networkSetDepth)++ownSet;
         else if(TryAcquireSRWLockShared(&admissionLock)){
             Protect(base,select,from);
             ReleaseSRWLockShared(&admissionLock);
         }else ++busy;
+        if(observation.j){
+            SetLastError(error);auto* result=original(destination,source);const auto outgoing=GetLastError();
+            observation.Finish(partner_velocity::Event::CommitAfter,reinterpret_cast<std::uintptr_t>(destination)+offsetof(Frame,local));
+            SetLastError(outgoing);return result;
+        }
     }
     SetLastError(error);
     return original(destination,source);
 }
 inline void* __fastcall Commit(void* destination,const void* source) noexcept {
-    return Dispatch(image,admitted,copy,destination,source);
+    return Dispatch(image,admitted,copy,destination,source,reinterpret_cast<std::uintptr_t>(_ReturnAddress()));
 }
 inline bool Verify(std::uintptr_t base){
     if(!base)return false;

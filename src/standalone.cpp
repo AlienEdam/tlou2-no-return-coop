@@ -509,6 +509,7 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
         player_dodge::Script(context,GetTickCount64(),held);
         bystander::native::AfterSignedStart(context,GetTickCount64(),held);
         bystander::native::UpdateFinisherVisual(context,GetTickCount64(),held);
+        bystander::native::UpdateHeldVictim(context,GetTickCount64(),held);
     });
     host_frame::Measure(Part::Hits,[&]{guest_combat::Script(context,now,held);});
     woundFrame.Finish([](const enemy_wounds::WoundFrame::Applied& a){
@@ -1029,6 +1030,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     partner_flashlight::InstallFrame(base);
     if(!equipment::upgrade_native::Install(base))return start_report::Refused(__LINE__);
     partner_backpack::Prepare(base);
+    if(!partner_velocity::Prepare(base))return start_report::Refused(__LINE__);
     melee_trace::Prepare(base,withPractice,imageHash);
     if(!r21_combat_coordinator::Install(base,withPractice))return start_report::Refused(__LINE__);
     if(!rendered_native::Prepare(base,withPractice,[](std::uintptr_t rva,auto callback,auto& original){return Hook(rva,callback,original);}))return start_report::Refused(__LINE__);
@@ -1243,6 +1245,12 @@ DWORD WINAPI RunWorker(void* module) {
         std::ifstream encounterIni(folder/L"NoReturnCoopEncounters.ini",std::ios::binary);
         encounter_scaling::configured=encounter_scaling::Parse(encounterIni);
         const auto iniPath=folder/L"NoReturnStandalone.ini";
+        guest_combat::terminalGuestDispatch=&lethal_blow::HostShot;
+        partner_velocity::encounterFor=[](std::uint64_t host,std::uint64_t guest,std::uint64_t run)->std::uint64_t{
+            const auto link=enemies::CurrentLink();
+            return link.Fresh(GetTickCount64())&&link.hostBoot==host&&link.joinBoot==guest&&link.run==run?link.encounter:0;
+        };
+        partner_velocity::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"TracePartnerVelocity",0,iniPath.c_str())==1;
     ConfigureClickerStrikeTrace(GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceClickerStrikeChoice",0,iniPath.c_str())!=0);
         wchar_t traversalMode[24]{};
         GetPrivateProfileStringW(L"NoReturnStandalone",L"PartnerTraversalRoot",L"legacy",traversalMode,static_cast<DWORD>(std::size(traversalMode)),iniPath.c_str());
@@ -1254,6 +1262,12 @@ DWORD WINAPI RunWorker(void* module) {
         playback_options::referenceHold.store(&bystander::native::ReferenceHolds);
         player_traversal::mode.store(playback_options::ownerRoot ? player_traversal::Mode::Owner : player_traversal::Mode::Legacy);
         enemies::ReadRootLocatorOption(iniPath.c_str());
+        finisher_victim::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"FinisherVictimHold",0,iniPath.c_str())==1;
+        if(finisher_victim::enabled)r97_players::BindFinisherVictim(&bystander::native::DrawHeldVictim);
+        prototype_decisions::tracePuppet=GetPrivateProfileIntW(L"NoReturnStandalone",L"TracePuppetBinding",0,iniPath.c_str())==1;
+        prototype_decisions::traceFlinch=GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceFlinchDecisions",0,iniPath.c_str())==1;
+        prototype_decisions::bundle=(playback_options::ownerRoot?1u:0u)|(playback_options::reference?2u:0u)|
+            (enemies::copyMotion==ordinary_locator::CopyMotion::Puppet?4u:0u);
         constexpr std::array types{L"Runner",L"Stalker",L"Clicker",L"Shambler",L"Bloater"};
         for(unsigned i=0;i<types.size();++i){
             const unsigned value=GetPrivateProfileIntW(L"NoReturnStandalone",types[i],0,iniPath.c_str());

@@ -1,5 +1,5 @@
 #pragma once
-#include "hit_types.hpp"
+#include "terminal_guest_shot.hpp"
 #include <array>
 #include <optional>
 
@@ -37,6 +37,22 @@ class HostResolver {
         if(current.state==Health::Refused)return Refuse(p,current.reason?current.reason:"native health observation refused");
         if(!p.victim)return Refuse(p,"original victim stamp unavailable");
         if(current.victim!=p.victim)return Refuse(p,"victim stamp changed after issue");
+        if(p.bullet.terminalDispatched){
+            if(!p.bullet.terminalReturned||current.otherDebits!=p.otherBefore)
+                return Refuse(p,"terminal dispatcher fault or competing debit");
+            if(current.mirroredGuestShot&&*current.mirroredGuestShot!=e.serial)
+                return Refuse(p,"different shot owns terminal death");
+            if(current.state==Health::Killed){
+                if(!game.Confirm(e,current))return Result::Retry;
+                p.bullet.killed=true;
+                return Result::Applied;
+            }
+            if(current.state==Health::Alive&&current.health==0){
+                p.bullet.readHealth=true;p.bullet.after=0;
+                return Result::Applied;
+            }
+            return Result::Retry;
+        }
         if(e.cause==Cause::Bullet&&p.bullet.entered){
             p.bullet.before=p.before;
             if(current.state==Health::Alive&&current.health>=0.f&&std::isfinite(current.health)){
@@ -147,6 +163,9 @@ public:
             // Zero HP alone can belong to a different wound while its death order is in flight.
             if(!p.issued&&current.state==Health::GuestReportedZero)return Result::Retry;
         }
+        if(p.issued&&p.bullet.terminalDispatched&&current.state==Health::MirroredGuestKill)
+            return p.bullet.terminalReturned&&current.mirroredGuestShot==e.serial?Result::Applied:
+                Refuse(p,"terminal shot readback did not confirm this dispatch");
         if(current.state==Health::MirroredGuestKill)return guestTerminal?Result::Applied:Refuse(p,"mirrored guest death preceded a nonterminal hit");
         if(!p.issued&&current.state==Health::GuestReportedZero){
             if(!HealthWrite(e.cause))return Refuse(p,"zero-health receipt requires a health write");
@@ -173,7 +192,12 @@ public:
         const auto total=IsContact(e.cause)?e.amount+tally.fraction:DebitAmount(e);
         const auto amount=static_cast<unsigned>(total);
         if(IsContact(e.cause)&&!amount){tally.fraction=total;return Result::Applied;}
-        if(!game.Issue(e,current,amount)){
+        const auto issue=[&]{
+            if constexpr(requires{game.Issue(e,current,amount,ShotRoute::Ordinary);})
+                return game.Issue(e,current,amount,TerminalShotRoute(e,current.health));
+            else return game.Issue(e,current,amount);
+        };
+        if(!issue()){
             if constexpr(requires{game.bulletWaitReason;}){
                 if(TerminalImpact(e)&&game.bulletWaitReason)p.bullet.waitReason=game.bulletWaitReason;
             }
@@ -182,7 +206,7 @@ public:
         if constexpr(requires{game.meleeApplication;})if(e.cause==Cause::WeaponMelee){
             p.melee=game.meleeApplication;p.melee.before=current.health;
         }
-        if constexpr(requires{game.bulletApplication;})if(e.cause==Cause::Bullet){
+        if constexpr(requires{game.bulletApplication;})if(e.cause==Cause::Bullet||game.bulletApplication.terminalDispatched){
             const bool closed=p.bullet.damageWindowClosed;
             const auto reason=p.bullet.waitReason;
             p.bullet=game.bulletApplication;

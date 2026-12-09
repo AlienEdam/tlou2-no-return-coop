@@ -403,7 +403,8 @@ bool standalone::r97_players::HasDrawableRole(uintptr_t actor,uint64_t clip){
 // A paired player does not need an ordinary replay bank. Resolve on the
 // skeleton the engine is rendering and publish one full-weight body track.
 uintptr_t DrawPlayerRole(uintptr_t actor,uintptr_t control,uintptr_t ctx,uintptr_t list,
-                         const standalone::clicker_pose::Demand& demand,bool& missing,bool release,uintptr_t existingHeader){
+                         const standalone::clicker_pose::Demand& demand,bool& missing,bool release,uintptr_t existingHeader,
+                         bool (*victimCurrent)(uintptr_t,uintptr_t,const standalone::clicker_pose::Demand&)){
     const auto job=Rd<uintptr_t>(ctx);
     const auto rig=Rd<uint32_t>(job+SKEL_SKELID);
     return standalone::clicker_pose::DrawRole(demand,rig,[&](uint32_t skeleton,uint64_t clip){
@@ -418,6 +419,7 @@ uintptr_t DrawPlayerRole(uintptr_t actor,uintptr_t control,uintptr_t ctx,uintptr
             return standalone::clicker_pose::ResolvedClip{};
         return standalone::clicker_pose::ResolvedClip{asset,PerformerFrameCount(asset)};
     },[&](const auto& d){
+        if(victimCurrent)return Rd<uintptr_t>(ctx)==job&&victimCurrent(actor,control,d);
         return Rd<uintptr_t>(ctx)==job&&(release?standalone::r97_players::ReturningPerformer(actor,control,d):
             standalone::r97_players::StillDrawingPerformer(actor,control,d));
     },[&](auto& words,standalone::clicker_pose::ClipFrame frame)->uintptr_t{
@@ -440,7 +442,7 @@ uintptr_t DrawPlayerRole(uintptr_t actor,uintptr_t control,uintptr_t ctx,uintptr
         }
         Wr<uint32_t>(list+12,cursor+static_cast<uint32_t>(words.size()));
         Wr<uintptr_t>(list+16,0);Wr<uint32_t>(list+24,0);
-        standalone::r97_players::RecordPerformerFrame(demand.role,frame);
+        if(!victimCurrent)standalone::r97_players::RecordPerformerFrame(demand.role,frame);
         return buffer+4ull*(cursor+1);
     },missing);
 }

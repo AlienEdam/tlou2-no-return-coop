@@ -1,4 +1,5 @@
 #pragma once
+#include "prototype_decisions.hpp"
 #include "tw_player_root_commit.hpp"
 #include "start_report.hpp"
 #include "encounter_scaling.hpp"
@@ -738,7 +739,24 @@ inline void RememberOrdinaryLanding(const nr_enemy::View& view,const enemy_anima
         if(h.committed)h.lastCommitted=landing;
     }
 }
-inline bool LookupTrack(const enemy_animation::Map& map,std::uint64_t now,Track& chosen){
+inline bool LookupTrack(const enemy_animation::Map& map,std::uint64_t now,Track& chosen,
+                        prototype_decisions::Binding* refusal=nullptr){
+    using B=prototype_decisions::Binding;
+    if(refusal){
+        const auto fail=[&](B why){*refusal=why;return false;};
+        if(!publishedRoots.load(std::memory_order_relaxed))return fail(B::Unpublished);
+        if(!map.actor)return fail(B::MissingBody);
+        if(!worldActive.load(std::memory_order_relaxed))return fail(B::World);
+        if(!TryAcquireSRWLockShared(&tracksLock))return fail(B::TrackBusy);
+        bool found=false;
+        for(unsigned i=0;i<trackCount;++i)if(tracks[i].binding.actor==map.actor){chosen=tracks[i];found=true;break;}
+        ReleaseSRWLockShared(&tracksLock);
+        if(!found)return fail(B::TrackMissing);
+        if(map.scope!=scopeVersion.load()||chosen.version!=map.scope)return fail(B::Scope);
+        if(!chosen.observed||now<chosen.observed||now-chosen.observed>nr_enemy::LinkFreshMs)return fail(B::StaleTrack);
+        if(!CurrentTrack(chosen,map,now))return fail(B::Identity);
+        return true;
+    }
     if(!publishedRoots.load(std::memory_order_relaxed)||!map.actor||!worldActive.load(std::memory_order_relaxed))return false;
     if(!TryAcquireSRWLockShared(&tracksLock))return false;
     for(unsigned i=0;i<trackCount;++i)if(tracks[i].binding.actor==map.actor){chosen=tracks[i];break;}
@@ -1974,6 +1992,8 @@ inline std::string Status(){
     return "{\"installed\":"+std::string(installed?"true":"false")+",\"authorityPairs\":"+number(activePairs)+",\"owned\":"+number(owned)+
         ",\"guestVictimRoots\":"+victim_roots::Stats()+",\"playerDodgeHistory\":"+player_dodge::journal.Json()+
         ",\"lethalStageTiming\":"+lethal_timing::history.Json()+
+        (prototype_decisions::tracePuppet.load()?",\"runnerPuppetRefusals\":"+prototype_decisions::runners.Json():"")+
+        (prototype_decisions::traceFlinch.load()?",\"flinchesByMode\":"+signed_stage::history.Flinches():"")+
         ",\"signedStageDecisions\":"+signed_stage::history.Json()+
         ",\"wholePairedActions\":"+status_writer::History(status_writer::WholeActions,[]{return rendered_stage::journal.WholeJson();})+
         ",\"CopyPassReassert\":"+(tw_player_root_commit::copyPassReassert.load()?"true":"false")+

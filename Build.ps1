@@ -123,6 +123,11 @@ try {
     & $assembler /nologo /c "/Fo$out\action-group-entry.obj" "$src\action_group_observer.asm"
     if($LASTEXITCODE){throw 'Action group observer assembly failed'}
     $twObjects+=Join-Path $out 'action-group-entry.obj'
+    Compile "$src\partner_velocity_native.cpp" 'partner-velocity'
+    $twObjects+=Join-Path $out 'partner-velocity.obj'
+    & $assembler /nologo /c "/Fo$out\partner-velocity-entry.obj" "$src\partner_velocity_observer.asm"
+    if($LASTEXITCODE){throw 'Partner velocity observer assembly failed'}
+    $twObjects+=Join-Path $out 'partner-velocity-entry.obj'
     Compile "$src\player_dodge_callback.cpp" 'player-dodge-callback-native'
     $twObjects+=Join-Path $out 'player-dodge-callback-native.obj'
     & $assembler /nologo /c "/Fo$out\player-dodge-callback.obj" "$src\player_dodge_callback.asm"

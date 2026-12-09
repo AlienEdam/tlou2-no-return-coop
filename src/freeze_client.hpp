@@ -1,6 +1,6 @@
 #pragma once
 #include "freeze_telemetry.hpp"
-#include "action_group_journal.hpp"
+#include "partner_velocity.hpp"
 #include <filesystem>
 #include <new>
 #include <string>
@@ -28,15 +28,24 @@ inline DWORD Start(const std::filesystem::path& folder,const std::filesystem::pa
     HANDLE file=CreateFileW(ring.c_str(),GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,
         nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
     if(file==INVALID_HANDLE_VALUE)return GetLastError();
-    HANDLE mapping=CreateFileMappingW(file,nullptr,PAGE_READWRITE,0,sizeof(action_group::File),nullptr);
+    const auto bytes=partner_velocity::enabled.load()?sizeof(partner_velocity::Extended):sizeof(action_group::File);
+    HANDLE mapping=CreateFileMappingW(file,nullptr,PAGE_READWRITE,0,static_cast<DWORD>(bytes),nullptr);
     DWORD error=mapping?0:GetLastError();
     CloseHandle(file);
     if(!mapping)return error;
-    auto view=MapViewOfFile(mapping,FILE_MAP_ALL_ACCESS,0,0,sizeof(action_group::File));
+    auto view=MapViewOfFile(mapping,FILE_MAP_ALL_ACCESS,0,0,bytes);
     error=view?0:GetLastError();CloseHandle(mapping);
     if(!view)return error;
     // Keep the view for the lifetime of the game, including during an SEH filter.
-    auto* journalFile=::new(view) action_group::File{};
+    action_group::File* journalFile{};
+    if(partner_velocity::enabled.load()){
+        auto* extended=::new(view) partner_velocity::Extended{};
+        journalFile=&extended->original;
+        partner_velocity::plugin=reinterpret_cast<Word>(plugin);
+        if(plugin)partner_velocity::pluginSize=reinterpret_cast<const IMAGE_NT_HEADERS*>(
+            reinterpret_cast<Word>(plugin)+reinterpret_cast<const IMAGE_DOS_HEADER*>(plugin)->e_lfanew)->OptionalHeader.SizeOfImage;
+        partner_velocity::journal.store(&extended->velocity,std::memory_order_release);
+    }else journalFile=::new(view) action_group::File{};
     auto* state=&journalFile->prefix;
     action_group::journal.store(&journalFile->actionGroups,std::memory_order_release);
     process_activity::mapped.store(&journalFile->processActivity,std::memory_order_release);

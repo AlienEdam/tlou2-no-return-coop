@@ -474,3 +474,7 @@ PASS r339 signed reference excludes puppet writes for shambler
 PASS r339 signed reference excludes puppet writes for bloater
 PASS r340 rescue guard preflights every registered use and rolls back each partial failure
 PASS r340 rescue second and later helper uses reuse the verified helper instead of the emptied row
+PASS r342 authenticated run-4 terminal headshot body shot incomplete contact and reverse attack bytes
+PASS r342 signed run-2 victim program survives the corpse until player END and yields on lease loss
+PASS r342 crash ring retains preceding partner stores and same-generation consumed probe
+PASS r342 per-runner setter predicates and final flinch reasons retain independent mode totals
