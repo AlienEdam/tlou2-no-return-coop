@@ -57,6 +57,12 @@ inline void Run(){
     Check(in.log==log.get()&&other.serial!=in.serial&&log->outstanding[in.slot].values[12].load()==302,"entry is published before stock returns");
     fit::End(other,true,1);fit::End(in,false,0);
     Check(log->outstanding[in.slot].tag.load()==in.serial*2&&!log->outstanding[other.slot].tag.load(),"outstanding and interrupted entries retained independently");
+    wchar_t path[MAX_PATH]{};
+    if(GetEnvironmentVariableW(L"NR_FIT_EVIDENCE_FIXTURE",path,MAX_PATH)){
+        std::ofstream sink(std::filesystem::path(path),std::ios::binary);
+        sink.write(reinterpret_cast<const char*>(log.get()),sizeof(fit::Journal));
+        Check(sink.good(),"fit evidence fixture wrote");
+    }
     fit::journal.store(nullptr);
     std::puts("PASS r347 fit entries survive an interrupted or outstanding ordinary rating");
 }

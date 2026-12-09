@@ -264,7 +264,14 @@ inline std::uint8_t Find(Selection& s,void* params,void* output,r24_melee_owner:
         const auto rows=parts::Roles(list);
         s.witness.before=Roles(s,rows);
         // Rows may acquire or replace their handles in stock preparation.
-        if(!rows.attacker)return static_cast<std::uint8_t>(NoMatch(s,"rescue search requires one helper and one infected row"));
+        if(!rows.attacker){
+            const auto at=reinterpret_cast<Id>(params);
+            const auto ticket=search_capture::rescue&&search_capture::identify?
+                search_capture::Begin(at,search_capture::identify(at),freeze::context):search_capture::Key{};
+            const auto missing=NoMatch(s,"rescue search requires one helper and one infected row");
+            search_capture::End(ticket,true,false,0);
+            return static_cast<std::uint8_t>(missing);
+        }
     }
     const auto result=find(params,output);
     return s.witness.preparationRefusal?0:result;

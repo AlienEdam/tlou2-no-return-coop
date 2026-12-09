@@ -15,6 +15,14 @@ Play
    LAN and VPN use UDP ports 28772 and 28773.
 3. Both players arrive in the host's hideout and pick the encounter from the host's board.
 
+Paired host-motion test
+In NoReturnStandalone.ini under [NoReturnStandalone], use PartnerRoot=legacy and
+SignedPairPlayback=native on both PCs. Run one arm with EnemyCopyMotion=local
+and the other with EnemyCopyMotion=host. Match the map, seed, roles and loadout.
+Missing or unknown motion settings use local. The earlier puppet option remains available.
+TraceRescueSearch=1 records rescue searches. TraceFitVm=1 adds worker fit records
+to the private crash and freeze journal. Both diagnostic switches default to 0.
+
 Reports
 After both games close, each game folder holds NoReturnStandalone.status.json and NoReturnStandalone.movement.json.
 Attach both PCs' files from the same session to a test report.

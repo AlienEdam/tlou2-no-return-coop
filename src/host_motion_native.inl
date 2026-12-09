@@ -21,7 +21,7 @@ struct State {
     Owner latestOwner=Owner::Unknown;
     Site lastSite=Site::None;
     Pose lastSubmitted{};Source chosenSource{};
-    Time observedFrame{},refusals{},guestLook{};unsigned refusedSender{},receiverSkeleton{};
+    Time observedFrame{},refusals{},guestLook{},rigAt{};unsigned refusedSender{},receiverSkeleton{};
     const char* observedWriter="unobserved";std::array<float,3> proposed{};
     std::optional<Pose> beforeJump;
     bool outage{},wasOwned{};
@@ -29,7 +29,7 @@ struct State {
         body=next;boundAt=now;stream.Reset();render={};sourceGeneration=sourceSkeleton=0;
         lastSequence=look=written=writtenFrame=teleports=births=lastDraw=missed=maxMissed=maxAge=requested=reacquired=yields=ends=offerFrame=offers=duplicates=0;
         phases={};latestOwner=Owner::Unknown;lastSite=Site::None;beforeJump.reset();outage=wasOwned=false;
-        chosenSource={};offerWires={};observedFrame=refusals=guestLook=refusedSender=receiverSkeleton=0;
+        chosenSource={};offerWires={};observedFrame=refusals=guestLook=rigAt=refusedSender=receiverSkeleton=0;
         observedWriter="unobserved";proposed={};lastSubmitted={};
     }
 };
@@ -159,7 +159,11 @@ template<class Write> bool Drive(const Body& b,const Map& m,Site site,std::uint6
     const auto frame=OrdinaryFrame(),us=enemy_animation::Micros();if(!frame)return false;
     const auto owner=Inspect(b,m,now);auto& s=slots[b.slot];Choice selected{};
     unsigned generation{};Time birth{};
-    const auto guestSkeleton=r97_commands::ReceiverSkeleton(m.actor);
+    bool sampleRig{};
+    {std::lock_guard lock(s.mutex);
+     sampleRig=s.body==b&&(!s.rigAt||s.guestLook!=m.look||(us>s.rigAt&&us-s.rigAt>=1000000));
+     if(sampleRig)s.rigAt=us;}
+    const auto guestSkeleton=sampleRig?r97_commands::ReceiverSkeleton(m.actor):0u;
     {
         std::lock_guard guard(s.mutex);
         if(s.body!=b)return false;
@@ -179,13 +183,14 @@ template<class Write> bool Drive(const Body& b,const Map& m,Site site,std::uint6
         std::lock_guard guard(s.mutex);
         const auto* latest=s.stream.Latest();
         return s.body==b&&s.sourceGeneration==generation&&s.boundAt==birth&&s.render.frame==frame&&
-            s.render.owner==Owner::Ordinary&&latest&&Age(*latest,enemy_animation::Micros())<=FreshUs;
+            s.render.owner==Owner::Ordinary&&latest&&Age(s.chosenSource,enemy_animation::Micros())<=FreshUs;
     };
     const RootPose pose{{selected.pose.position[0],selected.pose.position[1],selected.pose.position[2],1.f},selected.pose.rotation};
     if(!current()||!write(pose,current))return false;
     {
         std::lock_guard guard(s.mutex);
-        if(s.body!=b)return false;
+        // The native call completed before a concurrent retirement. Do not submit stock twice.
+        if(s.body!=b)return true;
         if(s.writtenFrame==frame&&s.lastSite==site)++s.duplicates;
         s.writtenFrame=frame;s.lastSite=site;s.lastSubmitted=selected.pose;++s.written;
         s.observedFrame=frame;s.observedWriter=SiteNames[static_cast<unsigned>(site)];
@@ -194,13 +199,13 @@ template<class Write> bool Drive(const Body& b,const Map& m,Site site,std::uint6
         0,ordinary_transition::Position(pose.position),{},selected.pose.position);
     return true;
 }
-inline void Offer(Time scope,Time spawner,unsigned occurrence,Time host,Time guest,Time serial,bool owner,bool end){
+inline void Offer(Time scope,Time spawner,unsigned occurrence,Time host,Time guest,Time wireNumber,bool owner,bool end){
     if(end||!Enabled())return;
     for(auto& cell:bodies){
         const auto b=cell.load();
         if(!b.handle||b.scope!=scope||b.key.spawner!=spawner||b.key.occurrence!=occurrence||b.peer!=host||b.key.id!=guest)continue;
         auto& s=slots[b.slot];std::lock_guard guard(s.mutex);
-        if(s.body==b&&s.offerWires[owner]!=serial){s.offerWires[owner]=serial;++s.offers;}
+        if(s.body==b&&s.offerWires[owner]!=wireNumber){s.offerWires[owner]=wireNumber;++s.offers;}
         return;
     }
 }

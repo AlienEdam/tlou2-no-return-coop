@@ -77,6 +77,7 @@ def main():
     env["NR_ENEMY_MOTION_FIXTURE"] = str(evidence / "enemy-motion-fixture")
     env["NR_R202_FINGERPRINT"] = before
     env["NR_PARTNER_VELOCITY_FIXTURE"] = str(evidence / "partner-velocity-fixture.bin")
+    env["NR_FIT_EVIDENCE_FIXTURE"] = str(evidence / "worker-fit-fixture.bin")
     log = evidence / "verified-build.log"
     argv = [executable, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "Build.ps1",
             "-Python", sys.executable, "-RetailExecutable", str(retail),
@@ -94,6 +95,10 @@ def main():
                 result = subprocess.run([sys.executable, "-E", "-B", "tools/test_partner_velocity_evidence.py",
                                          env["NR_PARTNER_VELOCITY_FIXTURE"], str(retail)],
                                         env=env, stdout=stream, stderr=subprocess.STDOUT)
+                if result.returncode == 0:
+                    result = subprocess.run([sys.executable, "-E", "-B", "tools/test_worker_fit_evidence.py",
+                                             env["NR_PARTNER_VELOCITY_FIXTURE"],env["NR_FIT_EVIDENCE_FIXTURE"]],
+                                            env=env, stdout=stream, stderr=subprocess.STDOUT)
     lines = log.read_text(encoding="utf-8-sig", errors="replace").splitlines()
     if result.returncode:
         raise RuntimeError("\n".join(lines[-16:]))

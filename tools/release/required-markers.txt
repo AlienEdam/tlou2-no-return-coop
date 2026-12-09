@@ -497,3 +497,4 @@ PASS r347 capture switches 00 preserve and restore the offline retail sites
 PASS r347 capture switches 10 preserve and restore the offline retail sites
 PASS r347 capture switches 01 preserve and restore the offline retail sites
 PASS r347 capture switches 11 preserve and restore the offline retail sites
+PASS r347 worker fit journal round trips with both diagnostic prefixes
