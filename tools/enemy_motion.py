@@ -65,6 +65,8 @@ class Capture:
         self.boundaries = defaultdict(list)
         self.draw_counts = Counter()
         self.writers = defaultdict(list)
+        self.host_writers = defaultdict(list)
+        self.host_writer_rows = Counter()
         self.writer_sources = set()
         self.state_sources = set()
         self.writer_counters = {}
@@ -155,6 +157,8 @@ class Capture:
         if "writes" in b and not host:
             self.writer_sources.add(source)
         writes = b.get("writes", [])
+        destination = self.host_writers if host else self.writers
+        role = "host" if host else "guest"
         setter_states = states("setterStates", len(writes))
         actions = {}
         for idx, reason, move, proposal in b.get("rootActions", []):
@@ -163,17 +167,21 @@ class Capture:
             actions[idx] = dict(rootAuthority=labels[reason], nativeMove=move, stockProposal=point(proposal))
         for index, values in enumerate(writes):
             i, begin, end, first, last, matrix, site, caller, before, after, submitted, other, nav_result, in_world = values
+            if not 0 <= i < len(actors):
+                raise ValueError(f"invalid {role} motion writer actor reference")
             key, gen, binding, segment = actor(i)
-            if (host or not (0 < begin <= end and 0 < first <= last and all(binding))
+            if (not (0 < begin <= end and 0 < first <= last and all(binding))
                     or matrix not in (0,1) or in_world not in (0,1)):
-                raise ValueError("invalid guest motion writer identity or interval")
+                raise ValueError(f"invalid {role} motion writer identity or interval")
             if before is None or after is None:
-                raise ValueError("missing guest motion writer readback")
-            self.writers[key].append(dict(segment=segment,generation=gen,binding=binding,beginUs=begin,endUs=end,
+                raise ValueError(f"missing {role} motion writer readback")
+            destination[key].append(dict(segment=segment,generation=gen,binding=binding,beginUs=begin,endUs=end,
                 firstFrame=first,lastFrame=last,matrix=bool(matrix),site=labels[site],callerRva=caller,
                 before=point(before),after=point(after),submitted=point(submitted),otherAtEntry=point(other),
                 navigationResult=point(nav_result),submittedInWorld=bool(in_world),**actions.get(index, {}),
                 **({"setterState": setter_states[index]} if index in setter_states else {})))
+        if host and writes:
+            self.host_writer_rows[source] += len(writes)
         for hb, gb, run, enc, sent, at, host_receive, segment in b["clocks"]:
             room = (hb, gb, run, enc)
             if host != bool(host_receive) or not all(room) or min(sent, at) <= 0:
@@ -503,6 +511,20 @@ def score_capture(capture, births=(), *, observe_interval=None):
                 clocks=[dict(room=room,anchors=len(c.anchors),rejected=c.rejected) for room,c in clocks.items()],
                 missingOccurrences=missing, episodes=episodes, guestStepsOver1m=jumps, relocations=relocations,
                 **({"ordinaryGlideStarts": capture.glide_starts} if capture.has_glide_journal else {}))
+    if capture.host_writer_rows:
+        lives = defaultdict(lambda: defaultdict(Counter))
+        for target, entries in capture.host_writers.items():
+            for call in entries:
+                segment = call["segment"]
+                life = target, call["generation"], segment[-1]
+                counts = lives[segment[:-1]][life]
+                counts["matrix" if call["matrix"] else "body"] += 1
+        result["hostWriterCoverage"] = [
+            dict(seat=seat, process=[pid, birth], role="host", recordedRows=count,
+                 occurrences=[dict(target=target, generation=gen, segment=segment,
+                                   bodyRows=n["body"], matrixRows=n["matrix"])
+                              for (target, gen, segment), n in sorted(lives[seat,pid,birth].items())])
+            for (seat, pid, birth), count in sorted(capture.host_writer_rows.items())]
     if capture.infected_renders:
         from infected_render_score import score
         result["infectedRender"] = score(capture, latest, consecutive)
@@ -584,6 +606,9 @@ def markdown(result):
     out = ["", "## Living enemy positions on the shared clock", ""]
     if not result["files"]:
         return out+["Paired drawn-root time is unavailable in this archive."]
+    for entry in result.get("hostWriterCoverage", ()):
+        out.extend([f"{entry['seat']} recorded {entry['recordedRows']:,} host motion writer rows "
+                    f"for PID {entry['process'][0]}.", ""])
     out += ["Times are enemy-seconds. Durations interpolate consecutive visible guest draws against the host’s evaluated rig. Missing coverage includes gaps in either draw stream and in the clock brackets.", "",
             "| Archetype | Paired s | >2 m s | >5 m s | Unmeasured s | Guest steps >1 m without a verified relocation |",
             "|---|---:|---:|---:|---:|---:|"]

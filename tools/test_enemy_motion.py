@@ -360,6 +360,30 @@ class EnemyMotionTests(unittest.TestCase):
         self.assertEqual(struct.unpack("<I",read(0x1ceb09a+3,4))[0],0x898)
         self.assertEqual(tuple(read(0x1ceb0c7+2,2)),(0x68,3))
 
+    def test_writer_rows_are_validated_and_attributed_to_the_recording_role(self):
+        c = motion.Capture()
+        for host in (False, True):
+            b = batch(host)
+            pos = [3, 1, 2]
+            b["writes"] = [[0, START, START+1, 100, 100, 1, 0, 7, pos, pos, pos, pos, None, 1]]
+            source = ("seat", 4 if host else 2, 20)
+            c.batch(b, source, host)
+            for field, bad in ((0, -1), (1, START+2), (3, 101), (5, 2), (8, None), (13, -1)):
+                with self.subTest(host=host, field=field), self.assertRaises(ValueError):
+                    row = b["writes"][0].copy()
+                    row[field] = bad
+                    motion.Capture().batch(dict(b, writes=[row]), source, host)
+            with self.assertRaisesRegex(ValueError, "role"):
+                motion.Capture().batch(b, source, not host)
+            b["actors"][0][12] = 0
+            with self.assertRaisesRegex(ValueError, "identity or interval"):
+                motion.Capture().batch(b, source, host)
+        self.assertEqual([w["segment"][1] for w in c.writers[KEY]], [2])
+        self.assertEqual([w["segment"][1] for w in c.host_writers[KEY]], [4])
+        self.assertEqual(motion.score_capture(c)["hostWriterCoverage"], [
+            dict(seat="seat", process=[4,20], role="host", recordedRows=1,
+                 occurrences=[dict(target=KEY, generation=19, segment=8, bodyRows=0, matrixRows=1)])])
+
     def test_writer_path_needs_the_body_and_submitted_matrix_through_the_draw(self):
         def example():
             g=batch(False)
