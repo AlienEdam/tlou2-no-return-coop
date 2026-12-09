@@ -5,6 +5,7 @@
 #include "rescue_condition.hpp"
 #include <mutex>
 #include <sstream>
+#include <vector>
 
 namespace standalone::search_capture {
 using W=std::uint64_t;
@@ -28,7 +29,7 @@ struct Search {
     unsigned leaves{},unreadable{},unlisted{};
     bool active{},found{},interrupted{},ambiguous{};
     std::array<Leaf,64> entries{};
-    std::optional<rescue_condition::Observation> failedCondition;
+    std::vector<rescue_condition::Observation> failedConditions;
     Leaf* Entry(W move){
         if(!move)return nullptr;
         for(unsigned i=0;i<leaves;++i)if(entries[i].move==move)return &entries[i];
@@ -145,7 +146,10 @@ inline std::string Json(){
                <<",\"scriptYes\":"<<e.vmYes<<",\"scriptNo\":"<<e.vmNo<<",\"accepted\":"<<e.accepted<<",\"declined\":"<<e.declined<<'}';
         }
         out<<"],\"failedCondition\":";
-        if(s.failedCondition)rescue_condition::Json(out,*s.failedCondition);else out<<"null";
+        if(s.failedConditions.empty())out<<"null";else rescue_condition::Json(out,s.failedConditions.front());
+        out<<",\"failedConditions\":[";
+        for(unsigned j=0;j<s.failedConditions.size();++j){if(j)out<<',';rescue_condition::Json(out,s.failedConditions[j]);}
+        out<<']';
         out<<'}';
     }
     out<<"],\"unavailable\":"<<dropped<<'}';return out.str();

@@ -15,10 +15,11 @@ using W=std::uint64_t;
 using Value=std::optional<W>;
 namespace mem=native_join::native;
 inline constexpr char Source[]="t2r/src/game/scriptx/melee/buddy-standing/imports/buddy-standing-macros.dcx";
-inline constexpr std::array<unsigned,9> Lines{1322,1323,1324,1326,1334,1342,1343,1345,1346};
-inline constexpr std::array<const char*,9> Names{"attack data","defender symbol","physical victim alive","approach angle",
-    "defender facing","helper character","defender character","helper weapon","defender weapon"};
-inline constexpr std::array<unsigned,9> DebugCalls{27,47,68,106,150,172,194,220,246};
+inline constexpr std::array<unsigned,16> Lines{1322,1323,1324,1326,1334,1342,1343,1345,1346,1348,1350,1351,1353,1379,1381,1383};
+inline constexpr std::array<const char*,16> Names{"attack data","defender symbol","physical victim alive","approach angle",
+    "defender facing","helper character","defender character","helper weapon","defender weapon",
+    "infected alive","stock range","victim struggle","struggle reference","line of motion","navigation clearance","save already active"};
+inline constexpr std::array<unsigned,16> DebugCalls{27,47,68,106,150,172,194,220,246,266,350,372,483,511,547,572};
 struct CharacterTest {unsigned next;const char* name;};
 inline constexpr CharacterTest Types[]={
     {34,"is-player-abby?"},{39,"npc-enemy-abby?"},{52,"is-player-ellie?"},{57,"npc-enemy-ellie?"},
@@ -36,8 +37,26 @@ struct Participant {
     W actor{},boundActor{},typeReads{},typeTrue{};
     Value characterMask,characterResult,characterWeapon,weaponMask,weaponResult,weapon,weaponProcess,preferMelee,useNpcMelee;
 };
+// Only calls reached in the fingerprinted root are sampled. Registers 49 onward
+// contain the arguments passed by the script, including implicit player symbols.
+struct CallSite {unsigned pc;const char* name;};
+inline constexpr CallSite Calls[]={
+    {56,"physical dead"},{80,"approach locator"},{82,"approach forward"},{84,"approach reversed forward"},
+    {90,"approach separation"},{93,"approach angle"},{116,"defender locator"},{121,"helper locator"},
+    {125,"facing target locator"},{132,"facing look-at"},{137,"facing angle"},{161,"helper character"},
+    {183,"defender character"},{209,"helper weapon"},{235,"defender weapon"},{255,"infected alive"},
+    {277,"distance"},{361,"victim struggle"},{387,"infected reference locator"},{392,"cache infected reference"},
+    {401,"current attack"},{406,"current attack for reference"},{416,"physical player reference"},{421,"cache player reference"},
+    {430,"current attack"},{435,"current attack for reference"},{445,"physical player reference"},{450,"cache player reference"},
+    {461,"infected reference locator"},{466,"cache infected reference"},{471,"invalid reference mode"},
+    {500,"line of motion"},{526,"cached navigation reference"},{536,"navigation clearance"},
+    {559,"active save fact"},{561,"invert active save fact"}};
+struct CallRead {std::array<W,6> args{};unsigned count{},readMask{};Value result;bool reached{};};
 struct Observation {
-    unsigned line{};bool worker{};
+    unsigned line{};bool worker{},rootMatched{};
+    const char* bindRefusal{};const char* bindRole{};const char* rootRefusal{};
+    Value lastRootPc,distance,rangeMin,rangeMax,referenceMode,attackType,requiredAttackType,referenceResult;
+    std::array<CallRead,std::size(Calls)> calls{};
     Value attackData,defenderSymbol,physicalDead,approach,approachLimit,facing,facingLimit;
     std::array<Participant,2> actors{};
 };
@@ -51,6 +70,23 @@ inline void Json(std::ostream& out,const Observation& obs){
     out<<",\"defenderSymbol\":";value(obs.defenderSymbol);out<<",\"physicalVictimDead\":";value(obs.physicalDead);
     out<<",\"approachDegrees\":";angle(obs.approach);out<<",\"approachLimitDegrees\":";angle(obs.approachLimit);
     out<<",\"defenderFacingDegrees\":";angle(obs.facing);out<<",\"defenderFacingLimitDegrees\":";angle(obs.facingLimit);
+    out<<",\"rootMatched\":"<<(obs.rootMatched?"true":"false")<<",\"lastRootPc\":";value(obs.lastRootPc);
+    const auto label=[&](const char* text){if(text)out<<'"'<<text<<'"';else out<<"null";};
+    out<<",\"outcome\":";label(obs.bindRefusal?"bind refused":!obs.rootMatched?"root unmatched":obs.line?"condition failed":"unrecognised exit");
+    out<<",\"bindRefusal\":";label(obs.bindRefusal);out<<",\"bindRole\":";label(obs.bindRole);
+    out<<",\"rootRefusal\":";label(obs.rootRefusal);
+    out<<",\"distanceM\":";angle(obs.distance);out<<",\"minimumM\":";angle(obs.rangeMin);out<<",\"maximumM\":";angle(obs.rangeMax);
+    out<<",\"referenceMode\":";value(obs.referenceMode);out<<",\"currentAttackType\":";value(obs.attackType);
+    out<<",\"requiredAttackType\":";value(obs.requiredAttackType);out<<",\"referenceResult\":";value(obs.referenceResult);
+    out<<",\"operandCalls\":[";bool first=true;
+    for(unsigned i=0;i<std::size(Calls);++i){
+        const auto& call=obs.calls[i];if(!call.reached)continue;
+        if(!first)out<<',';first=false;
+        out<<"{\"name\":\""<<Calls[i].name<<"\",\"pc\":"<<Calls[i].pc<<",\"args\":[";
+        for(unsigned j=0;j<call.count;++j){if(j)out<<',';value(call.readMask&(1u<<j)?Value{call.args[j]}:Value{});}
+        out<<"],\"returned\":";value(call.result);out<<'}';
+    }
+    out<<']';
     for(unsigned i=0;i<2;++i){
         const auto& a=obs.actors[i];out<<(i?",\"defender\":{":",\"helper\":{")<<"\"actor\":"<<a.actor<<",\"boundActor\":"<<a.boundActor;
         out<<",\"characterMask\":";value(a.characterMask);out<<",\"characterMatched\":";value(a.characterResult);
@@ -81,7 +117,7 @@ inline bool Program(W lambda,W code,unsigned words,W first,W second=0){
 }
 struct Frame {
     W fn{},definition{},root{},code{},child{},childCode{};
-    unsigned role{},expectLine{},previousChildPc{UINT32_MAX};bool weaponCheck{},awaitChild{};
+    unsigned callIndex{UINT32_MAX},returnSlot{},role{},expectLine{},previousChildPc{UINT32_MAX};bool weaponCheck{},awaitChild{};
     Observation obs{};
 };
 inline r21_enemy_evaluation::FiberValues<Frame*> frames;
@@ -91,16 +127,42 @@ inline Value Register(W frame,unsigned slot){W v{};return mem::Read(frame+0x18+s
 inline void Step(Frame& f,W frame,W code,unsigned pc){
     if(!f.root){
         W fn{};
-        if(pc||!mem::Read(frame+8,fn)||fn!=f.fn||Register(frame,49)!=f.definition||
-           Register(frame,50)!=f.obs.actors[0].actor||Register(frame,51)!=f.obs.actors[1].actor||
-           !Program(fn,code,578,0xc61b6c352731d750ULL,0x2d24595a9e4aa7e3ULL))return;
-        f.root=frame;f.code=code;
+        if(pc||!mem::Read(frame+8,fn)||fn!=f.fn)return;
+        if(Register(frame,49)!=f.definition){f.obs.rootRefusal="definition argument differs";return;}
+        if(Register(frame,50)!=f.obs.actors[0].actor||Register(frame,51)!=f.obs.actors[1].actor){
+            f.obs.rootRefusal="root actor arguments differ";return;}
+        if(!Program(fn,code,578,0xc61b6c352731d750ULL,0x2d24595a9e4aa7e3ULL)){
+            f.obs.rootRefusal="root program fingerprint differs";return;}
+        f.root=frame;f.code=code;f.obs.rootMatched=true;f.obs.rootRefusal=nullptr;
     }
     if(frame==f.root&&code==f.code){
+        if(f.callIndex<std::size(Calls)&&pc==Calls[f.callIndex].pc+1)
+            f.obs.calls[f.callIndex].result=Register(frame,f.returnSlot);
+        f.callIndex=UINT32_MAX;f.obs.lastRootPc=pc;
+        const auto site=std::lower_bound(std::begin(Calls),std::end(Calls),pc,[](const CallSite& c,unsigned n){return c.pc<n;});
+        if(site!=std::end(Calls)&&site->pc==pc){
+            unsigned word{};
+            if(mem::Read(code+8ull*pc,word)){
+                const unsigned count=word>>24;
+                if(count<=6){
+                    f.callIndex=unsigned(site-Calls);f.returnSlot=(word>>8)&255;
+                    auto& call=f.obs.calls[f.callIndex];call.reached=true;call.count=count;
+                    for(unsigned i=0;i<count;++i)if(const auto v=Register(frame,49+i)){call.args[i]=*v;call.readMask|=1u<<i;}
+                }
+            }
+        }
         f.expectLine=0;f.awaitChild=false;f.child=0;
         const auto fail=std::find(DebugCalls.begin(),DebugCalls.end(),pc);
         if(fail!=DebugCalls.end())f.expectLine=Lines[fail-DebugCalls.begin()];
         switch(pc){
+        case 278:f.obs.distance=Register(frame,16);break;
+        case 290:f.obs.rangeMax=Register(frame,18);break;
+        case 294:f.obs.rangeMin=Register(frame,18);break;
+        case 308:f.obs.rangeMin=Register(frame,50);break;
+        case 314:f.obs.rangeMax=Register(frame,50);break;
+        case 380:f.obs.referenceMode=Register(frame,16);break;
+        case 411:case 440:f.obs.attackType=Register(frame,16);f.obs.requiredAttackType=Register(frame,17);break;
+        case 473:f.obs.referenceResult=Register(frame,16);break;
         case 16:f.obs.attackData=Register(frame,13);break;
         case 33:f.obs.defenderSymbol=Register(frame,2);break;
         case 57:f.obs.physicalDead=Register(frame,16);break;

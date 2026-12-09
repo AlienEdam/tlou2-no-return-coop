@@ -1051,6 +1051,7 @@ void TestInfectedClipBanks();
 #include "finisher_settlement.hpp"
 #include "r354_humans.hpp"
 #include "hit_visuals.hpp"
+#include "attached_wounds.hpp"
 #include "knife_finish_health.hpp"
 #include "hit_service_clock.hpp"
 #include "runner_motion_clock.hpp"
@@ -1343,6 +1344,7 @@ int main(int argc,char** argv){
     r68_shots::ServiceTests();
     r354_tests::Run();
     r356_tests::Run();
+    attached_wound_tests::Run();
     enemy_motion_tests::WriterReplay();
     runner_stage_tests::Run();
     ordinary_infected_motion_tests::Run();

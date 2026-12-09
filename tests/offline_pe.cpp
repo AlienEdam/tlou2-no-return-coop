@@ -254,12 +254,12 @@ static int CaptureSwitches(std::uintptr_t base,const wchar_t* image,const wchar_
     const bool rescue=switches[0]==L'1',fit=switches[1]==L'1';
     standalone::ConfigureRescueCaptures(rescue,fit);
     namespace retail=standalone::retail;
-    const std::array<std::uintptr_t,14> sites{retail::clicker_search::Search,retail::clicker_search::Gather,retail::clicker_search::Fit,
+    const std::array<std::uintptr_t,15> sites{retail::clicker_search::Search,retail::clicker_search::Gather,retail::clicker_search::Fit,
         retail::rescue_capture::Gates[0].rva,retail::rescue_capture::Gates[1].rva,retail::rescue_capture::Gates[2].rva,
         retail::rescue_capture::NamedLookups[0].rva,retail::rescue_capture::NamedLookups[1].rva,
-        0xe41fe3,0xe4225e,0xe4264a,0xe422b3,0xe426a3,0xe8ecdf};
+        0xe41fe3,0xe4225e,0xe4264a,0xe422b3,0xe426a3,0xe8ecdf,retail::rescue_capture::RescueVmDispatch.rva};
     auto sample=[&]{
-        std::array<std::array<unsigned char,6>,14> bytes{};
+        std::array<std::array<unsigned char,6>,sites.size()> bytes{};
         for(size_t i=0;i<sites.size();++i)std::memcpy(bytes[i].data(),reinterpret_cast<const void*>(base+sites[i]),bytes[i].size());
         return bytes;
     };
@@ -273,7 +273,7 @@ static int CaptureSwitches(std::uintptr_t base,const wchar_t* image,const wchar_
     }
     if(MH_DisableHook(MH_ALL_HOOKS)!=MH_OK||sample()!=before||MH_Uninitialize()!=MH_OK)return 83;
     std::ofstream receipt{std::filesystem::path(output)};
-    receipt<<"{\"search\":"<<rescue<<",\"fit\":"<<fit<<",\"changed\":"<<changed<<",\"restored\":14,\"gameInstructionsExecuted\":false}\n";
+    receipt<<"{\"search\":"<<rescue<<",\"fit\":"<<fit<<",\"changed\":"<<changed<<",\"restored\":"<<sites.size()<<",\"gameInstructionsExecuted\":false}\n";
     std::cout<<"PASS r347 capture switches "<<rescue<<fit<<" preserve and restore the offline retail sites\n";
     return receipt.good()?0:84;
 }

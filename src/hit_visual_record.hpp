@@ -74,10 +74,10 @@ inline bool Valid(const Component& c){
 }
 constexpr unsigned MaxComponents=64, WindowMs=40;
 inline bool Complete(std::vector<Component>& parts){
-    const auto missing=[&](bool blood){return std::none_of(parts.begin(),parts.end(),[&](const Component& c){
-        return c.Blood()==blood&&(c.kind!=Kind::Blood||std::get<1>(c.stock).kind==enemy_wound_blood::Kind::Spray);});};
-    if(missing(true))parts.push_back({Kind::BurstRequest});
-    if(missing(false))parts.push_back({Kind::MaskRequest});
+    const bool spray=std::any_of(parts.begin(),parts.end(),[](const Component& c){
+        return c.kind==Kind::Blood&&std::get<1>(c.stock).kind==enemy_wound_blood::Kind::Spray;
+    });
+    if(!spray)parts.push_back({Kind::BurstRequest});
     return parts.size()<=MaxComponents;
 }
 struct Packet {
@@ -100,7 +100,9 @@ template<class Blood,class Injury,class Mask> Verdict RenderComponent(const Pack
     switch(p.part.kind){
     case Kind::Blood:return blood(std::get<1>(p.part.stock));
     case Kind::Injury:return injury(std::get<0>(p.part.stock));
-    case Kind::Skin:case Kind::MaskRequest:return mask(p);
+    case Kind::Skin:return mask(p);
+    // Older senders can request a mask without witnessing a wound on their own model.
+    case Kind::MaskRequest:return {Decision::Refused,"shooter supplied no stock wound"};
     case Kind::BurstRequest:{
         if(!p.impact.located)return {Decision::Refused,"missing measured burst geometry"};
         enemy_wound_blood::Fields burst{};burst.kind=enemy_wound_blood::Kind::Spray;

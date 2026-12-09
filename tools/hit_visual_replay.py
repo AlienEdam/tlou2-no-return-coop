@@ -111,10 +111,8 @@ def main():
             assert token not in sources
             sources.add(token)
             expected.append((hits[0]["kind"], hits[0]["effect"]))
-        if bucket != "unknown":
-            for stock, missing in ((1, 2), (0, 3)):
-                if not any(kind == stock for kind, _ in expected):
-                    expected.append((missing, None))
+        if bucket != "unknown" and not any(kind == 1 for kind, _ in expected):
+            expected.append((2, None))
         assert [r["kind"] for r in rows] == [k for k, _ in expected], (n, expected, rows)
         stratum = f"{c['shooter']}-{'human' if c['launch']=='humans' else 'infected'}-{bucket}"
         counts[bucket] += 1
@@ -127,16 +125,16 @@ def main():
             counts[label] += 1
             classes[stratum][label] += 1
         if c["launch"] == "long-host" and c["shooter"] == "guest" and (c["target"][2], h["hitSerial"]) in ((1, 11), (1, 26), (2, 22)):
-            assert bucket == "lethal" and [x["kind"] for x in rows] == [2, 3]
+            assert bucket == "lethal" and [x["kind"] for x in rows] == [2]
             named.append([c["target"][2], h["hitSerial"]])
         if bucket == "nonlethal":
-            assert [x["kind"] for x in rows] == [2, 3]
+            assert [x["kind"] for x in rows] == [2]
         classes[stratum]["contacts"] += 1
         details.append(dict(index=n, launch=c["launch"], shooter=c["shooter"], target=c["target"], serial=h["hitSerial"],
                             hpClass=bucket, presentedKinds=[r["kind"] for r in rows], originalObserverHashes=[o["hash"] for o in c["outputs"]]))
     assert len(calls) == len(ledger["contacts"]) == 64 and counts["nonlethal"] == 24 and counts["unknown"] == 6
     assert counts["stockInjury"] == counts["stockBlood"] == 35 and len(sources) == 70
-    assert counts["burstRequest"] == counts["maskRequest"] == 33 and sorted(named) == [[1,11],[1,26],[2,22]]
+    assert counts["burstRequest"] == 33 and counts["maskRequest"] == 0 and sorted(named) == [[1,11],[1,26],[2,22]]
     result = dict(passed=True, gameplayMeasured=False, ledgerSha256=LEDGER, executableSha256=digest(args.exe),
                   fixtureSha256=digest(src), outputSha256=digest(dest), summaries=counts, strata=classes, namedLethals=named,
                   peerStockComponents=len(sources), extraIssues=sum(calls.values())-136, numericHpChanges=0,

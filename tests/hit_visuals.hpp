@@ -25,8 +25,8 @@ inline void Controls(){
         v::Channel tx,rx;auto room=d::Room(host,now);auto peer=d::Room(!host,now);
         tx.Set(room,true,now);rx.Set(peer,true,now);
         v::Key key{w::Scope(room.link),d::A,1,15,host};v::Impact i{27,34,{0,1,0},{0,0,1},{50,30},family,true};
-        Check(tx.Queue(key,i,{},now,now)&&!tx.Queue(key,i,{},now,now),"single physical hit sealed");
-        const auto a=Send(tx,now);Check(a.size()==2,"two missing channels");auto bad=a.front();bad.back()^=1;
+        Check(tx.Queue(key,i,{v::Captured(d::Injury())},now,now)&&!tx.Queue(key,i,{},now,now),"single physical hit sealed");
+        const auto a=Send(tx,now);Check(a.size()==2,"stock injury and missing burst");auto bad=a.front();bad.back()^=1;
         Check(!rx.Receive(bad,now,d::Verify),"modified signature rejected");
         Check(rx.Receive(a.back(),now,d::Verify),"first unordered fragment");
         auto noCall=[](auto&,Id)->v::Result{throw std::runtime_error("partial record reached visual");};rx.Drain(now,noCall);
@@ -69,7 +69,7 @@ inline void StockBurst(){
     const Id trace=0xf356;v::Impact i{71,0,{0,1,0},{0,0,1},{},v::Family::Human,true};
     v::owner.Begin(trace,contact,i,now+1);v::owner.Hit(trace,contact.scope,{199,0,23,22},17,{52,20});
     v::owner.End(trace,now+2);v::owner.Seal(now+44);
-    auto flight=Send(v::channel,now+45);Check(flight.size()==2,"stock capture and complementary wound share a record");Receive(rx,flight,now+45);
+    auto flight=Send(v::channel,now+45);Check(flight.size()==1,"stock burst with no shooter wound");Receive(rx,flight,now+45);
     auto decal=s::Wall();s::fx::Source child=source;child.parentOrdinal=1;
     s::fx::Witness(child,body,decal,{},now+46,room.generation);Receive(rx,Send(v::channel,now+47),now+47);
     unsigned bursts{},masks{},decals{};
@@ -79,7 +79,7 @@ inline void StockBurst(){
             else{Check(std::get<1>(p.part.stock)==f,"ordinary emitter payload byte-exact");++bursts;}}
         else if(p.part.kind==v::Kind::MaskRequest)++masks;
         return {v::Decision::Presented,body.generation,20,20};});
-    Check(bursts==1&&masks==1&&decals==1,"one ordinary burst, one skin request and one witnessed child decal");
+    Check(bursts==1&&masks==0&&decals==1,"one ordinary burst and exactly its witnessed child decal");
     v::channel.Set({},false,now+49);
     std::puts("PASS r356 ordinary stock burst witness, copied projectile identity, missing mask and exact child lineage");
 }

@@ -65,25 +65,8 @@ inline const char* MissingPredicate(const Selection& s){
 }
 // All six retail entry lambdas use these source lines in buddy-standing-macros.dcx.
 inline const char* FitCondition(Id line){
-    switch(line){
-    case 1322:return "attack data";
-    case 1323:return "defender symbol";
-    case 1324:return "physical victim alive";
-    case 1326:return "approach angle";
-    case 1334:return "defender facing";
-    case 1342:return "helper character";
-    case 1343:return "defender character";
-    case 1345:return "helper weapon";
-    case 1346:return "defender weapon";
-    case 1348:return "infected alive";
-    case 1350:return "stock range";
-    case 1351:return "victim struggle";
-    case 1353:return "struggle reference";
-    case 1379:return "line of motion";
-    case 1381:return "navigation clearance";
-    case 1383:return "save already active";
-    default:return nullptr;
-    }
+    const auto at=std::find(rescue_condition::Lines.begin(),rescue_condition::Lines.end(),line);
+    return at!=rescue_condition::Lines.end()?rescue_condition::Names[at-rescue_condition::Lines.begin()]:nullptr;
 }
 using DebugFailure=Id*(__fastcall*)(Id*,Id,const Id*,void*);
 inline DebugFailure stockDebugFailure{};
@@ -117,22 +100,42 @@ inline fit_capture::Pending BeforeFit(const search_capture::Rating& rating,Id fn
     return fit_capture::Enter(f);
 }
 inline bool BindCondition(const search_capture::Rating& r,Id fn,unsigned count,const Id* args,rescue_condition::Frame& f){
-    if(!search_capture::rescue||!r.key||!r.move||!fn||count!=16||!args)return false;
-    std::array<Id,3> ids{};Id move{},list{},items{},predicate{};unsigned predicates{};
-    if(!mem::Read(reinterpret_cast<Id>(args),ids)||!ids[0]||!mem::Read(ids[0],move)||move!=r.move||
-       !mem::Read(ids[0]+0x80,list)||!list||!mem::Read(list,predicates)||predicates!=1||
-       !mem::Read(list+8,items)||!items||!mem::Read(items,predicate)||predicate!=fn)return false;
-    std::array<Id,2> boundIds{};std::array<unsigned,2> generations{};
+    auto& obs=f.obs;obs.worker=r.worker;
+    const auto refuse=[&](const char* why){obs.bindRefusal=why;return false;};
+    if(!search_capture::rescue)return refuse("trace disabled");
+    if(!r.key)return refuse("no search ticket");
+    if(!r.move)return refuse("no rating move");
+    if(!fn)return refuse("no predicate function");
+    if(count!=16)return refuse("predicate argument count differs");
+    std::array<Id,3> ids{};
+    if(!args||!mem::Read(reinterpret_cast<Id>(args),ids))return refuse("predicate arguments unavailable");
+    for(unsigned i=0;i<2;++i)obs.actors[i].actor=ids[i+1];
+    Id move{},list{},items{},predicate{};unsigned predicates{};
+    if(!ids[0]||!mem::Read(ids[0],move))return refuse("move definition unavailable");
+    if(move!=r.move)return refuse("definition move differs from rating");
+    if(!mem::Read(ids[0]+0x80,list)||!list||!mem::Read(list,predicates))return refuse("predicate list unavailable");
+    if(predicates!=1)return refuse("predicate list count differs");
+    if(!mem::Read(list+8,items)||!items||!mem::Read(items,predicate))return refuse("predicate entry unavailable");
+    if(predicate!=fn)return refuse("predicate entry differs from function");
+    if(!r.common)return refuse("rating common unavailable");
+    std::array<unsigned,2> generations{};
     for(unsigned i=0;i<2;++i){
-        Id body{},slot{};
-        if(!r.common||!mem::Read(r.common+0x1f8+8*i,body)||!body||!mem::Read(body+0xc0,boundIds[i])||
-           !mem::Read(body+0x80,slot)||!mem::Read(body+0x94,generations[i])||mem::Resolve({slot,generations[i],0})!=body)return false;
+        obs.bindRole=i?"infected":"helper";Id body{},slot{};
+        if(!mem::Read(r.common+0x1f8+8*i,body)||!body)return refuse("rating participant unavailable");
+        if(!mem::Read(body+0xc0,obs.actors[i].boundActor))return refuse("participant identity unreadable");
+        if(!mem::Read(body+0x80,slot)||!mem::Read(body+0x94,generations[i]))return refuse("participant handle unreadable");
+        if(mem::Resolve({slot,generations[i],0})!=body)return refuse("participant handle did not resolve to rating body");
     }
+    obs.bindRole=nullptr;obs.bindRefusal="ticket unavailable or ambiguous";
     search_capture::Note(r.key,[&](const auto& search){
-        if(!search.press.press||search.press.move!=move||search.press.actors[0]!=boundIds[0]||search.press.actors[2]!=boundIds[1]||
-           search.press.generations[0]!=generations[0]||search.press.generations[2]!=generations[1])return;
-        f.fn=fn;f.definition=ids[0];f.obs.worker=r.worker;
-        for(unsigned i=0;i<2;++i){f.obs.actors[i].actor=ids[1+i];f.obs.actors[i].boundActor=boundIds[i];}
+        if(!search.press.press){refuse("missing physical press");return;}
+        if(search.press.move!=move){refuse("pressed move differs from rating");return;}
+        for(unsigned i=0;i<2;++i){
+            obs.bindRole=i?"infected":"helper";
+            if(search.press.actors[2*i]!=obs.actors[i].boundActor){refuse("ticket actor differs");return;}
+            if(search.press.generations[2*i]!=generations[i]){refuse("ticket generation differs");return;}
+        }
+        obs.bindRole=nullptr;obs.bindRefusal=nullptr;f.fn=fn;f.definition=ids[0];
     });
     return f.fn!=0;
 }
@@ -161,7 +164,9 @@ inline Id* ForwardFit(Id* out,Id fn,unsigned count,const Id* args){
         fit_capture::End(pending,returned,measured?static_cast<unsigned>(answer)!=0:UINT64_MAX);
         if(search_capture::rescue)search_capture::Note(rating.key,[&](auto& search){
             if(search.press.press)if(auto* leaf=search.Entry(rating.move)){
-                if(bound&&measured&&!static_cast<unsigned>(answer)&&frame.obs.line&&!search.failedCondition)search.failedCondition=frame.obs;
+                if(search.press.move==rating.move&&measured&&!static_cast<unsigned>(answer)){
+                    search.failedConditions.push_back(frame.obs);
+                }
                 leaf->predicate=fn;if(measured)++(static_cast<unsigned>(answer)?leaf->vmYes:leaf->vmNo);
             }
         });
