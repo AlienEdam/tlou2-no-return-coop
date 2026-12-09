@@ -54,6 +54,7 @@ inline void Clear(){
     coop_death::channel.Disconnect();
     enemy_ping::channel.Set({},GetTickCount64());
     enemy_wounds::channel.Set({},GetTickCount64());
+    hit_visuals::channel.Set({},false,GetTickCount64());
     player_shots::channel.SetContext({},GetTickCount64());
     breakables::SetRoom(false,GetTickCount64());
     ++scopeVersion;infected_archetype::registry.Begin(scopeVersion.load());melee_trace::RoomState(0,false,0,0,0,0);
@@ -94,6 +95,7 @@ inline void Link(const encounter_join::Session& session,std::uint64_t now,bool n
                                           session.SupportsDirectionalMarks()};
     enemy_ping::channel.Set(encounterBodies,now);
     enemy_wounds::channel.Set(encounterBodies,now);
+    hit_visuals::channel.Set(encounterBodies,r97_melee::playerDodges.SupportsHitVisuals(scopeVersion.load()),now);
     coop_revive::channel.Set(encounterBodies,now,{physical.entry,physical.id,physical.generation});
     waveOrders.Link(WaveScope(link),host,paired&&session.SupportsExtendedWaveClaims());
     assault_director::director.Link(DirectorScope(link),host);
@@ -110,7 +112,7 @@ inline bool ReceiveWave(const wave_spawns::Message& message,const nr_enemy::Link
     return waveOrders.Receive(message,now,!combat||combat->id!=birth.hostId);
 }
 inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,const encounter_join::Address& peer,std::uint64_t now,std::uint64_t arrivalUs=0){
-    if(breakables::Marker(bytes)||grapple_rescue::Marker(bytes)||enemy_wounds::Marker(bytes)||coop_death::Marker(bytes)||coop_revive::Marker(bytes)||enemy_ping::Marker(bytes)||bystander::Marker(bytes)||assault_members::Marker(bytes)||assault_director::Marker(bytes)||player_shots::Marker(bytes)||assault_clock::Marker(bytes)||enemy_shots::Marker(bytes)||wave_spawns::Marker(bytes)||r15_audio::Marker(bytes)||r15_awareness::Channel::Marker(bytes)||r97_melee::Messages::Marker(bytes)||r97_melee::Messages::RootMarker(bytes)||r97_melee::Messages::DodgeMarker(bytes)||r97_look::Marker(bytes)||command_wire::Marker(bytes)||nr_enemy::pose::IsPoseDatagram(bytes)||paired_melee::Marker(bytes)||enemy_segments::Marker(bytes)){
+    if(hit_visuals::Marker(bytes)||breakables::Marker(bytes)||grapple_rescue::Marker(bytes)||enemy_wounds::Marker(bytes)||coop_death::Marker(bytes)||coop_revive::Marker(bytes)||enemy_ping::Marker(bytes)||bystander::Marker(bytes)||assault_members::Marker(bytes)||assault_director::Marker(bytes)||player_shots::Marker(bytes)||assault_clock::Marker(bytes)||enemy_shots::Marker(bytes)||wave_spawns::Marker(bytes)||r15_audio::Marker(bytes)||r15_awareness::Channel::Marker(bytes)||r97_melee::Messages::Marker(bytes)||r97_melee::Messages::RootMarker(bytes)||r97_melee::Messages::DodgeMarker(bytes)||r97_look::Marker(bytes)||command_wire::Marker(bytes)||nr_enemy::pose::IsPoseDatagram(bytes)||paired_melee::Marker(bytes)||enemy_segments::Marker(bytes)){
         if(!peer.Same(from)||!authentication){++channel.rejectPeer;return true;}
         const auto verify=[&](auto data,auto expected){
             const auto mac=authentication->Mac(data);unsigned difference{};
@@ -122,6 +124,10 @@ inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,
             if(!r97_melee::playerDodges.SupportsRescue(scope)||!grapple_rescue::channel.Receive(bytes,link,scope,now,verify,
                 r97_melee::playerDodges.SupportsRescueFamilies(scope),r97_melee::playerDodges.SupportsRescueReadiness(scope),&grapple_rescue::NoteRefusal,
                     playback_options::reference.load()&&r97_melee::playerDodges.SupportsEscapeRoots(scope)))++channel.rejectPeer;
+            return true;
+        }
+        if(hit_visuals::Marker(bytes)){
+            if(!hit_visuals::channel.Receive(bytes,now,verify))++channel.rejectPeer;
             return true;
         }
         if(enemy_wounds::Marker(bytes)){
@@ -237,6 +243,7 @@ template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
     breakables::channel.Send(now,sign,transmit);
     enemy_ping::channel.Send(now,sign,transmit);
     enemy_wounds::channel.Send(now,sign,transmit);
+    hit_visuals::channel.Send(now,sign,transmit);
     coop_revive::channel.Send(now,sign,transmit);
     coop_death::channel.Send(now,sign,transmit);
     if(live.Fresh(now)){

@@ -3,6 +3,32 @@
 #include <array>
 #include <cstdint>
 namespace standalone::retail {
+namespace hit_visual {
+// The physical projectile and material query are independent of the NPC wound selector.
+inline constexpr std::array Pins{
+    pin_match::Pin{"stock actor part-effect info constructor",0x1c2ec30,0x90,0x422c17c08a37c02bULL},
+    pin_match::Pin{"character part-effect builder",0x1b0c160,0x48,0x0d7640f8aecfac9dULL},
+    pin_match::Pin{"effect control binds the actor and authored event",0x393f80,0x8c,0xd2b52dced201130cULL},
+    pin_match::Pin{"actor part-effect dispatcher",0x38a260,0x68,0x9ab570d298993af3ULL},
+    pin_match::Pin{"retail object event prepares actor part-effect",0x1b04824,0x82,0xb943ea0a50970125ULL},
+    pin_match::Pin{"bullet victim and original attack descriptor",0x11a0280,0x70,0xca61473901b85cf1ULL},
+    pin_match::Pin{"pellet transform owner becomes material victim",0x11a7e2b,0x2c,0xd665df2e208939baULL},
+    pin_match::Pin{"ordinary collision direct bursts and authored bundle",0x11a838c,0x37c,0x89371f6bf69ac214ULL},
+    pin_match::Pin{"material query copies contact, weapon and clock",0x11a2951,0xb9,0x76698f43bb5ced7aULL},
+    pin_match::Pin{"material query registers copied context and callback",0x11a2b38,0x65,0xef7b5ab2026b6282ULL},
+    pin_match::Pin{"completed query passes original material context",0x11a4870,0x166,0x3e1a2ed310fce7d0ULL},
+    pin_match::Pin{"mesh query submit",0x1643230,0x24b,0xbf16c4c93ce64145ULL},
+    pin_match::Pin{"authored material passes selected particle groups",0x11a7730,0x110,0x99719e1da2207569ULL},
+    pin_match::Pin{"ordinary particle frame and live manager submission",0x11a8c34,0xee,0xbfa0e68ff809c81ULL},
+    pin_match::Pin{"bound frame world pose setter",0x133e9f0,0xac,0x2c9282a54462c5efULL},
+    pin_match::Pin{"collision joint result for the completed ray",0x20482f0,0x318,0xb5bbf8fa3567ee94ULL},
+    pin_match::Pin{"wait-raycast-get-object-joint registration",0x260250,0x50,0x69bb2a9e62ca0763ULL},
+    pin_match::Pin{"actor reference from the collision transform",0x16ca9d0,0x30,0x5276ff54568e83a5ULL},
+    pin_match::Pin{"collision row to rendered joint name",0x1c0cd80,0x50,0x5a2a56542965370cULL},
+    pin_match::Pin{"model joint lookup for attachment",0x1e04ac0,0xed,0x72385d9f82778812ULL},
+    pin_match::Pin{"stock constructor for a joint-attached locator",0xd430f0,0x1f8,0xe1d86906b591d788ULL}
+};
+}
 namespace human_observation {
 // Script getters on the supported retail image. Failure disables only this observation.
 inline constexpr pin_match::Pin Behavior{"npc-get-current-behavior",0x639340,153,0x31e71c309f61aed6ULL};

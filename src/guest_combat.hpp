@@ -318,7 +318,7 @@ inline std::uint8_t DispatchClassified(void* event,void* victim,std::uintptr_t c
 }
 inline std::uint8_t DispatchFrom(void* event,void* victim,std::uintptr_t caller){
     const auto saved=GetLastError();
-    auto shot=TraceGunshot(reinterpret_cast<std::uintptr_t>(event),reinterpret_cast<std::uintptr_t>(victim),false);
+    auto shot=TraceGunshot(reinterpret_cast<std::uintptr_t>(event),reinterpret_cast<std::uintptr_t>(victim),false,caller);
     auto* previousShot=gunshot_trace::active.Set(shot.token?&shot:nullptr);
     auto* previous=ReplicaMarker::active;ReplicaMarker::active=nullptr;
     SetLastError(saved);
@@ -328,7 +328,7 @@ inline std::uint8_t DispatchFrom(void* event,void* victim,std::uintptr_t caller)
         const auto result=DispatchClassified(event,victim,caller);const auto error=GetLastError();
         FinishPhysical(frame);SetLastError(error);return result;
     }
-    __finally{physicalBlow.Set(previousBlow);ReplicaMarker::active=previous;gunshot_trace::active.Set(previousShot);}
+    __finally{const auto err=GetLastError();if(shot.token&&(!previousShot||previousShot->token!=shot.token))hit_visuals::owner.End(shot.token,GetTickCount64());SetLastError(err);physicalBlow.Set(previousBlow);ReplicaMarker::active=previous;gunshot_trace::active.Set(previousShot);}
 }
 inline std::uint8_t DispatchHookImplementation(void* event,void* victim, void* callerAddress){
     return DispatchFrom(event,victim,reinterpret_cast<std::uintptr_t>(callerAddress)-native::game);

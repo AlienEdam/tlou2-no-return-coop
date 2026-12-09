@@ -510,3 +510,6 @@ PASS r353 one ordinary pose per render, no extrapolation and immediate signed ha
 PASS r354 eight NPC release identities and both targets round-trip with finite fixture velocities and zero duplicate entries
 PASS r354 guest bullet five and 821 notices settle one same-life human death and one credit
 PASS r354 frame 32351 single setter and evaluated base material phase weight fallback and ownership
+PASS r356 authenticated per-hit records, independent channels, retries, stale lives and numeric HP isolation
+PASS r356 ordinary stock burst witness, copied projectile identity, missing mask and exact child lineage
+PASS r356 stock actor mask event retains authored UV, index and joint through source, wire and immutable local event

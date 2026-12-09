@@ -3,6 +3,7 @@
 #include "audio_identity.hpp"
 #include "enemy_wound_fiber.hpp"
 #include "enemy_wound_wire.hpp"
+#include "hit_visual_owner.hpp"
 #include <algorithm>
 #include <array>
 #include <mutex>
@@ -112,6 +113,7 @@ public:
         if(row.token!=token||row.contact.scope!=scope||row.contact.victim.id!=(row.contact.host?target.hostId:target.guestId)||
            (row.contact.target&&row.contact.target!=target)||(row.hitSerial&&row.hitSerial!=serial))return;
         row.contact.target=target;row.hitSerial=serial;row.hp=hp;
+        hit_visuals::owner.Hit(token,scope,target,serial,hp);
         if(hp.Valid()&&!waiting_.empty())FinishWaiting(token,GetTickCount64());
     }
     enemy_wounds::CaptureResult AwaitMeasured(Id token,const hits::Scope& scope,Body shooter,Body victim,

@@ -42,6 +42,10 @@ inline CaptureResult RouteCapture(std::uintptr_t shooter,std::uintptr_t victim,c
     if(mem::Player(0)!=shooter)return {0,"shooter is not the physical player"};
     const auto actor=identity::BodyOf(victim);
     if(!actor||victim==mem::Player(1))return {0,"victim is unavailable or a player"};
+    const auto* source=enemy_wound_surface::Current();
+    const auto ticket=source&&source->shooter==shooter&&source->victim==victim?source->pellet:0;
+    if(auto captured=hit_visuals::owner.Stock(trace,ticket,identity::BodyOf(shooter),actor,hit_visuals::Captured(outcome),now))return *captured;
+    if(hit_visuals::channel.Enabled(Scope(link),now))return {0,"stock effect lacks its measured hit"};
     const auto row=enemies::FindLocal(actor.id);
     const auto target=Target(row,link.host);
     const auto check=BindContact(pins,row,link,actor,epoch);
@@ -74,26 +78,30 @@ struct WoundFrame {
         count=0;
     }
 };
+template<class Current> Verdict ResolveVisual(void* context,const Header& h,Id epoch,Id now,Body& body,std::uintptr_t& actor,Current current){
+    const auto link=enemies::CurrentLink();
+    if(!link.Fresh(now)||epoch!=enemies::scopeVersion.load()||Scope(link)!=h.scope)return {Decision::Pending,"observer room unavailable"};
+    const auto row=enemies::book.TrialView(h.target.spawner,h.target.occurrence);
+    const auto verdict=CheckRow(row,link,h.target);
+    if(verdict!=Decision::Presented)return verdict;
+    const auto bound=CurrentBody(pins,row,epoch,body,[&](Id id){return nr_enemy::Adapter(enemies::base,context).IdentityBinding(id);});
+    if(bound!=Decision::Presented)return bound;
+    if(!current()||epoch!=enemies::scopeVersion.load())return {Decision::Pending,"observer room changed"};
+    const auto final=enemies::book.TrialView(h.target.spawner,h.target.occurrence);
+    if(final.key!=row.key)return {Decision::Refused,"observer roster key changed"};
+    const auto ready=CheckRow(final,link,h.target);
+    if(ready!=Decision::Presented)return ready;
+    actor=identity::Resolve({body.handle,row.key.id,body.generation});
+    if(!actor)return {Decision::Pending,"observer body moved during presentation"};
+    if(actor==mem::Player(0)||actor==mem::Player(1))return {Decision::Refused,"wound target resolved to a player"};
+    return Decision::Presented;
+}
 template<class Show> void Present(void* context,Id now,WoundFrame& frame,Show&& show){
     if(!context||!enemies::worldActive||!native_join::shared.actorAllowed)return;
     channel.Drain(now,[&](const Header& h,const Outcome& fields,Id epoch,std::uint32_t& generation)->Verdict{
-        const auto link=enemies::CurrentLink();
-        if(!link.Fresh(now)||epoch!=enemies::scopeVersion.load()||Scope(link)!=h.scope)return {Decision::Pending,"observer room unavailable"};
-        const auto row=enemies::book.TrialView(h.target.spawner,h.target.occurrence);
-        const auto verdict=CheckRow(row,link,h.target);
-        if(verdict!=Decision::Presented)return verdict;
-        Body body;
-        const auto bound=CurrentBody(pins,row,epoch,body,[&](Id id){return nr_enemy::Adapter(enemies::base,context).IdentityBinding(id);});
-        generation=body.generation;
-        if(bound!=Decision::Presented)return bound;
-        if(!channel.Current(h,epoch,GetTickCount64())||epoch!=enemies::scopeVersion.load())return {Decision::Pending,"observer room changed"};
-        const auto final=enemies::book.TrialView(h.target.spawner,h.target.occurrence);
-        if(final.key!=row.key)return {Decision::Refused,"observer roster key changed"};
-        const auto ready=CheckRow(final,link,h.target);
-        if(ready!=Decision::Presented)return ready;
-        const auto actor=identity::Resolve({body.handle,row.key.id,body.generation});
-        if(!actor)return {Decision::Pending,"observer body moved during presentation"};
-        if(actor==mem::Player(0)||actor==mem::Player(1))return {Decision::Refused,"wound target resolved to a player"};
+        Body body{};std::uintptr_t actor{};
+        const auto bound=ResolveVisual(context,h,epoch,now,body,actor,[&]{return channel.Current(h,epoch,GetTickCount64());});
+        generation=body.generation;if(bound!=Decision::Presented)return bound;
         const int before=PresentationLife(body);
         const Presenting replay;const Verdict result=show(actor,fields);
         if(result!=Decision::Presented||result.reason)return result;

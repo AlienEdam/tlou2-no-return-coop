@@ -1,0 +1,230 @@
+#pragma once
+#include "hit_visual_record.hpp"
+#include <map>
+#include <mutex>
+#include <atomic>
+#include <optional>
+#include <sstream>
+
+namespace standalone::hit_visuals {
+inline std::atomic<bool> available{};
+struct Counts {
+    Id hits{},stock{},derived{},sent{},received{},presented{},duplicates{},refused{},retried{},both{};
+    std::map<std::string,Id> reasons;
+};
+struct Sample {
+    Key key{};unsigned ordinal{},localGeneration{};Id at{},fingerprint{};
+    const char* stage{};const char* reason{};float hpBefore{-1},hpAfter{-1};
+    unsigned family{},kind{};bool lethal{};Id component{};
+};
+struct Result {
+    Verdict verdict;
+    unsigned generation{};
+    float before{-1},after{-1};
+};
+template<class Read,class Render> Result Isolated(unsigned generation,Read read,Render render){
+    const float before=read();
+    if(!std::isfinite(before)||before<0)return {{Decision::Pending,"numeric HP unavailable before visual"},generation};
+    const auto result=render();const float after=read();
+    if(after!=before||!std::isfinite(after))
+        return {{Decision::Refused,after<0?"numeric HP unavailable after visual":"numeric HP changed during visual"},generation,before,after};
+    return {result,generation,before,after};
+}
+class Channel {
+    struct Outgoing {Packet header;std::vector<Component> parts;Id at{},next{};unsigned cursor{};bool sent{};};
+    struct Incoming {
+        Packet header;std::vector<Component> parts;
+        std::uint64_t mask{},done{};Id expires{},next{};unsigned cursor{},shown{};
+        std::array<Id,MaxComponents> retry{};std::array<const char*,MaxComponents> pending{};
+        bool ready{},busy{};
+    };
+    struct Seen {Key key;Id digest;unsigned total;Impact impact;Id sprays{};};
+    mutable std::mutex mutex_;
+    Room room_{};bool enabled_{};
+    std::vector<Outgoing> out_;
+    std::vector<Incoming> in_;
+    std::vector<Packet> acks_;
+    std::vector<Seen> seen_,authored_;
+    std::vector<std::pair<hits::Target,unsigned>> lives_;
+    Id highest_{},ownerHighest_{};
+    std::array<Counts,12> counts_{};
+    std::array<Sample,512> samples_{};Id history_{};
+    static constexpr unsigned ReplayWindow=512;
+    static bool Old(Id serial,Id high){return serial<high&&high-serial>=ReplayWindow;}
+    bool Active(const hits::Scope& s,Id now)const{return enabled_&&room_.Ready(now)&&enemy_wounds::Scope(room_.link)==s;}
+    Counts& Count(const Key& k,const Impact& i){return counts_[(unsigned(k.host)*3+unsigned(i.family))*2+unsigned(i.hp.after==0)];}
+    void Note(const Packet& p,Id now,const char* stage,const char* reason=nullptr,unsigned gen=0,float before=-1,float after=-1){
+        samples_[history_++%samples_.size()]={p.key,p.ordinal,gen,now,p.digest,stage,reason,before,after,unsigned(p.impact.family),p.part.kind==Kind::Blood&&std::get<1>(p.part.stock).kind==enemy_wound_blood::Kind::WorldDecal?5u:unsigned(p.part.kind),p.impact.hp.after==0,Mix(p.part)};
+    }
+    void Refuse(const Packet& p,Id now,const char* why){
+        auto& c=Count(p.key,p.impact);++c.refused;++c.reasons[why];Note(p,now,"refused",why);
+    }
+    static void Retain(std::vector<Seen>& rows,Id& high,const Packet& p){
+        high=(std::max)(high,p.key.damage);
+        std::erase_if(rows,[&](const Seen& s){return Old(s.key.damage,high);});
+        rows.push_back({p.key,p.digest,p.total,p.impact});
+    }
+    void Ack(Packet p){
+        if(acks_.size()>=enemy_wounds::Capacity||std::any_of(acks_.begin(),acks_.end(),[&](const Packet& a){return a.key==p.key;}))return;
+        p.ack=true;p.age=p.ordinal=0;acks_.push_back(p);
+    }
+    void Expire(Id now){
+        std::erase_if(out_,[&](const Outgoing& o){
+            if(now<o.at+enemy_wounds::LifetimeMs)return false;
+            Refuse(o.header,now,"offer expired");return true;});
+        std::erase_if(in_,[&](const Incoming& i){
+            if(i.busy||now<i.expires)return false;
+            if(!i.ready){Refuse(i.header,now,"incomplete record expired");return true;}
+            for(unsigned n=0;n<i.header.total;++n)if(!(i.done&(Id{1}<<n))){auto p=i.header;p.ordinal=n;p.part=i.parts[n];
+                Refuse(p,now,i.pending[n]?i.pending[n]:"presentation expired");}return true;});
+    }
+public:
+    void Set(Room r,bool capable,Id now){
+        std::lock_guard lock(mutex_);
+        if(r.SameEncounter(room_)&&!r.Ready(now)&&r.generation){enabled_=false;return;}
+        if(!r.Same(room_)){
+            for(const auto& o:out_)Refuse(o.header,now,"sender room retired");
+            for(const auto& i:in_)Refuse(i.header,now,"observer room retired");
+            out_.clear();in_.clear();acks_.clear();seen_.clear();authored_.clear();lives_.clear();highest_=ownerHighest_=0;
+        }
+        room_=r;enabled_=capable;
+    }
+    Room Current(Id now)const{std::lock_guard lock(mutex_);return enabled_&&room_.Ready(now)?room_:Room{};}
+    bool Enabled(hits::Scope s,Id now)const{std::lock_guard lock(mutex_);return Active(s,now);}
+    void Rejected(const Key& k,const Impact& i,Id now,const char* why){
+        std::lock_guard lock(mutex_);Packet p{};p.key=k;p.impact=i;Refuse(p,now,why);
+    }
+    bool Queue(Key k,Impact i,std::vector<Component> parts,Id at,Id now){
+        std::lock_guard lock(mutex_);Packet p{};p.key=k;p.impact=i;p.seats=room_.bodies;
+        if(!Active(k.scope,now)||room_.link.host!=k.host){Refuse(p,now,"capability or sender room unavailable");return false;}
+        if(!k.target||!k.damage||!k.generation||!Valid(i)||now<at||now-at>=enemy_wounds::LifetimeMs||
+           !std::all_of(parts.begin(),parts.end(),[](const Component& c){return Valid(c)&&!c.Derived();})||(k.child?(parts.size()!=1||parts.front().kind!=Kind::Blood||std::get<1>(parts.front().stock).kind!=enemy_wound_blood::Kind::WorldDecal):!Complete(parts))){
+            Refuse(p,now,"invalid measured hit or component overflow");return false;}
+        p.total=unsigned(parts.size());p.digest=Digest(parts);
+        if(std::any_of(authored_.begin(),authored_.end(),[&](const Seen& a){return a.key==k;})||Old(k.damage,ownerHighest_)){
+            ++Count(k,i).duplicates;Note(p,now,"duplicate owner hit");return false;}
+        Expire(now);if(out_.size()>=enemy_wounds::Capacity){Refuse(p,now,"sender queue full");return false;}
+        Retain(authored_,ownerHighest_,p);auto& c=Count(k,i);if(!k.child)++c.hits;
+        for(unsigned n=0;n<p.total;++n){auto row=p;row.ordinal=n;row.part=parts[n];
+            if(row.part.Derived())++c.derived;else ++c.stock;Note(row,now,row.part.Derived()?"requested":"captured");}
+        out_.push_back({p,std::move(parts),at,now});Note(p,now,"sealed");return true;
+    }
+    template<class Sign,class Tx> void Send(Id now,Sign sign,Tx tx){
+        for(unsigned budget=0;budget<32;++budget){
+            Packet p;
+            {std::lock_guard lock(mutex_);Expire(now);
+             if(!enabled_||!room_.Ready(now))return;
+             if(!acks_.empty()){p=acks_.back();acks_.pop_back();}
+             else{
+                auto it=std::find_if(out_.begin(),out_.end(),[&](const Outgoing& o){return now>=o.next;});if(it==out_.end())return;
+                p=it->header;p.ordinal=it->cursor;p.part=it->parts[it->cursor];p.age=unsigned(now-it->at);
+                auto& c=Count(p.key,p.impact);if(it->sent)++c.retried;else{++c.sent;Note(p,now,"sent");}
+                if(++it->cursor==p.total){it->cursor=0;it->sent=true;it->next=now+enemy_wounds::RetryMs;}
+             }}
+            auto bytes=Encode(p);const auto mac=sign(Bytes(bytes));bytes.insert(bytes.end(),mac.begin(),mac.end());tx(Bytes(bytes));
+        }
+    }
+    template<class Verify> bool Receive(Bytes bytes,Id now,Verify verify){
+        if(bytes.size()<enemy_wounds::MacSize||bytes.size()>416)return false;
+        const auto plain=bytes.first(bytes.size()-enemy_wounds::MacSize);Packet p;
+        if(!verify(plain,bytes.last(enemy_wounds::MacSize))||!Decode(plain,p))return false;
+        std::lock_guard lock(mutex_);
+        if(!Active(p.key.scope,now)||p.seats!=room_.bodies||p.key.host!=(p.ack?room_.link.host:!room_.link.host)){
+            if(!p.ack)Refuse(p,now,"signed room, seat or direction differs");return false;}
+        if(p.ack){
+            auto it=std::find_if(out_.begin(),out_.end(),[&](const auto& o){return o.header.key==p.key;});
+            if(it==out_.end())return true;
+            if(p.total!=it->header.total||p.digest!=it->header.digest)return false;
+            Note(it->header,now,"acknowledged");out_.erase(it);return true;
+        }
+        auto& c=Count(p.key,p.impact);
+        if(auto s=std::find_if(seen_.begin(),seen_.end(),[&](const Seen& v){return v.key==p.key;});s!=seen_.end()){
+            if(s->digest!=p.digest||s->total!=p.total||s->impact!=p.impact){Refuse(p,now,"conflicting sealed record");return false;}
+            ++c.duplicates;Ack(p);return true;
+        }
+        if(Old(p.key.damage,highest_)){Refuse(p,now,"hit predates replay window");return false;}
+        auto life=std::find_if(lives_.begin(),lives_.end(),[&](const auto& v){return v.first==p.key.target;});
+        if(life!=lives_.end()&&life->second!=p.key.generation){Refuse(p,now,"sender life changed");return false;}
+        Expire(now);
+        auto it=std::find_if(in_.begin(),in_.end(),[&](const auto& i){return i.header.key==p.key;});
+        if(it==in_.end()){
+            if(in_.size()>=enemy_wounds::Capacity){Refuse(p,now,"observer queue full");return false;}
+            if(life==lives_.end()){if(lives_.size()>=1024){Refuse(p,now,"life registry full");return false;}lives_.push_back({p.key.target,p.key.generation});}
+            Incoming i{};i.header=p;i.header.ordinal=0;i.parts.resize(p.total);i.expires=now+enemy_wounds::LifetimeMs-p.age;
+            in_.push_back(std::move(i));it=std::prev(in_.end());
+        }
+        if(it->header.digest!=p.digest||it->header.total!=p.total||it->header.impact!=p.impact){Refuse(p,now,"conflicting fragment");return false;}
+        const auto bit=Id{1}<<p.ordinal;
+        if(it->mask&bit){if(Mix(it->parts[p.ordinal])!=Mix(p.part)){Refuse(p,now,"ordinal changed");return false;}++c.duplicates;return true;}
+        it->parts[p.ordinal]=p.part;it->mask|=bit;++c.received;Note(p,now,"received");
+        if(it->mask==(UINT64_MAX>>(64-p.total))){
+            if(Digest(it->parts)!=p.digest){Refuse(p,now,"record fingerprint differs");in_.erase(it);return false;}
+            it->ready=true;Retain(seen_,highest_,p);
+            for(unsigned n=0;n<p.total;++n)if(it->parts[n].kind==Kind::Blood&&std::get<1>(it->parts[n].stock).kind==enemy_wound_blood::Kind::Spray)
+                seen_.back().sprays|=Id{1}<<n;
+            Ack(p);Note(p,now,"authenticated");if(!p.key.child)++c.hits;
+        }
+        return true;
+    }
+    template<class Show> void Drain(Id now,Show show){
+        for(unsigned budget=0;budget<16;++budget){
+            Packet p;Id epoch{};
+            {std::lock_guard lock(mutex_);Expire(now);if(!enabled_||!room_.Ready(now))return;
+             auto it=std::find_if(in_.begin(),in_.end(),[&](const Incoming& i){return i.ready&&!i.busy&&now>=i.next;});
+             if(it==in_.end())return;
+             p=it->header;
+             unsigned n=it->cursor;
+             for(unsigned step=0;step<p.total;++step,n=(n+1)%p.total)if(!(it->done&(Id{1}<<n))&&it->retry[n]<=now)break;
+             if((it->done&(Id{1}<<n))||it->retry[n]>now){it->next=now+1;continue;}
+             p.ordinal=n;p.part=it->parts[n];it->cursor=(n+1)%p.total;
+             if(p.key.child){
+                 Key main=p.key;main.child=0;
+                 auto parent=std::find_if(seen_.begin(),seen_.end(),[&](const Seen& s){return s.key==main;});
+                 if(parent==seen_.end()){it->next=now+1;continue;}
+                 if(parent->impact!=p.impact||!(parent->sprays&(Id{1}<<((p.key.child>>16)-1)))){
+                     Refuse(p,now,"child refers to a different parent emitter");in_.erase(it);continue;}
+             }
+             it->busy=true;epoch=room_.generation;}
+            // The slot stays reserved across the entire callback. Only preparation may return Pending.
+            const Result r=show(p,epoch);
+            std::lock_guard lock(mutex_);
+            auto it=std::find_if(in_.begin(),in_.end(),[&](const Incoming& i){return i.header.key==p.key;});
+            if(it==in_.end()||room_.generation!=epoch)continue;
+            it->busy=false;
+            if(r.verdict==Decision::Pending){it->retry[p.ordinal]=now+1;
+                if(it->pending[p.ordinal]!=r.verdict.reason)Note(p,now,"preparing",r.verdict.reason,r.generation);
+                it->pending[p.ordinal]=r.verdict.reason;continue;}
+            it->done|=Id{1}<<p.ordinal;
+            auto& c=Count(p.key,p.impact);
+            if(r.verdict==Decision::Presented){++c.presented;
+                if(p.part.kind!=Kind::Blood||std::get<1>(p.part.stock).kind==enemy_wound_blood::Kind::Spray)it->shown|=p.part.Blood()?1u:2u;}
+            else{++c.refused;++c.reasons[r.verdict.reason?r.verdict.reason:"native refusal"];}
+            Note(p,now,r.verdict==Decision::Presented?"presented":"refused",r.verdict.reason?r.verdict.reason:r.verdict.nativeResult,r.generation,r.before,r.after);
+            if(it->done==(UINT64_MAX>>(64-p.total))){if(!p.key.child&&it->shown==3)++c.both;in_.erase(it);}
+        }
+    }
+    std::string Json()const{
+        decltype(counts_) counts;std::vector<Sample> rows;
+        {std::lock_guard lock(mutex_);counts=counts_;
+         for(Id n=history_-(std::min<Id>)(history_,samples_.size());n<history_;++n)rows.push_back(samples_[n%samples_.size()]);}
+        std::ostringstream o;o<<"{\"strata\":[";
+        for(unsigned n=0;n<counts.size();++n){if(n)o<<',';const auto& c=counts[n];
+            o<<"{\"hostShot\":"<<(n/6?"true":"false")<<",\"family\":"<<(n/2%3)<<",\"lethal\":"<<(n%2?"true":"false")
+             <<",\"hits\":"<<c.hits<<",\"capturedStock\":"<<c.stock<<",\"synthesizedRequests\":"<<c.derived<<",\"sent\":"<<c.sent
+             <<",\"received\":"<<c.received<<",\"presented\":"<<c.presented<<",\"bothChannels\":"<<c.both
+             <<",\"duplicatesSuppressed\":"<<c.duplicates<<",\"retransmitted\":"<<c.retried<<",\"refused\":"<<c.refused<<",\"reasons\":{";
+            bool comma=false;for(const auto& [reason,total]:c.reasons){if(comma)o<<',';comma=true;o<<'"'<<reason<<"\":"<<total;}o<<"}}";}
+        o<<"],\"history\":[";bool comma=false;
+        for(const auto& s:rows){if(comma)o<<',';comma=true;const auto& k=s.key;
+            o<<"{\"hostBoot\":"<<k.scope.hostBoot<<",\"guestBoot\":"<<k.scope.guestBoot<<",\"run\":"<<k.scope.run<<",\"encounter\":"<<k.scope.encounter
+             <<",\"hostShot\":"<<(k.host?"true":"false")<<",\"spawner\":"<<k.target.spawner<<",\"occurrence\":"<<k.target.occurrence
+             <<",\"guestEnemy\":"<<k.target.guestId<<",\"hostEnemy\":"<<k.target.hostId<<",\"damageSerial\":"<<k.damage
+             <<",\"child\":"<<k.child<<",\"ownerGeneration\":"<<k.generation<<",\"localGeneration\":"<<s.localGeneration<<",\"ordinal\":"<<s.ordinal<<",\"planHash\":"<<s.fingerprint<<",\"componentHash\":"<<s.component<<",\"componentKind\":"<<s.kind
+             <<",\"family\":"<<s.family<<",\"lethal\":"<<(s.lethal?"true":"false")
+             <<",\"at\":"<<s.at<<",\"stage\":\""<<s.stage<<"\",\"reason\":\""<<(s.reason?s.reason:"")
+             <<"\",\"hpBefore\":"<<s.hpBefore<<",\"hpAfter\":"<<s.hpAfter<<"}";}
+        o<<"]}";return o.str();
+    }
+};
+inline Channel channel;
+}

@@ -156,7 +156,7 @@ inline Ptr SelectFrom(Ptr out,Ptr hit,Ptr actor,Ptr caller){
     }
     if(!AttackSelector(caller-image))return unowned("injury selector caller rejected");
     ++candidates;
-    const bool injury=enemy_wounds::PeerCapable(enemy_wounds::Feature::Injury,now);
+    const bool injury=hit_visuals::channel.Current(now).generation||enemy_wounds::PeerCapable(enemy_wounds::Feature::Injury,now);
     if(!injury&&!enemy_wounds::PeerCapable(enemy_wounds::Feature::Blood,now)){
         ++withoutPeer;
         if(!physical||!trace)return unowned("injury peer unavailable");
@@ -334,7 +334,7 @@ inline bool InvokeNamed(Ptr victim,const Fields& f){
     }__except(NR_FREEZE_FILTER(153,EXCEPTION_EXECUTE_HANDLER)){++nativeFaults;return false;}
 }
 #include "enemy_wound_native_descriptor.inl"
-inline enemy_wounds::Verdict Present(Ptr victim,const Fields& f,Id now){
+inline enemy_wounds::Verdict Present(Ptr victim,const Fields& f,Id now,bool perHit=false){
     if(!image||!victim||!Valid(f)||!player_shot_surface::Firearm(f.weapon))return {Decision::Refused,"unsupported observer wound"};
     if(receiving.Get())return {Decision::Pending,"observer wound renderer already active"};
     const auto body=ident::BodyOf(victim);
@@ -346,7 +346,7 @@ inline enemy_wounds::Verdict Present(Ptr victim,const Fields& f,Id now){
     if(AssetJoint(asset)!=f.joint)return {Decision::Refused,"local wound joint differs"};
     const auto eligible=LocalModel(victim,asset,f);
     if(eligible!=Decision::Presented)return {eligible,"local model lacks the selected wound table"};
-    if(lastAppearance.Covers(body,model,asset,appearanceEpoch.load(),now,f,before)){++seenAppearance;return {Decision::Presented,nullptr,"existing wound read back"};}
+    if(!perHit&&lastAppearance.Covers(body,model,asset,appearanceEpoch.load(),now,f,before)){++seenAppearance;return {Decision::Presented,nullptr,"existing wound read back"};}
     alignas(16) Descriptor chosen{};
     const auto prepared=MakeDescriptor(victim,asset,f,chosen);
     if(prepared!=Decision::Presented)return {prepared,"local wound descriptor or joint does not match"};
@@ -360,7 +360,7 @@ inline enemy_wounds::Verdict Present(Ptr victim,const Fields& f,Id now){
     if(!ident::Read(victim+0x180,currentModel)||currentModel!=model||ident::BodyOf(victim)!=body)return {Decision::Pending,"wound body or model moved"};
     Peer replay{victim,asset,contact?reinterpret_cast<Ptr>(attack.data.data()):0,&f};
     Scope scope(receiving,&replay);enemy_wound_surface::PeerScope blood(victim);
-    if(living&&!InvokeNamed(victim,f)){++mismatches;return {Decision::Refused,"named wound renderer faulted"};}
+    if(!perHit&&living&&!InvokeNamed(victim,f)){++mismatches;return {Decision::Refused,"named wound renderer faulted"};}
     if(!replay.matched){
         if(ident::BodyOf(victim)!=body||!ident::Read(victim+0x180,currentModel)||currentModel!=model)
             return {Decision::Refused,"body changed before selected wound submission"};

@@ -1,5 +1,6 @@
 #pragma once
 #include "enemy_wound_blood_scope.hpp"
+#include "hit_visual_mask.hpp"
 #include "enemy_wound_surface_pins.hpp"
 #include "enemy_wound_surface_geometry.hpp"
 #include "enemy_wound_wire.hpp"
@@ -40,6 +41,7 @@ inline std::string Status(){
         n(workerStamps)+",\"networkEmitters\":"+n(netSprays)+",\"networkCpuStamps\":"+n(netStamps)+
         ",\"nativeMatches\":"+n(nativeMatches)+",\"replicaDerivedStampsSuppressed\":"+n(suppressedChild)+"}";
 }
+inline Id VisualEpoch(Id now){const auto room=hit_visuals::channel.Current(now);return room.generation?room.generation:enemy_wounds::Epoch();}
 inline bool Ready(){return installed.load(std::memory_order_acquire)!=0;}
 inline bool ReadPose(Ptr base,Ptr frame,Pose& pose){
     using Read=native_join::Body*(__fastcall*)(Ptr,native_join::Body*);
@@ -182,8 +184,14 @@ inline bool Observe(Ptr base,const Source& source,Id group,Ptr frame,Fields& out
 }
 inline void Witness(const Source& src,identity::Body body,const Fields& f,Particle particle,Id now,Id epoch,bool traceOnly=false){
     if(!body||identity::Resolve(body)!=src.victim){gunshot_trace::journal.Note(src.trace,"blood victim retired",f.group);return;}
+    if((src.pellet||src.trace)&&!src.peer&&!enemy_wounds::presenting){
+        if(auto kept=hit_visuals::owner.Stock(src.trace,src.pellet,identity::BodyOf(src.shooter),body,hit_visuals::Captured(f),now,src.parentOrdinal)){
+            if(kept->waiting){auto origin=src;origin.parentOrdinal=kept->component;Remember(particle,f,origin,body,false,now,epoch);}
+            return;
+        }
+    }
     const auto stage=f.kind==Kind::Spray?"native blood emitter":"native world stamp";
-    if(traceOnly||!epoch||epoch!=enemy_wounds::Epoch()){
+    if(traceOnly||!epoch||epoch!=VisualEpoch(now)){
         enemy_wounds::CaptureResult delivery{};
         if(!traceOnly&&!epoch&&!src.peer&&src.trace)
             delivery=enemy_wounds::Capture(src.shooter,src.victim,f,now,src.trace);
@@ -209,12 +217,38 @@ inline void Witness(const Source& src,identity::Body body,const Fields& f,Partic
 inline bool MatchedPeer(const Source& src,Id now){
     return src.peer&&enemy_wounds::PeerCapable(enemy_wounds::Feature::Blood,now);
 }
+inline bool ObservedSkin(Ptr base,const Source& src,Ptr frame,hit_visuals::Skin& skin){
+    Id key{};Pose actual{},anchor{};Frame origin{};
+    if(!identity::Read(frame+8,key)||!ReadPose(base,frame,actual))return false;
+    const auto row=hit_visuals::skin::Transform(base,key);
+    skin.joint=hit_visuals::skin::JointName(base,src.victim,row);
+    if(!skin.joint||!hit_visuals::skin::JointFrame(base,row,origin)||!ReadPose(base,reinterpret_cast<Ptr>(&origin),anchor))return false;
+    const auto local=Relative(anchor,actual);
+    skin.group=hit_visuals::BulletMask;skin.point=local.point;skin.rotation=local.rotation;
+    if(const auto* source=hit_visuals::mask::active.Get();source&&source->actor==src.victim){
+        if(!source->complete||(source->recipe.joint&&source->recipe.joint!=skin.joint)){
+            gunshot_trace::journal.Note(src.trace,"mask has unrepresented authored parameters or joint",skin.group);return false;}
+        skin.count=source->recipe.count;skin.params=source->recipe.params;
+    }
+    return hit_visuals::Valid(skin);
+}
 inline Particle* __fastcall SpawnHook(Ptr manager,Particle* out,const Frame* frame,Id group,const Particle* owner,const void* opts,
                                       const char* file,unsigned line){
     const auto direct=[&]{return spawn(manager,out,frame,group,owner,opts,file,line);};
     const auto base=installed.load(std::memory_order_acquire);
     const auto* active=Current();
     if(!base||manager!=base+Particles)return direct();
+    if(auto* mask=hit_visuals::mask::replay.Get();mask&&group==hit_visuals::BulletMask&&out){
+        const auto who=enemy_wound_actor::ResolveHandle(reinterpret_cast<Ptr>(owner));Id originalFrame{};
+        const auto expected=identity::BodyOf(mask->actor);
+        if(!expected||(who?who!=expected:!identity::Read(reinterpret_cast<Ptr>(frame)+8,originalFrame)||
+            !hit_visuals::skin::OnModel(mask->actor,hit_visuals::skin::Transform(base,originalFrame))))return direct();
+        if(mask->attempted){*out=mask->result;return out;}
+        mask->attempted=true;
+        auto* result=spawn(manager,out,mask->frame,group,&mask->owner,opts,file,line);const auto error=GetLastError();
+        mask->verified=result==out&&identity::Read(reinterpret_cast<Ptr>(out),mask->result)&&LiveParticle(mask->result,group);
+        SetLastError(error);return result;
+    }
     if(!active){
         if(const auto* contact=gunshot_trace::active.Get();contact&&!stamping.Get())
             gunshot_trace::journal.Note(contact->token,"particle outside verified blood source",group);
@@ -222,6 +256,15 @@ inline Particle* __fastcall SpawnHook(Ptr manager,Particle* out,const Frame* fra
     }
     const auto saved=GetLastError();
     if(stamping.Get()){SetLastError(saved);return direct();}
+    if(group==hit_visuals::BulletMask&&hit_visuals::available){
+        hit_visuals::Component component{};component.kind=hit_visuals::Kind::Skin;
+        const bool observed=ObservedSkin(base,*active,reinterpret_cast<Ptr>(frame),component.skin);
+        if(observed&&active->peer&&out&&hit_visuals::channel.Current(GetTickCount64()).generation){*out={};SetLastError(saved);return out;}
+        SetLastError(saved);auto* result=direct();const auto after=GetLastError();Particle handle{};
+        if(observed&&!active->peer&&out&&result==out&&identity::Read(reinterpret_cast<Ptr>(out),handle)&&LiveParticle(handle,group))
+            hit_visuals::owner.Stock(active->trace,active->pellet,identity::BodyOf(active->shooter),identity::BodyOf(active->victim),component,GetTickCount64());
+        SetLastError(after);return result;
+    }
     Fields f{};f.kind=Kind::Spray;
     if(!group||(!b::Known(Kind::Spray,group)&&!active->material)){
         gunshot_trace::journal.Note(active->trace,"particle group without blood provenance",group);
@@ -230,9 +273,12 @@ inline Particle* __fastcall SpawnHook(Ptr manager,Particle* out,const Frame* fra
     if(!Observe(base,*active,group,reinterpret_cast<Ptr>(frame),f)){
         SetLastError(saved);return direct();
     }
+    if(active->peer&&out&&hit_visuals::channel.Current(GetTickCount64()).generation){
+        *out={};SetLastError(saved);return out;
+    }
     const auto who=identity::BodyOf(active->victim);
-    const auto now=GetTickCount64(),epoch=enemy_wounds::Epoch();
-    if(!epoch&&!active->trace){SetLastError(saved);return direct();}
+    const auto now=GetTickCount64(),epoch=VisualEpoch(now);
+    if(!epoch&&!active->trace&&!active->pellet){SetLastError(saved);return direct();}
     // A matching live network particle can satisfy the stock caller's handle contract.
     Submission submission;
     if(out&&who&&MatchedPeer(*active,now)){
@@ -250,7 +296,7 @@ inline Particle* __fastcall SpawnHook(Ptr manager,Particle* out,const Frame* fra
 inline bool SubmitDecal(DecalFn stock,Ptr manager,Id group,Id mesh,Ptr frame,Ptr face,float scale,Ptr caller,Ptr stack){
     const auto base=installed.load(std::memory_order_acquire);
     if(!base||manager!=base+Decals)return false;
-    const auto now=GetTickCount64(),epoch=enemy_wounds::Epoch();
+    const auto now=GetTickCount64(),epoch=VisualEpoch(now);
     const auto parent=Worker(base,caller,stack,now,epoch);
     const auto* src=caller==base+0x1b64773?(parent.object?&parent.source:nullptr):Current();
     if(!src){
@@ -265,6 +311,7 @@ inline bool SubmitDecal(DecalFn stock,Ptr manager,Id group,Id mesh,Ptr frame,Ptr
         gunshot_trace::journal.Note(src->trace,"stamp has attached or unreadable surface",group);return false;
     }
     if(!Observe(base,*src,group,frame,f,parent.object!=0))return false;
+    if(src->peer&&hit_visuals::channel.Current(now).generation){SetLastError(saved);return true;}
     const auto body=identity::BodyOf(src->victim);
     // A replay-created emitter's local collision would guess a landing. Only the
     // originating player's accepted CPU projection is authoritative for this emitter.
@@ -313,18 +360,18 @@ inline enemy_wounds::Verdict Draw(Ptr base,Ptr victim,const Fields& f,Ptr author
         return Decision::Presented;
     }__except(NR_FREEZE_FILTER(130, EXCEPTION_EXECUTE_HANDLER)){return {Decision::Refused,"native blood renderer faulted"};}
 }
-inline enemy_wounds::Verdict Present(Ptr victim,const Fields& f){
+inline enemy_wounds::Verdict Present(Ptr victim,const Fields& f,bool perHit=false){
     const auto base=installed.load(std::memory_order_acquire);
     if(!base||!b::Valid(f))return {Decision::Refused,"invalid observer blood effect"};
     Ptr authored{};if(!Approved(base,f,&authored))return {Decision::Refused,"blood group unavailable on local material"};
     const auto body=identity::BodyOf(victim);
     if(!body||identity::Resolve(body)!=victim)return {Decision::Refused,"blood target identity changed"};
-    const auto now=GetTickCount64(),epoch=enemy_wounds::Epoch();if(!epoch)return {Decision::Refused,"blood negotiation ended"};
+    const auto now=GetTickCount64(),epoch=VisualEpoch(now);if(!epoch)return {Decision::Refused,"blood negotiation ended"};
     Particle h{};const CoveredActor key{body,epoch};
     if(f.kind==Kind::Spray&&!Loaded(base,f.group))return {Decision::Pending,"blood particle resource loading"};
     Submission submission;bool matched=false;
     {std::lock_guard lock(gate);
-        matched=covered.Take(key,f,false,now,h);
+        matched=!perHit&&covered.Take(key,f,false,now,h);
         if(!matched){
             if(inFlight.Busy(key,f,false))return {Decision::Pending,"matching blood submission in progress"};
             submission.ticket=inFlight.Start(key,f,true);
@@ -336,10 +383,10 @@ inline enemy_wounds::Verdict Present(Ptr victim,const Fields& f){
             Remember(h,f,{0,victim,0,f.material,f.effectClass,f.noMesh,true},body,true,now,epoch);
         ++nativeMatches;return {Decision::Presented,nullptr,"matching local blood submission"};
     }
-    if(identity::Resolve(body)!=victim||epoch!=enemy_wounds::Epoch())return {Decision::Refused,"blood target or room changed"};
+    if(identity::Resolve(body)!=victim||epoch!=VisualEpoch(now))return {Decision::Refused,"blood target or room changed"};
     const auto drawn=Draw(base,victim,f,authored,h);
     if(drawn!=Decision::Presented)return drawn;
-    {std::lock_guard lock(gate);covered.Add(key,f,true,now,h);}
+    if(!perHit){std::lock_guard lock(gate);covered.Add(key,f,true,now,h);}
     if(f.kind==Kind::Spray){++netSprays;Remember(h,f,{0,victim,0,f.material,f.effectClass,f.noMesh,true},body,true,now,epoch);}
     else ++netStamps;
     return {Decision::Presented,nullptr,f.kind==Kind::Spray?"stock emitter handle verified":"stock surface submission accepted"};

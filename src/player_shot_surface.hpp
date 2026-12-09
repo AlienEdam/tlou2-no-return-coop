@@ -129,6 +129,7 @@ inline Source LocalSource(Ptr handle,Id weapon,Id now){
     if(!q.ctx.Fresh(now)||!q.pair||enemy_wound_actor::ResolveHandle(handle)!=q.pair.local)return {};
     q.weapon=weapon;q.at=now;return q;
 }
+#include "hit_visual_projectile.inl"
 inline void __fastcall CoreHook(Ptr source,const Quad* point,const Quad* normal,const Id* flags,Id parent,Ptr frame){
     const auto saved=GetLastError();
     Source q;
@@ -139,11 +140,15 @@ inline void __fastcall CoreHook(Ptr source,const Quad* point,const Quad* normal,
             if(!q||!id::Read(reinterpret_cast<Ptr>(point),q.point))q={};
         }
     }
+    const auto flesh=PelletSource(source,point,parent,GetTickCount64());auto ticket=flesh.pellet;
+    auto* prevTicket=hit_visuals::pellet.Set(ticket?&ticket:nullptr);
+    const auto* prevFlesh=enemy_wound_surface::Current();
+    if(ticket)enemy_wound_surface::Exchange(&flesh);
     auto* previous=activePellet.Set(q?&q:nullptr);
     if(q)++ownerRays;
     SetLastError(saved);
     __try{core(source,point,normal,flags,parent,frame);}
-    __finally{activePellet.Set(previous);}
+    __finally{activePellet.Set(previous);hit_visuals::pellet.Set(prevTicket);if(ticket)enemy_wound_surface::Exchange(prevFlesh);}
 }
 inline void TrackQuery(Ptr caller,Ptr params,Id gun,int kind,bool suppress,Id now){
     const auto* pellet=activePellet.Get();
@@ -237,7 +242,7 @@ inline enemy_wound_surface::Source Flesh(Ptr params,Id material,bool noMesh,Id n
     if(!owner)return reject("material shooter unresolved");
     if(!hit||owner==hit)return reject("material victim unresolved or self");
     auto pair=shot::channel.Bodies(now);
-    if(!pair&&image&&enemy_wounds::PeerCapable(enemy_wounds::Feature::Blood,now)){
+    if(!pair&&image&&(hit_visuals::channel.Current(now).generation||enemy_wounds::PeerCapable(enemy_wounds::Feature::Blood,now))){
         // Body-presence updates for player shot presentation can lapse while the
         // wound channel still has this encounter and its two authenticated seats.
         pair={enemy_wound_actor::ResolveHandle(image+0x41227b0),enemy_wound_actor::ResolveHandle(image+0x41227c0)};
@@ -271,10 +276,18 @@ inline void __fastcall ResolvedHook(Ptr params,Id material,bool noMesh,Id mesh,c
     const auto caller=reinterpret_cast<Ptr>(_ReturnAddress())-image;
     const bool captured=Capture(params,material,noMesh,mesh,point,normal,option,face,uv,tangent,GetTickCount64(),q,event,caller);
     effects::Observation observed{};observed.mesh=mesh;observed.originalFace=&event.surface.face;
-    const auto flesh=Flesh(params,material,noMesh,GetTickCount64());
+    auto flesh=Flesh(params,material,noMesh,GetTickCount64());
+    if(hit_visuals::available&&flesh.shooter&&!flesh.peer){
+        if(caller==QueryReturn){
+            hit_visuals::QueryKey key{};
+            if(id::Read(params,key))flesh.pellet=hit_visuals::queries.Take(key,GetTickCount64());
+        }else if(const auto* parent=enemy_wound_surface::Current();parent&&parent->pellet&&
+                 parent->shooter==flesh.shooter&&parent->victim==flesh.victim&&parent->weapon==flesh.weapon)flesh.pellet=parent->pellet;
+    }
     SetLastError(saved);ScopedResolve(captured?&observed:nullptr,params,material,noMesh,mesh,point,normal,option,face,uv,tangent,
                                      flesh.shooter&&flesh.victim?&flesh:nullptr);
     const auto after=GetLastError();
+    if(flesh.pellet&&caller==QueryReturn)hit_visuals::owner.Query(flesh.pellet,true);
     if(captured){
         const auto now=GetTickCount64();
         event.surface.outputs=observed.invalid?(observed.outputs&Decal):observed.outputs;

@@ -9,7 +9,8 @@ struct Source {
     std::uint64_t weapon{},material{};
     std::uint8_t effectClass{},noMesh{};
     bool peer{};
-    std::uint64_t trace{};
+    std::uint64_t trace{},pellet{};
+    unsigned parentOrdinal{};
 };
 // Retail can run another attack on a second fiber of the same thread.
 inline enemy_wound_fiber::Slot<const Source> sourceSlot;

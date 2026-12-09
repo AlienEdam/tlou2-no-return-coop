@@ -200,6 +200,7 @@ def effects(owner, observer, target):
         return indexed((dict(x, hostId=x.get("hostEnemy"), guestId=x.get("guestEnemy"))
                         for x in wire.get("history", []) if x.get("hostShot") == host), target)
     local_rows, remote_rows = history(physical), history(remote)
+    visual_owner, visual_peer = (history(status.get("hitVisuals", {})) for status in (owner, observer))
     counts = {}
     for bucket in ("lethal", "nonlethal", "unknown"):
         counts[bucket] = dict(contacts=0, blood=Counter(), injury=Counter())
@@ -218,6 +219,24 @@ def effects(owner, observer, target):
         contact = dict(target=key, id=hit["id"], hitSerial=hit.get("hitSerial"), tick=hit["tick"],
                        beforeHp=before, afterHp=after, bucket=bucket, outputs=[],
                        stages=[e["stage"] for e in by_id[hit["id"]]])
+        measured = [r for r in visual_owner[key] if r.get("damageSerial") == hit.get("hitSerial")
+                    and r.get("ownerGeneration") == hit.get("generation") and r["stage"] in ("captured", "requested")]
+        for part in measured:
+            def matches(r):
+                return all(r.get(k) == part.get(k) for k in ("damageSerial", "ownerGeneration", "planHash", "componentHash", "ordinal", "child"))
+            received = [r for r in visual_peer[key] if matches(r)]
+            shown = [r for r in received if r["stage"] == "presented" and r.get("localGeneration")]
+            sent = any(r["stage"] == "sent" and matches(r) for r in visual_owner[key])
+            kind = part["componentKind"]
+            totals = counts[bucket]["blood" if kind in (1, 2, 5) else "injury"]
+            totals[part["stage"]] += 1
+            totals["sent"] += int(sent)
+            totals["received"] += int(any(r["stage"] == "received" for r in received))
+            totals["presented"] += len(shown)
+            contact["outputs"].append(dict(kind=kind, origin=part["stage"], family=part["family"], ordinal=part["ordinal"],
+                                           componentHash=part["componentHash"], sent=sent, presented=len(shown),
+                                           observerHp=[[r["hpBefore"], r["hpAfter"]] for r in shown],
+                                           refusals=[r["reason"] for r in received if r["stage"] == "refused"]))
         for e in by_id[hit["id"]]:
             if e["stage"] not in ("native blood emitter", "native world stamp", "native injury applied"):
                 continue
@@ -313,6 +332,7 @@ def markdown(result):
     for direction, rows in result["effects"].items():
         for bucket, c in rows["byContact"].items():
             def chain(kind):
-                return " / ".join(str(c[kind].get(k, 0)) for k in ("captured","sent","presented"))
+                chain = " / ".join(str(c[kind].get(k, 0)) for k in ("captured","sent","presented"))
+                return chain + (f" ({c[kind]['requested']} synthesized)" if c[kind].get("requested") else "")
             out.append(f"| {direction} | {bucket} | {c['contacts']} | {chain('blood')} | {chain('injury')} |")
     return out

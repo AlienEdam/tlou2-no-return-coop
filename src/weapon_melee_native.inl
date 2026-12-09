@@ -7,7 +7,7 @@ inline constexpr std::uintptr_t NpcBaseRva=0x48b990,NpcInfectedRva=0x5a07d0;
 inline constexpr std::uintptr_t AttackInitRva=0x394c10,AttackDestroyRva=0x395010,NpcDebitRva=0x1d4fbb0;
 inline constexpr std::uintptr_t AttackBaseTable=0x2b1c308;
 
-inline gunshot_trace::Frame TraceGunshot(std::uintptr_t event,std::uintptr_t victim,bool npcResponse){
+inline gunshot_trace::Frame TraceGunshot(std::uintptr_t event,std::uintptr_t victim,bool npcResponse,std::uintptr_t caller=0){
     namespace trace=gunshot_trace;
     if(!enemies::worldActive||(!activeHost&&!activeGuest)||issuingComponent||!event||!victim)return {};
     if(NativeCause(native::game,event,npcResponse)!=hits::Cause::MeasuredBullet)return {};
@@ -31,6 +31,19 @@ inline gunshot_trace::Frame TraceGunshot(std::uintptr_t event,std::uintptr_t vic
         mapped={row.key.spawner,row.key.occurrence,link.host?row.peerId:target.id,link.host?target.id:row.peerId};
     const auto token=trace::journal.Begin({Scope(link),mapped,physical,target,gun,now,trace::XYZ(info.point),
         trace::XYZ(info.ray),info.zone.value_or(UINT32_MAX),link.host});
+    if(token&&hit_visuals::channel.Enabled(Scope(link),now)){
+        hit_visuals::Impact impact{};impact.weapon=gun;impact.family=hit_visuals::Family(enemy_animation::Family(victim));
+        unsigned parts{};if(native::Read(event+0x48,parts)&&parts==1)native::Read(event+0x50,impact.joint);
+        const auto point=trace::XYZ(info.point),ray=trace::XYZ(info.ray);
+        nr_impact::Root root{};enemy_wound_native::Fields relative{};
+        if(point&&ray&&enemy_animation::RootParentReadable(victim,native::game+0x8f0b080)&&BulletRoot(victim,root)&&
+           enemy_wound_native::Localize(relative,{root.position,root.rotation},*point,*ray)){
+            impact.point=relative.point;impact.ray=relative.ray;impact.located=true;
+        }
+        const auto* parent=hit_visuals::bullet.Get();
+        const auto projectile=parent&&parent->victim==victim&&(parent->descriptor==event||caller==0x11a0af3)?parent->projectile:0;
+        hit_visuals::owner.Begin(token,{Scope(link),physical,target,gun,point.value_or(trace::Vec{}),projectile,link.host},impact,now);
+    }
     if(token&&enemy_wounds::Epoch()){
         const auto check=enemy_wounds::BindContact(enemy_wounds::pins,row,link,target,enemies::scopeVersion.load());
         trace::journal.Note(token,check==enemy_wounds::Decision::Presented?"physical contact bound to roster":check.reason);
@@ -269,7 +282,7 @@ inline void WeaponResponse(NpcResponse next,void* victim,void* event,void* scrat
     if(previousBlow&&frame.event==previousBlow->event&&frame.victim==previousBlow->victim&&
        frame.hit.Complete()&&previousBlow->hit.weapon==frame.hit.weapon)previousBlow->hit=frame.hit;
     __try{ScopedWeaponResponse(next,victim,event,scratch,a,b);}
-    __finally{physicalBlow.Set(previousBlow);if(owns)enemy_wound_surface::Exchange(inherited);gunshot_trace::active.Set(prior);}
+    __finally{const auto err=GetLastError();if(shot.token&&(!prior||prior->token!=shot.token))hit_visuals::owner.End(shot.token,GetTickCount64());SetLastError(err);physicalBlow.Set(previousBlow);if(owns)enemy_wound_surface::Exchange(inherited);gunshot_trace::active.Set(prior);}
 }
 inline void HumanResponseImplementation(void* v,void* e,void* out,std::uintptr_t a,std::uintptr_t b){
     WeaponResponse(originalHumanResponse,v,e,out,a,b);

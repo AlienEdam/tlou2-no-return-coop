@@ -301,6 +301,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
             enemy_ping::channel.Timing().Write(out);
             out<<",\"enemyWeapons\":"<<enemy_weapons::journal.Json()
                <<",\"enemyGunfire\":"<<enemy_shots::journal.Json()
+               <<",\"hitVisuals\":"<<hit_visuals::channel.Json()
                <<",\"enemyWoundEffects\":"<<enemy_wounds::channel.Json()
                <<",\"gunshotTrace\":"<<gunshot_trace::journal.Json()
                <<",\"enemyWoundNative\":"<<enemy_wound_native::Status()

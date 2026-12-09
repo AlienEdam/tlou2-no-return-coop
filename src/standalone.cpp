@@ -44,6 +44,7 @@
 #include "enemy_wound_bindings.hpp"
 #include "enemy_wound_native.hpp"
 #include "enemy_wound_surface.hpp"
+#include "hit_visual_native.hpp"
 #include "paired_melee_script.hpp"
 #include "melee_script.hpp"
 #include "victim_roots_native.hpp"
@@ -478,11 +479,13 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
         freeze::Span invocation(freeze::Op::Collect);
         player_dodge::Collect(context,now,held);
     });
+    hit_visuals::owner.Seal(now);
     enemy_wounds::WoundFrame woundFrame;
     // Both seats submit stock outputs already received for this frame before either
     // the roster or the guest hit service can drive the target to zero HP.
     if(context&&!held&&nj::shared.actorAllowed&&enemies::worldActive.load(std::memory_order_relaxed)){
         host_frame::Timer woundCost(Part::Effects);
+        hit_visuals::native::Present(context,now);
         enemy_wounds::Present(context,now,woundFrame,[now](std::uintptr_t victim,const enemy_wounds::Outcome& outcome){
             return std::visit([victim,now](const auto& fields){
                 using Fields=std::decay_t<decltype(fields)>;
@@ -1061,6 +1064,12 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     const unsigned injury=enemy_wound_native::Install(base)?static_cast<unsigned>(enemy_wounds::Feature::Injury):0u;
     const unsigned blood=enemy_wound_surface::Ready()?static_cast<unsigned>(enemy_wounds::Feature::Blood):0u;
     enemy_wounds::EnableCapture(injury|blood);
+    if(injury&&blood&&encounter_spawn::Verify(base)&&std::all_of(retail::hit_visual::Pins.begin(),retail::hit_visual::Pins.end(),
+            [base](auto pin){return pin_match::Matches(base,pin);})&&
+       Hook(0x11a0280,&player_shot_surface::BulletVictimHook,player_shot_surface::bulletVictim)&&
+       Hook(0x1643230,&player_shot_surface::SubmitRayHook,player_shot_surface::submitRay)&&
+       Hook(0x38a260,&hit_visuals::mask::Hook,hit_visuals::mask::original))
+        hit_visuals::available=true;
     player_fire_twelve_weeks::projectileGuardInstalled=true;
     if(!coop_revive_target::Prepare([](std::uintptr_t rva,auto fn,auto& stock){return Hook(rva,fn,stock);}))return start_report::Refused(__LINE__);
     if(!coop_death_native::Install(base))return start_report::Refused(__LINE__);

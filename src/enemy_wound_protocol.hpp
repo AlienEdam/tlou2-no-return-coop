@@ -23,6 +23,7 @@ struct CaptureResult {
     Id serial{};
     const char* reason{};
     bool waiting{};
+    unsigned component{};
 };
 enum class Kind:std::uint8_t {Offer=1,Receipt,Hello,SurfaceGeometry};
 enum class Feature:unsigned {Injury=1,Blood=2};

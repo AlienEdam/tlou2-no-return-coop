@@ -1050,6 +1050,7 @@ void TestInfectedClipBanks();
 #include "terminal_replay.hpp"
 #include "finisher_settlement.hpp"
 #include "r354_humans.hpp"
+#include "hit_visuals.hpp"
 #include "knife_finish_health.hpp"
 #include "hit_service_clock.hpp"
 #include "runner_motion_clock.hpp"
@@ -1072,6 +1073,8 @@ void TestInfectedClipBanks();
 int main(int argc,char** argv){
     ArchivedArchetypes();
     try {
+        if(argc==4&&std::string_view(argv[1])=="hit-visual-replay"){r356_tests::Archive(argv[2],argv[3]);return 0;}
+        if(argc==2&&std::string_view(argv[1])=="hit-visual-checks"){r356_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="finisher-settlement"){finisher_tests::Run();return 0;}
         if(argc==4&&std::string_view(argv[1])=="infected-body-tape"){body_archive::Playback(argv[2],argv[3]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="infected-body-render"){infected_render_tests::Run();return 0;}
@@ -1339,6 +1342,7 @@ int main(int argc,char** argv){
     finisher_release_tests::Run();
     r68_shots::ServiceTests();
     r354_tests::Run();
+    r356_tests::Run();
     enemy_motion_tests::WriterReplay();
     runner_stage_tests::Run();
     ordinary_infected_motion_tests::Run();
