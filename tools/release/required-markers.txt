@@ -473,3 +473,4 @@ PASS r339 signed reference excludes puppet writes for clicker
 PASS r339 signed reference excludes puppet writes for shambler
 PASS r339 signed reference excludes puppet writes for bloater
 PASS r340 rescue guard preflights every registered use and rolls back each partial failure
+PASS r340 rescue second and later helper uses reuse the verified helper instead of the emptied row

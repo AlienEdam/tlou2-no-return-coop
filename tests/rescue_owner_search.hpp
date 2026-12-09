@@ -20,7 +20,7 @@ using f::Store;
 constexpr Id HelperId=2390881404679526655ULL,VictimId=5008278420455340480ULL;
 constexpr Id EnemyId=14514635994184636453ULL,Spawner=5454861603677196160ULL;
 enum class Case {EmptyHelper,Fit,Decline,EmptyEnemy,StaleHelper,BadInput,Corrected,Ready,NoRefresh,OtherCursor,
-                 LateEmpty,Repeated,NullResult,ResolverClears,ResolverReturnsOld,RetiredHelper,RetiredInResolver,WrongResolver,MissingRow,ChangedEntry,RestoredFit,GetterPlayer,GetterCharacter,GetterNet};
+                 LateEmpty,Repeated,NullResult,ResolverClears,ResolverReturnsOld,RetiredHelper,RetiredInResolver,WrongResolver,MissingRow,ChangedEntry,RestoredFit,RetiredAfterFirstUse,GetterPlayer,GetterCharacter,GetterNet};
 struct Observed {
     Case test{};
     Id helperRow{},enemyRow{},helperBody{},enemyBody{},helperId{},enemyId{};
@@ -28,6 +28,7 @@ struct Observed {
     unsigned preparations{},finds{},safeUses{},nullUses{},fits{};
     bool guarded{};
     unsigned normalReturns{},missingRows{},resolverCalls{};
+    unsigned secondUses{},laterUses{},laterStockNulls{};
 };
 inline thread_local Observed* observing{};
 inline guard::Resolve retailResolve{};
@@ -35,10 +36,14 @@ struct CounterSet {
     Id prepare=g::ownerStockPreparations.load(),repeat=g::ownerRepeatedPreparations.load(),loss=g::ownerPreparedHelperEmpties.load(),
        use=g::ownerHelperUseChecks.load(),empty=g::ownerEmptyHelperAtUse.load(),refused=g::ownerHelperUseRefusals.load(),
        getters=g::ownerHelperGetterCalls.load(),nullGetters=g::ownerNullHelperGetterResults.load(),
-       stock=g::helperStockAtUse.load(),restored=g::helperRestoredAtUse.load(),early=g::helperStockEarlyOuts.load();
+       stock=g::helperStockAtUse.load(),restored=g::helperRestoredAtUse.load(),early=g::helperStockEarlyOuts.load(),
+       secondStock=g::helperSecondUseStock.load(),secondRestored=g::helperSecondUseRestored.load(),
+       secondUnverified=g::helperSecondUseUnverified.load(),laterStock=g::helperLaterUseStock.load(),
+       laterRestored=g::helperLaterUseRestored.load(),laterUnverified=g::helperLaterUseUnverified.load();
     CounterSet Since(const CounterSet& a) const{
         return {prepare-a.prepare,repeat-a.repeat,loss-a.loss,use-a.use,empty-a.empty,refused-a.refused,getters-a.getters,nullGetters-a.nullGetters,
-                stock-a.stock,restored-a.restored,early-a.early};
+                stock-a.stock,restored-a.restored,early-a.early,secondStock-a.secondStock,secondRestored-a.secondRestored,
+                secondUnverified-a.secondUnverified,laterStock-a.laterStock,laterRestored-a.laterRestored,laterUnverified-a.laterUnverified};
     }
 };
 struct Result {
@@ -115,6 +120,22 @@ inline std::uint8_t __fastcall Find(void* params,void* output){
     if(!helper){++o.nullUses;++o.normalReturns;return 0;}
     Check(helper==o.helperBody&&retailResolve(o.enemyRow)==o.enemyBody,"selection body agrees with the independent resolver");
     ++o.safeUses;
+    if(o.guarded){
+        // Retail order after the first use (bytes +0xe41c37..+0xe41c64): no call, only reads of
+        // helper+0x40, a global and one bit, then the second row lookup and resolve, whose result
+        // stock passes unchecked to the bound-world reader at +0xe41ce5 (null there was the r339
+        // PC1 crash). The expected actor is the fixture's own body, not a guard output.
+        if(o.test==Case::RetiredAfterFirstUse)Store(o.helperBody+0x94,o.helper.generation+1);
+        const Id second=guard::HelperAtSecondUse(guard::RowForHelperUse(listId));
+        if(second!=o.helperBody){++o.nullUses;++o.normalReturns;return 0;}
+        ++o.secondUses;
+        // The later pair (+0xe428da/+0xe428eb) runs after further native calls; stock null-checks
+        // both the row and the resolved actor there.
+        const Id laterRow=guard::RowForHelperUse(listId);
+        const Id later=laterRow?guard::HelperAtLaterUse(laterRow):0;
+        if(later==o.helperBody)++o.laterUses;else if(!later)++o.laterStockNulls;
+        else Check(false,"later use never hands out a different actor");
+    }
     const bool fit=o.test==Case::Fit||o.test==Case::Corrected||o.test==Case::RestoredFit;
     if(fit){
         const Id def=*static_cast<const Id*>(output);
@@ -196,7 +217,7 @@ inline void Controls(const g::Attempt& tap,g::Family family,const std::array<uns
     for(auto test:{Case::Fit,Case::Decline,Case::EmptyEnemy,Case::StaleHelper,Case::BadInput,Case::Corrected,
                    Case::Ready,Case::NoRefresh,Case::OtherCursor,Case::LateEmpty,Case::Repeated,Case::NullResult,Case::ResolverClears,
                    Case::ResolverReturnsOld,Case::RetiredHelper,Case::RetiredInResolver,Case::WrongResolver,Case::MissingRow,
-                   Case::ChangedEntry,Case::RestoredFit,Case::GetterPlayer,Case::GetterCharacter,Case::GetterNet}){
+                   Case::ChangedEntry,Case::RestoredFit,Case::RetiredAfterFirstUse,Case::GetterPlayer,Case::GetterCharacter,Case::GetterNet}){
         const auto r=Search(tap,family,test,{HelperId,VictimId,EnemyId},gens);
         const bool early=test==Case::EmptyEnemy||test==Case::RetiredHelper||test==Case::RetiredInResolver||
                          test==Case::MissingRow||test==Case::ChangedEntry;
@@ -222,6 +243,16 @@ inline void Controls(const g::Attempt& tap,g::Family family,const std::array<uns
             Check(r.counters.loss==0&&r.counters.empty==1&&(*r.witness.atUse)[0].emptyHandle&&
                   std::string_view(r.witness.changeStep)=="stock helper resolver"&&r.calls.resolverCalls==1,"verify both return shapes once");
         if(test==Case::Repeated)Check(r.counters.loss==1&&r.counters.empty==1&&r.witness.changedPass==2,"loss on a second preparation");
+        {
+            const bool checked=!early&&test!=Case::OtherCursor,retired=test==Case::RetiredAfterFirstUse;
+            const auto& d=r.counters;
+            Check(r.calls.secondUses==unsigned(!early)&&d.secondRestored==unsigned(checked&&restore)&&
+                  d.secondStock==unsigned(checked&&!restore)&&d.secondUnverified==unsigned(retired),
+                  "second use reuses the verified helper and never returns null");
+            Check(r.calls.laterUses==unsigned(!early&&!retired)&&r.calls.laterStockNulls==unsigned(retired)&&
+                  d.laterRestored==unsigned(checked&&restore)&&d.laterStock==unsigned(checked&&!restore&&!retired)&&
+                  d.laterUnverified==unsigned(retired),"later use reuses only a still-verified helper, else stock");
+        }
         if(test>=Case::GetterPlayer){
             const unsigned k=static_cast<unsigned>(test)-static_cast<unsigned>(Case::GetterPlayer);
             Check(r.counters.getters==1&&r.counters.nullGetters==unsigned(k==1)&&r.witness.helperGetter==guard::typeNames[k]&&
@@ -446,6 +477,9 @@ void Replay(Id scope,const g::Cast& helperCast,Poll poll,unsigned& insertions){
             Check(!r.selected&&r.calls.finds==1&&r.calls.safeUses==1&&!r.calls.nullUses&&r.calls.preparations==1&&r.calls.normalReturns==1,"verified helper reached stock once; clean return");
             Check(r.counters.prepare==1&&!r.counters.repeat&&r.counters.loss==1&&r.counters.use==1&&r.counters.empty==1&&
                   !r.counters.refused&&!r.counters.getters&&!r.counters.nullGetters&&r.counters.restored==1&&!r.counters.stock&&!r.counters.early,"isolated crash press status deltas");
+            // r339 PC1 crash (status.6612): restored at the first use, then null at the second.
+            Check(r.calls.secondUses==1&&r.counters.secondRestored==1&&!r.counters.secondStock&&!r.counters.secondUnverified&&
+                  r.calls.laterUses==1&&r.counters.laterRestored==1&&!r.counters.laterUnverified,"r339 crash press: second and later uses get the verified helper");
             Check(w.before[0].matches&&w.before[0].generation==gens[0]&&w.before[1].matches&&w.before[1].generation==gens[2]&&
                   w.prepared&&(*w.prepared)[0].prepared&&(*w.prepared)[0].emptyHandle&&(*w.prepared)[1].matches&&w.atUse&&(*w.atUse)[0].emptyHandle&&
                   w.helperCopy&&w.helperCopy->handleRead&&w.helperCopy->emptyHandle&&w.helperCopy->before.matches&&w.helperCopy->after.emptyHandle&&
@@ -483,6 +517,7 @@ void Replay(Id scope,const g::Cast& helperCast,Poll poll,unsigned& insertions){
     guard::stockAttackerRow=oldLookup;guard::stockResolve=oldResolve;guard::stockGetters=oldGetters;guard::getterMask=oldMask;
     retailResolve=nullptr;UnmapViewOfFile(view);CloseHandle(map);CloseHandle(file);
     std::puts("PASS r328 owner rescue restores the verified helper or takes the stock no-match path on either seat");
+    std::puts("PASS r340 rescue second and later helper uses reuse the verified helper instead of the emptied row");
     std::puts("PASS rescue helper use guards late and repeated preparation across both seats, characters and grab variants");
     std::puts("PASS final rescue helper row is checked after both null and nonzero resolver returns");
     std::puts("PASS rescue stock helper, verified replacement and missing-row early-out all return normally");

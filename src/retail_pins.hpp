@@ -7,10 +7,19 @@ namespace rescue_search {
 // The nullable row query, repeated lookup and resolver share the verified preparation region.
 inline constexpr std::uintptr_t CheckedRowCall=0xe41c19,UseRowCall=0xe41c2a,AttackerRow=0xe51870;
 inline constexpr std::uintptr_t HelperUseCall=0xe41c32, ResolveRow=0xe51920;
+// The same search reads the helper row again after the first use: a second pair whose
+// result reaches the bound-world reader at +0xe41ce5 unchecked (the r339 crash), and a
+// later pair on the same list whose results stock null-checks.
+inline constexpr std::uintptr_t SecondRowCall=0xe41c5c, SecondUseCall=0xe41c64;
+inline constexpr std::uintptr_t LaterRowCall=0xe428da, LaterUseCall=0xe428eb;
 inline constexpr std::array UsePins{
     pin_match::Pin{"rescue nullable helper row",CheckedRowCall,5,0x1bdc350fd7b34e81ULL},
     pin_match::Pin{"rescue repeated helper row",UseRowCall,5,0xa094899ea404898aULL},
-    pin_match::Pin{"rescue first helper resolution",HelperUseCall,5,0x7e321f129dc98862ULL}
+    pin_match::Pin{"rescue first helper resolution",HelperUseCall,5,0x7e321f129dc98862ULL},
+    pin_match::Pin{"rescue second helper row",SecondRowCall,5,0x2a3e73c3555f917cULL},
+    pin_match::Pin{"rescue second helper resolution",SecondUseCall,5,0x87a2c830366bfe74ULL},
+    pin_match::Pin{"rescue later helper row",LaterRowCall,5,0x09a9a459958e43dfULL},
+    pin_match::Pin{"rescue later helper resolution",LaterUseCall,5,0x560f74455e2443a7ULL}
 };
 }
 namespace clicker_search {

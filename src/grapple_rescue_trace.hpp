@@ -10,6 +10,8 @@ inline std::atomic<Id> rearApproachReservations{},ownerRearApproachSearches{};
 inline std::atomic<Id> ownerPreparedHelperEmpties{},ownerStockPreparations{},ownerRepeatedPreparations{};
 inline std::atomic<Id> ownerHelperUseChecks{},ownerEmptyHelperAtUse{},ownerHelperUseRefusals{};
 inline std::atomic<Id> helperStockAtUse{},helperRestoredAtUse{},helperStockEarlyOuts{};
+inline std::atomic<Id> helperSecondUseStock{},helperSecondUseRestored{},helperSecondUseUnverified{};
+inline std::atomic<Id> helperLaterUseStock{},helperLaterUseRestored{},helperLaterUseUnverified{};
 inline std::atomic<Id> ownerHelperGetterCalls{},ownerNullHelperGetterResults{};
 struct SearchRole {
     Id actor{};
@@ -76,6 +78,10 @@ public:
             <<",\"ownerHelperUseChecks\":"<<ownerHelperUseChecks.load()<<",\"ownerEmptyHelperAtUse\":"<<ownerEmptyHelperAtUse.load()
             <<",\"helperStockAtUse\":"<<helperStockAtUse.load()<<",\"helperRestoredAtUse\":"<<helperRestoredAtUse.load()
           <<",\"helperStockEarlyOuts\":"<<helperStockEarlyOuts.load()
+          <<",\"helperSecondUseStock\":"<<helperSecondUseStock.load()<<",\"helperSecondUseRestored\":"<<helperSecondUseRestored.load()
+          <<",\"helperSecondUseUnverified\":"<<helperSecondUseUnverified.load()
+          <<",\"helperLaterUseStock\":"<<helperLaterUseStock.load()<<",\"helperLaterUseRestored\":"<<helperLaterUseRestored.load()
+          <<",\"helperLaterUseUnverified\":"<<helperLaterUseUnverified.load()
           <<",\"ownerHelperUseRefusals\":"<<ownerHelperUseRefusals.load()<<",\"ownerHelperGetterCalls\":"<<ownerHelperGetterCalls.load()
             <<",\"ownerNullHelperGetterResults\":"<<ownerNullHelperGetterResults.load()<<",\"events\":[";
         const Id first=count_>(Id)rows_.size()?count_-rows_.size():0;

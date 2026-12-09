@@ -203,7 +203,8 @@ inline Id __fastcall RowForHelperUse(Id list){
 inline Id __fastcall HelperAtUse(Id row){
     auto* s=ThisSelection();
     if(!s||!s->searchList||!row||row!=s->checkedHelper.row||!s->checkedHelper.actor)return stockResolve(row);
-    const auto checked=std::exchange(s->checkedHelper,CheckedHelper{});
+    // Kept for the whole Find scope (ScopedList restores it): stock reads the row again below.
+    const auto checked=s->checkedHelper;
     if(checked.restored){
         ++helperRestoredAtUse;
         s->witness.helperRestored=true;
@@ -212,6 +213,37 @@ inline Id __fastcall HelperAtUse(Id row){
         ++helperStockAtUse;
         s->witness.helperUsePath="stock helper";
     }
+    return checked.actor;
+}
+// Second use (+0xe41c5c/+0xe41c64). Between the first resolve at +0xe41c32 and this one
+// stock calls nothing: it reads helper+0x40, a global and one bit, then branches. The actor
+// handed out at the first use therefore cannot retire on this thread before this use, and
+// stock passes this result unchecked to the bound-world reader at +0xe41ce5, so returning
+// null is the r339 crash (null+0x100). Re-verify only as evidence.
+inline Id __fastcall HelperAtSecondUse(Id row){
+    auto* s=ThisSelection();
+    if(!s||!s->searchList||!row||row!=s->checkedHelper.row||!s->checkedHelper.actor)return stockResolve(row);
+    const auto checked=s->checkedHelper;
+    {
+        melee_trace::ErrorState preserve;
+        if(VerifiedHelper(*s)!=checked.actor)++helperSecondUseUnverified;
+    }
+    if(checked.restored)++helperSecondUseRestored;else ++helperSecondUseStock;
+    return checked.actor;
+}
+// Later use (+0xe428da/+0xe428eb) on the same list, after further native calls. Stock
+// null-checks this result, so a helper that no longer verifies gets stock's own result.
+inline Id __fastcall HelperAtLaterUse(Id row){
+    auto* s=ThisSelection();
+    if(!s||!s->searchList||!row||row!=s->checkedHelper.row||!s->checkedHelper.actor)return stockResolve(row);
+    const auto checked=s->checkedHelper;
+    bool verified{};
+    {
+        melee_trace::ErrorState preserve;
+        verified=VerifiedHelper(*s)==checked.actor;
+    }
+    if(!verified){++helperLaterUseUnverified;return stockResolve(row);}
+    if(checked.restored)++helperLaterUseRestored;else ++helperLaterUseStock;
     return checked.actor;
 }
 struct ScopedList {
@@ -257,8 +289,10 @@ Registration RegisterUses(Match match,Create create,Remove remove){
 }
 inline bool Prepare(Id base){
     namespace pin=retail::rescue_search;
-    constexpr std::array<Resolve,3> callbacks{&CheckedHelperRow,&RowForHelperUse,&HelperAtUse};
-    constexpr std::array callees{pin::AttackerRow,pin::AttackerRow,pin::ResolveRow};
+    constexpr std::array<Resolve,7> callbacks{&CheckedHelperRow,&RowForHelperUse,&HelperAtUse,
+        &RowForHelperUse,&HelperAtSecondUse,&RowForHelperUse,&HelperAtLaterUse};
+    constexpr std::array callees{pin::AttackerRow,pin::AttackerRow,pin::ResolveRow,
+        pin::AttackerRow,pin::ResolveRow,pin::AttackerRow,pin::ResolveRow};
     static_assert(pin::UsePins.size()==callbacks.size()&&callbacks.size()==callees.size());
     const auto address=[base](Id rva){return reinterpret_cast<void*>(base+rva);};
     registration=RegisterUses(
