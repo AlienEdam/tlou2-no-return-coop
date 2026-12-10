@@ -99,13 +99,18 @@ inline U* __fastcall HumanChannelHook(U* out,U count,const U* args,void* context
     bool watched=false;
     if(hm::enabled.load(std::memory_order_relaxed)){
         U entity{};
-        watched=count&&Argument(Word(args),entity)&&hm::journal.Watched(entity,true);
+        if(count&&Argument(Word(args),entity)){
+            row=hm::Active(entity,0,true);
+            watched=row&&std::any_of(row->roles.begin(),row->roles.end(),[&](const hm::Role& r){return r.id==entity;});
+            if(!watched)row.reset();
+        }
         const auto countReason=[watched](hm::Verdict v){hm::CountProbe(hm::Probe::Channel,v,watched);};
         countReason(hm::Verdict::Entered);
-        if(count!=a.size())countReason(hm::Verdict::Arity);
-        else if(!Argument(Word(args),a))countReason(hm::Verdict::ArgumentRead);
-        else if(a[4]!=0x509903bb65ac341eULL||a[5]!=0x05fed8d7a1d8cf89ULL)countReason(hm::Verdict::Channels);
-        else if(!(row=hm::Active(a[0],0,true)))countReason(hm::Verdict::NoAction);
+        const auto reject=[&](hm::Verdict reason){countReason(reason);row.reset();};
+        if(count!=a.size())reject(hm::Verdict::Arity);
+        else if(!Argument(Word(args),a))reject(hm::Verdict::ArgumentRead);
+        else if(a[4]!=0x509903bb65ac341eULL||a[5]!=0x05fed8d7a1d8cf89ULL)reject(hm::Verdict::Channels);
+        else if(!row||a[0]!=entity)reject(hm::Verdict::NoAction);
         if(row){
             row->reference=hm::boundFrame(a[2]);row->locator.reset();row->actor=a[0];row->clip=a[1];
             row->phase=std::bit_cast<float>(static_cast<D>(a[3]));
@@ -191,10 +196,12 @@ inline U __fastcall BeginHook(U row,U out,U actor,U def,U track,U layer,U refere
     Call c(AnimBegin,row,out,actor,def,_ReturnAddress(),who);
     c.Data(Layer,layer,track,reference,Bits(blend),params); // Preserve the original binary trace layout.
     auto note=on&&action?hm::Active(actor,action):std::nullopt;
+    const bool watched=on&&(note.has_value()||hm::journal.Watched(actor,false));
+    const auto countBegin=[watched](hm::Verdict v){hm::CountProbe(hm::Probe::Begin,v,watched);};
     unsigned role{};
     if(on){
-        hm::CountProbe(hm::Probe::Begin,hm::Verdict::Entered);
-        if(!note)hm::CountProbe(hm::Probe::Begin,action?hm::Verdict::NoAction:hm::Verdict::Arguments);
+        countBegin(hm::Verdict::Entered);
+        if(!note)countBegin(action?hm::Verdict::NoAction:hm::Verdict::Arguments);
         else{
             role=note->roles[0].actor==actor?0u:1u;
             std::array<Handle,4> cast{};
@@ -207,7 +214,7 @@ inline U __fastcall BeginHook(U row,U out,U actor,U def,U track,U layer,U refere
                cast[2].slot||cast[2].generation||cast[3].slot||cast[3].generation||
                !hm::RoleTrack(def,role,[](U at,auto& v){return Argument(at,v);},expected)||track!=expected||
                !Argument(track+0x20,clip)||!clip){
-                note.reset();hm::CountProbe(hm::Probe::Begin,hm::Verdict::Track);
+                note.reset();countBegin(hm::Verdict::Track);
             }
         }
     }
@@ -229,7 +236,7 @@ inline U __fastcall BeginHook(U row,U out,U actor,U def,U track,U layer,U refere
             note->roles[role].resource=lookup.result;
             const bool began=haveOutput&&ticket&&ticket!=UINT32_MAX;
             note->reason=began?"stock animation begin returned":"stock animation begin declined";
-            hm::CountProbe(hm::Probe::Begin,!hm::Emit(*note)?hm::Verdict::Unreadable:
+            countBegin(!hm::Emit(*note)?hm::Verdict::Unreadable:
                 !haveOutput?hm::Verdict::Output:began?hm::Verdict::Recorded:hm::Verdict::StockDeclined);
         }
     }

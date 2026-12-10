@@ -556,3 +556,5 @@ PASS r368 switched stage settlement, victim clip ownership and partner pose cont
 PASS r368 recorded finisher starts settle once through the native roster and stock reservation
 PASS r371 melee, rescue, particle spawn and stamp sites verified with all traces on
 PASS r371 melee, rescue, particle spawn and stamp sites verified with all traces off
+PASS r376 watched begin and alignment on both human melee roles before second controller publication
+PASS r376 partner layer lookup, unload, relocation, fresh encounter and held missing clip on both seats

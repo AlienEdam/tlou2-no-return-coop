@@ -128,6 +128,33 @@ Tables ReplayTables(uintptr_t actor,uintptr_t jobSkeleton){
     std::lock_guard lock(resources);
     return Overrides(peerTables,mine);
 }
+uintptr_t PartnerBody(uintptr_t actor,uintptr_t ac,uintptr_t skeleton,uint64_t clip,uint32_t source){
+    if(!actor||!skeleton||!source||!clip)return 0;
+    const auto instance=Rd<uintptr_t>(actor+0x1c0);
+    const auto generation=Rd<uint32_t>(actor+0x94);
+    const auto hierarchy=Rd<uintptr_t>(skeleton+0x50);
+    const auto hierarchyId=Rd<uint32_t>(hierarchy+4);
+    const auto current=[&]{
+        return Current()&&actor==publishedActor[1].load()&&actor!=publishedActor[0].load()&&
+            ac==Rd<uintptr_t>(actor+GO_ANIMCONTROL)&&generation==publishedGeneration[1].load()&&
+            generation==Rd<uint32_t>(actor+0x94)&&instance==Rd<uintptr_t>(actor+0x1c0)&&
+            skeleton==Rd<uintptr_t>(instance+0x28)&&hierarchy==Rd<uintptr_t>(instance+0xd8)&&
+            hierarchy==Rd<uintptr_t>(skeleton+0x50);
+    };
+    if(!hierarchyId||!generation||!current())return 0;
+    const auto from=[&](uintptr_t table){
+        const auto art=nr_player_assets::Clip(table,clip);
+        const auto data=art?Rd<uintptr_t>(art+0x38):0;
+        return data&&Rd<uint32_t>(art+0x50)==source&&Rd<uint32_t>(data+4)==hierarchyId&&
+            Rd<uint16_t>(data+0x22)>=2&&current()?art:uintptr_t{};
+    };
+    const auto base=nr_player_assets::BaseTable(actor,skeleton);
+    if(auto art=from(base))return art;
+    nr_player_assets::LayerTables layers;
+    layers.Capture(actor,skeleton,base);
+    for(unsigned i=0;i<layers.count;++i)if(auto art=from(layers.tables[i]))return art;
+    return 0;
+}
 // The same facial command can select different clips on different rigs. Dynamic
 // stream chunks can also be absent from every registered table on this PC.
 bool FaceClip(uintptr_t actor,uintptr_t skel,uintptr_t /*table*/,uint64_t name,uint32_t source,float& phase,uintptr_t& clip,bool& effectlessFaceChunk){
@@ -607,6 +634,12 @@ static uintptr_t CreateBaseFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
         if(!handle)return original(ac,ctx,list);
     }
     if(remote&&standalone::playback_options::Holds(actor,GetTickCount64()))return original(ac,ctx,list);
+    partner_clips::Draw misses;
+    if(remote){
+        misses.tick=GetTickCount64();
+        const auto watch=player_draw::DrawWatch(1,misses.tick);
+        if(watch.scope&&misses.tick<=watch.through&&!watch.ended){misses.move=watch.move;misses.action=watch.episode;}
+    }
     bool sharedStanding=false;
     clicker_pose::Demand demand{};
     if(remote&&g_animSyncEnabled&&actor==publishedActor[1].load(std::memory_order_acquire)){
@@ -621,6 +654,7 @@ static uintptr_t CreateBaseFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
             return original(ac,ctx,list);
         }
         const bool haveDemand=resolve&&resolve(actor,now,demand);
+        if(haveDemand)misses.action=demand.action;
         sharedStanding=haveDemand&&demand.role==clicker_pose::Role::GrabbedPlayer&&demand.sharedStandingLayer;
         if(sharedStanding)knifeReturn.store({});
         if(haveDemand&&!sharedStanding){
@@ -638,7 +672,7 @@ static uintptr_t CreateBaseFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
                     if(rep.rxGen==gen&&Current()&&rep.npcObj==actor&&rep.npcAC==ac){
                         // A fresh single sample bypasses ordinary pose interpolation and audio.
                         const auto result=ReplayOntoNpc(ac,ctx,list,rep.rxScratch,static_cast<int>(length),
-                                                       remoteSlot,nullptr,unavailable,&demand);
+                                                       remoteSlot,nullptr,unavailable,&demand,false,nullptr,&misses);
                         if(result){RememberRole(actor,ac,ctx,demand,now);++performerAccepted[kind];return result;}
                     }
                 }
@@ -648,11 +682,15 @@ static uintptr_t CreateBaseFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
                 bool missing=false;
                 const auto result=DrawPlayerRole(actor,ac,ctx,list,demand,missing);
                 if(result){RememberRole(actor,ac,ctx,demand,now);++performerRoleDrawn[kind];return result;}
-                if(missing)++performerMissingAsset[kind];
+                if(missing){
+                    ++performerMissingAsset[kind];
+                    const auto rig=Rd<uint32_t>(Rd<uintptr_t>(ctx)+SKEL_SKELID);
+                    misses.Missing(demand.clip,rig,rig,partner_clips::Route::Role);
+                }
             }else ++performerNoPhase[kind];
             ++performerNative[kind];
             if(handle&&rep.npcObj==actor&&rep.npcAC==ac)
-                return TwCreateAnimCmds(original,ac,ctx,list,nullptr,handle,publishedGeneration[1].load(),applied.load(),true);
+                return TwCreateAnimCmds(original,ac,ctx,list,nullptr,handle,publishedGeneration[1].load(),applied.load(),true,&misses);
             return original(ac,ctx,list);
         }
         auto tail=knifeReturn.load();
@@ -668,7 +706,7 @@ static uintptr_t CreateBaseFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
                 bool unavailable=false;
                 if(rep.rxGen==gen&&Current()){
                     const auto result=ReplayOntoNpc(ac,ctx,list,rep.rxScratch,static_cast<int>(len),remoteSlot,
-                                                    nullptr,unavailable,nullptr,true);
+                                                    nullptr,unavailable,nullptr,true,nullptr,&misses);
                     if(result){
                         rep.storeMs[0]=rep.storeMs[1]=0;rep.snapshotGeneration=0;
                         knifeReturn.compare_exchange_strong(tail,KnifeReturn{});++finisherRecoveryBody;return result;
@@ -680,7 +718,8 @@ static uintptr_t CreateBaseFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
             if(layer==player_draw::Fact::Yes)knifeReturn.compare_exchange_strong(tail,KnifeReturn{});
             else if(layer==player_draw::Fact::No&&Rd<uintptr_t>(ctx)==tail.resource&&ReturningPerformer(actor,ac,tail.pose)){
                 bool missing=false;
-                if(const auto held=DrawPlayerRole(actor,ac,ctx,list,tail.pose,missing,true,native)){++finisherRecoveryHeld;return held;}
+                if(const auto held=DrawPlayerRole(actor,ac,ctx,list,tail.pose,missing,true,native)){misses.held=true;++finisherRecoveryHeld;return held;}
+                if(missing){const auto rig=Rd<uint32_t>(Rd<uintptr_t>(ctx)+SKEL_SKELID);misses.Missing(tail.pose.clip,rig,rig,partner_clips::Route::Role);}
             }
             ++finisherRecoveryNative;return native;
         }
@@ -702,7 +741,7 @@ static uintptr_t CreateBaseFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
     if(!Current())return original(ac,ctx,list);
     if(sharedStanding)++grabSharedReplay;
     return TwCreateAnimCmds(original,ac,ctx,list,sharedStanding?&demand:nullptr,handle,
-        handle?publishedGeneration[1].load():0,handle?applied.load():0);
+        handle?publishedGeneration[1].load():0,handle?applied.load():0,false,remote?&misses:nullptr);
 }
 static coop_revive_play::performers::DrawingLease authoredRemote;
 bool ExclusiveFrame(uintptr_t actor){

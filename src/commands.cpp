@@ -1,4 +1,6 @@
 #include "commands.hpp"
+#include "partner_clip_details.hpp"
+#include <iomanip>
 #include "host_motion.hpp"
 #include "host_motion_timing_api.hpp"
 #include "infected_render_evidence.hpp"
@@ -1089,4 +1091,24 @@ std::string Status(){
         ",\"earlyVictimExpired\":"+std::to_string(earlyExpired.load())+",\"earlyVictimPurged\":"+std::to_string(earlyPurged.load())+
         ",\"ordinaryAnimationSamples\":"+animationSamples.Json()+",\"storeReceipts\":"+Receipts(1)+",\"drawReceipts\":"+Receipts(2)+"}";
 }
+}
+
+std::string standalone::partner_clips::Status(){
+    std::array<Row,128> rows;
+    unsigned count;
+    {std::lock_guard guard(journal.lock);count=journal.used;std::copy_n(journal.rows.begin(),count,rows.begin());}
+    std::ostringstream out;
+    out<<"{\"PartnerClipResolve\":"<<resolve.load()<<",\"dropped\":"<<journal.dropped.load()<<",\"clips\":[";
+    for(unsigned i=0;i<count;++i){
+        const auto& r=rows[i];const auto& k=r.key;
+        const auto package=nr_clip_miss::PackageOf(k.clip,k.source);
+        if(i)out<<',';
+        out<<"{\"clip\":\""<<std::hex<<std::setfill('0')<<std::setw(16)<<k.clip<<"\",\"sourceSkeleton\":\""
+           <<std::setw(8)<<k.source<<"\",\"receiverSkeleton\":\""<<std::setw(8)<<k.receiver
+           <<"\",\"ownerMove\":\""<<std::setw(16)<<k.move<<"\",\"ownerAction\":"<<std::dec<<k.action
+           <<",\"route\":\""<<(k.route==Route::Role?"role":k.route==Route::Face?"face":"body")
+           <<"\",\"package\":\""<<nr_clip_miss::PackageName(package)<<"\",\"count\":"<<r.count
+           <<",\"firstTick\":"<<r.first<<",\"lastTick\":"<<r.last<<",\"heldDraws\":"<<r.held<<'}';
+    }
+    out<<"]}";return out.str();
 }

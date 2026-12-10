@@ -611,7 +611,7 @@ static int EmitBlendTail(uint32_t* out, SnapNode& n, long current, uint32_t tCur
 // success, or 0 to send the hook down its hold-last-good / bind-pose ladder.
 uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_t* in,
     int len, int rxSlot, const ReplaySample* fresh, bool& poseUnavailable,
-    const standalone::clicker_pose::Demand* performer,bool recovery,bool* emptySample) {
+    const standalone::clicker_pose::Demand* performer,bool recovery,bool* emptySample,standalone::partner_clips::Draw* misses) {
     uintptr_t buf = Rd<uintptr_t>(a3);
     uint32_t  cursorIn = Rd<uint32_t>(a3 + 12);
     if (!San(buf)) return 0;
@@ -754,11 +754,20 @@ uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_
                     [&]{return LookupAnimPtr(table,nameId);}, [](uintptr_t asset,uint64_t name,uint32_t source){
                         return Rd<uint64_t>(asset+0x18)==name && Rd<uint32_t>(asset+0x50)==source;
                     });
+                if(!p && misses && standalone::partner_clips::resolve){
+                    // An equal rig ID can select the physical player's table in ReplayTables.
+                    // Retry only on the currently drawn actor and validate the complete asset.
+                    p=tw_anim_host::PartnerBody(rep.npcObj,ac,Rd<uintptr_t>(ctx),nameId,srcSkelId);
+                }
+                if(!p && misses)misses->Missing(nameId,srcSkelId,Rd<uint32_t>(Rd<uintptr_t>(ctx)+SKEL_SKELID),
+                                                standalone::partner_clips::Route::Body);
                 if(!p && standalone::backpack_clips::InBodyBank(nameId,srcSkelId)){
                     poseUnavailable=true;
                     return 0; // Do not cache a half-evaluated inventory pose while the bank streams.
                 }
             }
+            if(facial && !p && misses)misses->Missing(nameId,srcSkelId,Rd<uint32_t>(Rd<uintptr_t>(ctx)+SKEL_SKELID),
+                                                      standalone::partner_clips::Route::Face);
             missing.set(in[i + 4], p == 0);
             if (p) {
                 for (uint32_t k = 0; k < sz; ++k) out[oi + k] = in[i + k];

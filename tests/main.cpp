@@ -345,6 +345,7 @@ static void PartnerWaitDiagnostics() {
 #include "player_traversal.hpp"
 #include "tw_ingress.hpp"
 #include "tw_player_animation.hpp"
+#include "partner_clip_lookup.hpp"
 #include "aim_face_assets.hpp"
 #include "aim_face_replay.hpp"
 #include "aim_masks.hpp"
@@ -467,7 +468,7 @@ static void Units() {
     r59_host_death_tests::Units();
     r34_weapon_tests::Units();
     r35_bullet_tests::Units();TestTwelveWeeksMovement();tw_channel_tests::Units();tw_ingress_tests::Units();
-    tw_player_animation_tests::Units();TestTwelveWeeksFramePhase();
+    tw_player_animation_tests::Units();partner_clip_tests::Run();TestTwelveWeeksFramePhase();
     TestPartnerAimFace();
     tw_player_locator_tests::Units();tw_player_trace_tests::Units();tw_root_commit_tests::Units();tw_root_owner_tests::Units();
     std::cout<<"PASS r46 ordinary remote world position and facing across native updates\n";

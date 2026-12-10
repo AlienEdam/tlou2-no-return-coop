@@ -288,6 +288,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
                <<",\"enemyMotion\":"<<status_writer::History(status_writer::EnemyMotion,[]{return enemy_motion::journal.Status();})
                <<",\"finisherPresentation\":"<<finisher_presentation::ledger.Json()
              <<",\"partnerAvoidedEmpty\":"<<finisher_presentation::Gaps()
+             <<",\"partnerMissingClipDetails\":"<<partner_clips::Status()
              <<",\"infectedLethalBlows\":"<<lethal_contacts::Status()
                <<",\"runnerFinisherDraws\":"<<rendered_native::runner_finish_draw::Report()
                <<",\"enemyDeathDraws\":"<<rendered_native::death_draw::Report()
