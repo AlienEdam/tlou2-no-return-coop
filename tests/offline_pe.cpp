@@ -253,6 +253,20 @@ namespace standalone {void ConfigureRescueCaptures(bool,bool);}
 extern "C" UINT MapHookCount();
 extern "C" SIZE_T MapHookSpan(UINT,LPBYTE*);
 static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar_t* output,bool enabled){
+    // Independent witnesses from the supported image bind the synthetic role arguments
+    // to the selector, the written ticket and the stock controller publication sites.
+    constexpr standalone::pin_match::Pin roleContracts[]{
+        {"process action, definition and role selector",0xeb8bd6,28,0x9d248257101e9ff9ULL},
+        {"process, output, body, definition, track and layer",0xeb9365,82,0xbbf136c56267291cULL},
+        {"role clip enters the actor asset resolver",0xe2e250,27,0x2b9e443ce2ad61a9ULL},
+        {"caller consumes the returned playback ticket",0xeb93b2,16,0x1717973fbd82a831ULL},
+        {"actor resolver uses its resolved table name",0x1444a90,40,0xd34e4cf3f88d72c8ULL},
+        {"indirect or inline definition track",0xe2f5d0,103,0xfaad99f97e36dc13ULL},
+        {"player controller publishes its action",0xec9b62,53,0x34ccceefc346bfb7ULL},
+        {"NPC controller publishes its first action",0x62488d,144,0xd54c450c28bcb107ULL},
+        {"NPC controller publishes an alternate action",0x624988,55,0xa8eccde34d4bfcebULL}
+    };
+    for(const auto& pin:roleContracts)if(!standalone::pin_match::Matches(base,pin))return 92;
     standalone::ConfigureRescueCaptures(enabled,enabled);
     standalone::ConfigureClickerStrikeTrace(enabled);
     standalone::human_melee_trace::enabled=enabled;
@@ -270,7 +284,7 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
     const auto registered=[&](std::uintptr_t rva){
         return std::any_of(spans.begin(),spans.end(),[&](const Span& s){return s.begin==reinterpret_cast<LPBYTE>(base+rva);});
     };
-    for(auto rva:std::array<std::uintptr_t,4>{0xd42130,0x1351a30,0x167e1f0,standalone::retail::rescue_capture::RescueVmDispatch.rva})
+    for(auto rva:std::array<std::uintptr_t,6>{0xd42130,0x1351a30,0x167e1f0,0xe2e266,0xec9b92,standalone::retail::rescue_capture::RescueVmDispatch.rva})
         if(registered(rva)!=enabled)return 88;
     if(spans.empty()||MH_EnableHook(MH_ALL_HOOKS)!=MH_OK)return 89;
     const auto intact=[](const Span& s){return std::equal(s.original.begin(),s.original.end(),s.begin);};
@@ -630,7 +644,7 @@ int wmain(int argc,wchar_t** argv) {
         };
         const std::array newTraceSites{0xeca210,0xeca556,0xecb9e8,0xecc41a,0xe2e1b0,0x624740,0x624140,0xeda170,0x605f30,0x605320,0xc91c40};
         const auto traceBefore=snapshot(newTraceSites);
-        const std::array humanTraceSites{0xd42130,0x1351a30,0x167e1f0};
+        const std::array humanTraceSites{0xd42130,0x1351a30,0x167e1f0,0xe2e266,0xec9b92};
         const auto humanBefore=snapshot(humanTraceSites);
         const auto cameraBefore=snapshot(stockCamera);
         const auto ordinaryBefore=snapshot(gameplay);const auto diagnosticBefore=snapshot(practiceOnly);

@@ -234,6 +234,7 @@ def summarize(seat, events):
                   e["allocation"]==alloc and e["generation"]==gen and e["clip"]==r["clip"] and
                   (e["roles"][i][5:10]==[alloc,gen,r["move"],r["clip"],1] or
                    (len(w:=e.get("beginWitness",[]))==6 and w[0]==i and all(w[1:5]) and w[4]!=0xffffffff and
+                    (e["roles"][i][10]!=2 or w[5]) and
                     r["ordered"] and r["allocation"]==alloc and r["allocationGeneration"]==gen)) and
                   e["reason"]=="stock animation begin returned"]
         if not layers:

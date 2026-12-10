@@ -4,6 +4,8 @@
 #include <cstdint>
 namespace standalone::retail {
 namespace human_melee {
+inline constexpr pin_match::Pin PlayerPublished{"player controller reads definition after publishing action handle",0xec9b92,10,0x79728a4396a8dfb5ULL};
+inline constexpr pin_match::Pin Definition{"published action definition",0xede220,32,0x1402016aa08fce93ULL};
 inline constexpr pin_match::Pin BeginAssetCall{"melee role requests authored clip",0xe2e266,10,0x2dee46b91cefcf9cULL};
 inline constexpr pin_match::Pin ActorAsset{"actor resolves clip through its own table",0x1444a80,32,0x22fcac9ca6c83682ULL};
 }

@@ -9,7 +9,7 @@ inline bool (*identify)(void*,Record&){};
 inline bool (*snapshot)(Record&){};
 inline Id (*micros)(){};
 inline std::optional<Pose> (*boundFrame)(Id){};
-struct Lookup {Id actor{},clip{};unsigned result{};void* output{};Id resolved{},rig{};};
+struct Lookup {Id actor{},clip{};unsigned result{};void* output{};Id resolved{},rig{},asset{};Verdict reason=Verdict::Unreadable;};
 inline r21_enemy_evaluation::FiberValues<Lookup> lookups;
 inline std::atomic<unsigned> selections{},activeLookups{},incomingScopes{};
 inline r21_enemy_evaluation::FiberValues<Wire> incoming;
@@ -82,10 +82,15 @@ struct Inbound {
 };
 inline bool PublishedSnapshot(Record& row,Id move){
     const auto before=row;
-    if(snapshot(row)&&row.result&&row.resultGeneration==before.resultGeneration&&
-       row.roles[0].allocation==row.result&&row.roles[0].move==move)return true;
-    if(const char* why=journal.ended?journal.ended(before):nullptr)journal.Closed(before,why);
-    else journal.Lost(BindingLost,ActionEvidence,before.life,before.call,0,0,ClassOf(before));
+    const bool same=snapshot(row)&&row.result&&row.resultGeneration==before.resultGeneration;
+    if(same&&row.roles[0].ordered&&row.roles[0].allocation==row.result&&row.roles[0].move==move)return true;
+    if(const char* why=journal.ended?journal.ended(before):nullptr){CountProbe(Probe::Binding,Verdict::Ended);journal.Closed(before,why);}
+    else if(same&&row.roles[0].slotKnown&&before.roles[0].allocation!=before.result){
+        CountProbe(Probe::Binding,row.roles[0].allocation?Verdict::OtherAction:Verdict::EmptyRole);
+    }else{
+        CountProbe(Probe::Binding,Verdict::Unreadable);
+        journal.Lost(BindingLost,ActionEvidence,before.life,before.call,0,0,ClassOf(before));
+    }
     return false;
 }
 inline void PolledDecline(Id attackerId,Id move,const char* reason){

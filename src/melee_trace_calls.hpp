@@ -86,9 +86,11 @@ inline void HumanContact(U victim,U event,human_melee_trace::Probe hook,bool acc
     hm::CountProbe(hook,hm::Verdict::Entered,watched);
     if(!accepted){hm::CountProbe(hook,hm::Verdict::StockDeclined,watched);return;}
     if(!victim||!event){hm::CountProbe(hook,hm::Verdict::Arguments,watched);return;}
-    if(Argument(event+8,source)&&source.slot&&source.generation&&Argument(source.slot+8,body)&&body&&
-       Argument(body+0x94,gen)&&gen==source.generation)hm::Contact(body,victim,hook,watched);
-    else hm::CountProbe(hook,hm::Verdict::SourceHandle,watched);
+    if(!Argument(event+8,source))hm::CountProbe(hook,hm::Verdict::SourceRead,watched);
+    else if(!source.slot||!source.generation)hm::CountProbe(hook,hm::Verdict::SourceHandle,watched);
+    else if(!Argument(source.slot+8,body)||!body||!Argument(body+0x94,gen))hm::CountProbe(hook,hm::Verdict::SourceRead,watched);
+    else if(gen!=source.generation)hm::CountProbe(hook,hm::Verdict::SourceGeneration,watched);
+    else hm::Contact(body,victim,hook,watched);
 }
 // Observe only a naturally executed stock alignment-channel query on this actor and clip.
 inline U* __fastcall HumanChannelHook(U* out,U count,const U* args,void* context){
@@ -100,7 +102,8 @@ inline U* __fastcall HumanChannelHook(U* out,U count,const U* args,void* context
         watched=count&&Argument(Word(args),entity)&&hm::journal.Watched(entity,true);
         const auto countReason=[watched](hm::Verdict v){hm::CountProbe(hm::Probe::Channel,v,watched);};
         countReason(hm::Verdict::Entered);
-        if(count!=a.size()||!Argument(Word(args),a))countReason(hm::Verdict::Arguments);
+        if(count!=a.size())countReason(hm::Verdict::Arity);
+        else if(!Argument(Word(args),a))countReason(hm::Verdict::ArgumentRead);
         else if(a[4]!=0x509903bb65ac341eULL||a[5]!=0x05fed8d7a1d8cf89ULL)countReason(hm::Verdict::Channels);
         else if(!(row=hm::Active(a[0],0,true)))countReason(hm::Verdict::NoAction);
         if(row){
@@ -130,24 +133,30 @@ inline void StockResource(void* out,U clip){
     if(!hm::activeLookups.load(std::memory_order_relaxed))return;
     hm::ErrorGuard guard;
     auto* pending=const_cast<hm::Lookup*>(hm::lookups.Current());
-    if(!pending||!pending->actor||!out||pending->output!=out||pending->result==2)return;
-    pending->resolved=clip;
+    if(!pending||!pending->actor||!out||pending->output!=out)return;
+    pending->resolved=clip;pending->asset=0;pending->result=0;pending->reason=hm::Verdict::Unreadable;
     U art{},data{},rig{},resource{},hierarchy{},bound{},actual{},again{};
     D expected{},actualHierarchy{};H frameCount{};
     if(!out||!Argument(Word(out)+16,art))return;
-    if(!art){pending->result=1;return;}
+    pending->asset=art;
+    if(!art){pending->result=1;pending->reason=hm::Verdict::AssetMissing;return;}
     if(!Argument(pending->actor+0x1c0,rig)||!rig||rig!=pending->rig||!Argument(rig+0x28,resource)||!resource||
        !Argument(resource+0x50,hierarchy)||!hierarchy||!Argument(rig+0xd8,bound)||bound!=hierarchy||
        !Argument(hierarchy+4,expected)||!expected||!Argument(art+0x18,actual)||!Argument(art+0x38,data)||!data||
        !Argument(data+4,actualHierarchy)||!Argument(data+0x22,frameCount))return;
-    if(Argument(pending->actor+0x1c0,again)&&again==rig&&Argument(rig+0x28,again)&&again==resource)
-        pending->result=actual==clip&&expected==actualHierarchy&&frameCount>=2?2u:1u;
+    if(!Argument(pending->actor+0x1c0,again)||again!=rig||!Argument(rig+0x28,again)||again!=resource){
+        pending->reason=hm::Verdict::AssetRig;return;
+    }
+    pending->reason=actual!=clip?hm::Verdict::AssetId:frameCount<2?hm::Verdict::AssetFrames:
+                    expected!=actualHierarchy?hm::Verdict::AssetHierarchy:hm::Verdict::Recorded;
+    // A natural cross-rig lookup can retarget elsewhere; this call alone cannot prove its drawable map.
+    pending->result=pending->reason==hm::Verdict::Recorded?2u:pending->reason==hm::Verdict::AssetHierarchy?0u:1u;
 }
 inline void* __fastcall ExactLookupHook(void* out,unsigned skeleton,U clip){
-    auto result=exactLookup(out,skeleton,clip);StockResource(out,clip);return result;
+    auto result=exactLookup(out,skeleton,clip);if(result==out)StockResource(out,clip);return result;
 }
 inline U __fastcall TableLookupHook(U table,void* out,U clip){
-    auto result=tableLookup(table,out,clip);StockResource(out,clip);return result;
+    auto result=tableLookup(table,out,clip);if(result==Word(out))StockResource(out,clip);return result;
 }
 using RoleLookup=void*(__fastcall*)(U,void*,U);
 inline RoleLookup roleLookup{};
@@ -164,9 +173,12 @@ inline void* __fastcall RoleLookupHook(U animation,void* out,U requested){
     auto* result=roleLookup(animation,out,requested);
     const auto after=GetLastError();
     if(p)p->output=prior;
-    if(matches&&result!=out){p->result=0;p->resolved=0;}
+    U finalAsset{};
+    if(matches&&(result!=out||!Argument(Word(out)+16,finalAsset)||finalAsset!=p->asset)){
+        p->result=0;p->resolved=0;p->reason=hm::Verdict::Output;
+    }
     if(observed)hm::CountProbe(hm::Probe::Asset,!p?hm::Verdict::NoAction:!matches?hm::Verdict::Track:
-        result!=out?hm::Verdict::Output:p->result==2?hm::Verdict::Recorded:p->result==1?hm::Verdict::StockDeclined:hm::Verdict::Unreadable);
+        p->reason);
     SetLastError(after);return result;
 }
 inline U __fastcall BeginHook(U row,U out,U actor,U def,U track,U layer,U reference,float blend,U params,U extra){
@@ -185,12 +197,16 @@ inline U __fastcall BeginHook(U row,U out,U actor,U def,U track,U layer,U refere
         if(!note)hm::CountProbe(hm::Probe::Begin,action?hm::Verdict::NoAction:hm::Verdict::Arguments);
         else{
             role=note->roles[0].actor==actor?0u:1u;
-            std::array<Handle,2> cast{};
-            if(note->roles[role].actor!=actor||!def||!track||!Argument(def,name)||name!=note->move||
+            std::array<Handle,4> cast{};
+            D processRole{};
+            if(note->roles[role].actor!=actor||!Argument(row+0x20,processRole)||processRole!=role||
+               !def||!track||!Argument(def,name)||name!=note->move||
                !Argument(action+0xe90,cached)||cached!=def||!Argument(action+0x1108,cast)||
                cast[0].slot!=note->roles[0].slot||cast[0].generation!=note->roles[0].generation||
                cast[1].slot!=note->roles[1].slot||cast[1].generation!=note->roles[1].generation||
-               !Argument(def+0x68+role*8,expected)||track!=expected||!Argument(track+0x20,clip)||!clip){
+               cast[2].slot||cast[2].generation||cast[3].slot||cast[3].generation||
+               !hm::RoleTrack(def,role,[](U at,auto& v){return Argument(at,v);},expected)||track!=expected||
+               !Argument(track+0x20,clip)||!clip){
                 note.reset();hm::CountProbe(hm::Probe::Begin,hm::Verdict::Track);
             }
         }
@@ -219,20 +235,57 @@ inline U __fastcall BeginHook(U row,U out,U actor,U def,U track,U layer,U refere
     }
     return c.Result(result);
 }
+inline void PublishedController(U action,U controller,bool player){
+    namespace hm=human_melee_trace;
+    if(!hm::enabled.load(std::memory_order_relaxed))return;
+    hm::ErrorGuard guard;
+    const auto hook=player?hm::Probe::PlayerBind:hm::Probe::Start;
+    hm::CountProbe(hook,hm::Verdict::Entered);
+    Handle first{};U actor{};D gen{};
+    if(!action||!Argument(action+0x1108,first)||!first.slot||!first.generation||
+       !Argument(first.slot+8,actor)||!actor||!Argument(actor+0x94,gen)||gen!=first.generation){
+        hm::CountProbe(hook,hm::Verdict::SourceHandle);return;
+    }
+    auto row=hm::Active(actor,action);
+    if(!row){hm::CountProbe(hook,hm::Verdict::NoAction);return;}
+    const auto prior=*row;row->result=action;
+    const unsigned i=player?row->playerRole:1-row->playerRole;
+    if(!hm::snapshot(*row)||!row->resultGeneration||(prior.result&&prior.resultGeneration!=row->resultGeneration)||
+       !std::equal(row->roles.begin(),row->roles.end(),prior.roles.begin(),[](const hm::Role& a,const hm::Role& b){
+           return a.rig&&a.model&&a.rig==b.rig&&a.model==b.model;
+       })){
+        if(const auto reason=hm::journal.ended(prior)){
+            hm::CountProbe(hook,hm::Verdict::Ended);hm::journal.Closed(prior,reason);
+        }else{
+            hm::CountProbe(hook,hm::Verdict::Unreadable);
+            hm::journal.Lost(hm::BindingLost,hm::ActionEvidence,prior.life,prior.call,0,0,hm::ClassOf(prior));
+        }
+        return;
+    }
+    const auto& r=row->roles[i];
+    if(!r.slotKnown){
+        hm::CountProbe(hook,hm::Verdict::Unreadable);
+        hm::journal.Lost(hm::BindingLost,hm::ActionEvidence,prior.life,prior.call,0,0,hm::ClassOf(prior));return;
+    }
+    if(!r.ordered||!r.controller||(controller&&controller!=r.controller)||r.allocation!=action||
+       r.allocationGeneration!=row->resultGeneration||r.move!=row->move){
+        hm::CountProbe(hook,r.allocation?hm::Verdict::OtherAction:hm::Verdict::EmptyRole);return;
+    }
+    row->event=hm::Event::RoleBound;row->actor=r.actor;row->us=hm::micros();
+    row->reason=player?"stock player controller published handle":"stock NPC controller start returned";
+    hm::journal.Note(*row);hm::CountProbe(hook,hm::Verdict::Recorded);
+}
+using DefinitionGetter=U(__fastcall*)(U);
+inline DefinitionGetter playerBoundDefinition{};
+inline U __fastcall PlayerBoundDefinitionHook(U action){
+    const U result=playerBoundDefinition(action);
+    PublishedController(action,0,true);
+    return result;
+}
 inline U __fastcall StartHook(U ctl,U action,U row){
     Call c(ControllerStart,ctl,action,row,0,_ReturnAddress(),Subject(action));
     const U result=Stock<ControllerStart,decltype(&StartHook)>()(ctl,action,row);
-    if(human_melee_trace::enabled.load(std::memory_order_relaxed)){
-        namespace hm=human_melee_trace;hm::ErrorGuard guard;hm::CountProbe(hm::Probe::Start,hm::Verdict::Entered);
-        auto observed=hm::Active(ctl,action);
-        auto why=hm::Verdict::NoAction;
-        if(observed&&observed->result==action&&action){
-            if(hm::journal.currentDraw&&hm::journal.currentDraw(*observed)){
-                observed->us=hm::micros();observed->event=hm::Event::Bound;hm::journal.Note(*observed);why=hm::Verdict::Recorded;
-            }else why=observed->bindingRead?hm::Verdict::OtherAction:hm::Verdict::Unreadable;
-        }
-        hm::CountProbe(hm::Probe::Start,why);
-    }
+    PublishedController(action,ctl,false);
     return c.Result(result);
 }
 inline U __fastcall EndHook(U ctl,unsigned char reason){

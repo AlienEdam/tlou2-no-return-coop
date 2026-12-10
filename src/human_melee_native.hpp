@@ -99,11 +99,13 @@ inline bool Snapshot(Record& row){
         const bool ordered=roles[0].slot==row.roles[0].slot&&roles[0].generation==row.roles[0].generation&&
             roles[1].slot==row.roles[1].slot&&roles[1].generation==row.roles[1].generation&&
             victim_roots::NoActor(roles[2])&&victim_roots::NoActor(roles[3]);
-        Id clip{},defAgain{};
-        if(ordered)victim_roots::RoleClip(cache.definition,i,clip);
+        Id clip{},defAgain{},track{},trackAgain{};
+        const auto read=[](Id at,auto& v){return mem::Read(at,v);};
+        if(ordered&&RoleTrack(cache.definition,i,read,track)&&track)read(track+0x20,clip);
         if(!mem::Read(slot,again)||again.slot!=handle.slot||again.generation!=handle.generation||
            mem::Resolve(again)!=action||!mem::Read(action+0xe90,defAgain)||defAgain!=cache.definition||
-           human_state::native::CachedName(action)!=name||!Live(role))continue;
+           human_state::native::CachedName(action)!=name||!Live(role)||
+           (clip&&(!RoleTrack(cache.definition,i,read,trackAgain)||track!=trackAgain)))continue;
         role.slotKnown=true;role.allocation=action;role.allocationGeneration=handle.generation;role.move=*name;role.ordered=ordered;role.clip=clip;
 
     }

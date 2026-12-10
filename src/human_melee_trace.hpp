@@ -18,8 +18,8 @@ using Life=std::array<Id,8>; // host boot, guest boot, run, encounter, spawner, 
 using Pose=std::array<float,7>; // world xyz and quaternion xyzw
 using Position=std::array<float,3>;
 enum class Route : unsigned {Direct, Ai, Continuation, Script};
-enum class Event : unsigned {Selection, Returned, Clip, Alignment, Contact, Release, FirstDraw, LastLive, FirstDead, DeadStep, Signed, Selector, Ended, Bound};
-inline constexpr const char* Events[]{"entry","return","clip","alignment","contact","release","firstDraw","lastLive","firstDead","deadStep","signed","selector","ended","bound"};
+enum class Event : unsigned {Selection, Returned, Clip, Alignment, Contact, Release, FirstDraw, LastLive, FirstDead, DeadStep, Signed, Selector, Ended, Bound, RoleBound};
+inline constexpr const char* Events[]{"entry","return","clip","alignment","contact","release","firstDraw","lastLive","firstDead","deadStep","signed","selector","ended","bound","roleBound"};
 inline constexpr const char* Routes[]{"direct","ai","continuation","script"};
 inline std::atomic<bool> enabled{false};
 inline std::atomic<Id> sequence{};
@@ -57,13 +57,23 @@ inline bool BothBound(const Record& r){
         return role.ordered&&role.controller&&role.allocation==r.result&&role.allocationGeneration==r.resultGeneration&&role.move==r.move&&role.clip;
     });
 }
+template<class Read> inline bool RoleTrack(Id definition,unsigned role,Read read,Id& track){
+    // The stock role selector uses inline 0xa0-byte rows when the alternate table exists.
+    Id table{},rows{};track=0;
+    if(!definition||role>=2||!read(definition+0x120,table))return false;
+    if(!table)return read(definition+0x68+role*8,track);
+    if(!read(table+8,rows)||!rows||rows>UINTPTR_MAX-0xa0*role)return false;
+    track=rows+0xa0*role;return true;
+}
 // Fixed counters retain hook entries and first refusal reasons without creating per-call records.
-enum class Probe : unsigned {Begin,Channel,TakeHit,PlayerHit,Dispatch,Start,Binding,Asset,Count};
+enum class Probe : unsigned {Begin,Channel,TakeHit,PlayerHit,Dispatch,Start,Binding,Asset,PlayerBind,Count};
 enum class Verdict : unsigned {Entered,Recorded,Arguments,Channels,NoAction,OrderedPair,Phase,SourceHandle,
-    NoDispatch,StockDeclined,Track,Output,NoReference,NoLocator,EmptyRole,OtherAction,Unreadable,Ambiguous,Fiber,Ended,Count};
-inline constexpr const char* ProbeNames[]{"begin","alignment","takeHit","playerHit","dispatch","controllerStart","binding","roleAsset"};
+    NoDispatch,StockDeclined,Track,Output,NoReference,NoLocator,EmptyRole,OtherAction,Unreadable,Ambiguous,Fiber,Ended,
+    Arity,ArgumentRead,SourceRead,SourceGeneration,AssetMissing,AssetId,AssetHierarchy,AssetFrames,AssetRig,Count};
+inline constexpr const char* ProbeNames[]{"begin","alignment","takeHit","playerHit","dispatch","npcControllerStart","binding","roleAsset","playerControllerPublish"};
 inline constexpr const char* VerdictNames[]{"entered","recorded","arguments","channels","noAction","orderedPair","phase","sourceHandle",
-    "noDispatch","stockDeclined","track","output","noReference","noLocator","emptyRole","otherAction","unreadable","ambiguous","fiber","ended"};
+    "noDispatch","stockDeclined","track","output","noReference","noLocator","emptyRole","otherAction","unreadable","ambiguous","fiber","ended",
+    "argumentCount","argumentRead","sourceRead","sourceGeneration","noAsset","assetSid","differentHierarchy","noFrames","rigChanged"};
 static_assert(std::size(ProbeNames)==static_cast<unsigned>(Probe::Count)&&std::size(VerdictNames)==static_cast<unsigned>(Verdict::Count));
 inline std::atomic<Id> probes[std::size(ProbeNames)][std::size(VerdictNames)]{};
 inline std::atomic<Id> humanProbes[std::size(ProbeNames)][std::size(VerdictNames)]{};
@@ -374,13 +384,19 @@ public:
         const auto& npc=row.roles[1-row.playerRole];
         auto* w=Find(lane,{row.life,npc.slot,npc.generation,npc.rig},row.event==Event::Selection,true);
         if(!w&&row.event==Event::Selection)Lose(row,WatchFull);
+        if(w&&row.event==Event::Selection&&w->liveAction&&w->awaitDraw&&w->action.call!=row.call){
+            if(const auto reason=ended?ended(w->action):nullptr)EndWatch(lane,*w,reason,row.us,row.frame);
+            else{
+                CountProbe(Probe::Binding,Verdict::Ambiguous);
+                Lost(BindingLost,ActionEvidence,w->action.life,w->action.call,row.us,row.us,ClassOf(w->action));
+            }
+        }
         if(row.event==Event::Selector){
             if(!w||w->action.call!=row.call||w->selector)return;
             w->selector=true;
         }
-        if(w&&(row.event==Event::Bound||row.event==Event::FirstDraw)){
+        if(w&&(row.event==Event::RoleBound||row.event==Event::FirstDraw)){
             BoundAt(*w,row);
-            if(row.event==Event::Bound)return;
         }
         Put(row);
         if(!w)return;
