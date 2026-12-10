@@ -2479,6 +2479,7 @@ inline void Script(void* context,Id now,bool held){
                 ObserveCommittedOwner(link,scope,now,pair,view,*live,live->lineage);
         }
     }
+    const char* lostReason=nullptr;
     const auto stillBound=[&](Pair& p){
         if(PlayerBound(p,1,link,scope,now,nullptr,nullptr,&lostReason))return true;
         if(!lostReason||std::string_view(lostReason)!="defender handle resolves to another body"||
@@ -2869,7 +2870,6 @@ inline void Script(void* context,Id now,bool held){
         }
         consume();
     }
-    const char* lostReason=nullptr;
     if(mirror.closed||!mirror.accepted.instance||finisher_draw::published.load().key!=DrawKey(scope,mirror.last,mirror.pair))
         finisher_draw::published.store({});
     MaintainObserver(link,now,stillBound,Current,

@@ -44,6 +44,11 @@ inline void Run(){
     const auto json=ledger->Json();
     ::Check(json.find("world pose")!=std::string::npos&&json.find("later matrix")==std::string::npos&&
         json.find("\"physicsMotion\":3")!=std::string::npos,"death retains the first observed writer across the live-to-dead draw");
+    auto fresh=k;fresh.episode++;fresh.generation++;
+    ledger->Arm(fresh,106);ledger->Death(1,100,200,6,14,107);
+    const auto next=ledger->Json();
+    ::Check(next.find("\"episode\":120")!=std::string::npos&&next.find("\"deadFrame\":14")!=std::string::npos,
+            "the next life records a verified invisible death independently");
     std::puts("PASS r362 infected contact, confirmed drawn mismatch and first paired corpse writer survive repeats and recycled lives");
 }
 }

@@ -116,8 +116,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cohort", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--landmarks-only", action="store_true",
+                        help="join entry, contact, END and first free draws from a new finisher_archive cohort")
     args = parser.parse_args()
     data = json.loads(args.cohort.read_text(encoding="utf-8"))
+    if args.landmarks_only:
+        measured = [{"identity": r["identity"], "observer": r["observer"],
+                     "landmarks": landmarks(r["owner"], r["copy"])} for r in data["rows"]]
+        args.output.write_text(json.dumps(measured, indent=2, allow_nan=False), encoding="utf-8")
+        return
     rows = [replay(r) for r in data["rows"]]
     scoped = [r for r in rows if r["intended"] and r["placement"] in
               ("applied", "infected-side mismatch", "retained-native-attachment")]

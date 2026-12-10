@@ -44,7 +44,12 @@ public:
     void Arm(const Body& b,Id now){
         if(!b.scope||!b.episode||!b.id||!b.body||!b.rig||!b.slot||!b.generation)return;
         std::lock_guard guard(lock_);
-        for(auto& r:rows_)if(r.body==b){if(!r.deadFrame)r.until=now+4000;return;}
+        for(unsigned n=0;n<rows_.size();++n)if(rows_[n].body==b){
+            if(rigs_[n]==b.rig&&!rows_[n].deadFrame)rows_[n].until=now+4000;
+            return;
+        }
+        // Only the newly bound episode may receive subsequent draws for this allocation.
+        for(unsigned n=0;n<rows_.size();++n)if(rigs_[n].load(std::memory_order_relaxed)==b.rig)rigs_[n]=0;
         const auto i=next_++%rows_.size();rows_[i]={};rows_[i].body=b;rows_[i].until=now+4000;rigs_[i]=b.rig;seen_.fetch_or(Bit(b.rig)|Bit(b.body),std::memory_order_relaxed);
     }
     std::optional<Body> Lookup(Id rig,Id now){
@@ -65,11 +70,19 @@ public:
             return;
         }
     }
+    void Death(Id scope,Id actor,Id rig,unsigned generation,Id frame,Id now){
+        if(!frame||!MayWatch(rig))return;
+        for(unsigned i=0;i<rigs_.size();++i)if(rigs_[i]==rig){
+            std::lock_guard guard(lock_);auto& r=rows_[i];
+            if(rigs_[i]==rig&&r.body.scope==scope&&r.body.body==actor&&r.body.generation==generation&&
+               now<=r.until&&!r.deadFrame){r.deadFrame=frame;r.until=now+4000;}
+        }
+    }
     void Draw(Id scope,Id episodeBody,Id rig,unsigned generation,Id frame,Id now,bool alive,const Pose& pose){
         if(!frame||!MayWatch(rig))return;
         for(unsigned i=0;i<rigs_.size();++i)if(rigs_[i].load(std::memory_order_relaxed)==rig){
             std::lock_guard guard(lock_);auto& r=rows_[i];
-            if(r.body.rig!=rig||r.body.scope!=scope||r.body.body!=episodeBody||r.body.generation!=generation||now>r.until)continue;
+            if(rigs_[i]!=rig||r.body.rig!=rig||r.body.scope!=scope||r.body.body!=episodeBody||r.body.generation!=generation||now>r.until)continue;
             // Discard a movement that was followed by several more living draws.
             if(!r.deadFrame&&r.jumpFrame&&frame>r.jumpFrame+3){
                 r.jumpFrame=0;r.lastFrame=0;r.writer={};r.pending={};
@@ -103,7 +116,8 @@ public:
                     if(w.inputRead)array(out,w.input,w.lanes);else out<<"null";
                     out<<",\"physicsComposite\":";if(w.physicsRead)out<<w.physics;else out<<"null";
                     out<<",\"physicsMotion\":";if(w.physicsRead)out<<w.motion;else out<<"null";
-                    out<<",\"before\":";array(out,w.before.position,3);out<<",\"after\":";array(out,w.after.position,3);out<<'}';
+                    out<<",\"before\":";array(out,w.before.position,3);out<<",\"beforeRotation\":";array(out,w.before.rotation,4);
+                    out<<",\"after\":";array(out,w.after.position,3);out<<",\"afterRotation\":";array(out,w.after.rotation,4);out<<'}';
                 }else out<<"null";
             }
             out<<'}';

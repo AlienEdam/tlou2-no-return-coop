@@ -155,6 +155,9 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
              human?enemy_motion::Human:static_cast<unsigned>(infected_archetype::registry.Find(s.spawner)),s.host,actor,h.slot,b.rig,b.model};
     d.frame=s.frame;d.us=enemy_motion::Micros(tw_movement::NowMs());
     d.alive=s.living;d.visible=s.visible&&(b.mask&b.views);
+    if(!human&&!s.living&&!d.visible&&paired_corpse::journal.MayWatch(b.rig)&&
+       Current({actor,h.slot,h.generation},b.id)&&s.frame==enemies::WaveFrame())
+        paired_corpse::journal.Death(b.scope,actor,b.rig,h.generation,s.frame,now);
     if(!human&&paired_corpse::journal.MayWatch(b.rig)&&d.visible){
         tw_movement::Locator pose{};
         if(animation::TraceSkeleton(actor,pose)&&Current({actor,h.slot,h.generation},b.id)&&s.frame==enemies::WaveFrame())
