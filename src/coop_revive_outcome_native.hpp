@@ -63,7 +63,8 @@ inline void __fastcall Deliver(void* router,void* target,void* event){
     // Every retail event has a valid first word. Leave the hot path for all
     // other event types before doing any registry or seat lookups.
     if(packet&&(*packet==Sid("rogue-run-failed")||*packet==Sid("post-flow-complete")||*packet==failed_board::DeathCard)){
-        failed_board::Event(*packet,encounter_outcome::journal.Active(),native_join::shared.actorAllowed.load());
+        failed_board::Event(*packet,encounter_outcome::journal.Active(),actors::encounterStart.load(),
+                            native_join::shared.actorAllowed.load());
     }
     if(packet&&failed_board::guest_scores::Signal(*packet))failed_board::guest_scores::Signal(*packet,GetTickCount64());
     if(packet&&(*packet==PlayerDied||*packet==NpcDied)){

@@ -35,7 +35,7 @@
 #include "../src/off_guard_core.hpp"
 namespace standalone {void ConfigureClickerStrikeTrace(bool);bool EnemyWoundHooksReady();bool PhysicalMeleePlacementReady();bool VerifyEnemyStuns(std::uintptr_t);bool VerifyPlayerMeleeParticipants(std::uintptr_t);bool VerifyEnemyHealthMethods(std::uintptr_t base);bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash);bool VerifyPlayerLocator(std::uintptr_t base);bool VerifyPlayerRootCommit(std::uintptr_t base);bool VerifyEnemyAwareness(std::uintptr_t base);bool VerifyEnemyContinuation(std::uintptr_t base);bool VerifyEnemyDeathPresentation(std::uintptr_t base);bool VerifyPeerDeathDamage(std::uintptr_t base);bool VerifyPlayerDodge(std::uintptr_t base);bool VerifyPlayerFeedback(std::uintptr_t base);bool VerifyAssaultClocks(std::uintptr_t base);bool VerifyAssaultHud(std::uintptr_t base);bool VerifyEnemyWeapons(std::uintptr_t base);bool VerifyEnemyShots(std::uintptr_t base);}
 namespace standalone {bool VerifyRevive(std::uintptr_t);bool VerifyEnemyMarking(std::uintptr_t);bool VerifyThrowableRanges(std::uintptr_t);bool VerifyFlamethrower(std::uintptr_t);bool VerifyStaticBulletSurface(std::uintptr_t);}
-namespace standalone {bool VerifyFailedBoard(std::uintptr_t);bool VerifyPartnerSelection(std::uintptr_t);}
+namespace standalone {bool VerifyFailedReturn(std::uintptr_t);bool VerifyFailedBoard(std::uintptr_t);bool VerifyPartnerSelection(std::uintptr_t);}
 namespace standalone {bool VerifyR15AwarenessBindings(std::uintptr_t);}
 namespace standalone {
 bool VerifyPartnerCollision(std::uintptr_t);
@@ -488,6 +488,11 @@ int wmain(int argc,wchar_t** argv) {
         if(!RejectAltered(base,rva,&standalone::equipment::VerifyCarryRetail))return 56;
     if(!standalone::equipment::VerifyCarryRetail(base))return 56;
     std::puts("PASS r256 worn equipment refuses altered inventory, holster and attachment bindings");
+    if(!standalone::VerifyFailedReturn(base))return 255;
+    for(const auto& pin:standalone::retail::failed_results::Pins){
+        if(!RejectAltered(base,pin.rva,&standalone::VerifyFailedReturn))return 255;
+    }
+    std::puts("PASS r360 stock UI foreground, named script operands and dialog cast reject altered retail bindings");
     if(!standalone::VerifyFailedBoard(base))return 255;
     for(const auto rva:{0x1ffc2c0,0x1ffb9d0,0x1b3c3a0,0x1b3c5a0,0x1b3c6a0,0x1b3d8a0,
                         0x1b3d720,0x1b3cea0,0x1b3ec80,0x1e419c3,0x1e41a28}){

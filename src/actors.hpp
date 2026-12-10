@@ -167,7 +167,7 @@ inline void Frame(std::uint64_t now,void* vm) {
     const auto sample=shared.actorAllowed&&characterRead&&hasBody&&!departing&&nr::FindLook(look)?
         equipment::Capture(owner,look,character,place,now):equipment::Sample{};
     const auto light=partner_flashlight::Capture(shared.actorAllowed&&hasBody&&!departing?owner:Handle{},place,now,vm);
-    Presence other;std::uint64_t ticket{},received{},disconnectedGuest{};bool paired{},boards{},authenticated{};
+    Presence other;std::uint64_t ticket{},received{},disconnectedGuest{};bool paired{},boards{},authenticated{},joinedGuest{};
     bool hereBoard{},peerBoard{},boardEqual{},rulesEqual{};
     {
         std::lock_guard lock(shared.mutex);
@@ -183,6 +183,7 @@ inline void Frame(std::uint64_t now,void* vm) {
         other=shared.other;received=shared.otherAt;ticket=shared.flow.Attempt();
         hereBoard=here.boardKnown;peerBoard=other.boardKnown;boardEqual=here.board==other.board;
         rulesEqual=here.rules&&here.rules==other.rules;
+        joinedGuest=shared.flow.Client()&&shared.flow.State()==Stage::Joined;
         paired=shared.actorAllowed;boards=hereBoard&&peerBoard&&boardEqual&&rulesEqual;
         authenticated=shared.flow.Paired()&&shared.peerFresh&&shared.sessionPresent&&!shared.resetPending&&!shared.leavePending;
         if(failed_board::lifetime.Active())
@@ -204,7 +205,7 @@ inline void Frame(std::uint64_t now,void* vm) {
     }
     if(paired&&scene==Scene::Encounter&&place.start&&place.sub&&(previousEncounter!=place||previousTicket!=ticket)){
         previousEncounter=place;previousTicket=ticket;
-        encounter_outcome::journal.Begin(ticket,place.start,place.sub,encounter_outcome::Snapshot(place.start));
+        encounter_outcome::journal.Begin(ticket,place.start,place.sub,encounter_outcome::Snapshot(place.start),joinedGuest);
     }
     if(scene!=Scene::Hub){inHideout=false;returned={};}
     else if(paired&&encounter_outcome::journal.Active()){

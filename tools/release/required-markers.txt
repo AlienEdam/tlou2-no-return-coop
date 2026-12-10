@@ -520,3 +520,7 @@ PASS r357 invalid JOIN presses defer feedback and preserve the valid next submis
 PASS r357 infected motion defaults to host with scoped capability and local fallback
 PASS r359 twelve human clip SIDs, both rigs, held-out life and independent stock operand controls (72/73 classified)
 PASS r359 human shots 9 through 14 in both queue orders, signed live gun, target, retirement and duplicate controls
+PASS r360 failed guest board deadline, PC1 51948 order, overlays, disconnect, return and same-process rejoin
+PASS r360 retail Next, Inspect, selected-row Skip, detached page and post-score foregrounds
+PASS r360 stock UI foreground, named script operands and dialog cast reject altered retail bindings
+PASS r360 only unfinished guest boards return after verified blank input across menus, unreadable frames and completion races
