@@ -16,6 +16,7 @@
 // The script thread reads and calls the game; the network thread only ever touches this book.
 #include <cmath>
 #include <mutex>
+#include <shared_mutex>
 #include <optional>
 #include <vector>
 #include "join_core.hpp"
@@ -243,7 +244,7 @@ private:
         float toX{},toY{},toZ{},lowerTo{};
         EnemyReading reading{};
     };
-    mutable std::mutex lock_;
+    mutable std::shared_mutex lock_;
     std::array<nr_enemy::Key,MaxEnemies> trialMovements_{};
     nr_enemy::Key trialMovement_{};
     Role role_{Role::Join};bool hostAuthority_{};
@@ -1190,6 +1191,12 @@ public:
     nr_enemy::View Local(std::uint64_t id)const{
         if(!id)return {};
         std::lock_guard guard(lock_);return LocalLocked(id);
+    }
+    // Read-only post-pose observers can sample different humans concurrently.
+    bool TryObserveLocal(std::uint64_t id,nr_enemy::View& view)const{
+        std::shared_lock guard(lock_,std::try_to_lock);
+        if(!guard)return false;
+        view=id?LocalLocked(id):nr_enemy::View{};return true;
     }
     bool TryLocal(std::uint64_t id,nr_enemy::View& view)const{
         std::unique_lock guard(lock_,std::try_to_lock);

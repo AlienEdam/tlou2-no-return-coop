@@ -2,6 +2,7 @@
 #include "enemy_copy_decisions.hpp"
 #include "host_motion.hpp"
 #include "human_layers.hpp"
+#include "human_melee_trace.hpp"
 #include "infected_render_evidence.hpp"
 #include <algorithm>
 #include <array>
@@ -37,6 +38,9 @@ struct Actor {
     Id bodyAddress{},handle{},rigAddress{},model{},segment{};
     auto operator<=>(const Actor&)const=default;
 };
+inline human_melee_trace::Life TraceLife(const Actor& a){
+    return {a.room.hostBoot,a.room.guestBoot,a.room.run,a.room.encounter,a.spawner,a.occurrence,a.hostId,a.guestId};
+}
 // The infected registry uses 6 for an ambiguous recipe. Only the native actor class proves a human.
 inline constexpr unsigned Human=7;
 struct HumanSample {
@@ -110,6 +114,7 @@ struct Draw {
     std::optional<Point> body,wire;
     std::optional<RootSample> drawState;
     std::optional<float> humanYaw;
+    std::optional<std::array<float,4>> humanTraceRotation;
     HumanSample humanState{};
     human_layers::Result layers{};
     bool shooting{};
@@ -209,8 +214,9 @@ struct Batch {
     std::vector<Glide> glides;
     std::vector<Relocation> relocations;
     std::vector<WriterCall> writers;
-    bool Empty()const{return draws.empty()&&clocks.empty()&&relocations.empty()&&boundaries.empty()&&writers.empty()&&glides.empty();}
-    void Clear(){draws.clear();clocks.clear();relocations.clear();boundaries.clear();writers.clear();glides.clear();}
+    human_melee_trace::Batch humanTrace;
+    bool Empty()const{return draws.empty()&&clocks.empty()&&relocations.empty()&&boundaries.empty()&&writers.empty()&&glides.empty()&&!humanTrace.present;}
+    void Clear(){draws.clear();clocks.clear();relocations.clear();boundaries.clear();writers.clear();glides.clear();humanTrace.Clear();}
     std::string Encode(Id seq)const{
         std::ostringstream out;
         out.imbue(std::locale::classic());out.precision(std::numeric_limits<float>::max_digits10);
@@ -379,7 +385,7 @@ struct Batch {
             if(comma)out<<',';comma=true;
             out<<'[';WriteRoom(out,e.room);out<<','<<e.opened<<','<<e.draws<<','<<e.drops<<','<<e.segment<<']';
         }
-        out<<"]}\n";return out.str();
+        out<<']';humanTrace.WriteTo(out);out<<"}\n";return out.str();
     }
 };
 class Journal {
@@ -399,12 +405,48 @@ class Journal {
         Point destination{},matrixPosition{};bool setterMatch{},matrixMatch{};
     };
     std::map<Id,WatchRow> watched_;
+    // The ordinary watcher can be busy on another actor. Keep a private,
+    // read-only human identity by rig so that the trace can still observe stock.
+    struct HumanRig {
+        Actor current{}; // only the ordinary journal's owner writes this copy
+        std::atomic<Id> stamp{},key{};
+        std::array<std::atomic<Id>,15> fields{};
+        void Set(const Actor& a){
+            if(a==current)return;
+            ++stamp;
+            const std::array<Id,15> data{a.room.hostBoot,a.room.guestBoot,a.room.run,a.room.encounter,a.spawner,
+                a.hostId,a.guestId,a.occurrence,a.generation,a.host,a.bodyAddress,a.handle,a.model,a.segment,a.kind};
+            for(unsigned i=0;i<data.size();++i)fields[i].store(data[i]);
+            key.store(a.rigAddress);current=a;++stamp;
+        }
+        Actor Read(Id rig)const{
+            const auto version=stamp.load();
+            if((version&1)||key.load()!=rig)return {};
+            std::array<Id,15> a{};for(unsigned i=0;i<a.size();++i)a[i]=fields[i].load();
+            if(stamp.load()!=version)return {};
+            return {{a[0],a[1],static_cast<unsigned>(a[2]),static_cast<unsigned>(a[3])},
+                a[4],a[5],a[6],static_cast<unsigned>(a[7]),static_cast<unsigned>(a[8]),static_cast<unsigned>(a[14]),
+                a[9]!=0,a[10],a[11],rig,a[12],a[13]};
+        }
+    };
+    std::array<HumanRig,human_melee_trace::WatchLimit> traceRigs_{};
+    void TraceBinding(Actor a,Id us){
+        a.segment=segment_;
+        HumanRig* empty=nullptr;
+        for(auto& s:traceRigs_){
+            if(s.current.rigAddress==a.rigAddress||s.current.handle==a.handle){s.Set(a);return;}
+            if(!empty&&!s.current.handle)empty=&s;
+        }
+        if(empty)empty->Set(a);
+        else human_melee_trace::journal.Lost(human_melee_trace::WatchFull,human_melee_trace::WriterEvidence,TraceLife(a),0,us,us);
+    }
     std::array<std::atomic<Id>,4> rigBits_{};
     static auto RigBit(Id rig){return ((rig>>4)^(rig>>12)^(rig>>20))&255;}
     void Watch(const Draw& d){
         const auto& a=d.actor;
         if((a.host&&a.kind!=Human)||!a.rigAddress||!a.handle||!a.guestId||!a.hostId)return;
         auto it=watched_.find(a.rigAddress);
+        if(a.kind==Human&&human_melee_trace::enabled.load(std::memory_order_relaxed))TraceBinding(a,d.us);
         if(!d.alive){
             if(it!=watched_.end()&&it->second.actor.handle==a.handle&&it->second.actor.generation==a.generation)watched_.erase(it);
             return;
@@ -477,7 +519,25 @@ public:
         const auto it=watched_.find(rig);
         return it==watched_.end()?Actor{}:it->second.actor;
     }
+    Actor TraceRig(Id rig){
+        if(!MayWatch(rig))return {};
+        for(const auto& s:traceRigs_)if(s.key.load(std::memory_order_relaxed)==rig){
+            const auto a=s.Read(rig);
+            if(!a.handle)human_melee_trace::journal.Collision(human_melee_trace::WriterEvidence);
+            return a;
+        }
+        return {};
+    }
+    static void TraceWriter(const WriterCall& w){
+        if(w.actor.kind==Human&&human_melee_trace::enabled.load(std::memory_order_relaxed)){
+            const auto& a=w.actor;
+            human_melee_trace::journal.Writer({TraceLife(a),a.bodyAddress,a.handle,a.generation,a.rigAddress,a.model,a.segment,
+                w.firstFrame,w.lastFrame,w.beginUs,w.endUs,w.callerRva,w.site,w.matrix,w.submittedInWorld,
+                w.before,w.after,w.submitted,w.otherAtEntry,w.humanOrigin});
+        }
+    }
     void Writer(const WriterCall& w){
+        TraceWriter(w);
         const auto channel=static_cast<unsigned>(w.matrix);
         ++writerCalls[channel];
         const auto delta=Distance(w.before,w.after);
@@ -532,7 +592,9 @@ public:
     void SetRoom(Room r){
         std::lock_guard g(lock_);
         if(room_==r)return;
-        watched_.clear();
+        if(human_melee_trace::enabled.load(std::memory_order_relaxed))
+            human_melee_trace::journal.Room({r.hostBoot,r.guestBoot,r.run,r.encounter});
+        watched_.clear();for(auto& s:traceRigs_)if(s.current.handle)s.Set({});
         for(auto& bits:rigBits_)bits.store(0,std::memory_order_relaxed);
         if(room_)active_.boundaries.push_back({room_,false,roomDraws_,roomDrops_,segment_});
         room_=r;roomDraws_=roomDrops_=0;
@@ -547,26 +609,33 @@ public:
         if(active_.clocks.size()>=QueueLimit){++dropped_;return;}
         active_.clocks.push_back({room_,sent,at,hostReceive,segment_});
     }
-    void Observe(Draw d){
+    void Observe(Draw d,bool confirmedHumanDeath=false){
         if(!d.actor.room||!d.frame||!d.us||!d.actor.generation||!d.actor.spawner)return;
-        std::lock_guard g(lock_);
-        if(d.actor.room!=room_)return;
-        if(d.actor.kind==Human){
-            const auto it=watched_.find(d.actor.rigAddress);
-            if(it!=watched_.end()){
-                const auto& s=it->second;
-                if(s.actor.room==d.actor.room&&s.actor.handle==d.actor.handle&&s.actor.generation==d.actor.generation){
-                    d.humanBodyWriter=s.bodyWriter;d.humanVisualWriter=s.visualWriter;d.bodyWriteFrame=s.bodyFrame;d.matrixFrame=s.matrixFrame;
-                    if(s.acceptedFrame==d.frame){d.setterMatch=s.setterMatch;d.matrixMatch=s.matrixMatch&&s.matrixFrame==d.frame;
-                        d.drawMatch=d.visible&&d.rig&&d.body&&Distance(*d.rig,s.destination)<=.15f&&Distance(*d.body,s.destination)<=.15f;}
-                    if(d.visible&&d.rig&&s.lastRig&&s.frame+1==d.frame)d.drawnStep=Distance(*d.rig,*s.lastRig);
+        {
+            std::lock_guard g(lock_);
+            if(d.actor.room!=room_)return;
+            if(d.actor.kind==Human){
+                const auto it=watched_.find(d.actor.rigAddress);
+                if(it!=watched_.end()){
+                    const auto& s=it->second;
+                    if(s.actor.room==d.actor.room&&s.actor.handle==d.actor.handle&&s.actor.generation==d.actor.generation){
+                        d.humanBodyWriter=s.bodyWriter;d.humanVisualWriter=s.visualWriter;d.bodyWriteFrame=s.bodyFrame;d.matrixFrame=s.matrixFrame;
+                        if(s.acceptedFrame==d.frame){d.setterMatch=s.setterMatch;d.matrixMatch=s.matrixMatch&&s.matrixFrame==d.frame;
+                            d.drawMatch=d.visible&&d.rig&&d.body&&Distance(*d.rig,s.destination)<=.15f&&Distance(*d.body,s.destination)<=.15f;}
+                        if(d.visible&&d.rig&&s.lastRig&&s.frame+1==d.frame)d.drawnStep=Distance(*d.rig,*s.lastRig);
+                    }
                 }
             }
+            Watch(d);
+            ++observed_;++roomDraws_;
+            if(active_.draws.size()>=QueueLimit){++dropped_;++roomDrops_;}
+            else active_.draws.emplace_back(d).actor.segment=segment_;
         }
-        Watch(d);
-        ++observed_;++roomDraws_;
-        if(active_.draws.size()>=QueueLimit){++dropped_;++roomDrops_;return;}
-        active_.draws.emplace_back(d).actor.segment=segment_;
+        if(d.actor.kind==Human&&d.actor.hostId&&d.actor.guestId&&human_melee_trace::enabled.load(std::memory_order_relaxed)){
+            const auto& a=d.actor;
+            human_melee_trace::journal.Draw({TraceLife(a),a.handle,a.generation,a.rigAddress},a.host,d.frame,d.us,
+                d.alive,d.humanState.melee&&(d.humanState.flags&Melee),d.visible?d.rig:std::nullopt,d.humanTraceRotation,confirmedHumanDeath);
+        }
     }
     void StartedGlide(const Batch::Glide& event){
         if(!event.actor.room||!event.actor.generation||!event.frame)return;
@@ -585,9 +654,12 @@ public:
     }
     template<class Sink> void Drain(Sink sink){
         if(writing_.Empty()){
-            std::lock_guard g(lock_);
-            if(active_.Empty())return;
-            std::swap(writing_,active_);
+            {
+                std::lock_guard g(lock_);
+                if(active_.Empty()&&!human_melee_trace::journal.Pending())return;
+                std::swap(writing_,active_);
+            }
+            human_melee_trace::journal.Take(writing_.humanTrace);
         }
         if(!sink(writing_.Encode(batches_.load()+1))){++errors_;return;}
         saved_+=writing_.draws.size();++batches_;writing_.Clear();

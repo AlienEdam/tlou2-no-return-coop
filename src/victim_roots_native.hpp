@@ -13,6 +13,7 @@
 #include "bystander_clips.hpp"
 #include "bystander_lease.hpp"
 #include "melee_getter.hpp"
+#include "human_melee_hooks.hpp"
 #include "coop_revive_target.hpp"
 
 namespace standalone::victim_roots {
@@ -89,7 +90,10 @@ inline Id PublishOwnedSwing(const nr_enemy::Link& link,Id scope,Id now,Move move
         if(world&&Bound(pair,0,link,scope,GetTickCount64()))
             move.swingOrigin=melee::SwingOrigin{*world,pair.attacker.handle.generation,pair.defender.handle.generation};
     }
-    return melee::victimRoots.Publish(scope,now,move);
+    Id serial{};const auto recording=human_melee_trace::enabled.load(std::memory_order_relaxed);
+    const auto episode=melee::victimRoots.Publish(scope,now,move,recording?&serial:nullptr);
+    if(recording&&episode&&serial){move.episode=episode;move.serial=serial;human_melee_trace::Sign(move,0,pair.attackerBody,human_melee_trace::VictimStages);}
+    return episode;
 }
 inline bool FollowOwnerBody(Pair& actors,void* context,const nr_enemy::View& view){
     if(!melee::Bound(view)||view.key!=actors.enemy||view.peerId!=actors.peer)return false;
@@ -388,7 +392,13 @@ inline std::uintptr_t Selected(void* args,bool continuation){
     if(BystanderSelection(args)){SetLastError(error);return 0;}
     if(native_join::practiceProfile||!enemies::worldActive.load(std::memory_order_relaxed))return pass();
     const auto d=ReadDescriptor(args);
-    if(!d.a||!d.b)return pass();
+    if(!d.a||!d.b){
+        if(const auto selected=human_melee_trace::SelectedHumanAttack()){
+            const bool admitted=melee::VictimRootMove(selected)||stalker_swings::ComboTell(selected)||runner_swing::Part(selected)!=runner_swing::ContactPart::Other;
+            human_melee_trace::Declined(admitted?"victim-root ordered actor admission":"victim-root NPC move-family admission");
+        }
+        return pass();
+    }
     if(coop_revive_target::active.load(std::memory_order_acquire)){
         const auto patients=coop_revive_target::CurrentFrame(GetTickCount64());
         if(coop_revive_target::IsPatient(patients,d.defender)&&coop_revive_target::Hostile(patients,d.a)){
@@ -396,17 +406,18 @@ inline std::uintptr_t Selected(void* args,bool continuation){
         }
     }
     // Only the later observation of a shared native action on the physical victim can publish a catch.
-    if(melee::StandingGrab(d.name))return pass();
+    if(melee::StandingGrab(d.name)){human_melee_trace::Declined("victim-root standing grab waits for a shared physical action");return pass();}
     const auto now=GetTickCount64(),version=enemies::scopeVersion.load();
     const auto link=enemies::CurrentLink();
-    if(!link.Fresh(now))return pass();
+    if(!link.Fresh(now)){human_melee_trace::Declined("victim-root link is stale");return pass();}
     const auto route=RouteFor(link.host,d.b,mem::Player(0),mem::Player(1));
-    if(route==Route::Stock)return pass();
+    if(route==Route::Stock){human_melee_trace::Declined("victim-root victim seat has no signed route");return pass();}
     const auto attacker=guest_combat::Identify(d.a),defender=guest_combat::Identify(d.b);
     const auto v=enemies::FindLocal(attacker.id);
     const Pair pair{v.key,v.peerId,attacker,defender,d.a,d.b};
     const bool onPartner=route==Route::HostOffer||route==Route::RemoteGuest;
     if(v.slot>=Slots||!Bound(pair,onPartner?1u:0u,link,version,now)){
+        human_melee_trace::Declined("victim-root attacker or victim failed the current pair binding");
         if(runner_swing::Part(d.name)!=runner_swing::ContactPart::Other){
             OwnerContactDecision row{};
             NoteContactDecision(row,onPartner?1u:0u,link,version,pair,d.name,"contact actors not bound at selection");
@@ -528,6 +539,7 @@ inline std::uintptr_t Selected(void* args,bool continuation){
 }
 inline std::uintptr_t NaturalImplementation(void* args){return Selected(args,false);}
 inline std::uintptr_t __fastcall Natural(void* args){
+    human_melee_trace::Selection trace(human_melee_trace::Route::Ai,args);
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::AiCommit,mt::Word(args),0,0,0,_ReturnAddress(),mt::Active(mt::AiCommit)?(mt::SelectedSubject(mt::Word(args))):-1);
     mt::Chosen(edge,mt::Word(args));
@@ -536,6 +548,7 @@ inline std::uintptr_t __fastcall Natural(void* args){
 }
 inline std::uintptr_t NaturalPhaseImplementation(void* args){return Selected(args,true);}
 inline std::uintptr_t __fastcall NaturalPhase(void* args){
+    human_melee_trace::Selection trace(human_melee_trace::Route::Continuation,args);
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::AutoCommit,mt::Word(args),0,0,0,_ReturnAddress(),mt::Active(mt::AutoCommit)?(mt::SelectedSubject(mt::Word(args))):-1);
     mt::Chosen(edge,mt::Word(args));
@@ -891,6 +904,7 @@ inline std::uintptr_t FromScriptImplementation(void* args){
     const bool nested=r->entered;
     const auto selected=[&](void* selectedArgs){
         const auto invoke=[&]{
+            human_melee_trace::Inbound incoming(r->move,human_melee_trace::VictimStages,r->link,r->pair.attackerBody,r->pair.defenderBody);
             SetLastError(error);const auto started=stock(selectedArgs);stockError=GetLastError();
             if(!started&&!nested)r->refusal="stock action declined";
             return started;
@@ -910,6 +924,7 @@ inline std::uintptr_t FromScriptImplementation(void* args){
     SetLastError(stockError);return instance;
 }
 inline std::uintptr_t __fastcall FromScript(void* args){
+    human_melee_trace::Selection trace(human_melee_trace::Route::Script,args);
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::ScriptCommit,mt::Word(args),0,0,0,_ReturnAddress(),mt::Active(mt::ScriptCommit)?(mt::SelectedSubject(mt::Word(args))):-1);
     mt::Chosen(edge,mt::Word(args));

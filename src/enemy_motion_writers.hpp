@@ -33,7 +33,7 @@ enum class Input {None,World,Local,BoundFrame,Matrix};
 template<class Read=NativeRead> struct Probe {
     enemy_motion::WriterCall call{};
     Id scope{},resource{};
-    bool checkParent{};
+    bool checkParent{},traceOnly{};
     tw_player_root_commit::Parent parent{};
     bool Bound()const{
         const auto& a=call.actor;
@@ -43,6 +43,23 @@ template<class Read=NativeRead> struct Probe {
             mem::Read(a.bodyAddress+0x1c0,rig)&&rig==a.rigAddress&&
             mem::Read(rig+0x28,asset)&&asset==resource&&
             mem::Read(a.bodyAddress+0x1b0,model)&&model==a.model;
+    }
+    static bool Retired(const enemy_motion::Actor& a){
+        Id actor{},rig{};unsigned gen{};
+        return (mem::Read(a.handle+8,actor)&&actor!=a.bodyAddress)||
+            (a.bodyAddress&&((mem::Read(a.bodyAddress+0x94,gen)&&gen!=a.generation)||
+                            (mem::Read(a.bodyAddress+0x1c0,rig)&&rig!=a.rigAddress)));
+    }
+    static void Missing(const enemy_motion::Actor& a,Id first,Id last){
+        if(a.kind==enemy_motion::Human&&human_melee_trace::enabled.load(std::memory_order_relaxed)&&!Retired(a))
+            human_melee_trace::journal.Lost(human_melee_trace::BindingLost,human_melee_trace::WriterEvidence,enemy_motion::TraceLife(a),0,first,last);
+    }
+    std::optional<Point> Position(bool matrix)const{
+        if(traceOnly&&!matrix){
+            const auto pose=infected_melee_frame::ReadWorldInput(call.actor.bodyAddress+0x100);
+            return pose?std::optional{pose->position}:std::nullopt;
+        }
+        return Read::Position(call.actor.bodyAddress,matrix);
     }
     void SampleState(Id now,bool ownership){
         if(call.actor.kind!=enemy_motion::Human&&call.beginUs&&(call.site==enemy_motion::RootLocalSetter||
@@ -58,9 +75,16 @@ template<class Read=NativeRead> struct Probe {
             rig=receiver-0x40;
         }else if(!mem::Read(receiver+0x1c0,rig))return;
         auto a=enemy_motion::journal.WatchedRig(rig);
+        if(!a.handle&&human_melee_trace::enabled.load(std::memory_order_relaxed)){
+            a=enemy_motion::journal.TraceRig(rig);traceOnly=a.handle!=0;
+        }
         if(!a.handle||(a.host&&a.kind!=enemy_motion::Human))return;
-        const auto refuse=[&](const char* reason){enemy_motion::journal.HumanWriter(a,reason);++enemy_motion::journal.writerInvalid;};
         const auto start=Read::Time();
+        const auto originalBinding=a;
+        const auto refuse=[&](const char* reason){
+            Missing(originalBinding,start,Read::Time());
+            if(!traceOnly){enemy_motion::journal.HumanWriter(a,reason);++enemy_motion::journal.writerInvalid;}
+        };
         scope=enemies::scopeVersion.load();
         a.bodyAddress=mem::Resolve({a.handle,a.generation,0});
         if(!a.bodyAddress||(!matrix&&a.bodyAddress!=receiver)||
@@ -94,8 +118,8 @@ template<class Read=NativeRead> struct Probe {
         }else if(matrix&&call.callerRva==retail::motion_writer::ActorMatrixReturn){
             call.site=enemy_motion::ActorMatrixStore;
         }
-        call.otherAtEntry=Read::Position(a.bodyAddress,!matrix);
-        const auto value=Read::Position(a.bodyAddress,matrix);
+        call.otherAtEntry=Position(!matrix);
+        const auto value=Position(matrix);
         if(!value||!Bound()){refuse("refused: entry readback");return;}
         if(a.kind==enemy_motion::Human){
             const auto now=GetTickCount64();
@@ -110,10 +134,12 @@ template<class Read=NativeRead> struct Probe {
     }
     void End(){
         if(!call.beginUs)return;
-        const auto position=Bound()?Read::Position(call.actor.bodyAddress,call.matrix):std::nullopt;
+        const auto position=Bound()?Position(call.matrix):std::nullopt;
         call.lastFrame=Read::Frame();
         call.endUs=Read::Time();
         if(!position||!Bound()||call.lastFrame<call.firstFrame||call.endUs<call.beginUs){
+            Missing(call.actor,call.beginUs,call.endUs);
+            if(traceOnly)return;
             enemy_motion::journal.HumanWriter(call.actor,"refused: exit readback or binding");
             ++enemy_motion::journal.writerInvalid;return;
         }
@@ -122,6 +148,7 @@ template<class Read=NativeRead> struct Probe {
             call.submittedInWorld=mem::Read(call.actor.bodyAddress+0x100,again)&&tw_player_root_commit::SameParent(parent,again);
         }
         call.after=*position;
+        if(traceOnly){enemy_motion::Journal::TraceWriter(call);return;}
         enemies::host_root::ObservedWrite(call);
         enemy_motion::journal.Writer(call);
     }

@@ -1,5 +1,6 @@
 #pragma once
 #include "guest_combat.hpp"
+#include "human_melee_hooks.hpp"
 #include "guest_dodge.hpp"
 #include "grab.hpp"
 #include "melee.hpp"
@@ -99,8 +100,13 @@ inline void Publish(Published& sent,Move m,const ActorPair& pair,unsigned seat,c
         End(sent,version,now);
         if(m.npcAttacks)m.alignment=Alignment(pair.enemyBody,pair.playerBody);
         if(!pair.Live(seat))return;
-        m.episode=messages.Publish(version,now,m);
+        Id serial{};const auto recording=human_melee_trace::enabled.load(std::memory_order_relaxed);
+        m.episode=messages.Publish(version,now,m,recording?&serial:nullptr);
         if(!m.episode)return;
+        if(recording&&serial){
+            auto observed=m;observed.serial=serial;
+            human_melee_trace::Sign(observed,0,m.npcAttacks?pair.enemyBody:pair.playerBody,human_melee_trace::PolledStages);
+        }
         sent={m,now,Phase(m,version,pair,link.host)};++observations;
         if(m.npcAttacks){++hostAttackStages;if(m.partnerTarget)++targetsP2;}
         if(!link.host&&!m.npcAttacks)++visualBegins;
@@ -190,7 +196,10 @@ inline void ObserveEnemies(void* context,const nr_enemy::Link& link,Id version,I
         const auto seen=melee_query::Read(game,v.key.id);
         r21_attack_trace::Observe(context,version,link.run,now,v,seen);
         if(seen.valid){
-            if(!seen.move||!NpcStage(seen.move)||(seen.attacker!=v.key.id&&!Spore(seen.move)))End(sent[i],version,now);
+            if(!seen.move||!NpcStage(seen.move)||(seen.attacker!=v.key.id&&!Spore(seen.move))){
+                human_melee_trace::PolledDecline(v.key.id,seen.move,!NpcStage(seen.move)?"ObserveEnemies NPC stage family":"ObserveEnemies attacker identity");
+                End(sent[i],version,now);
+            }
             else {
                 Id target=seen.defender;
                 if(!target){
@@ -201,7 +210,9 @@ inline void ObserveEnemies(void* context,const nr_enemy::Link& link,Id version,I
                 if(target==local.id||target==partner.id){
                     const unsigned seat=target==partner.id?1u:0u;
                     const auto pair=Actors(context,v,seat);
-                    if(seat==1&&!native_join::practiceProfile&&VictimAttack(seen.move))End(sent[i],version,now);
+                    if(seat==1&&!native_join::practiceProfile&&VictimAttack(seen.move)){
+                        human_melee_trace::PolledDecline(v.key.id,seen.move,"ObserveEnemies delegates partner-victim action");End(sent[i],version,now);
+                    }
                     else if(pair.player.id==target&&pair.Live(seat))
                         Publish(sent[i],ActionOf(v,link,seen.move,true,seat!=0),pair,seat,link,version,now);
                 }else End(sent[i],version,now);
@@ -293,6 +304,7 @@ inline void Replay(void* context,const nr_enemy::Link& link,Id version,Id now,Pe
     const auto seat=ReceiverSeat(m);
     const auto pair=Actors(context,v,seat);
     if(!pair.Live(seat)||(seat==1&&!animation::OwnedEncounterPartner(native_join::native::Seat(1),pair.playerBody,link.run))){++unbound;return;}
+    human_melee_trace::Inbound incoming(m,human_melee_trace::PolledStages,link,m.npcAttacks?pair.enemyBody:pair.playerBody,m.npcAttacks?pair.playerBody:pair.enemyBody);
     const auto currentActors=Phase(m,version,pair,link.host);
     if(!p.actors.episode)p.actors=currentActors;
     else if(p.actors!=currentActors){++unbound;Retire(p,link.host,version);return;}

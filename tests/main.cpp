@@ -1,3 +1,4 @@
+#define NR_HUMAN_MELEE_TIMING
 #include <winsock2.h>
 #include <iostream>
 #include <limits>
@@ -378,6 +379,8 @@ void HumanStockPlaybackTests();
 #include "player_participants.hpp"
 #include "throw_contacts.hpp"
 #include "player_throw_damage.hpp"
+#include "human_melee_hooks.hpp"
+#include "human_melee_load.hpp"
 #include "clicker_frenzy.hpp"
 #include "../src/enemy_animation_samples.hpp"
 #include "players.hpp"
@@ -1497,6 +1500,8 @@ int main(int argc,char** argv){
             shared_death_tests::Endpoint(std::string_view(argv[2])=="guest",static_cast<unsigned>(std::stoul(argv[3])),std::string_view(argv[1]).substr(std::string_view("infected-shared-death-").size()));
         else if(argc==4&&std::string_view(argv[1])=="peer-deaths")r44_death_tests::Endpoint(std::string_view(argv[2])=="guest",static_cast<unsigned>(std::stoul(argv[3])));
         else if(argc==4&&std::string_view(argv[1])=="measured-impacts")r43_bullet_tests::Endpoint(std::string_view(argv[2])=="guest",static_cast<unsigned>(std::stoul(argv[3])));
+        else if(argc==3&&std::string_view(argv[1])=="human-melee-load"){human_melee_hook_tests::Load(argv[2]);return 0;}
+        else if(argc==3&&std::string_view(argv[1])=="human-melee-trace"){human_melee_hook_tests::Run(argv[2]);return 0;}
         else if(argc==4&&std::string_view(argv[1])=="throw-explosion-health"){player_throw_damage_tests::Run(argv[2],argv[3]);return 0;}
         else if(argc==4&&std::string_view(argv[1])=="enemy-stun-jackson")enemy_stun_tests::Endpoint(std::string_view(argv[2])=="guest",static_cast<unsigned>(std::stoul(argv[3])));
         else if(argc==4&&std::string_view(argv[1]).starts_with("awareness-"))r50_awareness_tests::Endpoint(std::string_view(argv[2])=="guest",static_cast<unsigned>(std::stoul(argv[3])),std::string_view(argv[1]).substr(10));

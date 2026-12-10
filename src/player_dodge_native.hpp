@@ -1088,7 +1088,9 @@ inline bool ScriptCommit(void* args,std::uintptr_t& value){
             SetLastError(saved);
             if(r->retrying&&RetryFailure(*r))return std::uintptr_t{};
             const auto result=dodge_callback::CallStock(opening.descriptor?&opening:nullptr,[&]{
-                r->startEvidence.constructorCalled=true;return original(chosen);
+                r->startEvidence.constructorCalled=true;
+                human_melee_trace::Inbound incoming(r->move,human_melee_trace::PlayerStages,r->link,r->pair.attackerBody,r->pair.defenderBody);
+                return human_melee_trace::Constructor(chosen,original);
             });
             after=GetLastError();
             r->startEvidence.constructorReturned=result!=0;
@@ -1168,6 +1170,10 @@ inline void ObserveCommittedOwner(const nr_enemy::Link& link,Id scope,Id committ
         if(melee::StalkerIcePick(outgoing))reportedPositions.startFrame=outgoing.startFrame;
         CaptureKnifeEdge(link,scope,committedAt,pair,action,outgoing);
         const auto episode=stream.Publish(scope,committedAt,outgoing,serial);
+        if(episode&&serial&&*serial&&human_melee_trace::enabled.load(std::memory_order_relaxed)){
+            auto signedMove=outgoing;signedMove.episode=episode;signedMove.serial=*serial;
+            human_melee_trace::Sign(signedMove,action.instance,pair.attackerBody);
+        }
         if(episode&&serial&&*serial&&pair.defenderBody&&r20_off_guard::Infected(pair.defenderBody)&&PlayerBound(pair,0,link,scope,committedAt)){
             auto signedMove=outgoing;
             signedMove.serial=*serial;signedMove.episode=episode;
@@ -1412,7 +1418,7 @@ std::uintptr_t CommitOwner(void* args,const vr::Descriptor& d,const nr_enemy::Li
 #include "pending_finisher_intro.inl"
 inline std::uintptr_t CommitImplementation(void* args){
     const auto saved=GetLastError();auto after=saved;
-    const auto stock=[&]{SetLastError(saved);const auto result=original(args);after=GetLastError();return result;};
+    const auto stock=[&]{SetLastError(saved);const auto result=human_melee_trace::Constructor(args,original);after=GetLastError();return result;};
     if(native_join::practiceProfile||!enemies::worldActive.load()){SetLastError(saved);return original(args);}
     if(BlockPendingIntro(args)){SetLastError(saved);return 0;}
     auto d=vr::ReadDescriptor(args,true);
@@ -1423,12 +1429,16 @@ inline std::uintptr_t CommitImplementation(void* args){
             d=vr::ReadDescriptor(args,true,0,name);
         if(!d.b||d.b==mem::Player(1)||!r20_off_guard::Infected(d.b))d={};
     }
-    if(!d.a||d.a!=mem::Player(0)){SetLastError(saved);return original(args);}
+    if(!d.a||d.a!=mem::Player(0)){
+        human_melee_trace::Declined("player owner selector requires the physical player first");
+        SetLastError(saved);return human_melee_trace::Constructor(args,original);
+    }
     const auto result=CommitOwner(args,d,link,scope,stock,[]{return GetTickCount64();},enemies::FindLocal,
         [&](const Pair& pair,Id at){return PlayerBound(pair,0,link,scope,at);});
     SetLastError(after);return result;
 }
 inline std::uintptr_t __fastcall Commit(void* args){
+    human_melee_trace::Selection trace(human_melee_trace::Route::Direct,args);
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::Commit,mt::Word(args),0,0,0,_ReturnAddress(),mt::Active(mt::Commit)?(mt::SelectedSubject(mt::Word(args))):-1);
     mt::Chosen(edge,mt::Word(args));

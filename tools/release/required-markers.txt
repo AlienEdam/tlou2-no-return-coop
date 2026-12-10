@@ -526,3 +526,9 @@ PASS r360 retail Next, Inspect, selected-row Skip, detached page and post-score 
 PASS r360 stock UI foreground, named script operands and dialog cast reject altered retail bindings
 PASS r360 only unfinished guest boards return after verified blank input across menus, unreadable frames and completion races
 PASS r364 human actor-table lookup, 34 archived required samples, 173 native operands, both directions and guarded submissions
+PASS r365 human melee trace reaches stock native selections and both role lookups
+PASS r365 reader verifies all four classes, placement refusals and native evidence
+PASS r365 stock alignment and both resource lookup hooks install and restore on the mapped retail image
+PASS r365 scoped trace losses preserve unrelated classes and debit only affected writer intervals
+PASS r365 idle exact and table clip lookups preserve stock through actual detours
+PASS r365 concurrent native hooks account for ten humans at 64 fps for 60 seconds

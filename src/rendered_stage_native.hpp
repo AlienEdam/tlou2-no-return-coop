@@ -106,8 +106,22 @@ inline bool VisibilityOf(mem::Handle h,nr_enemy::View& row,VisibilitySample& s,b
     const auto family=enemy_animation::Family(actor);
     if(observedFamily)*observedFamily=family;
     if(family!=1&&!(observedFamily&&family==2))return false;
-    if(!enemies::book.TryLocal(id,row)){
+    const bool tracingHuman=family==2&&!requirePair&&human_melee_trace::enabled.load(std::memory_order_relaxed);
+    const auto readRoster=[&]{
+        if(!tracingHuman)return enemies::book.TryLocal(id,row);
+#ifdef NR_HUMAN_MELEE_TIMING
+        human_melee_trace::TimedAttempt sample;
+#endif
+        return enemies::book.TryObserveLocal(id,row);
+    };
+    if(!readRoster()){
         if(!requirePair)++enemy_motion::journal.rosterBusy;
+        if(tracingHuman&&mem::Read(actor+0x1c0,rig)){
+            const auto a=enemy_motion::journal.TraceRig(rig);
+            if(a.handle==h.slot&&a.generation==h.generation&&a.bodyAddress==actor)
+                human_melee_trace::journal.MissedDraw({enemy_motion::TraceLife(a),a.handle,a.generation,rig},
+                    human_melee_trace::Contended,enemy_motion::Micros(tw_movement::NowMs()));
+        }
         return false;
     }
     if(!row.key||(requirePair&&(!row.paired||!row.peerId))||row.friendly||row.slot>=visibilitySlots.size()||
@@ -163,6 +177,7 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
             if(!human&&!s.host)drawnRoot=host_motion::Pose{*d.rig,rig.rotation};
             {
                 const auto& q=rig.rotation;
+                if(human&&human_melee_trace::enabled.load(std::memory_order_relaxed))d.humanTraceRotation=q;
                 const auto x=2.f*(q[0]*q[2]+q[3]*q[1]),z=1.f-2.f*(q[0]*q[0]+q[1]*q[1]);
                 if(std::hypot(x,z)>.0001f){
                     const auto yaw=std::atan2(x,z)*57.2957795f;
@@ -213,9 +228,17 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
             }
         }
         if(human&&human_state::enabled.load(std::memory_order_relaxed))d.layers=human_job::Draw(d,b.scope,now);
-        enemy_motion::journal.Observe(d);
+        enemy_motion::journal.Observe(d,human&&row.killed);
     }
-    else ++enemy_motion::journal.unstableReads;
+    else{
+        ++enemy_motion::journal.unstableReads;
+        if(human&&d.actor.hostId&&d.actor.guestId&&human_melee_trace::enabled.load(std::memory_order_relaxed)&&
+           b.scope==enemies::scopeVersion.load()&&Current({actor,h.slot,h.generation},b.id)){
+            const auto& a=d.actor;
+            human_melee_trace::journal.MissedDraw({enemy_motion::TraceLife(a),a.handle,a.generation,a.rigAddress},
+                human_melee_trace::BindingLost,d.us);
+        }
+    }
 }
 inline void ObserveVisibility(mem::Handle h,Id now,bool signedStage){
     std::unique_lock g(commandLock,std::try_to_lock);
@@ -773,6 +796,24 @@ inline void PlayerDraw(std::uintptr_t actor,bool physical,Id now){
     if(frame==RenderFrame()&&Current({actor,h.slot,h.generation},id)&&watch==player_draw::watches[seat].load()&&watch.scope==enemies::scopeVersion)
         player_draw::journal.Draw({watch,actor,h.slot,h.generation,frame,frame,now,now,seat,visible,layer,reference,ordinary});
 }
+inline void CompletedHumanPlayerDraw(std::uintptr_t actor,bool physical){
+    if(human_melee_trace::enabled.load(std::memory_order_relaxed)){
+        human_melee_trace::ErrorGuard guard;
+        if(auto row=human_melee_trace::journal.PlayerDraw(actor)){
+            tw_movement::Locator rig{};
+            Id model{};const auto visible=QueryVisibility(actor,model);
+            if(row->seat==(physical?0u:1u)&&visible.known&&(visible.mask&visible.views)&&
+               human_melee_trace::journal.currentDraw&&human_melee_trace::journal.currentDraw(*row)&&animation::TraceSkeleton(actor,rig)){
+                auto pending=human_melee_trace::journal.PlayerDraw(actor,row->call);
+                if(pending&&pending->call==row->call){
+                    row->event=human_melee_trace::Event::FirstDraw;row->actor=actor;
+                    row->locator=human_melee_trace::Pose{rig.position[0],rig.position[1],rig.position[2],rig.rotation[0],rig.rotation[1],rig.rotation[2],rig.rotation[3]};
+                    human_melee_trace::Emit(*row);
+                }
+            }
+        }
+    }
+}
 inline void AfterSeat(std::uintptr_t actor,bool physical){
     const auto now=GetTickCount64();
     const auto writerFrame=!physical&&bystander::evidence::journal.Wants(0)?RenderFrame():0;
@@ -781,6 +822,7 @@ inline void AfterSeat(std::uintptr_t actor,bool physical){
     TraceWindowPost(0,actor,{},now);
     if(bystander::evidence::journal.Wants(0)&&actor==mem::Player(physical?0:1))
         AfterPairPass(0,actor,now,writerFrame,pass);
+    CompletedHumanPlayerDraw(actor,physical);
     if(!journal.Hot(now)||!actor||mem::Player(physical?0:1)!=actor)return;
     journal.Observe(enemies::scopeVersion.load(),now,physical?Pass::Physical:Pass::Partner,[](const Stage&){return true;},
         [](const auto& r,Sample& sample){return SampleStage(r,sample,{});});
