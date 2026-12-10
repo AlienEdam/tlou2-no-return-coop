@@ -106,8 +106,22 @@ inline bool VisibilityOf(mem::Handle h,nr_enemy::View& row,VisibilitySample& s,b
     const auto family=enemy_animation::Family(actor);
     if(observedFamily)*observedFamily=family;
     if(family!=1&&!(observedFamily&&family==2))return false;
-    if(!enemies::book.TryLocal(id,row)){
+    const bool tracingHuman=family==2&&!requirePair&&human_melee_trace::enabled.load(std::memory_order_relaxed);
+    const auto readRoster=[&]{
+        if(!tracingHuman)return enemies::book.TryLocal(id,row);
+#ifdef NR_HUMAN_MELEE_TIMING
+        human_melee_trace::TimedAttempt sample;
+#endif
+        return enemies::book.TryObserveLocal(id,row);
+    };
+    if(!readRoster()){
         if(!requirePair)++enemy_motion::journal.rosterBusy;
+        if(tracingHuman&&mem::Read(actor+0x1c0,rig)){
+            const auto a=enemy_motion::journal.TraceRig(rig);
+            if(a.handle==h.slot&&a.generation==h.generation&&a.bodyAddress==actor)
+                human_melee_trace::journal.MissedDraw({enemy_motion::TraceLife(a),a.handle,a.generation,rig},
+                    human_melee_trace::Contended,enemy_motion::Micros(tw_movement::NowMs()));
+        }
         return false;
     }
     if(!row.key||(requirePair&&(!row.paired||!row.peerId))||row.friendly||row.slot>=visibilitySlots.size()||
@@ -214,7 +228,15 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
         if(human&&human_state::enabled.load(std::memory_order_relaxed))d.layers=human_job::Draw(d,b.scope,now);
         enemy_motion::journal.Observe(d);
     }
-    else ++enemy_motion::journal.unstableReads;
+    else{
+        ++enemy_motion::journal.unstableReads;
+        if(human&&d.actor.hostId&&d.actor.guestId&&human_melee_trace::enabled.load(std::memory_order_relaxed)&&
+           b.scope==enemies::scopeVersion.load()&&Current({actor,h.slot,h.generation},b.id)){
+            const auto& a=d.actor;
+            human_melee_trace::journal.MissedDraw({enemy_motion::TraceLife(a),a.handle,a.generation,a.rigAddress},
+                human_melee_trace::BindingLost,d.us);
+        }
+    }
 }
 inline void ObserveVisibility(mem::Handle h,Id now,bool signedStage){
     std::unique_lock g(commandLock,std::try_to_lock);

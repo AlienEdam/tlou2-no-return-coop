@@ -25,6 +25,16 @@ def native_log(path):
     assert all(s[1] and s[2] and s[3] and s[4] and s[5] for s in stores), "unbound reserved store"
     cases=list(data.values())
     assert len(cases)==10, ("8 ordinary, one half-bound, one declined, recycled selection excluded",len(cases))
+    ledger=Evidence()
+    lo,hi=map(int,Path(str(path)+".ledger-us").read_text().split())
+    with Path(str(path)+".ledger").open() as stream:
+        for line in stream:
+            ledger.read_losses(json.loads(line)["humanMeleeTrace"],"host")
+    recorded=ledger.losses["host"]
+    assert sum(l["count"] for l in recorded)==1200 and all(lo<=l["firstUs"]<=l["lastUs"]<=hi for l in recorded)
+    assert all(l["life"] and l["call"] for l in recorded)
+    assert sum(l["count"] for l in recorded if l["call"]==l["lastCall"])==1024
+    assert sum(l["count"] for l in recorded if l["lastCall"]>l["call"])==176
     by_class=Counter()
     for suffix,kept,dropped in ((".background",2,0),(".overflow",512,16)):
         blocks=[json.loads(line)["humanMeleeTrace"] for line in Path(str(path)+suffix).read_text().splitlines()]
@@ -112,7 +122,13 @@ def controls(cases):
     assert gate(pair,ledger=[scoped(1,time,time,other_life)])["gate"]=="PASS"
     assert gate(pair,ledger=[scoped(1,time,time,life,first["call"])])["gate"]=="FAIL"
     assert gate(pair,ledger=[scoped(1,time,time)])["gate"]=="FAIL"
+    assert gate(pair,ledger=[scoped(1,time,time,cls=2)])["gate"]=="PASS"
     assert gate(pair,ledger=[scoped(1,1,time-1)])["gate"]=="PASS"
+    later=max(e["us"] for e in observer)+100
+    assert gate(pair,ledger=[scoped(1,later,later)])["gate"]=="PASS"
+    open_pair=deepcopy(pair)
+    open_pair[1][:]=[e for e in open_pair[1] if e["event"]!="release"]
+    assert gate(open_pair,ledger=[scoped(1,later,later)])["gate"]=="FAIL"
     assert gate(pair,ledger=[scoped(5,time,time,life,90000,0)])["gate"]=="FAIL"
     assert gate(pair,ledger=[scoped(5,time,time,other_life,90000,2)])["gate"]=="PASS"
     step=dict(seat="guest PC",life=tuple(life),previousUs=time-100,us=time+100,frame=2,move=0,

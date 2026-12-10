@@ -227,7 +227,13 @@ inline bool WriteJoints(const Layout& b,const Joint* joints,Getter world,NativeW
         return true;
     }__except(NR_FREEZE_FILTER(43, EXCEPTION_EXECUTE_HANDLER)){return false;}
 }
+#ifdef NR_HUMAN_MELEE_TIMING
+inline void* (__fastcall* fixtureBoundPose)(void*,Body*){};
+#endif
 inline bool ReadBoundBody(void* bound,Body& out){
+#ifdef NR_HUMAN_MELEE_TIMING
+    if(fixtureBoundPose)return fixtureBoundPose(bound,&out)==&out;
+#endif
     using GetRoot=void*(__fastcall*)(void*,Body*);
     __try {
         return reinterpret_cast<GetRoot>(mem::game+native_join::pin::GetPose.rva)(bound,&out)==&out;

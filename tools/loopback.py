@@ -240,6 +240,9 @@ def terminal_shot(exe):
 def main(exe, report):
     trace = report.with_name("human-melee-native.jsonl")
     subprocess.run([exe, "human-melee-trace", str(trace)], check=True)
+    load_receipt = report.with_name("human-melee-load.json")
+    subprocess.run([exe, "human-melee-load", str(load_receipt)], check=True)
+    subprocess.run([sys.executable, str(Path(__file__).parent / "research/test_human_melee_load.py"), str(load_receipt)], check=True)
     subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("research") / "test_human_melee_trace.py"), str(trace)], check=True)
     scaled, guest_scaled = jackson_endpoints(exe, "scaled-assault")
     if scaled != guest_scaled or len({tuple(row) for row in scaled["slots"]}) != 6 or scaled["deaths"] != 6 or scaled["waveEnds"] != 1:

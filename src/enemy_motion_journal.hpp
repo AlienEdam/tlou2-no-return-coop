@@ -610,29 +610,31 @@ public:
     }
     void Observe(Draw d){
         if(!d.actor.room||!d.frame||!d.us||!d.actor.generation||!d.actor.spawner)return;
-        std::lock_guard g(lock_);
-        if(d.actor.room!=room_)return;
-        if(d.actor.kind==Human){
-            const auto it=watched_.find(d.actor.rigAddress);
-            if(it!=watched_.end()){
-                const auto& s=it->second;
-                if(s.actor.room==d.actor.room&&s.actor.handle==d.actor.handle&&s.actor.generation==d.actor.generation){
-                    d.humanBodyWriter=s.bodyWriter;d.humanVisualWriter=s.visualWriter;d.bodyWriteFrame=s.bodyFrame;d.matrixFrame=s.matrixFrame;
-                    if(s.acceptedFrame==d.frame){d.setterMatch=s.setterMatch;d.matrixMatch=s.matrixMatch&&s.matrixFrame==d.frame;
-                        d.drawMatch=d.visible&&d.rig&&d.body&&Distance(*d.rig,s.destination)<=.15f&&Distance(*d.body,s.destination)<=.15f;}
-                    if(d.visible&&d.rig&&s.lastRig&&s.frame+1==d.frame)d.drawnStep=Distance(*d.rig,*s.lastRig);
+        {
+            std::lock_guard g(lock_);
+            if(d.actor.room!=room_)return;
+            if(d.actor.kind==Human){
+                const auto it=watched_.find(d.actor.rigAddress);
+                if(it!=watched_.end()){
+                    const auto& s=it->second;
+                    if(s.actor.room==d.actor.room&&s.actor.handle==d.actor.handle&&s.actor.generation==d.actor.generation){
+                        d.humanBodyWriter=s.bodyWriter;d.humanVisualWriter=s.visualWriter;d.bodyWriteFrame=s.bodyFrame;d.matrixFrame=s.matrixFrame;
+                        if(s.acceptedFrame==d.frame){d.setterMatch=s.setterMatch;d.matrixMatch=s.matrixMatch&&s.matrixFrame==d.frame;
+                            d.drawMatch=d.visible&&d.rig&&d.body&&Distance(*d.rig,s.destination)<=.15f&&Distance(*d.body,s.destination)<=.15f;}
+                        if(d.visible&&d.rig&&s.lastRig&&s.frame+1==d.frame)d.drawnStep=Distance(*d.rig,*s.lastRig);
+                    }
                 }
             }
+            Watch(d);
+            ++observed_;++roomDraws_;
+            if(active_.draws.size()>=QueueLimit){++dropped_;++roomDrops_;}
+            else active_.draws.emplace_back(d).actor.segment=segment_;
         }
         if(d.actor.kind==Human&&d.actor.hostId&&d.actor.guestId&&human_melee_trace::enabled.load(std::memory_order_relaxed)){
             const auto& a=d.actor;
             human_melee_trace::journal.Draw({TraceLife(a),a.handle,a.generation,a.rigAddress},a.host,d.frame,d.us,
                 d.alive,d.humanState.melee&&(d.humanState.flags&Melee),d.visible?d.rig:std::nullopt,d.humanTraceRotation);
         }
-        Watch(d);
-        ++observed_;++roomDraws_;
-        if(active_.draws.size()>=QueueLimit){++dropped_;++roomDrops_;return;}
-        active_.draws.emplace_back(d).actor.segment=segment_;
     }
     void StartedGlide(const Batch::Glide& event){
         if(!event.actor.room||!event.actor.generation||!event.frame)return;

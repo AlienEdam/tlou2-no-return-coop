@@ -11,12 +11,13 @@
 namespace standalone::human_melee_trace {
 #ifdef NR_HUMAN_MELEE_TIMING
 inline thread_local bool measureAttempts{};
-inline thread_local std::uint64_t longestAttemptNs{};
+inline thread_local std::uint64_t longestAttemptNs{},hookAttemptNs{};
 struct TimedAttempt {
     std::chrono::steady_clock::time_point begin{};
     TimedAttempt(){if(measureAttempts)begin=std::chrono::steady_clock::now();}
     ~TimedAttempt(){if(measureAttempts){
         const auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-begin).count();
+        hookAttemptNs+=static_cast<std::uint64_t>(ns);
         longestAttemptNs=(std::max)(longestAttemptNs,static_cast<std::uint64_t>(ns));
     }}
 };

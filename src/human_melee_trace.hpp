@@ -97,7 +97,7 @@ inline constexpr Id Forever=~Id{};
 inline Id (*clockUs)(){};
 inline int ClassOf(const Record& r){return (r.host==(r.seat==0)?0:2)+static_cast<int>(r.playerRole);}
 struct LossRange {
-    Loss cause{};unsigned scope{};Id first{},last{};Life life{};Id call{};int cls=-1;Id count=1;
+    Loss cause{};unsigned scope{};Id first{},last{};Life life{};Id call{};int cls=-1;Id count=1,lastCall{};
 };
 struct Batch {
     std::vector<Record> actions;
@@ -117,7 +117,9 @@ struct Batch {
             if(comma)out<<',';comma=true;
             out<<'['<<l.cause<<','<<l.scope<<','<<l.first<<','<<l.last<<',';
             if(l.life[4])Values(out,l.life);else out<<"null";
-            out<<','<<l.call<<','<<l.cls<<','<<l.count<<']';
+            out<<','<<l.call<<','<<l.cls<<','<<l.count;
+            if(l.lastCall&&l.lastCall!=l.call)out<<','<<l.lastCall;
+            out<<']';
         }
         out<<"],\"events\":[";comma=false;
         for(const auto& r:actions){if(comma)out<<',';Write(out,r);comma=true;}
@@ -129,7 +131,32 @@ struct Batch {
 // When even the loss-detail queue fills, keep counts and the enclosing time
 // interval by cause, scope and class. A drain never resets a bank with writers.
 class LossOverflow {
-    struct Range {std::atomic<Id> count{},lo{Forever},hi{};};
+    struct Bounds {
+        std::atomic<Id> low{Forever},high{};
+        void Add(Id a,Id b){
+            auto lo=low.load();while(a<lo&&!low.compare_exchange_weak(lo,a)){}
+            auto hi=high.load();while(b>hi&&!high.compare_exchange_weak(hi,b)){}
+        }
+    };
+    struct Range {
+        std::atomic<Id> count{};
+        Bounds time,calls;
+        std::array<std::atomic<Id>,8> ids{};
+        std::atomic<bool> mixed{};
+        void Identity(const Life& life){
+            if(!life[4]){mixed=true;return;}
+            for(unsigned i=0;i<ids.size();++i){
+                const Id value=life[i]+(i==5?1:0); // zero is a valid occurrence.
+                Id existing{};
+                if(!ids[i].compare_exchange_strong(existing,value)&&existing!=value)mixed=true;
+            }
+        }
+        Life TakeLife(){
+            Life life{};for(unsigned i=0;i<ids.size();++i)life[i]=ids[i].exchange(0);
+            if(mixed.exchange(false)||!life[4])return {};
+            --life[5];return life;
+        }
+    };
     struct Bank {std::atomic<unsigned> users{};Range ranges[Count][8][5]{};};
     std::array<Bank,2> banks_{};
     std::atomic<Id> epoch_{},pending_{};
@@ -141,8 +168,7 @@ public:
             auto& bank=banks_[epoch%2];++bank.users;
             if(epoch_.load()!=epoch){--bank.users;continue;}
             auto& r=bank.ranges[l.cause][l.scope][l.cls+1];
-            auto lo=r.lo.load();while(l.first<lo&&!r.lo.compare_exchange_weak(lo,l.first)){}
-            auto hi=r.hi.load();while(l.last>hi&&!r.hi.compare_exchange_weak(hi,l.last)){}
+            r.time.Add(l.first,l.last);r.calls.Add(l.call,l.call);r.Identity(l.life);
             r.count+=l.count;pending_+=l.count;--bank.users;return;
         }
     }
@@ -157,7 +183,9 @@ public:
         for(unsigned c=0;c<Count;++c)for(unsigned scope=1;scope<8;++scope)for(int cls=-1;cls<4;++cls){
             auto& r=bank.ranges[c][scope][cls+1];
             if(const auto n=r.count.exchange(0)){
-                batch.Add({static_cast<Loss>(c),scope,r.lo.exchange(Forever),r.hi.exchange(0),{},0,cls,n});
+                const auto first=r.calls.low.exchange(Forever),last=r.calls.high.exchange(0);
+                batch.Add({static_cast<Loss>(c),scope,r.time.low.exchange(Forever),r.time.high.exchange(0),
+                           r.TakeLife(),first,cls,n,first?last:0});
                 pending_-=n;
             }
         }
@@ -180,7 +208,19 @@ struct Watch {
 };
 class Journal {
     static constexpr unsigned LaneCount=64;
-    struct Lane {std::mutex lock;std::array<unsigned,WatchLimit> slots{};unsigned size{};};
+    struct Lane {
+        std::mutex lock;
+        std::array<unsigned,WatchLimit> slots{};
+        unsigned size{};
+        std::atomic<unsigned> active{};
+        std::array<Id,4> room{};bool roomKnown{};
+    };
+    static void SetLive(Lane& lane,Watch& w,bool live){
+        if(w.liveAction==live)return;
+        w.liveAction=live;
+        if(live)lane.active.fetch_add(1,std::memory_order_relaxed);
+        else lane.active.fetch_sub(1,std::memory_order_relaxed);
+    }
     std::array<Lane,LaneCount> lanes_{};
     std::array<Watch,WatchLimit> watches_{};
     std::atomic<Id> free_{Forever};
@@ -253,11 +293,12 @@ public:
     void Room(const std::array<Id,4>& room){
         for(auto& lane:lanes_){
             std::lock_guard g(lane.lock);
+            lane.room=room;lane.roomKnown=true;
             for(unsigned i=0;i<lane.size;){
                 const auto n=lane.slots[i];auto& w=watches_[n];
                 if(std::equal(room.begin(),room.end(),w.binding.life.begin())){++i;continue;}
                 if(w.liveAction||w.lastMelee)FlushStores(w);
-                w=Watch{};lane.slots[i]=lane.slots[--lane.size];
+                SetLive(lane,w,false);w=Watch{};lane.slots[i]=lane.slots[--lane.size];
                 free_.fetch_or(Id{1}<<n,std::memory_order_release);
             }
         }
@@ -265,10 +306,11 @@ public:
         for(unsigned n=0;n<LaneCount;++n){
             auto& lane=lanes_[n];std::lock_guard g(lane.lock);
             const Id bit=Id{1}<<n;
-            for(auto& hints:actorLanes_)hints.fetch_and(~bit,std::memory_order_relaxed);
+            std::array<bool,256> keep{};
             for(unsigned j=0;j<lane.size;++j)for(const auto& r:watches_[lane.slots[j]].action.roles){
-                Mark(r.actor,n);Mark(r.id,n);Mark(r.controller,n);
+                for(const Id v:{r.actor,r.id,r.controller})if(v)keep[Bit(v)]=true;
             }
+            for(unsigned i=0;i<keep.size();++i)if(!keep[i])actorLanes_[i].fetch_and(~bit,std::memory_order_relaxed);
         }
     }
     void Note(const Record& row){
@@ -287,11 +329,11 @@ public:
         if(row.event==Event::Selection||row.event==Event::Returned){
             if(row.event==Event::Selection)w->selector=false;
             for(const auto& r:row.roles){Mark(r.actor,index);Mark(r.id,index);Mark(r.controller,index);}
-            w->action=row;w->liveAction=row.event==Event::Selection||row.result!=0;
+            w->action=row;SetLive(lane,*w,row.event==Event::Selection||row.result!=0);
             w->awaitDraw=w->awaitPlayer=row.event==Event::Returned&&row.result;
         }else if(w->action.call==row.call&&(row.event==Event::Ended||(row.event==Event::Release&&
                  row.roles[0].allocation!=row.result&&row.roles[1].allocation!=row.result))){
-            w->liveAction=w->awaitDraw=w->awaitPlayer=false;
+            SetLive(lane,*w,false);w->awaitDraw=w->awaitPlayer=false;
         }else if(row.event==Event::Signed&&w->action.call==row.call)w->action.wire=row.wire;
     }
     std::optional<Record> Lookup(Id actor,Id allocation,bool byEntity,bool selector,bool player,Id consume){
@@ -300,8 +342,9 @@ public:
         std::optional<Record> result;
         while(mask){
             auto& lane=lanes_[std::countr_zero(mask)];mask&=mask-1;
+            if(!lane.active.load(std::memory_order_relaxed))continue;
             auto g=TryWatch(lane.lock);
-            if(!g){Collision(ActionEvidence);return {};}
+            if(!g){Collision(ActionEvidence,{},consume);return {};}
             for(unsigned i=0;i<lane.size;++i){
                 auto& w=watches_[lane.slots[i]];
                 if(!w.liveAction||(selector&&w.selector))continue;
@@ -329,18 +372,30 @@ public:
         auto& lane=lanes_[LaneOf(s.life)];auto g=TryWatch(lane.lock);
         if(!g){Collision(WriterEvidence,s.life,0,s.begin,s.end);return;}
         auto* w=Find(lane,{s.life,s.handle,s.generation,s.rig},false);
-        if(!w)return;
+        if(!w){Lost(WatchFull,WriterEvidence,s.life,0,s.begin,s.end);return;}
         if(w->count<FrameLimit)w->pending[w->count++]=s;
         else{
             if(!w->excess){w->excessFirst=s.begin;w->excessLast=s.end;}
             w->excessFirst=(std::min)(w->excessFirst,s.begin);w->excessLast=(std::max)(w->excessLast,s.end);++w->excess;
         }
     }
+    void MissedDraw(const Binding& b,Loss cause,Id us){
+        auto& lane=lanes_[LaneOf(b.life)];auto g=TryWatch(lane.lock);
+        if(!g){Collision(Both,b.life,0,us,us);return;}
+        if(cause==Contended)++collisions_;
+        auto* w=Find(lane,b,false);
+        if(w){
+            FlushStores(*w); // Bracketed stores still exist even when the completed draw is unavailable.
+            w->awaitDraw=false;
+        }
+        Lost(cause,Both,b.life,w&&w->liveAction?w->action.call:0,us,us);
+    }
     void Draw(const Binding& bound,bool host,Id frame,Id us,bool alive,bool melee,const std::optional<Position>& rig,const std::optional<std::array<float,4>>& rotation={}){
         auto& lane=lanes_[LaneOf(bound.life)];auto g=TryWatch(lane.lock);
         if(!g){Collision(Both,bound.life,0,us,us);return;}
+        if(lane.roomKnown&&!std::equal(lane.room.begin(),lane.room.end(),bound.life.begin()))return;
         auto* w=Find(lane,bound,true,melee);
-        if(!w){Lost(WatchFull,Both,bound.life,0,us,us);return;}
+        if(!w){Lost(bound.handle&&bound.generation?WatchFull:BindingLost,Both,bound.life,0,us,us);return;}
         if(w->lastFrame>frame){Lost(BindingLost,Both,bound.life,w->liveAction?w->action.call:0,us,w->lastUs);return;}
         const bool firstDeath=!alive&&w->sawLive&&!w->sawDead&&rig;
         bool jumped=false;
@@ -370,14 +425,14 @@ public:
                 const char* reason=!alive?"human died before first completed draw":(ended?ended(w->action):nullptr);
                 if(reason){
                     auto end=w->action;end.event=Event::Ended;end.reason=reason;end.us=us;end.frame=frame;Put(end);
-                    w->liveAction=w->awaitPlayer=false;
+                    SetLive(lane,*w,false);w->awaitPlayer=false;
                 }else Lost(BindingLost,ActionEvidence,w->action.life,w->action.call,us,us,ClassOf(w->action));
             }
             w->awaitDraw=false;
         }
         if(firstDeath){
             if(w->lastRig)landmark(Event::LastLive,w->lastFrame,w->lastUs,*w->lastRig);
-            landmark(Event::FirstDead,frame,us,*rig);w->sawDead=true;w->liveAction=false;
+            landmark(Event::FirstDead,frame,us,*rig);w->sawDead=true;SetLive(lane,*w,false);
         }
         if(jumped){landmark(Event::DeadStep,frame,us,*rig);w->jump=true;}
         if(alive&&rig)w->sawLive=true;

@@ -80,12 +80,19 @@ struct Inbound {
     }
     ~Inbound(){if(active){ErrorGuard guard;incoming.Set(prior);--incomingScopes;}}
 };
+inline bool PublishedSnapshot(Record& row,Id move){
+    const auto before=row;
+    if(snapshot(row)&&row.result&&row.resultGeneration==before.resultGeneration&&
+       row.roles[0].allocation==row.result&&row.roles[0].move==move)return true;
+    if(const char* why=journal.ended?journal.ended(before):nullptr)journal.Closed(before,why);
+    else journal.Lost(BindingLost,ActionEvidence,before.life,before.call,0,0,ClassOf(before));
+    return false;
+}
 inline void PolledDecline(Id attackerId,Id move,const char* reason){
     if(!enabled.load(std::memory_order_relaxed)||!attackerId||!move)return;
     ErrorGuard guard;auto r=journal.Action(attackerId,0,true,true);
     if(r&&r->playerRole==1&&r->move==move&&r->roles[0].id==attackerId){
-        const auto originalGeneration=r->resultGeneration;
-        if(!snapshot(*r)||!r->result||r->resultGeneration!=originalGeneration||r->roles[0].allocation!=r->result||r->roles[0].move!=move)return;
+        if(!PublishedSnapshot(*r,move))return;
         r->event=Event::Selector;r->reason=reason;r->us=micros();journal.Note(*r);
     }
 }
@@ -98,8 +105,7 @@ template<class Move> inline void Sign(const Move& m,Id allocation,Id actor,unsig
        seen->life[4]!=m.spawner||seen->life[5]!=m.ordinal||seen->life[6]!=m.hostId||seen->life[7]!=m.guestId||
        (allocation&&seen->result&&seen->result!=allocation))return;
     if(!allocation){
-        const auto originalGeneration=seen->resultGeneration;
-        if(!snapshot(*seen)||!seen->result||seen->resultGeneration!=originalGeneration||seen->roles[0].allocation!=seen->result||seen->roles[0].move!=m.name)return;
+        if(!PublishedSnapshot(*seen,m.name))return;
         allocation=seen->result;
     }
     seen->wire=Signature(m,channel,seen->host);if(c&&c->row.call==seen->call)c->row.wire=seen->wire;

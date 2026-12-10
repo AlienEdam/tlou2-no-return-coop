@@ -31,29 +31,37 @@ struct Fixture {
     Block<512> job,model,manager;
     U frame=20;bool drawEvidence=true;
     native::Handle actors[2]{};U bodies[2]{};
-    bool half{},missing{},reject{};
+    bool half{},missing{},reject{},retireOnRelease{};
     unsigned stocks{},rejections{},begins{},lookups{},alignments{},hits{},ends{},playerRole{},seat{};
     U base{};std::uint64_t sum{};
-    static inline Fixture* active{};
+    Fixture* world{};
+    unsigned index{},rosterSlot{};
+    static inline thread_local Fixture* active{};
+    U LocalId()const{return HumanId+2*index;}
+    U Spawner()const{return Spawn+index;}
     void Frame(U ptr,float x){
         Put(ptr,std::array<unsigned,2>{0x7fcccccc,0x7fcccccc});
         Put(ptr+0x10,std::array<float,8>{0,0,0,0,0,0,0,1});
         Put(ptr+0x30,std::array<float,4>{x,0,0,1});Put(ptr+0x40,std::array<float,4>{0,0,0,1});
     }
-    Fixture(){
-        active=this;base=reinterpret_cast<U>(VirtualAlloc(nullptr,0x4270000,MEM_RESERVE,PAGE_NOACCESS));
-        Check(base!=0,"reserve sparse fixture image");
-        for(const auto rva:{0x2b9c020u+0xe90,0x41227b0u,0x4250bb8u})
-            Check(VirtualAlloc(reinterpret_cast<void*>((base+rva)&~U{4095}),4096,MEM_COMMIT,PAGE_READWRITE)!=nullptr,"commit fixture data page");
-        native::game=base;standalone::enemy_animation::game=base;
-        Put(base+0x4250bb8,manager.at());Put(manager.at()+0x48,frame);
+    explicit Fixture(Fixture* sharedWorld=nullptr,unsigned number=0):world(sharedWorld?sharedWorld:this),index(number){
+        active=this;
+        if(!sharedWorld){
+            base=reinterpret_cast<U>(VirtualAlloc(nullptr,0x4270000,MEM_RESERVE,PAGE_NOACCESS));
+            Check(base!=0,"reserve sparse fixture image");
+            for(const auto rva:{0x2b9c020u+0xe90,0x41227b0u,0x4250bb8u})
+                Check(VirtualAlloc(reinterpret_cast<void*>((base+rva)&~U{4095}),4096,MEM_COMMIT,PAGE_READWRITE)!=nullptr,"commit fixture data page");
+            native::game=base;standalone::enemy_animation::game=base;
+            Put(base+0x4250bb8,manager.at());Put(manager.at()+0x48,frame);
+            Put(base+0x41227b0,physical.handle);Put(base+0x41227c0,copy.handle);
+            Put(base+0x2b9c020+0xe90,base+0x4d1c90);
+        }else base=sharedWorld->base;
         Put(human.Address()+0x1b0,model.at());Put(model.at()+0x48,static_cast<unsigned short>(0x0101));
         Put(job.at()+0x1b8,human.handle);Put(model.at()+0x50,frame);
-        Put(base+0x41227b0,physical.handle);Put(base+0x41227c0,copy.handle);
-        Put(human.Address(),base+0x2b9c020);Put(base+0x2b9c020+0xe90,base+0x4d1c90);
+        Put(human.Address(),base+0x2b9c020);
         Put(human.Address()+0x1bc8,agent.at());Put(agent.at()+8,data.at());Put(data.at()+0x28,ctl[1].at());
         Put(ctl[1].at(),humanMethods.at());Put(humanMethods.at()+0xe8,base+0x623810);
-        Put(human.Address()+0xc0,HumanId);
+        Put(human.Address()+0xc0,LocalId());Put(human.Address()+0x1c0,rig[1].at());Frame(human.Address()+0x100,1.f);
         for(auto* p:{&physical,&copy}){
             Put(p->Address()+0x1b0,model.at());Put(p->Address(),base+standalone::tw_player_locator::PlayerVtable);Put(p->Address()+0x3108,ctl[0].at());
             Put(p->Address()+0xc0,U{37010}+p->handle.generation);
@@ -80,8 +88,9 @@ struct Fixture {
         mt::exactLookup=&Exact;mt::tableLookup=&Table;fb::stockTick=&Tick;fb::stockHit=&PlayerHit;
         standalone::motion_writes::stockMatrix=&Matrix;
     }
-    ~Fixture(){VirtualFree(reinterpret_cast<void*>(base),0,MEM_RELEASE);}
-    void Link(bool host){
+    ~Fixture(){if(world==this)VirtualFree(reinterpret_cast<void*>(base),0,MEM_RELEASE);}
+    void Link(bool host,std::span<Fixture*> group={}){
+        Fixture* single=this;if(group.empty())group={&single,1};
         host_hit_fixture::Roster scene;const auto now=GetTickCount64();
         static U rosterClock=now-12*(ej::EnemyPollMs+2);
         scene.now=rosterClock+=ej::EnemyPollMs+2;
@@ -90,7 +99,8 @@ struct Fixture {
         const auto setup=[&](ej::EnemyBook& book,bool isHost,U id){
             book.Link(0,false);book.Configure(isHost?ej::Role::Host:ej::Role::Join,true,ej::EnemyFollow::Off);
             book.HostAuthority(true);book.Link(run,true);book.EnterStandaloneEncounter();
-            book.Spawned(Spawn,29,id,scene.now-10);book.AfterStandaloneFrame(scene,ej::VmCallSite,1);
+            for(const auto* f:group)book.Spawned(f->Spawner(),29,id+2*f->index,scene.now-10);
+            book.AfterStandaloneFrame(scene,ej::VmCallSite,1);
         };
         setup(en::book,host,HumanId);setup(*peer,!host,PeerId);
         ej::EnemyPage page;const U mine=host?901:902,theirs=host?902:901;
@@ -102,8 +112,13 @@ struct Fixture {
                      <<" peer="<<v.peerId<<" paired="<<v.paired<<" localAlive="<<v.alive<<" peerAlive="<<v.peerAlive<<" friendly="<<v.friendly<<"\n";
             throw std::runtime_error("mapped live human");
         }
-        en::Sources sources{};sources[0]={v.key,human.Address(),human.handle.generation};
-        en::PublishSources(sources,1,host,en::scopeVersion.load(),now);
+        en::Sources sources{};unsigned count=0;
+        for(auto* f:group){
+            const auto live=en::book.TrialView(f->Spawner(),0);
+            Check(live.paired&&live.peerAlive&&live.alive&&!live.friendly&&live.key.id==f->LocalId(),"each job owns a paired life");
+            f->rosterSlot=live.slot;sources[count++]={live.key,f->human.Address(),f->human.handle.generation};
+        }
+        en::PublishSources(sources,count,host,en::scopeVersion.load(),now);
         nr_enemy::Link link{901,902,run,v.key.encounter,now,true,host,true};
         en::channel.Reset();en::channel.LinkState(link);
         nr_enemy::Packet offer{nr_enemy::Kind::Offer,!host,901,902,1,run,v.key.encounter};
@@ -113,8 +128,8 @@ struct Fixture {
         em::journal.SetRoom({901,902,run,v.key.encounter});
     }
     void Cast(unsigned role,unsigned slot){
-        playerRole=role;seat=slot;auto& player=slot?copy:physical;
-        const U playable=player.Address();
+        playerRole=role;seat=slot;auto& player=slot?world->copy:world->physical;
+        const U playable=player.Address();Put(playable+0x3108,ctl[0].at());Put(playable+0x1b0,model.at());
         bodies[role]=playable;bodies[1-role]=human.Address();actors[role]=player.handle;actors[1-role]=human.handle;
         Put(ctl[0].at()+0x118,playable);Put(descriptor.at()+8,actors);Put(action.Address()+0x1108,actors);
         for(unsigned i=0;i<2;++i){Put(bodies[i]+0x1c0,rig[i].at());Frame(bodies[i]+0x100,float(i));}
@@ -141,7 +156,9 @@ struct Fixture {
         else mt::HitHook(f.hitCtl.at(),f.hitEvent.at(),0,0);
     }
     static U __fastcall End(U,unsigned char){
-        auto& f=*active;++f.ends;Put(f.ctl[0].at()+0x130,native::Handle{});Put(f.ctl[1].at()+0x18,native::Handle{});return 61;
+        auto& f=*active;++f.ends;Put(f.ctl[0].at()+0x130,native::Handle{});Put(f.ctl[1].at()+0x18,native::Handle{});
+        if(f.retireOnRelease)Put(f.human.Address()+0x94,f.human.handle.generation+1);
+        return 61;
     }
     static U __fastcall Stock(void* args){
         auto& f=*active;++f.stocks;Check(reinterpret_cast<U>(args)==f.descriptor.at(),"unchanged selected descriptor");
@@ -180,7 +197,7 @@ struct Fixture {
         if(value&&drawEvidence){
             if(!seat&&!playerRole&&!half){
                 namespace melee=standalone::r97_melee;
-                const auto link=en::CurrentLink();const auto target=en::FindLocal(HumanId);
+                const auto link=en::CurrentLink();const auto target=en::FindLocal(LocalId());
                 const melee::ActorPair pair{standalone::guest_combat::Identify(bodies[0]),standalone::guest_combat::Identify(bodies[1]),bodies[0],bodies[1]};
                 auto move=melee::ActionOf(target,link,Move,false,false);move.witnessedPair=true;
                 melee::Published sent{};
@@ -225,7 +242,13 @@ inline void Run(const char* dest){
     for(unsigned i=0;i<hm::ActionLimit+32;++i){f->Execute(0);standalone::rendered_native::AfterSeat(f->physical.Address(),true);}
     Put(f->human.Address(),f->base+0x2b9c020);pressure(".background");
     for(unsigned i=0;i<hm::ActionLimit/2+8;++i)f->Execute(0);
-    pressure(".overflow");f->reject=false;
+    pressure(".overflow");
+    const auto lossBegin=hm::native::Now();
+    for(unsigned i=0;i<hm::ActionLimit/2+600;++i)f->Execute(0);
+    const auto lossEnd=hm::native::Now();
+    pressure(".ledger");
+    std::ofstream bounds(std::string(dest)+".ledger-us");bounds<<lossBegin<<' '<<lossEnd;
+    f->reject=false;
     constexpr unsigned groups=12,perGroup=16;
     const auto micros=[&](auto operation){
         double total{};

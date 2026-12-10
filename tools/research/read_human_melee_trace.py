@@ -66,13 +66,16 @@ class Evidence:
         self.batches = Counter()
         self.steps, self.corpses = [], []
 
-    def losses_for(self, seat, mask, life, first, last, call=0):
+    def losses_for(self, seat, mask, life, first, last, call=0, action_class=None):
         # Calls are local to one launch. Without a call, compare that seat's clock.
         for loss in self.losses[seat]:
             if not loss["scope"] & mask or (loss["life"] and loss["life"] != life):
                 continue
+            if mask == ACTION and action_class is not None and loss["actionClass"] not in (-1,action_class):
+                continue
             if mask == ACTION and loss["call"] and call:
-                if loss["call"] == call:
+                if loss["call"] <= call <= loss["lastCall"] and (loss["call"] == loss["lastCall"] or
+                        loss["firstUs"] <= last and first <= loss["lastUs"]):
                     yield loss
             elif loss["firstUs"] <= last and first <= loss["lastUs"]:
                 yield loss
@@ -89,15 +92,19 @@ class Evidence:
         else:
             raise ValueError("unknown human trace schema")
         counted = [0] * len(DROPS)
-        for cause, scope, first, last, life, call, cls, count in rows:
-            if (not 0 <= cause < len(DROPS) or scope not in (ACTION, WRITER, ACTION|WRITER, ACTION|ENTRY, ACTION|WRITER|ENTRY)
-                    or not 0 <= first <= last <= MAX_US or not -1 <= cls < len(CLASSES) or count <= 0 or call < 0):
+        for row in rows:
+            if len(row) not in (8,9):
+                raise ValueError("invalid human loss fields")
+            cause, scope, first, last, life, call, cls, count = row[:8]
+            last_call = row[8] if len(row)==9 else call
+            if (any(type(v) is not int for v in (cause,scope,first,last,call,last_call,cls,count)) or not 0 <= cause < len(DROPS) or scope not in (ACTION, WRITER, ACTION|WRITER, ACTION|ENTRY, ACTION|WRITER|ENTRY)
+                    or not 0 <= first <= last <= MAX_US or not -1 <= cls < len(CLASSES) or count <= 0 or not 0 <= call <= last_call <= MAX_US or (not call and last_call)):
                 raise ValueError("invalid scoped human loss")
-            if life is not None and (len(life)!=8 or not all(life[:5]+life[6:])):
+            if life is not None and (len(life)!=8 or any(type(v) is not int or v<0 for v in life) or not all(life[:5]+life[6:])):
                 raise ValueError("invalid loss life")
             counted[cause] += count
             self.losses[seat].append(dict(cause=DROPS[cause], scope=scope, firstUs=first, lastUs=last,
-                                          life=tuple(life) if life else None, call=call, actionClass=cls, count=count))
+                                          life=tuple(life) if life else None, call=call, lastCall=last_call, actionClass=cls, count=count))
         if counted != counts:
             raise ValueError("loss ledger differs from the recorder counters")
         self.drops[seat].update(dict(zip(DROPS, counts)))
@@ -247,7 +254,10 @@ def summarize(seat, events):
     spacing={name:[dist(a[:3],b[:3]) if pose(a) and pose(b) else None for a,b in rows] for name,rows in event_poses.items()}
     gaps = {name:[e.get("drawnGapM") for e in events if e["event"]==name] for name in phases}
     issued=[dict(channel=e["wireChannel"],issuerHost=bool(e["issuerHost"]),stage=e["wire"]) for e in events if e["event"]=="signed" and e["wire"][1]]
-    return dict(seat=seat, physical=first["seat"]==0, host=bool(first["host"]), actionClass=identity(first),
+    endings = [dict(us=e["us"], reason=e["reason"]) for e in events if e["event"]=="ended"]
+    closed = bool(endings or any((e["event"]=="release" and all(r[5]!=alloc for r in e["roles"])) or
+                                 (e["event"]=="return" and not e["allocation"]) for e in events))
+    return dict(endings=endings, closed=closed, seat=seat, physical=first["seat"]==0, host=bool(first["host"]), actionClass=identity(first),
                 call=first["call"], life=life, move=first["move"], route=first["route"], roles=roles, stageKeys=stage_keys,
                 allocation=alloc, generation=gen, reference=reference, offsets=offsets, issues=issues, startIssues=start_issues, gapsM=gaps,
                 fromUs=first["us"], untilUs=max((e["us"] for e in events if e["event"] not in ("lastLive","firstDead","deadStep")),default=first["us"]), selector=None if issued else selector or None, issuedStages=issued, localPairM=spacing, eventPoses=event_poses, playerRole=player)
@@ -263,7 +273,7 @@ def assess(data, totals, statuses):
         actions.extend(summarize(seat,events) for events in calls.values())
     observed = {(a["seat"],a["call"]) for a in actions}
     for a in actions:
-        losses = list(data.losses_for(a["seat"], ACTION, a["life"], a["fromUs"], a["untilUs"], a["call"]))
+        losses = list(data.losses_for(a["seat"], ACTION, a["life"], a["fromUs"], a["untilUs"] if a["closed"] else MAX_US, a["call"], CLASSES.index(a["actionClass"])))
         a["losses"] = losses
         if losses:
             reason = "action evidence lost: " + ", ".join(sorted({loss["cause"] for loss in losses}))
@@ -313,7 +323,7 @@ def assess(data, totals, statuses):
                                 reasons=list(dict.fromkeys(reasons)), startRefusals=list(dict.fromkeys(start_reasons))))
         extra = [b for b in observers if (b["seat"],b["call"]) not in matched]
         missing = [loss for seat, losses in data.losses.items() for loss in losses
-                   if loss["scope"] & ENTRY and loss["actionClass"] == cls and (seat,loss["call"]) not in observed]
+                   if loss["scope"] & ENTRY and loss["actionClass"] == cls and (loss["lastCall"]!=loss["call"] or (seat,loss["call"]) not in observed)]
         complete = bool(results) and not extra and not missing and all(not r["startRefusals"] for r in results)
         summaries[name]=dict(owner=owner, selections=len(cases), physicalActions=len(physical), observingSelections=len(observers),
                              complete=complete, actions=results, unmatchedObserver=extra, lostSelections=missing)
