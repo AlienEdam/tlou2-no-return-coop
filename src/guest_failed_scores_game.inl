@@ -204,6 +204,7 @@ inline void WriteStatus(std::ostream& out,bool guest){
     out<<",\"sampleReader\":";sampleReader.Write(out);
     out<<",\"exitReader\":";exitReader.Write(out);
     out<<",\"contentReader\":";contentReader.Write(out);
+    out<<",\"unavailableVmCallbacks\":"<<unavailableVmCallbacks.load();
     out<<",\"returnReader\":";returnReader.Write(out);
     out<<",\"automaticQuitRequests\":"<<automaticQuits.load()<<",\"returnForegroundSamples\":{";
     constexpr std::array names{"stranded","scores","info","tutorial","dialog","otherResults"};

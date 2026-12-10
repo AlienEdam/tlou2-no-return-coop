@@ -609,7 +609,10 @@ std::uint64_t* __fastcall Symbol(std::uint64_t* out,std::uint64_t count,const st
         // r97 serialized injected VM work. The retail argument stack is owned
         // by the current fiber, and a stock native may synchronously run a script.
         r15_context::Scope nativeWork;
-        if(!nativeWork){SetLastError(error);return result;}
+        if(!nativeWork){
+            if(failed_board::lifetime.Active())++failed_board::unavailableVmCallbacks;
+            SetLastError(error);return result;
+        }
         freeze::Span callback(freeze::Op::Callback,{},serial,*result);
         host_hang::Callback watching(serial);
         if(nj::shared.actorAllowed)tw_player_inputs::Script(context,nj::native::Player(0),serial);

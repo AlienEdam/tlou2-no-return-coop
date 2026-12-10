@@ -28,7 +28,8 @@ inline std::atomic<unsigned> offlineBoards{},offlineBacks{},offlineQuits{},offli
 inline Lifetime returnFailure;
 inline bool returnSupported{};
 inline std::atomic<Id> backRequested{};
-inline std::atomic<unsigned> automaticQuits{};
+inline MenuRequest legacyBack;
+inline std::atomic<unsigned> automaticQuits{},unavailableVmCallbacks{};
 inline std::array<std::atomic<unsigned>,6> foregroundCounts{};
 inline ReaderDiagnostics returnReader;
 inline void Event(Id event,Id encounter,bool paired){
@@ -257,7 +258,12 @@ inline void ServiceGuestBack(const Hud& hud,Id token,Id attempt,Id now,bool samp
     ExitForeground current{};
     if(!ExitSurface(hud,token,attempt,now,current)||current!=back.Foreground()){back={};++offlineQuitRefusals;return;}
     back.Submitted(now);
-    backRequested.store(token);
+    if(returnSupported)backRequested.store(token);
+    else if(legacyBack.Claim(token)){
+        Id ignored{};
+        if(hud.Call(retail::QuitToMainMenu,{},ignored))++offlineQuits;
+        else ++offlineQuitRefusals;
+    }
 }
 // Called on the existing single local VM frame after the unowned/retired seat
 // check. The stock post-flow is local even if the other PC leaves the session.
@@ -283,6 +289,9 @@ inline bool Hold(void* vm,Scene scene,Id encounter,Id now,Id disconnectedGuest=0
     else back={};
     if(now<nextSample)return true;
     nextSample=now+200;
+    if(scene==Scene::Menu&&!returnSupported&&legacyBack.Claimed(token)&&Hud::AtFrontMenu()){
+        ++offlineReturns;lifetime.Finish(token);return false;
+    }
     if(scene==Scene::Menu&&Hud::AtRunMenu()){lifetime.Finish(token);return false;}
     if(scene!=Scene::Hub)return true;
     Id state{};bool on{};

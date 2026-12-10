@@ -1,7 +1,10 @@
 #pragma once
 #include "../src/failed_results_return.hpp"
+#include "../src/failed_board_diagnostics.hpp"
 #include "../src/encounter_outcome.hpp"
 #include <stdexcept>
+#include <memory>
+#include <cstdio>
 
 namespace failed_results_tests {
 namespace fb=standalone::failed_board;
@@ -26,7 +29,7 @@ inline void Join(Flow& flow,Id now){
 }
 struct Run {
     Flow flow;
-    eo::Journal journal;
+    std::unique_ptr<eo::Journal> journal=std::make_unique<eo::Journal>();
     fb::Lifetime failure;
     fb::GuestMenuReturn service;
     fb::ResultInputs ui{};
@@ -41,24 +44,24 @@ struct Run {
     }
     void Begin(){
         eo::Sample event{};event.liveSequence=++episode;
-        journal.Begin(flow.Attempt(),episode,31,event,flow.Client()&&flow.State()==Stage::Joined);
+        journal->Begin(flow.Attempt(),episode,31,event,flow.Client()&&flow.State()==Stage::Joined);
     }
     void Fail(){
         eo::Sample event{};event.liveSequence=episode;
-        journal.Note(journal.Active(),eo::Event::RunFailed,event);
-        failure.Fail(journal.LatestGuest());
+        journal->Note(journal->Active(),eo::Event::RunFailed,event);
+        failure.Fail(journal->LatestGuest());
     }
-    void PostDone(){eo::Sample e{};journal.Note(journal.Active(),eo::Event::PostFlow,e);}
+    void PostDone(){eo::Sample e{};journal->Note(journal->Active(),eo::Event::PostFlow,e);}
     void Leave(bool lost=false){
         if(lost)flow.Tick(now,true);else flow.RemoteLeave();
-        present=fresh=false;journal.Suspend();
+        present=fresh=false;journal->Suspend();
     }
     void Healthy(){
         ui={};ui.scoreVisible=true;ui.post=Sid("show-score");ui.page=Sid("default");
         ui.allowContinue=true;ui.hasRunTab=true;
     }
     fb::ReturnSession Session(Id token){
-        const auto t=journal.TicketOf(token);
+        const auto t=journal->TicketOf(token);
         if(failure.Active()!=token)return {t,scene};
         return fb::SessionOf(flow,t,scene,present,fresh,modal);
     }
@@ -93,14 +96,14 @@ inline void RunCases(){
     // PID 51948: these four clocks come from the two independent receipt streams.
     Run pc;pc.now=658355000;pc.Fail();pc.Step();pc.now=658362250;pc.scene=Scene::Hub;pc.Step();
     pc.now=658363250;pc.Healthy();pc.Step();pc.now=658375562;pc.Leave();
-    Check(pc.flow.Attempt()==2&&pc.journal.TicketOf(1)==1,"recorded disconnect lost attempt 1");
+    Check(pc.flow.Attempt()==2&&pc.journal->TicketOf(1)==1,"recorded disconnect lost attempt 1");
     // Both foregrounds fit the archived counts. Test both without assigning one to the capture.
     pc.Wait(12000);Check(pc.calls==0,"host departure took a usable page");
     pc.ui={};pc.ExpectReturn();
     pc.scene=Scene::Menu;pc.Step();Check(pc.failure.Active()!=0,"transitional Menu cleared the local failure");
     pc.atMenu=true;pc.now+=200;Check(pc.Step()==ReturnAction::MenuReached&&!pc.failure.Active(),"verified menu did not retire failure");
     Join(pc.flow,pc.now+1);pc.Begin();pc.present=pc.fresh=true;pc.scene=Scene::Hub;
-    pc.Wait(8000);Check(pc.calls==1&&pc.journal.TicketOf(pc.episode)==pc.flow.Attempt(),"rejoin inherited the old quit");
+    pc.Wait(8000);Check(pc.calls==1&&pc.journal->TicketOf(pc.episode)==pc.flow.Attempt(),"rejoin inherited the old quit");
 
     Run blank;blank.now=658355000;blank.Fail();blank.Step();blank.scene=Scene::Hub;
     blank.now=658362250;blank.Step();blank.now=658363250;blank.Healthy();blank.Step();
@@ -140,6 +143,10 @@ inline void RunCases(){
     Check(!retry.calls,"unavailable stock task consumed the request");retry.taskReady=true;retry.quitOk=false;
     Check(retry.Step()==ReturnAction::CallRefused,"failed native call went unreported");retry.Wait(8000);
     Check(retry.calls==1,"ambiguous native call repeated");
+    Run solo;solo.Fail();solo.Leave();solo.scene=Scene::Hub;solo.ExpectReturn();
+    solo.scene=Scene::Menu;solo.atMenu=true;Check(solo.Step()==ReturnAction::MenuReached,"solo follow-up missed menu");
+    solo.flow.NewRun();solo.scene=Scene::Hub;solo.atMenu=false;solo.Fail();solo.Wait(9000);
+    Check(solo.calls==1&&!solo.failure.Active()&&!solo.flow.Client(),"new solo run reused a closed guest failure");
     Run handoff;handoff.Fail();handoff.scene=Scene::Hub;handoff.Leave();handoff.Wait(3800);
     handoff.reads=0;handoff.race=true;handoff.Step();Check(!handoff.calls,"dialog opening during dispatch was lost");
     Run manual;manual.Fail();manual.scene=Scene::Hub;manual.Leave();manual.back=true;manual.Step();manual.Wait(8000);
@@ -157,6 +164,25 @@ inline void StockControls(){
     r.tab=Sid("animating-post");r.tabAnimating=true;Check(fb::ResultForeground(r)==Foreground::Scores,"stock animation Skip lost");
     r.scoreVisible=false;Check(fb::ResultForeground(r)==Foreground::Stranded,"detached score counted as visible");
     r.otherResultVisible=true;Check(fb::ResultForeground(r)==Foreground::OtherResults,"post-score results interrupted");
+    fb::ReaderDiagnostics log;fb::BoardObservation obs{};
+    obs.encounter=4;obs.tick=2100;obs.post=91;obs.top=31;obs.pending=2;
+    obs.readPost=obs.readTop=obs.readPending=true;log.Observe(obs);
+    log.Reject("other focus owner");log.Reject("other focus owner");log.Reject("pages pending");
+    std::ostringstream out;log.Write(out);const auto text=out.str();
+    for(const auto field:{R"("other focus owner":2)",R"("lastRefusal":"pages pending")",R"("postState":91)",
+                          R"("topPage":31)",R"("focusOwner":null)",R"("pendingPages":2)"})
+        Check(text.find(field)!=std::string::npos,"reader lost a named refusal or last observed operand");
+    // Reference digest from running the two original score scripts for every mask.
+    std::uint64_t digest=0xcbf29ce484222325ULL;
+    for(unsigned mask=0;mask<512;++mask){
+        fb::ResultInputs actual{};actual.page=Sid("default");actual.post=Sid("show-score");
+        auto bit=[mask](unsigned n){return (mask&(1u<<n))!=0;};
+        actual.scoreVisible=bit(0);actual.allowContinue=bit(1);actual.waitingCard=bit(2);
+        actual.waitingAnimation=bit(3);actual.waitingInfo=bit(4);actual.pageAnimating=bit(5);
+        actual.pageRun=bit(6);actual.postRun=bit(7);actual.hasRunTab=bit(8);
+        digest=(digest^static_cast<unsigned>(fb::ResultForeground(actual)==Foreground::Scores))*0x100000001b3ULL;
+    }
+    Check(digest==0xcee7a8cbfccfa2a2ULL,"results availability differs from the retail input handlers");
     std::puts("PASS r360 retail Next, Inspect, selected-row Skip, detached page and post-score foregrounds");
 }
 }

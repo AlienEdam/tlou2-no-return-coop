@@ -50,7 +50,7 @@ inline Foreground Read(Id token,Id now){
     const auto frontPage=ShownTop(front),focus=mem::FocusedWidget();
     const auto post=Script(Post),cards=Script(Cards);
     BoardObservation o{};o.encounter=token;o.tick=now;
-    o.post=State(post);o.readPost=post!=0;
+    o.readPost=post&&mem::Read(post+0x38,o.post);
     o.readTop=!top||mem::Read(top+0xc0,o.top);
     o.readFocus=!focus||mem::Read(focus+0xc0,o.focusOwner);
     o.readPending=hud&&mem::Read(hud+0x1640,o.pending);
@@ -60,21 +60,22 @@ inline Foreground Read(Id token,Id now){
     const bool hudBox=top&&Object(pins::MessageBox,top);
     r.waitingInfo=Flag(post,Sid("waiting-for-score-info?"));
     r.infoVisible=hudBox&&(r.waitingInfo||State(Script(ScorePage))==Sid("showing-info"));
-    r.dialog=(hudBox&&!r.infoVisible)||(frontPage&&Object(pins::MessageBox,frontPage))||
-             (front!=hud&&frontPage&&Visible(frontPage)&&mem::WidgetWithin(focus,frontPage));
+    r.dialog=(hudBox&&!r.infoVisible)||(frontPage&&Object(pins::MessageBox,frontPage));
     r.tutorial=Flag(cards,Sid("showing-tutorial"))&&State(cards)!=Sid("tutorial-pause-cards-completed");
     Id asset{};if(top)mem::Read(top+0x130,asset);
     static const Id scores=Asset("t2r-menu-post/page-scores"),meta=Asset("t2r-menu-post/page-meta"),
                     leaderboard=Asset("t2r-menu-post/page-leaderboard-post");
     const bool visible=top&&Visible(top);
-    r.otherResultVisible=visible&&((asset==meta&&r.post==Sid("show-meta"))||
-        (asset==leaderboard&&(r.post==Sid("show-leaderboard")||r.post==Sid("show-leaderboard-post-score-failed"))));
-    r.scoreVisible=visible&&(asset==scores||o.top==ScorePage);
+    r.waitingCard=Flag(post,Sid("waiting-for-pause-card?"));
+    r.otherResultVisible=visible&&((meta&&asset==meta&&r.post==Sid("show-meta")&&!r.waitingCard)||
+        (leaderboard&&asset==leaderboard&&((r.post==Sid("show-leaderboard")&&!r.waitingCard)||r.post==Sid("show-leaderboard-post-score-failed"))));
+    r.scoreVisible=visible&&((scores&&asset==scores)||o.top==ScorePage);
     if(!r.scoreVisible)return ResultForeground(r);
 
-    const auto page=Object(pins::AsScript,top);
+    auto page=Object(pins::AsScript,top);
+    if(!page&&o.top)page=Script(o.top);
     r.page=State(page);r.pageAnimating=Flag(page,Sid("waiting-for-post-score-anims?"));r.pageRun=Flag(page,Sid("run-total-focused"));
-    r.allowContinue=Flag(post,Sid("allow-continue"));r.waitingCard=Flag(post,Sid("waiting-for-pause-card?"));
+    r.allowContinue=Flag(post,Sid("allow-continue"));
     r.waitingAnimation=Flag(post,Sid("waiting-for-post-score-anims?"));r.postRun=Flag(post,Sid("run-total-focused"));
     const auto tabs=mem::WidgetFind(top,"tab-container");
     int index{};
@@ -84,7 +85,9 @@ inline Foreground Read(Id token,Id now){
         r.hasRunTab=index<6&&run&&selected&&mem::WidgetWithin(run,tabs)&&mem::WidgetWithin(selected,tabs)&&
                     mem::WidgetFind(tabs,"run-tab")==run;
         if(selected&&mem::WidgetWithin(selected,tabs)){
-            const auto row=Object(pins::AsScript,selected);
+            auto row=Object(pins::AsScript,selected);
+            Id name{};
+            if(!row&&mem::Read(selected+0xc0,name)&&name)row=Script(name);
             r.tab=State(row);r.tabAnimating=Flag(row,Sid("animating-post-scores"));
         }
     }
