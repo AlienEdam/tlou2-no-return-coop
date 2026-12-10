@@ -15,6 +15,10 @@ struct State {
     History stream;
     std::uint64_t motionEpoch{};
     Render render;
+    host_timing::Playback timed;
+    host_timing::MotionMeter meter;
+    host_timing::FootReader feet;
+    bool timedFrame{},afterProtectedDraw{};
     unsigned sourceGeneration{},sourceSkeleton{};
     std::uint64_t lastSequence{},look{},boundAt{},written{},writtenFrame{},teleports{},births{};
     std::uint64_t lastDraw{},missed{},maxMissed{},maxAge{},requested{},reacquired{},yields{},ends{},offerFrame{},offers{},duplicates{};
@@ -35,7 +39,7 @@ struct State {
     }
     void NewBody(Body next,Time now,Reset reason=Binding){
         resetMask=0;NoteReset(OrdinaryFrame(),reason);
-        body=next;boundAt=now;stream.Reset();render={};sourceGeneration=sourceSkeleton=0;
+        body=next;boundAt=now;stream.Reset();render={};timed.Reset();meter={};feet={};afterProtectedDraw=timedFrame=false;sourceGeneration=sourceSkeleton=0;
         lastSequence=look=written=writtenFrame=teleports=births=lastDraw=missed=maxMissed=maxAge=requested=reacquired=yields=ends=offerFrame=offers=duplicates=0;
         phases={};latestOwner=Owner::Unknown;lastSite=Site::None;beforeJump.reset();outage=wasOwned=awaitOrdinary=false;signedEnds=lastEndWire=firstOrdinaryDraw=0;
         chosenSource={};offerWires={};observedFrame=refusals=guestLook=rigAt=refusedSender=receiverSkeleton=0;
@@ -115,7 +119,7 @@ inline void Receive(const nr_enemy::Sample& sample,std::uint64_t scope,Time rece
        received<s.boundAt||received-s.boundAt<Time(sample.age)*1000)return;
     const auto epoch=channel.MotionEpoch();
     if(s.motionEpoch!=epoch){
-        s.stream.Reset();s.render={};s.beforeJump.reset();s.lastSequence=0;s.motionEpoch=epoch;
+        s.stream.Reset();s.render={};s.timed.Reset();s.meter={};s.feet={};s.afterProtectedDraw=s.timedFrame=false;s.beforeJump.reset();s.lastSequence=0;s.motionEpoch=epoch;
     }
     if(sample.sequence<=s.lastSequence)return;
     if(s.sourceGeneration&&s.sourceGeneration!=sample.sourceGeneration){
@@ -124,17 +128,19 @@ inline void Receive(const nr_enemy::Sample& sample,std::uint64_t scope,Time rece
     }
     const auto old=s.stream.Latest();
     if(old&&s.beforeJump&&nr_enemy::Distance2(old->pose,sample.pose)<=16.f&&nr_enemy::Distance2(*s.beforeJump,sample.pose)>16.f){
-        s.stream.Reset(s.lastSequence);s.beforeJump.reset();++s.teleports;s.NoteReset(OrdinaryFrame(),State::Relocation);
+        s.stream.Reset(s.lastSequence);s.timed.Reset();s.feet={};s.meter.next=0;s.afterProtectedDraw=false;
+        if(matchedTiming.load()){s.render={};s.timedFrame=false;}s.beforeJump.reset();++s.teleports;s.NoteReset(OrdinaryFrame(),State::Relocation);
     }else if(old&&nr_enemy::Distance2(old->pose,sample.pose)>16.f)s.beforeJump=old->pose;
     else s.beforeJump.reset();
     if(s.stream.Push({sample.pose,sample.sequence,received,Time(sample.age)*1000,sample.capturedUs})){
+        s.timed.clock.Packet(*s.stream.Latest());
         s.lastSequence=sample.sequence;s.look=sample.look;s.sourceGeneration=sample.sourceGeneration;s.sourceSkeleton=sample.sourceSkeleton;
     }
 }
 inline void Birth(const nr_enemy::View& v,Time us){
     if(!Enabled()||!v.key||v.slot>=slots.size())return;
     auto& s=slots[v.slot];std::lock_guard guard(s.mutex);
-    if(Matches(s.body,v)){s.stream.Reset(s.lastSequence);s.render={};s.boundAt=us;s.beforeJump.reset();++s.births;s.NoteReset(OrdinaryFrame(),State::SignedBirth);}
+    if(Matches(s.body,v)){s.stream.Reset(s.lastSequence);s.render={};s.timed.Reset();s.feet={};s.meter.next=0;s.afterProtectedDraw=s.timedFrame=false;s.boundAt=us;s.beforeJump.reset();++s.births;s.NoteReset(OrdinaryFrame(),State::SignedBirth);}
 }
 inline bool ForActor(std::uintptr_t actor,Body& body,Map& map){
     if(!Enabled()||!actor)return false;
@@ -173,7 +179,7 @@ inline bool ForRig(Time rig,Body& b,Map& m){
 }
 using Controller=enemy_motion::RootAction(*)(std::uintptr_t,std::uint64_t,std::uint32_t);
 inline std::atomic<Controller> controller{};
-inline Owner Inspect(const Body& b,const Map& m,std::uint64_t now){
+inline Owner Inspect(const Body& b,const Map& m,std::uint64_t now,bool* ordinaryTiming=nullptr){
     const auto route=channel.Raw();
     if(!m.actor||!worldActive||!native_join::shared.actorAllowed||!Enabled()||!enemy_animation::nativeCommands||
        route.host||!route.Fresh(now)||route.hostBoot!=b.hostBoot||route.joinBoot!=b.guestBoot||route.run!=b.key.run||
@@ -202,15 +208,58 @@ inline Owner Inspect(const Body& b,const Map& m,std::uint64_t now){
     if(native.move&&r97_melee::RecordedInfectedReaction(native.move))return Owner::Reaction;
     Track t{};t.key=b.key;
     const auto stun=r15_awareness::channel.authority.ReadGuestState(route,m.scope,PuppetStunBinding(m,t),now);
-    return stun&&stun->stun==r20_awareness::Stun::Active?Owner::Reaction:Owner::Ordinary;
+    if(stun&&stun->stun==r20_awareness::Stun::Active)return Owner::Reaction;
+    if(ordinaryTiming)*ordinaryTiming=native.Allowed();
+    return Owner::Ordinary;
 }
 struct Stamp {Time frame{},us{};};
 inline std::atomic<Stamp> presentation{};
 inline bool Acquired(Owner o){return o==Owner::Signed||o==Owner::Reaction||o==Owner::Attached||o==Owner::Physics;}
+// The first native writer or animation job selects the clock for this render.
+// An intervening owner change revokes that choice, including within a render.
+inline Choice Select(State& s,Time frame,Owner owner,bool ordinary,Time present,Time us){
+    const bool matched=matchedTiming.load(std::memory_order_relaxed);
+    if(matched&&ordinary&&owner==Owner::Ordinary){
+        if(s.render.frame!=frame||!s.timedFrame||s.render.owner!=owner){
+            s.render.choice=s.timed.Select(s.stream,frame,present,us);
+            s.render.frame=frame;s.render.owner=owner;++s.render.serial;s.timedFrame=true;
+        }
+        return s.render.choice;
+    }
+    if(matched){
+        if(s.timedFrame){s.render.frame=0;s.timedFrame=false;}
+        s.timed.Yield(Acquired(owner)||(owner==Owner::Ordinary&&!ordinary));
+    }
+    return s.render.Select(s.stream,frame,owner,present,us);
+}
+inline Time PresentationTime(Time frame,Time us){
+    const auto start=presentation.load();
+    return start.frame==frame?(std::min)(us,start.us):us;
+}
+inline void ClipStored(Time scope,Time spawner,unsigned occurrence,Time id,Time peer,unsigned gen,Time binding,Time stream,std::uint32_t stamp){
+    if(!Enabled())return;
+    nr_enemy::View v{};
+    if(!book.TryLocal(id,v)||!Eligible(v)||v.slot>=slots.size()||v.key.spawner!=spawner||v.key.occurrence!=occurrence||v.peerId!=peer)return;
+    auto& s=slots[v.slot];std::lock_guard guard(s.mutex);
+    if(s.body.scope==scope&&s.body.generation==gen&&Matches(s.body,v)&&s.motionEpoch==channel.MotionEpoch())
+        s.timed.clock.Clip(binding,stream,stamp);
+}
+inline Time ReplayClock(std::uintptr_t actor,Time id,unsigned gen){
+    Body b{};Map m{};
+    if(!ForActor(actor,b,m)||!m.actor||m.id!=id||m.generation!=gen)return 0;
+    bool ordinary=false;const auto owner=Inspect(b,m,GetTickCount64(),&ordinary);
+    const auto frame=OrdinaryFrame(),us=enemy_animation::Micros();
+    if(!frame)return 0;
+    auto& s=slots[b.slot];std::lock_guard lock(s.mutex);
+    if(s.body!=b||s.motionEpoch!=channel.MotionEpoch())return 0;
+    const auto choice=Select(s,frame,owner,ordinary,PresentationTime(frame,us),us);
+    if(!s.timedFrame||!choice.Ready())return 0;
+    return static_cast<Time>(host_timing::Near(s.timed.clock.latest,choice.capture));
+}
 template<class Write> bool Drive(const Body& b,const Map& m,Site site,std::uint64_t now,Write write){
     if(!m.actor||b.slot>=slots.size())return false;
     const auto frame=OrdinaryFrame(),us=enemy_animation::Micros();if(!frame)return false;
-    const auto owner=Inspect(b,m,now);auto& s=slots[b.slot];Choice selected{};
+    bool ordinary=false;const auto owner=Inspect(b,m,now,&ordinary);auto& s=slots[b.slot];Choice selected{};
     unsigned generation{};Time birth{},selection{};
     bool sampleRig{};
     {std::lock_guard lock(s.mutex);
@@ -220,10 +269,9 @@ template<class Write> bool Drive(const Body& b,const Map& m,Site site,std::uint6
     {
         std::lock_guard guard(s.mutex);
         if(s.body!=b||s.motionEpoch!=channel.MotionEpoch())return false;
-        const auto start=presentation.load();
         s.guestLook=m.look;if(guestSkeleton)s.receiverSkeleton=guestSkeleton;
         const auto previous=s.render.choice.phase;
-        selected=s.render.Select(s.stream,frame,owner,start.frame==frame?(std::min)(us,start.us):us,us);
+        selected=Select(s,frame,owner,ordinary,PresentationTime(frame,us),us);
         if(selected.phase==Phase::Expired&&previous!=Phase::Expired)s.NoteReset(frame,State::Expired);
         s.chosenSource=selected.upper;selection=s.render.serial;
         generation=s.sourceGeneration;birth=s.boundAt;s.latestOwner=owner;
@@ -233,10 +281,10 @@ template<class Write> bool Drive(const Body& b,const Map& m,Site site,std::uint6
     if(!selected.Ready())return false;
     const auto current=[&]{
         if(OrdinaryFrame()!=frame)return false;
-        const auto liveOwner=Inspect(b,m,GetTickCount64());
-        if(liveOwner!=Owner::Ordinary){
+        bool liveOrdinary=false;const auto liveOwner=Inspect(b,m,GetTickCount64(),&liveOrdinary);
+        if(liveOwner!=Owner::Ordinary||(matchedTiming.load()&&liveOrdinary!=ordinary)){
             std::lock_guard guard(s.mutex);
-            if(s.body==b && s.render.frame==frame)s.render.Select(s.stream,frame,liveOwner,us,us);
+            if(s.body==b && s.render.frame==frame)Select(s,frame,liveOwner,liveOrdinary,us,us);
             return false;
         }
         std::lock_guard guard(s.mutex);
@@ -303,7 +351,7 @@ inline void ObservedWrite(const enemy_motion::WriterCall& w){
     if(w.stockProposal)s.proposed=*w.stockProposal;
     else if(w.submitted)s.proposed=*w.submitted;
 }
-inline void Draw(const nr_enemy::View& v,enemy_motion::Draw& d){
+inline void Draw(const nr_enemy::View& v,enemy_motion::Draw& d,const Pose* drawn=nullptr){
     if(!Enabled()||d.actor.host||!v.key||v.slot>=slots.size())return;
     auto& s=slots[v.slot];std::lock_guard lock(s.mutex);
     if(s.body.key!=v.key||s.body.generation!=d.actor.generation)return;
@@ -313,7 +361,8 @@ inline void Draw(const nr_enemy::View& v,enemy_motion::Draw& d){
     const auto owner=selected?s.render.owner:(d.alive?Owner::Identity:Owner::Dead);
     const bool wrote=s.writtenFrame==frame;
     const bool missing=d.alive&&!Acquired(owner)&&owner!=Owner::Physics&&(!wrote||!d.rig);
-    if(frame>s.lastDraw){
+    const bool newDraw=frame>s.lastDraw;
+    if(newDraw){
         s.missed+=s.lastDraw?frame-s.lastDraw-1:0;s.maxMissed=(std::max)(s.maxMissed,s.missed);
         if(missing){if(!s.outage)++s.requested;s.outage=true;++s.missed;}
         else {if(s.outage&&wrote){++s.reacquired;s.outage=false;s.NoteReset(frame,State::Reacquired);}s.missed=0;}
@@ -327,6 +376,32 @@ inline void Draw(const nr_enemy::View& v,enemy_motion::Draw& d){
         s.offers,s.yields,s.ends,s.duplicates,s.refusals,s.sourceGeneration,s.look,s.guestLook,s.sourceSkeleton,
         s.receiverSkeleton,s.refusedSender,s.births,s.teleports,s.signedEnds,s.offerWires[1],s.offerWires[0],s.lastEndWire,s.firstOrdinaryDraw,selected?s.render.choice.lowerSequence:0,s.resetFrame==frame?s.resetMask:0},s.phases,s.proposed,s.lastSubmitted.position,
         s.proposedRotation,s.lastSubmitted.rotation,s.proposalFrame==frame,wrote};
+    auto& metrics=d.hostRoot.timing;auto& blend=s.timed.handback;
+    metrics.matched=matchedTiming.load();
+    if(newDraw){
+        const bool ordinary=selected&&owner==Owner::Ordinary&&(!metrics.matched||s.timedFrame);
+        if(d.alive&&d.visible&&drawn&&nr_enemy::Valid(*drawn)){
+            if(ordinary&&wrote&&s.afterProtectedDraw&&blend.drawFrame+1==frame)
+                metrics.step=host_timing::Distance(blend.drawn,*drawn);
+            blend.Draw(frame,d.us,*drawn);
+            if(ordinary){
+                s.meter.Add({frame,d.us,drawn->position},metrics);
+                s.feet.Read(d.actor.rigAddress,frame,drawn->position[1],metrics);
+            }else{s.meter.next=0;s.feet.frame=0;}
+        }else{s.meter.next=0;s.feet.frame=0;if(!d.alive)blend.Forget();}
+        s.afterProtectedDraw=Acquired(owner)||(metrics.matched&&selected&&owner==Owner::Ordinary&&!s.timedFrame);
+    }
+    if(wrote&&selected&&s.render.choice.Ready()){
+        metrics.body=s.render.choice.capture;
+        metrics.delay=s.timed.clock.DelayAt(d.us,metrics.body);
+        if(d.animation.drawn.sequence&&(d.animation.hostJobs||d.animation.heldJobs)&&d.animation.clock){
+            metrics.animation=static_cast<std::uint32_t>(d.animation.clock);
+            metrics.difference=static_cast<std::int32_t>(metrics.body-metrics.animation);
+        }
+    }
+    metrics.moving=s.meter.moving;metrics.stalls=s.meter.stalls;
+    metrics.started=blend.started;metrics.finished=blend.finished;metrics.cut=blend.cut;
+    metrics.large=blend.large;metrics.missing=blend.missing;
 }
 inline bool Present(const Body& b,const Map& m,std::uint64_t now){
     return Drive(b,m,Site::Presenter,now,[&](const RootPose& pose,const auto& current){return SetFrameLocator(m,pose,current);});
