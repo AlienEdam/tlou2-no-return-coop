@@ -33,14 +33,14 @@ inline void Run(){
     }
     auto ledger=std::make_unique<corpse::Journal>();
     const corpse::Body k{1,119,77,100,200,300,5,true};ledger->Arm(k,100);
-    const corpse::Pose good{{10,0,10},{0,0,0,1}},far{{8,0,8},{0,0,0,1}};
+    const corpse::Pose good{{10,0,10},{0,0,0,1}},displaced{{8,0,8},{0,0,0,1}};
     ledger->Draw(1,100,200,5,11,101,true,good);
-    corpse::Write w{};w.frame=12;w.begin=2;w.end=3;w.caller=123;w.site="world pose";w.before=good;w.after=far;
+    corpse::Write w{};w.frame=12;w.begin=2;w.end=3;w.caller=123;w.site="world pose";w.before=good;w.after=displaced;
     w.inputRead=w.physicsRead=true;w.motion=3;w.lanes=3;w.input[0]=8;
     ledger->Writer(k,w);w.site="later matrix";w.end=4;ledger->Writer(k,w);
-    ledger->Draw(1,100,200,6,12,103,false,far);
+    ledger->Draw(1,100,200,6,12,103,false,displaced);
     ::Check(ledger->Json().find("world pose")==std::string::npos,"a recycled victim cannot publish the old writer");
-    ledger->Draw(1,100,200,5,12,104,true,far);ledger->Draw(1,100,200,5,13,105,false,far);
+    ledger->Draw(1,100,200,5,12,104,true,displaced);ledger->Draw(1,100,200,5,13,105,false,displaced);
     const auto json=ledger->Json();
     ::Check(json.find("world pose")!=std::string::npos&&json.find("later matrix")==std::string::npos&&
         json.find("\"physicsMotion\":3")!=std::string::npos,"death retains the first observed writer across the live-to-dead draw");

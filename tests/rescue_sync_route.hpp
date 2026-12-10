@@ -52,19 +52,10 @@ inline W* Lookup(W symbol){
     Require(symbol==g::Symbol("melee-debug-text-file-line-fail"),"unexpected rescue fixture native symbol");
     return &descriptorAddress;
 }
-using Eval=decltype(g::evaluate);
-inline Eval predicateCall{};
-inline unsigned char __fastcall Rate(W def,W,unsigned char,W,W common,W,W,W,unsigned char,unsigned,unsigned char){
-    // Controlled rating prerequisites. The helper and victim use the stock common-block layout.
-    Args argv{};argv[0]=def;
-    for(unsigned i=0;i<2;++i){
-        W body{};std::memcpy(&body,reinterpret_cast<void*>(common+0x1f8+8*i),8);
-        if(body)std::memcpy(&argv[i+1],reinterpret_cast<void*>(body+0xc0),8);
-    }
-    auto* definition=reinterpret_cast<const W*>(def);
-    const auto fn=**reinterpret_cast<W**>(definition[16]+8);
-    W answer{};return predicateCall(&answer,fn,16,argv.data())==&answer&&answer!=0;
-}
+inline void Gathered(W* list){*list=1;}
+inline W Zero(){return 0;}
+alignas(16) inline std::array<float,8> identityTransform{0,0,0,1,0,0,0,1};
+inline const float* Locator(){return identityTransform.data();}
 inline void Run(){
     auto blob=Read(L"NR_RESCUE_STOCK");if(blob.empty())return;
     Image image;
@@ -77,38 +68,56 @@ inline void Run(){
     const W zero{};image.Put(0x8247e38,&zero,8);image.Put(0x8247e48,&zero,8);
     image.Jump(0x2872b20,reinterpret_cast<const void*>(static_cast<void*(*)(void*,const void*,size_t)>(&std::memcpy)));
     for(unsigned site:{0x1356d60u,0x1356f60u,0x1357110u})image.Jump(site,reinterpret_cast<const void*>(&Lookup));
-    // Worker ABI adapter supplies an owned job in RDI. The actual worker loads the definition,
-    // common block and params, and calls the same production rating observer at the same return PC.
-    image.Bytes(0xe409d5,{0x57,0x48,0x89,0xcf,0x48,0x83,0xec,0x60});
-    image.Copy(0xe409dd,0xe409f9-0xe409dd);image.Call(0xe409f9,0xe3f760);
-    image.Bytes(0xe409fe,{0x48,0x83,0xc4,0x60,0x5f,0xc3});
-    image.Jump(0xe3f760,reinterpret_cast<const void*>(&cc::Fit));
-    image.Bytes(0xe3ff14,{0x48,0x83,0xec,0x28});image.Call(0xe3ff18,0x1355de0);
-    image.Bytes(0xe3ff1d,{0x48,0x83,0xc4,0x28,0xc3});
-    predicateCall=reinterpret_cast<Eval>(image.base+0xe3ff14);
+    // Stock worker and shared rater run from their function entries. Only external
+    // services are supplied. The rater reads common+0x1f8/0x200, builds all sixteen
+    // operands, selects its predicate from the list and consumes the real VM result.
+    image.Copy(0xe40930,0xe40a8b-0xe40930);
+    image.Copy(0xe3f760,0xe3ffa0-0xe3f760);
+    image.Call(0xe409f9,0xe3f760);image.Call(0xe3ff18,0x1355de0);
+    for(unsigned site:{0xe51f90u,0x4fb040u,0x3ed680u,0xe88100u})
+        image.Jump(site,reinterpret_cast<const void*>(&Zero));
+    for(unsigned site:{0x1ff4810u,0x16da8f0u,0x1c3e980u,0x1ff48a0u,0xe97660u})image.Bytes(site,{0xc3});
+    image.Jump(0xe3e570,reinterpret_cast<const void*>(&Gathered));
+    image.Jump(0x133db30,reinterpret_cast<const void*>(&Locator));
+    image.Bytes(0xe84e50,{0xb0,1,0xc3}); // externally supplied candidate is enabled
+    image.Bytes(0x4134ff7,{1});image.Bytes(0x41351ea,{0});
+    image.Put(0x40fa838,&zero,4);image.Put(0x3da8898,&zero,4);
+    for(unsigned data:{0x2d11ed0u,0x2af9620u,0x2d11fb0u})image.Copy(data,16);
     const auto init=MH_Initialize();Require(init==MH_OK||init==MH_ERROR_ALREADY_INITIALIZED,"rescue fixture hooks");
     const auto entry=image.base+0x1355de0,dispatch=image.base+pins::RescueVmDispatch.rva;
     const auto oldEval=g::evaluate;const auto oldFit=cc::stockFit;const auto oldDebug=g::stockDebugFailure;
-    Require(MH_CreateHook(entry,reinterpret_cast<void*>(&g::EvaluateFit),reinterpret_cast<void**>(&g::evaluate))==MH_OK&&
+    const auto rate=image.base+0xe3f760;
+    Require(MH_CreateHook(rate,reinterpret_cast<void*>(&cc::Fit),reinterpret_cast<void**>(&cc::stockFit))==MH_OK&&
+            MH_CreateHook(entry,reinterpret_cast<void*>(&g::EvaluateFit),reinterpret_cast<void**>(&g::evaluate))==MH_OK&&
             MH_CreateHook(dispatch,reinterpret_cast<void*>(&NrRescueVmStep),&NrSearchStock[3])==MH_OK,"rescue route hooks");
-    Require(MH_EnableHook(entry)==MH_OK&&MH_EnableHook(dispatch)==MH_OK,"rescue route enable");
+    Require(MH_EnableHook(rate)==MH_OK&&MH_EnableHook(entry)==MH_OK&&MH_EnableHook(dispatch)==MH_OK,"rescue route enable");
     FlushInstructionCache(GetCurrentProcess(),image.base+0x1355de0,0xf00);
     const auto oldBase=native_join::native::game;const auto oldTrace=sc::rescue;
-    native_join::native::game=reinterpret_cast<W>(image.base);sc::rescue=true;cc::stockFit=&Rate;g::stockDebugFailure=&DebugResult;
-    auto& common=rescue_capture_controls::common;const auto oldHelper=common[0x1f8/8];
+    native_join::native::game=reinterpret_cast<W>(image.base);sc::rescue=true;g::stockDebugFailure=&DebugResult;
+    std::array<W,0x3000/8> common{};std::array<W,0x5000/8> params{};
+    reinterpret_cast<unsigned char*>(params.data())[0x22]=1;
+    std::array<W,0x7c8/8> vtable{};vtable[0x7c0/8]=reinterpret_cast<W>(&Zero);
+    std::array<W,8> types{};
+    auto actors=rescue_capture_controls::actors;
+    std::array<std::array<W,2>,2> slots{};
+    for(unsigned i=0;i<2;++i){
+        slots[i][1]=reinterpret_cast<W>(actors[i].data());actors[i][0]=reinterpret_cast<W>(vtable.data());
+        actors[i][0x80/8]=reinterpret_cast<W>(slots[i].data());actors[i][0x40/8]=reinterpret_cast<W>(types.data());
+    }
+    const auto oldHelper=slots[0][1];common[0x200/8]=slots[1][1];
     for(bool selected:{false,true}){
         rescue_condition_tests::Script root(blob,0x18418);
         std::vector<W> constants(256);std::copy_n(root.pool,constants.size(),constants.begin());
         for(unsigned i:{1u,2u})constants[i]+=reinterpret_cast<W>(blob.data());
         root.header[1]=reinterpret_cast<W>(constants.data());
         W fn=root.Id(),move=9501;std::array<W,2> list{1,reinterpret_cast<W>(&fn)};
-        std::array<W,20> def{};def[0]=move;def[16]=reinterpret_cast<W>(list.data());
-        std::array<W,72> job{};job[0]=reinterpret_cast<W>(def.data());
-        job[2]=reinterpret_cast<W>(rescue_capture_controls::params.data());job[3]=reinterpret_cast<W>(common.data());
+        std::array<W,0x130/8> def{};def[0]=move;def[16]=reinterpret_cast<W>(list.data());
+        std::array<W,0x300/8> job{};job[0]=reinterpret_cast<W>(def.data());
+        job[2]=reinterpret_cast<W>(params.data());job[3]=reinterpret_cast<W>(common.data());
         common[0x1f8/8]=selected?oldHelper:0;
         const auto key=sc::Begin(job[2],{208,17,selected?0:move,1,{701,707,702},{41,57,42}},{});
         debugCalls=0;
-        const auto answer=reinterpret_cast<unsigned char(*)(W*)>(image.base+0xe409d5)(job.data());
+        reinterpret_cast<void(*)(W*)>(image.base+pins::RatingWorker.rva)(job.data());
         bool verified=false;sc::Note(key,[&](auto& s){
             if(s.rated!=1||s.ratings.size()!=1)return;
             const auto& o=s.ratings.front();
@@ -116,10 +125,10 @@ inline void Run(){
                 o.ratingResult==0&&o.scriptResult==0&&o.helperArg==(selected?701u:0u)&&o.commonHelper==common[0x1f8/8];
         });
         sc::End(key,true,false,0);
-        Require(!answer&&debugCalls==1&&verified,"worker native synchronous result, source and operands");
+        Require(debugCalls==1&&verified,"worker native synchronous result, source and operands");
     }
     common[0x1f8/8]=oldHelper;sc::rescue=oldTrace;native_join::native::game=oldBase;
-    MH_RemoveHook(dispatch);MH_RemoveHook(entry);NrSearchStock[3]=nullptr;
+    MH_RemoveHook(rate);MH_RemoveHook(dispatch);MH_RemoveHook(entry);NrSearchStock[3]=nullptr;
     if(init==MH_OK)MH_Uninitialize();
     cc::stockFit=oldFit;g::evaluate=oldEval;g::stockDebugFailure=oldDebug;
     std::puts("PASS r362 worker native call, synchronous stock interpreter and actual dispatch trace explicit and selected candidates");
