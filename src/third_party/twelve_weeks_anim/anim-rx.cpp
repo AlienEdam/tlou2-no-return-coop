@@ -758,6 +758,8 @@ uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_
                     // An equal rig ID can select the physical player's table in ReplayTables.
                     // Retry only on the currently drawn actor and validate the complete asset.
                     p=tw_anim_host::PartnerBody(rep.npcObj,ac,Rd<uintptr_t>(ctx),nameId,srcSkelId);
+                    if(p)misses->Missing(nameId,srcSkelId,Rd<uint32_t>(Rd<uintptr_t>(ctx)+SKEL_SKELID),
+                                         standalone::partner_clips::Route::Body,true);
                 }
                 if(!p && misses)misses->Missing(nameId,srcSkelId,Rd<uint32_t>(Rd<uintptr_t>(ctx)+SKEL_SKELID),
                                                 standalone::partner_clips::Route::Body);

@@ -1108,7 +1108,7 @@ std::string standalone::partner_clips::Status(){
            <<"\",\"ownerMove\":\""<<std::setw(16)<<k.move<<"\",\"ownerAction\":"<<std::dec<<k.action
            <<",\"route\":\""<<(k.route==Route::Role?"role":k.route==Route::Face?"face":"body")
            <<"\",\"package\":\""<<nr_clip_miss::PackageName(package)<<"\",\"count\":"<<r.count
-           <<",\"firstTick\":"<<r.first<<",\"lastTick\":"<<r.last<<",\"heldDraws\":"<<r.held<<'}';
+           <<",\"firstTick\":"<<r.first<<",\"lastTick\":"<<r.last<<",\"heldDraws\":"<<r.held<<",\"recoveredDraws\":"<<r.recovered<<'}';
     }
     out<<"]}";return out.str();
 }

@@ -196,7 +196,8 @@ inline U __fastcall BeginHook(U row,U out,U actor,U def,U track,U layer,U refere
     Call c(AnimBegin,row,out,actor,def,_ReturnAddress(),who);
     c.Data(Layer,layer,track,reference,Bits(blend),params); // Preserve the original binary trace layout.
     auto note=on&&action?hm::Active(actor,action):std::nullopt;
-    const bool watched=on&&(note.has_value()||hm::journal.Watched(actor,false));
+    const bool watched=on&&((note&&std::any_of(note->roles.begin(),note->roles.end(),
+        [&](const hm::Role& r){return r.actor==actor;}))||hm::journal.Watched(actor,false));
     const auto countBegin=[watched](hm::Verdict v){hm::CountProbe(hm::Probe::Begin,v,watched);};
     unsigned role{};
     if(on){

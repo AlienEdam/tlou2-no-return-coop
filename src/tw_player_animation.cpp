@@ -148,11 +148,22 @@ uintptr_t PartnerBody(uintptr_t actor,uintptr_t ac,uintptr_t skeleton,uint64_t c
         return data&&Rd<uint32_t>(art+0x50)==source&&Rd<uint32_t>(data+4)==hierarchyId&&
             Rd<uint16_t>(data+0x22)>=2&&current()?art:uintptr_t{};
     };
-    const auto base=nr_player_assets::BaseTable(actor,skeleton);
-    if(auto art=from(base))return art;
-    nr_player_assets::LayerTables layers;
-    layers.Capture(actor,skeleton,base);
-    for(unsigned i=0;i<layers.count;++i)if(auto art=from(layers.tables[i]))return art;
+    const auto base=TablesForActor(actor,skeleton).table;
+    const auto tableType=Rd<uintptr_t>(base);
+    const auto count=Rd<uint32_t>(ac+AC_NUMLAYERS);
+    const auto entries=Rd<uintptr_t>(ac+AC_LAYERARR);
+    if(!tableType||!San(entries)||count>64)return 0;
+    for(unsigned i=0;i<count;++i){
+        const auto entry=entries+i*LE_STRIDE;
+        if(!Rd<uint8_t>(entry+LE_VALID))continue;
+        const auto layer=Rd<uintptr_t>(entry+LE_PTR);
+        const auto table=Rd<uintptr_t>(layer+0x10);
+        if(!table||Rd<uintptr_t>(table)!=tableType)continue;
+        const auto art=from(table);
+        if(art&&entries==Rd<uintptr_t>(ac+AC_LAYERARR)&&i<Rd<uint32_t>(ac+AC_NUMLAYERS)&&
+           Rd<uint8_t>(entry+LE_VALID)&&layer==Rd<uintptr_t>(entry+LE_PTR)&&table==Rd<uintptr_t>(layer+0x10)&&current())
+            return art;
+    }
     return 0;
 }
 // The same facial command can select different clips on different rigs. Dynamic
@@ -654,7 +665,11 @@ static uintptr_t CreateBaseFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
             return original(ac,ctx,list);
         }
         const bool haveDemand=resolve&&resolve(actor,now,demand);
-        if(haveDemand)misses.action=demand.action;
+        if(haveDemand){
+            const auto watch=player_draw::DrawWatch(1,now);
+            misses.move=watch.scope==demand.scope&&watch.episode==demand.action&&watch.wire==demand.stage?watch.move:0;
+            misses.action=demand.action;
+        }
         sharedStanding=haveDemand&&demand.role==clicker_pose::Role::GrabbedPlayer&&demand.sharedStandingLayer;
         if(sharedStanding)knifeReturn.store({});
         if(haveDemand&&!sharedStanding){
