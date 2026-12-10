@@ -1099,6 +1099,8 @@ static void CombinedReplay(const std::filesystem::path& ini){
     const auto chosen=en::host_root::Select(state,11,hm::Owner::Ordinary,true,1100000,1100000);
     Check(chosen.Ready()&&chosen.capture==(matched?1000000u:1064000u),"INI selects the reviewed clock");
     CombinedReplayJobs(matched,stock,chosen.capture);
+    namespace fp=standalone::finisher_presentation;
+    std::cout<<"finisher switches "<<fp::stageFirst.load()<<' '<<fp::ownsDeath.load()<<' '<<fp::noEmptyPose.load()<<'\n';
     std::cout<<"combined INI "<<(matched?"matched":"newest")<<' '<<(stock?"stock":"strict")<<'\n';
 }
 int main(int argc,char** argv){

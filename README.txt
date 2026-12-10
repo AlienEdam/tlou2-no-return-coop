@@ -2,6 +2,13 @@ No Return Standalone @VERSION@
 
 Two-PC online co-op for No Return in The Last of Us Part II Remastered, PC version 1.6.10721.105.
 
+Both PCs now record more about human melee, rescue attempts, blood spray and the
+partner's pose. To try the finisher changes, set these switches in NoReturnStandalone.ini
+on both PCs. FinisherStageFirst=1 lets a matching finisher start before the enemy's death
+is settled. FinisherOwnsDeath=1 lets the victim's animation finish before a fallback
+death is applied. PartnerNoEmptyPose=1 reuses a valid pose or lets the game draw the
+partner when a pose is missing. All three default to 0, including after an upgrade.
+
 An idle guest can now return from a blank results board after the host leaves. Infected
 finishers check contact before starting, and both PCs record more detail about rescues
 and human melee. In NoReturnStandalone.ini, the guest can try HostMotionTiming=matched

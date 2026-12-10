@@ -3,6 +3,7 @@
 #include <windows.h>
 #include "../src/partner_velocity.hpp"
 #include "../src/human_melee_trace.hpp"
+#include "../src/prototype_decisions.hpp"
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -270,6 +271,8 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
     standalone::ConfigureRescueCaptures(enabled,enabled);
     standalone::ConfigureClickerStrikeTrace(enabled);
     standalone::human_melee_trace::enabled=enabled;
+    standalone::prototype_decisions::tracePuppet=enabled;
+    standalone::prototype_decisions::traceFlinch=enabled;
     standalone::partner_velocity::enabled=enabled;
     if(!standalone::Prepare(base,false,boundary_support::FileHash(image)))return 85;
     struct Span {LPBYTE begin;std::vector<BYTE> original;};
@@ -284,9 +287,13 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
     const auto registered=[&](std::uintptr_t rva){
         return std::any_of(spans.begin(),spans.end(),[&](const Span& s){return s.begin==reinterpret_cast<LPBYTE>(base+rva);});
     };
-    for(auto rva:std::array<std::uintptr_t,6>{0xd42130,0x1351a30,0x167e1f0,0xe2e266,0xec9b92,standalone::retail::rescue_capture::RescueVmDispatch.rva})
+    for(auto rva:std::array<std::uintptr_t,6>{0xd42130,0x1351a30,0x167e1f0,standalone::retail::human_melee::BeginAssetCall.rva,
+            standalone::retail::human_melee::PlayerPublished.rva,standalone::retail::rescue_capture::RescueVmDispatch.rva})
         if(registered(rva)!=enabled)return 88;
     for(const auto& p:standalone::retail::rescue_capture::EventCalls)if(registered(p.rva)!=enabled)return 88;
+    // The stock particle and accepted surface stamp observers run in both trace modes.
+    constexpr std::uintptr_t acceptedStamp=0x1b54570;
+    if(!registered(standalone::enemy_wound_surface::SpawnRva)||!registered(acceptedStamp))return 93;
     if(spans.empty()||MH_EnableHook(MH_ALL_HOOKS)!=MH_OK)return 89;
     const auto intact=[](const Span& s){return std::equal(s.original.begin(),s.original.end(),s.begin);};
     if(std::any_of(spans.begin(),spans.end(),intact)||MH_DisableHook(MH_ALL_HOOKS)!=MH_OK||
@@ -294,6 +301,7 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
     std::ofstream receipt{std::filesystem::path(output)};
     receipt<<"{\"allTraces\":"<<enabled<<",\"uniqueSpans\":"<<spans.size()<<",\"restored\":"<<spans.size()<<"}\n";
     std::cout<<"PASS r366 all trace switches "<<(enabled?"on":"off")<<" with unique hook spans restored "<<spans.size()<<'\n';
+    std::cout<<"PASS r371 melee, rescue, particle spawn and stamp sites verified with all traces "<<(enabled?"on":"off")<<'\n';
     return receipt.good()?0:91;
 }
 static int CaptureSwitches(std::uintptr_t base,const wchar_t* image,const wchar_t* output,std::wstring_view switches){
