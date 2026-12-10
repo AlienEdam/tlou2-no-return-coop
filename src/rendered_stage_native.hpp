@@ -154,11 +154,13 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
     d.actor={room,s.spawner,s.host?b.id:s.peer,s.host?s.peer:b.id,s.occurrence,h.generation,
              human?enemy_motion::Human:static_cast<unsigned>(infected_archetype::registry.Find(s.spawner)),s.host,actor,h.slot,b.rig,b.model};
     d.frame=s.frame;d.us=enemy_motion::Micros(tw_movement::NowMs());
+    std::optional<host_motion::Pose> drawnRoot;
     d.alive=s.living;d.visible=s.visible&&(b.mask&b.views);
     if(s.living||human){
         tw_trace::Pose rig{},body{};
         if(animation::TraceSkeleton(actor,rig)){
             d.rig=ordinary_transition::Position(rig.position);
+            if(!human&&!s.host)drawnRoot=host_motion::Pose{*d.rig,rig.rotation};
             {
                 const auto& q=rig.rotation;
                 const auto x=2.f*(q[0]*q[2]+q[3]*q[1]),z=1.f-2.f*(q[0]*q[0]+q[1]*q[1]);
@@ -194,9 +196,9 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
     if(s.frame==enemies::WaveFrame()&&b.scope==enemies::scopeVersion.load()&&Current({actor,h.slot,h.generation},b.id)&&
        mem::Read(actor+0x1c0,rigAgain)&&rigAgain==b.rig&&mem::Read(actor+0x1b0,modelAgain)&&modelAgain==b.model){
         if(!human&&!s.host){
-            enemies::host_root::Draw(row,d);
             d.infectedRender=true;
             d.animation=infected_render::journal.Read({b.scope,row.key.spawner,row.key.occurrence},d.frame,b.id,s.peer,h.generation);
+            enemies::host_root::Draw(row,d,drawnRoot?&*drawnRoot:nullptr);
             if(d.hostRoot.owner)d.renderOwner=d.hostRoot.owner;
             else if(const auto inspect=enemies::host_root::controller.load()){
                 const auto action=inspect(actor,b.id,h.generation);

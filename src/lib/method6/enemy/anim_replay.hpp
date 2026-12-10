@@ -1,5 +1,6 @@
 #pragma once
 #include "../../../ordinary_binding.hpp"
+#include "../../../host_motion_timing_api.hpp"
 // r44 enemy AnimCmdList replay prototype (Twelve Weeks' puppet animation, GPL-3.0, adapted to P1-owned zombies).
 // P1: the census hook (anim_census.hpp) publishes each mapped original's translated list here (Publish); the network
 //     thread sends the newest one per zombie at EnemyReplayHz (Sync::SendReplay, segmented_pose.hpp).
@@ -514,6 +515,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     const auto stream=streamRevision[slot].load(std::memory_order_acquire);
     std::int64_t displayTime{};
     std::uint64_t clockReadAt{};
+    std::uint64_t matchedTime{};
     if(!player&&!hold){
         if(TryAcquireSRWLockShared(&p.clockLock)){
             rootClock=p.rootClock;
@@ -535,7 +537,11 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             if(!clockReadAt){hold=true;++gap.clockGap;pf::Set(pf::HoldOwnerClock);}
             else if(rootClock.Presented(nowUs)){++gap.clockCarried;pf::Set(pf::OwnerClockCarried);}
         }
-        if(!hold&&rootClock.first){
+        if(guardedTwin&&!hold)if(const auto read=standalone::host_timing::readClock.load(std::memory_order_relaxed))
+            matchedTime=read(copyAddress,receiver.id.load(),receiver.generation.load());
+        if(matchedTime&&rootClock.first)
+            T=rootClock.last+static_cast<std::int32_t>(static_cast<std::uint32_t>(matchedTime)-static_cast<std::uint32_t>(rootClock.last));
+        else if(!hold&&rootClock.first){
             T=rootClock.Presented(nowUs);
             if(!T){++counters.stale;if(!enemyHold){Note(slot,false);pf::Path(pf::Stale);return 0;}hold=true;++gap.clockGap;pf::Set(pf::HoldOwnerClock);}
         }
@@ -831,7 +837,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         if(!node&&replaceNative&&(player||enemyHold)&&gapAccess.Lock(slot,copyAddress,skel,hier,binding,nr_pose_snap::stats[group],snapshotLook))node=gapAccess.node;
         enum class Mix {Normal,Advance,Hold,Recover};Mix mix=Mix::Normal;
         nr_pose_snap::Node::Gap nextGap{};float recovery=1.f;
-        if(node&&replaceNative&&(player||enemyHold)){
+        if(!matchedTime&&node&&replaceNative&&(player||enemyHold)){
             nextGap=node->gap;
             if(nextGap.stream!=stream||nextGap.revision!=revision||nextGap.timeline!=rootClock.timeline||nowUs<nextGap.drawnUs||
                (sourceEvidence&&sourceEvidence+nr_pose_snap::MaxSpanUs<nextGap.source)||
@@ -864,6 +870,10 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             }
         }
         if(nativeMelee()||(twin&&streamRevision[slot].load(std::memory_order_acquire)!=stream)){revoked=true;return 0;}
+        if(matchedTime){
+            const auto read=standalone::host_timing::readClock.load(std::memory_order_relaxed);
+            if(!read||read(copyAddress,receiver.id.load(),receiver.generation.load())!=matchedTime){revoked=true;return 0;}
+        }
         if(cursor>UINT32_MAX-o||!WriteBytes(buffer+4ull*cursor,words,o*4ull)){++counters.writeFailed;return 0;}
         const std::uint32_t next=cursor+o;const std::uint64_t zero8=0;const std::uint32_t zero4=0;
         if(!WriteBytes(list+12,&next,4)||!WriteBytes(list+16,&zero8,8)||!WriteBytes(list+24,&zero4,4)){++counters.writeFailed;return 0;}
@@ -988,7 +998,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     displayTime=T;
     // Evaluate the owner's already running clip at a later phase using this PC's stock visual evaluator.
     // No attack, AI or health callback is dispatched. Authentic endpoints stay available for the next bracket.
-    if(replaceNative&&(player||enemyHold)&&before>=0&&after<0&&older>=0&&r.e[before].action==r.e[older].action){
+    if(!matchedTime&&replaceNative&&(player||enemyHold)&&before>=0&&after<0&&older>=0&&r.e[before].action==r.e[older].action){
         auto visualTime=rootClock.timeline?T:ageTime;
         if(player&&clockFn&&ownerTime){if(const auto readGap=playerGapTime.load(std::memory_order_acquire)){
             const auto projected=readGap(copyAddress);
@@ -1130,7 +1140,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     }else if(before>=0){
         if(ageTime-m[before].t>HoldUs){++counters.stale;pf::Path(pf::StaleHoldUs);return fail();}
         if(!CopyEntry(r.e[before],m[before],b)){++counters.torn;pf::Path(pf::Torn);return fail();}n=m[before].n;
-        if(!(replaceNative&&(player||enemyHold))&&older>=0&&CopyEntry(r.e[older],m[older],a)){
+        if(!matchedTime&&!(replaceNative&&(player||enemyHold))&&older>=0&&CopyEntry(r.e[older],m[older],a)){
             const auto span=m[before].t-m[older].t,late=(rootClock.first?T:ageTime)-m[before].t;
             if(player&&r.e[older].action==r.e[before].action&&SameShape(a,m[older].n,b,n)){
                 Extrapolate(a,b,n,span,late,out);++counters.extrapolated;pf::Path(pf::Extrapolated);

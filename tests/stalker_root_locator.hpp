@@ -29,10 +29,25 @@ inline void Run(unsigned kind=2){
     {std::ofstream empty(config);empty<<"[NoReturnStandalone]\n";}
     en::ReadRootLocatorOption(config.c_str());
     Require(en::requestHostMotion&&en::copyMotion==standalone::ordinary_locator::CopyMotion::Host,"missing mode selects host");
+    Require(!en::matchedTiming&&!standalone::host_timing::readClock.load()&&en::MotionStatus().find("\"hostMotionTiming\":\"newest\"")!=std::string::npos,"default host timing uses the archived path");
+    for(const auto value:{L"",L"unknown",L"newest"}){
+        WritePrivateProfileStringW(L"NoReturnStandalone",L"HostMotionTiming",value,config.c_str());
+        en::ReadRootLocatorOption(config.c_str());
+        Require(!en::matchedTiming&&!standalone::host_timing::readClock.load(),"invalid or explicit newest timing stays on base");
+    }
     Require(WritePrivateProfileStringW(L"NoReturnStandalone",L"EnemyCopyMotion",L"",config.c_str())!=0,"explicit empty mode");
     en::ReadRootLocatorOption(config.c_str());Require(en::requestHostMotion,"empty mode selects host");
     Require(WritePrivateProfileStringW(L"NoReturnStandalone",L"EnemyCopyMotion",L"local",config.c_str())!=0,"explicit archived local mode");
     en::ReadRootLocatorOption(config.c_str());Require(!en::requestHostMotion,"local overrides the default");
+    WritePrivateProfileStringW(L"NoReturnStandalone",L"HostMotionTiming",L"matched",config.c_str());
+    for(const auto value:{L"puppet",L"local"}){
+        WritePrivateProfileStringW(L"NoReturnStandalone",L"EnemyCopyMotion",value,config.c_str());
+        en::ReadRootLocatorOption(config.c_str());
+        Require(!standalone::host_timing::readClock.load()&&!standalone::host_timing::drawStamp.load()&&
+                !standalone::host_timing::storeStamp.load(),"local and puppet have no host timing callbacks");
+    }
+    WritePrivateProfileStringW(L"NoReturnStandalone",L"HostMotionTiming",L"newest",config.c_str());
+    en::ReadRootLocatorOption(config.c_str());
     const auto enabled=[&]{return en::RootLocatorEnabled(static_cast<Kind>(kind));};
     Require(enabled()==(kind==2),"only registered stalkers start enabled");
     const auto option=[&](const wchar_t* value){
@@ -216,6 +231,24 @@ inline void Run(unsigned kind=2){
         Require(!submitHost(hm::Site::Setter,LanDraw),"native paired owner overrides a cached pose");
         authenticated(PcStock);rootAction={Reason::AI};++stalkerScene.render.frame;
         Require(submitHost(hm::Site::Presenter,PcStock),"newest buffered host sample on handback");
+        WritePrivateProfileStringW(L"NoReturnStandalone",L"HostMotionTiming",L"matched",config.c_str());
+        en::ReadRootLocatorOption(config.c_str());
+        Require(en::matchedTiming&&en::MotionStatus().find("\"hostMotionTiming\":\"matched\"")!=std::string::npos,"matched host timing status");
+        const auto strict=en::readRootController.exchange(+[](std::uintptr_t,Id,std::uint32_t){return rootAction;});
+        ++stalkerScene.render.frame;const auto received=authenticated(PcStock);
+        const auto clip=standalone::host_timing::storeStamp.load();const auto clock=standalone::host_timing::readClock.load();
+        Require(clip&&clock,"matched enables both consumers");
+        clip(map.scope,spawner,view.key.occurrence,map.id,view.peerId,map.generation,31,3,received.sample.capturedUs);
+        const auto sharedCapture=clock(map.actor,map.id,map.generation);
+        Require(sharedCapture&&static_cast<unsigned>(sharedCapture)==hr::slots[view.slot].render.choice.capture,"animation-first uses this render's host root time");
+        Require(!clock(map.actor,map.id,map.generation+1),"recycled binding cannot read old clock");
+        Require(hr::Drive(bound,map,hm::Site::Matrix,GetTickCount64(),[](const auto&,const auto& current){return current();}),"body writer consumes the animation-first choice");
+        Require(clock(map.actor,map.id,map.generation)==sharedCapture,"all writers use one render clock");
+        rootAction={Reason::Participant,44};Require(!clock(map.actor,map.id,map.generation),"paired acquisition immediately revokes the shared timing");
+        rootAction={Reason::Solo,77};Require(!clock(map.actor,map.id,map.generation),"solo combat keeps existing timing");
+        rootAction={Reason::AI};en::readRootController=strict;
+        WritePrivateProfileStringW(L"NoReturnStandalone",L"HostMotionTiming",L"newest",config.c_str());
+        en::ReadRootLocatorOption(config.c_str());
         auto moved=std::make_unique<std::array<std::uint8_t,0x280>>();
         std::memcpy(moved->data(),reinterpret_cast<void*>(map.actor),moved->size());
         const auto relocated=reinterpret_cast<Id>(moved->data());

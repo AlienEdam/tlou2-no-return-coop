@@ -22,6 +22,8 @@
 #include "ordinary_locator.hpp"
 #include "enemy_puppet_motion.hpp"
 #include "host_motion.hpp"
+#include "host_motion_timing.hpp"
+#include "host_motion_feet.hpp"
 #include "playback_options.hpp"
 #include "tw_player_locator.hpp"
 #include "host_hit_reach.hpp"
@@ -811,6 +813,7 @@ inline bool OrdinaryHostPair(const Track& t,const enemy_animation::Map& m,const 
 }
 inline std::atomic<bool> experimentalInfectedRoot{};
 inline std::atomic<ordinary_locator::CopyMotion> copyMotion{ordinary_locator::CopyMotion::Local};
+inline std::atomic<bool> matchedTiming{};
 inline std::mutex motionSettingMutex;
 inline std::string unknownMotionSetting;
 inline std::string MotionStatus(){
@@ -824,7 +827,12 @@ inline std::string MotionStatus(){
         !following?"peer has supplied no fresh bound motion":"fresh authenticated bound motion";
     const char* effective=!configured?selected:following?"host":"local";
     std::lock_guard guard(motionSettingMutex);
-    return std::string(",\"enemyCopyMotion\":\"")+selected+"\",\"infectedMotionEffective\":\""+effective+
+    return std::string(",\"hostMotionTiming\":\"")+(matchedTiming.load()?"matched":"newest")+
+        "\",\"hostMotionTimingActive\":"+(following?"true":"false")+
+        ",\"retiredHostMotionBlends\":{\"started\":"+std::to_string(host_timing::retired.started.load())+
+        ",\"finished\":"+std::to_string(host_timing::retired.finished.load())+",\"cutShort\":"+std::to_string(host_timing::retired.cut.load())+
+        ",\"largeCorrections\":"+std::to_string(host_timing::retired.large.load())+",\"missingRig\":"+std::to_string(host_timing::retired.missing.load())+
+        "},\"enemyCopyMotion\":\""+selected+"\",\"infectedMotionEffective\":\""+effective+
         "\",\"infectedMotionReason\":\""+why+"\",\"unknownEnemyCopyMotion\":"+
         (unknownMotionSetting.empty()?"null":("\""+unknownMotionSetting+"\""));
 }
@@ -834,6 +842,11 @@ inline bool PuppetKind(infected_archetype::Kind kind){
 namespace host_root {
 inline void AnimationRefusal(std::uint64_t,std::uint64_t,unsigned,std::uint64_t,unsigned,unsigned,unsigned);
 inline void Offer(std::uint64_t,std::uint64_t,unsigned,std::uint64_t,std::uint64_t,std::uint64_t,bool,bool);
+}
+namespace host_root {
+inline host_motion::Time ReplayClock(std::uintptr_t,host_motion::Time,unsigned);
+inline void Shown(host_motion::Time,host_motion::Time,unsigned,host_motion::Time,host_motion::Time,unsigned,host_motion::Time,std::uint32_t);
+inline void ClipStored(host_motion::Time,host_motion::Time,unsigned,host_motion::Time,host_motion::Time,unsigned,host_motion::Time,host_motion::Time,std::uint32_t);
 }
 inline void ReadRootLocatorOption(const wchar_t* ini){
     wchar_t value[16]{};
@@ -854,6 +867,13 @@ inline void ReadRootLocatorOption(const wchar_t* ini){
     }
     {std::lock_guard guard(motionSettingMutex);unknownMotionSetting=unknown.str();}
     copyMotion.store(mode);requestHostMotion.store(mode==M::Host);
+    wchar_t timing[32]{};
+    GetPrivateProfileStringW(L"NoReturnStandalone",L"HostMotionTiming",L"newest",timing,32,ini);
+    const bool matched=_wcsicmp(timing,L"matched")==0;
+    matchedTiming.store(matched);
+    host_timing::readClock.store(matched&&mode==M::Host?&host_root::ReplayClock:nullptr);
+    host_timing::drawStamp.store(matched&&mode==M::Host?&host_root::Shown:nullptr);
+    host_timing::storeStamp.store(matched&&mode==M::Host?&host_root::ClipStored:nullptr);
     host_motion::refused.store(mode==M::Host?&host_root::AnimationRefusal:nullptr);
     host_motion::offered.store(mode==M::Host?&host_root::Offer:nullptr);
 }

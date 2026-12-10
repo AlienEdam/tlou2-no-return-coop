@@ -290,7 +290,8 @@ struct Batch {
                     if(!known){out<<"null";return;}out<<'['<<q[0]<<','<<q[1]<<','<<q[2]<<','<<q[3]<<']';
                 };
                 out<<",\"proposedRotation\":";rotate(h.proposedRotation,h.haveProposal);
-                out<<",\"submittedRotation\":";rotate(h.submittedRotation,h.haveSubmission);out<<'}';
+                out<<",\"submittedRotation\":";rotate(h.submittedRotation,h.haveSubmission);
+                host_timing::WriteTiming(out,h.timing);out<<'}';
             }
         }
         if(std::any_of(draws.begin(),draws.end(),[](const Draw& d){return d.infectedRender;})){

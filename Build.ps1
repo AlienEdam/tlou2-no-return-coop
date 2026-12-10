@@ -5,6 +5,9 @@ $root=$PSScriptRoot
 $out=Join-Path $root 'build'
 $src=Join-Path $root 'src'
 function CheckGame {
+    if($env:NR_SERIAL_WORKTREE -eq '1'){
+        while(@(Get-Process -Name cl,link -ErrorAction SilentlyContinue).Count){Start-Sleep -Seconds 2}
+    }
     # The user allows builds during play (2026-12-03). Yield to the game: idle CPU priority, inherited by every compiler process.
     if(@(Get-Process tlou-ii -ErrorAction SilentlyContinue).Count){$self=[Diagnostics.Process]::GetCurrentProcess();if($self.PriorityClass -ne 'Idle'){$self.PriorityClass='Idle'}}
 }

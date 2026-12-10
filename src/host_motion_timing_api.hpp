@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+#include <atomic>
+#include <cstdint>
+
+namespace standalone::host_timing {
+using Time=std::uint64_t;
+using ReadClock=Time(*)(std::uintptr_t,Time,unsigned);
+using StoreStamp=void(*)(Time,Time,unsigned,Time,Time,unsigned,Time,Time,std::uint32_t);
+using DrawStamp=void(*)(Time,Time,unsigned,Time,Time,unsigned,Time,std::uint32_t);
+inline std::atomic<ReadClock> readClock{};
+inline std::atomic<DrawStamp> drawStamp{};
+inline std::atomic<StoreStamp> storeStamp{};
+}

@@ -1,5 +1,6 @@
 #include "commands.hpp"
 #include "host_motion.hpp"
+#include "host_motion_timing_api.hpp"
 #include "infected_render_evidence.hpp"
 #include "pair_clock.hpp"
 #include "pair_alignment.hpp"
@@ -394,6 +395,8 @@ void EnableDeathPresentation(std::uintptr_t base,bool ordinary){
         const auto& v=visible[i];
         if(v.epoch.load()==epoch&&v.ordinaryVictim){
             const auto frame=ordinary_transition::Frame();
+            if(seq&&time>0)if(const auto shown=host_timing::drawStamp.load(std::memory_order_relaxed))
+                shown(v.scope,v.spawner,v.occurrence,v.id,v.peer,v.generation,frame,static_cast<std::uint32_t>(time));
             infected_render::journal.Job({v.scope,v.spawner,v.occurrence},frame,v.id,v.peer,v.generation,seq,time,held);
             ordinary_transition::journal.Job(v.scope,actor,v.id,v.generation,frame,epoch,seq,time,held?"held pose":"host command");
         }
@@ -891,6 +894,9 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
                     return refuse(Refusal::Ownership,"producer lease changed during store");
                 nr_replay::twinReceivers[i].input=nr_replay::RigInput::Ready;
             }
+            if(stream&&!payload.empty()&&payload.front()==nr_replay::human::Frame)
+                if(const auto save=host_timing::storeStamp.load(std::memory_order_relaxed))
+                    save(scope,r.spawner,r.ordinal,a.id,a.peerId,a.generation,row.epoch,nr_replay::streamRevision[i].load(),r.captureUs);
             if(RecordReceipts(row)){
                 const Mark mark{r.sequence,r.captureUs,Fingerprint(r.payload),r.payload.size()==1&&r.payload.front()==nr_replay::human::Native};
                 if(!r.episode&&!a.human)infected_render::journal.Stored({scope,r.spawner,r.ordinal},ordinary_transition::Frame(),
