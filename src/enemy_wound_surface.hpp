@@ -233,12 +233,21 @@ inline bool ObservedSkin(Ptr base,const Source& src,Ptr frame,hit_visuals::Skin&
     }
     return hit_visuals::Valid(skin);
 }
+inline auto candidatePose=ReadPose;
+inline auto candidateClock=GetTickCount64;
 inline Particle* __fastcall SpawnHook(Ptr manager,Particle* out,const Frame* frame,Id group,const Particle* owner,const void* opts,
                                       const char* file,unsigned line){
-    const auto direct=[&]{return spawn(manager,out,frame,group,owner,opts,file,line);};
+    const DWORD incoming=GetLastError();
+    const auto returnSite=reinterpret_cast<Ptr>(_ReturnAddress());
+    const auto direct=[&]{SetLastError(incoming);return spawn(manager,out,frame,group,owner,opts,file,line);};
     const auto base=installed.load(std::memory_order_acquire);
     const auto* active=Current();
     if(!base||manager!=base+Particles)return direct();
+    const auto* physical=gunshot_trace::active.Get();
+    if((active&&!active->peer&&(active->trace||active->pellet))||physical){
+        hit_visuals::ScopedEntry(active&&active->trace?active->trace:(physical?physical->token:0),
+            active?active->pellet:0,candidateClock());
+    }
     if(auto* mask=hit_visuals::mask::replay.Get();mask&&group==hit_visuals::BulletMask&&out){
         const auto who=enemy_wound_actor::ResolveHandle(reinterpret_cast<Ptr>(owner));Id originalFrame{};
         const auto expected=identity::BodyOf(mask->actor);
@@ -255,8 +264,10 @@ inline Particle* __fastcall SpawnHook(Ptr manager,Particle* out,const Frame* fra
         if(group&&(trace||pellet)){
             Particle handle{};
             if(result==out&&out)identity::Read(reinterpret_cast<Ptr>(out),handle);
-            hit_visuals::RecordEmitter({{},0,group,native_join::shared.frames.load(std::memory_order_relaxed),
-                handle.slot,trace,pellet,handle.generation,source});
+            hit_visuals::EmitterSample sample{{},0,group,0,handle.slot,trace,pellet,handle.generation,source};
+            sample.tick=GetTickCount64();sample.caller=returnSite>=base&&returnSite-base<0x3000000?returnSite-base:0;
+            sample.returnedOut=out&&result==out;sample.nativeLine=int(line);
+            hit_visuals::RecordEmitter(sample);
         }
         SetLastError(error);return result;
     };
@@ -264,7 +275,21 @@ inline Particle* __fastcall SpawnHook(Ptr manager,Particle* out,const Frame* fra
         if(const auto* contact=gunshot_trace::active.Get();contact&&!stamping.Get())
             gunshot_trace::journal.Note(contact->token,"particle outside verified blood source",group);
         const auto* contact=gunshot_trace::active.Get();
-        return contact&&!stamping.Get()?observedSpawn(contact->token,0,"unattributed contact particle"):direct();
+        if(stamping.Get())return direct();
+        if(contact)return observedSpawn(contact->token,0,"unattributed contact particle");
+        const auto now=candidateClock();
+        if(!group||now>hit_visuals::watchUntil.load(std::memory_order_acquire))return direct();
+        Pose pose{};
+        const bool located=candidatePose(base,reinterpret_cast<Ptr>(frame),pose);
+        auto* result=direct();const DWORD error=GetLastError();
+        Particle h{};
+        if(out&&result==out)identity::Read(reinterpret_cast<Ptr>(out),h);
+        hit_visuals::EmitterSample sample{{},0,group,0,h.slot,0,0,h.generation,"nearby candidate only"};
+        sample.tick=now;sample.world={pose.point[0],pose.point[1],pose.point[2]};sample.rotation=pose.rotation;
+        sample.caller=returnSite>=base&&returnSite-base<0x3000000?returnSite-base:0;
+        sample.nativeLine=int(line);sample.returnedOut=out&&result==out;
+        hit_visuals::NearbySpawn(sample,located);
+        SetLastError(error);return result;
     }
     const auto saved=GetLastError();
     if(stamping.Get()){SetLastError(saved);return direct();}
@@ -336,7 +361,7 @@ inline bool SubmitDecal(DecalFn stock,Ptr manager,Id group,Id mesh,Ptr frame,Ptr
         submission.ticket=inFlight.Start({body,epoch},f,false);
     }
     StampWitness w{};SetLastError(saved);CallStamp(stock,manager,f,frame,face,w);const auto after=GetLastError();
-    if(!src->peer&&(src->trace||src->pellet))hit_visuals::RecordEmitter({{},0,group,native_join::shared.frames.load(),
+    if(!src->peer&&(src->trace||src->pellet))hit_visuals::RecordEmitter({{},0,group,0,
         w.slot,src->trace,src->pellet,w.generation,"stock pooled stamp"});
     if(w.accepted){Witness(*src,body,f,{},now,epoch,parent.traceOnly);if(parent.object)++workerStamps;}
     else gunshot_trace::journal.Note(src->trace,"CPU stamp did not accept",group);

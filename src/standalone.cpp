@@ -490,7 +490,7 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
     // the roster or the guest hit service can drive the target to zero HP.
     if(context&&!held&&nj::shared.actorAllowed&&enemies::worldActive.load(std::memory_order_relaxed)){
         host_frame::Timer woundCost(Part::Effects);
-        hit_visuals::native::Present(context,now,serial);
+        hit_visuals::native::Present(context,now);
         enemy_wounds::Present(context,now,woundFrame,[now](std::uintptr_t victim,const enemy_wounds::Outcome& outcome){
             return std::visit([victim,now](const auto& fields){
                 using Fields=std::decay_t<decltype(fields)>;

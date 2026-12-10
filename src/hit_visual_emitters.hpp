@@ -1,6 +1,7 @@
 #pragma once
 #include "hit_visual_record.hpp"
 #include <mutex>
+#include <atomic>
 #include <sstream>
 
 namespace standalone::hit_visuals {
@@ -12,28 +13,114 @@ struct EmitterSample {
     unsigned generation{};
     const char* source{"observer"};
     int next{-1},fourth{-1};
+    Id tick{},caller{},attempt{};
+    Vec world{};
+    std::array<float,4> rotation{};
+    int returnedOut{-1};
+    int nativeLine{};
+
 };
 inline std::mutex sampleMutex;
-inline std::array<EmitterSample,256> samples{};
-inline Id totalSamples{};
+enum class SampleLane : unsigned {Scoped,Observer,Nearby};
+constexpr unsigned LaneCapacity=256;
+inline std::array<std::array<EmitterSample,LaneCapacity>,3> samples{};
+inline std::array<Id,3> laneWrites{};
+inline Id serviceFrame{};
+struct HitWindow {
+    Id ticket{},trace{},at{};
+    Vec point{};
+    Key key{};
+    unsigned spawns{},unreadable{},nearby{},scopedCalls{};
+};
+constexpr Id CandidateMs=150;
+inline std::array<HitWindow,96> windows{};
+inline Id windowWrites{},activeEvictions{},candidateCalls{};
+inline std::atomic<Id> watchUntil{};
+inline void OpenWindow(Id ticket,Id trace,Id now,Vec point){
+    std::lock_guard lock(sampleMutex);
+    for(auto& w:windows)if(w.ticket==ticket){
+        if(trace)w.trace=trace;
+        return;
+    }
+    auto& row=windows[windowWrites++%windows.size()];
+    if(row.ticket&&now>=row.at&&now-row.at<=CandidateMs)++activeEvictions;
+    row={ticket,trace,now,point};
+    watchUntil.store((std::max)(watchUntil.load(),now+CandidateMs),std::memory_order_release);
+}
+inline void ScopedEntry(Id trace,Id ticket,Id now){
+    std::lock_guard lock(sampleMutex);
+    for(auto& w:windows)if(w.ticket&&now>=w.at&&now-w.at<=CandidateMs&&
+        ((trace&&w.trace==trace)||(ticket&&w.ticket==ticket)))++w.scopedCalls;
+}
+inline void SignWindow(Id ticket,const Key& key){
+    std::lock_guard lock(sampleMutex);
+    for(auto& w:windows)if(w.ticket==ticket){
+        w.key=key;
+        for(auto& s:samples[unsigned(SampleLane::Nearby)])if(s.pellet==ticket){s.key=key;s.trace=w.trace;}
+        return;
+    }
+}
+inline void StoreEmitter(EmitterSample sample,SampleLane lane){
+    auto i=unsigned(lane);
+    sample.frame=serviceFrame;
+    samples[i][laneWrites[i]++%LaneCapacity]=sample;
+}
+inline void RecordEmitter(EmitterSample sample,SampleLane lane=SampleLane::Scoped){
+    std::lock_guard lock(sampleMutex);
+    StoreEmitter(sample,lane);
+}
+inline void NearbySpawn(EmitterSample sample,bool located){
+    std::lock_guard lock(sampleMutex);
+    sample.attempt=++candidateCalls;
+    for(auto& w:windows){
+        if(!w.ticket||sample.tick<w.at||sample.tick-w.at>CandidateMs)continue;
+        ++w.spawns;
+        if(!located){++w.unreadable;continue;}
+        float squared=0;
+        for(unsigned i=0;i<3;++i){const float d=sample.world[i]-w.point[i];squared+=d*d;}
+        if(!(squared<=4.f))continue;
+        ++w.nearby;sample.key=w.key;sample.trace=w.trace;sample.pellet=w.ticket;
+        StoreEmitter(sample,SampleLane::Nearby);
+    }
+}
 template<class Live> inline void SampleFrame(Id frame,Live live){
     std::lock_guard lock(sampleMutex);
-    for(auto& s:samples){
+    serviceFrame=frame;
+    for(auto& lane:samples)for(auto& s:lane){
         if(!s.group||frame<=s.frame||frame-s.frame>4)continue;
         auto* alive=frame-s.frame==1?&s.next:frame-s.frame==4?&s.fourth:nullptr;
         if(alive&&*alive<0)*alive=live(s.slot,s.generation,s.group)?1:0;
     }
 }
-inline void RecordEmitter(const EmitterSample& sample){
-    std::lock_guard lock(sampleMutex);
-    samples[totalSamples++%samples.size()]=sample;
-}
 inline std::string EmitterStatus(){
     std::ostringstream o;
-    decltype(samples) snapshot;
-    Id count{};
-    {std::lock_guard lock(sampleMutex);snapshot=samples;count=totalSamples;}
-    o<<"{\"total\":"<<count<<",\"rows\":[";
+    std::vector<EmitterSample> snapshot;
+    snapshot.reserve(3*LaneCapacity);
+    decltype(windows) hits{};
+    decltype(laneWrites) counts{};
+    Id windowCount{},earlyLoss{};
+    {std::lock_guard lock(sampleMutex);
+        for(unsigned i=0;i<samples.size();++i)for(const auto& s:samples[i])
+            if(s.group&&(i!=unsigned(SampleLane::Nearby)||s.key.damage))snapshot.push_back(s);
+        counts=laneWrites;hits=windows;windowCount=windowWrites;earlyLoss=activeEvictions;
+    }
+    o<<"{\"total\":"<<counts[0]+counts[1]+counts[2]<<",\"retention\":{";
+    constexpr const char* names[]={"scoped","observer","nearby"};
+    for(unsigned i=0;i<counts.size();++i){
+        if(i)o<<',';
+        o<<'\"'<<names[i]<<"\":{\"written\":"<<counts[i]<<",\"overwritten\":"<<(counts[i]>LaneCapacity?counts[i]-LaneCapacity:0)<<'}';
+    }
+    o<<"},\"windowOverwrites\":"<<(windowCount>hits.size()?windowCount-hits.size():0)
+     <<",\"activeWindowEvictions\":"<<earlyLoss<<",\"signedWindows\":[";
+    bool first=true;
+    for(const auto& w:hits)if(w.key.damage){
+        if(!first)o<<',';first=false;
+        o<<"{\"ticket\":"<<w.ticket<<",\"trace\":"<<w.trace<<",\"damageSerial\":"<<w.key.damage
+         <<",\"hostBoot\":"<<w.key.scope.hostBoot<<",\"guestBoot\":"<<w.key.scope.guestBoot
+         <<",\"startMs\":"<<w.at<<",\"worldPoint\":["<<w.point[0]<<','<<w.point[1]<<','<<w.point[2]
+         <<"],\"outsideSpawnCalls\":"<<w.spawns<<",\"poseUnreadable\":"<<w.unreadable<<",\"nearbyCandidates\":"<<w.nearby<<",\"scopedCalls\":"<<w.scopedCalls<<'}';
+    }
+    o<<"],\"rows\":[";
     bool comma=false;
     for(const auto& s:snapshot){
         if(!s.group)continue;
@@ -47,7 +134,10 @@ inline std::string EmitterStatus(){
          <<",\"damageSerial\":"<<k.damage<<",\"child\":"<<k.child<<",\"ordinal\":"<<s.ordinal
          <<",\"trace\":"<<s.trace<<",\"pellet\":"<<s.pellet<<",\"source\":\""<<s.source<<"\""
          <<",\"resource\":"<<s.group<<",\"frame\":"<<s.frame<<",\"slot\":"<<s.slot
-         <<",\"generation\":"<<s.generation<<",\"aliveNext\":"<<s.next<<",\"aliveFourth\":"<<s.fourth<<'}';
+         <<",\"generation\":"<<s.generation<<",\"atMs\":"<<s.tick<<",\"callerRva\":"<<s.caller<<",\"stockLine\":"<<s.nativeLine
+         <<",\"returnedOut\":"<<(s.returnedOut<0?"null":s.returnedOut?"true":"false")<<",\"candidateCall\":"<<s.attempt
+         <<",\"candidateWorld\":["<<s.world[0]<<','<<s.world[1]<<','<<s.world[2]<<"],\"candidateRotation\":["<<s.rotation[0]<<','<<s.rotation[1]<<','<<s.rotation[2]<<','<<s.rotation[3]<<']'
+         <<",\"aliveNext\":"<<s.next<<",\"aliveFourth\":"<<s.fourth<<'}';
     }
     o<<"]}";
     return o.str();

@@ -33,20 +33,20 @@ inline Verdict Mask(Ptr actor,Body body,const Skin& recipe,fx::Particle* issued=
     const auto world=fx::World(anchor,{recipe.point,recipe.rotation});
     return Stamp(base,body,actor,row,frame,world,recipe.joint,recipe,issued);
 }
-inline Verdict Show(Ptr actor,Body body,const Packet& p,Id now,Id frame){
+inline Verdict Show(Ptr actor,Body body,const Packet& p,Id now){
     return RenderComponent(p,[&](const auto& f){
         fx::Particle returned{};
         auto verdict=fx::Present(actor,f,true,&returned);
         if(verdict!=Decision::Pending){
-            RecordEmitter({p.key,p.ordinal,f.group,frame,returned.slot,0,0,returned.generation,
-                f.kind==fx::Kind::Spray?"observer spray":"observer pooled stamp"});
+            RecordEmitter({p.key,p.ordinal,f.group,0,returned.slot,0,0,returned.generation,
+                f.kind==fx::Kind::Spray?"observer spray":"observer pooled stamp"},SampleLane::Observer);
         }
         return verdict;
     },
         [&](const auto& f){return enemy_wound_native::Present(actor,f,now,true);},
         [&](const Packet& hit){fx::Particle returned{};
             auto result=Mask(actor,body,hit.part.skin,&returned);
-            if(result!=Decision::Pending)RecordEmitter({p.key,p.ordinal,hit.part.skin.group,frame,returned.slot,0,0,returned.generation,"observer mask"});
+            if(result!=Decision::Pending)RecordEmitter({p.key,p.ordinal,hit.part.skin.group,0,returned.slot,0,0,returned.generation,"observer mask"},SampleLane::Observer);
             return result;});
 }
 inline float Hp(const enemy_wounds::Body& b){
@@ -55,7 +55,7 @@ inline float Hp(const enemy_wounds::Body& b){
     return actor&&who.id==b.key.id&&who.handle.generation==b.generation&&
         health::ReadHealth(native_join::native::game,who,actor,0,component,hp)?hp:-1.f;
 }
-inline void Present(void* context,Id now,Id frame){
+inline void Present(void* context,Id now){
     channel.Drain(now,[&](const Packet& p,Id epoch)->Result{
         enemy_wounds::Header h{};h.scope=p.key.scope;h.target=p.key.target;h.seats=p.seats;h.host=p.key.host;
         enemy_wounds::Body b{};Ptr actor{};
@@ -69,7 +69,7 @@ inline void Present(void* context,Id now,Id frame){
         const enemy_wounds::Presenting scoped;
         auto result=Isolated(b.generation,[&]{return Hp(b);},[&]()->Verdict{
             if(!current())return {Decision::Refused,"visual room retired before submission"};
-            return Show(actor,{b.handle,b.key.id,b.generation},p,now,frame);
+            return Show(actor,{b.handle,b.key.id,b.generation},p,now);
         });
         result.look=look;result.skeleton=skeleton;return result;
     });

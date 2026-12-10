@@ -1,5 +1,6 @@
 #pragma once
 #include "hit_visual_channel.hpp"
+#include "hit_visual_emitters.hpp"
 #include "audio_identity.hpp"
 #include "enemy_wound_fiber.hpp"
 
@@ -23,6 +24,7 @@ struct Measured {
 class Owner {
     mutable std::mutex mutex_;std::vector<Measured> rows_;Id serial_{};
     Channel& channel_;
+    bool watchSpawns_{};
     Measured* Open(Contact c,Id now,bool fromPellet){
         std::erase_if(rows_,[&](const Measured& r){return now>=r.at&&now-r.at>=enemy_wounds::LifetimeMs;});
         if(c.projectile){
@@ -43,22 +45,25 @@ class Owner {
     }
     static Key HitKey(const Measured& r){return {r.source.scope,r.target,r.damage,r.source.victim.generation,r.source.host};}
 public:
-    explicit Owner(Channel& c):channel_(c){}
+    explicit Owner(Channel& c,bool watchSpawns=false):channel_(c),watchSpawns_(watchSpawns){}
     Id Pellet(Contact c,Id now,Id joint=0){
         if(!c.projectile||!channel_.Enabled(c.scope,now))return 0;
         std::lock_guard lock(mutex_);auto* r=Open(c,now,true);
-        if(!r)return 0;r->hasPellet=true;r->pelletJoint=joint;if(!r->impact.joint)r->impact.joint=joint;return r->ticket;
+        if(!r)return 0;if(watchSpawns_)OpenWindow(r->ticket,0,now,c.point);
+        r->hasPellet=true;r->pelletJoint=joint;if(!r->impact.joint)r->impact.joint=joint;return r->ticket;
     }
     void Begin(Id trace,Contact c,Impact i,Id now){
         if(!trace||!channel_.Enabled(c.scope,now))return;
         std::lock_guard lock(mutex_);auto* r=Open(c,now,false);
-        if(r){r->trace=trace;r->impact=i;if(!r->impact.joint)r->impact.joint=r->pelletJoint;}
+        if(r){if(watchSpawns_&&i.located)OpenWindow(r->ticket,trace,now,c.point);
+            r->trace=trace;r->impact=i;if(!r->impact.joint)r->impact.joint=r->pelletJoint;}
     }
     void Hit(Id trace,hits::Scope scope,hits::Target target,Id damage,hits::HealthChange hp){
         std::lock_guard lock(mutex_);auto* r=Find(trace,0);
         if(!r||r->source.scope!=scope||!target||!damage||!hp.Valid()||r->sealed||
            r->source.victim.id!=(r->source.host?target.hostId:target.guestId)||(r->damage&&r->damage!=damage))return;
         r->target=target;r->damage=damage;r->impact.hp=hp;
+        if(watchSpawns_)SignWindow(r->ticket,HitKey(*r));
     }
     void Query(Id ticket,bool complete){
         std::lock_guard lock(mutex_);if(auto* r=Find(0,ticket);r&&!r->sealed){
@@ -89,7 +94,7 @@ public:
         }
     }
 };
-inline Owner owner(channel);
+inline Owner owner(channel,true);
 
 // Retail copies this specific query's user data before returning. The completion receives
 // those same bytes, including the originating stock clock, both native handles and geometry.
