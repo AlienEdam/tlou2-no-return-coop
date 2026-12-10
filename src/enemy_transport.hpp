@@ -1,4 +1,5 @@
 #pragma once
+#include "finisher_presentation.hpp"
 #include "lib/enemy/wire.hpp"
 #include "enemy_animation.hpp"
 #include "wave_spawns.hpp"
@@ -49,6 +50,10 @@ inline std::atomic<std::uint64_t> scopeVersion{1};
 
 inline nr_enemy::Link CurrentLink(){return channel.Context(GetTickCount64());}
 inline void Clear(){
+    if(finisher_presentation::ownsDeath){
+        const auto l=channel.Raw();
+        finisher_presentation::ledger.EndScope({l.hostBoot,l.joinBoot,l.run,l.encounter},GetTickCount64());
+    }
     enemy_motion::journal.SetRoom({});
     coop_revive::channel.Disconnect(GetTickCount64());
     coop_death::channel.Disconnect();
@@ -83,7 +88,9 @@ inline void Link(const encounter_join::Session& session,std::uint64_t now,bool n
     book.Link(session.CurrentSeq(),following);
     const nr_enemy::Link link{host?session.Boot():session.PeerBoot(),host?session.PeerBoot():session.Boot(),
         session.CurrentSeq(),book.TrialEpoch(),now,following,host,nativeRun};
-    if(ScopeChanged(prior,link)){++scopeVersion;infected_archetype::registry.Begin(scopeVersion.load());enemy_animation::active=false;paired_melee::channel.Reset();}
+    if(ScopeChanged(prior,link)){
+        if(finisher_presentation::ownsDeath)finisher_presentation::ledger.EndScope({prior.hostBoot,prior.joinBoot,prior.run,prior.encounter},now);
+        ++scopeVersion;infected_archetype::registry.Begin(scopeVersion.load());enemy_animation::active=false;paired_melee::channel.Reset();}
     if(ScopeChanged(prior,link)){
         melee_trace::RoomState(scopeVersion.load(),host,hostBoot,joinBoot,link.run,link.encounter);
         enemy_motion::journal.SetRoom(link.enabled&&link.connected?

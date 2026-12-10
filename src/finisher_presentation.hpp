@@ -15,13 +15,13 @@ struct Key {
     bool operator==(const Key&)const=default;
 };
 struct Clip {
-    Id action{},slot{},move{},clip{},started{},length{};unsigned generation{};
+    Id action{},slot{},move{},clip{},started{},length{};unsigned generation{};Id component{};
     bool operator==(const Clip&)const=default;
 };
 struct Entry {
     Key key{};Id episode{},wire{},move{},arrival{},decision{},firstSettlement{},delay{},hit{},hold{},duration{};
     Clip clip{};const char* refusal{};const char* fallback{};
-    bool accepted{},afterDebit{},beforeSettlement{},issued{},nativeZero{},expired{};
+    bool transition{},accepted{},afterDebit{},beforeSettlement{},issued{},nativeZero{},expired{};
 };
 class Ledger {
     std::mutex lock_;
@@ -42,7 +42,6 @@ public:
         if(settlement&&!e->firstSettlement)e->firstSettlement=now;
         if(!e->decision&&now>=e->arrival&&now-e->arrival<=500)return true;
         if(settlement&&!e->decision){e->decision=now;e->expired=true;e->refusal="original stage deadline expired";}
-        
         return false;
     }
     void Inherit(hits::Scope scope,Id wire,Id arrival){
@@ -72,8 +71,8 @@ public:
     }
     bool Hold(const Entry& expected,Id hit,Id now,bool zero,const char* interrupted){
         std::lock_guard g(lock_);auto* e=Find(expected.key.scope,expected.wire);
-        if(!e||e->key!=expected.key||e->clip!=expected.clip||e->issued||e->fallback||(e->hit&&e->hit!=hit))return false;
-        e->hit=hit;
+        if(!e||e->key!=expected.key||e->clip!=expected.clip||e->issued||e->fallback||(hit&&e->hit&&e->hit!=hit))return false;
+        if(hit)e->hit=hit;
         if(zero){e->nativeZero=true;if(e->hold)e->duration=now-e->hold;return true;}
         if(!interrupted&&(now<e->clip.started||now-e->clip.started>=e->clip.length+250))interrupted="clip deadline";
         if(interrupted){e->fallback=interrupted;if(e->hold)e->duration=now-e->hold;return false;}
@@ -82,9 +81,21 @@ public:
     void Issued(Key key,Id wire){
         std::lock_guard g(lock_);auto* e=Find(key.scope,wire);if(e&&e->key==key&&e->fallback)e->issued=true;
     }
-    void Dead(hits::Scope scope,const hits::Target& target,unsigned book,unsigned gen,Id now){
-        std::lock_guard g(lock_);for(auto& e:entries_)if(e.key.scope==scope&&e.key.target==target&&e.key.book==book&&e.key.generation==gen&&e.hold&&!e.fallback&&!e.nativeZero){
-            e.nativeZero=true;e.duration=now-e.hold;
+    void Transition(hits::Scope scope,const hits::Target& target,unsigned book,unsigned gen,Id now){
+        std::lock_guard g(lock_);for(auto& e:entries_)if(e.key.scope==scope&&e.key.target==target&&e.key.book==book&&e.key.generation==gen&&(e.hit||e.hold)){
+            e.transition=true;if(e.hold&&!e.duration)e.duration=now-e.hold;
+        }
+    }
+    Entry ForComponent(Id component,hits::Scope scope,Id now){
+        std::lock_guard g(lock_);Entry found{};
+        for(const auto& e:entries_)if(e.key.scope==scope&&e.clip.component==component&&!e.fallback&&!e.issued&&
+           e.clip.action&&now>=e.clip.started&&now-e.clip.started<=e.clip.length+250&&e.wire>found.wire)found=e;
+        return found;
+    }
+    void EndScope(hits::Scope scope,Id now){
+        std::lock_guard g(lock_);
+        for(auto& e:entries_)if(e.key.scope==scope&&e.clip.action&&!e.nativeZero&&!e.fallback&&!e.issued){
+            e.fallback="encounter or connection ended";if(e.hold)e.duration=now-e.hold;
         }
     }
     std::string Json(){
@@ -98,7 +109,7 @@ public:
               <<",\"guestBoot\":"<<e.key.scope.guestBoot<<",\"hostId\":"<<e.key.target.hostId<<",\"guestId\":"<<e.key.target.guestId
               <<",\"book\":"<<e.key.book<<",\"generation\":"<<e.key.generation<<",\"episode\":"<<e.episode<<",\"wire\":"<<e.wire
               <<",\"hit\":"<<e.hit<<",\"refusal\":\""<<(e.refusal?e.refusal:"")<<"\",\"held\":"<<(e.hold!=0)
-              <<",\"nativeZero\":"<<e.nativeZero<<",\"fallbackIssued\":"<<e.issued<<",\"reason\":\""<<(e.fallback?e.fallback:"")
+              <<",\"rosterTransition\":"<<e.transition<<",\"nativeZero\":"<<e.nativeZero<<",\"fallbackIssued\":"<<e.issued<<",\"reason\":\""<<(e.fallback?e.fallback:"")
               <<"\",\"holdMs\":"<<e.duration<<",\"delayMs\":"<<e.delay<<'}';
         }
         std::sort(delays.begin(),delays.end());

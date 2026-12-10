@@ -203,11 +203,11 @@ inline void Run(){
     Check(!fp::stageFirst&&!fp::ownsDeath&&!fp::noEmptyPose,"all presentation changes default off");
     fp::Key life{{1,2,3,4},{5,0,6,7},8,9};
     auto recycled=life;++recycled.generation;
-    auto other=life;++other.scope.encounter;
+    auto otherRoom=life;++otherRoom.scope.encounter;
     auto ledger=std::make_unique<fp::Ledger>();
     for(const unsigned wire:{93u,95u}){
         ledger->Receipt(life,90,wire,11,100);
-        Check(ledger->Pending(life,wire,599,true)&&!ledger->Pending(other,wire,599,false)&&
+        Check(ledger->Pending(life,wire,599,true)&&!ledger->Pending(otherRoom,wire,599,false)&&
               !ledger->Pending(recycled,wire,599,false),"one exact pending debit within original deadline");
         ledger->Decide(life.scope,wire,599,true,nullptr,true);
         Check(!ledger->Pending(life,wire,600,true),"confirmed terminal stage releases settlement");

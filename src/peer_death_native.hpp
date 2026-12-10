@@ -109,7 +109,7 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
             copied=fp::ledger.Playing({blowKey.scope,blowKey.target,row.key.book,subject.handle.generation},0);
             if(copied.wire){
                 float hp=-1;std::uintptr_t component{};
-                guest_combat::ReadHealth(base,subject,subjectBody,target.component,component,hp);
+                if(!guest_combat::ReadHealth(base,subject,subjectBody,target.component,component,hp))hp=-1;
                 if(PlayingVictimOwnsDeath(context,target,copied,contactSerial,hp,current(false,subject.handle.generation),GetTickCount64())){
                     ej::DeathAttempt waitingForClip{};waitingForClip.held=true;waitingForClip.recheckBeforeDamage=true;return waitingForClip;
                 }

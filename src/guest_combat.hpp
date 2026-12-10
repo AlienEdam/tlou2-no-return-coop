@@ -548,7 +548,7 @@ inline bool Install(std::uintptr_t base) {
     hits::Channel::captureBlow=CapturedBlow;
     terminal_finisher::lookup=[](std::uint64_t spawner,std::uint16_t occurrence){return enemies::book.TrialView(spawner,occurrence);};
     encounter_join::EnemyBook::presentationDeath=[](std::uint64_t host,std::uint64_t guest,const nr_enemy::View& v,bool onHost,std::uint64_t now){
-        if(finisher_presentation::ownsDeath)finisher_presentation::ledger.Dead({host,guest,v.key.run,v.key.encounter},
+        if(finisher_presentation::ownsDeath)finisher_presentation::ledger.Transition({host,guest,v.key.run,v.key.encounter},
             {v.key.spawner,v.key.occurrence,onHost?v.peerId:v.key.id,onHost?v.key.id:v.peerId},v.key.book,v.observedHostGeneration,now);
     };
     encounter_join::EnemyBook::terminalObservation=[](const nr_enemy::View& v,encounter_join::EnemyBook::TerminalObservation what,std::uint64_t at){

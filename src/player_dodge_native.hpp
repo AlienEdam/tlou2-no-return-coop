@@ -174,8 +174,11 @@ inline bool PlayerBound(const Pair& p,unsigned seat,const nr_enemy::Link& link,I
         stage=&running->move;context=running->context;
     }
     if(!context)return refused("terminal replay context unavailable");
-    if(OwnTerminalDebit(v,link,*stage,now)&&p.defender.handle.generation==v.observedHostGeneration)
-        return FinisherTargetKilled(context,p,link,scope)==false||refused("target death or unreadable terminal check");
+    if(OwnTerminalDebit(v,link,*stage,now)&&p.defender.handle.generation==v.observedHostGeneration){
+        std::uintptr_t component{};float hp{};
+        return (guest_combat::ReadHealth(mem::game,p.defender,p.defenderBody,0,component,hp)&&hp>0&&
+                FinisherTargetKilled(context,p,link,scope)==false)||refused("target death or unreadable terminal check");
+    }
     if(!infected_finisher_order::observer.AllowsFinal(scope,now,*stage,v,link.host,p.defender))return refused("terminal stage no longer authorized");
     return FinisherTargetKilled(context,p,link,scope)==false||refused("target death or unreadable terminal check");
 }
@@ -2573,6 +2576,9 @@ inline void Script(void* context,Id now,bool held){
                 head.trace.writer="no stage write";
                 signed_stage::history.Put(link,next,head.arrival,now,head.trace,"signed END","native signed END service");
             }
+            if(finisher_presentation::stageFirst&&!next.ended)
+                finisher_presentation::ledger.Decide(guest_combat::Scope(link),next.serial,GetTickCount64(),false,
+                    head.reason?head.reason:"queue consumed without confirmed native playback");
             melee::playerDodges.FinishPlayerStage(scope,next.serial);waiting.erase(waiting.begin()+index);
         };
         const auto arrival=head.arrival;
@@ -2871,11 +2877,12 @@ inline void Script(void* context,Id now,bool held){
                            mem::Read(victim.instance+0x1108,roles)&&roles[0]==p.attacker.handle&&roles[1]==p.defender.handle&&
                            victim_roots::RoleClip(tw_player_dodge_root::CurrentDefinition(victim),1,actual)&&actual&&(!next.performers||actual==next.performers->infected.clip)){
                             const auto clip=actual;
+                            std::uintptr_t hpComponent{};float hp{};
                             const float seconds=bystander::clips::Script{mem::game,context}.Seconds(p.defender.id,clip);
-                            if(seconds>0&&std::isfinite(seconds)&&seconds<3600)
+                            if(guest_combat::ReadHealth(mem::game,p.defender,p.defenderBody,0,hpComponent,hp)&&seconds>0&&std::isfinite(seconds)&&seconds<3600)
                                 finisher_presentation::ledger.Started({guest_combat::Scope(link),{next.spawner,next.ordinal,next.guestId,next.hostId},
                                     v.key.book,p.defender.handle.generation},next.episode,next.serial,next.name,
-                                    {victim.instance,p.defender.handle.slot,victim.name,clip,GetTickCount64(),Id(std::ceil(seconds*1000)),victim.generation});
+                                    {victim.instance,p.defender.handle.slot,victim.name,clip,GetTickCount64(),Id(std::ceil(seconds*1000)),victim.generation,hpComponent});
                         }
                     }
                     if(played.instance)NoteNativeVictim(link,scope,1,p,next,played);

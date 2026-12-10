@@ -92,7 +92,7 @@ encounter_join::DeathAttempt ServiceTerminalFinisher(Game& game,const nr_enemy::
             (!c.relocatedHuman||(enemy_animation::Family(target.body)==2&&row.reportedShot==c.event.serial&&
                 guest_combat::PriorHandleCurrentOrVacant(c.original.stamp,a)))&&!practice::Exact(a.id,target.component);
     };
-    if(currentBody())guest_combat::ReadHealth(base,a,target.body,target.component,component,hp);
+    if(currentBody()&&!guest_combat::ReadHealth(base,a,target.body,target.component,component,hp))hp=-1;
     const auto continuity=[&](const hits::Stamp& prior){
         return prior.book==live.stamp.book&&prior.generation==a.handle.generation&&
             guest_combat::PriorHandleCurrentOrVacant(prior,a)&&currentBody();
