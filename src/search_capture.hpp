@@ -21,6 +21,10 @@ struct Key {W params{},serial{};bool operator==(const Key&)const=default;explici
 struct Leaf {
     W move{},predicate{};unsigned listed{},excluded{},typedMiss{},typedPass{},serial{},worker{},accepted{},declined{},vmYes{},vmNo{};
 };
+struct HelperSample {
+    W row{},slot{},process{};unsigned generation{};
+    bool handleRead{};
+};
 struct Search {
     Key key{};Press press{};freeze::Ticket parent{};
     W invocation{},callerFiber{},set{},explicitMove{},lookup{},selected{};
@@ -31,6 +35,7 @@ struct Search {
     std::array<Leaf,64> entries{};
     std::vector<rescue_condition::Observation> failedConditions,ratings;
     unsigned rated{},lostRatings{};
+    std::optional<HelperSample> beforePrepare,secondUse;
     Leaf* Entry(W move){
         if(!move)return nullptr;
         for(unsigned i=0;i<leaves;++i)if(entries[i].move==move)return &entries[i];
@@ -146,7 +151,15 @@ inline std::string Json(){
                <<",\"typedPass\":"<<e.typedPass<<",\"caller\":"<<e.serial<<",\"worker\":"<<e.worker<<",\"predicate\":"<<e.predicate
                <<",\"scriptYes\":"<<e.vmYes<<",\"scriptNo\":"<<e.vmNo<<",\"accepted\":"<<e.accepted<<",\"declined\":"<<e.declined<<'}';
         }
-        out<<"],\"rated\":"<<s.rated<<",\"lostRatings\":"<<s.lostRatings<<",\"candidateResults\":[";
+        out<<']';
+        const auto helper=[&](const char* name,const std::optional<HelperSample>& sample){
+            out<<",\""<<name<<"\":";
+            if(!sample){out<<"null";return;}
+            out<<"{\"row\":"<<sample->row<<",\"handleRead\":"<<sample->handleRead<<",\"slot\":"<<sample->slot
+               <<",\"generation\":"<<sample->generation<<",\"process\":"<<sample->process<<'}';
+        };
+        helper("helperBeforePreparation",s.beforePrepare);helper("helperAtSecondUse",s.secondUse);
+        out<<",\"rated\":"<<s.rated<<",\"lostRatings\":"<<s.lostRatings<<",\"candidateResults\":[";
         for(unsigned j=0;j<s.ratings.size();++j){if(j)out<<',';rescue_condition::Json(out,s.ratings[j]);}
         out<<"],\"failedCondition\":";
         if(s.failedConditions.empty())out<<"null";else rescue_condition::Json(out,s.failedConditions.front());

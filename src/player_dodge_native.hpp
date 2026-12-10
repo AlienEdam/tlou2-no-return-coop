@@ -2152,6 +2152,7 @@ struct Waiting {
     bystander::AttackChoice attackRoute{};
     bool nativeStartIssued{};
     Id releaseObservedWire{};
+    const char* countedWait{};
 };
 #include "signed_stage_playback.inl"
 inline std::deque<Waiting> waiting;

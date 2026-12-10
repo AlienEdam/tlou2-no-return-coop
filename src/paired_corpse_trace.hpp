@@ -56,10 +56,12 @@ public:
         return {};
     }
     void Writer(const Body& b,const Write& w){
-        if(!w.frame||!w.site||Gap(w.before,w.after)<=1.f)return;
+        if(!w.frame||!w.site)return;
         std::lock_guard guard(lock_);
         for(auto& r:rows_)if(r.body==b&&!r.jumpFrame&&r.lastFrame&&w.frame>=r.lastFrame&&w.frame-r.lastFrame<=1){
-            if(!r.pending.site||r.pending.frame<w.frame||w.end<r.pending.end)r.pending=w;
+            // Several sub-metre writes can cross the draw threshold together.
+            if(Gap(r.last,w.after)<=1.f){r.pending={};return;}
+            if(!r.pending.site||w.end<r.pending.end)r.pending=w;
             return;
         }
     }
@@ -68,6 +70,10 @@ public:
         for(unsigned i=0;i<rigs_.size();++i)if(rigs_[i].load(std::memory_order_relaxed)==rig){
             std::lock_guard guard(lock_);auto& r=rows_[i];
             if(r.body.rig!=rig||r.body.scope!=scope||r.body.body!=episodeBody||r.body.generation!=generation||now>r.until)continue;
+            // Discard a movement that was followed by several more living draws.
+            if(!r.deadFrame&&r.jumpFrame&&frame>r.jumpFrame+3){
+                r.jumpFrame=0;r.lastFrame=0;r.writer={};r.pending={};
+            }
             if(!alive&&!r.deadFrame){r.deadFrame=frame;r.until=now+4000;}
             if(frame<=r.lastFrame||r.jumpFrame)continue;
             if(r.lastFrame&&frame==r.lastFrame+1&&Gap(r.last,pose)>1.f){

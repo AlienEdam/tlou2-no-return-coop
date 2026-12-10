@@ -175,7 +175,7 @@ inline Id* ForwardFit(Id* out,Id fn,unsigned count,const Id* args){
             if(!search.press.press)return;
             if(auto* candidate=rating.candidate;candidate&&!candidate->line){
                 frame.obs.ordinal=candidate->ordinal;frame.obs.move=rating.move;frame.obs.predicate=fn;
-                frame.obs.fiber=candidate->fiber;frame.obs.commonHelper=candidate->commonHelper;
+                frame.obs.worker=rating.worker;frame.obs.fiber=candidate->fiber;frame.obs.commonHelper=candidate->commonHelper;
                 if(measured)frame.obs.scriptResult=answer;
                 *candidate=frame.obs;
             }

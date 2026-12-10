@@ -3,6 +3,8 @@
 #include "placement_owner_clock.hpp"
 #include <atomic>
 #include <mutex>
+#include <map>
+#include <iomanip>
 #include <sstream>
 
 namespace standalone::finisher_draw {
@@ -37,9 +39,16 @@ inline Id observedEpoch{},at{};
 inline Evidence latest{};
 inline std::array<std::atomic<Id>,2> starts{},contactWaits{},handbacks{};
 inline Key returned{}; // script thread only
-inline void Start(const Key& key){
+inline std::array<std::map<std::string,Id>,2> waits;
+inline std::mutex waitsMutex;
+inline void Wait(bool host,const char* reason){
+    std::lock_guard lock(waitsMutex);
+    ++waits[host][reason?reason:"unspecified"];
+}
+inline bool Start(const Key& key){
     const auto old=published.load();
-    if(old.key!=key)published.store({key,++nextEpoch});
+    if(old.key==key)return false;
+    published.store({key,++nextEpoch});return true;
 }
 inline void Observe(const Watch& w,Id frame,Id now,const placement_clock::Match& sample){
     std::unique_lock lock(mutex,std::try_to_lock);
@@ -57,7 +66,10 @@ inline std::string Json(){
     for(unsigned i=0;i<2;++i){
         if(i)out<<',';
         out<<"{\"observer\":\""<<(i?"host":"guest")<<"\",\"starts\":"<<starts[i].load()
-           <<",\"contactWaits\":"<<contactWaits[i].load()<<",\"drawHandbacks\":"<<handbacks[i].load()<<'}';
+           <<",\"contactWaits\":"<<contactWaits[i].load()<<",\"drawHandbacks\":"<<handbacks[i].load()<<",\"waitsByReason\":{";
+        {std::lock_guard lock(waitsMutex);bool comma=false;
+         for(const auto& [reason,count]:waits[i]){if(comma)out<<',';comma=true;out<<std::quoted(reason)<<':'<<count;}}
+        out<<"}}";
     }
     out<<']';return out.str();
 }
