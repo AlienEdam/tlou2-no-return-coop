@@ -59,6 +59,9 @@ struct Observation {
     Value ratingResult,scriptResult,commonHelper,helperArg;
     std::array<char,192> source{};
     std::array<W,3> failureArgs{};
+    std::array<W,16> predicateArgs{};bool argsRead{};
+    Value branchPc,branchOpcode,branchRegister,branchValue;
+    Value comparisonPc,comparisonOpcode,leftOperand,rightOperand;
     const char* bindRefusal{};const char* bindRole{};const char* rootRefusal{};
     Value lastRootPc,distance,rangeMin,rangeMax,referenceMode,attackType,requiredAttackType,referenceResult;
     std::array<CallRead,std::size(Calls)> calls{};
@@ -72,17 +75,24 @@ inline void Json(std::ostream& out,const Observation& obs){
        <<",\"fiber\":"<<obs.fiber<<",\"ratingResult\":";value(obs.ratingResult);
     out<<",\"scriptResult\":";value(obs.scriptResult);out<<",\"commonHelperProcess\":";value(obs.commonHelper);
     out<<",\"helperArg\":";value(obs.helperArg);out<<",\"failureArgs\":["<<obs.failureArgs[0]<<','<<obs.failureArgs[1]<<','<<obs.failureArgs[2]<<']';
+    out<<",\"predicateArgs\":";
+    if(obs.argsRead){out<<'[';for(unsigned i=0;i<obs.predicateArgs.size();++i){if(i)out<<',';out<<obs.predicateArgs[i];}out<<']';}
+    else out<<"null";
+    out<<",\"lastBranchPc\":";value(obs.branchPc);out<<",\"branchOpcode\":";value(obs.branchOpcode);
+    out<<",\"branchRegister\":";value(obs.branchRegister);out<<",\"branchValue\":";value(obs.branchValue);
+    out<<",\"lastComparisonPc\":";value(obs.comparisonPc);out<<",\"comparisonOpcode\":";value(obs.comparisonOpcode);
+    out<<",\"leftOperand\":";value(obs.leftOperand);out<<",\"rightOperand\":";value(obs.rightOperand);
     out<<",\"source\":";if(obs.source[0])out<<std::quoted(obs.source.data());else out<<"null";
     out<<",\"line\":";value(obs.line?Value{obs.line}:Value{});out<<",\"condition\":";
     const auto pos=std::find(Lines.begin(),Lines.end(),obs.line);
-    if(pos!=Lines.end())out<<'"'<<Names[pos-Lines.begin()]<<'"';else out<<"null";
+    if(obs.rootMatched&&pos!=Lines.end())out<<'"'<<Names[pos-Lines.begin()]<<'"';else out<<"null";
     out<<",\"lane\":\""<<(obs.worker?"worker":"caller")<<"\",\"attackData\":";value(obs.attackData);
     out<<",\"defenderSymbol\":";value(obs.defenderSymbol);out<<",\"physicalVictimDead\":";value(obs.physicalDead);
     out<<",\"approachDegrees\":";angle(obs.approach);out<<",\"approachLimitDegrees\":";angle(obs.approachLimit);
     out<<",\"defenderFacingDegrees\":";angle(obs.facing);out<<",\"defenderFacingLimitDegrees\":";angle(obs.facingLimit);
     out<<",\"rootMatched\":"<<(obs.rootMatched?"true":"false")<<",\"lastRootPc\":";value(obs.lastRootPc);
     const auto label=[&](const char* text){if(text)out<<'"'<<text<<'"';else out<<"null";};
-    out<<",\"outcome\":";label(obs.line?"condition failed":obs.ratingResult.value_or(0)?"passed":obs.bindRefusal?"bind refused":!obs.rootMatched?"root unmatched":obs.line?"condition failed":"unrecognised exit");
+    out<<",\"outcome\":";label(obs.line?"condition failed":obs.ratingResult.value_or(0)?"passed":obs.bindRefusal?"bind refused":!obs.predicate?"rating ended before predicate":!obs.rootMatched?"root unmatched":"unrecognised exit");
     out<<",\"bindRefusal\":";label(obs.bindRefusal);out<<",\"bindRole\":";label(obs.bindRole);
     out<<",\"rootRefusal\":";label(obs.rootRefusal);
     out<<",\"distanceM\":";angle(obs.distance);out<<",\"minimumM\":";angle(obs.rangeMin);out<<",\"maximumM\":";angle(obs.rangeMax);
@@ -151,7 +161,18 @@ inline void Step(Frame& f,W frame,W code,unsigned pc){
         else {f.root=frame;f.code=code;f.obs.rootMatched=true;f.obs.rootRefusal=nullptr;}
     }
     if(!f.obs.rootMatched){
-        if(frame==f.root&&code==f.code)f.obs.lastRootPc=pc;
+        if(frame!=f.root||code!=f.code||f.obs.line)return;
+        f.obs.lastRootPc=pc;
+        std::array<unsigned char,4> op{};
+        if(!mem::Read(code+pc*8ull,op))return;
+        const unsigned opcode=op[0]&127u;
+        if((opcode==46||opcode==47)&&op[2]<65){
+            f.obs.branchPc=pc;f.obs.branchOpcode=opcode;f.obs.branchRegister=op[2];f.obs.branchValue=Register(frame,op[2]);
+        }
+        if(opcode==29&&op[2]<65&&op[3]<65){ // stock register equality
+            f.obs.comparisonPc=pc;f.obs.comparisonOpcode=opcode;
+            f.obs.leftOperand=Register(frame,op[2]);f.obs.rightOperand=Register(frame,op[3]);
+        }
         return;
     }
     if(frame==f.root&&code==f.code){

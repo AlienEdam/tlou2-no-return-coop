@@ -91,7 +91,8 @@ def replay(row):
         detail = {lane: detail_draws(row, lane) for lane in ("owner", "copy")}
         owner_by_wire = {}
         for d in detail["owner"]:
-            owner_by_wire[d["wire"]] = d
+            if d["frame"] <= owner["release"]["pFrame"]:
+                owner_by_wire[d["wire"]] = d
         previous = None
         for d in sorted(detail["copy"], key=lambda x: x["frame"]):
             o = owner_by_wire.get(d["wire"])
@@ -120,13 +121,28 @@ def main():
     rows = [replay(r) for r in data["rows"]]
     scoped = [r for r in rows if r["intended"] and r["placement"] in
               ("applied", "infected-side mismatch", "retained-native-attachment")]
+    from finisher_archive import key
+    rule_file = args.cohort.with_name("rule-replay.json")
+    protected = { (key(r["identity"]), r["observer"]) for r in
+                  json.loads(rule_file.read_bytes())["results"] if r["protected"] }
+    for r in rows:
+        r["protectedFight"] = (key(r["identity"]), r["observer"]) in protected
+        if r["protectedFight"] and r["decision"] != "preserve archived decision":
+            raise ValueError(f"physical fight changed: {r['identity']}")
     counts = Counter((r["observer"], r["decision"]) for r in rows)
-    report = {"cases": len(rows), "seats": dict(Counter(r["observer"] for r in rows)),
+    report = {"cases": len(rows), "protectedFights": len(protected), "seats": dict(Counter(r["observer"] for r in rows)),
               "decisions": {" / ".join(k): v for k, v in sorted(counts.items())},
               "eligible": len(scoped), "historicallyGood": sum(not r["flip"] for r in scoped),
               "goodCasesChanged": [r["identity"] for r in scoped if not r["flip"] and
                                    (r["decision"].startswith("wait") or r["confirmedSignedDraws"])],
               "rows": rows}
+    decisions = {d: {r["identity"]["episode"] for r in rows if r["decision"] == d}
+                 for d in ("wait for contact", "keep start", "hand back on confirmed draws")}
+    if (len(rows) != 181 or len(protected) != 17 or report["goodCasesChanged"] or
+            sum(r["decision"] == "keep applied start" for r in rows) != 8 or
+            decisions["wait for contact"] != {119, 344, 584} or decisions["keep start"] != {101, 125} or
+            decisions["hand back on confirmed draws"] != {371}):
+        raise ValueError("r361 finisher control cohort changed")
     args.output.write_text(json.dumps(report, indent=2, allow_nan=False), encoding="utf-8")
     print(json.dumps({k: v for k, v in report.items() if k != "rows"}, indent=2))
 

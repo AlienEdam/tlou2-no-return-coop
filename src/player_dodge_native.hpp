@@ -2479,6 +2479,27 @@ inline void Script(void* context,Id now,bool held){
                 ObserveCommittedOwner(link,scope,now,pair,view,*live,live->lineage);
         }
     }
+    const auto stillBound=[&](Pair& p){
+        if(PlayerBound(p,1,link,scope,now,nullptr,nullptr,&lostReason))return true;
+        if(!lostReason||std::string_view(lostReason)!="defender handle resolves to another body"||
+           !mirror.lastSignedPlayback)return false;
+        auto fresh=p;
+        fresh.defenderBody=mem::Resolve(p.defender.handle);
+        return RefreshPlayingDefender(mirror,scope,fresh,[&]{
+            return LiveSignedDefender(context,link,scope,mirror.last,fresh)&&Fight(context,fresh)==Occupancy::Ready;
+        });
+    };
+    const auto key=DrawKey(scope,mirror.last,mirror.pair);
+    if(finisher_draw::published.load().key==key&&key.episode&&!mirror.closed&&mirror.accepted.instance&&
+       finisher_draw::Confirmed(key,now)&&stillBound(mirror.pair)&&mirror.pair.attackerBody==mem::Player(1)&&
+       mirror.pair.attackerBody!=mem::Player(0)&&r20_off_guard::Infected(mirror.pair.defenderBody)&&
+       Fight(context,mirror.pair)==Occupancy::Ready&&Current(mirror.pair)==mirror.accepted&&
+       NativeStageRoles(mirror.accepted,mirror.pair,mem::Seat(0))==Occupancy::Ready&&
+       EndPartnerAction(mirror.pair,mirror.accepted)){
+        finisher_draw::returned=key;++finisher_draw::handbacks[link.host];mirror.closed=true;mirror.accepted={};
+        SetLease(link,now,false);tw_player_dodge_world::Clear();tw_player_dodge_root::Clear();
+        HistoryFor(mirror.last).Note(mirror.last,"copy-owner-stream",link,0,"confirmed drawn finisher mismatch");
+    }
     for(std::size_t index=0;index<waiting.size();){
         auto& head=waiting[index];
         const auto& next=head.move;
@@ -2849,28 +2870,7 @@ inline void Script(void* context,Id now,bool held){
         consume();
     }
     const char* lostReason=nullptr;
-    const auto stillBound=[&](Pair& p){
-        if(PlayerBound(p,1,link,scope,now,nullptr,nullptr,&lostReason))return true;
-        if(!lostReason||std::string_view(lostReason)!="defender handle resolves to another body"||
-           !mirror.lastSignedPlayback)return false;
-        auto fresh=p;
-        fresh.defenderBody=mem::Resolve(p.defender.handle);
-        return RefreshPlayingDefender(mirror,scope,fresh,[&]{
-            return LiveSignedDefender(context,link,scope,mirror.last,fresh)&&Fight(context,fresh)==Occupancy::Ready;
-        });
-    };
-    const auto key=DrawKey(scope,mirror.last,mirror.pair);
-    if(finisher_draw::published.load().key==key&&key.episode&&!mirror.closed&&mirror.accepted.instance&&
-       finisher_draw::Confirmed(key,now)&&stillBound(mirror.pair)&&mirror.pair.attackerBody==mem::Player(1)&&
-       mirror.pair.attackerBody!=mem::Player(0)&&r20_off_guard::Infected(mirror.pair.defenderBody)&&
-       Fight(context,mirror.pair)==Occupancy::Ready&&Current(mirror.pair)==mirror.accepted&&
-       NativeStageRoles(mirror.accepted,mirror.pair,mem::Seat(0))==Occupancy::Ready&&
-       EndPartnerAction(mirror.pair,mirror.accepted)){
-        finisher_draw::returned=key;++finisher_draw::handbacks[link.host];mirror.closed=true;mirror.accepted={};
-        SetLease(link,now,false);tw_player_dodge_world::Clear();tw_player_dodge_root::Clear();
-        HistoryFor(mirror.last).Note(mirror.last,"copy-owner-stream",link,0,"confirmed drawn finisher mismatch");
-    }
-    if(mirror.closed||!mirror.accepted.instance||finisher_draw::published.load().key!=key)
+    if(mirror.closed||!mirror.accepted.instance||finisher_draw::published.load().key!=DrawKey(scope,mirror.last,mirror.pair))
         finisher_draw::published.store({});
     MaintainObserver(link,now,stillBound,Current,
         [&](const Pair& p){return Fight(context,p);},[&](const Pair& p,const Action& a){return ExactPlayerPair(context,p,a);},

@@ -40,8 +40,9 @@ struct Image {
         Copy(from,5);
     }
 };
-inline W debugCalls{};
+inline W debugCalls{},unexpectedSymbol{};
 inline void NativeDebug(void*,const W* argv,unsigned count,W* result,void*){
+    if(unexpectedSymbol){*result=0;return;}
     ++debugCalls;g::FitFailure(result,count,argv,nullptr);
 }
 inline W* DebugResult(W* out,W,const W*,void*){*out=0;return out;}
@@ -49,7 +50,7 @@ inline W functionTable=reinterpret_cast<W>(&NativeDebug);
 inline W descriptor=reinterpret_cast<W>(&functionTable);
 inline W descriptorAddress=reinterpret_cast<W>(&descriptor);
 inline W* Lookup(W symbol){
-    Require(symbol==g::Symbol("melee-debug-text-file-line-fail"),"unexpected rescue fixture native symbol");
+    if(symbol!=g::Symbol("melee-debug-text-file-line-fail"))unexpectedSymbol=symbol;
     return &descriptorAddress;
 }
 inline void Gathered(W* list){*list=1;}
@@ -58,6 +59,7 @@ alignas(16) inline std::array<float,8> identityTransform{0,0,0,1,0,0,0,1};
 inline const float* Locator(){return identityTransform.data();}
 inline void Run(){
     auto blob=Read(L"NR_RESCUE_STOCK");if(blob.empty())return;
+    Require(sc::ratings.Prepare()&&rc::frames.Prepare(),"rescue fixture worker fiber storage");
     Image image;
     image.Copy(0x1355de0,0x13569cc+94*4-0x1355de0);
     Require(standalone::pin_match::Matches(reinterpret_cast<W>(image.base),pins::RescueVmDispatch),"synchronous fetch pin");
@@ -65,7 +67,7 @@ inline void Run(){
     image.Bytes(0x1355ed0,{0xe9,0x29,0x01,0,0});
     for(unsigned site:{0x16130e0u,0x1613190u,0x286c610u})image.Bytes(site,{0xc3});
     for(unsigned data:{0x2e049e8u,0x3889238u,0x2af9720u,0x2b039a0u})image.Copy(data,8);
-    const W zero{};image.Put(0x8247e38,&zero,8);image.Put(0x8247e48,&zero,8);
+    const W zero{},truth=1;image.Put(0x8247e38,&truth,8);image.Put(0x8247e48,&zero,8);
     image.Jump(0x2872b20,reinterpret_cast<const void*>(static_cast<void*(*)(void*,const void*,size_t)>(&std::memcpy)));
     for(unsigned site:{0x1356d60u,0x1356f60u,0x1357110u})image.Jump(site,reinterpret_cast<const void*>(&Lookup));
     // Stock worker and shared rater run from their function entries. Only external
@@ -98,34 +100,51 @@ inline void Run(){
     reinterpret_cast<unsigned char*>(params.data())[0x22]=1;
     std::array<W,0x7c8/8> vtable{};vtable[0x7c0/8]=reinterpret_cast<W>(&Zero);
     std::array<W,8> types{};
-    auto actors=rescue_capture_controls::actors;
+    std::array<std::array<W,0x100/8>,2> actors{};
     std::array<std::array<W,2>,2> slots{};
     for(unsigned i=0;i<2;++i){
+        actors[i][0xc0/8]=i?0:701; // live defender allocation, missing stock symbol
+        const unsigned generation=41+i;
+        std::memcpy(reinterpret_cast<char*>(actors[i].data())+0x94,&generation,sizeof generation);
         slots[i][1]=reinterpret_cast<W>(actors[i].data());actors[i][0]=reinterpret_cast<W>(vtable.data());
         actors[i][0x80/8]=reinterpret_cast<W>(slots[i].data());actors[i][0x40/8]=reinterpret_cast<W>(types.data());
     }
     const auto oldHelper=slots[0][1];common[0x200/8]=slots[1][1];
-    for(bool selected:{false,true}){
+    for(unsigned mode=0;mode<3;++mode){
+        const bool selected=mode!=0,generic=mode==2;
         rescue_condition_tests::Script root(blob,0x18418);
         std::vector<W> constants(256);std::copy_n(root.pool,constants.size(),constants.begin());
-        for(unsigned i:{1u,2u})constants[i]+=reinterpret_cast<W>(blob.data());
+        for(unsigned i:{1u,2u,3u})constants[i]+=reinterpret_cast<W>(blob.data());
         root.header[1]=reinterpret_cast<W>(constants.data());
+        std::vector<W> otherCode;
+        static constexpr char alternateFile[]="fixture/selected-candidate.dcx";
+        if(generic){
+            otherCode.assign(root.code,root.code+578);
+            otherCode[545]^=W{1}<<40; // unreachable operand in this refusal path
+            root.header[0]=reinterpret_cast<W>(otherCode.data());
+            constants[2]=reinterpret_cast<W>(alternateFile);
+        }
         W fn=root.Id(),move=9501;std::array<W,2> list{1,reinterpret_cast<W>(&fn)};
         std::array<W,0x130/8> def{};def[0]=move;def[16]=reinterpret_cast<W>(list.data());
         std::array<W,0x300/8> job{};job[0]=reinterpret_cast<W>(def.data());
         job[2]=reinterpret_cast<W>(params.data());job[3]=reinterpret_cast<W>(common.data());
         common[0x1f8/8]=selected?oldHelper:0;
         const auto key=sc::Begin(job[2],{208,17,selected?0:move,1,{701,707,702},{41,57,42}},{});
-        debugCalls=0;
+        debugCalls=unexpectedSymbol=0;
         reinterpret_cast<void(*)(W*)>(image.base+pins::RatingWorker.rva)(job.data());
-        bool verified=false;sc::Note(key,[&](auto& s){
+        bool verified=false;std::ostringstream details;sc::Note(key,[&](auto& s){
+            details<<" rated="<<s.rated<<" recorded="<<s.ratings.size()<<" nativeDebug="<<debugCalls<<" unexpectedSymbol="<<std::hex<<unexpectedSymbol;
             if(s.rated!=1||s.ratings.size()!=1)return;
-            const auto& o=s.ratings.front();
-            verified=o.worker&&o.rootMatched&&o.ordinal==1&&o.line==1322&&o.lastRootPc&&o.attackData==0&&
+            const auto& o=s.ratings.front();details<<" candidate=";rc::Json(details,o);
+            const bool operands=generic?(o.branchPc==39&&o.branchValue.has_value()&&o.comparisonPc==35&&
+                o.leftOperand==0&&o.rightOperand==0&&std::string_view(o.source.data())==alternateFile):
+                (o.attackData==reinterpret_cast<W>(job.data())+0x1b0&&o.defenderSymbol==0&&std::string_view(o.source.data())==rc::Source);
+            verified=operands&&o.worker&&o.rootMatched!=generic&&o.ordinal==1&&o.line==1323&&o.lastRootPc&&
+                o.argsRead&&o.predicateArgs[13]==reinterpret_cast<W>(job.data())+0x1b0&&
                 o.ratingResult==0&&o.scriptResult==0&&o.helperArg==(selected?701u:0u)&&o.commonHelper==common[0x1f8/8];
         });
         sc::End(key,true,false,0);
-        Require(debugCalls==1&&verified,"worker native synchronous result, source and operands");
+        if(unexpectedSymbol||debugCalls!=1||!verified)throw std::runtime_error("worker native synchronous result, source and operands"+details.str());
     }
     common[0x1f8/8]=oldHelper;sc::rescue=oldTrace;native_join::native::game=oldBase;
     MH_RemoveHook(rate);MH_RemoveHook(dispatch);MH_RemoveHook(entry);NrSearchStock[3]=nullptr;

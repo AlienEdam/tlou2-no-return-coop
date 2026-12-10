@@ -157,7 +157,8 @@ inline Id* ForwardFit(Id* out,Id fn,unsigned count,const Id* args){
            mem::Read(actual[0],move)&&move==rating.move){
             frame.generic=true;frame.fn=fn;frame.definition=actual[0];
             frame.obs.actors[0].actor=actual[1];frame.obs.actors[1].actor=actual[2];
-            frame.obs.helperArg=actual[1];bound=&frame;
+            frame.obs.helperArg=actual[1];frame.obs.argsRead=mem::Read(reinterpret_cast<Id>(args),frame.obs.predicateArgs);
+            bound=&frame;
         }
     }
     auto previous=search_capture::rescue?rescue_condition::frames.Current():nullptr;
