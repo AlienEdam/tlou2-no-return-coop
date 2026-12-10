@@ -185,7 +185,8 @@ inline void Run(){
     v::SampleFrame(301,live);v::SampleFrame(304,live);
     Check(candidates[1].key.damage==32&&candidates[0].frame==300&&candidates[0].next==1&&candidates[2].fourth==0,
        "worker spawns and service samples share the published frame phase");
-    Check(v::windows[0].scopedCalls==1,"hook entries counted even before particle classification");
+    Check(std::any_of(v::windows.begin(),v::windows.end(),[](const auto& w){return w.ticket==728&&w.scopedCalls==1;}),
+        "hook entries counted even before particle classification");
     const auto status=v::EmitterStatus();
     Check(status.find("\"outsideSpawnCalls\":4,\"poseUnreadable\":1,\"nearbyCandidates\":2")!=std::string::npos,
         "signed window separates zero, out-of-range, unreadable and located cases");

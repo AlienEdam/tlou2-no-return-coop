@@ -55,7 +55,7 @@ public:
     void Begin(Id trace,Contact c,Impact i,Id now){
         if(!trace||!channel_.Enabled(c.scope,now))return;
         std::lock_guard lock(mutex_);auto* r=Open(c,now,false);
-        if(r){if(watchSpawns_&&i.located)OpenWindow(r->ticket,trace,now,c.point);
+        if(r){if(watchSpawns_&&(i.located||r->hasPellet))OpenWindow(r->ticket,trace,now,c.point);
             r->trace=trace;r->impact=i;if(!r->impact.joint)r->impact.joint=r->pelletJoint;}
     }
     void Hit(Id trace,hits::Scope scope,hits::Target target,Id damage,hits::HealthChange hp){
