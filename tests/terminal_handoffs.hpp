@@ -235,6 +235,9 @@ inline void Run(){
         }
         Check(entries==1&&cancels==1,"positive HP after the bound reaches the existing release and one stock entry");
         positive->Issued(life,wire);
+        auto repeat=e.clip;repeat.started+=100;
+        positive->Started(life,90,wire+1000,11,repeat);
+        Check(positive->Playing(life,wire+1000).clip.started==e.clip.started,"repeated signed sample cannot extend the same native allocation");
         Check(positive->Playing(life,wire).issued&&!positive->Hold(e,77,1250,false,nullptr),"fallback cannot reenter hold after issue");
     }
     ledger->Receipt(life,130,132,11,400);

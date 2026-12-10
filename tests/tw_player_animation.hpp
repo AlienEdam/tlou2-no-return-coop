@@ -1,5 +1,6 @@
 #pragma once
 #include "../src/players.hpp"
+#include "../src/finisher_presentation.hpp"
 #include "../src/tw_movement.hpp"
 #include "../src/tw_player_paired.hpp"
 #include <algorithm>
@@ -165,6 +166,26 @@ inline void Units(){
     players::ResetFrames();players::FrameStart();players::OwnerSpine(Address(a.object),captured.data());players::ApplyFrame(Address(b.object),nullptr,0);
     Require(players::CaptureFrame(1,2000).empty(),"new binding drops previous owner's captured commands");
     draw(b,true,dst);Require(dst.Find(0xd)>=0&&dst.Find(7)<0,"previous puppet's held pose retired with lifecycle");
+    namespace fp=standalone::finisher_presentation;
+    alignas(16) std::array<std::uintptr_t,2> partnerHandle{0,Address(b.object)};
+    Put(Address(b.object)+0x80,Address(partnerHandle));
+    players::BindFrameSeats(+[](unsigned seat){return seat?Address(puppet->object):Address(owner->object);});
+    fp::noEmptyPose=true;
+    const auto startup=originals;
+    draw(b,true,dst);
+    Require(originals==startup+1&&dst.Find(13)<0,"guarded startup delegates the empty partner base");
+    draw(a,false,src);Require(src.Find(7)>=0&&originals==startup+2,"physical owner still uses stock and captures its clip");
+    const auto firstValid=players::CaptureFrame(1,4000);
+    Require(players::IngestFrame(Address(b.object),1,firstValid,4000.),"guarded partner accepts ordinary input");
+    players::StateAlive(true);draw(b,true,dst);Require(dst.Find(7)>=0,"valid ordinary partner sample");
+    Body relocated(92,0x2a011);puppet=&relocated;partnerHandle[1]=Address(relocated.object);
+    Put(Address(relocated.object)+0x80,Address(partnerHandle));
+    players::ApplyFrame(Address(relocated.object),nullptr,0);
+    draw(relocated,true,dst);Require(dst.Find(13)<0&&dst.Find(7)>=0,"verified relocated partner retains a body sample");
+    Put(Address(relocated.object)+0x94,93u);players::ApplyFrame(Address(relocated.object),nullptr,0);
+    const auto recycled=originals;draw(relocated,true,dst);
+    Require(originals==recycled+1&&dst.Find(13)<0&&dst.Find(7)<0,"recycled generation cannot replay the retained bank or sample");
+    fp::noEmptyPose=false;players::BindFrameSeats(nullptr);
     players::ResetFrames();players::FrameStart();players::OwnerSpine(0,captured.data());players::InstallFrames(0);
     standalone::tw_movement::peer.Reset();owner=puppet=nullptr;
 }

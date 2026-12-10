@@ -852,7 +852,8 @@ inline void PlayerDraw(std::uintptr_t actor,bool physical,Id now){
             else if(player_draw::NR_CompletedProgram[seat].load()!=graph.serial)evidence=player_draw::LayerEvidence::Incomplete;
             else{
                 layer=graph.layer;
-                evidence=layer==Fact::Unknown?(graph.bodyPredicate?player_draw::LayerEvidence::BodyPredicate:player_draw::LayerEvidence::UnknownSource):player_draw::LayerEvidence::Classified;
+                evidence=layer==Fact::Unknown?(graph.bodyPredicate?player_draw::LayerEvidence::BodyPredicate:
+                        graph.maskPredicate?player_draw::LayerEvidence::MaskPredicate:player_draw::LayerEvidence::UnknownSource):player_draw::LayerEvidence::Classified;
             }
         }
         reference=ReferencePose(actor,rig,upper);

@@ -2576,7 +2576,7 @@ inline void Script(void* context,Id now,bool held){
                 head.trace.writer="no stage write";
                 signed_stage::history.Put(link,next,head.arrival,now,head.trace,"signed END","native signed END service");
             }
-            if(finisher_presentation::stageFirst&&!next.ended)
+            if((finisher_presentation::stageFirst||finisher_presentation::ownsDeath)&&!next.ended)
                 finisher_presentation::ledger.Decide(guest_combat::Scope(link),next.serial,GetTickCount64(),false,
                     head.reason?head.reason:"queue consumed without confirmed native playback");
             melee::playerDodges.FinishPlayerStage(scope,next.serial);waiting.erase(waiting.begin()+index);
@@ -2845,7 +2845,7 @@ inline void Script(void* context,Id now,bool held){
                     break;
                 }
                 const bool confirmed=result==Result::Started||result==Result::Advanced||result==Result::AlreadyPlaying||result==Result::FreshPhase;
-                if(head.signedInfected){
+                if(head.signedInfected&&(finisher_presentation::stageFirst||finisher_presentation::ownsDeath)){
                     finisher_presentation::ledger.Decide(guest_combat::Scope(link),next.serial,GetTickCount64(),
                         confirmed&&mirror.accepted.instance,head.reason?head.reason:(request.refusal?request.refusal:Name(result)),ownDebit);
                 }

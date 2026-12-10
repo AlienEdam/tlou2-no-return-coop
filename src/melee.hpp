@@ -399,7 +399,8 @@ class Messages {
     Move expiredPlayerStage_{};
     void StageAbandoned(const Move& m,const nr_enemy::Link& link,Id arrival,Id now,signed_stage::Branch branch,const char* reason){
         if(!playerDodges_||!m.spawner||m.ended||!link.run)return;
-        finisher_presentation::ledger.Decide({link.hostBoot,link.joinBoot,link.run,link.encounter},m.serial,now,false,reason);
+        if(finisher_presentation::stageFirst||finisher_presentation::ownsDeath)
+            finisher_presentation::ledger.Decide({link.hostBoot,link.joinBoot,link.run,link.encounter},m.serial,now,false,reason);
         signed_stage::Trace trace{};trace.Observe({branch,reason},now);
         signed_stage::history.Put(link,m,arrival,now,trace,signed_stage::Name(branch),reason);
     }
@@ -408,7 +409,7 @@ class Messages {
         if(playerDodges_&&(m.witnessedPair||m.performers||m.ended))
             player_draw::Offer(owner?0:1,{scope_,m.episode,m.serial,m.name,0,m.ended},now);
         if(playerDodges_&&owner&&(m.witnessedPair||m.performers||m.ended))
-            player_draw::ownerPartnerWatch.store({scope_,m.episode,m.serial,m.name,now+(m.ended?2000:8000),m.ended});
+            player_draw::ownerPartnerWatch.store({scope_,m.episode,m.serial,m.name,now+(m.ended?2000:17000),m.ended});
         if(playerDodges_||victimRoots_)rendered_stage::journal.Watch({scope_,m.serial,m.episode,m.name,m.spawner,m.hostId,
             m.guestId,m.phase.index,m.ordinal,playerDodges_,owner,m.ended,m.witnessedPair||bool(m.performers)||bool(m.runnerReaction),
             victimRoots_&&InfectedSwingStage(m)},now);
@@ -1248,7 +1249,7 @@ public:
         if(terminalStage.wire){
             terminal_finisher::journal.StageReceived(terminalStage,false);
             const auto& l=terminalStage.life;
-            if(finisher_presentation::stageFirst)finisher_presentation::ledger.Receipt({l.scope,l.target,l.book,l.generation},
+            if(finisher_presentation::stageFirst||finisher_presentation::ownsDeath)finisher_presentation::ledger.Receipt({l.scope,l.target,l.book,l.generation},
                 m.episode,m.serial,m.name,incoming_.back().at);
         }
         if(playerDodges_&&(finisher_victim::enabled.load(std::memory_order_relaxed)||finisher_release::enabled.load(std::memory_order_relaxed)))

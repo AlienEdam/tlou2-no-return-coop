@@ -56,7 +56,7 @@ static uintptr_t EmitBindPoseList(uintptr_t a3) {
 }
 
 static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original, uintptr_t a1, uintptr_t a2, uintptr_t a3,
-                                  const standalone::clicker_pose::Demand* sharedGrab,uintptr_t handle=0,unsigned generation=0,uint64_t epoch=0) {
+                                  const standalone::clicker_pose::Demand* sharedGrab,uintptr_t handle=0,unsigned generation=0,uint64_t epoch=0,bool missingRole=false) {
     if (!g_animSyncEnabled)                                      // kill switch: pure pass-through
         return original(a1, a2, a3);
 
@@ -69,7 +69,7 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
         AnimReplay& rep = s_replay[rxSlot];
         namespace fp=standalone::finisher_presentation;
         struct Saved {
-            uintptr_t handle{},body{};unsigned generation{};uint64_t epoch{},previousGap{};
+            uintptr_t handle{},body{};unsigned generation{};uint64_t epoch{};
             long length{};uint32_t words[kMaxAnimCmdDwords]{};
         };
         static Saved saved;
@@ -78,19 +78,20 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
         const bool guarded=handle&&generation&&epoch;
         if(guarded)sampleGuard.lock();
         if(guarded&&!fp::SameSample(saved.handle,saved.generation,saved.epoch,handle,generation,epoch)){
-            saved.length=0;saved.previousGap=0;saved.body=0;saved.handle=handle;saved.generation=generation;saved.epoch=epoch;
+            saved.length=0;saved.body=0;saved.handle=handle;saved.generation=generation;saved.epoch=epoch;
         }
         const auto nativeFallback=[&]{
             if(sampleGuard.owns_lock())sampleGuard.unlock();
             return original(a1,a2,a3);
         };
         const auto gap=[&](bool missing){
-            const auto now=GetTickCount64(),refused=fp::lastRefused.load();
+            const auto now=GetTickCount64();const auto refused=fp::lastRefused.load();
+            const auto watch=standalone::player_draw::watches[1].load();
+            const bool rejected=refused.tick&&watch.scope==refused.scope&&watch.episode==refused.episode&&
+                (watch.wire==refused.wire||watch.ended)&&now>=refused.tick&&now<=watch.through;
             const auto why=saved.body&&saved.body!=rep.npcObj?fp::Gap::Relocation:
-                refused&&now>=refused&&now-refused<=500?fp::Gap::Refused:missing?fp::Gap::Missing:fp::Gap::Startup;
-            const unsigned i=static_cast<unsigned>(why);++fp::gaps[i];
-            if(saved.previousGap&&now>=saved.previousGap)fp::durationMs[i]+=now-saved.previousGap;
-            saved.previousGap=now;
+                rejected?fp::Gap::Refused:missing?fp::Gap::Missing:fp::Gap::Startup;
+            fp::AvoidedGap(why,handle,generation,now);
         };
         // Apply any clears the game thread deferred to us -- HERE, before any read of the
         // anim-owned fields (last-good, interp stores, reacquire), so a cleared slot can never
@@ -104,23 +105,26 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
         // mid-copy (seqlock: rxGen unchanged across the copy). Only a whole, untorn snapshot reaches
         // ReplayOntoNpc -- a spliced list would int3 the executor. This closes the 2-bank double-flip
         // race (the receive pump can drain 2+ anim packets for one sender in a single frame).
-        bool poseUnavailable = false;
+        bool poseUnavailable = false,emptySample=false;
         const long gen0 = rep.rxGen;
         const long bank = rep.rxBank;
         long len = (bank == 0 || bank == 1) ? rep.rxLenB[bank] : 0;
-        if (!(gen0 & 1) && len > 0 && len <= (long)kMaxAnimCmdDwords &&
+        const auto publication=guarded?partnerSample.load():PartnerSampleIdentity{};
+        const bool matching=!guarded||(publication.publication==gen0&&
+            fp::SameSample(publication.handle,publication.generation,publication.epoch,handle,generation,epoch));
+        if (!missingRole && matching && !(gen0 & 1) && len > 0 && len <= (long)kMaxAnimCmdDwords &&
             (!sharedGrab || standalone::clicker_pose::Fresh(*sharedGrab, GetTickCount64(), rep.rxAcceptedAt[bank]))) {
             const ReplaySample sample{gen0, rep.rxSampleMs[bank]};
             memcpy(rep.rxScratch, rep.rxCmd[bank], (size_t)len * 4);
             _ReadWriteBarrier();                                   // finish the copy before re-reading gen
             if (rep.rxGen == gen0) {                               // no writer lapped us -> copy is untorn
-                uintptr_t hdr = ReplayOntoNpc(a1, a2, a3, rep.rxScratch, (int)len, rxSlot, &sample, poseUnavailable,nullptr,guarded);
+                uintptr_t hdr = ReplayOntoNpc(a1, a2, a3, rep.rxScratch, (int)len, rxSlot, &sample, poseUnavailable,nullptr,guarded,guarded?&emptySample:nullptr);
                 if (hdr) {
                     memcpy(rep.rxLast, rep.rxScratch, (size_t)len * 4);   // promote: last-good
                     rep.rxLastLen = len;
                     if(guarded){
                         memcpy(saved.words,rep.rxScratch,(size_t)len*4);saved.length=len;
-                        saved.body=rep.npcObj;saved.previousGap=0;
+                        saved.body=rep.npcObj;
                     }
                     // Re-acquire hysteresis: a released puppet needs several consecutive good
                     // frames before we take it back, so a stream sitting on the staleness
@@ -177,11 +181,15 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
             return nativeFallback();
         }
         if(guarded){
-            gap(poseUnavailable||len>0);
+            const bool ordinaryHold=!missingRole&&!emptySample&&saved.body==rep.npcObj&&
+                rep.rxLastLen==saved.length&&saved.length>0&&!memcmp(rep.rxLast,saved.words,size_t(saved.length)*4);
             if(saved.length){
-                if(auto held=ReplayOntoNpc(a1,a2,a3,saved.words,static_cast<int>(saved.length),rxSlot,nullptr,poseUnavailable,nullptr,true))
+                if(auto held=ReplayOntoNpc(a1,a2,a3,saved.words,static_cast<int>(saved.length),rxSlot,nullptr,poseUnavailable,nullptr,true)){
+                    if(!ordinaryHold)gap(missingRole||poseUnavailable||len>0);
                     return held;
+                }
             }
+            gap(missingRole||poseUnavailable||len>0);
             rep.ResetEffectHistory();return nativeFallback();
         }
         if (rep.rxLastLen > 0) {

@@ -70,6 +70,11 @@ inline bool PlayingVictimOwnsDeath(void* context,const peer_death_damage::Target
         const auto phase=bystander::clips::Script{base,context}.CurrentPhase(actor.id,clip);
         if(!phase||!std::isfinite(*phase)||*phase<0)why="victim phase unavailable";
         else if(*phase>=1.f)why="victim clip ended";
+        else{
+            victim_roots::Action again{};
+            if(!target.Same()||!victim_roots::ReadCurrent(actor,target.body,again)||again!=action)
+                why="victim action changed during phase readback";
+        }
     }
     return fp::ledger.Hold(e,hit,now,false,why);
 }
@@ -114,6 +119,7 @@ encounter_join::DeathAttempt ServiceTerminalFinisher(Game& game,const nr_enemy::
     namespace fp=finisher_presentation;
     const fp::Key key{life.scope,life.target,life.book,life.generation};
     const auto wire=c.event.finisher.wire;
+    if(fp::stageFirst||fp::ownsDeath)fp::ledger.Track(key,c.event.serial,wire,c.event.blow.cause,now);
     if(fp::stageFirst&&hp>0&&currentBody()&&FinisherPhysical(target)==tf::Physical::Released&&
        fp::ledger.Pending(key,wire,now,true)){result.held=true;return result;}
     if(fp::stageFirst)fp::ledger.SettledStage(key,wire,now,c.event.serial);
@@ -145,6 +151,7 @@ encounter_join::DeathAttempt ServiceTerminalFinisher(Game& game,const nr_enemy::
         return entered;
     },now);
     if(result.issued&&fp::ownsDeath)fp::ledger.Issued(key,wire);
+    if(result.issued&&(fp::stageFirst||fp::ownsDeath))fp::ledger.Track(key,c.event.serial,wire,c.event.blow.cause,now,true);
     result.held=!result.issued;
     return result;
 }

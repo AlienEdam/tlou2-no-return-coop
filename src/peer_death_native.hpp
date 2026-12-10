@@ -92,9 +92,14 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
     const lethal_contacts::Key blowKey{guest_combat::Scope(initial),
         {row.key.spawner,row.key.occurrence,initial.host?peer:id,initial.host?id:peer},
         {row.key.book,subject.handle.generation,subject.handle.slot,target.component}};
+    const auto verifiedBody=!initial.host&&infected&&peer_death_damage::Supported(base,target)?
+        guest_combat::VerifiedDeathBody(base,id,blowKey.victim):0;
     namespace fp=finisher_presentation;
+    const fp::Key presentationKey{blowKey.scope,blowKey.target,row.key.book,subject.handle.generation};
     fp::Entry copied{};
     if(fp::ownsDeath&&infected&&ordinary&&target.Same()){
+        if(verifiedBody==subjectBody&&current(false,subject.handle.generation))
+            lethal_contacts::CheckDeathBinding(row.slot,blowKey,verifiedBody);
         hits::Blow contact{};std::uint64_t contactSerial{};
         {
             std::lock_guard guard(lethal_contacts::lock);
@@ -105,9 +110,11 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
                 }
             }
         }
+        fp::ledger.Track(presentationKey,contactSerial,0,contact.cause,GetTickCount64());
         if(fp::Melee(contact.cause)){
-            copied=fp::ledger.Playing({blowKey.scope,blowKey.target,row.key.book,subject.handle.generation},0);
+            copied=fp::ledger.Playing(presentationKey,0);
             if(copied.wire){
+                fp::ledger.Track(presentationKey,contactSerial,copied.wire,contact.cause,GetTickCount64());
                 float hp=-1;std::uintptr_t component{};
                 if(!guest_combat::ReadHealth(base,subject,subjectBody,target.component,component,hp))hp=-1;
                 if(PlayingVictimOwnsDeath(context,target,copied,contactSerial,hp,current(false,subject.handle.generation),GetTickCount64())){
@@ -116,8 +123,6 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
             }
         }
     }
-    const auto verifiedBody=!initial.host&&infected&&peer_death_damage::Supported(base,target)?
-        guest_combat::VerifiedDeathBody(base,id,blowKey.victim):0;
     const auto inspect=[&]()->ej::DeathReading {
         const auto link=CurrentLink();
         if(!link.Fresh(GetTickCount64())||!link.Same(initial)||version!=scopeVersion.load()||!worldActive||!native_join::shared.actorAllowed)return {};
@@ -277,6 +282,7 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
         return issued;
     },current);
     result.recheckBeforeDamage=infected&&!result.issued&&(result.recheckBeforeDamage||observationChanged);
+    if(result.issued&&fp::ownsDeath&&ordinary&&infected)fp::ledger.Track(presentationKey,0,copied.wire,blow.cause,GetTickCount64(),true);
     if(result.issued&&copied.wire)fp::ledger.Issued(copied.key,copied.wire);
     result.damage=damage;
     if(melee_trace::memory.load()&&(result.issued||result.released.instance))

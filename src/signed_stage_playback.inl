@@ -256,8 +256,10 @@ inline void RecordStage(Waiting& h,const signed_stage::Decision& d,Id now,const 
     h.trace.Observe(d,now);
     h.reason=reason?reason:d.reason;
     if(d.branch==StageBranch::Preserve||d.branch==StageBranch::Expired){
-        finisher_presentation::ledger.Decide(guest_combat::Scope(h.link),h.move.serial,now,false,h.reason);
-        if(finisher_presentation::noEmptyPose)finisher_presentation::lastRefused=now;
+        if(finisher_presentation::stageFirst||finisher_presentation::ownsDeath)
+            finisher_presentation::ledger.Decide(guest_combat::Scope(h.link),h.move.serial,now,false,h.reason);
+        if(finisher_presentation::noEmptyPose)
+            finisher_presentation::lastRefused.store({enemies::scopeVersion.load(),h.move.episode,h.move.serial,now});
     }
     if(d.branch==StageBranch::Wait&&PresentationFinisher(h.move)&&h.reason&&
        (!h.countedWait||std::string_view(h.reason)!=h.countedWait)){

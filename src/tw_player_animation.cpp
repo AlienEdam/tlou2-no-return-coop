@@ -30,6 +30,8 @@ extern "C" {
 }
 uintptr_t g_base{};
 bool g_animSyncEnabled=true;
+struct PartnerSampleIdentity {uintptr_t handle{};unsigned generation{};uint64_t epoch{};long publication{};};
+static std::atomic<PartnerSampleIdentity> partnerSample{};
 void TwBeginCapture();
 uintptr_t TwLookupExact(uint32_t source,uint64_t name);
 #include "third_party/twelve_weeks_anim/anim-hooks.inl"
@@ -437,7 +439,12 @@ bool IngestFrame(uintptr_t actor,uint32_t seq,Span payload,double arrivalMs){
         _InterlockedExchange(&rep.ringNewest,0);
         rep.pendingClear.fetch_or(kAnimClearAnimOwned|kAnimClearFxCache,std::memory_order_release);
     }
+    const auto prior=rep.rxGen;
     NetSetRemoteAnimCmds(remoteSlot,payload.data()+head,header.bits,header.skelId,header.dictEpoch,stamp);
+    if(finisher_presentation::noEmptyPose&&rep.rxGen!=prior){
+        const auto handle=actor?Rd<uintptr_t>(actor+0x80):0;
+        partnerSample.store({handle,actor?Rd<unsigned>(actor+0x94):0,applied.load(),rep.rxGen});
+    }
     return true;
 }
 void ApplyFrame(uintptr_t actor,const float* spine20,float weaponIk,const partner_head::Pose* head,bool supportGrip){
@@ -484,7 +491,7 @@ struct KnifeReturn {
     Id programSerial{};bool confirmed{};
 };
 struct SnapshotEvidence {
-    std::array<player_draw::Fact,2> store{},relaxed{};
+    std::array<player_draw::Fact,2> store{},relaxed{},unmasked{};
     const void* owner{};
     uintptr_t actor{},rig{};
     Id scope{},epoch{},sequence{},completion{},frame{};
@@ -494,7 +501,7 @@ struct SnapshotEvidence {
 // chain of completed programs for this exact partner binding.
 static std::atomic<Id> partnerJobs{};
 static player_draw::Fact CommandLayer(uintptr_t list,uintptr_t result,uintptr_t resource,bool diagnostic=false,
-                                     SnapshotEvidence* snapshots=nullptr,bool* completeOut=nullptr,bool* bodyPredicate=nullptr){
+                                     SnapshotEvidence* snapshots=nullptr,bool* completeOut=nullptr,bool* bodyPredicate=nullptr,bool* maskPredicate=nullptr){
     using player_draw::Fact;
     const auto base=Rd<uintptr_t>(list);const auto end=Rd<unsigned>(list+12);
     if(!San(base)||result<base+4||(result-base)%4||end>UINT32_MAX/4)return Fact::Unknown;
@@ -520,19 +527,25 @@ static player_draw::Fact CommandLayer(uintptr_t list,uintptr_t result,uintptr_t 
         return snapshots->store[i];
     },complete);
     if(bodyPredicate&&complete){
-        bool checked{};
-        const auto relaxed=player_draw::RecordedLayer(program,[&](Id asset){
+        const auto symbolic=[&](Id asset){
             if(!San(asset))return Fact::Unknown;
             const auto sid=Rd<Id>(asset+0x18);
             return sid&&!nr_player_face::FindTrack(sid)?Fact::Yes:Fact::Unknown;
-        },[&](Id operand,bool capture,Fact value){
-            if(!snapshots)return Fact::Unknown;
-            const int i=NetReplayStoreIndex(remoteSlot,operand,capture);
-            if(i<0)return Fact::Unknown;
-            if(capture)snapshots->relaxed[i]=value;
-            return snapshots->relaxed[i];
-        },checked);
-        *bodyPredicate=checked&&layer==Fact::Unknown&&relaxed==Fact::Yes;
+        };
+        const auto probe=[&](bool assumeFeather){
+            bool checked{};
+            return player_draw::RecordedLayer(program,symbolic,[&](Id operand,bool capture,Fact value){
+                if(!snapshots)return Fact::Unknown;
+                const int i=NetReplayStoreIndex(remoteSlot,operand,capture);
+                if(i<0)return Fact::Unknown;
+                auto& store=assumeFeather?snapshots->unmasked:snapshots->relaxed;
+                if(capture)store[i]=value;
+                return store[i];
+            },checked,assumeFeather);
+        };
+        const auto relaxed=probe(false);
+        *bodyPredicate=layer==Fact::Unknown&&relaxed==Fact::Yes;
+        if(maskPredicate)*maskPredicate=probe(true)==Fact::Yes&&relaxed==Fact::Unknown&&layer==Fact::Unknown;
     }
     if(completeOut)*completeOut=complete;
     return layer;
@@ -577,11 +590,22 @@ uintptr_t VictimProgram(uintptr_t actor,uintptr_t control,uintptr_t ctx,uintptr_
                        const clicker_pose::Demand& demand,VictimCurrent current,bool& missing){
     return DrawPlayerRole(actor,control,ctx,list,demand,missing,false,0,current);
 }
+static uintptr_t VerifiedPartnerHandle(uintptr_t actor){
+    const auto handle=Rd<uintptr_t>(actor+0x80);
+    const auto resolve=currentSeat.load(std::memory_order_acquire);
+    return San(handle)&&Rd<uintptr_t>(handle+8)==actor&&resolve&&resolve(1)==actor&&resolve(0)!=actor?handle:0;
+}
 static uintptr_t CreateBaseFrame(bool remote,uintptr_t actor,uintptr_t ac,uintptr_t ctx,uintptr_t list,NativeCreate original){
     if(!original)return 0;
     const auto s=remote?1u:0u;
     if(!Current()||!actor||Rd<uintptr_t>(actor+GO_ANIMCONTROL)!=ac||
        Rd<uint32_t>(actor+0x94)!=publishedGeneration[s].load(std::memory_order_acquire))return original(ac,ctx,list);
+    const bool guardedPartner=remote&&finisher_presentation::noEmptyPose;
+    const auto handle=guardedPartner?VerifiedPartnerHandle(actor):0;
+    if(guardedPartner){
+        finisher_presentation::NextPartnerDraw(handle,publishedGeneration[1].load(),GetTickCount64());
+        if(!handle)return original(ac,ctx,list);
+    }
     if(remote&&standalone::playback_options::Holds(actor,GetTickCount64()))return original(ac,ctx,list);
     bool sharedStanding=false;
     clicker_pose::Demand demand{};
@@ -627,6 +651,8 @@ static uintptr_t CreateBaseFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
                 if(missing)++performerMissingAsset[kind];
             }else ++performerNoPhase[kind];
             ++performerNative[kind];
+            if(handle&&rep.npcObj==actor&&rep.npcAC==ac)
+                return TwCreateAnimCmds(original,ac,ctx,list,nullptr,handle,publishedGeneration[1].load(),applied.load(),true);
             return original(ac,ctx,list);
         }
         auto tail=knifeReturn.load();
@@ -675,12 +701,8 @@ static uintptr_t CreateBaseFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
     }
     if(!Current())return original(ac,ctx,list);
     if(sharedStanding)++grabSharedReplay;
-    const bool guard=remote&&finisher_presentation::noEmptyPose;
-    const auto slot=guard?Rd<uintptr_t>(actor+0x80):0;
-    const auto resolve=guard?currentSeat.load(std::memory_order_acquire):nullptr;
-    if(guard&&(!San(slot)||Rd<uintptr_t>(slot+8)!=actor||!resolve||resolve(1)!=actor))return original(ac,ctx,list);
-    return TwCreateAnimCmds(original,ac,ctx,list,sharedStanding?&demand:nullptr,
-        guard?slot:0,guard?publishedGeneration[1].load():0,guard?applied.load():0);
+    return TwCreateAnimCmds(original,ac,ctx,list,sharedStanding?&demand:nullptr,handle,
+        handle?publishedGeneration[1].load():0,handle?applied.load():0);
 }
 static coop_revive_play::performers::DrawingLease authoredRemote;
 bool ExclusiveFrame(uintptr_t actor){
@@ -734,11 +756,11 @@ uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
         if(owner&&previous.owner==owner&&previous.actor==actor&&previous.rig==rig&&previous.scope==watch.scope&&
            previous.epoch==epoch&&previous.generation==generation&&previous.sequence+1==sequence&&
            previous.frame<=frame&&frame-previous.frame<=1&&previous.completion&&previous.completion==completed)
-            {current.store=previous.store;current.relaxed=previous.relaxed;}
+            {current.store=previous.store;current.relaxed=previous.relaxed;current.unmasked=previous.unmasked;}
         current.owner=owner;current.actor=actor;current.rig=rig;current.scope=watch.scope;
         current.epoch=epoch;current.generation=generation;current.sequence=sequence;current.frame=frame;
-        bool complete{},bodyPredicate{};
-        const auto layer=CommandLayer(list,result,resource,true,remote?&current:nullptr,&complete,&bodyPredicate);
+        bool complete{},bodyPredicate{},maskPredicate{};
+        const auto layer=CommandLayer(list,result,resource,true,remote?&current:nullptr,&complete,&bodyPredicate,&maskPredicate);
         const auto base=Rd<uintptr_t>(list);const auto count=Rd<unsigned>(list+12);
         const auto tailBefore=remote?knifeReturn.load():KnifeReturn{};
         const bool pendingHandback=remote&&tailBefore.programSerial&&!tailBefore.confirmed&&tailBefore.at<=began&&began-tailBefore.at<=500;
@@ -750,7 +772,7 @@ uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
         if(publish&&rig&&Rd<uintptr_t>(rig+0x28)==resource&&San(base)&&count>=2&&
            Rd<unsigned>(base+4ull*(count-2))==0x00020004&&frame==DrawFrame()){
             const auto serial=player_draw::NR_ProgramSerial[seat].fetch_add(1)+1;
-            player_draw::graphs[seat].store({actor,publishedGeneration[seat].load(),frame,rig,watch.scope,watch.wire,serial,layer,bodyPredicate});
+            player_draw::graphs[seat].store({actor,publishedGeneration[seat].load(),frame,rig,watch.scope,watch.wire,serial,layer,bodyPredicate,maskPredicate});
             player_draw::NR_ProgramEnd[seat].store(base+4ull*(count-2));
             if(remote&&complete){current.completion=serial;previous=current;}
             if(newTail&&legacy==player_draw::Fact::Yes){
