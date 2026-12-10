@@ -38,6 +38,8 @@ def check_entry(image):
         0x1356094:"488b542430",0x13560a0:"448b7db0460fb634fa420fb674fa01420fb65cfa02420fb67cfa03",
         0x13560f7:"ff45b04183fe5d0f8765080000438b8cb0cc6935014903c8ffe1",
         0x135693a:"41ff12",0x14b6b10:"418b060fb614c10fb66cc1010fb674c102440fb67cc103ffc0",
+        0x13567c4:"488b44ddc8488944f5c8488b84ddd0010000488984f5d0010000e9b1f8ffff",
+        0x135695a:"488b54ddc8488b5c2440488913eb1d",
     }.items():
         image.verify(site, op)
     for opcode, handler in HANDLERS.items():

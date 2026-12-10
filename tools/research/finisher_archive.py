@@ -43,7 +43,8 @@ def delta(a, b):
 
 def endpoint(row, event, player):
     sample = (row.get(event) or {}).get("sample") or {}
-    out = {"tick": sample.get("tick"), "wire": (row.get(event) or {}).get("wireSerial")}
+    out = {"tick": sample.get("tick"), "wire": (row.get(event) or {}).get("wireSerial"),
+           "nativeRoles": sample.get("nativePairedRoles")}
     for name, role in (("p", player), ("i", "infected")):
         item = sample.get(role) or {}
         out[name] = item.get("renderedXYZQuat")
@@ -56,6 +57,7 @@ def endpoint(row, event, player):
 def analyze(directories):
     seen = set()
     actions, decisions, kills, inputs = {}, {}, set(), []
+    combined_inputs = []
     for root in directories:
         for side in ("LAN", "PC1"):
             for path in sorted((root/side).glob("NoReturnStandalone.status*.json")):
@@ -77,13 +79,14 @@ def analyze(directories):
                             "arrival": row.get("arrival"), "decided": row.get("tick")}
                     elif row["channel"] == "player":
                         player = "physical" if row["owner"] else "partner"
-                        phases = [{k: p.get(k) for k in ("wireSerial","move","phase","tick","decision","reason")}
+                        phases = [{**{k: p.get(k) for k in ("wireSerial","move","phase","tick","decision","reason")},
+                                   "draw": endpoint({"point": p}, "point", player)}
                                   for p in row.get("phases", [])]
                         if not phases or not row.get("release"):
                             continue
                         snap = {e: endpoint(row, e, player) for e in ("first","contact","release")}
                         snap.update(side=side, spawner=row["spawner"], occurrence=row["occurrence"],
-                                    phases=phases, nativeStarts=row.get("nativeStarts"), file=path.name)
+                                    phases=phases, nativeStarts=row.get("nativeStarts"), file=path.name, source=str(root))
                         ends = actions.setdefault(k, {})
                         # Archived snapshots repeat across collection folders. Keep the one with
                         # more drawable endpoints, resolving equal coverage consistently by input order.
@@ -92,20 +95,50 @@ def analyze(directories):
                         old = ends.get(player)
                         if old is None or coverage(snap) > coverage(old):
                             ends[player] = snap
-    result, excluded = [], Counter()
+        # The collector's signed action export can retain a previous PID, including
+        # when the clean copy supplied for this research has just the final status.
+        path = root/"paired-actions.json"
+        if not path.is_file():
+            continue
+        combined_inputs.append(dict(path=str(path),sha256=digest(path)))
+        for _, action in rows(path, ["actions.*"]):
+            if action["channel"] != "player":
+                continue
+            k = key(action)
+            ends = actions.setdefault(k,{})
+            for who,side in action.get("sides",{}).items():
+                role = "physical" if who == "owner" else "partner"
+                if not side.get("phases") or not side.get("release"):
+                    continue
+                def unpack(p):
+                    s = dict(p.get("postPassRigs") or {})
+                    s.update(tick=p.get("sampleTick"),nativePairedRoles=p.get("nativePairedRoles"))
+                    return endpoint({"point":{"wireSerial":p.get("wireSerial"),"sample":s}}, "point", role)
+                snap = {e:unpack(side.get(e) or {"wireSerial":None}) for e in ("first","contact","release")}
+                old = ends.get(role)
+                if old and sum(bool(old[e][r]) for e in snap for r in ("p","i")) >= sum(bool(snap[e][r]) for e in snap for r in ("p","i")):
+                    continue
+                phases = [{**{n:p.get(n) for n in ("wireSerial","move","phase","tick","decision","reason")},
+                            "draw":unpack(p)} for p in side["phases"]]
+                snap.update(side=side["pc"],spawner=action["spawner"],occurrence=action["occurrence"],
+                            phases=phases,nativeStarts=side.get("recordedStarts"),file=path.name,source=str(root))
+                ends[role] = snap
+            if not ends:
+                del actions[k]
+    result, excluded = [], []
     for identity, ends in sorted(actions.items()):
         if len(ends) != 2:
-            excluded["one seat"] += 1
+            excluded.append([identity, "one seat"])
             continue
         owner, obs = ends["physical"], ends["partner"]
         if owner["side"] == obs["side"] or (owner["spawner"],owner["occurrence"]) != (obs["spawner"],obs["occurrence"]):
             raise ValueError("role or target mismatch")
         a, b = owner["release"], obs["release"]
         if a["wire"] != b["wire"]:
-            excluded["different release wires"] += 1
+            excluded.append([identity, "different release wires"])
             continue
-        if not all((a["p"],b["p"],a["i"],b["i"])):
-            excluded["incomplete release draw"] += 1
+        if not all((a["p"],b["p"],a["i"])):
+            excluded.append([identity, "missing player comparison or owner victim"])
             continue
         last = obs["phases"][-1]
         placements = [decisions.get((identity,obs["side"],p["wireSerial"]),{}) for p in obs["phases"]]
@@ -120,7 +153,7 @@ def analyze(directories):
                            ownerFaceToFace=diff>135, ownerRoleAngle=diff, playerYawError=player_error,
                            forwardYawError=delta(yaw(a["p"]),yaw(b["p"])), flip=player_error>100,
                            playerMetres=math.dist(a["p"][:3],b["p"][:3]),
-                           enemyMetres=math.dist(a["i"][:3],b["i"][:3]),
+                           enemyMetres=math.dist(a["i"][:3],b["i"][:3]) if b["i"] else None,
                            copyToOwnerVictimDegrees=delta(brief_yaw(b["p"]),brief_yaw(a["i"]))))
     groups = {}
     for row in result:
@@ -130,7 +163,8 @@ def analyze(directories):
         counts[0] += 1
         counts[1] += row["flip"]
         counts[2] += row["playerYawError"] < 15
-    return dict(inputs=inputs, excluded=dict(excluded), groups=groups, rows=result)
+    return dict(inputs=inputs, combinedInputs=combined_inputs, excluded=dict(Counter(reason for _,reason in excluded)),
+                exclusions=excluded, groups=groups, rows=result)
 
 
 if __name__ == "__main__":

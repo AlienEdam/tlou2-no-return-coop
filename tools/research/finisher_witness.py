@@ -10,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from melee_trace import HEADER, MAGIC, RINGS, V2_RINGS, TAPS, checksum, label, pose
 from archive_rows import rows
-from finisher_archive import brief_yaw, digest
+from finisher_archive import digest, key
 
 
 def trace_window(path, low, high, episode, scope):
@@ -74,10 +74,32 @@ def session(root, seat, ep, uid, generation, low_frame, high_frame):
             "bystanderPairFrames.rows.*","bystanderPairFrames.phaseEvidence.phases.*")
     result={"statusSha256":digest(path),"seat":seat,"episode":ep,"generation":generation,"actors":[],"stages":[],
             "bystander":[],"drawRuns":[],"health":[],"deathDraws":[],"samples":[],"draws":[]}
-    actor_id, binder, scope = None, None, None
+    matches = [a for _, a in rows(path, [arrays[1]]) if a.get("channel") == "player"
+               and a.get("episode") == ep and int(a["hostId"]) == uid
+               and (a.get("release",{}).get("sample",{}).get("infected") or {}).get("generation") == generation]
+    if len(matches) != 1:
+        raise ValueError(f"ambiguous or missing signed action: {len(matches)}")
+    action = matches[0]
+    identity, scope = key(action), action["scope"]
+    wires = {a["wireSerial"] for a in action["phases"]} | {action["release"]["wireSerial"]}
+    first_tick = action["first"]["tick"]
+    last_tick = max(action["release"]["tick"], action.get("decisionTick", 0))
+    stage_keys = set()
+    for _, row in rows(path, [arrays[8]]):
+        if str(row.get("hostId")) == str(uid) and row.get("playerWire") in wires and first_tick-200 <= row["tick"] <= last_tick+200:
+            stage_keys.add(row["action"])
+    for _, row in rows(path, [arrays[9]]):
+        if str(row.get("hostId")) != str(uid) or row.get("scope") != scope:
+            continue
+        point = row.get("entry") or {}
+        rigs = point.get("postRigs") or []
+        if (len(rigs)==2 and (rigs[1] or {}).get("generation")==generation
+                and first_tick <= point.get("tick",0) <= last_tick and point.get("writer")=="native owner"):
+            stage_keys.add(row["action"])
+    result.update(identity=identity, scope=scope, actions=sorted(stage_keys), signedWires=sorted(wires))
     for name,row in rows(path,arrays):
         actor_match=str(row.get("hostId"))==str(uid)
-        same=actor_match and row.get("episode")==ep
+        same=actor_match and row.get("episode")==ep and all(int(row.get(k, v)) == v for k,v in zip(("hostBoot","guestBoot","run","encounter","hostId","guestId","episode"),identity))
         if same and name==arrays[1] and row["channel"]=="player":
             scope=row["scope"]
             for tag in ("first","contact","release","phases"):
@@ -94,8 +116,13 @@ def session(root, seat, ep, uid, generation, low_frame, high_frame):
             result["health" if name==arrays[6] else "deathDraws"].append(row)
         elif name==arrays[7] and row.get("episode")==ep and row.get("scope")==scope:
             result["drawRuns"].append(row)
-        elif name==arrays[8] and actor_match and (row.get("playerWire") in range(ep,ep+3) or row.get("action")==1001 and ep==119):
+        elif name==arrays[8] and actor_match and row.get("action") in stage_keys and first_tick-200 <= row["tick"] <= last_tick+200:
             result["bystander"].append(row)
+        elif name==arrays[9] and actor_match and row.get("action") in stage_keys:
+            for moment in ("entry","firstFull","lastHeld","lastBeforeEnd","firstRefusal","release"):
+                point = row.get(moment)
+                if isinstance(point,dict) and first_tick-200 <= point["tick"] <= last_tick+200:
+                    result.setdefault("writerLandmarks",[]).append(dict(action=row["action"], stage=row["stage"], moment=moment, point=point))
     assert scope is not None
     motion = next(mid.glob("*enemy-motion*.jsonl"))
     result["motionSha256"]=digest(motion)
