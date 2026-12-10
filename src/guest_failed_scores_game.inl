@@ -38,17 +38,26 @@ inline bool SelectedEncounterFinished(const Hud& hud,Id page,Content& c){
     return true;
 }
 inline bool ContentOf(const Hud& hud,Id token,const Frame& outer,const Incarnation& owner,Content& c){
-    if(!token||lifetime.Active()!=token||!outer.scoreTop||!outer.pageOnStack||!outer.stackShown||
-       outer.waitingForCard||outer.tutorialShowing||outer.paused||outer.transition||outer.foreignFocus)return false;
+    auto& log=contentReader;
+    if(!token||lifetime.Active()!=token)return log.Reject("encounter changed");
+    if(!outer.scoreTop)return log.Reject("scores not foreground");
+    if(!outer.pageOnStack)return log.Reject("scores off stack");
+    if(!outer.stackShown)return log.Reject("stack hidden");
+    if(outer.waitingForCard)return log.Reject("waiting for card");
+    if(outer.tutorialShowing)return log.Reject("tutorial open");
+    if(outer.paused)return log.Reject("paused");
+    if(outer.transition)return log.Reject("pages pending");
+    if(outer.foreignFocus)return log.Reject("other focus owner");
     const auto page=mem::Resolve({owner.topSlot,owner.topGeneration,0});
-    if(!page||Hud::Find(ScorePage)!=page)return false;
+    if(!page||Hud::Find(ScorePage)!=page)return log.Reject("score widget changed");
     bool pageAnimating{},postAnimating{},info{},pageRun{},postRun{};Id state{};
-    if(!hud.Call(retail::State,{ScorePage},state)||state!=Sid("default")||
-       !hud.Bool(retail::Boolean,{Sid("waiting-for-post-score-anims?"),ScorePage},pageAnimating)||
-       !hud.Bool(retail::Boolean,{Sid("waiting-for-post-score-anims?"),Post},postAnimating)||
-       !hud.Bool(retail::Boolean,{Sid("waiting-for-score-info?"),Post},info)||
-       !hud.Bool(retail::Boolean,{Sid("run-total-focused"),ScorePage},pageRun)||
-       !hud.Bool(retail::Boolean,{Sid("run-total-focused"),Post},postRun))return false;
+    if(!hud.Call(retail::State,{ScorePage},state))return log.Reject("page state unreadable");
+    if(state!=Sid("default"))return log.Reject("page outside default");
+    if(!hud.Bool(retail::Boolean,{Sid("waiting-for-post-score-anims?"),ScorePage},pageAnimating))return log.Reject("page animation flag unreadable");
+    if(!hud.Bool(retail::Boolean,{Sid("waiting-for-post-score-anims?"),Post},postAnimating))return log.Reject("post animation flag unreadable");
+    if(!hud.Bool(retail::Boolean,{Sid("waiting-for-score-info?"),Post},info))return log.Reject("Info flag unreadable");
+    if(!hud.Bool(retail::Boolean,{Sid("run-total-focused"),ScorePage},pageRun))return log.Reject("page run focus unreadable");
+    if(!hud.Bool(retail::Boolean,{Sid("run-total-focused"),Post},postRun))return log.Reject("post run focus unreadable");
     c.page=ScorePage;c.pageSlot=owner.topSlot;c.pageGeneration=owner.topGeneration;c.pageRun=pageRun;c.postRun=postRun;
     const auto seen=signals.Read(token);
     const bool rowFinished=seen.animationStarted&&(pageAnimating||(postAnimating&&!seen.animationDone))&&SelectedEncounterFinished(hud,page,c);
@@ -58,37 +67,37 @@ inline bool ContentOf(const Hud& hud,Id token,const Frame& outer,const Incarnati
     const auto tabs=mem::WidgetFind(page,"tab-container");
     if(!(c.tabs=WidgetName(tabs,page)))return true;
     Id run{};
-    if(!hud.Call(retail::TabAt,{c.tabs,6},run))return false;
+    if(!hud.Call(retail::TabAt,{c.tabs,6},run))return log.Reject("run tab unreadable");
     if(run){
         const auto body=Hud::Find(run);
         if(body&&mem::WidgetFind(tabs,"run-tab")==body)c.runTab=WidgetName(body,tabs);
     }
     Id index{},selected{};
-    if(!hud.Call(retail::CurrentTab,{c.tabs},index))return false;
+    if(!hud.Call(retail::CurrentTab,{c.tabs},index))return log.Reject("selected index unreadable");
     if(index==UINT64_MAX)return true;
-    if(index>6||!hud.Call(retail::TabAt,{c.tabs,index},selected))return false;
+    if(index>6||!hud.Call(retail::TabAt,{c.tabs,index},selected))return log.Reject("selected tab invalid");
     c.index=static_cast<int>(index);
     const auto active=selected?Hud::Find(selected):0;
     if(!(c.active=WidgetName(active,tabs)))return true;
-    if(index==6&&c.runTab!=c.active)return false;
+    if(index==6&&c.runTab!=c.active)return log.Reject("run tab identity changed");
     // A child can be visible in isolation while its score panel is hidden.
     // Submit at most the outermost hidden ancestor of the selected tab.
     Id widget=active;
     for(unsigned i=0;i<24&&widget;++i){
         const auto name=WidgetName(widget,page);bool visible{};
-        if(!name||!hud.Bool(retail::Visible,{name},visible))return false;
+        if(!name||!hud.Bool(retail::Visible,{name},visible))return log.Reject("ancestor visibility unreadable");
         if(!visible)c.hidden=name;
         if(widget==page)break;
         widget=mem::WidgetParent(widget);
     }
-    if(widget!=page)return false;
+    if(widget!=page)return log.Reject("ancestry changed");
     if(index==6)return true;
     const auto focus=mem::FocusedWidget(),sink=mem::WidgetFind(active,"noFocus");
     c.noFocus=!focus||focus==Hud::StackBody()||focus==page||focus==tabs||focus==active||
               (sink&&mem::WidgetWithin(focus,sink));
     if(c.noFocus){
         Id tabState{};
-        if(!hud.Call(retail::State,{c.active},tabState))return false;
+        if(!hud.Call(retail::State,{c.active},tabState))return log.Reject("tab state unreadable");
         c.settledEncounter=tabState==Sid("navigation")||tabState==Sid("not-focused");
         // ss-score-encounter/navigation-entering selects the first widget in
         // the selected encounter tab's stats-list-view.contents.
@@ -192,5 +201,8 @@ inline void WriteStatus(std::ostream& out,bool guest){
        <<",\"disconnectedGuestBoardSamples\":"<<offlineBoards.load()<<",\"disconnectedGuestBackPresses\":"<<offlineBacks.load()
        <<",\"disconnectedGuestQuitRequests\":"<<offlineQuits.load()<<",\"disconnectedGuestQuitRefusals\":"<<offlineQuitRefusals.load()
        <<",\"disconnectedGuestMenuReturns\":"<<offlineReturns.load();
+    out<<",\"sampleReader\":";sampleReader.Write(out);
+    out<<",\"exitReader\":";exitReader.Write(out);
+    out<<",\"contentReader\":";contentReader.Write(out);
 }
 }
