@@ -11,13 +11,18 @@ using Id=std::uint64_t;
 // These are results of predicates the replay already evaluates, in its original order.
 enum class Gate { None, Authority, Shooter, ShooterType, Map, Generation, SeatBinding, Partner,
                   Gun, GunMethod, WeaponId, Settings, HeldChanged, ExpectedWeapon, LocalAction,
-                  PairedAction, SeatTarget, Parameters, ReplayContext, ParameterCopy, Emitter, Release, Velocity, Capability, Queue, SourceHandle, ShotFields, ProjectileMethod };
+                  PairedAction, SeatTarget, Parameters, ReplayContext, ParameterCopy, Emitter, Release, Velocity, Capability, Queue, SourceHandle, ShotFields, ProjectileMethod,
+                  RosterKey, Room, Pair, LocalDead, PeerDead, Friendly, Slot, MapScope, LocalId, RemoteId,
+                  Spawner, Occurrence, Book, NativeLife };
 inline constexpr const char* Name(Gate gate){
     constexpr const char* names[]{"none","authority","shooter","shooter class","map","generation","seat binding",
         "partner ownership","gun","gun method","gun weapon id","gun settings","held weapon changed",
         "held versus expected weapon","local melee animation","paired animation","seat target","gun parameters",
         "replay context","stock parameter copy","held versus emitting object","release transform","launch velocity",
-        "launch capability","publication queue","emitting handle","shot fields","native projectile method"};
+        "launch capability","publication queue","emitting handle","shot fields","native projectile method",
+        "map: no roster key","map: run or encounter","map: roster unpaired","map: local death","map: peer death",
+        "map: friendly","map: playback slot unavailable","map: scope","map: local actor","map: peer actor",
+        "map: spawner","map: occurrence","map: roster book","native shooter life"};
     return names[static_cast<unsigned>(gate)];
 }
 struct ShotService {

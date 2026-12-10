@@ -89,6 +89,7 @@ void EnableDeathPresentation(std::uintptr_t base,bool ordinary);
 std::uint64_t DeathBinding(const Actor& body,std::uint64_t now);
 void SetActors(std::span<const Actor> actors,bool host,std::uint64_t scope,std::uint64_t now,Participant player={},
                std::span<const ordinary_animation::Slot> roster={},const char* unavailable=nullptr);
+bool LocalHumanOwner(std::uint64_t scope,std::uint64_t spawner,std::uint16_t ordinal,std::uint64_t now);
 unsigned OrdinaryFrameActors(std::uint64_t scope,std::span<Actor> out);
 void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase={});
 bool Take(unsigned slot,std::uint64_t scope,std::uint64_t nowUs,Record& record,const Phase* current=nullptr);

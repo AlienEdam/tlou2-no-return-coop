@@ -50,9 +50,9 @@ inline bool Eligible(const Actor& actor,Ptr body,const nr_enemy::View& view,Id s
     unsigned index{};enemy_animation::Map map{};
     using enum enemy_shots::Gate;
     const auto fail=[&](enemy_shots::Gate reason){if(failure)*failure=reason;return false;};
-    if(!enemy_animation::Find(body,0,0,index,map)||map.scope!=scope||map.id!=actor.id||map.peerId!=view.peerId)return fail(Map);
-    if(map.generation!=actor.handle.generation)return fail(Generation);
-    if(map.spawner!=view.key.spawner||map.occurrence!=view.key.occurrence)return fail(Map);
+    const bool found=enemy_animation::Find(body,0,0,index,map);
+    const auto reason=enemy_shots::MapGate(found?&map:nullptr,view,scope,actor.handle.generation,false);
+    if(reason!=None)return fail(reason);
     if(enemy_animation::localMeleeOwnsRoot&&enemy_animation::localMeleeOwnsRoot(map,now))return fail(LocalAction);
     return !paired_melee::channel.Protect(map,now)||fail(PairedAction);
 }

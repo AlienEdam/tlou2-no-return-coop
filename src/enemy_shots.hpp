@@ -140,9 +140,32 @@ struct ContactContext {Id scope{},shooter{},weapon{},serial{};};
 inline enemy_wound_fiber::Slot<ContactContext> contactSource;
 using Ticket=r20_awareness::ShotTicket;
 struct Event {Id serial{},at{};Binding binding{};Ticket proof{};Shot shot{};ShotService service{};QueueBlocker blocker{};};
+inline Gate RosterGate(const nr_enemy::View& v,const Link& l){
+    if(!v.key)return Gate::RosterKey;
+    if(v.key.run!=l.run||v.key.encounter!=l.encounter)return Gate::Room;
+    if(!v.paired||!v.peerId||v.key.occurrence>=r20_awareness::Capacity)return Gate::Pair;
+    if(!v.alive||v.killed||v.guestDeathReported)return Gate::LocalDead;
+    if(!v.peerAlive||v.peerKilled)return Gate::PeerDead;
+    return v.friendly?Gate::Friendly:Gate::None;
+}
+template<class Mapping>
+inline Gate MapGate(const Mapping* map,const nr_enemy::View& view,Id scope,unsigned generation,bool rosterOnly){
+    if(!map)return rosterOnly?Gate::None:Gate::Slot;
+    if(map->scope!=scope)return Gate::MapScope;
+    if(map->id!=view.key.id)return Gate::LocalId;
+    if(map->peerId!=view.peerId)return Gate::RemoteId;
+    if(map->spawner!=view.key.spawner)return Gate::Spawner;
+    if(map->occurrence!=view.key.occurrence)return Gate::Occurrence;
+    return map->generation==generation?Gate::None:Gate::Generation;
+}
 inline Gate ReplayBinding(const Binding& current,Id currentScope,Id held,const Event& expected,Id scope){
     if(current!=expected.binding){
-        if(current.target!=expected.binding.target||current.book!=expected.binding.book)return Gate::Map;
+        const auto& target=expected.binding.target;
+        if(current.book!=expected.binding.book)return Gate::Book;
+        if(current.target.spawner!=target.spawner)return Gate::Spawner;
+        if(current.target.ordinal!=target.ordinal)return Gate::Occurrence;
+        if(current.target.guestId!=target.guestId)return Gate::LocalId;
+        if(current.target.hostId!=target.hostId)return Gate::RemoteId;
         if(current.npc!=expected.binding.npc)return Gate::Generation;
         return Gate::SeatBinding;
     }
