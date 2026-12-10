@@ -11,6 +11,8 @@ from human_melee_motion import measure
 
 CLASSES = ("P1 attacks human", "human attacks P1", "P2 attacks human", "human attacks P2")
 DROPS = ("action capacity", "writer capacity", "contended", "watch capacity", "frame capacity", "binding lost")
+ACTION, WRITER, ENTRY = 1, 2, 4
+MAX_US = (1 << 64) - 1
 POSITION_M, ANGLE_DEG = .15, 8.
 
 
@@ -60,18 +62,53 @@ class Evidence:
     def __init__(self):
         self.events = defaultdict(list)
         self.drops = defaultdict(Counter)
+        self.losses = defaultdict(list)
         self.batches = Counter()
         self.steps, self.corpses = [], []
+
+    def losses_for(self, seat, mask, life, first, last, call=0):
+        # Calls are local to one launch. Without a call, compare that seat's clock.
+        for loss in self.losses[seat]:
+            if not loss["scope"] & mask or (loss["life"] and loss["life"] != life):
+                continue
+            if mask == ACTION and loss["call"] and call:
+                if loss["call"] == call:
+                    yield loss
+            elif loss["firstUs"] <= last and first <= loss["lastUs"]:
+                yield loss
+
+    def read_losses(self, ext, seat):
+        counts = ext["drops"]
+        if len(counts) != len(DROPS) or any(type(n) is not int or n < 0 for n in counts):
+            raise ValueError("invalid human loss counts")
+        if ext["v"] == 1:
+            # The original schema gives no loss timestamp. Its records can predate the drain.
+            rows = [[i, ACTION | WRITER, 0, MAX_US, None, 0, -1, n] for i,n in enumerate(counts) if n]
+        elif ext["v"] == 2:
+            rows = ext["losses"]
+        else:
+            raise ValueError("unknown human trace schema")
+        counted = [0] * len(DROPS)
+        for cause, scope, first, last, life, call, cls, count in rows:
+            if (not 0 <= cause < len(DROPS) or scope not in (ACTION, WRITER, ACTION|WRITER, ACTION|ENTRY, ACTION|WRITER|ENTRY)
+                    or not 0 <= first <= last <= MAX_US or not -1 <= cls < len(CLASSES) or count <= 0 or call < 0):
+                raise ValueError("invalid scoped human loss")
+            if life is not None and (len(life)!=8 or not all(life[:5]+life[6:])):
+                raise ValueError("invalid loss life")
+            counted[cause] += count
+            self.losses[seat].append(dict(cause=DROPS[cause], scope=scope, firstUs=first, lastUs=last,
+                                          life=tuple(life) if life else None, call=call, actionClass=cls, count=count))
+        if counted != counts:
+            raise ValueError("loss ledger differs from the recorder counters")
+        self.drops[seat].update(dict(zip(DROPS, counts)))
 
     def batch(self, batch, source, host, writers, lives):
         ext = batch.get("humanMeleeTrace")
         if ext is None:
             return
         seat = source[0]
-        if ext.get("v") != 1 or len(ext["drops"]) != len(DROPS) or any(n < 0 for n in ext["drops"]):
-            raise ValueError("invalid human trace schema or drop counts")
+        self.read_losses(ext, seat)
         self.batches[seat] += 1
-        self.drops[seat].update(dict(zip(DROPS, ext["drops"])))
         for row in ext["events"]:
             life = tuple(row["life"])
             if (len(life) != 8 or not all(life[:5]+life[6:]) or bool(row["host"]) != host or
@@ -138,7 +175,7 @@ def roles_at(row):
 
 def summarize(seat, events):
     entries = [e for e in events if e["event"] == "entry"]
-    first = (entries or events)[0]
+    first = (entries or sorted(events,key=lambda e:e["us"]))[0]
     returns = [e for e in events if e["event"] == "return"]
     result = (returns or [first])[0]
     life = tuple(first["life"])
@@ -224,8 +261,16 @@ def assess(data, totals, statuses):
             if e["call"]:
                 calls[e["call"]].append(e)
         actions.extend(summarize(seat,events) for events in calls.values())
+    observed = {(a["seat"],a["call"]) for a in actions}
+    for a in actions:
+        losses = list(data.losses_for(a["seat"], ACTION, a["life"], a["fromUs"], a["untilUs"], a["call"]))
+        a["losses"] = losses
+        if losses:
+            reason = "action evidence lost: " + ", ".join(sorted({loss["cause"] for loss in losses}))
+            a["startIssues"].append(reason)
+            a["issues"].append(reason)
     summaries = {}
-    for name in CLASSES:
+    for cls, name in enumerate(CLASSES):
         cases = [a for a in actions if a["actionClass"]==name]
         physical = [a for a in cases if a["physical"]]
         observers = [a for a in cases if not a["physical"]]
@@ -267,10 +312,20 @@ def assess(data, totals, statuses):
             results.append(dict(ownerAction=a, observerAction=b, matchedStage=b["stageKeys"][0] if b else None, sameStageHumanM=landmark_gap, decision="would-refuse" if reasons else "would-place",
                                 reasons=list(dict.fromkeys(reasons)), startRefusals=list(dict.fromkeys(start_reasons))))
         extra = [b for b in observers if (b["seat"],b["call"]) not in matched]
-        complete = bool(results) and not extra and all(not r["startRefusals"] for r in results)
+        missing = [loss for seat, losses in data.losses.items() for loss in losses
+                   if loss["scope"] & ENTRY and loss["actionClass"] == cls and (seat,loss["call"]) not in observed]
+        complete = bool(results) and not extra and not missing and all(not r["startRefusals"] for r in results)
         summaries[name]=dict(owner=owner, selections=len(cases), physicalActions=len(physical), observingSelections=len(observers),
-                             complete=complete, actions=results, unmatchedObserver=extra)
-    for step in data.steps:
+                             complete=complete, actions=results, unmatchedObserver=extra, lostSelections=missing)
+    guest, = [s for s,status in statuses.items() if status["role"]=="guest"]
+    debit = 0.
+    steps = [dict(s) for s in data.steps]
+    for step in steps:
+        losses = list(data.losses_for(step["seat"], WRITER, step["life"], step["previousUs"], step["us"]))
+        if losses:
+            if step["proved"] and step["seat"]==guest:
+                debit += step["overMs"]
+            step.update(proved=False, ordered=False, writer="uncovered: " + ", ".join(sorted({loss["cause"] for loss in losses})))
         tagged = [a for a in actions if a["seat"]==step["seat"] and a["life"]==step["life"] and a["move"]==step["move"]
                   and a["fromUs"]<=step["us"]<=a["untilUs"] and
                   any(r["body"]==step["binding"][0] and r["generation"]==step["generation"] for r in a["roles"])]
@@ -278,11 +333,12 @@ def assess(data, totals, statuses):
         step["call"] = tagged[0]["call"] if len(tagged)==1 else None
     denom=totals.get("meleeOver2Ms",0)
     proven=totals.get("strictMs",0)+totals.get("additionalOrderedMs",0)
+    proven=max(0.,proven-debit)
     coverage=proven/denom if denom else None
-    lossless=all(data.batches[s] for s in statuses) and not any(sum(c.values()) for c in data.drops.values())
-    passed=bool(lossless and coverage is not None and coverage>=.8 and any(c["complete"] for c in summaries.values()))
+    both_seats=all(data.batches[s] for s in statuses)
+    passed=bool(both_seats and coverage is not None and coverage>=.8 and any(c["complete"] for c in summaries.values()))
     return dict(gate="PASS" if passed else "FAIL", provedWriterMs=proven, over2Ms=denom, coverage=coverage,
-                traceBatches=dict(data.batches), drops=dict(data.drops), classes=summaries, writerSteps=data.steps, corpses=data.corpses)
+                traceBatches=dict(data.batches), drops=dict(data.drops), classes=summaries, writerSteps=steps, corpses=data.corpses, lossIntervals=dict(data.losses), writerLossMs=debit)
 
 
 def display(result):
@@ -309,6 +365,8 @@ def display(result):
         for b in c["unmatchedObserver"]:
             row(b)
             print("  would-refuse: unmatched observing-seat selection")
+        for loss in c["lostSelections"]:
+            print("  missing selection",loss)
     for step in result["writerSteps"]:
         print(f"{step['class']} {step['seat']} {step['life']} frame {step['frame']} gap {step['separationM']:.3f} m "
               f"over {step['overMs']:.3f} ms {step['writer']} proved={step['proved']}")

@@ -80,13 +80,18 @@ def signed_control(physical, mirror):
     return base,other
 
 
-def gate(pair, coverage=80, losses=0):
+def gate(pair, coverage=80, losses=0, ledger=(), steps=()):
     d=Evidence()
     for rows in pair:
         e=rows[0];seat="host PC" if e["host"] else "guest PC"
         d.events[seat,tuple(e["life"])].extend(rows)
         d.batches[seat]=1
-        d.drops[seat]["contended"]=losses
+        if losses:
+            d.read_losses(dict(v=1,drops=[0,0,losses,0,0,0]),seat)
+    d.steps.extend(steps)
+    if ledger:
+        counts=[sum(l[7] for l in ledger if l[0]==i) for i in range(6)]
+        d.read_losses(dict(v=2,drops=counts,losses=ledger),"guest PC")
     return assess(d,dict(meleeOver2Ms=100,strictMs=coverage),STATUS)
 
 
@@ -97,6 +102,28 @@ def controls(cases):
     pair=signed_control(phys,copy)
     assert gate(pair)["gate"]=="PASS",gate(pair)["classes"][cls]["actions"][0]["reasons"]
     assert gate(pair,79.99)["gate"]=="FAIL" and gate(pair,losses=1)["gate"]=="FAIL"
+    owner, observer = pair
+    first=observer[0]
+    life=list(first["life"])
+    time=first["us"]
+    other_life=life.copy();other_life[5]+=1
+    def scoped(scope,lo,hi,which=None,call=0,cls=-1,n=1):
+        return [2,scope,lo,hi,which,call,cls,n]
+    assert gate(pair,ledger=[scoped(1,time,time,other_life)])["gate"]=="PASS"
+    assert gate(pair,ledger=[scoped(1,time,time,life,first["call"])])["gate"]=="FAIL"
+    assert gate(pair,ledger=[scoped(1,time,time)])["gate"]=="FAIL"
+    assert gate(pair,ledger=[scoped(1,1,time-1)])["gate"]=="PASS"
+    assert gate(pair,ledger=[scoped(5,time,time,life,90000,0)])["gate"]=="FAIL"
+    assert gate(pair,ledger=[scoped(5,time,time,other_life,90000,2)])["gate"]=="PASS"
+    step=dict(seat="guest PC",life=tuple(life),previousUs=time-100,us=time+100,frame=2,move=0,
+              binding=(0,0,0,0),generation=0,overMs=1.,proved=True,ordered=True,writer="observed")
+    hit=scoped(2,time,time,life)
+    affected=gate(pair,ledger=[hit,hit],steps=[step])
+    assert affected["provedWriterMs"]==79 and affected["over2Ms"]==100 and affected["gate"]=="FAIL"
+    assert affected["classes"][cls]["complete"] and not affected["writerSteps"][0]["proved"]
+    assert gate(pair,coverage=81,ledger=[hit],steps=[step])["gate"]=="PASS"
+    assert gate(pair,ledger=[scoped(2,time,time,other_life)],steps=[step])["gate"]=="PASS"
+    print("PASS r365 scoped trace losses preserve unrelated classes and debit only affected writer intervals")
     # The same stock allocation may emit a coarse publication and other signed phases.
     # The received stage must still identify exactly one physical call on this life.
     multi=deepcopy(pair)

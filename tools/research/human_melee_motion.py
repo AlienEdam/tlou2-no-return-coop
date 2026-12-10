@@ -269,7 +269,7 @@ def analyze_side(reference, peer_ref, labels, peer_labels, fit, writers, writer_
                     strict = (body == "native local" and site == SETTER and not same(prev.rig, d.rig))
                     ordered = not strict and (bool(protected) or (body == "native local" and ordered_stores(prev, d, chain["calls"])))
                     if writer_steps is not None:
-                        writer_steps.append(dict(frame=d.frame, previousFrame=prev.frame, us=d.us, move=move,
+                        writer_steps.append(dict(frame=d.frame, previousFrame=prev.frame, previousUs=prev.us, us=d.us, move=move,
                             generation=d.gen, binding=d.binding, overMs=over, separationM=gap,
                             writer=reason, proved=bool(strict or ordered), ordered=bool(ordered)))
                     if strict:
