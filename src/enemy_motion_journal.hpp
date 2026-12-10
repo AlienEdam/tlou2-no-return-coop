@@ -403,6 +403,8 @@ class Journal {
         Point destination{},matrixPosition{};bool setterMatch{},matrixMatch{};
     };
     std::map<Id,WatchRow> watched_;
+    std::map<Id,Actor> traceCorpses_;
+    std::atomic<unsigned> traceCorpseCount_{};
     std::array<std::atomic<Id>,4> rigBits_{};
     static auto RigBit(Id rig){return ((rig>>4)^(rig>>12)^(rig>>20))&255;}
     void Watch(const Draw& d){
@@ -410,9 +412,15 @@ class Journal {
         if((a.host&&a.kind!=Human)||!a.rigAddress||!a.handle||!a.guestId||!a.hostId)return;
         auto it=watched_.find(a.rigAddress);
         if(!d.alive){
+            if(it!=watched_.end()&&a.kind==Human&&human_melee_trace::enabled.load(std::memory_order_relaxed)&&
+               it->second.actor.handle==a.handle&&it->second.actor.generation==a.generation){
+                if(traceCorpses_.size()<human_melee_trace::WatchLimit){traceCorpses_[a.rigAddress]=it->second.actor;traceCorpseCount_=static_cast<unsigned>(traceCorpses_.size());}
+                else human_melee_trace::journal.Lost(human_melee_trace::WatchFull);
+            }
             if(it!=watched_.end()&&it->second.actor.handle==a.handle&&it->second.actor.generation==a.generation)watched_.erase(it);
             return;
         }
+        if(traceCorpseCount_.load(std::memory_order_relaxed)&&traceCorpses_.erase(a.rigAddress))traceCorpseCount_=static_cast<unsigned>(traceCorpses_.size());
         if(it==watched_.end()&&watched_.size()>=DetailLimit){++writerDrops;return;}
         auto& watch=it==watched_.end()?watched_[a.rigAddress]:it->second;
         if(watch.actor.handle!=a.handle||watch.actor.generation!=a.generation||watch.actor.room!=a.room)watch={};
@@ -481,13 +489,22 @@ public:
         const auto it=watched_.find(rig);
         return it==watched_.end()?Actor{}:it->second.actor;
     }
-    void Writer(const WriterCall& w){
+    Actor TraceCorpse(Id rig){
+        if(!traceCorpseCount_.load(std::memory_order_relaxed))return {};
+        std::unique_lock guard(lock_,std::try_to_lock);
+        if(!guard){human_melee_trace::journal.Lost(human_melee_trace::Contended);return {};}
+        const auto it=traceCorpses_.find(rig);return it==traceCorpses_.end()?Actor{}:it->second;
+    }
+    static void TraceWriter(const WriterCall& w){
         if(w.actor.kind==Human&&human_melee_trace::enabled.load(std::memory_order_relaxed)){
             const auto& a=w.actor;
-            human_melee_trace::journal.Writer({TraceLife(a),a.handle,a.generation,a.rigAddress,a.segment,
+            human_melee_trace::journal.Writer({TraceLife(a),a.bodyAddress,a.handle,a.generation,a.rigAddress,a.model,a.segment,
                 w.firstFrame,w.lastFrame,w.beginUs,w.endUs,w.callerRva,w.site,w.matrix,w.submittedInWorld,
                 w.before,w.after,w.submitted,w.otherAtEntry});
         }
+    }
+    void Writer(const WriterCall& w){
+        TraceWriter(w);
         const auto channel=static_cast<unsigned>(w.matrix);
         ++writerCalls[channel];
         const auto delta=Distance(w.before,w.after);
@@ -544,7 +561,7 @@ public:
         if(room_==r)return;
         if(human_melee_trace::enabled.load(std::memory_order_relaxed))
             human_melee_trace::journal.Room({r.hostBoot,r.guestBoot,r.run,r.encounter});
-        watched_.clear();
+        watched_.clear();traceCorpses_.clear();traceCorpseCount_=0;
         for(auto& bits:rigBits_)bits.store(0,std::memory_order_relaxed);
         if(room_)active_.boundaries.push_back({room_,false,roomDraws_,roomDrops_,segment_});
         room_=r;roomDraws_=roomDrops_=0;

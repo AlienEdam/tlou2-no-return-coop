@@ -772,6 +772,20 @@ inline void PlayerDraw(std::uintptr_t actor,bool physical,Id now){
         player_draw::journal.Draw({watch,actor,h.slot,h.generation,frame,frame,now,now,seat,visible,layer,reference,ordinary});
 }
 inline void AfterSeat(std::uintptr_t actor,bool physical){
+    if(human_melee_trace::enabled.load(std::memory_order_relaxed)){
+        human_melee_trace::ErrorGuard guard;
+        if(auto row=human_melee_trace::journal.PlayerDraw(actor)){
+            tw_movement::Locator rig{};
+            if(row->seat==(physical?0u:1u)&&animation::TraceSkeleton(actor,rig)){
+                auto pending=human_melee_trace::journal.PlayerDraw(actor,true);
+                if(pending&&pending->call==row->call){
+                    row->event=human_melee_trace::Event::FirstDraw;row->actor=actor;
+                    row->locator=human_melee_trace::Pose{rig.position[0],rig.position[1],rig.position[2],rig.rotation[0],rig.rotation[1],rig.rotation[2],rig.rotation[3]};
+                    human_melee_trace::Emit(*row);
+                }
+            }
+        }
+    }
     const auto now=GetTickCount64();
     const auto writerFrame=!physical&&bystander::evidence::journal.Wants(0)?RenderFrame():0;
     const auto pass=physical?TerminalPass{}:PlaceGrabPartnerRig(actor,now);

@@ -49,6 +49,7 @@
 #include "melee_script.hpp"
 #include "victim_roots_native.hpp"
 #include "player_dodge_native.hpp"
+#include "human_melee_native.hpp"
 #include "bystander_native.hpp"
 #include "rendered_stage_native.hpp"
 #include "player_hit_feedback_native.hpp"
@@ -1270,6 +1271,7 @@ DWORD WINAPI RunWorker(void* module) {
             return link.Fresh(GetTickCount64())&&link.hostBoot==host&&link.joinBoot==guest&&link.run==run?link.encounter:0;
         };
         human_state::enabled.store(human_state::FromIni(iniPath.c_str()),std::memory_order_relaxed);
+        human_melee_trace::native::Configure(GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceHumanMelee",1,iniPath.c_str())!=0);
         search_capture::rescue=GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceRescueSearch",0,iniPath.c_str())==1;
         search_capture::fitVm=GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceFitVm",0,iniPath.c_str())==1;
         partner_velocity::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"TracePartnerVelocity",0,iniPath.c_str())==1;

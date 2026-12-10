@@ -1,5 +1,6 @@
 #pragma once
 #include "melee_trace.hpp"
+#include "human_melee_hooks.hpp"
 #include "clicker_reaction.hpp"
 #include "gunshot_trace.hpp"
 
@@ -77,11 +78,87 @@ inline U __fastcall IntentHook(U ctl,U direction,U stick,U magnitude,U e,U f,U g
     }
     return c.Result(Stock<Intent,decltype(&IntentHook)>()(ctl,direction,stick,magnitude,e,f,g,flags,i,j,k,l));
 }
+inline void HumanContact(U victim,U event){
+    namespace hm=human_melee_trace;
+    if(!hm::enabled.load(std::memory_order_relaxed)||!victim||!event)return;
+    hm::ErrorGuard guard;Handle source{};U body{};D gen{};
+    if(Argument(event+8,source)&&source.slot&&source.generation&&Argument(source.slot+8,body)&&body&&
+       Argument(body+0x94,gen)&&gen==source.generation)hm::Contact(body,victim);
+}
+// Observe only a naturally executed stock alignment-channel query on this actor and clip.
+inline U* __fastcall HumanChannelHook(U* out,U count,const U* args,void* context){
+    namespace hm=human_melee_trace;
+    const auto saved=GetLastError();std::array<U,6> a{};std::optional<hm::Record> row;
+    if(hm::enabled.load(std::memory_order_relaxed)&&count==a.size()&&Argument(Word(args),a)&&
+       a[4]==0x509903bb65ac341eULL&&a[5]==0x05fed8d7a1d8cf89ULL){
+        row=hm::Active(a[0],0,true);
+        if(row){
+            row->reference=hm::boundFrame(a[2]);row->locator.reset();row->actor=a[0];row->clip=a[1];
+            row->phase=std::bit_cast<float>(static_cast<D>(a[3]));
+            if(!std::isfinite(row->phase)||row->phase<0||row->phase>1)row.reset();
+        }
+    }
+    SetLastError(saved);
+    auto* result=Stock<ChannelLocator,decltype(&HumanChannelHook)>()(out,count,args,context);
+    const auto after=GetLastError();
+    if(row){
+        U frame{};
+        if(result==out&&Argument(Word(out),frame))row->locator=hm::boundFrame(frame);
+        row->event=hm::Event::Alignment;row->reason="stock ap-ref align channel";hm::Emit(*row);
+    }
+    SetLastError(after);return result;
+}
+using ExactLookup=void*(__fastcall*)(void*,unsigned,U);
+using TableLookup=U(__fastcall*)(U,void*,U);
+inline ExactLookup exactLookup{};
+inline TableLookup tableLookup{};
+inline void StockResource(void* out,U clip){
+    namespace hm=human_melee_trace;
+    if(!hm::lookups.Any())return;
+    hm::ErrorGuard guard;
+    auto* pending=const_cast<hm::Lookup*>(hm::lookups.Current());
+    if(!pending||!pending->actor||pending->clip!=clip||pending->result==2)return;
+    U art{},data{},rig{},resource{},hierarchy{},bound{},actual{},again{};
+    D expected{},actualHierarchy{};H frames{};
+    if(!out||!Argument(Word(out)+16,art))return;
+    if(!art){pending->result=1;return;}
+    if(!Argument(pending->actor+0x1c0,rig)||!rig||!Argument(rig+0x28,resource)||!resource||
+       !Argument(resource+0x50,hierarchy)||!hierarchy||!Argument(rig+0xd8,bound)||bound!=hierarchy||
+       !Argument(hierarchy+4,expected)||!expected||!Argument(art+0x18,actual)||!Argument(art+0x38,data)||!data||
+       !Argument(data+4,actualHierarchy)||!Argument(data+0x22,frames))return;
+    if(Argument(pending->actor+0x1c0,again)&&again==rig&&Argument(rig+0x28,again)&&again==resource)
+        pending->result=actual==clip&&expected==actualHierarchy&&frames>=2?2u:1u;
+}
+inline void* __fastcall ExactLookupHook(void* out,unsigned skeleton,U clip){
+    auto result=exactLookup(out,skeleton,clip);StockResource(out,clip);return result;
+}
+inline U __fastcall TableLookupHook(U table,void* out,U clip){
+    auto result=tableLookup(table,out,clip);StockResource(out,clip);return result;
+}
 inline U __fastcall BeginHook(U row,U out,U actor,U def,U action,U clip,U reference,float blend,U locator,U extra){
     int who=Subject(actor);if(who<0)who=Subject(action);
     Call c(AnimBegin,row,out,actor,def,_ReturnAddress(),who);
     c.Data(Layer,clip,action,reference,Bits(blend),locator);
-    return c.Result(Stock<AnimBegin,decltype(&BeginHook)>()(row,out,actor,def,action,clip,reference,blend,locator,extra));
+    namespace hm=human_melee_trace;
+    const auto incoming=GetLastError();
+    auto note=hm::Active(actor,action);
+    hm::Lookup lookup{note?actor:0,clip};
+    const bool scope=note||hm::lookups.Any();
+    const auto* prior=scope?hm::lookups.Current():nullptr;
+    if(scope)hm::lookups.Set(&lookup);
+    SetLastError(incoming);
+    const U result=Stock<AnimBegin,decltype(&BeginHook)>()(row,out,actor,def,action,clip,reference,blend,locator,extra);
+    {
+        hm::ErrorGuard guard;
+        if(scope)hm::lookups.Set(prior);
+        if(note){
+            note->event=hm::Event::Clip;note->actor=actor;note->result=action;note->clip=clip;
+            for(auto& role:note->roles)role.resource=role.actor==actor?lookup.result:0;
+            note->reason=result?"stock animation begin returned":"stock animation begin declined";
+            hm::Emit(*note);
+        }
+    }
+    return c.Result(result);
 }
 inline U __fastcall StartHook(U ctl,U action,U row){
     Call c(ControllerStart,ctl,action,row,0,_ReturnAddress(),Subject(action));
@@ -94,7 +171,13 @@ inline U __fastcall EndHook(U ctl,unsigned char reason){
             if(bodies[i].action.load()==proc&&bodies[i].actionGen.load()==h.generation&&Subject(proc)==i){who=i;break;}
     }
     Call c(ControllerEnd,ctl,reason,0,0,_ReturnAddress(),who);
-    return c.Result(Stock<ControllerEnd,decltype(&EndHook)>()(ctl,reason));
+    const auto saved=GetLastError();
+    auto ending=human_melee_trace::Active(ctl);
+    if(ending){ending->event=human_melee_trace::Event::Release;ending->actor=ctl;ending->reason="stock controller release";}
+    SetLastError(saved);
+    const U result=Stock<ControllerEnd,decltype(&EndHook)>()(ctl,reason);
+    if(ending){human_melee_trace::ErrorGuard guard;human_melee_trace::Emit(*ending);}
+    return c.Result(result);
 }
 inline void __fastcall RadiusHook(U action,U event,U target,float radius,float height){
     Call c(Radius,action,event,target,Bits(radius,height),_ReturnAddress());
@@ -119,6 +202,9 @@ inline unsigned char __fastcall HitHook(U ctl,U event,U outA,U outB){
     if(scoped){w->onset=GetTickCount64();w->controller=ctl;w->descriptor=w->symbol=0;w->committed=false;}
     const auto answer=needsSample?TraceHitSelection(w,ctl,event,outA,outB):Stock<TakeHit,decltype(&HitHook)>()(ctl,event,outA,outB);
     const auto saved=GetLastError();
+    if(answer&&human_melee_trace::enabled.load(std::memory_order_relaxed)){
+        U receiver{};if(ctl&&Argument(ctl+8,receiver))HumanContact(receiver,event);
+    }
     U committed{},symbol{};
     if(scoped&&w->controller==ctl&&w->descriptor&&Argument(ctl+0x758,committed)&&committed==w->descriptor&&
        Argument(committed,symbol)&&symbol==w->symbol)w->committed=true;

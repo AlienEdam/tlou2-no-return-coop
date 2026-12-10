@@ -30,6 +30,7 @@ struct Wire {
 struct Role {
     Id actor{},id{},slot{},generation{},controller{},allocation{},allocationGeneration{},move{},clip{};
     bool ordered{};
+    unsigned resource{}; // 0 untested, 1 unavailable on this rig, 2 drawable
     std::optional<Pose> pose;
 };
 struct Record {
@@ -47,7 +48,7 @@ struct Record {
 };
 struct Store {
     Life life{};
-    Id handle{},generation{},rig{},segment{},first{},last{},begin{},end{},caller{};
+    Id body{},handle{},generation{},rig{},model{},segment{},first{},last{},begin{},end{},caller{};
     const char* site{};
     bool matrix{},world{};
     Position before{},after{};
@@ -74,12 +75,12 @@ inline void Write(std::ostream& out,const Record& row){
     for(unsigned i=0;i<2;++i){
         const auto& r=row.roles[i];if(i)out<<',';
         out<<'['<<r.actor<<','<<r.id<<','<<r.slot<<','<<r.generation<<','<<r.controller<<','<<r.allocation<<','
-           <<r.allocationGeneration<<','<<r.move<<','<<r.clip<<','<<r.ordered<<',';Maybe(out,r.pose);out<<']';
+           <<r.allocationGeneration<<','<<r.move<<','<<r.clip<<','<<r.ordered<<','<<r.resource<<',';Maybe(out,r.pose);out<<']';
     }
     out<<"]}";
 }
 inline void Write(std::ostream& out,const Store& w){
-    out<<'[';Values(out,w.life);out<<','<<w.handle<<','<<w.generation<<','<<w.rig<<','<<w.segment
+    out<<'[';Values(out,w.life);out<<','<<w.body<<','<<w.handle<<','<<w.generation<<','<<w.rig<<','<<w.model<<','<<w.segment
        <<','<<w.first<<','<<w.last<<','<<w.begin<<','<<w.end<<','<<std::quoted(w.site)<<','<<w.caller
        <<','<<w.matrix<<','<<w.world<<',';Values(out,w.before);out<<',';Values(out,w.after);
     out<<',';Maybe(out,w.submitted);out<<',';Maybe(out,w.other);out<<']';
@@ -109,7 +110,7 @@ struct Binding {
 struct Watch {
     Binding binding{};
     Record action{};
-    bool liveAction{},awaitDraw{},sawLive{},sawDead{},jump{},lastMelee{};
+    bool liveAction{},awaitDraw{},awaitPlayer{},sawLive{},sawDead{},jump{},lastMelee{};
     Id lastFrame{},lastUs{};
     std::optional<Position> lastRig;
     std::array<Store,FrameLimit> pending{};
@@ -120,6 +121,10 @@ class Journal {
     Batch pending_;
     std::array<Watch,WatchLimit> watches_{};
     std::array<std::atomic<Id>,Count> losses_{};
+    std::array<std::atomic<Id>,4> activeBits_{};
+    static unsigned Bit(Id v){return static_cast<unsigned>(((v>>4)^(v>>13)^v)&255);}
+    void Mark(Id v){if(v){const auto b=Bit(v);activeBits_[b/64].fetch_or(Id{1}<<(b%64),std::memory_order_relaxed);}}
+    bool MightHave(Id v)const{const auto b=Bit(v);return (activeBits_[b/64].load(std::memory_order_relaxed)&(Id{1}<<(b%64)))!=0;}
     void Put(const Record& row){
         if(pending_.actions.size()>=ActionLimit){++losses_[ActionFull];return;}
         pending_.actions.push_back(row);
@@ -134,7 +139,11 @@ class Journal {
             if(!w.binding.handle&&!empty)empty=&w;
         }
         if(!create)return nullptr;
-        if(!empty){++losses_[WatchFull];return nullptr;}
+        if(!empty){
+            for(auto& w:watches_)if(w.sawDead&&w.jump&&!w.liveAction){empty=&w;break;}
+            if(!empty){++losses_[WatchFull];return nullptr;}
+            *empty=Watch{};
+        }
         empty->binding=b;return empty;
     }
 public:
@@ -142,6 +151,7 @@ public:
     void Lost(Loss why){++losses_[why];}
     void Room(const std::array<Id,4>& room){
         std::lock_guard g(lock_);
+        for(auto& bits:activeBits_)bits.store(0,std::memory_order_relaxed);
         for(auto& w:watches_)if(w.binding.handle&&!std::equal(room.begin(),room.end(),w.binding.life.begin())){
             w=Watch{};
         }
@@ -154,13 +164,15 @@ public:
         auto* w=Find({row.life,npc.slot,npc.generation,0},row.event==Event::Selection);
         if(!w)return;
         if(row.event==Event::Selection||row.event==Event::Returned){
+            for(const auto& r:row.roles){Mark(r.actor);Mark(r.id);Mark(r.controller);}
             w->action=row;w->liveAction=row.event==Event::Selection||row.result!=0;
-            w->awaitDraw=w->liveAction;
-        }else if(row.event==Event::Release&&w->action.call==row.call)w->liveAction=false;
+            w->awaitDraw=w->awaitPlayer=row.event==Event::Returned&&row.result;
+        }else if(row.event==Event::Release&&w->action.call==row.call&&
+                 row.roles[0].allocation!=row.result&&row.roles[1].allocation!=row.result)w->liveAction=false;
         else if(row.event==Event::Signed&&w->action.call==row.call)w->action.wire=row.wire;
     }
     std::optional<Record> Action(Id actor,Id allocation=0,bool byEntity=false){
-        if(!actor)return {};
+        if(!actor||!MightHave(actor))return {};
         std::unique_lock g(lock_,std::try_to_lock);
         if(!g){Lost(Contended);return {};}
         const Record* found=nullptr;
@@ -168,11 +180,21 @@ public:
             for(const auto& r:w.action.roles){
                 if((byEntity?r.id:r.actor)!=actor&&(!r.controller||r.controller!=actor))continue;
                 if(allocation&&w.action.result!=allocation&&r.allocation!=allocation)continue;
-                if(found&&found!=&w.action)return {};
+                if(found&&found!=&w.action){Lost(BindingLost);return {};}
                 found=&w.action;
             }
         }
         return found?std::optional{*found}:std::nullopt;
+    }
+    std::optional<Record> PlayerDraw(Id actor,bool take=false){
+        if(!actor||!MightHave(actor))return {};
+        std::unique_lock g(lock_,std::try_to_lock);
+        if(!g){Lost(Contended);return {};}
+        for(auto& w:watches_)if(w.awaitPlayer&&w.action.roles[w.action.playerRole].actor==actor){
+            if(take)w.awaitPlayer=false;
+            return w.action;
+        }
+        return {};
     }
     void Writer(const Store& s){
         std::unique_lock g(lock_,std::try_to_lock);
@@ -201,6 +223,7 @@ public:
         w->count=w->excess=0;
         const auto landmark=[&](Event type,Id number,Id at,const Position& p){
             auto row=w->action;row.event=type;row.life=bound.life;row.host=host;row.frame=number;row.us=at;
+            row.actor=row.roles[1-row.playerRole].actor;
             row.locator=Pose{p[0],p[1],p[2],0,0,0,1};Put(row);
         };
         if(w->awaitDraw&&rig){landmark(Event::FirstDraw,frame,us,*rig);w->awaitDraw=false;}

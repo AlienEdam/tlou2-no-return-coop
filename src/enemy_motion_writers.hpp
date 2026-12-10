@@ -33,7 +33,7 @@ enum class Input {None,World,Local,BoundFrame,Matrix};
 template<class Read=NativeRead> struct Probe {
     enemy_motion::WriterCall call{};
     Id scope{},resource{};
-    bool checkParent{};
+    bool checkParent{},traceOnly{};
     tw_player_root_commit::Parent parent{};
     bool Bound()const{
         const auto& a=call.actor;
@@ -58,8 +58,11 @@ template<class Read=NativeRead> struct Probe {
             rig=receiver-0x40;
         }else if(!mem::Read(receiver+0x1c0,rig))return;
         auto a=enemy_motion::journal.WatchedRig(rig);
+        if(!a.handle&&human_melee_trace::enabled.load(std::memory_order_relaxed)){
+            a=enemy_motion::journal.TraceCorpse(rig);traceOnly=a.handle!=0;
+        }
         if(!a.handle||(a.host&&a.kind!=enemy_motion::Human))return;
-        const auto refuse=[&](const char* reason){enemy_motion::journal.HumanWriter(a,reason);++enemy_motion::journal.writerInvalid;};
+        const auto refuse=[&](const char* reason){if(traceOnly){human_melee_trace::journal.Lost(human_melee_trace::BindingLost);return;}enemy_motion::journal.HumanWriter(a,reason);++enemy_motion::journal.writerInvalid;};
         const auto start=Read::Time();
         scope=enemies::scopeVersion.load();
         a.bodyAddress=mem::Resolve({a.handle,a.generation,0});
@@ -114,6 +117,7 @@ template<class Read=NativeRead> struct Probe {
         call.lastFrame=Read::Frame();
         call.endUs=Read::Time();
         if(!position||!Bound()||call.lastFrame<call.firstFrame||call.endUs<call.beginUs){
+            if(traceOnly){human_melee_trace::journal.Lost(human_melee_trace::BindingLost);return;}
             enemy_motion::journal.HumanWriter(call.actor,"refused: exit readback or binding");
             ++enemy_motion::journal.writerInvalid;return;
         }
@@ -122,6 +126,7 @@ template<class Read=NativeRead> struct Probe {
             call.submittedInWorld=mem::Read(call.actor.bodyAddress+0x100,again)&&tw_player_root_commit::SameParent(parent,again);
         }
         call.after=*position;
+        if(traceOnly){enemy_motion::Journal::TraceWriter(call);return;}
         enemies::host_root::ObservedWrite(call);
         enemy_motion::journal.Writer(call);
     }

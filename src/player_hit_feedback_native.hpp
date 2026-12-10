@@ -1,5 +1,6 @@
 #pragma once
 #include "player_hit_feedback.hpp"
+#include "melee_trace_calls.hpp"
 #include "partner_melee_camera.hpp"
 #include "player_hit_screen_pins.hpp"
 #include "victim_roots_native.hpp"
@@ -200,6 +201,7 @@ inline std::uintptr_t __fastcall Hit(std::uintptr_t body,std::uintptr_t source,s
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::PlayerHit,body,source,event,extra,_ReturnAddress(),-1);
     const auto result=HitImplementation(body,source,event,extra);
+    mt::HumanContact(body,event);
     return edge.Result(result);
 }
 struct TickCall {
@@ -216,6 +218,7 @@ inline void TickImplementation(std::uintptr_t action,std::uintptr_t entry,float 
     TickCall call{{action},entry,current,prior,blend,flag,error};activeAction.Within(&call.frame,&RunTick,&call);
 }
 inline void __fastcall Tick(std::uintptr_t action,std::uintptr_t entry,float current,float prior,float blend,std::uint8_t flag){
+    human_melee_trace::Dispatch trace(action);
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::Dispatch,action,entry,mt::Bits(current,prior),mt::Bits(blend,float(flag)),_ReturnAddress(),-1);
     TickImplementation(action,entry,current,prior,blend,flag);

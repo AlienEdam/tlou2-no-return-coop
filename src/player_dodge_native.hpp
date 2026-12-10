@@ -1169,6 +1169,10 @@ inline void ObserveCommittedOwner(const nr_enemy::Link& link,Id scope,Id committ
         if(melee::StalkerIcePick(outgoing))reportedPositions.startFrame=outgoing.startFrame;
         CaptureKnifeEdge(link,scope,committedAt,pair,action,outgoing);
         const auto episode=stream.Publish(scope,committedAt,outgoing,serial);
+        if(episode&&serial&&*serial&&human_melee_trace::enabled.load(std::memory_order_relaxed)){
+            auto signedMove=outgoing;signedMove.episode=episode;signedMove.serial=*serial;
+            human_melee_trace::Sign(signedMove,action.instance,pair.attackerBody);
+        }
         if(episode&&serial&&*serial&&pair.defenderBody&&r20_off_guard::Infected(pair.defenderBody)&&PlayerBound(pair,0,link,scope,committedAt)){
             auto signedMove=outgoing;
             signedMove.serial=*serial;signedMove.episode=episode;

@@ -65,6 +65,19 @@ inline void Prepare(U base,bool practice,std::string_view image){
     if(!practice)prepared|=verified&(U{1}<<AttackFind);
     InstallOne<Intent>(base,&IntentHook);InstallOne<AttackFind>(base,&PhysicalFind<AttackFind>,true);
     InstallOne<ReactionFind>(base,&PhysicalFind<ReactionFind>,true);InstallOne<ManualFind>(base,&PhysicalFind<ManualFind>,true);
+    if(!practice&&human_melee_trace::enabled.load(std::memory_order_relaxed)){
+        prepared|=verified&((U{1}<<AnimBegin)|(U{1}<<ControllerEnd)|(U{1}<<ChannelLocator));
+        InstallOne<ChannelLocator>(base,&HumanChannelHook);
+        // Observe existing Twelve Weeks ABI lookups, only while stock begins a selected role.
+        const auto attach=[&](unsigned rva,U hash,auto hook,auto& trampoline){
+            if(image!="5bab2dccf313b1b89f41957aab679a618be8a135e65cff9bfd40ce0069ec8d31"||
+               !pin_match::Matches(base,{"stock clip lookup",rva,32,hash})||
+               MH_CreateHook(reinterpret_cast<void*>(base+rva),reinterpret_cast<void*>(hook),
+                             reinterpret_cast<void**>(&trampoline))!=MH_OK)human_melee_trace::journal.Lost(human_melee_trace::BindingLost);
+        };
+        attach(0x1351a30u,0x4d7700a15bf6ccb2ULL,&ExactLookupHook,exactLookup);
+        attach(0x167e1f0u,0xae0f282fa4b62756ULL,&TableLookupHook,tableLookup);
+    }
     InstallOne<AnimBegin>(base,&BeginHook);InstallOne<ControllerStart>(base,&StartHook);InstallOne<ControllerEnd>(base,&EndHook);
     InstallOne<Radius>(base,&RadiusHook);InstallOne<TakeHit>(base,&HitHook);InstallOne<Reaction>(base,&SelectHook);InstallOne<Mash>(base,&MashHook);
 }

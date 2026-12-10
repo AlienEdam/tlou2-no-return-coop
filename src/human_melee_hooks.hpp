@@ -9,6 +9,8 @@ inline bool (*identify)(void*,Record&){};
 inline bool (*snapshot)(Record&){};
 inline Id (*micros)(){};
 inline std::optional<Pose> (*boundFrame)(Id){};
+struct Lookup {Id actor{},clip{};unsigned result{};};
+inline r21_enemy_evaluation::FiberValues<Lookup> lookups;
 inline std::atomic<unsigned> selections{};
 inline Context* Current(){return const_cast<Context*>(fibers.Current());}
 
@@ -57,15 +59,16 @@ inline void Declined(const char* why){
 template<class Move> inline Wire Signature(const Move& m){
     return {m.episode,m.serial,m.phase.index,m.name,m.phase.root,m.phase.previous};
 }
-template<class Move> inline void Sign(const Move& m,Id allocation){
-    if(!enabled.load(std::memory_order_relaxed)||!selections.load(std::memory_order_relaxed))return;
+template<class Move> inline void Sign(const Move& m,Id allocation,Id actor){
+    if(!enabled.load(std::memory_order_relaxed)||!allocation||!m.episode||!m.serial)return;
     ErrorGuard guard;
-    auto* c=Current();
-    if(!c||!c->row.call||!allocation||!m.episode||!m.serial||c->row.move!=m.name||
-       c->row.life[4]!=m.spawner||c->row.life[5]!=m.ordinal||c->row.life[6]!=m.hostId||c->row.life[7]!=m.guestId)return;
-    if(c->row.result&&c->row.result!=allocation)return;
-    c->row.wire=Signature(m);
-    auto event=c->row;event.result=allocation;event.event=Event::Signed;Emit(event);
+    auto* c=selections.load(std::memory_order_relaxed)?Current():nullptr;
+    auto seen=c&&c->row.call?std::optional{c->row}:journal.Action(actor,allocation);
+    if(!seen||seen->move!=m.name||seen->roles[0].actor!=actor||
+       seen->life[4]!=m.spawner||seen->life[5]!=m.ordinal||seen->life[6]!=m.hostId||seen->life[7]!=m.guestId||
+       (seen->result&&seen->result!=allocation))return;
+    seen->wire=Signature(m);if(c&&c->row.call==seen->call)c->row.wire=seen->wire;
+    seen->result=allocation;seen->event=Event::Signed;Emit(*seen);
 }
 template<class Stock> inline std::uintptr_t Constructor(void* args,Stock stock,const Wire& signedStage={}){
     if(!enabled.load(std::memory_order_relaxed)||!selections.load(std::memory_order_relaxed))return stock(args);
@@ -94,8 +97,28 @@ inline std::optional<Record> Active(Id actor,Id allocation=0,bool entity=false){
     if(!enabled.load(std::memory_order_relaxed)||!actor)return {};
     if(selections.load(std::memory_order_relaxed)){
         if(const auto* c=Current();c&&c->row.call)
-            for(const auto& r:c->row.roles)if((entity?r.id:r.actor)==actor)return c->row;
+            for(const auto& r:c->row.roles)if((entity?r.id:r.actor)==actor&&(!allocation||!c->row.result||c->row.result==allocation))return c->row;
     }
     return journal.Action(actor,allocation,entity);
+}
+
+inline r21_enemy_evaluation::FiberValues<Id> dispatch;
+struct Dispatch {
+    Id action{};const Id* previous{};bool set{};
+    explicit Dispatch(Id value):action(value){
+        if(!enabled.load(std::memory_order_relaxed))return;
+        ErrorGuard guard;previous=dispatch.Current();dispatch.Set(&action);set=dispatch.Current()==&action;
+        if(!set)journal.Lost(BindingLost);
+    }
+    ~Dispatch(){if(set){ErrorGuard guard;dispatch.Set(previous);}}
+};
+inline void Contact(Id attacker,Id victim){
+    if(!enabled.load(std::memory_order_relaxed)||!attacker||!victim)return;
+    ErrorGuard guard;const auto* action=dispatch.Current();
+    if(!action||!*action)return;
+    auto row=Active(attacker,*action);
+    if(!row||row->roles[0].actor!=attacker||row->roles[1].actor!=victim)return;
+    row->result=*action;row->event=Event::Contact;row->actor=victim;
+    row->reason="stock melee dispatch and ordered hit receiver";Emit(*row);
 }
 }
