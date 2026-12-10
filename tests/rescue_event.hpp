@@ -13,7 +13,7 @@ struct Replay {
     std::vector<RecordedCall> calls;
     unsigned used{};bool victimDead{};
 };
-inline rc::Value Recorded(void* data,const Script&,unsigned pc,W name,const Args& args,unsigned count,W){
+inline rc::Value Recorded(void* data,const rescue_condition_tests::Script&,unsigned pc,W name,const Args& args,unsigned count,W){
     if(name==g::Symbol("new-boxed-value")||name==g::Symbol("do-melee-log"))return 0;
     auto& r=*static_cast<Replay*>(data);
     Require(r.used<r.calls.size(),"unrecorded stock dependency");
@@ -27,7 +27,7 @@ inline rc::Value Recorded(void* data,const Script&,unsigned pc,W name,const Args
     return r.victimDead&&pc==56?W{1}:call.result;
 }
 inline void ReplayArchive(const Blob& blob,const Blob& dependencies,std::istream& in){
-    Script root(blob,0x18368),character(dependencies,0x28980),weapon(dependencies,0x433e8);
+    rescue_condition_tests::Script root(blob,0x18368),character(dependencies,0x28980),weapon(dependencies,0x433e8);
     W ticket{},press{},move{},victim{},gen{},answer{};unsigned expected{},count{},rows{},angles{},struggles{};
     const auto prior=g::stockDebugFailure;g::stockDebugFailure=&Debug;
     while(in>>ticket>>press>>move>>victim>>gen>>expected>>answer>>count){
@@ -101,7 +101,7 @@ inline void PutRole(World& s,W id,unsigned gen){
 }
 using Getter=W*(__fastcall*)(W*,W,const W*,void*);
 struct Probe {Getter getter;};
-inline rc::Value Event(void* raw,const Script&,unsigned,W name,const Args& args,unsigned n,W){
+inline rc::Value Event(void* raw,const rescue_condition_tests::Script&,unsigned,W name,const Args& args,unsigned n,W){
     if(name!=g::Symbol("character-melee-event-active?"))return {};
     auto& p=*static_cast<Probe*>(raw);
     W out=UINT64_MAX;Require(p.getter(&out,n,args.data(),nullptr)==&out,"stock event output slot");
@@ -156,13 +156,13 @@ inline void Native(const Blob& dependencies,const StockRow& authored){
     Require(native::Prepare(Ptr(image.base)),"event native call pins");
     for(const auto& p:pins::EventCalls)Require(MH_EnableHook(image.base+p.rva)==MH_OK,"enable scoped event fixture");
     FlushInstructionCache(GetCurrentProcess(),nullptr,0);
-    Script child(dependencies,0x14bd0),character(dependencies,0x28980),weapon(dependencies,0x433e8);
+    rescue_condition_tests::Script child(dependencies,0x14bd0),character(dependencies,0x28980),weapon(dependencies,0x433e8);
     const auto game=mem::game;mem::game=Ptr(image.base);
     const bool trace=sc::rescue;sc::rescue=true;
     const std::array expected{"stock event active","victim symbol unresolved","resolved process is not a character",
         "character has no current melee action","action track unavailable","current definition unavailable",
         "event absent from current action","outside stock event window","stock eligibility declined",
-        "action changed or unreadable during search","stock event active","different victim identity"};
+        "action changed or unreadable during search","stock event active","different victim identity","physical identity unreadable"};
     for(unsigned i=0;i<expected.size();++i){
         World state{};world=&state;
         state.actorVtable[0xe90/8]=Ptr(reinterpret_cast<const void*>(&GetAction));
@@ -183,7 +183,7 @@ inline void Native(const Blob& dependencies,const StockRow& authored){
         state.action[0xe90/8]=Ptr(state.definition.data());
         *reinterpret_cast<unsigned*>(reinterpret_cast<char*>(state.action.data())+0x94)=7;
         PutRole(state,g::Symbol("player"),13);
-        mem::Handle physical{Ptr(state.slot.data()),13,0};image.Put(0x41227b0,&physical,sizeof(physical));
+        mem::Handle physical{Ptr(state.slot.data()),i==12?14u:13u,0};image.Put(0x41227b0,&physical,sizeof(physical));
         state.resolved=i!=1;state.typed=i!=2;state.hasAction=i!=3;state.hasTrack=i!=4;
         state.hasDef=i!=5;state.eligible=i!=8;state.endDuring=i==9;
         if(i==10){state.moved=state.body;state.slot[1]=Ptr(state.moved.data());}
@@ -194,7 +194,7 @@ inline void Native(const Blob& dependencies,const StockRow& authored){
         auto& s=f.obs.struggle;s.asked=true;s.actor=a[0];s.mask=1;s.victim=a[0];s.generation=i==11?14:13;
         auto* ptr=&f;rc::frames.Set(&ptr);++rc::NrRescueFrameCount;
         const auto out=Execute(c,child,a,f.root);--rc::NrRescueFrameCount;rc::frames.Set(nullptr);
-        if(std::string_view(s.Reason())!=expected[i]||out!=static_cast<W>(i==0||i>=9)||!s.returned||bool(*s.returned)!=bool(out)||(!state.argumentsValid||state.lookups!=1)){
+        if(std::string_view(s.Reason())!=expected[i]||out!=static_cast<W>(i==0||i>=9)||!s.returned||bool(*s.returned)!=bool(out)||!state.argumentsValid||state.lookups!=1){
             std::ostringstream detail;s.Json(detail);throw std::runtime_error("stock event fixture "+std::to_string(i)+" "+detail.str());
         }
         if(i==0||i==7||i==8||i==10)Require(s.firstRow==1&&s.firstTimingFlags==unsigned(i==7?3:0)&&

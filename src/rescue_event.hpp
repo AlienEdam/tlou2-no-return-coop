@@ -24,7 +24,7 @@ struct Sample {
         if(!*lookup)return "victim symbol unresolved";
         if(!character)return "character conversion unobserved";
         if(!*character)return "resolved process is not a character";
-        if(!physical||!actorId||!actorGeneration)return "physical identity unreadable";
+        if(!physical||!*physical||!actorId||!actorGeneration)return "physical identity unreadable";
         if(*physical!=*character||*actorId!=victim||*actorGeneration!=generation)return "different victim identity";
         if(!action)return "character has no current melee action";
         if(!actionGeneration||!finalGeneration||actionGeneration!=finalGeneration)return "action changed or unreadable during search";
