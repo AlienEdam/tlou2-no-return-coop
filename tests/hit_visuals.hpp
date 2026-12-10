@@ -158,7 +158,7 @@ inline void Run(){
         return error==0x563&&stockInput==0x234&&calls==before+1&&returned==(failure?&alternate:&output)
             &&output.slot==(failure?0u:91u);
     };
-    fx::Pose near{{1,2,3,1},{0,0,0,1}},far{{8,2,3,1},{0,0,0,1}};
+    fx::Pose closePose{{1,2,3,1},{0,0,0,1}},distantPose{{8,2,3,1},{0,0,0,1}};
     const auto live=[](Id slot,unsigned generation,Id){return slot==91&&generation==7;};
     v::SampleFrame(300,live);
     const auto now=Clock();
@@ -169,10 +169,10 @@ inline void Run(){
     v::SignWindow(728,hit);
     fx::Source scoped{};scoped.trace=11;
     auto* prev=fx::Exchange(&scoped);
-    const bool inScope=invoke(&near,false);
+    const bool inScope=invoke(&closePose,false);
     fx::Exchange(prev);
     bool workerOk{};
-    std::thread worker([&]{workerOk=invoke(&near,false)&&invoke(&near,true)&&invoke(&far,false)&&invoke(nullptr,false);});
+    std::thread worker([&]{workerOk=invoke(&closePose,false)&&invoke(&closePose,true)&&invoke(&distantPose,false)&&invoke(nullptr,false);});
     worker.join();
     fx::candidateClock=prevClock;fx::candidatePose=prevPose;fx::spawn=prevSpawn;fx::installed.store(prior);
     Check(inScope&&workerOk,"actual SpawnHook preserves stock return, original output, input and output last-error");
