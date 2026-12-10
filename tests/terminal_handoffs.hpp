@@ -292,6 +292,7 @@ inline void Run(){
                 "the existing native finishing health method receives exactly the remaining HP on its signed component");
             ++f.writes;f.Set(0,0);
         };
+        native::Write(rig->bodies[0]->Address(),r41_wound_tests::image+standalone::enemy_death::retail::Classes.front());
         const auto target=damage::Identify(rig->bodies[0]->Address(),rig->rows[0].key.id);
         Check(target.Same(),"settlement fixture identifies the actual component");
         auto key=life;key.generation=target.actor.handle.generation;
