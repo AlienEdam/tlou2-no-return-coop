@@ -44,12 +44,17 @@ inline void Queue(bool queued){
         };
         auto replacement=b;++replacement.npc.generation;auto victim=b;++victim.seat0.generation;
         Check(!ready(heldItem+1,b)&&!ready(heldItem,replacement)&&!ready(heldItem,victim),"live weapon, shooter and target generations checked independently");
-        Check(rx.Consume(guest,Pair::GuestScope,serial,tick,nullptr),"consume once before dispatch");
         es::Parameters prepared{};
-        const auto fire=[&]{++emissions[serial];if(e->shot.player==es::Player::Guest)++hpDebits[serial];};
+        const auto fire=[&]{
+            Check(rx.Consume(guest,Pair::GuestScope,serial,tick,nullptr),"one claim immediately before stock can act");
+            ++emissions[serial];if(e->shot.player==es::Player::Guest)++hpDebits[serial];
+        };
         bool changed=false;
         Check(!es::Issue(prepared,[&]{return ready(changed?heldItem+1:heldItem,b);},[&](const auto&){changed=true;return true;},fire),"in-hand change between copy and commit");
+        const auto retry=rx.Front(guest,Pair::GuestScope,tick);
+        Check(retry&&retry->serial==serial&&!emissions[serial],"transient pre-entry refusal leaves the signed event available");
         const bool fired=es::Issue(prepared,[&]{return ready(heldItem,b);},[](const auto&){return true;},fire);
+        if(!nativeAlive)Check(rx.Consume(guest,Pair::GuestScope,serial,tick,"binding-retired"),"retire without native entry");
         Check(fired==nativeAlive&&!rx.Consume(guest,Pair::GuestScope,serial,tick),"life fence and repeat receipt");
     };
     for(unsigned serial=1;serial<=14;++serial){

@@ -30,7 +30,7 @@ inline bool GunMethod(Ptr gun){
     Ptr table{},method{};return mem::game&&mem::Read(gun,table)&&table>=mem::game+0x2a8c000&&table<=mem::game+0x35407d4-0xc70&&
         mem::Read(table+0xc68,method)&&method==mem::game+CommitSite.rva;
 }
-inline std::optional<Context> Bound(Ptr shooter,Id now,bool needGun,Gate* failure=nullptr,bool projectile=false){
+inline std::optional<Context> Bound(Ptr shooter,Id now,bool needGun,Gate* failure=nullptr,bool projectile=false,bool issuedHandoff=false){
     const auto fail=[&](Gate reason)->std::optional<Context>{if(failure)*failure=reason;return {};};
     if(!shooter)return fail(Gate::Shooter);
     if(!Ordinary())return fail(Gate::Authority);
@@ -49,7 +49,7 @@ inline std::optional<Context> Bound(Ptr shooter,Id now,bool needGun,Gate* failur
     if(!target||view.key.id!=c.npc.id)return fail(Gate::LocalId);
     c.localHuman=human&&!c.link.host&&r97_commands::LocalHumanOwner(c.scope,target.spawner,target.ordinal,now);
     const bool mapped=enemy_animation::Find(shooter,0,0,slot,map);
-    const auto gate=MapGate(mapped?&map:nullptr,view,c.scope,c.npc.handle.generation,c.localHuman||projectile);
+    const auto gate=MapGate(mapped?&map:nullptr,view,c.scope,c.npc.handle.generation,c.localHuman||projectile||(human&&!c.link.host&&issuedHandoff));
     if(gate!=Gate::None)return fail(gate);
     if(projectile&&!human)return fail(Gate::ShooterType);
 
@@ -119,7 +119,9 @@ inline Ptr __fastcall Emit(Ptr gun,Ptr body,Ptr args,Ptr output,float scale){
     const auto error=GetLastError();const auto now=GetTickCount64();
     if(player_fire_twelve_weeks::Emitting(gun,body,args,now)){SetLastError(error);return 0;}
     Gate first{},refused{};
-    auto c=Bound(body,now,true,&first);
+    const auto* issued=replay.Current();
+    const bool signedHandoff=issued&&issued->context.localHuman&&issued->context.shooter==body&&issued->context.gun==gun;
+    auto c=Bound(body,now,true,&first,false,signedHandoff);
     if(const auto* frame=replay.Current();frame&&frame->context.shooter==body&&frame->context.gun==gun&&
        !frame->context.link.host&&enemy_animation::Family(body)==2){
         if(!c||c->scope!=frame->context.scope||c->binding!=frame->context.binding||c->weapon!=frame->context.weapon||
@@ -201,7 +203,7 @@ inline bool LocalCollision(Ptr shooter,Ptr event,Ptr caller,Id now){
     const auto c=Bound(shooter,now,false);
     return LocalPlayerContact(Ordinary(),c.has_value(),caller,attack,weapon);
 }
-struct Call {Replay frame{};const Parameters* args{};Player player{};mem::Handle victim{};bool entered{};Gate failure{};};
+struct Call {Replay frame{};const Parameters* args{};Player player{};mem::Handle victim{};Id claimedAt{};bool entered{};Gate failure{};};
 inline bool StockCopy(Ptr gun,const Parameters& params){
     const auto destination=gun+0xdb0;
     __try{return reinterpret_cast<CopyFn>(mem::game+CopySite.rva)(destination,&params)==destination;}
@@ -259,15 +261,26 @@ inline void __fastcall Commit(void* opaque){
         else if(!r15_awareness::channel.authority.GuestShotOwner(fresh->link,fresh->scope,fresh->binding,call.frame.origin,GetTickCount64()))call.failure=Gate::Authority;
         return call.failure==Gate::None;
     };
+    // An authenticated human event stays queued through a transient pre-entry refusal.
+    // Once stock can act, even an unconfirmed return is terminal for that serial.
+    const auto claim=[&]{
+        if(call.claimedAt)return true;
+        const auto now=GetTickCount64();
+        if(!channel.Consume(c.link,c.scope,call.frame.serial,now,nullptr)){call.failure=Gate::Queue;return false;}
+        call.claimedAt=now;return true;
+    };
     if(call.frame.launch){
-        if(!current()||!r97_melee::playerDodges.SupportsNpcLaunch(c.scope))return;
-        call.entered=true;
+        if(!current())return;
+        if(!r97_melee::playerDodges.SupportsNpcLaunch(c.scope)){call.failure=Gate::Capability;return;}
         ContactContext source{c.scope,c.shooter,c.weapon,call.frame.serial};
         const auto prior=contactSource.Set(&source);
-        const bool launched=NativeLaunch(c,*call.args,*call.frame.launch,current);
+        const bool launched=NativeLaunch(c,*call.args,*call.frame.launch,[&]{
+            if(!current()||!claim())return false;
+            call.entered=true;return true;
+        });
         contactSource.Set(prior);
         if(launched)++call.frame.emissions;
-        else call.failure=Gate::Velocity;
+        else if(call.failure==Gate::None)call.failure=Gate::Velocity;
         return;
     }
     Issue(*call.args,current,[&](const Parameters& p){
@@ -275,6 +288,7 @@ inline void __fastcall Commit(void* opaque){
             call.failure=Gate::ParameterCopy;return false;
         },
         [&]{
+            if(!claim())return;
             call.entered=true;ContactContext source{c.scope,c.shooter,c.weapon,call.frame.serial};
             const auto prior=contactSource.Set(&source);
             StockFire(c.gun,c.shooter);
@@ -329,10 +343,16 @@ inline void Pump(Id now){
         float moved{};const auto aim=Aim(s,s.hasAnchor?Position(c->seats[0]):std::nullopt,moved);
         const auto launch=Restore(params,s,aim,c->npc.handle,target);
         call.frame.launch=launch?&*launch:nullptr;
-        // Consume before entering stock. A fault after the projectile was created must never fire it a second time.
-        const auto consumedAt=GetTickCount64();
-        if(!channel.Consume(l,scope,e->serial,consumedAt,nullptr))return;
+        if(enemy_animation::Family(shooter)!=2){
+            const auto nowAtDispatch=GetTickCount64();
+            if(!channel.Consume(l,scope,e->serial,nowAtDispatch,nullptr))return;
+            call.claimedAt=nowAtDispatch;
+        }
         replay.Within(&call.frame,Commit,&call);
+        if(!call.claimedAt){
+            channel.Failed(*e,call.failure==Gate::None?Gate::ReplayContext:call.failure);return;
+        }
+        const auto consumedAt=call.claimedAt;
         const bool emitted=call.frame.emissions!=0;
         if(c->localHuman)journal.Add({l,b.target,e->serial,s.weapon,0,s.player,"local combat signed service",0,emitted,call.frame.emissions});
         const auto reason=call.frame.emissions>1?"multiple-emissions":emitted?"guest-emitted":call.entered?"commit-without-emission":"stock-unavailable";
