@@ -64,7 +64,7 @@ inline std::uintptr_t Clip(std::uintptr_t table,std::uint64_t name,bool* rejecte
 struct LayerTables {
     std::array<std::uintptr_t,32> tables{};
     unsigned count{};
-    bool read{};
+    bool read{},readable{},bounded{};
     void Capture(std::uintptr_t actor,std::uintptr_t jobSkeleton,std::uintptr_t base){
         read=true;
         std::uintptr_t instance{},skel{},control{},entries{},tableType{};
@@ -72,7 +72,9 @@ struct LayerTables {
         if(!base||!Rig(actor,instance,skel)||skel!=jobSkeleton||!Read(base,tableType)||!tableType||
            !Read(actor+0x1b8,control)||!control||!Read(control+0x20,layers)||layers>128||
            !Read(control+0x28,entries)||!entries)return;
-        for(unsigned i=0;i<layers&&count<tables.size();++i){
+        readable=true;
+        for(unsigned i=0;i<layers;++i){
+            if(count==tables.size()){bounded=true;break;}
             std::uintptr_t layer{},table{},type{};
             if(!Read(entries+32ull*i+8,layer)||!layer||!Read(layer+0x10,table)||!table||table==base||
                !Read(table,type)||type!=tableType||std::find(tables.begin(),tables.begin()+count,table)!=tables.begin()+count)continue;

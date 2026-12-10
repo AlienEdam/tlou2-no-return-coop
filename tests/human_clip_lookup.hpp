@@ -68,6 +68,15 @@ inline void Run(){
     Check(journal->Json().find("\"op04Completed\":true")==std::string::npos,"recycled held-out life cannot complete an old sample");
     journal->Witness(tokens,heldOut,91,&native);journal->Witness(tokens,heldOut,91,nullptr);
     Check(journal->Json().find("\"op04Completed\":true")!=std::string::npos,"same-life native completion retained");
+    hc::Tokens second{};raw.clip=requested[1];
+    journal->Miss(heldOut,91,raw,second,[&](hc::Sample& s){
+        s.package="anim-npc-m";s.indexedKiB=512;s.resident=hc::Residency::Absent;s.count=1;
+        s.candidates[0].asset={asset,raw.clip,9,3,7};
+    });
+    const auto json=journal->Json();
+    Check(json.find("\"samples\":2,\"indexedKiB\":512")!=std::string::npos&&json.find("\"uniqueIndexedKiB\":512")!=std::string::npos&&
+          json.find("\"sampledRequiredDraws\":1,\"classifiedRequiredDraws\":1")!=std::string::npos,
+          "a rejected candidate and absent bank count independently, with one package and one required draw");
     std::cout<<"PASS r359 twelve human clip SIDs, both rigs, held-out life and independent stock operand controls (72/73 classified)\n";
 }
 }

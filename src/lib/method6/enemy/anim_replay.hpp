@@ -617,13 +617,20 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         if(probing)dependencies.Reset();
         const auto observeRequired=[&](const unsigned* c){
             if(!probing)return;
+            std::uint64_t actorId{};unsigned generation{};
+            if(captureBindings[slot].load()!=binding||p.actor.load()!=copyAddress||p.binding.load()!=binding||
+               !ReadQ(copyAddress+0xc0,actorId)||actorId!=layerTrace->life.guest||
+               !ReadD(copyAddress+0x94,generation)||generation!=layerTrace->life.generation)return;
             auto required=dependencies.Required(c);
-            if(!required){hc::journal.Untracked();return;}
+            constexpr auto overflow=1u<<16;
+            if(!required||(required&overflow))hc::journal.Untracked();
+            required&=~overflow;
             while(required){
                 const auto& raw=dependencies.misses[std::countr_zero(required)];required&=required-1;
                 hc::journal.Miss(layerTrace->life,layerTrace->frame,raw,layerTrace->samples,[&](hc::Sample& s){
                     const auto read=[](std::uintptr_t at,auto& v){return nr_player_assets::Read(at,v);};
                     s.consumer=CmdOp(c[0]);s.binding=binding;read(copyAddress+0x180,s.look);
+                    s.assetLookup=raw.assetLookup;s.layerReadable=raw.layerReadable;s.layerLimit=raw.layerLimit;
                     s.signedRig=rig.skeleton;s.signedHierarchy=rig.hierarchy;s.signedJoints=rig.joints;
                     const auto actual=BodyRig(skel,hier);s.rig=actual.skeleton;s.hierarchy=actual.hierarchy;s.joints=actual.joints;
                     const auto save=[&](std::uintptr_t table,std::uintptr_t p){s.candidates[s.count++]={table,hc::Inspect(p,read)};};
@@ -761,7 +768,11 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
                     if((epoch||face)&&!fallback){if(player)++playerRefusedMissingClip;++humanMissingClip;return 0;}
                     const auto slotIndex=words[i+4];
                     if(fallback&&!layers.Missing(slotIndex))return refuse();
-                    if(probing)dependencies.Missing(candidates);
+                    if(probing){
+                        candidates.assetLookup=nr_player_assets::engine.lookup!=nullptr;
+                        candidates.layerReadable=peerLayers.readable;candidates.layerLimit=peerLayers.bounded;
+                        dependencies.Missing(candidates);
+                    }
                     words[o]=MakeCmd(nr_census::OpEmpty,2);words[o+1]=slotIndex;o+=2;}
                 else{if(!ReadQ(anim+ClipData,data)||!ReadD(data+HierarchyId,clipHier)||clipHier!=hierId)++counters.clipGate; // counted only
                     if(!face&&continuing&&phaseBase&&words[i+5]!=phaseBase[i+5]){

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <compare>
 #include <cmath>
 #include <span>
 #include <iomanip>
@@ -15,7 +16,7 @@ namespace standalone::human_clip {
 struct Life {
     Id scope{},hostBoot{},guestBoot{},spawner{},host{},guest{};
     unsigned run{},encounter{},ordinal{},generation{};
-    bool operator==(const Life&)const=default;
+    auto operator<=>(const Life&)const=default;
     explicit operator bool()const{return scope&&hostBoot&&guestBoot&&hostBoot!=guestBoot&&spawner&&host&&guest&&run&&encounter&&generation;}
 };
 struct Asset {
@@ -43,7 +44,7 @@ inline Rejection Predicate(const Asset& a,Id clip,unsigned source,unsigned hiera
 }
 struct RawCandidates {
     Id clip{},exact{},base{},baseTable{};
-    unsigned source{},slot{},layerCount{};
+    unsigned source{},slot{},layerCount{};bool assetLookup{},layerReadable{},layerLimit{};
     std::array<Id,32> layer{},table{};
 };
 // Preserve each missing producer until a required consumer actually reads it.
@@ -53,7 +54,7 @@ struct Dependencies {
     void Reset(){masks.fill(0);count=0;}
     void Missing(const RawCandidates& raw){
         if(raw.slot>=masks.size())return;
-        masks[raw.slot]=count<misses.size()?1u<<count:0;
+        masks[raw.slot]=1u<<count; // The last bit records a producer beyond the sample budget.
         if(count<misses.size())misses[count++]=raw;
     }
     unsigned Required(const unsigned* c)const{
@@ -74,7 +75,7 @@ struct Tokens {std::array<unsigned,8> ids{};unsigned count{};};
 struct Candidate {Id table{};Asset asset{};};
 struct Operand {Asset asset{};unsigned slot{};float frame{};};
 struct Stock {
-    std::array<Operand,32> ops{};unsigned count{},omitted{};
+    std::array<Operand,32> ops{};unsigned count{},omitted{},retargetOps{};
     bool native{},completed{};
 };
 template<class Read> Stock ReadStock(std::span<const unsigned> words,Read read){
@@ -83,6 +84,7 @@ template<class Read> Stock ReadStock(std::span<const unsigned> words,Read read){
     for(std::size_t i=0;i<words.size();){
         const auto n=words[i]>>16,op=words[i]&65535;
         if(!n||n>words.size()-i)return {};
+        if(op==0x1a)++out.retargetOps;
         if(op==7&&n==6){
             const auto p=Id(words[i+2])|(Id(words[i+3])<<32);
             if(out.count<out.ops.size())out.ops[out.count++]={Inspect(p,read),words[i+4],std::bit_cast<float>(words[i+5])};
@@ -95,7 +97,7 @@ template<class Read> Stock ReadStock(std::span<const unsigned> words,Read read){
 }
 struct Sample {
     Life life{};Id frame{},binding{},look{},clip{};unsigned source{},slot{},consumer{},signedRig{},signedHierarchy{},signedJoints{},rig{},hierarchy{},joints{};
-    const char* package{};unsigned indexedKiB{};Residency resident{};
+    const char* package{};unsigned indexedKiB{};Residency resident{};bool assetLookup{},layerReadable{},layerLimit{};
     std::array<Candidate,34> candidates{};unsigned count{};Stock stock{};
 };
 enum class Cause {Unknown,NotLoaded,Rejected,StockUsed};
@@ -118,22 +120,27 @@ inline void WriteAsset(std::ostream& out,const Asset& a){
 }
 class Journal {
     std::mutex mutex_;
-    std::array<Sample,192> samples_{};unsigned used_{};
-    std::atomic<Id> busy_{},full_{},repeat_{},untracked_{};
+    std::array<Sample,192> samples_{};unsigned used_{};Id scope_{};
+    std::atomic<Id> busy_{},full_{},repeat_{},untracked_{},lifeLimit_{};
 public:
     void Untracked(){++untracked_;}
     template<class Fill> void Miss(const Life& life,Id frame,const RawCandidates& raw,Tokens& tokens,Fill fill){
         if(!life||!raw.clip||!frame)return;
         std::unique_lock guard(mutex_,std::try_to_lock);
         if(!guard){++busy_;return;}
-        unsigned seen{};Id last{};
+        if(life.scope<scope_)return;
+        if(life.scope!=scope_){scope_=life.scope;used_=0;}
+        unsigned seen{},lifeCount{};Id last{};
         for(unsigned i=0;i<used_;++i){
             const auto& s=samples_[i];
-            if(s.life==life&&s.clip==raw.clip&&s.source==raw.source){++seen;last=s.frame;}
+            if(s.life!=life)continue;
+            ++lifeCount;
+            if(s.clip==raw.clip&&s.source==raw.source){++seen;last=s.frame;}
         }
         if(seen>=2||(seen&&frame<=last+30)){++repeat_;return;}
+        if(lifeCount>=16){++lifeLimit_;return;}
         if(tokens.count>=tokens.ids.size()||used_==samples_.size()){++full_;return;}
-        auto& s=samples_[used_];s.life=life;s.frame=frame;s.clip=raw.clip;s.source=raw.source;s.slot=raw.slot;
+        auto& s=samples_[used_];s={};s.life=life;s.frame=frame;s.clip=raw.clip;s.source=raw.source;s.slot=raw.slot;
         fill(s);tokens.ids[tokens.count++]=++used_;
     }
     void Witness(const Tokens& tokens,const Life& life,Id frame,const Stock* stock){
@@ -149,12 +156,15 @@ public:
         std::vector<Sample> rows;
         {std::lock_guard guard(mutex_);rows.assign(samples_.begin(),samples_.begin()+used_);}
         std::map<std::string_view,std::pair<unsigned,unsigned>> missing;
+        std::map<std::pair<Life,Id>,bool> draws;
         unsigned classified{};std::ostringstream out;
         out<<"{\"lookup\":\"strict\",\"stockPlaybackAvailable\":false,\"samples\":[";
         for(std::size_t i=0;i<rows.size();++i){
             const auto& s=rows[i];const auto& l=s.life;const auto cause=Classify(s);
             classified+=cause!=Cause::Unknown;
-            if(cause==Cause::NotLoaded&&s.package){auto& bank=missing[s.package];++bank.first;bank.second=s.indexedKiB;}
+            auto draw=draws.try_emplace({s.life,s.frame},true).first;
+            draw->second=draw->second&&cause!=Cause::Unknown;
+            if(s.resident==Residency::Absent&&s.package){auto& bank=missing[s.package];++bank.first;bank.second=s.indexedKiB;}
             if(i)out<<',';
             out<<"{\"scope\":"<<l.scope<<",\"hostBoot\":"<<l.hostBoot<<",\"guestBoot\":"<<l.guestBoot<<",\"run\":"<<l.run
                <<",\"encounter\":"<<l.encounter<<",\"spawner\":"<<l.spawner<<",\"occurrence\":"<<l.ordinal<<",\"hostId\":"<<l.host
@@ -164,15 +174,21 @@ public:
                <<",\"clip\":"<<s.clip<<",\"producerSlot\":"<<s.slot<<",\"requiredConsumer\":"<<s.consumer<<",\"package\":"
                <<std::quoted(s.package?s.package:"")<<",\"resident\":"
                <<(s.resident==Residency::Unknown?"null":s.resident==Residency::Resident?"true":"false")
-               <<",\"cause\":"<<std::quoted(causeNames[static_cast<unsigned>(cause)])<<",\"candidates\":[";
+               <<",\"cause\":"<<std::quoted(causeNames[static_cast<unsigned>(cause)])<<",\"layerTableScan\":"
+               <<std::quoted(!s.layerReadable?"unavailable":s.layerLimit?"bounded":"visited")<<",\"candidates\":[";
             for(unsigned n=0;n<s.count;++n){
                 const auto& c=s.candidates[n];if(n)out<<',';
                 out<<"{\"tier\":"<<std::quoted(n==0?"exact":n==1?"base":"layer")<<",\"table\":"<<c.table<<",\"item\":";
                 WriteAsset(out,c.asset);
-                out<<",\"predicate\":"<<std::quoted(refusalNames[static_cast<unsigned>(Predicate(c.asset,s.clip,s.source,s.hierarchy))])<<'}';
+                const auto reason=n&&!s.assetLookup?"actor table lookup unavailable":n==1&&!c.table?"base table unavailable":
+                    refusalNames[static_cast<unsigned>(Predicate(c.asset,s.clip,s.source,s.hierarchy))];
+                bool used=false;
+                if(s.stock.native&&s.stock.completed&&c.asset.address)for(unsigned k=0;k<s.stock.count;++k)
+                    used|=s.stock.ops[k].asset==c.asset;
+                out<<",\"predicate\":"<<std::quoted(reason)<<",\"sameAsCompletedStockOperand\":"<<(used?"true":"false")<<'}';
             }
             out<<"],\"stockBuilt\":"<<(s.stock.native?"true":"false")<<",\"op04Completed\":"<<(s.stock.completed?"true":"false")
-               <<",\"omittedOperands\":"<<s.stock.omitted<<",\"stockOperands\":[";
+               <<",\"retargetOps\":"<<s.stock.retargetOps<<",\"omittedOperands\":"<<s.stock.omitted<<",\"stockOperands\":[";
             for(unsigned n=0;n<s.stock.count;++n){
                 const auto& op=s.stock.ops[n];if(n)out<<',';
                 out<<"{\"slot\":"<<op.slot<<",\"frame\":";
@@ -181,8 +197,10 @@ public:
             }
             out<<"]}";
         }
-        out<<"],\"sampled\":"<<rows.size()<<",\"classified\":"<<classified<<",\"contended\":"<<busy_.load()
-           <<",\"atCapacity\":"<<full_.load()<<",\"repeatSkipped\":"<<repeat_.load()<<",\"dependencyOverflow\":"<<untracked_.load()
+        const auto classifiedDraws=std::count_if(draws.begin(),draws.end(),[](const auto& entry){return entry.second;});
+        out<<"],\"sampled\":"<<rows.size()<<",\"classified\":"<<classified<<",\"sampledRequiredDraws\":"<<draws.size()
+           <<",\"classifiedRequiredDraws\":"<<classifiedDraws<<",\"contended\":"<<busy_.load()
+           <<",\"atCapacity\":"<<full_.load()<<",\"lifeLimit\":"<<lifeLimit_.load()<<",\"repeatSkipped\":"<<repeat_.load()<<",\"dependencyOverflow\":"<<untracked_.load()
            <<",\"notLoadedPackages\":[";
         bool comma=false;unsigned total{};
         for(const auto& [name,bank]:missing){

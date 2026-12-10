@@ -148,6 +148,12 @@ inline Gate RosterGate(const nr_enemy::View& v,const Link& l){
     if(!v.peerAlive||v.peerKilled)return Gate::PeerDead;
     return v.friendly?Gate::Friendly:Gate::None;
 }
+template<class Alive>
+inline Gate ShooterLife(const nr_enemy::View& view,const Link& link,bool checkNative,Alive alive){
+    const auto roster=RosterGate(view,link);
+    if(roster!=Gate::None)return roster;
+    return !checkNative||alive()?Gate::None:Gate::NativeLife;
+}
 template<class Mapping>
 inline Gate MapGate(const Mapping* map,const nr_enemy::View& view,Id scope,unsigned generation,bool rosterOnly){
     if(!map)return rosterOnly?Gate::None:Gate::Slot;

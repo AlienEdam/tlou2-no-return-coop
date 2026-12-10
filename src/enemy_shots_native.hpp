@@ -40,19 +40,19 @@ inline std::optional<Context> Bound(Ptr shooter,Id now,bool needGun,Gate* failur
     c.npc=guest_combat::Identify(shooter);c.shooter=shooter;
     const auto view=enemies::FindLocal(c.npc.id);const auto target=r15_awareness::Paired(view,c.link);
     unsigned slot{};enemy_animation::Map map{};
-    const auto roster=RosterGate(view,c.link);
-    if(roster!=Gate::None)return fail(roster);
-    if(!target||view.key.id!=c.npc.id)return fail(Gate::LocalId);
     if(!c.npc.Matches(shooter))return fail(Gate::Generation);
     const bool human=enemy_animation::Family(shooter)==2;
+    const auto life=ShooterLife(view,c.link,projectile||(human&&!c.link.host),[&]{
+        return enemy_death::retail::ReadBound(mem::game,shooter,c.npc.id,c.npc.handle.generation)==enemy_death::Life::Alive;
+    });
+    if(life!=Gate::None)return fail(life);
+    if(!target||view.key.id!=c.npc.id)return fail(Gate::LocalId);
     c.localHuman=human&&!c.link.host&&r97_commands::LocalHumanOwner(c.scope,target.spawner,target.ordinal,now);
     const bool mapped=enemy_animation::Find(shooter,0,0,slot,map);
     const auto gate=MapGate(mapped?&map:nullptr,view,c.scope,c.npc.handle.generation,c.localHuman||projectile);
     if(gate!=Gate::None)return fail(gate);
     if(projectile&&!human)return fail(Gate::ShooterType);
-    if((projectile||(human&&!c.link.host))&&
-       enemy_death::retail::ReadBound(mem::game,shooter,c.npc.id,c.npc.handle.generation)!=enemy_death::Life::Alive)
-        return fail(Gate::NativeLife);
+
     c.seats={mem::Player(0),mem::Player(1)};
     const auto first=guest_combat::Identify(c.seats[0]),second=guest_combat::Identify(c.seats[1]);
     c.binding={target,view.key.book,r20_awareness::Identity(c.npc),r20_awareness::Identity(first),r20_awareness::Identity(second)};
