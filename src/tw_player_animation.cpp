@@ -482,7 +482,7 @@ struct KnifeReturn {
     clicker_pose::Demand pose{};
     Id programSerial{};bool confirmed{};
 };
-static player_draw::Fact CommandLayer(uintptr_t list,uintptr_t result,uintptr_t resource){
+static player_draw::Fact CommandLayer(uintptr_t list,uintptr_t result,uintptr_t resource,bool diagnostic=false){
     using player_draw::Fact;
     const auto base=Rd<uintptr_t>(list);const auto end=Rd<unsigned>(list+12);
     if(!San(base)||result<base+4||(result-base)%4||end>UINT32_MAX/4)return Fact::Unknown;
@@ -492,11 +492,13 @@ static player_draw::Fact CommandLayer(uintptr_t list,uintptr_t result,uintptr_t 
     const auto n=end-first;
     if(!SafeRW(result-4,words.data(),4*n,false))return Fact::Unknown;
     const auto hierarchy=SkelHierId(resource);
-    return player_draw::OutputLayer(std::span<const std::uint32_t>(words).first(n),[&](Id asset){
+    const auto resolve=[&](Id asset){
         const auto data=San(asset)?Rd<uintptr_t>(asset+0x38):0;
         const auto clip=hierarchy&&San(data)&&Rd<unsigned>(data+4)==hierarchy?Rd<Id>(asset+0x18):0;
         return !clip?Fact::Unknown:nr_player_face::FindTrack(clip)?Fact::Unknown:Fact::Yes;
-    });
+    };
+    const auto program=std::span<const std::uint32_t>(words).first(n);
+    return diagnostic?player_draw::RecordedLayer(program,resolve):player_draw::OutputLayer(program,resolve);
 }
 static Id DrawFrame(){
     const auto manager=Rd<uintptr_t>(g_base+0x4250bb0+sizeof(void*));
@@ -680,14 +682,17 @@ uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
     if(frame&&watch==player_draw::watches[seat].load()&&actor==publishedActor[seat].load()&&
        ac==Rd<uintptr_t>(actor+GO_ANIMCONTROL)&&publishedGeneration[seat].load()==Rd<unsigned>(actor+0x94)){
         const auto rig=Rd<uintptr_t>(actor+0x1c0),resource=Rd<uintptr_t>(ctx);
-        const auto layer=CommandLayer(list,result,resource);
+        const auto layer=CommandLayer(list,result,resource,true);
         const auto base=Rd<uintptr_t>(list);const auto count=Rd<unsigned>(list+12);
-        if(layer!=player_draw::Fact::Unknown&&rig&&Rd<uintptr_t>(rig+0x28)==resource&&San(base)&&count>=2&&
+        const auto tailBefore=remote?knifeReturn.load():KnifeReturn{};
+        const auto legacy=tailBefore.at>=began&&tailBefore.actor==actor&&tailBefore.control==ac?
+            CommandLayer(list,result,resource):player_draw::Fact::Unknown;
+        if((layer!=player_draw::Fact::Unknown||legacy==player_draw::Fact::Yes)&&rig&&Rd<uintptr_t>(rig+0x28)==resource&&San(base)&&count>=2&&
            Rd<unsigned>(base+4ull*(count-2))==0x00020004&&frame==DrawFrame()){
             const auto serial=player_draw::NR_ProgramSerial[seat].fetch_add(1)+1;
             player_draw::graphs[seat].store({actor,publishedGeneration[seat].load(),frame,rig,watch.scope,watch.wire,serial,layer});
             player_draw::NR_ProgramEnd[seat].store(base+4ull*(count-2));
-            if(remote&&layer==player_draw::Fact::Yes){
+            if(remote&&legacy==player_draw::Fact::Yes){
                 auto tail=knifeReturn.load();
                 if(!tail.programSerial&&tail.actor==actor&&tail.control==ac&&tail.at>=began&&
                    tail.pose.stage==watch.wire&&tail.pose.scope==watch.scope){

@@ -169,6 +169,17 @@ inline void Run(){
     hold[8]=.25f;Check(ReferenceJoint(hold,rest)==Fact::No,"valid stationary non-reference pose");
     Check(Fault(Fact::Yes,Fact::No)==Fact::No&&Fault(Fact::No,Fact::No)==Fact::Yes&&
           Fault(Fact::Unknown,Fact::Yes)==Fact::Yes&&Fault(Fact::Yes,Fact::Unknown)==Fact::Unknown,"single-draw abnormal and unknown outcomes");
+    const std::array<std::uint32_t,14> copied{0x20003,2,0x60007,0,0x9000,0,1,0,0x4000f,1,0,0,0x20004,0};
+    Check(RecordedLayer(copied,body)==Fact::Yes&&OutputLayer(copied,body)==Fact::Unknown,"follow the native output slot copy");
+    auto invalid=copied;invalid[10]=2;
+    Check(RecordedLayer(invalid,body)==Fact::Unknown,"invalid copy destination remains unknown");
+    hold=rest;hold[4]=.052336f;hold[7]=.99863f;
+    Check(NearReferenceRotation(hold,rest)==Fact::Yes&&ReferenceJoint(hold,rest)==Fact::No,"small angle is a partial-reference candidate");
+    hold[4]=.1f;hold[7]=.994987f;
+    Check(NearReferenceRotation(hold,rest)==Fact::No,"upper body outside tolerance");
+    hold[7]=std::numeric_limits<float>::quiet_NaN();
+    Check(NearReferenceRotation(hold,rest)==Fact::Unknown,"unreadable upper body");
+    std::puts("PASS r368 player draw follows slot copies and measures upper-body reference rotations");
     std::puts("PASS r276 player draws distinguish an empty layer, the reference pose, a valid hold and unknown evidence");
 }
 }
