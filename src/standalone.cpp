@@ -1270,6 +1270,7 @@ DWORD WINAPI RunWorker(void* module) {
             return link.Fresh(GetTickCount64())&&link.hostBoot==host&&link.joinBoot==guest&&link.run==run?link.encounter:0;
         };
         human_state::enabled.store(human_state::FromIni(iniPath.c_str()),std::memory_order_relaxed);
+        human_clip::ReadLookupOption(iniPath.c_str());
         search_capture::rescue=GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceRescueSearch",0,iniPath.c_str())==1;
         search_capture::fitVm=GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceFitVm",0,iniPath.c_str())==1;
         partner_velocity::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"TracePartnerVelocity",0,iniPath.c_str())==1;
