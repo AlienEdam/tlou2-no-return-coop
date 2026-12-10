@@ -69,7 +69,7 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
         AnimReplay& rep = s_replay[rxSlot];
         namespace fp=standalone::finisher_presentation;
         struct Saved {
-            uintptr_t handle{},body{};unsigned generation{};uint64_t epoch{};
+            uintptr_t handle{},body{},control{},rig{},skeleton{};unsigned generation{};uint64_t epoch{};
             long length{};uint32_t words[kMaxAnimCmdDwords]{};
         };
         static Saved saved;
@@ -80,6 +80,13 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
         if(guarded&&!fp::SameSample(saved.handle,saved.generation,saved.epoch,handle,generation,epoch)){
             saved.length=0;saved.body=0;saved.handle=handle;saved.generation=generation;saved.epoch=epoch;
         }
+        const auto rig=guarded?Rd<uintptr_t>(rep.npcObj+0x1c0):0;
+        const auto skeleton=guarded?Rd<uintptr_t>(a2):0;
+        const bool relocated=guarded&&saved.body&&(saved.body!=rep.npcObj||saved.control!=a1||
+                                                    saved.rig!=rig||saved.skeleton!=skeleton);
+        const auto rememberBinding=[&]{
+            saved.body=rep.npcObj;saved.control=a1;saved.rig=rig;saved.skeleton=skeleton;
+        };
         const auto nativeFallback=[&]{
             if(sampleGuard.owns_lock())sampleGuard.unlock();
             return original(a1,a2,a3);
@@ -89,7 +96,7 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
             const auto watch=standalone::player_draw::watches[1].load();
             const bool rejected=refused.tick&&watch.scope==refused.scope&&watch.episode==refused.episode&&
                 (watch.wire==refused.wire||watch.ended)&&now>=refused.tick&&now<=watch.through;
-            const auto why=saved.body&&saved.body!=rep.npcObj?fp::Gap::Relocation:
+            const auto why=relocated?fp::Gap::Relocation:
                 rejected?fp::Gap::Refused:missing?fp::Gap::Missing:fp::Gap::Startup;
             fp::AvoidedGap(why,handle,generation,now);
         };
@@ -97,6 +104,10 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
         // anim-owned fields (last-good, interp stores, reacquire), so a cleared slot can never
         // replay stale state and the game thread never writes these fields at all.
         rep.ConsumePendingClear();
+        if(relocated){
+            // The encoded list follows the verified handle. Native pose stores belong to the old rig.
+            rep.snapshotGeneration=0;rep.storeMs[0]=rep.storeMs[1]=0;
+        }
         // Open the off-hand grip gate. HERE, not in a post-anim hook: the opcode-26 command that
         // consumes it is emitted immediately after this returns, so there is no frame lag, and this
         // lands LATER in the frame than the modifier Update that zeroes the weight.
@@ -124,7 +135,8 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
                     rep.rxLastLen = len;
                     if(guarded){
                         memcpy(saved.words,rep.rxScratch,(size_t)len*4);saved.length=len;
-                        saved.body=rep.npcObj;
+                        if(relocated)gap(false);
+                        rememberBinding();
                     }
                     // Re-acquire hysteresis: a released puppet needs several consecutive good
                     // frames before we take it back, so a stream sitting on the staleness
@@ -181,12 +193,12 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
             return nativeFallback();
         }
         if(guarded){
-            const bool ordinaryHold=!missingRole&&!emptySample&&saved.body==rep.npcObj&&
+            const bool ordinaryHold=!missingRole&&!emptySample&&!relocated&&saved.body==rep.npcObj&&
                 rep.rxLastLen==saved.length&&saved.length>0&&!memcmp(rep.rxLast,saved.words,size_t(saved.length)*4);
             if(saved.length){
                 if(auto held=ReplayOntoNpc(a1,a2,a3,saved.words,static_cast<int>(saved.length),rxSlot,nullptr,poseUnavailable,nullptr,true)){
                     if(!ordinaryHold)gap(missingRole||poseUnavailable||len>0);
-                    return held;
+                    rememberBinding();return held;
                 }
             }
             gap(missingRole||poseUnavailable||len>0);

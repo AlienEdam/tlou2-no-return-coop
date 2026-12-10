@@ -55,6 +55,14 @@ inline void Remember(const Event& e,const Stamp& stamp,const nr_enemy::View& row
 enum class BindingStatus {Current, Moved, ComponentChanged, IdentityChanged, Issued};
 // Called only from a positively dead peer's roster path, with the actor resolved
 // through its current retail registry entry and the stock health class verified.
+inline bool SameDeathLife(const Key& prior,const Key& current){
+    return prior.scope==current.scope&&prior.target==current.target&&prior.victim.book==current.victim.book&&
+           prior.victim.generation==current.victim.generation&&prior.victim.entry==current.victim.entry;
+}
+inline bool MovedDeathContact(const Slot& slot,const Key& key,std::uintptr_t verifiedBody){
+    return encounter_join::MovedDeathBinding(slot.verifiedBody,slot.key.victim.entry,slot.key.victim.component,
+                                           verifiedBody,key.victim.entry,key.victim.component);
+}
 inline BindingStatus CheckDeathBinding(unsigned index,const Key& key,std::uintptr_t verifiedBody){
     std::lock_guard guard(lock);
     if(auto* exact=Bound(index,key)){
@@ -64,12 +72,10 @@ inline BindingStatus CheckDeathBinding(unsigned index,const Key& key,std::uintpt
     }
     if(index>=slots.size()||!key.victim)return BindingStatus::IdentityChanged;
     auto& slot=slots[index];
-    if(slot.key.scope!=key.scope||slot.key.target!=key.target||slot.key.victim.book!=key.victim.book||
-       slot.key.victim.generation!=key.victim.generation||slot.key.victim.entry!=key.victim.entry)
+    if(!SameDeathLife(slot.key,key))
         return BindingStatus::IdentityChanged;
     if(slot.issued)return BindingStatus::Issued;
-    if(!encounter_join::MovedDeathBinding(slot.verifiedBody,slot.key.victim.entry,slot.key.victim.component,
-                                          verifiedBody,key.victim.entry,key.victim.component))
+    if(!MovedDeathContact(slot,key,verifiedBody))
         return BindingStatus::ComponentChanged;
     slot.key.victim=key.victim;slot.verifiedBody=verifiedBody;
     return BindingStatus::Moved;

@@ -213,7 +213,11 @@ inline void Run(){
         Check(!ledger->Pending(life,wire,600,true),"confirmed terminal stage releases settlement");
         ledger->SettledStage(life,wire,600);
         ledger->Started(life,90,wire,11,{12,13,11,14,599,400,15});
-        const auto e=ledger->Playing(life,wire);
+        const auto e=ledger->ForDeath(life,wire,Cause::Finisher);
+        for(auto otherCause:{Cause::Gun,Cause::Headshot,Cause::Explosive,Cause::Unknown}){
+            Check(!ledger->ForDeath(life,0,otherCause).wire&&!ledger->ForDeath(life,wire,otherCause).wire,
+                  "a stock non-melee kill cannot inherit a playing victim clip on either settlement path");
+        }
         Check(e.wire==wire&&!ledger->Playing(recycled,wire).wire,"started role belongs to the same generation");
         Check(ledger->Hold(e,77,600,false,nullptr),"confirmed victim holds before attack and cancellation");
         Check(ledger->Hold(e,77,610,true,nullptr)&&ledger->Playing(life,wire).nativeZero,"native zero bypasses fallback");

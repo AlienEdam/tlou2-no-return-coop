@@ -23,6 +23,7 @@ struct Entry {
     Clip clip{};const char* refusal{};const char* fallback{};
     bool transition{},accepted{},afterDebit{},beforeSettlement{},issued{},nativeZero{},expired{};
 };
+inline bool Melee(hits::BlowCause cause){return cause==hits::BlowCause::Melee||cause==hits::BlowCause::Finisher;}
 struct Settlement {
     Key key{};Id hit{},wire{},first{},last{};
     hits::BlowCause cause{};bool stock{},transition{};
@@ -86,6 +87,10 @@ public:
         std::lock_guard g(lock_);Entry best{};
         for(const auto& e:entries_)if(e.key==key&&e.clip.action&&(!wire||wire==e.wire)&&e.wire>best.wire)best=e;
         return best;
+    }
+    Entry ForDeath(Key key,Id wire,hits::BlowCause cause){
+        if(!Melee(cause))return {};
+        return Playing(key,wire);
     }
     bool Hold(const Entry& expected,Id hit,Id now,bool zero,const char* interrupted){
         std::lock_guard g(lock_);auto* e=Find(expected.key.scope,expected.wire);
@@ -153,7 +158,6 @@ public:
     }
 };
 inline Ledger ledger;
-inline bool Melee(hits::BlowCause cause){return cause==hits::BlowCause::Melee||cause==hits::BlowCause::Finisher;}
 inline bool SameSample(Id cachedHandle,unsigned cachedGeneration,Id cachedEpoch,Id handle,unsigned generation,Id epoch){
     return handle&&generation&&epoch&&cachedHandle==handle&&cachedGeneration==generation&&cachedEpoch==epoch;
 }

@@ -123,7 +123,7 @@ encounter_join::DeathAttempt ServiceTerminalFinisher(Game& game,const nr_enemy::
     if(fp::stageFirst&&hp>0&&currentBody()&&FinisherPhysical(target)==tf::Physical::Released&&
        fp::ledger.Pending(key,wire,now,true)){result.held=true;return result;}
     if(fp::stageFirst)fp::ledger.SettledStage(key,wire,now,c.event.serial);
-    if(fp::ownsDeath&&PlayingVictimOwnsDeath(game.context,target,fp::ledger.Playing(key,wire),c.event.serial,hp,currentBody(),now)){
+    if(fp::ownsDeath&&PlayingVictimOwnsDeath(game.context,target,fp::ledger.ForDeath(key,wire,c.event.blow.cause),c.event.serial,hp,currentBody(),now)){
         result.held=true;return result;
     }
     result.issued=tf::Service(row.slot,c,live,hp,continuity,roles,[&](const lethal_contacts::Key& key,auto safe,P& why,bool& zero){

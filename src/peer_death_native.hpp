@@ -98,21 +98,21 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
     const fp::Key presentationKey{blowKey.scope,blowKey.target,row.key.book,subject.handle.generation};
     fp::Entry copied{};
     if(fp::ownsDeath&&infected&&ordinary&&target.Same()){
-        if(verifiedBody==subjectBody&&current(false,subject.handle.generation))
-            lethal_contacts::CheckDeathBinding(row.slot,blowKey,verifiedBody);
         hits::Blow contact{};std::uint64_t contactSerial{};
         {
             std::lock_guard guard(lethal_contacts::lock);
             if(row.slot<lethal_contacts::slots.size()){
                 const auto& s=lethal_contacts::slots[row.slot];
-                if(s.key==blowKey&&s.serial&&!s.issued&&!s.ambiguous&&(!row.reportedShot||row.reportedShot==s.serial)){
+                const bool moved=fp::Melee(s.hit.cause)&&verifiedBody&&verifiedBody==subjectBody&&
+                    lethal_contacts::SameDeathLife(s.key,blowKey)&&lethal_contacts::MovedDeathContact(s,blowKey,verifiedBody);
+                if((s.key==blowKey||moved)&&s.serial&&!s.issued&&!s.ambiguous&&(!row.reportedShot||row.reportedShot==s.serial)){
                     contactSerial=s.serial;contact=s.hit;
                 }
             }
         }
         fp::ledger.Track(presentationKey,contactSerial,0,contact.cause,GetTickCount64());
         if(fp::Melee(contact.cause)){
-            copied=fp::ledger.Playing(presentationKey,0);
+            copied=fp::ledger.ForDeath(presentationKey,0,contact.cause);
             if(copied.wire){
                 fp::ledger.Track(presentationKey,contactSerial,copied.wire,contact.cause,GetTickCount64());
                 float hp=-1;std::uintptr_t component{};
