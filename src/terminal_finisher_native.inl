@@ -49,6 +49,35 @@ inline void ObserveReturnedPhysicalInput(std::uintptr_t body){
             return FinisherPhysical(target)==tf::Physical::Released;
         },GetTickCount64());
 }
+// Called before either stock entry point, including the generic peer-death cancellation.
+inline bool PlayingVictimOwnsDeath(void* context,const peer_death_damage::Target& target,
+        const finisher_presentation::Entry& e,std::uint64_t hit,float hp,bool bound,std::uint64_t now){
+    namespace fp=finisher_presentation;namespace mem=native_join::native;
+    if(!fp::ownsDeath||!e.wire||!e.clip.action)return false;
+    const char* why=nullptr;
+    victim_roots::Action action{};std::array<mem::Handle,4> roles{};std::uint64_t clip{};
+    const auto& actor=target.actor;
+    if(!bound||!target.Same()||actor.handle.slot!=e.clip.slot||actor.handle.generation!=e.key.generation)
+        why="binding or connection changed";
+    else if(hp==0)return fp::ledger.Hold(e,hit,now,true,nullptr);
+    else if(!(hp>0))why="health unavailable";
+    else if(FinisherPhysical(target)!=terminal_finisher::Physical::Released)why="physical role or unavailable";
+    else if(!victim_roots::ReadCurrent(actor,target.body,action)||action.instance!=e.clip.action||
+       action.name!=e.clip.move||action.generation!=e.clip.generation||!mem::Read(action.instance+0x1108,roles)||
+       roles[1]!=actor.handle||roles[0]!=mem::Seat(1)||!victim_roots::NoActor(roles[2])||!victim_roots::NoActor(roles[3])||
+       !victim_roots::RoleClip(tw_player_dodge_root::CurrentDefinition(action),1,clip)||clip!=e.clip.clip)why="victim action interrupted";
+    else{
+        const auto phase=bystander::clips::Script{base,context}.CurrentPhase(actor.id,clip);
+        if(!phase||!std::isfinite(*phase)||*phase<0)why="victim phase unavailable";
+        else if(*phase>=1.f)why="victim clip ended";
+        else{
+            victim_roots::Action again{};
+            if(!target.Same()||!victim_roots::ReadCurrent(actor,target.body,again)||again!=action)
+                why="victim action changed during phase readback";
+        }
+    }
+    return fp::ledger.Hold(e,hit,now,false,why);
+}
 template<class Current>
 encounter_join::DeathAttempt ServiceTerminalFinisher(Game& game,const nr_enemy::View& row,const nr_enemy::Link& link,Current current){
     namespace tf=terminal_finisher;namespace mem=native_join::native;using P=hits::ShotPrecondition;
@@ -68,7 +97,7 @@ encounter_join::DeathAttempt ServiceTerminalFinisher(Game& game,const nr_enemy::
             (!c.relocatedHuman||(enemy_animation::Family(target.body)==2&&row.reportedShot==c.event.serial&&
                 guest_combat::PriorHandleCurrentOrVacant(c.original.stamp,a)))&&!practice::Exact(a.id,target.component);
     };
-    if(currentBody())guest_combat::ReadHealth(base,a,target.body,target.component,component,hp);
+    if(currentBody()&&!guest_combat::ReadHealth(base,a,target.body,target.component,component,hp))hp=-1;
     const auto continuity=[&](const hits::Stamp& prior){
         return prior.book==live.stamp.book&&prior.generation==a.handle.generation&&
             guest_combat::PriorHandleCurrentOrVacant(prior,a)&&currentBody();
@@ -87,6 +116,16 @@ encounter_join::DeathAttempt ServiceTerminalFinisher(Game& game,const nr_enemy::
         }
         return role;
     };
+    namespace fp=finisher_presentation;
+    const fp::Key key{life.scope,life.target,life.book,life.generation};
+    const auto wire=c.event.finisher.wire;
+    if(fp::stageFirst||fp::ownsDeath)fp::ledger.Track(key,c.event.serial,wire,c.event.blow.cause,now);
+    if(fp::stageFirst&&hp>0&&currentBody()&&FinisherPhysical(target)==tf::Physical::Released&&
+       fp::ledger.Pending(key,wire,now,true)){result.held=true;return result;}
+    if(fp::stageFirst)fp::ledger.SettledStage(key,wire,now,c.event.serial);
+    if(fp::ownsDeath&&PlayingVictimOwnsDeath(game.context,target,fp::ledger.ForDeath(key,wire,c.event.blow.cause),c.event.serial,hp,currentBody(),now)){
+        result.held=true;return result;
+    }
     result.issued=tf::Service(row.slot,c,live,hp,continuity,roles,[&](const lethal_contacts::Key& key,auto safe,P& why,bool& zero){
         const bool prepareRagdoll=role==tf::Physical::Released;
         const auto fresh=[&]{
@@ -111,6 +150,8 @@ encounter_join::DeathAttempt ServiceTerminalFinisher(Game& game,const nr_enemy::
         if(zero&&role==tf::Physical::Target)tf::releases.Arm(row.slot,life,c.event.serial,captured);
         return entered;
     },now);
+    if(result.issued&&fp::ownsDeath)fp::ledger.Issued(key,wire);
+    if(result.issued&&(fp::stageFirst||fp::ownsDeath))fp::ledger.Track(key,c.event.serial,wire,c.event.blow.cause,now,true);
     result.held=!result.issued;
     return result;
 }

@@ -192,6 +192,7 @@ class EnemyBook {
 public:
     enum class TerminalCredit { Unavailable, Conflict, New, Existing, AlreadyDead, Duplicate };
     enum class TerminalObservation { Notice, NativeDeath, Recycled };
+    inline static void (*presentationDeath)(std::uint64_t,std::uint64_t,const nr_enemy::View&,bool,std::uint64_t){};
     inline static void (*terminalObservation)(const nr_enemy::View&,TerminalObservation,std::uint64_t){};
     using NoticeVisual=GuestNoticeVisual(*)(const nr_enemy::Key&,unsigned,std::uint64_t,std::uint32_t,std::uint64_t);
 private:
@@ -299,6 +300,8 @@ private:
     void Note(EnemyEventKind kind,const Mine& m,std::uint64_t now,std::uint64_t value=0,PeerDeathDamage damage={},const char* roleEvidence=nullptr) {
         if(kind==EnemyEventKind::Dead){
             settlements_.Dead(m.deathReceipt,now);
+            if(presentationDeath&&m.boundHostBoot&&m.boundGuestBoot)
+                presentationDeath(m.boundHostBoot,m.boundGuestBoot,ViewLocked(static_cast<unsigned>(&m-mine_.data())),role_==Role::Host,now);
             if(m.terminalFinisher&&terminalObservation)
                 terminalObservation(ViewLocked(static_cast<unsigned>(&m-mine_.data())),TerminalObservation::NativeDeath,now);
         }

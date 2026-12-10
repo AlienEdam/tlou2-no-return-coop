@@ -1,5 +1,7 @@
 #pragma once
 #include "../src/player_draw_evidence.hpp"
+#include "../src/finisher_presentation.hpp"
+#include <memory>
 
 namespace r276_tests {
 struct Settlement : r194_tests::Scene {
@@ -169,6 +171,98 @@ inline void Run(){
     hold[8]=.25f;Check(ReferenceJoint(hold,rest)==Fact::No,"valid stationary non-reference pose");
     Check(Fault(Fact::Yes,Fact::No)==Fact::No&&Fault(Fact::No,Fact::No)==Fact::Yes&&
           Fault(Fact::Unknown,Fact::Yes)==Fact::Yes&&Fault(Fact::Yes,Fact::Unknown)==Fact::Unknown,"single-draw abnormal and unknown outcomes");
+    const std::array<std::uint32_t,14> copied{0x20003,2,0x60007,0,0x9000,0,1,0,0x4000f,1,0,0,0x20004,0};
+    Check(RecordedLayer(copied,body)==Fact::Yes&&OutputLayer(copied,body)==Fact::Unknown,"follow the native output slot copy");
+    const std::array<std::uint32_t,18> additive{0x20003,2,0x60007,0,0x9000,0,0,0,
+        0x2000d,1,0x60008,0,1,0,2,0x3f800000,0x20004,0};
+    Check(RecordedLayer(additive,body)==Fact::Yes,"additive overlay keeps a contributing base at full weight");
+    auto replaceBase=additive;replaceBase[14]=1;
+    Check(RecordedLayer(replaceBase,body)==Fact::No,"full ordinary replacement uses the empty overlay");
+    const std::array<std::uint32_t,18> savedProgram{0x20003,1,0x60007,0,0x9000,0,0,0,
+        0x40022,0,111,0,0x40021,0,222,0,0x20004,0};
+    Fact stored{};bool complete{};
+    const auto readStore=[&](std::uint64_t node,bool write,Fact f){
+        if(write&&node==111)stored=f;
+        return !write&&node==222?stored:Fact::Unknown;
+    };
+    Check(RecordedLayer(savedProgram,body,readStore,complete)==Fact::Yes&&complete,"capture and restore from the same playback store");
+    auto foreign=savedProgram;foreign[14]=333;
+    Check(RecordedLayer(foreign,body,readStore,complete)==Fact::Unknown&&complete,"foreign snapshot cannot inherit a layer");
+    Check(PartialReference(Fact::Yes,Fact::No)==Fact::Yes&&PartialReference(Fact::Yes,Fact::Yes)==Fact::No&&
+          PartialReference(Fact::Yes,Fact::Unknown)==Fact::Unknown,"upper near reference distinguishes partial, full and unreadable");
+    auto invalid=copied;invalid[10]=2;
+    Check(RecordedLayer(invalid,body)==Fact::Unknown,"invalid copy destination remains unknown");
+    hold=rest;hold[4]=.052336f;hold[7]=.99863f;
+    Check(NearReferenceRotation(hold,rest)==Fact::Yes&&ReferenceJoint(hold,rest)==Fact::No,"small angle is a partial-reference candidate");
+    hold[4]=.1f;hold[7]=.994987f;
+    Check(NearReferenceRotation(hold,rest)==Fact::No,"upper body outside tolerance");
+    hold[7]=std::numeric_limits<float>::quiet_NaN();
+    Check(NearReferenceRotation(hold,rest)==Fact::Unknown,"unreadable upper body");
+    namespace fp=standalone::finisher_presentation;
+    using Cause=standalone::hits::BlowCause;
+    Check(!fp::stageFirst&&!fp::ownsDeath&&!fp::noEmptyPose,"all presentation changes default off");
+    fp::Key life{{1,2,3,4},{5,0,6,7},8,9};
+    auto recycled=life;++recycled.generation;
+    auto otherRoom=life;++otherRoom.scope.encounter;
+    auto ledger=std::make_unique<fp::Ledger>();
+    for(const unsigned wire:{93u,95u}){
+        ledger->Receipt(life,90,wire,11,100);
+        Check(ledger->Pending(life,wire,599,true)&&!ledger->Pending(otherRoom,wire,599,false)&&
+              !ledger->Pending(recycled,wire,599,false),"one exact pending debit within original deadline");
+        ledger->Decide(life.scope,wire,599,true,nullptr,true);
+        Check(!ledger->Pending(life,wire,600,true),"confirmed terminal stage releases settlement");
+        ledger->SettledStage(life,wire,600);
+        ledger->Started(life,90,wire,11,{12,13,11,14,599,400,15});
+        const auto e=ledger->ForDeath(life,wire,Cause::Finisher);
+        for(auto otherCause:{Cause::Gun,Cause::Headshot,Cause::Explosive,Cause::Unknown}){
+            Check(!ledger->ForDeath(life,0,otherCause).wire&&!ledger->ForDeath(life,wire,otherCause).wire,
+                  "a stock non-melee kill cannot inherit a playing victim clip on either settlement path");
+        }
+        Check(e.wire==wire&&!ledger->Playing(recycled,wire).wire,"started role belongs to the same generation");
+        Check(ledger->Hold(e,77,600,false,nullptr),"confirmed victim holds before attack and cancellation");
+        Check(ledger->Hold(e,77,610,true,nullptr)&&ledger->Playing(life,wire).nativeZero,"native zero bypasses fallback");
+        auto positive=std::make_unique<fp::Ledger>();
+        positive->Started(life,90,wire,11,e.clip);
+        Check(positive->Hold(e,77,600,false,nullptr)&&positive->Hold(e,77,1248,false,nullptr)&&
+              !positive->Hold(e,77,1249,false,nullptr),"deadline is measured from the start of the signed victim clip");
+        unsigned cancels{},entries{};
+        const auto stock=[&]{
+            return ej::SettlePeerDeath({},[]{return ej::DeathReading{ej::MeleeAtDeath::ReplicaPair,{1,2,3,4,9,10}};},
+                [&](const auto&){++cancels;return true;},[&]{++entries;return true;},[](bool){return true;});
+        };
+        if(!ledger->Hold(e,77,611,true,nullptr))stock();
+        Check(!entries&&!cancels,"recorded native-zero case reaches neither AbortExact nor stock");
+        if(!positive->Hold(e,77,1250,false,nullptr)){
+            const auto first=stock();
+            if(!first.issued)ej::SettlePeerDeath(first.released,[]{return ej::DeathReading{ej::MeleeAtDeath::Free,{}};},
+                [&](const auto&){++cancels;return true;},[&]{++entries;return true;},[](bool){return true;});
+        }
+        Check(entries==1&&cancels==1,"positive HP after the bound reaches the existing release and one stock entry");
+        positive->Issued(life,wire);
+        auto repeat=e.clip;repeat.started+=100;
+        positive->Started(life,90,wire+1000,11,repeat);
+        Check(positive->Playing(life,wire+1000).clip.started==e.clip.started,"repeated signed sample cannot extend the same native allocation");
+        Check(positive->Playing(life,wire).issued&&!positive->Hold(e,77,1250,false,nullptr),"fallback cannot reenter hold after issue");
+    }
+    ledger->Receipt(life,130,132,11,400);
+    ledger->Receipt(life,130,132,11,750);
+    Check(!ledger->Pending(life,132,901,true)&&!ledger->Playing(life,132).wire&&
+          !ledger->Playing(life,182).wire,"duplicate cannot renew deadline, refused and missing have no attack hold");
+    for(auto why:{"physical role or unavailable","binding or connection changed","victim action interrupted","victim clip ended"}){
+        fp::Ledger& fresh=*ledger;
+        static unsigned wire=300; ++wire;
+        fresh.Started(life,wire,wire,11,{12,13,11,14,100,600,15});
+        auto e=fresh.Playing(life,wire);
+        Check(!fresh.Hold(e,99,101,false,why),"interrupt, rescue, disconnect or end delegates immediately");
+    }
+    Check(!fp::Melee(Cause::Gun)&&!fp::Melee(Cause::Headshot)&&!fp::Melee(Cause::Explosive)&&!fp::Melee(Cause::Unknown)&&
+          fp::Melee(Cause::Melee)&&fp::Melee(Cause::Finisher),"gun, explosive and untyped fire skip melee ownership");
+    Check(fp::SameSample(20,2,4,20,2,4)&&!fp::SameSample(20,2,4,21,2,4)&&!fp::SameSample(20,2,4,20,3,4)&&
+          !fp::SameSample(20,2,4,20,2,5),"only a continuous handle, generation and stream may recover a partner pose");
+    standalone::player_draw::Offer(1,{992,1,2,3,0,true},100);
+    Check(standalone::player_draw::watches[1].load().through==2100,"partner exit includes the full two-second reference window");
+    std::puts("PASS r368 switched stage settlement, victim clip ownership and partner pose continuity");
+    std::puts("PASS r368 player draw follows slot copies and measures upper-body reference rotations");
     std::puts("PASS r276 player draws distinguish an empty layer, the reference pose, a valid hold and unknown evidence");
 }
 }

@@ -551,3 +551,6 @@ PASS r369 exact-frame emitter lifetime, slot reuse, skipped frame and bounded re
 PASS r369 real particle hook preserves stock success failure and last error across scoped and nearby worker calls
 PASS r370 all 16 archived host rescue predicates
 PASS r370 stock struggle event getter and row scan
+PASS r368 player draw follows slot copies and measures upper-body reference rotations
+PASS r368 switched stage settlement, victim clip ownership and partner pose continuity
+PASS r368 recorded finisher starts settle once through the native roster and stock reservation

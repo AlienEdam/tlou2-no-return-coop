@@ -11,7 +11,7 @@ struct NativeZeroWriter {
         return static_cast<float>(hp.whole)+hp.fraction;
     }
     NativeZeroWriter(void* hp,void* address,const char* route):caller(reinterpret_cast<std::uintptr_t>(address)),method(route){
-        if(!activeHost.load(std::memory_order_relaxed))return;
+        if(!activeHost.load(std::memory_order_relaxed)&&!(finisher_presentation::ownsDeath&&activeGuest.load(std::memory_order_relaxed)))return;
         const auto error=GetLastError();
         component=reinterpret_cast<std::uintptr_t>(hp);before=Health(component);
         if(before>0)parent=active.Set(this);
@@ -48,6 +48,20 @@ struct NativeZeroWriter {
                VerifiedDeathBody(native::game,c.life.target.hostId,c.current.stamp)==c.current.body){
                 row.scope=c.life.scope;row.target=c.life.target;row.generation=c.life.generation;row.actor=c.current.body;
                 row.hit=c.event.serial;
+            }
+            if(!d&&finisher_presentation::ownsDeath){
+                const auto link=enemies::CurrentLink();
+                const auto e=finisher_presentation::ledger.ForComponent(component,Scope(link),row.tick);
+                if(e.wire&&link.Fresh(row.tick)){
+                    const auto victim=link.host?e.key.target.hostId:e.key.target.guestId;
+                    const Actor actor{{e.clip.slot,e.key.generation},victim};
+                    const auto body=native::Resolve(actor.handle);
+                    std::uintptr_t stable{};
+                    if(actor.Matches(body)&&native::Read(body+0x610,stable)&&stable==component){
+                        finisher_presentation::ledger.Hold(e,e.hit,row.tick,true,nullptr);
+                        row.scope=e.key.scope;row.target=e.key.target;row.generation=e.key.generation;row.actor=body;
+                    }
+                }
             }
             lethal_contacts::RecordZero(row);
         }

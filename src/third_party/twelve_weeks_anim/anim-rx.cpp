@@ -279,6 +279,14 @@ struct SnapStore {
 // process lifetime and never freed or re-bound - that is what makes them immune to the async
 // anim-job teardown races that have already produced three crashes in this project.
 struct SnapNode { SnapStore a, b; };
+int NetReplayStoreIndex(int slot,uintptr_t operand,bool capture){
+    if(slot<0||slot>=kMaxNetPlayers||!operand)return -1;
+    const auto* node=static_cast<const SnapNode*>(s_replay[slot].snapshotOwner);
+    if(!node)return -1;
+    if(operand==reinterpret_cast<uintptr_t>(capture?&node->a.cap:&node->a.rst))return 0;
+    if(operand==reinterpret_cast<uintptr_t>(capture?&node->b.cap:&node->b.rst))return 1;
+    return -1;
+}
 
 // The id the interpreter itself compares: hierarchy = *(u64*)(skel+0x50), id = *(u32*)(hier+4).
 // NOT skel+0x38 (ND's cached copy).
@@ -603,7 +611,7 @@ static int EmitBlendTail(uint32_t* out, SnapNode& n, long current, uint32_t tCur
 // success, or 0 to send the hook down its hold-last-good / bind-pose ladder.
 uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_t* in,
     int len, int rxSlot, const ReplaySample* fresh, bool& poseUnavailable,
-    const standalone::clicker_pose::Demand* performer,bool recovery) {
+    const standalone::clicker_pose::Demand* performer,bool recovery,bool* emptySample) {
     uintptr_t buf = Rd<uintptr_t>(a3);
     uint32_t  cursorIn = Rd<uint32_t>(a3 + 12);
     if (!San(buf)) return 0;
@@ -866,7 +874,7 @@ uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_
             !standalone::r97_players::StillDrawingPerformer(rep.npcObj,ac,*performer)))return 0;
         if (recovery&&!standalone::clicker_pose::UsableRecovery(drawn,[](uint64_t sid){
             return static_cast<bool>(nr_player_face::FindTrack(sid));
-        }))return 0;
+        })){if(emptySample)*emptySample=true;return 0;}
     }
     if (!SafeRW(buf + 4ull * cursorIn, out, (size_t)oi * 4, true)) return 0;
     Wr<uint32_t>(a3 + 12, cursorIn + (uint32_t)oi);

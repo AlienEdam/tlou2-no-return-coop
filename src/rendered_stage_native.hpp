@@ -773,7 +773,48 @@ inline TerminalPass PlaceGrabPartnerRig(std::uintptr_t actor,Id now){
     if(sameLayout())victim_root::Replace<anim::MaxBones>(buffers,corrected,original,solve);
     ++by::grabRigMissed;return outcome("write failed or lease changed during write");
 }
-inline player_draw::Fact ReferencePose(std::uintptr_t actor,Id instance){
+inline player_draw::Fact UpperBodyReference(Id res,Id locals,Id rest,unsigned core){
+    using native_join::menu::Sid;
+    using player_draw::Fact;
+    constexpr std::array joints{Sid("spinec"),Sid("l_clavicle"),Sid("r_clavicle"),Sid("l_shoulder"),
+                                Sid("r_shoulder"),Sid("l_elbow"),Sid("r_elbow")};
+    Id names{};unsigned named{};
+    if(!mem::Read(res+0x68,names)||!names||!mem::Read(res+0x44,named)||!named||named>4096)return Fact::Unknown;
+    struct Mapping { Id names{};unsigned core{};std::array<unsigned,joints.size()> index{}; };
+    thread_local std::array<Mapping,2> cache{};
+    thread_local unsigned next{};
+    auto matches=[&](const Mapping& m){
+        if(m.names!=names||m.core!=core)return false;
+        for(size_t j=0;j<joints.size();++j){
+            Id name{};
+            if(m.index[j]>=named||!mem::Read(names+16ull*m.index[j],name)||name!=joints[j])return false;
+        }
+        return true;
+    };
+    auto found=std::find_if(cache.begin(),cache.end(),matches);
+    if(found==cache.end()){
+        Mapping m{names,core};m.index.fill(core);
+        for(unsigned i=0;i<core&&i<named;++i){
+            Id name{};if(!mem::Read(names+16ull*i,name))return Fact::Unknown;
+            for(size_t j=0;j<joints.size();++j)if(name==joints[j]){
+                if(m.index[j]!=core)return Fact::Unknown;
+                m.index[j]=i;
+            }
+        }
+        if(std::find(m.index.begin(),m.index.end(),core)!=m.index.end())return Fact::Unknown;
+        found=cache.begin()+(next++%cache.size());*found=m;
+    }
+    auto result=Fact::Yes;
+    for(const auto i:found->index){
+        animation::Bone actual{},reference{};
+        if(!mem::Read(locals+i*sizeof(actual),actual)||!mem::Read(rest+i*sizeof(reference),reference))return Fact::Unknown;
+        auto joint=player_draw::NearReferenceRotation(actual,reference);
+        if(joint==Fact::No)return joint;
+        if(joint==Fact::Unknown)result=joint;
+    }
+    return result;
+}
+inline player_draw::Fact ReferencePose(std::uintptr_t actor,Id instance,player_draw::Fact& upper){
     using player_draw::Fact;
     Id res{},hier{},mirror{},locals{};unsigned count{},bonesOffset{},reference{};std::uint16_t core{};
     if(!instance||!mem::Read(instance+0x28,res)||!res||!mem::Read(res+0x48,count)||count>animation::MaxBones||
@@ -789,27 +830,38 @@ inline player_draw::Fact ReferencePose(std::uintptr_t actor,Id instance){
         if(joint==Fact::No){result=joint;break;}
         if(joint==Fact::Unknown)result=joint;
     }
-    return mem::Read(actor+0x1c0,mirror)&&mirror==instance&&mem::Read(instance+0x28,mirror)&&mirror==res&&
-           mem::Read(instance+0xd8,mirror)&&mirror==hier&&mem::Read(instance+0xe0,mirror)&&mirror==locals?result:Fact::Unknown;
+    const auto partial=UpperBodyReference(res,locals,hier+reference,core);
+    if(!mem::Read(actor+0x1c0,mirror)||mirror!=instance||!mem::Read(instance+0x28,mirror)||mirror!=res||
+       !mem::Read(instance+0xd8,mirror)||mirror!=hier||!mem::Read(instance+0xe0,mirror)||mirror!=locals)return Fact::Unknown;
+    upper=partial;
+    return result;
 }
 inline void PlayerDraw(std::uintptr_t actor,bool physical,Id now){
-    using player_draw::Fact;const unsigned seat=physical?0:1;const auto watch=player_draw::watches[seat].load();
+    using player_draw::Fact;const unsigned seat=physical?0:1;const auto watch=player_draw::DrawWatch(seat,now);
     if(!watch.scope||watch.scope!=enemies::scopeVersion||now>watch.through||!enemies::worldActive)return;
     const auto h=mem::Seat(seat);const auto frame=RenderFrame();Id id{},rig{},component{};
     if(!frame||!actor||!mem::Read(actor+0xc0,id)||!Current({actor,h.slot,h.generation},id))return;
     const auto vis=QueryVisibility(actor,component);const auto visible=!vis.known?Fact::Unknown:vis.visible?Fact::Yes:Fact::No;
     const auto graph=player_draw::graphs[seat].load();
-    auto layer=Fact::Unknown,reference=Fact::Unknown;
-    if(visible==Fact::Yes&&mem::Read(actor+0x1c0,rig)&&rig){
+    auto layer=Fact::Unknown,reference=Fact::Unknown,upper=Fact::Unknown;
+    auto evidence=player_draw::LayerEvidence::NoJob;
+    if(mem::Read(actor+0x1c0,rig)&&rig){
         if(graph.actor==actor&&graph.frame==frame&&graph.rig==rig&&graph.generation==h.generation&&
-           graph.scope==watch.scope&&graph.wire==watch.wire&&graph.serial&&
-           player_draw::NR_CompletedProgram[seat].load()==graph.serial)layer=graph.layer;
-        reference=ReferencePose(actor,rig);
+           graph.scope==watch.scope&&graph.wire==watch.wire){
+            if(!graph.serial)evidence=player_draw::LayerEvidence::Unclassified;
+            else if(player_draw::NR_CompletedProgram[seat].load()!=graph.serial)evidence=player_draw::LayerEvidence::Incomplete;
+            else{
+                layer=graph.layer;
+                evidence=layer==Fact::Unknown?(graph.bodyPredicate?player_draw::LayerEvidence::BodyPredicate:
+                        graph.maskPredicate?player_draw::LayerEvidence::MaskPredicate:player_draw::LayerEvidence::UnknownSource):player_draw::LayerEvidence::Classified;
+            }
+        }
+        reference=ReferencePose(actor,rig,upper);
     }
     const auto state=tw_player_paired::Classify(mem::game,actor);
     const auto ordinary=state==tw_player_paired::State::Unverified?Fact::Unknown:state==tw_player_paired::State::Ordinary?Fact::Yes:Fact::No;
-    if(frame==RenderFrame()&&Current({actor,h.slot,h.generation},id)&&watch==player_draw::watches[seat].load()&&watch.scope==enemies::scopeVersion)
-        player_draw::journal.Draw({watch,actor,h.slot,h.generation,frame,frame,now,now,seat,visible,layer,reference,ordinary});
+    if(frame==RenderFrame()&&Current({actor,h.slot,h.generation},id)&&watch==player_draw::DrawWatch(seat,now)&&watch.scope==enemies::scopeVersion)
+        player_draw::journal.Draw({watch,actor,h.slot,h.generation,frame,frame,now,now,seat,visible,layer,reference,ordinary,upper,evidence});
 }
 inline void CompletedHumanPlayerDraw(std::uintptr_t actor,bool physical){
     if(human_melee_trace::enabled.load(std::memory_order_relaxed)){

@@ -385,9 +385,67 @@ inline void DrawHandbacks(){
     std::puts("PASS r366 confirmed finisher handback and next ordinary draw in newest and matched");
     std::puts("PASS r362 render, script handback, signed stage and late END across both seats and three frame-rate pairs");
 }
+// The archived victim readbacks for wires 93 and 95 establish the native start.
+// Exercise both possible native HP outcomes against the real credit book and stock reservation.
+struct ClipSettlementHost : Host {
+    using Host::Host;
+    standalone::finisher_presentation::Ledger presentation;
+    bool clipEnded{};unsigned holds{},transitions{};
+    template<class Current> ej::DeathAttempt MirrorPeerDeath(std::uint64_t id,std::uint64_t peer,
+            const ej::DeathAction& previous,Current current){
+        const auto row=Row();
+        const auto clip=presentation.ForDeath({e.scope,e.target,row.key.book,originalGeneration},e.finisher.wire,e.blow.cause);
+        if(clip.wire&&presentation.Hold(clip,e.serial,now,hp==0,clipEnded?"victim clip ended":nullptr)){
+            ++holds;ej::DeathAttempt result{};result.held=true;result.recheckBeforeDamage=true;return result;
+        }
+        return Host::MirrorPeerDeath(id,peer,previous,current);
+    }
+    void Frame(){
+        const auto prior=Row().killed;
+        book->AfterStandaloneFrame(*this,ej::VmCallSite,1);
+        if(!prior&&Row().killed)++transitions;
+        CheckWave();
+    }
+};
+inline void RecordedClipSettlements(){
+    constexpr RecordedContact starts[]{
+        {1ULL,2449302403586805893ULL,15299016089986856201ULL,1ULL,1ULL,8410816843716098218ULL,3ULL,8419394187464436002ULL,8419394187464436002ULL,34628ULL,38663ULL,88ULL,5ULL,93ULL,493658760041231124ULL,13ULL,14373038215927900109ULL,10.0,10.0,93439078ULL,93439062ULL,0ULL,795152392362633780ULL,4731576851523064348ULL,10379155562923261742ULL,12768149704274710631ULL,493658760041231124ULL,49488ULL,49488ULL,0ULL,Physical::Released},
+        {1ULL,2449302403586805893ULL,15299016089986856201ULL,1ULL,1ULL,8410816843716098218ULL,4ULL,8419388689906294947ULL,8419388689906294947ULL,43843ULL,47544ULL,95ULL,0ULL,95ULL,12537608447685518181ULL,16ULL,14373038215927900109ULL,10.0,10.0,93449968ULL,93449984ULL,0ULL,0ULL,0ULL,9112370508718676957ULL,4005594353644245792ULL,12537608447685518181ULL,56001ULL,56001ULL,0ULL,Physical::Released},
+    };
+    for(auto recorded:starts)for(bool pairZeros:{false,true}){
+        auto c=recorded;
+        if(pairZeros)++c.hostBoot; // Give the independent outcome a fresh authenticated session.
+        auto host=std::make_unique<ClipSettlementHost>(c);auto& f=*host;
+        f.SetRole(Physical::Released);
+        namespace fp=standalone::finisher_presentation;
+        const bool previous=fp::stageFirst.exchange(true);
+        f.ReceiveStage(StageWire(c));f.channel.Receive(HitWire(f.e),f.now);f.Drain();f.Notice();
+        melee::Move signedMove{};signedMove.serial=c.wire;signedMove.episode=c.episode;signedMove.name=c.move;
+        signedMove.spawner=c.spawner;signedMove.ordinal=c.occurrence;signedMove.hostId=c.hostId;signedMove.guestId=c.guestId;
+        signedMove.phase.index=c.phase;signedMove.performers.emplace();signedMove.performers->player.role=static_cast<std::uint8_t>(c.role);
+        auto wrong=signedMove;++wrong.serial;
+        const auto row=f.Row();
+        Check(row.terminalFinisher==c.serial&&row.alive&&row.peerKilled&&
+              player_dodge::OwnTerminalDebit(row,f.link,signedMove,f.now)&&!player_dodge::OwnTerminalDebit(row,f.link,wrong,f.now)&&
+              !player_dodge::OwnTerminalDebit(row,f.link,signedMove,f.now+501),"only the exact live signed stage passes its own debit before expiry");
+        fp::stageFirst=previous;
+        Check(!player_dodge::OwnTerminalDebit(row,f.link,signedMove,f.now),"stage-first off keeps the original refusal");
+        f.presentation.Started({f.e.scope,f.e.target,f.Row().key.book,c.generation},c.episode,c.wire,c.move,
+            {c.victimAllocation,f.bound.stamp.entry,c.victimMove,c.victimClip,c.end,1000,c.victimAllocation});
+        f.now=(std::max)(f.now,c.end)+32;f.Frame();
+        Check(f.holds&&f.advances==1&&!f.deaths&&!f.writes,"one credit while the signed victim plays");
+        if(pairZeros)f.Attack(f.hp);
+        f.clipEnded=true;
+        for(unsigned step=0;step<6;++step){f.now+=ej::EnemyPollMs+1;f.Frame();}
+        Check(f.writes==unsigned(!pairZeros)&&f.deaths==1&&f.advances==1&&f.transitions==1,
+              "recorded clip settles with one HP zero, one credit and one native roster transition");
+    }
+    std::puts("PASS r368 recorded finisher starts settle once through the native roster and stock reservation");
+}
 inline void Run(){
     DrawHandbacks();
     const auto originalLookup=tf::lookup;
+    RecordedClipSettlements();
     unsigned totalDeaths{},totalAdvances{},runTwoNotices{},victimEntries{};
     for(const auto& c:contacts){
         auto host=std::make_unique<Host>(c);auto& f=*host;const auto wire=HitWire(f.e);auto stage=StageWire(c);

@@ -47,6 +47,73 @@ Fact OutputLayer(std::span<const std::uint32_t> words,Resolve bodyClip,bool exac
     }
     return Fact::Unknown;
 }
+// Diagnostic only. Follow the completed body graph without changing recovery decisions.
+template<class Resolve,class Snapshot>
+Fact RecordedLayer(std::span<const std::uint32_t> words,Resolve resolve,Snapshot snapshot,bool& complete,bool assumeFeatherCoverage=false){
+    complete=false;
+    std::array<Fact,64> slots{};
+    if(words.size()<4||words.front()!=0x20003||!words[1]||words[1]>slots.size())return Fact::Unknown;
+    const auto count=words[1];
+    for(size_t at=2;at<words.size();){
+        const auto* c=words.data()+at;
+        const auto op=c[0]&0xffffu,n=c[0]>>16;
+        if(!n||n>words.size()-at)return Fact::Unknown;
+        if(op==4){
+            complete=n==2&&at+n==words.size();
+            return complete?slots[0]:Fact::Unknown;
+        }
+        if(op==7&&n==6&&c[4]<count){
+            const auto asset=Id{c[2]}|(Id{c[3]}<<32);
+            slots[c[4]]=asset&&std::isfinite(std::bit_cast<float>(c[5]))?resolve(asset):Fact::Unknown;
+        }else if(op==15&&n==4&&c[1]<count&&c[2]<count){
+            slots[c[2]]=slots[c[1]];
+        }else if((op==11||op==13)&&n==2&&c[1]<count){
+            slots[c[1]]=Fact::No;
+        }else if((op==0x21||op==0x22)&&n==4&&c[1]<count){
+            const auto node=Id{c[2]}|(Id{c[3]}<<32);
+            const auto fact=snapshot(node,op==0x22,slots[c[1]]);
+            if(op==0x21)slots[c[1]]=fact;
+        }else if((op==8||op==9)&&n==(op==8?6u:12u)&&c[1]<count&&c[2]<count&&c[3]<count){
+            const float w=std::bit_cast<float>(c[5]);
+            if(!std::isfinite(w)||w<0||w>1)return Fact::Unknown;
+            const auto a=slots[c[1]],b=slots[c[2]];
+            auto out=Fact::Unknown;
+            if(c[4]==1||c[4]==2){
+                const bool additive=c[4]==2;
+                if(w==0||c[1]==c[2])out=a;
+                else if(a==Fact::No&&b==Fact::No)out=Fact::No;
+                else if(a==Fact::Yes&&(additive||w<1))out=Fact::Yes;
+                else if(op==8||assumeFeatherCoverage){
+                    if(!additive&&w==1)out=b;
+                    else if(b==Fact::Yes)out=Fact::Yes;
+                }
+                // A nonzero feather mask can still exclude every body channel
+                // supplied by the overlay. Its presence alone proves nothing.
+            }
+            slots[c[3]]=out;
+        }else if(op==25&&n>=4){
+            const auto kind=Id{c[2]}|(Id{c[3]}<<32);
+            // These IK modifiers work on existing pose slots. Other plugins have opaque outputs.
+            if(!((n==10&&(kind==0xae11f3fb9eb0b934ULL||kind==0x1af9425621463f95ULL))||
+                 (n==16&&kind==0x0bd2e9d87d2e194aULL)))return Fact::Unknown;
+        }else if(!((op==10&&n==2&&c[1]<count)||
+                    (op==0x1b&&n==4)||(op==0x1c&&n==2)||(op==0x1d&&n==6)))return Fact::Unknown;
+        at+=n;
+    }
+    return Fact::Unknown;
+}
+template<class Resolve>
+Fact RecordedLayer(std::span<const std::uint32_t> words,Resolve resolve){
+    bool complete{};
+    return RecordedLayer(words,resolve,[](Id,bool,Fact){return Fact::Unknown;},complete);
+}
+inline Fact NearReferenceRotation(const std::array<float,12>& a,const std::array<float,12>& b){
+    float aa=0,bb=0,dot=0;
+    for(unsigned i=4;i<8;++i){aa+=a[i]*a[i];bb+=b[i]*b[i];dot+=a[i]*b[i];}
+    if(!(aa>.98f&&aa<1.02f&&bb>.98f&&bb<1.02f))return Fact::Unknown;
+    // abs(dot) is cos(half the local angular difference). Allow eight degrees.
+    return std::abs(dot)>=0.99756405f*std::sqrt(aa*bb)?Fact::Yes:Fact::No;
+}
 inline Fact ReferenceJoint(const std::array<float,12>& a,const std::array<float,12>& b){
     float aa=0.f,bb=0.f,dot=0.f;
     for(unsigned i=0;i<12;++i){
@@ -66,17 +133,45 @@ extern "C" {
     extern EndPass NR_StockProgramEnd;
     std::uintptr_t __fastcall NR_ObserveProgramEnd(std::uintptr_t,std::uintptr_t);
 }
-struct Graph {Id actor{},generation{},frame{},rig{},scope{},wire{},serial{};Fact layer{};};
+struct Graph {Id actor{},generation{},frame{},rig{},scope{},wire{},serial{};Fact layer{};bool bodyPredicate{},maskPredicate{};};
 inline std::array<std::atomic<Watch>,2> watches{};
 inline std::array<std::atomic<Graph>,2> graphs{};
+// Independent wire counters on the two senders cannot order one another.
+inline std::atomic<Watch> ownerPartnerWatch{};
+inline Watch DrawWatch(unsigned seat,Id now){
+    auto watch=watches[seat].load();
+    if(seat==1&&(!watch.scope||now>watch.through)){
+        const auto owner=ownerPartnerWatch.load();
+        if(owner.scope&&now<=owner.through)return owner;
+    }
+    return watch;
+}
 inline void Offer(unsigned seat,Watch watch,Id now){
     auto prior=watches[seat].load();
     if(prior.scope==watch.scope&&prior.wire>watch.wire)return;
-    watch.through=now+(watch.ended?500:8000);watches[seat].store(watch);
+    // A signed finisher may run to its 15-second controller watchdog. Keep its two-second tail.
+    watch.through=now+(watch.ended?2000:17000);watches[seat].store(watch);
+}
+inline Fact PartialReference(Fact upper,Fact whole){
+    if(upper==Fact::No||whole==Fact::Yes)return Fact::No;
+    return upper==Fact::Yes&&whole==Fact::No?Fact::Yes:Fact::Unknown;
+}
+enum class LayerEvidence : unsigned char { NoJob, Unclassified, Incomplete, UnknownSource, BodyPredicate, MaskPredicate, Classified };
+inline const char* Name(LayerEvidence reason){
+    switch(reason){
+        case LayerEvidence::NoJob:return "no matching builder on this render";
+        case LayerEvidence::Unclassified:return "program unclassified or binding changed";
+        case LayerEvidence::Incomplete:return "program completion unobserved";
+        case LayerEvidence::UnknownSource:return "completed with unresolved blend, snapshot or producer";
+        case LayerEvidence::BodyPredicate:return "body asset identity or receiver hierarchy unverified";
+        case LayerEvidence::MaskPredicate:return "feather mask coverage on the delivered body unverified";
+        case LayerEvidence::Classified:return "completed and classified";
+    }
+    return "unknown";
 }
 struct Row {
     Watch stage{};Id actor{},handle{},generation{},first{},last{},firstTick{},lastTick{};
-    unsigned seat{};Fact visible{},layer{},reference{},ordinary{};
+    unsigned seat{};Fact visible{},layer{},reference{},ordinary{},upperReference{};LayerEvidence layerEvidence{};
 };
 class Journal {
     std::mutex guard_;
@@ -90,7 +185,7 @@ public:
         if(i<rows_.size()){
             auto& p=rows_[i];
             if(p.stage==r.stage&&p.actor==r.actor&&p.handle==r.handle&&p.generation==r.generation&&p.visible==r.visible&&
-               p.layer==r.layer&&p.reference==r.reference&&p.ordinary==r.ordinary&&r.first>=p.last&&r.first-p.last<=1){
+               p.layerEvidence==r.layerEvidence&&p.upperReference==r.upperReference&&p.layer==r.layer&&p.reference==r.reference&&p.ordinary==r.ordinary&&r.first>=p.last&&r.first-p.last<=1){
                 p.last=r.first;p.lastTick=r.firstTick;return;
             }
         }
@@ -106,7 +201,7 @@ public:
                <<",\"end\":"<<(s.ended?"true":"false")<<",\"physical\":"<<(r.seat==0?"true":"false")
                <<",\"body\":"<<r.actor<<",\"handle\":"<<r.handle<<",\"generation\":"<<r.generation<<",\"firstRender\":"<<r.first
                <<",\"lastRender\":"<<r.last<<",\"firstTick\":"<<r.firstTick<<",\"lastTick\":"<<r.lastTick
-               <<",\"ordinaryController\":"<<Json(r.ordinary)<<",\"visible\":"<<Json(r.visible)<<",\"contributingLayer\":"<<Json(r.layer)<<",\"referencePose\":"<<Json(r.reference)
+               <<",\"ordinaryController\":"<<Json(r.ordinary)<<",\"visible\":"<<Json(r.visible)<<",\"contributingLayer\":"<<Json(r.layer)<<",\"referencePose\":"<<Json(r.reference)<<",\"upperBodyNearReference\":"<<Json(r.upperReference)<<",\"partialReferencePose\":"<<Json(PartialReference(r.upperReference,r.reference))<<",\"layerEvidence\":\""<<Name(r.layerEvidence)<<"\""
                <<",\"drawnEmptyOrReference\":"<<Json(r.visible==Fact::Yes?Fault(r.layer,r.reference):Fact::Unknown)<<'}';
         }
         out<<"]}";return out.str();

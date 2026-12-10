@@ -56,7 +56,7 @@ static uintptr_t EmitBindPoseList(uintptr_t a3) {
 }
 
 static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original, uintptr_t a1, uintptr_t a2, uintptr_t a3,
-                                  const standalone::clicker_pose::Demand* sharedGrab) {
+                                  const standalone::clicker_pose::Demand* sharedGrab,uintptr_t handle=0,unsigned generation=0,uint64_t epoch=0,bool missingRole=false) {
     if (!g_animSyncEnabled)                                      // kill switch: pure pass-through
         return original(a1, a2, a3);
 
@@ -67,10 +67,47 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
     if (a1) for (int s = 0; s < kMaxNetPlayers; ++s) if (a1 == s_replay[s].npcAC) { rxSlot = s; break; }
     if (rxSlot >= 0) {
         AnimReplay& rep = s_replay[rxSlot];
+        namespace fp=standalone::finisher_presentation;
+        struct Saved {
+            uintptr_t handle{},body{},control{},rig{},skeleton{};unsigned generation{};uint64_t epoch{};
+            long length{};uint32_t words[kMaxAnimCmdDwords]{};
+        };
+        static Saved saved;
+        static std::mutex sampleLock;
+        std::unique_lock sampleGuard(sampleLock,std::defer_lock);
+        const bool guarded=handle&&generation&&epoch;
+        if(guarded)sampleGuard.lock();
+        if(guarded&&!fp::SameSample(saved.handle,saved.generation,saved.epoch,handle,generation,epoch)){
+            saved.length=0;saved.body=0;saved.handle=handle;saved.generation=generation;saved.epoch=epoch;
+        }
+        const auto rig=guarded?Rd<uintptr_t>(rep.npcObj+0x1c0):0;
+        const auto skeleton=guarded?Rd<uintptr_t>(a2):0;
+        const bool relocated=guarded&&saved.body&&(saved.body!=rep.npcObj||saved.control!=a1||
+                                                    saved.rig!=rig||saved.skeleton!=skeleton);
+        const auto rememberBinding=[&]{
+            saved.body=rep.npcObj;saved.control=a1;saved.rig=rig;saved.skeleton=skeleton;
+        };
+        const auto nativeFallback=[&]{
+            if(sampleGuard.owns_lock())sampleGuard.unlock();
+            return original(a1,a2,a3);
+        };
+        const auto gap=[&](bool missing){
+            const auto now=GetTickCount64();const auto refused=fp::lastRefused.load();
+            const auto watch=standalone::player_draw::watches[1].load();
+            const bool rejected=refused.tick&&watch.scope==refused.scope&&watch.episode==refused.episode&&
+                (watch.wire==refused.wire||watch.ended)&&now>=refused.tick&&now<=watch.through;
+            const auto why=relocated?fp::Gap::Relocation:
+                rejected?fp::Gap::Refused:missing?fp::Gap::Missing:fp::Gap::Startup;
+            fp::AvoidedGap(why,handle,generation,now);
+        };
         // Apply any clears the game thread deferred to us -- HERE, before any read of the
         // anim-owned fields (last-good, interp stores, reacquire), so a cleared slot can never
         // replay stale state and the game thread never writes these fields at all.
         rep.ConsumePendingClear();
+        if(relocated){
+            // The encoded list follows the verified handle. Native pose stores belong to the old rig.
+            rep.snapshotGeneration=0;rep.storeMs[0]=rep.storeMs[1]=0;
+        }
         // Open the off-hand grip gate. HERE, not in a post-anim hook: the opcode-26 command that
         // consumes it is emitted immediately after this returns, so there is no frame lag, and this
         // lands LATER in the frame than the modifier Update that zeroes the weight.
@@ -79,20 +116,28 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
         // mid-copy (seqlock: rxGen unchanged across the copy). Only a whole, untorn snapshot reaches
         // ReplayOntoNpc -- a spliced list would int3 the executor. This closes the 2-bank double-flip
         // race (the receive pump can drain 2+ anim packets for one sender in a single frame).
-        bool poseUnavailable = false;
+        bool poseUnavailable = false,emptySample=false;
         const long gen0 = rep.rxGen;
         const long bank = rep.rxBank;
         long len = (bank == 0 || bank == 1) ? rep.rxLenB[bank] : 0;
-        if (!(gen0 & 1) && len > 0 && len <= (long)kMaxAnimCmdDwords &&
+        const auto publication=guarded?partnerSample.load():PartnerSampleIdentity{};
+        const bool matching=!guarded||(publication.publication==gen0&&
+            fp::SameSample(publication.handle,publication.generation,publication.epoch,handle,generation,epoch));
+        if (!missingRole && matching && !(gen0 & 1) && len > 0 && len <= (long)kMaxAnimCmdDwords &&
             (!sharedGrab || standalone::clicker_pose::Fresh(*sharedGrab, GetTickCount64(), rep.rxAcceptedAt[bank]))) {
             const ReplaySample sample{gen0, rep.rxSampleMs[bank]};
             memcpy(rep.rxScratch, rep.rxCmd[bank], (size_t)len * 4);
             _ReadWriteBarrier();                                   // finish the copy before re-reading gen
             if (rep.rxGen == gen0) {                               // no writer lapped us -> copy is untorn
-                uintptr_t hdr = ReplayOntoNpc(a1, a2, a3, rep.rxScratch, (int)len, rxSlot, &sample, poseUnavailable);
+                uintptr_t hdr = ReplayOntoNpc(a1, a2, a3, rep.rxScratch, (int)len, rxSlot, &sample, poseUnavailable,nullptr,guarded,guarded?&emptySample:nullptr);
                 if (hdr) {
                     memcpy(rep.rxLast, rep.rxScratch, (size_t)len * 4);   // promote: last-good
                     rep.rxLastLen = len;
+                    if(guarded){
+                        memcpy(saved.words,rep.rxScratch,(size_t)len*4);saved.length=len;
+                        if(relocated)gap(false);
+                        rememberBinding();
+                    }
                     // Re-acquire hysteresis: a released puppet needs several consecutive good
                     // frames before we take it back, so a stream sitting on the staleness
                     // boundary cannot pop between replay and native every frame. While we are
@@ -101,7 +146,7 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
                     // dereferences the returned header-count pointer.
                     if (rep.rxReleased) {
                         if (++rep.rxReacquire < kAnimReacquireFrames)
-                            return original(a1, a2, a3);
+                            return nativeFallback();
                         _InterlockedExchange(&rep.rxReleased, 0);
                         rep.rxReacquire = 0;
                     }
@@ -115,7 +160,7 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
             // It can draw through a missing owner sample, including the very first one.
             ++standalone::r97_players::grabSharedNativeOnGap;
             rep.ResetEffectHistory();
-            return original(a1, a2, a3);
+            return nativeFallback();
         }
         // HOLD LAST-GOOD (ND's underrun rule): re-emit the last cleanly-replayed list rather than a
         // bind pose. Holding the previous pose for one frame is invisible; the bind-pose snap was the
@@ -145,7 +190,19 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
             // Run the ENGINE's own CreateAnimCmds. NOT `return 0` -- the caller dereferences the
             // returned header-count pointer. A puppet is never the local player, so the sender
             // capture at the tail of this function would be a no-op for it anyway.
-            return original(a1, a2, a3);
+            return nativeFallback();
+        }
+        if(guarded){
+            const bool ordinaryHold=!missingRole&&!emptySample&&!relocated&&saved.body==rep.npcObj&&
+                rep.rxLastLen==saved.length&&saved.length>0&&!memcmp(rep.rxLast,saved.words,size_t(saved.length)*4);
+            if(saved.length){
+                if(auto held=ReplayOntoNpc(a1,a2,a3,saved.words,static_cast<int>(saved.length),rxSlot,nullptr,poseUnavailable,nullptr,true)){
+                    if(!ordinaryHold)gap(missingRole||poseUnavailable||len>0);
+                    rememberBinding();return held;
+                }
+            }
+            gap(missingRole||poseUnavailable||len>0);
+            rep.ResetEffectHistory();return nativeFallback();
         }
         if (rep.rxLastLen > 0) {
             uintptr_t hdr = ReplayOntoNpc(a1, a2, a3, rep.rxLast, (int)rep.rxLastLen, rxSlot, nullptr, poseUnavailable);
@@ -154,7 +211,7 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
         rep.ResetEffectHistory(); // the next replay starts after a native or bind-pose interval
         // A real packet whose required pose is unavailable can still draw the puppet's
         // native animation while the rig streams in. Reserve the startup bind for an empty stream.
-        if (poseUnavailable) return original(a1, a2, a3);
+        if (poseUnavailable) return nativeFallback();
         // No usable list AND no last-good yet (pre-first-packet): bind pose. Visibly nothing rather
         // than quietly doing something else.
         if (uintptr_t hdr = EmitBindPoseList(a3)) return hdr;
