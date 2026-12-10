@@ -173,7 +173,7 @@ inline void ReturnedLethal(){
           !lc::MatchReturnedContact(slot,replacement,e.serial,100,1,0),
           "only the matching notice and unchanged life and debit counters admit a returned contact");
     f.Notice(first);f.Frame(first+1);f.Counts(0);
-    f.scene.returnedContact=[&](bool enter){return lc::MatchReturnedContact(slot,replacement,e.serial,f.scene.hp,0,0,enter);};
+    f.scene.returnedContact=[&](bool enter){return lc::MatchReturnedContact(slot,replacement,e.serial,static_cast<float>(f.scene.hp),0,0,enter);};
     Check(link(fresh),"numbered measured wound survives a changed component on the original live handle");
     for(unsigned i=1;i<=595;++i)f.Notice(first+2+i);
     f.Frame(first+610);f.Frame(first+910);f.Counts(1);

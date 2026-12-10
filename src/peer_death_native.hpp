@@ -227,7 +227,7 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
            peer_death_damage::Resolve(base,id)!=subjectBody||practice::Exact(id,target.component))return false;
         const auto& watch=guest_combat::hostWrites[row.slot];
         return lethal_contacts::MatchReturnedContact(row.slot,blowKey,row.reportedShot,
-            peer_death_damage::ReadHp(base,target.component),watch.other.load(),watch.ours.load(),enter);
+            static_cast<float>(peer_death_damage::ReadHp(base,target.component)),watch.other.load(),watch.ours.load(),enter);
     };
     const bool returnedWound=returnedContact();
     auto result=ej::SettlePeerDeath(previous,[&]{
