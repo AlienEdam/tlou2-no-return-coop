@@ -41,7 +41,8 @@ def trace_window(path, low, high, episode, scope):
                     elif flags==1 and v[0] in first_parts:
                         a=first_parts.pop(v[0])
                         samples.append({"wire":a[3],"frame":a[13],"role":a[14],"generation":a[16],
-                                        "writer":label(a[18]),"reason":a[19],"tick":a[20],"pose":pose(v[6:10]),
+                                        "writer":"no bystander write" if a[18]==checksum(b"no bystander write") else label(a[18]),
+                                        "reason":a[19],"tick":a[20],"pose":pose(v[6:10]),
                                         "destination":pose(v[10:14]) if v[5] else None,"clip":v[3]})
                 elif v[1]==scope and low<=us<=high:
                     tap = TAPS[kind-128] if 128<=kind<128+len(TAPS) else None

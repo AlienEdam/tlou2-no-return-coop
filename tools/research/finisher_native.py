@@ -10,6 +10,12 @@ from retail_witness import Image
 
 
 def verify(image):
+    for at, prefix, target in ((0x16ebde,"4c8d0d",0xed38a0),(0x16ebea,"488d15",0x2d231b8),
+                                (0xed38b6,"488d05",0x2d23390)):
+        image.verify(at,prefix)
+        assert at+7+struct.unpack("<i",image.read(at+3,4))[0]==target
+    name=b"ProcessCharacterJointFollower\0"
+    assert image.read(0x2d231b8,len(name))==name
     for address, data in {
         0xed3601:"488b8150020000", 0xed3627:"398894000000480f44f8",
         0xed3631:"488b8340020000", 0xed3650:"398894000000",
@@ -23,13 +29,14 @@ def verify(image):
         image.call(at,to)
     assert struct.unpack("<Q",image.read(0x2d235a0,8))[0] == 0x140ed35e0
     assert struct.unpack("<4f",image.read(0x2d23210,16)) == (0,0,0,1)
-    return dict(sha256=image.sha256,update="+0xed35e0",apReference="0x05fed8d7a1d8cf89",
+    return dict(sha256=image.sha256,registeredType=name[:-1].decode(),factory="+0xed38a0",
+                update="+0xed35e0",apReference="0x05fed8d7a1d8cf89",
                 otherWorldJoint="+0xed3764",worldLocatorWrite="+0xed3818 -> +0x1dc93c0",
                 destination="receiving character +0x100",notification="virtual +0x240",
                 executedOnHistoricalFrame=None)
 
 
-def departure(file, first, later):
+def departure(file, first, later, generation):
     samples = {}
     for lane,row in rows(file,["draws.*","binary.poses.*","samples.*"]):
         if lane=="draws.*":
@@ -40,7 +47,7 @@ def departure(file, first, later):
             a=row["infected"]
             if a.get("renderedXYZQuat"):
                 samples.setdefault(a["renderFrame"],a["renderedXYZQuat"])
-        elif row.get("role")==0 and row.get("pose"):
+        elif row.get("role")==1 and row.get("generation")==generation and row.get("pose"):
             samples.setdefault(row["frame"],row["pose"])
     a,b=samples[first],samples[later]
     a,b=a[:3],b[:3]
@@ -56,8 +63,8 @@ if __name__=="__main__":
     ap.add_argument("evidence",type=Path)
     a=ap.parse_args()
     report=verify(Image(a.retail))
-    report["departure119"]=departure(a.evidence/"119-LAN.json",82587,82588)
-    report["departure149"]=departure(a.evidence/"149-LAN.json",11402,11405)
+    report["departure119"]=departure(a.evidence/"119-LAN.json",82587,82588,167833)
+    report["departure149"]=departure(a.evidence/"149-LAN.json",11402,11405,35845)
     (a.evidence/"native-finisher.json").write_text(json.dumps(report,indent=2),encoding="utf8")
     for name in ("departure119","departure149"):
         print(name,report[name])
