@@ -360,7 +360,7 @@ inline enemy_wounds::Verdict Draw(Ptr base,Ptr victim,const Fields& f,Ptr author
         return Decision::Presented;
     }__except(NR_FREEZE_FILTER(130, EXCEPTION_EXECUTE_HANDLER)){return {Decision::Refused,"native blood renderer faulted"};}
 }
-inline enemy_wounds::Verdict Present(Ptr victim,const Fields& f,bool perHit=false){
+inline enemy_wounds::Verdict Present(Ptr victim,const Fields& f,bool perHit=false,Particle* issued=nullptr){
     const auto base=installed.load(std::memory_order_acquire);
     if(!base||!b::Valid(f))return {Decision::Refused,"invalid observer blood effect"};
     Ptr authored{};if(!Approved(base,f,&authored))return {Decision::Refused,"blood group unavailable on local material"};
@@ -385,6 +385,7 @@ inline enemy_wounds::Verdict Present(Ptr victim,const Fields& f,bool perHit=fals
     }
     if(identity::Resolve(body)!=victim||epoch!=VisualEpoch(now))return {Decision::Refused,"blood target or room changed"};
     const auto drawn=Draw(base,victim,f,authored,h);
+    if(issued)*issued=h;
     if(drawn!=Decision::Presented)return drawn;
     if(!perHit){std::lock_guard lock(gate);covered.Add(key,f,true,now,h);}
     if(f.kind==Kind::Spray){++netSprays;Remember(h,f,{0,victim,0,f.material,f.effectClass,f.noMesh,true},body,true,now,epoch);}
