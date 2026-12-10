@@ -14,7 +14,7 @@ struct Sample {
     W victim{},generation{},queries{};
     Value actor,mask,event,filter,returned,lookup,character,physical,actorId,actorGeneration;
     Value action,actionGeneration,finalGeneration,firstTrack,secondTrack,definition,move;
-    Value rows,kindRows,scanResult,firstRow,firstWindow;
+    Value rows,kindRows,scanResult,firstRow,firstWindow,firstTimingFlags;
     unsigned timed{},inWindow{},eligibleCalls{},eligibleYes{};
     std::array<std::uint32_t,3> clockBits{};
     const char* Reason() const {
@@ -55,6 +55,7 @@ struct Sample {
         field("move",move);field("rows",rows);field("matchingRows",kindRows);field("scannedResult",scanResult);
         field("matchingRowsTimed",timed);field("inWindow",inWindow);field("eligibilityCalls",eligibleCalls);
         field("eligible",eligibleYes);field("firstRow",firstRow);field("firstWindow",firstWindow);
+        field("firstTimingFlags",firstTimingFlags);
         if(timed)out<<",\"stockClockFloatBits\":["<<clockBits[0]<<','<<clockBits[1]<<','<<clockBits[2]<<']';
         out<<'}';
     }

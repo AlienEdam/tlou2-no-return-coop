@@ -104,16 +104,18 @@ inline bool MatchingRow(const rc::Frame& f,W row){
 // clock floats. The adapter adds the row pointer that the stock loop holds.
 extern "C" bool NrRescueEventWindow(W,float,float,float);
 inline bool Window(W descriptor,float a,float b,float c,W row){
-    const bool result=window(descriptor,a,b,c);PreserveError preserve;
+    // The stock timing helper returns true to exclude this row.
+    const bool excluded=window(descriptor,a,b,c);PreserveError preserve;
     if(auto* f=Active(true);f&&MatchingRow(*f,row)){
         auto& e=f->obs.struggle;
         if(!e.timed){
-            e.firstRow=(row-f->eventRows)/0x38;e.firstWindow=result;
+            e.firstRow=(row-f->eventRows)/0x38;e.firstWindow=!excluded;
+            e.firstTimingFlags=Field<std::uint8_t>(descriptor,4);
             e.clockBits={std::bit_cast<unsigned>(a),std::bit_cast<unsigned>(b),std::bit_cast<unsigned>(c)};
         }
-        ++e.timed;e.inWindow+=result;
+        ++e.timed;e.inWindow+=!excluded;
     }
-    return result;
+    return excluded;
 }
 inline bool __fastcall Eligible(W action,int index,W row,float clock){
     const bool result=eligible(action,index,row,clock);PreserveError preserve;

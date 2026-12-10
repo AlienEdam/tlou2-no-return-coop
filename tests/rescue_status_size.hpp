@@ -21,7 +21,7 @@ inline void Run(const char* filename){
     for(auto field:{&event.actor,&event.mask,&event.event,&event.filter,&event.returned,&event.lookup,&event.character,
         &event.physical,&event.actorId,&event.actorGeneration,&event.action,&event.actionGeneration,&event.finalGeneration,
         &event.firstTrack,&event.secondTrack,&event.definition,&event.move,&event.rows,&event.kindRows,&event.scanResult,
-        &event.firstRow,&event.firstWindow})*field=UINT64_MAX;
+        &event.firstRow,&event.firstWindow,&event.firstTimingFlags})*field=UINT64_MAX;
     event.timed=event.inWindow=event.eligibleCalls=event.eligibleYes=UINT_MAX;event.clockBits.fill(UINT_MAX);
     for(auto& call:value.calls){call.count=6;call.args.fill(UINT64_MAX);call.readMask=63;call.result=UINT64_MAX;call.reached=true;}
     for(auto& a:value.actors){

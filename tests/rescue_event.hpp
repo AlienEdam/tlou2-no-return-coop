@@ -67,8 +67,8 @@ struct World {
     std::array<W,0xc0/8> definition{};std::array<W,0xd0/8> trackVtable{};
     std::array<W,2> track{},list{};
     std::array<std::uint8_t,3*0x38> events{};
-    bool resolved=true,typed=true,hasAction=true,hasTrack=true,hasDef=true,window=true,eligible=true,endDuring=false;
-    W lookups{},times{},matches{},kind=218;
+    bool resolved=true,typed=true,hasAction=true,hasTrack=true,hasDef=true,eligible=true,endDuring=false;
+    W lookups{},matches{},kind=218;
 };
 inline World* world{};
 inline W Ptr(const void* v){return reinterpret_cast<W>(v);}
@@ -83,7 +83,6 @@ inline W Definition(W){return world->hasDef?Ptr(world->definition.data()):0;}
 inline float FirstClock(W){return .25f;}
 inline float SecondClock(W){return .5f;}
 inline float ThirdClock(W){return 1.f;}
-inline bool Time(W,float,float,float){++world->times;return world->window;}
 inline bool Eligible(W,int,W,float){
     ++world->matches;if(world->endDuring)++reinterpret_cast<unsigned char*>(world->action.data())[0x94];
     SetLastError(713);return world->eligible;
@@ -101,12 +100,38 @@ inline rc::Value Event(void* raw,const Script&,unsigned,W name,const Args& args,
     W out=UINT64_MAX;p.getter(nullptr,args.data(),n,&out,nullptr);
     return out;
 }
-inline void Native(const Blob& dependencies){
+template<class T> T StockField(const Blob& b,W offset){
+    Require(offset<=b.size()&&sizeof(T)<=b.size()-offset,"infected move field outside archived data");
+    T value{};std::memcpy(&value,b.data()+offset,sizeof(value));return value;
+}
+struct StockRow {
+    std::array<std::uint8_t,0x38> row{};
+    std::array<std::uint8_t,8> timing{},excludedControl{};
+};
+inline StockRow OpenStruggleRow(const Blob& b){
+    const auto count=StockField<unsigned>(b,20);
+    for(unsigned i=0;i<count;++i){
+        const W entry=40+24ull*i;
+        if(StockField<W>(b,entry)!=g::Symbol("npc-infected-standing-struggle"))continue;
+        const auto def=StockField<W>(b,entry+16),list=StockField<W>(b,def+0xb0),rows=StockField<W>(b,list+8);
+        Require(StockField<unsigned>(b,list)==85,"standing grab event count");
+        StockRow out{};
+        const auto row=rows+15*0x38;
+        out.row=StockField<decltype(out.row)>(b,row);
+        out.timing=StockField<decltype(out.timing)>(b,StockField<W>(b,row+8));
+        out.excludedControl=StockField<decltype(out.timing)>(b,StockField<W>(b,rows+8));
+        Require(out.row[0x10]==218&&out.timing[4]==0&&out.excludedControl[4]==3,"authored event and clock control");
+        return out;
+    }
+    throw std::runtime_error("archived standing grab definition missing");
+}
+inline void Native(const Blob& dependencies,const StockRow& authored){
     namespace mem=native_join::native;
     rescue_route_tests::Image image;
     for(auto p:pins::EventPrograms)image.Copy(static_cast<unsigned>(p.rva),p.size);
-    // The getter and scan execute from their archived entries. Stock clock and
-    // eligibility tests receive controlled results without a game process.
+    // The archived getter, row scan and time check all execute. The clocks and
+    // the final gameplay eligibility service are controlled by the fixture.
+    image.Copy(0xe8fdb0,84);image.Copy(0xe8fd50,81);image.Copy(0xe2faa0,40);image.Copy(0x2affe7c,4);
     const W zero=0;
     for(unsigned a:{0x3889238u,0x38011f4u,0x939a5a0u,0x2b086f4u})image.Copy(a,8);
     image.Copy(0x2b039a0,16);image.Put(0x41227b0,&zero,8);
@@ -120,7 +145,6 @@ inline void Native(const Blob& dependencies){
     image.Jump(pins::EventTargets[7],reinterpret_cast<const void*>(&Eligible));
     const auto init=MH_Initialize();Require(init==MH_OK||init==MH_ERROR_ALREADY_INITIALIZED,"event fixture hook init");
     Require(native::Prepare(Ptr(image.base)),"event native call pins");
-    image.Jump(pins::EventTargets[6],reinterpret_cast<const void*>(&Time));
     for(const auto& p:pins::EventCalls)Require(MH_EnableHook(image.base+p.rva)==MH_OK,"enable scoped event fixture");
     FlushInstructionCache(GetCurrentProcess(),nullptr,0);
     Script child(dependencies,0x14bd0),character(dependencies,0x28980),weapon(dependencies,0x433e8);
@@ -139,13 +163,20 @@ inline void Native(const Blob& dependencies){
         state.trackVtable[0xc8/8]=Ptr(reinterpret_cast<const void*>(&ThirdClock));
         state.track[0]=Ptr(state.trackVtable.data());
         state.definition[0]=g::Symbol("npc-infected-standing-struggle");state.definition[0xb0/8]=Ptr(state.list.data());
-        state.list={3,Ptr(state.events.data())};state.events[0x38+0x10]=i==6?215:218;
+        state.list={3,Ptr(state.events.data())};
+        std::memcpy(state.events.data()+0x38,authored.row.data(),authored.row.size());
+        state.events[0x38+0x10]=i==6?215:218;
+        for(unsigned j=0;j<3;++j){
+            const auto* descriptor=i==7&&j==1?authored.excludedControl.data():authored.timing.data();
+            const W relocated=Ptr(descriptor);
+            std::memcpy(state.events.data()+j*0x38+8,&relocated,sizeof(relocated));
+        }
         state.action[0xe90/8]=Ptr(state.definition.data());
         *reinterpret_cast<unsigned*>(reinterpret_cast<char*>(state.action.data())+0x94)=7;
         PutRole(state,g::Symbol("player"),13);
         mem::Handle physical{Ptr(state.slot.data()),13,0};image.Put(0x41227b0,&physical,sizeof(physical));
         state.resolved=i!=1;state.typed=i!=2;state.hasAction=i!=3;state.hasTrack=i!=4;
-        state.hasDef=i!=5;state.window=i!=7;state.eligible=i!=8;state.endDuring=i==9;
+        state.hasDef=i!=5;state.eligible=i!=8;state.endDuring=i==9;
         if(i==10){state.moved=state.body;state.slot[1]=Ptr(state.moved.data());}
         Probe probe{reinterpret_cast<Getter>(image.base+pins::EventPrograms[1].rva),state};
         Args a{};a[0]=g::Symbol("player");a[1]=1;
@@ -157,7 +188,8 @@ inline void Native(const Blob& dependencies){
         if(std::string_view(s.Reason())!=expected[i]||out!=static_cast<W>(i==0||i>=9)||!s.returned||bool(*s.returned)!=bool(out)||state.lookups!=1){
             std::ostringstream detail;s.Json(detail);throw std::runtime_error("stock event fixture "+std::to_string(i)+" "+detail.str());
         }
-        if(i==0||i==7||i==8||i==10)Require(s.firstRow==1&&s.timed==1&&s.inWindow==unsigned(i!=7)&&
+        if(i==0||i==7||i==8||i==10)Require(s.firstRow==1&&s.firstTimingFlags==unsigned(i==7?3:0)&&
+            s.firstWindow==unsigned(i!=7)&&s.timed==1&&s.inWindow==unsigned(i!=7)&&
             s.eligibleCalls==unsigned(i!=7)&&s.eligibleYes==unsigned(i!=7&&i!=8),"matching row evidence only");
         if(i==10)Require(s.character==Ptr(state.moved.data()),"relocated same-generation physical body was not followed");
         // Re-run the real getter with no armed VM call. The prior sample must stay intact.
@@ -174,7 +206,7 @@ inline void Run(){
     std::ifstream in{std::filesystem::path(path)};Require(in.good(),"archived rescue input unavailable");
     const bool prior=sc::rescue;sc::rescue=true;ReplayArchive(root,dependencies,in);sc::rescue=prior;
     std::puts("PASS r370 all 16 archived host rescue predicates reproduce their recorded operands, line and result");
-    Native(dependencies);
+    Native(dependencies,OpenStruggleRow(Read(L"NR_RESCUE_INFECTED_STOCK")));
     std::puts("PASS r370 stock struggle event getter and row scan identify each native refusal and preserve the return");
 }
 }
