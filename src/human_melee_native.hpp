@@ -118,6 +118,9 @@ inline const char* Ended(const Record& row){
         if(mem::Read(r.actor+0xc0,id)&&id!=r.id)return "actor identity retired";
         if(r.rig&&mem::Read(r.actor+0x1c0,rig)&&r.rig!=rig)return "actor rig retired";
         if(r.model&&mem::Read(r.actor+0x1b0,model)&&r.model!=model)return "actor model retired";
+    }
+    for(unsigned i=0;i<2;++i){
+        const auto& r=row.roles[i];
         if(row.result&&r.allocation==row.result&&r.ordered){
             Id controller{};mem::Handle current{};
             const auto slot=i==row.playerRole?PlayerSlot(r.actor,controller):HumanSlot(r.actor,controller);

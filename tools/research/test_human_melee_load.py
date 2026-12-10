@@ -61,7 +61,9 @@ def run(path):
     for call, rows in actions.items():
         assert call and len({tuple(e["life"]) for e in rows}) == 1
         life = tuple(rows[0]["life"])
-        lo, hi = min(e["us"] for e in rows), max(e["us"] for e in rows)
+        first_frame = min(e["frame"] for e in rows)
+        start = ((first_frame - 21) // 8) * 8
+        lo, hi = windows[start][0], windows[start + 3][1]
         expected = {"entry": 1, "return": 1, "clip": 2, "alignment": 2, "firstDraw": 2, "contact": 1, "release": 1}
         count = Counter(e["event"] for e in rows)
         assert all(count[k] <= n for k,n in expected.items()), (call, count)
