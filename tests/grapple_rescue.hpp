@@ -428,9 +428,9 @@ inline void HoldAndSelection(){
 inline void HostPress(){
     const g::Grab grab{{18,35,71,2},6,g::Variant::Open,true};
     nr_enemy::Link host{11,22,3,4,1000,true,true,true},guest=host;guest.host=false;
-    g::Pose pose{},near{};
-    near.position[2]=2.59f;Check(g::RescuePressNear(pose,near),"press within the latency allowance");
-    near.position[2]=2.61f;Check(!g::RescuePressNear(pose,near),"ordinary press outside reservation");
+    g::Pose pose{},infectedPose{};
+    infectedPose.position[2]=2.59f;Check(g::RescuePressNear(pose,infectedPose),"press within the latency allowance");
+    infectedPose.position[2]=2.61f;Check(!g::RescuePressNear(pose,infectedPose),"ordinary press outside reservation");
     g::Message m{};m.id={grab,19};m.sequence=5;m.step=Step::Request;
     m.decision=g::ClipDecision{g::AllFamilies};m.hostDecision=true;
     m.hostHold=g::RescuePress{{31,42},1000,pose};
@@ -445,10 +445,10 @@ inline void HostPress(){
     Check(g::Valid(reverse,true)&&!g::Valid(reverse,false),"only host starts the reverse rescue");
     reverse.step=Step::Released;
     Check(g::Valid(reverse,true)&&!g::Valid(reverse,false),"only host releases the reverse rescue");
-    near.position={0,0,1,1};
-    Check(g::StockPressReach(pose,near)==g::Reach::Contact,"reported approach and facing in stock range");
-    near.rotation={0,1,0,0};
-    Check(g::StockPressReach(pose,near)==g::Reach::Behind,"wrong approach fails against the signed helper");
+    infectedPose.position={0,0,1,1};
+    Check(g::StockPressReach(pose,infectedPose)==g::Reach::Contact,"reported approach and facing in stock range");
+    infectedPose.rotation={0,1,0,0};
+    Check(g::StockPressReach(pose,infectedPose)==g::Reach::Behind,"wrong approach fails against the signed helper");
     g::HelperChoice h;
     Check(h.Reserve(grab,19,1000,true),"consume first press");
     h.Button(false);
