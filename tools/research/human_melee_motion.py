@@ -110,8 +110,10 @@ def sample(d, state, peer, gap):
     return dict(frame=d.frame, us=d.us, state=state, move=action(d), peer=peer, gapM=gap)
 
 
-def new_span(d):
+def new_span(d, prev):
+    prior_tick = prev.human_state[0] if adjacent(prev, d) and prev.human_state else None
     return dict(move=action(d), generation=d.gen, segment=d.segment, firstFrame=d.frame, firstUs=d.us,
+                priorSampleTick=prior_tick, firstSampleTick=d.human_state[0],
                 observations=0, scoredMeleeDraws=0, peerActions=Counter(), writerMs=Counter(),
                 pairedMs=0., over2Ms=0., strictMs=0., over2Intervals=[])
 
@@ -124,19 +126,52 @@ def add_period(span, lo, hi):
         ranges.append([lo, hi])
 
 
+def ordered_stores(prev, draw, calls):
+    """Replay all measured stores in order, including repeated matrix writes on the same binding."""
+    body, matrix = prev.body, prev.rig
+    if not same(body, matrix) or same(prev.rig, draw.rig) or not same(draw.body, draw.rig):
+        return False
+    last = prev.us
+    changed_body = changed_matrix = 0
+    for c in sorted(calls, key=lambda c: c["beginUs"]):
+        if (not last < c["beginUs"] <= c["endUs"] < draw.us or c["binding"] != draw.binding
+                or not prev.frame <= c["firstFrame"] <= c["lastFrame"] <= draw.frame
+                or not c["submittedInWorld"] or not same(c["submitted"], c["after"])):
+            return False
+        last = c["endUs"]
+        if c["matrix"]:
+            if not same(c["before"], matrix) or not same(c["otherAtEntry"], body) or not same(c["after"], body):
+                return False
+            changed_matrix += not same(matrix, c["after"])
+            matrix = c["after"]
+        else:
+            if not same(c["before"], body) or not same(c["otherAtEntry"], matrix):
+                return False
+            if not same(body, c["after"]):
+                if c["site"] != SETTER:
+                    return False
+                changed_body += 1
+            body = c["after"]
+    return changed_body == changed_matrix == 1 and same(body, draw.body) and same(matrix, draw.rig)
+
+
 def analyze_side(reference, peer_ref, labels, peer_labels, fit, writers):
     spans, totals = [], Counter()
     corpses, steps = {}, []
+    handles = {}
     prev = matched_before = span = None
     for d, state in zip(reference.rows, labels):
+        if d.binding[1] and d.gen:
+            life = handles.setdefault((d.binding[1], d.gen), [d.us, d.us])
+            life[1] = d.us
         move = action(d)
         if move and (span is None or span["move"] != move or not adjacent(prev, d)):
-            span = new_span(d)
+            span = new_span(d, prev)
             spans.append(span)
         elif not move:
             span = None
         if span is not None:
-            span.update(lastFrame=d.frame, lastUs=d.us)
+            span.update(lastFrame=d.frame, lastUs=d.us, lastSampleTick=d.human_state[0])
             span["observations"] += 1
             span["scoredMeleeDraws"] += state == "melee" and reference.visible(d)
         timing = fit.host_time(d.us, d.segment) if fit and reference.visible(d) else None
@@ -192,12 +227,21 @@ def analyze_side(reference, peer_ref, labels, peer_labels, fit, writers):
                     if strict:
                         span["strictMs"] += over
                         totals["strictMs"] += over
+                    elif body == "native local" and ordered_stores(prev, d, chain["calls"]):
+                        totals["additionalOrderedMs"] += over
+                        span["additionalOrderedMs"] = span.get("additionalOrderedMs", 0.) + over
+                    if dist(prev.rig, matched_before[0]) <= 2 < dist(d.rig, matched[0]):
+                        span.setdefault("entriesOver2", []).append(dict(
+                            frame=d.frame, us=d.us, beforeM=dist(prev.rig, matched_before[0]),
+                            afterM=dist(d.rig, matched[0]), gapHoldingGuestStillM=dist(prev.rig, matched[0]),
+                            writer=reason, strict=strict))
                     totals["currentNativeMs"] += over if body == "native local" else 0
                     for a, b in periods:
                         add_period(span, prev.us + a * dt * 1000, prev.us + b * dt * 1000)
         prev, matched_before = d, matched
     corpses["laterLocalStepsOver1m"] = steps
-    return dict(spans=spans, totals=totals, corpses=corpses)
+    return dict(spans=spans, totals=totals, corpses=corpses,
+                handles=[[h, g, *t] for (h, g), t in handles.items()])
 
 
 def measure(folder, statuses, baseline, scratch):

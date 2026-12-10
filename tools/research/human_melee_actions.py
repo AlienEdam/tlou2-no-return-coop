@@ -1,5 +1,6 @@
 """Census of signed stages, actual camera participants and named damage in a closed human run."""
 import argparse
+from bisect import bisect_right
 from collections import Counter, defaultdict
 import hashlib
 import json
@@ -46,11 +47,46 @@ def episode_key(row, owner_seat):
 
 def native_stage(stage):
     pair = stage["pair"]
+    commit = 128 + melee_trace.TAPS.index("Commit")
     return dict(wire=stage["wire"], phase=stage["phase"], move=stage["move"],
+                us=stage["q"] * 1000000 // stage["trace"].freq,
                 previous=stage["previous"], root=stage["root"], ended=stage["ended"],
                 role=stage["role"], pairFlags=pair.flags if pair else None,
                 pairWords=list(pair.v) if pair else None, local=stage["local"],
-                outcomes=stage["outcomes"], route=stage["route"], censor=stage["censor"])
+                outcomes=stage["outcomes"], route=stage["route"], censor=stage["censor"],
+                commitCalls=[entry.call for entry, end, _ in stage["calls"]
+                             if entry.kind == commit and end and end.v[0]])
+
+
+def commits(trace, status):
+    """Keep unscoped-to-wire stock commits too. Handles are only comparable on their own launch."""
+    commit = melee_trace.TAPS.index("Commit")
+    entries = {r.call: r for r in trace.edges if r.kind == 128 + commit}
+    accepted = {r.call for r in trace.edges if r.kind == 256 + commit and r.v[0]}
+    seen = set()
+    rows = []
+    for r in trace.edges:
+        if r.kind != 7 or r.flags != 1 or r.call not in entries or r.call not in accepted:
+            continue
+        if r.call in seen:
+            raise ValueError("ambiguous selected descriptor within one accepted commit")
+        seen.add(r.call)
+        start = entries[r.call]
+        i = bisect_right(trace.clock_anchors, (start.q, float("inf"))) - 1
+        tick = None
+        if i >= 0:
+            q, anchor = trace.clock_anchors[i]
+            tick = anchor + (start.q - q) * 1000 / trace.freq
+        move, _, attacker, defender, generations = r.v
+        rows.append(dict(room=trace.rooms.get(r.scope), scope=r.scope, call=r.call, move=move,
+                         us=start.q * 1000000 // trace.freq,
+                         tickEstimate=tick, attacker=[attacker, generations & 0xffffffff],
+                         defender=[defender, generations >> 32]))
+    players = sorted({(r["scope"], r["handle"], r["generation"], r["physical"])
+                      for r in status["playerDrawEvidence"]["runs"] if r["handle"] and r["generation"]})
+    offsets = [q * 1000000 // trace.freq - tick * 1000 for q, tick in trace.clock_anchors]
+    return dict(players=players, accepted=rows, clockAnchors=len(offsets),
+                tickToQpcUs=[min(offsets), max(offsets)] if offsets else None)
 
 
 def census(folder, statuses, baseline):
@@ -60,6 +96,7 @@ def census(folder, statuses, baseline):
     camera = {}
     damage = {}
     channels = {}
+    stock_roles = {}
     trace_limits = {}
     for seat, status in statuses.items():
         other, = set(statuses) - {seat}
@@ -73,6 +110,7 @@ def census(folder, statuses, baseline):
         if (trace.pid, trace.birth) != (pid, born):
             raise ValueError("status and trace refer to different processes")
         receipts[f"{seat}/{binary.name}"] = trace.digest
+        stock_roles[seat] = commits(trace, status)
         trace_limits[seat] = dict(loss=trace.loss, wholeOverflow=log["overflow"],
                                   damageOverflow=log["damageOverflow"])
         local_cases = defaultdict(list)
@@ -115,6 +153,9 @@ def census(folder, statuses, baseline):
         hits = status["guestEnemyHits"]
         damage[seat] = {k: hits[k] for k in ("relayByTarget", "measuredHitHistory", "weaponMeleeHistory",
                                              "guestNativeHitHistory", "hostWoundHistory")}
+        damage[seat]["playerHits"] = [r for r in status["playerHitFeedback"]["history"]
+                                      if r["kind"] == "hit" and target(r) in lives]
+        damage[seat]["projectiles"] = [r for r in status["enemyGunfire"]["events"] if r.get("physicalContact")]
         cam = status["remoteMeleeCamera"]["meleeCameraDecisions"]
         # The camera requester may be a copy. Read ordered attacker and defender IDs separately.
         camera[seat] = dict(total=cam["total"], perBucket=cam["perBucket"], events=[
@@ -128,8 +169,9 @@ def census(folder, statuses, baseline):
                                   "ordinaryAttackHistory", "standingGrabHistory", "history")})
     episodes = [dict(target=list(k[:8]), channel=k[8], owner=k[9], episode=k[10], seats=v)
                 for k, v in sorted(records.items())]
-    return dict(episodes=episodes, camera=camera, damage=damage, channels=channels,
-                limits=trace_limits, inputs=receipts)
+    return dict(roles={s: v["role"] for s, v in statuses.items()},
+                episodes=episodes, camera=camera, damage=damage, channels=channels,
+                stockRoles=stock_roles, limits=trace_limits, inputs=receipts)
 
 
 def main():
