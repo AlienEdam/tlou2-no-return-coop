@@ -2,7 +2,9 @@
 #include "enemy_wound_delivery.hpp"
 #include "enemy_wound_surface.hpp"
 #include "../src/hit_visual_owner.hpp"
+#include "../src/hit_visual_emitters.hpp"
 #include <fstream>
+#include <thread>
 #include <iomanip>
 
 namespace r356_tests {
@@ -102,7 +104,96 @@ inline void MaskRecipe(){
     Check(!fx::ReadEvent(s::Address(info),actor+8,found),"authored mask attached to another actor refused");
     std::puts("PASS r356 stock actor mask event retains authored UV, index and joint through source, wire and immutable local event");
 }
-inline void Run(){Controls();StockBurst();MaskRecipe();}
+inline void EmitterLifetime(){
+    v::Key hit{};hit.damage=19;
+    unsigned currentGeneration=7,reads=0;
+    const auto live=[&](v::Id slot,unsigned generation,v::Id group){
+        ++reads;return slot==27&&group==17&&generation==currentGeneration;
+    };
+    v::SampleFrame(100,live);
+    v::RecordEmitter({hit,3,17,0,27,0,0,7},v::SampleLane::Observer);
+    v::SampleFrame(101,live);v::SampleFrame(101,live);
+    ++currentGeneration;
+    v::SampleFrame(103,live);v::SampleFrame(104,live);
+    const auto& observer=v::samples[unsigned(v::SampleLane::Observer)][0];
+    Check(reads==2&&observer.next==1&&observer.fourth==0,"lifetime follows initial slot generation across reuse");
+    v::SampleFrame(200,live);
+    for(unsigned i=0;i<257;++i)v::RecordEmitter({hit,i,18,0,0,11,i,0,"unclassified stock particle"});
+    v::SampleFrame(204,live);
+    Check(v::laneWrites[0]==257&&v::samples[0][0].ordinal==256&&v::samples[0][0].next==-1&&v::samples[0][0].fourth==0,
+        "full scoped lane remains bounded and a skipped frame remains unknown");
+    Check(observer.next==1&&v::EmitterStatus().find("\"scoped\":{\"written\":257,\"overwritten\":1")!=std::string::npos,
+        "scoped overflow leaves observer records intact and reports loss");
+    std::puts("PASS r369 exact-frame emitter lifetime, slot reuse, skipped frame and bounded retention");
+}
+namespace hook_fixture {
+namespace fx=standalone::enemy_wound_surface;
+inline ULONGLONG WINAPI Clock(){return 1000;}
+inline unsigned calls{};
+inline DWORD stockInput{};
+inline bool fail{};
+inline fx::Particle alternate{};
+inline fx::Particle* __fastcall Stock(fx::Ptr,fx::Particle* out,const fx::Frame*,Id,const fx::Particle*,const void*,const char*,unsigned){
+    ++calls;stockInput=GetLastError();
+    SetLastError(0x563);
+    if(fail)return &alternate;
+    *out={91,7};
+    return out;
+}
+inline bool Pose(fx::Ptr,fx::Ptr frame,fx::Pose& pose){
+    SetLastError(0x999);
+    if(!frame)return false;
+    pose=*reinterpret_cast<const fx::Pose*>(frame);return true;
+}
+inline void Run(){
+    const auto prior=fx::installed.exchange(1);
+    const auto prevClock=fx::candidateClock;fx::candidateClock=Clock;
+    const auto prevSpawn=fx::spawn;const auto prevPose=fx::candidatePose;
+    fx::spawn=Stock;fx::candidatePose=Pose;
+    const auto invoke=[&](const fx::Pose* pose,bool failure){
+        fail=failure;fx::Particle output{};const unsigned before=calls;
+        SetLastError(0x234);
+        auto* returned=fx::SpawnHook(1+fx::Particles,&output,reinterpret_cast<const fx::Frame*>(pose),3781,nullptr,nullptr,nullptr,41);
+        const auto error=GetLastError();
+        return error==0x563&&stockInput==0x234&&calls==before+1&&returned==(failure?&alternate:&output)
+            &&output.slot==(failure?0u:91u);
+    };
+    fx::Pose closePose{{1,2,3,1},{0,0,0,1}},distantPose{{8,2,3,1},{0,0,0,1}};
+    const auto live=[](Id slot,unsigned generation,Id){return slot==91&&generation==7;};
+    v::SampleFrame(300,live);
+    const auto now=Clock();
+    v::OpenWindow(728,11,now,{1,2,3});
+    v::OpenWindow(729,12,now,{1,2,3});
+    v::OpenWindow(730,13,now-200,{1,2,3});
+    v::Key hit{};hit.damage=31;
+    v::SignWindow(728,hit);
+    fx::Source scoped{};scoped.trace=11;
+    auto* prev=fx::Exchange(&scoped);
+    const bool inScope=invoke(&closePose,false);
+    fx::Exchange(prev);
+    bool workerOk{};
+    std::thread worker([&]{workerOk=invoke(&closePose,false)&&invoke(&closePose,true)&&invoke(&distantPose,false)&&invoke(nullptr,false);});
+    worker.join();
+    fx::candidateClock=prevClock;fx::candidatePose=prevPose;fx::spawn=prevSpawn;fx::installed.store(prior);
+    Check(inScope&&workerOk,"actual SpawnHook preserves stock return, original output, input and output last-error");
+    Check(v::laneWrites[2]==4&&v::laneWrites[0]==258,"hook scope routing, overlap, distance and expired window");
+    auto& candidates=v::samples[2];
+    Check(candidates[0].key.damage==31&&!candidates[1].key.damage&&candidates[0].attempt==candidates[1].attempt
+       &&candidates[0].returnedOut&&candidates[0].world[1]==2&&!candidates[2].returnedOut&&!candidates[2].slot,
+       "nearby stock successes and failures remain distinct candidates, including overlapping windows");
+    hit.damage=32;v::SignWindow(729,hit);
+    v::SampleFrame(301,live);v::SampleFrame(304,live);
+    Check(candidates[1].key.damage==32&&candidates[0].frame==300&&candidates[0].next==1&&candidates[2].fourth==0,
+       "worker spawns and service samples share the published frame phase");
+    Check(std::any_of(v::windows.begin(),v::windows.end(),[](const auto& w){return w.ticket==728&&w.scopedCalls==1;}),
+        "hook entries counted even before particle classification");
+    const auto status=v::EmitterStatus();
+    Check(status.find("\"outsideSpawnCalls\":4,\"poseUnreadable\":1,\"nearbyCandidates\":2")!=std::string::npos,
+        "signed window separates zero, out-of-range, unreadable and located cases");
+    std::puts("PASS r369 real particle hook preserves stock success failure and last error across scoped and nearby worker calls");
+}
+}
+inline void Run(){Controls();StockBurst();MaskRecipe();EmitterLifetime();hook_fixture::Run();}
 inline v::Component ReadComponent(std::istream& in){
     unsigned kind{};in>>kind;
     if(kind==1){

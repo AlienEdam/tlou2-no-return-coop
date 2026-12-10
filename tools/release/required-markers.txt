@@ -547,3 +547,5 @@ PASS r366 shared transform observers record each eligible write once
 PASS r367 retail role process, track, layer token and deferred second controller binding
 PASS r367 inline role tracks, resolved actor-table SIDs and delayed player publication
 PASS r367 native rejection counters and scoped unreadable binding preserve stock results
+PASS r369 exact-frame emitter lifetime, slot reuse, skipped frame and bounded retention
+PASS r369 real particle hook preserves stock success failure and last error across scoped and nearby worker calls
