@@ -97,6 +97,18 @@ def controls(cases):
     pair=signed_control(phys,copy)
     assert gate(pair)["gate"]=="PASS",gate(pair)["classes"][cls]["actions"][0]["reasons"]
     assert gate(pair,79.99)["gate"]=="FAIL" and gate(pair,losses=1)["gate"]=="FAIL"
+    # The same stock allocation may emit a coarse publication and other signed phases.
+    # The received stage must still identify exactly one physical call on this life.
+    multi=deepcopy(pair)
+    signed=next(e for e in multi[0] if e["event"]=="signed")
+    coarse=deepcopy(signed);coarse["wireChannel"]=3
+    later=deepcopy(signed);later["wire"][1]+=1;later["wire"][2]+=1
+    multi[0].extend([coarse,later])
+    row=gate(multi)
+    assert row["gate"]=="PASS" and row["classes"][cls]["actions"][0]["matchedStage"]==(1,bool(signed["host"]),*signed["wire"])
+    duplicate=deepcopy(multi[0])
+    for e in duplicate:e["call"]+=10000
+    assert gate([*multi,duplicate])["gate"]=="FAIL"
     for case in ("wrong wire","flipped observer","missing resource","recycled allocation","missing body","missing signature","observer only"):
         p=deepcopy(pair)
         rows=p[1];ret=next(r for r in rows if r["event"]=="return")

@@ -163,9 +163,11 @@ def summarize(seat, events):
     wires = {(e["wireChannel"],expected_host,*e["wire"]) for e in events if e["event"] == ("signed" if first["seat"]==0 else "return") and
              e.get("wireChannel") in (1,2,3) and bool(e["issuerHost"])==expected_host and
              e["allocation"] == alloc and e["generation"] == gen and e["wire"][0] and e["wire"][1] and e["wire"][3]==first["move"]}
-    wire = next(iter(wires)) if len(wires)==1 else None
+    # A physical allocation can publish a coarse move and several signed phases.
+    # Each observer constructor can return for exactly one incoming stage.
+    stage_keys = sorted(wires)
     selector=next((e["reason"] for e in events if e["event"]=="selector"),result.get("reason"))
-    if not wire:
+    if not stage_keys or (first["seat"]==1 and len(stage_keys)!=1):
         issues.append(selector or "no unique signed stage")
     start_issues=list(issues)
     offsets, reference = [], None
@@ -209,7 +211,7 @@ def summarize(seat, events):
     gaps = {name:[e.get("drawnGapM") for e in events if e["event"]==name] for name in phases}
     issued=[dict(channel=e["wireChannel"],issuerHost=bool(e["issuerHost"]),stage=e["wire"]) for e in events if e["event"]=="signed" and e["wire"][1]]
     return dict(seat=seat, physical=first["seat"]==0, host=bool(first["host"]), actionClass=identity(first),
-                call=first["call"], life=life, move=first["move"], route=first["route"], roles=roles, wire=wire,
+                call=first["call"], life=life, move=first["move"], route=first["route"], roles=roles, stageKeys=stage_keys,
                 allocation=alloc, generation=gen, reference=reference, offsets=offsets, issues=issues, startIssues=start_issues, gapsM=gaps,
                 fromUs=first["us"], untilUs=max((e["us"] for e in events if e["event"] not in ("lastLive","firstDead","deadStep")),default=first["us"]), selector=None if issued else selector or None, issuedStages=issued, localPairM=spacing, eventPoses=event_poses, playerRole=player)
 
@@ -231,9 +233,11 @@ def assess(data, totals, statuses):
         role = "host" if "P1" in name else "guest"
         owner = next(s for s,status in statuses.items() if status["role"]==role)
         for a in physical:
-            candidates = [o for o in observers if a["wire"] and o["wire"]==a["wire"] and o["seat"]!=a["seat"] and o["life"]==a["life"]]
-            unique = sum(p["life"]==a["life"] and p["wire"]==a["wire"] for p in physical)==1
-            b = candidates[0] if len(candidates)==1 and unique else None
+            candidates = [o for o in observers if o["seat"]!=a["seat"] and o["life"]==a["life"]
+                          and len(o["stageKeys"])==1 and o["stageKeys"][0] in a["stageKeys"]]
+            b = candidates[0] if len(candidates)==1 else None
+            if b is not None and sum(p["life"]==a["life"] and b["stageKeys"][0] in p["stageKeys"] for p in physical)!=1:
+                b = None
             reasons = list(a["issues"])
             start_reasons=list(a["startIssues"])
             if a["seat"]!=owner:
@@ -260,7 +264,7 @@ def assess(data, totals, statuses):
                     if len(rows)==len(other)==1:
                         i=1-a["playerRole"];x,y=rows[0][i],other[0][i]
                         landmark_gap[phase]=dist(x[:3],y[:3]) if pose(x) and pose(y) else None
-            results.append(dict(ownerAction=a, observerAction=b, sameStageHumanM=landmark_gap, decision="would-refuse" if reasons else "would-place",
+            results.append(dict(ownerAction=a, observerAction=b, matchedStage=b["stageKeys"][0] if b else None, sameStageHumanM=landmark_gap, decision="would-refuse" if reasons else "would-place",
                                 reasons=list(dict.fromkeys(reasons)), startRefusals=list(dict.fromkeys(start_reasons))))
         extra = [b for b in observers if (b["seat"],b["call"]) not in matched]
         complete = bool(results) and not extra and all(not r["startRefusals"] for r in results)
@@ -300,7 +304,8 @@ def display(result):
         for case in c["actions"]:
             row(case["ownerAction"])
             if case["observerAction"]: row(case["observerAction"])
-            print(" ",case["decision"],", ".join(case["reasons"]),"same-stage human separation m",case["sameStageHumanM"])
+            print(" ",case["decision"],", ".join(case["reasons"]),"matched stage",case["matchedStage"],
+                  "same-stage human separation m",case["sameStageHumanM"])
         for b in c["unmatchedObserver"]:
             row(b)
             print("  would-refuse: unmatched observing-seat selection")
