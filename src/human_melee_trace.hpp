@@ -384,11 +384,12 @@ public:
         if(!g){Collision(Both,b.life,0,us,us);return;}
         if(cause==Contended)++collisions_;
         auto* w=Find(lane,b,false);
+        const unsigned scope=!w||w->awaitDraw?Both:WriterEvidence;
         if(w){
             FlushStores(*w); // Bracketed stores still exist even when the completed draw is unavailable.
             w->awaitDraw=false;
         }
-        Lost(cause,Both,b.life,w&&w->liveAction?w->action.call:0,us,us);
+        Lost(cause,scope,b.life,w&&w->liveAction?w->action.call:0,us,us);
     }
     void Draw(const Binding& bound,bool host,Id frame,Id us,bool alive,bool melee,const std::optional<Position>& rig,const std::optional<std::array<float,4>>& rotation={}){
         auto& lane=lanes_[LaneOf(bound.life)];auto g=TryWatch(lane.lock);

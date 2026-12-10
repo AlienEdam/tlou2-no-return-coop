@@ -121,6 +121,11 @@ def controls(cases):
         return [2,scope,lo,hi,which,call,cls,n]
     assert gate(pair,ledger=[scoped(1,time,time,other_life)])["gate"]=="PASS"
     assert gate(pair,ledger=[scoped(1,time,time,life,first["call"])])["gate"]=="FAIL"
+    assert gate(pair,ledger=[scoped(1,time,time,life,90000)])["gate"]=="PASS"
+    next_class=CLASSES[1]
+    second=signed_control(*(next(rows for rows in cases[:8] if identity(rows[0])==next_class and rows[0]["seat"]==seat) for seat in (0,1)))
+    combined=gate([*pair,*second],ledger=[scoped(1,time,time,life,first["call"])])
+    assert combined["gate"]=="PASS" and combined["classes"][next_class]["complete"] and not combined["classes"][cls]["complete"]
     assert gate(pair,ledger=[scoped(1,time,time)])["gate"]=="FAIL"
     assert gate(pair,ledger=[scoped(1,time,time,cls=2)])["gate"]=="PASS"
     assert gate(pair,ledger=[scoped(1,1,time-1)])["gate"]=="PASS"

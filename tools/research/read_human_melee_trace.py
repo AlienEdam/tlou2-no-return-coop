@@ -356,6 +356,8 @@ def display(result):
     print(f"r365 gate {result['gate']} | proved writer {result['provedWriterMs']:.3f}/{result['over2Ms']:.3f} ms | "
           + (f"{pct:.1%}" if pct is not None else "coverage unavailable"))
     print("Trace batches",result["traceBatches"],"drops",dict(result["drops"]))
+    if result["writerLossMs"]:
+        print(f"Writer evidence losses left {result['writerLossMs']:.3f} measured ms uncovered.")
     if not result["traceBatches"]:
         print("Selected launches predate the trace or had it disabled. Per-class native evidence is unavailable.")
     for name,c in result["classes"].items():
@@ -367,6 +369,8 @@ def display(result):
             print(f"  {a['seat']} #{a['call']} {a['route']} {bodies}; stock allocation {a['allocation']}:{a['generation']}; "
                   f"clock-matched human gap m {a['gapsM']}; local player/human spacing m {a['localPairM']}; "
                   f"issued {a['issuedStages']}; selector {a['selector']}")
+            for ending in a["endings"]:
+                print(f"    Stock ending at {ending['us']} us: {ending['reason']}")
         for case in c["actions"]:
             row(case["ownerAction"])
             if case["observerAction"]: row(case["observerAction"])
