@@ -221,6 +221,19 @@ inline void Run(){
         positive->Started(life,90,wire,11,e.clip);
         Check(positive->Hold(e,77,600,false,nullptr)&&positive->Hold(e,77,1248,false,nullptr)&&
               !positive->Hold(e,77,1249,false,nullptr),"deadline is measured from the start of the signed victim clip");
+        unsigned cancels{},entries{};
+        const auto stock=[&]{
+            return ej::SettlePeerDeath({},[]{return ej::DeathReading{ej::MeleeAtDeath::ReplicaPair,{1,2,3,4,9,10}};},
+                [&](const auto&){++cancels;return true;},[&]{++entries;return true;},[](bool){return true;});
+        };
+        if(!ledger->Hold(e,77,611,true,nullptr))stock();
+        Check(!entries&&!cancels,"recorded native-zero case reaches neither AbortExact nor stock");
+        if(!positive->Hold(e,77,1250,false,nullptr)){
+            const auto first=stock();
+            if(!first.issued)ej::SettlePeerDeath(first.released,[]{return ej::DeathReading{ej::MeleeAtDeath::Free,{}};},
+                [&](const auto&){++cancels;return true;},[&]{++entries;return true;},[](bool){return true;});
+        }
+        Check(entries==1&&cancels==1,"positive HP after the bound reaches the existing release and one stock entry");
         positive->Issued(life,wire);
         Check(positive->Playing(life,wire).issued&&!positive->Hold(e,77,1250,false,nullptr),"fallback cannot reenter hold after issue");
     }

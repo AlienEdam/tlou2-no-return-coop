@@ -716,15 +716,15 @@ static uintptr_t BuildFrame(bool remote,uintptr_t actor,uintptr_t ac,uintptr_t c
     return result;
 }
 uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintptr_t ctx,uintptr_t list,NativeCreate original){
-    const unsigned seat=remote?1:0;const auto watch=player_draw::watches[seat].load();
-    const auto began=GetTickCount64();const bool observed=watch.scope&&began<=watch.through;
+    const unsigned seat=remote?1:0;const auto began=GetTickCount64();
+    const auto watch=player_draw::DrawWatch(seat,began);const bool observed=watch.scope&&began<=watch.through;
     const auto sequence=remote?++partnerJobs:0;
     thread_local SnapshotEvidence previous;
     const auto completed=player_draw::NR_CompletedProgram[seat].load();
     player_draw::NR_ProgramEnd[seat].store(0);
     const auto frame=observed?DrawFrame():0;
     const auto result=BuildFrame(remote,actor,ac,ctx,list,original);
-    if(frame&&watch==player_draw::watches[seat].load()&&actor==publishedActor[seat].load()&&
+    if(frame&&watch==player_draw::DrawWatch(seat,began)&&actor==publishedActor[seat].load()&&
        ac==Rd<uintptr_t>(actor+GO_ANIMCONTROL)&&publishedGeneration[seat].load()==Rd<unsigned>(actor+0x94)){
         const auto rig=Rd<uintptr_t>(actor+0x1c0),resource=Rd<uintptr_t>(ctx);
         const auto epoch=applied.load();

@@ -136,6 +136,16 @@ extern "C" {
 struct Graph {Id actor{},generation{},frame{},rig{},scope{},wire{},serial{};Fact layer{};bool bodyPredicate{};};
 inline std::array<std::atomic<Watch>,2> watches{};
 inline std::array<std::atomic<Graph>,2> graphs{};
+// Independent wire counters on the two senders cannot order one another.
+inline std::atomic<Watch> ownerPartnerWatch{};
+inline Watch DrawWatch(unsigned seat,Id now){
+    auto watch=watches[seat].load();
+    if(seat==1&&(!watch.scope||now>watch.through)){
+        const auto owner=ownerPartnerWatch.load();
+        if(owner.scope&&now<=owner.through)return owner;
+    }
+    return watch;
+}
 inline void Offer(unsigned seat,Watch watch,Id now){
     auto prior=watches[seat].load();
     if(prior.scope==watch.scope&&prior.wire>watch.wire)return;

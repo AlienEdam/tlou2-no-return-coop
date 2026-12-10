@@ -21,7 +21,7 @@ struct Clip {
 struct Entry {
     Key key{};Id episode{},wire{},move{},arrival{},decision{},firstSettlement{},delay{},hit{},hold{},duration{};
     Clip clip{};const char* refusal{};const char* fallback{};
-    bool accepted{},afterDebit{},beforeSettlement{},issued{},nativeZero{};
+    bool accepted{},afterDebit{},beforeSettlement{},issued{},nativeZero{},expired{};
 };
 class Ledger {
     std::mutex lock_;
@@ -41,17 +41,22 @@ public:
         if(!e||e->key!=key)return false;
         if(settlement&&!e->firstSettlement)e->firstSettlement=now;
         if(!e->decision&&now>=e->arrival&&now-e->arrival<=500)return true;
-        if(settlement&&!e->decision){e->decision=now;e->refusal="original stage deadline expired";}
-        if(settlement&&e->firstSettlement&&now>=e->firstSettlement&&!e->delay)e->delay=now-e->firstSettlement;
+        if(settlement&&!e->decision){e->decision=now;e->expired=true;e->refusal="original stage deadline expired";}
+        
         return false;
+    }
+    void Inherit(hits::Scope scope,Id wire,Id arrival){
+        std::lock_guard g(lock_);auto* e=Find(scope,wire);
+        if(e&&arrival&&arrival<e->arrival)e->arrival=arrival;
     }
     void Decide(hits::Scope scope,Id wire,Id now,bool accepted,const char* reason,bool debit=false){
         std::lock_guard g(lock_);auto* e=Find(scope,wire);if(!e||e->decision)return;
         e->decision=now;e->accepted=accepted;e->afterDebit=accepted&&debit;e->refusal=accepted?nullptr:reason;
     }
-    void SettledStage(Key key,Id wire,Id now){
+    void SettledStage(Key key,Id wire,Id now,Id hit=0){
         std::lock_guard g(lock_);auto* e=Find(key.scope,wire);if(!e||e->key!=key||e->beforeSettlement)return;
-        e->beforeSettlement=e->decision&&e->decision<=now;
+        if(hit)e->hit=hit;
+        e->beforeSettlement=!e->expired&&e->decision&&e->decision<=now;
         if(e->firstSettlement&&now>=e->firstSettlement)e->delay=now-e->firstSettlement;
     }
     void Started(Key key,Id episode,Id wire,Id move,Clip clip){
@@ -78,14 +83,14 @@ public:
         std::lock_guard g(lock_);auto* e=Find(key.scope,wire);if(e&&e->key==key&&e->fallback)e->issued=true;
     }
     void Dead(hits::Scope scope,const hits::Target& target,unsigned book,unsigned gen,Id now){
-        std::lock_guard g(lock_);for(auto& e:entries_)if(e.key.scope==scope&&e.key.target==target&&e.key.book==book&&(!gen||e.key.generation==gen)&&e.hold&&!e.fallback&&!e.nativeZero){
+        std::lock_guard g(lock_);for(auto& e:entries_)if(e.key.scope==scope&&e.key.target==target&&e.key.book==book&&e.key.generation==gen&&e.hold&&!e.fallback&&!e.nativeZero){
             e.nativeZero=true;e.duration=now-e.hold;
         }
     }
     std::string Json(){
         std::ostringstream out;std::vector<Id> delays;unsigned before{},after{},refused{};bool comma=false;
         out<<"{\"kills\":[";std::lock_guard g(lock_);
-        for(const auto& e:entries_)if(e.wire&&(e.hit||e.firstSettlement||e.decision)){
+        for(const auto& e:entries_)if(e.wire&&(e.hit||e.firstSettlement||e.beforeSettlement)){
             before+=e.beforeSettlement;after+=e.afterDebit;refused+=e.refusal!=nullptr;
             if(e.firstSettlement&&e.beforeSettlement)delays.push_back(e.delay);
             if(comma)out<<',';comma=true;

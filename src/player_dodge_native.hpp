@@ -2202,6 +2202,7 @@ inline bool MergeWaiting(Waiting& h,const Move& next,melee::StageOrder first,Id 
     if(h.submitted.returned.instance||h.returnedDodge.action.instance||h.trace.placement.issued||h.trace.placement.verified)return false;
     const auto old=h.move;
     if(!melee::MergeSamples(h.move,h.first,h.arrival,next,first,now))return false;
+    if(finisher_presentation::stageFirst)finisher_presentation::ledger.Inherit(guest_combat::Scope(h.link),next.serial,h.arrival);
     melee::NoteCoalesced(h.link,old,h.arrival,now,h.trace);
     h.checkedImpact=false;
     return true;
@@ -2861,15 +2862,15 @@ inline void Script(void* context,Id now,bool held){
                         infected_finisher_order::observer.Decided(scope,now,next,attached);
                         if(attached)playerMeleeJournal.Note(next,"copy-finisher-before-death",link);
                     }
-                    if(played.instance&&finisher_presentation::ownsDeath&&confirmed&&next.performers&&
-                       next.performers->infected.role==1&&next.performers->player.role==0&&
+                    if(played.instance&&finisher_presentation::ownsDeath&&confirmed&&next.witnessedPair&&!next.npcAttacks&&
+                       (!next.performers||(next.performers->infected.role==1&&next.performers->player.role==0))&&
                        r20_off_guard::Infected(p.defenderBody)){
                         victim_roots::Action victim{};
-                        const auto clip=next.performers->infected.clip;
                         std::array<mem::Handle,4> roles{};Id actual{};
                         if(victim_roots::ReadCurrent(p.defender,p.defenderBody,victim)&&victim.instance&&victim.generation&&
                            mem::Read(victim.instance+0x1108,roles)&&roles[0]==p.attacker.handle&&roles[1]==p.defender.handle&&
-                           victim_roots::RoleClip(tw_player_dodge_root::CurrentDefinition(victim),1,actual)&&actual==clip){
+                           victim_roots::RoleClip(tw_player_dodge_root::CurrentDefinition(victim),1,actual)&&actual&&(!next.performers||actual==next.performers->infected.clip)){
+                            const auto clip=actual;
                             const float seconds=bystander::clips::Script{mem::game,context}.Seconds(p.defender.id,clip);
                             if(seconds>0&&std::isfinite(seconds)&&seconds<3600)
                                 finisher_presentation::ledger.Started({guest_combat::Scope(link),{next.spawner,next.ordinal,next.guestId,next.hostId},

@@ -837,7 +837,7 @@ inline player_draw::Fact ReferencePose(std::uintptr_t actor,Id instance,player_d
     return result;
 }
 inline void PlayerDraw(std::uintptr_t actor,bool physical,Id now){
-    using player_draw::Fact;const unsigned seat=physical?0:1;const auto watch=player_draw::watches[seat].load();
+    using player_draw::Fact;const unsigned seat=physical?0:1;const auto watch=player_draw::DrawWatch(seat,now);
     if(!watch.scope||watch.scope!=enemies::scopeVersion||now>watch.through||!enemies::worldActive)return;
     const auto h=mem::Seat(seat);const auto frame=RenderFrame();Id id{},rig{},component{};
     if(!frame||!actor||!mem::Read(actor+0xc0,id)||!Current({actor,h.slot,h.generation},id))return;
@@ -859,7 +859,7 @@ inline void PlayerDraw(std::uintptr_t actor,bool physical,Id now){
     }
     const auto state=tw_player_paired::Classify(mem::game,actor);
     const auto ordinary=state==tw_player_paired::State::Unverified?Fact::Unknown:state==tw_player_paired::State::Ordinary?Fact::Yes:Fact::No;
-    if(frame==RenderFrame()&&Current({actor,h.slot,h.generation},id)&&watch==player_draw::watches[seat].load()&&watch.scope==enemies::scopeVersion)
+    if(frame==RenderFrame()&&Current({actor,h.slot,h.generation},id)&&watch==player_draw::DrawWatch(seat,now)&&watch.scope==enemies::scopeVersion)
         player_draw::journal.Draw({watch,actor,h.slot,h.generation,frame,frame,now,now,seat,visible,layer,reference,ordinary,upper,evidence});
 }
 inline void CompletedHumanPlayerDraw(std::uintptr_t actor,bool physical){

@@ -95,13 +95,13 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
     namespace fp=finisher_presentation;
     fp::Entry copied{};
     if(fp::ownsDeath&&infected&&ordinary&&target.Same()){
-        hits::Blow contact{};std::uint64_t serial{};
+        hits::Blow contact{};std::uint64_t contactSerial{};
         {
             std::lock_guard guard(lethal_contacts::lock);
             if(row.slot<lethal_contacts::slots.size()){
                 const auto& s=lethal_contacts::slots[row.slot];
                 if(s.key==blowKey&&s.serial&&!s.issued&&!s.ambiguous&&(!row.reportedShot||row.reportedShot==s.serial)){
-                    serial=s.serial;contact=s.hit;
+                    contactSerial=s.serial;contact=s.hit;
                 }
             }
         }
@@ -110,8 +110,8 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
             if(copied.wire){
                 float hp=-1;std::uintptr_t component{};
                 guest_combat::ReadHealth(base,subject,subjectBody,target.component,component,hp);
-                if(PlayingVictimOwnsDeath(context,target,copied,serial,hp,current(false,subject.handle.generation),GetTickCount64())){
-                    ej::DeathAttempt held{};held.held=true;held.recheckBeforeDamage=true;return held;
+                if(PlayingVictimOwnsDeath(context,target,copied,contactSerial,hp,current(false,subject.handle.generation),GetTickCount64())){
+                    ej::DeathAttempt waitingForClip{};waitingForClip.held=true;waitingForClip.recheckBeforeDamage=true;return waitingForClip;
                 }
             }
         }

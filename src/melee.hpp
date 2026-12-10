@@ -407,6 +407,8 @@ class Messages {
     void WatchRender(const Move& m,Id now,bool owner){
         if(playerDodges_&&(m.witnessedPair||m.performers||m.ended))
             player_draw::Offer(owner?0:1,{scope_,m.episode,m.serial,m.name,0,m.ended},now);
+        if(playerDodges_&&owner&&(m.witnessedPair||m.performers||m.ended))
+            player_draw::ownerPartnerWatch.store({scope_,m.episode,m.serial,m.name,now+(m.ended?2000:8000),m.ended});
         if(playerDodges_||victimRoots_)rendered_stage::journal.Watch({scope_,m.serial,m.episode,m.name,m.spawner,m.hostId,
             m.guestId,m.phase.index,m.ordinal,playerDodges_,owner,m.ended,m.witnessedPair||bool(m.performers)||bool(m.runnerReaction),
             victimRoots_&&InfectedSwingStage(m)},now);

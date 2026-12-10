@@ -72,11 +72,18 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
             uintptr_t handle{},body{};unsigned generation{};uint64_t epoch{},previousGap{};
             long length{};uint32_t words[kMaxAnimCmdDwords]{};
         };
-        static thread_local Saved saved;
+        static Saved saved;
+        static std::mutex sampleLock;
+        std::unique_lock sampleGuard(sampleLock,std::defer_lock);
         const bool guarded=handle&&generation&&epoch;
+        if(guarded)sampleGuard.lock();
         if(guarded&&!fp::SameSample(saved.handle,saved.generation,saved.epoch,handle,generation,epoch)){
             saved.length=0;saved.previousGap=0;saved.body=0;saved.handle=handle;saved.generation=generation;saved.epoch=epoch;
         }
+        const auto nativeFallback=[&]{
+            if(sampleGuard.owns_lock())sampleGuard.unlock();
+            return original(a1,a2,a3);
+        };
         const auto gap=[&](bool missing){
             const auto now=GetTickCount64(),refused=fp::lastRefused.load();
             const auto why=saved.body&&saved.body!=rep.npcObj?fp::Gap::Relocation:
@@ -123,7 +130,7 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
                     // dereferences the returned header-count pointer.
                     if (rep.rxReleased) {
                         if (++rep.rxReacquire < kAnimReacquireFrames)
-                            return original(a1, a2, a3);
+                            return nativeFallback();
                         _InterlockedExchange(&rep.rxReleased, 0);
                         rep.rxReacquire = 0;
                     }
@@ -137,7 +144,7 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
             // It can draw through a missing owner sample, including the very first one.
             ++standalone::r97_players::grabSharedNativeOnGap;
             rep.ResetEffectHistory();
-            return original(a1, a2, a3);
+            return nativeFallback();
         }
         // HOLD LAST-GOOD (ND's underrun rule): re-emit the last cleanly-replayed list rather than a
         // bind pose. Holding the previous pose for one frame is invisible; the bind-pose snap was the
@@ -167,7 +174,7 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
             // Run the ENGINE's own CreateAnimCmds. NOT `return 0` -- the caller dereferences the
             // returned header-count pointer. A puppet is never the local player, so the sender
             // capture at the tail of this function would be a no-op for it anyway.
-            return original(a1, a2, a3);
+            return nativeFallback();
         }
         if(guarded){
             gap(poseUnavailable||len>0);
@@ -175,7 +182,7 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
                 if(auto held=ReplayOntoNpc(a1,a2,a3,saved.words,static_cast<int>(saved.length),rxSlot,nullptr,poseUnavailable,nullptr,true))
                     return held;
             }
-            rep.ResetEffectHistory();return original(a1,a2,a3);
+            rep.ResetEffectHistory();return nativeFallback();
         }
         if (rep.rxLastLen > 0) {
             uintptr_t hdr = ReplayOntoNpc(a1, a2, a3, rep.rxLast, (int)rep.rxLastLen, rxSlot, nullptr, poseUnavailable);
@@ -184,7 +191,7 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
         rep.ResetEffectHistory(); // the next replay starts after a native or bind-pose interval
         // A real packet whose required pose is unavailable can still draw the puppet's
         // native animation while the rig streams in. Reserve the startup bind for an empty stream.
-        if (poseUnavailable) return original(a1, a2, a3);
+        if (poseUnavailable) return nativeFallback();
         // No usable list AND no last-good yet (pre-first-packet): bind pose. Visibly nothing rather
         // than quietly doing something else.
         if (uintptr_t hdr = EmitBindPoseList(a3)) return hdr;
