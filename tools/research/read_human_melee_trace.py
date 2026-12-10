@@ -80,7 +80,7 @@ class Evidence:
             # Preserve out-of-scorecard actions. They cannot establish measured separation.
             self.events[seat, life].append(row)
         for s in ext["stores"]:
-            life, body, handle, gen, rig, model, seg, first, last, lo, hi, site, caller, matrix, world, a, b, submitted, other = s
+            life, body, handle, gen, rig, model, seg, first, last, lo, hi, site, caller, matrix, world, a, b, submitted, other, *origin = s
             key = tuple(life)
             if key not in lives:
                 continue
@@ -88,24 +88,30 @@ class Evidence:
                      lastFrame=last, beginUs=lo, endUs=hi, site=site, callerRva=caller, matrix=bool(matrix),
                      submittedInWorld=bool(world), before=a, after=b, submitted=submitted, otherAtEntry=other,
                      navigationResult=None)
+            c["origin"] = origin[0] if origin else "unknown"
             c["reserved"] = True
             writers[key].append(c)
 
     @staticmethod
     def distinct_stores(calls):
         regular=[c for c in calls if not c.get("reserved")]
-        remaining=Counter(map(store_key,regular))
+        remaining=defaultdict(list)
+        for row in regular:remaining[store_key(row)].append(row)
         for c in calls:
             if c.get("reserved"):
                 key=store_key(c)
-                if remaining[key]:remaining[key]-=1
-                else:regular.append(c)
+                if remaining[key]:remaining[key].pop().update(origin=c["origin"],protected=True)
+                else:
+                    c["protected"]=True
+                    regular.append(c)
         return regular
 
     def motion(self, seat, life, local, peer, fit, steps, corpses):
         for s in steps:
             self.steps.append(dict(seat=seat, life=life, **s))
-        self.corpses.append(dict(seat=seat, life=life, **corpses))
+        landmarks=[dict(kind=e["event"],frame=e["frame"],us=e["us"],position=e["locator"][:3],call=e["call"])
+                   for e in self.events.get((seat,life),()) if e["event"] in ("lastLive","firstDead","deadStep") and e["locator"]]
+        self.corpses.append(dict(seat=seat, life=life, nativeLandmarks=landmarks, **corpses))
         for e in self.events.get((seat, life), ()):
             if not e["call"] or e["event"] not in ("entry","contact","release") or not fit:
                 continue
@@ -126,7 +132,7 @@ class Evidence:
 
 def roles_at(row):
     return [dict(body=r[0], entity=r[1], handle=r[2], generation=r[3], controller=r[4], allocation=r[5],
-                 allocationGeneration=r[6], move=r[7], clip=r[8], ordered=bool(r[9]), resource=r[10], pose=r[11])
+                 allocationGeneration=r[6], move=r[7], clip=r[8], ordered=bool(r[9]), resource=r[10], pose=r[11],rig=r[12],model=r[13])
             for r in row["roles"]]
 
 
@@ -144,29 +150,37 @@ def summarize(seat, events):
     alloc, gen = result["allocation"], result["generation"]
     if not alloc or not gen:
         issues.append("stock returned no verified allocation")
-    valid_bindings = [(r["body"],r["entity"],r["handle"],r["generation"]) for r in roles]
+    valid_bindings = [(r["body"],r["entity"],r["handle"],r["generation"],r["rig"],r["model"]) for r in roles]
     if any(not all(b) for b in valid_bindings) or valid_bindings[0][0] == valid_bindings[1][0]:
         issues.append("invalid ordered bodies")
     if roles[1-player]["entity"] != life[6 if first["host"] else 7]:
         issues.append("human entity differs from this life")
     def bound(e):
-        return [(r[0],r[1],r[2],r[3]) for r in e["roles"]] == valid_bindings
+        return [(r[0],r[1],r[2],r[3],r[12],r[13]) for r in e["roles"]] == valid_bindings
     if any(not bound(e) or identity(e)!=identity(first) or e["move"]!=first["move"] for e in events):
         issues.append("roles, generation or move changed within call")
-    wires = {tuple(e["wire"]) for e in events if e["event"] == ("signed" if first["seat"]==0 else "return") and
+    expected_host=bool(first["host"]) if first["seat"]==0 else not bool(first["host"])
+    wires = {(e["wireChannel"],expected_host,*e["wire"]) for e in events if e["event"] == ("signed" if first["seat"]==0 else "return") and
+             e.get("wireChannel") in (1,2,3) and bool(e["issuerHost"])==expected_host and
              e["allocation"] == alloc and e["generation"] == gen and e["wire"][0] and e["wire"][1] and e["wire"][3]==first["move"]}
     wire = next(iter(wires)) if len(wires)==1 else None
+    selector=next((e["reason"] for e in events if e["event"]=="selector"),result.get("reason"))
     if not wire:
-        issues.append(result.get("reason") or "no unique signed stage")
+        issues.append(selector or "no unique signed stage")
+    start_issues=list(issues)
     offsets, reference = [], None
     for i, r in enumerate(roles):
         if (not r["ordered"] or r["allocation"] != alloc or r["allocationGeneration"] != gen or
                 not r["controller"] or r["move"] != first["move"] or not r["clip"]):
-            issues.append(f"role {i} lacks matching controller, allocation or clip")
+            start_issues.append(f"role {i} lacks matching controller, allocation or clip")
+            issues.append(start_issues[-1])
         layers = [e for e in events if e["event"]=="clip" and bound(e) and e["actor"]==r["body"] and
                   e["allocation"]==alloc and e["generation"]==gen and e["clip"]==r["clip"] and
                   e["roles"][i][5:10]==[alloc,gen,r["move"],r["clip"],1] and
                   e["reason"]=="stock animation begin returned"]
+        if not layers:
+            start_issues.append(f"role {i} stock animation begin unobserved")
+            issues.append(start_issues[-1])
         r["resource"] = max((e["roles"][i][10] for e in layers),default=0)
         if r["resource"] != 2:
             issues.append(f"role {i} " + ("stock lookup failed for body" if r["resource"]==1 else "resource unobserved"))
@@ -189,11 +203,15 @@ def summarize(seat, events):
         if not close(target, first["roles"][i][11]) or not close(target,draws[0]["locator"]):
             issues.append(f"role {i} entry or drawn pose misses the authored frame")
         offsets.append(relative(anchor,target))
-    gaps = {name:[e.get("drawnGapM") for e in events if e["event"]==name] for name in ("entry","contact","release")}
+    phases=("entry","contact","release")
+    event_poses={name:[[r[11] for r in e["roles"]] for e in events if e["event"]==name] for name in phases}
+    spacing={name:[dist(a[:3],b[:3]) if pose(a) and pose(b) else None for a,b in rows] for name,rows in event_poses.items()}
+    gaps = {name:[e.get("drawnGapM") for e in events if e["event"]==name] for name in phases}
+    issued=[dict(channel=e["wireChannel"],issuerHost=bool(e["issuerHost"]),stage=e["wire"]) for e in events if e["event"]=="signed" and e["wire"][1]]
     return dict(seat=seat, physical=first["seat"]==0, host=bool(first["host"]), actionClass=identity(first),
                 call=first["call"], life=life, move=first["move"], route=first["route"], roles=roles, wire=wire,
-                allocation=alloc, generation=gen, reference=reference, offsets=offsets, issues=issues, gapsM=gaps,
-                fromUs=first["us"], untilUs=max(e["us"] for e in events), selector=result.get("reason") or None)
+                allocation=alloc, generation=gen, reference=reference, offsets=offsets, issues=issues, startIssues=start_issues, gapsM=gaps,
+                fromUs=first["us"], untilUs=max((e["us"] for e in events if e["event"] not in ("lastLive","firstDead","deadStep")),default=first["us"]), selector=None if issued else selector or None, issuedStages=issued, localPairM=spacing, eventPoses=event_poses, playerRole=player)
 
 
 def assess(data, totals, statuses):
@@ -217,23 +235,35 @@ def assess(data, totals, statuses):
             unique = sum(p["life"]==a["life"] and p["wire"]==a["wire"] for p in physical)==1
             b = candidates[0] if len(candidates)==1 and unique else None
             reasons = list(a["issues"])
-            if a["seat"]!=owner: reasons.append("unexpected physical owner")
+            start_reasons=list(a["startIssues"])
+            if a["seat"]!=owner:
+                start_reasons.append("unexpected physical owner");reasons.append(start_reasons[-1])
             if b is None:
-                reasons.append("no unique observer return for the full signed stage and life")
+                start_reasons.append("no unique observer return for the full signed stage and life")
+                reasons.append(start_reasons[-1])
             else:
                 matched.add((b["seat"],b["call"]))
                 reasons += b["issues"]
+                start_reasons += b["startIssues"]
                 for i,(x,y) in enumerate(zip(a["roles"],b["roles"])):
                     if (x["move"],x["clip"])!=(y["move"],y["clip"]):
-                        reasons.append(f"role {i} differs across seats")
+                        start_reasons.append(f"role {i} differs across seats")
+                        reasons.append(start_reasons[-1])
                     if not close(a["offsets"][i],b["offsets"][i]):
                         reasons.append(f"role {i} authored offsets disagree")
                 if not close(a["reference"],b["reference"]):
                     reasons.append("owner and observer reference frames disagree")
-            results.append(dict(ownerAction=a, observerAction=b, decision="would-refuse" if reasons else "would-place",
-                                reasons=list(dict.fromkeys(reasons))))
+            landmark_gap={}
+            if b is not None:
+                for phase,rows in a["eventPoses"].items():
+                    other=b["eventPoses"][phase]
+                    if len(rows)==len(other)==1:
+                        i=1-a["playerRole"];x,y=rows[0][i],other[0][i]
+                        landmark_gap[phase]=dist(x[:3],y[:3]) if pose(x) and pose(y) else None
+            results.append(dict(ownerAction=a, observerAction=b, sameStageHumanM=landmark_gap, decision="would-refuse" if reasons else "would-place",
+                                reasons=list(dict.fromkeys(reasons)), startRefusals=list(dict.fromkeys(start_reasons))))
         extra = [b for b in observers if (b["seat"],b["call"]) not in matched]
-        complete = bool(results) and not extra and all(r["decision"]=="would-place" for r in results)
+        complete = bool(results) and not extra and all(not r["startRefusals"] for r in results)
         summaries[name]=dict(owner=owner, selections=len(cases), physicalActions=len(physical), observingSelections=len(observers),
                              complete=complete, actions=results, unmatchedObserver=extra)
     for step in data.steps:
@@ -256,6 +286,8 @@ def display(result):
     print(f"r365 gate {result['gate']} | proved writer {result['provedWriterMs']:.3f}/{result['over2Ms']:.3f} ms | "
           + (f"{pct:.1%}" if pct is not None else "coverage unavailable"))
     print("Trace batches",result["traceBatches"],"drops",dict(result["drops"]))
+    if not result["traceBatches"]:
+        print("Selected launches predate the trace or had it disabled. Per-class native evidence is unavailable.")
     for name,c in result["classes"].items():
         print(f"{name}: physical owner {c['owner']}; {c['physicalActions']} physical, {c['observingSelections']} observer; complete={c['complete']}")
         def row(a):
@@ -263,11 +295,12 @@ def display(result):
                                f"move {r['move']} clip {r['clip']} resource {('unknown','failed','drawable')[r['resource']]}"
                                for i,r in enumerate(a["roles"]))
             print(f"  {a['seat']} #{a['call']} {a['route']} {bodies}; stock allocation {a['allocation']}:{a['generation']}; "
-                  f"drawn separation m {a['gapsM']}; selector {a['selector']}")
+                  f"clock-matched human gap m {a['gapsM']}; local player/human spacing m {a['localPairM']}; "
+                  f"issued {a['issuedStages']}; selector {a['selector']}")
         for case in c["actions"]:
             row(case["ownerAction"])
             if case["observerAction"]: row(case["observerAction"])
-            print(" ",case["decision"],", ".join(case["reasons"]))
+            print(" ",case["decision"],", ".join(case["reasons"]),"same-stage human separation m",case["sameStageHumanM"])
         for b in c["unmatchedObserver"]:
             row(b)
             print("  would-refuse: unmatched observing-seat selection")
@@ -276,7 +309,7 @@ def display(result):
               f"over {step['overMs']:.3f} ms {step['writer']} proved={step['proved']}")
     for c in result["corpses"]:
         print(f"{c['seat']} {c['life']} corpse: last both live {c.get('lastBothAlive')}, first both dead {c.get('firstBothDead')}, "
-              f"later steps {c.get('laterLocalStepsOver1m',[])}")
+              f"later steps {c.get('laterLocalStepsOver1m',[])}; native landmarks {c['nativeLandmarks']}")
 
 
 def main():

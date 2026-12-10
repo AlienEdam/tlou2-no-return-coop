@@ -90,7 +90,10 @@ inline Id PublishOwnedSwing(const nr_enemy::Link& link,Id scope,Id now,Move move
         if(world&&Bound(pair,0,link,scope,GetTickCount64()))
             move.swingOrigin=melee::SwingOrigin{*world,pair.attacker.handle.generation,pair.defender.handle.generation};
     }
-    return melee::victimRoots.Publish(scope,now,move);
+    Id serial{};const auto recording=human_melee_trace::enabled.load(std::memory_order_relaxed);
+    const auto episode=melee::victimRoots.Publish(scope,now,move,recording?&serial:nullptr);
+    if(recording&&episode&&serial){move.episode=episode;move.serial=serial;human_melee_trace::Sign(move,0,pair.attackerBody,human_melee_trace::VictimStages);}
+    return episode;
 }
 inline bool FollowOwnerBody(Pair& actors,void* context,const nr_enemy::View& view){
     if(!melee::Bound(view)||view.key!=actors.enemy||view.peerId!=actors.peer)return false;
@@ -901,6 +904,7 @@ inline std::uintptr_t FromScriptImplementation(void* args){
     const bool nested=r->entered;
     const auto selected=[&](void* selectedArgs){
         const auto invoke=[&]{
+            human_melee_trace::Inbound incoming(r->move,human_melee_trace::VictimStages,r->link,r->pair.attackerBody,r->pair.defenderBody);
             SetLastError(error);const auto started=stock(selectedArgs);stockError=GetLastError();
             if(!started&&!nested)r->refusal="stock action declined";
             return started;

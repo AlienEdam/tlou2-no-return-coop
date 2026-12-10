@@ -16,8 +16,8 @@ using Life=std::array<Id,8>; // host boot, guest boot, run, encounter, spawner, 
 using Pose=std::array<float,7>; // world xyz and quaternion xyzw
 using Position=std::array<float,3>;
 enum class Route : unsigned {Direct, Ai, Continuation, Script};
-enum class Event : unsigned {Selection, Returned, Clip, Alignment, Contact, Release, FirstDraw, LastLive, FirstDead, DeadStep, Signed};
-inline constexpr const char* Events[]{"entry","return","clip","alignment","contact","release","firstDraw","lastLive","firstDead","deadStep","signed"};
+enum class Event : unsigned {Selection, Returned, Clip, Alignment, Contact, Release, FirstDraw, LastLive, FirstDead, DeadStep, Signed, Selector};
+inline constexpr const char* Events[]{"entry","return","clip","alignment","contact","release","firstDraw","lastLive","firstDead","deadStep","signed","selector"};
 inline constexpr const char* Routes[]{"direct","ai","continuation","script"};
 inline std::atomic<bool> enabled{false};
 inline std::atomic<Id> sequence{};
@@ -25,6 +25,7 @@ struct ErrorGuard {DWORD saved=GetLastError();~ErrorGuard(){SetLastError(saved);
 
 struct Wire {
     Id episode{},serial{},phase{},move{},root{},previous{},spawner{},ordinal{},hostId{},guestId{};
+    unsigned channel{};bool issuerHost{},npcFirst{};Life target{};Id attacker{},defender{};
     bool operator==(const Wire&)const=default;
 };
 struct Role {
@@ -32,6 +33,7 @@ struct Role {
     bool ordered{};
     unsigned resource{}; // 0 untested, 1 unavailable on this rig, 2 drawable
     std::optional<Pose> pose;
+    Id rig{},model{};
 };
 struct Record {
     Life life{};
@@ -53,6 +55,7 @@ struct Store {
     bool matrix{},world{};
     Position before{},after{};
     std::optional<Position> submitted,other;
+    const char* origin{};
 };
 template<class Range> inline void Values(std::ostream& out,const Range& values){
     out<<'[';bool comma=false;
@@ -70,12 +73,13 @@ inline void Write(std::ostream& out,const Record& row){
        <<",\"allocation\":"<<row.result<<",\"generation\":"<<row.resultGeneration<<",\"actor\":"<<row.actor
        <<",\"clip\":"<<row.clip<<",\"phase\":"<<row.phase<<",\"reason\":"<<std::quoted(row.reason)
        <<",\"wire\":";Values(out,std::array{row.wire.episode,row.wire.serial,row.wire.phase,row.wire.move,row.wire.root,row.wire.previous});
+    out<<",\"wireChannel\":"<<row.wire.channel<<",\"issuerHost\":"<<row.wire.issuerHost;
     out<<",\"reference\":";Maybe(out,row.reference);out<<",\"locator\":";Maybe(out,row.locator);
     out<<",\"roles\":[";
     for(unsigned i=0;i<2;++i){
         const auto& r=row.roles[i];if(i)out<<',';
         out<<'['<<r.actor<<','<<r.id<<','<<r.slot<<','<<r.generation<<','<<r.controller<<','<<r.allocation<<','
-           <<r.allocationGeneration<<','<<r.move<<','<<r.clip<<','<<r.ordered<<','<<r.resource<<',';Maybe(out,r.pose);out<<']';
+           <<r.allocationGeneration<<','<<r.move<<','<<r.clip<<','<<r.ordered<<','<<r.resource<<',';Maybe(out,r.pose);out<<','<<r.rig<<','<<r.model<<']';
     }
     out<<"]}";
 }
@@ -83,7 +87,7 @@ inline void Write(std::ostream& out,const Store& w){
     out<<'[';Values(out,w.life);out<<','<<w.body<<','<<w.handle<<','<<w.generation<<','<<w.rig<<','<<w.model<<','<<w.segment
        <<','<<w.first<<','<<w.last<<','<<w.begin<<','<<w.end<<','<<std::quoted(w.site)<<','<<w.caller
        <<','<<w.matrix<<','<<w.world<<',';Values(out,w.before);out<<',';Values(out,w.after);
-    out<<',';Maybe(out,w.submitted);out<<',';Maybe(out,w.other);out<<']';
+    out<<',';Maybe(out,w.submitted);out<<',';Maybe(out,w.other);out<<','<<std::quoted(w.origin?w.origin:"unknown")<<']';
 }
 enum Loss : unsigned {ActionFull,WriterFull,Contended,WatchFull,FrameFull,BindingLost,Count};
 struct Batch {
@@ -110,7 +114,7 @@ struct Binding {
 struct Watch {
     Binding binding{};
     Record action{};
-    bool liveAction{},awaitDraw{},awaitPlayer{},sawLive{},sawDead{},jump{},lastMelee{};
+    bool liveAction{},awaitDraw{},awaitPlayer{},sawLive{},sawDead{},jump{},lastMelee{},selector{};
     Id lastFrame{},lastUs{};
     std::optional<Position> lastRig;
     std::array<Store,FrameLimit> pending{};
@@ -129,7 +133,8 @@ class Journal {
         if(pending_.actions.size()>=ActionLimit){++losses_[ActionFull];return;}
         pending_.actions.push_back(row);
     }
-    Watch* Find(const Binding& b,bool create){
+    Watch* Find(const Binding& b,bool create,bool protectedAction=false){
+        if(!b.handle||!b.generation)return nullptr;
         Watch* empty=nullptr;
         for(auto& w:watches_){
             if(w.binding.life==b.life&&w.binding.handle==b.handle&&w.binding.generation==b.generation){
@@ -140,13 +145,17 @@ class Journal {
         }
         if(!create)return nullptr;
         if(!empty){
-            for(auto& w:watches_)if(w.sawDead&&w.jump&&!w.liveAction){empty=&w;break;}
+            if(protectedAction){
+                for(auto& w:watches_)if(!w.action.call&&!w.lastMelee&&!w.sawDead&&!w.liveAction){empty=&w;break;}
+            }
+            if(!empty)for(auto& w:watches_)if(w.sawDead&&w.jump&&!w.liveAction){empty=&w;break;}
             if(!empty){++losses_[WatchFull];return nullptr;}
             *empty=Watch{};
         }
         empty->binding=b;return empty;
     }
 public:
+    bool (*currentDraw)(Record&){};
     void Reserve(){pending_.actions.reserve(ActionLimit);pending_.stores.reserve(WriterLimit);}
     void Lost(Loss why){++losses_[why];}
     void Room(const std::array<Id,4>& room){
@@ -159,11 +168,16 @@ public:
     void Note(const Record& row){
         std::unique_lock g(lock_,std::try_to_lock);
         if(!g){Lost(Contended);return;}
-        Put(row);
         const auto& npc=row.roles[1-row.playerRole];
-        auto* w=Find({row.life,npc.slot,npc.generation,0},row.event==Event::Selection);
+        auto* w=Find({row.life,npc.slot,npc.generation,npc.rig},row.event==Event::Selection,true);
+        if(row.event==Event::Selector){
+            if(!w||w->action.call!=row.call||w->selector)return;
+            w->selector=true;
+        }
+        Put(row);
         if(!w)return;
         if(row.event==Event::Selection||row.event==Event::Returned){
+            if(row.event==Event::Selection)w->selector=false;
             for(const auto& r:row.roles){Mark(r.actor);Mark(r.id);Mark(r.controller);}
             w->action=row;w->liveAction=row.event==Event::Selection||row.result!=0;
             w->awaitDraw=w->awaitPlayer=row.event==Event::Returned&&row.result;
@@ -173,12 +187,12 @@ public:
         }
         else if(row.event==Event::Signed&&w->action.call==row.call)w->action.wire=row.wire;
     }
-    std::optional<Record> Action(Id actor,Id allocation=0,bool byEntity=false){
+    std::optional<Record> Action(Id actor,Id allocation=0,bool byEntity=false,bool unsampledSelector=false){
         if(!actor||!MightHave(actor))return {};
         std::unique_lock g(lock_,std::try_to_lock);
         if(!g){Lost(Contended);return {};}
         const Record* found=nullptr;
-        for(const auto& w:watches_)if(w.liveAction){
+        for(const auto& w:watches_)if(w.liveAction&&(!unsampledSelector||!w.selector)){
             for(const auto& r:w.action.roles){
                 if((byEntity?r.id:r.actor)!=actor&&(!r.controller||r.controller!=actor))continue;
                 if(allocation&&w.action.result!=allocation&&r.allocation!=allocation)continue;
@@ -192,11 +206,14 @@ public:
         if(!actor||!MightHave(actor))return {};
         std::unique_lock g(lock_,std::try_to_lock);
         if(!g){Lost(Contended);return {};}
+        Watch* found=nullptr;
         for(auto& w:watches_)if(w.awaitPlayer&&w.action.roles[w.action.playerRole].actor==actor){
-            if(take)w.awaitPlayer=false;
-            return w.action;
+            if(found){Lost(BindingLost);return {};}
+            found=&w;
         }
-        return {};
+        if(!found)return {};
+        if(take)found->awaitPlayer=false;
+        return found->action;
     }
     void Writer(const Store& s){
         std::unique_lock g(lock_,std::try_to_lock);
@@ -208,7 +225,7 @@ public:
     void Draw(const Binding& bound,bool host,Id frame,Id us,bool alive,bool melee,const std::optional<Position>& rig,const std::optional<std::array<float,4>>& rotation={}){
         std::unique_lock g(lock_,std::try_to_lock);
         if(!g){Lost(Contended);return;}
-        auto* w=Find(bound,true);if(!w)return;
+        auto* w=Find(bound,true,melee);if(!w)return;
         if(w->lastFrame>frame){Lost(BindingLost);return;}
         const bool firstDeath=!alive&&w->sawLive&&!w->sawDead&&rig;
         bool jumped=false;
@@ -227,13 +244,19 @@ public:
             auto row=w->action;row.event=type;row.life=bound.life;row.host=host;row.frame=number;row.us=at;
             row.actor=row.roles[1-row.playerRole].actor;
             row.locator=Pose{p[0],p[1],p[2],0,0,0,1};
-            if(type==Event::FirstDraw){
-                if(rotation)std::copy(rotation->begin(),rotation->end(),row.locator->begin()+3);
-                else row.reason="draw rotation unavailable";
-            }
             Put(row);
         };
-        if(w->awaitDraw&&rig){landmark(Event::FirstDraw,frame,us,*rig);w->awaitDraw=false;}
+        if(w->awaitDraw&&rig){
+            auto current=w->action;
+            if(currentDraw&&currentDraw(current)){
+                current.event=Event::FirstDraw;current.actor=current.roles[1-current.playerRole].actor;
+                current.frame=frame;current.us=us;current.locator=Pose{(*rig)[0],(*rig)[1],(*rig)[2],0,0,0,1};
+                if(rotation)std::copy(rotation->begin(),rotation->end(),current.locator->begin()+3);
+                else current.reason="draw rotation unavailable";
+                Put(current);
+            }else Lost(BindingLost);
+            w->awaitDraw=false;
+        }
         if(firstDeath){
             if(w->lastRig)landmark(Event::LastLive,w->lastFrame,w->lastUs,*w->lastRig);
             landmark(Event::FirstDead,frame,us,*rig);w->sawDead=true;w->liveAction=false;

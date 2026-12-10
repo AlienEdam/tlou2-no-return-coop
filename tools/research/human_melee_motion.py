@@ -157,6 +157,33 @@ def ordered_stores(prev, draw, calls):
     return changed_body == changed_matrix == 1 and same(body, draw.body) and same(matrix, draw.rig)
 
 
+def protected_chain(previous, current, calls):
+    """Attribute a changed drawn root to the measured stores on its full binding."""
+    if (not calls or not all(c.get("protected") for c in calls) or
+            previous.binding!=current.binding or same(previous.rig,current.rig) or not previous.body or not current.body):
+        return None
+    body, matrix, end = previous.body, previous.rig, previous.us
+    changed=[]
+    for c in sorted(calls,key=lambda r:r["beginUs"]):
+        old,other=(matrix,body) if c["matrix"] else (body,matrix)
+        if (not end<c["beginUs"]<=c["endUs"]<current.us or c["binding"]!=current.binding or
+                c["generation"]!=current.gen or c["segment"]!=current.segment or
+                not previous.frame<=c["firstFrame"]<=c["lastFrame"]<=current.frame or
+                not same(c["before"],old) or not same(c["otherAtEntry"],other)):
+            return None
+        end=c["endUs"]
+        if not same(old,c["after"]):
+            if not c["submittedInWorld"] or not same(c["submitted"],c["after"]) or not c["callerRva"]:
+                return None
+            if c["origin"] not in ("native local","signed action","host stream"):
+                return None
+            changed.append(f"{c['origin']} / {c['site']} +0x{c['callerRva']:x}")
+        if c["matrix"]:matrix=c["after"]
+        else:body=c["after"]
+    if not changed or not same(body,current.body) or not same(matrix,current.rig):return None
+    return " -> ".join(changed)
+
+
 def analyze_side(reference, peer_ref, labels, peer_labels, fit, writers, writer_steps=None):
     spans, totals = [], Counter()
     corpses, steps = {}, []
@@ -207,7 +234,10 @@ def analyze_side(reference, peer_ref, labels, peer_labels, fit, writers, writer_
                                         localStepM=dist(prev.rig, d.rig) if before else None)
         if continuous and not prev.alive and not d.alive and dist(prev.rig, d.rig) > 1:
             chain = writers.between(prev, d)
-            steps.append(dict(frame=d.frame, us=d.us, stepM=dist(prev.rig, d.rig), writer=chain["result"]))
+            writer=chain["result"]
+            if writer_steps is not None:
+                writer=protected_chain(prev,d,chain["calls"]) or " / ".join(filter(None,(writer,chain.get("bodySite"))))
+            steps.append(dict(frame=d.frame, us=d.us, stepM=dist(prev.rig, d.rig), writer=writer))
         if matched and matched_before and continuous and matched_before[1:] == matched[1:]:
             dt = (d.us - prev.us) / 1000
             first, last = offset(prev.rig, matched_before[0]), offset(d.rig, matched[0])
@@ -233,9 +263,11 @@ def analyze_side(reference, peer_ref, labels, peer_labels, fit, writers, writer_
                     reason = chain["result"] + (" / " + site if site else "")
                     if same(prev.rig, d.rig):
                         reason += " / unchanged drawn root"
+                    protected = protected_chain(prev,d,chain["calls"]) if writer_steps is not None else None
+                    if protected:reason=protected
                     span["writerMs"][reason] += over
                     strict = (body == "native local" and site == SETTER and not same(prev.rig, d.rig))
-                    ordered = not strict and body == "native local" and ordered_stores(prev, d, chain["calls"])
+                    ordered = not strict and (bool(protected) or (body == "native local" and ordered_stores(prev, d, chain["calls"])))
                     if writer_steps is not None:
                         writer_steps.append(dict(frame=d.frame, previousFrame=prev.frame, us=d.us, move=move,
                             generation=d.gen, binding=d.binding, overMs=over, separationM=gap,

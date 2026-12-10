@@ -772,12 +772,14 @@ inline void PlayerDraw(std::uintptr_t actor,bool physical,Id now){
     if(frame==RenderFrame()&&Current({actor,h.slot,h.generation},id)&&watch==player_draw::watches[seat].load()&&watch.scope==enemies::scopeVersion)
         player_draw::journal.Draw({watch,actor,h.slot,h.generation,frame,frame,now,now,seat,visible,layer,reference,ordinary});
 }
-inline void AfterSeat(std::uintptr_t actor,bool physical){
+inline void CompletedHumanPlayerDraw(std::uintptr_t actor,bool physical){
     if(human_melee_trace::enabled.load(std::memory_order_relaxed)){
         human_melee_trace::ErrorGuard guard;
         if(auto row=human_melee_trace::journal.PlayerDraw(actor)){
             tw_movement::Locator rig{};
-            if(row->seat==(physical?0u:1u)&&animation::TraceSkeleton(actor,rig)){
+            Id model{};const auto visible=QueryVisibility(actor,model);
+            if(row->seat==(physical?0u:1u)&&visible.known&&(visible.mask&visible.views)&&
+               human_melee_trace::journal.currentDraw&&human_melee_trace::journal.currentDraw(*row)&&animation::TraceSkeleton(actor,rig)){
                 auto pending=human_melee_trace::journal.PlayerDraw(actor,true);
                 if(pending&&pending->call==row->call){
                     row->event=human_melee_trace::Event::FirstDraw;row->actor=actor;
@@ -787,6 +789,8 @@ inline void AfterSeat(std::uintptr_t actor,bool physical){
             }
         }
     }
+}
+inline void AfterSeat(std::uintptr_t actor,bool physical){
     const auto now=GetTickCount64();
     const auto writerFrame=!physical&&bystander::evidence::journal.Wants(0)?RenderFrame():0;
     const auto pass=physical?TerminalPass{}:PlaceGrabPartnerRig(actor,now);
@@ -794,6 +798,7 @@ inline void AfterSeat(std::uintptr_t actor,bool physical){
     TraceWindowPost(0,actor,{},now);
     if(bystander::evidence::journal.Wants(0)&&actor==mem::Player(physical?0:1))
         AfterPairPass(0,actor,now,writerFrame,pass);
+    CompletedHumanPlayerDraw(actor,physical);
     if(!journal.Hot(now)||!actor||mem::Player(physical?0:1)!=actor)return;
     journal.Observe(enemies::scopeVersion.load(),now,physical?Pass::Physical:Pass::Partner,[](const Stage&){return true;},
         [](const auto& r,Sample& sample){return SampleStage(r,sample,{});});

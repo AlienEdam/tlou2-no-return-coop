@@ -2,6 +2,7 @@
 // run any instruction from the mapped game or open a game process.
 #include <windows.h>
 #include "../src/partner_velocity.hpp"
+#include "../src/human_melee_trace.hpp"
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -282,6 +283,7 @@ int wmain(int argc,wchar_t** argv) {
     const bool ordinary=clickerTrace||(argc==4&&std::wstring_view(argv[3])==L"--ordinary");
     if(clickerTrace)standalone::ConfigureClickerStrikeTrace(true);
     standalone::partner_velocity::enabled=clickerTrace;
+    standalone::human_melee_trace::enabled=clickerTrace;
     const auto arg=argc==4?std::wstring_view(argv[3]):std::wstring_view{};
     const bool captures=arg==L"--captures-00"||arg==L"--captures-10"||arg==L"--captures-01"||arg==L"--captures-11";
     if(argc!=3&&!ordinary&&!captures)return 1;
@@ -591,11 +593,15 @@ int wmain(int argc,wchar_t** argv) {
         };
         const std::array newTraceSites{0xeca210,0xeca556,0xecb9e8,0xecc41a,0xe2e1b0,0x624740,0x624140,0xeda170,0x605f30,0x605320,0xc91c40};
         const auto traceBefore=snapshot(newTraceSites);
+        const std::array humanTraceSites{0xd42130,0x1351a30,0x167e1f0};
+        const auto humanBefore=snapshot(humanTraceSites);
         const auto cameraBefore=snapshot(stockCamera);
         const auto ordinaryBefore=snapshot(gameplay);const auto diagnosticBefore=snapshot(practiceOnly);
         if(!pin_coexistence::Start(base,argv[1],true))return 272;
         if(!standalone::Prepare(base,false,boundary_support::FileHash(argv[1]))||!standalone::PhysicalMeleePlacementReady()||
            !pin_coexistence::BeforeEnable()||!pin_coexistence::StagingRace(base)||MH_EnableHook(MH_ALL_HOOKS)!=MH_OK||!pin_coexistence::AfterEnable(base,true,clickerTrace?"ordinary-clicker-trace":"ordinary"))return 23;
+        const auto humanAfter=snapshot(humanTraceSites);
+        for(size_t i=0;i<humanAfter.size();++i)if((humanAfter[i]!=humanBefore[i])!=clickerTrace)return 365;
         if(!velocitiesMatch(clickerTrace))return 42;
         if(!inputRoutes(true))return 318;
         if(!woundEntriesActive())return 64;
@@ -615,6 +621,8 @@ int wmain(int argc,wchar_t** argv) {
         for(std::size_t i=0;i<gameplay.size();++i)if((applied[i]!=ordinaryBefore[i])!=(i>=3||clickerTrace))return 24;
         if(snapshot(practiceOnly)!=diagnosticBefore||snapshot(stockCamera)!=cameraBefore)return 25;
         if(MH_DisableHook(MH_ALL_HOOKS)!=MH_OK||MH_Uninitialize()!=MH_OK)return 26;
+        if(snapshot(humanTraceSites)!=humanBefore)return 365;
+        if(clickerTrace)std::puts("PASS r365 stock alignment and both resource lookup hooks install and restore on the mapped retail image");
         if(!velocitiesMatch(false))return 42;
         if(clickerTrace)std::puts("PASS r342 optional partner velocity writers and probe install and restore on the mapped retail image");
         if(!inputRoutes(false))return 318;

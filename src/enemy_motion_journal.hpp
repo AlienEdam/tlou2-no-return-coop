@@ -501,7 +501,7 @@ public:
             const auto& a=w.actor;
             human_melee_trace::journal.Writer({TraceLife(a),a.bodyAddress,a.handle,a.generation,a.rigAddress,a.model,a.segment,
                 w.firstFrame,w.lastFrame,w.beginUs,w.endUs,w.callerRva,w.site,w.matrix,w.submittedInWorld,
-                w.before,w.after,w.submitted,w.otherAtEntry});
+                w.before,w.after,w.submitted,w.otherAtEntry,w.humanOrigin});
         }
     }
     void Writer(const WriterCall& w){
@@ -593,7 +593,7 @@ public:
                 }
             }
         }
-        if(d.actor.kind==Human&&human_melee_trace::enabled.load(std::memory_order_relaxed)){
+        if(d.actor.kind==Human&&d.actor.hostId&&d.actor.guestId&&human_melee_trace::enabled.load(std::memory_order_relaxed)){
             const auto& a=d.actor;
             human_melee_trace::journal.Draw({TraceLife(a),a.handle,a.generation,a.rigAddress},a.host,d.frame,d.us,
                 d.alive,d.humanState.melee&&(d.humanState.flags&Melee),d.visible?d.rig:std::nullopt,d.humanTraceRotation);

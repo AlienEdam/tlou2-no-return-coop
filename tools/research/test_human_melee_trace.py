@@ -12,20 +12,30 @@ STATUS = {"host PC":{"role":"host"}, "guest PC":{"role":"guest"}}
 
 def native_log(path):
     data=defaultdict(list)
+    stores=[]
     with path.open(encoding="ascii") as f:
         for line in f:
             batch=json.loads(line)
             ext=batch.get("humanMeleeTrace")
             if not ext: continue
+            stores.extend(ext["stores"])
             for event in ext["events"]:
                 if event["call"]:data[event["call"]].append(event)
+    assert {bool(s[13]) for s in stores if s[15]!=s[16]}=={False,True}, "missing changed body or matrix from native writer routes"
+    assert all(s[1] and s[2] and s[3] and s[4] and s[5] for s in stores), "unbound reserved store"
     cases=list(data.values())
     assert len(cases)==10, ("8 ordinary, one half-bound, one declined, recycled selection excluded",len(cases))
     by_class=Counter()
+    for suffix,kept,dropped in ((".background",2,0),(".overflow",512,16)):
+        blocks=[json.loads(line)["humanMeleeTrace"] for line in Path(str(path)+suffix).read_text().splitlines()]
+        assert sum(len(b["events"]) for b in blocks)==kept and sum(b["drops"][0] for b in blocks)==dropped,(suffix,blocks[:0])
     for rows in cases[:8]:
         entry, = [r for r in rows if r["event"]=="entry"]
         ret, = [r for r in rows if r["event"]=="return"]
         by_class[identity(entry),entry["seat"]]+=1
+        if not entry["seat"] and not entry["playerRole"]:
+            signed, = [r for r in rows if r["event"]=="signed"]
+            assert signed["wireChannel"]==3 and signed["issuerHost"]==entry["host"] and all(signed["wire"][:2])
         assert ret["allocation"] and ret["generation"] and entry["reference"] is not None
         for i,role in enumerate(ret["roles"]):
             assert role[5:10]==[ret["allocation"],ret["generation"],entry["move"],entry["move"]+1+i,1],role
@@ -48,8 +58,10 @@ def signed_control(physical, mirror):
     # Start with actual hook output. Add synthetic cross-machine signing and completed poses
     # independently to test the gate's joins without claiming these occurred in a game.
     base=deepcopy(physical)
+    base[:]=[e for e in base if e["event"]!="signed"]
     other=deepcopy(mirror)
     life=base[0]["life"]
+    owner_host=base[0]["host"]
     for rows,author in ((base,True),(other,False)):
         for e in rows:
             e["life"]=list(life)
@@ -58,6 +70,7 @@ def signed_control(physical, mirror):
             if e["event"]=="alignment" and e["clip"]==e["roles"][npc][8]:e["actor"]=e["roles"][npc][1]
         ret=next(e for e in rows if e["event"]=="return")
         wire=[71,17,0,ret["move"],ret["move"],0]
+        ret.update(wireChannel=1,issuerHost=owner_host)
         if author:
             signed=deepcopy(ret);signed.update(event="signed",wire=wire);rows.append(signed)
         else:ret["wire"]=wire
@@ -97,7 +110,10 @@ def controls(cases):
         if case=="missing body":ret["roles"][1][5]=0
         if case=="missing signature":p[0][:]=[r for r in p[0] if r["event"]!="signed"]
         if case=="observer only":p=p[1:]
-        assert gate(p)["gate"]=="FAIL",case
+        scored=gate(p)
+        if case in ("flipped observer","missing resource"):
+            assert scored["gate"]=="PASS" and scored["classes"][cls]["actions"][0]["decision"]=="would-refuse",case
+        else: assert scored["gate"]=="FAIL",case
     assert assess(Evidence(),{},STATUS)["gate"]=="FAIL"
     d=Evidence()
     life=tuple(pair[0][0]["life"]);source=("host PC",100,20)

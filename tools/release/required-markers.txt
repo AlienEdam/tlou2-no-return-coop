@@ -522,3 +522,4 @@ PASS r359 twelve human clip SIDs, both rigs, held-out life and independent stock
 PASS r359 human shots 9 through 14 in both queue orders, signed live gun, target, retirement and duplicate controls
 PASS r365 human melee trace reaches stock native selections and both role lookups
 PASS r365 reader verifies all four classes, placement refusals and native evidence
+PASS r365 stock alignment and both resource lookup hooks install and restore on the mapped retail image

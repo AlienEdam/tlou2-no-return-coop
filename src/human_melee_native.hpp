@@ -41,6 +41,7 @@ inline bool Identify(void* descriptor,Record& row){
     else if(player==mem::Player(1))row.seat=1;
     else return false;
     const auto link=enemies::CurrentLink();
+    if(!link.Fresh(GetTickCount64()))return false;
     const auto v=enemies::FindLocal(row.roles[npc].id);
     if(!v.key||!v.paired||!v.alive||!v.peerAlive||v.friendly||!v.peerId||
        v.key.run!=link.run||v.key.encounter!=link.encounter||!link.hostBoot||!link.joinBoot||
@@ -78,6 +79,7 @@ inline bool Snapshot(Record& row){
     if(row.result&&mem::Read(row.result+0x94,generation))row.resultGeneration=generation;
     for(unsigned i=0;i<2;++i){
         auto& role=row.roles[i];
+        role.rig=role.model=0;mem::Read(role.actor+0x1c0,role.rig);mem::Read(role.actor+0x1b0,role.model);
         role.pose=Frame(role.actor+0x100);role.controller=role.allocation=role.allocationGeneration=role.move=role.clip=0;
         role.ordered=false;
         const auto slot=i==row.playerRole?PlayerSlot(role.actor,role.controller):HumanSlot(role.actor,role.controller);
@@ -106,7 +108,17 @@ inline void Configure(bool on){
     if(!on){enabled.store(false,std::memory_order_release);return;}
     journal.Reserve();
     identify=&Identify;snapshot=&Snapshot;micros=&Now;boundFrame=&BoundFrame;
-    const bool ready=fibers.Prepare()&&dispatch.Prepare()&&lookups.Prepare();
+    journal.currentDraw=[](Record& row){
+        const Id gen=row.resultGeneration;
+        const std::array rigs{row.roles[0].rig,row.roles[1].rig};
+        const std::array models{row.roles[0].model,row.roles[1].model};
+        return row.result&&gen&&rigs[0]&&rigs[1]&&models[0]&&models[1]&&Snapshot(row)&&row.resultGeneration==gen&&
+            rigs==std::array{row.roles[0].rig,row.roles[1].rig}&&models==std::array{row.roles[0].model,row.roles[1].model}&&
+            std::all_of(row.roles.begin(),row.roles.end(),[&](const Role& r){
+                return r.ordered&&r.allocation==row.result&&r.allocationGeneration==gen&&r.move==row.move;
+            });
+    };
+    const bool ready=fibers.Prepare()&&dispatch.Prepare()&&lookups.Prepare()&&incoming.Prepare();
     if(!ready)journal.Lost(BindingLost);
     enabled.store(ready,std::memory_order_release);
 }

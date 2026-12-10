@@ -1089,7 +1089,8 @@ inline bool ScriptCommit(void* args,std::uintptr_t& value){
             if(r->retrying&&RetryFailure(*r))return std::uintptr_t{};
             const auto result=dodge_callback::CallStock(opening.descriptor?&opening:nullptr,[&]{
                 r->startEvidence.constructorCalled=true;
-                return human_melee_trace::Constructor(chosen,original,human_melee_trace::Signature(r->move));
+                human_melee_trace::Inbound incoming(r->move,human_melee_trace::PlayerStages,r->link,r->pair.attackerBody,r->pair.defenderBody);
+                return human_melee_trace::Constructor(chosen,original);
             });
             after=GetLastError();
             r->startEvidence.constructorReturned=result!=0;
