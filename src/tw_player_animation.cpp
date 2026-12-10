@@ -482,7 +482,18 @@ struct KnifeReturn {
     clicker_pose::Demand pose{};
     Id programSerial{};bool confirmed{};
 };
-static player_draw::Fact CommandLayer(uintptr_t list,uintptr_t result,uintptr_t resource,bool diagnostic=false){
+struct SnapshotEvidence {
+    std::array<player_draw::Fact,2> store{};
+    const void* owner{};
+    uintptr_t actor{},rig{};
+    Id scope{},epoch{},sequence{},completion{},frame{};
+    unsigned generation{};
+};
+// A store can carry a fact across one or more draws only through an uninterrupted
+// chain of completed programs for this exact partner binding.
+static std::atomic<Id> partnerJobs{};
+static player_draw::Fact CommandLayer(uintptr_t list,uintptr_t result,uintptr_t resource,bool diagnostic=false,
+                                     SnapshotEvidence* snapshots=nullptr,bool* completeOut=nullptr){
     using player_draw::Fact;
     const auto base=Rd<uintptr_t>(list);const auto end=Rd<unsigned>(list+12);
     if(!San(base)||result<base+4||(result-base)%4||end>UINT32_MAX/4)return Fact::Unknown;
@@ -498,7 +509,17 @@ static player_draw::Fact CommandLayer(uintptr_t list,uintptr_t result,uintptr_t 
         return !clip?Fact::Unknown:nr_player_face::FindTrack(clip)?Fact::Unknown:Fact::Yes;
     };
     const auto program=std::span<const std::uint32_t>(words).first(n);
-    return diagnostic?player_draw::RecordedLayer(program,resolve):player_draw::OutputLayer(program,resolve);
+    if(!diagnostic)return player_draw::OutputLayer(program,resolve);
+    bool complete{};
+    const auto layer=player_draw::RecordedLayer(program,resolve,[&](Id operand,bool capture,Fact value){
+        if(!snapshots)return Fact::Unknown;
+        const int i=NetReplayStoreIndex(remoteSlot,operand,capture);
+        if(i<0)return Fact::Unknown;
+        if(capture)snapshots->store[i]=value;
+        return snapshots->store[i];
+    },complete);
+    if(completeOut)*completeOut=complete;
+    return layer;
 }
 static Id DrawFrame(){
     const auto manager=Rd<uintptr_t>(g_base+0x4250bb0+sizeof(void*));
@@ -676,23 +697,42 @@ static uintptr_t BuildFrame(bool remote,uintptr_t actor,uintptr_t ac,uintptr_t c
 uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintptr_t ctx,uintptr_t list,NativeCreate original){
     const unsigned seat=remote?1:0;const auto watch=player_draw::watches[seat].load();
     const auto began=GetTickCount64();const bool observed=watch.scope&&began<=watch.through;
+    const auto sequence=remote?++partnerJobs:0;
+    thread_local SnapshotEvidence previous;
+    const auto completed=player_draw::NR_CompletedProgram[seat].load();
     player_draw::NR_ProgramEnd[seat].store(0);
     const auto frame=observed?DrawFrame():0;
     const auto result=BuildFrame(remote,actor,ac,ctx,list,original);
     if(frame&&watch==player_draw::watches[seat].load()&&actor==publishedActor[seat].load()&&
        ac==Rd<uintptr_t>(actor+GO_ANIMCONTROL)&&publishedGeneration[seat].load()==Rd<unsigned>(actor+0x94)){
         const auto rig=Rd<uintptr_t>(actor+0x1c0),resource=Rd<uintptr_t>(ctx);
-        const auto layer=CommandLayer(list,result,resource,true);
+        const auto epoch=applied.load();
+        const auto generation=publishedGeneration[seat].load();
+        const auto owner=remote?s_replay[remoteSlot].snapshotOwner:nullptr;
+        SnapshotEvidence current{};
+        if(owner&&previous.owner==owner&&previous.actor==actor&&previous.rig==rig&&previous.scope==watch.scope&&
+           previous.epoch==epoch&&previous.generation==generation&&previous.sequence+1==sequence&&
+           previous.frame<=frame&&frame-previous.frame<=1&&previous.completion&&previous.completion==completed)
+            current.store=previous.store;
+        current.owner=owner;current.actor=actor;current.rig=rig;current.scope=watch.scope;
+        current.epoch=epoch;current.generation=generation;current.sequence=sequence;current.frame=frame;
+        bool complete{};
+        const auto layer=CommandLayer(list,result,resource,true,remote?&current:nullptr,&complete);
         const auto base=Rd<uintptr_t>(list);const auto count=Rd<unsigned>(list+12);
         const auto tailBefore=remote?knifeReturn.load():KnifeReturn{};
-        const auto legacy=tailBefore.at>=began&&tailBefore.actor==actor&&tailBefore.control==ac?
-            CommandLayer(list,result,resource):player_draw::Fact::Unknown;
-        if((layer!=player_draw::Fact::Unknown||legacy==player_draw::Fact::Yes)&&rig&&Rd<uintptr_t>(rig+0x28)==resource&&San(base)&&count>=2&&
+        const bool pendingHandback=remote&&tailBefore.programSerial&&!tailBefore.confirmed&&tailBefore.at<=began&&began-tailBefore.at<=500;
+        const bool newTail=remote&&tailBefore.actor==actor&&tailBefore.control==ac&&tailBefore.at>=began;
+        const auto legacy=(pendingHandback||newTail)?CommandLayer(list,result,resource):player_draw::Fact::Unknown;
+        // Preserve the completion latch a pending gameplay handback would see on the original path.
+        const bool publish=legacy!=player_draw::Fact::Unknown||(!pendingHandback&&(complete||layer!=player_draw::Fact::Unknown));
+        player_draw::graphs[seat].store({actor,generation,frame,rig,watch.scope,watch.wire,0,player_draw::Fact::Unknown});
+        if(publish&&rig&&Rd<uintptr_t>(rig+0x28)==resource&&San(base)&&count>=2&&
            Rd<unsigned>(base+4ull*(count-2))==0x00020004&&frame==DrawFrame()){
             const auto serial=player_draw::NR_ProgramSerial[seat].fetch_add(1)+1;
             player_draw::graphs[seat].store({actor,publishedGeneration[seat].load(),frame,rig,watch.scope,watch.wire,serial,layer});
             player_draw::NR_ProgramEnd[seat].store(base+4ull*(count-2));
-            if(remote&&legacy==player_draw::Fact::Yes){
+            if(remote&&complete){current.completion=serial;previous=current;}
+            if(newTail&&legacy==player_draw::Fact::Yes){
                 auto tail=knifeReturn.load();
                 if(!tail.programSerial&&tail.actor==actor&&tail.control==ac&&tail.at>=began&&
                    tail.pose.stage==watch.wire&&tail.pose.scope==watch.scope){

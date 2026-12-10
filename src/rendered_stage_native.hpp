@@ -779,7 +779,7 @@ inline player_draw::Fact UpperBodyReference(Id res,Id locals,Id rest,unsigned co
     constexpr std::array joints{Sid("spinec"),Sid("l_clavicle"),Sid("r_clavicle"),Sid("l_shoulder"),
                                 Sid("r_shoulder"),Sid("l_elbow"),Sid("r_elbow")};
     Id names{};unsigned named{};
-    if(!mem::Read(res+0x68,names)||!names||!mem::Read(res+0x44,named)||named<core||named>4096)return Fact::Unknown;
+    if(!mem::Read(res+0x68,names)||!names||!mem::Read(res+0x44,named)||!named||named>4096)return Fact::Unknown;
     struct Mapping { Id names{};unsigned core{};std::array<unsigned,joints.size()> index{}; };
     thread_local std::array<Mapping,2> cache{};
     thread_local unsigned next{};
@@ -787,14 +787,14 @@ inline player_draw::Fact UpperBodyReference(Id res,Id locals,Id rest,unsigned co
         if(m.names!=names||m.core!=core)return false;
         for(size_t j=0;j<joints.size();++j){
             Id name{};
-            if(!mem::Read(names+16ull*m.index[j],name)||name!=joints[j])return false;
+            if(m.index[j]>=named||!mem::Read(names+16ull*m.index[j],name)||name!=joints[j])return false;
         }
         return true;
     };
     auto found=std::find_if(cache.begin(),cache.end(),matches);
     if(found==cache.end()){
         Mapping m{names,core};m.index.fill(core);
-        for(unsigned i=0;i<core;++i){
+        for(unsigned i=0;i<core&&i<named;++i){
             Id name{};if(!mem::Read(names+16ull*i,name))return Fact::Unknown;
             for(size_t j=0;j<joints.size();++j)if(name==joints[j]){
                 if(m.index[j]!=core)return Fact::Unknown;
@@ -844,16 +844,23 @@ inline void PlayerDraw(std::uintptr_t actor,bool physical,Id now){
     const auto vis=QueryVisibility(actor,component);const auto visible=!vis.known?Fact::Unknown:vis.visible?Fact::Yes:Fact::No;
     const auto graph=player_draw::graphs[seat].load();
     auto layer=Fact::Unknown,reference=Fact::Unknown,upper=Fact::Unknown;
+    auto evidence=player_draw::LayerEvidence::NoJob;
     if(visible==Fact::Yes&&mem::Read(actor+0x1c0,rig)&&rig){
         if(graph.actor==actor&&graph.frame==frame&&graph.rig==rig&&graph.generation==h.generation&&
-           graph.scope==watch.scope&&graph.wire==watch.wire&&graph.serial&&
-           player_draw::NR_CompletedProgram[seat].load()==graph.serial)layer=graph.layer;
+           graph.scope==watch.scope&&graph.wire==watch.wire){
+            if(!graph.serial)evidence=player_draw::LayerEvidence::Unclassified;
+            else if(player_draw::NR_CompletedProgram[seat].load()!=graph.serial)evidence=player_draw::LayerEvidence::Incomplete;
+            else{
+                layer=graph.layer;
+                evidence=layer==Fact::Unknown?player_draw::LayerEvidence::UnknownSource:player_draw::LayerEvidence::Classified;
+            }
+        }
         reference=ReferencePose(actor,rig,upper);
     }
     const auto state=tw_player_paired::Classify(mem::game,actor);
     const auto ordinary=state==tw_player_paired::State::Unverified?Fact::Unknown:state==tw_player_paired::State::Ordinary?Fact::Yes:Fact::No;
     if(frame==RenderFrame()&&Current({actor,h.slot,h.generation},id)&&watch==player_draw::watches[seat].load()&&watch.scope==enemies::scopeVersion)
-        player_draw::journal.Draw({watch,actor,h.slot,h.generation,frame,frame,now,now,seat,visible,layer,reference,ordinary,upper});
+        player_draw::journal.Draw({watch,actor,h.slot,h.generation,frame,frame,now,now,seat,visible,layer,reference,ordinary,upper,evidence});
 }
 inline void CompletedHumanPlayerDraw(std::uintptr_t actor,bool physical){
     if(human_melee_trace::enabled.load(std::memory_order_relaxed)){

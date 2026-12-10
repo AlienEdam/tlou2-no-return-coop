@@ -417,6 +417,8 @@ uintptr_t DrawPlayerRole(uintptr_t actor,uintptr_t control,uintptr_t ctx,uintptr
                          const standalone::clicker_pose::Demand& demand,bool& missing,bool release=false,uintptr_t existingHeader=0,
                          bool (*victimCurrent)(uintptr_t,uintptr_t,const standalone::clicker_pose::Demand&)=nullptr);
 void NetSnapNodeService();
+// Observer identity for the two playback-owned stores. Never follows a command operand.
+int NetReplayStoreIndex(int slot,uintptr_t operand,bool capture);
 
 // ---- defined in anim-hooks.cpp (the frame clock the anim thread reads) ----
 extern volatile long g_nowMs;

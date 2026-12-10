@@ -279,6 +279,14 @@ struct SnapStore {
 // process lifetime and never freed or re-bound - that is what makes them immune to the async
 // anim-job teardown races that have already produced three crashes in this project.
 struct SnapNode { SnapStore a, b; };
+int NetReplayStoreIndex(int slot,uintptr_t operand,bool capture){
+    if(slot<0||slot>=kMaxNetPlayers||!operand)return -1;
+    const auto* node=static_cast<const SnapNode*>(s_replay[slot].snapshotOwner);
+    if(!node)return -1;
+    if(operand==reinterpret_cast<uintptr_t>(capture?&node->a.cap:&node->a.rst))return 0;
+    if(operand==reinterpret_cast<uintptr_t>(capture?&node->b.cap:&node->b.rst))return 1;
+    return -1;
+}
 
 // The id the interpreter itself compares: hierarchy = *(u64*)(skel+0x50), id = *(u32*)(hier+4).
 // NOT skel+0x38 (ND's cached copy).
