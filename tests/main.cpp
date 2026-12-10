@@ -1407,6 +1407,7 @@ int main(int argc,char** argv){
     r265_disconnected_board_tests::Run();
     failed_results_tests::RunCases();
     failed_results_tests::StockControls();
+    failed_results_tests::ReviewCases();
     r265_hit_screen_tests::Run();
     r266_tests::Run();
     r268_tests::Run();

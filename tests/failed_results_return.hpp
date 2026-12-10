@@ -27,12 +27,36 @@ inline void Join(Flow& flow,Id now){
     flow.Observe(Scene::Hub,true,true);
     Check(flow.State()==Stage::Joined,"guest did not enter new hideout");
 }
+struct MenuFixture {
+    Id registered{},top{},focus{},destination{};
+    unsigned pauseState{};  // Stock can keep this set on an empty post board.
+    bool stackShown{true},visible{true},eligible{true},children{},readable{true};
+    bool StackShown(Id,bool& out){out=stackShown;return readable;}
+    Id Top(Id){return top;}
+    bool Visible(Id,bool& out){out=visible;return readable;}
+    bool Within(Id widget,Id page){return widget&&page&&(widget==page||widget==page+1);}
+    bool Eligible(Id){return eligible;}
+    bool Destination(Id,Id& out){out=destination;return readable;}
+    bool HasVisibleChild(Id,bool&){return children;}
+    void Open(Id page){registered=top=page;destination=page+1;}
+    void Close(){top=0;}
+    void Sample(fb::ResultInputs& state){
+        Id page{};
+        if(!fb::ShownPage(*this,1,page))state.readable=false;
+        else if(fb::MenuInput(*this,page,focus,state.readable))state.menu=true;
+    }
+};
 struct Run {
     Flow flow;
     std::unique_ptr<eo::Journal> journal=std::make_unique<eo::Journal>();
     fb::Lifetime failure;
     fb::GuestMenuReturn service;
+    fb::PostFlowWatch postWatch;
     fb::ResultInputs ui{};
+    MenuFixture menu;
+    Id postState{Sid("show-score")},menuRace{};
+    bool inFlow{true},postReadable{true},finishRace{};
+    unsigned unknownSamples{},unknownTimeouts{};
     Scene scene{Scene::Encounter};
     bool present{true},fresh{true},modal{},back{},taskReady{true},quitOk{true},atMenu{},race{};
     unsigned calls{},reads{};
@@ -49,9 +73,12 @@ struct Run {
     void Fail(){
         eo::Sample event{};event.liveSequence=episode;
         journal->Note(journal->Active(),eo::Event::RunFailed,event);
-        failure.Fail(journal->LatestGuest());
+        failure.Fail(journal->GuestResult(eo::Event::RunFailed,journal->Active(),episode,failure.Active()));
     }
-    void PostDone(){eo::Sample e{};journal->Note(journal->Active(),eo::Event::PostFlow,e);}
+    void PostDone(){
+        const auto owner=journal->GuestResult(eo::Event::PostFlow,journal->Active(),episode,failure.Active());
+        failure.Finish(owner);
+    }
     void Leave(bool lost=false){
         if(lost)flow.Tick(now,true);else flow.RemoteLeave();
         present=fresh=false;journal->Suspend();
@@ -61,23 +88,31 @@ struct Run {
         ui.allowContinue=true;ui.hasRunTab=true;
     }
     fb::ReturnSession Session(Id token){
-        const auto t=journal->TicketOf(token);
+        const auto t=journal->TicketOf(token,true);
         if(failure.Active()!=token)return {t,scene};
         return fb::SessionOf(flow,t,scene,present,fresh,modal);
     }
     bool TakeBack(Id){const bool pressed=back;back=false;return pressed;}
     bool MenuActive(){return atMenu;}
     bool TaskReady(){return taskReady;}
+    fb::PostProgress Post(Id token){
+        return postReadable?postWatch.Observe(token,postState,inFlow):fb::PostProgress::Unreadable;
+    }
     Foreground Surface(Id,Id){
         ++reads;
         if(race&&reads%2==0)ui.dialog=true;
-        return fb::ResultForeground(ui);
+        if(menuRace&&reads%2==0)menu.Open(menuRace);
+        if(finishRace&&reads%2==0)PostDone();
+        auto sampled=ui;
+        menu.Sample(sampled);
+        return fb::ResultForeground(sampled);
     }
-    void Count(Foreground){}
+    void Count(Foreground f){if(f==Foreground::Unreadable)++unknownSamples;}
     bool Quit(){++calls;return quitOk;}
     ReturnAction Step(){
         const auto token=failure.Active();
         const auto a=service.Frame(token,now,*this);
+        if(a==ReturnAction::UnreadableTimeout)++unknownTimeouts;
         if(a==ReturnAction::Retire||a==ReturnAction::MenuReached)failure.Finish(token);
         return a;
     }
@@ -112,7 +147,8 @@ inline void RunCases(){
     Run early;early.Fail();early.Leave();early.Wait(8000);Check(!early.calls,"quit outside hideout");
     early.scene=Scene::Hub;early.ExpectReturn();
     Run late;late.Fail();late.scene=Scene::Hub;late.Healthy();late.Wait(6000);
-    late.PostDone();late.ui={};late.Leave();late.ExpectReturn();
+    late.PostDone();late.ui={};late.Leave();late.Wait(60000);late.Fail();late.Wait(60000);
+    Check(!late.calls&&!late.failure.Active(),"finished guest was ejected or rearmed by a duplicate failure");
     Run afterLoss;afterLoss.Leave(true);afterLoss.Fail();afterLoss.scene=Scene::Hub;afterLoss.ExpectReturn();
 
     for(bool info:{false,true}){
@@ -184,5 +220,74 @@ inline void StockControls(){
     }
     Check(digest==0xcee7a8cbfccfa2a2ULL,"results availability differs from the retail input handlers");
     std::puts("PASS r360 retail Next, Inspect, selected-row Skip, detached page and post-score foregrounds");
+}
+inline void ReviewCases(){
+    constexpr auto pause=Sid("menu/page-pause"),rogue=Sid("menu/page-rogue"),
+                   select=Sid("t2r-menu-character-select/t2r-character-select");
+    for(const auto page:{pause,rogue,select,Sid("other navigable menu")}){
+        for(bool alreadyOpen:{false,true}){
+            Run r;r.Fail();r.scene=Scene::Hub;
+            if(alreadyOpen)r.menu.Open(page);
+            r.Leave();
+            if(!alreadyOpen){r.Wait(3600);r.menu.Open(page);}
+            r.Wait(16000);Check(!r.calls,"usable foreground menu was dismissed");
+            r.menu.Close();r.ExpectReturn();
+        }
+        Run racing;racing.Fail();racing.Leave();racing.scene=Scene::Hub;racing.Wait(3800);
+        racing.reads=0;racing.menuRace=page;racing.Step();racing.Wait(5000);
+        Check(!racing.calls,"menu opened during final read was dismissed");
+    }
+    for(unsigned caseId=0;caseId<5;++caseId){
+        Run r;r.Fail();r.Leave();r.scene=Scene::Hub;r.menu.Open(pause);
+        r.menu.pauseState=1;
+        if(caseId==0)r.menu.Close();                         // registered only
+        if(caseId==1)r.menu.stackShown=false;                // hidden stack
+        if(caseId==2)r.menu.visible=false;                   // hidden page
+        if(caseId==3)r.menu.destination=r.menu.top;          // empty page
+        if(caseId==4)r.menu.eligible=false;                  // disabled control
+        r.ExpectReturn();
+        Check(r.menu.pauseState==1&&r.calls==1,"paused blank board was protected");
+    }
+    Run nav;nav.Fail();nav.Leave();nav.scene=Scene::Hub;nav.menu.Open(rogue);
+    nav.menu.destination=0;nav.menu.focus=rogue+1;nav.Wait(12000);
+    Check(!nav.calls,"current focus inside an interactive page lost");
+    nav.menu.focus=0;nav.menu.destination=rogue;nav.menu.children=true;nav.Wait(12000);
+    Check(!nav.calls,"page-owned input on visible content lost");
+    nav.menu.children=false;nav.ExpectReturn();
+
+    Run idle;idle.Fail();idle.scene=Scene::Hub;idle.Step();idle.inFlow=false;
+    idle.postState=Sid("wait-for-encounter-event");idle.Leave();idle.Wait(120000);idle.Fail();idle.Wait(6000);
+    Check(!idle.calls&&!idle.failure.Active(),"witnessed stock completion did not retire the return");
+    Run before;before.Fail();before.inFlow=false;before.postState=Sid("wait-for-encounter-event");
+    before.Leave();before.scene=Scene::Hub;before.Wait(12000);
+    Check(!before.calls&&before.failure.Active()&&before.unknownTimeouts==1,"unwitnessed idle was treated as a blank board");
+    before.inFlow=true;before.postState=Sid("run-failed");before.now+=1000;before.ExpectReturn();
+    Run journal;journal.Fail();eo::Sample saved{};saved.liveSequence=journal.episode;
+    journal.journal->Note(journal.journal->Active(),eo::Event::PostFlow,saved);
+    journal.Leave();journal.scene=Scene::Hub;journal.Wait(60000);
+    Check(!journal.calls&&!journal.failure.Active(),"journal completion did not retire before departure");
+    Run detached;detached.Fail();detached.Leave();detached.scene=Scene::Hub;detached.Wait(3200);
+    Check(!detached.journal->GuestResult(eo::Event::PostFlow,0,detached.episode+1,detached.failure.Active()),
+          "another encounter's completion retired this failure");
+    const auto token=detached.failure.Active();
+    Check(detached.journal->GuestResult(eo::Event::PostFlow,0,0,token)==token,"lost held completion on disconnect");
+    detached.Wait(60000);Check(!detached.calls&&!detached.failure.Active(),"late completion crossed a pending deadline");
+    Run dispatch;dispatch.Fail();dispatch.Leave();dispatch.scene=Scene::Hub;dispatch.Wait(3800);
+    dispatch.reads=0;dispatch.finishRace=true;dispatch.Step();dispatch.Wait(9000);
+    Check(!dispatch.calls,"completed flow crossed the last ownership check");
+
+    for(bool missingPost:{false,true}){
+        Run unknown;unknown.Fail();unknown.Leave();unknown.scene=Scene::Hub;unknown.Wait(3200);
+        unknown.postReadable=!missingPost;unknown.menu.readable=missingPost;
+        unknown.Wait(20000);
+        Check(!unknown.calls&&unknown.unknownTimeouts==1,"uncertain state triggered a quit or retried without a bound");
+        Check(unknown.unknownSamples>=6&&unknown.unknownSamples<32,"unreadable samples absent or unbounded");
+        unknown.postReadable=unknown.menu.readable=true;unknown.now+=1000;
+        unknown.ExpectReturn();
+    }
+    Run menuBack;menuBack.Fail();menuBack.scene=Scene::Hub;menuBack.Leave();menuBack.menu.Open(pause);
+    menuBack.back=true;menuBack.Step();menuBack.Wait(8000);Check(!menuBack.calls,"mapped Back dismissed a real menu");
+    menuBack.menu.Close();menuBack.back=true;Check(menuBack.Step()==ReturnAction::MappedBack,"stuck board lost mapped Back");
+    std::puts("PASS r360 only unfinished guest boards return after verified blank input across menus, unreadable frames and completion races");
 }
 }

@@ -14,8 +14,13 @@ inline constexpr pin_match::Pin MessageBox{"stock message box cast",0x1e428d0,0x
 inline constexpr pin_match::Pin TabAt{"selected score tab",0x20229a0,0x62,0xfb26be465c0fb77fULL};
 inline constexpr pin_match::Pin ScriptOperand{"explicit script name resolution",0x1c46d00,0x16c,0x99b7206c47066211ULL};
 inline constexpr pin_match::Pin DialogFactory{"stock dialog result type",0x1e417f0,0x26,0xb0ff3e66e0c78d0ULL};
+inline constexpr pin_match::Pin InputStack{"stock input owner's page stack",0x1b3e940,0xf3,0x2e7a8b30edac0088ULL};
+inline constexpr pin_match::Pin FocusEligible{"stock focus eligibility through ancestors",0x1ff5940,0xbf,0x3e15d7d97bf1f0bdULL};
+inline constexpr pin_match::Pin FocusSelector{"stock focus destination and eligibility calls",0x1ffa2c6,0x37,0xad4a409302129b83ULL};
+inline constexpr pin_match::Pin DefaultFocus{"stock menu default navigation target",0x2005c00,0x74,0xc804d6a07b6b41d6ULL};
 inline constexpr std::uintptr_t TabType=0x9587338;
-inline constexpr std::array Pins{Named,Alternate,AsScript,ReadBool,ParentScript,Top,MessageBox,TabAt,ScriptOperand,DialogFactory};
+inline constexpr std::array Pins{Named,Alternate,AsScript,ReadBool,ParentScript,Top,MessageBox,TabAt,ScriptOperand,DialogFactory,
+                                 InputStack,FocusEligible,FocusSelector,DefaultFocus};
 }
 namespace human_clip {
 inline constexpr std::uintptr_t Manager=0x4250be0;

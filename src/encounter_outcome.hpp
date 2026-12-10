@@ -46,7 +46,7 @@ struct Sample {
 struct Point { Sample first{},last{}; unsigned count{}; };
 struct Encounter {
     Id sequence{},ticket{},map{};
-    bool joinedGuest{};
+    bool joinedGuest{},postFinished{};
     std::array<Point,static_cast<unsigned>(Event::Count)> points{};
 };
 class Journal {
@@ -86,13 +86,24 @@ public:
                (scoreStarted||saved.points[static_cast<unsigned>(Event::Statistics)].count)&&
                !saved.points[static_cast<unsigned>(Event::PostFlow)].count;
     }
-    Id LatestGuest()const{
+    // A disconnected guest can receive the last local result after Suspend.
+    // Anonymous completion then belongs only to the already-held latest failure.
+    Id GuestResult(Event kind,Id captured,Id sequence,Id held){
         std::lock_guard guard(mutex_);
-        return count_&&records_[(count_-1)%records_.size()].joinedGuest?count_:0;
+        if(!count_||(captured&&captured!=count_))return 0;
+        auto& e=records_[(count_-1)%records_.size()];
+        if(!e.joinedGuest||(sequence&&sequence!=e.sequence))return 0;
+        if(kind==Event::PostFlow){
+            if(!captured&&!sequence&&held!=count_)return 0;
+            e.postFinished=true;
+        }else if(kind!=Event::RunFailed||e.postFinished)return 0;
+        return count_;
     }
-    Id TicketOf(Id token)const{
+    Id TicketOf(Id token,bool unfinishedGuest=false)const{
         std::lock_guard guard(mutex_);
-        return token&&token==count_?records_[(token-1)%records_.size()].ticket:0;
+        if(!token||token!=count_)return 0;
+        const auto& e=records_[(token-1)%records_.size()];
+        return unfinishedGuest&&(!e.joinedGuest||e.postFinished)?0:e.ticket;
     }
     void Suspend(){active_.store(0,std::memory_order_release);}
     void Begin(Id ticket,Id seq,Id map,const Sample& start,bool joinedGuest=false){
@@ -114,6 +125,7 @@ public:
            returning&&!At(e,Event::FirstReturnBanner).count)
             Record(At(e,Event::FirstReturnBanner),s);
         Record(At(e,kind),s);
+        if(kind==Event::PostFlow&&(!s.liveSequence||s.liveSequence==e.sequence))e.postFinished=true;
         if(kind==Event::PostFlow&&s.liveSequence==e.sequence){
             postFlowStart_=e.sequence;
             postFlowToken_.store(token,std::memory_order_release);

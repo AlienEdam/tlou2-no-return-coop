@@ -523,3 +523,4 @@ PASS r359 human shots 9 through 14 in both queue orders, signed live gun, target
 PASS r360 failed guest board deadline, PC1 51948 order, overlays, disconnect, return and same-process rejoin
 PASS r360 retail Next, Inspect, selected-row Skip, detached page and post-score foregrounds
 PASS r360 stock UI foreground, named script operands and dialog cast reject altered retail bindings
+PASS r360 only unfinished guest boards return after verified blank input across menus, unreadable frames and completion races

@@ -26,21 +26,25 @@ inline bool supported{};
 inline std::atomic<unsigned> heldFrames{},tutorialRetries{},backgroundRequests{},scoreRequests{},showRequests{},focusRequests{};
 inline std::atomic<unsigned> offlineBoards{},offlineBacks{},offlineQuits{},offlineQuitRefusals{},offlineReturns{};
 inline Lifetime returnFailure;
+inline PostFlowWatch returnPost;
 inline bool returnSupported{};
 inline std::atomic<Id> backRequested{};
 inline MenuRequest legacyBack;
 inline std::atomic<unsigned> automaticQuits{},unavailableVmCallbacks{};
-inline std::array<std::atomic<unsigned>,6> foregroundCounts{};
+inline std::array<std::atomic<unsigned>,static_cast<unsigned>(Foreground::Count)> foregroundCounts{};
 inline ReaderDiagnostics returnReader;
-inline void Event(Id event,Id encounter,bool paired){
-    if(returnSupported&&event==Sid("rogue-run-failed")){
-        const auto guest=encounter_outcome::journal.LatestGuest();
-        if(guest&&(!encounter||encounter==guest))returnFailure.Fail(guest);
+inline void Event(Id event,Id encounter,Id sequence,bool paired){
+    if(returnSupported&&(event==Sid("rogue-run-failed")||event==Sid("post-flow-complete"))){
+        const auto kind=encounter_outcome::Message(event);
+        const auto owner=encounter_outcome::journal.GuestResult(kind,encounter,sequence,returnFailure.Active());
+        if(kind==encounter_outcome::Event::PostFlow)returnFailure.Finish(owner);
+        else returnFailure.Fail(owner);
     }
     if(!supported)return;
     if(event==Sid("rogue-run-failed")&&paired)lifetime.Fail(encounter);
     else if(event==Sid("post-flow-complete")){
-        const auto token=lifetime.Active();if(!encounter||encounter==token)lifetime.Finish(token);
+        const auto token=lifetime.Active();
+        if((!encounter||encounter==token)&&returnFailure.Active()!=token)lifetime.Finish(token);
     }else if(event==DeathCard)tutorialFor.store(lifetime.Active());
 }
 
@@ -205,9 +209,11 @@ inline bool ExitSurface(const Hud& hud,Id token,Id attempt,Id now,ExitForeground
     const auto stack=Hud::StackBody();
     const auto o=hud.Observe(token,stack);log.Observe(o);
     const auto signals=guest_scores::signals.Read(token);
-    const auto pause=mem::PauseState();
-    if(pause<0)return log.Reject("pause unreadable");
-    if(pause)return log.Reject("paused");
+    if(!returnSupported){
+        const auto pause=mem::PauseState();
+        if(pause<0)return log.Reject("pause unreadable");
+        if(pause)return log.Reject("paused");
+    }
     if(!encounter_outcome::journal.FailedScoreTicket(token,attempt,signals.animationStarted))return log.Reject("failed score ticket missing");
     if(!o.readPost)return log.Reject("post state unreadable");
     if(o.post!=Sid("show-score")&&o.post!=Sid("run-failed"))return log.Reject("post outside failed scores");
@@ -296,6 +302,8 @@ inline bool Hold(void* vm,Scene scene,Id encounter,Id now,Id disconnectedGuest=0
     if(scene!=Scene::Hub)return true;
     Id state{};bool on{};
     if(hud.Call(retail::State,{Post},state)&&hud.Bool(retail::Boolean,{Sid("in-post-flow?"),Post},on)){
+        if(returnFailure.Active()==token&&returnPost.Observe(token,state,on)==PostProgress::Finished)
+            returnFailure.Finish(token);
         if(on)sawFlow=true;
         if(sawFlow&&state==Sid("wait-for-encounter-event")&&!on){lifetime.Finish(token);return false;}
     }

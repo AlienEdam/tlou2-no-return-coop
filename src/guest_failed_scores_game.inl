@@ -207,7 +207,8 @@ inline void WriteStatus(std::ostream& out,bool guest){
     out<<",\"unavailableVmCallbacks\":"<<unavailableVmCallbacks.load();
     out<<",\"returnReader\":";returnReader.Write(out);
     out<<",\"automaticQuitRequests\":"<<automaticQuits.load()<<",\"returnForegroundSamples\":{";
-    constexpr std::array names{"stranded","scores","info","tutorial","dialog","otherResults"};
+    constexpr std::array names{"stranded","scores","info","tutorial","dialog","otherResults","menu","unreadable"};
+    static_assert(names.size()==foregroundCounts.size());
     for(unsigned i=0;i<names.size();++i){
         if(i)out<<',';
         out<<'"'<<names[i]<<"\":"<<foregroundCounts[i].load();
