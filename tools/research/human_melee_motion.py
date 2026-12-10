@@ -13,7 +13,7 @@ from human_melee_actions import digest, launches, save
 import enemy_motion as motion
 from enemy_motion_writers import WriterIntervals, same
 import human_replication as human
-from replication_scorecard import sid
+from replication_scorecard import quantile, sid
 
 
 BEHAVIORS = {int(sid(n)): state for n, state in (
@@ -158,6 +158,8 @@ def ordered_stores(prev, draw, calls):
 def analyze_side(reference, peer_ref, labels, peer_labels, fit, writers):
     spans, totals = [], Counter()
     corpses, steps = {}, []
+    both_dead_gaps = []
+    previous_both_dead = False
     handles = {}
     prev = matched_before = span = None
     for d, state in zip(reference.rows, labels):
@@ -177,14 +179,17 @@ def analyze_side(reference, peer_ref, labels, peer_labels, fit, writers):
         timing = fit.host_time(d.us, d.segment) if fit and reference.visible(d) else None
         matched = peer_ref.at(*timing) if timing else None
         row = None
+        both_dead = False
         if matched:
             peer = bracket(peer_ref, peer_labels, timing)
             gap = dist(d.rig, matched[0])
             row = sample(d, state, peer, gap)
             if d.alive and all(s != "death" for s, _ in peer):
                 corpses["lastBothAlive"] = row
-            if state == "death" and all(s == "death" for s, _ in peer):
+            both_dead = state == "death" and all(s == "death" for s, _ in peer)
+            if both_dead:
                 corpses.setdefault("firstBothDead", row)
+                both_dead_gaps.append(gap)
             if span is not None:
                 span.setdefault("firstPaired", row)
                 span["lastPaired"] = row
@@ -207,6 +212,10 @@ def analyze_side(reference, peer_ref, labels, peer_labels, fit, writers):
             periods = motion.outside(first, last, 2)
             over = dt * sum(b - a for a, b in periods)
             over5 = dt * sum(b - a for a, b in motion.outside(first, last, 5))
+            if previous_both_dead and both_dead:
+                totals["bothDeathMs"] += dt
+                totals["bothDeathOver2Ms"] += over
+                totals["bothDeathOver5Ms"] += over5
             if state in ("melee", "death"):
                 totals[state + "Ms"] += dt
                 totals[state + "Over2Ms"] += over
@@ -238,9 +247,9 @@ def analyze_side(reference, peer_ref, labels, peer_labels, fit, writers):
                     totals["currentNativeMs"] += over if body == "native local" else 0
                     for a, b in periods:
                         add_period(span, prev.us + a * dt * 1000, prev.us + b * dt * 1000)
-        prev, matched_before = d, matched
+        prev, matched_before, previous_both_dead = d, matched, both_dead
     corpses["laterLocalStepsOver1m"] = steps
-    return dict(spans=spans, totals=totals, corpses=corpses,
+    return dict(spans=spans, totals=totals, corpses=corpses, bothDeadGaps=both_dead_gaps,
                 handles=[[h, g, *t] for (h, g), t in handles.items()])
 
 
@@ -251,6 +260,7 @@ def measure(folder, statuses, baseline, scratch):
     guest, = [s for s in statuses if statuses[s]["role"] == "guest"]
     host, = set(statuses) - {guest}
     totals = Counter()
+    both_dead_gaps = []
     for key in sorted(keys):
         references, indexes, labels = {}, {}, {}
         for seat in (guest, host):
@@ -264,6 +274,9 @@ def measure(folder, statuses, baseline, scratch):
         for seat, other, fit in ((guest, host, clock), (host, guest, human.inverse(clock) if clock else None)):
             seats[seat] = analyze_side(references[seat], references[other], labels[seat], labels[other],
                                        fit, indexes[seat])
+            gaps = seats[seat].pop("bothDeadGaps")
+            if seat == guest:
+                both_dead_gaps.extend(gaps)
         totals.update(seats[guest]["totals"])
         lives.append(dict(target=key, seats=seats))
     for state in ("melee", "death"):
@@ -271,7 +284,8 @@ def measure(folder, statuses, baseline, scratch):
         for suffix, field in (("Ms", "pairedMs"), ("Over2Ms", "over2Ms"), ("Over5Ms", "over5Ms")):
             if not isclose(totals[state+suffix], expected[field], rel_tol=0., abs_tol=.005):
                 raise ValueError(f"{state} {field} differs from independently scored rigs")
-    return dict(lives=lives, guestTotals=totals, inputs=hashes)
+    return dict(lives=lives, guestTotals=totals, inputs=hashes, bothDead=dict(
+        draws=len(both_dead_gaps), p50M=quantile(both_dead_gaps,.5), p90M=quantile(both_dead_gaps,.9)))
 
 
 def main():
