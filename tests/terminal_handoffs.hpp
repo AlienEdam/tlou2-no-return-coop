@@ -263,8 +263,8 @@ inline void Run(){
     Check(standalone::player_draw::watches[1].load().through==2100,"partner exit includes the full two-second reference window");
     {
         fp::Ledger& f=*ledger;
-        const fp::Clip clip{10,20,30,40,500,1600,11,50};
-        f.Started(life,820,820,30,clip);
+        const fp::Clip victimClip{10,20,30,40,500,1600,11,50};
+        f.Started(life,820,820,30,victimClip);
         const auto e=f.ForDeath(life,820,Cause::Finisher);
         f.LethalStep(e,520);f.Checked(e,"victim current action empty",550);
         f.Debit(e,77,552,.87f,true);
@@ -303,12 +303,16 @@ inline void Run(){
               {93,31,true},{95,0,true},{132,0,false},{182,0,false}}}){
             auto& record=fp::ledger;key.scope.run+=1;
             if(r.started)record.Started(key,r.wire,r.wire,30,{10,target.actor.handle.slot,30,40,100,4000,11,target.component});
-            const auto row=record.ForDeath(key,r.wire,Cause::Finisher);rig->Set(0,25.5f);
+            auto row=record.ForDeath(key,r.wire,Cause::Finisher);rig->Set(0,25.5f);
             const auto plan=[&](bool bound,bool physical,const char* check){
                 return enemies::PlanVictimDeath(target,row,77,rig->Value(0),bound,100+r.offset,
                     [=]{return !physical;},[=](auto&){return check;},[]{return std::optional<float>{.75f};},[](const auto&){return true;});
             };
             fp::ownsDeath=false;Check(!plan(true,false,nullptr).debit,"disabled switch delegates unchanged");fp::ownsDeath=true;
+            const auto early=plan(true,false,nullptr);
+            Check(early.waiting==r.started&&!early.debit,"signed owner zero alone cannot cut a playing victim at an arbitrary phase");
+            record.LethalStep(row,100+r.offset,false);
+            row=record.ForDeath(key,r.wire,Cause::Finisher);
             const auto good=plan(true,false,nullptr);
             Check(good.debit==r.started,"refused or missing stage cannot enter the health-only mechanism");
             if(!r.started)continue;
@@ -320,6 +324,13 @@ inline void Run(){
             Check(!plan(false,false,nullptr).debit&&!plan(true,true,nullptr).debit&&
                 !plan(true,false,"victim action instance changed").debit,"disconnect, physical victim or changed allocation refuse a debit");
         }
+        using Action=standalone::victim_roots::Action;
+        const Action accepted{11,22,{33,4,55},66};
+        auto separate=accepted;separate.instance=77;separate.name=88;separate.generation=99;
+        auto prior=separate;--prior.lineage.step;
+        const auto matches=standalone::player_dodge::SignedVictimAllocation;
+        Check(matches(accepted,accepted,{})&&matches(accepted,separate,{})&&matches(accepted,separate,separate)&&
+            !matches(accepted,prior,{})&&!matches(accepted,prior,separate),"unpublished victim is rechecked, an unrelated prior stage never owns the debit");
         fp::ownsDeath=false;gc::originalHealth=oldHealth;enemies::base=oldBase;
     }
     std::puts("PASS r373 signed finisher health debit and victim check evidence");

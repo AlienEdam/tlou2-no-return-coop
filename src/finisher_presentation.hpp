@@ -22,7 +22,7 @@ struct Entry {
     Key key{};Id episode{},wire{},move{},arrival{},decision{},firstSettlement{},delay{},hit{},hold{},duration{};
     Clip clip{};const char* refusal{};const char* fallback{};
     bool transition{},accepted{},afterDebit{},beforeSettlement{},issued{},nativeZero{},expired{};
-    Id lethalStep{},debitTick{},failedTick{},drawnClip{};float deathPhase{-1};
+    Id lethalMarker{},lethalStep{},debitTick{},failedTick{},drawnClip{};float deathPhase{-1};
     const char* check{};bool debitZero{},reactionCommitted{};
 };
 inline bool Melee(hits::BlowCause cause){return cause==hits::BlowCause::Melee||cause==hits::BlowCause::Finisher;}
@@ -103,9 +103,11 @@ public:
         if(interrupted){e->fallback=interrupted;if(e->hold)e->duration=now-e->hold;return false;}
         if(!e->hold)e->hold=now;e->duration=now-e->hold;return true;
     }
-    void LethalStep(const Entry& expected,Id now){
+    void LethalStep(const Entry& expected,Id now,bool nestedDebit=true){
         std::lock_guard g(lock_);auto* e=Find(expected.key.scope,expected.wire);
-        if(e&&e->key==expected.key&&e->clip==expected.clip&&!e->fallback&&!e->lethalStep)e->lethalStep=now;
+        if(!e||e->key!=expected.key||e->clip!=expected.clip||e->fallback)return;
+        if(!e->lethalMarker)e->lethalMarker=now;
+        if(nestedDebit&&!e->lethalStep)e->lethalStep=now;
     }
     void Checked(const Entry& expected,const char* why,Id now){
         if(!why)return;
@@ -175,7 +177,8 @@ public:
               <<"\",\"holdMs\":"<<e.duration<<",\"delayMs\":"<<e.delay;
             if(ownsDeath){
                 out<<",\"failedCheck\":\""<<(e.check?e.check:"")<<"\",\"failedCheckTick\":"<<e.failedTick
-                   <<",\"stockLethalStepSeen\":"<<bool(e.lethalStep)<<",\"stockLethalStepTick\":"<<e.lethalStep
+                   <<",\"stageStartTick\":"<<e.clip.started<<",\"victimClipLengthMs\":"<<e.clip.length
+                   <<",\"copiedLethalMarkerTick\":"<<e.lethalMarker<<",\"stockLethalStepSeen\":"<<bool(e.lethalStep)<<",\"stockLethalStepTick\":"<<e.lethalStep
                    <<",\"deathMechanism\":\""<<(e.debitZero?"signed finisher health debit":e.issued?"fallback attack":
                        e.nativeZero?"observed native zero":e.debitTick?"unconfirmed health debit":"unobserved")<<"\""
                    <<",\"healthDebitTick\":"<<e.debitTick<<",\"deathPhase\":";

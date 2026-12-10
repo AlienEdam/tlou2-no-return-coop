@@ -70,7 +70,7 @@ inline const char* VictimClipCheck(const guest_combat::Actor& actor,std::uintptr
     if(!victim_roots::RoleClip(definition,1,clip))return "victim role clip unreadable";
     return clip==expected.clip?nullptr:"victim role clip changed";
 }
-inline void ObserveReplicaLethalStep(const guest_combat::Actor& actor,std::uintptr_t component){
+inline void ObserveReplicaLethalStep(const guest_combat::Actor& actor,std::uintptr_t component,bool nestedDebit){
     namespace fp=finisher_presentation;
     const auto now=GetTickCount64();const auto link=CurrentLink();
     if(!link.Fresh(now))return;
@@ -79,7 +79,7 @@ inline void ObserveReplicaLethalStep(const guest_combat::Actor& actor,std::uintp
        actor.handle.slot!=e.clip.slot||actor.handle.generation!=e.key.generation)return;
     victim_roots::Action action{};
     if(!VictimClipCheck(actor,native_join::native::Resolve(actor.handle),e.clip,action))
-        fp::ledger.LethalStep(e,now);
+        fp::ledger.LethalStep(e,now,nestedDebit);
 }
 struct VictimDeathPlan {bool waiting{},debit{};float phase{-1};};
 template<class Released,class Check,class Phase,class Stable>
@@ -105,7 +105,7 @@ inline VictimDeathPlan PlanVictimDeath(const peer_death_damage::Target& target,
         fp::ledger.Checked(e,why,now);
         // A completed, suppressed stock step belongs to this allocation even after its
         // controller retires. A replacement action, life, component or partner cannot inherit it.
-        const bool retired=why&&std::string_view(why)=="victim current action empty"&&e.lethalStep;
+        const bool retired=why&&std::string_view(why)=="victim current action empty"&&e.lethalMarker;
         if(!why||retired){
             if(now<e.clip.started||now-e.clip.started>=e.clip.length+250)why="clip deadline";
             else if(!guest_combat::originalHealth)why="stock health method unavailable";
@@ -115,7 +115,11 @@ inline VictimDeathPlan PlanVictimDeath(const peer_death_damage::Target& target,
                 if(!measured)why="victim phase unavailable";
                 else if(!target.Same()||!stable(action))
                     why="victim action changed during phase readback";
-                else{phase=*measured;return {false,true,phase};}
+                else{
+                    phase=*measured;
+                    if(e.lethalMarker||phase>=1.f)return {false,true,phase};
+                    return {fp::ledger.Hold(e,hit,now,false,nullptr)};
+                }
             }
         }
     }
@@ -131,7 +135,7 @@ inline VictimDeathPlan PlayingVictimOwnsDeath(void* context,const peer_death_dam
         [&]{return bystander::clips::Script{base,context}.CurrentPhase(target.actor.id,e.clip.clip);},
         [&](const auto& action){victim_roots::Action again{};return victim_roots::ReadCurrent(target.actor,target.body,again)&&again==action;});
 }
-// The authenticated owner already observed the lethal frame. Reproduce just the stock health
+// The signed kill and the local lethal marker or completed role agree. Reproduce just the stock health
 // call with the victim role still attached. Both callers hold the same one-shot claim as stock.
 inline bool DebitFinisher(const peer_death_damage::Target& target,const finisher_presentation::Entry& e,
         std::uint64_t hit,float hp,float phase,encounter_join::PeerDeathDamage& receipt){

@@ -45,7 +45,7 @@ using HealthSet=void(__fastcall*)(void*,int);
 using Throw=std::uintptr_t(__fastcall*)(std::uint64_t,std::uintptr_t,const void*,const void*,const void*,std::uint64_t,
     std::uint64_t,bool,std::uint64_t,std::uint64_t,bool,bool,bool);
 inline HealthDamage originalHealth{};
-inline void (*observeReplicaLethalStep)(const Actor&,std::uintptr_t){};
+inline void (*observeReplicaLethalStep)(const Actor&,std::uintptr_t,bool){};
 inline HealthPredict originalPredict{};
 inline HealthSet originalSet{};
 inline Throw originalThrow{};
@@ -262,6 +262,14 @@ inline std::uint8_t PresentReplicaFinisher(void* event,void* victim,DWORD error)
     ReplicaMarker marker{Identify(body),0};
     const bool bound=marker.target.id&&native::Read(body+0x610,marker.component)&&marker.component&&marker.target.Matches(body);
     SetLastError(error);
+    if(bound&&finisher_presentation::ownsDeath&&observeReplicaLethalStep){
+        float requested{},hp{};std::uintptr_t readComponent{};
+        const auto link=enemies::CurrentLink();
+        if(link.Fresh(GetTickCount64())&&native::Read(reinterpret_cast<std::uintptr_t>(event)+0x40,requested)&&
+           ReadHealth(native::game,marker.target,body,marker.component,readComponent,hp)&&hp>0&&requested>=hp)
+            observeReplicaLethalStep(marker.target,marker.component,false);
+        SetLastError(error);
+    }
     return bound?marker.Run(original,event,victim):0;
 }
 #include "player_throw_damage.inl"
@@ -375,7 +383,7 @@ inline void HealthHookImplementation(void* component,float amount,std::uint8_t a
             float hp{};std::uintptr_t componentRead{};
             const auto victim=ReplicaMarker::active->target;
             if(ReadHealth(native::game,victim,native::Resolve(victim.handle),body,componentRead,hp)&&
-               hp>0&&std::isfinite(amount)&&amount>=hp)observeReplicaLethalStep(victim,body);
+               hp>0&&std::isfinite(amount)&&amount>=hp)observeReplicaLethalStep(victim,body,true);
             SetLastError(saved);
         }
         return;
@@ -559,9 +567,9 @@ inline bool HealthMethodsMatch(std::uintptr_t base){
 inline bool Install(std::uintptr_t base) {
     hits::Channel::captureBlow=CapturedBlow;
     terminal_finisher::lookup=[](std::uint64_t spawner,std::uint16_t occurrence){return enemies::book.TrialView(spawner,occurrence);};
-    encounter_join::EnemyBook::presentationDeath=[](std::uint64_t host,std::uint64_t guest,const nr_enemy::View& v,bool onHost,std::uint64_t now){
+    encounter_join::EnemyBook::presentationDeath=[](std::uint64_t host,std::uint64_t guest,const nr_enemy::View& v,bool onHost,std::uint32_t generation,std::uint64_t now){
         if(finisher_presentation::ownsDeath)finisher_presentation::ledger.Transition({host,guest,v.key.run,v.key.encounter},
-            {v.key.spawner,v.key.occurrence,onHost?v.peerId:v.key.id,onHost?v.key.id:v.peerId},v.key.book,v.observedHostGeneration,now);
+            {v.key.spawner,v.key.occurrence,onHost?v.peerId:v.key.id,onHost?v.key.id:v.peerId},v.key.book,generation,now);
     };
     encounter_join::EnemyBook::terminalObservation=[](const nr_enemy::View& v,encounter_join::EnemyBook::TerminalObservation what,std::uint64_t at){
         using O=encounter_join::EnemyBook::TerminalObservation;
