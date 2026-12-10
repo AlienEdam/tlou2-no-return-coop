@@ -22,6 +22,7 @@ inline h::Event Shot(){
 struct Scene : host_hit_fixture::Roster {
     bool guest{},holding{true},defender{true};
     unsigned hp{100},debits{},releases{};
+    std::function<bool(bool)> returnedContact;
     std::array<bool,births.size()> corpse{};
     ej::NativeDeathDelays delays;
     unsigned Generation()const{return guest?guestGeneration:hostGeneration;}
@@ -39,7 +40,8 @@ struct Scene : host_hit_fixture::Roster {
         Check(id==births[targetSlot]&&peer==id,"the offered death names the recorded stalker");
         const auto gen=Generation();
         const ej::NativeDeathDelays::Subject who{id,peer,gen,targetSlot};
-        const auto observe=[&]{
+        const auto observe=[&]()->ej::DeathReading{
+            if(returnedContact&&!returnedContact(false))return {};
             ej::NativeDeathObservation sample{};
             if(holding){sample.victim={0x51000,10331054382303572373ULL,7};sample.sharedSeats=1;}
             ej::MarkHeldVictim(sample,[&](unsigned seat){return seat==0&&defender;});
@@ -49,7 +51,9 @@ struct Scene : host_hit_fixture::Roster {
         return ej::SettlePeerDeath(prior,observe,[&](const auto& action){
             Check(holding&&defender&&action.generation==gen,"only the infected holding the physical defender releases");
             holding=false;++releases;return true;
-        },[&]{Check(hp==100,"stock receives one live, undamaged host or guest copy");hp=0;corpse[targetSlot]=true;++debits;return true;},
+        },[&]{
+            if(returnedContact&&!returnedContact(true))return false;
+            Check(hp==100,"stock receives one live, undamaged host or guest copy");hp=0;corpse[targetSlot]=true;++debits;return true;},
         [&](bool reserve){return current(reserve,gen);});
     }
 };
@@ -143,7 +147,7 @@ inline void ReturnedLethal(){
     auto e=Shot();
     auto live=b.Local(e.target.hostId);
     h::Progress p{};
-    p.before=100;p.issued=true;p.bullet.terminalDispatched=p.bullet.terminalReturned=true;
+    p.before=100;p.bullet.readHealth=true;p.bullet.after=100;p.issued=true;p.bullet.terminalDispatched=p.bullet.terminalReturned=true;
     p.service.received=first-50;p.victim={live.key.book,hostGeneration,0x10000,0x12000};
     auto fresh=p.victim;fresh.component+=0x100;
     const auto link=[&](const h::Stamp& current){
@@ -154,10 +158,28 @@ inline void ReturnedLethal(){
     wrong=fresh;++wrong.entry;Check(!link(wrong),"different handle cannot inherit a wound");
     p.bullet.terminalReturned=false;Check(!link(fresh),"faulted dispatch is inconclusive");
     p.bullet.terminalReturned=true;
+    namespace lc=standalone::lethal_contacts;
+    const lc::Key original{e.scope,e.target,p.victim}, replacement{e.scope,e.target,fresh};
+    const auto slot=live.slot;
+    lc::Slot previous;
+    {std::lock_guard guard(lc::lock);previous=lc::slots[slot];lc::slots[slot]={original};}
+    Check(lc::ClaimShot(slot,original,e.serial,[]{return h::ShotPrecondition::None;},[]{return true;})==h::ShotPrecondition::None,
+          "original returned shot owns the production contact");
+    h::Blow hit{};
+    Check(!lc::Ready(slot,replacement,e.serial,first,hit)&&
+          lc::RetainReturnedContact(slot,original,fresh,e.serial,100,0,0)&&
+          !lc::MatchReturnedContact(slot,replacement,e.serial+1,100,0,0)&&
+          !lc::MatchReturnedContact(slot,replacement,e.serial,99,0,0)&&
+          !lc::MatchReturnedContact(slot,replacement,e.serial,100,1,0),
+          "only the matching notice and unchanged life and debit counters admit a returned contact");
     f.Notice(first);f.Frame(first+1);f.Counts(0);
+    f.scene.returnedContact=[&](bool enter){return lc::MatchReturnedContact(slot,replacement,e.serial,f.scene.hp,0,0,enter);};
     Check(link(fresh),"numbered measured wound survives a changed component on the original live handle");
     for(unsigned i=1;i<=595;++i)f.Notice(first+2+i);
     f.Frame(first+610);f.Frame(first+910);f.Counts(1);
+    Check(!lc::MatchReturnedContact(slot,replacement,e.serial,100,0,0,true),
+          "the production gate spends one stock death and never reopens the original projectile claim");
+    {std::lock_guard guard(lc::lock);lc::slots[slot]=previous;}
     Check(f.scene.releases==1,"one numbered death frees the held defender once");
     std::puts("PASS r375 returned infected lethal joins its numbered death on the original handle");
 }

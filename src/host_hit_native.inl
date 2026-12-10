@@ -239,7 +239,12 @@ struct NativeHost {
                 const auto now=GetTickCount64();
                 if(!p.returnedLethalLinked)
                     terminal_finisher::journal.StampChange(terminal_finisher::Identity(e.scope,e.target,row),e,p.victim,stamp,now);
-                if(p.returnedLethalLinked||hits::LinkReturnedLethal(enemies::book,e,p,row,stamp,hp,watch.other.load(),watch.ours.load(),now)){
+                const auto other=watch.other.load(),own=watch.ours.load();
+                if(p.returnedLethalLinked||
+                   (p.bullet.readHealth&&p.bullet.after==p.before&&other==p.otherBefore&&own==p.oursBefore&&
+                    lethal_contacts::RetainReturnedContact(row.slot,{e.scope,e.target,p.victim},stamp,e.serial,hp,other,own)&&
+                    hits::LinkReturnedLethal(enemies::book,e,p,row,stamp,hp,other,own,now))){
+                    watch.component.store(component,std::memory_order_release);
                     p.returnedLethalLinked=true;
                     return {}; // Only the matching numbered death can spend this wound.
                 }

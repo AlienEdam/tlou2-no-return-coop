@@ -21,6 +21,10 @@ struct Slot {
     bool issued{},ambiguous{};
     std::uintptr_t verifiedBody{};
     std::uint64_t pendingShot{};
+    Stamp returnedBinding{};
+    float returnedHp{};
+    std::uint64_t otherDebits{},ownDebits{};
+    bool returnedDeathEntered{};
 };
 inline std::mutex lock;
 inline std::array<Slot,128> slots{};
@@ -51,6 +55,33 @@ inline void Remember(const Event& e,const Stamp& stamp,const nr_enemy::View& row
     if(s->serial&&s->serial!=e.serial&&!row.reportedShot){s->ambiguous=true;return;}
     if(row.reportedShot==e.serial)s->ambiguous=false;
     s->serial=e.serial;s->hit=hit;
+}
+// A returned attack owns its original contact permanently. Only its numbered
+// death may spend a separate stock npc-die call on the verified replacement.
+inline bool RetainReturnedContact(unsigned index,const Key& original,const Stamp& fresh,std::uint64_t shot,
+                                  float hp,std::uint64_t other,std::uint64_t own){
+    if(index>=slots.size()||!original.victim||!fresh||!shot||!std::isfinite(hp)||hp<=0||
+       original.victim.book!=fresh.book||original.victim.generation!=fresh.generation||
+       original.victim.entry!=fresh.entry||original.victim.component==fresh.component)return false;
+    std::lock_guard guard(lock);
+    auto& slot=slots[index];
+    if(slot.key!=original||!slot.issued||slot.pendingShot||slot.serial!=shot||slot.ambiguous||
+       slot.returnedDeathEntered)return false;
+    if(slot.returnedBinding)return slot.returnedBinding==fresh&&slot.returnedHp==hp&&
+        slot.otherDebits==other&&slot.ownDebits==own;
+    slot.returnedBinding=fresh;slot.returnedHp=hp;slot.otherDebits=other;slot.ownDebits=own;
+    return true;
+}
+inline bool MatchReturnedContact(unsigned index,const Key& live,std::uint64_t notice,float hp,
+                                 std::uint64_t other,std::uint64_t own,bool enterDeath=false){
+    if(index>=slots.size()||!notice||!live.victim)return false;
+    std::lock_guard guard(lock);
+    auto& slot=slots[index];
+    if(slot.key.scope!=live.scope||slot.key.target!=live.target||slot.returnedBinding!=live.victim||
+       slot.serial!=notice||!slot.issued||slot.ambiguous||slot.returnedDeathEntered||
+       slot.returnedHp!=hp||slot.otherDebits!=other||slot.ownDebits!=own)return false;
+    if(enterDeath)slot.returnedDeathEntered=true;
+    return true;
 }
 enum class BindingStatus {Current, Moved, ComponentChanged, IdentityChanged, Issued};
 // Called only from a positively dead peer's roster path, with the actor resolved

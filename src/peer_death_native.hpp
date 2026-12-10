@@ -221,6 +221,15 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
     ej::PeerDeathDamage damage{};
     ej::DeathReading accepted{};
     bool observationChanged{};
+    const auto returnedContact=[&](bool enter=false){
+        if(!playback_options::grabKillRelay.load()||!initial.host||!ordinary||!infected||!row.guestDeathReported||
+           !row.reportedShot||!target.Same()||row.slot>=guest_combat::hostWrites.size()||
+           peer_death_damage::Resolve(base,id)!=subjectBody||practice::Exact(id,target.component))return false;
+        const auto& watch=guest_combat::hostWrites[row.slot];
+        return lethal_contacts::MatchReturnedContact(row.slot,blowKey,row.reportedShot,
+            peer_death_damage::ReadHp(base,target.component),watch.other.load(),watch.ours.load(),enter);
+    };
+    const bool returnedWound=returnedContact();
     auto result=ej::SettlePeerDeath(previous,[&]{
         accepted=inspect();
         if(accepted.state==ej::MeleeAtDeath::Unavailable)
@@ -233,6 +242,10 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
                 if(bind!=S::Current)book.DeathSample(row,bind==S::Moved?ej::DeathGate::MovedContactBinding:
                     bind==S::Issued?ej::DeathGate::ContactClaimed:ej::DeathGate::ContactBindingChanged,
                     GetTickCount64(),subject.handle.generation);
+            }
+            if(returnedWound){
+                if(returnedContact())return accepted;
+                observationChanged=true;return ej::DeathReading{};
             }
             lethal_contacts::ReadySample why{};
             if(!lethal_contacts::Ready(row.slot,blowKey,row.reportedShot,GetTickCount64(),blow,&why)){
@@ -270,6 +283,14 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
             return (!infected||stillEligible())&&Die(id);
         }
         book.DeathSample(row,ej::DeathGate::BeforeBlow,GetTickCount64(),subject.handle.generation);
+        if(returnedWound){
+            if(!stillEligible()||!returnedContact()||!current(false,subject.handle.generation,true))return false;
+            if(!returnedContact(true)){
+                current(false,subject.handle.generation,false,true);
+                return false;
+            }
+            return Die(id);
+        }
         const bool issued=lethal_blow::Apply(base,*this,target,initial,blow,stillEligible,damage,[&]{
             if constexpr(requires{current(false,subject.handle.generation,true);})
                 return current(false,subject.handle.generation,true);

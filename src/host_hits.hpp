@@ -31,6 +31,7 @@ template<class Book,class Row>
 bool LinkReturnedLethal(Book& book,const Event& e,const Progress& p,const Row& row,const Stamp& fresh,
                         float hp,std::uint64_t otherDebits,std::uint64_t ownDebits,Time now){
     if(!p.issued||!p.bullet.terminalDispatched||!p.bullet.terminalReturned||p.bullet.withheld||
+       !p.bullet.readHealth||p.bullet.after!=p.before||
        otherDebits!=p.otherBefore||ownDebits!=p.oursBefore||!p.victim||!fresh||
        p.victim.book!=fresh.book||p.victim.generation!=fresh.generation||p.victim.entry!=fresh.entry||
        p.victim.component==fresh.component||!std::isfinite(hp)||hp<=0||hp!=p.before)return false;
