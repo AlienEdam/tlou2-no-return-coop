@@ -9,7 +9,6 @@
 #include <string>
 #include "../src/player_dodge_callback.hpp"
 #include "../src/retail_pins.hpp"
-#include "../src/retail_pins.hpp"
 #include "../src/coop_revive_ring_pins.hpp"
 #include "../src/coop_revive_play_pins.hpp"
 #include "../src/coop_revive_interact_pins.hpp"
@@ -251,6 +250,37 @@ static bool CheckLayerPlaybackQuery(std::uintptr_t base) {
 #include "../src/retail_pins.hpp"
 #include "pin_coexistence.hpp"
 namespace standalone {void ConfigureRescueCaptures(bool,bool);}
+extern "C" UINT MapHookCount();
+extern "C" SIZE_T MapHookSpan(UINT,LPBYTE*);
+static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar_t* output,bool enabled){
+    standalone::ConfigureRescueCaptures(enabled,enabled);
+    standalone::ConfigureClickerStrikeTrace(enabled);
+    standalone::human_melee_trace::enabled=enabled;
+    standalone::partner_velocity::enabled=enabled;
+    if(!standalone::Prepare(base,false,boundary_support::FileHash(image)))return 85;
+    struct Span {LPBYTE begin;std::vector<BYTE> original;};
+    std::vector<Span> spans;
+    for(UINT i=0;i<MapHookCount();++i){
+        LPBYTE p{};const auto n=MapHookSpan(i,&p);
+        if(!p||!n)return 86;
+        spans.push_back({p,{p,p+n}});
+    }
+    std::sort(spans.begin(),spans.end(),[](const Span& a,const Span& b){return a.begin<b.begin;});
+    for(size_t i=1;i<spans.size();++i)if(spans[i-1].begin+spans[i-1].original.size()>spans[i].begin)return 87;
+    const auto registered=[&](std::uintptr_t rva){
+        return std::any_of(spans.begin(),spans.end(),[&](const Span& s){return s.begin==reinterpret_cast<LPBYTE>(base+rva);});
+    };
+    for(auto rva:std::array<std::uintptr_t,4>{0xd42130,0x1351a30,0x167e1f0,standalone::retail::rescue_capture::RescueVmDispatch.rva})
+        if(registered(rva)!=enabled)return 88;
+    if(spans.empty()||MH_EnableHook(MH_ALL_HOOKS)!=MH_OK)return 89;
+    const auto intact=[](const Span& s){return std::equal(s.original.begin(),s.original.end(),s.begin);};
+    if(std::any_of(spans.begin(),spans.end(),intact)||MH_DisableHook(MH_ALL_HOOKS)!=MH_OK||
+       !std::all_of(spans.begin(),spans.end(),intact)||MH_Uninitialize()!=MH_OK)return 90;
+    std::ofstream receipt{std::filesystem::path(output)};
+    receipt<<"{\"allTraces\":"<<enabled<<",\"uniqueSpans\":"<<spans.size()<<",\"restored\":"<<spans.size()<<"}\n";
+    std::cout<<"PASS r366 all trace switches "<<(enabled?"on":"off")<<" with unique hook spans restored "<<spans.size()<<'\n';
+    return receipt.good()?0:91;
+}
 static int CaptureSwitches(std::uintptr_t base,const wchar_t* image,const wchar_t* output,std::wstring_view switches){
     const bool rescue=switches[0]==L'1',fit=switches[1]==L'1';
     standalone::ConfigureRescueCaptures(rescue,fit);
@@ -286,13 +316,15 @@ int wmain(int argc,wchar_t** argv) {
     standalone::human_melee_trace::enabled=clickerTrace;
     const auto arg=argc==4?std::wstring_view(argv[3]):std::wstring_view{};
     const bool captures=arg==L"--captures-00"||arg==L"--captures-10"||arg==L"--captures-01"||arg==L"--captures-11";
-    if(argc!=3&&!ordinary&&!captures)return 1;
+    const bool combined=arg==L"--traces-on"||arg==L"--traces-off";
+    if(argc!=3&&!ordinary&&!captures&&!combined)return 1;
     const auto file=CreateFileW(argv[1],GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
     if(file==INVALID_HANDLE_VALUE)return 2;
     const auto image=CreateFileMappingW(file,nullptr,PAGE_READONLY|SEC_IMAGE,0,0,nullptr);
     if(!image)return 3;
     const auto base=reinterpret_cast<std::uintptr_t>(MapViewOfFile(image,FILE_MAP_READ,0,0,0));
     if(!base)return 4;
+    if(combined)return CombinedTraceMap(base,argv[1],argv[2],arg==L"--traces-on");
     if(captures)return CaptureSwitches(base,argv[1],argv[2],arg.substr(11));
     if(!standalone::retail::resource::WorldResourcesVerified(base))return 146;
     for(const auto& pin:standalone::retail::resource::worldResourcePins)

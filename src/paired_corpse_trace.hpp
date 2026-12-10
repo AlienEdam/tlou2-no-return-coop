@@ -55,7 +55,7 @@ public:
         if(i==rows_.size()){
             for(unsigned n=0;n<rows_.size();++n){
                 const auto& row=rows_[n];
-                if(row.jumpFrame|| (rigs_[n]&&now<=row.until))continue;
+                if((row.jumpFrame&&row.deadFrame)||(rigs_[n]&&now<=row.until))continue;
                 if(i==rows_.size()||row.until<rows_[i].until)i=n;
             }
             if(i==rows_.size()){++refused_;return;}

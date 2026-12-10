@@ -1,0 +1,79 @@
+#pragma once
+
+// Included in the native job fixture so both families submit to the same compiled builder.
+namespace combined_replay_tests {
+using namespace human_stock_fixture;
+constexpr Id First=1000000, Last=1064000, Sid=13545460667930156734ULL;
+inline Id requested{},observed{};
+inline std::int64_t OrdinaryTime(Id,Id){return Last;}
+inline Id MatchedTime(std::uintptr_t,Id,unsigned){return requested;}
+inline void Observe(unsigned,std::uintptr_t,Id,unsigned,std::int64_t time,bool){observed=time;}
+
+inline void StoreClip(World& w,bool human,unsigned seq,Id time,float phase,Id sid){
+    const unsigned source=human?w.pair.source:w.pair.body.skeleton;
+    const unsigned words[]{0x20003,1,0x60007,source,static_cast<unsigned>(sid),static_cast<unsigned>(sid>>32),
+                           0,ar::U(phase),0x20004,0};
+    ar::Table table{};std::vector<std::uint8_t> packet;
+    Require(ar::BuildTable(words,10,table)&&ar::Encode(words,10,table,true,packet,true),"encode combined pose");
+    ar::human::Wrap(packet,w.pair.body);
+    Require(ar::Store(slot,5,0,seq,time,packet.data(),packet.size(),human?w.epoch:0),"receive combined pose");
+}
+
+inline void Family(bool human,bool matched,bool stock,Id selected,bool partial){
+    World w;current=&w;
+    w.SetPair({1961772386,3528818225,{647418036,3088296612,181}});
+    w.SetClip(Sid);
+    if(!human)w.asset.SetTo(Sid,w.pair.body.skeleton,w.pair.body.hierarchy,65535);
+    const Id epoch=human?w.epoch:0;
+    ar::ClearHistory(slot,true);
+    auto& bound=ar::twinReceivers[slot];
+    bound.gate=nullptr;bound.handle=0;bound.id=identity;bound.generation=generation;bound.look=look;
+    bound.binding=w.epoch;bound.input=ar::RigInput::Ready;
+    ar::humanEpochs[slot]=epoch;ar::captureBindings[slot]=w.epoch;ar::ordinaryTwinActors[slot]=Address(w.actor.actor);
+    const auto oldEngine=nr_player_assets::engine;nr_player_assets::engine.lookup=r23_native_face_fixture::TableLookup;
+    const auto oldImage=hc::retargetImage.exchange(Address(w.enabled)-standalone::retail::human_clip::RetargetEnabled);
+    const auto oldClock=standalone::host_timing::readClock.exchange(matched?MatchedTime:nullptr);
+    const auto oldDraw=ar::ordinaryDraw.exchange(Observe);
+    requested=selected;observed=0;
+    StoreClip(w,human,1,First,2.f,Sid);
+    StoreClip(w,human,2,Last,12.f,partial?Sid+1:Sid);
+    const auto offset=static_cast<std::int64_t>(Last)-static_cast<std::int64_t>(ar::NowUs());
+    const nr_enemy::segmented::RootClock clock{First,Last,offset,7,OrdinaryTime};
+    ar::Permit(slot,Address(w.actor.actor),offset,human,Count(),epoch,clock,w.epoch);
+    std::array<unsigned,32> words{};Job job{Address(words),32};auto skel=Address(w.actor.skel);
+    const auto lookup=[&](unsigned,Id sid){return sid==Sid?w.asset.Ptr():Id{};};
+    const auto replay=[&]{
+        return ar::TryReplay(slot,Address(skel),Address(job),Count(),epoch,0,lookup,true,nullptr,{Row,Source});
+    };
+    const auto accepted=replay()!=0;
+    Require(accepted==(!human||stock),"family-specific lookup decision in the combined job");
+    const auto output=accepted?ar::F(words[7]):0.f;
+    const auto expected=human?Last:partial?First:selected;
+    const float phase=2.f+10.f*static_cast<float>(expected-First)/static_cast<float>(Last-First);
+    if(accepted){
+        Id operand{};std::memcpy(&operand,words.data()+4,sizeof operand);
+        Require(job.cursor==10&&operand==w.asset.Ptr()&&std::abs(output-phase)<.001f,"submitted asset and phase agree with the family clock");
+        if(!human){
+            Require(observed==expected,"ordinary draw reports the endpoint that actually resolved");
+            if(matched){
+                ar::permission[slot].until=0;job.cursor=0;observed=0;
+                Require(replay()&&observed==expected,"held draw reports the submitted endpoint");
+            }
+        }
+    }else Require(!job.cursor,"strict miss keeps the original job buffer");
+    std::cout<<"combined replay "<<(matched?"matched":"newest")<<' '<<(stock?"stock":"strict")<<' '
+             <<(human?"human":"infected")<<" partial "<<partial<<" words "<<job.cursor<<" phase "<<output
+             <<" capture "<<observed<<'\n';
+    ar::Deny(slot);ar::ClearHistory(slot,true);ar::ordinaryTwinActors[slot]=0;ar::humanEpochs[slot]=0;
+    ar::captureBindings[slot]=0;bound.binding=0;ar::ordinaryDraw=oldDraw;standalone::host_timing::readClock=oldClock;
+    hc::retargetImage=oldImage;nr_player_assets::engine=oldEngine;current=nullptr;
+}
+}
+void CombinedReplayJobs(bool matched,bool stock,std::uint64_t capture){
+    using namespace combined_replay_tests;
+    const bool enabled=ar::on.exchange(true),humans=ar::humans.exchange(true);
+    Family(false,matched,stock,capture,false);
+    Family(true,matched,stock,capture,false);
+    if(matched)Family(false,true,stock,(First+Last)/2,true);
+    ar::on=enabled;ar::humans=humans;
+}

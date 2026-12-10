@@ -545,3 +545,4 @@ float R80CommandJob(std::uintptr_t control,std::uintptr_t resource,bool publishe
 }
 
 #include "infected_body_playback.inl"
+#include "combined_replay.hpp"

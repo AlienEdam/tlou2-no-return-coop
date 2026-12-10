@@ -4,6 +4,23 @@ $ErrorActionPreference='Stop'
 $root=$PSScriptRoot
 $out=Join-Path $root 'build'
 $src=Join-Path $root 'src'
+if($env:NR_SERIAL_WORKTREE -eq '1'){
+    Add-Type -AssemblyName Microsoft.VisualBasic
+    $buildMemory=New-Object Microsoft.VisualBasic.Devices.ComputerInfo
+    $compilerChecks=Join-Path $out 'compiler-admission.tsv'
+}
+function WaitForCompiler([string]$unit){
+    if($env:NR_SERIAL_WORKTREE -ne '1'){return}
+    do {
+        $available=$buildMemory.AvailablePhysicalMemory
+        $running=@(Get-Process -Name cl,clang-cl,ml64,link -ErrorAction SilentlyContinue).Count
+        if($available -ge 8GB -and !$running){break}
+        Start-Sleep -Seconds 2
+    } while($true)
+    $priority=[Diagnostics.Process]::GetCurrentProcess().PriorityClass
+    if($priority -ne 'Idle'){throw "Expected Idle build priority for $unit"}
+    [IO.File]::AppendAllText($compilerChecks,"$unit`t$available`t$priority" + [Environment]::NewLine)
+}
 function CheckGame {
     if($env:NR_SERIAL_WORKTREE -eq '1'){
         while(@(Get-Process -Name cl,link -ErrorAction SilentlyContinue).Count){Start-Sleep -Seconds 2}
@@ -57,12 +74,14 @@ try {
         if($name -in @('r97-census','r97-replay','r97-r96')){$extra+="/I$src\lib\method6"}
         if($name -eq 'r97-r96'){$extra+=@('/DNR_NATIVE_COMBAT_R1','/DNR_NATIVE_COMBAT_R2','/DNR_POSE_PERMISSIONS_SYNCHRONOUS_FIXTURE','/wd4127')}
         if($file.EndsWith('.cpp')){$extra+="/FI$src\freeze_telemetry.hpp"}
+        WaitForCompiler $name
         & $cl @common @extra "/Fo$out\$name.obj" $file
         if($LASTEXITCODE){throw "Compile failed for $name"}
     }
     if($PlayerShotSyntaxOnly){
         foreach($unit in 'r15_audio.cpp','standalone.cpp'){
             CheckGame
+            WaitForCompiler 'syntax'
             & $cl @common "/FI$src\freeze_telemetry.hpp" /Zs /std:c++20 /EHsc /W4 /WX /utf-8 /permissive- (Join-Path $src $unit)
             if($LASTEXITCODE){throw "Presentation C++ syntax failed for $unit"}
         }
@@ -115,12 +134,15 @@ try {
     Compile "$src\combat_coordinator.cpp" 'r21-coordinator'
     Compile "$src\standalone.cpp" 'standalone'
     $assembler=Join-Path $vc 'bin\Hostx64\x64\ml64.exe'
+    WaitForCompiler 'tw-player-frame'
     & $assembler /nologo /c "/Fo$out\tw-player-frame.obj" "$src\tw_player_frame.asm"
     if($LASTEXITCODE){throw 'Movement frame hook assembly failed'}
     $twObjects+=Join-Path $out 'tw-player-frame.obj'
+    WaitForCompiler 'breakable-glass'
     & $assembler /nologo /c "/Fo$out\breakable-glass.obj" "$src\breakable_glass.asm"
     if($LASTEXITCODE){throw 'Breakable glass adapter assembly failed'}
     $twObjects+=Join-Path $out 'breakable-glass.obj'
+    WaitForCompiler 'rescue-search-gates'
     & $assembler /nologo /c "/Fo$out\rescue-search-gates.obj" "$src\rescue_search_gates.asm"
     if($LASTEXITCODE){throw 'Rescue search observation assembly failed'}
     $twObjects+=Join-Path $out 'rescue-search-gates.obj'
@@ -128,27 +150,34 @@ try {
     $twObjects+=Join-Path $out 'rescue-search-observer.obj'
     Compile "$src\action_group_observer.cpp" 'action-group-observer'
     $twObjects+=Join-Path $out 'action-group-observer.obj'
+    WaitForCompiler 'action-group-entry'
     & $assembler /nologo /c "/Fo$out\action-group-entry.obj" "$src\action_group_observer.asm"
     if($LASTEXITCODE){throw 'Action group observer assembly failed'}
     $twObjects+=Join-Path $out 'action-group-entry.obj'
     Compile "$src\partner_velocity_native.cpp" 'partner-velocity'
     $twObjects+=Join-Path $out 'partner-velocity.obj'
+    WaitForCompiler 'partner-velocity-entry'
     & $assembler /nologo /c "/Fo$out\partner-velocity-entry.obj" "$src\partner_velocity_observer.asm"
     if($LASTEXITCODE){throw 'Partner velocity observer assembly failed'}
     $twObjects+=Join-Path $out 'partner-velocity-entry.obj'
     Compile "$src\player_dodge_callback.cpp" 'player-dodge-callback-native'
     $twObjects+=Join-Path $out 'player-dodge-callback-native.obj'
+    WaitForCompiler 'player-dodge-callback'
     & $assembler /nologo /c "/Fo$out\player-dodge-callback.obj" "$src\player_dodge_callback.asm"
     if($LASTEXITCODE){throw 'Dodge callback assembly failed'}
     $twObjects+=Join-Path $out 'player-dodge-callback.obj'
+    WaitForCompiler 'finisher-camera'
     & $assembler /nologo /c "/Fo$out\finisher-camera.obj" "$src\finisher_camera.asm"
     if($LASTEXITCODE){throw 'Finisher camera adapter assembly failed'}
     $twObjects+=Join-Path $out 'finisher-camera.obj'
+    WaitForCompiler 'stunned-prompt'
     & $assembler /nologo /c "/Fo$out\stunned-prompt.obj" "$src\stunned_prompt.asm"
     if($LASTEXITCODE){throw 'Stunned runner prompt adapter assembly failed'}
     $twObjects+=Join-Path $out 'stunned-prompt.obj'
+    WaitForCompiler 'interaction_prompt'
     & $assembler /nologo /c "/Fo$out\interaction_prompt.obj" "$src\interaction_prompt.asm"
     if($LASTEXITCODE){throw 'Interaction prompt guard assembly failed'}
+    WaitForCompiler 'r21-coordinator-call'
     & $assembler /nologo /c "/Fo$out\r21-coordinator-call.obj" "$src\combat_coordinator.asm"
     if($LASTEXITCODE){throw 'Combat coordinator assembly failed'}
     $libs=@('bcrypt.lib','ws2_32.lib','user32.lib','iphlpapi.lib','comctl32.lib','gdi32.lib','advapi32.lib','kernel32.lib','mswsock.lib')
@@ -158,7 +187,7 @@ try {
     $objs+=Join-Path $out 'internet-join-worker.obj'
     $objs+=$upnpObjects
     CheckGame
-    & $link /nologo /DLL /INCREMENTAL:NO /OPT:REF /OPT:ICF "/OUT:$out\NoReturnStandalone.asi" @objs @libs
+    & $link /nologo /DLL /INCREMENTAL:NO /OPT:REF /OPT:ICF "/OUT:$out\NoReturnStandalone.asi" "/MAP:$out\NoReturnStandalone.map" @objs @libs
     if($LASTEXITCODE){throw 'Standalone link failed'}
     & $Python -B "$root\tools\check_player_presentation.py" "$out\NoReturnStandalone.asi"
     if($LASTEXITCODE){throw 'Combined player presentation is missing from the linked ASI'}
@@ -185,14 +214,19 @@ try {
         if(!$suiteResults[$suite].passed){throw "Original $suite fixtures refused the samples"}
     }
     [IO.File]::WriteAllText((Join-Path $out 'r97-animation-fixtures.json'),($suiteResults|ConvertTo-Json -Depth 5),[Text.UTF8Encoding]::new($false))
+    WaitForCompiler 'r21-coordinator-fixture'
     & $assembler /nologo /c "/Fo$out\r21-coordinator-fixture.obj" "$src\combat_coordinator_fixture.asm"
     if($LASTEXITCODE){throw 'Combat coordinator fixture assembly failed'}
+    WaitForCompiler 'tw-frame-fixture'
     & $assembler /nologo /c "/Fo$out\tw-frame-fixture.obj" "$root\tools\tw_player_frame_fixture.asm"
     if($LASTEXITCODE){throw 'Movement frame ABI fixture assembly failed'}
+    WaitForCompiler 'finisher-camera-fixture'
     & $assembler /nologo /c "/Fo$out\finisher-camera-fixture.obj" "$root\tools\finisher_camera_fixture.asm"
     if($LASTEXITCODE){throw 'Finisher camera fixture assembly failed'}
+    WaitForCompiler 'breakable-glass-fixture'
     & $assembler /nologo /c "/Fo$out\breakable-glass-fixture.obj" "$root\tools\breakable_glass_fixture.asm"
     if($LASTEXITCODE){throw 'Breakable glass fixture assembly failed'}
+    WaitForCompiler 'stunned-prompt-fixture'
     & $assembler /nologo /c "/Fo$out\stunned-prompt-fixture.obj" "$root\tools\stunned_prompt_fixture.asm"
     if($LASTEXITCODE){throw 'Stunned runner prompt fixture assembly failed'}
     Compile "$root\tools\tw_movement_oracle.c" 'tw-oracle'
@@ -208,6 +242,12 @@ try {
     if($LASTEXITCODE){throw 'Host motion and optional capture controls failed'}
     & "$out\standalone-tests.exe" release-version $revision "$out\NoReturnStandalone.asi"
     if($LASTEXITCODE){throw 'Standalone release identity fixture failed'}
+    & $Python -B "$root\tools\test_combined_release.py" "$out\standalone-tests.exe" "$out\combined-checks"
+    if($LASTEXITCODE){throw 'Combined replay or transform checks failed'}
+    & "$out\standalone-tests.exe" finisher-settlement
+    if($LASTEXITCODE){throw 'Combined signed finisher handback failed'}
+    & "$out\standalone-tests.exe" rescue-status-size "$out\combined-checks\rescue-status.json"
+    if($LASTEXITCODE){throw 'Saturated rescue status failed'}
     Compile "$root\tools\internet_igd_test.cpp" 'internet-igd-test'
     & $link /nologo /INCREMENTAL:NO "/OUT:$out\internet-igd-test.exe" "$out\internet-igd-test.obj" @upnpObjects @libs
     if($LASTEXITCODE){throw 'Loopback IGD fixture link failed'}
@@ -329,9 +369,12 @@ try {
         if($LASTEXITCODE){throw 'Player idle facial stream replay failed'}
         CheckGame
         Compile "$root\tests\offline_pe.cpp" 'offline_pe'
+        WaitForCompiler 'prompt_fixture'
         & $assembler /nologo /c "/Fo$out\prompt_fixture.obj" "$root\tools\prompt_fixture.asm"
         if($LASTEXITCODE){throw 'Prompt dispatch fixture assembly failed'}
-        & $link /nologo /INCREMENTAL:NO "/OUT:$out\standalone-retail-map.exe" "$out\offline_pe.obj" "$out\prompt_fixture.obj" @objs @libs
+        Compile "$root\tests\map_hook_registry.c" 'map-hook-registry'
+        $mapObjects=@($objs | Where-Object {$_ -ne "$out\hook.obj"})+@("$out\map-hook-registry.obj")
+        & $link /nologo /INCREMENTAL:NO "/OUT:$out\standalone-retail-map.exe" "$out\offline_pe.obj" "$out\prompt_fixture.obj" @mapObjects @libs
         if($LASTEXITCODE){throw 'Retail mapping fixture link failed'}
         CheckGame
         & "$out\standalone-retail-map.exe" $RetailExecutable "$out\retail-map.json"
@@ -342,6 +385,10 @@ try {
         CheckGame
         & "$out\standalone-retail-map.exe" $RetailExecutable "$out\ordinary-clicker-trace-map.json" --ordinary-clicker-trace
         if($LASTEXITCODE){throw "Optional clicker trace image check failed at stage $LASTEXITCODE"}
+        foreach($setting in 'off','on'){
+            & "$out\standalone-retail-map.exe" $RetailExecutable "$out\combined-traces-$setting.json" "--traces-$setting"
+            if($LASTEXITCODE){throw "Combined trace mapping failed at stage $LASTEXITCODE ($setting)"}
+        }
         foreach($switches in '00','10','01','11'){
             & "$out\standalone-retail-map.exe" $RetailExecutable "$out\rescue-captures-$switches.json" "--captures-$switches"
             if($LASTEXITCODE){throw "Capture switch matrix $switches failed at stage $LASTEXITCODE"}

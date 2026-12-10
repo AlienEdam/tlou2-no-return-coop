@@ -4,7 +4,7 @@
 namespace finisher_presentation_tests {
 namespace fd=standalone::finisher_draw;
 namespace corpse=standalone::paired_corpse;
-template<class Death> inline void Handback(bool host,unsigned drawGap,unsigned elapsed,standalone::player_dodge::Move m,Death settle){
+template<class Death> inline void Handback(bool host,bool matched,unsigned drawGap,unsigned elapsed,standalone::player_dodge::Move m,Death settle){
     using namespace r199_tests;
     namespace context=contextual_dodge_motion_tests;
     context::Fixture f;context::NativeLease session(f,host);
@@ -48,7 +48,27 @@ template<class Death> inline void Handback(bool host,unsigned drawGap,unsigned e
     ::Check(!handback()&&!ends,"protected physical fight owns its action");
     protect=false;++current.generation;
     ::Check(!handback()&&!ends,"replacement native allocation stays active");current=exact;
+    namespace hr=standalone::enemies::host_root;
+    namespace hm=standalone::host_motion;
+    auto state=std::make_unique<hr::State>();
+    const auto priorMode=standalone::enemies::matchedTiming.exchange(matched);
+    const auto frame=10+drawGap;
+    const auto time=1000000ull+elapsed*1000;
+    hm::Source target{};target.sequence=1;target.received=time;target.captured=1000000;
+    target.pose.position={1,0,0};target.pose.rotation={0,0,0,1};
+    ::Check(state->stream.Push(target),"received the ordinary host sample before the confirmed handback");
+    state->timed.clock.Packet(target);
+    const auto owner=[&]{return mirror.closed?hm::Owner::Ordinary:hm::Owner::Signed;};
+    ::Check(!hr::Select(*state,frame,owner(),true,time,time).Ready(),"signed finisher holds the ordinary writer");
+    auto visible=target.pose;visible.position[0]+=(drawGap==4?1.0f:.1f);
+    state->timed.handback.Draw(frame,time,visible);
     ::Check(handback()&&!handback()&&releases==1&&ends==1,"exact native action and lease end once");
+    const auto nextDraw=hr::Select(*state,frame+1,owner(),true,time+16000,time+16000);
+    ::Check(nextDraw.Ready()&&nextDraw.pose==(matched&&drawGap!=4?visible:target.pose),
+            "first ordinary draw follows the selected timing after the confirmed release");
+    if(matched)::Check(drawGap==4?state->timed.handback.large==1:state->timed.handback.started==1,
+                       "matched release selects the large correction or the drawn-pose blend");
+    standalone::enemies::matchedTiming=priorMode;
     f.replica.slot[1]=f.actor;r.pair.attackerBody=f.actor;
     auto next=m;++next.serial;next.phase={m.phase.index?m.phase.root:m.name,m.name,m.phase.index+1};
     r.move=next;wait={};wait.move=next;wait.arrival=1000;
@@ -141,6 +161,28 @@ inline void Run(){
     const auto retained=ledger->Json();
     ::Check(retained.find("world pose")!=std::string::npos&&retained.find("\"capacityRefusals\":0")!=std::string::npos,
             "220 completed deaths preserve the measured jump and first writer");
+    for(bool rebind:{false,true}){
+        auto living=std::make_unique<corpse::Journal>();
+        for(unsigned i=0;i<64;++i){
+            auto life=k;life.episode+=i;life.rig+=i;
+            living->Arm(life,100);
+            living->Draw(life.scope,life.body,life.rig,life.generation,1,101,true,good);
+            living->Draw(life.scope,life.body,life.rig,life.generation,2,102,true,displaced);
+        }
+        auto later=k;later.episode=900;later.rig+=rebind?0:64;
+        const unsigned tick=rebind?103:5000;
+        if(!rebind){
+            living->Arm(later,103);
+            ::Check(living->Json().find("\"capacityRefusals\":1")!=std::string::npos,"protect all 64 active living watches");
+        }
+        living->Arm(later,tick);
+        living->Draw(later.scope,later.body,later.rig,later.generation,8,tick+1,true,good);
+        living->Draw(later.scope,later.body,later.rig,later.generation,9,tick+2,false,displaced);
+        const auto savedDeath=living->Json();
+        ::Check(savedDeath.find("\"episode\":900")!=std::string::npos&&savedDeath.find("\"deadFrame\":9,\"jumpFrame\":9")!=std::string::npos,
+                "64 living jumps cannot suppress a death after expiry or rig reassignment");
+    }
+    std::puts("PASS r366 active corpse watches remain reserved, living jumps release on expiry or rearm, dead jump survives 220 actions");
     auto full=std::make_unique<corpse::Journal>();
     for(unsigned i=0;i<66;++i){
         auto life=k;life.rig+=i;life.episode+=i;full->Arm(life,120);

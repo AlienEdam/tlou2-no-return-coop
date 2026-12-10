@@ -2,6 +2,12 @@ No Return Standalone @VERSION@
 
 Two-PC online co-op for No Return in The Last of Us Part II Remastered, PC version 1.6.10721.105.
 
+An idle guest can now return from a blank results board after the host leaves. Infected
+finishers check contact before starting, and both PCs record more detail about rescues
+and human melee. In NoReturnStandalone.ini, the guest can try HostMotionTiming=matched
+to keep infected movement in time with animation (default newest). For humans, set
+HumanClipLookup=stock on both PCs to try clips made for another body (default strict).
+
 Install
 1. Close the game on both PCs. Disable other co-op mods in the game folder.
 2. Open PowerShell in this folder and run:

@@ -375,12 +375,14 @@ static void TestPartnerAimFace(){
 #include "human_shot_handoff.hpp"
 #include "human_clip_lookup.hpp"
 void HumanStockPlaybackTests();
+void CombinedReplayJobs(bool,bool,std::uint64_t);
 #include "assault_clocks.hpp"
 #include "player_participants.hpp"
 #include "throw_contacts.hpp"
 #include "player_throw_damage.hpp"
 #include "human_melee_hooks.hpp"
 #include "human_melee_load.hpp"
+#include "combined_writer.hpp"
 #include "clicker_frenzy.hpp"
 #include "../src/enemy_animation_samples.hpp"
 #include "players.hpp"
@@ -1082,11 +1084,30 @@ void TestInfectedClipBanks();
 #include "encounter_spawn.hpp"
 #include "world_resources.hpp"
 #include "world_loot.hpp"
+static void CombinedReplay(const std::filesystem::path& ini){
+    namespace en=standalone::enemies;
+    namespace hm=standalone::host_motion;
+    namespace hc=standalone::human_clip;
+    en::ReadRootLocatorOption(ini.c_str());hc::ReadLookupOption(ini.c_str());
+    const bool matched=en::matchedTiming.load(),stock=hc::stockMode.load();
+    en::host_root::State state;
+    hm::Source sample{};sample.sequence=1;sample.received=sample.captured=1000000;sample.pose.position[0]=2.f;
+    Check(state.stream.Push(sample),"first ordinary root");state.timed.clock.Packet(sample);
+    state.timed.clock.Clip(1,1,sample.captured);
+    sample.sequence=2;sample.received=sample.captured=1064000;sample.pose.position[0]=12.f;
+    Check(state.stream.Push(sample),"next ordinary root");state.timed.clock.Packet(sample);
+    const auto chosen=en::host_root::Select(state,11,hm::Owner::Ordinary,true,1100000,1100000);
+    Check(chosen.Ready()&&chosen.capture==(matched?1000000u:1064000u),"INI selects the reviewed clock");
+    CombinedReplayJobs(matched,stock,chosen.capture);
+    std::cout<<"combined INI "<<(matched?"matched":"newest")<<' '<<(stock?"stock":"strict")<<'\n';
+}
 int main(int argc,char** argv){
     ArchivedArchetypes();
     try {
         if(argc==4&&std::string_view(argv[1])=="hit-visual-replay"){r356_tests::Archive(argv[2],argv[3]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="hit-visual-checks"){r356_tests::Run();attached_wound_tests::Run();return 0;}
+        if(argc==4&&std::string_view(argv[1])=="combined-writer"){combined_writer_tests::Run(std::string_view(argv[2])=="human",argv[3]);return 0;}
+        if(argc==3&&std::string_view(argv[1])=="combined-replay"){CombinedReplay(std::filesystem::absolute(argv[2]));return 0;}
         if(argc==3&&std::string_view(argv[1])=="rescue-status-size"){rescue_status_size_tests::Run(argv[2]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="finisher-settlement"){finisher_tests::Run();return 0;}
         if(argc==4&&std::string_view(argv[1])=="infected-body-tape"){body_archive::Playback(argv[2],argv[3]);return 0;}

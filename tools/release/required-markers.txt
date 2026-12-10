@@ -534,3 +534,13 @@ PASS r365 idle exact and table clip lookups preserve stock through actual detour
 PASS r365 concurrent native hooks account for ten humans at 64 fps for 60 seconds
 PASS r362 worker native call, synchronous stock interpreter and actual dispatch trace explicit and selected candidates
 PASS r362 infected contact, confirmed drawn mismatch and first paired corpse writer survive repeats and recycled lives
+PASS r362 worker native call
+PASS r362 infected contact
+PASS r362 render, script handback
+PASS r362 bounded rescue status
+PASS r366 active corpse watches remain reserved
+PASS r366 confirmed finisher handback and next ordinary draw in newest and matched
+PASS r366 all trace switches on with unique hook spans restored
+PASS r366 all trace switches off with unique hook spans restored
+PASS r366 compiled replay of all four timing and lookup settings with held and partial endpoints
+PASS r366 shared transform observers record each eligible write once
