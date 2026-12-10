@@ -35,9 +35,13 @@ extern "C" void NrVelocityBefore(WriterFrame* storage,W controller,unsigned meth
     auto* f=::new(storage) WriterFrame;
     f->journal=nullptr;f->enclosing=activeWriter;activeWriter=f;
     const auto id=who.load();W live{};
-    if(auto* j=journal.load();j&&id.body&&Current(id)&&mem::Read(id.body+0x50c0,live)&&live==controller){
+    if(auto* j=journal.load();j&&id.body&&mem::Read(id.body+0x50c0,live)&&live==controller&&Current(id)){
         f->journal=j;f->controller=controller;f->prior=parent;
         auto& r=f->row;r=Start(id,Event::WriterBefore,++calls);parent=r.invocation;
+        if(const auto src=latestSource.load();src.id==id){
+            const auto now=GetTickCount64();
+            r.mode=src.mode;r.reason=src.reason;r.packet=src.packet;r.age=now>=src.received?now-src.received:0;
+        }
         r.site=method==0?ResetStore:method==1?SetStore:0;Caller(r,caller);++inside;
         if(r.site){Sample(r,controller+0x5a0,Velocity,r.velocity);Put(*j,r);}
     }
@@ -87,14 +91,20 @@ extern "C" void NrVelocityRay(W actor,const Vec* consumed,const Vec* ray,float s
     }
     SetLastError(error);
 }
+static float* __fastcall GetProbeVelocity(W actor,float* output){
+    return ReadForProbe(stockGetter,admitProbe,actor,output,reinterpret_cast<W>(_ReturnAddress()));
+}
 bool Prepare(W base){
-    if(!enabled.load())return true;
+    if(!pin_match::Matches(base,retail::partner_probe::VelocityCall))return false;
     for(const auto& pin:pins)if(!tw_player_inputs::detail::Matches(base,pin))return false;
     if(!tw_player_locator::MatchImagePointers(base,[&](auto image){
         W getter{};return mem::Read(base+tw_player_locator::PlayerVtable+0x6a8,getter)&&getter==image+pins[0].rva;
     }))return false;
     const auto* dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
     game=base;gameSize=reinterpret_cast<const IMAGE_NT_HEADERS*>(base+dos->e_lfanew)->OptionalHeader.SizeOfImage;
+    if(MH_CreateHook(reinterpret_cast<void*>(base+pins[0].rva),reinterpret_cast<void*>(&GetProbeVelocity),
+                     reinterpret_cast<void**>(&stockGetter))!=MH_OK)return false;
+    if(!enabled.load())return true;
     readVec=[](W at,Vec& v){return mem::Read(at,v);};sameActor=Current;
     const std::array observers{&NrVelocityReset,&NrVelocitySet,&NrVelocityAdjust};
     unsigned registered=0;
@@ -113,6 +123,7 @@ bool Prepare(W base){
                              reinterpret_cast<void*>(&NrVelocityProbe))==MH_OK)return true;
         MH_RemoveHook(reinterpret_cast<void*>(base+SelectCall));
     }
+    MH_RemoveHook(reinterpret_cast<void*>(base+pins[0].rva));
     while(registered)MH_RemoveHook(reinterpret_cast<void*>(base+pins[registered--].rva));
     return false;
 }

@@ -291,6 +291,7 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
             standalone::retail::human_melee::PlayerPublished.rva,standalone::retail::rescue_capture::RescueVmDispatch.rva})
         if(registered(rva)!=enabled)return 88;
     for(const auto& p:standalone::retail::rescue_capture::EventCalls)if(registered(p.rva)!=enabled)return 88;
+    if(!registered(0xdade90))return 94;
     // The stock particle and accepted surface stamp observers run in both trace modes.
     constexpr std::uintptr_t acceptedStamp=0x1b54570;
     if(!registered(standalone::enemy_wound_surface::SpawnRva)||!registered(acceptedStamp))return 93;

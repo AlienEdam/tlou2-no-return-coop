@@ -1049,6 +1049,18 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     partner_flashlight::InstallFrame(base);
     if(!equipment::upgrade_native::Install(base))return start_report::Refused(__LINE__);
     partner_backpack::Prepare(base);
+    partner_velocity::admitProbe=[](std::uint64_t actor){
+        const auto lease=animation::publishedBinding.load(std::memory_order_acquire);
+        const auto session=tw_player_native::publicSession.load(std::memory_order_acquire);
+        if(!session||!lease||!lease->ticket||session->ticket!=lease->ticket||!lease->place.start||
+           !native_join::shared.actorAllowed.load())return false;
+        // Ownership survives a pending outfit or a delayed packet. Resolve both live handles at consumption.
+        const auto physical=nj::native::Resolve(lease->local);
+        return physical&&physical!=actor&&actor&&nj::native::Seat(0)==lease->local&&
+            nj::native::Seat(1)==lease->partner&&nj::native::Resolve(lease->partner)==actor&&
+            native_join::shared.actorAllowed.load()&&animation::publishedBinding.load()==lease&&
+            tw_player_native::publicSession.load()==session;
+    };
     if(!partner_velocity::Prepare(base))return start_report::Refused(__LINE__);
     melee_trace::Prepare(base,withPractice,imageHash);
     if(!r21_combat_coordinator::Install(base,withPractice))return start_report::Refused(__LINE__);
@@ -1288,7 +1300,7 @@ DWORD WINAPI RunWorker(void* module) {
         human_melee_trace::native::Configure(GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceHumanMelee",1,iniPath.c_str())!=0);
         search_capture::rescue=GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceRescueSearch",0,iniPath.c_str())==1;
         search_capture::fitVm=GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceFitVm",0,iniPath.c_str())==1;
-        partner_velocity::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"TracePartnerVelocity",0,iniPath.c_str())==1;
+        partner_velocity::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"TracePartnerVelocity",1,iniPath.c_str())==1;
         ConfigureClickerStrikeTrace(GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceClickerStrikeChoice",0,iniPath.c_str())!=0);
         wchar_t traversalMode[24]{};
         GetPrivateProfileStringW(L"NoReturnStandalone",L"PartnerTraversalRoot",L"legacy",traversalMode,static_cast<DWORD>(std::size(traversalMode)),iniPath.c_str());

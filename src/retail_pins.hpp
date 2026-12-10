@@ -3,6 +3,9 @@
 #include <array>
 #include <cstdint>
 namespace standalone::retail {
+namespace partner_probe {
+inline constexpr pin_match::Pin VelocityCall{"ground probe reads player-space velocity",0x1b0a0a9,6,0xbecad77fbef5dc50ULL};
+}
 namespace human_melee {
 inline constexpr pin_match::Pin PlayerPublished{"player controller reads definition after publishing action handle",0xec9b92,10,0x79728a4396a8dfb5ULL};
 inline constexpr pin_match::Pin Definition{"published action definition",0xede220,32,0x1402016aa08fce93ULL};
