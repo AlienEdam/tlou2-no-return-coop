@@ -68,15 +68,22 @@ struct World {
     std::array<W,2> track{},list{};
     std::array<std::uint8_t,3*0x38> events{};
     bool resolved=true,typed=true,hasAction=true,hasTrack=true,hasDef=true,eligible=true,endDuring=false;
-    W lookups{},matches{},kind=218;
+    unsigned lookups{};bool argumentsValid{};
 };
 inline World* world{};
 inline W Ptr(const void* v){return reinterpret_cast<W>(v);}
 inline W Nop(){return 0;}
-inline W ResolveArg(W,unsigned,unsigned){++world->lookups;return world->resolved?world->slot[1]:0;}
+inline void InitArguments(const W** reader,W count,const W* args,void*){
+    *reader=args;
+    world->argumentsValid=args&&count==3&&args[0]==g::Symbol("player")&&args[1]==218&&!args[2];
+}
+inline W ResolveArg(const W** reader,unsigned,unsigned){
+    ++world->lookups;
+    return world->resolved&&(*reader)[0]==g::Symbol("player")?world->slot[1]:0;
+}
 inline W Convert(W body){return world->typed?body:0;}
-inline unsigned Kind(W,unsigned){return static_cast<unsigned>(world->kind);}
-inline void Filter(W,W* value,unsigned){*value=0;}
+inline unsigned Kind(const W** reader,unsigned){return static_cast<unsigned>((*reader)[1]);}
+inline void Filter(const W** reader,W* value,unsigned){*value=(*reader)[2];}
 inline W GetAction(W){return world->hasAction?Ptr(world->action.data()):0;}
 inline W Track(W){return world->hasTrack?Ptr(world->track.data()):0;}
 inline W Definition(W){return world->hasDef?Ptr(world->definition.data()):0;}
@@ -84,7 +91,7 @@ inline float FirstClock(W){return .25f;}
 inline float SecondClock(W){return .5f;}
 inline float ThirdClock(W){return 1.f;}
 inline bool Eligible(W,int,W,float){
-    ++world->matches;if(world->endDuring)++reinterpret_cast<unsigned char*>(world->action.data())[0x94];
+    if(world->endDuring)++reinterpret_cast<unsigned char*>(world->action.data())[0x94];
     SetLastError(713);return world->eligible;
 }
 inline void PutRole(World& s,W id,unsigned gen){
@@ -92,12 +99,12 @@ inline void PutRole(World& s,W id,unsigned gen){
     std::memcpy(reinterpret_cast<char*>(s.body.data())+0x94,&gen,sizeof(gen));
     s.slot[1]=Ptr(s.body.data());s.body[0x80/8]=Ptr(s.slot.data());
 }
-using Getter=void(__fastcall*)(void*,const W*,unsigned,W*,void*);
-struct Probe {Getter getter;World& state;};
+using Getter=W*(__fastcall*)(W*,W,const W*,void*);
+struct Probe {Getter getter;};
 inline rc::Value Event(void* raw,const Script&,unsigned,W name,const Args& args,unsigned n,W){
     if(name!=g::Symbol("character-melee-event-active?"))return {};
-    auto& p=*static_cast<Probe*>(raw);p.state.kind=args[1];
-    W out=UINT64_MAX;p.getter(nullptr,args.data(),n,&out,nullptr);
+    auto& p=*static_cast<Probe*>(raw);
+    W out=UINT64_MAX;Require(p.getter(&out,n,args.data(),nullptr)==&out,"stock event output slot");
     return out;
 }
 template<class T> T StockField(const Blob& b,W offset){
@@ -135,7 +142,9 @@ inline void Native(const Blob& dependencies,const StockRow& authored){
     const W zero=0;
     for(unsigned a:{0x3889238u,0x38011f4u,0x939a5a0u,0x2b086f4u})image.Copy(a,8);
     image.Copy(0x2b039a0,16);image.Put(0x41227b0,&zero,8);
-    for(unsigned a:{0x1c454d0u,0x1c45570u,0x286c610u,0xedc8a0u})image.Jump(a,reinterpret_cast<const void*>(&Nop));
+    for(unsigned a:{0x1c45570u,0xedc8a0u})image.Jump(a,reinterpret_cast<const void*>(&Nop));
+    image.Bytes(0x286c610,{0xc3}); // cookie check preserves the stock return register
+    image.Jump(0x1c454d0,reinterpret_cast<const void*>(&InitArguments));
     image.Jump(pins::EventTargets[0],reinterpret_cast<const void*>(&ResolveArg));
     image.Jump(pins::EventTargets[1],reinterpret_cast<const void*>(&Convert));
     image.Jump(0x1c475a0,reinterpret_cast<const void*>(&Kind));
@@ -178,14 +187,14 @@ inline void Native(const Blob& dependencies,const StockRow& authored){
         state.resolved=i!=1;state.typed=i!=2;state.hasAction=i!=3;state.hasTrack=i!=4;
         state.hasDef=i!=5;state.eligible=i!=8;state.endDuring=i==9;
         if(i==10){state.moved=state.body;state.slot[1]=Ptr(state.moved.data());}
-        Probe probe{reinterpret_cast<Getter>(image.base+pins::EventPrograms[1].rva),state};
+        Probe probe{reinterpret_cast<Getter>(image.base+pins::EventPrograms[1].rva)};
         Args a{};a[0]=g::Symbol("player");a[1]=1;
         Context c{child,character,weapon,0};c.external=&Event;c.data=&probe;
         rc::Frame f{};f.root=818;f.obs.rootMatched=true;f.awaitStruggle=true;
         auto& s=f.obs.struggle;s.asked=true;s.actor=a[0];s.mask=1;s.victim=a[0];s.generation=i==11?14:13;
         auto* ptr=&f;rc::frames.Set(&ptr);++rc::NrRescueFrameCount;
         const auto out=Execute(c,child,a,f.root);--rc::NrRescueFrameCount;rc::frames.Set(nullptr);
-        if(std::string_view(s.Reason())!=expected[i]||out!=static_cast<W>(i==0||i>=9)||!s.returned||bool(*s.returned)!=bool(out)||state.lookups!=1){
+        if(std::string_view(s.Reason())!=expected[i]||out!=static_cast<W>(i==0||i>=9)||!s.returned||bool(*s.returned)!=bool(out)||(!state.argumentsValid||state.lookups!=1)){
             std::ostringstream detail;s.Json(detail);throw std::runtime_error("stock event fixture "+std::to_string(i)+" "+detail.str());
         }
         if(i==0||i==7||i==8||i==10)Require(s.firstRow==1&&s.firstTimingFlags==unsigned(i==7?3:0)&&
@@ -193,7 +202,7 @@ inline void Native(const Blob& dependencies,const StockRow& authored){
             s.eligibleCalls==unsigned(i!=7)&&s.eligibleYes==unsigned(i!=7&&i!=8),"matching row evidence only");
         if(i==10)Require(s.character==Ptr(state.moved.data()),"relocated same-generation physical body was not followed");
         // Re-run the real getter with no armed VM call. The prior sample must stay intact.
-        const auto before=s.queries;W after{};const W leafArgs[]{a[0],218,0};probe.getter(nullptr,leafArgs,3,&after,nullptr);
+        const auto before=s.queries;W after{};const W leafArgs[]{a[0],218,0};Require(probe.getter(&after,3,leafArgs,nullptr)==&after,"unobserved stock output slot");
         Require(s.queries==before&&after==*s.returned&&state.lookups==2,"disabled event observer altered stock");
     }
     for(const auto& p:pins::EventCalls)Require(MH_RemoveHook(image.base+p.rva)==MH_OK,"remove scoped event fixture");
