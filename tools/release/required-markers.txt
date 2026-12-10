@@ -556,3 +556,5 @@ PASS r368 switched stage settlement, victim clip ownership and partner pose cont
 PASS r368 recorded finisher starts settle once through the native roster and stock reservation
 PASS r371 melee, rescue, particle spawn and stamp sites verified with all traces on
 PASS r371 melee, rescue, particle spawn and stamp sites verified with all traces off
+PASS r375 host rescue press pose, jitter, repeat and no swing on refusal
+PASS r375 returned infected lethal joins its numbered death on the original handle

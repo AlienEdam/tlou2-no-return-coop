@@ -395,7 +395,32 @@ inline void HoldAndSelection(){
     g::Pose enemy{{-398.727f,14.9515f,-162.924f,1.f},{0,.990043f,0,.140765f}};
     Check(g::MeasureReach(helper,enemy)==g::Reach::Contact,"PC1 press 14 faces the displayed runner within one metre");
 }
+inline void HostPress(){
+    const g::Grab grab{{18,35,71,2},6,g::Variant::Open,true};
+    nr_enemy::Link host{11,22,3,4,1000,true,true,true},guest=host;guest.host=false;
+    g::Pose pose{},near{};
+    near.position[2]=2.59f;Check(g::RescuePressNear(pose,near),"press within the latency allowance");
+    near.position[2]=2.61f;Check(!g::RescuePressNear(pose,near),"ordinary press outside reservation");
+    g::Message m{};m.id={grab,19};m.sequence=5;m.step=Step::Request;
+    m.decision=g::ClipDecision{g::AllFamilies};
+    m.hostHold=g::RescuePress{{31,42},1000,pose};
+    for(unsigned delay:{30u,120u,53u,97u}){
+        g::Message received{};
+        Check(g::Decode(g::Encode(guest,m,delay),host,received)&&received.hostHold&&
+              received.hostHold->hold==m.hostHold->hold&&received.hostHold->tick==1000&&
+              received.hostHold->helper.rotation==pose.rotation&&received.age==delay,"reported pose and original press survive jitter");
+    }
+    g::HelperChoice h;
+    Check(h.Reserve(grab,19,1000,true),"consume first press");
+    h.Button(false);
+    Check(!h.Reserve(grab,20,1030,true),"follow-up press shares the pending decision");
+    Check(h.Reply(m.id,Step::Ordinary)&&!h.TakeOrdinary()&&!h.deferred,"host refusal drops the original command");
+    h.Button(false);
+    Check(h.Reserve(grab,20,1200,true)&&h.Reply({grab,20},Step::Released)&&!h.TakeOrdinary(),"early END drops the command");
+    std::puts("PASS r375 host rescue press pose, jitter, repeat and no swing on refusal");
+}
 inline void Run(){
+    HostPress();
     PhysicalHelperLayer();Capability();
     HoldAndSelection();
     for(bool host:{false,true})for(auto v:{g::Variant::Open,g::Variant::Wall})for(auto f:{g::Family::Blade,g::Family::Fists})Exchange(host,v,f);

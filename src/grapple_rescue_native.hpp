@@ -1,6 +1,7 @@
 #pragma once
 #include "bystander_native.hpp"
 #include "partner_grab_prompt.hpp"
+#include "coop_revive.hpp"
 #include "grapple_rescue_input.hpp"
 
 namespace standalone::grapple_rescue {
@@ -116,7 +117,7 @@ inline const char* HelperRefusal(const Cast& c,bool* targetOnly=nullptr){
     if(!current)return "helper melee controller unreadable";
     return HelperActionRefusal(c,*current,targetOnly);
 }
-struct StartContext {const Live& grab;const nr_enemy::Link& link;Id scope,deadline;Family family;};
+struct StartContext {const Live& grab;const nr_enemy::Link& link;Id scope,deadline;Family family;std::optional<RescuePress> press{};};
 inline void ArmSync(const void* raw,const Attempt& id){
     const auto& ctx=*static_cast<const StartContext*>(raw);
     nativeSync.store(std::make_shared<const NativeSync>(NativeSync{ctx.scope,GetTickCount64()+30000,id,ctx.grab.cast,ctx.family}));
@@ -138,8 +139,20 @@ inline const char* CommitRefusal(const StartContext& r){
     if(!r97_melee::Bound(v)||v.killed||v.peerKilled||v.key.id!=c.actor[2].id||
        v.peerId!=(r.link.host?r.grab.grab.target.guest:r.grab.grab.target.host))return "infected binding changed";
     if(!StillGrabbed(r.grab)||(r.grab.episode&&OwnerEpisode(v,r.grab)!=r.grab.episode))return "victim hold changed";
-    if(const auto reason=HelperRefusal(c))return reason;
-    switch(OwnerReach(c)){
+    Reach reach{};
+    if(r.press){
+        if(!r.link.host||r.press->hold!=HostHold{r.grab.episode,c.actor[2].handle.generation})
+            return "grab token changed";
+        const auto seats=coop_revive::channel.Inspect(now);
+        if(seats.remoteDown||seats.terminal)return "helper dead or downed";
+        Pose enemy{};
+        if(!pd::ReadPlacementBody(c.body[2],enemy))return "helper or infected placement unavailable";
+        reach=MeasureReach(r.press->helper,enemy);
+    }else{
+        if(const auto reason=HelperRefusal(c))return reason;
+        reach=OwnerReach(c);
+    }
+    switch(reach){
         case Reach::Contact:return nullptr;
         case Reach::Behind:return "infected outside helper facing";
         case Reach::Unmeasured:return "helper or infected placement unavailable";
@@ -274,7 +287,10 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
         std::optional<ClipDecision> available;
         if(r97_melee::playerDodges.SupportsRescueReadiness(runtimeScope))
             available=ClipDecision{CastFamilies(api,live.grab,live.cast,AllFamilies)};
-        channel.Publish(runtimeScope,now,{live.grab,0},Step::Offer,{},false,Family::Knife,available);lastOffer=now;
+        std::optional<RescuePress> hold;
+        if(link.host&&live.episode&&r97_melee::playerDodges.SupportsHostRescue(runtimeScope))
+            hold=RescuePress{{live.episode,live.cast.actor[2].handle.generation}};
+        channel.Publish(runtimeScope,now,{live.grab,0},Step::Offer,{},false,Family::Knife,available,{},hold);lastOffer=now;
         if(prior!=live.grab)journal.Note("grab owner bound",runtimeScope,{live.grab,0},live.action.name,live.cast.Ids(),live.cast.Gens());
     }else if(prior&&!live.grab)channel.Clear(runtimeScope,0);
     const auto request=channel.Latest(runtimeScope,1);
@@ -289,7 +305,7 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
         else if(request.id.grab!=live.grab)failure=Refusal::Changed;
         else if(request.decision)failure=request.decision->refusal;
         else if(r97_melee::playerDodges.SupportsRescueReadiness(runtimeScope))failure=Refusal::NoReadiness;
-        const bool approaching=failure==Refusal::None&&newPress&&fresh&&request.step==Step::Request&&request.id.grab==live.grab&&
+        const bool approaching=!request.hostHold&&failure==Refusal::None&&newPress&&fresh&&request.step==Step::Request&&request.id.grab==live.grab&&
             OwnerReach(live.cast)==Reach::Approach&&!HelperRefusal(live.cast);
         RescueDraws entry{};bool placed=false;
         const auto outcome=owner.Decide(request.id,live.grab,fresh,request.step==Step::Cancel,[&]{
@@ -297,7 +313,7 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
             placed=Worlds(live.cast,entry);
             const auto deadline=request.received+PressLife-request.age;
             const auto chosen=SelectForPress(r97_melee::playerDodges.SupportsRescueFamilies(runtimeScope),request.decision,[&](Family family){
-                StartContext context{live,link,runtimeScope,deadline,family};
+                StartContext context{live,link,runtimeScope,deadline,family,request.hostHold};
                 return TryStock(api,request.id,context,failure);
             });
             if(chosen)live.family=*chosen;
@@ -321,6 +337,7 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
                 if(owner.last!=request.id)failure=Refusal::Reserved;
                 if(failure==Refusal::None)failure=Refusal::StockFit;
                 if(request.decision)decision=ClipDecision{0,failure};
+                if(request.hostHold)++hostRefusals[static_cast<unsigned>(failure)];
                 journal.Note("rescue refused",runtimeScope,request.id,live.grab.token,live.cast.Ids(),live.cast.Gens(),nullptr,Name(failure));
             }
             if(owner.last==request.id)channel.Clear(runtimeScope,3);
@@ -535,6 +552,17 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
             if(candidate.reach==Reach::Unmeasured)candidate.reach=BodyReach(c,&candidate.admittedByApproach);
             else candidate.measured=bn::Displayed(c.actor[1],c.body[1],candidate.placement[1].world);
             candidate.helperRefusal=HelperRefusal(c,&candidate.soloTarget);
+        }
+        if(offer.hostHold){
+            candidate.hostHold=offer.hostHold->hold;
+            candidate.samplePress=[](const Cast& cast,Pose& helper){
+                if(!cast.Bound(false)||!bn::Displayed(cast.actor[0],cast.body[0],helper))return false;
+                for(unsigned i:{2u,1u}){
+                    Pose other{};
+                    if(bn::Displayed(cast.actor[i],cast.body[i],other)&&RescuePressNear(helper,other))return true;
+                }
+                return false;
+            };
         }
         if(offer.decision){
             candidate.clipOfferSequence=offer.sequence;

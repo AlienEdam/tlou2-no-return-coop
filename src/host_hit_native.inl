@@ -132,13 +132,14 @@ struct NativeHost {
         if(Recycled(p.victim,id))return hits::Health::Refused;
         return p.issued&&confirmedDead?hits::Health::Killed:hits::Health::Wait;
     }
-    hits::Observation Inspect(const hits::Event& e,const hits::Progress& p){
+    hits::Observation Inspect(const hits::Event& e,hits::Progress& p){
         receivedAt=p.service.received;
         lastObservation=Read(e,p);
         if(e.cause==hits::Cause::Bullet){
             using H=hits::Health;
             const auto state=lastObservation.state;
-            const bool observingIssued=p.issued&&(state==H::Alive||state==H::Killed);
+            const bool observingIssued=p.issued&&(state==H::Alive||state==H::Killed||
+                (p.returnedLethalLinked&&state==H::MirroredGuestKill));
             const bool observingGuestDeath=hits::HasMeasuredImpact(e)&&(state==H::GuestReportedZero||state==H::MirroredGuestKill);
             const bool liveTerminal=!p.issued&&state==H::Alive&&hits::TerminalImpact(e);
             if(observingIssued||observingGuestDeath||liveTerminal)
@@ -175,7 +176,7 @@ struct NativeHost {
         }
         return result;
     }
-    hits::Observation Read(const hits::Event& e,const hits::Progress& p){
+    hits::Observation Read(const hits::Event& e,hits::Progress& p){
         using H=hits::Health;
         if(!Current(e))return {};
         row=enemies::book.TrialView(e.target.spawner,e.target.occurrence);
@@ -189,7 +190,8 @@ struct NativeHost {
         if(row.friendly)return wrongRoster("target is friendly");
         if(row.slot>=hostWrites.size())return wrongRoster("target is outside the host health ledger");
         if(p.victim&&p.victim.book!=row.key.book)return wrongRoster("victim roster generation changed");
-        const bool acceptsReportedHealth=hits::HealthWrite(e.cause)||(!p.issued&&hits::HasMeasuredImpact(e));
+        const bool issuedKillReceipt=p.returnedLethalLinked&&row.reportedShot==e.serial;
+        const bool acceptsReportedHealth=hits::HealthWrite(e.cause)||issuedKillReceipt||(!p.issued&&hits::HasMeasuredImpact(e));
         const bool pendingImpact=!p.issued&&hits::TerminalImpact(e);
         if((e.cause==hits::Cause::Finisher||acceptsReportedHealth)&&row.killed&&enemies::book.MirroredGuestKill(row,e.target.guestId)){
             // A retired body can supply only its original roster's numbered death receipt.
@@ -232,6 +234,12 @@ struct NativeHost {
         if((e.cause==hits::Cause::Finisher||hits::HealthWrite(e.cause))&&practice::Exact(victim.id,component))return {H::Refused,{},0,0,0,0,{},"practice owns the health component"};
         const hits::Stamp stamp{row.key.book,victim.handle.generation,victim.handle.slot,component};
         if(p.victim&&p.victim!=stamp){
+            if(playback_options::grabKillRelay.load()&&p.issued&&!native_join::practiceProfile.load()&&
+               InfectedHealthTarget(native::game,address)&&!practice::Exact(victim.id,component)&&
+               hits::LinkReturnedLethal(enemies::book,e,p,row,stamp,hp,watch.other.load(),watch.ours.load(),GetTickCount64())){
+                p.returnedLethalLinked=true;
+                return {}; // Wait for the numbered death through the existing host roster.
+            }
             const bool human=enemy_animation::Family(address)==2;
             if(human&&pendingImpact)terminal_finisher::journal.StampChange(terminal_finisher::Identity(e.scope,e.target,row),
                 e,p.victim,stamp,GetTickCount64());

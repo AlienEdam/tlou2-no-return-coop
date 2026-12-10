@@ -1,11 +1,13 @@
 #pragma once
 #include "grapple_rescue.hpp"
+#include "playback_options.hpp"
 #include "melee_trace.hpp"
 #include "ordinary_transition.hpp"
 #include <sstream>
 
 namespace standalone::grapple_rescue {
 inline std::atomic<Id> soloTargetPresses{},noStockSearch{},noStockPredicate{};
+inline std::array<std::atomic<Id>,static_cast<unsigned>(Refusal::Count)> hostRefusals{};
 inline std::atomic<Id> rearApproachReservations{},ownerRearApproachSearches{};
 inline std::atomic<Id> ownerPreparedHelperEmpties{},ownerStockPreparations{},ownerRepeatedPreparations{};
 inline std::atomic<Id> ownerHelperUseChecks{},ownerEmptyHelperAtUse{},ownerHelperUseRefusals{};
@@ -138,7 +140,16 @@ public:
                 s<<']';}
             s<<'}';
         }
-        s<<"]}";return s.str();
+        s<<']';
+        if(playback_options::rescueHostDecides.load()){
+            s<<",\"hostDecisionRefusals\":{";
+            for(unsigned i=1;i<hostRefusals.size();++i){
+                if(i>1)s<<',';
+                s<<'"'<<RefusalNames[i]<<"\":"<<hostRefusals[i].load();
+            }
+            s<<'}';
+        }
+        s<<'}';return s.str();
     }
 };
 inline Journal journal;

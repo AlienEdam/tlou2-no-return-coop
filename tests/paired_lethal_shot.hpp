@@ -138,7 +138,31 @@ inline void GuestKill(bool noticeFirst,bool finisher=false,Id noticeSerial=13){
     Check(status.find("\"pairedLethalShotsLinked\":1")!=std::string::npos&&status.find("\"received\":900")!=std::string::npos,
           "one premise and 900 deliveries remain distinguishable");
 }
+inline void ReturnedLethal(){
+    Fixture f;auto& b=*f.book;
+    auto e=Shot();
+    auto live=b.Local(e.target.hostId);
+    h::Progress p{};
+    p.before=100;p.issued=true;p.bullet.terminalDispatched=p.bullet.terminalReturned=true;
+    p.service.received=first-50;p.victim={live.key.book,hostGeneration,0x10000,0x12000};
+    auto fresh=p.victim;fresh.component+=0x100;
+    const auto link=[&](const h::Stamp& current){
+        return h::LinkReturnedLethal(b,e,p,b.Local(e.target.hostId),current,100,0,0,first);
+    };
+    Check(!link(p.victim),"unchanged stamp stays on the normal dispatch path");
+    auto wrong=fresh;++wrong.generation;Check(!link(wrong),"recycled actor cannot inherit a wound");
+    wrong=fresh;++wrong.entry;Check(!link(wrong),"different handle cannot inherit a wound");
+    p.bullet.terminalReturned=false;Check(!link(fresh),"faulted dispatch is inconclusive");
+    p.bullet.terminalReturned=true;
+    f.Notice(first);f.Frame(first+1);f.Counts(0);
+    Check(link(fresh),"numbered measured wound survives a changed component on the original live handle");
+    for(unsigned i=1;i<=595;++i)f.Notice(first+2+i);
+    f.Frame(first+610);f.Frame(first+910);f.Counts(1);
+    Check(f.scene.releases==1,"one numbered death frees the held defender once");
+    std::puts("PASS r375 returned infected lethal joins its numbered death on the original handle");
+}
 inline void Run(){
+    ReturnedLethal();
     GuestKill(false);GuestKill(true);GuestKill(true,true);GuestKill(false,false,0);GuestKill(false,false,12);
     Fixture reverse(true);reverse.Notice(first);reverse.Frame(first+250);reverse.Frame(first+510);reverse.Frame(first+760);
     reverse.Counts(1);Check(reverse.scene.releases==1,"the host kill uses the same held-defender release on the guest");

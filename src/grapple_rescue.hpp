@@ -111,7 +111,7 @@ enum class Refusal : std::uint8_t {
     None,OwnerClips,HelperClips,StockFit,StartFrame,Expired,Canceled,Changed,Ended,Legacy,
     Encounter,Infected,Hold,Occupied,SwingRoles,SwingPerformer,SwingPartner,Controller,
     Behind,Unmeasured,Distance,Contact,Held,QueueExpired,EdgeExpired,OfferEnded,QueueScope,
-    QueueGrab,OfferExpired,Binding,Command,Reserved,StockFault,NoReadiness,Count
+    QueueGrab,OfferExpired,Binding,Command,Reserved,StockFault,NoReadiness,HelperDown,Count
 };
 inline constexpr std::array RefusalNames{
     "", "grab owner cannot resolve rescue role clips", "helper cannot resolve offered rescue role clips",
@@ -124,7 +124,7 @@ inline constexpr std::array RefusalNames{
     "melee press expired before queue", "grab offer expired at press", "grab offer ended before queue",
     "encounter changed before queue", "grab changed before queue", "grab offer expired before queue",
     "rescue actor binding unavailable or changed", "original melee command unreadable",
-    "another rescue owns the melee command", "stock rescue evaluation interrupted", "helper clip readiness not yet received"
+    "another rescue owns the melee command", "stock rescue evaluation interrupted", "helper clip readiness not yet received", "helper dead or downed"
 };
 static_assert(RefusalNames.size()==static_cast<unsigned>(Refusal::Count));
 inline const char* Name(Refusal reason){return RefusalNames[static_cast<unsigned>(reason)];}
@@ -183,20 +183,41 @@ inline Reach MeasureReach(const Pose& helper,const Pose& enemy,bool* admittedByA
     if(distance<=2.6f&&std::abs(dy)<=1.2f)return Reach::Approach;
     return Reach::Distant;
 }
+// 1.6 m stock contact plus 1 m for 120 ms of relative motion at up to 8.33 m/s.
+inline bool RescuePressNear(const Pose& helper,const Pose& other){
+    if(!bystander::ValidPose(helper)||!bystander::ValidPose(other))return false;
+    const auto& a=helper.position;
+    const auto& b=other.position;
+    return std::hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2])<=2.6f;
+}
+struct HostHold {
+    Id episode{};
+    std::uint32_t generation{};
+    bool operator==(const HostHold&)const=default;
+};
+struct RescuePress {
+    HostHold hold{};
+    Id tick{};
+    Pose helper{};
+};
 struct HelperChoice {
     Attempt current{};
     Step state{Step::Released};
     Id since{};
-    bool down{},deferred{};
+    bool down{},deferred{},rescueOnly{};
     void Button(bool pressed){if(!pressed)down=false;}
-    bool Reserve(const Grab& grab,Id serial,Id now){
+    bool Reserve(const Grab& grab,Id serial,Id now,bool consume=false){
         if(down||deferred||state==Step::Started||!grab||!serial)return false;
-        down=true;deferred=true;current={grab,serial};since=now;state=Step::Request;return true;
+        rescueOnly=consume;down=true;deferred=true;current={grab,serial};since=now;state=Step::Request;return true;
     }
     Step Message(Id now) const{return now>=since&&now-since<=PressLife?Step::Request:Step::Cancel;}
     bool Reply(const Attempt& id,Step result){
         if(id!=current||!id.press)return false;
-        if(result==Step::Ordinary&&state==Step::Request&&deferred){state=result;return true;}
+        if(result==Step::Ordinary&&state==Step::Request&&deferred){
+            state=rescueOnly?Step::Released:result;
+            if(rescueOnly)deferred=false;
+            return true;
+        }
         if((result==Step::Started||result==Step::Phase)&&state==Step::Request&&deferred){
             deferred=false;state=Step::Started;return true;
         }
@@ -236,6 +257,7 @@ struct Message {
     Family family{Family::Knife};
     std::optional<ClipDecision> decision{};
     std::optional<bystander::Pose> reference{};
+    std::optional<RescuePress> hostHold{};
     bool CarriesPlacement() const{return placement||step==Step::Phase;}
     unsigned RoleMask() const{
         unsigned mask{};for(unsigned i=0;i<draws.size();++i)if(draws[i].clip)mask|=1u<<i;
@@ -250,6 +272,12 @@ inline bool Valid(const Message& m,bool senderHost){
     if(!g||!m.sequence||m.step<Step::Offer||m.step>Step::Passed||m.family>Family::Fists||
        (m.family!=Family::Knife&&m.step<Step::Started)||
        (m.step==Step::Offer)!=(m.id.press==0)||g.victimHost!=((Lane(m.step)==1||m.step==Step::Passed)?!senderHost:senderHost))return false;
+    if(m.hostHold){
+        const auto& h=*m.hostHold;
+        if(!g.victimHost||!h.hold.episode||!h.hold.generation||m.CarriesPlacement()||
+           !m.decision||(m.step!=Step::Offer&&m.step!=Step::Request))return false;
+        if(m.step==Step::Request&&(!h.tick||!bystander::ValidPose(h.helper)))return false;
+    }
     if(m.reference&&((m.step!=Step::Phase&&m.step!=Step::Released)||(m.RoleMask()&6)!=6||!bystander::ValidPose(*m.reference)))return false;
     if(m.step==Step::Passed&&!m.decision)return false;
     if(m.decision){

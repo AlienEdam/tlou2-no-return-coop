@@ -95,6 +95,8 @@ struct Candidate {
     std::optional<ClipDecision> decision{};
     Id clipOfferSequence{};
     bool soloTarget{},admittedByApproach{};
+    std::optional<HostHold> hostHold{};
+    bool (*samplePress)(const Cast&,Pose&){};
     const char* Refusal() const{
         if(reach==Reach::Unmeasured)return "helper or infected placement unavailable";
         if(reach==Reach::Behind)return "infected outside helper facing";
@@ -132,6 +134,7 @@ inline Command saved;
 inline Id nextPress{},mappedAt{},inputScope{},traceUntil{};
 inline Attempt tracePress;
 inline Attempt mappedPress;
+inline std::optional<RescuePress> rescueEdge;
 inline std::shared_ptr<const Candidate> edgeOffer;
 inline Actor traceHelper;
 inline bool comboDown{},comboKnown{};
@@ -150,7 +153,7 @@ inline bool SameQueue(Id body,Id queue){
 }
 inline void ResetInput(Id scope){
     std::lock_guard lock(inputLock);inputScope=scope;choice={};saved={};reservedCast={};reservedWithReadiness=false;watching=false;traceUntil=0;
-    tracePress={};mappedPress={};edgeOffer.reset();traceHelper={};comboDown=comboKnown=false;inputEnabled=false;offered.store({});clearWatch.store({});
+    tracePress={};mappedPress={};edgeOffer.reset();rescueEdge.reset();traceHelper={};comboDown=comboKnown=false;inputEnabled=false;offered.store({});clearWatch.store({});
 }
 inline void (*physicalMeleeSample)(Id,bool){};
 inline bool __fastcall Combo(Id pad,Id name,bool mode){
@@ -164,12 +167,16 @@ inline bool __fastcall Combo(Id pad,Id name,bool mode){
         std::lock_guard lock(inputLock);choice.Button(result);
         if(!result&&comboDown){
             if(mappedPress.press)journal.Note("mapped combo released",inputScope,mappedPress);
-            edgeOffer.reset();mappedPress={};
+            edgeOffer.reset();mappedPress={};rescueEdge.reset();
         }
         if(result&&comboKnown&&!comboDown){
-            tracePress={};mappedPress={};edgeOffer.reset();
+            tracePress={};mappedPress={};edgeOffer.reset();rescueEdge.reset();
             if(c&&c->grab&&c->scope==inputScope){
                 edgeOffer=c;mappedPress={c->grab,++nextPress};mappedAt=GetTickCount64();tracePress=mappedPress;
+                if(c->hostHold&&c->samplePress&&mappedAt>=c->at&&mappedAt-c->at<=OfferLife){
+                    Pose pose{};
+                    if(c->samplePress(c->cast,pose))rescueEdge=RescuePress{*c->hostHold,mappedAt,pose};
+                }
                 traceHelper=c->cast.actor[0];watching=true;traceUntil=mappedAt+1500;
                 searchBegins=searchEnds=0;
                 journal.Note("mapped combo rose",inputScope,mappedPress,!c->Refusal(),c->cast.Ids(),c->cast.Gens(),c->measured?&c->placement:nullptr);
@@ -202,7 +209,21 @@ inline void __fastcall Queue(Id queue,Id sid,const Vector* direction,const Vecto
          const auto& sample=*(edgeOffer?edgeOffer:c);
          const Attempt observed=mappedPress.press?mappedPress:Attempt{sample.grab,++nextPress};
          journal.Note("mapped press before queue",inputScope,observed,sid,sample.cast.Ids(),sample.cast.Gens());
-         const char* reason=QueueRefusal(edgeOffer.get(),c.get(),polling->body,now);
+         if(rescueEdge&&edgeOffer&&observed==mappedPress){
+             // Once the rising edge belongs to the signed hold, even an intervening END
+             // or a refusal cannot restore it to the ordinary melee queue.
+             if(choice.current.grab==observed.grab&&choice.rescueOnly&&(choice.deferred||choice.state==Step::Started)){
+                 choice.down=true;
+                 journal.Note("press joined host rescue",inputScope,observed,choice.current.press);
+             }else if(choice.Reserve(observed.grab,observed.press,mappedAt,true)){
+                 saved={};reservedCast=edgeOffer->cast;reservedWithReadiness=true;
+                 channel.Publish(inputScope,mappedAt,choice.current,Step::Request,{},false,Family::Knife,
+                                 ClipDecision{AllFamilies},{},rescueEdge);
+                 journal.Note("press consumed for host rescue",inputScope,observed);
+             }
+             SetLastError(error);return;
+         }
+         const char* reason=edgeOffer&&edgeOffer->hostHold?"outside host rescue reservation":QueueRefusal(edgeOffer.get(),c.get(),polling->body,now);
          Vector d{},s{};
          if(!reason&&choice.current.grab==observed.grab&&(choice.deferred||choice.state==Step::Started)){
              // A follow-up tap on the same grab must not start a swing underneath the reserved command.
@@ -228,7 +249,7 @@ inline void __fastcall Queue(Id queue,Id sid,const Vector* direction,const Vecto
          const auto& latest=c?*c:sample;
          const unsigned mask=(latest.reach!=Reach::Contact?1u:0u)|(latest.helperRefusal?2u:0u);
          journal.Note("ordinary queue pass-through",inputScope,observed,mask,latest.cast.Ids(),latest.cast.Gens(),nullptr,reason);
-         if(sample.decision){
+         if(sample.decision&&!sample.hostHold){
              const ClipDecision declined{0,ReasonCode(reason)};
              channel.Publish(inputScope,now,observed,Step::Passed,{},false,Family::Knife,declined);
          }
