@@ -1,5 +1,6 @@
 #pragma once
 #include "../src/host_motion_timing.hpp"
+#include "../src/host_motion_feet.hpp"
 #include <fstream>
 #include <iomanip>
 #include <stdexcept>
@@ -29,6 +30,9 @@ inline void Run(){
     playback.clock.Clip(1,1,origin+90000);
     const auto second=playback.Select(history,2,1107000,1107000);
     Check(second.capture-origin>=45000&&second.capture-origin<=63000,"causal forward clock has bounded slew");
+    auto submitted=second;
+    Check(playback.Confirm(history,submitted,2,origin+30000)&&submitted.capture==origin+30000&&std::abs(submitted.pose.position[0]-.3f)<.0001f,"single evaluated animation endpoint retimes the body");
+    Check(!playback.Confirm(history,submitted,2,origin-1000),"out-of-history held animation cannot invent a root");
     const auto after=playback.Select(history,3,1180000,1180000);
     Check(after.pose.position[0]<=.90001f,"pause holds at the received endpoint");
     Check(!playback.Select(history,4,1250000,1250000).Ready(),"paused host expires");
@@ -37,6 +41,11 @@ inline void Run(){
     Check(packet(1,2000000,7,77),"recycled enemy accepts its new first sequence");
     const auto recycled=playback.Select(history,1,2000000,2000000);
     Check(recycled.Ready()&&recycled.pose.position[0]==77,"recycled enemy starts at its own position");
+    for(unsigned n=1;n<=8;++n){
+        Check(packet(1+n,2000000+30000*n,7,77),"host can keep sending a paused stamp");
+        Check(playback.Select(history,1+n,2000000+30000*n,2000000+30000*n).capture==7,"paused host never advances");
+    }
+    Check(packet(10,2270000,30007,78)&&playback.clock.delay==42000,"resume reseeds from this receipt");
     ht::Playback independent;
     Check(!independent.clock.latest&&!independent.handback.active,"separate clock per enemy");
 }
@@ -45,10 +54,10 @@ inline void BlendControls(){
     target.rotation={0,.19866933f,0,.98006658f};hm::Pose result{};
     h.Draw(10,1000000,drawn);h.pending=true;
     Check(h.Apply(11,1016000,target,result)&&result==drawn&&h.started==1,"first handback is exactly the last displayed transform");
-    auto prev=result;
+    auto prev=result;h.Draw(11,1016000,result);
     for(unsigned i=1;i<=5;++i){
         Check(h.Apply(11+i,1016000+16000*i,target,result),"bounded blend follows target");
-        Check(ht::Distance(prev,result)<=.0961&&ht::Angle(prev,result)<=.1281,"linear and angular speed bounded");prev=result;
+        Check(ht::Distance(prev,result)<=.0961&&ht::Angle(prev,result)<=.1281,"linear and angular speed bounded");prev=result;h.Draw(11+i,1016000+16000*i,result);
     }
     Check(!h.active&&h.finished==1&&result==target,"short blend finishes");
     h.Draw(18,1110000,drawn);h.pending=true;h.Apply(19,1126000,target,result);h.Stop();
@@ -57,8 +66,34 @@ inline void BlendControls(){
     Check(!h.Apply(21,1158000,target,result)&&h.large==1&&!h.active,"large gap explicitly requests ordinary correction");
     h.pending=true;Check(!h.Apply(26,1180000,target,result)&&h.missing==1,"stale or missing final draw cannot seed a blend");
 }
+inline void MeasureControls(){
+    ht::MotionMeter meter;ht::Measurements measured;
+    for(unsigned i=0;i<13;++i){
+        measured={};const auto x=i==6?5:i;
+        meter.Add({i+1,1000000+16000ull*i,{float(x)*.032f,0,0}},measured);
+    }
+    Check(measured.stallFrame==7&&measured.stall&&meter.moving==1&&meter.stalls==1,"stall uses a centered moving window");
+    std::array<std::uint64_t,48> rig{},art{};
+    using nr_contact_audio::Cue;
+    const std::array<std::array<std::uint64_t,2>,2> names={{{Cue("l_ball"),0},{Cue("r_ball"),0}}};
+    std::array<nr_enemy::pose::NativePose,2> world{};std::uint64_t mask=3;
+    const auto put=[](auto& storage,unsigned offset,const auto& value){std::memcpy(reinterpret_cast<char*>(storage.data())+offset,&value,sizeof(value));};
+    put(rig,0x28,reinterpret_cast<std::uintptr_t>(art.data()));put(art,0x68,reinterpret_cast<std::uintptr_t>(names.data()));
+    put(art,0x44,2u);put(art,0x48,2u);put(rig,0xe8,reinterpret_cast<std::uintptr_t>(world.data()));put(rig,0xa0,reinterpret_cast<std::uintptr_t>(&mask));
+    world[0].position={1,.04f,2,1};world[1].position={1,.25f,2,1};
+    ht::FootReader feet;const auto address=reinterpret_cast<std::uintptr_t>(rig.data());
+    measured={};feet.Read(address,5,0,measured);
+    Check(measured.feet[0]&&measured.feet[1]&&!measured.footTravel[0],"two native active world rows, no invented first step");
+    world[0].position[0]+=.09f;measured={};feet.Read(address,6,0,measured);
+    Check(measured.footTravel[0]&&std::abs(*measured.footTravel[0]-.09f)<.00001f&&!measured.footTravel[1],"planted foot slides nine cm while lifted foot is excluded");
+    mask=1;measured={};feet.Read(address,7,0,measured);
+    Check(!measured.feet[1]&&!measured.footTravel[0],"unresolved foot mask leaves unknown plant state");
+    ht::Playback active;hm::Pose start{},end{};end.position[0]=.2f;active.handback.Draw(1,100000,start);active.handback.pending=true;
+    hm::Pose result{};Check(active.handback.Apply(2,116000,end,result),"blend opens before relocation");
+    active.Reset();Check(!active.handback.active&&!active.handback.drawFrame&&active.handback.cut==1,"relocation or retirement cuts the blend and clears its drawn origin");
+}
 inline void Controls(){
-    Run();BlendControls();
+    Run();BlendControls();MeasureControls();
     std::puts("PASS r363 causal shared infected clock and bounded drawn-pose handback");
 }
 // One actor per reset. Media observations and draws are fed in receiver-time
@@ -81,7 +116,7 @@ inline void Replay(const char* source,const char* destination){
             hm::Time frame{};unsigned ordinary{};hm::Pose drawn{};
             in>>frame>>ordinary;for(auto& v:drawn.position)in>>v;for(auto& v:drawn.rotation)in>>v;
             hm::Choice c{};
-            if(ordinary)c=playback.Select(history,frame,now,now);else playback.Yield(true);
+            if(ordinary)c=playback.Select(history,frame,now,now);else playback.OwnerTookOver(true);
             const auto actual=c.Ready()?c.pose:drawn;
             playback.handback.Draw(frame,now,actual);
             const auto& h=playback.handback;

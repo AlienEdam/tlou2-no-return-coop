@@ -39,6 +39,15 @@ inline void Run(unsigned kind=2){
     en::ReadRootLocatorOption(config.c_str());Require(en::requestHostMotion,"empty mode selects host");
     Require(WritePrivateProfileStringW(L"NoReturnStandalone",L"EnemyCopyMotion",L"local",config.c_str())!=0,"explicit archived local mode");
     en::ReadRootLocatorOption(config.c_str());Require(!en::requestHostMotion,"local overrides the default");
+    WritePrivateProfileStringW(L"NoReturnStandalone",L"HostMotionTiming",L"matched",config.c_str());
+    for(const auto value:{L"puppet",L"local"}){
+        WritePrivateProfileStringW(L"NoReturnStandalone",L"EnemyCopyMotion",value,config.c_str());
+        en::ReadRootLocatorOption(config.c_str());
+        Require(!standalone::host_timing::readClock.load()&&!standalone::host_timing::drawStamp.load()&&
+                !standalone::host_timing::storeStamp.load(),"local and puppet have no host timing callbacks");
+    }
+    WritePrivateProfileStringW(L"NoReturnStandalone",L"HostMotionTiming",L"newest",config.c_str());
+    en::ReadRootLocatorOption(config.c_str());
     const auto enabled=[&]{return en::RootLocatorEnabled(static_cast<Kind>(kind));};
     Require(enabled()==(kind==2),"only registered stalkers start enabled");
     const auto option=[&](const wchar_t* value){

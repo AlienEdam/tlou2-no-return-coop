@@ -828,7 +828,11 @@ inline std::string MotionStatus(){
     const char* effective=!configured?selected:following?"host":"local";
     std::lock_guard guard(motionSettingMutex);
     return std::string(",\"hostMotionTiming\":\"")+(matchedTiming.load()?"matched":"newest")+
-        "\",\"hostMotionTimingActive\":"+(following?"true":"false")+",\"enemyCopyMotion\":\""+selected+"\",\"infectedMotionEffective\":\""+effective+
+        "\",\"hostMotionTimingActive\":"+(following?"true":"false")+
+        ",\"retiredHostMotionBlends\":{\"started\":"+std::to_string(host_timing::retired.started.load())+
+        ",\"finished\":"+std::to_string(host_timing::retired.finished.load())+",\"cutShort\":"+std::to_string(host_timing::retired.cut.load())+
+        ",\"largeCorrections\":"+std::to_string(host_timing::retired.large.load())+",\"missingRig\":"+std::to_string(host_timing::retired.missing.load())+
+        "},\"enemyCopyMotion\":\""+selected+"\",\"infectedMotionEffective\":\""+effective+
         "\",\"infectedMotionReason\":\""+why+"\",\"unknownEnemyCopyMotion\":"+
         (unknownMotionSetting.empty()?"null":("\""+unknownMotionSetting+"\""));
 }
@@ -841,6 +845,7 @@ inline void Offer(std::uint64_t,std::uint64_t,unsigned,std::uint64_t,std::uint64
 }
 namespace host_root {
 inline host_motion::Time ReplayClock(std::uintptr_t,host_motion::Time,unsigned);
+inline void Shown(host_motion::Time,host_motion::Time,unsigned,host_motion::Time,host_motion::Time,unsigned,host_motion::Time,std::uint32_t);
 inline void ClipStored(host_motion::Time,host_motion::Time,unsigned,host_motion::Time,host_motion::Time,unsigned,host_motion::Time,host_motion::Time,std::uint32_t);
 }
 inline void ReadRootLocatorOption(const wchar_t* ini){
@@ -867,6 +872,7 @@ inline void ReadRootLocatorOption(const wchar_t* ini){
     const bool matched=_wcsicmp(timing,L"matched")==0;
     matchedTiming.store(matched);
     host_timing::readClock.store(matched&&mode==M::Host?&host_root::ReplayClock:nullptr);
+    host_timing::drawStamp.store(matched&&mode==M::Host?&host_root::Shown:nullptr);
     host_timing::storeStamp.store(matched&&mode==M::Host?&host_root::ClipStored:nullptr);
     host_motion::refused.store(mode==M::Host?&host_root::AnimationRefusal:nullptr);
     host_motion::offered.store(mode==M::Host?&host_root::Offer:nullptr);

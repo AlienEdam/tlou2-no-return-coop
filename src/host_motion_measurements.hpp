@@ -10,7 +10,7 @@ namespace standalone::host_timing {
 using Point=std::array<float,3>;
 using Feet=std::array<std::optional<Point>,2>;
 struct Measurements {
-    std::uint32_t body{},animation{};
+    std::optional<std::uint32_t> body,animation;
     std::optional<std::int32_t> difference;
     std::uint64_t delay{},stallFrame{};
     std::optional<float> step;
@@ -43,10 +43,14 @@ struct MotionMeter {
     }
 };
 inline void WriteTiming(std::ostream& out,const Measurements& m){
-    out<<",\"timing\":{\"mode\":\""<<(m.matched?"matched":"newest")<<"\",\"bodyCaptureUs\":"<<m.body
-       <<",\"animationCaptureUs\":"<<m.animation<<",\"bodyMinusAnimationUs\":";
+    out<<",\"timing\":{\"mode\":\""<<(m.matched?"matched":"newest")<<"\",\"bodyCaptureUs\":";
+    if(m.body)out<<*m.body;else out<<"null";
+    out<<",\"animationCaptureUs\":";
+    if(m.animation)out<<*m.animation;else out<<"null";
+    out<<",\"bodyMinusAnimationUs\":";
     if(m.difference)out<<*m.difference;else out<<"null";
-    out<<",\"displayDelayUs\":"<<m.delay<<",\"handbackStepM\":";
+    out<<",\"displayDelayUs\":";if(m.body)out<<m.delay;else out<<"null";
+    out<<",\"handbackStepM\":";
     if(m.step)out<<*m.step;else out<<"null";
     out<<",\"movingFrames\":"<<m.moving<<",\"stalledFrames\":"<<m.stalls<<",\"stallWindowFrame\":"<<m.stallFrame
        <<",\"stalled\":"<<(m.stall?"true":"false")<<",\"blendsStarted\":"<<m.started<<",\"blendsFinished\":"<<m.finished

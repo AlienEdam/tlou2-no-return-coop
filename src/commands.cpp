@@ -395,6 +395,8 @@ void EnableDeathPresentation(std::uintptr_t base,bool ordinary){
         const auto& v=visible[i];
         if(v.epoch.load()==epoch&&v.ordinaryVictim){
             const auto frame=ordinary_transition::Frame();
+            if(seq&&time>0)if(const auto shown=host_timing::drawStamp.load(std::memory_order_relaxed))
+                shown(v.scope,v.spawner,v.occurrence,v.id,v.peer,v.generation,frame,static_cast<std::uint32_t>(time));
             infected_render::journal.Job({v.scope,v.spawner,v.occurrence},frame,v.id,v.peer,v.generation,seq,time,held);
             ordinary_transition::journal.Job(v.scope,actor,v.id,v.generation,frame,epoch,seq,time,held?"held pose":"host command");
         }

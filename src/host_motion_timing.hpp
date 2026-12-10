@@ -20,7 +20,7 @@ inline Stamp Near(Stamp anchor,std::uint32_t wire){
 // capture stamps. The receiver estimates the epoch only from packets already seen.
 struct Clock {
     Stamp latest{},offset{},play{};
-    Time received{},rendered{},delay=42000;
+    Time received{},rendered{},lastProgress{},delay=42000;
     double spacing=30000.;
     Stamp animationFirst{},animationLast{};
     std::array<std::uint32_t,8> clips{};
@@ -36,7 +36,8 @@ struct Clock {
         animationLast=stamp;animationFirst=Near(latest,clips[(nextClip-clipCount)%clips.size()]);
     }
     void Packet(const Source& s){
-        const bool restarted=!latest||s.received-received>FreshUs;
+        const bool resumed=latest&&s.captured!=static_cast<std::uint32_t>(latest)&&s.received-lastProgress>FreshUs;
+        const bool restarted=!latest||s.received-received>FreshUs||resumed;
         if(restarted)*this={};
         const auto stamp=latest?Near(latest,s.captured):static_cast<Stamp>((Time{1}<<32)+s.captured);
         const auto offsetSample=static_cast<Stamp>(s.received)-stamp;
@@ -51,6 +52,7 @@ struct Clock {
             const auto step=static_cast<Stamp>(dt/100);
             delay=static_cast<Time>(static_cast<Stamp>(delay)+std::clamp(goal-static_cast<Stamp>(delay),-step,step));
         }
+        if(stamp!=latest)lastProgress=s.received;
         latest=stamp;received=s.received;
     }
     bool HaveClips()const{return clipCount&&animationLast>=latest-static_cast<Stamp>(FreshUs);}
@@ -103,6 +105,8 @@ struct Handback {
             start=last=now;output=drawn;result=drawn;active=true;++started;return true;
         }
         if(!active){result=target;return true;}
+        if(drawFrame+1!=frame){Stop();++missing;return false;}
+        output=drawn;
         const auto dt=double(now>last?now-last:0)*1.e-6;
         const auto distance=Distance(output,target);const auto radians=Angle(output,target);
         if(now-start>=Duration&&(distance>Speed*dt+.0001||radians>Turn*dt+.0001)){
@@ -126,18 +130,29 @@ struct Handback {
     }
 };
 
+// A roster retirement can precede the last post-pose callback. Preserve its
+// final blend disposition in status before recycling the per-life counters.
+struct Retired {
+    std::atomic<Time> started{},finished{},cut{},large{},missing{};
+    void Add(const Handback& h){
+        started+=h.started;finished+=h.finished;cut+=h.cut;large+=h.large;missing+=h.missing;
+    }
+};
+inline Retired retired;
 struct Playback {
     Clock clock;
     Handback handback;
-    bool protectedOwner{},haveTarget{};
-    void Reset(){clock={};handback.Forget();protectedOwner=haveTarget=false;}
-    void Yield(bool returning){
-        handback.Stop();haveTarget=false;
+    bool protectedOwner{},canConfirm{};
+    Handback atSelection;
+    Time selectionUs{};
+    void Reset(){clock={};handback.Forget();protectedOwner=canConfirm=false;}
+    void OwnerTookOver(bool returning){
+        handback.Stop();canConfirm=false;
         if(!protectedOwner)clock.ClearClips();
         protectedOwner=returning;
     }
     Choice Select(History& history,Time frame,Time present,Time now){
-        haveTarget=false;
+        canConfirm=false;selectionUs=now;
         if(protectedOwner){handback.pending=true;protectedOwner=false;}
         const auto* latest=history.Latest();
         if(!latest||host_motion::Age(*latest,now)>FreshUs){
@@ -145,13 +160,23 @@ struct Playback {
         }
         const auto t=clock.Advance(present,Near(clock.latest,history.First()->captured));
         auto selected=history.AtCapture(static_cast<std::uint32_t>(t),now);
-        Pose result{};
+        Pose result{};atSelection=handback;
         if(!handback.Apply(frame,now,selected.pose,result)){
             selected=history.Draw(latest->received,now);
             // Resume from the corrected moment. Do not step back to the buffer.
             clock.play=clock.latest;
-        }else selected.pose=result;
-        haveTarget=selected.Ready();return selected;
+        }else {selected.pose=result;canConfirm=true;}
+        return selected;
+    }
+    // Snapshot composition can resolve only the earlier endpoint, or restore
+    // a real held pose. Let the matrix/presenter target that actual host moment.
+    bool Confirm(History& history,Choice& choice,Time frame,std::uint32_t stamp){
+        if(!canConfirm||!choice.Ready()||stamp==choice.capture||!history.Latest())return false;
+        auto actual=history.AtCapture(stamp,selectionUs);
+        if(!actual.Ready()||actual.capture!=stamp)return false;
+        auto corrected=atSelection;Pose result{};
+        if(!corrected.Apply(frame,selectionUs,actual.pose,result))return false;
+        handback=corrected;actual.pose=result;choice=actual;return true;
     }
 };
 }
