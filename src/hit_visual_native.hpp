@@ -6,7 +6,7 @@ namespace standalone::hit_visuals::native {
 namespace fx=enemy_wound_surface;
 namespace health=guest_combat;
 namespace id=r15_audio::identity;
-inline Verdict Stamp(Ptr base,Body body,Ptr actor,Ptr row,fx::Frame& frame,const fx::Pose& world,Id joint,const Skin& recipe){
+inline Verdict Stamp(Ptr base,Body body,Ptr actor,Ptr row,fx::Frame& frame,const fx::Pose& world,Id joint,const Skin& recipe,fx::Particle* issued=nullptr){
     using SetWorld=void(__fastcall*)(fx::Frame*,const native_join::Body*);
     alignas(16) native_join::Body pose{};
     std::copy(world.point.begin(),world.point.end(),pose.v.begin());std::copy(world.rotation.begin(),world.rotation.end(),pose.v.begin()+4);
@@ -17,10 +17,12 @@ inline Verdict Stamp(Ptr base,Body body,Ptr actor,Ptr row,fx::Frame& frame,const
         if(!id::Read(reinterpret_cast<Ptr>(&frame)+8,key)||skin::Transform(base,key)!=row||!skin::OnModel(actor,row)||
            !fx::ReadPose(base,reinterpret_cast<Ptr>(&frame),placed)||fx::Distance2(world.point,placed.point)>.0001f||
            id::Resolve(body)!=actor)return {Decision::Refused,"attached mask placement could not be verified"};
-        return mask::Issue(base,actor,joint,recipe,watched);
+        auto result=mask::Issue(base,actor,joint,recipe,watched);
+        if(issued)*issued=watched.result;
+        return result;
     }__except(NR_FREEZE_FILTER(130,EXCEPTION_EXECUTE_HANDLER)){return {Decision::Refused,"attached mask native result indeterminate"};}
 }
-inline Verdict Mask(Ptr actor,Body body,const Skin& recipe){
+inline Verdict Mask(Ptr actor,Body body,const Skin& recipe,fx::Particle* issued=nullptr){
     const Ptr base=fx::installed.load();
     if(!base||!fx::Loaded(base,recipe.group))return {Decision::Pending,"stock bullet mask resource unavailable"};
     const auto row=skin::JointRow(base,actor,recipe.joint);
@@ -29,59 +31,23 @@ inline Verdict Mask(Ptr actor,Body body,const Skin& recipe){
     if(!skin::JointFrame(base,row,frame))return {Decision::Refused,"authored joint frame did not bind"};
     if(!fx::ReadPose(base,reinterpret_cast<Ptr>(&frame),anchor))return {Decision::Refused,"authored joint pose unreadable"};
     const auto world=fx::World(anchor,{recipe.point,recipe.rotation});
-    return Stamp(base,body,actor,row,frame,world,recipe.joint,recipe);
-}
-struct EmitterSample {
-    Key key{};
-    unsigned ordinal{};
-    Id group{},frame{};
-    fx::Particle handle{};
-    int next{-1},fourth{-1};
-};
-inline std::mutex sampleMutex;
-inline std::array<EmitterSample,256> samples{};
-inline Id totalSamples{};
-inline void SampleFrame(Id frame){
-    std::lock_guard lock(sampleMutex);
-    for(auto& s:samples){
-        if(!s.group||frame<=s.frame||frame-s.frame>4)continue;
-        auto* alive=frame-s.frame==1?&s.next:frame-s.frame==4?&s.fourth:nullptr;
-        if(alive&&*alive<0)*alive=fx::LiveParticle(s.handle,s.group)?1:0;
-    }
-}
-inline std::string EmitterStatus(){
-    std::ostringstream o;
-    std::lock_guard lock(sampleMutex);
-    o<<"{\"total\":"<<totalSamples<<",\"rows\":[";
-    bool comma=false;
-    for(const auto& s:samples){
-        if(!s.group)continue;
-        const auto& k=s.key;
-        if(comma)o<<',';
-        comma=true;
-        o<<"{\"hostBoot\":"<<k.scope.hostBoot<<",\"guestBoot\":"<<k.scope.guestBoot<<",\"run\":"<<k.scope.run
-         <<",\"encounter\":"<<k.scope.encounter<<",\"hostShot\":"<<(k.host?"true":"false")
-         <<",\"spawner\":"<<k.target.spawner<<",\"occurrence\":"<<k.target.occurrence
-         <<",\"hostEnemy\":"<<k.target.hostId<<",\"guestEnemy\":"<<k.target.guestId<<",\"ownerGeneration\":"<<k.generation
-         <<",\"damageSerial\":"<<k.damage<<",\"child\":"<<k.child<<",\"ordinal\":"<<s.ordinal
-         <<",\"resource\":"<<s.group<<",\"frame\":"<<s.frame<<",\"slot\":"<<s.handle.slot
-         <<",\"generation\":"<<s.handle.generation<<",\"aliveNext\":"<<s.next<<",\"aliveFourth\":"<<s.fourth<<'}';
-    }
-    o<<"]}";
-    return o.str();
+    return Stamp(base,body,actor,row,frame,world,recipe.joint,recipe,issued);
 }
 inline Verdict Show(Ptr actor,Body body,const Packet& p,Id now,Id frame){
     return RenderComponent(p,[&](const auto& f){
         fx::Particle returned{};
         auto verdict=fx::Present(actor,f,true,&returned);
-        if(f.kind==fx::Kind::Spray&&verdict!=Decision::Pending){
-            std::lock_guard lock(sampleMutex);
-            samples[totalSamples++%samples.size()]={p.key,p.ordinal,f.group,frame,returned};
+        if(verdict!=Decision::Pending){
+            RecordEmitter({p.key,p.ordinal,f.group,frame,returned.slot,0,0,returned.generation,
+                f.kind==fx::Kind::Spray?"observer spray":"observer pooled stamp"});
         }
         return verdict;
     },
         [&](const auto& f){return enemy_wound_native::Present(actor,f,now,true);},
-        [&](const Packet& hit){return Mask(actor,body,hit.part.skin);});
+        [&](const Packet& hit){fx::Particle returned{};
+            auto result=Mask(actor,body,hit.part.skin,&returned);
+            if(result!=Decision::Pending)RecordEmitter({p.key,p.ordinal,hit.part.skin.group,frame,returned.slot,0,0,returned.generation,"observer mask"});
+            return result;});
 }
 inline float Hp(const enemy_wounds::Body& b){
     const auto actor=id::Resolve({b.handle,b.key.id,b.generation});const auto who=health::Identify(actor);

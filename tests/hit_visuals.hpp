@@ -2,6 +2,7 @@
 #include "enemy_wound_delivery.hpp"
 #include "enemy_wound_surface.hpp"
 #include "../src/hit_visual_owner.hpp"
+#include "../src/hit_visual_emitters.hpp"
 #include <fstream>
 #include <iomanip>
 
@@ -102,7 +103,25 @@ inline void MaskRecipe(){
     Check(!fx::ReadEvent(s::Address(info),actor+8,found),"authored mask attached to another actor refused");
     std::puts("PASS r356 stock actor mask event retains authored UV, index and joint through source, wire and immutable local event");
 }
-inline void Run(){Controls();StockBurst();MaskRecipe();}
+inline void EmitterLifetime(){
+    v::Key hit{};hit.damage=19;
+    v::RecordEmitter({hit,3,17,100,27,0,0,7});
+    unsigned currentGeneration=7,reads=0;
+    const auto live=[&](v::Id slot,unsigned generation,v::Id group){
+        ++reads;return slot==27&&group==17&&generation==currentGeneration;
+    };
+    v::SampleFrame(100,live);v::SampleFrame(101,live);v::SampleFrame(101,live);
+    ++currentGeneration;
+    v::SampleFrame(103,live);v::SampleFrame(104,live);
+    Check(reads==2&&v::samples[0].next==1&&v::samples[0].fourth==0,"lifetime follows initial slot generation across reuse");
+    for(unsigned i=0;i<257;++i)v::RecordEmitter({hit,i,18,200,0,11,i,0,"unclassified stock particle"});
+    v::SampleFrame(204,live);
+    Check(v::totalSamples==258&&v::samples[1].ordinal==256&&v::samples[1].next==-1&&v::samples[1].fourth==0,
+        "full journal remains bounded and a skipped frame remains unknown");
+    Check(v::EmitterStatus().find("\"total\":258")!=std::string::npos,"serialized retention count");
+    std::puts("PASS r369 exact-frame emitter lifetime, slot reuse, skipped frame and bounded retention");
+}
+inline void Run(){Controls();StockBurst();MaskRecipe();EmitterLifetime();}
 inline v::Component ReadComponent(std::istream& in){
     unsigned kind{};in>>kind;
     if(kind==1){

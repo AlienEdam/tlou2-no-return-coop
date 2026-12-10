@@ -1,6 +1,7 @@
 #pragma once
 #include "enemy_wound_blood_scope.hpp"
 #include "hit_visual_mask.hpp"
+#include "hit_visual_emitters.hpp"
 #include "enemy_wound_surface_pins.hpp"
 #include "enemy_wound_surface_geometry.hpp"
 #include "enemy_wound_wire.hpp"
@@ -103,7 +104,7 @@ inline constexpr std::array<Id,5> ParamNames{
 inline enemy_wound_fiber::ReplayIdentity materialParams;
 using StampFn=bool(__fastcall*)(Ptr,const Particle*,const Frame*,const Quad*);
 inline StampFn stamp{};
-struct StampWitness {Id group{};Ptr frame{},face{};bool accepted{};};
+struct StampWitness {Id group{};Ptr frame{},face{};bool accepted{};Particle handle{};};
 inline enemy_wound_fiber::Slot<StampWitness> stamping;
 struct ParentShot {
     Particle handle{};Ptr object{};Id group{},at{},epoch{};
@@ -138,7 +139,7 @@ inline bool __fastcall StampHook(Ptr manager,const Particle* particle,const Fram
         witness->frame==reinterpret_cast<Ptr>(frame)&&witness->face==reinterpret_cast<Ptr>(color);
     const bool ok=stamp(manager,particle,frame,color);
     if(ok&&expected){const auto err=GetLastError();Particle h{};
-        if(identity::Read(reinterpret_cast<Ptr>(particle),h)&&LiveParticle(h,witness->group))witness->accepted=true;
+        if(identity::Read(reinterpret_cast<Ptr>(particle),h)&&LiveParticle(h,witness->group)){witness->accepted=true;witness->handle=h;}
         SetLastError(err);}
     return ok;
 }
@@ -249,10 +250,21 @@ inline Particle* __fastcall SpawnHook(Ptr manager,Particle* out,const Frame* fra
         mask->verified=result==out&&identity::Read(reinterpret_cast<Ptr>(out),mask->result)&&LiveParticle(mask->result,group);
         SetLastError(error);return result;
     }
+    const auto observedSpawn=[&](Id trace,Id pellet,const char* source){
+        auto* result=direct();const auto error=GetLastError();
+        if(group&&(trace||pellet)){
+            Particle handle{};
+            if(result==out&&out)identity::Read(reinterpret_cast<Ptr>(out),handle);
+            hit_visuals::RecordEmitter({{},0,group,native_join::shared.frames.load(std::memory_order_relaxed),
+                handle.slot,trace,pellet,handle.generation,source});
+        }
+        SetLastError(error);return result;
+    };
     if(!active){
         if(const auto* contact=gunshot_trace::active.Get();contact&&!stamping.Get())
             gunshot_trace::journal.Note(contact->token,"particle outside verified blood source",group);
-        return direct();
+        const auto* contact=gunshot_trace::active.Get();
+        return contact&&!stamping.Get()?observedSpawn(contact->token,0,"unattributed contact particle"):direct();
     }
     const auto saved=GetLastError();
     if(stamping.Get()){SetLastError(saved);return direct();}
@@ -260,7 +272,7 @@ inline Particle* __fastcall SpawnHook(Ptr manager,Particle* out,const Frame* fra
         hit_visuals::Component component{};component.kind=hit_visuals::Kind::Skin;
         const bool observed=ObservedSkin(base,*active,reinterpret_cast<Ptr>(frame),component.skin);
         if(observed&&active->peer&&out&&hit_visuals::channel.Current(GetTickCount64()).generation){*out={};SetLastError(saved);return out;}
-        SetLastError(saved);auto* result=direct();const auto after=GetLastError();Particle handle{};
+        SetLastError(saved);auto* result=observedSpawn(active->trace,active->pellet,"stock mask candidate");const auto after=GetLastError();Particle handle{};
         if(observed&&!active->peer&&out&&result==out&&identity::Read(reinterpret_cast<Ptr>(out),handle)&&LiveParticle(handle,group))
             hit_visuals::owner.Stock(active->trace,active->pellet,identity::BodyOf(active->shooter),identity::BodyOf(active->victim),component,GetTickCount64());
         SetLastError(after);return result;
@@ -268,10 +280,10 @@ inline Particle* __fastcall SpawnHook(Ptr manager,Particle* out,const Frame* fra
     Fields f{};f.kind=Kind::Spray;
     if(!group||(!b::Known(Kind::Spray,group)&&!active->material)){
         gunshot_trace::journal.Note(active->trace,"particle group without blood provenance",group);
-        SetLastError(saved);return direct();
+        SetLastError(saved);return observedSpawn(active->trace,active->pellet,"unclassified stock particle");
     }
     if(!Observe(base,*active,group,reinterpret_cast<Ptr>(frame),f)){
-        SetLastError(saved);return direct();
+        SetLastError(saved);return observedSpawn(active->trace,active->pellet,"stock frame or material refused");
     }
     if(active->peer&&out&&hit_visuals::channel.Current(GetTickCount64()).generation){
         *out={};SetLastError(saved);return out;
@@ -288,7 +300,7 @@ inline Particle* __fastcall SpawnHook(Ptr manager,Particle* out,const Frame* fra
         }
         submission.ticket=inFlight.Start({who,epoch},f,false);
     }
-    SetLastError(saved);auto* result=direct();const auto after=GetLastError();Particle h{};
+    SetLastError(saved);auto* result=observedSpawn(active->trace,active->pellet,"stock spray candidate");const auto after=GetLastError();Particle h{};
     if(result==out&&identity::Read(reinterpret_cast<Ptr>(out),h)&&LiveParticle(h,group))Witness(*active,who,f,h,now,epoch);
     else gunshot_trace::journal.Note(active->trace,"particle returned no live emitter",group);
     SetLastError(after);return result;
@@ -324,6 +336,8 @@ inline bool SubmitDecal(DecalFn stock,Ptr manager,Id group,Id mesh,Ptr frame,Ptr
         submission.ticket=inFlight.Start({body,epoch},f,false);
     }
     StampWitness w{};SetLastError(saved);CallStamp(stock,manager,f,frame,face,w);const auto after=GetLastError();
+    if(!src->peer&&(src->trace||src->pellet))hit_visuals::RecordEmitter({{},0,group,native_join::shared.frames.load(),
+        w.handle.slot,src->trace,src->pellet,w.handle.generation,"stock pooled stamp"});
     if(w.accepted){Witness(*src,body,f,{},now,epoch,parent.traceOnly);if(parent.object)++workerStamps;}
     else gunshot_trace::journal.Note(src->trace,"CPU stamp did not accept",group);
     SetLastError(after);return true;
@@ -351,6 +365,7 @@ inline enemy_wounds::Verdict Draw(Ptr base,Ptr victim,const Fields& f,Ptr author
             return {Decision::Refused,"native blood frame construction failed"};
         if(f.kind==Kind::WorldDecal){
             StampWitness w{};CallStamp(decal,base+Decals,f,reinterpret_cast<Ptr>(&frame),f.hasFace?reinterpret_cast<Ptr>(&f.face):0,w);
+            result=w.handle;
             return w.accepted?enemy_wounds::Verdict{Decision::Presented}:enemy_wounds::Verdict{Decision::Refused,"stock decal rejected the projection"};
         }
         if(spawn(base+Particles,&result,&frame,f.group,&empty,&defaults,reinterpret_cast<const char*>(base+0x2db49c0),0x69f)!=&result||

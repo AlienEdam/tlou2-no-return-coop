@@ -483,7 +483,9 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
     });
     hit_visuals::owner.Seal(now);
     enemy_wounds::WoundFrame woundFrame;
-    hit_visuals::native::SampleFrame(serial);
+    hit_visuals::SampleFrame(serial,[](std::uint64_t slot,unsigned generation,std::uint64_t group){
+        return enemy_wound_surface::LiveParticle({slot,generation},group);
+    });
     // Both seats submit stock outputs already received for this frame before either
     // the roster or the guest hit service can drive the target to zero HP.
     if(context&&!held&&nj::shared.actorAllowed&&enemies::worldActive.load(std::memory_order_relaxed)){
