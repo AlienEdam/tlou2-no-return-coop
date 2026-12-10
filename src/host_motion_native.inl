@@ -209,7 +209,15 @@ inline Owner Inspect(const Body& b,const Map& m,std::uint64_t now,bool* ordinary
     Track t{};t.key=b.key;
     const auto stun=r15_awareness::channel.authority.ReadGuestState(route,m.scope,PuppetStunBinding(m,t),now);
     if(stun&&stun->stun==r20_awareness::Stun::Active)return Owner::Reaction;
-    if(ordinaryTiming)*ordinaryTiming=native.Allowed();
+    if(ordinaryTiming){
+        // A live solo action also owns its existing timing. The stricter reader
+        // detects a player's selected target before a physical attachment starts.
+        *ordinaryTiming=native.reason==enemy_motion::RootAuthority::AI;
+        if(*ordinaryTiming&&matchedTiming.load()){
+            const auto inspect=readRootController.load();
+            *ordinaryTiming=inspect&&inspect(m.actor,m.id,m.generation).reason==enemy_motion::RootAuthority::AI;
+        }
+    }
     return Owner::Ordinary;
 }
 struct Stamp {Time frame{},us{};};
@@ -389,7 +397,7 @@ inline void Draw(const nr_enemy::View& v,enemy_motion::Draw& d,const Pose* drawn
                 s.feet.Read(d.actor.rigAddress,frame,drawn->position[1],metrics);
             }else{s.meter.next=0;s.feet.frame=0;}
         }else{s.meter.next=0;s.feet.frame=0;if(!d.alive)blend.Forget();}
-        s.afterProtectedDraw=Acquired(owner)||(metrics.matched&&selected&&owner==Owner::Ordinary&&!s.timedFrame);
+        s.afterProtectedDraw=Acquired(owner)||(selected&&owner==Owner::Ordinary&&!s.timedFrame&&metrics.matched);
     }
     if(wrote&&selected&&s.render.choice.Ready()){
         metrics.body=s.render.choice.capture;

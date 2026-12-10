@@ -65,8 +65,11 @@ def main():
     before = source_fingerprint()
     branch = git("branch", "--show-current").decode().strip()
     version = Path("VERSION").read_text(encoding="ascii").rstrip("\n")
-    if branch != version:
-        raise ValueError("Version and checked-out branch differ")
+    expected_branch = config.get("featureBranch", version)
+    if branch != expected_branch:
+        raise ValueError("Checked-out branch differs from the requested build")
+    if expected_branch != version:
+        subprocess.run(["git", "merge-base", "--is-ancestor", "refs/tags/" + version, "HEAD"], check=True)
     started = datetime.now(timezone.utc).isoformat()
     executable = sys.argv[2]
     running = subprocess.check_output([executable, "-NoProfile", "-Command",
@@ -109,7 +112,7 @@ def main():
         raise ValueError(f"Missing required revision checks: {missing}")
     if before != source_fingerprint():
         raise ValueError("Source changed during compilation")
-    receipt = dict(passed=True, revision=version, commit=git("rev-parse", "HEAD").decode().strip(),
+    receipt = dict(passed=True, revision=version, branch=branch, commit=git("rev-parse", "HEAD").decode().strip(),
                    sourceTree=before, retailSha256=digest(retail), pluginSha256=digest(Path("build/NoReturnStandalone.asi")),
                    helperSha256=digest(Path("build/NoReturnFreezeCapture-r206.exe")), requiredPassMarkers=len(required),
                    passLines=sum(x.startswith("PASS ") for x in lines), startedUtc=started,
