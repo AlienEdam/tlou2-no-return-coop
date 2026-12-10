@@ -28,10 +28,11 @@ struct Fixture {
     Block<256> descriptor,definition,cacheOwner,agent,data,humanMethods,track[2],art[2],clipData[2],hitEvent,hitCtl;
     Block<512> ctl[2],rig[2],resource[2],hierarchy[2];
     Block<96> reference,alignment[2];
+    Block<64> roleProcess[2];
     Block<512> job,model,manager;
     U frame=20;bool drawEvidence=true;
     native::Handle actors[2]{};U bodies[2]{};
-    bool half{},missing{},reject{},retireOnRelease{};
+    bool half{},missing{},reject{},retireOnRelease{},lateBinding{};
     unsigned stocks{},rejections{},begins{},lookups{},alignments{},hits{},ends{},playerRole{},seat{};
     U base{};std::uint64_t sum{};
     Fixture* world{};
@@ -85,7 +86,8 @@ struct Fixture {
         mt::original<mt::ChannelLocator> =reinterpret_cast<void*>(&Channel);
         mt::original<mt::ControllerEnd> =reinterpret_cast<void*>(&End);
         mt::original<mt::TakeHit> =reinterpret_cast<void*>(&Hit);
-        mt::exactLookup=&Exact;mt::tableLookup=&Table;fb::stockTick=&Tick;fb::stockHit=&PlayerHit;
+        mt::exactLookup=&Exact;mt::tableLookup=&Table;mt::roleLookup=&RoleAsset;fb::stockTick=&Tick;fb::stockHit=&PlayerHit;
+        mt::original<mt::ControllerStart> =reinterpret_cast<void*>(&Start);
         standalone::motion_writes::stockMatrix=&Matrix;
     }
     ~Fixture(){if(world==this)VirtualFree(reinterpret_cast<void*>(base),0,MEM_RELEASE);}
@@ -140,10 +142,21 @@ struct Fixture {
         Put(reinterpret_cast<U>(out)+16,i<2&&!(i==1&&f.missing)?f.art[i].at():0);return out;
     }
     static U __fastcall Table(U,void* out,U clip){return reinterpret_cast<U>(Exact(out,0,clip));}
-    static U __fastcall Begin(U,U,U,U,U,U clip,U,float,U,U){
+    static void* __fastcall RoleAsset(U,void* output,U clip){
+        if(clip==Move+1)return mt::ExactLookupHook(output,64,clip);
+        return reinterpret_cast<void*>(mt::TableLookupHook(19,output,clip));
+    }
+    static U __fastcall Begin(U process,U token,U actor,U definition,U track,U layer,U,float,U,U){
         auto& f=*active;++f.begins;std::array<U,3> output{};
-        if(clip==Move+1)mt::ExactLookupHook(output.data(),64,clip);else mt::TableLookupHook(19,output.data(),clip);
-        return 77;
+        U action{},clip{};Put(token,DWORD{77});
+        Check(native::Read(process+0x10,action)&&action==f.action.Address()&&native::Read(track+0x20,clip)&&
+              definition==f.definition.at()&&layer!=clip&&actor==f.bodies[clip-Move-1],"retail role process and track inputs");
+        mt::RoleLookupHook(19,output.data(),clip);
+        return token;
+    }
+    static U __fastcall Start(U ctl,U action,U){
+        auto& f=*active;Check(ctl==f.ctl[1].at()&&action==f.action.Address(),"stock NPC controller start");
+        Put(ctl+0x18,f.action.handle);SetLastError(396);return 71;
     }
     static U* __fastcall Channel(U* out,U,const U* args,void*){
         auto& f=*active;++f.alignments;out[0]=f.alignment[args[1]-Move-1].at();return out;
@@ -163,10 +176,13 @@ struct Fixture {
     static U __fastcall Stock(void* args){
         auto& f=*active;++f.stocks;Check(reinterpret_cast<U>(args)==f.descriptor.at(),"unchanged selected descriptor");
         if(f.reject){++f.rejections;SetLastError(472);return 0;}
-        Put(f.ctl[0].at()+0x130,f.action.handle);Put(f.ctl[1].at()+0x18,f.half?native::Handle{}:f.action.handle);
+        Put(f.ctl[0].at()+0x130,f.action.handle);Put(f.ctl[1].at()+0x18,(f.half||f.lateBinding)?native::Handle{}:f.action.handle);
         for(unsigned i=0;i<2;++i){
             const U body=f.bodies[i],clip=Move+1+i;
-            mt::BeginHook(0,0,body,f.definition.at(),f.action.Address(),clip,0,1,0,0);
+            Put(f.roleProcess[i].at()+0x10,f.action.Address());
+            DWORD token{};
+            Check(mt::BeginHook(f.roleProcess[i].at(),Addr(token),body,f.definition.at(),f.track[i].at(),
+                0x3741217aca69b635ULL,0,1,0,f.action.Address())==Addr(token)&&token==77,"stock layer token preserved");
             U id{};native::Read(body+0xc0,id);
             const U argv[]{id,clip,f.reference.at(),0,0x509903bb65ac341eULL,0x05fed8d7a1d8cf89ULL};
             U out[2]{};mt::HumanChannelHook(out,6,argv,nullptr);
@@ -280,5 +296,33 @@ inline void Run(const char* dest){
     Check(output.good()&&f->begins==2*(f->stocks-f->rejections)&&f->lookups==f->begins&&f->alignments==f->begins,
           "no extra stock lookups, animation starts, alignment queries or damage decisions");
     std::cout<<"PASS r365 human melee trace reaches stock native selections and both role lookups\n";
+    hm::native::Configure(true);f->Link(true);f->Cast(0,0);f->lateBinding=true;
+    drain(false);
+    const auto stockBefore=f->stocks;
+    const auto action=pd::Commit(reinterpret_cast<void*>(f->descriptor.at()));
+    Check(action==f->action.Address()&&f->stocks==stockBefore+1&&GetLastError()==472,"stock selection returned once before binding");
+    hm::Batch before;hm::journal.Take(before);
+    const auto returned=std::find_if(before.actions.begin(),before.actions.end(),[](const auto& r){return r.event==hm::Event::Returned;});
+    Check(returned!=before.actions.end()&&returned->roles[0].allocation==action&&!returned->roles[1].allocation,"second role still empty at return");
+    unsigned clips{};
+    for(const auto& r:before.actions)if(r.event==hm::Event::Clip){
+        const unsigned i=r.actor==f->bodies[0]?0:1;
+        Check(r.result==action&&r.resultGeneration==returned->resultGeneration&&r.clip==Move+1+i&&r.roles[i].resource==2,
+              "retail role-process action, authored track clip and stock resource");
+        ++clips;
+    }
+    Check(clips==2,"two independent performer starts");
+    f->WriterAndDraw();
+    hm::Batch waiting;hm::journal.Take(waiting);
+    Check(!waiting.drops[hm::BindingLost]&&std::none_of(waiting.actions.begin(),waiting.actions.end(),
+        [](const auto& r){return r.event==hm::Event::FirstDraw||r.event==hm::Event::Bound;}),"readable empty controller awaits stock binding");
+    Check(mt::StartHook(f->ctl[1].at(),action,0)==71&&GetLastError()==396,"stock controller result and error preserved");
+    f->WriterAndDraw();
+    hm::Batch after;hm::journal.Take(after);
+    Check(std::count_if(after.actions.begin(),after.actions.end(),[&](const auto& r){
+        return r.event==hm::Event::Bound&&r.call==returned->call&&hm::BothBound(r);})==1&&
+        std::any_of(after.actions.begin(),after.actions.end(),[&](const auto& r){
+        return r.event==hm::Event::FirstDraw&&r.call==returned->call&&hm::BothBound(r);}),"late binding and first bound draw witnessed once");
+    std::cout<<"PASS r367 retail role process, track, layer token and deferred second controller binding\n";
 }
 }

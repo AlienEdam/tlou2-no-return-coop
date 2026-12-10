@@ -3,6 +3,10 @@
 #include <array>
 #include <cstdint>
 namespace standalone::retail {
+namespace human_melee {
+inline constexpr pin_match::Pin BeginAssetCall{"melee role requests authored clip",0xe2e266,10,0x2dee46b91cefcf9cULL};
+inline constexpr pin_match::Pin ActorAsset{"actor resolves clip through its own table",0x1444a80,32,0x22fcac9ca6c83682ULL};
+}
 namespace failed_results {
 inline constexpr pin_match::Pin Named{"named process lookup",0x1449ee0,0x146,0x14555f194744e835ULL};
 inline constexpr pin_match::Pin Alternate{"secondary named process lookup",0x1449e90,0x46,0xf777397027474685ULL};

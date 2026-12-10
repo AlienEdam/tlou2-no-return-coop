@@ -1,5 +1,6 @@
 #pragma once
 #include "pin_match.hpp"
+#include "retail_pins.hpp"
 #include "wound_observation.hpp"
 #include "evaluated_pose_runs.hpp"
 #include "melee_trace_calls.hpp"
@@ -66,7 +67,7 @@ inline void Prepare(U base,bool practice,std::string_view image){
     InstallOne<Intent>(base,&IntentHook);InstallOne<AttackFind>(base,&PhysicalFind<AttackFind>,true);
     InstallOne<ReactionFind>(base,&PhysicalFind<ReactionFind>,true);InstallOne<ManualFind>(base,&PhysicalFind<ManualFind>,true);
     if(!practice&&human_melee_trace::enabled.load(std::memory_order_relaxed)){
-        prepared|=verified&((U{1}<<AnimBegin)|(U{1}<<ControllerEnd)|(U{1}<<ChannelLocator));
+        prepared|=verified&((U{1}<<AnimBegin)|(U{1}<<ControllerStart)|(U{1}<<ControllerEnd)|(U{1}<<ChannelLocator));
         InstallOne<ChannelLocator>(base,&HumanChannelHook);
         // Observe existing Twelve Weeks ABI lookups, only while stock begins a selected role.
         const auto attach=[&](unsigned rva,U hash,auto hook,auto& trampoline){
@@ -77,6 +78,13 @@ inline void Prepare(U base,bool practice,std::string_view image){
         };
         attach(0x1351a30u,0x4d7700a15bf6ccb2ULL,&ExactLookupHook,exactLookup);
         attach(0x167e1f0u,0xae0f282fa4b62756ULL,&TableLookupHook,tableLookup);
+        const auto call=retail::human_melee::BeginAssetCall,callee=retail::human_melee::ActorAsset;
+        roleLookup=reinterpret_cast<RoleLookup>(base+callee.rva);
+        if(image!="5bab2dccf313b1b89f41957aab679a618be8a135e65cff9bfd40ce0069ec8d31"||
+           !pin_match::Matches(base,call)||!pin_match::Matches(base,callee)||
+           MH_CreateCallHook(reinterpret_cast<void*>(base+call.rva),reinterpret_cast<void*>(roleLookup),
+                             reinterpret_cast<void*>(&RoleLookupHook))!=MH_OK)
+            human_melee_trace::journal.Lost(human_melee_trace::BindingLost,human_melee_trace::ActionEvidence,{},0,0,human_melee_trace::Forever);
     }
     InstallOne<AnimBegin>(base,&BeginHook);InstallOne<ControllerStart>(base,&StartHook);InstallOne<ControllerEnd>(base,&EndHook);
     InstallOne<Radius>(base,&RadiusHook);InstallOne<TakeHit>(base,&HitHook);InstallOne<Reaction>(base,&SelectHook);InstallOne<Mash>(base,&MashHook);
@@ -86,6 +94,8 @@ inline std::string Status(){
     std::ostringstream out;
     out<<"{\"clickerNativeDeaths\":"<<clicker_outcome::history.Json()<<",\"clickerWoundReactions\":"<<clicker_reaction::ledger.Json()<<",\"woundObservations\":"<<wound_observation::journal.Json()<<",\"evaluatedPoseRuns\":"<<evaluated_pose_runs::journal.Json()<<",\"traceRouteEpisodes\":{\"native\":"<<bystander::traceNativeEpisodes.load()<<",\"bystander\":"<<bystander::traceBystanderEpisodes.load()
        <<"},\"alternate\":"<<alternate.load()<<",\"mappingError\":"<<initError.load();
+    out<<",\"humanMeleeHookCounts\":";human_melee_trace::WriteProbes(out);
+    out<<",\"watchedParticipantHookCounts\":";human_melee_trace::WriteProbes(out,true);
     if(auto* s=memory.load()){
         out<<",\"limitedFrames\":"<<Load(s->h.limited)<<",\"excessProducer\":"<<Load(s->h.excess)<<",\"pendingLost\":"<<Load(s->h.pendingLost);
         out<<",\"disabledTaps\":[";bool comma=false;

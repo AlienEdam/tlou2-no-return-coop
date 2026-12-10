@@ -70,23 +70,28 @@ inline Id HumanSlot(Id actor,Id& controller){
     return controller+0x18;
 }
 inline bool Snapshot(Record& row){
+    row.bindingRead=false;
     const auto link=enemies::CurrentLink();
     if(!enemies::worldActive||link.host!=row.host||link.hostBoot!=row.life[0]||link.joinBoot!=row.life[1]||
        link.run!=row.life[2]||link.encounter!=row.life[3]||mem::Player(row.seat)!=row.roles[row.playerRole].actor||
        !Live(row.roles[0])||!Live(row.roles[1]))return false;
     row.frame=enemies::WaveFrame();
     unsigned generation{};
-    if(row.result&&mem::Read(row.result+0x94,generation))row.resultGeneration=generation;
+    row.resultGeneration=row.result&&mem::Read(row.result+0x94,generation)?generation:0;
     for(unsigned i=0;i<2;++i){
         auto& role=row.roles[i];
         role.rig=role.model=0;mem::Read(role.actor+0x1c0,role.rig);mem::Read(role.actor+0x1b0,role.model);
         role.pose=Frame(role.actor+0x100);role.controller=role.allocation=role.allocationGeneration=role.move=role.clip=0;
-        role.ordered=false;
+        role.ordered=role.slotKnown=false;
         const auto slot=i==row.playerRole?PlayerSlot(role.actor,role.controller):HumanSlot(role.actor,role.controller);
         mem::Handle handle{},again{};
         if(!slot||!mem::Read(slot,handle))continue;
         const auto action=mem::Resolve(handle);
-        if(!action)continue;
+        if(!action){
+            if(victim_roots::NoActor(handle)&&mem::Read(slot,again)&&again.slot==handle.slot&&again.generation==handle.generation)
+                role.slotKnown=true;
+            continue;
+        }
         const auto name=human_state::native::CachedName(action);
         human_state::native::DefinitionCache cache{};
         std::array<mem::Handle,4> roles{};
@@ -99,7 +104,7 @@ inline bool Snapshot(Record& row){
         if(!mem::Read(slot,again)||again.slot!=handle.slot||again.generation!=handle.generation||
            mem::Resolve(again)!=action||!mem::Read(action+0xe90,defAgain)||defAgain!=cache.definition||
            human_state::native::CachedName(action)!=name||!Live(role))continue;
-        role.allocation=action;role.allocationGeneration=handle.generation;role.move=*name;role.ordered=ordered;role.clip=clip;
+        role.slotKnown=true;role.allocation=action;role.allocationGeneration=handle.generation;role.move=*name;role.ordered=ordered;role.clip=clip;
 
     }
     return Live(row.roles[0])&&Live(row.roles[1]);
@@ -110,6 +115,9 @@ inline const char* Ended(const Record& row){
     const auto link=enemies::CurrentLink();
     if(!enemies::worldActive||link.hostBoot!=row.life[0]||link.joinBoot!=row.life[1]||
        link.run!=row.life[2]||link.encounter!=row.life[3])return "encounter ended";
+    unsigned actionGeneration{};
+    if(row.result&&row.resultGeneration&&mem::Read(row.result+0x94,actionGeneration)&&actionGeneration!=row.resultGeneration)
+        return "stock action generation retired";
     for(unsigned i=0;i<2;++i){
         const auto& r=row.roles[i];
         Id actor{},id{},rig{},model{};unsigned generation{};
@@ -138,11 +146,9 @@ inline void Configure(bool on){
         const Id gen=row.resultGeneration;
         const std::array rigs{row.roles[0].rig,row.roles[1].rig};
         const std::array models{row.roles[0].model,row.roles[1].model};
-        return row.result&&gen&&rigs[0]&&rigs[1]&&models[0]&&models[1]&&Snapshot(row)&&row.resultGeneration==gen&&
-            rigs==std::array{row.roles[0].rig,row.roles[1].rig}&&models==std::array{row.roles[0].model,row.roles[1].model}&&
-            std::all_of(row.roles.begin(),row.roles.end(),[&](const Role& r){
-                return r.ordered&&r.allocation==row.result&&r.allocationGeneration==gen&&r.move==row.move;
-            });
+        row.bindingRead=row.result&&gen&&rigs[0]&&rigs[1]&&models[0]&&models[1]&&Snapshot(row)&&row.resultGeneration==gen&&
+            rigs==std::array{row.roles[0].rig,row.roles[1].rig}&&models==std::array{row.roles[0].model,row.roles[1].model};
+        return row.bindingRead&&BothBound(row);
     };
     const bool ready=fibers.Prepare()&&dispatch.Prepare()&&lookups.Prepare()&&incoming.Prepare();
     if(!ready)journal.Lost(BindingLost,ActionEvidence,{},0,0,Forever);

@@ -201,7 +201,10 @@ inline std::uintptr_t __fastcall Hit(std::uintptr_t body,std::uintptr_t source,s
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::PlayerHit,body,source,event,extra,_ReturnAddress(),-1);
     const auto result=HitImplementation(body,source,event,extra);
-    mt::HumanContact(body,event);
+    if(human_melee_trace::enabled.load(std::memory_order_relaxed)){
+        human_melee_trace::ErrorGuard guard;
+        mt::HumanContact(body,event,human_melee_trace::Probe::PlayerHit);
+    }
     return edge.Result(result);
 }
 struct TickCall {

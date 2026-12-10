@@ -18,8 +18,8 @@ using Life=std::array<Id,8>; // host boot, guest boot, run, encounter, spawner, 
 using Pose=std::array<float,7>; // world xyz and quaternion xyzw
 using Position=std::array<float,3>;
 enum class Route : unsigned {Direct, Ai, Continuation, Script};
-enum class Event : unsigned {Selection, Returned, Clip, Alignment, Contact, Release, FirstDraw, LastLive, FirstDead, DeadStep, Signed, Selector, Ended};
-inline constexpr const char* Events[]{"entry","return","clip","alignment","contact","release","firstDraw","lastLive","firstDead","deadStep","signed","selector","ended"};
+enum class Event : unsigned {Selection, Returned, Clip, Alignment, Contact, Release, FirstDraw, LastLive, FirstDead, DeadStep, Signed, Selector, Ended, Bound};
+inline constexpr const char* Events[]{"entry","return","clip","alignment","contact","release","firstDraw","lastLive","firstDead","deadStep","signed","selector","ended","bound"};
 inline constexpr const char* Routes[]{"direct","ai","continuation","script"};
 inline std::atomic<bool> enabled{false};
 inline std::atomic<Id> sequence{};
@@ -32,7 +32,7 @@ struct Wire {
 };
 struct Role {
     Id actor{},id{},slot{},generation{},controller{},allocation{},allocationGeneration{},move{},clip{};
-    bool ordered{};
+    bool ordered{},slotKnown{};
     unsigned resource{}; // 0 untested, 1 unavailable on this rig, 2 drawable
     std::optional<Pose> pose;
     Id rig{},model{};
@@ -49,7 +49,39 @@ struct Record {
     std::optional<Pose> reference,locator;
     float phase{};
     const char* reason="";
+    struct Begin {Id track{},layer{},definition{},ticket{},resolved{};unsigned role{};} begin;
+    bool bindingRead{};
 };
+inline bool BothBound(const Record& r){
+    return r.result&&r.resultGeneration&&std::all_of(r.roles.begin(),r.roles.end(),[&](const Role& role){
+        return role.ordered&&role.controller&&role.allocation==r.result&&role.allocationGeneration==r.resultGeneration&&role.move==r.move&&role.clip;
+    });
+}
+// Fixed counters retain hook entries and first refusal reasons without creating per-call records.
+enum class Probe : unsigned {Begin,Channel,TakeHit,PlayerHit,Dispatch,Start,Binding,Asset,Count};
+enum class Verdict : unsigned {Entered,Recorded,Arguments,Channels,NoAction,OrderedPair,Phase,SourceHandle,
+    NoDispatch,StockDeclined,Track,Output,NoReference,NoLocator,EmptyRole,OtherAction,Unreadable,Ambiguous,Fiber,Ended,Count};
+inline constexpr const char* ProbeNames[]{"begin","alignment","takeHit","playerHit","dispatch","controllerStart","binding","roleAsset"};
+inline constexpr const char* VerdictNames[]{"entered","recorded","arguments","channels","noAction","orderedPair","phase","sourceHandle",
+    "noDispatch","stockDeclined","track","output","noReference","noLocator","emptyRole","otherAction","unreadable","ambiguous","fiber","ended"};
+static_assert(std::size(ProbeNames)==static_cast<unsigned>(Probe::Count)&&std::size(VerdictNames)==static_cast<unsigned>(Verdict::Count));
+inline std::atomic<Id> probes[std::size(ProbeNames)][std::size(VerdictNames)]{};
+inline std::atomic<Id> humanProbes[std::size(ProbeNames)][std::size(VerdictNames)]{};
+inline void CountProbe(Probe p,Verdict v,bool participant=false){
+    probes[static_cast<unsigned>(p)][static_cast<unsigned>(v)].fetch_add(1,std::memory_order_relaxed);
+    if(participant)humanProbes[static_cast<unsigned>(p)][static_cast<unsigned>(v)].fetch_add(1,std::memory_order_relaxed);
+}
+inline void WriteProbes(std::ostream& out,bool participant=false){
+    out<<'{';
+    for(unsigned p=0;p<std::size(ProbeNames);++p){
+        if(p)out<<',';out<<std::quoted(ProbeNames[p])<<":{";
+        for(unsigned v=0;v<std::size(VerdictNames);++v){
+            if(v)out<<',';out<<std::quoted(VerdictNames[v])<<':'<<(participant?humanProbes[p][v]:probes[p][v]).load(std::memory_order_relaxed);
+        }
+        out<<'}';
+    }
+    out<<'}';
+}
 struct Store {
     Life life{};
     Id body{},handle{},generation{},rig{},model{},segment{},first{},last{},begin{},end{},caller{};
@@ -83,7 +115,12 @@ inline void Write(std::ostream& out,const Record& row){
         out<<'['<<r.actor<<','<<r.id<<','<<r.slot<<','<<r.generation<<','<<r.controller<<','<<r.allocation<<','
            <<r.allocationGeneration<<','<<r.move<<','<<r.clip<<','<<r.ordered<<','<<r.resource<<',';Maybe(out,r.pose);out<<','<<r.rig<<','<<r.model<<']';
     }
-    out<<"]}";
+    out<<']';
+    if(row.begin.track){
+        out<<",\"beginWitness\":";
+        Values(out,std::array<Id,6>{row.begin.role,row.begin.definition,row.begin.track,row.begin.layer,row.begin.ticket,row.begin.resolved});
+    }
+    out<<'}';
 }
 inline void Write(std::ostream& out,const Store& w){
     out<<'[';Values(out,w.life);out<<','<<w.body<<','<<w.handle<<','<<w.generation<<','<<w.rig<<','<<w.model<<','<<w.segment
@@ -246,6 +283,12 @@ class Journal {
         auto row=w.action;row.event=Event::Ended;row.reason=reason;row.us=us;if(frame)row.frame=frame;
         Put(row);SetLive(lane,w,false);w.awaitDraw=w.awaitPlayer=false;
     }
+    void BoundAt(Watch& w,const Record& row){
+        if(w.action.call!=row.call||w.action.result!=row.result||w.action.resultGeneration!=row.resultGeneration||
+           BothBound(w.action)||!BothBound(row))return;
+        auto bound=row;bound.event=Event::Bound;bound.reason="both ordered controllers observed";
+        Put(bound);w.action.roles=row.roles;
+    }
     void FlushStores(Watch& w){
         if(w.excess)Lost(FrameFull,WriterEvidence,w.binding.life,w.liveAction?w.action.call:0,w.excessFirst,w.excessLast,-1,w.excess);
         for(unsigned i=0;i<w.count;++i){
@@ -335,6 +378,10 @@ public:
             if(!w||w->action.call!=row.call||w->selector)return;
             w->selector=true;
         }
+        if(w&&(row.event==Event::Bound||row.event==Event::FirstDraw)){
+            BoundAt(*w,row);
+            if(row.event==Event::Bound)return;
+        }
         Put(row);
         if(!w)return;
         if(row.event==Event::Selection||row.event==Event::Returned){
@@ -365,7 +412,13 @@ public:
                     return ((byEntity?r.id:r.actor)==actor||r.controller==actor)&&
                            (!allocation||w.action.result==allocation||r.allocation==allocation);
                 }))continue;
+                // An old watch sharing this player can outlive its stock controller.
+                // Retire only positive native endings before declaring two candidates ambiguous.
+                if(w.action.result&&ended){
+                    if(const auto* reason=ended(w.action)){EndWatch(lane,w,reason,clockUs());continue;}
+                }
                 if(result){
+                    CountProbe(Probe::Binding,Verdict::Ambiguous);
                     const auto now=clockUs();Lost(BindingLost,ActionEvidence,w.action.life,w.action.call,now,now,ClassOf(w.action));
                     Lost(BindingLost,ActionEvidence,result->life,result->call,now,now,ClassOf(*result));return {};
                 }
@@ -377,6 +430,21 @@ public:
     }
     std::optional<Record> Action(Id actor,Id allocation=0,bool byEntity=false,bool selector=false){
         return Lookup(actor,allocation,byEntity,selector,false,0);
+    }
+    bool Watched(Id who,bool byEntity){
+        if(!who)return false;
+        auto mask=actorLanes_[Bit(who)].load(std::memory_order_relaxed);
+        while(mask){
+            auto& lane=lanes_[std::countr_zero(mask)];mask&=mask-1;
+            if(!lane.active.load(std::memory_order_relaxed))continue;
+            auto g=TryWatch(lane.lock);if(!g)continue;
+            for(unsigned i=0;i<lane.size;++i){
+                const auto& w=watches_[lane.slots[i]];
+                if(w.liveAction&&std::any_of(w.action.roles.begin(),w.action.roles.end(),
+                    [&](const Role& r){return who==(byEntity?r.id:r.actor);}))return true;
+            }
+        }
+        return false;
     }
     std::optional<Record> PlayerDraw(Id actor,Id consume=0){return Lookup(actor,0,false,false,true,consume);}
     void Writer(const Store& s){
@@ -433,14 +501,18 @@ public:
                 current.frame=frame;current.us=us;current.locator=Pose{(*rig)[0],(*rig)[1],(*rig)[2],0,0,0,1};
                 if(rotation)std::copy(rotation->begin(),rotation->end(),current.locator->begin()+3);
                 else current.reason="draw rotation unavailable";
-                Put(current);
+                BoundAt(*w,current);Put(current);w->awaitDraw=false;
             }else{
                 const char* reason=ended?ended(w->action):nullptr;
                 if(reason){
                     EndWatch(lane,*w,reason,us,frame);
-                }else Lost(BindingLost,ActionEvidence,w->action.life,w->action.call,us,us,ClassOf(w->action));
+                }else if(current.bindingRead&&!BothBound(w->action)&&current.roles[0].slotKnown&&current.roles[1].slotKnown){
+                    CountProbe(Probe::Binding,(!current.roles[0].allocation||!current.roles[1].allocation)?Verdict::EmptyRole:Verdict::OtherAction);
+                }else{
+                    CountProbe(Probe::Binding,Verdict::Unreadable);
+                    Lost(BindingLost,ActionEvidence,w->action.life,w->action.call,us,us,ClassOf(w->action));w->awaitDraw=false;
+                }
             }
-            w->awaitDraw=false;
         }
         if(firstDeath){
             if(w->lastRig)landmark(Event::LastLive,w->lastFrame,w->lastUs,*w->lastRig);

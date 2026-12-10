@@ -544,3 +544,4 @@ PASS r366 all trace switches on with unique hook spans restored
 PASS r366 all trace switches off with unique hook spans restored
 PASS r366 compiled replay of all four timing and lookup settings with held and partial endpoints
 PASS r366 shared transform observers record each eligible write once
+PASS r367 retail role process, track, layer token and deferred second controller binding

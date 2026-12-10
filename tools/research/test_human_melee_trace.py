@@ -58,6 +58,15 @@ def native_log(path):
         assert sum(r["event"]=="release" for r in rows)==1
         if entry["playerRole"]==1:assert ret["reason"],"name the declining human-first selector"
     assert all(by_class[c,slot]==1 for c in CLASSES for slot in (0,1)),by_class
+    delayed=deepcopy(cases[0])
+    ret=next(e for e in delayed if e["event"]=="return")
+    witness=deepcopy(ret);witness.update(event="bound",us=ret["us"]+1)
+    ret["roles"][1][5:10]=[0,0,0,0,0]
+    assert any("role 1 lacks matching" in s for s in summarize("host PC",delayed)["startIssues"])
+    delayed.append(witness)
+    assert not any("role 1 lacks matching" in s for s in summarize("host PC",delayed)["startIssues"])
+    witness["generation"]+=1
+    assert any("role 1 lacks matching" in s for s in summarize("host PC",delayed)["startIssues"])
     partial=summarize("host PC",cases[-2])
     assert any("controller" in s for s in partial["issues"]) and any("resource" in s for s in partial["issues"])
     assert any("stock returned no" in s for s in summarize("host PC",cases[-1])["issues"])

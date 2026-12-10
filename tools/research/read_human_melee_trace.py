@@ -201,6 +201,16 @@ def summarize(seat, events):
         issues.append("human entity differs from this life")
     def bound(e):
         return [(r[0],r[1],r[2],r[3],r[12],r[13]) for r in e["roles"]] == valid_bindings
+    def fully_bound(e):
+        return (bound(e) and e["allocation"]==alloc and e["generation"]==gen and alloc and gen
+                and all(r[4] and r[5:8]==[alloc,gen,first["move"]] and r[8] and r[9] for r in e["roles"]))
+    if not fully_bound(result):
+        # Only a witnessed joint binding after this exact return can complete a deferred role.
+        ends = [e["us"] for e in events if e["event"] in ("release","ended") and e["us"]>=result["us"]]
+        later = [e for e in events if e["event"]=="bound" and result["us"]<=e["us"]<=min(ends,default=MAX_US)
+                 and fully_bound(e)]
+        if later:
+            roles=roles_at(min(later,key=lambda e:e["us"]))
     if any(not bound(e) or identity(e)!=identity(first) or e["move"]!=first["move"] for e in events):
         issues.append("roles, generation or move changed within call")
     expected_host=bool(first["host"]) if first["seat"]==0 else not bool(first["host"])
@@ -222,7 +232,9 @@ def summarize(seat, events):
             issues.append(start_issues[-1])
         layers = [e for e in events if e["event"]=="clip" and bound(e) and e["actor"]==r["body"] and
                   e["allocation"]==alloc and e["generation"]==gen and e["clip"]==r["clip"] and
-                  e["roles"][i][5:10]==[alloc,gen,r["move"],r["clip"],1] and
+                  (e["roles"][i][5:10]==[alloc,gen,r["move"],r["clip"],1] or
+                   (len(w:=e.get("beginWitness",[]))==6 and w[0]==i and all(w[1:5]) and w[4]!=0xffffffff and
+                    r["ordered"] and r["allocation"]==alloc and r["allocationGeneration"]==gen)) and
                   e["reason"]=="stock animation begin returned"]
         if not layers:
             start_issues.append(f"role {i} stock animation begin unobserved")
