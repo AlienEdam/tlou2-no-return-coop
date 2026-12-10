@@ -41,6 +41,10 @@ inline Id ResidentSkeleton(Id image,unsigned source){
     __except(EXCEPTION_EXECUTE_HANDLER){return 0;}
     return result[2];
 }
+struct StockTables {
+    decltype(&OrderedRow) row{OrderedRow};
+    decltype(&ResidentSkeleton) skeleton{ResidentSkeleton};
+};
 struct Layout {
     std::uint16_t joints{},poseJoints{},floats{};
     std::uint8_t segments{},pad{};

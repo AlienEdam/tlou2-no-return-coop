@@ -78,5 +78,15 @@ inline void Run(){
           json.find("\"sampledRequiredDraws\":1,\"classifiedRequiredDraws\":1")!=std::string::npos,
           "a rejected candidate and absent bank count independently, with one package and one required draw");
     std::cout<<"PASS r359 twelve human clip SIDs, both rigs, held-out life and independent stock operand controls (72/73 classified)\n";
+    auto coverage=std::make_unique<hc::Journal>();unsigned filled{};
+    for(unsigned draw=0;draw<9;++draw){
+        hc::Tokens visits{};
+        for(unsigned j=0;j<12;++j){
+            raw.clip=1000+draw*12+j;
+            coverage->Miss(heldOut,200+draw,raw,visits,[&](hc::Sample&){++filled;});
+        }
+        Check(visits.count==(draw<8?8u:0u),"wider per-life coverage preserves the eight-sample draw limit");
+    }
+    Check(filled==64,"64 distinct samples admitted on one life");
 }
 }

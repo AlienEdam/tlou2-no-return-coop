@@ -520,3 +520,4 @@ PASS r357 invalid JOIN presses defer feedback and preserve the valid next submis
 PASS r357 infected motion defaults to host with scoped capability and local fallback
 PASS r359 twelve human clip SIDs, both rigs, held-out life and independent stock operand controls (72/73 classified)
 PASS r359 human shots 9 through 14 in both queue orders, signed live gun, target, retirement and duplicate controls
+PASS r364 human actor-table lookup, 34 archived required samples, 173 native operands, both directions and guarded submissions

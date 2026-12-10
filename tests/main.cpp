@@ -373,6 +373,7 @@ static void TestPartnerAimFace(){
 #include "enemy_shots.hpp"
 #include "human_shot_handoff.hpp"
 #include "human_clip_lookup.hpp"
+void HumanStockPlaybackTests();
 #include "assault_clocks.hpp"
 #include "player_participants.hpp"
 #include "throw_contacts.hpp"
@@ -423,7 +424,7 @@ static void Units() {
     r42_root_tests::Units();
     r51_combo_tests::Units();
     r62_host_victim::Units();
-    human_lookup_tests::Run();human_handoff_tests::Run();
+    human_lookup_tests::Run();HumanStockPlaybackTests();human_handoff_tests::Run();
     r63_taunts::Units();r64_assault_tests::Units();r65_player_melee::Units();r66_enemy_phase::Units();r67_weapons::Units();r68_shots::Units();r70_assault_tests::Units();r71_player_participants::Units();
     {
         namespace samples=standalone::enemy_animation_samples;

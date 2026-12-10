@@ -471,7 +471,8 @@ inline void Note(unsigned slot,bool replaying){const bool was=active[slot].excha
 // is written at the list's start cursor (nativeStart) with no span limit, exactly like Twelve Weeks' ReplayOntoNpc.
 template<class Lookup=decltype(&LookupExact)>
 inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t list,std::uint64_t nowMs,std::uint64_t epoch=0,
-    std::uint32_t nativeStart=UINT32_MAX,Lookup lookup=&LookupExact,bool replaceNative=false,nr_infected_pose::Issue* issue=nullptr){
+    std::uint32_t nativeStart=UINT32_MAX,Lookup lookup=&LookupExact,bool replaceNative=false,nr_infected_pose::Issue* issue=nullptr,
+    standalone::human_clip::StockTables stockTables={}){
     if(slot>=Slots||!on.load(std::memory_order_relaxed))return 0;
     namespace pf=nr_player_frames; // r61 recorder: every pf:: call is a no-op unless PlayerHook set pf::draw for this call
     auto& p=permission[slot];const auto until=p.until.load(std::memory_order_acquire);
@@ -768,7 +769,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
                         const auto phase=continuing&&phaseBase?F(phaseBase[i+5]):F(words[i+5]);
                         chosen=hc::FromActorTables(candidates,rig,phase,stockHuman,readAsset,[&](const hc::Pair& pair){
                             return jobPairs.Get(pair,[&](const hc::Pair& key){
-                                return hc::CheckPair(key,skel,hc::retargetImage.load(),readAsset,hc::OrderedRow,hc::ResidentSkeleton);
+                                return hc::CheckPair(key,skel,hc::retargetImage.load(),readAsset,stockTables.row,stockTables.skeleton);
                             });
                         });
                         anim=chosen.asset;mappedHuman=anim!=0;
