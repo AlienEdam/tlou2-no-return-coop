@@ -176,15 +176,15 @@ inline void Run(){
     Check(RecordedLayer(additive,body)==Fact::Yes,"additive overlay keeps a contributing base at full weight");
     auto replaceBase=additive;replaceBase[14]=1;
     Check(RecordedLayer(replaceBase,body)==Fact::No,"full ordinary replacement uses the empty overlay");
-    const std::array<std::uint32_t,18> saved{0x20003,1,0x60007,0,0x9000,0,0,0,
+    const std::array<std::uint32_t,18> savedProgram{0x20003,1,0x60007,0,0x9000,0,0,0,
         0x40022,0,111,0,0x40021,0,222,0,0x20004,0};
     Fact stored{};bool complete{};
     const auto readStore=[&](std::uint64_t node,bool write,Fact f){
         if(write&&node==111)stored=f;
         return !write&&node==222?stored:Fact::Unknown;
     };
-    Check(RecordedLayer(saved,body,readStore,complete)==Fact::Yes&&complete,"capture and restore from the same playback store");
-    auto foreign=saved;foreign[14]=333;
+    Check(RecordedLayer(savedProgram,body,readStore,complete)==Fact::Yes&&complete,"capture and restore from the same playback store");
+    auto foreign=savedProgram;foreign[14]=333;
     Check(RecordedLayer(foreign,body,readStore,complete)==Fact::Unknown&&complete,"foreign snapshot cannot inherit a layer");
     Check(PartialReference(Fact::Yes,Fact::No)==Fact::Yes&&PartialReference(Fact::Yes,Fact::Yes)==Fact::No&&
           PartialReference(Fact::Yes,Fact::Unknown)==Fact::Unknown,"upper near reference distinguishes partial, full and unreadable");
