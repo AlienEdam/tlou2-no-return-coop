@@ -27,7 +27,8 @@ struct HelperCopy {
 };
 struct SearchWitness {
     std::array<SearchRole,2> before{},after{};
-    std::optional<std::array<SearchRole,2>> prepared;
+    std::optional<std::array<SearchRole,2>> prepared,beforePreparation,secondUse;
+    std::optional<Id> secondProcess;
     std::optional<HelperCopy> helperCopy;
     std::optional<std::array<SearchRole,2>> atUse;
     unsigned preparations{},changedPass{},getterCalls{},getterMonitorMask{};
@@ -122,6 +123,9 @@ public:
                     s<<']';
                 };
                 roles("before",w.before);
+                if(w.beforePreparation)roles("beforePreparation",*w.beforePreparation);
+                if(w.secondUse)roles("atSecondUse",*w.secondUse);
+                if(w.secondProcess)s<<",\"secondUseProcess\":"<<*w.secondProcess;
                 if(w.prepared)roles("prepared",*w.prepared);
                 if(w.atUse)roles("atHelperUse",*w.atUse);
                 roles("after",w.after);s<<'}';

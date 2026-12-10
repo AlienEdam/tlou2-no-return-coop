@@ -1,4 +1,6 @@
 #pragma once
+#include "finisher_draw_guard.hpp"
+#include "paired_corpse_trace.hpp"
 #include "human_root_rules.hpp"
 #include "prototype_decisions.hpp"
 #include "search_capture.hpp"
@@ -2121,7 +2123,7 @@ inline std::string Status(){
         (prototype_decisions::tracePuppet.load()?",\"runnerPuppetRefusals\":"+prototype_decisions::runners.Json():"")+
         (prototype_decisions::traceFlinch.load()?",\"flinchesByMode\":"+signed_stage::history.Flinches():"")+
         (search_capture::rescue?",\"rescueSearchTickets\":"+search_capture::Json():"")+
-        ",\"signedStageDecisions\":"+signed_stage::history.Json()+
+        ",\"pairedCorpseDepartures\":"+paired_corpse::journal.Json()+",\"finisherDraw\":"+finisher_draw::Json()+",\"signedStageDecisions\":"+signed_stage::history.Json()+
         ",\"wholePairedActions\":"+status_writer::History(status_writer::WholeActions,[]{return rendered_stage::journal.WholeJson();})+
         ",\"CopyPassReassert\":"+(tw_player_root_commit::copyPassReassert.load()?"true":"false")+
         ",\"copyEvaluationPasses\":"+tw_trace::copyPasses.Json()+",\"renderedStageReceipts\":"+status_writer::History(status_writer::StageReceipts,[]{return rendered_stage::journal.Json();})+",\"playerStageTransport\":"+r97_melee::playerDodges.StageReceiptsJson()+

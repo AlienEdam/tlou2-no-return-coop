@@ -279,7 +279,7 @@ inline void Run(){
                 sc::ratings.Set(nullptr);current=nullptr;
             }catch(...){fault=std::current_exception();}});worker.join();if(fault)std::rethrow_exception(fault);
             std::vector<rc::Observation> outcomes;
-            sc::Note(key,[&](const sc::Search& search){outcomes=search.failedConditions;});
+            sc::Note(key,[&](const sc::Search& search){for(const auto& o:search.ratings)if(o.failedPredicate)outcomes.push_back(o);});
             sc::End(key,true,false,0);
             Expect(outcomes.size()==(!fail||off?0:trial==15?2:1),"one record per explicit NO",fail);
             for(const auto& o:outcomes){

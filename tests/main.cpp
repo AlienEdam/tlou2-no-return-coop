@@ -900,6 +900,8 @@ void TestInfectedClipBanks();
 #include "host_hang.hpp"
 #include "holdout_stability.hpp"
 #include "admitted_placement.hpp"
+#include "finisher_presentation.hpp"
+#include "rescue_status_size.hpp"
 #include "relocated_infected.hpp"
 #include "attribution.hpp"
 #include "assault_director.hpp"
@@ -1085,6 +1087,7 @@ int main(int argc,char** argv){
     try {
         if(argc==4&&std::string_view(argv[1])=="hit-visual-replay"){r356_tests::Archive(argv[2],argv[3]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="hit-visual-checks"){r356_tests::Run();attached_wound_tests::Run();return 0;}
+        if(argc==3&&std::string_view(argv[1])=="rescue-status-size"){rescue_status_size_tests::Run(argv[2]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="finisher-settlement"){finisher_tests::Run();return 0;}
         if(argc==4&&std::string_view(argv[1])=="infected-body-tape"){body_archive::Playback(argv[2],argv[3]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="infected-body-render"){infected_render_tests::Run();return 0;}
@@ -1294,7 +1297,7 @@ int main(int argc,char** argv){
             holdout_stability_tests::Input();
             holdout_stability_tests::Scheduler();
             holdout_stability_tests::Activity();
-            r199_tests::Run();
+            r199_tests::Run();finisher_presentation_tests::Run();
             r200_tests::Run();
             r201_tests::Run();
             r202_tests::Run();

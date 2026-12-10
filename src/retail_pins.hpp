@@ -120,7 +120,7 @@ inline constexpr std::array NamedLookups{
     pin_match::Pin{"explicit move lookup during gather",0xe51be9,5,0x55c8e4ca1d881a9eULL},
     pin_match::Pin{"named set lookup during gather",0xe51c22,5,0x56cfb8f5072e86e3ULL}
 };
-inline constexpr pin_match::Pin RescueVmDispatch{"rescue VM instruction dispatch",0x14b6b10,49,0x554c90d80e154806ULL};
+inline constexpr pin_match::Pin RescueVmDispatch{"rescue VM instruction dispatch",0x13560a0,27,0x55c2be8a01c53c1dULL};
 inline constexpr pin_match::Pin RatingWorker{"stock candidate rating job",0xe40930,40,0xbab928e97eeaf860ULL};
 }
 namespace traversal {

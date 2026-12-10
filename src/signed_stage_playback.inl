@@ -144,6 +144,12 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
                 return fail("signed body placement no longer matches its first stage");
         }
     }
+    if(sameEpisode&&play.closed&&finisher_draw::returned==DrawKey(r.scope,first,r.pair)){
+        if(play.terminal.ended||!SignedPredecessor(returnedFinisherStage,first))return fail("out of order after finisher handback");
+        trace.receivedPredecessorSerial=returnedFinisherStage.serial;
+        h.binding={r.scope,r.pair};received={r.scope,r.move,r.pair,h.arrival};
+        return true;
+    }
     if(h.binding.scope&&h.binding.scope!=r.scope)return fail("pending encounter scope changed");
     if(h.binding.scope&&!samePair(h.binding.pair))return false;
     if(h.returnedDodge.action.instance&&!samePair(h.returnedDodge.pair))return false;
@@ -224,9 +230,19 @@ inline bool PendingSignedEnd(const Waiting& pending,Id scope,const Move& end,con
 inline bool PendingSignedEnd(const Waiting& pending,Id scope,const Move& end,const Pair& pair){
     return PendingSignedEnd(pending,scope,end,pair,[]{return false;});
 }
+// A signed END retires the stream receipt even after the native start deadline.
+inline bool ReceiveStreamEnd(Mirror& play,Id scope,const Move& end,const Pair& pair){
+    if(!scope||play.scope!=scope||!play.closed||play.episode!=end.episode||play.terminal.ended||
+       finisher_draw::returned!=DrawKey(scope,end,pair))return false;
+    const auto& last=returnedFinisherStage;
+    if(!end.ended||!melee::ValidPlayerAction(end)||end.serial<=last.serial||last.witnessedPair!=end.witnessedPair||
+       !melee::SameVictimEpisode(last,end)||end.name!=last.name||end.phase!=last.phase)return false;
+    play.terminal=end;return true;
+}
 template<class Verify>
 inline bool EndSignedInfected(Mirror& play,Id scope,const Move& end,const Pair& pair,Verify verify){
     if(play.episode!=end.episode)return false;
+    if(play.closed&&finisher_draw::returned==DrawKey(scope,end,pair))return ReceiveStreamEnd(play,scope,end,pair);
     if(play.pair==pair)return play.End(scope,end,pair);
     if(play.scope!=scope||!play.lastSignedPlayback||end.serial<=play.last.serial||
        !OnlyDefenderMoved(play.pair,pair)||!verify()||!play.End(scope,end,play.pair))return false;
@@ -237,6 +253,13 @@ inline void RecordStage(Waiting& h,const signed_stage::Decision& d,Id now,const 
     host_frame::Timer cost(host_frame::Part::Journal192);
     h.trace.Observe(d,now);
     h.reason=reason?reason:d.reason;
+    if(d.branch==StageBranch::Wait&&PresentationFinisher(h.move)&&h.reason&&
+       (!h.countedWait||std::string_view(h.reason)!=h.countedWait)){
+        h.countedWait=h.reason;
+        finisher_draw::Wait(h.link.host,h.reason);
+        if(std::string_view(h.reason)=="infected contact side or signed role alignment differs")
+            ++finisher_draw::contactWaits[h.link.host];
+    }
     if(melee_trace::memory.load())
         melee_trace::Edge(melee_trace::Decision,static_cast<melee_trace::H>(d.branch),h.move.serial,h.move.episode,
             {h.move.hostId,h.move.guestId,melee_trace::Label(outcome),melee_trace::Label(h.reason),h.trace.lastPlayedSerial});
@@ -313,6 +336,11 @@ inline Result PlaySignedStage(Mirror& play,Waiting& h,Replay& r,Sample sample,Su
     };
     const auto expired=[&]{return terminal({StageBranch::Expired,"original stage deadline expired"},"expired",Result::Refused);};
     if(!signed_stage::InWindow(h.arrival,clock()))return expired();
+    if(finisher_draw::returned==DrawKey(r.scope,r.move,r.pair)&&r.scope&&r.move.episode){
+        if(!play.terminal.ended&&!move.ended&&move.serial>returnedFinisherStage.serial&&melee::ValidPlayerAction(move))
+            returnedFinisherStage=move;
+        return terminal({StageBranch::Preserve,"owner stream after drawn finisher mismatch"},"preserved",Result::Refused);
+    }
     const bool previouslyReturned=h.submitted.returned.instance!=0;
     r.confirmInPlace=previouslyReturned||h.returnedDodge.action.instance;
     auto s=freeze::Call(r.confirmInPlace?freeze::Op::Post:freeze::Op::Controller,[&]{
@@ -393,6 +421,9 @@ inline Result PlaySignedStage(Mirror& play,Waiting& h,Replay& r,Sample sample,Su
     // deadline check can undo this acceptance after the seat-one write.
     const auto result=AcceptSignedStage(play,r,s,h.submittedAs,now,h.submitted.startedAt);
     if(r.placement&&r.opensPlacement&&!r.confirmInPlace)commit(r,s);
+    if(PresentationFinisher(r.move)&&r.pair.attackerBody&&r.pair.defenderBody){
+        if(finisher_draw::Start(DrawKey(r.scope,r.move,r.pair)))++finisher_draw::starts[r.link.host];
+    }
     h.trace.writer="native signed playback";
     RecordStage(h,d,now,"started");
     return result;

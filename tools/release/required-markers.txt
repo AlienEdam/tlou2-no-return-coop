@@ -532,3 +532,5 @@ PASS r365 stock alignment and both resource lookup hooks install and restore on 
 PASS r365 scoped trace losses preserve unrelated classes and debit only affected writer intervals
 PASS r365 idle exact and table clip lookups preserve stock through actual detours
 PASS r365 concurrent native hooks account for ten humans at 64 fps for 60 seconds
+PASS r362 worker native call, synchronous stock interpreter and actual dispatch trace explicit and selected candidates
+PASS r362 infected contact, confirmed drawn mismatch and first paired corpse writer survive repeats and recycled lives

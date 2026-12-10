@@ -263,8 +263,14 @@ inline unsigned char FitObserved(bool worker,Id definition,Id scratch,unsigned c
     sc::Rating rating{sc::Lookup(params)};
     rating.worker=worker;
     rating.common=a;
+    rescue_condition::Observation observation{};
     if(rating.key&&definition)mem::Read(definition,rating.move);
     sc::Note(rating.key,[&](auto& search){
+        if(sc::rescue&&search.press.press){
+            rating.candidate=&observation;observation.ordinal=++search.rated;
+            observation.move=rating.move;observation.worker=worker;observation.fiber=reinterpret_cast<Id>(GetCurrentFiber());
+            Id helper{};if(a&&mem::Read(a+0x1f8,helper))observation.commonHelper=helper;
+        }
         rating.wire=search.parent.wire;rating.episode=search.parent.episode;rating.phase=search.parent.phase;
         if(search.press.press)if(auto* leaf=search.Entry(rating.move))++(rating.worker?leaf->worker:leaf->serial);
     });
@@ -272,7 +278,13 @@ inline unsigned char FitObserved(bool worker,Id definition,Id scratch,unsigned c
     auto run=[&]{result=FitClicker(definition,scratch,mode,params,a,b,c,d,e,index,flags);};
     SetLastError(last);sc::ratings.Within(rating.key?&rating:nullptr,[](void* p){(*static_cast<decltype(run)*>(p))();},&run);
     const auto after=GetLastError();
-    sc::Note(rating.key,[&](auto& search){if(search.press.press)if(auto* leaf=search.Entry(rating.move))++(result?leaf->accepted:leaf->declined);});
+    sc::Note(rating.key,[&](auto& search){
+        if(rating.candidate){
+            observation.ratingResult=result;
+            search.Save(observation);
+        }
+        if(search.press.press)if(auto* leaf=search.Entry(rating.move))++(result?leaf->accepted:leaf->declined);
+    });
     SetLastError(after);return result;
 }
 inline unsigned char __fastcall Fit(Id definition,Id scratch,unsigned char mode,Id params,Id a,Id b,Id c,Id d,

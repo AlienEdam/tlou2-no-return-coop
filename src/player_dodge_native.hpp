@@ -1,4 +1,6 @@
 #pragma once
+#include "finisher_draw_guard.hpp"
+#include "paired_corpse_trace.hpp"
 #include "grapple_rescue_selection.hpp"
 #include "rescue_search_guard.hpp"
 #include "melee_strike_guard.hpp"
@@ -177,6 +179,27 @@ inline bool PresentationFinisher(Id move){
 inline bool PresentationFinisher(const Move& stage){
     return PresentationFinisher(stage.name)||melee::StalkerIcePick(stage);
 }
+inline finisher_draw::Key DrawKey(Id scope,const Move& move,const Pair& p){
+    return {scope,move.episode,p.attacker.handle.slot,p.defender.handle.slot,
+            p.attacker.handle.generation,p.defender.handle.generation};
+}
+inline std::optional<placement_clock::Match> MatchedFinisherDraw(const finisher_draw::Watch& w,Id actor){
+    const auto lease=animation::publishedBinding.load();tw_movement::Locator drawn{};
+    if(!lease||lease->partner.slot!=w.key.slot||lease->partner.generation!=w.key.gen||
+       !animation::TraceSkeleton(actor,drawn))return {};
+    const auto match=tw_state::frames.FinisherDraw(lease->ticket,lease->place,lease->look,w.epoch,tw_movement::NowMs(),drawn);
+    return lease==animation::publishedBinding.load()?match:std::nullopt;
+}
+template<class Sample=decltype(&MatchedFinisherDraw)>
+inline void ObserveFinisherDraw(Id actor,Id frame,Id now,Sample sample=MatchedFinisherDraw){
+    const auto w=finisher_draw::published.load();
+    if(!w.epoch||!actor||!frame||w.key.scope!=enemies::scopeVersion.load())return;
+    const mem::Handle handle{w.key.slot,w.key.gen,0};
+    if(mem::Seat(1)!=handle||mem::Resolve(handle)!=actor||mem::Player(0)==actor)return;
+    const auto match=sample(w,actor);
+    if(match&&mem::Resolve(handle)==actor)finisher_draw::Observe(w,frame,now,*match);
+}
+inline Move returnedFinisherStage{};
 inline bool TrackPhysicalFinisher(const Pair& p,const Action& action,const Move& stage={}){
     return (PresentationFinisher(action.name)||(action.name==stage.name&&melee::StalkerIcePick(stage)))&&
            action.instance&&action.generation&&p.enemy&&p.peer&&
@@ -204,9 +227,17 @@ inline FinisherController ReadFinisherController(const Owner& seen){
     if(mem::Player(0)!=body||!actor.Matches(body))return FinisherController::MissingActor;
     return playing?FinisherController::Playing:FinisherController::LeftAction;
 }
+inline void WatchPairedVictim(const nr_enemy::Link& link,Id scope,const Pair& p,const Move& m){
+    if(!m.episode||m.ended||(!m.witnessedPair&&!m.performers)||!p.defenderBody||
+       !p.defender.Matches(p.defenderBody)||!r20_off_guard::Infected(p.defenderBody))return;
+    Id rig{};if(!mem::Read(p.defenderBody+0x1c0,rig)||!rig)return;
+    paired_corpse::journal.Arm({scope,m.episode,p.defender.id,p.defenderBody,rig,p.defender.handle.slot,
+                                p.defender.handle.generation,link.host},GetTickCount64());
+}
 inline void NoteNativeVictim(const nr_enemy::Link& link,Id scope,unsigned seat,const Pair& p,const Move& m,const Action& action){
     if(!m.witnessedPair||m.ended||action.name!=m.name||(link.host?m.guestId:m.hostId)!=p.peer||(link.host?m.hostId:m.guestId)!=p.enemy.id||
        m.spawner!=p.enemy.spawner||m.ordinal!=p.enemy.occurrence)return;
+    WatchPairedVictim(link,scope,p,m);
     if(action.instance&&action.generation)
         melee_trace::Edge(melee_trace::Binding,15,0,0,{m.serial,m.episode,action.instance,action.generation,1},scope);
     infected_melee_draw::AdvanceImpact(scope,seat,m,link);
@@ -2137,6 +2168,7 @@ struct Waiting {
     bystander::AttackChoice attackRoute{};
     bool nativeStartIssued{};
     Id releaseObservedWire{};
+    const char* countedWait{};
 };
 #include "signed_stage_playback.inl"
 inline std::deque<Waiting> waiting;
@@ -2442,6 +2474,17 @@ inline void Collect(void* context,Id now,bool held,bool checkTeardown=true){
             infected_finisher_order::observer.Receive(scope,waiting.back().arrival,m,v,link.host,a.enemy,waiting.back().first);
     }
 }
+template<class Bound,class FightReady,class Read,class Roles,class End,class Release>
+inline bool HandbackFinisher(Mirror& play,Id scope,Id now,bool host,Bound bound,FightReady ready,Read read,Roles roles,End end,Release release){
+    const auto key=DrawKey(scope,play.last,play.pair);
+    if(!key.episode||play.closed||!play.accepted.instance||!finisher_draw::Confirmed(key,now))return false;
+    auto live=play.pair;live.attackerBody=mem::Resolve(live.attacker.handle);
+    if(!live.attackerBody||mem::Seat(1)!=live.attacker.handle||live.attackerBody==mem::Player(0)||
+       !bound(live)||!ready(live)||read(live)!=play.accepted||!roles(live,play.accepted)||
+       mem::Resolve(live.attacker.handle)!=live.attackerBody||!end(live,play.accepted))return false;
+    play.pair=live;finisher_draw::returned=key;returnedFinisherStage=play.last;
+    ++finisher_draw::handbacks[host];play.closed=true;play.accepted={};release();return true;
+}
 inline void Script(void* context,Id now,bool held){
     if(held||native_join::practiceProfile){tw_player_dodge_world::Clear();return;}
     if(!context||!r15_context::OwnsIdleFrame())return;
@@ -2463,6 +2506,25 @@ inline void Script(void* context,Id now,bool held){
                 ObserveCommittedOwner(link,scope,now,pair,view,*live,live->lineage);
         }
     }
+    const char* lostReason=nullptr;
+    const auto stillBound=[&](Pair& p){
+        if(PlayerBound(p,1,link,scope,now,nullptr,nullptr,&lostReason))return true;
+        if(!lostReason||std::string_view(lostReason)!="defender handle resolves to another body"||
+           !mirror.lastSignedPlayback)return false;
+        auto fresh=p;
+        fresh.defenderBody=mem::Resolve(p.defender.handle);
+        if(!RefreshPlayingDefender(mirror,scope,fresh,[&]{
+            return LiveSignedDefender(context,link,scope,mirror.last,fresh)&&Fight(context,fresh)==Occupancy::Ready;
+        }))return false;
+        p=fresh;return true;
+    };
+    HandbackFinisher(mirror,scope,now,link.host,stillBound,
+        [&](const Pair& p){return r20_off_guard::Infected(p.defenderBody)&&Fight(context,p)==Occupancy::Ready;},
+        Current,[&](const Pair& p,const Action& a){return NativeStageRoles(a,p,mem::Seat(0))==Occupancy::Ready;},
+        EndPartnerAction,[&]{
+            SetLease(link,now,false);tw_player_dodge_world::Clear();tw_player_dodge_root::Clear();
+            HistoryFor(mirror.last).Note(mirror.last,"copy-owner-stream",link,0,"confirmed drawn finisher mismatch");
+        });
     for(std::size_t index=0;index<waiting.size();){
         auto& head=waiting[index];
         const auto& next=head.move;
@@ -2556,8 +2618,10 @@ inline void Script(void* context,Id now,bool held){
             (mirror.episode==next.episode&&mirror.pair.defenderBody&&p.enemy==mirror.pair.enemy&&
              mirror.pair.defender.Matches(mirror.pair.defenderBody)&&r20_off_guard::Infected(mirror.pair.defenderBody))||
             next.performers))head.signedInfected=true;
-        if(fresh&&bound&&head.signedInfected&&!next.ended)
+        if(fresh&&bound&&head.signedInfected&&!next.ended){
+            WatchPairedVictim(link,scope,p,next);
             infected_melee_draw::BindSignedEntry(1,scope,next,p,arrival+500);
+        }
         if(head.attackRoute.Bystander()){
             const auto presented=bystander::Enemy(p.defenderBody);
             const bool sameTarget=presented&&presented->scope==scope&&presented->stage.target==bystander::SignedTarget(next);
@@ -2611,6 +2675,11 @@ inline void Script(void* context,Id now,bool held){
                 playerMeleeJournal.Note(next,"copy-phase-superseded-unplayed",link,0,"peer death preceded the queued finisher",0,evidence);
                 consume();continue;
             }
+        }
+        if(next.ended&&same&&ReceiveStreamEnd(mirror,scope,next,p)){
+            HistoryFor(next).Note(next,"copy-end-received",link);
+            tw_player_dodge_world::RecordEnd(scope,next.episode,now,tw_player_dodge_world::End::OwnerEnded);
+            consume();continue;
         }
         if(fresh&&bound){
             if(!head.priorChecked&&!next.ended&&next.witnessedPair&&!next.phase.index&&next.episode>mirror.episode){
@@ -2830,17 +2899,8 @@ inline void Script(void* context,Id now,bool held){
         }
         consume();
     }
-    const char* lostReason=nullptr;
-    const auto stillBound=[&](Pair& p){
-        if(PlayerBound(p,1,link,scope,now,nullptr,nullptr,&lostReason))return true;
-        if(!lostReason||std::string_view(lostReason)!="defender handle resolves to another body"||
-           !mirror.lastSignedPlayback)return false;
-        auto fresh=p;
-        fresh.defenderBody=mem::Resolve(p.defender.handle);
-        return RefreshPlayingDefender(mirror,scope,fresh,[&]{
-            return LiveSignedDefender(context,link,scope,mirror.last,fresh)&&Fight(context,fresh)==Occupancy::Ready;
-        });
-    };
+    if(mirror.closed||!mirror.accepted.instance||finisher_draw::published.load().key!=DrawKey(scope,mirror.last,mirror.pair))
+        finisher_draw::published.store({});
     MaintainObserver(link,now,stillBound,Current,
         [&](const Pair& p){return Fight(context,p);},[&](const Pair& p,const Action& a){return ExactPlayerPair(context,p,a);},
         EndPartnerAction,

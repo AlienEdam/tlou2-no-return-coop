@@ -207,14 +207,14 @@ class Channel {
     std::deque<Frame> outbound_;
     std::deque<Arrival> inbound_;
     ground_motion::Samples footMotion_;
-    placement_clock::Samples placementSamples_;
+    placement_clock::Samples placementSamples_,finisherDraws_;
     void ClearReceiver(){
         const auto continuity=remote_.continuity+1,teleports=remote_.teleports;
         owner_={};stateSeq_={};animationSeq_={};remote_={};renderedState_=false;
         remote_.continuity=continuity;remote_.teleports=teleports;
         ++collisionEpoch_;++traversalEpoch;queuedTraversal_={};
         queuedLifeStart_=0;queuedPhysical_=false;stampCount_=stampNext_=0;inbound_.clear();
-        footMotion_.Reset();placementSamples_={};tw_movement::peer.Reset();
+        footMotion_.Reset();placementSamples_={};finisherDraws_={};tw_movement::peer.Reset();
         r97_players::ResetFrames();
     }
     bool Matches(const Header& h,std::uint64_t ticket)const{
@@ -238,7 +238,7 @@ class Channel {
             if(!traversalPeer.load()||frame.cachedLocator||!frame.ownerAlive)frame.traversal={};
             if(restart||frame.lifeStartSeq!=queuedLifeStart_||frame.traversal!=queuedTraversal_)++traversalEpoch;
             queuedTraversal_=frame.traversal;frame.traversalEpoch=frame.traversal?traversalEpoch.load():0;
-            if(!frame.ownerAlive||interval!=queuedLifeStart_)placementSamples_={};
+            if(!frame.ownerAlive||interval!=queuedLifeStart_){placementSamples_={};finisherDraws_={};}
             const bool physical=frame.ownerAlive&&!frame.cachedLocator&&
                 (frame.collisionShape==partner_collision::Legacy||partner_collision::HasWidth(frame.collisionShape));
             if(physical!=queuedPhysical_||queuedLifeStart_!=interval)++collisionEpoch_;
@@ -246,6 +246,7 @@ class Channel {
             frame.collisionEpoch=physical?collisionEpoch_.load(std::memory_order_relaxed):0;
             footMotion_.State(seq,frame.sourceUs,frame.at,interval,frame.ownerAlive,frame.locator.position,frame.locator.rotation,frame.flags);
         }else footMotion_.Animation(seq,frame.sourceUs,frame.at);
+        if(!state||(frame.ownerAlive&&!frame.cachedLocator))finisherDraws_.Packet(seq,frame.sourceUs,incoming.atMs,state?&frame.locator:nullptr);
         if(!state||frame.ownerAlive)placementSamples_.Packet(seq,frame.sourceUs,incoming.atMs,state?&frame.locator:nullptr);
         if(!haveHighest_||tw_movement::detail::Step(seq,highest_)>0){highest_=seq;haveHighest_=true;}
         // Beyond eight seconds at 240 paired packets/s/channel, keep the newest
@@ -357,6 +358,13 @@ public:
         if(!lock||!Active(ticket,place,look))return {};
         placementSamples_.Observe(lease,now,copy);
         return compare?placementSamples_.At(lease,now,measuredTransitMs.load(std::memory_order_relaxed)):std::nullopt;
+    }
+    std::optional<placement_clock::Match> FinisherDraw(std::uint64_t ticket,Place place,std::uint64_t look,
+            std::uint64_t action,double now,const Locator& drawn){
+        std::unique_lock lock(mutex_,std::try_to_lock);
+        if(!lock||!Active(ticket,place,look))return {};
+        finisherDraws_.Observe(action,now,drawn);
+        return finisherDraws_.At(action,now,measuredTransitMs.load(std::memory_order_relaxed));
     }
     std::atomic<double> measuredTransitMs{};
     std::atomic<bool> collisionPeer{},collisionShapePeer{},traversalPeer{};

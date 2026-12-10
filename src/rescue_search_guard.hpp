@@ -55,7 +55,29 @@ struct PreparationScope {
         pass(s.preparePass),copy(s.pendingCopy){}
     ~PreparationScope(){s.preparingHelperRow=row;s.preparePass=pass;s.pendingCopy=copy;}
 };
+inline void ObserveHelper(Id list,Id row,std::optional<Id> resolved){
+    if(!search_capture::rescue)return;
+    melee_trace::ErrorState preserve;
+    const auto* key=search_capture::finds.Current();
+    if(!key||!key->params||list!=key->params+0x40)return;
+    const auto attacker=parts::Roles(list).attacker;
+    if(resolved&&row!=attacker)return;
+    mem::Handle h{};
+    search_capture::HelperSample sample{};sample.row=attacker;
+    sample.handleRead=attacker&&mem::Read(attacker+parts::snapshot::HandleOffset,h);
+    sample.slot=h.slot;sample.generation=h.generation;
+    sample.process=resolved?*resolved:mem::Resolve(h);
+    search_capture::Note(*key,[&](auto& search){
+        auto& dest=resolved?search.secondUse:search.beforePrepare;if(!dest)dest=sample;
+    });
+}
+inline void ObserveSecond(Id row,Id process){
+    if(!search_capture::rescue)return;
+    melee_trace::ErrorState preserve;
+    if(const auto* key=search_capture::finds.Current())ObserveHelper(key->params+0x40,row,process);
+}
 inline void Preparation(void* raw,std::uint32_t mode,r24_melee_owner::PrepareFn stock){
+    ObserveHelper(reinterpret_cast<Id>(raw),0,{});
     auto* s=ThisSelection();
     if(!s||!s->searchList){stock(raw,mode);return;}
     PreparationScope frame(*s);
@@ -70,6 +92,7 @@ inline void Preparation(void* raw,std::uint32_t mode,r24_melee_owner::PrepareFn 
         s->preparePass=w.preparations;
         s->preparingHelperRow=parts::Roles(list).attacker;
         input=Role(*s,s->preparingHelperRow,0);
+        if(search_capture::rescue&&!w.beforePreparation)w.beforePreparation=Roles(*s,parts::Roles(list));
         w.registeredHelperType=RegisteredType(*s);
         w.getterMonitorMask=getterMask;
     }
@@ -223,12 +246,25 @@ inline Id __fastcall HelperAtUse(Id row){
 // null is the r339 crash (null+0x100). Re-verify only as evidence.
 inline Id __fastcall HelperAtSecondUse(Id row){
     auto* s=ThisSelection();
-    if(!s||!s->searchList||!row||row!=s->checkedHelper.row||!s->checkedHelper.actor)return stockResolve(row);
+    if(!s||!s->searchList||!row||row!=s->checkedHelper.row||!s->checkedHelper.actor){
+        const auto result=stockResolve(row);
+        ObserveSecond(row,result);
+        if(search_capture::rescue&&s&&s->searchList){
+            melee_trace::ErrorState preserve;
+            const auto rows=parts::Roles(s->searchList);
+            if(rows.attacker==row){s->witness.secondUse=Roles(*s,rows);s->witness.secondProcess=result;}
+        }
+        return result;
+    }
     const auto checked=s->checkedHelper;
     {
         melee_trace::ErrorState preserve;
+        if(search_capture::rescue){
+            s->witness.secondUse=Roles(*s,parts::Roles(s->searchList));s->witness.secondProcess=checked.actor;
+        }
         if(VerifiedHelper(*s)!=checked.actor)++helperSecondUseUnverified;
     }
+    ObserveSecond(row,checked.actor);
     if(checked.restored)++helperSecondUseRestored;else ++helperSecondUseStock;
     return checked.actor;
 }
