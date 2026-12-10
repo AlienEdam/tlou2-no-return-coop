@@ -92,6 +92,30 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
     const lethal_contacts::Key blowKey{guest_combat::Scope(initial),
         {row.key.spawner,row.key.occurrence,initial.host?peer:id,initial.host?id:peer},
         {row.key.book,subject.handle.generation,subject.handle.slot,target.component}};
+    namespace fp=finisher_presentation;
+    fp::Entry copied{};
+    if(fp::ownsDeath&&infected&&ordinary&&target.Same()){
+        hits::Blow contact{};std::uint64_t serial{};
+        {
+            std::lock_guard guard(lethal_contacts::lock);
+            if(row.slot<lethal_contacts::slots.size()){
+                const auto& s=lethal_contacts::slots[row.slot];
+                if(s.key==blowKey&&s.serial&&!s.issued&&!s.ambiguous&&(!row.reportedShot||row.reportedShot==s.serial)){
+                    serial=s.serial;contact=s.hit;
+                }
+            }
+        }
+        if(fp::Melee(contact.cause)){
+            copied=fp::ledger.Playing({blowKey.scope,blowKey.target,row.key.book,subject.handle.generation},0);
+            if(copied.wire){
+                float hp=-1;std::uintptr_t component{};
+                guest_combat::ReadHealth(base,subject,subjectBody,target.component,component,hp);
+                if(PlayingVictimOwnsDeath(context,target,copied,serial,hp,current(false,subject.handle.generation),GetTickCount64())){
+                    ej::DeathAttempt held{};held.held=true;held.recheckBeforeDamage=true;return held;
+                }
+            }
+        }
+    }
     const auto verifiedBody=!initial.host&&infected&&peer_death_damage::Supported(base,target)?
         guest_combat::VerifiedDeathBody(base,id,blowKey.victim):0;
     const auto inspect=[&]()->ej::DeathReading {
@@ -253,6 +277,7 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
         return issued;
     },current);
     result.recheckBeforeDamage=infected&&!result.issued&&(result.recheckBeforeDamage||observationChanged);
+    if(result.issued&&copied.wire)fp::ledger.Issued(copied.key,copied.wire);
     result.damage=damage;
     if(melee_trace::memory.load()&&(result.issued||result.released.instance))
         melee_trace::Edge(melee_trace::ActorLife,31,result.released.instance,result.released.actionGeneration,

@@ -140,6 +140,16 @@ inline nr_enemy::View PlayerIdentityBinding(const Pair& p,unsigned seat,const nr
     return v;
 }
 inline std::optional<bool> FinisherTargetKilled(void* context,const Pair& p,const nr_enemy::Link& link,Id scope);
+inline bool OwnTerminalDebit(const nr_enemy::View& v,const nr_enemy::Link& link,const Move& m,Id now){
+    namespace tf=terminal_finisher;
+    if(!finisher_presentation::stageFirst||!link.host||!v.terminalFinisher||!v.alive||v.killed||m.ended||!m.performers)return false;
+    const auto l=tf::Identity(guest_combat::Scope(link),{m.spawner,m.ordinal,m.guestId,m.hostId},v);
+    const auto c=tf::journal.Get(v.slot,l,v.terminalFinisher);
+    const auto& f=c.event.finisher;
+    return !c.retired&&c.event.serial&&f.wire==m.serial&&f.episode==m.episode&&f.phase==m.phase.index&&f.move==m.name&&
+        f.playerRole==m.performers->player.role&&tf::journal.Match(l,f)==tf::Join::Exact&&
+        finisher_presentation::ledger.Pending({l.scope,l.target,l.book,l.generation},m.serial,now,false);
+}
 inline void (*signedClickerInput)(void*,const nr_enemy::Link&,Id,Id,Id,const Move&){};
 inline bool PlayerBound(const Pair& p,unsigned seat,const nr_enemy::Link& link,Id scope,Id now,const Move* stage=nullptr,void* context=nullptr,const char** reason=nullptr){
     const auto refused=[&](const char* why){if(reason)*reason=why;return false;};
@@ -164,6 +174,8 @@ inline bool PlayerBound(const Pair& p,unsigned seat,const nr_enemy::Link& link,I
         stage=&running->move;context=running->context;
     }
     if(!context)return refused("terminal replay context unavailable");
+    if(OwnTerminalDebit(v,link,*stage,now)&&p.defender.handle.generation==v.observedHostGeneration)
+        return FinisherTargetKilled(context,p,link,scope)==false||refused("target death or unreadable terminal check");
     if(!infected_finisher_order::observer.AllowsFinal(scope,now,*stage,v,link.host,p.defender))return refused("terminal stage no longer authorized");
     return FinisherTargetKilled(context,p,link,scope)==false||refused("target death or unreadable terminal check");
 }
@@ -2599,7 +2611,8 @@ inline void Script(void* context,Id now,bool held){
                              infected_finisher_order::LiveReceiver(next,v,link.host);
         const bool peerFinished=v.peerKilled&&!v.peerAlive&&next.witnessedPair&&
                                 infected_finisher_order::LiveReceiver(next,v,link.host);
-        const bool same=vr::SameEnemy(next,v,link.host)||finalCandidate||peerFinished;
+        const bool ownDebit=OwnTerminalDebit(v,link,next,now);
+        const bool same=ownDebit||vr::SameEnemy(next,v,link.host)||finalCandidate||peerFinished;
         const auto a=same?melee::Actors(context,v,1):melee::ActorPair{};
         const Pair p{v.key,v.peerId,a.player,a.enemy,a.playerBody,a.enemyBody};
         const bool mayFinish=finalCandidate&&a.enemyBody&&r20_off_guard::Infected(a.enemyBody);
@@ -2824,6 +2837,11 @@ inline void Script(void* context,Id now,bool held){
                     }
                     break;
                 }
+                const bool confirmed=result==Result::Started||result==Result::Advanced||result==Result::AlreadyPlaying||result==Result::FreshPhase;
+                if(head.signedInfected){
+                    finisher_presentation::ledger.Decide(guest_combat::Scope(link),next.serial,GetTickCount64(),
+                        confirmed&&mirror.accepted.instance,head.reason?head.reason:(request.refusal?request.refusal:Name(result)),ownDebit);
+                }
                 if(result==Result::Ignore)playerMeleeJournal.Note(next,"copy-ignored",link,0,mirror.IgnoreReason(next,p));
                 else{
                     Action played{};
@@ -2842,6 +2860,22 @@ inline void Script(void* context,Id now,bool held){
                         const bool attached=played.instance&&AttachedInfectedFinisher(p,played);
                         infected_finisher_order::observer.Decided(scope,now,next,attached);
                         if(attached)playerMeleeJournal.Note(next,"copy-finisher-before-death",link);
+                    }
+                    if(played.instance&&finisher_presentation::ownsDeath&&confirmed&&next.performers&&
+                       next.performers->infected.role==1&&next.performers->player.role==0&&
+                       r20_off_guard::Infected(p.defenderBody)){
+                        victim_roots::Action victim{};
+                        const auto clip=next.performers->infected.clip;
+                        std::array<mem::Handle,4> roles{};Id actual{};
+                        if(victim_roots::ReadCurrent(p.defender,p.defenderBody,victim)&&victim.instance&&victim.generation&&
+                           mem::Read(victim.instance+0x1108,roles)&&roles[0]==p.attacker.handle&&roles[1]==p.defender.handle&&
+                           victim_roots::RoleClip(tw_player_dodge_root::CurrentDefinition(victim),1,actual)&&actual==clip){
+                            const float seconds=bystander::clips::Script{mem::game,context}.Seconds(p.defender.id,clip);
+                            if(seconds>0&&std::isfinite(seconds)&&seconds<3600)
+                                finisher_presentation::ledger.Started({guest_combat::Scope(link),{next.spawner,next.ordinal,next.guestId,next.hostId},
+                                    v.key.book,p.defender.handle.generation},next.episode,next.serial,next.name,
+                                    {victim.instance,p.defender.handle.slot,victim.name,clip,GetTickCount64(),Id(std::ceil(seconds*1000)),victim.generation});
+                        }
                     }
                     if(played.instance)NoteNativeVictim(link,scope,1,p,next,played);
                     const char* event=request.unified&&head.trace.last.branch==StageBranch::Expired?"copy-phase-expired-unplayed":Name(result);

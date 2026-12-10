@@ -43,7 +43,9 @@ inline bool ResolvedSignedDefender(const Pair& p,const Move& m,const nr_enemy::L
 }
 inline bool LiveSignedDefender(void* context,const nr_enemy::Link& link,Id scope,const Move& m,const Pair& p){
     if(!context||!melee::SameRoute(link,scope,GetTickCount64()))return false;
-    const auto v=enemies::book.TrialView(m.spawner,m.ordinal);
+    auto v=enemies::book.TrialView(m.spawner,m.ordinal);
+    if(OwnTerminalDebit(v,link,m,GetTickCount64())&&v.observedHostGeneration==p.defender.handle.generation&&
+       FinisherTargetKilled(context,p,link,scope)==false){v.peerAlive=true;v.peerKilled=false;}
     if(v.key!=p.enemy||!vr::SameEnemy(m,v,link.host))return false;
     const auto mapped=enemies::Resolve(context,v.key);
     return ResolvedSignedDefender(p,m,link,v,mapped,mem::Player(0))&&r20_off_guard::Infected(p.defenderBody)&&
@@ -253,6 +255,10 @@ inline void RecordStage(Waiting& h,const signed_stage::Decision& d,Id now,const 
     host_frame::Timer cost(host_frame::Part::Journal192);
     h.trace.Observe(d,now);
     h.reason=reason?reason:d.reason;
+    if(d.branch==StageBranch::Preserve||d.branch==StageBranch::Expired){
+        finisher_presentation::ledger.Decide(guest_combat::Scope(h.link),h.move.serial,now,false,h.reason);
+        if(finisher_presentation::noEmptyPose)finisher_presentation::lastRefused=now;
+    }
     if(d.branch==StageBranch::Wait&&PresentationFinisher(h.move)&&h.reason&&
        (!h.countedWait||std::string_view(h.reason)!=h.countedWait)){
         h.countedWait=h.reason;

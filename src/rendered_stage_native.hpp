@@ -845,14 +845,14 @@ inline void PlayerDraw(std::uintptr_t actor,bool physical,Id now){
     const auto graph=player_draw::graphs[seat].load();
     auto layer=Fact::Unknown,reference=Fact::Unknown,upper=Fact::Unknown;
     auto evidence=player_draw::LayerEvidence::NoJob;
-    if(visible==Fact::Yes&&mem::Read(actor+0x1c0,rig)&&rig){
+    if(mem::Read(actor+0x1c0,rig)&&rig){
         if(graph.actor==actor&&graph.frame==frame&&graph.rig==rig&&graph.generation==h.generation&&
            graph.scope==watch.scope&&graph.wire==watch.wire){
             if(!graph.serial)evidence=player_draw::LayerEvidence::Unclassified;
             else if(player_draw::NR_CompletedProgram[seat].load()!=graph.serial)evidence=player_draw::LayerEvidence::Incomplete;
             else{
                 layer=graph.layer;
-                evidence=layer==Fact::Unknown?player_draw::LayerEvidence::UnknownSource:player_draw::LayerEvidence::Classified;
+                evidence=layer==Fact::Unknown?(graph.bodyPredicate?player_draw::LayerEvidence::BodyPredicate:player_draw::LayerEvidence::UnknownSource):player_draw::LayerEvidence::Classified;
             }
         }
         reference=ReferencePose(actor,rig,upper);

@@ -1,5 +1,6 @@
 #pragma once
 #include "finisher_draw_guard.hpp"
+#include "finisher_presentation.hpp"
 #include "paired_corpse_trace.hpp"
 #include "human_root_rules.hpp"
 #include "prototype_decisions.hpp"
@@ -870,6 +871,9 @@ inline void ReadRootLocatorOption(const wchar_t* ini){
     {std::lock_guard guard(motionSettingMutex);unknownMotionSetting=unknown.str();}
     copyMotion.store(mode);requestHostMotion.store(mode==M::Host);
     wchar_t timing[32]{};
+    finisher_presentation::stageFirst=GetPrivateProfileIntW(L"NoReturnStandalone",L"FinisherStageFirst",0,ini)==1;
+    finisher_presentation::ownsDeath=GetPrivateProfileIntW(L"NoReturnStandalone",L"FinisherOwnsDeath",0,ini)==1;
+    finisher_presentation::noEmptyPose=GetPrivateProfileIntW(L"NoReturnStandalone",L"PartnerNoEmptyPose",0,ini)==1;
     GetPrivateProfileStringW(L"NoReturnStandalone",L"HostMotionTiming",L"newest",timing,32,ini);
     const bool matched=_wcsicmp(timing,L"matched")==0;
     matchedTiming.store(matched);

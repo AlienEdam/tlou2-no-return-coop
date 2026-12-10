@@ -133,25 +133,26 @@ extern "C" {
     extern EndPass NR_StockProgramEnd;
     std::uintptr_t __fastcall NR_ObserveProgramEnd(std::uintptr_t,std::uintptr_t);
 }
-struct Graph {Id actor{},generation{},frame{},rig{},scope{},wire{},serial{};Fact layer{};};
+struct Graph {Id actor{},generation{},frame{},rig{},scope{},wire{},serial{};Fact layer{};bool bodyPredicate{};};
 inline std::array<std::atomic<Watch>,2> watches{};
 inline std::array<std::atomic<Graph>,2> graphs{};
 inline void Offer(unsigned seat,Watch watch,Id now){
     auto prior=watches[seat].load();
     if(prior.scope==watch.scope&&prior.wire>watch.wire)return;
-    watch.through=now+(watch.ended?500:8000);watches[seat].store(watch);
+    watch.through=now+(watch.ended?2000:8000);watches[seat].store(watch);
 }
 inline Fact PartialReference(Fact upper,Fact whole){
     if(upper==Fact::No||whole==Fact::Yes)return Fact::No;
     return upper==Fact::Yes&&whole==Fact::No?Fact::Yes:Fact::Unknown;
 }
-enum class LayerEvidence : unsigned char { NoJob, Unclassified, Incomplete, UnknownSource, Classified };
+enum class LayerEvidence : unsigned char { NoJob, Unclassified, Incomplete, UnknownSource, BodyPredicate, Classified };
 inline const char* Name(LayerEvidence reason){
     switch(reason){
         case LayerEvidence::NoJob:return "no matching builder on this render";
         case LayerEvidence::Unclassified:return "program unclassified or binding changed";
         case LayerEvidence::Incomplete:return "program completion unobserved";
-        case LayerEvidence::UnknownSource:return "completed with unresolved layer";
+        case LayerEvidence::UnknownSource:return "completed with unresolved blend, snapshot or producer";
+        case LayerEvidence::BodyPredicate:return "body asset identity or receiver hierarchy unverified";
         case LayerEvidence::Classified:return "completed and classified";
     }
     return "unknown";

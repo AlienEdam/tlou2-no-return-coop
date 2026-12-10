@@ -56,7 +56,7 @@ static uintptr_t EmitBindPoseList(uintptr_t a3) {
 }
 
 static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original, uintptr_t a1, uintptr_t a2, uintptr_t a3,
-                                  const standalone::clicker_pose::Demand* sharedGrab) {
+                                  const standalone::clicker_pose::Demand* sharedGrab,uintptr_t handle=0,unsigned generation=0,uint64_t epoch=0) {
     if (!g_animSyncEnabled)                                      // kill switch: pure pass-through
         return original(a1, a2, a3);
 
@@ -67,6 +67,24 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
     if (a1) for (int s = 0; s < kMaxNetPlayers; ++s) if (a1 == s_replay[s].npcAC) { rxSlot = s; break; }
     if (rxSlot >= 0) {
         AnimReplay& rep = s_replay[rxSlot];
+        namespace fp=standalone::finisher_presentation;
+        struct Saved {
+            uintptr_t handle{},body{};unsigned generation{};uint64_t epoch{},previousGap{};
+            long length{};uint32_t words[kMaxAnimCmdDwords]{};
+        };
+        static thread_local Saved saved;
+        const bool guarded=handle&&generation&&epoch;
+        if(guarded&&!fp::SameSample(saved.handle,saved.generation,saved.epoch,handle,generation,epoch)){
+            saved.length=0;saved.previousGap=0;saved.body=0;saved.handle=handle;saved.generation=generation;saved.epoch=epoch;
+        }
+        const auto gap=[&](bool missing){
+            const auto now=GetTickCount64(),refused=fp::lastRefused.load();
+            const auto why=saved.body&&saved.body!=rep.npcObj?fp::Gap::Relocation:
+                refused&&now>=refused&&now-refused<=500?fp::Gap::Refused:missing?fp::Gap::Missing:fp::Gap::Startup;
+            const unsigned i=static_cast<unsigned>(why);++fp::gaps[i];
+            if(saved.previousGap&&now>=saved.previousGap)fp::durationMs[i]+=now-saved.previousGap;
+            saved.previousGap=now;
+        };
         // Apply any clears the game thread deferred to us -- HERE, before any read of the
         // anim-owned fields (last-good, interp stores, reacquire), so a cleared slot can never
         // replay stale state and the game thread never writes these fields at all.
@@ -89,10 +107,14 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
             memcpy(rep.rxScratch, rep.rxCmd[bank], (size_t)len * 4);
             _ReadWriteBarrier();                                   // finish the copy before re-reading gen
             if (rep.rxGen == gen0) {                               // no writer lapped us -> copy is untorn
-                uintptr_t hdr = ReplayOntoNpc(a1, a2, a3, rep.rxScratch, (int)len, rxSlot, &sample, poseUnavailable);
+                uintptr_t hdr = ReplayOntoNpc(a1, a2, a3, rep.rxScratch, (int)len, rxSlot, &sample, poseUnavailable,nullptr,guarded);
                 if (hdr) {
                     memcpy(rep.rxLast, rep.rxScratch, (size_t)len * 4);   // promote: last-good
                     rep.rxLastLen = len;
+                    if(guarded){
+                        memcpy(saved.words,rep.rxScratch,(size_t)len*4);saved.length=len;
+                        saved.body=rep.npcObj;saved.previousGap=0;
+                    }
                     // Re-acquire hysteresis: a released puppet needs several consecutive good
                     // frames before we take it back, so a stream sitting on the staleness
                     // boundary cannot pop between replay and native every frame. While we are
@@ -146,6 +168,14 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
             // returned header-count pointer. A puppet is never the local player, so the sender
             // capture at the tail of this function would be a no-op for it anyway.
             return original(a1, a2, a3);
+        }
+        if(guarded){
+            gap(poseUnavailable||len>0);
+            if(saved.length){
+                if(auto held=ReplayOntoNpc(a1,a2,a3,saved.words,static_cast<int>(saved.length),rxSlot,nullptr,poseUnavailable,nullptr,true))
+                    return held;
+            }
+            rep.ResetEffectHistory();return original(a1,a2,a3);
         }
         if (rep.rxLastLen > 0) {
             uintptr_t hdr = ReplayOntoNpc(a1, a2, a3, rep.rxLast, (int)rep.rxLastLen, rxSlot, nullptr, poseUnavailable);

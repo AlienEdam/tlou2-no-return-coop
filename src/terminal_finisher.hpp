@@ -1,5 +1,6 @@
 #pragma once
 #include "hit_types.hpp"
+#include "finisher_presentation.hpp"
 #include "lib/enemy/types.hpp"
 #include <mutex>
 #include <vector>

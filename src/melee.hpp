@@ -399,6 +399,7 @@ class Messages {
     Move expiredPlayerStage_{};
     void StageAbandoned(const Move& m,const nr_enemy::Link& link,Id arrival,Id now,signed_stage::Branch branch,const char* reason){
         if(!playerDodges_||!m.spawner||m.ended||!link.run)return;
+        finisher_presentation::ledger.Decide({link.hostBoot,link.joinBoot,link.run,link.encounter},m.serial,now,false,reason);
         signed_stage::Trace trace{};trace.Observe({branch,reason},now);
         signed_stage::history.Put(link,m,arrival,now,trace,signed_stage::Name(branch),reason);
     }
@@ -1242,7 +1243,12 @@ public:
         if(Phased())rendered_stage::journal.Route(scope,link.hostBoot,link.joinBoot,link.run,link.encounter);
         if(playerDodges_||victimRoots_)melee_trace::Control(melee_trace::BracketReceive,playerDodges_?1:0,m.serial,scope,!link.host);
         incomingLink_=link;received_=ack_=m.serial;++wireAccepted;
-        if(terminalStage.wire)terminal_finisher::journal.StageReceived(terminalStage,false);
+        if(terminalStage.wire){
+            terminal_finisher::journal.StageReceived(terminalStage,false);
+            const auto& l=terminalStage.life;
+            if(finisher_presentation::stageFirst)finisher_presentation::ledger.Receipt({l.scope,l.target,l.book,l.generation},
+                m.episode,m.serial,m.name,incoming_.back().at);
+        }
         if(playerDodges_&&(finisher_victim::enabled.load(std::memory_order_relaxed)||finisher_release::enabled.load(std::memory_order_relaxed)))
             finisher_victim::received.store({scope_,m.episode,m.serial,m.name,m.spawner,m.ordinal,m.hostId,m.guestId,m.ended});
         if(playerDodges_)pendingPlayer_=m.ended?Queued{}:incoming_.back();

@@ -1,5 +1,7 @@
 #pragma once
 #include "../src/player_draw_evidence.hpp"
+#include "../src/finisher_presentation.hpp"
+#include <memory>
 
 namespace r276_tests {
 struct Settlement : r194_tests::Scene {
@@ -196,6 +198,50 @@ inline void Run(){
     Check(NearReferenceRotation(hold,rest)==Fact::No,"upper body outside tolerance");
     hold[7]=std::numeric_limits<float>::quiet_NaN();
     Check(NearReferenceRotation(hold,rest)==Fact::Unknown,"unreadable upper body");
+    namespace fp=standalone::finisher_presentation;
+    using Cause=standalone::hits::BlowCause;
+    Check(!fp::stageFirst&&!fp::ownsDeath&&!fp::noEmptyPose,"all presentation changes default off");
+    fp::Key life{{1,2,3,4},{5,0,6,7},8,9};
+    auto recycled=life;++recycled.generation;
+    auto other=life;++other.scope.encounter;
+    auto ledger=std::make_unique<fp::Ledger>();
+    for(const unsigned wire:{93u,95u}){
+        ledger->Receipt(life,90,wire,11,100);
+        Check(ledger->Pending(life,wire,599,true)&&!ledger->Pending(other,wire,599,false)&&
+              !ledger->Pending(recycled,wire,599,false),"one exact pending debit within original deadline");
+        ledger->Decide(life.scope,wire,599,true,nullptr,true);
+        Check(!ledger->Pending(life,wire,600,true),"confirmed terminal stage releases settlement");
+        ledger->SettledStage(life,wire,600);
+        ledger->Started(life,90,wire,11,{12,13,11,14,599,400,15});
+        const auto e=ledger->Playing(life,wire);
+        Check(e.wire==wire&&!ledger->Playing(recycled,wire).wire,"started role belongs to the same generation");
+        Check(ledger->Hold(e,77,600,false,nullptr),"confirmed victim holds before attack and cancellation");
+        Check(ledger->Hold(e,77,610,true,nullptr)&&ledger->Playing(life,wire).nativeZero,"native zero bypasses fallback");
+        auto positive=std::make_unique<fp::Ledger>();
+        positive->Started(life,90,wire,11,e.clip);
+        Check(positive->Hold(e,77,600,false,nullptr)&&positive->Hold(e,77,1248,false,nullptr)&&
+              !positive->Hold(e,77,1249,false,nullptr),"deadline is measured from the start of the signed victim clip");
+        positive->Issued(life,wire);
+        Check(positive->Playing(life,wire).issued&&!positive->Hold(e,77,1250,false,nullptr),"fallback cannot reenter hold after issue");
+    }
+    ledger->Receipt(life,130,132,11,400);
+    ledger->Receipt(life,130,132,11,750);
+    Check(!ledger->Pending(life,132,901,true)&&!ledger->Playing(life,132).wire&&
+          !ledger->Playing(life,182).wire,"duplicate cannot renew deadline, refused and missing have no attack hold");
+    for(auto why:{"physical role or unavailable","binding or connection changed","victim action interrupted","victim clip ended"}){
+        fp::Ledger& fresh=*ledger;
+        static unsigned wire=300; ++wire;
+        fresh.Started(life,wire,wire,11,{12,13,11,14,100,600,15});
+        auto e=fresh.Playing(life,wire);
+        Check(!fresh.Hold(e,99,101,false,why),"interrupt, rescue, disconnect or end delegates immediately");
+    }
+    Check(!fp::Melee(Cause::Gun)&&!fp::Melee(Cause::Headshot)&&!fp::Melee(Cause::Explosive)&&!fp::Melee(Cause::Unknown)&&
+          fp::Melee(Cause::Melee)&&fp::Melee(Cause::Finisher),"gun, explosive and untyped fire skip melee ownership");
+    Check(fp::SameSample(20,2,4,20,2,4)&&!fp::SameSample(20,2,4,21,2,4)&&!fp::SameSample(20,2,4,20,3,4)&&
+          !fp::SameSample(20,2,4,20,2,5),"only a continuous handle, generation and stream may recover a partner pose");
+    standalone::player_draw::Offer(1,{992,1,2,3,0,true},100);
+    Check(standalone::player_draw::watches[1].load().through==2100,"partner exit includes the full two-second reference window");
+    std::puts("PASS r368 switched stage settlement, victim clip ownership and partner pose continuity");
     std::puts("PASS r368 player draw follows slot copies and measures upper-body reference rotations");
     std::puts("PASS r276 player draws distinguish an empty layer, the reference pose, a valid hold and unknown evidence");
 }
