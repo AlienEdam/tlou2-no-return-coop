@@ -19,6 +19,10 @@ def verify_retail(path):
     for site,destination in ((0x1b0a471,0x1643230),(0x1d37a10,0x156f490)):
         assert read(site,1)==b"\xe8" and site+5+struct.unpack("<i",read(site+1,4))[0]==destination
     assert read(0x2affde4,4)==struct.pack("<f",.0001)
+    # The process-clock result (or its fallback) supplies the velocity lookahead.
+    clock_spans = ((0x1b0a075,38,0x767daba1f158557b), (0x1b0a2a1,61,0x30a1e01b53d8632b))
+    assert all(fnv(read(rva,size))==digest for rva,size,digest in clock_spans)
+    assert read(0x1b0a0a9,6)==bytes.fromhex("ff90a8060000")
     stores = (0x1d36386,0x1d379f4,0x1d37a3e,0x1d37a55)
     for rva in stores:
         assert struct.pack("<I",0x5a0) in read(rva,12)
@@ -37,6 +41,7 @@ def check(path):
     before,after,probe = rows[-3:]
     assert before["velocityBits"] == [0x3f800000,0x40000000,0x40400000]
     assert before["siteRva"] == 0x1d379f4 and before["siteModule"] == before["callerModule"] == "retail"
+    assert before["writer"] == after["writer"] == "velocity assignment"
     assert after["event"] == "writer-after" and after["velocity"][0] is None
     assert probe["callerModule"]=="mapped image" and probe["callerModuleBase"]>2 and probe["callerRva"]==probe["caller"]
     assert probe["event"] == "probe" and probe["rayStart"] == [-9717402624.0,3.0541675090789795,3493376000.0]

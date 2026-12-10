@@ -70,7 +70,7 @@ inline void GuardInput(W actor,W caller,float* result,Admit admitted){
     if(!result||caller!=game+ProbeVelocityReturn)return;
     Vec raw{};
     std::memcpy(raw.data(),result,sizeof(raw));
-    const auto reason=std::isfinite(result[3])?Classify(raw):GuardReason::Nonfinite;
+    const auto reason=Classify(raw);
     if(reason==GuardReason::Valid||!admitted||!admitted(actor))return;
     Vec bounded{};
     if(reason==GuardReason::Overspeed){
@@ -80,7 +80,6 @@ inline void GuardInput(W actor,W caller,float* result,Admit admitted){
         for(unsigned i=0;i<3;++i)bounded[i]=static_cast<float>(raw[i]*scale);
     }
     std::memcpy(result,bounded.data(),sizeof(bounded));
-    if(reason==GuardReason::Nonfinite)result[3]=0.f;
     const auto frame=nativeFrame.load(std::memory_order_relaxed);
     (reason==GuardReason::Nonfinite?nonfinite:overspeed).Add(frame);
     RecordGuard(actor,raw,bounded,reason);

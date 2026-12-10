@@ -96,6 +96,11 @@ def decode(path, catalog=None):
         for row in velocity_rows["rows"]:
             row["event"] = events[row["event"]]
             row["siteModule"] = "retail" if row["siteRva"] else None
+            if row["event"] in ("writer-before","writer-after"):
+                row["writer"] = {0x1d36386:"controller reset",0x1d379f4:"velocity assignment",
+                                 0x1d37a3e:"adjusted velocity",0x1d37a55:"direct adjustment"}.get(row["siteRva"],"unknown")
+            if row["event"]=="guard":
+                row["guardReason"] = {1:"nonfinite",2:"overspeed"}.get(row["reason"],"unknown")
             module = row["callerModule"]
             if module > 2:
                 row["callerModuleBase"] = module

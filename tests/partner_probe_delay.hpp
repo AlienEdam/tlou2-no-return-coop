@@ -156,9 +156,9 @@ inline void Consumer(){
     }
     returned={1,2,3,std::numeric_limits<float>::infinity()};
     velocity::ReadForProbe(Stock,Partner,2,out.data(),caller);
-    Require(out==std::array<float,4>{},"nonfinite SIMD direction lane");
+    Require(out==returned,"the three-component query preserves the spare SIMD lane");
     returned={6,0,8,0};velocity::ReadForProbe(Stock,Partner,2,out.data(),caller);
-    Require(out==returned&&velocity::nonfinite.calls==nonfinite+3,"limit and ordinary bytes preserved");
+    Require(out==returned&&velocity::nonfinite.calls==nonfinite+2,"limit and ordinary bytes preserved");
     auto journal=std::make_unique<velocity::Journal>();
     const velocity::Identity id{1,2,3,4,5,6,7};
     auto writer=velocity::Start(id,velocity::Event::WriterAfter,21);
