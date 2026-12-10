@@ -3,6 +3,7 @@
 #include "human_melee_hooks.hpp"
 #include "clicker_reaction.hpp"
 #include "gunshot_trace.hpp"
+#include "finisher_presentation.hpp"
 
 namespace standalone::melee_trace {
 // These bounded reads use only the live, pinned call's own input or result. A failed copy is missing evidence.
@@ -317,10 +318,12 @@ inline unsigned char __fastcall HitHook(U ctl,U event,U outA,U outB){
     Call c(TakeHit,ctl,event,outA,outB,_ReturnAddress());
     auto* w=clicker_reaction::observing.Get();U body{};
     const auto* shot=gunshot_trace::active.Get();
-    const bool haveActor=(w||shot)&&ctl&&Argument(ctl+8,body);
+    const bool watchFinisher=finisher_presentation::ownsDeath&&finisher_presentation::watchHitReaction;
+    const bool haveActor=(w||shot||watchFinisher)&&ctl&&Argument(ctl+8,body);
+    const auto finisher=haveActor&&watchFinisher?finisher_presentation::watchHitReaction(body):finisher_presentation::Entry{};
     const bool tracing=haveActor&&shot&&shot->victim==body;
     clicker_reaction::Sample passive{};
-    const bool needsSample=tracing&&(!w||w->body!=body||w->fiber!=Word(GetCurrentFiber()));
+    const bool needsSample=(tracing||finisher.wire)&&(!w||w->body!=body||w->fiber!=Word(GetCurrentFiber()));
     if(needsSample){passive.body=body;passive.fiber=Word(GetCurrentFiber());w=&passive;}
     const bool scoped=haveActor&&w&&w->fiber==Word(GetCurrentFiber())&&body==w->body;
     if(scoped){w->onset=GetTickCount64();w->controller=ctl;w->descriptor=w->symbol=0;w->committed=false;}
@@ -335,6 +338,7 @@ inline unsigned char __fastcall HitHook(U ctl,U event,U outA,U outB){
     U committed{},symbol{};
     if(scoped&&w->controller==ctl&&w->descriptor&&Argument(ctl+0x758,committed)&&committed==w->descriptor&&
        Argument(committed,symbol)&&symbol==w->symbol)w->committed=true;
+    if(finisher.wire&&scoped&&w->committed)finisher_presentation::ledger.Reaction(finisher);
     if(tracing){
         gunshot_trace::journal.Note(shot->token,w->committed?"reaction committed":"reaction without a committed clip",w->symbol);
         if(w->committed)gunshot_trace::journal.Selected(shot->token,ctl,w->descriptor,w->symbol,GetTickCount64());

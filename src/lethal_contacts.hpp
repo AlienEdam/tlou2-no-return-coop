@@ -111,6 +111,16 @@ ShotPrecondition BindFinisher(unsigned index,const Key& key,std::uintptr_t body,
     s.key=key;s.verifiedBody=body;s.hit=event.blow;s.serial=event.serial;s.ambiguous=false;s.waiting=0;
     return P::None;
 }
+// A health-only entry returned with a fresh positive HP read. Release only its own
+// claim so the existing stock fallback can service this exact survivor.
+inline bool ReleaseSurvivingDebit(unsigned index,const Key& key,std::uint64_t serial){
+    std::lock_guard guard(lock);
+    if(index>=slots.size())return false;
+    auto& slot=slots[index];
+    if(slot.key!=key||!slot.issued||slot.pendingShot||!serial||slot.serial!=serial)return false;
+    slot.issued=false;
+    return true;
+}
 inline bool Claim(unsigned index,const Key& key){
     std::lock_guard guard(lock);auto* s=Bound(index,key);
     if(!s||s->issued)return false;

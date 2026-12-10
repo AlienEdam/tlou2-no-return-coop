@@ -141,8 +141,13 @@ inline void ObserveDeadDraw(mem::Handle h,const nr_enemy::View& row,const Visibi
     ++r->draws;r->pose=pose;r->last=now;r->core=hash;r->frame=s.frame;
     const auto program=programs[i].load();
     enemy_animation::Map mapped{};unsigned mapIndex{};
-    if(!r->clip&&program.clip&&!enemy_animation::Find(w.who.actor,0,0,mapIndex,mapped)&&
+    if((!r->clip||finisher_presentation::ownsDeath)&&program.clip&&!enemy_animation::Find(w.who.actor,0,0,mapIndex,mapped)&&
        gunshot_draw::ProgramCompleted(Lane(i),program.graph,w.rig,s.frame)){
-        r->clip=program.clip;r->clipFrame=s.frame;r->clipTick=now;
+        if(!r->clip){r->clip=program.clip;r->clipFrame=s.frame;r->clipTick=now;}
+        if(finisher_presentation::ownsDeath){
+            const auto& k=w.who;
+            finisher_presentation::ledger.DeadClip({{k.room.hostBoot,k.room.guestBoot,k.room.run,k.room.encounter},
+                {k.spawner,k.occurrence,k.guestId,k.hostId},k.room.book,k.generation},program.clip);
+        }
     }
 }

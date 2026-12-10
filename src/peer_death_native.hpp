@@ -117,8 +117,35 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
                 fp::ledger.Track(presentationKey,contactSerial,copied.wire,contact.cause,GetTickCount64());
                 float hp=-1;std::uintptr_t component{};
                 if(!guest_combat::ReadHealth(base,subject,subjectBody,target.component,component,hp))hp=-1;
-                if(PlayingVictimOwnsDeath(context,target,copied,contactSerial,hp,current(false,subject.handle.generation),GetTickCount64())){
-                    ej::DeathAttempt waitingForClip{};waitingForClip.held=true;waitingForClip.recheckBeforeDamage=true;return waitingForClip;
+                const auto check=[&]{
+                    const auto live=CurrentLink();
+                    const bool bound=live.Same(initial)&&live.Fresh(GetTickCount64())&&version==scopeVersion.load()&&
+                        worldActive&&native_join::shared.actorAllowed&&!native_join::practiceProfile&&
+                        peer_death_damage::Resolve(base,id)==target.body&&target.Same()&&peer_death_damage::Supported(base,target)&&
+                        current(false,subject.handle.generation);
+                    return PlayingVictimOwnsDeath(context,target,copied,contactSerial,hp,bound,GetTickCount64());
+                };
+                auto plan=check();
+                if(plan.waiting){ej::DeathAttempt waiting{};waiting.held=true;waiting.recheckBeforeDamage=true;return waiting;}
+                if(plan.debit&&current(true,subject.handle.generation)){
+                    using P=hits::ShotPrecondition;
+                    if(verifiedBody==subjectBody)lethal_contacts::CheckDeathBinding(row.slot,blowKey,verifiedBody);
+                    const auto claim=lethal_contacts::ClaimShot(row.slot,blowKey,contactSerial,[&]{
+                        float latest{};std::uintptr_t storage{};
+                        plan=check();
+                        return plan.debit&&guest_combat::ReadHealth(base,subject,subjectBody,target.component,storage,latest)&&latest==hp?
+                            P::None:P::HpChanged;
+                    },[&]{return current(false,subject.handle.generation,true);});
+                    if(claim==P::None){
+                        ej::DeathAttempt settled{};settled.issued=true;
+                        const bool zero=DebitFinisher(target,copied,contactSerial,hp,plan.phase,settled.damage);
+                        if(!zero&&settled.damage.after&&*settled.damage.after>0&&target.Same()&&
+                           lethal_contacts::ReleaseSurvivingDebit(row.slot,blowKey,contactSerial)){
+                            current(false,subject.handle.generation,false,true);
+                            settled.issued=false;settled.recheckBeforeDamage=true;
+                        }
+                        return settled;
+                    }
                 }
             }
         }

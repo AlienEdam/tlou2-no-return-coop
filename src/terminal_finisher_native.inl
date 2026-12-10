@@ -49,34 +49,101 @@ inline void ObserveReturnedPhysicalInput(std::uintptr_t body){
             return FinisherPhysical(target)==tf::Physical::Released;
         },GetTickCount64());
 }
-// Called before either stock entry point, including the generic peer-death cancellation.
-inline bool PlayingVictimOwnsDeath(void* context,const peer_death_damage::Target& target,
-        const finisher_presentation::Entry& e,std::uint64_t hit,float hp,bool bound,std::uint64_t now){
-    namespace fp=finisher_presentation;namespace mem=native_join::native;
-    if(!fp::ownsDeath||!e.wire||!e.clip.action)return false;
-    const char* why=nullptr;
-    victim_roots::Action action{};std::array<mem::Handle,4> roles{};std::uint64_t clip{};
+// Evaluate in retail read order. A readable empty controller is distinct from an unreadable actor.
+inline const char* VictimClipCheck(const guest_combat::Actor& actor,std::uintptr_t body,
+        const finisher_presentation::Clip& expected,victim_roots::Action& action){
+    namespace mem=native_join::native;
+    if(!victim_roots::ReadCurrent(actor,body,action))return "victim current action unreadable";
+    if(!action.instance)return "victim current action empty";
+    if(action.instance!=expected.action)return "victim action instance changed";
+    if(action.name!=expected.move)return "victim action name changed";
+    if(action.generation!=expected.generation)return "victim action generation changed";
+    std::array<mem::Handle,4> roles{};
+    if(!mem::Read(action.instance+0x1108,roles))return "victim role handles unreadable";
+    if(!victim_roots::SameHandle(roles[1],actor.handle))return "victim role handle changed";
+    if(!victim_roots::SameHandle(roles[0],mem::Seat(1)))return "partner role handle changed";
+    if(!victim_roots::NoActor(roles[2]))return "third role occupied";
+    if(!victim_roots::NoActor(roles[3]))return "fourth role occupied";
+    const auto definition=tw_player_dodge_root::CurrentDefinition(action);
+    if(!definition)return "victim definition unavailable";
+    std::uint64_t clip{};
+    if(!victim_roots::RoleClip(definition,1,clip))return "victim role clip unreadable";
+    return clip==expected.clip?nullptr:"victim role clip changed";
+}
+inline void ObserveReplicaLethalStep(const guest_combat::Actor& actor,std::uintptr_t component){
+    namespace fp=finisher_presentation;
+    const auto now=GetTickCount64();const auto link=CurrentLink();
+    if(!link.Fresh(now))return;
+    const auto e=fp::ledger.ForComponent(component,guest_combat::Scope(link),now);
+    if(!e.wire||actor.id!=(link.host?e.key.target.hostId:e.key.target.guestId)||
+       actor.handle.slot!=e.clip.slot||actor.handle.generation!=e.key.generation)return;
+    victim_roots::Action action{};
+    if(!VictimClipCheck(actor,native_join::native::Resolve(actor.handle),e.clip,action))
+        fp::ledger.LethalStep(e,now);
+}
+struct VictimDeathPlan {bool waiting{},debit{};float phase{-1};};
+template<class Released,class Check,class Phase,class Stable>
+inline VictimDeathPlan PlanVictimDeath(const peer_death_damage::Target& target,
+        const finisher_presentation::Entry& e,std::uint64_t hit,float hp,bool bound,std::uint64_t now,
+        Released released,Check check,Phase readPhase,Stable stable){
+    namespace fp=finisher_presentation;
+    if(!fp::ownsDeath||!e.wire||!e.clip.action||e.fallback||e.issued||!hit||(e.hit&&hit!=e.hit))return {};
     const auto& actor=target.actor;
-    if(!bound||!target.Same()||actor.handle.slot!=e.clip.slot||actor.handle.generation!=e.key.generation)
-        why="binding or connection changed";
-    else if(hp==0)return fp::ledger.Hold(e,hit,now,true,nullptr);
+    const char* why=nullptr;float phase=-1;
+    if(!bound)why="connection or roster changed";
+    else if(!target.Same())why="target binding changed";
+    else if(actor.handle.slot!=e.clip.slot)why="victim slot changed";
+    else if(actor.handle.generation!=e.key.generation)why="victim generation changed";
+    else if(target.component!=e.clip.component)why="health component changed";
+    else if(hp==0)return {e.debitZero||fp::ledger.Hold(e,hit,now,true,nullptr)};
     else if(!(hp>0))why="health unavailable";
-    else if(FinisherPhysical(target)!=terminal_finisher::Physical::Released)why="physical role or unavailable";
-    else if(!victim_roots::ReadCurrent(actor,target.body,action)||action.instance!=e.clip.action||
-       action.name!=e.clip.move||action.generation!=e.clip.generation||!mem::Read(action.instance+0x1108,roles)||
-       roles[1]!=actor.handle||roles[0]!=mem::Seat(1)||!victim_roots::NoActor(roles[2])||!victim_roots::NoActor(roles[3])||
-       !victim_roots::RoleClip(tw_player_dodge_root::CurrentDefinition(action),1,clip)||clip!=e.clip.clip)why="victim action interrupted";
+    else if(e.debitTick)why="previous health debit";
+    else if(!released())why="physical role or unavailable";
     else{
-        const auto phase=bystander::clips::Script{base,context}.CurrentPhase(actor.id,clip);
-        if(!phase||!std::isfinite(*phase)||*phase<0)why="victim phase unavailable";
-        else if(*phase>=1.f)why="victim clip ended";
-        else{
-            victim_roots::Action again{};
-            if(!target.Same()||!victim_roots::ReadCurrent(actor,target.body,again)||again!=action)
-                why="victim action changed during phase readback";
+        victim_roots::Action action{};
+        why=check(action);
+        fp::ledger.Checked(e,why,now);
+        // A completed, suppressed stock step belongs to this allocation even after its
+        // controller retires. A replacement action, life, component or partner cannot inherit it.
+        const bool retired=why&&std::string_view(why)=="victim current action empty"&&e.lethalStep;
+        if(!why||retired){
+            if(now<e.clip.started||now-e.clip.started>=e.clip.length+250)why="clip deadline";
+            else if(!guest_combat::originalHealth)why="stock health method unavailable";
+            else if(retired)return {false,true};
+            else{
+                const auto measured=readPhase();
+                if(!measured)why="victim phase unavailable";
+                else if(!target.Same()||!stable(action))
+                    why="victim action changed during phase readback";
+                else{phase=*measured;return {false,true,phase};}
+            }
         }
     }
-    return fp::ledger.Hold(e,hit,now,false,why);
+    fp::ledger.Checked(e,why,now);
+    fp::ledger.Hold(e,hit,now,false,why);
+    return {};
+}
+inline VictimDeathPlan PlayingVictimOwnsDeath(void* context,const peer_death_damage::Target& target,
+        const finisher_presentation::Entry& e,std::uint64_t hit,float hp,bool bound,std::uint64_t now){
+    return PlanVictimDeath(target,e,hit,hp,bound,now,
+        [&]{return FinisherPhysical(target)==terminal_finisher::Physical::Released;},
+        [&](auto& action){return VictimClipCheck(target.actor,target.body,e.clip,action);},
+        [&]{return bystander::clips::Script{base,context}.CurrentPhase(target.actor.id,e.clip.clip);},
+        [&](const auto& action){victim_roots::Action again{};return victim_roots::ReadCurrent(target.actor,target.body,again)&&again==action;});
+}
+// The authenticated owner already observed the lethal frame. Reproduce just the stock health
+// call with the victim role still attached. Both callers hold the same one-shot claim as stock.
+inline bool DebitFinisher(const peer_death_damage::Target& target,const finisher_presentation::Entry& e,
+        std::uint64_t hit,float hp,float phase,encounter_join::PeerDeathDamage& receipt){
+    namespace gc=guest_combat;
+    const HealthScope mirror(target.actor.id);const gc::ScopedDebit signedHit(target.component);
+    gc::originalHealth(reinterpret_cast<void*>(target.component),hp,0,0,1,0);
+    float after{};std::uintptr_t component{};
+    const bool read=target.Same()&&gc::ReadHealth(base,target.actor,target.body,target.component,component,after);
+    receipt={hp,static_cast<int>(std::ceil(hp)),read?std::optional<int>{static_cast<int>(std::ceil(after))}:std::nullopt};
+    const bool zero=read&&after==0;
+    finisher_presentation::ledger.Debit(e,hit,GetTickCount64(),phase,zero);
+    return zero;
 }
 template<class Current>
 encounter_join::DeathAttempt ServiceTerminalFinisher(Game& game,const nr_enemy::View& row,const nr_enemy::Link& link,Current current){
@@ -123,9 +190,10 @@ encounter_join::DeathAttempt ServiceTerminalFinisher(Game& game,const nr_enemy::
     if(fp::stageFirst&&hp>0&&currentBody()&&FinisherPhysical(target)==tf::Physical::Released&&
        fp::ledger.Pending(key,wire,now,true)){result.held=true;return result;}
     if(fp::stageFirst)fp::ledger.SettledStage(key,wire,now,c.event.serial);
-    if(fp::ownsDeath&&PlayingVictimOwnsDeath(game.context,target,fp::ledger.ForDeath(key,wire,c.event.blow.cause),c.event.serial,hp,currentBody(),now)){
-        result.held=true;return result;
-    }
+    const auto entry=fp::ownsDeath?fp::ledger.ForDeath(key,wire,c.event.blow.cause):fp::Entry{};
+    const auto plan=entry.wire?PlayingVictimOwnsDeath(game.context,target,entry,c.event.serial,hp,currentBody(),now):VictimDeathPlan{};
+    if(plan.waiting){result.held=true;return result;}
+    bool usedDebit=false;
     result.issued=tf::Service(row.slot,c,live,hp,continuity,roles,[&](const lethal_contacts::Key& key,auto safe,P& why,bool& zero){
         const bool prepareRagdoll=role==tf::Physical::Released;
         const auto fresh=[&]{
@@ -143,6 +211,20 @@ encounter_join::DeathAttempt ServiceTerminalFinisher(Game& game,const nr_enemy::
             });
             return why==P::None;
         };
+        if(plan.debit&&role==tf::Physical::Released&&fresh()){
+            const auto verify=PlayingVictimOwnsDeath(game.context,target,entry,c.event.serial,hp,currentBody(),GetTickCount64());
+            if(verify.debit&&claim()){
+                zero=DebitFinisher(target,entry,c.event.serial,hp,verify.phase,result.damage);
+                if(!zero&&result.damage.after&&*result.damage.after>0&&target.Same()&&
+                   lethal_contacts::ReleaseSurvivingDebit(row.slot,key,c.event.serial)){
+                    current(false,life.generation,false,true);
+                    return false;
+                }
+                usedDebit=true;
+                return true;
+            }
+            if(why!=P::None)return false;
+        }
         bool returned=false,writerZero=false;
         const bool entered=lethal_blow::Apply(base,game,target,link,c.event.blow,fresh,result.damage,
             []{return true;},[]{},claim,key,&returned,&why,&writerZero,prepareRagdoll);
@@ -150,8 +232,8 @@ encounter_join::DeathAttempt ServiceTerminalFinisher(Game& game,const nr_enemy::
         if(zero&&role==tf::Physical::Target)tf::releases.Arm(row.slot,life,c.event.serial,captured);
         return entered;
     },now);
-    if(result.issued&&fp::ownsDeath)fp::ledger.Issued(key,wire);
-    if(result.issued&&(fp::stageFirst||fp::ownsDeath))fp::ledger.Track(key,c.event.serial,wire,c.event.blow.cause,now,true);
+    if(result.issued&&!usedDebit&&fp::ownsDeath)fp::ledger.Issued(key,wire);
+    if(result.issued&&(fp::stageFirst||fp::ownsDeath))fp::ledger.Track(key,c.event.serial,wire,c.event.blow.cause,now,!usedDebit);
     result.held=!result.issued;
     return result;
 }

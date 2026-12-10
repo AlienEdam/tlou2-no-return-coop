@@ -2874,7 +2874,8 @@ inline void Script(void* context,Id now,bool held){
                         victim_roots::Action victim{};
                         std::array<mem::Handle,4> roles{};Id actual{};
                         if(victim_roots::ReadCurrent(p.defender,p.defenderBody,victim)&&victim.instance&&victim.generation&&
-                           mem::Read(victim.instance+0x1108,roles)&&roles[0]==p.attacker.handle&&roles[1]==p.defender.handle&&
+                           mem::Read(victim.instance+0x1108,roles)&&victim_roots::SameHandle(roles[0],p.attacker.handle)&&
+                           victim_roots::SameHandle(roles[1],p.defender.handle)&&
                            victim_roots::RoleClip(tw_player_dodge_root::CurrentDefinition(victim),1,actual)&&actual&&(!next.performers||actual==next.performers->infected.clip)){
                             const auto clip=actual;
                             std::uintptr_t hpComponent{};float hp{};

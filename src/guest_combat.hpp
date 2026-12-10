@@ -45,6 +45,7 @@ using HealthSet=void(__fastcall*)(void*,int);
 using Throw=std::uintptr_t(__fastcall*)(std::uint64_t,std::uintptr_t,const void*,const void*,const void*,std::uint64_t,
     std::uint64_t,bool,std::uint64_t,std::uint64_t,bool,bool,bool);
 inline HealthDamage originalHealth{};
+inline void (*observeReplicaLethalStep)(const Actor&,std::uintptr_t){};
 inline HealthPredict originalPredict{};
 inline HealthSet originalSet{};
 inline Throw originalThrow{};
@@ -367,7 +368,18 @@ inline bool HoldUnownedTerminal(std::uintptr_t component,float amount,bool absol
 }
 inline void HealthHookImplementation(void* component,float amount,std::uint8_t a,std::uint8_t b,std::uint8_t c,std::uint8_t d, void* callerAddress){
     const auto body=reinterpret_cast<std::uintptr_t>(component);
-    if(amount>0.f&&ReplicaMarker::Owns(body))return;
+    if(amount>0.f&&ReplicaMarker::Owns(body)){
+        if(finisher_presentation::ownsDeath&&observeReplicaLethalStep&&
+           r15_host_audio::Finishing(reinterpret_cast<std::uintptr_t>(callerAddress)-native::game,a,b,c,d)){
+            const auto saved=GetLastError();
+            float hp{};std::uintptr_t componentRead{};
+            const auto victim=ReplicaMarker::active->target;
+            if(ReadHealth(native::game,victim,native::Resolve(victim.handle),body,componentRead,hp)&&
+               hp>0&&std::isfinite(amount)&&amount>=hp)observeReplicaLethalStep(victim,body);
+            SetLastError(saved);
+        }
+        return;
+    }
     if(ReactionDebit::active){
         const auto saved=GetLastError();
         const bool blockedDebit=ReactionDebit::Block(body,reinterpret_cast<std::uintptr_t>(callerAddress)-native::game,amount);
