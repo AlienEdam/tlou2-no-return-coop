@@ -1,0 +1,298 @@
+"""Read the two closed human-melee journals against their original drawn-rig scorecard."""
+import argparse
+from bisect import bisect_left
+from collections import Counter, defaultdict
+from math import acos, degrees, dist, isfinite, sqrt
+from pathlib import Path
+import tempfile
+
+from human_melee_actions import launches, save
+from human_melee_motion import measure
+
+CLASSES = ("P1 attacks human", "human attacks P1", "P2 attacks human", "human attacks P2")
+DROPS = ("action capacity", "writer capacity", "contended", "watch capacity", "frame capacity", "binding lost")
+POSITION_M, ANGLE_DEG = .15, 8.
+
+
+def identity(row):
+    player = 1 if bool(row["host"]) == (row["seat"] == 0) else 2
+    return CLASSES[2 * (player - 1) + row["playerRole"]]
+
+
+def pose(value):
+    return (isinstance(value, (list, tuple)) and len(value) == 7 and all(isfinite(x) for x in value)
+            and abs(sum(x*x for x in value[3:]) - 1) < .02)
+
+
+def product(a, b):
+    x, y, z, w = a
+    i, j, k, r = b
+    return (w*i+x*r+y*k-z*j, w*j+y*r+z*i-x*k, w*k+z*r+x*j-y*i, w*r-x*i-y*j-z*k)
+
+
+def unit(q):
+    n = sqrt(sum(v*v for v in q))
+    return tuple(v/n for v in q)
+
+
+def relative(anchor, point):
+    x, y, z, w = unit(anchor[3:])
+    inverse = (-x, -y, -z, w)
+    delta = tuple(a-b for a, b in zip(point[:3], anchor[:3]))
+    xyz = product(product(inverse, (*delta, 0)), (x,y,z,w))[:3]
+    return (*xyz, *product(inverse, unit(point[3:])))
+
+
+def close(a, b):
+    if not pose(a) or not pose(b):
+        return False
+    dot = abs(sum(x*y for x, y in zip(unit(a[3:]), unit(b[3:]))))
+    return dist(a[:3], b[:3]) <= POSITION_M and degrees(2*acos(min(1., dot))) <= ANGLE_DEG
+
+
+def store_key(c):
+    return (tuple(c["binding"]), tuple(c["segment"]), c["generation"], c["beginUs"], c["endUs"],
+            c["firstFrame"], c["lastFrame"], c["matrix"], c["site"], c["callerRva"], c["submittedInWorld"],
+            *(tuple(c[k]) if c[k] is not None else None for k in ("before", "after", "submitted", "otherAtEntry")))
+
+
+class Evidence:
+    def __init__(self):
+        self.events = defaultdict(list)
+        self.drops = defaultdict(Counter)
+        self.batches = Counter()
+        self.steps, self.corpses = [], []
+
+    def batch(self, batch, source, host, writers, lives):
+        ext = batch.get("humanMeleeTrace")
+        if ext is None:
+            return
+        seat = source[0]
+        if ext.get("v") != 1 or len(ext["drops"]) != len(DROPS) or any(n < 0 for n in ext["drops"]):
+            raise ValueError("invalid human trace schema or drop counts")
+        self.batches[seat] += 1
+        self.drops[seat].update(dict(zip(DROPS, ext["drops"])))
+        for row in ext["events"]:
+            life = tuple(row["life"])
+            if (len(life) != 8 or not all(life[:5]+life[6:]) or bool(row["host"]) != host or
+                    row["seat"] not in (0,1) or row["playerRole"] not in (0,1) or row["us"] <= 0):
+                raise ValueError("invalid human trace life, seat or timestamp")
+            # Preserve out-of-scorecard actions. They cannot establish measured separation.
+            self.events[seat, life].append(row)
+        for s in ext["stores"]:
+            life, body, handle, gen, rig, model, seg, first, last, lo, hi, site, caller, matrix, world, a, b, submitted, other = s
+            key = tuple(life)
+            if key not in lives:
+                continue
+            c = dict(binding=(body,handle,rig,model), generation=gen, segment=(*source,seg), firstFrame=first,
+                     lastFrame=last, beginUs=lo, endUs=hi, site=site, callerRva=caller, matrix=bool(matrix),
+                     submittedInWorld=bool(world), before=a, after=b, submitted=submitted, otherAtEntry=other,
+                     navigationResult=None)
+            c["reserved"] = True
+            writers[key].append(c)
+
+    @staticmethod
+    def distinct_stores(calls):
+        regular=[c for c in calls if not c.get("reserved")]
+        remaining=Counter(map(store_key,regular))
+        for c in calls:
+            if c.get("reserved"):
+                key=store_key(c)
+                if remaining[key]:remaining[key]-=1
+                else:regular.append(c)
+        return regular
+
+    def motion(self, seat, life, local, peer, fit, steps, corpses):
+        for s in steps:
+            self.steps.append(dict(seat=seat, life=life, **s))
+        self.corpses.append(dict(seat=seat, life=life, **corpses))
+        for e in self.events.get((seat, life), ()):
+            if not e["call"] or e["event"] not in ("entry","contact","release") or not fit:
+                continue
+            role = e["roles"][1-e["playerRole"]]
+            i = bisect_left(local.times, e["us"])
+            nearest = local.rows[max(0,i-1):i+1]
+            if not nearest or not all(d.gen == role[3] and d.binding[:2] == (role[0],role[2]) for d in nearest):
+                continue
+            segment = nearest[0].segment
+            if any(d.segment != segment for d in nearest):
+                continue
+            space = local.at(e["us"],0,segment)
+            remote_time = fit.host_time(e["us"],segment)
+            other = peer.at(*remote_time) if remote_time else None
+            if space and other:
+                e["drawnGapM"] = dist(space[0],other[0])
+
+
+def roles_at(row):
+    return [dict(body=r[0], entity=r[1], handle=r[2], generation=r[3], controller=r[4], allocation=r[5],
+                 allocationGeneration=r[6], move=r[7], clip=r[8], ordered=bool(r[9]), resource=r[10], pose=r[11])
+            for r in row["roles"]]
+
+
+def summarize(seat, events):
+    entries = [e for e in events if e["event"] == "entry"]
+    first = (entries or events)[0]
+    returns = [e for e in events if e["event"] == "return"]
+    result = (returns or [first])[0]
+    life = tuple(first["life"])
+    player = first["playerRole"]
+    roles = roles_at(result)
+    issues = []
+    if len(entries) != 1 or len(returns) != 1:
+        issues.append("missing or ambiguous selected entry/stock return")
+    alloc, gen = result["allocation"], result["generation"]
+    if not alloc or not gen:
+        issues.append("stock returned no verified allocation")
+    valid_bindings = [(r["body"],r["entity"],r["handle"],r["generation"]) for r in roles]
+    if any(not all(b) for b in valid_bindings) or valid_bindings[0][0] == valid_bindings[1][0]:
+        issues.append("invalid ordered bodies")
+    if roles[1-player]["entity"] != life[6 if first["host"] else 7]:
+        issues.append("human entity differs from this life")
+    def bound(e):
+        return [(r[0],r[1],r[2],r[3]) for r in e["roles"]] == valid_bindings
+    if any(not bound(e) or identity(e)!=identity(first) or e["move"]!=first["move"] for e in events):
+        issues.append("roles, generation or move changed within call")
+    wires = {tuple(e["wire"]) for e in events if e["event"] == ("signed" if first["seat"]==0 else "return") and
+             e["allocation"] == alloc and e["generation"] == gen and e["wire"][0] and e["wire"][1] and e["wire"][3]==first["move"]}
+    wire = next(iter(wires)) if len(wires)==1 else None
+    if not wire:
+        issues.append(result.get("reason") or "no unique signed stage")
+    offsets, reference = [], None
+    for i, r in enumerate(roles):
+        if (not r["ordered"] or r["allocation"] != alloc or r["allocationGeneration"] != gen or
+                not r["controller"] or r["move"] != first["move"] or not r["clip"]):
+            issues.append(f"role {i} lacks matching controller, allocation or clip")
+        layers = [e for e in events if e["event"]=="clip" and bound(e) and e["actor"]==r["body"] and
+                  e["allocation"]==alloc and e["generation"]==gen and e["clip"]==r["clip"] and
+                  e["roles"][i][5:10]==[alloc,gen,r["move"],r["clip"],1] and
+                  e["reason"]=="stock animation begin returned"]
+        r["resource"] = max((e["roles"][i][10] for e in layers),default=0)
+        if r["resource"] != 2:
+            issues.append(f"role {i} " + ("stock lookup failed for body" if r["resource"]==1 else "resource unobserved"))
+        channels = [e for e in events if e["event"]=="alignment" and bound(e) and e["actor"]==r["entity"] and
+                    e["clip"]==r["clip"] and e["phase"]==0 and e["roles"][i][5:10]==[alloc,gen,r["move"],r["clip"],1]
+                    and pose(e["locator"]) and pose(e["reference"])]
+        draws = [e for e in events if e["event"]=="firstDraw" and bound(e) and e["actor"]==r["body"] and
+                 e["allocation"]==alloc and e["generation"]==gen and e["reason"]!="draw rotation unavailable" and pose(e["locator"])]
+        if not channels or not draws:
+            issues.append(f"role {i} lacks authored alignment or first completed draw")
+            offsets.append(None)
+            continue
+        anchor, target = channels[0]["reference"], channels[0]["locator"]
+        # The original descriptor reference and both stock channel inputs must agree.
+        if not close(first.get("reference"),anchor) or (reference is not None and not close(reference,anchor)):
+            issues.append("the two stock roles do not share the selected reference")
+        reference = anchor
+        if any(not close(e["locator"],target) or not close(e["reference"],anchor) for e in channels):
+            issues.append(f"role {i} has ambiguous channel results")
+        if not close(target, first["roles"][i][11]) or not close(target,draws[0]["locator"]):
+            issues.append(f"role {i} entry or drawn pose misses the authored frame")
+        offsets.append(relative(anchor,target))
+    gaps = {name:[e.get("drawnGapM") for e in events if e["event"]==name] for name in ("entry","contact","release")}
+    return dict(seat=seat, physical=first["seat"]==0, host=bool(first["host"]), actionClass=identity(first),
+                call=first["call"], life=life, move=first["move"], route=first["route"], roles=roles, wire=wire,
+                allocation=alloc, generation=gen, reference=reference, offsets=offsets, issues=issues, gapsM=gaps,
+                fromUs=first["us"], untilUs=max(e["us"] for e in events), selector=result.get("reason") or None)
+
+
+def assess(data, totals, statuses):
+    actions = []
+    for (seat,_), rows in data.events.items():
+        calls = defaultdict(list)
+        for e in rows:
+            if e["call"]:
+                calls[e["call"]].append(e)
+        actions.extend(summarize(seat,events) for events in calls.values())
+    summaries = {}
+    for name in CLASSES:
+        cases = [a for a in actions if a["actionClass"]==name]
+        physical = [a for a in cases if a["physical"]]
+        observers = [a for a in cases if not a["physical"]]
+        results, matched = [], set()
+        role = "host" if "P1" in name else "guest"
+        owner = next(s for s,status in statuses.items() if status["role"]==role)
+        for a in physical:
+            candidates = [o for o in observers if a["wire"] and o["wire"]==a["wire"] and o["seat"]!=a["seat"] and o["life"]==a["life"]]
+            unique = sum(p["life"]==a["life"] and p["wire"]==a["wire"] for p in physical)==1
+            b = candidates[0] if len(candidates)==1 and unique else None
+            reasons = list(a["issues"])
+            if a["seat"]!=owner: reasons.append("unexpected physical owner")
+            if b is None:
+                reasons.append("no unique observer return for the full signed stage and life")
+            else:
+                matched.add((b["seat"],b["call"]))
+                reasons += b["issues"]
+                for i,(x,y) in enumerate(zip(a["roles"],b["roles"])):
+                    if (x["move"],x["clip"])!=(y["move"],y["clip"]):
+                        reasons.append(f"role {i} differs across seats")
+                    if not close(a["offsets"][i],b["offsets"][i]):
+                        reasons.append(f"role {i} authored offsets disagree")
+                if not close(a["reference"],b["reference"]):
+                    reasons.append("owner and observer reference frames disagree")
+            results.append(dict(ownerAction=a, observerAction=b, decision="would-refuse" if reasons else "would-place",
+                                reasons=list(dict.fromkeys(reasons))))
+        extra = [b for b in observers if (b["seat"],b["call"]) not in matched]
+        complete = bool(results) and not extra and all(r["decision"]=="would-place" for r in results)
+        summaries[name]=dict(owner=owner, selections=len(cases), physicalActions=len(physical), observingSelections=len(observers),
+                             complete=complete, actions=results, unmatchedObserver=extra)
+    for step in data.steps:
+        tagged = [a for a in actions if a["seat"]==step["seat"] and a["life"]==step["life"] and a["move"]==step["move"]
+                  and a["fromUs"]<=step["us"]<=a["untilUs"] and
+                  any(r["body"]==step["binding"][0] and r["generation"]==step["generation"] for r in a["roles"])]
+        step["class"] = tagged[0]["actionClass"] if len(tagged)==1 else "unassigned"
+        step["call"] = tagged[0]["call"] if len(tagged)==1 else None
+    denom=totals.get("meleeOver2Ms",0)
+    proven=totals.get("strictMs",0)+totals.get("additionalOrderedMs",0)
+    coverage=proven/denom if denom else None
+    lossless=all(data.batches[s] for s in statuses) and not any(sum(c.values()) for c in data.drops.values())
+    passed=bool(lossless and coverage is not None and coverage>=.8 and any(c["complete"] for c in summaries.values()))
+    return dict(gate="PASS" if passed else "FAIL", provedWriterMs=proven, over2Ms=denom, coverage=coverage,
+                traceBatches=dict(data.batches), drops=dict(data.drops), classes=summaries, writerSteps=data.steps, corpses=data.corpses)
+
+
+def display(result):
+    pct=result["coverage"]
+    print(f"r365 gate {result['gate']} | proved writer {result['provedWriterMs']:.3f}/{result['over2Ms']:.3f} ms | "
+          + (f"{pct:.1%}" if pct is not None else "coverage unavailable"))
+    print("Trace batches",result["traceBatches"],"drops",dict(result["drops"]))
+    for name,c in result["classes"].items():
+        print(f"{name}: physical owner {c['owner']}; {c['physicalActions']} physical, {c['observingSelections']} observer; complete={c['complete']}")
+        def row(a):
+            bodies = " / ".join(f"{i}: body {r['body']} entity {r['entity']} generation {r['generation']} "
+                               f"move {r['move']} clip {r['clip']} resource {('unknown','failed','drawable')[r['resource']]}"
+                               for i,r in enumerate(a["roles"]))
+            print(f"  {a['seat']} #{a['call']} {a['route']} {bodies}; stock allocation {a['allocation']}:{a['generation']}; "
+                  f"drawn separation m {a['gapsM']}; selector {a['selector']}")
+        for case in c["actions"]:
+            row(case["ownerAction"])
+            if case["observerAction"]: row(case["observerAction"])
+            print(" ",case["decision"],", ".join(case["reasons"]))
+        for b in c["unmatchedObserver"]:
+            row(b)
+            print("  would-refuse: unmatched observing-seat selection")
+    for step in result["writerSteps"]:
+        print(f"{step['class']} {step['seat']} {step['life']} frame {step['frame']} gap {step['separationM']:.3f} m "
+              f"over {step['overMs']:.3f} ms {step['writer']} proved={step['proved']}")
+    for c in result["corpses"]:
+        print(f"{c['seat']} {c['life']} corpse: last both live {c.get('lastBothAlive')}, first both dead {c.get('firstBothDead')}, "
+              f"later steps {c.get('laterLocalStepsOver1m',[])}")
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    for arg in ("archive","score","scratch"):p.add_argument("--"+arg,required=True,type=Path)
+    p.add_argument("--out",type=Path)
+    opts=p.parse_args()
+    statuses,baseline=launches(opts.archive,opts.score)
+    evidence=Evidence()
+    with tempfile.TemporaryDirectory(dir=opts.scratch) as folder:
+        measured=measure(opts.archive,statuses,baseline,Path(folder),evidence)
+    result=assess(evidence,measured["guestTotals"],statuses)
+    result["motionSHA256"]=measured["inputs"]
+    if opts.out: save(opts.out,result)
+    display(result)
+
+
+if __name__=="__main__":
+    main()

@@ -24,7 +24,7 @@ inline std::atomic<Id> sequence{};
 struct ErrorGuard {DWORD saved=GetLastError();~ErrorGuard(){SetLastError(saved);}};
 
 struct Wire {
-    Id episode{},serial{},phase{},move{},root{},previous{};
+    Id episode{},serial{},phase{},move{},root{},previous{},spawner{},ordinal{},hostId{},guestId{};
     bool operator==(const Wire&)const=default;
 };
 struct Role {
@@ -168,7 +168,9 @@ public:
             w->action=row;w->liveAction=row.event==Event::Selection||row.result!=0;
             w->awaitDraw=w->awaitPlayer=row.event==Event::Returned&&row.result;
         }else if(row.event==Event::Release&&w->action.call==row.call&&
-                 row.roles[0].allocation!=row.result&&row.roles[1].allocation!=row.result)w->liveAction=false;
+                 row.roles[0].allocation!=row.result&&row.roles[1].allocation!=row.result){
+            w->liveAction=w->awaitDraw=w->awaitPlayer=false;
+        }
         else if(row.event==Event::Signed&&w->action.call==row.call)w->action.wire=row.wire;
     }
     std::optional<Record> Action(Id actor,Id allocation=0,bool byEntity=false){
@@ -203,7 +205,7 @@ public:
         if(!w)return;
         if(w->count<FrameLimit)w->pending[w->count++]=s;else ++w->excess;
     }
-    void Draw(const Binding& bound,bool host,Id frame,Id us,bool alive,bool melee,const std::optional<Position>& rig){
+    void Draw(const Binding& bound,bool host,Id frame,Id us,bool alive,bool melee,const std::optional<Position>& rig,const std::optional<std::array<float,4>>& rotation={}){
         std::unique_lock g(lock_,std::try_to_lock);
         if(!g){Lost(Contended);return;}
         auto* w=Find(bound,true);if(!w)return;
@@ -224,7 +226,12 @@ public:
         const auto landmark=[&](Event type,Id number,Id at,const Position& p){
             auto row=w->action;row.event=type;row.life=bound.life;row.host=host;row.frame=number;row.us=at;
             row.actor=row.roles[1-row.playerRole].actor;
-            row.locator=Pose{p[0],p[1],p[2],0,0,0,1};Put(row);
+            row.locator=Pose{p[0],p[1],p[2],0,0,0,1};
+            if(type==Event::FirstDraw){
+                if(rotation)std::copy(rotation->begin(),rotation->end(),row.locator->begin()+3);
+                else row.reason="draw rotation unavailable";
+            }
+            Put(row);
         };
         if(w->awaitDraw&&rig){landmark(Event::FirstDraw,frame,us,*rig);w->awaitDraw=false;}
         if(firstDeath){
@@ -234,6 +241,11 @@ public:
         if(jumped){landmark(Event::DeadStep,frame,us,*rig);w->jump=true;}
         if(alive&&rig)w->sawLive=true;
         w->lastRig=rig;w->lastFrame=frame;w->lastUs=us;w->lastMelee=melee;
+    }
+    bool Pending(){
+        if(!enabled.load(std::memory_order_relaxed))return false;
+        std::lock_guard g(lock_);
+        return !pending_.actions.empty()||!pending_.stores.empty()||std::any_of(losses_.begin(),losses_.end(),[](const auto& n){return n.load()!=0;});
     }
     void Take(Batch& out){
         if(!enabled.load(std::memory_order_relaxed))return;

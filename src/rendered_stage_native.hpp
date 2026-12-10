@@ -161,6 +161,7 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
             d.rig=ordinary_transition::Position(rig.position);
             {
                 const auto& q=rig.rotation;
+                if(human&&human_melee_trace::enabled.load(std::memory_order_relaxed))d.humanTraceRotation=q;
                 const auto x=2.f*(q[0]*q[2]+q[3]*q[1]),z=1.f-2.f*(q[0]*q[0]+q[1]*q[1]);
                 if(std::hypot(x,z)>.0001f){
                     const auto yaw=std::atan2(x,z)*57.2957795f;

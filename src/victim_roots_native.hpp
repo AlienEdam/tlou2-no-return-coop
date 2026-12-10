@@ -389,7 +389,13 @@ inline std::uintptr_t Selected(void* args,bool continuation){
     if(BystanderSelection(args)){SetLastError(error);return 0;}
     if(native_join::practiceProfile||!enemies::worldActive.load(std::memory_order_relaxed))return pass();
     const auto d=ReadDescriptor(args);
-    if(!d.a||!d.b){human_melee_trace::Declined("victim-root selector declined the NPC move or its ordered actors");return pass();}
+    if(!d.a||!d.b){
+        if(const auto selected=human_melee_trace::SelectedHumanAttack()){
+            const bool admitted=melee::VictimRootMove(selected)||stalker_swings::ComboTell(selected)||runner_swing::Part(selected)!=runner_swing::ContactPart::Other;
+            human_melee_trace::Declined(admitted?"victim-root ordered actor admission":"victim-root NPC move-family admission");
+        }
+        return pass();
+    }
     if(coop_revive_target::active.load(std::memory_order_acquire)){
         const auto patients=coop_revive_target::CurrentFrame(GetTickCount64());
         if(coop_revive_target::IsPatient(patients,d.defender)&&coop_revive_target::Hostile(patients,d.a)){
@@ -397,17 +403,18 @@ inline std::uintptr_t Selected(void* args,bool continuation){
         }
     }
     // Only the later observation of a shared native action on the physical victim can publish a catch.
-    if(melee::StandingGrab(d.name))return pass();
+    if(melee::StandingGrab(d.name)){human_melee_trace::Declined("victim-root standing grab waits for a shared physical action");return pass();}
     const auto now=GetTickCount64(),version=enemies::scopeVersion.load();
     const auto link=enemies::CurrentLink();
-    if(!link.Fresh(now))return pass();
+    if(!link.Fresh(now)){human_melee_trace::Declined("victim-root link is stale");return pass();}
     const auto route=RouteFor(link.host,d.b,mem::Player(0),mem::Player(1));
-    if(route==Route::Stock)return pass();
+    if(route==Route::Stock){human_melee_trace::Declined("victim-root victim seat has no signed route");return pass();}
     const auto attacker=guest_combat::Identify(d.a),defender=guest_combat::Identify(d.b);
     const auto v=enemies::FindLocal(attacker.id);
     const Pair pair{v.key,v.peerId,attacker,defender,d.a,d.b};
     const bool onPartner=route==Route::HostOffer||route==Route::RemoteGuest;
     if(v.slot>=Slots||!Bound(pair,onPartner?1u:0u,link,version,now)){
+        human_melee_trace::Declined("victim-root attacker or victim failed the current pair binding");
         if(runner_swing::Part(d.name)!=runner_swing::ContactPart::Other){
             OwnerContactDecision row{};
             NoteContactDecision(row,onPartner?1u:0u,link,version,pair,d.name,"contact actors not bound at selection");

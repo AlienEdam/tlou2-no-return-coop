@@ -22,7 +22,7 @@ BEHAVIORS = {int(sid(n)): state for n, state in (
 SETTER = "UpdateRootLocator local pose"
 
 
-def spool(folder, statuses, keys, scratch):
+def spool(folder, statuses, keys, scratch, trace=None):
     """Decode each original JSONL once. Keep one life in memory for subsequent clock joins."""
     clocks = motion.Capture()
     paths = {}
@@ -52,6 +52,8 @@ def spool(folder, statuses, keys, scratch):
                         for sent, sides in exchanges.items():
                             clocks.clocks[room][sent][host].extend(sides[host])
                     writers = part.host_writers if host else part.writers
+                    if trace is not None:
+                        trace.batch(batch, source, host, writers, keys)
                     for key in (part.draws.keys() | writers.keys()) & keys:
                         tag = (seat, key)
                         if tag not in streams:
@@ -155,7 +157,7 @@ def ordered_stores(prev, draw, calls):
     return changed_body == changed_matrix == 1 and same(body, draw.body) and same(matrix, draw.rig)
 
 
-def analyze_side(reference, peer_ref, labels, peer_labels, fit, writers):
+def analyze_side(reference, peer_ref, labels, peer_labels, fit, writers, writer_steps=None):
     spans, totals = [], Counter()
     corpses, steps = {}, []
     both_dead_gaps = []
@@ -233,10 +235,15 @@ def analyze_side(reference, peer_ref, labels, peer_labels, fit, writers):
                         reason += " / unchanged drawn root"
                     span["writerMs"][reason] += over
                     strict = (body == "native local" and site == SETTER and not same(prev.rig, d.rig))
+                    ordered = not strict and body == "native local" and ordered_stores(prev, d, chain["calls"])
+                    if writer_steps is not None:
+                        writer_steps.append(dict(frame=d.frame, previousFrame=prev.frame, us=d.us, move=move,
+                            generation=d.gen, binding=d.binding, overMs=over, separationM=gap,
+                            writer=reason, proved=bool(strict or ordered), ordered=bool(ordered)))
                     if strict:
                         span["strictMs"] += over
                         totals["strictMs"] += over
-                    elif body == "native local" and ordered_stores(prev, d, chain["calls"]):
+                    elif ordered:
                         totals["additionalOrderedMs"] += over
                         span["additionalOrderedMs"] = span.get("additionalOrderedMs", 0.) + over
                     if dist(prev.rig, matched_before[0]) <= 2 < dist(d.rig, matched[0]):
@@ -253,9 +260,9 @@ def analyze_side(reference, peer_ref, labels, peer_labels, fit, writers):
                 handles=[[h, g, *t] for (h, g), t in handles.items()])
 
 
-def measure(folder, statuses, baseline, scratch):
+def measure(folder, statuses, baseline, scratch, trace=None):
     keys = {tuple(r["target"]) for r in baseline["identity"]}
-    paths, clocks, hashes = spool(folder, statuses, keys, scratch)
+    paths, clocks, hashes = spool(folder, statuses, keys, scratch, trace)
     lives = []
     guest, = [s for s in statuses if statuses[s]["role"] == "guest"]
     host, = set(statuses) - {guest}
@@ -265,6 +272,8 @@ def measure(folder, statuses, baseline, scratch):
         references, indexes, labels = {}, {}, {}
         for seat in (guest, host):
             reference, calls = read_life(paths.get((seat, key)))
+            if trace is not None:
+                calls = trace.distinct_stores(calls)
             references[seat] = reference
             indexes[seat] = WriterIntervals(calls, {r.segment[:-1] for r in reference.rows})
             labels[seat] = [human.state(d, reference.rows[i-1] if i else None, reference, BEHAVIORS)
@@ -272,8 +281,11 @@ def measure(folder, statuses, baseline, scratch):
         clock = motion.SharedClock(clocks.clocks[key[:4]]) if all(key[6:]) else None
         seats = {}
         for seat, other, fit in ((guest, host, clock), (host, guest, human.inverse(clock) if clock else None)):
+            steps = [] if trace is not None else None
             seats[seat] = analyze_side(references[seat], references[other], labels[seat], labels[other],
-                                       fit, indexes[seat])
+                                       fit, indexes[seat], steps)
+            if trace is not None:
+                trace.motion(seat, key, references[seat], references[other], fit, steps, seats[seat]["corpses"])
             gaps = seats[seat].pop("bothDeadGaps")
             if seat == guest:
                 both_dead_gaps.extend(gaps)

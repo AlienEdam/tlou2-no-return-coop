@@ -11,7 +11,7 @@ inline Id (*micros)(){};
 inline std::optional<Pose> (*boundFrame)(Id){};
 struct Lookup {Id actor{},clip{};unsigned result{};};
 inline r21_enemy_evaluation::FiberValues<Lookup> lookups;
-inline std::atomic<unsigned> selections{};
+inline std::atomic<unsigned> selections{},activeLookups{};
 inline Context* Current(){return const_cast<Context*>(fibers.Current());}
 
 inline void Emit(Record& row){
@@ -51,13 +51,17 @@ public:
     }
     Selection(const Selection&)=delete;
 };
+inline Id SelectedHumanAttack(){
+    if(!enabled.load(std::memory_order_relaxed)||!selections.load(std::memory_order_relaxed))return 0;
+    ErrorGuard guard;const auto* c=Current();return c&&c->row.playerRole==1?c->row.move:0;
+}
 inline void Declined(const char* why){
     if(!enabled.load(std::memory_order_relaxed)||!selections.load(std::memory_order_relaxed))return;
     ErrorGuard guard;
     if(auto* c=Current();c&&c->row.call&&c->row.playerRole==1&&!*c->row.reason)c->row.reason=why;
 }
 template<class Move> inline Wire Signature(const Move& m){
-    return {m.episode,m.serial,m.phase.index,m.name,m.phase.root,m.phase.previous};
+    return {m.episode,m.serial,m.phase.index,m.name,m.phase.root,m.phase.previous,m.spawner,m.ordinal,m.hostId,m.guestId};
 }
 template<class Move> inline void Sign(const Move& m,Id allocation,Id actor){
     if(!enabled.load(std::memory_order_relaxed)||!allocation||!m.episode||!m.serial)return;
@@ -85,7 +89,9 @@ template<class Stock> inline std::uintptr_t Constructor(void* args,Stock stock,c
         }
     }
     c->stock=true;
-    if(signedStage.serial&&signedStage.episode&&signedStage.move==c->row.move)c->row.wire=signedStage;
+    if(signedStage.serial&&signedStage.episode&&signedStage.move==c->row.move&&
+       signedStage.spawner==c->row.life[4]&&signedStage.ordinal==c->row.life[5]&&
+       signedStage.hostId==c->row.life[6]&&signedStage.guestId==c->row.life[7])c->row.wire=signedStage;
     SetLastError(saved);
     const auto result=stock(args);const auto after=GetLastError();
     c->row.result=result;c->returned=true;c->row.event=Event::Returned;

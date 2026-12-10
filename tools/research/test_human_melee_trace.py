@@ -1,0 +1,113 @@
+"""Check the emitted production-hook fixture and independent two-seat gate controls."""
+from collections import Counter, defaultdict
+from copy import deepcopy
+import json
+from pathlib import Path
+import sys
+
+from read_human_melee_trace import CLASSES, Evidence, assess, identity, summarize
+
+STATUS = {"host PC":{"role":"host"}, "guest PC":{"role":"guest"}}
+
+
+def native_log(path):
+    data=defaultdict(list)
+    with path.open(encoding="ascii") as f:
+        for line in f:
+            batch=json.loads(line)
+            ext=batch.get("humanMeleeTrace")
+            if not ext: continue
+            for event in ext["events"]:
+                if event["call"]:data[event["call"]].append(event)
+    cases=list(data.values())
+    assert len(cases)==10, ("8 ordinary, one half-bound, one declined, recycled selection excluded",len(cases))
+    by_class=Counter()
+    for rows in cases[:8]:
+        entry, = [r for r in rows if r["event"]=="entry"]
+        ret, = [r for r in rows if r["event"]=="return"]
+        by_class[identity(entry),entry["seat"]]+=1
+        assert ret["allocation"] and ret["generation"] and entry["reference"] is not None
+        for i,role in enumerate(ret["roles"]):
+            assert role[5:10]==[ret["allocation"],ret["generation"],entry["move"],entry["move"]+1+i,1],role
+            clip, = [r for r in rows if r["event"]=="clip" and r["actor"]==role[0]]
+            assert clip["roles"][i][10]==2 and clip["clip"]==role[8]
+            channel, = [r for r in rows if r["event"]=="alignment" and r["actor"]==role[1]]
+            assert channel["reference"] and channel["locator"] and channel["clip"]==role[8]
+        assert {r["actor"] for r in rows if r["event"]=="firstDraw"}=={r[0] for r in ret["roles"]},("completed draws",entry["call"],[r["event"] for r in rows])
+        assert sum(r["event"]=="contact" for r in rows)==1
+        assert sum(r["event"]=="release" for r in rows)==1
+        if entry["playerRole"]==1:assert ret["reason"],"name the declining human-first selector"
+    assert all(by_class[c,slot]==1 for c in CLASSES for slot in (0,1)),by_class
+    partial=summarize("host PC",cases[-2])
+    assert any("controller" in s for s in partial["issues"]) and any("resource" in s for s in partial["issues"])
+    assert any("stock returned no" in s for s in summarize("host PC",cases[-1])["issues"])
+    return cases
+
+
+def signed_control(physical, mirror):
+    # Start with actual hook output. Add synthetic cross-machine signing and completed poses
+    # independently to test the gate's joins without claiming these occurred in a game.
+    base=deepcopy(physical)
+    other=deepcopy(mirror)
+    life=base[0]["life"]
+    for rows,author in ((base,True),(other,False)):
+        for e in rows:
+            e["life"]=list(life)
+            npc=1-e["playerRole"]
+            e["roles"][npc][1]=life[6 if e["host"] else 7]
+            if e["event"]=="alignment" and e["clip"]==e["roles"][npc][8]:e["actor"]=e["roles"][npc][1]
+        ret=next(e for e in rows if e["event"]=="return")
+        wire=[71,17,0,ret["move"],ret["move"],0]
+        if author:
+            signed=deepcopy(ret);signed.update(event="signed",wire=wire);rows.append(signed)
+        else:ret["wire"]=wire
+        for i,role in enumerate(ret["roles"]):
+            if any(e["event"]=="firstDraw" and e["actor"]==role[0] for e in rows):continue
+            draw=deepcopy(ret);draw.update(event="firstDraw",actor=role[0],locator=role[11],reason="");rows.append(draw)
+    return base,other
+
+
+def gate(pair, coverage=80, losses=0):
+    d=Evidence()
+    for rows in pair:
+        e=rows[0];seat="host PC" if e["host"] else "guest PC"
+        d.events[seat,tuple(e["life"])].extend(rows)
+        d.batches[seat]=1
+        d.drops[seat]["contended"]=losses
+    return assess(d,dict(meleeOver2Ms=100,strictMs=coverage),STATUS)
+
+
+def controls(cases):
+    cls=CLASSES[0]
+    phys=next(rs for rs in cases[:8] if identity(rs[0])==cls and rs[0]["seat"]==0)
+    copy=next(rs for rs in cases[:8] if identity(rs[0])==cls and rs[0]["seat"]==1)
+    pair=signed_control(phys,copy)
+    assert gate(pair)["gate"]=="PASS",gate(pair)["classes"][cls]["actions"][0]["reasons"]
+    assert gate(pair,79.99)["gate"]=="FAIL" and gate(pair,losses=1)["gate"]=="FAIL"
+    for case in ("wrong wire","flipped observer","missing resource","recycled allocation","missing body","missing signature","observer only"):
+        p=deepcopy(pair)
+        rows=p[1];ret=next(r for r in rows if r["event"]=="return")
+        if case=="wrong wire":ret["wire"][1]+=1
+        if case=="flipped observer":
+            next(r for r in rows if r["event"]=="firstDraw")["locator"][3:]=[0,1,0,0]
+        if case=="missing resource":
+            c=next(r for r in rows if r["event"]=="clip")
+            for role in c["roles"]:role[10]=0
+        if case=="recycled allocation":ret["generation"]+=1
+        if case=="missing body":ret["roles"][1][5]=0
+        if case=="missing signature":p[0][:]=[r for r in p[0] if r["event"]!="signed"]
+        if case=="observer only":p=p[1:]
+        assert gate(p)["gate"]=="FAIL",case
+    assert assess(Evidence(),{},STATUS)["gate"]=="FAIL"
+    d=Evidence()
+    life=tuple(pair[0][0]["life"]);source=("host PC",100,20)
+    store=[list(life),1,2,3,4,5,6,7,8,9,10,"frame group matrix commit",11,1,1,[0,0,0],[3,0,0],[3,0,0],[3,0,0]]
+    writers=defaultdict(list)
+    batch={"humanMeleeTrace":{"v":1,"drops":[0]*6,"events":[],"stores":[store]}}
+    d.batch(batch,source,True,writers,{life})
+    assert writers[life][0]["binding"]==(1,2,4,5)
+    print("PASS r365 reader verifies all four classes, placement refusals and native evidence")
+
+
+if __name__=="__main__":
+    controls(native_log(Path(sys.argv[1])))

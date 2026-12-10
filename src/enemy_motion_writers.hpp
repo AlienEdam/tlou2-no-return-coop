@@ -44,6 +44,13 @@ template<class Read=NativeRead> struct Probe {
             mem::Read(rig+0x28,asset)&&asset==resource&&
             mem::Read(a.bodyAddress+0x1b0,model)&&model==a.model;
     }
+    std::optional<Point> Position(bool matrix)const{
+        if(traceOnly&&!matrix){
+            const auto pose=infected_melee_frame::ReadWorldInput(call.actor.bodyAddress+0x100);
+            return pose?std::optional{pose->position}:std::nullopt;
+        }
+        return Read::Position(call.actor.bodyAddress,matrix);
+    }
     void SampleState(Id now,bool ownership){
         if(call.actor.kind!=enemy_motion::Human&&call.beginUs&&(call.site==enemy_motion::RootLocalSetter||
                 call.actor.kind==static_cast<unsigned>(infected_archetype::Kind::Stalker)))
@@ -97,8 +104,8 @@ template<class Read=NativeRead> struct Probe {
         }else if(matrix&&call.callerRva==retail::motion_writer::ActorMatrixReturn){
             call.site=enemy_motion::ActorMatrixStore;
         }
-        call.otherAtEntry=Read::Position(a.bodyAddress,!matrix);
-        const auto value=Read::Position(a.bodyAddress,matrix);
+        call.otherAtEntry=Position(!matrix);
+        const auto value=Position(matrix);
         if(!value||!Bound()){refuse("refused: entry readback");return;}
         if(a.kind==enemy_motion::Human){
             const auto now=GetTickCount64();
@@ -113,7 +120,7 @@ template<class Read=NativeRead> struct Probe {
     }
     void End(){
         if(!call.beginUs)return;
-        const auto position=Bound()?Read::Position(call.actor.bodyAddress,call.matrix):std::nullopt;
+        const auto position=Bound()?Position(call.matrix):std::nullopt;
         call.lastFrame=Read::Frame();
         call.endUs=Read::Time();
         if(!position||!Bound()||call.lastFrame<call.firstFrame||call.endUs<call.beginUs){

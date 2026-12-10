@@ -114,6 +114,7 @@ struct Draw {
     std::optional<Point> body,wire;
     std::optional<RootSample> drawState;
     std::optional<float> humanYaw;
+    std::optional<std::array<float,4>> humanTraceRotation;
     HumanSample humanState{};
     human_layers::Result layers{};
     bool shooting{};
@@ -214,7 +215,7 @@ struct Batch {
     std::vector<Relocation> relocations;
     std::vector<WriterCall> writers;
     human_melee_trace::Batch humanTrace;
-    bool Empty()const{return draws.empty()&&clocks.empty()&&relocations.empty()&&boundaries.empty()&&writers.empty()&&glides.empty();}
+    bool Empty()const{return draws.empty()&&clocks.empty()&&relocations.empty()&&boundaries.empty()&&writers.empty()&&glides.empty()&&!humanTrace.present;}
     void Clear(){draws.clear();clocks.clear();relocations.clear();boundaries.clear();writers.clear();glides.clear();humanTrace.Clear();}
     std::string Encode(Id seq)const{
         std::ostringstream out;
@@ -595,7 +596,7 @@ public:
         if(d.actor.kind==Human&&human_melee_trace::enabled.load(std::memory_order_relaxed)){
             const auto& a=d.actor;
             human_melee_trace::journal.Draw({TraceLife(a),a.handle,a.generation,a.rigAddress},a.host,d.frame,d.us,
-                d.alive,d.humanState.melee&&(d.humanState.flags&Melee),d.visible?d.rig:std::nullopt);
+                d.alive,d.humanState.melee&&(d.humanState.flags&Melee),d.visible?d.rig:std::nullopt,d.humanTraceRotation);
         }
         Watch(d);
         ++observed_;++roomDraws_;
@@ -620,7 +621,7 @@ public:
     template<class Sink> void Drain(Sink sink){
         if(writing_.Empty()){
             std::lock_guard g(lock_);
-            if(active_.Empty())return;
+            if(active_.Empty()&&!human_melee_trace::journal.Pending())return;
             std::swap(writing_,active_);
             human_melee_trace::journal.Take(writing_.humanTrace);
         }

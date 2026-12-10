@@ -114,20 +114,20 @@ inline ExactLookup exactLookup{};
 inline TableLookup tableLookup{};
 inline void StockResource(void* out,U clip){
     namespace hm=human_melee_trace;
-    if(!hm::lookups.Any())return;
+    if(!hm::activeLookups.load(std::memory_order_relaxed))return;
     hm::ErrorGuard guard;
     auto* pending=const_cast<hm::Lookup*>(hm::lookups.Current());
     if(!pending||!pending->actor||pending->clip!=clip||pending->result==2)return;
     U art{},data{},rig{},resource{},hierarchy{},bound{},actual{},again{};
-    D expected{},actualHierarchy{};H frames{};
+    D expected{},actualHierarchy{};H frameCount{};
     if(!out||!Argument(Word(out)+16,art))return;
     if(!art){pending->result=1;return;}
     if(!Argument(pending->actor+0x1c0,rig)||!rig||!Argument(rig+0x28,resource)||!resource||
        !Argument(resource+0x50,hierarchy)||!hierarchy||!Argument(rig+0xd8,bound)||bound!=hierarchy||
        !Argument(hierarchy+4,expected)||!expected||!Argument(art+0x18,actual)||!Argument(art+0x38,data)||!data||
-       !Argument(data+4,actualHierarchy)||!Argument(data+0x22,frames))return;
+       !Argument(data+4,actualHierarchy)||!Argument(data+0x22,frameCount))return;
     if(Argument(pending->actor+0x1c0,again)&&again==rig&&Argument(rig+0x28,again)&&again==resource)
-        pending->result=actual==clip&&expected==actualHierarchy&&frames>=2?2u:1u;
+        pending->result=actual==clip&&expected==actualHierarchy&&frameCount>=2?2u:1u;
 }
 inline void* __fastcall ExactLookupHook(void* out,unsigned skeleton,U clip){
     auto result=exactLookup(out,skeleton,clip);StockResource(out,clip);return result;
@@ -143,14 +143,14 @@ inline U __fastcall BeginHook(U row,U out,U actor,U def,U action,U clip,U refere
     const auto incoming=GetLastError();
     auto note=hm::Active(actor,action);
     hm::Lookup lookup{note?actor:0,clip};
-    const bool scope=note||hm::lookups.Any();
+    const bool scope=note||hm::activeLookups.load(std::memory_order_relaxed);
     const auto* prior=scope?hm::lookups.Current():nullptr;
-    if(scope)hm::lookups.Set(&lookup);
+    if(scope){hm::lookups.Set(&lookup);++hm::activeLookups;if(hm::lookups.Current()!=&lookup)hm::journal.Lost(hm::BindingLost);}
     SetLastError(incoming);
     const U result=Stock<AnimBegin,decltype(&BeginHook)>()(row,out,actor,def,action,clip,reference,blend,locator,extra);
     {
         hm::ErrorGuard guard;
-        if(scope)hm::lookups.Set(prior);
+        if(scope){hm::lookups.Set(prior);--hm::activeLookups;}
         if(note){
             note->event=hm::Event::Clip;note->actor=actor;note->result=action;note->clip=clip;
             for(auto& role:note->roles)role.resource=role.actor==actor?lookup.result:0;
