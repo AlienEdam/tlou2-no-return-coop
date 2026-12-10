@@ -1,7 +1,12 @@
 #include <winsock2.h>
 #include <windows.h>
 #include "search_capture.hpp"
+#include "third_party/minhook/include/MinHook.h"
+#include "rescue_event_native.hpp"
 extern "C" {
+bool NrObserveEventWindow(std::uintptr_t descriptor,float a,float b,float c,std::uintptr_t row){
+    return standalone::rescue_event_native::Window(descriptor,a,b,c,row);
+}
 void* NrSearchStock[4]{};
 std::atomic<unsigned> NrRescueFrameCount{};
 void NrObserveRescueStep(std::uintptr_t frame,std::uintptr_t code,unsigned pc){

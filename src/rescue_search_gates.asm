@@ -2,6 +2,7 @@ EXTERN NrRecordSearchExit:PROC
 EXTERN NrSearchStock:QWORD
 EXTERN NrRescueFrameCount:DWORD
 EXTERN NrObserveRescueStep:PROC
+EXTERN NrObserveEventWindow:PROC
 .code
 ; Observe only the taken edge of the three pinned stock Find vetoes.
 ; These are interior sites with the enclosing Win64 frame already aligned.
@@ -69,4 +70,15 @@ NrRescueVmStep PROC
     jne NrScopedRescueStep
     jmp qword ptr [NrSearchStock+24]
 NrRescueVmStep ENDP
+; The event scan holds the tested row in RDI. The original four parameters
+; are already in the correct integer and floating-point argument registers.
+NrRescueEventWindow PROC FRAME
+    sub rsp,38h
+    .allocstack 38h
+    .endprolog
+    mov [rsp+20h],rdi
+    call NrObserveEventWindow
+    add rsp,38h
+    ret
+NrRescueEventWindow ENDP
 END

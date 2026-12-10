@@ -1,0 +1,138 @@
+#pragma once
+#include "rescue_condition.hpp"
+#include "retail_pins.hpp"
+
+namespace standalone::rescue_event_native {
+namespace rc=rescue_condition;
+namespace mem=native_join::native;
+using rescue_event::W;
+using rescue_event::Value;
+using rescue_event::Sample;
+inline rc::Frame* Active(bool inScan=false){
+    if(!rc::NrRescueFrameCount.load(std::memory_order_acquire))return nullptr;
+    auto* f=rc::Current();
+    return f&&f->eventCall&&f->inEventScan==inScan?f:nullptr;
+}
+template<class T> Value Field(W base,unsigned offset){
+    T value{};return base&&mem::Read(base+offset,value)?Value{value}:Value{};
+}
+using Resolve=W(__fastcall*)(W,unsigned,unsigned);
+using Unary=W(__fastcall*)(W);
+using ScanFn=W(__fastcall*)(W,unsigned,W,W,unsigned);
+using WindowFn=bool(__fastcall*)(W,float,float,float);
+using EligibleFn=bool(__fastcall*)(W,int,W,float);
+inline Resolve resolve{};
+inline Unary character{},track{},definition{};
+inline ScanFn scan{};
+inline WindowFn window{};
+inline EligibleFn eligible{};
+struct PreserveError {
+    DWORD saved=GetLastError();
+    ~PreserveError(){SetLastError(saved);}
+};
+inline W __fastcall ResolveActor(W args,unsigned type,unsigned flags){
+    const W result=resolve(args,type,flags);PreserveError preserve;
+    if(auto* f=Active())f->obs.struggle.lookup=result;
+    return result;
+}
+inline W __fastcall AsCharacter(W process){
+    const W result=character(process);PreserveError preserve;
+    if(auto* f=Active();f&&f->obs.struggle.lookup==process){
+        auto& e=f->obs.struggle;e.character=result;e.physical=mem::Player(0);
+        e.actorId=Field<W>(result,0xc0);e.actorGeneration=Field<unsigned>(result,0x94);
+    }
+    return result;
+}
+inline W __fastcall Scan(W action,unsigned kind,W filter,W group,unsigned index){
+    const auto before=GetLastError();
+    if(auto* outer=Active(true)){
+        outer->eventCall=false;W nested{};
+        __try {SetLastError(before);nested=scan(action,kind,filter,group,index);}
+        __finally {outer->eventCall=true;}
+        return nested;
+    }
+    auto* f=Active();
+    if(!f||f->obs.struggle.event!=kind||f->obs.struggle.filter!=filter){
+        SetLastError(before);return scan(action,kind,filter,group,index);
+    }
+    auto& e=f->obs.struggle;e.action=action;e.actionGeneration=Field<unsigned>(action,0x94);
+    f->inEventScan=true;
+    W result{};SetLastError(before);
+    __try {result=scan(action,kind,filter,group,index);}
+    __finally {
+        const auto after=GetLastError();f->inEventScan=false;
+        if(!AbnormalTermination()){e.scanResult=result;e.finalGeneration=Field<unsigned>(action,0x94);}
+        SetLastError(after);
+    }
+    return result;
+}
+template<bool First> W __fastcall Track(W action){
+    const W result=track(action);PreserveError preserve;
+    if(auto* f=Active(true)){
+        auto& e=f->obs.struggle;(First?e.firstTrack:e.secondTrack)=result;
+    }
+    return result;
+}
+inline W __fastcall Definition(W ref){
+    const W result=definition(ref);PreserveError preserve;
+    if(auto* f=Active(true)){
+        auto& e=f->obs.struggle;e.definition=result;e.move=Field<W>(result,0);
+        const auto list=Field<W>(result,0xb0);
+        if(list&&!*list){e.rows=0;e.kindRows=0;}
+        if(list&&*list){
+            e.rows=Field<unsigned>(*list,0);auto data=Field<W>(*list,8);
+            if(e.rows&&*e.rows<=256&&data&&(*data||!*e.rows)){
+                unsigned matches{};bool readable=true;
+                for(unsigned i=0;i<*e.rows;++i){
+                    const auto kind=Field<std::uint8_t>(*data+i*0x38ull,0x10);
+                    if(!kind){readable=false;break;}
+                    matches+=kind==e.event;
+                }
+                if(readable)e.kindRows=matches;
+                f->eventRows=*data;
+            }
+        }
+    }
+    return result;
+}
+inline bool MatchingRow(const rc::Frame& f,W row){
+    return f.eventRows&&row>=f.eventRows&&(row-f.eventRows)%0x38==0&&
+        f.obs.struggle.rows&&(row-f.eventRows)/0x38<*f.obs.struggle.rows&&
+        Field<std::uint8_t>(row,0x10)==f.obs.struggle.event;
+}
+// The pinned call supplies the row's time descriptor and three stock animation
+// clock floats. The adapter adds the row pointer that the stock loop holds.
+extern "C" bool NrRescueEventWindow(W,float,float,float);
+inline bool Window(W descriptor,float a,float b,float c,W row){
+    const bool result=window(descriptor,a,b,c);PreserveError preserve;
+    if(auto* f=Active(true);f&&MatchingRow(*f,row)){
+        auto& e=f->obs.struggle;
+        if(!e.timed){
+            e.firstRow=(row-f->eventRows)/0x38;e.firstWindow=result;
+            e.clockBits={std::bit_cast<unsigned>(a),std::bit_cast<unsigned>(b),std::bit_cast<unsigned>(c)};
+        }
+        ++e.timed;e.inWindow+=result;
+    }
+    return result;
+}
+inline bool __fastcall Eligible(W action,int index,W row,float clock){
+    const bool result=eligible(action,index,row,clock);PreserveError preserve;
+    if(auto* f=Active(true);f&&f->obs.struggle.action==action&&MatchingRow(*f,row)){
+        ++f->obs.struggle.eligibleCalls;f->obs.struggle.eligibleYes+=result;
+    }
+    return result;
+}
+inline bool Prepare(W base){
+    namespace pins=retail::rescue_capture;
+    for(const auto& p:pins::EventPrograms)if(!pin_match::Matches(base,p))return false;
+    for(const auto& p:pins::EventCalls)if(!pin_match::Matches(base,p))return false;
+    const auto bind=[&](unsigned i,auto& original,auto hook){
+        original=reinterpret_cast<std::remove_reference_t<decltype(original)>>(base+pins::EventTargets[i]);
+        return MH_CreateCallHook(reinterpret_cast<void*>(base+pins::EventCalls[i].rva),
+                                 reinterpret_cast<void*>(original),reinterpret_cast<void*>(hook))==MH_OK;
+    };
+    return bind(0,resolve,&ResolveActor)&&bind(1,character,&AsCharacter)&&bind(2,scan,&Scan)&&
+           bind(3,track,&Track<true>)&&bind(4,track,&Track<false>)&&bind(5,definition,&Definition)&&
+           bind(6,window,&NrRescueEventWindow)&&bind(7,eligible,&Eligible);
+}
+}

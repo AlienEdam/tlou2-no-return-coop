@@ -272,6 +272,7 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
     };
     for(auto rva:std::array<std::uintptr_t,4>{0xd42130,0x1351a30,0x167e1f0,standalone::retail::rescue_capture::RescueVmDispatch.rva})
         if(registered(rva)!=enabled)return 88;
+    for(const auto& p:standalone::retail::rescue_capture::EventCalls)if(registered(p.rva)!=enabled)return 88;
     if(spans.empty()||MH_EnableHook(MH_ALL_HOOKS)!=MH_OK)return 89;
     const auto intact=[](const Span& s){return std::equal(s.original.begin(),s.original.end(),s.begin);};
     if(std::any_of(spans.begin(),spans.end(),intact)||MH_DisableHook(MH_ALL_HOOKS)!=MH_OK||

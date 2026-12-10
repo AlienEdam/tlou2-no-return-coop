@@ -25,16 +25,17 @@ struct Script {
         header[0]=reinterpret_cast<W>(code);header[1]=reinterpret_cast<W>(pool);
     }
 };
-struct Context {Script& root;Script& character;Script& weapon;unsigned fail;bool foreign{},nested{},restrictedWeapons{};unsigned calls{},failures{};W stockLine{};};
+struct Context {Script& root;Script& character;Script& weapon;unsigned fail;bool foreign{},nested{},restrictedWeapons{};unsigned calls{},failures{};W stockLine{};
+    rc::Value (*external)(void*,const Script&,unsigned,W,const Args&,unsigned,W){};void* data{};};
 inline thread_local Context* current{};
 inline W floatBits(float n){return std::bit_cast<std::uint32_t>(n);}
 inline W* __fastcall Debug(W* out,W count,const W* args,void*){
     if(count!=3)throw std::runtime_error("unexpected retail failure signature");
     ++current->failures;current->stockLine=args[2];*out=0;return out;
 }
-inline W Execute(Context& c,const Script& script,const Args& args){
+inline W Execute(Context& c,const Script& script,const Args& args,W parent=0){
     struct VmFrame {W pc{},lambda{},reserved{};std::array<W,65> r{};} frame;
-    frame.lambda=script.Id();auto& r=frame.r;std::copy(args.begin(),args.end(),r.begin()+49);
+    frame.lambda=script.Id();frame.reserved=parent;auto& r=frame.r;std::copy(args.begin(),args.end(),r.begin()+49);
     const bool root=&script==&c.root;
     std::array<W,3> gameplayDefinition{};const W def=reinterpret_cast<W>(gameplayDefinition.data());
     const auto sym=[](const char* s){return g::Symbol(s);};
@@ -73,6 +74,9 @@ inline W Execute(Context& c,const Script& script,const Args& args){
         case 90:r[d]=r[a]!=r[b];break;
         case 27:case 28:{
             Args argv{};std::copy_n(r.begin()+49,b,argv.begin());const W name=r[a];
+            if(c.external&&name!=sym("melee-debug-text-file-line-fail")){
+                if(auto v=c.external(c.data,script,pc,name,argv,b,reinterpret_cast<W>(&frame))){r[d]=*v;break;}
+            }
             if(name==sym("melee-debug-text-file-line-fail")){
                 if(c.nested){
                     const auto prior=sc::ratings.Current();sc::ratings.Set(nullptr);
