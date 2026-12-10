@@ -1,0 +1,5 @@
+# r361 research · Finisher facing and rescue selection
+
+**Proven in r357 source.** The observer can start the kill stage after recording `infected-side mismatch`. `AttributeMeasurements` returns `Placement::InPlace` when moving the partner toward the observer's infected would disagree with the time-matched owner. `PreviewStage` withholds the start for an explicit placement wait or a failed reach check. An in-place result can pass reach. On a confirmed repeat, it records `retained-native-attachment` and skips alignment altogether. The latter is evidence of controller continuity, without a measurement of either drawn root. [Placement attribution](../../src/paired_body_placement.hpp) · [Observer stage decision](../../src/signed_stage_native.inl)
+
+Research branch `r361` starts at r357 `f4ec9673411ab0051ca25338cf9399263e689168`. The r357 session used below is the authorized clean copy at `D:/TLOU2-build/temp/r357/play2`, PIDs 37472 on LAN and 27636 on PC1. All measurements use closed archives or the pinned offline retail image. The continuing work is recorded here by finding.
