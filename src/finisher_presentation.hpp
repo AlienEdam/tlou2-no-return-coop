@@ -22,7 +22,7 @@ struct Entry {
     Key key{};Id episode{},wire{},move{},arrival{},decision{},firstSettlement{},delay{},hit{},hold{},duration{};
     Clip clip{};const char* refusal{};const char* fallback{};
     bool transition{},accepted{},afterDebit{},beforeSettlement{},issued{},nativeZero{},expired{};
-    Id lethalMarker{},lethalStep{},debitTick{},failedTick{},drawnClip{};float deathPhase{-1};
+    Id bindingStarted{},lethalMarker{},lethalStep{},debitTick{},failedTick{},drawnClip{};float deathPhase{-1};
     const char* check{};bool debitZero{},reactionCommitted{};
 };
 inline bool Melee(hits::BlowCause cause){return cause==hits::BlowCause::Melee||cause==hits::BlowCause::Finisher;}
@@ -90,9 +90,36 @@ public:
         for(const auto& e:entries_)if(e.key==key&&e.clip.action&&(!wire||wire==e.wire)&&e.wire>best.wire)best=e;
         return best;
     }
+    void AwaitVictim(Key key,Id episode,Id wire,Id move,Id now){
+        Receipt(key,episode,wire,move,now);
+        std::lock_guard g(lock_);auto* e=Find(key.scope,wire);
+        if(e&&e->key==key&&!e->bindingStarted&&!e->clip.action&&!e->refusal)e->bindingStarted=now;
+    }
+    void LostVictim(Key key,Id wire,Id now,const char* reason){
+        std::lock_guard g(lock_);auto* e=Find(key.scope,wire);
+        if(e&&e->key==key&&e->bindingStarted&&!e->clip.action&&!e->fallback){
+            e->fallback=e->check=reason;e->failedTick=now;
+        }
+    }
+    bool AwaitingPublication(const Entry& e,Id hit,Id now){
+        if(!e.bindingStarted||e.clip.action||e.fallback||e.refusal||!hit)return false;
+        if(now>=e.bindingStarted&&now-e.bindingStarted<=500)return HoldPublication(e,hit);
+        LostVictim(e.key,e.wire,now,"signed victim controller did not publish");
+        return false;
+    }
+private:
+    bool HoldPublication(const Entry& expected,Id hit){
+        std::lock_guard g(lock_);auto* e=Find(expected.key.scope,expected.wire);
+        if(!e||e->key!=expected.key||e->clip.action||e->fallback||e->refusal||(e->hit&&hit!=e->hit))return false;
+        e->hit=hit;return true;
+    }
+public:
     Entry ForDeath(Key key,Id wire,hits::BlowCause cause){
         if(!Melee(cause))return {};
-        return Playing(key,wire);
+        std::lock_guard g(lock_);Entry latest{};
+        for(const auto& e:entries_)if(e.key==key&&(!wire||wire==e.wire)&&e.wire>latest.wire&&
+            (e.clip.action||e.bindingStarted||e.refusal))latest=e;
+        return latest;
     }
     bool Hold(const Entry& expected,Id hit,Id now,bool zero,const char* interrupted){
         std::lock_guard g(lock_);auto* e=Find(expected.key.scope,expected.wire);
@@ -117,6 +144,7 @@ public:
     void Debit(const Entry& expected,Id hit,Id now,float phase,bool zero){
         std::lock_guard g(lock_);auto* e=Find(expected.key.scope,expected.wire);
         if(!e||e->key!=expected.key||e->clip!=expected.clip)return;
+        if(e->hold&&now>=e->hold)e->duration=now-e->hold;
         e->hit=hit;e->debitTick=now;e->deathPhase=phase;e->debitZero=zero;
         if(!zero)e->fallback="stock health debit did not confirm zero";
     }
@@ -140,7 +168,7 @@ public:
         if(e&&e->key==expected.key&&e->clip==expected.clip)e->reactionCommitted=true;
     }
     void Issued(Key key,Id wire){
-        std::lock_guard g(lock_);auto* e=Find(key.scope,wire);if(e&&e->key==key&&e->fallback)e->issued=true;
+        std::lock_guard g(lock_);auto* e=Find(key.scope,wire);if(e&&e->key==key&&(e->fallback||e->refusal))e->issued=true;
     }
     void Transition(hits::Scope scope,const hits::Target& target,unsigned book,unsigned gen,Id now){
         std::lock_guard g(lock_);
@@ -157,7 +185,7 @@ public:
     }
     void EndScope(hits::Scope scope,Id now){
         std::lock_guard g(lock_);
-        for(auto& e:entries_)if(e.key.scope==scope&&e.clip.action&&!e.nativeZero&&!e.fallback&&!e.issued){
+        for(auto& e:entries_)if(e.key.scope==scope&&(e.clip.action||e.bindingStarted)&&!e.nativeZero&&!e.debitZero&&!e.fallback&&!e.issued){
             e.fallback="encounter or connection ended";if(e.hold)e.duration=now-e.hold;
         }
     }
@@ -165,6 +193,18 @@ public:
         std::ostringstream out;std::vector<Id> delays;unsigned before{},after{},refused{};bool comma=false;
         out<<"{\"FinisherStageFirst\":"<<stageFirst.load()<<",\"FinisherOwnsDeath\":"<<ownsDeath.load()
            <<",\"PartnerNoEmptyPose\":"<<noEmptyPose.load()<<",\"kills\":[";std::lock_guard g(lock_);
+        const auto counters=[&](const Entry& e,bool stock,const char* reason){
+                out<<",\"failedCheck\":\""<<(e.check?e.check:(reason?reason:""))<<"\",\"failedCheckTick\":"<<e.failedTick
+                   <<",\"victimClipLengthMs\":"<<e.clip.length
+                   <<",\"copiedLethalMarkerTick\":"<<e.lethalMarker<<",\"stockLethalStepSeen\":"<<bool(e.lethalStep)<<",\"stockLethalStepTick\":"<<e.lethalStep
+                   <<",\"deathMechanism\":\""<<(e.debitZero?"signed finisher health debit":stock?"fallback attack":
+                       e.nativeZero?"observed native zero":e.debitTick?"unconfirmed health debit":"unobserved")<<"\""
+                   <<",\"healthDebitTick\":"<<e.debitTick<<",\"deathPhase\":";
+                if(e.deathPhase>=0)out<<e.deathPhase;else out<<"null";
+                out<<",\"laterReactionCommitted\":"<<(e.reactionCommitted?"true":"null")
+                   <<",\"postDeathDrawClip\":"<<e.drawnClip
+                   <<",\"differentPostDeathClipObserved\":"<<(e.drawnClip?(e.drawnClip!=e.clip.clip?"true":"false"):"null");
+        };
         for(const auto& e:entries_)if(e.wire&&(e.hit||e.firstSettlement||e.beforeSettlement)){
             before+=e.beforeSettlement;after+=e.afterDebit;refused+=e.refusal!=nullptr;
             if(e.firstSettlement&&e.beforeSettlement)delays.push_back(e.delay);
@@ -176,16 +216,8 @@ public:
               <<",\"rosterTransition\":"<<e.transition<<",\"nativeZero\":"<<e.nativeZero<<",\"fallbackIssued\":"<<e.issued<<",\"reason\":\""<<(e.fallback?e.fallback:"")
               <<"\",\"holdMs\":"<<e.duration<<",\"delayMs\":"<<e.delay;
             if(ownsDeath){
-                out<<",\"failedCheck\":\""<<(e.check?e.check:"")<<"\",\"failedCheckTick\":"<<e.failedTick
-                   <<",\"stageStartTick\":"<<e.clip.started<<",\"victimClipLengthMs\":"<<e.clip.length
-                   <<",\"copiedLethalMarkerTick\":"<<e.lethalMarker<<",\"stockLethalStepSeen\":"<<bool(e.lethalStep)<<",\"stockLethalStepTick\":"<<e.lethalStep
-                   <<",\"deathMechanism\":\""<<(e.debitZero?"signed finisher health debit":e.issued?"fallback attack":
-                       e.nativeZero?"observed native zero":e.debitTick?"unconfirmed health debit":"unobserved")<<"\""
-                   <<",\"healthDebitTick\":"<<e.debitTick<<",\"deathPhase\":";
-                if(e.deathPhase>=0)out<<e.deathPhase;else out<<"null";
-                out<<",\"laterReactionCommitted\":"<<(e.reactionCommitted?"true":"null")
-                   <<",\"postDeathDrawClip\":"<<e.drawnClip
-                   <<",\"differentPostDeathClipObserved\":"<<(e.drawnClip?(e.drawnClip!=e.clip.clip?"true":"false"):"null");
+                out<<",\"stageStartTick\":"<<e.clip.started;
+                counters(e,e.issued,e.refusal);
             }
             out<<'}';
         }
@@ -200,7 +232,12 @@ public:
                <<",\"book\":"<<s.key.book<<",\"generation\":"<<s.key.generation<<",\"hit\":"<<s.hit<<",\"wire\":"<<s.wire
                <<",\"cause\":"<<unsigned(s.cause)<<",\"stage\":\""<<stage<<"\",\"firstSettlementTick\":"<<s.first
                <<",\"stageStartTick\":"<<(e?e->clip.started:0)<<",\"stockIssued\":"<<s.stock
-               <<",\"nativeZero\":"<<(e&&e->nativeZero)<<",\"rosterTransition\":"<<s.transition<<'}';
+               <<",\"nativeZero\":"<<(e&&e->nativeZero)<<",\"rosterTransition\":"<<s.transition;
+            if(ownsDeath&&Melee(s.cause)){
+                const Entry missing{};
+                counters(e?*e:missing,s.stock,!e?"signed victim stage missing":e->refusal);
+            }
+            out<<'}';
         }
         std::sort(delays.begin(),delays.end());
         out<<"],\"decidedBeforeSettlement\":"<<before<<",\"acceptedAfterOwnDebit\":"<<after<<",\"refused\":"<<refused

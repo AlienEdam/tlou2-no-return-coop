@@ -324,6 +324,25 @@ inline void Run(){
             Check(!plan(false,false,nullptr).debit&&!plan(true,true,nullptr).debit&&
                 !plan(true,false,"victim action instance changed").debit,"disconnect, physical victim or changed allocation refuse a debit");
         }
+        auto& publication=fp::ledger;
+        ++key.scope.run;
+        publication.AwaitVictim(key,500,500,30,100);
+        auto pending=publication.ForDeath(key,0,Cause::Finisher);
+        const auto waiting=[&](const fp::Entry& entry,std::uint64_t tick){
+            return enemies::PlanVictimDeath(target,entry,77,10.f,true,tick,[]{return true;},
+                [](auto&){return static_cast<const char*>(nullptr);},[]{return std::optional<float>{1.f};},[](const auto&){return true;});
+        };
+        Check(waiting(pending,599).waiting&&!waiting(pending,601).waiting&&
+            publication.ForDeath(key,0,Cause::Finisher).fallback,"only the signed victim has a bounded publication wait");
+        publication.AwaitVictim(key,501,501,30,700);
+        publication.LostVictim(key,501,701,"signed attacker changed before victim publication");
+        Check(!waiting(publication.ForDeath(key,0,Cause::Melee),702).waiting,"interruption cancels publication immediately");
+        publication.AwaitVictim(key,502,502,30,800);
+        publication.Started(key,502,502,30,{10,target.actor.handle.slot,30,40,800,1000,11,target.component});
+        auto attached=publication.ForDeath(key,0,Cause::Finisher);
+        Check(waiting(attached,850).debit&&waiting(attached,3000).debit,"published signed role can finish when its clip ends");
+        publication.Receipt(key,503,503,30,851);publication.Decide(key.scope,503,852,false,"refused stage");
+        Check(!waiting(publication.ForDeath(key,0,Cause::Melee),853).debit,"a newer refusal cannot inherit an older victim");
         using Action=standalone::victim_roots::Action;
         const Action accepted{11,22,{33,4,55},66};
         auto separate=accepted;separate.instance=77;separate.name=88;separate.generation=99;

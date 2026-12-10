@@ -123,7 +123,7 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
                         worldActive&&native_join::shared.actorAllowed&&!native_join::practiceProfile&&
                         peer_death_damage::Resolve(base,id)==target.body&&target.Same()&&peer_death_damage::Supported(base,target)&&
                         current(false,subject.handle.generation);
-                    return PlayingVictimOwnsDeath(context,target,copied,contactSerial,hp,bound,GetTickCount64());
+                    return PlayingVictimOwnsDeath(context,target,copied,contactSerial,hp,bound,GetTickCount64(),false);
                 };
                 auto plan=check();
                 if(plan.waiting){ej::DeathAttempt waiting{};waiting.held=true;waiting.recheckBeforeDamage=true;return waiting;}
@@ -139,8 +139,8 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
                     if(claim==P::None){
                         ej::DeathAttempt settled{};settled.issued=true;
                         const bool zero=DebitFinisher(target,copied,contactSerial,hp,plan.phase,settled.damage);
-                        if(!zero&&settled.damage.after&&*settled.damage.after>0&&target.Same()&&
-                           lethal_contacts::ReleaseSurvivingDebit(row.slot,blowKey,contactSerial)){
+                        if(!zero&&
+                           lethal_contacts::ReleaseUnconfirmedDebit(row.slot,blowKey,contactSerial)){
                             current(false,subject.handle.generation,false,true);
                             settled.issued=false;settled.recheckBeforeDamage=true;
                         }

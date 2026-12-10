@@ -111,9 +111,9 @@ ShotPrecondition BindFinisher(unsigned index,const Key& key,std::uintptr_t body,
     s.key=key;s.verifiedBody=body;s.hit=event.blow;s.serial=event.serial;s.ambiguous=false;s.waiting=0;
     return P::None;
 }
-// A health-only entry returned with a fresh positive HP read. Release only its own
-// claim so the existing stock fallback can service this exact survivor.
-inline bool ReleaseSurvivingDebit(unsigned index,const Key& key,std::uint64_t serial){
+// A health-only entry could not confirm zero. The ledger forbids repeating that debit.
+// Return only its own reservation. Stock must freshly prove the surviving life and positive HP.
+inline bool ReleaseUnconfirmedDebit(unsigned index,const Key& key,std::uint64_t serial){
     std::lock_guard guard(lock);
     if(index>=slots.size())return false;
     auto& slot=slots[index];

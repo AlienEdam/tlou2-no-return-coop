@@ -2518,12 +2518,20 @@ inline void BindDeathVictim(void* context,const nr_enemy::Link& link,Id scope,co
     if(!job.wire)return;
     if(!finisher_presentation::ownsDeath||job.scope!=scope||m.serial!=job.wire||mirror.closed||
        mirror.scope!=scope||mirror.episode!=m.episode||mirror.pair!=job.pair||job.key.scope!=guest_combat::Scope(link)||
-       now<job.at||now-job.at>500){pendingDeathVictim={};return;}
+       now<job.at||now-job.at>500){
+        finisher_presentation::ledger.LostVictim(job.key,job.wire,now,
+            now>=job.at&&now-job.at>500?"signed victim controller did not publish":"signed stage ended before victim publication");
+        pendingDeathVictim={};return;
+    }
     const auto& p=job.pair;const auto v=enemies::FindLocal(p.defender.id);
     if(v.key!=p.enemy||!v.paired||v.friendly||v.peerId!=p.peer||p.attacker.handle!=mem::Seat(1)||
        !p.attacker.Matches(p.attackerBody)||!p.defender.Matches(p.defenderBody))return;
     const auto attacker=StageController(p.attacker,p.attackerBody),victim=StageController(p.defender,p.defenderBody);
-    if(!attacker||!victim||*attacker!=job.attacker)return;
+    if(!attacker||!victim)return;
+    if(*attacker!=job.attacker){
+        finisher_presentation::ledger.LostVictim(job.key,job.wire,now,"signed attacker changed before victim publication");
+        pendingDeathVictim={};return;
+    }
     const Action verified=mirror.confirmedPairSerial==m.serial?mirror.confirmedPairEnemy:Action{};
     if(!SignedVictimAllocation(job.attacker,*victim,verified))return;
     std::array<mem::Handle,4> roles{};Id clip{},expected{};
@@ -2913,8 +2921,12 @@ inline void Script(void* context,Id now,bool held){
                     if(played.instance&&finisher_presentation::ownsDeath&&confirmed&&next.witnessedPair&&!next.npcAttacks&&
                        (!next.performers||(next.performers->infected.role==1&&next.performers->player.role==0))&&
                        r20_off_guard::Infected(p.defenderBody)){
+                        if(pendingDeathVictim.wire&&pendingDeathVictim.wire!=next.serial)
+                            finisher_presentation::ledger.LostVictim(pendingDeathVictim.key,pendingDeathVictim.wire,now,
+                                "signed victim stage superseded before publication");
                         pendingDeathVictim={scope,next.serial,GetTickCount64(),played,p,
                             {guest_combat::Scope(link),{next.spawner,next.ordinal,next.guestId,next.hostId},v.key.book,p.defender.handle.generation}};
+                        finisher_presentation::ledger.AwaitVictim(pendingDeathVictim.key,next.episode,next.serial,next.name,pendingDeathVictim.at);
                         BindDeathVictim(context,link,scope,next,pendingDeathVictim.at);
                     }
                     if(played.instance)NoteNativeVictim(link,scope,1,p,next,played);
