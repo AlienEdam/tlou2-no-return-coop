@@ -207,6 +207,13 @@ inline void __fastcall Queue(Id queue,Id sid,const Vector* direction,const Vecto
     const auto c=offered.load();const auto now=GetTickCount64();
     {std::lock_guard lock(inputLock);
      if(choice.down){SetLastError(error);return;}
+     if(choice.rescueOnly&&(choice.deferred||choice.state==Step::Started)){
+         // The signed request owns follow-up taps until the host resolves it,
+         // including frames where the displayed offer or its pose is unavailable.
+         choice.down=true;
+         journal.Note("press joined host rescue",inputScope,choice.current,choice.current.press);
+         SetLastError(error);return;
+     }
      if(edgeOffer||c){
          const auto& sample=*(edgeOffer?edgeOffer:c);
          const Attempt observed=mappedPress.press?mappedPress:Attempt{sample.grab,++nextPress};
@@ -214,10 +221,7 @@ inline void __fastcall Queue(Id queue,Id sid,const Vector* direction,const Vecto
          if(rescueEdge&&edgeOffer&&observed==mappedPress){
              // Once the rising edge belongs to the signed hold, even an intervening END
              // or a refusal cannot restore it to the ordinary melee queue.
-             if(choice.current.grab==observed.grab&&choice.rescueOnly&&(choice.deferred||choice.state==Step::Started)){
-                 choice.down=true;
-                 journal.Note("press joined host rescue",inputScope,observed,choice.current.press);
-             }else if(choice.Reserve(observed.grab,observed.press,mappedAt,true)){
+             if(choice.Reserve(observed.grab,observed.press,mappedAt,true)){
                  saved={};reservedCast=edgeOffer->cast;reservedWithReadiness=true;
                  channel.Publish(inputScope,mappedAt,choice.current,Step::Request,{},false,Family::Knife,
                                  ClipDecision{AllFamilies},{},rescueEdge);

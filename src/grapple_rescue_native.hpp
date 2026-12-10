@@ -409,7 +409,9 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
             // a fabricated gameplay refusal. Recheck the live hold on the script thread.
             deciding=previousDecision;
             if(!pending.attempts++)journal.Note("stock rescue pending",runtimeScope,request.id,0,{}, {},nullptr,Name(failure));
-            pending.retryAt=failure==Refusal::StockFault||pending.attempts>=3?UINT64_MAX:now+120;
+            // Stock may take longer than two retries to finish the helper's swing.
+            // A fault inside native evaluation has an unknown outcome and cannot be retried.
+            pending.retryAt=failure==Refusal::StockFault?UINT64_MAX:now+(pending.attempts<3?120u:500u);
             return;
         }
         if(outcome==Step::Request){

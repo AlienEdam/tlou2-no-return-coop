@@ -325,6 +325,9 @@ inline void Physical(f::State& s){
           "physical poll publishes the immutable press pose and signed grab generation");
     tick(false);publish();tick(true);
     Check(g::choice.current==claimed&&g::channel.Published(scope,1).sequence==msg.sequence,"repeat retains original request and time");
+    tick(false);g::offered.store({});tick(true);
+    Check(g::choice.current==claimed&&insertions==beforeHostInput+1&&g::channel.Published(scope,1).sequence==msg.sequence,
+          "repeat while the signed response is in flight cannot swing when the offer disappears");
     Check(g::choice.Reply(claimed,Step::Ordinary),"host refusal reaches the real input reservation");
     tick(false);tick(false);
     Check(insertions==beforeHostInput+1&&!g::choice.deferred,"refusal cannot enqueue a native swing on a later poll");
