@@ -359,6 +359,7 @@ void Native(){
 }
 #include "commands_load.hpp"
 #include "native_player_face.hpp"
+#include "human_stock_playback.hpp"
 #include "enemy_layers.inl"
 #include "infected_clips.inl"
 #include "infected_clips.hpp"

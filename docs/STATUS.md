@@ -1,6 +1,6 @@
 # Status
 
-Human lookup uses the strict SID, source and authored-hierarchy checks. A bounded diagnostic joins a required clip miss to the receiving life, package state, lookup candidates and completed native job. Stock retarget playback awaits independent rig validation. During a local combat handoff, a signed human firearm discharge can use its live roster identity while the guest retains control of physical combat. Paired acceptance is open.
+Human copies default to `HumanClipLookup=strict` in the `[NoReturnStandalone]` section. Setting it to `stock` lets a bound actor use an ordinary clip returned by its own animation table when the resident source rig and ordered stock retarget map pass the pose checks. The lookup journal counts candidate decisions by source and receiving skeleton, completed guest draws, matching and different final layers, and required misses. Paired strict and stock play is pending. During a local combat handoff, a signed human firearm discharge can use its live roster identity while the guest retains control of physical combat.
 
 Human encounters use the default motion path. Paired peers negotiate measured NPC projectile launches independently of legacy gunfire. A numbered guest death notice can join an unissued same-life human bullet through the terminal settlement. Free human root corrections share the native pose setter. The paired human scorecard reports completed animation layers, cover anchors, navigation and writer readbacks when available. Gameplay acceptance awaits the paired humans play.
 

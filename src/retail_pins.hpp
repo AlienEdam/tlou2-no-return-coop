@@ -23,6 +23,17 @@ inline constexpr std::array Pins{Named,Alternate,AsScript,ReadBool,ParentScript,
                                  InputStack,FocusEligible,FocusSelector,DefaultFocus};
 }
 namespace human_clip {
+inline constexpr std::uintptr_t OrderedRow=0x14f0610, ResidentSkeleton=0x1351da0, RetargetEnabled=0x84ecfd3;
+inline constexpr std::array RetargetPins{
+    pin_match::Pin{"ordered source and receiving skeletons",OrderedRow,0x33,0x7da7e709a67bd7b7ULL},
+    pin_match::Pin{"resident source skeleton handle",ResidentSkeleton,0x78,0x0e79f919ae633ef4ULL},
+    pin_match::Pin{"ordinary clip direct and retarget dispatch",0x169b1ab,0xc1,0x02b1dddf9acfbc7fULL},
+    pin_match::Pin{"ordinary clip segment masks and joint map",0x169b557,0x76,0x06f82fea7aab98d2ULL},
+    pin_match::Pin{"receiving pose allocation, retarget and slot write",0x169b633,0xf0,0x7dfe0689a11b5325ULL},
+    pin_match::Pin{"source segment mask selection",0x168f1ae,0x4e,0x6ad2270a8d183119ULL},
+    pin_match::Pin{"source pose template allocation and copy",0x168f2da,0x29,0xc7fa88f016d5f8b0ULL},
+    pin_match::Pin{"ordered locator translation scale",0x160aea2,0x3a,0x0fcf3bc919fc0bcbULL}
+};
 inline constexpr std::uintptr_t Manager=0x4250be0;
 inline constexpr std::array Pins{
     pin_match::Pin{"actor asset readiness query",0x1a511b0,0x1df,0xdaa5900c72bfe335ULL},

@@ -1,5 +1,5 @@
 #pragma once
-#include "human_clip_residency.hpp"
+#include "human_clip_retarget.hpp"
 #include <map>
 #include <algorithm>
 #include <array>
@@ -47,6 +47,72 @@ struct RawCandidates {
     unsigned source{},slot{},layerCount{};bool assetLookup{},layerReadable{},layerLimit{};
     std::array<Id,32> layer{},table{};
 };
+struct Selection {Id asset{};Decision decision{Decision::NoTableAsset};};
+// A global exact hit may explain a miss. Only the bound actor's returned base
+// or layer asset can authorize a new operand, even if the global pointer agrees.
+template<class Read,class Check>
+Selection FromActorTables(const RawCandidates& raw,Rig body,float phase,bool stock,Read read,Check prove){
+    Selection out{};
+    const auto visit=[&](Id table,Id address){
+        if(!table||!address)return false;
+        const auto a=Inspect(address,read);
+        switch(Predicate(a,raw.clip,raw.source,body.hierarchy)){
+        case Rejection::Accepted: return false; // the ordinary strict lookup already owns these
+        case Rejection::Hierarchy:
+            if(!stock)out.decision=Decision::Strict;
+            else if(!ClipFits(address,a.hierarchy,phase,read))out.decision=Decision::Data;
+            else out.decision=prove(Pair{raw.source,a.hierarchy,body});
+            if(out.decision==Decision::Mapped){out.asset=address;return true;}
+            break;
+        case Rejection::Name: if(out.decision==Decision::NoTableAsset)out.decision=Decision::WrongSid;break;
+        case Rejection::Source: if(out.decision==Decision::NoTableAsset)out.decision=Decision::WrongSource;break;
+        default: if(out.decision==Decision::NoTableAsset)out.decision=Decision::Data;break;
+        }
+        return false;
+    };
+    if(!visit(raw.baseTable,raw.base))
+        for(unsigned i=0;i<raw.layerCount;++i)if(visit(raw.table[i],raw.layer[i]))break;
+    return out;
+}
+struct LookupTotals {
+    struct Row {std::atomic<Id> key{};std::array<std::atomic<Id>,decisionNames.size()> reasons{};};
+    std::array<Row,64> rows{};
+    std::atomic<Id> overflow{},completed{},matching{},different{},required{},lifeChanges{},bufferRefusals{};
+    void Note(unsigned source,unsigned target,Decision why){
+        const auto key=(Id(source)<<32)|target;
+        if(!key)return;
+        const auto start=(source^(target>>12))%rows.size();
+        for(unsigned i=0;i<rows.size();++i){
+            auto& row=rows[(start+i)%rows.size()];
+            Id expected=0;
+            if(row.key.load(std::memory_order_relaxed)==key||
+               row.key.compare_exchange_strong(expected,key,std::memory_order_relaxed)||expected==key){
+                row.reasons[static_cast<unsigned>(why)].fetch_add(1,std::memory_order_relaxed);return;
+            }
+        }
+        ++overflow;
+    }
+    void Write(std::ostream& out)const{
+        out<<",\"rigPairs\":[";bool comma=false;
+        for(const auto& row:rows){
+            const Id key=row.key.load();if(!key)continue;
+            if(comma)out<<',';comma=true;
+            out<<"{\"source\":"<<(key>>32)<<",\"body\":"<<static_cast<unsigned>(key)<<",\"reasons\":{";
+            Id accepted{},refused{};bool next=false;
+            for(unsigned i=0;i<row.reasons.size();++i){
+                const auto n=row.reasons[i].load();if(!n)continue;
+                if(next)out<<',';next=true;out<<std::quoted(decisionNames[i])<<':'<<n;
+                if(i<=static_cast<unsigned>(Decision::Mapped))accepted+=n;else refused+=n;
+            }
+            out<<"},\"accepted\":"<<accepted<<",\"refused\":"<<refused<<'}';
+        }
+        out<<"],\"rigPairOverflow\":"<<overflow.load()<<",\"completedGuestDraws\":"<<completed.load()
+           <<",\"matchingFinalLayers\":"<<matching.load()<<",\"differentFinalLayers\":"<<different.load()
+           <<",\"requiredMissDraws\":"<<required.load()<<",\"lifeChangedAtSubmit\":"<<lifeChanges.load()
+           <<",\"bufferRefusals\":"<<bufferRefusals.load();
+    }
+};
+inline LookupTotals totals;
 // Preserve each missing producer until a required consumer actually reads it.
 // The same rewrites as ClipFallback discard optional overlays before propagation.
 struct Dependencies {
@@ -138,7 +204,7 @@ public:
             if(s.clip==raw.clip&&s.source==raw.source){++seen;last=s.frame;}
         }
         if(seen>=2||(seen&&frame<=last+30)){++repeat_;return;}
-        if(lifeCount>=16){++lifeLimit_;return;}
+        if(lifeCount>=64){++lifeLimit_;return;}
         if(tokens.count>=tokens.ids.size()||used_==samples_.size()){++full_;return;}
         auto& s=samples_[used_];s={};s.life=life;s.frame=frame;s.clip=raw.clip;s.source=raw.source;s.slot=raw.slot;
         fill(s);tokens.ids[tokens.count++]=++used_;
@@ -158,7 +224,9 @@ public:
         std::map<std::string_view,std::pair<unsigned,unsigned>> missing;
         std::map<std::pair<Life,Id>,bool> draws;
         unsigned classified{};std::ostringstream out;
-        out<<"{\"lookup\":\"strict\",\"stockPlaybackAvailable\":false,\"samples\":[";
+        out<<"{\"lookup\":"<<std::quoted(stockMode.load()?"stock":"strict")
+           <<",\"stockPlaybackAvailable\":"<<(retargetImage.load()?"true":"false");
+        totals.Write(out);out<<",\"samples\":[";
         for(std::size_t i=0;i<rows.size();++i){
             const auto& s=rows[i];const auto& l=s.life;const auto cause=Classify(s);
             classified+=cause!=Cause::Unknown;

@@ -80,9 +80,9 @@ inline Outcome Compare(const Result& r,const Layers& expected){
 }
 struct Trace {Id actor{};Result result{};Layers expected{};human_clip::Life life{};Id frame{},stockReturn{};human_clip::Tokens samples{};};
 inline enemy_wound_fiber::Slot<Trace> tracing;
-struct State {Id scope{},actor{},entity{},rig{},control{},frame{},at{};unsigned generation{};human_clip::Life life{};};
+struct State {Id scope{},actor{},entity{},rig{},control{},frame{},at{};unsigned generation{};human_clip::Life life{};bool host{};};
 struct Program {Id serial{},frame{},rig{},actor{};Result result{};Layers expected{};human_clip::Tokens samples{};};
-struct Watch {State state{};Program program{};Snapshots snapshots{},pending{};Id saved{};};
+struct Watch {State state{};Program program{};Snapshots snapshots{},pending{};Id saved{},completedFrame{},requiredFrame{};};
 inline std::array<Watch,32> watches{};
 inline std::mutex mutex;
 inline std::atomic<unsigned> active{};

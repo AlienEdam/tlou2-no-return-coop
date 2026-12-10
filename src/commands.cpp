@@ -643,6 +643,14 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase){
             }
         }
         const bool held=actor.deathEpoch!=0;
+        if(actor.human&&human_clip::stockMode.load(std::memory_order_relaxed)){
+            auto& receiver=nr_replay::twinReceivers[slot];
+            if(ordinaryGuest&&actor.ordinaryTwin&&!actor.waitForPeer&&!held){
+                receiver.id=actor.id;receiver.generation=actor.generation;
+                receiver.handle=actor.nativeHandle;receiver.look=actor.look;
+                receiver.binding.store(row.epoch,std::memory_order_release);
+            }else receiver.binding.store(0,std::memory_order_release);
+        }
         if(ordinaryGuest&&(!row.watchingLife||row.holdingForDeath!=held))deathFrames.Bind(slot,enemy_death::OnGuest(actor),row.epoch,held,now);
         else if(!ordinaryGuest&&row.watchingLife)deathFrames.Clear(slot,now);
         row.watchingLife=ordinaryGuest;row.holdingForDeath=held;

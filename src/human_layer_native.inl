@@ -31,6 +31,11 @@ inline hl::Result Draw(const enemy_motion::Draw& d,Id scope,Id now){
         human_clip::journal.Witness(p.samples,s.life,d.frame,nullptr);
         auto r=p.result;r.completed=true;
         r.outcome=hl::Compare(r,p.expected);
+        if(!a.host&&w.completedFrame!=d.frame){
+            w.completedFrame=d.frame;++human_clip::totals.completed;
+            if(r.outcome==hl::Outcome::Matching)++human_clip::totals.matching;
+            if(r.outcome==hl::Outcome::Different)++human_clip::totals.different;
+        }
         if(a.host&&r.captureUs){
             const auto& mark=hl::captures[(r.captureUs^(r.captureUs>>12))%hl::captures.size()];
             if(mark.us==r.captureUs&&mark.actor==s.actor&&mark.scope==scope&&mark.generation==s.generation)r.sequence=mark.seq;
@@ -50,7 +55,7 @@ inline hl::Result Draw(const enemy_motion::Draw& d,Id scope,Id now){
         return r;
     }
     if(empty<32&&d.alive){
-        hl::watches[empty].state={scope,a.bodyAddress,entity,a.rigAddress,control,d.frame,now,a.generation,life};
+        hl::watches[empty].state={scope,a.bodyAddress,entity,a.rigAddress,control,d.frame,now,a.generation,life,a.host};
         hl::active.fetch_or(1u<<empty);
     }
     return {};
@@ -83,6 +88,14 @@ inline Id Inspect(Id ac,Id ctx,Id list,hl::Builder build){
     auto* prior=hl::tracing.Set(index<32?&trace:nullptr);
     SetLastError(error);const auto result=build(ac,ctx,list);const auto after=GetLastError();
     hl::tracing.Set(prior);
+    if(index<32&&!state.host&&trace.result.required){
+        std::unique_lock guard(hl::mutex,std::try_to_lock);
+        auto& w=hl::watches[index];
+        if(guard&&w.state.life==state.life&&w.state.rig==state.rig&&w.requiredFrame!=frame&&
+           player_draw::NR_ProgramSerial[Lane(index)].load()==serial){
+            w.requiredFrame=frame;++human_clip::totals.required;
+        }
+    }
     Id base{},rig{},resource{},jobResource{},ctl{},id{},hier{};unsigned count{},gen{},hierId{};
     Id end{};
     if(result&&mem::Read(list,base)&&base&&mem::Read(list+12,count)&&count>=2){
@@ -102,10 +115,21 @@ inline Id Inspect(Id ac,Id ctx,Id list,hl::Builder build){
                 const auto stock=human_clip::ReadStock(std::span(words).first(n),[](Id at,auto& v){return mem::Read(at,v);});
                 human_clip::journal.Witness(trace.samples,state.life,frame,&stock);
             }
+            human_clip::JobPairs pairs;
             trace.result.actual=hl::Output(std::span(words).first(n),[&](Id asset,float phase){
                 Id clip{},data{};unsigned authored{};std::uint16_t frames{};
                 if(!asset||!mem::Read(asset+0x18,clip)||!clip||!mem::Read(asset+0x38,data)||!data||
-                   !mem::Read(data+4,authored)||authored!=hierId||!mem::Read(data+0x22,frames)||frames<2)return hl::Layer{};
+                   !mem::Read(data+4,authored)||!mem::Read(data+0x22,frames)||frames<2)return hl::Layer{};
+                if(authored!=hierId){
+                    const auto read=[](Id at,auto& v){return mem::Read(at,v);};
+                    unsigned source{},body{},joints{};
+                    if(!read(asset+0x50,source)||!read(resource+0x34,body)||!read(resource+0x48,joints)||
+                       !human_clip::ClipFits(asset,authored,phase,read)||
+                       pairs.Get({source,authored,{body,hierId,joints}},[&](const human_clip::Pair& pair){
+                           return human_clip::CheckPair(pair,resource,human_clip::retargetImage.load(),read,
+                                                       human_clip::OrderedRow,human_clip::ResidentSkeleton);
+                       })!=human_clip::Decision::Mapped)return hl::Layer{};
+                }
                 return hl::Layer{clip,phase,1,frames};
             },&snapshots);
             std::unique_lock guard(hl::mutex,std::try_to_lock);
