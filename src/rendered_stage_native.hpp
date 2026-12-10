@@ -780,7 +780,7 @@ inline void CompletedHumanPlayerDraw(std::uintptr_t actor,bool physical){
             Id model{};const auto visible=QueryVisibility(actor,model);
             if(row->seat==(physical?0u:1u)&&visible.known&&(visible.mask&visible.views)&&
                human_melee_trace::journal.currentDraw&&human_melee_trace::journal.currentDraw(*row)&&animation::TraceSkeleton(actor,rig)){
-                auto pending=human_melee_trace::journal.PlayerDraw(actor,true);
+                auto pending=human_melee_trace::journal.PlayerDraw(actor,row->call);
                 if(pending&&pending->call==row->call){
                     row->event=human_melee_trace::Event::FirstDraw;row->actor=actor;
                     row->locator=human_melee_trace::Pose{rig.position[0],rig.position[1],rig.position[2],rig.rotation[0],rig.rotation[1],rig.rotation[2],rig.rotation[3]};

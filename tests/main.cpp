@@ -1,3 +1,4 @@
+#define NR_HUMAN_MELEE_TIMING
 #include <winsock2.h>
 #include <iostream>
 #include <limits>

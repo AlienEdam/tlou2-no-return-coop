@@ -145,7 +145,7 @@ inline U __fastcall BeginHook(U row,U out,U actor,U def,U action,U clip,U refere
     hm::Lookup lookup{note?actor:0,clip};
     const bool scope=note||hm::activeLookups.load(std::memory_order_relaxed);
     const auto* prior=scope?hm::lookups.Current():nullptr;
-    if(scope){hm::lookups.Set(&lookup);++hm::activeLookups;if(hm::lookups.Current()!=&lookup)hm::journal.Lost(hm::BindingLost);}
+    if(scope){hm::lookups.Set(&lookup);++hm::activeLookups;if(hm::lookups.Current()!=&lookup){if(note)hm::journal.Lost(hm::BindingLost,hm::ActionEvidence,note->life,note->call);else hm::journal.Lost(hm::BindingLost,hm::ActionEvidence);}}
     SetLastError(incoming);
     const U result=Stock<AnimBegin,decltype(&BeginHook)>()(row,out,actor,def,action,clip,reference,blend,locator,extra);
     {

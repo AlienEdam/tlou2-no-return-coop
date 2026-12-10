@@ -104,9 +104,32 @@ inline bool Snapshot(Record& row){
     }
     return Live(row.roles[0])&&Live(row.roles[1]);
 }
+// Only positive stock identity transitions classify a normal ending. Failed reads
+// leave the observation missing and retain the actual loss and its time.
+inline const char* Ended(const Record& row){
+    const auto link=enemies::CurrentLink();
+    if(!enemies::worldActive||link.hostBoot!=row.life[0]||link.joinBoot!=row.life[1]||
+       link.run!=row.life[2]||link.encounter!=row.life[3])return "encounter ended";
+    for(unsigned i=0;i<2;++i){
+        const auto& r=row.roles[i];
+        Id actor{},id{},rig{},model{};unsigned generation{};
+        if(mem::Read(r.slot+8,actor)&&actor!=r.actor)return "actor handle retired";
+        if(mem::Read(r.actor+0x94,generation)&&generation!=r.generation)return "actor generation retired";
+        if(mem::Read(r.actor+0xc0,id)&&id!=r.id)return "actor identity retired";
+        if(r.rig&&mem::Read(r.actor+0x1c0,rig)&&r.rig!=rig)return "actor rig retired";
+        if(r.model&&mem::Read(r.actor+0x1b0,model)&&r.model!=model)return "actor model retired";
+        if(row.result&&r.allocation==row.result&&r.ordered){
+            Id controller{};mem::Handle current{};
+            const auto slot=i==row.playerRole?PlayerSlot(r.actor,controller):HumanSlot(r.actor,controller);
+            if(slot&&mem::Read(slot,current)&&(!current.slot||current.generation!=r.allocationGeneration||
+                    (mem::Resolve(current)&&mem::Resolve(current)!=row.result)))return "stock controller ended the action";
+        }
+    }
+    return nullptr;
+}
 inline void Configure(bool on){
     if(!on){enabled.store(false,std::memory_order_release);return;}
-    journal.Reserve();
+    clockUs=&Now;journal.ended=&Ended;
     identify=&Identify;snapshot=&Snapshot;micros=&Now;boundFrame=&BoundFrame;
     journal.currentDraw=[](Record& row){
         const Id gen=row.resultGeneration;
@@ -119,7 +142,7 @@ inline void Configure(bool on){
             });
     };
     const bool ready=fibers.Prepare()&&dispatch.Prepare()&&lookups.Prepare()&&incoming.Prepare();
-    if(!ready)journal.Lost(BindingLost);
+    if(!ready)journal.Lost(BindingLost,ActionEvidence,{},0,0,Forever);
     enabled.store(ready,std::memory_order_release);
 }
 }

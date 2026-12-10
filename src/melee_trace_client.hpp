@@ -73,7 +73,7 @@ inline void Prepare(U base,bool practice,std::string_view image){
             if(image!="5bab2dccf313b1b89f41957aab679a618be8a135e65cff9bfd40ce0069ec8d31"||
                !pin_match::Matches(base,{"stock clip lookup",rva,32,hash})||
                MH_CreateHook(reinterpret_cast<void*>(base+rva),reinterpret_cast<void*>(hook),
-                             reinterpret_cast<void**>(&trampoline))!=MH_OK)human_melee_trace::journal.Lost(human_melee_trace::BindingLost);
+                             reinterpret_cast<void**>(&trampoline))!=MH_OK)human_melee_trace::journal.Lost(human_melee_trace::BindingLost,human_melee_trace::ActionEvidence,{},0,0,human_melee_trace::Forever);
         };
         attach(0x1351a30u,0x4d7700a15bf6ccb2ULL,&ExactLookupHook,exactLookup);
         attach(0x167e1f0u,0xae0f282fa4b62756ULL,&TableLookupHook,tableLookup);

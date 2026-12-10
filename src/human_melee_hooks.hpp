@@ -18,7 +18,11 @@ inline Context* Current(){return const_cast<Context*>(fibers.Current());}
 inline void Emit(Record& row){
     ErrorGuard guard;
     row.us=micros();
-    if(snapshot(row))journal.Note(row);else journal.Lost(BindingLost);
+    const auto before=row;
+    if(snapshot(row))journal.Note(row);
+    else if(const char* why=journal.ended?journal.ended(before):nullptr)journal.Closed(before,why);
+    else if(before.event==Event::Release)journal.Closed(before,"stock release after binding changed");
+    else journal.Lose(before,BindingLost,ActionEvidence|(before.event==Event::Selection?static_cast<unsigned>(EntryEvidence):0u));
 }
 class Selection {
     Context frame_{};
@@ -38,7 +42,7 @@ public:
         }else if(!prior_)return;
         // An unrelated inner selection masks the outer human on this fiber.
         fibers.Set(&frame_);installed_=fibers.Current()==&frame_;
-        if(installed_)++selections;else journal.Lost(BindingLost);
+        if(installed_)++selections;else if(frame_.row.call)journal.Lose(frame_.row,BindingLost);else journal.Lost(BindingLost,ActionEvidence);
     }
     ~Selection(){
         if(!installed_)return;
@@ -72,7 +76,7 @@ struct Inbound {
         ErrorGuard guard;stage=Signature(m,channel,!link.host);stage.attacker=attacker;stage.defender=defender;
         stage.target={link.hostBoot,link.joinBoot,link.run,link.encounter,m.spawner,m.ordinal,m.hostId,m.guestId};
         prior=incoming.Current();incoming.Set(&stage);active=incoming.Current()==&stage;
-        if(active)++incomingScopes;else journal.Lost(BindingLost);
+        if(active)++incomingScopes;else journal.Lost(BindingLost,ActionEvidence,stage.target);
     }
     ~Inbound(){if(active){ErrorGuard guard;incoming.Set(prior);--incomingScopes;}}
 };
@@ -143,7 +147,7 @@ struct Dispatch {
     explicit Dispatch(Id value):action(value){
         if(!enabled.load(std::memory_order_relaxed))return;
         ErrorGuard guard;previous=dispatch.Current();dispatch.Set(&action);set=dispatch.Current()==&action;
-        if(!set)journal.Lost(BindingLost);
+        if(!set)journal.Lost(BindingLost,ActionEvidence);
     }
     ~Dispatch(){if(set){ErrorGuard guard;dispatch.Set(previous);}}
 };
