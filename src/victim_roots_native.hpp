@@ -13,6 +13,7 @@
 #include "bystander_clips.hpp"
 #include "bystander_lease.hpp"
 #include "melee_getter.hpp"
+#include "human_melee_hooks.hpp"
 #include "coop_revive_target.hpp"
 
 namespace standalone::victim_roots {
@@ -388,7 +389,7 @@ inline std::uintptr_t Selected(void* args,bool continuation){
     if(BystanderSelection(args)){SetLastError(error);return 0;}
     if(native_join::practiceProfile||!enemies::worldActive.load(std::memory_order_relaxed))return pass();
     const auto d=ReadDescriptor(args);
-    if(!d.a||!d.b)return pass();
+    if(!d.a||!d.b){human_melee_trace::Declined("victim-root selector declined the NPC move or its ordered actors");return pass();}
     if(coop_revive_target::active.load(std::memory_order_acquire)){
         const auto patients=coop_revive_target::CurrentFrame(GetTickCount64());
         if(coop_revive_target::IsPatient(patients,d.defender)&&coop_revive_target::Hostile(patients,d.a)){
@@ -528,6 +529,7 @@ inline std::uintptr_t Selected(void* args,bool continuation){
 }
 inline std::uintptr_t NaturalImplementation(void* args){return Selected(args,false);}
 inline std::uintptr_t __fastcall Natural(void* args){
+    human_melee_trace::Selection trace(human_melee_trace::Route::Ai,args);
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::AiCommit,mt::Word(args),0,0,0,_ReturnAddress(),mt::Active(mt::AiCommit)?(mt::SelectedSubject(mt::Word(args))):-1);
     mt::Chosen(edge,mt::Word(args));
@@ -536,6 +538,7 @@ inline std::uintptr_t __fastcall Natural(void* args){
 }
 inline std::uintptr_t NaturalPhaseImplementation(void* args){return Selected(args,true);}
 inline std::uintptr_t __fastcall NaturalPhase(void* args){
+    human_melee_trace::Selection trace(human_melee_trace::Route::Continuation,args);
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::AutoCommit,mt::Word(args),0,0,0,_ReturnAddress(),mt::Active(mt::AutoCommit)?(mt::SelectedSubject(mt::Word(args))):-1);
     mt::Chosen(edge,mt::Word(args));
@@ -910,6 +913,7 @@ inline std::uintptr_t FromScriptImplementation(void* args){
     SetLastError(stockError);return instance;
 }
 inline std::uintptr_t __fastcall FromScript(void* args){
+    human_melee_trace::Selection trace(human_melee_trace::Route::Script,args);
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::ScriptCommit,mt::Word(args),0,0,0,_ReturnAddress(),mt::Active(mt::ScriptCommit)?(mt::SelectedSubject(mt::Word(args))):-1);
     mt::Chosen(edge,mt::Word(args));

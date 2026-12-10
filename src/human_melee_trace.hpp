@@ -1,0 +1,225 @@
+#pragma once
+#include <windows.h>
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <iomanip>
+#include <mutex>
+#include <optional>
+#include <ostream>
+#include <vector>
+
+namespace standalone::human_melee_trace {
+using Id=std::uint64_t;
+using Life=std::array<Id,8>; // host boot, guest boot, run, encounter, spawner, occurrence, host id, guest id
+using Pose=std::array<float,7>; // world xyz and quaternion xyzw
+using Position=std::array<float,3>;
+enum class Route : unsigned {Direct, Ai, Continuation, Script};
+enum class Event : unsigned {Selection, Returned, Clip, Alignment, Contact, Release, FirstDraw, LastLive, FirstDead, DeadStep, Signed};
+inline constexpr const char* Events[]{"entry","return","clip","alignment","contact","release","firstDraw","lastLive","firstDead","deadStep","signed"};
+inline constexpr const char* Routes[]{"direct","ai","continuation","script"};
+inline std::atomic<bool> enabled{false};
+inline std::atomic<Id> sequence{};
+struct ErrorGuard {DWORD saved=GetLastError();~ErrorGuard(){SetLastError(saved);}};
+
+struct Wire {
+    Id episode{},serial{},phase{},move{},root{},previous{};
+    bool operator==(const Wire&)const=default;
+};
+struct Role {
+    Id actor{},id{},slot{},generation{},controller{},allocation{},allocationGeneration{},move{},clip{};
+    bool ordered{};
+    std::optional<Pose> pose;
+};
+struct Record {
+    Life life{};
+    Id call{},parent{},us{},frame{},move{},result{},resultGeneration{},actor{},clip{};
+    unsigned playerRole{},seat{};
+    bool host{};
+    Route route{};
+    Event event{};
+    Wire wire{};
+    std::array<Role,2> roles{};
+    std::optional<Pose> reference,locator;
+    float phase{};
+    const char* reason="";
+};
+struct Store {
+    Life life{};
+    Id handle{},generation{},rig{},segment{},first{},last{},begin{},end{},caller{};
+    const char* site{};
+    bool matrix{},world{};
+    Position before{},after{};
+    std::optional<Position> submitted,other;
+};
+template<class Range> inline void Values(std::ostream& out,const Range& values){
+    out<<'[';bool comma=false;
+    for(const auto& value:values){if(comma)out<<',';out<<value;comma=true;}
+    out<<']';
+}
+template<class T> inline void Maybe(std::ostream& out,const std::optional<T>& value){
+    if(value)Values(out,*value);else out<<"null";
+}
+inline void Write(std::ostream& out,const Record& row){
+    out<<"{\"event\":"<<std::quoted(Events[static_cast<unsigned>(row.event)])<<",\"life\":";Values(out,row.life);
+    out<<",\"host\":"<<row.host<<",\"seat\":"<<row.seat<<",\"playerRole\":"<<row.playerRole
+       <<",\"route\":"<<std::quoted(Routes[static_cast<unsigned>(row.route)])<<",\"call\":"<<row.call
+       <<",\"parent\":"<<row.parent<<",\"us\":"<<row.us<<",\"frame\":"<<row.frame<<",\"move\":"<<row.move
+       <<",\"allocation\":"<<row.result<<",\"generation\":"<<row.resultGeneration<<",\"actor\":"<<row.actor
+       <<",\"clip\":"<<row.clip<<",\"phase\":"<<row.phase<<",\"reason\":"<<std::quoted(row.reason)
+       <<",\"wire\":";Values(out,std::array{row.wire.episode,row.wire.serial,row.wire.phase,row.wire.move,row.wire.root,row.wire.previous});
+    out<<",\"reference\":";Maybe(out,row.reference);out<<",\"locator\":";Maybe(out,row.locator);
+    out<<",\"roles\":[";
+    for(unsigned i=0;i<2;++i){
+        const auto& r=row.roles[i];if(i)out<<',';
+        out<<'['<<r.actor<<','<<r.id<<','<<r.slot<<','<<r.generation<<','<<r.controller<<','<<r.allocation<<','
+           <<r.allocationGeneration<<','<<r.move<<','<<r.clip<<','<<r.ordered<<',';Maybe(out,r.pose);out<<']';
+    }
+    out<<"]}";
+}
+inline void Write(std::ostream& out,const Store& w){
+    out<<'[';Values(out,w.life);out<<','<<w.handle<<','<<w.generation<<','<<w.rig<<','<<w.segment
+       <<','<<w.first<<','<<w.last<<','<<w.begin<<','<<w.end<<','<<std::quoted(w.site)<<','<<w.caller
+       <<','<<w.matrix<<','<<w.world<<',';Values(out,w.before);out<<',';Values(out,w.after);
+    out<<',';Maybe(out,w.submitted);out<<',';Maybe(out,w.other);out<<']';
+}
+enum Loss : unsigned {ActionFull,WriterFull,Contended,WatchFull,FrameFull,BindingLost,Count};
+struct Batch {
+    std::vector<Record> actions;
+    std::vector<Store> stores;
+    std::array<Id,Count> drops{};
+    bool present{};
+    void Clear(){actions.clear();stores.clear();drops={};present=false;}
+    void WriteTo(std::ostream& out)const{
+        if(!present)return;
+        out<<",\"humanMeleeTrace\":{\"v\":1,\"drops\":";Values(out,drops);
+        out<<",\"events\":[";bool comma=false;
+        for(const auto& r:actions){if(comma)out<<',';Write(out,r);comma=true;}
+        out<<"],\"stores\":[";comma=false;
+        for(const auto& s:stores){if(comma)out<<',';Write(out,s);comma=true;}
+        out<<"]}";
+    }
+};
+inline constexpr unsigned ActionLimit=512,WriterLimit=4096,WatchLimit=64,FrameLimit=12;
+struct Binding {
+    Life life{};Id handle{},generation{},rig{};
+    bool operator==(const Binding&)const=default;
+};
+struct Watch {
+    Binding binding{};
+    Record action{};
+    bool liveAction{},awaitDraw{},sawLive{},sawDead{},jump{},lastMelee{};
+    Id lastFrame{},lastUs{};
+    std::optional<Position> lastRig;
+    std::array<Store,FrameLimit> pending{};
+    unsigned count{},excess{};
+};
+class Journal {
+    std::mutex lock_;
+    Batch pending_;
+    std::array<Watch,WatchLimit> watches_{};
+    std::array<std::atomic<Id>,Count> losses_{};
+    void Put(const Record& row){
+        if(pending_.actions.size()>=ActionLimit){++losses_[ActionFull];return;}
+        pending_.actions.push_back(row);
+    }
+    Watch* Find(const Binding& b,bool create){
+        Watch* empty=nullptr;
+        for(auto& w:watches_){
+            if(w.binding.life==b.life&&w.binding.handle==b.handle&&w.binding.generation==b.generation){
+                if(!w.binding.rig)w.binding.rig=b.rig;
+                if(!b.rig||w.binding.rig==b.rig)return &w;
+            }
+            if(!w.binding.handle&&!empty)empty=&w;
+        }
+        if(!create)return nullptr;
+        if(!empty){++losses_[WatchFull];return nullptr;}
+        empty->binding=b;return empty;
+    }
+public:
+    void Reserve(){pending_.actions.reserve(ActionLimit);pending_.stores.reserve(WriterLimit);}
+    void Lost(Loss why){++losses_[why];}
+    void Room(const std::array<Id,4>& room){
+        std::lock_guard g(lock_);
+        for(auto& w:watches_)if(w.binding.handle&&!std::equal(room.begin(),room.end(),w.binding.life.begin())){
+            w=Watch{};
+        }
+    }
+    void Note(const Record& row){
+        std::unique_lock g(lock_,std::try_to_lock);
+        if(!g){Lost(Contended);return;}
+        Put(row);
+        const auto& npc=row.roles[1-row.playerRole];
+        auto* w=Find({row.life,npc.slot,npc.generation,0},row.event==Event::Selection);
+        if(!w)return;
+        if(row.event==Event::Selection||row.event==Event::Returned){
+            w->action=row;w->liveAction=row.event==Event::Selection||row.result!=0;
+            w->awaitDraw=w->liveAction;
+        }else if(row.event==Event::Release&&w->action.call==row.call)w->liveAction=false;
+        else if(row.event==Event::Signed&&w->action.call==row.call)w->action.wire=row.wire;
+    }
+    std::optional<Record> Action(Id actor,Id allocation=0,bool byEntity=false){
+        if(!actor)return {};
+        std::unique_lock g(lock_,std::try_to_lock);
+        if(!g){Lost(Contended);return {};}
+        const Record* found=nullptr;
+        for(const auto& w:watches_)if(w.liveAction){
+            for(const auto& r:w.action.roles){
+                if((byEntity?r.id:r.actor)!=actor&&(!r.controller||r.controller!=actor))continue;
+                if(allocation&&w.action.result!=allocation&&r.allocation!=allocation)continue;
+                if(found&&found!=&w.action)return {};
+                found=&w.action;
+            }
+        }
+        return found?std::optional{*found}:std::nullopt;
+    }
+    void Writer(const Store& s){
+        std::unique_lock g(lock_,std::try_to_lock);
+        if(!g){Lost(Contended);return;}
+        auto* w=Find({s.life,s.handle,s.generation,s.rig},false);
+        if(!w)return;
+        if(w->count<FrameLimit)w->pending[w->count++]=s;else ++w->excess;
+    }
+    void Draw(const Binding& bound,bool host,Id frame,Id us,bool alive,bool melee,const std::optional<Position>& rig){
+        std::unique_lock g(lock_,std::try_to_lock);
+        if(!g){Lost(Contended);return;}
+        auto* w=Find(bound,true);if(!w)return;
+        if(w->lastFrame>frame){Lost(BindingLost);return;}
+        const bool firstDeath=!alive&&w->sawLive&&!w->sawDead&&rig;
+        bool jumped=false;
+        if(!alive&&w->sawDead&&!w->jump&&rig&&w->lastRig&&w->lastFrame+1==frame){
+            float squared{};for(unsigned i=0;i<3;++i){const float d=(*rig)[i]-(*w->lastRig)[i];squared+=d*d;}
+            jumped=squared>1.f;
+        }
+        if(melee||w->lastMelee||w->liveAction||firstDeath||jumped){
+            losses_[FrameFull]+=w->excess;
+            for(unsigned i=0;i<w->count;++i){
+                if(pending_.stores.size()<WriterLimit)pending_.stores.push_back(w->pending[i]);else Lost(WriterFull);
+            }
+        }
+        w->count=w->excess=0;
+        const auto landmark=[&](Event type,Id number,Id at,const Position& p){
+            auto row=w->action;row.event=type;row.life=bound.life;row.host=host;row.frame=number;row.us=at;
+            row.locator=Pose{p[0],p[1],p[2],0,0,0,1};Put(row);
+        };
+        if(w->awaitDraw&&rig){landmark(Event::FirstDraw,frame,us,*rig);w->awaitDraw=false;}
+        if(firstDeath){
+            if(w->lastRig)landmark(Event::LastLive,w->lastFrame,w->lastUs,*w->lastRig);
+            landmark(Event::FirstDead,frame,us,*rig);w->sawDead=true;w->liveAction=false;
+        }
+        if(jumped){landmark(Event::DeadStep,frame,us,*rig);w->jump=true;}
+        if(alive&&rig)w->sawLive=true;
+        w->lastRig=rig;w->lastFrame=frame;w->lastUs=us;w->lastMelee=melee;
+    }
+    void Take(Batch& out){
+        if(!enabled.load(std::memory_order_relaxed))return;
+        std::lock_guard g(lock_);
+        out.Clear();out.actions.swap(pending_.actions);out.stores.swap(pending_.stores);
+        // Only the background writer allocates the spare buffers.
+        Reserve();out.present=true;
+        for(unsigned i=0;i<Count;++i)out.drops[i]=losses_[i].exchange(0);
+    }
+};
+inline Journal journal;
+}
