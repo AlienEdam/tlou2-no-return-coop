@@ -38,19 +38,31 @@ class Journal {
     std::atomic<Id> seen_{};
     static Id Bit(Id ptr){return Id{1}<<(((ptr>>4)^(ptr>>12))&63);}
     mutable std::mutex lock_;
-    Id next_{};
+    Id reused_{},refused_{},invalid_{};
 public:
     bool MayWatch(Id ptr)const{return ptr&&(seen_.load(std::memory_order_relaxed)&Bit(ptr));}
     void Arm(const Body& b,Id now){
-        if(!b.scope||!b.episode||!b.id||!b.body||!b.rig||!b.slot||!b.generation)return;
         std::lock_guard guard(lock_);
+        if(!b.scope||!b.episode||!b.id||!b.body||!b.rig||!b.slot||!b.generation){++invalid_;return;}
         for(unsigned n=0;n<rows_.size();++n)if(rows_[n].body==b){
             if(rigs_[n]==b.rig&&!rows_[n].deadFrame)rows_[n].until=now+4000;
             return;
         }
         // Only the newly bound episode may receive subsequent draws for this allocation.
         for(unsigned n=0;n<rows_.size();++n)if(rigs_[n].load(std::memory_order_relaxed)==b.rig)rigs_[n]=0;
-        const auto i=next_++%rows_.size();rows_[i]={};rows_[i].body=b;rows_[i].until=now+4000;rigs_[i]=b.rig;seen_.fetch_or(Bit(b.rig)|Bit(b.body),std::memory_order_relaxed);
+        unsigned i=0;
+        for(;i<rows_.size();++i)if(!rows_[i].body.rig)break;
+        if(i==rows_.size()){
+            for(unsigned n=0;n<rows_.size();++n){
+                const auto& row=rows_[n];
+                if(row.jumpFrame|| (rigs_[n]&&now<=row.until))continue;
+                if(i==rows_.size()||row.until<rows_[i].until)i=n;
+            }
+            if(i==rows_.size()){++refused_;return;}
+            ++reused_;
+        }
+        rows_[i]={};rows_[i].body=b;rows_[i].until=now+4000;rigs_[i]=b.rig;
+        seen_.fetch_or(Bit(b.rig)|Bit(b.body),std::memory_order_relaxed);
     }
     std::optional<Body> Lookup(Id rig,Id now){
         if(!MayWatch(rig))return {};
@@ -99,9 +111,9 @@ public:
     std::string Json()const{
         const auto array=[](auto& out,const auto& v,unsigned n){
             out<<'[';for(unsigned i=0;i<n;++i){if(i)out<<',';if(std::isfinite(v[i]))out<<v[i];else out<<"null";}out<<']';};
-        std::ostringstream out;std::array<Row,64> rows;Id count{};
-        {std::lock_guard guard(lock_);rows=rows_;count=next_;}
-        out<<"{\"overwritten\":"<<(count>rows.size()?count-rows.size():0)<<",\"rows\":[";
+        std::ostringstream out;std::array<Row,64> rows;Id reused{},refused{},invalid{};
+        {std::lock_guard guard(lock_);rows=rows_;reused=reused_;refused=refused_;invalid=invalid_;}
+        out<<"{\"overwritten\":"<<reused<<",\"capacityRefusals\":"<<refused<<",\"invalidBindings\":"<<invalid<<",\"rows\":[";
         bool first=true;for(const auto& r:rows)if(r.deadFrame){
             if(!first)out<<',';first=false;
             out<<"{\"scope\":"<<r.body.scope<<",\"episode\":"<<r.body.episode<<",\"id\":"<<r.body.id

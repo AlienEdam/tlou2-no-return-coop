@@ -49,6 +49,20 @@ inline void Run(){
     const auto next=ledger->Json();
     ::Check(next.find("\"episode\":120")!=std::string::npos&&next.find("\"deadFrame\":14")!=std::string::npos,
             "the next life records a verified invisible death independently");
+    for(unsigned i=0;i<220;++i){
+        auto life=k;life.episode=1000+i;life.generation+=10+i;life.rig+=i+1;life.body+=i+1;
+        const auto tick=10000+5000ull*i;
+        ledger->Arm(life,tick);ledger->Death(life.scope,life.body,life.rig,life.generation,i+21,tick+1);
+    }
+    const auto retained=ledger->Json();
+    ::Check(retained.find("world pose")!=std::string::npos&&retained.find("\"capacityRefusals\":0")!=std::string::npos,
+            "220 completed deaths preserve the measured jump and first writer");
+    auto full=std::make_unique<corpse::Journal>();
+    for(unsigned i=0;i<66;++i){
+        auto life=k;life.rig+=i;life.episode+=i;full->Arm(life,120);
+        full->Death(life.scope,life.body,life.rig,life.generation,1,121);
+    }
+    ::Check(full->Json().find("\"capacityRefusals\":2")!=std::string::npos,"full live death watch counts both refusals");
     std::puts("PASS r362 infected contact, confirmed drawn mismatch and first paired corpse writer survive repeats and recycled lives");
 }
 }
