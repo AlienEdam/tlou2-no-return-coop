@@ -305,6 +305,33 @@ inline void Physical(f::State& s){
     infTrack[4]=grab.Stock().clips[1];Check(!g::SyncDefinition(&selected,c,grab.Stock()),"another paired animation keeps normal bystander arbitration");
     insertOnPoll=true;
     rescue_owner_search_tests::Replay(scope,c,tick,insertions);
+    g::ResetInput(scope);g::inputEnabled=true;insertOnPoll=true;tick(false);
+    const auto beforeHostInput=insertions;
+    tick(true);tick(false);
+    Check(insertions==beforeHostInput+1,"press before the signed hold enters the normal queue");
+    auto held=grab;held.victimHost=true;
+    g::Candidate hostOffer{scope,GetTickCount64(),held,c,g::Reach::Behind};
+    hostOffer.helperRefusal="helper melee action occupied";
+    hostOffer.hostHold=g::HostHold{29,55};
+    hostOffer.samplePress=[](const g::Cast&,g::Pose& pose){pose.position[0]=1.25f;return true;};
+    const auto publish=[&]{hostOffer.at=GetTickCount64();g::offered.store(std::make_shared<const g::Candidate>(hostOffer));};
+    publish();insertOnPoll=false;tick(true);
+    g::offered.store({});insertOnPoll=true;tick(true);
+    const auto claimed=g::choice.current;
+    Check(g::choice.rescueOnly&&g::choice.deferred&&insertions==beforeHostInput+1,
+          "END between rising edge and queue cannot turn a consumed press into a swing");
+    auto msg=g::channel.Published(scope,1);
+    Check(msg.id==claimed&&msg.hostHold&&msg.hostHold->helper.position[0]==1.25f&&msg.hostHold->hold==*hostOffer.hostHold,
+          "physical poll publishes the immutable press pose and signed grab generation");
+    tick(false);publish();tick(true);
+    Check(g::choice.current==claimed&&g::channel.Published(scope,1).sequence==msg.sequence,"repeat retains original request and time");
+    Check(g::choice.Reply(claimed,Step::Ordinary),"host refusal reaches the real input reservation");
+    tick(false);tick(false);
+    Check(insertions==beforeHostInput+1&&!g::choice.deferred,"refusal cannot enqueue a native swing on a later poll");
+    g::ResetInput(scope);g::inputEnabled=true;tick(false);publish();tick(true);
+    g::ResetInput(scope+1);g::inputEnabled=true;tick(false);
+    Check(!g::choice.Reply(claimed,Step::Started)&&insertions==beforeHostInput+1,"new encounter drops pending input and delayed decisions");
+    std::puts("PASS r375 physical guest poll consumes a signed grab press without enqueuing or restoring melee");
     g::ResetInput(scope);g::stockPoll=savedPoll;g::stockButton=savedButton;g::stockEnqueue=savedQueue;
     f::Store(s.host.address+0x3108,Id{});
 }
