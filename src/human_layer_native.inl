@@ -11,6 +11,8 @@ inline void Clear(unsigned i){
 inline hl::Result Draw(const enemy_motion::Draw& d,Id scope,Id now){
     const auto& a=d.actor;
     const auto entity=a.host?a.hostId:a.guestId;
+    const human_clip::Life life{scope,a.room.hostBoot,a.room.guestBoot,a.spawner,a.hostId,a.guestId,
+                                a.room.run,a.room.encounter,a.occurrence,a.generation};
     Id control{};
     if(!a.bodyAddress||!mem::Read(a.bodyAddress+0x1b8,control)||!control)return {};
     std::unique_lock guard(hl::mutex,std::try_to_lock);if(!guard)return {};
@@ -20,11 +22,13 @@ inline hl::Result Draw(const enemy_motion::Draw& d,Id scope,Id now){
         if(s.actor&&(scope!=s.scope||now>s.at+500))Clear(i);
         if(!s.actor){if(empty==32)empty=i;continue;}
         if(s.actor!=a.bodyAddress||s.scope!=scope||s.entity!=entity||s.generation!=a.generation||s.rig!=a.rigAddress||s.control!=control)continue;
+        if(s.life!=life){Clear(i);empty=i;continue;}
         if(!d.alive){Clear(i);return {};}
         s.at=now;s.frame=d.frame;
         const auto& p=w.program;
         if(!d.visible||!p.serial||p.frame!=d.frame||p.rig!=a.rigAddress||
            p.serial!=player_draw::NR_ProgramSerial[Lane(i)].load()||p.serial!=player_draw::NR_CompletedProgram[Lane(i)].load())return {};
+        human_clip::journal.Witness(p.samples,s.life,d.frame,nullptr);
         auto r=p.result;r.completed=true;
         r.outcome=hl::Compare(r,p.expected);
         if(a.host&&r.captureUs){
@@ -46,7 +50,7 @@ inline hl::Result Draw(const enemy_motion::Draw& d,Id scope,Id now){
         return r;
     }
     if(empty<32&&d.alive){
-        hl::watches[empty].state={scope,a.bodyAddress,entity,a.rigAddress,control,d.frame,now,a.generation};
+        hl::watches[empty].state={scope,a.bodyAddress,entity,a.rigAddress,control,d.frame,now,a.generation,life};
         hl::active.fetch_or(1u<<empty);
     }
     return {};
@@ -75,7 +79,7 @@ inline Id Inspect(Id ac,Id ctx,Id list,hl::Builder build){
         frame=RenderFrame();serial=++player_draw::NR_ProgramSerial[Lane(index)];
         player_draw::NR_ProgramEnd[Lane(index)].store(0);
     }
-    hl::Trace trace{};trace.actor=state.actor;
+    hl::Trace trace{};trace.actor=state.actor;trace.frame=frame;trace.life=state.life;
     auto* prior=hl::tracing.Set(index<32?&trace:nullptr);
     SetLastError(error);const auto result=build(ac,ctx,list);const auto after=GetLastError();
     hl::tracing.Set(prior);
@@ -94,6 +98,10 @@ inline Id Inspect(Id ac,Id ctx,Id list,hl::Builder build){
        mem::Read(resource+0x50,hier)&&hier&&mem::Read(hier+4,hierId)){
         const auto n=count-((result-base)/4-1);thread_local std::array<unsigned,1280> words;
         if(n<=words.size()&&n>=4&&mem::ReadBytes(result-4,words.data(),n*4)&&words[n-2]==0x20004){
+            if(trace.samples.count&&trace.stockReturn==result&&!trace.result.peer){
+                const auto stock=human_clip::ReadStock(std::span(words).first(n),[](Id at,auto& v){return mem::Read(at,v);});
+                human_clip::journal.Witness(trace.samples,state.life,frame,&stock);
+            }
             trace.result.actual=hl::Output(std::span(words).first(n),[&](Id asset,float phase){
                 Id clip{},data{};unsigned authored{};std::uint16_t frames{};
                 if(!asset||!mem::Read(asset+0x18,clip)||!clip||!mem::Read(asset+0x38,data)||!data||
@@ -104,7 +112,7 @@ inline Id Inspect(Id ac,Id ctx,Id list,hl::Builder build){
             if(guard&&hl::watches[index].state.actor==state.actor&&hl::watches[index].state.generation==state.generation&&
                hl::watches[index].state.scope==state.scope&&player_draw::NR_ProgramSerial[Lane(index)].load()==serial){
                 hl::watches[index].pending=snapshots;
-                hl::watches[index].program={serial,frame,rig,state.actor,trace.result,trace.expected};
+                hl::watches[index].program={serial,frame,rig,state.actor,trace.result,trace.expected,trace.samples};
                 player_draw::NR_ProgramEnd[Lane(index)].store(end);player_draw::NR_HumanPrograms.fetch_or(1u<<index);
             }
         }

@@ -3,6 +3,15 @@
 #include <array>
 #include <cstdint>
 namespace standalone::retail {
+namespace human_clip {
+inline constexpr std::uintptr_t Manager=0x4250be0;
+inline constexpr std::array Pins{
+    pin_match::Pin{"actor asset readiness query",0x1a511b0,0x1df,0xdaa5900c72bfe335ULL},
+    pin_match::Pin{"actor asset ready states",0x1e9de00,12,0xe7b8a0391e8652c6ULL},
+    pin_match::Pin{"actor asset loading states",0x1e9de20,12,0x1ecf6d5d72ba3246ULL},
+    pin_match::Pin{"actor asset transition states",0x1e9de90,12,0x869900baf468bcc2ULL}
+};
+}
 namespace hit_visual {
 // The physical projectile and material query are independent of the NPC wound selector.
 inline constexpr std::array Pins{

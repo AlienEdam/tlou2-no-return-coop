@@ -1,5 +1,6 @@
 #pragma once
 #include "enemy_wound_fiber.hpp"
+#include "human_clip_probe.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -77,10 +78,10 @@ inline Outcome Compare(const Result& r,const Layers& expected){
     }
     return Outcome::Matching;
 }
-struct Trace {Id actor{};Result result{};Layers expected{};};
+struct Trace {Id actor{};Result result{};Layers expected{};human_clip::Life life{};Id frame{},stockReturn{};human_clip::Tokens samples{};};
 inline enemy_wound_fiber::Slot<Trace> tracing;
-struct State {Id scope{},actor{},entity{},rig{},control{},frame{},at{};unsigned generation{};};
-struct Program {Id serial{},frame{},rig{},actor{};Result result{};Layers expected{};};
+struct State {Id scope{},actor{},entity{},rig{},control{},frame{},at{};unsigned generation{};human_clip::Life life{};};
+struct Program {Id serial{},frame{},rig{},actor{};Result result{};Layers expected{};human_clip::Tokens samples{};};
 struct Watch {State state{};Program program{};Snapshots snapshots{},pending{};Id saved{};};
 inline std::array<Watch,32> watches{};
 inline std::mutex mutex;

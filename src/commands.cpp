@@ -1045,7 +1045,7 @@ std::string Status(){
         ",\"infectedPoseJobs\":{\"sourceHierarchyJobs\":"+std::to_string(nr_infected_pose::sourceJobs.load())+",\"guestHierarchyFallbackJobs\":"+std::to_string(nr_infected_pose::guestJobs.load())+
         ",\"candidateName\":"+std::to_string(nr_infected_pose::nameRefusals.load())+",\"candidateSource\":"+std::to_string(nr_infected_pose::sourceRefusals.load())+
         ",\"candidateData\":"+std::to_string(nr_infected_pose::dataRefusals.load())+",\"candidateHierarchy\":"+std::to_string(nr_infected_pose::hierarchyRefusals.load())+"}"+
-        ",\"infectedClipResolver\":"+nr_infected_clips::resolverJournal.Json()+
+        ",\"humanClipLookup\":"+human_clip::journal.Json()+",\"infectedClipResolver\":"+nr_infected_clips::resolverJournal.Json()+
         ",\"deathPresentation\":"+enemy_death::journal.Json()+",\"ordinaryEnemyClockDraws\":"+std::to_string(playback[0])+",\"ordinaryEnemyNewestHolds\":"+std::to_string(playback[1])+
         ",\"ordinaryTwinNativeJobs\":"+std::to_string(nr_replay::twinNativeJobs.load())+",\"ordinaryTwinUnknownSourceLists\":"+std::to_string(nr_replay::twinUnknownSource.load())+
         ",\"ordinaryTwinLayerClips\":"+std::to_string(nr_replay::twinLayerClips.load())+",\"ordinaryTwinUnresolvedClips\":"+std::to_string(nr_replay::twinUnresolvedClips.load())+

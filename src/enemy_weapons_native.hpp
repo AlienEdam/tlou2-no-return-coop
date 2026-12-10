@@ -1,6 +1,6 @@
 #pragma once
 #include "enemy_weapons.hpp"
-#include "enemy_shot_evidence.hpp"
+#include "enemy_shots.hpp"
 #include "guest_combat.hpp"
 #include "awareness.hpp"
 

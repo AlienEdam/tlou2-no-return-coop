@@ -47,12 +47,13 @@ inline std::uintptr_t BaseTable(std::uintptr_t actor,std::uintptr_t jobSkeleton)
     }
     return 0;
 }
-inline std::uintptr_t Clip(std::uintptr_t table,std::uint64_t name,bool* rejectedCandidate=nullptr){
+inline std::uintptr_t Clip(std::uintptr_t table,std::uint64_t name,bool* rejectedCandidate=nullptr,std::uintptr_t* observed=nullptr){
     if(!engine.lookup||!table||!name)return 0;
     alignas(16) unsigned char result[32]{};
     __try{engine.lookup(table,result,name);}
     __except(NR_FREEZE_FILTER(27, EXCEPTION_EXECUTE_HANDLER)){return 0;}
     std::uintptr_t asset{};std::memcpy(&asset,result+16,sizeof(asset));std::uint64_t found{};
+    if(observed)*observed=asset;
     if(asset<0x10000)return 0;
     if(!Read(asset+0x18,found)||found!=name){
         if(rejectedCandidate)*rejectedCandidate=true;

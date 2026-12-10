@@ -380,6 +380,7 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
         SetLastError(error);if(replayed){if(usedPeer)*usedPeer=true;return replayed;}
     }
     const auto answer=original(ac,ctx,list);const auto error=GetLastError();
+    if(auto* t=::standalone::human_layers::tracing.Get();t&&t->samples.count)t->stockReturn=answer;
     if(answer&&deathFrame)deathFrame(index,deathActor,deathBinding,now,EnemyJob::Native);
     if(HumanJobCurrent(index,ac,epoch)){
         bool published=false;

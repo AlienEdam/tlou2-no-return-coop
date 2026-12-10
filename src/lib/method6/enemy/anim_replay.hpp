@@ -597,6 +597,9 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     auto& nativeCounts=nativeGaps[player?0:epoch?2:1];
     auto* layerTrace=twin&&epoch?standalone::human_layers::tracing.Get():nullptr;
     if(layerTrace&&layerTrace->actor!=copyAddress)layerTrace=nullptr;
+    namespace hc=standalone::human_clip;
+    static thread_local hc::Dependencies dependencies;
+    static thread_local hc::RawCandidates candidates;
     const auto resolve=[&](std::uint32_t* words,std::uint32_t count,bool held)->std::uint32_t{
         if(issue&&!held&&!continuing)*issue={};
         if(layerTrace)layerTrace->expected=standalone::human_layers::Output({words,count},[](std::uint64_t id,float phase){
@@ -610,6 +613,30 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         };
         const bool fallback=rich&&(!player||playerFallback.load(std::memory_order_relaxed));ClipFallback layers{};
         const bool infected=twin&&rich&&!epoch;
+        const bool probing=layerTrace&&layerTrace->life&&rich&&!held&&!continuing;
+        if(probing)dependencies.Reset();
+        const auto observeRequired=[&](const unsigned* c){
+            if(!probing)return;
+            auto required=dependencies.Required(c);
+            if(!required){hc::journal.Untracked();return;}
+            while(required){
+                const auto& raw=dependencies.misses[std::countr_zero(required)];required&=required-1;
+                hc::journal.Miss(layerTrace->life,layerTrace->frame,raw,layerTrace->samples,[&](hc::Sample& s){
+                    const auto read=[](std::uintptr_t at,auto& v){return nr_player_assets::Read(at,v);};
+                    s.consumer=CmdOp(c[0]);s.binding=binding;read(copyAddress+0x180,s.look);
+                    s.signedRig=rig.skeleton;s.signedHierarchy=rig.hierarchy;s.signedJoints=rig.joints;
+                    const auto actual=BodyRig(skel,hier);s.rig=actual.skeleton;s.hierarchy=actual.hierarchy;s.joints=actual.joints;
+                    const auto save=[&](std::uintptr_t table,std::uintptr_t p){s.candidates[s.count++]={table,hc::Inspect(p,read)};};
+                    save(0,raw.exact);save(raw.baseTable,raw.base);
+                    for(unsigned j=0;j<raw.layerCount;++j)save(raw.table[j],raw.layer[j]);
+                    const auto bank=nr_clip_miss::PackageOf(raw.clip,raw.source,true);
+                    if(bank<nr_clip_packages::PackageCount){
+                        s.package=nr_clip_packages::Names[bank];s.indexedKiB=nr_clip_packages::Kilobytes[bank];
+                        s.resident=hc::ResidentAtMiss(hc::managerAddress.load(),hc::BankKey(s.package),read);
+                    }
+                });
+            }
+        };
         nr_infected_clips::ResolverKey journalKey{};
         if(infected){
             ReadQ(copyAddress+0xc0,journalKey.actorId);
@@ -658,6 +685,10 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
                         if(selected.remapped)++playerFaceRemapped;else ++playerFaceExact;
                     }else ++playerFaceMissing;
                 }else anim=lookup(words[i+1],id);
+                if(probing){
+                    candidates.clip=id;candidates.source=words[i+1];candidates.slot=words[i+4];
+                    candidates.exact=anim;candidates.base=candidates.baseTable=0;candidates.layerCount=0;
+                }
                 const bool strictTwin=twin&&rich;
                 bool rejectedCandidate=false;
                 bool acrossHierarchy=false;
@@ -682,14 +713,20 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
                 };
                 if(strictTwin&&!compatibleTwin(anim))anim=0;
                 if(!face&&!anim&&rich){
-                    anim=nr_player_assets::Clip(baseTable(),id,infected?&rejectedCandidate:nullptr);
+                    const auto table=baseTable();
+                    if(probing)candidates.baseTable=table;
+                    anim=nr_player_assets::Clip(table,id,infected?&rejectedCandidate:nullptr,probing?&candidates.base:nullptr);
                     if(strictTwin&&!compatibleTwin(anim))anim=0;
                     // Twelve Weeks' second and last tier is the receiving rig's native
                     // base AnimTable lookup. It includes the table's own retarget sources.
                     if(!anim&&!infected&&(player||strictTwin)){
                         if(!peerLayers.read)peerLayers.Capture(copyAddress,skel,playerTable);
                         for(unsigned layer=0;layer<peerLayers.count&&!anim;++layer){
-                            const auto asset=nr_player_assets::Clip(peerLayers.tables[layer],id);
+                            if(probing){
+                                candidates.table[layer]=peerLayers.tables[layer];
+                                candidates.layer[layer]=0;candidates.layerCount=layer+1;
+                            }
+                            const auto asset=nr_player_assets::Clip(peerLayers.tables[layer],id,nullptr,probing?&candidates.layer[layer]:nullptr);
                             std::uintptr_t assetData{};std::uint32_t assetHierarchy{};
                             if(strictTwin){
                                 if(compatibleTwin(asset)){anim=asset;++twinLayerClips;}
@@ -724,6 +761,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
                     if((epoch||face)&&!fallback){if(player)++playerRefusedMissingClip;++humanMissingClip;return 0;}
                     const auto slotIndex=words[i+4];
                     if(fallback&&!layers.Missing(slotIndex))return refuse();
+                    if(probing)dependencies.Missing(candidates);
                     words[o]=MakeCmd(nr_census::OpEmpty,2);words[o+1]=slotIndex;o+=2;}
                 else{if(!ReadQ(anim+ClipData,data)||!ReadD(data+HierarchyId,clipHier)||clipHier!=hierId)++counters.clipGate; // counted only
                     if(!face&&continuing&&phaseBase&&words[i+5]!=phaseBase[i+5]){
@@ -735,10 +773,12 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
                     }
                     std::memmove(words+o,words+i,24);const std::uint64_t pointer=anim;std::memcpy(words+o+2,&pointer,8);
                     if(fallback&&!layers.Command(words+o))return refuse();
+                    if(probing)dependencies.Command(words+o);
                     o+=6;}}
             else{if(rich&&CmdOp(words[i])==nr_census::OpFeather&&!nr_player_assets::Materialize(copyAddress,skel,rig.skeleton,words+i,slot))return 0;
                 if(o!=i)std::memmove(words+o,words+i,sz*4ull);
-                if(fallback&&!layers.Command(words+o,infected))return refuse();
+                if(fallback&&!layers.Command(words+o,infected)){observeRequired(words+o);return refuse();}
+                if(probing)dependencies.Command(words+o);
                 o+=sz;}
             i+=sz;}
         if(layers.missing&&layerTrace){layerTrace->result.fallback=true;layerTrace->result.fallbacks|=standalone::human_layers::EmptyOptional;}
@@ -1098,6 +1138,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     return answer?answer:fail();
 }
 inline void Configure(std::uintptr_t gameBase,bool enabled,bool withHumans,unsigned hz){
+    standalone::human_clip::Configure(gameBase);
     nr_pose_snap::Configure(gameBase);nr_player_assets::Configure(gameBase);game=gameBase;humans.store(withHumans);sendHz.store(hz);on.store(enabled);reason=enabled?"on":"off";
 }
 // r56: the other player's character's missing clips and per-clip fallback (also in NoReturnPlayerReplay.json).
