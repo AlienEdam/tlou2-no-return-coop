@@ -25,7 +25,7 @@ inline void Family(bool human,bool matched,bool stock,Id selected,bool partial){
     w.SetClip(Sid);
     if(!human)w.asset.SetTo(Sid,w.pair.body.skeleton,w.pair.body.hierarchy,65535);
     const Id epoch=human?w.epoch:0;
-    ar::ClearHistory(slot,true);
+    ar::ClearHistory(slot,human);
     auto& bound=ar::twinReceivers[slot];
     bound.gate=nullptr;bound.handle=0;bound.id=identity;bound.generation=generation;bound.look=look;
     bound.binding=w.epoch;bound.input=ar::RigInput::Ready;
@@ -64,7 +64,7 @@ inline void Family(bool human,bool matched,bool stock,Id selected,bool partial){
     std::cout<<"combined replay "<<(matched?"matched":"newest")<<' '<<(stock?"stock":"strict")<<' '
              <<(human?"human":"infected")<<" partial "<<partial<<" words "<<job.cursor<<" phase "<<output
              <<" capture "<<observed<<'\n';
-    ar::Deny(slot);ar::ClearHistory(slot,true);ar::ordinaryTwinActors[slot]=0;ar::humanEpochs[slot]=0;
+    ar::Deny(slot);ar::ClearHistory(slot,human);ar::ordinaryTwinActors[slot]=0;ar::humanEpochs[slot]=0;
     ar::captureBindings[slot]=0;bound.binding=0;ar::ordinaryDraw=oldDraw;standalone::host_timing::readClock=oldClock;
     hc::retargetImage=oldImage;nr_player_assets::engine=oldEngine;current=nullptr;
 }

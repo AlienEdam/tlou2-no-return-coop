@@ -36,7 +36,7 @@ inline void Run(bool human,const std::filesystem::path& output){
     Check(calls==1&&returned==0x6543&&error==913,"one stock transform preserves result and outgoing last error");
     Check(em::journal.writerCalls[0]==prior+1,"motion journal receives one transform");
     corpse::journal.Draw(scope,actor,rig,watched.generation,21,now+1,false,{after,{0,0,0,1}});
-    em::journal.Observe({watched,21,hm::native::Now(),after,{},1,false,true,after,after},human);
+    em::journal.Observe({watched,21,hm::native::Now(),after,{},1,true,false,after,after},human);
     std::ofstream out(output);
     out<<"{\"stockCalls\":"<<calls<<",\"return\":"<<returned<<",\"lastError\":"<<error
        <<",\"corpse\":"<<corpse::journal.Json()<<",\"batches\":[";
