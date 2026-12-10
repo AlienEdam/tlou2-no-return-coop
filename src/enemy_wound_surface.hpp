@@ -104,7 +104,7 @@ inline constexpr std::array<Id,5> ParamNames{
 inline enemy_wound_fiber::ReplayIdentity materialParams;
 using StampFn=bool(__fastcall*)(Ptr,const Particle*,const Frame*,const Quad*);
 inline StampFn stamp{};
-struct StampWitness {Id group{};Ptr frame{},face{};bool accepted{};Particle handle{};};
+struct StampWitness {Id group{};Ptr frame{},face{};bool accepted{};Ptr slot{};unsigned generation{};};
 inline enemy_wound_fiber::Slot<StampWitness> stamping;
 struct ParentShot {
     Particle handle{};Ptr object{};Id group{},at{},epoch{};
@@ -139,7 +139,7 @@ inline bool __fastcall StampHook(Ptr manager,const Particle* particle,const Fram
         witness->frame==reinterpret_cast<Ptr>(frame)&&witness->face==reinterpret_cast<Ptr>(color);
     const bool ok=stamp(manager,particle,frame,color);
     if(ok&&expected){const auto err=GetLastError();Particle h{};
-        if(identity::Read(reinterpret_cast<Ptr>(particle),h)&&LiveParticle(h,witness->group)){witness->accepted=true;witness->handle=h;}
+        if(identity::Read(reinterpret_cast<Ptr>(particle),h)&&LiveParticle(h,witness->group)){witness->accepted=true;witness->slot=h.slot;witness->generation=h.generation;}
         SetLastError(err);}
     return ok;
 }
@@ -337,7 +337,7 @@ inline bool SubmitDecal(DecalFn stock,Ptr manager,Id group,Id mesh,Ptr frame,Ptr
     }
     StampWitness w{};SetLastError(saved);CallStamp(stock,manager,f,frame,face,w);const auto after=GetLastError();
     if(!src->peer&&(src->trace||src->pellet))hit_visuals::RecordEmitter({{},0,group,native_join::shared.frames.load(),
-        w.handle.slot,src->trace,src->pellet,w.handle.generation,"stock pooled stamp"});
+        w.slot,src->trace,src->pellet,w.generation,"stock pooled stamp"});
     if(w.accepted){Witness(*src,body,f,{},now,epoch,parent.traceOnly);if(parent.object)++workerStamps;}
     else gunshot_trace::journal.Note(src->trace,"CPU stamp did not accept",group);
     SetLastError(after);return true;
@@ -365,7 +365,7 @@ inline enemy_wounds::Verdict Draw(Ptr base,Ptr victim,const Fields& f,Ptr author
             return {Decision::Refused,"native blood frame construction failed"};
         if(f.kind==Kind::WorldDecal){
             StampWitness w{};CallStamp(decal,base+Decals,f,reinterpret_cast<Ptr>(&frame),f.hasFace?reinterpret_cast<Ptr>(&f.face):0,w);
-            result=w.handle;
+            result={w.slot,w.generation};
             return w.accepted?enemy_wounds::Verdict{Decision::Presented}:enemy_wounds::Verdict{Decision::Refused,"stock decal rejected the projection"};
         }
         if(spawn(base+Particles,&result,&frame,f.group,&empty,&defaults,reinterpret_cast<const char*>(base+0x2db49c0),0x69f)!=&result||
