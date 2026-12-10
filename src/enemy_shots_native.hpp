@@ -120,6 +120,16 @@ inline Ptr __fastcall Emit(Ptr gun,Ptr body,Ptr args,Ptr output,float scale){
     if(player_fire_twelve_weeks::Emitting(gun,body,args,now)){SetLastError(error);return 0;}
     Gate first{},refused{};
     auto c=Bound(body,now,true,&first);
+    if(const auto* frame=replay.Current();frame&&frame->context.shooter==body&&frame->context.gun==gun&&
+       !frame->context.link.host&&enemy_animation::Family(body)==2){
+        if(!c||c->scope!=frame->context.scope||c->binding!=frame->context.binding||c->weapon!=frame->context.weapon||
+           c->gun!=gun||frame->emissions||!r15_awareness::channel.authority.GuestShotOwner(c->link,c->scope,c->binding,frame->origin,now)){
+            SetLastError(error);return 0;
+        }
+        ++frame->emissions;
+        ObserveHumanEmission(gun,body,args,now,true,Gate::None,Gate::None);
+        SetLastError(error);return stockEmit(gun,body,args,output,scale);
+    }
     bool recorded=false;
     if(c&&gun!=c->gun)first=Gate::Emitter;
     if(c&&gun==c->gun){
@@ -141,7 +151,6 @@ inline Ptr __fastcall Emit(Ptr gun,Ptr body,Ptr args,Ptr output,float scale){
                 recorded=true;
             }
         }else if(const auto* frame=replay.Current();frame&&frame->context.scope==c->scope&&frame->context.binding==c->binding&&frame->context.gun==gun){
-            if(frame->emissions){SetLastError(error);return 0;}
             ++frame->emissions;recorded=true;
         }else if(enemy_animation::Family(body)==2&&
                  r15_awareness::channel.authority.GuestWeapon(c->link,c->scope,c->binding,now)==c->weapon){
@@ -245,6 +254,7 @@ inline void __fastcall Commit(void* opaque){
         else if(fresh->gun!=c.gun)call.failure=Gate::HeldChanged;
         else if(fresh->weapon!=c.weapon)call.failure=Gate::ExpectedWeapon;
         else if(call.player!=Player::World&&mem::Resolve(call.victim)!=fresh->seats[enemy_awareness::LocalSeat(false,static_cast<unsigned>(call.player))])call.failure=Gate::SeatTarget;
+        else if(!fresh->localHuman&&!enemy_weapons::Eligible(fresh->npc,c.shooter,enemies::FindLocal(fresh->npc.id),fresh->scope,GetTickCount64(),&call.failure))return false;
         else if(replay.Current()!=&call.frame)call.failure=Gate::ReplayContext;
         else if(!r15_awareness::channel.authority.GuestShotOwner(fresh->link,fresh->scope,fresh->binding,call.frame.origin,GetTickCount64()))call.failure=Gate::Authority;
         return call.failure==Gate::None;

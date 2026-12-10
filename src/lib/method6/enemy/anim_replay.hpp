@@ -629,9 +629,9 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
                     const auto save=[&](std::uintptr_t table,std::uintptr_t p){s.candidates[s.count++]={table,hc::Inspect(p,read)};};
                     save(0,raw.exact);save(raw.baseTable,raw.base);
                     for(unsigned j=0;j<raw.layerCount;++j)save(raw.table[j],raw.layer[j]);
-                    const auto bank=nr_clip_miss::PackageOf(raw.clip,raw.source,true);
-                    if(bank<nr_clip_packages::PackageCount){
-                        s.package=nr_clip_packages::Names[bank];s.indexedKiB=nr_clip_packages::Kilobytes[bank];
+                    const auto packageIndex=nr_clip_miss::PackageOf(raw.clip,raw.source,true);
+                    if(packageIndex<nr_clip_packages::PackageCount){
+                        s.package=nr_clip_packages::Names[packageIndex];s.indexedKiB=nr_clip_packages::Kilobytes[packageIndex];
                         s.resident=hc::ResidentAtMiss(hc::managerAddress.load(),hc::BankKey(s.package),read);
                     }
                 });
