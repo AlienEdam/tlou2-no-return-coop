@@ -155,6 +155,11 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
              human?enemy_motion::Human:static_cast<unsigned>(infected_archetype::registry.Find(s.spawner)),s.host,actor,h.slot,b.rig,b.model};
     d.frame=s.frame;d.us=enemy_motion::Micros(tw_movement::NowMs());
     d.alive=s.living;d.visible=s.visible&&(b.mask&b.views);
+    if(!human&&paired_corpse::journal.MayWatch(b.rig)&&d.visible){
+        tw_movement::Locator pose{};
+        if(animation::TraceSkeleton(actor,pose)&&Current({actor,h.slot,h.generation},b.id)&&s.frame==enemies::WaveFrame())
+            paired_corpse::journal.Draw(b.scope,actor,b.rig,h.generation,s.frame,now,s.living,{pose.position,pose.rotation});
+    }
     if(s.living||human){
         tw_trace::Pose rig{},body{};
         if(animation::TraceSkeleton(actor,rig)){
@@ -399,6 +404,10 @@ inline bool SampleStage(const Request& req,Sample& out,mem::Handle evaluated){
         }
     }
     if(!out.infected.binding.actor){out.infected.id=id;out.infected.binding={0,target.slot,target.generation};}
+    if(s.playerChannel&&s.ended){
+        const auto player=s.owner?a:b;
+        out.freePlayer=player&&tw_player_paired::Classify(mem::game,player)==tw_player_paired::State::Ordinary;
+    }
     Id p0{},p1{};
     if(a&&mem::Read(a+0xc0,p0))out.physical=Read({a,local.slot,local.generation},p0,s.scope);
     if(b&&mem::Read(b+0xc0,p1))out.partner=Read({b,copy.slot,copy.generation},p1,s.scope);
@@ -467,6 +476,9 @@ inline std::array<TransformWriter,std::size(tw_player_root_commit::Writers)> sto
 template<unsigned I> inline std::uintptr_t __fastcall Transform(std::uintptr_t actor,const void* value){
     const auto* label=I==0&&ordinary_transition::ordinaryFrameSetter?"ordinary frame object locator":tw_player_root_commit::Writers[I].name;
     auto* caller=_ReturnAddress();
+    constexpr unsigned lanes[]{8,8,8,4,4,3,3};
+    const auto input=reinterpret_cast<Id>(value);
+    motion_writes::CorpseWrite witness(actor,false,label,reinterpret_cast<Id>(caller),I==0&&input?input+0x30:input,lanes[I]);
     ordinary_transition::WriterBracket bracket(actor,label,reinterpret_cast<std::uintptr_t>(caller));
     Id hostResult{};
     if((I!=2 || reinterpret_cast<Id>(caller)!=mem::game+retail::motion_writer::RootLocalPoseReturn) &&
@@ -775,6 +787,8 @@ inline void AfterSeat(std::uintptr_t actor,bool physical){
     const auto now=GetTickCount64();
     const auto writerFrame=!physical&&bystander::evidence::journal.Wants(0)?RenderFrame():0;
     const auto pass=physical?TerminalPass{}:PlaceGrabPartnerRig(actor,now);
+    if(!physical&&finisher_draw::published.load().key.body==actor&&actor)
+        player_dodge::ObserveFinisherDraw(actor,RenderFrame(),now);
     PlayerDraw(actor,physical,now);
     TraceWindowPost(0,actor,{},now);
     if(bystander::evidence::journal.Wants(0)&&actor==mem::Player(physical?0:1))

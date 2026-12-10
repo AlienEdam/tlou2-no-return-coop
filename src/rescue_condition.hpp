@@ -82,7 +82,7 @@ inline void Json(std::ostream& out,const Observation& obs){
     out<<",\"defenderFacingDegrees\":";angle(obs.facing);out<<",\"defenderFacingLimitDegrees\":";angle(obs.facingLimit);
     out<<",\"rootMatched\":"<<(obs.rootMatched?"true":"false")<<",\"lastRootPc\":";value(obs.lastRootPc);
     const auto label=[&](const char* text){if(text)out<<'"'<<text<<'"';else out<<"null";};
-    out<<",\"outcome\":";label(obs.bindRefusal?"bind refused":!obs.rootMatched?"root unmatched":obs.line?"condition failed":"unrecognised exit");
+    out<<",\"outcome\":";label(obs.line?"condition failed":obs.ratingResult.value_or(0)?"passed":obs.bindRefusal?"bind refused":!obs.rootMatched?"root unmatched":obs.line?"condition failed":"unrecognised exit");
     out<<",\"bindRefusal\":";label(obs.bindRefusal);out<<",\"bindRole\":";label(obs.bindRole);
     out<<",\"rootRefusal\":";label(obs.rootRefusal);
     out<<",\"distanceM\":";angle(obs.distance);out<<",\"minimumM\":";angle(obs.rangeMin);out<<",\"maximumM\":";angle(obs.rangeMax);

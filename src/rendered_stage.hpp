@@ -71,6 +71,7 @@ struct Sample {
     bool nativePair{};
     std::uintptr_t tracedParticipant{};
     SwingDraw swingDraw{};
+    bool freePlayer{};
 };
 struct Request {Id ticket{};Stage stage{};Binding binding{};};
 class Journal {
@@ -86,7 +87,7 @@ class Journal {
     using Room=std::array<Id,4>;
     struct Point {Stage stage{};Id at{};Sample sample{};const char* decision{};const char* reason{};Id decisionTick{};};
     struct Whole {
-        Point first{},contact{},release{};
+        Point first{},contact{},release{},firstFree{};
         Binding enemy{};
         const char* contactBasis{};const char* outcome{};const char* reason{};
         Id decisionPhase{},decisionWire{},decisionTick{},starts{},lastStart{},lastWire{},wireBeforeRelease{};
@@ -124,6 +125,13 @@ class Journal {
         if(s.infected.binding.actor)a.enemy=s.infected.binding;
         if(!stage.ended&&s.nativePair&&!a.contact.sample.nativePair){
             a.contact={stage,tick,s};a.contactBasis="native paired roles";
+        }
+        if(stage.ended&&stage.playerChannel&&s.freePlayer&&!a.firstFree.at&&a.release.sample.tick&&
+           s.pass==(stage.owner?Pass::Physical:Pass::Partner)){
+            const auto& prior=stage.owner?a.release.sample.physical:a.release.sample.partner;
+            const auto& current=stage.owner?s.physical:s.partner;
+            if(current.binding==prior.binding&&current.pose.hasRig&&current.visibility.frame>prior.visibility.frame&&
+               current.visibility.visible&&s.infected.pose.hasRig)a.firstFree={stage,tick,s};
         }
         const auto phase=a.phases.find(stage.wire);
         if(stage.infectedSwing&&s.pass==Pass::Infected&&s.swingDraw.render&&
@@ -248,7 +256,7 @@ public:
                <<",\"occurrence\":"<<s.occurrence<<",\"hostId\":"<<s.host<<",\"guestId\":"<<s.guest
                <<",\"episode\":"<<s.episode<<",\"channel\":\""<<(s.playerChannel?"player":"infected")
                <<"\",\"owner\":"<<(s.owner?"true":"false")<<",\"first\":";point(a.first,a);
-            out<<",\"contact\":";point(a.contact,a);out<<",\"release\":";point(a.release,a);
+            out<<",\"contact\":";point(a.contact,a);out<<",\"release\":";point(a.release,a);out<<",\"firstFree\":";point(a.firstFree,a);
             out<<",\"wireBeforeRelease\":"<<a.wireBeforeRelease;
             out<<",\"contactBasis\":\""<<(a.contactBasis?a.contactBasis:"no signed contact or observed paired roles")
                <<"\",\"lastDecision\":\""<<(a.outcome?a.outcome:"unconfirmed")<<"\",\"reason\":\""<<(a.reason?a.reason:"no decision observed")
@@ -306,7 +314,7 @@ public:
                 if(!lane.ticket||now>lane.expires||now<lane.next[index])continue;
                 const auto& row=Entry(lane.ticket);
                 if(row.ticket!=lane.ticket||row.stage.scope!=scope||now<row.start||!filter(row.stage))continue;
-                lane.next[index]=now+65;work[size++]={lane.ticket,row.stage,lane.binding};
+                lane.next[index]=row.stage.ended&&row.stage.playerChannel?now+1:now+65;work[size++]={lane.ticket,row.stage,lane.binding};
             }
         }
         for(unsigned i=0;i<size;++i){

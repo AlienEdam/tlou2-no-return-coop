@@ -237,6 +237,8 @@ inline void RecordStage(Waiting& h,const signed_stage::Decision& d,Id now,const 
     host_frame::Timer cost(host_frame::Part::Journal192);
     h.trace.Observe(d,now);
     h.reason=reason?reason:d.reason;
+    if(d.branch==StageBranch::Wait&&d.reason&&std::string_view(d.reason)=="infected contact side or signed role alignment differs")
+        ++finisher_draw::contactWaits[h.link.host];
     if(melee_trace::memory.load())
         melee_trace::Edge(melee_trace::Decision,static_cast<melee_trace::H>(d.branch),h.move.serial,h.move.episode,
             {h.move.hostId,h.move.guestId,melee_trace::Label(outcome),melee_trace::Label(h.reason),h.trace.lastPlayedSerial});
@@ -313,6 +315,8 @@ inline Result PlaySignedStage(Mirror& play,Waiting& h,Replay& r,Sample sample,Su
     };
     const auto expired=[&]{return terminal({StageBranch::Expired,"original stage deadline expired"},"expired",Result::Refused);};
     if(!signed_stage::InWindow(h.arrival,clock()))return expired();
+    if(finisher_draw::returned==DrawKey(r.scope,r.move,r.pair)&&r.scope&&r.move.episode)
+        return terminal({StageBranch::Preserve,"owner stream after drawn finisher mismatch"},"preserved",Result::Refused);
     const bool previouslyReturned=h.submitted.returned.instance!=0;
     r.confirmInPlace=previouslyReturned||h.returnedDodge.action.instance;
     auto s=freeze::Call(r.confirmInPlace?freeze::Op::Post:freeze::Op::Controller,[&]{
@@ -393,6 +397,10 @@ inline Result PlaySignedStage(Mirror& play,Waiting& h,Replay& r,Sample sample,Su
     // deadline check can undo this acceptance after the seat-one write.
     const auto result=AcceptSignedStage(play,r,s,h.submittedAs,now,h.submitted.startedAt);
     if(r.placement&&r.opensPlacement&&!r.confirmInPlace)commit(r,s);
+    if(PresentationFinisher(r.move)&&r.pair.attackerBody&&r.pair.defenderBody){
+        finisher_draw::Start(DrawKey(r.scope,r.move,r.pair));
+        ++finisher_draw::starts[r.link.host];
+    }
     h.trace.writer="native signed playback";
     RecordStage(h,d,now,"started");
     return result;

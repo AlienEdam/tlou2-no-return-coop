@@ -29,6 +29,40 @@ struct NativeRead {
     }
 };
 
+// This bracket has its own actor list and lifetime. The ordinary journal stops
+// watching an infected at death, precisely when the first physics write can occur.
+struct CorpseWrite {
+    paired_corpse::Body body{};paired_corpse::Write w{};bool matrix{};
+    bool Current()const{
+        Id rig{};return body.scope==enemies::scopeVersion.load()&&guest_combat::Actor{{body.slot,body.generation,0},body.id}.Matches(body.body)&&
+            mem::Read(body.body+0x1c0,rig)&&rig==body.rig;
+    }
+    bool Read(paired_corpse::Pose& p)const{
+        tw_movement::Locator pose{};
+        if(!(matrix?animation::TraceSkeleton(body.body,pose):animation::TraceBody(body.body,pose)))return false;
+        p={pose.position,pose.rotation};return true;
+    }
+    CorpseWrite(Id address,bool isMatrix,const char* site,Id caller,Id input,unsigned lanes):matrix(isMatrix){
+        if(!paired_corpse::journal.MayWatch(address))return;
+        melee_trace::ErrorState preserve;
+        Id rig=address;if(!matrix&&!mem::Read(address+0x1c0,rig))return;
+        const auto b=paired_corpse::journal.Lookup(rig,GetTickCount64());
+        if(!b||(!matrix&&address!=b->body))return;
+        body=*b;if(!Current()||!Read(w.before))return;
+        w.frame=enemies::WaveFrame();w.begin=NativeRead::Time();w.site=site;
+        w.caller=caller>=mem::game&&caller-mem::game<0x4000000?caller-mem::game:0;
+        w.lanes=lanes;w.inputRead=input&&lanes&&lanes<=w.input.size()&&mem::ReadBytes(input,w.input.data(),lanes*sizeof(float));
+        if(const auto physics=enemies::ReadPuppetPhysics(body.body)){
+            w.physicsRead=true;w.physics=physics->composite;w.motion=physics->motion;
+        }
+    }
+    ~CorpseWrite(){
+        if(!w.site)return;
+        melee_trace::ErrorState preserve;
+        if(w.frame!=enemies::WaveFrame()||!Current()||!Read(w.after)||!Current())return;
+        w.end=NativeRead::Time();paired_corpse::journal.Writer(body,w);
+    }
+};
 enum class Input {None,World,Local,BoundFrame,Matrix};
 template<class Read=NativeRead> struct Probe {
     enemy_motion::WriterCall call{};
@@ -199,6 +233,8 @@ inline void AroundMatrix(Id destination,Id source,bool invalidate,Id caller,Stoc
     probe.End();SetLastError(after);
 }
 inline void __fastcall Publish(Id destination,Id source,bool invalidate){
-    AroundMatrix(destination,source,invalidate,reinterpret_cast<Id>(_ReturnAddress()),stockMatrix);
+    const auto caller=reinterpret_cast<Id>(_ReturnAddress());
+    CorpseWrite witness(destination>=0x40?destination-0x40:0,true,"rig matrix commit",caller,source,16);
+    AroundMatrix(destination,source,invalidate,caller,stockMatrix);
 }
 }

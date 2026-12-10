@@ -896,6 +896,7 @@ void TestInfectedClipBanks();
 #include "host_hang.hpp"
 #include "holdout_stability.hpp"
 #include "admitted_placement.hpp"
+#include "finisher_presentation.hpp"
 #include "relocated_infected.hpp"
 #include "attribution.hpp"
 #include "assault_director.hpp"
@@ -1287,7 +1288,7 @@ int main(int argc,char** argv){
             holdout_stability_tests::Input();
             holdout_stability_tests::Scheduler();
             holdout_stability_tests::Activity();
-            r199_tests::Run();
+            r199_tests::Run();finisher_presentation_tests::Run();
             r200_tests::Run();
             r201_tests::Run();
             r202_tests::Run();

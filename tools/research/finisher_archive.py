@@ -85,6 +85,7 @@ def analyze(directories):
                         if not phases or not row.get("release"):
                             continue
                         snap = {e: endpoint(row, e, player) for e in ("first","contact","release")}
+                        snap["firstFree"]=endpoint(row,"firstFree",player)
                         snap.update(side=side, spawner=row["spawner"], occurrence=row["occurrence"],
                                     phases=phases, nativeStarts=row.get("nativeStarts"), file=path.name, source=str(root))
                         ends = actions.setdefault(k, {})
