@@ -3,10 +3,14 @@ import argparse
 from bisect import bisect_left
 from collections import Counter, defaultdict, deque
 from hashlib import sha256
+from itertools import chain
 import json
 import math
 from pathlib import Path
 import subprocess
+
+from enemy_motion import MAX_DRAW_US
+from infected_render_score import direction
 
 MASK = (1 << 32) - 1
 FRESH = 150_000
@@ -156,6 +160,22 @@ def motion_metrics(segments):
     return dict(stalled=stalled,moving=moving,percent=round(100*stalled/moving,3) if moving else None)
 
 
+def geometry_metrics(segments):
+    count = duration = 0
+    for rows in segments:
+        previous = None
+        for (_, start, a), (_, end, b) in zip(rows, rows[1:]):
+            if not 0 < end - start <= MAX_DRAW_US:
+                previous = None
+                continue
+            step = tuple(y - x for x, y in zip(a, b))
+            length = math.sqrt(sum(x * x for x in step))
+            flip, previous = direction(previous, step, start, end, length, .01)
+            count += bool(flip or length > .30)
+            duration += end - start
+    return dict(count=count, ordinaryUs=duration, perMinute=round(count * 60e6 / duration, 3) if duration else None)
+
+
 def compare(executable, label, guestfile, hostfile, evidence, exact_only=False):
     guest, host = tracks(guestfile, True), tracks(hostfile, False)
     path=evidence/(label+"-events.tsv")
@@ -173,11 +193,13 @@ def compare(executable, label, guestfile, hostfile, evidence, exact_only=False):
             ordered.append((key,rows,events))
     output=evidence/(label+"-choices.tsv")
     subprocess.run([executable,"infected-timing-replay",path,output],check=True)
-    base_seg=[];matched_seg=[];base_skew=[];matched_skew=[];base_step=[];matched_step=[]
+    base_by_type=defaultdict(list);matched_by_type=defaultdict(list)
+    base_skew=[];matched_skew=[];base_step=[];matched_step=[]
     oracle_errors=[];signed_errors=[];delays=[];gaps_count=Counter();blends=Counter()
     oracle_by_type=defaultdict(list);counts=Counter()
     with output.open(encoding="ascii") as f:
         for key,rows,events in ordered:
+            base_seg=base_by_type[key[-1]];matched_seg=matched_by_type[key[-1]]
             by_frame={d[1]:(d,h,a) for d,h,a in rows}
             host_tracks={k[7]:oracle_track(v) for k,v in host.items() if key[:7]==k[:7]}
             prior=None;base=[];matched=[];clip_times=deque(maxlen=8)
@@ -232,7 +254,10 @@ def compare(executable, label, guestfile, hostfile, evidence, exact_only=False):
         rootsWithMeasuredRotation=rotations,observationSpacingMs=quantiles(all_gaps,.001),
         baseRecordedRootUpperMinusAnimationLowerAbsMs=quantiles(base_skew,.001),
         matchedModeledEffectiveAnimationSkewAbsMs=quantiles(matched_skew,.001),animationCoverage=dict(gaps_count),
-        displayDelayMs=quantiles(delays,.001),recordedNewestStalls=motion_metrics(base_seg),modeledMatchedStalls=motion_metrics(matched_seg),
+        displayDelayMs=quantiles(delays,.001),recordedNewestStalls=motion_metrics(chain.from_iterable(base_by_type.values())),
+        modeledMatchedStalls=motion_metrics(chain.from_iterable(matched_by_type.values())),
+        twitch1cmByType={kind:dict(recordedNewest=geometry_metrics(base_by_type[kind]),
+                                   modeledMatched=geometry_metrics(matched_by_type[kind])) for kind in base_by_type},
         recordedNewestHandbackCm=quantiles(base_step,100),modeledMatchedHandbackCm=quantiles(matched_step,100),blends=dict(blends),
         independentHostErrorM=quantiles(oracle_errors),hostErrorByType={k:quantiles(v) for k,v in oracle_by_type.items()},
         measuredFreshWireVsHostM=quantiles(signed_errors),unpairedHostDraws=counts["unpairedHostDraw"],

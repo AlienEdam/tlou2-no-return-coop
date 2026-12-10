@@ -86,10 +86,10 @@ inline double Angle(const Pose& a,const Pose& b){
 }
 
 struct Handback {
-    static constexpr Time Duration=100000;
+    static constexpr Time EaseUs=80000,Duration=100000;
     static constexpr double Speed=6.,Turn=8.; // metres/s and radians/s
     Time drawFrame{},drawUs{},start{},last{};
-    Pose drawn{},output{};
+    Pose drawn{},origin{};
     bool pending{},active{};
     unsigned started{},finished{},cut{},large{},missing{};
     void Stop(){if(active)++cut;active=pending=false;}
@@ -102,30 +102,34 @@ struct Handback {
             pending=false;
             if(!drawFrame||drawFrame+1!=frame||now<drawUs||now-drawUs>FreshUs){++missing;return false;}
             if(Distance(drawn,target)>Speed*.085||Angle(drawn,target)>Turn*.085){++large;return false;}
-            start=last=now;output=drawn;result=drawn;active=true;++started;return true;
+            start=last=now;origin=drawn;result=drawn;active=true;++started;return true;
         }
         if(!active){result=target;return true;}
         if(drawFrame+1!=frame){Stop();++missing;return false;}
-        output=drawn;
+        // Ease from the last protected draw. Chasing a delayed target at full
+        // speed can pull backwards for a frame just as the host passes that point.
+        const auto elapsed=now>start?now-start:0;
+        const double t=(std::min)(1.,double(elapsed)/EaseUs);
+        const auto goal=t<1.?Blend(origin,target,t*t*(3.-2.*t)):target;
         const auto dt=double(now>last?now-last:0)*1.e-6;
-        const auto distance=Distance(output,target);const auto radians=Angle(output,target);
-        if(now-start>=Duration&&(distance>Speed*dt+.0001||radians>Turn*dt+.0001)){
+        const auto distance=Distance(drawn,goal);const auto radians=Angle(drawn,goal);
+        if(elapsed>=Duration&&(distance>Speed*dt+.0001||radians>Turn*dt+.0001)){
             Stop();++large;return false;
         }
         const auto fraction=[](double delta,double budget){return delta>budget?budget/delta:1.;};
         const double pos=fraction(distance,Speed*dt),turn=fraction(radians,Turn*dt);
         // Spherical interpolation gives a strict angular velocity bound.
-        result=Blend(output,target,pos);
-        const auto a=output.rotation;auto b=target.rotation;
+        result=Blend(drawn,goal,pos);
+        const auto a=drawn.rotation;auto b=goal.rotation;
         double dot{};for(unsigned i=0;i<4;++i)dot+=double(a[i])*b[i];
         if(dot<0.)for(auto& q:b)q=-q;
         const double half=.5*radians;
         if(half>.00001&&turn<1.){
             const double left=std::sin((1.-turn)*half)/std::sin(half),right=std::sin(turn*half)/std::sin(half);
             for(unsigned i=0;i<4;++i)result.rotation[i]=static_cast<float>(left*a[i]+right*b[i]);
-        }else result.rotation=turn==1.?target.rotation:Blend(output,target,turn).rotation;
-        last=now;output=result;
-        if(pos==1.&&turn==1.){active=false;++finished;}
+        }else result.rotation=turn==1.?goal.rotation:Blend(drawn,goal,turn).rotation;
+        last=now;
+        if(t==1.&&pos==1.&&turn==1.){active=false;++finished;}
         return true;
     }
 };

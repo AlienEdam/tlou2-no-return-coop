@@ -60,6 +60,15 @@ inline void BlendControls(){
         Check(ht::Distance(prev,result)<=.0961&&ht::Angle(prev,result)<=.1281,"linear and angular speed bounded");prev=result;h.Draw(11+i,1016000+16000*i,result);
     }
     Check(!h.active&&h.finished==1&&result==target,"short blend finishes");
+    ht::Handback passing;passing.Draw(10,1000000,drawn);passing.pending=true;hm::Pose moving{};
+    moving.position[0]=-.12f;Check(passing.Apply(11,1016000,moving,result),"moving host handback starts");passing.Draw(11,1016000,result);
+    for(unsigned n=1;n<=5;++n){
+        prev=result;moving.position[0]=-.12f+.035f*n;
+        Check(passing.Apply(11+n,1016000+16000*n,moving,result),"moving host blends through the drawn position");
+        Check(result.position[0]>=prev.position[0]-.01001f,"approaching root avoids a centimetre backwards twitch");
+        passing.Draw(11+n,1016000+16000*n,result);
+    }
+    Check(!passing.active&&result==moving,"moving handback meets the chosen capture");
     h.Draw(18,1110000,drawn);h.pending=true;h.Apply(19,1126000,target,result);h.Stop();
     Check(!h.active&&h.cut==1,"attack during blend revokes the pose immediately");
     h.Draw(20,1142000,drawn);h.pending=true;target.position[0]=2;
