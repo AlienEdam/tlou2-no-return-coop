@@ -1,5 +1,7 @@
 #pragma once
 #include "failed_board.hpp"
+#include "failed_results_return.hpp"
+#include "retail_pins.hpp"
 #include "failed_board_diagnostics.hpp"
 #include "disconnected_failed_board.hpp"
 #include "encounter_outcome.hpp"
@@ -23,7 +25,17 @@ inline std::atomic<Id> tutorialFor{};
 inline bool supported{};
 inline std::atomic<unsigned> heldFrames{},tutorialRetries{},backgroundRequests{},scoreRequests{},showRequests{},focusRequests{};
 inline std::atomic<unsigned> offlineBoards{},offlineBacks{},offlineQuits{},offlineQuitRefusals{},offlineReturns{};
+inline Lifetime returnFailure;
+inline bool returnSupported{};
+inline std::atomic<Id> backRequested{};
+inline std::atomic<unsigned> automaticQuits{};
+inline std::array<std::atomic<unsigned>,6> foregroundCounts{};
+inline ReaderDiagnostics returnReader;
 inline void Event(Id event,Id encounter,bool paired){
+    if(returnSupported&&event==Sid("rogue-run-failed")){
+        const auto guest=encounter_outcome::journal.LatestGuest();
+        if(guest&&(!encounter||encounter==guest))returnFailure.Fail(guest);
+    }
     if(!supported)return;
     if(event==Sid("rogue-run-failed")&&paired)lifetime.Fail(encounter);
     else if(event==Sid("post-flow-complete")){
@@ -180,6 +192,7 @@ struct Hud {
         }
     }
 };
+#include "failed_results_ui.inl"
 #include "guest_failed_scores_game.inl"
 
 inline bool ExitSurface(const Hud& hud,Id token,Id attempt,Id now,ExitForeground& result){
@@ -227,7 +240,7 @@ inline bool ExitSurface(const Hud& hud,Id token,Id attempt,Id now,ExitForeground
     result.top=o.top;result.postState=o.post;
     return true;
 }
-inline void ServiceGuestBack(const Hud& hud,Id token,Id attempt,Id now,bool sample,GuestBack& back,Id& requestedFor){
+inline void ServiceGuestBack(const Hud& hud,Id token,Id attempt,Id now,bool sample,GuestBack& back){
     if(sample){
         ExitForeground seen{};
         if(!ExitSurface(hud,token,attempt,now,seen)){back={};return;}
@@ -243,10 +256,8 @@ inline void ServiceGuestBack(const Hud& hud,Id token,Id attempt,Id now,bool samp
     ++offlineBacks;
     ExitForeground current{};
     if(!ExitSurface(hud,token,attempt,now,current)||current!=back.Foreground()){back={};++offlineQuitRefusals;return;}
-    Id ignored{};
     back.Submitted(now);
-    if(hud.Call(retail::QuitToMainMenu,{},ignored)){++offlineQuits;requestedFor=token;}
-    else ++offlineQuitRefusals;
+    backRequested.store(token);
 }
 // Called on the existing single local VM frame after the unowned/retired seat
 // check. The stock post-flow is local even if the other PC leaves the session.
@@ -254,10 +265,10 @@ inline bool Hold(void* vm,Scene scene,Id encounter,Id now,Id disconnectedGuest=0
     const auto token=lifetime.Active();
     if(!token)return false;
     if(encounter&&encounter!=token&&scene==Scene::Encounter){lifetime.Finish(token);return false;}
-    static Id previous{},nextSample{},requestedFor{};static Recovery recovery;static bool sawFlow{};
+    static Id previous{},nextSample{};static Recovery recovery;static bool sawFlow{};
     static guest_scores::Watch contents;static GuestBack back;
     if(token!=previous){
-        previous=token;nextSample=0;requestedFor=0;back={};recovery={};sawFlow=false;contents.NewAttempt(token);
+        previous=token;nextSample=0;back={};recovery={};sawFlow=false;contents.NewAttempt(token);
         guest_scores::lastTab.store(-1);
     }
     ++heldFrames;
@@ -268,13 +279,10 @@ inline bool Hold(void* vm,Scene scene,Id encounter,Id now,Id disconnectedGuest=0
         return true;
     }
     Hud hud{vm};
-    if(disconnectedGuest&&scene==Scene::Hub)ServiceGuestBack(hud,token,disconnectedGuest,now,now>=nextSample,back,requestedFor);
+    if(disconnectedGuest&&scene==Scene::Hub)ServiceGuestBack(hud,token,disconnectedGuest,now,now>=nextSample,back);
     else back={};
     if(now<nextSample)return true;
     nextSample=now+200;
-    if(scene==Scene::Menu&&requestedFor==token&&Hud::AtFrontMenu()){
-        ++offlineReturns;lifetime.Finish(token);return false;
-    }
     if(scene==Scene::Menu&&Hud::AtRunMenu()){lifetime.Finish(token);return false;}
     if(scene!=Scene::Hub)return true;
     Id state{};bool on{};

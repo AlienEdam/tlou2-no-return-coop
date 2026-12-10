@@ -1007,6 +1007,7 @@ void TestInfectedClipBanks();
 #include "enemy_wound_observer.hpp"
 #include "exposure_cue.hpp"
 #include "disconnected_board.hpp"
+#include "failed_results_return.hpp"
 #include "hit_screen.hpp"
 #include "infected_motion.hpp"
 #include "action_entry.hpp"
@@ -1404,6 +1405,8 @@ int main(int argc,char** argv){
     enemy_wound_observer_tests::Run();
     r265_exposure_tests::Run();
     r265_disconnected_board_tests::Run();
+    failed_results_tests::RunCases();
+    failed_results_tests::StockControls();
     r265_hit_screen_tests::Run();
     r266_tests::Run();
     r268_tests::Run();

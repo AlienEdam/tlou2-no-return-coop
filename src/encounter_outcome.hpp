@@ -46,6 +46,7 @@ struct Sample {
 struct Point { Sample first{},last{}; unsigned count{}; };
 struct Encounter {
     Id sequence{},ticket{},map{};
+    bool joinedGuest{};
     std::array<Point,static_cast<unsigned>(Event::Count)> points{};
 };
 class Journal {
@@ -85,13 +86,21 @@ public:
                (scoreStarted||saved.points[static_cast<unsigned>(Event::Statistics)].count)&&
                !saved.points[static_cast<unsigned>(Event::PostFlow)].count;
     }
+    Id LatestGuest()const{
+        std::lock_guard guard(mutex_);
+        return count_&&records_[(count_-1)%records_.size()].joinedGuest?count_:0;
+    }
+    Id TicketOf(Id token)const{
+        std::lock_guard guard(mutex_);
+        return token&&token==count_?records_[(token-1)%records_.size()].ticket:0;
+    }
     void Suspend(){active_.store(0,std::memory_order_release);}
-    void Begin(Id ticket,Id seq,Id map,const Sample& start){
+    void Begin(Id ticket,Id seq,Id map,const Sample& start,bool joinedGuest=false){
         if(!ticket||!seq||!map)return;
         std::lock_guard guard(mutex_);
         if(count_){auto& last=records_[(count_-1)%records_.size()];
             if(last.ticket==ticket&&last.sequence==seq&&last.map==map){active_.store(count_,std::memory_order_release);return;}}
-        auto& e=records_[count_++%records_.size()];e={};e.ticket=ticket;e.sequence=seq;e.map=map;
+        auto& e=records_[count_++%records_.size()];e={};e.ticket=ticket;e.sequence=seq;e.map=map;e.joinedGuest=joinedGuest;
         Record(At(e,Event::Encounter),start);active_.store(count_,std::memory_order_release);
     }
     void Note(Id token,Event kind,const Sample& s){

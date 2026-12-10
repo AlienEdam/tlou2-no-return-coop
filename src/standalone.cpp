@@ -193,6 +193,7 @@ void __fastcall GameFrame(void* component) {
     enemy_ping::channel.ObserveFrameGap(previousBeat,beat);
     try {
         const auto now=GetTickCount64();actors::PublishScene(now);
+        failed_board::return_ui::Frame(now);
         ServiceEntryReturn(now);
         world_resources::native::Frame(now);
         nj::ui::Frame();
@@ -926,6 +927,11 @@ bool VerifyPartnerSelection(std::uintptr_t base){
         return tw_player_inputs::detail::Matches(base,{pin.name,pin.rva,pin.length,pin.fingerprint});
     });
 }
+bool VerifyFailedReturn(std::uintptr_t base){
+    if(!failed_board::retail::MenuReturnSupported(base))return false;
+    for(const auto& pin:retail::failed_results::Pins)if(!pin_match::Matches(base,pin))return false;
+    return true;
+}
 bool VerifyFailedBoard(std::uintptr_t base){return failed_board::retail::Verify(base);}
 bool VerifyEnemyMarking(std::uintptr_t base){return enemy_ping_hud::Verify(base)&&ping_voice::Verify(base);}
 bool VerifyEnemyShots(std::uintptr_t base){return enemy_shots::Verify(base);}
@@ -995,6 +1001,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
         encounter_buddy::definition=reinterpret_cast<encounter_buddy::Definition>(base+definition.rva);
     enemy_ping_game::available=VerifyEnemyMarking(base);
     nj::shared.entryReturnSupported=failed_board::retail::MenuReturnSupported(base);
+    failed_board::returnSupported=VerifyFailedReturn(base);
     failed_board::supported=VerifyFailedBoard(base);
     if(!VerifyRevive(base))return start_report::Refused(__LINE__);
     for(const auto& pin:nj::pin::All)if(!nj::native::Match(pin))return start_report::Refused(__LINE__);
