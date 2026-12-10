@@ -239,11 +239,11 @@ inline void Run(unsigned kind=2){
         const auto clip=standalone::host_timing::storeStamp.load();const auto clock=standalone::host_timing::readClock.load();
         Require(clip&&clock,"matched enables both consumers");
         clip(map.scope,spawner,view.key.occurrence,map.id,view.peerId,map.generation,31,3,received.sample.capturedUs);
-        const auto shared=clock(map.actor,map.id,map.generation);
-        Require(shared&&static_cast<unsigned>(shared)==hr::slots[view.slot].render.choice.capture,"animation-first uses this render's host root time");
+        const auto sharedCapture=clock(map.actor,map.id,map.generation);
+        Require(sharedCapture&&static_cast<unsigned>(sharedCapture)==hr::slots[view.slot].render.choice.capture,"animation-first uses this render's host root time");
         Require(!clock(map.actor,map.id,map.generation+1),"recycled binding cannot read old clock");
         Require(hr::Drive(bound,map,hm::Site::Matrix,GetTickCount64(),[](const auto&,const auto& current){return current();}),"body writer consumes the animation-first choice");
-        Require(clock(map.actor,map.id,map.generation)==shared,"all writers use one render clock");
+        Require(clock(map.actor,map.id,map.generation)==sharedCapture,"all writers use one render clock");
         rootAction={Reason::Participant,44};Require(!clock(map.actor,map.id,map.generation),"paired acquisition immediately revokes the shared timing");
         rootAction={Reason::Solo,77};Require(!clock(map.actor,map.id,map.generation),"solo combat keeps existing timing");
         rootAction={Reason::AI};en::readRootController=strict;

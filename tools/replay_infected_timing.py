@@ -24,6 +24,14 @@ def quantiles(values, scale=1):
     return dict(n=len(a), p50=at(.50), p90=at(.90), p99=at(.99), maximum=at(1.))
 
 
+def file_sha256(path):
+    digest = sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def batches(path):
     with path.open(encoding="utf8") as f:
         for line in f:
@@ -57,7 +65,7 @@ def fmt(values):
     return " ".join(map(str, values))
 
 
-def extract(key, rows):
+def extract(rows, exact_only):
     events = []
     roots = {}
     clips = set()
@@ -75,12 +83,16 @@ def extract(key, rows):
             # The contemporaneous latest signed position is a separate observation.
             fresh = h["pose"] == "fresh" and h.get("submitted") is not None
             wire = d[12]
-            if fresh or (h["pose"] == "interpolated" and wire):
+            if fresh or (not exact_only and h["pose"] == "interpolated" and wire):
                 pos = h["submitted"] if fresh else wire
                 rotation = h.get("submittedRotation") if fresh else None
-                candidate = (h["receiveUs"], cap, pos, rotation, max(0, h["ageUs"] - (now-h["receiveUs"])))
-                if h["sequence"] not in roots:
-                    roots[h["sequence"]] = candidate
+                # A fresh signed endpoint identifies exactly what arrived at receiveUs.
+                # A latest-wire observation on an interpolated draw is only available
+                # at this draw, and its position is a proxy for that upper sequence.
+                seen = h["receiveUs"] if fresh else now
+                seq = h["sequence"]
+                if seq not in roots or (fresh and not roots[seq][-1]):
+                    roots[seq] = (seen, cap, pos, rotation, max(0, h["ageUs"] - (now - seen)), fresh)
         # A completed draw also proves that a list with a missing store row
         # had arrived by this time. Never backdate that observation.
         for record in (a.get("drawn"), a.get("stored")):
@@ -90,9 +102,10 @@ def extract(key, rows):
                 events.append((now, 1, ("A", now, stamp)))
         ordinary = a.get("owner") in ("ordinary", "ordinary AI") and h.get("owner") == "ordinary"
         events.append((now, 2, ("D", now, frame, int(ordinary), *d[5], *marker(a.get("yaw")))))
-    measured_rotations = 0
+    measured_rotations = exact_positions = 0
     prior_q = (0., 0., 0., 1.)
-    for seq, (rx, cap, pos, q, age) in sorted(roots.items(), key=lambda x: (x[1][0], x[0])):
+    for seq, (rx, cap, pos, q, age, fresh) in sorted(roots.items(), key=lambda x: (x[1][0], x[0])):
+        exact_positions += int(fresh)
         if previous_rx and rx > previous_rx and rx-previous_rx <= FRESH:
             receipt_gaps.append(rx-previous_rx)
         previous_rx = rx
@@ -103,7 +116,7 @@ def extract(key, rows):
         # the preceding measured quaternion on interpolated rows, report coverage.
         events.append((rx, 0, ("P", rx, seq, cap, age, *pos, *prior_q)))
     events.sort(key=lambda e: (e[0], e[1], e[2][2]))
-    return events, receipt_gaps, measured_rotations
+    return events, receipt_gaps, measured_rotations, exact_positions
 
 
 def oracle_track(rows):
@@ -143,17 +156,17 @@ def motion_metrics(segments):
     return dict(stalled=stalled,moving=moving,percent=round(100*stalled/moving,3) if moving else None)
 
 
-def compare(executable, label, guestfile, hostfile, evidence):
+def compare(executable, label, guestfile, hostfile, evidence, exact_only=False):
     guest, host = tracks(guestfile, True), tracks(hostfile, False)
     path=evidence/(label+"-events.tsv")
-    ordered=[];all_gaps=[];sources=rotations=0
+    ordered=[];all_gaps=[];sources=rotations=exact_roots=0
     with path.open("w", encoding="ascii") as f:
         for key,rows in sorted(guest.items()):
-            events, gaps, measured = extract(key,rows)
+            events, gaps, measured, exact = extract(rows, exact_only)
             if not any(e[2][0]=="P" for e in events):
                 continue
             f.write("R\n")
-            all_gaps.extend(gaps);rotations+=measured
+            all_gaps.extend(gaps);rotations+=measured;exact_roots+=exact
             sources+=sum(e[2][0]=="P" for e in events)
             for _,_,event in events:
                 f.write(fmt(event)+"\n")
@@ -214,8 +227,9 @@ def compare(executable, label, guestfile, hostfile, evidence):
     if not (oracle_errors and signed_errors and matched_skew and all_gaps):
         raise ValueError("no independent host trajectory or animation coverage")
     report=dict(run=label,guestFile=str(guestfile),hostFile=str(hostfile),
-        sha256={k:sha256(p.read_bytes()).hexdigest() for k,p in (("guest",guestfile),("host",hostfile))},
-        lives=len(ordered),receivedRoots=sources,rootsWithMeasuredRotation=rotations,arrivalSpacingMs=quantiles(all_gaps,.001),
+        sha256={k:file_sha256(p) for k,p in (("guest",guestfile),("host",hostfile))},
+        lives=len(ordered),receivedRoots=sources,exactBoundPositions=exact_roots,wirePositionProxies=sources-exact_roots,
+        rootsWithMeasuredRotation=rotations,observationSpacingMs=quantiles(all_gaps,.001),
         baseRecordedRootUpperMinusAnimationLowerAbsMs=quantiles(base_skew,.001),
         matchedModeledEffectiveAnimationSkewAbsMs=quantiles(matched_skew,.001),animationCoverage=dict(gaps_count),
         displayDelayMs=quantiles(delays,.001),recordedNewestStalls=motion_metrics(base_seg),modeledMatchedStalls=motion_metrics(matched_seg),
@@ -233,6 +247,7 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("executable",type=Path);parser.add_argument("label")
     parser.add_argument("guest",type=Path);parser.add_argument("host",type=Path);parser.add_argument("evidence",type=Path)
+    parser.add_argument("--exact-only", action="store_true", help="only admit measured, authenticated fresh root transforms")
     args=parser.parse_args()
     args.evidence.mkdir(parents=True,exist_ok=True)
-    compare(args.executable,args.label,args.guest,args.host,args.evidence)
+    compare(args.executable,args.label,args.guest,args.host,args.evidence,args.exact_only)
