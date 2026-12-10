@@ -70,6 +70,7 @@ inline void Preparation(void* raw,std::uint32_t mode,r24_melee_owner::PrepareFn 
         s->preparePass=w.preparations;
         s->preparingHelperRow=parts::Roles(list).attacker;
         input=Role(*s,s->preparingHelperRow,0);
+        if(search_capture::rescue&&!w.beforePreparation)w.beforePreparation=Roles(*s,parts::Roles(list));
         w.registeredHelperType=RegisteredType(*s);
         w.getterMonitorMask=getterMask;
     }
@@ -227,6 +228,9 @@ inline Id __fastcall HelperAtSecondUse(Id row){
     const auto checked=s->checkedHelper;
     {
         melee_trace::ErrorState preserve;
+        if(search_capture::rescue){
+            s->witness.secondUse=Roles(*s,parts::Roles(s->searchList));s->witness.secondProcess=checked.actor;
+        }
         if(VerifiedHelper(*s)!=checked.actor)++helperSecondUseUnverified;
     }
     if(checked.restored)++helperSecondUseRestored;else ++helperSecondUseStock;

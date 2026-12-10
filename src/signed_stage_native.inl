@@ -290,9 +290,9 @@ inline StageSample PreviewStage(Replay& r,const Mirror& played,StageSample s,Id 
             r.placementPlan.kind=paired_body::Placement::InPlace;
             r.placement->outcome="native start submitted on earlier service";
         }
-        if(infected_archetype::Clicker(r.move.spawner)&&r.placementPlan.kind==paired_body::Placement::InPlace&&
+        if(r.placementPlan.kind==paired_body::Placement::InPlace&&
            !paired_body::ContactMatches(r.placementPlan.before,r.placementPlan.infected,r.placementPlan.target)){
-            s.decision={StageBranch::Wait,"clicker contact side or signed role alignment differs"};return s;
+            s.decision={StageBranch::Wait,"infected contact side or signed role alignment differs"};return s;
         }
         if(r.placementPlan.kind==paired_body::Placement::Wait){
             s.decision={StageBranch::Wait,"awaiting verified partner body placement"};return s;

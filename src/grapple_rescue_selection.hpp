@@ -129,7 +129,7 @@ inline bool BindCondition(const search_capture::Rating& r,Id fn,unsigned count,c
     obs.bindRole=nullptr;obs.bindRefusal="ticket unavailable or ambiguous";
     search_capture::Note(r.key,[&](const auto& search){
         if(!search.press.press){refuse("missing physical press");return;}
-        if(search.press.move!=move){refuse("pressed move differs from rating");return;}
+        if(search.press.move&&search.press.move!=move){refuse("pressed move differs from rating");return;}
         for(unsigned i=0;i<2;++i){
             obs.bindRole=i?"infected":"helper";
             if(search.press.actors[2*i]!=obs.actors[i].boundActor){refuse("ticket actor differs");return;}
@@ -151,6 +151,15 @@ inline Id* ForwardFit(Id* out,Id fn,unsigned count,const Id* args){
     }
     auto pending=BeforeFit(rating,fn,count,args);Id* result{};bool returned=false;
     rescue_condition::Frame frame{};auto* bound=BindCondition(rating,fn,count,args,frame)?&frame:nullptr;
+    if(auto* candidate=rating.candidate;candidate&&!candidate->line){
+        std::array<Id,3> actual{};Id move{};
+        if(fn&&count==16&&args&&mem::Read(reinterpret_cast<Id>(args),actual)&&actual[0]&&
+           mem::Read(actual[0],move)&&move==rating.move){
+            frame.generic=true;frame.fn=fn;frame.definition=actual[0];
+            frame.obs.actors[0].actor=actual[1];frame.obs.actors[1].actor=actual[2];
+            frame.obs.helperArg=actual[1];bound=&frame;
+        }
+    }
     auto previous=search_capture::rescue?rescue_condition::frames.Current():nullptr;
     if(bound)rescue_condition::NrRescueFrameCount.fetch_add(1,std::memory_order_release);
     if(bound||previous)rescue_condition::frames.Set(bound?&bound:nullptr);
@@ -164,7 +173,13 @@ inline Id* ForwardFit(Id* out,Id fn,unsigned count,const Id* args){
         fit_capture::End(pending,returned,measured?static_cast<unsigned>(answer)!=0:UINT64_MAX);
         if(search_capture::rescue)search_capture::Note(rating.key,[&](auto& search){
             if(!search.press.press)return;
-            if(search.press.move==rating.move&&measured&&!static_cast<unsigned>(answer))
+            if(auto* candidate=rating.candidate;candidate&&!candidate->line){
+                frame.obs.ordinal=candidate->ordinal;frame.obs.move=rating.move;frame.obs.predicate=fn;
+                frame.obs.fiber=candidate->fiber;frame.obs.commonHelper=candidate->commonHelper;
+                if(measured)frame.obs.scriptResult=answer;
+                *candidate=frame.obs;
+            }
+            if((!search.press.move||search.press.move==rating.move)&&measured&&!static_cast<unsigned>(answer)&&search.failedConditions.size()<128)
                 search.failedConditions.push_back(frame.obs);
             if(auto* leaf=search.Entry(rating.move)){
                 leaf->predicate=fn;if(measured)++(static_cast<unsigned>(answer)?leaf->vmYes:leaf->vmNo);

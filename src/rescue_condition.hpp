@@ -9,6 +9,7 @@
 #include <cmath>
 #include <optional>
 #include <ostream>
+#include <iomanip>
 
 namespace standalone::rescue_condition {
 using W=std::uint64_t;
@@ -54,6 +55,10 @@ inline constexpr CallSite Calls[]={
 struct CallRead {std::array<W,6> args{};unsigned count{},readMask{};Value result;bool reached{};};
 struct Observation {
     unsigned line{};bool worker{},rootMatched{};
+    W move{},predicate{},ordinal{},fiber{};
+    Value ratingResult,scriptResult,commonHelper,helperArg;
+    std::array<char,192> source{};
+    std::array<W,3> failureArgs{};
     const char* bindRefusal{};const char* bindRole{};const char* rootRefusal{};
     Value lastRootPc,distance,rangeMin,rangeMax,referenceMode,attackType,requiredAttackType,referenceResult;
     std::array<CallRead,std::size(Calls)> calls{};
@@ -63,7 +68,12 @@ struct Observation {
 inline void Json(std::ostream& out,const Observation& obs){
     const auto value=[&](Value v){if(v)out<<*v;else out<<"null";};
     const auto angle=[&](Value v){if(v){const auto n=std::bit_cast<float>(static_cast<std::uint32_t>(*v));if(std::isfinite(n)){out<<n;return;}}out<<"null";};
-    out<<"{\"line\":";value(obs.line?Value{obs.line}:Value{});out<<",\"condition\":";
+    out<<"{\"move\":"<<obs.move<<",\"predicate\":"<<obs.predicate<<",\"ordinal\":"<<obs.ordinal
+       <<",\"fiber\":"<<obs.fiber<<",\"ratingResult\":";value(obs.ratingResult);
+    out<<",\"scriptResult\":";value(obs.scriptResult);out<<",\"commonHelperProcess\":";value(obs.commonHelper);
+    out<<",\"helperArg\":";value(obs.helperArg);out<<",\"failureArgs\":["<<obs.failureArgs[0]<<','<<obs.failureArgs[1]<<','<<obs.failureArgs[2]<<']';
+    out<<",\"source\":";if(obs.source[0])out<<std::quoted(obs.source.data());else out<<"null";
+    out<<",\"line\":";value(obs.line?Value{obs.line}:Value{});out<<",\"condition\":";
     const auto pos=std::find(Lines.begin(),Lines.end(),obs.line);
     if(pos!=Lines.end())out<<'"'<<Names[pos-Lines.begin()]<<'"';else out<<"null";
     out<<",\"lane\":\""<<(obs.worker?"worker":"caller")<<"\",\"attackData\":";value(obs.attackData);
@@ -117,6 +127,7 @@ inline bool Program(W lambda,W code,unsigned words,W first,W second=0){
 }
 struct Frame {
     W fn{},definition{},root{},code{},child{},childCode{};
+    bool generic{};
     unsigned callIndex{UINT32_MAX},returnSlot{},role{},expectLine{},previousChildPc{UINT32_MAX};bool weaponCheck{},awaitChild{};
     Observation obs{};
 };
@@ -132,8 +143,16 @@ inline void Step(Frame& f,W frame,W code,unsigned pc){
         if(Register(frame,50)!=f.obs.actors[0].actor||Register(frame,51)!=f.obs.actors[1].actor){
             f.obs.rootRefusal="root actor arguments differ";return;}
         if(!Program(fn,code,578,0xc61b6c352731d750ULL,0x2d24595a9e4aa7e3ULL)){
-            f.obs.rootRefusal="root program fingerprint differs";return;}
-        f.root=frame;f.code=code;f.obs.rootMatched=true;f.obs.rootRefusal=nullptr;
+            f.obs.rootRefusal="root program fingerprint differs";
+            if(!f.generic)return;
+            W actual{};unsigned words{};
+            if(!mem::Read(fn,actual)||actual!=code||!mem::Read(fn+52,words)||!words||words>65536)return;
+            f.root=frame;f.code=code;}
+        else {f.root=frame;f.code=code;f.obs.rootMatched=true;f.obs.rootRefusal=nullptr;}
+    }
+    if(!f.obs.rootMatched){
+        if(frame==f.root&&code==f.code)f.obs.lastRootPc=pc;
+        return;
     }
     if(frame==f.root&&code==f.code){
         if(f.callIndex<std::size(Calls)&&pc==Calls[f.callIndex].pc+1)
@@ -180,7 +199,8 @@ inline void Step(Frame& f,W frame,W code,unsigned pc){
         }
         return;
     }
-    if(f.awaitChild&&pc==0){
+    W parent{};
+    if(f.awaitChild&&pc==0&&(!f.generic||(mem::Read(frame+16,parent)&&parent==f.root))){
         f.awaitChild=false;W fn{};const auto& a=f.obs.actors[f.role];
         if(mem::Read(frame+8,fn)&&Register(frame,49)==a.actor&&Register(frame,50)==(f.weaponCheck?a.weaponMask:a.characterMask)&&
            Program(fn,code,f.weaponCheck?1112:495,f.weaponCheck?0xa0439c45e66876bdULL:0xa985eded5dca6781ULL)){
@@ -205,9 +225,27 @@ inline void Step(Frame& f,W frame,W code,unsigned pc){
     }
 }
 inline void Failure(W count,const W* args){
-    auto* f=Current();if(!f||!f->expectLine||f->obs.line||count!=3||!args)return;
+    auto* f=Current();if(!f||!f->root||f->obs.line||count!=3||!args)return;
+    if(f->generic&&!f->obs.rootMatched){
+        std::array<W,3> operands{};
+        if(!mem::Read(reinterpret_cast<W>(args),operands)||!operands[1]||!operands[2]||operands[2]>UINT32_MAX)return;
+        std::array<char,192> path{};
+        for(unsigned i=0;i<path.size();++i){
+            if(!mem::Read(operands[1]+i,path[i]))return;
+            if(!path[i]){
+                if(!i)return;
+                f->obs.source=path;f->obs.failureArgs=operands;f->obs.line=static_cast<unsigned>(operands[2]);return;
+            }
+            if(path[i]<' '||path[i]>'~')return;
+        }
+        return;
+    }
+    if(!f->expectLine)return;
     W source{},line{};std::array<char,sizeof Source> text{};
     if(mem::Read(reinterpret_cast<W>(args+2),line)&&line==f->expectLine&&mem::Read(reinterpret_cast<W>(args+1),source)&&
-       source&&mem::Read(source,text)&&std::memcmp(text.data(),Source,sizeof Source)==0)f->obs.line=f->expectLine;
+       source&&mem::Read(source,text)&&std::memcmp(text.data(),Source,sizeof Source)==0){
+        std::copy(std::begin(text),std::end(text),f->obs.source.begin());
+        mem::Read(reinterpret_cast<W>(args),f->obs.failureArgs);f->obs.line=f->expectLine;
+    }
 }
 }

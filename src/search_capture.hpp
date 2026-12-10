@@ -29,7 +29,8 @@ struct Search {
     unsigned leaves{},unreadable{},unlisted{};
     bool active{},found{},interrupted{},ambiguous{};
     std::array<Leaf,64> entries{};
-    std::vector<rescue_condition::Observation> failedConditions;
+    std::vector<rescue_condition::Observation> failedConditions,ratings;
+    unsigned rated{},lostRatings{};
     Leaf* Entry(W move){
         if(!move)return nullptr;
         for(unsigned i=0;i<leaves;++i)if(entries[i].move==move)return &entries[i];
@@ -118,7 +119,7 @@ inline void Exclusions(W params,W header,unsigned countAt,unsigned idsAt,unsigne
         }
     });
 }
-struct Rating {Key key;W move{},common{},wire{},episode{},phase{};bool worker{};};
+struct Rating {Key key;W move{},common{},wire{},episode{},phase{};bool worker{};rescue_condition::Observation* candidate{};};
 inline r21_enemy_evaluation::FiberValues<Rating> ratings;
 inline r21_enemy_evaluation::FiberValues<Key> finds;
 inline std::string Json(){
@@ -145,6 +146,8 @@ inline std::string Json(){
                <<",\"typedPass\":"<<e.typedPass<<",\"caller\":"<<e.serial<<",\"worker\":"<<e.worker<<",\"predicate\":"<<e.predicate
                <<",\"scriptYes\":"<<e.vmYes<<",\"scriptNo\":"<<e.vmNo<<",\"accepted\":"<<e.accepted<<",\"declined\":"<<e.declined<<'}';
         }
+        out<<"],\"rated\":"<<s.rated<<",\"lostRatings\":"<<s.lostRatings<<",\"candidateResults\":[";
+        for(unsigned j=0;j<s.ratings.size();++j){if(j)out<<',';rescue_condition::Json(out,s.ratings[j]);}
         out<<"],\"failedCondition\":";
         if(s.failedConditions.empty())out<<"null";else rescue_condition::Json(out,s.failedConditions.front());
         out<<",\"failedConditions\":[";

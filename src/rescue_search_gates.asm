@@ -33,9 +33,9 @@ IF index LT 3
     mov ecx,index
     call NrRecordSearchExit
 ELSE
-    mov rdx,rcx
-    mov rcx,r14
-    mov r8d,[r14]
+    ; Synchronous dispatch already has the instruction array in RDX.
+    lea rcx,[rbp-50h]
+    mov r8d,[rcx]
     call NrObserveRescueStep
 ENDIF
     movdqu xmm0,[rsp+60h]
