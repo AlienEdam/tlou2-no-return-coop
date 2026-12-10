@@ -1,0 +1,221 @@
+#pragma once
+#include "rescue_sync_route.hpp"
+#include "../src/rescue_event_native.hpp"
+
+namespace rescue_event_tests {
+using namespace rescue_condition_tests;
+using rescue_route_tests::Require;
+namespace native=standalone::rescue_event_native;
+namespace pins=standalone::retail::rescue_capture;
+
+struct RecordedCall {unsigned pc{},count{};std::array<W,6> args{};W result{};};
+struct Replay {
+    std::vector<RecordedCall> calls;
+    unsigned used{};bool victimDead{};
+};
+inline rc::Value Recorded(void* data,const rescue_condition_tests::Script&,unsigned pc,W name,const Args& args,unsigned count,W){
+    if(name==g::Symbol("new-boxed-value")||name==g::Symbol("do-melee-log"))return 0;
+    auto& r=*static_cast<Replay*>(data);
+    Require(r.used<r.calls.size(),"unrecorded stock dependency");
+    const auto& call=r.calls[r.used++];
+    Require(call.pc==pc&&count==call.count,"unexpected stock operand order");
+    for(unsigned i=0;i<count;++i){
+        // The look-at call's scalar inputs consume the low word of the VM register.
+        const W mask=pc==132&&i>=2?UINT32_MAX:UINT64_MAX;
+        Require((call.args[i]&mask)==(args[i]&mask),"recorded operand differs from stock call");
+    }
+    return r.victimDead&&pc==56?W{1}:call.result;
+}
+inline void ReplayArchive(const Blob& blob,const Blob& dependencies,std::istream& in){
+    rescue_condition_tests::Script root(blob,0x18368),character(dependencies,0x28980),weapon(dependencies,0x433e8);
+    W ticket{},press{},move{},victim{},gen{},answer{};unsigned expected{},count{},rows{},angles{},struggles{};
+    const auto prior=g::stockDebugFailure;g::stockDebugFailure=&Debug;
+    while(in>>ticket>>press>>move>>victim>>gen>>expected>>answer>>count){
+        Require(ticket==4+rows&&press&&move==g::Symbol("buddy-m-fists-struggle-save-open-inf")&&count<=32,"archive cohort identity");
+        Args args{};for(auto& arg:args)in>>arg;
+        Replay replay{};
+        for(unsigned i=0;i<count;++i){
+            RecordedCall call{};in>>call.pc>>call.count;
+            Require(call.count<=call.args.size(),"archive operand count");
+            for(unsigned j=0;j<call.count;++j)in>>call.args[j];
+            in>>call.result;replay.calls.push_back(call);
+        }
+        Require(in.good(),"incomplete archived operands");
+        Context c{root,character,weapon,0};c.external=&Recorded;c.data=&replay;current=&c;
+        rc::Frame f{};f.fn=root.Id();f.definition=args[0];f.obs.actors[0].actor=args[1];f.obs.actors[1].actor=args[2];
+        f.obs.struggle.victim=victim;f.obs.struggle.generation=gen;
+        auto* ptr=&f;rc::frames.Set(&ptr);
+        const auto result=Execute(c,root,args);rc::frames.Set(nullptr);current=nullptr;
+        Require(result==answer&&!result&&c.stockLine==expected&&c.failures==1&&replay.used==count,"archived stock refusal mismatch");
+        Require(f.obs.rootMatched&&f.obs.line==expected&&f.obs.struggle.asked==(expected==1351),"archive recorder attributed wrong condition");
+        if(expected==1351){
+            replay.used=0;replay.victimDead=true;c.stockLine=0;c.failures=0;current=&c;
+            const auto dead=Execute(c,root,args);current=nullptr;
+            Require(!dead&&c.stockLine==1324&&c.failures==1&&replay.used==1,"dead victim refused before geometry");
+        }
+        angles+=expected==1326;struggles+=expected==1351;++rows;
+    }
+    g::stockDebugFailure=prior;
+    Require(in.eof()&&rows==16&&angles==10&&struggles==6,"full rescue cohort required");
+}
+
+// External world services for the isolated retail event getter and row scanner.
+struct World {
+    std::array<W,0x100/8> body{},moved{},infected{};
+    std::array<W,2> slot{};
+    std::array<W,0xeb0/8> actorVtable{},action{};
+    std::array<W,0xc0/8> definition{};std::array<W,0xd0/8> trackVtable{};
+    std::array<W,2> track{},list{};
+    std::array<std::uint8_t,3*0x38> events{};
+    bool resolved=true,typed=true,hasAction=true,hasTrack=true,hasDef=true,eligible=true,endDuring=false;
+    unsigned lookups{};bool argumentsValid{};
+};
+inline World* world{};
+inline W Ptr(const void* v){return reinterpret_cast<W>(v);}
+inline W Nop(){return 0;}
+inline void InitArguments(const W** reader,W count,const W* args,void*){
+    *reader=args;
+    world->argumentsValid=args&&count==3&&args[0]==g::Symbol("player")&&args[1]==218&&!args[2];
+}
+inline W ResolveArg(const W** reader,unsigned,unsigned){
+    ++world->lookups;
+    return world->resolved&&(*reader)[0]==g::Symbol("player")?world->slot[1]:0;
+}
+inline W Convert(W body){return world->typed?body:0;}
+inline unsigned Kind(const W** reader,unsigned){return static_cast<unsigned>((*reader)[1]);}
+inline void Filter(const W** reader,W* value,unsigned){*value=(*reader)[2];}
+inline W GetAction(W){return world->hasAction?Ptr(world->action.data()):0;}
+inline W Track(W){return world->hasTrack?Ptr(world->track.data()):0;}
+inline W Definition(W){return world->hasDef?Ptr(world->definition.data()):0;}
+inline float FirstClock(W){return .25f;}
+inline float SecondClock(W){return .5f;}
+inline float ThirdClock(W){return 1.f;}
+inline bool Eligible(W,int,W,float){
+    if(world->endDuring)++reinterpret_cast<unsigned char*>(world->action.data())[0x94];
+    SetLastError(713);return world->eligible;
+}
+inline void PutRole(World& s,W id,unsigned gen){
+    s.body[0]=Ptr(s.actorVtable.data());s.body[0xc0/8]=id;
+    std::memcpy(reinterpret_cast<char*>(s.body.data())+0x94,&gen,sizeof(gen));
+    s.slot[1]=Ptr(s.body.data());s.body[0x80/8]=Ptr(s.slot.data());
+}
+using Getter=W*(__fastcall*)(W*,W,const W*,void*);
+struct Probe {Getter getter;};
+inline rc::Value Event(void* raw,const rescue_condition_tests::Script&,unsigned,W name,const Args& args,unsigned n,W){
+    if(name!=g::Symbol("character-melee-event-active?"))return {};
+    auto& p=*static_cast<Probe*>(raw);
+    W out=UINT64_MAX;Require(p.getter(&out,n,args.data(),nullptr)==&out,"stock event output slot");
+    return out;
+}
+template<class T> T StockField(const Blob& b,W offset){
+    Require(offset<=b.size()&&sizeof(T)<=b.size()-offset,"infected move field outside archived data");
+    T value{};std::memcpy(&value,b.data()+offset,sizeof(value));return value;
+}
+struct StockRow {
+    std::array<std::uint8_t,0x38> row{};
+    std::array<std::uint8_t,8> timing{},excludedControl{};
+};
+inline StockRow OpenStruggleRow(const Blob& b){
+    const auto count=StockField<unsigned>(b,20);
+    for(unsigned i=0;i<count;++i){
+        const W entry=40+24ull*i;
+        if(StockField<W>(b,entry)!=g::Symbol("npc-infected-standing-struggle"))continue;
+        const auto def=StockField<W>(b,entry+16),list=StockField<W>(b,def+0xb0),rows=StockField<W>(b,list+8);
+        Require(StockField<unsigned>(b,list)==85,"standing grab event count");
+        StockRow out{};
+        const auto row=rows+15*0x38;
+        out.row=StockField<decltype(out.row)>(b,row);
+        out.timing=StockField<decltype(out.timing)>(b,StockField<W>(b,row+8));
+        out.excludedControl=StockField<decltype(out.timing)>(b,StockField<W>(b,rows+8));
+        Require(out.row[0x10]==218&&out.timing[4]==0&&out.excludedControl[4]==3,"authored event and clock control");
+        return out;
+    }
+    throw std::runtime_error("archived standing grab definition missing");
+}
+inline void Native(const Blob& dependencies,const StockRow& authored){
+    namespace mem=native_join::native;
+    rescue_route_tests::Image image;
+    for(auto p:pins::EventPrograms)image.Copy(static_cast<unsigned>(p.rva),p.size);
+    // The archived getter, row scan and time check all execute. The clocks and
+    // the final gameplay eligibility service are controlled by the fixture.
+    image.Copy(0xe8fdb0,84);image.Copy(0xe8fd50,81);image.Copy(0xe2faa0,40);image.Copy(0x2affe7c,4);
+    const W zero=0;
+    for(unsigned a:{0x3889238u,0x38011f4u,0x939a5a0u,0x2b086f4u})image.Copy(a,8);
+    image.Copy(0x2b039a0,16);image.Put(0x41227b0,&zero,8);
+    for(unsigned a:{0x1c45570u,0xedc8a0u})image.Jump(a,reinterpret_cast<const void*>(&Nop));
+    image.Bytes(0x286c610,{0xc3}); // cookie check preserves the stock return register
+    image.Jump(0x1c454d0,reinterpret_cast<const void*>(&InitArguments));
+    image.Jump(pins::EventTargets[0],reinterpret_cast<const void*>(&ResolveArg));
+    image.Jump(pins::EventTargets[1],reinterpret_cast<const void*>(&Convert));
+    image.Jump(0x1c475a0,reinterpret_cast<const void*>(&Kind));
+    image.Jump(0x1c473b0,reinterpret_cast<const void*>(&Filter));
+    image.Jump(pins::EventTargets[3],reinterpret_cast<const void*>(&Track));
+    image.Jump(pins::EventTargets[5],reinterpret_cast<const void*>(&Definition));
+    image.Jump(pins::EventTargets[7],reinterpret_cast<const void*>(&Eligible));
+    const auto init=MH_Initialize();Require(init==MH_OK||init==MH_ERROR_ALREADY_INITIALIZED,"event fixture hook init");
+    Require(native::Prepare(Ptr(image.base)),"event native call pins");
+    for(const auto& p:pins::EventCalls)Require(MH_EnableHook(image.base+p.rva)==MH_OK,"enable scoped event fixture");
+    FlushInstructionCache(GetCurrentProcess(),nullptr,0);
+    rescue_condition_tests::Script child(dependencies,0x14bd0),character(dependencies,0x28980),weapon(dependencies,0x433e8);
+    const auto game=mem::game;mem::game=Ptr(image.base);
+    const bool trace=sc::rescue;sc::rescue=true;
+    const std::array expected{"stock event active","victim symbol unresolved","resolved process is not a character",
+        "character has no current melee action","action track unavailable","current definition unavailable",
+        "event absent from current action","outside stock event window","stock eligibility declined",
+        "action changed or unreadable during search","stock event active","different victim identity","physical identity unreadable"};
+    for(unsigned i=0;i<expected.size();++i){
+        World state{};world=&state;
+        state.actorVtable[0xe90/8]=Ptr(reinterpret_cast<const void*>(&GetAction));
+        state.trackVtable[0xa8/8]=Ptr(reinterpret_cast<const void*>(&FirstClock));
+        state.trackVtable[0xb8/8]=Ptr(reinterpret_cast<const void*>(&SecondClock));
+        state.trackVtable[0x98/8]=Ptr(reinterpret_cast<const void*>(&ThirdClock));
+        state.trackVtable[0xc8/8]=Ptr(reinterpret_cast<const void*>(&ThirdClock));
+        state.track[0]=Ptr(state.trackVtable.data());
+        state.definition[0]=g::Symbol("npc-infected-standing-struggle");state.definition[0xb0/8]=Ptr(state.list.data());
+        state.list={3,Ptr(state.events.data())};
+        std::memcpy(state.events.data()+0x38,authored.row.data(),authored.row.size());
+        state.events[0x38+0x10]=i==6?215:218;
+        for(unsigned j=0;j<3;++j){
+            const auto* descriptor=i==7&&j==1?authored.excludedControl.data():authored.timing.data();
+            const W relocated=Ptr(descriptor);
+            std::memcpy(state.events.data()+j*0x38+8,&relocated,sizeof(relocated));
+        }
+        state.action[0xe90/8]=Ptr(state.definition.data());
+        *reinterpret_cast<unsigned*>(reinterpret_cast<char*>(state.action.data())+0x94)=7;
+        PutRole(state,g::Symbol("player"),13);
+        mem::Handle physical{Ptr(state.slot.data()),i==12?14u:13u,0};image.Put(0x41227b0,&physical,sizeof(physical));
+        state.resolved=i!=1;state.typed=i!=2;state.hasAction=i!=3;state.hasTrack=i!=4;
+        state.hasDef=i!=5;state.eligible=i!=8;state.endDuring=i==9;
+        if(i==10){state.moved=state.body;state.slot[1]=Ptr(state.moved.data());}
+        Probe probe{reinterpret_cast<Getter>(image.base+pins::EventPrograms[1].rva)};
+        Args a{};a[0]=g::Symbol("player");a[1]=1;
+        Context c{child,character,weapon,0};c.external=&Event;c.data=&probe;
+        rc::Frame f{};f.root=818;f.obs.rootMatched=true;f.awaitStruggle=true;
+        auto& s=f.obs.struggle;s.asked=true;s.actor=a[0];s.mask=1;s.victim=a[0];s.generation=i==11?14:13;
+        auto* ptr=&f;rc::frames.Set(&ptr);++rc::NrRescueFrameCount;
+        const auto out=Execute(c,child,a,f.root);--rc::NrRescueFrameCount;rc::frames.Set(nullptr);
+        if(std::string_view(s.Reason())!=expected[i]||out!=static_cast<W>(i==0||i>=9)||!s.returned||bool(*s.returned)!=bool(out)||!state.argumentsValid||state.lookups!=1){
+            std::ostringstream detail;s.Json(detail);throw std::runtime_error("stock event fixture "+std::to_string(i)+" "+detail.str());
+        }
+        if(i==0||i==7||i==8||i==10)Require(s.firstRow==1&&s.firstTimingFlags==unsigned(i==7?3:0)&&
+            s.firstWindow==unsigned(i!=7)&&s.timed==1&&s.inWindow==unsigned(i!=7)&&
+            s.eligibleCalls==unsigned(i!=7)&&s.eligibleYes==unsigned(i!=7&&i!=8),"matching row evidence only");
+        if(i==10)Require(s.character==Ptr(state.moved.data()),"relocated same-generation physical body was not followed");
+        // Re-run the real getter with no armed VM call. The prior sample must stay intact.
+        const auto before=s.queries;W after{};const W leafArgs[]{a[0],218,0};Require(probe.getter(&after,3,leafArgs,nullptr)==&after,"unobserved stock output slot");
+        Require(s.queries==before&&after==*s.returned&&state.lookups==2,"disabled event observer altered stock");
+    }
+    for(const auto& p:pins::EventCalls)Require(MH_RemoveHook(image.base+p.rva)==MH_OK,"remove scoped event fixture");
+    if(init==MH_OK)MH_Uninitialize();
+    world=nullptr;mem::game=game;sc::rescue=trace;
+}
+inline void Run(){
+    wchar_t path[32768]{};if(!GetEnvironmentVariableW(L"NR_RESCUE_PRESS_OPERANDS",path,32768))return;
+    const auto root=Read(L"NR_RESCUE_STOCK"),dependencies=Read(L"NR_R352_RESCUE_CHECKS");
+    std::ifstream in{std::filesystem::path(path)};Require(in.good(),"archived rescue input unavailable");
+    const bool prior=sc::rescue;sc::rescue=true;ReplayArchive(root,dependencies,in);sc::rescue=prior;
+    std::puts("PASS r370 all 16 archived host rescue predicates reproduce their recorded operands, line and result");
+    Native(dependencies,OpenStruggleRow(Read(L"NR_RESCUE_INFECTED_STOCK")));
+    std::puts("PASS r370 stock struggle event getter and row scan identify each native refusal and preserve the return");
+}
+}

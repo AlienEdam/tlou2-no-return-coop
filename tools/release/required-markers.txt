@@ -549,3 +549,5 @@ PASS r367 inline role tracks, resolved actor-table SIDs and delayed player publi
 PASS r367 native rejection counters and scoped unreadable binding preserve stock results
 PASS r369 exact-frame emitter lifetime, slot reuse, skipped frame and bounded retention
 PASS r369 real particle hook preserves stock success failure and last error across scoped and nearby worker calls
+PASS r370 all 16 archived host rescue predicates
+PASS r370 stock struggle event getter and row scan

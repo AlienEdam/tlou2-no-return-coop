@@ -136,6 +136,7 @@ inline bool BindCondition(const search_capture::Rating& r,Id fn,unsigned count,c
             if(search.press.generations[2*i]!=generations[i]){refuse("ticket generation differs");return;}
         }
         obs.bindRole=nullptr;obs.bindRefusal=nullptr;f.fn=fn;f.definition=ids[0];
+        obs.struggle.victim=search.press.actors[1];obs.struggle.generation=search.press.generations[1];
     });
     return f.fn!=0;
 }

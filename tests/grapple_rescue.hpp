@@ -92,8 +92,18 @@ inline void Exchange(bool victimHost,g::Variant variant,g::Family family=g::Fami
     const auto id=physical.current;receiver.Publish(1,1003,id,Step::Request);
     auto request=take(receiver,help,1004);
     Check(sender.Receive(request,own,1,1005,verify)&&sender.Receive(request,own,1,1006,verify),"duplicate signed request received");
+    g::Channel disconnected;
+    Check(!disconnected.Receive(request,nr_enemy::Link{},1,1006,verify)&&!disconnected.Latest(1,1).id.press,
+          "a disconnected victim cannot admit a rescue request");
+    g::OwnerChoice interrupted;unsigned lateStarts{};
+    const auto late=[&]{++lateStarts;return true;};
+    Check(interrupted.Decide(id,grab,true,false,late,true)==Step::Request&&
+          interrupted.Decide(id,{},true,false,late)==Step::Ordinary&&
+          interrupted.Decide(id,grab,true,false,late)==Step::Ordinary&&!lateStarts,
+          "a grab ending during the pending search retires that press");
+    unsigned stockDamageCalls{},fixtureHp=50;
     const auto decide=[&]{const auto r=sender.Latest(1,1);
-        return owner.Decide(r.id,grab,r.Fresh(1006,g::PressLife),false,[&]{++starts;return true;});};
+        return owner.Decide(r.id,grab,r.Fresh(1006,g::PressLife),false,[&]{++starts;++stockDamageCalls;fixtureHp-=25;return true;});};
     Check(decide()==Step::Started&&decide()==Step::Started&&starts==1,"one native start for two accepted requests");
     g::RescueDraws entry{};entry[1].world.position[2]=1.2f;
     sender.Publish(1,1006,id,Step::Started,entry,true,family);auto start=take(sender,own,1006);
@@ -120,7 +130,7 @@ inline void Exchange(bool victimHost,g::Variant variant,g::Family family=g::Fami
     Check(receiver.Receive(start,help,1,1043,verify,true)&&receiver.Latest(1,2).draws==entry&&receiver.Receive(phase,help,1,1044,verify,true)&&receiver.Reply(1).step==Step::Released,
           "late start and phase cannot revive an interrupted action");
     ordinary+=physical.TakeOrdinary();
-    Check(starts==1&&releases==1&&!ordinary&&!physical.Reply(id,Step::Started),"accepted one start, zero ordinary, one release");
+    Check(starts==1&&releases==1&&stockDamageCalls==1&&fixtureHp==25&&!ordinary&&!physical.Reply(id,Step::Started),"accepted one start, zero ordinary, one release");
 
     for(unsigned reason=0;reason<5;++reason){
         physical.Button(false);Check(physical.Reserve(grab,10+reason,1080),"next independent press");
@@ -265,6 +275,22 @@ inline void Physical(f::State& s){
         def[0]=tap.grab.Stock(family).entry;track[4]=tap.grab.Stock(family).intro;
         return g::Selected(decision,&stockResult);
     };
+    // The search still owns its original Cast while stock may relocate an actor.
+    // Commit must see the live handle on its new body before it can accept.
+    {
+        const auto original=victimCast.body[2];const auto handle=victimCast.actor[2].handle;
+        std::array<std::uint64_t,0x100/8> relocated{};
+        const auto moved=reinterpret_cast<Id>(relocated.data());
+        relocated[0x80/8]=handle.slot;relocated[0xc0/8]=victimCast.actor[2].id;
+        std::memcpy(reinterpret_cast<char*>(relocated.data())+0x94,&handle.generation,sizeof(handle.generation));
+        f::Store(handle.slot+8,moved);
+        Check(!stockFit({grab,1}),"rescue commit refused the old infected after relocation");
+        victimCast.body[2]=moved;
+        Check(stockFit({grab,1}),"fresh rescue cast resolves relocated infected on its original life");
+        f::Store(moved+0x94,handle.generation+1);
+        Check(!stockFit({grab,1}),"replacement life cannot accept a stale rescue");
+        f::Store(handle.slot+8,original);victimCast.body[2]=original;
+    }
     grapple_rescue_press_tests::Replay(scope,c,tick,insertions,insertOnPoll,stockFit);
     rescue_clip_residency_tests::Replay(scope,c,tick,insertions,insertOnPoll,stockFit);
     finisher_clip_residency_tests::Run();

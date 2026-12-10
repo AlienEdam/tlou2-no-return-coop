@@ -1,6 +1,7 @@
 #pragma once
 #include "lib/join-run/native_memory.hpp"
 #include "enemy_evaluation_fiber.hpp"
+#include "rescue_event.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -54,6 +55,7 @@ inline constexpr CallSite Calls[]={
     {559,"active save fact"},{561,"invert active save fact"}};
 struct CallRead {std::array<W,6> args{};unsigned count{},readMask{};Value result;bool reached{};};
 struct Observation {
+    rescue_event::Sample struggle{};
     unsigned line{};bool worker{},rootMatched{},failedPredicate{};
     W move{},predicate{},ordinal{},fiber{};
     Value ratingResult,scriptResult,commonHelper,helperArg;
@@ -107,6 +109,7 @@ inline void Json(std::ostream& out,const Observation& obs){
         out<<"],\"returned\":";value(call.result);out<<'}';
     }
     out<<']';
+    if(obs.struggle.asked){out<<",\"struggleEvent\":";obs.struggle.Json(out);}
     for(unsigned i=0;i<2;++i){
         const auto& a=obs.actors[i];out<<(i?",\"defender\":{":",\"helper\":{")<<"\"actor\":"<<a.actor<<",\"boundActor\":"<<a.boundActor;
         out<<",\"characterMask\":";value(a.characterMask);out<<",\"characterMatched\":";value(a.characterResult);
@@ -136,6 +139,9 @@ inline bool Program(W lambda,W code,unsigned words,W first,W second=0){
     return hash==first||(second&&hash==second);
 }
 struct Frame {
+    W struggleFrame{},struggleCode{},eventRows{};
+    unsigned eventReturnPc{};
+    bool awaitStruggle{},eventCall{},inEventScan{};
     W fn{},definition{},root{},code{},child{},childCode{};
     bool generic{};
     unsigned callIndex{UINT32_MAX},returnSlot{},role{},expectLine{},previousChildPc{UINT32_MAX};bool weaponCheck{},awaitChild{};
@@ -179,6 +185,7 @@ inline void Step(Frame& f,W frame,W code,unsigned pc){
         if(f.callIndex<std::size(Calls)&&pc==Calls[f.callIndex].pc+1)
             f.obs.calls[f.callIndex].result=Register(frame,f.returnSlot);
         f.callIndex=UINT32_MAX;f.obs.lastRootPc=pc;
+        f.struggleFrame=0;f.eventCall=false;f.awaitStruggle=false;
         const auto site=std::lower_bound(std::begin(Calls),std::end(Calls),pc,[](const CallSite& c,unsigned n){return c.pc<n;});
         if(site!=std::end(Calls)&&site->pc==pc){
             unsigned word{};
@@ -195,6 +202,11 @@ inline void Step(Frame& f,W frame,W code,unsigned pc){
         const auto fail=std::find(DebugCalls.begin(),DebugCalls.end(),pc);
         if(fail!=DebugCalls.end())f.expectLine=Lines[fail-DebugCalls.begin()];
         switch(pc){
+        case 361:{
+            auto& e=f.obs.struggle;e.asked=true;e.actor=Register(frame,49);e.mask=Register(frame,50);
+            f.awaitStruggle=!f.obs.bindRefusal&&e.actor==e.victim&&e.generation!=0;
+            break;
+        }
         case 278:f.obs.distance=Register(frame,16);break;
         case 290:f.obs.rangeMax=Register(frame,18);break;
         case 294:f.obs.rangeMin=Register(frame,18);break;
@@ -221,6 +233,26 @@ inline void Step(Frame& f,W frame,W code,unsigned pc){
         return;
     }
     W parent{};
+    if(f.awaitStruggle&&pc==0&&mem::Read(frame+16,parent)&&parent==f.root){
+        f.awaitStruggle=false;W fn{};auto& e=f.obs.struggle;
+        if(mem::Read(frame+8,fn)&&Register(frame,49)==e.actor&&Register(frame,50)==e.mask&&
+           Program(fn,code,92,0xa2ea42c05ae8b492ULL)){
+            f.struggleFrame=frame;f.struggleCode=code;e.bound=true;
+        }
+    }
+    if(f.struggleFrame&&frame==f.struggleFrame&&code==f.struggleCode){
+        auto& e=f.obs.struggle;
+        if(f.eventCall&&pc==f.eventReturnPc)e.returned=Register(frame,2);
+        f.eventCall=false;
+        if(pc==15||pc==32||pc==49||pc==66||pc==86){
+            ++e.queries;
+            if(e.queries==1&&Register(frame,49)==e.actor){
+                e.event=Register(frame,50);e.filter=Register(frame,51);f.eventReturnPc=pc+1;
+                f.eventCall=e.event.has_value()&&e.filter.has_value();
+            }
+        }
+        return;
+    }
     if(f.awaitChild&&pc==0&&(!f.generic||(mem::Read(frame+16,parent)&&parent==f.root))){
         f.awaitChild=false;W fn{};const auto& a=f.obs.actors[f.role];
         if(mem::Read(frame+8,fn)&&Register(frame,49)==a.actor&&Register(frame,50)==(f.weaponCheck?a.weaponMask:a.characterMask)&&

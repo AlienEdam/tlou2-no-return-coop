@@ -17,6 +17,12 @@ inline void Run(const char* filename){
         &value.defenderSymbol,&value.physicalDead})*field=UINT64_MAX;
     for(auto field:{&value.distance,&value.rangeMin,&value.rangeMax,&value.approach,&value.approachLimit,&value.facing,&value.facingLimit})
         *field=std::bit_cast<std::uint32_t>(-std::numeric_limits<float>::max());
+    auto& event=value.struggle;event.asked=event.bound=true;event.victim=event.generation=UINT64_MAX;event.queries=1;
+    for(auto field:{&event.actor,&event.mask,&event.event,&event.filter,&event.returned,&event.lookup,&event.character,
+        &event.physical,&event.actorId,&event.actorGeneration,&event.action,&event.actionGeneration,&event.finalGeneration,
+        &event.firstTrack,&event.secondTrack,&event.definition,&event.move,&event.rows,&event.kindRows,&event.scanResult,
+        &event.firstRow,&event.firstWindow,&event.firstTimingFlags})*field=UINT64_MAX;
+    event.timed=event.inWindow=event.eligibleCalls=event.eligibleYes=UINT_MAX;event.clockBits.fill(UINT_MAX);
     for(auto& call:value.calls){call.count=6;call.args.fill(UINT64_MAX);call.readMask=63;call.result=UINT64_MAX;call.reached=true;}
     for(auto& a:value.actors){
         a.actor=a.boundActor=a.typeReads=a.typeTrue=UINT64_MAX;
