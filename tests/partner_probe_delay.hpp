@@ -8,6 +8,7 @@
 #include <iomanip>
 #include <map>
 #include <sstream>
+#include <thread>
 
 namespace partner_probe_delay_tests {
 namespace wire=standalone::tw_state;
@@ -150,10 +151,12 @@ inline void Consumer(){
         velocity::ReadForProbe(Stock,Partner,2,out.data(),caller+1);Require(out==returned,"other native readers preserved");
     }
     Require(velocity::overspeed.calls==before+8&&velocity::overspeed.frames==oldFrames+4,"distinct corrected frames and total calls");
+    const auto oldNonfiniteFrames=velocity::nonfinite.frames.load();
     for(float bad:{std::numeric_limits<float>::quiet_NaN(),std::numeric_limits<float>::infinity()}){
         returned={bad,1,2,0};velocity::ReadForProbe(Stock,Partner,2,out.data(),caller);
         Require(out==std::array<float,4>{}&&GetLastError()==791,"nonfinite probe has zero lookahead");
     }
+    Require(velocity::nonfinite.frames==oldNonfiniteFrames+1,"two nonfinite calls counted on one frame");
     returned={1,2,3,std::numeric_limits<float>::infinity()};
     velocity::ReadForProbe(Stock,Partner,2,out.data(),caller);
     Require(out==returned,"the three-component query preserves the spare SIMD lane");
@@ -165,13 +168,21 @@ inline void Consumer(){
     writer.site=0x1d379f4;writer.callerModule=1;writer.caller=23;writer.fields|=velocity::Previous|velocity::Velocity;
     writer.previous=velocity::Bits({1,0,0});writer.velocity=velocity::Bits(observed[0]);
     velocity::Put(*journal,writer);
-    auto guard=velocity::Start(id,velocity::Event::Guard,22);guard.fields|=velocity::Velocity|velocity::Readback;
-    guard.velocity=writer.velocity;guard.readback=velocity::Bits({1,0,0});
-    auto foreign=guard;++foreign.actor.generation;velocity::Put(*journal,foreign);
-    velocity::Put(*journal,guard);velocity::Put(*journal,guard);
-    auto consumer=velocity::Start(id,velocity::Event::Probe,23);
+    auto consumer=velocity::Start(id,velocity::Event::Probe,22);
+    consumer.fields|=velocity::Velocity;consumer.velocity=velocity::Bits({2,0,0});
     velocity::Put(*journal,consumer);
-    Require(journal->latched==1&&journal->consumer==3&&journal->rows.next==3,"keep the finite first store, raw guard and matched consumer");
+    Require(!journal->latched,"a finite controller excursion with a healthy probe cannot freeze the recorder");
+    writer.site=0x1d37a55;velocity::Put(*journal,writer);
+    auto guard=velocity::Start(id,velocity::Event::Guard,23);guard.fields|=velocity::Velocity|velocity::Readback;
+    guard.velocity=writer.velocity;guard.readback=velocity::Bits({1,0,0});
+    velocity::Put(*journal,guard);velocity::Put(*journal,guard);
+    velocity::Put(*journal,consumer); // Same actor, different actual velocity.
+    consumer.velocity=guard.readback;
+    auto foreign=consumer;++foreign.actor.generation;velocity::Put(*journal,foreign);
+    std::thread other([&]{velocity::Put(*journal,consumer);});other.join();
+    velocity::Put(*journal,consumer);
+    Require(journal->latched==4&&journal->consumer==5&&journal->rows.next==5&&
+        velocity::Retained(*journal,3).site==writer.site,"retain intervening stores and the same worker's effective ray input");
     velocity::nativeFrame=originalFrame;
 }
 #endif

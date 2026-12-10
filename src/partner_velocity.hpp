@@ -51,12 +51,15 @@ inline GuardReason Classify(Vec velocity){
 }
 struct GuardCount {
     std::atomic<W> calls{},frames{},framePlusOne{};
-    void Add(W frame){
+    SRWLOCK lock=SRWLOCK_INIT;
+    void Apply(float* result,const Vec& bounded){
+        // Linearize a correction with its frame sample, even when two probe workers overlap.
+        AcquireSRWLockExclusive(&lock);
+        const auto frame=nativeFrame.load(std::memory_order_relaxed)+1;
+        std::memcpy(result,bounded.data(),sizeof(bounded));
         ++calls;
-        W seen=framePlusOne.load(std::memory_order_relaxed);
-        while(seen<frame+1){
-            if(framePlusOne.compare_exchange_weak(seen,frame+1,std::memory_order_relaxed)){++frames;break;}
-        }
+        if(framePlusOne.exchange(frame,std::memory_order_relaxed)!=frame)++frames;
+        ReleaseSRWLockExclusive(&lock);
     }
 };
 inline GuardCount nonfinite,overspeed;
@@ -79,9 +82,7 @@ inline void GuardInput(W actor,W caller,float* result,Admit admitted){
         const double scale=std::nextafter(ProbeSpeedLimit,0.f)/length;
         for(unsigned i=0;i<3;++i)bounded[i]=static_cast<float>(raw[i]*scale);
     }
-    std::memcpy(result,bounded.data(),sizeof(bounded));
-    const auto frame=nativeFrame.load(std::memory_order_relaxed);
-    (reason==GuardReason::Nonfinite?nonfinite:overspeed).Add(frame);
+    (reason==GuardReason::Nonfinite?nonfinite:overspeed).Apply(result,bounded);
     RecordGuard(actor,raw,bounded,reason);
 }
 inline float* ReadForProbe(Getter stock,Admit admitted,W actor,float* output,W caller){
@@ -106,6 +107,12 @@ inline void Caller(Row& r,W pc){
         }else {r.callerModule=0;r.caller=pc;}
     }
 }
+inline Row Retained(const Journal& j,W serial){
+    const auto& slot=j.rows.slots[(serial-1)%256];
+    std::array<W,42> words{};
+    for(unsigned i=0;i<words.size();++i)words[i]=slot.values[i].load();
+    return std::bit_cast<Row>(words);
+}
 inline void Put(Journal& j,Row r){
     const bool probe=r.event==static_cast<W>(Event::Probe);
     const bool guard=r.event==static_cast<W>(Event::Guard);
@@ -113,23 +120,24 @@ inline void Put(Journal& j,Row r){
     if(writing.test_and_set(std::memory_order_acquire)){++j.missing;return;}
     struct Unlock {~Unlock(){writing.clear(std::memory_order_release);}} unlock;
     if(j.latched.load()&&(!(probe||guard)||j.consumer.load()))return;
-    if(j.latched.load()){
-        const auto seq=j.latched.load();Row trigger{};
-        const auto& slot=j.rows.slots[(seq-1)%256];
-        std::array<W,42> data{};for(unsigned i=0;i<data.size();++i)data[i]=slot.values[i].load();
-        trigger=std::bit_cast<Row>(data);
+    r.thread=GetCurrentThreadId();
+    if(const auto seq=j.latched.load()){
+        const auto trigger=Retained(j,seq);
         if(trigger.actor!=r.actor)return;
-        if(guard&&(j.rows.next.load()!=seq||trigger.event==static_cast<W>(Event::Guard)))return;
+        const auto tail=j.rows.next.load();
+        if(guard&&(tail!=seq||trigger.event==static_cast<W>(Event::Guard)))return;
+        if(probe){
+            const auto last=tail==seq?trigger:Retained(j,tail);
+            if(last.event==static_cast<W>(Event::Guard)&&
+               (r.thread!=last.thread||!(r.fields&Velocity)||r.velocity!=last.readback))return;
+        }
     }
-    LARGE_INTEGER qpc{};QueryPerformanceCounter(&qpc);r.qpc=qpc.QuadPart;r.tick=GetTickCount64();r.thread=GetCurrentThreadId();
+    LARGE_INTEGER qpc{};QueryPerformanceCounter(&qpc);r.qpc=qpc.QuadPart;r.tick=GetTickCount64();
     r.overlap=inside.load();if(r.overlap>1)++j.overlap;
     if(j.rows.next.load()>=256)++j.rolled;
     const auto seq=j.rows.next.load()+1;
-    const bool unsafeWriter=r.event==static_cast<W>(Event::WriterAfter)&&(r.fields&Velocity)&&
-        Classify({std::bit_cast<float>(static_cast<unsigned>(r.velocity[0])),
-                  std::bit_cast<float>(static_cast<unsigned>(r.velocity[1])),
-                  std::bit_cast<float>(static_cast<unsigned>(r.velocity[2]))})!=GuardReason::Valid;
-    const bool invalid=unsafeWriter||r.event==static_cast<W>(Event::Guard)||((r.fields&Previous)&&Bad(r.previous))||((r.fields&Requested)&&Bad(r.requested))||
+    // Finite controller excursions can recover before the query. Keep their stores rolling until the guard actually fires.
+    const bool invalid=r.event==static_cast<W>(Event::Guard)||((r.fields&Previous)&&Bad(r.previous))||((r.fields&Requested)&&Bad(r.requested))||
         ((r.fields&Readback)&&Bad(r.readback))||((r.fields&Velocity)&&Bad(r.velocity))||
         ((r.fields&Interval)&&!std::isfinite(std::bit_cast<float>(static_cast<unsigned>(r.interval))))||
         ((r.fields&Ray)&&(Bad(r.ray)||!(std::bit_cast<float>(static_cast<unsigned>(r.squared))<Limit)));
