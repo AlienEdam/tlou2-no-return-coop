@@ -87,7 +87,10 @@ inline bool PlayersOverlap(mem::Handle physical,mem::Handle partner,Id now){
         return sync&&sync->scope==enemies::scopeVersion.load()&&now<=sync->through&&
             SameActor(sync->cast.actor[local].handle,physical)&&SameActor(sync->cast.actor[1-local].handle,partner);
     };
-    return matches(nativeSync.load(),1)||matches(observerSync.load(),0);
+    const auto localSeat=enemies::channel.Raw().host;
+    const auto authority=nativeSync.load(),observer=observerSync.load();
+    return matches(authority,authority&&authority->id.grab.victimHost==localSeat?1:0)||
+           matches(observer,observer&&observer->id.grab.victimHost==localSeat?1:0);
 }
 struct Candidate {
     Id scope{},at{};Grab grab{};Cast cast{};Reach reach{};RescueDraws placement{};bool measured{};

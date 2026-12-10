@@ -234,11 +234,15 @@ struct NativeHost {
         if((e.cause==hits::Cause::Finisher||hits::HealthWrite(e.cause))&&practice::Exact(victim.id,component))return {H::Refused,{},0,0,0,0,{},"practice owns the health component"};
         const hits::Stamp stamp{row.key.book,victim.handle.generation,victim.handle.slot,component};
         if(p.victim&&p.victim!=stamp){
-            if(playback_options::grabKillRelay.load()&&p.issued&&!native_join::practiceProfile.load()&&
-               InfectedHealthTarget(native::game,address)&&!practice::Exact(victim.id,component)&&
-               hits::LinkReturnedLethal(enemies::book,e,p,row,stamp,hp,watch.other.load(),watch.ours.load(),GetTickCount64())){
-                p.returnedLethalLinked=true;
-                return {}; // Wait for the numbered death through the existing host roster.
+            if(playback_options::grabKillRelay.load()&&p.issued&&hits::TerminalImpact(e)&&
+               !native_join::practiceProfile.load()&&InfectedHealthTarget(native::game,address)&&!practice::Exact(victim.id,component)){
+                const auto now=GetTickCount64();
+                if(!p.returnedLethalLinked)
+                    terminal_finisher::journal.StampChange(terminal_finisher::Identity(e.scope,e.target,row),e,p.victim,stamp,now);
+                if(p.returnedLethalLinked||hits::LinkReturnedLethal(enemies::book,e,p,row,stamp,hp,watch.other.load(),watch.ours.load(),now)){
+                    p.returnedLethalLinked=true;
+                    return {}; // Only the matching numbered death can spend this wound.
+                }
             }
             const bool human=enemy_animation::Family(address)==2;
             if(human&&pendingImpact)terminal_finisher::journal.StampChange(terminal_finisher::Identity(e.scope,e.target,row),

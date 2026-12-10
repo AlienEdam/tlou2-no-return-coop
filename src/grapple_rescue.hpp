@@ -190,6 +190,19 @@ inline bool RescuePressNear(const Pose& helper,const Pose& other){
     const auto& b=other.position;
     return std::hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2])<=2.6f;
 }
+inline Reach StockPressReach(const Pose& helper,const Pose& enemy){
+    if(!bystander::ValidPose(helper)||!bystander::ValidPose(enemy))return Reach::Unmeasured;
+    const auto& h=helper.position;
+    const auto& e=enemy.position;
+    const float dx=e[0]-h[0],dy=e[1]-h[1],dz=e[2]-h[2];
+    const float length=std::hypot(dx,dy,dz);
+    if(length>=1.6f)return Reach::Distant;
+    if(length<=.001f)return Reach::Behind;
+    const auto axis=player_math::Rotate(enemy.rotation,{0,0,1,0});
+    if(dx*axis[0]+dy*axis[1]+dz*axis[2]<length*.573576436f)return Reach::Behind;
+    const auto facing=player_math::Rotate(helper.rotation,{0,0,1,0});
+    return dx*facing[0]+dy*facing[1]+dz*facing[2]>=0.f?Reach::Contact:Reach::Behind;
+}
 struct HostHold {
     Id episode{};
     std::uint32_t generation{};
@@ -258,6 +271,7 @@ struct Message {
     std::optional<ClipDecision> decision{};
     std::optional<bystander::Pose> reference{};
     std::optional<RescuePress> hostHold{};
+    bool hostDecision{};
     bool CarriesPlacement() const{return placement||step==Step::Phase;}
     unsigned RoleMask() const{
         unsigned mask{};for(unsigned i=0;i<draws.size();++i)if(draws[i].clip)mask|=1u<<i;
@@ -271,14 +285,16 @@ inline bool Valid(const Message& m,bool senderHost){
     const auto& g=m.id.grab;
     if(!g||!m.sequence||m.step<Step::Offer||m.step>Step::Passed||m.family>Family::Fists||
        (m.family!=Family::Knife&&m.step<Step::Started)||
-       (m.step==Step::Offer)!=(m.id.press==0)||g.victimHost!=((Lane(m.step)==1||m.step==Step::Passed)?!senderHost:senderHost))return false;
+       (m.step==Step::Offer)!=(m.id.press==0)||(m.hostDecision?(senderHost!=(m.step==Step::Request||m.step==Step::Cancel?!g.victimHost:true)):
+        g.victimHost!=((Lane(m.step)==1||m.step==Step::Passed)?!senderHost:senderHost)))return false;
     if(m.hostHold){
         const auto& h=*m.hostHold;
-        if(!g.victimHost||!h.hold.episode||!h.hold.generation||m.CarriesPlacement()||
+        if(!m.hostDecision||!h.hold.episode||!h.hold.generation||m.CarriesPlacement()||
            !m.decision||(m.step!=Step::Offer&&m.step!=Step::Request))return false;
         if(m.step==Step::Request&&(!h.tick||!bystander::ValidPose(h.helper)))return false;
     }
     if(m.reference&&((m.step!=Step::Phase&&m.step!=Step::Released)||(m.RoleMask()&6)!=6||!bystander::ValidPose(*m.reference)))return false;
+    if(m.hostDecision&&((m.step==Step::Offer||m.step==Step::Request)!=m.hostHold.has_value()||m.step==Step::Passed))return false;
     if(m.step==Step::Passed&&!m.decision)return false;
     if(m.decision){
         const auto& d=*m.decision;

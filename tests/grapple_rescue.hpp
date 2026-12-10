@@ -402,7 +402,7 @@ inline void HostPress(){
     near.position[2]=2.59f;Check(g::RescuePressNear(pose,near),"press within the latency allowance");
     near.position[2]=2.61f;Check(!g::RescuePressNear(pose,near),"ordinary press outside reservation");
     g::Message m{};m.id={grab,19};m.sequence=5;m.step=Step::Request;
-    m.decision=g::ClipDecision{g::AllFamilies};
+    m.decision=g::ClipDecision{g::AllFamilies};m.hostDecision=true;
     m.hostHold=g::RescuePress{{31,42},1000,pose};
     for(unsigned delay:{30u,120u,53u,97u}){
         g::Message received{};
@@ -410,6 +410,15 @@ inline void HostPress(){
               received.hostHold->hold==m.hostHold->hold&&received.hostHold->tick==1000&&
               received.hostHold->helper.rotation==pose.rotation&&received.age==delay,"reported pose and original press survive jitter");
     }
+    auto reverse=m;reverse.id.grab.victimHost=false;
+    reverse.step=Step::Started;reverse.hostHold.reset();reverse.decision.reset();
+    Check(g::Valid(reverse,true)&&!g::Valid(reverse,false),"only host starts the reverse rescue");
+    reverse.step=Step::Released;
+    Check(g::Valid(reverse,true)&&!g::Valid(reverse,false),"only host releases the reverse rescue");
+    near.position={0,0,1,1};
+    Check(g::StockPressReach(pose,near)==g::Reach::Contact,"reported approach and facing in stock range");
+    near.rotation={0,1,0,0};
+    Check(g::StockPressReach(pose,near)==g::Reach::Behind,"wrong approach fails against the signed helper");
     g::HelperChoice h;
     Check(h.Reserve(grab,19,1000,true),"consume first press");
     h.Button(false);
