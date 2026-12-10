@@ -9,20 +9,20 @@ inline bool (*identify)(void*,Record&){};
 inline bool (*snapshot)(Record&){};
 inline Id (*micros)(){};
 inline std::optional<Pose> (*boundFrame)(Id){};
-struct Lookup {Id actor{},clip{};unsigned result{};};
+struct Lookup {Id actor{},clip{};unsigned result{};void* output{};Id resolved{},rig{},asset{};Verdict reason=Verdict::Unreadable;};
 inline r21_enemy_evaluation::FiberValues<Lookup> lookups;
 inline std::atomic<unsigned> selections{},activeLookups{},incomingScopes{};
 inline r21_enemy_evaluation::FiberValues<Wire> incoming;
 inline Context* Current(){return const_cast<Context*>(fibers.Current());}
 
-inline void Emit(Record& row){
+inline bool Emit(Record& row){
     ErrorGuard guard;
     row.us=micros();
     const auto before=row;
-    if(snapshot(row))journal.Note(row);
+    if(snapshot(row)){journal.Note(row);return true;}
     else if(const char* why=journal.ended?journal.ended(before):nullptr)journal.Closed(before,why);
-    else if(before.event==Event::Release)journal.Closed(before,"stock release after binding changed");
     else journal.Lose(before,BindingLost,ActionEvidence|(before.event==Event::Selection?static_cast<unsigned>(EntryEvidence):0u));
+    return false;
 }
 class Selection {
     Context frame_{};
@@ -82,10 +82,15 @@ struct Inbound {
 };
 inline bool PublishedSnapshot(Record& row,Id move){
     const auto before=row;
-    if(snapshot(row)&&row.result&&row.resultGeneration==before.resultGeneration&&
-       row.roles[0].allocation==row.result&&row.roles[0].move==move)return true;
-    if(const char* why=journal.ended?journal.ended(before):nullptr)journal.Closed(before,why);
-    else journal.Lost(BindingLost,ActionEvidence,before.life,before.call,0,0,ClassOf(before));
+    const bool same=snapshot(row)&&row.result&&row.resultGeneration==before.resultGeneration;
+    if(same&&row.roles[0].ordered&&row.roles[0].allocation==row.result&&row.roles[0].move==move)return true;
+    if(const char* why=journal.ended?journal.ended(before):nullptr){CountProbe(Probe::Binding,Verdict::Ended);journal.Closed(before,why);}
+    else if(same&&row.roles[0].slotKnown&&before.roles[0].allocation!=before.result){
+        CountProbe(Probe::Binding,row.roles[0].allocation?Verdict::OtherAction:Verdict::EmptyRole);
+    }else{
+        CountProbe(Probe::Binding,Verdict::Unreadable);
+        journal.Lost(BindingLost,ActionEvidence,before.life,before.call,0,0,ClassOf(before));
+    }
     return false;
 }
 inline void PolledDecline(Id attackerId,Id move,const char* reason){
@@ -152,18 +157,21 @@ struct Dispatch {
     Id action{};const Id* previous{};bool set{};
     explicit Dispatch(Id value):action(value){
         if(!enabled.load(std::memory_order_relaxed))return;
+        CountProbe(Probe::Dispatch,Verdict::Entered);
         ErrorGuard guard;previous=dispatch.Current();dispatch.Set(&action);set=dispatch.Current()==&action;
+        CountProbe(Probe::Dispatch,set?Verdict::Recorded:Verdict::Fiber);
         if(!set)journal.Lost(BindingLost,ActionEvidence);
     }
     ~Dispatch(){if(set){ErrorGuard guard;dispatch.Set(previous);}}
 };
-inline void Contact(Id attacker,Id victim){
-    if(!enabled.load(std::memory_order_relaxed)||!attacker||!victim)return;
+inline void Contact(Id attacker,Id victim,Probe hook,bool watched){
     ErrorGuard guard;const auto* action=dispatch.Current();
-    if(!action||!*action)return;
+    if(!action||!*action){CountProbe(hook,Verdict::NoDispatch,watched);return;}
     auto row=Active(attacker,*action);
-    if(!row||row->roles[0].actor!=attacker||row->roles[1].actor!=victim)return;
+    if(!row){CountProbe(hook,Verdict::NoAction,watched);return;}
+    if(row->roles[0].actor!=attacker||row->roles[1].actor!=victim){CountProbe(hook,Verdict::OrderedPair,watched);return;}
     row->result=*action;row->event=Event::Contact;row->actor=victim;
-    row->reason="stock melee dispatch and ordered hit receiver";Emit(*row);
+    row->reason="stock melee dispatch and ordered hit receiver";
+    CountProbe(hook,Emit(*row)?Verdict::Recorded:Verdict::Unreadable,watched);
 }
 }

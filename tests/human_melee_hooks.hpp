@@ -25,19 +25,23 @@ template<unsigned N> struct Block {alignas(16) std::array<unsigned char,N> bytes
 inline constexpr U HumanId=70081,PeerId=70082,Spawn=70080,Move=0xe8abce0411ULL;
 struct Fixture {
     NavigationActor physical{0,31},copy{1,32},human{2,33},action{3,34};
-    Block<256> descriptor,definition,cacheOwner,agent,data,humanMethods,track[2],art[2],clipData[2],hitEvent,hitCtl;
+    Block<256> descriptor,cacheOwner,agent,data,humanMethods,track[2],art[2],clipData[2],hitEvent,hitCtl;
+    Block<384> definition,inlineRows;
+    Block<32> trackTable;
     Block<512> ctl[2],rig[2],resource[2],hierarchy[2];
     Block<96> reference,alignment[2];
+    Block<64> roleProcess[2];
     Block<512> job,model,manager;
     U frame=20;bool drawEvidence=true;
     native::Handle actors[2]{};U bodies[2]{};
-    bool half{},missing{},reject{},retireOnRelease{};
+    bool half{},missing{},reject{},retireOnRelease{},lateBinding{},playerLate{},inlineTracks{},alias{};
     unsigned stocks{},rejections{},begins{},lookups{},alignments{},hits{},ends{},playerRole{},seat{};
     U base{};std::uint64_t sum{};
     Fixture* world{};
     unsigned index{},rosterSlot{};
     static inline thread_local Fixture* active{};
     U LocalId()const{return HumanId+2*index;}
+    U Track(unsigned role){return inlineTracks?inlineRows.at()+0xa0*role:track[role].at();}
     U Spawner()const{return Spawn+index;}
     void Frame(U ptr,float x){
         Put(ptr,std::array<unsigned,2>{0x7fcccccc,0x7fcccccc});
@@ -85,7 +89,9 @@ struct Fixture {
         mt::original<mt::ChannelLocator> =reinterpret_cast<void*>(&Channel);
         mt::original<mt::ControllerEnd> =reinterpret_cast<void*>(&End);
         mt::original<mt::TakeHit> =reinterpret_cast<void*>(&Hit);
-        mt::exactLookup=&Exact;mt::tableLookup=&Table;fb::stockTick=&Tick;fb::stockHit=&PlayerHit;
+        mt::exactLookup=&Exact;mt::tableLookup=&Table;mt::roleLookup=&RoleAsset;fb::stockTick=&Tick;fb::stockHit=&PlayerHit;
+        mt::original<mt::ControllerStart> =reinterpret_cast<void*>(&Start);
+        mt::playerBoundDefinition=&GetDefinition;
         standalone::motion_writes::stockMatrix=&Matrix;
     }
     ~Fixture(){if(world==this)VirtualFree(reinterpret_cast<void*>(base),0,MEM_RELEASE);}
@@ -136,14 +142,30 @@ struct Fixture {
         Put(hitEvent.at()+8,actors[0]);Put(hitCtl.at()+8,bodies[1]);
     }
     static void* __fastcall Exact(void* out,unsigned,U clip){
-        auto& f=*active;++f.lookups;const unsigned i=unsigned(clip-Move-1);
+        auto& f=*active;++f.lookups;const unsigned i=unsigned(clip-Move-1-(f.alias?0x100:0));
         Put(reinterpret_cast<U>(out)+16,i<2&&!(i==1&&f.missing)?f.art[i].at():0);return out;
     }
     static U __fastcall Table(U,void* out,U clip){return reinterpret_cast<U>(Exact(out,0,clip));}
-    static U __fastcall Begin(U,U,U,U,U,U clip,U,float,U,U){
+    static void* __fastcall RoleAsset(U,void* output,U clip){
+        const U resolved=clip+(active->alias?0x100:0);
+        if(clip==Move+1&&!active->alias)return mt::ExactLookupHook(output,64,resolved);
+        return reinterpret_cast<void*>(mt::TableLookupHook(19,output,resolved));
+    }
+    static U __fastcall GetDefinition(U action){
+        Check(action==active->action.Address(),"definition of published action");
+        SetLastError(479);return active->definition.at();
+    }
+    static U __fastcall Begin(U process,U token,U actor,U definition,U track,U layer,U,float,U,U){
         auto& f=*active;++f.begins;std::array<U,3> output{};
-        if(clip==Move+1)mt::ExactLookupHook(output.data(),64,clip);else mt::TableLookupHook(19,output.data(),clip);
-        return 77;
+        U action{},clip{};Put(token,DWORD{77});
+        Check(native::Read(process+0x10,action)&&action==f.action.Address()&&native::Read(track+0x20,clip)&&
+              definition==f.definition.at()&&layer!=clip&&actor==f.bodies[clip-Move-1],"retail role process and track inputs");
+        mt::RoleLookupHook(19,output.data(),clip);
+        return token;
+    }
+    static U __fastcall Start(U ctl,U action,U){
+        auto& f=*active;Check(ctl==f.ctl[1].at()&&action==f.action.Address(),"stock NPC controller start");
+        Put(ctl+0x18,f.action.handle);SetLastError(396);return 71;
     }
     static U* __fastcall Channel(U* out,U,const U* args,void*){
         auto& f=*active;++f.alignments;out[0]=f.alignment[args[1]-Move-1].at();return out;
@@ -163,10 +185,15 @@ struct Fixture {
     static U __fastcall Stock(void* args){
         auto& f=*active;++f.stocks;Check(reinterpret_cast<U>(args)==f.descriptor.at(),"unchanged selected descriptor");
         if(f.reject){++f.rejections;SetLastError(472);return 0;}
-        Put(f.ctl[0].at()+0x130,f.action.handle);Put(f.ctl[1].at()+0x18,f.half?native::Handle{}:f.action.handle);
+        Put(f.ctl[0].at()+0x130,f.playerLate?native::Handle{}:f.action.handle);
+        Put(f.ctl[1].at()+0x18,(f.half||f.lateBinding)?native::Handle{}:f.action.handle);
         for(unsigned i=0;i<2;++i){
             const U body=f.bodies[i],clip=Move+1+i;
-            mt::BeginHook(0,0,body,f.definition.at(),f.action.Address(),clip,0,1,0,0);
+            Put(f.roleProcess[i].at()+0x10,f.action.Address());
+            Put(f.roleProcess[i].at()+0x20,i);
+            DWORD token{};
+            Check(mt::BeginHook(f.roleProcess[i].at(),Addr(token),body,f.definition.at(),f.Track(i),
+                0x3741217aca69b635ULL,0,1,0,f.action.Address())==Addr(token)&&token==77,"stock layer token preserved");
             U id{};native::Read(body+0xc0,id);
             const U argv[]{id,clip,f.reference.at(),0,0x509903bb65ac341eULL,0x05fed8d7a1d8cf89ULL};
             U out[2]{};mt::HumanChannelHook(out,6,argv,nullptr);
@@ -280,5 +307,71 @@ inline void Run(const char* dest){
     Check(output.good()&&f->begins==2*(f->stocks-f->rejections)&&f->lookups==f->begins&&f->alignments==f->begins,
           "no extra stock lookups, animation starts, alignment queries or damage decisions");
     std::cout<<"PASS r365 human melee trace reaches stock native selections and both role lookups\n";
+    hm::native::Configure(true);f->Link(true);f->Cast(0,0);f->lateBinding=true;
+    drain(false);
+    const auto stockBefore=f->stocks;
+    const auto action=pd::Commit(reinterpret_cast<void*>(f->descriptor.at()));
+    Check(action==f->action.Address()&&f->stocks==stockBefore+1&&GetLastError()==472,"stock selection returned once before binding");
+    hm::Batch before;hm::journal.Take(before);
+    const auto returned=std::find_if(before.actions.begin(),before.actions.end(),[](const auto& r){return r.event==hm::Event::Returned;});
+    Check(returned!=before.actions.end()&&returned->roles[0].allocation==action&&!returned->roles[1].allocation,"second role still empty at return");
+    unsigned clips{};
+    for(const auto& r:before.actions)if(r.event==hm::Event::Clip){
+        const unsigned i=r.actor==f->bodies[0]?0:1;
+        Check(r.result==action&&r.resultGeneration==returned->resultGeneration&&r.clip==Move+1+i&&r.roles[i].resource==2,
+              "retail role-process action, authored track clip and stock resource");
+        ++clips;
+    }
+    Check(clips==2,"two independent performer starts");
+    f->WriterAndDraw();
+    hm::Batch waiting;hm::journal.Take(waiting);
+    Check(!waiting.drops[hm::BindingLost]&&std::none_of(waiting.actions.begin(),waiting.actions.end(),
+        [](const auto& r){return r.event==hm::Event::FirstDraw||r.event==hm::Event::Bound;}),"readable empty controller awaits stock binding");
+    Check(mt::StartHook(f->ctl[1].at(),action,0)==71&&GetLastError()==396,"stock controller result and error preserved");
+    f->WriterAndDraw();
+    hm::Batch after;hm::journal.Take(after);
+    Check(std::count_if(after.actions.begin(),after.actions.end(),[&](const auto& r){
+        return r.event==hm::Event::Bound&&r.call==returned->call&&hm::BothBound(r);})==1&&
+        std::any_of(after.actions.begin(),after.actions.end(),[&](const auto& r){
+        return r.event==hm::Event::FirstDraw&&r.call==returned->call&&hm::BothBound(r);}),"late binding and first bound draw witnessed once");
+    std::cout<<"PASS r367 retail role process, track, layer token and deferred second controller binding\n";
+    mt::EndHook(f->ctl[1].at(),0);drain(false);
+    f->lateBinding=false;f->playerLate=f->inlineTracks=f->alias=true;f->Cast(1,0);
+    Put(f->definition.at()+0x120,f->trackTable.at());Put(f->trackTable.at()+8,f->inlineRows.at());
+    for(unsigned i=0;i<2;++i){
+        Put(f->Track(i)+0x20,Move+1+i);Put(f->art[i].at()+0x18,Move+1+i+0x100);
+    }
+    Check(pd::Commit(reinterpret_cast<void*>(f->descriptor.at()))==action,"stock inline-track selection");
+    hm::Batch inlineEvents;hm::journal.Take(inlineEvents);
+    Check(std::count_if(inlineEvents.actions.begin(),inlineEvents.actions.end(),[&](const auto& r){
+        return r.event==hm::Event::Clip&&r.begin.track==f->Track(r.begin.role)&&r.begin.resolved==r.clip+0x100&&
+               r.roles[r.begin.role].resource==2;})==2,"actor table resolved each authored role on its rig");
+    Put(f->ctl[0].at()+0x130,f->action.handle);
+    Check(mt::PlayerBoundDefinitionHook(action)==f->definition.at()&&GetLastError()==479,"stock player definition result and last error");
+    hm::Batch playerEvidence;hm::journal.Take(playerEvidence);
+    Check(std::count_if(playerEvidence.actions.begin(),playerEvidence.actions.end(),[&](const auto& r){
+        return r.event==hm::Event::RoleBound&&r.actor==f->bodies[1]&&hm::BothBound(r);})==1&&
+        std::count_if(playerEvidence.actions.begin(),playerEvidence.actions.end(),[](const auto& r){
+        return r.event==hm::Event::Bound;})==1,"player role becomes bound at stock publication");
+    std::cout<<"PASS r367 inline role tracks, resolved actor-table SIDs and delayed player publication\n";
+    const auto count=[](hm::Probe hook,hm::Verdict reason){
+        return hm::probes[static_cast<unsigned>(hook)][static_cast<unsigned>(reason)].load();
+    };
+    const auto arity=count(hm::Probe::Channel,hm::Verdict::Arity),outside=count(hm::Probe::TakeHit,hm::Verdict::NoDispatch);
+    U outputSlot[2]{},args[]{f->LocalId(),Move+1,0,0,0,0};
+    SetLastError(457);
+    Check(mt::HumanChannelHook(outputSlot,5,args,nullptr)==outputSlot&&GetLastError()==457&&
+        count(hm::Probe::Channel,hm::Verdict::Arity)==arity+1,"wrong arity counted after preserving stock call");
+    Check(mt::HitHook(f->hitCtl.at(),f->hitEvent.at(),0,0)==1&&count(hm::Probe::TakeHit,hm::Verdict::NoDispatch)==outside+1,
+          "hit receiver outside selected dispatch counted");
+    const auto unread=count(hm::Probe::PlayerBind,hm::Verdict::Unreadable);
+    Put(f->ctl[0].at()+0x130,native::Handle{1,f->action.handle.generation,0});
+    Check(mt::PlayerBoundDefinitionHook(action)==f->definition.at()&&GetLastError()==479,"unreadable slot preserves stock evidence");
+    hm::Batch damaged;hm::journal.Take(damaged);
+    Check(count(hm::Probe::PlayerBind,hm::Verdict::Unreadable)==unread+1&&damaged.drops[hm::BindingLost]==1&&
+        std::none_of(damaged.actions.begin(),damaged.actions.end(),[](const auto& row){return row.event==hm::Event::Bound;}),
+        "unreadable published handle charges one scoped loss");
+    Put(f->ctl[0].at()+0x130,f->action.handle);
+    std::cout<<"PASS r367 native rejection counters and scoped unreadable binding preserve stock results\n";
 }
 }
