@@ -291,7 +291,7 @@ inline StageSample PreviewStage(Replay& r,const Mirror& played,StageSample s,Id 
             r.placement->outcome="native start submitted on earlier service";
         }
         if(!r.confirmInPlace&&r.placementPlan.kind==paired_body::Placement::InPlace&&
-           !paired_body::ContactMatches(r.placementPlan.before,r.placementPlan.infected,r.placementPlan.target)){
+           !paired_body::ContactMatches(r.placementPlan.before,r.placementPlan.infected,r.placementPlan.target,r.placement)){
             s.decision={StageBranch::Wait,"infected contact side or signed role alignment differs"};return s;
         }
         if(r.placementPlan.kind==paired_body::Placement::Wait){

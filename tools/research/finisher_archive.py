@@ -48,6 +48,7 @@ def endpoint(row, event, player):
     for name, role in (("p", player), ("i", "infected")):
         item = sample.get(role) or {}
         out[name] = item.get("renderedXYZQuat")
+        out[name+"Body"] = item.get("bodyXYZQuat")
         out[name+"Generation"] = item.get("generation")
         out[name+"Frame"] = item.get("renderFrame")
         out[name+"Visible"] = item.get("objectVisible")

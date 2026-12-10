@@ -80,16 +80,23 @@ struct Plan {
     Pose before{},infected{},target{};
     std::uint64_t movementLease{};
 };
-inline bool ContactMatches(const Pose& player,const Pose& infected,const Pose& expected){
+inline constexpr float PositionTolerance=.12f, AngleTolerance=6.f;
+inline bool ContactMatches(const Pose& player,const Pose& infected,const Pose& expected,const Correction* measurement=nullptr){
     if(!r97_commands::ValidRoot(player)||!r97_commands::ValidRoot(infected)||!r97_commands::ValidRoot(expected))return false;
     float metres{},degrees{};Difference(player,expected,metres,degrees);
-    if(metres>.30f||degrees>15.f)return false;
+    if(metres>.30f)return false;
+    if(degrees>15.f){
+        // A modest local turn can lag a moving owner. Require the signed target
+        // to agree with the independently measured owner on both axes.
+        if(degrees>45.f||!measurement||!measurement->ownerSourceUs||!(measurement->comparisonTickMs>0)||
+           !(measurement->targetOwnerMetres>=0&&measurement->targetOwnerMetres<=.30f)||
+           !(measurement->targetOwnerDegrees>=0&&measurement->targetOwnerDegrees<=AngleTolerance))return false;
+    }
     const auto& a=player.position;const auto& b=expected.position;const auto& c=infected.position;
     float length{},dot{};
     for(unsigned i=0;i<3;++i){const float axis=b[i]-c[i];length+=axis*axis;dot+=(a[i]-c[i])*axis;}
     return length<=.0025f||dot>0;
 }
-inline constexpr float PositionTolerance=.12f, AngleTolerance=6.f;
 // Compare like instants first. A small correction that resolves a measured
 // copy error still matters: never spend more than half the requested change
 // as tolerance. At larger distances the ordinary r197 paired traces set the cap.

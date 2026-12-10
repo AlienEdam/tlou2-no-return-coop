@@ -363,7 +363,29 @@ inline void Controls(){
           !gun.book->TrialAt(gun.live.slot).terminalFinisher,"bullet 11 retains the gun path and its single occurrence");
     std::cout<<"PASS r352 reordered proof, occupied holds, scoped rebind, readback and legacy controls\n";
 }
+inline void DrawHandbacks(){
+    auto c=contacts[1];const auto original=tf::lookup;
+    for(bool host:{false,true})for(const auto timing:std::array<std::array<unsigned,2>,3>{{{1,17},{4,28},{1,24}}}){
+        ++c.hostBoot;++c.guestBoot;++c.serial;
+        auto f=std::make_unique<Host>(c);
+        auto m=r197_tests::Stage(false);m.partnerRelative.reset();m.name=m.performers->player.move=c.move;
+        m.performers->infected.move=c.victimMove;m.spawner=c.spawner;m.ordinal=c.occurrence;
+        m.episode=c.episode;m.serial=c.wire;m.hostId=c.hostId;m.guestId=c.guestId;m.phase={c.root,c.previous,c.phase};
+        finisher_presentation_tests::Handback(host,timing[0],timing[1],m,[&]{
+            const auto packet=HitWire(f->e);f->ReceiveStage(StageWire(c));f->channel.Receive(packet,f->now);
+            f->now+=h::ObserveMs+1;f->Drain();f->CheckWave();f->ExpectAppliedAck();f->Notice();f->Poll();
+            f->channel.Receive(packet,f->now);f->ReceiveStage(StageWire(c,&OriginalEnd(c)));f->Notice();
+            f->now+=ej::EnemyPollMs+1;f->Drain();f->Poll();
+            if(f->writes!=1||f->deaths!=1||f->advances!=1)throw std::runtime_error("streamed settlement writes/deaths/credits "+
+                std::to_string(f->writes)+"/"+std::to_string(f->deaths)+"/"+std::to_string(f->advances));
+            return f->Row().killed;
+        });
+    }
+    tf::lookup=original;
+    std::puts("PASS r362 render, script handback, signed stage and late END across both seats and three frame-rate pairs");
+}
 inline void Run(){
+    DrawHandbacks();
     const auto originalLookup=tf::lookup;
     unsigned totalDeaths{},totalAdvances{},runTwoNotices{},victimEntries{};
     for(const auto& c:contacts){

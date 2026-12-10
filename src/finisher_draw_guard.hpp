@@ -22,13 +22,13 @@ struct Evidence {
         if(!r97_commands::ValidRoot(copy)||!r97_commands::ValidRoot(owner)){bad=confirmed=false;return;}
         paired_body::Difference(copy,owner,metres,degrees);
         const bool mismatch=degrees>100.f;
-        confirmed=bad&&mismatch&&pair.localMs-matchedMs<=50.&&next-frame<=3;
+        confirmed=bad&&mismatch&&pair.localMs-matchedMs<=50.;
         firstBadFrame=mismatch?(confirmed?firstBadFrame:next):0;
         frame=next;source=pair.sourceUs;matchedMs=pair.localMs;bad=mismatch;
     }
 };
 struct Key {
-    Id scope{},episode{},body{},slot{},victimSlot{};unsigned gen{},victimGen{};
+    Id scope{},episode{},slot{},victimSlot{};unsigned gen{},victimGen{};
     bool operator==(const Key&)const=default;
 };
 struct Watch {Key key{};Id epoch{};};

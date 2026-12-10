@@ -790,7 +790,7 @@ inline void AfterSeat(std::uintptr_t actor,bool physical){
     const auto now=GetTickCount64();
     const auto writerFrame=!physical&&bystander::evidence::journal.Wants(0)?RenderFrame():0;
     const auto pass=physical?TerminalPass{}:PlaceGrabPartnerRig(actor,now);
-    if(!physical&&finisher_draw::published.load().key.body==actor&&actor)
+    if(!physical&&actor&&finisher_draw::published.load().epoch)
         player_dodge::ObserveFinisherDraw(actor,RenderFrame(),now);
     PlayerDraw(actor,physical,now);
     TraceWindowPost(0,actor,{},now);

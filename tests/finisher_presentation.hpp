@@ -4,6 +4,79 @@
 namespace finisher_presentation_tests {
 namespace fd=standalone::finisher_draw;
 namespace corpse=standalone::paired_corpse;
+template<class Death> inline void Handback(bool host,unsigned drawGap,unsigned elapsed,standalone::player_dodge::Move m,Death settle){
+    using namespace r199_tests;
+    namespace context=contextual_dodge_motion_tests;
+    context::Fixture f;context::NativeLease session(f,host);
+    pd::Mirror mirror{};pd::Waiting wait{};pd::Replay r{session.link,f.scope.load(),m};
+    r.pair={{},context::enemyId,f.proof.player,f.proof.enemy,f.actor,context::Address(f.enemy)};
+    wait.move=m;wait.arrival=1000;r.unified=true;r.receivedAt=1000;
+    const auto saved=fd::published.load();const auto oldReturned=fd::returned;const auto oldStage=pd::returnedFinisherStage;
+    fd::published.store({});fd::returned={};pd::returnedFinisherStage={};
+    unsigned starts{},ends{},releases{},reads{};bool waiting=true;
+    const pd::Action exact{context::Address(f.action),m.name,{},context::actionGeneration};
+    const auto service=[&]{
+        return pd::PlaySignedStage(mirror,wait,r,[&](const pd::Action& submitted){
+            ++reads;pd::StageSample s{};s.rolesVerified=true;
+            s.decision={waiting?Branch::Wait:submitted.instance?Branch::A:Branch::B,"fixture controller"};
+            if(submitted.instance)s.playing=exact;
+            return s;
+        },[&](const auto&){++starts;return standalone::victim_roots::Submission{exact,false};},
+        []{return 1010ull;},[](const auto&){},[](auto&,const auto&){});
+    };
+    ::Check(service()==pd::Result::Wait&&!starts,"waiting stage has no native constructor");
+    waiting=false;service();
+    const auto key=pd::DrawKey(r.scope,m,r.pair);
+    ::Check(starts==1&&mirror.accepted==exact&&fd::published.load().key==key,"accepted native stage arms the draw route");
+    standalone::placement_clock::Match sample{};sample.owner.rotation={0,0,0,1};sample.copy.rotation={0,1,0,0};
+    sample.sourceUs=100000;sample.localMs=1000;
+    auto draw=[&](auto body,unsigned frame,unsigned now){pd::ObserveFinisherDraw(body,frame,now,[&](const auto&,auto){return std::optional{sample};});};
+    draw(f.actor,10,1000);draw(f.actor,11,1001);
+    ::Check(!fd::Confirmed(key,1001),"two draws need independent owner samples");
+    auto moved=std::make_unique<decltype(f.replica.object)>(f.replica.object);
+    const auto newBody=context::Address(*moved);f.replica.slot[1]=newBody;
+    sample.sourceUs+=elapsed*1000;sample.localMs+=elapsed;
+    draw(f.actor,10+drawGap,1000+elapsed);draw(newBody,10,1000+elapsed);
+    ::Check(!fd::Confirmed(key,1000+elapsed),"stale address and repeated render frame are excluded");
+    draw(newBody,10+drawGap,1000+elapsed);
+    bool protect=true;auto current=exact;
+    const auto handback=[&]{return pd::HandbackFinisher(mirror,r.scope,1000+elapsed,host,
+        [&](const auto& p){return p.attackerBody==newBody&&p.defender==f.proof.enemy;},
+        [&](const auto&){return !protect;},[&](const auto&){return current;},[](const auto&,const auto&){return true;},
+        [&](const auto& p,const auto& a){::Check(p.attackerBody==newBody&&a==exact,"end exact relocated native allocation");++ends;return true;},
+        [&]{++releases;});};
+    ::Check(!handback()&&!ends,"protected physical fight owns its action");
+    protect=false;++current.generation;
+    ::Check(!handback()&&!ends,"replacement native allocation stays active");current=exact;
+    ::Check(handback()&&!handback()&&releases==1&&ends==1,"exact native action and lease end once");
+    f.replica.slot[1]=f.actor;r.pair.attackerBody=f.actor;
+    auto next=m;++next.serial;next.phase={m.phase.index?m.phase.root:m.name,m.name,m.phase.index+1};
+    r.move=next;wait={};wait.move=next;wait.arrival=1000;
+    pd::ReceivedStage received{r.scope,m,mirror.pair,1000};
+    ::Check(pd::PrepareSignedStage(mirror,wait,r,received),"signed order survives another body move after handback");
+    const auto before=reads;
+    ::Check(service()==pd::Result::Refused&&starts==1&&reads==before,"later stage stays on owner stream before native read or start");
+    // Another signed opening on this same victim can already be waiting for contact.
+    pd::Waiting queued{};pd::Replay pending=r;pending.move.episode=pending.move.serial=next.serial+10;
+    pending.move.phase={};queued.arrival=1000;queued.move=pending.move;pd::Mirror waitingMirror{};
+    bool dead=false;
+    const auto pendingService=[&]{
+        return pd::PlaySignedStage(waitingMirror,queued,pending,[&](const auto&){
+            pd::StageSample s{};s.decision={dead?Branch::Preserve:Branch::Wait,dead?"dead victim":"waiting for contact"};return s;
+        },[&](const auto&){++starts;return standalone::victim_roots::Submission{};},
+        []{return 1040ull;},[](const auto&){},[](auto&,const auto&){});
+    };
+    ::Check(pendingService()==pd::Result::Wait,"unverified opening waits before stock death");
+    dead=settle();
+    ::Check(dead&&pendingService()==pd::Result::Refused&&starts==1,"death while waiting retires without another constructor");
+    auto end=next;++end.serial;end.ended=true;
+    auto recycled=r.pair;++recycled.defender.handle.generation;
+    ::Check(!pd::EndSignedInfected(mirror,r.scope,end,recycled,[]{return false;})&&
+        pd::DrawKey(r.scope,end,recycled)!=fd::returned,"old handback and late END cannot match a recycled victim");
+    ::Check(pd::EndSignedInfected(mirror,r.scope,end,r.pair,[]{return false;})&&
+        !pd::EndSignedInfected(mirror,r.scope,end,r.pair,[]{return false;})&&mirror.terminal.ended,"late signed END processed once");
+    fd::published.store(saved);fd::returned=oldReturned;pd::returnedFinisherStage=oldStage;
+}
 inline void Run(){
     using namespace r199_tests;
     // Five same-side measurements retained by r361. Reach and authority are
@@ -18,6 +91,17 @@ inline void Run(){
             body::Plan plan;plan.kind=body::Placement::InPlace;plan.before=At(1);plan.infected=At(0);
             plan.target=At(1+x.distance,x.angle);return plan;},[](auto&,auto&,const auto*){return true;});
         ::Check((decision.decision.branch==Branch::B)==x.allowed,"archived in-place decision");
+    }
+    for(const auto& values:std::array<std::array<float,3>,5>{{{.076f,17.367f,0},{.284f,32.578f,0},
+            {.186f,22.617f,0},{.266f,26.653f,.509f},{.280f,16.f,0}}}){
+        body::Correction measured{};measured.ownerSourceUs=700;measured.comparisonTickMs=50;
+        measured.targetOwnerMetres=.295f;measured.targetOwnerDegrees=values[2];
+        ::Check(body::ContactMatches(At(1),At(0),At(1+values[0],values[1]),&measured),"matched owner confirms same-side modest turn");
+        measured.targetOwnerDegrees=7;
+        ::Check(!body::ContactMatches(At(1),At(0),At(1+values[0],values[1]),&measured),"unconfirmed target heading waits");
+        measured.targetOwnerDegrees=0;
+        ::Check(!body::ContactMatches(At(-.1f),At(0),At(.1f,25),&measured)&&
+                !body::ContactMatches(At(1),At(0),At(1,170),&measured),"owner evidence cannot authorize opposite side or reversed copy");
     }
     for(float angle:{169.9f,162.6f,14.9f}){
         fd::Evidence guard{};
