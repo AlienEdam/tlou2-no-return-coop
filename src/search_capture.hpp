@@ -25,7 +25,7 @@ struct HelperSample {
     W row{},slot{},process{};unsigned generation{};
     bool handleRead{};
 };
-struct Search {
+struct SearchSummary {
     Key key{};Press press{};freeze::Ticket parent{};
     W invocation{},callerFiber{},set{},explicitMove{},lookup{},selected{};
     const char* early{};const char* gatherSource="unobserved";
@@ -33,7 +33,6 @@ struct Search {
     unsigned leaves{},unreadable{},unlisted{};
     bool active{},found{},interrupted{},ambiguous{};
     std::array<Leaf,64> entries{};
-    std::vector<rescue_condition::Observation> failedConditions,ratings;
     unsigned rated{},lostRatings{};
     std::optional<HelperSample> beforePrepare,secondUse;
     Leaf* Entry(W move){
@@ -41,6 +40,12 @@ struct Search {
         for(unsigned i=0;i<leaves;++i)if(entries[i].move==move)return &entries[i];
         if(leaves==entries.size()){++unlisted;return nullptr;}
         entries[leaves].move=move;return &entries[leaves++];
+    }
+};
+struct Search : SearchSummary {
+    std::vector<rescue_condition::Observation> ratings;
+    void Save(const rescue_condition::Observation& observation){
+        if(ratings.size()<128)ratings.push_back(observation);else ++lostRatings;
     }
 };
 inline Press (*identify)(W){};
@@ -79,7 +84,8 @@ inline void End(Key k,bool returned,bool found,W output){
     if(!s.active||s.key!=k)return;
     s.found=found;s.selected=move;s.interrupted=!returned;s.active=false;--active;
     if(!s.early&&!found)s.early=!returned?"interrupted":s.total==0?"empty gather":s.total>0?"no selection after gather":"unobserved";
-    if(s.press.press)completed[completedCount++%completed.size()]=s;
+    if(s.press.press)completed[completedCount++%completed.size()]=std::move(s);
+    s={};
 }
 inline void Early(W params,const char* reason){
     if(rescue)Note(Lookup(params),[&](Search& s){if(!s.early)s.early=reason;});
@@ -127,18 +133,30 @@ inline void Exclusions(W params,W header,unsigned countAt,unsigned idsAt,unsigne
 struct Rating {Key key;W move{},common{},wire{},episode{},phase{};bool worker{};rescue_condition::Observation* candidate{};};
 inline r21_enemy_evaluation::FiberValues<Rating> ratings;
 inline r21_enemy_evaluation::FiberValues<Key> finds;
+inline constexpr std::size_t StatusBytes=128*1024,StatusTickets=16,StatusCandidates=8;
 inline std::string Json(){
-    std::ostringstream out;out<<"{\"searches\":[";
-    bool comma=false;W dropped{};
-    // Copy one row at a time. No game callback or JSON formatting holds this lock.
-    for(unsigned i=0;i<completed.size()+searches.size();++i){
-        Search s;{std::lock_guard guard(mutex);
-            if(i<completed.size())s=completed[i];
-            else {s=searches[i-completed.size()];if(!s.active)continue;}
-            dropped=lost;
+    struct Slot {Key key;unsigned index;};
+    std::array<Slot,128> slots{};
+    unsigned count{},included{};W dropped{};
+    const auto at=[](unsigned i)->const Search&{return i<completed.size()?completed[i]:searches[i-completed.size()];};
+    {
+        std::lock_guard guard(mutex);dropped=lost;
+        for(unsigned i=0;i<slots.size();++i){
+            const auto& row=at(i);
+            if(row.key&&row.press.press&&(i<completed.size()||row.active))slots[count++]={row.key,i};
         }
-        if(!s.key||!s.press.press)continue;
-        if(comma)out<<',';comma=true;
+    }
+    std::sort(slots.begin(),slots.begin()+count,[](auto a,auto b){return a.key.serial>b.key.serial;});
+    std::string status="{\"searches\":[";
+    for(unsigned i=0;i<count&&i<StatusTickets;++i){
+        Search s;std::size_t stored{};{
+            std::lock_guard guard(mutex);const auto& row=at(slots[i].index);
+            if(row.key!=slots[i].key)continue;
+            static_cast<SearchSummary&>(s)=row;
+            stored=row.ratings.size();
+            s.ratings.assign(row.ratings.begin(),row.ratings.begin()+(std::min)(StatusCandidates,stored));
+        }
+        std::ostringstream out;
         out<<"{\"ticket\":"<<s.key.serial<<",\"params\":"<<s.key.params<<",\"press\":"<<s.press.press
            <<",\"seat\":"<<s.press.seat<<",\"scope\":"<<s.press.scope<<",\"requestedMove\":"<<s.press.move<<",\"actors\":[";
         for(unsigned j=0;j<3;++j){if(j)out<<',';out<<'['<<s.press.actors[j]<<','<<s.press.generations[j]<<']';}
@@ -160,14 +178,35 @@ inline std::string Json(){
         };
         helper("helperBeforePreparation",s.beforePrepare);helper("helperAtSecondUse",s.secondUse);
         out<<",\"rated\":"<<s.rated<<",\"lostRatings\":"<<s.lostRatings<<",\"candidateResults\":[";
-        for(unsigned j=0;j<s.ratings.size();++j){if(j)out<<',';rescue_condition::Json(out,s.ratings[j]);}
-        out<<"],\"failedCondition\":";
-        if(s.failedConditions.empty())out<<"null";else rescue_condition::Json(out,s.failedConditions.front());
-        out<<",\"failedConditions\":[";
-        for(unsigned j=0;j<s.failedConditions.size();++j){if(j)out<<',';rescue_condition::Json(out,s.failedConditions[j]);}
-        out<<']';
-        out<<'}';
+        std::string candidates,failures,firstFailure;
+        unsigned failuresIncluded{},emitted{};
+        // Budget the legacy single/object array and the per-ticket counters before accepting a candidate.
+        const auto base=status.size()+static_cast<std::size_t>(out.tellp())+256;
+        if(base>StatusBytes)break;
+        for(const auto& candidate:s.ratings){
+            std::ostringstream body;rescue_condition::Json(body,candidate);const auto full=body.str();
+            const auto ref=candidate.failedPredicate?
+                "{\"ordinal\":"+std::to_string(candidate.ordinal)+",\"move\":"+std::to_string(candidate.move)+
+                ",\"failedConditionIndex\":"+std::to_string(failuresIncluded)+"}":full;
+            auto used=base+candidates.size()+failures.size()+firstFailure.size()+ref.size()+2;
+            if(candidate.failedPredicate)used+=full.size()*(failuresIncluded?1:2);
+            if(used>StatusBytes)break;
+            if(emitted++)candidates+=',';
+            candidates+=ref;
+            if(candidate.failedPredicate){
+                if(failuresIncluded++)failures+=',';else firstFailure=full;
+                failures+=full;
+            }
+        }
+        out<<candidates<<"],\"failedCondition\":"<<(firstFailure.empty()?"null":firstFailure)
+           <<",\"failedConditions\":["<<failures<<"],\"omittedCandidates\":"<<stored-emitted<<'}';
+        auto row=out.str();
+        // Leave room for the comma and the fixed-size trailer including both decimal counters.
+        if(status.size()+row.size()+128>StatusBytes)break;
+        if(included++)status+=',';
+        status+=row;
     }
-    out<<"],\"unavailable\":"<<dropped<<'}';return out.str();
+    status+="],\"unavailable\":"+std::to_string(dropped)+",\"omittedTickets\":"+std::to_string(count-included)+"}";
+    return status;
 }
 }

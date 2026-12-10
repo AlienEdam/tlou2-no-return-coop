@@ -54,7 +54,7 @@ inline constexpr CallSite Calls[]={
     {559,"active save fact"},{561,"invert active save fact"}};
 struct CallRead {std::array<W,6> args{};unsigned count{},readMask{};Value result;bool reached{};};
 struct Observation {
-    unsigned line{};bool worker{},rootMatched{};
+    unsigned line{};bool worker{},rootMatched{},failedPredicate{};
     W move{},predicate{},ordinal{},fiber{};
     Value ratingResult,scriptResult,commonHelper,helperArg;
     std::array<char,192> source{};

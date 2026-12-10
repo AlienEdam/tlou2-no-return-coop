@@ -281,7 +281,7 @@ inline unsigned char FitObserved(bool worker,Id definition,Id scratch,unsigned c
     sc::Note(rating.key,[&](auto& search){
         if(rating.candidate){
             observation.ratingResult=result;
-            if(search.ratings.size()<128)search.ratings.push_back(observation);else ++search.lostRatings;
+            search.Save(observation);
         }
         if(search.press.press)if(auto* leaf=search.Entry(rating.move))++(result?leaf->accepted:leaf->declined);
     });

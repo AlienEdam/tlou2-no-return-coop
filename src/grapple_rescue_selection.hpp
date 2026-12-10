@@ -174,14 +174,14 @@ inline Id* ForwardFit(Id* out,Id fn,unsigned count,const Id* args){
         fit_capture::End(pending,returned,measured?static_cast<unsigned>(answer)!=0:UINT64_MAX);
         if(search_capture::rescue)search_capture::Note(rating.key,[&](auto& search){
             if(!search.press.press)return;
+            frame.obs.failedPredicate=(!search.press.move||search.press.move==rating.move)&&measured&&!static_cast<unsigned>(answer);
             if(auto* candidate=rating.candidate;candidate&&!candidate->line){
                 frame.obs.ordinal=candidate->ordinal;frame.obs.move=rating.move;frame.obs.predicate=fn;
                 frame.obs.worker=rating.worker;frame.obs.fiber=candidate->fiber;frame.obs.commonHelper=candidate->commonHelper;
                 if(measured)frame.obs.scriptResult=answer;
                 *candidate=frame.obs;
             }
-            if((!search.press.move||search.press.move==rating.move)&&measured&&!static_cast<unsigned>(answer)&&search.failedConditions.size()<128)
-                search.failedConditions.push_back(frame.obs);
+            if(!rating.candidate&&frame.obs.failedPredicate)search.Save(frame.obs);
             if(auto* leaf=search.Entry(rating.move)){
                 leaf->predicate=fn;if(measured)++(static_cast<unsigned>(answer)?leaf->vmYes:leaf->vmNo);
             }
