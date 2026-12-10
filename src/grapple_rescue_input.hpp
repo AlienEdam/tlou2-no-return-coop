@@ -80,17 +80,16 @@ struct HoldLifetime {
     }
     void End(){grab={};episode=witnessFrame=0;sharedLastFrame=false;}
 };
-struct NativeSync {Id scope{},through{};Attempt id{};Cast cast{};Family family{Family::Knife};};
+struct NativeSync {Id scope{},through{};Attempt id{};Cast cast{};Family family{Family::Knife};bool reverse{};};
 inline std::atomic<std::shared_ptr<const NativeSync>> nativeSync,observerSync;
 inline bool PlayersOverlap(mem::Handle physical,mem::Handle partner,Id now){
     const auto matches=[&](const std::shared_ptr<const NativeSync>& sync,unsigned local){
         return sync&&sync->scope==enemies::scopeVersion.load()&&now<=sync->through&&
             SameActor(sync->cast.actor[local].handle,physical)&&SameActor(sync->cast.actor[1-local].handle,partner);
     };
-    const auto localSeat=enemies::channel.Raw().host;
     const auto authority=nativeSync.load(),observer=observerSync.load();
-    return matches(authority,authority&&authority->id.grab.victimHost==localSeat?1:0)||
-           matches(observer,observer&&observer->id.grab.victimHost==localSeat?1:0);
+    return matches(authority,authority&&authority->reverse?0:1)||
+           matches(observer,observer&&observer->reverse?1:0);
 }
 struct Candidate {
     Id scope{},at{};Grab grab{};Cast cast{};Reach reach{};RescueDraws placement{};bool measured{};

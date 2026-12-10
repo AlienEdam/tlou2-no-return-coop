@@ -142,11 +142,11 @@ inline const char* HelperRefusal(const Cast& c,bool* targetOnly=nullptr){
 struct StartContext {const Live& grab;const nr_enemy::Link& link;Id scope,deadline;Family family;std::optional<RescuePress> press{};};
 inline void ArmSync(const void* raw,const Attempt& id){
     const auto& ctx=*static_cast<const StartContext*>(raw);
-    nativeSync.store(std::make_shared<const NativeSync>(NativeSync{ctx.scope,GetTickCount64()+30000,id,ctx.grab.cast,ctx.family}));
+    nativeSync.store(std::make_shared<const NativeSync>(NativeSync{ctx.scope,GetTickCount64()+30000,id,ctx.grab.cast,ctx.family,!ctx.grab.localVictim}));
 }
 inline bool AllowSync(void* args,Id scope){
     const auto armed=nativeSync.load();
-    if(!armed||armed->scope!=scope||GetTickCount64()>armed->through||!armed->cast.Bound(armed->id.grab.victimHost==enemies::channel.Raw().host))return false;
+    if(!armed||armed->scope!=scope||GetTickCount64()>armed->through||!armed->cast.Bound(!armed->reverse))return false;
     const auto& g=armed->id.grab;const auto link=enemies::CurrentLink();
     const auto v=enemies::book.TrialView(g.target.spawner,g.target.occurrence);
     return r97_melee::SameRoute(link,scope,GetTickCount64())&&(link.host==g.victimHost||(link.host&&r97_melee::playerDodges.SupportsHostRescue(scope)))&&r97_melee::Bound(v)&&!v.killed&&!v.peerKilled&&
@@ -675,7 +675,7 @@ inline void ObserveHostRescue(const Script& api,const nr_enemy::Link& link,Id no
         const auto enemy=pd::StageController(p.cast.actor[2],p.cast.body[2]);
         if(!enemy||!GrabRoles(p.cast,*enemy)||!victim_roots::AbortExact(p.cast.actor[2],p.cast.body[2],*enemy))return;
         p.active=reply.id;
-        observerSync.store(std::make_shared<const NativeSync>(NativeSync{runtimeScope,now+30000,p.active,p.cast,reply.family}));
+        observerSync.store(std::make_shared<const NativeSync>(NativeSync{runtimeScope,now+30000,p.active,p.cast,reply.family,true}));
         journal.Note("physical victim accepted host rescue",runtimeScope,p.active,0,p.cast.Ids(),p.cast.Gens());
     }
     if(p.active!=reply.id)return;
