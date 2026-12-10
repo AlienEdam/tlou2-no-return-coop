@@ -172,7 +172,17 @@ inline void Load(const char* path){
     Check(pd::Commit(reinterpret_cast<void*>(world->descriptor.at()))==world->action.Address(),"accepted release control");
     world->retireOnRelease=true;
     Check(mt::EndHook(world->ctl[1].at(),0)==61,"stock release after a generation change");
-    Drain(ended);ended.close();
+    Drain(ended);
+    Block<512> replacementRig=group[1]->rig[1];
+    for(unsigned control=1;control<=2;++control){
+        auto& f=*group[control];Fixture::active=&f;Refresh(group);f.Cast(0,0);
+        Check(pd::Commit(reinterpret_cast<void*>(f.descriptor.at()))==f.action.Address(),"accepted bound human before stock transition");
+        if(control==1)Put(f.human.Address()+0x1c0,replacementRig.at());
+        else Check(en::book.ConfirmHostDeath(en::book.TrialView(f.Spawner(),0).key,GetTickCount64()),"confirmed roster death before first draw");
+        Put(world->manager.at()+0x48,endFrame+control);Put(f.model.at()+0x50,endFrame+control);
+        standalone::rendered_native::AfterJob(reinterpret_cast<void*>(f.job.at()));Drain(ended);
+    }
+    ended.close();
     Check(ended.good(),"saved positive stock ending");
     U writers{},draws{},stock{},hits{},ends{},maxHook{},maxSync{},maxAttempt{};
     for(unsigned i=0;i<Humans;++i){
@@ -180,10 +190,10 @@ inline void Load(const char* path){
         stock+=f.stocks;hits+=f.hits;ends+=f.ends;
         maxHook=(std::max)(maxHook,w.longestHookNs);maxSync=(std::max)(maxSync,w.longestSyncNs);maxAttempt=(std::max)(maxAttempt,w.longestAttemptNs);
     }
-    Check(writers==Frames*Humans*StoresPerFrame&&draws==Frames*Humans&&stock==Frames/8+2&&ends==stock&&hits==Frames/8,"all stock workload calls completed");
+    Check(writers==Frames*Humans*StoresPerFrame&&draws==Frames*Humans&&stock==Frames/8+4&&ends==Frames/8+2&&hits==Frames/8,"all stock workload calls completed");
     std::ofstream out(path);
     out<<std::setprecision(10)<<"{\"humans\":"<<Humans<<",\"producerThreads\":"<<Humans<<",\"frames\":"<<Frames
-       <<",\"hz\":"<<Hz<<",\"wallSeconds\":"<<seconds<<",\"drains\":"<<drains<<",\"stockSelections\":"<<stock-2
+       <<",\"hz\":"<<Hz<<",\"wallSeconds\":"<<seconds<<",\"drains\":"<<drains<<",\"stockSelections\":"<<stock-4
        <<",\"stockHits\":"<<hits<<",\"stockEnds\":"<<ends-2<<",\"drawCalls\":"<<draws<<",\"writerCalls\":"<<writers
        <<",\"longestWholeHookNs\":"<<maxHook<<",\"longestHookSyncNs\":"<<maxSync<<",\"longestAttemptNs\":"<<maxAttempt
        <<",\"lookupCallsPerRound\":400000,\"pairedRounds\":9,\"lookup\":[";

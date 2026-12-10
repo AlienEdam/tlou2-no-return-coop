@@ -73,8 +73,8 @@ def run(path):
     control = list(batches(Path(str(path) + ".ended.jsonl")))
     end_rows = [e for b in control for e in b["events"]]
     ends = [e for e in end_rows if e["event"] == "ended"]
-    assert len({e["call"] for e in ends}) == 2 and {e["reason"] for e in ends} == {
-        "stock controller ended the action", "actor generation retired"}
+    assert len({e["call"] for e in ends}) == 4 and {e["reason"] for e in ends} == {
+        "stock controller ended the action", "actor generation retired", "actor rig retired", "roster confirmed human death"}
     assert all(e["event"] != "firstDraw" for e in end_rows) and not any(any(b["drops"]) for b in control)
     assert stats["pairedRounds"] == 9 and stats["lookupCallsPerRound"] == 400000
     assert all(v["stockNs"] > 0 and v["detourNs"] > 0 for v in stats["lookup"])

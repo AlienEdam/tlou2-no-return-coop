@@ -608,7 +608,7 @@ public:
         if(active_.clocks.size()>=QueueLimit){++dropped_;return;}
         active_.clocks.push_back({room_,sent,at,hostReceive,segment_});
     }
-    void Observe(Draw d){
+    void Observe(Draw d,bool confirmedHumanDeath=false){
         if(!d.actor.room||!d.frame||!d.us||!d.actor.generation||!d.actor.spawner)return;
         {
             std::lock_guard g(lock_);
@@ -633,7 +633,7 @@ public:
         if(d.actor.kind==Human&&d.actor.hostId&&d.actor.guestId&&human_melee_trace::enabled.load(std::memory_order_relaxed)){
             const auto& a=d.actor;
             human_melee_trace::journal.Draw({TraceLife(a),a.handle,a.generation,a.rigAddress},a.host,d.frame,d.us,
-                d.alive,d.humanState.melee&&(d.humanState.flags&Melee),d.visible?d.rig:std::nullopt,d.humanTraceRotation);
+                d.alive,d.humanState.melee&&(d.humanState.flags&Melee),d.visible?d.rig:std::nullopt,d.humanTraceRotation,confirmedHumanDeath);
         }
     }
     void StartedGlide(const Batch::Glide& event){

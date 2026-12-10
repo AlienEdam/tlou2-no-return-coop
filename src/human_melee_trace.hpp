@@ -241,6 +241,11 @@ class Journal {
         if(result!=Push::Saved)Lose(r,result==Push::Full?ActionFull:Contended,
             ActionEvidence|(r.event==Event::Selection?static_cast<unsigned>(EntryEvidence):0u));
     }
+    void EndWatch(Lane& lane,Watch& w,const char* reason,Id us,Id frame=0){
+        if(!w.liveAction)return;
+        auto row=w.action;row.event=Event::Ended;row.reason=reason;row.us=us;if(frame)row.frame=frame;
+        Put(row);SetLive(lane,w,false);w.awaitDraw=w.awaitPlayer=false;
+    }
     void FlushStores(Watch& w){
         if(w.excess)Lost(FrameFull,WriterEvidence,w.binding.life,w.liveAction?w.action.call:0,w.excessFirst,w.excessLast,-1,w.excess);
         for(unsigned i=0;i<w.count;++i){
@@ -258,6 +263,11 @@ class Journal {
             if(w.binding.life==b.life&&w.binding.handle==b.handle&&w.binding.generation==b.generation){
                 if(!w.binding.rig)w.binding.rig=b.rig;
                 if(!b.rig||w.binding.rig==b.rig)return &w;
+            }
+            if(create&&w.liveAction&&w.binding.life==b.life&&ended){
+                if(const auto* reason=ended(w.action)){
+                    FlushStores(w);EndWatch(lane,w,reason,clockUs());reusable=&w;
+                }
             }
             if((w.sawDead&&w.jump&&!w.liveAction)||(protectedAction&&!w.action.call&&!w.lastMelee&&!w.sawDead))reusable=&w;
         }
@@ -298,7 +308,8 @@ public:
                 const auto n=lane.slots[i];auto& w=watches_[n];
                 if(std::equal(room.begin(),room.end(),w.binding.life.begin())){++i;continue;}
                 if(w.liveAction||w.lastMelee)FlushStores(w);
-                SetLive(lane,w,false);w=Watch{};lane.slots[i]=lane.slots[--lane.size];
+                if(w.liveAction)EndWatch(lane,w,"encounter ended",clockUs());
+                w=Watch{};lane.slots[i]=lane.slots[--lane.size];
                 free_.fetch_or(Id{1}<<n,std::memory_order_release);
             }
         }
@@ -391,7 +402,7 @@ public:
         }
         Lost(cause,scope,b.life,w&&w->liveAction?w->action.call:0,us,us);
     }
-    void Draw(const Binding& bound,bool host,Id frame,Id us,bool alive,bool melee,const std::optional<Position>& rig,const std::optional<std::array<float,4>>& rotation={}){
+    void Draw(const Binding& bound,bool host,Id frame,Id us,bool alive,bool melee,const std::optional<Position>& rig,const std::optional<std::array<float,4>>& rotation={},bool confirmedDead=false){
         auto& lane=lanes_[LaneOf(bound.life)];auto g=TryWatch(lane.lock);
         if(!g){Collision(Both,bound.life,0,us,us);return;}
         if(lane.roomKnown&&!std::equal(lane.room.begin(),lane.room.end(),bound.life.begin()))return;
@@ -414,6 +425,7 @@ public:
             row.locator=Pose{p[0],p[1],p[2],0,0,0,1};
             Put(row);
         };
+        if(confirmedDead)EndWatch(lane,*w,"roster confirmed human death",us,frame);
         if(w->awaitDraw&&rig){
             auto current=w->action;
             if(currentDraw&&currentDraw(current)){
@@ -423,17 +435,16 @@ public:
                 else current.reason="draw rotation unavailable";
                 Put(current);
             }else{
-                const char* reason=!alive?"human died before first completed draw":(ended?ended(w->action):nullptr);
+                const char* reason=ended?ended(w->action):nullptr;
                 if(reason){
-                    auto end=w->action;end.event=Event::Ended;end.reason=reason;end.us=us;end.frame=frame;Put(end);
-                    SetLive(lane,*w,false);w->awaitPlayer=false;
+                    EndWatch(lane,*w,reason,us,frame);
                 }else Lost(BindingLost,ActionEvidence,w->action.life,w->action.call,us,us,ClassOf(w->action));
             }
             w->awaitDraw=false;
         }
         if(firstDeath){
             if(w->lastRig)landmark(Event::LastLive,w->lastFrame,w->lastUs,*w->lastRig);
-            landmark(Event::FirstDead,frame,us,*rig);w->sawDead=true;SetLive(lane,*w,false);
+            landmark(Event::FirstDead,frame,us,*rig);w->sawDead=true;
         }
         if(jumped){landmark(Event::DeadStep,frame,us,*rig);w->jump=true;}
         if(alive&&rig)w->sawLive=true;

@@ -226,7 +226,7 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
             }
         }
         if(human&&human_state::enabled.load(std::memory_order_relaxed))d.layers=human_job::Draw(d,b.scope,now);
-        enemy_motion::journal.Observe(d);
+        enemy_motion::journal.Observe(d,human&&row.killed);
     }
     else{
         ++enemy_motion::journal.unstableReads;
