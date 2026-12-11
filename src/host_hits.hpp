@@ -34,7 +34,7 @@ bool LinkReturnedLethal(Book& book,const Event& e,const Progress& p,const Row& r
        !p.bullet.readHealth||p.bullet.after!=p.before||
        otherDebits!=p.otherBefore||ownDebits!=p.oursBefore||!p.victim||!fresh||
        p.victim.book!=fresh.book||p.victim.generation!=fresh.generation||p.victim.entry!=fresh.entry||
-       p.victim.component==fresh.component||!std::isfinite(hp)||hp<=0||hp!=p.before)return false;
+       (p.victim==fresh&&row.reportedShot!=e.serial)||!std::isfinite(hp)||hp<=0||hp!=p.before)return false;
     return RecordPairedLethalShot(book,e,row,fresh,hp,p.service.received,now);
 }
 class HostResolver {

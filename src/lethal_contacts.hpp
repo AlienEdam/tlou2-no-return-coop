@@ -62,13 +62,13 @@ inline bool RetainReturnedContact(unsigned index,const Key& original,const Stamp
                                   float hp,std::uint64_t other,std::uint64_t own){
     if(index>=slots.size()||!original.victim||!fresh||!shot||!std::isfinite(hp)||hp<=0||
        original.victim.book!=fresh.book||original.victim.generation!=fresh.generation||
-       original.victim.entry!=fresh.entry||original.victim.component==fresh.component)return false;
+       original.victim.entry!=fresh.entry)return false;
     std::lock_guard guard(lock);
     auto& slot=slots[index];
     if(slot.key!=original||!slot.issued||slot.pendingShot||slot.serial!=shot||slot.ambiguous||
        slot.returnedDeathEntered)return false;
-    if(slot.returnedBinding)return slot.returnedBinding==fresh&&slot.returnedHp==hp&&
-        slot.otherDebits==other&&slot.ownDebits==own;
+    if(slot.returnedBinding&&((slot.returnedBinding!=original.victim&&slot.returnedBinding!=fresh)||
+       slot.returnedHp!=hp||slot.otherDebits!=other||slot.ownDebits!=own))return false;
     slot.returnedBinding=fresh;slot.returnedHp=hp;slot.otherDebits=other;slot.ownDebits=own;
     return true;
 }

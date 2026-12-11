@@ -200,8 +200,9 @@ inline Reach StockPressReach(const Pose& helper,const Pose& enemy){
     if(length<=.001f)return Reach::Behind;
     const auto axis=player_math::Rotate(enemy.rotation,{0,0,1,0});
     if(dx*axis[0]+dy*axis[1]+dz*axis[2]<length*.573576436f)return Reach::Behind;
-    const auto facing=player_math::Rotate(helper.rotation,{0,0,1,0});
-    return dx*facing[0]+dy*facing[1]+dz*facing[2]>=0.f?Reach::Contact:Reach::Behind;
+    // Stock builds a look-at locator before checking the defender's facing.
+    // TryStock places the reported pose and runs that predicate at commit.
+    return Reach::Contact;
 }
 struct HostHold {
     Id episode{};

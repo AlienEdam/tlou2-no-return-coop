@@ -426,6 +426,14 @@ inline void HoldAndSelection(){
     Check(g::MeasureReach(helper,enemy)==g::Reach::Contact,"PC1 press 14 faces the displayed runner within one metre");
 }
 inline void HostPress(){
+    // PC1 button-edge helper pose and the same LAN decision-frame infected pose.
+    const g::Pose helper1{{1108.27f,-9.75f,179.938f,1},{0,.314738f,0,.949179f}};
+    const g::Pose enemy1{{1108.02209f,-9.67683411f,181.189941f,1},{0,.575695753f,0,.817664087f}};
+    const g::Pose helper4{{1107.77f,-9.71189f,180.378f,1},{0,-.512689f,0,.858574f}};
+    const g::Pose enemy4{{1108.15808f,-9.69395256f,181.04422f,1},{0,.519809067f,0,.854282498f}};
+    Check(g::StockPressReach(helper1,enemy1)==g::Reach::Behind&&
+          g::StockPressReach(helper4,enemy4)==g::Reach::Contact,
+          "recorded press 1 fails stock approach and press 4 reaches the stock defender-facing test");
     const g::Grab grab{{18,35,71,2},6,g::Variant::Open,true};
     nr_enemy::Link host{11,22,3,4,1000,true,true,true},guest=host;guest.host=false;
     g::Pose pose{},infectedPose{};

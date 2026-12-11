@@ -88,8 +88,13 @@ public:
             return Join::Mismatch;
         return s.life==life?Join::Exact:Join::Recycled;
     }
-    void StampChange(const Life& life,const Event& e,const Stamp& old,const Stamp& current,std::uint64_t now){
-        std::lock_guard guard(mutex_);auto& r=Row(life);r.tick=now;r.hit=e.serial;
+    void StampChange(const Life& life,const Event& e,const Stamp& old,const Stamp& current,std::uint64_t now,bool captureOperands=false){
+        std::lock_guard guard(mutex_);auto& r=Row(life);
+        if(captureOperands){
+            if(r.hit!=e.serial)r.changedStamp=0;
+            r.old={old,0};r.current={current,0};
+        }
+        r.tick=now;r.hit=e.serial;
         r.changedStamp|=unsigned(old.book!=current.book)|(unsigned(old.generation!=current.generation)<<1)|
             (unsigned(old.entry!=current.entry)<<2)|(unsigned(old.component!=current.component)<<3);
     }

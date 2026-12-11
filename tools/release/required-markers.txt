@@ -559,3 +559,4 @@ PASS r371 melee, rescue, particle spawn and stamp sites verified with all traces
 PASS r375 host rescue press pose, jitter, repeat and no swing on refusal
 PASS r375 returned infected lethal joins its numbered death on the original handle
 PASS r375 physical guest poll consumes a signed grab press without enqueuing or restoring melee
+PASS r375 recorded runner shot 8 and its first same-life notice settle one host death and preserve the guest death

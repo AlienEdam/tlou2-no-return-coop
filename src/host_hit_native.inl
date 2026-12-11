@@ -233,22 +233,26 @@ struct NativeHost {
         if(e.cause==hits::Cause::SwitchbladeFinishHealth&&!InfectedHealthTarget(native::game,address))return {H::Refused,{},0,0,0,0,{},"switchblade target is not a live infected"};
         if((e.cause==hits::Cause::Finisher||hits::HealthWrite(e.cause))&&practice::Exact(victim.id,component))return {H::Refused,{},0,0,0,0,{},"practice owns the health component"};
         const hits::Stamp stamp{row.key.book,victim.handle.generation,victim.handle.slot,component};
-        if(p.victim&&p.victim!=stamp){
-            if(playback_options::grabKillRelay.load()&&p.issued&&hits::TerminalImpact(e)&&
-               !native_join::practiceProfile.load()&&InfectedHealthTarget(native::game,address)&&!practice::Exact(victim.id,component)){
-                const auto now=GetTickCount64();
-                if(!p.returnedLethalLinked)
-                    terminal_finisher::journal.StampChange(terminal_finisher::Identity(e.scope,e.target,row),e,p.victim,stamp,now);
-                const auto other=watch.other.load(),own=watch.ours.load();
-                if(p.returnedLethalLinked||
-                   (p.bullet.readHealth&&p.bullet.after==p.before&&other==p.otherBefore&&own==p.oursBefore&&
-                    lethal_contacts::RetainReturnedContact(row.slot,{e.scope,e.target,p.victim},stamp,e.serial,hp,other,own)&&
-                    hits::LinkReturnedLethal(enemies::book,e,p,row,stamp,hp,other,own,now))){
-                    watch.component.store(component,std::memory_order_release);
-                    p.returnedLethalLinked=true;
-                    return {}; // Only the matching numbered death can spend this wound.
-                }
+        // A numbered death can arrive while the already-returned shot still has
+        // its original binding. The two independent witnesses may join immediately.
+        const bool changed=p.victim&&p.victim!=stamp;
+        if(playback_options::grabKillRelay.load()&&p.issued&&hits::TerminalImpact(e)&&
+           (changed||row.reportedShot==e.serial)&&!native_join::practiceProfile.load()&&
+           InfectedHealthTarget(native::game,address)&&!practice::Exact(victim.id,component)){
+            const auto now=GetTickCount64();
+            if(changed&&!p.returnedLethalLinked)
+                terminal_finisher::journal.StampChange(terminal_finisher::Identity(e.scope,e.target,row),e,p.victim,stamp,now,true);
+            const auto other=watch.other.load(),own=watch.ours.load();
+            if(p.bullet.terminalDispatched&&p.bullet.terminalReturned&&!p.bullet.withheld&&p.bullet.readHealth&&
+               p.bullet.after==p.before&&hp==p.before&&other==p.otherBefore&&own==p.oursBefore&&
+               lethal_contacts::RetainReturnedContact(row.slot,{e.scope,e.target,p.victim},stamp,e.serial,hp,other,own)&&
+               hits::LinkReturnedLethal(enemies::book,e,p,row,stamp,hp,other,own,now)){
+                watch.component.store(component,std::memory_order_release);
+                p.returnedLethalLinked=true;
+                return {};
             }
+        }
+        if(changed){
             const bool human=enemy_animation::Family(address)==2;
             if(human&&pendingImpact)terminal_finisher::journal.StampChange(terminal_finisher::Identity(e.scope,e.target,row),
                 e,p.victim,stamp,GetTickCount64());
