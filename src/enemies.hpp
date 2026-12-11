@@ -3,6 +3,9 @@
 #include "finisher_presentation.hpp"
 #include "paired_corpse_trace.hpp"
 #include "human_root_rules.hpp"
+#include "human_motion_stance.hpp"
+#include "lib/method6/enemy/human_ground.hpp"
+#include "lib/method6/enemy/human_stream.hpp"
 #include "prototype_decisions.hpp"
 #include "search_capture.hpp"
 #include "enemy_shots.hpp"
@@ -643,6 +646,32 @@ inline void PlaceNewWave(Game& game,const encounter_join::EnemyBook::SpawnReserv
         ++initialRoots;if(usedLocator)++hostLocators;
     }
 }
+inline bool IndependentRootSpace(std::uintptr_t actor);
+using HumanStance=nr_enemy::HumanStance;
+inline HumanStance HumanStanceAt(unsigned slot,std::uintptr_t actor,std::uint64_t scope,std::uint64_t id,
+                                unsigned generation,std::uint64_t now){
+    if(slot>=enemy_motion::humanSamples.size()||enemy_animation::Family(actor)!=2)return HumanStance::Unknown;
+    const auto state=enemy_motion::humanSamples[slot].load();
+    if(state.scope!=scope||state.id!=id||state.generation!=generation||!state.tick||
+       now<state.tick||now-state.tick>100)return HumanStance::Protected;
+    if(state.flags&enemy_motion::Cover)return HumanStance::Cover;
+    if(enemy_animation::host&&!state.travelling)return HumanStance::Protected;
+    const auto behavior=human_state::native::Behavior(actor);
+    std::uintptr_t movement{},agent{},data{};
+    unsigned kind{};
+    if(!IndependentRootSpace(actor)||!behavior||!nr_enemy::Read(actor+0x1bc0,movement)||!movement||!nr_enemy::Read(movement+0x7cc,kind)||
+       kind==2||!nr_enemy::Read(actor+0x1bc8,agent)||!agent||!nr_enemy::Read(agent+8,data)||!data)return HumanStance::Protected;
+    namespace ground=nr_enemy::segmented::ground;
+    namespace body=nr_enemy::segmented::human;
+    static const bool layout=body::GroundLayout(base,[](auto at,auto& value){return nr_enemy::Read(at,value);});
+    RootPose root{};ground::Point floor{};
+    if(!layout||!enemy_animation::ReadRoot(actor,root)||!nr_enemy::Read(actor+body::GroundPointOffset,floor)||
+       !ground::Valid(ground::Measure(root.position,floor)))return HumanStance::Protected;
+    const auto move=human_state::native::Melee(base,actor,data);
+    const auto fire=enemy_motion::emissions[slot].load();
+    return human_motion::Classify(state,*behavior,!move||*move,
+        fire.scope==scope&&fire.id==id&&fire.generation==generation&&fire.frame==WaveFrame());
+}
 inline void CaptureHostMotion(const enemy_animation::Map& map,const RootPose& root,std::uint64_t now,std::uint32_t us,
                               const nr_enemy::AttackRoot& attack){
     const auto link=channel.Raw();
@@ -652,6 +681,11 @@ inline void CaptureHostMotion(const enemy_animation::Map& map,const RootPose& ro
     sample.sequence=++hostRootSequence;sample.capturedUs=us;sample.poseReady=true;sample.attack=attack;
     sample.sourceId=map.id;sample.targetId=map.peerId;sample.sourceGeneration=map.generation;
     if(channel.WantsBoundMotion(now))sample.sourceSkeleton=r97_commands::ReceiverSkeleton(map.actor);
+    if(channel.WantsHumanMotion(now)){
+        nr_enemy::View view{};
+        if(book.TryLocal(map.id,view)&&view.key.spawner==map.spawner&&view.key.occurrence==map.occurrence&&view.peerId==map.peerId)
+            sample.humanStance=HumanStanceAt(view.slot,map.actor,map.scope,map.id,map.generation,now);
+    }
     sample.pose.position={root.position[0],root.position[1],root.position[2]};sample.pose.rotation=root.rotation;
     channel.Capture(sample,now);++projectionReads;r97_roots::Wake();
 }
@@ -878,6 +912,9 @@ inline void ReadRootLocatorOption(const wchar_t* ini){
     GetPrivateProfileStringW(L"NoReturnStandalone",L"HostMotionTiming",L"newest",timing,32,ini);
     const bool matched=_wcsicmp(timing,L"matched")==0;
     matchedTiming.store(matched);
+    humanFreeMotion=matched&&mode==M::Host&&GetPrivateProfileIntW(L"NoReturnStandalone",L"HumanFreeMotion",0,ini)==1;
+    traceHumanStance=GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceHumanStance",0,ini)==1;
+    host_timing::humanEnabled=humanFreeMotion.load();
     host_timing::readClock.store(matched&&mode==M::Host?&host_root::ReplayClock:nullptr);
     host_timing::drawStamp.store(matched&&mode==M::Host?&host_root::Shown:nullptr);
     host_timing::storeStamp.store(matched&&mode==M::Host?&host_root::ClipStored:nullptr);
@@ -1089,13 +1126,17 @@ template<class Current> inline bool SetFrameLocator(const enemy_animation::Map& 
     return locator::detail::ApplyTo(m.actor,world,calls,bound,[]{return true;});
 }
 #include "enemy_puppet_writer.inl"
-#include "host_motion_native.inl"
 #include "human_root.inl"
+#include "host_motion_native.inl"
 inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,std::uint64_t now,const nr_enemy::pose::Frame* source,
                         const r97_commands::Actor* frameActor,const RootPose* setterProposal=nullptr){
     if(host_root::Enabled()&&infected_archetype::OrdinaryRoot(infected_archetype::registry.Find(map.spawner))){
         host_root::Body body{};enemy_animation::Map resolved{};
         return host_root::ForActor(map.actor,body,resolved)&&resolved.actor&&host_root::Present(body,resolved,now);
+    }
+    if(!setterProposal&&humanFreeMotion.load()&&enemy_animation::Family(map.actor)==2){
+        host_root::Body body{};enemy_animation::Map bound{};
+        if(host_root::ForActor(map.actor,body,bound)&&body.human&&bound.actor&&host_root::Present(body,bound,now))return true;
     }
     if(copyMotion.load(std::memory_order_relaxed)==ordinary_locator::CopyMotion::Puppet){
         const auto kind=infected_archetype::registry.Find(map.spawner);
@@ -1822,6 +1863,8 @@ inline void CaptureHost(nr_enemy::Adapter& native,const nr_enemy::Link& link,std
         sample.pose=reading.pose;sample.poseReady=true;
         sample.sourceId=view.key.id;sample.targetId=view.peerId;sample.sourceGeneration=reading.binding.generation;
         if(channel.WantsBoundMotion(now))sample.sourceSkeleton=r97_commands::ReceiverSkeleton(reading.binding.actor);
+        if(channel.WantsHumanMotion(now))
+            sample.humanStance=HumanStanceAt(slot,reading.binding.actor,scope,view.key.id,reading.binding.generation,now);
         const auto& prev=previous[slot];
         if(nr_enemy::Fits(prev,link)&&prev.spawner==sample.spawner&&prev.occurrence==sample.occurrence&&prev.look==sample.look&&now>prev.received&&now-prev.received<=150){
             const auto dt=float(now-prev.received)*.001f;

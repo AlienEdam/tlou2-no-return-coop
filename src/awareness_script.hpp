@@ -198,6 +198,16 @@ inline void Script(void* context,Id now,bool held){
                 }
                 sample.navKnown=native_join::native::Read(binding.actor+0x1d60,sample.navChoice)&&
                     std::all_of(sample.navChoice.begin(),sample.navChoice.end(),[](float x){return std::isfinite(x);});
+                if(link.host&&enemies::channel.WantsHumanMotion(sampledAt)){
+                    enemies::RootPose pose{};
+                    const auto prior=enemy_motion::humanSamples[index].load();
+                    sample.rootKnown=enemy_animation::ReadRoot(binding.actor,pose);
+                    if(sample.rootKnown){
+                        std::copy_n(pose.position.begin(),3,sample.observedRoot.begin());
+                        sample.travelling=prior.rootKnown&&prior.scope==version&&prior.id==npc.id&&prior.generation==sample.generation&&
+                            sampledAt>prior.tick&&human_motion::GroundTravel(prior.observedRoot,sample.observedRoot,sampledAt-prior.tick);
+                    }
+                }
                 if(stillBound())enemy_motion::humanSamples[index].store(sample);
             });
         const auto down=coop_revive_target::Mask(coop_revive_target::CurrentFrame(now),eyes.owners);

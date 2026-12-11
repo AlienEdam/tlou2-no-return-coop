@@ -182,7 +182,7 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
         tw_trace::Pose rig{},body{};
         if(animation::TraceSkeleton(actor,rig)){
             d.rig=ordinary_transition::Position(rig.position);
-            if(!human&&!s.host)drawnRoot=host_motion::Pose{*d.rig,rig.rotation};
+            if(!s.host&&(!human||enemies::humanFreeMotion.load()))drawnRoot=host_motion::Pose{*d.rig,rig.rotation};
             {
                 const auto& q=rig.rotation;
                 if(human&&human_melee_trace::enabled.load(std::memory_order_relaxed))d.humanTraceRotation=q;
@@ -211,6 +211,10 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
             if(wire&&wire->hostBoot==room.hostBoot&&wire->joinBoot==room.guestBoot&&wire->run==room.run&&
                wire->encounter==room.encounter&&wire->received&&now>=wire->received){
                 d.wireAgeMs=static_cast<int>((std::min<Id>)(2147483647,wire->age+now-wire->received));
+                if(human&&wire->sourceId==s.peer&&wire->targetId==b.id&&wire->sourceGeneration&&
+                   wire->humanStance!=nr_enemy::HumanStance::Unknown&&d.wireAgeMs<=150){
+                    d.stanceSequence=wire->sequence;d.signedHumanStance=static_cast<unsigned>(wire->humanStance);
+                }
                 d.wire=wire->pose.position;
             }
         }
@@ -236,6 +240,7 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
             }
         }
         if(human&&human_state::enabled.load(std::memory_order_relaxed))d.layers=human_job::Draw(d,b.scope,now);
+        if(human&&!s.host&&enemies::humanFreeMotion.load())enemies::host_root::Draw(row,d,drawnRoot?&*drawnRoot:nullptr);
         enemy_motion::journal.Observe(d,human&&row.killed);
     }
     else{

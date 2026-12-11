@@ -538,7 +538,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             if(!clockReadAt){hold=true;++gap.clockGap;pf::Set(pf::HoldOwnerClock);}
             else if(rootClock.Presented(nowUs)){++gap.clockCarried;pf::Set(pf::OwnerClockCarried);}
         }
-        if(guardedTwin&&!hold)if(const auto read=standalone::host_timing::readClock.load(std::memory_order_relaxed))
+        if((guardedTwin||(twin&&epoch&&receiver.binding.load()==binding&&standalone::host_timing::humanEnabled.load()))&&!hold)if(const auto read=standalone::host_timing::readClock.load(std::memory_order_relaxed))
             matchedTime=read(copyAddress,receiver.id.load(),receiver.generation.load());
         if(matchedTime&&rootClock.first)
             T=rootClock.last+static_cast<std::int32_t>(static_cast<std::uint32_t>(matchedTime)-static_cast<std::uint32_t>(rootClock.last));
@@ -934,7 +934,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             if(mix==Mix::Recover)evidence.fallbacks|=standalone::human_layers::Recovery;
             if(blend.newer.sequence)layerTrace->expected={}; // The two endpoint weights belong to the composed job.
         }
-        if(guardedTwin){if(const auto note=ordinaryDraw.load())note(slot,copyAddress,binding,pick.sequence,displayTime,hold||mix==Mix::Hold);}
+        if(guardedTwin||(humanCopy&&matchedTime)){if(const auto note=ordinaryDraw.load())note(slot,copyAddress,binding,pick.sequence,displayTime,hold||mix==Mix::Hold);}
         ++counters.frames;if(epoch)++humanFrames;drawnAt[slot].store(nowMs,std::memory_order_relaxed);Note(slot,true);
         if(epoch)humanDrawEpoch[slot].store(epoch,std::memory_order_release);
         if(player&&pick.receipt&&!continuing&&mix!=Mix::Recover&&mix!=Mix::Hold){drawResource.store(skel,std::memory_order_relaxed);drawBoot.store(pick.spawner,std::memory_order_relaxed);drawJobAt.store(nowMs,std::memory_order_relaxed);

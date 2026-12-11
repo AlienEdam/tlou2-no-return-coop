@@ -54,6 +54,7 @@ inline bool Valid(const AttackRoot& r){
     const auto& p=r.relative.position;
     return p[0]*p[0]+p[1]*p[1]+p[2]*p[2]<=64.f;
 }
+enum class HumanStance : std::uint8_t { Unknown, Protected, Free, Cover };
 struct Sample {
     std::uint64_t hostBoot{},joinBoot{},sequence{},spawner{},look{};std::uint32_t run{},encounter{},age{};
     std::uint16_t occurrence{};Pose pose{};std::array<float,3> velocity{};bool poseReady{};Clock received{};std::uint32_t capturedUs{};AttackRoot attack{};
@@ -62,6 +63,7 @@ struct Sample {
     std::uint32_t sourceGeneration{},sourceSkeleton{};
     // Receiver-only floor for this continuous host appearance, including body-only updates.
     std::uint64_t lookSinceSequence{};std::uint32_t lookSinceUs{};
+    HumanStance humanStance{};
 };
 inline bool Valid(const Sample& s){
     if(!s.hostBoot||!s.joinBoot||s.hostBoot==s.joinBoot||!s.sequence||!s.run||!s.encounter||!s.spawner||(!s.look&&!(s.sourceId&&s.targetId&&s.sourceGeneration))||!Valid(s.pose))return false;

@@ -140,8 +140,32 @@ def empty():
                 eligibleSteps=0, unsignedStepsOver1m=0, signedStepsOver1m=0, glideStarts=0)
 
 
-def motion_rows(cap, keys, sid, quantile):
+def finisher_returns(status):
+    windows = defaultdict(list)
+    history = status.get("enemies", {}).get("playerMeleeHistory", [])
+    releases = status.get("bystanderPairFrames", {}).get("finisherRelease", {}).get("rows", [])
+    for r in releases:
+        matches = {tuple(h.get(k) for k in ("hostBoot","guestBoot","run","encounter","spawner","occurrence","hostId","guestId"))
+                   for h in history if h.get("event")=="copy-end-received" and h.get("episode")==r.get("episode")
+                   and h.get("wireSerial")==r.get("endWire")}
+        if len(matches)==1 and r.get("placementSucceeded") and r.get("frame"):
+            windows[matches.pop()].append((r["frame"],r.get("convergedMs")))
+    return windows
+
+
+def drift_class(draw, label, returns):
+    if any(first <= draw.frame and 0 <= (draw.us-start)/1000 <= duration for first,start,duration in returns):
+        return "after signed finisher"
+    if label in ("death","melee","in cover"):
+        return label
+    if label in ("combat moving","idle or patrol","alert or search"):
+        return "free movement candidate"
+    return "other or unknown"
+
+
+def motion_rows(cap, keys, sid, quantile, releases=None, positions=None):
     rows = {name:empty() for name in ("all", *STATES)}
+    classes = {name:empty() for name in ("free movement candidate","in cover","melee","after signed finisher","death","other or unknown")}
     coverage, jumps, gaps = [], [], []
     reasons = {"host":Counter(), "guest":Counter()}
     behavior_names = {int(sid(n)):label for n,label in (
@@ -154,6 +178,11 @@ def motion_rows(cap, keys, sid, quantile):
         glides[g["target"]].append(g)
     for key in sorted(keys):
         references = {host:Reference(motion.latest(cap.draws[key][host])) for host in (True,False)}
+        def shown(draw):
+            return positions.get((key,draw.segment,draw.gen,draw.frame),draw.rig) if positions is not None else draw.rig
+        starts = dict((releases or {}).get(key, []))
+        returns = [(d.frame,d.us,starts[d.frame]) for d in references[False].rows
+                   if d.frame in starts and starts[d.frame] is not None and starts[d.frame]>=0]
         clock = clocks.get(key[:4]) if all(key[6:]) else None
         counts = Counter()
         steps = defaultdict(list)
@@ -169,6 +198,9 @@ def motion_rows(cap, keys, sid, quantile):
             for d in local.rows:
                 name = state(d, prev, local, behavior_names)
                 selected = (rows["all"], rows[name])
+                if not host:
+                    selected += (classes[drift_class(d, name, returns)],)
+
                 timing = fit.host_time(d.us,d.segment) if fit else None
                 drawn = local.visible(d)
                 match = peer.at(*timing) if drawn and timing else None
@@ -187,7 +219,7 @@ def motion_rows(cap, keys, sid, quantile):
                     continue
                 glide_states[d.segment,d.gen,d.frame] = name
                 if match:
-                    pos = math.dist(d.rig,match[0])
+                    pos = math.dist(shown(d),match[0])
                     yaw = peer.facing(timing[0])
                     for row in selected:
                         row["pairedDraws"] += 1
@@ -201,18 +233,18 @@ def motion_rows(cap, keys, sid, quantile):
                 if prev is not None and local.continuous(prev,d):
                     for row in selected:
                         row["eligibleSteps"] += 1
-                    step = math.dist(prev.rig,d.rig)
+                    step = math.dist(shown(prev),shown(d))
                     if step > 1:
-                        signed = bool(match and math.dist(d.rig,match[0]) <= .30 and any(
-                            prev.us <= e["us"] <= d.us and math.dist(d.rig,e["target"]) <= .30
+                        signed = bool(match and math.dist(shown(d),match[0]) <= .30 and any(
+                            prev.us <= e["us"] <= d.us and math.dist(shown(d),e["target"]) <= .30
                             for frame in (prev.frame,d.frame) for e in steps.get((d.segment,d.gen,frame), [])))
                         for row in selected:
                             row["signedStepsOver1m" if signed else "unsignedStepsOver1m"] += 1
                         jumps.append(dict(target=key,frame=d.frame,state=name,metres=step,signed=signed))
                     if match and last_match and match[1:] == last_match[1:]:
                         dt = (d.us-prev.us)/1000
-                        a = [v-h for v,h in zip(prev.rig,last_match[0])]
-                        b = [v-h for v,h in zip(d.rig,match[0])]
+                        a = [v-h for v,h in zip(shown(prev),last_match[0])]
+                        b = [v-h for v,h in zip(shown(d),match[0])]
                         for row in selected:
                             row["pairedMs"] += dt
                             for threshold in (2,5):
@@ -223,7 +255,7 @@ def motion_rows(cap, keys, sid, quantile):
             rows["all"]["glideStarts"] += 1
             rows[label]["glideStarts"] += 1
         coverage.append(dict(target=key, hostDraws=counts["host"], guestDraws=counts["guest"]))
-    for r in rows.values():
+    for r in (*rows.values(), *classes.values()):
         for field in ("position","yaw"):
             v = r.pop(field)
             r[field + ("M" if field=="position" else "Deg")] = dict(samples=len(v),p50=quantile(v,.5),
@@ -234,7 +266,7 @@ def motion_rows(cap, keys, sid, quantile):
             r["unsignedStepsOver1m"] = r["signedStepsOver1m"] = None
         if not cap.has_glide_journal or not (r["guestDraws"] or r["glideStarts"]):
             r["glideStarts"] = None
-    return dict(rows=rows, coverage=coverage, unpairedReasons=reasons, steps=jumps,
+    return dict(rows=rows, driftClasses=classes, coverage=coverage, unpairedReasons=reasons, steps=jumps,
                 largestDrawGaps=gaps)
 
 
@@ -341,11 +373,11 @@ def score(cap, statuses, births, target, sid, quantile):
     keys = {key for key in births.human_evidence if births.get(key)=="human"}
     if not keys:
         return None
-    result = motion_rows(cap, keys, sid, quantile)
+    guest = next((s for s in statuses.values() if s.get("role")=="guest"),{})
+    result = motion_rows(cap, keys, sid, quantile, finisher_returns(guest))
     result.update(identity=[dict(target=k,basis=births.human_evidence[k]) for k in sorted(keys)],
                   processes={k:[s.get("processId"),s.get("processCreationFiletime")] for k,s in statuses.items()},
                   combat=combat(statuses,keys,target), issues=cap.issues)
-    guest = next((s for s in statuses.values() if s.get("role")=="guest"),{})
     journal = guest.get("enemyMotion",{})
     result["writerCalls"] = journal.get("writerCalls",{}).get("byArchetype",{}).get("human")
     corrections = guest.get("enemies",{}).get("motionCorrections",{}).get("byArchetype",{}).get("human",{})
@@ -383,6 +415,15 @@ def markdown(result):
                r["pairedMs"]/1000,*[None if r[f"over{t}Ms"] is None else r[f"over{t}Ms"]/1000 for t in (2,5)],
                r["unsignedStepsOver1m"],r["glideStarts"]]
         out.append("| "+" | ".join(map(fmt,cells))+" |")
+    if "driftClasses" in result:
+        out.extend(["", "### Human position gap by activity", "",
+                    "| Guest activity | Paired s | p50 / p90 m | >2 m s | >5 m s | Unsigned steps >1 m |",
+                    "|---|---:|---:|---:|---:|---:|"])
+        for label, r in result["driftClasses"].items():
+            p = r["positionM"]
+            times = [None if r[k] is None else r[k]/1000 for k in ("over2Ms","over5Ms")]
+            out.append("| " + " | ".join(map(fmt, [label,r["pairedMs"]/1000,pair(p["p50"],p["p90"]),*times,r["unsignedStepsOver1m"]])) + " |")
+        out.append("After signed finisher covers the identified victim during the displayed player’s measured END blend.")
     writers=result["writerCalls"]
     if writers is None:
         out.extend(["", "The guest did not record human writer dispositions."])
@@ -422,4 +463,17 @@ def markdown(result):
             joined=" / ".join(str(j.get(k,0)) for k in ("matching","different","unavailable"))
             target=item["target"]
             out.append(f"| {target[2]}.{target[3]} / {target[4]}.{target[5]} | {counts} | {joined} | {item['root'].get('allThree',0)} |")
+    if "defaultPresentation" in result:
+        stance, anchors, jobs = Counter(), Counter(), Counter()
+        for item in result["defaultPresentation"]["occurrences"]:
+            stance.update(item.get("coverStance", {}))
+            anchors.update(item.get("cover", {}))
+            jobs.update(item.get("hostCoverGuestJobs", {}))
+        if stance:
+            out.extend(["", "### Cover on matched human draws", "",
+                        "| Guest stance during host cover | Draws |", "|---|---:|"])
+            for value in ("in", "out", "unknown"):
+                out.append(f"| {value} | {stance[f'host in, guest {value}']} |")
+            out.append(f"Matching anchor and facing on both seats: {anchors['matching anchor and facing']} draws.")
+            out.append("Guest animation during host cover: " + ", ".join(f"{v} {k}" for k,v in sorted(jobs.items())) + ".")
     return out

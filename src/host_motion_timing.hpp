@@ -92,6 +92,10 @@ struct Handback {
     Pose drawn{},origin{};
     bool pending{},active{};
     unsigned started{},finished{},cut{},large{},missing{};
+    bool CanResume(Time frame,Time now,const Pose& target)const{
+        return drawFrame&&drawFrame+1==frame&&now>=drawUs&&now-drawUs<=FreshUs&&
+            Distance(drawn,target)<=Speed*.085&&Angle(drawn,target)<=Turn*.085;
+    }
     void Stop(){if(active)++cut;active=pending=false;}
     void Forget(){Stop();drawFrame=drawUs=0;}
     void Draw(Time frame,Time now,const Pose& p){
@@ -155,7 +159,7 @@ struct Playback {
         if(!protectedOwner)clock.ClearClips();
         protectedOwner=returning;
     }
-    Choice Select(History& history,Time frame,Time present,Time now){
+    Choice Select(History& history,Time frame,Time present,Time now,bool boundedReturn=false){
         canConfirm=false;selectionUs=now;
         if(protectedOwner){handback.pending=true;protectedOwner=false;}
         const auto* latest=history.Latest();
@@ -166,6 +170,7 @@ struct Playback {
         auto selected=history.AtCapture(static_cast<std::uint32_t>(t),now);
         Pose result{};atSelection=handback;
         if(!handback.Apply(frame,now,selected.pose,result)){
+            if(boundedReturn){protectedOwner=true;return {};}
             selected=history.Draw(latest->received,now);
             // Resume from the corrected moment. Do not step back to the buffer.
             clock.play=clock.latest;
