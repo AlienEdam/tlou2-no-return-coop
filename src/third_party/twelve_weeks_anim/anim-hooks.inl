@@ -150,6 +150,7 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
                         _InterlockedExchange(&rep.rxReleased, 0);
                         rep.rxReacquire = 0;
                     }
+                    if(misses)misses->published=true;
                     return hdr;                                    // replayed; skip original
                 }
             }

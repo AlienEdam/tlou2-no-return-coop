@@ -1108,7 +1108,10 @@ std::string standalone::partner_clips::Status(){
            <<"\",\"ownerMove\":\""<<std::setw(16)<<k.move<<"\",\"ownerAction\":"<<std::dec<<k.action
            <<",\"route\":\""<<(k.route==Route::Role?"role":k.route==Route::Face?"face":"body")
            <<"\",\"package\":\""<<nr_clip_miss::PackageName(package)<<"\",\"count\":"<<r.count
-           <<",\"firstTick\":"<<r.first<<",\"lastTick\":"<<r.last<<",\"heldDraws\":"<<r.held<<",\"recoveredDraws\":"<<r.recovered<<'}';
+           <<",\"lastLookup\":\""<<k.lookup<<"\",\"lastOwnerRig\":\""<<std::hex<<std::setw(8)<<k.ownerRig<<"\""<<std::dec
+           <<",\"firstTick\":"<<r.first<<",\"lastTick\":"<<r.last<<",\"heldDraws\":"<<r.held<<",\"recoveredDraws\":"<<r.recovered
+           <<",\"publishedWithMissingLayer\":"<<r.published<<",\"overlayBaseCopied\":"<<r.overlayCopied
+           <<",\"optionalModifierSkipped\":"<<r.modifierSkipped<<",\"requiredOutputMissing\":"<<r.baseRequired<<'}';
     }
     out<<"]}";return out.str();
 }

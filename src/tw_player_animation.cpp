@@ -128,7 +128,8 @@ Tables ReplayTables(uintptr_t actor,uintptr_t jobSkeleton){
     std::lock_guard lock(resources);
     return Overrides(peerTables,mine);
 }
-uintptr_t PartnerBody(uintptr_t actor,uintptr_t ac,uintptr_t skeleton,uint64_t clip,uint32_t source){
+uintptr_t PartnerBody(uintptr_t actor,uintptr_t ac,uintptr_t skeleton,uint64_t clip,uint32_t source,const char*& reason){
+    reason="binding unavailable";
     if(!actor||!skeleton||!source||!clip)return 0;
     const auto instance=Rd<uintptr_t>(actor+0x1c0);
     const auto generation=Rd<uint32_t>(actor+0x94);
@@ -142,9 +143,12 @@ uintptr_t PartnerBody(uintptr_t actor,uintptr_t ac,uintptr_t skeleton,uint64_t c
             hierarchy==Rd<uintptr_t>(skeleton+0x50);
     };
     if(!hierarchyId||!generation||!current())return 0;
+    reason="no compatible layer table";
     const auto from=[&](uintptr_t table){
         const auto art=nr_player_assets::Clip(table,clip);
         const auto data=art?Rd<uintptr_t>(art+0x38):0;
+        if(art)reason=data?"resident candidate incompatible or rebound":"asset data unavailable";
+        else if(reason==std::string_view("no compatible layer table"))reason="name absent from searched layers";
         return data&&Rd<uint32_t>(art+0x50)==source&&Rd<uint32_t>(data+4)==hierarchyId&&
             Rd<uint16_t>(data+0x22)>=2&&current()?art:uintptr_t{};
     };
@@ -168,7 +172,7 @@ uintptr_t PartnerBody(uintptr_t actor,uintptr_t ac,uintptr_t skeleton,uint64_t c
 }
 // The same facial command can select different clips on different rigs. Dynamic
 // stream chunks can also be absent from every registered table on this PC.
-bool FaceClip(uintptr_t actor,uintptr_t skel,uintptr_t /*table*/,uint64_t name,uint32_t source,float& phase,uintptr_t& clip,bool& effectlessFaceChunk){
+bool FaceClip(uintptr_t actor,uintptr_t skel,uintptr_t /*table*/,uint64_t name,uint32_t source,float& phase,uintptr_t& clip,bool& effectlessFaceChunk,const char*& reason){
     effectlessFaceChunk=false;
     auto track=nr_player_face::FindTrack(name);
     if(!track)return false;
@@ -206,6 +210,8 @@ bool FaceClip(uintptr_t actor,uintptr_t skel,uintptr_t /*table*/,uint64_t name,u
     };
     const auto selected=nr_player_face::Resolve(track,bank,source,phase,nullptr,&TwLookupExact,describe,local);
     clip=selected.pointer;
+    if(!clip)reason=!bank?"no matching face rig":!stream?"no matching face stream":
+        source!=stream->space?"different face stream namespace":"no accepted face variant";
     if(clip)phase=selected.phase;
     if(stream){
         // A numbered face chunk without events changes identity about once per

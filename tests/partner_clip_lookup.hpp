@@ -9,6 +9,24 @@ struct Table {uintptr_t type{0xabcde},asset{};};
 inline void* __fastcall Lookup(uintptr_t table,void* out,uint64_t){
     Put(reinterpret_cast<uintptr_t>(out)+16,reinterpret_cast<Table*>(table)->asset);return out;
 }
+// A real capture/ingest/draw fixture. Slot zero advances on a resident body.
+// A second clip feeds both in-place foot IK and a blend into the main pose.
+inline std::array<std::uint8_t,128> optionalArt{};
+inline uintptr_t __fastcall Layered(uintptr_t ac,uintptr_t ctx,uintptr_t descriptor){
+    auto header=Stock(ac,ctx,descriptor);
+    if(ac!=Address(owner->control))return header;
+    auto start=reinterpret_cast<std::uint32_t*>(header)-1;
+    start[1]=2;
+    const std::array<std::uint32_t,24> tail{
+        0x60007,0,0,0,1,0,
+        0xa0019,0,0x9eb0b934,0xae11f3fb,0,0,0,1,0,0,
+        0x60008,0,1,0,0,0x3f000000,0x20004,0};
+    std::copy(tail.begin(),tail.end(),start+8);
+    Put(Address(start[10]),Address(optionalArt));
+    Put(descriptor+12,Read<unsigned>(descriptor+12)+22u);
+    return header;
+}
+struct ArchivedLayer { unsigned seat; std::uint64_t clip; unsigned space; };
 inline void Run(){
     const auto game=native_join::native::game;
     const auto lookup=nr_player_assets::engine.lookup;
@@ -75,6 +93,60 @@ inline void Run(){
         draw(clipName,source);
         Put(Address(entries)+0x34,uint8_t{0});
         Require(draw(target,space)==seed,"disabled layer is not a resident source");
+        const ArchivedLayer layers[]{
+                {0,0x7d49163cb9a3bea6ULL,0xaa644c88u},
+                {0,0x867e16789f8c0921ULL,0xaa644c88u},
+                {0,0x72b3c84edb83326bULL,0x2696d0b4u},
+                {0,0x8b07f23d73c931faULL,0x2696d0b4u},
+                {0,0x17df8467b369d21bULL,0xaa644c88u},
+                {0,0x96df57b9be41aa53ULL,0xaa644c88u},
+                {0,0xa50bb425739c2aebULL,0xaa644c88u},
+                {0,0xb4254d1287017aa3ULL,0xaa644c88u},
+                {0,0x4b67f8ed34c773e3ULL,0xaa644c88u},
+                {0,0x9c0c0d92324699fbULL,0xaa644c88u},
+                {0,0xd116939d56da81ebULL,0xaa644c88u},
+                {0,0xd116949d56da839eULL,0xaa644c88u},
+                {0,0xd116959d56da8551ULL,0xaa644c88u},
+                {1,0x7057e3f4b131d19eULL,0x4f0cc758u},
+                {1,0x1520e229e6fefa31ULL,0x4f0cc758u},
+                {1,0x09ff83d26fba10c4ULL,0x4f0cc758u},
+                {1,0x6af84ef305754037ULL,0x4f0cc758u},
+                {1,0xfa92bc7e413849e2ULL,0x4f0cc758u},
+                {1,0xfa92bb7e4138482fULL,0x4f0cc758u},
+                {1,0x9b3ff3249902bd70ULL,0x4f0cc758u},
+                {1,0x2d51766fd32b43f9ULL,0x62a02cc0u},
+                {1,0x7fc4294c80b1ff07ULL,0x62a02cc0u},
+                {1,0xcd14ccc1b4c91bf5ULL,0x4f0cc758u},
+                {1,0x45ae60e281f552cfULL,0x4f0cc758u},
+                {1,0x2d19e094b560fcc1ULL,0xaa644c88u},
+                {1,0x2d19dd94b560f7a8ULL,0xaa644c88u},
+                {1,0x2d19de94b560f95bULL,0xaa644c88u},
+        };
+        for(const auto& recorded:layers){
+            if(recorded.seat!=seat)continue;
+            Put(Address(optionalArt)+0x18,recorded.clip);
+            Put(Address(optionalArt)+0x50,recorded.space);
+            for(bool retry:{false,true}){
+                pc::resolve=retry;
+                clipPhase=0.1f+0.01f*(seq%60);
+                Put(Address(owner->clip)+0x18,clipName);
+                Put(Address(owner->clip)+0x50,source);
+                local.Clear();remote.Clear();++seq;
+                players::CreateFrame(false,Address(owner->object),Address(owner->control),Address(owner->ctx),Address(local.descriptor),Layered);
+                auto packet=players::CaptureFrame(seq,4000+seq*17);
+                Require(players::IngestFrame(Address(puppet->object),seq,packet,4000.+seq*17),"archived clip layered input");
+                players::StateAlive(true);
+                players::CreateFrame(true,Address(puppet->object),Address(puppet->control),Address(puppet->ctx),Address(remote.descriptor),Stock);
+                const auto pos=remote.Find(7);
+                Require(pos>=0 && Read<uintptr_t>(Address(remote.words[pos+2]))==seed &&
+                    std::abs(std::bit_cast<float>(remote.words[pos+5])-clipPhase)<0.002f &&
+                    remote.Find(0x19)<0 && remote.Find(0x0f)>=0,
+                    "missing auxiliary IK and blend inputs preserve the newly received body phase");
+            }
+        }
+        pc::resolve=true;
+        draw(clipName,source);
+        clipPhase=0;
         Body moved(Read<unsigned>(Address(puppet->object)+0x94),source);
         Body* prior=puppet;puppet=&moved;handle[1]=Address(moved.object);Put(Address(moved.object)+0x80,Address(handle));
         players::ApplyFrame(Address(moved.object),nullptr,0);
@@ -88,6 +160,16 @@ inline void Run(){
         Put(Address(puppet->control)+0x20,0u);Put(Address(puppet->control)+0x28,uintptr_t{});
         Put(Address(puppet->object)+0x80,uintptr_t{});
     }
+    pc::Journal aggregation;
+    pc::Observation observation{};
+    observation.key.clip=123;observation.key.source=42;observation.missing=true;
+    for(unsigned tick=1;tick<=13049;++tick){
+        observation.key.action=tick;
+        aggregation.Add(&observation,1,tick,false,true);
+    }
+    Require(aggregation.used==1 && !aggregation.dropped && aggregation.rows[0].published==13049 &&
+            aggregation.rows[0].key.action==13049,"repeat clip aggregation across signed actions");
+    std::cout<<"PASS r378 archived partner clip identities with lookup off and on, missing secondary IK and overlay, advancing body and journal aggregation\n";
     pc::resolve=false;standalone::finisher_presentation::noEmptyPose=false;
     players::BindFrameSeats(nullptr);players::ResetFrames();players::FrameStart();players::InstallFrames(0);
     nr_player_assets::engine.lookup=lookup;native_join::native::game=game;owner=puppet=nullptr;
