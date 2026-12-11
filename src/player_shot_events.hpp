@@ -1,5 +1,6 @@
 #pragma once
 #include "player_shot_wire.hpp"
+#include "gunfire_audio.hpp"
 #include "audio_identity.hpp"
 #include <atomic>
 #include <list>
@@ -94,6 +95,10 @@ class Channel {
         lastExpiry_=now;
         in_.remove_if([&](const In& e){
             if(LocalObservationAge(now,e.arrived)<=Lifetime(e.event.kind)-e.age)return false;
+            if(e.event.kind==Kind::Fire)
+                gunfire_audio::journal.Note({e.event.cue,0,0,gunfire_audio::Route::Fire,gunfire_audio::Bank::Unknown,e.event.style},gunfire_audio::Result::Expired);
+            if(e.event.kind==Kind::Sound)
+                gunfire_audio::journal.Note({e.attempt.observedWeapon,e.event.cue,e.attempt.issuedCue,gunfire_audio::Route::SoundExpiry},gunfire_audio::Result::Expired);
             ++Stats(e.event.kind).expired;--inUsed_[Traffic(e.event.kind)];return true;
         });
         out_.remove_if([&](const Out& e){
@@ -336,7 +341,7 @@ public:
             const auto& c=counts_[i];out<<",\""<<names[i]<<"\":{\"captured\":"<<c.captured.load()<<",\"received\":"<<c.received.load()
                 <<",\"played\":"<<c.played.load()<<",\"failed\":"<<c.failed.load()<<",\"expired\":"<<c.expired.load()<<"}";
         }
-        out<<",\"datagramsSent\":"<<sent_.load()<<",\"duplicates\":"<<duplicates_.load()<<",\"refused\":"<<refused_.load()<<",\"full\":"<<full_.load()<<"}";
+        out<<",\"datagramsSent\":"<<sent_.load()<<",\"duplicates\":"<<duplicates_.load()<<",\"refused\":"<<refused_.load()<<",\"full\":"<<full_.load()<<gunfire_audio::journal.Fields()<<"}";
         return out.str();
     }
 };

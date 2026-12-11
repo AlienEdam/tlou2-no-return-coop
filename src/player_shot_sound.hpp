@@ -20,6 +20,12 @@ inline bool ListenerCue(Id cue){
     const auto* route=nr_feedback::WeaponRoute(cue);
     return route&&route->spatial[0]&&std::find(std::begin(route->spatial),std::end(route->spatial),cue)==std::end(route->spatial);
 }
+inline Id ReplicaCue(Id source){
+    const auto legacy=nr_feedback::ThirdPersonShot(source);
+    if(legacy!=source||!ListenerCue(source))return legacy;
+    // A table-backed listener mix without an older mapping gets its authored spatial cue.
+    return nr_feedback::WeaponRoute(source)->spatial[0];
+}
 inline bool DischargeSite(Ptr caller){return caller==0x118457b||caller==0x118487e;}
 inline bool KeepConstructor(Ptr caller,Id cue){return cue&&(caller==0x1184570||caller==0x1184873||Named(cue));}
 inline constexpr Id MuzzleMs=28,SourceLife=350;

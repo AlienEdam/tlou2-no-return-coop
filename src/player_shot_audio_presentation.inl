@@ -41,9 +41,17 @@ shot::Presentation PresentPlayerShot(const shot::Event& event,Ptr peer,shot::Sou
     const auto now=GetTickCount64();
     const auto ctx=shot::channel.Current(now);const auto bodies=shot::channel.Bodies(now);
     if(!ctx.Fresh(now)||Resolve(bodies.remote)!=peer||!Resolve(bodies.local)||bodies.local==bodies.remote)return Result::Pending;
+    if(!attempt.weaponSampled){
+        attempt.observedWeapon=ObservedWeapon(bodies.remote,peer);
+        attempt.weaponSampled=true;
+    }
+    auto record=[&](ga::Route route,SoundState state,float distance=-1.f){
+        ga::journal.Note({attempt.observedWeapon,event.cue,attempt.issuedCue,route},ProbeResult(state),distance);
+    };
     if(!attempt.entry){
         SoundToken stock;
-        const auto matchedSound=MatchShot(ctx,bodies.remote,event.cue,now,false,stock);
+        const auto matchedSound=MatchShot(ctx,bodies.remote,event.cue,now,false,stock,attempt.issuedCue);
+        if(matchedSound!=SoundState::Failed){attempt.stockCredit=true;record(ga::Route::StockCredit,matchedSound);}
         if(matchedSound==SoundState::Ready)return Result::Played;
         if(matchedSound==SoundState::Pending){attempt.entry=stock.entry;attempt.generation=stock.generation;return Result::Pending;}
     }
@@ -54,15 +62,27 @@ shot::Presentation PresentPlayerShot(const shot::Event& event,Ptr peer,shot::Sou
     const auto saved=GetLastError();const auto previous=replaying;replaying=true;
     const auto banks=gun::For(event.cue);
     const bool ready=gun::Advance(banks,attempt,
-        [](Ptr entry,unsigned generation){return r20_melee_audio::Readiness(SoundToken{entry,generation}.State(),true);},
+        [&](Ptr entry,unsigned generation){
+            const auto state=r20_melee_audio::Readiness(SoundToken{entry,generation}.State(),true);
+            if(state!=SoundState::Pending)record(attempt.stockCredit?ga::Route::StockCredit:
+                attempt.actorEmitter?ga::Route::RelayActor:ga::Route::RelayWorld,state);
+            return state;
+        },
         [&](Id cue,bool onActor,Ptr& entry,unsigned& generation){
-            if(!onActor&&!world)return SoundState::Failed;
-            if(Resolve(bodies.remote)!=peer)return SoundState::Failed;
+            attempt.issuedCue=cue;attempt.actorEmitter=onActor;attempt.stockCredit=false;
+            const auto route=onActor?ga::Route::RelayActor:ga::Route::RelayWorld;
+            if((!onActor&&!world)||Resolve(bodies.remote)!=peer){record(route,SoundState::Failed);return SoundState::Failed;}
             auto* actor=reinterpret_cast<void*>(peer);SoundToken token;
             const auto state=InvokeCue(cue,onActor?actor:nullptr,0,onActor?2u:0u,onActor?nullptr:&frame,actor,false,token);
+            gun::Point listener{},emitter=point;float distance=-1.f;
+            if((!onActor||GunPoint(peer,emitter))&&GunPoint(Resolve(bodies.local),listener)){
+                for(size_t i=0;i<3;++i)emitter[i]-=listener[i];
+                distance=std::sqrt(shot::Squared(emitter));
+            }
+            record(route,state,distance);
             entry=token.entry;generation=token.generation;
             if(state!=SoundState::Failed){
-                NoteShot(ctx,bodies.remote,event.cue,now,true,token,state);
+                NoteShot(ctx,bodies.remote,event.cue,now,true,token,state,cue);
                 if(state==SoundState::Pending)++gunPending;
             }
             return state;

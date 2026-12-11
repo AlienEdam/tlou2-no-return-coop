@@ -1,5 +1,7 @@
 # Status
 
+Partner gunfire uses the held replica weapon and its authored spatial cue when the legacy mapping would select a listener-only mix. In playerGunfire.weaponAudio, compare the owner descriptor, receiver constructor, stock sound credit and relay attempts. Weapon and cue IDs are hexadecimal strings. The constructor records its original cue and whether the verified weapon settings returned a player cue. Other routes leave that field null. A zero weapon ID means the selected item could not be verified. A relay row identifies the receiver's selected item on its first eligible attempt. Process readiness and audibility are scored separately in paired play.
+
 With `RescueHostDecides=1` on both peers, the host checks a reserved rescue press against the helper’s signed pose and the stock rescue rules. With `GrabKillRelay=1` on the host, a numbered notice can settle a returned lethal guest shot whose health and debit counters stayed unchanged. Both options default to zero. The recorded press and headshot have offline replay coverage. Three-role rescue playback and paired death credit await LAN play.
 
 Partner clip misses are listed in partnerMissingClipDetails with source and receiving skeletons, package, available signed move or episode and the held and recovered draw counts. PartnerClipResolve=1 retries ordinary body misses on the displayed partner tables with source and hierarchy checks. Its default is 0. The human melee trace counts watched begin and alignment entries during stock selection. The effect in paired play remains open.
