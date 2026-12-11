@@ -235,6 +235,18 @@ inline bool ObservedSkin(Ptr base,const Source& src,Ptr frame,hit_visuals::Skin&
 }
 inline auto candidatePose=ReadPose;
 inline auto candidateClock=GetTickCount64;
+inline std::array<unsigned,4> ProducerSites(Ptr base){
+    void* frames[16]{};
+    const auto count=CaptureStackBackTrace(0,16,frames,nullptr);
+    std::array<unsigned,4> sites{};
+    std::size_t n=0;
+    for(unsigned i=0;i<count&&n<sites.size();++i){
+        const auto pc=reinterpret_cast<Ptr>(frames[i]);
+        if(pc>base&&pc-base<0x3000000)sites[n++]=static_cast<unsigned>(pc-base);
+    }
+    return sites;
+}
+inline auto candidateProducer=ProducerSites;
 inline Particle* __fastcall SpawnHook(Ptr manager,Particle* out,const Frame* frame,Id group,const Particle* owner,const void* opts,
                                       const char* file,unsigned line){
     const DWORD incoming=GetLastError();
@@ -281,6 +293,8 @@ inline Particle* __fastcall SpawnHook(Ptr manager,Particle* out,const Frame* fra
         if(!group||now>hit_visuals::watchUntil.load(std::memory_order_acquire))return direct();
         Pose pose{};
         const bool located=candidatePose(base,reinterpret_cast<Ptr>(frame),pose);
+        Particle spawnOwner{};
+        if(located&&owner&&!identity::Read(reinterpret_cast<Ptr>(owner),spawnOwner))spawnOwner={};
         auto* result=direct();const DWORD error=GetLastError();
         Particle h{};
         if(out&&result==out)identity::Read(reinterpret_cast<Ptr>(out),h);
@@ -288,7 +302,8 @@ inline Particle* __fastcall SpawnHook(Ptr manager,Particle* out,const Frame* fra
         sample.tick=now;sample.world={pose.point[0],pose.point[1],pose.point[2]};sample.rotation=pose.rotation;
         sample.caller=returnSite>=base&&returnSite-base<0x3000000?returnSite-base:0;
         sample.nativeLine=int(line);sample.returnedOut=out&&result==out;
-        hit_visuals::NearbySpawn(sample,located);
+        sample.ownerSlot=spawnOwner.slot;sample.ownerGeneration=spawnOwner.generation;
+        hit_visuals::NearbySpawn(sample,located,[base]{return candidateProducer(base);});
         SetLastError(error);return result;
     }
     const auto saved=GetLastError();
