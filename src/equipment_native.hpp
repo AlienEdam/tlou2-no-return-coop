@@ -52,7 +52,6 @@ struct OwnerSampleKey {
 };
 #include "physical_inventory_trace.inl"
 inline Sample Capture(mem::Handle seat,std::uint64_t look,std::uint32_t character,native_join::Place place,std::uint64_t now){
-    physical_trace::Sample(place,now);
     static OwnerSampleKey lastKey{};static std::uint64_t sampled{};static Sample last{};
     const auto actor=mem::Resolve(seat);
     std::uintptr_t inventory{},component{};

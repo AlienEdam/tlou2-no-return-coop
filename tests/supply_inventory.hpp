@@ -46,18 +46,20 @@ inline void Supply(){
     fixture::Body physical(900,12),replica(901,13);
     alignas(16) std::array<Id,4> seats{};physical.Bind(At(seats),0);replica.Bind(At(seats),16);
     native_join::native::game=At(seats)-0x41227b0;
-    const auto* input=std::getenv("NR_SUPPLY_DROP_STOCK");
+    wchar_t input[32768]{};
+    const auto length=GetEnvironmentVariableW(L"NR_SUPPLY_DROP_STOCK",input,static_cast<DWORD>(std::size(input)));
+    Need(length<std::size(input),"stock archive path fits the Windows path buffer");
     std::vector<char> module;
-    if(input){
+    if(length){
         std::ifstream file(input,std::ios::binary);module.assign(std::istreambuf_iterator<char>(file),{});
         Need(module.size()>0x2f70,"archived Assault supply script available");
     }
-    for(bool host:{true,false}){
+    for(bool ammunition:{true,false})for(bool host:{true,false}){
         Link(host);
         Need(!l::catalog.Personal(),"ordinary r385 loot offer keeps shared claims");
         auto offer=l::Encode(f::Signer(),{l::Type::PersonalOffer,{},f::peers,!host});
         l::Receive(f::Signer(),offer);Need(l::catalog.Personal(),"signed per-player support");
-        const auto name=host?supply::Ammo[2]:supply::Materials[1];
+        const auto name=ammunition?supply::Ammo[2]:supply::Materials[1];
         Object item(802,4,0,false,name);
         Args a{host?hostRoll:guestRoll,l::Scavenge};
         supply::Spawn from{f::room,f::peers,name};
@@ -65,7 +67,7 @@ inline void Supply(){
             std::array<Id,12> fn{};std::array<Id,3> frame{};std::array<Id,3> args{name,17,0};
             std::memcpy(fn.data(),module.data()+0x1560,80);
             fn[0]=reinterpret_cast<Id>(module.data()+0x15b0);fn[1]=reinterpret_cast<Id>(module.data()+0x2d78);
-            frame[0]=host?0xa2:0x1ff;frame[1]=At(fn);frameAddress=At(frame);
+            frame[0]=ammunition?0xa2:0x1ff;frame[1]=At(fn);frameAddress=At(frame);
             from=supply::Begin(args.data(),Has,Get);Need(from.spawner==name,"real stock script and post-call PC");
             ++frame[0];Need(!supply::Begin(args.data(),Has,Get).spawner,"next VM instruction cannot claim a spawn");
         }

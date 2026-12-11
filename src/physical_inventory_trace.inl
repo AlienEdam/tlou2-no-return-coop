@@ -59,13 +59,17 @@ inline void Sample(native_join::Place place,Id now){
 }
 template<class Call> bool Around(const char* writer,Call call){
     if(!enabled.load(std::memory_order_relaxed))return call();
+    const auto entryError=GetLastError();
     const auto before=Snapshot();
+    SetLastError(entryError);
     const bool ok=call();
+    const auto stockError=GetLastError();
     auto after=Snapshot();
     if(before.valid&&after.valid&&before!=after){
         const auto now=GetTickCount64();
         owners.Add(now,before,true);after.writer=writer;owners.Add(now,after,false);
     }
+    SetLastError(stockError);
     return ok;
 }
 }

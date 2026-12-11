@@ -74,7 +74,8 @@ inline bool Claim(Id spawner,Id process){
 }
 inline void End(Spawn s,bool ok,Id* result){
     if(s.observed||!ok||!result||!native_join::native::Read(reinterpret_cast<Id>(result),s.process)||!Named(s.process))return;
-    std::lock_guard lock(mutex);
+    std::unique_lock lock(mutex,std::defer_lock);
+    if(s.box){if(!lock.try_lock())return;}else lock.lock();
     if(!Current(s))return;
     if(s.box){
         inventory_trace::Resource row{{s.room.node,s.room.sub,s.room.start},inventory_trace::Action::SupplyBoxSpawn};
