@@ -878,6 +878,7 @@ void TestInfectedClipBanks();
 #include "failed_encounter_camera.hpp"
 #include "signed_knife_chain.hpp"
 #include "signed_flinch.hpp"
+#include "engaged_interrupt.hpp"
 #include "signed_occupancy.hpp"
 #include "owner_contact_evidence.hpp"
 #include "partner_grab_prompt.hpp"
@@ -1506,6 +1507,7 @@ int main(int argc,char** argv){
             r109_dodge_merge_tests::Run();
             r118_dodge_world_tests::Run();
             r120_dodge_authority::Run();
+            engaged_tests::Run();
             std::cout<<"PASS r92 signed dodge travel on both observers and all three r86 Jackson dodges\n";return 0;
         }
         if(argc==3&&std::string_view(argv[1])=="runner-approach-json"){

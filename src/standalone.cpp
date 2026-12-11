@@ -83,6 +83,7 @@
 #include "coop_revive_game.hpp"
 #include "runner_trace.hpp"
 #include "melee_trace_client.hpp"
+#include "engaged_native.hpp"
 
 extern "C" {
     void NrLandingSelectionEntry();
@@ -1308,6 +1309,9 @@ DWORD WINAPI RunWorker(void* module) {
         std::ifstream encounterIni(folder/L"NoReturnCoopEncounters.ini",std::ios::binary);
         encounter_scaling::configured=encounter_scaling::Parse(encounterIni);
         const auto iniPath=folder/L"NoReturnStandalone.ini";
+        engaged::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"EngagedNoInterrupt",1,iniPath.c_str())!=0;
+        engaged::reactionGate=&engaged::Reaction;
+        engaged::selectionGate=&engaged::Selection;
         guest_combat::terminalGuestDispatch=&lethal_blow::HostShot;
         terminal_finisher::probePhysical=[](std::uintptr_t body,std::uint64_t id,terminal_finisher::PhysicalWitness* witness){
             return enemies::FinisherPhysical(peer_death_damage::Identify(body,id),witness);

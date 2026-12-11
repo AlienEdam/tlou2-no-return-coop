@@ -2,6 +2,14 @@
 
 The physical inventory trace records stock brick and bottle quantities, live item handles, the long-holster unlock and local slot assignments across travel. Compare both seats through an upgrade and a failed pickup. Assault supply-drop contents have a local ownership path for updated peers. Opening and collection on both PCs await play validation.
 
+When both seats enable EngagedNoInterrupt, the host assigns each signed infected fight to its engaged player. Other-player melee damage remains active. A stock killing finisher can take over, and shooting or hitting a grabber still reaches the stock grab-release path. Paired gameplay verification is open.
+
+The r385 guest crash after a host grab escape reached a paired melee
+continuation with an empty prepared attacker. The continuation now takes the
+game's missing-attacker branch for this case. In paired play, check the guest
+display during the grab and `partnerGrappleRescue.emptyPairedContinuationAttackers`
+after the escape.
+
 Player-attack route alternation is off by default. The diagnostic trace
 switches default on. The three hit-effect tests default off. Use one of
 HitSprayParticle, HitSkinRibbon or HitDripSpawner at a time with the same

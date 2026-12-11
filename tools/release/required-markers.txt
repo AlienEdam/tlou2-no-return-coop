@@ -594,3 +594,6 @@ PASS r387 rescue replay distinguishes facing from distance at the signed press
 PASS r388 physical throwable quantities, absent handles and second holster assignment across travel
 PASS r388 signed Assault supply-drop rewards remain collectible by both physical seats
 PASS r389 invalid ground probe retains same-call origin operands independently of the velocity latch
+PASS r390 empty prepared attacker takes the stock missing-row branch in a paired continuation
+PASS r392 signed host engagement preserves damage, lethal finishers and rescue on both seats
+PASS r392 grabber shot by the other player retains the stock release on both seats

@@ -1,5 +1,6 @@
 #pragma once
 #include "melee_trace.hpp"
+#include "engaged_interrupt.hpp"
 #include "human_melee_hooks.hpp"
 #include "clicker_reaction.hpp"
 #include "gunshot_trace.hpp"
@@ -324,6 +325,11 @@ inline unsigned char TraceHitSelection(clicker_reaction::Sample* sample,U ctl,U 
 }
 inline unsigned char __fastcall HitHook(U ctl,U event,U outA,U outB){
     Call c(TakeHit,ctl,event,outA,outB,_ReturnAddress());
+    bool suppress=false;
+    if(engaged::reactionGate){ErrorState preserve;suppress=engaged::reactionGate(ctl,event);}
+    // Stock accepts a missing reaction event, clears its scratch selection,
+    // releases the controller lock, and returns false without starting an action.
+    if(suppress)return c.Result(Stock<TakeHit,decltype(&HitHook)>()(ctl,0,outA,outB));
     auto* w=clicker_reaction::observing.Get();U body{};
     const auto* shot=gunshot_trace::active.Get();
     const bool watchFinisher=finisher_presentation::ownsDeath&&finisher_presentation::watchHitReaction;

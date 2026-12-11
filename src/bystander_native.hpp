@@ -994,6 +994,20 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
     if(watchRunnerFinish)watchRunnerFinish(game.context,link,scope,now,f,false);
     ObserveClickerStrike(game,link,scope,now,f);
     if(rescuePresenting&&rescuePresenting(scope,s.target))return;
+    const auto ownership=engaged::state.Find(scope,link.host,link.host?s.target.host:s.target.guest,now);
+    if(!ownership.hold&&ownership.terminal&&ownership.ownerHost==link.host&&
+       ownership.target==hits::Target{s.target.spawner,s.target.occurrence,s.target.guest,s.target.host}){
+        if(active.scope==scope&&active.stage.target==s.target){Drop(game,true);handbacks.CancelAction(scope,s);}
+        if(current&&current->frame.move.target==s.target)current.reset();
+        return;
+    }
+    const hits::Target signedTarget{s.target.spawner,s.target.occurrence,s.target.guest,s.target.host};
+    if(!f.released&&s.victim==1&&!ownership.hold&&ownership.ownerHost==link.host&&ownership.target==signedTarget&&
+       engaged::WasRefused(scope,s.ticket.playerWire,signedTarget))return;
+    if(!f.released&&s.victim==1&&pd::SignedFinisher(s.move)){
+        const auto& w=ownership;
+        if(w.target==signedTarget&&engaged::Suppress(w,!link.host,engaged::Input::Finisher,terminal_tracks::Matches(s.clips),false))return;
+    }
     static Id lastPatientScope{};
     if(!f.released&&s.victim==0&&(coop_revive_target::active.load()||lastPatientScope==scope)){
         static std::array<coop_revive_target::RetiredAttack,encounter_join::MaxEnemies> retired{};

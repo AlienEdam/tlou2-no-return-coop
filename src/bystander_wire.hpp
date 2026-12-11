@@ -1,5 +1,8 @@
 #pragma once
 #include "bystander_pair.hpp"
+#include "engaged_interrupt.hpp"
+#include "terminal_tracks.hpp"
+#include "grab.hpp"
 #include "bystander_attack_option.hpp"
 #include "lib/enemy/wire.hpp"
 #include "lib/enemy/pose_wire.hpp"
@@ -152,6 +155,15 @@ class Channel {
     Id scope_{},highest_{},sent_{},lastRetry_{};
     Received latest_{},ack_{};
     std::deque<Received> edges_,incoming_;
+    void Engagement(Id scope,const Frame& frame,Id at,Id now)const{
+        if(!scope||engaged::state.hostScope!=scope)return;
+        const auto& m=frame.move;const auto& t=m.target;
+        const auto grab=r28_grab::Classify(m.enemyMove);
+        using S=engaged::Stage;
+        const auto stage=grab==r28_grab::Phase::Escape?S::Escape:frame.released?S::End:
+            r28_grab::Holds(grab)?S::Hold:m.victim==1&&terminal_tracks::Matches(m.clips)?S::LethalFinisher:S::Pair;
+        engaged::state.Edge(scope,{t.spawner,t.occurrence,t.guest,t.host},hostOwned_,6u+unsigned(!hostOwned_),m.action,stage,at,now);
+    }
     bool Select(Id scope){
         if(!scope||scope<scope_)return false;
         if(scope!=scope_){scope_=scope;highest_=sent_=lastRetry_=0;latest_=ack_={};edges_.clear();incoming_.clear();}
@@ -174,6 +186,7 @@ public:
         if(!Valid(f))return;
         std::lock_guard lock(mutex_);
         if(!Select(scope)||f.sequence<=latest_.frame.sequence)return;
+        if(hostOwned_)Engagement(scope,f,now,now);
         TracePacket(scope,f,true);
         latest_={f,now};
         if(edge){
@@ -200,6 +213,7 @@ public:
             return true;
         }
         if(f.sequence<=highest_){if(!ack_.frame.sequence)ack_=row;return true;}
+        if(link.host&&row.queueMs<=now)Engagement(scope,f,now-row.queueMs,now);
         TracePacket(scope,f,false);
         highest_=f.sequence;ack_=row;
         if(!incoming_.empty()&&incoming_.back().frame.move.stage==f.move.stage&&

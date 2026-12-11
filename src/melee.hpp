@@ -1,6 +1,9 @@
 #pragma once
 #include "finisher_victim_ticket.hpp"
 #include "hit_visual_channel.hpp"
+#include "engaged_interrupt.hpp"
+#include "terminal_tracks.hpp"
+#include "grab.hpp"
 #include "terminal_finisher.hpp"
 #include "signed_stage_history.hpp"
 #include "host_motion.hpp"
@@ -313,6 +316,13 @@ inline bool FreeSwing(const Move& m){
     return !m.spawner&&!m.ordinal&&!m.hostId&&!m.guestId&&!m.npcAttacks&&!m.partnerTarget&&!m.witnessedPair&&
            !m.alignment&&!m.precedingSwing&&!m.runnerReaction&&m.phase==AttackPhase{}&&(m.ended||!m.playedMs)&&FreeSwingName(m.name);
 }
+// NextPlayerMelee publishes this edge only when the new allocation follows
+// the signed physical attacker's root in the same native lineage.
+inline bool SignedMeleeFlinch(const Move& m){
+    return !m.ended&&m.phase.index&&m.phase.root&&m.phase.previous&&ValidPlayerMelee(m)&&
+        !RecordedInfectedReaction(m.phase.root)&&!EnemyDirectedDodge(m.phase.root)&&
+        !r28_grab::VictimOwned(r28_grab::Classify(m.phase.root))&&RecordedInfectedReaction(m.name);
+}
 inline bool ValidPlayerAction(const Move& m){return FreeSwing(m)||ValidPlayerDodge(m)||ValidPlayerMelee(m);}
 enum class Stream {PlayerDodges};
 enum class PlayerCatalogue {Paired,IncludeFreeSwings,IncludeInfectedFrames,IncludeWindupFrames,IncludeKnifeFinishHealth,IncludeContactFrames,IncludeDodgeFrames,IncludeBackHeadStab,IncludeDodgeCounterFrames,IncludeDebitFinishers,IncludeNativePairs,IncludeInfectedLead,IncludeBodyPlacement,IncludeAssaultDirector,IncludeAssaultMembers,IncludeBystanderPair,IncludeBystanderTicket,IncludeWaveTest,IncludeHostReaction,IncludeGrabRoots,IncludePlayerLayer,IncludeTerminalRoles,IncludeRescueFamilies,IncludeRescueReadiness,IncludeEscapeRoots};
@@ -414,6 +424,27 @@ class Messages {
             m.guestId,m.phase.index,m.ordinal,playerDodges_,owner,m.ended,m.witnessedPair||bool(m.performers)||bool(m.runnerReaction),
             victimRoots_&&InfectedSwingStage(m)},now);
     }
+    void Engagement(Id scope,const Move& m,bool senderHost,Id at,Id now){
+        if(!scope||engaged::state.hostScope!=scope||!m.spawner||!m.episode||
+           !infected_archetype::OrdinaryRoot(infected_archetype::registry.Find(m.spawner)))return;
+        if(!playerDodges_&&!victimRoots_&&!m.npcAttacks&&!m.witnessedPair)return;
+        const bool owner=m.npcAttacks&&m.partnerTarget?!senderHost:senderHost;
+        const auto grab=r28_grab::Classify(m.name);
+        using S=engaged::Stage;
+        S stage=S::Attack;
+        if(grab==r28_grab::Phase::Escape)stage=S::Escape;
+        else if(m.ended)stage=S::End;
+        else if(ValidPlayerDodge(m)||EnemyDirectedDodge(m.name))stage=S::Dodge;
+        else if(r28_grab::Holds(grab))stage=S::Hold;
+        else if(m.performers&&m.performers->player.role==0&&terminal_tracks::Matches(
+            {m.performers->player.clip,m.performers->infected.clip}))stage=S::LethalFinisher;
+        else if(RecordedInfectedReaction(m.name))return;
+        else if(guest_combat::TerminalMove(m.name))stage=S::Finisher;
+        else if(m.performers)stage=S::Pair;
+        else if(m.witnessedPair)stage=S::Melee;
+        engaged::state.Edge(scope,{m.spawner,m.ordinal,m.guestId,m.hostId},owner,
+            (playerDodges_?0u:victimRoots_?2u:4u)+unsigned(!senderHost),m.episode,stage,at,now);
+    }
     void TraceStage(const Move& m,Id now,const char* event){
         if(!playerDodges_)return;
         if(stageReceipts_.size()==512)stageReceipts_.pop_front();
@@ -435,6 +466,8 @@ class Messages {
     bool advertisedPlayerLayer_{},advertisedTerminalRoles_{},advertisedRescue_{},peerRescue_{};
     // Independent of the cumulative catalogue. Concurrent features may negotiate separately.
     static constexpr unsigned RescueCapability=0x73,RescueFamiliesCapability=0x74,RescueReadinessCapability=0x75,ChainPlacementCapability=0xa9,LethalContactCapability=0xb6,EscapeRootsCapability=0xb7,ReferenceRequest=0xb8,TerminalFinisherCapability=0xb9,NpcLaunchCapability=0xba,HitVisualCapability=0xbb,HostRescueCapability=0xbc,HitCandidateCapability=0xbd;
+    static constexpr unsigned EngagementCapability=0xc2;
+    bool peerEngagement_{};
     bool peerLethalContact_{},peerTerminalFinisher_{},peerNpcLaunch_{},peerHitVisuals_{},peerHitCandidates_{};
     bool peerWantsReference_{};
     bool advertisedChainPlacement_{},peerChainPlacement_{},advertisedEscapeRoots_{},peerEscapeRoots_{};
@@ -473,7 +506,7 @@ class Messages {
             advertisedHostReaction_=advertisedGrabRoots_=advertisedPlayerLayer_=advertisedTerminalRoles_=false;
             advertisedRescue_=peerRescue_=false;
             advertisedRescueFamilies_=peerRescueFamilies_=false;
-            peerHostRescue_=false;
+            peerEngagement_=peerHostRescue_=false;
             advertisedRescueReadiness_=peerRescueReadiness_=false;
             peerWantsReference_=advertisedChainPlacement_=peerChainPlacement_=peerLethalContact_=peerTerminalFinisher_=peerNpcLaunch_=peerHitCandidates_=peerHitVisuals_=advertisedEscapeRoots_=peerEscapeRoots_=false;
             offeredSwingOrigin_=peerSwingOrigin_=false;
@@ -559,6 +592,9 @@ public:
     }
     bool SupportsHitVisuals(Id scope){
         std::lock_guard guard(lock_);return hit_visuals::available&&scope&&scope==scope_&&advertisedChainPlacement_&&peerHitVisuals_;
+    }
+    bool SupportsEngagement(Id scope){
+        std::lock_guard guard(lock_);return scope&&scope==scope_&&peerEngagement_;
     }
     bool SupportsHitCandidates(Id scope){
         std::lock_guard guard(lock_);return scope&&scope==scope_&&peerHitVisuals_&&peerHitCandidates_;
@@ -784,6 +820,7 @@ public:
         }
         m.serial=++next_;if(!m.episode)m.episode=m.serial;
         if(!Valid(m)||(playerDodges_&&!ValidPlayerAction(m))||(!Phased()&&m.phase!=AttackPhase{})||outgoing_.size()>=32)return 0;
+        Engagement(scope,m,true,now,now);
         outgoing_.push_back({m,now,0});
         if(wireSerial)*wireSerial=m.serial;
         if(playerDodges_||victimRoots_)if(const auto note=host_motion::offered.load())
@@ -941,6 +978,7 @@ public:
                 emit(NpcLaunchCapability,capability);
                 if(hit_visuals::available){emit(HitVisualCapability,capability);emit(HitCandidateCapability,capability);}
                 if constexpr(catalogue>=PlayerCatalogue::IncludeEscapeRoots){
+                    if(engaged::enabled)emit(EngagementCapability,capability);
                     emit(EscapeRootsCapability,capability);
                     if(playback_options::rescueHostDecides.load())emit(HostRescueCapability,capability);
                     if(standalone::playback_options::reference.load())emit(ReferenceRequest,capability);
@@ -1046,12 +1084,13 @@ public:
         const bool referenceRequest=playerDodges_&&receipt==ReferenceRequest;
         const bool escapeCapability=playerDodges_&&receipt==EscapeRootsCapability;
             const bool chainCapability=playerDodges_&&receipt==ChainPlacementCapability;
+        const bool engagementCapability=playerDodges_&&receipt==EngagementCapability;
         const bool candidateCapability=playerDodges_&&receipt==HitCandidateCapability;
         const bool visualCapability=playerDodges_&&receipt==HitVisualCapability;
         const bool launchCapability=playerDodges_&&receipt==NpcLaunchCapability;
         const bool terminalCapability=playerDodges_&&receipt==TerminalFinisherCapability;
         const bool lethalCapability=playerDodges_&&receipt==LethalContactCapability;
-        if((receipt>lastSupported&&!rescueCapability&&!rescueFamilies&&!hostRescue&&!rescueReadiness&&!chainCapability&&!lethalCapability&&!terminalCapability&&!visualCapability&&!candidateCapability&&!launchCapability&&!escapeCapability&&!referenceRequest)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
+        if((receipt>lastSupported&&!engagementCapability&&!rescueCapability&&!rescueFamilies&&!hostRescue&&!rescueReadiness&&!chainCapability&&!lethalCapability&&!terminalCapability&&!visualCapability&&!candidateCapability&&!launchCapability&&!escapeCapability&&!referenceRequest)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
         Move m;m.serial=r.Get(8);if(!m.serial)return true;
         if(!receipt){m.spawner=r.Get(8);m.ordinal=static_cast<std::uint16_t>(r.Get(2));const auto npc=r.Get(1);
             const auto flags=r.Get(1);
@@ -1180,6 +1219,7 @@ public:
                 if(referenceRequest){peerWantsReference_=true;return true;}
                 if(escapeCapability){peerEscapeRoots_=true;return true;}
                 if(chainCapability){peerChainPlacement_=true;return true;}
+                if(engagementCapability){peerEngagement_=true;return true;}
                 if(candidateCapability){peerHitCandidates_=true;return true;}
                 if(visualCapability){peerHitVisuals_=true;return true;}
                 if(launchCapability){peerNpcLaunch_=true;return true;}
@@ -1260,6 +1300,7 @@ public:
         }
         if(Phased())rendered_stage::journal.Route(scope,link.hostBoot,link.joinBoot,link.run,link.encounter);
         if(playerDodges_||victimRoots_)melee_trace::Control(melee_trace::BracketReceive,playerDodges_?1:0,m.serial,scope,!link.host);
+        if(link.host)Engagement(scope,m,false,now-age,now);
         incomingLink_=link;received_=ack_=m.serial;++wireAccepted;
         if(terminalStage.wire){
             terminal_finisher::journal.StageReceived(terminalStage,false);

@@ -179,7 +179,25 @@ inline const char* UseContext(const Selection& s,Id row,parts::Rows rows,const s
 inline Id __fastcall CheckedHelperRow(Id list){
     const Id row=stockAttackerRow(list);
     auto* s=ThisSelection();
-    if(!s||!list||list!=s->searchList)return row;
+    if(!s||!list||list!=s->searchList){
+        // A normal action tick can leave an occupied, prepared attacker row with
+        // no actor. Stock checks row presence here, then uses the actor unchecked.
+        melee_trace::ErrorState preserve;
+        mem::Handle handle{};
+        if(row && mem::Read(row+parts::snapshot::HandleOffset,handle) && !handle.slot && !handle.generation &&
+           list>=0x40 && parts::Prepared(row)){
+            const auto rows=parts::Roles(list);
+            Id parent{},requested{};
+            unsigned mode{};
+            if(rows.attacker==row && parts::Prepared(rows.defender) &&
+               mem::Read(list-0x40,parent) && parent && mem::Read(list+0x4a00,requested) && !requested &&
+               mem::Read(list+0x4a18,mode) && mode==UINT32_MAX){
+                ++emptyPairedContinuationAttackers;
+                return 0;
+            }
+        }
+        return row;
+    }
     auto& w=s->witness;
     Id expected{};
     SearchRole input{};
