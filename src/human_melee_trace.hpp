@@ -1,6 +1,7 @@
 #pragma once
 #include <windows.h>
 #include <bit>
+#include <cmath>
 #include "human_melee_queue.hpp"
 #include <algorithm>
 #include <array>
@@ -51,6 +52,7 @@ struct Record {
     const char* reason="";
     struct Begin {Id track{},layer{},definition{},ticket{},resolved{};unsigned role{};} begin;
     bool bindingRead{};
+    std::optional<std::array<float,2>> constructorYaw;
 };
 inline bool BothBound(const Record& r){
     return r.result&&r.resultGeneration&&std::all_of(r.roles.begin(),r.roles.end(),[&](const Role& role){
@@ -126,6 +128,15 @@ inline void Write(std::ostream& out,const Record& row){
            <<r.allocationGeneration<<','<<r.move<<','<<r.clip<<','<<r.ordered<<','<<r.resource<<',';Maybe(out,r.pose);out<<','<<r.rig<<','<<r.model<<']';
     }
     out<<']';
+    if(row.event==Event::Returned&&row.constructorYaw){
+        out<<",\"constructorInputYawDeg\":[";
+        for(unsigned i=0;i<2;++i){
+            if(i)out<<',';
+            const float yaw=(*row.constructorYaw)[i];
+            if(std::isfinite(yaw))out<<yaw;else out<<"null";
+        }
+        out<<']';
+    }
     if(row.begin.track){
         out<<",\"beginWitness\":";
         Values(out,std::array<Id,6>{row.begin.role,row.begin.definition,row.begin.track,row.begin.layer,row.begin.ticket,row.begin.resolved});

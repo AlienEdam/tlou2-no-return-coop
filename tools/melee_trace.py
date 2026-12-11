@@ -91,6 +91,13 @@ OUTCOME_LABELS = {checksum(s.encode()): s for s in (
 def outcome_label(code):
     return OUTCOME_LABELS.get(code, f"unmapped outcome 0x{code:08x}" if code else "unobserved")
 
+def selected_facing(edge):
+    rig, frame = floats(edge.v[4])
+    return dict(ordered_role=edge.flags, actor_id=edge.v[0], handle=edge.v[1], generation=edge.v[2],
+                definition_clip=edge.v[3] or "", rig_yaw_deg=rig if math.isfinite(rig) else "",
+                descriptor_input_yaw_deg=frame if math.isfinite(frame) else "")
+
+
 def floats(word):
     return struct.unpack("<2f",struct.pack("<Q",word))
 
@@ -622,7 +629,7 @@ def analyze(folder):
     put_csv(folder/"trace-control.csv",timeline)
     raw=[]
     event_names=["","room","signed stage","signed performers","order","route","binding","descriptor","inputs","layer","ticket","wound binding",
-                 "decision","geometry","ordinary","detail","count","timebase","writer","reference","actor life","pose window","source wound"]
+                 "decision","geometry","ordinary","detail","count","timebase","writer","reference","actor life","pose window","source wound","selected facing"]
     for t in traces:
         for e in t.edges:
             if e.kind>=512:continue
@@ -633,6 +640,8 @@ def analyze(folder):
             approx_ms=anchor[1]+(e.q-anchor[0])*1000/t.freq if anchor else ""
             raw.append(dict(peer=t.seat,pid=t.pid,birth=t.birth,qpc=e.q,estimated_local_uptime_ms=approx_ms,frame=e.frame,thread=getattr(e,"thread",t.rings[e.lane][0]),ring=e.lane,
                             sequence=e.seq,local_scope=e.scope,call=e.call,parent=e.parent,event=name,flags=e.flags,values=json.dumps(e.v)))
+            if e.kind==23:
+                raw[-1].update(selected_facing(e))
     put_csv(folder/"trace-edges.csv",raw)
     stages=[c for t in traces for c in read_cases(t)];pairs=join(stages);wounds=wound_records(traces)
     chain=defaultdict(set)

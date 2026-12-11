@@ -999,6 +999,17 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
     enemies::ReadRootLocatorOption(ini);
     human_state::enabled.store(human_state::FromIni(ini),std::memory_order_relaxed);
     human_melee_trace::native::Configure(option(L"TraceHumanMelee")!=0);
+    melee_trace::selectedFacing=[](const melee_trace::Call& call,melee_trace::U descriptor,melee_trace::U definition,melee_trace::U move){
+        auto read=[](auto address,auto& result){return melee_trace::Argument(address,result);};
+        paired_facing::Observe(descriptor,definition,move,read,[&](auto actor,auto& rotation){
+            tw_movement::Locator pose{};
+            if(!animation::TraceSkeletonWith(actor,pose,read))return false;
+            rotation=pose.rotation;return true;
+        },[&](unsigned role,const paired_facing::Cast& cast,const paired_facing::Role& r){
+            call.Data(melee_trace::SelectedFacing,r.entity,cast.slot,cast.generation,r.clip,
+                      melee_trace::Bits(r.rigYaw,r.inputYaw),static_cast<melee_trace::H>(role));
+        });
+    };
     ConfigureRescueCaptures(option(L"TraceRescueSearch")==1,option(L"TraceFitVm")==1);
     inventory_trace::enabled=option(L"TracePhysicalInventory")==1;
     engaged::traceGates=option(L"TraceEngagedDecisions")!=0;

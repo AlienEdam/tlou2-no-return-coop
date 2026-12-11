@@ -1,5 +1,6 @@
 #pragma once
 #include "human_melee_trace.hpp"
+#include "paired_facing.hpp"
 #include "enemy_evaluation_fiber.hpp"
 
 namespace standalone::human_melee_trace {
@@ -136,11 +137,18 @@ template<class Stock> inline std::uintptr_t Constructor(void* args,Stock stock,c
     if(stage&&stage->serial&&stage->episode&&stage->move==c->row.move&&stage->npcFirst==(c->row.playerRole==1)&&
        stage->target==c->row.life&&stage->attacker==c->row.roles[0].actor&&stage->defender==c->row.roles[1].actor&&stage->spawner==c->row.life[4]&&stage->ordinal==c->row.life[5]&&
        stage->hostId==c->row.life[6]&&stage->guestId==c->row.life[7])c->row.wire=*stage;
+    // The observer can substitute a private descriptor after selection. Measure the
+    // two world inputs on the argument that is about to reach stock.
+    std::array<float,2> forwarded{paired_facing::Missing,paired_facing::Missing};
+    if(boundFrame)for(unsigned i=0;i<2;++i){
+        if(const auto pose=boundFrame(reinterpret_cast<Id>(args)+0x50+i*0x50))
+            forwarded[i]=paired_facing::Heading({(*pose)[3],(*pose)[4],(*pose)[5],(*pose)[6]});
+    }
     SetLastError(saved);
     const auto result=stock(args);const auto after=GetLastError();
     c->row.result=result;c->returned=true;c->row.event=Event::Returned;
     // Read both controller allocations immediately, before the owning hook can hand control back.
-    auto observed=c->row;observed.event=Event::Returned;Emit(observed);c->row.resultGeneration=observed.resultGeneration;
+    auto observed=c->row;observed.event=Event::Returned;observed.constructorYaw=forwarded;Emit(observed);c->row.resultGeneration=observed.resultGeneration;
     SetLastError(after);return result;
 }
 inline std::optional<Record> Active(Id actor,Id allocation=0,bool entity=false){

@@ -918,6 +918,7 @@ void TestInfectedClipBanks();
 #include "host_freeze.hpp"
 #include "bystander.hpp"
 #include "whole_actions.hpp"
+#include "paired_facing.hpp"
 #include "pair_reference.hpp"
 #include "session_evidence.hpp"
 #include "native_reads.hpp"
@@ -1132,6 +1133,7 @@ int main(int argc,char** argv){
         if(argc==4&&std::string_view(argv[1])=="infected-body-tape"){body_archive::Playback(argv[2],argv[3]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="infected-body-render"){infected_render_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="human-draw-posture"){human_replication_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="paired-facing"){paired_facing_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="r347-controls"){r347_tests::Run();host_timing_tests::Controls();human_motion_tests::Controls();return 0;}
         if(argc==4&&std::string_view(argv[1])=="human-timing-replay"){host_timing_tests::Replay(argv[2],argv[3],true);return 0;}
         if(argc==4&&std::string_view(argv[1])=="infected-timing-replay"){host_timing_tests::Replay(argv[2],argv[3]);return 0;}
@@ -1350,6 +1352,7 @@ int main(int argc,char** argv){
     ground_probe_tests::Run();
     r206_tests::Run();
     r207_tests::Run();
+    paired_facing_tests::Run();
     r208_tests::Run();
     r209_tests::Run();
     r210_tests::Run();
