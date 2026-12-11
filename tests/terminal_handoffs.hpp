@@ -374,7 +374,7 @@ inline void Run(){
         Check(!retiredPlan(wrongWire,505,77,1131).debit,"a different signed wire cannot spend a retired marker");
         auto knownHit=retire(507);
         publication.Hold(knownHit,77,300,false,nullptr);knownHit=publication.ForDeath(key,507,Cause::Finisher);
-        Check(!retiredPlan(knownHit,0,78,1131).debit&&retiredPlan(knownHit,0,77,1131).debit,
+        Check(!retiredPlan(knownHit,0,78,1131).debit&&!retiredPlan(knownHit,506,77,1131).debit&&retiredPlan(knownHit,0,77,1131).debit,
             "wireless settlement must have already bound this exact signed hit");
         publication.EndScope(key.scope,1132);
         Check(!retiredPlan(knownHit,0,77,1133).debit,"ending the encounter revokes a cached retired marker");

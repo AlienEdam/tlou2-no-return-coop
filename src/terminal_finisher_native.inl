@@ -87,7 +87,7 @@ inline VictimDeathPlan PlanVictimDeath(const peer_death_damage::Target& target,
         const finisher_presentation::Entry& e,std::uint64_t hit,float hp,bool bound,std::uint64_t now,
         Released released,Check check,Phase readPhase,Stable stable,std::uint64_t signedWire=0){
     namespace fp=finisher_presentation;
-    if(!fp::ownsDeath||!e.wire||e.fallback||e.issued||!hit||(e.hit&&hit!=e.hit))return {};
+    if(!fp::ownsDeath||!e.wire||(signedWire&&signedWire!=e.wire)||e.fallback||e.issued||!hit||(e.hit&&hit!=e.hit))return {};
     if(!e.clip.action){
         if(bound&&target.Same()&&hp>0&&e.bindingStarted&&released())
             return {fp::ledger.AwaitingPublication(e,hit,now)};

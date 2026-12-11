@@ -149,7 +149,7 @@ public:
         std::lock_guard g(lock_);const auto* e=Find(expected.key.scope,expected.wire);
         return hit&&e&&e->key==expected.key&&e->clip==expected.clip&&e->bindingRoute!=BindingRoute::None&&
             e->lethalMarker&&e->lethalMarker==expected.lethalMarker&&!e->fallback&&!e->debitTick&&!e->issued&&
-            (!e->hit||e->hit==hit)&&(signedWire==e->wire||e->hit==hit);
+            (!e->hit||e->hit==hit)&&(signedWire?signedWire==e->wire:e->hit==hit);
     }
     void Checked(const Entry& expected,const char* why,Id now){
         if(!why)return;
@@ -205,7 +205,7 @@ public:
         }
     }
     std::string Json(){
-        std::ostringstream out;std::vector<Id> delays;unsigned before{},after{},refused{};bool comma=false;
+        std::ostringstream out;std::vector<Id> delays;unsigned before{},after{},refused{},markerCaps{};bool comma=false;
         out<<"{\"FinisherStageFirst\":"<<stageFirst.load()<<",\"FinisherOwnsDeath\":"<<ownsDeath.load()
            <<",\"PartnerNoEmptyPose\":"<<noEmptyPose.load()<<",\"kills\":[";std::lock_guard g(lock_);
         const auto counters=[&](const Entry& e,bool stock,const char* reason){
@@ -222,7 +222,7 @@ public:
                    <<",\"differentPostDeathClipObserved\":"<<(e.drawnClip?(e.drawnClip!=e.clip.clip?"true":"false"):"null");
         };
         for(const auto& e:entries_)if(e.wire&&(e.hit||e.firstSettlement||e.beforeSettlement)){
-            before+=e.beforeSettlement;after+=e.afterDebit;refused+=e.refusal!=nullptr;
+            before+=e.beforeSettlement;after+=e.afterDebit;refused+=e.refusal!=nullptr;markerCaps+=e.retiredMarkerCapExpired;
             if(e.firstSettlement&&e.beforeSettlement)delays.push_back(e.delay);
             if(comma)out<<',';comma=true;
             out<<"{\"run\":"<<e.key.scope.run<<",\"encounter\":"<<e.key.scope.encounter<<",\"hostBoot\":"<<e.key.scope.hostBoot
@@ -257,7 +257,9 @@ public:
         }
         std::sort(delays.begin(),delays.end());
         out<<"],\"decidedBeforeSettlement\":"<<before<<",\"acceptedAfterOwnDebit\":"<<after<<",\"refused\":"<<refused
-          <<",\"delayP50Ms\":"<<(delays.empty()?0:delays[(delays.size()-1)/2])<<",\"delayMaxMs\":"<<(delays.empty()?0:delays.back())<<'}';
+          <<",\"delayP50Ms\":"<<(delays.empty()?0:delays[(delays.size()-1)/2])<<",\"delayMaxMs\":"<<(delays.empty()?0:delays.back());
+        if(ownsDeath)out<<",\"retiredMarkerCapExpirations\":"<<markerCaps;
+        out<<'}';
         return out.str();
     }
 };
