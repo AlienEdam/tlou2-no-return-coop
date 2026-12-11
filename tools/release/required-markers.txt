@@ -562,3 +562,7 @@ PASS r376 watched begin and alignment on both human melee roles before second co
 PASS r376 partner layer lookup, unload, relocation, fresh encounter and held missing clip on both seats
 PASS r373 signed finisher health debit and victim check evidence
 PASS r373 retired lethal markers keep their signed life and report the binding route
+PASS r375 host rescue press pose, jitter, repeat and no swing on refusal
+PASS r375 returned infected lethal joins its numbered death on the original handle
+PASS r375 physical guest poll consumes a signed grab press without enqueuing or restoring melee
+PASS r375 recorded runner shot 8 and its first same-life notice settle one host death and preserve the guest death

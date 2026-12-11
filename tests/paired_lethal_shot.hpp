@@ -21,14 +21,17 @@ inline h::Event Shot(){
 }
 struct Scene : host_hit_fixture::Roster {
     bool guest{},holding{true},defender{true};
-    unsigned hp{100},debits{},releases{};
+    unsigned startingHp{100},hp{100},debits{},releases{};
+    unsigned victimSlot{targetSlot},hostGen{hostGeneration},guestGen{guestGeneration},actorCount{static_cast<unsigned>(births.size())};
+    Id noticeAt{first};
+    std::function<bool(bool)> returnedContact;
     std::array<bool,births.size()> corpse{};
     ej::NativeDeathDelays delays;
-    unsigned Generation()const{return guest?guestGeneration:hostGeneration;}
+    unsigned Generation()const{return guest?guestGen:hostGen;}
     ej::EnemyReading ReadEnemy(Id id)const{
         const auto found=std::find(births.begin(),births.end(),id);
         Check(found!=births.end(),"the native observer sees a registered birth");
-        return corpse[found-births.begin()]?ej::EnemyReading{false,true}:ej::EnemyReading{true,false,true,1,2,3,float(id==births[targetSlot]?hp:100)};
+        return corpse[found-births.begin()]?ej::EnemyReading{false,true}:ej::EnemyReading{true,false,true,1,2,3,float(id==births[victimSlot]?hp:100)};
     }
     ej::EnemyReading ReadEnemyLife(Id id)const{return ReadEnemy(id);}
     std::optional<ej::EnemyReading> ReadHeldEnemyLife(Id id,unsigned generation)const{
@@ -36,20 +39,23 @@ struct Scene : host_hit_fixture::Roster {
     }
     template<class Current>
     ej::DeathAttempt MirrorPeerDeath(Id id,Id peer,const ej::DeathAction& prior,Current current){
-        Check(id==births[targetSlot]&&peer==id,"the offered death names the recorded stalker");
+        Check(id==births[victimSlot]&&peer==id,"the offered death names the paired victim");
         const auto gen=Generation();
-        const ej::NativeDeathDelays::Subject who{id,peer,gen,targetSlot};
-        const auto observe=[&]{
+        const ej::NativeDeathDelays::Subject who{id,peer,gen,victimSlot};
+        const auto observe=[&]()->ej::DeathReading{
+            if(returnedContact&&!returnedContact(false))return {};
             ej::NativeDeathObservation sample{};
             if(holding){sample.victim={0x51000,10331054382303572373ULL,7};sample.sharedSeats=1;}
             ej::MarkHeldVictim(sample,[&](unsigned seat){return seat==0&&defender;});
             return ej::ClassifyNativeDeath(0x30000,gen,sample,
-                [&](const auto& state){return std::optional{delays.Observe(who,state,now,first)};},[]{return false;});
+                [&](const auto& state){return std::optional{delays.Observe(who,state,now,noticeAt)};},[]{return false;});
         };
         return ej::SettlePeerDeath(prior,observe,[&](const auto& action){
             Check(holding&&defender&&action.generation==gen,"only the infected holding the physical defender releases");
             holding=false;++releases;return true;
-        },[&]{Check(hp==100,"stock receives one live, undamaged host or guest copy");hp=0;corpse[targetSlot]=true;++debits;return true;},
+        },[&]{
+            if(returnedContact&&!returnedContact(true))return false;
+            Check(hp==startingHp,"stock receives the recorded surviving host health");hp=0;corpse[victimSlot]=true;++debits;return true;},
         [&](bool reserve){return current(reserve,gen);});
     }
 };
@@ -58,36 +64,43 @@ struct Fixture {
     Scene scene;
     ej::EnemyPage remote{};
     void Frame(Id tick){scene.now=tick;book->AfterStandaloneFrame(scene,ej::VmCallSite,1);}
-    explicit Fixture(bool guest=false){
+    explicit Fixture(bool guest=false,bool shotEight=false){
         scene.guest=guest;
+        if(shotEight){
+            scene.victimSlot=2;scene.actorCount=3;scene.hostGen=28309;scene.guestGen=20666;
+            scene.startingHp=scene.hp=16;scene.noticeAt=129999218;scene.holding=false;
+        }
+        const Id host=shotEight?12665290295273053097ULL:hostBoot;
+        const Id join=shotEight?18355705319264367037ULL:guestBoot;
+
         book->Configure(guest?ej::Role::Join:ej::Role::Host,true,ej::EnemyFollow::Off);
         book->HostAuthority(true,ej::GuestDeathAuthority::PlayerLethal);book->Link(1,true);book->EnterStandaloneEncounter();
-        for(unsigned i=0;i<births.size();++i){
+        for(unsigned i=0;i<scene.actorCount;++i){
             const auto spawn=i==4||i==targetSlot?stalker:runner;
-            if(guest)book->Spawned(spawn,77,births[i],first-2200);
+            if(guest)book->Spawned(spawn,77,births[i],scene.noticeAt-2200);
             else{
                 const auto key=book->NaturalSpawn(spawn).key;
-                Check(book->RecordSpawn(key,77,births[i],ej::WaveSpawnRecipe,false,first-2200,false,0,true,scene.Generation()),
+                Check(book->RecordSpawn(key,77,births[i],ej::WaveSpawnRecipe,false,scene.noticeAt-2200,false,0,true,scene.Generation()),
                       "host registers each archived occurrence");
             }
         }
-        Frame(first-2000);
+        Frame(scene.noticeAt-2000);
         for(unsigned i=0;i<2;++i){
-            const Id tick=first-1700+i*300;
-            Check(book->Build(tick,true,guest?guestBoot:hostBoot,guest?hostBoot:guestBoot,remote),"publish local roster");
+            const Id tick=scene.noticeAt-1700+i*300;
+            Check(book->Build(tick,true,guest?join:host,guest?host:join,remote),"publish local roster");
             std::swap(remote.sender,remote.receiver);remote.role=guest?ej::Role::Host:ej::Role::Join;
             book->Receive(remote,tick);Frame(tick+180);
         }
-        for(unsigned i=0;i<births.size();++i){
+        for(unsigned i=0;i<scene.actorCount;++i){
             const auto row=book->Local(births[i]);Check(row.paired&&row.peerId==births[i],"bind the two observed entities");
-            if(!guest)book->ObserveHostGeneration(row,scene.Generation(),first-900);
-            if(i!=targetSlot)scene.corpse[i]=true;
+            if(!guest)book->ObserveHostGeneration(row,scene.Generation(),scene.noticeAt-900);
+            if(i!=scene.victimSlot)scene.corpse[i]=true;
         }
-        Frame(first-650);Frame(first-350);
-        Check(!book->Local(births[targetSlot]).killed,"surviving stalker precedes the signed death");
+        Frame(scene.noticeAt-650);Frame(scene.noticeAt-350);
+        Check(!book->Local(births[scene.victimSlot]).killed,"surviving stalker precedes the signed death");
         remote.count=1;remote.entries={};auto& n=remote.entries[0];
-        n.spawner=stalker;n.occurrence=1;n.id=births[targetSlot];n.flags=ej::EnemyDead;
-        if(!guest){remote.guestDeaths=true;n.deathTarget=n.id;n.bulletSerial=13;}
+        n.spawner=shotEight?runner:stalker;n.occurrence=shotEight?2:1;n.id=births[scene.victimSlot];n.flags=ej::EnemyDead;
+        if(!guest){remote.guestDeaths=true;n.deathTarget=n.id;n.bulletSerial=shotEight?8:13;}
     }
     void Notice(Id tick){
         ++remote.serial;ej::EnemyPage decoded{};
@@ -96,9 +109,9 @@ struct Fixture {
     }
     void Counts(unsigned calls)const{
         const auto& s=scene;
-        Check(s.debits==calls&&s.hp==(calls?0u:100u)&&s.corpse[targetSlot]==bool(calls),
+        Check(s.debits==calls&&s.hp==(calls?0u:s.startingHp)&&s.corpse[s.victimSlot]==bool(calls),
               "native debit, HP and corpse agree independently of the roster");
-        for(unsigned i=0;i<births.size();++i)
+        for(unsigned i=0;i<s.actorCount;++i)
             Check(book->Local(births[i]).killed==s.corpse[i],"independent native life agrees for all twelve births");
     }
 };
@@ -138,7 +151,96 @@ inline void GuestKill(bool noticeFirst,bool finisher=false,Id noticeSerial=13){
     Check(status.find("\"pairedLethalShotsLinked\":1")!=std::string::npos&&status.find("\"received\":900")!=std::string::npos,
           "one premise and 900 deliveries remain distinguishable");
 }
+inline void ReturnedLethal(){
+    Fixture f;auto& b=*f.book;
+    auto e=Shot();
+    auto live=b.Local(e.target.hostId);
+    h::Progress p{};
+    p.before=100;p.bullet.readHealth=true;p.bullet.after=100;p.issued=true;p.bullet.terminalDispatched=p.bullet.terminalReturned=true;
+    p.service.received=first-50;p.victim={live.key.book,hostGeneration,0x10000,0x12000};
+    auto fresh=p.victim;fresh.component+=0x100;
+    const auto link=[&](const h::Stamp& current){
+        return h::LinkReturnedLethal(b,e,p,b.Local(e.target.hostId),current,100,0,0,first);
+    };
+    Check(!link(p.victim),"unchanged stamp stays on the normal dispatch path");
+    auto wrong=fresh;++wrong.generation;Check(!link(wrong),"recycled actor cannot inherit a wound");
+    wrong=fresh;++wrong.entry;Check(!link(wrong),"different handle cannot inherit a wound");
+    p.bullet.terminalReturned=false;Check(!link(fresh),"faulted dispatch is inconclusive");
+    p.bullet.terminalReturned=true;
+    namespace lc=standalone::lethal_contacts;
+    const lc::Key original{e.scope,e.target,p.victim}, replacement{e.scope,e.target,fresh};
+    const auto slot=live.slot;
+    lc::Slot previous;
+    {std::lock_guard guard(lc::lock);previous=lc::slots[slot];lc::slots[slot]={original};}
+    Check(lc::ClaimShot(slot,original,e.serial,[]{return h::ShotPrecondition::None;},[]{return true;})==h::ShotPrecondition::None,
+          "original returned shot owns the production contact");
+    h::Blow hit{};
+    Check(!lc::Ready(slot,replacement,e.serial,first,hit)&&
+          lc::RetainReturnedContact(slot,original,fresh,e.serial,100,0,0)&&
+          !lc::MatchReturnedContact(slot,replacement,e.serial+1,100,0,0)&&
+          !lc::MatchReturnedContact(slot,replacement,e.serial,99,0,0)&&
+          !lc::MatchReturnedContact(slot,replacement,e.serial,100,1,0),
+          "only the matching notice and unchanged life and debit counters admit a returned contact");
+    f.Notice(first);f.Frame(first+1);f.Counts(0);
+    f.scene.returnedContact=[&](bool enter){return lc::MatchReturnedContact(slot,replacement,e.serial,static_cast<float>(f.scene.hp),0,0,enter);};
+    Check(link(fresh),"numbered measured wound survives a changed component on the original live handle");
+    for(unsigned i=1;i<=595;++i)f.Notice(first+2+i);
+    f.Frame(first+610);f.Frame(first+910);f.Counts(1);
+    Check(!lc::MatchReturnedContact(slot,replacement,e.serial,100,0,0,true),
+          "the production gate spends one stock death and never reopens the original projectile claim");
+    {std::lock_guard guard(lc::lock);lc::slots[slot]=previous;}
+    Check(f.scene.releases==1,"one numbered death frees the held defender once");
+    std::puts("PASS r375 returned infected lethal joins its numbered death on the original handle");
+}
+// Session 20261210T223138961933Z. The recorder retained the handle but
+// neither health-component address. Use an opaque local identity for equality.
+inline void RecordedShotEight(){
+    namespace lc=standalone::lethal_contacts;
+    Fixture f(false,true),guest(true,true);
+    auto& scene=f.scene;auto& book=*f.book;
+    const auto tick=scene.noticeAt;
+    h::Event shot{{12665290295273053097ULL,18355705319264367037ULL,1,1},8,
+        {runner,2,births[2],births[2]},900.f,h::Cause::Bullet};
+    shot.health={16.f,0.f};shot.bullet.weapon=2480600429267913356ULL;
+    shot.bullet.direction={-.055932f,-.045758f,.997386f};
+    shot.bullet.world=h::BulletWorld{{1104.871338f,-8.421166f,182.072021f,-8.440942f},-.002328f,1,0};
+    shot.blow.weapon=shot.bullet.weapon;shot.blow.joint=16544083329787210959ULL;
+    shot.blow.cause=h::BlowCause::Headshot;shot.blow.detail=h::BlowDetail::Complete;
+    shot.blow.point=shot.bullet.world->point;
+    shot.blow.ray={-.055932f,-.045758f,.997386f,-.002328f};
+    const auto row=book.Local(shot.target.hostId);
+    h::Progress progress{};progress.victim={row.key.book,28309,74335797472ULL,1};
+    progress.before=progress.bullet.after=16;progress.issued=progress.bullet.readHealth=true;
+    progress.bullet.terminalDispatched=progress.bullet.terminalReturned=true;progress.service.received=129999109;
+    const lc::Key key{shot.scope,shot.target,progress.victim};
+    lc::Slot saved;
+    {std::lock_guard guard(lc::lock);saved=lc::slots[row.slot];lc::slots[row.slot]={key};}
+    Check(lc::ClaimShot(row.slot,key,shot.serial,[]{return h::ShotPrecondition::None;},[&]{
+        return book.ReserveHostHitDeath(row,shot.target.guestId,progress.service.received,shot.serial);
+    })==h::ShotPrecondition::None,"the original terminal dispatch owns the runner");
+    guest.scene.hp=0;guest.scene.corpse[2]=true;
+    guest.Frame(tick-20);
+    Check(!h::LinkReturnedLethal(book,shot,progress,row,progress.victim,16,0,0,tick-1),
+          "a positive returned HP without the numbered notice cannot spend the original binding");
+    f.Notice(tick);
+    const auto notice=book.Local(shot.target.hostId);
+    Check(notice.reportedShot==8&&lc::RetainReturnedContact(row.slot,key,progress.victim,8,16,0,0)&&
+          h::LinkReturnedLethal(book,shot,progress,notice,progress.victim,16,0,0,tick),
+          "recorded shot and its first numbered notice join before the later mismatch");
+    scene.returnedContact=[&](bool enter){return lc::MatchReturnedContact(row.slot,key,8,static_cast<float>(scene.hp),0,0,enter);};
+    f.Frame(tick+20);f.Frame(tick+520);f.Frame(tick+3500);
+    for(unsigned i=1;i<595;++i)f.Notice(tick+(130065203-tick)*i/594);
+    f.Frame(130065400);f.Frame(130065700);f.Counts(1);
+    ej::EnemyPage authoritative{};
+    Check(book.Build(130065720,true,shot.scope.hostBoot,shot.scope.guestBoot,authoritative),"host advertises recorded runner death");
+    guest.book->Receive(authoritative,130065740);guest.Frame(130065900);
+    Check(guest.book->Local(shot.target.guestId).killed&&guest.scene.debits==0&&scene.releases==0,
+          "guest remains dead without a second debit and the previously ended hold is not released twice");
+    {std::lock_guard guard(lc::lock);lc::slots[row.slot]=saved;}
+    std::puts("PASS r375 recorded runner shot 8 and its first same-life notice settle one host death and preserve the guest death");
+}
 inline void Run(){
+    RecordedShotEight();ReturnedLethal();
     GuestKill(false);GuestKill(true);GuestKill(true,true);GuestKill(false,false,0);GuestKill(false,false,12);
     Fixture reverse(true);reverse.Notice(first);reverse.Frame(first+250);reverse.Frame(first+510);reverse.Frame(first+760);
     reverse.Counts(1);Check(reverse.scene.releases==1,"the host kill uses the same held-defender release on the guest");

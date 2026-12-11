@@ -305,6 +305,36 @@ inline void Physical(f::State& s){
     infTrack[4]=grab.Stock().clips[1];Check(!g::SyncDefinition(&selected,c,grab.Stock()),"another paired animation keeps normal bystander arbitration");
     insertOnPoll=true;
     rescue_owner_search_tests::Replay(scope,c,tick,insertions);
+    g::ResetInput(scope);g::inputEnabled=true;insertOnPoll=true;tick(false);
+    const auto beforeHostInput=insertions;
+    tick(true);tick(false);
+    Check(insertions==beforeHostInput+1,"press before the signed hold enters the normal queue");
+    auto held=grab;held.victimHost=true;
+    g::Candidate hostOffer{scope,GetTickCount64(),held,c,g::Reach::Behind};
+    hostOffer.helperRefusal="helper melee action occupied";
+    hostOffer.hostHold=g::HostHold{29,55};
+    hostOffer.samplePress=[](const g::Cast&,g::Pose& pose){pose.position[0]=1.25f;return true;};
+    const auto publish=[&]{hostOffer.at=GetTickCount64();g::offered.store(std::make_shared<const g::Candidate>(hostOffer));};
+    publish();insertOnPoll=false;tick(true);
+    g::offered.store({});insertOnPoll=true;tick(true);
+    const auto claimed=g::choice.current;
+    Check(g::choice.rescueOnly&&g::choice.deferred&&insertions==beforeHostInput+1,
+          "END between rising edge and queue cannot turn a consumed press into a swing");
+    auto msg=g::channel.Published(scope,1);
+    Check(msg.id==claimed&&msg.hostHold&&msg.hostHold->helper.position[0]==1.25f&&msg.hostHold->hold==*hostOffer.hostHold,
+          "physical poll publishes the immutable press pose and signed grab generation");
+    tick(false);publish();tick(true);
+    Check(g::choice.current==claimed&&g::channel.Published(scope,1).sequence==msg.sequence,"repeat retains original request and time");
+    tick(false);g::offered.store({});tick(true);
+    Check(g::choice.current==claimed&&insertions==beforeHostInput+1&&g::channel.Published(scope,1).sequence==msg.sequence,
+          "repeat while the signed response is in flight cannot swing when the offer disappears");
+    Check(g::choice.Reply(claimed,Step::Ordinary),"host refusal reaches the real input reservation");
+    tick(false);tick(false);
+    Check(insertions==beforeHostInput+1&&!g::choice.deferred,"refusal cannot enqueue a native swing on a later poll");
+    g::ResetInput(scope);g::inputEnabled=true;tick(false);publish();tick(true);
+    g::ResetInput(scope+1);g::inputEnabled=true;tick(false);
+    Check(!g::choice.Reply(claimed,Step::Started)&&insertions==beforeHostInput+1,"new encounter drops pending input and delayed decisions");
+    std::puts("PASS r375 physical guest poll consumes a signed grab press without enqueuing or restoring melee");
     g::ResetInput(scope);g::stockPoll=savedPoll;g::stockButton=savedButton;g::stockEnqueue=savedQueue;
     f::Store(s.host.address+0x3108,Id{});
 }
@@ -395,7 +425,49 @@ inline void HoldAndSelection(){
     g::Pose enemy{{-398.727f,14.9515f,-162.924f,1.f},{0,.990043f,0,.140765f}};
     Check(g::MeasureReach(helper,enemy)==g::Reach::Contact,"PC1 press 14 faces the displayed runner within one metre");
 }
+inline void HostPress(){
+    // PC1 button-edge helper pose and the same LAN decision-frame infected pose.
+    const g::Pose helper1{{1108.27f,-9.75f,179.938f,1},{0,.314738f,0,.949179f}};
+    const g::Pose enemy1{{1108.02209f,-9.67683411f,181.189941f,1},{0,.575695753f,0,.817664087f}};
+    const g::Pose helper4{{1107.77f,-9.71189f,180.378f,1},{0,-.512689f,0,.858574f}};
+    const g::Pose enemy4{{1108.15808f,-9.69395256f,181.04422f,1},{0,.519809067f,0,.854282498f}};
+    Check(g::StockPressReach(helper1,enemy1)==g::Reach::Behind&&
+          g::StockPressReach(helper4,enemy4)==g::Reach::Contact,
+          "recorded press 1 fails stock approach and press 4 reaches the stock defender-facing test");
+    const g::Grab grab{{18,35,71,2},6,g::Variant::Open,true};
+    nr_enemy::Link host{11,22,3,4,1000,true,true,true},guest=host;guest.host=false;
+    g::Pose pose{},infectedPose{};
+    infectedPose.position[2]=2.59f;Check(g::RescuePressNear(pose,infectedPose),"press within the latency allowance");
+    infectedPose.position[2]=2.61f;Check(!g::RescuePressNear(pose,infectedPose),"ordinary press outside reservation");
+    g::Message m{};m.id={grab,19};m.sequence=5;m.step=Step::Request;
+    m.decision=g::ClipDecision{g::AllFamilies};m.hostDecision=true;
+    m.hostHold=g::RescuePress{{31,42},1000,pose};
+    for(unsigned delay:{30u,120u,53u,97u}){
+        g::Message received{};
+        Check(g::Decode(g::Encode(guest,m,delay),host,received)&&received.hostHold&&
+              received.hostHold->hold==m.hostHold->hold&&received.hostHold->tick==1000&&
+              received.hostHold->helper.rotation==pose.rotation&&received.age==delay,"reported pose and original press survive jitter");
+    }
+    auto reverse=m;reverse.id.grab.victimHost=false;
+    reverse.step=Step::Started;reverse.hostHold.reset();reverse.decision.reset();
+    Check(g::Valid(reverse,true)&&!g::Valid(reverse,false),"only host starts the reverse rescue");
+    reverse.step=Step::Released;
+    Check(g::Valid(reverse,true)&&!g::Valid(reverse,false),"only host releases the reverse rescue");
+    infectedPose.position={0,0,1,1};
+    Check(g::StockPressReach(pose,infectedPose)==g::Reach::Contact,"reported approach and facing in stock range");
+    infectedPose.rotation={0,1,0,0};
+    Check(g::StockPressReach(pose,infectedPose)==g::Reach::Behind,"wrong approach fails against the signed helper");
+    g::HelperChoice h;
+    Check(h.Reserve(grab,19,1000,true),"consume first press");
+    h.Button(false);
+    Check(!h.Reserve(grab,20,1030,true),"follow-up press shares the pending decision");
+    Check(h.Reply(m.id,Step::Ordinary)&&!h.TakeOrdinary()&&!h.deferred,"host refusal drops the original command");
+    h.Button(false);
+    Check(h.Reserve(grab,20,1200,true)&&h.Reply({grab,20},Step::Released)&&!h.TakeOrdinary(),"early END drops the command");
+    std::puts("PASS r375 host rescue press pose, jitter, repeat and no swing on refusal");
+}
 inline void Run(){
+    HostPress();
     PhysicalHelperLayer();Capability();
     HoldAndSelection();
     for(bool host:{false,true})for(auto v:{g::Variant::Open,g::Variant::Wall})for(auto f:{g::Family::Blade,g::Family::Fists})Exchange(host,v,f);

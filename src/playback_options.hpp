@@ -6,7 +6,7 @@
 #include <array>
 
 namespace standalone::playback_options {
-inline std::atomic<bool> reference{}, ownerRoot{};
+inline std::atomic<bool> reference{}, ownerRoot{}, rescueHostDecides{}, grabKillRelay{};
 using HoldReader=bool(*)(std::uintptr_t,std::uint64_t);
 inline std::atomic<HoldReader> referenceHold{};
 inline bool Holds(std::uintptr_t actor,std::uint64_t now){
