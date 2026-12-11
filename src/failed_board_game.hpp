@@ -135,6 +135,7 @@ struct Hud {
         if(mem::CurrentScene()!=Scene::Hub)return log.Reject("outside hideout");
         const auto hud=StackBody();
         const auto o=Observe(token,hud);log.Observe(o);contentReader.Observe(o);
+        failedPages.Observe(o.tick,{token,o.post,o.top,o.focusOwner,o.pending,o.readPost,o.readTop,o.readFocus,o.readPending},0);
         bool failed{},posting{};Id cardState{};
         if(!o.readPost)return log.Reject("post state unreadable");
         if(o.post!=Sid("show-score"))return log.Reject("post outside show-score");

@@ -194,6 +194,16 @@ struct Stock {
 };
 inline void Frame(Id now){
     const auto token=returnFailure.Active();
+    const auto watch=token?token:lifetime.Active();
+    static Id sampledToken{},nextSample{};
+    if(watch&&interaction_history::enabled.load(std::memory_order_relaxed)&&(watch!=sampledToken||now>=nextSample)){
+        sampledToken=watch;nextSample=now+ReturnDeadline::SampleMs;
+        DWORD pid{};
+        const auto window=GetForegroundWindow();
+        if(window)GetWindowThreadProcessId(window,&pid);
+        failedWindow.Observe(now,{watch,static_cast<int>(mem::CurrentScene()),mem::PauseState(),
+                                 !pid?-1:static_cast<int>(pid==GetCurrentProcessId())},0);
+    }
     if(!token||!returnSupported)return;
     static GuestMenuReturn recovery;
     Stock source;

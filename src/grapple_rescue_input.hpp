@@ -183,6 +183,16 @@ inline bool __fastcall Combo(Id pad,Id name,bool mode){
                 searchBegins=searchEnds=0;
                 journal.Note("mapped combo rose",inputScope,mappedPress,!c->Refusal(),c->cast.Ids(),c->cast.Gens(),c->measured?&c->placement:nullptr);
             }
+            if(interaction_history::enabled.load(std::memory_order_relaxed)){
+                static Id observedEdges{}; // Serialized by inputLock.
+                const auto at=mappedPress.press?mappedAt:GetTickCount64();
+                const char* source=!c?"no offer":c->scope!=inputScope?"other scope":!c->grab?"no grab":
+                    !c->hostHold?"no signed hold":!c->samplePress?"no pose reader":
+                    at<c->at||at-c->at>OfferLife?"offer expired":!rescueEdge?"pose unavailable":"signed pose sampled";
+                pressSamples.Observe(at,{inputScope,mappedPress.press,c?c->grab.token:0,
+                    choice.deferred?choice.current.press:0,c?c->at:0,++observedEdges,source},
+                    rescueEdge?std::optional<Pose>{rescueEdge->helper}:std::nullopt);
+            }
         }
         comboDown=result;comboKnown=true;
     }
