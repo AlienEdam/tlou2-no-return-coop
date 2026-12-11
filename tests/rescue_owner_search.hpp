@@ -213,6 +213,29 @@ inline void CheckRegistration(){
     Check(!ready.failure&&count==pins.size(),"complete use set registered once");
     std::puts("PASS r340 rescue guard preflights every registered use and rolls back each partial failure");
 }
+
+inline void CheckEmptyContinuation(){
+    alignas(16) std::array<std::byte,0x4b00> block{};
+    const Id params=reinterpret_cast<Id>(block.data()),list=params+0x40;
+    const Id defender=list+guard::parts::snapshot::RowStride;
+    f::Body target{EnemyId,187844};
+    Store(params,Id{1});Store(params+0x4a00,2u);Store(params+0x4a58,UINT32_MAX);
+    Store(list+0x1260,std::uint8_t{1});Store(defender+0x1260,std::uint8_t{2});
+    Store(list+0x1266,std::uint8_t{1});Store(defender+0x1266,std::uint8_t{1});
+    Store(defender+0x140,target.Target());
+    Store(list+0x140,Handle{0,0,0x7fbbeeee});
+    const auto before=g::emptyPairedContinuationAttackers.load();
+    Check(guard::stockAttackerRow(list)==list && !retailResolve(list),"stock finds the prepared row with no attacker");
+    Check(!guard::CheckedHelperRow(list),"empty paired continuation takes the nullable row branch");
+    Store(params+0x4a40,Id{1});
+    Check(guard::CheckedHelperRow(list)==list,"explicit move search keeps its row");
+    Store(params+0x4a40,Id{});Store(params,Id{});
+    Check(guard::CheckedHelperRow(list)==list,"a search without a parent keeps its row");
+    Store(params,Id{1});Store(list+0x140,target.Target());
+    Check(guard::CheckedHelperRow(list)==list && retailResolve(list)==target.address,"live attacker stays available");
+    Check(g::emptyPairedContinuationAttackers.load()==before+1,"exactly one empty continuation counted");
+    std::puts("PASS r390 empty prepared attacker takes the stock missing-row branch in a paired continuation");
+}
 inline void Controls(const g::Attempt& tap,g::Family family,const std::array<unsigned,3>& gens){
     for(auto test:{Case::Fit,Case::Decline,Case::EmptyEnemy,Case::StaleHelper,Case::BadInput,Case::Corrected,
                    Case::Ready,Case::NoRefresh,Case::OtherCursor,Case::LateEmpty,Case::Repeated,Case::NullResult,Case::ResolverClears,
@@ -433,6 +456,7 @@ void Replay(Id scope,const g::Cast& helperCast,Poll poll,unsigned& insertions){
     CheckRegistration();
     const auto oldLookup=std::exchange(guard::stockAttackerRow,reinterpret_cast<guard::Resolve>(base+pin::AttackerRow));
     const auto oldResolve=std::exchange(guard::stockResolve,&Resolve);
+    CheckEmptyContinuation();
     const auto oldGetters=guard::stockGetters;guard::stockGetters.fill(&Getter);
     const auto oldMask=std::exchange(guard::getterMask,7u);
     const auto oldFind=std::exchange(pd::originalPlayerFind,&Find);

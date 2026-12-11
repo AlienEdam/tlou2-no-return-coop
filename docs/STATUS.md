@@ -1,5 +1,11 @@
 # Status
 
+The r385 guest crash after a host grab escape reached a paired melee
+continuation with an empty prepared attacker. The continuation now takes the
+game's missing-attacker branch for this case. In paired play, check the guest
+display during the grab and `partnerGrappleRescue.emptyPairedContinuationAttackers`
+after the escape.
+
 Player-attack route alternation is off by default. The nine diagnostic trace
 switches default on. The three hit-effect tests default off. Use one of
 HitSprayParticle, HitSkinRibbon or HitDripSpawner at a time with the same
