@@ -51,8 +51,11 @@ template<class T, class Read>
 T Field(std::ostream& out, const char* key, Word parent, Word offset, Read& read) {
     T value{};
     out << '"' << key << "\":";
-    if (parent && read(parent+offset, value)) out << +value;
-    else out << "null";
+    if (!parent || !read(parent+offset, value)) {
+        out << "null";
+        return {};
+    }
+    out << +value;
     return value;
 }
 template<class Read>
@@ -73,6 +76,9 @@ void Write(std::ostream& out, Request request, Word image, Read read) {
     Field<DWORD>(out,"actionGeneration",request.action,0x94,read);
     out << ','; Field<DWORD>(out,"requestedGeneration",request.player,0x94,read);
     out << ','; Field<Word>(out,"requestedId",request.player,0xc0,read);
+    out << ','; Field<Word>(out,"lineageId",request.action,0xd18,read);
+    out << ','; Field<DWORD>(out,"lineageStep",request.action,0xd20,read);
+    out << ','; Field<DWORD>(out,"lineageContext",request.action,0xd24,read);
     out << ','; auto definition = Field<Word>(out,"definition",request.action,0xe90,read);
     out << ','; Field<Word>(out,"observedDefinitionName",definition,0,read);
     out << ",\"orderedRoles\":[";

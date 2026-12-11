@@ -354,7 +354,6 @@ static void PartnerWaitDiagnostics() {
 #include "aim_bank_selection.hpp"
 
 static void TestPartnerAimFace(){
-    camera_fault_tests::Run();
     aim_bank_selection_tests::Run();
     aim_face_asset_tests::Run();
     aim_mask_tests::Units();
@@ -1334,6 +1333,7 @@ int main(int argc,char** argv){
     r203_tests::Run();
     r204_tests::Run();
     r205_tests::Run();
+    camera_fault_tests::Run();
     r206_tests::Run();
     r207_tests::Run();
     r208_tests::Run();

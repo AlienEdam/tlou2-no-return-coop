@@ -86,7 +86,7 @@ try{
         @{Name='NoReturnCoopEncounters.ini'; Source='NoReturnCoopEncounters.ini'; Hash=$manifest.encounterIniSha256; Defaults=$true}
     )
     $pending=@()
-    $upgrade=$null
+    $upgrades=@()
     $previousBuilds=@{
         'ce4f9f5098cdabb41c7d2a745dd6d0d1beb35567e39b5ed3ca862d96fbc07723'='r272'
         '733c4abfa102d938b948d13ca186db8a4d4a31e98553e31c1a6e47ac704a6b2a'='r270'
@@ -392,12 +392,12 @@ try{
         if(Test-Path -LiteralPath $dest){
             if($item.Defaults -and [IO.File]::Exists($dest)){continue}
             $existing=FileHash $dest
-            if($keepKnownSupportFiles -and $item.Name -eq 'NoReturnFreezeCapture-r206.exe' -and
-               $manifest.installedUpgrade.compatibleFreezeHelpers -ccontains $existing){continue}
+            $knownHelper=$keepKnownSupportFiles -and $item.Name -eq 'NoReturnFreezeCapture-r206.exe' -and
+                $manifest.installedUpgrade.compatibleFreezeHelpers -ccontains $existing
             if($keepKnownSupportFiles -and $item.Name -eq 'winmm.dll' -and $loaders -ccontains $existing){continue}
             if($existing -ne $item.Hash){
-                if($item.Name -ne 'NoReturnStandalone.asi' -or !$previousBuilds.ContainsKey($existing)){throw ("Another file already occupies "+$dest+". Select a clean test profile.")}
-                $upgrade=@{Source=$source;Dest=$dest;Hash=$item.Hash;Previous=$existing}
+                if(!$knownHelper -and ($item.Name -ne 'NoReturnStandalone.asi' -or !$previousBuilds.ContainsKey($existing))){throw ("Another file already occupies "+$dest+". Select a clean test profile.")}
+                $upgrades+=@{Source=$source;Dest=$dest;Hash=$item.Hash;Previous=$existing}
             }
         }else{$pending+=@{Source=$source;Dest=$dest;Hash=$item.Hash;Defaults=$item.Defaults}}
     }
@@ -405,8 +405,7 @@ try{
     $stages=@()
     $replaced=$false
     try{
-        $planned=@($pending)
-        if($upgrade){$planned+=@($upgrade)}
+        $planned=@($pending)+$upgrades
         foreach($item in $planned){
             $stage=Join-Path $game ('.NoReturnStandalone-'+[Guid]::NewGuid().ToString('N')+'.tmp')
             $stream=[IO.File]::Open($stage,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
@@ -425,12 +424,12 @@ try{
             $created+=@($item)
             if((FileHash $item.Dest) -ne $item.Hash){throw ("Installed hash mismatch at "+$item.Dest)}
         }
-        if($upgrade){
+        foreach($upgrade in $upgrades){
             if((FileHash $upgrade.Dest) -ne $upgrade.Previous){throw 'Profile changed during upgrade.'}
             try{[IO.File]::Replace($upgrade.Stage,$upgrade.Dest,[System.Management.Automation.Language.NullString]::Value)}
-            catch{throw ("Could not atomically replace NoReturnStandalone.asi. "+$_.Exception.Message)}
+            catch{throw ("Could not atomically replace "+$upgrade.Dest+". "+$_.Exception.Message)}
             $replaced=$true
-            if((FileHash $upgrade.Dest) -ne $upgrade.Hash){throw 'Installed standalone plugin did not verify.'}
+            if((FileHash $upgrade.Dest) -ne $upgrade.Hash){throw ("Installed hash mismatch at "+$upgrade.Dest)}
         }
     }catch{
         if(!$replaced){

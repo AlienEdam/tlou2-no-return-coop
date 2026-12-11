@@ -40,8 +40,7 @@ def check(config, package, receipt):
         for index, profile in enumerate(cfg["profiles"]):
             with ZipFile(profile["parent"]) as parent:
                 binary = parent.read("NoReturnStandalone.asi")
-            # Upgraders retain their previously installed helper. Its source package
-            # may differ from the package supplying the installed plugin.
+            # Recreate the helper recorded for this profile, including earlier compatible releases.
             with ZipFile(profile.get("helperPackage", profile["parent"])) as source:
                 helper = source.read("NoReturnFreezeCapture-r206.exe")
                 source_hash = json.loads(source.read("MANIFEST.json"))["freezeHelperSha256"]
@@ -76,12 +75,12 @@ def check(config, package, receipt):
             if (digest((work / "NoReturnStandalone.asi").read_bytes()) != verify["pluginSha256"]
                     or (work / "winmm.dll").read_bytes() != loader
                     or (work / "winmm.dll").stat().st_mtime_ns != loader_time
-                    or (work / "NoReturnFreezeCapture-r206.exe").read_bytes() != helper
+                    or digest((work / "NoReturnFreezeCapture-r206.exe").read_bytes()) != manifest["freezeHelperSha256"]
                     or encounters.read_bytes() != expected_ini or (ini_time is not None and encounters.stat().st_mtime_ns != ini_time)
                     or settings.read_bytes() != b"[NoReturnStandalone]\r\n"):
                 raise ValueError("Disposable upgrade readback failed")
             rows.append(dict(profile=profile["name"], predecessor=digest(binary), loader=digest(loader),
-                             helper=digest(helper), loaderTimestampPreserved=True, settingsPreserved=True,
+                             previousHelper=digest(helper), helper=manifest["freezeHelperSha256"], loaderTimestampPreserved=True, settingsPreserved=True,
                              encounterIni="preserved" if ini_time is not None else "created", encounterIniSha256=digest(expected_ini)))
             if profile.get("smoke"):
                 harness = Path(cfg["harness"]).read_bytes()
