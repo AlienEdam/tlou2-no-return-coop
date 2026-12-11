@@ -1,6 +1,7 @@
 // Exercise startup against a private image mapping. This executable does not
 // run any instruction from the mapped game or open a game process.
 #include <windows.h>
+#include "../src/inventory_trace.hpp"
 #include "../src/partner_velocity.hpp"
 #include "../src/human_melee_trace.hpp"
 #include "../src/prototype_decisions.hpp"
