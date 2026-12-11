@@ -35,8 +35,8 @@ def decode(path, catalog=None):
             raise ValueError("Invalid ground probe origin journal")
         origin = {"observed": tail[1], "capacity": 8, "rows": []}
         def vector(fields):
-            return [x if math.isfinite(x) else None for value in fields
-                    for x in (struct.unpack("<f",struct.pack("<I",value))[0],)]
+            values = [struct.unpack("<f",struct.pack("<I",value))[0] for value in fields]
+            return [value if math.isfinite(value) else None for value in values]
         for i in range(min(8,tail[1])):
             row = tail[2+i*24:2+(i+1)*24]
             if row[0] != i+1:
@@ -77,8 +77,8 @@ def decode(path, catalog=None):
         e["module"]="process image" if base and base==words[PREFIX_WORDS-2] else "NoReturnStandalone.asi" if base and base==words[PREFIX_WORDS-1] else None
         e["faultOrigin"]=("inside engine call" if e["module"]=="process image" else
                           "own guarded read" if e["site"] in (9,26,87) else "other or unknown")
-        origin=sites.get(e["site"])
-        if origin:e.update(source=origin["file"],parentLine=int(origin["r205Line"]))
+        site=sites.get(e["site"])
+        if site:e.update(source=site["file"],parentLine=int(site["r205Line"]))
     result=dict(pid=words[2],processCreationFiletime=words[3],encounter=words[4],gameFrameTick=words[6],
                 gameTid=words[9],networkTid=words[10],statusTid=words[11],renderTids=[n for n in words[12:268] if n],
                 events=events,exceptions=exceptions)

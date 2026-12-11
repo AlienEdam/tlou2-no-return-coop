@@ -29,9 +29,14 @@ def main():
         words[2:26] = [1,123,7,111,222,333,1]+[bits(x) for x in range(17)]
         words[26:50] = [2,124,8,112,223,334,2]+[bits(x) for x in range(17)]
         tail = struct.pack("<194Q",*words)
-        for first in (prefix, prefix+journal):
+        # A guarded read can also have a named SEH site in the historical prefix.
+        historical = bytearray(prefix)
+        exception_counter = (268+1+512*17)*8
+        struct.pack_into("<9Q",historical,exception_counter,1,2,100,42,87,0xc0000005,0,0,0)
+        for first in (historical, historical+journal):
             path.write_bytes(first)
             older = decode(path)
+            assert "groundProbeOrigins" not in older and older["exceptions"]["rows"][0]["site"] == 87
             path.write_bytes(first+tail)
             result = decode(path)
             observed = result.pop("groundProbeOrigins")
