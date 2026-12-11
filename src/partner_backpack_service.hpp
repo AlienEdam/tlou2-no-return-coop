@@ -54,7 +54,7 @@ inline void ServiceDrawnBag(Handle local,Handle peer,std::uint64_t now,void* vm,
     if(encounter_spawn::available){
         encounter_spawn::Game ground(vm);MeasureGround(0,now,ground);MeasureGround(1,now,ground);
     }
-    static const bool scripts=bystander::clips::Verify(mem::game);
+    static const bool scripts=VerifyPlaybackScripts(mem::game);
     if(!scripts){note(evidence::Gate::Scripts);return;}
     const auto live=[&]{
         if(!r.binding){note(evidence::Gate::NoBinding);return false;}

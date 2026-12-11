@@ -286,37 +286,63 @@ struct Attempts {
 };
 // Twelve Weeks composes two bound locators. Stock FrameGroup placement then
 // adds the prop's authored offset, including its non-rigid basis.
-template<class Read,class Set,class Stage> bool PlaceLocator(Ptr actor,Ptr prop,const Bag& track,Read read,Set set,Stage stage){
-    native_join::Body player{},target{},seen{};
-    if(!read(actor,player)||!Placed(player,track,target)||!read(prop,seen))return false;
-    float error=0;for(unsigned i=0;i<3;++i){float d=seen.v[i]-target.v[i];error+=d*d;}
-    if(error>.000001f||std::abs(tw_movement::detail::Dot(Rotation(seen),Rotation(target)))<.99999f)
-        if(!set(target))return false;
-    return stage(target);
+inline float RootDistanceSquared(const native_join::Body& a,const native_join::Body& b){
+    float d{};for(unsigned i=0;i<3;++i){const auto diff=a.v[i]-b.v[i];d+=diff*diff;}
+    return d;
 }
-template<class Current> bool ApplyLocator(const Binding& bag,const Bag& track,Current current){
+inline bool NearFrame(const native_join::Body& a,const native_join::Body& b){
+    return RootDistanceSquared(a,b)<.0001f&&std::abs(tw_movement::detail::Dot(Rotation(a),Rotation(b)))>.99994f;
+}
+struct TrackedRoot {
+    Ptr group{},asset{};
+    native_join::Body bound{},rendered{};
+    bool corrected{};
+};
+template<class Read,class Set,class Stage,class Current> bool PlaceLocator(Ptr actor,Ptr prop,const Bag& track,Read read,Set set,Stage stage,
+                                                                          TrackedRoot& receipt,Current current){
+    native_join::Body player{},target{},seen{};
+    if(!current()||!read(actor,player)||!Placed(player,track,target)||!read(prop,seen))return false;
+    const bool adjust=RootDistanceSquared(seen,target)>.000001f||
+        std::abs(tw_movement::detail::Dot(Rotation(seen),Rotation(target)))<.99999f;
+    if((adjust&&!set(target))||!stage(target,receipt)||!read(prop,seen)||!NearFrame(seen,target)||!current())return false;
+    receipt.bound=target;receipt.corrected=receipt.corrected||adjust;
+    if(receipt.corrected)++placed;
+    ++verified;
+    return true;
+}
+template<class Current> bool ApplyLocator(const Binding& bag,const Bag& track,Current current,TrackedRoot* submitted=nullptr){
     namespace loc=tw_player_locator;
-    if(loc::preparedBase.load()!=mem::game||!partner_hideout::Track(track))return false;
-    const auto valid=[&]{return current()&&SameInstance(bag,Bound(mem::Seat(1)))&&
-        PrivatePartner(ControllerOrProp(mem::Seat(0)),bag);};
+    if(loc::preparedBase.load()!=mem::game||bag.art!=track.art||!partner_hideout::Track(track))return false;
+    const auto valid=[&]{
+        if(!current())return false;
+        const auto live=Bound(mem::Seat(1));
+        return SameInstance(bag,live)&&live.active&&live.visible&&PrivatePartner(ControllerOrProp(mem::Seat(0)),live);
+    };
     if(!valid())return false;
     const auto base=mem::game;
     const loc::detail::Calls calls{reinterpret_cast<loc::detail::InitParent>(base+loc::ParentConstructor.rva),
         reinterpret_cast<loc::detail::MakeFrame>(base+loc::FrameConstructor.rva),
         reinterpret_cast<loc::detail::SetFrame>(base+loc::ObjectSetter.rva),reinterpret_cast<loc::detail::Finish>(base+0x3582e0)};
     const auto set=[&](const native_join::Body& target){return loc::detail::ApplyTo(bag.prop,target,calls,valid);};
-    const auto stage=[&](const native_join::Body& target){
-        Ptr group{},other{};const auto viewer=ControllerOrProp(mem::Seat(0));
-        if(!valid()||!mem::Read(bag.prop+0x1c0,group)||!group)return false;
+    const auto stage=[&](const native_join::Body& target,TrackedRoot& result){
+        Ptr group{},asset{},other{};const auto viewer=ControllerOrProp(mem::Seat(0));
+        native_join::Body before{};
+        if(!valid()||!mem::Read(bag.prop+0x1c0,group)||!group||!mem::Read(group+0x28,asset)||!asset)return false;
         for(const auto body:{bag.actor,viewer.actor,viewer.prop})
             if(body&&(!mem::Read(body+0x1c0,other)||other==group))return false;
+        const bool observedBefore=RenderWorld(bag.prop,before,group,asset);
         alignas(32) const auto world=target;
         using Place=void(__fastcall*)(Ptr,const native_join::Body*,bool);
         __try{reinterpret_cast<Place>(base+retail::backpack::placeFrameGroup)(group,&world,true);}
         __except(NR_FREEZE_FILTER(71,EXCEPTION_EXECUTE_HANDLER)){return false;}
+        if(!RenderWorld(bag.prop,result.rendered,group,asset))return false;
+        result.group=group;result.asset=asset;result.corrected=observedBefore&&!NearFrame(before,result.rendered);
         return true;
     };
-    return PlaceLocator(bag.actor,bag.prop,track,ReadBoundWorld,set,stage);
+    TrackedRoot receipt{};
+    if(!PlaceLocator(bag.actor,bag.prop,track,ReadBoundWorld,set,stage,receipt,valid))return false;
+    if(submitted)*submitted=receipt;
+    return true;
 }
 template<class Current> bool SetRoot(const Binding& v,const Bag& wanted,Current current){
     if(drawTrackPeer.load())return ApplyLocator(v,wanted,current);
@@ -445,13 +471,6 @@ struct FinalMesh {
 inline std::mutex meshLock{};
 inline FinalMesh meshToRender{};
 inline std::atomic<Ptr> wantedActor{},wantedProp{};
-inline float RootDistanceSquared(const native_join::Body& a,const native_join::Body& b){
-    float d{};for(unsigned i=0;i<3;++i){const auto diff=a.v[i]-b.v[i];d+=diff*diff;}
-    return d;
-}
-inline bool NearFrame(const native_join::Body& a,const native_join::Body& b){
-    return RootDistanceSquared(a,b)<.0001f&&std::abs(tw_movement::detail::Dot(Rotation(a),Rotation(b)))>.99994f;
-}
 inline bool CommitGroupWorld(Ptr group){
     using Commit=void(__fastcall*)(Ptr,Ptr,bool);
     __try{reinterpret_cast<Commit>(mem::game+retail::backpack::groupWorldCommit)(group+0x40,group+0x1d0,true);return true;}
@@ -544,7 +563,8 @@ inline void RefreshMesh(Ptr updated,FloorPass pass=FloorPass::Presentation){
         if(!updated||wantedProp.load()!=updated)return;
         FinalMesh offer{};
         {std::unique_lock lock(meshLock,std::try_to_lock);if(!lock)return;offer=meshToRender;}
-        if(offer.target.prop==updated)ApplyLocator(offer.target,offer.bag,[&]{return MeshAccess(offer.target)==FloorCheck::Matched;});
+        if(offer.target.prop==updated&&ApplyLocator(offer.target,offer.bag,[&]{return MeshAccess(offer.target)==FloorCheck::Matched;})&&
+           pass==FloorPass::Presentation)++presentationRoots;
         return;
     }
     RefreshMesh(updated,pass,CommitGroupWorld);
@@ -565,8 +585,7 @@ inline FloorCheck PublishedRoot(const Publication& p){
     if(still!=FloorCheck::Matched)return still;
     const auto phase=static_cast<unsigned>(p.phase);
     const auto mm=static_cast<std::uint64_t>(std::ceil(1000.0*std::sqrt(RootDistanceSquared(seen,p.floor.world))));
-    auto& maximum=maxRootErrorMm[phase];
-    maximum.store((std::max)(maximum.load(),mm)); // meshLock serializes publication readbacks.
+    NoteMaximum(maxRootErrorMm[phase],mm);
     if(!NearFrame(seen,p.floor.world))return FloorCheck::PublishedRootChanged;
     ++publishedPhases[phase];++publicationRoots;++finalRoots;
     if(p.floor.repaired)++finalRepairs;
@@ -581,6 +600,68 @@ inline Ptr __fastcall CompleteProp(Ptr prop){
     SetLastError(saved);
     return stockComplete(prop);
 }
+struct TrackedOffer {Binding target{};Bag bag{};partner_hideout::InventoryPhase phase{};std::uint64_t binding{},epoch{};};
+inline FloorCheck TrackedOfferFor(Ptr prop,TrackedOffer& offer){
+    std::unique_lock guard(meshLock,std::try_to_lock);
+    if(!guard)return FloorCheck::LockBusy;
+    if(!prop||meshToRender.target.prop!=prop||!meshToRender.binding||!drawTrackPeer.load()||
+       (offer.binding&&(offer.binding!=meshToRender.binding||offer.phase!=meshToRender.phase||
+                       offer.epoch!=openingEpoch.load()||offer.bag!=meshToRender.bag||!SameInstance(offer.target,meshToRender.target))))return FloorCheck::OfferChanged;
+    if(!offer.binding)offer={meshToRender.target,meshToRender.bag,meshToRender.phase,meshToRender.binding,openingEpoch.load()};
+    return MeshAccess(offer.target);
+}
+// Verify the TW bound locator independently of the group's authored render offset.
+// Stock can move the displayed body or replace its attachment during publication.
+template<class Read,class Place> FloorCheck FinishTrackedRoot(TrackedOffer& offer,TrackedRoot staged,Read read,Place place){
+    const auto& target=offer.target;
+    const auto current=[&]{return TrackedOfferFor(target.prop,offer)==FloorCheck::Matched;};
+    bool repaired=staged.corrected;
+    bool repairAccepted=true;
+    for(unsigned attempt=0;attempt<2;++attempt){
+        const auto access=TrackedOfferFor(target.prop,offer);
+        if(access!=FloorCheck::Matched)return access;
+        native_join::Body player{},expected{},bound{},render{};
+        if(!read(target.actor,player)||!Placed(player,offer.bag,expected)||!read(target.prop,bound)||
+           !RenderWorld(target.prop,render,staged.group,staged.asset))return FloorCheck::RootUnavailable;
+        const auto still=TrackedOfferFor(target.prop,offer);
+        if(still!=FloorCheck::Matched)return still;
+        const bool matches=NearFrame(expected,bound)&&NearFrame(expected,staged.bound)&&NearFrame(render,staged.rendered);
+        if(!matches&&!attempt){
+            TrackedRoot replacement{};
+            if(place(target,offer.bag,current,&replacement)){
+                if(replacement.group!=staged.group||replacement.asset!=staged.asset)return FloorCheck::BindingChanged;
+                repaired=repaired||replacement.corrected;staged=replacement;continue;
+            }
+            repairAccepted=false;continue;
+        }
+        const auto mm=[](float squared){return static_cast<std::uint64_t>(std::ceil(1000.0*std::sqrt(squared)));};
+        const auto phase=static_cast<unsigned>(offer.phase);
+        NoteMaximum(maximumPlacementErrorMm,mm(RootDistanceSquared(expected,bound)));
+        NoteMaximum(maxRootErrorMm[phase],mm(RootDistanceSquared(render,staged.rendered)));
+        ++trackedRootReadbacks;
+        if(!repairAccepted)return FloorCheck::RootUnavailable;
+        if(!matches)return FloorCheck::PublishedRootChanged;
+        ++publishedPhases[phase];++publicationRoots;++finalRoots;
+        if(repaired)++finalRepairs;
+        return FloorCheck::Matched;
+    }
+    return FloorCheck::RootUnavailable;
+}
+template<class Publish,class Place,class Read> Ptr PublishTracked(Ptr job,Ptr prop,DWORD error,Publish publish,Place place,Read read){
+    TrackedOffer offer{};TrackedRoot staged{};
+    auto check=TrackedOfferFor(prop,offer);
+    if(check==FloorCheck::Matched){
+        const auto current=[&]{return TrackedOfferFor(prop,offer)==FloorCheck::Matched;};
+        if(!place(offer.target,offer.bag,current,&staged)){
+            check=TrackedOfferFor(prop,offer);
+            if(check==FloorCheck::Matched)check=FloorCheck::RootUnavailable;
+        }
+    }
+    SetLastError(error);const auto result=publish(job);const auto stockError=GetLastError();
+    if(check==FloorCheck::Matched)check=FinishTrackedRoot(offer,staged,read,place);
+    ++publicationChecks[static_cast<unsigned>(check)];
+    SetLastError(stockError);return result;
+}
 // The backpack-specific pose job passes its job record to the stock publisher.
 template<class Commit,class Publish> Ptr PublishPropJob(Ptr job,Commit commit,Publish publish){
     const auto error=GetLastError();
@@ -589,7 +670,10 @@ template<class Commit,class Publish> Ptr PublishPropJob(Ptr job,Commit commit,Pu
     if(!expected||!job||!mem::Read(job+8,prop)||prop!=expected){SetLastError(error);return publish(job);}
     ++publicationCallbacks;
     if(drawTrackPeer.load()){
-        RefreshMesh(prop,FloorPass::Publication);SetLastError(error);return publish(job);
+        const auto place=[](const Binding& bag,const Bag& track,const auto& current,TrackedRoot* receipt){
+            return ApplyLocator(bag,track,current,receipt);
+        };
+        return PublishTracked(job,prop,error,publish,place,ReadBoundWorld);
     }
     Publication pending{};
     pending.check=RefreshMesh(prop,FloorPass::Publication,commit,&pending);
