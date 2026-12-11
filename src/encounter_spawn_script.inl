@@ -27,6 +27,10 @@ inline bool Build(const Site& site,const Lambda& fn,std::span<const Id> words,Pr
     std::vector<Id> pool(words.begin()+fn.count,words.end());
     Code c{body,pool};
     const bool checkpoint=site.group==spawn::Boss;
+    if(site.group==Sid("player-spawn-points-defense")){
+        c.Field("get-int32","defense-target-kills-for-complete",32);
+        c.Event(encounter_scaling::HoldoutTarget,33,{32});
+    }
     if(checkpoint)c.Op(U16,30);else c.Field("get-symbol","player-spawn-point",30);
     c.Sym(31,site.group);
     c.Event(spawn::Begin,34,{31,30});const auto stock=c.JumpTo(IfNot,34);

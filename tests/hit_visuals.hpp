@@ -274,6 +274,26 @@ inline void Candidates(){
     const Id tick=GetTickCount64();auto room=d::Room(true,tick);v::channel.Set(room,true,tick,true);
     s::Actor gunner(54,106),target(55,d::A.hostId);
     const auto shooter=s::fx::identity::BodyOf(s::Address(gunner.data)),victim=s::fx::identity::BodyOf(s::Address(target.data));
+    c::Place attached{};attached.world={{1,2,3,1},{0,0,0,1}};
+    attached.located=attached.ownerKnown=attached.liveParent=true;
+    c::Binding binding{1,shooter,victim,true};
+    const auto localize=[&](auto,auto body,c::Place& place){
+        if(body!=victim)return false;
+        const s::fx::Pose anchor{{2,2,3,1},{0,1,0,0}};
+        place.body=body;place.local=s::fx::Relative(anchor,place.world);place.relative=true;
+        return c::Placed(s::fx::World(anchor,place.local),place.world);
+    };
+    Check(!c::BindFrame(1,attached,binding,false,false,localize),"foreign producer refused");
+    binding.atImpact=false;
+    Check(!c::BindFrame(1,attached,binding,false,true,localize),"companion-only impact refused");
+    binding.atImpact=true;attached.owner=shooter;
+    Check(!c::BindFrame(1,attached,binding,false,true,localize),"owned unknown parent refused");
+    attached.owner={};attached.liveParent=false;
+    Check(!c::BindFrame(1,attached,binding,false,true,localize),"stale transform refused");
+    attached.liveParent=true;
+    Check(c::BindFrame(1,attached,binding,false,true,localize)&&attached.relative&&!attached.joint,
+          "attached impact captured relative to signed victim");
+    std::puts("PASS r387 verified parented impact uses the signed victim frame only at contact");
     v::Contact src{w::Scope(room.link),shooter,victim,74,{1,2,3},819,true};
     const auto ticket=v::owner.Pellet(src,tick);v::Impact impact{74,37,{0,1,0},{0,0,1},{},v::Family::Human,true};
     v::owner.Begin(8136,src,impact,tick);

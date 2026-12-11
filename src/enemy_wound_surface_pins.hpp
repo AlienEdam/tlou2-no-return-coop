@@ -7,7 +7,10 @@ namespace loc=tw_player_locator;
 using Ptr=std::uintptr_t;
 using Pin=tw_player_inputs::detail::Pin;
 inline constexpr Ptr SpawnRva=0x1b5eb70;
+// The attached branch submits the stored impact frame at stock source line 90.
+inline constexpr Ptr ImpactSpawnReturn=0x1e86749;
 inline constexpr std::array Pins{
+    Pin{"attached and detached impact frame selection",0x1e8662c,0x11d,0x663bdc2f5abb9f23ULL},
     Pin{"wound particle manager",SpawnRva,0x2b5,0x3099a64eeaaed111ULL},
     Pin{"material particle parameters",0x1b5d2b0,0x23b,0xb5bb87464a18d2c7ULL},
     Pin{"material authored overrides",0x1b5d4f0,0x318,0x815c52e63033c2ecULL},

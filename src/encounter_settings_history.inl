@@ -18,7 +18,10 @@ struct Consumption {
     double firstFactor{},factor{},input{},result{},scaledFactor{},scaledInput{},scaledResult{};
 };
 struct EncounterKey {Id host{},guest{},seq{};bool operator==(const EncounterKey&)const=default;};
+struct HoldoutGroup { Id tick{},authored{},factor{},planned{}; };
 struct SettingsRecord {
+    Id holdoutTarget{},targetTick{},groupCount{};
+    std::array<HoldoutGroup,32> groups{};
     EncounterKey key{};bool localHost{},localCap{},peerCap{},everPaired{},closed{};
     bool sawLocalCap{},sawPeerCap{};
     Id began{},ended{},leaseBegin{},leaseLoss{},leaseUntil{};
@@ -36,6 +39,7 @@ class EncounterHistory {
     std::mutex lock_;
     std::deque<SettingsRecord> rows_;
     Id dropped_{};
+    std::atomic<Id> holdoutMisses_{};
 public:
     void Network(EncounterKey key,bool host,bool localCap,bool peerCap,const char* admission,
                  const ExchangeEvidence& exchange,Settings applied,Id expiry,Id now){
@@ -70,6 +74,13 @@ public:
         else if(r.leaseUntil)r.leaseLoss=(std::min)(now,r.leaseUntil);
         r.leaseUntil=expiry;r.effective=applied;
     }
+    void Holdout(Id target,HoldoutGroup group,Id now){
+        std::unique_lock g(lock_,std::try_to_lock);
+        if(!g||rows_.empty()||rows_.back().closed){++holdoutMisses_;return;}
+        auto& record=rows_.back();
+        if(group.tick)record.groups[record.groupCount++%record.groups.size()]=group;
+        else{record.holdoutTarget=target;record.targetTick=now;}
+    }
     void Consume(Consumer kind,double factor,double input,double result,Id now){
         std::lock_guard g(lock_);
         if(rows_.empty()||rows_.back().closed)return;
@@ -81,7 +92,7 @@ public:
     void Json(std::ostream& out){
         std::deque<SettingsRecord> rows;Id dropped{};
         {std::lock_guard g(lock_);rows=rows_;dropped=dropped_;}
-        out<<",\"historyDropped\":"<<dropped<<",\"encounters\":[";
+        out<<",\"holdoutSampleMisses\":"<<holdoutMisses_.load()<<",\"historyDropped\":"<<dropped<<",\"encounters\":[";
         bool comma=false;
         for(const auto& r:rows){
             if(comma)out<<',';comma=true;
@@ -102,6 +113,19 @@ public:
             out<<",\"leaseBegin\":"<<r.leaseBegin<<",\"leaseLoss\":"<<r.leaseLoss<<",\"leaseUntil\":"<<r.leaseUntil
                <<",\"lastAgreement\":";if(r.everPaired)WriteSettings(out,r.lastAgreement);else out<<"null";
             out<<",\"effective\":";WriteSettings(out,r.effective);
+            if(r.targetTick||r.groupCount){
+                out<<",\"holdoutPlan\":{\"setupKillTarget\":";
+                if(r.targetTick)out<<r.holdoutTarget;else out<<"null";
+                out<<",\"targetTick\":"<<r.targetTick<<",\"totalGroups\":"<<r.groupCount<<",\"groups\":[";
+                const Id first=r.groupCount>(Id)r.groups.size()?r.groupCount-r.groups.size():0;
+                for(Id i=first;i<r.groupCount;++i){
+                    const auto& group=r.groups[i%r.groups.size()];
+                    if(i!=first)out<<',';
+                    out<<"{\"tick\":"<<group.tick<<",\"authored\":"<<group.authored
+                       <<",\"factor\":"<<group.factor<<",\"planned\":"<<group.planned<<'}';
+                }
+                out<<"]}";
+            }
             out<<",\"consumed\":{";bool first=true;
             for(unsigned i=0;i<r.reads.size();++i){
                 const auto& c=r.reads[i];if(!c.reads)continue;

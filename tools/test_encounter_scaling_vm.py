@@ -55,6 +55,10 @@ class Vm:
                 return 13
             if command == sid("nr-assault-scale-begin"):
                 return int(values == [0])
+            if command == sid("nr-holdout-group-size"):
+                assert values[1] == self.settings[5] or not self.lease
+                assert values[2] == (min(values[0]*values[1], 128-self.used) if values[1] else values[0])
+                return 0
             if command == sid("nr-encounter-row-limit"):
                 return min(values[0]*values[1], 128-self.used)
             if command == sid("nr-encounter-roster-current"):

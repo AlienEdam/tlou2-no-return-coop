@@ -37,7 +37,7 @@ Ordinary guest infected default to `EnemyCopyMotion=host`. An explicit `local` s
 
 The table identifies the builds used for each two-PC observation. The release number is in [VERSION](../VERSION).
 
-Holdout uses the host’s signed HoldoutEnemiesPerWave setting on the shared wave constructor. Paired wave counts, the last kill and reward remain to be checked in play.
+The r385 Holdout recording has six width reads at x2, twelve signed births and twelve deaths on each seat. The Defense manager sets a separate kill target. Status records its setup value and the authored and planned size of each Holdout group. The host rejected six rescue presses within 1.6 m on facing. Its decision rows now include the infected rotation and the measured and required projections. The attached impact producer can supply a signed, victim-relative spray pose at a verified physical contact. Visible spray awaits paired play.
 
 ## Works in two-PC play
 

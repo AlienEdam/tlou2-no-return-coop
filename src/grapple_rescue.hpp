@@ -191,6 +191,13 @@ inline bool RescuePressNear(const Pose& helper,const Pose& other){
     return std::hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2])<=2.6f;
 }
 inline constexpr float StockContactMetres=1.6f;
+inline constexpr float StockApproachCosine=.573576436f;
+inline float ApproachProjection(const Pose& helper,const Pose& enemy){
+    const auto axis=player_math::Rotate(enemy.rotation,{0,0,1,0});
+    float projection{};
+    for(unsigned i=0;i<3;++i)projection+=(enemy.position[i]-helper.position[i])*axis[i];
+    return projection;
+}
 inline Reach StockPressReach(const Pose& helper,const Pose& enemy){
     if(!bystander::ValidPose(helper)||!bystander::ValidPose(enemy))return Reach::Unmeasured;
     const auto& h=helper.position;
@@ -199,8 +206,7 @@ inline Reach StockPressReach(const Pose& helper,const Pose& enemy){
     const float length=std::hypot(dx,dy,dz);
     if(length>=StockContactMetres)return Reach::Distant;
     if(length<=.001f)return Reach::Behind;
-    const auto axis=player_math::Rotate(enemy.rotation,{0,0,1,0});
-    if(dx*axis[0]+dy*axis[1]+dz*axis[2]<length*.573576436f)return Reach::Behind;
+    if(ApproachProjection(helper,enemy)<length*StockApproachCosine)return Reach::Behind;
     // Stock builds a look-at locator before checking the defender's facing.
     // TryStock places the reported pose and runs that predicate at commit.
     return Reach::Contact;

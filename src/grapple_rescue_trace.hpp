@@ -111,7 +111,11 @@ public:
                 s<<",\"hostInfectedBody\":";xyz(sample.infected);
                 s<<",\"hostVictimBody\":";xyz(sample.victim);
                 const auto& a=sample.signedHelper.position;const auto& b=sample.infected.position;
-                s<<",\"distanceM\":"<<std::hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2])
+                const auto& q=sample.infected.rotation;
+                const auto distance=std::hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
+                s<<",\"hostInfectedRotation\":["<<q[0]<<','<<q[1]<<','<<q[2]<<','<<q[3]<<']'
+                 <<",\"approachProjectionM\":"<<ApproachProjection(sample.signedHelper,sample.infected)
+                 <<",\"requiredProjectionM\":"<<distance*StockApproachCosine<<",\"distanceM\":"<<distance
                  <<",\"exclusiveLimitM\":"<<StockContactMetres<<'}';
             }
             if(r.search){
