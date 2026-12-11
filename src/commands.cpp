@@ -1100,10 +1100,33 @@ std::string Status(){
 }
 }
 
+std::string standalone::partner_packages::Monitor::Json(){
+    auto s=Snapshot();
+    std::ostringstream out;
+    out<<"{\"enabled\":"<<enabled.load()<<",\"ticket\":"<<s.ticket<<",\"lost\":"<<Lost()<<",\"packages\":[";
+    for(unsigned i=0;i<s.bankCount;++i){
+        const auto& b=s.banks[i];if(i)out<<',';
+        out<<"{\"name\":\""<<b.package.name<<"\",\"kib\":"<<b.package.kib<<",\"firstMissingTick\":"<<b.firstMiss
+           <<",\"requestTick\":"<<b.requested<<",\"requestResult\":"<<b.result<<",\"loadedTick\":"<<b.resident
+           <<",\"loadMs\":"<<(b.resident&&b.requested&&b.result==1?std::to_string(b.resident-b.requested):"null")
+           <<",\"alreadyResident\":"<<b.alreadyResident<<",\"retained\":"<<b.retained
+           <<",\"heldBefore\":"<<b.held[0]<<",\"heldAfter\":"<<b.held[1]
+           <<",\"emptyBefore\":"<<b.empty[0]<<",\"emptyAfter\":"<<b.empty[1]<<'}';
+    }
+    out<<"],\"clips\":[";
+    for(unsigned i=0;i<s.clipCount;++i){
+        const auto& c=s.clips[i];if(i)out<<',';
+        out<<"{\"clip\":\""<<std::hex<<c.name<<"\",\"source\":\""<<c.source<<"\",\"receiver\":\""<<c.receiver<<std::dec
+           <<"\",\"package\":\""<<(c.package.name?c.package.name:"")<<"\",\"firstMissingTick\":"<<c.firstMissing
+           <<",\"firstResolvedTick\":"<<c.firstResolved<<",\"contributingDraws\":"<<c.draws<<'}';
+    }
+    out<<"]}";return out.str();
+}
+
 std::string standalone::partner_clips::Status(){
     const auto rows=journal.Snapshot();
     std::ostringstream out;
-    out<<"{\"PartnerClipResolve\":"<<resolve.load()<<",\"dropped\":"<<journal.dropped.load()<<",\"freshPlayback\":{";
+    out<<"{\"layerPackages\":"<<partner_packages::monitor.Json()<<",\"PartnerClipResolve\":"<<resolve.load()<<",\"dropped\":"<<journal.dropped.load()<<",\"freshPlayback\":{";
     for(unsigned i=0;i<replayOutcomes.size();++i){
         const auto& r=replayOutcomes[i];
         if(i)out<<',';

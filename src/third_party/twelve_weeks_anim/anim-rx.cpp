@@ -812,7 +812,13 @@ uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_
                     seen.freshSearch=true;
                     seen.search=search; // last fresh lookup of this identity in the draw
                 }
-                if(p)origin[in[i+4]]=nullptr;
+                if(p){
+                    origin[in[i+4]]=nullptr;
+                    if(misses&&standalone::partner_packages::monitor.Watching(misses->packageBinding)&&
+                       Rd<uint64_t>(p+0x18)==nameId&&Rd<uint32_t>(p+0x50)==srcSkelId)
+                        standalone::partner_packages::monitor.LookupResult(misses->packageBinding,nameId,srcSkelId,
+                            Rd<uint32_t>(Rd<uintptr_t>(ctx)+SKEL_SKELID),true,misses->tick,standalone::partner_packages::ExactPackage);
+                }
                 if(!p && standalone::backpack_clips::InBodyBank(nameId,srcSkelId)){
                     rejection(pc::Fresh::Inventory,origin[in[i+4]]);
                     poseUnavailable=true;

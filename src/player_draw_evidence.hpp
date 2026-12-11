@@ -48,59 +48,67 @@ Fact OutputLayer(std::span<const std::uint32_t> words,Resolve bodyClip,bool exac
     return Fact::Unknown;
 }
 // Diagnostic only. Follow the completed body graph without changing recovery decisions.
-template<class Resolve,class Snapshot>
-Fact RecordedLayer(std::span<const std::uint32_t> words,Resolve resolve,Snapshot snapshot,bool& complete,bool assumeFeatherCoverage=false){
+inline Fact BlendFacts(unsigned op,unsigned mode,float w,bool same,Fact a,Fact b,bool assumeFeatherCoverage){
+    auto out=Fact::Unknown;
+    if(mode==1||mode==2){
+        const bool additive=mode==2;
+        if(w==0||same)out=a;
+        else if(a==Fact::No&&b==Fact::No)out=Fact::No;
+        else if(a==Fact::Yes&&(additive||w<1))out=Fact::Yes;
+        else if(op==8||assumeFeatherCoverage){
+            if(!additive&&w==1)out=b;
+            else if(b==Fact::Yes)out=Fact::Yes;
+        }
+        // A nonzero feather mask can still exclude every body channel
+        // supplied by the overlay. Its presence alone proves nothing.
+    }
+    return out;
+}
+template<class Value,class Resolve,class Snapshot,class Blend>
+Value RecordedOutput(std::span<const std::uint32_t> words,Resolve resolve,Snapshot snapshot,bool& complete,Value unknown,Value no,Blend blend){
     complete=false;
-    std::array<Fact,64> slots{};
-    if(words.size()<4||words.front()!=0x20003||!words[1]||words[1]>slots.size())return Fact::Unknown;
+    std::array<Value,64> slots{};
+    if(words.size()<4||words.front()!=0x20003||!words[1]||words[1]>slots.size())return unknown;
     const auto count=words[1];
     for(size_t at=2;at<words.size();){
         const auto* c=words.data()+at;
         const auto op=c[0]&0xffffu,n=c[0]>>16;
-        if(!n||n>words.size()-at)return Fact::Unknown;
+        if(!n||n>words.size()-at)return unknown;
         if(op==4){
             complete=n==2&&at+n==words.size();
-            return complete?slots[0]:Fact::Unknown;
+            return complete?slots[0]:unknown;
         }
         if(op==7&&n==6&&c[4]<count){
             const auto asset=Id{c[2]}|(Id{c[3]}<<32);
-            slots[c[4]]=asset&&std::isfinite(std::bit_cast<float>(c[5]))?resolve(asset):Fact::Unknown;
+            slots[c[4]]=asset&&std::isfinite(std::bit_cast<float>(c[5]))?resolve(asset):unknown;
         }else if(op==15&&n==4&&c[1]<count&&c[2]<count){
             slots[c[2]]=slots[c[1]];
         }else if((op==11||op==13)&&n==2&&c[1]<count){
-            slots[c[1]]=Fact::No;
+            slots[c[1]]=no;
         }else if((op==0x21||op==0x22)&&n==4&&c[1]<count){
             const auto node=Id{c[2]}|(Id{c[3]}<<32);
             const auto fact=snapshot(node,op==0x22,slots[c[1]]);
             if(op==0x21)slots[c[1]]=fact;
         }else if((op==8||op==9)&&n==(op==8?6u:12u)&&c[1]<count&&c[2]<count&&c[3]<count){
             const float w=std::bit_cast<float>(c[5]);
-            if(!std::isfinite(w)||w<0||w>1)return Fact::Unknown;
+            if(!std::isfinite(w)||w<0||w>1)return unknown;
             const auto a=slots[c[1]],b=slots[c[2]];
-            auto out=Fact::Unknown;
-            if(c[4]==1||c[4]==2){
-                const bool additive=c[4]==2;
-                if(w==0||c[1]==c[2])out=a;
-                else if(a==Fact::No&&b==Fact::No)out=Fact::No;
-                else if(a==Fact::Yes&&(additive||w<1))out=Fact::Yes;
-                else if(op==8||assumeFeatherCoverage){
-                    if(!additive&&w==1)out=b;
-                    else if(b==Fact::Yes)out=Fact::Yes;
-                }
-                // A nonzero feather mask can still exclude every body channel
-                // supplied by the overlay. Its presence alone proves nothing.
-            }
-            slots[c[3]]=out;
+            slots[c[3]]=blend(op,c[4],w,c[1]==c[2],a,b);
         }else if(op==25&&n>=4){
             const auto kind=Id{c[2]}|(Id{c[3]}<<32);
             // These IK modifiers work on existing pose slots. Other plugins have opaque outputs.
             if(!((n==10&&(kind==0xae11f3fb9eb0b934ULL||kind==0x1af9425621463f95ULL))||
-                 (n==16&&kind==0x0bd2e9d87d2e194aULL)))return Fact::Unknown;
+                 (n==16&&kind==0x0bd2e9d87d2e194aULL)))return unknown;
         }else if(!((op==10&&n==2&&c[1]<count)||
-                    (op==0x1b&&n==4)||(op==0x1c&&n==2)||(op==0x1d&&n==6)))return Fact::Unknown;
+                    (op==0x1b&&n==4)||(op==0x1c&&n==2)||(op==0x1d&&n==6)))return unknown;
         at+=n;
     }
-    return Fact::Unknown;
+    return unknown;
+}
+template<class Resolve,class Snapshot>
+Fact RecordedLayer(std::span<const std::uint32_t> words,Resolve resolve,Snapshot snapshot,bool& complete,bool assumeFeatherCoverage=false){
+    return RecordedOutput(words,resolve,snapshot,complete,Fact::Unknown,Fact::No,
+        [&](unsigned op,unsigned mode,float w,bool same,Fact a,Fact b){return BlendFacts(op,mode,w,same,a,b,assumeFeatherCoverage);});
 }
 template<class Resolve>
 Fact RecordedLayer(std::span<const std::uint32_t> words,Resolve resolve){

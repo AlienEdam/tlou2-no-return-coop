@@ -6,6 +6,7 @@
 #include "paired_phase_evidence.hpp"
 #include "infected_root_locator.hpp"
 #include "human_draw_posture.hpp"
+#include "partner_layer_packages.hpp"
 
 namespace standalone::rendered_native {
 namespace mem=native_join::native;
@@ -898,6 +899,18 @@ inline void AfterSeat(std::uintptr_t actor,bool physical){
     const auto pass=physical?TerminalPass{}:PlaceGrabPartnerRig(actor,now);
     if(!physical&&actor&&finisher_draw::published.load().epoch)
         player_dodge::ObserveFinisherDraw(actor,RenderFrame(),now);
+    if(!physical){
+        const auto g=partner_packages::graph.load();
+        if(g.serial&&player_draw::NR_CompletedProgram[1].load()==g.serial&&g.frame==RenderFrame()){
+            const auto h=mem::Seat(1);Id rig{},component{};
+            if(partner_packages::monitor.Token(actor,h.generation)==g.epoch&&mem::Resolve(h)==actor&&
+               mem::Read(actor+0x1c0,rig)&&rig==g.rig){
+                const auto vis=QueryVisibility(actor,component);
+                if(vis.known&&vis.visible&&g.frame==RenderFrame()&&g.serial==player_draw::NR_CompletedProgram[1].load())
+                    partner_packages::monitor.Render(g.epoch,g.frame,now,g.mask,g.empty);
+            }
+        }
+    }
     PlayerDraw(actor,physical,now);
     TraceWindowPost(0,actor,{},now);
     if(bystander::evidence::journal.Wants(0)&&actor==mem::Player(physical?0:1))

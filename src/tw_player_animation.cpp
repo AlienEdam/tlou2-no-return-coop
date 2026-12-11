@@ -597,6 +597,31 @@ static player_draw::Fact CommandLayer(uintptr_t list,uintptr_t result,uintptr_t 
     if(completeOut)*completeOut=complete;
     return layer;
 }
+// Observe the final emitted program. A clip bit survives only a proven path
+// to the delivered slot. Opaque snapshots and feather coverage stay unknown.
+static bool PackageLayers(uintptr_t list,uintptr_t result,uintptr_t resource,Id token,partner_packages::Layers& layers){
+    using namespace partner_packages;
+    using player_draw::Fact;
+    thread_local Monitor::Targets targets;
+    if(!monitor.TargetsFor(token,targets))return false;
+    const auto base=Rd<uintptr_t>(list);const auto end=Rd<unsigned>(list+12);
+    if(!San(base)||result<base+4||(result-base)%4||end>UINT32_MAX/4)return false;
+    const auto first=(result-base)/4-1;
+    if(first>=end||end-first>kMaxAnimCmdDwords)return false;
+    thread_local std::array<unsigned,kMaxAnimCmdDwords> words;
+    const auto n=end-first;
+    if(!SafeRW(result-4,words.data(),4*n,false))return false;
+    const auto hierarchy=SkelHierId(resource),receiver=Rd<unsigned>(resource+SKEL_SKELID);
+    bool complete{};
+    layers=player_draw::RecordedOutput(std::span<const unsigned>(words).first(n),[&](Id asset)->Layers{
+        const auto data=San(asset)?Rd<uintptr_t>(asset+0x38):0;
+        if(!hierarchy||!San(data)||Rd<unsigned>(data+4)!=hierarchy)return {};
+        const auto name=Rd<Id>(asset+0x18);
+        if(!name||nr_player_face::FindTrack(name))return {};
+        return {Fact::Yes,targets.Match(name,Rd<unsigned>(asset+0x50),receiver)};
+    },[](Id,bool,Layers){return Layers{};},complete,Layers{},Layers{Fact::No,0},partner_packages::Blend);
+    return complete;
+}
 static Id DrawFrame(){
     const auto manager=Rd<uintptr_t>(g_base+0x4250bb0+sizeof(void*));
     return San(manager)?Rd<Id>(manager+0x48):0;
@@ -667,6 +692,7 @@ static uintptr_t CreateBaseFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
         }
     } outcome{misses,baseSample};
     if(remote){
+        misses.packageBinding=partner_packages::monitor.Token(actor,publishedGeneration[1].load());
         misses.tick=GetTickCount64();
         const auto watch=player_draw::DrawWatch(1,misses.tick);
         if(watch.scope&&misses.tick<=watch.through&&!watch.ended){misses.move=watch.move;misses.action=watch.episode;}
@@ -818,10 +844,12 @@ uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
     thread_local SnapshotEvidence previous;
     const auto completed=player_draw::NR_CompletedProgram[seat].load();
     player_draw::NR_ProgramEnd[seat].store(0);
-    const auto frame=observed?DrawFrame():0;
+    const auto packageToken=remote?partner_packages::monitor.Token(actor,publishedGeneration[1].load()):0;
+    const bool trackPackages=partner_packages::monitor.Watching(packageToken);
+    const auto frame=(observed||trackPackages)?DrawFrame():0;
     player_draw::BaseSample baseSample{remote?player_draw::BaseRoute::Stock:player_draw::BaseRoute::Unknown};
     const auto result=BuildFrame(remote,actor,ac,ctx,list,original,baseSample);
-    if(frame&&watch==player_draw::DrawWatch(seat,began)&&actor==publishedActor[seat].load()&&
+    if(observed&&frame&&watch==player_draw::DrawWatch(seat,began)&&actor==publishedActor[seat].load()&&
        ac==Rd<uintptr_t>(actor+GO_ANIMCONTROL)&&publishedGeneration[seat].load()==Rd<unsigned>(actor+0x94)){
         const auto rig=Rd<uintptr_t>(actor+0x1c0),resource=Rd<uintptr_t>(ctx);
         const auto epoch=applied.load();
@@ -857,6 +885,23 @@ uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
                     auto pending=tail;pending.programSerial=serial;knifeReturn.compare_exchange_strong(tail,pending);
                 }
             }
+        }
+    }
+    if(trackPackages&&frame&&Current()&&actor==publishedActor[1].load()&&
+       ac==Rd<uintptr_t>(actor+GO_ANIMCONTROL)&&packageToken==partner_packages::monitor.Token(actor,Rd<unsigned>(actor+0x94))){
+        const auto rig=Rd<uintptr_t>(actor+0x1c0),resource=Rd<uintptr_t>(ctx);
+        partner_packages::Layers layers{};
+        if(rig&&resource&&Rd<uintptr_t>(rig+0x28)==resource&&PackageLayers(list,result,resource,packageToken,layers)&&frame==DrawFrame()){
+            const auto end=Rd<uintptr_t>(list)+4ull*(Rd<unsigned>(list+12)-2);
+            auto serial=player_draw::NR_ProgramSerial[1].load();
+            if(player_draw::NR_ProgramEnd[1].load()!=end){
+                // Leave an in-flight finisher completion under its existing owner.
+                auto tail=knifeReturn.load();
+                if(tail.programSerial&&!tail.confirmed&&began>=tail.at&&began-tail.at<=500)return result;
+                serial=player_draw::NR_ProgramSerial[1].fetch_add(1)+1;
+                player_draw::NR_ProgramEnd[1].store(end);
+            }
+            partner_packages::graph.store({packageToken,frame,serial,rig,layers.clips,layers.body==player_draw::Fact::No});
         }
     }
     return result;

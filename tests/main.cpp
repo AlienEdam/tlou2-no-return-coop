@@ -964,6 +964,7 @@ void TestInfectedClipBanks();
 #include "ordinary_gap_follow.hpp"
 #include "enemy_motion.hpp"
 #include "human_replication.hpp"
+#include "partner_layer_packages.hpp"
 #include "finisher_release.hpp"
 #include "enemy_motion_writers.hpp"
 #include "stalker_root_locator.hpp"
@@ -1396,6 +1397,7 @@ int main(int argc,char** argv){
     ordinary_gap_follow_tests::Run();
     enemy_motion_tests::Run();
     human_replication_tests::Run();
+    partner_layer_tests::Run();
     finisher_release_tests::Run();
     r68_shots::ServiceTests();
     r354_tests::Run();

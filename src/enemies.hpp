@@ -890,6 +890,7 @@ inline void ReadRootLocatorOption(const wchar_t* ini){
     wchar_t timing[32]{};
     finisher_presentation::stageFirst=GetPrivateProfileIntW(L"NoReturnStandalone",L"FinisherStageFirst",0,ini)==1;
     finisher_presentation::ownsDeath=GetPrivateProfileIntW(L"NoReturnStandalone",L"FinisherOwnsDeath",0,ini)==1;
+    partner_packages::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"PartnerLoadPackages",1,ini)==1;
     partner_clips::resolve=GetPrivateProfileIntW(L"NoReturnStandalone",L"PartnerClipResolve",0,ini)==1;
     finisher_presentation::noEmptyPose=GetPrivateProfileIntW(L"NoReturnStandalone",L"PartnerNoEmptyPose",0,ini)==1;
     GetPrivateProfileStringW(L"NoReturnStandalone",L"HostMotionTiming",L"newest",timing,32,ini);

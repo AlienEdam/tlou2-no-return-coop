@@ -13,6 +13,7 @@
 #include "partner_navigation.hpp"
 #include "process_activity.hpp"
 #include "partner_wait.hpp"
+#include "partner_layer_packages.hpp"
 #include "body_read.hpp"
 #include "lib/method6/enemy/infected_clip_banks.hpp"
 
@@ -67,6 +68,7 @@ inline bool BodyOf(Handle h,Body& body) {
     return ValidBody(body);
 }
 inline void ForgetOwned() {
+    partner_packages::monitor.Detach();
     partner_flashlight::Reset();
     if(owned.slot){
         process_activity::Note(process_activity::Event::LifetimeForgotten,0,0,owned.slot,owned.generation);
@@ -81,6 +83,7 @@ inline bool SeatAvailable() {
         GenerationGone(seat,[](auto at,auto& v){return native::Read(at,v);});
 }
 inline void RemoveOwned() {
+    partner_packages::monitor.Detach();
     partner_flashlight::Reset();
     animation::Bind({});
     if(!owned.slot)return;
@@ -244,6 +247,7 @@ inline void Frame(std::uint64_t now,void* vm) {
         in.startEqual=place.start==other.place.start;in.samePlace=samePlace;in.paused=paused;
         partner_wait::counters.Record(partner_wait::Missing(in),static_cast<unsigned>(scene),static_cast<unsigned>(other.scene));
     }
+    if(!authenticated||!paired||!present||departing||retiring)partner_packages::monitor.Detach();
     switch(PlanPartner(owned.slot!=0,paired,ownedTicket==ticket,departing||returning,retiring,present,ownedLook==other.look)){
         case PartnerAction::Hold:partner_flashlight::Reset();animation::Bind({});return;
         case PartnerAction::Release:if(returning&&!retiring)++returnReleases;RemoveOwned();return;
@@ -264,6 +268,11 @@ inline void Frame(std::uint64_t now,void* vm) {
         const auto actor=native::Resolve(owned);
         if(owned!=owner&&native::Seat(0)==owner&&native::Seat(1)==owned&&actor){
             if(authenticated&&paired&&present&&assets&&!departing&&!retiring){
+                if(animation::ReplicaReady(actor,other.look)){
+                    auto& packages=partner_packages::monitor;
+                    packages.Bind(ticket,actor,owned.generation);
+                    packages.Poll(packages.Token(actor,owned.generation),now,*assets,partner_packages::enabled.load());
+                }else partner_packages::monitor.Detach();
                 assets->RetainInventoryBanks(now);
                 partner_backpack::ServiceDrawnBag(owner,owned,now,vm,*assets);
                 partner_backpack::ServiceBag(owner,owned,now,assets.get(),[](void* data,std::uint64_t art){

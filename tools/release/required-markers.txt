@@ -603,3 +603,4 @@ PASS engaged reaction decisions identify the native gate and matched contact win
 PASS same-hold rescue tap refreshes the signed pose and preserves one host commit
 PASS partner draw separates repeated received samples and explicit bind output
 PASS human draw records the visible pelvis and neck on the same rig
+PASS r399 partner body packages use exact bounded stock wants and trace completed draws

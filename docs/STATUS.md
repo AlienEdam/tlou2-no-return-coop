@@ -1,5 +1,7 @@
 # Status
 
+PartnerLoadPackages defaults on. A verified partner body clip miss can request its exact player animation bank through the stock asset service. Compare layerPackages request, residency, lookup, held draws and visible completed output on both seats. The effect on Joel awaits paired play.
+
 In the r393 human Assault, four lives were already over 2 m apart on the last paired living draw and the first paired dead draw. Two more crossed 2 m after both were dead. Guest cover jobs often consumed the host stream with the guest's native cover flag clear. The human draw journal now samples the visible pelvis and neck on both seats. The cover scorecard compares those joints relative to each rig's root and facing. A paired run must establish how closely the drawn stance matches and which signed melee stages separate.
 
 The physical inventory trace records stock brick and bottle quantities, live item handles, the long-holster unlock and local slot assignments across travel. Compare both seats through an upgrade and a failed pickup. Assault supply-drop contents have a local ownership path for updated peers. Opening and collection on both PCs await play validation.

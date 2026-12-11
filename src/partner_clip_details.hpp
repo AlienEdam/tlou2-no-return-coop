@@ -1,4 +1,5 @@
 #pragma once
+#include "partner_layer_packages.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -119,12 +120,14 @@ struct Draw {
     std::array<Observation,16> keys;
     Observation other;
     unsigned count{};
-    Id move{},action{},tick{};
+    Id move{},action{},tick{},packageBinding{};
     bool held{},published{},receiverDraw{},bindList{};
     unsigned publication{};
     Fresh freshResult{Fresh::NoSample};
     Observation* Missing(Id clip,std::uint32_t source,std::uint32_t receiver,Route route,bool recovered=false) {
         if(!clip)return nullptr;
+        if(route==Route::Body&&!recovered)
+            partner_packages::monitor.LookupResult(packageBinding,clip,source,receiver,false,tick,partner_packages::ExactPackage);
         const Key k{clip,move,action,source,receiver,route};
         auto end=keys.begin()+count;
         auto row=std::find_if(keys.begin(),end,[&](const Observation& value){return value.key==k;});
@@ -141,6 +144,7 @@ struct Draw {
         row->missing|=!recovered;row->recovered|=recovered;return &*row;
     }
     ~Draw(){
+        if(held)partner_packages::monitor.Held(packageBinding,tick);
         if(receiverDraw){
             auto& r=replayOutcomes[static_cast<unsigned>(freshResult)];
             (held?r.held:published?r.published:r.fallback).fetch_add(1,std::memory_order_relaxed);
