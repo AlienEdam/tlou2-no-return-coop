@@ -66,6 +66,12 @@ inline void Units(){
         es::blockedManagers=mask;Check(!es::CanApplyRules(),"Holdout requires roster and reset");
     }
     es::activeRuleScope=0;es::blockedManagers=0;
+    es::Lease rules;
+    rules.Set(es::Defaults,200,true);
+    Check(rules.HoldoutGoal(12,100)==24&&rules.HoldoutGoal(12,200)==0,"agreed Defense target scales only during its lease");
+    rules.Set(es::Defaults,200,false);
+    Check(!rules.HoldoutGoal(12,100),"older peer keeps the stock Defense target");
+    std::puts("PASS r391 negotiated Holdout goal doubles twelve to twenty-four");
     std::puts("PASS r381 Holdout row factors, capacity inputs, defaults and manager guards");
     for(float speed:{.25f,1.5f,8.f}){
         es::HuntedClock clock;unsigned ticks{};
@@ -96,6 +102,7 @@ inline void Units(){
     Check(host.Current(106)==firstOffer&&guest.Current(106)==es::Settings{},"echo before host commitment");
     host.SendDue(signer,310,send);guest.Receive(signer,wire,311);
     Check(guest.Current(311)==firstOffer&&host.Current(311)==firstOffer,"confirmed host settings replace guest INI");
+    Check(host.HoldoutGoalAgreed(311)&&guest.HoldoutGoalAgreed(311),"both seats verified target support");
     guest.Receive(signer,wire,2110);Check(!guest.Expiry(2111),"replay cannot extend the lease");
     g.rules++;guest.Link(g,es::Defaults);guest.Receive(signer,wire,2112);
     Check(!guest.Expiry(2113),"different run refuses a signed stale commit");

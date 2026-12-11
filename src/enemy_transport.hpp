@@ -1,5 +1,6 @@
 #pragma once
 #include "finisher_presentation.hpp"
+#include "host_motion_timing_api.hpp"
 #include "lib/enemy/wire.hpp"
 #include "enemy_animation.hpp"
 #include "wave_spawns.hpp"
@@ -354,7 +355,7 @@ template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
     if(transmit(authentication->Sign(channel.Offer(++serial))))++channel.sent;
     if(!scope.host&&requestHostMotion.load(std::memory_order_relaxed))
         transmit(authentication->Sign({nr_enemy::Kind::RootInterest,false,scope.hostBoot,scope.joinBoot,++serial,scope.run,scope.encounter}));
-    if(!scope.host&&(humanFreeMotion.load(std::memory_order_relaxed)||traceHumanStance.load(std::memory_order_relaxed)))
+    if(!scope.host&&(host_timing::humanEnabled.load(std::memory_order_relaxed)||traceHumanStance.load(std::memory_order_relaxed)))
         transmit(authentication->Sign({nr_enemy::Kind::HumanRootInterest,false,scope.hostBoot,scope.joinBoot,++serial,scope.run,scope.encounter}));
     if(scope.host&&!enemy_animation::nativeCommands)for(unsigned slot=0;slot<encounter_join::MaxEnemies;++slot){
         const auto sample=channel.OutgoingAt(slot,++serial,now);

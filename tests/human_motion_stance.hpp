@@ -36,6 +36,27 @@ inline void Controls(){
     Check(nr_enemy::Decode(nr_enemy::Encode(p),decoded)&&decoded.sample.humanStance==Stance::Unknown,"legacy observation grants no human authority");
     p.kind=nr_enemy::Kind::HumanMotion;s.humanStance=static_cast<Stance>(255);
     Check(!nr_enemy::Decode(nr_enemy::Encode(p),decoded),"malformed human stance");
+    namespace en=standalone::enemies;
+    namespace timing=standalone::host_timing;
+    namespace motion=standalone::host_motion;
+    const bool all=timing::humanAllStates.exchange(true),matched=en::matchedTiming.exchange(false);
+    en::host_root::State hostState;
+    hostState.body.human=true;
+    motion::Source sample{{{2,0,1},{0,0,0,1}},1,100000,0,100000};
+    Check(hostState.stream.Push(sample),"authenticated human root");
+    hostState.timed.clock.Packet(sample);
+    hostState.timed.clock.Clip(1,1,sample.captured);
+    for(auto stance:{Stance::Cover,Stance::Protected,Stance::Free}){
+        hostState.stance=stance;
+        const auto pose=en::host_root::Select(hostState,++s.sequence,motion::Owner::Ordinary,true,110000,110000);
+        Check(pose.Ready()&&pose.capture==sample.captured&&hostState.timedFrame,"host selection survives every stance");
+    }
+    for(auto owner:{motion::Owner::Signed,motion::Owner::Attached,motion::Owner::Physics,motion::Owner::Dead})
+        Check(!en::host_root::Select(hostState,++s.sequence,owner,false,110000,110000).Ready(),"native stage or ragdoll retains ownership");
+    timing::humanAllStates=false;
+    Check(!en::host_root::Matched(hostState.body)&&en::host_root::LegacyHuman(hostState.body),"switch off restores the previous selector");
+    timing::humanAllStates=all;en::matchedTiming=matched;
+    std::puts("PASS r391 human stances share the matched host selector and yield at native handoff");
     std::puts("PASS r380 human movement classes and negotiated bound stance");
 }
 }

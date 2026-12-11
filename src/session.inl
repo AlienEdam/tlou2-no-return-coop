@@ -177,7 +177,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
             std::array<std::uint8_t,2048> discard{};sockaddr_in sender{};
             for(unsigned n=0;n<32&&udp.Receive(sender,discard)>=0;++n){}
         }
-        encounter_scaling::effective.Set(scaling.Current(now),scaling.Expiry(now));
+        encounter_scaling::effective.Set(scaling.Current(now),scaling.Expiry(now),scaling.HoldoutGoalAgreed(now));
         const auto current=role==Role::Host?offer:activeRules.load();
         const bool present=signer&&session->PeerPresent(now)&&!session->SameRole();
         const bool tracePresent=readPairing&&view.paired&&present;

@@ -29,7 +29,11 @@ inline bool Build(const Site& site,const Lambda& fn,std::span<const Id> words,Pr
     const bool checkpoint=site.group==spawn::Boss;
     if(site.group==Sid("player-spawn-points-defense")){
         c.Field("get-int32","defense-target-kills-for-complete",32);
+        // Setup runs once after stock has selected and adjusted its target.
         c.Event(encounter_scaling::HoldoutTarget,33,{32});
+        const auto stockGoal=c.JumpTo(IfNot,33);
+        c.SetField("set-int32","defense-target-kills-for-complete",33);
+        c.Here(stockGoal);
     }
     if(checkpoint)c.Op(U16,30);else c.Field("get-symbol","player-spawn-point",30);
     c.Sym(31,site.group);

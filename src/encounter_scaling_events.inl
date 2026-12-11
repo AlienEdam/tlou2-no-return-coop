@@ -6,7 +6,11 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a){
     *out=0;
     const auto now=GetTickCount64();
     if(cmd==es::HoldoutTarget||cmd==es::HoldoutGroup){
-        if(cmd==es::HoldoutTarget&&a.size()==2&&a[1]<=INT_MAX)es::history.Holdout(a[1],{},now);
+        if(cmd==es::HoldoutTarget&&a.size()==2&&a[1]<=INT_MAX){
+            if(enemies::worldActive)es::ObserveMode(enemies::scopeVersion.load(),2);
+            *out=es::effective.HoldoutGoal(a[1],now);
+            es::history.Holdout(a[1],{},now,*out?*out:a[1]);
+        }
         if(cmd==es::HoldoutGroup&&a.size()==4&&a[1]<=INT_MAX&&a[2]<=8&&a[3]<=INT_MAX)
             es::history.Holdout(0,{now,a[1],a[2]?a[2]:1,a[3]},now);
         return true;

@@ -156,7 +156,7 @@ Id Submit(Id actor,Id caller,const void* argument,Stock stock){
                 probe.call.submitted=ordinary_transition::Position(selected.position);probe.call.replaced=true;
                 SetLastError(error);result=stock(actor,&selected);after=GetLastError();return true;
             });
-        if(wrote||!bound.human){
+        if(wrote||!bound.human||host_timing::humanAllStates.load()){
             probe.call.disposition=wrote?"host body setter":"native body setter";
             if(!wrote){SetLastError(error);result=stock(actor,argument);after=GetLastError();}
             probe.End();SetLastError(after);return result;

@@ -177,7 +177,13 @@ struct Lease {
     std::mutex lock;
     Settings settings{};
     Id until{};
-    void Set(Settings s,Id expiry){std::lock_guard g(lock);settings=s;until=expiry;}
+    bool scaleHoldoutGoal{};
+    void Set(Settings s,Id expiry,bool goal=false){std::lock_guard g(lock);settings=s;until=expiry;scaleHoldoutGoal=goal;}
+    Id HoldoutGoal(Id stock,Id now){
+        std::lock_guard g(lock);
+        if(stock>INT_MAX||!scaleHoldoutGoal||!CanApplyRules()||now>=until||settings.holdout<=1)return 0;
+        return (std::min)(stock*settings.holdout,Id{INT_MAX});
+    }
     Settings At(Id now){std::lock_guard g(lock);return CanApplyRules()&&until&&now<until?settings:Settings{};}
 };
 struct RuleFailure {
