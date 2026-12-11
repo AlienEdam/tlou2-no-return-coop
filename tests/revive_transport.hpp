@@ -112,12 +112,12 @@ template<class Sign> void Rescue(const Sign& sign,bool hostVictim){
     h.held=false;p.Run(300);
     Check(!h.See(p.at).remoteDown&&h.See(p.at).remoteRescuedEpisode==first.localEpisode&&
           v.See(p.at).localRescuedEpisode==first.localEpisode,"signed owner completion reaches the other PC");
-    p.Knock(v);Check(v.See(p.at).bleedRemainingMs==11250,"second down has 11.25 seconds");
+    p.Knock(v);Check(v.See(p.at).bleedRemainingMs==15000,"second down has 15 seconds");
     p.Run(200);h.held=true;p.Run(5550);
     auto next=v.See(p.at);Check(next.restorePending&&next.localEpisode>first.localEpisode,"second rescue has a new occurrence");
     Check(v.channel.ConfirmRestore(v.Time(p.at),next.localEpisode,next.binding),"second restore committed");
     h.held=false;p.Run(300);p.Knock(v);
-    Check(v.See(p.at).bleedRemainingMs==7500&&rv::BleedWindow(90)==7500,"later rescues keep the 7.5 second floor");
+    Check(v.See(p.at).bleedRemainingMs==10000&&rv::BleedWindow(90)==10000,"later rescues keep the 10 second floor");
 }
 template<class Sign> void Terminal(const Sign& sign,bool hostVictim,bool coDown){
     Pair<Sign> p(sign);p.Ready();
@@ -152,7 +152,7 @@ template<class Sign> void TerminalAuthorityAtRest(const Sign& sign){
           "existing signed terminal consensus is delivered even when fresh gameplay can no longer arm");
 }
 template<class Sign> void LateHelp(const Sign& sign,bool cancel,bool failedRestore){
-    Pair<Sign> p(sign);p.Ready();p.Knock(p.guest);p.Run(13950);
+    Pair<Sign> p(sign);p.Ready();p.Knock(p.guest);p.Run(rv::InitialBleedMs-1050);
     p.host.held=true;p.Run(1800);
     Check(p.guest.See(p.at).bleedRemainingMs>800&&p.guest.See(p.at).beingHelped&&!p.guest.See(p.at).terminal,
           "valid help preserves the patient's remaining blood beyond the original deadline");
@@ -205,7 +205,7 @@ template<class Sign> void CapabilityAndReplay(const Sign& sign){
     p.hg=p.gh=false;p.Run(4000);
     Check(p.host.See(p.at).localDown&&!p.host.See(p.at).terminal&&!p.guest.See(p.at).terminal,
           "partition retains a down during its recoverable bleed window");
-    p.Run(15500);
+    p.Run(rv::InitialBleedMs+500);
     Check(p.host.See(p.at).terminal&&!p.guest.See(p.at).terminal,"lost peer cannot strand a dying owner or fail the standing peer on a stale report");
 }
 template<class Sign> void StockExit(const Sign& sign){
@@ -274,7 +274,7 @@ template<class Sign> void NativeDisconnect(const Sign& sign,bool rescueAfterRejo
           !p.guest.See(p.at).localDown&&!p.guest.See(p.at).terminal,
           "real unpair/clear/new boots retain a physical owner only, in its exact original encounter");
     if(!rescueAfterRejoin){
-        p.Run(15500);orphan=p.host.See(p.at);
+        p.Run(rv::InitialBleedMs+500);orphan=p.host.See(p.at);
         Check(orphan.terminal&&orphan.detached&&orphan.binding==injured.binding&&!p.guest.See(p.at).terminal,
               "actual native unlink and zero epoch cannot strand an owner at the health floor");
         p.host.channel.CloseEncounter(orphan.run,orphan.encounter);
@@ -294,7 +294,7 @@ template<class Sign> void NativeDisconnect(const Sign& sign,bool rescueAfterRejo
         return;
     }
     Check(rejoined.localDown&&p.guest.See(p.at).remoteDown&&rejoined.localEpisode==injured.localEpisode&&
-          rejoined.bleedRemainingMs<10000,"actual same patient retains its episode and original deadline across new signed presence");
+          rejoined.bleedRemainingMs<rv::InitialBleedMs-5000,"actual same patient retains its episode and original deadline across new signed presence");
     p.guest.held=true;p.Run(5750);auto restored=p.host.See(p.at);
     Check(restored.restorePending&&p.host.channel.ConfirmRestore(p.host.Time(p.at),restored.localEpisode,restored.binding),
           "freshly negotiated helper can rescue the still-identical physical patient");
@@ -346,7 +346,7 @@ template<class Sign> void InterruptedHoldAfterHitch(const Sign& sign,bool hostHe
 template<class Sign> void PausedBleed(const Sign& sign,bool hostVictim){
     Pair<Sign> p(sign);p.Ready();
     auto& patient=hostVictim?p.host:p.guest;auto& helper=hostVictim?p.guest:p.host;
-    p.Knock(patient);p.Run(13400);helper.held=true;p.Run(375);
+    p.Knock(patient);p.Run(rv::InitialBleedMs-1600);helper.held=true;p.Run(375);
     const auto during=patient.See(p.at);
     Check(during.beingHelped&&during.bleedRemainingMs>1300,"live rescue starts with the actual remaining window");
     p.Run(2100);auto held=patient.See(p.at);
@@ -424,15 +424,15 @@ template<class Sign> void BleedRangeAndSamples(const Sign& sign,bool hostVictim)
 template<class Sign> void FullBleedWhilePartnerStands(const Sign& sign,bool hostVictim){
     Pair<Sign> p(sign);p.Ready();
     auto& patient=hostVictim?p.host:p.guest;auto& survivor=hostVictim?p.guest:p.host;
-    p.Knock(patient);p.Run(14999);
+    p.Knock(patient);p.Run(rv::InitialBleedMs-1);
     const auto last=patient.See(p.at),standing=survivor.See(p.at);
     Check(last.localDown&&last.bleedRemainingMs==1&&!last.terminal&&standing.remoteDown&&standing.armed&&
           !standing.localDown&&!standing.helping&&!standing.terminal,
-          "at exactly 14,999 ms one player can still rescue the other and both games remain live");
+          "at exactly 19,999 ms one player can still rescue the other and both games remain live");
     p.Step(1);
     const auto elapsed=patient.See(p.at);
     Check(!elapsed.bleedRemainingMs&&elapsed.localDown&&!elapsed.restorePending&&!elapsed.terminal&&!survivor.See(p.at).localDown,
-          "the full 15-second natural bleed-out requests a host verdict while the partner remains standing");
+          "the full 20-second natural bleed-out requests a host verdict while the partner remains standing");
     p.Run(1000);
     Check(patient.See(p.at).terminal&&survivor.See(p.at).terminal&&!survivor.See(p.at).localEpisode,
           "a fully bled-out owner ends both connected games even though the healthy partner was never hit");
@@ -449,8 +449,9 @@ template<class Sign> void SeparateMeleeAndRevive(const Sign& sign){
         Check(rv::Marker(seat->last)&&!melee::Marker(seat->last),"the native revive heartbeat must have an exclusive marker in both directions");
 }
 template<class Sign> void Run(const Sign& sign){
-    static_assert(rv::WireSize<256&&rv::BleedWindow(0)==15000&&rv::BleedWindow(1)==11250&&rv::BleedWindow(2)==7500);
+    static_assert(rv::WireSize<256&&rv::BleedWindow(0)==20000&&rv::BleedWindow(1)==15000&&rv::BleedWindow(2)==10000);
     Rescue(sign,true);Rescue(sign,false);
+    std::puts("PASS r393 both patients use 20/15/10-second down windows");
     Terminal(sign,true,false);Terminal(sign,false,false);Terminal(sign,true,true);TerminalAuthorityAtRest(sign);
     LateHelp(sign,false,false);LateHelp(sign,true,false);LateHelp(sign,false,true);
     CapabilityAndReplay(sign);StockExit(sign);StallAndGestures(sign);
@@ -463,6 +464,6 @@ template<class Sign> void Run(const Sign& sign){
     }
     SeparateMeleeAndRevive(sign);
     std::puts("PASS r249 both patients pause bleed-out during a verified rescue and resume after interruption");
-    std::puts("PASS r249 either player's full 15-second bleed-out ends both runs with the other player standing");
+    std::puts("PASS r249 either player's full 20-second bleed-out ends both runs with the other player standing");
 }
 }

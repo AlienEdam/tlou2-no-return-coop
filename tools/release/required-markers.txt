@@ -219,7 +219,7 @@ PASS r249 fresh paired deaths survive a 422 ms hitch on both seats and stalled r
 PASS r249 paired melee and revive reach distinct signed production receive paths
 PASS r249 both patients pause bleed-out during a verified rescue and resume after interruption
 PASS r249 a lone patient bleeding out ends both runs with the partner still standing over signed UDP
-PASS r249 either player's full 15-second bleed-out ends both runs with the other player standing
+PASS r249 either player's full 20-second bleed-out ends both runs with the other player standing
 PASS r250 one marking quote per press on both PCs through deferred audio and packet retries
 PASS r250 mark voice consumes one retail submission while ordinary voice preserves both stock results
 PASS r250 retail VOX optional output and queue insertion reject altered instructions
@@ -597,3 +597,4 @@ PASS r389 invalid ground probe retains same-call origin operands independently o
 PASS r390 empty prepared attacker takes the stock missing-row branch in a paired continuation
 PASS r392 signed host engagement preserves damage, lethal finishers and rescue on both seats
 PASS r392 grabber shot by the other player retains the stock release on both seats
+PASS r393 both patients use 20/15/10-second down windows

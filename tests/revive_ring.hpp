@@ -33,7 +33,7 @@ template<class Sign> void Run(const Sign& sign){
         const auto view=patient.See(pair.at);
         Check(patient.channel.ConfirmRestore(patient.Time(pair.at),view.localEpisode,view.binding),"stock restoration succeeded");
         helper.held=false;pair.Run(150);Check(!own()&&!peer(),"standing returns both HUDs to normal");
-        std::printf("R255_REVIVE_RING patient=%s bleedMs=15000 holdMs=5000 cancelled=1 resumed=1 restored=1\n",hostDown?"host":"guest");
+        std::printf("R255_REVIVE_RING patient=%s bleedMs=%u holdMs=%u cancelled=1 resumed=1 restored=1\n",hostDown?"host":"guest",rv::InitialBleedMs,rv::HoldMs);
     }
     Check(rv::EpisodeWindow(42)==rv::InitialBleedMs,"older NDR1 injury IDs remain readable");
     static_assert(rv::TimedEpisode(rv::LastTimedSequence,2)<(rv::Id{1}<<53));

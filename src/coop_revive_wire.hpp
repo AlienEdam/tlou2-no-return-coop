@@ -6,7 +6,7 @@ namespace standalone::coop_revive {
 using Id=std::uint64_t;
 using Bytes=std::span<const std::uint8_t>;
 using Room=enemy_ping::Room;
-constexpr unsigned HoldMs=5000,InitialBleedMs=15000;
+constexpr unsigned HoldMs=5000,InitialBleedMs=20000;
 constexpr float StartMetres=2.1213f,KeepMetres=3.f,RestoreHealth=40.f;
 // A gesture is opaque and echoed verbatim in the existing authenticated NDR2 packet.
 // The physical helper signs its approach heading or prone posture once per attempt.
