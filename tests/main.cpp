@@ -1120,6 +1120,9 @@ int main(int argc,char** argv){
         if(argc==4&&std::string_view(argv[1])=="hit-candidate-replay"){r356_tests::CandidateArchive(argv[2],argv[3]);return 0;}
         if(argc==4&&std::string_view(argv[1])=="hit-visual-replay"){r356_tests::Archive(argv[2],argv[3]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="hit-candidate-checks"){r356_tests::Candidates();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="engaged-contact-checks"){engaged_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="host-rescue-checks"){grapple_rescue_tests::HostPress();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="partner-clip-checks"){partner_clip_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="hit-visual-checks"){r356_tests::Run();attached_wound_tests::Run();return 0;}
         if(argc==4&&std::string_view(argv[1])=="combined-writer"){combined_writer_tests::Run(std::string_view(argv[2])=="human",argv[3]);return 0;}
         if(argc==3&&std::string_view(argv[1])=="combined-replay"){CombinedReplay(std::filesystem::absolute(argv[2]));return 0;}

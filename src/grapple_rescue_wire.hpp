@@ -105,6 +105,20 @@ public:
         if(row.id!=id||row.step!=step)sent_[Lane(step)]=0;
         row=next;
     }
+    // A fresh physical tap can update the pose of one still-pending rescue.
+    // Keep the attempt ID so the host can commit it at most once.
+    bool RefreshPress(Id scope,const Attempt& pending,const Attempt& edge,const RescuePress& press){
+        std::lock_guard guard(lock_);
+        auto& row=outgoing_[1];
+        if(!scope||scope!=scope_||row.step!=Step::Request||row.id!=pending||
+           edge.grab!=pending.grab||edge.press<=pending.press||!row.hostHold||
+           row.hostHold->hold!=press.hold||press.tick<=row.hostHold->tick)return false;
+        row.hostHold=press;
+        row.received=press.tick;
+        row.sequence=++sequence_;
+        sent_[1]=0;
+        return true;
+    }
     void Clear(Id scope,unsigned lane){
         std::lock_guard guard(lock_);if(Select(scope))outgoing_[lane]={};
     }

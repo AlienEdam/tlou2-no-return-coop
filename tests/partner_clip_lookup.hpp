@@ -30,6 +30,18 @@ inline uintptr_t __fastcall Layered(uintptr_t ac,uintptr_t ctx,uintptr_t descrip
 }
 struct ArchivedLayer { unsigned seat; std::uint64_t clip; unsigned space; };
 inline void Run(){
+    namespace pd=standalone::player_draw;
+    pd::Journal drawHistory;
+    pd::Row frame{};frame.seat=1;frame.first=frame.last=21;frame.base={pd::BaseRoute::Fresh,6};
+    drawHistory.Draw(frame);
+    frame.first=frame.last=22;drawHistory.Draw(frame);
+    frame.first=frame.last=23;frame.base.publication=8;drawHistory.Draw(frame);
+    frame.first=frame.last=24;frame.base={pd::BaseRoute::Bind,0};drawHistory.Draw(frame);
+    const auto history=drawHistory.Report();
+    if(history.find("\"firstPublication\":6,\"lastPublication\":8,\"repeatedSampleDraws\":1")==std::string::npos||
+       history.find("\"baseRoute\":\"startup bind list\"")==std::string::npos)
+        throw std::runtime_error("partner draw lost its sample history or bind-list transition");
+    std::puts("PASS partner draw separates repeated received samples and explicit bind output");
     const auto game=native_join::native::game;
     const auto lookup=nr_player_assets::engine.lookup;
     nr_player_assets::engine.lookup=Lookup;

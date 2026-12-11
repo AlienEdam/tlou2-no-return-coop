@@ -20,6 +20,42 @@ struct Window {
 };
 inline constexpr unsigned Capacity=16;
 using Windows=std::array<Window,Capacity>;
+// Record the predicate at the decision, on the clock of the observer.
+struct GateSample {
+    Id scope{},local{},tick{},through{},wire{};
+    const char* path{};
+    const char* reason{};
+    int owner{-1},attacker{-1};
+};
+class GateJournal {
+    std::mutex mutex_;
+    std::array<GateSample,256> rows_{};
+    Id total_{};
+    std::atomic<Id> busy_{};
+public:
+    void Note(GateSample row){
+        std::unique_lock lock(mutex_,std::try_to_lock);
+        if(!lock){++busy_;return;}
+        rows_[total_++%rows_.size()]=row;
+    }
+    std::string Json(){
+        decltype(rows_) rows;
+        Id total{};
+        {std::lock_guard lock(mutex_);rows=rows_;total=total_;}
+        std::ostringstream s;
+        s<<"{\"total\":"<<total<<",\"busy\":"<<busy_.load()<<",\"rows\":[";
+        const Id first=total>rows.size()?total-rows.size():0;
+        for(Id i=first;i<total;++i){
+            const auto& r=rows[i%rows.size()];
+            s<<(i==first?"":",")<<"{\"scope\":"<<r.scope<<",\"local\":"<<r.local<<",\"tick\":"<<r.tick
+             <<",\"through\":"<<r.through<<",\"wire\":"<<r.wire<<",\"path\":\""<<r.path<<"\",\"reason\":\""
+             <<r.reason<<"\",\"ownerHost\":"<<r.owner<<",\"attackerHost\":"<<r.attacker<<'}';
+        }
+        s<<"]}";return s.str();
+    }
+};
+inline GateJournal gateJournal;
+inline std::atomic<bool> traceGates{true};
 struct Counts {
     std::array<std::atomic<Id>,6> opened{};
     std::array<std::atomic<Id>,static_cast<unsigned>(Closed::Count)> closed{};
@@ -33,7 +69,7 @@ struct Counts {
         for(unsigned i=0;i<closed.size();++i)s<<(i?",":"")<<'"'<<ends[i]<<"\":"<<closed[i].load();
         s<<"},\"suppressedMeleeHost\":"<<suppressed[0][1]<<",\"suppressedMeleeGuest\":"<<suppressed[0][0]
          <<",\"suppressedFinisherHost\":"<<suppressed[1][1]<<",\"suppressedFinisherGuest\":"<<suppressed[1][0]
-         <<",\"lethalPasses\":"<<lethal<<",\"rescuePasses\":"<<rescue<<"}";return s.str();
+         <<",\"lethalPasses\":"<<lethal<<",\"rescuePasses\":"<<rescue<<",\"gateSamples\":"<<gateJournal.Json()<<"}";return s.str();
     }
 };
 inline Counts counts;
@@ -126,16 +162,21 @@ public:
         std::lock_guard g(lock_);if(scope!=scope_||!host_)return;
         ledger_.Edge(t,owner,lane,episode,stage,at,now);Publish(ledger_.Snapshot());
     }
-    Window Find(Id scope,bool host,Id local,Id now)const{
+    Window Find(Id scope,bool host,Id local,Id now,GateSample* trace=nullptr)const{
         if(!scope||!local||activeScope.load()!=scope||!enabled)return {};
-        const auto stamp=stamp_.load();if(stamp&1)return {};
+        if(trace)trace->reason="no published window";
+        const auto stamp=stamp_.load();
+        if(stamp&1){if(trace)trace->reason="window changing";return {};}
         for(const auto& e:visible_)if((host?e.host:e.guest).load()==local){
             const auto flags=e.flags.load();
             Window w{{e.spawner.load(),static_cast<std::uint16_t>(e.ordinal.load()),e.guest.load(),e.host.load()},
                      e.through.load(),bool(flags&1),bool(flags&2),bool(flags&4)};
-            if(w.through>now&&stamp==stamp_.load()&&activeScope.load()==scope)return w;
+            if(stamp!=stamp_.load()||activeScope.load()!=scope){if(trace)trace->reason="window changing";return {};}
+            if(trace){trace->owner=int(w.ownerHost);trace->through=w.through;trace->reason="window expired";}
+            if(w.through>now)return w;
             break;
         }
+        if(trace&&stamp!=stamp_.load())trace->reason="window changing";
         return {};
     }
     Windows Snapshot(Id scope,Id now){

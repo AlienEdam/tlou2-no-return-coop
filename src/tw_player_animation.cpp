@@ -642,7 +642,7 @@ static uintptr_t VerifiedPartnerHandle(uintptr_t actor){
     const auto resolve=currentSeat.load(std::memory_order_acquire);
     return San(handle)&&Rd<uintptr_t>(handle+8)==actor&&resolve&&resolve(1)==actor&&resolve(0)!=actor?handle:0;
 }
-static uintptr_t CreateBaseFrame(bool remote,uintptr_t actor,uintptr_t ac,uintptr_t ctx,uintptr_t list,NativeCreate original){
+static uintptr_t CreateBaseFrame(bool remote,uintptr_t actor,uintptr_t ac,uintptr_t ctx,uintptr_t list,NativeCreate original,player_draw::BaseSample& baseSample){
     if(!original)return 0;
     const auto s=remote?1u:0u;
     if(!Current()||!actor||Rd<uintptr_t>(actor+GO_ANIMCONTROL)!=ac||
@@ -655,6 +655,17 @@ static uintptr_t CreateBaseFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
     }
     if(remote&&standalone::playback_options::Holds(actor,GetTickCount64()))return original(ac,ctx,list);
     partner_clips::Draw misses;
+    // Report the builder used on this invocation alongside its completed graph.
+    using Route=player_draw::BaseRoute;
+    struct Outcome {
+        partner_clips::Draw& draw;
+        player_draw::BaseSample& sample;
+        ~Outcome(){
+            if(draw.bindList)sample.route=Route::Bind;
+            else if(draw.held)sample.route=draw.receiverDraw?Route::Held:Route::RoleHold;
+            else if(draw.published)sample={Route::Fresh,draw.publication};
+        }
+    } outcome{misses,baseSample};
     if(remote){
         misses.tick=GetTickCount64();
         const auto watch=player_draw::DrawWatch(1,misses.tick);
@@ -697,7 +708,7 @@ static uintptr_t CreateBaseFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
                         // A fresh single sample bypasses ordinary pose interpolation and audio.
                         const auto result=ReplayOntoNpc(ac,ctx,list,rep.rxScratch,static_cast<int>(length),
                                                        remoteSlot,nullptr,unavailable,&demand,false,nullptr,&misses);
-                        if(result){RememberRole(actor,ac,ctx,demand,now);++performerAccepted[kind];return result;}
+                        if(result){baseSample.route=Route::SignedRole;RememberRole(actor,ac,ctx,demand,now);++performerAccepted[kind];return result;}
                     }
                 }
             }
@@ -705,7 +716,7 @@ static uintptr_t CreateBaseFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
                clicker_pose::Sample{demand.phase,demand.seconds}.Valid()){
                 bool missing=false;
                 const auto result=DrawPlayerRole(actor,ac,ctx,list,demand,missing);
-                if(result){RememberRole(actor,ac,ctx,demand,now);++performerRoleDrawn[kind];return result;}
+                if(result){baseSample.route=Route::SignedRole;RememberRole(actor,ac,ctx,demand,now);++performerRoleDrawn[kind];return result;}
                 if(missing){
                     ++performerMissingAsset[kind];
                     const auto rig=Rd<uint32_t>(Rd<uintptr_t>(ctx)+SKEL_SKELID);
@@ -733,7 +744,7 @@ static uintptr_t CreateBaseFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
                                                     nullptr,unavailable,nullptr,true,nullptr,&misses);
                     if(result){
                         rep.storeMs[0]=rep.storeMs[1]=0;rep.snapshotGeneration=0;
-                        knifeReturn.compare_exchange_strong(tail,KnifeReturn{});++finisherRecoveryBody;return result;
+                        baseSample.route=Route::Recovery;knifeReturn.compare_exchange_strong(tail,KnifeReturn{});++finisherRecoveryBody;return result;
                     }
                 }
             }
@@ -779,16 +790,16 @@ void RetirePostFrame(bool owner){
     if(owner)partner_head::completed.Retire();
     else{partner_head::display.Retire();s_replay[remoteSlot].supportGrip.store({});NetSetPuppetWeaponIk(remoteSlot,0.f);}
 }
-static uintptr_t BuildFrame(bool remote,uintptr_t actor,uintptr_t ac,uintptr_t ctx,uintptr_t list,NativeCreate original){
-    if(!revive_tracks::drawing.active.load(std::memory_order_acquire))return CreateBaseFrame(remote,actor,ac,ctx,list,original);
+static uintptr_t BuildFrame(bool remote,uintptr_t actor,uintptr_t ac,uintptr_t ctx,uintptr_t list,NativeCreate original,player_draw::BaseSample& baseSample){
+    if(!revive_tracks::drawing.active.load(std::memory_order_acquire))return CreateBaseFrame(remote,actor,ac,ctx,list,original,baseSample);
     const unsigned seat=remote?1:0,gen=publishedGeneration[seat].load();const auto now=GetTickCount64();
     const auto f=revive_tracks::drawing.Get(seat,actor,gen,now);
     if(!f.actor||!Current()||actor!=publishedActor[seat].load()||ac!=Rd<uintptr_t>(actor+GO_ANIMCONTROL))
-        return CreateBaseFrame(remote,actor,ac,ctx,list,original);
+        return CreateBaseFrame(remote,actor,ac,ctx,list,original,baseSample);
     const auto before=Rd<unsigned>(list+12);
     // Advance and capture the ordinary graph on both roles. Its pose remains underneath
     // the temporary full-body track, ready on the first frame of a cancellation.
-    const auto result=CreateBaseFrame(remote,actor,ac,ctx,list,original);
+    const auto result=CreateBaseFrame(remote,actor,ac,ctx,list,original,baseSample);
     const auto skel=Rd<uintptr_t>(ctx);
     if(result&&f.clip<std::size(revive_tracks::Clips)&&revive_tracks::Renderable(g_base,skel,revive_tracks::Clips[f.clip])){
         const auto p=revive_tracks::Overlay(revive_tracks::Assets(),f,now,Rd<unsigned>(result),[](unsigned i){return reinterpret_cast<uintptr_t>(&revive_tracks::ArtItems[i]);});
@@ -808,7 +819,8 @@ uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
     const auto completed=player_draw::NR_CompletedProgram[seat].load();
     player_draw::NR_ProgramEnd[seat].store(0);
     const auto frame=observed?DrawFrame():0;
-    const auto result=BuildFrame(remote,actor,ac,ctx,list,original);
+    player_draw::BaseSample baseSample{remote?player_draw::BaseRoute::Stock:player_draw::BaseRoute::Unknown};
+    const auto result=BuildFrame(remote,actor,ac,ctx,list,original,baseSample);
     if(frame&&watch==player_draw::DrawWatch(seat,began)&&actor==publishedActor[seat].load()&&
        ac==Rd<uintptr_t>(actor+GO_ANIMCONTROL)&&publishedGeneration[seat].load()==Rd<unsigned>(actor+0x94)){
         const auto rig=Rd<uintptr_t>(actor+0x1c0),resource=Rd<uintptr_t>(ctx);
@@ -831,11 +843,11 @@ uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
         const auto legacy=(pendingHandback||newTail)?CommandLayer(list,result,resource):player_draw::Fact::Unknown;
         // Preserve the completion latch a pending gameplay handback would see on the original path.
         const bool publish=legacy!=player_draw::Fact::Unknown||(!pendingHandback&&(complete||layer!=player_draw::Fact::Unknown));
-        player_draw::graphs[seat].store({actor,generation,frame,rig,watch.scope,watch.wire,0,player_draw::Fact::Unknown});
+        player_draw::graphs[seat].store({actor,generation,frame,rig,watch.scope,watch.wire,0,player_draw::Fact::Unknown,false,false,baseSample});
         if(publish&&rig&&Rd<uintptr_t>(rig+0x28)==resource&&San(base)&&count>=2&&
            Rd<unsigned>(base+4ull*(count-2))==0x00020004&&frame==DrawFrame()){
             const auto serial=player_draw::NR_ProgramSerial[seat].fetch_add(1)+1;
-            player_draw::graphs[seat].store({actor,publishedGeneration[seat].load(),frame,rig,watch.scope,watch.wire,serial,layer,bodyPredicate,maskPredicate});
+            player_draw::graphs[seat].store({actor,publishedGeneration[seat].load(),frame,rig,watch.scope,watch.wire,serial,layer,bodyPredicate,maskPredicate,baseSample});
             player_draw::NR_ProgramEnd[seat].store(base+4ull*(count-2));
             if(remote&&complete){current.completion=serial;previous=current;}
             if(newTail&&legacy==player_draw::Fact::Yes){

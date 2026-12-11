@@ -152,7 +152,7 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
                         _InterlockedExchange(&rep.rxReleased, 0);
                         rep.rxReacquire = 0;
                     }
-                    if(misses)misses->published=true;
+                    if(misses){misses->published=true;misses->publication=static_cast<unsigned>(gen0);}
                     return hdr;                                    // replayed; skip original
                 }
             }
@@ -218,7 +218,7 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
         if (poseUnavailable) return nativeFallback();
         // No usable list AND no last-good yet (pre-first-packet): bind pose. Visibly nothing rather
         // than quietly doing something else.
-        if (uintptr_t hdr = EmitBindPoseList(a3)) return hdr;
+        if (uintptr_t hdr = EmitBindPoseList(a3)){if(misses)misses->bindList=true;return hdr;}
         // Only if we cannot even write the command buffer do we defer to the engine.
     }
 

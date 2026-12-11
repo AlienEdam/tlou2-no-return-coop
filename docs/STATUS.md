@@ -2,7 +2,7 @@
 
 The physical inventory trace records stock brick and bottle quantities, live item handles, the long-holster unlock and local slot assignments across travel. Compare both seats through an upgrade and a failed pickup. Assault supply-drop contents have a local ownership path for updated peers. Opening and collection on both PCs await play validation.
 
-When both seats enable EngagedNoInterrupt, the host assigns each signed infected fight to its engaged player. Other-player melee damage remains active. A stock killing finisher can take over, and shooting or hitting a grabber still reaches the stock grab-release path. Paired gameplay verification is open.
+When both seats enable EngagedNoInterrupt, the host assigns each signed infected fight to its engaged player. Other-player melee damage remains active. A stock killing finisher can take over, and shooting or hitting a grabber still reaches the stock grab-release path. The LAN archive contains five opposing signed-action overlaps across 66 player contact episodes. Stock reaction and bystander gate samples now record the local decision, target and window expiry. Interrupt prevention remains open in play.
 
 The r385 guest crash after a host grab escape reached a paired melee
 continuation with an empty prepared attacker. The continuation now takes the
@@ -22,7 +22,7 @@ The r377 LAN host stopped in the melee camera while constructing a natural conti
 
 Partner gunfire uses the held replica weapon and its authored spatial cue when the legacy mapping would select a listener-only mix. In playerGunfire.weaponAudio, compare the owner descriptor, receiver constructor, stock sound credit and relay attempts. Weapon and cue IDs are hexadecimal strings. The constructor records its original cue and whether the verified weapon settings returned a player cue. Other routes leave that field null. The signed Fire and its expiry record the sending weapon in signedWeaponId. Their weaponId records the verified receiver weapon, or zero if verification never completed. A relay row identifies the receiver's selected item on its first eligible attempt. Process readiness and audibility are scored separately in paired play.
 
-With `RescueHostDecides=1` on both peers, the host checks a reserved rescue press against the helper’s signed pose and the stock rescue rules. With `GrabKillRelay=1` on the host, a numbered notice can settle a returned lethal guest shot whose health and debit counters stayed unchanged. Both options default to zero. The recorded press and headshot have offline replay coverage. Three-role rescue playback and paired death credit await LAN play.
+With `RescueHostDecides=1` on both peers, the host checks a reserved rescue press against the helper’s signed pose and the stock rescue rules. A new tap can refresh that pose while the same request and hold are pending. With `GrabKillRelay=1` on the host, a numbered notice can settle a returned lethal guest shot whose health and debit counters stayed unchanged. Both options default to zero. The recorded press and headshot have offline replay coverage. Three-role rescue playback and paired death credit await LAN play.
 
 With PartnerNoEmptyPose enabled, a missing optional IK input can be omitted while a valid body advances. The clip journal counts fresh published draws with missing layers, base copies, skipped modifiers and unavailable output slots per clip and rig. Host range refusals record the signed helper, displayed helper, host infected and victim, and contact limit. Paired visual validation is open.
 

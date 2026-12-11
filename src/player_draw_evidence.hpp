@@ -133,7 +133,14 @@ extern "C" {
     extern EndPass NR_StockProgramEnd;
     std::uintptr_t __fastcall NR_ObserveProgramEnd(std::uintptr_t,std::uintptr_t);
 }
-struct Graph {Id actor{},generation{},frame{},rig{},scope{},wire{},serial{};Fact layer{};bool bodyPredicate{},maskPredicate{};};
+enum class BaseRoute : unsigned char { Unknown, Stock, Fresh, Held, Bind, SignedRole, RoleHold, Recovery };
+inline const char* BaseName(BaseRoute route){
+    constexpr const char* names[]{"unobserved","stock or other builder","received sample","saved sample",
+                                  "startup bind list","signed role","held signed role","recovery sample"};
+    return names[static_cast<unsigned>(route)];
+}
+struct BaseSample {BaseRoute route{};unsigned publication{};};
+struct Graph {Id actor{},generation{},frame{},rig{},scope{},wire{},serial{};Fact layer{};bool bodyPredicate{},maskPredicate{};BaseSample base{};};
 inline std::array<std::atomic<Watch>,2> watches{};
 inline std::array<std::atomic<Graph>,2> graphs{};
 // Independent wire counters on the two senders cannot order one another.
@@ -171,7 +178,7 @@ inline const char* Name(LayerEvidence reason){
 }
 struct Row {
     Watch stage{};Id actor{},handle{},generation{},first{},last{},firstTick{},lastTick{};
-    unsigned seat{};Fact visible{},layer{},reference{},ordinary{},upperReference{};LayerEvidence layerEvidence{};
+    unsigned seat{};Fact visible{},layer{},reference{},ordinary{},upperReference{};LayerEvidence layerEvidence{};BaseSample base{};unsigned lastPublication{},repeated{};
 };
 class Journal {
     std::mutex guard_;
@@ -185,12 +192,13 @@ public:
         if(i<rows_.size()){
             auto& p=rows_[i];
             if(p.stage==r.stage&&p.actor==r.actor&&p.handle==r.handle&&p.generation==r.generation&&p.visible==r.visible&&
-               p.layerEvidence==r.layerEvidence&&p.upperReference==r.upperReference&&p.layer==r.layer&&p.reference==r.reference&&p.ordinary==r.ordinary&&r.first>=p.last&&r.first-p.last<=1){
-                p.last=r.first;p.lastTick=r.firstTick;return;
+               p.base.route==r.base.route&&p.layerEvidence==r.layerEvidence&&p.upperReference==r.upperReference&&p.layer==r.layer&&p.reference==r.reference&&p.ordinary==r.ordinary&&r.first>=p.last&&r.first-p.last<=1){
+                if(r.first>p.last&&r.base.route==BaseRoute::Fresh&&r.base.publication==p.lastPublication)++p.repeated;
+                p.lastPublication=r.base.publication;p.last=r.first;p.lastTick=r.firstTick;return;
             }
         }
         if(rows_.size()>=16384){++lost_;return;}
-        last_[r.seat]=rows_.size();rows_.push_back(r);
+        last_[r.seat]=rows_.size();rows_.push_back(r);rows_.back().lastPublication=r.base.publication;
     }
     std::string Report(){
         std::vector<Row> rows;{std::lock_guard lock(guard_);rows=rows_;}
@@ -202,6 +210,8 @@ public:
                <<",\"body\":"<<r.actor<<",\"handle\":"<<r.handle<<",\"generation\":"<<r.generation<<",\"firstRender\":"<<r.first
                <<",\"lastRender\":"<<r.last<<",\"firstTick\":"<<r.firstTick<<",\"lastTick\":"<<r.lastTick
                <<",\"ordinaryController\":"<<Json(r.ordinary)<<",\"visible\":"<<Json(r.visible)<<",\"contributingLayer\":"<<Json(r.layer)<<",\"referencePose\":"<<Json(r.reference)<<",\"upperBodyNearReference\":"<<Json(r.upperReference)<<",\"partialReferencePose\":"<<Json(PartialReference(r.upperReference,r.reference))<<",\"layerEvidence\":\""<<Name(r.layerEvidence)<<"\""
+               <<",\"baseRoute\":\""<<BaseName(r.base.route)<<"\",\"firstPublication\":"<<r.base.publication
+               <<",\"lastPublication\":"<<r.lastPublication<<",\"repeatedSampleDraws\":"<<r.repeated
                <<",\"drawnEmptyOrReference\":"<<Json(r.visible==Fact::Yes?Fault(r.layer,r.reference):Fact::Unknown)<<'}';
         }
         out<<"]}";return out.str();

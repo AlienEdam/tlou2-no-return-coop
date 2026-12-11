@@ -189,6 +189,10 @@ inline void Run(){
     Check(e::Receive(packet,link,room,1060,verify)&&e::Receive(start,link,room,1070,verify));
     Check(!e::state.Find(room,false,90,1071).target);
     e::state.Route(0,false);
+    const auto gates=e::gateJournal.Json();
+    for(const auto* reason:{"suppressed","rescue","lethal","no published window"})
+        Check(gates.find(std::string("\"reason\":\"")+reason+"\"")!=std::string::npos);
+    std::puts("PASS engaged reaction decisions identify the native gate and matched contact window");
     std::puts("PASS r392 grabber shot by the other player retains the stock release on both seats");
     std::puts("PASS r392 signed host engagement preserves damage, lethal finishers and rescue on both seats");
 }
