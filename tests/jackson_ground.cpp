@@ -8,6 +8,13 @@
 #include "../src/lib/enemy/wire.hpp"
 namespace {ULONGLONG testTick=10000;ULONGLONG WINAPI JacksonGroundTick(){return testTick;}}
 #define GetTickCount64 JacksonGroundTick
+#include "../src/hit_visual_mask.hpp"
+// Keep the surface template locals distinct from the fixture actor and audio queue.
+#define incoming savedSurfaceError
+#define local surfaceLocal
+#include "../src/enemy_wound_surface.hpp"
+#undef local
+#undef incoming
 #include "../src/audio.cpp"
 #include "../src/third_party/twelve_weeks_anim/anim-ground-witness.hpp"
 #undef GetTickCount64
