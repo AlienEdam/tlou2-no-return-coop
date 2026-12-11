@@ -128,7 +128,7 @@ Tables ReplayTables(uintptr_t actor,uintptr_t jobSkeleton){
     std::lock_guard lock(resources);
     return Overrides(peerTables,mine);
 }
-uintptr_t PartnerBody(uintptr_t actor,uintptr_t ac,uintptr_t skeleton,uint64_t clip,uint32_t source,const char*& reason){
+uintptr_t PartnerBody(uintptr_t actor,uintptr_t ac,uintptr_t skeleton,uint64_t clip,uint32_t source,const char*& reason,standalone::partner_clips::Search& search){
     reason="binding unavailable";
     if(!actor||!skeleton||!source||!clip)return 0;
     const auto instance=Rd<uintptr_t>(actor+0x1c0);
@@ -146,6 +146,7 @@ uintptr_t PartnerBody(uintptr_t actor,uintptr_t ac,uintptr_t skeleton,uint64_t c
     reason="no compatible layer table";
     const auto from=[&](uintptr_t table){
         const auto art=nr_player_assets::Clip(table,clip);
+        if(art)++search.returned;
         const auto data=art?Rd<uintptr_t>(art+0x38):0;
         if(art)reason=data?"resident candidate incompatible or rebound":"asset data unavailable";
         else if(reason==std::string_view("no compatible layer table"))reason="name absent from searched layers";
@@ -162,7 +163,9 @@ uintptr_t PartnerBody(uintptr_t actor,uintptr_t ac,uintptr_t skeleton,uint64_t c
         if(!Rd<uint8_t>(entry+LE_VALID))continue;
         const auto layer=Rd<uintptr_t>(entry+LE_PTR);
         const auto table=Rd<uintptr_t>(layer+0x10);
-        if(!table||Rd<uintptr_t>(table)!=tableType)continue;
+        if(!table)continue;
+        if(Rd<uintptr_t>(table)!=tableType){++search.unmatchedType;continue;}
+        ++search.searched;
         const auto art=from(table);
         if(art&&entries==Rd<uintptr_t>(ac+AC_LAYERARR)&&i<Rd<uint32_t>(ac+AC_NUMLAYERS)&&
            Rd<uint8_t>(entry+LE_VALID)&&layer==Rd<uintptr_t>(entry+LE_PTR)&&table==Rd<uintptr_t>(layer+0x10)&&current())

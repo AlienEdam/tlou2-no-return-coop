@@ -21,8 +21,21 @@ struct Key {
         return clip==other.clip && source==other.source && receiver==other.receiver && route==other.route;
     }
 };
-struct Observation { Key key{}; bool missing{}, recovered{}, modifierSkipped{}, baseRequired{}, overlayCopied{}; unsigned folded{}; };
-struct Row { Key key{}; Id first{}, last{}, count{}, held{}, recovered{}, published{}, modifierSkipped{}, baseRequired{}, overlayCopied{}, folded{}; };
+// Exactly one outcome for each partner draw entering the TW receiver ladder.
+enum class Fresh { NoSample, OtherFailure, BlendDestination, Modifier, Output, Inventory, Feather, InvalidList, NoBody, Accepted, Count };
+inline constexpr const char* FreshNames[]{"no stable sample","other translation failure","ambiguous blend destination",
+    "required modifier input missing","output slot missing","inventory bank missing","feather destination unavailable",
+    "copied list invalid","no contributing body track","accepted sample"};
+static_assert(std::size(FreshNames)==static_cast<unsigned>(Fresh::Count));
+struct Search {
+    unsigned char searched{}, unmatchedType{}, returned{};
+};
+struct Outcomes {
+    std::atomic<Id> held{}, published{}, fallback{};
+};
+inline std::array<Outcomes,std::size(FreshNames)> replayOutcomes{};
+struct Observation { Search search{}; bool freshSearch{}, blockedFresh{}; Key key{}; bool missing{}, recovered{}, modifierSkipped{}, baseRequired{}, overlayCopied{}; unsigned folded{}; };
+struct Row { Key key{}; Id freshSearches{}, tablesSearched{}, otherTableTypes{}, returnedCandidates{}, freshBlockers{}; Id first{}, last{}, count{}, held{}, recovered{}, published{}, modifierSkipped{}, baseRequired{}, overlayCopied{}, folded{}; };
 // A contended slot spills to the next available slot. The status reader
 // combines duplicate identities left by simultaneous draws.
 struct Journal {
@@ -50,6 +63,11 @@ struct Journal {
                 if(!slot.occupied || tick>=row.last)row.key=obs.key;
                 row.first=slot.occupied?(std::min)(row.first,tick):tick;
                 row.last=(std::max)(row.last,tick);
+                row.freshSearches+=obs.freshSearch;
+                row.tablesSearched+=obs.search.searched;
+                row.otherTableTypes+=obs.search.unmatchedType;
+                row.returnedCandidates+=obs.search.returned;
+                row.freshBlockers+=obs.blockedFresh;
                 row.count+=obs.missing;
                 row.held+=held&&obs.missing;
                 row.published+=published&&obs.missing;
@@ -79,6 +97,11 @@ struct Journal {
             if(part.last>=it->last)it->key=part.key;
             it->first=(std::min)(it->first,part.first);
             it->last=(std::max)(it->last,part.last);
+            it->freshSearches+=part.freshSearches;
+            it->tablesSearched+=part.tablesSearched;
+            it->otherTableTypes+=part.otherTableTypes;
+            it->returnedCandidates+=part.returnedCandidates;
+            it->freshBlockers+=part.freshBlockers;
             it->count+=part.count;
             it->held+=part.held;
             it->published+=part.published;
@@ -97,7 +120,8 @@ struct Draw {
     Observation other;
     unsigned count{};
     Id move{},action{},tick{};
-    bool held{},published{};
+    bool held{},published{},receiverDraw{};
+    Fresh freshResult{Fresh::NoSample};
     Observation* Missing(Id clip,std::uint32_t source,std::uint32_t receiver,Route route,bool recovered=false) {
         if(!clip)return nullptr;
         const Key k{clip,move,action,source,receiver,route};
@@ -116,6 +140,10 @@ struct Draw {
         row->missing|=!recovered;row->recovered|=recovered;return &*row;
     }
     ~Draw(){
+        if(receiverDraw){
+            auto& r=replayOutcomes[static_cast<unsigned>(freshResult)];
+            (held?r.held:published?r.published:r.fallback).fetch_add(1,std::memory_order_relaxed);
+        }
         if(count)journal.Add(keys.data(),count,tick,held,published);
         if(other.folded)journal.Add(&other,1,tick,held,published);
     }
