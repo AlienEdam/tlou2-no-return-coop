@@ -1,7 +1,8 @@
 """Completed human jobs, physical writers and cover on the two independently collected seats."""
 from bisect import bisect_left, bisect_right
 from collections import Counter
-from math import dist
+from math import cos, dist, isfinite, radians, sin
+from statistics import median
 import enemy_motion as motion
 
 OUTCOMES = ("matching", "different", "native-owned", "unresolved required layer", "unavailable")
@@ -73,6 +74,41 @@ def paired_cover(guest, hosts, times, clock):
     return "in", bracket
 
 
+def local_torso(draw):
+    if not draw.drawn() or draw.yaw is None or not isfinite(draw.yaw):
+        return None
+    observed = draw.presentation or {}
+    positions = [observed.get(name) for name in ("pelvisWorld", "neckWorld")]
+    if any(p is None or len(p) != 3 or not all(isfinite(x) for x in p) for p in positions):
+        return None
+    yaw = radians(draw.yaw)
+    result = []
+    for position in positions:
+        x, y, z = (a - b for a, b in zip(position, draw.rig))
+        result.append((cos(yaw)*x - sin(yaw)*z, y, sin(yaw)*x + cos(yaw)*z))
+    return result
+
+
+def cover_posture(guest, bracket, center):
+    """Compare root-relative joints at the fitted display time inside a stable cover bracket."""
+    guest_pose = local_torso(guest)
+    hosts = [local_torso(d) for d in bracket]
+    if guest_pose is None or any(p is None for p in hosts):
+        return None
+    if any(dist(a.rig, b.rig) > 1 for a, b in zip(bracket, bracket[1:])):
+        return None
+    index = bisect_left([d.us for d in bracket], center)
+    if index == len(bracket) or center < bracket[0].us:
+        return None
+    target = hosts[index]
+    if bracket[index].us != center:
+        a, b = bracket[index-1:index+1]
+        t = (center - a.us) / (b.us - a.us)
+        target = [tuple(x + t*(y-x) for x, y in zip(before, after))
+                  for before, after in zip(hosts[index-1], target)]
+    return max(dist(a, b) for a, b in zip(guest_pose, target)), guest_pose[1][1] - target[1][1]
+
+
 def score(cap, keys, statuses):
     rows = []
     for key in sorted(keys):
@@ -94,6 +130,8 @@ def score(cap, keys, statuses):
         joins, cover, writers, ownership = Counter(), Counter(), Counter(), Counter()
         roots = Counter(); fallbacks = Counter(); max_step = None
         stance, cover_jobs, anchor_reads, signed_stances = Counter(), Counter(), Counter(), Counter()
+        posture = []
+        posture_reported = False
         for side, draws in streams.items():
             label = "host" if side else "guest"
             for d in draws:
@@ -147,6 +185,13 @@ def score(cap, keys, statuses):
                     continue
                 job_label = decision if a.get("sequence") and a.get("peer") and a.get("completed") and outcome=="unavailable" else outcome
                 cover_jobs[job_label] += 1
+                if "pelvisWorld" in p:
+                    posture_reported = True
+                    if p["pelvisWorld"] is not None:
+                        center = clock.host_time(d.us, d.segment)[0]
+                        measured = cover_posture(d, bracket, center)
+                        if measured is not None:
+                            posture.append(measured)
                 if own is not True:
                     continue
                 values = {cover_pair(v.presentation, p) for v in bracket}
@@ -159,4 +204,9 @@ def score(cap, keys, statuses):
                               ("coverAnchorReads",anchor_reads),("signedHostStances",signed_stances)):
             if counts:
                 rows[-1][field] = counts
+        if posture_reported:
+            from replication_scorecard import quantile
+            errors, heights = zip(*posture) if posture else ([], [])
+            rows[-1]["coverPosture"] = dict(draws=len(posture), comparableCoverDraws=sum(cover_jobs.values()),
+                maxJointErrorP90M=quantile(errors, .9), guestMinusHostNeckHeightMedianM=median(heights) if heights else None)
     return dict(occurrences=rows, rootCounters={seat:s.get("enemies",{}).get("humanRoot") for seat,s in statuses.items()})

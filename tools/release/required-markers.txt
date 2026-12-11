@@ -602,3 +602,4 @@ PASS r394 refused spray records the frame predicates for the same physical hit
 PASS engaged reaction decisions identify the native gate and matched contact window
 PASS same-hold rescue tap refreshes the signed pose and preserves one host commit
 PASS partner draw separates repeated received samples and explicit bind output
+PASS human draw records the visible pelvis and neck on the same rig

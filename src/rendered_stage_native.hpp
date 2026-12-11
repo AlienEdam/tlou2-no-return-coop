@@ -5,6 +5,7 @@
 #include "enemy_animation.hpp"
 #include "paired_phase_evidence.hpp"
 #include "infected_root_locator.hpp"
+#include "human_draw_posture.hpp"
 
 namespace standalone::rendered_native {
 namespace mem=native_join::native;
@@ -201,6 +202,8 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
             const auto fire=enemy_motion::emissions[row.slot].load();
             d.shooting=fire.scope==b.scope&&fire.id==b.id&&fire.generation==h.generation&&fire.frame==s.frame;
         }
+        if(human&&s.living&&d.visible&&d.rig&&enemies::traceHumanStance.load(std::memory_order_relaxed))
+            d.torsoWorld=human_posture::Read(b.rig,now);
         if(animation::TraceBody(actor,body))d.body=ordinary_transition::Position(body.position);
         d.context=ordinary_transition::journal.MotionContext(b.scope,actor,b.id,h.generation,s.frame);
         if(!s.host){

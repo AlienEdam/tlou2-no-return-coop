@@ -499,4 +499,12 @@ def markdown(result):
                 out.append(f"| {value} | {stance[f'host in, guest {value}']} |")
             out.append(f"Matching anchor and facing on both seats: {anchors['matching anchor and facing']} draws.")
             out.append("Guest animation during host cover: " + ", ".join(f"{v} {k}" for k,v in sorted(jobs.items())) + ".")
+        postures = [item for item in result["defaultPresentation"]["occurrences"] if item.get("coverPosture")]
+        if postures:
+            out.extend(["", "| Occurrence | Paired torso / host-cover draws | Larger joint error p90 (m) | Guest minus host neck height, median (m) |",
+                        "|---|---:|---:|---:|"])
+            for item in postures:
+                p = item["coverPosture"]
+                out.append(f"| {item['target'][4]}.{item['target'][5]} | {p['draws']} / {p['comparableCoverDraws']} | "
+                           f"{fmt(p['maxJointErrorP90M'])} | {fmt(p['guestMinusHostNeckHeightMedianM'])} |")
     return out

@@ -128,6 +128,7 @@ struct Draw {
     const char* renderOwner=nullptr;
     const char* renderWriter=nullptr;
     unsigned signedHumanStance{};Id stanceSequence{},humanDrawTick{};
+    std::optional<std::array<Point,2>> torsoWorld;
 };
 struct WriterCall {
     Actor actor{};
@@ -273,6 +274,10 @@ struct Batch {
                    <<",\"setterMatched\":"<<d.setterMatch<<",\"matrixMatched\":"<<d.matrixMatch<<",\"drawMatched\":"<<d.drawMatch
                    <<",\"drawnStep\":";if(d.drawnStep)out<<*d.drawnStep;else out<<"null";
                 if(d.humanDrawTick)out<<",\"drawTick\":"<<d.humanDrawTick;
+                  if(d.torsoWorld){
+                      out<<",\"pelvisWorld\":";WritePoint(out,(*d.torsoWorld)[0]);
+                      out<<",\"neckWorld\":";WritePoint(out,(*d.torsoWorld)[1]);
+                  }else out<<",\"pelvisWorld\":null,\"neckWorld\":null";
                 if(h.coverAnchorReason)out<<",\"coverAnchorRead\":"<<std::quoted(h.coverAnchorReason);
                 if(d.stanceSequence)out<<",\"hostStanceSequence\":"<<d.stanceSequence<<",\"hostStance\":"<<d.signedHumanStance;
                 out<<",\"localAiBehavior\":"<<h.behavior<<",\"localAiMove\":"<<h.melee<<",\"localAiFlags\":"<<h.flags<<",\"aiSampleTick\":"<<h.tick;

@@ -32,6 +32,24 @@ def journal(host):
 
 
 class HumanReplicationTests(unittest.TestCase):
+    def test_cover_posture_removes_root_translation_and_yaw(self):
+        from human_presentation import cover_posture
+        from types import SimpleNamespace
+
+        def draw(root, yaw, pelvis, neck, us):
+            return SimpleNamespace(rig=root, yaw=yaw, drawn=lambda: True, us=us,
+                                   presentation=dict(pelvisWorld=pelvis, neckWorld=neck))
+        a = draw((10, 1, 3), 0, (10, 2, 4), (10, 3, 4), 100)
+        b = draw((10, 1, 3), 0, (10, 1.5, 4), (10, 2.5, 4), 200)
+        g = draw((5, 4, 0), 90, (6, 4.75, 0), (6, 5.75, 0), 150)
+        error, height = cover_posture(g, [a, b], 150)
+        self.assertAlmostEqual(error, 0.)
+        self.assertAlmostEqual(height, 0.)
+        g.presentation["neckWorld"] = (6, 6.25, 0)
+        self.assertAlmostEqual(cover_posture(g, [a, b], 150)[1], .5)
+        del b.presentation["neckWorld"]
+        self.assertIsNone(cover_posture(g, [a, b], 150))
+
     def score(self,h,g):
         cap=motion.Capture();cap.batch(h,("LAN",1,7),True);cap.batch(g,("PC1",2,8),False)
         return human.motion_rows(cap,cap.kinds,sc.sid,sc.quantile)
@@ -81,6 +99,29 @@ class HumanReplicationTests(unittest.TestCase):
             self.assertEqual(human.state(second,first,ref,{}),expected)
         second.alive=False
         self.assertEqual(human.state(second,first,ref,{}),"death")
+
+    def test_cover_posture_score_keeps_missing_draws_in_denominator(self):
+        import human_presentation
+        cap = motion.Capture()
+        for host in (True, False):
+            batch = journal(host)
+            batch["humanPresentation"] = []
+            for i, values in enumerate(batch["draws"][:-1]):
+                x = values[5][0]
+                batch["humanPresentation"].append(dict(draw=i, pelvisWorld=[x, 1, 0],
+                    neckWorld=[x, 1.5 if host else 2, 0] if host or i else None))
+            cap.batch(batch, ("LAN" if host else "PC1", int(host)+1, 7), host)
+        def result():
+            return human_presentation.score(cap, [KEY], {})["occurrences"][0]
+        measured = result()["coverPosture"]
+        self.assertEqual((measured["draws"], measured["comparableCoverDraws"]), (3, 4))
+        self.assertEqual(measured["guestMinusHostNeckHeightMedianM"], .5)
+        for draw in cap.draws[KEY][False]:
+            draw.presentation["pelvisWorld"] = None
+        self.assertEqual(result()["coverPosture"]["draws"], 0)
+        for draw in cap.draws[KEY][False]:
+            del draw.presentation["pelvisWorld"]
+        self.assertNotIn("coverPosture", result())
 
     def test_finisher_interval_joins_signed_occurrence_and_guest_uptime(self):
         history = dict(zip(sc.FIELDS, KEY), event="copy-end-received", episode=3, wireSerial=7)

@@ -1,5 +1,6 @@
 #pragma once
 #include "../src/human_state_queries.hpp"
+#include "../src/human_draw_posture.hpp"
 
 namespace human_replication_tests {
 struct Probe {
@@ -96,6 +97,25 @@ inline void NativeReads(){
     std::cout<<"PASS r343 bound human state reads leave controller and resource caches unchanged\n";
 }
 
+inline standalone::human_posture::Torso Posture(){
+    namespace hp=standalone::human_posture;
+    std::array<unsigned char,256> rig{},art{};
+    std::array<effect_row_detail::NamedJoint,2> names{{{hp::jointNames[1],0},{hp::jointNames[0],0}}};
+    std::array<nr_enemy::pose::NativePose,2> poses{};
+    poses[0].position={4,4.5f,2,1};poses[1].position={4,4,2,1};
+    std::uint64_t mask=3;
+    auto put=[](auto& bytes,unsigned offset,auto value){std::memcpy(bytes.data()+offset,&value,sizeof(value));};
+    put(rig,0x28,art.data());put(rig,0xe8,poses.data());put(rig,0xa0,&mask);
+    put(art,0x44,2u);put(art,0x48,2u);put(art,0x68,names.data());
+    const auto at=reinterpret_cast<std::uintptr_t>(rig.data());
+    auto sample=hp::Read(at,1000);
+    Check(sample&&(*sample)[0]==hp::Point{4,4,2}&&(*sample)[1]==hp::Point{4,4.5f,2},"resolved pelvis and neck by name");
+    mask=2;Check(!hp::Read(at,1001),"inactive neck cannot describe cover");
+    mask=3;names[0].name=hp::jointNames[0];
+    Check(!hp::Read(at,1002)&&!hp::Read(at,2000),"reused or ambiguous joint table is unavailable");
+    return *sample;
+}
+
 inline void Run(){
     StateQueryBudget();NativeReads();
     namespace m=standalone::enemy_motion;
@@ -104,6 +124,7 @@ inline void Run(){
     const m::Actor human{room,71,73,79,0,101,m::Human,false,111,113,117,119};
     m::Draw d{};d.actor=human;d.frame=314;d.us=200000;d.alive=d.visible=true;d.rig=m::Point{4,3,2};
     d.humanYaw=-179.f;
+    d.torsoWorld=Posture();
     d.humanState={.scope=12,.id=79,.tick=167,.behavior=1234,.generation=101,.flags=m::Cover};
     journal.SetRoom(room);journal.Observe(d);
     Check(journal.WatchedRig(117).generation==101,"human writer watch retains the specific lifetime");
@@ -119,6 +140,8 @@ inline void Run(){
         Check(status.find(std::string("\"")+name+"\":{\"calls\":1,\"changedOver1mm\":1}")!=std::string::npos,"human writer disposition");
     Check(status.find("\"refused: exit readback or binding\":{\"calls\":1,\"changedOver1mm\":0}")!=std::string::npos,"a refused readback cannot claim movement");
     std::string bytes;journal.Drain([&](const std::string& s){bytes+=s;return true;});
+    Check(bytes.find("\"pelvisWorld\":[4,4,2],\"neckWorld\":[4,4.5,2]")!=std::string::npos,"serialize both active posture joints");
+    std::puts("PASS human draw records the visible pelvis and neck on the same rig");
     Check(bytes.find("\"humanDraws\":[[0,-179,167,1234,0,4,0]]")!=std::string::npos&&
           bytes.find("\"human\"")!=std::string::npos,"serialize measured yaw and sampled human state");
     Check(std::string_view(m::Kind(6))=="untyped","ambiguous infected recipe is distinct from a native human");
