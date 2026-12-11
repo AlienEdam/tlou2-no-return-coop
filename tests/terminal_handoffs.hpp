@@ -341,19 +341,47 @@ inline void Run(){
         publication.AwaitVictim(key,502,502,30,800);
         publication.Started(key,502,502,30,{10,target.actor.handle.slot,30,40,800,1000,11,target.component});
         auto attached=publication.ForDeath(key,0,Cause::Finisher);
-        Check(waiting(attached,850).debit&&waiting(attached,3000).debit,"published signed role can finish when its clip ends");
+        Check(waiting(attached,850).debit&&!waiting(attached,3000).debit,"published signed role can finish when its clip ends");
         publication.Receipt(key,503,503,30,851);publication.Decide(key.scope,503,852,false,"refused stage");
         Check(!waiting(publication.ForDeath(key,0,Cause::Melee),853).debit,"a newer refusal cannot inherit an older victim");
         using Action=standalone::victim_roots::Action;
         const Action accepted{11,22,{33,4,55},66};
         auto separate=accepted;separate.instance=77;separate.name=88;separate.generation=99;
         auto prior=separate;--prior.lineage.step;
-        const auto matches=standalone::player_dodge::SignedVictimAllocation;
-        Check(matches(accepted,accepted,{})&&matches(accepted,separate,{})&&matches(accepted,separate,separate)&&
-            !matches(accepted,prior,{})&&!matches(accepted,prior,separate),"unpublished victim is rechecked, an unrelated prior stage never owns the debit");
+        using Route=fp::BindingRoute;
+        const auto matches=standalone::player_dodge::SignedVictimBinding;
+        Check(matches(accepted,accepted,{})==Route::Allocation&&matches(accepted,separate,{})==Route::Lineage&&
+            matches(accepted,separate,separate)==Route::Allocation&&matches(accepted,prior,{})==Route::None&&matches(accepted,prior,separate)==Route::None,"unpublished victim is rechecked, an unrelated prior stage never owns the debit");
+        // A signed marker outlives its retired controller. Its time and identity never transfer to another hit or role.
+        const auto retire=[&](unsigned wireId){
+            publication.Started(key,wireId,wireId,30,{10,target.actor.handle.slot,30,40,100,300,11,target.component},Route::Lineage);
+            auto ticket=publication.ForDeath(key,wireId,Cause::Finisher);
+            publication.LethalStep(ticket,299,false);
+            return publication.ForDeath(key,wireId,Cause::Finisher);
+        };
+        const auto retiredPlan=[&](const fp::Entry& ticket,unsigned wireId,unsigned hitId,std::uint64_t when){
+            return enemies::PlanVictimDeath(target,ticket,hitId,rig->Value(0),true,when,[]{return true;},
+                [](auto&){return "victim current action empty";},[]{return std::optional<float>{};},[](const auto&){return false;},wireId);
+        };
+        const auto marked=retire(504);rig->Set(0,25.5f);
+        Check(marked.bindingRoute==Route::Lineage&&retiredPlan(marked,504,77,10299).debit,"retired marker remains valid up to 10 seconds after observation");
+        auto changedClip=marked;++changedClip.clip.generation;
+        Check(!retiredPlan(changedClip,504,77,1131).debit,"a different animation allocation generation cannot spend a marker");
+        const auto capped=retire(505);
+        Check(!retiredPlan(capped,505,77,10300).debit&&publication.ForDeath(key,505,Cause::Finisher).retiredMarkerCapExpired,
+            "retired marker cap has a separate per-kill counter");
+        const auto wrongWire=retire(506);
+        Check(!retiredPlan(wrongWire,505,77,1131).debit,"a different signed wire cannot spend a retired marker");
+        auto knownHit=retire(507);
+        publication.Hold(knownHit,77,300,false,nullptr);knownHit=publication.ForDeath(key,507,Cause::Finisher);
+        Check(!retiredPlan(knownHit,0,78,1131).debit&&retiredPlan(knownHit,0,77,1131).debit,
+            "wireless settlement must have already bound this exact signed hit");
+        publication.EndScope(key.scope,1132);
+        Check(!retiredPlan(knownHit,0,77,1133).debit,"ending the encounter revokes a cached retired marker");
         fp::ownsDeath=false;gc::originalHealth=oldHealth;enemies::base=oldBase;
     }
     std::puts("PASS r373 signed finisher health debit and victim check evidence");
+    std::puts("PASS r373 retired lethal markers keep their signed life and report the binding route");
     std::puts("PASS r368 switched stage settlement, victim clip ownership and partner pose continuity");
     std::puts("PASS r368 player draw follows slot copies and measures upper-body reference rotations");
     std::puts("PASS r276 player draws distinguish an empty layer, the reference pose, a valid hold and unknown evidence");

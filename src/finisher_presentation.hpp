@@ -18,12 +18,21 @@ struct Clip {
     Id action{},slot{},move{},clip{},started{},length{};unsigned generation{};Id component{};
     bool operator==(const Clip&)const=default;
 };
+enum class BindingRoute {None,Allocation,Lineage};
+inline const char* BindingName(BindingRoute route){
+    switch(route){
+        case BindingRoute::Allocation:return "allocation";
+        case BindingRoute::Lineage:return "lineage";
+        default:return "none";
+    }
+}
+inline constexpr Id RetiredMarkerCapMs=10000;
 struct Entry {
     Key key{};Id episode{},wire{},move{},arrival{},decision{},firstSettlement{},delay{},hit{},hold{},duration{};
     Clip clip{};const char* refusal{};const char* fallback{};
     bool transition{},accepted{},afterDebit{},beforeSettlement{},issued{},nativeZero{},expired{};
     Id bindingStarted{},lethalMarker{},lethalStep{},debitTick{},failedTick{},drawnClip{};float deathPhase{-1};
-    const char* check{};bool debitZero{},reactionCommitted{};
+    const char* check{};bool debitZero{},reactionCommitted{},retiredMarkerCapExpired{};BindingRoute bindingRoute{};
 };
 inline bool Melee(hits::BlowCause cause){return cause==hits::BlowCause::Melee||cause==hits::BlowCause::Finisher;}
 struct Settlement {
@@ -71,19 +80,19 @@ public:
     }
     void SettledStage(Key key,Id wire,Id now,Id hit=0){
         std::lock_guard g(lock_);auto* e=Find(key.scope,wire);if(!e||e->key!=key||e->beforeSettlement)return;
-        if(hit)e->hit=hit;
+        if(hit&&!e->hit)e->hit=hit;
         e->beforeSettlement=!e->expired&&e->decision&&e->decision<=now;
         if(e->firstSettlement&&now>=e->firstSettlement)e->delay=now-e->firstSettlement;
     }
-    void Started(Key key,Id episode,Id wire,Id move,Clip clip){
-        if(!clip.action||!clip.generation||!clip.slot||!clip.clip||!clip.length||!clip.started)return;
+    void Started(Key key,Id episode,Id wire,Id move,Clip clip,BindingRoute route=BindingRoute::Allocation){
+        if(route==BindingRoute::None||!clip.action||!clip.generation||!clip.slot||!clip.clip||!clip.length||!clip.started)return;
         std::lock_guard g(lock_);auto& e=entries_[wire%entries_.size()];
         if(e.wire!=wire||e.key!=key)e={key,episode,wire,move,clip.started};
         if(e.clip.action||e.episode!=episode||e.move!=move)return;
         for(const auto& prior:entries_)if(prior.key==key&&prior.episode==episode&&prior.clip.action==clip.action&&
            prior.clip.generation==clip.generation&&prior.clip.slot==clip.slot&&prior.clip.clip==clip.clip&&prior.clip.started)
             clip.started=(std::min)(clip.started,prior.clip.started);
-        e.clip=clip;
+        e.clip=clip;e.bindingRoute=route;
     }
     Entry Playing(Key key,Id wire){
         std::lock_guard g(lock_);Entry best{};
@@ -121,13 +130,13 @@ public:
             (e.clip.action||e.bindingStarted||e.refusal))latest=e;
         return latest;
     }
-    bool Hold(const Entry& expected,Id hit,Id now,bool zero,const char* interrupted){
+    bool Hold(const Entry& expected,Id hit,Id now,bool zero,const char* interrupted,bool capExpired=false){
         std::lock_guard g(lock_);auto* e=Find(expected.key.scope,expected.wire);
         if(!e||e->key!=expected.key||e->clip!=expected.clip||e->issued||e->fallback||(hit&&e->hit&&e->hit!=hit))return false;
         if(hit)e->hit=hit;
         if(zero){e->nativeZero=true;if(e->hold)e->duration=now-e->hold;return true;}
         if(!interrupted&&(now<e->clip.started||now-e->clip.started>=e->clip.length+250))interrupted="clip deadline";
-        if(interrupted){e->fallback=interrupted;if(e->hold)e->duration=now-e->hold;return false;}
+        if(interrupted){e->retiredMarkerCapExpired=capExpired;e->fallback=interrupted;if(e->hold)e->duration=now-e->hold;return false;}
         if(!e->hold)e->hold=now;e->duration=now-e->hold;return true;
     }
     void LethalStep(const Entry& expected,Id now,bool nestedDebit=true){
@@ -135,6 +144,12 @@ public:
         if(!e||e->key!=expected.key||e->clip!=expected.clip||e->fallback)return;
         if(!e->lethalMarker)e->lethalMarker=now;
         if(nestedDebit&&!e->lethalStep)e->lethalStep=now;
+    }
+    bool RetiredMarkerCurrent(const Entry& expected,Id signedWire,Id hit){
+        std::lock_guard g(lock_);const auto* e=Find(expected.key.scope,expected.wire);
+        return hit&&e&&e->key==expected.key&&e->clip==expected.clip&&e->bindingRoute!=BindingRoute::None&&
+            e->lethalMarker&&e->lethalMarker==expected.lethalMarker&&!e->fallback&&!e->debitTick&&!e->issued&&
+            (!e->hit||e->hit==hit)&&(signedWire==e->wire||e->hit==hit);
     }
     void Checked(const Entry& expected,const char* why,Id now){
         if(!why)return;
@@ -195,6 +210,7 @@ public:
            <<",\"PartnerNoEmptyPose\":"<<noEmptyPose.load()<<",\"kills\":[";std::lock_guard g(lock_);
         const auto counters=[&](const Entry& e,bool stock,const char* reason){
                 out<<",\"failedCheck\":\""<<(e.check?e.check:(reason?reason:""))<<"\",\"failedCheckTick\":"<<e.failedTick
+                   <<",\"bindingRoute\":\""<<BindingName(e.bindingRoute)<<"\",\"retiredMarkerCapExpired\":"<<(e.retiredMarkerCapExpired?"true":"false")
                    <<",\"victimClipLengthMs\":"<<e.clip.length
                    <<",\"copiedLethalMarkerTick\":"<<e.lethalMarker<<",\"stockLethalStepSeen\":"<<bool(e.lethalStep)<<",\"stockLethalStepTick\":"<<e.lethalStep
                    <<",\"deathMechanism\":\""<<(e.debitZero?"signed finisher health debit":stock?"fallback attack":

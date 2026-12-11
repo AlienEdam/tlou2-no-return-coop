@@ -557,3 +557,4 @@ PASS r368 recorded finisher starts settle once through the native roster and sto
 PASS r371 melee, rescue, particle spawn and stamp sites verified with all traces on
 PASS r371 melee, rescue, particle spawn and stamp sites verified with all traces off
 PASS r373 signed finisher health debit and victim check evidence
+PASS r373 retired lethal markers keep their signed life and report the binding route

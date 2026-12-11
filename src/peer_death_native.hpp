@@ -123,7 +123,7 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
                         worldActive&&native_join::shared.actorAllowed&&!native_join::practiceProfile&&
                         peer_death_damage::Resolve(base,id)==target.body&&target.Same()&&peer_death_damage::Supported(base,target)&&
                         current(false,subject.handle.generation);
-                    return PlayingVictimOwnsDeath(context,target,copied,contactSerial,hp,bound,GetTickCount64(),false);
+                    return PlayingVictimOwnsDeath(context,target,copied,contactSerial,hp,bound,GetTickCount64());
                 };
                 auto plan=check();
                 if(plan.waiting){ej::DeathAttempt waiting{};waiting.held=true;waiting.recheckBeforeDamage=true;return waiting;}

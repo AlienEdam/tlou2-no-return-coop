@@ -85,7 +85,7 @@ struct VictimDeathPlan {bool waiting{},debit{};float phase{-1};};
 template<class Released,class Check,class Phase,class Stable>
 inline VictimDeathPlan PlanVictimDeath(const peer_death_damage::Target& target,
         const finisher_presentation::Entry& e,std::uint64_t hit,float hp,bool bound,std::uint64_t now,
-        Released released,Check check,Phase readPhase,Stable stable,bool signedWire=true){
+        Released released,Check check,Phase readPhase,Stable stable,std::uint64_t signedWire=0){
     namespace fp=finisher_presentation;
     if(!fp::ownsDeath||!e.wire||e.fallback||e.issued||!hit||(e.hit&&hit!=e.hit))return {};
     if(!e.clip.action){
@@ -94,7 +94,7 @@ inline VictimDeathPlan PlanVictimDeath(const peer_death_damage::Target& target,
         return {};
     }
     const auto& actor=target.actor;
-    const char* why=nullptr;float phase=-1;
+    const char* why=nullptr;float phase=-1;bool capExpired=false;
     if(!bound)why="connection or roster changed";
     else if(!target.Same())why="target binding changed";
     else if(actor.handle.slot!=e.clip.slot)why="victim slot changed";
@@ -107,12 +107,16 @@ inline VictimDeathPlan PlanVictimDeath(const peer_death_damage::Target& target,
     else{
         victim_roots::Action action{};
         why=check(action);
-        fp::ledger.Checked(e,why,now);
-        // A completed, suppressed stock step belongs to this allocation even after its
-        // controller retires. A replacement action, life, component or partner cannot inherit it.
-        const bool retired=why&&std::string_view(why)=="victim current action empty"&&e.lethalMarker&&(signedWire||e.hit==hit);
-        if(!why||retired){
-            if(now<e.clip.started||(retired&&now-e.clip.started>=e.clip.length+250))why="clip deadline";
+        const bool empty=why&&std::string_view(why)=="victim current action empty";
+        const bool retired=empty&&e.lethalMarker&&fp::ledger.RetiredMarkerCurrent(e,signedWire,hit);
+        if(!why||empty){
+            if(now<e.clip.started)why="clip clock precedes start";
+            else if(retired&&(e.lethalMarker<e.clip.started||now<e.lethalMarker))why="invalid lethal marker time";
+            else if(retired&&now-e.lethalMarker>fp::RetiredMarkerCapMs){
+                capExpired=true;why="retired lethal marker safety cap";
+            }
+            else if(!e.lethalMarker&&now-e.clip.started>=e.clip.length+250)why="clip deadline";
+            else if(empty&&!retired)why=e.lethalMarker?"retired lethal marker lacks signed hit":"victim current action empty";
             else if(!guest_combat::originalHealth)why="stock health method unavailable";
             else if(retired)return {false,true};
             else{
@@ -123,18 +127,17 @@ inline VictimDeathPlan PlanVictimDeath(const peer_death_damage::Target& target,
                 else{
                     phase=*measured;
                     if(e.lethalMarker||phase>=1.f)return {false,true,phase};
-                    if(now-e.clip.started>=e.clip.length+250)why="clip deadline";
-                    else return {fp::ledger.Hold(e,hit,now,false,nullptr)};
+                    return {fp::ledger.Hold(e,hit,now,false,nullptr)};
                 }
             }
         }
     }
     fp::ledger.Checked(e,why,now);
-    fp::ledger.Hold(e,hit,now,false,why);
+    fp::ledger.Hold(e,hit,now,false,why,capExpired);
     return {};
 }
 inline VictimDeathPlan PlayingVictimOwnsDeath(void* context,const peer_death_damage::Target& target,
-        const finisher_presentation::Entry& e,std::uint64_t hit,float hp,bool bound,std::uint64_t now,bool signedWire=true){
+        const finisher_presentation::Entry& e,std::uint64_t hit,float hp,bool bound,std::uint64_t now,std::uint64_t signedWire=0){
     return PlanVictimDeath(target,e,hit,hp,bound,now,
         [&]{return FinisherPhysical(target)==terminal_finisher::Physical::Released;},
         [&](auto& action){return VictimClipCheck(target.actor,target.body,e.clip,action);},
@@ -201,7 +204,7 @@ encounter_join::DeathAttempt ServiceTerminalFinisher(Game& game,const nr_enemy::
        fp::ledger.Pending(key,wire,now,true)){result.held=true;return result;}
     if(fp::stageFirst)fp::ledger.SettledStage(key,wire,now,c.event.serial);
     const auto entry=fp::ownsDeath?fp::ledger.ForDeath(key,wire,c.event.blow.cause):fp::Entry{};
-    const auto plan=entry.wire?PlayingVictimOwnsDeath(game.context,target,entry,c.event.serial,hp,currentBody(),now):VictimDeathPlan{};
+    const auto plan=entry.wire?PlayingVictimOwnsDeath(game.context,target,entry,c.event.serial,hp,currentBody(),now,wire):VictimDeathPlan{};
     if(plan.waiting){result.held=true;return result;}
     bool usedDebit=false;
     result.issued=tf::Service(row.slot,c,live,hp,continuity,roles,[&](const lethal_contacts::Key& key,auto safe,P& why,bool& zero){
@@ -222,7 +225,7 @@ encounter_join::DeathAttempt ServiceTerminalFinisher(Game& game,const nr_enemy::
             return why==P::None;
         };
         if(plan.debit&&role==tf::Physical::Released&&fresh()){
-            const auto verify=PlayingVictimOwnsDeath(game.context,target,entry,c.event.serial,hp,currentBody(),GetTickCount64());
+            const auto verify=PlayingVictimOwnsDeath(game.context,target,entry,c.event.serial,hp,currentBody(),GetTickCount64(),wire);
             if(verify.debit&&claim()){
                 zero=DebitFinisher(target,entry,c.event.serial,hp,verify.phase,result.damage);
                 if(!zero&&

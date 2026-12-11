@@ -2505,11 +2505,12 @@ struct PendingDeathVictim {
     Id scope{},wire{},at{};Action attacker{};Pair pair{};finisher_presentation::Key key{};
 };
 inline PendingDeathVictim pendingDeathVictim{};
-inline bool SignedVictimAllocation(const Action& accepted,const Action& enemy,const Action& verified){
-    if(!accepted.instance||!accepted.generation||!enemy.instance||!enemy.generation)return false;
-    if(verified.instance)return verified==enemy;
-    if(accepted.instance==enemy.instance)return accepted==enemy;
-    return accepted.lineage.Valid()&&enemy.lineage==accepted.lineage;
+inline finisher_presentation::BindingRoute SignedVictimBinding(const Action& accepted,const Action& enemy,const Action& verified){
+    using Route=finisher_presentation::BindingRoute;
+    if(!accepted.instance||!accepted.generation||!enemy.instance||!enemy.generation)return Route::None;
+    if(verified.instance)return verified==enemy?Route::Allocation:Route::None;
+    if(accepted.instance==enemy.instance)return accepted==enemy?Route::Allocation:Route::None;
+    return accepted.lineage.Valid()&&enemy.lineage==accepted.lineage?Route::Lineage:Route::None;
 }
 // A confirmed player start can precede publication on the NPC controller. Recheck only
 // that signed stage on the script thread, bounded by its original acceptance time.
@@ -2533,7 +2534,8 @@ inline void BindDeathVictim(void* context,const nr_enemy::Link& link,Id scope,co
         pendingDeathVictim={};return;
     }
     const Action verified=mirror.confirmedPairSerial==m.serial?mirror.confirmedPairEnemy:Action{};
-    if(!SignedVictimAllocation(job.attacker,*victim,verified))return;
+    const auto route=SignedVictimBinding(job.attacker,*victim,verified);
+    if(route==finisher_presentation::BindingRoute::None)return;
     std::array<mem::Handle,4> roles{};Id clip{},expected{};
     if(!mem::Read(victim->instance+0x1108,roles)||!vr::SameHandle(roles[0],p.attacker.handle)||
        !vr::SameHandle(roles[1],p.defender.handle)||!vr::NoActor(roles[2])||!vr::NoActor(roles[3])||
@@ -2547,7 +2549,7 @@ inline void BindDeathVictim(void* context,const nr_enemy::Link& link,Id scope,co
        !guest_combat::ReadHealth(mem::game,p.defender,p.defenderBody,0,component,hp)||hp<=0||
        StageController(p.defender,p.defenderBody)!=victim||StageController(p.attacker,p.attackerBody)!=attacker)return;
     finisher_presentation::ledger.Started(job.key,m.episode,m.serial,m.name,{victim->instance,p.defender.handle.slot,
-        victim->name,clip,job.at,Id(std::ceil(seconds*1000)),victim->generation,component});
+        victim->name,clip,job.at,Id(std::ceil(seconds*1000)),victim->generation,component},route);
     pendingDeathVictim={};
 }
 inline void Script(void* context,Id now,bool held){
