@@ -53,7 +53,7 @@ struct Contents {
     bool operator==(const Contents&) const=default;
     bool Valid() const{return Named(item)&&amount>=-1&&ammo>=-1;}
 };
-enum class Type : unsigned {Offer=1,Poll,World,Box,Generation,NeedGeneration};
+enum class Type : unsigned {Offer=1,Poll,World,Box,Generation,NeedGeneration,PersonalOffer};
 struct Entry {
     Type type{};
     Key key{};
@@ -79,19 +79,21 @@ class Catalog {
     std::vector<Entry> entries_;
     Room room_{};
     Pair pair_{};
-    bool host_{},peer_{},linked_{};
+    bool host_{},peer_{},linked_{},personal_{};
     std::size_t acknowledged_{};
     Id receiptFloor_{};
 public:
     void Link(Room room,Pair pair,bool host,bool linked){
         if(host!=host_||(room!=room_&&!room.Signs(room_))){index_.clear();entries_.clear();acknowledged_=0;receiptFloor_=0;}
         if(host!=host_||pair!=pair_){
-            peer_=false;acknowledged_=0;receiptFloor_=0;
+            peer_=false;personal_=false;acknowledged_=0;receiptFloor_=0;
             if(!host){index_.clear();entries_.clear();}
         }
         room_=room;pair_=pair;host_=host;linked_=linked&&bool(pair);
     }
     void Offer(){if(linked_)peer_=true;}
+    void PersonalOffer(){if(linked_)personal_=true;}
+    bool Personal() const{return linked_&&peer_&&personal_;}
     bool Enabled() const{return peer_;}
     bool Linked() const{return linked_;}
     const auto& Rows() const{return entries_;}

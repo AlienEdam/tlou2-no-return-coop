@@ -34,9 +34,9 @@ inline bool Decode(const encounter_join::Signer& signer,std::span<const std::uin
     Envelope m{Type(f[0]>>32),{f[3],f[4],f[5],unsigned(f[6])},{f[1],f[2]},f[7]!=0,f[8]};
     if(!m.pair)return false;
     auto& e=m.entry;
-    if(m.type==Type::Offer||m.type==Type::Poll){
+    if(m.type==Type::Offer||m.type==Type::PersonalOffer||m.type==Type::Poll){
         if(std::any_of(f.begin()+9,f.end(),[](Id v){return v!=0;}))return false;
-        if(m.type==Type::Offer?(m.room!=Room{}||m.sequence):(!m.room||!m.room.start||m.host))return false;
+        if(m.type!=Type::Poll?(m.room!=Room{}||m.sequence):(!m.room||!m.room.start||m.host))return false;
     }else{
         e.type=m.type;e.key={{f[9],f[10],f[11],{unsigned(f[14]),unsigned(f[14]>>32),unsigned(f[15])},Kind(f[12])},unsigned(f[13])};
         e.contents={f[16],f[17],f[18],std::bit_cast<int>(unsigned(f[19])),std::bit_cast<int>(unsigned(f[19]>>32))};
@@ -58,6 +58,7 @@ inline bool Receive(const encounter_join::Signer& signer,std::span<const std::ui
     std::lock_guard lock(mutex);
     if(!catalog.Linked()||m.pair!=book.Peers()||m.host==book.Host())return true;
     if(m.type==Type::Offer)catalog.Offer();
+    else if(m.type==Type::PersonalOffer)catalog.PersonalOffer();
     else if(book.Online()&&m.room==book.World()){
         if(m.type==Type::Poll)catalog.Ack(m.sequence);
         else if(m.type==Type::NeedGeneration){if(catalog.Enabled())requestedSources.insert(m.entry.key);}
@@ -76,6 +77,7 @@ template<class Send> void SendDue(const encounter_join::Signer& signer,Id now,Id
         if(!catalog.Linked())return;
         const auto pair=book.Peers();const auto room=book.World();const bool host=book.Host();
         out.push_back({Type::Offer,{},pair,host});
+        out.push_back({Type::PersonalOffer,{},pair,host});
         if(book.Online()&&catalog.Enabled()){
             const auto& rows=catalog.Rows();
             if(!host){

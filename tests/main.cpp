@@ -1089,6 +1089,7 @@ void TestInfectedClipBanks();
 #include "encounter_spawn.hpp"
 #include "world_resources.hpp"
 #include "world_loot.hpp"
+#include "supply_inventory.hpp"
 static void CombinedReplay(const std::filesystem::path& ini){
     namespace en=standalone::enemies;
     namespace hm=standalone::host_motion;
@@ -1488,6 +1489,7 @@ int main(int argc,char** argv){
     directional_mark_tests::Run();
     world_resource_tests::Run();
     world_loot_tests::Run();
+    supply_inventory_tests::Run();
     r250_voice_submit_tests::Run();
     enemy_ping_loopback_tests::Run();
     std::puts("PASS r247 two-player enemy ping, reticle selection, shared highlight and marking voice");

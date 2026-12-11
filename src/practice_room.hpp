@@ -1,5 +1,6 @@
 #pragma once
 #include "pin_match.hpp"
+#include "supply_drop.hpp"
 #include "lib/run-join/world-import/world_target.hpp"
 #include "lib/enemy/types.hpp"
 #include "guest_hit_owners.hpp"
@@ -165,6 +166,15 @@ inline bool WaveCall(void* object,const Id* argv,unsigned argc,Id* result,void* 
     }__except(NR_FREEZE_FILTER(150, EXCEPTION_EXECUTE_HANDLER)){++room.declined;return false;}
     return matchesRoom(context);
 }
+inline bool StockAdapter(void* object,const Id* argv,unsigned argc,Id* result,void* context,Id caller){
+    return dispatchStock?dispatchStock(object,argv,argc,result,context,caller):original(object,argv,argc,result,context);
+}
+inline bool StockSupply(world_resources::supply::Spawn& spawn,void* object,const Id* argv,unsigned argc,Id* result,void* context,Id caller){
+    auto* previous=world_resources::supply::producing;
+    world_resources::supply::producing=spawn.box?nullptr:&spawn;
+    __try{return StockAdapter(object,argv,argc,result,context,caller);}
+    __finally{world_resources::supply::producing=previous;}
+}
 inline bool Dispatch(void* object,const Id* argv,unsigned argc,Id* result,void* context,Id caller){
     const auto before=GetLastError();
     const auto token=room.token.load();const bool wave=token&&caller==0x14b741d&&WaveCall(object,argv,argc,result,context);
@@ -183,7 +193,16 @@ inline bool Dispatch(void* object,const Id* argv,unsigned argc,Id* result,void* 
             }
         }
     }
-    SetLastError(before);const auto ok=dispatchStock?dispatchStock(object,argv,argc,result,context,caller):original(object,argv,argc,result,context);const auto after=GetLastError();
+    world_resources::supply::Spawn supply;
+    if(argc==3&&caller==0x14b741d&&object==context&&reinterpret_cast<Id>(object)==image+retail::inventory_diagnostic::SpawnEntityBinding)
+        supply=world_resources::supply::Begin(argv,hasTls,getTls);
+    SetLastError(before);
+    const bool ok=supply.spawner?StockSupply(supply,object,argv,argc,result,context,caller):StockAdapter(object,argv,argc,result,context,caller);
+    const auto after=GetLastError();
+    if(supply.spawner)world_resources::supply::End(supply,ok,result);
+    if(ok&&argc==1&&caller==0x14b741d&&object==context&&reinterpret_cast<Id>(object)==image+retail::inventory_diagnostic::PickupFullBinding){
+        Id item{};if(argv&&mem::Read(reinterpret_cast<Id>(argv),item))world_resources::supply::FullResult(item,result);
+    }
     if(clicker_strike_search::activeFits.Any())
         clicker_strike_search::VmResult(reinterpret_cast<Id>(object),argv,argc,result,ok);
     if(ok&&wave){const auto replacement=room.Wave(token);if(replacement)*result=replacement;}

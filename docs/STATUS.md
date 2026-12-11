@@ -1,5 +1,7 @@
 # Status
 
+The physical inventory trace records stock brick and bottle quantities, live item handles, the long-holster unlock and local slot assignments across travel. Compare both seats through an upgrade and a failed pickup. Assault supply-drop contents have a local ownership path for updated peers. Opening and collection on both PCs await play validation.
+
 Player-attack route alternation is off by default. The nine diagnostic trace
 switches default on. The three hit-effect tests default off. Use one of
 HitSprayParticle, HitSkinRibbon or HitDripSpawner at a time with the same

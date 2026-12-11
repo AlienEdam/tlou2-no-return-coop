@@ -205,7 +205,7 @@ inline void PresentCarry(Actions& game,const Observation& hand,const Inventory& 
         if(!current()||!game.InPartner())return false;
         const auto currentHand=Selected(seat,game.model.partner);
         if(!currentHand.valid||currentHand.switching||currentHand.id!=hand.id)return false;
-        if(change.action==CarryAction::Select)return SelectHolster(game.model,change.slot,change.weapon);
+        if(change.action==CarryAction::Select)return physical_trace::Around("partner-select-holster",[&]{return SelectHolster(game.model,change.slot,change.weapon);});
         if(change.weapon==currentHand.id||change.weapon==game.target.id)return false;
         Prop prop;
         if(!FindProp(game.model,seat,change.weapon,prop))return false;
