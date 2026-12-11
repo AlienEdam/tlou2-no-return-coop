@@ -312,6 +312,9 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
             standalone::retail::human_melee::PlayerPublished.rva,standalone::retail::rescue_capture::RescueVmDispatch.rva})
         if(registered(rva)!=enabled)return 88;
     for(const auto& p:standalone::retail::rescue_capture::EventCalls)if(registered(p.rva)!=enabled)return 88;
+    // Combat needs both existing selectors in either trace configuration.
+    namespace mt=standalone::melee_trace;
+    if(!registered(mt::pins[mt::TakeHit].rva)||!registered(mt::pins[mt::Commit].rva))return 196;
     if(!registered(0xdade90))return 94;
     // The getter stays active in both modes. The three controller methods,
     // selector call and ray submission belong to the optional writer trace.

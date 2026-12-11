@@ -92,13 +92,42 @@ inline void NativeContacts(bool attackerHost){
     auto selected=reinterpret_cast<e::Id>(descriptor.data());
     mem::Write(selected+8,f.player.handle);mem::Write(selected+24,f.enemies[0].handle);
     edge(e::Stage::Finisher);Check(e::Selection(selected));
+    const auto priorGate=e::selectionGate;e::selectionGate=&e::Selection;
+    Check(standalone::player_dodge::CommitImplementation(descriptor.data())==0);
+    e::selectionGate=priorGate;
     definition[0x70/8]=reinterpret_cast<e::Id>(enemyTrack.data());
     playerTrack[4]=standalone::terminal_tracks::pairs[0][0];enemyTrack[4]=standalone::terminal_tracks::pairs[0][1];
     Check(!e::Selection(selected));
     e::state.Route(0,false);standalone::enemies::worldActive=priorWorld;
     native_join::practiceProfile=priorPractice;Fixture::active=nullptr;
 }
+inline void SignedStages(){
+    namespace m=standalone::r97_melee;
+    namespace a=standalone::infected_archetype;
+    const auto root=nr_runner::Sid("switchblade-light-attack-1-hit");
+    const e::Id room=71;e::state.Route(room,true);
+    auto move=contextual_dodge_motion_tests::Opening(0);
+    a::registry.Begin(room);a::registry.Observe(room,move.spawner,a::Sid("infected-runner"));
+    move.name=root;move.witnessedPair=true;
+    m::Messages stages(m::Stream::PlayerDodges);
+    const auto episode=stages.Publish(room,100,move);
+    Check(episode&&e::state.Find(room,true,move.hostId,101).ownerHost);
+    move.name=m::InfectedReactionNames[0];move.phase={root,root,1};move.episode=episode;
+    Check(m::SignedMeleeFlinch(move));
+    move.witnessedPair=false;Check(!m::SignedMeleeFlinch(move));move.witnessedPair=true;
+    move.phase={};Check(!m::SignedMeleeFlinch(move));
+    move.phase={m::PlayerDodgeRoot,m::PlayerDodgeRoot,1};Check(!m::SignedMeleeFlinch(move));
+    move.phase={root,root,1};move.ended=true;Check(!m::SignedMeleeFlinch(move));
+    move.name=root;move.phase={};Check(stages.Publish(room,103,move));
+    Check(!e::state.Find(room,true,move.hostId,104).target);
+    e::Target target{move.spawner,move.ordinal,move.guestId,move.hostId};
+    e::RefusedStage(room,82,target);
+    Check(e::WasRefused(room,82,target)&&!e::WasRefused(room,83,target)&&!e::WasRefused(room+1,82,target));
+    ++target.occurrence;Check(!e::WasRefused(room,82,target));
+    e::state.Route(0,false);
+}
 inline void Run(){
+    SignedStages();
     NativeContacts(false);NativeContacts(true);
     constexpr e::Target enemy{411,3,90,501},other{412,3,91,502};
     constexpr e::Id room=17;

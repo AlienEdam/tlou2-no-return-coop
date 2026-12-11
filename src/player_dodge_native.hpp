@@ -1466,6 +1466,12 @@ inline std::uintptr_t CommitImplementation(void* args){
     const auto saved=GetLastError();auto after=saved;
     const auto stock=[&]{SetLastError(saved);const auto result=human_melee_trace::Constructor(args,original);after=GetLastError();return result;};
     if(native_join::practiceProfile||!enemies::worldActive.load()){SetLastError(saved);return original(args);}
+    // The existing shared stock commit already covers all native selectors.
+    // Its failed-selection result releases the caller without creating an action.
+    if(engaged::selectionGate){
+        melee_trace::ErrorState preserve;
+        if(engaged::selectionGate(reinterpret_cast<Id>(args)))return 0;
+    }
     if(BlockPendingIntro(args)){SetLastError(saved);return 0;}
     auto d=vr::ReadDescriptor(args,true);
     const auto scope=enemies::scopeVersion.load();const auto link=enemies::CurrentLink();

@@ -67,14 +67,6 @@ template<Tap T> inline unsigned char __fastcall PhysicalFind(void* params,void* 
     if(result)Chosen(c,Word(out));
     return c.Result(result);
 }
-// All stock melee start callers treat a null action as a failed commit.
-inline U __fastcall CommitGate(void* descriptor){
-    if(engaged::selectionGate){
-        ErrorState preserve;
-        if(engaged::selectionGate(Word(descriptor)))return 0;
-    }
-    return Stock<Commit,decltype(&CommitGate)>()(descriptor);
-}
 inline U __fastcall IntentHook(U ctl,U direction,U stick,U magnitude,U e,U f,U g,U flags,U i,U j,U k,U l){
     U actor{};int who=Subject(ctl);
     if(who<0&&Argument(ctl+0x118,actor))who=Subject(actor);
