@@ -14,14 +14,14 @@ template<class Sign> void Run(const Sign& sign){
         Check(!initial.ProtectsFromHits(initial.binding,true),"standing owner takes ordinary hits");
         pair.Knock(patient);pair.Run(600);
         const auto down=patient.See(pair.at),observed=helper.See(pair.at);
-        Check(down.bleedRemainingMs==14400&&down.ProtectsFromHits(down.binding,true)&&
+        Check(down.bleedRemainingMs==fixture::rv::InitialBleedMs-600&&down.ProtectsFromHits(down.binding,true)&&
               !down.ProtectsFromHits(down.binding,false)&&!down.ProtectsFromHits(0,true)&&
               !down.ProtectsFromHits(down.binding+1,true),"only this binding's downed physical seat is protected");
         Check(observed.remoteEpisode==down.localEpisode&&observed.ProtectsFromHits(observed.binding,false)&&
               !observed.ProtectsFromHits(observed.binding,true),"helper can be hit beside the signed downed copy");
         const auto stale=patient.last;
         pair.Run(775);const auto later=patient.See(pair.at);
-        Check(later.bleedRemainingMs==13625&&later.ProtectsFromHits(later.binding,true),"normal elapsed time controls the rescue window");
+        Check(later.bleedRemainingMs==fixture::rv::InitialBleedMs-1375&&later.ProtectsFromHits(later.binding,true),"normal elapsed time controls the rescue window");
         helper.held=true;pair.Run(5500);
         const auto finishing=patient.See(pair.at);
         Check(finishing.restorePending&&finishing.ProtectsFromHits(finishing.binding,true)&&
