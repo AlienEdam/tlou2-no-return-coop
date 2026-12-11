@@ -2501,6 +2501,57 @@ inline bool HandbackFinisher(Mirror& play,Id scope,Id now,bool host,Bound bound,
     play.pair=live;finisher_draw::returned=key;returnedFinisherStage=play.last;
     ++finisher_draw::handbacks[host];play.closed=true;play.accepted={};release();return true;
 }
+struct PendingDeathVictim {
+    Id scope{},wire{},at{};Action attacker{};Pair pair{};finisher_presentation::Key key{};
+};
+inline PendingDeathVictim pendingDeathVictim{};
+inline finisher_presentation::BindingRoute SignedVictimBinding(const Action& accepted,const Action& enemy,const Action& verified){
+    using Route=finisher_presentation::BindingRoute;
+    if(!accepted.instance||!accepted.generation||!enemy.instance||!enemy.generation)return Route::None;
+    if(verified.instance)return verified==enemy?Route::Allocation:Route::None;
+    if(accepted.instance==enemy.instance)return accepted==enemy?Route::Allocation:Route::None;
+    return accepted.lineage.Valid()&&enemy.lineage==accepted.lineage?Route::Lineage:Route::None;
+}
+// A confirmed player start can precede publication on the NPC controller. Recheck only
+// that signed stage on the script thread, bounded by its original acceptance time.
+inline void BindDeathVictim(void* context,const nr_enemy::Link& link,Id scope,const Move& m,Id now){
+    const auto& job=pendingDeathVictim;
+    if(!job.wire)return;
+    if(!finisher_presentation::ownsDeath||job.scope!=scope||m.serial!=job.wire||mirror.closed||
+       mirror.scope!=scope||mirror.episode!=m.episode||mirror.pair!=job.pair||job.key.scope!=guest_combat::Scope(link)||
+       now<job.at||now-job.at>500){
+        finisher_presentation::ledger.LostVictim(job.key,job.wire,now,
+            now>=job.at&&now-job.at>500?"signed victim controller did not publish":"signed stage ended before victim publication");
+        pendingDeathVictim={};return;
+    }
+    const auto& p=job.pair;const auto v=enemies::FindLocal(p.defender.id);
+    if(v.key!=p.enemy||!v.paired||v.friendly||v.peerId!=p.peer||p.attacker.handle!=mem::Seat(1)||
+       !p.attacker.Matches(p.attackerBody)||!p.defender.Matches(p.defenderBody))return;
+    const auto attacker=StageController(p.attacker,p.attackerBody),victim=StageController(p.defender,p.defenderBody);
+    if(!attacker||!victim)return;
+    if(*attacker!=job.attacker){
+        finisher_presentation::ledger.LostVictim(job.key,job.wire,now,"signed attacker changed before victim publication");
+        pendingDeathVictim={};return;
+    }
+    const Action verified=mirror.confirmedPairSerial==m.serial?mirror.confirmedPairEnemy:Action{};
+    const auto route=SignedVictimBinding(job.attacker,*victim,verified);
+    if(route==finisher_presentation::BindingRoute::None)return;
+    std::array<mem::Handle,4> roles{};Id clip{},expected{};
+    if(!mem::Read(victim->instance+0x1108,roles)||!vr::SameHandle(roles[0],p.attacker.handle)||
+       !vr::SameHandle(roles[1],p.defender.handle)||!vr::NoActor(roles[2])||!vr::NoActor(roles[3])||
+       !vr::RoleClip(tw_player_dodge_root::CurrentDefinition(*victim),1,clip))return;
+    if(m.performers)expected=m.performers->infected.clip;
+    else if(!vr::RoleClip(tw_player_dodge_root::CurrentDefinition(*attacker),1,expected))return;
+    if(clip!=expected)return;
+    std::uintptr_t component{};float hp{};
+    const float seconds=bystander::clips::Script{mem::game,context}.Seconds(p.defender.id,clip);
+    if(!(seconds>0&&std::isfinite(seconds)&&seconds<3600)||
+       !guest_combat::ReadHealth(mem::game,p.defender,p.defenderBody,0,component,hp)||hp<=0||
+       StageController(p.defender,p.defenderBody)!=victim||StageController(p.attacker,p.attackerBody)!=attacker)return;
+    finisher_presentation::ledger.Started(job.key,m.episode,m.serial,m.name,{victim->instance,p.defender.handle.slot,
+        victim->name,clip,job.at,Id(std::ceil(seconds*1000)),victim->generation,component},route);
+    pendingDeathVictim={};
+}
 inline void Script(void* context,Id now,bool held){
     if(held||native_join::practiceProfile){tw_player_dodge_world::Clear();return;}
     if(!context||!r15_context::OwnsIdleFrame())return;
@@ -2522,6 +2573,7 @@ inline void Script(void* context,Id now,bool held){
                 ObserveCommittedOwner(link,scope,now,pair,view,*live,live->lineage);
         }
     }
+    if(pendingDeathVictim.wire)BindDeathVictim(context,link,scope,mirror.last,now);
     const char* lostReason=nullptr;
     const auto stillBound=[&](Pair& p){
         if(PlayerBound(p,1,link,scope,now,nullptr,nullptr,&lostReason))return true;
@@ -2871,19 +2923,13 @@ inline void Script(void* context,Id now,bool held){
                     if(played.instance&&finisher_presentation::ownsDeath&&confirmed&&next.witnessedPair&&!next.npcAttacks&&
                        (!next.performers||(next.performers->infected.role==1&&next.performers->player.role==0))&&
                        r20_off_guard::Infected(p.defenderBody)){
-                        victim_roots::Action victim{};
-                        std::array<mem::Handle,4> roles{};Id actual{};
-                        if(victim_roots::ReadCurrent(p.defender,p.defenderBody,victim)&&victim.instance&&victim.generation&&
-                           mem::Read(victim.instance+0x1108,roles)&&roles[0]==p.attacker.handle&&roles[1]==p.defender.handle&&
-                           victim_roots::RoleClip(tw_player_dodge_root::CurrentDefinition(victim),1,actual)&&actual&&(!next.performers||actual==next.performers->infected.clip)){
-                            const auto clip=actual;
-                            std::uintptr_t hpComponent{};float hp{};
-                            const float seconds=bystander::clips::Script{mem::game,context}.Seconds(p.defender.id,clip);
-                            if(guest_combat::ReadHealth(mem::game,p.defender,p.defenderBody,0,hpComponent,hp)&&seconds>0&&std::isfinite(seconds)&&seconds<3600)
-                                finisher_presentation::ledger.Started({guest_combat::Scope(link),{next.spawner,next.ordinal,next.guestId,next.hostId},
-                                    v.key.book,p.defender.handle.generation},next.episode,next.serial,next.name,
-                                    {victim.instance,p.defender.handle.slot,victim.name,clip,GetTickCount64(),Id(std::ceil(seconds*1000)),victim.generation,hpComponent});
-                        }
+                        if(pendingDeathVictim.wire&&pendingDeathVictim.wire!=next.serial)
+                            finisher_presentation::ledger.LostVictim(pendingDeathVictim.key,pendingDeathVictim.wire,now,
+                                "signed victim stage superseded before publication");
+                        pendingDeathVictim={scope,next.serial,GetTickCount64(),played,p,
+                            {guest_combat::Scope(link),{next.spawner,next.ordinal,next.guestId,next.hostId},v.key.book,p.defender.handle.generation}};
+                        finisher_presentation::ledger.AwaitVictim(pendingDeathVictim.key,next.episode,next.serial,next.name,pendingDeathVictim.at);
+                        BindDeathVictim(context,link,scope,next,pendingDeathVictim.at);
                     }
                     if(played.instance)NoteNativeVictim(link,scope,1,p,next,played);
                     const char* event=request.unified&&head.trace.last.branch==StageBranch::Expired?"copy-phase-expired-unplayed":Name(result);

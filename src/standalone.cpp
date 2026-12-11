@@ -1166,6 +1166,14 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     if(!RangePinned({0xe08ccf,33,0x038b23f84698e3afULL,"landing selection"})||!RangePinned({0xe093e9,177,0x5e6a54e9778274f5ULL,"landing continuation"}))return start_report::Refused(__LINE__);
     NrLandingWithoutAnimation=reinterpret_cast<void*>(base+0xe093e9);
     if(MH_CreateHook(reinterpret_cast<void*>(base+0xe08ce4),reinterpret_cast<void*>(&NrLandingSelectionEntry),&NrOriginalLandingCheck)!=MH_OK)return start_report::Refused(__LINE__);
+    finisher_presentation::watchHitReaction=[](std::uint64_t body){
+        const auto link=enemies::CurrentLink();const auto now=GetTickCount64();
+        const auto actor=guest_combat::Identify(body);std::uintptr_t component{};
+        if(!link.Fresh(now)||!actor.id||!actor.Matches(body)||!native_join::native::Read(body+0x610,component))
+            return finisher_presentation::Entry{};
+        return finisher_presentation::ledger.ReactionWatch(component,actor.handle.slot,actor.handle.generation,now,guest_combat::Scope(link));
+    };
+    guest_combat::observeReplicaLethalStep=&enemies::ObserveReplicaLethalStep;
     if(!r15_audio::Install(base)||!enemies::Install(base)||!guest_combat::Install(base)||!practice::Install(base)||!r97_look::SetGate(practice::original,&enemies::WaitForLook))return start_report::Refused(__LINE__);
     r97_players::InstallFrames(base);
     r97_players::BindFrameSeats(&animation::CurrentSeat);
