@@ -378,7 +378,13 @@ inline void Run(){
             "wireless settlement must have already bound this exact signed hit");
         publication.EndScope(key.scope,1132);
         Check(!retiredPlan(knownHit,0,77,1133).debit,"ending the encounter revokes a cached retired marker");
-        fp::ownsDeath=false;gc::originalHealth=oldHealth;enemies::base=oldBase;
+        const auto settledContact=retire(508);
+        publication.SettledStage(key,508,200,77);publication.SettledStage(key,508,210,78);
+        Check(publication.Playing(key,508).hit==77,"enabled ownership retains the first signed hit on an undecided stage");
+        fp::ownsDeath=false;
+        publication.SettledStage(key,settledContact.wire,220,78);
+        Check(publication.Playing(key,508).hit==78,"disabled ownership preserves the previous stage-only hit accounting");
+        gc::originalHealth=oldHealth;enemies::base=oldBase;
     }
     std::puts("PASS r373 signed finisher health debit and victim check evidence");
     std::puts("PASS r373 retired lethal markers keep their signed life and report the binding route");

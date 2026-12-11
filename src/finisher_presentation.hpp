@@ -80,7 +80,7 @@ public:
     }
     void SettledStage(Key key,Id wire,Id now,Id hit=0){
         std::lock_guard g(lock_);auto* e=Find(key.scope,wire);if(!e||e->key!=key||e->beforeSettlement)return;
-        if(hit&&!e->hit)e->hit=hit;
+        if(hit&&(!ownsDeath||!e->hit))e->hit=hit;
         e->beforeSettlement=!e->expired&&e->decision&&e->decision<=now;
         if(e->firstSettlement&&now>=e->firstSettlement)e->delay=now-e->firstSettlement;
     }
@@ -148,7 +148,8 @@ public:
     bool RetiredMarkerCurrent(const Entry& expected,Id signedWire,Id hit){
         std::lock_guard g(lock_);const auto* e=Find(expected.key.scope,expected.wire);
         return hit&&e&&e->key==expected.key&&e->clip==expected.clip&&e->bindingRoute!=BindingRoute::None&&
-            e->lethalMarker&&e->lethalMarker==expected.lethalMarker&&!e->fallback&&!e->debitTick&&!e->issued&&
+            e->lethalMarker&&e->lethalMarker==expected.lethalMarker&&!e->nativeZero&&!e->transition&&
+            !e->fallback&&!e->debitTick&&!e->issued&&
             (!e->hit||e->hit==hit)&&(signedWire?signedWire==e->wire:e->hit==hit);
     }
     void Checked(const Entry& expected,const char* why,Id now){
