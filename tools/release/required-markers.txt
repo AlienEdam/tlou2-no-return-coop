@@ -598,3 +598,4 @@ PASS r390 empty prepared attacker takes the stock missing-row branch in a paired
 PASS r392 signed host engagement preserves damage, lethal finishers and rescue on both seats
 PASS r392 grabber shot by the other player retains the stock release on both seats
 PASS r393 both patients use 20/15/10-second down windows
+PASS r394 refused spray records the frame predicates for the same physical hit

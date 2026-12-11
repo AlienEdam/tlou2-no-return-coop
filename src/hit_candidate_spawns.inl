@@ -126,7 +126,7 @@ template<class ToLocal> bool BindFrame(Ptr base,Place& p,const Binding& hit,bool
     return p.located&&(supported||portable)&&localize(base,hit.victim,p);
 }
 template<class Stock,class InspectFrame> Particle* OnStock(Ptr base,hit_visuals::Room room,Id now,Id group,const Frame* frame,
-        const Particle* owner,Particle* out,const Source* src,Stock stock,InspectFrame inspect,bool attachedImpact=false){
+        const Particle* owner,Particle* out,const Source* src,Stock stock,InspectFrame inspect,hit_spray_refusals::Producer caller={}){
     const DWORD incoming=GetLastError();
     bool supported=false;auto p=inspect(base,room.generation,group,frame,owner,supported);
     const auto* observer=Observing::current.Get();
@@ -139,6 +139,9 @@ template<class Stock,class InspectFrame> Particle* OnStock(Ptr base,hit_visuals:
             {p.world.point[0],p.world.point[1],p.world.point[2]},p.owner,now,
             src?src->trace:0,src?src->pellet:0,p.body);
     }
+    const bool inspectedSupported=supported,initiallyRelative=p.relative;
+    const bool initiallyOnVictim=initiallyRelative&&p.body==hit.victim;
+    const bool attachedImpact=caller.rva==ImpactSpawnReturn&&caller.line==90;
     if(hit.ticket)supported=BindFrame(base,p,hit,supported,attachedImpact,Localize);
     if(!hit.ticket&&!p.relative){
         auto target=src&&src->victim?identity::BodyOf(src->victim):Body{};
@@ -155,7 +158,14 @@ template<class Stock,class InspectFrame> Particle* OnStock(Ptr base,hit_visuals:
     ledger.Finish(reservation.serial,h,live);
     if(hit.ticket){
         if(!live)hc::Refuse(group,hc::NoEmitter);
-        else if(!supported||!p.relative||identity::Resolve(hit.victim)==0)hc::Refuse(group,hc::FrameUnknown);
+        else if(!supported||!p.relative||identity::Resolve(hit.victim)==0){
+            hc::Refuse(group,hc::FrameUnknown);
+            if(group==hc::groups[0]){
+                hit_spray_refusals::journal.Record({now,hit.ticket,caller,p.joint,p.liveParent,hit.atImpact,
+                    p.ownerProvided,p.ownerKnown,bool(p.owner),p.located,inspectedSupported,initiallyRelative,
+                    initiallyOnVictim,supported,p.relative,supported&&p.relative?0:-1});
+            }
+        }
         else if(!p.ownerKnown||(p.owner&&p.owner!=hit.victim&&p.owner!=hit.shooter))hc::Refuse(group,hc::OwnerUnknown);
         else{
             hc::Recipe f{group,p.joint,p.local.point,p.local.rotation,

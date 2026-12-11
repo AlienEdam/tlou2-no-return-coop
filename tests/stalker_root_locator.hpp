@@ -198,8 +198,17 @@ inline void Run(unsigned kind=2){
         Require(signer.Read(signer.Sign(interest),request)&&remote->Receive(request,Read::tick)&&remote->WantsBoundMotion(Read::tick),"host configured local still serves a requesting guest");
         auto peer=std::make_unique<nr_enemy::Channel>();peer->LinkState(link);
         Require(peer->Receive(firstBound,Read::tick)&&peer->HasBoundMotion(Read::tick,hm::FreshUs/1000),"peer supplies a bound sample");
+        auto humanPacket=firstBound;
+        humanPacket.kind=nr_enemy::Kind::HumanMotion;
+        humanPacket.sample.look=map.look;humanPacket.sample.humanStance=nr_enemy::HumanStance::Cover;
+        ++humanPacket.serial;++humanPacket.sample.sequence;
+        Require(peer->Receive(humanPacket,Read::tick)&&!peer->Receive(humanPacket,Read::tick)&&
+                !peer->HasBoundMotion(Read::tick+151,150)&&peer->acceptedBoundMotion==2&&peer->acceptedHumanMotion==1,
+                "accepted human motion remains visible after expiry and duplicates add no history");
         auto reconnect=link;reconnect.connected=false;peer->LinkState(reconnect);peer->LinkState(link);
         Require(!peer->HasBoundMotion(Read::tick,hm::FreshUs/1000),"reconnect clears peer evidence");
+        Require(peer->acceptedBoundMotion==2&&peer->acceptedHumanMotion==1,
+                "expired scope keeps the process count of accepted bound packets");
         auto nextRoom=link;++nextRoom.encounter;peer->LinkState(nextRoom);
         Require(!peer->Receive(firstBound,Read::tick)&&!peer->HasBoundMotion(Read::tick,hm::FreshUs/1000),"new encounter rejects the old bound sample");
         std::puts("PASS r357 infected motion defaults to host with scoped capability and local fallback");
