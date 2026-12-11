@@ -1,6 +1,7 @@
 // Player-only host for Twelve Weeks 461f22b. The original command generator,
 // bit codec, ring, playback clock and snapshot emitter are compiled alongside it.
 #include "players.hpp"
+#include "finisher_handback.hpp"
 #include "finisher_presentation.hpp"
 #include "playback_options.hpp"
 #include "player_draw_evidence.hpp"
@@ -532,11 +533,6 @@ bool StillDrawingPerformer(uintptr_t actor,uintptr_t ac,const clicker_pose::Dema
            Rd<uintptr_t>(actor+GO_ANIMCONTROL)==ac&&Rd<uint32_t>(actor+0x94)==publishedGeneration[1].load()&&
            get&&get(actor,GetTickCount64(),current)&&clicker_pose::SameStage(previous,current);
 }
-struct KnifeReturn {
-    uintptr_t actor{},control{},instance{},resource{},hierarchy{};Id epoch{},at{};unsigned generation{};
-    clicker_pose::Demand pose{};
-    Id programSerial{};bool confirmed{};
-};
 struct SnapshotEvidence {
     std::array<player_draw::Fact,2> store{},relaxed{},unmasked{};
     const void* owner{};
@@ -599,13 +595,13 @@ static player_draw::Fact CommandLayer(uintptr_t list,uintptr_t result,uintptr_t 
 }
 // Observe the final emitted program. A clip bit survives only a proven path
 // to the delivered slot. Opaque snapshots and feather coverage stay unknown.
-static bool PackageLayers(uintptr_t list,uintptr_t result,uintptr_t resource,Id token,partner_packages::Layers& layers){
+static bool PackageLayers(uintptr_t list,uintptr_t result,uintptr_t resource,uintptr_t publishedEnd,Id token,partner_packages::Layers& layers){
     using namespace partner_packages;
     using player_draw::Fact;
     thread_local Monitor::Targets targets;
     if(!monitor.TargetsFor(token,targets))return false;
     const auto base=Rd<uintptr_t>(list);const auto end=Rd<unsigned>(list+12);
-    if(!San(base)||result<base+4||(result-base)%4||end>UINT32_MAX/4)return false;
+    if(!San(base)||result<base+4||(result-base)%4||end>UINT32_MAX/4||end<2||base+4ull*(end-2)!=publishedEnd)return false;
     const auto first=(result-base)/4-1;
     if(first>=end||end-first>kMaxAnimCmdDwords)return false;
     thread_local std::array<unsigned,kMaxAnimCmdDwords> words;
@@ -626,8 +622,6 @@ static Id DrawFrame(){
     const auto manager=Rd<uintptr_t>(g_base+0x4250bb0+sizeof(void*));
     return San(manager)?Rd<Id>(manager+0x48):0;
 }
-// The partner's animation job owns this state, like its ordinary replay banks.
-static std::atomic<KnifeReturn> knifeReturn{};
 static void RememberRole(uintptr_t actor,uintptr_t ac,uintptr_t ctx,clicker_pose::Demand d,Id now){
     if(d.role!=clicker_pose::Role::Finisher)return;
     const auto frame=performerLastFrame[static_cast<unsigned>(d.role)].load();
@@ -844,12 +838,11 @@ uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
     thread_local SnapshotEvidence previous;
     const auto completed=player_draw::NR_CompletedProgram[seat].load();
     player_draw::NR_ProgramEnd[seat].store(0);
-    const auto packageToken=remote?partner_packages::monitor.Token(actor,publishedGeneration[1].load()):0;
-    const bool trackPackages=partner_packages::monitor.Watching(packageToken);
-    const auto frame=(observed||trackPackages)?DrawFrame():0;
+    const auto packageToken=observed&&remote?partner_packages::monitor.Token(actor,publishedGeneration[1].load()):0;
+    const auto frame=observed?DrawFrame():0;
     player_draw::BaseSample baseSample{remote?player_draw::BaseRoute::Stock:player_draw::BaseRoute::Unknown};
     const auto result=BuildFrame(remote,actor,ac,ctx,list,original,baseSample);
-    if(observed&&frame&&watch==player_draw::DrawWatch(seat,began)&&actor==publishedActor[seat].load()&&
+    if(frame&&watch==player_draw::DrawWatch(seat,began)&&actor==publishedActor[seat].load()&&
        ac==Rd<uintptr_t>(actor+GO_ANIMCONTROL)&&publishedGeneration[seat].load()==Rd<unsigned>(actor+0x94)){
         const auto rig=Rd<uintptr_t>(actor+0x1c0),resource=Rd<uintptr_t>(ctx);
         const auto epoch=applied.load();
@@ -876,7 +869,8 @@ uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
            Rd<unsigned>(base+4ull*(count-2))==0x00020004&&frame==DrawFrame()){
             const auto serial=player_draw::NR_ProgramSerial[seat].fetch_add(1)+1;
             player_draw::graphs[seat].store({actor,publishedGeneration[seat].load(),frame,rig,watch.scope,watch.wire,serial,layer,bodyPredicate,maskPredicate,baseSample});
-            player_draw::NR_ProgramEnd[seat].store(base+4ull*(count-2));
+            const auto publishedEnd=base+4ull*(count-2);
+            player_draw::NR_ProgramEnd[seat].store(publishedEnd);
             if(remote&&complete){current.completion=serial;previous=current;}
             if(newTail&&legacy==player_draw::Fact::Yes){
                 auto tail=knifeReturn.load();
@@ -885,23 +879,11 @@ uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
                     auto pending=tail;pending.programSerial=serial;knifeReturn.compare_exchange_strong(tail,pending);
                 }
             }
-        }
-    }
-    if(trackPackages&&frame&&Current()&&actor==publishedActor[1].load()&&
-       ac==Rd<uintptr_t>(actor+GO_ANIMCONTROL)&&packageToken==partner_packages::monitor.Token(actor,Rd<unsigned>(actor+0x94))){
-        const auto rig=Rd<uintptr_t>(actor+0x1c0),resource=Rd<uintptr_t>(ctx);
-        partner_packages::Layers layers{};
-        if(rig&&resource&&Rd<uintptr_t>(rig+0x28)==resource&&PackageLayers(list,result,resource,packageToken,layers)&&frame==DrawFrame()){
-            const auto end=Rd<uintptr_t>(list)+4ull*(Rd<unsigned>(list+12)-2);
-            auto serial=player_draw::NR_ProgramSerial[1].load();
-            if(player_draw::NR_ProgramEnd[1].load()!=end){
-                // Leave an in-flight finisher completion under its existing owner.
-                auto tail=knifeReturn.load();
-                if(tail.programSerial&&!tail.confirmed&&began>=tail.at&&began-tail.at<=500)return result;
-                serial=player_draw::NR_ProgramSerial[1].fetch_add(1)+1;
-                player_draw::NR_ProgramEnd[1].store(end);
+            if(packageToken&&Current()&&packageToken==partner_packages::monitor.Token(actor,generation)){
+                partner_packages::Layers layers{};
+                if(PackageLayers(list,result,resource,publishedEnd,packageToken,layers)&&frame==DrawFrame())
+                    partner_packages::graph.store({packageToken,frame,serial,rig,layers.clips,layers.body==player_draw::Fact::No,publishedEnd});
             }
-            partner_packages::graph.store({packageToken,frame,serial,rig,layers.clips,layers.body==player_draw::Fact::No});
         }
     }
     return result;

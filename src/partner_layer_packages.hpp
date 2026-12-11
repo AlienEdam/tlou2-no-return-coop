@@ -173,6 +173,10 @@ inline Layers Blend(unsigned op,unsigned mode,float weight,bool same,Layers a,La
     }
     return {player_draw::BlendFacts(op,mode,weight,same,a.body,b.body,false),mask};
 }
-struct Graph { Id epoch{},frame{},serial{},rig{},mask{};bool empty{}; };
+struct Graph { Id epoch{},frame{},serial{},rig{},mask{};bool empty{};Id end{};
+    bool Completed()const{
+        return serial&&end&&player_draw::NR_CompletedProgram[1].load()==serial&&
+               player_draw::NR_ProgramSerial[1].load()==serial&&player_draw::NR_ProgramEnd[1].load()==end;
+    } };
 inline std::atomic<Graph> graph{};
 }

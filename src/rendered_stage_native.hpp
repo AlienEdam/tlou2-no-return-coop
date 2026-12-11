@@ -901,12 +901,12 @@ inline void AfterSeat(std::uintptr_t actor,bool physical){
         player_dodge::ObserveFinisherDraw(actor,RenderFrame(),now);
     if(!physical){
         const auto g=partner_packages::graph.load();
-        if(g.serial&&player_draw::NR_CompletedProgram[1].load()==g.serial&&g.frame==RenderFrame()){
+        if(g.Completed()&&g.frame==RenderFrame()){
             const auto h=mem::Seat(1);Id rig{},component{};
             if(partner_packages::monitor.Token(actor,h.generation)==g.epoch&&mem::Resolve(h)==actor&&
                mem::Read(actor+0x1c0,rig)&&rig==g.rig){
                 const auto vis=QueryVisibility(actor,component);
-                if(vis.known&&vis.visible&&g.frame==RenderFrame()&&g.serial==player_draw::NR_CompletedProgram[1].load())
+                if(vis.known&&vis.visible&&g.frame==RenderFrame()&&g.Completed())
                     partner_packages::monitor.Render(g.epoch,g.frame,now,g.mask,g.empty);
             }
         }
