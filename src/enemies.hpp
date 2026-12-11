@@ -649,29 +649,7 @@ inline void PlaceNewWave(Game& game,const encounter_join::EnemyBook::SpawnReserv
 inline bool IndependentRootSpace(std::uintptr_t actor);
 using HumanStance=nr_enemy::HumanStance;
 inline HumanStance HumanStanceAt(unsigned slot,std::uintptr_t actor,std::uint64_t scope,std::uint64_t id,
-                                unsigned generation,std::uint64_t now){
-    if(slot>=enemy_motion::humanSamples.size()||enemy_animation::Family(actor)!=2)return HumanStance::Unknown;
-    const auto state=enemy_motion::humanSamples[slot].load();
-    if(state.scope!=scope||state.id!=id||state.generation!=generation||!state.tick||
-       now<state.tick||now-state.tick>100)return HumanStance::Protected;
-    if(state.flags&enemy_motion::Cover)return HumanStance::Cover;
-    if(enemy_animation::host&&!state.travelling)return HumanStance::Protected;
-    const auto behavior=human_state::native::Behavior(actor);
-    std::uintptr_t movement{},agent{},data{};
-    unsigned kind{};
-    if(!IndependentRootSpace(actor)||!behavior||!nr_enemy::Read(actor+0x1bc0,movement)||!movement||!nr_enemy::Read(movement+0x7cc,kind)||
-       kind==2||!nr_enemy::Read(actor+0x1bc8,agent)||!agent||!nr_enemy::Read(agent+8,data)||!data)return HumanStance::Protected;
-    namespace ground=nr_enemy::segmented::ground;
-    namespace body=nr_enemy::segmented::human;
-    static const bool layout=body::GroundLayout(base,[](auto at,auto& value){return nr_enemy::Read(at,value);});
-    RootPose root{};ground::Point floor{};
-    if(!layout||!enemy_animation::ReadRoot(actor,root)||!nr_enemy::Read(actor+body::GroundPointOffset,floor)||
-       !ground::Valid(ground::Measure(root.position,floor)))return HumanStance::Protected;
-    const auto move=human_state::native::Melee(base,actor,data);
-    const auto fire=enemy_motion::emissions[slot].load();
-    return human_motion::Classify(state,*behavior,!move||*move,
-        fire.scope==scope&&fire.id==id&&fire.generation==generation&&fire.frame==WaveFrame());
-}
+                                unsigned generation,std::uint64_t now,bool leasedFollower=false);
 inline void CaptureHostMotion(const enemy_animation::Map& map,const RootPose& root,std::uint64_t now,std::uint32_t us,
                               const nr_enemy::AttackRoot& attack){
     const auto link=channel.Raw();
@@ -1126,6 +1104,39 @@ template<class Current> inline bool SetFrameLocator(const enemy_animation::Map& 
     return locator::detail::ApplyTo(m.actor,world,calls,bound,[]{return true;});
 }
 #include "enemy_puppet_writer.inl"
+inline HumanStance HumanStanceAt(unsigned slot,std::uintptr_t actor,std::uint64_t scope,std::uint64_t id,
+                                unsigned generation,std::uint64_t now,bool leasedFollower){
+    if(slot>=enemy_motion::humanSamples.size()||enemy_animation::Family(actor)!=2)return HumanStance::Unknown;
+    const auto state=enemy_motion::humanSamples[slot].load();
+    if(state.scope!=scope||state.id!=id||state.generation!=generation||!state.tick||
+       now<state.tick||now-state.tick>100)return HumanStance::Protected;
+    if(state.flags&enemy_motion::Cover)return HumanStance::Cover;
+    if(enemy_animation::host&&!state.travelling)return HumanStance::Protected;
+    const auto behavior=human_state::native::Behavior(actor);
+    std::uintptr_t movement{},agent{},data{};
+    unsigned kind{},coverHandle{};
+    if(!IndependentRootSpace(actor)||!behavior||!nr_enemy::Read(actor+0x1bc0,movement)||!movement||!nr_enemy::Read(movement+0x7cc,kind)||
+       (kind==2&&(!nr_enemy::Read(movement+0x7c8,coverHandle)||coverHandle!=UINT32_MAX))||
+       !nr_enemy::Read(actor+0x1bc8,agent)||!agent||!nr_enemy::Read(agent+8,data)||!data)return HumanStance::Protected;
+    namespace ground=nr_enemy::segmented::ground;
+    namespace body=nr_enemy::segmented::human;
+    static const bool layout=body::GroundLayout(base,[](auto at,auto& value){return nr_enemy::Read(at,value);});
+    RootPose root{};ground::Point floor{};
+    if(!layout||!enemy_animation::ReadRoot(actor,root)||!nr_enemy::Read(actor+body::GroundPointOffset,floor)||
+       !ground::Valid(ground::Measure(root.position,floor)))return HumanStance::Protected;
+    const auto move=human_state::native::Melee(base,actor,data);
+    const auto fire=enemy_motion::emissions[slot].load();
+    const auto stance=human_motion::Classify(state,*behavior,!move||*move,
+        fire.scope==scope&&fire.id==id&&fire.generation==generation&&fire.frame==WaveFrame(),leasedFollower);
+    if(stance==HumanStance::Free&&enemy_animation::host){
+        const auto owner=readRootController.load();const auto physics=ReadPuppetPhysics(actor);
+        if(!owner||owner(actor,id,generation).reason!=enemy_motion::RootAuthority::AI||!physics||
+           physics->motion==retail::motion_writer::PhysicsDriven||bystander::Enemy(actor)||
+           r97_melee::Owns(scope,id,now)||enemy_death::retail::ReadBound(base,actor,id,generation)!=enemy_death::Life::Alive)
+            return HumanStance::Protected;
+    }
+    return stance;
+}
 #include "human_root.inl"
 #include "host_motion_native.inl"
 inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,std::uint64_t now,const nr_enemy::pose::Frame* source,

@@ -34,11 +34,14 @@ inline std::optional<Id> Behavior(Ptr actor){
 struct Anchor {
     unsigned handle{UINT32_MAX};Id entity{};mem::Handle parent{};
     std::array<float,8> pose{};bool located{};
+    const char* reason="record identity unavailable";
 };
 inline void ReadCoverPose(Ptr base,Ptr record,Ptr table,Anchor& found){
-    if(!Method(table,0xc8,base+0x1d79ae0)||!mem::Read(record+0xd0,found.pose))return;
+    if(!Method(table,0xc8,base+0x1d79ae0)){found.reason="unrecognized cover position method";return;}
+    if(!mem::Read(record+0xd0,found.pose)){found.reason="unreadable cover locator";return;}
     float norm{};for(unsigned i=4;i<8;++i)norm+=found.pose[i]*found.pose[i];
     found.located=std::all_of(found.pose.begin(),found.pose.end(),[](float v){return std::isfinite(v)&&std::abs(v)<=100000.f;})&&std::abs(norm-1.f)<.02f;
+    found.reason=found.located?"verified cover locator":"invalid cover locator";
 }
 inline std::optional<bool> Cover(Ptr base,Ptr actor,Anchor* anchor=nullptr){
     Ptr movement{},record{};unsigned mode{},kind{},handle{},flags{};
@@ -53,7 +56,7 @@ inline std::optional<bool> Cover(Ptr base,Ptr actor,Anchor* anchor=nullptr){
     if(anchor){
         unsigned current{},kindAgain{};Ptr active{},table{};
         if(mem::Read(record+0x74,current)&&current==handle){
-            Anchor found{};found.handle=handle;
+            Anchor found{};found.handle=handle;found.reason="unreadable cover table";
             // The cover-position leaf returns the first half. The stock point
             // transform consumes the adjacent quaternion from this same locator.
             if(mem::Read(record,table))ReadCoverPose(base,record,table,found);
@@ -64,7 +67,10 @@ inline std::optional<bool> Cover(Ptr base,Ptr actor,Anchor* anchor=nullptr){
                 else found.entity=0;
             }
             std::array<float,8> again{};
-            if(found.located&&(!mem::Read(record+0xd0,again)||again!=found.pose))found.located=false;
+            if(found.located&&(!mem::Read(record+0xd0,again)||again!=found.pose)){
+                found.located=false;found.reason="cover locator changed";
+            }
+            anchor->reason="cover binding changed";
             if(mem::Read(actor+0x1bc0,active)&&active==movement&&mem::Read(active+0x7cc,kindAgain)&&kindAgain==kind&&
                mem::Read(active+0x7c8,current)&&current==handle&&mem::Read(record+0x74,current)&&current==handle)*anchor=found;
         }

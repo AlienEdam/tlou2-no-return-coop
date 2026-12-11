@@ -25,6 +25,9 @@ inline void Controls(){
         state.behavior=name;
         Check(Classify(state,name,false,false)==Stance::Protected,"protected or unknown behavior");
     }
+    state.behavior=0;
+    Check(Classify(state,0,false,false,true)==Stance::Free&&Classify(state,0,false,false,false)==Stance::Protected&&
+          Classify(state,0,true,false,true)==Stance::Protected,"silent AI requires a current following lease and a free controller");
     nr_enemy::Packet p{nr_enemy::Kind::HumanMotion,true,1,2,3,4,5},decoded{};
     auto& s=p.sample;s.sequence=9;s.spawner=10;s.look=11;s.sourceId=12;s.targetId=13;s.sourceGeneration=14;s.poseReady=true;
     s.humanStance=Stance::Cover;

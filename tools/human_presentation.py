@@ -52,6 +52,8 @@ def cover_state(draw):
 
 
 def paired_cover(guest, hosts, times, clock):
+    if not guest.drawn():
+        return None
     timing = clock.host_time(guest.us, guest.segment) if clock else None
     if not timing:
         return None
@@ -91,7 +93,7 @@ def score(cap, keys, statuses):
         outcomes = {label: Counter({name:0 for name in OUTCOMES}) for label in ("host","guest")}
         joins, cover, writers, ownership = Counter(), Counter(), Counter(), Counter()
         roots = Counter(); fallbacks = Counter(); max_step = None
-        stance, cover_jobs = Counter(), Counter()
+        stance, cover_jobs, anchor_reads, signed_stances = Counter(), Counter(), Counter(), Counter()
         for side, draws in streams.items():
             label = "host" if side else "guest"
             for d in draws:
@@ -101,6 +103,10 @@ def score(cap, keys, statuses):
                 ownership[label, d.owner, bool(a.get("fallback"))] += 1
                 for reason in a.get("fallbacks",()):fallbacks[label,reason]+=1
                 writers[label, p.get("bodyWriter","unavailable"), p.get("visualWriter","unavailable")] += 1
+                if p.get("coverAnchorRead"):
+                    anchor_reads[f"{label}: {p['coverAnchorRead']}"] += 1
+                if not side and p.get("hostStanceSequence"):
+                    signed_stances[{1:"protected",2:"free",3:"cover"}.get(p.get("hostStance"),"unknown")] += 1
                 if side or not p:
                     continue
                 if p.get("setterMatched") or p.get("matrixMatched") or p.get("drawMatched"):
@@ -145,8 +151,12 @@ def score(cap, keys, statuses):
                     continue
                 values = {cover_pair(v.presentation, p) for v in bracket}
                 cover[values.pop() if len(values)==1 else "unavailable"] += 1
-        rows.append(dict(target=key, evaluated=outcomes, pairedSource=joins, cover=cover, coverStance=stance, hostCoverGuestJobs=cover_jobs, root=roots,
+        rows.append(dict(target=key, evaluated=outcomes, pairedSource=joins, cover=cover, root=roots,
                          largestCorrectedDrawnStepM=max_step, fallbacks=[[*v,n] for v,n in sorted(fallbacks.items())],
                          writers=[[*v,n] for v,n in sorted(writers.items())],
                          owners=[[*v,n] for v,n in sorted(ownership.items())]))
+        for field, counts in (("coverStance",stance),("hostCoverGuestJobs",cover_jobs),
+                              ("coverAnchorReads",anchor_reads),("signedHostStances",signed_stances)):
+            if counts:
+                rows[-1][field] = counts
     return dict(occurrences=rows, rootCounters={seat:s.get("enemies",{}).get("humanRoot") for seat,s in statuses.items()})

@@ -168,6 +168,7 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
     d.actor={room,s.spawner,s.host?b.id:s.peer,s.host?s.peer:b.id,s.occurrence,h.generation,
              human?enemy_motion::Human:static_cast<unsigned>(infected_archetype::registry.Find(s.spawner)),s.host,actor,h.slot,b.rig,b.model};
     d.frame=s.frame;d.us=enemy_motion::Micros(tw_movement::NowMs());
+    if(human)d.humanDrawTick=now;
     std::optional<host_motion::Pose> drawnRoot;
     d.alive=s.living;d.visible=s.visible&&(b.mask&b.views);
     if(!human&&!s.living&&!d.visible&&paired_corpse::journal.MayWatch(b.rig)&&

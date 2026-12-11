@@ -16,11 +16,12 @@ from replay_infected_timing import marker
 FREE = {int(sc.sid(n)) for n in ("BehaviorMoveTo", "BehaviorShootMoving")}
 
 
-def candidate(d):
+def candidate(d, follow_proxy=False):
     if not d.drawn() or not d.human_state or not all(d.binding):
         return False
     tick, behavior, move, flags, firing = d.human_state
-    return bool(tick and behavior in FREE and not move and not flags & 60 and not firing
+    following = follow_proxy and not behavior and (d.presentation or {}).get("animation",{}).get("peer")
+    return bool(tick and (behavior in FREE or following) and not move and not flags & 60 and not firing
                 and (d.presentation or {}).get("navChoice") is not None)
 
 
@@ -60,7 +61,7 @@ def replay(folder, exe, out):
             if not all(len(cap.sources[key[:4]][s])==1 for s in (True,False)):
                 continue
             clock = motion.SharedClock(cap.clocks[key[:4]])
-            prev = last = None
+            prev = last = host_free = None
             seq = 0
             for d in local.rows:
                 if not d.drawn():
@@ -70,17 +71,22 @@ def replay(folder, exe, out):
                 reset=not prev or not local.continuous(prev,d)
                 if reset:
                     print("R",file=f)
-                    last=None
+                    last=host_free=None
                 observed=d.wire is not None and 0<=d.age<=150
                 ordinary=False
                 if fit and observed:
                     t,e,segment=fit
                     when=t-d.age*1000
-                    ordinary=candidate(d) and source_state(ref,when,e,segment)
+                    source_free=source_state(ref,when,e,segment)
+                    ordinary=candidate(d, follow_proxy=True) and source_free
                     if last is None or last[0]!=d.wire or d.age<last[1] or d.age*1000+16000<last[1]*1000+d.us-last[2]:
+                        if source_free != host_free:
+                            print("S",d.us,file=f)
+                            host_free=source_free
                         seq+=1
                         print("P",d.us,seq,round(when)&0xffffffff,d.age*1000,*d.wire,*marker(d.yaw),file=f)
                         last=(d.wire,d.age,d.us)
+                ordinary=ordinary and bool(host_free)
                 animation=(d.presentation or {}).get("animation",{})
                 if animation.get("peer") and animation.get("completed") and animation.get("captureUs"):
                     print("A",d.us,animation["captureUs"],file=f)
@@ -101,11 +107,14 @@ def replay(folder, exe, out):
             if v[0]=="1":
                 positions[idx]=tuple(map(float,v[3:6]))
     counts["selectedDraws"]=len(positions)
-    result={"scope":"counterfactual using observed guest wire XYZ, estimated capture time, guest yaw proxy, host class proxy and no simulated AI response",
+    result={"scope":"counterfactual using observed guest wire XYZ, estimated capture time, guest yaw proxy, host class proxy, completed peer job as a guest follow-lease proxy and no simulated AI response",
             "coverage":counts,"issues":cap.issues}
     for name, override in (("recorded",None),("modeled",positions)):
         r=human.motion_rows(cap,keys,sc.sid,sc.quantile,windows,override)
-        result[name]={"all":r["rows"]["all"],**r["driftClasses"]}
+        combat = r["rows"]["combat moving"]
+        unsigned = [j["metres"] for j in r["steps"] if not j["signed"] and j["state"]=="combat moving"]
+        result[name]={"all":r["rows"]["all"],"combat moving":dict(combat,
+            unsignedOver5m=sum(step>5 for step in unsigned),maxUnsignedOver1m=max(unsigned,default=None)),**r["driftClasses"]}
     (out/"comparison.json").write_text(json.dumps(result,indent=2,allow_nan=False),encoding="utf8")
 
 

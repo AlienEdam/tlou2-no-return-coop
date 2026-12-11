@@ -190,6 +190,7 @@ inline void Script(void* context,Id now,bool held){
                 if(!verified)return;
                 human_state::Subject probe{enemies::base,binding.actor};
                 auto sample=human_state::Read(probe,version,npc.id,npc.handle.generation,sampledAt,observation);
+                if(sample.flags&enemy_motion::Cover)sample.coverAnchorReason=probe.anchor.reason;
                 sample.coverHandle=probe.anchor.handle;sample.anchor=probe.anchor.entity;
                 sample.anchorLocated=probe.anchor.located;
                 if(sample.anchorLocated){

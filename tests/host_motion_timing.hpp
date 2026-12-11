@@ -114,6 +114,7 @@ inline void Replay(const char* source,const char* destination,bool human=false){
     while(in>>op){
         if(op=='R'){history.Reset();playback={};previous=0;continue;}
         hm::Time now{};in>>now;Check(now>=previous,"stream in arrival order");previous=now;
+        if(op=='S'&&human){history.Reset();playback.clock={};playback.OwnerTookOver(true);continue;}
         if(op=='P'){
             hm::Source s{};s.received=now;in>>s.sequence>>s.captured>>s.age;
             for(auto& v:s.pose.position)in>>v;

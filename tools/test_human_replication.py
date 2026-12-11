@@ -82,6 +82,21 @@ class HumanReplicationTests(unittest.TestCase):
         second.alive=False
         self.assertEqual(human.state(second,first,ref,{}),"death")
 
+    def test_finisher_interval_joins_signed_occurrence_and_guest_uptime(self):
+        history = dict(zip(sc.FIELDS, KEY), event="copy-end-received", episode=3, wireSerial=7)
+        measured = dict(scope=8, episode=3, endWire=7, frame=840, generation=19, placementSucceeded=True)
+        started = dict(scope=8, action=3, signedWire=7, event="started", tick=999, bodyGeneration=19)
+        ended = dict(started, event="complete", tick=1041)
+        status = dict(enemies=dict(playerMeleeHistory=[history]), bystanderPairFrames=dict(
+            finisherRelease=dict(rows=[measured]), handbacks=[started, ended]))
+        windows = human.finisher_returns(status)
+        self.assertEqual(windows[KEY], [(999,1041)])
+        cap=motion.Capture();cap.batch(journal(True),("LAN",1,7),True);cap.batch(journal(False),("PC1",2,8),False)
+        after=human.motion_rows(cap,cap.kinds,sc.sid,sc.quantile,windows)["driftClasses"]["after signed finisher"]
+        self.assertEqual(after["guestDraws"],2)
+        started["bodyGeneration"] += 1
+        self.assertFalse(human.finisher_returns(status))
+
     def test_partial_native_sample_survives_journal_decode(self):
         h,g=journal(True),journal(False)
         for row in g["humanDraws"]:

@@ -131,7 +131,7 @@ inline void Receive(const nr_enemy::Sample& sample,std::uint64_t scope,Time rece
        received<s.boundAt||received-s.boundAt<Time(sample.age)*1000)return;
     const auto epoch=channel.MotionEpoch();
     if(s.motionEpoch!=epoch){
-        s.stream.Reset();s.render={};s.timed.Reset();host_timing::retired.Add(s.timed.handback);s.timed={};s.meter={};s.feet={};s.afterProtectedDraw=s.timedFrame=false;s.beforeJump.reset();s.lastSequence=0;s.motionEpoch=epoch;
+        s.stream.Reset();s.render={};s.timed.Reset();host_timing::retired.Add(s.timed.handback);s.timed={};s.meter={};s.feet={};s.afterProtectedDraw=s.timedFrame=false;s.beforeJump.reset();s.lastSequence=0;s.motionEpoch=epoch;s.stance={};
     }
     if(sample.sequence<=s.lastSequence)return;
     if(s.sourceGeneration&&s.sourceGeneration!=sample.sourceGeneration){
@@ -147,7 +147,7 @@ inline void Receive(const nr_enemy::Sample& sample,std::uint64_t scope,Time rece
     }
     const auto old=s.stream.Latest();
     if(old&&s.beforeJump&&nr_enemy::Distance2(old->pose,sample.pose)<=16.f&&nr_enemy::Distance2(*s.beforeJump,sample.pose)>16.f){
-        s.stream.Reset(s.lastSequence);s.timed.Reset();s.feet={};s.meter.next=0;s.afterProtectedDraw=false;
+        s.stream.Reset(s.lastSequence);s.timed.Reset();if(s.body.human)s.timed.OwnerTookOver(true);s.feet={};s.meter.next=0;s.afterProtectedDraw=false;
         if(matchedTiming.load()){s.render={};s.timedFrame=false;}s.beforeJump.reset();++s.teleports;s.NoteReset(OrdinaryFrame(),State::Relocation);
     }else if(old&&nr_enemy::Distance2(old->pose,sample.pose)>16.f)s.beforeJump=old->pose;
     else s.beforeJump.reset();
@@ -159,7 +159,7 @@ inline void Receive(const nr_enemy::Sample& sample,std::uint64_t scope,Time rece
 inline void Birth(const nr_enemy::View& v,Time us){
     if(!Enabled()||!v.key||v.slot>=slots.size())return;
     auto& s=slots[v.slot];std::lock_guard guard(s.mutex);
-    if(Matches(s.body,v)){s.stream.Reset(s.lastSequence);s.render={};s.timed.Reset();s.feet={};s.meter.next=0;s.afterProtectedDraw=s.timedFrame=false;s.boundAt=us;s.beforeJump.reset();++s.births;s.NoteReset(OrdinaryFrame(),State::SignedBirth);}
+    if(Matches(s.body,v)){s.stream.Reset(s.lastSequence);s.render={};s.timed.Reset();if(s.body.human)s.timed.OwnerTookOver(true);s.feet={};s.meter.next=0;s.afterProtectedDraw=s.timedFrame=false;s.boundAt=us;s.beforeJump.reset();++s.births;s.NoteReset(OrdinaryFrame(),State::SignedBirth);}
 }
 inline bool ForActor(std::uintptr_t actor,Body& body,Map& map){
     if(!Enabled()||!actor)return false;
@@ -233,8 +233,10 @@ inline Owner Inspect(const Body& b,const Map& m,std::uint64_t now,bool* ordinary
     if(b.human){
         Track track{};
         if(native.reason!=enemy_motion::RootAuthority::AI||!LookupTrack(m,now,track)||track.admission.Holding()||
-           track.rosterSlot!=b.slot||!human_root::Free(m,track,now)||
-           HumanStanceAt(b.slot,m.actor,m.scope,m.id,m.generation,now)!=HumanStance::Free)return Owner::Attached;
+           track.rosterSlot!=b.slot||!human_root::Free(m,track,now))return Owner::Attached;
+        const auto lease=book.TryTrialAt(b.slot);
+        const bool following=lease.key==track.key&&lease.following&&lease.peerId==m.peerId;
+        if(HumanStanceAt(b.slot,m.actor,m.scope,m.id,m.generation,now,following)!=HumanStance::Free)return Owner::Attached;
         auto& s=slots[b.slot];std::lock_guard guard(s.mutex);
         const auto* latest=s.stream.Latest();
         if(s.body!=b||s.stance!=HumanStance::Free||!latest||Age(*latest,enemy_animation::Micros())>FreshUs)return Owner::Attached;
@@ -246,6 +248,7 @@ inline Owner Inspect(const Body& b,const Map& m,std::uint64_t now,bool* ordinary
         if(*ordinaryTiming&&matchedTiming.load()){
             const auto inspect=readRootController.load();
             *ordinaryTiming=inspect&&inspect(m.actor,m.id,m.generation).reason==enemy_motion::RootAuthority::AI;
+            if(b.human&&!*ordinaryTiming)return Owner::Attached;
         }
     }
     return Owner::Ordinary;

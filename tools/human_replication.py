@@ -144,17 +144,23 @@ def finisher_returns(status):
     windows = defaultdict(list)
     history = status.get("enemies", {}).get("playerMeleeHistory", [])
     releases = status.get("bystanderPairFrames", {}).get("finisherRelease", {}).get("rows", [])
+    handbacks = status.get("bystanderPairFrames", {}).get("handbacks", [])
     for r in releases:
         matches = {tuple(h.get(k) for k in ("hostBoot","guestBoot","run","encounter","spawner","occurrence","hostId","guestId"))
                    for h in history if h.get("event")=="copy-end-received" and h.get("episode")==r.get("episode")
                    and h.get("wireSerial")==r.get("endWire")}
         if len(matches)==1 and r.get("placementSucceeded") and r.get("frame"):
-            windows[matches.pop()].append((r["frame"],r.get("convergedMs")))
+            events = [h for h in handbacks if h.get("scope")==r.get("scope") and h.get("action")==r.get("episode")
+                      and h.get("signedWire")==r.get("endWire")]
+            start = [h["tick"] for h in events if h.get("event")=="started" and h.get("bodyGeneration")==r.get("generation")]
+            end = [h["tick"] for h in events if h.get("event")=="complete"]
+            if len(start)==len(end)==1 and start[0] <= end[0]:
+                windows[matches.pop()].append((start[0],end[0]))
     return windows
 
 
 def drift_class(draw, label, returns):
-    if any(first <= draw.frame and 0 <= (draw.us-start)/1000 <= duration for first,start,duration in returns):
+    if (draw.segment,draw.gen,draw.frame) in returns:
         return "after signed finisher"
     if label in ("death","melee","in cover"):
         return label
@@ -180,9 +186,25 @@ def motion_rows(cap, keys, sid, quantile, releases=None, positions=None):
         references = {host:Reference(motion.latest(cap.draws[key][host])) for host in (True,False)}
         def shown(draw):
             return positions.get((key,draw.segment,draw.gen,draw.frame),draw.rig) if positions is not None else draw.rig
-        starts = dict((releases or {}).get(key, []))
-        returns = [(d.frame,d.us,starts[d.frame]) for d in references[False].rows
-                   if d.frame in starts and starts[d.frame] is not None and starts[d.frame]>=0]
+        # The handback uses player-stream frames. Enemy draws use their own frames.
+        # Bound guest draw uptime between its cached sample and the next distinct
+        # sample on the same continuous binding. Ambiguous edges remain unclassified.
+        windows = (releases or {}).get(key, [])
+        returns = set()
+        next_draw = upper = None
+        for d in reversed(references[False].rows) if windows else ():
+            tick = d.human_state[0] if d.human_state else 0
+            if not next_draw or not references[False].continuous(d,next_draw) or not next_draw.human_state:
+                upper = None
+            elif next_draw.human_state[0] != tick:
+                upper = next_draw.human_state[0]
+            observed = (d.presentation or {}).get("drawTick")
+            low = observed or tick
+            # The archived recorder expires cached human samples after 250 ms.
+            high = observed or (min(tick+250,upper) if upper else tick+250)
+            if low and any(start <= low <= high <= end for start,end in windows):
+                returns.add((d.segment,d.gen,d.frame))
+            next_draw = d
         clock = clocks.get(key[:4]) if all(key[6:]) else None
         counts = Counter()
         steps = defaultdict(list)
@@ -266,7 +288,8 @@ def motion_rows(cap, keys, sid, quantile, releases=None, positions=None):
             r["unsignedStepsOver1m"] = r["signedStepsOver1m"] = None
         if not cap.has_glide_journal or not (r["guestDraws"] or r["glideStarts"]):
             r["glideStarts"] = None
-    return dict(rows=rows, driftClasses=classes, coverage=coverage, unpairedReasons=reasons, steps=jumps,
+    return dict(rows=rows, **({"driftClasses":classes} if rows["all"]["pairedDraws"] else {}),
+                coverage=coverage, unpairedReasons=reasons, steps=jumps,
                 largestDrawGaps=gaps)
 
 
