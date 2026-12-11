@@ -999,6 +999,7 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
     human_state::enabled.store(human_state::FromIni(ini),std::memory_order_relaxed);
     human_melee_trace::native::Configure(option(L"TraceHumanMelee")!=0);
     ConfigureRescueCaptures(option(L"TraceRescueSearch")==1,option(L"TraceFitVm")==1);
+    inventory_trace::enabled=option(L"TracePhysicalInventory")==1;
     partner_velocity::enabled=option(L"TracePartnerVelocity")==1;
     ConfigureClickerStrikeTrace(option(L"TraceClickerStrikeChoice")!=0);
     prototype_decisions::tracePuppet=option(L"TracePuppetBinding")==1;

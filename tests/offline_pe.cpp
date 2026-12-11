@@ -1,6 +1,7 @@
 // Exercise startup against a private image mapping. This executable does not
 // run any instruction from the mapped game or open a game process.
 #include <windows.h>
+#include "../src/inventory_trace.hpp"
 #include "../src/partner_velocity.hpp"
 #include "../src/human_melee_trace.hpp"
 #include "../src/prototype_decisions.hpp"
@@ -285,12 +286,12 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
     if(!enabled){
         for(const wchar_t* key:{L"TraceHumanMelee",L"TraceHumanState",L"TraceHumanStance",L"TracePartnerVelocity",
                                 L"TraceRescueSearch",L"TraceFitVm",L"TraceClickerStrikeChoice",L"TraceRouteAlternate",
-                                L"TracePuppetBinding",L"TraceFlinchDecisions"}){
+                                L"TracePuppetBinding",L"TraceFlinchDecisions",L"TracePhysicalInventory"}){
             if(!WritePrivateProfileStringW(L"NoReturnStandalone",key,L"0",ini))return 98;
         }
     }
     standalone::ConfigureDiagnosticTraces(ini);
-    if(standalone::human_melee_trace::enabled!=enabled||standalone::prototype_decisions::tracePuppet!=enabled||
+    if(standalone::inventory_trace::enabled!=enabled||standalone::human_melee_trace::enabled!=enabled||standalone::prototype_decisions::tracePuppet!=enabled||
        standalone::prototype_decisions::traceFlinch!=enabled||standalone::partner_velocity::enabled!=enabled||
        standalone::enemies::traceHumanStance!=enabled||standalone::human_state::enabled!=enabled||
        standalone::search_capture::rescue!=enabled||standalone::search_capture::fitVm!=enabled||

@@ -591,3 +591,5 @@ PASS r391 negotiated Holdout goal doubles twelve to twenty-four
 PASS r391 Holdout Defense requests twenty-four constructed enemies and completes at twenty-four kills
 PASS r387 verified parented impact uses the signed victim frame only at contact
 PASS r387 rescue replay distinguishes facing from distance at the signed press
+PASS r388 physical throwable quantities, absent handles and second holster assignment across travel
+PASS r388 signed Assault supply-drop rewards remain collectible by both physical seats

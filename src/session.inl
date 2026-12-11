@@ -348,7 +348,10 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
                <<",\"runnerTrace\":"<<runner_trace::Status()
                <<",\"equipment\":{\"lastResult\":"<<static_cast<unsigned>(equipment::lastResult.load())<<",\"confirmed\":"<<equipment::confirmed
                <<",\"grants\":"<<equipment::grants<<",\"draws\":"<<equipment::draws<<",\"holsters\":"<<equipment::holsters
-               <<",\"preloadChecks\":"<<equipment::preloadChecks.load()<<",\"contextFault\":"<<(equipment::contextFault.load()?"true":"false")<<"}"<<equipment::CarryStatus()<<equipment::owner_inventory::Status()
+               <<",\"preloadChecks\":"<<equipment::preloadChecks.load()<<",\"contextFault\":"<<(equipment::contextFault.load()?"true":"false")<<"}"<<equipment::CarryStatus()<<equipment::owner_inventory::Status()<<inventory_trace::Status()
+               <<",\"supplyDrop\":{\"stockSpawns\":"<<world_resources::supply::matched.load()
+               <<",\"deferredMatched\":"<<world_resources::supply::deferred.load()
+               <<",\"pendingOverwritten\":"<<world_resources::supply::overflow.load()<<"}"
                <<",\"partnerMovesFollowed\":"<<navigation::partnerMoves<<",\"partnerNavigationCachesDropped\":"<<navigation::cachesDropped
                <<",\"missingCameraHudRoots\":"<<hud::missingCameraRoots<<",\"localHudCleanupsPrevented\":"<<hud::cleanupPreserved
                <<",\"emptyLandingSelections\":"<<std::atomic_ref(emptyLandingSelections).load()

@@ -158,6 +158,7 @@ inline void Frame(std::uint64_t now,void* vm) {
     ++scripts;
     const auto scene=native::CurrentScene();
     const auto place=CurrentPlace(scene);
+    equipment::physical_trace::Sample(place,now);
     const auto owner=native::Seat(0);
     const auto local=native::Resolve(owner);
     std::uint64_t look{};std::uint32_t character{};

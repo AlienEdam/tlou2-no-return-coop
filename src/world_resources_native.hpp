@@ -1,5 +1,6 @@
 #pragma once
 #include "world_loot_wire.hpp"
+#include "supply_drop.hpp"
 #include "player_throw_native.hpp"
 #include "retail_pins.hpp"
 #include <set>
@@ -23,7 +24,7 @@ inline OpenFn stockOpen{};
 inline PoseFn stockPose{};
 
 enum class Source {Data, Script, Container};
-enum class Family {Unknown,World,Child,Enemy,Runtime};
+enum class Family {Unknown,World,Child,Enemy,Runtime,Personal};
 struct Provenance {
     Family family{};
     Id interaction{},ownerId{};
@@ -107,17 +108,29 @@ inline bool Locate(Birth& b){
     b.located=true;return true;
 }
 #include "world_loot_native.inl"
+// Caller holds the existing resource lock. Status formatting runs on the writer.
+inline void Note(inventory_trace::Action action,const Binding& b,int result=0,Id ticket=0){
+    using namespace inventory_trace;
+    if(!enabled.load(std::memory_order_relaxed))return;
+    const auto& room=book.World();
+    const auto& key=b.key.Valid()?b.key:b.legacy;
+    Resource row{{room.node,room.sub,room.start},action,b.body.id,b.body.generation,b.origin.ownerId,
+        key.anchor.level,key.anchor.spawner,key.occurrence,b.contents.item,b.origin.interaction,ticket,
+        key.anchor.position,unsigned(b.origin.family),unsigned(key.anchor.kind),b.contents.amount,result,book.Host()};
+    (action==Action::Birth?births:actions).Add(GetTickCount64(),row,false);
+}
 inline void Align(){
     const auto room=book.World();
     if(room!=boundRoom&&!room.Signs(boundRoom)){
         byHandle.clear();byKey.clear();applied.clear();occurrences.clear();toApply.clear();presses.clear();
         seen=0;
+        supply::pending={};
         ResetLoot();
     }
     if(room.Signs(boundRoom))rebindLoot=true;
     boundRoom=room;
     if(book.Peers()!=boundPair){
-        presses.clear();
+        presses.clear();supply::pending={};
         if(!book.Host()){seen=0;CancelPendingSpawns();worldWork.clear();}
         boundPair=book.Peers();
         lootCursor=0;rebindLoot=true;nextLootFrame=0;
@@ -134,6 +147,7 @@ inline void Bind(const Birth& b){
     Binding binding{b.body,key,key,b.origin,b.contents,b.pose};
     SelectKey(binding);
     byHandle[b.body.entry]=binding;
+    Note(inventory_trace::Action::Birth,binding);
     if(b.origin.replica)replicas.push_back(b.body);
     if(binding.key.Valid()){
         byKey[binding.key]=b.body;
@@ -156,12 +170,27 @@ inline void Born(Ptr p,Source source){
 inline Ptr AfterInit(InitFn stock,Source source,Ptr p,Ptr out,Ptr args){
     Birth birth{ident::BodyOf(p),source};
     ReadOrigin(birth,args);
+    if(source!=Source::Container){
+        Id process=birth.body.id;
+        if(!process)ident::Read(p+0xc0,process);
+        Id name=birth.anchor.spawner;
+        Ptr sourceData{};
+        if(!name&&ident::Read(p+0x150,sourceData)&&sourceData)ident::Read(sourceData+0x58,name);
+        if(name){
+            std::lock_guard lock(mutex);
+            if(supply::Claim(name,process))birth.origin.family=Family::Personal;
+        }
+    }
     const auto result=source==Source::Data?InitWorld(stock,birth,p,out,args):stock(p,out,args);
     const auto error=GetLastError();int status{};
     if(result==out&&ident::Read(out,status)&&!status){
         birth.body=ident::BodyOf(p);
         if(birth.body){
             if(!birth.located)Locate(birth);
+            if(source!=Source::Container&&birth.origin.family!=Family::Personal&&birth.anchor.spawner){
+                std::lock_guard lock(mutex);
+                if(supply::Claim(birth.anchor.spawner,birth.body.id))birth.origin.family=Family::Personal;
+            }
             if(source==Source::Data)CaptureContents(p,birth);
             std::lock_guard lock(mutex);
             if(activeRoom&&birth.origin.family==Family::Enemy)PrepareKey(birth);
@@ -206,6 +235,7 @@ inline void Discover(Ptr pressed=0){
             b.origin.family=Family::World;b.origin.shared=it->second;b.origin.replica=true;
             spawningKeys.erase(it->second);spawnedIds.erase(it);
         }
+        if(b.source!=Source::Container&&supply::Claim(b.anchor.spawner,b.body.id))b.origin.family=Family::Personal;
         PrepareKey(b);
         Bind(b);
         if(b.source==Source::Container&&Opened(p)){
@@ -250,23 +280,34 @@ inline bool Intercept(Ptr control,const void* picker,Ptr mode,bool* result){
     Discover(body.entry);
     Input input;
     const bool physical=ReadInput(picker,mode,input);
+    bool personal{};
     Decision decision;Binding target;Room room;
     {
         std::lock_guard lock(mutex);
         if(!book.Enforced())return false;
         if(!activeRoom){if(!book.Sharing())return false;if(result)*result=false;return true;}
         Align();room=boundRoom;target=Lookup(body);
-        if((!physical||!target.key.Valid())&&!book.Sharing())return false;
-        if(physical&&target.key.Valid()&&LootReady(target)&&Component(body)==control){
+        if(target.origin.family==Family::Personal){
+            Note(inventory_trace::Action::Pickup,target,physical?Decision::Stock:Decision::Refuse);
+            if(!physical){if(result)*result=false;return true;}
+            personal=true;
+        }else if((!physical||!target.key.Valid())&&!book.Sharing())return false;
+        if(!personal&&physical&&target.key.Valid()&&LootReady(target)&&Component(body)==control){
             decision=book.Begin(target.key);
             if(decision.action==Decision::Wait)
                 presses[decision.ticket]={room,book.Peers(),target,input,decision.ticket};
         }
+        if(!personal)Note(inventory_trace::Action::Pickup,target,decision.action,decision.ticket);
+    }
+    if(personal){
+        const bool retired=Execute(stockPickup,control,picker,mode,result,p);
+        std::lock_guard lock(mutex);Note(inventory_trace::Action::StockPickup,target,retired);return true;
     }
     if(decision.action==Decision::Collect){
         const auto retired=Execute(stockPickup,control,picker,mode,result,p);
         std::lock_guard lock(mutex);
         if(book.World()==room||book.World().Signs(room)){
+            Note(inventory_trace::Action::StockPickup,target,retired);
             if(retired)applied[target.key]=target.body;
             book.Finish(target.key,0,retired);
         }
@@ -292,6 +333,7 @@ inline void Deliver(const Press& press){
     }
     std::lock_guard lock(mutex);
     if(press.room==book.World()&&press.peers==book.Peers()){
+        Note(inventory_trace::Action::StockPickup,press.target,retired,press.ticket);
         if(retired)applied[press.target.key]=press.target.body;
         book.Finish(press.target.key,press.ticket,retired);
     }
@@ -304,7 +346,8 @@ inline void __fastcall Opening(Ptr p,const void* actor,Id action,bool immediate)
     const bool wasOpen=Opened(p);
     Discover();
     Key key;
-    {std::lock_guard lock(mutex);key=Lookup(body).key;
+    {std::lock_guard lock(mutex);const auto found=Lookup(body);key=found.key;
+     Note(inventory_trace::Action::OpenRequest,found,wasOpen);
      if(!book.Host()&&loot::catalog.Enabled()&&key.Valid()&&!wasOpen){
          book.Opened(key);return;
      }}
@@ -314,6 +357,7 @@ inline void __fastcall Opening(Ptr p,const void* actor,Id action,bool immediate)
         Discover();
         std::lock_guard lock(mutex);
         const auto found=Lookup(body);
+        Note(inventory_trace::Action::StockOpen,found,1);
         if(activeRoom&&found.key.Valid())book.Opened(found.key);
     }
     SetLastError(error);
@@ -374,6 +418,7 @@ inline void Frame(Id now){
         const bool done=Apply(target);
         std::lock_guard lock(mutex);
         if(room!=book.World())continue;
+        Note(target.key.anchor.kind==Kind::Container?inventory_trace::Action::Restore:inventory_trace::Action::ObserverRetire,Lookup(target.body),done);
         if(done)applied[target.key]=target.body;
         else toApply.insert(target.key);
     }

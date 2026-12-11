@@ -3,6 +3,15 @@
 #include <array>
 #include <cstdint>
 namespace standalone::retail {
+namespace inventory_diagnostic {
+inline constexpr std::uintptr_t SpawnEntityBinding=0x4118848,PickupFullBinding=0x41089b8;
+
+inline constexpr pin_match::Pin Counts{"stock pickup quantity in first matching inventory row",0xab6cc0,0x39,0x536b52655bcbb9fdULL};
+inline constexpr pin_match::Pin Full{"stock pickup full for brick and bottle",0xdb8740,0x138,0x33554f3d0974351cULL};
+inline constexpr pin_match::Pin LongUpgrade{"stock upgrade lookup used by second long holster",0xd2d2b0,0x2b,0xfa0f299fd59ff92bULL};
+inline constexpr pin_match::Pin FeatureFlag{"stock saved flag and override lookup",0x1e46b20,0x9c,0xe4787ab5353f98bdULL};
+inline constexpr pin_match::Pin Wheel{"second long weapon selection requires long-gun-second-holster",0x1024ba3,0x23,0x54bd2166a8189ac2ULL};
+}
 namespace partner_probe {
 inline constexpr pin_match::Pin VelocityCall{"ground probe reads player-space velocity",0x1b0a0a9,6,0xbecad77fbef5dc50ULL};
 }

@@ -1,6 +1,8 @@
 #pragma once
 #include "partner_backpack.hpp"
 #include "equipment_observation.hpp"
+#include "inventory_trace.hpp"
+#include "retail_pins.hpp"
 #include "equipment_preload.hpp"
 #include <optional>
 #include "equipment_upgrade_hook.hpp"
@@ -48,6 +50,7 @@ struct OwnerSampleKey {
     std::uint32_t character{};native_join::Place place{};
     bool operator==(const OwnerSampleKey&)const=default;
 };
+#include "physical_inventory_trace.inl"
 inline Sample Capture(mem::Handle seat,std::uint64_t look,std::uint32_t character,native_join::Place place,std::uint64_t now){
     static OwnerSampleKey lastKey{};static std::uint64_t sampled{};static Sample last{};
     const auto actor=mem::Resolve(seat);
@@ -159,7 +162,7 @@ template<class Access,class Work> bool InScope(Access& access,std::uintptr_t act
     const bool closed=restore.Close();
     return result&&closed;
 }
-inline bool Invoke(const Target& f,void* vm,std::uint64_t argc,const std::uint64_t* args,std::uint64_t& value){
+inline bool StockInvoke(const Target& f,void* vm,std::uint64_t argc,const std::uint64_t* args,std::uint64_t& value){
     using Func=std::uint64_t*(__fastcall*)(std::uint64_t*,std::uint64_t,const std::uint64_t*,void*);
     alignas(16) std::uint64_t out[2]{UINT64_MAX,0};
     __try{
@@ -167,6 +170,12 @@ inline bool Invoke(const Target& f,void* vm,std::uint64_t argc,const std::uint64
         value=out[0];return true;
     }__except(NR_FREEZE_FILTER(69, r15_context::NativeException(GetExceptionCode()))){return false;}
 }
+inline bool Invoke(const Target& f,void* vm,std::uint64_t argc,const std::uint64_t* args,std::uint64_t& value){
+    const bool mutates=f.rva==Give.rva||f.rva==CarryRemove.rva||f.rva==InstantDraw.rva||f.rva==InstantHolster.rva;
+    if(!mutates||!inventory_trace::enabled.load(std::memory_order_relaxed))return StockInvoke(f,vm,argc,args,value);
+    return physical_trace::Around(f.name,[&]{return StockInvoke(f,vm,argc,args,value);});
+}
+
 inline bool Allowed(std::uintptr_t actor){
     __try{return reinterpret_cast<bool(__fastcall*)(std::uintptr_t)>(mem::game+CanEquip.rva)(actor);}
     __except(NR_FREEZE_FILTER(70, EXCEPTION_EXECUTE_HANDLER)){return false;}

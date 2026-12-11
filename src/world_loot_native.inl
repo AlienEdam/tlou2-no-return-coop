@@ -173,7 +173,7 @@ inline Anchor RuntimeSlots(Id ownerId,const std::array<float,3>& point){
     return loot::LooseSlots(point);
 }
 inline void PrepareKey(Birth& b){
-    if(b.source==Source::Container)return;
+    if(b.source==Source::Container||b.origin.family==Family::Personal)return;
     auto& s=b.origin;
     Classify(b);
     if(s.shared.Valid())return;
@@ -204,6 +204,7 @@ inline Key SharedKey(Provenance& s){
     return {loot::EnemySlots(s.enemy,row->generation),s.slot};
 }
 inline void SelectKey(Binding& b){
+    if(b.origin.family==Family::Personal){b.key={};return;}
     if(b.origin.family==Family::Unknown)return;
     const auto canonicalKey=SharedKey(b.origin);
     if(book.Host()&&canonicalKey.Valid()&&!book.Alias(b.legacy,canonicalKey)){b.key={};return;}
@@ -387,6 +388,7 @@ inline void ReconcileLoot(Id now){
         if(refresh){
             byKey.clear();
             for(auto& [handle,b]:byHandle){
+                if(b.origin.family==Family::Personal)continue;
                 SelectKey(b);
                 if(!b.key.Valid()){rebindLoot=true;continue;}
                 if(auto it=byKey.find(b.key);it==byKey.end()||!ident::Resolve(it->second)||ident::Resolve(b.body))
