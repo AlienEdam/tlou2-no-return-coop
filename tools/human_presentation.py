@@ -1,5 +1,5 @@
 """Completed human jobs, physical writers and cover on the two independently collected seats."""
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from math import dist
 import enemy_motion as motion
@@ -40,6 +40,39 @@ def cover_pair(host, guest):
     return "matching anchor and facing" if dist(a,b) <= .15 and dot >= .99144 else "different anchor or facing"
 
 
+def cover_state(draw):
+    if not draw.alive or not draw.drawn() or not draw.human_state:
+        return None
+    tick, _, _, flags, _ = draw.human_state
+    if not tick:
+        return None
+    if flags & 4:
+        return True
+    return False if not flags & 32 else None
+
+
+def paired_cover(guest, hosts, times, clock):
+    if not guest.drawn():
+        return None
+    timing = clock.host_time(guest.us, guest.segment) if clock else None
+    if not timing:
+        return None
+    center, error, period = timing
+    lo, hi = bisect_right(times, center-error)-1, bisect_left(times, center+error)
+    if lo < 0 or hi >= len(hosts):
+        return None
+    bracket = hosts[lo:hi+1]
+    if any(d.segment != period or not all(d.binding) for d in bracket):
+        return None
+    if any(a.gen != b.gen or a.binding != b.binding or b.frame != a.frame+1
+           or not 0 < b.us-a.us <= motion.MAX_DRAW_US for a,b in zip(bracket,bracket[1:])):
+        return None
+    states = {cover_state(d) for d in bracket}
+    if states != {True}:
+        return None if states != {False} else ("out", bracket)
+    return "in", bracket
+
+
 def score(cap, keys, statuses):
     rows = []
     for key in sorted(keys):
@@ -60,6 +93,7 @@ def score(cap, keys, statuses):
         outcomes = {label: Counter({name:0 for name in OUTCOMES}) for label in ("host","guest")}
         joins, cover, writers, ownership = Counter(), Counter(), Counter(), Counter()
         roots = Counter(); fallbacks = Counter(); max_step = None
+        stance, cover_jobs, anchor_reads, signed_stances = Counter(), Counter(), Counter(), Counter()
         for side, draws in streams.items():
             label = "host" if side else "guest"
             for d in draws:
@@ -69,6 +103,10 @@ def score(cap, keys, statuses):
                 ownership[label, d.owner, bool(a.get("fallback"))] += 1
                 for reason in a.get("fallbacks",()):fallbacks[label,reason]+=1
                 writers[label, p.get("bodyWriter","unavailable"), p.get("visualWriter","unavailable")] += 1
+                if p.get("coverAnchorRead"):
+                    anchor_reads[f"{label}: {p['coverAnchorRead']}"] += 1
+                if not side and p.get("hostStanceSequence"):
+                    signed_stances[{1:"protected",2:"free",3:"cover"}.get(p.get("hostStance"),"unknown")] += 1
                 if side or not p:
                     continue
                 if p.get("setterMatched") or p.get("matrixMatched") or p.get("drawMatched"):
@@ -97,24 +135,28 @@ def score(cap, keys, statuses):
                     joins[decision] += 1
                     if outcome=="unavailable" and decision!="unavailable":
                         outcomes[label][outcome]-=1;outcomes[label][decision]+=1
-                if not d.human_state or not (d.human_state[3]&4):
+                peer = paired_cover(d, host_rows, times, clock)
+                own = cover_state(d)
+                if peer is None:
+                    stance["host unavailable or transitioning"] += 1
                     continue
-                fit = clock.host_time(d.us,d.segment) if clock else None
-                if not fit:
-                    cover["unavailable"] += 1;continue
-                t,e,segment = fit
-                lo=bisect_left(times,t-e);hi=bisect_left(times,t+e)
-                if lo==len(times) or times[lo]>t-e:lo-=1
-                if not 0<=lo<=hi<len(times):
-                    cover["unavailable"]+=1;continue
-                bracket=host_rows[lo:hi+1]
-                if (any(v.segment!=segment or not v.drawn() or not v.human_state or not v.human_state[3]&4 for v in bracket)
-                    or any(b.frame!=a.frame+1 or b.gen!=a.gen or b.binding!=a.binding or b.us-a.us>motion.MAX_DRAW_US for a,b in zip(bracket,bracket[1:]))):
-                    cover["unavailable"]+=1;continue
-                values={cover_pair(v.presentation,p) for v in bracket}
-                cover[values.pop() if len(values)==1 else "unavailable"]+=1
+                host_state, bracket = peer
+                local_state = "unknown" if own is None else "in" if own else "out"
+                stance[f"host {host_state}, guest {local_state}"] += 1
+                if host_state != "in":
+                    continue
+                job_label = decision if a.get("sequence") and a.get("peer") and a.get("completed") and outcome=="unavailable" else outcome
+                cover_jobs[job_label] += 1
+                if own is not True:
+                    continue
+                values = {cover_pair(v.presentation, p) for v in bracket}
+                cover[values.pop() if len(values)==1 else "unavailable"] += 1
         rows.append(dict(target=key, evaluated=outcomes, pairedSource=joins, cover=cover, root=roots,
                          largestCorrectedDrawnStepM=max_step, fallbacks=[[*v,n] for v,n in sorted(fallbacks.items())],
                          writers=[[*v,n] for v,n in sorted(writers.items())],
                          owners=[[*v,n] for v,n in sorted(ownership.items())]))
+        for field, counts in (("coverStance",stance),("hostCoverGuestJobs",cover_jobs),
+                              ("coverAnchorReads",anchor_reads),("signedHostStances",signed_stances)):
+            if counts:
+                rows[-1][field] = counts
     return dict(occurrences=rows, rootCounters={seat:s.get("enemies",{}).get("humanRoot") for seat,s in statuses.items()})

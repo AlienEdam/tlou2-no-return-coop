@@ -48,6 +48,7 @@ struct HumanSample {
     unsigned generation{},flags{};
     unsigned coverHandle{UINT32_MAX};Id anchor{};Point anchorPosition{};std::array<float,4> anchorFacing{};bool anchorLocated{};
     Point navChoice{};bool navKnown{};
+    Point observedRoot{};bool rootKnown{},travelling{};const char* coverAnchorReason{};
 };
 enum HumanFlags : unsigned { Aware=1, Combat=2, Cover=4, Stun=8, Melee=16, Incomplete=32 };
 inline std::array<std::atomic<HumanSample>,128> humanSamples{};
@@ -126,6 +127,7 @@ struct Draw {
     bool setterMatch{},matrixMatch{},drawMatch{};std::optional<float> drawnStep;
     const char* renderOwner=nullptr;
     const char* renderWriter=nullptr;
+    unsigned signedHumanStance{};Id stanceSequence{},humanDrawTick{};
 };
 struct WriterCall {
     Actor actor{};
@@ -270,6 +272,9 @@ struct Batch {
                    <<",\"visualWriter\":"<<std::quoted(d.humanVisualWriter?d.humanVisualWriter:"unavailable")<<",\"matrixFrame\":"<<d.matrixFrame
                    <<",\"setterMatched\":"<<d.setterMatch<<",\"matrixMatched\":"<<d.matrixMatch<<",\"drawMatched\":"<<d.drawMatch
                    <<",\"drawnStep\":";if(d.drawnStep)out<<*d.drawnStep;else out<<"null";
+                if(d.humanDrawTick)out<<",\"drawTick\":"<<d.humanDrawTick;
+                if(h.coverAnchorReason)out<<",\"coverAnchorRead\":"<<std::quoted(h.coverAnchorReason);
+                if(d.stanceSequence)out<<",\"hostStanceSequence\":"<<d.stanceSequence<<",\"hostStance\":"<<d.signedHumanStance;
                 out<<",\"localAiBehavior\":"<<h.behavior<<",\"localAiMove\":"<<h.melee<<",\"localAiFlags\":"<<h.flags<<",\"aiSampleTick\":"<<h.tick;
                 out<<",\"animation\":";human_layers::Write(out,d.layers);out<<'}';
             }

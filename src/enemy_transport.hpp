@@ -30,7 +30,7 @@ namespace standalone::enemies {
 inline wave_spawns::Id WaveFrame();
 inline encounter_join::EnemyBook book;
 inline nr_enemy::Channel channel;
-inline std::atomic<bool> requestHostMotion{};
+inline std::atomic<bool> requestHostMotion{},humanFreeMotion{},traceHumanStance{};
 namespace host_root {inline void Receive(const nr_enemy::Sample&,std::uint64_t,std::uint64_t);}
 inline wave_spawns::Ledger waveOrders;
 inline assault_members::Registry waveMembers;
@@ -234,7 +234,7 @@ inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,
     if(!peer.Same(from)||!authentication||!authentication->Read(bytes,packet)){++channel.rejected;++channel.rejectPeer;}
     else if(channel.Receive(packet,now)&&nr_enemy::Motion(packet.kind)&&packet.host&&packet.sample.poseReady){
         const auto& sample=packet.sample;
-        if(packet.kind==nr_enemy::Kind::BoundMotion&&requestHostMotion.load(std::memory_order_relaxed))
+        if(nr_enemy::Bound(packet.kind)&&requestHostMotion.load(std::memory_order_relaxed))
             host_root::Receive(sample,version,arrivalUs?arrivalUs:enemy_animation::Micros());
         if(version!=scopeVersion.load()||!nr_enemy::Fits(sample,channel.Raw()))return true;
         const r97_roots::Pose root{{sample.pose.position[0],sample.pose.position[1],sample.pose.position[2],1},sample.pose.rotation};
@@ -322,14 +322,17 @@ template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
     if(!enemy_animation::nativeCommands){
         enemy_segments::Send(live,version,now,sign,transmit);
     }
-    if(enemy_animation::nativeCommands&&live.host&&live.Fresh(now)&&serial<=UINT64_MAX-161){
+    if(enemy_animation::nativeCommands&&live.host&&live.Fresh(now)&&serial<=UINT64_MAX-162){
         static std::array<nr_enemy::Sample,128> samples{};
         const bool bound=channel.WantsBoundMotion(now);
+        const bool humanInterest=bound&&channel.WantsHumanMotion(now);
         const auto count=channel.TakeMotion(samples,now);
         for(unsigned i=0;i<count;++i){
             const auto& s=samples[i];
-            const auto kind=bound&&s.sourceId&&s.targetId&&s.sourceGeneration?nr_enemy::Kind::BoundMotion:nr_enemy::Kind::Observation;
-            if(!s.look&&kind!=nr_enemy::Kind::BoundMotion)continue;
+            auto kind=bound&&s.sourceId&&s.targetId&&s.sourceGeneration?nr_enemy::Kind::BoundMotion:nr_enemy::Kind::Observation;
+            if(humanInterest&&kind==nr_enemy::Kind::BoundMotion&&s.humanStance!=nr_enemy::HumanStance::Unknown)
+                kind=nr_enemy::Kind::HumanMotion;
+            if(!s.look&&!nr_enemy::Bound(kind))continue;
             nr_enemy::Packet p{kind,true,live.hostBoot,live.joinBoot,++serial,live.run,live.encounter,s};
             if(transmit(authentication->Sign(p)))++channel.sent;
         }
@@ -343,13 +346,15 @@ template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
                 if(command_wire::Emit(record,live,sign,transmit))r97_commands::Sent(record);
         }
     }
-    if((sentAt&&now>=sentAt&&now-sentAt<100)||serial>UINT64_MAX-161)return;
+    if((sentAt&&now>=sentAt&&now-sentAt<100)||serial>UINT64_MAX-162)return;
     const auto scope=channel.Raw();
     if(!scope.Fresh(now))return;
     sentAt=now;
     if(transmit(authentication->Sign(channel.Offer(++serial))))++channel.sent;
     if(!scope.host&&requestHostMotion.load(std::memory_order_relaxed))
         transmit(authentication->Sign({nr_enemy::Kind::RootInterest,false,scope.hostBoot,scope.joinBoot,++serial,scope.run,scope.encounter}));
+    if(!scope.host&&(humanFreeMotion.load(std::memory_order_relaxed)||traceHumanStance.load(std::memory_order_relaxed)))
+        transmit(authentication->Sign({nr_enemy::Kind::HumanRootInterest,false,scope.hostBoot,scope.joinBoot,++serial,scope.run,scope.encounter}));
     if(scope.host&&!enemy_animation::nativeCommands)for(unsigned slot=0;slot<encounter_join::MaxEnemies;++slot){
         const auto sample=channel.OutgoingAt(slot,++serial,now);
         if(sample&&transmit(authentication->Sign(*sample)))++channel.sent;

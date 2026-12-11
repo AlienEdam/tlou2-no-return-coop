@@ -573,3 +573,4 @@ PASS r383 signed backpack placement follows the displayed partner through stock 
 PASS r383 private backpack animation scripts verified after human trace hooks on
 PASS r383 private backpack animation scripts verified after human trace hooks off
 PASS r379 freeze captures the missing melee camera participant on its faulting worker
+PASS r380 human movement classes and negotiated bound stance

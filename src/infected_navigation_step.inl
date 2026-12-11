@@ -299,12 +299,12 @@ inline RootPose* InfectedNavigationStepImplementation(RootPose* out,std::uintptr
     if(guest&&host_root::Enabled()){
         host_root::Body body{};enemy_animation::Map map{};
         if(host_root::ForActor(actor,body,map)){
-            if(map.actor)host_root::Drive(body,map,host_motion::Site::Navigation,GetTickCount64(),
+            const bool wrote=map.actor&&host_root::Drive(body,map,host_motion::Site::Navigation,GetTickCount64(),
                 [&](const RootPose& pose,const auto& current){
                     if(!current())return false;
                     host_root::Proposal(body,*out);CommitNavigation(out,secondary,actor,pose);return true;
                 });
-            return result;
+            if(wrote||!body.human)return result;
         }
     }
     if(guest&&copyMotion.load(std::memory_order_relaxed)==ordinary_locator::CopyMotion::Puppet){

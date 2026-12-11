@@ -107,13 +107,14 @@ inline void Controls(){
 }
 // One actor per reset. Media observations and draws are fed in receiver-time
 // order by the archive adapter. The measured host track never enters this file.
-inline void Replay(const char* source,const char* destination){
+inline void Replay(const char* source,const char* destination,bool human=false){
     std::ifstream in(source);std::ofstream out(destination);
     Check(in.good()&&out.good(),"open infected timing replay");out<<std::setprecision(10);
     hm::History history;ht::Playback playback;char op{};hm::Time previous{};
     while(in>>op){
         if(op=='R'){history.Reset();playback={};previous=0;continue;}
         hm::Time now{};in>>now;Check(now>=previous,"stream in arrival order");previous=now;
+        if(op=='S'&&human){history.Reset();playback.clock={};playback.OwnerTookOver(true);continue;}
         if(op=='P'){
             hm::Source s{};s.received=now;in>>s.sequence>>s.captured>>s.age;
             for(auto& v:s.pose.position)in>>v;
@@ -125,7 +126,10 @@ inline void Replay(const char* source,const char* destination){
             hm::Time frame{};unsigned ordinary{};hm::Pose drawn{};
             in>>frame>>ordinary;for(auto& v:drawn.position)in>>v;for(auto& v:drawn.rotation)in>>v;
             hm::Choice c{};
-            if(ordinary)c=playback.Select(history,frame,now,now);else playback.OwnerTookOver(true);
+            const auto* last=history.Latest();
+            if(ordinary&&(!human||!playback.protectedOwner||(last&&playback.handback.CanResume(frame,now,last->pose))))
+                c=playback.Select(history,frame,now,now,human);
+            else playback.OwnerTookOver(true);
             const auto actual=c.Ready()?c.pose:drawn;
             playback.handback.Draw(frame,now,actual);
             const auto& h=playback.handback;

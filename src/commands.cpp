@@ -299,7 +299,7 @@ struct Visible{
     std::atomic<std::uint64_t> scope{},id{},epoch{},episode{},peer{},completed{},spawner{};
     std::atomic<std::uint32_t> generation{},coreRole{};
     std::atomic<std::uint16_t> occurrence{};
-    std::atomic<bool> ordinaryVictim{};
+    std::atomic<bool> ordinaryVictim{},ordinaryHuman{};
 };
 std::array<Visible,Count> visible{};
 std::array<Current,Count> rows{}; // owned only by the network worker
@@ -395,10 +395,11 @@ void EnableDeathPresentation(std::uintptr_t base,bool ordinary){
     lifeBase=base;
     nr_replay::ordinaryDraw.store(+[](unsigned i,std::uintptr_t actor,std::uint64_t epoch,std::uint32_t seq,std::int64_t time,bool held){
         const auto& v=visible[i];
-        if(v.epoch.load()==epoch&&v.ordinaryVictim){
+        if(v.epoch.load()==epoch&&(v.ordinaryVictim||v.ordinaryHuman)){
             const auto frame=ordinary_transition::Frame();
             if(seq&&time>0)if(const auto shown=host_timing::drawStamp.load(std::memory_order_relaxed))
                 shown(v.scope,v.spawner,v.occurrence,v.id,v.peer,v.generation,frame,static_cast<std::uint32_t>(time));
+            if(v.ordinaryHuman)return;
             infected_render::journal.Job({v.scope,v.spawner,v.occurrence},frame,v.id,v.peer,v.generation,seq,time,held);
             ordinary_transition::journal.Job(v.scope,actor,v.id,v.generation,frame,epoch,seq,time,held?"held pose":"host command");
         }
@@ -659,6 +660,7 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase){
         auto& identity=visible[slot];identity.scope=scope;identity.id=actor.id;identity.generation=actor.generation;identity.episode=next.key.episode;
         identity.peer=actor.peerId;identity.completed=row.completed;
         identity.spawner=actor.key.spawner;identity.occurrence=actor.key.occurrence;
+        identity.ordinaryHuman=ordinaryGuest&&actor.human&&actor.ordinaryTwin&&!actor.waitForPeer&&!held&&!next.key.episode;
         identity.ordinaryVictim=ordinaryGuest&&actor.ordinaryTwin&&!actor.human;
         identity.coreRole=actor.ordinaryTwin&&actor.room&&!actor.human&&!actor.ownedHere&&!held&&!next.key.episode?(row.host?1u:2u):0u;
         identity.epoch.store(row.epoch,std::memory_order_release);
@@ -904,7 +906,7 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
                     return refuse(Refusal::Ownership,"producer lease changed during store");
                 nr_replay::twinReceivers[i].input=nr_replay::RigInput::Ready;
             }
-            if(stream&&!payload.empty()&&payload.front()==nr_replay::human::Frame)
+            if((stream||(host_timing::humanEnabled.load()&&a.human&&a.ordinaryTwin&&!r.episode))&&!payload.empty()&&payload.front()==nr_replay::human::Frame)
                 if(const auto save=host_timing::storeStamp.load(std::memory_order_relaxed))
                     save(scope,r.spawner,r.ordinal,a.id,a.peerId,a.generation,row.epoch,nr_replay::streamRevision[i].load(),r.captureUs);
             if(RecordReceipts(row)){
