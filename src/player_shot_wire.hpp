@@ -41,6 +41,9 @@ struct SoundAttempt {
     std::uint32_t generation{},bank{},ageMs{};
     Id serial{};
     unsigned oneWayMs{};
+    // Local diagnosis of the selected replica item and the outstanding sound process.
+    Id observedWeapon{}, issuedCue{};
+    bool weaponSampled{}, actorEmitter{}, stockCredit{};
 };
 struct Context {
     nr_enemy::Link link{};

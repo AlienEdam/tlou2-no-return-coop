@@ -237,6 +237,9 @@ struct Token {
         }__except(NR_FREEZE_FILTER(113, r15_context::NativeException(GetExceptionCode()))){return {};}
     }
 };
+inline void NoteStreamSound(gunfire_audio::Result result){
+    gunfire_audio::journal.Note({shot::FlamethrowerItem,SoundCue,SoundCue,gunfire_audio::Route::Continuous},result);
+}
 inline struct AudioState {
     std::mutex mutex;shot::Context ctx{};shot::BodyPair pair{};Token sound{};
     Id claimed{},at{};bool ready{},opening{};
@@ -262,7 +265,10 @@ inline void SoundSpawned(const shot::Context& ctx,const shot::BodyPair& pair,Ptr
     std::lock_guard guard(audio.mutex);
     if(!audio.Same(ctx,pair)||!audio.opening)return;
     audio.opening=false;audio.sound=token;audio.at=now;
-    if(token.entry)++counts.soundStarted;
+    if(token.entry){
+        ++counts.soundStarted;
+        NoteStreamSound(gunfire_audio::Result::Selected);
+    }
 }
 inline bool ReleaseAudio(void* vm,Id stream,bool force,Id now){
     Token old;
@@ -285,7 +291,10 @@ inline bool AdoptAudio(const shot::Context& c,const shot::BodyPair& p,Id stream,
     if(!audio.Same(c,p)||((!audio.opening||LocalObservationAge(now,audio.at)>=120)&&state==-1)||
        (audio.claimed&&audio.claimed!=stream))return false;
     audio.claimed=stream;
-    if(!audio.ready&&state==99){audio.ready=true;++counts.soundReady;}
+    if(!audio.ready&&state==99){
+        audio.ready=true;++counts.soundReady;
+        NoteStreamSound(gunfire_audio::Result::Ready);
+    }
     return true;
 }
 inline void FromScriptSound(const shot::Context& c,const shot::BodyPair& p,Id stream,Id generation,Id now,bool& absent){
@@ -294,6 +303,7 @@ inline void FromScriptSound(const shot::Context& c,const shot::BodyPair& p,Id st
     if(audio.sound.State()!=-1)return;
     audio.ctx=c;audio.pair=p;audio.sound=token;audio.claimed=stream;audio.at=now;audio.ready=false;audio.opening=false;
     ++counts.soundStarted;
+    NoteStreamSound(gunfire_audio::Result::Selected);
 }
 inline bool StopPiece(void* vm,Id handle){
     Id result{};return Invoke(Kill,vm,std::array<Id,1>{handle},result)&&!result;
@@ -321,7 +331,10 @@ inline void Render(void* vm,Id now,const Holder& peer){
             if(returned&&generation&&!AdoptAudio(frame.ctx,frame.pair,stream,now))
                 FromScriptSound(frame.ctx,frame.pair,stream,generation,now,absent);
             if(AdoptAudio(frame.ctx,frame.pair,stream,now))frame.plan.Adopt();
-            else if(absent){frame.plan.Missing(frame.rx.serial,now);++counts.soundMissing;}
+            else if(absent){
+                frame.plan.Missing(frame.rx.serial,now);++counts.soundMissing;
+                NoteStreamSound(gunfire_audio::Result::Failed);
+            }
         }
     }
     if(frame.lastPulse&&LocalObservationAge(now,frame.lastPulse)<Pulse)return;

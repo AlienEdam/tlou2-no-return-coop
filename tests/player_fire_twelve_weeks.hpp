@@ -34,6 +34,47 @@ inline void __fastcall Probe(void* argument){
     fire::ObservedSound(g.actor,standalone::r20_melee_audio::SoundState::Failed,0,0);
     fire::ObservedSound(g.actor,standalone::r20_melee_audio::SoundState::Pending,0x12340,7);
 }
+inline void CheckWeaponAudio(){
+    namespace gun=standalone::player_shot_sound;
+    namespace audio=standalone::gunfire_audio;
+    unsigned repaired{};
+    for(const auto& route:nr_feedback::WeaponBankRoutes){
+        const auto source=route.source,previous=nr_feedback::ThirdPersonShot(source),selected=gun::ReplicaCue(source);
+        if(gun::ListenerCue(selected))throw std::runtime_error("replica constructor returned a listener cue");
+        if(selected!=previous){
+            if(!gun::ListenerCue(previous)||!route.spatial[0]||selected!=route.spatial[0])
+                throw std::runtime_error("unexpected spatial selection");
+            ++repaired;
+        }
+    }
+    if(repaired!=7||gun::ReplicaCue(0x12345)!=0x12345)
+        throw std::runtime_error("retail route coverage or unknown cue passthrough");
+    alignas(16) std::array<std::uint8_t,0x78> settings{};
+    std::array<std::array<Id,2>,2> ammoCues{{{0,0x111},{0x42,0x222}}};
+    struct Table {int count;int pad;Ptr entries;} table{2,0,reinterpret_cast<Ptr>(ammoCues.data())};
+    const auto base=reinterpret_cast<Ptr>(settings.data());
+    native_join::native::Write(base+0x58,reinterpret_cast<Ptr>(&table));
+    native_join::native::Write(base+0x68,Id{0x333});
+    if(fire::PlayerCueFromSettings(base,0x42,1)!=0x222||fire::PlayerCueFromSettings(base,0x51,1)!=0x111||
+       fire::PlayerCueFromSettings(base,0x42,3)!=0x333||fire::PlayerCueFromSettings(base,0x42,2)!=0||
+       fire::PlayerCueFromSettings(0,0x42,1)!=0)throw std::runtime_error("per-gun player cue settings");
+    table.count=129;
+    if(fire::PlayerCueFromSettings(base,0x42,1)!=0)throw std::runtime_error("invalid weapon ammo table accepted");
+    if(gun::ReplicaCue(0x9ce8a54c948b7081ULL)!=0x339c1871e2863073ULL||
+       gun::ReplicaCue(0x4ca7be7d9180eec0ULL)!=0x87805aaa90c4fcdfULL)
+        throw std::runtime_error("ordinary and burst VEPR cues");
+    audio::Journal evidence;
+    const audio::Key key{0xabc,0x123,0x456,audio::Route::ReplicaConstructor,audio::Bank::Selected,3,0x789};
+    evidence.Note(key,audio::Result::Selected);
+    evidence.Note({0xabc,0x123,0x456,audio::Route::RelayWorld},audio::Result::Pending,8);
+    evidence.Note({0xabc,0x123,0x456,audio::Route::RelayWorld},audio::Result::Ready);
+    evidence.Note({0xdef,0x123,0,audio::Route::ReplicaConstructor,audio::Bank::Missing},audio::Result::Failed);
+    const auto fields=evidence.Fields();
+    for(const char* part:{R"("weaponId":"abc")",R"("originalCueId":"789")",R"("bankResolved":true)",
+                          R"("bankResolved":null)",R"("bankResolved":false)",R"("weaponId":"def")",
+                          R"("maxEmitterDistanceM":8)",R"("processReady":1,"processPending":1)"})
+        if(fields.find(part)==std::string::npos)throw std::runtime_error("incomplete weapon audio status");
+}
 inline void Run(){
     auto check=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
     BodyStorage local{0x4580fab03b7eb9c0ULL,41},partner{0x212e1df85a0298ffULL,63};

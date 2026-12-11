@@ -578,3 +578,4 @@ PASS r381 Holdout row factors, capacity inputs, defaults and manager guards
 PASS r381 signed Holdout capability, legacy offer, agreement and expiry
 PASS r381 compiled Holdout authored rows, remaining capacity and lease loss
 PASS r381 same-boot role swap preserves the signed settings watermark and confirms the new host
+PASS r382 replica spatial cue selection and per-weapon sound process evidence

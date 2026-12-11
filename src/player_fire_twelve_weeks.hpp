@@ -6,6 +6,7 @@
 #include "tw_player_locator.hpp"
 #include "enemy_evaluation_fiber.hpp"
 #include "melee_audio.hpp"
+#include "player_shot_sound.hpp"
 #include <optional>
 
 namespace standalone::player_fire_twelve_weeks {
@@ -235,10 +236,7 @@ inline bool AuthoredMuzzle(Ptr gun,Ptr body,native_join::Body& pose){
 }
 // Only the signed replica's verified physical gun may use its player audio bank here. The
 // stock selector picks +0x68 for suppressed shots or the +0x58 ammo table for ordinary shots.
-inline Id ActualPlayerCue(Ptr gun,Id ammo,unsigned style){
-    using Settings=Ptr(__fastcall*)(Ptr);
-    Ptr settings{};__try{settings=reinterpret_cast<Settings>(mem::game+CueSettings.rva)(gun);}
-    __except(NR_FREEZE_FILTER(116, EXCEPTION_EXECUTE_HANDLER)){return 0;}
+inline Id PlayerCueFromSettings(Ptr settings,Id ammo,unsigned style){
     if(!settings)return 0;
     Id value{};
     if(style==3)return actor::Read(settings+0x68,value)?value:0;
@@ -252,6 +250,12 @@ inline Id ActualPlayerCue(Ptr gun,Id ammo,unsigned style){
     }
     return value;
 }
+inline Id ActualPlayerCue(Ptr gun,Id ammo,unsigned style){
+    using Settings=Ptr(__fastcall*)(Ptr);
+    Ptr settings{};__try{settings=reinterpret_cast<Settings>(mem::game+CueSettings.rva)(gun);}
+    __except(NR_FREEZE_FILTER(116, EXCEPTION_EXECUTE_HANDLER)){return 0;}
+    return PlayerCueFromSettings(settings,ammo,style);
+}
 inline std::optional<Id> AtConstructor(Ptr site,Ptr ownerHandle,Id original){
     if((site!=0x1184570&&site!=0x1184873)||!scopes.Any())return {};
     const auto* s=scopes.Current();
@@ -260,9 +264,12 @@ inline std::optional<Id> AtConstructor(Ptr site,Ptr ownerHandle,Id original){
     mem::Handle h{};
     if(!actor::Read(ownerHandle,h)||mem::Resolve(h)!=s->holder.gun)return {};
     const auto player=ActualPlayerCue(s->holder.gun,s->holder.ammo,s->holder.style);
-    if(!player)return original;
-    if(player!=original)++forcedCues;
-    return player;
+    const Id source=player?player:original;
+    const Id cue=player_shot_sound::ReplicaCue(source);
+    gunfire_audio::journal.Note({s->holder.weapon,source,cue,gunfire_audio::Route::ReplicaConstructor,
+        player?gunfire_audio::Bank::Selected:gunfire_audio::Bank::Missing,s->holder.style,original},gunfire_audio::Result::Selected);
+    if(player&&player!=original)++forcedCues;
+    return cue;
 }
 // Emit is downstream from the genuine gun report and upstream of projectile, hitscan and splash.
 // The stock enclosing 0xc68 caller explicitly ignores the return and proceeds with its art.
@@ -409,6 +416,9 @@ inline shot::Presentation Present(const shot::Event& e,const shot::BodyPair& bod
     FinishRequest(*g,latch);
     if(scope.entered){++submitted;RestoreWear(*g,wear);}
     const bool shown=entered&&Observed(scope);
+    gunfire_audio::journal.Note({e.cue,0,0,gunfire_audio::Route::Fire,gunfire_audio::Bank::Unknown,e.style},
+        scope.sound?gunfire_audio::Result::Ready:scope.pendingSound?gunfire_audio::Result::Pending:
+        scope.muzzle?gunfire_audio::Result::MuzzleOnly:gunfire_audio::Result::NoLayer);
     if(scope.entered)claim.Finish(*g,e,now,true,shown);
     if(!shown&&entered&&scope.pendingSound){
         attempt.entry=scope.pendingSound;attempt.generation=scope.pendingGeneration;
