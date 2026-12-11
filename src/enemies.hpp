@@ -840,11 +840,13 @@ inline std::string MotionStatus(){
     const bool following=configured&&!native_join::practiceProfile&&!link.host&&link.connected&&channel.HasBoundMotion(GetTickCount64(),host_motion::FreshUs/1000);
     const char* why=!configured?"explicit setting":native_join::practiceProfile?"practice mode":
         link.host?"host simulates its own actors":!link.connected?"waiting for peer":
-        !following?"peer has supplied no fresh bound motion":"fresh authenticated bound motion";
+        !following?"no fresh bound motion at status sampling time":"fresh authenticated bound motion";
     const char* effective=!configured?selected:following?"host":"local";
     std::lock_guard guard(motionSettingMutex);
     return std::string(",\"hostMotionTiming\":\"")+(matchedTiming.load()?"matched":"newest")+
         "\",\"hostMotionTimingActive\":"+(following?"true":"false")+
+        ",\"acceptedBoundMotionPackets\":"+std::to_string(channel.acceptedBoundMotion.load())+
+        ",\"acceptedHumanMotionPackets\":"+std::to_string(channel.acceptedHumanMotion.load())+
         ",\"humanHostMotion\":"+ (host_timing::humanAllStates.load()?"true":"false")+
         ",\"retiredHostMotionBlends\":{\"started\":"+std::to_string(host_timing::retired.started.load())+
         ",\"finished\":"+std::to_string(host_timing::retired.finished.load())+",\"cutShort\":"+std::to_string(host_timing::retired.cut.load())+

@@ -25,6 +25,7 @@ public:
     std::atomic<std::uint64_t> rejectForm{},rejectPeer{},rejectSession{},rejectLinkOff{},rejectLinkOld{},rejectRole{},rejectBoot{},rejectRun{},
         rejectEncounter{},rejectOfferOld{},rejectSample{};
     std::atomic<std::uint64_t> hitsQueued{},hitsQueueRefused{},hitsSent{},hitsReceived{},hitDuplicates{},hitInboxFull{};
+    std::atomic<std::uint64_t> acceptedBoundMotion{},acceptedHumanMotion{};
     void LinkState(Link link){AcquireSRWLockExclusive(&lock_);if(!link.Same(link_)){outgoing_={};incoming_={};peerAt_=offerSerial_=0;ClearHits();}
         else if(link_.connected!=link.connected||link_.enabled!=link.enabled||link_.host!=link.host){
             boundMotionAt_=humanRequestAt_=rootRequestAt_=rootRequestSerial_=0;++motionEpoch_;
@@ -129,7 +130,11 @@ public:
                 next.lookSinceSequence=sameLook?prior.lookSinceSequence:next.sequence;
                 next.lookSinceUs=sameLook?prior.lookSinceUs:(next.attack.episode?next.attack.capturedUs:next.capturedUs);
                 next.received=now;slot->sample=next;slot->at=now;slot->serial=p.serial;
-                if(Bound(p.kind)&&now>=next.age)boundMotionAt_=(std::max)(boundMotionAt_,now-next.age);
+                if(Bound(p.kind)){
+                    ++acceptedBoundMotion;
+                    if(p.kind==Kind::HumanMotion)++acceptedHumanMotion;
+                    if(now>=next.age)boundMotionAt_=(std::max)(boundMotionAt_,now-next.age);
+                }
             }else if(!slot)++capacityRejected;
         }
         // Duplicate/stale samples never renew either the entity or peer lease.

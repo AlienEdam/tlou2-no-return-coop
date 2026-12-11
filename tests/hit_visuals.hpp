@@ -309,6 +309,27 @@ inline void Candidates(){
         Check(c::OnStock(1,room,tick+1,group,nullptr,nullptr,&out,&source,stock,inspect)==&out&&
             hc::counts[n].captured==prior+1,"stock return and victim owner retained for each candidate");
     }
+    {
+        const auto group=hc::groups[0];
+        const auto refused=hc::counts[0].refused[hc::FrameUnknown].load();
+        s::Emitter emitter(17,group);s::fx::Particle out{};
+        auto inspect=[&](auto,auto epoch,auto g,auto,auto,bool& supported){
+            supported=false;
+            c::Place place{};place.epoch=epoch;place.group=g;place.world=attached.world;
+            place.located=place.liveParent=place.ownerKnown=true;place.ownerProvided=false;
+            return place;
+        };
+        auto stock=[&]{out=emitter.Handle(17);return &out;};
+        Check(c::OnStock(1,room,tick+1,group,nullptr,nullptr,&out,&source,stock,inspect,
+                         {s::fx::ImpactSpawnReturn,90})==&out,"refused spray returns the stock emitter");
+        const auto json=standalone::hit_spray_refusals::journal.Json();
+        Check(hc::counts[0].refused[hc::FrameUnknown]==refused+1&&
+            json.find("\"ticket\":"+std::to_string(ticket)+",\"callerRva\":"+std::to_string(s::fx::ImpactSpawnReturn)+
+                ",\"stockLine\":90,\"joint\":0,\"liveParent\":true,\"atImpact\":true,\"ownerProvided\":false")!=std::string::npos&&
+            json.find("\"bound\":false,\"relative\":false,\"victimLive\":null")!=std::string::npos,
+            "spray refusal retains actual caller, impact and null owner at the decision");
+        std::puts("PASS r394 refused spray records the frame predicates for the same physical hit");
+    }
     v::owner.Hit(8136,src.scope,d::A,8124,{50,30});v::owner.End(8136,tick+1);v::owner.Seal(tick+48);
     auto flight=Send(v::channel,tick+49);Check(flight.size()==4,"three actual stock witnesses accompany one unchanged main record");
     v::channel.Set({},false,tick+50);
