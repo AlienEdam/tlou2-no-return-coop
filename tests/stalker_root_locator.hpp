@@ -27,6 +27,7 @@ inline void Run(unsigned kind=2){
     using Kind=standalone::infected_archetype::Kind;
     const auto config=std::filesystem::temp_directory_path()/(L"r330-root-"+std::to_wstring(GetCurrentProcessId())+L".ini");
     {std::ofstream empty(config);empty<<"[NoReturnStandalone]\n";}
+    WritePrivateProfileStringW(L"NoReturnStandalone",L"HumanHostMotion",L"0",config.c_str());
     en::ReadRootLocatorOption(config.c_str());
     Require(en::requestHostMotion&&en::copyMotion==standalone::ordinary_locator::CopyMotion::Host,"missing mode selects host");
     Require(!en::matchedTiming&&!standalone::host_timing::readClock.load()&&en::MotionStatus().find("\"hostMotionTiming\":\"newest\"")!=std::string::npos,"default host timing uses the archived path");

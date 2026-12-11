@@ -91,7 +91,7 @@ public:
         if(r->parts.size()>=MaxComponents){r->overflow=true;return enemy_wounds::CaptureResult{0,"stock component capacity exceeded"};}
         r->parts.push_back(c);return enemy_wounds::CaptureResult{0,"stock component retained on physical hit",true,unsigned(r->parts.size())};
     }
-    struct Binding {Id ticket{};Body shooter{},victim{};};
+    struct Binding {Id ticket{};Body shooter{},victim{};bool atImpact{};};
     Binding CandidateBinding(Id group,hits::Scope scope,Vec world,Body ownerBody,Id now,Id trace=0,Id ticket=0,Body frameBody={}){
         std::unique_lock lock(mutex_,std::try_to_lock);
         if(!lock){hit_candidates::Refuse(group,hit_candidates::Busy);return {};}
@@ -108,7 +108,7 @@ public:
             if(!(squared<=limit)&&!(squared<=4.f&&CompanionAtImpact(row.ticket,now,group,c.point)))continue;
             if(ownerBody&&!knownOwner){foreignOwner=true;continue;}
             if(match.ticket){hit_candidates::Refuse(group,hit_candidates::Ambiguous);return {};}
-            match={row.ticket,c.shooter,c.victim};
+            match={row.ticket,c.shooter,c.victim,squared<=.0001f};
         }
         if(!match.ticket&&(window||trace||ticket))hit_candidates::Refuse(group,foreignOwner?hit_candidates::OwnerUnknown:hit_candidates::Unbound);
         return match;

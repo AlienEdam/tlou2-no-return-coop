@@ -116,7 +116,8 @@ inline constexpr Id Width=Sid("nr-encounter-row-factor"),Limit=Sid("nr-encounter
 inline constexpr Id Marker=Sid("nr-encounter-authored-marker"),BeginGroup=Sid("nr-assault-scale-begin"),EndGroup=Sid("nr-assault-scale-end");
 inline constexpr Id RecheckCap=Sid("nr-hunted-recheck-cap"),CapFactor=Sid("nr-hunted-cap-factor"),
                     Admit=Sid("nr-hunted-reinforcement-admission");
-inline constexpr std::array Commands{Width,Limit,Token,Continue,Near,Rate,Cap,Tick,Boss,ResetBoss,Secondary,Marker,BeginGroup,EndGroup,RecheckCap,CapFactor,Admit};
+inline constexpr Id HoldoutTarget=Sid("nr-holdout-stock-target"),HoldoutGroup=Sid("nr-holdout-group-size");
+inline constexpr std::array Commands{HoldoutTarget,HoldoutGroup,Width,Limit,Token,Continue,Near,Rate,Cap,Tick,Boss,ResetBoss,Secondary,Marker,BeginGroup,EndGroup,RecheckCap,CapFactor,Admit};
 inline float Float(Id bits){return std::bit_cast<float>(static_cast<std::uint32_t>(bits));}
 inline HuntedClock clock;
 inline std::mutex clockLock,bossLock;
@@ -176,7 +177,13 @@ struct Lease {
     std::mutex lock;
     Settings settings{};
     Id until{};
-    void Set(Settings s,Id expiry){std::lock_guard g(lock);settings=s;until=expiry;}
+    bool scaleHoldoutGoal{};
+    void Set(Settings s,Id expiry,bool goal=false){std::lock_guard g(lock);settings=s;until=expiry;scaleHoldoutGoal=goal;}
+    Id HoldoutGoal(Id stock,Id now){
+        std::lock_guard g(lock);
+        if(stock>INT_MAX||!scaleHoldoutGoal||!CanApplyRules()||now>=until||settings.holdout<=1)return 0;
+        return (std::min)(stock*settings.holdout,Id{wave_spawns::Capacity});
+    }
     Settings At(Id now){std::lock_guard g(lock);return CanApplyRules()&&until&&now<until?settings:Settings{};}
 };
 struct RuleFailure {

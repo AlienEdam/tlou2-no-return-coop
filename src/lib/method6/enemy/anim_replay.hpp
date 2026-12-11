@@ -490,7 +490,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     if((ticket.gate&&!admission)||(guardedTwin&&(!receiver.Live(copyAddress,binding)||receiver.input.load()==RigInput::Different))){
         Note(slot,false);return 0;
     }
-    const auto nativeMelee=[&]{return twin&&!epoch&&replaceNative&&NativeMeleeJob(slot,copyAddress,binding,nowMs);};
+    const auto nativeMelee=[&]{return twin&&(!epoch||standalone::host_timing::humanAllStates.load())&&replaceNative&&NativeMeleeJob(slot,copyAddress,binding,nowMs);};
     if(nativeMelee()){Note(slot,false);pf::Path(pf::Scripted);return 0;}
     const bool enemyHold=enemy&&replaceNative&&binding&&copyAddress&&(!epoch||humans.load(std::memory_order_relaxed));
     auto& cached=enemy?enemyLastGood[slot]:lastGood;
@@ -605,7 +605,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     auto* layerTrace=twin&&epoch?standalone::human_layers::tracing.Get():nullptr;
     if(layerTrace&&layerTrace->actor!=copyAddress)layerTrace=nullptr;
     namespace hc=standalone::human_clip;
-    const bool humanCopy=twin&&epoch,stockHuman=humanCopy&&hc::stockMode.load(std::memory_order_relaxed);
+    const bool humanCopy=twin&&epoch,stockHuman=humanCopy&&(hc::stockMode.load(std::memory_order_relaxed)||standalone::host_timing::humanAllStates.load());
     const auto liveHuman=[&]{
         std::uint64_t look{};std::uintptr_t instance{},current{},currentHierarchy{};
         return captureBindings[slot].load()==binding&&receiver.Live(copyAddress,binding)&&

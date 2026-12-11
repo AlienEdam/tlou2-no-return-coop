@@ -9,7 +9,7 @@ struct Place {
     Body body{},owner{};
     Pose world{},local{};
     bool located{},relative{},ownerKnown{};
-    hit_visuals::Key hit{};Id start{};bool ownerProvided{true};
+    hit_visuals::Key hit{};Id start{};bool ownerProvided{true};bool liveParent{};
 };
 struct Observing {
     hit_visuals::Key hit;Body victim;Id start;
@@ -110,6 +110,7 @@ inline Place Inspect(Ptr base,Id epoch,Id group,const Frame* frame,const Particl
     if(p.located&&!supported){
         Id key{};Ptr actor{};
         const Ptr row=identity::Read(address+8,key)?skin::Transform(base,key):0;
+        p.liveParent=row!=0;
         if(row&&identity::Read(row+0x68,actor)){
             p.joint=skin::JointName(base,actor,row);
             supported=p.joint&&Localize(base,identity::BodyOf(actor),p);
@@ -117,8 +118,15 @@ inline Place Inspect(Ptr base,Id epoch,Id group,const Frame* frame,const Particl
     }
     return p;
 }
+// Only the pinned attached impact producer supplies a portable instantaneous world pose.
+template<class ToLocal> bool BindFrame(Ptr base,Place& p,const Binding& hit,bool supported,bool attachedImpact,ToLocal localize){
+    if(p.relative)return supported&&p.body==hit.victim;
+    const bool portable=attachedImpact&&p.liveParent&&!p.joint&&hit.atImpact&&
+        p.ownerProvided&&p.ownerKnown&&!p.owner;
+    return p.located&&(supported||portable)&&localize(base,hit.victim,p);
+}
 template<class Stock,class InspectFrame> Particle* OnStock(Ptr base,hit_visuals::Room room,Id now,Id group,const Frame* frame,
-        const Particle* owner,Particle* out,const Source* src,Stock stock,InspectFrame inspect){
+        const Particle* owner,Particle* out,const Source* src,Stock stock,InspectFrame inspect,bool attachedImpact=false){
     const DWORD incoming=GetLastError();
     bool supported=false;auto p=inspect(base,room.generation,group,frame,owner,supported);
     const auto* observer=Observing::current.Get();
@@ -131,7 +139,7 @@ template<class Stock,class InspectFrame> Particle* OnStock(Ptr base,hit_visuals:
             {p.world.point[0],p.world.point[1],p.world.point[2]},p.owner,now,
             src?src->trace:0,src?src->pellet:0,p.body);
     }
-    if(hit.ticket&&!p.relative)supported=supported&&Localize(base,hit.victim,p);
+    if(hit.ticket)supported=BindFrame(base,p,hit,supported,attachedImpact,Localize);
     if(!hit.ticket&&!p.relative){
         auto target=src&&src->victim?identity::BodyOf(src->victim):Body{};
         if(target&&supported)Localize(base,target,p);

@@ -426,6 +426,14 @@ inline void HoldAndSelection(){
     Check(g::MeasureReach(helper,enemy)==g::Reach::Contact,"PC1 press 14 faces the displayed runner within one metre");
 }
 inline void HostPress(){
+    // The same helper and the same guest-sampled axis isolate the placement term at press 3.
+    const g::Pose holdoutHelper{{-129.296f,-21.7134f,639.191f,1},{0,-.568223f,0,.822874f}};
+    g::Pose grabber{{-129.969f,-21.7226f,639.248f,1},{0,-.287641f,0,.957738f}};
+    Check(g::StockPressReach(holdoutHelper,grabber)==g::Reach::Contact,"recorded guest approach clears facing");
+    grabber.position={-129.766f,-21.7156f,638.800f,1};
+    Check(g::StockPressReach(holdoutHelper,grabber)==g::Reach::Behind&&g::ApproachProjection(holdoutHelper,grabber)<0,
+          "host position alone crosses the facing boundary with the guest axis held fixed");
+    std::puts("PASS r387 rescue replay distinguishes facing from distance at the signed press");
     // PC1 button-edge helper pose and the same LAN decision-frame infected pose.
     const g::Pose helper1{{1108.27f,-9.75f,179.938f,1},{0,.314738f,0,.949179f}};
     const g::Pose enemy1{{1108.02209f,-9.67683411f,181.189941f,1},{0,.575695753f,0,.817664087f}};

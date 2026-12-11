@@ -183,7 +183,7 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
         tw_trace::Pose rig{},body{};
         if(animation::TraceSkeleton(actor,rig)){
             d.rig=ordinary_transition::Position(rig.position);
-            if(!s.host&&(!human||enemies::humanFreeMotion.load()))drawnRoot=host_motion::Pose{*d.rig,rig.rotation};
+            if(!s.host&&(!human||host_timing::humanEnabled.load()))drawnRoot=host_motion::Pose{*d.rig,rig.rotation};
             {
                 const auto& q=rig.rotation;
                 if(human&&human_melee_trace::enabled.load(std::memory_order_relaxed))d.humanTraceRotation=q;
@@ -241,7 +241,7 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
             }
         }
         if(human&&human_state::enabled.load(std::memory_order_relaxed))d.layers=human_job::Draw(d,b.scope,now);
-        if(human&&!s.host&&enemies::humanFreeMotion.load())enemies::host_root::Draw(row,d,drawnRoot?&*drawnRoot:nullptr);
+        if(human&&!s.host&&host_timing::humanEnabled.load())enemies::host_root::Draw(row,d,drawnRoot?&*drawnRoot:nullptr);
         enemy_motion::journal.Observe(d,human&&row.killed);
     }
     else{

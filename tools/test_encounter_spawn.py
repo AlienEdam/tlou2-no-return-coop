@@ -32,6 +32,8 @@ class Entry(Vm):
         self.selecting = False
         self.stock = stock
         self.deliveries = []
+        self.kill_targets = []
+        self.goal = 12
 
     def stock_call(self, name, args):
         saved = self.reg
@@ -43,6 +45,14 @@ class Entry(Vm):
             self.reg = saved
 
     def call(self, name, args):
+        if name == sid("get-int32"):
+            assert self.group == sid("player-spawn-points-defense")
+            assert args == [sid("defense-target-kills-for-complete"), SELF]
+            return self.goal
+        if name == sid("set-int32"):
+            assert args == [sid("defense-target-kills-for-complete"), 24, SELF]
+            self.goal = args[1]
+            return 0
         if name == sid("get-symbol"):
             assert args == [FIELD, SELF]
             return self.marker
@@ -65,6 +75,9 @@ class Entry(Vm):
             return tuple(args)
         elif name == sid("send-event"):
             cmd, *values = args
+            if cmd == sid("nr-holdout-stock-target"):
+                self.kill_targets.append(values)
+                return values[0] * 2 if self.negotiated else 0
             if cmd == sid("teleport-player"):
                 assert values[0] == PLAYER and values[1][0] == 18
                 self.deliveries.append(values[1][1])
@@ -132,6 +145,8 @@ def main(output, fixtures, retail):
                 vm.run(selector, 0)
                 vm.selecting = False
             vm.run(entry, 0)
+            assert vm.kill_targets == ([[12]] if name == "ss-prep-defense-manager" else [])
+            assert vm.goal == (24 if negotiated and name == "ss-prep-defense-manager" else 12)
             assert len(vm.intros) == int(boss)
             assert vm.deliveries == [LOCAL_FRAME if path == "floor" else 0x50000 for path, _ in vm.moves]
             return vm

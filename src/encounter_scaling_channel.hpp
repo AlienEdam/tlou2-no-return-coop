@@ -13,10 +13,11 @@ class Channel {
     Pair pair_{};
     Settings chosen_{};
     Id sent_{},seen_{},received_{},lastSend_{},agreedAt_{};
-    bool offered_{},echoed_{},peerHoldout_{};
+    bool offered_{},echoed_{},peerHoldout_{},peerHoldoutGoal_{};
     // Keep the same sequence range in both roles because Link preserves the replay watermark.
     // Only an authenticated guest echo advertises Holdout support.
     static constexpr Id HoldoutCapability=Id{1}<<63;
+    static constexpr Id HoldoutGoalCapability=Id{1}<<62;
     Id repliedTo_{},peerBoot_{};
     bool localCap_{true},peerCap_{};
     const char* admission_{"no pairing"};
@@ -29,7 +30,7 @@ public:
             const Id peer=p.localHost?p.guest:p.host;
             if(peer!=peerBoot_){
                 peerBoot_=peer;
-                peerHoldout_=false;
+                peerHoldout_=peerHoldoutGoal_=false;
                 seen_=0;
             }
             if(p.localHost&&!peerHoldout_)local.holdout=1;
@@ -57,6 +58,7 @@ public:
     }
     Id Expiry(Id now)const{return pair_&&agreedAt_&&now>=agreedAt_&&now-agreedAt_<LeaseMs?agreedAt_+LeaseMs:0;}
     Settings Current(Id now)const{return Expiry(now)?chosen_:Settings{};}
+    bool HoldoutGoalAgreed(Id now)const{return Expiry(now)&&peerHoldoutGoal_;}
     static constexpr unsigned Bytes=48;
     static constexpr std::uint32_t Magic=0x314d4345; // ECM1
     template<class Send> void SendDue(const encounter_join::Signer& signer,Id now,Send send){
@@ -73,7 +75,7 @@ public:
         unsigned at{};
         auto put=[&](Id n,unsigned count){for(unsigned i=0;i<count;++i)wire[at++]=static_cast<std::uint8_t>(n>>(8*i));};
         put(Magic,4);put(phase,4);
-        put(pair_.host,8);put(pair_.guest,8);put(pair_.rules,8);put(++sent_|HoldoutCapability,8);put(Pack(chosen_),8);
+        put(pair_.host,8);put(pair_.guest,8);put(pair_.rules,8);put(++sent_|HoldoutCapability|HoldoutGoalCapability,8);put(Pack(chosen_),8);
         auto mac=signer.ExtensionMac(std::span(wire).first(Bytes));
         std::copy(mac.begin(),mac.end(),wire.begin()+Bytes);
         lastSend_=now;
@@ -100,6 +102,7 @@ public:
             offered_=true;echoed_=false;
         }else agreedAt_=now;
         if(phase==2&&(seq&HoldoutCapability))peerHoldout_=true;
+        peerHoldoutGoal_=(seq&HoldoutGoalCapability)!=0;
         seen_=seq;received_=now;chosen_=s;
         exchange_.hostValues=s;exchange_.hostKnown=true;exchange_.phases[phase-1].Note(now,s,pair_.rules);
         return true;

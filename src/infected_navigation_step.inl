@@ -304,7 +304,7 @@ inline RootPose* InfectedNavigationStepImplementation(RootPose* out,std::uintptr
                     if(!current())return false;
                     host_root::Proposal(body,*out);CommitNavigation(out,secondary,actor,pose);return true;
                 });
-            if(wrote||!body.human)return result;
+            if(wrote||!body.human||host_timing::humanAllStates.load())return result;
         }
     }
     if(guest&&copyMotion.load(std::memory_order_relaxed)==ordinary_locator::CopyMotion::Puppet){

@@ -62,7 +62,11 @@ inline void Roster(Code c){
     c.Mode(28);c.Event(es::Width,25,{28});
     auto ordinary=c.JumpTo(IfNot,25);
     c.Event(es::Token,27);c.Event(es::BeginGroup,35,{28});c.Event(es::Limit,24,{23,25});
-    c.Here(ordinary);c.Resume(160,stock);
+    c.Here(ordinary);
+    c.Op(U16,29,2);c.Op(Equal,29,28,29);
+    auto otherMode=c.JumpTo(IfNot,29);
+    c.Event(es::HoldoutGroup,29,{23,25,24});
+    c.Here(otherMode);c.Resume(160,stock);
     // Both arrays are indexed by the same original row on every pass. Retail
     // still runs its complete constructor, both appends and combat setup per actor.
     c.body[189]=Ins(32,8,8,24);

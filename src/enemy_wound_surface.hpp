@@ -262,7 +262,8 @@ inline Particle* __fastcall SpawnHook(Ptr manager,Particle* out,const Frame* fra
     const auto direct=[&]{
         if(!room.generation)return stock();
         SetLastError(incoming);
-        return candidate::OnStock(base,room,candidateClock(),group,frame,owner,out,active,stock,candidate::Inspect);
+        return candidate::OnStock(base,room,candidateClock(),group,frame,owner,out,active,stock,candidate::Inspect,
+            returnSite==base+ImpactSpawnReturn&&line==90);
     };
     const auto* physical=gunshot_trace::active.Get();
     if((active&&!active->peer&&(active->trace||active->pellet))||physical){

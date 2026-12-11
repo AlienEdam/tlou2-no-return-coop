@@ -11,14 +11,15 @@ using Id=std::uint64_t;
 using encounter_start::Sid;
 enum class Event : unsigned { Encounter, DirectorSuccess, Complete, Credited, PlayerDied, ObjectiveFailed,
     RunFailed, Abandoned, Score, Statistics, PostFlow, Retirement, Removed, Hideout, Returned,
-    CompleteBanner, FailedBanner, FirstReturnBanner, NpcDied, Count };
+    CompleteBanner, FailedBanner, FirstReturnBanner, NpcDied, AllWavesCompleted, Count };
 inline constexpr std::array Names{"encounter", "assault success", "encounter complete", "credited encounter",
     "player died", "player encounter failed", "run failed", "run abandoned", "encounter score",
     "statistics page", "post flow complete", "partner retirement", "partner removed", "hideout entry",
-    "returned partner", "complete banner", "failed banner", "first return banner", "npc died"};
+    "returned partner", "complete banner", "failed banner", "first return banner", "npc died", "all waves completed"};
 static_assert(Names.size()==static_cast<std::size_t>(Event::Count));
 inline Event Message(Id sid){
     switch(sid){
+    case Sid("all-waves-completed"):return Event::AllWavesCompleted;
     case Sid("encounter-complete"):return Event::Complete;
     case Sid("rogue-encounter-complete"):return Event::Credited;
     case Sid("rogue-run-failed"):return Event::RunFailed;

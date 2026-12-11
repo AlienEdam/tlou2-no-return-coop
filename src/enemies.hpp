@@ -651,7 +651,7 @@ using HumanStance=nr_enemy::HumanStance;
 inline HumanStance HumanStanceAt(unsigned slot,std::uintptr_t actor,std::uint64_t scope,std::uint64_t id,
                                 unsigned generation,std::uint64_t now,bool leasedFollower=false);
 inline void CaptureHostMotion(const enemy_animation::Map& map,const RootPose& root,std::uint64_t now,std::uint32_t us,
-                              const nr_enemy::AttackRoot& attack){
+                              const nr_enemy::AttackRoot& attack,bool deathHandoff=false){
     const auto link=channel.Raw();
     if(!link.host||!link.Fresh(now)||map.scope!=scopeVersion.load())return;
     nr_enemy::Sample sample{};sample.hostBoot=link.hostBoot;sample.joinBoot=link.joinBoot;sample.run=link.run;
@@ -659,7 +659,8 @@ inline void CaptureHostMotion(const enemy_animation::Map& map,const RootPose& ro
     sample.sequence=++hostRootSequence;sample.capturedUs=us;sample.poseReady=true;sample.attack=attack;
     sample.sourceId=map.id;sample.targetId=map.peerId;sample.sourceGeneration=map.generation;
     if(channel.WantsBoundMotion(now))sample.sourceSkeleton=r97_commands::ReceiverSkeleton(map.actor);
-    if(channel.WantsHumanMotion(now)){
+    if(deathHandoff)sample.humanStance=HumanStance::Protected;
+    else if(channel.WantsHumanMotion(now)){
         nr_enemy::View view{};
         if(book.TryLocal(map.id,view)&&view.key.spawner==map.spawner&&view.key.occurrence==map.occurrence&&view.peerId==map.peerId)
             sample.humanStance=HumanStanceAt(view.slot,map.actor,map.scope,map.id,map.generation,now);
@@ -844,6 +845,7 @@ inline std::string MotionStatus(){
     std::lock_guard guard(motionSettingMutex);
     return std::string(",\"hostMotionTiming\":\"")+(matchedTiming.load()?"matched":"newest")+
         "\",\"hostMotionTimingActive\":"+(following?"true":"false")+
+        ",\"humanHostMotion\":"+ (host_timing::humanAllStates.load()?"true":"false")+
         ",\"retiredHostMotionBlends\":{\"started\":"+std::to_string(host_timing::retired.started.load())+
         ",\"finished\":"+std::to_string(host_timing::retired.finished.load())+",\"cutShort\":"+std::to_string(host_timing::retired.cut.load())+
         ",\"largeCorrections\":"+std::to_string(host_timing::retired.large.load())+",\"missingRig\":"+std::to_string(host_timing::retired.missing.load())+
@@ -859,6 +861,7 @@ inline void AnimationRefusal(std::uint64_t,std::uint64_t,unsigned,std::uint64_t,
 inline void Offer(std::uint64_t,std::uint64_t,unsigned,std::uint64_t,std::uint64_t,std::uint64_t,bool,bool);
 }
 namespace host_root {
+inline bool NativeHumanStage(std::uintptr_t,host_motion::Time,unsigned);
 inline host_motion::Time ReplayClock(std::uintptr_t,host_motion::Time,unsigned);
 inline void Shown(host_motion::Time,host_motion::Time,unsigned,host_motion::Time,host_motion::Time,unsigned,host_motion::Time,std::uint32_t);
 inline void ClipStored(host_motion::Time,host_motion::Time,unsigned,host_motion::Time,host_motion::Time,unsigned,host_motion::Time,host_motion::Time,std::uint32_t);
@@ -892,10 +895,13 @@ inline void ReadRootLocatorOption(const wchar_t* ini){
     matchedTiming.store(matched);
     humanFreeMotion=matched&&mode==M::Host&&GetPrivateProfileIntW(L"NoReturnStandalone",L"HumanFreeMotion",0,ini)==1;
     traceHumanStance=GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceHumanStance",1,ini)==1;
-    host_timing::humanEnabled=humanFreeMotion.load();
-    host_timing::readClock.store(matched&&mode==M::Host?&host_root::ReplayClock:nullptr);
-    host_timing::drawStamp.store(matched&&mode==M::Host?&host_root::Shown:nullptr);
-    host_timing::storeStamp.store(matched&&mode==M::Host?&host_root::ClipStored:nullptr);
+    const bool allHumans=mode==M::Host&&GetPrivateProfileIntW(L"NoReturnStandalone",L"HumanHostMotion",1,ini)==1;
+    host_timing::humanAllStates=allHumans;
+    host_timing::humanEnabled=allHumans||humanFreeMotion.load();
+    host_timing::nativeHumanJob.store(allHumans?&host_root::NativeHumanStage:nullptr);
+    host_timing::readClock.store((matched||allHumans)&&mode==M::Host?&host_root::ReplayClock:nullptr);
+    host_timing::drawStamp.store((matched||allHumans)&&mode==M::Host?&host_root::Shown:nullptr);
+    host_timing::storeStamp.store((matched||allHumans)&&mode==M::Host?&host_root::ClipStored:nullptr);
     host_motion::refused.store(mode==M::Host?&host_root::AnimationRefusal:nullptr);
     host_motion::offered.store(mode==M::Host?&host_root::Offer:nullptr);
 }
@@ -1145,9 +1151,12 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
         host_root::Body body{};enemy_animation::Map resolved{};
         return host_root::ForActor(map.actor,body,resolved)&&resolved.actor&&host_root::Present(body,resolved,now);
     }
-    if(!setterProposal&&humanFreeMotion.load()&&enemy_animation::Family(map.actor)==2){
+    if(!setterProposal&&host_timing::humanEnabled.load()&&enemy_animation::Family(map.actor)==2){
         host_root::Body body{};enemy_animation::Map bound{};
-        if(host_root::ForActor(map.actor,body,bound)&&body.human&&bound.actor&&host_root::Present(body,bound,now))return true;
+        if(host_root::ForActor(map.actor,body,bound)&&body.human&&bound.actor){
+            const bool wrote=host_root::Present(body,bound,now);
+            if(wrote||host_timing::humanAllStates.load())return wrote;
+        }
     }
     if(copyMotion.load(std::memory_order_relaxed)==ordinary_locator::CopyMotion::Puppet){
         const auto kind=infected_archetype::registry.Find(map.spawner);
@@ -1826,7 +1835,21 @@ inline void CaptureHost(nr_enemy::Adapter& native,const nr_enemy::Link& link,std
     unsigned count{};guest_combat::HostReach::Source partner{};bool sampledPartner{};
     for(unsigned slot=0;slot<encounter_join::MaxEnemies;++slot){
         const auto view=book.TrialAt(slot);
-        if(!view.key||!view.alive||view.friendly)continue;
+        if(!view.key||view.friendly)continue;
+        if(!view.alive){
+            if(host_timing::humanAllStates.load()&&view.killed&&view.paired&&view.peerAlive&&view.observedHostGeneration&&
+               channel.WantsHumanMotion(now)){
+                const auto binding=native.RootIdentity(view.key.id);
+                const auto map=enemy_animation::Mapping(binding,view.key,scope,view.peerId);
+                RootPose pose{};
+                if(map.handle&&map.id==view.key.id&&map.generation==view.observedHostGeneration&&
+                   enemy_animation::Family(map.actor)==2&&enemy_death::retail::ReadBound(base,map.actor,map.id,map.generation)==enemy_death::Life::Dead&&
+                   enemy_animation::ReadRoot(map.actor,pose)&&guest_combat::Identify(map.actor).Matches(map.actor)&&
+                   native_join::native::Resolve({map.handle,map.generation,0})==map.actor)
+                    CaptureHostMotion(map,pose,now,static_cast<std::uint32_t>(enemy_animation::Micros()),{},true);
+            }
+            continue;
+        }
         if(view.paired&&!view.peerAlive){
             // The guest's dead roster row can precede its independent kill message.
             // Keep the exact host binding available to identify a duplicate physical hit.
@@ -1841,11 +1864,12 @@ inline void CaptureHost(nr_enemy::Adapter& native,const nr_enemy::Link& link,std
         }
         const auto reading=native.Read(view.key.id);
         if(!reading.valid){
-            if(view.paired&&view.peerId&&channel.WantsBoundMotion(now)&&infected_archetype::OrdinaryRoot(infected_archetype::registry.Find(view.key.spawner))){
+            if(view.paired&&view.peerId&&channel.WantsBoundMotion(now)){
                 const auto binding=native.RootIdentity(view.key.id);
                 const auto map=enemy_animation::Mapping(binding,view.key,scope,view.peerId);
                 RootPose pose{};
-                if(binding.id==view.key.id&&map.handle&&enemy_animation::ReadRoot(map.actor,pose)&&
+                if(binding.id==view.key.id&&map.handle&&(infected_archetype::OrdinaryRoot(infected_archetype::registry.Find(view.key.spawner))||
+                   (host_timing::humanAllStates.load()&&channel.WantsHumanMotion(now)&&enemy_animation::Family(map.actor)==2))&&enemy_animation::ReadRoot(map.actor,pose)&&
                    native_join::native::Resolve({map.handle,map.generation,0})==map.actor&&guest_combat::Identify(map.actor).id==map.id)
                     CaptureHostMotion(map,pose,now,static_cast<std::uint32_t>(enemy_animation::Micros()),{});
             }
@@ -2097,7 +2121,7 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
         }else deathRoster.Clear();
         if(active&&authority&&!native_join::practiceProfile){
             for(auto& job:std::span(jobs).first(mapped)){
-                if(job.human)continue;
+                if(job.human&&!host_timing::humanAllStates.load())continue;
                 const auto nativeId=guest_combat::Identify(job.actor);
                 if(nativeId.id==job.id&&nativeId.handle.generation==job.generation)job.nativeHandle=nativeId.handle.slot;
                 job.waitForPeer=!job.peerId||!job.room||!job.nativeHandle;

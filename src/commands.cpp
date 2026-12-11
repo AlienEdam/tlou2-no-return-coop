@@ -371,6 +371,11 @@ unsigned ReceiverSkeleton(std::uintptr_t actor){return nr_replay::ProbeTwinSkele
 bool Install(std::uintptr_t game){
     if(!nr_census::Install(game,true))return false;
     nr_replay::nativeInfectedJob.store(+[](unsigned slot,std::uintptr_t actor,std::uint64_t binding){
+        const auto& identity=visible[slot];
+        if(identity.epoch.load()==binding&&identity.ordinaryHuman&&!identity.episode){
+            const auto owns=host_timing::nativeHumanJob.load(std::memory_order_acquire);
+            return owns&&owns(actor,identity.id,identity.generation)&&identity.epoch.load()==binding;
+        }
         const auto check=nativeVictimPose.load(std::memory_order_acquire);
         const auto& v=visible[slot];
         return check&&binding&&v.epoch.load(std::memory_order_acquire)==binding&&v.ordinaryVictim&&!v.episode&&
@@ -646,7 +651,7 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase){
             }
         }
         const bool held=actor.deathEpoch!=0;
-        if(actor.human&&human_clip::stockMode.load(std::memory_order_relaxed)){
+        if(actor.human&&(human_clip::stockMode.load(std::memory_order_relaxed)||host_timing::humanAllStates.load())){
             auto& receiver=nr_replay::twinReceivers[slot];
             if(ordinaryGuest&&actor.ordinaryTwin&&!actor.waitForPeer&&!held){
                 receiver.id=actor.id;receiver.generation=actor.generation;
