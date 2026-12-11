@@ -1,5 +1,7 @@
 # Status
 
+The r377 LAN host stopped in the melee camera while constructing a natural continuation. The camera could not find its requested player among the action participants. The freeze helper records the requested player, ordered handles and four registered rows from that worker after a matching null-read fault. The cause of the missing registration remains open.
+
 With `RescueHostDecides=1` on both peers, the host checks a reserved rescue press against the helper’s signed pose and the stock rescue rules. With `GrabKillRelay=1` on the host, a numbered notice can settle a returned lethal guest shot whose health and debit counters stayed unchanged. Both options default to zero. The recorded press and headshot have offline replay coverage. Three-role rescue playback and paired death credit await LAN play.
 
 Partner clip misses are listed in partnerMissingClipDetails with source and receiving skeletons, package, available signed move or episode and the held and recovered draw counts. PartnerClipResolve=1 retries ordinary body misses on the displayed partner tables with source and hierarchy checks. Its default is 0. The human melee trace counts watched begin and alignment entries during stock selection. The effect in paired play remains open.

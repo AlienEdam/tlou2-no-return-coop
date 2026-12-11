@@ -1,4 +1,5 @@
 #define NR_HUMAN_MELEE_TIMING
+#include "camera_fault_sample.hpp"
 #include <winsock2.h>
 #include <iostream>
 #include <limits>
@@ -353,6 +354,7 @@ static void PartnerWaitDiagnostics() {
 #include "aim_bank_selection.hpp"
 
 static void TestPartnerAimFace(){
+    camera_fault_tests::Run();
     aim_bank_selection_tests::Run();
     aim_face_asset_tests::Run();
     aim_mask_tests::Units();
