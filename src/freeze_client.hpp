@@ -1,6 +1,7 @@
 #pragma once
 #include "freeze_telemetry.hpp"
 #include "partner_velocity.hpp"
+#include "ground_probe_origin.hpp"
 #include "fit_capture.hpp"
 #include "search_capture.hpp"
 #include <filesystem>
@@ -31,7 +32,8 @@ inline DWORD Start(const std::filesystem::path& folder,const std::filesystem::pa
         nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
     if(file==INVALID_HANDLE_VALUE)return GetLastError();
     const auto prefixBytes=partner_velocity::enabled.load()?sizeof(partner_velocity::Extended):sizeof(action_group::File);
-    const auto bytes=prefixBytes+(search_capture::fitVm?sizeof(fit_capture::Journal):0);
+    const auto originOffset=prefixBytes+(search_capture::fitVm?sizeof(fit_capture::Journal):0);
+    const auto bytes=originOffset+(partner_velocity::enabled.load()?sizeof(ground_probe::Journal):0);
     HANDLE mapping=CreateFileMappingW(file,nullptr,PAGE_READWRITE,0,static_cast<DWORD>(bytes),nullptr);
     DWORD error=mapping?0:GetLastError();
     CloseHandle(file);
@@ -44,6 +46,8 @@ inline DWORD Start(const std::filesystem::path& folder,const std::filesystem::pa
     if(partner_velocity::enabled.load()){
         auto* extended=::new(view) partner_velocity::Extended{};
         journalFile=&extended->original;
+        ground_probe::journal.store(::new(static_cast<char*>(view)+originOffset) ground_probe::Journal{},
+                                    std::memory_order_release);
         partner_velocity::plugin=reinterpret_cast<Word>(plugin);
         if(plugin)partner_velocity::pluginSize=reinterpret_cast<const IMAGE_NT_HEADERS*>(
             reinterpret_cast<Word>(plugin)+reinterpret_cast<const IMAGE_DOS_HEADER*>(plugin)->e_lfanew)->OptionalHeader.SizeOfImage;

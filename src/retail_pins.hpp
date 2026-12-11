@@ -13,6 +13,10 @@ inline constexpr pin_match::Pin FeatureFlag{"stock saved flag and override looku
 inline constexpr pin_match::Pin Wheel{"second long weapon selection requires long-gun-second-holster",0x1024ba3,0x23,0x54bd2166a8189ac2ULL};
 }
 namespace partner_probe {
+inline constexpr pin_match::Pin OriginGetter{"playable ground probe origin and its two source paths",0xda9770,0xf3,0xa272ed9e39661716ULL};
+inline constexpr std::uintptr_t WorldCall=0xda97e0, WorldTarget=0x133db30;
+inline constexpr std::uintptr_t FallbackCall=0xda984d, FallbackTarget=0x1b02610;
+inline constexpr std::uintptr_t OriginReturn=0x1b0a2a1;
 inline constexpr pin_match::Pin VelocityCall{"ground probe reads player-space velocity",0x1b0a0a9,6,0xbecad77fbef5dc50ULL};
 }
 namespace human_melee {

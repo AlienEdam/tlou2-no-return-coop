@@ -1,5 +1,6 @@
 #include "tw_player_locator.hpp"
 #include "partner_velocity.hpp"
+#include "ground_probe_origin.hpp"
 #include <intrin.h>
 #include <new>
 
@@ -18,7 +19,8 @@ inline constexpr Pin pins[]{
 extern "C" {
     void NR_SelectPinnedLocalLocator(const void* entry);
     void NrVelocityReset();void NrVelocitySet();void NrVelocityAdjust();void NrVelocityProbe();void NrVelocitySelector();
-    void* NrVelocityTargets[5]{};
+    void NrProbeWorld();void NrProbeFallback();
+    void* NrVelocityTargets[7]{};
 }
 struct WriterFrame {Journal* journal;W controller,prior;WriterFrame* enclosing;Row row;};
 inline thread_local WriterFrame* activeWriter{};
@@ -75,8 +77,24 @@ extern "C" void NrVelocityAfter(WriterFrame* f){
     activeWriter=f->enclosing;
     SetLastError(error);
 }
+extern "C" void NrProbeOriginInputs(W actor,W output,const float* position,const float* rotation,W caller){
+    if(caller==game+retail::partner_probe::OriginReturn)
+        ground_probe::Remember(actor,output,position,rotation);
+}
 extern "C" void NrVelocityRay(W actor,const Vec* consumed,const Vec* ray,float seconds){
-    const auto error=GetLastError();const auto id=who.load();
+    const auto error=GetLastError();
+    // The pinned caller keeps its consumed velocity, direction, request context,
+    // and start in this stack frame until the mesh submit returns.
+    const auto start=reinterpret_cast<W>(ray);
+    if(ground_probe::Outside(*ray)){
+        W slot{};unsigned generation{};Vec direction{};
+        std::memcpy(&slot,reinterpret_cast<const void*>(start-0x38),sizeof(slot));
+        std::memcpy(&generation,reinterpret_cast<const void*>(start-0x30),sizeof(generation));
+        std::memcpy(&direction,reinterpret_cast<const void*>(start-0x20),sizeof(direction));
+        ground_probe::Record(actor,start-0x1b0,slot,generation,*consumed,direction,*ray,seconds);
+    }
+    ground_probe::inputs={};
+    const auto id=who.load();
     if(auto* j=journal.load();j&&id.body==actor&&Current(id)){
         Row r=Start(id,Event::Probe,++calls);r.site=pins[5].rva;r.callerModule=1;r.caller=pins[5].rva;
         r.interval=std::bit_cast<unsigned>(seconds);r.fields|=Interval;
@@ -105,6 +123,10 @@ bool Prepare(W base){
     if(MH_CreateHook(reinterpret_cast<void*>(base+pins[0].rva),reinterpret_cast<void*>(&GetProbeVelocity),
                      reinterpret_cast<void**>(&stockGetter))!=MH_OK)return false;
     if(!enabled.load())return true;
+    namespace origin=retail::partner_probe;
+    if(!pin_match::Matches(base,origin::OriginGetter)){
+        MH_RemoveHook(reinterpret_cast<void*>(base+pins[0].rva));return false;
+    }
     readVec=[](W at,Vec& v){return mem::Read(at,v);};sameActor=Current;
     const std::array observers{&NrVelocityReset,&NrVelocitySet,&NrVelocityAdjust};
     unsigned registered=0;
@@ -115,13 +137,24 @@ bool Prepare(W base){
         if(registered==1)NR_SelectPinnedLocalLocator(nullptr);
         if(result!=MH_OK)break;
     }
-    NrVelocityTargets[3]=reinterpret_cast<void*>(base+pins[6].rva);
-    NrVelocityTargets[4]=reinterpret_cast<void*>(base+SelectTarget);
-    if(registered==3&&MH_CreateCallHook(reinterpret_cast<void*>(base+SelectCall),NrVelocityTargets[4],
-                                         reinterpret_cast<void*>(&NrVelocitySelector))==MH_OK){
-        if(MH_CreateCallHook(reinterpret_cast<void*>(base+pins[5].rva),NrVelocityTargets[3],
-                             reinterpret_cast<void*>(&NrVelocityProbe))==MH_OK)return true;
-        MH_RemoveHook(reinterpret_cast<void*>(base+SelectCall));
+    struct Call {W site,target;void (*observer)();unsigned slot;};
+    const std::array<Call,4> callsToObserve{{
+        {SelectCall,SelectTarget,&NrVelocitySelector,4},
+        {pins[5].rva,pins[6].rva,&NrVelocityProbe,3},
+        {origin::WorldCall,origin::WorldTarget,&NrProbeWorld,5},
+        {origin::FallbackCall,origin::FallbackTarget,&NrProbeFallback,6}
+    }};
+    if(registered==3){
+        size_t count=0;
+        for(const auto& call:callsToObserve){
+            auto* target=reinterpret_cast<void*>(base+call.target);
+            NrVelocityTargets[call.slot]=target;
+            if(MH_CreateCallHook(reinterpret_cast<void*>(base+call.site),target,
+                                 reinterpret_cast<void*>(call.observer))!=MH_OK)break;
+            ++count;
+        }
+        if(count==callsToObserve.size())return true;
+        while(count)MH_RemoveHook(reinterpret_cast<void*>(base+callsToObserve[--count].site));
     }
     MH_RemoveHook(reinterpret_cast<void*>(base+pins[0].rva));
     while(registered)MH_RemoveHook(reinterpret_cast<void*>(base+pins[registered--].rva));

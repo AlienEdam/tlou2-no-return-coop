@@ -30,6 +30,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
     melee_trace::workerThread=GetCurrentThreadId();
     freeze::Thread(freeze::Role::Network);
     NetCounters counters;
+    ground_probe::GuestWaveWatch guestFreeze;
     encounter_scaling::Channel scaling;
     std::uint64_t lastResourceSend{};
     std::uint64_t lastLootSend{};
@@ -89,6 +90,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
         const bool readPairing=join_flow::ReadPairing(&NoReturnJoinPairing,view);
         if(!readPairing||!view.paired)r21_combat_coordinator::admission.Clear();
         if(readPairing&&(!session||view.epoch!=epoch||role!=nextRole)) {
+            guestFreeze={};
             freeze::Encounter(0,now);
             host_hang::journal.SetEncounter(0,now);
             r21_combat_coordinator::admission.Clear();
@@ -190,10 +192,17 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
         const bool localHost=role==Role::Host;
         scaling.Record(encounter_scaling::history,{localHost?session->Boot():session->PeerBoot(),
             localHost?session->PeerBoot():session->Boot(),inEncounter?session->CurrentSeq():0u},localHost,now);
-        const auto hostEncounter=inEncounter&&role==Role::Host&&readPairing&&view.paired&&signer?
+        const auto captureScope=inEncounter&&readPairing&&view.paired&&signer?
             (static_cast<std::uint64_t>(epoch)<<32)|session->CurrentSeq():0;
-        if(readPairing||!inEncounter||role!=Role::Host){
-            freeze::Encounter(hostEncounter,now);
+        const auto hostEncounter=localHost?captureScope:0;
+        if(readPairing||!inEncounter||!localHost){
+            const auto guestEncounter=guestFreeze.Update(captureScope,!localHost&&partner_velocity::enabled,[&]{
+                const auto link=enemies::channel.Raw();
+                if(link.host||!link.connected||!link.enabled||link.hostBoot!=session->PeerBoot()||
+                   link.joinBoot!=session->Boot())return 0u;
+                return assault_director::director.Ordinal(enemies::WaveScope(link));
+            });
+            freeze::Encounter(localHost?hostEncounter:guestEncounter,now);
             host_hang::journal.SetEncounter(hostEncounter,now);
         }
         r21_combat_coordinator::admission.Observe(role==Role::Host,readPairing&&view.paired&&present,
