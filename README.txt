@@ -2,7 +2,14 @@ No Return Standalone @VERSION@
 
 Two-PC online co-op for No Return in The Last of Us Part II Remastered, PC version 1.6.10721.105.
 
-Both PCs now record more about human melee, rescue attempts, blood spray and the
+The partner's ground check now limits extreme speeds that caused crashes, and both
+PCs record missing partner animations. Three optional switches default to 0. Set
+PartnerClipResolve=1 to retry a missing animation on the partner. Set RescueHostDecides=1
+on both PCs to let the host decide rescues. Set GrabKillRelay=1 on the host to count a
+guest's lethal shot when the matching death notice arrives. With FinisherOwnsDeath=1,
+a verified finishing hit can settle the enemy's health once as its animation plays.
+
+Both PCs record details about human melee, rescue attempts, blood spray and the
 partner's pose. To try the finisher changes, set these switches in NoReturnStandalone.ini
 on both PCs. FinisherStageFirst=1 lets a matching finisher start before the enemy's death
 is settled. FinisherOwnsDeath=1 lets the victim's animation finish before a fallback

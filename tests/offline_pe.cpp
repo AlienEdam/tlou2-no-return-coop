@@ -292,6 +292,11 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
         if(registered(rva)!=enabled)return 88;
     for(const auto& p:standalone::retail::rescue_capture::EventCalls)if(registered(p.rva)!=enabled)return 88;
     if(!registered(0xdade90))return 94;
+    // The getter stays active in both modes. The three controller methods,
+    // selector call and ray submission belong to the optional writer trace.
+    constexpr std::array<std::uintptr_t,5> velocityTraceSites{
+        0x1d36370,0x1d379f0,0x1d37a00,0x1d37a10,0x1b0a471};
+    for(const auto rva:velocityTraceSites)if(registered(rva)!=enabled)return 95;
     // The stock particle and accepted surface stamp observers run in both trace modes.
     constexpr std::uintptr_t acceptedStamp=0x1b54570;
     if(!registered(standalone::enemy_wound_surface::SpawnRva)||!registered(acceptedStamp))return 93;
@@ -303,6 +308,7 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
     receipt<<"{\"allTraces\":"<<enabled<<",\"uniqueSpans\":"<<spans.size()<<",\"restored\":"<<spans.size()<<"}\n";
     std::cout<<"PASS r366 all trace switches "<<(enabled?"on":"off")<<" with unique hook spans restored "<<spans.size()<<'\n';
     std::cout<<"PASS r371 melee, rescue, particle spawn and stamp sites verified with all traces "<<(enabled?"on":"off")<<'\n';
+    std::cout<<"PASS r377 permanent partner probe and five optional velocity sites with all traces "<<(enabled?"on":"off")<<'\n';
     return receipt.good()?0:91;
 }
 static int CaptureSwitches(std::uintptr_t base,const wchar_t* image,const wchar_t* output,std::wstring_view switches){

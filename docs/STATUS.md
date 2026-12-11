@@ -1,5 +1,7 @@
 # Status
 
+With `RescueHostDecides=1` on both peers, the host checks a reserved rescue press against the helper’s signed pose and the stock rescue rules. With `GrabKillRelay=1` on the host, a numbered notice can settle a returned lethal guest shot whose health and debit counters stayed unchanged. Both options default to zero. The recorded press and headshot have offline replay coverage. Three-role rescue playback and paired death credit await LAN play.
+
 Partner clip misses are listed in partnerMissingClipDetails with source and receiving skeletons, package, available signed move or episode and the held and recovered draw counts. PartnerClipResolve=1 retries ordinary body misses on the displayed partner tables with source and hierarchy checks. Its default is 0. The human melee trace counts watched begin and alignment entries during stock selection. The effect in paired play remains open.
 
 Human copies default to `HumanClipLookup=strict` in the `[NoReturnStandalone]` section. Setting it to `stock` lets a bound actor use an ordinary clip returned by its own animation table when the resident source rig and ordered stock retarget map pass the pose checks. The lookup journal counts candidate decisions by source and receiving skeleton, completed guest draws, matching and different final layers, and required misses. Paired strict and stock play is pending. During a local combat handoff, a signed human firearm discharge can use its live roster identity while the guest retains control of physical combat.
