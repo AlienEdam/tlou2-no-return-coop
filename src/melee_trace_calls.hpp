@@ -228,6 +228,10 @@ inline U __fastcall BeginHook(U row,U out,U actor,U def,U track,U layer,U refere
             }
         }
     }
+    if(note&&reference>=0x10000&&reference<=0x00007fffffffffffULL-0x50&&!(reference&7)){
+        const float yaw=paired_facing::WorldInput(reference,[](U at,auto& v){return Argument(at,v);});
+        if(std::isfinite(yaw))note->beginReferenceYaw=yaw;
+    }
     hm::Lookup lookup{note?actor:0,clip};
     if(note)lookup.rig=note->roles[role].rig;
     const bool scope=note||hm::activeLookups.load(std::memory_order_relaxed);
@@ -242,7 +246,7 @@ inline U __fastcall BeginHook(U row,U out,U actor,U def,U track,U layer,U refere
             note->event=hm::Event::Clip;note->actor=actor;note->result=action;note->clip=clip;
             D ticket{};
             const bool haveOutput=out&&result==out&&Argument(out,ticket);
-            note->begin={track,layer,def,ticket,lookup.resolved,role};
+            note->begin={track,layer,def,ticket,lookup.resolved,role,reference!=0};
             note->roles[role].resource=lookup.result;
             const bool began=haveOutput&&ticket&&ticket!=UINT32_MAX;
             note->reason=began?"stock animation begin returned":"stock animation begin declined";

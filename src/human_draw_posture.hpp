@@ -24,15 +24,16 @@ inline bool ReadTables(std::uintptr_t rig, Tables& t) {
         nr_enemy::Read(rig + 0xa0, t.bits) && t.bits;
 }
 // Read only active world rows, the same representation used by FootReader.
-inline std::optional<Torso> Read(std::uintptr_t rig, std::uint64_t now) {
+inline std::optional<Torso> Read(std::uintptr_t rig, std::uint64_t now, const char*& refusal) {
     Tables t{};
+    refusal = "rig tables unavailable";
     if (!ReadTables(rig, t)) return {};
     struct Cached {
         std::uintptr_t art{}, names{};
         unsigned count{};
         std::array<unsigned, 2> indices{};
         std::uint64_t retry{};
-        bool valid{};
+        std::array<bool, 2> found{};
     };
     thread_local std::array<Cached, 16> cache{};
     thread_local unsigned next{};
@@ -41,31 +42,45 @@ inline std::optional<Torso> Read(std::uintptr_t rig, std::uint64_t now) {
     });
     const bool inserted = entry == cache.end();
     auto& c = inserted ? cache[next++ % cache.size()] : *entry;
-    if (inserted || (!c.valid && now >= c.retry)) {
-        c = {t.art, t.names, t.named, {}, now + 500, true};
+    if (inserted || ((!c.found[0] || !c.found[1]) && now >= c.retry)) {
+        c = {t.art, t.names, t.named, {}, now + 500, {}};
         for (size_t i = 0; i < jointNames.size(); ++i)
-            if (!effect_row_detail::JointIndex(t.names, t.named, jointNames[i], c.indices[i])) c.valid = false;
+            c.found[i] = effect_row_detail::JointIndex(t.names, t.named, jointNames[i], c.indices[i]);
     }
-    if (!c.valid) return {};
+    if (!c.found[0] || !c.found[1]) {
+        refusal = !c.found[0] ? "pelvis lookup" : "neck lookup";
+        return {};
+    }
     Torso points{};
     for (size_t i = 0; i < points.size(); ++i) {
         const unsigned j = c.indices[i];
         std::uint64_t name{}, mask{};
         nr_enemy::pose::NativePose pose{};
         if (j >= t.total || !nr_enemy::Read(t.names + 16ull*j, name) || name != jointNames[i]) {
-            c.valid = false;
+            refusal = i ? "neck name changed" : "pelvis name changed";
+            c.found[i] = false;
             return {};
         }
-        if (!nr_enemy::Read(t.bits + 8ull*(j/64), mask) || !(mask & (1ull << (j%64))) ||
-            !nr_enemy::Read(t.world + j*sizeof(pose), pose)) return {};
+        refusal = i ? "neck world row unreadable" : "pelvis world row unreadable";
+        if (!nr_enemy::Read(t.bits + 8ull*(j/64), mask)) return {};
+        if (!(mask & (1ull << (j%64)))) {
+            refusal = i ? "neck world row inactive" : "pelvis world row inactive";
+            return {};
+        }
+        if (!nr_enemy::Read(t.world + j*sizeof(pose), pose)) return {};
         for (size_t axis = 0; axis < 3; ++axis) {
             const float v = pose.position[axis];
-            if (!std::isfinite(v) || std::abs(v) >= 100000.f) return {};
+            if (!std::isfinite(v) || std::abs(v) >= 100000.f) {
+                refusal = i ? "neck position invalid" : "pelvis position invalid";
+                return {};
+            }
             points[i][axis] = v;
         }
     }
     Tables current{};
+    refusal = "rig tables changed";
     if (!ReadTables(rig, current) || current != t) return {};
+    refusal = nullptr;
     return points;
 }
 }

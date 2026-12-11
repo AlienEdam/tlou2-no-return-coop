@@ -192,8 +192,11 @@ struct Fixture {
             Put(f.roleProcess[i].at()+0x10,f.action.Address());
             Put(f.roleProcess[i].at()+0x20,i);
             DWORD token{};
+            Block<96> roleReference{};
+            f.Frame(roleReference.at(),0);
+            Put(roleReference.at()+0x40,std::array<float,4>{0,1,0,0});
             Check(mt::BeginHook(f.roleProcess[i].at(),Addr(token),body,f.definition.at(),f.Track(i),
-                0x3741217aca69b635ULL,0,1,0,f.action.Address())==Addr(token)&&token==77,"stock layer token preserved");
+                0x3741217aca69b635ULL,i?roleReference.at():0,1,0,f.action.Address())==Addr(token)&&token==77,"stock layer token preserved");
             U id{};native::Read(body+0xc0,id);
             const U argv[]{id,clip,f.reference.at(),0,0x509903bb65ac341eULL,0x05fed8d7a1d8cf89ULL};
             U out[2]{};mt::HumanChannelHook(out,6,argv,nullptr);
@@ -239,12 +242,31 @@ struct Fixture {
         if(value){fb::Tick(value,0,.5f,0,1,0);mt::EndHook(ctl[1].at(),0);}
     }
 };
+inline void CorpseDriftStores(){
+    auto journal=std::make_unique<hm::Journal>();
+    const hm::Binding bound{{1,2,1,1,10,0,20,30},100,1,200};
+    journal->Draw(bound,false,1,100,true,false,hm::Position{});
+    journal->Draw(bound,false,2,200,false,false,hm::Position{});
+    hm::Store store{};
+    store.life=bound.life;store.handle=bound.handle;store.generation=bound.generation;store.rig=bound.rig;
+    for(unsigned i=0;i<12;++i){
+        store.first=store.last=i+3;store.begin=(i+2)*100+10;store.end=store.begin+5;
+        journal->Writer(store);
+        journal->Draw(bound,false,i+3,(i+3)*100,false,false,hm::Position{.02f*i,0,0});
+    }
+    hm::Batch seen;journal->Take(seen);
+    Check(seen.stores.size()==8&&seen.stores.front().last==4&&seen.stores.back().last==11,
+          "retain the first eight moving corpse frames with stores, skip the stationary frame");
+    std::puts("PASS human corpse drift retains bounded writer evidence for small steps");
+}
 inline void Run(const char* dest){
+
     auto f=std::make_unique<Fixture>();
     std::ofstream output(dest,std::ios::binary);
     const auto drain=[&](bool retain){em::journal.Drain([&](const std::string& line){if(retain)output<<line;return true;});};
     for(bool on:{false,true}){
         hm::native::Configure(on);const auto calls=f->stocks,hit=f->hits;
+        if(on)CorpseDriftStores();
         for(bool host:{false,true}){
             f->Link(host);
             for(unsigned role=0;role<2;++role)for(unsigned seat=0;seat<2;++seat){
@@ -331,6 +353,7 @@ inline void Run(const char* dest){
         const unsigned i=r.actor==f->bodies[0]?0:1;
         Check(r.result==action&&r.resultGeneration==returned->resultGeneration&&r.clip==Move+1+i&&r.roles[i].resource==2,
               "retail role-process action, authored track clip and stock resource");
+        Check(r.begin.hasReference==(i!=0)&&(i ? r.beginReferenceYaw&&std::abs(*r.beginReferenceYaw-180.f)<.001f : !r.beginReferenceYaw),"stock role reference distinguishes a half turn from missing");
         ++clips;
     }
     Check(clips==2,"two independent performer starts");

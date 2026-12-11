@@ -50,9 +50,10 @@ struct Record {
     std::optional<Pose> reference,locator;
     float phase{};
     const char* reason="";
-    struct Begin {Id track{},layer{},definition{},ticket{},resolved{};unsigned role{};} begin;
+    struct Begin {Id track{},layer{},definition{},ticket{},resolved{};unsigned role{};bool hasReference{};} begin;
     bool bindingRead{};
     std::optional<std::array<float,2>> constructorYaw;
+    std::optional<float> beginReferenceYaw;
 };
 inline bool BothBound(const Record& r){
     return r.result&&r.resultGeneration&&std::all_of(r.roles.begin(),r.roles.end(),[&](const Role& role){
@@ -140,6 +141,8 @@ inline void Write(std::ostream& out,const Record& row){
     if(row.begin.track){
         out<<",\"beginWitness\":";
         Values(out,std::array<Id,6>{row.begin.role,row.begin.definition,row.begin.track,row.begin.layer,row.begin.ticket,row.begin.resolved});
+        out<<",\"beginReferencePresent\":"<<row.begin.hasReference<<",\"beginReferenceYawDeg\":";
+        if(row.beginReferenceYaw)out<<*row.beginReferenceYaw;else out<<"null";
     }
     out<<'}';
 }
@@ -262,7 +265,7 @@ struct Watch {
     Id lastFrame{},lastUs{};
     std::optional<Position> lastRig;
     std::array<Store,FrameLimit> pending{};
-    unsigned count{},excess{};Id excessFirst{},excessLast{};
+    unsigned count{},excess{},driftFrames{};Id excessFirst{},excessLast{};
 };
 class Journal {
     static constexpr unsigned LaneCount=64;
@@ -505,12 +508,16 @@ public:
         if(!w){Lost(bound.handle&&bound.generation?WatchFull:BindingLost,Both,bound.life,0,us,us);return;}
         if(w->lastFrame>frame){Lost(BindingLost,Both,bound.life,w->liveAction?w->action.call:0,us,w->lastUs);return;}
         const bool firstDeath=!alive&&w->sawLive&&!w->sawDead&&rig;
-        bool jumped=false;
-        if(!alive&&w->sawDead&&!w->jump&&rig&&w->lastRig&&w->lastFrame+1==frame){
+        bool jumped=false,drift=false;
+        if(!alive&&w->sawDead&&rig&&w->lastRig&&w->lastFrame+1==frame){
             float squared{};for(unsigned i=0;i<3;++i){const float d=(*rig)[i]-(*w->lastRig)[i];squared+=d*d;}
-            jumped=squared>1.f;
+            jumped=!w->jump&&squared>1.f;
+            // Preserve stores across small drawn steps as well as the existing first large jump.
+            // A stored call is evidence for the reader to verify, not proof that it moved the rig.
+            drift=w->count&&w->driftFrames<8&&squared>.001f*.001f;
+            if(drift)++w->driftFrames;
         }
-        if(melee||w->lastMelee||w->liveAction||firstDeath||jumped){
+        if(melee||w->lastMelee||w->liveAction||firstDeath||jumped||drift){
             FlushStores(*w);
         }
         w->count=w->excess=0;
