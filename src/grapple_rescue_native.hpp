@@ -139,7 +139,7 @@ inline const char* HelperRefusal(const Cast& c,bool* targetOnly=nullptr){
     if(!current)return "helper melee controller unreadable";
     return HelperActionRefusal(c,*current,targetOnly);
 }
-struct StartContext {const Live& grab;const nr_enemy::Link& link;Id scope,deadline;Family family;std::optional<RescuePress> press{};};
+struct StartContext {const Live& grab;const nr_enemy::Link& link;Id scope,deadline;Family family;std::optional<RescuePress> press{};std::optional<RangeSample>* range{};};
 inline void ArmSync(const void* raw,const Attempt& id){
     const auto& ctx=*static_cast<const StartContext*>(raw);
     nativeSync.store(std::make_shared<const NativeSync>(NativeSync{ctx.scope,GetTickCount64()+30000,id,ctx.grab.cast,ctx.family,!ctx.grab.localVictim}));
@@ -171,6 +171,13 @@ inline const char* CommitRefusal(const StartContext& r){
         Pose enemy{};
         if(!pd::ReadPlacementBody(c.body[2],enemy))return "helper or infected placement unavailable";
         reach=StockPressReach(r.press->helper,enemy);
+        if(r.range && (reach==Reach::Distant || reach==Reach::Behind)){
+            RangeSample sample{r.press->helper,enemy};
+            Pose pose{};
+            if(bn::Displayed(c.actor[0],c.body[0],pose))sample.displayedHelper=pose;
+            if(pd::ReadPlacementBody(c.body[1],pose))sample.victim=pose;
+            *r.range=sample;
+        }
     }else{
         if(const auto reason=HelperRefusal(c))return reason;
         reach=OwnerReach(c);
@@ -390,13 +397,14 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
         const bool approaching=!request.hostHold&&failure==Refusal::None&&newPress&&fresh&&request.step==Step::Request&&request.id.grab==live.grab&&
             OwnerReach(live.cast)==Reach::Approach&&!HelperRefusal(live.cast);
         RescueDraws entry{};bool placed=false;
+        std::optional<RangeSample> range;
         const auto previousDecision=deciding;
         const auto outcome=deciding.Decide(request.id,live.grab,fresh,request.step==Step::Cancel,[&]{
             if(failure!=Refusal::None)return false;
             placed=Worlds(live.cast,entry);
             const auto deadline=request.hostDecision?UINT64_MAX:request.received+PressLife-request.age;
             const auto chosen=SelectForPress(r97_melee::playerDodges.SupportsRescueFamilies(runtimeScope),request.decision,[&](Family family){
-                StartContext context{live,link,runtimeScope,deadline,family,request.hostHold};
+                StartContext context{live,link,runtimeScope,deadline,family,request.hostHold,&range};
                 return TryStock(api,request.id,context,failure);
             });
             if(chosen)live.family=*chosen;
@@ -433,7 +441,7 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
                 if(failure==Refusal::None)failure=Refusal::StockFit;
                 if(request.decision)decision=ClipDecision{0,failure};
                 if(request.hostHold)++hostRefusals[static_cast<unsigned>(failure)];
-                journal.Note("rescue refused",runtimeScope,request.id,live.grab.token,live.cast.Ids(),live.cast.Gens(),nullptr,Name(failure));
+                journal.Note("rescue refused",runtimeScope,request.id,live.grab.token,live.cast.Ids(),live.cast.Gens(),nullptr,Name(failure),nullptr,range);
             }
             if(deciding.last==request.id)channel.Clear(runtimeScope,3);
             channel.Publish(runtimeScope,now,request.id,outcome,entry,placed&&outcome==Step::Started,

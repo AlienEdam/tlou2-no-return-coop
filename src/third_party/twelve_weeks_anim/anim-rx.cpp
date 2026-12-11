@@ -13,6 +13,7 @@
 #include "../../tw_player_idle_face.hpp"
 #include "anim-effect-weights.hpp"
 #include "../../partner_backpack_clips.hpp"
+#include "../../finisher_presentation.hpp"
 #include "../../tw_player_pose_copy.hpp"
 #include "../../players.hpp"
 #include "../../paired_melee_assets.hpp"
@@ -693,6 +694,10 @@ uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_
     PoseEffectWeights effects;
     int effectEnd = 0;
     std::bitset<kMaxPoseSlots> missing;
+    // A missing input may feed a modifier or an overlay without owning the final body.
+    // Keep the slot unavailable until a real producer replaces it.
+    const bool partial = recovery && misses && standalone::finisher_presentation::noEmptyPose;
+    std::array<standalone::partner_clips::Observation*, kMaxPoseSlots> origin{};
     bool copiedBase = false;
     bool capturePending = false;
     const long nextStore = 1 - rep.curStore;
@@ -713,25 +718,44 @@ uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_
                     if (dest != a && dest != b) { poseUnavailable = true; return 0; }
                     if (!missing[a]) {
                         oi += standalone::tw_player_pose::KeepBlendBase(in + i, out + oi);
+                        if (fresh && origin[b]) origin[b]->overlayCopied = true;
+                        origin[dest] = nullptr;
                         copiedBase = true;
                         missing.reset(dest);
                         i += sz;
                         continue;
                     }
+                    origin[dest] = origin[a];
                     missing.set(dest);
                 } // A healthy in-place blend writes one of its two healthy inputs.
             } else if (op == OP_0F) {
+                origin[in[i + 2]] = origin[in[i + 1]];
                 missing[in[i + 2]] = bool(missing[in[i + 1]]);
             } else if (op == OP_EMPTY || op == OP_MIRROR) {
+                origin[in[i + 1]] = nullptr;
                 missing.reset(in[i + 1]);
             } else if (op == OP_PLUGIN) {
                 const uint64_t sid = *reinterpret_cast<const uint64_t*>(&in[i + 2]);
                 if (missing[0] || missing[in[i + 6]] || missing[in[i + 7]] ||
                     (sid == SID_ANKLEBLENDIK && missing[in[i + 9]])) {
+                    // Both validated IK plugins modify an existing pose in place.
+                    // Omitting the modifier preserves its producers and all slot bindings.
+                    if (partial) {
+                        if (fresh) {
+                            const auto mark = [&](unsigned slot) {
+                                if (origin[slot]) origin[slot]->modifierSkipped = true;
+                            };
+                            mark(0); mark(in[i + 6]); mark(in[i + 7]);
+                            if (sid == SID_ANKLEBLENDIK) mark(in[i + 9]);
+                        }
+                        i += sz;
+                        continue;
+                    }
                     poseUnavailable = true;
                     return 0;
                 }
             } else if (op == OP_TERM && missing[0]) {
+                if (fresh && origin[0]) origin[0]->baseRequired = true;
                 poseUnavailable = true;
                 return 0;
             }
@@ -748,7 +772,9 @@ uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_
             memcpy(&phase, &in[i + 5], sizeof(phase));
             uintptr_t p = 0;
             bool effectlessFaceChunk = false;
-            const bool facial = tw_anim_host::FaceClip(rep.npcObj, Rd<uintptr_t>(ctx), table, nameId, srcSkelId, phase, p, effectlessFaceChunk);
+            const char* lookupReason="legacy lookup miss";
+            const bool facial = tw_anim_host::FaceClip(rep.npcObj, Rd<uintptr_t>(ctx), table, nameId, srcSkelId, phase, p, effectlessFaceChunk,lookupReason);
+            origin[in[i + 4]] = nullptr;
             if (!facial) {
                 p = standalone::backpack_clips::ResolveBody(nameId, srcSkelId, LookupAnimExact(srcSkelId, nameId),
                     [&]{return LookupAnimPtr(table,nameId);}, [](uintptr_t asset,uint64_t name,uint32_t source){
@@ -757,19 +783,23 @@ uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_
                 if(!p && misses && standalone::partner_clips::resolve){
                     // An equal rig ID can select the physical player's table in ReplayTables.
                     // Retry only on the currently drawn actor and validate the complete asset.
-                    p=tw_anim_host::PartnerBody(rep.npcObj,ac,Rd<uintptr_t>(ctx),nameId,srcSkelId);
+                    p=tw_anim_host::PartnerBody(rep.npcObj,ac,Rd<uintptr_t>(ctx),nameId,srcSkelId,lookupReason);
                     if(p)misses->Missing(nameId,srcSkelId,Rd<uint32_t>(Rd<uintptr_t>(ctx)+SKEL_SKELID),
                                          standalone::partner_clips::Route::Body,true);
                 }
-                if(!p && misses)misses->Missing(nameId,srcSkelId,Rd<uint32_t>(Rd<uintptr_t>(ctx)+SKEL_SKELID),
+                if(!p && misses)origin[in[i + 4]]=misses->Missing(nameId,srcSkelId,Rd<uint32_t>(Rd<uintptr_t>(ctx)+SKEL_SKELID),
                                                 standalone::partner_clips::Route::Body);
                 if(!p && standalone::backpack_clips::InBodyBank(nameId,srcSkelId)){
                     poseUnavailable=true;
                     return 0; // Do not cache a half-evaluated inventory pose while the bank streams.
                 }
             }
-            if(facial && !p && misses)misses->Missing(nameId,srcSkelId,Rd<uint32_t>(Rd<uintptr_t>(ctx)+SKEL_SKELID),
+            if(facial && !p && misses)origin[in[i + 4]]=misses->Missing(nameId,srcSkelId,Rd<uint32_t>(Rd<uintptr_t>(ctx)+SKEL_SKELID),
                                                       standalone::partner_clips::Route::Face);
+            if(auto* observation=origin[in[i + 4]]){
+                observation->key.ownerRig=rep.acceptedSkeleton.load(std::memory_order_acquire);
+                observation->key.lookup=lookupReason;
+            }
             missing.set(in[i + 4], p == 0);
             if (p) {
                 for (uint32_t k = 0; k < sz; ++k) out[oi + k] = in[i + k];

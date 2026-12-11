@@ -1094,21 +1094,22 @@ std::string Status(){
 }
 
 std::string standalone::partner_clips::Status(){
-    std::array<Row,128> rows;
-    unsigned count;
-    {std::lock_guard guard(journal.lock);count=journal.used;std::copy_n(journal.rows.begin(),count,rows.begin());}
+    const auto rows=journal.Snapshot();
     std::ostringstream out;
     out<<"{\"PartnerClipResolve\":"<<resolve.load()<<",\"dropped\":"<<journal.dropped.load()<<",\"clips\":[";
-    for(unsigned i=0;i<count;++i){
+    for(std::size_t i=0;i<rows.size();++i){
         const auto& r=rows[i];const auto& k=r.key;
         const auto package=nr_clip_miss::PackageOf(k.clip,k.source);
         if(i)out<<',';
         out<<"{\"clip\":\""<<std::hex<<std::setfill('0')<<std::setw(16)<<k.clip<<"\",\"sourceSkeleton\":\""
            <<std::setw(8)<<k.source<<"\",\"receiverSkeleton\":\""<<std::setw(8)<<k.receiver
            <<"\",\"ownerMove\":\""<<std::setw(16)<<k.move<<"\",\"ownerAction\":"<<std::dec<<k.action
-           <<",\"route\":\""<<(k.route==Route::Role?"role":k.route==Route::Face?"face":"body")
+           <<",\"route\":\""<<(k.route==Route::Other?"other":k.route==Route::Role?"role":k.route==Route::Face?"face":"body")
            <<"\",\"package\":\""<<nr_clip_miss::PackageName(package)<<"\",\"count\":"<<r.count
-           <<",\"firstTick\":"<<r.first<<",\"lastTick\":"<<r.last<<",\"heldDraws\":"<<r.held<<",\"recoveredDraws\":"<<r.recovered<<'}';
+           <<",\"lastLookup\":\""<<k.lookup<<"\",\"lastOwnerRig\":\""<<std::hex<<std::setw(8)<<k.ownerRig<<"\""<<std::dec
+           <<",\"firstTick\":"<<r.first<<",\"lastTick\":"<<r.last<<",\"heldDraws\":"<<r.held<<",\"recoveredDraws\":"<<r.recovered
+           <<",\"publishedWithMissingLayer\":"<<r.published<<",\"overlayBaseCopied\":"<<r.overlayCopied
+           <<",\"optionalModifierSkipped\":"<<r.modifierSkipped<<",\"requiredOutputMissing\":"<<r.baseRequired<<",\"foldedInputs\":"<<r.folded<<'}';
     }
     out<<"]}";return out.str();
 }

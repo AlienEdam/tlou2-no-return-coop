@@ -47,6 +47,10 @@ struct SearchWitness {
     bool found{};
     std::optional<bool> rearApproach{};
 };
+struct RangeSample {
+    Pose signedHelper{}, infected{};
+    std::optional<Pose> displayedHelper{}, victim{};
+};
 struct TraceRow {
     Id tick{},frame{},scope{};
     Attempt id{};
@@ -58,6 +62,7 @@ struct TraceRow {
     bool measured{};
     const char* reason{};
     std::optional<SearchWitness> search{};
+    std::optional<RangeSample> range{};
 };
 class Journal {
     std::mutex mutex_;
@@ -66,10 +71,10 @@ class Journal {
 public:
     void Note(const char* event,Id scope,const Attempt& id,Id value=0,
               std::array<Id,3> actors={},std::array<unsigned,3> gens={},const RescueDraws* draws=nullptr,
-              const char* reason=nullptr,const SearchWitness* search=nullptr){
+              const char* reason=nullptr,const SearchWitness* search=nullptr,const std::optional<RangeSample>& range={}){
         std::lock_guard lock(mutex_);
         rows_[count_++%rows_.size()]={melee_trace::Now(),ordinary_transition::Frame(),scope,id,event,value,actors,gens,
-                                      draws?*draws:RescueDraws{},draws!=nullptr,reason,search?std::optional{*search}:std::nullopt};
+                                      draws?*draws:RescueDraws{},draws!=nullptr,reason,search?std::optional{*search}:std::nullopt,range};
     }
     std::string Json(){
         std::ostringstream s;std::lock_guard lock(mutex_);s<<"{\"total\":"<<count_
@@ -95,6 +100,20 @@ public:
                 <<",\"target\":["<<g.target.spawner<<','<<g.target.occurrence<<','<<g.target.host<<','<<g.target.guest
                 <<"],\"variant\":\""<<(g.variant==Variant::Wall?"wall":"open")<<"\",\"value\":"<<r.value;
             if(r.reason)s<<",\"reason\":\""<<r.reason<<'\"';
+            if(r.range){
+                const auto& sample=*r.range;
+                const auto xyz=[&](const std::optional<Pose>& p){
+                    if(!p){s<<"null";return;}
+                    s<<'['<<p->position[0]<<','<<p->position[1]<<','<<p->position[2]<<']';
+                };
+                s<<",\"hostRangeCheck\":{\"signedHelper\":";xyz(sample.signedHelper);
+                s<<",\"displayedHelper\":";xyz(sample.displayedHelper);
+                s<<",\"hostInfectedBody\":";xyz(sample.infected);
+                s<<",\"hostVictimBody\":";xyz(sample.victim);
+                const auto& a=sample.signedHelper.position;const auto& b=sample.infected.position;
+                s<<",\"distanceM\":"<<std::hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2])
+                 <<",\"exclusiveLimitM\":"<<StockContactMetres<<'}';
+            }
             if(r.search){
                 const auto& w=*r.search;
                 s<<",\"stockSearch\":{\"candidates\":"<<w.candidates<<",\"named\":"<<w.named<<",\"enabled\":"<<w.enabled

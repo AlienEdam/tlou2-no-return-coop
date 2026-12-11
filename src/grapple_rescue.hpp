@@ -190,13 +190,14 @@ inline bool RescuePressNear(const Pose& helper,const Pose& other){
     const auto& b=other.position;
     return std::hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2])<=2.6f;
 }
+inline constexpr float StockContactMetres=1.6f;
 inline Reach StockPressReach(const Pose& helper,const Pose& enemy){
     if(!bystander::ValidPose(helper)||!bystander::ValidPose(enemy))return Reach::Unmeasured;
     const auto& h=helper.position;
     const auto& e=enemy.position;
     const float dx=e[0]-h[0],dy=e[1]-h[1],dz=e[2]-h[2];
     const float length=std::hypot(dx,dy,dz);
-    if(length>=1.6f)return Reach::Distant;
+    if(length>=StockContactMetres)return Reach::Distant;
     if(length<=.001f)return Reach::Behind;
     const auto axis=player_math::Rotate(enemy.rotation,{0,0,1,0});
     if(dx*axis[0]+dy*axis[1]+dz*axis[2]<length*.573576436f)return Reach::Behind;
