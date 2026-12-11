@@ -1,4 +1,5 @@
 #pragma once
+namespace standalone::partner_clips { struct Search; }
 // Standalone host bindings for Twelve Weeks 461f22b. The retail animation
 // layouts, packet protocol and codec live in their original source files.
 #ifndef NOMINMAX
@@ -18,7 +19,7 @@
 extern uintptr_t g_base;
 namespace tw_anim_host {
 struct Tables { uintptr_t skel, table, fg; };
-uintptr_t PartnerBody(uintptr_t actor,uintptr_t ac,uintptr_t skeleton,uint64_t clip,uint32_t source,const char*& reason);
+uintptr_t PartnerBody(uintptr_t actor,uintptr_t ac,uintptr_t skeleton,uint64_t clip,uint32_t source,const char*& reason, standalone::partner_clips::Search& search);
 Tables TablesForActor(uintptr_t actor, uintptr_t jobSkeleton = 0);
 Tables ReceiveTables(uint32_t generation);
 Tables ReplayTables(uintptr_t actor, uintptr_t jobSkeleton);

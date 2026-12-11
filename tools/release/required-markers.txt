@@ -585,3 +585,4 @@ PASS r385 production INI trace switches default on and restored hook map
 PASS r385 production INI trace switches explicit off and restored hook map
 PASS r384 signed hit candidates preserve owner and frame, refuse ambiguity and cover stock in both orders
 PASS r385 TraceRouteAlternate defaults to 0 and all nine diagnostic Trace switches default to 1
+PASS r386 fresh partner draw rejection remains attributable after successful held replay

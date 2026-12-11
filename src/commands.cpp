@@ -1098,7 +1098,14 @@ std::string Status(){
 std::string standalone::partner_clips::Status(){
     const auto rows=journal.Snapshot();
     std::ostringstream out;
-    out<<"{\"PartnerClipResolve\":"<<resolve.load()<<",\"dropped\":"<<journal.dropped.load()<<",\"clips\":[";
+    out<<"{\"PartnerClipResolve\":"<<resolve.load()<<",\"dropped\":"<<journal.dropped.load()<<",\"freshPlayback\":{";
+    for(unsigned i=0;i<replayOutcomes.size();++i){
+        const auto& r=replayOutcomes[i];
+        if(i)out<<',';
+        out<<'"'<<FreshNames[i]<<"\":{\"held\":"<<r.held.load()<<",\"published\":"<<r.published.load()
+           <<",\"fallback\":"<<r.fallback.load()<<'}';
+    }
+    out<<"},\"clips\":[";
     for(std::size_t i=0;i<rows.size();++i){
         const auto& r=rows[i];const auto& k=r.key;
         const auto package=nr_clip_miss::PackageOf(k.clip,k.source);
@@ -1111,7 +1118,9 @@ std::string standalone::partner_clips::Status(){
            <<",\"lastLookup\":\""<<k.lookup<<"\",\"lastOwnerRig\":\""<<std::hex<<std::setw(8)<<k.ownerRig<<"\""<<std::dec
            <<",\"firstTick\":"<<r.first<<",\"lastTick\":"<<r.last<<",\"heldDraws\":"<<r.held<<",\"recoveredDraws\":"<<r.recovered
            <<",\"publishedWithMissingLayer\":"<<r.published<<",\"overlayBaseCopied\":"<<r.overlayCopied
-           <<",\"optionalModifierSkipped\":"<<r.modifierSkipped<<",\"requiredOutputMissing\":"<<r.baseRequired<<",\"foldedInputs\":"<<r.folded<<'}';
+           <<",\"freshLookupDraws\":"<<r.freshSearches<<",\"tablesSearched\":"<<r.tablesSearched
+           <<",\"otherTableTypes\":"<<r.otherTableTypes<<",\"returnedCandidates\":"<<r.returnedCandidates
+           <<",\"blockedFreshInput\":"<<r.freshBlockers<<",\"optionalModifierSkipped\":"<<r.modifierSkipped<<",\"requiredOutputMissing\":"<<r.baseRequired<<",\"foldedInputs\":"<<r.folded<<'}';
     }
     out<<"]}";return out.str();
 }

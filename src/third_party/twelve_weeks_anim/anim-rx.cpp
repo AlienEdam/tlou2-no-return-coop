@@ -613,6 +613,14 @@ static int EmitBlendTail(uint32_t* out, SnapNode& n, long current, uint32_t tCur
 uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_t* in,
     int len, int rxSlot, const ReplaySample* fresh, bool& poseUnavailable,
     const standalone::clicker_pose::Demand* performer,bool recovery,bool* emptySample,standalone::partner_clips::Draw* misses) {
+    namespace pc = standalone::partner_clips;
+    const auto rejection = [&](pc::Fresh why, pc::Observation* origin = nullptr){
+        if(fresh && misses){
+            misses->freshResult=why;
+            if(origin)origin->blockedFresh=true;
+        }
+    };
+    rejection(pc::Fresh::OtherFailure);
     uintptr_t buf = Rd<uintptr_t>(a3);
     uint32_t  cursorIn = Rd<uint32_t>(a3 + 12);
     if (!San(buf)) return 0;
@@ -715,7 +723,11 @@ uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_
             if (op == OP_BLEND || op == OP_FEATHER) {
                 const auto a = in[i + 1], b = in[i + 2], dest = in[i + 3];
                 if (missing[a] || missing[b]) {
-                    if (dest != a && dest != b) { poseUnavailable = true; return 0; }
+                    if (dest != a && dest != b) {
+                        rejection(pc::Fresh::BlendDestination,origin[a]);
+                        rejection(pc::Fresh::BlendDestination,origin[b]);
+                        poseUnavailable = true; return 0;
+                    }
                     if (!missing[a]) {
                         oi += standalone::tw_player_pose::KeepBlendBase(in + i, out + oi);
                         if (fresh && origin[b]) origin[b]->overlayCopied = true;
@@ -751,10 +763,13 @@ uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_
                         i += sz;
                         continue;
                     }
+                    for(auto slot : {0u,in[i+6],in[i+7]})rejection(pc::Fresh::Modifier,origin[slot]);
+                    if(sid==SID_ANKLEBLENDIK)rejection(pc::Fresh::Modifier,origin[in[i+9]]);
                     poseUnavailable = true;
                     return 0;
                 }
             } else if (op == OP_TERM && missing[0]) {
+                rejection(pc::Fresh::Output,origin[0]);
                 if (fresh && origin[0]) origin[0]->baseRequired = true;
                 poseUnavailable = true;
                 return 0;
@@ -780,16 +795,26 @@ uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_
                     [&]{return LookupAnimPtr(table,nameId);}, [](uintptr_t asset,uint64_t name,uint32_t source){
                         return Rd<uint64_t>(asset+0x18)==name && Rd<uint32_t>(asset+0x50)==source;
                     });
+                pc::Search search{};
+                bool searched=false;
                 if(!p && misses && standalone::partner_clips::resolve){
+                    searched=true;
                     // An equal rig ID can select the physical player's table in ReplayTables.
                     // Retry only on the currently drawn actor and validate the complete asset.
-                    p=tw_anim_host::PartnerBody(rep.npcObj,ac,Rd<uintptr_t>(ctx),nameId,srcSkelId,lookupReason);
-                    if(p)misses->Missing(nameId,srcSkelId,Rd<uint32_t>(Rd<uintptr_t>(ctx)+SKEL_SKELID),
+                    p=tw_anim_host::PartnerBody(rep.npcObj,ac,Rd<uintptr_t>(ctx),nameId,srcSkelId,lookupReason,search);
+                    if(p)origin[in[i+4]]=misses->Missing(nameId,srcSkelId,Rd<uint32_t>(Rd<uintptr_t>(ctx)+SKEL_SKELID),
                                          standalone::partner_clips::Route::Body,true);
                 }
                 if(!p && misses)origin[in[i + 4]]=misses->Missing(nameId,srcSkelId,Rd<uint32_t>(Rd<uintptr_t>(ctx)+SKEL_SKELID),
                                                 standalone::partner_clips::Route::Body);
+                if(fresh && searched && origin[in[i+4]]){
+                    auto& seen=*origin[in[i+4]];
+                    seen.freshSearch=true;
+                    seen.search=search; // last fresh lookup of this identity in the draw
+                }
+                if(p)origin[in[i+4]]=nullptr;
                 if(!p && standalone::backpack_clips::InBodyBank(nameId,srcSkelId)){
+                    rejection(pc::Fresh::Inventory,origin[in[i+4]]);
                     poseUnavailable=true;
                     return 0; // Do not cache a half-evaluated inventory pose while the bank streams.
                 }
@@ -832,6 +857,7 @@ uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_
             else {
                 const auto words = standalone::tw_player_pose::KeepBlendBase(&in[i], &out[oi]);
                 if (!words) {
+                    rejection(pc::Fresh::Feather);
                     poseUnavailable = true;
                     return 0;
                 }
@@ -843,7 +869,7 @@ uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_
             if (op == OP_TERM && copiedBase) {
                 out[oi] = in[i];
                 out[oi + 1] = 0;
-                if (!AnimListValid(out, oi + 2)) { poseUnavailable = true; return 0; }
+                if (!AnimListValid(out, oi + 2)) { rejection(pc::Fresh::InvalidList); poseUnavailable = true; return 0; }
             }
             // CAPTURE the finished pose into our snapshot node, immediately BEFORE the
             // terminator. The terminator publishes slot 0, so slot 0 is the completed pose and
@@ -915,7 +941,7 @@ uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_
             !standalone::r97_players::StillDrawingPerformer(rep.npcObj,ac,*performer)))return 0;
         if (recovery&&!standalone::clicker_pose::UsableRecovery(drawn,[](uint64_t sid){
             return static_cast<bool>(nr_player_face::FindTrack(sid));
-        })){if(emptySample)*emptySample=true;return 0;}
+        })){rejection(pc::Fresh::NoBody);if(emptySample)*emptySample=true;return 0;}
     }
     if (!SafeRW(buf + 4ull * cursorIn, out, (size_t)oi * 4, true)) return 0;
     Wr<uint32_t>(a3 + 12, cursorIn + (uint32_t)oi);

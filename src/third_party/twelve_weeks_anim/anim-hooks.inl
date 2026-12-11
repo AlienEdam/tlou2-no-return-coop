@@ -66,6 +66,7 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
     int rxSlot = -1;
     if (a1) for (int s = 0; s < kMaxNetPlayers; ++s) if (a1 == s_replay[s].npcAC) { rxSlot = s; break; }
     if (rxSlot >= 0) {
+        if(misses)misses->receiverDraw=true;
         AnimReplay& rep = s_replay[rxSlot];
         namespace fp=standalone::finisher_presentation;
         struct Saved {
@@ -131,6 +132,7 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
             if (rep.rxGen == gen0) {                               // no writer lapped us -> copy is untorn
                 uintptr_t hdr = ReplayOntoNpc(a1, a2, a3, rep.rxScratch, (int)len, rxSlot, &sample, poseUnavailable,nullptr,guarded,guarded?&emptySample:nullptr,misses);
                 if (hdr) {
+                    if(misses)misses->freshResult=standalone::partner_clips::Fresh::Accepted;
                     memcpy(rep.rxLast, rep.rxScratch, (size_t)len * 4);   // promote: last-good
                     rep.rxLastLen = len;
                     if(guarded){

@@ -94,7 +94,14 @@ inline void Run(){
         Require(draw(target,space)==Address(art),"matching resident partner layer produces requested clip");
         draw(clipName,source);layer.asset=0;
         Require(draw(target,space)==seed,"unloaded table retries and holds the previous valid sample");
+        const auto& missingOutput=pc::replayOutcomes[static_cast<unsigned>(pc::Fresh::Output)];
+        const auto heldBefore=missingOutput.held.load();
         Require(draw(target+1,space)==seed,"absent receiver clip retains the held body");
+        Require(missingOutput.held.load()==heldBefore+1,"saved replay cannot overwrite the fresh rejection");
+        const auto rows=pc::journal.Snapshot();
+        const auto row=std::find_if(rows.begin(),rows.end(),[&](const auto& r){return r.key.clip==target+1;});
+        Require(row!=rows.end() && row->freshBlockers && row->tablesSearched>=2 && !row->returnedCandidates,
+                "fresh blocking clip has measured receiver table coverage");
         layer.asset=Address(art);Put(Address(data)+4,source+1);
         Require(draw(target,space)==seed,"wrong hierarchy refuses resident clip");
         Put(Address(data)+4,source);Require(draw(target,space)==Address(art),"restored package resolves on a subsequent draw");
@@ -214,6 +221,7 @@ inline void Run(){
     std::cout<<"r378 review sizeof(Draw)="<<sizeof(pc::Draw)<<" observations="<<totals.front().count
              <<" contendedDrops="<<aggregation.dropped.load()<<" workers="<<writers.size()<<"\n";
     std::cout<<"PASS r378 archived partner clip identities with lookup off and on, missing secondary IK and overlay, advancing body and journal aggregation\n";
+    std::puts("PASS r386 fresh partner draw rejection remains attributable after successful held replay");
     pc::resolve=false;standalone::finisher_presentation::noEmptyPose=false;
     players::BindFrameSeats(nullptr);players::ResetFrames();players::FrameStart();players::InstallFrames(0);
     nr_player_assets::engine.lookup=lookup;native_join::native::game=game;owner=puppet=nullptr;
