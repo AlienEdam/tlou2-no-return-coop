@@ -200,6 +200,7 @@ inline void TraceVictimDecision(const nr_enemy::Hit& hit,const nr_enemy::View& v
         {hit.amount,static_cast<float>(verdict.decision),static_cast<float>(age),static_cast<float>(verdict.dodge.relative),
          static_cast<float>(verdict.cause),static_cast<float>(view.key.occurrence)});
 }
+inline bool (*refuseSignedPatientContact)(std::uintptr_t,std::uint64_t){};
 inline bool ApplyPlayerHit(Game& game,const nr_enemy::Hit& hit,const nr_enemy::Link& link,std::uint64_t now){
     namespace mem=native_join::native;
     const auto view=book.TrialView(hit.spawner,hit.occurrence);
@@ -224,6 +225,7 @@ inline bool ApplyPlayerHit(Game& game,const nr_enemy::Hit& hit,const nr_enemy::L
             PlayerHitEligible(hit,route,book.TrialView(hit.spawner,hit.occurrence),key,tick,d);
     };
     if(!current())return false;
+    if(refuseSignedPatientContact&&refuseSignedPatientContact(actor,now))return true;
     const r28_victim::Owner owner{version,playerIdentity.id,actor,self.generation};
     if(hit.attack.cause==nr_enemy::HitCause::Ordinary){
         const auto state=melee_query::Read(game,owner.id);

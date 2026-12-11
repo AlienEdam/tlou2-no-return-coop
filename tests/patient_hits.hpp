@@ -1,11 +1,24 @@
 #pragma once
 #include "revive_transport.hpp"
+#include "../src/coop_revive_damage.hpp"
 
 namespace r251_patient_hit_tests {
 namespace fixture=r249_revive_transport_tests;
 using fixture::Check;
 
 template<class Sign> void Run(const Sign& sign){
+    nr_enemy::View hostile{};
+    hostile.key.run=12;hostile.key.encounter=8;hostile.key.book=3;
+    hostile.key.spawner=7;hostile.key.occurrence=1;hostile.key.id=42;hostile.alive=true;
+    nr_enemy::Link room{};room.run=12;room.encounter=8;
+    const auto eligible=[&]{return standalone::coop_revive_health::PatientHitSource(hostile,room,42);};
+    Check(eligible(),"current hostile contact reaches patient policy");
+    hostile.friendly=true;Check(!eligible(),"friendly contact passes");hostile.friendly=false;
+    hostile.killed=true;Check(!eligible(),"retired attacker passes");hostile.killed=false;
+    hostile.alive=false;Check(!eligible(),"dead attacker passes");hostile.alive=true;
+    ++room.encounter;Check(!eligible(),"wrong encounter passes");--room.encounter;
+    ++room.run;Check(!eligible(),"wrong run passes");--room.run;
+    ++hostile.key.id;Check(!eligible(),"unrelated roster occurrence passes");
     for(bool hostPatient:{true,false}){
         fixture::Pair<Sign> pair(sign);pair.Ready();
         auto& patient=hostPatient?pair.host:pair.guest;

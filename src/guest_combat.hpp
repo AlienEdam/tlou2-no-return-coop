@@ -76,6 +76,20 @@ inline bool Amount(std::uintptr_t event,float& amount) {
         native::Read(event+0x40,amount)&&std::isfinite(amount)&&amount>0;
 }
 inline bool (*localEnemyBullet)(std::uintptr_t,std::uintptr_t,std::uintptr_t,std::uint64_t){};
+inline bool RefusePatientContact(std::uintptr_t event,std::uintptr_t victim,std::uint64_t now){
+    if(!coop_revive_health::PatientContactTarget(victim,now))return false;
+    float amount{};
+    native::Handle source{};
+    if(!Amount(event,amount)||!native::Read(event+8,source)||!source.slot||!source.generation)return false;
+    const auto body=native::Resolve(source);
+    const auto attacker=Identify(body);
+    nr_enemy::View enemy{};
+    const auto room=enemies::CurrentLink();
+    if(!attacker.id||attacker.handle!=source||!enemies::book.TryLocal(attacker.id,enemy)||
+       !coop_revive_health::PatientHitSource(enemy,room,attacker.id)||!attacker.Matches(native::Resolve(source)))return false;
+    ++coop_revive_health::nativePatientContacts;
+    return true;
+}
 inline bool (*copiedRunnerContact)(const nr_enemy::View&,std::uintptr_t,std::uintptr_t,std::uint64_t,bool){};
 inline bool NpcContact(std::uintptr_t event,std::uintptr_t victim,bool host,std::uint64_t now,std::uintptr_t caller) {
     if(!event||!victim||!enemies::worldActive.load()||!native_join::shared.actorAllowed)return false;
@@ -279,6 +293,7 @@ inline std::uint8_t DispatchClassified(void* event,void* victim,std::uintptr_t c
     if(host||guest||HostBulletResponse::active){
         const auto error=GetLastError();
         const auto e=reinterpret_cast<std::uintptr_t>(event),v=reinterpret_cast<std::uintptr_t>(victim),now=GetTickCount64();
+        if(RefusePatientContact(e,v,now)){SetLastError(error);return 0;}
         if(HostBulletResponse::active&&!HostBulletResponse::active->Prepare(e,v,caller,now)){
             SetLastError(error);return 0;
         }

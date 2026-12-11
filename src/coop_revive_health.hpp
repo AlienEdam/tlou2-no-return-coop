@@ -225,6 +225,19 @@ inline bool Hold(const Target& target,U now){
     if(!target.owner)++replicaHolds;
     return true;
 }
+inline std::atomic<bool> downedNoTarget{true};
+inline std::atomic<U> nativePatientContacts{},signedPatientContacts{};
+// Consult the injury directly: a lethal contact can precede the VM's next sight sample.
+inline bool PatientContactTarget(Ptr body,U now){
+    if(!downedNoTarget.load(std::memory_order_relaxed)||!body)return false;
+    const bool owner=body==ownerBody.load();
+    if(!owner&&body!=partnerBody.load())return false;
+    const auto view=coop_revive::channel.Inspect(now);
+    if(!view.ProtectsFromHits(view.binding,owner))return false;
+    const auto pair=Snapshot(view);
+    const auto& seat=owner?pair.physical:pair.partner;
+    return view.ProtectsFromHits(pair.binding,owner)&&seat.body==body&&Current(pair,seat,owner);
+}
 struct ExposureHit {Target target{};Exposure cause{};ExposureWindow window{};bool deferred{};Ptr secondary{};};
 using EnvironmentDelivery=DeliveryScope<ExposureHit>;
 using ActorDelivery=DeliveryScope<Ptr>;
