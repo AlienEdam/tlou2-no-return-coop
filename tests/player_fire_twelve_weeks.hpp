@@ -69,7 +69,15 @@ inline void CheckWeaponAudio(){
     evidence.Note({0xabc,0x123,0x456,audio::Route::RelayWorld},audio::Result::Pending,8);
     evidence.Note({0xabc,0x123,0x456,audio::Route::RelayWorld},audio::Result::Ready);
     evidence.Note({0xdef,0x123,0,audio::Route::ReplicaConstructor,audio::Bank::Missing},audio::Result::Failed);
+    evidence.Note({0,0,0,audio::Route::Fire,audio::Bank::Unknown,2,0,0xbeef},audio::Result::Expired);
+    evidence.Note({0xbeef,0,0,audio::Route::Fire,audio::Bank::Unknown,2,0,0xbeef},audio::Result::Ready);
     const auto fields=evidence.Fields();
+    const auto unknown=fields.find(R"("weaponId":"0")");
+    const auto bound=fields.find(R"("weaponId":"beef")");
+    const auto hasSigned=[&](size_t start){
+        return start!=fields.npos&&fields.substr(start,fields.find('}',start)-start).find(R"("signedWeaponId":"beef")")!=fields.npos;
+    };
+    if(!hasSigned(unknown)||!hasSigned(bound))throw std::runtime_error("signed and observed Fire weapon identities");
     for(const char* part:{R"("weaponId":"abc")",R"("originalCueId":"789")",R"("bankResolved":true)",
                           R"("bankResolved":null)",R"("bankResolved":false)",R"("weaponId":"def")",
                           R"("maxEmitterDistanceM":8)",R"("processReady":1,"processPending":1)"})

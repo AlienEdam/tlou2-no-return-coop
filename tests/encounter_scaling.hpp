@@ -84,6 +84,7 @@ inline void Units(){
 
     ej::Digest key{};key[0]=13;ej::Signer signer(key);key[0]=14;ej::Signer wrong(key);
     es::Channel host,guest;es::Pair h{11,12,15,true},g{11,12,15,false};
+    auto firstOffer=chosen;firstOffer.holdout=1;
     host.Link(h,chosen);guest.Link(g,es::Defaults);
     std::vector<std::uint8_t> wire;
     auto send=[&](auto bytes){wire.assign(bytes.begin(),bytes.end());};
@@ -92,9 +93,9 @@ inline void Units(){
     Check(guest.Current(103)==es::Settings{}&&!guest.Expiry(103),"bad MAC and foreign pair");
     guest.Receive(signer,wire,104);guest.SendDue(signer,105,send);
     auto echo=wire;host.Receive(signer,echo,106);
-    Check(host.Current(106)==chosen&&guest.Current(106)==es::Settings{},"echo before host commitment");
+    Check(host.Current(106)==firstOffer&&guest.Current(106)==es::Settings{},"echo before host commitment");
     host.SendDue(signer,310,send);guest.Receive(signer,wire,311);
-    Check(guest.Current(311)==chosen&&host.Current(311)==chosen,"confirmed host settings replace guest INI");
+    Check(guest.Current(311)==firstOffer&&host.Current(311)==firstOffer,"confirmed host settings replace guest INI");
     guest.Receive(signer,wire,2110);Check(!guest.Expiry(2111),"replay cannot extend the lease");
     g.rules++;guest.Link(g,es::Defaults);guest.Receive(signer,wire,2112);
     Check(!guest.Expiry(2113),"different run refuses a signed stale commit");

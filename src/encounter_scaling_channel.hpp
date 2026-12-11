@@ -25,6 +25,15 @@ class Channel {
     bool Fresh(Id now)const{return received_&&now>=received_&&now-received_<LeaseMs;}
 public:
     void Link(Pair p,Settings local){
+        if(p){
+            const Id peer=p.localHost?p.guest:p.host;
+            if(peer!=peerBoot_){
+                peerBoot_=peer;
+                peerHoldout_=false;
+                seen_=0;
+            }
+            if(p.localHost&&!peerHoldout_)local.holdout=1;
+        }
         if(p==pair_&&(!p.localHost||local==chosen_))return;
         // Preserve the replay watermark through a temporary loss of rules or capability.
         pair_=p;received_=lastSend_=repliedTo_=agreedAt_=0;offered_=echoed_=false;
@@ -34,16 +43,13 @@ public:
     void NewAttempt(){*this=Channel{};}
     void Update(const encounter_join::Session& session,bool admitted,bool practice,bool capable,Settings local,Id now){
         const bool host=session.GetRole()==encounter_join::Role::Host;
-        if(session.PeerBoot()&&peerBoot_!=session.PeerBoot()){NewAttempt();peerBoot_=session.PeerBoot();}
         localCap_=capable;peerCap_=session.SupportsEncounterScaling();
         admission_=!admitted?"no pairing":practice?"practice":!session.PeerPresent(now)?"peer absent":
             session.SameRole()?"same role":!capable?"local rule unavailable":!peerCap_?"peer capability missing":
             !session.RulesId()||session.RulesId()!=session.PeerRulesId()?"rules differ":"eligible";
         const bool ready=admitted&&!practice&&session.PeerPresent(now)&&!session.SameRole()&&capable&&peerCap_&&
             session.RulesId()&&session.RulesId()==session.PeerRulesId();
-        auto negotiated=local;
-        if(!peerHoldout_)negotiated.holdout=1;
-        Link(ready?Pair{host?session.Boot():session.PeerBoot(),host?session.PeerBoot():session.Boot(),session.RulesId(),host}:Pair{},negotiated);
+        Link(ready?Pair{host?session.Boot():session.PeerBoot(),host?session.PeerBoot():session.Boot(),session.RulesId(),host}:Pair{},local);
         if(host){exchange_.hostValues=local;exchange_.hostKnown=true;}
     }
     void Record(EncounterHistory& journal,EncounterKey key,bool host,Id now)const{

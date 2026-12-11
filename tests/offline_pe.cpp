@@ -251,6 +251,9 @@ static bool CheckLayerPlaybackQuery(std::uintptr_t base) {
 #include "../src/retail_pins.hpp"
 #include "pin_coexistence.hpp"
 namespace standalone {void ConfigureRescueCaptures(bool,bool);}
+namespace standalone {void ConfigureDiagnosticTraces(const wchar_t*);}
+namespace standalone::enemies {extern std::atomic<bool> traceHumanStance;}
+namespace standalone::human_state {extern std::atomic<bool> enabled;}
 extern "C" UINT MapHookCount();
 extern "C" SIZE_T MapHookSpan(UINT,LPBYTE*);
 static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar_t* output,bool enabled){
@@ -268,12 +271,21 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
         {"NPC controller publishes an alternate action",0x624988,55,0xa8eccde34d4bfcebULL}
     };
     for(const auto& pin:roleContracts)if(!standalone::pin_match::Matches(base,pin))return 92;
-    standalone::ConfigureRescueCaptures(enabled,enabled);
-    standalone::ConfigureClickerStrikeTrace(enabled);
-    standalone::human_melee_trace::enabled=enabled;
-    standalone::prototype_decisions::tracePuppet=enabled;
-    standalone::prototype_decisions::traceFlinch=enabled;
-    standalone::partner_velocity::enabled=enabled;
+    wchar_t folder[MAX_PATH]{},ini[MAX_PATH]{};
+    if(!GetTempPathW(MAX_PATH,folder)||!GetTempFileNameW(folder,L"nrt",0,ini))return 98;
+    struct TempIni { const wchar_t* path; ~TempIni(){DeleteFileW(path);} } cleanup{ini};
+    if(!enabled){
+        for(const wchar_t* key:{L"TraceHumanMelee",L"TraceHumanState",L"TraceHumanStance",L"TracePartnerVelocity",
+                                L"TraceRescueSearch",L"TraceFitVm",L"TraceClickerStrikeChoice",L"TraceRouteAlternate",
+                                L"TracePuppetBinding",L"TraceFlinchDecisions"}){
+            if(!WritePrivateProfileStringW(L"NoReturnStandalone",key,L"0",ini))return 98;
+        }
+    }
+    standalone::ConfigureDiagnosticTraces(ini);
+    if(standalone::human_melee_trace::enabled!=enabled||standalone::prototype_decisions::tracePuppet!=enabled||
+       standalone::prototype_decisions::traceFlinch!=enabled||standalone::partner_velocity::enabled!=enabled||
+       standalone::melee_trace::alternate!=enabled||standalone::enemies::traceHumanStance!=enabled||
+       standalone::human_state::enabled!=enabled)return 99;
     if(!standalone::Prepare(base,false,boundary_support::FileHash(image)))return 85;
     struct Span {LPBYTE begin;std::vector<BYTE> original;};
     std::vector<Span> spans;
@@ -318,6 +330,7 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
     std::cout<<"PASS r371 melee, rescue, particle spawn and stamp sites verified with all traces "<<(enabled?"on":"off")<<'\n';
     std::cout<<"PASS r377 permanent partner probe and five optional velocity sites with all traces "<<(enabled?"on":"off")<<'\n';
     std::cout<<"PASS r383 private backpack animation scripts verified after human trace hooks "<<(enabled?"on":"off")<<'\n';
+    std::cout<<"PASS r385 production INI trace switches "<<(enabled?"default on":"explicit off")<<" and restored hook map\n";
     return receipt.good()?0:91;
 }
 static int CaptureSwitches(std::uintptr_t base,const wchar_t* image,const wchar_t* output,std::wstring_view switches){

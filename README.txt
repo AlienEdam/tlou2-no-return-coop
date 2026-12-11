@@ -48,8 +48,6 @@ signed host movement for ordinary infected. Use local or puppet to select an ear
 A missing, empty or unknown value selects host. Status records unknown values and
 the active mode. Without fresh bound motion from the host, the guest uses local movement.
 Human enemies keep their existing movement. The host can supply either guest setting.
-TraceRescueSearch=1 records rescue searches. TraceFitVm=1 adds worker fit records
-to the private crash and freeze journal. Both diagnostic switches default to 0.
 
 Reports
 After both games close, each game folder holds NoReturnStandalone.status.json and NoReturnStandalone.movement.json.

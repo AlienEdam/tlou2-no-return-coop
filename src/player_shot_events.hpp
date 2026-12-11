@@ -96,7 +96,7 @@ class Channel {
         in_.remove_if([&](const In& e){
             if(LocalObservationAge(now,e.arrived)<=Lifetime(e.event.kind)-e.age)return false;
             if(e.event.kind==Kind::Fire)
-                gunfire_audio::journal.Note({e.event.cue,0,0,gunfire_audio::Route::Fire,gunfire_audio::Bank::Unknown,e.event.style},gunfire_audio::Result::Expired);
+                gunfire_audio::journal.Note({e.attempt.observedWeapon,0,0,gunfire_audio::Route::Fire,gunfire_audio::Bank::Unknown,e.event.style,0,e.event.cue},gunfire_audio::Result::Expired);
             if(e.event.kind==Kind::Sound)
                 gunfire_audio::journal.Note({e.attempt.observedWeapon,e.event.cue,e.attempt.issuedCue,gunfire_audio::Route::SoundExpiry},gunfire_audio::Result::Expired);
             ++Stats(e.event.kind).expired;--inUsed_[Traffic(e.event.kind)];return true;

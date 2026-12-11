@@ -580,3 +580,6 @@ PASS r381 compiled Holdout authored rows, remaining capacity and lease loss
 PASS r381 same-boot role swap preserves the signed settings watermark and confirms the new host
 PASS r382 replica spatial cue selection and per-weapon sound process evidence
 PASS r374 nearby particle producer sampled once per call and owner compared per victim life
+PASS r385 restarted r377 peer confirms the five host factors and stock Holdout after an extended peer
+PASS r385 production INI trace switches default on and restored hook map
+PASS r385 production INI trace switches explicit off and restored hook map

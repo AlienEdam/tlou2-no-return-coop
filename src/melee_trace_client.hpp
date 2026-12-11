@@ -26,7 +26,6 @@ inline U VerifyPins(U base,std::string_view image){
 }
 inline void Start(const std::filesystem::path& folder,U base,std::string_view image,std::string_view plugin){
     const auto ini=folder/L"NoReturnStandalone.ini";
-    alternate=GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceRouteAlternate",0,ini.c_str())!=0;
     if(!GetPrivateProfileIntW(L"NoReturnStandalone",L"MeleeTrace",1,ini.c_str()))return;
     const U pid=GetCurrentProcessId(),birth=freeze::Birth(GetCurrentProcess());
     const auto path=folder/(L"NoReturnStandalone.trace."+std::to_wstring(pid)+L"."+std::to_wstring(birth)+L".bin");

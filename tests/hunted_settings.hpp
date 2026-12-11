@@ -144,6 +144,35 @@ inline void Run(){
     Check(nextHost.channel.Current(5540)==nextHost.configured&&nextGuest.channel.Current(5540)==nextHost.configured,
           "same-boot role swap confirms the new host's settings on both seats");
     std::puts("PASS r381 same-boot role swap preserves the signed settings watermark and confirms the new host");
+    // A legacy guest restarts while the host and rules stay the same.
+    es::Pair replacement{902,903,32,true};
+    es::Channel olderGuest;
+    auto guestPair=replacement;guestPair.localHost=false;
+    olderGuest.Link(guestPair,{});
+    auto expected=nextHost.configured;expected.holdout=1;
+    auto offerToOlder=[&](Id now){
+        nextHost.channel.Link(replacement,nextHost.configured);
+        bool accepted=false;
+        nextHost.channel.SendDue(mac,now,[&](auto wire){
+            Id packed{};std::memcpy(&packed,wire.data()+40,sizeof(packed));
+            Check((packed>>48)==0&&packed==es::Pack(expected),"r377 can round-trip the host offer");
+            accepted=olderGuest.Receive(mac,wire,now);
+        });
+        Check(accepted,"legacy peer receives the signed host packet");
+    };
+    offerToOlder(6100);
+    bool echoed=false;
+    olderGuest.SendDue(mac,6110,[&](auto wire){
+        wire[39]&=0x7f; // r377 starts at sequence one without the capability bit.
+        const auto tag=mac.ExtensionMac(std::span(wire).first(es::Channel::Bytes));
+        std::copy(tag.begin(),tag.end(),wire.begin()+es::Channel::Bytes);
+        echoed=nextHost.channel.Receive(mac,wire,6110);
+    });
+    offerToOlder(6320);
+    Check(echoed&&nextHost.channel.Expiry(6320)&&olderGuest.Expiry(6320)&&
+          nextHost.channel.Current(6320)==expected&&olderGuest.Current(6320)==expected,
+          "replacement legacy guest and continuing host agree on all six settings");
+    std::puts("PASS r385 restarted r377 peer confirms the five host factors and stock Holdout after an extended peer");
     std::puts("PASS r279 production signed Hello and settings exchange, lease loss, replay, reconnect and encounter evidence");
 }
 }

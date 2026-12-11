@@ -17,7 +17,7 @@ struct Key {
     Id weapon{}, source{}, cue{};
     Route route{};
     Bank bank{};
-    unsigned style{};Id originalCue{};
+    unsigned style{};Id originalCue{},signedWeapon{};
     bool operator==(const Key&) const=default;
 };
 // Bank records the verified weapon's settings lookup. A ready sound process can
@@ -63,6 +63,7 @@ public:
                <<"\",\"cueId\":\""<<key.cue<<"\",\"originalCueId\":\""<<key.originalCue<<std::dec<<"\",\"route\":\""<<routes[static_cast<size_t>(key.route)]
                <<"\",\"bankResolved\":"<<(key.bank==Bank::Unknown?"null":key.bank==Bank::Selected?"true":"false")
                <<",\"style\":"<<key.style<<",\"distanceSamples\":"<<row.distances<<",\"maxEmitterDistanceM\":"<<row.maxDistance;
+            if(key.route==Route::Fire)out<<",\"signedWeaponId\":\""<<std::hex<<key.signedWeapon<<std::dec<<'"';
             for(size_t j=0;j<results.size();++j)out<<",\""<<results[j]<<"\":"<<row.results[j];
             out<<'}';
         }

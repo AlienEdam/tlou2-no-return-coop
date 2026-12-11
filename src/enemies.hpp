@@ -891,7 +891,7 @@ inline void ReadRootLocatorOption(const wchar_t* ini){
     const bool matched=_wcsicmp(timing,L"matched")==0;
     matchedTiming.store(matched);
     humanFreeMotion=matched&&mode==M::Host&&GetPrivateProfileIntW(L"NoReturnStandalone",L"HumanFreeMotion",0,ini)==1;
-    traceHumanStance=GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceHumanStance",0,ini)==1;
+    traceHumanStance=GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceHumanStance",1,ini)==1;
     host_timing::humanEnabled=humanFreeMotion.load();
     host_timing::readClock.store(matched&&mode==M::Host?&host_root::ReplayClock:nullptr);
     host_timing::drawStamp.store(matched&&mode==M::Host?&host_root::Shown:nullptr);

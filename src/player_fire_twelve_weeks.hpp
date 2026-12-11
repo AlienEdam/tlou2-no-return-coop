@@ -404,6 +404,7 @@ inline shot::Presentation Present(const shot::Event& e,const shot::BodyPair& bod
     if(!gear.valid||gear.switching||gear.id!=e.cue||!gear.object){++gearWait;return Result::Pending;}
     const auto g=Bound(gear.object,bodies.remote,now);
     if(!g||!g->Peer()||g->pair!=bodies||!Compatible(e,g->weapon,g->ammo,g->style)){++gearWait;return Result::Pending;}
+    attempt.observedWeapon=g->weapon;
     Claim claim;claim.Begin(*g,e,true,now);
     if(claim.covered){++already;return *claim.covered?Result::Played:Result::Dropped;}
     if(!claim.token)return Result::Pending;
@@ -416,7 +417,7 @@ inline shot::Presentation Present(const shot::Event& e,const shot::BodyPair& bod
     FinishRequest(*g,latch);
     if(scope.entered){++submitted;RestoreWear(*g,wear);}
     const bool shown=entered&&Observed(scope);
-    gunfire_audio::journal.Note({e.cue,0,0,gunfire_audio::Route::Fire,gunfire_audio::Bank::Unknown,e.style},
+    gunfire_audio::journal.Note({attempt.observedWeapon,0,0,gunfire_audio::Route::Fire,gunfire_audio::Bank::Unknown,e.style,0,e.cue},
         scope.sound?gunfire_audio::Result::Ready:scope.pendingSound?gunfire_audio::Result::Pending:
         scope.muzzle?gunfire_audio::Result::MuzzleOnly:gunfire_audio::Result::NoLayer);
     if(scope.entered)claim.Finish(*g,e,now,true,shown);

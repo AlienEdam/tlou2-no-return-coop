@@ -993,6 +993,18 @@ bool VerifyEnemyStuns(std::uintptr_t base){
 }
 void ConfigureClickerStrikeTrace(bool enabled){clicker_strike_search::enabled=enabled;}
 void ConfigureRescueCaptures(bool search,bool fit){search_capture::rescue=search;search_capture::fitVm=fit;}
+void ConfigureDiagnosticTraces(const wchar_t* ini){
+    const auto option=[ini](const wchar_t* key){return GetPrivateProfileIntW(L"NoReturnStandalone",key,1,ini);};
+    enemies::ReadRootLocatorOption(ini);
+    human_state::enabled.store(human_state::FromIni(ini),std::memory_order_relaxed);
+    human_melee_trace::native::Configure(option(L"TraceHumanMelee")!=0);
+    ConfigureRescueCaptures(option(L"TraceRescueSearch")==1,option(L"TraceFitVm")==1);
+    partner_velocity::enabled=option(L"TracePartnerVelocity")==1;
+    ConfigureClickerStrikeTrace(option(L"TraceClickerStrikeChoice")!=0);
+    prototype_decisions::tracePuppet=option(L"TracePuppetBinding")==1;
+    prototype_decisions::traceFlinch=option(L"TraceFlinchDecisions")==1;
+    melee_trace::alternate=option(L"TraceRouteAlternate")!=0;
+}
 bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     practice::SetEnabled(withPractice);
     practice::onVmFunction=&runner_trace::Vm;
@@ -1303,15 +1315,9 @@ DWORD WINAPI RunWorker(void* module) {
             const auto link=enemies::CurrentLink();
             return link.Fresh(GetTickCount64())&&link.hostBoot==host&&link.joinBoot==guest&&link.run==run?link.encounter:0;
         };
-        human_state::enabled.store(human_state::FromIni(iniPath.c_str()),std::memory_order_relaxed);
         human_clip::ReadLookupOption(iniPath.c_str());
-        human_melee_trace::native::Configure(GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceHumanMelee",1,iniPath.c_str())!=0);
         playback_options::grabKillRelay=GetPrivateProfileIntW(L"NoReturnStandalone",L"GrabKillRelay",0,iniPath.c_str())==1;
         playback_options::rescueHostDecides=GetPrivateProfileIntW(L"NoReturnStandalone",L"RescueHostDecides",0,iniPath.c_str())==1;
-        search_capture::rescue=GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceRescueSearch",0,iniPath.c_str())==1;
-        search_capture::fitVm=GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceFitVm",0,iniPath.c_str())==1;
-        partner_velocity::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"TracePartnerVelocity",1,iniPath.c_str())==1;
-        ConfigureClickerStrikeTrace(GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceClickerStrikeChoice",0,iniPath.c_str())!=0);
         wchar_t traversalMode[24]{};
         GetPrivateProfileStringW(L"NoReturnStandalone",L"PartnerTraversalRoot",L"legacy",traversalMode,static_cast<DWORD>(std::size(traversalMode)),iniPath.c_str());
         wchar_t rootMode[24]{}, pairMode[24]{};
@@ -1321,12 +1327,10 @@ DWORD WINAPI RunWorker(void* module) {
         bystander::native::rescueReferenceCurrent=&grapple_rescue::ReferenceCastCurrent;
         playback_options::referenceHold.store(&bystander::native::ReferenceHolds);
         player_traversal::mode.store(playback_options::ownerRoot ? player_traversal::Mode::Owner : player_traversal::Mode::Legacy);
-        enemies::ReadRootLocatorOption(iniPath.c_str());
+        ConfigureDiagnosticTraces(iniPath.c_str());
         finisher_victim::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"FinisherVictimHold",0,iniPath.c_str())==1;
         finisher_release::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"FinisherReleaseBlend",1,iniPath.c_str())==1;
         if(finisher_victim::enabled)r97_players::BindFinisherVictim(&bystander::native::DrawHeldVictim);
-        prototype_decisions::tracePuppet=GetPrivateProfileIntW(L"NoReturnStandalone",L"TracePuppetBinding",0,iniPath.c_str())==1;
-        prototype_decisions::traceFlinch=enemies::requestHostMotion.load()||GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceFlinchDecisions",0,iniPath.c_str())==1;
         prototype_decisions::bundle=(playback_options::ownerRoot?1u:0u)|(playback_options::reference?2u:0u)|
             (enemies::requestHostMotion.load()?8u:enemies::copyMotion==ordinary_locator::CopyMotion::Puppet?4u:0u);
         constexpr std::array types{L"Runner",L"Stalker",L"Clicker",L"Shambler",L"Bloater"};
