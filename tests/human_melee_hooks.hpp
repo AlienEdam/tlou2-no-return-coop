@@ -309,9 +309,18 @@ inline void Run(const char* dest){
     std::cout<<"PASS r365 human melee trace reaches stock native selections and both role lookups\n";
     hm::native::Configure(true);f->Link(true);f->Cast(0,0);f->lateBinding=true;
     drain(false);
+    const auto scoped=[](hm::Probe hook,hm::Verdict why){
+        return hm::humanProbes[static_cast<unsigned>(hook)][static_cast<unsigned>(why)].load();
+    };
+    const auto beginBefore=scoped(hm::Probe::Begin,hm::Verdict::Recorded);
+    const auto alignmentBefore=scoped(hm::Probe::Channel,hm::Verdict::Recorded);
     const auto stockBefore=f->stocks;
     const auto action=pd::Commit(reinterpret_cast<void*>(f->descriptor.at()));
     Check(action==f->action.Address()&&f->stocks==stockBefore+1&&GetLastError()==472,"stock selection returned once before binding");
+    Check(scoped(hm::Probe::Begin,hm::Verdict::Recorded)==beginBefore+2&&
+          scoped(hm::Probe::Channel,hm::Verdict::Recorded)==alignmentBefore+2,
+          "both ordered participants attributed during the stock constructor");
+    std::cout<<"PASS r376 watched begin and alignment on both human melee roles before second controller publication\n";
     hm::Batch before;hm::journal.Take(before);
     const auto returned=std::find_if(before.actions.begin(),before.actions.end(),[](const auto& r){return r.event==hm::Event::Returned;});
     Check(returned!=before.actions.end()&&returned->roles[0].allocation==action&&!returned->roles[1].allocation,"second role still empty at return");

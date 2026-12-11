@@ -10,6 +10,7 @@
 #pragma once
 
 #include "net-common.hpp"
+#include "../../partner_clip_details.hpp"
 #include "net-protocol.hpp"    // kMaxNetPlayers / kMaxAnimCmdDwords
 #include "../../clicker_performer_pose.hpp"
 #include <atomic>              // seqlock generations + the deferred-clear flag
@@ -412,7 +413,7 @@ void CaptureLocalList(uintptr_t a3, uint32_t cursorIn, uint32_t cursorOut);
 struct ReplaySample { long generation; uint32_t sendMs; };
 uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_t* in,
     int len, int rxSlot, const ReplaySample* fresh, bool& poseUnavailable,
-    const standalone::clicker_pose::Demand* performer=nullptr,bool recovery=false,bool* emptySample=nullptr);
+    const standalone::clicker_pose::Demand* performer=nullptr,bool recovery=false,bool* emptySample=nullptr,standalone::partner_clips::Draw* misses=nullptr);
 uintptr_t DrawPlayerRole(uintptr_t actor,uintptr_t control,uintptr_t ctx,uintptr_t list,
                          const standalone::clicker_pose::Demand& demand,bool& missing,bool release=false,uintptr_t existingHeader=0,
                          bool (*victimCurrent)(uintptr_t,uintptr_t,const standalone::clicker_pose::Demand&)=nullptr);

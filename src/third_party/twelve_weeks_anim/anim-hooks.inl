@@ -56,7 +56,7 @@ static uintptr_t EmitBindPoseList(uintptr_t a3) {
 }
 
 static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original, uintptr_t a1, uintptr_t a2, uintptr_t a3,
-                                  const standalone::clicker_pose::Demand* sharedGrab,uintptr_t handle=0,unsigned generation=0,uint64_t epoch=0,bool missingRole=false) {
+                                  const standalone::clicker_pose::Demand* sharedGrab,uintptr_t handle=0,unsigned generation=0,uint64_t epoch=0,bool missingRole=false,standalone::partner_clips::Draw* misses=nullptr) {
     if (!g_animSyncEnabled)                                      // kill switch: pure pass-through
         return original(a1, a2, a3);
 
@@ -129,7 +129,7 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
             memcpy(rep.rxScratch, rep.rxCmd[bank], (size_t)len * 4);
             _ReadWriteBarrier();                                   // finish the copy before re-reading gen
             if (rep.rxGen == gen0) {                               // no writer lapped us -> copy is untorn
-                uintptr_t hdr = ReplayOntoNpc(a1, a2, a3, rep.rxScratch, (int)len, rxSlot, &sample, poseUnavailable,nullptr,guarded,guarded?&emptySample:nullptr);
+                uintptr_t hdr = ReplayOntoNpc(a1, a2, a3, rep.rxScratch, (int)len, rxSlot, &sample, poseUnavailable,nullptr,guarded,guarded?&emptySample:nullptr,misses);
                 if (hdr) {
                     memcpy(rep.rxLast, rep.rxScratch, (size_t)len * 4);   // promote: last-good
                     rep.rxLastLen = len;
@@ -196,7 +196,8 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
             const bool ordinaryHold=!missingRole&&!emptySample&&!relocated&&saved.body==rep.npcObj&&
                 rep.rxLastLen==saved.length&&saved.length>0&&!memcmp(rep.rxLast,saved.words,size_t(saved.length)*4);
             if(saved.length){
-                if(auto held=ReplayOntoNpc(a1,a2,a3,saved.words,static_cast<int>(saved.length),rxSlot,nullptr,poseUnavailable,nullptr,true)){
+                if(auto held=ReplayOntoNpc(a1,a2,a3,saved.words,static_cast<int>(saved.length),rxSlot,nullptr,poseUnavailable,nullptr,true,nullptr,misses)){
+                    if(misses)misses->held=true;
                     if(!ordinaryHold)gap(missingRole||poseUnavailable||len>0);
                     rememberBinding();return held;
                 }
@@ -205,8 +206,8 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
             rep.ResetEffectHistory();return nativeFallback();
         }
         if (rep.rxLastLen > 0) {
-            uintptr_t hdr = ReplayOntoNpc(a1, a2, a3, rep.rxLast, (int)rep.rxLastLen, rxSlot, nullptr, poseUnavailable);
-            if (hdr) return hdr;
+            uintptr_t hdr = ReplayOntoNpc(a1, a2, a3, rep.rxLast, (int)rep.rxLastLen, rxSlot, nullptr, poseUnavailable,nullptr,false,nullptr,misses);
+            if (hdr) {if(misses)misses->held=true;return hdr;}
         }
         rep.ResetEffectHistory(); // the next replay starts after a native or bind-pose interval
         // A real packet whose required pose is unavailable can still draw the puppet's

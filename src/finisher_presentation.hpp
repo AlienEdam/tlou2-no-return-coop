@@ -1,4 +1,5 @@
 #pragma once
+#include "partner_clip_details.hpp"
 #include "hit_types.hpp"
 #include <algorithm>
 #include <array>

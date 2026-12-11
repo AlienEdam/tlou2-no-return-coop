@@ -18,6 +18,7 @@
 extern uintptr_t g_base;
 namespace tw_anim_host {
 struct Tables { uintptr_t skel, table, fg; };
+uintptr_t PartnerBody(uintptr_t actor,uintptr_t ac,uintptr_t skeleton,uint64_t clip,uint32_t source);
 Tables TablesForActor(uintptr_t actor, uintptr_t jobSkeleton = 0);
 Tables ReceiveTables(uint32_t generation);
 Tables ReplayTables(uintptr_t actor, uintptr_t jobSkeleton);

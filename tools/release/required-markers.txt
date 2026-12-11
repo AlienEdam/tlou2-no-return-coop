@@ -558,3 +558,5 @@ PASS r371 melee, rescue, particle spawn and stamp sites verified with all traces
 PASS r371 melee, rescue, particle spawn and stamp sites verified with all traces off
 PASS r372 partner receiver delay, burst, reorder, relocation, respawn, encounter and disconnect
 PASS r372 captured ground-probe velocities bounded on the displayed partner with per-reason counts
+PASS r376 watched begin and alignment on both human melee roles before second controller publication
+PASS r376 partner layer lookup, unload, relocation, fresh encounter and held missing clip on both seats
