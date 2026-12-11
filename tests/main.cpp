@@ -1,6 +1,6 @@
 #define NR_HUMAN_MELEE_TIMING
-#include "camera_fault_sample.hpp"
 #include <winsock2.h>
+#include "camera_fault_sample.hpp"
 #include <iostream>
 #include <limits>
 #include <future>
