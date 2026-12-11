@@ -1003,7 +1003,8 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
     ConfigureClickerStrikeTrace(option(L"TraceClickerStrikeChoice")!=0);
     prototype_decisions::tracePuppet=option(L"TracePuppetBinding")==1;
     prototype_decisions::traceFlinch=option(L"TraceFlinchDecisions")==1;
-    melee_trace::alternate=option(L"TraceRouteAlternate")!=0;
+    // This opt-in changes the host's player-attack route.
+    melee_trace::alternate=GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceRouteAlternate",0,ini)!=0;
 }
 bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     practice::SetEnabled(withPractice);

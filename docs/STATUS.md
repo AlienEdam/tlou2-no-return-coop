@@ -1,5 +1,11 @@
 # Status
 
+Player-attack route alternation is off by default. The nine diagnostic trace
+switches default on. The three hit-effect tests default off. Use one of
+HitSprayParticle, HitSkinRibbon or HitDripSpawner at a time with the same
+setting on both PCs. Peers negotiate signed candidate support with capability
+0xbd. The resource responsible for the visible red burst awaits paired play.
+
 The r377 LAN host stopped in the melee camera while constructing a natural continuation. The camera could not find its requested player among the action participants. The freeze helper records the requested player, ordered handles and four registered rows from that worker after a matching null-read fault. The cause of the missing registration remains open.
 
 Partner gunfire uses the held replica weapon and its authored spatial cue when the legacy mapping would select a listener-only mix. In playerGunfire.weaponAudio, compare the owner descriptor, receiver constructor, stock sound credit and relay attempts. Weapon and cue IDs are hexadecimal strings. The constructor records its original cue and whether the verified weapon settings returned a player cue. Other routes leave that field null. The signed Fire and its expiry record the sending weapon in signedWeaponId. Their weaponId records the verified receiver weapon, or zero if verification never completed. A relay row identifies the receiver's selected item on its first eligible attempt. Process readiness and audibility are scored separately in paired play.

@@ -2,6 +2,12 @@ No Return Standalone @VERSION@
 
 Two-PC online co-op for No Return in The Last of Us Part II Remastered, PC version 1.6.10721.105.
 
+To test which hit effect the other player sees, use the [NoReturnStandalone]
+section of NoReturnStandalone.ini. HitSprayParticle tests the particle at impact,
+HitSkinRibbon tests the ribbon on the target, and HitDripSpawner tests the drips.
+All three default to 0. For each test, set one switch to 1 and the other two to 0.
+Use the same values on both PCs. Swap shooters and compare what the observer sees.
+
 In NoReturnCoopEncounters.ini, the host can set HoldoutEnemiesPerWave under
 [Encounters] to a whole number from 1 to 8. A missing or invalid value uses 2.
 Each eligible authored wave row repeats up to that factor within the remaining

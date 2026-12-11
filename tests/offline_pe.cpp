@@ -254,6 +254,8 @@ namespace standalone {void ConfigureRescueCaptures(bool,bool);}
 namespace standalone {void ConfigureDiagnosticTraces(const wchar_t*);}
 namespace standalone::enemies {extern std::atomic<bool> traceHumanStance;}
 namespace standalone::human_state {extern std::atomic<bool> enabled;}
+namespace standalone::search_capture {extern bool rescue,fitVm;}
+namespace standalone::clicker_strike_search {extern bool enabled;}
 extern "C" UINT MapHookCount();
 extern "C" SIZE_T MapHookSpan(UINT,LPBYTE*);
 static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar_t* output,bool enabled){
@@ -274,6 +276,12 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
     wchar_t folder[MAX_PATH]{},ini[MAX_PATH]{};
     if(!GetTempPathW(MAX_PATH,folder)||!GetTempFileNameW(folder,L"nrt",0,ini))return 98;
     struct TempIni { const wchar_t* path; ~TempIni(){DeleteFileW(path);} } cleanup{ini};
+    // Exercise the old opt-in, then remove it so the default is read from a
+    // keyless INI after an actual alternation setting was active.
+    if(!WritePrivateProfileStringW(L"NoReturnStandalone",L"TraceRouteAlternate",L"1",ini))return 98;
+    standalone::ConfigureDiagnosticTraces(ini);
+    if(!standalone::melee_trace::alternate)return 99;
+    if(!WritePrivateProfileStringW(L"NoReturnStandalone",L"TraceRouteAlternate",nullptr,ini))return 98;
     if(!enabled){
         for(const wchar_t* key:{L"TraceHumanMelee",L"TraceHumanState",L"TraceHumanStance",L"TracePartnerVelocity",
                                 L"TraceRescueSearch",L"TraceFitVm",L"TraceClickerStrikeChoice",L"TraceRouteAlternate",
@@ -284,8 +292,9 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
     standalone::ConfigureDiagnosticTraces(ini);
     if(standalone::human_melee_trace::enabled!=enabled||standalone::prototype_decisions::tracePuppet!=enabled||
        standalone::prototype_decisions::traceFlinch!=enabled||standalone::partner_velocity::enabled!=enabled||
-       standalone::melee_trace::alternate!=enabled||standalone::enemies::traceHumanStance!=enabled||
-       standalone::human_state::enabled!=enabled)return 99;
+       standalone::enemies::traceHumanStance!=enabled||standalone::human_state::enabled!=enabled||
+       standalone::search_capture::rescue!=enabled||standalone::search_capture::fitVm!=enabled||
+       standalone::clicker_strike_search::enabled!=enabled||standalone::melee_trace::alternate)return 99;
     if(!standalone::Prepare(base,false,boundary_support::FileHash(image)))return 85;
     struct Span {LPBYTE begin;std::vector<BYTE> original;};
     std::vector<Span> spans;
@@ -325,12 +334,14 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
     if(std::any_of(spans.begin(),spans.end(),intact)||MH_DisableHook(MH_ALL_HOOKS)!=MH_OK||
        !std::all_of(spans.begin(),spans.end(),intact)||MH_Uninitialize()!=MH_OK)return 90;
     std::ofstream receipt{std::filesystem::path(output)};
-    receipt<<"{\"allTraces\":"<<enabled<<",\"uniqueSpans\":"<<spans.size()<<",\"restored\":"<<spans.size()<<"}\n";
+    receipt<<"{\"allTraces\":"<<enabled<<",\"routeAlternate\":"<<standalone::melee_trace::alternate.load()
+           <<",\"uniqueSpans\":"<<spans.size()<<",\"restored\":"<<spans.size()<<"}\n";
     std::cout<<"PASS r366 all trace switches "<<(enabled?"on":"off")<<" with unique hook spans restored "<<spans.size()<<'\n';
     std::cout<<"PASS r371 melee, rescue, particle spawn and stamp sites verified with all traces "<<(enabled?"on":"off")<<'\n';
     std::cout<<"PASS r377 permanent partner probe and five optional velocity sites with all traces "<<(enabled?"on":"off")<<'\n';
     std::cout<<"PASS r383 private backpack animation scripts verified after human trace hooks "<<(enabled?"on":"off")<<'\n';
     std::cout<<"PASS r385 production INI trace switches "<<(enabled?"default on":"explicit off")<<" and restored hook map\n";
+    if(enabled)std::cout<<"PASS r385 TraceRouteAlternate defaults to 0 and all nine diagnostic Trace switches default to 1\n";
     return receipt.good()?0:91;
 }
 static int CaptureSwitches(std::uintptr_t base,const wchar_t* image,const wchar_t* output,std::wstring_view switches){
