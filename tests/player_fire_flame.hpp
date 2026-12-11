@@ -65,6 +65,17 @@ inline void Run(){
     const auto sound=flame::Token::From(proc);
     Check(sound.generation==12&&sound.State()==0,"pending native bank retains its single process");
     native_join::native::Write(proc+0x668,std::int64_t{99});Check(sound.State()==99,"playing bank confirmed");
+    const shot::Context streamContext{};
+    const shot::BodyPair streamPair{};
+    flame::audio.ctx=streamContext;flame::audio.pair=streamPair;flame::audio.sound=sound;
+    flame::audio.ready=false;flame::audio.claimed=0;
+    const auto beforeReady=flame::counts.soundReady.load();
+    Check(flame::AdoptAudio(streamContext,streamPair,41,1000)&&flame::AdoptAudio(streamContext,streamPair,41,1010)&&
+          flame::counts.soundReady.load()==beforeReady+1,"a continuous stream has one ready transition");
+    const auto streamStatus=shot::channel.Status();
+    Check(streamStatus.find(R"("weaponId":"4c371ccac251202f","sourceCueId":"3152a32e15c72f39","cueId":"3152a32e15c72f39","originalCueId":"0","route":"continuous","bankResolved":null)")!=std::string::npos,
+          "continuous audio publishes its own item and actual loop cue inside playerGunfire");
+    flame::audio.sound={};flame::audio.claimed=0;flame::audio.ready=false;
     native_join::native::Write(proc+0x94,13u);Check(sound.State()<0,"stale sound process cannot stop its replacement");
     flame::SoundPlan plan;plan.Select(41);
     Check(plan.Due(7,1000),"new stream may open its first sound");

@@ -128,6 +128,11 @@ bool PlayerSpawn(void* description,void* error,Ptr caller,void*& result){
         if(route!=Route::Generic){
             SetLastError(saved);result=spawn(description,error);const auto after=GetLastError();
             if(route==Route::Peer)player_fire_flame::SoundSpawned(ctx,bodies,reinterpret_cast<Ptr>(result),now);
+            if(route==Route::Local){
+                SoundProbe observed{cue};observed.Observed(reinterpret_cast<Ptr>(result));
+                ga::journal.Note({shot::FlamethrowerItem,cue,cue,ga::Route::OwnerDescriptor},
+                    ProbeResult(r20_melee_audio::Readiness(observed.state,observed.token.entry!=0)));
+            }
             SetLastError(after);return true;
         }
         if(!exact&&!gun::Named(cue)){SetLastError(saved);return false;}

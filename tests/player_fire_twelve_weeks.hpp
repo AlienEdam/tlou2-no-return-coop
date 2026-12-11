@@ -49,6 +49,20 @@ inline void CheckWeaponAudio(){
     }
     if(repaired!=7||gun::ReplicaCue(0x12345)!=0x12345)
         throw std::runtime_error("retail route coverage or unknown cue passthrough");
+    alignas(16) std::array<std::uint8_t,0x78> settings{};
+    std::array<std::array<Id,2>,2> ammoCues{{{0,0x111},{0x42,0x222}}};
+    struct Table {int count;int pad;Ptr entries;} table{2,0,reinterpret_cast<Ptr>(ammoCues.data())};
+    const auto base=reinterpret_cast<Ptr>(settings.data());
+    native_join::native::Write(base+0x58,reinterpret_cast<Ptr>(&table));
+    native_join::native::Write(base+0x68,Id{0x333});
+    if(fire::PlayerCueFromSettings(base,0x42,1)!=0x222||fire::PlayerCueFromSettings(base,0x51,1)!=0x111||
+       fire::PlayerCueFromSettings(base,0x42,3)!=0x333||fire::PlayerCueFromSettings(base,0x42,2)!=0||
+       fire::PlayerCueFromSettings(0,0x42,1)!=0)throw std::runtime_error("per-gun player cue settings");
+    table.count=129;
+    if(fire::PlayerCueFromSettings(base,0x42,1)!=0)throw std::runtime_error("invalid weapon ammo table accepted");
+    if(gun::ReplicaCue(0x9ce8a54c948b7081ULL)!=0x339c1871e2863073ULL||
+       gun::ReplicaCue(0x4ca7be7d9180eec0ULL)!=0x87805aaa90c4fcdfULL)
+        throw std::runtime_error("ordinary and burst VEPR cues");
     audio::Journal evidence;
     const audio::Key key{0xabc,0x123,0x456,audio::Route::ReplicaConstructor,audio::Bank::Selected,3,0x789};
     evidence.Note(key,audio::Result::Selected);

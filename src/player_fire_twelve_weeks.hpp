@@ -236,10 +236,7 @@ inline bool AuthoredMuzzle(Ptr gun,Ptr body,native_join::Body& pose){
 }
 // Only the signed replica's verified physical gun may use its player audio bank here. The
 // stock selector picks +0x68 for suppressed shots or the +0x58 ammo table for ordinary shots.
-inline Id ActualPlayerCue(Ptr gun,Id ammo,unsigned style){
-    using Settings=Ptr(__fastcall*)(Ptr);
-    Ptr settings{};__try{settings=reinterpret_cast<Settings>(mem::game+CueSettings.rva)(gun);}
-    __except(NR_FREEZE_FILTER(116, EXCEPTION_EXECUTE_HANDLER)){return 0;}
+inline Id PlayerCueFromSettings(Ptr settings,Id ammo,unsigned style){
     if(!settings)return 0;
     Id value{};
     if(style==3)return actor::Read(settings+0x68,value)?value:0;
@@ -252,6 +249,12 @@ inline Id ActualPlayerCue(Ptr gun,Id ammo,unsigned style){
         if(!entry[0])value=entry[1];
     }
     return value;
+}
+inline Id ActualPlayerCue(Ptr gun,Id ammo,unsigned style){
+    using Settings=Ptr(__fastcall*)(Ptr);
+    Ptr settings{};__try{settings=reinterpret_cast<Settings>(mem::game+CueSettings.rva)(gun);}
+    __except(NR_FREEZE_FILTER(116, EXCEPTION_EXECUTE_HANDLER)){return 0;}
+    return PlayerCueFromSettings(settings,ammo,style);
 }
 inline std::optional<Id> AtConstructor(Ptr site,Ptr ownerHandle,Id original){
     if((site!=0x1184570&&site!=0x1184873)||!scopes.Any())return {};

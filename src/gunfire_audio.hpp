@@ -10,7 +10,7 @@
 
 namespace standalone::gunfire_audio {
 using Id=std::uint64_t;
-enum class Route { OwnerDescriptor, ReplicaConstructor, ReplicaSpawn, StockCredit, RelayWorld, RelayActor, Fire, SoundExpiry };
+enum class Route { OwnerDescriptor, ReplicaConstructor, ReplicaSpawn, StockCredit, RelayWorld, RelayActor, Fire, SoundExpiry, Continuous };
 enum class Bank { Unknown, Missing, Selected };
 enum class Result { Selected, Ready, Pending, Failed, ListenerSuppressed, MuzzleOnly, NoLayer, Expired };
 struct Key {
@@ -48,7 +48,7 @@ public:
         }
     }
     std::string Fields() const{
-        constexpr std::array routes{"ownerDescriptor","replicaConstructor","replicaSpawn","stockCredit","relayWorld","relayActor","signedFire","soundExpiry"};
+        constexpr std::array routes{"ownerDescriptor","replicaConstructor","replicaSpawn","stockCredit","relayWorld","relayActor","signedFire","soundExpiry","continuous"};
         constexpr std::array results{"selected","processReady","processPending","failed","listenerSuppressed","muzzleOnly","noLayer","expired"};
         // Formatting and stream operations stay outside the recording lock.
         std::vector<Row> copy;
