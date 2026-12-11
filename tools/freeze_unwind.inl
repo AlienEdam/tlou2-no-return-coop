@@ -75,7 +75,7 @@ public:
 };
 bool Stacks(const fs::path& path,const Sample& a,Symbols& syms,bool saved){
     std::ostringstream o;o<<"{\"sampleTick\":"<<a.tick<<",\"gameFrameTick\":"<<a.beat<<",\"dumpClosedTick\":"<<a.closed
-      <<",\"dumpClosed\":"<<(saved?"true":"false")<<",\"marker\":"<<MarkerJson(a)<<",\"threads\":[";
+      <<",\"dumpClosed\":"<<(saved?"true":"false")<<",\"marker\":"<<MarkerJson(a)<<",\"meleeCameraFaults\":"<<a.cameraFaults<<",\"threads\":[";
     bool first=true;
     for(const auto& t:a.threads){
         if(!first)o<<',';first=false;o<<"{\"tid\":"<<t.tid<<",\"name\":";Quoted(o,Utf8(t.name));

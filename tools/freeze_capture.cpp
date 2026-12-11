@@ -12,6 +12,7 @@
 #include <memory>
 #include <thread>
 #include <deque>
+#include "camera_fault_sample.hpp"
 
 namespace fx=standalone::freeze;
 using fx::Word;
@@ -100,6 +101,7 @@ struct Sample {
     Word tick{},beat{},closed{},encounter{};
     Mark mark; std::array<Word,3> roles{};std::vector<Word> render;
     std::vector<Thread> threads;
+    std::string cameraFaults{"[]"};
 };
 Sample Capture(HANDLE process,DWORD pid,const fx::Shared& s){
     Sample a{};a.tick=GetTickCount64();a.beat=s.frame.load();a.encounter=s.encounter.load();a.mark=Last(s);
@@ -111,6 +113,32 @@ Sample Capture(HANDLE process,DWORD pid,const fx::Shared& s){
         if(e.th32OwnerProcessID==pid)a.threads.push_back(CaptureThread(process,pid,e.th32ThreadID));
     }while(Thread32Next(list.h,&e));
     return a;
+}
+// Inspect copies after all threads have resumed. There is no extra thread suspension.
+void CameraFaults(HANDLE process, Word image, Sample& sample) {
+    if (!image) return;
+    std::ostringstream out;
+    out << '[';
+    unsigned written{};
+    for (size_t i=0; i<sample.threads.size() && i<256 && written<2; ++i) {
+        const auto& thread=sample.threads[i];
+        const auto request=camera_fault_sample::Find(thread.stack,image);
+        if (!request) continue;
+        // The sampler register layout belongs to the pinned stock body.
+        std::array<BYTE,0xc8> code{};
+        if (!ReadValue(process,image+0xedd010,code)) break;
+        Word hash=14695981039346656037ull;
+        for (const auto byte:code) hash=(hash^byte)*1099511628211ull;
+        if (hash!=0xd3b019aaa997278cull) break;
+        if (written++) out << ',';
+        out << "{\"threadId\":" << thread.tid << ",\"readTick\":" << GetTickCount64() << ",\"participants\":";
+        camera_fault_sample::Write(out,*request,image,[&](Word address,auto& value) {
+            return ReadValue(process,address,value);
+        });
+        out << '}';
+    }
+    out << ']';
+    sample.cameraFaults=out.str();
 }
 std::string Utf8(const std::wstring& s){
     if(s.empty())return {};
@@ -202,6 +230,7 @@ int wmain(int argc,wchar_t** argv){
         auto a=Capture(process.h,pid,*s);
         if(a.beat!=beat||a.encounter!=encounter||s->frame.load()!=beat||
            (fx::PausedAt(*s,beat)&&a.mark.data[15]<static_cast<Word>(fx::Op::Collect)))continue;
+        CameraFaults(process.h,s->gameBase.load(),a);
         lastIncidentBeat=beat;
         const auto incident=stem+L"."+std::to_wstring(beat);
         const auto first=incident+L".1",second=incident+L".2";
@@ -211,7 +240,9 @@ int wmain(int argc,wchar_t** argv){
         try {firstWriter=std::jthread(writeFirst);} catch(const std::system_error&) {writeFirst();}
         const auto due=a.tick+fx::SampleGapMs;const auto now2=GetTickCount64();
         if(now2<due)WaitForSingleObject(process.h,static_cast<DWORD>(due-now2));
-        auto b=Capture(process.h,pid,*s);const bool secondOk=Dump(second+L".dmp",pid,modules,b);b.closed=GetTickCount64();
+        auto b=Capture(process.h,pid,*s);
+        CameraFaults(process.h,s->gameBase.load(),b);
+        const bool secondOk=Dump(second+L".dmp",pid,modules,b);b.closed=GetTickCount64();
         if(firstWriter.joinable())firstWriter.join();
         // First close both independent snapshots, then decode only their saved stacks and disk images.
         Symbols symbols(process.h,modules);

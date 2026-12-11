@@ -1,5 +1,7 @@
 # Status
 
+The r377 LAN host stopped in the melee camera while constructing a natural continuation. The camera could not find its requested player among the action participants. The freeze helper records the requested player, ordered handles and four registered rows from that worker after a matching null-read fault. The cause of the missing registration remains open.
+
 With `RescueHostDecides=1` on both peers, the host checks a reserved rescue press against the helper’s signed pose and the stock rescue rules. With `GrabKillRelay=1` on the host, a numbered notice can settle a returned lethal guest shot whose health and debit counters stayed unchanged. Both options default to zero. The recorded press and headshot have offline replay coverage. Three-role rescue playback and paired death credit await LAN play.
 
 With PartnerNoEmptyPose enabled, a missing optional IK input can be omitted while a valid body advances. The clip journal counts fresh published draws with missing layers, base copies, skipped modifiers and unavailable output slots per clip and rig. Host range refusals record the signed helper, displayed helper, host infected and victim, and contact limit. Paired visual validation is open.

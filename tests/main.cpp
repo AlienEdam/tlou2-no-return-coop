@@ -1,5 +1,6 @@
 #define NR_HUMAN_MELEE_TIMING
 #include <winsock2.h>
+#include "camera_fault_sample.hpp"
 #include <iostream>
 #include <limits>
 #include <future>
@@ -1333,6 +1334,7 @@ int main(int argc,char** argv){
     r203_tests::Run();
     r204_tests::Run();
     r205_tests::Run();
+    camera_fault_tests::Run();
     r206_tests::Run();
     r207_tests::Run();
     r208_tests::Run();

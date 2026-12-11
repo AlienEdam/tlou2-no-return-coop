@@ -572,3 +572,4 @@ PASS r378 archived partner clip identities with lookup off and on, missing secon
 PASS r383 signed backpack placement follows the displayed partner through stock publication and releases on close
 PASS r383 private backpack animation scripts verified after human trace hooks on
 PASS r383 private backpack animation scripts verified after human trace hooks off
+PASS r379 freeze captures the missing melee camera participant on its faulting worker
