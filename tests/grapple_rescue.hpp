@@ -456,6 +456,28 @@ inline void HostPress(){
               received.hostHold->hold==m.hostHold->hold&&received.hostHold->tick==1000&&
               received.hostHold->helper.rotation==pose.rotation&&received.age==delay,"reported pose and original press survive jitter");
     }
+    g::Channel channel;
+    channel.Publish(1,1000,m.id,Step::Request,{},false,g::Family::Knife,m.decision,{},m.hostHold);
+    const g::Pose hostEnemy{{-308.934f,16.4356f,-450.35f,1},{0,.996114f,0,.0880698f}};
+    auto first=*m.hostHold;
+    first.helper.position={-309.166f,16.4041f,-448.694f,1};
+    auto later=first;
+    later.tick=1100;
+    later.helper.position={-309.364f,16.4118f,-449.213f,1};
+    Check(g::StockPressReach(first.helper,hostEnemy)==g::Reach::Distant&&
+          g::StockPressReach(later.helper,hostEnemy)==g::Reach::Contact,"archived first and second taps against one host placement");
+    auto wrong=later;
+    ++wrong.hold.generation;
+    const g::Attempt edge{grab,20};
+    Check(!channel.RefreshPress(2,m.id,edge,later)&&!channel.RefreshPress(1,m.id,edge,wrong)&&
+          channel.RefreshPress(1,m.id,edge,later)&&!channel.RefreshPress(1,m.id,edge,first),"refresh requires same hold and newer press time");
+    g::Message received{};
+    Check(g::Decode(g::Encode(guest,channel.Published(1,1),30),host,received)&&received.id==m.id&&
+          received.hostHold&&received.hostHold->helper.position==later.helper.position,"one pending attempt carries the new signed pose");
+    g::OwnerChoice once;unsigned commits=0;
+    for(auto id:{m.id,received.id})Check(once.Decide(id,grab,true,false,[&]{++commits;return true;})==Step::Started,"one rescue decision");
+    Check(commits==1,"a refreshed pose cannot duplicate a stock commit");
+    std::puts("PASS same-hold rescue tap refreshes the signed pose and preserves one host commit");
     auto reverse=m;reverse.id.grab.victimHost=false;
     reverse.step=Step::Started;reverse.hostHold.reset();reverse.decision.reset();
     Check(g::Valid(reverse,true)&&!g::Valid(reverse,false),"only host starts the reverse rescue");

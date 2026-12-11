@@ -211,7 +211,11 @@ inline void __fastcall Queue(Id queue,Id sid,const Vector* direction,const Vecto
          // The signed request owns follow-up taps until the host resolves it,
          // including frames where the displayed offer or its pose is unavailable.
          choice.down=true;
-         journal.Note("press joined host rescue",inputScope,choice.current,choice.current.press);
+         const bool refreshed=choice.state==Step::Request&&rescueEdge&&edgeOffer&&
+             edgeOffer->cast==reservedCast&&inputScope==enemies::scopeVersion.load()&&
+             channel.RefreshPress(inputScope,choice.current,mappedPress,*rescueEdge);
+         journal.Note(refreshed?"pending rescue pose refreshed":"press joined host rescue",
+                      inputScope,choice.current,mappedPress.press);
          SetLastError(error);return;
      }
      if(edgeOffer||c){

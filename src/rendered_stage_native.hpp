@@ -851,9 +851,11 @@ inline void PlayerDraw(std::uintptr_t actor,bool physical,Id now){
     const auto graph=player_draw::graphs[seat].load();
     auto layer=Fact::Unknown,reference=Fact::Unknown,upper=Fact::Unknown;
     auto evidence=player_draw::LayerEvidence::NoJob;
+    player_draw::BaseSample base{};
     if(mem::Read(actor+0x1c0,rig)&&rig){
         if(graph.actor==actor&&graph.frame==frame&&graph.rig==rig&&graph.generation==h.generation&&
            graph.scope==watch.scope&&graph.wire==watch.wire){
+            base=graph.base;
             if(!graph.serial)evidence=player_draw::LayerEvidence::Unclassified;
             else if(player_draw::NR_CompletedProgram[seat].load()!=graph.serial)evidence=player_draw::LayerEvidence::Incomplete;
             else{
@@ -867,7 +869,7 @@ inline void PlayerDraw(std::uintptr_t actor,bool physical,Id now){
     const auto state=tw_player_paired::Classify(mem::game,actor);
     const auto ordinary=state==tw_player_paired::State::Unverified?Fact::Unknown:state==tw_player_paired::State::Ordinary?Fact::Yes:Fact::No;
     if(frame==RenderFrame()&&Current({actor,h.slot,h.generation},id)&&watch==player_draw::DrawWatch(seat,now)&&watch.scope==enemies::scopeVersion)
-        player_draw::journal.Draw({watch,actor,h.slot,h.generation,frame,frame,now,now,seat,visible,layer,reference,ordinary,upper,evidence});
+        player_draw::journal.Draw({watch,actor,h.slot,h.generation,frame,frame,now,now,seat,visible,layer,reference,ordinary,upper,evidence,base});
 }
 inline void CompletedHumanPlayerDraw(std::uintptr_t actor,bool physical){
     if(human_melee_trace::enabled.load(std::memory_order_relaxed)){

@@ -10,21 +10,28 @@ struct Contact {
     guest_combat::Actor enemy{};
     bool attackerHost{},rescue{};
 };
-inline Contact Bind(Id body,mem::Handle source,Id now){
+inline Contact Bind(Id body,mem::Handle source,Id now,GateSample* trace=nullptr){
     const Id scope=state.activeScope.load();
     if(!scope||scope!=enemies::scopeVersion.load()||!enemies::worldActive||native_join::practiceProfile)return {};
     const bool host=state.hostScope.load()==scope;
     Id local{};
     if(!mem::Read(body+0xc0,local))return {};
-    const auto w=state.Find(scope,host,local,now);
-    if(!w.target||!r20_off_guard::Infected(body))return {};
+    if(trace)trace->local=local;
+    const auto w=state.Find(scope,host,local,now,trace);
+    if(!w.target)return {};
+    if(trace)trace->reason="infected type";
+    if(!r20_off_guard::Infected(body))return {};
+    if(trace)trace->reason="source seat";
     const auto attacker=mem::Resolve(source);
     const auto physical=mem::Player(0),partner=mem::Player(1);
     if(!attacker||!physical||!partner||physical==partner||(attacker!=physical&&attacker!=partner))return {};
     const auto seat=unsigned(attacker==partner);
     const bool owner=host!=(seat!=0);
     const auto enemy=guest_combat::Identify(body);
-    if(w.ownerHost==owner||source.generation!=mem::Seat(seat).generation||enemy.id!=local)return {};
+    if(trace){trace->attacker=int(owner);trace->reason="engagement owner";}
+    if(w.ownerHost==owner)return {};
+    if(trace)trace->reason="generation or body identity";
+    if(source.generation!=mem::Seat(seat).generation||enemy.id!=local)return {};
     const auto held=mem::Seat(seat^1u);
     const bool rescue=w.hold||r28_grab::VictimOwned(r28_grab::NativePhase(mem::game,body,enemy.handle.generation,
         mem::Resolve(held),held.generation,seat^1u));
@@ -36,7 +43,20 @@ inline bool Reaction(Id controller,Id event){
     if(!state.activeScope.load()||!enabled||!controller||!event)return false;
     Id body{},weapon{};mem::Handle source{};unsigned kind{};float amount{};
     const auto* origin=guest_combat::reactionSource.Get();
-    if(!origin||!mem::Read(controller+8,body)||!body||body!=origin->victim)return false;
+    const bool trace=traceGates.load(std::memory_order_relaxed);
+    if(!mem::Read(controller+8,body)||!body)return false;
+    const auto now=GetTickCount64(),scope=state.activeScope.load();
+    GateSample sample{scope,0,now,0,0,"stock reaction","scope or identity"};
+    if(!origin||body!=origin->victim){
+        if(trace&&mem::Read(body+0xc0,sample.local)){
+            const auto w=state.Find(scope,state.hostScope.load()==scope,sample.local,now,&sample);
+            if(w.target){
+                sample.reason=origin?"origin victim differs":"no reaction source";
+                gateJournal.Note(sample);
+            }
+        }
+        return false;
+    }
     // The reaction controller takes a different descriptor from NPC damage.
     // Join the reaction to the same victim inside the stock attack's fiber.
     event=origin->attack;
@@ -44,12 +64,17 @@ inline bool Reaction(Id controller,Id event){
        guest_combat::ImpactItem(weapon)||player_shots::IsThrownItem(weapon)||weapon==player_shots::TrapMineItem||
        weapon==player_shots::ArrowExplosion||
        !mem::Read(event+8,source)||!mem::Read(event+0x40,amount)||!std::isfinite(amount)||amount<=0)return false;
-    const auto c=Bind(body,source,GetTickCount64());if(!c.window.target)return false;
+    const auto c=Bind(body,source,now,trace?&sample:nullptr);
+    if(!c.window.target){if(trace)gateJournal.Note(sample);return false;}
     Id component{};float hp{};
-    if(!guest_combat::ReadHealth(mem::game,c.enemy,body,0,component,hp))return false;
+    if(!guest_combat::ReadHealth(mem::game,c.enemy,body,0,component,hp)){
+        if(trace){sample.reason="health unavailable";gateJournal.Note(sample);}return false;
+    }
     // Stock settles death independently of this local animation. A surviving
     // victim after an actual debit cannot be made lethal by the nominal amount.
-    return Suppress(c.window,c.attackerHost,Input::Melee,hp<=0,c.rescue);
+    const bool suppressed=Suppress(c.window,c.attackerHost,Input::Melee,hp<=0,c.rescue);
+    if(trace){sample.reason=suppressed?"suppressed":c.rescue?"rescue":hp<=0?"lethal":"passed";gateJournal.Note(sample);}
+    return suppressed;
 }
 inline bool Selection(Id descriptor){
     if(!state.activeScope.load()||!enabled||!descriptor)return false;

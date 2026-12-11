@@ -1002,6 +1002,18 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
         return;
     }
     const hits::Target signedTarget{s.target.spawner,s.target.occurrence,s.target.guest,s.target.host};
+    if(engaged::traceGates&&engaged::enabled&&engaged::state.activeScope==scope&&!f.released&&s.victim==1){
+        // Body samples repeat within a stage. Keep one observation per signed transition.
+        static Id priorScope{},priorAction{},priorStage{},priorWire{};
+        if(scope!=priorScope||s.action!=priorAction||s.stage!=priorStage||s.ticket.playerWire!=priorWire){
+            priorScope=scope;priorAction=s.action;priorStage=s.stage;priorWire=s.ticket.playerWire;
+            const bool refused=engaged::WasRefused(scope,s.ticket.playerWire,signedTarget);
+            engaged::gateJournal.Note({scope,link.host?s.target.host:s.target.guest,now,ownership.through,
+                s.ticket.playerWire,"bystander",ownership.target!=signedTarget?"no matching window":
+                ownership.hold?"hold":ownership.ownerHost!=link.host?"engagement owner":
+                refused?"signed stage refused":"no prior refusal",ownership.target?int(ownership.ownerHost):-1,int(!link.host)});
+        }
+    }
     if(!f.released&&s.victim==1&&!ownership.hold&&ownership.ownerHost==link.host&&ownership.target==signedTarget&&
        engaged::WasRefused(scope,s.ticket.playerWire,signedTarget))return;
     if(!f.released&&s.victim==1&&pd::SignedFinisher(s.move)){

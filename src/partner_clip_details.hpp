@@ -120,7 +120,8 @@ struct Draw {
     Observation other;
     unsigned count{};
     Id move{},action{},tick{};
-    bool held{},published{},receiverDraw{};
+    bool held{},published{},receiverDraw{},bindList{};
+    unsigned publication{};
     Fresh freshResult{Fresh::NoSample};
     Observation* Missing(Id clip,std::uint32_t source,std::uint32_t receiver,Route route,bool recovered=false) {
         if(!clip)return nullptr;
