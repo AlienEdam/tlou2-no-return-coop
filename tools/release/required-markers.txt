@@ -569,3 +569,6 @@ PASS r375 recorded runner shot 8 and its first same-life notice settle one host 
 PASS r377 permanent partner probe and five optional velocity sites with all traces on
 PASS r377 permanent partner probe and five optional velocity sites with all traces off
 PASS r378 archived partner clip identities with lookup off and on, missing secondary IK and overlay, advancing body and journal aggregation
+PASS r383 signed backpack placement follows the displayed partner through stock publication and releases on close
+PASS r383 private backpack animation scripts verified after human trace hooks on
+PASS r383 private backpack animation scripts verified after human trace hooks off

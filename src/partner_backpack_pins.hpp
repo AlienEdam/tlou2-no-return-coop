@@ -1,7 +1,16 @@
 #pragma once
-#include "tw_player_inputs.hpp"
+#include "bystander_clip_pins.hpp"
 #include "retail_pins.hpp"
 namespace standalone::partner_backpack {
+// The inventory layer uses these five VM calls. Human alignment has a separate
+// entry that can already be instrumented when the first inventory frame runs.
+inline bool VerifyPlaybackScripts(std::uintptr_t base){
+    using namespace bystander::clips;
+    constexpr std::array calls{Allocate,Animate,Length,GetPhase,Stop};
+    return base&&std::all_of(calls.begin(),calls.end(),[&](Call call){
+        return tw_player_inputs::detail::Matches(base,bystander::clips::Pins[call]);
+    });
+}
 using Pin=tw_player_inputs::detail::Pin;
 #include "partner_backpack_pins.inl"
 inline constexpr std::array DrawPins{

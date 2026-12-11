@@ -301,6 +301,14 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
     constexpr std::uintptr_t acceptedStamp=0x1b54570;
     if(!registered(standalone::enemy_wound_surface::SpawnRva)||!registered(acceptedStamp))return 93;
     if(spans.empty()||MH_EnableHook(MH_ALL_HOOKS)!=MH_OK)return 89;
+    // Reproduce the original late inventory check on the installed hook map.
+    // Only the human alignment entry may differ across the two trace settings.
+    namespace clips=standalone::bystander::clips;
+    for(unsigned i=0;i<clips::Pins.size();++i){
+        const bool matches=standalone::tw_player_inputs::detail::Matches(base,clips::Pins[i]);
+        if(matches==(enabled&&i==clips::Expected))return 96;
+    }
+    if(clips::Verify(base)==enabled||!standalone::partner_backpack::VerifyPlaybackScripts(base))return 97;
     const auto intact=[](const Span& s){return std::equal(s.original.begin(),s.original.end(),s.begin);};
     if(std::any_of(spans.begin(),spans.end(),intact)||MH_DisableHook(MH_ALL_HOOKS)!=MH_OK||
        !std::all_of(spans.begin(),spans.end(),intact)||MH_Uninitialize()!=MH_OK)return 90;
@@ -309,6 +317,7 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
     std::cout<<"PASS r366 all trace switches "<<(enabled?"on":"off")<<" with unique hook spans restored "<<spans.size()<<'\n';
     std::cout<<"PASS r371 melee, rescue, particle spawn and stamp sites verified with all traces "<<(enabled?"on":"off")<<'\n';
     std::cout<<"PASS r377 permanent partner probe and five optional velocity sites with all traces "<<(enabled?"on":"off")<<'\n';
+    std::cout<<"PASS r383 private backpack animation scripts verified after human trace hooks "<<(enabled?"on":"off")<<'\n';
     return receipt.good()?0:91;
 }
 static int CaptureSwitches(std::uintptr_t base,const wchar_t* image,const wchar_t* output,std::wstring_view switches){

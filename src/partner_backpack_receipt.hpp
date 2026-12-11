@@ -16,6 +16,11 @@ inline constexpr std::array floorCheckNames{"matched","offerChanged","lockBusy",
 static_assert(floorCheckNames.size()==static_cast<unsigned>(FloorCheck::Count));
 inline std::array<std::atomic<std::uint64_t>,floorCheckNames.size()> publicationChecks{};
 inline std::array<std::atomic<std::uint64_t>,5> ownerPhases{},displayPhases{},publishedPhases{},maxRootErrorMm{};
+inline std::atomic<std::uint64_t> trackedRootReadbacks{},maximumPlacementErrorMm{};
+inline void NoteMaximum(std::atomic<std::uint64_t>& maximum,std::uint64_t value){
+    auto old=maximum.load(std::memory_order_relaxed);
+    while(old<value&&!maximum.compare_exchange_weak(old,value,std::memory_order_relaxed)){}
+}
 inline std::atomic<std::uint64_t> beforeModelHide{},passiveForcedLeaves{},unavailableDraw{},confirmedDraw{},repairedDraw{},
     repairedWorn{},confirmedWorn{},capturedRendered{},pendingRendered{},pendingAssets{},readyAssets{},selectedOwnerArt{},
     factoryMisses{},otherArtSkipped{},finalRepairs{},finalRoots{},replacedLook{};
@@ -52,6 +57,9 @@ template<class Out> inline void WriteReceipt(Out& out){
     }
     out<<"},\"matchedPublicationPhases\":";WritePhases(out,publishedPhases);
     out<<",\"maximumPublishedRootErrorMm\":";WritePhases(out,maxRootErrorMm);
+    const auto readbacks=trackedRootReadbacks.load();
+    out<<",\"trackedRootReadbacks\":"<<readbacks<<",\"maximumPlacementErrorMm\":";
+    if(readbacks)out<<maximumPlacementErrorMm.load();else out<<"null";
     out<<",\"drawnBackpack\":";measure::Write(out);
     out<<",\"replacedPrivateLook\":"<<replacedLook.load()<<'}';
 }

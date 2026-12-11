@@ -199,8 +199,9 @@ inline void Replay(bool guest){
             d::watched[1]=0;std::uint64_t result{};
             Check(!bp::ObserveBagPalette(SkinJob::Stock,otherProp.ctx.data(),nullptr,otherProp.src.data(),0,8,result),"retired draw cannot become a measured match");
             native_join::Body applied{};bool written=false,staged=false;
-            Check(bp::PlaceLocator(copy.actor,copy.prop,bag,[&](Ptr o,auto& out){out=Body(o==copy.actor?origin:Point{});return true;},
-                [&](const auto& to){applied=to;written=true;return true;},[&](const auto& to){staged=to.v==applied.v;return true;})&&written&&staged&&
+            bp::TrackedRoot receipt{};
+            Check(bp::PlaceLocator(copy.actor,copy.prop,bag,[&](Ptr o,auto& out){out=o==copy.actor?Body(origin):applied;return true;},
+                [&](const auto& to){applied=to;written=true;return true;},[&](const auto& to,auto&){staged=to.v==applied.v;return true;},receipt,[]{return true;})&&written&&staged&&
                 std::abs(applied.v[1]-origin[1]-k.root[1])<.00001f,"object setter receives the owner's independent bound root track");
             bp::PropLayer layer{};bp::PlayRequest request{copy,expected,1900,54};unsigned plays{};std::uint64_t clip{};float phase{};
             float blend{};auto play=[&](auto id,float t,float b){++plays;clip=id;phase=t;blend=b;return true;};Point lid{};
