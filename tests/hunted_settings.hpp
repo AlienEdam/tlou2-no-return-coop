@@ -125,6 +125,25 @@ inline void Run(){
           "capable guest agrees to host Holdout factor despite different local settings");
     Check(guest.channel.Current(3340)==es::Settings{},"expired Holdout lease restores stock");
     std::puts("PASS r381 signed Holdout capability, legacy offer, agreement and expiry");
+    // Keep both channels (including sent_, seen_ and capability state) across the role change.
+    auto& nextHost=guest;
+    auto& nextGuest=host;
+    nextHost.session=ej::Session(ej::Role::Host,902);
+    nextGuest.session=ej::Session(ej::Role::Join,901);
+    nextHost.configured=es::Defaults;
+    nextHost.configured.capture=6;
+    nextHost.configured.holdout=7;
+    nextHost.session.OfferRules(32);
+    nextHost.Hello(nextGuest,mac,4000);nextGuest.Hello(nextHost,mac,4000);
+    Check(nextGuest.session.AcceptRules(902,901,32),"swapped guest accepts the new host's rules");
+    nextGuest.Hello(nextHost,mac,5100);nextHost.Hello(nextGuest,mac,5100);
+    deliver(nextHost,nextGuest,5110);deliver(nextGuest,nextHost,5120);
+    auto firstOffer=nextHost.configured;firstOffer.holdout=1;
+    Check(nextHost.channel.Current(5120)==firstOffer,"only the guest echo establishes Holdout capability");
+    deliver(nextHost,nextGuest,5330);deliver(nextGuest,nextHost,5340);deliver(nextHost,nextGuest,5540);
+    Check(nextHost.channel.Current(5540)==nextHost.configured&&nextGuest.channel.Current(5540)==nextHost.configured,
+          "same-boot role swap confirms the new host's settings on both seats");
+    std::puts("PASS r381 same-boot role swap preserves the signed settings watermark and confirms the new host");
     std::puts("PASS r279 production signed Hello and settings exchange, lease loss, replay, reconnect and encounter evidence");
 }
 }
