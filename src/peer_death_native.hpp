@@ -305,6 +305,15 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
             if(!ready)observationChanged=true;
             return ready;
         };
+        // MirrorPeerDeath can run before the next frame presenter. Close the
+        // host stream on this still-living body before stock takes its ragdoll.
+        if(!initial.host&&ordinary&&!infected&&row.peerKilled&&host_timing::humanAllStates.load()&&
+           accepted.state==ej::MeleeAtDeath::Free&&target.Same()&&current(false,subject.handle.generation)){
+            host_root::Body body{};enemy_animation::Map map{};
+            if(host_root::ForActor(subjectBody,body,map)&&host_root::DeathHandoff(body,row)&&
+               map.actor==subjectBody&&map.generation==subject.handle.generation)
+                host_root::Present(body,map,GetTickCount64());
+        }
         if(!ordinary||!peer_death_damage::Supported(base,target)){
             if(ordinary&&initial.host&&row.guestDeathReported)return false;
             return (!infected||stillEligible())&&Die(id);

@@ -182,7 +182,7 @@ struct Lease {
     Id HoldoutGoal(Id stock,Id now){
         std::lock_guard g(lock);
         if(stock>INT_MAX||!scaleHoldoutGoal||!CanApplyRules()||now>=until||settings.holdout<=1)return 0;
-        return (std::min)(stock*settings.holdout,Id{INT_MAX});
+        return (std::min)(stock*settings.holdout,Id{wave_spawns::Capacity});
     }
     Settings At(Id now){std::lock_guard g(lock);return CanApplyRules()&&until&&now<until?settings:Settings{};}
 };

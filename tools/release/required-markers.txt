@@ -587,5 +587,6 @@ PASS r384 signed hit candidates preserve owner and frame, refuse ambiguity and c
 PASS r385 TraceRouteAlternate defaults to 0 and all nine diagnostic Trace switches default to 1
 PASS r391 human stances share the matched host selector and yield at native handoff
 PASS r391 negotiated Holdout goal doubles twelve to twenty-four
+PASS r391 Holdout Defense requests twenty-four constructed enemies and completes at twenty-four kills
 PASS r387 verified parented impact uses the signed victim frame only at contact
 PASS r387 rescue replay distinguishes facing from distance at the signed press

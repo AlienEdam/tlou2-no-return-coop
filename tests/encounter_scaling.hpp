@@ -69,6 +69,9 @@ inline void Units(){
     es::Lease rules;
     rules.Set(es::Defaults,200,true);
     Check(rules.HoldoutGoal(12,100)==24&&rules.HoldoutGoal(12,200)==0,"agreed Defense target scales only during its lease");
+    auto maximum=es::Defaults;maximum.holdout=8;
+    rules.Set(maximum,200,true);
+    Check(rules.HoldoutGoal(40,100)==ws::Capacity,"goal remains reachable inside the encounter ledger");
     rules.Set(es::Defaults,200,false);
     Check(!rules.HoldoutGoal(12,100),"older peer keeps the stock Defense target");
     std::puts("PASS r391 negotiated Holdout goal doubles twelve to twenty-four");

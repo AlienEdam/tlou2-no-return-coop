@@ -48,14 +48,14 @@ inline void Family(bool human,bool matched,bool stock,Id selected,bool partial){
     const auto accepted=replay()!=0;
     Require(accepted==(!human||stock),"family-specific lookup decision in the combined job");
     const auto output=accepted?ar::F(words[7]):0.f;
-    const auto expected=human?Last:partial?First:selected;
+    const auto expected=human&&!standalone::host_timing::humanAllStates.load()?Last:partial?First:selected;
     const float phase=2.f+10.f*static_cast<float>(expected-First)/static_cast<float>(Last-First);
     if(accepted){
         Id operand{};std::memcpy(&operand,words.data()+4,sizeof operand);
         Require(job.cursor==10&&operand==w.asset.Ptr()&&std::abs(output-phase)<.001f,"submitted asset and phase agree with the family clock");
-        if(!human){
+        if(!human||standalone::host_timing::humanAllStates.load()){
             Require(observed==expected,"ordinary draw reports the endpoint that actually resolved");
-            if(matched){
+            if(matched&&!human){
                 ar::permission[slot].until=0;job.cursor=0;observed=0;
                 Require(replay()&&observed==expected,"held draw reports the submitted endpoint");
             }
@@ -73,7 +73,9 @@ void CombinedReplayJobs(bool matched,bool stock,std::uint64_t capture){
     using namespace combined_replay_tests;
     const bool enabled=ar::on.exchange(true),humans=ar::humans.exchange(true);
     Family(false,matched,stock,capture,false);
-    Family(true,matched,stock,capture,false);
+    const bool all=standalone::host_timing::humanAllStates.load();
+    Family(true,matched||all,stock||all,all?First:capture,false);
+    if(all)Family(true,true,true,(First+Last)/2,true);
     if(matched)Family(false,true,stock,(First+Last)/2,true);
     ar::on=enabled;ar::humans=humans;
 }

@@ -651,7 +651,7 @@ using HumanStance=nr_enemy::HumanStance;
 inline HumanStance HumanStanceAt(unsigned slot,std::uintptr_t actor,std::uint64_t scope,std::uint64_t id,
                                 unsigned generation,std::uint64_t now,bool leasedFollower=false);
 inline void CaptureHostMotion(const enemy_animation::Map& map,const RootPose& root,std::uint64_t now,std::uint32_t us,
-                              const nr_enemy::AttackRoot& attack){
+                              const nr_enemy::AttackRoot& attack,bool deathHandoff=false){
     const auto link=channel.Raw();
     if(!link.host||!link.Fresh(now)||map.scope!=scopeVersion.load())return;
     nr_enemy::Sample sample{};sample.hostBoot=link.hostBoot;sample.joinBoot=link.joinBoot;sample.run=link.run;
@@ -659,7 +659,8 @@ inline void CaptureHostMotion(const enemy_animation::Map& map,const RootPose& ro
     sample.sequence=++hostRootSequence;sample.capturedUs=us;sample.poseReady=true;sample.attack=attack;
     sample.sourceId=map.id;sample.targetId=map.peerId;sample.sourceGeneration=map.generation;
     if(channel.WantsBoundMotion(now))sample.sourceSkeleton=r97_commands::ReceiverSkeleton(map.actor);
-    if(channel.WantsHumanMotion(now)){
+    if(deathHandoff)sample.humanStance=HumanStance::Protected;
+    else if(channel.WantsHumanMotion(now)){
         nr_enemy::View view{};
         if(book.TryLocal(map.id,view)&&view.key.spawner==map.spawner&&view.key.occurrence==map.occurrence&&view.peerId==map.peerId)
             sample.humanStance=HumanStanceAt(view.slot,map.actor,map.scope,map.id,map.generation,now);
@@ -1834,7 +1835,21 @@ inline void CaptureHost(nr_enemy::Adapter& native,const nr_enemy::Link& link,std
     unsigned count{};guest_combat::HostReach::Source partner{};bool sampledPartner{};
     for(unsigned slot=0;slot<encounter_join::MaxEnemies;++slot){
         const auto view=book.TrialAt(slot);
-        if(!view.key||!view.alive||view.friendly)continue;
+        if(!view.key||view.friendly)continue;
+        if(!view.alive){
+            if(host_timing::humanAllStates.load()&&view.killed&&view.paired&&view.peerAlive&&view.observedHostGeneration&&
+               channel.WantsHumanMotion(now)){
+                const auto binding=native.RootIdentity(view.key.id);
+                const auto map=enemy_animation::Mapping(binding,view.key,scope,view.peerId);
+                RootPose pose{};
+                if(map.handle&&map.id==view.key.id&&map.generation==view.observedHostGeneration&&
+                   enemy_animation::Family(map.actor)==2&&enemy_death::retail::ReadBound(base,map.actor,map.id,map.generation)==enemy_death::Life::Dead&&
+                   enemy_animation::ReadRoot(map.actor,pose)&&guest_combat::Identify(map.actor).Matches(map.actor)&&
+                   native_join::native::Resolve({map.handle,map.generation,0})==map.actor)
+                    CaptureHostMotion(map,pose,now,static_cast<std::uint32_t>(enemy_animation::Micros()),{},true);
+            }
+            continue;
+        }
         if(view.paired&&!view.peerAlive){
             // The guest's dead roster row can precede its independent kill message.
             // Keep the exact host binding available to identify a duplicate physical hit.

@@ -1,5 +1,6 @@
 """Execute the compiled encounter overlays with the retail instruction encoding and simulated VM natives."""
 import operator
+import os
 import struct
 import sys
 from pathlib import Path
@@ -158,9 +159,10 @@ class Vm:
         raise AssertionError("VM action did not return")
 
 
-def roster(program, mode, used=0, lose_after=100, failed_first=False):
+def roster(program, mode, used=0, lose_after=100, failed_first=False, factor=2):
     vm = Vm()
     vm.reg[2:5] = [11, 12, 13]
+    vm.settings[5] = factor
     vm.used = used
     vm.memory[4096] = mode
     vm.run(program, 160, 161)
@@ -253,3 +255,9 @@ def main(directory, roster_file):
 
 if __name__ == "__main__":
     main(Path(sys.argv[1]), Path(sys.argv[2]))
+    if os.getenv("NR_BUDDY_MODULES") and os.getenv("NR_ENCOUNTER_START_MODULES"):
+        from test_holdout_goal import check
+        temp = Path(os.environ["TEMP"])
+        check(Path(os.environ["NR_BUDDY_MODULES"]), Path(os.environ["NR_ENCOUNTER_START_MODULES"]) / "script-user-funcs-impl.bin",
+              temp / "encounter-buddy-replay/defense.bin", temp / "encounter-spawn-replay/ss-prep-defense-manager.bin",
+              program(Path(sys.argv[2])))
