@@ -1111,6 +1111,7 @@ int main(int argc,char** argv){
         if(argc==4&&std::string_view(argv[1])=="partner-delay"){
             std::ofstream receipt(argv[3]);partner_probe_delay_tests::Run(argv[2],&receipt);return receipt.good()?0:1;
         }
+        if(argc==4&&std::string_view(argv[1])=="hit-candidate-replay"){r356_tests::CandidateArchive(argv[2],argv[3]);return 0;}
         if(argc==4&&std::string_view(argv[1])=="hit-visual-replay"){r356_tests::Archive(argv[2],argv[3]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="hit-visual-checks"){r356_tests::Run();attached_wound_tests::Run();return 0;}
         if(argc==4&&std::string_view(argv[1])=="combined-writer"){combined_writer_tests::Run(std::string_view(argv[2])=="human",argv[3]);return 0;}

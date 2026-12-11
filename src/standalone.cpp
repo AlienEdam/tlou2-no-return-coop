@@ -1304,6 +1304,10 @@ DWORD WINAPI RunWorker(void* module) {
             return link.Fresh(GetTickCount64())&&link.hostBoot==host&&link.joinBoot==guest&&link.run==run?link.encounter:0;
         };
         human_state::enabled.store(human_state::FromIni(iniPath.c_str()),std::memory_order_relaxed);
+        hit_candidates::settings.store(
+            (GetPrivateProfileIntW(L"NoReturnStandalone",L"HitSprayParticle",0,iniPath.c_str())==1?1u:0u)|
+            (GetPrivateProfileIntW(L"NoReturnStandalone",L"HitSkinRibbon",0,iniPath.c_str())==1?2u:0u)|
+            (GetPrivateProfileIntW(L"NoReturnStandalone",L"HitDripSpawner",0,iniPath.c_str())==1?4u:0u));
         human_clip::ReadLookupOption(iniPath.c_str());
         human_melee_trace::native::Configure(GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceHumanMelee",1,iniPath.c_str())!=0);
         playback_options::grabKillRelay=GetPrivateProfileIntW(L"NoReturnStandalone",L"GrabKillRelay",0,iniPath.c_str())==1;

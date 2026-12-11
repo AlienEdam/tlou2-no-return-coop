@@ -569,3 +569,4 @@ PASS r375 recorded runner shot 8 and its first same-life notice settle one host 
 PASS r377 permanent partner probe and five optional velocity sites with all traces on
 PASS r377 permanent partner probe and five optional velocity sites with all traces off
 PASS r374 nearby particle producer sampled once per call and owner compared per victim life
+PASS r384 signed hit candidates preserve owner and frame, refuse ambiguity and cover stock in both orders

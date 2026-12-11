@@ -309,6 +309,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
             out<<",\"enemyWeapons\":"<<enemy_weapons::journal.Json()
                <<",\"enemyGunfire\":"<<enemy_shots::journal.Json()
                <<",\"hitVisuals\":"<<hit_visuals::channel.Json()
+               <<",\"hitCandidates\":"<<hit_candidates::Json()
                <<",\"hitVisualEmitters\":"<<hit_visuals::EmitterStatus()
                <<",\"enemyWoundEffects\":"<<enemy_wounds::channel.Json()
                <<",\"gunshotTrace\":"<<gunshot_trace::journal.Json()

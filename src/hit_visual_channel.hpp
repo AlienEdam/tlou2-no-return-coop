@@ -18,7 +18,7 @@ struct Counts {
 struct Sample {
     Key key{};unsigned ordinal{},localGeneration{};Id at{},fingerprint{};
     const char* stage{};const char* reason{};float hpBefore{-1},hpAfter{-1};
-    unsigned family{},kind{};bool lethal{};Id component{},joint{},look{};unsigned packetAge{},skeleton{};Vec point{},ray{};bool located{};
+    unsigned family{},kind{};bool lethal{};Id component{},joint{},look{};unsigned packetAge{},skeleton{};Vec point{},ray{};bool located{};Id candidateResource{};
 };
 struct Result {
     Verdict verdict;
@@ -42,9 +42,9 @@ class Channel {
         std::array<Id,MaxComponents> pendingLook{};std::array<unsigned,MaxComponents> pendingSkeleton{};
         bool ready{},busy{};
     };
-    struct Seen {Key key;Id digest;unsigned total;Impact impact;Id sprays{};};
+    struct Seen {Key key;Id digest;unsigned total;Impact impact;Id sprays{},settled{};};
     mutable std::mutex mutex_;
-    Room room_{};bool enabled_{};
+    Room room_{};bool enabled_{},candidateCapable_{};
     std::vector<Outgoing> out_;
     std::vector<Incoming> in_;
     std::vector<Packet> acks_;
@@ -73,9 +73,10 @@ class Channel {
         else ++count.unclassifiedWoundRefusals;
     }
     void Note(const Packet& p,Id now,const char* stage,const char* reason=nullptr,unsigned gen=0,float before=-1,float after=-1,Id look=0,unsigned skeleton=0){
-        samples_[history_++%samples_.size()]={p.key,p.ordinal,gen,now,p.digest,stage,reason,before,after,unsigned(p.impact.family),p.part.kind==Kind::Blood&&std::get<1>(p.part.stock).kind==enemy_wound_blood::Kind::WorldDecal?5u:unsigned(p.part.kind),p.impact.hp.after==0,Mix(p.part),Joint(p),look,p.age,skeleton,p.impact.point,p.impact.ray,p.impact.located};
+        samples_[history_++%samples_.size()]={p.key,p.ordinal,gen,now,p.digest,stage,reason,before,after,unsigned(p.impact.family),p.part.kind==Kind::Blood&&std::get<1>(p.part.stock).kind==enemy_wound_blood::Kind::WorldDecal?5u:unsigned(p.part.kind),p.impact.hp.after==0,Mix(p.part),Joint(p),look,p.age,skeleton,p.impact.point,p.impact.ray,p.impact.located,p.part.kind==Kind::Candidate?p.part.candidate.group:0};
     }
     void Refuse(const Packet& p,Id now,const char* why,Id look=0,unsigned skeleton=0){
+        if(p.part.kind==Kind::Candidate)hit_candidates::Detail(p.part.candidate.group,why,hit_candidates::Transport);
         auto& c=Count(p.key,p.impact);++c.refused;++c.reasons[why];WoundRefusal(c,p,why,look,skeleton);Note(p,now,"refused",why,0,-1,-1,look,skeleton);
     }
     static void Retain(std::vector<Seen>& rows,Id& high,const Packet& p){
@@ -98,7 +99,7 @@ class Channel {
                 Refuse(p,now,i.pending[n]?i.pending[n]:"presentation expired",i.pendingLook[n],i.pendingSkeleton[n]);}return true;});
     }
 public:
-    void Set(Room r,bool capable,Id now){
+    void Set(Room r,bool capable,Id now,bool candidates=false){
         std::lock_guard lock(mutex_);
         if(r.SameEncounter(room_)&&!r.Ready(now)&&r.generation){enabled_=false;return;}
         if(!r.Same(room_)){
@@ -106,7 +107,10 @@ public:
             for(const auto& i:in_)Refuse(i.header,now,"observer room retired");
             out_.clear();in_.clear();acks_.clear();seen_.clear();authored_.clear();lives_.clear();highest_=ownerHighest_=0;
         }
-        room_=r;enabled_=capable;
+        room_=r;enabled_=capable;candidateCapable_=candidates;
+    }
+    Room CandidateRoom(Id now)const{
+        std::lock_guard lock(mutex_);return enabled_&&candidateCapable_&&room_.Ready(now)?room_:Room{};
     }
     Room Current(Id now)const{std::lock_guard lock(mutex_);return enabled_&&room_.Ready(now)?room_:Room{};}
     bool Enabled(hits::Scope s,Id now)const{std::lock_guard lock(mutex_);return Active(s,now);}
@@ -115,9 +119,15 @@ public:
     }
     bool Queue(Key k,Impact i,std::vector<Component> parts,Id at,Id now){
         std::lock_guard lock(mutex_);Packet p{};p.key=k;p.impact=i;p.seats=room_.bodies;
+        const bool candidate=(k.child>>16)==0xffff;
+        if(candidate){
+            if(parts.size()!=1||parts.front().kind!=Kind::Candidate||!(k.child&65535))return false;
+            p.part=parts.front();
+            if(!candidateCapable_){Refuse(p,now,"candidate peer capability unavailable");return false;}
+        }else if(std::any_of(parts.begin(),parts.end(),[](const Component& c){return c.kind==Kind::Candidate;}))return false;
         if(!Active(k.scope,now)||room_.link.host!=k.host){Refuse(p,now,"capability or sender room unavailable");return false;}
         if(!k.target||!k.damage||!k.generation||!Valid(i)||now<at||now-at>=enemy_wounds::LifetimeMs||
-           !std::all_of(parts.begin(),parts.end(),[](const Component& c){return Valid(c)&&!c.Derived();})||(k.child?(parts.size()!=1||parts.front().kind!=Kind::Blood||std::get<1>(parts.front().stock).kind!=enemy_wound_blood::Kind::WorldDecal):!Complete(parts))){
+           !std::all_of(parts.begin(),parts.end(),[](const Component& c){return Valid(c)&&!c.Derived();})||(!candidate&&(k.child?(parts.size()!=1||parts.front().kind!=Kind::Blood||std::get<1>(parts.front().stock).kind!=enemy_wound_blood::Kind::WorldDecal):!Complete(parts)))){
             Refuse(p,now,"invalid measured hit or component overflow");return false;}
         p.total=unsigned(parts.size());p.digest=Digest(parts);
         if(std::any_of(authored_.begin(),authored_.end(),[&](const Seen& a){return a.key==k;})||Old(k.damage,ownerHighest_)){
@@ -137,7 +147,7 @@ public:
              else{
                 auto it=std::find_if(out_.begin(),out_.end(),[&](const Outgoing& o){return now>=o.next;});if(it==out_.end())return;
                 p=it->header;p.ordinal=it->cursor;p.part=it->parts[it->cursor];p.age=unsigned(now-it->at);
-                auto& c=Count(p.key,p.impact);if(it->sent)++c.retried;else{++c.sent;Note(p,now,"sent");}
+                auto& c=Count(p.key,p.impact);if(it->sent)++c.retried;else{++c.sent;if(p.part.kind==Kind::Candidate)++hit_candidates::counts[hit_candidates::Index(p.part.candidate.group)].sent;Note(p,now,"sent");}
                 if(++it->cursor==p.total){it->cursor=0;it->sent=true;it->next=now+enemy_wounds::RetryMs;}
              }}
             auto bytes=Encode(p);const auto mac=sign(Bytes(bytes));bytes.insert(bytes.end(),mac.begin(),mac.end());tx(Bytes(bytes));
@@ -150,12 +160,14 @@ public:
         std::lock_guard lock(mutex_);
         if(!Active(p.key.scope,now)||p.seats!=room_.bodies||p.key.host!=(p.ack?room_.link.host:!room_.link.host)){
             if(!p.ack)Refuse(p,now,"signed room, seat or direction differs");return false;}
+        if(p.part.kind==Kind::Candidate&&!candidateCapable_){Refuse(p,now,"candidate peer capability unavailable");return false;}
         if(p.ack){
             auto it=std::find_if(out_.begin(),out_.end(),[&](const auto& o){return o.header.key==p.key;});
             if(it==out_.end())return true;
             if(p.total!=it->header.total||p.digest!=it->header.digest)return false;
             Note(it->header,now,"acknowledged");out_.erase(it);return true;
         }
+        p.localStart=now>=p.age?now-p.age:0;
         auto& c=Count(p.key,p.impact);
         if(auto s=std::find_if(seen_.begin(),seen_.end(),[&](const Seen& v){return v.key==p.key;});s!=seen_.end()){
             if(s->digest!=p.digest||s->total!=p.total||s->impact!=p.impact){Refuse(p,now,"conflicting sealed record");return false;}
@@ -200,7 +212,12 @@ public:
                  Key main=p.key;main.child=0;
                  auto parent=std::find_if(seen_.begin(),seen_.end(),[&](const Seen& s){return s.key==main;});
                  if(parent==seen_.end()){it->next=now+1;continue;}
-                 if(parent->impact!=p.impact||!(parent->sprays&(Id{1}<<((p.key.child>>16)-1)))){
+                 if(p.part.kind==Kind::Candidate&&(!parent->settled||now<parent->settled+hit_candidates::StockWindowMs)){
+                     it->pending[n]="waiting for local stock after parent presentation";
+                     it->next=parent->settled?parent->settled+hit_candidates::StockWindowMs:now+1;
+                     continue;
+                 }
+                 if(parent->impact!=p.impact||(p.part.kind!=Kind::Candidate&&!(parent->sprays&(Id{1}<<((p.key.child>>16)-1))))){
                      Refuse(p,now,"child refers to a different parent emitter");in_.erase(it);continue;}
              }
              it->busy=true;epoch=room_.generation;}
@@ -218,9 +235,17 @@ public:
             auto& c=Count(p.key,p.impact);
             if(r.verdict==Decision::Presented){++c.presented;
                 if(p.part.kind!=Kind::Blood||std::get<1>(p.part.stock).kind==enemy_wound_blood::Kind::Spray)it->shown|=p.part.Blood()?1u:2u;}
-            else{const char* why=r.verdict.reason?r.verdict.reason:"native refusal";++c.refused;++c.reasons[why];WoundRefusal(c,p,why,r.look,r.skeleton);}
+            else{if(p.part.kind==Kind::Candidate)hit_candidates::Detail(p.part.candidate.group,r.verdict.reason,hit_candidates::Presentation);
+                const char* why=r.verdict.reason?r.verdict.reason:"native refusal";++c.refused;++c.reasons[why];WoundRefusal(c,p,why,r.look,r.skeleton);}
             Note(p,now,r.verdict==Decision::Presented?"presented":"refused",r.verdict.reason?r.verdict.reason:r.verdict.nativeResult,r.generation,r.before,r.after,r.look,r.skeleton);
-            if(it->done==(UINT64_MAX>>(64-p.total))){if(!p.key.child&&it->shown==3)++c.both;in_.erase(it);}
+            if(it->done==(UINT64_MAX>>(64-p.total))){
+                if(!p.key.child){
+                    if(it->shown==3)++c.both;
+                    if(candidateCapable_){auto parent=std::find_if(seen_.begin(),seen_.end(),[&](const Seen& s){return s.key==p.key;});
+                    if(parent!=seen_.end())parent->settled=now;}
+                }
+                in_.erase(it);
+            }
         }
     }
     std::string Json()const{
@@ -243,6 +268,7 @@ public:
              <<",\"hostShot\":"<<(k.host?"true":"false")<<",\"spawner\":"<<k.target.spawner<<",\"occurrence\":"<<k.target.occurrence
              <<",\"guestEnemy\":"<<k.target.guestId<<",\"hostEnemy\":"<<k.target.hostId<<",\"damageSerial\":"<<k.damage
              <<",\"child\":"<<k.child<<",\"ownerGeneration\":"<<k.generation<<",\"localGeneration\":"<<s.localGeneration<<",\"ordinal\":"<<s.ordinal<<",\"planHash\":"<<s.fingerprint<<",\"componentHash\":"<<s.component<<",\"componentKind\":"<<s.kind
+             <<",\"candidateResource\":"<<s.candidateResource
              <<",\"family\":"<<s.family<<",\"lethal\":"<<(s.lethal?"true":"false")
              <<",\"joint\":"<<s.joint<<",\"bodyLook\":"<<s.look<<",\"skeleton\":"<<s.skeleton<<",\"senderAgeAtSendMs\":"<<s.packetAge
              <<",\"located\":"<<(s.located?"true":"false")<<",\"bodyLocalPoint\":["<<s.point[0]<<','<<s.point[1]<<','<<s.point[2]

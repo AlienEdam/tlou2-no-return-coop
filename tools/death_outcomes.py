@@ -228,7 +228,7 @@ def effects(owner, observer, target):
             shown = [r for r in received if r["stage"] == "presented" and r.get("localGeneration")]
             sent = any(r["stage"] == "sent" and matches(r) for r in visual_owner[key])
             kind = part["componentKind"]
-            totals = counts[bucket]["blood" if kind in (1, 2, 5) else "injury"]
+            totals = counts[bucket]["blood" if kind in (1, 2, 5, 6) else "injury"]
             totals[part["stage"]] += 1
             totals["sent"] += int(sent)
             totals["received"] += int(any(r["stage"] == "received" for r in received))
