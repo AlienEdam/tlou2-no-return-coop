@@ -18,7 +18,10 @@ struct EmitterSample {
     std::array<float,4> rotation{};
     int returnedOut{-1};
     int nativeLine{};
-
+    Id ownerSlot{};
+    unsigned ownerGeneration{};
+    int ownerMatchesVictim{-1};
+    std::array<unsigned,4> producerSites{};
 };
 inline std::mutex sampleMutex;
 enum class SampleLane : unsigned {Scoped,Observer,Nearby};
@@ -31,12 +34,14 @@ struct HitWindow {
     Vec point{};
     Key key{};
     unsigned spawns{},unreadable{},nearby{},scopedCalls{};
+    Id victimSlot{};
+    unsigned victimGeneration{};
 };
 constexpr Id CandidateMs=150;
 inline std::array<HitWindow,96> windows{};
 inline Id windowWrites{},activeEvictions{},candidateCalls{};
 inline std::atomic<Id> watchUntil{};
-inline void OpenWindow(Id ticket,Id trace,Id now,Vec point){
+inline void OpenWindow(Id ticket,Id trace,Id now,Vec point,Id victimSlot,unsigned victimGeneration){
     std::lock_guard lock(sampleMutex);
     for(auto& w:windows)if(w.ticket==ticket){
         if(trace)w.trace=trace;
@@ -45,6 +50,7 @@ inline void OpenWindow(Id ticket,Id trace,Id now,Vec point){
     auto& row=windows[windowWrites++%windows.size()];
     if(row.ticket&&now>=row.at&&now-row.at<=CandidateMs)++activeEvictions;
     row={ticket,trace,now,point};
+    row.victimSlot=victimSlot;row.victimGeneration=victimGeneration;
     watchUntil.store((std::max)(watchUntil.load(),now+CandidateMs),std::memory_order_release);
 }
 inline void ScopedEntry(Id trace,Id ticket,Id now){
@@ -69,9 +75,10 @@ inline void RecordEmitter(EmitterSample sample,SampleLane lane=SampleLane::Scope
     std::lock_guard lock(sampleMutex);
     StoreEmitter(sample,lane);
 }
-inline void NearbySpawn(EmitterSample sample,bool located){
+template<class Producer> inline void NearbySpawn(EmitterSample sample,bool located,Producer producer){
     std::lock_guard lock(sampleMutex);
     sample.attempt=++candidateCalls;
+    bool sampled=false;
     for(auto& w:windows){
         if(!w.ticket||sample.tick<w.at||sample.tick-w.at>CandidateMs)continue;
         ++w.spawns;
@@ -79,6 +86,9 @@ inline void NearbySpawn(EmitterSample sample,bool located){
         float squared=0;
         for(unsigned i=0;i<3;++i){const float d=sample.world[i]-w.point[i];squared+=d*d;}
         if(!(squared<=4.f))continue;
+        if(!sampled){sample.producerSites=producer();sampled=true;}
+        sample.ownerMatchesVictim=sample.ownerSlot&&sample.ownerGeneration&&w.victimSlot&&w.victimGeneration
+            ?int(sample.ownerSlot==w.victimSlot&&sample.ownerGeneration==w.victimGeneration):-1;
         ++w.nearby;sample.key=w.key;sample.trace=w.trace;sample.pellet=w.ticket;
         StoreEmitter(sample,SampleLane::Nearby);
     }
@@ -137,7 +147,15 @@ inline std::string EmitterStatus(){
          <<",\"generation\":"<<s.generation<<",\"atMs\":"<<s.tick<<",\"callerRva\":"<<s.caller<<",\"stockLine\":"<<s.nativeLine
          <<",\"returnedOut\":"<<(s.returnedOut<0?"null":s.returnedOut?"true":"false")<<",\"candidateCall\":"<<s.attempt
          <<",\"candidateWorld\":["<<s.world[0]<<','<<s.world[1]<<','<<s.world[2]<<"],\"candidateRotation\":["<<s.rotation[0]<<','<<s.rotation[1]<<','<<s.rotation[2]<<','<<s.rotation[3]<<']'
-         <<",\"aliveNext\":"<<s.next<<",\"aliveFourth\":"<<s.fourth<<'}';
+         <<",\"aliveNext\":"<<s.next<<",\"aliveFourth\":"<<s.fourth;
+        if(s.attempt){
+            o<<",\"spawnOwnerSlot\":"<<s.ownerSlot<<",\"spawnOwnerGeneration\":"<<s.ownerGeneration
+             <<",\"spawnOwnerMatchesVictim\":"<<s.ownerMatchesVictim<<",\"producerRvas\":[";
+            bool firstSite=true;
+            for(const auto site:s.producerSites)if(site){if(!firstSite)o<<',';firstSite=false;o<<site;}
+            o<<']';
+        }
+        o<<'}';
     }
     o<<"]}";
     return o.str();

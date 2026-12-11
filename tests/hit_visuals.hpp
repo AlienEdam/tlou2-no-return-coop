@@ -130,6 +130,8 @@ namespace hook_fixture {
 namespace fx=standalone::enemy_wound_surface;
 inline ULONGLONG WINAPI Clock(){return 1000;}
 inline unsigned calls{};
+inline unsigned producerCalls{};
+inline std::array<unsigned,4> TestProducer(fx::Ptr){++producerCalls;return {100,200,0,0};}
 inline DWORD stockInput{};
 inline bool fail{};
 inline fx::Particle alternate{};
@@ -149,11 +151,13 @@ inline void Run(){
     const auto prior=fx::installed.exchange(1);
     const auto prevClock=fx::candidateClock;fx::candidateClock=Clock;
     const auto prevSpawn=fx::spawn;const auto prevPose=fx::candidatePose;
+    const auto prevProducer=fx::candidateProducer;fx::candidateProducer=TestProducer;producerCalls=0;
     fx::spawn=Stock;fx::candidatePose=Pose;
     const auto invoke=[&](const fx::Pose* pose,bool failure){
         fail=failure;fx::Particle output{};const unsigned before=calls;
         SetLastError(0x234);
-        auto* returned=fx::SpawnHook(1+fx::Particles,&output,reinterpret_cast<const fx::Frame*>(pose),3781,nullptr,nullptr,nullptr,41);
+        const fx::Particle spawnOwner{51,8};
+        auto* returned=fx::SpawnHook(1+fx::Particles,&output,reinterpret_cast<const fx::Frame*>(pose),3781,&spawnOwner,nullptr,nullptr,41);
         const auto error=GetLastError();
         return error==0x563&&stockInput==0x234&&calls==before+1&&returned==(failure?&alternate:&output)
             &&output.slot==(failure?0u:91u);
@@ -162,9 +166,9 @@ inline void Run(){
     const auto live=[](Id slot,unsigned generation,Id){return slot==91&&generation==7;};
     v::SampleFrame(300,live);
     const auto now=Clock();
-    v::OpenWindow(728,11,now,{1,2,3});
-    v::OpenWindow(729,12,now,{1,2,3});
-    v::OpenWindow(730,13,now-200,{1,2,3});
+    v::OpenWindow(728,11,now,{1,2,3},51,8);
+    v::OpenWindow(729,12,now,{1,2,3},51,9);
+    v::OpenWindow(730,13,now-200,{1,2,3},0,0);
     v::Key hit{};hit.damage=31;
     v::SignWindow(728,hit);
     fx::Source scoped{};scoped.trace=11;
@@ -174,6 +178,7 @@ inline void Run(){
     bool workerOk{};
     std::thread worker([&]{workerOk=invoke(&closePose,false)&&invoke(&closePose,true)&&invoke(&distantPose,false)&&invoke(nullptr,false);});
     worker.join();
+    fx::candidateProducer=prevProducer;
     fx::candidateClock=prevClock;fx::candidatePose=prevPose;fx::spawn=prevSpawn;fx::installed.store(prior);
     Check(inScope&&workerOk,"actual SpawnHook preserves stock return, original output, input and output last-error");
     Check(v::laneWrites[2]==4&&v::laneWrites[0]==258,"hook scope routing, overlap, distance and expired window");
@@ -188,6 +193,10 @@ inline void Run(){
     Check(std::any_of(v::windows.begin(),v::windows.end(),[](const auto& w){return w.ticket==728&&w.scopedCalls==1;}),
         "hook entries counted even before particle classification");
     const auto status=v::EmitterStatus();
+    Check(producerCalls==2&&candidates[0].ownerMatchesVictim==1&&candidates[1].ownerMatchesVictim==0&&
+        candidates[0].ownerSlot==51&&candidates[0].ownerGeneration==8&&
+        status.find("\"producerRvas\":[100,200]")!=std::string::npos,"bounded producer witness and per-window owner generation");
+    std::puts("PASS r374 nearby particle producer sampled once per call and owner compared per victim life");
     Check(status.find("\"outsideSpawnCalls\":4,\"poseUnreadable\":1,\"nearbyCandidates\":2")!=std::string::npos,
         "signed window separates zero, out-of-range, unreadable and located cases");
     std::puts("PASS r369 real particle hook preserves stock success failure and last error across scoped and nearby worker calls");

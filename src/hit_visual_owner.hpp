@@ -49,13 +49,13 @@ public:
     Id Pellet(Contact c,Id now,Id joint=0){
         if(!c.projectile||!channel_.Enabled(c.scope,now))return 0;
         std::lock_guard lock(mutex_);auto* r=Open(c,now,true);
-        if(!r)return 0;if(watchSpawns_)OpenWindow(r->ticket,0,now,c.point);
+        if(!r)return 0;if(watchSpawns_)OpenWindow(r->ticket,0,now,c.point,c.victim.entry,c.victim.generation);
         r->hasPellet=true;r->pelletJoint=joint;if(!r->impact.joint)r->impact.joint=joint;return r->ticket;
     }
     void Begin(Id trace,Contact c,Impact i,Id now){
         if(!trace||!channel_.Enabled(c.scope,now))return;
         std::lock_guard lock(mutex_);auto* r=Open(c,now,false);
-        if(r){if(watchSpawns_&&(i.located||r->hasPellet))OpenWindow(r->ticket,trace,now,c.point);
+        if(r){if(watchSpawns_&&(i.located||r->hasPellet))OpenWindow(r->ticket,trace,now,c.point,c.victim.entry,c.victim.generation);
             r->trace=trace;r->impact=i;if(!r->impact.joint)r->impact.joint=r->pelletJoint;}
     }
     void Hit(Id trace,hits::Scope scope,hits::Target target,Id damage,hits::HealthChange hp){
