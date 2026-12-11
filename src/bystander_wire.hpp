@@ -1,6 +1,7 @@
 #pragma once
 #include "bystander_pair.hpp"
 #include "engaged_interrupt.hpp"
+#include "terminal_tracks.hpp"
 #include "grab.hpp"
 #include "bystander_attack_option.hpp"
 #include "lib/enemy/wire.hpp"
@@ -160,7 +161,7 @@ class Channel {
         const auto grab=r28_grab::Classify(m.enemyMove);
         using S=engaged::Stage;
         const auto stage=grab==r28_grab::Phase::Escape?S::Escape:frame.released?S::End:
-            r28_grab::Holds(grab)?S::Hold:S::Pair;
+            r28_grab::Holds(grab)?S::Hold:m.victim==1&&terminal_tracks::Matches(m.clips)?S::LethalFinisher:S::Pair;
         engaged::state.Edge(scope,{t.spawner,t.occurrence,t.guest,t.host},hostOwned_,3,m.action,stage,at,now);
     }
     bool Select(Id scope){

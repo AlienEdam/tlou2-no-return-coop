@@ -1,7 +1,6 @@
 #define NR_HUMAN_MELEE_TIMING
 #include <winsock2.h>
 #include "camera_fault_sample.hpp"
-#include "engaged_interrupt.hpp"
 #include <iostream>
 #include <limits>
 #include <future>
@@ -422,7 +421,6 @@ static void PacketHashAndCostUnits(){
           "paired CPU totals exclude role changes and long interruptions");
 }
 static void Units() {
-    engaged_tests::Run();
     r50_awareness_tests::Units();
     enemy_stun_tests::Units();
     r39_combat_tests::Units();
@@ -879,6 +877,7 @@ void TestInfectedClipBanks();
 #include "failed_encounter_camera.hpp"
 #include "signed_knife_chain.hpp"
 #include "signed_flinch.hpp"
+#include "engaged_interrupt.hpp"
 #include "signed_occupancy.hpp"
 #include "owner_contact_evidence.hpp"
 #include "partner_grab_prompt.hpp"
@@ -1304,6 +1303,7 @@ int main(int argc,char** argv){
             failed_encounter_camera_tests::Run();
         signed_knife_chain_tests::Run();
             signed_flinch_tests::Run();
+            engaged_tests::Run();
             signed_occupancy_tests::Run();
             owner_contact_evidence_tests::Run();
             partner_grab_prompt_tests::Run();

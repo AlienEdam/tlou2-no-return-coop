@@ -44,7 +44,9 @@ inline bool Reaction(Id controller,Id event){
     const auto c=Bind(body,source,GetTickCount64());if(!c.window.target)return false;
     Id component{};float hp{};
     if(!guest_combat::ReadHealth(mem::game,c.enemy,body,0,component,hp))return false;
-    return Suppress(c.window,c.attackerHost,Input::Melee,hp<=0||(!origin->afterDebit&&amount>=hp),c.rescue);
+    // Stock settles death independently of this local animation. A surviving
+    // victim after an actual debit cannot be made lethal by the nominal amount.
+    return Suppress(c.window,c.attackerHost,Input::Melee,hp<=0,c.rescue);
 }
 inline bool Selection(Id descriptor){
     if(!state.activeScope.load()||!enabled||!descriptor)return false;
@@ -53,6 +55,9 @@ inline bool Selection(Id descriptor){
     const auto body=mem::Resolve(actors[1]);if(!body)return false;
     std::array<Id,2> clips{};
     const bool terminal=victim_roots::RoleClip(def,0,clips[0])&&victim_roots::RoleClip(def,1,clips[1])&&terminal_tracks::Matches(clips);
+    // Rescue has a third performer. Its stock commit always goes through.
+    std::array<mem::Handle,2> extras{};
+    if(!mem::Read(descriptor+40,extras)||mem::Resolve(extras[0])||mem::Resolve(extras[1]))return false;
     if(!terminal&&!player_dodge::FinisherStage(name,def)&&!player_dodge::SignedFinisher(name))return false;
     const auto c=Bind(body,actors[0],GetTickCount64());
     return Suppress(c.window,c.attackerHost,Input::Finisher,terminal,c.rescue);

@@ -1,5 +1,7 @@
 # Status
 
+When both seats enable EngagedNoInterrupt, the host assigns each signed infected fight to its engaged player. Other-player melee damage remains active. A stock killing finisher can take over, and a held player can still be rescued. Paired gameplay verification is open.
+
 The r385 guest crash after a host grab escape reached a paired melee
 continuation with an empty prepared attacker. The continuation now takes the
 game's missing-attacker branch for this case. In paired play, check the guest

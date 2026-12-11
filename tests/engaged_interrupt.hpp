@@ -1,11 +1,68 @@
 #pragma once
 #include "../src/engaged_wire.hpp"
+#include "../src/lib/enemy/types.hpp"
+#include "../src/engaged_native.hpp"
 #include <stdexcept>
 
 namespace engaged_tests {
 namespace e=standalone::engaged;
 inline void Check(bool ok){if(!ok)throw std::runtime_error("engaged infected interrupt regression");}
+inline bool expectSuppressed{};
+inline void __fastcall NativeResponse(void* victim,void*,void*,std::uintptr_t,std::uintptr_t){
+    const std::array<e::Id,2> controller{0,reinterpret_cast<e::Id>(victim)};
+    Check(e::Reaction(reinterpret_cast<e::Id>(controller.data()),1)==expectSuppressed);
+}
+inline void NativeContacts(bool attackerHost){
+    using namespace r34_weapon_tests;
+    namespace mem=native_join::native;
+    namespace guard=standalone::r20_off_guard;
+    contextual_dodge_motion_tests::Image image;
+    Fixture f(false);Fixture::active=&f;
+    NavigationActor otherPlayer{1,27};
+    const auto& strike=strikes[0];const auto target=Target(strike);
+    const auto table=image.base+guard::InfectedTable,entry=table+guard::OffGuardSlot;
+    Check(VirtualAlloc(reinterpret_cast<void*>(entry&~e::Id{4095}),4096,MEM_COMMIT,PAGE_READWRITE)!=nullptr);
+    mem::Write(entry,image.base+guard::OffGuardRva);mem::Write(f.enemies[0].Address(),table);
+    mem::Write(f.Hp(0),image.base+gc::HealthVtable);
+    mem::Write(image.base+0x41227b0,attackerHost?f.player.handle:otherPlayer.handle);
+    mem::Write(image.base+0x41227c0,attackerHost?otherPlayer.handle:f.player.handle);
+    const bool priorWorld=standalone::enemies::worldActive.exchange(true);
+    const bool priorPractice=native_join::practiceProfile.exchange(false);
+    const auto room=standalone::enemies::scopeVersion.load(),now=GetTickCount64();
+    e::state.Route(room,true);
+    const auto edge=[&](e::Stage type){e::state.Edge(room,target,!attackerHost,0,40,type,now,now);};
+    edge(e::Stage::Attack);
+    // Run the same constructor, debit, response wrapper and fiber binding the
+    // host uses. The fixture substitutes only the game's native methods.
+    const h::Event event{scope,1,target,strike.amount,h::Cause::WeaponMelee,0,{},strike.impact};
+    const auto contact=[&](int before,int after,bool suppress){
+        mem::Write(f.Hp(0)+0x40,before);expectSuppressed=suppress;
+        h::MeleeApplication applied{};gc::ScopedDebit own(f.Hp(0));
+        const auto writes=f.writes;
+        Check(gc::ApplyWeaponAttack(Image,event,f.player.handle,reinterpret_cast<void*>(f.enemies[0].Address()),
+            {Fixture::Init,Fixture::Destroy,Fixture::Debit,NativeResponse},[]{return true;},[]{return true;},applied));
+        int hp{};Check(mem::Read(f.Hp(0)+0x40,hp)&&hp==after&&f.writes==writes+1&&applied.responseReturned);
+    };
+    contact(70,20,true);contact(50,0,false);
+    edge(e::Stage::Hold);contact(70,20,false);
+    edge(e::Stage::End);contact(70,20,false);
+    std::array<e::Id,40> definition{};std::array<e::Id,10> descriptor{};
+    std::array<e::Id,6> playerTrack{},enemyTrack{};
+    definition[0]=standalone::r97_melee::BackHeadStabFinisher;
+    definition[2]=nr_runner::Sid("melee-player-finisher-with-intro");
+    definition[0x68/8]=reinterpret_cast<e::Id>(playerTrack.data());
+    descriptor[0]=reinterpret_cast<e::Id>(definition.data());
+    auto selected=reinterpret_cast<e::Id>(descriptor.data());
+    mem::Write(selected+8,f.player.handle);mem::Write(selected+24,f.enemies[0].handle);
+    edge(e::Stage::Finisher);Check(e::Selection(selected));
+    definition[0x70/8]=reinterpret_cast<e::Id>(enemyTrack.data());
+    playerTrack[4]=standalone::terminal_tracks::pairs[0][0];enemyTrack[4]=standalone::terminal_tracks::pairs[0][1];
+    Check(!e::Selection(selected));
+    e::state.Route(0,false);standalone::enemies::worldActive=priorWorld;
+    native_join::practiceProfile=priorPractice;Fixture::active=nullptr;
+}
 inline void Run(){
+    NativeContacts(false);NativeContacts(true);
     constexpr e::Target enemy{411,3,90,501},other{412,3,91,502};
     constexpr e::Id room=17;
     for(bool hostPlayer:{false,true}){
@@ -26,6 +83,11 @@ inline void Run(){
         stage(e::Stage::End,1,7,106);Check(!hit(e::Input::Melee,false,106));
         stage(e::Stage::Finisher,0,15,110);
         Check(hit(e::Input::Finisher,false,111)&&!hit(e::Input::Finisher,true,111));
+        s.Edge(room,enemy,!hostPlayer,3,14,e::Stage::LethalFinisher,112,112);
+        const auto takeover=s.Find(room,true,enemy.hostId,112);
+        Check(takeover.terminal&&takeover.ownerHost!=hostPlayer);
+        stage(e::Stage::End,0,15,112);
+        Check(s.Find(room,true,enemy.hostId,112).terminal);
         s.Death(room,enemy);Check(!hit(e::Input::Melee,false,112));
         stage(e::Stage::Pair,0,16,120);stage(e::Stage::Hold,3,100,122);
         Check(!hit(e::Input::Melee,false,123)&&!hit(e::Input::Finisher,false,123));

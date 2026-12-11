@@ -2586,6 +2586,20 @@ inline void Script(void* context,Id now,bool held){
         }))return false;
         p=fresh;return true;
     };
+    if(!mirror.closed&&mirror.scope==scope&&mirror.accepted.instance){
+        const auto& m=mirror.last;
+        const auto w=engaged::state.Find(scope,link.host,link.host?m.hostId:m.guestId,now);
+        if(w.terminal&&w.ownerHost==link.host&&w.target==hits::Target{m.spawner,m.ordinal,m.guestId,m.hostId}){
+            // Stock may already have replaced the pair. Release only our old
+            // copy controller when the same accepted allocation is still live.
+            auto p=mirror.pair;
+            p.attackerBody=mem::Resolve(p.attacker.handle);
+            if(p.attackerBody&&p.attackerBody==mem::Player(1)&&p.attacker.Matches(p.attackerBody)&&
+               Current(p)==mirror.accepted)EndPartnerAction(p,mirror.accepted);
+            mirror.closed=true;mirror.accepted={};SetLease(link,now,false);
+            tw_player_dodge_world::Clear();tw_player_dodge_root::Clear();
+        }
+    }
     HandbackFinisher(mirror,scope,now,link.host,stillBound,
         [&](const Pair& p){return r20_off_guard::Infected(p.defenderBody)&&Fight(context,p)==Occupancy::Ready;},
         Current,[&](const Pair& p,const Action& a){return NativeStageRoles(a,p,mem::Seat(0))==Occupancy::Ready;},

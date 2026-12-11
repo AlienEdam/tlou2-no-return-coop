@@ -2,6 +2,7 @@
 #include "finisher_victim_ticket.hpp"
 #include "hit_visual_channel.hpp"
 #include "engaged_interrupt.hpp"
+#include "terminal_tracks.hpp"
 #include "grab.hpp"
 #include "terminal_finisher.hpp"
 #include "signed_stage_history.hpp"
@@ -428,6 +429,8 @@ class Messages {
         else if(m.ended)stage=S::End;
         else if(ValidPlayerDodge(m)||EnemyDirectedDodge(m.name))stage=S::Dodge;
         else if(r28_grab::Holds(grab))stage=S::Hold;
+        else if(m.performers&&m.performers->player.role==0&&terminal_tracks::Matches(
+            {m.performers->player.clip,m.performers->infected.clip}))stage=S::LethalFinisher;
         else if(RecordedInfectedReaction(m.name))return;
         else if(guest_combat::TerminalMove(m.name))stage=S::Finisher;
         else if(m.performers)stage=S::Pair;

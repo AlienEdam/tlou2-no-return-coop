@@ -1,6 +1,6 @@
 // Included in guest_combat.hpp. Both retail NPC classes share the same response ABI.
 using NpcResponse=void(__fastcall*)(void*,void*,void*,std::uintptr_t,std::uintptr_t);
-struct ReactionSource {std::uintptr_t victim{},attack{};bool afterDebit{};};
+struct ReactionSource {std::uintptr_t victim{},attack{};};
 inline enemy_wound_fiber::Slot<ReactionSource> reactionSource;
 inline NpcResponse originalHumanResponse{},originalInfectedResponse{};
 inline std::atomic<std::uint64_t> guestWeaponResponses{},guestWeaponQueueMisses{},replicaResponsesBlocked{};
@@ -283,8 +283,10 @@ inline void WeaponResponse(NpcResponse next,void* victim,void* event,void* scrat
     auto* previousBlow=physicalBlow.Set(&frame);frame.parent=previousBlow;
     if(previousBlow&&frame.event==previousBlow->event&&frame.victim==previousBlow->victim&&
        frame.hit.Complete()&&previousBlow->hit.weapon==frame.hit.weapon)previousBlow->hit=frame.hit;
-    ReactionSource origin{reinterpret_cast<std::uintptr_t>(victim),reinterpret_cast<std::uintptr_t>(event),false};
-    auto* priorOrigin=reactionSource.Set(next==originalInfectedResponse?&origin:nullptr);
+    ReactionSource origin{reinterpret_cast<std::uintptr_t>(victim),reinterpret_cast<std::uintptr_t>(event)};
+    const auto* parentOrigin=reactionSource.Get();
+    const bool sameInfected=parentOrigin&&parentOrigin->victim==origin.victim&&parentOrigin->attack==origin.attack;
+    auto* priorOrigin=reactionSource.Set(next==originalInfectedResponse||sameInfected?&origin:nullptr);
     __try{ScopedWeaponResponse(next,victim,event,scratch,a,b);}
     __finally{const auto err=GetLastError();if(shot.token&&(!prior||prior->token!=shot.token))hit_visuals::owner.End(shot.token,GetTickCount64());SetLastError(err);reactionSource.Set(priorOrigin);physicalBlow.Set(previousBlow);if(owns)enemy_wound_surface::Exchange(inherited);gunshot_trace::active.Set(prior);}
 }
@@ -379,7 +381,7 @@ inline bool RespondWeapon(NpcResponse respond,void* victim,WeaponAttack& attack,
     for(unsigned i=0;i<32;++i)std::memcpy(result.data()+0x10+0x30*i,&empty,sizeof(empty));
     const auto body=reinterpret_cast<std::uintptr_t>(victim);
     ReactionDebit frame{Identify(body),body,issuingComponent,&outcome,reactionOnly};
-    ReactionSource origin{body,reinterpret_cast<std::uintptr_t>(attack.data.data()),outcome.debitReturned};
+    ReactionSource origin{body,reinterpret_cast<std::uintptr_t>(attack.data.data())};
     auto* priorOrigin=reactionSource.Set(&origin);
     auto* prior=ReactionDebit::active;ReactionDebit::active=&frame;
     __try{

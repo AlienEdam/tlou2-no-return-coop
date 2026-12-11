@@ -24,7 +24,7 @@ void Send(const Link& link,Id scope,Id now,Sign sign,Tx tx,Dead dead){
     out.Put(++sequence,8);out.Put(count,1);
     for(const auto& w:windows)if(w.target){
         out.Put(w.target.spawner,8);out.Put(w.target.hostId,8);out.Put(w.target.guestId,8);out.Put(w.target.occurrence,2);
-        out.Put(unsigned(w.ownerHost)|(unsigned(w.hold)<<1),1);
+        out.Put(unsigned(w.ownerHost)|(unsigned(w.hold)<<1)|(unsigned(w.terminal)<<2),1);
         out.Put((std::min<Id>)(w.through-now,250),2);
     }
     const auto mac=sign(Bytes(out.bytes));out.bytes.insert(out.bytes.end(),mac.begin(),mac.end());tx(Bytes(out.bytes));
@@ -43,8 +43,8 @@ bool Receive(Bytes bytes,const Link& link,Id scope,Id now,Verify verify){
         auto& w=windows[i];auto& t=w.target;
         t.spawner=in.Get(8);t.hostId=in.Get(8);t.guestId=in.Get(8);t.occurrence=static_cast<std::uint16_t>(in.Get(2));
         const auto flags=in.Get(1),remaining=in.Get(2);
-        if(!t||flags>3||!remaining||remaining>250)return false;
-        w.ownerHost=(flags&1)!=0;w.hold=(flags&2)!=0;w.through=now+remaining;
+        if(!t||flags>7||!remaining||remaining>250)return false;
+        w.ownerHost=(flags&1)!=0;w.hold=(flags&2)!=0;w.terminal=(flags&4)!=0;w.through=now+remaining;
     }
     if(!sequence||!in.ok||in.at!=payload.size())return false;
     state.Receive(scope,sequence,windows);return true;

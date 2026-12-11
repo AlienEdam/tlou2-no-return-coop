@@ -63,7 +63,9 @@ inline void Prepare(U base,bool practice,std::string_view image){
     constexpr U woundTaps=(U{1}<<TakeHit)|(U{1}<<Reaction);
     prepared=practice?0:(verified&(woundTaps|(s?Load(s->h.requested):0)));
     if(!practice)prepared|=verified&(U{1}<<AttackFind);
-    if(!practice&&engaged::enabled)prepared|=verified&((U{1}<<ReactionFind)|(U{1}<<ManualFind));
+    if(!practice&&engaged::enabled){
+        prepared|=verified&(U{1}<<Commit);InstallOne<Commit>(base,&CommitGate);
+    }
     InstallOne<Intent>(base,&IntentHook);InstallOne<AttackFind>(base,&PhysicalFind<AttackFind>,true);
     InstallOne<ReactionFind>(base,&PhysicalFind<ReactionFind>,true);InstallOne<ManualFind>(base,&PhysicalFind<ManualFind>,true);
     if(!practice&&human_melee_trace::enabled.load(std::memory_order_relaxed)){

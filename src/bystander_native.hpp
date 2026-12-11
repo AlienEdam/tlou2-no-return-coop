@@ -994,8 +994,15 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
     if(watchRunnerFinish)watchRunnerFinish(game.context,link,scope,now,f,false);
     ObserveClickerStrike(game,link,scope,now,f);
     if(rescuePresenting&&rescuePresenting(scope,s.target))return;
+    const auto ownership=engaged::state.Find(scope,link.host,link.host?s.target.host:s.target.guest,now);
+    if(ownership.terminal&&ownership.ownerHost==link.host&&
+       ownership.target==hits::Target{s.target.spawner,s.target.occurrence,s.target.guest,s.target.host}){
+        if(active.scope==scope&&active.stage.target==s.target){Drop(game,true);handbacks.CancelAction(scope,s);}
+        if(current&&current->frame.move.target==s.target)current.reset();
+        return;
+    }
     if(!f.released&&s.victim==1&&(melee::RecordedInfectedReaction(s.enemyMove)||pd::SignedFinisher(s.move))){
-        const auto w=engaged::state.Find(scope,link.host,link.host?s.target.host:s.target.guest,now);
+        const auto& w=ownership;
         const auto input=pd::SignedFinisher(s.move)?engaged::Input::Finisher:engaged::Input::Melee;
         if(w.target==hits::Target{s.target.spawner,s.target.occurrence,s.target.guest,s.target.host}&&
            engaged::Suppress(w,!link.host,input,terminal_tracks::Matches(s.clips),false))return;

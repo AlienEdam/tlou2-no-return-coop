@@ -8,25 +8,26 @@
 namespace standalone::engaged {
 using Id=std::uint64_t;
 using Target=hits::Target;
-enum class Stage { Attack, Melee, Finisher, Pair, Hold, End, Escape, Dodge };
-enum class Closed { End, Escape, Dodge, Timeout, Death, Replaced, Scope, Count };
+enum class Stage { Attack, Melee, Finisher, Pair, Hold, LethalFinisher, End, Escape, Dodge };
+enum class Closed { End, Escape, Dodge, Timeout, Death, LethalFinisher, Replaced, Scope, Count };
 enum class Input { Melee, Finisher };
 inline std::atomic<bool> enabled{true};
 struct Window {
     Target target{};
     Id through{};
-    bool ownerHost{},hold{};
+    bool ownerHost{},hold{},terminal{};
+    bool operator==(const Window&)const=default;
 };
 inline constexpr unsigned Capacity=16;
 using Windows=std::array<Window,Capacity>;
 struct Counts {
-    std::array<std::atomic<Id>,5> opened{};
+    std::array<std::atomic<Id>,6> opened{};
     std::array<std::atomic<Id>,static_cast<unsigned>(Closed::Count)> closed{};
     std::atomic<Id> suppressed[2][2]{},lethal{},rescue{};
     std::string Json()const{
         std::ostringstream s;s<<"{\"enabled\":"<<(enabled?"true":"false")<<",\"opened\":{";
-        constexpr const char* opens[]{"attack","melee","finisher","pair","hold"};
-        constexpr const char* ends[]{"stage","escape","dodge","timeout","death","replaced","scope"};
+        constexpr const char* opens[]{"attack","melee","finisher","pair","hold","lethalFinisher"};
+        constexpr const char* ends[]{"stage","escape","dodge","timeout","death","lethalFinisher","replaced","scope"};
         for(unsigned i=0;i<opened.size();++i)s<<(i?",":"")<<'"'<<opens[i]<<"\":"<<opened[i].load();
         s<<"},\"closed\":{";
         for(unsigned i=0;i<closed.size();++i)s<<(i?",":"")<<'"'<<ends[i]<<"\":"<<closed[i].load();
@@ -45,13 +46,13 @@ inline bool Suppress(const Window& w,bool attackerHost,Input input,bool lethal,b
 // The host resolves competing starts in arrival order. Each authenticated source
 // retains its own episode, so one stream's END cannot release another's pair.
 class Ledger {
-    struct Source {Id episode{},through{};bool hold{};};
+    struct Source {Id episode{},through{};bool hold{},terminal{};};
     struct Row {Target target{};bool ownerHost{};std::array<Source,4> sources{};};
     std::array<Row,Capacity> rows_{};
     void Close(Row& row,Closed why){++counts.closed[static_cast<unsigned>(why)];row={};}
     static Window View(const Row& row){
         Window w{row.target,0,row.ownerHost};
-        for(const auto& s:row.sources){w.through=(std::max)(w.through,s.through);w.hold|=s.hold;}return w;
+        for(const auto& s:row.sources){w.through=(std::max)(w.through,s.through);w.hold|=s.hold;w.terminal|=s.terminal;}return w;
     }
 public:
     static constexpr Id Timeout=2000;
@@ -74,17 +75,19 @@ public:
             if(stage==Stage::End){
                 if(s.episode!=episode)return;
                 s={};if(!View(*row).through)Close(*row,Closed::End);
-            }else Close(*row,stage==Stage::Escape?Closed::Escape:Closed::Dodge);
+            }else if(stage==Stage::Dodge||!s.episode||s.episode==episode||View(*row).hold){
+                Close(*row,stage==Stage::Escape?Closed::Escape:Closed::Dodge);
+            }
             return;
         }
         if(row&&row->ownerHost!=ownerHost){
-            if(stage!=Stage::Hold)return;
-            Close(*row,Closed::Replaced);
+            if(stage!=Stage::Hold&&stage!=Stage::LethalFinisher)return;
+            Close(*row,stage==Stage::Hold?Closed::Replaced:Closed::LethalFinisher);
         }
         if(!row)row=empty;
         if(!row)return;
         if(!row->target){row->target=target;row->ownerHost=ownerHost;++counts.opened[static_cast<unsigned>(stage)];}
-        row->sources[lane]={episode,at+Timeout,stage==Stage::Hold};
+        row->sources[lane]={episode,at+Timeout,stage==Stage::Hold,stage==Stage::LethalFinisher};
     }
     Windows Snapshot()const{
         Windows result{};for(unsigned i=0;i<Capacity;++i)result[i]=View(rows_[i]);return result;
@@ -100,14 +103,16 @@ class State {
     Ledger ledger_;
     Id scope_{},lastWire_{};
     bool host_{};
+    Windows last_{};
     void Publish(const Windows& rows){
+        if(rows==last_)return;
         ++stamp_;
         for(unsigned i=0;i<Capacity;++i){
             const auto& w=rows[i];auto& e=visible_[i];
             e.host=w.target.hostId;e.guest=w.target.guestId;e.spawner=w.target.spawner;e.ordinal=w.target.occurrence;
-            e.through=w.through;e.flags=unsigned(w.ownerHost)|(unsigned(w.hold)<<1);
+            e.through=w.through;e.flags=unsigned(w.ownerHost)|(unsigned(w.hold)<<1)|(unsigned(w.terminal)<<2);
         }
-        ++stamp_;
+        ++stamp_;last_=rows;
     }
 public:
     std::atomic<Id> activeScope{},hostScope{};
@@ -127,7 +132,7 @@ public:
         for(const auto& e:visible_)if((host?e.host:e.guest).load()==local){
             const auto flags=e.flags.load();
             Window w{{e.spawner.load(),static_cast<std::uint16_t>(e.ordinal.load()),e.guest.load(),e.host.load()},
-                     e.through.load(),bool(flags&1),bool(flags&2)};
+                     e.through.load(),bool(flags&1),bool(flags&2),bool(flags&4)};
             if(w.through>now&&stamp==stamp_.load()&&activeScope.load()==scope)return w;
             break;
         }
