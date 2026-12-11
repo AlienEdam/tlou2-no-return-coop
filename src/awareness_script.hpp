@@ -304,7 +304,9 @@ inline void Script(void* context,Id now,bool held){
                     const auto current=[&]{return state&&state->expiresAt>stunGame.Tick()&&
                         channel.authority.Revision(index)==state->revision&&stillBound();};
                     enemy_stun::guestFacts.Follow(index,version,enemy_stun::SubjectOf(target,link,npc.handle.generation),npc,
-                        state?&*state:nullptr,now,facts,current,noteStun);
+                        state?&*state:nullptr,now,facts,current,[&](const auto& subject,const char* event){
+                            enemy_stun::journal.Put(subject,event,0,0,0,0,0,npc);
+                        });
                 }
                 Id selected{};
                 const bool haveTarget=nr_enemy::Adapter(enemies::base,context).Target(binding,selected);

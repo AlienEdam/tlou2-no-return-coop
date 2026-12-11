@@ -25,6 +25,13 @@ struct Choice {
 struct Candidate {
     Id scope{},controller{},tick{},frame{},actor{};
     unsigned generation{},options{};
+    bool hadHandle{};
+};
+struct UnboundReadback {
+    Subject subject{};
+    Id tick{};
+    native_join::Body player{},enemy{};
+    bool measured{};
 };
 struct Event {
     Choice choice{};
@@ -32,6 +39,7 @@ struct Event {
     const char* kind{};
     bool measured{};
     std::optional<Candidate> candidate{};
+    std::optional<UnboundReadback> readback{};
 };
 class Journal {
     std::mutex lock_;
@@ -55,13 +63,14 @@ public:
             Put(c,c.tick,c.frame,"retail labels",true);
         latest_=c;
     }
-    void Press(const Subject& who,Id scope,Id controller,Id tick,Id frame,bool contextual){
+    void Press(const Subject& who,Id scope,Id controller,Id tick,Id frame,bool contextual,std::optional<UnboundReadback> readback={}){
         std::lock_guard guard(lock_);
         const bool measured=latest_.subject==who&&latest_.frame&&frame>=latest_.frame&&frame-latest_.frame<=1&&
             tick>=latest_.tick&&tick-latest_.tick<=100;
         if(!measured)++unmeasuredPresses_;
         Choice c=measured?latest_:Choice{};c.subject=who;
         Put(c,tick,frame,contextual?"contextual input":"mapped press",measured);
+        rows_[(total_-1)%rows_.size()].readback=readback;
         if(candidate_.scope==scope&&candidate_.controller==controller&&candidate_.frame&&frame>=candidate_.frame&&
            frame-candidate_.frame<=1&&tick>=candidate_.tick&&tick-candidate_.tick<=100)
             rows_[(total_-1)%rows_.size()].candidate=candidate_;
@@ -91,7 +100,20 @@ public:
             if(e.candidate){
                 const auto& v=*e.candidate;
                 out<<",\"candidateTick\":"<<v.tick<<",\"candidateFrame\":"<<v.frame<<",\"candidateId\":"<<v.actor
-                   <<",\"candidateGeneration\":"<<v.generation<<",\"candidateOptions\":"<<v.options;
+                   <<",\"candidateHadHandle\":"<<v.hadHandle<<",\"candidateGeneration\":"<<v.generation<<",\"candidateOptions\":"<<v.options;
+            }
+            if(e.readback){
+                const auto& r=*e.readback;const auto& t=r.subject.target;
+                out<<",\"lastGuestStunReadback\":{\"tick\":"<<r.tick<<",\"spawner\":"<<t.spawner<<",\"occurrence\":"<<t.ordinal
+                   <<",\"hostId\":"<<t.hostId<<",\"guestId\":"<<t.guestId<<",\"generation\":"<<r.subject.generation
+                   <<",\"pressRootsMeasured\":"<<r.measured;
+                if(r.measured){
+                    const auto pose=[&](const native_join::Body& body){
+                        out<<'[';for(unsigned j=0;j<body.v.size();++j)out<<(j?",":"")<<body.v[j];out<<']';
+                    };
+                    out<<",\"physicalRoot\":";pose(r.player);out<<",\"enemyRoot\":";pose(r.enemy);
+                }
+                out<<'}';
             }
             out<<'}';
         }

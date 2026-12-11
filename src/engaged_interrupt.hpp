@@ -4,6 +4,7 @@
 #include <atomic>
 #include <mutex>
 #include <sstream>
+#include <string_view>
 
 namespace standalone::engaged {
 using Id=std::uint64_t;
@@ -26,6 +27,8 @@ struct GateSample {
     const char* path{};
     const char* reason{};
     int owner{-1},attacker{-1};
+    Id move{};
+    int blocked{-1};
 };
 class GateJournal {
     std::mutex mutex_;
@@ -49,7 +52,10 @@ public:
             const auto& r=rows[i%rows.size()];
             s<<(i==first?"":",")<<"{\"scope\":"<<r.scope<<",\"local\":"<<r.local<<",\"tick\":"<<r.tick
              <<",\"through\":"<<r.through<<",\"wire\":"<<r.wire<<",\"path\":\""<<r.path<<"\",\"reason\":\""
-             <<r.reason<<"\",\"ownerHost\":"<<r.owner<<",\"attackerHost\":"<<r.attacker<<'}';
+             <<r.reason<<"\",\"ownerHost\":"<<r.owner<<",\"attackerHost\":"<<r.attacker;
+            if(r.move)s<<",\"move\":"<<r.move;
+            if(r.blocked>=0)s<<",\"blocked\":"<<r.blocked;
+            s<<'}';
         }
         s<<"]}";return s.str();
     }
@@ -192,6 +198,41 @@ public:
     }
 };
 inline State state;
+
+// Called on the script thread. A pending stage can be retried with a different window.
+inline void NoteSignedDecision(const GateSample& sample){
+    static GateSample previous{};
+    if(previous.scope==sample.scope&&previous.wire==sample.wire&&previous.move==sample.move&&
+       previous.local==sample.local&&previous.owner==sample.owner&&previous.attacker==sample.attacker&&
+       previous.blocked==sample.blocked&&previous.reason&&std::string_view(previous.reason)==sample.reason)return;
+    gateJournal.Note(sample);
+    previous=sample;
+}
+template<class Rescue>
+bool SignedStageBlocked(Id scope,bool host,Id local,Id now,Id wire,Id move,Target target,Input input,
+                       bool eligible,bool lethal,Rescue&& checkRescue){
+    const bool trace=traceGates.load(std::memory_order_relaxed)&&state.activeScope==scope&&enabled;
+    if(!eligible&&!trace)return false;
+    GateSample sample{scope,local,now,0,wire,"signed player stage","scope or identity"};
+    const auto window=state.Find(scope,host,local,now,trace?&sample:nullptr);
+    const bool matched=window.target&&window.target==target;
+    const bool rescue=eligible&&matched&&checkRescue();
+    const bool blocked=eligible&&matched&&Suppress(window,!host,input,lethal,rescue);
+    if(trace){
+        sample.move=move;sample.attacker=int(!host);sample.blocked=int(blocked);
+        if(!eligible)sample.reason="no signed melee lineage";
+        else if(window.target&&!matched)sample.reason="different signed target";
+        else if(matched){
+            if(blocked)sample.reason="suppressed";
+            else if(window.ownerHost!=host)sample.reason="engagement owner";
+            else if(window.hold||rescue)sample.reason="rescue";
+            else if(lethal)sample.reason="lethal";
+            else sample.reason="passed";
+        }
+        NoteSignedDecision(sample);
+    }
+    return blocked;
+}
 // Both observers service player stages and bystander tickets on the script
 // thread. Only a matching signed player wire can suppress a bystander flinch.
 struct PresentedStage {Id scope{},wire{};Target target{};};

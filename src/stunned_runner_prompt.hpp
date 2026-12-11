@@ -8,6 +8,7 @@
 #include "enemy_stun.hpp"
 #include "clicker_strike_choice.hpp"
 #include "ordinary_transition.hpp"
+#include "tw_player_root_commit.hpp"
 #include "melee_camera.hpp"
 #include "tw_player_paired.hpp"
 
@@ -37,6 +38,24 @@ extern "C" void* NrStunnedPromptSkip;
 extern "C" void NrStunnedPromptDispatch();
 inline std::atomic<Id> skipped{},discarded{},clearFaults{};
 
+inline std::optional<clicker_strike_choice::UnboundReadback> UnboundPress(const enemy_stun::Subject& room,Id physical){
+    const auto recent=enemy_stun::journal.TryLastGuestReadback(room);
+    if(!recent)return {};
+    clicker_strike_choice::UnboundReadback sample{recent->subject,recent->tick};
+    const auto actor=recent->readbackActor;
+    const auto enemy=mem::Resolve(actor.handle);
+    const auto player=guest_combat::Identify(physical);
+    const auto bound=[&]{return player.id&&physical==mem::Player(0)&&player.Matches(physical)&&enemy&&
+        enemy!=physical&&enemy!=mem::Player(1)&&actor.Matches(enemy);};
+    const auto read=[](Id body,native_join::Body& pose){
+        tw_player_root_commit::Frame frame{};
+        if(!mem::Read(body+0x100,frame)||!tw_player_root_commit::Unparented(frame.parent)||
+           !native_join::ValidBody(frame.local))return false;
+        pose=frame.local;return true;
+    };
+    sample.measured=bound()&&read(physical,sample.player)&&read(enemy,sample.enemy)&&bound();
+    return sample;
+}
 inline void RecordPhysicalMelee(Id pad,bool pressed,bool contextual){
     const auto physical=mem::Player(0);
     if(!physical||pad!=physical+0x4cb0||!enemies::worldActive.load())return;
@@ -74,7 +93,8 @@ inline void RecordPhysicalMelee(Id pad,bool pressed,bool contextual){
         if(clicker&&clicker_strike_search::enabled)clicker_strike_search::Arm({scope,link.hostBoot,link.joinBoot,who.spawner,who.hostId,who.guestId,tick,
             link.run,link.encounter,who.ordinal,mem::Seat(0),target});
         if(!generation||clicker)
-            clicker_strike_choice::journal.Press(subject,scope,controller,tick,ordinary_transition::Frame(),contextual);
+            clicker_strike_choice::journal.Press(subject,scope,controller,tick,ordinary_transition::Frame(),contextual,
+                !generation&&clicker_strike_search::enabled?UnboundPress(subject,physical):std::nullopt);
     }
 }
 using ChooseTarget=void*(__fastcall*)(Id,void*);
@@ -90,7 +110,7 @@ inline void* __fastcall ObserveTarget(Id controller,void* output){
     if(!mem::Read(reinterpret_cast<Id>(output),candidate))return result;
     const auto actor=guest_combat::Identify(mem::Resolve(candidate.target));
     clicker_strike_choice::journal.Target({enemies::scopeVersion.load(),controller,GetTickCount64(),
-        ordinary_transition::Frame(),actor.id,candidate.target.generation,candidate.options});
+        ordinary_transition::Frame(),actor.id,candidate.target.generation,candidate.options,candidate.target.slot!=0});
     return result;
 }
 inline void PhysicalMeleeSample(Id pad,bool pressed){RecordPhysicalMelee(pad,pressed,false);}

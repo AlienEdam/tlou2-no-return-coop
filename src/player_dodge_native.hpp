@@ -2697,15 +2697,18 @@ inline void Script(void* context,Id now,bool held){
         const auto a=same?melee::Actors(context,v,1):melee::ActorPair{};
         const Pair p{v.key,v.peerId,a.player,a.enemy,a.playerBody,a.enemyBody};
         if(!next.ended&&!peerFinished&&!ownDebit&&same&&
-           (melee::SignedMeleeFlinch(next)||SignedFinisher(next.name))){
-            const auto window=engaged::state.Find(scope,link.host,v.key.id,now);
+           (melee::RecordedInfectedReaction(next.name)||SignedFinisher(next.name))){
+            const bool finisher=SignedFinisher(next.name);
             const bool lethal=finalCandidate||(next.performers&&terminal_tracks::Matches(
                 {next.performers->player.clip,next.performers->infected.clip}));
-            const auto input=SignedFinisher(next.name)?engaged::Input::Finisher:engaged::Input::Melee;
-            if(window.target==hits::Target{next.spawner,next.ordinal,next.guestId,next.hostId}&&
-               engaged::Suppress(window,!link.host,input,lethal,window.target&&a.enemyBody&&r28_grab::VictimOwned(
-                     r28_grab::NativePhase(mem::game,a.enemyBody,a.enemy.handle.generation,mem::Player(0),mem::Seat(0).generation,0)))){
-                engaged::RefusedStage(scope,next.serial,window.target);
+            const hits::Target target{next.spawner,next.ordinal,next.guestId,next.hostId};
+            const bool blocked=engaged::SignedStageBlocked(scope,link.host,v.key.id,now,next.serial,next.name,
+                target,finisher?engaged::Input::Finisher:engaged::Input::Melee,finisher||melee::SignedMeleeFlinch(next),lethal,[&]{
+                    return a.enemyBody&&r28_grab::VictimOwned(r28_grab::NativePhase(mem::game,a.enemyBody,
+                        a.enemy.handle.generation,mem::Player(0),mem::Seat(0).generation,0));
+                });
+            if(blocked){
+                engaged::RefusedStage(scope,next.serial,target);
                 head.reason="host engagement preserved";RecordStage(head,{StageBranch::Preserve,head.reason},now,"preserved");
                 consume();continue;
             }
