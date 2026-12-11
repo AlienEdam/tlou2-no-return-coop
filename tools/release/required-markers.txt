@@ -599,3 +599,6 @@ PASS r392 signed host engagement preserves damage, lethal finishers and rescue o
 PASS r392 grabber shot by the other player retains the stock release on both seats
 PASS r393 both patients use 20/15/10-second down windows
 PASS r394 refused spray records the frame predicates for the same physical hit
+PASS engaged reaction decisions identify the native gate and matched contact window
+PASS same-hold rescue tap refreshes the signed pose and preserves one host commit
+PASS partner draw separates repeated received samples and explicit bind output
