@@ -58,7 +58,8 @@ template<class Sign> void Disconnect(const Sign& sign,bool host){
           "replacement native card or actor cannot inherit the dying owner's lease");
     Check(!hp::RetainOwner(state,local+1,saved,afterFlowEnd,true,false)&&!hp::RetainOwner(state,local,saved,afterFlowEnd,true,true),
           "superseded protocol session and a genuine departure revoke it");
-    p.Run(20000);state=victim.See(p.at);
+    // Allow the outstanding bleed window and the detached owner's terminal retry.
+    p.Run(state.bleedRemainingMs+5000);state=victim.See(p.at);
     Check(state.terminal&&hp::RetainOwner(state,local,saved,afterFlowEnd,true,false)&&!partner.See(p.at).terminal,
           "only the disconnected patient reaches stock death on the same native card after the bleed limit");
     Check(!hp::ClaimDown(victim.channel,victim.Time(p.at),local,true),"stock terminal is allowed through the lethal hooks");
