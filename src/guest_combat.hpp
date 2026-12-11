@@ -293,7 +293,7 @@ inline std::uint8_t DispatchClassified(void* event,void* victim,std::uintptr_t c
     if(host||guest||HostBulletResponse::active){
         const auto error=GetLastError();
         const auto e=reinterpret_cast<std::uintptr_t>(event),v=reinterpret_cast<std::uintptr_t>(victim),now=GetTickCount64();
-        if(RefusePatientContact(e,v,now)){SetLastError(error);return 0;}
+        if(RefusePatientContact(e,v,now)){SetLastError(error);return coop_revive_health::PatientDispatchResult(caller);}
         if(HostBulletResponse::active&&!HostBulletResponse::active->Prepare(e,v,caller,now)){
             SetLastError(error);return 0;
         }

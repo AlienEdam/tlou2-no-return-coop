@@ -226,7 +226,7 @@ inline bool Hold(const Target& target,U now){
     return true;
 }
 inline std::atomic<bool> downedNoTarget{true};
-inline std::atomic<U> nativePatientContacts{},signedPatientContacts{};
+inline std::atomic<U> nativePatientContacts{},signedPatientContacts{},patientResponses{};
 // Consult the injury directly: a lethal contact can precede the VM's next sight sample.
 inline bool PatientContactTarget(Ptr body,U now){
     if(!downedNoTarget.load(std::memory_order_relaxed)||!body)return false;

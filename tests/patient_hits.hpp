@@ -7,6 +7,8 @@ namespace fixture=r249_revive_transport_tests;
 using fixture::Check;
 
 template<class Sign> void Run(const Sign& sign){
+    Check(standalone::coop_revive_health::PatientDispatchResult(0xb7c7b6)==1&&
+          standalone::coop_revive_health::PatientDispatchResult(0xb7c7b7)==0,"verified stock caller skips patient response");
     nr_enemy::View hostile{};
     hostile.key.run=12;hostile.key.encounter=8;hostile.key.book=3;
     hostile.key.spawner=7;hostile.key.occurrence=1;hostile.key.id=42;hostile.alive=true;

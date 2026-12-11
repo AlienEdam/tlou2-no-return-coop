@@ -1135,6 +1135,9 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="human-draw-posture"){human_replication_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="downed-no-target"){
             nr_enemy::Signer signer(encounter_join::Digest{});
+            const auto guard=standalone::player_feedback::PatientHitResponse;
+            if(guard(false,1,2,2,2000)||!guard(true,1,2,2,2000)||guard(true,1,0,2,2000)||guard(true,1,2,2,0))
+                throw std::runtime_error("patient response must pass first down and refuse the following attributed hit");
             r251_patient_hit_tests::Run([&](auto bytes){return signer.Mac(bytes);});
             r251_revive_target_tests::Run();
             r256_patient_target_tests::Run();

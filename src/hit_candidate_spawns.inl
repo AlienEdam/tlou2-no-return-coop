@@ -113,7 +113,8 @@ inline Place Inspect(Ptr base,Id epoch,Id group,const Frame* frame,const Particl
         p.liveParent=row!=0;
         if(row&&identity::Read(row+0x68,actor)){
             p.joint=skin::JointName(base,actor,row);
-            supported=p.joint&&Localize(base,identity::BodyOf(actor),p);
+            if(p.joint)p.body=identity::BodyOf(actor);
+            supported=p.joint&&Localize(base,p.body,p);
         }
     }
     return p;
@@ -121,9 +122,15 @@ inline Place Inspect(Ptr base,Id epoch,Id group,const Frame* frame,const Particl
 // Only the pinned attached impact producer supplies a portable instantaneous world pose.
 template<class ToLocal> bool BindFrame(Ptr base,Place& p,const Binding& hit,bool supported,bool attachedImpact,ToLocal localize){
     if(p.relative)return supported&&p.body==hit.victim;
-    const bool portable=attachedImpact&&p.liveParent&&!p.joint&&hit.atImpact&&
-        p.ownerProvided&&p.ownerKnown&&!p.owner;
-    return p.located&&(supported||portable)&&localize(base,hit.victim,p);
+    if(!p.located)return false;
+    if(supported)return localize(base,hit.victim,p);
+    if(!attachedImpact||!p.liveParent||!hit.atImpact||!p.ownerProvided||!p.ownerKnown||p.owner)return false;
+    // A named but nonportable stock joint can still supply an instantaneous impact.
+    // Only the verified victim's own parent is interchangeable with its root here.
+    if(p.joint&&(!p.body||p.body!=hit.victim))return false;
+    auto root=p;root.joint=0;
+    if(!localize(base,hit.victim,root))return false;
+    p=root;return true;
 }
 template<class Stock,class InspectFrame> Particle* OnStock(Ptr base,hit_visuals::Room room,Id now,Id group,const Frame* frame,
         const Particle* owner,Particle* out,const Source* src,Stock stock,InspectFrame inspect,hit_spray_refusals::Producer caller={}){
@@ -137,7 +144,7 @@ template<class Stock,class InspectFrame> Particle* OnStock(Ptr base,hit_visuals:
     if(!observer&&(!src||!src->peer)&&p.located&&!enemy_wounds::presenting){
         hit=hit_visuals::owner.CandidateBinding(group,enemy_wounds::Scope(room.link),
             {p.world.point[0],p.world.point[1],p.world.point[2]},p.owner,now,
-            src?src->trace:0,src?src->pellet:0,p.body);
+            src?src->trace:0,src?src->pellet:0,p.relative?p.body:Body{});
     }
     const bool inspectedSupported=supported,initiallyRelative=p.relative;
     const bool initiallyOnVictim=initiallyRelative&&p.body==hit.victim;
@@ -148,6 +155,13 @@ template<class Stock,class InspectFrame> Particle* OnStock(Ptr base,hit_visuals:
         if(target&&supported)Localize(base,target,p);
     }
     const bool local=physical||hit.ticket;
+    // Use the same coordinate space for a stock emitter observed on the receiving PC.
+    // This changes only its local duplicate ledger, never its actual stock arguments.
+    if(!local&&group==hc::groups[0]&&attachedImpact&&!p.relative&&p.liveParent&&p.joint&&p.body&&
+       p.ownerProvided&&p.ownerKnown&&!p.owner){
+        auto root=p;root.joint=0;
+        if(Localize(base,p.body,root))p=root;
+    }
     const auto reservation=local?Claim{}:ledger.Start(p,now,false);
     if(reservation.covered&&out){
         *out=LiveParticle(reservation.Handle(),group)?reservation.Handle():Particle{};

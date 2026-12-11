@@ -155,6 +155,14 @@ inline void __fastcall RunHit(void* raw){
         SetLastError(call.error);call.result=stockHit(h.body,call.second,h.event,call.fourth);return;
     }
     auto& r=h.record;r.began=GetTickCount64();r.hpBefore=ReadHealth(h);
+    float incoming{};
+    if(r.spawner&&mem::Read(h.event+0x40,incoming)&&
+       PatientHitResponse(coop_revive_health::PatientContactTarget(h.body,r.began),r.spawner,r.attackerHost,r.attackerGuest,incoming)){
+        r.original=incoming;r.presented=0;r.amountKnown=true;r.skipped=true;r.hpAfter=r.hpBefore;
+        r.finished=r.began;journal.Add(r);
+        ++coop_revive_health::patientResponses;
+        call.result=0;SetLastError(call.error);return;
+    }
     if(h.runnerPair.enemy){
         r.ownerContact=victim_roots::ReadContactAtHit(h.runnerPair,h.runnerSlot,h.players.link,h.players.scope,r.began);
         h.contactAtHit=&r.ownerContact;

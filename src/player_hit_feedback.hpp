@@ -80,6 +80,9 @@ std::uintptr_t PresentHit(Amount& amount,Owner who,const Amount* outer,Read read
         SetLastError(error);
     }
 }
+inline bool PatientHitResponse(bool down,Id spawner,Id hostActor,Id guestActor,float amount){
+    return down&&spawner&&hostActor&&guestActor&&std::isfinite(amount)&&amount>0.f;
+}
 struct Record {
     nr_enemy::Link link{};Id serial{},hit{},cue{},attackerHost{},attackerGuest{},spawner{};
     unsigned occurrence{};Kind kind{};Owner owner{};

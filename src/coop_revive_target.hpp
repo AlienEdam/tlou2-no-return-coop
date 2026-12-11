@@ -251,6 +251,7 @@ template<class Hook>bool Prepare(Hook hook){
 inline std::string Json(){
     std::ostringstream o;o<<"{\"downedNoTarget\":"<<std::boolalpha<<coop_revive_health::downedNoTarget.load()
         <<",\"nativeContactsRefused\":"<<coop_revive_health::nativePatientContacts
+        <<",\"playerResponsesRefused\":"<<coop_revive_health::patientResponses
         <<",\"signedContactsRefused\":"<<coop_revive_health::signedPatientContacts
         <<",\"patientSeats\":"<<active.load()<<",\"npcSightSkips\":"<<sightExcluded
         <<",\"targetResultsReleased\":"<<selectedReleased<<",\"committedStrafePoseTargetsKept\":"<<strafePoseTargetsKept
