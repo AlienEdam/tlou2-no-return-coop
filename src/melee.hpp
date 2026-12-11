@@ -316,6 +316,13 @@ inline bool FreeSwing(const Move& m){
     return !m.spawner&&!m.ordinal&&!m.hostId&&!m.guestId&&!m.npcAttacks&&!m.partnerTarget&&!m.witnessedPair&&
            !m.alignment&&!m.precedingSwing&&!m.runnerReaction&&m.phase==AttackPhase{}&&(m.ended||!m.playedMs)&&FreeSwingName(m.name);
 }
+// NextPlayerMelee publishes this edge only when the new allocation follows
+// the signed physical attacker's root in the same native lineage.
+inline bool SignedMeleeFlinch(const Move& m){
+    return !m.ended&&m.phase.index&&m.phase.root&&m.phase.previous&&ValidPlayerMelee(m)&&
+        !RecordedInfectedReaction(m.phase.root)&&!EnemyDirectedDodge(m.phase.root)&&
+        !r28_grab::VictimOwned(r28_grab::Classify(m.phase.root))&&RecordedInfectedReaction(m.name);
+}
 inline bool ValidPlayerAction(const Move& m){return FreeSwing(m)||ValidPlayerDodge(m)||ValidPlayerMelee(m);}
 enum class Stream {PlayerDodges};
 enum class PlayerCatalogue {Paired,IncludeFreeSwings,IncludeInfectedFrames,IncludeWindupFrames,IncludeKnifeFinishHealth,IncludeContactFrames,IncludeDodgeFrames,IncludeBackHeadStab,IncludeDodgeCounterFrames,IncludeDebitFinishers,IncludeNativePairs,IncludeInfectedLead,IncludeBodyPlacement,IncludeAssaultDirector,IncludeAssaultMembers,IncludeBystanderPair,IncludeBystanderTicket,IncludeWaveTest,IncludeHostReaction,IncludeGrabRoots,IncludePlayerLayer,IncludeTerminalRoles,IncludeRescueFamilies,IncludeRescueReadiness,IncludeEscapeRoots};
@@ -436,7 +443,7 @@ class Messages {
         else if(m.performers)stage=S::Pair;
         else if(m.witnessedPair)stage=S::Melee;
         engaged::state.Edge(scope,{m.spawner,m.ordinal,m.guestId,m.hostId},owner,
-            playerDodges_?0u:victimRoots_?1u:2u,m.episode,stage,at,now);
+            (playerDodges_?0u:victimRoots_?2u:4u)+unsigned(!senderHost),m.episode,stage,at,now);
     }
     void TraceStage(const Move& m,Id now,const char* event){
         if(!playerDodges_)return;

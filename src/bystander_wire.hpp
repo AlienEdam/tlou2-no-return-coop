@@ -162,7 +162,7 @@ class Channel {
         using S=engaged::Stage;
         const auto stage=grab==r28_grab::Phase::Escape?S::Escape:frame.released?S::End:
             r28_grab::Holds(grab)?S::Hold:m.victim==1&&terminal_tracks::Matches(m.clips)?S::LethalFinisher:S::Pair;
-        engaged::state.Edge(scope,{t.spawner,t.occurrence,t.guest,t.host},hostOwned_,3,m.action,stage,at,now);
+        engaged::state.Edge(scope,{t.spawner,t.occurrence,t.guest,t.host},hostOwned_,6u+unsigned(!hostOwned_),m.action,stage,at,now);
     }
     bool Select(Id scope){
         if(!scope||scope<scope_)return false;

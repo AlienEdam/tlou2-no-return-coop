@@ -587,3 +587,4 @@ PASS r384 signed hit candidates preserve owner and frame, refuse ambiguity and c
 PASS r385 TraceRouteAlternate defaults to 0 and all nine diagnostic Trace switches default to 1
 PASS r390 empty prepared attacker takes the stock missing-row branch in a paired continuation
 PASS r392 signed host engagement preserves damage, lethal finishers and rescue on both seats
+PASS r392 grabber shot by the other player retains the stock release on both seats

@@ -7,11 +7,15 @@ namespace standalone::engaged {
 using Bytes=std::span<const std::uint8_t>;
 inline constexpr unsigned Header=37,EntryBytes=29,Mac=32;
 inline bool Marker(Bytes b){return b.size()>=Header+Mac&&b[0]=='N'&&b[1]=='E'&&b[2]=='I'&&b[3]=='1';}
+// The network publisher owns one sequence across transport callback types.
+struct Publisher {Id priorScope{},sent{},sequence{},clearThrough{};};
+inline Publisher publisher;
 template<class Link,class Sign,class Tx,class Dead>
 void Send(const Link& link,Id scope,Id now,Sign sign,Tx tx,Dead dead){
-    static Id priorScope{},sent{},sequence{};
+    auto& [priorScope,sent,sequence,clearThrough]=publisher;
     if(!link.host||!link.Fresh(now)||!scope||state.hostScope!=scope)return;
     if(scope==priorScope&&now>=sent&&now-sent<40)return;
+    if(scope!=priorScope)clearThrough=0;
     priorScope=scope;sent=now;
     auto windows=state.Snapshot(scope,now);
     unsigned count=0;
@@ -19,6 +23,8 @@ void Send(const Link& link,Id scope,Id now,Sign sign,Tx tx,Dead dead){
         if(dead(w.target)){state.Death(scope,w.target);w={};}
         else ++count;
     }
+    if(count)clearThrough=now+250;
+    else if(!clearThrough||now>clearThrough)return;
     nr_enemy::pose::Out out;out.Put(0x3149454e,4);
     out.Put(link.hostBoot,8);out.Put(link.joinBoot,8);out.Put(link.run,4);out.Put(link.encounter,4);
     out.Put(++sequence,8);out.Put(count,1);

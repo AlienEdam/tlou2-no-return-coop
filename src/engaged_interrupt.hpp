@@ -47,7 +47,7 @@ inline bool Suppress(const Window& w,bool attackerHost,Input input,bool lethal,b
 // retains its own episode, so one stream's END cannot release another's pair.
 class Ledger {
     struct Source {Id episode{},through{};bool hold{},terminal{};};
-    struct Row {Target target{};bool ownerHost{};std::array<Source,4> sources{};};
+    struct Row {Target target{};bool ownerHost{};std::array<Source,8> sources{};};
     std::array<Row,Capacity> rows_{};
     void Close(Row& row,Closed why){++counts.closed[static_cast<unsigned>(why)];row={};}
     static Window View(const Row& row){
@@ -65,7 +65,7 @@ public:
     }
     void Death(Target target){for(auto& r:rows_)if(r.target==target)Close(r,Closed::Death);}
     void Edge(Target target,bool ownerHost,unsigned lane,Id episode,Stage stage,Id at,Id now){
-        if(!target||!episode||lane>=4||at>now||now-at>=Timeout)return;
+        if(!target||!episode||lane>=8||at>now||now-at>=Timeout)return;
         Expire(now);
         Row* row=nullptr;Row* empty=nullptr;
         for(auto& r:rows_){if(r.target==target)row=&r;if(!r.target&&!empty)empty=&r;}
@@ -81,7 +81,7 @@ public:
             return;
         }
         if(row&&row->ownerHost!=ownerHost){
-            if(stage!=Stage::Hold&&stage!=Stage::LethalFinisher)return;
+            if(View(*row).hold||(stage!=Stage::Hold&&stage!=Stage::LethalFinisher))return;
             Close(*row,stage==Stage::Hold?Closed::Replaced:Closed::LethalFinisher);
         }
         if(!row)row=empty;
@@ -151,6 +151,17 @@ public:
     }
 };
 inline State state;
+// Both observers service player stages and bystander tickets on the script
+// thread. Only a matching signed player wire can suppress a bystander flinch.
+struct PresentedStage {Id scope{},wire{};Target target{};};
+inline std::array<PresentedStage,64> refusedStages{};
+inline void RefusedStage(Id scope,Id wire,Target target){
+    if(scope&&wire&&target)refusedStages[wire%refusedStages.size()]={scope,wire,target};
+}
+inline bool WasRefused(Id scope,Id wire,Target target){
+    const auto& r=refusedStages[wire%refusedStages.size()];
+    return scope&&wire&&r.scope==scope&&r.wire==wire&&r.target==target;
+}
 inline bool (*reactionGate)(Id,Id){};
 inline bool (*selectionGate)(Id){};
 }

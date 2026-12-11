@@ -1,6 +1,7 @@
 #pragma once
 #include "engaged_interrupt.hpp"
 #include "terminal_tracks.hpp"
+#include "player_shot_wire.hpp"
 
 namespace standalone::engaged {
 namespace mem=native_join::native;
@@ -33,13 +34,15 @@ inline Contact Bind(Id body,mem::Handle source,Id now){
 // credit, victim death, and the stock lethal finisher run on their normal paths.
 inline bool Reaction(Id controller,Id event){
     if(!state.activeScope.load()||!enabled||!controller||!event)return false;
-    Id body{};mem::Handle source{};unsigned kind{};float amount{};
+    Id body{},weapon{};mem::Handle source{};unsigned kind{};float amount{};
     const auto* origin=guest_combat::reactionSource.Get();
     if(!origin||!mem::Read(controller+8,body)||!body||body!=origin->victim)return false;
     // The reaction controller takes a different descriptor from NPC damage.
     // Join the reaction to the same victim inside the stock attack's fiber.
     event=origin->attack;
-    if(!mem::Read(event+0x18,kind)||kind!=1||
+    if(!mem::Read(event+0x18,kind)||kind!=1||!mem::Read(event+0x20,weapon)||
+       guest_combat::ImpactItem(weapon)||player_shots::IsThrownItem(weapon)||weapon==player_shots::TrapMineItem||
+       weapon==player_shots::ArrowExplosion||
        !mem::Read(event+8,source)||!mem::Read(event+0x40,amount)||!std::isfinite(amount)||amount<=0)return false;
     const auto c=Bind(body,source,GetTickCount64());if(!c.window.target)return false;
     Id component{};float hp{};

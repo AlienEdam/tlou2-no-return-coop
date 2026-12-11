@@ -995,17 +995,18 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
     ObserveClickerStrike(game,link,scope,now,f);
     if(rescuePresenting&&rescuePresenting(scope,s.target))return;
     const auto ownership=engaged::state.Find(scope,link.host,link.host?s.target.host:s.target.guest,now);
-    if(ownership.terminal&&ownership.ownerHost==link.host&&
+    if(!ownership.hold&&ownership.terminal&&ownership.ownerHost==link.host&&
        ownership.target==hits::Target{s.target.spawner,s.target.occurrence,s.target.guest,s.target.host}){
         if(active.scope==scope&&active.stage.target==s.target){Drop(game,true);handbacks.CancelAction(scope,s);}
         if(current&&current->frame.move.target==s.target)current.reset();
         return;
     }
-    if(!f.released&&s.victim==1&&(melee::RecordedInfectedReaction(s.enemyMove)||pd::SignedFinisher(s.move))){
+    const hits::Target signedTarget{s.target.spawner,s.target.occurrence,s.target.guest,s.target.host};
+    if(!f.released&&s.victim==1&&!ownership.hold&&ownership.ownerHost==link.host&&ownership.target==signedTarget&&
+       engaged::WasRefused(scope,s.ticket.playerWire,signedTarget))return;
+    if(!f.released&&s.victim==1&&pd::SignedFinisher(s.move)){
         const auto& w=ownership;
-        const auto input=pd::SignedFinisher(s.move)?engaged::Input::Finisher:engaged::Input::Melee;
-        if(w.target==hits::Target{s.target.spawner,s.target.occurrence,s.target.guest,s.target.host}&&
-           engaged::Suppress(w,!link.host,input,terminal_tracks::Matches(s.clips),false))return;
+        if(w.target==signedTarget&&engaged::Suppress(w,!link.host,engaged::Input::Finisher,terminal_tracks::Matches(s.clips),false))return;
     }
     static Id lastPatientScope{};
     if(!f.released&&s.victim==0&&(coop_revive_target::active.load()||lastPatientScope==scope)){

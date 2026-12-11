@@ -3,21 +3,49 @@
 #include "../src/lib/enemy/types.hpp"
 #include "../src/engaged_native.hpp"
 #include <stdexcept>
+#include <source_location>
 
 namespace engaged_tests {
 namespace e=standalone::engaged;
-inline void Check(bool ok){if(!ok)throw std::runtime_error("engaged infected interrupt regression");}
+inline void Check(bool ok,std::source_location at=std::source_location::current()){
+    if(!ok)throw std::runtime_error("engaged infected interrupt regression at line "+std::to_string(at.line()));
+}
 inline bool expectSuppressed{};
 inline void __fastcall NativeResponse(void* victim,void*,void*,std::uintptr_t,std::uintptr_t){
     const std::array<e::Id,2> controller{0,reinterpret_cast<e::Id>(victim)};
     Check(e::Reaction(reinterpret_cast<e::Id>(controller.data()),1)==expectSuppressed);
+}
+// The stock stand-in releases a hold only when the original reaction event and
+// both outputs reach it. Run the identical call with the feature off and on.
+inline bool grabbed{};
+inline e::Id expectedEvent{},forwarded{};
+inline unsigned char __fastcall ReleaseOnHit(e::Id,e::Id event,e::Id first,e::Id second){
+    ++forwarded;
+    if(event!=expectedEvent||first!=51||second!=72)return 0;
+    grabbed=false;return 1;
+}
+inline void CheckGrabShot(e::Id victim,native_join::native::Handle shooter,unsigned kind,e::Id weapon){
+    namespace mt=standalone::melee_trace;
+    namespace gc=standalone::guest_combat;
+    gc::WeaponAttack attack{};attack.Put(8,shooter);attack.Put(0x18,kind);attack.Put(0x20,weapon);attack.Put(0x40,50.f);
+    gc::ReactionSource source{victim,reinterpret_cast<e::Id>(attack.data.data())};
+    const std::array<e::Id,2> ctl{0,victim};
+    auto* priorSource=gc::reactionSource.Set(&source);
+    auto* previous=mt::original<mt::TakeHit>;mt::original<mt::TakeHit> =reinterpret_cast<void*>(&ReleaseOnHit);
+    const auto priorGate=e::reactionGate;
+    expectedEvent=reinterpret_cast<e::Id>(&ctl);
+    for(bool feature:{false,true}){
+        grabbed=true;forwarded=0;e::reactionGate=feature?&e::Reaction:nullptr;
+        Check(mt::HitHook(reinterpret_cast<e::Id>(ctl.data()),expectedEvent,51,72)==1&&!grabbed&&forwarded==1);
+    }
+    e::reactionGate=priorGate;mt::original<mt::TakeHit> =previous;gc::reactionSource.Set(priorSource);
 }
 inline void NativeContacts(bool attackerHost){
     using namespace r34_weapon_tests;
     namespace mem=native_join::native;
     namespace guard=standalone::r20_off_guard;
     contextual_dodge_motion_tests::Image image;
-    Fixture f(false);Fixture::active=&f;
+    auto storage=std::make_unique<Fixture>(false);auto& f=*storage;Fixture::active=&f;
     NavigationActor otherPlayer{1,27};
     const auto& strike=strikes[0];const auto target=Target(strike);
     const auto table=image.base+guard::InfectedTable,entry=table+guard::OffGuardSlot;
@@ -44,7 +72,16 @@ inline void NativeContacts(bool attackerHost){
         int hp{};Check(mem::Read(f.Hp(0)+0x40,hp)&&hp==after&&f.writes==writes+1&&applied.responseReturned);
     };
     contact(70,20,true);contact(50,0,false);
-    edge(e::Stage::Hold);contact(70,20,false);
+    const auto ranged=[&]{
+        const auto body=f.enemies[0].Address();
+        CheckGrabShot(body,f.player.handle,0,nr_runner::Sid("pistol-beretta"));
+        CheckGrabShot(body,f.player.handle,1,nr_runner::Sid("brick"));
+        CheckGrabShot(body,f.player.handle,1,nr_runner::Sid("bottle"));
+        CheckGrabShot(body,f.player.handle,1,standalone::player_shots::PipeBombItem);
+        CheckGrabShot(body,f.player.handle,2,standalone::player_shots::ArrowExplosion);
+    };
+    ranged();
+    edge(e::Stage::Hold);contact(70,20,false);ranged();
     edge(e::Stage::End);contact(70,20,false);
     std::array<e::Id,40> definition{};std::array<e::Id,10> descriptor{};
     std::array<e::Id,6> playerTrack{},enemyTrack{};
@@ -91,6 +128,8 @@ inline void Run(){
         s.Death(room,enemy);Check(!hit(e::Input::Melee,false,112));
         stage(e::Stage::Pair,0,16,120);stage(e::Stage::Hold,3,100,122);
         Check(!hit(e::Input::Melee,false,123)&&!hit(e::Input::Finisher,false,123));
+        s.Edge(room,enemy,!hostPlayer,0,41,e::Stage::LethalFinisher,124,124);
+        Check(s.Find(room,true,enemy.hostId,124).hold);
         stage(e::Stage::Escape,3,100,125);Check(!s.Find(room,true,enemy.hostId,126).target);
         stage(e::Stage::Attack,1,18,140);stage(e::Stage::Dodge,0,200,141);
         Check(!hit(e::Input::Melee,false,142));
@@ -121,6 +160,7 @@ inline void Run(){
     Check(e::Receive(packet,link,room,1060,verify)&&e::Receive(start,link,room,1070,verify));
     Check(!e::state.Find(room,false,90,1071).target);
     e::state.Route(0,false);
+    std::puts("PASS r392 grabber shot by the other player retains the stock release on both seats");
     std::puts("PASS r392 signed host engagement preserves damage, lethal finishers and rescue on both seats");
 }
 }

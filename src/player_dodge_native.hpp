@@ -2589,12 +2589,14 @@ inline void Script(void* context,Id now,bool held){
     if(!mirror.closed&&mirror.scope==scope&&mirror.accepted.instance){
         const auto& m=mirror.last;
         const auto w=engaged::state.Find(scope,link.host,link.host?m.hostId:m.guestId,now);
-        if(w.terminal&&w.ownerHost==link.host&&w.target==hits::Target{m.spawner,m.ordinal,m.guestId,m.hostId}){
+        if(!w.hold&&w.terminal&&w.ownerHost==link.host&&w.target==hits::Target{m.spawner,m.ordinal,m.guestId,m.hostId}){
             // Stock may already have replaced the pair. Release only our old
             // copy controller when the same accepted allocation is still live.
             auto p=mirror.pair;
             p.attackerBody=mem::Resolve(p.attacker.handle);
-            if(p.attackerBody&&p.attackerBody==mem::Player(1)&&p.attacker.Matches(p.attackerBody)&&
+            p.defenderBody=mem::Resolve(p.defender.handle);
+            if(p.defenderBody&&p.defender.Matches(p.defenderBody)&&
+               p.attackerBody&&p.attackerBody==mem::Player(1)&&p.attacker.Matches(p.attackerBody)&&
                Current(p)==mirror.accepted)EndPartnerAction(p,mirror.accepted);
             mirror.closed=true;mirror.accepted={};SetLease(link,now,false);
             tw_player_dodge_world::Clear();tw_player_dodge_root::Clear();
@@ -2689,13 +2691,15 @@ inline void Script(void* context,Id now,bool held){
         const auto a=same?melee::Actors(context,v,1):melee::ActorPair{};
         const Pair p{v.key,v.peerId,a.player,a.enemy,a.playerBody,a.enemyBody};
         if(!next.ended&&!peerFinished&&!ownDebit&&same&&
-           (melee::RecordedInfectedReaction(next.name)||SignedFinisher(next.name))){
+           (melee::SignedMeleeFlinch(next)||SignedFinisher(next.name))){
             const auto window=engaged::state.Find(scope,link.host,v.key.id,now);
             const bool lethal=finalCandidate||(next.performers&&terminal_tracks::Matches(
                 {next.performers->player.clip,next.performers->infected.clip}));
             const auto input=SignedFinisher(next.name)?engaged::Input::Finisher:engaged::Input::Melee;
             if(window.target==hits::Target{next.spawner,next.ordinal,next.guestId,next.hostId}&&
-               engaged::Suppress(window,!link.host,input,lethal,false)){
+               engaged::Suppress(window,!link.host,input,lethal,window.target&&a.enemyBody&&r28_grab::VictimOwned(
+                     r28_grab::NativePhase(mem::game,a.enemyBody,a.enemy.handle.generation,mem::Player(0),mem::Seat(0).generation,0)))){
+                engaged::RefusedStage(scope,next.serial,window.target);
                 head.reason="host engagement preserved";RecordStage(head,{StageBranch::Preserve,head.reason},now,"preserved");
                 consume();continue;
             }
