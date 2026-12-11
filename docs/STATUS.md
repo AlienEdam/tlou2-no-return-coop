@@ -6,7 +6,7 @@ HitSprayParticle, HitSkinRibbon or HitDripSpawner at a time with the same
 setting on both PCs. Peers negotiate signed candidate support with capability
 0xbd. The resource responsible for the visible red burst awaits paired play.
 
-On r385 the guest's partner ground probe supplied an out-of-range start to the mesh raycaster with bounded velocity. The closed freeze journal now records the stock world position and component rotation, or the fallback position, together with the consumed velocity, direction, interval and final start for an invalid probe. Read `groundProbeOrigins` with `tools/freeze_ring.py`. The upstream cause awaits a matching capture.
+On r385 the guest's partner ground probe supplied an out-of-range start to the mesh raycaster with bounded velocity. The closed freeze journal now records the stock world position and component rotation, or the fallback position, together with the consumed velocity, direction, interval and final start for an invalid probe. Read `groundProbeOrigins` with `tools/freeze_ring.py`. With the partner velocity trace enabled, the existing freeze helper also samples a signed guest Assault stall from wave two onward. The upstream cause awaits a matching capture.
 
 The r377 LAN host stopped in the melee camera while constructing a natural continuation. The camera could not find its requested player among the action participants. The freeze helper records the requested player, ordered handles and four registered rows from that worker after a matching null-read fault. The cause of the missing registration remains open.
 

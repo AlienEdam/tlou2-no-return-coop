@@ -6,6 +6,16 @@
 namespace standalone::ground_probe {
 using W=freeze::Word;
 using Point=std::array<float,3>;
+// Arm before the transition out of wave two and retain it across a stalled
+// data channel. The authenticated local encounter controls its lifetime.
+struct GuestWaveWatch {
+    W scope{};
+    template<class Ordinal> W Update(W encounter,bool enabled,Ordinal ordinal){
+        if(!enabled||!encounter)scope=0;
+        else if(encounter!=scope)scope=ordinal()>=2?encounter:0;
+        return scope;
+    }
+};
 struct Inputs {
     W actor{},output{},path{};
     Point position{};

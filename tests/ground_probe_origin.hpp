@@ -6,6 +6,13 @@
 namespace ground_probe_tests {
 inline void Run(){
     namespace g=standalone::ground_probe;
+    g::GuestWaveWatch watch;
+    const auto early=[]{return 1u;};
+    const auto second=[]{return 2u;};
+    if(watch.Update(7,true,early)||watch.Update(7,true,second)!=7||
+       watch.Update(7,true,early)!=7||watch.Update(8,true,early)||
+       watch.Update(8,false,second)||watch.Update(0,true,second))
+        throw std::runtime_error("Guest wave freeze capture scope");
     g::Journal journal;
     auto* prior=g::journal.exchange(&journal);
     const g::Point normal{1,2,3},bad{72423880.f,72682389504.f,184333664.f};
