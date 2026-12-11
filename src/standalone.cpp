@@ -1315,6 +1315,10 @@ DWORD WINAPI RunWorker(void* module) {
             const auto link=enemies::CurrentLink();
             return link.Fresh(GetTickCount64())&&link.hostBoot==host&&link.joinBoot==guest&&link.run==run?link.encounter:0;
         };
+        hit_candidates::settings.store(
+            (GetPrivateProfileIntW(L"NoReturnStandalone",L"HitSprayParticle",0,iniPath.c_str())==1?1u:0u)|
+            (GetPrivateProfileIntW(L"NoReturnStandalone",L"HitSkinRibbon",0,iniPath.c_str())==1?2u:0u)|
+            (GetPrivateProfileIntW(L"NoReturnStandalone",L"HitDripSpawner",0,iniPath.c_str())==1?4u:0u));
         human_clip::ReadLookupOption(iniPath.c_str());
         playback_options::grabKillRelay=GetPrivateProfileIntW(L"NoReturnStandalone",L"GrabKillRelay",0,iniPath.c_str())==1;
         playback_options::rescueHostDecides=GetPrivateProfileIntW(L"NoReturnStandalone",L"RescueHostDecides",0,iniPath.c_str())==1;

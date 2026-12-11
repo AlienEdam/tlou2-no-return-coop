@@ -21,6 +21,8 @@ struct EmitterSample {
     Id ownerSlot{};
     unsigned ownerGeneration{};
     int ownerMatchesVictim{-1};
+    Id ownerActorSlot{};
+    unsigned ownerActorGeneration{};bool candidateLive{};
     std::array<unsigned,4> producerSites{};
 };
 inline std::mutex sampleMutex;
@@ -37,7 +39,7 @@ struct HitWindow {
     Id victimSlot{};
     unsigned victimGeneration{};
 };
-constexpr Id CandidateMs=150;
+constexpr Id CandidateMs=hit_candidates::StockWindowMs;
 inline std::array<HitWindow,96> windows{};
 inline Id windowWrites{},activeEvictions{},candidateCalls{};
 inline std::atomic<Id> watchUntil{};
@@ -87,11 +89,20 @@ template<class Producer> inline void NearbySpawn(EmitterSample sample,bool locat
         for(unsigned i=0;i<3;++i){const float d=sample.world[i]-w.point[i];squared+=d*d;}
         if(!(squared<=4.f))continue;
         if(!sampled){sample.producerSites=producer();sampled=true;}
-        sample.ownerMatchesVictim=sample.ownerSlot&&sample.ownerGeneration&&w.victimSlot&&w.victimGeneration
-            ?int(sample.ownerSlot==w.victimSlot&&sample.ownerGeneration==w.victimGeneration):-1;
+        sample.ownerMatchesVictim=sample.ownerActorSlot&&sample.ownerActorGeneration&&w.victimSlot&&w.victimGeneration
+            ?int(sample.ownerActorSlot==w.victimSlot&&sample.ownerActorGeneration==w.victimGeneration):-1;
         ++w.nearby;sample.key=w.key;sample.trace=w.trace;sample.pellet=w.ticket;
         StoreEmitter(sample,SampleLane::Nearby);
     }
+}
+inline bool CompanionAtImpact(Id ticket,Id now,Id group,const Vec& impact){
+    std::unique_lock lock(sampleMutex,std::try_to_lock);if(!lock)return false;
+    for(const auto& s:samples[unsigned(SampleLane::Nearby)]){
+        if(!s.candidateLive||s.pellet!=ticket||s.frame!=serviceFrame||s.tick!=now||s.group==group)continue;
+        float d2{};for(unsigned i=0;i<3;++i){const auto d=s.world[i]-impact[i];d2+=d*d;}
+        if(d2<=.0001f)return true;
+    }
+    return false;
 }
 template<class Live> inline void SampleFrame(Id frame,Live live){
     std::lock_guard lock(sampleMutex);

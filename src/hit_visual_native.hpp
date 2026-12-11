@@ -33,7 +33,9 @@ inline Verdict Mask(Ptr actor,Body body,const Skin& recipe,fx::Particle* issued=
     const auto world=fx::World(anchor,{recipe.point,recipe.rotation});
     return Stamp(base,body,actor,row,frame,world,recipe.joint,recipe,issued);
 }
-inline Verdict Show(Ptr actor,Body body,const Packet& p,Id now){
+inline Verdict Show(Ptr actor,Body body,const Packet& p,Id now,Id epoch){
+    const fx::candidate::Observing observed{p.key,body,p.localStart};
+    if(p.part.kind==Kind::Candidate)return fx::candidate::Show(actor,body,p.part.candidate,epoch,now);
     return RenderComponent(p,[&](const auto& f){
         fx::Particle returned{};
         auto verdict=fx::Present(actor,f,true,&returned);
@@ -69,7 +71,7 @@ inline void Present(void* context,Id now){
         const enemy_wounds::Presenting scoped;
         auto result=Isolated(b.generation,[&]{return Hp(b);},[&]()->Verdict{
             if(!current())return {Decision::Refused,"visual room retired before submission"};
-            return Show(actor,{b.handle,b.key.id,b.generation},p,now);
+            return Show(actor,{b.handle,b.key.id,b.generation},p,now,epoch);
         });
         result.look=look;result.skeleton=skeleton;return result;
     });

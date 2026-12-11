@@ -247,14 +247,23 @@ inline std::array<unsigned,4> ProducerSites(Ptr base){
     return sites;
 }
 inline auto candidateProducer=ProducerSites;
+inline bool Loaded(Ptr base,Id group);
+#include "hit_candidate_spawns.inl"
 inline Particle* __fastcall SpawnHook(Ptr manager,Particle* out,const Frame* frame,Id group,const Particle* owner,const void* opts,
                                       const char* file,unsigned line){
     const DWORD incoming=GetLastError();
     const auto returnSite=reinterpret_cast<Ptr>(_ReturnAddress());
-    const auto direct=[&]{SetLastError(incoming);return spawn(manager,out,frame,group,owner,opts,file,line);};
+    const auto stock=[&]{SetLastError(incoming);return spawn(manager,out,frame,group,owner,opts,file,line);};
     const auto base=installed.load(std::memory_order_acquire);
     const auto* active=Current();
-    if(!base||manager!=base+Particles)return direct();
+    if(!base||manager!=base+Particles)return stock();
+    const bool selected=hit_candidates::settings.load(std::memory_order_relaxed)&&hit_candidates::Enabled(hit_candidates::Index(group));
+    const auto room=selected?hit_visuals::channel.CandidateRoom(candidateClock()):hit_visuals::Room{};
+    const auto direct=[&]{
+        if(!room.generation)return stock();
+        SetLastError(incoming);
+        return candidate::OnStock(base,room,candidateClock(),group,frame,owner,out,active,stock,candidate::Inspect);
+    };
     const auto* physical=gunshot_trace::active.Get();
     if((active&&!active->peer&&(active->trace||active->pellet))||physical){
         hit_visuals::ScopedEntry(active&&active->trace?active->trace:(physical?physical->token:0),
@@ -283,6 +292,7 @@ inline Particle* __fastcall SpawnHook(Ptr manager,Particle* out,const Frame* fra
         }
         SetLastError(error);return result;
     };
+    if(active&&room.generation)return observedSpawn(active->trace,active->pellet,"stock hit candidate");
     if(!active){
         if(const auto* contact=gunshot_trace::active.Get();contact&&!stamping.Get())
             gunshot_trace::journal.Note(contact->token,"particle outside verified blood source",group);
@@ -295,6 +305,7 @@ inline Particle* __fastcall SpawnHook(Ptr manager,Particle* out,const Frame* fra
         const bool located=candidatePose(base,reinterpret_cast<Ptr>(frame),pose);
         Particle spawnOwner{};
         if(located&&owner&&!identity::Read(reinterpret_cast<Ptr>(owner),spawnOwner))spawnOwner={};
+        const auto ownerBody=located&&spawnOwner.slot?enemy_wound_actor::ResolveHandle(reinterpret_cast<Ptr>(&spawnOwner)):identity::Body{};
         auto* result=direct();const DWORD error=GetLastError();
         Particle h{};
         if(out&&result==out)identity::Read(reinterpret_cast<Ptr>(out),h);
@@ -302,7 +313,10 @@ inline Particle* __fastcall SpawnHook(Ptr manager,Particle* out,const Frame* fra
         sample.tick=now;sample.world={pose.point[0],pose.point[1],pose.point[2]};sample.rotation=pose.rotation;
         sample.caller=returnSite>=base&&returnSite-base<0x3000000?returnSite-base:0;
         sample.nativeLine=int(line);sample.returnedOut=out&&result==out;
+        sample.ownerActorSlot=ownerBody.entry;sample.ownerActorGeneration=ownerBody.generation;
         sample.ownerSlot=spawnOwner.slot;sample.ownerGeneration=spawnOwner.generation;
+        if(hit_candidates::settings.load(std::memory_order_relaxed)&&hit_candidates::Index(group)<hit_candidates::groups.size())
+            sample.candidateLive=LiveParticle(h,group);
         hit_visuals::NearbySpawn(sample,located,[base]{return candidateProducer(base);});
         SetLastError(error);return result;
     }

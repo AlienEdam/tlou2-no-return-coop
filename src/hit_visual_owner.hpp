@@ -20,13 +20,19 @@ struct Measured {
     Id ticket{},trace{},damage{},at{},closed{},pelletJoint{};
     bool hasPellet{},sealed{},overflow{};unsigned children{},queries{};
     std::vector<Component> parts;
+    std::vector<Component> candidates;
+    unsigned candidateSequence{};bool mainQueued{};
 };
 class Owner {
     mutable std::mutex mutex_;std::vector<Measured> rows_;Id serial_{};
     Channel& channel_;
     bool watchSpawns_{};
     Measured* Open(Contact c,Id now,bool fromPellet){
-        std::erase_if(rows_,[&](const Measured& r){return now>=r.at&&now-r.at>=enemy_wounds::LifetimeMs;});
+        std::erase_if(rows_,[&](const Measured& r){
+            if(now<r.at||now-r.at<enemy_wounds::LifetimeMs)return false;
+            for(const auto& c:r.candidates)hit_candidates::Refuse(c.candidate.group,hit_candidates::Expired);
+            return true;
+        });
         if(c.projectile){
             Measured* only=nullptr;
             for(auto& r:rows_)if(r.source==c&&now>=r.at&&now-r.at<WindowMs&&!r.sealed&&
@@ -85,12 +91,54 @@ public:
         if(r->parts.size()>=MaxComponents){r->overflow=true;return enemy_wounds::CaptureResult{0,"stock component capacity exceeded"};}
         r->parts.push_back(c);return enemy_wounds::CaptureResult{0,"stock component retained on physical hit",true,unsigned(r->parts.size())};
     }
+    struct Binding {Id ticket{};Body shooter{},victim{};};
+    Binding CandidateBinding(Id group,hits::Scope scope,Vec world,Body ownerBody,Id now,Id trace=0,Id ticket=0,Body frameBody={}){
+        std::unique_lock lock(mutex_,std::try_to_lock);
+        if(!lock){hit_candidates::Refuse(group,hit_candidates::Busy);return {};}
+        Binding match{};bool window=false,foreignOwner=false;
+        for(const auto& row:rows_){
+            const auto& c=row.source;
+            if(c.scope!=scope||now<row.at||now-row.at>CandidateMs||
+               (ticket&&row.ticket!=ticket)||(trace&&row.trace!=trace)||(frameBody&&c.victim!=frameBody))continue;
+            window=true;
+            float squared{};for(unsigned n=0;n<3;++n){const auto d=c.point[n]-world[n];squared+=d*d;}
+            // Detached, ownerless calls have only the measured impact as their spatial witness.
+            const bool knownOwner=ownerBody&&(ownerBody==c.victim||ownerBody==c.shooter);
+            const float limit=ticket||trace||frameBody||knownOwner?4.f:.0001f;
+            if(!(squared<=limit)&&!(squared<=4.f&&CompanionAtImpact(row.ticket,now,group,c.point)))continue;
+            if(ownerBody&&!knownOwner){foreignOwner=true;continue;}
+            if(match.ticket){hit_candidates::Refuse(group,hit_candidates::Ambiguous);return {};}
+            match={row.ticket,c.shooter,c.victim};
+        }
+        if(!match.ticket&&(window||trace||ticket))hit_candidates::Refuse(group,foreignOwner?hit_candidates::OwnerUnknown:hit_candidates::Unbound);
+        return match;
+    }
+    void Candidate(Binding binding,const hit_candidates::Recipe& f,Id now){
+        std::unique_lock lock(mutex_,std::try_to_lock);
+        if(!lock){hit_candidates::Refuse(f.group,hit_candidates::Busy);return;}
+        auto* r=Find(0,binding.ticket);
+        if(!r||binding.shooter!=r->source.shooter||binding.victim!=r->source.victim||
+           now<r->at||now-r->at>CandidateMs||!hit_candidates::Valid(f)){
+            hit_candidates::Refuse(f.group,hit_candidates::Unbound);return;
+        }
+        if(r->candidateSequence+r->candidates.size()>=MaxComponents){hit_candidates::Refuse(f.group,hit_candidates::Capacity);return;}
+        Component c{};c.kind=Kind::Candidate;c.candidate=f;
+        r->candidates.push_back(c);++hit_candidates::counts[hit_candidates::Index(f.group)].captured;
+    }
     void Seal(Id now){
         std::lock_guard lock(mutex_);
         for(auto& r:rows_)if(!r.sealed&&r.closed&&r.damage&&now>=r.closed&&now-r.closed>=WindowMs&&(!r.queries||now-r.closed>=100)){
             r.sealed=true;
             if(r.overflow)channel_.Rejected(HitKey(r),r.impact,now,"stock component capacity exceeded");
-            else channel_.Queue(HitKey(r),r.impact,std::move(r.parts),r.at,now);
+            else r.mainQueued=channel_.Queue(HitKey(r),r.impact,std::move(r.parts),r.at,now);
+        }
+        for(auto& r:rows_)if(!r.candidates.empty()&&(r.sealed||(now>=r.at&&now-r.at>=enemy_wounds::LifetimeMs))){
+            for(const auto& c:r.candidates){
+                if(!r.mainQueued){hit_candidates::Refuse(c.candidate.group,hit_candidates::Expired);continue;}
+                auto key=HitKey(r);key.child=0xffff0000u|++r.candidateSequence;
+                channel_.Queue(key,r.impact,{c},r.at,now);
+            }
+            r.candidates.clear();
         }
     }
 };

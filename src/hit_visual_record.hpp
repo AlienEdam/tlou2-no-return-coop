@@ -1,5 +1,6 @@
 #pragma once
 #include "enemy_wound_protocol.hpp"
+#include "hit_candidate.hpp"
 #include "lib/enemy/pose_wire.hpp"
 #include <vector>
 
@@ -12,7 +13,7 @@ using enemy_wounds::Decision;
 using enemy_wounds::Verdict;
 using Vec=enemy_wound_native::Vec;
 enum class Family:unsigned char {Unknown,Infected,Human};
-enum class Kind:unsigned char {Injury,Blood,BurstRequest,MaskRequest,Skin};
+enum class Kind:unsigned char {Injury,Blood,BurstRequest,MaskRequest,Skin,Candidate=6};
 struct Key {
     hits::Scope scope{};
     hits::Target target{};
@@ -63,11 +64,13 @@ struct Component {
     Kind kind{};
     Outcome stock{};
     Skin skin{};
-    bool Blood()const{return kind==Kind::Blood||kind==Kind::BurstRequest;}
+    hit_candidates::Recipe candidate{};
+    bool Blood()const{return kind==Kind::Blood||kind==Kind::BurstRequest||kind==Kind::Candidate;}
     bool Derived()const{return kind==Kind::BurstRequest||kind==Kind::MaskRequest;}
 };
 inline Component Captured(const Outcome& o){return {o.index()?Kind::Blood:Kind::Injury,o};}
 inline bool Valid(const Component& c){
+    if(c.kind==Kind::Candidate)return hit_candidates::Valid(c.candidate);
     if(c.kind==Kind::Skin)return Valid(c.skin);
     if(c.Derived())return true;
     return (c.kind==Kind::Injury||c.kind==Kind::Blood)&&c.stock.index()==unsigned(c.kind)&&enemy_wounds::Valid(c.stock);
@@ -88,6 +91,7 @@ struct Packet {
     Id digest{};
     bool ack{};
     Component part{};
+    Id localStart{}; // Receiver clock estimate. Never serialized.
 };
 inline enemy_wound_blood::Quad Facing(Vec ray){
     // Rotate the emitter's forward axis onto the measured incoming direction.
@@ -98,6 +102,7 @@ inline enemy_wound_blood::Quad Facing(Vec ray){
 }
 template<class Blood,class Injury,class Mask> Verdict RenderComponent(const Packet& p,Blood blood,Injury injury,Mask mask){
     switch(p.part.kind){
+    case Kind::Candidate:return {Decision::Refused,"candidate renderer unavailable"};
     case Kind::Blood:return blood(std::get<1>(p.part.stock));
     case Kind::Injury:return injury(std::get<0>(p.part.stock));
     case Kind::Skin:return mask(p);
@@ -116,7 +121,10 @@ template<class Blood,class Injury,class Mask> Verdict RenderComponent(const Pack
 inline bool Marker(Bytes w){return w.size()>=4&&w[0]=='N'&&w[1]=='H'&&w[2]=='V'&&w[3]=='1';}
 inline void Write(const Component& c,auto& put){
     put(unsigned(c.kind),1);
-    if(c.kind==Kind::Skin){
+    if(c.kind==Kind::Candidate){
+        const auto& r=c.candidate;put(r.group,8);put(r.joint,8);put(unsigned(r.owner),1);
+        for(const auto& q:{r.point,r.rotation})for(float n:q)put(std::bit_cast<unsigned>(n),4);
+    }else if(c.kind==Kind::Skin){
         put(c.skin.group,8);put(c.skin.joint,8);
         for(auto q:{c.skin.point,c.skin.rotation})for(float n:q)put(std::bit_cast<unsigned>(n),4);
         put(c.skin.count,1);for(unsigned n=0;n<c.skin.count;++n){put(c.skin.params[n].key,8);put(c.skin.params[n].value,4);}
@@ -161,13 +169,16 @@ inline bool Decode(Bytes bytes,Packet& p){
         i.located=loc!=0;i.hp={in.F32(),in.F32()};
         if(i.located){for(float& n:i.point)n=in.F32();for(float& n:i.ray)n=in.F32();}
         auto& c=p.part;c.kind=Kind(get(1));
-        if(c.kind==Kind::Skin){c.skin.group=get(8);c.skin.joint=get(8);for(auto* q:{&c.skin.point,&c.skin.rotation})for(auto& n:*q)n=in.F32();
+        if(c.kind==Kind::Candidate){auto& f=c.candidate;f.group=get(8);f.joint=get(8);f.owner=hit_candidates::Owner(get(1));
+            for(auto* q:{&f.point,&f.rotation})for(auto& n:*q)n=in.F32();}
+        else if(c.kind==Kind::Skin){c.skin.group=get(8);c.skin.joint=get(8);for(auto* q:{&c.skin.point,&c.skin.rotation})for(auto& n:*q)n=in.F32();
             c.skin.count=unsigned(get(1));if(c.skin.count>MaxMaskParams)return false;
             for(unsigned n=0;n<c.skin.count;++n)c.skin.params[n]={get(8),get(4)};}
         else if(c.kind==Kind::Injury){if(!Get(c.stock.emplace<0>(),get))return false;}
         else if(c.kind==Kind::Blood){if(!Get(c.stock.emplace<1>(),get))return false;}
         if(!Valid(i)||!Valid(c))return false;
-        if(k.child&&(!(k.child&65535)||(k.child>>16)>MaxComponents||!(k.child>>16)||p.total!=1||c.kind!=Kind::Blood||
+        if(c.kind==Kind::Candidate){if(p.total!=1||(k.child>>16)!=0xffff||!(k.child&65535))return false;}
+        else if(k.child&&(!(k.child&65535)||(k.child>>16)>MaxComponents||!(k.child>>16)||p.total!=1||c.kind!=Kind::Blood||
            std::get<1>(c.stock).kind!=enemy_wound_blood::Kind::WorldDecal))return false;
     }else if(p.ordinal||p.age)return false;
     return in.ok&&in.at==bytes.size();

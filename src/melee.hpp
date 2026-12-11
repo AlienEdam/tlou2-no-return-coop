@@ -434,8 +434,8 @@ class Messages {
     static constexpr unsigned HostReactionCapability=22,GrabRootsCapability=23,PlayerLayerCapability=24,TerminalRolesCapability=25;
     bool advertisedPlayerLayer_{},advertisedTerminalRoles_{},advertisedRescue_{},peerRescue_{};
     // Independent of the cumulative catalogue. Concurrent features may negotiate separately.
-    static constexpr unsigned RescueCapability=0x73,RescueFamiliesCapability=0x74,RescueReadinessCapability=0x75,ChainPlacementCapability=0xa9,LethalContactCapability=0xb6,EscapeRootsCapability=0xb7,ReferenceRequest=0xb8,TerminalFinisherCapability=0xb9,NpcLaunchCapability=0xba,HitVisualCapability=0xbb,HostRescueCapability=0xbc;
-    bool peerLethalContact_{},peerTerminalFinisher_{},peerNpcLaunch_{},peerHitVisuals_{};
+    static constexpr unsigned RescueCapability=0x73,RescueFamiliesCapability=0x74,RescueReadinessCapability=0x75,ChainPlacementCapability=0xa9,LethalContactCapability=0xb6,EscapeRootsCapability=0xb7,ReferenceRequest=0xb8,TerminalFinisherCapability=0xb9,NpcLaunchCapability=0xba,HitVisualCapability=0xbb,HostRescueCapability=0xbc,HitCandidateCapability=0xbd;
+    bool peerLethalContact_{},peerTerminalFinisher_{},peerNpcLaunch_{},peerHitVisuals_{},peerHitCandidates_{};
     bool peerWantsReference_{};
     bool advertisedChainPlacement_{},peerChainPlacement_{},advertisedEscapeRoots_{},peerEscapeRoots_{};
     bool advertisedRescueFamilies_{},peerRescueFamilies_{};
@@ -475,7 +475,7 @@ class Messages {
             advertisedRescueFamilies_=peerRescueFamilies_=false;
             peerHostRescue_=false;
             advertisedRescueReadiness_=peerRescueReadiness_=false;
-            peerWantsReference_=advertisedChainPlacement_=peerChainPlacement_=peerLethalContact_=peerTerminalFinisher_=peerNpcLaunch_=peerHitVisuals_=advertisedEscapeRoots_=peerEscapeRoots_=false;
+            peerWantsReference_=advertisedChainPlacement_=peerChainPlacement_=peerLethalContact_=peerTerminalFinisher_=peerNpcLaunch_=peerHitCandidates_=peerHitVisuals_=advertisedEscapeRoots_=peerEscapeRoots_=false;
             offeredSwingOrigin_=peerSwingOrigin_=false;
             peerCapability_=0;hostPlaysStalkerCombos_=peerTracksStalkerBranches_=peerRunnerOpeningFrames_=peerRunnerStrikeFrames_=peerGenericFrames_=false;defenseArrival_.store(false,std::memory_order_release);
         }
@@ -559,6 +559,9 @@ public:
     }
     bool SupportsHitVisuals(Id scope){
         std::lock_guard guard(lock_);return hit_visuals::available&&scope&&scope==scope_&&advertisedChainPlacement_&&peerHitVisuals_;
+    }
+    bool SupportsHitCandidates(Id scope){
+        std::lock_guard guard(lock_);return scope&&scope==scope_&&peerHitVisuals_&&peerHitCandidates_;
     }
     bool SupportsNpcLaunch(Id scope){
         std::lock_guard guard(lock_);return scope&&scope==scope_&&advertisedChainPlacement_&&peerNpcLaunch_;
@@ -936,7 +939,7 @@ public:
                 emit(LethalContactCapability,capability);
                 emit(TerminalFinisherCapability,capability);
                 emit(NpcLaunchCapability,capability);
-                if(hit_visuals::available)emit(HitVisualCapability,capability);
+                if(hit_visuals::available){emit(HitVisualCapability,capability);emit(HitCandidateCapability,capability);}
                 if constexpr(catalogue>=PlayerCatalogue::IncludeEscapeRoots){
                     emit(EscapeRootsCapability,capability);
                     if(playback_options::rescueHostDecides.load())emit(HostRescueCapability,capability);
@@ -1043,11 +1046,12 @@ public:
         const bool referenceRequest=playerDodges_&&receipt==ReferenceRequest;
         const bool escapeCapability=playerDodges_&&receipt==EscapeRootsCapability;
             const bool chainCapability=playerDodges_&&receipt==ChainPlacementCapability;
+        const bool candidateCapability=playerDodges_&&receipt==HitCandidateCapability;
         const bool visualCapability=playerDodges_&&receipt==HitVisualCapability;
         const bool launchCapability=playerDodges_&&receipt==NpcLaunchCapability;
         const bool terminalCapability=playerDodges_&&receipt==TerminalFinisherCapability;
         const bool lethalCapability=playerDodges_&&receipt==LethalContactCapability;
-        if((receipt>lastSupported&&!rescueCapability&&!rescueFamilies&&!hostRescue&&!rescueReadiness&&!chainCapability&&!lethalCapability&&!terminalCapability&&!visualCapability&&!launchCapability&&!escapeCapability&&!referenceRequest)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
+        if((receipt>lastSupported&&!rescueCapability&&!rescueFamilies&&!hostRescue&&!rescueReadiness&&!chainCapability&&!lethalCapability&&!terminalCapability&&!visualCapability&&!candidateCapability&&!launchCapability&&!escapeCapability&&!referenceRequest)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
         Move m;m.serial=r.Get(8);if(!m.serial)return true;
         if(!receipt){m.spawner=r.Get(8);m.ordinal=static_cast<std::uint16_t>(r.Get(2));const auto npc=r.Get(1);
             const auto flags=r.Get(1);
@@ -1176,6 +1180,7 @@ public:
                 if(referenceRequest){peerWantsReference_=true;return true;}
                 if(escapeCapability){peerEscapeRoots_=true;return true;}
                 if(chainCapability){peerChainPlacement_=true;return true;}
+                if(candidateCapability){peerHitCandidates_=true;return true;}
                 if(visualCapability){peerHitVisuals_=true;return true;}
                 if(launchCapability){peerNpcLaunch_=true;return true;}
                 if(terminalCapability){peerTerminalFinisher_=true;return true;}

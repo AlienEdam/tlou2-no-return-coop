@@ -583,3 +583,4 @@ PASS r374 nearby particle producer sampled once per call and owner compared per 
 PASS r385 restarted r377 peer confirms the five host factors and stock Holdout after an extended peer
 PASS r385 production INI trace switches default on and restored hook map
 PASS r385 production INI trace switches explicit off and restored hook map
+PASS r384 signed hit candidates preserve owner and frame, refuse ambiguity and cover stock in both orders

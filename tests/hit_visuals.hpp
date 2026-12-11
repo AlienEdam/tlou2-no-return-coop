@@ -153,10 +153,11 @@ inline void Run(){
     const auto prevSpawn=fx::spawn;const auto prevPose=fx::candidatePose;
     const auto prevProducer=fx::candidateProducer;fx::candidateProducer=TestProducer;producerCalls=0;
     fx::spawn=Stock;fx::candidatePose=Pose;
+    s::Actor ownerActor(8,991);auto alias=ownerActor.entry;
     const auto invoke=[&](const fx::Pose* pose,bool failure){
         fail=failure;fx::Particle output{};const unsigned before=calls;
         SetLastError(0x234);
-        const fx::Particle spawnOwner{51,8};
+        const fx::Particle spawnOwner{s::Address(alias),8};
         auto* returned=fx::SpawnHook(1+fx::Particles,&output,reinterpret_cast<const fx::Frame*>(pose),3781,&spawnOwner,nullptr,nullptr,41);
         const auto error=GetLastError();
         return error==0x563&&stockInput==0x234&&calls==before+1&&returned==(failure?&alternate:&output)
@@ -166,8 +167,8 @@ inline void Run(){
     const auto live=[](Id slot,unsigned generation,Id){return slot==91&&generation==7;};
     v::SampleFrame(300,live);
     const auto now=Clock();
-    v::OpenWindow(728,11,now,{1,2,3},51,8);
-    v::OpenWindow(729,12,now,{1,2,3},51,9);
+    v::OpenWindow(728,11,now,{1,2,3},s::Address(ownerActor.entry),8);
+    v::OpenWindow(729,12,now,{1,2,3},s::Address(ownerActor.entry),9);
     v::OpenWindow(730,13,now-200,{1,2,3},0,0);
     v::Key hit{};hit.damage=31;
     v::SignWindow(728,hit);
@@ -194,7 +195,7 @@ inline void Run(){
         "hook entries counted even before particle classification");
     const auto status=v::EmitterStatus();
     Check(producerCalls==2&&candidates[0].ownerMatchesVictim==1&&candidates[1].ownerMatchesVictim==0&&
-        candidates[0].ownerSlot==51&&candidates[0].ownerGeneration==8&&
+        candidates[0].ownerSlot==s::Address(alias)&&candidates[0].ownerGeneration==8&&
         status.find("\"producerRvas\":[100,200]")!=std::string::npos,"bounded producer witness and per-window owner generation");
     std::puts("PASS r374 nearby particle producer sampled once per call and owner compared per victim life");
     Check(status.find("\"outsideSpawnCalls\":4,\"poseUnreadable\":1,\"nearbyCandidates\":2")!=std::string::npos,
@@ -202,7 +203,158 @@ inline void Run(){
     std::puts("PASS r369 real particle hook preserves stock success failure and last error across scoped and nearby worker calls");
 }
 }
-inline void Run(){Controls();StockBurst();MaskRecipe();EmitterLifetime();hook_fixture::Run();}
+inline void Candidates(){
+    namespace hc=standalone::hit_candidates;namespace c=s::fx::candidate;
+    constexpr Id now=18000;
+    const auto saved=hc::settings.exchange(0);
+    for(unsigned n=0;n<hc::groups.size();++n){
+        Check(!hc::Enabled(n),"candidate switches default off in isolation");hc::settings=1u<<n;
+        for(unsigned j=0;j<3;++j)Check(hc::Enabled(j)==(j==n),"candidate switches select only their own group");
+        hc::settings=0;
+    }
+    for(bool host:{false,true})for(auto group:hc::groups){
+        v::Channel tx,rx;v::Owner owner(tx);
+        auto room=d::Room(host,now);auto peer=d::Room(!host,now);tx.Set(room,true,now,true);rx.Set(peer,true,now,true);
+        v::Body shooter{81,82,83},victim{84,host?d::A.hostId:d::A.guestId,86};
+        v::Contact src{w::Scope(room.link),shooter,victim,27,{1,2,3},91,host};
+        v::Impact impact{27,34,{0,1,0},{0,0,1},{},v::Family::Infected,true};
+        const auto ticket=owner.Pellet(src,now);
+        owner.Begin(19,src,impact,now);owner.Hit(19,src.scope,d::A,21,{50,30});owner.End(19,now);
+        const auto bind=owner.CandidateBinding(group,src.scope,src.point,{},now+35);
+        Check(bind.ticket==ticket&&bind.victim==victim,"stock spawn joins the physical impact window");
+        const hc::Recipe f{group,37,{0,1,0,1},{0,0,1,0},hc::Owner::Victim};
+        owner.Seal(now+41);auto main=Send(tx,now+41);owner.Candidate(bind,f,now+47);owner.Seal(now+48);
+        auto child=Send(tx,now+48);Check(main.size()==1&&child.size()==1,"late candidate does not delay ordinary signed hit");
+        Receive(rx,child,now+49);unsigned rendered=0;
+        auto observe=[&](const v::Packet& p,Id)->v::Result{
+            if(p.part.kind==v::Kind::Candidate){
+                Check(p.part.candidate==f&&p.key.damage==21&&p.key.target==d::A,"exact candidate recipe reached the same victim");++rendered;
+            }
+            return {{v::Decision::Presented}};
+        };
+        rx.Drain(now+49,observe);Check(rendered==0,"candidate waits for its signed parent");
+        Receive(rx,main,now+50);Receive(rx,child,now+50);rx.Drain(now+51,observe);rx.Drain(now+52,observe);
+        Receive(rx,child,now+53);rx.Drain(now+54,observe);Check(!rendered,"stock retains its full local spawn window");
+        rx.Drain(now+52+hc::StockWindowMs,observe);Check(rendered==1,"candidate presents once through reordering and retries");
+        v::Channel legacy;legacy.Set(peer,true,now);
+        Check(!legacy.Receive(child.front(),now+55,d::Verify),"legacy pairing refuses candidate extension");
+        src.projectile++;owner.Pellet(src,now+55);
+        Check(!owner.CandidateBinding(group,src.scope,src.point,{},now+56).ticket,"overlapping shots cannot borrow the spawn");
+        c::Ledger ledger;c::Place p{room.generation,group,37,victim,victim,{{1,2,3,1},{0,0,0,1}},{{0,1,0,1},{0,0,0,1}},true,true,true};
+        auto flipped=p.world;for(auto& v:flipped.rotation)v=-v;
+        Check(c::Placed(p.world,flipped),"equivalent quaternion sign preserves the submitted rotation");
+        flipped.point[1]+=.003f;Check(!c::Placed(p.world,flipped),"misplaced candidate frame refused");
+        flipped=p.world;flipped.rotation={0,0,.08715574f,.9961947f};
+        Check(!c::Placed(p.world,flipped),"candidate frame with a ten degree turn refused");
+        auto stock=ledger.Start(p,now,false);Check(stock.serial&&ledger.Start(p,now,true).pending,"observer waits for in-flight local stock");
+        ledger.Finish(stock.serial,{125,4},true);auto moved=p;moved.world.point[0]+=7;
+        Check(ledger.Start(moved,now+1,true).covered,"stock first covers relocated victim by its local transform");
+        auto replay=ledger.Start(moved,now+2,true);ledger.Finish(replay.serial,{126,5},true);
+        auto late=ledger.Start(p,now+3,false);Check(late.covered&&late.slot==126,"network first returns the prior emitter to late stock");
+        auto keyed=p;keyed.hit={src.scope,d::A,211,victim.generation,host};
+        auto old=ledger.Start(keyed,now+3,false);ledger.Finish(old.serial,{141,6},true);
+        auto otherFrame=keyed;otherFrame.local.point[0]+=2;otherFrame.world.point[1]+=3;
+        otherFrame.joint++;otherFrame.owner={};
+        Check(ledger.Start(otherFrame,now+4,true).covered,"signed stock resource covers a different locally chosen frame");
+        auto independent=ledger.Start(keyed,now+4,false);ledger.Finish(independent.serial,{142,7},true);
+        ++keyed.hit.damage;auto nextHit=ledger.Start(keyed,now+4,true);
+        Check(nextHit.serial&&!nextHit.covered,"a different signed hit at the same point has independent stock coverage");
+        ledger.Finish(nextHit.serial,{},false);
+        c::Ledger twoPoints;auto firstPoint=twoPoints.Start(p,now,false);twoPoints.Finish(firstPoint.serial,{143,8},true);
+        auto secondPoint=p;secondPoint.local.point[1]+=.5f;secondPoint.world.point[1]+=.5f;
+        Check(twoPoints.Start(secondPoint,now+20,true).uncertain,"unkeyed stock at another point on the same body cannot cover the shot");
+        auto unknown=p;unknown.body={};unknown.located=false;unknown.relative=false;
+        c::Ledger unknownStock;auto opaque=unknownStock.Start(unknown,now+4,false);unknownStock.Finish(opaque.serial,{127,5},true);
+        Check(unknownStock.Start(p,now+5,true).uncertain,"missing stock geometry fails closed");
+        v::Component invalid{};invalid.kind=v::Kind::Candidate;invalid.candidate=f;invalid.candidate.group=0;
+        Check(!v::Valid(invalid),"unlisted resource rejected");invalid.candidate=f;invalid.candidate.rotation={};
+        Check(!v::Valid(invalid),"invalid candidate rotation rejected");
+    }
+    // Exercise the stock call boundary with a real handle slot and controlled local frame.
+    const Id tick=GetTickCount64();auto room=d::Room(true,tick);v::channel.Set(room,true,tick,true);
+    s::Actor gunner(54,106),target(55,d::A.hostId);
+    const auto shooter=s::fx::identity::BodyOf(s::Address(gunner.data)),victim=s::fx::identity::BodyOf(s::Address(target.data));
+    v::Contact src{w::Scope(room.link),shooter,victim,74,{1,2,3},819,true};
+    const auto ticket=v::owner.Pellet(src,tick);v::Impact impact{74,37,{0,1,0},{0,0,1},{},v::Family::Human,true};
+    v::owner.Begin(8136,src,impact,tick);
+    s::fx::Source source{s::Address(gunner.data),s::Address(target.data),74,0,0,0,false,8136,ticket};
+    for(auto group:hc::groups){
+        const unsigned n=hc::Index(group);const auto prior=hc::counts[n].captured.load();
+        s::Emitter emitter(17,group);s::fx::Particle out{};
+        auto inspect=[&](auto,auto epoch,auto g,auto,auto,bool& supported){
+            supported=true;
+            return c::Place{epoch,g,37,victim,victim,{{1,2,3,1},{0,0,0,1}},{{0,1,0,1},{0,0,1,0}},true,true,true};
+        };
+        const auto stock=[&]{out=emitter.Handle(17);return &out;};
+        Check(c::OnStock(1,room,tick+1,group,nullptr,nullptr,&out,&source,stock,inspect)==&out&&
+            hc::counts[n].captured==prior+1,"stock return and victim owner retained for each candidate");
+    }
+    v::owner.Hit(8136,src.scope,d::A,8124,{50,30});v::owner.End(8136,tick+1);v::owner.Seal(tick+48);
+    auto flight=Send(v::channel,tick+49);Check(flight.size()==4,"three actual stock witnesses accompany one unchanged main record");
+    v::channel.Set({},false,tick+50);
+    hc::settings=saved;
+    std::puts("PASS r384 signed hit candidates preserve owner and frame, refuse ambiguity and cover stock in both orders");
+}
+inline void Run(){Controls();StockBurst();MaskRecipe();EmitterLifetime();hook_fixture::Run();Candidates();}
+// Replay archived timing and transforms with an explicitly empty owner and detached frame.
+// The old recording did not identify the native owner or the frame parent.
+inline void CandidateArchive(const char* input,const char* output){
+    namespace hc=standalone::hit_candidates;std::ifstream in(input);std::ofstream out(output);
+    Check(bool(in)&&bool(out),"candidate replay files open");Id serial{},start{};unsigned count{},generation{};bool host{};
+    standalone::hits::Scope scope{};standalone::hits::Target target{};
+    v::Vec contact{};unsigned cases{};
+    while(in>>serial>>host>>scope.hostBoot>>scope.guestBoot>>scope.run>>scope.encounter
+            >>target.spawner>>target.occurrence>>target.hostId>>target.guestId>>generation
+            >>start>>contact[0]>>contact[1]>>contact[2]>>count){
+        struct Event {Id group{},tick{},frame{};v::Vec xyz{};s::fx::Quad rotation{};bool live{};};
+        std::vector<Event> events(count);
+        for(auto& e:events){in>>e.group>>e.tick>>e.frame;for(auto& n:e.xyz)in>>n;for(auto& n:e.rotation)in>>n;in>>e.live;}
+        Check(bool(in),"complete stock events in archive");
+        for(auto selected:hc::groups){
+            {std::lock_guard lock(v::sampleMutex);v::windows={};for(auto& row:v::samples[unsigned(v::SampleLane::Nearby)])row={};}
+            v::Channel tx,rx;v::Owner owner(tx,true);auto room=d::Room(host,start);
+            room.link.hostBoot=scope.hostBoot;room.link.joinBoot=scope.guestBoot;room.link.run=scope.run;room.link.encounter=scope.encounter;
+            auto peer=room;peer.link.host=!host;
+            tx.Set(room,true,start,true);rx.Set(peer,true,start,true);
+            v::Body shooter{10,11,12},body{13,host?target.hostId:target.guestId,generation};
+            v::Contact source{w::Scope(room.link),shooter,body,33,contact,17,host};
+            v::Impact impact{33,0,{0,1,0},{0,0,1},{},v::Family::Infected,true};owner.Pellet(source,start);
+            owner.Begin(serial,source,impact,start);owner.Hit(serial,source.scope,target,serial,{50,40});owner.End(serial,start);
+            unsigned kept{};std::vector<hc::Recipe> expected;
+            for(const auto& e:events){
+                v::SampleFrame(e.frame,[](Id,unsigned,Id){return true;});
+                if(e.group==selected&&e.live){
+                    const auto bind=owner.CandidateBinding(e.group,source.scope,e.xyz,{},e.tick);
+                    if(bind.ticket){
+                        hc::Recipe f{};f.group=e.group;f.rotation=e.rotation;f.point[3]=1;
+                        for(unsigned i=0;i<3;++i)f.point[i]=e.xyz[i]-contact[i];
+                        Check(hc::Valid(f),"archive candidate recipe is finite");
+                        owner.Candidate(bind,f,e.tick);expected.push_back(f);++kept;
+                    }
+                }
+                v::EmitterSample row{};row.group=e.group;row.world=e.xyz;row.rotation=e.rotation;row.tick=e.tick;row.candidateLive=e.live;
+                v::NearbySpawn(row,true,[]{return std::array<unsigned,4>{};});
+            }
+            owner.Seal(start+160);
+            auto flight=Send(tx,start+161);Receive(rx,flight,start+162);Receive(rx,flight,start+163);
+            unsigned drawn{};const auto observe=[&](const v::Packet& p,Id)->v::Result{
+                if(p.part.kind==v::Kind::Candidate){
+                    Check(p.key.damage==serial&&p.key.host==host&&p.key.target==target&&p.key.scope==scope&&p.key.generation==generation,
+                        "candidate archive hit preserved");
+                    auto recipe=std::find(expected.begin(),expected.end(),p.part.candidate);
+                    Check(recipe!=expected.end(),"observed recipe matches the sender's transform");
+                    expected.erase(recipe);++drawn;
+                }
+                return {{v::Decision::Presented}};
+            };
+            rx.Drain(start+164,observe);rx.Drain(start+165+hc::StockWindowMs,observe);
+            Check(expected.empty()&&drawn==kept,"all captured archive candidates delivered once");
+            out<<serial<<' '<<host<<' '<<selected<<' '<<kept<<' '<<drawn<<'\n';
+        }
+        ++cases;
+    }
+    Check(in.eof()&&cases,"candidate archive parsed to completion");
+}
 inline v::Component ReadComponent(std::istream& in){
     unsigned kind{};in>>kind;
     if(kind==1){
