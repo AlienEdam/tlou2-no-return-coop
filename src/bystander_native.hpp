@@ -994,6 +994,12 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
     if(watchRunnerFinish)watchRunnerFinish(game.context,link,scope,now,f,false);
     ObserveClickerStrike(game,link,scope,now,f);
     if(rescuePresenting&&rescuePresenting(scope,s.target))return;
+    if(!f.released&&s.victim==1&&(melee::RecordedInfectedReaction(s.enemyMove)||pd::SignedFinisher(s.move))){
+        const auto w=engaged::state.Find(scope,link.host,link.host?s.target.host:s.target.guest,now);
+        const auto input=pd::SignedFinisher(s.move)?engaged::Input::Finisher:engaged::Input::Melee;
+        if(w.target==hits::Target{s.target.spawner,s.target.occurrence,s.target.guest,s.target.host}&&
+           engaged::Suppress(w,!link.host,input,terminal_tracks::Matches(s.clips),false))return;
+    }
     static Id lastPatientScope{};
     if(!f.released&&s.victim==0&&(coop_revive_target::active.load()||lastPatientScope==scope)){
         static std::array<coop_revive_target::RetiredAttack,encounter_join::MaxEnemies> retired{};

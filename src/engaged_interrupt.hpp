@@ -1,0 +1,152 @@
+#pragma once
+#include "hit_types.hpp"
+#include <array>
+#include <atomic>
+#include <mutex>
+#include <sstream>
+
+namespace standalone::engaged {
+using Id=std::uint64_t;
+using Target=hits::Target;
+enum class Stage { Attack, Melee, Finisher, Pair, Hold, End, Escape, Dodge };
+enum class Closed { End, Escape, Dodge, Timeout, Death, Replaced, Scope, Count };
+enum class Input { Melee, Finisher };
+inline std::atomic<bool> enabled{true};
+struct Window {
+    Target target{};
+    Id through{};
+    bool ownerHost{},hold{};
+};
+inline constexpr unsigned Capacity=16;
+using Windows=std::array<Window,Capacity>;
+struct Counts {
+    std::array<std::atomic<Id>,5> opened{};
+    std::array<std::atomic<Id>,static_cast<unsigned>(Closed::Count)> closed{};
+    std::atomic<Id> suppressed[2][2]{},lethal{},rescue{};
+    std::string Json()const{
+        std::ostringstream s;s<<"{\"enabled\":"<<(enabled?"true":"false")<<",\"opened\":{";
+        constexpr const char* opens[]{"attack","melee","finisher","pair","hold"};
+        constexpr const char* ends[]{"stage","escape","dodge","timeout","death","replaced","scope"};
+        for(unsigned i=0;i<opened.size();++i)s<<(i?",":"")<<'"'<<opens[i]<<"\":"<<opened[i].load();
+        s<<"},\"closed\":{";
+        for(unsigned i=0;i<closed.size();++i)s<<(i?",":"")<<'"'<<ends[i]<<"\":"<<closed[i].load();
+        s<<"},\"suppressedMeleeHost\":"<<suppressed[0][1]<<",\"suppressedMeleeGuest\":"<<suppressed[0][0]
+         <<",\"suppressedFinisherHost\":"<<suppressed[1][1]<<",\"suppressedFinisherGuest\":"<<suppressed[1][0]
+         <<",\"lethalPasses\":"<<lethal<<",\"rescuePasses\":"<<rescue<<"}";return s.str();
+    }
+};
+inline Counts counts;
+inline bool Suppress(const Window& w,bool attackerHost,Input input,bool lethal,bool rescue,Counts& trace=counts){
+    if(!enabled||!w.target||w.ownerHost==attackerHost)return false;
+    if(w.hold||rescue){++trace.rescue;return false;}
+    if(lethal){++trace.lethal;return false;}
+    ++trace.suppressed[static_cast<unsigned>(input)][attackerHost];return true;
+}
+// The host resolves competing starts in arrival order. Each authenticated source
+// retains its own episode, so one stream's END cannot release another's pair.
+class Ledger {
+    struct Source {Id episode{},through{};bool hold{};};
+    struct Row {Target target{};bool ownerHost{};std::array<Source,4> sources{};};
+    std::array<Row,Capacity> rows_{};
+    void Close(Row& row,Closed why){++counts.closed[static_cast<unsigned>(why)];row={};}
+    static Window View(const Row& row){
+        Window w{row.target,0,row.ownerHost};
+        for(const auto& s:row.sources){w.through=(std::max)(w.through,s.through);w.hold|=s.hold;}return w;
+    }
+public:
+    static constexpr Id Timeout=2000;
+    void Clear(){for(auto& r:rows_)if(r.target)Close(r,Closed::Scope);}
+    void Expire(Id now){
+        for(auto& r:rows_)if(r.target){
+            for(auto& s:r.sources)if(s.through&&now>=s.through)s={};
+            if(!View(r).through)Close(r,Closed::Timeout);
+        }
+    }
+    void Death(Target target){for(auto& r:rows_)if(r.target==target)Close(r,Closed::Death);}
+    void Edge(Target target,bool ownerHost,unsigned lane,Id episode,Stage stage,Id at,Id now){
+        if(!target||!episode||lane>=4||at>now||now-at>=Timeout)return;
+        Expire(now);
+        Row* row=nullptr;Row* empty=nullptr;
+        for(auto& r:rows_){if(r.target==target)row=&r;if(!r.target&&!empty)empty=&r;}
+        if(stage==Stage::End||stage==Stage::Escape||stage==Stage::Dodge){
+            if(!row||row->ownerHost!=ownerHost)return;
+            auto& s=row->sources[lane];
+            if(stage==Stage::End){
+                if(s.episode!=episode)return;
+                s={};if(!View(*row).through)Close(*row,Closed::End);
+            }else Close(*row,stage==Stage::Escape?Closed::Escape:Closed::Dodge);
+            return;
+        }
+        if(row&&row->ownerHost!=ownerHost){
+            if(stage!=Stage::Hold)return;
+            Close(*row,Closed::Replaced);
+        }
+        if(!row)row=empty;
+        if(!row)return;
+        if(!row->target){row->target=target;row->ownerHost=ownerHost;++counts.opened[static_cast<unsigned>(stage)];}
+        row->sources[lane]={episode,at+Timeout,stage==Stage::Hold};
+    }
+    Windows Snapshot()const{
+        Windows result{};for(unsigned i=0;i<Capacity;++i)result[i]=View(rows_[i]);return result;
+    }
+};
+// Only network/script callbacks write. Readers on stock animation workers use
+// bounded atomic reads and pass through on a concurrent replacement.
+class State {
+    struct Entry {std::atomic<Id> host{},guest{},spawner{},ordinal{},through{},flags{};};
+    std::array<Entry,Capacity> visible_{};
+    std::atomic<Id> stamp_{};
+    std::mutex lock_;
+    Ledger ledger_;
+    Id scope_{},lastWire_{};
+    bool host_{};
+    void Publish(const Windows& rows){
+        ++stamp_;
+        for(unsigned i=0;i<Capacity;++i){
+            const auto& w=rows[i];auto& e=visible_[i];
+            e.host=w.target.hostId;e.guest=w.target.guestId;e.spawner=w.target.spawner;e.ordinal=w.target.occurrence;
+            e.through=w.through;e.flags=unsigned(w.ownerHost)|(unsigned(w.hold)<<1);
+        }
+        ++stamp_;
+    }
+public:
+    std::atomic<Id> activeScope{},hostScope{};
+    void Route(Id scope,bool host){
+        if(activeScope.load()==scope&&(!scope||bool(hostScope.load())==host))return;
+        std::lock_guard g(lock_);activeScope=0;hostScope=0;ledger_.Clear();Publish({});scope_=scope;host_=host;lastWire_=0;
+        hostScope=host?scope:0;activeScope=scope;
+    }
+    void Edge(Id scope,Target t,bool owner,unsigned lane,Id episode,Stage stage,Id at,Id now){
+        if(!scope||hostScope.load()!=scope||!enabled)return;
+        std::lock_guard g(lock_);if(scope!=scope_||!host_)return;
+        ledger_.Edge(t,owner,lane,episode,stage,at,now);Publish(ledger_.Snapshot());
+    }
+    Window Find(Id scope,bool host,Id local,Id now)const{
+        if(!scope||!local||activeScope.load()!=scope||!enabled)return {};
+        const auto stamp=stamp_.load();if(stamp&1)return {};
+        for(const auto& e:visible_)if((host?e.host:e.guest).load()==local){
+            const auto flags=e.flags.load();
+            Window w{{e.spawner.load(),static_cast<std::uint16_t>(e.ordinal.load()),e.guest.load(),e.host.load()},
+                     e.through.load(),bool(flags&1),bool(flags&2)};
+            if(w.through>now&&stamp==stamp_.load()&&activeScope.load()==scope)return w;
+            break;
+        }
+        return {};
+    }
+    Windows Snapshot(Id scope,Id now){
+        std::lock_guard g(lock_);if(scope!=scope_||!host_)return {};
+        ledger_.Expire(now);const auto rows=ledger_.Snapshot();Publish(rows);return rows;
+    }
+    void Death(Id scope,Target t){
+        std::lock_guard g(lock_);if(scope==scope_&&host_){ledger_.Death(t);Publish(ledger_.Snapshot());}
+    }
+    void Receive(Id scope,Id seq,const Windows& rows){
+        std::lock_guard g(lock_);if(scope!=scope_||host_||seq<=lastWire_)return;
+        lastWire_=seq;Publish(rows);
+    }
+};
+inline State state;
+inline bool (*reactionGate)(Id,Id){};
+inline bool (*selectionGate)(Id){};
+}
+

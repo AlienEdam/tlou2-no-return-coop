@@ -24,6 +24,7 @@
 #include "assault_director.hpp"
 #include "assault_members.hpp"
 #include "bystander_wire.hpp"
+#include "engaged_wire.hpp"
 #include "grapple_rescue_wire.hpp"
 #include "grapple_rescue_trace.hpp"
 namespace standalone::enemies {
@@ -50,6 +51,7 @@ inline std::atomic<std::uint64_t> scopeVersion{1};
 
 inline nr_enemy::Link CurrentLink(){return channel.Context(GetTickCount64());}
 inline void Clear(){
+    engaged::state.Route(0,false);
     if(finisher_presentation::ownsDeath){
         const auto l=channel.Raw();
         finisher_presentation::ledger.EndScope({l.hostBoot,l.joinBoot,l.run,l.encounter},GetTickCount64());
@@ -97,6 +99,8 @@ inline void Link(const encounter_join::Session& session,std::uint64_t now,bool n
             enemy_motion::Room{hostBoot,joinBoot,link.run,link.encounter}:enemy_motion::Room{});
     }
     channel.LinkState(link);
+    engaged::state.Route(link.Fresh(now)&&engaged::enabled&&r97_melee::playerDodges.SupportsEngagement(scopeVersion.load())?
+        scopeVersion.load():0,host);
     player_shots::Body physical{};
     const enemy_ping::Room encounterBodies{link,scopeVersion.load(),player_shots::channel.EncounterIncarnations(link,now,&physical),
                                           session.SupportsDirectionalMarks()};
@@ -120,7 +124,7 @@ inline bool ReceiveWave(const wave_spawns::Message& message,const nr_enemy::Link
     return waveOrders.Receive(message,now,!combat||combat->id!=birth.hostId);
 }
 inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,const encounter_join::Address& peer,std::uint64_t now,std::uint64_t arrivalUs=0){
-    if(hit_visuals::Marker(bytes)||breakables::Marker(bytes)||grapple_rescue::Marker(bytes)||enemy_wounds::Marker(bytes)||coop_death::Marker(bytes)||coop_revive::Marker(bytes)||enemy_ping::Marker(bytes)||bystander::Marker(bytes)||assault_members::Marker(bytes)||assault_director::Marker(bytes)||player_shots::Marker(bytes)||assault_clock::Marker(bytes)||enemy_shots::Marker(bytes)||wave_spawns::Marker(bytes)||r15_audio::Marker(bytes)||r15_awareness::Channel::Marker(bytes)||r97_melee::Messages::Marker(bytes)||r97_melee::Messages::RootMarker(bytes)||r97_melee::Messages::DodgeMarker(bytes)||r97_look::Marker(bytes)||command_wire::Marker(bytes)||nr_enemy::pose::IsPoseDatagram(bytes)||paired_melee::Marker(bytes)||enemy_segments::Marker(bytes)){
+    if(engaged::Marker(bytes)||hit_visuals::Marker(bytes)||breakables::Marker(bytes)||grapple_rescue::Marker(bytes)||enemy_wounds::Marker(bytes)||coop_death::Marker(bytes)||coop_revive::Marker(bytes)||enemy_ping::Marker(bytes)||bystander::Marker(bytes)||assault_members::Marker(bytes)||assault_director::Marker(bytes)||player_shots::Marker(bytes)||assault_clock::Marker(bytes)||enemy_shots::Marker(bytes)||wave_spawns::Marker(bytes)||r15_audio::Marker(bytes)||r15_awareness::Channel::Marker(bytes)||r97_melee::Messages::Marker(bytes)||r97_melee::Messages::RootMarker(bytes)||r97_melee::Messages::DodgeMarker(bytes)||r97_look::Marker(bytes)||command_wire::Marker(bytes)||nr_enemy::pose::IsPoseDatagram(bytes)||paired_melee::Marker(bytes)||enemy_segments::Marker(bytes)){
         if(!peer.Same(from)||!authentication){++channel.rejectPeer;return true;}
         const auto verify=[&](auto data,auto expected){
             const auto mac=authentication->Mac(data);unsigned difference{};
@@ -128,6 +132,10 @@ inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,
             return !difference;
         };
         const auto scope=scopeVersion.load();const auto link=channel.Context(now);
+        if(engaged::Marker(bytes)){
+            if(!engaged::Receive(bytes,link,scope,now,verify))++channel.rejectPeer;
+            return true;
+        }
         if(grapple_rescue::Marker(bytes)){
             if(!r97_melee::playerDodges.SupportsRescue(scope)||!grapple_rescue::channel.Receive(bytes,link,scope,now,verify,
                 r97_melee::playerDodges.SupportsRescueFamilies(scope),r97_melee::playerDodges.SupportsRescueReadiness(scope),&grapple_rescue::NoteRefusal,
@@ -248,6 +256,10 @@ inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,
 template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
     if(!authentication)return;
     const auto live=channel.Context(now);const auto version=scopeVersion.load();const auto sign=[&](auto data){return authentication->Mac(data);};
+    engaged::Send(live,version,now,sign,transmit,[&](const hits::Target& t){
+        const auto row=book.TrialView(t.spawner,t.occurrence);
+        return row.key.run==live.run&&row.key.encounter==live.encounter&&row.key.id==t.hostId&&row.peerId==t.guestId&&row.killed;
+    });
     player_shots::channel.Send(now,sign,transmit);
     breakables::channel.Send(now,sign,transmit);
     enemy_ping::channel.Send(now,sign,transmit);

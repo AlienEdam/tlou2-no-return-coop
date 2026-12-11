@@ -20,6 +20,8 @@ The host records the stock item, quantity, loaded ammunition, upgrade bundle and
 
 Each PC rolls runtime drops for its own character and equipment. A mapped enemy's spawner, occurrence, host generation and successive drop slot identify corresponding pickups across different local item types and landing positions. A slot that exists on one PC can be collected there. Player-owned drops use the producing seat. A runtime drop from an authored prop uses the prop's placement and drop ordinal. A loose item with no identified producer uses its initial placement and occurrence. The host keeps one reservation until the collector reports stock retirement or refusal. The observer retires its own body through stock. The host also recognizes the original item-and-position keys from older peers.
 
+With EngagedNoInterrupt enabled on both seats, the host publishes which player owns a signed infected fight. The other player can deal melee damage while the sequence continues. A stock lethal finisher and rescue during a hold pass through. End, dodge, escape, confirmed death and expiry release the target.
+
 Never move the local, physical player from remote data, and never take an enemy out of the local player's own fight.
 
 ## Joining and network

@@ -2674,6 +2674,18 @@ inline void Script(void* context,Id now,bool held){
         const bool same=ownDebit||vr::SameEnemy(next,v,link.host)||finalCandidate||peerFinished;
         const auto a=same?melee::Actors(context,v,1):melee::ActorPair{};
         const Pair p{v.key,v.peerId,a.player,a.enemy,a.playerBody,a.enemyBody};
+        if(!next.ended&&!peerFinished&&!ownDebit&&same&&
+           (melee::RecordedInfectedReaction(next.name)||SignedFinisher(next.name))){
+            const auto window=engaged::state.Find(scope,link.host,v.key.id,now);
+            const bool lethal=finalCandidate||(next.performers&&terminal_tracks::Matches(
+                {next.performers->player.clip,next.performers->infected.clip}));
+            const auto input=SignedFinisher(next.name)?engaged::Input::Finisher:engaged::Input::Melee;
+            if(window.target==hits::Target{next.spawner,next.ordinal,next.guestId,next.hostId}&&
+               engaged::Suppress(window,!link.host,input,lethal,false)){
+                head.reason="host engagement preserved";RecordStage(head,{StageBranch::Preserve,head.reason},now,"preserved");
+                consume();continue;
+            }
+        }
         const bool mayFinish=finalCandidate&&a.enemyBody&&r20_off_guard::Infected(a.enemyBody);
         const bool fresh=LocalObservationAge(now,arrival)<=500;
         const char* bindingFailure=nullptr;
