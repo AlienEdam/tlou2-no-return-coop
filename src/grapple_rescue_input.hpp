@@ -190,7 +190,8 @@ inline bool __fastcall Combo(Id pad,Id name,bool mode){
                     !c->hostHold?"no signed hold":!c->samplePress?"no pose reader":
                     at<c->at||at-c->at>OfferLife?"offer expired":!rescueEdge?"pose unavailable":"signed pose sampled";
                 pressSamples.Observe(at,{inputScope,mappedPress.press,c?c->grab.token:0,
-                    choice.deferred?choice.current.press:0,c?c->at:0,++observedEdges,source},
+                    choice.deferred?choice.current.press:0,c?c->at:0,++observedEdges,source,
+                    c&&c->measured&&rescueEdge?StockPressReach(rescueEdge->helper,c->placement[2].world):Reach::Unmeasured},
                     rescueEdge?std::optional<Pose>{rescueEdge->helper}:std::nullopt);
             }
         }

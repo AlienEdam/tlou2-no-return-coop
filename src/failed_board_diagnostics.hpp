@@ -19,6 +19,11 @@ struct BoardState {
     bool operator==(const BoardState&)const=default;
 };
 inline interaction_history::History<BoardState,int> failedPages;
+struct BlockingPage {
+    Id token{},top{},child{};
+    bool operator==(const BlockingPage&)const=default;
+};
+inline interaction_history::History<BlockingPage,int> blockingPages;
 struct WindowState {
     Id token{};
     int scene{},pause{},foreground{};
@@ -29,6 +34,10 @@ inline void WriteFailedHistory(std::ostream& out){
     out<<",\"windowHistory\":";
     failedWindow.Write(out,[](auto& o,const WindowState& w,int){
         o<<",\"token\":"<<w.token<<",\"scene\":"<<w.scene<<",\"pause\":"<<w.pause<<",\"foreground\":"<<w.foreground;
+    });
+    out<<",\"blockedStackChildren\":";
+    blockingPages.Write(out,[](auto& o,const BlockingPage& b,int){
+        o<<",\"token\":"<<b.token<<",\"top\":"<<b.top<<",\"child\":"<<b.child;
     });
     out<<",\"pageHistory\":";
     failedPages.Write(out,[](auto& o,const BoardState& p,int){

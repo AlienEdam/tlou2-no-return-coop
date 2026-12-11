@@ -107,7 +107,7 @@ struct Hud {
         if(mem::Resolve({slot,generation,0})!=body)return log.Reject(top?"page identity changed":"stack identity changed");
         return true;
     }
-    static bool OnlyResults(Id slot){
+    static bool OnlyResults(Id slot,const BoardObservation& observed){
         // Retail Process::FirstChild/NextSibling read +30/+38 on the process
         // handle. Include inactive children skipped by the visible-page iterator.
         Id child{};
@@ -123,8 +123,10 @@ struct Hud {
             if(!mem::Read(body+0xc0,sid))return sampleReader.Reject("child name unreadable");
             if(!mem::Read(body+0xc,flags))return sampleReader.Reject("child flags unreadable");
             if(!(flags&1)&&sid!=ScorePage&&sid!=Background&&
-               reinterpret_cast<Id(__fastcall*)(Id)>(mem::game+native_join::pin::PageCast.rva)(body))
+               reinterpret_cast<Id(__fastcall*)(Id)>(mem::game+native_join::pin::PageCast.rva)(body)){
+                blockingPages.Observe(observed.tick,{observed.encounter,observed.top,sid},0);
                 return sampleReader.Reject("other page on stack");
+            }
             if(!mem::Read(child+0x38,child))return sampleReader.Reject("next child unreadable");
         }
         return !child||sampleReader.Reject("child limit");
@@ -157,7 +159,7 @@ struct Hud {
             if(!cardState)return log.Reject("tutorial state missing");
             if(!Bool(retail::Boolean,{Sid("showing-tutorial"),Cards},f.tutorialShowing))return log.Reject("tutorial flag unreadable");
         }
-        if(!OnlyResults(stack.slot))return false;
+        if(!OnlyResults(stack.slot,o))return false;
         f.transition=o.pending!=0;f.paused=mem::Paused();f.scoreTop=o.top==ScorePage;f.backgroundTop=o.top==Background;f.emptyTop=!o.top;
         f.tutorialRequest=tutorialFor.load()==token;f.cardsSettled=cardState==Sid("tutorial-pause-cards-completed");
         const auto focused=mem::FocusedWidget();

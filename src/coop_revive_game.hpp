@@ -18,14 +18,14 @@ inline void RecordInput(std::uint64_t now,const coop_revive_play::Seats& s,const
                         std::uint64_t episode,bool drawn){
     const int band=!std::isfinite(s.metres)||s.metres<0?-1:s.metres<=coop_revive::StartMetres?0:s.metres<=coop_revive::KeepMetres?1:2;
     helperInputs.Observe(now,{v.binding,episode,v.rescueAttempt,s.inputSource,s.gotPress,s.mappedPress,s.gotHold,
-        s.mappedHold,s.keyLatch,s.padLatch,s.interactHeld,v.releaseToRetry,v.awaitingReply,v.helping,v.canOffer,drawn,band},s.metres);
+        s.mappedHold,s.keyLatch,s.padLatch,s.interactHeld,v.retryPending,v.awaitingReply,v.helping,v.canOffer,drawn,band},s.metres);
 }
 inline void WriteHelperInputs(std::ostream& out){
     helperInputs.Write(out,[](auto& o,const HelperInput& s,float metres){
         o<<",\"binding\":"<<s.binding<<",\"episode\":"<<s.episode<<",\"acceptedAttempt\":"<<s.attempt
          <<",\"source\":\""<<s.source<<"\",\"readPress\":"<<s.gotPress<<",\"press\":"<<s.press
          <<",\"readHold\":"<<s.gotHold<<",\"hold\":"<<s.hold<<",\"keyLatched\":"<<s.keyboard
-         <<",\"padLatched\":"<<s.pad<<",\"effectiveHeld\":"<<s.held<<",\"releaseHint\":"<<s.latched
+         <<",\"padLatched\":"<<s.pad<<",\"effectiveHeld\":"<<s.held<<",\"retryPending\":"<<s.latched
          <<",\"pendingHint\":"<<s.pending<<",\"accepted\":"<<s.accepted<<",\"offerHint\":"<<s.offer
          <<",\"widgetSubmitted\":"<<s.drawn<<",\"firstMetres\":";
         if(std::isfinite(metres)&&metres>=0)o<<metres;else o<<"null";

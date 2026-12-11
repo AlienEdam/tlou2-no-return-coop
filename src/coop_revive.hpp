@@ -18,7 +18,7 @@ inline constexpr unsigned EpisodeWindow(Id episode){
 struct View {
     bool armed{},negotiated{},localDown{},remoteDown{},helping{},beingHelped{},restorePending{},terminal{};
     bool canOffer{},releaseToRetry{},awaitingReply{};
-    bool detached{},patientRestoring{};
+    bool detached{},patientRestoring{},retryPending{};
     Id binding{},localEpisode{},remoteEpisode{},localRescuedEpisode{},remoteRescuedEpisode{},firstPatientBinding{};
     std::uint32_t run{},encounter{};
     Id rescueAttempt{};
@@ -73,7 +73,7 @@ class Channel {
     float metres_=-1.f;
     Vote vote_{};
     Verdict verdict_{};
-    bool capable_{},online_{},dirty_{},everPaired_{},releaseButton_{},terminal_{},detached_{};
+    bool capable_{},online_{},dirty_{},everPaired_{},retryNeedsOffer_{},terminal_{},detached_{};
     std::uint32_t closedRun_{},closedEncounter_{};
     Id closedHostBoot_{},closedGuestBoot_{};
 
@@ -100,7 +100,7 @@ class Channel {
     }
     void StopPatient(bool block,const char* reason="binding-change",Id now=0){
         if(block&&patientGesture_)blockedGesture_=patientGesture_;
-        if(patientGesture_){attempts_.Add(room_,true,now?now:frameAt_,owner_.episode,patientGesture_,progress_,reason);dirty_=true;}
+        if(patientGesture_){attempts_.Add(room_,true,now?now:frameAt_,owner_.episode,patientGesture_,progress_,reason,now?UnavailableAt(now):nullptr);dirty_=true;}
         patientGesture_=patientStart_=patientFrame_=0;progress_=0;rescueClock_={};
     }
     void ChangeVote(Vote v,Verdict decision,Id now){
@@ -120,7 +120,7 @@ class Channel {
         if(keepOwner&&Committed())terminal_=true;
         else if(!keepOwner)terminal_=false;
         vote_=Vote::None;verdict_={};voteAt_=receiptSent_=0;
-        nextSend_=frameAt_=lastNearFrame_=0;metres_=-1.f;releaseButton_=false;dirty_=true;
+        nextSend_=frameAt_=lastNearFrame_=0;metres_=-1.f;retryNeedsOffer_=false;dirty_=true;
     }
     void DetachOwner(){
         if(!binding_||(!terminal_&&!Committed()&&owner_.phase==Phase::Standing)){BindRoom({},false);return;}
@@ -189,6 +189,18 @@ class Channel {
         if(LocalObservationAge(now,peerAt_)>HoldFrameMs)return "helper-packet-gap";
         return nullptr;
     }
+    const char* UnavailableAt(Id now)const{
+        if(!capable_)return "local capability";
+        if(!binding_)return "local binding";
+        if(!online_)return "local link";
+        if(!room_.Ready(now))return "room";
+        if(!lastNearFrame_||LocalObservationAge(now,lastNearFrame_)>FrameMs)return "local pose frame";
+        if(!peerAt_||LocalObservationAge(now,peerAt_)>PeerMs)return "peer packet";
+        if(!echoAt_||LocalObservationAge(now,echoAt_)>EchoMs)return "peer echo";
+        if(peer_.echoBinding!=binding_)return "peer binding";
+        if(!peer_.ready)return "peer capability";
+        return nullptr;
+    }
     bool HelpContinues(Id now)const{return !PatientStopReason(now);}
     bool PatientOffers(Id now)const{
         return owner_.phase==Phase::Down&&!Committed()&&!terminal_&&Live(now)&&
@@ -221,18 +233,22 @@ class Channel {
         if(owner_.phase==Phase::Exhausted&&Elapsed(now,owner_.outAt,TerminalRetryMs)>=TerminalRetryMs)terminal_=true;
     }
     void HelperFrame(Id now,bool pressed,bool continuous,std::uint16_t visualChoice){
-        if(!pressed)releaseButton_=false;
-        if(!pressed||releaseButton_||terminal_||Committed()||!Live(now)||
+        if(!pressed)retryNeedsOffer_=false;
+        if(!pressed||terminal_||Committed()||!Live(now)||
            owner_.phase!=Phase::Standing||peer_.phase!=Phase::Down){
-            if(pressed&&helpTarget_)releaseButton_=true;
+            if(pressed&&helpTarget_)retryNeedsOffer_=true;
             StopHelp(!pressed?"released":peer_.phase!=Phase::Down?"patient-left-downed":"helper-unavailable",now);return;
         }
         if(helpTarget_&&(!continuous||!Near(KeepMetres)||helpTarget_!=peer_.episode)){
             StopHelp(!continuous?"helper-frame-gap":!Near(KeepMetres)?"helper-out-of-range":"changed-episode",now);
-            releaseButton_=true;return;
+            retryNeedsOffer_=true;return;
         }
         if(!helpTarget_){
             if(!Near(StartMetres)||nextGesture_>=MaxAttemptSequence)return;
+            // The patient fences the old gesture after an interruption. A current
+            // offer and a fresh physical hold can start a new five-second clock.
+            if(retryNeedsOffer_&&(!peer_.offer||LocalObservationAge(now,peerAt_)>HoldFrameMs))return;
+            retryNeedsOffer_=false;
             helpTarget_=peer_.episode;gesture_=MakeAttempt(++nextGesture_,visualChoice);helpStart_=now;dirty_=true;
             attempts_.Add(room_,false,now,helpTarget_,gesture_,0,"hold-started");
         }
@@ -299,9 +315,9 @@ class Channel {
                             LocalObservationAge(now,frameAt_)<=HoldFrameMs&&LocalObservationAge(now,peerAt_)<=HoldFrameMs;
         v.helping=liveHelper&&ReplyForAttempt(HelpReply::Accepted)&&Near(KeepMetres)&&
                   LocalObservationAge(now,frameAt_)<=HoldFrameMs&&LocalObservationAge(now,peerAt_)<=HoldFrameMs;
-        v.awaitingReply=canReach&&helpTarget_&&!v.helping&&!releaseButton_;
-        v.canOffer=canReach&&!helpTarget_&&!releaseButton_;
-        v.releaseToRetry=canReach&&releaseButton_;
+        v.awaitingReply=canReach&&helpTarget_&&!v.helping&&!retryNeedsOffer_;
+        v.canOffer=canReach&&!helpTarget_;
+        v.retryPending=retryNeedsOffer_&&peer_.phase==Phase::Down;
         v.beingHelped=patientGesture_&&HelpContinues(now)&&!terminal_;
         v.rescueAttempt=v.beingHelped?patientGesture_:v.helping?gesture_:0;
         v.restorePending=!terminal_&&owner_.phase==Phase::Restoring;
@@ -362,7 +378,7 @@ class Channel {
                (d.episode==peer_.episode&&peer_.phase==Phase::Restoring&&d.phase==Phase::Down))return false;
             if(d.ready&&LocalReady(now))everPaired_=true;
             peer_=d;peerAt_=now;echoAt_=stamp.at;
-            if(ReplyForAttempt(HelpReply::Cancelled)){StopHelp("patient-cancelled",now);releaseButton_=true;}
+            if(ReplyForAttempt(HelpReply::Cancelled)){StopHelp("patient-cancelled",now);retryNeedsOffer_=true;}
         }
         peerSerial_=d.serial;
         Advance(now);return true;
@@ -464,7 +480,7 @@ public:
     }
     void InterruptHelp(Id now,Id binding=0){
         std::lock_guard guard(mutex_);Advance(now);
-        if(Bound(binding)&&helpTarget_){StopHelp("helper-damaged",now);releaseButton_=true;}
+        if(Bound(binding)&&helpTarget_){StopHelp("helper-damaged",now);retryNeedsOffer_=true;}
     }
     template<class Restore> bool ApplyRestore(Id now,Id episode,Id binding,Restore&& restore){
         std::lock_guard guard(mutex_);Advance(now);

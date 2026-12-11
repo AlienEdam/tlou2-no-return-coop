@@ -1126,7 +1126,8 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="engaged-contact-checks"){engaged_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="interaction-checks"){
             nr_enemy::Signer signer(encounter_join::Digest{});
-            r256_revive_attempt_tests::Run([&](auto bytes){return signer.Mac(bytes);});
+            auto sign=[&](auto bytes){return signer.Mac(bytes);};
+            r256_revive_attempt_tests::Run(sign);r249_revive_transport_tests::Run(sign);
             grapple_rescue_tests::HostPress();failed_results_tests::RunCases();r221_tests::Run();
             interaction_history_tests::Run();return 0;
         }

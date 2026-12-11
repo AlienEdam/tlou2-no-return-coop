@@ -69,6 +69,7 @@ struct TraceRow {
 struct PressSample {
     Id scope{},edge{},grab{},pending{},sampleMs{},ordinal{};
     const char* source{};
+    Reach displayedStock{Reach::Unmeasured};
     bool operator==(const PressSample&)const=default;
 };
 inline interaction_history::History<PressSample,std::optional<Pose>> pressSamples;
@@ -97,7 +98,7 @@ inline void WriteHostReads(std::ostream& out){
 inline void WritePressSamples(std::ostream& out){
     pressSamples.Write(out,[](auto& o,const PressSample& p,const std::optional<Pose>& pose){
         o<<",\"scope\":"<<p.scope<<",\"edge\":"<<p.edge<<",\"grab\":"<<p.grab<<",\"pendingPress\":"<<p.pending
-         <<",\"ordinal\":"<<p.ordinal<<",\"offerMs\":"<<p.sampleMs<<",\"source\":\""<<p.source<<"\",\"signedHelperPosition\":";
+         <<",\"displayedStockReach\":"<<static_cast<unsigned>(p.displayedStock)<<",\"ordinal\":"<<p.ordinal<<",\"offerMs\":"<<p.sampleMs<<",\"source\":\""<<p.source<<"\",\"signedHelperPosition\":";
         if(pose)o<<'['<<pose->position[0]<<','<<pose->position[1]<<','<<pose->position[2]<<']';else o<<"null";
     });
 }
