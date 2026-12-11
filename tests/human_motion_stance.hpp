@@ -57,7 +57,7 @@ inline void Controls(){
     dying.key={1,2,3,4,5,0};dying.paired=dying.alive=dying.peerKilled=true;dying.peerId=6;
     auto& body=hostState.body;body.key=dying.key;body.peer=6;body.handle=77;body.generation=8;
     Check(en::host_root::DeathHandoff(body,dying),"same-life signed host death retains the living receiver");
-    auto endpoint=sample;endpoint.sequence++;endpoint.captured=endpoint.received=120000;endpoint.pose.position[0]=3;
+    auto endpoint=sample;endpoint.sequence++;endpoint.captured=120000;endpoint.received=120000;endpoint.pose.position[0]=3;
     Check(hostState.stream.Push(endpoint),"terminal host measurement");
     auto final=en::host_root::Select(hostState,80,motion::Owner::Ordinary,true,122000,122000,true);
     Check(final.Ready()&&final.pose==endpoint.pose&&!hostState.timedFrame,"final native handoff uses host endpoint over held living clip");
