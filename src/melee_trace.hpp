@@ -16,7 +16,7 @@ using H=std::uint16_t;
 inline constexpr U Magic=0x3135323254524d4eULL;
 inline constexpr unsigned Schema=2, ProtectedCount=16384, DetailCount=6144, PoseCount=8192, ControlCount=22528;
 enum Event : H {Room=1, Stage, Roles, Order, Route, Binding, Descriptor, Inputs, Layer, Ticket, Wound, Decision,
-    Geometry, Ordinary, Detail, CaseCount, Timebase, Writer, Reference, ActorLife, PoseWindow, SourceWound,
+    Geometry, Ordinary, Detail, CaseCount, Timebase, Writer, Reference, ActorLife, PoseWindow, SourceWound, SelectedFacing,
     Enter=128, Exit=256};
 enum ControlEvent : H {ControlSend=1,ControlAccept,ControlReject,ControlDuplicate,ResetRequest,ResetApply,
     ScopeChange,SocketError,Movement,Worker,Lease,OptionRead,BracketSend,BracketReceive,BracketAck,Expiry,Pair,EndRoom};

@@ -1,5 +1,7 @@
 # Status
 
+A human finisher replayed the same ordered clips on both PCs with a 173.5-degree victim facing difference on the first completed draw. The melee trace records the ordered rig and descriptor headings at selection. For human stock returns, compare constructorInputYawDeg with the entry inputs and the first drawn roles. The contributing writer and a correction remain open.
+
 The physical inventory trace records stock brick and bottle quantities, live item handles, the long-holster unlock and local slot assignments across travel. Compare both seats through an upgrade and a failed pickup. Assault supply-drop contents have a local ownership path for updated peers. Opening and collection on both PCs await play validation.
 
 When both seats enable EngagedNoInterrupt, the host assigns each signed infected fight to its engaged player. Other-player melee damage remains active. A stock killing finisher can take over, and shooting or hitting a grabber still reaches the stock grab-release path. The LAN archive contains five opposing signed-action overlaps across 66 player contact episodes. Stock reaction and bystander gate samples now record the local decision, target and window expiry. Interrupt prevention remains open in play.

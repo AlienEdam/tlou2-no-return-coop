@@ -37,11 +37,18 @@ inline int SelectedSubject(U descriptor){
     }
     return -1;
 }
+inline void (*selectedFacing)(const Call&,U,U,U){};
 inline void Chosen(const Call& c,U out){
     if(!c.id||!out)return;
     U definition{},move{};std::array<Handle,2> h{};
-    if(Argument(out,definition)&&Argument(definition,move)&&Argument(out+8,h))
+    if(Argument(out,definition)&&Argument(definition,move)&&Argument(out+8,h)){
         c.Data(Descriptor,move,definition,h[0].slot,h[1].slot,Pack(h[0].generation,h[1].generation),1);
+        if(selectedFacing&&(c.tap==Commit||c.tap==AiCommit||c.tap==AutoCommit||c.tap==ScriptCommit)){
+            ErrorState preserve;
+            Charge cost(frames.load());
+            selectedFacing(c,out,definition,move);
+        }
+    }
 }
 inline void SearchInputs(const Call& c,U params){
     if(!c.id||!params)return;

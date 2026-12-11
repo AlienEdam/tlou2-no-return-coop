@@ -324,6 +324,8 @@ inline void Run(const char* dest){
     hm::Batch before;hm::journal.Take(before);
     const auto returned=std::find_if(before.actions.begin(),before.actions.end(),[](const auto& r){return r.event==hm::Event::Returned;});
     Check(returned!=before.actions.end()&&returned->roles[0].allocation==action&&!returned->roles[1].allocation,"second role still empty at return");
+    Check(returned->constructorYaw&&(*returned->constructorYaw)[0]==0.f&&(*returned->constructorYaw)[1]==0.f,
+          "observed both forwarded descriptor headings");
     unsigned clips{};
     for(const auto& r:before.actions)if(r.event==hm::Event::Clip){
         const unsigned i=r.actor==f->bodies[0]?0:1;
