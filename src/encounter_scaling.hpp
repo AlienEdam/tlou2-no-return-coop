@@ -14,15 +14,16 @@ using encounter_start::Sid;
 struct Settings {
     unsigned capture{1},assault{1},cap{1},boss{1};
     float rate{1};
+    unsigned holdout{1};
     bool operator==(const Settings&) const=default;
     bool Valid() const {
-        for(auto n:{capture,assault,cap,boss})if(n<1||n>8)return false;
+        for(auto n:{capture,assault,cap,boss,holdout})if(n<1||n>8)return false;
         return std::isfinite(rate)&&rate>=.25f&&rate<=8.f;
     }
 };
 #include "encounter_settings_history.inl"
-inline constexpr Settings Defaults{2,2,2,2,2};
-inline constexpr std::array<std::string_view,5> Keys{"CaptureEnemies","AssaultEnemiesPerWave","HuntedSpawnRate","HuntedActiveEnemyCap","BossHealth"};
+inline constexpr Settings Defaults{2,2,2,2,2,2};
+inline constexpr std::array<std::string_view,6> Keys{"CaptureEnemies","AssaultEnemiesPerWave","HuntedSpawnRate","HuntedActiveEnemyCap","BossHealth","HoldoutEnemiesPerWave"};
 inline std::string_view Trim(std::string_view s){
     auto first=s.find_first_not_of(" \t\r\n");
     return first==s.npos?std::string_view{}:s.substr(first,s.find_last_not_of(" \t\r\n")-first+1);
@@ -54,7 +55,7 @@ inline Settings Parse(std::istream& in){
             const auto parsed=value.empty()?std::from_chars_result{}:std::from_chars(value.data(),end,number,std::chars_format::fixed);
             result.rate=parsed.ptr==end&&!value.empty()&&parsed.ec==std::errc{}&&number>=.25&&number<=8?static_cast<float>(number):2.f;
         }else{
-            unsigned* fields[]{&result.capture,&result.assault,nullptr,&result.cap,&result.boss};
+            unsigned* fields[]{&result.capture,&result.assault,nullptr,&result.cap,&result.boss,&result.holdout};
             for(unsigned i=0;i<Keys.size();++i)if(fields[i]&&SameName(key,Keys[i])){
                 unsigned n{};const auto parsed=value.empty()?std::from_chars_result{}:std::from_chars(value.data(),end,n);
                 *fields[i]=!value.empty()&&parsed.ptr==end&&parsed.ec==std::errc{}&&n>=1&&n<=8?n:2;
@@ -64,11 +65,22 @@ inline Settings Parse(std::istream& in){
     return result;
 }
 inline Id Pack(Settings s){
-    return s.capture|(Id{s.assault}<<4)|(Id{s.cap}<<8)|(Id{s.boss}<<12)|(Id{std::bit_cast<std::uint32_t>(s.rate)}<<16);
+    return s.capture|(Id{s.assault}<<4)|(Id{s.cap}<<8)|(Id{s.boss}<<12)|(Id{std::bit_cast<std::uint32_t>(s.rate)}<<16)
+           |(Id{s.holdout-1}<<48);
 }
 inline Settings Unpack(Id n){
     return {unsigned(n&15),unsigned((n>>4)&15),unsigned((n>>8)&15),unsigned((n>>12)&15),
-            std::bit_cast<float>(static_cast<std::uint32_t>(n>>16))};
+            std::bit_cast<float>(static_cast<std::uint32_t>(n>>16)),1u+unsigned((n>>48)&7)};
+}
+inline unsigned RowWidth(Settings settings,Id mode,bool active){
+    if(!active)return 0;
+    switch(mode){
+    case 0:return settings.assault>1?settings.assault:0;
+    case 1:return settings.cap!=1||settings.rate!=1?1u:0u;
+    case 2:return settings.holdout>1?settings.holdout:0;
+    case 3:return settings.capture>1?settings.capture:0;
+    default:return 0;
+    }
 }
 struct RosterSize {unsigned total{};bool capped{};};
 inline RosterSize Size(unsigned originals,unsigned factor,unsigned used){
@@ -145,7 +157,7 @@ inline constexpr unsigned HuntedRule=1,ResetRule=2,RosterRule=4;
 inline std::atomic<unsigned> blockedManagers{};
 inline std::atomic<Id> activeRuleScope{},observedRuleMode{};
 inline void ObserveMode(Id scope,unsigned mode){
-    if(scope&&scope<=UINT64_MAX/8&&(mode==0||mode==1||mode==3||mode==4))
+    if(scope&&scope<=UINT64_MAX/8&&mode<=4)
         observedRuleMode.store(scope*8+mode+1,std::memory_order_release);
 }
 inline bool CanApplyRules(){
@@ -155,7 +167,7 @@ inline bool CanApplyRules(){
     if(!scope||seen/8!=scope)return false;
     switch(seen%8){
     case 2:return !(failures&(HuntedRule|ResetRule|RosterRule)); // Hunted
-    case 1:case 4:return !(failures&(ResetRule|RosterRule)); // Assault or Capture
+    case 1:case 3:case 4:return !(failures&(ResetRule|RosterRule)); // Assault, Holdout or Capture
     case 5:return !(failures&~HuntedRule); // Boss encounter
     default:return false;
     }
@@ -202,6 +214,7 @@ inline void RecordAdmission(Admission a){
 inline void Json(std::ostream& out,Id now){
     const auto s=effective.At(now);
     out<<"{\"CaptureEnemies\":"<<s.capture<<",\"AssaultEnemiesPerWave\":"<<s.assault
+       <<",\"HoldoutEnemiesPerWave\":"<<s.holdout
        <<",\"HuntedSpawnRate\":"<<s.rate<<",\"HuntedActiveEnemyCap\":"<<s.cap<<",\"BossHealth\":"<<s.boss
        <<",\"cappedGroups\":"<<cappedGroups.load()<<",\"lastCappedRequest\":"<<lastRequested.load()
        <<",\"lastCappedTotal\":"<<lastAllowed.load()<<",\"refusedSchemas\":"<<overlayRefusals.load();

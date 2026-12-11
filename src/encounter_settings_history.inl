@@ -11,8 +11,8 @@ struct ExchangeEvidence {
     std::array<PhaseSample,3> phases{};
     Settings hostValues{};bool hostKnown{};
 };
-enum class Consumer : unsigned {Capture,Assault,Rate,Cap,Clock,Boss,Count};
-inline constexpr std::array consumerNames{"captureGroup","assaultWave","huntedRate","huntedActiveCap","reinforcementTick","bossHealth"};
+enum class Consumer : unsigned {Capture,Assault,Rate,Cap,Clock,Boss,Holdout,Count};
+inline constexpr std::array consumerNames{"captureGroup","assaultWave","huntedRate","huntedActiveCap","reinforcementTick","bossHealth","holdoutWave"};
 struct Consumption {
     Id first{},last{},lastScaled{},reads{};
     double firstFactor{},factor{},input{},result{},scaledFactor{},scaledInput{},scaledResult{};
@@ -29,6 +29,7 @@ struct SettingsRecord {
 };
 inline void WriteSettings(std::ostream& out,Settings s){
     out<<"{\"CaptureEnemies\":"<<s.capture<<",\"AssaultEnemiesPerWave\":"<<s.assault
+       <<",\"HoldoutEnemiesPerWave\":"<<s.holdout
        <<",\"HuntedSpawnRate\":"<<s.rate<<",\"HuntedActiveEnemyCap\":"<<s.cap<<",\"BossHealth\":"<<s.boss<<'}';
 }
 class EncounterHistory {

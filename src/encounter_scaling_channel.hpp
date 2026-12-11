@@ -13,7 +13,10 @@ class Channel {
     Pair pair_{};
     Settings chosen_{};
     Id sent_{},seen_{},received_{},lastSend_{},agreedAt_{};
-    bool offered_{},echoed_{};
+    bool offered_{},echoed_{},peerHoldout_{};
+    // An upgraded guest reserves the high bit of its signed, monotonic echo sequence
+    // throughout this boot. Older hosts accept that sequence as an opaque watermark.
+    static constexpr Id HoldoutEchoCapability=Id{1}<<63;
     Id repliedTo_{},peerBoot_{};
     bool localCap_{true},peerCap_{};
     const char* admission_{"no pairing"};
@@ -38,7 +41,9 @@ public:
             !session.RulesId()||session.RulesId()!=session.PeerRulesId()?"rules differ":"eligible";
         const bool ready=admitted&&!practice&&session.PeerPresent(now)&&!session.SameRole()&&capable&&peerCap_&&
             session.RulesId()&&session.RulesId()==session.PeerRulesId();
-        Link(ready?Pair{host?session.Boot():session.PeerBoot(),host?session.PeerBoot():session.Boot(),session.RulesId(),host}:Pair{},local);
+        auto negotiated=local;
+        if(!peerHoldout_)negotiated.holdout=1;
+        Link(ready?Pair{host?session.Boot():session.PeerBoot(),host?session.PeerBoot():session.Boot(),session.RulesId(),host}:Pair{},negotiated);
         if(host){exchange_.hostValues=local;exchange_.hostKnown=true;}
     }
     void Record(EncounterHistory& journal,EncounterKey key,bool host,Id now)const{
@@ -62,7 +67,7 @@ public:
         unsigned at{};
         auto put=[&](Id n,unsigned count){for(unsigned i=0;i<count;++i)wire[at++]=static_cast<std::uint8_t>(n>>(8*i));};
         put(Magic,4);put(phase,4);
-        put(pair_.host,8);put(pair_.guest,8);put(pair_.rules,8);put(++sent_,8);put(Pack(chosen_),8);
+        put(pair_.host,8);put(pair_.guest,8);put(pair_.rules,8);put(++sent_|(pair_.localHost?0:HoldoutEchoCapability),8);put(Pack(chosen_),8);
         auto mac=signer.ExtensionMac(std::span(wire).first(Bytes));
         std::copy(mac.begin(),mac.end(),wire.begin()+Bytes);
         lastSend_=now;
@@ -88,6 +93,7 @@ public:
             if(s!=chosen_)agreedAt_=0;
             offered_=true;echoed_=false;
         }else agreedAt_=now;
+        if(phase==2&&(seq&HoldoutEchoCapability))peerHoldout_=true;
         seen_=seq;received_=now;chosen_=s;
         exchange_.hostValues=s;exchange_.hostKnown=true;exchange_.phases[phase-1].Note(now,s,pair_.rules);
         return true;

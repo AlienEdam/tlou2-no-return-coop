@@ -568,3 +568,6 @@ PASS r375 physical guest poll consumes a signed grab press without enqueuing or 
 PASS r375 recorded runner shot 8 and its first same-life notice settle one host death and preserve the guest death
 PASS r377 permanent partner probe and five optional velocity sites with all traces on
 PASS r377 permanent partner probe and five optional velocity sites with all traces off
+PASS r381 Holdout row factors, capacity inputs, defaults and manager guards
+PASS r381 signed Holdout capability, legacy offer, agreement and expiry
+PASS r381 compiled Holdout authored rows, remaining capacity and lease loss

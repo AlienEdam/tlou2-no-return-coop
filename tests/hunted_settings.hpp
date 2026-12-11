@@ -30,8 +30,8 @@ inline void Run(){
     es::blockedManagers=0;es::activeRuleScope=0;
     ej::Digest secret{};secret[0]=27;ej::Signer signer(secret);
     for(bool swap:{false,true}){
-        const es::Settings pcA=encounter_scaling_tests::Parse("[Encounters]\nHuntedSpawnRate=1\nHuntedActiveEnemyCap=1\nBossHealth=3");
-        const es::Settings pcB=encounter_scaling_tests::Parse("[Encounters]\nHuntedSpawnRate=2\nHuntedActiveEnemyCap=2\nCaptureEnemies=5");
+        const es::Settings pcA=encounter_scaling_tests::Parse("[Encounters]\nHoldoutEnemiesPerWave=1\nHuntedSpawnRate=1\nHuntedActiveEnemyCap=1\nBossHealth=3");
+        const es::Settings pcB=encounter_scaling_tests::Parse("[Encounters]\nHoldoutEnemiesPerWave=1\nHuntedSpawnRate=2\nHuntedActiveEnemyCap=2\nCaptureEnemies=5");
         Seat host(true,swap?702:701,swap?pcB:pcA),guest(false,swap?701:702,swap?pcA:pcB);
         const auto chosen=host.configured;
         std::vector<std::uint8_t> wire,oldConfirm;
@@ -90,6 +90,41 @@ inline void Run(){
             std::cout<<"Offline Hunted settings {\"swapped\":"<<swap<<",\"localHost\":"<<(seat==&host)<<snapshot.str()<<"}\n";
         }
     }
+    Seat host(true,901,es::Defaults),guest(false,902,es::Settings{});
+    ej::Digest key{};ej::Signer mac(key);
+    host.session.OfferRules(31);
+    host.Hello(guest,mac,10);guest.Hello(host,mac,10);
+    Check(guest.session.AcceptRules(901,902,31),"Holdout run rules");
+    guest.Hello(host,mac,1100);host.Hello(guest,mac,1100);
+    auto deliver=[&](Seat& from,Seat& to,Id now){
+        from.Update(now);to.Update(now);
+        bool sent=false;from.channel.SendDue(mac,now,[&](auto wire){
+            sent=to.channel.Receive(mac,wire,now);
+        });Check(sent,"Holdout signed exchange");
+    };
+    deliver(host,guest,1110);
+    auto legacyHost=host.channel;
+    auto echoSender=guest.channel;
+    echoSender.SendDue(mac,1120,[&](auto bytes){
+        // r377 uses the same signed payload with an ordinary, unflagged sequence.
+        bytes[39]&=0x7f;
+        auto tag=mac.ExtensionMac(std::span(bytes).first(es::Channel::Bytes));
+        std::copy(tag.begin(),tag.end(),bytes.begin()+es::Channel::Bytes);
+        legacyHost.Receive(mac,bytes,1120);
+        bytes[39]|=0x80;
+        legacyHost.Receive(mac,bytes,1121); // Unauthenticated capability change.
+    });
+    legacyHost.Update(host.session,true,false,true,host.configured,1122);
+    auto legacyExpected=es::Defaults;legacyExpected.holdout=1;
+    Check(legacyHost.Current(1122)==legacyExpected,"legacy guest keeps the first five factors and stock Holdout");
+    deliver(guest,host,1120);
+    Check(host.channel.Current(1120).holdout==1&&host.channel.Current(1120).capture==2,
+          "first offer preserves the legacy tuple");
+    deliver(host,guest,1330);deliver(guest,host,1340);deliver(host,guest,1540);
+    Check(guest.channel.Current(1540)==es::Defaults&&host.channel.Current(1540)==es::Defaults,
+          "capable guest agrees to host Holdout factor despite different local settings");
+    Check(guest.channel.Current(3340)==es::Settings{},"expired Holdout lease restores stock");
+    std::puts("PASS r381 signed Holdout capability, legacy offer, agreement and expiry");
     std::puts("PASS r279 production signed Hello and settings exchange, lease loss, replay, reconnect and encounter evidence");
 }
 }

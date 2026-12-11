@@ -30,7 +30,7 @@ class Vm:
         self.memory = {4096: 0, 4108: 2}
         self.arrays = {11: [4, 8, 8], 12: [14, 18, 18], 13: [100, 102, 103, 104]}
         self.points = {100: (10, 2, 0), 102: (14, 3.5, 0), 103: (10, 3.51, 0), 104: (42, 2, 0)}
-        self.settings = [2, 2, 1.5, 2, 3]
+        self.settings = [2, 2, 1.5, 2, 3, 2]
         self.used = 0
         self.time = 0.0
         self.tick_due = False
@@ -50,7 +50,7 @@ class Vm:
             self.commands.append((command, values))
             if command == sid("nr-encounter-row-factor"):
                 if not self.lease: return 0
-                return {0:self.settings[1], 3:self.settings[0], 1:1}.get(values[0], 0)
+                return {0:self.settings[1], 3:self.settings[0], 2:self.settings[5], 1:1}.get(values[0], 0)
             if command == sid("nr-encounter-roster-scope"):
                 return 13
             if command == sid("nr-assault-scale-begin"):
@@ -178,7 +178,7 @@ def roster(program, mode, used=0, lose_after=100, failed_first=False):
 
 def main(directory, roster_file):
     wave = program(roster_file)
-    for mode in (0, 3):
+    for mode in (0, 2, 3):
         v = roster(wave, mode)
         assert [r for r, _, _ in v.spawned] == [14,18,18,14,18,18]
         assert [p for _, p, _ in v.spawned[:3]] == [100,104,104]
@@ -187,6 +187,12 @@ def main(directory, roster_file):
     assert len(roster(wave, 0, used=124).spawned)==4
     assert len(roster(wave, 0, used=128).spawned)==0
     assert len(roster(wave, 0, lose_after=3).spawned)==3
+    holdout=roster(wave,2,used=124)
+    assert len(holdout.spawned)==4 and len(roster(wave,2,used=128).spawned)==0
+    assert len(roster(wave,2,lose_after=3).spawned)==3
+    assert (sid("nr-assault-scale-begin"),[2]) in holdout.commands
+    assert not any(cmd==sid("nr-assault-scale-end") for cmd,_ in holdout.commands)
+    print("PASS r381 compiled Holdout authored rows, remaining capacity and lease loss")
     f=roster(wave,0,failed_first=True)
     assert f.spawned[1][1] == 102 and f.reg[26] == 102
     assert [p for _,p,_ in roster(wave,1).spawned]==[100,104,104]
