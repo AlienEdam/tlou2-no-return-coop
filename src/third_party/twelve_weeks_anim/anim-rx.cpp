@@ -789,7 +789,7 @@ uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_
                 }
                 if(!p && misses)origin[in[i + 4]]=misses->Missing(nameId,srcSkelId,Rd<uint32_t>(Rd<uintptr_t>(ctx)+SKEL_SKELID),
                                                 standalone::partner_clips::Route::Body);
-                if(!p && !partial && standalone::backpack_clips::InBodyBank(nameId,srcSkelId)){
+                if(!p && standalone::backpack_clips::InBodyBank(nameId,srcSkelId)){
                     poseUnavailable=true;
                     return 0; // Do not cache a half-evaluated inventory pose while the bank streams.
                 }
