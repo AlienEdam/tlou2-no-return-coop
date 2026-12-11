@@ -250,6 +250,10 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
                <<",\"entryBarrier\":"<<entryBarrier.Json(now)
                <<",\"partnerWait\":"<<partner_wait::counters.Json()<<",\"localBody\":"<<body_read::local.Json()
                <<",\"nativePlayerSecondary\":"<<animation::native_secondary::Status()
+               <<",\"partnerProbeGuard\":{\"limitMps\":"<<partner_velocity::ProbeSpeedLimit
+               <<",\"nonfiniteCalls\":"<<partner_velocity::nonfinite.calls.load()<<",\"nonfiniteFrames\":"<<partner_velocity::nonfinite.frames.load()
+               <<",\"overspeedCalls\":"<<partner_velocity::overspeed.calls.load()<<",\"overspeedFrames\":"<<partner_velocity::overspeed.frames.load()
+               <<",\"writerTrace\":"<<(partner_velocity::enabled.load()?"true":"false")<<'}'
                <<",\"playerMovement\":"<<animation::MovementStatus()<<",\"enemies\":"<<enemies::Status()
                <<",\"guestEnemyHits\":"<<guest_combat::Status()<<",\"meleeContacts\":"<<r17_contact::Status()
                <<",\"guestOffGuard\":"<<r20_off_guard::Status()

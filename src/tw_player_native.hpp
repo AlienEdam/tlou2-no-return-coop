@@ -125,6 +125,7 @@ inline void CommitNext(const std::shared_ptr<const PublicSession>& session,const
 }
 inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     std::lock_guard guard(renderLock);
+    partner_velocity::nativeFrame.store(frameNumber,std::memory_order_relaxed);
     static tw_trace::ContactSampleWindow contactSamples;
     tw_player_root_owner::PreviousPlacement priorPlacement;
     r97_players::FrameStart();

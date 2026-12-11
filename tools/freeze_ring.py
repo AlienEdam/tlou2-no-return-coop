@@ -88,7 +88,7 @@ def decode(path, catalog=None):
         vectors = ("previous","requested","readback","velocity","rayStart")
         keys = scalars+tuple(f"{v}{n}" for v in vectors for n in range(3))+("squared","limit")
         events = ("birth","retired","root-submit","root-readback","commit-before","commit-after",
-                  "writer-before","writer-after","probe")
+                  "writer-before","writer-after","probe","guard")
         velocity_rows = ring(process_end+6,256,keys)
         def floating(raw):
             value = struct.unpack("<f",struct.pack("<I",raw & 0xffffffff))[0]
@@ -96,6 +96,11 @@ def decode(path, catalog=None):
         for row in velocity_rows["rows"]:
             row["event"] = events[row["event"]]
             row["siteModule"] = "retail" if row["siteRva"] else None
+            if row["event"] in ("writer-before","writer-after"):
+                row["writer"] = {0x1d36386:"controller reset",0x1d379f4:"velocity assignment",
+                                 0x1d37a3e:"adjusted velocity",0x1d37a55:"direct adjustment"}.get(row["siteRva"],"unknown")
+            if row["event"]=="guard":
+                row["guardReason"] = {1:"nonfinite",2:"overspeed"}.get(row["reason"],"unknown")
             module = row["callerModule"]
             if module > 2:
                 row["callerModuleBase"] = module

@@ -64,7 +64,7 @@ NrVelocityProbe PROC FRAME
     mov rcx,rbx
     lea rdx,[rsp+88h+8+190h]
     lea r8,[rsp+88h+8+1e0h]
-    movaps xmm3,xmm8
+    movaps xmm3,xmm9
     call NrVelocityRay
     RestoreArguments
     add rsp,88h

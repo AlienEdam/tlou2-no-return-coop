@@ -344,6 +344,7 @@ static void PartnerWaitDiagnostics() {
 #include "tw_root_owner.hpp"
 #include "player_traversal.hpp"
 #include "tw_ingress.hpp"
+#include "partner_probe_delay.hpp"
 #include "tw_player_animation.hpp"
 #include "aim_face_assets.hpp"
 #include "aim_face_replay.hpp"
@@ -466,7 +467,7 @@ static void Units() {
     ArchivedArchetypes();
     r59_host_death_tests::Units();
     r34_weapon_tests::Units();
-    r35_bullet_tests::Units();TestTwelveWeeksMovement();tw_channel_tests::Units();tw_ingress_tests::Units();
+    r35_bullet_tests::Units();TestTwelveWeeksMovement();tw_channel_tests::Units();tw_ingress_tests::Units();partner_probe_delay_tests::Units();
     tw_player_animation_tests::Units();TestTwelveWeeksFramePhase();
     TestPartnerAimFace();
     tw_player_locator_tests::Units();tw_player_trace_tests::Units();tw_root_commit_tests::Units();tw_root_owner_tests::Units();
@@ -1106,6 +1107,9 @@ static void CombinedReplay(const std::filesystem::path& ini){
 int main(int argc,char** argv){
     ArchivedArchetypes();
     try {
+        if(argc==4&&std::string_view(argv[1])=="partner-delay"){
+            std::ofstream receipt(argv[3]);partner_probe_delay_tests::Run(argv[2],&receipt);return receipt.good()?0:1;
+        }
         if(argc==4&&std::string_view(argv[1])=="hit-visual-replay"){r356_tests::Archive(argv[2],argv[3]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="hit-visual-checks"){r356_tests::Run();attached_wound_tests::Run();return 0;}
         if(argc==4&&std::string_view(argv[1])=="combined-writer"){combined_writer_tests::Run(std::string_view(argv[2])=="human",argv[3]);return 0;}
