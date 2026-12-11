@@ -2,6 +2,13 @@ No Return Standalone @VERSION@
 
 Two-PC online co-op for No Return in The Last of Us Part II Remastered, PC version 1.6.10721.105.
 
+In NoReturnCoopEncounters.ini, the host can set HoldoutEnemiesPerWave under
+[Encounters] to a whole number from 1 to 8. A missing or invalid value uses 2.
+Each eligible authored wave row repeats up to that factor within the remaining
+128-slot encounter roster. Use 1 for stock counts. Both players need Holdout
+scaling support. Preparation time, reinforcement timing and the kill goal stay
+under the Holdout controller.
+
 The partner's ground check now limits extreme speeds that caused crashes, and both
 PCs record missing partner animations. Three optional switches default to 0. Set
 PartnerClipResolve=1 to retry a missing animation on the partner. Set RescueHostDecides=1

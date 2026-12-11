@@ -13,11 +13,11 @@ inline es::Settings Parse(std::string text){std::istringstream in(text);return e
 inline void Units(){
     const auto chosen=Parse("\xef\xbb\xbf[encounters]\r\ncaptureenemies=8 ; guards\r\nAssaultEnemiesPerWave=3\n"
         "HuntedSpawnRate=1.5 # reinforcements\nBossHealth=1\n[Else]\nHuntedActiveEnemyCap=8\n");
-    Check(chosen==es::Settings{8,3,2,1,1.5f}&&Parse("")==es::Defaults,"decimal, BOM, section, defaults");
+    Check(chosen==es::Settings{8,3,2,1,1.5f,2}&&Parse("")==es::Defaults,"decimal, BOM, section, defaults");
     for(const char* s:{"", "-1","9","1.5","2x","999999999999999999999"})
         Check(Parse(std::string("[Encounters]\nCaptureEnemies=7\nCaptureEnemies=")+s).capture==2,"independent integer fallback");
     for(const char* s:{"0",".249","8.001","nan","inf","-1","1.5x","1e2","1,5"})
-        Check(Parse(std::string("[Encounters]\nHuntedSpawnRate=")+s+"\nBossHealth=8")==es::Settings{2,2,2,8,2},"invalid decimal fallback");
+        Check(Parse(std::string("[Encounters]\nHuntedSpawnRate=")+s+"\nBossHealth=8")==es::Settings{2,2,2,8,2,2},"invalid decimal fallback");
     Check(Parse("[Encounters]\nHuntedSpawnRate=.25").rate==.25f&&Parse("[Encounters]\nHuntedSpawnRate=8.00").rate==8,"rate endpoints");
     Check(es::Size(3,2,0).total==6&&!es::Size(3,2,0).capped&&es::Size(30,8,5).total==123&&
           es::Size(30,8,5).capped&&es::Size(2,2,128).total==0,"remaining encounter slots");
@@ -51,6 +51,22 @@ inline void Units(){
         auto payload=ws::Encode(claim);ws::Message decoded{};
         Check(ws::Decode(payload,decoded)&&receiver->Receive(decoded,101),"extended slot round-trips on the existing claim wire");
     }
+    for(unsigned n=1;n<=8;++n){
+        const auto s=Parse("[Encounters]\nHoldoutEnemiesPerWave="+std::to_string(n));
+        Check(s.holdout==n&&es::Unpack(es::Pack(s))==s,"Holdout INI and signed tuple round trip");
+        Check(es::RowWidth(s,2,true)==(n==1?0:n)&&!es::RowWidth(s,2,false),"Holdout row width and solo");
+        Check(es::RowWidth(s,0,true)==2&&es::RowWidth(s,3,true)==2,"independent roster factors");
+    }
+    for(const char* bad:{"","0","9","1.5","2x","-1"})
+        Check(Parse(std::string("[Encounters]\nHoldoutEnemiesPerWave=8\nHoldoutEnemiesPerWave=")+bad).holdout==2,
+              "invalid Holdout entry selects the file default");
+    es::activeRuleScope=318;es::blockedManagers=es::HuntedRule;es::ObserveMode(318,2);
+    Check(es::CanApplyRules(),"Holdout ignores unrelated Hunted refusal");
+    for(auto mask:{es::RosterRule,es::ResetRule}){
+        es::blockedManagers=mask;Check(!es::CanApplyRules(),"Holdout requires roster and reset");
+    }
+    es::activeRuleScope=0;es::blockedManagers=0;
+    std::puts("PASS r381 Holdout row factors, capacity inputs, defaults and manager guards");
     for(float speed:{.25f,1.5f,8.f}){
         es::HuntedClock clock;unsigned ticks{};
         for(unsigned i=0;i<=64*8;++i)ticks+=clock.Tick(i/64.f,speed,90-int(i/64),true);

@@ -59,14 +59,12 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a){
     const auto version=enemies::scopeVersion.load();
     const bool active=!nj::practiceProfile&&link.Fresh(now)&&enemies::waveOrders.Active(scope,link.host);
     const auto width=[&](std::uint64_t mode){
-        if(!active)return 0u;
-        if(mode==0&&s.assault>1)return s.assault;
-        if(mode==3&&s.capture>1)return s.capture;
-        return mode==1&&(s.cap!=1||s.rate!=1)?1u:0u;
+        return es::RowWidth(s,mode,active);
     };
     if(cmd==es::Width&&a.size()==2){
         *out=width(a[1]);
-        if(a[1]==0||a[1]==3)es::history.Consume(a[1]==0?es::Consumer::Assault:es::Consumer::Capture,
+        if(a[1]==0||a[1]==2||a[1]==3)es::history.Consume(
+            a[1]==0?es::Consumer::Assault:a[1]==2?es::Consumer::Holdout:es::Consumer::Capture,
             *out?double(*out):1,1,*out?double(*out):1,now);
     }
     if(cmd==es::Token&&a.size()==1)*out=active?version:0;

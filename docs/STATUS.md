@@ -29,6 +29,8 @@ Ordinary guest infected default to `EnemyCopyMotion=host`. An explicit `local` s
 
 The table identifies the builds used for each two-PC observation. The release number is in [VERSION](../VERSION).
 
+Holdout uses the host’s signed HoldoutEnemiesPerWave setting on the shared wave constructor. Paired wave counts, the last kill and reward remain to be checked in play.
+
 ## Works in two-PC play
 
 - JOIN RUN with the host's seed, difficulty, Custom options, board and hideout; mixed characters.

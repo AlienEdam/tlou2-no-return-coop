@@ -574,3 +574,7 @@ PASS r383 private backpack animation scripts verified after human trace hooks on
 PASS r383 private backpack animation scripts verified after human trace hooks off
 PASS r379 freeze captures the missing melee camera participant on its faulting worker
 PASS r380 human movement classes and negotiated bound stance
+PASS r381 Holdout row factors, capacity inputs, defaults and manager guards
+PASS r381 signed Holdout capability, legacy offer, agreement and expiry
+PASS r381 compiled Holdout authored rows, remaining capacity and lease loss
+PASS r381 same-boot role swap preserves the signed settings watermark and confirms the new host
