@@ -315,8 +315,9 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
     if(!registered(0xdade90))return 94;
     // The getter stays active in both modes. The three controller methods,
     // selector call and ray submission belong to the optional writer trace.
-    constexpr std::array<std::uintptr_t,5> velocityTraceSites{
-        0x1d36370,0x1d379f0,0x1d37a00,0x1d37a10,0x1b0a471};
+    constexpr std::array<std::uintptr_t,7> velocityTraceSites{
+        0x1d36370,0x1d379f0,0x1d37a00,0x1d37a10,0x1b0a471,
+        standalone::retail::partner_probe::WorldCall,standalone::retail::partner_probe::FallbackCall};
     for(const auto rva:velocityTraceSites)if(registered(rva)!=enabled)return 95;
     // The stock particle and accepted surface stamp observers run in both trace modes.
     constexpr std::uintptr_t acceptedStamp=0x1b54570;
@@ -503,7 +504,8 @@ int wmain(int argc,wchar_t** argv) {
     const auto factoryStock=ReadHooks(base,scope267::bagFactory);
     const auto collisionStock=ReadHooks(base,scope267::collisionCalls);
     constexpr std::array<std::uintptr_t,3> velocityMethods{0x1d36370,0x1d379f0,0x1d37a00};
-    constexpr std::array<std::uintptr_t,2> velocityCalls{0x1d37a10,0x1b0a471};
+    constexpr std::array<std::uintptr_t,4> velocityCalls{0x1d37a10,0x1b0a471,
+        standalone::retail::partner_probe::WorldCall,standalone::retail::partner_probe::FallbackCall};
     const auto velocityMethodBytes=ReadHooks(base,velocityMethods);
     const auto velocityCallBytes=ReadHooks(base,velocityCalls);
     const auto velocitiesMatch=[&](bool installed){

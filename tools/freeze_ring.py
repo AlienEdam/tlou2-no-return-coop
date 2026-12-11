@@ -25,6 +25,29 @@ PROCESS_EVENTS = ("spawn-enter","spawn-return","spawn-fault","retire-enter","ret
 def decode(path, catalog=None):
     data=Path(path).read_bytes()
     words=memoryview(data).cast("Q")
+    # Optional tail after the historical velocity and worker-fit journals.
+    origin_size = 2 + 8*24
+    velocity_size = PREFIX_WORDS+9+256*17+2+128*14+7+256*43
+    origin = None
+    if len(words)-origin_size in (velocity_size, velocity_size+4+512*21+64*21):
+        tail = words[-origin_size:]
+        if tail[0] != 0x314e47524f505247:
+            raise ValueError("Invalid ground probe origin journal")
+        origin = {"observed": tail[1], "capacity": 8, "rows": []}
+        def vector(fields):
+            return [x if math.isfinite(x) else None for value in fields
+                    for x in (struct.unpack("<f",struct.pack("<I",value))[0],)]
+        for i in range(min(8,tail[1])):
+            row = tail[2+i*24:2+(i+1)*24]
+            if row[0] != i+1:
+                continue
+            path = ("unmatched","component","fallback")[row[6]]
+            origin["rows"].append(dict(tick=row[1],thread=row[2],body=row[3],handle=row[4],
+                generation=row[5],source=path,position=vector(row[7:10]) if row[6] else None,
+                componentRotation=vector(row[10:14]) if row[6]==1 else None,
+                velocity=vector(row[14:17]),direction=vector(row[17:20]),start=vector(row[20:23]),
+                seconds=vector(row[23:24])[0],operandBits=list(row[7:24])))
+        words = words[:-origin_size]
     group_end = PREFIX_WORDS+9+256*17
     process_end = group_end+2+128*14
     fit_size = 4 + 512*21 + 64*21
@@ -134,6 +157,8 @@ def decode(path, catalog=None):
                 opened.append(dict(zip(keys, words[at+1:at+21])))
         entries.update(outstanding=opened, total=words[-2], overflow=words[-1])
         result["workerFit"] = entries
+    if origin is not None:
+        result["groundProbeOrigins"] = origin
     return result
 
 if __name__=="__main__":

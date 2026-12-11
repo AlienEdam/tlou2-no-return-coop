@@ -3,6 +3,7 @@
 EXTERN NrVelocityBefore:PROC
 EXTERN NrVelocityAfter:PROC
 EXTERN NrVelocityRay:PROC
+EXTERN NrProbeOriginInputs:PROC
 EXTERN NrVelocitySelected:PROC
 EXTERN NrVelocityTargets:QWORD
 .code
@@ -70,6 +71,38 @@ NrVelocityProbe PROC FRAME
     add rsp,88h
     jmp QWORD PTR [NrVelocityTargets+24]
 NrVelocityProbe ENDP
+
+; Both calls are inside the pinned playable probe-origin getter. At either call
+; RBX is the actor and RDI the output. Only the component path has a rotation
+; (XMM7). The fallback writes to RDI; the world reader returns its pose in RAX.
+OriginInputs MACRO name, idx, component
+name PROC FRAME
+    sub rsp,58h
+    .allocstack 58h
+    .endprolog
+    call QWORD PTR [NrVelocityTargets + 8 * idx]
+    mov [rsp+30h],rax
+    mov rcx,rbx
+    mov rdx,rdi
+    IF component
+        mov r8,rax
+        movaps [rsp+40h],xmm7
+        lea r9,[rsp+40h]
+    ELSE
+        mov r8,rdi
+        xor r9d,r9d
+    ENDIF
+    ; 78h getter frame, its nested return address, plus our own frame.
+    mov rax,[rsp+58h+80h]
+    mov [rsp+20h],rax
+    call NrProbeOriginInputs
+    mov rax,[rsp+30h]
+    add rsp,58h
+    ret
+name ENDP
+ENDM
+OriginInputs NrProbeWorld, 5, 1
+OriginInputs NrProbeFallback, 6, 0
 
 ; The original selector's scalar return chooses one of the two adjustment stores.
 NrVelocitySelector PROC FRAME
