@@ -1,4 +1,5 @@
 #pragma once
+#include <memory>
 #include "bystander_pair.hpp"
 #include "finisher_victim_ticket.hpp"
 #include "lib/join-run/native_memory.hpp"
@@ -177,12 +178,27 @@ public:
     }
     std::string Status(){
         std::ostringstream out;out<<"{"<<tracker.Counts();
-        std::lock_guard guard(lock_);
-        out<<",\"offsetsOver4m\":"<<large_<<",\"firstDraws\":"<<count_<<",\"postPasses\":"<<postCount_
-           <<",\"converged\":"<<completions_<<",\"rows\":[";
-        const Id begin=count_>rows_.size()?count_-rows_.size():0;
-        for(Id i=begin;i<count_;++i){
-            const auto& r=rows_[i%rows_.size()];if(i!=begin)out<<',';
+        struct Snapshot {
+            decltype(large_) large;
+            decltype(count_) count;
+            decltype(postCount_) postCount;
+            decltype(completions_) completions;
+            decltype(rows_) rows;
+        };
+        auto snapshot=std::make_unique<Snapshot>();
+        {
+            std::lock_guard guard(lock_);
+            snapshot->large=large_;
+            snapshot->count=count_;
+            snapshot->postCount=postCount_;
+            snapshot->completions=completions_;
+            snapshot->rows=rows_;
+        }
+        out<<",\"offsetsOver4m\":"<<snapshot->large<<",\"firstDraws\":"<<snapshot->count<<",\"postPasses\":"<<snapshot->postCount
+           <<",\"converged\":"<<snapshot->completions<<",\"rows\":[";
+        const Id begin=snapshot->count>snapshot->rows.size()?snapshot->count-snapshot->rows.size():0;
+        for(Id i=begin;i<snapshot->count;++i){
+            const auto& r=snapshot->rows[i%snapshot->rows.size()];if(i!=begin)out<<',';
             out<<"{\"scope\":"<<r.scope<<",\"episode\":"<<r.episode<<",\"endWire\":"<<r.wire<<",\"generation\":"<<r.handle.generation
                <<",\"frame\":"<<r.frame<<",\"offsetM\":"<<r.offset<<",\"firstStepM\":"<<Distance(r.from,r.shown)
                <<",\"firstAngleDeg\":"<<Angle(r.from,r.shown)<<",\"firstPostPassRigDeltaM\":";

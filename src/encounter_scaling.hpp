@@ -225,13 +225,17 @@ inline void Json(std::ostream& out,Id now){
        <<",\"HuntedSpawnRate\":"<<s.rate<<",\"HuntedActiveEnemyCap\":"<<s.cap<<",\"BossHealth\":"<<s.boss
        <<",\"cappedGroups\":"<<cappedGroups.load()<<",\"lastCappedRequest\":"<<lastRequested.load()
        <<",\"lastCappedTotal\":"<<lastAllowed.load()<<",\"refusedSchemas\":"<<overlayRefusals.load();
-    {std::lock_guard g(failuresLock);out<<",\"firstSchemaFailure\":";WriteFailure(out,firstFailure);
-     out<<",\"lastSchemaFailure\":";WriteFailure(out,lastFailure);}
-    {std::lock_guard g(admissionLock);
-     const auto first=admissionCount>admissions.size()?admissionCount-admissions.size():0;
+    RuleFailure firstSchema,lastSchema;
+    {std::lock_guard g(failuresLock);firstSchema=firstFailure;lastSchema=lastFailure;}
+    {out<<",\"firstSchemaFailure\":";WriteFailure(out,firstSchema);
+     out<<",\"lastSchemaFailure\":";WriteFailure(out,lastSchema);}
+    decltype(admissions) rows;
+    Id count{};
+    {std::lock_guard g(admissionLock);rows=admissions;count=admissionCount;}
+    {const auto first=count>rows.size()?count-rows.size():0;
      out<<",\"admissionsDropped\":"<<first<<",\"reinforcementAdmissions\":[";
-     for(Id i=first;i<admissionCount;++i){
-         const auto& a=admissions[i%admissions.size()];if(i!=first)out<<',';
+     for(Id i=first;i<count;++i){
+         const auto& a=rows[i%rows.size()];if(i!=first)out<<',';
          out<<"{\"scope\":"<<a.scope<<",\"tick\":"<<a.tick<<",\"host\":"<<(a.host?"true":"false")
             <<",\"baseCap\":"<<a.base<<",\"liveCount\":"<<a.live<<",\"factor\":"<<a.factor
             <<",\"effectiveCap\":"<<a.effective<<",\"usedExtraCapacity\":"<<(a.Extra()?"true":"false")<<'}';

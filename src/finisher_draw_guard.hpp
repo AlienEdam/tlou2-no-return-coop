@@ -62,13 +62,15 @@ inline bool Confirmed(Key key,Id now){
     return lock&&watch.epoch==observedEpoch&&latest.confirmed&&now>=at&&now-at<=50;
 }
 inline std::string Json(){
+    decltype(waits) reasons;
+    {std::lock_guard lock(waitsMutex);reasons=waits;}
     std::ostringstream out;out<<"[";
     for(unsigned i=0;i<2;++i){
         if(i)out<<',';
         out<<"{\"observer\":\""<<(i?"host":"guest")<<"\",\"starts\":"<<starts[i].load()
            <<",\"contactWaits\":"<<contactWaits[i].load()<<",\"drawHandbacks\":"<<handbacks[i].load()<<",\"waitsByReason\":{";
-        {std::lock_guard lock(waitsMutex);bool comma=false;
-         for(const auto& [reason,count]:waits[i]){if(comma)out<<',';comma=true;out<<std::quoted(reason)<<':'<<count;}}
+        {bool comma=false;
+         for(const auto& [reason,count]:reasons[i]){if(comma)out<<',';comma=true;out<<std::quoted(reason)<<':'<<count;}}
         out<<"}}";
     }
     out<<']';return out.str();

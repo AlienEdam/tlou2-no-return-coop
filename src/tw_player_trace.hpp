@@ -476,18 +476,20 @@ public:
         previous={};++revision_;
     }
     std::string Summary() const{
-        std::lock_guard lock(mutex_);
-        return "{\"schema\":2,\"ownerFrames\":"+std::to_string(ownerCount_)+",\"fallbackFrames\":"+
-            std::to_string(fallbackCount_)+",\"remoteFrames\":"+std::to_string(drawCount_)+
-            ",\"sampledRows\":"+std::to_string(id_)+"}";
+        std::uint64_t owners{},fallbacks{},draws{},rows{};
+        {std::lock_guard lock(mutex_);owners=ownerCount_;fallbacks=fallbackCount_;draws=drawCount_;rows=id_;}
+        return "{\"schema\":2,\"ownerFrames\":"+std::to_string(owners)+",\"fallbackFrames\":"+
+            std::to_string(fallbacks)+",\"remoteFrames\":"+std::to_string(draws)+
+            ",\"sampledRows\":"+std::to_string(rows)+"}";
     }
-    std::string Json() const{
+    std::string Json(bool* host=nullptr) const{
         Snapshot s;s.owners.reserve(owners_.rows.size());s.receivers.reserve(receivers_.rows.size());
         s.contacts.reserve(contactRows_.size());
         {std::lock_guard lock(mutex_);Copy(s);}
+        if(host)*host=s.host;
         return Encode(s);
     }
-    bool TakeJson(std::string& output,std::uint64_t nowMs,bool force=false){
+    bool TakeJson(std::string& output,std::uint64_t nowMs,bool force=false,bool* host=nullptr){
         // Only the normal status worker writes the sidecar. Game/animation
         // callbacks never allocate, stream JSON, or perform file I/O.
         {
@@ -501,6 +503,7 @@ public:
             if(savedRevision_==revision_)return false;
             Copy(s);savedRevision_=revision_;lastSaveMs_=nowMs;
         }
+        if(host)*host=s.host;
         output=Encode(s);return true;
     }
     void RetrySave(){

@@ -1,4 +1,5 @@
 #pragma once
+#include <memory>
 #include "failed_board.hpp"
 #include "failed_score_retirement.hpp"
 #include "interaction_history.hpp"
@@ -77,22 +78,33 @@ public:
         board_=board;
     }
     void Write(std::ostream& out){
-        std::lock_guard lock(mutex_);
-        out<<"{\"lastRefusal\":\""<<last_<<"\",\"refusals\":{";
+        struct Snapshot {
+            decltype(last_) last;
+            decltype(board_) board;
+            decltype(counts_) counts;
+        };
+        auto snapshot=std::make_unique<Snapshot>();
+        {
+            std::lock_guard lock(mutex_);
+            snapshot->last=last_;
+            snapshot->board=board_;
+            snapshot->counts=counts_;
+        }
+        out<<"{\"lastRefusal\":\""<<snapshot->last<<"\",\"refusals\":{";
         bool comma=false;
-        for(const auto& [reason,count]:counts_){
+        for(const auto& [reason,count]:snapshot->counts){
             if(comma)out<<',';
             out<<'"'<<reason<<"\":"<<count;comma=true;
         }
-        out<<"},\"encounter\":"<<board_.encounter<<",\"tick\":"<<board_.tick;
+        out<<"},\"encounter\":"<<snapshot->board.encounter<<",\"tick\":"<<snapshot->board.tick;
         auto field=[&](const char* name,bool known,auto value){
             out<<",\""<<name<<"\":";
             if(known)out<<value;else out<<"null";
         };
-        field("postState",board_.readPost,board_.post);
-        field("topPage",board_.readTop,board_.top);
-        field("focusOwner",board_.readFocus,board_.focusOwner);
-        field("pendingPages",board_.readPending,board_.pending);
+        field("postState",snapshot->board.readPost,snapshot->board.post);
+        field("topPage",snapshot->board.readTop,snapshot->board.top);
+        field("focusOwner",snapshot->board.readFocus,snapshot->board.focusOwner);
+        field("pendingPages",snapshot->board.readPending,snapshot->board.pending);
         out<<'}';
     }
 };

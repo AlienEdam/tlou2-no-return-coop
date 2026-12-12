@@ -274,11 +274,15 @@ public:
     explicit Channel(Origin origin=Origin::Guest):slots_(96),receipts_(256),origin_(origin){}
     std::atomic<std::uint64_t> queued{},applied{},refused{},acknowledged{},expired{},overflow{},duplicates{},retried{};
     std::string ReceiptsJson(Cause cause)const{
-        std::lock_guard lock(mutex_);
-        std::string out="[";
         const bool bullets=cause==Cause::Bullet,melee=cause==Cause::WeaponMelee;
-        const auto& history=Measured(cause)?measuredHistory_:melee?meleeHistory_:bullets?bulletHistory_:healthHistory_;
-        const auto used=Measured(cause)?measuredCount_:melee?meleeHistoryCount_:bullets?bulletHistoryCount_:healthHistoryCount_;
+        decltype(measuredHistory_) history;
+        unsigned used{};
+        {
+            std::lock_guard lock(mutex_);
+            history=Measured(cause)?measuredHistory_:melee?meleeHistory_:bullets?bulletHistory_:healthHistory_;
+            used=Measured(cause)?measuredCount_:melee?meleeHistoryCount_:bullets?bulletHistoryCount_:healthHistoryCount_;
+        }
+        std::string out="[";
         const auto size=static_cast<unsigned>(history.size());
         const auto count=(std::min)(used,size);
         for(unsigned i=0;i<count;++i){

@@ -293,11 +293,20 @@ public:
         return Armed()&&Draw(destination,body,UptimeMs(),target,shown,stream);
     }
     std::string Status(){
-        std::lock_guard guard(lock_);
+        struct Snapshot {
+            decltype(journal_) journal;
+            decltype(records_) records;
+        };
+        auto snapshot=std::make_unique<Snapshot>();
+        {
+            std::lock_guard guard(lock_);
+            snapshot->journal=journal_;
+            snapshot->records=records_;
+        }
         std::ostringstream out;out<<"[";
-        const auto start=records_>(Id)journal_.size()?records_-journal_.size():0;
-        for(auto i=start;i<records_;++i){
-            const auto& r=journal_[i%journal_.size()];
+        const auto start=snapshot->records>(Id)snapshot->journal.size()?snapshot->records-snapshot->journal.size():0;
+        for(auto i=start;i<snapshot->records;++i){
+            const auto& r=snapshot->journal[i%snapshot->journal.size()];
             if(i!=start)out<<',';
             const char* dest=r.destination==Destination::RunnerStream?"refused runner to P2":r.destination==Destination::RunnerAI?"released runner to P1 AI":"copy to P2";
             out<<"{\"tick\":"<<r.tick<<",\"scope\":"<<r.scope<<",\"action\":"<<r.action<<",\"stage\":"<<r.stage<<",\"body\":\""<<r.entity

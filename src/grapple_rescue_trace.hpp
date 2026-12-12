@@ -1,4 +1,5 @@
 #pragma once
+#include <memory>
 #include "grapple_rescue.hpp"
 #include "interaction_history.hpp"
 #include "playback_options.hpp"
@@ -117,7 +118,18 @@ public:
                                       draws?*draws:RescueDraws{},draws!=nullptr,reason,search?std::optional{*search}:std::nullopt,range};
     }
     std::string Json(){
-        std::ostringstream s;std::lock_guard lock(mutex_);s<<"{\"total\":"<<count_
+        std::ostringstream s;
+        struct Snapshot {
+            decltype(count_) count;
+            decltype(rows_) rows;
+        };
+        auto snapshot=std::make_unique<Snapshot>();
+        {
+            std::lock_guard lock(mutex_);
+            snapshot->count=count_;
+            snapshot->rows=rows_;
+        }
+        s<<"{\"total\":"<<snapshot->count
             <<",\"reservedSinglePerformerTarget\":"<<soloTargetPresses.load()<<",\"startWithoutSearch\":"<<noStockSearch.load()
             <<",\"searchWithoutPredicate\":"<<noStockPredicate.load()<<",\"rearApproachReservations\":"<<rearApproachReservations.load()
             <<",\"ownerRearApproachSearches\":"<<ownerRearApproachSearches.load()
@@ -133,9 +145,9 @@ public:
           <<",\"helperLaterUseUnverified\":"<<helperLaterUseUnverified.load()
           <<",\"ownerHelperUseRefusals\":"<<ownerHelperUseRefusals.load()<<",\"ownerHelperGetterCalls\":"<<ownerHelperGetterCalls.load()
             <<",\"ownerNullHelperGetterResults\":"<<ownerNullHelperGetterResults.load()<<",\"events\":[";
-        const Id first=count_>(Id)rows_.size()?count_-rows_.size():0;
-        for(Id i=first;i<count_;++i){
-            const auto& r=rows_[i%rows_.size()];const auto& g=r.id.grab;
+        const Id first=snapshot->count>(Id)snapshot->rows.size()?snapshot->count-snapshot->rows.size():0;
+        for(Id i=first;i<snapshot->count;++i){
+            const auto& r=snapshot->rows[i%snapshot->rows.size()];const auto& g=r.id.grab;
             if(i!=first)s<<',';s<<"{\"event\":\""<<r.event<<"\",\"qpc\":"<<r.tick<<",\"frame\":"<<r.frame
                 <<",\"scope\":"<<r.scope<<",\"victimHost\":"<<g.victimHost<<",\"grab\":"<<g.token<<",\"press\":"<<r.id.press
                 <<",\"target\":["<<g.target.spawner<<','<<g.target.occurrence<<','<<g.target.host<<','<<g.target.guest

@@ -1,4 +1,5 @@
 #pragma once
+#include <memory>
 #include "wave_spawns.hpp"
 #include "wave_roster.hpp"
 #include <array>
@@ -73,16 +74,24 @@ inline const char* Result(const Selection& s,unsigned i){
     return "excluded by retail spawn tags";
 }
 inline std::string Json(){
-    std::lock_guard lock(mutex);std::ostringstream out;
+    struct Snapshot {
+        decltype(selection) current;
+    };
+    auto snapshot=std::make_unique<Snapshot>();
+    {
+        std::lock_guard lock(mutex);
+        snapshot->current=selection;
+    }
+    std::ostringstream out;
     out<<"{\"rosterOverlayReady\":"<<ready.load()<<",\"invalidConfiguration\":"<<invalidConfiguration.load()
-       <<",\"run\":"<<selection.scope.run<<",\"encounter\":"<<selection.scope.encounter
-       <<",\"filterComplete\":"<<selection.finished<<",\"searchedEncounterRosters\":"<<selection.donors<<",\"types\":{";
+       <<",\"run\":"<<snapshot->current.scope.run<<",\"encounter\":"<<snapshot->current.scope.encounter
+       <<",\"filterComplete\":"<<snapshot->current.finished<<",\"searchedEncounterRosters\":"<<snapshot->current.donors<<",\"types\":{";
     for(unsigned i=0;i<Names.size();++i){
-        if(i)out<<',';out<<'"'<<Names[i]<<"\":{\"requested\":"<<unsigned(selection.effective[i])
-            <<",\"admitted\":"<<unsigned(selection.admitted[i])<<",\"unavailable\":"
-            <<(selection.finished&&selection.effective[i]>selection.admitted[i]?"true":"false")
-            <<",\"result\":\""<<Result(selection,i)<<"\",\"constructorRefusals\":"<<selection.birthRefused[i]
-            <<",\"lastConstructorRefusal\":\""<<(selection.birthRefused[i]?wave_roster::ProofName[static_cast<unsigned>(selection.refusal[i])]:"")<<"\"}";
+        if(i)out<<',';out<<'"'<<Names[i]<<"\":{\"requested\":"<<unsigned(snapshot->current.effective[i])
+            <<",\"admitted\":"<<unsigned(snapshot->current.admitted[i])<<",\"unavailable\":"
+            <<(snapshot->current.finished&&snapshot->current.effective[i]>snapshot->current.admitted[i]?"true":"false")
+            <<",\"result\":\""<<Result(snapshot->current,i)<<"\",\"constructorRefusals\":"<<snapshot->current.birthRefused[i]
+            <<",\"lastConstructorRefusal\":\""<<(snapshot->current.birthRefused[i]?wave_roster::ProofName[static_cast<unsigned>(snapshot->current.refusal[i])]:"")<<"\"}";
     }
     return out.str()+"}}";
 }

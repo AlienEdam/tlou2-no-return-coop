@@ -1,4 +1,5 @@
 #pragma once
+#include <memory>
 #include "bystander_pair.hpp"
 #include "tw_player_paired.hpp"
 #include "infected_archetype.hpp"
@@ -67,11 +68,20 @@ inline void Record(Id scope,const Stage& s,Id wire,Id selected,native::Handle lo
     std::lock_guard lock(mutex);history[count++%history.size()]=rec;
 }
 inline std::string Json(){
-    std::lock_guard lock(mutex);
-    const auto first=count>history.size()?count-history.size():0;
-    std::ostringstream out;out<<"{\"total\":"<<count<<",\"rows\":[";
-    for(auto i=first;i<count;++i){
-        const auto& r=history[i];if(i!=first)out<<',';
+    struct Snapshot {
+        decltype(count) total;
+        decltype(history) rows;
+    };
+    auto snapshot=std::make_unique<Snapshot>();
+    {
+        std::lock_guard lock(mutex);
+        snapshot->total=count;
+        snapshot->rows=history;
+    }
+    const auto first=snapshot->total>snapshot->rows.size()?snapshot->total-snapshot->rows.size():0;
+    std::ostringstream out;out<<"{\"total\":"<<snapshot->total<<",\"rows\":[";
+    for(auto i=first;i<snapshot->total;++i){
+        const auto& r=snapshot->rows[i%snapshot->rows.size()];if(i!=first)out<<',';
         out<<"{\"scope\":"<<r.scope<<",\"action\":"<<r.action<<",\"stage\":"<<r.stage<<",\"signedWire\":"<<r.wire
            <<",\"tick\":"<<r.tick<<",\"selectedMove\":"<<r.move<<",\"spawner\":"<<r.target.spawner
            <<",\"occurrence\":"<<r.target.occurrence<<",\"hostId\":"<<r.target.host<<",\"guestId\":"<<r.target.guest

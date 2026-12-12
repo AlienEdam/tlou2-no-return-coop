@@ -1,4 +1,5 @@
 #pragma once
+#include <memory>
 #include "assault_waves.hpp"
 #include <atomic>
 #include <deque>
@@ -43,8 +44,16 @@ public:
         rows_.push_back(c);
     }
     std::string Json(){
-        std::lock_guard guard(lock_);std::ostringstream out;out<<'[';bool first=true;
-        for(const auto& c:rows_){
+        struct Snapshot {
+            decltype(rows_) rows;
+        };
+        auto snapshot=std::make_unique<Snapshot>();
+        {
+            std::lock_guard guard(lock_);
+            snapshot->rows=rows_;
+        }
+        std::ostringstream out;out<<'[';bool first=true;
+        for(const auto& c:snapshot->rows){
             if(!first)out<<',';first=false;
             out<<"{\"tick\":"<<c.tick<<",\"scope\":"<<c.scope<<",\"run\":"<<c.run<<",\"encounter\":"<<c.encounter
                <<",\"localSeat\":"<<c.seat<<",\"challengeObject\":"<<c.object<<",\"before\":";

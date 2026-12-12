@@ -842,7 +842,8 @@ inline std::string MotionStatus(){
         link.host?"host simulates its own actors":!link.connected?"waiting for peer":
         !following?"no fresh bound motion at status sampling time":"fresh authenticated bound motion";
     const char* effective=!configured?selected:following?"host":"local";
-    std::lock_guard guard(motionSettingMutex);
+    std::string unknown;
+    {std::lock_guard guard(motionSettingMutex);unknown=unknownMotionSetting;}
     return std::string(",\"hostMotionTiming\":\"")+(matchedTiming.load()?"matched":"newest")+
         "\",\"hostMotionTimingActive\":"+(following?"true":"false")+
         ",\"acceptedBoundMotionPackets\":"+std::to_string(channel.acceptedBoundMotion.load())+
@@ -853,7 +854,7 @@ inline std::string MotionStatus(){
         ",\"largeCorrections\":"+std::to_string(host_timing::retired.large.load())+",\"missingRig\":"+std::to_string(host_timing::retired.missing.load())+
         "},\"enemyCopyMotion\":\""+selected+"\",\"infectedMotionEffective\":\""+effective+
         "\",\"infectedMotionReason\":\""+why+"\",\"unknownEnemyCopyMotion\":"+
-        (unknownMotionSetting.empty()?"null":("\""+unknownMotionSetting+"\""));
+        (unknown.empty()?"null":("\""+unknown+"\""));
 }
 inline bool PuppetKind(infected_archetype::Kind kind){
     return copyMotion.load(std::memory_order_relaxed)==ordinary_locator::CopyMotion::Puppet&&infected_archetype::OrdinaryRoot(kind);
@@ -2197,7 +2198,7 @@ inline bool Install(std::uintptr_t game){
     enemy_animation::sampleAttackRoot=&CaptureAttackRoot;
     installed=true;return true;
 }
-template<class Service> std::string Status(Service&& service){
+inline std::string Status(){
     const auto number=[](const auto& v){return std::to_string(v.load());};
     const auto order=waveOrders.ReportJson();
     std::string result="{\"installed\":"+std::string(installed?"true":"false")+",\"authorityPairs\":"+number(activePairs)+",\"owned\":"+number(owned)+
@@ -2210,7 +2211,6 @@ template<class Service> std::string Status(Service&& service){
         ",\"engagedNoInterrupt\":"+engaged::counts.Json()+
         (prototype_decisions::traceFlinch.load()?",\"flinchesByMode\":"+signed_stage::history.Flinches():"")+
         (search_capture::rescue?",\"rescueSearchTickets\":"+search_capture::Json():"");
-    service();
     result+=
         ",\"pairedCorpseDepartures\":"+paired_corpse::journal.Json()+",\"finisherDraw\":"+finisher_draw::Json()+",\"signedStageDecisions\":"+signed_stage::history.Json()+
         ",\"wholePairedActions\":"+status_writer::History(status_writer::WholeActions,[]{return rendered_stage::journal.WholeJson();})+
@@ -2225,14 +2225,12 @@ template<class Service> std::string Status(Service&& service){
         ",\"argumentRefusals\":"+number(r97_melee::argumentRefusals)+",\"processWaits\":"+number(r97_melee::processWaits)+
         ",\"stageRefusals\":"+number(r97_melee::stageRefusals)+",\"outOfReach\":"+number(r97_melee::outOfReach)+
         ",\"hostPlayerWindows\":"+number(r97_melee::hostPlayerWindows)+",\"guestPlayerWindows\":"+number(r97_melee::guestPlayerWindows)+",\"signedMoveConflicts\":"+number(r97_melee::signedConflicts)+",\"guestKillWindows\":"+number(r97_melee::guestKillWindows)+",\"visualBegins\":"+number(r97_melee::visualBegins)+",\"verifiedStarts\":"+number(r97_melee::verifiedStarts)+"}";
-    service();
     result+=
         ",\"sharedAwareness\":"+r15_awareness::Status()+",\"remoteAudio\":"+r15_audio::Status()+
         ",\"spawnAppearance\":"+r97_look::Status()+",\"nativeEnemyCommands\":"+r97_commands::Status()+",\"commandPacketsSent\":"+number(command_wire::sent)+
         ",\"commandPacketsAccepted\":"+number(command_wire::received)+",\"commandPacketsStored\":"+std::to_string(r97_commands::StoredLists())+",\"commandPacketsRefused\":"+number(command_wire::refused)+
         ",\"signedBirthReadbacks\":"+number(signedBirthReadbacks)+",\"signedBirthCorrections\":"+number(signedBirthCorrections)+
         ",\"ordinaryGapRecoveries\":"+number(ordinaryGapRecoveries)+",\"ordinaryRecoveries\":"+ordinary_transition::journal.RecoveriesJson()+",\"initialHostRootPlacements\":"+number(initialRoots)+",\"initialStockLocators\":"+number(hostLocators);
-    service();
     result+=
         ",\"rootsAtNativeDrawTime\":"+number(drawTimedRoots)+",\"r97TimelineRootDraws\":"+number(commandRoots)+",\"hostRenderRootCaptures\":"+number(projectionReads)+",\"parkedPendingHost\":"+number(parked)+",\"hostSamples\":"+number(channel.captures)+",\"motionPacketsSent\":"+number(channel.sent)+
         ",\"motionPacketsReceived\":"+number(channel.received)+",\"rootApplications\":"+number(rootsApplied)+",\"rootRefusals\":"+number(rootRefused)+
@@ -2251,13 +2249,11 @@ template<class Service> std::string Status(Service&& service){
         ",\"infectedEvaluatedCore\":{\"captured\":"+number(enemy_animation::coreCaptured)+",\"received\":"+number(enemy_animation::coreReceived)+
         ",\"applied\":"+number(enemy_animation::coreApplied)+",\"interpolated\":"+number(enemy_animation::coreBlended)+
         ",\"rigRefused\":"+number(enemy_animation::coreRigRefused)+",\"timeRefused\":"+number(enemy_animation::coreTimeRefused)+"}";
-    service();
     result+=
         ",\"infectedPlaybackTrace\":"+infected_playback_trace::journal.Json()+
         ",\"poseApplications\":"+number(enemy_animation::plays)+",\"mappedPoseApplications\":"+number(enemy_animation::mappedPlays)+
         ",\"completeCorePlays\":"+number(enemy_animation::completeCorePlays)+",\"partialCorePlays\":"+number(enemy_animation::partialCorePlays)+
         ",\"rootOffsetsChanged\":"+number(enemy_animation::changedRootOffsets)+",\"limbOffsetsChanged\":"+number(enemy_animation::changedLimbOffsets);
-    service();
     result+=
         ",\"renderSegments\":"+enemy_segments::Status()+",\"incompatibleRigs\":"+number(enemy_animation::rigMismatches)+
         ",\"meleeGetterRefusals\":"+number(melee_getter::refused)+",\"meleeGetterRefusedTableRva\":"+number(melee_getter::lastRefusedTable)+",\"lethalRescueByRole\":"+number(r28_grab::roleRescues)+",\"bystanderReceipts\":"+number(player_dodge::bystanderReceipts)+",\"bystanderOrderAdvances\":"+number(player_dodge::bystanderOrderAdvances)+

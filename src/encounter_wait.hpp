@@ -238,7 +238,7 @@ public:
         return out.str();
     }
 };
-inline void Service(Controller& state,std::uint64_t now,std::uint32_t epoch,const ej::Session& session,bool signedSession) {
+template<class Observe> void Service(Controller& state,std::uint64_t now,std::uint32_t epoch,const ej::Session& session,bool signedSession,Observe observe) {
     auto& join=nj::shared;
     std::lock_guard guard(join.mutex);
     Observation in{now,epoch,session.CurrentSeq()};
@@ -256,5 +256,10 @@ inline void Service(Controller& state,std::uint64_t now,std::uint32_t epoch,cons
     clock.Set(decision.mode==Mode::Idle?0:in.Key(),now,decision.mode);
     if(!in.authorized||decision.mode!=Mode::Idle)firstWorkerUntil=0;
     if(decision.fail!=nj::Failure::None)join.Fail(decision.fail);
+    observe();
 }
+inline void Service(Controller& state,std::uint64_t now,std::uint32_t epoch,const ej::Session& session,bool signedSession){
+    Service(state,now,epoch,session,signedSession,[]{});
+}
+
 }

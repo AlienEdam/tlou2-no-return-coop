@@ -1,4 +1,5 @@
 #pragma once
+#include <memory>
 #include "terminal_guest_shot.hpp"
 #include "terminal_finisher.hpp"
 #include "lib/run-join/encounter-join/native_death_delay.hpp"
@@ -233,9 +234,20 @@ inline void RecordZero(const HealthZero& z){
     std::lock_guard guard(lock);healthZeros[zeroCount++%healthZeros.size()]=z;
 }
 inline std::string ZeroJson(){
-    std::ostringstream out;std::lock_guard guard(lock);out<<"{\"total\":"<<zeroCount<<",\"rows\":[";
-    const auto begin=zeroCount>healthZeros.size()?zeroCount-healthZeros.size():0;
-    for(auto i=begin;i<zeroCount;++i){const auto& z=healthZeros[i];if(i!=begin)out<<',';
+    std::ostringstream out;
+    struct Snapshot {
+        decltype(zeroCount) total;
+        decltype(healthZeros) rows;
+    };
+    auto snapshot=std::make_unique<Snapshot>();
+    {
+        std::lock_guard guard(lock);
+        snapshot->total=zeroCount;
+        snapshot->rows=healthZeros;
+    }
+    out<<"{\"total\":"<<snapshot->total<<",\"rows\":[";
+    const auto begin=snapshot->total>snapshot->rows.size()?snapshot->total-snapshot->rows.size():0;
+    for(auto i=begin;i<snapshot->total;++i){const auto& z=snapshot->rows[i%snapshot->rows.size()];if(i!=begin)out<<',';
         out<<"{\"tick\":"<<z.tick<<",\"component\":"<<z.component<<",\"body\":"<<z.actor<<",\"generation\":"<<z.generation
            <<",\"hostBoot\":"<<z.scope.hostBoot<<",\"guestBoot\":"<<z.scope.guestBoot<<",\"run\":"<<z.scope.run
            <<",\"encounter\":"<<z.scope.encounter<<",\"hostId\":"<<z.target.hostId<<",\"guestId\":"<<z.target.guestId
