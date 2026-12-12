@@ -1,9 +1,19 @@
 #pragma once
 #include "../src/grapple_rescue_wire.hpp"
+#include "../src/rescue_event.hpp"
 
 namespace rescue_approach_tests {
 namespace g=standalone::grapple_rescue;
 inline void Run(){
+    standalone::rescue_event::Sample lookup{};
+    lookup.asked=lookup.bound=true;lookup.queries=1;lookup.event=218;lookup.filter=0;lookup.mask=1;
+    lookup.victim=11;lookup.actor=11;lookup.generation=31;lookup.helperGeneration=44;
+    lookup.actorId=22;lookup.actorGeneration=44;
+    Check(lookup.ResolvedHelper(22,202,202,101,11,31),"verified stock helper alias resolves to the grabbed seat");
+    Check(!lookup.ResolvedHelper(22,303,202,101,11,31)&&!lookup.ResolvedHelper(22,202,202,101,11,32),
+          "other stock character and rebound victim keep the stock lookup");
+    lookup.queries=2;
+    Check(!lookup.ResolvedHelper(22,202,202,101,11,31),"ambiguous event query keeps the stock lookup");
     g::Pose already{},grabber{};
     already.position={401.164f,1.7413f,237.253f,1};
     grabber.position={400.743f,1.91093f,237.795f,1};

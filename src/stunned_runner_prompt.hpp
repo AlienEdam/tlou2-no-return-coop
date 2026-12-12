@@ -90,7 +90,7 @@ inline void RecordPhysicalMelee(Id pad,bool pressed,bool contextual){
         if(!generation||clicker)
             clicker_strike_choice::journal.Press(subject,scope,controller,tick,ordinary_transition::Frame(),contextual,
                 !generation&&clicker_strike_search::enabled?UnboundPress(subject,physical):std::nullopt,
-                !generation&&clicker_strike_search::enabled?std::optional{stun_finder::ReadPress(link,scope,tick,physical)}:std::nullopt);
+                clicker_strike_search::enabled?std::optional{stun_finder::ReadPress(link,scope,tick,physical)}:std::nullopt);
     }
 }
 using ChooseTarget=void*(__fastcall*)(Id,void*);

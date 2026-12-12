@@ -6,6 +6,7 @@ struct ApproachMovement {
     Pose origin{},target{},last{};
     encounter_spawn::Game::RescuePath path{};
     Id started{},lastFrame{};
+    bool checkedAuthoredPath{};
 };
 inline ApproachMovement approachMove;
 
@@ -46,6 +47,11 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
         move={};
     };
     encounter_spawn::Game game(api.context);
+    const auto project=[&](const Pose& target,encounter_spawn::Point& floor){
+        const auto desired=ApproachPoint(target);
+        return encounter_spawn::available&&game.Project(encounter_spawn::Boss,desired,floor)&&
+               encounter_spawn::Near(desired,floor,.12f,.18f);
+    };
     if(move.id!=request.id){
         move={};move.id=request.id;move.cast=c;move.origin=move.last=helper;
         const auto band=ApproachBand(helper,enemy);
@@ -72,21 +78,17 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
         }
         move.target=authored.value_or(ConeContact(helper,enemy));
         encounter_spawn::Point floor{};
-        const auto project=[&](const Pose& target){
-            const auto desired=ApproachPoint(target);
-            return encounter_spawn::available&&game.Project(encounter_spawn::Boss,desired,floor)&&
-                   encounter_spawn::Near(desired,floor,.12f,.18f);
-        };
-        bool projected=project(move.target);
+        bool projected=project(move.target,floor);
         if(!projected&&authored){
             authored.reset();
             move.target=ConeContact(helper,enemy);
-            projected=project(move.target);
+            projected=project(move.target,floor);
         }
         if(!projected){
             cancel("contact point off navmesh or ground");return;
         }
         move.target.position={floor.x,floor.y,floor.z,1.f};
+        move.checkedAuthoredPath=authored.has_value();
         RescueDraws poses{};poses[0].world=move.target;poses[1].world=helper;poses[2].world=enemy;
         journal.Note("rescue approach target",runtimeScope,request.id,MoveIndex(request.id.grab.variant,move.family),
                      c.Ids(),c.Gens(),&poses,authored?"stock pair alignment":"stock contact cone");
@@ -102,7 +104,25 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
     const auto clearance=game.PollRescue(move.path);
     switch(MovementGate(stillBound,clearance==encounter_spawn::Clearance::Pending,clearance==encounter_spawn::Clearance::Clear)){
         case MoveGate::Wait:return;
-        case MoveGate::Stop:cancel("contact or approach path blocked");return;
+        case MoveGate::Stop:{
+            if(move.path.refusal)journal.Note("rescue path declined",runtimeScope,request.id,0,{}, {},nullptr,move.path.refusal);
+            if(move.checkedAuthoredPath&&!move.started){
+                move.checkedAuthoredPath=false;
+                auto alternate=ConeContact(helper,enemy);
+                encounter_spawn::Point floor{};
+                if(project(alternate,floor)){
+                    alternate.position={floor.x,floor.y,floor.z,1.f};
+                    if(StockPressReach(alternate,enemy)==Reach::Contact&&
+                       encounter_spawn::Flat(ApproachPoint(move.target),floor)>.01f*.01f&&
+                       game.ProbeRescue(ApproachPoint(helper),floor,move.path)){
+                        move.origin=move.last=helper;move.target=alternate;
+                        journal.Note("rescue checking alternate contact path",runtimeScope,request.id);
+                        return;
+                    }
+                }
+            }
+            cancel("contact or approach path blocked");return;
+        }
         case MoveGate::Advance:break;
     }
     if(!move.started)move.started=move.lastFrame=now;
