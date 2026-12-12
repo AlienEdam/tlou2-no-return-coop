@@ -614,3 +614,4 @@ PASS human victim-owned opening, phase and end use authenticated ordered clips a
 PASS remote player final blend preserves its input ancestry and samples only visible near-reference draws
 PASS opposing native flinch commits yield in either role while death and holds pass
 PASS ordinary infected share a buffered host pose and hold through a receipt gap
+PASS r424 contextual melee blend follows its authored nonmatch when the previous attacker role is absent

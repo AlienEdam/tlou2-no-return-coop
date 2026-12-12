@@ -18,20 +18,31 @@ inline constexpr std::array Stock{
 struct Program {
     Id tag{assault_director::Sid("script-lambda")};
     vm::Lambda fn{};
-    std::array<Id,Stock.size()+3> words{};
+    std::array<Id,26+3> words{};
 };
 inline bool Prepare(std::uintptr_t function,unsigned count,Program& program){
     auto& fn=program.fn;
     if(count!=7||!vm::mem::Read(function,fn)||fn.kind!=assault_director::Sid("function")||
-       fn.name!=assault_director::Sid("melee-blend-func")||fn.marker!=0xdeadbeef1337f00dULL||
-       fn.count!=Stock.size()||fn.size!=12+4*program.words.size()||!fn.code||
-       fn.symbols!=fn.code+sizeof(Stock)||!vm::mem::ReadBytes(fn.code,program.words.data(),sizeof(program.words))||
-       !std::equal(Stock.begin(),Stock.end(),program.words.begin()))return false;
-    // Both AssertPointer sites test the value before any offset is added.
-    // A null value takes the same destination as the authored failed equality.
-    program.words[8]=program.words[12]=program.words[17];
+       fn.name!=assault_director::Sid("melee-blend-func")||fn.marker!=0xdeadbeef1337f00dULL||!fn.code)return false;
+    const bool followOn=fn.count==Stock.size()&&fn.size==12+4*(Stock.size()+3);
+    const bool roleClip=fn.count==26&&(fn.size==124||fn.size==128);
+    if(!followOn&&!roleClip)return false;
+    const auto codeBytes=sizeof(Id)*fn.count;
+    const auto words=(fn.size-12)/4;
+    if(fn.symbols!=fn.code+codeBytes||!vm::mem::ReadBytes(fn.code,program.words.data(),words*sizeof(Id)))return false;
+    if(followOn){
+        if(!std::equal(Stock.begin(),Stock.end(),program.words.begin()))return false;
+        program.words[8]=program.words[12]=program.words[17];
+    }else{
+        // The previous definition's attacker role (+0x68) may be absent.
+        // Both verified comparisons read its clip at +0x20. The two bodies
+        // differ only in the constant selected after a failed comparison.
+        const auto expected=words==28?0x721212224f77c9f9ULL:0x964270c4b48717deULL;
+        if(vm::Fingerprint(std::span<const Id>(program.words.data(),fn.count))!=expected)return false;
+        program.words[13]=program.words[16]=program.words[21];
+    }
     fn.code=reinterpret_cast<Id>(program.words.data());
-    fn.symbols=fn.code+sizeof(Stock);
+    fn.symbols=fn.code+codeBytes;
     return true;
 }
 using Script=Id*(__fastcall*)(Id*,std::uintptr_t,unsigned,const Id*);

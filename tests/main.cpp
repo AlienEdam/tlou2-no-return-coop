@@ -1134,6 +1134,9 @@ static void CombinedReplay(const std::filesystem::path& ini){
 int main(int argc,char** argv){
     ArchivedArchetypes();
     try {
+        if(argc==4&&std::string_view(argv[1])=="melee-blend-checks"){
+            melee_blend_tests::Run(argv[2]);melee_blend_tests::RoleClip(argv[3]);return 0;
+        }
         if(argc==4&&std::string_view(argv[1])=="partner-delay"){
             std::ofstream receipt(argv[3]);partner_probe_delay_tests::Run(argv[2],&receipt);return receipt.good()?0:1;
         }
@@ -1545,6 +1548,7 @@ int main(int argc,char** argv){
         GetEnvironmentVariableA("NR_POLICE_REPLAY",fixture,sizeof(fixture));
         const std::filesystem::path inputs(fixture);
         melee_blend_tests::Run(inputs);
+        melee_blend_tests::RoleClip();
         infected_visibility_tests::Run(inputs);
         relocated_lethal_tests::Run(inputs);
         paired_lethal_shot_tests::Run();
