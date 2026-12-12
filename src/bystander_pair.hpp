@@ -86,9 +86,9 @@ inline bool ContinuedFinisher(const Stage& prior,const Stage& next){
 }
 struct TerminalStartWait {
     Id scope{},wire{};
-    bool Matches(Id currentScope,Id bystanderWire,const Stage& s,bool ended,Id playedWire,Id move,const Target& target)const{
+    bool Matches(Id currentScope,Id bystanderWire,const Stage& s,bool ended,Id playedWire,Id move,const Target& target,bool measuredEntry=false)const{
         return scope&&scope==currentScope&&wire==bystanderWire&&!ended&&s.solved&&s.victim==1&&
-            s.ticket.playerWire&&s.ticket.playerWire==playedWire&&s.move==move&&s.target==target;
+            playedWire&&(s.ticket.playerWire?s.ticket.playerWire==playedWire:measuredEntry)&&s.move==move&&s.target==target;
     }
 };
 struct MeasuredTerminal {
@@ -134,6 +134,18 @@ inline bool ValidTerminalMeasurement(const Frame& f){
     if(StandingEscapePair(f.move)&&f.terminalRoles->wire<f.move.stage)return false;
     for(unsigned i=0;i<2;++i)
         if(!ValidPose(f.terminalRoles->world[i])||!(f.terminalRoles->phase[i]>=0.f&&f.terminalRoles->phase[i]<=1.f))return false;
+    return true;
+}
+inline bool MeasuredTerminalEntry(const Frame& f){
+    return !f.released&&!f.move.ticket.playerWire&&f.move.victim==1&&f.move.stage&&f.move.stage<=f.sequence&&ValidTerminalMeasurement(f)&&
+           f.terminalRoles->wire==f.sequence;
+}
+inline bool RetainFinisherEndpoint(Frame& end,const Frame& previous,Id age){
+    if(!end.released||end.move.victim!=1||end.terminalRoles||age>150)return false;
+    if(previous.released||previous.move.victim!=1||!ValidTerminalMeasurement(previous)||
+       previous.terminalRoles->wire!=previous.sequence||previous.sequence>=end.sequence||
+       !SameTerminal(end.move,previous.move))return false;
+    end.terminalRoles=previous.terminalRoles;
     return true;
 }
 inline bool RetainEscapeRelease(Frame& end,const Frame& previous,bool sameBodies,Id age){

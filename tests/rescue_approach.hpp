@@ -4,6 +4,11 @@
 namespace rescue_approach_tests {
 namespace g=standalone::grapple_rescue;
 inline void Run(){
+    g::Pose already{},grabber{};
+    already.position={401.164f,1.7413f,237.253f,1};
+    grabber.position={400.743f,1.91093f,237.795f,1};
+    grabber.rotation={0,-.234636f,0,.972083f};
+    Check(g::ApproachBand(already,grabber)==g::Reach::Contact,"press five remains stock contact at the grant");
     g::Pose physical{},enemy{};
     physical.position={0,1.2f,2.6f,1};
     Check(g::ApproachBand(physical,enemy)==g::Reach::Approach,"inclusive horizontal and height bounds on the wrong side");

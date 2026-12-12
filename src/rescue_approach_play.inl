@@ -29,19 +29,33 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
     }
     const auto& c=candidate->cast;
     const auto seats=coop_revive::channel.Inspect(now);
-    if(seats.terminal||seats.localDown||seats.remoteDown||HelperRefusal(c)){
-        cancel("rescuer unavailable");return;
-    }
+    if(seats.terminal||seats.localDown||seats.remoteDown){cancel("rescue seat down or terminal");return;}
+    if(const auto reason=HelperRefusal(c)){cancel(reason);return;}
     Pose helper{},enemy{};
     if(!pd::ReadPlacementBody(c.body[0],helper)||!bn::Displayed(c.actor[2],c.body[2],enemy)){
         cancel("rescuer or grabber placement unavailable");return;
     }
+    const auto submitContact=[&](const Pose& contact,unsigned families,Id elapsed,const char* event){
+        localContact={request.id,contact};
+        auto placed=*request.hostHold;
+        placed.helper=contact;placed.tick=now;placed.assist=Assist::Placed;placed.grabber=enemy;
+        channel.Publish(runtimeScope,now,request.id,Step::Request,{},false,Family::Knife,
+                        ClipDecision{families},{},placed,true);
+        journal.Note(event,runtimeScope,request.id,elapsed,c.Ids(),c.Gens(),nullptr,nullptr,nullptr,
+                     RangeSample{contact,enemy,{},{},true});
+        move={};
+    };
     encounter_spawn::Game game(api.context);
     if(move.id!=request.id){
         move={};move.id=request.id;move.cast=c;move.origin=move.last=helper;
-        if(!InBand(ApproachBand(helper,enemy))){cancel("rescuer left approach band");return;}
+        const auto band=ApproachBand(helper,enemy);
+        if(!InBand(band)){cancel("rescuer left approach band");return;}
         if(!candidate->decision||!candidate->decision->families){
             cancel("stock rescue role clips unavailable");return;
+        }
+        if(band==Reach::Contact){
+            submitContact(helper,candidate->decision->families,0,"rescuer already at stock contact");
+            return;
         }
         // The held variant is part of the signed offer. Sample the two role
         // locators in the same stock save at its first synchronized frame.
@@ -58,9 +72,18 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
         }
         move.target=authored.value_or(ConeContact(helper,enemy));
         encounter_spawn::Point floor{};
-        const auto desired=ApproachPoint(move.target);
-        if(!encounter_spawn::available||!game.Project(encounter_spawn::Boss,desired,floor)||
-           !encounter_spawn::Near(desired,floor,.12f,.18f)){
+        const auto project=[&](const Pose& target){
+            const auto desired=ApproachPoint(target);
+            return encounter_spawn::available&&game.Project(encounter_spawn::Boss,desired,floor)&&
+                   encounter_spawn::Near(desired,floor,.12f,.18f);
+        };
+        bool projected=project(move.target);
+        if(!projected&&authored){
+            authored.reset();
+            move.target=ConeContact(helper,enemy);
+            projected=project(move.target);
+        }
+        if(!projected){
             cancel("contact point off navmesh or ground");return;
         }
         move.target.position={floor.x,floor.y,floor.z,1.f};
@@ -98,11 +121,5 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
         return;
     }
     if(StockPressReach(readback,enemy)!=Reach::Contact){cancel("contact lost before save");return;}
-    localContact={request.id,readback};
-    auto placed=*request.hostHold;placed.helper=readback;placed.tick=now;placed.assist=Assist::Placed;placed.grabber=enemy;
-    channel.Publish(runtimeScope,now,request.id,Step::Request,{},false,Family::Knife,
-                    ClipDecision{FamilyBit(move.family)},{},placed,true);
-    journal.Note("rescuer reached signed contact pose",runtimeScope,request.id,now-move.started,
-                 c.Ids(),c.Gens(),nullptr,nullptr,nullptr,RangeSample{readback,enemy,{},{},true});
-    move={};
+    submitContact(readback,FamilyBit(move.family),now-move.started,"rescuer reached signed contact pose");
 }
