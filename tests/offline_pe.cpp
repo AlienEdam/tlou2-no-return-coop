@@ -309,9 +309,11 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
     const auto registered=[&](std::uintptr_t rva){
         return std::any_of(spans.begin(),spans.end(),[&](const Span& s){return s.begin==reinterpret_cast<LPBYTE>(base+rva);});
     };
-    for(auto rva:std::array<std::uintptr_t,6>{0xd42130,0x1351a30,0x167e1f0,standalone::retail::human_melee::BeginAssetCall.rva,
-            standalone::retail::human_melee::PlayerPublished.rva,standalone::retail::rescue_capture::RescueVmDispatch.rva})
+    for(auto rva:std::array<std::uintptr_t,5>{0xd42130,0x1351a30,0x167e1f0,standalone::retail::human_melee::BeginAssetCall.rva,
+            standalone::retail::human_melee::PlayerPublished.rva})
         if(registered(rva)!=enabled)return 88;
+    // The parry guard shares the VM dispatch site with the optional rescue trace.
+    if(!registered(standalone::retail::rescue_capture::RescueVmDispatch.rva))return 88;
     for(const auto& p:standalone::retail::rescue_capture::EventCalls)if(registered(p.rva)!=enabled)return 88;
     // Combat needs both existing selectors in either trace configuration.
     namespace mt=standalone::melee_trace;
@@ -366,7 +368,7 @@ static int CaptureSwitches(std::uintptr_t base,const wchar_t* image,const wchar_
     if(!standalone::Prepare(base,false,boundary_support::FileHash(image))||MH_EnableHook(MH_ALL_HOOKS)!=MH_OK)return 81;
     const auto after=sample();unsigned changed{};
     for(size_t i=0;i<sites.size();++i){
-        const bool expected=i<3?rescue||fit:rescue;
+        const bool expected=sites[i]==retail::rescue_capture::RescueVmDispatch.rva||rescue||(i<3&&fit);
         if((after[i]!=before[i])!=expected)return 82;
         changed+=expected;
     }
