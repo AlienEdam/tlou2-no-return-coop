@@ -65,6 +65,7 @@ struct NpcAuthority {
     bool confirmedStandingGrab{};
     bool confirmedRunnerContact{};
     bool confirmedStalkerTell{};
+    bool confirmedHumanAttack{};
 };
 enum class StartResult {Unavailable,Refused,Submitted};
 template<class Align,class Start>

@@ -175,6 +175,20 @@ std::optional<ContactFrames> ReadContactFrames(std::uintptr_t descriptor,std::ui
     const auto inputs=ReadContactInputs(descriptor);
     return inputs&&ContactInputsMatchActors(*inputs,player,infected)?inputs:std::nullopt;
 }
+std::optional<ContactFrames> ReadHumanContactFrames(std::uintptr_t descriptor,std::uintptr_t player,std::uintptr_t human){
+    const auto frames=ReadContactInputs(descriptor);
+    if(!frames||!player||!human||player==human)return {};
+    if(ContactInputsMatchActors(*frames,player,human))return frames;
+    // A stock parry can select both frames at one bound role before the other
+    // closes to strike distance. The caller verifies the accepted allocation.
+    const auto a=WorldPose(player+0x100),b=WorldPose(human+0x100);
+    if(!a||!b||!Within(*a,*b,alignment::ConformFar,alignment::ConformRise))return {};
+    const auto atRole=[&](const nr_enemy::Pose& body){
+        return Within(frames->primary,body,alignment::SameFrame,alignment::SameFrame)&&
+               Within(frames->secondary,body,alignment::SameFrame,alignment::SameFrame);
+    };
+    return (atRole(*a)||atRole(*b))?frames:std::nullopt;
+}
 bool ContactFramesEligible(const ContactFrames& frames,const nr_enemy::Pose& attacker,const nr_enemy::Pose& victim){
     for(const auto* input:{&frames.primary,&frames.secondary})
         if(!Within(*input,attacker,alignment::ConformFar+alignment::MaxReach,alignment::ConformRise+alignment::MaxRise)||
@@ -362,8 +376,9 @@ StartResult StartNpcAgainstDefender(std::uintptr_t game,void* context,Id attacke
     const bool ownFrame=StartFromAttackerFrame(name,path);
     if((RunnerTaunt(name)||ClickerFrenzy(name))&&(!ownFrame||packed))return StartResult::Unavailable;
     const bool stalkerTell=path==Playback::PartnerDefender&&authority.confirmedStalkerTell&&stalker_swings::ComboTell(name);
-    if(path==Playback::PartnerDefender&&!VictimRootMove(name)&&!contact&&!stalkerTell)return StartResult::Unavailable;
-    const bool supportedStage=ownFrame||copiedGrab||contact||stalkerTell||NpcStage(name);
+    const bool human=path==Playback::PartnerDefender&&authority.confirmedHumanAttack;
+    if(path==Playback::PartnerDefender&&!VictimRootMove(name)&&!contact&&!stalkerTell&&!human)return StartResult::Unavailable;
+    const bool supportedStage=human||ownFrame||copiedGrab||contact||stalkerTell||NpcStage(name);
     const auto participants=[&]{
         namespace mem=native_join::native;
         if(!authority.current||!authority.data||(copiedGrab&&authority.current(authority.data)!=Playback::PartnerDefender))return false;
@@ -382,7 +397,7 @@ StartResult StartNpcAgainstDefender(std::uintptr_t game,void* context,Id attacke
         Id frame[2]{};
         return r97_melee_enemy::GuardedNative(reinterpret_cast<r97_melee_enemy::Native>(game+0xd45510),frame,1,&id,context)?frame[0]:0;
     };
-    const bool plain=ownFrame||contact||Spore(name);
+    const bool plain=human||ownFrame||contact||Spore(name);
     al::Frame target{};
     bool haveTarget=false;
     const bool ordinary=stalkerTell||OrdinaryNpcAttack(name);

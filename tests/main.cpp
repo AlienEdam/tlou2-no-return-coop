@@ -866,6 +866,7 @@ void TestInfectedClipBanks();
 #include "runner_opening_frames.hpp"
 #include "runner_strike_frames.hpp"
 #include "generic_stage_inputs.hpp"
+#include "human_melee_replication.hpp"
 #include "signed_dodge_target.hpp"
 #include "signed_finisher.hpp"
 #include "runner_contact_readback.hpp"
@@ -1152,6 +1153,8 @@ int main(int argc,char** argv){
             r256_patient_target_tests::Run();
             std::puts("PASS r402 downed target and hostile contact checks");return 0;
         }
+        if(argc==2&&std::string_view(argv[1])=="human-melee-replication"){human_melee_replication_tests::Wire();generic_stage_input_tests::Run();return 0;}
+        if(argc==3&&std::string_view(argv[1])=="human-melee-input-replay"){human_melee_replication_tests::Replay(argv[2]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="paired-facing"){paired_facing_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="r347-controls"){r347_tests::Run();host_timing_tests::Controls();human_motion_tests::Controls();return 0;}
         if(argc==4&&std::string_view(argv[1])=="human-timing-replay"){host_timing_tests::Replay(argv[2],argv[3],true);return 0;}
@@ -1302,6 +1305,7 @@ int main(int argc,char** argv){
             runner_opening_frame_tests::Run();
             runner_strike_frame_tests::Run();
             generic_stage_input_tests::Run();
+            human_melee_replication_tests::Wire();
             cover_partner_motion_tests::Run();
             impact_release_tests::Run();
             cover_trace_tests::Run();

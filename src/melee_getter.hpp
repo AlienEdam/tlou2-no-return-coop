@@ -10,6 +10,7 @@ namespace standalone::melee_getter {
 inline constexpr std::uintptr_t Slot=0xe90,NpcGetter=0x4d1c90,PlayerGetter=0xec5d40;
 // r218: the player class keeps its melee participants getter at the next slot.
 inline constexpr std::uintptr_t ParticipantsSlot=0xe98,PlayerParticipants=0xec5d60;
+inline constexpr std::uintptr_t NpcControllerAction=0x623810;
 inline std::atomic<std::uint64_t> refused{};
 inline std::atomic<std::uint64_t> lastRefusedTable{};
 // Offline tests dispatch through a fake vtable to a test function. Production never sets it.

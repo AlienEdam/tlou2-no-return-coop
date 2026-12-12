@@ -53,6 +53,7 @@ struct Record {
     struct Begin {Id track{},layer{},definition{},ticket{},resolved{};unsigned role{};bool hasReference{};} begin;
     bool bindingRead{};
     std::optional<std::array<float,2>> constructorYaw;
+    std::array<std::optional<std::array<float,3>>,2> constructorPosition{};
     std::optional<float> beginReferenceYaw;
 };
 inline bool BothBound(const Record& r){
@@ -135,6 +136,12 @@ inline void Write(std::ostream& out,const Record& row){
             if(i)out<<',';
             const float yaw=(*row.constructorYaw)[i];
             if(std::isfinite(yaw))out<<yaw;else out<<"null";
+        }
+        out<<']';
+        out<<",\"constructorInputPosition\":[";
+        for(unsigned i=0;i<2;++i){
+            if(i)out<<',';
+            if(row.constructorPosition[i])Values(out,*row.constructorPosition[i]);else out<<"null";
         }
         out<<']';
     }
