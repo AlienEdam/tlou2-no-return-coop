@@ -74,13 +74,24 @@ inline void RecordPhysicalMelee(Id pad,bool pressed,bool contextual){
         if(clicker&&clicker_strike_search::enabled)clicker_strike_search::Arm({scope,link.hostBoot,link.joinBoot,who.spawner,who.hostId,who.guestId,tick,
             link.run,link.encounter,who.ordinal,mem::Seat(0),target});
         if(!generation||clicker)
-            clicker_strike_choice::journal.Press(subject,scope,controller,tick,ordinary_transition::Frame(),contextual);
+            clicker_strike_choice::journal.Press(subject,scope,controller,tick,ordinary_transition::Frame(),contextual,
+                !generation&&clicker_strike_search::enabled?std::optional{stun_finder::ReadPress(link,scope,tick,physical)}:std::nullopt);
     }
 }
 using ChooseTarget=void*(__fastcall*)(Id,void*);
 inline ChooseTarget stockChooseTarget{};
 inline void* __fastcall ObserveTarget(Id controller,void* output){
-    const auto result=stockChooseTarget(controller,output);
+    const auto before=GetLastError();
+    Id physicalOwner{};
+    const auto scope=enemies::scopeVersion.load();
+    const bool trace=clicker_strike_search::enabled&&guest_combat::activeGuest.load()&&enemies::worldActive.load()&&
+        !native_join::practiceProfile&&controller&&output&&mem::Read(controller+0x118,physicalOwner)&&
+        physicalOwner&&physicalOwner==mem::Player(0);
+    stun_finder::Pass pass{controller};
+    void* result{};
+    auto call=[&]{result=stockChooseTarget(controller,output);};
+    SetLastError(before);
+    stun_finder::passes.Within(trace?&pass:nullptr,[](void* p){(*static_cast<decltype(call)*>(p))();},&call);
     if(!guest_combat::activeGuest.load()||!enemies::worldActive.load()||native_join::practiceProfile)return result;
     melee_trace::ErrorState preserve;
     Id owner{},actual{};const auto physical=mem::Player(0);
@@ -90,7 +101,8 @@ inline void* __fastcall ObserveTarget(Id controller,void* output){
     if(!mem::Read(reinterpret_cast<Id>(output),candidate))return result;
     const auto actor=guest_combat::Identify(mem::Resolve(candidate.target));
     clicker_strike_choice::journal.Target({enemies::scopeVersion.load(),controller,GetTickCount64(),
-        ordinary_transition::Frame(),actor.id,candidate.target.generation,candidate.options});
+        ordinary_transition::Frame(),actor.id,candidate.target.generation,candidate.options,candidate.target.slot!=0,
+        trace&&scope==enemies::scopeVersion.load()&&owner==physicalOwner?pass:stun_finder::Pass{}});
     return result;
 }
 inline void PhysicalMeleeSample(Id pad,bool pressed){RecordPhysicalMelee(pad,pressed,false);}
@@ -243,6 +255,7 @@ inline Route __fastcall Check(std::uintptr_t controller,std::uintptr_t target,Id
 inline bool Prepare(std::uintptr_t base){
     for(const auto& pin:Pins)if(!enemies::Matches(base,pin))return false;
     if(!clicker_strike_search::Prepare(base,[]()->Id{return enemies::scopeVersion.load();}))return false;
+    if(clicker_strike_search::enabled&&!stun_finder::Prepare(base))return false;
     stockChooseTarget=reinterpret_cast<ChooseTarget>(base+0xec4fb0);
     if(MH_CreateCallHook(reinterpret_cast<void*>(base+0xed0158),reinterpret_cast<void*>(stockChooseTarget),
                          reinterpret_cast<void*>(&ObserveTarget))!=MH_OK)return false;

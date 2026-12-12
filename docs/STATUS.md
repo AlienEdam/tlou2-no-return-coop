@@ -1,5 +1,7 @@
 # Status
 
+During a host stun the guest physical target finder can return an empty candidate. Unbound presses record the signed stunned copies and their local native stun, plus the stock facing comparison and range decision when reached by that finder call. Compare by actor and generation in paired play.
+
 PartnerLoadPackages defaults on. A verified partner body clip miss can request its exact player animation bank through the stock asset service. Compare layerPackages request, residency, lookup, held draws and visible completed output on both seats. The effect on Joel awaits paired play. Visible contribution and empty-render counts cover only programs published and completed by the existing player draw path.
 
 In the r393 human Assault, four lives were already over 2 m apart on the last paired living draw and the first paired dead draw. Two more crossed 2 m after both were dead. Guest cover jobs often consumed the host stream with the guest's native cover flag clear. The human draw journal now samples the visible pelvis and neck on both seats. The cover scorecard compares those joints relative to each rig's root and facing. A paired run must establish how closely the drawn stance matches and which signed melee stages separate.

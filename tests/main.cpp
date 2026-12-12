@@ -889,6 +889,7 @@ void TestInfectedClipBanks();
 #include "prior_signed_release.hpp"
 #include "killing_move_roles.hpp"
 #include "stunned_runner_prompt.hpp"
+#include "stun_finder_trace.hpp"
 #include "assault_evidence.hpp"
 #include "partner_melee_camera.hpp"
 #include "one_start_rule.hpp"
@@ -1133,6 +1134,9 @@ int main(int argc,char** argv){
         if(argc==4&&std::string_view(argv[1])=="infected-body-tape"){body_archive::Playback(argv[2],argv[3]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="infected-body-render"){infected_render_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="human-draw-posture"){human_replication_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="stun-finder"){
+            enemy_stun_tests::Units();stunned_runner_prompt_tests::Run();stun_finder_tests::Run();return 0;
+        }
         if(argc==2&&std::string_view(argv[1])=="paired-facing"){paired_facing_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="r347-controls"){r347_tests::Run();host_timing_tests::Controls();human_motion_tests::Controls();return 0;}
         if(argc==4&&std::string_view(argv[1])=="human-timing-replay"){host_timing_tests::Replay(argv[2],argv[3],true);return 0;}
