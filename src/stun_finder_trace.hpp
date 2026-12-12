@@ -59,13 +59,23 @@ struct Copy {
     r20_awareness::Target life{};
     unsigned generation{};
     int nativeStun{-1};
-    std::optional<float> horizontalMeters;
+    std::optional<float> horizontalMeters, facingCosine;
 };
 struct Press {bool available{};std::vector<Copy> copies;};
 inline bool Position(Id actor,native_join::Body& body){
     tw_player_root_commit::Frame frame{};
     if(!mem::Read(actor+0x100,frame)||!tw_player_root_commit::Unparented(frame.parent)||!native_join::ValidBody(frame.local))return false;
     body=frame.local;return true;
+}
+// The finder rotates local +Z into world space and ranks using the 3-D direction.
+inline std::optional<float> RootFacing(const native_join::Body& player,const native_join::Body& target){
+    const auto& q=player.v;
+    const float dx=target.v[0]-q[0],dy=target.v[1]-q[1],dz=target.v[2]-q[2];
+    const float length=std::sqrt(dx*dx+dy*dy+dz*dz);
+    if(!(length>0.f)||!std::isfinite(length))return {};
+    const float x=2.f*(q[4]*q[6]+q[7]*q[5]),y=2.f*(q[5]*q[6]-q[7]*q[4]);
+    const float z=1.f-2.f*(q[4]*q[4]+q[5]*q[5]);
+    return std::clamp((dx*x+dy*y+dz*z)/length,-1.f,1.f);
 }
 inline Press ReadPress(const nr_enemy::Link& link,Id scope,Id now,Id physical){
     Press press;
@@ -92,8 +102,10 @@ inline Press ReadPress(const nr_enemy::Link& link,Id scope,Id now,Id physical){
         if(mem::Read(body+0x1bc8,agent)&&agent&&mem::Read(agent+8,data))
             if(auto v=human_state::native::Stun(mem::game,agent,data))copy.nativeStun=int(*v);
         native_join::Body enemy{};
-        if(positioned&&Position(body,enemy))
+        if(positioned&&Position(body,enemy)){
             copy.horizontalMeters=std::hypot(playerRoot.v[0]-enemy.v[0],playerRoot.v[2]-enemy.v[2]);
+            copy.facingCosine=RootFacing(playerRoot,enemy);
+        }
         if(current())press.copies.push_back(copy);
     }
     if(scope!=enemies::scopeVersion.load()||!player.Matches(mem::Player(0))||!partner.Matches(mem::Player(1)))return {};
@@ -122,6 +134,7 @@ inline void WritePress(std::ostream& out,const Press& press){
         out<<"{\"spawner\":"<<c.life.spawner<<",\"occurrence\":"<<c.life.ordinal<<",\"hostId\":"<<c.life.hostId
            <<",\"guestId\":"<<c.life.guestId<<",\"generation\":"<<c.generation<<",\"pressNativeStun\":"<<c.nativeStun;
         if(c.horizontalMeters)out<<",\"pressHorizontalMeters\":"<<*c.horizontalMeters;
+        if(c.facingCosine)out<<",\"pressFacingCosine\":"<<*c.facingCosine;
         out<<'}';
     }
     out<<']';

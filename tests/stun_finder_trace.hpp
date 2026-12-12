@@ -15,17 +15,21 @@ inline void Run(){
             pair->host,Pair::H,false,{},0,state::Stun::Active);
         pair->Read(Pair::G);pair->Round(Pair::H,Pair::G);pair->Round(Pair::H+1,Pair::G+1);
         auto& auth=pair->p2.authority;
-        Check(auth.TryStunnedCopies(guest,Pair::GuestScope,Pair::G+1,copies)==1&&
+        Check(auth.TryStunnedCopies(guest,Pair::GuestScope,Pair::G+1,copies)==1u&&
               copies[0].binding==pair->guest&&copies[0].revision==auth.Revision(Pair::GuestSlot),
               "fresh signed life enters unbound press observation");
         auto other=guest;++other.encounter;
         Check(!auth.TryStunnedCopies(other,Pair::GuestScope,Pair::G+1,copies),"other encounter excluded");
         const auto expiry=copies[0].until;
-        Check(auth.TryStunnedCopies(Pair::Link(false,expiry),Pair::GuestScope,expiry,copies)==0,"expired stun excluded");
+        Check(auth.TryStunnedCopies(Pair::Link(false,expiry),Pair::GuestScope,expiry,copies)==0u,"expired stun excluded");
         pair->p1.authority.UpdateHostStun(Pair::Link(true,Pair::H+8),Pair::HostScope,Pair::HostSlot,pair->host,Pair::H+8,state::Stun::Clear);
         pair->Deliver(pair->Send(true,Pair::H+8),false,Pair::G+8);
-        Check(auth.TryStunnedCopies(guest,Pair::GuestScope,Pair::G+8,copies)==0,"cleared occurrence excluded");
+        Check(auth.TryStunnedCopies(guest,Pair::GuestScope,Pair::G+8,copies)==0u,"cleared occurrence excluded");
     }
+    native_join::Body player{},target{};player.v[7]=1.f;target.v[2]=2.f;
+    Check(trace::RootFacing(player,target)==1.f,"press-time forward direction");
+    target.v[2]=-2.f;Check(trace::RootFacing(player,target)==-1.f,"press-time target behind player");
+    target.v[2]=0.f;Check(!trace::RootFacing(player,target),"coincident roots have no direction");
     trace::Pass p{123};
     p.facing={{},2.0f,1.0f,true};
     std::ostringstream out;trace::WritePass(out,p);
