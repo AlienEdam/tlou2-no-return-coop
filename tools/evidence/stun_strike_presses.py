@@ -24,6 +24,12 @@ def load_status(session, manifest, seat):
     return json.loads(raw)
 
 
+def finder_span(choice, frame, tick):
+    return next((span for span in choice.get("physicalFinderSpans", [])
+                 if span["firstFrame"] <= frame <= span["lastFrame"]
+                 and span["firstTick"] <= tick <= span["lastTick"]), None)
+
+
 def replay(seat, status, peer):
     prompt = status["stunnedRunnerPrompt"]
     choice = prompt["clickerStrikeChoice"]
@@ -71,6 +77,9 @@ def replay(seat, status, peer):
                 "wound": wound["serial"], "ownerClip": shooter["local"]["candidateSymbol"],
                 "ownerFirstEvaluation": shooter["local"]["firstEvaluatedTick"],
                 "observerWindow": [wound["observerFirstTick"], wound["observerExitTick"]],
+                "shooterFinderAtFirstEvaluation": finder_span(
+                    peer["stunnedRunnerPrompt"]["clickerStrikeChoice"],
+                    shooter["local"]["firstEvaluatedFrame"], shooter["local"]["firstEvaluatedTick"]),
                 "signedStunCopy": copy, "ownerStunAtOnset": owner_stun, "stockSelectedThisLife": same,
                 "stockStrikeOption": (None if same is None else bool(same and row["candidateOptions"] & 0x10)),
             })
@@ -90,9 +99,25 @@ def replay(seat, status, peer):
             "ordinal": next((h["ordinal"] for h in helpers if h["firstMs"] == tick), None),
             "controller": row.get("physicalMeleeController"), "finder": {
                 k: v for k, v in row.items() if k.startswith(("candidate", "finder"))},
+            "finderSpan": finder_span(choice, row.get("candidateFrame", 0), row.get("candidateTick", 0)),
             "witnesses": observations,
             "searches": [s for s in searches if s["press"] == tick and key(s, ROOM) == key(row, ROOM)],
         })
+    # Report follow-up presses in the very same uninterrupted empty finder span.
+    # They measure the lookup only; the recorded peer wound has already ended.
+    for press in presses:
+        span = press["finderSpan"]
+        if not span or span["earlyExit"] != "controller target lookup returned empty":
+            continue
+        previous = {}
+        for earlier in presses:
+            if earlier["tick"] >= press["tick"] or earlier["room"] != press["room"] or earlier["finderSpan"] != span:
+                continue
+            for witness in earlier["witnesses"]:
+                if witness["ownerStunAtOnset"] and witness["observerWindow"][1] <= press["tick"]:
+                    previous[key(witness["life"], LIFE), witness["wound"]] = {
+                        field: witness[field] for field in ("life", "generation", "wound", "observerWindow")}
+        press["afterWoundInSameFinderSpan"] = list(previous.values())
     return {"pid": status["processId"], "build": status["build"],
             "historyTotal": choice["total"], "historyRetained": len(history), "presses": presses}
 
@@ -101,12 +126,14 @@ def replay_fixture(result, fixture, directory):
     """Compare stock and traced branches on the same recorded candidate and options."""
     lines = []
     cases = {}
+    expected_stops = {}
     for seat, record in result.items():
         for press in record["presses"]:
             finder = press["finder"]
-            for wound in press["witnesses"]:
-                confirmed = wound["signedStunCopy"] or (seat == "LAN" and wound["ownerStunAtOnset"])
-                if not confirmed or "finderRangeMeters" not in finder:
+            observed = [w for w in press["witnesses"]
+                        if w["signedStunCopy"] or (seat == "LAN" and w["ownerStunAtOnset"])]
+            for wound in observed + press.get("afterWoundInSameFinderSpan", []):
+                if "finderRangeMeters" not in finder:
                     continue
                 target = wound["life"]["hostId" if seat == "LAN" else "guestId"]
                 identity = (seat, press["tick"], target)
@@ -116,8 +143,17 @@ def replay_fixture(result, fixture, directory):
                 cases[identity] = [wound]
                 early = (not finder["candidateHadHandle"] and finder["finderFacingCosts"] is None
                          and finder["finderRangeMeters"] is None)
+                # A legacy empty return has five compatible paths. A recorded
+                # edge runs exactly that adapter (fixture codes 2 through 6).
+                edge = int(early)
+                if early and "finderEarlyExit" in finder:
+                    names = ("physical requester predicate", "current scene task gate", "finder enable flag",
+                             "controller target lookup returned empty", "physical owner query returned false")
+                    label = finder["finderEarlyExit"]
+                    edge = 0 if label == "none" else 2 + names.index(label)
+                expected_stops[identity] = list(range(5)) if edge == 1 else [edge - 2 if edge else None]
                 values = (*identity, wound["generation"], finder["candidateId"],
-                          finder["candidateGeneration"], finder["candidateOptions"], int(early))
+                          finder["candidateGeneration"], finder["candidateOptions"], edge)
                 lines.append(" ".join(map(str, values)))
     with tempfile.TemporaryDirectory(dir=directory) as scratch:
         inputs = Path(scratch) / "presses.txt"
@@ -129,9 +165,11 @@ def replay_fixture(result, fixture, directory):
             wound.setdefault("replay", []).append({"earlyExitIndex": None if stop == "5" else int(stop),
                                                "stockOptionAdmitted": bool(int(before)),
                                                "tracedOptionAdmitted": bool(int(after))})
-    for group in cases.values():
-        if any(len(wound.get("replay", [])) not in (1, 5) for wound in group):
-            raise ValueError("native replay omitted a measured press")
+    for identity, group in cases.items():
+        for wound in group:
+            stops = [row["earlyExitIndex"] for row in wound.get("replay", [])]
+            if stops != expected_stops[identity]:
+                raise ValueError(f"native replay returned different finder edges for {identity}")
 
 
 def main():

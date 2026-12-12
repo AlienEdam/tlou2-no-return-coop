@@ -22,7 +22,7 @@ In the r421 infected runs the host granted 18 of 20 rescue requests. Two in-cont
 
 The host can decline a matching human parry when the defender has no current melee attack. The archived host fault and the predicate's false return have been reproduced offline. Paired gameplay confirmation is open.
 
-During a host-owned clicker stun, the guest pressed nine times. Eight finder samples returned no target and one selected the other clicker. The two closest forward-facing presses ended before the finder compared range or read the target's stun window. The press trace now identifies which of the five earlier stock exits was taken on either physical seat. Both seats also retain consecutive physical finder results while the shooter has no melee input. Cross-seat strike admission and the reverse direction still need two-PC evidence.
+In the focused r441 test, both shooters saw the stock strike option on the same clicker. Both non-shooters stopped at the physical controller target lookup on all four presses during the signed wounds. The observer now distinguishes an empty search handle, failed handle resolution and a returned object rejected by the type filter. Which of these occurred in play and whether both players can strike a stunned infected remain open.
 
 The r435 guest lost a live failed-score page when stock cleared the retiring partner's generation before its HUD destructor. The guard now takes the partner identity at tree retirement and consumes it in the matching destructor while the score flow still owns the page. The r435 host had already advanced with Next. Page retention on the guest needs paired play.
 

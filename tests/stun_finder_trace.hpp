@@ -42,11 +42,13 @@ inline void Archive(const char* path){
     Check(in.good(),"open finder archive fixture");
     std::string seat;
     trace::Id tick{},target{},candidate{};
-    unsigned generation{},candidateGeneration{},options{},unmeasuredEarly{};
-    while(in>>seat>>tick>>target>>generation>>candidate>>candidateGeneration>>options>>unmeasuredEarly){
+    unsigned generation{},candidateGeneration{},options{},edgeCode{};
+    while(in>>seat>>tick>>target>>generation>>candidate>>candidateGeneration>>options>>edgeCode){
         const bool option=target&&candidate==target&&candidateGeneration==generation&&(options&0x10u);
         const unsigned count=static_cast<unsigned>(trace::EarlySites.size());
-        const unsigned first=unmeasuredEarly?0:count, last=unmeasuredEarly?count-1:count;
+        Check(edgeCode<=count+1,"unknown archived finder edge");
+        const unsigned first=edgeCode>=2?edgeCode-2:(edgeCode?0:count);
+        const unsigned last=edgeCode==1?count-1:first;
         for(unsigned stop=first;stop<=last;++stop){
             trace::Pass pass{123};
             bool baseline=true,observed=true;
@@ -66,8 +68,40 @@ inline void Archive(const char* path){
     }
     Check(in.eof(),"invalid finder press fixture");
 }
+extern "C" void NrTestQueryHandle(void(*)(),std::uint64_t,std::uint64_t,unsigned);
+extern "C" void NrTestQueryResume();
+inline void LookupDetail(){
+    namespace t=standalone::stun_finder;
+    using Detail=t::LookupDetail;
+    const auto query=t::NrFinderQueryCheck;
+    const auto early=t::NrFinderEarlyCheck;
+    const auto oldQuery=t::NrFinderQueryStock,oldExit=t::NrFinderEarlyStock[3];
+    t::NrFinderQueryCheck=&t::RecordQuery;t::NrFinderEarlyCheck=&t::RecordEarly;
+    t::NrFinderQueryStock=reinterpret_cast<void*>(&NrTestQueryResume);
+    t::NrFinderEarlyStock[3]=reinterpret_cast<void*>(&NrTestFinderReturn);
+    struct Case {bool visited;unsigned slot,generation,raw;Detail expected;};
+    for(auto c:{Case{false,0,0,0,Detail::NoQueryHandleRead},Case{true,0,7,0,Detail::NoSlot},
+                Case{true,1,0,0,Detail::NoGeneration},Case{true,1,7,0,Detail::Unresolved},
+                Case{false,0,0,1,Detail::TypeFilter},Case{true,1,7,1,Detail::TypeFilter}}){
+        t::Pass pass{123};
+        auto run=[&]{
+            NrTestQueryHandle(t::NrFinderQueryDispatch,124,1,9);
+            Check(!pass.queryHandleRead,"unrelated controller cannot supply a search result");
+            if(c.visited)NrTestQueryHandle(t::NrFinderQueryDispatch,123,c.slot,c.generation);
+            Check(NrTestFinderEarly(t::EarlyDispatch[3],123,c.raw,0)==1,"lookup observer preserves the empty branch");
+        };
+        t::passes.Within(&pass,[](void* p){(*static_cast<decltype(run)*>(p))();},&run);
+        Check(pass.lookup==c.expected&&pass.queryHandleGeneration==c.generation,"finder lookup detail from native operands");
+        std::ostringstream json;t::WritePass(json,pass);
+        Check(json.str().find(t::LookupNames[static_cast<unsigned>(c.expected)])!=std::string::npos,"lookup detail exported");
+    }
+    t::NrFinderQueryCheck=query;t::NrFinderEarlyCheck=early;
+    t::NrFinderQueryStock=oldQuery;t::NrFinderEarlyStock[3]=oldExit;
+    std::puts("PASS r444 physical target lookup separates empty search handles from object type refusals");
+}
 inline void Run(){
     EarlyExits();
+    LookupDetail();
     namespace state=standalone::r20_awareness;
     namespace trace=standalone::stun_finder;
     using Pair=r15_awareness_fixture::EngagementPair;

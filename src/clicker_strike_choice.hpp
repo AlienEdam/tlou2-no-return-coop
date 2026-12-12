@@ -50,6 +50,8 @@ struct FinderResult {
     unsigned generation{},options{},queryGeneration{};
     stun_finder::EarlyExit early{};
     bool handle{};
+    stun_finder::LookupDetail lookup{};
+    unsigned queryHandleGeneration{};
     bool operator==(const FinderResult&)const=default;
 };
 struct FinderSpan {
@@ -72,7 +74,7 @@ public:
         std::lock_guard guard(lock_);candidate_=c;
         if(!c.frame||!c.controller||c.finder.controller!=c.controller)return;
         const FinderResult result{c.scope,c.controller,c.actor,c.finder.queryActor.id,c.generation,
-            c.options,c.finder.queryActor.handle.generation,c.finder.early,c.hadHandle};
+            c.options,c.finder.queryActor.handle.generation,c.finder.early,c.hadHandle,c.finder.lookup,c.finder.queryHandleGeneration};
         if(finderTotal_){
             auto& last=finderSpans_[(finderTotal_-1)%finderSpans_.size()];
             if(last.result==result&&c.frame>=last.lastFrame&&c.frame-last.lastFrame<=1&&
@@ -160,7 +162,8 @@ public:
                <<",\"firstTick\":"<<s.firstTick<<",\"lastTick\":"<<s.lastTick<<",\"actor\":"<<v.actor
                <<",\"generation\":"<<v.generation<<",\"hadHandle\":"<<v.handle<<",\"options\":"<<v.options
                <<",\"earlyExit\":\""<<stun_finder::EarlyNames[static_cast<unsigned>(v.early)]
-               <<"\",\"queryActor\":"<<v.queryActor<<",\"queryGeneration\":"<<v.queryGeneration<<'}';
+               <<"\",\"lookupDetail\":\""<<stun_finder::LookupNames[static_cast<unsigned>(v.lookup)]
+               <<"\",\"queryHandleGeneration\":"<<v.queryHandleGeneration<<",\"queryActor\":"<<v.queryActor<<",\"queryGeneration\":"<<v.queryGeneration<<'}';
         }
         return out.str()+"]}";
     }

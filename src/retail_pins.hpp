@@ -588,5 +588,8 @@ inline bool Matches(std::uintptr_t base, Pin p) {
 
 namespace standalone::stun_finder_pins {
 inline constexpr pin_match::Pin Finder{"physical target finder",0xec4fb0,1439,0x28f1e36d784e77a2ULL};
+inline constexpr pin_match::Pin Selector{"physical controller target selection",0xec6aa0,0x154,0xfd6cc7c5ee447669ULL};
+inline constexpr pin_match::Pin ObjectFilter{"finder object type test",0x4fb010,0x2d,0x2bd7c35026ad83f1ULL};
+inline constexpr unsigned QueryHandleRead=0xec6b8c;
 inline constexpr std::array<unsigned,5> EarlySites{0xec4ffa,0xec5027,0xec5034,0xec5054,0xec5092};
 }
