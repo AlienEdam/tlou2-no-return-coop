@@ -1,5 +1,7 @@
 # Status
 
+The r421 host crashed during replay of a signed contextual switchblade attack. Its previous attack had no attacker-role record. The contextual blend now follows its authored nonmatch in that case. Offline replay covers the captured comparison and its retail siblings. Paired gameplay confirmation is open.
+
 Human melee on the observing host can use the signed-stage controller checks, including same-occurrence defender relocation. Peers that both advertise human paired-role support also verify the two authored clips. A guest human continuation can start a signed episode after its previous episode has ended when its own controller, roles and stock inputs agree. Human draws record the view mask, active views and last observed native visibility request. The archived Assault contained both a moving visible human without a matching attack and a living human with its active view mask clear. The caller responsible for that loss and the new playback behavior need two-PC confirmation.
 
 
