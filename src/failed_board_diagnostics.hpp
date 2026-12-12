@@ -1,5 +1,6 @@
 #pragma once
 #include "failed_board.hpp"
+#include "failed_score_retirement.hpp"
 #include "interaction_history.hpp"
 #include <map>
 #include <mutex>
@@ -38,6 +39,7 @@ struct WindowState {
 };
 inline interaction_history::History<WindowState,int> failedWindow;
 inline void WriteFailedHistory(std::ostream& out){
+    retirement::Write(out);
     out<<",\"hudCleanupHistory\":";
     failedCleanups.Write(out,[](auto& o,const CleanupSample& s,int){
         o<<",\"token\":"<<s.token<<",\"stackBefore\":"<<s.before<<",\"stackAfter\":"<<s.after

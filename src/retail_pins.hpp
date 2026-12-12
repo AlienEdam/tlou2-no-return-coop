@@ -477,6 +477,7 @@ inline constexpr std::uintptr_t storeHub=0x104be10;
 inline constexpr std::uintptr_t scriptStoreHub=0x1050595;
 inline constexpr std::uintptr_t setRoot=0x1dc93c0;
 inline constexpr std::uintptr_t infectedNavigationStep=0x1d4ed90;
+inline constexpr std::uintptr_t killProcessTree=0x13414c0;
 inline constexpr std::uintptr_t retireHandle=0x1341480;
 inline constexpr std::uintptr_t widgetFind=0x1e51810;
 inline constexpr std::uintptr_t taskSelect=0x1b73b10;
@@ -548,6 +549,7 @@ inline constexpr Pin pins[]={
     {infectedNavigationStep,0xa7c6a58a9bd87134ULL,"infectedNavigationStep"},
     {0x1d59828,0x1e2e1ade18b549f8ULL,"0x1d59828"}, // navigation caller consumes the returned world locator
     {0x1d5987f,0xfa19e1d055466b26ULL,"0x1d5987f"}, // caller's locator-valid flag
+    {killProcessTree,0x3895c2cbe7d92595ULL,"killProcessTree"},
     {retireHandle,0xecd5a4b78809947dULL,"retireHandle"},
     {widgetFind,0xb80cb8dc81d115e4ULL,"widgetFind"},
     {taskSelect,0x35594c143e8c4767ULL,"taskSelect"},
