@@ -6,6 +6,16 @@
 namespace rescue_approach_tests {
 namespace g=standalone::grapple_rescue;
 inline void Run(){
+    {
+        g::Pose enemy{},target{};target.position[2]=-.8f;
+        auto replica=target;replica.position[0]+=.05f;
+        Check(g::ReplicaAtContact(replica,target,enemy),"ordinary replica at signed stock contact");
+        replica.position[0]+=.06f;
+        Check(!g::ReplicaAtContact(replica,target,enemy),"drift outside TW admission");
+        replica=target;replica.position[2]=target.position[2]=.8f;
+        Check(!g::ReplicaAtContact(replica,target,enemy),"matched poses outside stock cone");
+    }
+    std::puts("PASS r443 replicated helper contact keeps the signed pose and stock cone checks");
     // Signed helper positions delivered on host presses 1, 9 and 10.
     // Rotation is a fixture input. The archive retains only contact XYZ.
     {

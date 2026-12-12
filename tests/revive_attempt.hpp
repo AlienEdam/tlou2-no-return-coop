@@ -97,6 +97,47 @@ template<class Sign> void Run(const Sign& sign){
         pair.Run(4300);Check(!patient.See(pair.at).restorePending,"interrupted time cannot count toward restore");
         pair.Run(600);Check(patient.See(pair.at).restorePending,"fresh signed hold completes after recovery");
     }
+    for(bool release:{false,true}){
+        Pair<Sign> pair(sign);pair.Ready();
+        auto& patient=pair.host;auto& helper=pair.guest;
+        pair.Knock(patient);pair.Run(350);helper.held=true;pair.Run(500);
+        const auto old=helper.See(pair.at).rescueAttempt;
+        Check(old&&patient.See(pair.at).beingHelped,"first gesture accepted");
+        pair.hg=false;
+        helper.channel.InterruptHelp(helper.Time(pair.at),helper.See(pair.at).binding);
+        if(release){helper.held=false;pair.Step(15);helper.held=true;}
+        pair.Step(15);
+        rv::Packet pending{};
+        Check(helper.See(pair.at).retryPending&&rv::Decode(helper.last,pending)&&!pending.helpTarget,
+              "damage and re-press cannot recycle a cached patient offer");
+        pair.hg=true;pair.Run(450);
+        const auto retry=helper.See(pair.at);
+        Check(retry.helping&&retry.rescueAttempt!=old&&retry.progressMs<450,"fresh offer restarts either input");
+        pair.Run(5000);Check(patient.See(pair.at).restorePending,"patient owns the full retry");
+    }
+    for(bool hostPatient:{true,false}){
+        Pair<Sign> pair(sign);pair.Ready();
+        auto& patient=hostPatient?pair.host:pair.guest;
+        auto& helper=hostPatient?pair.guest:pair.host;
+        pair.Knock(patient);pair.Run(300);helper.held=true;pair.Run(500);
+        auto owner=patient.See(pair.at);
+        patient.channel.SetCapable(false,"partner health binding unavailable");pair.Run(350);
+        Check(!patient.See(pair.at).patientOffer&&!helper.See(pair.at).helping,"lost pair capability interrupts");
+        auto stale=owner;++stale.binding;
+        patient.channel.SetCapable(false,"partner health binding unavailable",&stale);pair.Run(150);
+        Check(!patient.See(pair.at).patientOffer,"stale owner cannot reoffer");
+        patient.channel.SetCapable(false,"partner health binding unavailable",&owner);pair.Run(500);
+        Check(patient.See(pair.at).verifiedPatientReady&&helper.See(pair.at).helping,"living owner renews offer");
+        pair.Run(5000);
+        const auto restored=patient.See(pair.at);
+        Check(restored.restorePending&&patient.channel.ConfirmRestore(patient.Time(pair.at),owner.localEpisode,owner.binding),
+              "full owner-verified retry can restore");
+        pair.Run(250);
+        Check(!patient.See(pair.at).armed&&!patient.See(pair.at).verifiedPatientReady&&!helper.See(pair.at).helping,
+              "patient-only capability cannot arm a new injury");
+    }
+    std::puts("PASS r443 a verified living patient can reoffer on either seat after ordinary capability drops");
+    std::puts("PASS r443 interrupted hold and re-press wait for a newer signed patient offer");
     std::puts("PASS r403 a held revive retries on renewed patient eligibility with a fresh five-second gesture");
     standalone::coop_revive_play::HoldInput input{};
     Check(!input.Read(false,false,true,0),"unbound raw keyboard E cannot start a rescue");

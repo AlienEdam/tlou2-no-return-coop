@@ -137,15 +137,15 @@ inline bool Current(const Pair& pair,const Seat& seat,bool owner){
     return pair.version==enemies::scopeVersion.load()&&native_join::shared.actorAllowed&&
         enemies::CurrentLink().Same(pair.link)&&(owner||animation::OwnedEncounterPartner(seat.actor.handle,seat.body,pair.link.run));
 }
-inline bool Bind(U now){
-    if(!installed){Reset();return false;}
+inline const char* BindRefusal(U now){
+    if(!installed){Reset();return "health hooks unavailable";}
     vmThread.store(GetCurrentThreadId(),std::memory_order_relaxed);
     const auto version=enemies::scopeVersion.load();const auto link=enemies::CurrentLink();
     const auto view=coop_revive::channel.Inspect(now);
     const auto old=Snapshot();
     const bool patient=old.binding&&view.binding&&(view.localDown||view.terminal);
-    const auto unavailable=[&]{if(!patient)Reset();return false;};
-    if(!patient&&(!native_join::shared.actorAllowed||!link.run||!link.encounter)){Reset();return false;}
+    const auto unavailable=[&](const char* why){if(!patient)Reset();return why;};
+    if(!patient&&(!native_join::shared.actorAllowed||!link.run||!link.encounter))return unavailable("actor link unavailable");
     const auto place=CurrentCard();
     const bool online=version&&link.run&&link.encounter&&link.Fresh(now)&&native_join::shared.actorAllowed&&!view.detached;
     if(!online){
@@ -155,20 +155,24 @@ inline bool Bind(U now){
         if(RetainOwner(view,old.binding,old.place,place,SeatCurrent(old.physical,true),Closing(old.place.start,true))&&
            mem::CurrentScene()==native_join::Scene::Encounter){
             auto pending=old;pending.partner={};pending.detached=true;Publish(pending);
-        }else return unavailable();
-        return false;
+        }else return unavailable("injury link unavailable");
+        return "detached patient";
     }
     auto owner=ReadSeat(0),peer=ReadSeat(1);
     Pair next{owner,peer,link,version,view.binding,place};
-    if(!place.Matches(place,false)||place.start!=link.run||Closing(place.start))return unavailable();
+    if(!place.Matches(place,false))return unavailable("encounter card incomplete");
+    if(place.start!=link.run)return unavailable("encounter start differs");
+    if(Closing(place.start))return unavailable("encounter closing");
     if((view.localDown||view.terminal)&&(!old.binding||old.link.run!=link.run||old.link.encounter!=link.encounter||
        old.link.host!=link.host||old.physical.actor!=owner.actor||old.physical.component!=owner.component||
-       !old.place.Matches(place,false)))return unavailable();
-    if(!Current(next,owner,true))return unavailable();
+       !old.place.Matches(place,false)))return unavailable("patient owner or card changed");
+    if(!Current(next,owner,true))return unavailable("physical health binding unavailable");
     const bool complete=peer.body&&owner.body!=peer.body&&owner.component!=peer.component&&Current(next,peer,false);
     if(!complete)next.partner={};
     Publish(next);
-    return complete&&enemies::worldActive&&link.Fresh(now);
+    if(!complete)return "partner health binding unavailable";
+    if(!enemies::worldActive)return "enemy world inactive";
+    return link.Fresh(now)?nullptr:"enemy link expired";
 }
 inline bool Vitals(Ptr c,Health& hp){
     using Get=int(__fastcall*)(Ptr);
@@ -503,14 +507,18 @@ inline bool Install(Ptr base,SetFn setter){
         reinterpret_cast<void**>(&stockDead))==MH_OK;
     installed.store(ok);return ok;
 }
+inline bool LivingPatient(const Pair& pair,Health& hp){
+    bool dead{};
+    return !Closing(pair.place.start)&&pair.place.Matches(CurrentCard(),false)&&SeatCurrent(pair.physical,true)&&
+           Dead(pair.physical,dead)&&!dead&&Vitals(pair.physical.component,hp)&&hp.current>0;
+}
 inline bool RestoreOwner(U now){
     const auto view=coop_revive::channel.Inspect(now);const auto p=Snapshot(view);
     if(!view.restorePending||!view.localEpisode||!p.binding||view.binding!=p.binding||p.detached||!stockSet||
        !Current(p,p.physical,true))return false;
     const bool committed=coop_revive::channel.ApplyRestore(now,view.localEpisode,p.binding,[&]{
-        Health hp{};bool dead{};
-        if(Closing(p.place.start)||!p.place.Matches(CurrentCard(),false)||!SeatCurrent(p.physical,true)||
-           !Dead(p.physical,dead)||dead||!Vitals(p.physical.component,hp)||hp.current<=0)return false;
+        Health hp{};
+        if(!LivingPatient(p,hp))return false;
         const auto restored=RestoredHealth(hp.maximum);
         stockSet(reinterpret_cast<void*>(p.physical.component),restored);
         return SeatCurrent(p.physical,true)&&Vitals(p.physical.component,hp)&&hp.current==restored;

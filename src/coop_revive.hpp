@@ -28,7 +28,7 @@ struct View {
     }
     unsigned progressMs{},bleedRemainingMs{},remoteBleedRemainingMs{},markerRemainingMs{};
     const char* pairUnavailable{};
-    bool patientOffer{},peerOffer{};
+    bool patientOffer{},peerOffer{},verifiedPatientReady{};
     Room deathRoom{};
     Verdict deathVerdict{};
 };
@@ -66,7 +66,7 @@ class Channel {
     Id nextBinding_{},nextEpisode_{},nextGesture_{},serial_{},binding_{};
     Id peerBinding_{},peerSerial_{},peerAt_{},echoAt_{};
     Id nextSend_{},frameAt_{},lastNearFrame_{},helpTarget_{},gesture_{},helpStart_{};
-    Id sentHelpFrame_{};
+    Id sentHelpFrame_{},retryAfterSerial_{},verifiedPatientEpisode_{};
     Id patientGesture_{},patientStart_{},patientFrame_{},blockedGesture_{};
     RescueClock rescueClock_{};
     AttemptLog attempts_{};
@@ -75,7 +75,8 @@ class Channel {
     float metres_=-1.f;
     Vote vote_{};
     Verdict verdict_{};
-    bool capable_{},online_{},dirty_{},everPaired_{},retryNeedsOffer_{},terminal_{},detached_{};
+    const char* capabilityRefusal_{"local capability"};
+    bool capable_{},online_{},dirty_{},everPaired_{},terminal_{},detached_{};
     std::uint32_t closedRun_{},closedEncounter_{};
     Id closedHostBoot_{},closedGuestBoot_{};
 
@@ -83,8 +84,12 @@ class Channel {
         return static_cast<unsigned>(std::min<Id>(LocalObservationAge(now,start),ceiling));
     }
     bool Near(float limit)const{return std::isfinite(metres_)&&metres_>=0.f&&metres_<=limit;}
+    bool VerifiedPatientReady()const{
+        return verifiedPatientEpisode_&&verifiedPatientEpisode_==owner_.episode&&owner_.phase==Phase::Down&&
+               !terminal_&&!Committed();
+    }
     bool LocalReady(Id now,unsigned maxAge=FrameMs)const{
-        return capable_&&binding_&&online_&&room_.Ready(now)&&lastNearFrame_&&
+        return (capable_||VerifiedPatientReady())&&binding_&&online_&&room_.Ready(now)&&lastNearFrame_&&
                LocalObservationAge(now,lastNearFrame_)<=maxAge;
     }
     bool PeerFresh(Id now)const{
@@ -110,7 +115,7 @@ class Channel {
         vote_=v;verdict_=decision;voteAt_=now;receiptSent_=0;dirty_=true;
     }
     void DropPeer(){
-        peer_={};peerAt_=echoAt_=peerBinding_=peerSerial_=0;everPaired_=false;
+        peer_={};peerAt_=echoAt_=peerBinding_=peerSerial_=retryAfterSerial_=verifiedPatientEpisode_=0;everPaired_=false;
         StopHelp();StopPatient(false);blockedGesture_=0;
         if(!Committed()){vote_=Vote::None;verdict_={};voteAt_=0;}
     }
@@ -122,7 +127,7 @@ class Channel {
         if(keepOwner&&Committed())terminal_=true;
         else if(!keepOwner)terminal_=false;
         vote_=Vote::None;verdict_={};voteAt_=receiptSent_=0;
-        nextSend_=frameAt_=lastNearFrame_=0;metres_=-1.f;retryNeedsOffer_=false;dirty_=true;
+        nextSend_=frameAt_=lastNearFrame_=0;metres_=-1.f;retryAfterSerial_=0;dirty_=true;
     }
     void DetachOwner(){
         if(!binding_||(!terminal_&&!Committed()&&owner_.phase==Phase::Standing)){BindRoom({},false);return;}
@@ -192,7 +197,7 @@ class Channel {
         return nullptr;
     }
     const char* UnavailableAt(Id now)const{
-        if(!capable_)return "local capability";
+        if(!capable_&&!VerifiedPatientReady())return capabilityRefusal_;
         if(!binding_)return "local binding";
         if(!online_)return "local link";
         if(!room_.Ready(now))return "room";
@@ -235,22 +240,22 @@ class Channel {
         if(owner_.phase==Phase::Exhausted&&Elapsed(now,owner_.outAt,TerminalRetryMs)>=TerminalRetryMs)terminal_=true;
     }
     void HelperFrame(Id now,bool pressed,bool continuous,std::uint16_t visualChoice){
-        if(!pressed)retryNeedsOffer_=false;
+        if(peer_.phase!=Phase::Down)retryAfterSerial_=0;
         if(!pressed||terminal_||Committed()||!Live(now)||
            owner_.phase!=Phase::Standing||peer_.phase!=Phase::Down){
-            if(pressed&&helpTarget_)retryNeedsOffer_=true;
+            if(pressed&&helpTarget_)retryAfterSerial_=peer_.serial;
             StopHelp(!pressed?"released":peer_.phase!=Phase::Down?"patient-left-downed":"helper-unavailable",now);return;
         }
         if(helpTarget_&&(!continuous||!Near(KeepMetres)||helpTarget_!=peer_.episode)){
             StopHelp(!continuous?"helper-frame-gap":!Near(KeepMetres)?"helper-out-of-range":"changed-episode",now);
-            retryNeedsOffer_=true;return;
+            retryAfterSerial_=peer_.serial;return;
         }
         if(!helpTarget_){
             if(!Near(StartMetres)||nextGesture_>=MaxAttemptSequence)return;
             // The patient fences the old gesture after an interruption. A current
             // offer and a fresh physical hold can start a new five-second clock.
-            if(retryNeedsOffer_&&(!peer_.offer||LocalObservationAge(now,peerAt_)>HoldFrameMs))return;
-            retryNeedsOffer_=false;
+            if(retryAfterSerial_&&(peer_.serial<=retryAfterSerial_||!peer_.offer||LocalObservationAge(now,peerAt_)>HoldFrameMs))return;
+            retryAfterSerial_=0;
             helpTarget_=peer_.episode;gesture_=MakeAttempt(++nextGesture_,visualChoice);helpStart_=now;dirty_=true;
             attempts_.Add(room_,false,now,helpTarget_,gesture_,0,"hold-started");
         }
@@ -315,15 +320,16 @@ class Channel {
         if(v.localDown||v.remoteDown){
             v.pairUnavailable=UnavailableAt(now);
             v.patientOffer=PatientOffers(now);v.peerOffer=peer_.offer;
+            v.verifiedPatientReady=!capable_&&VerifiedPatientReady();
         }
         const bool liveHelper=Live(now)&&!terminal_&&!Committed()&&owner_.phase==Phase::Standing&&peer_.phase==Phase::Down;
         const bool canReach=liveHelper&&Near(StartMetres)&&peer_.offer&&frameAt_&&
                             LocalObservationAge(now,frameAt_)<=HoldFrameMs&&LocalObservationAge(now,peerAt_)<=HoldFrameMs;
         v.helping=liveHelper&&ReplyForAttempt(HelpReply::Accepted)&&Near(KeepMetres)&&
                   LocalObservationAge(now,frameAt_)<=HoldFrameMs&&LocalObservationAge(now,peerAt_)<=HoldFrameMs;
-        v.awaitingReply=canReach&&helpTarget_&&!v.helping&&!retryNeedsOffer_;
-        v.canOffer=canReach&&!helpTarget_;
-        v.retryPending=retryNeedsOffer_&&peer_.phase==Phase::Down;
+        v.awaitingReply=canReach&&helpTarget_&&!v.helping&&!retryAfterSerial_;
+        v.canOffer=canReach&&!helpTarget_&&(!retryAfterSerial_||peer_.serial>retryAfterSerial_);
+        v.retryPending=retryAfterSerial_&&peer_.phase==Phase::Down;
         v.beingHelped=patientGesture_&&HelpContinues(now)&&!terminal_;
         v.rescueAttempt=v.beingHelped?patientGesture_:v.helping?gesture_:0;
         v.restorePending=!terminal_&&owner_.phase==Phase::Restoring;
@@ -384,7 +390,7 @@ class Channel {
                (d.episode==peer_.episode&&peer_.phase==Phase::Restoring&&d.phase==Phase::Down))return false;
             if(d.ready&&LocalReady(now))everPaired_=true;
             peer_=d;peerAt_=now;echoAt_=stamp.at;
-            if(ReplyForAttempt(HelpReply::Cancelled)){StopHelp("patient-cancelled",now);retryNeedsOffer_=true;}
+            if(ReplyForAttempt(HelpReply::Cancelled)){StopHelp("patient-cancelled",now);retryAfterSerial_=peer_.serial;}
         }
         peerSerial_=d.serial;
         Advance(now);return true;
@@ -395,9 +401,14 @@ public:
         {std::lock_guard guard(mutex_);copy=attempts_;}
         return copy.Json();
     }
-    void SetCapable(bool ready){
+    void SetCapable(bool ready,const char* reason=nullptr,const View* patient=nullptr){
         std::lock_guard guard(mutex_);
-        if(capable_!=ready){capable_=ready;dirty_=true;}
+        capabilityRefusal_=reason?reason:"local capability";
+        const Id verified=patient&&patient->binding==binding_&&patient->localEpisode==owner_.episode&&
+                          owner_.phase==Phase::Down?owner_.episode:0;
+        if(capable_!=ready||verifiedPatientEpisode_!=verified){
+            capable_=ready;verifiedPatientEpisode_=verified;dirty_=true;
+        }
     }
     void Clear(){
         std::lock_guard guard(mutex_);BindRoom({},false);
@@ -486,7 +497,7 @@ public:
     }
     void InterruptHelp(Id now,Id binding=0){
         std::lock_guard guard(mutex_);Advance(now);
-        if(Bound(binding)&&helpTarget_){StopHelp("helper-damaged",now);retryNeedsOffer_=true;}
+        if(Bound(binding)&&helpTarget_){StopHelp("helper-damaged",now);retryAfterSerial_=peer_.serial;}
     }
     template<class Restore> bool ApplyRestore(Id now,Id episode,Id binding,Restore&& restore){
         std::lock_guard guard(mutex_);Advance(now);
