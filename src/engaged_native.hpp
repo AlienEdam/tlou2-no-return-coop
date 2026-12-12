@@ -80,33 +80,36 @@ inline bool Selection(Id descriptor){
     if(!state.activeScope.load()||!enabled||!descriptor)return false;
     Id def{},name{};std::array<mem::Handle,2> actors{};
     if(!mem::Read(descriptor,def)||!def||!mem::Read(def,name)||!mem::Read(descriptor+8,actors))return false;
-    // Native melee can select a victim reaction before the damage receipt. Observe the
-    // ordered descriptor here even when it did not pass the stock damage-reaction selector.
-    if(traceGates.load(std::memory_order_relaxed)&&r97_melee::RecordedInfectedReaction(name)){
-        const auto scope=state.activeScope.load(),now=GetTickCount64();
-        const bool host=state.hostScope.load()==scope;
-        for(unsigned role=0;role<actors.size();++role){
-            const auto victim=mem::Resolve(actors[role]);
-            Id local{};
-            if(!victim||!r20_off_guard::Infected(victim)||!mem::Read(victim+0xc0,local)||!local)continue;
-            GateSample sample{scope,local,now,0,0,"native reaction commit","scope or identity"};
-            const auto window=state.Find(scope,host,local,now,&sample);
-            if(window.target)sample.reason="window open";
-            const auto source=mem::Resolve(actors[role^1u]);
-            if(source&&source==mem::Player(0))sample.attacker=int(host);
-            else if(source&&source==mem::Player(1))sample.attacker=int(!host);
-            sample.move=name;
-            // Reaching the commit hook records an attempt, not stock's eventual return.
-            gateJournal.Note(sample);
-            break;
-        }
-    }
-    const auto body=mem::Resolve(actors[1]);if(!body)return false;
-    std::array<Id,2> clips{};
-    const bool terminal=victim_roots::RoleClip(def,0,clips[0])&&victim_roots::RoleClip(def,1,clips[1])&&terminal_tracks::Matches(clips);
-    // Rescue has a third performer. Its stock commit always goes through.
+    const bool reaction=r97_melee::RecordedInfectedReaction(name);
     std::array<mem::Handle,2> extras{};
     if(!mem::Read(descriptor+40,extras)||mem::Resolve(extras[0])||mem::Resolve(extras[1]))return false;
+    std::array<Id,2> clips{};
+    const bool terminal=victim_roots::RoleClip(def,0,clips[0])&&victim_roots::RoleClip(def,1,clips[1])&&terminal_tracks::Matches(clips);
+    if(reaction){
+        // Stock can select the victim's flinch independently of its damage response.
+        // Identify the victim in either ordered role before the constructor publishes a stage.
+        for(unsigned role=0;role<actors.size();++role){
+            const Id victim=mem::Resolve(actors[role]);
+            if(!victim||!r20_off_guard::Infected(victim))continue;
+            const Id now=GetTickCount64();
+            const bool trace=traceGates.load(std::memory_order_relaxed);
+            GateSample sample{state.activeScope.load(),0,now,0,0,"native reaction commit","scope or identity"};
+            const auto c=Bind(victim,actors[role^1u],now,trace?&sample:nullptr);
+            bool blocked=false;
+            if(c.window.target){
+                Id component{};float hp{};
+                if(guest_combat::ReadHealth(mem::game,c.enemy,victim,0,component,hp)){
+                    const bool lethal=terminal||c.window.terminal||hp<=0;
+                    blocked=Suppress(c.window,c.attackerHost,Input::Melee,lethal,c.rescue);
+                    sample.reason=blocked?"suppressed":c.rescue?"rescue":lethal?"lethal":"passed";
+                }else sample.reason="health unavailable";
+            }
+            if(trace){sample.move=name;sample.blocked=int(blocked);gateJournal.Note(sample);}
+            return blocked;
+        }
+        return false;
+    }
+    const auto body=mem::Resolve(actors[1]);if(!body)return false;
     if(!terminal&&!player_dodge::FinisherStage(name,def)&&!player_dodge::SignedFinisher(name))return false;
     const auto now=GetTickCount64();
     const bool trace=traceGates.load(std::memory_order_relaxed);

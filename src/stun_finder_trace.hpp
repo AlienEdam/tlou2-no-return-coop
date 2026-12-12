@@ -63,9 +63,7 @@ struct Copy {
 };
 struct Press {bool available{};std::vector<Copy> copies;};
 inline bool Position(Id actor,native_join::Body& body){
-    tw_player_root_commit::Frame frame{};
-    if(!mem::Read(actor+0x100,frame)||!tw_player_root_commit::Unparented(frame.parent)||!native_join::ValidBody(frame.local))return false;
-    body=frame.local;return true;
+    return actor&&animation::ReadWorldBody(actor,body)&&native_join::ValidBody(body);
 }
 // The finder rotates local +Z into world space and ranks using the 3-D direction.
 inline std::optional<float> RootFacing(const native_join::Body& player,const native_join::Body& target){
@@ -83,6 +81,7 @@ inline Press ReadPress(const nr_enemy::Link& link,Id scope,Id now,Id physical){
     std::array<r20_awareness::Authority::StunnedCopy,r20_awareness::Capacity> rows;
     const auto count=authority.TryStunnedCopies(link,scope,now,rows);
     if(!count)return press;
+    if(*count==0){press.available=true;return press;}
     const auto player=guest_combat::Identify(physical), partner=guest_combat::Identify(mem::Player(1));
     native_join::Body playerRoot{};
     const bool positioned=Position(physical,playerRoot);

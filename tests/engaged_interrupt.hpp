@@ -108,10 +108,25 @@ inline void NativeContacts(bool attackerHost){
     checkDecision("suppressed",true);checkDecision("lethal",false);
     definition[0]=standalone::r97_melee::InfectedReactionNames[0];
     definition[2]=0;definition[0x70/8]=0;
-    Check(!e::Selection(selected));
+    const auto oldTrace=e::traceGates.load();
+    for(bool swapped:{false,true}){
+        mem::Write(selected+8,swapped?f.enemies[0].handle:f.player.handle);
+        mem::Write(selected+24,swapped?f.player.handle:f.enemies[0].handle);
+        for(bool tracing:{false,true}){
+            e::traceGates=tracing;
+            edge(e::Stage::Attack);
+            mem::Write(f.Hp(0)+0x40,20);
+            Check(e::Selection(selected));
+            int hp{};Check(mem::Read(f.Hp(0)+0x40,hp)&&hp==20);
+            mem::Write(f.Hp(0)+0x40,0);Check(!e::Selection(selected));
+            edge(e::Stage::Hold);mem::Write(f.Hp(0)+0x40,20);Check(!e::Selection(selected));
+            edge(e::Stage::End);Check(!e::Selection(selected));
+        }
+    }
+    e::traceGates=oldTrace;
     std::ostringstream reaction;
-    reaction<<"\"path\":\"native reaction commit\",\"reason\":\"window open\",\"ownerHost\":"<<int(!attackerHost)
-            <<",\"attackerHost\":"<<int(attackerHost)<<",\"move\":"<<definition[0]<<'}';
+    reaction<<"\"path\":\"native reaction commit\",\"reason\":\"suppressed\",\"ownerHost\":"<<int(!attackerHost)
+            <<",\"attackerHost\":"<<int(attackerHost)<<",\"move\":"<<definition[0]<<",\"blocked\":1}";
     Check(e::gateJournal.Json().find(reaction.str())!=std::string::npos);
     e::state.Route(0,false);standalone::enemies::worldActive=priorWorld;
     native_join::practiceProfile=priorPractice;Fixture::active=nullptr;
@@ -226,6 +241,7 @@ inline void Run(){
     const auto gates=e::gateJournal.Json();
     for(const auto* reason:{"suppressed","rescue","lethal","no published window"})
         Check(gates.find(std::string("\"reason\":\"")+reason+"\"")!=std::string::npos);
+    std::puts("PASS opposing native flinch commits yield in either role while death and holds pass");
     std::puts("PASS native finisher gate records the selected move and decision for either attacker");
     std::puts("PASS engaged reaction decisions identify the native gate and matched contact window");
     std::puts("PASS r392 grabber shot by the other player retains the stock release on both seats");
