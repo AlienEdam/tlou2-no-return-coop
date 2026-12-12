@@ -31,6 +31,11 @@ inline uintptr_t __fastcall Layered(uintptr_t ac,uintptr_t ctx,uintptr_t descrip
 struct ArchivedLayer { unsigned seat; std::uint64_t clip; unsigned space; };
 inline void Run(){
     namespace pd=standalone::player_draw;
+    unsigned outputOpcode{};bool complete{};
+    const std::array<unsigned,10> cleared{0x20003,2,0x2000d,1,0x4000f,1,0,0,0x20004,0};
+    const auto output=pd::RecordedLayer(cleared,[](auto){return pd::Fact::Unknown;},
+        [](auto,bool,pd::Fact x){return x;},complete,false,&outputOpcode);
+    if(!complete||output!=pd::Fact::No||outputOpcode!=15)throw std::runtime_error("empty output lost its slot-zero copy");
     pd::Journal drawHistory;
     pd::Row frame{};frame.seat=1;frame.first=frame.last=21;frame.base={pd::BaseRoute::Fresh,6};
     drawHistory.Draw(frame);

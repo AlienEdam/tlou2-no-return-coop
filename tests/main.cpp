@@ -1133,6 +1133,16 @@ int main(int argc,char** argv){
         if(argc==4&&std::string_view(argv[1])=="infected-body-tape"){body_archive::Playback(argv[2],argv[3]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="infected-body-render"){infected_render_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="human-draw-posture"){human_replication_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="downed-no-target"){
+            nr_enemy::Signer signer(encounter_join::Digest{});
+            const auto guard=standalone::player_feedback::PatientHitResponse;
+            if(guard(false,1,2,2,2000)||!guard(true,1,2,2,2000)||guard(true,1,0,2,2000)||guard(true,1,2,2,0))
+                throw std::runtime_error("patient response must pass first down and refuse the following attributed hit");
+            r251_patient_hit_tests::Run([&](auto bytes){return signer.Mac(bytes);});
+            r251_revive_target_tests::Run();
+            r256_patient_target_tests::Run();
+            std::puts("PASS r402 downed target and hostile contact checks");return 0;
+        }
         if(argc==2&&std::string_view(argv[1])=="paired-facing"){paired_facing_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="r347-controls"){r347_tests::Run();host_timing_tests::Controls();human_motion_tests::Controls();return 0;}
         if(argc==4&&std::string_view(argv[1])=="human-timing-replay"){host_timing_tests::Replay(argv[2],argv[3],true);return 0;}

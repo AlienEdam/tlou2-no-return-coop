@@ -34,6 +34,16 @@ inline Loss HealthLoss(const Health& hp,float amount) {
     const float remaining=(static_cast<float>(hp.current)+hp.fraction)-scaled;
     return {scaled,remaining<1.f};
 }
+template<class Roster,class Link>
+bool PatientHitSource(const Roster& enemy,const Link& link,std::uint64_t source){
+    return source&&enemy.key&&enemy.key.id==source&&enemy.key.run==link.run&&
+        enemy.key.encounter==link.encounter&&enemy.alive&&!enemy.killed&&!enemy.friendly;
+}
+// This caller tests the dispatch result before invoking the stock player response.
+inline constexpr std::uintptr_t PlayerResponseDispatchReturn=0xb7c7b6;
+inline std::uint8_t PatientDispatchResult(std::uintptr_t caller){
+    return caller==PlayerResponseDispatchReturn?1:0;
+}
 struct DamageProtection {
     int mode{},floor{};
     bool modeApplies{},respectHitGrace{},force{},respectModeTwo{};

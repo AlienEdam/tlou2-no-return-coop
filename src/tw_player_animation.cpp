@@ -544,7 +544,7 @@ struct SnapshotEvidence {
 // chain of completed programs for this exact partner binding.
 static std::atomic<Id> partnerJobs{};
 static player_draw::Fact CommandLayer(uintptr_t list,uintptr_t result,uintptr_t resource,bool diagnostic=false,
-                                     SnapshotEvidence* snapshots=nullptr,bool* completeOut=nullptr,bool* bodyPredicate=nullptr,bool* maskPredicate=nullptr){
+                                     SnapshotEvidence* snapshots=nullptr,bool* completeOut=nullptr,bool* bodyPredicate=nullptr,bool* maskPredicate=nullptr,unsigned* outputWriter=nullptr){
     using player_draw::Fact;
     const auto base=Rd<uintptr_t>(list);const auto end=Rd<unsigned>(list+12);
     if(!San(base)||result<base+4||(result-base)%4||end>UINT32_MAX/4)return Fact::Unknown;
@@ -568,7 +568,7 @@ static player_draw::Fact CommandLayer(uintptr_t list,uintptr_t result,uintptr_t 
         if(i<0)return Fact::Unknown;
         if(capture)snapshots->store[i]=value;
         return snapshots->store[i];
-    },complete);
+    },complete,false,outputWriter);
     if(bodyPredicate&&complete){
         const auto symbolic=[&](Id asset){
             if(!San(asset))return Fact::Unknown;
@@ -856,7 +856,10 @@ uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
         current.owner=owner;current.actor=actor;current.rig=rig;current.scope=watch.scope;
         current.epoch=epoch;current.generation=generation;current.sequence=sequence;current.frame=frame;
         bool complete{},bodyPredicate{},maskPredicate{};
-        const auto layer=CommandLayer(list,result,resource,true,remote?&current:nullptr,&complete,&bodyPredicate,&maskPredicate);
+        unsigned outputWriter{};
+        const auto layer=CommandLayer(list,result,resource,true,remote?&current:nullptr,&complete,&bodyPredicate,&maskPredicate,
+                                      remote?&outputWriter:nullptr);
+        if(complete&&layer==player_draw::Fact::No)baseSample.emptyOutputWriter=outputWriter;
         const auto base=Rd<uintptr_t>(list);const auto count=Rd<unsigned>(list+12);
         const auto tailBefore=remote?knifeReturn.load():KnifeReturn{};
         const bool pendingHandback=remote&&tailBefore.programSerial&&!tailBefore.confirmed&&tailBefore.at<=began&&began-tailBefore.at<=500;

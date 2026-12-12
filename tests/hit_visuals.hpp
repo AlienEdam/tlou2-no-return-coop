@@ -291,6 +291,14 @@ inline void Candidates(){
     attached.owner={};attached.liveParent=false;
     Check(!c::BindFrame(1,attached,binding,false,true,localize),"stale transform refused");
     attached.liveParent=true;
+    auto named=attached;named.joint=10027636507843692755ULL;
+    Check(!c::BindFrame(1,named,binding,false,true,localize)&&named.joint,"unresolved named parent refused");
+    named.body=shooter;
+    Check(!c::BindFrame(1,named,binding,false,true,localize)&&named.joint,"other named parent refused");
+    named.body=victim;
+    Check(!c::BindFrame(1,named,binding,false,false,localize)&&named.joint,"foreign named producer refused");
+    Check(c::BindFrame(1,named,binding,false,true,localize)&&!named.joint&&named.relative&&named.body==victim,
+          "confirmed named impact round-trips in victim root space");
     Check(c::BindFrame(1,attached,binding,false,true,localize)&&attached.relative&&!attached.joint,
           "attached impact captured relative to signed victim");
     std::puts("PASS r387 verified parented impact uses the signed victim frame only at contact");

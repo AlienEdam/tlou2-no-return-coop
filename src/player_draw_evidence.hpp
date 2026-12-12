@@ -65,7 +65,7 @@ inline Fact BlendFacts(unsigned op,unsigned mode,float w,bool same,Fact a,Fact b
     return out;
 }
 template<class Value,class Resolve,class Snapshot,class Blend>
-Value RecordedOutput(std::span<const std::uint32_t> words,Resolve resolve,Snapshot snapshot,bool& complete,Value unknown,Value no,Blend blend){
+Value RecordedOutput(std::span<const std::uint32_t> words,Resolve resolve,Snapshot snapshot,bool& complete,Value unknown,Value no,Blend blend,unsigned* outputWriter=nullptr){
     complete=false;
     std::array<Value,64> slots{};
     if(words.size()<4||words.front()!=0x20003||!words[1]||words[1]>slots.size())return unknown;
@@ -80,19 +80,24 @@ Value RecordedOutput(std::span<const std::uint32_t> words,Resolve resolve,Snapsh
         }
         if(op==7&&n==6&&c[4]<count){
             const auto asset=Id{c[2]}|(Id{c[3]}<<32);
+            if(outputWriter&&c[4]==0)*outputWriter=op;
             slots[c[4]]=asset&&std::isfinite(std::bit_cast<float>(c[5]))?resolve(asset):unknown;
         }else if(op==15&&n==4&&c[1]<count&&c[2]<count){
+            if(outputWriter&&c[2]==0)*outputWriter=op;
             slots[c[2]]=slots[c[1]];
         }else if((op==11||op==13)&&n==2&&c[1]<count){
+            if(outputWriter&&c[1]==0)*outputWriter=op;
             slots[c[1]]=no;
         }else if((op==0x21||op==0x22)&&n==4&&c[1]<count){
             const auto node=Id{c[2]}|(Id{c[3]}<<32);
             const auto fact=snapshot(node,op==0x22,slots[c[1]]);
+            if(outputWriter&&op==0x21&&c[1]==0)*outputWriter=op;
             if(op==0x21)slots[c[1]]=fact;
         }else if((op==8||op==9)&&n==(op==8?6u:12u)&&c[1]<count&&c[2]<count&&c[3]<count){
             const float w=std::bit_cast<float>(c[5]);
             if(!std::isfinite(w)||w<0||w>1)return unknown;
             const auto a=slots[c[1]],b=slots[c[2]];
+            if(outputWriter&&c[3]==0)*outputWriter=op;
             slots[c[3]]=blend(op,c[4],w,c[1]==c[2],a,b);
         }else if(op==25&&n>=4){
             const auto kind=Id{c[2]}|(Id{c[3]}<<32);
@@ -106,9 +111,9 @@ Value RecordedOutput(std::span<const std::uint32_t> words,Resolve resolve,Snapsh
     return unknown;
 }
 template<class Resolve,class Snapshot>
-Fact RecordedLayer(std::span<const std::uint32_t> words,Resolve resolve,Snapshot snapshot,bool& complete,bool assumeFeatherCoverage=false){
+Fact RecordedLayer(std::span<const std::uint32_t> words,Resolve resolve,Snapshot snapshot,bool& complete,bool assumeFeatherCoverage=false,unsigned* outputWriter=nullptr){
     return RecordedOutput(words,resolve,snapshot,complete,Fact::Unknown,Fact::No,
-        [&](unsigned op,unsigned mode,float w,bool same,Fact a,Fact b){return BlendFacts(op,mode,w,same,a,b,assumeFeatherCoverage);});
+        [&](unsigned op,unsigned mode,float w,bool same,Fact a,Fact b){return BlendFacts(op,mode,w,same,a,b,assumeFeatherCoverage);},outputWriter);
 }
 template<class Resolve>
 Fact RecordedLayer(std::span<const std::uint32_t> words,Resolve resolve){
@@ -147,7 +152,7 @@ inline const char* BaseName(BaseRoute route){
                                   "startup bind list","signed role","held signed role","recovery sample"};
     return names[static_cast<unsigned>(route)];
 }
-struct BaseSample {BaseRoute route{};unsigned publication{};};
+struct BaseSample {BaseRoute route{};unsigned publication{},emptyOutputWriter{};};
 struct Graph {Id actor{},generation{},frame{},rig{},scope{},wire{},serial{};Fact layer{};bool bodyPredicate{},maskPredicate{};BaseSample base{};};
 inline std::array<std::atomic<Watch>,2> watches{};
 inline std::array<std::atomic<Graph>,2> graphs{};
@@ -200,7 +205,7 @@ public:
         if(i<rows_.size()){
             auto& p=rows_[i];
             if(p.stage==r.stage&&p.actor==r.actor&&p.handle==r.handle&&p.generation==r.generation&&p.visible==r.visible&&
-               p.base.route==r.base.route&&p.layerEvidence==r.layerEvidence&&p.upperReference==r.upperReference&&p.layer==r.layer&&p.reference==r.reference&&p.ordinary==r.ordinary&&r.first>=p.last&&r.first-p.last<=1){
+               p.base.route==r.base.route&&p.base.emptyOutputWriter==r.base.emptyOutputWriter&&p.layerEvidence==r.layerEvidence&&p.upperReference==r.upperReference&&p.layer==r.layer&&p.reference==r.reference&&p.ordinary==r.ordinary&&r.first>=p.last&&r.first-p.last<=1){
                 if(r.first>p.last&&r.base.route==BaseRoute::Fresh&&r.base.publication==p.lastPublication)++p.repeated;
                 p.lastPublication=r.base.publication;p.last=r.first;p.lastTick=r.firstTick;return;
             }
@@ -220,7 +225,7 @@ public:
                <<",\"ordinaryController\":"<<Json(r.ordinary)<<",\"visible\":"<<Json(r.visible)<<",\"contributingLayer\":"<<Json(r.layer)<<",\"referencePose\":"<<Json(r.reference)<<",\"upperBodyNearReference\":"<<Json(r.upperReference)<<",\"partialReferencePose\":"<<Json(PartialReference(r.upperReference,r.reference))<<",\"layerEvidence\":\""<<Name(r.layerEvidence)<<"\""
                <<",\"baseRoute\":\""<<BaseName(r.base.route)<<"\",\"firstPublication\":"<<r.base.publication
                <<",\"lastPublication\":"<<r.lastPublication<<",\"repeatedSampleDraws\":"<<r.repeated
-               <<",\"drawnEmptyOrReference\":"<<Json(r.visible==Fact::Yes?Fault(r.layer,r.reference):Fact::Unknown)<<'}';
+               <<",\"emptyOutputWriterOpcode\":"<<r.base.emptyOutputWriter<<",\"drawnEmptyOrReference\":"<<Json(r.visible==Fact::Yes?Fault(r.layer,r.reference):Fact::Unknown)<<'}';
         }
         out<<"]}";return out.str();
     }

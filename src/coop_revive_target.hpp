@@ -87,7 +87,7 @@ inline void Store(const Frame& value){
 }
 inline void Clear(){if(active.load(std::memory_order_acquire))Store({});}
 inline void Publish(const coop_revive_health::Pair& pair,const coop_revive::View& state,U now){
-    if(!pair.binding||pair.binding!=state.binding||state.terminal||(!state.localDown&&!state.remoteDown)||
+    if(!coop_revive_health::downedNoTarget.load()||!pair.binding||pair.binding!=state.binding||state.terminal||(!state.localDown&&!state.remoteDown)||
        !pair.place.start||state.run!=pair.link.run||state.encounter!=pair.link.encounter){Clear();return;}
     Frame next{};next.sampled=now;next.version=pair.version;next.run=pair.place.start;
     next.encounter=pair.link.encounter;next.detached=pair.detached;
@@ -249,7 +249,11 @@ template<class Hook>bool Prepare(Hook hook){
         hook(Selected.rva,&SelectedHook,stockSelected)&&hook(Melee.rva,&MeleeHook,stockMelee);
 }
 inline std::string Json(){
-    std::ostringstream o;o<<"{\"patientSeats\":"<<active.load()<<",\"npcSightSkips\":"<<sightExcluded
+    std::ostringstream o;o<<"{\"downedNoTarget\":"<<std::boolalpha<<coop_revive_health::downedNoTarget.load()
+        <<",\"nativeContactsRefused\":"<<coop_revive_health::nativePatientContacts
+        <<",\"playerResponsesRefused\":"<<coop_revive_health::patientResponses
+        <<",\"signedContactsRefused\":"<<coop_revive_health::signedPatientContacts
+        <<",\"patientSeats\":"<<active.load()<<",\"npcSightSkips\":"<<sightExcluded
         <<",\"targetResultsReleased\":"<<selectedReleased<<",\"committedStrafePoseTargetsKept\":"<<strafePoseTargetsKept
         <<",\"unverifiedRawTargetsKept\":"<<unverifiedRawTargetsKept<<",\"meleeCacheResultsReleased\":"<<meleeReleased
         <<",\"newPatientMovesBlocked\":"<<movesPrevented<<",\"patientPreferencesCleared\":"<<preferencesCleared

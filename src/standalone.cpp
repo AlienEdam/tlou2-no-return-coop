@@ -997,6 +997,7 @@ void ConfigureRescueCaptures(bool search,bool fit){search_capture::rescue=search
 void ConfigureDiagnosticTraces(const wchar_t* ini){
     const auto option=[ini](const wchar_t* key){return GetPrivateProfileIntW(L"NoReturnStandalone",key,1,ini);};
     enemies::ReadRootLocatorOption(ini);
+    coop_revive_health::downedNoTarget=GetPrivateProfileIntW(L"NoReturnStandalone",L"DownedNoTarget",1,ini)!=0;
     human_state::enabled.store(human_state::FromIni(ini),std::memory_order_relaxed);
     human_melee_trace::native::Configure(option(L"TraceHumanMelee")!=0);
     melee_trace::selectedFacing=[](const melee_trace::Call& call,melee_trace::U descriptor,melee_trace::U definition,melee_trace::U move){
@@ -1127,6 +1128,11 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     if(!coop_revive_target::Prepare([](std::uintptr_t rva,auto fn,auto& stock){return Hook(rva,fn,stock);}))return start_report::Refused(__LINE__);
     if(!coop_death_native::Install(base))return start_report::Refused(__LINE__);
     if(!Hook(coop_revive_outcome::DispatchRva,&coop_revive_outcome::Deliver,coop_revive_outcome::original))return start_report::Refused(__LINE__);
+    enemies::refuseSignedPatientContact=[](std::uintptr_t victim,std::uint64_t now){
+        if(!coop_revive_health::PatientContactTarget(victim,now))return false;
+        ++coop_revive_health::signedPatientContacts;
+        return true;
+    };
     coop_revive_game::available=true;
     if(!withPractice){
         for(const auto& pin:victim_roots::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint,pin.name}))return start_report::Refused(__LINE__);
