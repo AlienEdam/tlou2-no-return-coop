@@ -11,38 +11,27 @@
 namespace r218_tests {
 inline constexpr char StatusMarker[]="PASS r218 status histories format and write on their own thread, the stream worker only copies";
 inline constexpr char RescueMarker[]="PASS r218 a lethal rescue releases the held player by role, a player's own finisher still waits";
-inline std::atomic<int> formats{};
-inline std::string Format(){++formats;return "{\"history\":"+std::to_string(formats.load())+"}";}
-inline bool WaitFor(const std::function<bool()>& done){
-    for(int i=0;i<300;++i){if(done())return true;Sleep(10);}
-    return done();
-}
 inline void Status(){
     namespace sw=standalone::status_writer;
     const auto folder=std::filesystem::temp_directory_path()/("nr-r218-status-"+std::to_string(GetCurrentProcessId()));
     std::filesystem::create_directories(folder);
     const auto path=folder/L"status.json";
-    const auto writes=sw::stats.writes.load();
-    sw::Post(path,"{\"build\":\"r218-test\"}");
-    Check(sw::running.load(),"r218 the status writer thread runs");
-    Check(WaitFor([&]{return sw::stats.writes.load()>writes&&std::filesystem::exists(path);}),"r218 the posted status is written by the writer thread");
-    std::ifstream in(path,std::ios::binary);std::string written((std::istreambuf_iterator<char>(in)),{});in.close();
-    Check(written=="{\"build\":\"r218-test\"}\n","r218 the written status is the posted text");
-
-    const auto inlineBefore=sw::stats.inlineFormats.load();
-    const auto first=sw::History(sw::PhaseEvidence,&Format);
-    Check(first.find("history")!=std::string::npos,"r218 the first history call returns valid text");
-    const auto refreshes=sw::stats.refreshes.load();
-    Check(WaitFor([&]{return sw::stats.refreshes.load()>refreshes+1;}),"r218 the writer thread refreshes the registered history");
-    const auto formatted=formats.load();
-    const auto cached=sw::History(sw::PhaseEvidence,&Format);
-    Check(formats.load()==formatted&&cached.find("history")!=std::string::npos&&sw::stats.inlineFormats.load()<=inlineBefore+1,
-          "r218 the worker copies the cached history without formatting it");
-    sw::formats[sw::PhaseEvidence].store(nullptr);
-    const auto settle=sw::stats.refreshes.load();
-    WaitFor([&]{return sw::stats.refreshes.load()>settle+1;});
-    {std::lock_guard g(sw::lock);sw::cached[sw::PhaseEvidence]=nullptr;}
-    std::error_code ignored;std::filesystem::remove_all(folder,ignored);
+    const auto producer=GetCurrentThreadId();
+    DWORD formatter{};
+    bool failed{};
+    sw::Requests<unsigned> writer;
+    Check(writer.Start([&](const unsigned& value){
+        formatter=GetCurrentThreadId();
+        const auto history=sw::History(sw::PhaseEvidence,[]{return std::string("{\"history\":1}");});
+        sw::SaveText(path,"{\"sequence\":"+std::to_string(value)+",\"phase\":"+history+"}");
+    },[]{},[&]{failed=true;}),"start status formatter");
+    writer.Next()=218;writer.Publish();writer.Stop();
+    std::ifstream in(path,std::ios::binary);
+    const std::string written((std::istreambuf_iterator<char>(in)),{});in.close();
+    Check(!failed&&formatter&&formatter!=producer&&written=="{\"sequence\":218,\"phase\":{\"history\":1}}\n",
+          "history formats and file writes complete on the background worker");
+    std::filesystem::remove(path);
+    std::filesystem::remove(folder);
     std::cout<<StatusMarker<<'\n';
 }
 inline void Rescue(){

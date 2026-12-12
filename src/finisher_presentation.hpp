@@ -1,4 +1,5 @@
 #pragma once
+#include <memory>
 #include "partner_clip_details.hpp"
 #include "hit_types.hpp"
 #include <algorithm>
@@ -217,7 +218,17 @@ public:
     std::string Json(){
         std::ostringstream out;std::vector<Id> delays;unsigned before{},after{},refused{},markerCaps{};bool comma=false;
         out<<"{\"FinisherStageFirst\":"<<stageFirst.load()<<",\"FinisherOwnsDeath\":"<<ownsDeath.load()
-           <<",\"PartnerNoEmptyPose\":"<<noEmptyPose.load()<<",\"kills\":[";std::lock_guard g(lock_);
+           <<",\"PartnerNoEmptyPose\":"<<noEmptyPose.load()<<",\"kills\":[";
+        struct Snapshot {
+            decltype(entries_) entries;
+            decltype(settlements_) settlements;
+        };
+        auto snapshot=std::make_unique<Snapshot>();
+        {
+            std::lock_guard g(lock_);
+            snapshot->entries=entries_;
+            snapshot->settlements=settlements_;
+        }
         const auto counters=[&](const Entry& e,bool stock,const char* reason){
                 out<<",\"failedCheck\":\""<<(e.check?e.check:(reason?reason:""))<<"\",\"failedCheckTick\":"<<e.failedTick
                    <<",\"bindingRoute\":\""<<BindingName(e.bindingRoute)<<"\",\"retiredMarkerCapExpired\":"<<(e.retiredMarkerCapExpired?"true":"false")
@@ -231,7 +242,7 @@ public:
                    <<",\"postDeathDrawClip\":"<<e.drawnClip
                    <<",\"differentPostDeathClipObserved\":"<<(e.drawnClip?(e.drawnClip!=e.clip.clip?"true":"false"):"null");
         };
-        for(const auto& e:entries_)if(e.wire&&(e.hit||e.firstSettlement||e.beforeSettlement)){
+        for(const auto& e:snapshot->entries)if(e.wire&&(e.hit||e.firstSettlement||e.beforeSettlement)){
             before+=e.beforeSettlement;after+=e.afterDebit;refused+=e.refusal!=nullptr;markerCaps+=e.retiredMarkerCapExpired;
             if(e.firstSettlement&&e.beforeSettlement)delays.push_back(e.delay);
             if(comma)out<<',';comma=true;
@@ -248,9 +259,10 @@ public:
             out<<'}';
         }
         out<<"],\"settlements\":[";comma=false;
-        for(const auto& s:settlements_)if(s.first){
+        for(const auto& s:snapshot->settlements)if(s.first){
             if(comma)out<<',';comma=true;
-            const auto* e=Find(s.key.scope,s.wire);if(e&&e->key!=s.key)e=nullptr;
+            const auto& entry=snapshot->entries[s.wire%snapshot->entries.size()];
+            const auto* e=s.wire&&entry.wire==s.wire&&entry.key==s.key?&entry:nullptr;
             const char* stage=!e?"absent":e->clip.action?"confirmed playing":e->refusal?"refused":e->accepted?"accepted":"waiting";
             out<<"{\"hostBoot\":"<<s.key.scope.hostBoot<<",\"guestBoot\":"<<s.key.scope.guestBoot
                <<",\"run\":"<<s.key.scope.run<<",\"encounter\":"<<s.key.scope.encounter<<",\"hostId\":"<<s.key.target.hostId

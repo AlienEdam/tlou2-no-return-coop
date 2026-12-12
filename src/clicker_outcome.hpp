@@ -1,4 +1,5 @@
 #pragma once
+#include <memory>
 #include <array>
 #include <cstdint>
 #include <mutex>
@@ -27,8 +28,16 @@ public:
         rows_[count_++%rows_.size()]=d;
     }
     std::string Json(){
-        std::lock_guard lock(mutex_);std::ostringstream out;out<<'[';bool comma=false;
-        for(const auto& d:rows_)if(d.at){
+        struct Snapshot {
+            decltype(rows_) rows;
+        };
+        auto snapshot=std::make_unique<Snapshot>();
+        {
+            std::lock_guard lock(mutex_);
+            snapshot->rows=rows_;
+        }
+        std::ostringstream out;out<<'[';bool comma=false;
+        for(const auto& d:snapshot->rows)if(d.at){
             if(comma)out<<',';comma=true;out<<"{\"authority\":\"host npc-died\",\"hostBoot\":"<<d.host<<",\"guestBoot\":"<<d.guest
                 <<",\"run\":"<<d.run<<",\"encounter\":"<<d.encounter<<",\"book\":"<<d.book<<",\"spawner\":"<<d.spawner
                 <<",\"occurrence\":"<<d.occurrence<<",\"victim\":"<<d.victim<<",\"peerVictim\":"<<d.peer

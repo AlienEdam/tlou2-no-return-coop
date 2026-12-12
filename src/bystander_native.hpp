@@ -688,11 +688,13 @@ inline std::string VictimHoldStatus();
 inline std::string Status(){
     const auto phases=status_writer::History(status_writer::PhaseEvidence,[]{return evidence::journal.Json();});
     const auto gates=CaptureGateStatus();
-    std::lock_guard guard(historyLock);
-    std::ostringstream out;out<<"{\"signedPairPlayback\":\""<<(playback_options::reference?"reference":"native")<<"\",\"playbackWriters\":"<<ReferenceStatus()<<",\"hostCaptureGates\":"<<gates<<",\"frames\":"<<written<<",\"bystanderPlayerAttacks\":"<<int(requestedPlayerAttacks.load())<<",\"nativeRootReturns\":"<<nativeRootReturns.load()<<",\"nativeRootRearms\":"<<nativeRootRearms.load()<<",\"rows\":[";
-    const auto first=written>(Id)history.size()?written-history.size():0;
-    for(auto i=first;i<written;++i){
-        const auto& s=history[i%history.size()];
+    auto rows=std::make_unique<decltype(history)>();
+    Id count{};
+    {std::lock_guard guard(historyLock);*rows=history;count=written;}
+    std::ostringstream out;out<<"{\"signedPairPlayback\":\""<<(playback_options::reference?"reference":"native")<<"\",\"playbackWriters\":"<<ReferenceStatus()<<",\"hostCaptureGates\":"<<gates<<",\"frames\":"<<count<<",\"bystanderPlayerAttacks\":"<<int(requestedPlayerAttacks.load())<<",\"nativeRootReturns\":"<<nativeRootReturns.load()<<",\"nativeRootRearms\":"<<nativeRootRearms.load()<<",\"rows\":[";
+    const auto first=count>(Id)rows->size()?count-rows->size():0;
+    for(auto i=first;i<count;++i){
+        const auto& s=(*rows)[i%rows->size()];
         if(i!=first)out<<',';
         out<<"{\"tick\":"<<s.at<<",\"action\":"<<s.stage.action<<",\"stage\":"<<s.stage.stage<<",\"frame\":"<<s.sequence
            <<",\"hostId\":\""<<s.stage.target.host<<"\",\"writer\":\""<<s.writer

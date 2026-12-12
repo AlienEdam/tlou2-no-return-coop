@@ -17,6 +17,7 @@
 #include "script_clock.hpp"
 #include "encounter_scaling_channel.hpp"
 #include "frame_cost.hpp"
+#include "live_status_sample.hpp"
 #include "host_hang_watchdog.hpp"
 #include "action_group_observer.hpp"
 #include "freeze_client.hpp"
@@ -144,7 +145,7 @@ inline std::string StampSnapshot(std::string json){
     json.replace(0,1,snapshotPrefix);
     return json;
 }
-inline void Save(std::string json){status_writer::Post(statusPath,StampSnapshot(std::move(json)));}
+inline void Save(std::string json){status_writer::SaveText(statusPath,StampSnapshot(std::move(json)));}
 inline void State(const char* label) {
     Save(std::string("{\"build\":\"" NR_STANDALONE_BUILD "\",\"state\":\"")+label+"\",\"nativeGameplayValidated\":false}");
 }
@@ -1442,7 +1443,8 @@ DWORD WINAPI RunWorker(void* module) {
         const bool internetEnabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"InternetJoin",1,
             (folder/L"NoReturnStandalone.ini").c_str())!=0;
         std::jthread faceWorker([gameDir](std::stop_token stop){r97_players::ServeFaceStreams(gameDir,stop);});
-        NetworkLoop(udp,cfg.bridgePort,internetEnabled);
+        const bool statusEnabled=LiveStatusSchedule::ReadOption(iniPath.c_str());
+        NetworkLoop(udp,cfg.bridgePort,internetEnabled,statusEnabled);
     } catch(const std::exception&) {
         r21_combat_coordinator::admission.Clear();callbacksReady=false;State("standalone_runtime_error");
     }

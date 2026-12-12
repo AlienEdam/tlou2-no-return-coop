@@ -1,4 +1,5 @@
 #pragma once
+#include <memory>
 #include "rendered_stage.hpp"
 #include "infected_visibility.hpp"
 #include "animation_native.hpp"
@@ -94,12 +95,24 @@ inline void WriteVisibility(std::ostream& out,const VisibilityEvent& e){
        <<",\"living\":"<<(s.living?"true":"false")<<",\"peerKilled\":"<<(s.peerKilled?"true":"false")<<",\"host\":"<<(s.host?"true":"false")<<",\"writer\":\""<<e.writer<<"\"}";
 }
 inline std::string VisibilityJson(){
-    std::ostringstream out;out<<"{\"events\":[";std::lock_guard lock(commandLock);
-    const auto first=visibilityCount>visibilityEvents.size()?visibilityCount-visibilityEvents.size():0;
-    for(Id n=first;n<visibilityCount;++n){if(n!=first)out<<',';WriteVisibility(out,visibilityEvents[n%visibilityEvents.size()]);}
+    std::ostringstream out;out<<"{\"events\":[";
+    struct Snapshot {
+        decltype(visibilityCount) total;
+        decltype(visibilityEvents) events;
+        decltype(visibilitySlots) slots;
+    };
+    auto snapshot=std::make_unique<Snapshot>();
+    {
+        std::lock_guard lock(commandLock);
+        snapshot->total=visibilityCount;
+        snapshot->events=visibilityEvents;
+        snapshot->slots=visibilitySlots;
+    }
+    const auto first=snapshot->total>snapshot->events.size()?snapshot->total-snapshot->events.size():0;
+    for(Id n=first;n<snapshot->total;++n){if(n!=first)out<<',';WriteVisibility(out,snapshot->events[n%snapshot->events.size()]);}
     out<<"],\"dropped\":"<<first<<",\"firstChanges\":[";
     bool comma=false;
-    for(const auto& slot:visibilitySlots)if(slot.firstChange.writer){
+    for(const auto& slot:snapshot->slots)if(slot.firstChange.writer){
         if(comma)out<<',';WriteVisibility(out,slot.firstChange);comma=true;
     }
     out<<"]}";return out.str();

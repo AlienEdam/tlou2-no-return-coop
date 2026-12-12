@@ -294,11 +294,12 @@ struct Audit {
         rows << ']'; lateJson = rows.str(); audited = true;
         return true;
     }
-    void Status(std::ostream& out) const {
-        out << ",\"foreignEntryHooks\":" << (armed ? foreignJson : ForeignRows()) << ",\"latePatches\":" << lateJson
-            << ",\"latePatchAuditComplete\":" << (audited ? "true" : "false")
-            << ",\"auditedPinCount\":" << (audited ? pins.size() : 0);
+    void Status(std::ostream& out, bool complete) const {
+        out << ",\"foreignEntryHooks\":" << (armed ? foreignJson : ForeignRows()) << ",\"latePatches\":" << (complete ? lateJson : "[]")
+            << ",\"latePatchAuditComplete\":" << (complete ? "true" : "false")
+            << ",\"auditedPinCount\":" << (complete ? pins.size() : 0);
     }
+    void Status(std::ostream& out) const { Status(out,audited); }
 };
 
 inline Audit worker;

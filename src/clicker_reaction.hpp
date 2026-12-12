@@ -1,4 +1,5 @@
 #pragma once
+#include <memory>
 #include "hit_types.hpp"
 #include "enemy_wound_fiber.hpp"
 #include "infected_archetype.hpp"
@@ -229,8 +230,16 @@ public:
         }
     }
     std::string Json()const{
-        std::lock_guard lock(mutex_);std::ostringstream out;out<<'[';bool comma=false;
-        for(const auto& r:rows_)if(r.key.serial){
+        struct Snapshot {
+            decltype(rows_) rows;
+        };
+        auto snapshot=std::make_unique<Snapshot>();
+        {
+            std::lock_guard lock(mutex_);
+            snapshot->rows=rows_;
+        }
+        std::ostringstream out;out<<'[';bool comma=false;
+        for(const auto& r:snapshot->rows)if(r.key.serial){
             if(comma)out<<',';comma=true;
             out<<"{\"hostBoot\":"<<r.key.scope.hostBoot<<",\"guestBoot\":"<<r.key.scope.guestBoot<<",\"run\":"<<r.key.scope.run
                <<",\"encounter\":"<<r.key.scope.encounter<<",\"spawner\":"<<r.key.target.spawner<<",\"occurrence\":"<<r.key.target.occurrence

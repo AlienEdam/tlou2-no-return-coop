@@ -1,4 +1,5 @@
 #pragma once
+#include <memory>
 #include "assault_waves.hpp"
 #include "wave_test.hpp"
 #include "lib/run-join/encounter-join/enemy_core.hpp"
@@ -320,10 +321,24 @@ public:
             m.done=done;Note("settlement",result,s.ordinal,waves_[s.ordinal-1],now,s.body.id);break;}
     }
     std::string Json()const{
-        std::lock_guard g(lock_);std::ostringstream out;
-        out<<"{\"negotiated\":"<<(negotiated_?"true":"false")<<",\"decisions\":"<<tries_<<",\"totalRows\":"<<rows_<<",\"history\":[";
-        const auto first=rows_>journal_.size()?rows_-journal_.size():0;
-        for(auto i=first;i<rows_;++i){const auto& r=journal_[i%journal_.size()];
+        struct Snapshot {
+            decltype(journal_) journal;
+            decltype(rows_) rows;
+            decltype(negotiated_) negotiated;
+            decltype(tries_) tries;
+        };
+        auto snapshot=std::make_unique<Snapshot>();
+        {
+            std::lock_guard g(lock_);
+            snapshot->journal=journal_;
+            snapshot->rows=rows_;
+            snapshot->negotiated=negotiated_;
+            snapshot->tries=tries_;
+        }
+        std::ostringstream out;
+        out<<"{\"negotiated\":"<<(snapshot->negotiated?"true":"false")<<",\"decisions\":"<<snapshot->tries<<",\"totalRows\":"<<snapshot->rows<<",\"history\":[";
+        const auto first=snapshot->rows>snapshot->journal.size()?snapshot->rows-snapshot->journal.size():0;
+        for(auto i=first;i<snapshot->rows;++i){const auto& r=snapshot->journal[i%snapshot->journal.size()];
             if(i!=first)out<<',';
             out<<"{\"run\":"<<r.scope.run<<",\"encounter\":"<<r.scope.encounter<<",\"map\":"<<r.map<<",\"ordinal\":"<<r.ordinal
                <<",\"hostSerial\":"<<r.serial<<",\"site\":\""<<r.site<<"\",\"decision\":\""<<r.result<<"\",\"actor\":"<<r.actor

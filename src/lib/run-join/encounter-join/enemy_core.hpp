@@ -16,6 +16,7 @@
 // The script thread reads and calls the game; the network thread only ever touches this book.
 #include <cmath>
 #include <mutex>
+#include <memory>
 #include <shared_mutex>
 #include <optional>
 #include <vector>
@@ -282,8 +283,6 @@ private:
     GuestDeathNotices guestNotices_;
     GuestDeathAuthority deathAuthority_{GuestDeathAuthority::BoundNotice};
     NoticeVisual noticeVisual_{};
-    struct StatusRoster {std::string fields;GuestDeathNotices notices;};
-    StatusRoster retainedRoster_;
     std::uint64_t lastHeldGuestFrame_{};
     std::array<DeathRecord,128> deathHistory_{};
     std::uint64_t deathCount_{},ourBoot_{};
@@ -292,6 +291,121 @@ private:
     std::uint64_t stalePlans_{},duplicateEntries_{},terminalRegressions_{},guestDeathsReceived_{},pairDeathHolds_{},pairedLethalShots_{};
     float maxDrift_{},driftSum_{},driftLargest_{};
     std::uint32_t driftCount_{};
+    struct RosterReport {
+        bool act{},following{},haveTheirs{},stopped{},followOn{},retained{};
+        std::uint32_t epoch{},seq{},mineCount{},theirCount{},theirEpoch{},peerTotal{};
+        std::uint64_t deathCount{},duplicateEntries{},eventsLost{},failedSpawns{},guestDeathsReceived{},healthLowered{};
+        std::uint64_t ignoredSpawns{},killsFailed{},killsLanded{},killsOrdered{},leashesFailed{},leashesHeld{};
+        std::uint64_t leashes{},movesFailed{},movesLate{},moves{},overflow{},pagesOther{};
+        std::uint64_t pagesReceived{},pagesSent{},pairDeathHolds{},pairedLethalShots{},polls{},stalePlans{};
+        std::uint64_t terminalRegressions{},walksFailed{},walks{};
+        Role role{};
+        float maxDrift{};
+        decltype(deathHistory_) deathHistory;
+        decltype(mine_) mine;
+        decltype(theirs_) theirs;
+        decltype(hostDeathPages_) hostDeathPages;
+        decltype(settlements_) settlements;
+        GuestDeathNotices notices;
+        const Theirs* Find(std::uint64_t spawner,std::uint16_t occurrence) const {
+            for(unsigned i=0;i<theirCount;++i)
+                if(theirs[i].spawner==spawner&&theirs[i].occurrence==occurrence)return &theirs[i];
+            return nullptr;
+        }
+        std::string Json() const {
+            static constexpr const char* NoState="\"none\"";
+            const auto num=[](std::uint64_t v){return std::to_string(v);};
+            const auto real=[](float v){return std::isfinite(v)?std::to_string(v):std::string("0");};
+            const auto yes=[](bool v){return std::string(v?"true":"false");};
+            const auto state=[](std::uint8_t flags) {
+                return std::string((flags&EnemyDead)?"\"dead\"":(flags&EnemyGone)?"\"gone\"":(flags&EnemyAlive)?"\"alive\"":"\"pending\"");
+            };
+            std::uint32_t alive=0,dead=0,gone=0,friendly=0,paired=0,nativeDead=0;
+            for(std::uint32_t i=0;i<mineCount;++i) {
+                const auto& m=mine[i];
+                const auto flags=Flags(m);
+                alive+=(flags&EnemyAlive)!=0;dead+=(flags&EnemyDead)!=0;gone+=(flags&EnemyGone)!=0;friendly+=m.friendly?1:0;
+                nativeDead+=m.dead?1:0;
+                paired+=Find(m.spawner,m.occurrence)?1:0;
+            }
+            std::string out="{\"act\":"+yes(act)+",\"stopped\":"+yes(stopped)+",\"following\":"+yes(following&&!retained)+",\"seq\":"+num(seq)+",\"epoch\":"+num(epoch)
+                +",\"peerEpoch\":"+(haveTheirs?num(theirEpoch):std::string("null"))+",\"spawned\":"+num(mineCount)+",\"peerSpawned\":"+num(peerTotal)
+                +",\"alive\":"+num(alive)+",\"dead\":"+num(dead)+",\"gone\":"+num(gone)+",\"friendly\":"+num(friendly)+",\"paired\":"+num(paired)
+                +",\"unpaired\":"+num(mineCount-paired)+",\"polls\":"+num(polls)+",\"pagesSent\":"+num(pagesSent)+",\"pagesReceived\":"+num(pagesReceived)
+                +",\"pagesOther\":"+num(pagesOther)+",\"ignoredSpawns\":"+num(ignoredSpawns)+",\"failedSpawns\":"+num(failedSpawns)+",\"overflow\":"+num(overflow)
+                +",\"eventsLost\":"+num(eventsLost)+",\"killsOrdered\":"+num(killsOrdered)+",\"killsLanded\":"+num(killsLanded)+",\"killsFailed\":"+num(killsFailed)
+                +",\"guestNativeDeathsReceived\":"+num(guestDeathsReceived)+",\"peerDeathsHeldForLocalPair\":"+num(pairDeathHolds)
+                +",\"pairedLethalShotsLinked\":"+num(pairedLethalShots)
+                +",\"moves\":"+num(moves)+",\"movesLate\":"+num(movesLate)+",\"movesFailed\":"+num(movesFailed)+",\"followOn\":"+yes(followOn)+",\"walks\":"+num(walks)+",\"walksFailed\":"+num(walksFailed)+",\"healthLowered\":"+num(healthLowered)+",\"leashes\":"+num(leashes)+",\"leashesHeld\":"+num(leashesHeld)+",\"leashesFailed\":"+num(leashesFailed)
+                +",\"stalePlans\":"+num(stalePlans)+",\"duplicateEntries\":"+num(duplicateEntries)+",\"terminalRegressions\":"+num(terminalRegressions)
+                +",\"role\":\""+(role==Role::Host?"host":"guest")+"\",\"retained\":"+yes(retained)+",\"nativeDead\":"+num(nativeDead)+",\"wireVersion\":"+num(EnemyVersion)+",\"maxDrift\":"+real(maxDrift)+",\"list\":[";
+            for(std::uint32_t i=0;i<mineCount && i<64;++i) {
+                const auto& m=mine[i];
+                const auto* t=Find(m.spawner,m.occurrence);
+                out+=i?",":"";
+                out+="{\"spawner\":"+Hex(m.spawner)+",\"occurrence\":"+num(m.occurrence)+",\"location\":"+Hex(m.location)+",\"id\":"+Hex(m.id)+",\"state\":"+state(Flags(m))
+                    +",\"friendly\":"+yes(m.friendly)+",\"health\":"+real(m.health)+",\"drift\":"+real(m.drift)+",\"maxDrift\":"+real(m.maxDrift)
+                    +",\"leadMs\":"+std::to_string(m.leadMs)+",\"dieAttempts\":"+num(m.dieAttempts)+",\"moved\":"+yes(m.moved)+",\"walks\":"+num(m.walks)+",\"leashes\":"+num(m.leashes)+",\"peerState\":"+(t?state(t->flags):std::string(NoState));
+                if(t)out+=",\"peerLocation\":"+Hex(t->location)+",\"peerId\":"+Hex(t->id)+",\"peerHealth\":"+real(t->health);
+                if(m.guestRosterCredit)out+=",\"guestDeathCredited\":true,\"nativeDead\":"+yes(m.dead);
+                if(m.deathTarget||m.pairHeldAt||m.deathDispatchAt||m.mirroredGuest){
+                    out+=",\"guestReportedTarget\":"+Hex(m.deathTarget)+",\"localPairHeldAt\":"+num(m.pairHeldAt)+
+                        ",\"terminalDispatchAt\":"+num(m.deathDispatchAt)+",\"mirroredGuest\":"+Hex(m.mirroredGuest)+",\"heldForLocalPair\":"+yes(m.deathHeld);
+                    if(m.deathTarget)out+=",\"guestDeathShot\":"+num(m.bulletSerial);
+                    if(m.mirroredGuest)out+=",\"mirroredDeathShot\":"+num(m.mirroredShot);
+                }
+                out+='}';
+            }
+            out+="],\"hostDeathPages\":"+hostDeathPages.Json()+",\"deathSettlements\":"+settlements.Json()+",\"deathHistoryTotal\":"+num(deathCount)+",\"deathHistory\":[";
+            const auto first=deathCount>(deathHistory.size())?deathCount-deathHistory.size():0;
+            for(auto i=first;i<deathCount;++i){
+                const auto& r=deathHistory[i%deathHistory.size()];const auto& e=r.event;
+                if(i!=first)out+=',';
+                out+="{\"host\":"+yes(r.host)+",\"hostBoot\":"+num(r.hostBoot)+",\"guestBoot\":"+num(r.guestBoot)+
+                     ",\"run\":"+num(e.seq)+",\"encounter\":"+num(e.epoch)+",\"spawner\":"+num(e.spawner)+
+                     ",\"occurrence\":"+num(e.occurrence)+",\"hostId\":"+num(r.hostId)+",\"guestId\":"+num(r.guestId)+
+                     ",\"tick\":"+num(e.tick)+",\"event\":\""+EnemyEventName(e.kind)+"\"";
+                if(r.victimGeneration)out+=",\"victimGeneration\":"+num(r.victimGeneration);
+                if(r.roleEvidence)out+=",\"terminalVictimObservation\":\""+std::string(r.roleEvidence)+"\"";
+                if(e.kind==EnemyEventKind::GuestProof)out+=",\"advancedRoster\":"+yes(r.hostCredit)+",\"advancedPeerRoster\":"+yes(e.value!=0);
+                if(r.damage.amount>0.f){
+                    out+=",\"peerDeathDamage\":{\"requested\":"+real(r.damage.amount)+",\"beforeHp\":"+std::to_string(r.damage.before);
+                    if(r.damage.after)out+=",\"afterHp\":"+std::to_string(*r.damage.after);
+                    out+='}';
+                }
+                if(r.hostQueueTicks[0]){
+                    out+=",\"hostDeathQueueTicks\":[";
+                    for(unsigned n=0;n<r.hostQueueTicks.size()&&r.hostQueueTicks[n];++n){
+                        if(n)out+=',';
+                        out+=num(r.hostQueueTicks[n]);
+                    }
+                    out+=']';
+                }
+                if(e.kind==EnemyEventKind::ReplicaReleased||NativeDeathEvent(e.kind))out+=",\"move\":"+num(e.value);
+                out+='}';
+            }
+            return out+"],\"guestDeathNotices\":"+notices.Json()+"}";
+        }
+    };
+    std::shared_ptr<const RosterReport> retainedRoster_;
+    void CaptureRosterLocked(RosterReport& row,bool retained) const {
+        row.retained=retained;row.followOn=FollowOn();row.notices=guestNotices_;
+        row.act=act_;row.deathCount=deathCount_;row.deathHistory=deathHistory_;
+        row.duplicateEntries=duplicateEntries_;row.epoch=epoch_;row.eventsLost=eventsLost_;
+        row.failedSpawns=failedSpawns_;row.following=following_;row.guestDeathsReceived=guestDeathsReceived_;
+        row.haveTheirs=haveTheirs_;row.healthLowered=healthLowered_;row.hostDeathPages=hostDeathPages_;
+        row.ignoredSpawns=ignoredSpawns_;row.killsFailed=killsFailed_;row.killsLanded=killsLanded_;
+        row.killsOrdered=killsOrdered_;row.leashesFailed=leashesFailed_;row.leashesHeld=leashesHeld_;
+        row.leashes=leashes_;row.maxDrift=maxDrift_;row.mineCount=mineCount_;
+        row.mine=mine_;row.movesFailed=movesFailed_;row.movesLate=movesLate_;
+        row.moves=moves_;row.overflow=overflow_;row.pagesOther=pagesOther_;
+        row.pagesReceived=pagesReceived_;row.pagesSent=pagesSent_;row.pairDeathHolds=pairDeathHolds_;
+        row.pairedLethalShots=pairedLethalShots_;row.peerTotal=peerTotal_;row.polls=polls_;
+        row.role=role_;row.seq=seq_;row.settlements=settlements_;
+        row.stalePlans=stalePlans_;row.stopped=stopped_;row.terminalRegressions=terminalRegressions_;
+        row.theirCount=theirCount_;row.theirEpoch=theirEpoch_;row.theirs=theirs_;
+        row.walksFailed=walksFailed_;row.walks=walks_;
+    }
     // Only the one thread inside AfterFrame touches these.
     std::atomic<bool> polling_{};
     std::uint64_t lastSymbol_{},polledAt_{};
@@ -1155,8 +1269,10 @@ public:
     // Network thread: the start both PCs are following now. A new one starts a new table.
     void Link(std::uint32_t seq,bool following) {
         std::lock_guard guard(lock_);
-        if(following_&&seq_&&epoch_&&(mineCount_||(role_==Role::Join&&theirCount_))&&(!following||seq!=seq_))
-            retainedRoster_={RosterFieldsLocked(true),guestNotices_};
+        if(following_&&seq_&&epoch_&&(mineCount_||(role_==Role::Join&&theirCount_))&&(!following||seq!=seq_)){
+            auto report=std::make_shared<RosterReport>();
+            CaptureRosterLocked(*report,true);retainedRoster_=std::move(report);
+        }
         following_=following;
         if(seq==seq_)return;
         seq_=seq;epoch_=0;serial_=0;sentAt_=0;haveTheirs_=false;theirCount_=0;peerTotal_=0;++starts_;ClearMine();
@@ -1483,91 +1599,17 @@ public:
         out.insert(out.end(),events_.begin(),events_.end());
         events_.clear();
     }
-    // For the status file: no address, port or key. Lists the first 64 copies.
+    // Copy the current bounded roster under its existing lock. The network and
+    // script workers can use the book throughout JSON formatting.
     std::string Json() const {
-        StatusRoster snapshot;
+        auto live=std::make_unique<RosterReport>();
+        std::shared_ptr<const RosterReport> retained;
         {
-            std::lock_guard guard(lock_);
-            if(!following_&&!retainedRoster_.fields.empty())snapshot=retainedRoster_;
-            else snapshot={RosterFieldsLocked(false),guestNotices_};
+            std::shared_lock guard(lock_);
+            if(!following_&&retainedRoster_)retained=retainedRoster_;
+            else CaptureRosterLocked(*live,false);
         }
-        return std::move(snapshot.fields)+",\"guestDeathNotices\":"+snapshot.notices.Json()+"}";
-    }
-private:
-    std::string RosterFieldsLocked(bool retained)const{
-        static constexpr const char* NoState="\"none\"";
-        const auto num=[](std::uint64_t v){return std::to_string(v);};
-        const auto real=[](float v){return std::isfinite(v)?std::to_string(v):std::string("0");};
-        const auto yes=[](bool v){return std::string(v?"true":"false");};
-        const auto state=[](std::uint8_t flags) {
-            return std::string((flags&EnemyDead)?"\"dead\"":(flags&EnemyGone)?"\"gone\"":(flags&EnemyAlive)?"\"alive\"":"\"pending\"");
-        };
-        std::uint32_t alive=0,dead=0,gone=0,friendly=0,paired=0,nativeDead=0;
-        for(std::uint32_t i=0;i<mineCount_;++i) {
-            const auto& m=mine_[i];
-            const auto flags=Flags(m);
-            alive+=(flags&EnemyAlive)!=0;dead+=(flags&EnemyDead)!=0;gone+=(flags&EnemyGone)!=0;friendly+=m.friendly?1:0;
-            nativeDead+=m.dead?1:0;
-            paired+=Find(m.spawner,m.occurrence)?1:0;
-        }
-        std::string out="{\"act\":"+yes(act_)+",\"stopped\":"+yes(stopped_)+",\"following\":"+yes(following_&&!retained)+",\"seq\":"+num(seq_)+",\"epoch\":"+num(epoch_)
-            +",\"peerEpoch\":"+(haveTheirs_?num(theirEpoch_):std::string("null"))+",\"spawned\":"+num(mineCount_)+",\"peerSpawned\":"+num(peerTotal_)
-            +",\"alive\":"+num(alive)+",\"dead\":"+num(dead)+",\"gone\":"+num(gone)+",\"friendly\":"+num(friendly)+",\"paired\":"+num(paired)
-            +",\"unpaired\":"+num(mineCount_-paired)+",\"polls\":"+num(polls_)+",\"pagesSent\":"+num(pagesSent_)+",\"pagesReceived\":"+num(pagesReceived_)
-            +",\"pagesOther\":"+num(pagesOther_)+",\"ignoredSpawns\":"+num(ignoredSpawns_)+",\"failedSpawns\":"+num(failedSpawns_)+",\"overflow\":"+num(overflow_)
-            +",\"eventsLost\":"+num(eventsLost_)+",\"killsOrdered\":"+num(killsOrdered_)+",\"killsLanded\":"+num(killsLanded_)+",\"killsFailed\":"+num(killsFailed_)
-            +",\"guestNativeDeathsReceived\":"+num(guestDeathsReceived_)+",\"peerDeathsHeldForLocalPair\":"+num(pairDeathHolds_)
-            +",\"pairedLethalShotsLinked\":"+num(pairedLethalShots_)
-            +",\"moves\":"+num(moves_)+",\"movesLate\":"+num(movesLate_)+",\"movesFailed\":"+num(movesFailed_)+",\"followOn\":"+yes(FollowOn())+",\"walks\":"+num(walks_)+",\"walksFailed\":"+num(walksFailed_)+",\"healthLowered\":"+num(healthLowered_)+",\"leashes\":"+num(leashes_)+",\"leashesHeld\":"+num(leashesHeld_)+",\"leashesFailed\":"+num(leashesFailed_)
-            +",\"stalePlans\":"+num(stalePlans_)+",\"duplicateEntries\":"+num(duplicateEntries_)+",\"terminalRegressions\":"+num(terminalRegressions_)
-            +",\"role\":\""+(role_==Role::Host?"host":"guest")+"\",\"retained\":"+yes(retained)+",\"nativeDead\":"+num(nativeDead)+",\"wireVersion\":"+num(EnemyVersion)+",\"maxDrift\":"+real(maxDrift_)+",\"list\":[";
-        for(std::uint32_t i=0;i<mineCount_ && i<64;++i) {
-            const auto& m=mine_[i];
-            const auto* t=Find(m.spawner,m.occurrence);
-            out+=i?",":"";
-            out+="{\"spawner\":"+Hex(m.spawner)+",\"occurrence\":"+num(m.occurrence)+",\"location\":"+Hex(m.location)+",\"id\":"+Hex(m.id)+",\"state\":"+state(Flags(m))
-                +",\"friendly\":"+yes(m.friendly)+",\"health\":"+real(m.health)+",\"drift\":"+real(m.drift)+",\"maxDrift\":"+real(m.maxDrift)
-                +",\"leadMs\":"+std::to_string(m.leadMs)+",\"dieAttempts\":"+num(m.dieAttempts)+",\"moved\":"+yes(m.moved)+",\"walks\":"+num(m.walks)+",\"leashes\":"+num(m.leashes)+",\"peerState\":"+(t?state(t->flags):std::string(NoState));
-            if(t)out+=",\"peerLocation\":"+Hex(t->location)+",\"peerId\":"+Hex(t->id)+",\"peerHealth\":"+real(t->health);
-            if(m.guestRosterCredit)out+=",\"guestDeathCredited\":true,\"nativeDead\":"+yes(m.dead);
-            if(m.deathTarget||m.pairHeldAt||m.deathDispatchAt||m.mirroredGuest){
-                out+=",\"guestReportedTarget\":"+Hex(m.deathTarget)+",\"localPairHeldAt\":"+num(m.pairHeldAt)+
-                    ",\"terminalDispatchAt\":"+num(m.deathDispatchAt)+",\"mirroredGuest\":"+Hex(m.mirroredGuest)+",\"heldForLocalPair\":"+yes(m.deathHeld);
-                if(m.deathTarget)out+=",\"guestDeathShot\":"+num(m.bulletSerial);
-                if(m.mirroredGuest)out+=",\"mirroredDeathShot\":"+num(m.mirroredShot);
-            }
-            out+='}';
-        }
-        out+="],\"hostDeathPages\":"+hostDeathPages_.Json()+",\"deathSettlements\":"+settlements_.Json()+",\"deathHistoryTotal\":"+num(deathCount_)+",\"deathHistory\":[";
-        const auto first=deathCount_>(deathHistory_.size())?deathCount_-deathHistory_.size():0;
-        for(auto i=first;i<deathCount_;++i){
-            const auto& r=deathHistory_[i%deathHistory_.size()];const auto& e=r.event;
-            if(i!=first)out+=',';
-            out+="{\"host\":"+yes(r.host)+",\"hostBoot\":"+num(r.hostBoot)+",\"guestBoot\":"+num(r.guestBoot)+
-                 ",\"run\":"+num(e.seq)+",\"encounter\":"+num(e.epoch)+",\"spawner\":"+num(e.spawner)+
-                 ",\"occurrence\":"+num(e.occurrence)+",\"hostId\":"+num(r.hostId)+",\"guestId\":"+num(r.guestId)+
-                 ",\"tick\":"+num(e.tick)+",\"event\":\""+EnemyEventName(e.kind)+"\"";
-            if(r.victimGeneration)out+=",\"victimGeneration\":"+num(r.victimGeneration);
-            if(r.roleEvidence)out+=",\"terminalVictimObservation\":\""+std::string(r.roleEvidence)+"\"";
-            if(e.kind==EnemyEventKind::GuestProof)out+=",\"advancedRoster\":"+yes(r.hostCredit)+",\"advancedPeerRoster\":"+yes(e.value!=0);
-            if(r.damage.amount>0.f){
-                out+=",\"peerDeathDamage\":{\"requested\":"+real(r.damage.amount)+",\"beforeHp\":"+std::to_string(r.damage.before);
-                if(r.damage.after)out+=",\"afterHp\":"+std::to_string(*r.damage.after);
-                out+='}';
-            }
-            if(r.hostQueueTicks[0]){
-                out+=",\"hostDeathQueueTicks\":[";
-                for(unsigned n=0;n<r.hostQueueTicks.size()&&r.hostQueueTicks[n];++n){
-                    if(n)out+=',';
-                    out+=num(r.hostQueueTicks[n]);
-                }
-                out+=']';
-            }
-            if(e.kind==EnemyEventKind::ReplicaReleased||NativeDeathEvent(e.kind))out+=",\"move\":"+num(e.value);
-            out+='}';
-        }
-        out+=']';
-        return out;
+        return retained?retained->Json():live->Json();
     }
 };
 }

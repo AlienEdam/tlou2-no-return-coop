@@ -1,4 +1,5 @@
 #pragma once
+#include <memory>
 #include <deque>
 #include <mutex>
 #include <string_view>
@@ -149,8 +150,16 @@ inline void NotePresenter(std::uintptr_t controller,std::uintptr_t target,std::u
     presenterRows.push_back(row);
 }
 inline std::string PresenterJson(){
-    std::lock_guard guard(presenterLock);std::ostringstream out;out<<'[';bool first=true;
-    for(const auto& row:presenterRows){
+    struct Snapshot {
+        decltype(presenterRows) rows;
+    };
+    auto snapshot=std::make_unique<Snapshot>();
+    {
+        std::lock_guard guard(presenterLock);
+        snapshot->rows=presenterRows;
+    }
+    std::ostringstream out;out<<'[';bool first=true;
+    for(const auto& row:snapshot->rows){
         if(!first)out<<',';first=false;
         out<<"{\"scope\":"<<row.scope<<",\"controller\":"<<row.controller<<",\"ownerBody\":"<<row.ownerBody
            <<",\"targetBody\":"<<row.targetBody<<",\"ownerId\":"<<row.ownerId<<",\"targetId\":"<<row.targetId

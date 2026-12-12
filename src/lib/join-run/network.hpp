@@ -391,8 +391,35 @@ public:
         return c;
     }
     Scene LocalScene(){std::lock_guard guard(shared.mutex);return shared.local.scene;}
-    std::string Status() {
-        std::lock_guard guard(shared.mutex);std::ostringstream out;
+    struct StatusView {
+        Flow flow;
+        Hub localHub{}, peerHub{};
+        Scene localScene{}, peerScene{};
+        std::uint64_t localLook{}, peerLook{}, endCount{};
+        bool samePlace{}, peerFresh{}, sessionPresent{}, boardsMatch{}, rulesMatch{}, entryReturnSupported{};
+        unsigned boardPagesSent{}, boardPagesReceived{}, boardPageRefused{};
+        bool hostBoardReady{};
+        decltype(Shared::ended) ended{};
+        EndRecord lastNativeFailure{};
+        AssetDetail assetDetail{};
+        decltype(Shared::boundPartnerAssets) boundPartnerAssets{};
+    };
+    // The caller owns this Network's transport and holds shared.mutex.
+    StatusView CaptureStatusLocked() const {
+        return {shared.flow,shared.local.hub,shared.other.hub,shared.local.scene,shared.peerScene,
+                shared.local.look,shared.other.look,shared.endCount,
+                SamePlace(shared.local.scene,shared.local.place,shared.other.scene,shared.other.place),
+                shared.peerFresh,shared.sessionPresent,shared.boardsMatch,shared.rulesMatch,shared.entryReturnSupported,
+                boardPagesSent_,boardPagesReceived_,boardPageRefused_,pendingBoard_.load()!=nullptr,
+                shared.ended,shared.lastNativeFailure,shared.assetDetail,shared.boundPartnerAssets};
+    }
+    std::string Status() const {
+        StatusView view;
+        {std::lock_guard guard(shared.mutex);view=CaptureStatusLocked();}
+        return Status(view);
+    }
+    static std::string Status(const StatusView& view) {
+        std::ostringstream out;
         const auto hubName=[](Hub h){return h==Hub::Theater?"Theater":h==Hub::Aquarium?"Aquarium":"unknown";};
         const auto assets=[&](const AssetDetail& d){
             out<<"{\"check\":\""<<d.check<<"\",\"look\":\""<<std::hex<<d.look<<"\",\"type\":\""<<d.type<<std::dec
@@ -405,12 +432,12 @@ public:
                 <<",\"meleeWanted\":"<<d.partnerBanks.meleeWanted<<",\"meleeReady\":"<<d.partnerBanks.meleeReady
                 <<",\"meleeUnknown\":"<<d.partnerBanks.meleeUnknown<<"}";
         };
-        out<<"{\"kind\":\"standalone-no-return-r17\",\"internetJoin\":"<<internet::Current().Status()<<",\"stage\":\""<<StageName(shared.flow.State())<<"\",\"attempt\":"<<shared.flow.Attempt()
-            <<",\"boardPagesSent\":"<<boardPagesSent_<<",\"boardPagesReceived\":"<<boardPagesReceived_
-            <<",\"boardPageRefused\":"<<boardPageRefused_<<",\"hostBoardReady\":"<<(pendingBoard_.load()?"true":"false")
-            <<",\"localHub\":\""<<hubName(shared.local.hub)<<"\",\"peerHub\":\""<<hubName(shared.other.hub)<<"\""
-            <<",\"samePlace\":"<<(SamePlace(shared.local.scene,shared.local.place,shared.other.scene,shared.other.place)?"true":"false")
-            <<",\"localLook\":\""<<std::hex<<shared.local.look<<"\",\"peerLook\":\""<<shared.other.look<<"\""<<std::dec
+        out<<"{\"kind\":\"standalone-no-return-r17\",\"internetJoin\":"<<internet::Current().Status()<<",\"stage\":\""<<StageName(view.flow.State())<<"\",\"attempt\":"<<view.flow.Attempt()
+            <<",\"boardPagesSent\":"<<view.boardPagesSent<<",\"boardPagesReceived\":"<<view.boardPagesReceived
+            <<",\"boardPageRefused\":"<<view.boardPageRefused<<",\"hostBoardReady\":"<<(view.hostBoardReady?"true":"false")
+            <<",\"localHub\":\""<<hubName(view.localHub)<<"\",\"peerHub\":\""<<hubName(view.peerHub)<<"\""
+            <<",\"samePlace\":"<<(view.samePlace?"true":"false")
+            <<",\"localLook\":\""<<std::hex<<view.localLook<<"\",\"peerLook\":\""<<view.peerLook<<"\""<<std::dec
             <<",\"automaticRole\":true,\"addressPrompts\":"<<shared.addressPrompts<<",\"addressAccepted\":"<<shared.addressAccepted
             <<",\"addressCancelled\":"<<shared.addressCancelled<<",\"addressPromptFailures\":"<<shared.addressPromptFailures
             <<",\"addressUi\":\"native\",\"addressCheck\":\""<<shared.addressCheck.load()<<"\""
@@ -422,28 +449,28 @@ public:
             <<",\"characterFailures\":"<<shared.characterFailures<<",\"characterCheck\":\""<<shared.characterCheck.load()<<"\""
             <<",\"progressUi\":\"native_join_button\",\"progressLabelUpdates\":"<<shared.progressLabelUpdates
             <<",\"progressLabelFailures\":"<<shared.progressLabelFailures
-            <<",\"endedStage\":\""<<StageName(shared.flow.EndedStage())<<"\",\"localScene\":"<<static_cast<unsigned>(shared.local.scene)
-            <<",\"peerScene\":"<<static_cast<unsigned>(shared.peerScene)<<",\"peerFresh\":"<<(shared.peerFresh?"true":"false")
-            <<",\"sessionPresent\":"<<(shared.sessionPresent?"true":"false")<<",\"boardsMatch\":"<<(shared.boardsMatch?"true":"false")
-            <<",\"rulesMatch\":"<<(shared.rulesMatch?"true":"false")<<",\"remoteLookKnown\":"<<(nr::FindLook(shared.remoteLook)?"true":"false")
+            <<",\"endedStage\":\""<<StageName(view.flow.EndedStage())<<"\",\"localScene\":"<<static_cast<unsigned>(view.localScene)
+            <<",\"peerScene\":"<<static_cast<unsigned>(view.peerScene)<<",\"peerFresh\":"<<(view.peerFresh?"true":"false")
+            <<",\"sessionPresent\":"<<(view.sessionPresent?"true":"false")<<",\"boardsMatch\":"<<(view.boardsMatch?"true":"false")
+            <<",\"rulesMatch\":"<<(view.rulesMatch?"true":"false")<<",\"remoteLookKnown\":"<<(nr::FindLook(shared.remoteLook)?"true":"false")
             <<",\"assetsReady\":"<<(shared.assetsReady?"true":"false")<<",\"assetFault\":"<<(shared.assetFault?"true":"false")
             <<",\"modalOpen\":"<<(shared.modalOpen?"true":"false")<<",\"modalPops\":"<<shared.modalPops<<",\"modalWaits\":"<<shared.modalWaits
-            <<",\"client\":"<<(shared.flow.Client()?"true":"false")<<",\"paired\":"<<(shared.flow.Paired()?"true":"false")
+            <<",\"client\":"<<(view.flow.Client()?"true":"false")<<",\"paired\":"<<(view.flow.Paired()?"true":"false")
             <<",\"actorAllowed\":"<<(shared.actorAllowed?"true":"false")<<",\"actorPresent\":"<<(shared.actorPresent?"true":"false")
             <<",\"ready\":"<<(shared.ready?"true":"false")<<",\"menuHooks\":"<<(shared.menuHooks?"true":"false")
             <<",\"documentsPatched\":"<<shared.documents<<",\"menuFaults\":"<<shared.menuFaults<<",\"frames\":"<<shared.frames
-            <<",\"spawns\":"<<shared.spawns<<",\"removals\":"<<shared.removals<<",\"failure\":"<<static_cast<unsigned>(shared.flow.Error())
+            <<",\"spawns\":"<<shared.spawns<<",\"removals\":"<<shared.removals<<",\"failure\":"<<static_cast<unsigned>(view.flow.Error())
             <<",\"difficultyWrites\":"<<shared.difficultyWrites<<",\"spawnAttempts\":"<<shared.spawnAttempts
             <<",\"retainedLooks\":"<<shared.retainedLooks<<",\"nativeSpawns\":"<<shared.nativeSpawns<<",\"nativeSpawnDenied\":"<<shared.nativeSpawnDenied
             <<",\"recoveries\":"<<shared.recoveries<<",\"assetContexts\":"<<shared.assetContexts<<",\"promptBacks\":"<<shared.promptBacks
             <<",\"spawnCheck\":\""<<shared.spawnCheck.load()<<"\",\"assetState\":\""<<shared.assetState.load()<<"\""
             <<",\"assetCallbacks\":"<<shared.assetCallbacks<<",\"assetSteps\":"<<shared.assetSteps
             <<",\"assetLoaded\":"<<shared.assetLoaded<<",\"assetTotal\":"<<shared.assetTotal
-            <<",\"trampolineBytes\":"<<shared.trampolineBytes<<",\"endCount\":"<<shared.endCount<<",\"assetDetail\":";
-        assets(shared.assetDetail);
+            <<",\"trampolineBytes\":"<<shared.trampolineBytes<<",\"endCount\":"<<view.endCount<<",\"assetDetail\":";
+        assets(view.assetDetail);
         out<<",\"boundPartnerAssets\":{";
-        for(unsigned i=0;i<shared.boundPartnerAssets.size();++i){
-            const auto& sample=shared.boundPartnerAssets[i];
+        for(unsigned i=0;i<view.boundPartnerAssets.size();++i){
+            const auto& sample=view.boundPartnerAssets[i];
             out<<(i?",\"encounter\":" : "\"hideout\":");
             if(!sample.generation)out<<"null";
             else{
@@ -463,10 +490,10 @@ public:
                 <<",\"assetsReady\":"<<(r.assets?"true":"false")<<",\"actorPresent\":"<<(r.actor?"true":"false")<<",\"assetDetail\":";
             assets(r.assetDetail);out<<"}";
         };
-        out<<",\"lastNativeFailure\":";record(shared.lastNativeFailure);
+        out<<",\"lastNativeFailure\":";record(view.lastNativeFailure);
         out<<",\"recentEnds\":[";
-        const auto count=std::min<std::uint64_t>(shared.endCount,shared.ended.size());
-        for(std::uint64_t i=0;i<count;++i){if(i)out<<',';record(shared.ended[(shared.endCount-count+i)%shared.ended.size()]);}
+        const auto count=std::min<std::uint64_t>(view.endCount,view.ended.size());
+        for(std::uint64_t i=0;i<count;++i){if(i)out<<',';record(view.ended[(view.endCount-count+i)%view.ended.size()]);}
         out<<"],\"statusStateCalls\":"<<shared.statusStateCalls<<",\"statusOffCalls\":"<<shared.statusOffCalls
             <<",\"statusStateFailures\":"<<shared.statusStateFailures<<",\"statusContextFaults\":"<<shared.statusContextFaults
             <<",\"statusTrampolineBytes\":"<<shared.statusTrampolineBytes
