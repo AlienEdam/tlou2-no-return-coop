@@ -7,7 +7,7 @@ namespace standalone::clicker_reaction {
 using Packet=std::array<std::uint8_t,176>;
 inline bool IsWire(std::span<const std::uint8_t> w){return w.size()==Packet{}.size()&&w[0]=='N'&&(w[1]=='G'||w[1]=='H')&&w[2]=='R'&&(w[3]>='1'&&w[3]<='3');}
 inline bool HostWire(std::span<const std::uint8_t> w){return IsWire(w)&&w[1]=='H';}
-inline Packet Encode(const encounter_join::Digest& key,const Key& k,const Witness& r){
+inline Packet Encode(const encounter_join::Digest& key,const Key& k,const Witness& r,bool signedStun=false,Id now=0){
     Packet w{'N','G','R','1'};if(k.hostOrigin)w[1]='H';size_t pos=4;
     if(r.firearmWitness)w[3]='3';else if(r.fromLayer)w[3]='2';
     auto put=[&](Id v,unsigned n){for(unsigned i=0;i<n;++i)w[pos++]=static_cast<std::uint8_t>(v>>(8*i));};
@@ -16,10 +16,14 @@ inline Packet Encode(const encounter_join::Digest& key,const Key& k,const Witnes
     put(r.symbol,8);put(r.onset,8);put(r.firstTick,8);put(r.firstFrame,8);put(r.endTick,8);
     put(r.generation,4);put(r.index,4);put(r.candidates,4);put(r.zone,4);put(std::bit_cast<unsigned>(r.firstPhase),4);put(r.nativeStun,1);put(r.hasImpact,1);
     for(float value:r.impactLocal)put(std::bit_cast<unsigned>(value),4);
+    if(signedStun&&r.nativeStun==2&&r.firstTick&&!r.endTick&&now>=r.firstTick){
+        const auto window=r.window.Aged(now-r.firstTick);
+        put(window.flags,4);put(window.milliseconds,4);
+    }
     const auto mac=encounter_join::Hmac(key,std::span(w).first(144));
     std::copy(mac.begin(),mac.end(),w.begin()+144);return w;
 }
-inline bool Decode(const encounter_join::Digest& key,std::span<const std::uint8_t> w,Key& k,Witness& r){
+inline bool Decode(const encounter_join::Digest& key,std::span<const std::uint8_t> w,Key& k,Witness& r,bool signedStun=false){
     if(w.size()!=Packet{}.size()||!IsWire(w))return false;
     const auto mac=encounter_join::Hmac(key,w.first(144));unsigned diff{};
     for(unsigned i=0;i<32;++i)diff|=mac[i]^w[144+i];if(diff)return false;
@@ -35,6 +39,11 @@ inline bool Decode(const encounter_join::Digest& key,std::span<const std::uint8_
     const auto hasImpact=get(1);if(hasImpact>1)return false;sample.hasImpact=hasImpact!=0;
     for(auto& value:sample.impactLocal){value=std::bit_cast<float>(static_cast<unsigned>(get(4)));
         if(!std::isfinite(value)||std::abs(value)>4.f||(!sample.hasImpact&&value!=0))return false;}
+    if(signedStun){
+        sample.window={static_cast<unsigned>(get(4)),static_cast<unsigned>(get(4))};
+        if((sample.window.flags||sample.window.milliseconds)&&
+           (!sample.window.Valid()||sample.nativeStun!=2||!sample.firstTick||sample.endTick))return false;
+    }
     for(;pos<144;++pos)if(w[pos])return false;
     if(!candidate.scope||!candidate.target||!candidate.serial||!sample||sample.candidates>65535||sample.nativeStun>2||
        (sample.firstTick?(sample.firstTick<sample.onset||!std::isfinite(sample.firstPhase)||sample.firstPhase<=0||sample.firstPhase>1):

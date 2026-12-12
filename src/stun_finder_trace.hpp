@@ -22,6 +22,13 @@ inline constexpr std::array<const char*,6> EarlyNames{
     "none", "physical requester predicate", "current scene task gate", "finder enable flag",
     "controller target lookup returned empty", "physical owner query returned false"
 };
+// The outer finder sees only the converted object. Record the raw selector
+// result and whether the fallback search supplied a resolvable handle.
+enum class LookupDetail : unsigned { Unmeasured, NoQueryHandleRead, NoSlot, NoGeneration, Unresolved, TypeFilter };
+inline constexpr std::array<const char*,6> LookupNames{
+    "unmeasured", "selector returned null before query handle read", "query returned empty slot",
+    "query returned zero generation", "query handle did not resolve", "selected object failed type filter"
+};
 struct Pass {
     Id controller{};
     Comparison facing{},range{};
@@ -29,6 +36,9 @@ struct Pass {
     int nativeWindow{-1},stockFact{-1};
     EarlyExit early{};
     Actor queryActor{};
+    bool queryHandleRead{},queryHasSlot{};
+    unsigned queryHandleGeneration{};
+    LookupDetail lookup{};
 };
 inline r21_enemy_evaluation::FiberValues<Pass> passes;
 using Probe=void(__fastcall*)(Id,Id,unsigned,unsigned,Id,Id);
@@ -45,12 +55,31 @@ inline const std::array EarlyDispatch{&NrFinderRequesterExit,&NrFinderTaskExit,&
                                       &NrFinderLookupExit,&NrFinderOwnerExit};
 // Each site is a conditional edge to the same stock empty-result path in the pinned finder.
 using stun_finder_pins::EarlySites;
+extern "C" void (__fastcall* NrFinderQueryCheck)(Id,Id,unsigned);
+extern "C" void* NrFinderQueryStock;
+extern "C" void NrFinderQueryDispatch();
+inline void __fastcall RecordQuery(Id controller,Id slot,unsigned generation){
+    if(!passes.Any())return;
+    melee_trace::ErrorState preserve;
+    auto* pass=const_cast<Pass*>(passes.Current());
+    if(!pass||pass->controller!=controller)return;
+    pass->queryHandleRead=true;
+    pass->queryHasSlot=slot!=0;
+    pass->queryHandleGeneration=generation;
+}
 inline void __fastcall RecordEarly(Id controller,unsigned index,Id actor){
     if(!passes.Any()||index>=EarlySites.size())return;
     melee_trace::ErrorState preserve;
     auto* pass=const_cast<Pass*>(passes.Current());
     if(!pass||pass->controller!=controller||pass->early!=EarlyExit::None)return;
     pass->early=static_cast<EarlyExit>(index+1);
+    if(pass->early==EarlyExit::TargetLookup){
+        if(actor)pass->lookup=LookupDetail::TypeFilter;
+        else if(!pass->queryHandleRead)pass->lookup=LookupDetail::NoQueryHandleRead;
+        else if(!pass->queryHasSlot)pass->lookup=LookupDetail::NoSlot;
+        else if(!pass->queryHandleGeneration)pass->lookup=LookupDetail::NoGeneration;
+        else pass->lookup=LookupDetail::Unresolved;
+    }
     if(pass->early==EarlyExit::OwnerQuery&&actor)pass->queryActor=guest_combat::Identify(actor);
 }
 
@@ -77,6 +106,10 @@ inline bool Prepare(Id base){
     if(!Matches(base,stun_finder_pins::Finder)||
        !Matches(base,human_state::native::StunPredicate)||
        !Matches(base,{"action controller lookup",0x47eab0,9,0x86917d517051bdfdULL})||!passes.Prepare())return false;
+    if(!Matches(base,stun_finder_pins::Selector)||!Matches(base,stun_finder_pins::ObjectFilter))return false;
+    NrFinderQueryCheck=&RecordQuery;
+    if(MH_CreateHook(reinterpret_cast<void*>(base+stun_finder_pins::QueryHandleRead),
+                     reinterpret_cast<void*>(&NrFinderQueryDispatch),&NrFinderQueryStock)!=MH_OK)return false;
     NrFinderEarlyCheck=&RecordEarly;
     for(std::size_t i=0;i<EarlySites.size();++i){
         if(MH_CreateHook(reinterpret_cast<void*>(base+EarlySites[i]),reinterpret_cast<void*>(EarlyDispatch[i]),
@@ -154,6 +187,8 @@ inline void WriteComparison(std::ostream& out,const Comparison& c){
 inline void WritePass(std::ostream& out,const Pass& p){
     out<<",\"finderEarlyExit\":\""<<EarlyNames[static_cast<unsigned>(p.early)]
        <<"\",\"finderQueryActor\":"<<p.queryActor.id<<",\"finderQueryGeneration\":"<<p.queryActor.handle.generation;
+    out<<",\"finderLookupDetail\":\""<<LookupNames[static_cast<unsigned>(p.lookup)]<<'"'
+       <<",\"finderQueryHandleGeneration\":"<<p.queryHandleGeneration;
     out<<",\"finderFacingCosts\":";WriteComparison(out,p.facing);
     out<<",\"competingActor\":"<<p.competitor.id<<",\"competingGeneration\":"<<p.competitor.handle.generation
        <<",\"finderRangeMeters\":";WriteComparison(out,p.range);

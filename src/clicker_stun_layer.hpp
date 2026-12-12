@@ -18,6 +18,15 @@ inline bool DirectionalStun(std::uint64_t symbol){
 inline bool AdditiveRecoil(std::uint64_t symbol){
     return symbol==encounter_start::Sid("inf-hr-add-left")||symbol==encounter_start::Sid("inf-hr-add-right");
 }
+// The owner supplies the wound controller's flags and a bounded remaining time.
+struct NativeWindow {
+    unsigned flags{},milliseconds{};
+    static constexpr unsigned mask=0x181e00,limit=30000;
+    bool Valid()const{return (flags&mask)&&milliseconds&&milliseconds<=limit;}
+    NativeWindow Aged(std::uint64_t age)const{
+        return Valid()&&age<milliseconds?NativeWindow{flags,milliseconds-static_cast<unsigned>(age)}:NativeWindow{};
+    }
+};
 struct StunRead {
     // An absent phase means the query could not establish whether that layer was playing.
     std::array<std::optional<float>,stunClips.size()> phases{};
@@ -29,7 +38,7 @@ struct StunSearch {
     static constexpr unsigned windowMs=125;
     std::uint64_t symbol{},firstTick{},firstFrame{};
     float firstPhase{},confirmedPhase{};
-    unsigned nativeStun{};
+    unsigned nativeStun{};NativeWindow window{};
     bool sawClear{};
     bool Searching()const{return state==State::Searching;}
     const char* Reason()const{

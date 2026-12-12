@@ -62,9 +62,10 @@ inline void Link(std::uint64_t now) {
     const bool fresh=l.Fresh(now);
     const bool lethal=r97_melee::playerDodges.SupportsLethalContact(enemies::scopeVersion.load());
     captureLethalContacts.store(fresh&&lethal,std::memory_order_relaxed);
-    channel.Link(Scope(l),l.host,now,fresh,false,lethal,r97_melee::playerDodges.SupportsTerminalFinisher(enemies::scopeVersion.load()));
+    const bool signedStun=r97_melee::victimRoots.SupportsSignedStun(enemies::scopeVersion.load());
+    channel.Link(Scope(l),l.host,now,fresh,false,lethal,r97_melee::playerDodges.SupportsTerminalFinisher(enemies::scopeVersion.load()),signedStun);
     const bool hostReactions=r97_melee::playerDodges.SupportsHostClickerReactions(enemies::scopeVersion.load());
-    host_wounds::channel.Link(Scope(l),l.host,now,fresh,hostReactions,lethal);
+    host_wounds::channel.Link(Scope(l),l.host,now,fresh,hostReactions,lethal,false,signedStun);
     const auto scope=!l.host&&l.enabled&&native_join::shared.actorAllowed?Scope(l):hits::Scope{};
     copies.Select(scope);activeGuest.store(static_cast<bool>(scope),std::memory_order_release);
     activeHost.store(l.host&&l.enabled&&static_cast<bool>(Scope(l))&&native_join::shared.actorAllowed,std::memory_order_release);

@@ -42,11 +42,13 @@ inline void Archive(const char* path){
     Check(in.good(),"open finder archive fixture");
     std::string seat;
     trace::Id tick{},target{},candidate{};
-    unsigned generation{},candidateGeneration{},options{},unmeasuredEarly{};
-    while(in>>seat>>tick>>target>>generation>>candidate>>candidateGeneration>>options>>unmeasuredEarly){
+    unsigned generation{},candidateGeneration{},options{},edgeCode{};
+    while(in>>seat>>tick>>target>>generation>>candidate>>candidateGeneration>>options>>edgeCode){
         const bool option=target&&candidate==target&&candidateGeneration==generation&&(options&0x10u);
         const unsigned count=static_cast<unsigned>(trace::EarlySites.size());
-        const unsigned first=unmeasuredEarly?0:count, last=unmeasuredEarly?count-1:count;
+        Check(edgeCode<=count+1,"unknown archived finder edge");
+        const unsigned first=edgeCode>=2?edgeCode-2:(edgeCode?0:count);
+        const unsigned last=edgeCode==1?count-1:first;
         for(unsigned stop=first;stop<=last;++stop){
             trace::Pass pass{123};
             bool baseline=true,observed=true;
@@ -66,8 +68,113 @@ inline void Archive(const char* path){
     }
     Check(in.eof(),"invalid finder press fixture");
 }
+extern "C" void NrTestQueryHandle(void(*)(),std::uint64_t,std::uint64_t,unsigned);
+extern "C" void NrTestQueryResume();
+inline void LookupDetail(){
+    namespace t=standalone::stun_finder;
+    using Detail=t::LookupDetail;
+    const auto query=t::NrFinderQueryCheck;
+    const auto early=t::NrFinderEarlyCheck;
+    const auto oldQuery=t::NrFinderQueryStock,oldExit=t::NrFinderEarlyStock[3];
+    t::NrFinderQueryCheck=&t::RecordQuery;t::NrFinderEarlyCheck=&t::RecordEarly;
+    t::NrFinderQueryStock=reinterpret_cast<void*>(&NrTestQueryResume);
+    t::NrFinderEarlyStock[3]=reinterpret_cast<void*>(&NrTestFinderReturn);
+    struct Case {bool visited;unsigned slot,generation,raw;Detail expected;};
+    for(auto c:{Case{false,0,0,0,Detail::NoQueryHandleRead},Case{true,0,7,0,Detail::NoSlot},
+                Case{true,1,0,0,Detail::NoGeneration},Case{true,1,7,0,Detail::Unresolved},
+                Case{false,0,0,1,Detail::TypeFilter},Case{true,1,7,1,Detail::TypeFilter}}){
+        t::Pass pass{123};
+        auto run=[&]{
+            NrTestQueryHandle(t::NrFinderQueryDispatch,124,1,9);
+            Check(!pass.queryHandleRead,"unrelated controller cannot supply a search result");
+            if(c.visited)NrTestQueryHandle(t::NrFinderQueryDispatch,123,c.slot,c.generation);
+            Check(NrTestFinderEarly(t::EarlyDispatch[3],123,c.raw,0)==1,"lookup observer preserves the empty branch");
+        };
+        t::passes.Within(&pass,[](void* p){(*static_cast<decltype(run)*>(p))();},&run);
+        Check(pass.lookup==c.expected&&pass.queryHandleGeneration==c.generation,"finder lookup detail from native operands");
+        std::ostringstream json;t::WritePass(json,pass);
+        Check(json.str().find(t::LookupNames[static_cast<unsigned>(c.expected)])!=std::string::npos,"lookup detail exported");
+    }
+    t::NrFinderQueryCheck=query;t::NrFinderEarlyCheck=early;
+    t::NrFinderQueryStock=oldQuery;t::NrFinderEarlyStock[3]=oldExit;
+    std::puts("PASS r444 physical target lookup separates empty search handles from object type refusals");
+}
+// Replay delivery and natural timeout at the recorded seat-local times. The old
+// recorder omitted the raw mask, so exercise every one-bit retail stun class.
+inline void NativeArchive(const char* path){
+    using namespace standalone::clicker_reaction;
+    std::ifstream in(path);Check(in.good(),"open signed stun archive");
+    unsigned host{},ordinal{},sourceGen{},localGen{},wound{},index{},count{},solo{};
+    Id tick{},receipt{},began{},closed{},observed{},onset{},frame{},clip{},actor{},recipe{},boot1{},boot2{};
+    float phase{};
+    while(in>>host>>ordinal>>tick>>receipt>>began>>closed>>observed>>onset>>frame>>clip>>actor>>recipe>>
+          boot1>>boot2>>sourceGen>>localGen>>wound>>index>>count>>solo>>phase){
+        Key k{{boot1,boot2,1,1},{recipe,1,actor,actor},wound,!host};
+        Witness w{clip,onset,observed,frame,0,sourceGen,index,count,UINT32_MAX,phase};
+        w.nativeStun=2;Check(DirectionalStun(clip)&&closed>began&&began>=receipt,"recorded directional wound window");
+        unsigned exercised{},active{};
+        for(unsigned bit=1;bit<=NativeWindow::mask;bit<<=1){
+            if(!(bit&NativeWindow::mask))continue;
+            // Use the recorded visual window as a scenario. The owner deadline was never captured.
+            w.window={bit,static_cast<unsigned>(closed-receipt)};
+            encounter_join::Digest key{};Key id{};Witness peer{};
+            const auto bytes=Encode(key,k,w,true,observed);
+            Check(Decode(key,bytes,id,peer,true),"archive signed request decoded");
+            auto replayLedger=std::make_unique<Ledger>();
+            replayLedger->Peer(id,peer,receipt);
+            replayLedger->Wound(id,host!=0,84,localGen,108,{},UINT32_MAX,began,true);
+            replayLedger->Settled(id,true);
+            Id deadline{};unsigned requests{};
+            replayLedger->Present(k.scope,began,[&](const Row& row){
+                auto play=row.playback;
+                ApplyNativeStun(row,play,began,0,[&]{return ControlRead{solo?standalone::clicker_reaction::Control::Solo:standalone::clicker_reaction::Control::Free};},
+                    [&](NativeWindow native){
+                        Check(replayLedger->ReserveNative(row)&&native.flags==bit,"archive native request once for matching life");
+                        ++requests;deadline=began+native.milliseconds;play.nativeRequested=true;
+                    });
+                return play;
+            });
+            Check(requests==1&&deadline==closed,"projection limited to the supplied owner duration");
+            ++exercised;active+=tick<deadline;
+        }
+        std::cout<<ordinal<<' '<<exercised<<' '<<active<<'\n';
+    }
+    Check(in.eof(),"malformed signed stun archive");
+}
+inline void SignedNativeWindow(){
+    using namespace standalone::clicker_reaction;
+    const standalone::hits::Scope scope{4441,4442,1,1};
+    const standalone::hits::Target target{8646814886783720135ULL,1,101,201};
+    encounter_join::Digest secret{};
+    Witness w{stunClips[0],100,125,10240,0,17,2,3,UINT32_MAX,.25f};
+    w.nativeStun=2;w.window={0x200,5000};
+    for(bool fromHost:{false,true}){
+        Key key{scope,target,33,fromHost},id{};Witness decoded{};
+        auto bytes=Encode(secret,key,w,true,225);
+        Check(!Decode(secret,bytes,id,decoded)&&Decode(secret,bytes,id,decoded,true)&&id==key&&
+              decoded.window.flags==w.window.flags&&decoded.window.milliseconds==4900,"signed owner flags and retry age");
+        bytes[136]^=1;Check(!Decode(secret,bytes,id,decoded,true),"altered native flags rejected");
+        const auto legacy=Encode(secret,key,w,false,225);
+        Check(Decode(secret,legacy,id,decoded)&&!decoded.window.Valid(),"legacy wound retains its original format");
+        auto rows=std::make_unique<Ledger>();
+        Row row{};row.key=key;row.host=!fromHost;row.peer=w;row.peerAt=500;row.settledBullet=true;
+        Check(RemainingStun(row,530,14.5f).milliseconds==4955,"receiver subtracts queue time and one-way transit");
+        row.host=fromHost;Check(!RemainingStun(row,530,0).Valid(),"own shot keeps its stock state");
+        row.host=!fromHost;row.peer.endTick=531;Check(!RemainingStun(row,531,0).Valid(),"signed exit closes admission");
+        row.peer.endTick=0;row.superseded=true;Check(!RemainingStun(row,530,0).Valid(),"superseding wound closes admission");
+        row.superseded=false;Check(!RemainingStun(row,650,0).Valid(),"late start rejected");
+        rows->Wound(key,!fromHost,87,17,99,{},UINT32_MAX,480,true);rows->Peer(key,w,500);
+        rows->Settled(key,true);row.slot=87;row.body=99;row.local.generation=18;
+        Check(!rows->ReserveNative(row),"rebound generation rejected");
+        row.local.generation=17;
+        Check(rows->ReserveNative(row)&&!rows->ReserveNative(row),"one native request per signed life and wound");
+    }
+    std::puts("PASS signed native wound stun preserves owner flags, lifetime and strike authority on both seats");
+}
 inline void Run(){
+    SignedNativeWindow();
     EarlyExits();
+    LookupDetail();
     namespace state=standalone::r20_awareness;
     namespace trace=standalone::stun_finder;
     using Pair=r15_awareness_fixture::EngagementPair;

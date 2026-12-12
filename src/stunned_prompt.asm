@@ -5,9 +5,12 @@ PUBLIC NrStunnedPromptSkip
 PUBLIC NrStunnedPromptDispatch
 PUBLIC NrFinderFacingCheck, NrFinderRangeCheck, NrFinderFacingStock, NrFinderRangeStock
 PUBLIC NrFinderFacingDispatch, NrFinderRangeDispatch
+PUBLIC NrFinderQueryCheck, NrFinderQueryStock, NrFinderQueryDispatch
 PUBLIC NrFinderEarlyCheck, NrFinderEarlyStock
 PUBLIC NrFinderRequesterExit, NrFinderTaskExit, NrFinderGlobalExit, NrFinderLookupExit, NrFinderOwnerExit
 .data
+NrFinderQueryCheck QWORD 0
+NrFinderQueryStock QWORD 0
 NrFinderEarlyCheck QWORD 0
 NrFinderEarlyStock QWORD 5 DUP(0)
 NrFinderFacingCheck QWORD 0
@@ -111,6 +114,17 @@ FinderTap MACRO callback, continuation, isRange
     RestorePresenter
     jmp QWORD PTR [continuation]
 ENDM
+; The physical selector is about to resolve its fallback search result. The
+; save area is D0h bytes. No handle pointer is followed by this observer.
+NrFinderQueryDispatch PROC
+    SaveFinder
+    mov rcx,rsi
+    mov rdx,[rsp+2f0h]
+    mov r8d,[rsp+2f8h]
+    call QWORD PTR [NrFinderQueryCheck]
+    RestorePresenter
+    jmp QWORD PTR [NrFinderQueryStock]
+NrFinderQueryDispatch ENDP
 ; Observe only the taken empty-result edge. On both paths the trampoline executes
 ; the stock condition with its original flags. RDI is the controller throughout.
 EarlyTap MACRO procName, slot, passBranch
@@ -120,7 +134,9 @@ EarlyTap MACRO procName, slot, passBranch
         SaveFinder
         mov rcx,rdi
         mov edx,slot
-        IF slot EQ 4
+        IF slot EQ 3
+            mov r8,[rsp+0c0h]          ; the pinned object filter preserves its input in RCX
+        ELSEIF slot EQ 4
             mov r8,rbx
         ELSE
             xor r8d,r8d
