@@ -140,15 +140,18 @@ template<class Stock> inline std::uintptr_t Constructor(void* args,Stock stock,c
     // The observer can substitute a private descriptor after selection. Measure the
     // two world inputs on the argument that is about to reach stock.
     std::array<float,2> forwarded{paired_facing::Missing,paired_facing::Missing};
+    std::array<std::optional<std::array<float,3>>,2> positions{};
     if(boundFrame)for(unsigned i=0;i<2;++i){
-        if(const auto pose=boundFrame(reinterpret_cast<Id>(args)+0x50+i*0x50))
+        if(const auto pose=boundFrame(reinterpret_cast<Id>(args)+0x50+i*0x50)){
+            positions[i]=std::array<float,3>{(*pose)[0],(*pose)[1],(*pose)[2]};
             forwarded[i]=paired_facing::Heading({(*pose)[3],(*pose)[4],(*pose)[5],(*pose)[6]});
+        }
     }
     SetLastError(saved);
     const auto result=stock(args);const auto after=GetLastError();
     c->row.result=result;c->returned=true;c->row.event=Event::Returned;
     // Read both controller allocations immediately, before the owning hook can hand control back.
-    auto observed=c->row;observed.event=Event::Returned;observed.constructorYaw=forwarded;Emit(observed);c->row.resultGeneration=observed.resultGeneration;
+    auto observed=c->row;observed.event=Event::Returned;observed.constructorYaw=forwarded;observed.constructorPosition=positions;Emit(observed);c->row.resultGeneration=observed.resultGeneration;
     SetLastError(after);return result;
 }
 inline std::optional<Record> Active(Id actor,Id allocation=0,bool entity=false){

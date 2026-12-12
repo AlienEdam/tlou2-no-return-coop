@@ -12,7 +12,7 @@ namespace standalone::infected_melee_draw {
 namespace mem=native_join::native;
 namespace vr=victim_roots;
 using Id=std::uint64_t;
-constexpr std::uintptr_t InfectedGetter=0x4d1c90,ControllerTable=0x2bc2c70,ActionGetter=0x623810;
+constexpr std::uintptr_t InfectedGetter=0x4d1c90,ControllerTable=0x2bc2c70,ActionGetter=melee_getter::NpcControllerAction;
 constexpr encounter_start_pin::Target Pins[]{
     {"infected current melee controller",InfectedGetter,33,0x4bdf129177db03daULL},
     {"NPC current melee action handle",ActionGetter,43,0xc5bfc72874cb7e39ULL},

@@ -1111,7 +1111,8 @@ inline bool ScriptCommit(void* args,std::uintptr_t& value){
     // The stock selector can make another selection recursively. Only its own
     // exact returned descriptor may start this signed windup with the owner's frames.
     bool placedWindup=false;
-    if(r->move.windupFrames&&r20_off_guard::Infected(r->pair.defenderBody)&&
+    if(r->move.windupFrames&&(r20_off_guard::Infected(r->pair.defenderBody)||
+       (r->link.host&&enemy_animation::Family(r->pair.defenderBody)==2&&melee::victimRoots.SupportsHumanMelee(r->scope)))&&
        CopyWindupDescriptor(args,r->selectedOpening,r->move,r->pair,mem::Player(0),selected.emplace())){
         if(!Allowed(*r)){value=0;SetLastError(saved);return true;}
         args=&*selected;placedWindup=true;
@@ -1144,7 +1145,8 @@ inline bool ScriptCommit(void* args,std::uintptr_t& value){
                 HistoryFor(r->move).Note(r->move,"copy-dodge-authored-retarget-in-scope",r->link);
             return result;
         };
-        if(r->move.contactFrames&&r20_off_guard::Infected(r->pair.defenderBody))return StartContact(*r,sourceArgs,[&]{return Allowed(*r);},stock,args);
+        if(r->move.contactFrames&&(r20_off_guard::Infected(r->pair.defenderBody)||
+           (r->link.host&&enemy_animation::Family(r->pair.defenderBody)==2&&melee::victimRoots.SupportsHumanMelee(r->scope))))return StartContact(*r,sourceArgs,[&]{return Allowed(*r);},stock,args);
         const auto result=stock(args);r->usedWindupFrames=placedWindup&&result;return result;};
     if(r->preceding.instance&&!r->previous.instance&&!fromSelection){r->refusal="finisher search output changed";value=0;}
     else if(r->preceding.instance&&!r->previous.instance)value=StartAfterFree(args,r->preceding,[&]{return Current(r->pair);},
@@ -1421,12 +1423,19 @@ std::uintptr_t CommitOwner(void* args,const vr::Descriptor& d,const nr_enemy::Li
                 contacts=infected_melee_frame::ReadContactInputs(reinterpret_cast<std::uintptr_t>(args));
         }
     }
-    else if(infected_melee_frame::KnifeWindup(d.name)&&stream.SupportsWindupFrames(scope)&&r20_off_guard::Infected(pair.defenderBody))
+    else if(infected_melee_frame::KnifeWindup(d.name)&&stream.SupportsWindupFrames(scope)&&(r20_off_guard::Infected(pair.defenderBody)||
+            (!link.host&&enemy_animation::Family(pair.defenderBody)==2&&melee::victimRoots.SupportsHumanMelee(scope))))
         windup=infected_melee_frame::ReadWindup(reinterpret_cast<std::uintptr_t>(args),pair.attackerBody,pair.defenderBody);
     else if(!authored&&!infected_melee_frame::KnifeWindup(d.name)&&
             (d.name==melee::DodgeBackCounter?stream.SupportsDodgeCounterFrames(scope):stream.SupportsContactFrames(scope))&&
-            r20_off_guard::Infected(pair.defenderBody)&&mem::Read(reinterpret_cast<std::uintptr_t>(args),contactDefinition))
-        contacts=infected_melee_frame::ReadContactFrames(reinterpret_cast<std::uintptr_t>(args),pair.attackerBody,pair.defenderBody);
+            mem::Read(reinterpret_cast<std::uintptr_t>(args),contactDefinition)){
+        const auto descriptor=reinterpret_cast<std::uintptr_t>(args);
+        if(r20_off_guard::Infected(pair.defenderBody))
+            contacts=infected_melee_frame::ReadContactFrames(descriptor,pair.attackerBody,pair.defenderBody);
+        else if(!link.host&&melee::PlayerMeleeName(d.name)&&enemy_animation::Family(pair.defenderBody)==2&&
+                melee::victimRoots.SupportsHumanMelee(scope))
+            contacts=infected_melee_frame::ReadHumanContactFrames(descriptor,pair.attackerBody,pair.defenderBody);
+    }
     const auto result=stock();
     if(!result)return result;
     const auto action=vr::AcceptedAction(result,d.name);

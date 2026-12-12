@@ -84,9 +84,10 @@ inline bool AdvanceOwner(const Move& before,const Action& prior,const Lineage& s
     if(r97_melee::StandingGrab(before.name)||r97_melee::StandingGrab(committed.name))return false;
     if(r97_melee::ClickerFrenzy(before.name)||r97_melee::ClickerFrenzy(committed.name))return false;
     if(!before.episode||before.ended||!prior.instance||!committed.instance||before.name!=prior.name||
-       (!r97_melee::VictimRootMove(committed.name)&&!stalker_swings::ComboTell(committed.name))||before.phase.index==UINT32_MAX||
+       (bool(before.humanAttackerClip)!=bool(next.humanAttackerClip)||(!next.humanAttackerClip&&!r97_melee::VictimRootMove(committed.name)&&!stalker_swings::ComboTell(committed.name)))||before.phase.index==UINT32_MAX||
        !Follows(selected,prior.lineage)||committed.lineage!=selected)return false;
-    next=before;next.phase={r97_melee::RootName(before),prior.name,before.phase.index+1};next.name=committed.name;
+    const auto humanClip=next.humanAttackerClip;
+    next=before;next.humanAttackerClip=humanClip;next.phase={r97_melee::RootName(before),prior.name,before.phase.index+1};next.name=committed.name;
     next.runnerReaction=0;
     next.contactFrames.reset();
     return !r97_melee::StalkerTellInPhase(next)||r97_melee::StalkerStage(next);
