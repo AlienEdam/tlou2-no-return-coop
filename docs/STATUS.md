@@ -1,5 +1,7 @@
 # Status
 
+In r435 the guest failed to start all eight partner semi-auto rifle sounds on the gun using the older NPC cue. Its separate world emitter obtained a ready process eight times with the authored spatial cue. The replica weapon constructor now uses the weapon definition when the older mapping is absent there. The host submitted its ordinary player cue on all eight shots. Audible output on either seat remains open.
+
 The archived r421 and r426 guest draws contain running infected whose host animation time repeats while the visible root moves, then advances several draw intervals at once. Matched ordinary playback now blends the verified held pose into the returning pose. The draw journal records both the incoming job time and the resulting blend time. The visible result still needs paired play.
 
 On the host, an idle human can now follow Ellie's signed two-role strike when her displayed copy already agrees with the owner and both actors are in reach. The stock start and both native tracks still need confirmation in paired play.
