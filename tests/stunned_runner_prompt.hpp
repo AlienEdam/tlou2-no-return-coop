@@ -29,7 +29,7 @@ inline Pair* clickerPair{};
 inline bool changeSlot{};
 inline g::Route __fastcall ClickerCheck(Id controller,Id target,Id grab,Id strike,const g::StockCandidate* selected,unsigned nativeOrFact){
     const auto link=Pair::Link(false,GetTickCount64());
-    const bool add=g::GuestClickerChoice(controller,target,grab,strike,selected,nativeOrFact!=0,link,Pair::GuestScope,
+    const bool add=g::PhysicalClickerChoice(controller,target,grab,strike,selected,nativeOrFact!=0,link,Pair::GuestScope,
         clickerPair->p2.authority,[](Id){return row;},[](unsigned){
             auto view=row;if(changeSlot)++view.peerId;return view;
         });
@@ -78,6 +78,21 @@ inline void Clicker(f::State& actors,Id local,Id partner,Id body){
     Check(!g::UnboundPress(room,actors.host.address),"cleared stun is never attached to a later press");
     auto pair=std::make_unique<Pair>();clickerPair=pair.get();
     const auto actor=standalone::guest_combat::Identify(body);
+    // r426 host wounds 27 and 29 both lost their body address within the same handle generation.
+    const auto movedBody=actors.other.address;
+    const auto savedOther=standalone::guest_combat::Identify(movedBody);
+    const auto slot=actor.handle.slot;
+    f::Store(movedBody+0x80,slot);f::Store(movedBody+0x94,actor.handle.generation);
+    f::Store(movedBody+0xc0,actor.id);f::Store(slot+8,movedBody);
+    using standalone::bystander::native::CurrentWoundBody;
+    Check(!actor.Matches(body)&&CurrentWoundBody(actor)==movedBody,"observer follows relocation through the same live wound handle");
+    f::Store(movedBody+0x94,actor.handle.generation+1);
+    Check(!CurrentWoundBody(actor),"a recycled wound generation cannot continue the layer");
+    f::Store(movedBody+0x94,actor.handle.generation);f::Store(movedBody+0xc0,savedOther.id);
+    Check(!CurrentWoundBody(actor),"another entity on the same handle cannot continue the layer");
+    f::Store(slot+8,body);f::Store(movedBody+0x80,savedOther.handle.slot);
+    f::Store(movedBody+0x94,savedOther.handle.generation);
+    Check(CurrentWoundBody(actor)==body,"restored wound fixture");
     const auto first=standalone::guest_combat::Identify(actors.host.address),second=standalone::guest_combat::Identify(actors.partner.address);
     pair->guest={{spawner,17821509623394298461ull,actor.id,1},25,standalone::r20_awareness::Identity(actor),
         standalone::r20_awareness::Identity(first),standalone::r20_awareness::Identity(second)};
@@ -90,6 +105,21 @@ inline void Clicker(f::State& actors,Id local,Id partner,Id body){
     const Id now=GetTickCount64();
     pair->p1.authority.ObserveHost(Pair::Link(true,Pair::H),Pair::HostScope,Pair::HostSlot,pair->host,Pair::H,false,{},0,Stun::Active);
     pair->Read(now);pair->Round(Pair::H,now);
+    // Host and guest can allocate different local IDs for the same occurrence.
+    standalone::clicker_strike_search::Press probe{};
+    probe.hostId=actor.id;probe.guestId=row.peerId;
+    Check(probe.LocalEnemy()==row.peerId,"guest fit trace identifies the guest NPC");
+    probe.host=true;Check(probe.LocalEnemy()==actor.id,"host fit trace identifies the host NPC");
+    const bool previousTrace=standalone::clicker_strike_search::enabled;
+    standalone::clicker_strike_search::enabled=true;
+    const g::StockCandidate hostCandidate{actors.npc.Target(),0x10};
+    Check(!g::PhysicalClickerChoice(local,body,0,g::StrikeLabel,&hostCandidate,true,Pair::Link(true,now),
+        Pair::GuestScope,pair->p1.authority,[](Id){return row;},[](unsigned){return row;}),
+        "host observation returns the original stock strike decision");
+    const auto hostHistory=standalone::clicker_strike_choice::journal.Json();
+    const auto hostSubject=std::string("\"hostId\":")+std::to_string(actor.id)+",\"guestId\":"+std::to_string(row.peerId);
+    Check(hostHistory.find(hostSubject)!=std::string::npos,"host presenter retains both seat-local IDs");
+    standalone::clicker_strike_search::enabled=previousTrace;
     auto chosen=actors.npc.Target();
     const auto show=[&](Id controller,Id grab,Id strike,std::uint8_t options,unsigned nativeOrFact){
         const g::StockCandidate found{chosen,options};

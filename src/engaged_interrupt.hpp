@@ -11,7 +11,7 @@ using Id=std::uint64_t;
 using Target=hits::Target;
 enum class Stage { Attack, Melee, Finisher, Pair, Hold, LethalFinisher, End, Escape, Dodge };
 enum class Closed { End, Escape, Dodge, Timeout, Death, LethalFinisher, Replaced, Scope, Count };
-enum class Input { Melee, Finisher };
+enum class Input { Melee, Finisher, Bullet, Impact };
 inline std::atomic<bool> enabled{true};
 struct Window {
     Target target{};
@@ -65,7 +65,7 @@ inline std::atomic<bool> traceGates{true};
 struct Counts {
     std::array<std::atomic<Id>,6> opened{};
     std::array<std::atomic<Id>,static_cast<unsigned>(Closed::Count)> closed{};
-    std::atomic<Id> suppressed[2][2]{},lethal{},rescue{};
+    std::atomic<Id> suppressed[4][2]{},lethal{};
     std::string Json()const{
         std::ostringstream s;s<<"{\"enabled\":"<<(enabled?"true":"false")<<",\"opened\":{";
         constexpr const char* opens[]{"attack","melee","finisher","pair","hold","lethalFinisher"};
@@ -75,13 +75,13 @@ struct Counts {
         for(unsigned i=0;i<closed.size();++i)s<<(i?",":"")<<'"'<<ends[i]<<"\":"<<closed[i].load();
         s<<"},\"suppressedMeleeHost\":"<<suppressed[0][1]<<",\"suppressedMeleeGuest\":"<<suppressed[0][0]
          <<",\"suppressedFinisherHost\":"<<suppressed[1][1]<<",\"suppressedFinisherGuest\":"<<suppressed[1][0]
-         <<",\"lethalPasses\":"<<lethal<<",\"rescuePasses\":"<<rescue<<",\"gateSamples\":"<<gateJournal.Json()<<"}";return s.str();
+         <<",\"lethalPasses\":"<<lethal<<",\"suppressedBulletHost\":"<<suppressed[2][1]<<",\"suppressedBulletGuest\":"<<suppressed[2][0]
+         <<",\"suppressedImpactHost\":"<<suppressed[3][1]<<",\"suppressedImpactGuest\":"<<suppressed[3][0]<<",\"gateSamples\":"<<gateJournal.Json()<<"}";return s.str();
     }
 };
 inline Counts counts;
-inline bool Suppress(const Window& w,bool attackerHost,Input input,bool lethal,bool rescue,Counts& trace=counts){
+inline bool Suppress(const Window& w,bool attackerHost,Input input,bool lethal,Counts& trace=counts){
     if(!enabled||!w.target||w.ownerHost==attackerHost)return false;
-    if(w.hold||rescue){++trace.rescue;return false;}
     if(lethal){++trace.lethal;return false;}
     ++trace.suppressed[static_cast<unsigned>(input)][attackerHost];return true;
 }
@@ -208,16 +208,14 @@ inline void NoteSignedDecision(const GateSample& sample){
     gateJournal.Note(sample);
     previous=sample;
 }
-template<class Rescue>
-bool SignedStageBlocked(Id scope,bool host,Id local,Id now,Id wire,Id move,Target target,Input input,
-                       bool eligible,bool lethal,Rescue&& checkRescue){
+inline bool SignedStageBlocked(Id scope,bool host,Id local,Id now,Id wire,Id move,Target target,Input input,
+                       bool eligible,bool lethal){
     const bool trace=traceGates.load(std::memory_order_relaxed)&&state.activeScope==scope&&enabled;
     if(!eligible&&!trace)return false;
     GateSample sample{scope,local,now,0,wire,"signed player stage","scope or identity"};
     const auto window=state.Find(scope,host,local,now,trace?&sample:nullptr);
     const bool matched=window.target&&window.target==target;
-    const bool rescue=eligible&&matched&&checkRescue();
-    const bool blocked=eligible&&matched&&Suppress(window,!host,input,lethal,rescue);
+    const bool blocked=eligible&&matched&&Suppress(window,!host,input,lethal);
     if(trace){
         sample.move=move;sample.attacker=int(!host);sample.blocked=int(blocked);
         if(!eligible)sample.reason="no signed melee lineage";
@@ -225,7 +223,6 @@ bool SignedStageBlocked(Id scope,bool host,Id local,Id now,Id wire,Id move,Targe
         else if(matched){
             if(blocked)sample.reason="suppressed";
             else if(window.ownerHost!=host)sample.reason="engagement owner";
-            else if(window.hold||rescue)sample.reason="rescue";
             else if(lethal)sample.reason="lethal";
             else sample.reason="passed";
         }

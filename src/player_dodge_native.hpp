@@ -2712,10 +2712,7 @@ inline void Script(void* context,Id now,bool held){
                 {next.performers->player.clip,next.performers->infected.clip}));
             const hits::Target target{next.spawner,next.ordinal,next.guestId,next.hostId};
             const bool blocked=engaged::SignedStageBlocked(scope,link.host,v.key.id,now,next.serial,next.name,
-                target,finisher?engaged::Input::Finisher:engaged::Input::Melee,finisher||melee::SignedMeleeFlinch(next),lethal,[&]{
-                    return a.enemyBody&&r28_grab::VictimOwned(r28_grab::NativePhase(mem::game,a.enemyBody,
-                        a.enemy.handle.generation,mem::Player(0),mem::Seat(0).generation,0));
-                });
+                target,finisher?engaged::Input::Finisher:engaged::Input::Melee,finisher||melee::SignedMeleeFlinch(next),lethal);
             if(blocked){
                 engaged::RefusedStage(scope,next.serial,target);
                 head.reason="host engagement preserved";RecordStage(head,{StageBranch::Preserve,head.reason},now,"preserved");

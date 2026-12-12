@@ -56,7 +56,7 @@ inline void RecordPhysicalMelee(Id pad,bool pressed,bool contextual){
     if(!physical||pad!=physical+0x4cb0||!enemies::worldActive.load())return;
     const auto scope=enemies::scopeVersion.load();
     const auto link=enemies::channel.Raw();
-    if(!scope||link.host||!link.Fresh(GetTickCount64()))return;
+    if(!scope||native_join::practiceProfile||(link.host&&!clicker_strike_search::enabled)||!link.Fresh(GetTickCount64()))return;
     static std::mutex guard;static std::array<enemy_stun::ButtonEdge,2> buttons;
     {std::lock_guard lock(guard);auto& button=buttons[contextual];
      const bool first=button.scope!=scope||button.actor!=physical||!button.known;
@@ -72,7 +72,7 @@ inline void RecordPhysicalMelee(Id pad,bool pressed,bool contextual){
         if(body&&body!=physical&&body!=mem::Player(1)&&actor.id&&actor.handle.generation==target.generation&&mem::Resolve(target)==body&&actor.Matches(body)){
             const auto row=enemies::FindLocal(actor.id);
             if(r97_melee::Bound(row)&&row.key.id==actor.id&&actor.Matches(body)){
-                who={row.key.spawner,row.peerId,actor.id,row.key.occurrence};generation=target.generation;
+                who={row.key.spawner,link.host?actor.id:row.peerId,link.host?row.peerId:actor.id,row.key.occurrence};generation=target.generation;
                 outcome=infected_archetype::Clicker(who.spawner)?"guest melee pressed against clicker":"guest melee pressed against other occurrence";
             }
         }
@@ -82,15 +82,15 @@ inline void RecordPhysicalMelee(Id pad,bool pressed,bool contextual){
         "stock contextual strike input without verified target";
     if(scope==enemies::scopeVersion.load()&&mem::Player(0)==physical){
         const auto subject=enemy_stun::SubjectOf(who,link,generation);
-        enemy_stun::meleeInputs.Put(subject,outcome,0,0,queued);
+        if(!link.host)enemy_stun::meleeInputs.Put(subject,outcome,0,0,queued);
         const auto tick=GetTickCount64();
         const bool clicker=generation&&infected_archetype::Clicker(who.spawner);
         if(clicker&&clicker_strike_search::enabled)clicker_strike_search::Arm({scope,link.hostBoot,link.joinBoot,who.spawner,who.hostId,who.guestId,tick,
-            link.run,link.encounter,who.ordinal,mem::Seat(0),target});
+            link.run,link.encounter,who.ordinal,mem::Seat(0),target,link.host});
         if(!generation||clicker)
             clicker_strike_choice::journal.Press(subject,scope,controller,tick,ordinary_transition::Frame(),contextual,
-                !generation&&clicker_strike_search::enabled?UnboundPress(subject,physical):std::nullopt,
-                clicker_strike_search::enabled?std::optional{stun_finder::ReadPress(link,scope,tick,physical)}:std::nullopt);
+                !link.host&&!generation&&clicker_strike_search::enabled?UnboundPress(subject,physical):std::nullopt,
+                !link.host&&clicker_strike_search::enabled?std::optional{stun_finder::ReadPress(link,scope,tick,physical)}:std::nullopt);
     }
 }
 using ChooseTarget=void*(__fastcall*)(Id,void*);
@@ -99,7 +99,8 @@ inline void* __fastcall ObserveTarget(Id controller,void* output){
     const auto before=GetLastError();
     Id physicalOwner{};
     const auto scope=enemies::scopeVersion.load();
-    const bool trace=clicker_strike_search::enabled&&guest_combat::activeGuest.load()&&enemies::worldActive.load()&&
+    const auto active=[]{return guest_combat::activeGuest.load()||(clicker_strike_search::enabled&&guest_combat::activeHost.load());};
+    const bool trace=clicker_strike_search::enabled&&active()&&enemies::worldActive.load()&&
         !native_join::practiceProfile&&controller&&output&&mem::Read(controller+0x118,physicalOwner)&&
         physicalOwner&&physicalOwner==mem::Player(0);
     stun_finder::Pass pass{controller};
@@ -107,7 +108,7 @@ inline void* __fastcall ObserveTarget(Id controller,void* output){
     auto call=[&]{result=stockChooseTarget(controller,output);};
     SetLastError(before);
     stun_finder::passes.Within(trace?&pass:nullptr,[](void* p){(*static_cast<decltype(call)*>(p))();},&call);
-    if(!guest_combat::activeGuest.load()||!enemies::worldActive.load()||native_join::practiceProfile)return result;
+    if(!active()||!enemies::worldActive.load()||native_join::practiceProfile)return result;
     melee_trace::ErrorState preserve;
     Id owner{},actual{};const auto physical=mem::Player(0);
     if(!physical||!controller||!output||!mem::Read(controller+0x118,owner)||owner!=physical||
@@ -223,7 +224,7 @@ bool Guard(std::uintptr_t controller,std::uintptr_t target,Id grab,Id strike,Loo
     SetLastError(error);return partner;
 }
 template<class Lookup,class AtSlot>
-inline bool GuestClickerChoice(Id controller,Id target,Id grab,Id strike,const StockCandidate* selected,bool nativeOrFact,
+inline bool PhysicalClickerChoice(Id controller,Id target,Id grab,Id strike,const StockCandidate* selected,bool nativeOrFact,
                               const nr_enemy::Link& link,Id scope,r20_awareness::Authority& authority,Lookup lookup,AtSlot atSlot){
     const Id now=GetTickCount64(),physical=mem::Player(0),partner=mem::Player(1);
     Id owner{},ownedController{},table{};mem::Handle handle{};
@@ -231,14 +232,14 @@ inline bool GuestClickerChoice(Id controller,Id target,Id grab,Id strike,const S
        !mem::Read(controller+0x118,owner)||owner!=physical||!mem::Read(physical+0x3108,ownedController)||
        ownedController!=controller||!mem::Read(controller,table)||table!=mem::game+tw_player_paired::ControllerTable||
        !mem::Read(controller+0x1530,handle)||mem::Resolve(handle)!=target)return false;
-    if(!scope||link.host||!link.Fresh(now))return false;
+    if(!scope||(link.host&&!clicker_strike_search::enabled)||!link.Fresh(now))return false;
     const auto actor=guest_combat::Identify(target);const auto view=lookup(actor.id);
     const auto who=r15_awareness::Paired(view,link);
-    if(!who||!infected_archetype::Clicker(who.spawner)||view.peerKilled||view.guestDeathReported||actor.id!=who.guestId||
+    if(!who||!infected_archetype::Clicker(who.spawner)||view.peerKilled||view.guestDeathReported||actor.id!=(link.host?who.hostId:who.guestId)||
        handle.generation!=actor.handle.generation||!actor.Matches(target))return false;
     const auto local=guest_combat::Identify(physical),peer=guest_combat::Identify(partner);
     const r20_awareness::Binding binding{who,view.key.book,r20_awareness::Identity(actor),r20_awareness::Identity(local),r20_awareness::Identity(peer)};
-    const auto state=authority.ReadGuestState(link,scope,binding,now);
+    const auto state=link.host?std::nullopt:authority.ReadGuestState(link,scope,binding,now);
     const auto host=state?state->stun:enemy_stun::Stun::Unknown;
     // With a queued choice retail can keep its cached target while the finder visits another actor.
     // The option byte and handle must come from the same presenter invocation.
@@ -260,8 +261,8 @@ inline bool GuestClickerChoice(Id controller,Id target,Id grab,Id strike,const S
 }
 inline Route __fastcall Check(std::uintptr_t controller,std::uintptr_t target,Id grab,Id strike,const StockCandidate* selected,unsigned nativeOrFact){
     const auto error=GetLastError();
-    const bool add=guest_combat::activeGuest.load()&&!native_join::practiceProfile&&enemies::worldActive.load()&&
-        GuestClickerChoice(controller,target,grab,strike,selected,nativeOrFact!=0,enemies::channel.Raw(),enemies::scopeVersion.load(),
+    const bool add=(guest_combat::activeGuest.load()||(clicker_strike_search::enabled&&guest_combat::activeHost.load()))&&!native_join::practiceProfile&&enemies::worldActive.load()&&
+        PhysicalClickerChoice(controller,target,grab,strike,selected,nativeOrFact!=0,enemies::channel.Raw(),enemies::scopeVersion.load(),
             r15_awareness::channel.authority,enemies::FindLocal,[](unsigned slot){return enemies::book.TrialAt(slot);});
     SetLastError(error);
     if(add)return Route::AddStrike;

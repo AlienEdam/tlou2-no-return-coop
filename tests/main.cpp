@@ -1194,7 +1194,7 @@ int main(int argc,char** argv){
             std::puts("PASS r402 downed target and hostile contact checks");return 0;
         }
         if(argc==2&&std::string_view(argv[1])=="stun-finder"){
-            enemy_stun_tests::Units();stunned_runner_prompt_tests::Run();stun_finder_tests::Run();return 0;
+            enemy_stun_tests::Units();stunned_runner_prompt_tests::Run();stun_finder_tests::Run();r238_tests::Run();return 0;
         }
         if(argc==2&&std::string_view(argv[1])=="human-melee-replication"){human_melee_replication_tests::Wire();generic_stage_input_tests::Run();return 0;}
         if(argc==3&&std::string_view(argv[1])=="human-melee-input-replay"){human_melee_replication_tests::Replay(argv[2]);return 0;}

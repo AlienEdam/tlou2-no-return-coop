@@ -18,6 +18,8 @@ struct Press {
     Id scope{},hostBoot{},guestBoot{},spawner{},hostId{},guestId{},tick{};
     unsigned run{},encounter{},occurrence{};
     mem::Handle player{},enemy{};
+    bool host{};
+    Id LocalEnemy() const {return host?hostId:guestId;}
 };
 struct FitReading {
     unsigned examined{},accepted{},stunReads{};
@@ -232,7 +234,7 @@ inline unsigned char __fastcall FitClicker(Id definition,Id scratch,unsigned cha
     if(definition&&mem::Read(definition,move)&&(move==Sync||move==Chest)){
         std::lock_guard guard(lock);
         if(auto* row=ByParams(params);row&&currentScope&&Current(*row,currentScope())){
-            sample.token=row->serial;sample.enemy=row->press.guestId;sample.scope=row->press.scope;sample.pressTick=row->press.tick;sample.role=move==Chest;
+            sample.token=row->serial;sample.enemy=row->press.LocalEnemy();sample.scope=row->press.scope;sample.pressTick=row->press.tick;sample.role=move==Chest;
         }
     }
     unsigned char result{};

@@ -24,7 +24,7 @@ inline unsigned char __fastcall ReleaseOnHit(e::Id,e::Id event,e::Id first,e::Id
     if(event!=expectedEvent||first!=51||second!=72)return 0;
     grabbed=false;return 1;
 }
-inline void CheckGrabShot(e::Id victim,native_join::native::Handle shooter,unsigned kind,e::Id weapon){
+inline void CheckGrabShot(e::Id victim,native_join::native::Handle shooter,unsigned kind,e::Id weapon,bool protectedHit){
     namespace mt=standalone::melee_trace;
     namespace gc=standalone::guest_combat;
     gc::WeaponAttack attack{};attack.Put(8,shooter);attack.Put(0x18,kind);attack.Put(0x20,weapon);attack.Put(0x40,50.f);
@@ -36,7 +36,9 @@ inline void CheckGrabShot(e::Id victim,native_join::native::Handle shooter,unsig
     expectedEvent=reinterpret_cast<e::Id>(&ctl);
     for(bool feature:{false,true}){
         grabbed=true;forwarded=0;e::reactionGate=feature?&e::Reaction:nullptr;
-        Check(mt::HitHook(reinterpret_cast<e::Id>(ctl.data()),expectedEvent,51,72)==1&&!grabbed&&forwarded==1);
+        const bool block=feature&&protectedHit;
+        const auto result=mt::HitHook(reinterpret_cast<e::Id>(ctl.data()),expectedEvent,51,72);
+        Check(grabbed==block&&forwarded==1&&result==unsigned(!block));
     }
     e::reactionGate=priorGate;mt::original<mt::TakeHit> =previous;gc::reactionSource.Set(priorSource);
 }
@@ -73,15 +75,17 @@ inline void NativeContacts(bool attackerHost){
     };
     contact(70,20,true);contact(50,0,false);
     const auto ranged=[&]{
+        mem::Write(f.Hp(0)+0x40,31);
         const auto body=f.enemies[0].Address();
-        CheckGrabShot(body,f.player.handle,0,nr_runner::Sid("pistol-beretta"));
-        CheckGrabShot(body,f.player.handle,1,nr_runner::Sid("brick"));
-        CheckGrabShot(body,f.player.handle,1,nr_runner::Sid("bottle"));
-        CheckGrabShot(body,f.player.handle,1,standalone::player_shots::PipeBombItem);
-        CheckGrabShot(body,f.player.handle,2,standalone::player_shots::ArrowExplosion);
+        CheckGrabShot(body,f.player.handle,0,nr_runner::Sid("pistol-beretta"),true);
+        CheckGrabShot(body,f.player.handle,1,nr_runner::Sid("brick"),true);
+        CheckGrabShot(body,f.player.handle,1,nr_runner::Sid("bottle"),true);
+        CheckGrabShot(body,f.player.handle,1,standalone::player_shots::PipeBombItem,true);
+        CheckGrabShot(body,f.player.handle,2,standalone::player_shots::ArrowExplosion,true);
+        CheckGrabShot(body,f.player.handle,3,standalone::player_shots::ArrowExplosion,false);
     };
     ranged();
-    edge(e::Stage::Hold);contact(70,20,false);ranged();
+    edge(e::Stage::Hold);contact(70,20,true);ranged();contact(50,0,false);
     edge(e::Stage::End);contact(70,20,false);
     std::array<e::Id,40> definition{};std::array<e::Id,10> descriptor{};
     std::array<e::Id,6> playerTrack{},enemyTrack{};
@@ -119,7 +123,7 @@ inline void NativeContacts(bool attackerHost){
             Check(e::Selection(selected));
             int hp{};Check(mem::Read(f.Hp(0)+0x40,hp)&&hp==20);
             mem::Write(f.Hp(0)+0x40,0);Check(!e::Selection(selected));
-            edge(e::Stage::Hold);mem::Write(f.Hp(0)+0x40,20);Check(!e::Selection(selected));
+            edge(e::Stage::Hold);mem::Write(f.Hp(0)+0x40,20);Check(e::Selection(selected));
             edge(e::Stage::End);Check(!e::Selection(selected));
         }
     }
@@ -145,17 +149,15 @@ inline void SignedStages(){
     const e::Target stageTarget{move.spawner,move.ordinal,move.guestId,move.hostId};
     const auto savedTrace=e::traceGates.load();
     for(bool tracing:{false,true}){
-        e::traceGates=tracing;unsigned rescueReads{};
-        const auto decide=[&](bool lineage,bool lethal,bool rescue){
-            return e::SignedStageBlocked(room,true,move.hostId,101,33,root,stageTarget,e::Input::Melee,lineage,lethal,
-                [&]{++rescueReads;return rescue;});
+        e::traceGates=tracing;
+        const auto decide=[&](bool lineage,bool lethal){
+            return e::SignedStageBlocked(room,true,move.hostId,101,33,root,stageTarget,e::Input::Melee,lineage,lethal);
         };
-        Check(!decide(false,false,false)&&!rescueReads);
-        Check(decide(true,false,false)&&!decide(true,true,false)&&!decide(true,false,true)&&rescueReads==3);
+        Check(!decide(false,false)&&decide(true,false)&&!decide(true,true));
     }
     e::traceGates=savedTrace;
     const auto rows=e::gateJournal.Json();
-    for(const char* reason:{"no signed melee lineage","suppressed","lethal","rescue"}){
+    for(const char* reason:{"no signed melee lineage","suppressed","lethal"}){
         std::ostringstream expected;
         expected<<"\"path\":\"signed player stage\",\"reason\":\""<<reason<<"\",\"ownerHost\":1,\"attackerHost\":0,\"move\":"
                 <<root<<",\"blocked\":"<<int(std::string_view(reason)=="suppressed");
@@ -186,11 +188,11 @@ inline void Run(){
             s.Edge(room,enemy,hostPlayer,lane,ep,type,at,at);
         };
         const auto hit=[&](e::Input in,bool killer,e::Id now){
-            return e::Suppress(s.Find(room,true,enemy.hostId,now),!hostPlayer,in,killer,false);
+            return e::Suppress(s.Find(room,true,enemy.hostId,now),!hostPlayer,in,killer);
         };
         stage(e::Stage::Attack,1,7,100);
         Check(hit(e::Input::Melee,false,101)&&!hit(e::Input::Melee,true,102));
-        Check(!e::Suppress(s.Find(room,true,enemy.hostId,103),hostPlayer,e::Input::Melee,false,false));
+        Check(!e::Suppress(s.Find(room,true,enemy.hostId,103),hostPlayer,e::Input::Melee,false));
         Check(!s.Find(room,true,other.hostId,103).target);
         s.Edge(room,enemy,!hostPlayer,0,12,e::Stage::Melee,104,104);
         Check(hit(e::Input::Melee,false,104));
@@ -205,7 +207,7 @@ inline void Run(){
         Check(s.Find(room,true,enemy.hostId,112).terminal);
         s.Death(room,enemy);Check(!hit(e::Input::Melee,false,112));
         stage(e::Stage::Pair,0,16,120);stage(e::Stage::Hold,3,100,122);
-        Check(!hit(e::Input::Melee,false,123)&&!hit(e::Input::Finisher,false,123));
+        Check(hit(e::Input::Melee,false,123)&&hit(e::Input::Finisher,false,123));
         s.Edge(room,enemy,!hostPlayer,0,41,e::Stage::LethalFinisher,124,124);
         Check(s.Find(room,true,enemy.hostId,124).hold);
         stage(e::Stage::Escape,3,100,125);Check(!s.Find(room,true,enemy.hostId,126).target);
@@ -233,19 +235,19 @@ inline void Run(){
     auto corrupted=start;corrupted.back()^=1;
     Check(!e::Receive(corrupted,link,room,1050,verify));
     Check(e::Receive(start,link,room,1050,verify));
-    Check(e::Suppress(e::state.Find(room,false,90,1051),false,e::Input::Melee,false,false));
+    Check(e::Suppress(e::state.Find(room,false,90,1051),false,e::Input::Melee,false));
     Check(!e::state.Find(room,false,90,1300).target);
     Check(e::Receive(packet,link,room,1060,verify)&&e::Receive(start,link,room,1070,verify));
     Check(!e::state.Find(room,false,90,1071).target);
     e::state.Route(0,false);
     const auto gates=e::gateJournal.Json();
-    for(const auto* reason:{"suppressed","rescue","lethal","no published window"})
+    for(const auto* reason:{"suppressed","lethal","no published window"})
         Check(gates.find(std::string("\"reason\":\"")+reason+"\"")!=std::string::npos);
-    std::puts("PASS opposing native flinch commits yield in either role while death and holds pass");
+    std::puts("PASS opposing native flinch commits yield in either role during attacks and holds while lethal hits pass");
     std::puts("PASS native finisher gate records the selected move and decision for either attacker");
     std::puts("PASS engaged reaction decisions identify the native gate and matched contact window");
-    std::puts("PASS r392 grabber shot by the other player retains the stock release on both seats");
-    std::puts("PASS r392 signed host engagement preserves damage, lethal finishers and rescue on both seats");
+    std::puts("PASS opposing nonlethal hits preserve the grab on both seats");
+    std::puts("PASS signed host engagement preserves damage and lethal finishers on both seats");
 }
 }
 
