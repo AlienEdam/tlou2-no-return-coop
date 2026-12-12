@@ -1327,6 +1327,7 @@ int main(int argc,char** argv){
             prior_release_tests::Run();
             killing_move_role_tests::Run();
             stunned_runner_prompt_tests::Run();
+            stun_finder_tests::Run();
             r183_tests::Run();
             partner_melee_camera_tests::Run();
             one_start_rule_tests::Run();
