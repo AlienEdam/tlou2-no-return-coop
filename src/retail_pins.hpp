@@ -451,6 +451,9 @@ inline constexpr std::uintptr_t playerPathUpdate=0xb123f0;
 inline constexpr std::uintptr_t cameraHudQueryCall=0x824db2;
 inline constexpr std::uintptr_t cameraHudQuery=0xf7a730;
 inline constexpr std::uintptr_t conditionalHudCleanupCall=0xf7b71e;
+inline constexpr std::uintptr_t playerDestroyCall=0xd99dbf, playerDestroy=0xd997d0;
+inline constexpr std::uintptr_t destroyHudDispatch=0xd999d7, destroyHudReturn=0xd999e3;
+inline constexpr std::uintptr_t sharedHudHandle=0x955a728;
 inline constexpr std::uintptr_t hudCleanup=0x1f21570;
 inline constexpr std::uintptr_t promptReceiverCall=0x87e2a9;
 inline constexpr std::uintptr_t promptReceiver=0x1f21500;
@@ -520,6 +523,9 @@ inline constexpr Pin pins[]={
     {cameraHudQueryCall,0x0f57bb02dfb31bf5ULL,"cameraHudQueryCall"},
     {cameraHudQuery,0x2acd539c67062037ULL,"cameraHudQuery"},
     {conditionalHudCleanupCall,0x834e905282953932ULL,"conditionalHudCleanupCall"},
+    {playerDestroyCall,0x1ce9640f2ab5885aULL,"playerDestroyCall"},
+    {playerDestroy,0x712a6ad2c005bd32ULL,"playerDestroy"},
+    {destroyHudDispatch,0x1acfe1953d71dfa1ULL,"destroyHudDispatch"},
     {hudCleanup,0x0bb20d549d04b2beULL,"hudCleanup"},
     {promptReceiverCall,0xf4fc4be4201a084eULL,"promptReceiverCall"},
     {promptReceiver,0x05c3d17f82e99b97ULL,"promptReceiver"},

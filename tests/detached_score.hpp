@@ -58,8 +58,46 @@ inline void RecordedStackLoss() {
     std::puts("PASS r422 recorded host and guest score loss preserves stock input and distinguishes retired stack generations");
 }
 
+inline void PartnerHudCleanup() {
+    namespace trace = fb::retirement;
+    struct Process {
+        alignas(16) std::array<std::byte, 0xa0> body{};
+        std::array<Id, 8> slot{};
+        trace::Handle Bind(unsigned generation) {
+            slot[1] = reinterpret_cast<Id>(body.data());
+            trace::Handle h{reinterpret_cast<Id>(slot.data()), generation, 0};
+            std::memcpy(body.data()+0x80, &h.slot, sizeof(h.slot));
+            std::memcpy(body.data()+0x94, &h.generation, sizeof(h.generation));
+            return h;
+        }
+    };
+    for (const auto generation : {17182u, 14831u}) {
+        Process local, partner, root, stack, page;
+        trace::Watch watch{};
+        watch.local = local.Bind(1);
+        watch.partner = partner.Bind(generation);
+        watch.partnerBody = partner.slot[1];
+        watch.parents[1] = root.Bind(2);
+        watch.parents[0] = stack.Bind(3);
+        watch.page = page.Bind(4);
+        partner.body[0xc] = std::byte{1};
+        auto keeps = [&] { return trace::PartnerScoreHud(watch, partner.slot[1], watch.local, watch.parents[1]); };
+        Check(keeps(), "dying partner discarded live seat scores");
+        Check(!trace::PartnerScoreHud(watch,local.slot[1],watch.local,watch.parents[1]) &&
+              !trace::PartnerScoreHud(watch,partner.slot[1],watch.local,watch.parents[0]),
+              "unrelated player or switched HUD suppressed cleanup");
+        page.body[0xc] = std::byte{1};
+        Check(!keeps(), "retired score page suppressed cleanup");
+        page.body[0xc] = std::byte{};
+        partner.Bind(generation+1);
+        Check(!keeps(), "reused player body suppressed cleanup");
+    }
+    std::puts("PASS r428 retiring the second playable preserves only the live local score HUD");
+}
+
 inline void Run(){
     RecordedStackLoss();
+    PartnerHudCleanup();
     constexpr Id background=14588459698629383795ull,scores=11848029217151156755ull,cross=17004011091803891288ull;
     Check(fb::WeaponCross==cross,"weapon cross symbol differs from captured stack child");
     Check(fb::PassiveScoreSibling(cross,background,scores,background,false)&&

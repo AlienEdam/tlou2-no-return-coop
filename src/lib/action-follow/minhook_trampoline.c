@@ -52,6 +52,23 @@
 
 #if defined(NR_NATIVE_JOIN_RUN) && defined(_M_X64)
 // Set only during installation of a fully fingerprinted retail local transform writer.
+static __declspec(thread) const void *pinnedScoreHud;
+void NR_SelectPinnedScoreHud(const void *entry)
+{
+    pinnedScoreHud = entry;
+}
+static BOOL DecodeScoreHudLoad(const void *entry, UINT offset, HDE *instruction)
+{
+    // The verified HUD prologue loads its global handle using a RIP-relative VEX load.
+    static const BYTE prefix[] = {0x48,0x83,0xec,0x38,0xc5,0xf8,0x10,0x05,0xac,0x91,0x63,0x07};
+    if (entry != pinnedScoreHud || offset != 4 || memcmp(entry, prefix, sizeof(prefix)))
+        return FALSE;
+    instruction->len = 8;
+    instruction->modrm = 0x05;
+    memcpy(&instruction->disp.disp32, (const BYTE *)entry + 8, sizeof(UINT32));
+    return TRUE;
+}
+
 static __declspec(thread) const void *pinnedLocalLocator;
 void NR_SelectPinnedLocalLocator(const void *entry)
 {
@@ -156,7 +173,9 @@ BOOL CreateTrampolineFunction(PTRAMPOLINE ct)
         if (oldPos < sizeof(JMP_REL))
         {
 #if defined(NR_NATIVE_JOIN_RUN) && defined(_M_X64)
-            if ((copySize = LocalLocatorCopySize(ct->pTarget, oldPos)) != 0)
+            if (DecodeScoreHudLoad(ct->pTarget, oldPos, &hs))
+                copySize = hs.len; // Use the normal RIP-relative fixup below.
+            else if ((copySize = LocalLocatorCopySize(ct->pTarget, oldPos)) != 0)
             {
                 hs.len = (UINT8)copySize;
                 hs.opcode = 0x90;

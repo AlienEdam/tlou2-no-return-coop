@@ -1,5 +1,7 @@
 #pragma once
 #include "failed_board.hpp"
+#include "retail_pins.hpp"
+#include <intrin.h>
 #include "interaction_history.hpp"
 #include "lib/join-run/native_memory.hpp"
 
@@ -10,7 +12,8 @@ using Handle = mem::Handle;
 // parents[0] is the score stack. Higher entries are its process ancestors.
 struct Watch {
     Id token{};
-    Handle page{}, partner{};
+    Handle page{}, partner{}, local{};
+    Id partnerBody{};
     std::array<Handle, 12> parents{};
 
     int Match(Handle target) const {
@@ -37,7 +40,9 @@ inline void Arm(Id token, const Incarnation& score) {
     Watch watch{};
     watch.token = token;
     watch.page = {score.topSlot, score.topGeneration, 0};
+    watch.local = mem::Seat(0);
     watch.partner = mem::Seat(1);
+    watch.partnerBody = mem::Resolve(watch.partner);
     watch.parents[0] = {score.slot, score.generation, 0};
     for (size_t i = 1; i < watch.parents.size(); ++i) {
         Id parent{}, body{};
@@ -69,6 +74,46 @@ inline int Live(Handle h) {
     if (generation != h.generation) return 0;
     if (!mem::Read(body + 0xc, flags)) return -1;
     return (flags & 1) ? 0 : 1;
+}
+
+// The stock deleting destructor calls the player destructor synchronously. Its HUD
+// component tears down the process-global HUD, even for the second playable.
+inline thread_local Id destroyingPlayer{};
+inline Id (__fastcall* originalPlayerDestroy)(Id){};
+inline void (__fastcall* originalHudCleanup)(){};
+inline std::atomic<unsigned> preservedPartnerHud{};
+
+inline Id __fastcall DestroyPlayer(Id player) {
+    const auto previous = destroyingPlayer;
+    destroyingPlayer = player;
+    const auto result = originalPlayerDestroy(player);
+    destroyingPlayer = previous;
+    return result;
+}
+
+inline bool PartnerScoreHud(const Watch& w, Id player, Handle local, Handle root) {
+    if (!player || player != w.partnerBody || !w.partner.slot || w.partner == local ||
+        w.local != local || !local.slot || !root.slot || root != w.parents[1]) return false;
+    Handle dying{};
+    // The dead list may already have made Resolve(partner) unavailable.
+    return mem::Read(player + 0x80, dying.slot) && mem::Read(player + 0x94, dying.generation) &&
+           dying == w.partner && Live(local) == 1 && Live(root) == 1 &&
+           Live(w.parents[0]) == 1 && Live(w.page) == 1;
+}
+
+inline void __fastcall CleanupHud() {
+    const auto caller = reinterpret_cast<Id>(_ReturnAddress());
+    if (destroyingPlayer && caller == mem::game + standalone::retail::destroyHudReturn) {
+        const auto error = GetLastError();
+        const auto token = lifetime.Active();
+        Handle root{};
+        const bool keep = token && mem::Read(mem::game + standalone::retail::sharedHudHandle, root) &&
+            PartnerScoreHud(Snapshot(token), destroyingPlayer, mem::Seat(0), root) &&
+            lifetime.Active() == token;
+        SetLastError(error);
+        if (keep) { ++preservedPartnerHud; return; }
+    }
+    originalHudCleanup();
 }
 
 struct Call {
@@ -131,6 +176,7 @@ inline void MissingStack(Id token, Id now) {
     if (w.token) missing.Observe(now, {token, w.parents[0], Live(w.parents[0])}, 0);
 }
 inline void Write(std::ostream& out) {
+    out << ",\"preservedPartnerScoreHud\":" << preservedPartnerHud.load();
     out << ",\"scoreRetirementWatchMisses\":" << missedWatches.load() << ",\"scoreTreeRetirements\":";
     calls.Write(out, [](auto& o, const Call& c, int) {
         o << ",\"token\":" << c.token << ",\"targetSlot\":" << c.target.slot

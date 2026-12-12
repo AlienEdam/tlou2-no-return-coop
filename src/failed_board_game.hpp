@@ -356,10 +356,9 @@ inline bool Hold(void* vm,Scene scene,Id encounter,Id now,Id disconnectedGuest=0
     Frame frame{};Incarnation stack{};
     auto surface=ScoreSurface::Other;
     const bool sampled=hud.Sample(token,frame,stack,&surface);
-    if(interaction_history::enabled.load(std::memory_order_relaxed)){
-        if(sampled && surface==ScoreSurface::Scores)retirement::Arm(token,stack);
-        else if(surface==ScoreSurface::Missing)retirement::MissingStack(token,now);
-    }
+    if(sampled && surface==ScoreSurface::Scores)retirement::Arm(token,stack);
+    else if(surface==ScoreSurface::Missing && interaction_history::enabled.load(std::memory_order_relaxed))
+        retirement::MissingStack(token,now);
     detached.Sample(surface);
     if(!sampled){recovery={};contents.Interrupt();return true;}
     guest_scores::Service(hud,token,now,frame,stack,contents);
