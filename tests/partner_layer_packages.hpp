@@ -81,7 +81,52 @@ inline void HandbackLatch(){
     players::ResetFrames();players::InstallFrames(0);
     std::puts("PASS partner package monitor preserves pending handback completion latches");
 }
+inline void RosterPackages(){
+    namespace p=standalone::partner_packages;
+    for(const auto& look:nr::LookCatalog){
+        const std::string_view outfit=look.name;
+        const std::string family(outfit.substr(0,outfit.find('-')));
+        Check(p::Allowed("anim-"+family+"-player-gestures"),"playable outfit family admitted");
+        Check(!p::Allowed("anim-"+family+"-player-face-overlay"),"face excluded for every family");
+    }
+    for(auto name:{"anim-stranger-player-hands","anim-din-player-hands","anim-dina-npc-player-hands",
+                   "anim-dina-performances","anim-lev-player-facial","anim-melee-ellie-t2"})
+        Check(!p::Allowed(name),"non-roster or non-player layer refused");
+
+    // Independent receiving PCs. The second lookup is a synthetic catalogue entry.
+    for(bool receivingHost:{true,false}){
+        struct Backend {
+            std::vector<std::string> wants;
+            int LoadedNamed(const char*)const{return 0;}
+            int WantNamed(const char* name){wants.emplace_back(name);return 1;}
+        } backend;
+        p::Monitor receiver;
+        const unsigned rig=receivingHost?0x5810a940u:0xc2770ea0u;
+        const p::Id actor=receivingHost?101:202;
+        receiver.Bind(3,actor,7);
+        auto token=receiver.Token(actor,7);
+        receiver.LookupResult(token,0x3a5c93c6c5ab643eull,0xaa644c88,rig,false,1,p::ExactPackage);
+        auto synthetic=[](p::Id,unsigned){return p::Package{"anim-dina-player-gestures",8};};
+        receiver.LookupResult(token,17,1,rig,false,2,synthetic);
+        receiver.Poll(token,10,backend,true);
+        receiver.Poll(token,110,backend,true);
+        receiver.Poll(token,210,backend,true);
+        Check(backend.wants==std::vector<std::string>{"anim-ellie-player-mm-explore","anim-dina-player-gestures"},
+              "each receiver requests the recorded Ellie layer and synthetic Dina layer once");
+    }
+    struct Archived {p::Id name;unsigned source;const char* bank;};
+    for(auto row:{Archived{0xcd14ccc1b4c91bf5ull,0x4f0cc758,"anim-abby-player-hands"},
+                  Archived{0x1520e229e6fefa31ull,0x4f0cc758,"anim-abby-player-braid-collider"},
+                  Archived{0x7aa4ec16569b7f9dull,0x4f0cc758,"anim-abby-player-pickups"},
+                  Archived{0x9b3ff3249902bd70ull,0x4f0cc758,"anim-abby-player-gestures"}}){
+        const auto pkg=p::ExactPackage(row.name,row.source);
+        Check(pkg.name&&std::string_view(pkg.name)==row.bank&&p::Allowed(pkg.name),"archived Joel body package");
+    }
+    Check(!p::ExactPackage(0x941b82b399a5a5cbull,0xaa644c88).name,"uncatalogued face namespace");
+    std::puts("PASS partner player packages follow the playable roster on either receiving seat");
+}
 inline void Run(){
+    RosterPackages();
     HandbackLatch();
     namespace p=standalone::partner_packages;
     using F=standalone::player_draw::Fact;
