@@ -2,6 +2,7 @@
 #include <winsock2.h>
 #include "camera_fault_sample.hpp"
 #include "ground_probe_origin.hpp"
+#include "parry_fit_guard.hpp"
 #include <iostream>
 #include <limits>
 #include <future>
@@ -1132,6 +1133,16 @@ int main(int argc,char** argv){
             grapple_rescue_tests::HostPress();failed_results_tests::RunCases();r221_tests::Run();
             interaction_history_tests::Run();return 0;
         }
+        if ((argc == 2 || argc == 3) && std::string_view(argv[1]) == "parry-fit-guard") {
+            parry_fit_tests::Run(argc == 3 ? argv[2] : nullptr);
+            return 0;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "fit-vm-checks") {
+            rescue_capture_controls::Run();
+            rescue_condition_tests::Run();
+            rescue_event_tests::Run();
+            return 0;
+        }
         if(argc==2&&std::string_view(argv[1])=="host-rescue-checks"){grapple_rescue_tests::HostPress();return 0;}
         if(argc==2&&std::string_view(argv[1])=="partner-clip-checks"){partner_clip_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="hit-visual-checks"){r356_tests::Run();attached_wound_tests::Run();return 0;}
@@ -1445,6 +1456,7 @@ int main(int argc,char** argv){
     mark_lifetime_tests::Run([&](auto bytes){return pingTestSigner.Mac(bytes);});
     r252_mark_widget_tests::Run();
     r253_enemy_stock_tests::Run();
+    parry_fit_tests::Run();
     r254_crash_tests::Run();
     r254_failed_board_tests::Run();
     r255_guest_failed_board_tests::Run();
