@@ -433,7 +433,7 @@ inline Result PlaySignedStage(Mirror& play,Waiting& h,Replay& r,Sample sample,Su
     // From this point the stage has started. No selector, wait, refusal or
     // deadline check can undo this acceptance after the seat-one write.
     const auto result=AcceptSignedStage(play,r,s,h.submittedAs,now,h.submitted.startedAt);
-    if(r.placement&&r.opensPlacement&&!r.confirmInPlace&&!startedInOwnerFrame)commit(r,s);
+    if(r.placement&&r.opensPlacement&&!r.confirmInPlace&&(!startedInOwnerFrame||r.usedContactFrames))commit(r,s);
     if(PresentationFinisher(r.move)&&r.pair.attackerBody&&r.pair.defenderBody){
         if(finisher_draw::Start(DrawKey(r.scope,r.move,r.pair)))++finisher_draw::starts[r.link.host];
     }

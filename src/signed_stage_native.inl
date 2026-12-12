@@ -82,9 +82,18 @@ template<class Test> inline bool WithStageReach(Test&& test){
     host_hang::Step watching(host_hang::Scope::Reach);
     return test();
 }
+// A player-first human pair already has two owner-world constructor inputs.
+inline bool SharedHumanContact(const Replay& r){
+    const auto& m=r.move;
+    return r.link.host&&m.partnerRelative&&m.inputBasis&&m.performers&&!r.rebasedInputs&&
+        !m.startFrame&&!m.windupFrames&&m.witnessedPair&&melee::ValidContactFrames(m)&&
+        melee::ValidPerformers(*m.performers,m.name)&&m.performers->player.role==0&&
+        m.performers->infected.move==m.name&&SignedHumanTarget(r.pair.defenderBody,r.scope)&&
+        melee::victimRoots.SupportsHumanPairs(r.scope);
+}
 inline bool MeasureStageReach(Replay& r,StageSample& s,const paired_body::Pose* proposed){
     const auto& p=r.pair;const auto& m=r.move;
-    if(m.partnerRelative&&m.inputBasis&&!r.placementPlan.ownerFrame){
+    if(m.partnerRelative&&m.inputBasis&&!r.placementPlan.ownerFrame&&!SharedHumanContact(r)){
         paired_body::Pose host{};
         if(!ReadPlacementBody(p.defenderBody,host)){
             s.decision={StageBranch::Wait,"waiting for the signed infected body for stock inputs"};return false;
@@ -109,6 +118,10 @@ inline bool MeasureStageReach(Replay& r,StageSample& s,const paired_body::Pose* 
             {m.spawner,m.ordinal,m.guestId,m.hostId},GetTickCount64(),m.serial,m.name,m.episode,m.phase.index,
             p.defender.handle.generation,reach});
         s.decision={StageBranch::Wait,"waiting for bound contact reach"};
+        return false;
+    }
+    if(SharedHumanContact(r)&&!r.preparedContact){
+        s.decision={StageBranch::Wait,"signed human contact frames outside reach"};
         return false;
     }
     return true;
@@ -320,6 +333,12 @@ inline StageSample PreviewStage(Replay& r,const Mirror& played,StageSample s,Id 
             s.decision={StageBranch::Wait,"awaiting verified partner body placement"};return s;
         }
     }
+    // A verified human stage plays in the owner's world frame. Check reach on
+    // the live bodies and leave the player's position to that shared constructor.
+    if(r.placementPlan.kind==paired_body::Placement::Proposed&&SharedHumanContact(r)){
+        r.placementPlan.kind=paired_body::Placement::InPlace;
+        r.placementPlan.ownerFrame=true;
+    }
     const auto* projected=r.placementPlan.kind==paired_body::Placement::Proposed?&r.placementPlan.target:nullptr;
     if(!reach(r,s,projected)){
         if(std::string_view(r.placement->outcome)=="infected-side mismatch"&&!r.placementPlan.ownerFrame)
@@ -366,7 +385,54 @@ inline paired_body::Plan PlanStageCopy(Replay& r){
     plan.kind=paired_body::Attribute(c,copy,ownerPose,plan.before,plan.target);
     return plan;
 }
+inline void PlaceHumanFollower(Replay& r,const StageSample& s){
+    const auto& p=r.pair;
+    const auto& m=r.move;
+    if(!r.usedContactFrames||!SharedHumanContact(r)||!r.placement||r.placement->issued||
+       !s.rolesVerified||s.physical.instance||!s.player.instance||!s.enemy.instance||
+       !r.context||!r15_context::OwnsIdleFrame())return;
+    const auto current=[&]{
+        const auto now=GetTickCount64();
+        const auto local=mem::Player(0);
+        if(!local||p.defenderBody==local||p.attackerBody!=mem::Player(1)||
+           !signed_stage::InWindow(r.receivedAt,now)||StageAuthority(r,now))return false;
+        const auto physical=guest_combat::Identify(local);
+        return physical.id==s.reads.physical&&physical.Matches(local)&&
+            StageController(physical,local)==s.physical&&StageController(p.attacker,p.attackerBody)==s.player&&
+            StageController(p.defender,p.defenderBody)==s.enemy;
+    };
+    const auto pose=[](const nr_enemy::Pose& frame)->paired_body::Pose{
+        return {{frame.position[0],frame.position[1],frame.position[2],1.f},frame.rotation};
+    };
+    const auto reference=pose(m.contactFrames->primary);
+    if(!pair_alignment::SamePlayerPose(reference,pose(m.contactFrames->secondary))||!current())return;
+    // Ask each bound clip for its authored channel. A descriptor origin by itself
+    // is not a victim placement. The owner's measured pose corroborates the channel.
+    const bystander::clips::Script script{mem::game,r.context};
+    const auto playerClip=m.performers->player.clip,humanClip=m.performers->infected.clip;
+    const auto playerPhase=script.CurrentPhase(p.attacker.id,playerClip);
+    const auto humanPhase=script.CurrentPhase(p.defender.id,humanClip);
+    if(!playerPhase||!humanPhase||std::abs(*playerPhase-*humanPhase)>.02f)return;
+    paired_body::Pose first{},leader{},follower{},liveLeader{},liveFollower{};
+    if(!script.Aligned(p.defender.id,humanClip,reference,0,first)||
+       !script.Aligned(p.attacker.id,playerClip,reference,*playerPhase,leader)||
+       !script.Aligned(p.defender.id,humanClip,reference,*humanPhase,follower)||
+       !ReadPlacementBody(p.attackerBody,liveLeader)||!ReadPlacementBody(p.defenderBody,liveFollower))return;
+    const auto target=paired_body::FollowerTarget(first,*m.inputBasis,leader,liveLeader,follower,liveFollower);
+    if(!target||!current())return;
+    auto& c=*r.placement;
+    c.before=liveFollower;c.target=*target;c.issued=true;
+    c.completed=script.Place(p.defender.id,*target);
+    paired_body::Pose actual{};
+    c.verified=c.completed&&current()&&ReadPlacementBody(p.defenderBody,actual)&&pair_alignment::SamePlayerPose(actual,*target);
+    if(c.verified)paired_body::Difference(c.before,actual,c.metres,c.degrees);
+    c.outcome=c.verified?"signed human follower aligned":"signed human follower readback unconfirmed";
+}
 inline void CommitStageCopy(Replay& r,const StageSample& s){
+    if(SharedHumanContact(r)){
+        PlaceHumanFollower(r,s);
+        return;
+    }
     const auto& plan=r.placementPlan;
     if(plan.kind!=paired_body::Placement::Proposed||!r.placement||r.placement->issued)return;
     host_hang::Step watching(host_hang::Scope::Placement);
