@@ -883,6 +883,7 @@ void TestInfectedClipBanks();
 #include "owner_contact_evidence.hpp"
 #include "partner_grab_prompt.hpp"
 #include "grapple_rescue.hpp"
+#include "rescue_approach.hpp"
 #include "breakable_glass.hpp"
 #include "stalled_chain.hpp"
 #include "windup_retry.hpp"
@@ -1123,6 +1124,7 @@ int main(int argc,char** argv){
         if(argc==4&&std::string_view(argv[1])=="hit-visual-replay"){r356_tests::Archive(argv[2],argv[3]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="hit-candidate-checks"){r356_tests::Candidates();return 0;}
         if(argc==2&&std::string_view(argv[1])=="engaged-contact-checks"){engaged_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="rescue-approach-checks"){rescue_approach_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="host-rescue-checks"){grapple_rescue_tests::HostPress();return 0;}
         if(argc==2&&std::string_view(argv[1])=="partner-clip-checks"){partner_clip_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="hit-visual-checks"){r356_tests::Run();attached_wound_tests::Run();return 0;}
@@ -1317,6 +1319,7 @@ int main(int argc,char** argv){
             owner_contact_evidence_tests::Run();
             partner_grab_prompt_tests::Run();
             grapple_rescue_tests::Run();
+            rescue_approach_tests::Run();
             breakable_glass_tests::Run();
             stalled_chain_tests::Run();
             windup_retry_tests::Run();

@@ -122,6 +122,46 @@ public:
         const auto nav=frame?Value(retail::spawn::spawnProject.rva,{frame,Float(1),Float(2),Float(1),1,mesh}):0;
         return Position(nav,floor)?nav:0;
     }
+    struct RescuePath {
+        physics::CastTicket ticket{};
+        std::array<unsigned,4> rays{};
+    };
+    // Sweep the rescuer's width from feet to shoulders and test the whole
+    // standing volume at the destination. Every hit blocks this move.
+    bool ProbeRescue(Point from,Point to,RescuePath& path)const{
+        namespace collision=partner_collision::native;
+        const auto seat=Owner();const auto actor=mem::Resolve(seat);
+        Id controller{};float width{};
+        physics::RayPool pool{};
+        if(!available||!Valid(from)||!Valid(to)||!collision::installed||!actor||
+           !mem::Read(actor+0x50c0,controller)||!collision::Typed(controller,actor,seat)||
+           !collision::Width(controller,width)||!physics::Game::ReadPool(false,pool)||pool.count>196||
+           !Call(physics::retail::Bindings[physics::retail::Frame].entry.rva,{},path.ticket.frame))return false;
+        path.ticket.pool=pool.current;
+        const float radius=(std::max)(width+.03f,.48f);
+        const float low=radius+.035f, high=(std::max)(2.05f-radius,low+.01f);
+        const auto at=[&](Point p,float h){p.y+=h;return Frame(p);};
+        if(!Cast(pool.current,at(to,low),at(to,high),radius,Sid("player"),path.rays[0]))return false;
+        for(unsigned i=0;i<3;++i){
+            const float h=std::lerp(low,high,.5f*i);
+            if(!Cast(pool.current,at(from,h),at(to,h+.001f),radius,Sid("player"),path.rays[i+1]))return false;
+        }
+        return true;
+    }
+    Clearance PollRescue(const RescuePath& path)const{
+        physics::RayPool previous{};Id frame{};
+        if(!Call(physics::retail::Bindings[physics::retail::Frame].entry.rva,{},frame)||
+           !physics::Game::ReadPool(true,previous))return Clearance::Blocked;
+        const auto phase=physics::Phase(path.ticket,frame,previous.current);
+        if(phase==physics::PhysicsPhase::Waiting)return Clearance::Pending;
+        if(phase!=physics::PhysicsPhase::Previous)return Clearance::Blocked;
+        for(auto n:path.rays){
+            Id empty{};
+            if(!nr_runner::RayInPreviousFrame(path.ticket.pool,previous.current,n,previous.first,previous.count)||
+               !Call(retail::spawn::spawnUnobstructed.rva,{n},empty)||empty!=1)return Clearance::Blocked;
+        }
+        return Clearance::Clear;
+    }
     bool Probe(Point anchor,Point floor,Casts& c)const{
         namespace collision=partner_collision::native;
         const auto owner=Owner();const auto actor=mem::Resolve(owner);

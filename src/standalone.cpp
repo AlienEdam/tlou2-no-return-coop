@@ -1339,6 +1339,7 @@ DWORD WINAPI RunWorker(void* module) {
             (GetPrivateProfileIntW(L"NoReturnStandalone",L"HitDripSpawner",0,iniPath.c_str())==1?4u:0u));
         human_clip::ReadLookupOption(iniPath.c_str());
         playback_options::grabKillRelay=GetPrivateProfileIntW(L"NoReturnStandalone",L"GrabKillRelay",0,iniPath.c_str())==1;
+        playback_options::rescueApproachAssist=GetPrivateProfileIntW(L"NoReturnStandalone",L"RescueApproachAssist",1,iniPath.c_str())!=0;
         playback_options::rescueHostDecides=GetPrivateProfileIntW(L"NoReturnStandalone",L"RescueHostDecides",0,iniPath.c_str())==1;
         wchar_t traversalMode[24]{};
         GetPrivateProfileStringW(L"NoReturnStandalone",L"PartnerTraversalRoot",L"legacy",traversalMode,static_cast<DWORD>(std::size(traversalMode)),iniPath.c_str());
