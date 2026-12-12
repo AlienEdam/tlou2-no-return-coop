@@ -5,6 +5,7 @@
 #include "finisher_presentation.hpp"
 #include "playback_options.hpp"
 #include "partner_blend_trace.hpp"
+#include "partner_body_stream.hpp"
 #include "third_party/twelve_weeks_anim/anim-effect-feather.hpp"
 #include "third_party/twelve_weeks_anim/anim-effect-rows.hpp"
 #include "coop_revive_performers.hpp"
@@ -182,6 +183,53 @@ uintptr_t PartnerBody(uintptr_t actor,uintptr_t ac,uintptr_t skeleton,uint64_t c
     }
     return 0;
 }
+uintptr_t StreamedBody(uintptr_t actor,uintptr_t ac,uintptr_t skeleton,uint64_t clip,uint32_t source){
+    namespace stream=standalone::body_stream;
+    const auto parent=stream::CachedParent(clip,source);
+    if(!parent.id)return 0;
+    const auto generation=publishedGeneration[1].load();
+    const auto bound=[&]{
+        return Current()&&actor&&actor==publishedActor[1].load()&&actor!=publishedActor[0].load()&&
+            generation&&generation==Rd<unsigned>(actor+0x94)&&ac==publishedAC[1].load()&&
+            ac==Rd<uintptr_t>(actor+GO_ANIMCONTROL)&&skeleton&&
+            skeleton==Rd<uintptr_t>(Rd<uintptr_t>(actor+0x1c0)+0x28);
+    };
+    if(!bound())return 0;
+    const auto first=stream::Extend(parent.id,"-chunk-0");
+    const auto art=TwLookupExact(source,first);
+    if(!San(art)||Rd<uint64_t>(art+0x18)!=first||Rd<unsigned>(art+0x50)!=source){
+        auto& monitor=standalone::partner_packages::monitor;
+        monitor.LookupResult(monitor.Token(actor,generation),first,source,Rd<unsigned>(skeleton+SKEL_SKELID),
+                             false,GetTickCount64(),standalone::partner_packages::ExactPackage);
+        return 0;
+    }
+    const auto data=Rd<uintptr_t>(art+0x38);
+    if(!San(data)||Rd<unsigned>(data)!=0x41430102u)return 0;
+    const auto hierarchy=Rd<unsigned>(data+4);
+    if(!hierarchy)return 0;
+    thread_local std::array<stream::Request,8> known{};
+    auto& request=known[parent.id%known.size()];
+    if(request.parent!=parent.id||request.source!=source||request.hierarchy!=hierarchy){
+        const auto rel=Rd<int64_t>(art);
+        if(!rel||rel < -0x4000000||rel>0x4000000)return 0;
+        stream::Request candidate{parent.id,source,hierarchy,{},parent.bank.name};
+        size_t n=0;
+        for(;n<candidate.name.size();++n){
+            const auto c=Rd<char>(art+rel+n);
+            if(!c)break;
+            if(!(c=='-'||c=='_'||c=='.'||(c>='0'&&c<='9')||(c>='a'&&c<='z')||(c>='A'&&c<='Z')))return 0;
+            candidate.name[n]=c;
+        }
+        if(n==candidate.name.size())return 0;
+        const std::string_view name(candidate.name.data(),n);
+        if(!name.ends_with("-chunk-0")||stream::archive::StringId(name)!=first)return 0;
+        candidate.name[n-8]=0;
+        if(stream::archive::StringId(candidate.name.data())!=parent.id)return 0;
+        request=candidate;
+    }
+    const auto asset=stream::Lookup(request,clip);
+    return asset&&bound()?asset:0;
+}
 // The same facial command can select different clips on different rigs. Dynamic
 // stream chunks can also be absent from every registered table on this PC.
 bool FaceClip(uintptr_t actor,uintptr_t skel,uintptr_t /*table*/,uint64_t name,uint32_t source,float& phase,uintptr_t& clip,bool& effectlessFaceChunk,const char*& reason){
@@ -350,7 +398,13 @@ static void WriteHistory(std::ostringstream& out,const History& history){
 namespace standalone::r97_players {
 void InstallFrames(uintptr_t game){g_base=game;}
 void ServeFaceStreams(const std::filesystem::path& gameDir,std::stop_token stop) {
-    tw_face_stream::Serve(gameDir,stop);
+    tw_face_stream::Serve(gameDir,stop,body_stream::Service);
+}
+std::string BodyStreamStatus(){
+    std::ostringstream out;
+    out<<"{\"requests\":"<<body_stream::requests.load()<<",\"ready\":"<<body_stream::ready.load()
+       <<",\"failed\":"<<body_stream::failed.load()<<",\"exactLookups\":"<<body_stream::hits.load()<<'}';
+    return out.str();
 }
 std::string FaceStreamStatus(){
     std::ostringstream out;

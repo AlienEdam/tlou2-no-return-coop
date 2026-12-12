@@ -128,8 +128,9 @@ struct Item {
 // Verified numbered streams contain one-page 0x0a79 packages with exactly three
 // named items, one exported ANIM and one relocation to its compressed channels.
 // Reproduce every write performed by retail PreparePackage for this layout.
-inline bool PreparePackage(Bytes remaining, std::size_t packageAt, const Bank& bank,
-                           ClipEntry& clip, std::size_t& extent) {
+template<class Accept>
+inline bool PrepareNumberedPackage(Bytes remaining, std::size_t packageAt, const Bank& bank,
+                                   ClipEntry& clip, std::size_t& extent, Accept accepts) {
     constexpr std::size_t pageStart = 0xb0;
     if (remaining.size() < pageStart || Read<std::uint16_t>(remaining.data()) != 0xa79) return false;
     const auto u32 = [&](std::size_t offset) { return Read<std::uint32_t>(remaining.data() + offset); };
@@ -171,7 +172,7 @@ inline bool PreparePackage(Bytes remaining, std::size_t packageAt, const Bank& b
     // The pinned descriptor keeps its original flags, including the differing
     // Ellie and Tommy formats. A concrete clip owns this one numeric payload.
     const auto contentBytes = Read<std::uint32_t>(content + 8);
-    if (!Contains(Numbered, anim.sid) ||
+    if (!accepts(anim.sid, frames) ||
         !Fits(page.size(), exportAt, 0x40) ||
         Read<std::uint32_t>(page.data() + exportAt + 0x30) != 1 ||
         Read<std::uint32_t>(page.data() + exportAt + 0x38) != 0 ||
@@ -182,12 +183,6 @@ inline bool PreparePackage(Bytes remaining, std::size_t packageAt, const Bank& b
         Read<std::uint64_t>(descriptor + 0x58) != 0 ||
         Read<std::uint32_t>(content + 4) != bank.hierarchy || !frames ||
         contentBytes < 0x30 || contentBytes > anim.at - contentAt) return false;
-    const auto track = nr_player_face::FindTrack(anim.sid);
-    if (!track || std::none_of(track.first, track.last, [&](const auto& row) {
-        const auto& rig = nr_face_catalog::Banks[row.bank];
-        return rig.skeleton == bank.space && rig.hierarchy == bank.hierarchy &&
-               row.source == bank.space && row.hierarchy == bank.hierarchy && row.frames == frames;
-    })) return false;
     clip = {anim.sid, static_cast<std::uint32_t>(packageAt + pageStart + anim.at)};
     for (std::size_t k = 0; k < items.size(); ++k) {
         const auto& item = items[k];
@@ -200,6 +195,17 @@ inline bool PreparePackage(Bytes remaining, std::size_t packageAt, const Bank& b
     Store(descriptor + 0x38, reinterpret_cast<std::uintptr_t>(content));
     extent = pageStart + page.size();
     return true;
+}
+inline bool PreparePackage(Bytes remaining, std::size_t at, const Bank& bank, ClipEntry& clip, std::size_t& extent) {
+    return PrepareNumberedPackage(remaining, at, bank, clip, extent, [&](std::uint64_t sid, unsigned frames){
+        if (!Contains(Numbered, sid)) return false;
+        const auto track = nr_player_face::FindTrack(sid);
+        return track && std::any_of(track.first, track.last, [&](const auto& row){
+            const auto& rig = nr_face_catalog::Banks[row.bank];
+            return rig.skeleton == bank.space && rig.hierarchy == bank.hierarchy &&
+                   row.source == bank.space && row.hierarchy == bank.hierarchy && row.frames == frames;
+        });
+    });
 }
 struct Release { void operator()(unsigned char* p) const noexcept { if (p) VirtualFree(p, 0, MEM_RELEASE); } };
 using Allocation = std::unique_ptr<unsigned char,Release>;
@@ -254,9 +260,10 @@ inline void LoadBank(const std::filesystem::path& root, const Bank& bank) noexce
         } catch (...) { /* Ordinary playback continues without this optional member. */ }
     }
 }
-inline void Serve(const std::filesystem::path& root, std::stop_token stop) {
+inline void Serve(const std::filesystem::path& root, std::stop_token stop, void (*service)(const std::filesystem::path&)=nullptr) {
     std::uint64_t served{};
     while (!stop.stop_requested()) {
+        if (service) service(root);
         const auto pending = requestedBanks.load(std::memory_order_acquire) & ~served;
         if (!pending) {
             std::this_thread::sleep_for(std::chrono::milliseconds(50));

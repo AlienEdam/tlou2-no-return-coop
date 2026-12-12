@@ -126,8 +126,9 @@ struct Draw {
     Fresh freshResult{Fresh::NoSample};
     Observation* Missing(Id clip,std::uint32_t source,std::uint32_t receiver,Route route,bool recovered=false) {
         if(!clip)return nullptr;
-        if(route==Route::Body&&!recovered)
-            partner_packages::monitor.LookupResult(packageBinding,clip,source,receiver,false,tick,partner_packages::ExactPackage);
+        if((route==Route::Body||route==Route::Role)&&!recovered)
+            partner_packages::monitor.LookupResult(packageBinding,clip,source,receiver,false,tick,
+                route==Route::Role?partner_packages::RolePackage:partner_packages::ExactPackage,route==Route::Role);
         const Key k{clip,move,action,source,receiver,route};
         auto end=keys.begin()+count;
         auto row=std::find_if(keys.begin(),end,[&](const Observation& value){return value.key==k;});

@@ -28,6 +28,7 @@ void Install();
 void InstallFrames(std::uintptr_t game);
 void ServeFaceStreams(const std::filesystem::path& gameDir,std::stop_token stop);
 std::string FaceStreamStatus();
+std::string BodyStreamStatus();
 std::string HeadPoseStatus();
 void ResetFrames();
 using FrameSeat=std::uintptr_t(*)(unsigned);

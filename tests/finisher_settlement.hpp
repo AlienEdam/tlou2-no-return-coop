@@ -493,6 +493,20 @@ inline void Run(){
             <<" stock "<<f.writes<<" deaths "<<f.deaths<<" advances "<<f.advances<<" noticeDeliveries "<<c.notices<<"\n";
     }
     Check(totalDeaths==13&&totalAdvances==13&&runTwoNotices==325&&victimEntries==2,"independent owner-zero population and run-2 duplicate counts");
+    {
+        auto ledger=std::make_unique<finisher_presentation::Ledger>();
+        const finisher_presentation::Key life{{11,12,1,1},{11288121080509118904ull,1,
+            6128708888206916346ull,6128708888206916346ull},3,7};
+        ledger->Receipt(life,156,156,12537608447685518181ull,259127281);
+        Check(ledger->BeforeMeasuredDebit(life,156,259127296,259127296),"earlier paired stage gets its decision before hit 17");
+        auto recycled=life;++recycled.generation;
+        Check(!ledger->BeforeMeasuredDebit(recycled,156,259127296,259127296)&&
+              !ledger->BeforeMeasuredDebit(life,156,259127280,259127296)&&
+              !ledger->BeforeMeasuredDebit(life,156,259127296,259127782),"another life, later stage or expired window cannot delay a debit");
+        ledger->Decide(life.scope,156,259127312,false,"alignment");
+        Check(!ledger->BeforeMeasuredDebit(life,156,259127296,259127313),"refused stage releases the original debit");
+    }
+    std::puts("PASS r423 measured human lethal debit respects an earlier signed pair and its deadline");
     Controls();VictimPairControls();HumanVictim();tf::lookup=originalLookup;Host::active=nullptr;
     std::cout<<"PASS r352 thirteen guest physical zeros produce thirteen single host deaths and roster advances\n";
 }

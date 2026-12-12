@@ -25,24 +25,43 @@ inline Package ExactPackage(Id clip,unsigned source){
     }
     return {};
 }
+// A role demand carries a clip name and the drawing rig, which may differ
+// from the author's namespace. Only acquire a bank when the catalog agrees.
+inline Package RolePackage(Id clip,unsigned receiver){
+    if(const auto exact=ExactPackage(clip,receiver);exact.name)return exact;
+    using namespace nr_clip_packages;
+    const auto first=std::lower_bound(Clips,Clips+EntryCount,clip);
+    if(first==Clips+EntryCount||*first!=clip)return {};
+    const auto bank=Packages[first-Clips];
+    for(auto it=first+1;it!=Clips+EntryCount&&*it==clip;++it)
+        if(Packages[it-Clips]!=bank)return {};
+    return {Names[bank],Kilobytes[bank]};
+}
+inline bool PlayableFamily(std::string_view family){
+    return !family.empty()&&std::any_of(std::begin(nr::LookCatalog),std::end(nr::LookCatalog),[family](const nr::LookEntry& entry){
+        const std::string_view look=entry.name;
+        return look.substr(0,look.find('-'))==family;
+    });
+}
 inline bool Allowed(std::string_view name){
     if(name.find("facial")!=name.npos||name.find("face")!=name.npos)return false;
     if(name.starts_with("anim-player-")||name.starts_with("anim-shared-player-"))return true;
+    if(name.starts_with("anim-melee-")){
+        name.remove_prefix(std::string_view("anim-melee-").size());
+        if(name.starts_with("player-shared-")||name.starts_with("inf-shared-"))return true;
+        return PlayableFamily(name.substr(0,name.find('-')));
+    }
     if(!name.starts_with("anim-"))return false;
     name.remove_prefix(5);
     const auto separator=name.find('-');
     if(separator==0||separator==name.npos||!name.substr(separator).starts_with("-player-"))return false;
-    const auto family=name.substr(0,separator);
-    // Only checked on first miss or rebind. Outfit variants share their character's first token.
-    return std::any_of(std::begin(nr::LookCatalog),std::end(nr::LookCatalog),[family](const nr::LookEntry& entry){
-        const std::string_view look=entry.name;
-        return look.substr(0,look.find('-'))==family;
-    });
+    return PlayableFamily(name.substr(0,separator));
 }
 struct Clip {
     Id name{},firstMissing{},firstResolved{},draws{},binding{};
     unsigned source{},receiver{};
     Package package{};
+    bool roleChecked{};
 };
 struct Bank {
     Package package{};
@@ -96,7 +115,7 @@ public:
     void Detach(){if(epoch_.load())Bind(0,0,0);}
     bool Watching(Id token)const{return token&&epoch_.load()==token&&filter_.load()!=0;}
     template<class Lookup>
-    void LookupResult(Id token,Id name,unsigned source,unsigned receiver,bool resolved,Id now,Lookup lookup){
+    void LookupResult(Id token,Id name,unsigned source,unsigned receiver,bool resolved,Id now,Lookup lookup,bool role=false){
         if(!token||!name||epoch_.load()!=token||(resolved&&!(filter_.load()&Bit(name))))return;
         std::unique_lock lock(mutex_,std::try_to_lock);
         if(!lock){++lost_;return;}
@@ -106,13 +125,16 @@ public:
             auto& c=s.clips[i];
             if(c.name!=name||c.source!=source||c.receiver!=receiver)continue;
             if(resolved){if(!c.firstResolved)c.firstResolved=now;}
-            else if(c.binding!=token){c.binding=token;ObserveBank(c.package,token,now);}
+            else if(c.binding!=token||(!c.package.name&&role&&!c.roleChecked)){
+                if(!c.package.name&&role)c.package=lookup(name,source);
+                c.roleChecked|=role;c.binding=token;ObserveBank(c.package,token,now);
+            }
             return;
         }
         if(resolved)return;
         if(s.clipCount==s.clips.size()){++lost_;return;}
         auto pkg=lookup(name,source);
-        s.clips[s.clipCount++]={name,now,0,0,token,source,receiver,pkg};
+        s.clips[s.clipCount++]={name,now,0,0,token,source,receiver,pkg,role};
         ObserveBank(pkg,token,now);filter_.fetch_or(Bit(name));
     }
     // Poll on the verified partner's game-thread service. Each poll makes at
