@@ -40,6 +40,14 @@ inline W __fastcall AsCharacter(W process){
     if(auto* f=Active();f&&f->obs.struggle.lookup==process){
         auto& e=f->obs.struggle;e.character=result;e.physical=mem::Player(0);
         e.actorId=Field<W>(result,0xc0);e.actorGeneration=Field<unsigned>(result,0x94);
+        const auto local=e.physical.value_or(0);
+        if(f->obs.rootMatched&&!f->obs.bindRefusal&&e.ResolvedHelper(f->obs.actors[0].boundActor,
+                result,mem::Player(1),local,Field<W>(local,0xc0),Field<unsigned>(local,0x94))&&
+           local==mem::Player(0)&&result==mem::Player(1)){
+            // The stock event scanner still decides whether the grabbed player's event is active.
+            e.usedPhysicalVictim=true;e.character=local;e.actorId=e.victim;e.actorGeneration=e.generation;
+            return local;
+        }
     }
     return result;
 }

@@ -4,6 +4,7 @@
 #include "enemy_evaluation_fiber.hpp"
 #include "human_state_native.hpp"
 #include "tw_player_root_commit.hpp"
+#include "tw_player_paired.hpp"
 #include <vector>
 
 namespace standalone::stun_finder {
@@ -61,7 +62,7 @@ struct Copy {
     int nativeStun{-1};
     std::optional<float> horizontalMeters, facingCosine;
 };
-struct Press {bool available{};std::vector<Copy> copies;};
+struct Press {bool available{};std::vector<Copy> copies;tw_player_paired::State controller{tw_player_paired::State::Unverified};};
 inline bool Position(Id actor,native_join::Body& body){
     return actor&&animation::ReadWorldBody(actor,body)&&native_join::ValidBody(body);
 }
@@ -81,6 +82,8 @@ inline Press ReadPress(const nr_enemy::Link& link,Id scope,Id now,Id physical){
     std::array<r20_awareness::Authority::StunnedCopy,r20_awareness::Capacity> rows;
     const auto count=authority.TryStunnedCopies(link,scope,now,rows);
     if(!count)return press;
+    if(physical&&physical==mem::Player(0))
+        press.controller=tw_player_paired::detail::Observe(mem::game,physical,true).state;
     if(*count==0){press.available=true;return press;}
     const auto player=guest_combat::Identify(physical), partner=guest_combat::Identify(mem::Player(1));
     native_join::Body playerRoot{};
@@ -125,7 +128,9 @@ inline void WritePass(std::ostream& out,const Pass& p){
     out<<",\"finderNativeStunAndTiming\":"<<p.nativeWindow<<",\"finderAlternateOrRemoteFact\":"<<p.stockFact;
 }
 inline void WritePress(std::ostream& out,const Press& press){
-    out<<",\"stunnedCopySnapshotAvailable\":"<<press.available<<",\"hostStunnedCopies\":[";
+    const char* controller=press.controller==tw_player_paired::State::Ordinary?"ordinary":
+        press.controller==tw_player_paired::State::Paired?"paired":"unverified";
+    out<<",\"physicalMeleeController\":\""<<controller<<"\",\"stunnedCopySnapshotAvailable\":"<<press.available<<",\"hostStunnedCopies\":[";
     bool comma=false;
     for(const auto& c:press.copies){
         if(comma)out<<',';

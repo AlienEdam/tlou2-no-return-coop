@@ -11,12 +11,19 @@ using Value=std::optional<W>;
 // One physical victim, one row sample. Counts cover other rows of the same kind.
 struct Sample {
     bool asked{},bound{};
-    W victim{},generation{},queries{};
+    W victim{},generation{},queries{},helperGeneration{};
+    bool usedPhysicalVictim{};
     Value actor,mask,event,filter,returned,lookup,character,physical,actorId,actorGeneration;
     Value action,actionGeneration,finalGeneration,firstTrack,secondTrack,definition,move;
     Value rows,kindRows,scanResult,firstRow,firstWindow,firstTimingFlags;
     unsigned timed{},inWindow{},eligibleCalls{},eligibleYes{};
     std::array<std::uint32_t,3> clockBits{};
+    bool ResolvedHelper(W helper,W converted,W partner,W local,Value localId,Value localGeneration) const {
+        return bound&&asked&&queries==1&&mask==1&&event==218&&filter==0&&actor==victim&&
+            helper&&victim&&helper!=victim&&generation&&helperGeneration&&
+            converted&&converted==partner&&local&&local!=partner&&
+            actorId==helper&&actorGeneration==helperGeneration&&localId==victim&&localGeneration==generation;
+    }
     const char* Reason() const {
         if(!bound)return "struggle program unverified";
         if(queries!=1||!returned)return "event result unavailable or ambiguous";
@@ -48,7 +55,7 @@ struct Sample {
         field("expectedVictim",victim);field("expectedGeneration",generation);
         field("actor",actor);field("mask",mask);field("queries",queries);
         field("event",event);field("filter",filter);field("returned",returned);
-        field("lookup",lookup);field("character",character);field("physical",physical);
+        field("lookup",lookup);field("usedPhysicalVictim",usedPhysicalVictim);field("character",character);field("physical",physical);
         field("actorId",actorId);field("actorGeneration",actorGeneration);
         field("action",action);field("actionGeneration",actionGeneration);field("finalGeneration",finalGeneration);
         field("firstTrack",firstTrack);field("secondTrack",secondTrack);field("definition",definition);

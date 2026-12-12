@@ -105,7 +105,7 @@ public:
                 const auto& v=*e.candidate;
                 out<<",\"candidateTick\":"<<v.tick<<",\"candidateFrame\":"<<v.frame<<",\"candidateId\":"<<v.actor
                    <<",\"candidateHadHandle\":"<<v.hadHandle<<",\"candidateGeneration\":"<<v.generation<<",\"candidateOptions\":"<<v.options;
-                if(e.unbound&&v.finder.controller==v.controller)stun_finder::WritePass(out,v.finder);
+                if(v.controller&&v.finder.controller==v.controller)stun_finder::WritePass(out,v.finder);
             }
             if(e.readback){
                 const auto& r=*e.readback;const auto& t=r.subject.target;

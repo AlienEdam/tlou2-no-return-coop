@@ -125,6 +125,7 @@ public:
     struct RescuePath {
         physics::CastTicket ticket{};
         std::array<unsigned,4> rays{};
+        const char* refusal{};
     };
     // Sweep the rescuer's width from feet to shoulders and test the whole
     // standing volume at the destination. Every hit blocks this move.
@@ -148,17 +149,23 @@ public:
         }
         return true;
     }
-    Clearance PollRescue(const RescuePath& path)const{
+    Clearance PollRescue(RescuePath& path)const{
+        const auto blocked=[&](const char* reason){path.refusal=reason;return Clearance::Blocked;};
+        path.refusal=nullptr;
         physics::RayPool previous{};Id frame{};
         if(!Call(physics::retail::Bindings[physics::retail::Frame].entry.rva,{},frame)||
-           !physics::Game::ReadPool(true,previous))return Clearance::Blocked;
+           !physics::Game::ReadPool(true,previous))return blocked("rescue physics frame or pool unavailable");
         const auto phase=physics::Phase(path.ticket,frame,previous.current);
         if(phase==physics::PhysicsPhase::Waiting)return Clearance::Pending;
-        if(phase!=physics::PhysicsPhase::Previous)return Clearance::Blocked;
-        for(auto n:path.rays){
+        if(phase!=physics::PhysicsPhase::Previous)return blocked("rescue path probe frame expired");
+        for(unsigned i=0;i<path.rays.size();++i){
+            const auto n=path.rays[i];
             Id empty{};
-            if(!nr_runner::RayInPreviousFrame(path.ticket.pool,previous.current,n,previous.first,previous.count)||
-               !Call(retail::spawn::spawnUnobstructed.rva,{n},empty)||empty!=1)return Clearance::Blocked;
+            if(!nr_runner::RayInPreviousFrame(path.ticket.pool,previous.current,n,previous.first,previous.count))
+                return blocked("rescue path probe outside previous pool");
+            if(!Call(retail::spawn::spawnUnobstructed.rva,{n},empty)||empty>1)
+                return blocked("rescue path probe result unavailable");
+            if(!empty)return blocked(i?"rescue helper sweep obstructed":"rescue destination obstructed");
         }
         return Clearance::Clear;
     }

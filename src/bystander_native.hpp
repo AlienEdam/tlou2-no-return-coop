@@ -50,7 +50,7 @@ struct CaptureGateRow {
     Id first{},last{},otherId{},playerClip{},otherClip{};
 };
 inline std::mutex captureGateLock;
-inline std::array<CaptureGateRow,64> captureGates{};
+inline std::array<CaptureGateRow,256> captureGates{};
 inline Id captureGateCount{};
 inline std::atomic<Id> captureGateDrops{};
 inline void NoteCaptureGate(CaptureGate gate,const Action& player,Id now){
@@ -72,7 +72,7 @@ inline void NoteCaptureGate(CaptureGate gate,const Action& player,Id now){
     }
 }
 inline std::string CaptureGateStatus(){
-    std::array<CaptureGateRow,64> rows;
+    decltype(captureGates) rows;
     Id count{};
     {std::lock_guard lock(captureGateLock);rows=captureGates;count=captureGateCount;}
     std::ostringstream out;

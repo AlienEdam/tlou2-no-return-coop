@@ -39,6 +39,11 @@ inline void Run(){
     trace::WritePass(r,p);
     Check(r.str().find("\"rejected\":0")!=std::string::npos&&r.str().find("\"finderNativeStunAndTiming\":0")!=std::string::npos,
           "range equality passes with independently observed native and fact inputs");
+    standalone::clicker_strike_choice::Journal journal;
+    journal.Target({7,123,400,4,71,3,0,true,p});
+    journal.Press({},7,123,401,4,false);
+    Check(journal.Json().find("\"finderNativeStunAndTiming\":0")!=std::string::npos,
+          "a selected candidate exports its finder operands without an unbound snapshot");
     std::puts("PASS r407 unbound stun presses retain fresh lives and stock finder predicates");
 }
 }

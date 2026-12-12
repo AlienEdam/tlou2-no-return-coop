@@ -226,6 +226,7 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
     } placement{api,c};
     if(context.press&&context.grab.localVictim){
         if(!c.Bound(true)||!pd::ReadPlacementBody(c.body[0],placement.previous)){
+            journal.Note("rescue helper binding or previous placement unavailable",runtimeScope,id);
             failure=Refusal::Binding;return Trial::Refused;
         }
         placement.placed=context.press->helper;
@@ -235,10 +236,14 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
                 failure=Refusal::SwingPartner;return Trial::Refused;
             }
             placement.restore=true;
-            if(!api.Place(c.actor[0].id,placement.placed)){failure=Refusal::Binding;return Trial::Refused;}
+            if(!api.Place(c.actor[0].id,placement.placed)){
+                journal.Note("rescue helper placement declined",runtimeScope,id);
+                failure=Refusal::Binding;return Trial::Refused;
+            }
             Pose readback{};
             if(!pd::ReadPlacementBody(c.body[0],readback)||
                !pair_alignment::SamePlayerPose(readback,placement.placed,.0001f,.9999f)){
+                journal.Note("rescue helper placement readback differed",runtimeScope,id);
                 failure=Refusal::Binding;return Trial::Refused;
             }
         }
@@ -440,7 +445,10 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
         const auto outcome=deciding.Decide(request.id,live.grab,fresh,request.step==Step::Cancel,[&]{
             if(failure!=Refusal::None)return false;
             placed=Worlds(live.cast,entry);
-            if(assisted&&!placed){failure=Refusal::Binding;return false;}
+            if(assisted&&!placed){
+                journal.Note("rescue entry role placement unavailable",runtimeScope,request.id);
+                failure=Refusal::Binding;return false;
+            }
             const auto deadline=assisted?grant.through:(request.hostDecision?UINT64_MAX:request.received+PressLife-request.age);
             const auto chosen=SelectForPress(r97_melee::playerDodges.SupportsRescueFamilies(runtimeScope),request.decision,[&](Family family){
                 StartContext context{live,link,runtimeScope,deadline,family,request.hostHold,&range};
