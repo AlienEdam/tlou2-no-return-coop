@@ -7,12 +7,16 @@
 #include "infected_root_locator.hpp"
 #include "human_draw_posture.hpp"
 #include "partner_layer_packages.hpp"
+#include "partner_blend_trace.hpp"
 
 namespace standalone::rendered_native {
 namespace mem=native_join::native;
 using namespace rendered_stage;
 using Pin=tw_player_locator::Pin;
 inline constexpr Pin Pins[]{
+    {"blend input slots and mask tables before either input is overwritten",retail::PartnerBlendEntry,0x96,0xf10bd60a9a15eb27ULL},
+    {"blend transform and mask table selection",0x2189370,0x190,0xf914e645f1bcd7baULL},
+    {"joint mask high-bit-first lane selection",0x218ab06,0x65,0x79b14ea3f3e62641ULL},
     {"command dispatch holds the exact command address in r12",0x169af30,0x2e,0xa50612334f298ef3ULL},
     {"clip command chooses its compatible hierarchy",0x169b1ab,0x3f,0x4182e311169fb94aULL},
     {"terminator passes execution context to the slot finalizer",0x169b17a,0xf,0xc25405940db2e66eULL},
@@ -824,7 +828,7 @@ inline player_draw::Fact UpperBodyReference(Id res,Id locals,Id rest,unsigned co
     }
     return result;
 }
-inline player_draw::Fact ReferencePose(std::uintptr_t actor,Id instance,player_draw::Fact& upper){
+inline player_draw::Fact ReferencePose(std::uintptr_t actor,Id instance,player_draw::Fact& upper,bool measureWhole=true){
     using player_draw::Fact;
     Id res{},hier{},mirror{},locals{};unsigned count{},bonesOffset{},reference{};std::uint16_t core{};
     if(!instance||!mem::Read(instance+0x28,res)||!res||!mem::Read(res+0x48,count)||count>animation::MaxBones||
@@ -833,7 +837,7 @@ inline player_draw::Fact ReferencePose(std::uintptr_t actor,Id instance,player_d
        !mem::Read(hier+bonesOffset+0x12,core)||core<2||core>count||!mem::Read(hier+0x20,reference)||
        !reference||reference>=0x1000000||!mem::Read(instance+0xe0,locals)||!locals)return Fact::Unknown;
     Fact result=Fact::Yes;
-    for(unsigned i=1;i<core;++i){
+    for(unsigned i=1;measureWhole&&i<core;++i){
         animation::Bone delivered{},rest{};
         if(!mem::Read(locals+i*sizeof(delivered),delivered)||!mem::Read(hier+reference+i*sizeof(rest),rest)){result=Fact::Unknown;continue;}
         const auto joint=player_draw::ReferenceJoint(delivered,rest);
@@ -844,15 +848,19 @@ inline player_draw::Fact ReferencePose(std::uintptr_t actor,Id instance,player_d
     if(!mem::Read(actor+0x1c0,mirror)||mirror!=instance||!mem::Read(instance+0x28,mirror)||mirror!=res||
        !mem::Read(instance+0xd8,mirror)||mirror!=hier||!mem::Read(instance+0xe0,mirror)||mirror!=locals)return Fact::Unknown;
     upper=partial;
-    return result;
+    return measureWhole?result:Fact::Unknown;
 }
 inline void PlayerDraw(std::uintptr_t actor,bool physical,Id now){
     using player_draw::Fact;const unsigned seat=physical?0:1;const auto watch=player_draw::DrawWatch(seat,now);
-    if(!watch.scope||watch.scope!=enemies::scopeVersion||now>watch.through||!enemies::worldActive)return;
+    const bool watched=watch.scope&&watch.scope==enemies::scopeVersion&&now<=watch.through;
+    const bool probe=!physical&&partner_blend::enabled.load(std::memory_order_relaxed);
+    if(!enemies::worldActive||(!watched&&!probe))return;
     const auto h=mem::Seat(seat);const auto frame=RenderFrame();Id id{},rig{},component{};
     if(!frame||!actor||!mem::Read(actor+0xc0,id)||!Current({actor,h.slot,h.generation},id))return;
     const auto vis=QueryVisibility(actor,component);const auto visible=!vis.known?Fact::Unknown:vis.visible?Fact::Yes:Fact::No;
-    const auto graph=player_draw::graphs[seat].load();
+    const bool visibleProbe=probe&&visible==Fact::Yes&&(vis.mask&vis.views)&&vis.frame>0&&Id(vis.frame)==frame;
+    if(!watched&&!visibleProbe)return;
+    const auto graph=watched?player_draw::graphs[seat].load():player_draw::Graph{};
     auto layer=Fact::Unknown,reference=Fact::Unknown,upper=Fact::Unknown;
     auto evidence=player_draw::LayerEvidence::NoJob;
     player_draw::BaseSample base{};
@@ -868,8 +876,14 @@ inline void PlayerDraw(std::uintptr_t actor,bool physical,Id now){
                         graph.maskPredicate?player_draw::LayerEvidence::MaskPredicate:player_draw::LayerEvidence::UnknownSource):player_draw::LayerEvidence::Classified;
             }
         }
-        reference=ReferencePose(actor,rig,upper);
+        reference=ReferencePose(actor,rig,upper,watched);
+        if(visibleProbe&&upper==Fact::Yes&&frame==RenderFrame()&&Current({actor,h.slot,h.generation},id)){
+            Id resource{};
+            if(mem::Read(rig+0x28,resource)&&resource)
+                partner_blend::trace.Draw({actor,h.slot,h.generation,frame,rig,resource},upper,true,partner_blend::NR_BlendDone.load());
+        }
     }
+    if(!watched)return;
     const auto state=tw_player_paired::Classify(mem::game,actor);
     const auto ordinary=state==tw_player_paired::State::Unverified?Fact::Unknown:state==tw_player_paired::State::Ordinary?Fact::Yes:Fact::No;
     if(frame==RenderFrame()&&Current({actor,h.slot,h.generation},id)&&watch==player_draw::DrawWatch(seat,now)&&watch.scope==enemies::scopeVersion)
@@ -938,6 +952,7 @@ extern "C" void NR_SelectPinnedLocalLocator(const void* entry);
 template<class Hook> bool Prepare(std::uintptr_t base,bool practice,Hook hook){
     for(const auto& pin:Pins)if(!tw_player_inputs::detail::Matches(base,pin))return false;
     if(!practice){
+        if(!hook(retail::PartnerBlendEntry,&partner_blend::NR_ObserveBlend,partner_blend::NR_BlendOriginal))return false;
         player_draw::NR_ProgramCaller.store(base+0x169b189);
         gunshot_draw::inspectCommands.store(&death_draw::Inspect);
         human_layers::inspect=&human_job::Inspect;

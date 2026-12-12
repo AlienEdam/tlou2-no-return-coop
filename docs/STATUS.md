@@ -1,5 +1,7 @@
 # Status
 
+The r406 host measured 173 visible draws with Dina?s upper body near reference. Five had a classified empty output. Neither seat measured a near-reference upper body in the watched r415 human draws. The receiving PC now records both inputs before the final blend for a visible near-reference partner draw. The responsible input and a safe playback correction remain open.
+
 The host can decline a matching human parry when the defender has no current melee attack. The archived host fault and the predicate's false return have been reproduced offline. Paired gameplay confirmation is open.
 
 During a host stun the guest physical target finder can return an empty candidate. Unbound presses record the signed stunned copies and their local native stun, plus the stock facing comparison and range decision when reached by that finder call. Compare by actor and generation in paired play.

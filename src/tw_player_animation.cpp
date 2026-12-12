@@ -4,7 +4,9 @@
 #include "finisher_handback.hpp"
 #include "finisher_presentation.hpp"
 #include "playback_options.hpp"
-#include "player_draw_evidence.hpp"
+#include "partner_blend_trace.hpp"
+#include "third_party/twelve_weeks_anim/anim-effect-feather.hpp"
+#include "third_party/twelve_weeks_anim/anim-effect-rows.hpp"
 #include "coop_revive_performers.hpp"
 #include "tw_movement.hpp"
 #include "tw_player_paired.hpp"
@@ -24,9 +26,15 @@
 
 namespace standalone::player_draw {
 extern "C" {
-    std::atomic<Id> NR_ProgramEnd[99]{},NR_ProgramSerial[99]{},NR_CompletedProgram[99]{},NR_ProgramCaller{};
+    std::atomic<Id> NR_ProgramEnd[100]{},NR_ProgramSerial[100]{},NR_CompletedProgram[100]{},NR_ProgramCaller{};
     std::atomic<std::uint32_t> NR_DeathPrograms,NR_WoundPrograms{},NR_HumanPrograms{};
     EndPass NR_StockProgramEnd{};
+}
+}
+namespace standalone::partner_blend {
+extern "C" {
+    std::atomic<Id> NR_BlendCommand{},NR_BlendEnd{},NR_BlendSerial{},NR_BlendDone{};
+    Entry NR_BlendOriginal{};
 }
 }
 uintptr_t g_base{};
@@ -831,6 +839,7 @@ static uintptr_t BuildFrame(bool remote,uintptr_t actor,uintptr_t ac,uintptr_t c
     }
     return result;
 }
+#include "partner_blend_native.inl"
 uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintptr_t ctx,uintptr_t list,NativeCreate original){
     const unsigned seat=remote?1:0;const auto began=GetTickCount64();
     const auto watch=player_draw::DrawWatch(seat,began);const bool observed=watch.scope&&began<=watch.through;
@@ -841,7 +850,14 @@ uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
     const auto packageToken=observed&&remote?partner_packages::monitor.Token(actor,publishedGeneration[1].load()):0;
     const auto frame=observed?DrawFrame():0;
     player_draw::BaseSample baseSample{remote?player_draw::BaseRoute::Stock:player_draw::BaseRoute::Unknown};
+    const auto probeFrame=remote&&partner_blend::enabled.load(std::memory_order_relaxed)?DrawFrame():0;
+    Id probeSerial{};
+    if(remote){
+        partner_blend::NR_BlendCommand.store(0);partner_blend::NR_BlendEnd.store(0);
+        probeSerial=++partner_blend::NR_BlendSerial;
+    }
     const auto result=BuildFrame(remote,actor,ac,ctx,list,original,baseSample);
+    if(probeFrame&&probeFrame==DrawFrame())blend_probe::Arm(actor,ac,Rd<Id>(ctx),list,result,probeFrame,probeSerial,baseSample);
     if(frame&&watch==player_draw::DrawWatch(seat,began)&&actor==publishedActor[seat].load()&&
        ac==Rd<uintptr_t>(actor+GO_ANIMCONTROL)&&publishedGeneration[seat].load()==Rd<unsigned>(actor+0x94)){
         const auto rig=Rd<uintptr_t>(actor+0x1c0),resource=Rd<uintptr_t>(ctx);

@@ -113,4 +113,49 @@ TestBackpackForcedStow PROC
     mov dl,1
     jmp r9
 TestBackpackForcedStow ENDP
+EXTERN NR_ObserveBlend:PROC
+PUBLIC TwTestBlendEntry
+PUBLIC TwTestBlendResume
+; Enter the adapter at the native interpreter's mid-function stack alignment.
+TwTestBlendEntry PROC FRAME
+    push r12
+    .pushreg r12
+    push r15
+    .pushreg r15
+    sub rsp,28h
+    .allocstack 28h
+    .endprolog
+    mov r12,rcx
+    xor r15d,r15d
+    mov eax,55h
+    mov r10d,77h
+    mov r11d,99h
+    movaps xmm1,XMMWORD PTR [vectors]
+    stc
+    jmp NR_ObserveBlend
+TwTestBlendEntry ENDP
+TwTestBlendResume PROC
+    jnc blend_bad
+    cmp eax,55h
+    jne blend_bad
+    cmp r10d,77h
+    jne blend_bad
+    cmp r11d,99h
+    jne blend_bad
+    cmp rcx,r12
+    jne blend_bad
+    movd eax,xmm1
+    cmp eax,1
+    jne blend_bad
+    mov eax,1
+    jmp blend_return
+blend_bad:
+    xor eax,eax
+blend_return:
+    add rsp,28h
+    pop r15
+    pop r12
+    ret
+TwTestBlendResume ENDP
+
 END
