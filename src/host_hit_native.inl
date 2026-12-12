@@ -261,6 +261,15 @@ struct NativeHost {
                 relocatedShots.Remember(e,p,row,stamp);
             return {pendingImpact?H::TerminalUnconfirmed:H::Refused,{},0,0,0,0,{},"original actor or health binding changed"};
         }
+        if(finisher_presentation::stageFirst&&!p.issued&&!e.finisher&&e.cause==hits::Cause::MeasuredMelee&&
+           e.health.Valid()&&e.health.after==0.f&&hp>0.f&&e.amount>=hp&&enemy_animation::Family(address)==2){
+            const auto now=GetTickCount64();
+            const auto stage=r97_melee::playerDodges.PendingPlayerStage(enemies::scopeVersion.load(),now);
+            if(stage&&stage->performers&&!stage->performers->player.role&&
+               finisher_presentation::ledger.BeforeMeasuredDebit({e.scope,e.target,stamp.book,stamp.generation},
+                   stage->serial,p.service.received,now))
+                return {};
+        }
         RetainMeasuredGunBody(e,row,address);
         watch.component.store(component,std::memory_order_release);
         if(hp==0){

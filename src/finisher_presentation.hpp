@@ -71,6 +71,14 @@ public:
         if(settlement&&!e->decision){e->decision=now;e->expired=true;e->refusal="original stage deadline expired";}
         return false;
     }
+    // A plain measured debit can arrive between a paired stage and its first
+    // script decision. Only an already received stage on this life may go first.
+    bool BeforeMeasuredDebit(Key key,Id wire,Id received,Id now){
+        std::lock_guard guard(lock_);
+        const auto* stage=Find(key.scope,wire);
+        return stage&&stage->key==key&&!stage->decision&&stage->arrival<=received&&
+               received<=now&&now-stage->arrival<=500;
+    }
     void Inherit(hits::Scope scope,Id wire,Id arrival){
         std::lock_guard g(lock_);auto* e=Find(scope,wire);
         if(e&&arrival&&arrival<e->arrival)e->arrival=arrival;

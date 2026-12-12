@@ -805,6 +805,10 @@ uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_
                     if(p)origin[in[i+4]]=misses->Missing(nameId,srcSkelId,Rd<uint32_t>(Rd<uintptr_t>(ctx)+SKEL_SKELID),
                                          standalone::partner_clips::Route::Body,true);
                 }
+                if(!p && standalone::partner_packages::enabled){
+                    p=tw_anim_host::StreamedBody(rep.npcObj,ac,Rd<uintptr_t>(ctx),nameId,srcSkelId);
+                    effectlessFaceChunk=p!=0; // Validated numbered descriptors have no event table.
+                }
                 if(!p && misses)origin[in[i + 4]]=misses->Missing(nameId,srcSkelId,Rd<uint32_t>(Rd<uintptr_t>(ctx)+SKEL_SKELID),
                                                 standalone::partner_clips::Route::Body);
                 if(fresh && searched && origin[in[i+4]]){

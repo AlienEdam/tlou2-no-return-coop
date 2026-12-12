@@ -382,7 +382,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
             if(role==Role::Host){out<<",\"hostHangWatchdog\":";host_hang::watchdog.WriteStatus(out);}
             if(runner_approach::enabled.load(std::memory_order_relaxed))out<<",\"runnerApproach\":"<<runner_approach::journal.Json();
             pin_audit::worker.Status(out);
-            out<<",\"playerFaceStreams\":"<<r97_players::FaceStreamStatus();
+            out<<",\"playerFaceStreams\":"<<r97_players::FaceStreamStatus()<<",\"partnerBodyStreams\":"<<r97_players::BodyStreamStatus();
             out<<",\"partnerHeadPose\":"<<r97_players::HeadPoseStatus();
             out<<",\"playerTraversal\":";player_traversal::Write(out,player_traversal::journal.Read(false),false);
             out<<",\"playerTraversalFile\":{\"batches\":"<<player_traversal::journal.Batches()<<",\"writeFailures\":"<<player_traversal::journal.WriteErrors()<<'}';

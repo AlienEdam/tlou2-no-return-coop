@@ -1,5 +1,6 @@
 #pragma once
 #include "../src/partner_layer_packages.hpp"
+#include "../src/partner_body_stream.hpp"
 #include "../src/finisher_handback.hpp"
 #include "tw_player_animation.hpp"
 
@@ -87,10 +88,11 @@ inline void RosterPackages(){
         const std::string_view outfit=look.name;
         const std::string family(outfit.substr(0,outfit.find('-')));
         Check(p::Allowed("anim-"+family+"-player-gestures"),"playable outfit family admitted");
+        Check(p::Allowed("anim-melee-"+family+"-npc-t2"),"paired melee banks follow the playable roster");
         Check(!p::Allowed("anim-"+family+"-player-face-overlay"),"face excluded for every family");
     }
     for(auto name:{"anim-stranger-player-hands","anim-din-player-hands","anim-dina-npc-player-hands",
-                   "anim-dina-performances","anim-lev-player-facial","anim-melee-ellie-t2"})
+                   "anim-dina-performances","anim-lev-player-facial","anim-melee-npc-t2","anim-melee-inf-runner-t2"})
         Check(!p::Allowed(name),"non-roster or non-player layer refused");
 
     // Independent receiving PCs. The second lookup is a synthetic catalogue entry.
@@ -108,11 +110,17 @@ inline void RosterPackages(){
         receiver.LookupResult(token,0x3a5c93c6c5ab643eull,0xaa644c88,rig,false,1,p::ExactPackage);
         auto synthetic=[](p::Id,unsigned){return p::Package{"anim-dina-player-gestures",8};};
         receiver.LookupResult(token,17,1,rig,false,2,synthetic);
+        receiver.LookupResult(token,0xf9e7f9ac95dc0c2aull,0xaa644c88,rig,false,3,p::ExactPackage);
+        receiver.LookupResult(token,0x82bcefea2606338full,rig,rig,false,4,p::ExactPackage);
+        receiver.LookupResult(token,0x82bcefea2606338full,rig,rig,false,5,p::RolePackage,true);
         receiver.Poll(token,10,backend,true);
         receiver.Poll(token,110,backend,true);
         receiver.Poll(token,210,backend,true);
-        Check(backend.wants==std::vector<std::string>{"anim-ellie-player-mm-explore","anim-dina-player-gestures"},
-              "each receiver requests the recorded Ellie layer and synthetic Dina layer once");
+        receiver.Poll(token,310,backend,true);
+        receiver.Poll(token,410,backend,true);
+        Check(backend.wants==std::vector<std::string>{"anim-ellie-player-mm-explore","anim-dina-player-gestures",
+                "anim-melee-ellie-npc-t2","anim-melee-player-shared-t2"},
+              "each receiver requests the exact player and melee banks once");
     }
     struct Archived {p::Id name;unsigned source;const char* bank;};
     for(auto row:{Archived{0xcd14ccc1b4c91bf5ull,0x4f0cc758,"anim-abby-player-hands"},
@@ -126,6 +134,44 @@ inline void RosterPackages(){
     std::puts("PASS partner player packages follow the playable roster on either receiving seat");
 }
 inline void Run(){
+    namespace stream=standalone::body_stream;
+    for(const auto [id,parent]:std::array<std::pair<std::uint64_t,std::uint64_t>,5>{{
+         {0x47650970216e2ea3ull,0x7e75a4b2c1ec1bddull},{0x47650a70216e3056ull,0x7e75a4b2c1ec1bddull},
+         {0x47650b70216e3209ull,0x7e75a4b2c1ec1bddull},{0x9cc96cc2d886d020ull,0xa3120145abcdb9c6ull},
+         {0x9cc96fc2d886d539ull,0xa3120145abcdb9c6ull}}}){
+        Check(stream::Identify(id,0xaa644c88).id==parent&&!stream::Identify(id,0x12345678).id,
+              "archived numbered body clips have one exact source parent and concrete first chunk");
+    }
+    for(const auto child:{0xd71156ab94921908ull,0xd71159ab94921e21ull,0xd71158ab94921c6eull}){
+        const auto parent=stream::Identify(child,0x4f0cc758);
+        Check(parent.id==0xa86088737c5d6d1eull&&std::string_view(parent.bank.name)=="anim-melee-inf-shared-t2",
+              "archived Joel chunks resolve to the shared infected melee parent");
+    }
+    wchar_t fixture[MAX_PATH]{};
+    const auto size=GetEnvironmentVariableW(L"NR_BODY_STREAM_FIXTURE",fixture,MAX_PATH);
+    if(size&&size<MAX_PATH){
+        stream::Request r{};
+        constexpr char name[]="fixture-melee";
+        std::copy(std::begin(name),std::end(name),r.name.begin());
+        r.parent=stream::archive::StringId(name);r.bank="anim-melee-fixture";r.source=17;r.hierarchy=23;
+        const auto child=stream::Extend(r.parent,"-chunk-1");
+        auto image=stream::Load(fixture,r);
+        Check(image&&image->clips.size()==1&&stream::archive::Find(image->clips,child),"numbered archive resolves exact child");
+        const auto* art=image->data.get()+image->clips.front().descriptor;
+        Check(stream::archive::Read<std::uint64_t>(art+0x18)==child&&
+              stream::archive::Read<unsigned>(art+0x50)==17,"prepared descriptor preserves the author and clip");
+        const auto* data=stream::archive::Read<const unsigned char*>(art+0x38);
+        Check(stream::archive::Read<unsigned>(data+4)==23&&stream::archive::Read<unsigned short>(data+0x22)==31,
+              "prepared descriptor relocates to the original frame data");
+        Check(!stream::Lookup(r,child),"first lookup queues disk work without blocking");
+        stream::Service(fixture);
+        Check(stream::Lookup(r,child)&&!stream::Lookup(r,child+1),"worker publishes only the requested family and exact child");
+        r.hierarchy++;Check(!stream::Load(fixture,r),"stream rejects incompatible hierarchy");r.hierarchy--;
+        r.source++;Check(!stream::Load(fixture,r),"stream rejects different author");r.source--;
+        r.parent++;Check(!stream::Load(fixture,r),"stream rejects unrelated parent");
+        std::puts("PASS r423 exact numbered melee stream loads off-thread and rejects incompatible descriptors");
+    }
+    std::puts("PASS r423 archived player finisher and shiv chunk identities on both receiving seats");
     RosterPackages();
     HandbackLatch();
     namespace p=standalone::partner_packages;
@@ -142,7 +188,7 @@ inline void Run(){
         !p::ExactPackage(braid,source+1).name,"package source must match the clip");
     for(auto name:{"anim-abby-player-gestures","anim-abby-player-hands","anim-ellie-player-throw","anim-shared-player-rope"})
         Check(p::Allowed(name),"catalogued player family");
-    for(auto name:{"anim-melee-abby-t2","anim-ellie-player-facial","hacked-player","level-player-room"})
+    for(auto name:{"anim-melee-unknown-t2","anim-ellie-player-facial","hacked-player","level-player-room"})
         Check(!p::Allowed(name),"unrelated package refused");
     p::Monitor tracker;
     tracker.Bind(1,100,7);

@@ -3,6 +3,7 @@ class Archive {
     std::ifstream file_;
     std::uint64_t physical_{}, logical_{};
     std::uint32_t rows_{};
+    std::uint64_t toc_{}, count_{};
 
     bool Disk(std::uint64_t at, Bytes dest) {
         if (!Fits(physical_, at, dest.size())) return false;
@@ -68,10 +69,10 @@ class Archive {
         return result;
     }
 public:
-    bool ReadMember(const std::filesystem::path& path, const Member& member, Bytes out) {
+    bool Open(const std::filesystem::path& path) {
         file_.open(path, std::ios::binary | std::ios::ate);
         const auto end = file_.tellg();
-        if (end < 32 || out.empty() || out.size() != member.size || out.size() > MaxMember) return false;
+        if (end < 32) return false;
         physical_ = logical_ = static_cast<std::uint64_t>(end);
         Row header{};
         if (!Disk(0, header)) return false;
@@ -86,8 +87,36 @@ public:
         if (std::memcmp(header.data(), "PSAR", 4) || std::memcmp(header.data()+8, "zlib", 4) ||
             BigEndian(header.data()+16,4) != 30 || BigEndian(header.data()+24,4) != 65536) return false;
         const auto toc = BigEndian(header.data()+12,4), count = BigEndian(header.data()+20,4);
-        const auto blockTable = 32 + count*30;
-        if (member.entry >= count || blockTable > toc || toc > logical_ || toc > MaxMember) return false;
+        if (32 + count*30 > toc || toc > logical_ || toc > MaxMember) return false;
+        toc_ = toc;
+        count_ = count;
+        return true;
+    }
+    bool FindMember(const std::array<unsigned char,16>& hash, Member& member) {
+        // PSARC stores its name hashes in TOC order. Search without relying on ordering.
+        std::array<unsigned char,30*1024> batch{};
+        bool found = false;
+        for (std::uint32_t base=0; base<count_;) {
+            const auto n = static_cast<unsigned>((std::min)(count_-base, std::uint64_t{1024}));
+            if (!Virtual(32ull + 30ull*base, Bytes(batch).first(30*n))) return false;
+            for (unsigned i=0; i<n; ++i) {
+                const auto* row = batch.data()+30*i;
+                if (!std::equal(hash.begin(), hash.end(), row)) continue;
+                const auto size = BigEndian(row+20,5);
+                if (found || !size || size>MaxMember) return false;
+                member = {nullptr,base+i,static_cast<unsigned>(size),0,hash,{}};
+                found = true;
+            }
+            base += n;
+        }
+        return found;
+    }
+    bool ReadMember(const std::filesystem::path& path, const Member& member, Bytes out) {
+        return Open(path) && ReadMember(member,out);
+    }
+    bool ReadMember(const Member& member, Bytes out) {
+        const auto toc = toc_, blockTable = 32 + count_*30;
+        if (member.entry>=count_ || out.empty() || out.size()!=member.size || out.size()>MaxMember) return false;
         std::array<unsigned char,30> entry{};
         if (!Virtual(32ull + 30ull*member.entry, entry) ||
             !std::equal(member.nameHash.begin(), member.nameHash.end(), entry.begin()) ||
