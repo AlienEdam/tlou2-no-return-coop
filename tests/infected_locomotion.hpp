@@ -1,6 +1,7 @@
 #pragma once
 #include "host_motion_timing.hpp"
 #include "infected_pose_recovery.hpp"
+#include "status_frame_service.hpp"
 
 namespace infected_locomotion_tests {
 namespace ht=standalone::host_timing;
@@ -42,7 +43,33 @@ inline void ReplayPose(const char* input,const char* output){
     }
     Check(in.eof()&&out.good(),"complete ordinary pose recovery tape");
 }
+// Feed the latest sampled host pose through a status pause. Events are ordered
+// microseconds: capture, status checkpoint, or ordinary network service.
+inline void ReplayStatusService(const char* input,const char* output){
+    std::ifstream in(input);
+    std::ofstream out(output);
+    Check(in.good()&&out.good(),"open cadence replay files");
+    std::uint64_t now{},capture{},lastOld{},lastNew{};
+    standalone::status_writer::FrameService service(0);
+    char kind{};
+    while(in>>now>>kind){
+        if(kind=='C'){capture=now;continue;}
+        Check(kind=='N'||kind=='S',"recognized service event");
+        const bool normal=kind=='N';
+        if(normal)lastOld=capture;
+        if(normal||service.Due(now)){
+            lastNew=capture;
+            service.Served(now);
+        }
+        out<<now<<' '<<lastOld<<' '<<lastNew<<'\n';
+    }
+    Check(in.eof()&&out.good(),"complete cadence replay");
+}
 inline void Controls(){
+    standalone::status_writer::FrameService service(100000);
+    Check(!service.Due(114999)&&service.Due(115000),"status yields at the ordinary network interval");
+    service.Served(116000);
+    Check(!service.Due(130999)&&service.Due(131000),"service interval follows the actual transport pass");
     RecoveryControls();
     ht::Playback track;
     hm::History history;

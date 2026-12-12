@@ -1,6 +1,6 @@
 # Status
 
-The archived r421 and r426 guest draws contain running infected whose host animation time repeats while the visible root moves, then advances several draw intervals at once. Matched ordinary playback now blends the verified held pose into the returning pose. The draw journal records both the incoming job time and the resulting blend time. The visible result still needs paired play.
+The archived r421 and r426 guest draws contain running infected whose host animation time repeats while the visible root moves, then advances several draw intervals at once. Matched ordinary playback now blends the verified held pose into the returning pose. The draw journal records both the incoming job time and the resulting blend time. In the r435 guest clip the stalker still held one pose through repeated draws. Standalone now services the authenticated enemy stream between status fields during an encounter. A paired run is needed to measure how much the holds shorten.
 
 On the host, an idle human can now follow Ellie's signed two-role strike when her displayed copy already agrees with the owner and both actors are in reach. The stock start and both native tracks still need confirmation in paired play.
 

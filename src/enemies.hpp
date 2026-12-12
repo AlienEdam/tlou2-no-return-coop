@@ -2197,10 +2197,10 @@ inline bool Install(std::uintptr_t game){
     enemy_animation::sampleAttackRoot=&CaptureAttackRoot;
     installed=true;return true;
 }
-inline std::string Status(){
+template<class Service> std::string Status(Service&& service){
     const auto number=[](const auto& v){return std::to_string(v.load());};
     const auto order=waveOrders.ReportJson();
-    return "{\"installed\":"+std::string(installed?"true":"false")+",\"authorityPairs\":"+number(activePairs)+",\"owned\":"+number(owned)+
+    std::string result="{\"installed\":"+std::string(installed?"true":"false")+",\"authorityPairs\":"+number(activePairs)+",\"owned\":"+number(owned)+
         ",\"humanRoot\":{\"offered\":"+number(human_root::offered)+",\"lateWorldWrites\":"+number(human_root::late)+
         ",\"consumed\":"+number(human_root::consumed)+",\"protectedYields\":"+number(human_root::yields)+
         ",\"signedYields\":"+number(human_root::signedYields)+",\"attachedYields\":"+number(human_root::attachedYields)+",\"stale\":"+number(human_root::stale)+"}"+
@@ -2209,7 +2209,9 @@ inline std::string Status(){
         (prototype_decisions::tracePuppet.load()?",\"runnerPuppetRefusals\":"+prototype_decisions::runners.Json():"")+
         ",\"engagedNoInterrupt\":"+engaged::counts.Json()+
         (prototype_decisions::traceFlinch.load()?",\"flinchesByMode\":"+signed_stage::history.Flinches():"")+
-        (search_capture::rescue?",\"rescueSearchTickets\":"+search_capture::Json():"")+
+        (search_capture::rescue?",\"rescueSearchTickets\":"+search_capture::Json():"");
+    service();
+    result+=
         ",\"pairedCorpseDepartures\":"+paired_corpse::journal.Json()+",\"finisherDraw\":"+finisher_draw::Json()+",\"signedStageDecisions\":"+signed_stage::history.Json()+
         ",\"wholePairedActions\":"+status_writer::History(status_writer::WholeActions,[]{return rendered_stage::journal.WholeJson();})+
         ",\"CopyPassReassert\":"+(tw_player_root_commit::copyPassReassert.load()?"true":"false")+
@@ -2222,12 +2224,16 @@ inline std::string Status(){
         ",\"hostAttackStages\":"+number(r97_melee::hostAttackStages)+",\"targetsP2\":"+number(r97_melee::targetsP2)+
         ",\"argumentRefusals\":"+number(r97_melee::argumentRefusals)+",\"processWaits\":"+number(r97_melee::processWaits)+
         ",\"stageRefusals\":"+number(r97_melee::stageRefusals)+",\"outOfReach\":"+number(r97_melee::outOfReach)+
-        ",\"hostPlayerWindows\":"+number(r97_melee::hostPlayerWindows)+",\"guestPlayerWindows\":"+number(r97_melee::guestPlayerWindows)+",\"signedMoveConflicts\":"+number(r97_melee::signedConflicts)+",\"guestKillWindows\":"+number(r97_melee::guestKillWindows)+",\"visualBegins\":"+number(r97_melee::visualBegins)+",\"verifiedStarts\":"+number(r97_melee::verifiedStarts)+"}"+
+        ",\"hostPlayerWindows\":"+number(r97_melee::hostPlayerWindows)+",\"guestPlayerWindows\":"+number(r97_melee::guestPlayerWindows)+",\"signedMoveConflicts\":"+number(r97_melee::signedConflicts)+",\"guestKillWindows\":"+number(r97_melee::guestKillWindows)+",\"visualBegins\":"+number(r97_melee::visualBegins)+",\"verifiedStarts\":"+number(r97_melee::verifiedStarts)+"}";
+    service();
+    result+=
         ",\"sharedAwareness\":"+r15_awareness::Status()+",\"remoteAudio\":"+r15_audio::Status()+
         ",\"spawnAppearance\":"+r97_look::Status()+",\"nativeEnemyCommands\":"+r97_commands::Status()+",\"commandPacketsSent\":"+number(command_wire::sent)+
         ",\"commandPacketsAccepted\":"+number(command_wire::received)+",\"commandPacketsStored\":"+std::to_string(r97_commands::StoredLists())+",\"commandPacketsRefused\":"+number(command_wire::refused)+
         ",\"signedBirthReadbacks\":"+number(signedBirthReadbacks)+",\"signedBirthCorrections\":"+number(signedBirthCorrections)+
-        ",\"ordinaryGapRecoveries\":"+number(ordinaryGapRecoveries)+",\"ordinaryRecoveries\":"+ordinary_transition::journal.RecoveriesJson()+",\"initialHostRootPlacements\":"+number(initialRoots)+",\"initialStockLocators\":"+number(hostLocators)+
+        ",\"ordinaryGapRecoveries\":"+number(ordinaryGapRecoveries)+",\"ordinaryRecoveries\":"+ordinary_transition::journal.RecoveriesJson()+",\"initialHostRootPlacements\":"+number(initialRoots)+",\"initialStockLocators\":"+number(hostLocators);
+    service();
+    result+=
         ",\"rootsAtNativeDrawTime\":"+number(drawTimedRoots)+",\"r97TimelineRootDraws\":"+number(commandRoots)+",\"hostRenderRootCaptures\":"+number(projectionReads)+",\"parkedPendingHost\":"+number(parked)+",\"hostSamples\":"+number(channel.captures)+",\"motionPacketsSent\":"+number(channel.sent)+
         ",\"motionPacketsReceived\":"+number(channel.received)+",\"rootApplications\":"+number(rootsApplied)+",\"rootRefusals\":"+number(rootRefused)+
         ",\"pairedRenderRoots\":"+number(enemy_animation::shownVictimRoots)+",\"pairedRenderRootsRestored\":"+number(enemy_animation::restoredVictimRoots)+
@@ -2244,11 +2250,15 @@ inline std::string Status(){
         ",\"stockTerminalSkipped\":"+number(missingTerminal)+",\"poseCaptures\":"+number(enemy_animation::captures)+
         ",\"infectedEvaluatedCore\":{\"captured\":"+number(enemy_animation::coreCaptured)+",\"received\":"+number(enemy_animation::coreReceived)+
         ",\"applied\":"+number(enemy_animation::coreApplied)+",\"interpolated\":"+number(enemy_animation::coreBlended)+
-        ",\"rigRefused\":"+number(enemy_animation::coreRigRefused)+",\"timeRefused\":"+number(enemy_animation::coreTimeRefused)+"}"+
+        ",\"rigRefused\":"+number(enemy_animation::coreRigRefused)+",\"timeRefused\":"+number(enemy_animation::coreTimeRefused)+"}";
+    service();
+    result+=
         ",\"infectedPlaybackTrace\":"+infected_playback_trace::journal.Json()+
         ",\"poseApplications\":"+number(enemy_animation::plays)+",\"mappedPoseApplications\":"+number(enemy_animation::mappedPlays)+
         ",\"completeCorePlays\":"+number(enemy_animation::completeCorePlays)+",\"partialCorePlays\":"+number(enemy_animation::partialCorePlays)+
-        ",\"rootOffsetsChanged\":"+number(enemy_animation::changedRootOffsets)+",\"limbOffsetsChanged\":"+number(enemy_animation::changedLimbOffsets)+
+        ",\"rootOffsetsChanged\":"+number(enemy_animation::changedRootOffsets)+",\"limbOffsetsChanged\":"+number(enemy_animation::changedLimbOffsets);
+    service();
+    result+=
         ",\"renderSegments\":"+enemy_segments::Status()+",\"incompatibleRigs\":"+number(enemy_animation::rigMismatches)+
         ",\"meleeGetterRefusals\":"+number(melee_getter::refused)+",\"meleeGetterRefusedTableRva\":"+number(melee_getter::lastRefusedTable)+",\"lethalRescueByRole\":"+number(r28_grab::roleRescues)+",\"bystanderReceipts\":"+number(player_dodge::bystanderReceipts)+",\"bystanderOrderAdvances\":"+number(player_dodge::bystanderOrderAdvances)+
         ",\"bystanderSignedOrder\":"+(player_dodge::bystanderSignedOrder.load()?"true":"false")+",\"poseBytesSent\":"+number(enemy_animation::sentBytes)+
@@ -2261,5 +2271,6 @@ inline std::string Status(){
         ",\"enemyHitsApplied\":"+number(playerHitsApplied)+",\"enemyHitHealthDrops\":"+number(playerHitHealthDrops)+
         ",\"enemyHitsRefused\":"+number(playerHitsRefused)+",\"enemyHitsDodged\":"+number(playerHitsDodged)+
         ",\"enemyGrabHitsOwnedByGuest\":"+number(playerGrabHitsOwned)+",\"roster\":"+book.Json()+"}";
+    return result;
 }
 }

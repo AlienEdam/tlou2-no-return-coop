@@ -8,6 +8,7 @@
 // happens here. The worker builds only the live part and hands the text over.
 #include <winsock2.h>
 #include <windows.h>
+#include "status_frame_service.hpp"
 #include "enemy_motion_file.hpp"
 #include "player_traversal_file.hpp"
 #include <array>

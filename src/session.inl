@@ -221,6 +221,24 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
             const auto statusBuildBegin=status_writer::Micros();
             host_hang::journal.statusBegin.store(GetTickCount64(),std::memory_order_relaxed);
             if(role==Role::Host)host_frame::journal.Status(true,host_frame::Now);
+            // New animation publications replace the previous bank. Service the same
+            // authenticated transport between complete status fields while that bank is fresh.
+            status_writer::FrameService cadence(statusBuildBegin);
+            auto serviceFrames=[&]{
+                if(!admitted||!peer.Ready()||!enemy_animation::nativeCommands||
+                   !enemies::worldActive.load(std::memory_order_relaxed))return;
+                const auto us=status_writer::Micros();
+                if(!cadence.Due(us))return;
+                join_flow::PairingView latest;
+                if(!join_flow::ReadPairing(&NoReturnJoinPairing,latest)||!latest.paired||
+                   latest.epoch!=epoch||nj::network.Client()!=(role==Role::Join))return;
+                const auto at=GetTickCount64();
+                udp.DrainFast([&](auto bytes,const sockaddr_in& from){
+                    return !peer.Same(from)||enemies::Receive(bytes,from,peer,at);
+                });
+                enemies::Send(at,[&](auto bytes){return udp.Send(peer,bytes);});
+                cadence.Served(us);
+            };
             std::ostringstream out;
             const auto coordinator=r21_combat_coordinator::Counts();
             auto writeRows=[&out](const auto& rows){
@@ -262,9 +280,11 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
                <<",\"partnerProbeGuard\":{\"limitMps\":"<<partner_velocity::ProbeSpeedLimit
                <<",\"nonfiniteCalls\":"<<partner_velocity::nonfinite.calls.load()<<",\"nonfiniteFrames\":"<<partner_velocity::nonfinite.frames.load()
                <<",\"overspeedCalls\":"<<partner_velocity::overspeed.calls.load()<<",\"overspeedFrames\":"<<partner_velocity::overspeed.frames.load()
-               <<",\"writerTrace\":"<<(partner_velocity::enabled.load()?"true":"false")<<'}'
-               <<",\"playerMovement\":"<<animation::MovementStatus()<<",\"enemies\":"<<enemies::Status()
-               <<",\"guestEnemyHits\":"<<guest_combat::Status()<<",\"meleeContacts\":"<<r17_contact::Status()
+               <<",\"writerTrace\":"<<(partner_velocity::enabled.load()?"true":"false")<<'}';
+            serviceFrames();
+            out<<",\"playerMovement\":"<<animation::MovementStatus()<<",\"enemies\":"<<enemies::Status(serviceFrames);
+            serviceFrames();
+            out<<",\"guestEnemyHits\":"<<guest_combat::Status()<<",\"meleeContacts\":"<<r17_contact::Status()
                <<",\"guestOffGuard\":"<<r20_off_guard::Status()
                <<",\"hostEnemyEvaluation\":"<<r21_enemy_evaluation::Stats()
                <<",\"hostCandidateSearch\":"<<r22_enemy_candidates::Stats()
@@ -290,28 +310,34 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
                <<",\"partnerContinuationsAfterDeath\":"<<player_dodge::deadTargetContinuations.load()
                <<",\"remoteMeleeCamera\":"<<r26_melee_camera::Stats()
                <<",\"partnerMeleeLookLock\":"<<partner_melee_camera::Stats()
-               <<",\"partnerGrabPrompt\":"<<partner_grab_prompt::Stats()
-               <<",\"partnerGrappleRescue\":"<<grapple_rescue::journal.Json()
+               <<",\"partnerGrabPrompt\":"<<partner_grab_prompt::Stats();
+            serviceFrames();
+            out<<",\"partnerGrappleRescue\":"<<grapple_rescue::journal.Json()
                <<",\"stunnedRunnerPrompt\":"<<stunned_runner_prompt::Stats()
-               <<",\"playerHitFeedback\":"<<player_feedback::journal.Json()
-               <<",\"bystanderPairFrames\":"<<bystander::native::Status()
-               <<",\"infectedVisibility\":"<<rendered_native::VisibilityJson()
+               <<",\"playerHitFeedback\":"<<player_feedback::journal.Json();
+            serviceFrames();
+            out<<",\"bystanderPairFrames\":"<<bystander::native::Status();
+            serviceFrames();
+            out<<",\"infectedVisibility\":"<<rendered_native::VisibilityJson()
                <<",\"guestMeleeInputEdges\":"<<enemy_stun::meleeInputs.Json()
                <<",\"hostReceivedClickerActions\":"<<enemy_stun::signedActions.Json()
-               <<",\"enemyMotion\":"<<status_writer::History(status_writer::EnemyMotion,[]{return enemy_motion::journal.Status();})
-               <<",\"finisherPresentation\":"<<finisher_presentation::ledger.Json()
+               <<",\"enemyMotion\":"<<status_writer::History(status_writer::EnemyMotion,[]{return enemy_motion::journal.Status();});
+            serviceFrames();
+            out<<",\"finisherPresentation\":"<<finisher_presentation::ledger.Json()
              <<",\"partnerAvoidedEmpty\":"<<finisher_presentation::Gaps()
              <<",\"partnerMissingClipDetails\":"<<partner_clips::Status()
              <<",\"infectedLethalBlows\":"<<lethal_contacts::Status()
                <<",\"runnerFinisherDraws\":"<<rendered_native::runner_finish_draw::Report()
-               <<",\"enemyDeathDraws\":"<<rendered_native::death_draw::Report()
-               <<",\"playerDrawEvidence\":"<<status_writer::History(status_writer::PlayerDraws,[]{return player_draw::journal.Report();})
+               <<",\"enemyDeathDraws\":"<<rendered_native::death_draw::Report();
+            serviceFrames();
+            out<<",\"playerDrawEvidence\":"<<status_writer::History(status_writer::PlayerDraws,[]{return player_draw::journal.Report();})
                <<",\"partnerBlendInputs\":"<<status_writer::History(status_writer::PartnerBlends,[]{return partner_blend::trace.Report();})
                <<",\"meleeTrace\":"<<melee_trace::Status()
                 <<",\"absorbedExceptionSites\":"<<freeze::SiteTotalsJson()
         <<",\"runnerOwnerContactSelections\":"<<victim_roots::ownerContactDecisions.Json()
-               <<",\"runnerStrikeBindings\":"<<victim_roots::runnerBindings.Json()
-               <<",\"partnerFlashlight\":"<<partner_flashlight::Status()
+               <<",\"runnerStrikeBindings\":"<<victim_roots::runnerBindings.Json();
+            serviceFrames();
+            out<<",\"partnerFlashlight\":"<<partner_flashlight::Status()
                <<",\"partnerCollision\":"<<partner_collision::native::Status()
                <<",\"downAndRevive\":"<<coop_revive_game::Status(now)
                <<",\"enemyPings\":"<<enemy_ping_game::counts.Json()<<",\"enemyPingTiming\":";
@@ -321,16 +347,18 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
                <<",\"hitVisuals\":"<<hit_visuals::channel.Json()
                <<",\"hitCandidates\":"<<hit_candidates::Json()
                <<",\"hitSprayFrameRefusals\":"<<hit_spray_refusals::journal.Json()
-               <<",\"hitVisualEmitters\":"<<hit_visuals::EmitterStatus()
-               <<",\"enemyWoundEffects\":"<<enemy_wounds::channel.Json()
+               <<",\"hitVisualEmitters\":"<<hit_visuals::EmitterStatus();
+            serviceFrames();
+            out<<",\"enemyWoundEffects\":"<<enemy_wounds::channel.Json()
                <<",\"gunshotTrace\":"<<gunshot_trace::journal.Json()
                <<",\"enemyWoundNative\":"<<enemy_wound_native::Status()
                <<",\"enemyWoundBlood\":"<<enemy_wound_surface::Status()
                <<",\"playerGunfire\":"<<player_shots::channel.Status()<<player_throw_native::StatusFields()
                <<",\"molotovImpacts\":"<<player_throw_impact::Status()
                <<",\"flamethrower\":"<<player_fire_flame::Status()
-               <<",\"staticBulletImpacts\":"<<player_shot_surface::Status()
-               <<",\"dodgeChallengeObservationReady\":"<<(dodge_challenge::installed?"true":"false")
+               <<",\"staticBulletImpacts\":"<<player_shot_surface::Status();
+            serviceFrames();
+            out<<",\"dodgeChallengeObservationReady\":"<<(dodge_challenge::installed?"true":"false")
                <<",\"dodgeChallengeCredits\":"<<dodge_challenge::credits.Json()
                <<",\"assaultTimers\":"<<assault_clock::clocks.Json()
                <<",\"assaultWaves\":"<<assault_waves::journal.Json()
@@ -388,7 +416,8 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled) {
             out<<",\"playerTraversalFile\":{\"batches\":"<<player_traversal::journal.Batches()<<",\"writeFailures\":"<<player_traversal::journal.WriteErrors()<<'}';
             out<<",\"playerRootOwnership\":"<<tw_player_root_owner::Status()<<",\"playerMovementTraceSummary\":"<<tw_trace::tape.Summary()
                <<",\"statusWriter\":"<<status_writer::Json()<<"}";
-            auto statusText=out.str();
+            serviceFrames();
+            auto statusText=std::move(out).str();
             status_writer::NoteBuild(status_writer::Micros()-statusBuildBegin);
             if(role==Role::Host)host_frame::journal.Status(false,host_frame::Now);
             host_hang::journal.statusEnd.store(GetTickCount64(),std::memory_order_relaxed);
