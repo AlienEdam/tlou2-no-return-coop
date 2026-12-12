@@ -356,6 +356,12 @@ try {
         & "$out\$name.exe"
         if($LASTEXITCODE){throw "$location ground sound matching failed"}
     }
+    $bodyFixture = Join-Path $out 'numbered-stream-fixture'
+    & $Python -B "$root\tests\make_numbered_stream_fixture.py" $bodyFixture
+    if($LASTEXITCODE){throw 'Numbered stream fixture generation failed'}
+    $bodyArchiveRoot = if($RetailExecutable){Split-Path -LiteralPath $RetailExecutable}else{$out}
+    & "$out\standalone-tests.exe" partner-body-streams $bodyArchiveRoot $bodyFixture
+    if($LASTEXITCODE){throw 'Numbered body stream checks failed'}
     if(Test-Path -LiteralPath $RetailExecutable){
         & "$out\standalone-tests.exe" player-collision-solver $RetailExecutable
         if($LASTEXITCODE){throw 'Physical player collision solver fixture failed'}

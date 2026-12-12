@@ -116,10 +116,8 @@ inline std::unique_ptr<archive::Image> Load(const std::filesystem::path& root,co
             }
             return false;
         };
-        stage("descriptor format");
-        if(bytes.size()-at<0xb0+0x80||archive::Read<unsigned>(bytes.data()+at+0xb0+0x50)!=0x41430102u)return {};
         stage("numbered package validation");
-        if(!archive::PrepareNumberedPackage(bytes.subspan(at),at,bank,clip,extent,accepts))return {};
+        if(!archive::PrepareNumberedPackage(bytes.subspan(at),at,bank,clip,extent,accepts,r.parent))return {};
         image->clips.push_back(clip);at+=extent;
     }
     std::sort(image->clips.begin(),image->clips.end(),[](auto a,auto b){return a.sid<b.sid;});

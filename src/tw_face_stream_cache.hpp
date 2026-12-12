@@ -125,18 +125,46 @@ struct Item {
     std::uint64_t nameOffset{}, sid{}, type{};
 };
 
-// Verified numbered streams contain one-page 0x0a79 packages with exactly three
-// named items, one exported ANIM and one relocation to its compressed channels.
-// Reproduce every write performed by retail PreparePackage for this layout.
+// Body streams can carry a parent-keyed table after the ANIM descriptor. Each
+// 24-byte row points to its own array of 16-byte values on the same page.
+// Check the entire layout and every relocation before changing the image.
+inline bool BodyRelocations(View package, View page, std::size_t anim, std::size_t login,
+                            std::uint64_t parent, std::uint32_t count) {
+    const auto relocates = [&](std::size_t i, std::size_t field, std::size_t target) {
+        const auto* relocation = package.data() + 0xa0 + 8*i;
+        return Read<std::uint32_t>(relocation) == 0 &&
+               Read<std::uint32_t>(relocation+4) == field &&
+               Fits(page.size(), field, 8) && Read<std::uint64_t>(page.data()+field) == target;
+    };
+    const auto info = anim + 0x68, rows = info + 24;
+    if (!parent || count < 4 || !Fits(page.size(), info, 24) ||
+        Read<std::uint64_t>(page.data()+info) != parent ||
+        Read<std::uint64_t>(page.data()+info+16) != count-3 ||
+        !relocates(1, anim+0x58, info) || !relocates(2, info+8, rows)) return false;
+    const auto rowBytes = std::size_t(count-3)*24;
+    if (!Fits(login, rows, rowBytes)) return false;
+    auto payload = rows + rowBytes;
+    for (unsigned i=0; i<count-3; ++i) {
+        const auto row = rows + 24*i;
+        const auto bytes = std::size_t(Read<std::uint32_t>(page.data()+row+12))*16;
+        if (!bytes || !Fits(login, payload, bytes) || !relocates(3+i, row+16, payload)) return false;
+        payload += bytes;
+    }
+    return payload == login;
+}
+
 template<class Accept>
 inline bool PrepareNumberedPackage(Bytes remaining, std::size_t packageAt, const Bank& bank,
-                                   ClipEntry& clip, std::size_t& extent, Accept accepts) {
-    constexpr std::size_t pageStart = 0xb0;
-    if (remaining.size() < pageStart || Read<std::uint16_t>(remaining.data()) != 0xa79) return false;
+                                   ClipEntry& clip, std::size_t& extent, Accept accepts,
+                                   std::uint64_t bodyParent = 0) {
+    if (remaining.size() < 0xb0 || Read<std::uint16_t>(remaining.data()) != 0xa79) return false;
     const auto u32 = [&](std::size_t offset) { return Read<std::uint32_t>(remaining.data() + offset); };
-    if (u32(4) != 0xa8 || u32(8) != 0 || u32(0x10) != 1 || u32(0x14) != 0x2c ||
-        u32(0x18) != 8 || u32(0x1c) != 0x38 || u32(0x2c) != pageStart || u32(0x34) != 0 ||
-        u32(0x38) != 0 || u32(0x3c) != 0xa0 || u32(0x40) != 1 ||
+    const auto count = u32(0x40);
+    const auto tableEnd = 0xa0 + std::size_t(count)*8;
+    const auto pageStart = (tableEnd+15) & ~std::size_t(15);
+    if (!count || (!bodyParent && count != 1) || u32(4) != tableEnd || u32(8) != 0 ||
+        u32(0x10) != 1 || u32(0x14) != 0x2c || u32(0x18) != 8 || u32(0x1c) != 0x38 ||
+        u32(0x2c) != pageStart || u32(0x34) != 0 || u32(0x38) != 0 || u32(0x3c) != 0xa0 ||
         std::any_of(remaining.begin() + 0x44, remaining.begin() + 0x98, [](auto x){ return x != 0; }) ||
         u32(0xa0) != 0) return false;
     const auto pageSize = u32(0x30);
@@ -144,7 +172,6 @@ inline bool PrepareNumberedPackage(Bytes remaining, std::size_t packageAt, const
     const auto page = remaining.subspan(pageStart, pageSize);
     if (Read<std::uint16_t>(page.data() + 0x12) != 3) return false;
     constexpr std::array<std::string_view,3> kinds{"ANIM", "PAK_LOGIN_TABLE", "VRAM_DESC_TABLE"};
-    constexpr std::array<std::uint32_t,3> relativeItems{0, 104, 168};
     constexpr std::uint64_t marker = 0x1234500012345ull;
     std::array<Item,3> items{};
     for (std::size_t k = 0; k < items.size(); ++k) {
@@ -152,7 +179,8 @@ inline bool PrepareNumberedPackage(Bytes remaining, std::size_t packageAt, const
         auto* entry = page.data() + 0x14 + 16*k;
         item.at = Read<std::uint32_t>(entry + 8);
         if (!Fits(page.size(), item.at, k == 0 ? 0x60 : 0x28) || item.at < 0x80 ||
-            item.at != std::uint64_t(items[0].at) + relativeItems[k]) return false;
+            (k == 1 && count == 1 && item.at != std::size_t(items[0].at)+104) ||
+            (k == 2 && item.at != std::size_t(items[1].at)+64)) return false;
         auto* descriptor = page.data() + item.at;
         item.nameOffset = Read<std::uint64_t>(descriptor);
         std::string_view name, type;
@@ -172,6 +200,9 @@ inline bool PrepareNumberedPackage(Bytes remaining, std::size_t packageAt, const
     // The pinned descriptor keeps its original flags, including the differing
     // Ellie and Tommy formats. A concrete clip owns this one numeric payload.
     const auto contentBytes = Read<std::uint32_t>(content + 8);
+    if (bodyParent && Read<std::uint32_t>(content) != 0x41430102u) return false;
+    if (count != 1 && (exportAt != items[1].at || u32(0x28) != items[2].at ||
+        !BodyRelocations(remaining, page, anim.at, exportAt, bodyParent, count))) return false;
     if (!accepts(anim.sid, frames) ||
         !Fits(page.size(), exportAt, 0x40) ||
         Read<std::uint32_t>(page.data() + exportAt + 0x30) != 1 ||
@@ -180,7 +211,7 @@ inline bool PrepareNumberedPackage(Bytes remaining, std::size_t packageAt, const
         u32(0xa4) != std::uint64_t(anim.at) + 0x38 ||
         Read<std::uint64_t>(descriptor + 0x38) != contentAt ||
         Read<std::uint32_t>(descriptor + 0x50) != bank.space ||
-        Read<std::uint64_t>(descriptor + 0x58) != 0 ||
+        (count == 1 && Read<std::uint64_t>(descriptor + 0x58) != 0) ||
         Read<std::uint32_t>(content + 4) != bank.hierarchy || !frames ||
         contentBytes < 0x30 || contentBytes > anim.at - contentAt) return false;
     clip = {anim.sid, static_cast<std::uint32_t>(packageAt + pageStart + anim.at)};
@@ -192,7 +223,11 @@ inline bool PrepareNumberedPackage(Bytes remaining, std::size_t packageAt, const
         Store(dest + 0x18, item.sid);
         Store(dest + 0x20, item.type);
     }
-    Store(descriptor + 0x38, reinterpret_cast<std::uintptr_t>(content));
+    for (unsigned i=0; i<count; ++i) {
+        const auto field = u32(0xa4 + std::size_t(i)*8);
+        auto* dest = page.data()+field;
+        Store(dest, reinterpret_cast<std::uintptr_t>(page.data()+Read<std::uint64_t>(dest)));
+    }
     extent = pageStart + page.size();
     return true;
 }

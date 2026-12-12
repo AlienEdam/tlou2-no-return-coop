@@ -133,6 +133,79 @@ inline void RosterPackages(){
     Check(!p::ExactPackage(0x941b82b399a5a5cbull,0xaa644c88).name,"uncatalogued face namespace");
     std::puts("PASS partner player packages follow the playable roster on either receiving seat");
 }
+inline void BodyStreamChecks(const std::filesystem::path& retail, const std::filesystem::path& fixture){
+    namespace stream=standalone::body_stream;
+    namespace archive=stream::archive;
+    std::ifstream input(fixture/"numbered-body.bin",std::ios::binary);
+    const std::vector<unsigned char> sample{std::istreambuf_iterator<char>(input),{}};
+    Check(sample.size()==0xc0+832,"complete synthetic melee package");
+    const auto parent=archive::StringId("fixture-melee");
+    const auto child=stream::Extend(parent,"-chunk-1");
+    const tw_face_stream::Bank bank{{},{},17,23,0,0,{}};
+    const auto prepare=[&](auto& bytes){
+        tw_face_stream::ClipEntry clip{};
+        size_t extent{};
+        return archive::PrepareNumberedPackage(bytes,0,bank,clip,extent,[&](auto sid,unsigned frames){
+            return sid==child && frames==31;
+        },parent) && extent==bytes.size();
+    };
+    auto bytes=sample;
+    Check(prepare(bytes),"one authored row relocates");
+    auto* descriptor=bytes.data()+0xc0+0x110;
+    auto* info=archive::Read<const unsigned char*>(descriptor+0x58);
+    Check(info==descriptor+0x68 && archive::Read<std::uint64_t>(info)==parent,"metadata parent and relocated header");
+    auto* rows=archive::Read<const unsigned char*>(info+8);
+    Check(rows==descriptor+0x80 && archive::Read<const unsigned char*>(rows+16)==descriptor+0x98 &&
+          descriptor[0x98]==42,"nested row and value pointers relocated");
+    for(auto offset:{0x2c,0x40,0xa8,0xac,0xbc,0xc0+0x110+0x68,0xc0+0x110+0x78,
+                     0xc0+0x110+0x8c,0xc0+0x110+0x90,0xc0+0x50}){
+        bytes=sample;
+        bytes[offset]^=1;
+        Check(!prepare(bytes),"invalid page, relocation, parent, value range or descriptor rejected");
+    }
+    std::puts("PASS numbered body fixture relocates the authored table and rejects malformed records");
+    if(!std::filesystem::exists(retail/"build/pc/main/sp-common.psarc")){
+        std::puts("SKIP retail numbered body streams (sp-common.psarc absent)");
+        return;
+    }
+    struct Case {
+        const char *bank,*name;
+        stream::Id parent;
+        unsigned author,hierarchy;
+        std::array<stream::Id,3> children;
+        unsigned lastFrames;
+    };
+    for(const Case& row:std::array<Case,3>{{
+        {"anim-melee-ellie-inf-t2","ellie-knife-stun-kill-vs-inf-head-stab--ellie",
+         0xc43dc7b1e5a2eb55,0xaa644c88,0x5abe1b4c,{0xd116939d56da81eb,0xd116949d56da839e,0xd116959d56da8551},5},
+        {"anim-melee-player-shared-t2","ellie-2hblunt-wall-kill-baseball-swing--ellie",
+         0x79c3ada3e4bb1637,0xaa644c88,0x5abe1b4c,{0x76dd313aef4f7609,0x76dd2e3aef4f70f0,0x76dd2f3aef4f72a3},16},
+        {"anim-melee-inf-shared-t2","abby-shiv-clicker-struggle-save--abby",
+         0xa86088737c5d6d1e,0x4f0cc758,0xc1cca4f4,{0xd71156ab94921908,0xd71159ab94921e21,0xd71158ab94921c6e},31}
+    }}){
+        stream::Request request{row.parent,row.author,row.hierarchy,{},row.bank};
+        strcpy_s(request.name.data(),request.name.size(),row.name);
+        Check(archive::StringId(row.name)==row.parent && !stream::Lookup(request,row.children[0]),"queue exact parent");
+        stream::Service(retail);
+        for(unsigned i=0;i<row.children.size();++i){
+            const auto id=row.children[i];
+            const auto match=stream::Identify(id,row.author);
+            Check(match.id==row.parent && std::string_view(match.bank.name)==row.bank,"child maps to exact catalog bank");
+            const auto* art=reinterpret_cast<const unsigned char*>(stream::Lookup(request,id));
+            Check(art && archive::Read<stream::Id>(art+0x18)==id && archive::Read<unsigned>(art+0x50)==row.author,
+                  "retail worker publishes exact authored child");
+            const auto* data=archive::Read<const unsigned char*>(art+0x38);
+            const auto* meta=archive::Read<const unsigned char*>(art+0x58);
+            Check(archive::Read<unsigned>(data+4)==row.hierarchy && archive::Read<unsigned short>(data+0x22)==
+                  (i==2?row.lastFrames:31) && archive::Read<stream::Id>(meta)==row.parent,
+                  "retail hierarchy, frames and parent survive relocation");
+        }
+        Check(!stream::Lookup(request,row.parent),"parent is not published as a numbered child");
+        std::cout<<"ready "<<row.name<<" "<<row.children.size()<<" exact children\n";
+    }
+    std::puts("PASS r434 retail worker resolves all three archived melee streams");
+}
+
 inline void Run(){
     namespace stream=standalone::body_stream;
     for(const auto [id,parent]:std::array<std::pair<std::uint64_t,std::uint64_t>,5>{{
