@@ -1,5 +1,6 @@
 #pragma once
 #include "awareness.hpp"
+#include "retail_pins.hpp"
 #include "off_guard.hpp"
 #include "enemy_evaluation_fiber.hpp"
 #include "human_state_native.hpp"
@@ -16,11 +17,18 @@ struct Comparison {
     float observed{},limit{};
     bool reached{};
 };
+enum class EarlyExit : unsigned { None, Requester, SceneTask, GlobalSwitch, TargetLookup, OwnerQuery };
+inline constexpr std::array<const char*,6> EarlyNames{
+    "none", "physical requester predicate", "current scene task gate", "finder enable flag",
+    "controller target lookup returned empty", "physical owner query returned false"
+};
 struct Pass {
     Id controller{};
     Comparison facing{},range{};
     Actor competitor{};
     int nativeWindow{-1},stockFact{-1};
+    EarlyExit early{};
+    Actor queryActor{};
 };
 inline r21_enemy_evaluation::FiberValues<Pass> passes;
 using Probe=void(__fastcall*)(Id,Id,unsigned,unsigned,Id,Id);
@@ -28,6 +36,23 @@ extern "C" Probe NrFinderFacingCheck,NrFinderRangeCheck;
 extern "C" void *NrFinderFacingStock,*NrFinderRangeStock;
 extern "C" void NrFinderFacingDispatch();
 extern "C" void NrFinderRangeDispatch();
+
+extern "C" void (__fastcall* NrFinderEarlyCheck)(Id,unsigned,Id);
+extern "C" void* NrFinderEarlyStock[5];
+extern "C" void NrFinderRequesterExit(),NrFinderTaskExit(),NrFinderGlobalExit(),
+                NrFinderLookupExit(),NrFinderOwnerExit();
+inline const std::array EarlyDispatch{&NrFinderRequesterExit,&NrFinderTaskExit,&NrFinderGlobalExit,
+                                      &NrFinderLookupExit,&NrFinderOwnerExit};
+// Each site is a conditional edge to the same stock empty-result path in the pinned finder.
+using stun_finder_pins::EarlySites;
+inline void __fastcall RecordEarly(Id controller,unsigned index,Id actor){
+    if(!passes.Any()||index>=EarlySites.size())return;
+    melee_trace::ErrorState preserve;
+    auto* pass=const_cast<Pass*>(passes.Current());
+    if(!pass||pass->controller!=controller||pass->early!=EarlyExit::None)return;
+    pass->early=static_cast<EarlyExit>(index+1);
+    if(pass->early==EarlyExit::OwnerQuery&&actor)pass->queryActor=guest_combat::Identify(actor);
+}
 
 inline void Capture(bool range,Id controller,Id body,unsigned observed,unsigned limit,Id extra,Id fact){
     if(!passes.Any())return;
@@ -49,9 +74,14 @@ inline void __fastcall Range(Id c,Id body,unsigned gap,unsigned max,Id nativeWin
 }
 inline bool Prepare(Id base){
     using pin_match::Matches;
-    if(!Matches(base,{"physical target finder",0xec4fb0,1439,0x28f1e36d784e77a2ULL})||
+    if(!Matches(base,stun_finder_pins::Finder)||
        !Matches(base,human_state::native::StunPredicate)||
        !Matches(base,{"action controller lookup",0x47eab0,9,0x86917d517051bdfdULL})||!passes.Prepare())return false;
+    NrFinderEarlyCheck=&RecordEarly;
+    for(std::size_t i=0;i<EarlySites.size();++i){
+        if(MH_CreateHook(reinterpret_cast<void*>(base+EarlySites[i]),reinterpret_cast<void*>(EarlyDispatch[i]),
+                         &NrFinderEarlyStock[i])!=MH_OK)return false;
+    }
     NrFinderFacingCheck=&Facing;NrFinderRangeCheck=&Range;
     return MH_CreateHook(reinterpret_cast<void*>(base+0xec5388),reinterpret_cast<void*>(&NrFinderFacingDispatch),&NrFinderFacingStock)==MH_OK&&
            MH_CreateHook(reinterpret_cast<void*>(base+0xec5505),reinterpret_cast<void*>(&NrFinderRangeDispatch),&NrFinderRangeStock)==MH_OK;
@@ -122,6 +152,8 @@ inline void WriteComparison(std::ostream& out,const Comparison& c){
     out<<",\"rejected\":"<<(c.observed>c.limit)<<'}';
 }
 inline void WritePass(std::ostream& out,const Pass& p){
+    out<<",\"finderEarlyExit\":\""<<EarlyNames[static_cast<unsigned>(p.early)]
+       <<"\",\"finderQueryActor\":"<<p.queryActor.id<<",\"finderQueryGeneration\":"<<p.queryActor.handle.generation;
     out<<",\"finderFacingCosts\":";WriteComparison(out,p.facing);
     out<<",\"competingActor\":"<<p.competitor.id<<",\"competingGeneration\":"<<p.competitor.handle.generation
        <<",\"finderRangeMeters\":";WriteComparison(out,p.range);

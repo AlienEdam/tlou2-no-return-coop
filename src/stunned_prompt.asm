@@ -5,7 +5,11 @@ PUBLIC NrStunnedPromptSkip
 PUBLIC NrStunnedPromptDispatch
 PUBLIC NrFinderFacingCheck, NrFinderRangeCheck, NrFinderFacingStock, NrFinderRangeStock
 PUBLIC NrFinderFacingDispatch, NrFinderRangeDispatch
+PUBLIC NrFinderEarlyCheck, NrFinderEarlyStock
+PUBLIC NrFinderRequesterExit, NrFinderTaskExit, NrFinderGlobalExit, NrFinderLookupExit, NrFinderOwnerExit
 .data
+NrFinderEarlyCheck QWORD 0
+NrFinderEarlyStock QWORD 5 DUP(0)
 NrFinderFacingCheck QWORD 0
 NrFinderRangeCheck QWORD 0
 NrFinderFacingStock QWORD 0
@@ -72,7 +76,7 @@ NrStunnedPromptDispatch ENDP
 
 ; Both sites are aligned interiors immediately before the original unsigned branch.
 ; Preserve the comparison flags and every volatile register used across the probe.
-FinderTap MACRO callback, continuation, isRange
+SaveFinder MACRO
     pushfq
     sub rsp,0c8h
     mov [rsp+58h],rax
@@ -88,6 +92,9 @@ FinderTap MACRO callback, continuation, isRange
     movdqu [rsp+90h],xmm3
     movdqu [rsp+0a0h],xmm4
     movdqu [rsp+0b0h],xmm5
+ENDM
+FinderTap MACRO callback, continuation, isRange
+    SaveFinder
     mov rcx,rdi
     mov rdx,rbx
     mov [rsp+20h],r14
@@ -104,6 +111,32 @@ FinderTap MACRO callback, continuation, isRange
     RestorePresenter
     jmp QWORD PTR [continuation]
 ENDM
+; Observe only the taken empty-result edge. On both paths the trampoline executes
+; the stock condition with its original flags. RDI is the controller throughout.
+EarlyTap MACRO procName, slot, passBranch
+    LOCAL resume
+    procName PROC
+        passBranch resume
+        SaveFinder
+        mov rcx,rdi
+        mov edx,slot
+        IF slot EQ 4
+            mov r8,rbx
+        ELSE
+            xor r8d,r8d
+        ENDIF
+        call QWORD PTR [NrFinderEarlyCheck]
+        RestorePresenter
+    resume:
+        jmp QWORD PTR [NrFinderEarlyStock + 8*slot]
+    procName ENDP
+ENDM
+EarlyTap NrFinderRequesterExit, 0, jz
+EarlyTap NrFinderTaskExit, 1, jz
+EarlyTap NrFinderGlobalExit, 2, jnz
+EarlyTap NrFinderLookupExit, 3, jnz
+EarlyTap NrFinderOwnerExit, 4, jnz
+
 NrFinderFacingDispatch PROC
     FinderTap NrFinderFacingCheck, NrFinderFacingStock, 0
 NrFinderFacingDispatch ENDP

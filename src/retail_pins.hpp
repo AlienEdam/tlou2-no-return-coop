@@ -585,3 +585,8 @@ inline bool Matches(std::uintptr_t base, Pin p) {
     return pin_match::Matches(base,{p.name,p.at,32,p.hash});
 }
 }
+
+namespace standalone::stun_finder_pins {
+inline constexpr pin_match::Pin Finder{"physical target finder",0xec4fb0,1439,0x28f1e36d784e77a2ULL};
+inline constexpr std::array<unsigned,5> EarlySites{0xec4ffa,0xec5027,0xec5034,0xec5054,0xec5092};
+}

@@ -2,7 +2,72 @@
 #include "../src/stun_finder_trace.hpp"
 
 namespace stun_finder_tests {
+extern "C" int NrTestFinderEarly(void(*)(),std::uint64_t,std::uint64_t,unsigned);
+extern "C" void NrTestFinderReturn();
+inline void EarlyExits(){
+    namespace trace=standalone::stun_finder;
+    Check(trace::passes.Prepare(),"finder fiber scope");
+    const auto previous=trace::NrFinderEarlyCheck;
+    trace::NrFinderEarlyCheck=&trace::RecordEarly;
+    for(unsigned i=0;i<trace::EarlySites.size();++i){
+        const auto continuation=trace::NrFinderEarlyStock[i];
+        trace::NrFinderEarlyStock[i]=reinterpret_cast<void*>(&NrTestFinderReturn);
+        for(unsigned input:{0u,1u}){
+            trace::Pass pass{123};
+            auto sample=[&]{
+                Check(NrTestFinderEarly(trace::EarlyDispatch[i],124,0,input)==(input==0),"unrelated controller keeps stock flags");
+                Check(pass.early==trace::EarlyExit::None,"unrelated controller excluded");
+                Check(NrTestFinderEarly(trace::EarlyDispatch[i],123,0,input)==(input==0),"finder continuation keeps stock flags");
+            };
+            trace::passes.Within(&pass,[](void* p){(*static_cast<decltype(sample)*>(p))();},&sample);
+            const bool taken=i<2?input!=0:input==0;
+            Check(static_cast<unsigned>(pass.early)==(taken?i+1:0),"only the taken refusal is recorded");
+            std::ostringstream out;trace::WritePass(out,pass);
+            Check(out.str().find(trace::EarlyNames[taken?i+1:0])!=std::string::npos,"finder refusal exported");
+        }
+        trace::NrFinderEarlyStock[i]=continuation;
+    }
+    trace::NrFinderEarlyCheck=previous;
+    std::puts("PASS r436 physical finder reports its first early exit and preserves stock branch flags");
+}
+// Replay the archived selection with every early exit compatible with that
+// sample. The stock condition reads ZF directly. The traced path goes through
+// the production adapter and its continuation, just as the unit fixture does.
+inline void Archive(const char* path){
+    namespace trace=standalone::stun_finder;
+    Check(trace::passes.Prepare(),"archive finder scope");
+    trace::NrFinderEarlyCheck=&trace::RecordEarly;
+    for(auto& slot:trace::NrFinderEarlyStock)slot=reinterpret_cast<void*>(&NrTestFinderReturn);
+    std::ifstream in(path);
+    Check(in.good(),"open finder archive fixture");
+    std::string seat;
+    trace::Id tick{},target{},candidate{};
+    unsigned generation{},candidateGeneration{},options{},unmeasuredEarly{};
+    while(in>>seat>>tick>>target>>generation>>candidate>>candidateGeneration>>options>>unmeasuredEarly){
+        const bool option=target&&candidate==target&&candidateGeneration==generation&&(options&0x10u);
+        const unsigned count=static_cast<unsigned>(trace::EarlySites.size());
+        const unsigned first=unmeasuredEarly?0:count, last=unmeasuredEarly?count-1:count;
+        for(unsigned stop=first;stop<=last;++stop){
+            trace::Pass pass{123};
+            bool baseline=true,observed=true;
+            auto simulate=[&]{
+                for(unsigned i=0;i<count&&observed;++i){
+                    const bool nonzero=(i==stop)==(i<2);
+                    const bool zeroAfter=NrTestFinderEarly(trace::EarlyDispatch[i],pass.controller,0,nonzero)!=0;
+                    if(i<2?nonzero:!nonzero)baseline=false;
+                    if(i<2?!zeroAfter:zeroAfter)observed=false;
+                }
+            };
+            trace::passes.Within(&pass,[](void* p){(*static_cast<decltype(simulate)*>(p))();},&simulate);
+            Check(baseline==observed,"archived finder branch preserved");
+            Check(static_cast<unsigned>(pass.early)==(stop==count?0:stop+1),"archived path records its actual exit");
+            std::cout<<seat<<' '<<tick<<' '<<target<<' '<<stop<<' '<<(baseline&&option)<<' '<<(observed&&option)<<'\n';
+        }
+    }
+    Check(in.eof(),"invalid finder press fixture");
+}
 inline void Run(){
+    EarlyExits();
     namespace state=standalone::r20_awareness;
     namespace trace=standalone::stun_finder;
     using Pair=r15_awareness_fixture::EngagementPair;
@@ -41,7 +106,12 @@ inline void Run(){
           "range equality passes with independently observed native and fact inputs");
     standalone::clicker_strike_choice::Journal journal;
     journal.Target({7,123,400,4,71,3,0,true,p});
-    journal.Press({},7,123,401,4,false);
+    journal.Target({7,123,416,5,71,3,0,true,p});
+    journal.Target({7,123,448,7,71,3,0,true,p});
+    Check(journal.Json().find("\"physicalFinderSpanTotal\":2")!=std::string::npos&&
+          journal.Json().find("\"firstFrame\":4,\"lastFrame\":5")!=std::string::npos,
+          "shooter finder retained without a press and a missing frame splits the span");
+    journal.Press({},7,123,449,7,false);
     Check(journal.Json().find("\"finderNativeStunAndTiming\":0")!=std::string::npos,
           "a selected candidate exports its finder operands without an unbound snapshot");
     std::puts("PASS r407 unbound stun presses retain fresh lives and stock finder predicates");

@@ -43,11 +43,26 @@ struct Event {
     std::optional<UnboundReadback> readback{};
     std::optional<stun_finder::Press> unbound{};
 };
+// A physical finder may run while the shooter never presses melee. Keep its
+// consecutive sampled frames so the two seats can be compared on a wound.
+struct FinderResult {
+    Id scope{},controller{},actor{},queryActor{};
+    unsigned generation{},options{},queryGeneration{};
+    stun_finder::EarlyExit early{};
+    bool handle{};
+    bool operator==(const FinderResult&)const=default;
+};
+struct FinderSpan {
+    FinderResult result{};
+    Id firstTick{},lastTick{},firstFrame{},lastFrame{};
+};
 class Journal {
     std::mutex lock_;
     std::array<Event,128> rows_{};
     Choice latest_{};
     Candidate candidate_{};
+    std::array<FinderSpan,128> finderSpans_{};
+    Id finderTotal_{};
     Id total_{},added_{},noOption_{},differentCandidate_{},unmeasuredPresses_{};
     void Put(const Choice& c,Id tick,Id frame,const char* kind,bool measured){
         rows_[total_++%rows_.size()]={c,tick,frame,kind,measured};
@@ -55,6 +70,17 @@ class Journal {
 public:
     void Target(const Candidate& c){
         std::lock_guard guard(lock_);candidate_=c;
+        if(!c.frame||!c.controller||c.finder.controller!=c.controller)return;
+        const FinderResult result{c.scope,c.controller,c.actor,c.finder.queryActor.id,c.generation,
+            c.options,c.finder.queryActor.handle.generation,c.finder.early,c.hadHandle};
+        if(finderTotal_){
+            auto& last=finderSpans_[(finderTotal_-1)%finderSpans_.size()];
+            if(last.result==result&&c.frame>=last.lastFrame&&c.frame-last.lastFrame<=1&&
+               c.tick>=last.lastTick&&c.tick-last.lastTick<=100){
+                last.lastTick=c.tick;last.lastFrame=c.frame;return;
+            }
+        }
+        finderSpans_[finderTotal_++%finderSpans_.size()]={result,c.tick,c.tick,c.frame,c.frame};
     }
     void Observe(const Choice& c){
         std::lock_guard guard(lock_);
@@ -80,9 +106,11 @@ public:
             rows_[(total_-1)%rows_.size()].candidate=candidate_;
     }
     std::string Json(){
+        decltype(finderSpans_) spans{};Id spanTotal{};
         std::array<Event,128> rows{};Id total{},added{},noOption{},different{},unmeasured{};
         {
             std::lock_guard guard(lock_);
+            spans=finderSpans_;spanTotal=finderTotal_;
             rows=rows_;total=total_;added=added_;noOption=noOption_;different=differentCandidate_;unmeasured=unmeasuredPresses_;
         }
         std::ostringstream out;
@@ -122,6 +150,17 @@ public:
             }
             if(e.unbound)stun_finder::WritePress(out,*e.unbound);
             out<<'}';
+        }
+        out<<"],\"physicalFinderSpanTotal\":"<<spanTotal<<",\"physicalFinderSpans\":[";
+        const Id start=spanTotal>spans.size()?spanTotal-spans.size():0;
+        for(Id i=start;i<spanTotal;++i){
+            const auto& s=spans[i%spans.size()];const auto& v=s.result;
+            if(i!=start)out<<',';
+            out<<"{\"scope\":"<<v.scope<<",\"firstFrame\":"<<s.firstFrame<<",\"lastFrame\":"<<s.lastFrame
+               <<",\"firstTick\":"<<s.firstTick<<",\"lastTick\":"<<s.lastTick<<",\"actor\":"<<v.actor
+               <<",\"generation\":"<<v.generation<<",\"hadHandle\":"<<v.handle<<",\"options\":"<<v.options
+               <<",\"earlyExit\":\""<<stun_finder::EarlyNames[static_cast<unsigned>(v.early)]
+               <<"\",\"queryActor\":"<<v.queryActor<<",\"queryGeneration\":"<<v.queryGeneration<<'}';
         }
         return out.str()+"]}";
     }
