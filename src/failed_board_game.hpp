@@ -145,7 +145,10 @@ struct Hud {
         failedPages.Observe(o.tick,{token,o.post,o.top,o.focusOwner,o.pending,o.readPost,o.readTop,o.readFocus,o.readPending},0);
         bool failed{},posting{};Id cardState{};
         if(!o.readPost)return log.Reject("post state unreadable");
-        if(o.post!=Sid("show-score"))return log.Reject("post outside show-score");
+        if(o.post!=Sid("show-score")){
+            retirement::visibleScoreToken.store(0);
+            return log.Reject("post outside show-score");
+        }
         if(!Bool(retail::Boolean,{Sid("run-failed-post"),Post},failed))return log.Reject("failed flag unreadable");
         if(!failed)return log.Reject("failed flag clear");
         if(!Bool(retail::Boolean,{Sid("in-post-flow?"),Post},posting))return log.Reject("post flag unreadable");

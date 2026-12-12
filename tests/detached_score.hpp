@@ -71,7 +71,7 @@ inline void PartnerHudCleanup() {
             return h;
         }
     };
-    for (const auto generation : {17182u, 14831u}) {
+    for (const auto generation : {17182u, 14831u, 149040u, 167525u}) {
         Process local, partner, root, stack, page;
         trace::Watch watch{};
         watch.local = local.Bind(1);
@@ -89,9 +89,34 @@ inline void PartnerHudCleanup() {
         page.body[0xc] = std::byte{1};
         Check(!keeps(), "retired score page suppressed cleanup");
         page.body[0xc] = std::byte{};
+        watch.token = 2;
+        trace::current = watch;
+        partner.body[0xc] = std::byte{};
+        trace::visibleScoreToken.store(0);
+        trace::Snapshot(2,partner.slot[1]);
+        Check(!trace::TakeRetirement(partner.slot[1]).token, "completed score flow armed retirement");
+        trace::visibleScoreToken.store(2);
+        trace::Snapshot(2,partner.slot[1]);
+        partner.body[0xc] = std::byte{1};
+        Check(!trace::TakeRetirement(local.slot[1]).partnerBody, "local destructor consumed partner witness");
+        const auto saved = trace::TakeRetirement(partner.slot[1]);
+        Check(saved.partner == watch.partner && !trace::TakeRetirement(partner.slot[1]).partnerBody,
+              "partner destruction witness not consumed exactly once");
+        partner.Bind(0);
+        Check(!keeps() && trace::PartnerScoreHud(saved, partner.slot[1], watch.local, watch.parents[1], true),
+              "retail generation clearing lost the witnessed score owner");
+        partner.body[0xc] = std::byte{};
+        Check(!trace::PartnerScoreHud(saved,partner.slot[1],watch.local,watch.parents[1],true),
+              "live body with zero generation accepted");
+        partner.body[0xc] = std::byte{1};
         partner.Bind(generation+1);
+        Check(!trace::PartnerScoreHud(saved,partner.slot[1],watch.local,watch.parents[1],true),
+              "recycled generation matched a retirement witness");
         Check(!keeps(), "reused player body suppressed cleanup");
     }
+    trace::current = {};
+    trace::visibleScoreToken.store(0);
+    std::puts("PASS r437 witnessed partner retirement survives stock generation clearing");
     std::puts("PASS r428 retiring the second playable preserves only the live local score HUD");
 }
 

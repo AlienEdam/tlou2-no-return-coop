@@ -1,10 +1,27 @@
 #pragma once
 #include "../src/grapple_rescue_wire.hpp"
 #include "../src/rescue_event.hpp"
+#include "tw_player_locator.hpp"
 
 namespace rescue_approach_tests {
 namespace g=standalone::grapple_rescue;
 inline void Run(){
+    // Signed helper positions delivered on host presses 1, 9 and 10.
+    // Rotation is a fixture input. The archive retains only contact XYZ.
+    {
+        tw_player_locator_tests::Fixture receiver;
+        for(const auto& xyz : {std::array{402.635f,1.74104f,237.563f},
+                               std::array{403.688f,1.74096f,237.245f},
+                               std::array{402.857f,1.74107f,237.309f}}){
+            const native_join::Body signedPose{{xyz[0],xyz[1],xyz[2],1,0,0,0,1}};
+            receiver.Select(signedPose);
+            Check(receiver.Apply(signedPose) && receiver.state.good && receiver.state.step==4 &&
+                  receiver.remote.Pose().local.v==signedPose.v && receiver.local.Pose().local.v==native_join::Body{}.v,
+                  "signed rescue contact missed its bound helper or moved the physical victim");
+        }
+    }
+    tw_player_locator_tests::Units();
+    std::puts("PASS r437 three signed rescue contacts place the bound TW helper in the locator fixture");
     standalone::rescue_event::Sample lookup{};
     lookup.asked=lookup.bound=true;lookup.queries=1;lookup.event=218;lookup.filter=0;lookup.mask=1;
     lookup.victim=11;lookup.actor=11;lookup.generation=31;lookup.helperGeneration=44;

@@ -5,7 +5,7 @@ struct ApproachMovement {
     Family family{};
     Pose origin{},target{},last{};
     encounter_spawn::Game::RescuePath path{};
-    Id started{},lastFrame{};
+    Id started{},lastFrame{},nextFloorCheck{};
     bool checkedAuthoredPath{}, replanned{};
 };
 inline ApproachMovement approachMove;
@@ -25,8 +25,13 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
     const auto candidate=offered.load();
     if(!offer.Fresh(now,OfferLife)||!offer.hostHold||offer.hostHold->hold!=request.hostHold->hold||
        offer.id.grab!=request.id.grab||!candidate||candidate->grab!=request.id.grab||
-       !candidate->assist||!candidate->cast.Bound(false)||!request.Fresh(now,1400)){
+       !candidate->assist||!candidate->cast.Bound(false)){
         cancel("offer expired or grab changed");return;
+    }
+    if(!request.Fresh(now,1400)){
+        if(move.id==request.id && move.nextFloorCheck)cancel("no verified rescue floor before deadline");
+        else cancel("rescue approach expired");
+        return;
     }
     const auto& c=candidate->cast;
     const auto seats=coop_revive::channel.Inspect(now);
@@ -47,22 +52,38 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
         move={};
     };
     encounter_spawn::Game game(api.context);
+    const char* floorRefusal=nullptr;
     const auto project=[&](const Pose& target,encounter_spawn::Point& floor){
         const auto desired=ApproachPoint(target);
-        return encounter_spawn::available&&game.Project(encounter_spawn::Boss,desired,floor)&&
-               encounter_spawn::Near(desired,floor,.12f,.18f);
+        if(!encounter_spawn::available)floorRefusal="rescue projection unavailable";
+        else if(!game.Project(encounter_spawn::Boss,desired,floor))floorRefusal="stock floor projection returned no point";
+        else if(!encounter_spawn::Near(desired,floor,.12f,.18f))floorRefusal="projected floor outside contact tolerance";
+        else return true;
+        return false;
     };
     const bool continuing=move.id==request.id;
     if(continuing && c!=move.cast){cancel("rescue actor binding changed on the checked path");return;}
+    const bool waitingFloor=continuing && move.nextFloorCheck;
+    if(waitingFloor){
+        const auto band=ApproachBand(helper,enemy);
+        if(!InBand(band)){cancel("rescuer left approach band");return;}
+        if(!candidate->decision || !candidate->decision->families){cancel("stock rescue role clips unavailable");return;}
+        if(band==Reach::Contact){
+            submitContact(helper,candidate->decision->families,0,"rescuer reached stock contact while awaiting floor");
+            return;
+        }
+        if(now<move.nextFloorCheck)return;
+    }
     const bool targetFits=!continuing || StockPressReach(move.target,enemy)==Reach::Contact;
     const bool helperFits=!continuing || pair_alignment::SamePlayerPose(move.last,helper,.15f*.15f,.98f);
-    if(!continuing || !targetFits || !helperFits){
-        if(continuing){
+    if(!continuing || waitingFloor || !targetFits || !helperFits){
+        if(continuing && !waitingFloor){
             if(move.replanned){cancel("rescue path changed again after recheck");return;}
             journal.Note("rescue path rechecked",runtimeScope,request.id,0,c.Ids(),c.Gens(),nullptr,
                          targetFits?"helper left checked pose":"grabber left checked contact");
         }
-        move={};move.id=request.id;move.cast=c;move.origin=move.last=helper;move.replanned=continuing;
+        const bool replanned=waitingFloor?move.replanned:continuing;
+        move={};move.id=request.id;move.cast=c;move.origin=move.last=helper;move.replanned=replanned;
         const auto band=ApproachBand(helper,enemy);
         if(!InBand(band)){cancel("rescuer left approach band");return;}
         if(!candidate->decision||!candidate->decision->families){
@@ -94,7 +115,11 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
             projected=project(move.target,floor);
         }
         if(!projected){
-            cancel("contact point off navmesh or ground");return;
+            if(!waitingFloor)journal.Note("rescue awaiting verified floor",runtimeScope,request.id,0,c.Ids(),c.Gens(),nullptr,floorRefusal);
+            // The hold and press still own their original deadline. A helper
+            // walking into stock contact needs no generated path or placement.
+            move.nextFloorCheck=now+120;
+            return;
         }
         move.target.position={floor.x,floor.y,floor.z,1.f};
         move.checkedAuthoredPath=authored.has_value();
