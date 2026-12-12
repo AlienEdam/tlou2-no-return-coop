@@ -78,4 +78,17 @@ finish:
     pop rbp
     ret
 CheckRestored ENDP
+; Enter the VM dispatch at its pinned interior-site stack alignment.
+EXTERN NrRescueVmStep:PROC
+NrTestParryDispatch PROC FRAME
+    push rbp
+    .pushreg rbp
+    .endprolog
+    lea rbp,[rcx+50h]
+    jmp NrRescueVmStep
+NrTestParryDispatch ENDP
+NrTestParryResume PROC
+    pop rbp
+    ret
+NrTestParryResume ENDP
 END

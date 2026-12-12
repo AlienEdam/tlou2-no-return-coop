@@ -162,6 +162,7 @@ inline constexpr std::array NamedLookups{
     pin_match::Pin{"named set lookup during gather",0xe51c22,5,0x56cfb8f5072e86e3ULL}
 };
 inline constexpr pin_match::Pin RescueVmDispatch{"rescue VM instruction dispatch",0x13560a0,27,0x55c2be8a01c53c1dULL};
+inline constexpr pin_match::Pin VmPredicateReturn{"VM returns the selected predicate register",0x135695a,16,0x0ced101b892a99eeULL};
 inline constexpr pin_match::Pin RatingWorker{"stock candidate rating job",0xe40930,40,0xbab928e97eeaf860ULL};
 }
 namespace traversal {

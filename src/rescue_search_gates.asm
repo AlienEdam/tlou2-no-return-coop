@@ -64,10 +64,18 @@ RescueVeto NrStateVetoA, 1
 RescueVeto NrStateVetoB, 2
 RescueVeto NrScopedRescueStep, 3
 ; Retail dispatch reads the PC, advances it, then compares the opcode before using flags.
-; With no scoped rescue evaluation this path never enters C++ or touches the VM frame.
+; Without an active trace, inspect only the observed null-name load. RBP and RDX
+; already hold the VM frame base and instruction array at the verified fetch.
 NrRescueVmStep PROC
     cmp dword ptr [NrRescueFrameCount],0
     jne NrScopedRescueStep
+    cmp dword ptr [rbp-50h],68
+    jne stockStep
+    cmp qword ptr [rbp+48h],0
+    jne stockStep
+    cmp dword ptr [rdx+68*8],101051h
+    je NrScopedRescueStep
+stockStep:
     jmp qword ptr [NrSearchStock+24]
 NrRescueVmStep ENDP
 ; The event scan holds the tested row in RDI. The original four parameters

@@ -1,6 +1,7 @@
 #include <winsock2.h>
 #include <windows.h>
 #include "search_capture.hpp"
+#include "parry_fit_guard.hpp"
 #include "third_party/minhook/include/MinHook.h"
 #include "rescue_event_native.hpp"
 extern "C" {
@@ -11,7 +12,9 @@ void* NrSearchStock[4]{};
 std::atomic<unsigned> NrRescueFrameCount{};
 void NrObserveRescueStep(std::uintptr_t frame,std::uintptr_t code,unsigned pc){
     const auto error=GetLastError();
-    if(auto* f=standalone::rescue_condition::Current())standalone::rescue_condition::Step(*f,frame,code,pc);
+    if (!standalone::parry_fit::RefuseMissingAttack(frame, code, pc)) {
+        if(auto* f=standalone::rescue_condition::Current())standalone::rescue_condition::Step(*f,frame,code,pc);
+    }
     SetLastError(error);
 }
 void NrRecordSearchExit(unsigned gate){
