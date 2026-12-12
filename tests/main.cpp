@@ -991,6 +991,7 @@ void TestInfectedClipBanks();
 #include "crash.hpp"
 #include "failed_board.hpp"
 #include "guest_failed_board.hpp"
+#include "detached_score.hpp"
 #include "revive_ring.hpp"
 #include "revive_animation.hpp"
 #include "revive_attempt.hpp"
@@ -1126,6 +1127,10 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="hit-candidate-checks"){r356_tests::Candidates();return 0;}
         if(argc==2&&std::string_view(argv[1])=="stunned-target-checks"){stunned_runner_prompt_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="engaged-contact-checks"){engaged_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="failed-board-checks"){
+            r254_failed_board_tests::Run();r255_guest_failed_board_tests::Run();r265_disconnected_board_tests::Run();
+            failed_results_tests::RunCases();detached_score_tests::Run();r221_tests::Run();return 0;
+        }
         if(argc==2&&std::string_view(argv[1])=="interaction-checks"){
             nr_enemy::Signer signer(encounter_join::Digest{});
             auto sign=[&](auto bytes){return signer.Mac(bytes);};
@@ -1459,6 +1464,7 @@ int main(int argc,char** argv){
     parry_fit_tests::Run();
     r254_crash_tests::Run();
     r254_failed_board_tests::Run();
+    detached_score_tests::Run();
     r255_guest_failed_board_tests::Run();
     r255_revive_ring_tests::Run([&](auto bytes){return pingTestSigner.Mac(bytes);});
     r255_revive_animation_tests::Run();

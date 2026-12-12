@@ -227,6 +227,7 @@ inline void WriteStatus(std::ostream& out,bool guest){
         out<<'"'<<names[i]<<"\":"<<foregroundCounts[i].load();
     }
     out<<'}';
+    out<<",\"detachedNextMenuRequests\":"<<detachedRequests.load()<<",\"detachedNextRefusals\":"<<detachedRefusals.load();
     WriteFailedHistory(out);
     out<<",\"scoreDecisions\":";
     scoreDecisions.Write(out,[](auto& o,const ScoreDecision& s,int){

@@ -1,5 +1,6 @@
 #pragma once
 #include "disconnected_failed_board.hpp"
+#include <utility>
 #include "lib/run-join/encounter-start/start_core.hpp"
 
 namespace standalone::failed_board {
@@ -28,6 +29,47 @@ template<class UI> bool MenuInput(UI& ui,Id page,Id focus,bool& readable){
     if(!ui.Destination(page,target)){readable=false;return false;}
     if(!target||!ui.Within(target,page)||!ui.Eligible(target))return false;
     return target!=page||ui.HasVisibleChild(page,readable);
+}
+
+inline constexpr Id WeaponCross=Sid("canvas.hudRoot.hudMenuStack.pc/hud-weapon-cross/weapon-cross-v2/cross-root-pc");
+inline bool PassiveScoreSibling(Id child,Id top,Id score,Id background,bool ownsFocus){
+    return child==WeaponCross&&(top==score||top==background)&&!ownsFocus;
+}
+
+// The VM owns the input edge. Only a score page observed in this failure can
+// arm a later missing-stack exit. Holding Next across the loss is not a press.
+enum class ScoreSurface { Other, Scores, Missing };
+class DetachedScoreInput {
+    bool sawScore_{},watching_{},released_{};
+public:
+    void Sample(ScoreSurface surface){
+        sawScore_|=surface==ScoreSurface::Scores;
+        watching_=sawScore_&&surface!=ScoreSurface::Other;
+        if(!watching_)released_=false;
+    }
+    bool Watching()const{return watching_;}
+    template<class StackGone> bool Press(bool readable,bool down,StackGone stackGone){
+        if(!watching_||!readable){released_=false;return false;}
+        if(!down){released_=true;return false;}
+        return std::exchange(released_,false)&&stackGone();
+    }
+};
+
+template<class UI> bool EmptyInputStacks(UI& ui,Id front,Id active){
+    for(const auto stack:{front,active}){
+        if(!stack)continue;
+        Id page{};int pending{};
+        if(!ShownPage(ui,stack,page)||page||!ui.Pending(stack,pending)||pending)return false;
+        if(front==active)break;
+    }
+    return true;
+}
+
+inline bool FailedAttempt(const native_join::Flow& flow,Id ticket){
+    if(!ticket)return false;
+    if(flow.Paired())return flow.State()==native_join::Stage::Joined&&flow.Attempt()==ticket;
+    return flow.State()==native_join::Stage::Failed&&flow.EndedStage()==native_join::Stage::Joined&&
+           flow.Error()==native_join::Failure::Disconnected&&flow.Attempt()-1==ticket;
 }
 
 class PostFlowWatch {
@@ -106,7 +148,7 @@ inline ReturnSession SessionOf(const native_join::Flow& flow,Id ticket,native_jo
     }
     return result;
 }
-enum class ReturnAction { Wait, Retire, MenuReached, TaskUnavailable, Automatic, MappedBack, CallRefused, UnreadableTimeout };
+enum class ReturnAction { Wait, Retire, MenuReached, TaskUnavailable, Automatic, MappedBack, MappedNext, CallRefused, UnreadableTimeout };
 
 // One owner runs this after a stock UI update. The source is read again at the
 // dispatch boundary, since the peer, menu or foreground can change during a read.
@@ -127,6 +169,15 @@ class GuestMenuReturn {
     }
 public:
     static constexpr Id RetryMs=1000;
+    template<class Source> ReturnAction DetachedNext(Id token,Id pressed,Id now,Source& source){
+        if(!token||!pressed||now<pressed||now-pressed>200||request_.Claimed(token))return ReturnAction::Wait;
+        if(!source.TaskReady()||!source.Detached(token))return ReturnAction::Wait;
+        // Both exit paths run serially on the UI frame. A refused call can
+        // be retried by releasing and pressing Next again.
+        if(!source.Quit())return ReturnAction::CallRefused;
+        request_.Claim(token);
+        return ReturnAction::MappedNext;
+    }
     template<class Source> ReturnAction Frame(Id token,Id now,Source& source){
         using Scene=native_join::Scene;
         if(!token)return ReturnAction::Wait;

@@ -25,6 +25,7 @@ inline bool Flag(Id script,Id variable,bool& readable){
     readable=false;return false;
 }
 struct Navigation {
+    static bool Pending(Id stack,int& count){return mem::Read(stack+0x1640,count);}
     static bool StackShown(Id stack,bool& shown){
         std::uint8_t flag{};
         if(!mem::Read(stack+0x4e5,flag))return false;
@@ -184,6 +185,37 @@ struct Stock {
         }__except(EXCEPTION_EXECUTE_HANDLER){}
         returnReader.Reject("post flow unreadable");return PostProgress::Unreadable;
     }
+    bool Detached(Id token)const{
+        __try{
+            // A stackless HUD cannot serve the original page membership check.
+            // Only the owned failed post may use the local stock menu request.
+            if(mem::CurrentScene()!=Scene::Hub||mem::PauseState()!=0||Hud::StackBody()||mem::FocusedWidget())return false;
+            DWORD pid{};
+            GetWindowThreadProcessId(GetForegroundWindow(),&pid);
+            if(pid!=GetCurrentProcessId())return false;
+            const auto manager=reinterpret_cast<Id(__fastcall*)()>(mem::game+native_join::pin::MenuManager.rva)();
+            if(!manager)return false;
+            Navigation navigation;
+            const auto front=reinterpret_cast<Unary>(mem::game+native_join::pin::PageStack.rva)(manager);
+            if(!EmptyInputStacks(navigation,front,Object(pins::InputStack,manager)))return false;
+            const auto post=Script(failed_board::Post);
+            bool known=true;
+            if(State(post)!=Sid("show-score")||!Flag(post,Sid("in-post-flow?"),known)||
+               !Flag(post,Sid("run-failed-post"),known)||Flag(post,Sid("waiting-for-score-info?"),known)||
+               Flag(post,Sid("waiting-for-pause-card?"),known))return false;
+            const auto cards=Script(Cards);
+            if(cards&&Flag(cards,Sid("showing-tutorial"),known)&&State(cards)!=Sid("tutorial-pause-cards-completed"))return false;
+            if(!known||Hud::StackBody()||lifetime.Active()!=token)return false;
+        }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
+        return CurrentFailedAttempt(token);
+    }
+    static bool CurrentFailedAttempt(Id token){
+        const auto ticket=encounter_outcome::journal.TicketOf(token);
+        if(!encounter_outcome::journal.FailedScoreTicket(token,ticket,false))return false;
+        auto& join=native_join::shared;
+        std::lock_guard lock(join.mutex);
+        return !join.modalOpen&&FailedAttempt(join.flow,ticket)&&lifetime.Active()==token;
+    }
     bool TakeBack(Id token)const{return backRequested.exchange(0)==token;}
     Foreground Surface(Id token,Id now)const{
         __try{return Read(token,now);}
@@ -204,9 +236,15 @@ inline void Frame(Id now){
         failedWindow.Observe(now,{watch,static_cast<int>(mem::CurrentScene()),mem::PauseState(),
                                  !pid?-1:static_cast<int>(pid==GetCurrentProcessId())},0);
     }
-    if(!token||!returnSupported)return;
+    if(!returnSupported)return;
     static GuestMenuReturn recovery;
     Stock source;
+    if(const auto intent=detachedNextToken.exchange(0)){
+        const auto action=recovery.DetachedNext(intent,detachedNextAt.load(),GetTickCount64(),source);
+        if(action==ReturnAction::MappedNext)++detachedRequests;
+        else ++detachedRefusals;
+    }
+    if(!token)return;
     switch(recovery.Frame(token,now,source)){
     case ReturnAction::MenuReached:++offlineReturns;[[fallthrough]];
     case ReturnAction::Retire:returnFailure.Finish(token);lifetime.Finish(token);break;

@@ -2,6 +2,8 @@
 
 The host can decline a matching human parry when the defender has no current melee attack. The archived host fault and the predicate's false return have been reproduced offline. Paired gameplay confirmation is open.
 
+Both seats in the r406 failed encounter lost the score HUD while the post controller stayed in show-score. A background PC weapon-cross page now permits score repair. After an observed score page loses its stack, a fresh local Next can request the main menu while the failed results still own input. Paired delayed-Next validation is open.
+
 PartnerLoadPackages defaults on. A verified partner body clip miss can request its exact player animation bank through the stock asset service. Compare layerPackages request, residency, lookup, held draws and visible completed output on both seats. The effect on Joel awaits paired play. Visible contribution and empty-render counts cover only programs published and completed by the existing player draw path.
 
 The r401 human Assault had 8,717 guest draws during stable host cover and zero comparable torso pairs. The completed draw now records which pelvis or neck read failed. Of 23 guest melee spans that exceeded 2 m, 18 began with a gap, four crossed during the span and one lacked entry coverage. Only one of six corpses crossed 2 m, after both seats showed death. The journal retains pending root writes for the first eight moving corpse frames with observed stores on each life.
