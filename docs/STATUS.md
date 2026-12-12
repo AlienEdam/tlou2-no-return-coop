@@ -18,7 +18,7 @@ In the r421 infected runs the host granted 18 of 20 rescue requests. Two in-cont
 
 The host can decline a matching human parry when the defender has no current melee attack. The archived host fault and the predicate's false return have been reproduced offline. Paired gameplay confirmation is open.
 
-Four r421 guest presses during a host stun returned no candidate. Three more had the same clicker selected with zero strike options while the guest's own attack played. Bound stun presses now retain the finder operands, press geometry and physical melee controller state. The source of the missing option and a second clicker strike still need paired evidence.
+During a host-owned clicker stun, the guest pressed nine times. Eight finder samples returned no target and one selected the other clicker. The two closest forward-facing presses ended before the finder compared range or read the target's stun window. The press trace now identifies which of the five earlier stock exits was taken on either physical seat. Both seats also retain consecutive physical finder results while the shooter has no melee input. Cross-seat strike admission and the reverse direction still need two-PC evidence.
 
 During the r426 infected failure on both PCs, retiring the second playable left the score stack alive. The stock player destructor then cleaned up the shared HUD and retired the score stack's parent. During failed scores, that destructor now keeps the verified physical seat's live score HUD when it destroys the watched partner generation. The detached Next fallback remains available if the stack is lost. Stock Next and score retention still need paired play.
 

@@ -91,4 +91,23 @@ NrTestParryResume PROC
     pop rbp
     ret
 NrTestParryResume ENDP
+PUBLIC NrTestFinderEarly, NrTestFinderReturn
+; Enter at stock interior alignment, with controlled ZF and controller/target.
+NrTestFinderEarly PROC
+    push rdi
+    push rbx
+    sub rsp,28h
+    mov rdi,rdx
+    mov rbx,r8
+    test r9d,r9d
+    jmp rcx
+NrTestFinderEarly ENDP
+NrTestFinderReturn PROC
+    setz al
+    movzx eax,al
+    add rsp,28h
+    pop rbx
+    pop rdi
+    ret
+NrTestFinderReturn ENDP
 END

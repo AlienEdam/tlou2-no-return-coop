@@ -615,3 +615,4 @@ PASS remote player final blend preserves its input ancestry and samples only vis
 PASS opposing native flinch commits yield in either role during attacks and holds while lethal hits pass
 PASS ordinary infected share a buffered host pose and hold through a receipt gap
 PASS r424 contextual melee blend follows its authored nonmatch when the previous attacker role is absent
+PASS r436 physical finder reports its first early exit and preserves stock branch flags
