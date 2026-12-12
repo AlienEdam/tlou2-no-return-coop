@@ -5,7 +5,55 @@
 namespace human_melee_replication_tests {
 using namespace contact_frame_tests;
 
+inline void DebitFinishers(){
+    Fixture f;
+    NativeLease lease(f,true);
+    const auto body=Address(f.enemy);
+    using standalone::enemy_animation::game;
+    Put(body,game+0x2b9c020);
+    constexpr Id scope=430, now=1000;
+    auto host=r42_root_tests::Link(true,now),guest=r42_root_tests::Link(false,now);
+    melee::Messages peer(true);
+    auto sign=[](auto bytes){return ej::Hmac(r41_wound_tests::PairKey(),bytes);};
+    auto verify=[&](auto bytes,auto tag){const auto h=sign(bytes);return std::equal(tag.begin(),tag.end(),h.begin(),h.end());};
+    auto toGuest=[&](auto bytes){return peer.Receive(bytes,guest,scope,now,verify);};
+    auto toHost=[&](auto bytes){return melee::victimRoots.Receive(bytes,host,scope,now,verify);};
+    melee::victimRoots.Send(host,scope,now,sign,toGuest,true,true,true,true,false,true,true,true,true,true);
+    peer.Send(guest,scope,now,sign,toHost,true,true,true,true,false,true,true,true,true,true);
+    vr::OpeningAction descriptor{};
+    descriptor.definition=Address(f.definition);
+    descriptor.actors[0]=f.replica.handle;
+    descriptor.actors[1]=f.enemyHandle;
+    const Id move=6488330324074730224ULL;
+    f.definition[0]=move;
+    Require(!standalone::r20_off_guard::Infected(body)&&!vr::ReadDescriptor(&descriptor,true).a,
+        "old target and descriptor checks refused the recorded human finisher");
+    struct Row { Id wire,episode,target;bool ended; };
+    // Six class refusals in the archived host journal. Two are ENDs.
+    for(const Row row : std::array<Row,6>{{
+        {1,1,4597218835118132888ULL,false},{2,1,4597218835118132888ULL,true},
+        {3,3,7818795254180099464ULL,false},{4,3,7818795254180099464ULL,true},
+        {5,5,4597219934629761099ULL,false},{7,7,6756684057875337227ULL,false}}}){
+        melee::Move m{};m.name=move;m.spawner=1;m.episode=row.episode;m.serial=row.wire;
+        m.hostId=m.guestId=row.target;m.witnessedPair=true;m.ended=row.ended;
+        Require(melee::ValidPlayerMelee(m)&&melee::DebitFinisher(m)&&pd::DebitFinisherTarget(body,true,scope),
+            "signed human finisher reaches normal stage or END processing");
+        if(!m.ended){
+            const auto selected=vr::ReadDescriptor(&descriptor,true,m.name);
+            Require(selected.name==m.name&&selected.a==f.actor&&selected.b==body,
+                "stock selection names the signed move, attacker and human victim");
+        }
+    }
+    Require(!pd::DebitFinisherTarget(body,false,scope)&&!pd::DebitFinisherTarget(body,true,scope+1)&&
+        !pd::DebitFinisherTarget(0,true,scope)&&!vr::ReadDescriptor(&descriptor,true,move+1).a,
+        "wrong seat, scope, missing body or different move refused");
+    Put(body,std::uintptr_t{1});
+    Require(!pd::DebitFinisherTarget(body,true,scope),"unclassified target refused");
+    std::cout<<"PASS r430 human debit finisher replay: four openings and two ends pass the target check\n";
+}
+
 inline void Wire(){
+    DebitFinishers();
     auto guest=r42_root_tests::Link(false,1000),host=r42_root_tests::Link(true,1000);
     constexpr Id scope=17;
     melee::Messages tx(true),rx(true);

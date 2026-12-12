@@ -1085,7 +1085,8 @@ inline bool ScriptCommit(void* args,std::uintptr_t& value){
     }
     void* const sourceArgs=args;
     const bool fromSelection=args&&args==r->selectedOpening;
-    const Id debitFinisher=melee::DebitFinisher(r->move)&&r20_off_guard::Infected(r->pair.defenderBody)?r->move.name:0;
+    const Id debitFinisher=melee::DebitFinisher(r->move)&&
+        DebitFinisherTarget(r->pair.defenderBody,r->unified&&r->link.host,r->scope)?r->move.name:0;
     if(r->move.performers){
         if(const auto why=ReadyPerformers(*r,args)){
             r->refusal=why;r->decided=true;value=0;SetLastError(saved);return true;
@@ -2769,8 +2770,8 @@ inline void Script(void* context,Id now,bool held){
             HistoryFor(next).Note(next,next.ended?"copy-end-received":"copy-authored-stage",link,0,"signed bystander presentation");
             consume();continue;
         }
-        if(bound&&melee::DebitFinisher(next)&&!r20_off_guard::Infected(p.defenderBody)){
-            playerMeleeJournal.Note(next,"copy-ignored",link,0,"debit finisher requires an infected target");
+        if(bound&&melee::DebitFinisher(next)&&!DebitFinisherTarget(p.defenderBody,link.host,scope)){
+            playerMeleeJournal.Note(next,"copy-ignored",link,0,"unsupported debit finisher target");
             consume();continue;
         }
         if(!bound&&AcceptDeadMeleeEnd(mirror,scope,next,v,link.host,fresh,[&]{return DeadMelee(link,scope,now);})){

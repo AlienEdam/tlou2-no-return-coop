@@ -1,5 +1,7 @@
 # Status
 
+In the r426 human encounter Ellie started both axe-finisher clips on four victims. LAN received all four openings and rejected each at the infected-only target check. The host now admits a negotiated human target into the signed playback path and rechecks its class at descriptor selection. Paired playback and death timing still need a two-PC run.
+
 The r421 host crashed during replay of a signed contextual switchblade attack. Its previous attack had no attacker-role record. The contextual blend now follows its authored nonmatch in that case. Offline replay covers the captured comparison and its retail siblings. Paired gameplay confirmation is open.
 
 In the r421 three-wave human Assault the guest signed every observed human attacker continuation. The host still missed some paired starts. Its wave-one final victim received the lethal melee debit 15 ms after the signed pair arrived, before playback decided. With stage-first enabled, an earlier undecided paired stage on that human life now has its existing decision window before an ordinary measured lethal melee debit. The final wave's last kill started both role clips on both PCs.
