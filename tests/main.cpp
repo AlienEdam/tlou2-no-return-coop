@@ -1120,11 +1120,13 @@ static void CombinedReplay(const std::filesystem::path& ini){
     Check(state.stream.Push(sample),"next ordinary root");state.timed.clock.Packet(sample);
     if(state.timed.locomotion.Active())state.timed.locomotion.Push(sample);
     const auto chosen=draw(11,sample.received);
-    Check(chosen.Ready()&&chosen.capture==(matched?1000000u:1064000u),"INI selects the reviewed clock");
-    CombinedReplayJobs(matched,stock,chosen.capture);
+    // Newest presents one render (16 ms) behind this receipt; matched starts its 100 ms blend here.
+    Check(chosen.Ready()&&chosen.capture==(matched?1000000u:1048000u)&&
+          chosen.pose.position[0]==(matched?2.f:9.5f),"INI selects the reviewed clock");
     const auto middle=draw(12,sample.received+50000);
     Check(middle.Ready()&&middle.capture==(matched?1032000u:1064000u)&&
           middle.pose.position[0]==(matched?7.f:12.f),"matched infected blend while newest keeps the received endpoint");
+    CombinedReplayJobs(matched,stock,matched?chosen.capture:middle.capture);
     namespace fp=standalone::finisher_presentation;
     std::cout<<"finisher switches "<<fp::stageFirst.load()<<' '<<fp::ownsDeath.load()<<' '<<fp::noEmptyPose.load()<<'\n';
     std::cout<<"combined INI "<<(matched?"matched":"newest")<<' '<<(stock?"stock":"strict")<<'\n';
