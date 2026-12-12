@@ -1,5 +1,6 @@
 #pragma once
 #include "failed_board.hpp"
+#include "interaction_history.hpp"
 #include <map>
 #include <mutex>
 #include <ostream>
@@ -11,6 +12,41 @@ struct BoardObservation {
     int pending{};
     bool readPost{},readTop{},readFocus{},readPending{};
 };
+struct BoardState {
+    Id token{},post{},page{},focus{};
+    int pending{};
+    bool readPost{},readTop{},readFocus{},readPending{};
+    bool operator==(const BoardState&)const=default;
+};
+inline interaction_history::History<BoardState,int> failedPages;
+struct BlockingPage {
+    Id token{},top{},child{};
+    bool operator==(const BlockingPage&)const=default;
+};
+inline interaction_history::History<BlockingPage,int> blockingPages;
+struct WindowState {
+    Id token{};
+    int scene{},pause{},foreground{};
+    bool operator==(const WindowState&)const=default;
+};
+inline interaction_history::History<WindowState,int> failedWindow;
+inline void WriteFailedHistory(std::ostream& out){
+    out<<",\"windowHistory\":";
+    failedWindow.Write(out,[](auto& o,const WindowState& w,int){
+        o<<",\"token\":"<<w.token<<",\"scene\":"<<w.scene<<",\"pause\":"<<w.pause<<",\"foreground\":"<<w.foreground;
+    });
+    out<<",\"blockedStackChildren\":";
+    blockingPages.Write(out,[](auto& o,const BlockingPage& b,int){
+        o<<",\"token\":"<<b.token<<",\"top\":"<<b.top<<",\"child\":"<<b.child;
+    });
+    out<<",\"pageHistory\":";
+    failedPages.Write(out,[](auto& o,const BoardState& p,int){
+        o<<",\"token\":"<<p.token;
+        auto field=[&](const char* name,bool known,auto value){o<<",\""<<name<<"\":";if(known)o<<value;else o<<"null";};
+        field("post",p.readPost,p.post);field("page",p.readTop,p.page);
+        field("focus",p.readFocus,p.focus);field("pending",p.readPending,p.pending);
+    });
+}
 class ReaderDiagnostics {
     std::mutex mutex_;
     std::map<std::string_view,unsigned> counts_;

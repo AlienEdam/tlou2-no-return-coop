@@ -1013,6 +1013,7 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
     };
     ConfigureRescueCaptures(option(L"TraceRescueSearch")==1,option(L"TraceFitVm")==1);
     inventory_trace::enabled=option(L"TracePhysicalInventory")==1;
+    interaction_history::enabled=option(L"TraceCoopInteraction")!=0;
     engaged::traceGates=option(L"TraceEngagedDecisions")!=0;
     partner_velocity::enabled=option(L"TracePartnerVelocity")==1;
     ConfigureClickerStrikeTrace(option(L"TraceClickerStrikeChoice")!=0);

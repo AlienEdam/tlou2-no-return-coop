@@ -6,6 +6,31 @@
 
 namespace standalone::coop_revive_game {
 inline bool available{};
+struct HelperInput {
+    std::uint64_t binding{},episode{},attempt{};
+    std::string_view source{};
+    bool gotPress{},press{},gotHold{},hold{},keyboard{},pad{},held{},latched{},pending{},accepted{},offer{},drawn{};
+    int rangeBand{};
+    bool operator==(const HelperInput&)const=default;
+};
+inline interaction_history::History<HelperInput,float> helperInputs;
+inline void RecordInput(std::uint64_t now,const coop_revive_play::Seats& s,const coop_revive::View& v,
+                        std::uint64_t episode,bool drawn){
+    const int band=!std::isfinite(s.metres)||s.metres<0?-1:s.metres<=coop_revive::StartMetres?0:s.metres<=coop_revive::KeepMetres?1:2;
+    helperInputs.Observe(now,{v.binding,episode,v.rescueAttempt,s.inputSource,s.gotPress,s.mappedPress,s.gotHold,
+        s.mappedHold,s.keyLatch,s.padLatch,s.interactHeld,v.retryPending,v.awaitingReply,v.helping,v.canOffer,drawn,band},s.metres);
+}
+inline void WriteHelperInputs(std::ostream& out){
+    helperInputs.Write(out,[](auto& o,const HelperInput& s,float metres){
+        o<<",\"binding\":"<<s.binding<<",\"episode\":"<<s.episode<<",\"acceptedAttempt\":"<<s.attempt
+         <<",\"source\":\""<<s.source<<"\",\"readPress\":"<<s.gotPress<<",\"press\":"<<s.press
+         <<",\"readHold\":"<<s.gotHold<<",\"hold\":"<<s.hold<<",\"keyLatched\":"<<s.keyboard
+         <<",\"padLatched\":"<<s.pad<<",\"effectiveHeld\":"<<s.held<<",\"retryPending\":"<<s.latched
+         <<",\"pendingHint\":"<<s.pending<<",\"accepted\":"<<s.accepted<<",\"offerHint\":"<<s.offer
+         <<",\"widgetSubmitted\":"<<s.drawn<<",\"firstMetres\":";
+        if(std::isfinite(metres)&&metres>=0)o<<metres;else o<<"null";
+    });
+}
 
 // Invoked on the serialized retail VM frame. Network packets never carry a
 // local actor handle, and only this PC can restore or kill its physical player.
@@ -30,8 +55,16 @@ inline void Script(void* vm,std::uint64_t now,bool held){
         nextPairSample=now+80;
     }
     const bool current=enemies::worldActive||prior.localDown||prior.terminal;
-    if(!current||held||actors::departing||native_join::native::Paused()||
-       native_join::native::CurrentScene()!=native_join::Scene::Encounter){
+    const char* unavailable=!current?"world inactive":held?"session held":actors::departing?"departing":
+        native_join::native::Paused()?"pause or pause unreadable":
+        native_join::native::CurrentScene()!=native_join::Scene::Encounter?"outside encounter":nullptr;
+    auto skipped=[&](const char* reason){
+        if(!prior.remoteDown)return;
+        coop_revive_play::Seats missing;missing.inputSource=reason;
+        RecordInput(now,missing,prior,prior.remoteEpisode,false);
+    };
+    if(unavailable){
+        skipped(unavailable);
         coop_revive::channel.SetCapable(false);
         coop_revive_target::Clear();
         if(!prior.localDown&&!prior.terminal)coop_revive_health::Reset();
@@ -46,6 +79,7 @@ inline void Script(void* vm,std::uint64_t now,bool held){
         coop_revive_health::Current(saved,saved.physical,true);
     const auto run=place.start?place.start:retained?saved.place.start:0u;
     if(!place.node||!place.sub||!run){
+        skipped("encounter identity missing");
         coop_revive_target::Clear();
         coop_revive::channel.SetCapable(false);
         coop_revive_play::Present(vm,{}, {},now);
@@ -58,7 +92,11 @@ inline void Script(void* vm,std::uint64_t now,bool held){
     auto state=coop_revive::channel.Tick(now,seats.metres,seats.interactHeld,facing?facing:revive_tracks::UnknownHelper);
     if(state.restorePending&&coop_revive_health::RestoreOwner(now))state=coop_revive::channel.Inspect(now);
     coop_revive_target::Publish(saved,state,now);
+    const auto previousGlyphs=coop_revive_interact::glyphFrames.load(std::memory_order_relaxed);
     coop_revive_play::Present(vm,seats,state,now);
+    if(prior.remoteDown||state.remoteDown)
+        RecordInput(now,seats,state,state.remoteDown?state.remoteEpisode:prior.remoteEpisode,
+                    coop_revive_interact::glyphFrames.load(std::memory_order_relaxed)!=previousGlyphs);
     if(state.terminal){
         coop_revive_play::Present(vm,{}, {},now);
         if(!coop_death::From(state).Valid())coop_revive_health::ReleaseTerminal(now,vm);
@@ -76,6 +114,6 @@ inline std::string Status(std::uint64_t now){
         <<",\"terminal\":"<<s.terminal<<",\"health\":"<<coop_revive_health::Status()
         <<",\"deathPresentation\":"<<coop_death_native::Status()<<",\"revivePresentation\":"<<coop_revive_play::performers::Status()
         <<",\"reviveAttempts\":"<<coop_revive::channel.AttemptsJson()<<",\"reviveInteract\":"<<coop_revive_interact::Stats()
-        <<",\"enemyTargeting\":"<<coop_revive_target::Json()<<",\"outcomes\":"<<coop_revive_outcome::Json()<<'}';return o.str();
+        <<",\"helperInputs\":";WriteHelperInputs(o);o<<",\"enemyTargeting\":"<<coop_revive_target::Json()<<",\"outcomes\":"<<coop_revive_outcome::Json()<<'}';return o.str();
 }
 }

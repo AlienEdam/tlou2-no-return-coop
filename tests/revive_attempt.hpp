@@ -16,26 +16,27 @@ template<class Sign> void Run(const Sign& sign){
         helper.metres=.60f;patient.metres=.60f;helper.held=true;pair.Run(950);
         Check(helper.See(pair.at).helping&&patient.See(pair.at).beingHelped,"acknowledged rescue on both clocks");
         const auto oldAccept=patient.last;
+        const auto previous=helper.See(pair.at).rescueAttempt;
         if(loss){
             (hostPatient?pair.gh:pair.hg)=false;pair.Run(525);
-            (hostPatient?pair.gh:pair.hg)=true;
         }else{
-            patient.metres=3.10f;pair.Run(150);patient.metres=.60f;
+            patient.metres=3.10f;pair.Run(150);
         }
-        pair.Run(1000);
-        const auto rejected=helper.See(pair.at);
-        Check(rejected.releaseToRetry&&!rejected.helping&&!rejected.awaitingReply&&!rejected.progressMs&&
-              !patient.See(pair.at).beingHelped,"patient cancellation immediately clears the helper and requests a fresh release");
         const auto denial=patient.last;
-        rv::Packet denied{};Check(rv::Decode(denial,denied)&&denied.reply==rv::HelpReply::Cancelled&&denied.replyGesture,"cancel identifies the exact gesture");
-        Check(pair.Read(helper,oldAccept)&&helper.See(pair.at).releaseToRetry,"reordered acceptance cannot resurrect a denied gesture");
-        helper.held=false;pair.Run(150);Check(helper.See(pair.at).canOffer,"fresh released hold offered immediately after eligibility returns");
-        helper.held=true;pair.Run(500);
+        rv::Packet denied{};Check(rv::Decode(denial,denied)&&denied.reply==rv::HelpReply::Cancelled&&
+                                  denied.replyGesture==previous,"cancel identifies the exact old gesture");
+        Check(!patient.See(pair.at).beingHelped&&!helper.See(pair.at).helping&&
+              pair.Read(helper,oldAccept)&&!helper.See(pair.at).helping,"reordered acceptance cannot resurrect a denied gesture");
+        patient.metres=.60f;pair.gh=pair.hg=true;pair.Run(650);
+        const auto fresh=helper.See(pair.at);
+        Check(fresh.helping&&fresh.rescueAttempt!=previous&&fresh.progressMs<650&&patient.See(pair.at).beingHelped,
+              "a current offer and continuing mapped hold retry with fresh progress");
         Check(pair.Read(helper,denial)&&helper.See(pair.at).helping,"reordered denial cannot cancel a newer gesture");
         auto foreign=denied;foreign.serial+=10000;foreign.replyGesture+=40;
         foreign.bodies[0]++;Check(!pair.Read(helper,pair.Signed(foreign)),"patient cancellation cannot leave its own body pair");
         helper.channel.InterruptHelp(helper.Time(pair.at),helper.See(pair.at).binding);pair.Run(150);
-        Check(helper.See(pair.at).releaseToRetry&&!patient.See(pair.at).beingHelped,"real helper damage visibly cancels and requires release");
+        Check(helper.See(pair.at).rescueAttempt!=fresh.rescueAttempt&&helper.See(pair.at).progressMs<150,
+              "damage discards the old gesture and its credit");
         helper.held=false;pair.Run(150);helper.held=true;pair.Run(4900);
         Check(!patient.See(pair.at).restorePending,"no early restore or credit from either earlier hold");
         pair.Run(550);auto restored=patient.See(pair.at);
@@ -73,6 +74,23 @@ template<class Sign> void Run(const Sign& sign){
         helper.channel.CloseEncounter(room.run,room.encounter);const auto left=helper.See(pair.at);
         Check(!left.helping&&!left.releaseToRetry&&!left.canOffer&&!left.awaitingReply,"no old controller hint after leaving");
     }
+    for(bool hostPatient:{true,false}){
+        Pair<Sign> pair(sign);pair.Ready();
+        auto& patient=hostPatient?pair.host:pair.guest;
+        auto& helper=hostPatient?pair.guest:pair.host;
+        pair.Knock(patient);pair.Run(300);helper.held=true;pair.Run(650);
+        const auto original=helper.See(pair.at).rescueAttempt;
+        patient.channel.SetCapable(false);pair.Run(350);
+        Check(original&&!helper.See(pair.at).helping&&!patient.See(pair.at).beingHelped,"pair-unavailable cancels a signed hold");
+        patient.channel.SetCapable(true);pair.Run(500);
+        const auto next=helper.See(pair.at);
+        Check(next.helping&&next.rescueAttempt!=original&&next.progressMs<500&&
+              patient.channel.AttemptsJson().find("local capability")!=std::string::npos,
+              "held retry after pair-unavailable uses fresh patient offer and records the failing predicate");
+        pair.Run(4300);Check(!patient.See(pair.at).restorePending,"interrupted time cannot count toward restore");
+        pair.Run(600);Check(patient.See(pair.at).restorePending,"fresh signed hold completes after recovery");
+    }
+    std::puts("PASS r403 a held revive retries on renewed patient eligibility with a fresh five-second gesture");
     standalone::coop_revive_play::HoldInput input{};
     Check(!input.Read(false,false,true,0),"unbound raw keyboard E cannot start a rescue");
     Check(input.Read(true,false,false,0)&&input.Read(false,true,false,0)&&!input.Read(false,false,false,0),

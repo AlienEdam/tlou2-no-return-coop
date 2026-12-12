@@ -379,12 +379,15 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
     const bool fresh=request.hostDecision?request.sequence!=0:request.Fresh(now,PressLife);
     // A temporarily unreadable controller cannot authorize a start. Recheck the original request on the next frame.
     const bool waiting=!live.grab&&lifetime.grab&&request.id.grab==lifetime.grab&&fresh&&request.step==Step::Request;
+    if(waiting&&request.sequence!=lastDecision)ReadPress(request,runtimeScope,now,localHelper,"waiting for live cast");
     if(request.sequence&&request.sequence!=lastDecision&&!waiting){
         auto& pending=stockWait[localHelper?1:0];
         if(request.id!=pending.id)pending={request.id};
         if(request.hostHold&&pending.retryAt>now&&request.id.grab==live.grab){
             const auto seats=coop_revive::channel.Inspect(now);
-            if(!seats.terminal&&!seats.localDown&&!seats.remoteDown)return;
+            if(!seats.terminal&&!seats.localDown&&!seats.remoteDown){
+                ReadPress(request,runtimeScope,now,localHelper,"pending retry delay");return;
+            }
         }
         const bool newPress=request.id.press>(std::max)(deciding.last.press,deciding.rejectedWhileBusy);
         Refusal failure=Refusal::None;
@@ -410,6 +413,8 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
             if(chosen)live.family=*chosen;
             return chosen.has_value();
         },approaching);
+        ReadPress(request,runtimeScope,now,localHelper,
+                  outcome==Step::Started?"started":outcome==Step::Request?"waiting for range":Name(failure));
         if(request.hostDecision&&outcome==Step::Ordinary&&newPress&&
            failure!=Refusal::Ended&&failure!=Refusal::Changed&&failure!=Refusal::Behind&&
            failure!=Refusal::Contact&&failure!=Refusal::HelperDown){

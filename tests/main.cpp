@@ -1026,6 +1026,7 @@ void TestInfectedClipBanks();
 #include "exposure_cue.hpp"
 #include "disconnected_board.hpp"
 #include "failed_results_return.hpp"
+#include "interaction_history.hpp"
 #include "hit_screen.hpp"
 #include "infected_motion.hpp"
 #include "action_entry.hpp"
@@ -1123,6 +1124,13 @@ int main(int argc,char** argv){
         if(argc==4&&std::string_view(argv[1])=="hit-visual-replay"){r356_tests::Archive(argv[2],argv[3]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="hit-candidate-checks"){r356_tests::Candidates();return 0;}
         if(argc==2&&std::string_view(argv[1])=="engaged-contact-checks"){engaged_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="interaction-checks"){
+            nr_enemy::Signer signer(encounter_join::Digest{});
+            auto sign=[&](auto bytes){return signer.Mac(bytes);};
+            r256_revive_attempt_tests::Run(sign);r249_revive_transport_tests::Run(sign);
+            grapple_rescue_tests::HostPress();failed_results_tests::RunCases();r221_tests::Run();
+            interaction_history_tests::Run();return 0;
+        }
         if(argc==2&&std::string_view(argv[1])=="host-rescue-checks"){grapple_rescue_tests::HostPress();return 0;}
         if(argc==2&&std::string_view(argv[1])=="partner-clip-checks"){partner_clip_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="hit-visual-checks"){r356_tests::Run();attached_wound_tests::Run();return 0;}
@@ -1441,6 +1449,7 @@ int main(int argc,char** argv){
     r255_guest_failed_board_tests::Run();
     r255_revive_ring_tests::Run([&](auto bytes){return pingTestSigner.Mac(bytes);});
     r255_revive_animation_tests::Run();
+    interaction_history_tests::Run();
     r256_revive_attempt_tests::Run([&](auto bytes){return pingTestSigner.Mac(bytes);});
     r256_patient_target_tests::Run();
     r256_death_tests::Run();

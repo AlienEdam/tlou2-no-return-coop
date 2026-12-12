@@ -90,10 +90,10 @@ template<class Sign> void Rescue(const Sign& sign,bool hostVictim){
     Check(!v.See(p.at).beingHelped&&!v.See(p.at).progressMs,"releasing mapped Interact loses all progress");
     h.metres=v.metres=1.75f;h.held=true;p.Run(650);
     h.channel.InterruptHelp(h.Time(p.at),h.See(p.at).binding);p.Run(500);
-    Check(!h.See(p.at).helping&&!v.See(p.at).beingHelped,"rescuer damage requires a real button release");
+    Check(v.See(p.at).beingHelped&&v.See(p.at).progressMs<500,"rescuer damage restarts from zero on continuing valid input");
     h.held=false;p.Run(125);h.held=true;p.Run(700);
     v.metres=3.1f;p.Run(200);v.metres=1.7f;p.Run(350);
-    Check(!v.See(p.at).beingHelped,"patient independently validates keep range and blocks the old gesture");
+    Check(v.See(p.at).beingHelped&&v.See(p.at).progressMs<350,"patient validates keep range and accepts a fresh gesture on re-entry");
     h.held=false;p.Run(200);h.held=true;p.Run(4900);
     Check(v.See(p.at).beingHelped&&!v.See(p.at).restorePending,"a 4.9-second fresh hold is still incomplete");
     p.Run(650);
@@ -246,8 +246,10 @@ template<class Sign> void StallAndGestures(const Sign& sign){
     Check(!p.guest.See(p.at).beingHelped&&!p.guest.See(p.at).progressMs,"a running network worker cannot keep an unsampled button pressed");
     p.host.gameplay=true;p.host.held=false;p.Run(350);p.host.held=true;p.Run(600);
     Check(p.guest.See(p.at).beingHelped,"new physical press resumes after game stall");
+    const auto beforeGap=p.guest.See(p.at).rescueAttempt;
     p.guest.gameplay=false;p.Run(4000);p.guest.gameplay=true;p.Run(125);
-    Check(!p.guest.See(p.at).restorePending&&!p.guest.See(p.at).beingHelped,
+    const auto afterGap=p.guest.See(p.at);
+    Check(!afterGap.restorePending&&afterGap.progressMs<=125&&(!afterGap.beingHelped||afterGap.rescueAttempt!=beforeGap),
           "victim never completes a five-second rescue by integrating an unsampled frame gap");
 }
 template<class Sign> void NativeDisconnect(const Sign& sign,bool rescueAfterRejoin,bool replaceBody){
@@ -338,10 +340,12 @@ template<class Sign> void InterruptedHoldAfterHitch(const Sign& sign,bool hostHe
     auto& helper=hostHelper?p.host:p.guest;auto& patient=hostHelper?p.guest:p.host;
     p.Knock(patient);p.Run(250);helper.held=true;p.Run(1500);
     Check(patient.See(p.at).beingHelped&&patient.See(p.at).progressMs>1000,"help in progress before measured gameplay hitch");
+    const auto interrupted=patient.See(p.at).rescueAttempt;
     helper.gameplay=false;p.Run(422);
     helper.gameplay=true;p.Run(250);
-    Check(!helper.See(p.at).helping&&!patient.See(p.at).beingHelped&&!patient.See(p.at).progressMs,
-          "422-ms helper input gap still cancels accumulated progress and requires a release");
+    const auto fresh=patient.See(p.at);
+    Check(fresh.beingHelped&&fresh.rescueAttempt!=interrupted&&fresh.progressMs<=250&&!fresh.restorePending,
+          "422-ms helper input gap loses accumulated progress before a newly sampled hold can retry");
 }
 template<class Sign> void PausedBleed(const Sign& sign,bool hostVictim){
     Pair<Sign> p(sign);p.Ready();

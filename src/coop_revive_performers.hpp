@@ -195,7 +195,7 @@ struct Show {
         frameTime=now;progress=v.progressMs;
         if(releasedUntil){
             const bool current=now<=releasedUntil&&v.negotiated&&!v.terminal&&!v.localDown&&
-                pair.binding==v.binding&&pair.seats==bodies&&pair.episode==v.remoteEpisode&&!active&&!v.awaitingReply&&!v.releaseToRetry;
+                pair.binding==v.binding&&pair.seats==bodies&&pair.episode==v.remoteEpisode&&!active&&!v.awaitingReply&&!v.releaseToRetry&&!v.retryPending;
             if(!current){revive_tracks::drawing.Release(now,false);*this={};}
             else if(Confirmed(pair,v)){releasedUntil=0;reacquired=true;mode=Mode::StockPair;}
             else return;
@@ -223,7 +223,7 @@ struct Show {
                 // Standing arrives. Release the visible hold now; only the same late acknowledgement
                 // can reacquire these two bodies for the original finishing tracks.
                 if(authored&&pair.patient==1&&v.negotiated&&!v.terminal&&!v.localDown&&v.remoteDown&&
-                   !v.awaitingReply&&!v.releaseToRetry&&!restoringAt&&previousProgress>=coop_revive::HoldMs-400){
+                   !v.awaitingReply&&!v.releaseToRetry&&!v.retryPending&&!restoringAt&&previousProgress>=coop_revive::HoldMs-400){
                     out.Release(*this,false);mode=Mode::Off;releasedUntil=now+1000;savedWeapon=0;return;
                 }
                 Stop(out,false);return;

@@ -172,13 +172,26 @@ inline bool Apply(const Hud& hud,Id token,const Content& c,Repair action){
     default:return false;
     }
 }
+struct ScoreDecision {
+    Id token{},nextPress{};
+    bool paused{},foreignFocus{},pendingPages{},allowContinue{},ready{},read{},waitingCard{},waitingTutorial{};
+    int tab{},repair{};
+    bool operator==(const ScoreDecision&)const=default;
+};
+inline interaction_history::History<ScoreDecision,int> scoreDecisions;
 inline void Service(const Hud& hud,Id token,Id now,const Frame& frame,const Incarnation& owner,Watch& watch){
     Content c{};
-    if(!ContentOf(hud,token,frame,owner,c)){watch.Interrupt();return;}
+    const bool read=ContentOf(hud,token,frame,owner,c);
+    const auto press=signals.Read(token).nextAt;
+    auto record=[&](Repair action){
+        scoreDecisions.Observe(now,{token,press,frame.paused,frame.foreignFocus,frame.transition,frame.allowContinue,
+            c.ready,read,frame.waitingForCard,frame.tutorialShowing,c.index,static_cast<int>(action)},0);
+    };
+    if(!read){record(Repair::None);watch.Interrupt();return;}
     ++contentSamples;
     if(c.ready){++readySamples;lastTab.store(c.index);}
-    const auto press=signals.Read(token).nextAt;
     const auto requested=watch.Step(now,c,press);
+    record(requested);
     if(requested==Repair::None)return;
     Frame last{};Incarnation current{};Content checked{};
     if(!hud.Sample(token,last,current)||last!=frame||current!=owner||
@@ -214,5 +227,14 @@ inline void WriteStatus(std::ostream& out,bool guest){
         out<<'"'<<names[i]<<"\":"<<foregroundCounts[i].load();
     }
     out<<'}';
+    WriteFailedHistory(out);
+    out<<",\"scoreDecisions\":";
+    scoreDecisions.Write(out,[](auto& o,const ScoreDecision& s,int){
+        o<<",\"token\":"<<s.token<<",\"lastNextMs\":"<<s.nextPress<<",\"paused\":"<<s.paused
+         <<",\"foreignFocus\":"<<s.foreignFocus<<",\"pendingPages\":"<<s.pendingPages
+         <<",\"allowContinue\":"<<s.allowContinue<<",\"contentRead\":"<<s.read<<",\"ready\":"<<s.ready
+         <<",\"waitingCard\":"<<s.waitingCard<<",\"tutorial\":"<<s.waitingTutorial
+         <<",\"tab\":"<<s.tab<<",\"proposedRepair\":"<<s.repair;
+    });
 }
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "coop_revive_pose.hpp"
+#include "interaction_history.hpp"
 #include "coop_revive_performers.hpp"
 #include "coop_revive_ring_native.hpp"
 #include "coop_revive_interact.hpp"
@@ -76,6 +77,8 @@ struct Seats {
     std::uint32_t run{};
     float metres=-1.f;
     bool interactHeld{};
+    const char* inputSource{"not-polled"};
+    bool gotPress{},mappedPress{},gotHold{},mappedHold{},keyLatch{},padLatch{};
     bool Current(unsigned i)const{
         return i<2&&object[i]&&player[i].handle==mem::Seat(i)&&player[i].Matches(object[i])&&
            (i==0||animation::OwnedEncounterPartner(player[i].handle,object[i],run));
@@ -91,7 +94,7 @@ template<class Work> inline bool OnOwner(const Seats& s,Work work){
 }
 inline Seats Sample(void* vm,std::uint32_t run,Id now,bool pollInteract){
     Seats s{};s.run=run;
-    if(!vm||!run||!verified||verified!=mem::game||input::image!=verified||!r15_context::OwnsIdleFrame()){holding={};return s;}
+    if(!vm||!run||!verified||verified!=mem::game||input::image!=verified||!r15_context::OwnsIdleFrame()){s.inputSource="VM unavailable";holding={};return s;}
     for(unsigned i=0;i<2;++i){
         const auto seat=mem::Seat(i);
         const auto object=mem::Resolve(seat);
@@ -101,10 +104,11 @@ inline Seats Sample(void* vm,std::uint32_t run,Id now,bool pollInteract){
            !who.Matches(object)||mem::Seat(i)!=seat||(i==1&&!animation::OwnedEncounterPartner(seat,object,run)))continue;
         s.object[i]=object;s.player[i]=who;s.root[i]=b;
     }
-    if(!s.Current(0)||!s.Current(1)||s.object[0]==s.object[1]){holding={};return s;}
+    if(!s.Current(0)||!s.Current(1)||s.object[0]==s.object[1]){s.inputSource="seat unavailable";holding={};return s;}
     const auto& a=s.root[0].v;const auto& b=s.root[1].v;
     s.metres=std::hypot(std::hypot(a[0]-b[0],a[1]-b[1]),a[2]-b[2]);
     DWORD foreground{};if(pollInteract)GetWindowThreadProcessId(GetForegroundWindow(),&foreground);
+    if(pollInteract)s.inputSource="window not foreground";
     if(pollInteract&&foreground==GetCurrentProcessId()){
         const bool sampled=OnOwner(s,[&]{
             constexpr Id hold=Sid("interact-hold"),press=Sid("interact");
@@ -113,9 +117,12 @@ inline Seats Sample(void* vm,std::uint32_t run,Id now,bool pollInteract){
             const bool gotPress=input::Invoke(input::Command,vm,&press,active);
             s.interactHeld=holding.Read(gotPress&&active==1,gotHold&&held==1,
                                        (GetAsyncKeyState('E')&0x8000)!=0,PadButtons(now));
+            s.inputSource="sampled";s.gotPress=gotPress;s.mappedPress=gotPress&&active==1;
+            s.gotHold=gotHold;s.mappedHold=gotHold&&held==1;
+            s.keyLatch=holding.keyboard;s.padLatch=holding.button!=0;
             return true;
         });
-        if(!sampled){holding={};s.interactHeld=false;}
+        if(!sampled){s.inputSource="owner context unavailable";holding={};s.interactHeld=false;}
     }else holding={};
     return s;
 }

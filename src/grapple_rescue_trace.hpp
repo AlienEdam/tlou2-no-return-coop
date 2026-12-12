@@ -1,5 +1,6 @@
 #pragma once
 #include "grapple_rescue.hpp"
+#include "interaction_history.hpp"
 #include "playback_options.hpp"
 #include "melee_trace.hpp"
 #include "ordinary_transition.hpp"
@@ -65,6 +66,42 @@ struct TraceRow {
     std::optional<SearchWitness> search{};
     std::optional<RangeSample> range{};
 };
+struct PressSample {
+    Id scope{},edge{},grab{},pending{},sampleMs{},ordinal{};
+    const char* source{};
+    Reach displayedStock{Reach::Unmeasured};
+    bool operator==(const PressSample&)const=default;
+};
+inline interaction_history::History<PressSample,std::optional<Pose>> pressSamples;
+struct HostPressRead {
+    Id scope{},grab{},press{},sequence{},helperTick{},holdEpisode{};
+    unsigned generation{};
+    bool local{};
+    const char* gate{};
+    bool operator==(const HostPressRead&)const=default;
+};
+inline interaction_history::History<HostPressRead,Pose> hostPressReads;
+inline void ReadPress(const Message& m,Id scope,Id now,bool local,const char* gate){
+    if(!m.hostHold||m.step!=Step::Request)return;
+    const auto& h=*m.hostHold;
+    hostPressReads.Observe(now,{scope,m.id.grab.token,m.id.press,m.sequence,h.tick,h.hold.episode,
+                               h.hold.generation,local,gate},h.helper);
+}
+inline void WriteHostReads(std::ostream& out){
+    hostPressReads.Write(out,[](auto& o,const HostPressRead& r,const Pose& pose){
+        o<<",\"scope\":"<<r.scope<<",\"grab\":"<<r.grab<<",\"press\":"<<r.press<<",\"sequence\":"<<r.sequence
+         <<",\"helperTick\":"<<r.helperTick<<",\"episode\":"<<r.holdEpisode<<",\"generation\":"<<r.generation
+         <<",\"localHelper\":"<<r.local<<",\"gate\":\""<<r.gate<<"\",\"helperPosition\":["
+         <<pose.position[0]<<','<<pose.position[1]<<','<<pose.position[2]<<']';
+    });
+}
+inline void WritePressSamples(std::ostream& out){
+    pressSamples.Write(out,[](auto& o,const PressSample& p,const std::optional<Pose>& pose){
+        o<<",\"scope\":"<<p.scope<<",\"edge\":"<<p.edge<<",\"grab\":"<<p.grab<<",\"pendingPress\":"<<p.pending
+         <<",\"displayedStockReach\":"<<static_cast<unsigned>(p.displayedStock)<<",\"ordinal\":"<<p.ordinal<<",\"offerMs\":"<<p.sampleMs<<",\"source\":\""<<p.source<<"\",\"signedHelperPosition\":";
+        if(pose)o<<'['<<pose->position[0]<<','<<pose->position[1]<<','<<pose->position[2]<<']';else o<<"null";
+    });
+}
 class Journal {
     std::mutex mutex_;
     std::array<TraceRow,192> rows_{};
@@ -174,6 +211,8 @@ public:
             }
             s<<'}';
         }
+        s<<",\"pressSamples\":";WritePressSamples(s);
+        s<<",\"hostPressReads\":";WriteHostReads(s);
         s<<'}';return s.str();
     }
 };
