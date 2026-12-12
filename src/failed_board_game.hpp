@@ -30,6 +30,8 @@ inline PostFlowWatch returnPost;
 inline bool returnSupported{};
 inline std::atomic<Id> backRequested{};
 inline MenuRequest legacyBack;
+inline std::atomic<Id> detachedNextToken{},detachedNextAt{};
+inline std::atomic<unsigned> detachedRequests{},detachedRefusals{};
 inline std::atomic<unsigned> automaticQuits{},unavailableVmCallbacks{};
 inline std::array<std::atomic<unsigned>,static_cast<unsigned>(Foreground::Count)> foregroundCounts{};
 inline ReaderDiagnostics returnReader;
@@ -124,14 +126,17 @@ struct Hud {
             if(!mem::Read(body+0xc,flags))return sampleReader.Reject("child flags unreadable");
             if(!(flags&1)&&sid!=ScorePage&&sid!=Background&&
                reinterpret_cast<Id(__fastcall*)(Id)>(mem::game+native_join::pin::PageCast.rva)(body)){
-                blockingPages.Observe(observed.tick,{observed.encounter,observed.top,sid},0);
-                return sampleReader.Reject("other page on stack");
+                if(!PassiveScoreSibling(sid,observed.top,ScorePage,Background,
+                        sid==WeaponCross&&mem::WidgetWithin(mem::FocusedWidget(),body))){
+                    blockingPages.Observe(observed.tick,{observed.encounter,observed.top,sid},0);
+                    return sampleReader.Reject("other page on stack");
+                }
             }
             if(!mem::Read(child+0x38,child))return sampleReader.Reject("next child unreadable");
         }
         return !child||sampleReader.Reject("child limit");
     }
-    bool Sample(Id token,Frame& f,Incarnation& stack)const{
+    bool Sample(Id token,Frame& f,Incarnation& stack,ScoreSurface* surface=nullptr)const{
         auto& log=sampleReader;
         if(lifetime.Active()!=token)return log.Reject("encounter changed");
         if(mem::CurrentScene()!=Scene::Hub)return log.Reject("outside hideout");
@@ -145,13 +150,19 @@ struct Hud {
         if(!failed)return log.Reject("failed flag clear");
         if(!Bool(retail::Boolean,{Sid("in-post-flow?"),Post},posting))return log.Reject("post flag unreadable");
         if(!posting)return log.Reject("post flag clear");
-        if(!hud)return log.Reject("stack missing");
+        if(!hud){
+            if(surface&&o.readTop&&!o.top)*surface=ScoreSurface::Missing;
+            return log.Reject("stack missing");
+        }
         if(!Identity(hud,false,stack,log))return false;
         if(!o.readPending)return log.Reject("pending count unreadable");
         if(o.pending<0||o.pending>10)return log.Reject("pending count out of range");
         if(!o.readTop)return log.Reject("top unreadable");
         if(!Bool(retail::Contains,{Stack,Score},f.pageOnStack))return log.Reject("membership unreadable");
         if(!Bool(retail::Shown,{Stack},f.stackShown))return log.Reject("visibility unreadable");
+        // A later missing-stack press needs proof that this failure showed
+        // scores, even when an unrelated sibling prevents content repair.
+        if(surface&&o.top==ScorePage&&f.pageOnStack&&f.stackShown&&!o.pending)*surface=ScoreSurface::Scores;
         if(!Bool(retail::Boolean,{Sid("waiting-for-pause-card?"),Post},f.waitingForCard))return log.Reject("card wait unreadable");
         if(!Bool(retail::Boolean,{Sid("allow-continue"),Post},f.allowContinue))return log.Reject("continue flag unreadable");
         if(f.waitingForCard){
@@ -180,7 +191,8 @@ struct Hud {
         if(StackBody()!=hud)return log.Reject("stack replaced during read");
         if(mem::Resolve({stack.slot,stack.generation,0})!=hud)return log.Reject("stack retired during read");
         if(!Call(retail::State,{Post},current))return log.Reject("post recheck unreadable");
-        return current==o.post||log.Reject("post changed during read");
+        if(current!=o.post)return log.Reject("post changed during read");
+        return true;
     }
     void Repair(Remedy action)const{
         Id value{};
@@ -281,14 +293,16 @@ inline bool Hold(void* vm,Scene scene,Id encounter,Id now,Id disconnectedGuest=0
     if(!token)return false;
     if(encounter&&encounter!=token&&scene==Scene::Encounter){lifetime.Finish(token);return false;}
     static Id previous{},nextSample{};static Recovery recovery;static bool sawFlow{};
+    static DetachedScoreInput detached;
     static guest_scores::Watch contents;static GuestBack back;
     if(token!=previous){
-        previous=token;nextSample=0;back={};recovery={};sawFlow=false;contents.NewAttempt(token);
+        previous=token;nextSample=0;detached={};back={};recovery={};sawFlow=false;contents.NewAttempt(token);
         guest_scores::lastTab.store(-1);
     }
     ++heldFrames;
     const char* blocked=!supported?"unsupported board bindings":!vm?"no VM":!r15_context::OwnsIdleFrame()?"unowned VM frame":nullptr;
     if(blocked){
+        detached.Sample(ScoreSurface::Other);
         sampleReader.Reject(blocked);
         if(disconnectedGuest)exitReader.Reject(blocked);
         return true;
@@ -296,6 +310,20 @@ inline bool Hold(void* vm,Scene scene,Id encounter,Id now,Id disconnectedGuest=0
     Hud hud{vm};
     if(disconnectedGuest&&scene==Scene::Hub)ServiceGuestBack(hud,token,disconnectedGuest,now,now>=nextSample,back);
     else back={};
+    if(scene!=Scene::Hub)detached.Sample(ScoreSurface::Other);
+    if(returnSupported&&detached.Watching()){
+        bool a{},b{};
+        const bool read=hud.Bool(retail::CommandActive,{Sid("continue-button"),6},a)&&
+                        (a||hud.Bool(retail::CommandActive,{Sid("continue-button"),0},b));
+        if(detached.Press(read,a||b,[]{
+            DWORD pid{};
+            GetWindowThreadProcessId(GetForegroundWindow(),&pid);
+            return pid==GetCurrentProcessId()&&!Hud::StackBody();
+        })){
+            detachedNextAt.store(now);
+            detachedNextToken.store(token);
+        }
+    }
     if(now<nextSample)return true;
     nextSample=now+200;
     if(scene==Scene::Menu&&!returnSupported&&legacyBack.Claimed(token)&&Hud::AtFrontMenu()){
@@ -311,7 +339,10 @@ inline bool Hold(void* vm,Scene scene,Id encounter,Id now,Id disconnectedGuest=0
         if(sawFlow&&state==Sid("wait-for-encounter-event")&&!on){lifetime.Finish(token);return false;}
     }
     Frame frame{};Incarnation stack{};
-    if(!hud.Sample(token,frame,stack)){recovery={};contents.Interrupt();return true;}
+    auto surface=ScoreSurface::Other;
+    const bool sampled=hud.Sample(token,frame,stack,&surface);
+    detached.Sample(surface);
+    if(!sampled){recovery={};contents.Interrupt();return true;}
     guest_scores::Service(hud,token,now,frame,stack,contents);
     const auto action=recovery.Step(token,stack,now,frame);
     if(action!=Remedy::None){
