@@ -975,7 +975,7 @@ void TestInfectedClipBanks();
 #include "enemy_motion_writers.hpp"
 #include "stalker_root_locator.hpp"
 #include "host_motion.hpp"
-#include "host_motion_timing.hpp"
+#include "infected_locomotion.hpp"
 #include "human_motion_stance.hpp"
 #include "infected_render.hpp"
 #include "stalker_playback.hpp"
@@ -1185,7 +1185,9 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="human-melee-replication"){human_melee_replication_tests::Wire();generic_stage_input_tests::Run();return 0;}
         if(argc==3&&std::string_view(argv[1])=="human-melee-input-replay"){human_melee_replication_tests::Replay(argv[2]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="paired-facing"){paired_facing_tests::Run();return 0;}
-        if(argc==2&&std::string_view(argv[1])=="r347-controls"){r347_tests::Run();host_timing_tests::Controls();human_motion_tests::Controls();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="infected-locomotion"){infected_locomotion_tests::Controls();return 0;}
+        if(argc==4&&std::string_view(argv[1])=="locomotion-replay"){infected_locomotion_tests::Replay(argv[2],argv[3]);return 0;}
+        if(argc==2&&std::string_view(argv[1])=="r347-controls"){infected_locomotion_tests::Controls();r347_tests::Run();host_timing_tests::Controls();human_motion_tests::Controls();return 0;}
         if(argc==4&&std::string_view(argv[1])=="human-timing-replay"){host_timing_tests::Replay(argv[2],argv[3],true);return 0;}
         if(argc==4&&std::string_view(argv[1])=="infected-timing-replay"){host_timing_tests::Replay(argv[2],argv[3]);return 0;}
         if(argc==4&&std::string_view(argv[1])=="host-motion-replay"){r347_tests::Replay(argv[2],argv[3]);return 0;}

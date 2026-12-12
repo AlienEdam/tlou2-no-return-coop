@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
-#include "host_motion.hpp"
+#include "infected_locomotion.hpp"
 #include "host_motion_timing_api.hpp"
 
 namespace standalone::host_timing {
@@ -148,13 +148,15 @@ struct Retired {
 };
 inline Retired retired;
 struct Playback {
+    infected_locomotion::Stream locomotion;
     Clock clock;
     Handback handback;
     bool protectedOwner{},canConfirm{};
     Handback atSelection;
     Time selectionUs{};
-    void Reset(){clock={};handback.Forget();protectedOwner=canConfirm=false;}
+    void Reset(){locomotion.Clear();clock={};handback.Forget();protectedOwner=canConfirm=false;}
     void OwnerTookOver(bool returning){
+        locomotion.Clear();
         handback.Stop();canConfirm=false;
         if(!protectedOwner)clock.ClearClips();
         protectedOwner=returning;
@@ -175,6 +177,18 @@ struct Playback {
             // Resume from the corrected moment. Do not step back to the buffer.
             clock.play=clock.latest;
         }else {selected.pose=result;canConfirm=true;}
+        return selected;
+    }
+    Choice SelectLocomotion(History& history,Time frame,Time present,Time now){
+        canConfirm=false;
+        const auto* latest=history.Latest();
+        if(!locomotion.Active()&&latest&&host_motion::Age(*latest,now)<=FreshUs)
+            locomotion.Push(*latest);
+        auto selected=locomotion.Draw(present,now);
+        if(!selected.Ready())return selected;
+        if(protectedOwner){handback.pending=true;protectedOwner=false;}
+        Pose blended{};
+        if(handback.Apply(frame,now,selected.pose,blended))selected.pose=blended;
         return selected;
     }
     // Snapshot composition can resolve only the earlier endpoint, or restore

@@ -25,7 +25,7 @@ struct State {
     unsigned sourceGeneration{},sourceSkeleton{};
     std::uint64_t lastSequence{},look{},boundAt{},written{},writtenFrame{},teleports{},births{};
     std::uint64_t lastDraw{},missed{},maxMissed{},maxAge{},requested{},reacquired{},yields{},ends{},offerFrame{},offers{},duplicates{};
-    std::array<std::uint64_t,5> phases{};std::array<Time,2> offerWires{};
+    std::array<std::uint64_t,std::size(PhaseNames)> phases{};std::array<Time,2> offerWires{};
     Owner latestOwner=Owner::Unknown;
     Site lastSite=Site::None;
     Pose lastSubmitted{};Source chosenSource{};
@@ -163,6 +163,7 @@ inline void Receive(const nr_enemy::Sample& sample,std::uint64_t scope,Time rece
     else s.beforeJump.reset();
     if(s.stream.Push({sample.pose,sample.sequence,received,Time(sample.age)*1000,sample.capturedUs})){
         s.timed.clock.Packet(*s.stream.Latest());
+        if(s.timed.locomotion.Active())s.timed.locomotion.Push(*s.stream.Latest());
         s.lastSequence=sample.sequence;s.look=sample.look;s.sourceGeneration=sample.sourceGeneration;s.sourceSkeleton=sample.sourceSkeleton;
     }
 }
@@ -301,7 +302,8 @@ inline Choice Select(State& s,Time frame,Owner owner,bool ordinary,Time present,
     }
     if(matched&&s.ordinaryTiming){
         if(s.render.frame!=frame||!s.timedFrame||s.render.owner!=owner){
-            s.render.choice=s.timed.Select(s.stream,frame,present,us,LegacyHuman(s.body));
+            s.render.choice=s.body.human?s.timed.Select(s.stream,frame,present,us,LegacyHuman(s.body)):
+                s.timed.SelectLocomotion(s.stream,frame,present,us);
             s.render.frame=frame;s.render.owner=owner;++s.render.serial;s.timedFrame=true;
         }
         return s.render.choice;
