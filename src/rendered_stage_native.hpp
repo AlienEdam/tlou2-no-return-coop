@@ -873,15 +873,51 @@ inline player_draw::Fact ReferencePose(std::uintptr_t actor,Id instance,player_d
     upper=partial;
     return measureWhole?result:Fact::Unknown;
 }
+// The TW receiver retains its last clean sample in anim-hooks.inl. At this
+// boundary a translated list has already run, so retain its evaluated locals
+// only. Restore rebuilds model and world joints under the current root.
+inline void HoldDrawnPose(Id actor,mem::Handle handle,Id rig,Id frame,Id now,player_draw::Fact upper,bool empty){
+    using namespace animation;
+    using player_draw::Fact;
+    const auto lease=publishedBinding.load();
+    if(!lease||lease->partner!=handle||!rig||(!empty&&upper==Fact::Unknown))return;
+    std::unique_lock guard(renderLock,std::try_to_lock);
+    if(!guard)return;
+    const auto local=mem::Resolve(lease->local);
+    Layout layout{};
+    if(!PrivateRig(*lease,local,actor,now,layout)||layout.instance!=rig||
+       publishedBinding.load()!=lease||frame!=RenderFrame())return;
+    static Layout savedLayout;
+    static partner_blend::DrawHistory history;
+    static Id sourceFrame{};
+    static DrawnLocals locals;
+    if(!history.Next(lease->traceId,enemies::scopeVersion.load(),frame,now,savedLayout==layout))return;
+    savedLayout=layout;
+    partner_blend::completedDraw.store({actor,rig,frame,handle.generation,empty||upper==Fact::Yes});
+    if(!empty&&upper==Fact::No){
+        history.lastGood=0;
+        if(locals.Capture(layout)){
+            sourceFrame=frame;history.lastGood=now;
+        }
+        return;
+    }
+    if(!history.CanHold(now)||!SeatsCurrent(local,actor)||publishedBinding.load()!=lease||frame!=RenderFrame())return;
+    if(locals.Restore(layout,reinterpret_cast<Getter>(mem::game+retail::worldJoint))){
+        partner_blend::heldSourceFrame=sourceFrame;partner_blend::heldFrame=frame;
+        partner_blend::heldGeneration=handle.generation;++partner_blend::heldDraws;
+        partner_blend::NoteHold(frame,sourceFrame,handle.generation,false);
+    }
+}
 inline void PlayerDraw(std::uintptr_t actor,bool physical,Id now){
     using player_draw::Fact;const unsigned seat=physical?0:1;const auto watch=player_draw::DrawWatch(seat,now);
     const bool watched=watch.scope&&watch.scope==enemies::scopeVersion&&now<=watch.through;
     const bool probe=!physical&&partner_blend::enabled.load(std::memory_order_relaxed);
-    if(!enemies::worldActive||(!watched&&!probe))return;
+    const bool guardPose=!physical;
+    if(!enemies::worldActive||(!watched&&!probe&&!guardPose))return;
     const auto h=mem::Seat(seat);const auto frame=RenderFrame();Id id{},rig{},component{};
     if(!frame||!actor||!mem::Read(actor+0xc0,id)||!Current({actor,h.slot,h.generation},id))return;
     const auto vis=QueryVisibility(actor,component);const auto visible=!vis.known?Fact::Unknown:vis.visible?Fact::Yes:Fact::No;
-    const bool visibleProbe=probe&&visible==Fact::Yes&&(vis.mask&vis.views)&&vis.frame>0&&Id(vis.frame)==frame;
+    const bool visibleProbe=(probe||guardPose)&&visible==Fact::Yes&&(vis.mask&vis.views)&&vis.frame>0&&Id(vis.frame)==frame;
     if(!watched&&!visibleProbe)return;
     const auto graph=watched?player_draw::graphs[seat].load():player_draw::Graph{};
     auto layer=Fact::Unknown,reference=Fact::Unknown,upper=Fact::Unknown;
@@ -900,11 +936,13 @@ inline void PlayerDraw(std::uintptr_t actor,bool physical,Id now){
             }
         }
         reference=ReferencePose(actor,rig,upper,watched);
-        if(visibleProbe&&upper==Fact::Yes&&frame==RenderFrame()&&Current({actor,h.slot,h.generation},id)){
+        if(probe&&visibleProbe&&upper==Fact::Yes&&frame==RenderFrame()&&Current({actor,h.slot,h.generation},id)){
             Id resource{};
             if(mem::Read(rig+0x28,resource)&&resource)
                 partner_blend::trace.Draw({actor,h.slot,h.generation,frame,rig,resource},upper,true,partner_blend::NR_BlendDone.load());
         }
+        if(guardPose&&visibleProbe&&Current({actor,h.slot,h.generation},id)&&frame==RenderFrame())
+            HoldDrawnPose(actor,h,rig,frame,now,upper,reference==Fact::Yes);
     }
     if(!watched)return;
     const auto state=tw_player_paired::Classify(mem::game,actor);

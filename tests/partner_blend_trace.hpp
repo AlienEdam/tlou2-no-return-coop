@@ -5,6 +5,36 @@ extern "C" void TwTestBlendResume();
 namespace partner_blend_tests {
 inline void Run(){
     using namespace standalone::partner_blend;
+    DrawHistory history;
+    Check(history.Next(1,2,5,100,false)&&!history.CanHold(100),"first empty draw has no history");
+    history.lastGood=100;
+    Check(history.Next(1,2,6,116,true)&&history.CanHold(116)&&!history.Next(1,2,6,116,true),"one hold per render");
+    Check(!history.CanHold(8257),"stale last-good expires during sustained bad output");
+    for(unsigned change=0;change<5;++change){
+        history={1,2,8,100,150};
+        history.Next(change==0?3:1,change==1?3:2,change==2?11:9,change==3?501:167,change!=4);
+        Check(!history.CanHold(167),"lease, scope, skipped frames, stale interval or rig change clears last-good");
+    }
+    std::puts("PASS completed partner draw holds only a continuous last-good rig");
+    {
+        namespace anim=standalone::animation;
+        struct Rig {std::array<unsigned,2> calls{};};
+        Rig rig;std::array<anim::Bone,2> locals{};
+        for(auto& bone:locals)bone[7]=1;
+        locals[1][0]=.25f;
+        std::uint64_t models=3,worlds=3;
+        anim::Layout l{};l.instance=reinterpret_cast<uintptr_t>(&rig)-0x40;
+        l.locals=reinterpret_cast<uintptr_t>(locals.data());l.modelMask=reinterpret_cast<uintptr_t>(&models);
+        l.worldMask=reinterpret_cast<uintptr_t>(&worlds);l.rig.core=l.rig.total=2;
+        anim::DrawnLocals pose;
+        const auto evaluate=[](void* ctx,unsigned i)->void*{++static_cast<Rig*>(ctx)->calls[i];return ctx;};
+        Check(pose.Capture(l),"cache completed local joint values");
+        locals[1][0]=0;
+        Check(pose.Restore(l,evaluate)&&locals[1][0]==.25f&&models==0&&worlds==0&&rig.calls==std::array<unsigned,2>{1,1},
+              "empty render restores drawn locals and rebuilds both joints under the live root");
+        pose.bones[1][4]=2;locals[1][0]=.5f;
+        Check(!pose.Restore(l,evaluate)&&locals[1][0]==.5f,"invalid saved rotation refuses before writing");
+    }
     auto priorEntry=NR_BlendOriginal;
     NR_BlendOriginal=&TwTestBlendResume;
     const auto priorCommand=NR_BlendCommand.exchange(81);

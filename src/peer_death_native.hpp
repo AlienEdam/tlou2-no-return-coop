@@ -96,6 +96,26 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
         guest_combat::VerifiedDeathBody(base,id,blowKey.victim):0;
     namespace fp=finisher_presentation;
     const fp::Key presentationKey{blowKey.scope,blowKey.target,row.key.book,subject.handle.generation};
+    if(!initial.host&&infected&&target.Same()){
+        const auto successor=victim_roots::grabSuccessor.load();
+        const auto now=GetTickCount64();
+        if(successor.Same(version,row.key,peer,subject)&&(successor.Waiting(now)||successor.Playing(now))){
+            bool meleeContact=false;
+            {
+                std::lock_guard guard(lethal_contacts::lock);
+                if(row.slot<lethal_contacts::slots.size()){
+                    const auto& hit=lethal_contacts::slots[row.slot];
+                    meleeContact=hit.key==blowKey&&hit.serial&&!hit.ambiguous&&!hit.issued&&fp::Melee(hit.hit.cause);
+                }
+            }
+            if(meleeContact){
+                const auto phase=successor.clip?bystander::clips::Script{base,context}.CurrentPhase(id,successor.clip):std::nullopt;
+                if(successor.HoldDeath(now,meleeContact,phase)){
+                    ej::DeathAttempt wait{};wait.held=true;wait.recheckBeforeDamage=true;return wait;
+                }
+            }
+        }
+    }
     fp::Entry copied{};
     if(fp::ownsDeath&&infected&&ordinary&&target.Same()){
         hits::Blow contact{};std::uint64_t contactSerial{};

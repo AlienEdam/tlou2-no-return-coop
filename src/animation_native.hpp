@@ -202,6 +202,35 @@ inline bool ReadJoints(const Layout& b,Joint* joints,Getter get,unsigned* built=
         return true;
     }__except(NR_FREEZE_FILTER(42, EXCEPTION_EXECUTE_HANDLER)){return false;}
 }
+// A completed body draw has valid locals even if stock has not requested
+// every model joint. Copy locals once, and rebuild under the live root only
+// on a hold. The normal path avoids evaluating additional joints.
+struct DrawnLocals {
+    std::array<Bone,MaxBones> bones{};
+    unsigned count{};
+    bool Capture(const Layout& b){
+        count=0;
+        if(!b.rig.core||b.rig.core>bones.size()||
+           !mem::ReadBytes(b.locals,bones.data(),b.rig.core*sizeof(Bone)))return false;
+        count=b.rig.core;return true;
+    }
+    bool Restore(const Layout& b,Getter world){
+        if(!count||b.rig.core!=count||b.rig.total<count||b.rig.total>MaxBones)return false;
+        for(unsigned i=0;i<count;++i){
+            auto& bone=bones[i];bone[3]=0;bone[11]=1;
+            Joint check{};check.local=bone;check.model[15]=1;
+            if(!Valid(check))return false;
+        }
+        __try{
+            std::memcpy(reinterpret_cast<void*>(b.locals),bones.data(),count*sizeof(Bone));
+            const auto bytes=((b.rig.total+63u)/64u)*sizeof(std::uint64_t);
+            std::memset(reinterpret_cast<void*>(b.modelMask),0,bytes);
+            std::memset(reinterpret_cast<void*>(b.worldMask),0,bytes);
+            for(unsigned i=0;i<count;++i)world(reinterpret_cast<void*>(b.instance+0x40),i);
+            return true;
+        }__except(NR_FREEZE_FILTER(43, EXCEPTION_EXECUTE_HANDLER)){return false;}
+    }
+};
 inline bool WriteJoints(const Layout& b,const Joint* joints,Getter world,NativeWorld* produced=nullptr,bool* complete=nullptr){
     bool recorded=produced&&b.worlds;
     __try{

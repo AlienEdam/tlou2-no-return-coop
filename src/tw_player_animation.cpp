@@ -403,7 +403,20 @@ void ServeFaceStreams(const std::filesystem::path& gameDir,std::stop_token stop)
 std::string BodyStreamStatus(){
     std::ostringstream out;
     out<<"{\"requests\":"<<body_stream::requests.load()<<",\"ready\":"<<body_stream::ready.load()
-       <<",\"failed\":"<<body_stream::failed.load()<<",\"exactLookups\":"<<body_stream::hits.load()<<'}';
+       <<",\"failed\":"<<body_stream::failed.load()<<",\"exactLookups\":"<<body_stream::hits.load()<<",\"streams\":[";
+    decltype(body_stream::slots) rows;
+    {std::lock_guard lock(body_stream::mutex);rows=body_stream::slots;}
+    bool first=true;
+    for(const auto& row:rows){
+        if(!row.request.parent)break;
+        if(!first)out<<',';
+        first=false;
+        out<<"{\"parent\":\""<<std::hex<<row.request.parent<<std::dec<<"\",\"bank\":"<<std::quoted(row.request.bank)
+           <<",\"source\":"<<row.request.source<<",\"hierarchy\":"<<row.request.hierarchy
+           <<",\"requestTick\":"<<row.requestedAt<<",\"finishedTick\":"<<row.finishedAt
+           <<",\"result\":"<<std::quoted(row.result)<<'}';
+    }
+    out<<"]}";
     return out.str();
 }
 std::string FaceStreamStatus(){
@@ -858,7 +871,7 @@ static uintptr_t CreateBaseFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
     if(!Current())return original(ac,ctx,list);
     if(sharedStanding)++grabSharedReplay;
     return TwCreateAnimCmds(original,ac,ctx,list,sharedStanding?&demand:nullptr,handle,
-        handle?publishedGeneration[1].load():0,handle?applied.load():0,false,remote?&misses:nullptr);
+        handle?publishedGeneration[1].load():0,handle?applied.load():0,false,remote?&misses:nullptr,handle?DrawFrame():0);
 }
 static coop_revive_play::performers::DrawingLease authoredRemote;
 bool ExclusiveFrame(uintptr_t actor){

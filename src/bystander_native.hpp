@@ -431,7 +431,19 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
     }
     if(playerWire&&signedPair!=actors)playerWire=0;
     if(!wantsReference&&hostFinish&&!terminalTracks&&!playerWire){EndSource(game,scope,now);return;}
-    if(!pd::PlayerBound(actors,0,link,scope,now)){
+    // Stock posts zero HP on the same tick as the reversal. The host can
+    // still measure the original, registered victim during the dying clip.
+    const auto captureBound=[&](Id at){
+        if(!terminalTracks)return pd::PlayerBound(actors,0,link,scope,at);
+        const auto view=pd::PlayerIdentityBinding(actors,0,link,scope,at);
+        if(!view.key)return false;
+        if(view.alive&&view.peerAlive)return true;
+        const auto reversal=vr::ownerReversal.load();
+        return view.killed&&reversal.scope==scope&&reversal.move==player->name&&
+            reversal.at<=at&&at-reversal.at<=4000&&reversal.pair.enemy==actors.enemy&&
+            reversal.pair.peer==actors.peer&&reversal.pair.attacker==enemy&&reversal.pair.defender==physical;
+    };
+    if(!captureBound(now)){
         if(link.host){
             const unsigned role=first?0u:1u;
             NoteCaptureGate({scope,player->name,player->generation,playerWire,other,role,
@@ -554,7 +566,7 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
     }
     const bool promoted=!change&&!wasReady&&stage.solved;
     if(promoted)stage.stage=f.sequence;
-    if(!pd::PlayerBound(actors,0,link,scope,GetTickCount64())||pd::StageController(physical,body)!=player||
+    if(!captureBound(GetTickCount64())||pd::StageController(physical,body)!=player||
        pd::StageController(enemy,infected)!=observedEnemy||(player->instance&&tw_player_dodge_root::CurrentDefinition(*player)!=def)||
        (pairedEnemy&&(!pd::PairRoles(*player,ordered)||!pd::PairRoles(*otherAction,ordered)||
         tw_player_dodge_root::CurrentDefinition(*otherAction)!=enemyDef)))return;
@@ -610,7 +622,7 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
         NoteCaptureGate({scope,player->name,player->generation,playerWire,other,role,"opening lacks measured roles"},*player,now);
         return;
     }
-    if(!pd::PlayerBound(actors,0,link,scope,GetTickCount64())||pd::StageController(physical,body)!=player||
+    if(!captureBound(GetTickCount64())||pd::StageController(physical,body)!=player||
        pd::StageController(enemy,infected)!=observedEnemy)return;
     source.lastPlaced=lastPlaced;source.definitionClips={playerClip,authoredOther};
     ownerBodies[0]=body;ownerBodies[1]=infected;
@@ -1071,11 +1083,50 @@ inline void ObserveClickerStrike(const clips::Script& game,const nr_enemy::Link&
 }
 #include "pair_reference_playback.inl"
 #include "finisher_victim_native.inl"
+// The attacker already travels in the TW player stream. A reversed grab
+// needs the signed victim layer even after the host has credited the kill.
+inline bool ObserveGrabSuccessor(const clips::Script& game,const nr_enemy::Link& link,Id scope,Id now,const Received& row){
+    const auto& f=row.frame;const auto& s=f.move;
+    if(link.host||s.victim!=1||!terminal_tracks::Matches(s.clips)||!s.ticket.allocation||
+       (!s.ticket.generation[0]||!s.ticket.generation[1])||!melee::playerDodges.SupportsPlayerLayer(scope))return false;
+    auto saved=vr::grabSuccessor.load();
+    if(saved.scope!=scope||saved.enemy.id!=s.target.guest||saved.peer!=s.target.host||
+       saved.enemy.spawner!=s.target.spawner||saved.enemy.occurrence!=s.target.occurrence)return false;
+    if(saved.action)return saved.action==s.action&&saved.clip==s.clips[1];
+    if(f.released||!saved.Waiting(now)||!FreshRunner(row,now)||!f.playerLayer.Valid())return false;
+    const auto view=enemies::FindLocal(s.target.guest);
+    const auto body=mem::Resolve(saved.victim.handle);
+    const auto copyBody=mem::Player(1);const auto copy=guest_combat::Identify(copyBody);
+    const Pair pair{view.key,view.peerId,copy,saved.victim,copyBody,body};
+    const auto currentLife=[&]{
+        const auto v=pd::PlayerIdentityBinding(pair,1,link,scope,GetTickCount64());
+        if(!saved.Same(scope,v.key,v.peerId,pair.defender)||!v.alive||v.killed||
+           !r20_off_guard::Infected(body)||!pair.defender.Matches(body))return false;
+        const auto local=mem::Player(0);
+        const auto physical=pd::StageController(guest_combat::Identify(local),local);
+        const auto enemy=pd::StageController(pair.defender,body);
+        return physical&&enemy&&!InP1Fight(pair,*physical,*enemy);
+    };
+    if(!currentLife())return false;
+    const auto seconds=game.Seconds(saved.victim.id,s.clips[1]);
+    const auto elapsed=Clock(row,now);
+    if(!Duration(seconds)||!std::isfinite(elapsed)||elapsed<0||elapsed>=seconds)return false;
+    const float phase=elapsed/seconds;
+    const auto already=game.CurrentPhase(saved.victim.id,s.clips[1]);
+    auto next=saved;
+    if(!next.Start(now,s.action,s.clips[1],seconds,phase,already,[&]{
+        return game.PlayLayer(saved.victim.id,s.clips[1],s.solved?&s.reference:nullptr,phase,.05f,currentLife);
+    }))return false;
+    if(!vr::grabSuccessor.compare_exchange_strong(saved,next))return false;
+    Journal(now,f,already?"registered victim layer active":"signed grab successor victim started",elapsed,0,Traced(pair));
+    return true;
+}
 inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scope,Id now,Received row){
     auto& f=row.frame;auto& s=f.move;
     if(watchRunnerFinish)watchRunnerFinish(game.context,link,scope,now,f,false);
     ObserveClickerStrike(game,link,scope,now,f);
     if(rescuePresenting&&rescuePresenting(scope,s.target))return;
+    if(ObserveGrabSuccessor(game,link,scope,now,row))return;
     const auto ownership=engaged::state.Find(scope,link.host,link.host?s.target.host:s.target.guest,now);
     if(!ownership.hold&&ownership.terminal&&ownership.ownerHost==link.host&&
        ownership.target==hits::Target{s.target.spawner,s.target.occurrence,s.target.guest,s.target.host}){

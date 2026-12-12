@@ -155,7 +155,11 @@ inline void Run(){
         std::copy(std::begin(name),std::end(name),r.name.begin());
         r.parent=stream::archive::StringId(name);r.bank="anim-melee-fixture";r.source=17;r.hierarchy=23;
         const auto child=stream::Extend(r.parent,"-chunk-1");
-        auto image=stream::Load(fixture,r);
+        const char* result{};
+        auto absent=r;absent.bank="anim-melee-absent";
+        Check(!stream::Load(fixture,absent,&result)&&std::string_view(result)=="member lookup","missing stream names its failed archive gate");
+        auto image=stream::Load(fixture,r,&result);
+        Check(image&&std::string_view(result)=="ready","worker reports a fully validated stream");
         Check(image&&image->clips.size()==1&&stream::archive::Find(image->clips,child),"numbered archive resolves exact child");
         const auto* art=image->data.get()+image->clips.front().descriptor;
         Check(stream::archive::Read<std::uint64_t>(art+0x18)==child&&

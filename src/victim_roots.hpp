@@ -28,6 +28,33 @@ struct Pair {
     std::uintptr_t attackerBody{},defenderBody{};
     bool operator==(const Pair&)const=default;
 };
+// A signed standing grab can end when the player reverses the two roles.
+struct GrabSuccessor {
+    Id scope{},episode{},ended{},action{},clip{},deadline{};
+    nr_enemy::Key enemy{};
+    Id peer{};
+    guest_combat::Actor victim{};
+    bool Same(Id s,const nr_enemy::Key& key,Id remote,const guest_combat::Actor& actor)const{
+        return s&&scope==s&&enemy==key&&peer==remote&&victim==actor;
+    }
+    bool Waiting(Id now)const{return ended&&now>=ended&&now-ended<500&&!action;}
+    bool Playing(Id now)const{return action&&ended<=now&&now<deadline;}
+    bool HoldDeath(Id now,bool sameMeleeContact,std::optional<float> phase)const{
+        return sameMeleeContact&&(Waiting(now)||(Playing(now)&&(!phase||*phase<1.f)));
+    }
+    template<class Submit> bool Start(Id now,Id next,Id victimClip,float seconds,float phase,
+                                      std::optional<float> currentPhase,Submit submit){
+        if(!Waiting(now)||!next||!victimClip||!std::isfinite(seconds)||seconds<=0||seconds>30||
+           !std::isfinite(phase)||phase<0||phase>=1)return false;
+        const float shown=currentPhase.value_or(phase);
+        if(!std::isfinite(shown)||shown<0||shown>=1||(!currentPhase&&!submit()))return false;
+        action=next;clip=victimClip;deadline=now+static_cast<Id>(1000.f*seconds*(1.f-shown))+100;
+        return true;
+    }
+};
+inline std::atomic<GrabSuccessor> grabSuccessor{};
+struct OwnerReversal { Id scope{},at{},move{};Pair pair{}; };
+inline std::atomic<OwnerReversal> ownerReversal{};
 inline bool SameEnemy(const Move& move,const nr_enemy::View& v,bool host){
     return v.key&&v.paired&&v.alive&&v.peerAlive&&!v.friendly&&move.spawner==v.key.spawner&&move.ordinal==v.key.occurrence&&
         (host?move.hostId:move.guestId)==v.key.id&&(host?move.guestId:move.hostId)==v.peerId;
