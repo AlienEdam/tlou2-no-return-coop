@@ -22,6 +22,9 @@ inline bool PerformerClip(const Pair& pair,std::uintptr_t def,unsigned role,Id& 
 inline bool SignedHumanTarget(std::uintptr_t body,Id scope){
     return body&&scope&&enemy_animation::Family(body)==2&&melee::victimRoots.SupportsHumanMelee(scope);
 }
+inline bool DebitFinisherTarget(std::uintptr_t body,bool host,Id scope){
+    return r20_off_guard::Infected(body)||(host&&SignedHumanTarget(body,scope));
+}
 inline bool SignedPerformerTarget(std::uintptr_t body,Id scope){
     return r20_off_guard::Infected(body)||(scope&&SignedHumanTarget(body,scope)&&melee::victimRoots.SupportsHumanPairs(scope));
 }

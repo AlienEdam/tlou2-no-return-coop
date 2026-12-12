@@ -5,7 +5,156 @@
 namespace human_melee_replication_tests {
 using namespace contact_frame_tests;
 
+inline void NegotiateHumanPair(Id scope,Id now){
+    auto host=r42_root_tests::Link(true,now),guest=r42_root_tests::Link(false,now);
+    melee::Messages peer(true);
+    auto sign=[](auto bytes){return ej::Hmac(r41_wound_tests::PairKey(),bytes);};
+    auto verify=[&](auto bytes,auto tag){const auto h=sign(bytes);return std::equal(tag.begin(),tag.end(),h.begin(),h.end());};
+    auto toGuest=[&](auto bytes){return peer.Receive(bytes,guest,scope,now,verify);};
+    auto toHost=[&](auto bytes){return melee::victimRoots.Receive(bytes,host,scope,now,verify);};
+    melee::victimRoots.Send(host,scope,now,sign,toGuest,true,true,true,true,false,true,true,true,true,true);
+    peer.Send(guest,scope,now,sign,toHost,true,true,true,true,false,true,true,true,true,true);
+}
+
+inline void DebitFinishers(){
+    Fixture f;
+    NativeLease lease(f,true);
+    const auto body=Address(f.enemy);
+    using standalone::enemy_animation::game;
+    Put(body,game+0x2b9c020);
+    constexpr Id scope=430, now=1000;
+    NegotiateHumanPair(scope,now);
+    vr::OpeningAction descriptor{};
+    descriptor.definition=Address(f.definition);
+    descriptor.actors[0]=f.replica.handle;
+    descriptor.actors[1]=f.enemyHandle;
+    const Id move=6488330324074730224ULL;
+    f.definition[0]=move;
+    Require(!standalone::r20_off_guard::Infected(body)&&!vr::ReadDescriptor(&descriptor,true).a,
+        "old target and descriptor checks refused the recorded human finisher");
+    struct Row { Id wire,episode,target;bool ended; };
+    // Six class refusals in the archived host journal. Two are ENDs.
+    for(const Row row : std::array<Row,6>{{
+        {1,1,4597218835118132888ULL,false},{2,1,4597218835118132888ULL,true},
+        {3,3,7818795254180099464ULL,false},{4,3,7818795254180099464ULL,true},
+        {5,5,4597219934629761099ULL,false},{7,7,6756684057875337227ULL,false}}}){
+        melee::Move m{};m.name=move;m.spawner=1;m.episode=row.episode;m.serial=row.wire;
+        m.hostId=m.guestId=row.target;m.witnessedPair=true;m.ended=row.ended;
+        Require(melee::ValidPlayerMelee(m)&&melee::DebitFinisher(m)&&pd::DebitFinisherTarget(body,true,scope),
+            "signed human finisher reaches normal stage or END processing");
+        if(!m.ended){
+            const auto selected=vr::ReadDescriptor(&descriptor,true,m.name);
+            Require(selected.name==m.name&&selected.a==f.actor&&selected.b==body,
+                "stock selection names the signed move, attacker and human victim");
+        }
+    }
+    Require(!pd::DebitFinisherTarget(body,false,scope)&&!pd::DebitFinisherTarget(body,true,scope+1)&&
+        !pd::DebitFinisherTarget(0,true,scope)&&!vr::ReadDescriptor(&descriptor,true,move+1).a,
+        "wrong seat, scope, missing body or different move refused");
+    Put(body,std::uintptr_t{1});
+    Require(!pd::DebitFinisherTarget(body,true,scope),"unclassified target refused");
+    std::cout<<"PASS r430 human debit finisher replay: four openings and two ends pass the target check\n";
+}
+
+// Read signed role words, controller occupancy, owner agreement and the two body
+// positions from the offline reader. Count admission separately from native starts.
+inline void PairFrameArchive(const char* path){
+    std::ifstream input(path);Require(input.good(),"human pair replay file");
+    Fixture f;NativeLease lease(f,true);
+    const auto enemy=Address(f.enemy),partner=f.actor,physical=Address(f.physical.object);
+    constexpr Id scope=432,now=1000;
+    NegotiateHumanPair(scope,now);
+    unsigned call{},rows{},frames{},reachable{},before{};
+    Id move{},playerClip{},enemyClip{},enemyMove{},generations{},playerAction{},enemyAction{},physicalAction{};
+    float ownerMetres{},ownerDegrees{},relativeMetres{},relativeDegrees{};
+    while(input>>call>>move>>playerClip>>enemyClip>>enemyMove>>generations>>playerAction>>enemyAction>>physicalAction
+               >>ownerMetres>>ownerDegrees>>relativeMetres>>relativeDegrees){
+        Frames bodies{};bodies.primary.rotation[3]=bodies.secondary.rotation[3]=1;
+        for(auto* pose:{&bodies.primary,&bodies.secondary})for(auto& xyz:pose->position)input>>xyz;
+        Require(bool(input),"complete archived body positions");
+        melee::Move m{};m.name=move;m.witnessedPair=true;
+        m.performers=melee::NativePair{{move,playerClip,static_cast<std::uint32_t>(generations),0},
+            {enemyMove,enemyClip,static_cast<std::uint32_t>(generations>>32),1}};
+        pd::StageSample s{};s.rolesVerified=true;s.decision.branch=pd::StageBranch::C;
+        s.reads.copy={playerAction,0,0,true};s.reads.enemy={enemyAction,0,0,true};s.reads.local={physicalAction,0,0,true};
+        standalone::paired_body::Correction c{};c.outcome="infected-side mismatch";c.ownerSourceUs=1;c.comparisonTickMs=1;
+        c.ownerMetres=ownerMetres;c.ownerDegrees=ownerDegrees;
+        const bool admitted=pd::HumanVictimFrame(m,s,c);
+        SetPose(partner+0x100,bodies.primary);SetPose(enemy+0x100,bodies.secondary);
+        std::optional<Frames> prepared;
+        const bool inReach=frame::PrepareContactReach(partner,enemy,physical,nullptr,prepared);
+        namespace body=standalone::paired_body;
+        pd::Replay request{lease.link,scope,m};
+        request.unified=request.opensPlacement=true;request.receivedAt=now;
+        request.move.partnerRelative=body::Anchor{};
+        request.move.serial=request.move.episode=1;
+        request.pair.attackerBody=partner;request.pair.defenderBody=enemy;
+        request.placement=&c;
+        // Reconstruct the two measured error magnitudes. The old archive already
+        // records that ContactMatches failed. No native selector is simulated.
+        const auto preview=[&]{
+            body::Plan plan{};plan.kind=body::Placement::InPlace;
+            plan.before={ {bodies.primary.position[0],bodies.primary.position[1],bodies.primary.position[2],1},{0,0,0,1} };
+            plan.infected={ {bodies.secondary.position[0],bodies.secondary.position[1],bodies.secondary.position[2],1},{0,0,0,1} };
+            plan.target=plan.before;plan.target.position[0]+=relativeMetres;
+            const float half=relativeDegrees*.00872664626f;
+            plan.target.rotation={0,std::sin(half),0,std::cos(half)};
+            c.outcome="infected-side mismatch";
+            return plan;
+        };
+        const auto check=[&]{
+            return pd::PreviewStage(request,{},s,now,preview,pd::StageReach).decision.branch==pd::StageBranch::C;
+        };
+        // Disable the negotiated route for the before decision, on the same fixture.
+        Put(enemy,std::uintptr_t{1});before+=check();
+        Put(enemy,standalone::enemy_animation::game+0x2b9c020);
+        const bool ready=check();
+        Require(ready==(admitted&&inReach),"archive reaches ordinary stock start only on eligible live pairs");
+        if(ready&&!reachable){
+            for(bool bothBound:{false,true}){
+                pd::Mirror mirror{};pd::Waiting pending{};
+                pending.arrival=now;pending.move=request.move;pending.link=request.link;
+                pd::Action returned{701,move,{},7};
+                unsigned submissions{},placements{};
+                const auto inspect=[&](const pd::Action& active){
+                    if(!active.instance)return pd::PreviewStage(request,mirror,s,now,preview,pd::StageReach);
+                    // Stock can shift either root on start. Even a new placement proposal
+                    // at readback must not reseat an attacker admitted in its owner's frame.
+                    request.placementPlan.kind=body::Placement::Proposed;
+                    request.placementPlan.ownerFrame=false;
+                    auto post=s;
+                    if(bothBound){post.decision.branch=pd::StageBranch::A;post.playing=post.player=post.enemy=active;}
+                    return post;
+                };
+                const auto result=pd::PlaySignedStage(mirror,pending,request,inspect,
+                    [&](const pd::Action&){++submissions;return pd::vr::Submission{returned,false};},
+                    [&]{return now;},[](const auto&){},[&](auto&,const auto&){++placements;});
+                Require(submissions==1&&!placements&&
+                    (bothBound?mirror.lastSignedPlayback==request.move.serial:result==pd::Result::Wait),
+                    "one signed stock submission, exact readback required, no later placement");
+            }
+        }
+        std::cout<<"call "<<call<<" frame "<<admitted<<" receiptReach "<<inReach<<" ready "<<ready<<"\n";
+        ++rows;frames+=admitted;reachable+=admitted&&inReach;
+        if(admitted){
+            auto busy=s;busy.physical.instance=1;
+            Require(!pd::HumanVictimFrame(m,busy,c),"local action protected");
+            busy=s;busy.enemy.instance=1;
+            Require(!pd::HumanVictimFrame(m,busy,c),"victim controller protected");
+            busy=s;busy.rolesVerified=false;
+            Require(!pd::HumanVictimFrame(m,busy,c),"unverified bindings protected");
+            auto reversed=m;reversed.performers->player.role=1;reversed.performers->infected.role=0;
+            Require(!pd::HumanVictimFrame(reversed,s,c),"reversed roles protected");
+            c.ownerSourceUs=0;Require(!pd::HumanVictimFrame(m,s,c),"missing owner sample protected");
+        }
+    }
+    Require(rows&&input.eof()&&!before,"archived alignment failures reproduced with earlier rule");
+    std::cout<<"PASS human victim frame replay: "<<frames<<"/"<<rows<<" pass frame gate, "<<reachable
+             <<" also in reach at receipt\n";
+}
+
 inline void Wire(){
+    DebitFinishers();
     auto guest=r42_root_tests::Link(false,1000),host=r42_root_tests::Link(true,1000);
     constexpr Id scope=17;
     melee::Messages tx(true),rx(true);

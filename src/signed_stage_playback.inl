@@ -362,6 +362,7 @@ inline Result PlaySignedStage(Mirror& play,Waiting& h,Replay& r,Sample sample,Su
             s.diagnosticRead?s.diagnostic.playerGeneration:s.player.generation,s.diagnosticRead?s.diagnostic.enemyGeneration:s.enemy.generation,reach.horizontal,reach.rise,reach.primaryToInfected,reach.secondaryToInfected,reach.partnerDistance,reach.physicalDistance});
     };
     journalSample();
+    const bool startedInOwnerFrame=r.placementPlan.ownerFrame;
     auto d=s.decision;
     const auto preserve=[&]{return terminal(d,"preserved",d.physicalRole?Result::Occupied:Result::Refused);};
     if(!signed_stage::InWindow(h.arrival,clock()))return expired();
@@ -429,7 +430,7 @@ inline Result PlaySignedStage(Mirror& play,Waiting& h,Replay& r,Sample sample,Su
     // From this point the stage has started. No selector, wait, refusal or
     // deadline check can undo this acceptance after the seat-one write.
     const auto result=AcceptSignedStage(play,r,s,h.submittedAs,now,h.submitted.startedAt);
-    if(r.placement&&r.opensPlacement&&!r.confirmInPlace)commit(r,s);
+    if(r.placement&&r.opensPlacement&&!r.confirmInPlace&&!startedInOwnerFrame)commit(r,s);
     if(PresentationFinisher(r.move)&&r.pair.attackerBody&&r.pair.defenderBody){
         if(finisher_draw::Start(DrawKey(r.scope,r.move,r.pair)))++finisher_draw::starts[r.link.host];
     }
