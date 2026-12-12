@@ -1143,15 +1143,15 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
             const bool refused=engaged::WasRefused(scope,s.ticket.playerWire,signedTarget);
             engaged::gateJournal.Note({scope,link.host?s.target.host:s.target.guest,now,ownership.through,
                 s.ticket.playerWire,"bystander",ownership.target!=signedTarget?"no matching window":
-                ownership.hold?"hold":ownership.ownerHost!=link.host?"engagement owner":
+                ownership.ownerHost!=link.host?"engagement owner":
                 refused?"signed stage refused":"no prior refusal",ownership.target?int(ownership.ownerHost):-1,int(!link.host)});
         }
     }
-    if(!f.released&&s.victim==1&&!ownership.hold&&ownership.ownerHost==link.host&&ownership.target==signedTarget&&
+    if(!f.released&&s.victim==1&&ownership.ownerHost==link.host&&ownership.target==signedTarget&&
        engaged::WasRefused(scope,s.ticket.playerWire,signedTarget))return;
     if(!f.released&&s.victim==1&&pd::SignedFinisher(s.move)){
         const auto& w=ownership;
-        if(w.target==signedTarget&&engaged::Suppress(w,!link.host,engaged::Input::Finisher,terminal_tracks::Matches(s.clips),false))return;
+        if(w.target==signedTarget&&engaged::Suppress(w,!link.host,engaged::Input::Finisher,terminal_tracks::Matches(s.clips)))return;
     }
     static Id lastPatientScope{};
     if(!f.released&&s.victim==0&&(coop_revive_target::active.load()||lastPatientScope==scope)){
@@ -1685,21 +1685,26 @@ inline bool ShooterBound(const clicker_reaction::Row& row,const guest_combat::Ac
         actor.Matches(row.body)&&mem::Player(0)!=row.body&&mem::Player(1)!=row.body;
 }
 // Twelve Weeks mhr_puppet_play_age uses an ordinary layer without a world locator.
+inline Id CurrentWoundBody(const guest_combat::Actor& victim){
+    const auto body=mem::Resolve(victim.handle);
+    return body&&body!=mem::Player(0)&&body!=mem::Player(1)&&victim.Matches(body)?body:0;
+}
 inline clicker_reaction::Playback PresentWound(const clips::Script& game,const nr_enemy::Link& link,Id scope,Id now,const clicker_reaction::Row& r){
     const auto localId=r.host?r.key.target.hostId:r.key.target.guestId;
     const auto peerId=r.host?r.key.target.guestId:r.key.target.hostId;
     const guest_combat::Actor victim{{r.slot,r.local.generation,0},localId};
+    const auto body=mem::Resolve(victim.handle);
     const auto bound=[&]{
         const auto v=enemies::book.TrialView(r.key.target.spawner,r.key.target.occurrence);
         return r.Receiver()&&link.host==r.host&&melee::SameRoute(link,scope,GetTickCount64())&&
             clicker_reaction::Eligible(r.key.target.spawner,r.settledBullet&&r.peer.firearmWitness)&&
             v.paired&&v.alive&&v.peerAlive&&!v.killed&&!v.peerKilled&&!v.friendly&&v.key.id==victim.id&&
-            v.peerId==peerId&&victim.Matches(r.body)&&mem::Player(0)!=r.body&&mem::Player(1)!=r.body;
+            v.peerId==peerId&&body&&CurrentWoundBody(victim)==body;
     };
     const auto control=[&]{
         const clicker_reaction::ControlRead changed{clicker_reaction::Control::TargetChanged};
         if(!bound())return changed;
-        const auto read=WoundControl(victim,r.body,r.settledBullet&&clicker_reaction::DirectionalStun(r.peer.symbol));
+        const auto read=WoundControl(victim,body,r.settledBullet&&clicker_reaction::DirectionalStun(r.peer.symbol));
         return bound()?read:changed;
     };
     auto play=clicker_reaction::PresentLayer(r,victim.id,now,static_cast<float>(tw_state::frames.oneWayMs.load()),game,bound,control,
@@ -1711,8 +1716,8 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
         if(view.slot<gunshot_draw::watches.size()){
             auto& slot=gunshot_draw::watches[view.slot];
             Id ac{};
-            if((play.state==P::Witness||play.state==P::Stock)&&bound()&&mem::Read(r.body+0x1b8,ac)&&ac){
-                gunshot_draw::Arm(view.slot,{r.key,scope,r.body,victim.id,r.slot,ac,r.peer.symbol,play.began,r.local.generation},now);
+            if((play.state==P::Witness||play.state==P::Stock)&&bound()&&mem::Read(body+0x1b8,ac)&&ac&&bound()){
+                gunshot_draw::Arm(view.slot,{r.key,scope,body,victim.id,r.slot,ac,r.peer.symbol,play.began,r.local.generation},now);
                 if(!play.offeredNative&&gunshot_draw::OfferNative(r,play,now)){
                     play.offeredNative=true;slot.nativeOpportunity.store(r.peerAt+clicker_reaction::StunSearch::windowMs);
                 }

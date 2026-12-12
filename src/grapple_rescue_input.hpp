@@ -108,15 +108,18 @@ struct Candidate {
         return helperRefusal;
     }
 };
-inline bool SyncDefinition(void* args,const Cast& cast,const Move& move){
-    const Id at=reinterpret_cast<Id>(args);Id def{},name{},module{},track{},clip{};
-    std::array<mem::Handle,4> slots{};
-    if(!at||!mem::Read(at,def)||!mem::Read(def,name)||name!=move.sync||!mem::Read(def+8,module)||
-       module!=Symbol("buddy-melee-struggle-saves")||!mem::Read(at+8,slots)||
-       !SameActor(slots[0],cast.actor[0].handle)||!SameActor(slots[1],cast.actor[2].handle)||
+inline bool SyncDefinition(Id def,const std::array<mem::Handle,4>& slots,mem::Handle helper,mem::Handle infected,const Move& move){
+    Id name{},module{},track{},clip{};
+    if(!def||!mem::Read(def,name)||name!=move.sync||!mem::Read(def+8,module)||
+       module!=Symbol("buddy-melee-struggle-saves")||!SameActor(slots[0],helper)||!SameActor(slots[1],infected)||
        slots[2].slot||slots[2].generation||slots[3].slot||slots[3].generation)return false;
     for(unsigned i=0;i<2;++i)if(!mem::Read(def+0x68+i*8,track)||!mem::Read(track+0x20,clip)||clip!=move.clips[i*2])return false;
     return true;
+}
+inline bool SyncDefinition(void* args,const Cast& cast,const Move& move){
+    const Id at=reinterpret_cast<Id>(args);Id def{};
+    std::array<mem::Handle,4> slots{};
+    return at&&mem::Read(at,def)&&mem::Read(at+8,slots)&&SyncDefinition(def,slots,cast.actor[0].handle,cast.actor[2].handle,move);
 }
 inline std::atomic<std::shared_ptr<const Candidate>> offered;
 using Vector=std::array<float,4>;

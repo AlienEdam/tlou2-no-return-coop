@@ -1,6 +1,8 @@
 #pragma once
 #include "engaged_interrupt.hpp"
 #include "terminal_tracks.hpp"
+#include "grapple_rescue_input.hpp"
+#include "infected_melee_draw.hpp"
 #include "player_shot_wire.hpp"
 
 namespace standalone::engaged {
@@ -8,7 +10,7 @@ namespace mem=native_join::native;
 struct Contact {
     Window window{};
     guest_combat::Actor enemy{};
-    bool attackerHost{},rescue{};
+    bool attackerHost{};
 };
 inline Contact Bind(Id body,mem::Handle source,Id now,GateSample* trace=nullptr){
     const Id scope=state.activeScope.load();
@@ -32,10 +34,25 @@ inline Contact Bind(Id body,mem::Handle source,Id now,GateSample* trace=nullptr)
     if(w.ownerHost==owner)return {};
     if(trace)trace->reason="generation or body identity";
     if(source.generation!=mem::Seat(seat).generation||enemy.id!=local)return {};
-    const auto held=mem::Seat(seat^1u);
-    const bool rescue=w.hold||r28_grab::VictimOwned(r28_grab::NativePhase(mem::game,body,enemy.handle.generation,
-        mem::Resolve(held),held.generation,seat^1u));
-    return {w,enemy,owner,rescue};
+    return {w,enemy,owner};
+}
+// A nested damage response has the helper's weapon identity, even during a
+// stock save. Require its actual two-role sync on both live controllers.
+inline bool BuddySaveSync(Id body,mem::Handle helper,const guest_combat::Actor& enemy){
+    const auto handle=infected_melee_draw::CurrentHandle(mem::game,body);
+    const auto instance=mem::Resolve(handle);
+    Id cached{},name{};
+    if(!instance||!mem::Read(instance+0xe90,cached)||!cached||!mem::Read(cached,name))return false;
+    const auto& moves=grapple_rescue::Moves;
+    const auto move=std::find_if(moves.begin(),moves.end(),[&](const auto& m){return m.sync==name;});
+    if(move==moves.end())return false;
+    victim_roots::Action action{instance,name};
+    std::array<mem::Handle,4> roles{};
+    if(!mem::Read(instance+0xd18,action.lineage)||tw_player_dodge_root::CurrentDefinition(action)!=cached||
+       !mem::Read(instance+0x1108,roles)||!grapple_rescue::SyncDefinition(cached,roles,helper,enemy.handle,*move))return false;
+    const auto active=tw_player_paired::detail::Observe(mem::game,mem::Resolve(helper),true);
+    return active.state==tw_player_paired::State::Paired&&active.action.live==instance&&active.action.generation==handle.generation&&
+        infected_melee_draw::CurrentHandle(mem::game,body)==handle&&enemy.Matches(body);
 }
 // This predicate only controls stock's reaction selection. HP, damage modifiers,
 // credit, victim death, and the stock lethal finisher run on their normal paths.
@@ -66,14 +83,17 @@ inline bool Reaction(Id controller,Id event){
        !mem::Read(event+8,source)||!mem::Read(event+0x40,amount)||!std::isfinite(amount)||amount<=0)return false;
     const auto c=Bind(body,source,now,trace?&sample:nullptr);
     if(!c.window.target){if(trace)gateJournal.Note(sample);return false;}
+    if(BuddySaveSync(body,source,c.enemy)){
+        if(trace){sample.reason="stock buddy save sync";gateJournal.Note(sample);}return false;
+    }
     Id component{};float hp{};
     if(!guest_combat::ReadHealth(mem::game,c.enemy,body,0,component,hp)){
         if(trace){sample.reason="health unavailable";gateJournal.Note(sample);}return false;
     }
     // Stock settles death independently of this local animation. A surviving
     // victim after an actual debit cannot be made lethal by the nominal amount.
-    const bool suppressed=Suppress(c.window,c.attackerHost,Input::Melee,hp<=0,c.rescue);
-    if(trace){sample.reason=suppressed?"suppressed":c.rescue?"rescue":hp<=0?"lethal":"passed";gateJournal.Note(sample);}
+    const bool suppressed=Suppress(c.window,c.attackerHost,Input::Melee,hp<=0);
+    if(trace){sample.reason=suppressed?"suppressed":hp<=0?"lethal":"passed";gateJournal.Note(sample);}
     return suppressed;
 }
 inline bool Selection(Id descriptor){
@@ -96,12 +116,14 @@ inline bool Selection(Id descriptor){
             GateSample sample{state.activeScope.load(),0,now,0,0,"native reaction commit","scope or identity"};
             const auto c=Bind(victim,actors[role^1u],now,trace?&sample:nullptr);
             bool blocked=false;
-            if(c.window.target){
+            if(c.window.target&&BuddySaveSync(victim,actors[role^1u],c.enemy)){
+                sample.reason="stock buddy save sync";
+            }else if(c.window.target){
                 Id component{};float hp{};
                 if(guest_combat::ReadHealth(mem::game,c.enemy,victim,0,component,hp)){
                     const bool lethal=terminal||c.window.terminal||hp<=0;
-                    blocked=Suppress(c.window,c.attackerHost,Input::Melee,lethal,c.rescue);
-                    sample.reason=blocked?"suppressed":c.rescue?"rescue":lethal?"lethal":"passed";
+                    blocked=Suppress(c.window,c.attackerHost,Input::Melee,lethal);
+                    sample.reason=blocked?"suppressed":lethal?"lethal":"passed";
                 }else sample.reason="health unavailable";
             }
             if(trace){sample.move=name;sample.blocked=int(blocked);gateJournal.Note(sample);}
@@ -115,10 +137,10 @@ inline bool Selection(Id descriptor){
     const bool trace=traceGates.load(std::memory_order_relaxed);
     GateSample sample{state.activeScope.load(),0,now,0,0,"native finisher commit","scope or identity"};
     const auto c=Bind(body,actors[0],now,trace?&sample:nullptr);
-    const bool blocked=Suppress(c.window,c.attackerHost,Input::Finisher,terminal,c.rescue);
+    const bool blocked=Suppress(c.window,c.attackerHost,Input::Finisher,terminal);
     if(trace){
         sample.move=name;sample.blocked=int(blocked);
-        if(c.window.target)sample.reason=blocked?"suppressed":c.rescue?"rescue":terminal?"lethal":"passed";
+        if(c.window.target)sample.reason=blocked?"suppressed":terminal?"lethal":"passed";
         gateJournal.Note(sample);
     }
     return blocked;

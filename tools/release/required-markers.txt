@@ -595,8 +595,8 @@ PASS r388 physical throwable quantities, absent handles and second holster assig
 PASS r388 signed Assault supply-drop rewards remain collectible by both physical seats
 PASS r389 invalid ground probe retains same-call origin operands independently of the velocity latch
 PASS r390 empty prepared attacker takes the stock missing-row branch in a paired continuation
-PASS r392 signed host engagement preserves damage, lethal finishers and rescue on both seats
-PASS r392 grabber shot by the other player retains the stock release on both seats
+PASS signed host engagement preserves damage and lethal finishers on both seats
+PASS opposing ordinary melee preserves a grab while excluded weapon reactions pass on both seats
 PASS r393 both patients use 20/15/10-second down windows
 PASS r394 refused spray records the frame predicates for the same physical hit
 PASS engaged reaction decisions identify the native gate and matched contact window
@@ -612,6 +612,6 @@ PASS r407 unbound stun presses retain fresh lives and stock finder predicates
 PASS r408 rescuer admission, stock open and wall contact, signed seats, blocked path, stale and released grabs and switch off
 PASS human victim-owned opening, phase and end use authenticated ordered clips and frames
 PASS remote player final blend preserves its input ancestry and samples only visible near-reference draws
-PASS opposing native flinch commits yield in either role while death and holds pass
+PASS opposing native flinch commits yield in either role during attacks and holds while lethal hits pass
 PASS ordinary infected share a buffered host pose and hold through a receipt gap
 PASS r424 contextual melee blend follows its authored nonmatch when the previous attacker role is absent
