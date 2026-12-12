@@ -245,15 +245,24 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
             if(occupied.state!=tw_player_paired::State::Ordinary){
                 failure=Refusal::SwingPartner;return Trial::Refused;
             }
-            if(!placement.Place(placement.placed,&placement.restore)){
-                journal.Note("rescue helper placement declined",runtimeScope,id);
-                failure=Refusal::Binding;return Trial::Refused;
-            }
-            Pose readback{};
-            if(!pd::ReadPlacementBody(c.body[0],readback)||
-               !pair_alignment::SamePlayerPose(readback,placement.placed,.0001f,.9999f)){
-                journal.Note("rescue helper placement readback differed",runtimeScope,id);
-                failure=Refusal::Binding;return Trial::Refused;
+            Pose hostEnemy{};
+            const bool natural=context.press->assist==Assist::Placed&&
+                pd::ReadPlacementBody(c.body[2],hostEnemy)&&ReplicaAtContact(placement.previous,placement.placed,hostEnemy);
+            if(natural)journal.Note("stock search at replicated helper contact",runtimeScope,id);
+            else {
+                if(!placement.Place(placement.placed,&placement.restore)){
+                    journal.Note("rescue helper placement declined",runtimeScope,id);
+                    failure=Refusal::Binding;return Trial::Refused;
+                }
+                Pose readback{};
+                const bool measured=pd::ReadPlacementBody(c.body[0],readback);
+                if(!measured||!pair_alignment::SamePlayerPose(readback,placement.placed,.0001f,.9999f)){
+                    RescueDraws poses{};
+                    poses[0].world=placement.placed;poses[1].world=placement.previous;poses[2].world=readback;
+                    journal.Note("rescue helper placement readback differed",runtimeScope,id,0,c.Ids(),c.Gens(),
+                                 measured?&poses:nullptr,measured?"signed, previous, measured":"locator unreadable");
+                    failure=Refusal::Binding;return Trial::Refused;
+                }
             }
         }
     }

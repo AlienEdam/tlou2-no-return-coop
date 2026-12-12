@@ -1,5 +1,6 @@
 #pragma once
 #include "bystander_pair.hpp"
+#include "pair_alignment.hpp"
 #include "lib/enemy/wire.hpp"
 #include "lib/enemy/pose_wire.hpp"
 #include <mutex>
@@ -210,6 +211,12 @@ inline Reach StockPressReach(const Pose& helper,const Pose& enemy){
     // Stock builds a look-at locator before checking the defender's facing.
     // TryStock places the reported pose and runs that predicate at commit.
     return Reach::Contact;
+}
+// The ordinary TW receiver has already placed this helper. A stock search
+// may use its actual locator when it agrees with the signed contact pose.
+inline bool ReplicaAtContact(const Pose& replica,const Pose& signedHelper,const Pose& enemy){
+    return pair_alignment::SamePlayerPose(replica,signedHelper,.10f*.10f,.98f)&&
+           StockPressReach(replica,enemy)==Reach::Contact;
 }
 inline Reach ApproachBand(const Pose& helper,const Pose& enemy){
     if(!bystander::ValidPose(helper)||!bystander::ValidPose(enemy))return Reach::Unmeasured;

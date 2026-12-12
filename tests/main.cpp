@@ -1155,6 +1155,11 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="terminal-results-checks"){
             r256_death_tests::Run();HudAndPartnerTravel();return 0;
         }
+        if(argc==2&&std::string_view(argv[1])=="revive-retry-checks"){
+            nr_enemy::Signer signer(encounter_join::Digest{});
+            const auto sign=[&](auto bytes){return signer.Mac(bytes);};
+            r256_revive_attempt_tests::Run(sign);r249_revive_transport_tests::Run(sign);return 0;
+        }
         if(argc==2&&std::string_view(argv[1])=="interaction-checks"){
             nr_enemy::Signer signer(encounter_join::Digest{});
             auto sign=[&](auto bytes){return signer.Mac(bytes);};
