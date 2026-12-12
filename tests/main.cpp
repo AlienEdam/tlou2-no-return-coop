@@ -962,6 +962,7 @@ void TestInfectedClipBanks();
 #include "stalker_combat.hpp"
 #include "stalker_chest.hpp"
 #include "terminal_handoffs.hpp"
+#include "partner_blend_trace.hpp"
 #include "finisher_draw_pass.hpp"
 #include "stalker_motion_chain.hpp"
 #include "runner_stage_placement.hpp"
@@ -1156,6 +1157,7 @@ int main(int argc,char** argv){
         }
         if(argc==2&&std::string_view(argv[1])=="rescue-approach-checks"){rescue_approach_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="host-rescue-checks"){grapple_rescue_tests::HostPress();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="partner-blend-inputs"){partner_blend_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="partner-package-checks"){partner_layer_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="partner-clip-checks"){partner_clip_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="hit-visual-checks"){r356_tests::Run();attached_wound_tests::Run();return 0;}
@@ -1451,6 +1453,7 @@ int main(int argc,char** argv){
     ordinary_gap_follow_tests::Run();
     enemy_motion_tests::Run();
     human_replication_tests::Run();
+    partner_blend_tests::Run();
     partner_layer_tests::Run();
     finisher_release_tests::Run();
     r68_shots::ServiceTests();

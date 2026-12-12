@@ -999,6 +999,7 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
     enemies::ReadRootLocatorOption(ini);
     coop_revive_health::downedNoTarget=GetPrivateProfileIntW(L"NoReturnStandalone",L"DownedNoTarget",1,ini)!=0;
     human_state::enabled.store(human_state::FromIni(ini),std::memory_order_relaxed);
+    partner_blend::enabled.store(option(L"TracePartnerBlendInputs")!=0);
     human_melee_trace::native::Configure(option(L"TraceHumanMelee")!=0);
     melee_trace::selectedFacing=[](const melee_trace::Call& call,melee_trace::U descriptor,melee_trace::U definition,melee_trace::U move){
         auto read=[](auto address,auto& result){return melee_trace::Argument(address,result);};

@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 namespace standalone::retail {
+inline constexpr std::uintptr_t PartnerBlendEntry=0x169b778;
 namespace inventory_diagnostic {
 inline constexpr std::uintptr_t SpawnEntityBinding=0x4118848,PickupFullBinding=0x41089b8;
 
