@@ -12,10 +12,10 @@ namespace standalone::host_motion {
 using Time=std::uint64_t; // microseconds on the receiving clock
 using Pose=nr_enemy::Pose;
 constexpr Time FreshUs=150000;
-enum class Phase { Missing, Fresh, Interpolated, Extrapolated, Expired };
+enum class Phase { Missing, Fresh, Interpolated, Extrapolated, Expired, Held };
 enum class Owner { Ordinary, Signed, Attached, Reaction, Dead, Physics, Identity, Space, Unknown };
 enum class Site { None, Setter, Navigation, Presenter, Matrix };
-inline constexpr const char* PhaseNames[]{"missing","fresh","interpolated","extrapolated","expired"};
+inline constexpr const char* PhaseNames[]{"missing","fresh","interpolated","extrapolated","expired","held"};
 inline constexpr const char* OwnerNames[]{"ordinary","signed","attached","reaction","dead","physics","identity","space","unverified"};
 inline constexpr const char* SiteNames[]{"unobserved","host body setter","host navigation","host presentation","host rig matrix"};
 using RefusalSink=void(*)(Time,Time,unsigned,Time,unsigned,unsigned,unsigned);
@@ -26,7 +26,7 @@ inline constexpr std::array EvidenceFields{"sequence","captureUs","receiveUs","a
 struct DrawEvidence {
     const char* owner{};const char* writer{};const char* phase{};
     std::array<Time,EvidenceFields.size()> fields{};
-    std::array<Time,5> phases{};
+    std::array<Time,std::size(PhaseNames)> phases{};
     std::array<float,3> proposed{},submitted{};
     std::array<float,4> proposedRotation{},submittedRotation{};bool haveProposal{},haveSubmission{};
     host_timing::Measurements timing{};
@@ -42,7 +42,7 @@ struct Choice {
     Time age{};
     Source upper{};Time lowerSequence{};
     std::uint32_t capture{};
-    bool Ready()const{return phase==Phase::Fresh||phase==Phase::Interpolated||phase==Phase::Extrapolated;}
+    bool Ready()const{return phase==Phase::Fresh||phase==Phase::Interpolated||phase==Phase::Extrapolated||phase==Phase::Held;}
 };
 inline Time Age(const Source& src,Time now){
     return src.age+(now>src.received?now-src.received:0);

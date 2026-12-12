@@ -611,3 +611,4 @@ PASS native finisher gate records the selected move and decision for either atta
 PASS r407 unbound stun presses retain fresh lives and stock finder predicates
 PASS r408 rescuer admission, stock open and wall contact, signed seats, blocked path, stale and released grabs and switch off
 PASS human victim-owned opening, phase and end use authenticated ordered clips and frames
+PASS ordinary infected share a buffered host pose and hold through a receipt gap

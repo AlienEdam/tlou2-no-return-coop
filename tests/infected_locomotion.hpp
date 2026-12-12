@@ -1,0 +1,61 @@
+#pragma once
+#include "host_motion_timing.hpp"
+
+namespace infected_locomotion_tests {
+namespace ht=standalone::host_timing;
+namespace hm=standalone::host_motion;
+using host_timing_tests::Check;
+using host_timing_tests::Source;
+inline void Controls(){
+    ht::Playback track;
+    hm::History history;
+    const unsigned stamp=0xffff0000u;
+    const auto put=[&](unsigned seq,hm::Time at,unsigned capture,float x){
+        auto s=Source(seq,at,capture,x);
+        if(history.Push(s)&&track.locomotion.Active())track.locomotion.Push(s);
+    };
+    const auto draw=[&](unsigned frame,hm::Time now){return track.SelectLocomotion(history,frame,now,now);};
+    put(1,1000000,stamp,0);Check(draw(1,1000000).Ready(),"seed ordinary host root");
+    put(2,1040000,stamp+40000,4);
+    auto c=draw(2,1090000);
+    Check(c.phase==hm::Phase::Interpolated&&c.capture==stamp+20000&&c.pose.position[0]==2,
+          "second pose starts a blend on arrival instead of holding through startup");
+    put(3,1100000,stamp+80000,8);
+    c=draw(3,1160000);
+    Check(c.capture==stamp+60000&&c.pose.position[0]==6,
+          "steady root and wrapped animation clock share the fixed 100 ms margin");
+    put(1,1170000,stamp,77);
+    Check(draw(4,1240000).pose.position[0]==8,"an older sequence cannot displace the host endpoint");
+    c=draw(5,1300000);
+    Check(c.phase==hm::Phase::Held&&c.pose.position[0]==8,"expired input holds the verified endpoint");
+    put(4,1310000,stamp+310000,9);
+    Check(draw(6,1310000).pose.position[0]==8,"late resumption starts at the held endpoint");
+    c=draw(7,1360000);Check(c.pose.position[0]==8.5f,"recovery blends across the available pair");
+    Check(!track.Confirm(history,c,7,stamp),"old animation endpoint cannot rewind ordinary root playback");
+    track.OwnerTookOver(true);
+    Check(!track.locomotion.Active()&&!draw(8,1600000).Ready(),"protected ownership revokes the track and stale data cannot rearm it");
+    track.Reset();Check(!track.locomotion.Active(),"life reset discards every knot");
+    std::puts("PASS ordinary infected share a buffered host pose and hold through a receipt gap");
+}
+inline void Replay(const char* input,const char* output){
+    std::ifstream in(input);std::ofstream out(output);out<<std::setprecision(10);
+    standalone::infected_locomotion::Stream stream;char op{};
+    while(in>>op){
+        if(op=='R'){stream.Clear();continue;}
+        hm::Time now{};in>>now;
+        if(op=='P'){
+            hm::Source s{};s.received=now;in>>s.sequence>>s.captured>>s.age;
+            for(auto& x:s.pose.position)in>>x;
+            stream.Push(s);
+        }else if(op=='D'){
+            const auto c=stream.Draw(now,now);
+            out<<int(c.Ready())<<' '<<c.capture<<' '<<hm::PhaseNames[static_cast<unsigned>(c.phase)];
+            for(auto x:c.pose.position)out<<' '<<x;
+            out<<'\n';
+        }else throw std::runtime_error("invalid locomotion replay operation");
+        Check(bool(in),"incomplete locomotion input");
+    }
+    Check(in.eof()&&out.good(),"complete locomotion replay");
+}
+}
+
