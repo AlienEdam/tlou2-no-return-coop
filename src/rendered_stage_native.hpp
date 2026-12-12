@@ -58,6 +58,13 @@ struct Command {Id scope{},id{},tick{},caller{};mem::Handle handle{};bool visibl
 inline std::mutex commandLock;
 inline std::array<Command,32> commands{};
 inline unsigned commandNext{};
+inline std::array<Command,64> humanCommands{};
+inline Command HumanVisibilityCommand(const nr_enemy::View& row,mem::Handle handle,Id scope){
+    std::unique_lock guard(commandLock,std::try_to_lock);
+    if(!guard)return {};
+    const auto& c=humanCommands[row.key.id%humanCommands.size()];
+    return c.scope==scope&&c.id==row.key.id&&c.handle==handle?c:Command{};
+}
 using VisibilitySample=infected_visibility::Sample;
 struct VisibilityEvent {
     VisibilitySample before{},after{};
@@ -170,7 +177,11 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
     d.actor={room,s.spawner,s.host?b.id:s.peer,s.host?s.peer:b.id,s.occurrence,h.generation,
              human?enemy_motion::Human:static_cast<unsigned>(infected_archetype::registry.Find(s.spawner)),s.host,actor,h.slot,b.rig,b.model};
     d.frame=s.frame;d.us=enemy_motion::Micros(tw_movement::NowMs());
-    if(human)d.humanDrawTick=now;
+    if(human){
+        d.humanDrawTick=now;d.humanViewMask=b.mask;d.humanActiveViews=b.views;d.humanObjectVisible=s.visible;
+        const auto command=HumanVisibilityCommand(row,h,b.scope);
+        d.humanVisibilityTick=command.tick;d.humanVisibilityCaller=command.caller;d.humanRequestedVisible=command.visible;
+    }
     std::optional<host_motion::Pose> drawnRoot;
     d.alive=s.living;d.visible=s.visible&&(b.mask&b.views);
     if(!human&&!s.living&&!d.visible&&paired_corpse::journal.MayWatch(b.rig)&&
@@ -311,7 +322,17 @@ using SetVisibleFn=void*(__fastcall*)(void*,std::uintptr_t,std::uint8_t);
 inline SetVisibleFn stockSetVisible{};
 inline void* __fastcall Visible(void* out,std::uintptr_t actor,std::uint8_t visible){
     const auto error=GetLastError();
-    if(!actor||!enemies::worldActive||!enemies::scopeVersion.load()||enemy_animation::Family(actor)!=1){
+    const auto family=actor&&enemies::worldActive&&enemies::scopeVersion.load()?enemy_animation::Family(actor):0;
+    if(family==2){
+        // Observe the native request. Human culling and show decisions remain stock.
+        const auto who=guest_combat::Identify(actor);const auto address=reinterpret_cast<Id>(_ReturnAddress());
+        const Id caller=address>=mem::game&&address-mem::game<0x4000000?address-mem::game:0;
+        if(who.id&&who.Matches(actor)){
+            std::unique_lock guard(commandLock,std::try_to_lock);
+            if(guard)humanCommands[who.id%humanCommands.size()]={enemies::scopeVersion.load(),who.id,GetTickCount64(),caller,who.handle,visible!=0};
+        }
+    }
+    if(family!=1){
         SetLastError(error);return stockSetVisible(out,actor,visible);
     }
     const auto who=guest_combat::Identify(actor);
@@ -391,9 +412,10 @@ inline bool SampleStage(const Request& req,Sample& out,mem::Handle evaluated){
     const auto npc=Resolve(target,id);
     if(evaluated.slot&&(evaluated!=target||!npc.actor))return false;
     if(npc.actor){
-        if(npc.actor==a||npc.actor==b||enemy_animation::Family(npc.actor)!=1)return false;
+        const auto family=enemy_animation::Family(npc.actor);
+        if(npc.actor==a||npc.actor==b||(family!=1&&family!=2))return false;
         // Partner attachment passes can witness a signed enemy before its next ordinary job.
-        ObserveVisibility(target,GetTickCount64(),true);
+        if(family==1)ObserveVisibility(target,GetTickCount64(),true);
         out.infected=Read(npc,id,s.scope);
     }
     const bool swingJob=s.infectedSwing&&evaluated.slot&&out.infected.pose.hasRig&&
@@ -703,7 +725,8 @@ inline void AfterJob(void* data){
     }
     if(!journal.Hot(now))return;
     const auto h=Job(data);const auto actor=mem::Resolve(h);
-    Id id{};if(!actor||enemy_animation::Family(actor)!=1||!mem::Read(actor+0xc0,id)||!id)return;
+    const auto family=actor?enemy_animation::Family(actor):0;
+    Id id{};if((family!=1&&family!=2)||!mem::Read(actor+0xc0,id)||!id)return;
     const bool host=enemy_animation::host.load();
     journal.Observe(enemies::scopeVersion.load(),now,Pass::Infected,[&](const Stage& s){return id==(host?s.host:s.guest);},
         [&](const auto& r,Sample& sample){return SampleStage(r,sample,h);});

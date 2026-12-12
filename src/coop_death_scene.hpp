@@ -78,7 +78,24 @@ inline bool Decode(Bytes b,Message& out){
     out=m;return true;
 }
 enum class Mode {Idle,Owner,Observer};
-struct Progress {Key key{};Mode mode{};Frame frame{};Id began{},received{},serial{};unsigned elapsed{};bool displayed{},posted{},peerDone{};};
+struct Progress {Key key{};Mode mode{};Frame frame{};Id began{},received{},serial{};unsigned elapsed{};bool displayed{},posted{},peerDone{};
+    Id postedAt{};};
+// A valid scene key is created only after the host commits the wipe. Drive the
+// stock results locally if the victim remains at the health floor. Observers
+// normally follow signed victim presentation. A lost presentation stream must
+// not strand either PC after both have already authenticated the host verdict.
+inline constexpr unsigned OwnerNotifyMs=1500,CommittedFallbackMs=OwnerNotifyMs+WaitForOwnerMs+1500;
+enum class ResultStep { Wait, Notify, Finish };
+inline ResultStep NextResult(const Progress& p,Id now){
+    if(p.mode==Mode::Idle||!p.key.Valid()||p.displayed||now<p.began||now-p.began>=MaximumMs)return ResultStep::Wait;
+    const bool fallback=now-p.began>=CommittedFallbackMs;
+    if(!p.posted){
+        const bool start=p.mode==Mode::Owner?now-p.began>=OwnerNotifyMs:p.peerDone||(p.frame.camera&&p.frame.body)||fallback;
+        return start?ResultStep::Notify:ResultStep::Wait;
+    }
+    const bool finish=p.mode==Mode::Owner?now>=p.postedAt&&now-p.postedAt>=WaitForOwnerMs:(p.peerDone||fallback);
+    return finish?ResultStep::Finish:ResultStep::Wait;
+}
 class Channel {
     mutable std::mutex mutex_;
     std::atomic<Mode> mode_{Mode::Idle};
@@ -119,12 +136,15 @@ public:
     bool Display(Id now){
         if(Active()==Mode::Idle)return true;
         std::lock_guard g(mutex_);
-        if(p_.mode==Mode::Observer&&!p_.peerDone&&!disconnected_&&now-p_.began<WaitForOwnerMs)return false;
+        if(p_.mode==Mode::Observer&&!p_.peerDone&&
+           (!p_.posted||NextResult(p_,now)!=ResultStep::Finish))return false;
         if(!p_.displayed){p_.displayed=true;lastSent_=0;ackThrough_=now+1500;}
         return true;
     }
-    void Posted(const Key& key){std::lock_guard g(mutex_);if(p_.key==key)p_.posted=true;}
-    bool Due(const Progress& p,Id now)const{return p.peerDone||now-p.began>=WaitForOwnerMs;}
+    void Posted(const Key& key,Id now){
+        std::lock_guard g(mutex_);
+        if(p_.key==key&&!p_.posted){p_.posted=true;p_.postedAt=now;}
+    }
     bool ProtectObserver(Id now)const{
         if(Active()!=Mode::Observer)return false;
         std::lock_guard g(mutex_);return p_.mode==Mode::Observer&&now>=p_.began&&now-p_.began<MaximumMs&&!p_.displayed;

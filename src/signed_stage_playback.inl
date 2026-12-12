@@ -48,7 +48,8 @@ inline bool LiveSignedDefender(void* context,const nr_enemy::Link& link,Id scope
        FinisherTargetKilled(context,p,link,scope)==false){v.peerAlive=true;v.peerKilled=false;}
     if(v.key!=p.enemy||!vr::SameEnemy(m,v,link.host))return false;
     const auto mapped=enemies::Resolve(context,v.key);
-    return ResolvedSignedDefender(p,m,link,v,mapped,mem::Player(0))&&r20_off_guard::Infected(p.defenderBody)&&
+    return ResolvedSignedDefender(p,m,link,v,mapped,mem::Player(0))&&
+           (r20_off_guard::Infected(p.defenderBody)||(link.host&&SignedHumanTarget(p.defenderBody,scope)))&&
            PlayerBound(p,1,link,scope,GetTickCount64(),&m,context);
 }
 inline bool VerifyStageRelocation(const Replay& r,Id arrival){

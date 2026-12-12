@@ -14,6 +14,7 @@ inline constexpr Id PlayerDied=encounter_start::Sid("player-died"),Displayed=enc
 inline constexpr unsigned GetAnim=0x187c7b0;
 inline thread_local bool notifying{};
 inline std::atomic<Id> deathStarts{},notifications{},observerFinishes{},capturedBodies{},playedBodies{},playedInfected{},fallbacks{};
+inline std::atomic<Id> ownerResultNotifications{},ownerResultFinishes{};
 inline bool Verify(std::uintptr_t base){return coop_death_camera::Verify(base)&&bystander::clips::Verify(base);}
 inline bool Install(std::uintptr_t base){return coop_death_camera::Install(base);}
 inline bool Event(Id name,Id now){
@@ -21,8 +22,12 @@ inline bool Event(Id name,Id now){
     if(mode==Mode::Idle)return true;
     if(name==Displayed)return channel.Display(now);
     if(name==PlayerDied){
-        if(mode==Mode::Owner)channel.OwnerReady();
-        if(mode==Mode::Observer&&notifying){const auto p=channel.State();channel.Posted(p.key);++notifications;}
+        if(mode==Mode::Owner||notifying){
+            const auto p=channel.State();
+            channel.Posted(p.key,now);
+            if(mode==Mode::Owner&&!notifying)channel.OwnerReady();
+            if(notifying){if(mode==Mode::Owner)++ownerResultNotifications;else ++notifications;}
+        }
     }
     return true;
 }
@@ -137,26 +142,39 @@ inline void Tick(void* vm,const coop_revive::View& v,Id now){
     if(mem::CurrentScene()!=native_join::Scene::Encounter||actors::departing||place.start&&place.start!=p.key.run){
         if(!p.displayed)channel.Retire();return;
     }
-    if(p.mode==Mode::Owner){
-        if(!p.displayed&&v.terminal&&key==p.key&&coop_revive_health::ReleaseTerminal(now,vm))channel.OwnerReady();
-        if(!p.displayed)Capture(p,vm,now);
-        return;
-    }
     if(p.displayed)return;
-    Observe(p,vm,now);
-    if(!p.posted&&(p.frame.camera&&p.frame.body||p.peerDone||now-p.began>=750)&&channel.CanRetry(now)){
-        channel.MarkRetry(now);
-        if(!p.frame.camera||!p.frame.body)++fallbacks;
-        Broadcast(vm,PlayerDied);
-        return;
+    if(p.mode==Mode::Owner){
+        const bool dead=v.terminal&&key==p.key&&coop_revive_health::ReleaseTerminal(now,vm);
+        if(dead)channel.OwnerReady();
+        Capture(p,vm,now);
+        // The stock kill can dispatch its events synchronously.
+        p=channel.State();
+        if(dead||!v.terminal||key!=p.key||!place.node||!place.sub||place.start!=key.run||
+           live.hostBoot!=key.hostBoot||live.joinBoot!=key.guestBoot||live.run!=key.run||live.encounter!=key.encounter)return;
+    }else Observe(p,vm,now);
+    const auto step=NextResult(p,now);
+    if(step==ResultStep::Wait||!channel.CanRetry(now))return;
+    if(p.mode==Mode::Owner){
+        // A failed native call can also mean unreadable or recycled seats.
+        // Only present the fallback for the same, positively living victim.
+        const auto current=coop_revive::channel.Inspect(now);
+        const auto health=coop_revive_health::Snapshot(current);
+        bool physicallyDead{};
+        if(!current.terminal||From(current)!=p.key||!health.binding||health.binding!=current.binding||
+           !coop_revive_health::SeatCurrent(health.physical,true)||
+           !coop_revive_health::Dead(health.physical,physicallyDead)||physicallyDead)return;
     }
-    if(p.posted&&channel.Due(p,now)&&channel.CanRetry(now)){
-        channel.MarkRetry(now);
-        if(Broadcast(vm,Displayed)&&channel.State().displayed)++observerFinishes;
+    channel.MarkRetry(now);
+    if(step==ResultStep::Notify){
+        if(p.mode==Mode::Observer&&(!p.frame.camera||!p.frame.body))++fallbacks;
+        Broadcast(vm,PlayerDied);
+    }else if(Broadcast(vm,Displayed)&&channel.State().displayed){
+        if(p.mode==Mode::Owner)++ownerResultFinishes;else ++observerFinishes;
     }
 }
 inline std::string Status(){
     std::ostringstream o;o<<"{\"scenes\":"<<deathStarts<<",\"observerNotifications\":"<<notifications
+        <<",\"ownerResultNotifications\":"<<ownerResultNotifications<<",\"ownerResultFinishes\":"<<ownerResultFinishes
         <<",\"observerFinishes\":"<<observerFinishes<<",\"ownerBodySamples\":"<<capturedBodies<<",\"observerBodyFrames\":"<<playedBodies
         <<",\"observerInfectedFrames\":"<<playedInfected<<",\"cameraCaptures\":"<<coop_death_camera::captured
         <<",\"cameraWrites\":"<<coop_death_camera::applied<<",\"lensWrites\":"<<coop_death_camera::lensApplied

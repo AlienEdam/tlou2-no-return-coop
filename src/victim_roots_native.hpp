@@ -14,6 +14,7 @@
 #include "bystander_lease.hpp"
 #include "melee_getter.hpp"
 #include "human_melee_hooks.hpp"
+#include "human_state_native.hpp"
 #include "coop_revive_target.hpp"
 
 namespace standalone::victim_roots {
@@ -21,6 +22,11 @@ namespace mem=native_join::native;
 inline bool RoleClip(std::uintptr_t def,unsigned role,std::uint64_t& clip){
     std::uintptr_t track{};
     return def&&role<2&&mem::Read(def+0x68+role*8,track)&&track&&mem::Read(track+0x20,clip)&&clip;
+}
+inline bool HumanRoleClip(std::uintptr_t def,unsigned role,std::uint64_t& clip){
+    std::uintptr_t track{};
+    return human_melee_trace::RoleTrack(def,role,[](auto at,auto& value){return mem::Read(at,value);},track)&&
+           track&&mem::Read(track+0x20,clip)&&clip;
 }
 namespace melee=r97_melee;
 using Pin=encounter_start_pin::Target;
@@ -385,13 +391,27 @@ inline void CheckPhysicalCommit(std::uintptr_t instance){
     if(SameHandle(roles[0],physical))bystander::PhysicalTakes(mem::Resolve(roles[1]),instance,physical);
     if(SameHandle(roles[1],physical))bystander::PhysicalTakes(mem::Resolve(roles[0]),instance,physical);
 }
-inline bool HumanOwnsAttack(const Pair& pair,std::uintptr_t instance){
-    std::uintptr_t agent{},data{},controller{},table{},getter{};mem::Handle current{};
-    return enemy_animation::Family(pair.attackerBody)==2&&pair.attacker.Matches(pair.attackerBody)&&
-        mem::Read(pair.attackerBody+0x1bc8,agent)&&agent&&mem::Read(agent+8,data)&&data&&
-        mem::Read(data+0x28,controller)&&controller&&mem::Read(controller,table)&&
-        mem::Read(table+0xe8,getter)&&getter==mem::game+melee_getter::NpcControllerAction&&
-        mem::Read(controller+0x18,current)&&mem::Resolve(current)==instance&&pair.attacker.Matches(pair.attackerBody);
+// Use the same controller slot for admission, owner polling and host playback readback.
+inline std::optional<Action> HumanController(const guest_combat::Actor& actor,std::uintptr_t body){
+    std::uintptr_t agent{},data{},controller{},table{},getter{};mem::Handle current{},again{};
+    if(!actor.Matches(body)||enemy_animation::Family(body)!=2||
+       !mem::Read(body+0x1bc8,agent)||!agent||!mem::Read(agent+8,data)||!data||
+       !mem::Read(data+0x28,controller)||!controller||!mem::Read(controller,table)||
+       !mem::Read(table+0xe8,getter)||getter!=mem::game+melee_getter::NpcControllerAction||
+       !mem::Read(controller+0x18,current))return {};
+    Action action{};
+    if(current.slot||current.generation){
+        const auto instance=mem::Resolve(current);
+        const auto name=instance?human_state::native::CachedName(instance):std::nullopt;
+        if(!name||!*name)return {};
+        action=AcceptedAction(instance,*name);
+        if(!action.generation||action.generation!=current.generation)return {};
+    }
+    std::uintptr_t checkedAgent{},checkedData{},checkedController{};
+    if(!mem::Read(body+0x1bc8,checkedAgent)||checkedAgent!=agent||!mem::Read(agent+8,checkedData)||checkedData!=data||
+       !mem::Read(data+0x28,checkedController)||checkedController!=controller||!mem::Read(controller+0x18,again)||
+       again!=current||mem::Resolve(current)!=action.instance||!actor.Matches(body))return {};
+    return action;
 }
 inline std::uintptr_t Selected(void* args,bool continuation){
     const auto error=GetLastError();
@@ -410,7 +430,7 @@ inline std::uintptr_t Selected(void* args,bool continuation){
            mem::Read(def,name)&&name&&!enemies::CurrentLink().host){
             auto human=ReadDescriptor(args,true,0,name);
             if(human.a&&human.b&&enemy_animation::Family(human.a)==2&&
-               melee::victimRoots.SupportsHumanMelee(enemies::scopeVersion.load())&&RoleClip(def,0,humanClip))d=human;
+               melee::victimRoots.SupportsHumanMelee(enemies::scopeVersion.load())&&HumanRoleClip(def,0,humanClip))d=human;
         }
     }
     if(!d.a||!d.b){
@@ -524,18 +544,22 @@ inline std::uintptr_t Selected(void* args,bool continuation){
             const auto& inputs=continuation?strikeInputs:move.contactFrames;
             std::uintptr_t def{};Id clip{},name{};std::array<mem::Handle,4> roles{};
             if(!instance||!inputs||!mem::Read(instance+0xe90,def)||!mem::Read(def,name)||name!=d.name||
-               !RoleClip(def,0,clip)||clip!=humanClip||!mem::Read(instance+0x1108,roles)||!WindupRolesMatch(pair,roles)||
-               !HumanOwnsAttack(pair,instance))return;
+               !HumanRoleClip(def,0,clip)||clip!=humanClip||!mem::Read(instance+0x1108,roles)||!WindupRolesMatch(pair,roles)||
+               HumanController(pair.attacker,pair.attackerBody)!=AcceptedAction(instance,d.name))return;
         }
         std::lock_guard guard(sourcesLock);auto& row=sources[v.slot];
         if(row.scope!=version)row={};
         const auto accepted=AcceptedAction(instance,d.name);
+        if(humanClip&&HumanController(pair.attacker,pair.attackerBody)!=accepted)return;
         const bool sameActors=SameParticipants(row.pair,pair);
         if(row.action==accepted&&sameActors)return;
-        if(continuation){
-            if(!sameActors)return;
-            const bool alreadyTracked=AdvanceOwner(row.move,row.action,wanted,accepted,move);
-            if(!alreadyTracked&&!windup.Advance(row.move,row.action,wanted,accepted,move))return;
+        // Stock can enter a committed continuation after the previous signed episode ended.
+        // A verified human owns this clip and both selection frames even without that predecessor.
+        const bool advanced=continuation&&sameActors&&AdvanceOwner(row.move,row.action,wanted,accepted,move);
+        const bool windupAdvanced=continuation&&!advanced&&sameActors&&windup.Advance(row.move,row.action,wanted,accepted,move);
+        if(continuation&&!advanced&&!windupAdvanced){
+            if(!HumanOpeningFromContinuation(move,accepted,humanClip,strikeInputs))return;
+        }else if(continuation){
             if(strikeInputs&&melee::RunnerFirstStrike(move))move.contactFrames=strikeInputs;
             else if(strikeInputs&&genericFrames){
                 move.contactFrames=strikeInputs;
@@ -550,7 +574,7 @@ inline std::uintptr_t Selected(void* args,bool continuation){
             row.action=accepted;row.move=move;row.last=queued?committedAt:0;
             if(ContactStrikeStage(move))row.strikeBegan=committedAt;
             NoteAcceptedStage(move,link.host?"host-owner-phase":"guest-phase",link,pair,0,version,accepted,
-                              alreadyTracked?nullptr:"native windup sequence verified at strike selection");return;
+                              advanced?nullptr:"native windup sequence verified at strike selection");return;
         }
         if(row.move.episode&&!EndOwner(row,committedAt,"another native action committed",d.name))return;
         move.episode=PublishOwnedSwing(link,version,committedAt,move,pair);
@@ -853,7 +877,7 @@ std::uintptr_t SubmitSelected(const Replay& r,void* args,Owned owned,Start start
         std::uintptr_t definition{};Id clip{};
         if(r.entered||!args||(args!=r.preparedOpening&&args!=r.framedSelection)||!r.move.contactFrames||
            d.a!=r.pair.attackerBody||d.b!=r.pair.defenderBody||enemy_animation::Family(d.a)!=2||
-           !mem::Read(reinterpret_cast<std::uintptr_t>(args),definition)||!RoleClip(definition,0,clip)||clip!=r.move.humanAttackerClip){
+           !mem::Read(reinterpret_cast<std::uintptr_t>(args),definition)||!HumanRoleClip(definition,0,clip)||clip!=r.move.humanAttackerClip){
             r.refusal="signed human clip, selection or roles changed";return 0;
         }
     }
@@ -1555,7 +1579,11 @@ inline void Script(void* context,Id now,bool held){
             const bool timedOpening=!m.phase.index&&(melee::ClickerFrenzy(m.name)||melee::TimedRunnerSwing(m));
             const auto acceptedAt=request.result.instance&&timedOpening?GetTickCount64():0;
             return Submission{request.result,request.retryable,acceptedAt};
-        },[&]()->std::optional<Action>{if(ReadCurrent(p,readback))return readback;return std::nullopt;},
+        },[&]()->std::optional<Action>{
+            if(m.humanAttackerClip)return HumanController(p.attacker,p.attackerBody);
+            if(ReadCurrent(p,readback))return readback;
+            return std::nullopt;
+        },
         [&](Action current){
             enemies::Game game{context};
             const auto defender=melee_query::Read(game,p.defender.id);
@@ -1696,7 +1724,9 @@ inline void Script(void* context,Id now,bool held){
         const bool bound=!bindingFailure;
         Action active{},defender{};
         const bool grab=melee::StandingGrab(snapshot.move.name);
-        const bool readable=bound&&ReadCurrent(actors,active)&&
+        const auto human=bound&&snapshot.move.humanAttackerClip?HumanController(actors.attacker,actors.attackerBody):std::nullopt;
+        if(human)active=*human;
+        const bool readable=bound&&(snapshot.move.humanAttackerClip?human.has_value():ReadCurrent(actors,active))&&
             (!grab||ReadCurrent(actors.defender,actors.defenderBody,defender));
         const bool checkWindup=readable&&!snapshot.move.ended&&!snapshot.move.phase.index&&
             infected_archetype::Runner(snapshot.pair.enemy.spawner)&&RunnerStrikeFor(snapshot.move.name)&&
@@ -1792,9 +1822,10 @@ inline void Script(void* context,Id now,bool held){
             }
         }else row.strikeWatch={};
         const bool sameStage=attached&&grab&&FollowOwnerStage(row,actors,active);
-        if(!attached||(!sameStage&&!row.action.Matches(active))){
+        if(!attached||(row.move.humanAttackerClip?row.action!=active:(!sameStage&&!row.action.Matches(active)))){
             const char* reason=swingRefusal?swingRefusal:"runner advanced to a different action";
             if(!attached)reason="runner and victim stopped sharing an action";
+            else if(row.move.humanAttackerClip)reason="human attacker controller left the signed allocation";
             else if(active.name==row.move.name)reason="same stage could not be followed on both bodies";
             EndOwner(row,now,reason,active.name);continue;
         }

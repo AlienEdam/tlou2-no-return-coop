@@ -1,5 +1,6 @@
 // Included in player_dodge after the native action and flinch readers.
 inline std::optional<Action> StageController(const guest_combat::Actor& actor,std::uintptr_t body){
+    if(body&&enemy_animation::Family(body)==2)return vr::HumanController(actor,body);
     std::uintptr_t instance{};
     Action action{};
     if(!vr::ReadCurrentInstance(actor,body,instance)||!ReadCurrent(actor,body,action)||action.instance!=instance||

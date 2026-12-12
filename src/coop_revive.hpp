@@ -27,6 +27,8 @@ struct View {
             (owner?(localDown&&localEpisode):(remoteDown&&remoteEpisode));
     }
     unsigned progressMs{},bleedRemainingMs{},remoteBleedRemainingMs{},markerRemainingMs{};
+    const char* pairUnavailable{};
+    bool patientOffer{},peerOffer{};
     Room deathRoom{};
     Verdict deathVerdict{};
 };
@@ -310,6 +312,10 @@ class Channel {
         v.remoteEpisode=peer_.episode;v.remoteRescuedEpisode=peer_.rescued;
         v.localDown=!terminal_&&owner_.phase!=Phase::Standing;
         v.remoteDown=!terminal_&&everPaired_&&PeerFresh(now)&&peer_.phase!=Phase::Standing;
+        if(v.localDown||v.remoteDown){
+            v.pairUnavailable=UnavailableAt(now);
+            v.patientOffer=PatientOffers(now);v.peerOffer=peer_.offer;
+        }
         const bool liveHelper=Live(now)&&!terminal_&&!Committed()&&owner_.phase==Phase::Standing&&peer_.phase==Phase::Down;
         const bool canReach=liveHelper&&Near(StartMetres)&&peer_.offer&&frameAt_&&
                             LocalObservationAge(now,frameAt_)<=HoldFrameMs&&LocalObservationAge(now,peerAt_)<=HoldFrameMs;

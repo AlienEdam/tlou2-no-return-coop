@@ -16,17 +16,28 @@ inline bool PairRoles(const Action& a,const Pair& p){
            vr::NoActor(slots[2])&&vr::NoActor(slots[3]);
 }
 using vr::RoleClip;
-inline std::optional<melee::NativePair> ObservePerformers(const Pair& p,const Action& player,unsigned seat,const Action* sampledEnemy=nullptr){
+inline bool PerformerClip(const Pair& pair,std::uintptr_t def,unsigned role,Id& clip){
+    return enemy_animation::Family(pair.defenderBody)==2?vr::HumanRoleClip(def,role,clip):RoleClip(def,role,clip);
+}
+inline bool SignedHumanTarget(std::uintptr_t body,Id scope){
+    return body&&scope&&enemy_animation::Family(body)==2&&melee::victimRoots.SupportsHumanMelee(scope);
+}
+inline bool SignedPerformerTarget(std::uintptr_t body,Id scope){
+    return r20_off_guard::Infected(body)||(scope&&SignedHumanTarget(body,scope)&&melee::victimRoots.SupportsHumanPairs(scope));
+}
+inline std::optional<melee::NativePair> ObservePerformers(const Pair& p,const Action& player,unsigned seat,const Action* sampledEnemy=nullptr,Id scope=0){
     if(seat>1||mem::Player(seat)!=p.attackerBody||mem::Player(1-seat)==p.defenderBody||
-       !r20_off_guard::Infected(p.defenderBody))return {};
+       !SignedPerformerTarget(p.defenderBody,scope))return {};
     const bool reversed=!PairRoles(player,p);
+    // A human attacking the physical player belongs to the victim-root stream.
+    if(reversed&&enemy_animation::Family(p.defenderBody)==2)return {};
     const auto ordered=NativeOrder(p,reversed);
     if(!PairRoles(player,ordered))return {};
     const auto infected=sampledEnemy?std::optional<Action>{*sampledEnemy}:StageController(p.defender,p.defenderBody);
     if(!infected||!PairRoles(*infected,ordered)||(player!=*infected&&(!player.lineage.Valid()||player.lineage!=infected->lineage)))return {};
     const auto a=tw_player_dodge_root::CurrentDefinition(player),b=tw_player_dodge_root::CurrentDefinition(*infected);
     melee::NativePair signedPair{{player.name,0,player.generation,static_cast<std::uint8_t>(reversed)},{infected->name,0,infected->generation,static_cast<std::uint8_t>(!reversed)}};
-    if(!RoleClip(a,reversed,signedPair.player.clip)||!RoleClip(b,!reversed,signedPair.infected.clip)||
+    if(!PerformerClip(p,a,reversed,signedPair.player.clip)||!PerformerClip(p,b,!reversed,signedPair.infected.clip)||
        StageController(p.attacker,p.attackerBody)!=player||StageController(p.defender,p.defenderBody)!=infected||
        !p.attacker.Matches(p.attackerBody)||!p.defender.Matches(p.defenderBody)||!PairRoles(player,ordered)||!PairRoles(*infected,ordered)||
        tw_player_dodge_root::CurrentDefinition(player)!=a||tw_player_dodge_root::CurrentDefinition(*infected)!=b)return {};
@@ -46,7 +57,7 @@ inline const char* CheckPairResources(const melee::NativePair& signedPair,const 
     unsigned i=0;
     for(const auto& role:{signedPair.player,signedPair.infected}){
         Id name{},clip{};
-        if(!defs[i]||!mem::Read(defs[i],name)||name!=role.move||!RoleClip(defs[i],role.role,clip)||clip!=role.clip)
+        if(!defs[i]||!mem::Read(defs[i],name)||name!=role.move||!PerformerClip(p,defs[i],role.role,clip)||clip!=role.clip)
             return i?"infected move definition or authored track unavailable":"player move definition or authored track unavailable";
         if(!loaded(bodies[i],clip,defs[i],role.role==0))
             return i?"infected animation clip unavailable":"player animation clip unavailable";
@@ -69,7 +80,7 @@ inline const char* FinisherClipRefusal(const Pair& p,const terminal_tracks::Pair
 inline const char* ReadyPerformers(Replay& r,void* args){
     const auto& signedPair=*r.move.performers;
     if(!r.link.host||!args||r.selectedOpening!=args||!Allowed(r)||
-       !r20_off_guard::Infected(r.pair.defenderBody))return "signed native pair or selection changed";
+       !SignedPerformerTarget(r.pair.defenderBody,r.scope))return "signed native pair or selection changed";
     const auto ordered=NativeOrder(r.pair,InfectedFirst(r.move));
     const auto at=reinterpret_cast<std::uintptr_t>(args);
     std::uintptr_t a{};std::array<mem::Handle,4> roles{};

@@ -92,6 +92,13 @@ inline bool AdvanceOwner(const Move& before,const Action& prior,const Lineage& s
     next.contactFrames.reset();
     return !r97_melee::StalkerTellInPhase(next)||r97_melee::StalkerStage(next);
 }
+inline bool HumanOpeningFromContinuation(Move& move,const Action& committed,Id clip,
+                                         const std::optional<infected_melee_frame::ContactFrames>& inputs){
+    if(!clip||!committed.instance||!committed.generation||!inputs||move.episode||move.ended||
+       move.phase.index||move.humanAttackerClip!=clip||move.name!=committed.name)return false;
+    move.contactFrames=inputs;
+    return r97_melee::ValidVictimPhase(move);
+}
 inline bool CanStartHostSwingFromIdle(const Move& move){
     return r97_melee::TimedRunnerSwing(move)||(r97_melee::StalkerStage(move)&&
            stalker_swings::RecordedIdle(r97_melee::RootName(move),move.phase.index,move.phase.previous,move.name));

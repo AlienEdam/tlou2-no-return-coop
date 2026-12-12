@@ -39,15 +39,36 @@ inline void Run(){
         Check(!observer.Render({},120+LeaseMs+1,true),"lost camera releases its render lease");
         Check(owner.Display(950),"owner stock fade completed");
         owner.Send(951,sign,sent);Check(observer.Receive(wire,959,verified)&&observer.State().peerDone,"late completion retained");
-        observer.Posted(k);Check(observer.Display(960)&&!observer.ProtectObserver(961),"observer ends stock flow and releases health");
+        observer.Posted(k,959);Check(observer.Display(960)&&!observer.ProtectObserver(961),"observer ends stock flow and releases health");
         observer.Send(961,sign,sent);Check(owner.Receive(wire,970,verified),"owner receives displayed acknowledgement");
         owner.Send(2600,sign,sent);owner.Begin(k,k.VictimHost(),2610);Check(owner.Active()==Mode::Idle,"finished episode cannot restart");
         Channel missing;missing.Begin(k,!k.VictimHost(),100);
-        Check(!missing.Display(101)&&missing.Display(100+WaitForOwnerMs),"lost final packet has bounded board exit");
+        Check(!missing.Display(101)&&!missing.Display(100+WaitForOwnerMs)
+              &&NextResult(missing.State(),100+WaitForOwnerMs)==ResultStep::Wait,"silent victim cannot advance observer results");
+        Channel floor;floor.Begin(k,k.VictimHost(),100);
+        Check(NextResult(floor.State(),1599)==ResultStep::Wait&&NextResult(floor.State(),1600)==ResultStep::Notify,
+              "stock victim gets the first opportunity to report death");
+        floor.Posted(k,1600);floor.Posted(k,3100);
+        Check(NextResult(floor.State(),8099)==ResultStep::Wait&&NextResult(floor.State(),8100)==ResultStep::Finish,
+              "one committed victim notification starts the stock results deadline");
+        Check(floor.Display(8100),"committed victim reached stock results");
+        floor.Send(8101,sign,sent);
+        Check(missing.Receive(wire,8110,verified)&&NextResult(missing.State(),8110)==ResultStep::Notify,
+              "signed completion starts the observing seat even without a camera sample");
+        missing.Posted(k,8110);
+        Check(NextResult(missing.State(),8111)==ResultStep::Finish&&missing.Display(8111),"both seats finish one verdict");
+        Channel loss;loss.Begin(k,!k.VictimHost(),100);
+        Check(!loss.Display(100+CommittedFallbackMs)&&
+              NextResult(loss.State(),100+CommittedFallbackMs-1)==ResultStep::Wait&&
+              NextResult(loss.State(),100+CommittedFallbackMs)==ResultStep::Notify,
+              "lost presentation uses only the already committed verdict after the owner's window");
+        loss.Posted(k,100+CommittedFallbackMs);
+        Check(loss.Display(101+CommittedFallbackMs),"lost presentation cannot strand a committed pair");
         Check(!missing.Render({},201,true),"missing camera never changes render view");
         auto malformed=Encode(Message{k,Kind::Sample,1,0,values});malformed[74]|=0x80;
         Message ignored;Check(!Decode(malformed,ignored),"invalid frame flags refused");
     }
+    std::puts("PASS r416 committed wipe reaches both result flows when the victim stays at one HP");
     Channel idle;Key empty{};idle.Begin(empty,true,100);Check(idle.Active()==Mode::Idle,"recoverable down has no shared death");
     std::puts("PASS r256 authenticated terminal victim camera, lens and paired death motion on both roles with bounded stock results");
 }

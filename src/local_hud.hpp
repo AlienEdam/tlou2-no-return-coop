@@ -34,12 +34,12 @@ inline unsigned char __fastcall CameraQueryIfPresent(void* root) {
     if(root)return originalQuery(root);
     ++missingCameraRoots;return 0;
 }
-inline void __fastcall CleanupIfLocalPlayerGone() {
+inline bool CleanupIfLocalPlayerGone(){
     const auto tracked=owner.load();
     if(tracked&&KeepsRoot(*tracked,native_join::native::Seat(0),native_join::native::Resolve,
         [](std::uintptr_t actor,std::uint32_t& i){return native_join::native::Read(actor+0x5528,i);})){
-        ++cleanupPreserved;return;
+        ++cleanupPreserved;return true;
     }
-    originalCleanup();
+    originalCleanup();return false;
 }
 }
