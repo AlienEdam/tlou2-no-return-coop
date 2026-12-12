@@ -129,6 +129,7 @@ struct Draw {
     const char* renderWriter=nullptr;
     unsigned signedHumanStance{};Id stanceSequence{},humanDrawTick{};
     std::optional<std::array<Point,2>> torsoWorld;
+    const char* torsoRefusal{};
 };
 struct WriterCall {
     Actor actor{};
@@ -277,7 +278,10 @@ struct Batch {
                   if(d.torsoWorld){
                       out<<",\"pelvisWorld\":";WritePoint(out,(*d.torsoWorld)[0]);
                       out<<",\"neckWorld\":";WritePoint(out,(*d.torsoWorld)[1]);
-                  }else out<<",\"pelvisWorld\":null,\"neckWorld\":null";
+                  }else {
+                      out<<",\"pelvisWorld\":null,\"neckWorld\":null";
+                      if(d.torsoRefusal)out<<",\"torsoRefusal\":"<<std::quoted(d.torsoRefusal);
+                  }
                 if(h.coverAnchorReason)out<<",\"coverAnchorRead\":"<<std::quoted(h.coverAnchorReason);
                 if(d.stanceSequence)out<<",\"hostStanceSequence\":"<<d.stanceSequence<<",\"hostStance\":"<<d.signedHumanStance;
                 out<<",\"localAiBehavior\":"<<h.behavior<<",\"localAiMove\":"<<h.melee<<",\"localAiFlags\":"<<h.flags<<",\"aiSampleTick\":"<<h.tick;

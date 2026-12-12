@@ -108,11 +108,14 @@ inline standalone::human_posture::Torso Posture(){
     put(rig,0x28,art.data());put(rig,0xe8,poses.data());put(rig,0xa0,&mask);
     put(art,0x44,2u);put(art,0x48,2u);put(art,0x68,names.data());
     const auto at=reinterpret_cast<std::uintptr_t>(rig.data());
-    auto sample=hp::Read(at,1000);
+    const char* refusal{};
+    auto sample=hp::Read(at,1000,refusal);
+    Check(refusal==nullptr,"both resolved joints clear the refusal");
     Check(sample&&(*sample)[0]==hp::Point{4,4,2}&&(*sample)[1]==hp::Point{4,4.5f,2},"resolved pelvis and neck by name");
-    mask=2;Check(!hp::Read(at,1001),"inactive neck cannot describe cover");
+    mask=2;Check(!hp::Read(at,1001,refusal)&&std::string_view(refusal)=="neck world row inactive","inactive neck cannot describe cover");
     mask=3;names[0].name=hp::jointNames[0];
-    Check(!hp::Read(at,1002)&&!hp::Read(at,2000),"reused or ambiguous joint table is unavailable");
+    Check(!hp::Read(at,1002,refusal)&&std::string_view(refusal)=="neck name changed","cached neck identity changed");
+    Check(!hp::Read(at,2000,refusal)&&std::string_view(refusal)=="pelvis lookup","ambiguous pelvis name refused");
     return *sample;
 }
 
