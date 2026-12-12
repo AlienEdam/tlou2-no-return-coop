@@ -338,7 +338,7 @@ struct Batch {
                     if(!m.sequence)out<<"null";else out<<'['<<m.sequence<<','<<m.capture<<','<<m.hash<<']';
                 };
                 out<<"],\"stored\":";mark(f.stored);out<<",\"drawn\":";mark(f.drawn);
-                out<<",\"clock\":"<<f.clock<<",\"hostJobs\":"<<f.hostJobs<<",\"heldJobs\":"<<f.heldJobs<<",\"stockJobs\":"<<f.stockJobs<<'}';
+                out<<",\"clock\":"<<f.clock<<",\"sourceClock\":"<<f.sourceClock<<",\"hostJobs\":"<<f.hostJobs<<",\"heldJobs\":"<<f.heldJobs<<",\"stockJobs\":"<<f.stockJobs<<'}';
             }
         }
         out<<"],\"relocations\":[";comma=false;

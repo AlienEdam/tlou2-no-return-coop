@@ -1,5 +1,6 @@
 #pragma once
 #include "../../../ordinary_binding.hpp"
+#include "../../../ordinary_frame.hpp"
 #include "../../../host_motion_timing_api.hpp"
 // r44 enemy AnimCmdList replay prototype (Twelve Weeks' puppet animation, GPL-3.0, adapted to P1-owned zombies).
 // P1: the census hook (anim_census.hpp) publishes each mapped original's translated list here (Publish); the network
@@ -109,7 +110,7 @@ struct TwinReceiver {
     }
 };
 inline std::array<TwinReceiver,Slots> twinReceivers{};
-using OrdinaryDraw=void(*)(unsigned,std::uintptr_t,std::uint64_t,std::uint32_t,std::int64_t,bool);
+using OrdinaryDraw=void(*)(unsigned,std::uintptr_t,std::uint64_t,std::uint32_t,std::int64_t,bool,std::int64_t);
 inline std::atomic<OrdinaryDraw> ordinaryDraw{};
 inline human::Rig JobRig(std::uintptr_t ctx){
     std::uintptr_t skeleton{},hierarchy{};
@@ -902,6 +903,23 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
                 cmd[len++]=MakeCmd(nr_census::OpTerm,2);cmd[len++]=0;words=cmd;o=len;
             }
         }
+        standalone::infected_pose_recovery::Sample locomotion{};
+        auto shownTime=displayTime;
+        if(node && matchedTime && guardedTwin && enemyHold && !pinned && displayTime){
+            const auto& last=node->locomotion;
+            locomotion=standalone::infected_pose_recovery::Select(last,
+                {stream,revision,rootClock.timeline,admission},standalone::ordinary_transition::Frame(),nowUs,displayTime);
+            if(locomotion.saved){
+                unsigned capacity{};
+                const unsigned available=ReadD(list+8,capacity)&&cursor<=capacity?capacity-cursor:0;
+                const auto len=nr_pose_snap::LocomotionTail(scratch.composed,
+                    (std::min)(available,static_cast<unsigned>(std::size(scratch.composed))),
+                    words,o,node->pose[2],last,locomotion);
+                if(len){
+                    words=scratch.composed;o=len;shownTime=locomotion.shown;
+                }else {locomotion.saved=false;locomotion.shown=displayTime;}
+            }
+        }
         if(nativeMelee()||(twin&&streamRevision[slot].load(std::memory_order_acquire)!=stream)){revoked=true;return 0;}
         if(matchedTime){
             const auto read=standalone::host_timing::readClock.load(std::memory_order_relaxed);
@@ -917,7 +935,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         if(cursor>UINT32_MAX-o||!WriteBytes(buffer+4ull*cursor,words,o*4ull)){++counters.writeFailed;return 0;}
         const std::uint32_t next=cursor+o;const std::uint64_t zero8=0;const std::uint32_t zero4=0;
         if(!WriteBytes(list+12,&next,4)||!WriteBytes(list+16,&zero8,8)||!WriteBytes(list+24,&zero4,4)){++counters.writeFailed;return 0;}
-        if(node&&replaceNative&&(player||enemyHold))node->gap=nextGap;
+        if(node&&replaceNative&&(player||enemyHold)){node->gap=nextGap;node->locomotion=locomotion;}
         if(mix==Mix::Advance)++nativeCounts.advanced;
         if(mix==Mix::Hold)++nativeCounts.held;
         if(mix==Mix::Recover)++nativeCounts.recovered;
@@ -934,7 +952,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             if(mix==Mix::Recover)evidence.fallbacks|=standalone::human_layers::Recovery;
             if(blend.newer.sequence)layerTrace->expected={}; // The two endpoint weights belong to the composed job.
         }
-        if(guardedTwin||(humanCopy&&matchedTime)){if(const auto note=ordinaryDraw.load())note(slot,copyAddress,binding,pick.sequence,displayTime,hold||mix==Mix::Hold);}
+        if(guardedTwin||(humanCopy&&matchedTime)){if(const auto note=ordinaryDraw.load())note(slot,copyAddress,binding,pick.sequence,shownTime,hold||mix==Mix::Hold,displayTime);}
         ++counters.frames;if(epoch)++humanFrames;drawnAt[slot].store(nowMs,std::memory_order_relaxed);Note(slot,true);
         if(epoch)humanDrawEpoch[slot].store(epoch,std::memory_order_release);
         if(player&&pick.receipt&&!continuing&&mix!=Mix::Recover&&mix!=Mix::Hold){drawResource.store(skel,std::memory_order_relaxed);drawBoot.store(pick.spawner,std::memory_order_relaxed);drawJobAt.store(nowMs,std::memory_order_relaxed);

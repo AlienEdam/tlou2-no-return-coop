@@ -1,5 +1,6 @@
 #pragma once
 #include "commands.hpp"
+#include "ordinary_frame.hpp"
 #include "enemy_motion_journal.hpp"
 #include <algorithm>
 #include <array>
@@ -15,9 +16,7 @@
 namespace standalone::ordinary_transition {
 using Id=std::uint64_t;
 using XYZ=std::array<float,3>;
-using Clock=Id(*)();
-inline std::atomic<Clock> frameClock{};
-inline Id Frame(){const auto read=frameClock.load();return read?read():0;}
+
 inline float Distance(const XYZ& a,const XYZ& b){
     float n=0;for(unsigned i=0;i<3;++i)n+=(a[i]-b[i])*(a[i]-b[i]);return std::sqrt(n);
 }
