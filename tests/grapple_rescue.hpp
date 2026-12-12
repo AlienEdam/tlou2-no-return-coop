@@ -338,6 +338,10 @@ inline void Physical(f::State& s){
     g::ResetInput(scope);g::stockPoll=savedPoll;g::stockButton=savedButton;g::stockEnqueue=savedQueue;
     f::Store(s.host.address+0x3108,Id{});
 }
+inline constexpr unsigned RetailOffsets[][4]={
+        {0x5160,0x1f00,0x3070,0x18418},{0x60e0,0x1b20,0x5920,0x190d0},
+        {0x26c0,0x5350,0x5b10,0x18148},{0x0ba0,0x5540,0x5d00,0x18060},
+        {0x68a0,0x1d10,0x5ef0,0x18368},{0x66b0,0x3830,0x09b0,0x187e8}};
 inline void Retail(){
     wchar_t file[MAX_PATH]{},module[MAX_PATH]{};
     if(!GetEnvironmentVariableW(L"NR_R225_RETAIL",file,MAX_PATH)||!GetEnvironmentVariableW(L"NR_RESCUE_STOCK",module,MAX_PATH))return;
@@ -353,10 +357,7 @@ inline void Retail(){
     std::ifstream input(std::filesystem::path(module),std::ios::binary);Check(input.good(),"archived stock rescue module");
     std::vector<char> bytes{std::istreambuf_iterator<char>(input),std::istreambuf_iterator<char>()};
     const auto word=[&](Id offset){Id v{};Check(offset<=bytes.size()&&bytes.size()-offset>=8,"stock module offset");std::memcpy(&v,bytes.data()+offset,8);return v;};
-    constexpr unsigned offsets[][4]={
-        {0x5160,0x1f00,0x3070,0x18418},{0x60e0,0x1b20,0x5920,0x190d0},
-        {0x26c0,0x5350,0x5b10,0x18148},{0x0ba0,0x5540,0x5d00,0x18060},
-        {0x68a0,0x1d10,0x5ef0,0x18368},{0x66b0,0x3830,0x09b0,0x187e8}};
+    const auto& offsets=RetailOffsets;
     static_assert(std::size(offsets)==g::Moves.size());
     for(unsigned i=0;i<std::size(offsets);++i){
         const auto& m=g::Moves[i];const auto& o=offsets[i];auto clip=[&](unsigned row,unsigned field){return word(word(row+field)+0x20);};

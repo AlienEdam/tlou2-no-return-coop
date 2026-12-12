@@ -596,7 +596,7 @@ PASS r388 signed Assault supply-drop rewards remain collectible by both physical
 PASS r389 invalid ground probe retains same-call origin operands independently of the velocity latch
 PASS r390 empty prepared attacker takes the stock missing-row branch in a paired continuation
 PASS signed host engagement preserves damage and lethal finishers on both seats
-PASS opposing nonlethal hits preserve the grab on both seats
+PASS opposing ordinary melee preserves a grab while excluded weapon reactions pass on both seats
 PASS r393 both patients use 20/15/10-second down windows
 PASS r394 refused spray records the frame predicates for the same physical hit
 PASS engaged reaction decisions identify the native gate and matched contact window

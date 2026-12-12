@@ -24,7 +24,7 @@ The two r406 human runs recorded 14 attacks whose human attacker began a clip lo
 
 The physical inventory trace records stock brick and bottle quantities, live item handles, the long-holster unlock and local slot assignments across travel. Compare both seats through an upgrade and a failed pickup. Assault supply-drop contents have a local ownership path for updated peers. Opening and collection on both PCs await play validation.
 
-When both seats enable EngagedNoInterrupt, the host assigns each signed infected fight to its engaged player. An ordinary nonlethal hit from the other player can debit health while the attack or hold continues. Lethal reactions and the dedicated rescue action retain their own routes. On r426 six nonlethal hits during holds took the rescue exception. The corrected reaction and signed-stage decisions passed offline. Visible two-PC continuity remains open.
+When both seats enable EngagedNoInterrupt, the host assigns each signed infected fight to its engaged player. An ordinary nonlethal melee hit from the other player can debit health while the attack or hold continues. Bullet, impact and explosive damage responses follow stock behavior. A signed lethal stage also passes its native reaction selection. On r426 six nonlethal hits during holds took the rescue exception. The corrected reaction and signed-stage decisions passed offline. Visible two-PC continuity remains open.
 
 The r385 guest crash after a host grab escape reached a paired melee
 continuation with an empty prepared attacker. The continuation now takes the

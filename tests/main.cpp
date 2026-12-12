@@ -885,6 +885,7 @@ void TestInfectedClipBanks();
 #include "owner_contact_evidence.hpp"
 #include "partner_grab_prompt.hpp"
 #include "grapple_rescue.hpp"
+#include "engaged_buddy_save.hpp"
 #include "rescue_approach.hpp"
 #include "breakable_glass.hpp"
 #include "stalled_chain.hpp"
@@ -1144,6 +1145,7 @@ int main(int argc,char** argv){
         if(argc==4&&std::string_view(argv[1])=="hit-visual-replay"){r356_tests::Archive(argv[2],argv[3]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="hit-candidate-checks"){r356_tests::Candidates();return 0;}
         if(argc==2&&std::string_view(argv[1])=="stunned-target-checks"){stunned_runner_prompt_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="engaged-buddy-save-checks"){engaged_buddy_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="engaged-contact-checks"){engaged_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="failed-board-checks"){
             r254_failed_board_tests::Run();r255_guest_failed_board_tests::Run();r265_disconnected_board_tests::Run();

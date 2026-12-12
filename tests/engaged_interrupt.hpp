@@ -77,11 +77,15 @@ inline void NativeContacts(bool attackerHost){
     const auto ranged=[&]{
         mem::Write(f.Hp(0)+0x40,31);
         const auto body=f.enemies[0].Address();
-        CheckGrabShot(body,f.player.handle,0,nr_runner::Sid("pistol-beretta"),true);
-        CheckGrabShot(body,f.player.handle,1,nr_runner::Sid("brick"),true);
-        CheckGrabShot(body,f.player.handle,1,nr_runner::Sid("bottle"),true);
-        CheckGrabShot(body,f.player.handle,1,standalone::player_shots::PipeBombItem,true);
-        CheckGrabShot(body,f.player.handle,2,standalone::player_shots::ArrowExplosion,true);
+        CheckGrabShot(body,f.player.handle,0,nr_runner::Sid("pistol-beretta"),false);
+        CheckGrabShot(body,f.player.handle,1,nr_runner::Sid("brick"),false);
+        CheckGrabShot(body,f.player.handle,1,nr_runner::Sid("bottle"),false);
+        CheckGrabShot(body,f.player.handle,1,standalone::player_shots::PipeBombItem,false);
+        CheckGrabShot(body,f.player.handle,2,standalone::player_shots::ArrowExplosion,false);
+        CheckGrabShot(body,f.player.handle,1,standalone::player_shots::ArrowExplosion,false);
+        CheckGrabShot(body,f.player.handle,1,standalone::player_shots::TrapMineItem,false);
+        CheckGrabShot(body,f.player.handle,2,nr_runner::Sid("pistol-beretta"),false);
+        CheckGrabShot(body,f.player.handle,1,strike.impact.weapon,true);
         CheckGrabShot(body,f.player.handle,3,standalone::player_shots::ArrowExplosion,false);
     };
     ranged();
@@ -121,6 +125,8 @@ inline void NativeContacts(bool attackerHost){
             edge(e::Stage::Attack);
             mem::Write(f.Hp(0)+0x40,20);
             Check(e::Selection(selected));
+            edge(e::Stage::LethalFinisher);Check(!e::Selection(selected));
+            edge(e::Stage::Attack);Check(e::Selection(selected));
             int hp{};Check(mem::Read(f.Hp(0)+0x40,hp)&&hp==20);
             mem::Write(f.Hp(0)+0x40,0);Check(!e::Selection(selected));
             edge(e::Stage::Hold);mem::Write(f.Hp(0)+0x40,20);Check(e::Selection(selected));
@@ -246,7 +252,7 @@ inline void Run(){
     std::puts("PASS opposing native flinch commits yield in either role during attacks and holds while lethal hits pass");
     std::puts("PASS native finisher gate records the selected move and decision for either attacker");
     std::puts("PASS engaged reaction decisions identify the native gate and matched contact window");
-    std::puts("PASS opposing nonlethal hits preserve the grab on both seats");
+    std::puts("PASS opposing ordinary melee preserves a grab while excluded weapon reactions pass on both seats");
     std::puts("PASS signed host engagement preserves damage and lethal finishers on both seats");
 }
 }

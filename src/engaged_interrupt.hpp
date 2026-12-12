@@ -11,7 +11,7 @@ using Id=std::uint64_t;
 using Target=hits::Target;
 enum class Stage { Attack, Melee, Finisher, Pair, Hold, LethalFinisher, End, Escape, Dodge };
 enum class Closed { End, Escape, Dodge, Timeout, Death, LethalFinisher, Replaced, Scope, Count };
-enum class Input { Melee, Finisher, Bullet, Impact };
+enum class Input { Melee, Finisher };
 inline std::atomic<bool> enabled{true};
 struct Window {
     Target target{};
@@ -65,7 +65,7 @@ inline std::atomic<bool> traceGates{true};
 struct Counts {
     std::array<std::atomic<Id>,6> opened{};
     std::array<std::atomic<Id>,static_cast<unsigned>(Closed::Count)> closed{};
-    std::atomic<Id> suppressed[4][2]{},lethal{};
+    std::atomic<Id> suppressed[2][2]{},lethal{};
     std::string Json()const{
         std::ostringstream s;s<<"{\"enabled\":"<<(enabled?"true":"false")<<",\"opened\":{";
         constexpr const char* opens[]{"attack","melee","finisher","pair","hold","lethalFinisher"};
@@ -75,8 +75,7 @@ struct Counts {
         for(unsigned i=0;i<closed.size();++i)s<<(i?",":"")<<'"'<<ends[i]<<"\":"<<closed[i].load();
         s<<"},\"suppressedMeleeHost\":"<<suppressed[0][1]<<",\"suppressedMeleeGuest\":"<<suppressed[0][0]
          <<",\"suppressedFinisherHost\":"<<suppressed[1][1]<<",\"suppressedFinisherGuest\":"<<suppressed[1][0]
-         <<",\"lethalPasses\":"<<lethal<<",\"suppressedBulletHost\":"<<suppressed[2][1]<<",\"suppressedBulletGuest\":"<<suppressed[2][0]
-         <<",\"suppressedImpactHost\":"<<suppressed[3][1]<<",\"suppressedImpactGuest\":"<<suppressed[3][0]<<",\"gateSamples\":"<<gateJournal.Json()<<"}";return s.str();
+         <<",\"lethalPasses\":"<<lethal<<",\"gateSamples\":"<<gateJournal.Json()<<"}";return s.str();
     }
 };
 inline Counts counts;
