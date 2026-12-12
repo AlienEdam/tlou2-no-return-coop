@@ -1,5 +1,7 @@
 # Status
 
+In the r435 human room the host accepted all 422 player-stage receipts in sequence. Its history now identifies older pending samples retired after a newer native start. In archived decisions this explains 36 of 42 ordering reports. Six were terminal messages. Human melee root divergence and the crouched partner pistol pose still need paired evidence.
+
 The archived r421 and r426 guest draws contain running infected whose host animation time repeats while the visible root moves, then advances several draw intervals at once. Matched ordinary playback now blends the verified held pose into the returning pose. The draw journal records both the incoming job time and the resulting blend time. The visible result still needs paired play.
 
 On the host, an idle human can now follow Ellie's signed two-role strike when her displayed copy already agrees with the owner and both actors are in reach. The stock start and both native tracks still need confirmation in paired play.

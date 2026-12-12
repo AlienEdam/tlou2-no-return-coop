@@ -1256,6 +1256,7 @@ int main(int argc,char** argv){
         if(argc==3&&std::string_view(argv[1])=="signed-stage-archive"){
             one_start_rule_tests::Archive(argv[2]);return 0;
         }
+        if(argc==2&&std::string_view(argv[1])=="signed-predecessor"){r195_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="signed-predecessor-archive"){
             r195_tests::Archive();return 0;
         }

@@ -7,6 +7,9 @@ inline bool SignedSuccessor(const Move& previous,const Move& next){
 struct ReceivedStage {Id scope{};Move move{};Pair pair{};Id arrival{};};
 inline ReceivedStage receivedStage,unplayedStage;
 inline constexpr char ConfirmedSuccessor[]="newer signed stage confirmed by native readback";
+inline Result RejectedStage(const Waiting& pending){
+    return pending.trace.predicate==ConfirmedSuccessor?Result::Superseded:Result::Ignore;
+}
 inline constexpr char ChangedAttackerBody[]="attacker body changed";
 inline constexpr char ChangedDefenderBody[]="defender body changed";
 
