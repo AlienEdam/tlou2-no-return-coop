@@ -91,6 +91,7 @@ extern "C" {
     void* NrLandingWithoutAnimation{};
     alignas(8) std::uint64_t emptyLandingSelections{};
     void NrNoteEmptyLanding(void*){std::atomic_ref(emptyLandingSelections).fetch_add(1,std::memory_order_relaxed);}
+    void NR_SelectPinnedScoreHud(const void* entry);
     void StandalonePromptDispatch();
     void* StandalonePromptResume{};
     void* StandalonePromptSkip{};
@@ -1226,6 +1227,15 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     if(interaction_history::enabled.load() && !Hook(retail::killProcessTree, &failed_board::retirement::KillTree,
         failed_board::retirement::originalKillTree))return start_report::Refused(__LINE__);
     hud::originalCleanup=reinterpret_cast<decltype(hud::originalCleanup)>(gameBase+retail::hudCleanup);
+    namespace scoreRetire = failed_board::retirement;
+    scoreRetire::originalPlayerDestroy = reinterpret_cast<decltype(scoreRetire::originalPlayerDestroy)>(gameBase+retail::playerDestroy);
+    if (MH_CreateCallHook(reinterpret_cast<void*>(gameBase+retail::playerDestroyCall),
+        reinterpret_cast<void*>(scoreRetire::originalPlayerDestroy), reinterpret_cast<void*>(&scoreRetire::DestroyPlayer)) != MH_OK)
+        return start_report::Refused(__LINE__);
+    NR_SelectPinnedScoreHud(reinterpret_cast<void*>(gameBase+retail::hudCleanup));
+    const bool hudHook = Hook(retail::hudCleanup, &scoreRetire::CleanupHud, scoreRetire::originalHudCleanup);
+    NR_SelectPinnedScoreHud(nullptr);
+    if (!hudHook) return start_report::Refused(__LINE__);
     navigation::originalBuddy=reinterpret_cast<navigation::Update>(gameBase+retail::buddyPathUpdate);
     navigation::originalPlayer=reinterpret_cast<navigation::Update>(gameBase+retail::playerPathUpdate);
     if(MH_CreateHook(reinterpret_cast<void*>(gameBase+retail::promptDispatch),reinterpret_cast<void*>(&StandalonePromptDispatch),&StandalonePromptResume)!=MH_OK||

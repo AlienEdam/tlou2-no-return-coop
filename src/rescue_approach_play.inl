@@ -6,7 +6,7 @@ struct ApproachMovement {
     Pose origin{},target{},last{};
     encounter_spawn::Game::RescuePath path{};
     Id started{},lastFrame{};
-    bool checkedAuthoredPath{};
+    bool checkedAuthoredPath{}, replanned{};
 };
 inline ApproachMovement approachMove;
 
@@ -52,8 +52,17 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
         return encounter_spawn::available&&game.Project(encounter_spawn::Boss,desired,floor)&&
                encounter_spawn::Near(desired,floor,.12f,.18f);
     };
-    if(move.id!=request.id){
-        move={};move.id=request.id;move.cast=c;move.origin=move.last=helper;
+    const bool continuing=move.id==request.id;
+    if(continuing && c!=move.cast){cancel("rescue actor binding changed on the checked path");return;}
+    const bool targetFits=!continuing || StockPressReach(move.target,enemy)==Reach::Contact;
+    const bool helperFits=!continuing || pair_alignment::SamePlayerPose(move.last,helper,.15f*.15f,.98f);
+    if(!continuing || !targetFits || !helperFits){
+        if(continuing){
+            if(move.replanned){cancel("rescue path changed again after recheck");return;}
+            journal.Note("rescue path rechecked",runtimeScope,request.id,0,c.Ids(),c.Gens(),nullptr,
+                         targetFits?"helper left checked pose":"grabber left checked contact");
+        }
+        move={};move.id=request.id;move.cast=c;move.origin=move.last=helper;move.replanned=continuing;
         const auto band=ApproachBand(helper,enemy);
         if(!InBand(band)){cancel("rescuer left approach band");return;}
         if(!candidate->decision||!candidate->decision->families){
@@ -96,13 +105,8 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
         if(!game.ProbeRescue(ApproachPoint(helper),floor,move.path)){cancel("placement probe unavailable");return;}
         return;
     }
-    const bool stillBound=c==move.cast&&StockPressReach(move.target,enemy)==Reach::Contact&&
-        pair_alignment::SamePlayerPose(move.last,helper,.15f*.15f,.98f);
-    if(!stillBound){
-        cancel("grab or rescuer moved away from the checked path");return;
-    }
     const auto clearance=game.PollRescue(move.path);
-    switch(MovementGate(stillBound,clearance==encounter_spawn::Clearance::Pending,clearance==encounter_spawn::Clearance::Clear)){
+    switch(MovementGate(true,clearance==encounter_spawn::Clearance::Pending,clearance==encounter_spawn::Clearance::Clear)){
         case MoveGate::Wait:return;
         case MoveGate::Stop:{
             if(move.path.refusal)journal.Note("rescue path declined",runtimeScope,request.id,0,{}, {},nullptr,move.path.refusal);
