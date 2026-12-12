@@ -1223,6 +1223,8 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     StandaloneLayerQueryFalse=reinterpret_cast<void*>(gameBase+retail::layerQueryFalse);
     hud::originalFirstChild=reinterpret_cast<hud::FirstChild>(gameBase+retail::widgetFirstChild);
     hud::originalQuery=reinterpret_cast<hud::CameraQuery>(gameBase+retail::cameraHudQuery);
+    if(interaction_history::enabled.load() && !Hook(retail::killProcessTree, &failed_board::retirement::KillTree,
+        failed_board::retirement::originalKillTree))return start_report::Refused(__LINE__);
     hud::originalCleanup=reinterpret_cast<decltype(hud::originalCleanup)>(gameBase+retail::hudCleanup);
     navigation::originalBuddy=reinterpret_cast<navigation::Update>(gameBase+retail::buddyPathUpdate);
     navigation::originalPlayer=reinterpret_cast<navigation::Update>(gameBase+retail::playerPathUpdate);

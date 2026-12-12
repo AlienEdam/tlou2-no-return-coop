@@ -18,7 +18,48 @@ struct LocalExit {
     bool Quit(){++calls;return quitOk;}
 };
 
+inline void RecordedStackLoss() {
+    namespace trace = fb::retirement;
+    struct Sample { Id ready, removal, lastReady, missing, lastMissing; };
+    for (const auto& row : {Sample{862114656,862121359,862121359,862121562,862125625},
+                            Sample{258915703,258922390,258922203,258922406,258925859}}) {
+        fb::DetachedScoreInput input;
+        input.Sample(fb::ScoreSurface::Scores);
+        Check(!input.Press(true, false, [] { return false; }), "ready scores claimed input");
+        Check(row.ready <= row.lastReady && row.lastReady <= row.removal && row.removal < row.missing,
+              "recorded partner observation outside final score interval");
+        // Losing the partner alone must never consume the stock Next.
+        Check(!input.Press(true, true, [] { return false; }), "partner loss stole stock Next");
+        input.Sample(fb::ScoreSurface::Missing);
+        Check(!input.Press(true, true, [] { return true; }), "held key escaped a missing stack");
+        Check(!input.Press(true, false, [] { return true; }), "release escaped a missing stack");
+        Check(row.missing <= row.lastMissing && input.Press(true, true, [] { return true; }),
+              "detached stack refused fresh Next");
+    }
+
+    alignas(16) std::array<std::byte, 0xa0> body{};
+    std::array<Id, 8> slot{};
+    slot[1] = reinterpret_cast<Id>(body.data());
+    trace::Handle stack{reinterpret_cast<Id>(slot.data()), 9, 0};
+    std::memcpy(body.data()+0x80, &stack.slot, sizeof(stack.slot));
+    std::memcpy(body.data()+0x94, &stack.generation, sizeof(stack.generation));
+    trace::Watch w{};
+    w.parents[0] = stack;
+    w.parents[1] = {16, 2, 0};
+    w.page = {32, 3, 0};
+    w.partner = {48, 4, 0};
+    Check(w.Match(trace::Identity(slot[1])) == 1 && w.Match(w.parents[1]) == 2 &&
+          w.Match(w.page) == -1 && w.Match(w.partner) == -2, "retirement target not identified");
+    Check(w.Match({stack.slot, 10, 0}) == 0 && !w.Match({}), "stale generation identified");
+    Check(trace::Live(stack) == 1 && trace::Live({stack.slot, 10, 0}) == 0 &&
+          trace::Live({}) == -1, "unregistered live, replaced and unreadable stacks confused");
+    body[0xc] = std::byte{1};
+    Check(trace::Live(stack) == 0, "retired score stack classified live");
+    std::puts("PASS r422 recorded host and guest score loss preserves stock input and distinguishes retired stack generations");
+}
+
 inline void Run(){
+    RecordedStackLoss();
     constexpr Id background=14588459698629383795ull,scores=11848029217151156755ull,cross=17004011091803891288ull;
     Check(fb::WeaponCross==cross,"weapon cross symbol differs from captured stack child");
     Check(fb::PassiveScoreSibling(cross,background,scores,background,false)&&
