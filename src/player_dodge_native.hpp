@@ -1036,7 +1036,10 @@ std::uintptr_t StartContact(Replay& r,void* input,Bound bound,Stock stock,void* 
     void* args=chosen?chosen:input;
     Move inputs=r.move;
     if(r.unified)inputs.contactFrames=r.preparedContact;
-    if(!CopyContactDescriptor(args,input==r.selectedOpening?args:nullptr,inputs,r.pair,mem::Player(0),local))return stock(args);
+    if(!CopyContactDescriptor(args,input==r.selectedOpening?args:nullptr,inputs,r.pair,mem::Player(0),local)){
+        if(r.placementPlan.ownerFrame){r.refusal="signed human contact descriptor changed";return 0;}
+        return stock(args);
+    }
     if(!bound())return 0;
     const auto result=stock(&local);
     r.usedContactFrames=result!=0;

@@ -84,7 +84,7 @@ template<class Test> inline bool WithStageReach(Test&& test){
 }
 inline bool MeasureStageReach(Replay& r,StageSample& s,const paired_body::Pose* proposed){
     const auto& p=r.pair;const auto& m=r.move;
-    if(m.partnerRelative&&m.inputBasis){
+    if(m.partnerRelative&&m.inputBasis&&!r.placementPlan.ownerFrame){
         paired_body::Pose host{};
         if(!ReadPlacementBody(p.defenderBody,host)){
             s.decision={StageBranch::Wait,"waiting for the signed infected body for stock inputs"};return false;
@@ -269,6 +269,20 @@ inline StageSample StageActors(Replay& r,const Action& returned){
         if(const auto* why=StageAuthority(r,GetTickCount64()))s.decision={StageBranch::Preserve,why};
     return s;
 }
+// The owner-matched attacker is already in the right place. Give stock the signed
+// human pair in that frame only when it can start without displacing another action.
+inline bool HumanVictimFrame(const Move& move,const StageSample& s,const paired_body::Correction& c){
+    if(move.startFrame||move.windupFrames||!move.performers||!move.witnessedPair||!melee::ValidPerformers(*move.performers,move.name)||
+       move.performers->player.role!=0||move.performers->infected.move!=move.name||
+       !s.rolesVerified||s.physical.instance||!s.reads.local.valid||s.reads.local.move||
+       std::string_view(c.outcome)!="infected-side mismatch"||!c.ownerSourceUs||!(c.comparisonTickMs>0)||
+       !(c.ownerMetres>=0&&c.ownerMetres<=paired_body::PositionTolerance&&
+         c.ownerDegrees>=0&&c.ownerDegrees<=paired_body::AngleTolerance))return false;
+    if(s.decision.branch==StageBranch::A)
+        return s.playing.instance&&s.player==s.playing&&s.enemy.instance; // StageActors verified both tracks.
+    return s.decision.branch==StageBranch::C&&!s.player.instance&&!s.enemy.instance&&
+        s.reads.copy.valid&&!s.reads.copy.move&&s.reads.enemy.valid&&!s.reads.enemy.move;
+}
 template<class Preview,class Reach>
 inline StageSample PreviewStage(Replay& r,const Mirror& played,StageSample s,Id now,Preview preview,Reach reach){
     r.placementPlan={};
@@ -294,15 +308,26 @@ inline StageSample PreviewStage(Replay& r,const Mirror& played,StageSample s,Id 
         }
         if(!r.confirmInPlace&&r.placementPlan.kind==paired_body::Placement::InPlace&&
            !paired_body::ContactMatches(r.placementPlan.before,r.placementPlan.infected,r.placementPlan.target,r.placement)){
-            s.decision={StageBranch::Wait,"infected contact side or signed role alignment differs"};return s;
+            if(r.rebasedInputs||!HumanVictimFrame(r.move,s,*r.placement)||
+               !SignedHumanTarget(r.pair.defenderBody,r.scope)||!melee::victimRoots.SupportsHumanPairs(r.scope)){
+                s.decision={StageBranch::Wait,"infected contact side or signed role alignment differs"};return s;
+            }
+            // Leave both roots alone. The stock constructor receives the owner's world
+            // inputs and the exact ordered roles. StageReach still checks the live bodies.
+            r.placementPlan.ownerFrame=true;
         }
         if(r.placementPlan.kind==paired_body::Placement::Wait){
             s.decision={StageBranch::Wait,"awaiting verified partner body placement"};return s;
         }
     }
     const auto* projected=r.placementPlan.kind==paired_body::Placement::Proposed?&r.placementPlan.target:nullptr;
-    if(!reach(r,s,projected)&&std::string_view(r.placement->outcome)=="infected-side mismatch")
-        s.decision={StageBranch::Wait,"infected-side mismatch"};
+    if(!reach(r,s,projected)){
+        if(std::string_view(r.placement->outcome)=="infected-side mismatch"&&!r.placementPlan.ownerFrame)
+            s.decision={StageBranch::Wait,"infected-side mismatch"};
+    }else if(r.placementPlan.ownerFrame){
+        if(r.move.contactFrames&&!r.preparedContact)s.decision={StageBranch::Wait,"signed human contact frames outside reach"};
+        else r.placement->outcome="signed human victim follows attacker frame";
+    }
     return s;
 }
 inline paired_body::Plan PlanStageCopy(Replay& r){
@@ -396,7 +421,12 @@ inline StageSample InspectStage(Replay& r,const Action& returned={}){
     return PreviewStage(r,NativePredecessor(mirror,r),s,GetTickCount64(),[&]{return PlanStageCopy(r);},StageReach);
 }
 inline bool SignedSubmissionAllowed(Replay& r){
+    const bool ownerFrame=r.placementPlan.ownerFrame;
     const auto s=InspectStage(r);
+    if(ownerFrame!=r.placementPlan.ownerFrame){
+        r.changedAtSubmit=signed_stage::Decision{StageBranch::Wait,"signed placement frame changed before submission"};
+        return false;
+    }
     if(!signed_stage::InWindow(r.receivedAt,GetTickCount64()))return false;
     if(s.decision.branch==r.submitBranch&&s.player==r.submitPlayer&&s.enemy==r.submitEnemy)return true;
     r.changedAtSubmit=s.decision;

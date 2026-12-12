@@ -79,6 +79,7 @@ struct Plan {
     Placement kind{Placement::Wait};
     Pose before{},infected{},target{};
     std::uint64_t movementLease{};
+    bool ownerFrame{};
 };
 inline constexpr float PositionTolerance=.12f, AngleTolerance=6.f;
 inline bool ContactMatches(const Pose& player,const Pose& infected,const Pose& expected,const Correction* measurement=nullptr){
