@@ -13,6 +13,7 @@
 #include "bystander_combat.hpp"
 #include "paired_phase_evidence.hpp"
 #include "enemy_stun.hpp"
+#include "wound_native_stun.hpp"
 #include "clicker_wound_playback.hpp"
 #include "gunshot_draw_watch.hpp"
 #include <sstream>
@@ -1707,9 +1708,29 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
         const auto read=WoundControl(victim,body,r.settledBullet&&clicker_reaction::DirectionalStun(r.peer.symbol));
         return bound()?read:changed;
     };
-    auto play=clicker_reaction::PresentLayer(r,victim.id,now,static_cast<float>(tw_state::frames.oneWayMs.load()),game,bound,control,
+    namespace stun=clicker_reaction::native_stun;
+    const auto window=r.peer.window;
+    const auto latency=static_cast<float>(tw_state::frames.oneWayMs.load());
+    auto lease=r.playback;
+    if(lease.nativeDeadline){
+        const bool expired=r.peerAt&&now>=r.peerAt&&now-r.peerAt>=window.milliseconds;
+        if(r.peer.endTick||r.superseded||expired||!bound()){
+            if(bound())stun::End(body,lease.nativeController,lease.nativeDeadline,lease.nativeFlags);
+            lease.nativeDeadline=0;
+        }
+    }
+    if(lease.state>=clicker_reaction::Presentation::Ended)return lease;
+    clicker_reaction::ApplyNativeStun(r,lease,now,latency,control,[&](auto remaining){
+        const auto ctl=stun::Controller(body);
+        if(!bound()||!stun::Clear(ctl)||!clicker_reaction::ledger.ReserveNative(r))return;
+        lease.nativeRequested=true;lease.nativeController=ctl;lease.nativeFlags=remaining.flags;
+        lease.nativeDeadline=stun::Start(body,ctl,remaining);
+    });
+    auto play=clicker_reaction::PresentLayer(r,victim.id,now,latency,game,bound,control,
         [&]{return clicker_reaction::ledger.CanStart(r.key,r.peer.symbol,r.local.generation);},
         []{return ordinary_transition::Frame();});
+    play.nativeRequested=lease.nativeRequested;play.nativeDeadline=lease.nativeDeadline;
+    play.nativeController=lease.nativeController;play.nativeFlags=lease.nativeFlags;
     if(r.settledBullet){
         const auto view=enemies::book.TrialView(r.key.target.spawner,r.key.target.occurrence);
         using P=clicker_reaction::Presentation;
@@ -1783,7 +1804,7 @@ inline void Script(void* context,Id now,bool held){
             return phase;
         },melee_trace::Now);
     clicker_reaction::ledger.Evaluate({link.hostBoot,link.joinBoot,link.run,link.encounter},now,ordinary_transition::Frame(),
-        [&](const clicker_reaction::Row& r,bool& ended,unsigned& stun)->std::optional<float>{
+        [&](const clicker_reaction::Row& r,bool& ended,unsigned& stun,clicker_reaction::NativeWindow& window)->std::optional<float>{
             const auto actor=WoundActor(r);
             const auto view=enemies::book.TrialView(r.key.target.spawner,r.key.target.occurrence);
             if(view.key.id!=actor.id||view.peerId!=(r.host?r.key.target.guestId:r.key.target.hostId)||!actor.Matches(r.body))return {};
@@ -1797,7 +1818,16 @@ inline void Script(void* context,Id now,bool held){
                !melee_trace::Argument(r.sample.controller+0x758,descriptor))return {};
             if(descriptor!=r.sample.descriptor){ended=true;return {};}
             const auto phase=game.CurrentPhase(actor.id,r.local.symbol);
-            if(!r.local.firstTick&&phase&&*phase>0){enemies::Game query{context};stun=static_cast<unsigned>(enemy_stun::ReadHost(query,actor.id));}
+            if(!r.local.firstTick&&phase&&*phase>0){enemies::Game query{context};stun=static_cast<unsigned>(enemy_stun::ReadHost(query,actor.id));
+                if(stun==2&&ShooterBound(r,actor)){
+                    const auto seconds=game.Seconds(actor.id,r.local.symbol);
+                    const auto ctl=clicker_reaction::native_stun::Controller(r.body);
+                    if(ctl&&ctl==r.sample.controller&&mem::Read(ctl+0x758,descriptor)&&descriptor==r.sample.descriptor){
+                        window=clicker_reaction::native_stun::Capture(r.body,*phase,seconds);
+                        if(!ShooterBound(r,actor)||!mem::Read(ctl+0x758,descriptor)||descriptor!=r.sample.descriptor)window={};
+                    }
+                }
+            }
             return phase;
         },
         [&](const clicker_reaction::Row& row,clicker_reaction::StunSearch& search,Id tick,Id frame){
@@ -1807,6 +1837,8 @@ inline void Script(void* context,Id now,bool held){
             for(unsigned i=0;i<read.phases.size();++i)read.phases[i]=game.CurrentPhase(actor.id,clicker_reaction::stunClips[i]);
             if(search.Observe(row.at,tick,frame,read,[&](Id clip){return game.Seconds(actor.id,clip);})){
                 enemies::Game query{context};search.nativeStun=static_cast<unsigned>(enemy_stun::ReadHost(query,actor.id));
+                if(search.nativeStun==2)search.window=clicker_reaction::native_stun::Capture(row.body,search.confirmedPhase,
+                    game.Seconds(actor.id,search.symbol));
             }
             if(!ShooterBound(row,actor))search.state=clicker_reaction::StunSearch::State::Conflict;
         });

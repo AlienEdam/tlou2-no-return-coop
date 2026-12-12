@@ -37,6 +37,7 @@ struct Witness {
             ? DirectionalStun(symbol)&&index==UINT32_MAX&&!candidates&&firstTick&&firstFrame
             : index<candidates);
     }
+    NativeWindow window{};
     unsigned Stage()const{return endTick?3:firstTick?2:1;}
 };
 enum class Presentation : unsigned {Waiting,Stock,Witness,Ended,Yielded,Unavailable};
@@ -56,8 +57,9 @@ inline const char* ControlName(Control c){
 }
 struct Playback {
     Presentation state{};Id began{},firstTick{},firstFrame{},exit{},beganFrame{},exitFrame{};float phase{-1};
+    Id nativeController{};std::int64_t nativeDeadline{};unsigned nativeFlags{};
     ControlRead firstControl{},lastControl{};
-    unsigned unreadableWaits{};bool startedOnSolo{},sawClear{},offeredNative{};float submittedPhase{-1};
+    unsigned unreadableWaits{};bool nativeRequested{},startedOnSolo{},sawClear{},offeredNative{};float submittedPhase{-1};
 };
 struct Row {
     Key key{};Sample sample{};Witness local{},peer{};
@@ -68,6 +70,21 @@ struct Row {
     gunshot_draw::Evidence draw{};
     bool Receiver()const{return host!=key.hostOrigin;}
 };
+inline NativeWindow RemainingStun(const Row& r,Id now,float oneWay){
+    if(!r.Receiver()||!r.settledBullet||r.superseded||r.peer.nativeStun!=2||r.peer.endTick||
+       !r.peerAt||now<r.peerAt||now-r.peerAt>StunSearch::windowMs||!std::isfinite(oneWay)||
+       oneWay<0||oneWay>=NativeWindow::limit)return {};
+    return r.peer.window.Aged(now-r.peerAt).Aged(static_cast<Id>(std::ceil(oneWay)));
+}
+template<class ReadControl,class Request>
+void ApplyNativeStun(const Row& r,Playback& lease,Id now,float oneWay,ReadControl readControl,Request request){
+    if(lease.nativeRequested||lease.state!=Presentation::Waiting||r.priorSameClip||!r.peer.firstFrame||
+       now<r.at||now-r.at>WitnessLifeMs)return;
+    const auto remaining=RemainingStun(r,now,oneWay);
+    if(!remaining.Valid())return;
+    const auto owner=readControl().kind;
+    if(owner==Control::Free||(owner==Control::Solo&&DirectionalStun(r.peer.symbol)))request(remaining);
+}
 class Ledger {
     std::array<Row,128> rows_{};unsigned next_{};
     mutable std::mutex mutex_;
@@ -130,6 +147,17 @@ public:
             (!r.peer.firearmWitness||r.settledBullet)&&r.local.generation==generation&&r.peer.symbol==symbol&&r.peer.firstTick&&!r.peer.endTick&&r.playback.state==Presentation::Waiting;
         return false;
     }
+    // Reserve before entering retail code. Script callbacks may reenter presentation.
+    bool ReserveNative(const Row& copy){
+        std::lock_guard lock(mutex_);
+        for(auto& r:rows_)if(r.key==copy.key&&r.body==copy.body&&r.slot==copy.slot&&
+            r.local.generation==copy.local.generation&&r.peer.symbol==copy.peer.symbol&&r.Receiver()&&
+            r.settledBullet&&!r.superseded&&!r.peer.endTick&&r.peer.firstTick==copy.peer.firstTick&&
+            !r.playback.nativeRequested&&r.playback.state==Presentation::Waiting){
+            r.playback.nativeRequested=true;return true;
+        }
+        return false;
+    }
     void Draw(const Key& key,Id body,unsigned generation,Id clip,const gunshot_draw::Sample& sample){
         std::unique_lock lock(mutex_,std::try_to_lock);if(!lock)return;
         for(auto& r:rows_)if(r.key==key&&r.body==body&&r.local.generation==generation&&r.peer.symbol==clip&&
@@ -151,7 +179,7 @@ public:
         std::array<unsigned,128> slots{};unsigned count{};
         {std::lock_guard lock(mutex_);for(unsigned i=0;i<rows_.size();++i){
              auto& r=rows_[i];if(!r.Receiver()||!r.settled||(!r.settledBullet&&r.peer.firearmWitness)||!r.body||!r.peer.firstTick||r.key.scope!=scope||
-                 r.playback.state>=Presentation::Ended)continue;
+                 (r.playback.state>=Presentation::Ended&&!r.playback.nativeDeadline))continue;
              if(r.playback.state==Presentation::Waiting&&(!r.peerAt||now<r.peerAt||now-r.peerAt>WitnessLifeMs)){
                  r.playback.state=Presentation::Unavailable;r.playback.exit=now;continue;
              }
@@ -169,7 +197,7 @@ public:
             {std::lock_guard lock(mutex_);copy=rows_[pos];}
             if(copy.key.scope!=scope)continue;
             auto playback=update(copy);
-            std::lock_guard lock(mutex_);if(rows_[pos].key==copy.key)rows_[pos].playback=playback;
+            std::lock_guard lock(mutex_);if(rows_[pos].key==copy.key){playback.nativeRequested|=rows_[pos].playback.nativeRequested;rows_[pos].playback=playback;}
         }
     }
     template<class Emit> void Pending(const hits::Scope& scope,Id now,Emit emit,bool hostOrigin=false){
@@ -206,7 +234,7 @@ public:
                     // phase at confirmation so it can advance from that actual frame.
                     r.local.fromLayer=true;r.local.symbol=r.search.symbol;r.local.onset=r.search.firstTick;
                     r.local.candidates=0;r.local.index=UINT32_MAX;
-                    r.local.firstTick=now;r.local.firstFrame=frame;r.local.firstPhase=r.search.confirmedPhase;r.local.nativeStun=r.search.nativeStun;
+                    r.local.firstTick=now;r.local.firstFrame=frame;r.local.firstPhase=r.search.confirmedPhase;r.local.nativeStun=r.search.nativeStun;r.local.window=r.search.window;
                     r.local.endTick=0;r.sends=0;r.sent=0;sending_[r.key.hostOrigin]=true;
                     continue;
                 }
@@ -214,14 +242,15 @@ public:
                 // Preserve the additive's evaluated onset and exit during the bounded search.
                 if(!r.search.Searching())sending_[r.key.hostOrigin]=true;
             }
-            bool ended{};unsigned stun{};
+            bool ended{};unsigned stun{};NativeWindow window{};
             const auto phase=[&]{
-                if constexpr(requires{read(copy,ended,stun);})return read(copy,ended,stun);
+                if constexpr(requires{read(copy,ended,stun,window);})return read(copy,ended,stun,window);
+                else if constexpr(requires{read(copy,ended,stun);})return read(copy,ended,stun);
                 else return read(copy,ended);
             }();
             std::lock_guard lock(mutex_);auto& r=rows_[i];if(!r.poll||r.key!=copy.key||r.sample.descriptor!=copy.sample.descriptor)continue;
             if(phase&&*phase>0&&*phase<=1&&!r.local.firstTick){
-                r.local.firstPhase=*phase;r.local.nativeStun=stun;r.local.firstFrame=frame;r.local.firstTick=now;r.sent=0;r.sends=0;if(!r.Receiver())sending_[r.key.hostOrigin]=true;
+                r.local.firstPhase=*phase;r.local.nativeStun=stun;r.local.window=window;r.local.firstFrame=frame;r.local.firstTick=now;r.sent=0;r.sends=0;if(!r.Receiver())sending_[r.key.hostOrigin]=true;
             }
             if(!r.local.endTick&&r.local.firstTick&&(ended||(phase&&(*phase==0.f||*phase>=1.f)))){
                 r.local.endTick=now;r.poll=r.search.Searching();r.sent=0;r.sends=0;if(!r.Receiver())sending_[r.key.hostOrigin]=true;
@@ -251,6 +280,7 @@ public:
                    <<",\"layerBeganTick\":"<<r.playback.began<<",\"layerBeganFrame\":"<<r.playback.beganFrame
                    <<",\"layerExitFrame\":"<<r.playback.exitFrame<<",\"submittedPhase\":"<<r.playback.submittedPhase
                    <<",\"offeredNativeAfterPeerDraw\":"<<r.playback.offeredNative
+                   <<",\"nativeStunRequested\":"<<r.playback.nativeRequested<<",\"ownerStunFlags\":"<<r.peer.window.flags<<",\"ownerStunRemainingMs\":"<<r.peer.window.milliseconds
                    <<",\"observerDraw\":";
                 r.draw.Json(out);
             }

@@ -1198,6 +1198,9 @@ int main(int argc,char** argv){
             r256_patient_target_tests::Run();
             std::puts("PASS r402 downed target and hostile contact checks");return 0;
         }
+        if(argc==3&&std::string_view(argv[1])=="stun-native-window-archive"){
+            stun_finder_tests::NativeArchive(argv[2]);return 0;
+        }
         if(argc==3&&std::string_view(argv[1])=="stun-strike-archive"){
             stun_finder_tests::Archive(argv[2]);return 0;
         }
