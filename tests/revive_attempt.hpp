@@ -62,11 +62,18 @@ template<class Sign> void Run(const Sign& sign){
         auto& patient=ownerIsHost?pair.host:pair.guest;auto& helper=ownerIsHost?pair.guest:pair.host;
         pair.Knock(patient);pair.Run(300);patient.metres=4.f;helper.metres=.5f;pair.Run(250);
         helper.held=true;pair.Run(300);const auto pending=helper.See(pair.at);
+        Check(!pending.pairUnavailable&&!pending.peerOffer&&!patient.See(pair.at).patientOffer,
+              "in-range helper records a reachable pair with a withheld patient offer");
         Check(!pending.helping&&!pending.canOffer&&!pending.awaitingReply&&!patient.See(pair.at).beingHelped,
               "helper's close distance cannot offer or paint progress when the patient is out of reach");
         patient.metres=.5f;pair.Run(600);Check(helper.See(pair.at).helping,"ongoing held approach waits for genuine patient acceptance");
         (ownerIsHost?pair.hg:pair.gh)=false;pair.Run(525);
-        const auto silent=helper.See(pair.at);Check(!silent.helping&&!silent.awaitingReply&&!silent.canOffer,
+        const auto silent=helper.See(pair.at);
+        patient.channel.SetCapable(false);
+        const auto unavailable=patient.See(pair.at);
+        Check(unavailable.pairUnavailable&&std::string_view(unavailable.pairUnavailable)=="local capability"&&
+              !unavailable.patientOffer,"patient records the first failed pairing gate before a new gesture");
+        patient.channel.SetCapable(true);Check(!silent.helping&&!silent.awaitingReply&&!silent.canOffer,
               "lost patient-to-helper traffic retires the displayed hold and any fresh offer");
         helper.held=false;(ownerIsHost?pair.hg:pair.gh)=true;pair.Run(350);
         Check(helper.See(pair.at).canOffer&&!patient.See(pair.at).beingHelped,"return path plus genuine release quickly reoffers");

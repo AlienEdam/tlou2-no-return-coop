@@ -1134,6 +1134,9 @@ int main(int argc,char** argv){
             r254_failed_board_tests::Run();r255_guest_failed_board_tests::Run();r265_disconnected_board_tests::Run();
             failed_results_tests::RunCases();detached_score_tests::Run();r221_tests::Run();return 0;
         }
+        if(argc==2&&std::string_view(argv[1])=="terminal-results-checks"){
+            r256_death_tests::Run();HudAndPartnerTravel();return 0;
+        }
         if(argc==2&&std::string_view(argv[1])=="interaction-checks"){
             nr_enemy::Signer signer(encounter_join::Digest{});
             auto sign=[&](auto bytes){return signer.Mac(bytes);};

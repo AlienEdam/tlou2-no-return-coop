@@ -11,18 +11,23 @@ struct HelperInput {
     std::string_view source{};
     bool gotPress{},press{},gotHold{},hold{},keyboard{},pad{},held{},latched{},pending{},accepted{},offer{},drawn{};
     int rangeBand{};
+    std::string_view unavailable{};
+    bool patient{},signedOffer{};
     bool operator==(const HelperInput&)const=default;
 };
-inline interaction_history::History<HelperInput,float> helperInputs;
+inline interaction_history::History<HelperInput,float> helperInputs,patientOffers;
 inline void RecordInput(std::uint64_t now,const coop_revive_play::Seats& s,const coop_revive::View& v,
-                        std::uint64_t episode,bool drawn){
+                        std::uint64_t episode,bool drawn,bool patient=false){
     const int band=!std::isfinite(s.metres)||s.metres<0?-1:s.metres<=coop_revive::StartMetres?0:s.metres<=coop_revive::KeepMetres?1:2;
-    helperInputs.Observe(now,{v.binding,episode,v.rescueAttempt,s.inputSource,s.gotPress,s.mappedPress,s.gotHold,
-        s.mappedHold,s.keyLatch,s.padLatch,s.interactHeld,v.retryPending,v.awaitingReply,v.helping,v.canOffer,drawn,band},s.metres);
+    auto& history=patient?patientOffers:helperInputs;
+    history.Observe(now,{v.binding,episode,v.rescueAttempt,s.inputSource,s.gotPress,s.mappedPress,s.gotHold,
+        s.mappedHold,s.keyLatch,s.padLatch,s.interactHeld,v.retryPending,v.awaitingReply,v.helping,v.canOffer,drawn,band,
+        v.pairUnavailable?v.pairUnavailable:"",patient,patient?v.patientOffer:v.peerOffer},s.metres);
 }
-inline void WriteHelperInputs(std::ostream& out){
-    helperInputs.Write(out,[](auto& o,const HelperInput& s,float metres){
+inline void WriteInputs(std::ostream& out,decltype(helperInputs)& history){
+    history.Write(out,[](auto& o,const HelperInput& s,float metres){
         o<<",\"binding\":"<<s.binding<<",\"episode\":"<<s.episode<<",\"acceptedAttempt\":"<<s.attempt
+         <<",\"patient\":"<<s.patient<<",\"patientOffer\":"<<s.signedOffer<<",\"pairUnavailable\":\""<<s.unavailable<<"\""
          <<",\"source\":\""<<s.source<<"\",\"readPress\":"<<s.gotPress<<",\"press\":"<<s.press
          <<",\"readHold\":"<<s.gotHold<<",\"hold\":"<<s.hold<<",\"keyLatched\":"<<s.keyboard
          <<",\"padLatched\":"<<s.pad<<",\"effectiveHeld\":"<<s.held<<",\"retryPending\":"<<s.latched
@@ -59,9 +64,9 @@ inline void Script(void* vm,std::uint64_t now,bool held){
         native_join::native::Paused()?"pause or pause unreadable":
         native_join::native::CurrentScene()!=native_join::Scene::Encounter?"outside encounter":nullptr;
     auto skipped=[&](const char* reason){
-        if(!prior.remoteDown)return;
+        if(!prior.remoteDown&&!prior.localDown)return;
         coop_revive_play::Seats missing;missing.inputSource=reason;
-        RecordInput(now,missing,prior,prior.remoteEpisode,false);
+        RecordInput(now,missing,prior,prior.localDown?prior.localEpisode:prior.remoteEpisode,false,prior.localDown);
     };
     if(unavailable){
         skipped(unavailable);
@@ -94,7 +99,8 @@ inline void Script(void* vm,std::uint64_t now,bool held){
     coop_revive_target::Publish(saved,state,now);
     const auto previousGlyphs=coop_revive_interact::glyphFrames.load(std::memory_order_relaxed);
     coop_revive_play::Present(vm,seats,state,now);
-    if(prior.remoteDown||state.remoteDown)
+    if(state.localDown)RecordInput(now,seats,state,state.localEpisode,false,true);
+    else if(prior.remoteDown||state.remoteDown)
         RecordInput(now,seats,state,state.remoteDown?state.remoteEpisode:prior.remoteEpisode,
                     coop_revive_interact::glyphFrames.load(std::memory_order_relaxed)!=previousGlyphs);
     if(state.terminal){
@@ -114,6 +120,7 @@ inline std::string Status(std::uint64_t now){
         <<",\"terminal\":"<<s.terminal<<",\"health\":"<<coop_revive_health::Status()
         <<",\"deathPresentation\":"<<coop_death_native::Status()<<",\"revivePresentation\":"<<coop_revive_play::performers::Status()
         <<",\"reviveAttempts\":"<<coop_revive::channel.AttemptsJson()<<",\"reviveInteract\":"<<coop_revive_interact::Stats()
-        <<",\"helperInputs\":";WriteHelperInputs(o);o<<",\"enemyTargeting\":"<<coop_revive_target::Json()<<",\"outcomes\":"<<coop_revive_outcome::Json()<<'}';return o.str();
+        <<",\"helperInputs\":";WriteInputs(o,helperInputs);
+    o<<",\"patientOffers\":";WriteInputs(o,patientOffers);o<<",\"enemyTargeting\":"<<coop_revive_target::Json()<<",\"outcomes\":"<<coop_revive_outcome::Json()<<'}';return o.str();
 }
 }

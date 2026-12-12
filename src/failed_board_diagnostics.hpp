@@ -24,6 +24,13 @@ struct BlockingPage {
     bool operator==(const BlockingPage&)const=default;
 };
 inline interaction_history::History<BlockingPage,int> blockingPages;
+struct CleanupSample {
+    Id token{};
+    int before{},after{};
+    bool preserved{};
+    bool operator==(const CleanupSample&)const=default;
+};
+inline interaction_history::History<CleanupSample,int> failedCleanups;
 struct WindowState {
     Id token{};
     int scene{},pause{},foreground{};
@@ -31,6 +38,11 @@ struct WindowState {
 };
 inline interaction_history::History<WindowState,int> failedWindow;
 inline void WriteFailedHistory(std::ostream& out){
+    out<<",\"hudCleanupHistory\":";
+    failedCleanups.Write(out,[](auto& o,const CleanupSample& s,int){
+        o<<",\"token\":"<<s.token<<",\"stackBefore\":"<<s.before<<",\"stackAfter\":"<<s.after
+         <<",\"preserved\":"<<s.preserved;
+    });
     out<<",\"windowHistory\":";
     failedWindow.Write(out,[](auto& o,const WindowState& w,int){
         o<<",\"token\":"<<w.token<<",\"scene\":"<<w.scene<<",\"pause\":"<<w.pause<<",\"foreground\":"<<w.foreground;

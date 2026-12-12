@@ -286,6 +286,21 @@ inline void ServiceGuestBack(const Hud& hud,Id token,Id attempt,Id now,bool samp
         else ++offlineQuitRefusals;
     }
 }
+inline int StackPresence(){
+    __try{return Hud::StackBody()?1:0;}
+    __except(EXCEPTION_EXECUTE_HANDLER){return -1;}
+}
+template<bool (*Cleanup)()> void __fastcall ObserveHudCleanup(){
+    const auto token=lifetime.Active();
+    if(!token||!interaction_history::enabled.load(std::memory_order_relaxed)){Cleanup();return;}
+    const auto entryError=GetLastError();
+    const auto before=StackPresence();
+    SetLastError(entryError);
+    const bool preserved=Cleanup();
+    const auto resultError=GetLastError();
+    if(lifetime.Active()==token)failedCleanups.Observe(GetTickCount64(),{token,before,StackPresence(),preserved},0);
+    SetLastError(resultError);
+}
 // Called on the existing single local VM frame after the unowned/retired seat
 // check. The stock post-flow is local even if the other PC leaves the session.
 inline bool Hold(void* vm,Scene scene,Id encounter,Id now,Id disconnectedGuest=0){

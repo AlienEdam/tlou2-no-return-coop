@@ -1232,7 +1232,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
        MH_CreateCallHook(reinterpret_cast<void*>(gameBase+retail::buddyPathUpdateCall),reinterpret_cast<void*>(navigation::originalBuddy),reinterpret_cast<void*>(&navigation::UpdateBuddy))!=MH_OK||
        MH_CreateCallHook(reinterpret_cast<void*>(gameBase+retail::playerPathUpdateCall),reinterpret_cast<void*>(navigation::originalPlayer),reinterpret_cast<void*>(&navigation::UpdatePlayer))!=MH_OK||
        MH_CreateCallHook(reinterpret_cast<void*>(gameBase+retail::cameraHudQueryCall),reinterpret_cast<void*>(hud::originalQuery),reinterpret_cast<void*>(&hud::CameraQueryIfPresent))!=MH_OK||
-       MH_CreateCallHook(reinterpret_cast<void*>(gameBase+retail::conditionalHudCleanupCall),reinterpret_cast<void*>(hud::originalCleanup),reinterpret_cast<void*>(&hud::CleanupIfLocalPlayerGone))!=MH_OK||
+       MH_CreateCallHook(reinterpret_cast<void*>(gameBase+retail::conditionalHudCleanupCall),reinterpret_cast<void*>(hud::originalCleanup),reinterpret_cast<void*>(&failed_board::ObserveHudCleanup<&hud::CleanupIfLocalPlayerGone>))!=MH_OK||
        !Hook(retail::attachments,&animation::Attachments,animation::original)||
        MH_CreateCallHook(reinterpret_cast<void*>(gameBase+retail::frameCall),reinterpret_cast<void*>(originalFrameCall),reinterpret_cast<void*>(&GameFrame))!=MH_OK||
        MH_CreateCallHook(reinterpret_cast<void*>(gameBase+retail::nameCall),reinterpret_cast<void*>(originalName),reinterpret_cast<void*>(&PlayerName))!=MH_OK||
