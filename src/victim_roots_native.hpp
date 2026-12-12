@@ -28,6 +28,12 @@ inline bool HumanRoleClip(std::uintptr_t def,unsigned role,std::uint64_t& clip){
     return human_melee_trace::RoleTrack(def,role,[](auto at,auto& value){return mem::Read(at,value);},track)&&
            track&&mem::Read(track+0x20,clip)&&clip;
 }
+inline std::optional<Id> HumanVictimClip(std::uintptr_t definition){
+    Id track{},clip{};
+    if(!human_melee_trace::RoleTrack(definition,1,[](auto at,auto& value){return mem::Read(at,value);},track)||
+       (track&&!mem::Read(track+0x20,clip)))return std::nullopt;
+    return clip;
+}
 namespace melee=r97_melee;
 using Pin=encounter_start_pin::Target;
 inline constexpr std::array Pins{
@@ -158,7 +164,7 @@ inline std::array<GuestEnemyChain,Slots> guestChains;
 inline std::mutex contactLock;
 inline std::array<std::array<RunnerContact,Slots>,2> contacts;
 inline bool ReadCurrent(const guest_combat::Actor&,std::uintptr_t,Action&);
-inline bool AbortExact(const guest_combat::Actor&,std::uintptr_t,Action);
+inline bool AbortExact(const guest_combat::Actor&,std::uintptr_t,Action,bool human=false);
 inline Id SoloClip(const Pair&,const Action&,bool&);
 inline void NoteAcceptedStage(const Move& move,const char* event,const nr_enemy::Link& link,
                               const Pair& pair,unsigned seat,Id scope,const Action& accepted,
@@ -342,11 +348,12 @@ inline void CaptureRunnerOpening(Move& move,const Pair& pair,void* selection,boo
                                                                    pair.defenderBody,pair.attackerBody);
 }
 inline bool WindupRolesMatch(const Pair&,const std::array<mem::Handle,4>&);
-inline std::optional<infected_melee_frame::ContactFrames> ReadStrikeSelection(const Pair& pair,void* selection){
+inline std::optional<infected_melee_frame::ContactFrames> ReadStrikeSelection(const Pair& pair,void* selection,std::optional<Id> hostVictimClip={}){
     const auto address=reinterpret_cast<std::uintptr_t>(selection);
     std::array<mem::Handle,4> roles{};
     if(!address||!mem::Read(address+sizeof(std::uintptr_t),roles)||!WindupRolesMatch(pair,roles)||
        !pair.attacker.Matches(pair.attackerBody)||!pair.defender.Matches(pair.defenderBody))return {};
+    if(hostVictimClip)return infected_melee_frame::ReadHumanContactFrames(address,pair.defenderBody,pair.attackerBody,*hostVictimClip==0);
     return infected_melee_frame::ReadContactFrames(address,pair.defenderBody,pair.attackerBody);
 }
 inline bool NoActor(mem::Handle handle);
@@ -421,16 +428,19 @@ inline std::uintptr_t Selected(void* args,bool continuation){
     if(native_join::practiceProfile||!enemies::worldActive.load(std::memory_order_relaxed))return pass();
     auto d=ReadDescriptor(args);
     Id humanClip{};
+    std::optional<Id> humanVictim;
     if(!d.a||!d.b){
         // The physical victim owns a human's AI selection. A victim reaction alone
         // cannot identify the attacking clip. Verify that clip again on the returned allocation.
         const auto at=reinterpret_cast<std::uintptr_t>(args);
         std::uintptr_t def{};Id name{};mem::Handle physical{};
         if(mem::Read(at+24,physical)&&physical.slot&&physical==mem::Seat(0)&&mem::Read(at,def)&&
-           mem::Read(def,name)&&name&&!enemies::CurrentLink().host){
+           mem::Read(def,name)&&name){
+            const bool hostVictim=enemies::CurrentLink().host;
             auto human=ReadDescriptor(args,true,0,name);
             if(human.a&&human.b&&enemy_animation::Family(human.a)==2&&
-               melee::victimRoots.SupportsHumanMelee(enemies::scopeVersion.load())&&HumanRoleClip(def,0,humanClip))d=human;
+               melee::victimRoots.SupportsHumanMelee(enemies::scopeVersion.load(),hostVictim)&&
+               (!hostVictim||(humanVictim=HumanVictimClip(def)).has_value())&&HumanRoleClip(def,0,humanClip))d=human;
         }
     }
     if(!d.a||!d.b){
@@ -465,7 +475,7 @@ inline std::uintptr_t Selected(void* args,bool continuation){
         }
         return pass();
     }
-    if(humanClip&&(onPartner||link.host||pair.defenderBody!=mem::Player(0)))return pass();
+    if(humanClip&&(onPartner||link.host!=humanVictim.has_value()||pair.defenderBody!=mem::Player(0)))return pass();
     if(stalker_swings::ComboTell(d.name)){
         if(!continuation||!infected_archetype::Stalker(pair.enemy.spawner))return pass();
         if(route==Route::HostOffer){
@@ -507,14 +517,14 @@ inline std::uintptr_t Selected(void* args,bool continuation){
         SetLastError(error);return 0;
     }
     auto move=melee::ActionOf(v,link,d.name,true,onPartner);
-    move.humanAttackerClip=humanClip;
+    move.humanAttackerClip=humanClip;move.humanVictimClip=humanVictim;
     if(runnerWindup&&!onPartner)
         CaptureRunnerOpening(move,pair,args,melee::victimRoots.SupportsRunnerOpeningFrames(version));
     // R159: with a current peer, every owner stage carries the two inputs of its own stock
     // selection. Copy them before stock can reuse the selection; the roles must be this pair.
     const bool genericFrames=!onPartner&&melee::victimRoots.SupportsGenericInputFrames(version);
     if(genericFrames&&!continuation&&!move.contactFrames){
-        move.contactFrames=ReadStrikeSelection(pair,args);
+        move.contactFrames=ReadStrikeSelection(pair,args,humanVictim);
         if(move.contactFrames&&!melee::UsableNpcInputFrames(move))move.contactFrames.reset();
         if(move.contactFrames)++genericOpeningInputs;
     }
@@ -525,7 +535,7 @@ inline std::uintptr_t Selected(void* args,bool continuation){
     // lineage below decides whether these are the first strike of this windup.
     std::optional<infected_melee_frame::ContactFrames> strikeInputs;
     if(continuation&&!onPartner&&(genericFrames||(infected_archetype::Runner(pair.enemy.spawner)&&runner_swing::FollowThroughFor(d.name)&&
-       melee::victimRoots.SupportsRunnerStrikeFrames(version))))strikeInputs=ReadStrikeSelection(pair,args);
+       melee::victimRoots.SupportsRunnerStrikeFrames(version))))strikeInputs=ReadStrikeSelection(pair,args,humanVictim);
     const auto offer=[&]{
         if(continuation){++declinedHost;return;}
         std::lock_guard guard(sourcesLock);
@@ -544,7 +554,7 @@ inline std::uintptr_t Selected(void* args,bool continuation){
             const auto& inputs=continuation?strikeInputs:move.contactFrames;
             std::uintptr_t def{};Id clip{},name{};std::array<mem::Handle,4> roles{};
             if(!instance||!inputs||!mem::Read(instance+0xe90,def)||!mem::Read(def,name)||name!=d.name||
-               !HumanRoleClip(def,0,clip)||clip!=humanClip||!mem::Read(instance+0x1108,roles)||!WindupRolesMatch(pair,roles)||
+               (humanVictim&&HumanVictimClip(def)!=humanVictim)||!HumanRoleClip(def,0,clip)||clip!=humanClip||!mem::Read(instance+0x1108,roles)||!WindupRolesMatch(pair,roles)||
                HumanController(pair.attacker,pair.attackerBody)!=AcceptedAction(instance,d.name))return;
         }
         std::lock_guard guard(sourcesLock);auto& row=sources[v.slot];
@@ -749,7 +759,7 @@ inline bool ConfirmedContactReplay(const Replay& request){
 inline melee::Playback Authority(const void* proof){
     const auto& r=*static_cast<const Replay*>(proof);
     if(!Bound(r.pair,1,r.link,r.scope,GetTickCount64()))return melee::Playback::Invalid;
-    if(r.move.humanAttackerClip&&(!r.link.host||enemy_animation::Family(r.pair.attackerBody)!=2))return melee::Playback::Invalid;
+    if(r.move.humanAttackerClip&&(r.link.host==r.move.humanVictimClip.has_value()||enemy_animation::Family(r.pair.attackerBody)!=2))return melee::Playback::Invalid;
     if(!r.move.ended&&coop_revive_target::active.load()&&
        coop_revive_target::IsPatient(coop_revive_target::CurrentFrame(GetTickCount64()),r.pair.defender.handle))
         return melee::Playback::Invalid;
@@ -877,7 +887,8 @@ std::uintptr_t SubmitSelected(const Replay& r,void* args,Owned owned,Start start
         std::uintptr_t definition{};Id clip{};
         if(r.entered||!args||(args!=r.preparedOpening&&args!=r.framedSelection)||!r.move.contactFrames||
            d.a!=r.pair.attackerBody||d.b!=r.pair.defenderBody||enemy_animation::Family(d.a)!=2||
-           !mem::Read(reinterpret_cast<std::uintptr_t>(args),definition)||!HumanRoleClip(definition,0,clip)||clip!=r.move.humanAttackerClip){
+           !mem::Read(reinterpret_cast<std::uintptr_t>(args),definition)||!HumanRoleClip(definition,0,clip)||clip!=r.move.humanAttackerClip||
+           (r.move.humanVictimClip&&HumanVictimClip(definition)!=r.move.humanVictimClip)){
             r.refusal="signed human clip, selection or roles changed";return 0;
         }
     }
@@ -975,6 +986,7 @@ inline std::uintptr_t FromScriptImplementation(void* args){
         if(nested||!r->move.phase.index||r->idleSwing)return invoke();
         const auto current=[&]()->std::optional<Action>{
             Action action{};
+            if(r->move.humanVictimClip)return HumanController(r->pair.attacker,r->pair.attackerBody);
             if(!ReadCurrent(r->pair,action))return {};
             if(r->signedStrike&&(action!=r->previous||!MirrorIsFree(r->context,r->pair)||
                ReadWindup(r->context,r->pair,1,r->link,r->scope,r->windupMirror->action,action)!=WindupRead::Following))return {};
@@ -983,6 +995,7 @@ inline std::uintptr_t FromScriptImplementation(void* args){
         return CommitPhase(reinterpret_cast<std::uintptr_t>(selectedArgs),r->previous,current,invoke);
     };
     const auto instance=SubmitSelected(*r,args,[&]{return Authority(r)==melee::Playback::PartnerDefender&&
+        (!r->move.humanVictimClip||MirrorIsFree(r->context,r->pair))&&
         (!r->idleSwing||r->idleSwing->StillIdle(r->pair));},selected);
     SetLastError(stockError);return instance;
 }
@@ -1183,9 +1196,14 @@ inline void __fastcall ReplayOne(void* raw){
     else if(r.refusal)sample.gate=r.refusal;
     swing_search::history.Add(sample);
 }
-inline bool AbortExact(const guest_combat::Actor& actor,std::uintptr_t body,Action expectedAction){
+inline bool AbortExact(const guest_combat::Actor& actor,std::uintptr_t body,Action expectedAction,bool human){
     Action current{};
-    if(!expectedAction.instance||!ReadCurrent(actor,body,current)||!expectedAction.Matches(current)||
+    if(human){
+        const auto active=HumanController(actor,body);
+        if(!active)return false;
+        current=*active;
+    }else if(!ReadCurrent(actor,body,current))return false;
+    if(!expectedAction.instance||!expectedAction.Matches(current)||
        (expectedAction.generation&&current.generation!=expectedAction.generation))return false;
     using Abort=void(__fastcall*)(std::uintptr_t);
     __try{reinterpret_cast<Abort>(mem::game+0xed8680)(expectedAction.instance);return true;}
@@ -1431,7 +1449,7 @@ inline void Script(void* context,Id now,bool held){
         const auto actors=melee::Actors(context,v,1);
         const Pair p{v.key,v.peerId,actors.enemy,actors.player,actors.enemyBody,actors.playerBody};
         if(!Bound(p,1,link,scope,now))return;
-        if(m.humanAttackerClip&&(!link.host||enemy_animation::Family(p.attackerBody)!=2))return;
+        if(m.humanAttackerClip&&(link.host==m.humanVictimClip.has_value()||enemy_animation::Family(p.attackerBody)!=2))return;
         auto& pendingSolo=waitingSolo[v.slot];
         if(pendingSolo.room!=scope||(pendingSolo.move.serial&&m.serial>pendingSolo.move.serial))pendingSolo={};
         if(m.solo){
@@ -1495,7 +1513,7 @@ inline void Script(void* context,Id now,bool held){
         }
         if(TryIdleHostSwing(context,link,scope,mirrors[v.slot],p,m))return;
         Action witnessedLater{};
-        if(!link.host){
+        if(!link.host&&!m.humanVictimClip){
             bool firstStrike=false;
             if(m.phase.index&&!m.ended){
                 std::lock_guard guard(guestChainsLock);
@@ -1550,6 +1568,15 @@ inline void Script(void* context,Id now,bool held){
         Action readback{};
         auto result=mirror.Apply(scope,m,p,[&]{
             const bool attached=melee::StandingGrab(m.name)&&MirrorIsFree(context,p)&&AttachedStandingGrab(p,m.name,request.result);
+            if(m.humanVictimClip){
+                const auto active=HumanController(p.attacker,p.attackerBody);
+                // An independent native copy may already be playing this move. Without
+                // signed lineage, a matching name alone cannot adopt or restart it.
+                if(!active||(!m.phase.index&&active->instance&&active->name==m.name)){
+                    history.Note(m,"guest-copy-waiting",link,0,active?"same native human move active":"human controller unreadable");
+                    return Submission{{},true};
+                }
+            }
             if(!attached)expected.Within(&request,&ReplayOne,&request);
             if(request.repairedDefender)history.Note(m,link.host?"host-copy-defender-restored":"guest-copy-defender-restored",link);
             if(request.reboundRole&&request.result.instance)
@@ -1567,7 +1594,7 @@ inline void Script(void* context,Id now,bool held){
                     history.Note(m,link.host?"host-grab-already-attached":"guest-grab-already-attached",link);
                     return Submission{request.result,false};
                 }
-                if(!link.host&&!m.phase.index){
+                if(!link.host&&!m.phase.index&&!m.humanVictimClip){
                     std::lock_guard guard(guestChainsLock);guestChains[v.slot].Open(scope,p,m,request.result);
                 }
                 ++(link.host?nativeStarts:guestCopyStarts);
@@ -1588,7 +1615,7 @@ inline void Script(void* context,Id now,bool held){
             enemies::Game game{context};
             const auto defender=melee_query::Read(game,p.defender.id);
             return EndForPair(defender,p.attacker.id,p.defender.id,[&]{
-                return Authority(&request)==melee::Playback::PartnerDefender&&MirrorIsFree(context,p)&&AbortExact(p.attacker,p.attackerBody,current);
+                return Authority(&request)==melee::Playback::PartnerDefender&&MirrorIsFree(context,p)&&AbortExact(p.attacker,p.attackerBody,current,m.humanVictimClip.has_value());
             });
         },witnessedLater,now);
         if(!m.ended&&melee::StandingGrab(m.name)&&!mirror.closed&&!mirror.grabAttachmentRecorded&&

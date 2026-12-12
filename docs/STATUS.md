@@ -1,5 +1,7 @@
 # Status
 
+Host-owned human attacks on the physical player now use negotiated signed stages on the guest, with the exact attacker and authored victim clips. The guest binds the partner copy and uses the two original selection frames. Guest playback timing and the first visible reaction remain to be checked on two PCs.
+
 In the r426 human encounter Ellie started both axe-finisher clips on four victims. LAN received all four openings and rejected each at the infected-only target check. The host now admits a negotiated human target into the signed playback path and rechecks its class at descriptor selection. Paired playback and death timing still need a two-PC run.
 
 The r421 host crashed during replay of a signed contextual switchblade attack. Its previous attack had no attacker-role record. The contextual blend now follows its authored nonmatch in that case. Offline replay covers the captured comparison and its retail siblings. Paired gameplay confirmation is open.

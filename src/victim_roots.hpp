@@ -87,7 +87,8 @@ inline bool AdvanceOwner(const Move& before,const Action& prior,const Lineage& s
        (bool(before.humanAttackerClip)!=bool(next.humanAttackerClip)||(!next.humanAttackerClip&&!r97_melee::VictimRootMove(committed.name)&&!stalker_swings::ComboTell(committed.name)))||before.phase.index==UINT32_MAX||
        !Follows(selected,prior.lineage)||committed.lineage!=selected)return false;
     const auto humanClip=next.humanAttackerClip;
-    next=before;next.humanAttackerClip=humanClip;next.phase={r97_melee::RootName(before),prior.name,before.phase.index+1};next.name=committed.name;
+    const auto victimClip=next.humanVictimClip;
+    next=before;next.humanAttackerClip=humanClip;next.humanVictimClip=victimClip;next.phase={r97_melee::RootName(before),prior.name,before.phase.index+1};next.name=committed.name;
     next.runnerReaction=0;
     next.contactFrames.reset();
     return !r97_melee::StalkerTellInPhase(next)||r97_melee::StalkerStage(next);

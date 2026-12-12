@@ -175,18 +175,22 @@ std::optional<ContactFrames> ReadContactFrames(std::uintptr_t descriptor,std::ui
     const auto inputs=ReadContactInputs(descriptor);
     return inputs&&ContactInputsMatchActors(*inputs,player,infected)?inputs:std::nullopt;
 }
-std::optional<ContactFrames> ReadHumanContactFrames(std::uintptr_t descriptor,std::uintptr_t player,std::uintptr_t human){
+std::optional<ContactFrames> ReadHumanContactFrames(std::uintptr_t descriptor,std::uintptr_t player,std::uintptr_t human,bool attackerOnly){
     const auto frames=ReadContactInputs(descriptor);
     if(!frames||!player||!human||player==human)return {};
     if(ContactInputsMatchActors(*frames,player,human))return frames;
     // A stock parry can select both frames at one bound role before the other
     // closes to strike distance. The caller verifies the accepted allocation.
     const auto a=WorldPose(player+0x100),b=WorldPose(human+0x100);
-    if(!a||!b||!Within(*a,*b,alignment::ConformFar,alignment::ConformRise))return {};
+    if(!a||!b)return {};
     const auto atRole=[&](const nr_enemy::Pose& body){
         return Within(frames->primary,body,alignment::SameFrame,alignment::SameFrame)&&
                Within(frames->secondary,body,alignment::SameFrame,alignment::SameFrame);
     };
+    // An attacker-only windup can start before its target closes. Both input origins
+    // must still be on the human and inside the observer's ordinary placement bound.
+    if(attackerOnly&&atRole(*b)&&ContactFramesEligible(*frames,*a,*b))return frames;
+    if(!Within(*a,*b,alignment::ConformFar,alignment::ConformRise))return {};
     return (atRole(*a)||atRole(*b))?frames:std::nullopt;
 }
 bool ContactFramesEligible(const ContactFrames& frames,const nr_enemy::Pose& attacker,const nr_enemy::Pose& victim){

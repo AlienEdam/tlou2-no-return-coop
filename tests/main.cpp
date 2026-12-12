@@ -867,6 +867,7 @@ void TestInfectedClipBanks();
 #include "runner_opening_frames.hpp"
 #include "runner_strike_frames.hpp"
 #include "generic_stage_inputs.hpp"
+#include "host_human_attack.hpp"
 #include "human_melee_replication.hpp"
 #include "signed_dodge_target.hpp"
 #include "signed_finisher.hpp"
@@ -1195,6 +1196,9 @@ int main(int argc,char** argv){
         }
         if(argc==2&&std::string_view(argv[1])=="stun-finder"){
             enemy_stun_tests::Units();stunned_runner_prompt_tests::Run();stun_finder_tests::Run();return 0;
+        }
+        if(argc==6&&std::string_view(argv[1])=="host-human-archive"){
+            host_human_attack_tests::Archive(argv[2],std::stoul(argv[3]),std::stoul(argv[4]),std::stoul(argv[5]));return 0;
         }
         if(argc==2&&std::string_view(argv[1])=="human-melee-replication"){human_melee_replication_tests::Wire();generic_stage_input_tests::Run();return 0;}
         if(argc==3&&std::string_view(argv[1])=="human-melee-input-replay"){human_melee_replication_tests::Replay(argv[2]);return 0;}
