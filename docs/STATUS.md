@@ -1,5 +1,7 @@
 # Status
 
+In the r435 human room the host accepted all 422 player-stage receipts in sequence. Its history now identifies older pending samples retired after a newer native start. In archived decisions this explains 36 of 42 ordering reports. Six were terminal messages. Human melee root divergence and the crouched partner pistol pose still need paired evidence.
+
 In r435 the guest failed to start all eight partner semi-auto rifle sounds on the gun using the older NPC cue. Its separate world emitter obtained a ready process eight times with the authored spatial cue. The replica weapon constructor now uses the weapon definition when the older mapping is absent there. The host submitted its ordinary player cue on all eight shots. Audible output on either seat remains open.
 
 The archived r421 and r426 guest draws contain running infected whose host animation time repeats while the visible root moves, then advances several draw intervals at once. Matched ordinary playback now blends the verified held pose into the returning pose. The draw journal records both the incoming job time and the resulting blend time. In the r435 guest clip the stalker still held one pose through repeated draws. Standalone now services the authenticated enemy stream between status fields during an encounter. A paired run is needed to measure how much the holds shorten.

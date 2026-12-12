@@ -2901,7 +2901,7 @@ inline void Script(void* context,Id now,bool held){
                         const bool superseded=head.trace.predicate==ConfirmedSuccessor;
                         RecordStage(head,{StageBranch::Preserve,superseded?ConfirmedSuccessor:"signed phase order or actor identity changed"},
                                     now,"preserved");
-                        result=Result::Ignore;
+                        result=RejectedStage(head);
                     }else if(request.nativePlayerAttack&&
                              (bystander::Enemy(p.defenderBody)||bystander::Copy(p.attackerBody))){
                         melee_trace::Control(melee_trace::Lease,0,next.episode,next.serial,head.arrival);
@@ -2951,7 +2951,8 @@ inline void Script(void* context,Id now,bool held){
                     finisher_presentation::ledger.Decide(guest_combat::Scope(link),next.serial,GetTickCount64(),
                         confirmed&&mirror.accepted.instance,head.reason?head.reason:(request.refusal?request.refusal:Name(result)),ownDebit);
                 }
-                if(result==Result::Ignore)playerMeleeJournal.Note(next,"copy-ignored",link,0,mirror.IgnoreReason(next,p));
+                if(result==Result::Superseded)playerMeleeJournal.Note(next,Name(result),link,0,ConfirmedSuccessor);
+                else if(result==Result::Ignore)playerMeleeJournal.Note(next,"copy-ignored",link,0,mirror.IgnoreReason(next,p));
                 else{
                     Action played{};
                     if(result==Result::VictimStarted||result==Result::VictimReacting)played=mirror.lastVictimReaction;

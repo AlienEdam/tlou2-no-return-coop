@@ -36,7 +36,7 @@ struct Observer {
     }
     Result Step(pd::Waiting& h,Id now,Observation observation){
         pd::Replay request{};
-        if(!Admit(h,request))return Result::Ignore;
+        if(!Admit(h,request))return pd::RejectedStage(h);
         const pd::Action returned{static_cast<std::uintptr_t>(0x10000+h.move.serial),h.move.name,{},27};
         return pd::PlaySignedStage(played,h,request,[&](const pd::Action& expected){
             ++reads;
@@ -121,7 +121,8 @@ inline void Successors(){
           d.trace.receivedPredecessorSerial==c.move.serial&&d.trace.lastPlayedSerial==b.move.serial,
           "an in-reach successor can confirm while its signed predecessor still awaits approach");
     const auto reads=o.reads;
-    Check(o.Step(c,1180,Observation::Playing)==Result::Ignore&&c.trace.predicate==pd::ConfirmedSuccessor&&
+    Check(o.Step(c,1180,Observation::Playing)==Result::Superseded&&
+          std::string_view(pd::Name(Result::Superseded))=="copy-phase-superseded-unplayed"&&c.trace.predicate==pd::ConfirmedSuccessor&&
           o.reads==reads&&o.played.last.serial==d.move.serial,
           "an older pending stage cannot rewind a newer confirmed native action");
 }
@@ -182,8 +183,7 @@ inline void Archive(){
         }
         const auto mode=event=='A'?Observation::Playing:event=='R'?Observation::PendingReadback:Observation::Approach;
         const auto result=o.Step(h,tick,mode);
-        std::cout<<serial<<' '<<tick<<' '<<(result==Result::Wait?"wait":result==Result::Ignore?
-            (h.trace.predicate==pd::ConfirmedSuccessor?"superseded":"refused"):
+        std::cout<<serial<<' '<<tick<<' '<<(result==Result::Wait?"wait":result==Result::Superseded?"superseded":result==Result::Ignore?"refused":
             h.trace.last.branch==rule::Branch::Expired?"expired":"played")<<' '<<h.trace.receivedPredecessorSerial<<' '
             <<o.received.move.serial<<' '<<o.played.last.serial<<' '<<o.calls<<'\n';
     }

@@ -95,9 +95,10 @@ inline bool OwnsMeleeContact(const Pair& pair,native_join::native::Handle source
     return source.slot&&source==pair.attacker.handle&&victim&&victim==pair.defenderBody&&pair.defender.id&&
         applyingEnemy!=pair.defender.id&&component&&component!=issuingComponent&&attack==1&&std::isfinite(amount)&&amount>0;
 }
-enum class Result {Ignore,Wait,Started,Advanced,AlreadyPlaying,Held,Ended,Natural,Newer,Refused,Occupied,FreshPhase,VictimReacting,VictimStarted};
+enum class Result {Ignore,Wait,Started,Advanced,AlreadyPlaying,Held,Ended,Natural,Newer,Refused,Occupied,FreshPhase,VictimReacting,VictimStarted,Superseded};
 inline const char* Name(Result r){
     switch(r){
+    case Result::Superseded:return "copy-phase-superseded-unplayed";
     case Result::Started:return "copy-started";
     case Result::Advanced:return "copy-transitioned";
     case Result::AlreadyPlaying:return "copy-already-playing";
