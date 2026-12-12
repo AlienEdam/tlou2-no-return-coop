@@ -606,3 +606,5 @@ PASS human draw records the visible pelvis and neck on the same rig
 PASS r399 partner body packages use exact bounded stock wants and trace completed draws
 PASS partner package monitor preserves pending handback completion latches
 PASS r400 ordered selection captures independent world facings and refuses ambiguous casts
+PASS r407 unbound stun presses retain fresh lives and stock finder predicates
+PASS r408 rescuer admission, stock open and wall contact, signed seats, blocked path, stale and released grabs and switch off

@@ -169,6 +169,24 @@ public:
         if(row&&row->live&&row->binding==binding&&row->state&&row->state->expiresAt>now)return row->state;
         return {};
     }
+    struct StunnedCopy {
+        Binding binding{};
+        unsigned slot{};
+        Id revision{}, until{};
+    };
+    // The input worker copies fresh bindings and releases the lock before reading actors.
+    std::optional<unsigned> TryStunnedCopies(const nr_enemy::Link& link,Id scope,Id now,
+            std::array<StunnedCopy,Capacity>& out){
+        std::unique_lock lock(mutex_,std::try_to_lock);
+        if(!lock.owns_lock()||link.host||!Current(link,scope,now))return {};
+        unsigned count{};
+        for(unsigned i=0;i<rows_.size();++i){
+            const auto& row=rows_[i];
+            if(row.live&&row.state&&row.state->stun==Stun::Active&&row.state->expiresAt>now)
+                out[count++]={row.binding,i,row.state->revision,row.state->expiresAt};
+        }
+        return count;
+    }
     Id GuestWeapon(const nr_enemy::Link& link,Id scope,const Binding& binding,Id now){
         const auto state=ReadGuestState(link,scope,binding,now);
         return state?state->weapon:0;

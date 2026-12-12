@@ -1,5 +1,5 @@
 #pragma once
-#include "awareness.hpp"
+#include "stun_finder_trace.hpp"
 
 namespace standalone::clicker_strike_choice {
 using enemy_stun::Id;
@@ -25,6 +25,8 @@ struct Choice {
 struct Candidate {
     Id scope{},controller{},tick{},frame{},actor{};
     unsigned generation{},options{};
+    bool hadHandle{};
+    stun_finder::Pass finder{};
 };
 struct Event {
     Choice choice{};
@@ -32,6 +34,7 @@ struct Event {
     const char* kind{};
     bool measured{};
     std::optional<Candidate> candidate{};
+    std::optional<stun_finder::Press> unbound{};
 };
 class Journal {
     std::mutex lock_;
@@ -55,13 +58,14 @@ public:
             Put(c,c.tick,c.frame,"retail labels",true);
         latest_=c;
     }
-    void Press(const Subject& who,Id scope,Id controller,Id tick,Id frame,bool contextual){
+    void Press(const Subject& who,Id scope,Id controller,Id tick,Id frame,bool contextual,std::optional<stun_finder::Press> unbound={}){
         std::lock_guard guard(lock_);
         const bool measured=latest_.subject==who&&latest_.frame&&frame>=latest_.frame&&frame-latest_.frame<=1&&
             tick>=latest_.tick&&tick-latest_.tick<=100;
         if(!measured)++unmeasuredPresses_;
         Choice c=measured?latest_:Choice{};c.subject=who;
         Put(c,tick,frame,contextual?"contextual input":"mapped press",measured);
+        rows_[(total_-1)%rows_.size()].unbound=std::move(unbound);
         if(candidate_.scope==scope&&candidate_.controller==controller&&candidate_.frame&&frame>=candidate_.frame&&
            frame-candidate_.frame<=1&&tick>=candidate_.tick&&tick-candidate_.tick<=100)
             rows_[(total_-1)%rows_.size()].candidate=candidate_;
@@ -91,8 +95,10 @@ public:
             if(e.candidate){
                 const auto& v=*e.candidate;
                 out<<",\"candidateTick\":"<<v.tick<<",\"candidateFrame\":"<<v.frame<<",\"candidateId\":"<<v.actor
-                   <<",\"candidateGeneration\":"<<v.generation<<",\"candidateOptions\":"<<v.options;
+                   <<",\"candidateGeneration\":"<<v.generation<<",\"candidateOptions\":"<<v.options<<",\"candidateHadHandle\":"<<v.hadHandle;
+                if(e.unbound&&v.finder.controller==v.controller)stun_finder::WritePass(out,v.finder);
             }
+            if(e.unbound)stun_finder::WritePress(out,*e.unbound);
             out<<'}';
         }
         return out.str()+"]}";
