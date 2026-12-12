@@ -37,18 +37,18 @@ inline void __fastcall Probe(void* argument){
 inline void CheckWeaponAudio(){
     namespace gun=standalone::player_shot_sound;
     namespace audio=standalone::gunfire_audio;
-    unsigned repaired{};
     for(const auto& route:nr_feedback::WeaponBankRoutes){
-        const auto source=route.source,previous=nr_feedback::ThirdPersonShot(source),selected=gun::ReplicaCue(source);
+        const auto source=route.source,legacy=nr_feedback::ThirdPersonShot(source),selected=gun::ReplicaCue(source);
+        const auto contains=[&](Id cue){
+            return std::find(route.spatial.begin(),route.spatial.end(),cue)!=route.spatial.end();
+        };
         if(gun::ListenerCue(selected))throw std::runtime_error("replica constructor returned a listener cue");
-        if(selected!=previous){
-            if(!gun::ListenerCue(previous)||!route.spatial[0]||selected!=route.spatial[0])
-                throw std::runtime_error("unexpected spatial selection");
-            ++repaired;
-        }
+        if(route.spatial[0]&&!contains(selected))throw std::runtime_error("constructor selected an unauthored spatial cue");
+        if(contains(source)&&selected!=source)throw std::runtime_error("existing spatial source remapped");
+        if(!contains(source)&&(contains(legacy)||!route.spatial[0])&&selected!=legacy)
+            throw std::runtime_error("compatible legacy cue lost");
     }
-    if(repaired!=7||gun::ReplicaCue(0x12345)!=0x12345)
-        throw std::runtime_error("retail route coverage or unknown cue passthrough");
+    if(gun::ReplicaCue(0x12345)!=0x12345)throw std::runtime_error("unknown cue passthrough");
     alignas(16) std::array<std::uint8_t,0x78> settings{};
     std::array<std::array<Id,2>,2> ammoCues{{{0,0x111},{0x42,0x222}}};
     struct Table {int count;int pad;Ptr entries;} table{2,0,reinterpret_cast<Ptr>(ammoCues.data())};
@@ -60,9 +60,11 @@ inline void CheckWeaponAudio(){
        fire::PlayerCueFromSettings(0,0x42,1)!=0)throw std::runtime_error("per-gun player cue settings");
     table.count=129;
     if(fire::PlayerCueFromSettings(base,0x42,1)!=0)throw std::runtime_error("invalid weapon ammo table accepted");
-    if(gun::ReplicaCue(0x9ce8a54c948b7081ULL)!=0x339c1871e2863073ULL||
+    if(gun::ReplicaCue(0x9ce8a54c948b7081ULL)!=0x87805aaa90c4fcdfULL||
        gun::ReplicaCue(0x4ca7be7d9180eec0ULL)!=0x87805aaa90c4fcdfULL)
-        throw std::runtime_error("ordinary and burst VEPR cues");
+        throw std::runtime_error("ordinary and burst VEPR use the authored rifle bank");
+    if(gun::ReplicaCue(0xf5363301a2ac71a0ULL)!=0x077e5be855a581d0ULL)
+        throw std::runtime_error("r435 Beretta observer cue changed");
     audio::Journal evidence;
     const audio::Key key{0xabc,0x123,0x456,audio::Route::ReplicaConstructor,audio::Bank::Selected,3,0x789};
     evidence.Note(key,audio::Result::Selected);

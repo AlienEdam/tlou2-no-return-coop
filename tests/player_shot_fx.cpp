@@ -314,6 +314,7 @@ int main(int argc,char** argv){
         shot_pressure_tests::Run();
         player_fire_twelve_weeks_tests::Run();
         player_fire_twelve_weeks_tests::CheckWeaponAudio();
+        std::cout<<"PASS r439 replica fire uses an authored spatial cue for the recorded rifle and pistol\n";
         std::cout<<"PASS r382 replica spatial cue selection and per-weapon sound process evidence\n";
         std::cout<<"PASS scoped player shot transport and presentation lifecycle\n";return 0;
     }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}

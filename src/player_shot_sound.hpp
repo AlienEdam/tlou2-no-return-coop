@@ -22,9 +22,15 @@ inline bool ListenerCue(Id cue){
 }
 inline Id ReplicaCue(Id source){
     const auto legacy=nr_feedback::ThirdPersonShot(source);
-    if(legacy!=source||!ListenerCue(source))return legacy;
-    // A table-backed listener mix without an older mapping gets its authored spatial cue.
-    return nr_feedback::WeaponRoute(source)->spatial[0];
+    const auto* route=nr_feedback::WeaponRoute(source);
+    if(!route||!route->spatial[0])return legacy;
+    // Keep an authored spatial mix. Some older name-based mappings point to a cue
+    // outside this weapon's settings, even though its player cue resolved.
+    for(const auto spatial:route->spatial){
+        if(spatial==source)return source;
+        if(spatial==legacy)return legacy;
+    }
+    return route->spatial[0];
 }
 inline bool DischargeSite(Ptr caller){return caller==0x118457b||caller==0x118487e;}
 inline bool KeepConstructor(Ptr caller,Id cue){return cue&&(caller==0x1184570||caller==0x1184873||Named(cue));}
