@@ -4,6 +4,7 @@
 #include "coop_revive.hpp"
 #include "encounter_spawn_native.hpp"
 #include "grapple_rescue_input.hpp"
+#include "tw_player_locator.hpp"
 
 namespace standalone::grapple_rescue {
 namespace bn=bystander::native;
@@ -216,14 +217,23 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
     // remote helper at its signed input for the synchronous search. Stock owns
     // it after commit. Restore a declined search only while we still own this pose.
     struct PressPlacement {
-        const Script& api;const Cast& cast;bool restore{};Pose previous{},placed{};
+        const Cast& cast;bool restore{};Pose previous{},placed{};
+        bool Place(const Pose& pose,bool* issued=nullptr)const{
+            native_join::Body world{};
+            world.v={pose.position[0],pose.position[1],pose.position[2],1.f,
+                     pose.rotation[0],pose.rotation[1],pose.rotation[2],pose.rotation[3]};
+            return tw_player_locator::Apply(mem::game,cast.body[0],world,[&]{
+                return cast.Bound(true) &&
+                    tw_player_paired::detail::Observe(mem::game,cast.body[0],true).state==tw_player_paired::State::Ordinary;
+            },issued);
+        }
         ~PressPlacement(){
             Pose current{};
             if(restore&&cast.Bound(true)&&pd::ReadPlacementBody(cast.body[0],current)&&
                pair_alignment::SamePlayerPose(placed,current,.0001f,.9999f))
-                api.Place(cast.actor[0].id,previous);
+                Place(previous);
         }
-    } placement{api,c};
+    } placement{c};
     if(context.press&&context.grab.localVictim){
         if(!c.Bound(true)||!pd::ReadPlacementBody(c.body[0],placement.previous)){
             journal.Note("rescue helper binding or previous placement unavailable",runtimeScope,id);
@@ -235,8 +245,7 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
             if(occupied.state!=tw_player_paired::State::Ordinary){
                 failure=Refusal::SwingPartner;return Trial::Refused;
             }
-            placement.restore=true;
-            if(!api.Place(c.actor[0].id,placement.placed)){
+            if(!placement.Place(placement.placed,&placement.restore)){
                 journal.Note("rescue helper placement declined",runtimeScope,id);
                 failure=Refusal::Binding;return Trial::Refused;
             }
@@ -407,7 +416,8 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
         const bool newPress=request.id.press>(std::max)(deciding.last.press,deciding.rejectedWhileBusy);
         Refusal failure=Refusal::None;
         if(hostMode&&!request.hostDecision)failure=Refusal::Changed;
-        else if(request.step==Step::Cancel||!fresh)failure=Refusal::Expired;
+        else if(!fresh)failure=Refusal::Expired;
+        else if(request.step==Step::Cancel)failure=Refusal::Canceled;
         else if(!live.grab)failure=Refusal::Ended;
         else if(request.id.grab!=live.grab)failure=Refusal::Changed;
         else if(request.decision)failure=request.decision->refusal;

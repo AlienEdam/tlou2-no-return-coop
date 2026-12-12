@@ -27,7 +27,8 @@ struct Watch {
 };
 
 inline std::mutex watchMutex;
-inline Watch current;
+inline Watch current, retiringPartner;
+inline std::atomic<Id> visibleScoreToken{}, retiringBody{};
 inline std::atomic<unsigned> missedWatches{};
 inline Handle Identity(Id body) {
     Handle h{};
@@ -53,14 +54,23 @@ inline void Arm(Id token, const Incarnation& score) {
         watch.parents[i] = h;
     }
     std::unique_lock lock(watchMutex, std::try_to_lock);
-    if (lock) current = watch;
+    if (lock) {
+        current = watch;
+        visibleScoreToken.store(token);
+    }
     else ++missedWatches;
 }
 
-inline Watch Snapshot(Id token) {
+inline Watch Snapshot(Id token, Id killing = 0) {
     std::unique_lock lock(watchMutex, std::try_to_lock);
     if (!lock) { ++missedWatches; return {}; }
-    return current.token == token ? current : Watch{};
+    if (current.token != token) return {};
+    if (killing && current.partnerBody == killing && current.partner.slot &&
+        visibleScoreToken.load() == token && Identity(killing) == current.partner) {
+        retiringPartner = current;
+        retiringBody.store(killing);
+    }
+    return current;
 }
 
 // Distinguish an unreadable slot from a retired or recycled generation.
@@ -78,38 +88,56 @@ inline int Live(Handle h) {
 
 // The stock deleting destructor calls the player destructor synchronously. Its HUD
 // component tears down the process-global HUD, even for the second playable.
-inline thread_local Id destroyingPlayer{};
+// KillTree clears the generation before the dead-list destructor. Carry the
+// identity observed while it was live into exactly that body's destructor.
+inline Watch TakeRetirement(Id player) {
+    if (!player || retiringBody.load() != player) return {};
+    std::unique_lock lock(watchMutex, std::try_to_lock);
+    if (!retiringBody.compare_exchange_strong(player, 0)) return {};
+    if (!lock) { ++missedWatches; return {}; }
+    return retiringPartner;
+}
+inline thread_local Watch destroyingPartner{};
 inline Id (__fastcall* originalPlayerDestroy)(Id){};
 inline void (__fastcall* originalHudCleanup)(){};
 inline std::atomic<unsigned> preservedPartnerHud{};
 
 inline Id __fastcall DestroyPlayer(Id player) {
-    const auto previous = destroyingPlayer;
-    destroyingPlayer = player;
+    if (!destroyingPartner.token && retiringBody.load() != player) return originalPlayerDestroy(player);
+    const auto previous = destroyingPartner;
+    destroyingPartner = TakeRetirement(player);
     const auto result = originalPlayerDestroy(player);
-    destroyingPlayer = previous;
+    destroyingPartner = previous;
     return result;
 }
 
-inline bool PartnerScoreHud(const Watch& w, Id player, Handle local, Handle root) {
+inline bool PartnerScoreHud(const Watch& w, Id player, Handle local, Handle root, bool witnessed = false) {
     if (!player || player != w.partnerBody || !w.partner.slot || w.partner == local ||
         w.local != local || !local.slot || !root.slot || root != w.parents[1]) return false;
     Handle dying{};
     // The dead list may already have made Resolve(partner) unavailable.
-    return mem::Read(player + 0x80, dying.slot) && mem::Read(player + 0x94, dying.generation) &&
-           dying == w.partner && Live(local) == 1 && Live(root) == 1 &&
-           Live(w.parents[0]) == 1 && Live(w.page) == 1;
+    if (!mem::Read(player + 0x80, dying.slot) || dying.slot != w.partner.slot ||
+        !mem::Read(player + 0x94, dying.generation)) return false;
+    if (dying.generation != w.partner.generation) {
+        std::uint8_t flags{};
+        Id occupant{};
+        if (!witnessed || dying.generation || !mem::Read(player + 0xc, flags) || !(flags & 1) ||
+            !mem::Read(dying.slot + 8, occupant) || (occupant && occupant != player)) return false;
+    }
+    return Live(local) == 1 && Live(root) == 1 && Live(w.parents[0]) == 1 && Live(w.page) == 1;
 }
 
 inline void __fastcall CleanupHud() {
     const auto caller = reinterpret_cast<Id>(_ReturnAddress());
-    if (destroyingPlayer && caller == mem::game + standalone::retail::destroyHudReturn) {
+    if (destroyingPartner.token && caller == mem::game + standalone::retail::destroyHudReturn) {
         const auto error = GetLastError();
         const auto token = lifetime.Active();
         Handle root{};
-        const bool keep = token && mem::Read(mem::game + standalone::retail::sharedHudHandle, root) &&
-            PartnerScoreHud(Snapshot(token), destroyingPlayer, mem::Seat(0), root) &&
-            lifetime.Active() == token;
+        const bool readRoot = mem::Read(mem::game + standalone::retail::sharedHudHandle, root);
+        root.reserved = 0; // Stock resolves the slot and generation only.
+        const bool keep = token && destroyingPartner.token == token && visibleScoreToken.load() == token &&
+            readRoot && PartnerScoreHud(destroyingPartner, destroyingPartner.partnerBody, mem::Seat(0), root, true) &&
+            lifetime.Active() == token && visibleScoreToken.load() == token;
         SetLastError(error);
         if (keep) { ++preservedPartnerHud; return; }
     }
@@ -129,13 +157,18 @@ inline void (__fastcall* originalKillTree)(Id){};
 
 inline void __fastcall KillTree(Id body) {
     const auto token = lifetime.Active();
-    if (!token || !interaction_history::enabled.load(std::memory_order_relaxed)) {
+    if (!token) {
         originalKillTree(body);
         return;
     }
     const auto incoming = GetLastError();
-    const auto w = Snapshot(token);
+    const auto w = Snapshot(token, body);
     if (!w.token) {
+        SetLastError(incoming);
+        originalKillTree(body);
+        return;
+    }
+    if (!interaction_history::enabled.load(std::memory_order_relaxed)) {
         SetLastError(incoming);
         originalKillTree(body);
         return;
