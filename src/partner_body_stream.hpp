@@ -49,6 +49,8 @@ struct Slot {
     Request request{};
     const archive::Image* image{};
     bool taken{};
+    const char* result{"queued"};
+    Id requestedAt{},finishedAt{};
 };
 inline std::array<Slot,48> slots{};
 inline std::mutex mutex;
@@ -61,7 +63,7 @@ inline std::uintptr_t Lookup(const Request& request,Id chunk){
     std::unique_lock lock(mutex,std::try_to_lock);
     if(!lock)return 0;
     for(auto& slot:slots){
-        if(!slot.request.parent){slot.request=request;++requests;break;}
+        if(!slot.request.parent){slot.request=request;slot.requestedAt=GetTickCount64();++requests;break;}
         if(!Same(slot.request,request))continue;
         if(slot.image){
             if(const auto* clip=archive::Find(slot.image->clips,chunk)){
@@ -72,7 +74,9 @@ inline std::uintptr_t Lookup(const Request& request,Id chunk){
     }
     return 0;
 }
-inline std::unique_ptr<archive::Image> Load(const std::filesystem::path& root,const Request& r){
+inline std::unique_ptr<archive::Image> Load(const std::filesystem::path& root,const Request& r,const char** result=nullptr){
+    const auto stage=[&](const char* label){if(result)*result=label;};
+    stage("member name hash");
     const auto path=std::string("animstream97/")+r.bank+"."+r.name.data()+".stm";
     std::array<unsigned char,16> hash{};
     BCRYPT_ALG_HANDLE algorithm{};
@@ -83,16 +87,23 @@ inline std::unique_ptr<archive::Image> Load(const std::filesystem::path& root,co
     if(status<0)return {};
     archive::Archive file;
     tw_face_stream::Member member{};
-    if(!file.Open(root/L"build/pc/main/sp-common.psarc")||!file.FindMember(hash,member)||
-       !member.size||member.size>archive::MaxMember-usedBytes)return {};
+    stage("archive open");
+    if(!file.Open(root/L"build/pc/main/sp-common.psarc"))return {};
+    stage("member lookup");
+    if(!file.FindMember(hash,member))return {};
+    stage("member budget");
+    if(!member.size||member.size>archive::MaxMember-usedBytes)return {};
+    stage("allocate member");
     auto image=std::make_unique<archive::Image>();
     image->data.reset(static_cast<unsigned char*>(VirtualAlloc(nullptr,member.size,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE)));
     if(!image->data)return {};
     archive::Bytes bytes(image->data.get(),member.size);
+    stage("member read");
     if(!file.ReadMember(member,bytes))return {};
     const tw_face_stream::Bank bank{{},{},r.source,r.hierarchy,0,0,{}};
     size_t at=0;
     while(at<bytes.size()){
+        stage("stream header");
         if(image->clips.size()>=100||!archive::Fits(bytes.size(),at,16)||
            std::memcmp(bytes.data()+at+4,"ANIMMAGICSTR",12))return {};
         at+=16;
@@ -105,15 +116,18 @@ inline std::unique_ptr<archive::Image> Load(const std::filesystem::path& root,co
             }
             return false;
         };
-        if(bytes.size()-at<0xb0+0x80||archive::Read<unsigned>(bytes.data()+at+0xb0+0x50)!=0x41430102u)return {};
-        if(!archive::PrepareNumberedPackage(bytes.subspan(at),at,bank,clip,extent,accepts))return {};
+        stage("numbered package validation");
+        if(!archive::PrepareNumberedPackage(bytes.subspan(at),at,bank,clip,extent,accepts,r.parent))return {};
         image->clips.push_back(clip);at+=extent;
     }
     std::sort(image->clips.begin(),image->clips.end(),[](auto a,auto b){return a.sid<b.sid;});
+    stage("unique nonempty clip set");
     if(image->clips.empty()||std::adjacent_find(image->clips.begin(),image->clips.end(),
            [](auto a,auto b){return a.sid==b.sid;})!=image->clips.end())return {};
     DWORD old{};
+    stage("protect member");
     if(!VirtualProtect(bytes.data(),bytes.size(),PAGE_READONLY,&old))return {};
+    stage("ready");
     usedBytes+=bytes.size();
     return image;
 }
@@ -128,8 +142,10 @@ inline void Service(const std::filesystem::path& root){
     }
     if(!pending)return;
     std::unique_ptr<archive::Image> image;
-    try {image=Load(root,r);} catch(...){}
+    const char* result="worker exception";
+    try {image=Load(root,r,&result);} catch(...){result="worker exception";}
     std::lock_guard guard(mutex);
+    pending->result=result;pending->finishedAt=GetTickCount64();
     if(image){pending->image=image.release();++ready;}else ++failed;
 }
 } // namespace standalone::body_stream

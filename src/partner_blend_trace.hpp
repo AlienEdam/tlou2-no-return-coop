@@ -138,6 +138,32 @@ struct Sample {
     std::array<float,joints> overlayWeight{};
     unsigned weighted{};
 };
+// Draw completion qualifies the last good sample, as in the TW receive ladder.
+struct DrawHistory {
+    Id lease{},scope{},frame{},lastGood{},lastTick{};
+    bool Next(Id nextLease,Id nextScope,Id nextFrame,Id now,bool sameRig){
+        if(lease!=nextLease||scope!=nextScope||!sameRig||now<lastTick||now-lastTick>250||
+           nextFrame<frame||nextFrame-frame>1)lastGood=0;
+        const bool fresh=nextFrame!=frame||lease!=nextLease||scope!=nextScope||!sameRig;
+        lease=nextLease;scope=nextScope;frame=nextFrame;lastTick=now;
+        return fresh;
+    }
+    bool CanHold(Id now)const{return lastGood&&now>=lastGood&&now-lastGood<=8156;}
+};
+struct CompletedDraw {Id actor{},rig{},frame{},generation{};bool bad{};};
+inline std::atomic<CompletedDraw> completedDraw{};
+struct HoldUse {Id frame{},source{},generation{};bool commands{};};
+inline std::array<HoldUse,256> uses{};
+inline std::mutex useLock;
+inline std::atomic<Id> useLoss{};
+inline Id useCount{};
+inline void NoteHold(Id frame,Id source,Id generation,bool commands){
+    std::unique_lock lock(useLock,std::try_to_lock);
+    if(!lock){++useLoss;return;}
+    uses[useCount++%uses.size()]={frame,source,generation,commands};
+}
+inline std::atomic<Id> commandHolds{};
+inline std::atomic<Id> heldDraws{},heldFrame{},heldSourceFrame{},heldGeneration{};
 struct Trace {
     std::mutex worker,history;
     Sample pending{};
@@ -162,6 +188,8 @@ struct Trace {
          for(size_t i=0;i<used;++i)saved.push_back(rows[(next+rows.size()-used+i)%rows.size()]);}
         std::ostringstream o;
         o<<"{\"nearReferenceDrawsStored\":"<<emitted<<",\"unmatched\":"<<unmatched<<",\"lost\":"<<lost
+         <<",\"lastGoodHolds\":"<<heldDraws.load()<<",\"lastHeldRender\":"<<heldFrame.load()
+         <<",\"lastGoodRender\":"<<heldSourceFrame.load()<<",\"lastHeldGeneration\":"<<heldGeneration.load()
          <<",\"jointOrder\":[\"spinec\",\"l_clavicle\",\"r_clavicle\",\"l_shoulder\",\"r_shoulder\",\"l_elbow\",\"r_elbow\"],\"samples\":[";
         bool comma=false;
         for(const auto& s:saved){
@@ -199,6 +227,16 @@ struct Trace {
                 o<<"]}";
             }
             o<<"]}";
+        }
+        o<<"],\"twCommandHolds\":"<<commandHolds.load()<<",\"holdTraceDropped\":"<<useLoss.load();
+        std::array<HoldUse,256> historyRows{};Id copied{};
+        {std::lock_guard lock(useLock);historyRows=uses;copied=useCount;}
+        const Id begin=copied>historyRows.size()?copied-historyRows.size():0;
+        o<<",\"holdTraceOverwritten\":"<<begin<<",\"holdTrace\":[";
+        for(auto i=begin;i<copied;++i){
+            const auto& r=historyRows[i%historyRows.size()];if(i!=begin)o<<',';
+            o<<"{\"frame\":"<<r.frame<<",\"sourceFrame\":"<<r.source<<",\"generation\":"<<r.generation
+             <<",\"route\":\""<<(r.commands?"TW list":"evaluated pose")<<"\"}";
         }
         o<<"]}";return o.str();
     }

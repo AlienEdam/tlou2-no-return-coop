@@ -273,6 +273,8 @@ inline bool EndOwner(Owner& row,Id now,const char* reason=nullptr,Id localMove=0
     const auto queued=row.endLocalMove&&row.endLocalMove!=m.name?melee::victimRoots.Publish(row.scope,now,m):
         PublishOwnedSwing(row.link,row.scope,now,m,row.pair);
     if(!queued)return false;
+    if(row.link.host&&melee::StandingGrab(m.name)&&row.endLocalMove&&row.endLocalMove!=m.name)
+        ownerReversal.store({row.scope,now,row.endLocalMove,row.pair});
     history.Note(m,row.link.host?"host-owner-ended":"guest-ended",row.link,0,
         row.endReason?row.endReason:reason,row.endLocalMove?row.endLocalMove:localMove);
     ++(row.link.host?hostOwnerEnds:ownerEnds);row={};return true;
@@ -1610,6 +1612,12 @@ inline void Script(void* context,Id now,bool held){
             history.Note(m,label,link,LocalObservationAge(now,mirror.startedAt));
         }
         if(result==EndResult::NewerKept){++(link.host?newerKept:guestNewerKept);history.Note(m,link.host?"newer-kept":"guest-copy-newer-kept",link,0,nullptr,readback.name);}
+        if(!link.host&&m.ended&&melee::StandingGrab(m.name)&&
+           (result==EndResult::Ended||result==EndResult::LaterEnded)&&p.attacker.Matches(p.attackerBody)){
+            auto old=grabSuccessor.load();
+            if(old.scope!=scope||m.episode>old.episode)
+                grabSuccessor.store({scope,m.episode,now,0,0,0,p.enemy,p.peer,p.attacker});
+        }
         if(result==EndResult::LaterEnded){
             ++guestCopyEnds;history.Note(m,"guest-copy-ended",link,0,"ended a later local phase of the same enemy attack",readback.name);
         }

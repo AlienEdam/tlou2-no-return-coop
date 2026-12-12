@@ -56,7 +56,7 @@ static uintptr_t EmitBindPoseList(uintptr_t a3) {
 }
 
 static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original, uintptr_t a1, uintptr_t a2, uintptr_t a3,
-                                  const standalone::clicker_pose::Demand* sharedGrab,uintptr_t handle=0,unsigned generation=0,uint64_t epoch=0,bool missingRole=false,standalone::partner_clips::Draw* misses=nullptr) {
+                                  const standalone::clicker_pose::Demand* sharedGrab,uintptr_t handle=0,unsigned generation=0,uint64_t epoch=0,bool missingRole=false,standalone::partner_clips::Draw* misses=nullptr,uint64_t render=0) {
     if (!g_animSyncEnabled)                                      // kill switch: pure pass-through
         return original(a1, a2, a3);
 
@@ -74,17 +74,37 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
             long length{};uint32_t words[kMaxAnimCmdDwords]{};
         };
         static Saved saved;
+        static uint32_t drawnWords[kMaxAnimCmdDwords]{};
+        static long drawnLength{},lastPublication{},rejectedPublication{};
+        static uint64_t lastRender{},drawnRender{};
         static std::mutex sampleLock;
         std::unique_lock sampleGuard(sampleLock,std::defer_lock);
         const bool guarded=handle&&generation&&epoch;
         if(guarded)sampleGuard.lock();
         if(guarded&&!fp::SameSample(saved.handle,saved.generation,saved.epoch,handle,generation,epoch)){
+            drawnLength=lastPublication=rejectedPublication=0;lastRender=0;
             saved.length=0;saved.body=0;saved.handle=handle;saved.generation=generation;saved.epoch=epoch;
         }
         const auto rig=guarded?Rd<uintptr_t>(rep.npcObj+0x1c0):0;
         const auto skeleton=guarded?Rd<uintptr_t>(a2):0;
         const bool relocated=guarded&&saved.body&&(saved.body!=rep.npcObj||saved.control!=a1||
                                                     saved.rig!=rig||saved.skeleton!=skeleton);
+        // Promote the list only after its completed visible draw confirmed it.
+        // A retransmitted bad publication uses TW's same ReplayOntoNpc hold.
+        namespace pb=standalone::partner_blend;
+        if(guarded&&render){
+            const auto shown=pb::completedDraw.load();
+            if(relocated||!lastRender||render<lastRender||render-lastRender>1){
+                drawnLength=0;rejectedPublication=0;
+            }else if(lastRender==shown.frame&&shown.actor==rep.npcObj&&shown.rig==rig&&
+                     shown.generation==generation&&lastPublication&&saved.length){
+                if(shown.bad)rejectedPublication=lastPublication;
+                else{
+                    memcpy(drawnWords,saved.words,size_t(saved.length)*4);
+                    drawnLength=saved.length;drawnRender=lastRender;rejectedPublication=0;
+                }
+            }
+        }
         const auto rememberBinding=[&]{
             saved.body=rep.npcObj;saved.control=a1;saved.rig=rig;saved.skeleton=skeleton;
         };
@@ -105,6 +125,7 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
         // anim-owned fields (last-good, interp stores, reacquire), so a cleared slot can never
         // replay stale state and the game thread never writes these fields at all.
         rep.ConsumePendingClear();
+        if(guarded&&!rep.rxLastLen){drawnLength=lastPublication=rejectedPublication=0;}
         if(relocated){
             // The encoded list follows the verified handle. Native pose stores belong to the old rig.
             rep.snapshotGeneration=0;rep.storeMs[0]=rep.storeMs[1]=0;
@@ -124,6 +145,16 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
         const auto publication=guarded?partnerSample.load():PartnerSampleIdentity{};
         const bool matching=!guarded||(publication.publication==gen0&&
             fp::SameSample(publication.handle,publication.generation,publication.epoch,handle,generation,epoch));
+        if(guarded&&render&&matching&&!sharedGrab&&!missingRole&&drawnLength&&gen0==rejectedPublication&&
+           (SlotStreamAlive(rxSlot)||(rep.rxStampMs&&g_nowMs-rep.rxStampMs<kAnimStaleMs))){
+            if(auto held=ReplayOntoNpc(a1,a2,a3,drawnWords,static_cast<int>(drawnLength),rxSlot,nullptr,
+                                       poseUnavailable,nullptr,true,nullptr,misses)){
+                if(misses)misses->held=true;
+                lastPublication=0;lastRender=render;++pb::commandHolds;
+                pb::NoteHold(render,drawnRender,generation,true);return held;
+            }
+        }
+        if(guarded){lastRender=render;lastPublication=0;}
         if (!missingRole && matching && !(gen0 & 1) && len > 0 && len <= (long)kMaxAnimCmdDwords &&
             (!sharedGrab || standalone::clicker_pose::Fresh(*sharedGrab, GetTickCount64(), rep.rxAcceptedAt[bank]))) {
             const ReplaySample sample{gen0, rep.rxSampleMs[bank]};
@@ -136,7 +167,7 @@ static uintptr_t TwCreateAnimCmds(standalone::r97_players::NativeCreate original
                     memcpy(rep.rxLast, rep.rxScratch, (size_t)len * 4);   // promote: last-good
                     rep.rxLastLen = len;
                     if(guarded){
-                        memcpy(saved.words,rep.rxScratch,(size_t)len*4);saved.length=len;
+                        memcpy(saved.words,rep.rxScratch,(size_t)len*4);saved.length=len;lastPublication=gen0;
                         if(relocated)gap(false);
                         rememberBinding();
                     }

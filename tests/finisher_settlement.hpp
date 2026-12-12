@@ -443,6 +443,29 @@ inline void RecordedClipSettlements(){
     std::puts("PASS r368 recorded finisher starts settle once through the native roster and stock reservation");
 }
 inline void Run(){
+    {
+        using namespace standalone;
+        victim_roots::GrabSuccessor receipt{};receipt.scope=8;receipt.episode=352;receipt.ended=868408656;
+        receipt.enemy.id=8419393087952807791ULL;receipt.peer=receipt.enemy.id;
+        receipt.victim.id=receipt.enemy.id;receipt.victim.handle.generation=27010;
+        Check(terminal_tracks::Matches({0xa86088737c5d6d1eULL,0x11ac6f5807f0330cULL})&&
+              !terminal_tracks::Matches({0x11ac6f5807f0330cULL,0xa86088737c5d6d1eULL}),"ordered terminal roles from archived host reversal");
+        auto other=receipt.victim;++other.handle.generation;
+        Check(receipt.Same(8,receipt.enemy,receipt.peer,receipt.victim)&&!receipt.Same(8,receipt.enemy,receipt.peer,other)&&
+              !receipt.Same(9,receipt.enemy,receipt.peer,receipt.victim)&&receipt.Waiting(868408906)&&!receipt.Waiting(868409156),
+              "same-life grab end precedes measured guest debit by 250 ms");
+        unsigned submits{};
+        Check(receipt.HoldDeath(868408906,true,std::nullopt)&&!receipt.HoldDeath(868408906,false,std::nullopt),
+              "pending signed reversal holds only matching melee damage");
+        Check(!receipt.Start(868408880,42,0x11ac6f5807f0330cULL,3,.1f,{},[]{return false;})&&
+              receipt.Start(868408906,42,0x11ac6f5807f0330cULL,3,.1f,{},[&]{++submits;return true;})&&
+              !receipt.Start(868408922,42,receipt.clip,3,.1f,{},[&]{++submits;return true;})&&submits==1,
+              "rejected victim layer retries and an accepted stage plays once");
+        Check(receipt.HoldDeath(868409000,true,.4f)&&!receipt.HoldDeath(868409000,true,1.f)&&
+              !receipt.HoldDeath(receipt.deadline,true,{}),"completed or expired victim returns death to stock");
+        Check(!receipt.Waiting(868408906)&&receipt.Playing(868410000)&&!receipt.Playing(receipt.deadline),"victim playback has one bounded deadline");
+        std::puts("PASS signed grab reversal reserves the same victim across guest death credit");
+    }
     DrawHandbacks();
     const auto originalLookup=tf::lookup;
     RecordedClipSettlements();
