@@ -98,6 +98,21 @@ inline void NativeContacts(bool attackerHost){
     definition[0x70/8]=reinterpret_cast<e::Id>(enemyTrack.data());
     playerTrack[4]=standalone::terminal_tracks::pairs[0][0];enemyTrack[4]=standalone::terminal_tracks::pairs[0][1];
     Check(!e::Selection(selected));
+    const auto journal=e::gateJournal.Json();
+    const auto checkDecision=[&](const char* reason,bool blocked){
+        std::ostringstream expected;
+        expected<<"\"path\":\"native finisher commit\",\"reason\":\""<<reason<<"\",\"ownerHost\":"<<int(!attackerHost)
+                <<",\"attackerHost\":"<<int(attackerHost)<<",\"move\":"<<definition[0]<<",\"blocked\":"<<int(blocked);
+        Check(journal.find(expected.str())!=std::string::npos);
+    };
+    checkDecision("suppressed",true);checkDecision("lethal",false);
+    definition[0]=standalone::r97_melee::InfectedReactionNames[0];
+    definition[2]=0;definition[0x70/8]=0;
+    Check(!e::Selection(selected));
+    std::ostringstream reaction;
+    reaction<<"\"path\":\"native reaction commit\",\"reason\":\"window open\",\"ownerHost\":"<<int(!attackerHost)
+            <<",\"attackerHost\":"<<int(attackerHost)<<",\"move\":"<<definition[0]<<'}';
+    Check(e::gateJournal.Json().find(reaction.str())!=std::string::npos);
     e::state.Route(0,false);standalone::enemies::worldActive=priorWorld;
     native_join::practiceProfile=priorPractice;Fixture::active=nullptr;
 }
@@ -112,6 +127,25 @@ inline void SignedStages(){
     m::Messages stages(m::Stream::PlayerDodges);
     const auto episode=stages.Publish(room,100,move);
     Check(episode&&e::state.Find(room,true,move.hostId,101).ownerHost);
+    const e::Target stageTarget{move.spawner,move.ordinal,move.guestId,move.hostId};
+    const auto savedTrace=e::traceGates.load();
+    for(bool tracing:{false,true}){
+        e::traceGates=tracing;unsigned rescueReads{};
+        const auto decide=[&](bool lineage,bool lethal,bool rescue){
+            return e::SignedStageBlocked(room,true,move.hostId,101,33,root,stageTarget,e::Input::Melee,lineage,lethal,
+                [&]{++rescueReads;return rescue;});
+        };
+        Check(!decide(false,false,false)&&!rescueReads);
+        Check(decide(true,false,false)&&!decide(true,true,false)&&!decide(true,false,true)&&rescueReads==3);
+    }
+    e::traceGates=savedTrace;
+    const auto rows=e::gateJournal.Json();
+    for(const char* reason:{"no signed melee lineage","suppressed","lethal","rescue"}){
+        std::ostringstream expected;
+        expected<<"\"path\":\"signed player stage\",\"reason\":\""<<reason<<"\",\"ownerHost\":1,\"attackerHost\":0,\"move\":"
+                <<root<<",\"blocked\":"<<int(std::string_view(reason)=="suppressed");
+        Check(rows.find(expected.str())!=std::string::npos);
+    }
     move.name=m::InfectedReactionNames[0];move.phase={root,root,1};move.episode=episode;
     Check(m::SignedMeleeFlinch(move));
     move.witnessedPair=false;Check(!m::SignedMeleeFlinch(move));move.witnessedPair=true;
@@ -192,6 +226,7 @@ inline void Run(){
     const auto gates=e::gateJournal.Json();
     for(const auto* reason:{"suppressed","rescue","lethal","no published window"})
         Check(gates.find(std::string("\"reason\":\"")+reason+"\"")!=std::string::npos);
+    std::puts("PASS native finisher gate records the selected move and decision for either attacker");
     std::puts("PASS engaged reaction decisions identify the native gate and matched contact window");
     std::puts("PASS r392 grabber shot by the other player retains the stock release on both seats");
     std::puts("PASS r392 signed host engagement preserves damage, lethal finishers and rescue on both seats");

@@ -55,12 +55,27 @@ struct Subject {
 inline Subject SubjectOf(const Target& target,const nr_enemy::Link& link,unsigned generation=0){
     return {target,link.hostBoot,link.joinBoot,link.run,link.encounter,generation};
 }
-struct Note {Subject subject{};const char* event{};Id tick{},wire{},move{};unsigned queued{};Id controllerMove{};unsigned controllerGeneration{};};
+struct Note {Subject subject{};const char* event{};Id tick{},wire{},move{};unsigned queued{};Id controllerMove{};unsigned controllerGeneration{};Actor readbackActor{};};
 class Journal {
     std::mutex mutex_;std::array<Note,64> notes_{};Id total_{};
 public:
-    void Put(const Subject& subject,const char* event,Id wire=0,Id move=0,unsigned queued=0,Id controllerMove=0,unsigned controllerGeneration=0){
-        std::lock_guard guard(mutex_);notes_[total_++%notes_.size()]={subject,event,GetTickCount64(),wire,move,queued,controllerMove,controllerGeneration};
+    void Put(const Subject& subject,const char* event,Id wire=0,Id move=0,unsigned queued=0,Id controllerMove=0,unsigned controllerGeneration=0,Actor readbackActor={}){
+        std::lock_guard guard(mutex_);notes_[total_++%notes_.size()]={subject,event,GetTickCount64(),wire,move,queued,controllerMove,controllerGeneration,readbackActor};
+    }
+    // On an unbound press, identify only the most recent guest fact transition in this room.
+    // Its tick describes a historical readback. A later clear or cleanup invalidates it.
+    std::optional<Note> TryLastGuestReadback(const Subject& room){
+        std::unique_lock guard(mutex_,std::try_to_lock);
+        if(!guard)return {};
+        const auto retained=(std::min)(total_,Id(notes_.size()));
+        for(Id i=0;i<retained;++i){
+            const auto& n=notes_[(total_-i-1)%notes_.size()];const auto& s=n.subject;
+            if(s.hostBoot!=room.hostBoot||s.guestBoot!=room.guestBoot||s.run!=room.run||s.encounter!=room.encounter)continue;
+            if(std::string_view(n.event)=="guest-stun-readback"&&n.readbackActor.id&&
+               n.readbackActor.id==s.target.guestId&&n.readbackActor.handle.generation==s.generation)return n;
+            break;
+        }
+        return {};
     }
     Id LastHostClear(const Subject& subject){
         if(!subject.generation)return 0;
