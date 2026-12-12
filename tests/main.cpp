@@ -884,12 +884,14 @@ void TestInfectedClipBanks();
 #include "owner_contact_evidence.hpp"
 #include "partner_grab_prompt.hpp"
 #include "grapple_rescue.hpp"
+#include "rescue_approach.hpp"
 #include "breakable_glass.hpp"
 #include "stalled_chain.hpp"
 #include "windup_retry.hpp"
 #include "prior_signed_release.hpp"
 #include "killing_move_roles.hpp"
 #include "stunned_runner_prompt.hpp"
+#include "stun_finder_trace.hpp"
 #include "assault_evidence.hpp"
 #include "partner_melee_camera.hpp"
 #include "one_start_rule.hpp"
@@ -1148,6 +1150,7 @@ int main(int argc,char** argv){
             rescue_event_tests::Run();
             return 0;
         }
+        if(argc==2&&std::string_view(argv[1])=="rescue-approach-checks"){rescue_approach_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="host-rescue-checks"){grapple_rescue_tests::HostPress();return 0;}
         if(argc==2&&std::string_view(argv[1])=="partner-package-checks"){partner_layer_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="partner-clip-checks"){partner_clip_tests::Run();return 0;}
@@ -1168,6 +1171,9 @@ int main(int argc,char** argv){
             r251_revive_target_tests::Run();
             r256_patient_target_tests::Run();
             std::puts("PASS r402 downed target and hostile contact checks");return 0;
+        }
+        if(argc==2&&std::string_view(argv[1])=="stun-finder"){
+            enemy_stun_tests::Units();stunned_runner_prompt_tests::Run();stun_finder_tests::Run();return 0;
         }
         if(argc==2&&std::string_view(argv[1])=="paired-facing"){paired_facing_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="r347-controls"){r347_tests::Run();host_timing_tests::Controls();human_motion_tests::Controls();return 0;}
@@ -1353,12 +1359,14 @@ int main(int argc,char** argv){
             owner_contact_evidence_tests::Run();
             partner_grab_prompt_tests::Run();
             grapple_rescue_tests::Run();
+            rescue_approach_tests::Run();
             breakable_glass_tests::Run();
             stalled_chain_tests::Run();
             windup_retry_tests::Run();
             prior_release_tests::Run();
             killing_move_role_tests::Run();
             stunned_runner_prompt_tests::Run();
+            stun_finder_tests::Run();
             r183_tests::Run();
             partner_melee_camera_tests::Run();
             one_start_rule_tests::Run();

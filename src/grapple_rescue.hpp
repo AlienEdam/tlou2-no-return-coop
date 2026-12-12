@@ -152,7 +152,7 @@ struct Attempt {
     Id press{}; // Monotonic on the helper within this authenticated encounter.
     bool operator==(const Attempt&) const=default;
 };
-enum class Step : unsigned char {Offer=1,Request,Cancel,Ordinary,Started,Phase,Released,Passed};
+enum class Step : unsigned char {Offer=1,Request,Cancel,Ordinary,Started,Phase,Released,Passed,Approach};
 inline unsigned Lane(Step s){
     if(s==Step::Offer)return 0;
     if(s==Step::Passed)return 4;
@@ -211,6 +211,48 @@ inline Reach StockPressReach(const Pose& helper,const Pose& enemy){
     // TryStock places the reported pose and runs that predicate at commit.
     return Reach::Contact;
 }
+inline Reach ApproachBand(const Pose& helper,const Pose& enemy){
+    if(!bystander::ValidPose(helper)||!bystander::ValidPose(enemy))return Reach::Unmeasured;
+    const auto& a=helper.position;const auto& b=enemy.position;
+    if(std::hypot(a[0]-b[0],a[2]-b[2])>2.6f||std::abs(a[1]-b[1])>1.2f)return Reach::Distant;
+    return StockPressReach(helper,enemy)==Reach::Contact?Reach::Contact:Reach::Approach;
+}
+inline bool InBand(Reach reach){return reach==Reach::Contact||reach==Reach::Approach;}
+inline std::optional<Pose> ContactPose(const Pose& enemy,const Pose& infectedOffset,const Pose& helperOffset){
+    if(!bystander::ValidPose(enemy)||!bystander::ValidPose(infectedOffset)||!bystander::ValidPose(helperOffset))return {};
+    const auto target=bystander::Compose(bystander::Solve(enemy,infectedOffset),helperOffset);
+    return StockPressReach(target,enemy)==Reach::Contact?std::optional<Pose>{target}:std::nullopt;
+}
+// When a clip has no sampled contact locator, use the nearest angular side
+// of the stock rear cone. Leave margin for the floor projection and stock fit.
+inline Pose ConeContact(const Pose& helper,const Pose& enemy){
+    const float dx=enemy.position[0]-helper.position[0],dz=enemy.position[2]-helper.position[2];
+    const float forward=bystander::Yaw(enemy);
+    const float bearing=std::hypot(dx,dz)>.001f?std::atan2(dx,dz):forward;
+    constexpr float radians=std::numbers::pi_v<float>/180.f;
+    const float angle=forward+std::clamp(std::remainder(bearing-forward,360.f*radians),-50.f*radians,50.f*radians);
+    const float radius=std::clamp(std::hypot(dx,dz),.75f,1.5f);
+    Pose out=enemy;
+    out.position[0]-=std::sin(angle)*radius;
+    out.position[2]-=std::cos(angle)*radius;
+    out.rotation={0,std::sin(.5f*angle),0,std::cos(.5f*angle)};
+    return out;
+}
+inline Pose ApproachPose(const Pose& from,const Pose& to,Id elapsed){
+    float t=static_cast<float>((std::min<Id>)(elapsed,250))/250.f;
+    t=t*t*(3.f-2.f*t);
+    Pose result=to;
+    for(unsigned i=0;i<3;++i)result.position[i]=std::lerp(from.position[i],to.position[i],t);
+    result.rotation=player_math::BlendRotation(from.rotation,to.rotation,t);
+    return result;
+}
+enum class MoveGate { Wait, Stop, Advance };
+inline MoveGate MovementGate(bool stillBound,bool pending,bool clear){
+    if(!stillBound)return MoveGate::Stop;
+    if(pending)return MoveGate::Wait;
+    return clear?MoveGate::Advance:MoveGate::Stop;
+}
+enum class Assist : unsigned char { Off, Admitted, Placed };
 struct HostHold {
     Id episode{};
     std::uint32_t generation{};
@@ -220,6 +262,8 @@ struct RescuePress {
     HostHold hold{};
     Id tick{};
     Pose helper{};
+    Assist assist{};
+    Pose grabber{}; // Owner measurement at the completed contact, for drift checks on the host.
 };
 struct HelperChoice {
     Attempt current{};
@@ -289,16 +333,37 @@ struct Message {
         return received&&now>=received&&age<=limit&&now-received<=limit-age;
     }
 };
+struct ApproachGrant {
+    Attempt id{};HostHold hold{};Id through{};
+    bool Matches(const Message& request,Id now)const{
+        return request.id==id&&request.hostHold&&request.hostHold->hold==hold&&now<=through;
+    }
+};
+inline Reach GrantedContact(const RescuePress& press,const Pose& hostEnemy){
+    const auto host=StockPressReach(press.helper,hostEnemy);
+    if(press.assist!=Assist::Placed)return host;
+    const auto local=StockPressReach(press.helper,press.grabber);
+    if(local!=Reach::Contact||host==Reach::Contact)return local;
+    // r401 allowed 1 m of relative motion between seats. When their stock
+    // classifications disagree, require the same position envelope and a
+    // heading within the original 55-degree cone on the verified hold.
+    if(pair_alignment::SamePlayerPose(press.grabber,hostEnemy,1.f,.887010833f))return local;
+    return host;
+}
 inline bool Valid(const Message& m,bool senderHost){
     const auto& g=m.id.grab;
-    if(!g||!m.sequence||m.step<Step::Offer||m.step>Step::Passed||m.family>Family::Fists||
+    if(!g||!m.sequence||m.step<Step::Offer||m.step>Step::Approach||m.family>Family::Fists||
        (m.family!=Family::Knife&&m.step<Step::Started)||
        (m.step==Step::Offer)!=(m.id.press==0)||(m.hostDecision?(senderHost!=(m.step==Step::Request||m.step==Step::Cancel?!g.victimHost:true)):
         g.victimHost!=((Lane(m.step)==1||m.step==Step::Passed)?!senderHost:senderHost)))return false;
+    if(m.step==Step::Approach&&(!m.hostDecision||!senderHost||m.decision||m.hostHold||
+       m.placement||m.reference||m.family!=Family::Knife))return false;
     if(m.hostHold){
         const auto& h=*m.hostHold;
+        if(h.assist>Assist::Placed||(m.step==Step::Offer&&h.assist==Assist::Placed))return false;
         if(!m.hostDecision||!h.hold.episode||!h.hold.generation||m.CarriesPlacement()||
            !m.decision||(m.step!=Step::Offer&&m.step!=Step::Request))return false;
+        if(h.assist==Assist::Placed&&!bystander::ValidPose(h.grabber))return false;
         if(m.step==Step::Request&&(!h.tick||!bystander::ValidPose(h.helper)))return false;
     }
     if(m.reference&&((m.step!=Step::Phase&&m.step!=Step::Released)||(m.RoleMask()&6)!=6||!bystander::ValidPose(*m.reference)))return false;

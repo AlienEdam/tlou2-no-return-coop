@@ -1,0 +1,76 @@
+#pragma once
+#include "../src/grapple_rescue_wire.hpp"
+
+namespace rescue_approach_tests {
+namespace g=standalone::grapple_rescue;
+inline void Run(){
+    g::Pose physical{},enemy{};
+    physical.position={0,1.2f,2.6f,1};
+    Check(g::ApproachBand(physical,enemy)==g::Reach::Approach,"inclusive horizontal and height bounds on the wrong side");
+    physical.position[1]=1.21f;
+    Check(!g::InBand(g::ApproachBand(physical,enemy)),"height outside approach");
+    physical.position={0,0,2.61f,1};
+    Check(!g::InBand(g::ApproachBand(physical,enemy)),"distance outside approach");
+    physical.position[2]=1.3f;
+    Check(g::StockPressReach(physical,enemy)==g::Reach::Behind,"r401 retains angle refusal");
+    for(bool hostHelper:{false,true})for(auto variant:{g::Variant::Open,g::Variant::Wall}){
+        nr_enemy::Link sender{11,22,3,4,1000,true,hostHelper,true},peer=sender;peer.host=!sender.host;
+        const g::Attempt id{{{18,35,71,2},7,variant,!hostHelper},1};
+        const auto& move=id.grab.Stock(g::Family::Blade);
+        Check(move.intro&&move.clips[0]&&move.clips[2],"variant selects stock role pair");
+        g::Pose helperOffset{},infectedOffset{};
+        helperOffset.position[0]=variant==g::Variant::Wall?.45f:0.f;helperOffset.position[2]=-1.f;
+        auto contact=g::ContactPose(enemy,infectedOffset,helperOffset);
+        Check(contact&&g::StockPressReach(*contact,enemy)==g::Reach::Contact,"authored contact inside stock cone");
+        auto fallback=g::ConeContact(physical,enemy);
+        Check(g::StockPressReach(fallback,enemy)==g::Reach::Contact,"stock-cone fallback also reaches contact");
+        const auto half=g::ApproachPose(physical,*contact,125);
+        Check(half.position[2]<physical.position[2]&&half.position[2]>contact->position[2]&&
+              g::ApproachPose(physical,*contact,250).position==contact->position,"bounded blend reaches exact target");
+        g::Channel channel;
+        g::RescuePress press{{91,12},1000,physical,g::Assist::Admitted};
+        channel.Publish(1,1000,id,g::Step::Request,{},false,g::Family::Knife,g::ClipDecision{g::AllFamilies},{},press);
+        auto msg=channel.Published(1,1);g::Message decoded{};
+        auto bytes=g::Encode(sender,msg,0);
+        Check(g::Decode(bytes,peer,decoded)&&decoded.hostHold->assist==g::Assist::Admitted&&decoded.id==id,"signed request body retains variant and seat");
+        nr_enemy::Signer signer{ej::Digest{}};
+        const auto mac=[&](g::Bytes b){return signer.Mac(b);};
+        const auto verify=[&](g::Bytes b,g::Bytes tag){auto m=mac(b);return std::equal(m.begin(),m.end(),tag.begin());};
+        auto tag=mac(bytes);bytes.insert(bytes.end(),tag.begin(),tag.end());g::Channel receiver;
+        Check(!receiver.Receive(bytes,peer,1,1000,verify,true,true,nullptr,false,true,false)&&
+              receiver.Receive(bytes,peer,1,1000,verify,true,true,nullptr,false,true,true),"switch off rejects assisted request; negotiated peer accepts");
+        bytes.back()^=1;
+        Check(!receiver.Receive(bytes,peer,1,1000,verify,true,true,nullptr,false,true,true),"invalid assist signature refused");
+        msg.hostHold->assist=g::Assist::Off;
+        auto old=g::Encode(sender,msg,0);tag=mac(old);old.insert(old.end(),tag.begin(),tag.end());
+        Check(receiver.Receive(old,peer,1,1000,verify,true,true,nullptr,false,true,false),"r401 request still decodes with switch off");
+        nr_enemy::Link host=sender;host.host=true;auto guest=host;guest.host=false;
+        channel.Publish(1,1000,id,g::Step::Approach,{},false,g::Family::Knife,{},{},{},true);
+        Check(g::Decode(g::Encode(host,channel.Published(1,2),0),guest,decoded)&&decoded.step==g::Step::Approach,"only host grants movement");
+        press.assist=g::Assist::Placed;press.helper=*contact;
+        channel.Publish(1,1250,id,g::Step::Request,{},false,g::Family::Knife,g::ClipDecision{g::FamilyBit(g::Family::Blade)},{},press);
+        Check(g::Decode(g::Encode(sender,channel.Published(1,1),0),peer,decoded)&&decoded.hostHold->helper.position==contact->position&&
+              decoded.hostHold->assist==g::Assist::Placed,"acting seat signs measured contact for one selected family");
+        g::Pose drifted=enemy;drifted.position[2]+=.8f;
+        Check(g::StockPressReach(press.helper,drifted)==g::Reach::Distant&&g::GrantedContact(*decoded.hostHold,drifted)==g::Reach::Contact,
+              "small receiver drift cannot undo acting-seat contact on the current grant");
+        drifted.position[2]+=2.f;
+        Check(g::GrantedContact(*decoded.hostHold,drifted)!=g::Reach::Contact,"wrong-grab placement retains stock refusal");
+        g::ApproachGrant grant{id,press.hold,1500};
+        Check(grant.Matches(decoded,1250)&&!grant.Matches(decoded,1501),"matching placed request before grant deadline only");
+        ++decoded.hostHold->hold.generation;
+        Check(!grant.Matches(decoded,1250),"stale grab generation cannot consume a grant");
+        --decoded.hostHold->hold.generation;grant={};
+        Check(!grant.Matches(decoded,1250),"released grant cannot consume a placed request");
+        g::OwnerChoice owner;auto changed=id.grab;++changed.token;unsigned starts{};
+        auto start=[&]{++starts;return true;};
+        Check(owner.Decide(id,changed,true,false,start)==g::Step::Ordinary&&!starts,"stale identity cannot start");
+        owner={};Check(owner.Decide(id,id.grab,true,false,start)==g::Step::Started&&owner.Release()&&
+            owner.Decide(id,id.grab,true,false,start)==g::Step::Released&&starts==1,"released grant cannot start twice");
+    }
+    Check(g::MovementGate(true,true,false)==g::MoveGate::Wait&&g::MovementGate(true,false,false)==g::MoveGate::Stop&&
+          g::MovementGate(false,false,true)==g::MoveGate::Stop&&g::MovementGate(true,false,true)==g::MoveGate::Advance,
+          "blocked target and released cast suppress movement before any placement");
+    std::puts("PASS r408 rescuer admission, stock open and wall contact, signed seats, blocked path, stale and released grabs and switch off");
+}
+}

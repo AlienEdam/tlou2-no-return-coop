@@ -6,7 +6,7 @@ using Bytes=std::span<const std::uint8_t>;
 inline constexpr unsigned HeaderBytes=86,DecisionBytes=2,DrawBytes=40,MacBytes=32;
 inline constexpr unsigned HoldBytes=HeaderBytes+DecisionBytes+12,PressBytes=HoldBytes+8+28;
 inline bool RescueBody(Bytes b){
-    return (b.size()==HeaderBytes||b.size()==HeaderBytes+DecisionBytes||b.size()==HoldBytes||b.size()==PressBytes||b.size()==HeaderBytes+3*DrawBytes||b.size()==HeaderBytes+3*DrawBytes+28)&&
+    return (b.size()==HeaderBytes||b.size()==HeaderBytes+DecisionBytes||b.size()==HoldBytes||b.size()==PressBytes||b.size()==PressBytes+28||b.size()==HeaderBytes+3*DrawBytes||b.size()==HeaderBytes+3*DrawBytes+28)&&
         b[0]=='N'&&b[1]=='G'&&b[2]=='R'&&b[3]=='1';
 }
 // The legacy guest hit reaction shares this tag. Both dispatchers see signed packets.
@@ -15,7 +15,7 @@ inline auto Encode(const nr_enemy::Link& link,const Message& m,unsigned age){
     nr_enemy::pose::Out out;
     const auto& g=m.id.grab;
     out.Put(0x3152474e,4);out.Put(static_cast<unsigned>(m.step),1);out.Put(link.host,1);
-    out.Put(MoveIndex(g.variant,m.family),1);out.Put(unsigned(g.victimHost)|(unsigned(m.hostDecision)<<1),1);
+    out.Put(MoveIndex(g.variant,m.family),1);out.Put(unsigned(g.victimHost)|(unsigned(m.hostDecision)<<1)|(m.hostHold?unsigned(m.hostHold->assist)<<2:0u),1);
     out.Put(link.hostBoot,8);out.Put(link.joinBoot,8);out.Put(link.run,4);out.Put(link.encounter,4);
     out.Put(m.sequence,8);out.Put(g.token,8);out.Put(m.id.press,8);
     out.Put(g.target.spawner,8);out.Put(g.target.host,8);out.Put(g.target.guest,8);
@@ -28,6 +28,10 @@ inline auto Encode(const nr_enemy::Link& link,const Message& m,unsigned age){
             out.Put(h.tick,8);
             for(unsigned i=0;i<3;++i)out.F32(h.helper.position[i]);
             for(float q:h.helper.rotation)out.F32(q);
+            if(h.assist==Assist::Placed){
+                for(unsigned i=0;i<3;++i)out.F32(h.grabber.position[i]);
+                for(float q:h.grabber.rotation)out.F32(q);
+            }
         }
     }
     if(m.CarriesPlacement())for(const auto& d:m.draws){
@@ -48,23 +52,31 @@ inline bool Decode(Bytes bytes,const nr_enemy::Link& link,Message& m){
     auto& g=m.id.grab;const auto index=in.Get(1);
     if(index>=Moves.size())return false;
     g.variant=static_cast<Variant>(index%2);m.family=static_cast<Family>(index/2);
-    const auto owner=in.Get(1);if(owner>3)return false;g.victimHost=(owner&1)!=0;m.hostDecision=(owner&2)!=0;
+    const auto owner=in.Get(1);const auto assist=static_cast<Assist>(owner>>2);
+    if(assist>Assist::Placed)return false;g.victimHost=(owner&1)!=0;m.hostDecision=(owner&2)!=0;
     if(in.Get(8)!=link.hostBoot||in.Get(8)!=link.joinBoot||in.Get(4)!=link.run||in.Get(4)!=link.encounter)return false;
     m.sequence=in.Get(8);g.token=in.Get(8);m.id.press=in.Get(8);
     g.target.spawner=in.Get(8);g.target.host=in.Get(8);g.target.guest=in.Get(8);
     g.target.occurrence=static_cast<std::uint16_t>(in.Get(2));m.age=static_cast<unsigned>(in.Get(4));
-    const bool withHold=bytes.size()==HoldBytes||bytes.size()==PressBytes;
+    const bool placedPress=bytes.size()==PressBytes+28;
+    if(placedPress!=(assist==Assist::Placed))return false;
+    const bool withHold=bytes.size()==HoldBytes||bytes.size()==PressBytes||placedPress;
+    if(assist!=Assist::Off&&!withHold)return false;
     m.decision.reset();m.hostHold.reset();
     if(withHold||bytes.size()==HeaderBytes+DecisionBytes)
         m.decision=ClipDecision{static_cast<unsigned>(in.Get(1)),static_cast<Refusal>(in.Get(1))};
     if(withHold){
-        auto& h=m.hostHold.emplace();
+        auto& h=m.hostHold.emplace();h.assist=assist;
         if(bytes.size()==HoldBytes?m.step!=Step::Offer:m.step!=Step::Request)return false;
         h.hold={in.Get(8),static_cast<std::uint32_t>(in.Get(4))};
         if(m.step==Step::Request){
             h.tick=in.Get(8);
             for(unsigned i=0;i<3;++i)h.helper.position[i]=in.F32();
             for(float& q:h.helper.rotation)q=in.F32();
+            if(placedPress){
+                for(unsigned i=0;i<3;++i)h.grabber.position[i]=in.F32();
+                for(float& q:h.grabber.rotation)q=in.F32();
+            }
         }
     }
     m.placement=in.at<bytes.size();
@@ -112,7 +124,7 @@ public:
         auto& row=outgoing_[1];
         if(!scope||scope!=scope_||row.step!=Step::Request||row.id!=pending||
            edge.grab!=pending.grab||edge.press<=pending.press||!row.hostHold||
-           row.hostHold->hold!=press.hold||press.tick<=row.hostHold->tick)return false;
+           row.hostHold->assist!=Assist::Off||press.assist!=Assist::Off||row.hostHold->hold!=press.hold||press.tick<=row.hostHold->tick)return false;
         row.hostHold=press;
         row.received=press.tick;
         row.sequence=++sequence_;
@@ -163,10 +175,11 @@ public:
         for(const auto& m:passRows)transmit(m);
     }
     template<class Verify> bool Receive(Bytes bytes,const nr_enemy::Link& link,Id scope,Id now,Verify verify,bool extended=false,bool decisions=false,
-                                     void (*notePassed)(Id,const Message&)=nullptr,bool withReference=false,bool hostRescue=false){
+                                     void (*notePassed)(Id,const Message&)=nullptr,bool withReference=false,bool hostRescue=false,bool assist=false){
         if(!link.Fresh(now)||!Marker(bytes))return false;
         const auto body=bytes.first(bytes.size()-MacBytes);Message next{};
         if(!verify(body,bytes.last(MacBytes))||!Decode(body,link,next)||(!extended&&next.family!=Family::Knife)||
+           (!assist&&(next.step==Step::Approach||(next.hostHold&&next.hostHold->assist!=Assist::Off)))||
            (next.hostDecision&&!hostRescue)||(next.decision&&!decisions)||(next.reference&&!withReference))return false;
         std::unique_lock guard(lock_);if(!Select(scope))return false;
         if(next.step==Step::Passed){

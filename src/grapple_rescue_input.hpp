@@ -98,6 +98,8 @@ struct Candidate {
     Id clipOfferSequence{};
     bool soloTarget{},admittedByApproach{};
     std::optional<HostHold> hostHold{};
+    bool assist{};
+    bool (*displayedPair)(const Cast&,Pose&,Pose&){};
     bool (*samplePress)(const Cast&,Pose&){};
     const char* Refusal() const{
         if(reach==Reach::Unmeasured)return "helper or infected placement unavailable";
@@ -177,7 +179,15 @@ inline bool __fastcall Combo(Id pad,Id name,bool mode){
                 edgeOffer=c;mappedPress={c->grab,++nextPress};mappedAt=GetTickCount64();tracePress=mappedPress;
                 if(c->hostHold&&c->samplePress&&mappedAt>=c->at&&mappedAt-c->at<=OfferLife){
                     Pose pose{};
-                    if(c->samplePress(c->cast,pose))rescueEdge=RescuePress{*c->hostHold,mappedAt,pose};
+                    if(c->assist){
+                        Pose enemy{};
+                        const bool measured=c->displayedPair&&c->displayedPair(c->cast,pose,enemy);
+                        const auto reach=measured?ApproachBand(pose,enemy):Reach::Unmeasured;
+                        if(InBand(reach))rescueEdge=RescuePress{*c->hostHold,mappedAt,pose,Assist::Admitted};
+                        journal.Note(rescueEdge?"approach press admitted":"approach press outside band",inputScope,mappedPress,
+                            static_cast<Id>(reach),c->cast.Ids(),c->cast.Gens(),nullptr,nullptr,nullptr,
+                            measured?std::optional<RangeSample>{{pose,enemy,{},{},true}}:std::nullopt,true);
+                    }else if(c->samplePress(c->cast,pose))rescueEdge=RescuePress{*c->hostHold,mappedAt,pose};
                 }
                 traceHelper=c->cast.actor[0];watching=true;traceUntil=mappedAt+1500;
                 searchBegins=searchEnds=0;
@@ -222,7 +232,7 @@ inline void __fastcall Queue(Id queue,Id sid,const Vector* direction,const Vecto
          // The signed request owns follow-up taps until the host resolves it,
          // including frames where the displayed offer or its pose is unavailable.
          choice.down=true;
-         const bool refreshed=choice.state==Step::Request&&rescueEdge&&edgeOffer&&
+         const bool refreshed=choice.state==Step::Request&&rescueEdge&&rescueEdge->assist==Assist::Off&&edgeOffer&&
              edgeOffer->cast==reservedCast&&inputScope==enemies::scopeVersion.load()&&
              channel.RefreshPress(inputScope,choice.current,mappedPress,*rescueEdge);
          journal.Note(refreshed?"pending rescue pose refreshed":"press joined host rescue",

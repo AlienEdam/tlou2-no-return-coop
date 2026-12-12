@@ -466,13 +466,13 @@ class Messages {
     bool advertisedPlayerLayer_{},advertisedTerminalRoles_{},advertisedRescue_{},peerRescue_{};
     // Independent of the cumulative catalogue. Concurrent features may negotiate separately.
     static constexpr unsigned RescueCapability=0x73,RescueFamiliesCapability=0x74,RescueReadinessCapability=0x75,ChainPlacementCapability=0xa9,LethalContactCapability=0xb6,EscapeRootsCapability=0xb7,ReferenceRequest=0xb8,TerminalFinisherCapability=0xb9,NpcLaunchCapability=0xba,HitVisualCapability=0xbb,HostRescueCapability=0xbc,HitCandidateCapability=0xbd;
-    static constexpr unsigned EngagementCapability=0xc2;
+    static constexpr unsigned RescueApproachCapability=0xd8, EngagementCapability=0xc2;
     bool peerEngagement_{};
     bool peerLethalContact_{},peerTerminalFinisher_{},peerNpcLaunch_{},peerHitVisuals_{},peerHitCandidates_{};
     bool peerWantsReference_{};
     bool advertisedChainPlacement_{},peerChainPlacement_{},advertisedEscapeRoots_{},peerEscapeRoots_{};
     bool advertisedRescueFamilies_{},peerRescueFamilies_{};
-    bool peerHostRescue_{};
+    bool peerApproachAssist_{},peerHostRescue_{};
     bool advertisedRescueReadiness_{},peerRescueReadiness_{};
     bool advertisedWaveTest_{},advertisedHostReaction_{},advertisedGrabRoots_{};
     bool advertisedPlacement_{},advertisedDirector_{},advertisedMembers_{},advertisedBystander_{},advertisedTicket_{};
@@ -506,7 +506,7 @@ class Messages {
             advertisedHostReaction_=advertisedGrabRoots_=advertisedPlayerLayer_=advertisedTerminalRoles_=false;
             advertisedRescue_=peerRescue_=false;
             advertisedRescueFamilies_=peerRescueFamilies_=false;
-            peerEngagement_=peerHostRescue_=false;
+            peerApproachAssist_=peerEngagement_=peerHostRescue_=false;
             advertisedRescueReadiness_=peerRescueReadiness_=false;
             peerWantsReference_=advertisedChainPlacement_=peerChainPlacement_=peerLethalContact_=peerTerminalFinisher_=peerNpcLaunch_=peerHitCandidates_=peerHitVisuals_=advertisedEscapeRoots_=peerEscapeRoots_=false;
             offeredSwingOrigin_=peerSwingOrigin_=false;
@@ -620,10 +620,16 @@ public:
     bool SupportsRescue(Id scope){
         std::lock_guard guard(lock_);return scope&&scope==scope_&&advertisedRescue_&&peerRescue_;
     }
+    bool SupportsRescueApproach(Id scope){
+        std::lock_guard guard(lock_);
+        return scope&&scope==scope_&&peerApproachAssist_&&advertisedRescueReadiness_&&
+            peerRescueReadiness_&&playback_options::rescueApproachAssist.load();
+    }
     bool SupportsHostRescue(Id scope){
         std::lock_guard guard(lock_);
-        return scope&&scope==scope_&&peerHostRescue_&&advertisedRescueReadiness_&&
-            peerRescueReadiness_&&playback_options::rescueHostDecides.load();
+        return scope&&scope==scope_&&advertisedRescueReadiness_&&peerRescueReadiness_&&
+            ((peerHostRescue_&&playback_options::rescueHostDecides.load())||
+             (peerApproachAssist_&&playback_options::rescueApproachAssist.load()));
     }
     bool SupportsRescueReadiness(Id scope){
         std::lock_guard guard(lock_);
@@ -980,6 +986,7 @@ public:
                 if constexpr(catalogue>=PlayerCatalogue::IncludeEscapeRoots){
                     if(engaged::enabled)emit(EngagementCapability,capability);
                     emit(EscapeRootsCapability,capability);
+                    if(playback_options::rescueApproachAssist.load())emit(RescueApproachCapability,capability);
                     if(playback_options::rescueHostDecides.load())emit(HostRescueCapability,capability);
                     if(standalone::playback_options::reference.load())emit(ReferenceRequest,capability);
                 }
@@ -1079,6 +1086,7 @@ public:
         if(((knifeEdge||swingOrigin)&&receipt)||(extended&&(!link.host||receipt)))return true;
         const bool rescueCapability=playerDodges_&&receipt==RescueCapability;
         const bool rescueFamilies=playerDodges_&&receipt==RescueFamiliesCapability;
+        const bool approachAssist=playerDodges_&&receipt==RescueApproachCapability;
         const bool hostRescue=playerDodges_&&receipt==HostRescueCapability;
         const bool rescueReadiness=playerDodges_&&receipt==RescueReadinessCapability;
         const bool referenceRequest=playerDodges_&&receipt==ReferenceRequest;
@@ -1090,7 +1098,7 @@ public:
         const bool launchCapability=playerDodges_&&receipt==NpcLaunchCapability;
         const bool terminalCapability=playerDodges_&&receipt==TerminalFinisherCapability;
         const bool lethalCapability=playerDodges_&&receipt==LethalContactCapability;
-        if((receipt>lastSupported&&!engagementCapability&&!rescueCapability&&!rescueFamilies&&!hostRescue&&!rescueReadiness&&!chainCapability&&!lethalCapability&&!terminalCapability&&!visualCapability&&!candidateCapability&&!launchCapability&&!escapeCapability&&!referenceRequest)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
+        if((receipt>lastSupported&&!engagementCapability&&!rescueCapability&&!rescueFamilies&&!approachAssist&&!hostRescue&&!rescueReadiness&&!chainCapability&&!lethalCapability&&!terminalCapability&&!visualCapability&&!candidateCapability&&!launchCapability&&!escapeCapability&&!referenceRequest)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
         Move m;m.serial=r.Get(8);if(!m.serial)return true;
         if(!receipt){m.spawner=r.Get(8);m.ordinal=static_cast<std::uint16_t>(r.Get(2));const auto npc=r.Get(1);
             const auto flags=r.Get(1);
@@ -1214,6 +1222,7 @@ public:
             if(m.serial==1){
                 if(rescueCapability){peerRescue_=true;return true;}
                 if(rescueFamilies){peerRescueFamilies_=true;return true;}
+                if(approachAssist){peerApproachAssist_=true;return true;}
                 if(hostRescue){peerHostRescue_=true;return true;}
                 if(rescueReadiness){peerRescueReadiness_=true;return true;}
                 if(referenceRequest){peerWantsReference_=true;return true;}

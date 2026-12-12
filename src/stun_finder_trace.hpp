@@ -1,0 +1,142 @@
+#pragma once
+#include "awareness.hpp"
+#include "off_guard.hpp"
+#include "enemy_evaluation_fiber.hpp"
+#include "human_state_native.hpp"
+#include "tw_player_root_commit.hpp"
+#include <vector>
+
+namespace standalone::stun_finder {
+using Id=std::uint64_t;
+namespace mem=native_join::native;
+using Actor=guest_combat::Actor;
+struct Comparison {
+    Actor actor{};
+    float observed{},limit{};
+    bool reached{};
+};
+struct Pass {
+    Id controller{};
+    Comparison facing{},range{};
+    Actor competitor{};
+    int nativeWindow{-1},stockFact{-1};
+};
+inline r21_enemy_evaluation::FiberValues<Pass> passes;
+using Probe=void(__fastcall*)(Id,Id,unsigned,unsigned,Id,Id);
+extern "C" Probe NrFinderFacingCheck,NrFinderRangeCheck;
+extern "C" void *NrFinderFacingStock,*NrFinderRangeStock;
+extern "C" void NrFinderFacingDispatch();
+extern "C" void NrFinderRangeDispatch();
+
+inline void Capture(bool range,Id controller,Id body,unsigned observed,unsigned limit,Id extra,Id fact){
+    if(!passes.Any())return;
+    melee_trace::ErrorState preserve;
+    auto* pass=const_cast<Pass*>(passes.Current());
+    if(!pass||pass->controller!=controller)return;
+    Comparison value{guest_combat::Identify(body),std::bit_cast<float>(observed),std::bit_cast<float>(limit),true};
+    if(range){
+        pass->range=value;pass->nativeWindow=int(extra&1);pass->stockFact=int(fact&1);
+    }else{
+        pass->facing=value;pass->competitor=guest_combat::Identify(extra);
+    }
+}
+inline void __fastcall Facing(Id c,Id body,unsigned cost,unsigned other,Id competitor,Id unused){
+    Capture(false,c,body,cost,other,competitor,unused);
+}
+inline void __fastcall Range(Id c,Id body,unsigned gap,unsigned max,Id nativeWindow,Id fact){
+    Capture(true,c,body,gap,max,nativeWindow,fact);
+}
+inline bool Prepare(Id base){
+    using pin_match::Matches;
+    if(!Matches(base,{"physical target finder",0xec4fb0,1439,0x28f1e36d784e77a2ULL})||
+       !Matches(base,human_state::native::StunPredicate)||
+       !Matches(base,{"action controller lookup",0x47eab0,9,0x86917d517051bdfdULL})||!passes.Prepare())return false;
+    NrFinderFacingCheck=&Facing;NrFinderRangeCheck=&Range;
+    return MH_CreateHook(reinterpret_cast<void*>(base+0xec5388),reinterpret_cast<void*>(&NrFinderFacingDispatch),&NrFinderFacingStock)==MH_OK&&
+           MH_CreateHook(reinterpret_cast<void*>(base+0xec5505),reinterpret_cast<void*>(&NrFinderRangeDispatch),&NrFinderRangeStock)==MH_OK;
+}
+struct Copy {
+    r20_awareness::Target life{};
+    unsigned generation{};
+    int nativeStun{-1};
+    std::optional<float> horizontalMeters, facingCosine;
+};
+struct Press {bool available{};std::vector<Copy> copies;};
+inline bool Position(Id actor,native_join::Body& body){
+    tw_player_root_commit::Frame frame{};
+    if(!mem::Read(actor+0x100,frame)||!tw_player_root_commit::Unparented(frame.parent)||!native_join::ValidBody(frame.local))return false;
+    body=frame.local;return true;
+}
+// The finder rotates local +Z into world space and ranks using the 3-D direction.
+inline std::optional<float> RootFacing(const native_join::Body& player,const native_join::Body& target){
+    const auto& q=player.v;
+    const float dx=target.v[0]-q[0],dy=target.v[1]-q[1],dz=target.v[2]-q[2];
+    const float length=std::sqrt(dx*dx+dy*dy+dz*dz);
+    if(!(length>0.f)||!std::isfinite(length))return {};
+    const float x=2.f*(q[4]*q[6]+q[7]*q[5]),y=2.f*(q[5]*q[6]-q[7]*q[4]);
+    const float z=1.f-2.f*(q[4]*q[4]+q[5]*q[5]);
+    return std::clamp((dx*x+dy*y+dz*z)/length,-1.f,1.f);
+}
+inline Press ReadPress(const nr_enemy::Link& link,Id scope,Id now,Id physical){
+    Press press;
+    auto& authority=r15_awareness::channel.authority;
+    std::array<r20_awareness::Authority::StunnedCopy,r20_awareness::Capacity> rows;
+    const auto count=authority.TryStunnedCopies(link,scope,now,rows);
+    if(!count)return press;
+    const auto player=guest_combat::Identify(physical), partner=guest_combat::Identify(mem::Player(1));
+    native_join::Body playerRoot{};
+    const bool positioned=Position(physical,playerRoot);
+    for(unsigned i=0;i<*count;++i){
+        const auto& row=rows[i];const auto& b=row.binding;
+        if(b.seat0!=r20_awareness::Identity(player)||b.seat1!=r20_awareness::Identity(partner))continue;
+        const Actor actor{{b.npc.slot,b.npc.generation,0},b.npc.id};
+        const Id body=mem::Resolve(actor.handle);
+        const auto current=[&]{
+            const auto view=enemies::book.TryTrialAt(row.slot);
+            return body&&actor.Matches(body)&&r15_awareness::Paired(view,link)==b.target&&view.key.book==b.book&&
+                   !view.peerKilled&&!view.guestDeathReported&&scope==enemies::scopeVersion.load()&&
+                   authority.Revision(row.slot)==row.revision&&GetTickCount64()<row.until;
+        };
+        if(!current()||!r20_off_guard::Infected(body))continue;
+        Copy copy{b.target,b.npc.generation};Id agent{},data{};
+        if(mem::Read(body+0x1bc8,agent)&&agent&&mem::Read(agent+8,data))
+            if(auto v=human_state::native::Stun(mem::game,agent,data))copy.nativeStun=int(*v);
+        native_join::Body enemy{};
+        if(positioned&&Position(body,enemy)){
+            copy.horizontalMeters=std::hypot(playerRoot.v[0]-enemy.v[0],playerRoot.v[2]-enemy.v[2]);
+            copy.facingCosine=RootFacing(playerRoot,enemy);
+        }
+        if(current())press.copies.push_back(copy);
+    }
+    if(scope!=enemies::scopeVersion.load()||!player.Matches(mem::Player(0))||!partner.Matches(mem::Player(1)))return {};
+    press.available=true;return press;
+}
+inline void WriteComparison(std::ostream& out,const Comparison& c){
+    if(!c.reached){out<<"null";return;}
+    out<<"{\"actor\":"<<c.actor.id<<",\"generation\":"<<c.actor.handle.generation;
+    if(std::isfinite(c.observed)&&std::isfinite(c.limit))
+        out<<",\"observed\":"<<c.observed<<",\"limit\":"<<c.limit;
+    // Both stock branches use JA. An unordered comparison falls through.
+    out<<",\"rejected\":"<<(c.observed>c.limit)<<'}';
+}
+inline void WritePass(std::ostream& out,const Pass& p){
+    out<<",\"finderFacingCosts\":";WriteComparison(out,p.facing);
+    out<<",\"competingActor\":"<<p.competitor.id<<",\"competingGeneration\":"<<p.competitor.handle.generation
+       <<",\"finderRangeMeters\":";WriteComparison(out,p.range);
+    out<<",\"finderNativeStunAndTiming\":"<<p.nativeWindow<<",\"finderAlternateOrRemoteFact\":"<<p.stockFact;
+}
+inline void WritePress(std::ostream& out,const Press& press){
+    out<<",\"stunnedCopySnapshotAvailable\":"<<press.available<<",\"hostStunnedCopies\":[";
+    bool comma=false;
+    for(const auto& c:press.copies){
+        if(comma)out<<',';
+        comma=true;
+        out<<"{\"spawner\":"<<c.life.spawner<<",\"occurrence\":"<<c.life.ordinal<<",\"hostId\":"<<c.life.hostId
+           <<",\"guestId\":"<<c.life.guestId<<",\"generation\":"<<c.generation<<",\"pressNativeStun\":"<<c.nativeStun;
+        if(c.horizontalMeters)out<<",\"pressHorizontalMeters\":"<<*c.horizontalMeters;
+        if(c.facingCosine)out<<",\"pressFacingCosine\":"<<*c.facingCosine;
+        out<<'}';
+    }
+    out<<']';
+}
+}

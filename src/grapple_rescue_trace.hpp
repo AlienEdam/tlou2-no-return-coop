@@ -52,6 +52,7 @@ struct SearchWitness {
 struct RangeSample {
     Pose signedHelper{}, infected{};
     std::optional<Pose> displayedHelper{}, victim{};
+    bool rescuerSide{};
 };
 struct TraceRow {
     Id tick{},frame{},scope{};
@@ -109,8 +110,9 @@ class Journal {
 public:
     void Note(const char* event,Id scope,const Attempt& id,Id value=0,
               std::array<Id,3> actors={},std::array<unsigned,3> gens={},const RescueDraws* draws=nullptr,
-              const char* reason=nullptr,const SearchWitness* search=nullptr,const std::optional<RangeSample>& range={}){
-        std::lock_guard lock(mutex_);
+              const char* reason=nullptr,const SearchWitness* search=nullptr,const std::optional<RangeSample>& range={},bool nonblocking=false){
+        std::unique_lock lock(mutex_,std::defer_lock);
+        if(nonblocking){if(!lock.try_lock())return;}else lock.lock();
         rows_[count_++%rows_.size()]={melee_trace::Now(),ordinary_transition::Frame(),scope,id,event,value,actors,gens,
                                       draws?*draws:RescueDraws{},draws!=nullptr,reason,search?std::optional{*search}:std::nullopt,range};
     }
@@ -145,17 +147,25 @@ public:
                     if(!p){s<<"null";return;}
                     s<<'['<<p->position[0]<<','<<p->position[1]<<','<<p->position[2]<<']';
                 };
-                s<<",\"hostRangeCheck\":{\"signedHelper\":";xyz(sample.signedHelper);
-                s<<",\"displayedHelper\":";xyz(sample.displayedHelper);
-                s<<",\"hostInfectedBody\":";xyz(sample.infected);
-                s<<",\"hostVictimBody\":";xyz(sample.victim);
-                const auto& a=sample.signedHelper.position;const auto& b=sample.infected.position;
-                const auto& q=sample.infected.rotation;
-                const auto distance=std::hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
-                s<<",\"hostInfectedRotation\":["<<q[0]<<','<<q[1]<<','<<q[2]<<','<<q[3]<<']'
-                 <<",\"approachProjectionM\":"<<ApproachProjection(sample.signedHelper,sample.infected)
-                 <<",\"requiredProjectionM\":"<<distance*StockApproachCosine<<",\"distanceM\":"<<distance
-                 <<",\"exclusiveLimitM\":"<<StockContactMetres<<'}';
+                if(sample.rescuerSide){
+                    const auto& a=sample.signedHelper.position;const auto& b=sample.infected.position;
+                    s<<",\"rescuerRange\":{\"helper\":";xyz(sample.signedHelper);
+                    s<<",\"grabber\":";xyz(sample.infected);
+                    s<<",\"horizontalM\":"<<std::hypot(a[0]-b[0],a[2]-b[2])
+                     <<",\"heightM\":"<<std::abs(a[1]-b[1])<<'}';
+                }else{
+                    s<<",\"hostRangeCheck\":{\"signedHelper\":";xyz(sample.signedHelper);
+                    s<<",\"displayedHelper\":";xyz(sample.displayedHelper);
+                    s<<",\"hostInfectedBody\":";xyz(sample.infected);
+                    s<<",\"hostVictimBody\":";xyz(sample.victim);
+                    const auto& a=sample.signedHelper.position;const auto& b=sample.infected.position;
+                    const auto& q=sample.infected.rotation;
+                    const auto distance=std::hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
+                    s<<",\"hostInfectedRotation\":["<<q[0]<<','<<q[1]<<','<<q[2]<<','<<q[3]<<']'
+                     <<",\"approachProjectionM\":"<<ApproachProjection(sample.signedHelper,sample.infected)
+                     <<",\"requiredProjectionM\":"<<distance*StockApproachCosine<<",\"distanceM\":"<<distance
+                     <<",\"exclusiveLimitM\":"<<StockContactMetres<<'}';
+                }
             }
             if(r.search){
                 const auto& w=*r.search;
