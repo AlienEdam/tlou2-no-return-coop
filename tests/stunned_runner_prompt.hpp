@@ -51,11 +51,24 @@ inline void Clicker(f::State& actors,Id local,Id partner,Id body){
     frame.parent.pose.v[7]=1.f;frame.local.v[7]=1.f;
     f::Store(actors.host.address+0x100,frame);
     frame.local.v[0]=1.14f;f::Store(body+0x100,frame);
+    const auto originalReader=standalone::animation::fixtureBoundPose;
+    standalone::animation::fixtureBoundPose=[](void* bound,native_join::Body* out)->void*{
+        standalone::tw_player_root_commit::Frame input{};
+        if(!g::mem::Read(reinterpret_cast<Id>(bound),input))return nullptr;
+        *out=input.local;
+        if(input.parent.handle==1){out->v[0]+=5.f;out->v[3]=2.f;}
+        return input.parent.handle<=1?out:nullptr;
+    };
     const auto sample=g::UnboundPress(room,actors.host.address);
     Check(sample&&sample->measured&&sample->player.v[0]==0&&sample->enemy.v[0]==1.14f,"roots measured on the physical press");
     frame.parent.handle=1;f::Store(body+0x100,frame);
     const auto parented=g::UnboundPress(room,actors.host.address);
-    Check(parented&&!parented->measured,"parented local coordinates cannot stand in for world roots");
+    Check(parented&&parented->measured&&std::abs(parented->enemy.v[0]-6.14f)<.001f&&parented->enemy.v[3]==1.f,
+          "parented press uses the composed world pose and normalized position lane");
+    frame.parent.handle=2;f::Store(body+0x100,frame);
+    const auto unavailable=g::UnboundPress(room,actors.host.address);
+    Check(unavailable&&!unavailable->measured,"failed world read leaves press geometry unavailable");
+    standalone::animation::fixtureBoundPose=originalReader;
     f::Store(actors.host.address+0x100,playerBefore);f::Store(body+0x100,enemyBefore);
     Check(sample&&sample->subject==subject,"an empty physical selection retains the independently observed target");
     standalone::clicker_strike_choice::Journal journal;

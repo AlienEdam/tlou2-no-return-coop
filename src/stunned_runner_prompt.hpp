@@ -47,13 +47,8 @@ inline std::optional<clicker_strike_choice::UnboundReadback> UnboundPress(const 
     const auto player=guest_combat::Identify(physical);
     const auto bound=[&]{return player.id&&physical==mem::Player(0)&&player.Matches(physical)&&enemy&&
         enemy!=physical&&enemy!=mem::Player(1)&&actor.Matches(enemy);};
-    const auto read=[](Id body,native_join::Body& pose){
-        tw_player_root_commit::Frame frame{};
-        if(!mem::Read(body+0x100,frame)||!tw_player_root_commit::Unparented(frame.parent)||
-           !native_join::ValidBody(frame.local))return false;
-        pose=frame.local;return true;
-    };
-    sample.measured=bound()&&read(physical,sample.player)&&read(enemy,sample.enemy)&&bound();
+    sample.measured=bound()&&stun_finder::Position(physical,sample.player)&&
+                    stun_finder::Position(enemy,sample.enemy)&&bound();
     return sample;
 }
 inline void RecordPhysicalMelee(Id pad,bool pressed,bool contextual){
