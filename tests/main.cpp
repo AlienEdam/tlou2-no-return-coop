@@ -1111,11 +1111,20 @@ static void CombinedReplay(const std::filesystem::path& ini){
     hm::Source sample{};sample.sequence=1;sample.received=sample.captured=1000000;sample.pose.position[0]=2.f;
     Check(state.stream.Push(sample),"first ordinary root");state.timed.clock.Packet(sample);
     state.timed.clock.Clip(1,1,sample.captured);
+    const auto draw=[&](unsigned frame,hm::Time now){
+        return en::host_root::Select(state,frame,hm::Owner::Ordinary,true,now,now);
+    };
+    const auto first=draw(10,sample.received);
+    Check(first.Ready()&&first.capture==sample.captured,"first ordinary draw uses its available host sample");
     sample.sequence=2;sample.received=sample.captured=1064000;sample.pose.position[0]=12.f;
     Check(state.stream.Push(sample),"next ordinary root");state.timed.clock.Packet(sample);
-    const auto chosen=en::host_root::Select(state,11,hm::Owner::Ordinary,true,1100000,1100000);
+    if(state.timed.locomotion.Active())state.timed.locomotion.Push(sample);
+    const auto chosen=draw(11,sample.received);
     Check(chosen.Ready()&&chosen.capture==(matched?1000000u:1064000u),"INI selects the reviewed clock");
     CombinedReplayJobs(matched,stock,chosen.capture);
+    const auto middle=draw(12,sample.received+50000);
+    Check(middle.Ready()&&middle.capture==(matched?1032000u:1064000u)&&
+          middle.pose.position[0]==(matched?7.f:12.f),"matched infected blend while newest keeps the received endpoint");
     namespace fp=standalone::finisher_presentation;
     std::cout<<"finisher switches "<<fp::stageFirst.load()<<' '<<fp::ownsDeath.load()<<' '<<fp::noEmptyPose.load()<<'\n';
     std::cout<<"combined INI "<<(matched?"matched":"newest")<<' '<<(stock?"stock":"strict")<<'\n';
