@@ -127,6 +127,8 @@ struct Draw {
     bool setterMatch{},matrixMatch{},drawMatch{};std::optional<float> drawnStep;
     const char* renderOwner=nullptr;
     const char* renderWriter=nullptr;
+    std::uint8_t humanViewMask{},humanActiveViews{};
+    bool humanObjectVisible{},humanRequestedVisible{};Id humanVisibilityTick{},humanVisibilityCaller{};
     unsigned signedHumanStance{};Id stanceSequence{},humanDrawTick{};
     std::optional<std::array<Point,2>> torsoWorld;
     const char* torsoRefusal{};
@@ -274,7 +276,12 @@ struct Batch {
                    <<",\"visualWriter\":"<<std::quoted(d.humanVisualWriter?d.humanVisualWriter:"unavailable")<<",\"matrixFrame\":"<<d.matrixFrame
                    <<",\"setterMatched\":"<<d.setterMatch<<",\"matrixMatched\":"<<d.matrixMatch<<",\"drawMatched\":"<<d.drawMatch
                    <<",\"drawnStep\":";if(d.drawnStep)out<<*d.drawnStep;else out<<"null";
-                if(d.humanDrawTick)out<<",\"drawTick\":"<<d.humanDrawTick;
+                if(d.humanDrawTick){
+                    out<<",\"drawTick\":"<<d.humanDrawTick<<",\"viewMask\":"<<unsigned(d.humanViewMask)
+                       <<",\"activeViews\":"<<unsigned(d.humanActiveViews)<<",\"objectVisible\":"<<d.humanObjectVisible;
+                    if(d.humanVisibilityTick)out<<",\"visibilityRequestTick\":"<<d.humanVisibilityTick
+                        <<",\"visibilityRequestCaller\":"<<d.humanVisibilityCaller<<",\"requestedVisible\":"<<d.humanRequestedVisible;
+                }
                   if(d.torsoWorld){
                       out<<",\"pelvisWorld\":";WritePoint(out,(*d.torsoWorld)[0]);
                       out<<",\"neckWorld\":";WritePoint(out,(*d.torsoWorld)[1]);

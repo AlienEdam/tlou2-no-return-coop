@@ -1172,7 +1172,7 @@ inline bool ScriptCommit(void* args,std::uintptr_t& value){
 inline void ObserveCommittedOwner(const nr_enemy::Link& link,Id scope,Id committedAt,const Pair& pair,
                                  const nr_enemy::View& v,const Action& action,const vr::Lineage& selected,melee::Messages& stream=melee::playerDodges,
                                  const vr::SwingPositions& positions={},Move* debitStage=nullptr){
-    const auto performers=!link.host&&stream.SupportsNativePairs(scope)?ObservePerformers(pair,action,0):std::nullopt;
+    const auto performers=!link.host&&stream.SupportsNativePairs(scope)?ObservePerformers(pair,action,0,nullptr,scope):std::nullopt;
     std::lock_guard lock(ownerLock);
     if(owner.scope!=scope)ClearOwner();
     const bool sameBodies=owner.pair==pair;
@@ -1180,7 +1180,7 @@ inline void ObserveCommittedOwner(const nr_enemy::Link& link,Id scope,Id committ
         owner.pair.attacker==pair.attacker&&owner.pair.defender==pair.defender);
     const bool place=performers&&stream.SupportsBodyPlacement(scope);
     const auto bound=[&]{
-        return !link.host&&PlayerBound(pair,0,link,scope,GetTickCount64())&&ObservePerformers(pair,action,0)==performers;
+        return !link.host&&PlayerBound(pair,0,link,scope,GetTickCount64())&&ObservePerformers(pair,action,0,nullptr,scope)==performers;
     };
     std::optional<paired_body::Pose> sourceInfected;
     const auto relative=[&](const Move& stage,bool continuation)->std::optional<paired_body::Anchor>{
@@ -2189,7 +2189,7 @@ struct Waiting {
     Move move;Id arrival;bool missingParticipants{};const char* reason{};Action preceding{};Id unpairedPlayerMove{};
     bool checkedImpact{};ReturnedDodge returnedDodge{};const char* targetDetail{};melee_query::Reading infectedAtRefusal{};
     nr_enemy::Link link{};vr::StageChecks checks{};
-    bool retryUsed{},deferredRetry{},priorChecked{},priorReported{},signedInfected{};
+    bool retryUsed{},deferredRetry{},priorChecked{},priorReported{},signedStage{};
     const char* priorFailure{};Id priorEpisode{};
     signed_stage::Trace trace{};FlinchRoot submitted{};StageBranch submittedAs{};Action nativeParent{};
     melee::StageOrder first{};
@@ -2461,7 +2461,7 @@ inline void Collect(void* context,Id now,bool held,bool checkTeardown=true){
     if(!melee::SameRoute(link,scope,now))return;
     if(receiverScope!=scope){
         for(auto& old:waiting){
-            if(old.signedInfected||(!old.move.ended&&old.move.spawner&&!old.checkedImpact))RecordStage(old,{StageBranch::Preserve,"encounter changed"},now,"preserved");
+            if(old.signedStage||(!old.move.ended&&old.move.spawner&&!old.checkedImpact))RecordStage(old,{StageBranch::Preserve,"encounter changed"},now,"preserved");
             HistoryFor(old.move).Note(old.move,"copy-ignored",old.link,0,"encounter changed");
         }
         receivedStage={};unplayedStage={};bystander::attackRoutes.Reset(scope);
@@ -2584,7 +2584,7 @@ inline void Script(void* context,Id now,bool held){
             const auto defender=guest_combat::Identify(enemy);
             const auto view=defender.id?enemies::FindLocal(defender.id):nr_enemy::View{};
             const Pair pair{view.key,view.peerId,actor,defender,body,enemy};
-            if(view.alive&&view.peerAlive&&PlayerBound(pair,0,link,scope,now)&&ObservePerformers(pair,*live,0))
+            if(view.alive&&view.peerAlive&&PlayerBound(pair,0,link,scope,now)&&ObservePerformers(pair,*live,0,nullptr,scope))
                 ObserveCommittedOwner(link,scope,now,pair,view,*live,live->lineage);
         }
     }
@@ -2733,16 +2733,17 @@ inline void Script(void* context,Id now,bool held){
             head.trace.previousEpisode=mirror.last.episode;head.trace.previousIndex=mirror.last.phase.index;
             head.trace.previousSerial=mirror.last.serial;head.trace.previousMove=mirror.last.name;
         }
+        const bool humanStage=link.host&&same&&SignedHumanTarget(p.defenderBody,scope);
         if(!next.ended&&melee::ValidPlayerAction(next)&&!melee::FreeSwing(next)&&
-           ((p.defenderBody&&r20_off_guard::Infected(p.defenderBody))||
+           ((humanStage&&next.witnessedPair)||(p.defenderBody&&r20_off_guard::Infected(p.defenderBody))||
             (mirror.episode==next.episode&&mirror.pair.defenderBody&&p.enemy==mirror.pair.enemy&&
              mirror.pair.defender.Matches(mirror.pair.defenderBody)&&r20_off_guard::Infected(mirror.pair.defenderBody))||
-            next.performers))head.signedInfected=true;
-        if(fresh&&bound&&head.signedInfected&&!next.ended){
+            next.performers))head.signedStage=true;
+        if(fresh&&bound&&head.signedStage&&!humanStage&&!next.ended){
             WatchPairedVictim(link,scope,p,next);
             infected_melee_draw::BindSignedEntry(1,scope,next,p,arrival+500);
         }
-        if(head.attackRoute.Bystander()){
+        if(!humanStage&&head.attackRoute.Bystander()){
             const auto presented=bystander::Enemy(p.defenderBody);
             const bool sameTarget=presented&&presented->scope==scope&&presented->stage.target==bystander::SignedTarget(next);
             const bool sameBystanderTracks=sameTarget&&next.performers&&presented->playerMove==next.performers->player.move&&
@@ -2777,16 +2778,16 @@ inline void Script(void* context,Id now,bool held){
             playerMeleeJournal.Note(next,event,link,LocalObservationAge(now,mirror.startedAt));
             consume();continue;
         }
-        if(bound&&!head.signedInfected&&(!next.ended||!r20_off_guard::Infected(p.defenderBody))&&
+        if(bound&&!head.signedStage&&(!next.ended||!r20_off_guard::Infected(p.defenderBody))&&
            mirror.episode==next.episode&&next.witnessedPair&&mirror.pair.attacker==p.attacker&&
            mirror.pair.defender==p.defender&&mirror.pair.enemy==p.enemy&&mirror.pair.peer==p.peer)mirror.pair=p;
         if(!bound&&peerFinished&&index+1<waiting.size()&&MayYieldToSuccessor(next,waiting[index+1].move)&&
            LocalObservationAge(now,waiting[index+1].arrival)<=500&&AwaitingLiveFinisher(context,link,scope,now,next,p)){
-            if(!head.signedInfected&&mirror.episode==next.episode&&mirror.pair.attacker==p.attacker&&mirror.pair.defender==p.defender&&
+            if(!head.signedStage&&mirror.episode==next.episode&&mirror.pair.attacker==p.attacker&&mirror.pair.defender==p.defender&&
                mirror.pair.enemy==p.enemy&&mirror.pair.peer==p.peer)mirror.pair=p;
-            if(head.signedInfected||mirror.ExpireWitnessedPhase(scope,next,p)){
+            if(head.signedStage||mirror.ExpireWitnessedPhase(scope,next,p)){
                 SetLease(link,now,false);
-                if(head.signedInfected){
+                if(head.signedStage){
                     RecordStage(head,{StageBranch::Preserve,"peer death preceded the queued finisher"},now,"preserved");
                     unplayedStage={scope,next,head.binding.pair};
                 }
@@ -2808,13 +2809,13 @@ inline void Script(void* context,Id now,bool held){
                 priorSignedPair=PriorForOpening(mirror,scope,next,p);
             }
             if(next.ended){
-                const bool infected=r20_off_guard::Infected(p.defenderBody);
+                const bool signedTarget=humanStage||r20_off_guard::Infected(p.defenderBody);
                 const auto verifyEnd=[&]{
                     return LiveSignedDefender(context,link,scope,next,p)&&signed_stage::InWindow(arrival,GetTickCount64());
                 };
-                if(infected&&index&&PendingSignedEnd(waiting[index-1],scope,next,p,verifyEnd)){++index;continue;}
+                if(signedTarget&&index&&PendingSignedEnd(waiting[index-1],scope,next,p,verifyEnd)){++index;continue;}
                 const auto reason=mirror.IgnoreReason(next,p);
-                if(infected?EndSignedInfected(mirror,scope,next,p,verifyEnd):mirror.End(scope,next,p)){
+                if(signedTarget?EndSignedInfected(mirror,scope,next,p,verifyEnd):mirror.End(scope,next,p)){
                     HistoryFor(next).Note(next,"copy-end-received",link);
                     tw_player_dodge_world::RecordEnd(scope,next.episode,now,tw_player_dodge_world::End::OwnerEnded);
                     tw_player_dodge_root::Clear();
@@ -2823,13 +2824,13 @@ inline void Script(void* context,Id now,bool held){
                     if(mirror.closed)tw_player_dodge_world::Clear();
                 }
             }
-            else if(next.witnessedPair||head.signedInfected){
+            else if(next.witnessedPair||head.signedStage){
                 Replay request{link,scope,next,p,context};
-                request.nativePlayerAttack=head.attackRoute.NativePair();
+                request.nativePlayerAttack=humanStage||head.attackRoute.NativePair();
                 if(next.precedingSwing&&mirror.episode==next.precedingSwing&&melee::FreeSwing(mirror.last)&&
                    mirror.pair.attacker==p.attacker&&mirror.accepted.instance&&AttachedFreeSwing(p,mirror.accepted)&&Current(p)==mirror.accepted)
                     head.preceding=mirror.accepted;
-                request.receivedAt=arrival;request.preceding=head.preceding;request.unified=head.signedInfected;
+                request.receivedAt=arrival;request.preceding=head.preceding;request.unified=head.signedStage;
                 if(next.partnerRelative)request.placement=&head.trace.placement;
                 Id selectedIntro{};
                 head.targetDetail=nullptr;head.infectedAtRefusal={};
@@ -2945,7 +2946,7 @@ inline void Script(void* context,Id now,bool held){
                     break;
                 }
                 const bool confirmed=result==Result::Started||result==Result::Advanced||result==Result::AlreadyPlaying||result==Result::FreshPhase;
-                if(head.signedInfected&&(finisher_presentation::stageFirst||finisher_presentation::ownsDeath)){
+                if(head.signedStage&&(finisher_presentation::stageFirst||finisher_presentation::ownsDeath)){
                     finisher_presentation::ledger.Decide(guest_combat::Scope(link),next.serial,GetTickCount64(),
                         confirmed&&mirror.accepted.instance,head.reason?head.reason:(request.refusal?request.refusal:Name(result)),ownDebit);
                 }
@@ -3006,7 +3007,7 @@ inline void Script(void* context,Id now,bool held){
                     journal.Note(next,Name(result),link,0,nullptr,0,positions);
                 }
             }
-        }else if(head.signedInfected){
+        }else if(head.signedStage){
             if(head.trace.orderChecked){
                 head.trace.lastReceivedSerial=receivedStage.scope==scope?receivedStage.move.serial:0;
                 head.trace.lastPlayedSerial=mirror.scope==scope?mirror.lastSignedPlayback:0;

@@ -35,12 +35,14 @@ inline const char* StageAuthority(const Replay& r,Id now){
     const char* why=nullptr;
     if(!p.attacker.handle.generation||!p.defender.handle.generation||
        !PlayerBound(p,1,r.link,r.scope,now,&r.move,r.context,&why))return why?why:"signed actor binding changed";
-    if(!r20_off_guard::Infected(p.defenderBody))return "signed target class changed";
+    if(!r20_off_guard::Infected(p.defenderBody)&&
+       !(r.link.host&&SignedHumanTarget(p.defenderBody,r.scope)&&(!r.move.performers||melee::victimRoots.SupportsHumanPairs(r.scope))))
+        return "signed target class changed";
     return nullptr;
 }
 #include "partner_action_wait.inl"
 inline const char* PlayingPairResources(const Replay& r,const Action& player,const Action& enemy){
-    const auto local=ObservePerformers(r.pair,player,1,&enemy);
+    const auto local=ObservePerformers(r.pair,player,1,&enemy,r.scope);
     if(!local||!SameLocalPerformers(*r.move.performers,*local))return "playing performers differ from signed pair";
     if(!pairHasClip)return "stock animation residency check unavailable";
     return CheckPairResources(*r.move.performers,r.pair,tw_player_dodge_root::CurrentDefinition(player),

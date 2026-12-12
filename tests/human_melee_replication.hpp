@@ -19,6 +19,27 @@ inline void Wire(){
     rx.Send(host,scope,1000,sign,toGuest,true,true,true,true,false,true,true,true,true,true);
     tx.Send(guest,scope,1000,sign,toHost,true,true,true,true,false,true,true,true,true,true);
     Require(tx.SupportsHumanMelee(scope)&&rx.SupportsHumanMelee(scope),"both parties negotiated human melee");
+    melee::Messages oldPeer(true);
+    auto discard=[](auto){return true;};
+    oldPeer.Send(guest,scope,1000,sign,discard,true,true,true,true,false,true,true,true,true,true);
+    melee::Messages announcer(true);
+    auto withoutPairCapability=[&](auto bytes){
+        return bytes[6]==15||oldPeer.Receive(bytes,guest,scope,1000,verify);
+    };
+    announcer.Send(host,scope,1000,sign,withoutPairCapability,true,true,true,true,false,true,true,true,true,true);
+    Require(oldPeer.SupportsHumanMelee(scope)&&!oldPeer.SupportsHumanPairs(scope),"old humans-only peer keeps the existing wire format");
+    Require(tx.SupportsHumanPairs(scope)&&rx.SupportsHumanPairs(scope)&&!rx.SupportsHumanPairs(scope+1),
+        "human two-performer playback requires negotiated capability in this encounter");
+    auto opening=m;opening.contactFrames.reset();
+    const vr::Action committed{27,m.name,{},6};
+    Require(!vr::HumanOpeningFromContinuation(opening,committed,0,m.contactFrames)&&
+            !vr::HumanOpeningFromContinuation(opening,committed,m.humanAttackerClip,{}),
+        "victim-only or missing-input continuation cannot open an attack");
+    Require(vr::HumanOpeningFromContinuation(opening,committed,m.humanAttackerClip,m.contactFrames)&&
+            opening==m,"an independently verified continuation keeps both frames as a new opening");
+    opening.episode=1;
+    Require(!vr::HumanOpeningFromContinuation(opening,committed,m.humanAttackerClip,m.contactFrames),
+        "an existing signed stage cannot be relabelled an opening");
     auto bad=m;bad.partnerTarget=true;Require(!tx.Publish(scope,1001,bad),"no remote physical target");
     bad=m;bad.contactFrames.reset();Require(!tx.Publish(scope,1001,bad),"no unsigned opening geometry");
     const auto transfer=[&](Id when){

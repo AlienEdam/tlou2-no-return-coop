@@ -1,5 +1,7 @@
 # Status
 
+Human melee on the observing host can use the signed-stage controller checks, including same-occurrence defender relocation. Peers that both advertise human paired-role support also verify the two authored clips. A guest human continuation can start a signed episode after its previous episode has ended when its own controller, roles and stock inputs agree. Human draws record the view mask, active views and last observed native visibility request. The archived Assault contained both a moving visible human without a matching attack and a living human with its active view mask clear. The caller responsible for that loss and the new playback behavior need two-PC confirmation.
+
 The host can decline a matching human parry when the defender has no current melee attack. The archived host fault and the predicate's false return have been reproduced offline. Paired gameplay confirmation is open.
 
 During a host stun the guest physical target finder can return an empty candidate. Unbound presses record the signed stunned copies and their local native stun, plus the stock facing comparison and range decision when reached by that finder call. Compare by actor and generation in paired play.

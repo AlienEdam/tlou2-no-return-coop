@@ -262,6 +262,16 @@ inline void CorpseDriftStores(){
 inline void Run(const char* dest){
 
     auto f=std::make_unique<Fixture>();
+    f->Cast(1,0);
+    const auto actor=standalone::guest_combat::Identify(f->human.Address());
+    Put(f->ctl[1].at()+0x18,f->action.handle);
+    const auto current=vr::HumanController(actor,f->human.Address());
+    Check(current&&current->instance==f->action.Address()&&current->generation==f->action.handle.generation&&
+        current->name==Move,"production human poll follows the committed actor controller");
+    auto stale=f->action.handle;++stale.generation;Put(f->ctl[1].at()+0x18,stale);
+    Check(!vr::HumanController(actor,f->human.Address()),"recycled human action handle cannot continue a stage");
+    Put(f->ctl[1].at()+0x18,native::Handle{});
+    Check(vr::HumanController(actor,f->human.Address())==vr::Action{},"empty and unreadable human controllers stay distinct");
     std::ofstream output(dest,std::ios::binary);
     const auto drain=[&](bool retain){em::journal.Drain([&](const std::string& line){if(retain)output<<line;return true;});};
     for(bool on:{false,true}){
@@ -375,6 +385,11 @@ inline void Run(const char* dest){
     for(unsigned i=0;i<2;++i){
         Put(f->Track(i)+0x20,Move+1+i);Put(f->art[i].at()+0x18,Move+1+i+0x100);
     }
+    U selectedClip{};
+    Put(f->track[0].at()+0x20,Move+99);
+    Check(vr::HumanRoleClip(f->definition.at(),0,selectedClip)&&selectedClip==Move+1,
+          "human playback and capture select the same inline authored role");
+    Put(f->track[0].at()+0x20,Move+1);
     Check(pd::Commit(reinterpret_cast<void*>(f->descriptor.at()))==action,"stock inline-track selection");
     hm::Batch inlineEvents;hm::journal.Take(inlineEvents);
     Check(std::count_if(inlineEvents.actions.begin(),inlineEvents.actions.end(),[&](const auto& r){
