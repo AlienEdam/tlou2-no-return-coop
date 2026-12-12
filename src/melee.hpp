@@ -92,6 +92,8 @@ struct Move {
     std::optional<SwingOrigin> swingOrigin{};
     std::optional<KnifeEdge> knifeEdge{};
     Id humanAttackerClip{};
+    // Host-owned victim stages include the authored partner role (zero when absent).
+    std::optional<Id> humanVictimClip{};
     bool operator==(const Move&)const=default;
 };
 // P1 owns the enemies. Only P1 can identify an enemy attack directed at P2 on P1's screen.
@@ -101,7 +103,7 @@ inline bool Authorized(bool senderHost,const Move& m){
 inline unsigned ReceiverSeat(const Move& m){return m.npcAttacks&&m.partnerTarget?0u:1u;}
 inline bool SameAction(const Move& a,const Move& b){
     return a.name==b.name&&a.spawner==b.spawner&&a.ordinal==b.ordinal&&a.hostId==b.hostId&&a.guestId==b.guestId
-        &&a.humanAttackerClip==b.humanAttackerClip&&a.npcAttacks==b.npcAttacks&&a.partnerTarget==b.partnerTarget&&a.witnessedPair==b.witnessedPair;
+        &&a.humanAttackerClip==b.humanAttackerClip&&a.humanVictimClip==b.humanVictimClip&&a.npcAttacks==b.npcAttacks&&a.partnerTarget==b.partnerTarget&&a.witnessedPair==b.witnessedPair;
 }
 inline bool SamePerformerTracks(const NativePair& a,const NativePair& b){
     const auto same=[](const Performer& x,const Performer& y){
@@ -463,8 +465,8 @@ class Messages {
     static constexpr unsigned LocalRunnerHitsCapability=6;
     static constexpr unsigned StalkerCombosCapability=7,StalkerBranchesCapability=8;
     static constexpr unsigned RunnerOpeningFramesCapability=9,RunnerStrikeFramesCapability=10;
-    static constexpr unsigned GenericInputFramesCapability=11,SoloStrikeCapability=12,SwingOriginCapability=13,HumanMeleeCapability=14,HumanPairCapability=15;
-    bool offeredHumanMelee_{},peerHumanMelee_{},peerHumanPairs_{};
+    static constexpr unsigned GenericInputFramesCapability=11,SoloStrikeCapability=12,SwingOriginCapability=13,HumanMeleeCapability=14,HumanPairCapability=15,HostHumanAttackCapability=16;
+    bool offeredHumanMelee_{},peerHumanMelee_{},peerHumanPairs_{},peerHostHumanAttacks_{};
     bool offeredSwingOrigin_{},peerSwingOrigin_{};
     static constexpr unsigned DodgeCatalogueCapability=2; // NRD1 has its own receipt space.
     static constexpr unsigned FreeSwingCapability=3,InfectedFrameCapability=4,WindupFrameCapability=5,KnifeFinishHealthCapability=6;
@@ -519,7 +521,7 @@ class Messages {
             peerApproachAssist_=peerEngagement_=peerHostRescue_=false;
             advertisedRescueReadiness_=peerRescueReadiness_=false;
             peerWantsReference_=advertisedChainPlacement_=peerChainPlacement_=peerLethalContact_=peerTerminalFinisher_=peerNpcLaunch_=peerHitCandidates_=peerHitVisuals_=advertisedEscapeRoots_=peerEscapeRoots_=false;
-            offeredHumanMelee_=peerHumanMelee_=peerHumanPairs_=false;
+            offeredHumanMelee_=peerHumanMelee_=peerHumanPairs_=peerHostHumanAttacks_=false;
             offeredSwingOrigin_=peerSwingOrigin_=false;
             peerCapability_=0;hostPlaysStalkerCombos_=peerTracksStalkerBranches_=peerRunnerOpeningFrames_=peerRunnerStrikeFrames_=peerGenericFrames_=false;defenseArrival_.store(false,std::memory_order_release);
         }
@@ -594,9 +596,9 @@ public:
     bool SupportsTerminalRoles(Id scope){
         std::lock_guard guard(lock_);return scope&&scope==scope_&&advertisedTerminalRoles_&&peerCapability_>=TerminalRolesCapability;
     }
-    bool SupportsHumanMelee(Id scope){
+    bool SupportsHumanMelee(Id scope,bool hostVictim=false){
         std::lock_guard guard(lock_);
-        return victimRoots_&&scope&&scope==scope_&&offeredHumanMelee_&&peerHumanMelee_&&peerGenericFrames_;
+        return victimRoots_&&scope&&scope==scope_&&offeredHumanMelee_&&peerHumanMelee_&&peerGenericFrames_&&(!hostVictim||peerHostHumanAttacks_);
     }
     bool SupportsHumanPairs(Id scope){
         std::lock_guard guard(lock_);
@@ -770,6 +772,7 @@ public:
             if(!playerDodges_||!NegotiatedRunnerStage(scope)||(!m.ended&&m.phase.index))m.knifeEdge.reset();
             else if(!ValidKnifePayload(m))return 0;
         }
+        if(m.humanVictimClip&&(!m.humanAttackerClip||!peerHostHumanAttacks_))return 0;
         if(m.humanAttackerClip&&(!victimRoots_||!offeredHumanMelee_||!peerHumanMelee_||!peerGenericFrames_||!ValidVictimPhase(m)))return 0;
         if(m.swingOrigin){
             if(!victimRoots_||!offeredSwingOrigin_||!peerSwingOrigin_)m.swingOrigin.reset();
@@ -930,12 +933,13 @@ public:
              if(!head.sent||LocalObservationAge(now,head.sent)>=35){head.sent=now;move=head.move;age=LocalObservationAge(now,head.at);}
          }}
         auto emit=[&](unsigned receipt,const Move& m){
-            nr_enemy::pose::Out w;w.bytes.reserve(128);w.Put(playerDodges_?0x3144524e:victimRoots_?0x3256524e:0x344d524e,4);w.Put(playerDodges_?((m.partnerRelative?7:m.performers?6:5)+(m.knifeEdge?3:0)):victimRoots_?(m.humanAttackerClip?7:m.swingOrigin?6:m.solo?5:4):3,1);w.Put(link.host,1);w.Put(receipt,1);w.Put(receipt?0:age/4,1);
+            nr_enemy::pose::Out w;w.bytes.reserve(128);w.Put(playerDodges_?0x3144524e:victimRoots_?0x3256524e:0x344d524e,4);w.Put(playerDodges_?((m.partnerRelative?7:m.performers?6:5)+(m.knifeEdge?3:0)):victimRoots_?(m.humanVictimClip?8:m.humanAttackerClip?7:m.swingOrigin?6:m.solo?5:4):3,1);w.Put(link.host,1);w.Put(receipt,1);w.Put(receipt?0:age/4,1);
             w.Put(link.hostBoot,8);w.Put(link.joinBoot,8);w.Put(link.run,4);w.Put(link.encounter,4);w.Put(m.serial,8);
             if(!receipt){w.Put(m.spawner,8);w.Put(m.ordinal,2);w.Put(m.npcAttacks,1);w.Put(unsigned(m.partnerTarget)|(unsigned(m.ended)<<1)|(unsigned(m.witnessedPair)<<2)|(unsigned(m.phase.index!=0)<<3)|(unsigned(m.precedingSwing!=0)<<4)|(unsigned(m.startFrame.has_value())<<5)|(unsigned(m.windupFrames.has_value())<<6)|(unsigned(m.contactFrames.has_value())<<7),1);
                 const bool timed=playerDodges_||(victimRoots_&&(ClickerFrenzy(m.name)||(peerRunnerTiming&&TimedRunnerSwing(m))));
                 w.Put(m.hostId,8);w.Put(m.guestId,8);w.Put(m.name,8);w.Put(timed?m.playedMs:m.alignment,8);w.Put(m.episode,8);
                 if(m.humanAttackerClip)w.Put(m.humanAttackerClip,8);
+                if(m.humanVictimClip)w.Put(*m.humanVictimClip,8);
                 if(m.knifeEdge){
                     w.Put(m.knifeEdge->components,1);
                     for(auto gen:m.knifeEdge->generations)w.Put(gen,4);
@@ -1068,7 +1072,7 @@ public:
             if(victimRoots_&&advertiseRunnerStrikeFrames)emit(RunnerStrikeFramesCapability,capability);
             if(victimRoots_&&advertiseSolo)emit(SoloStrikeCapability,capability);
             if(victimRoots_&&advertiseSwingOrigin)emit(SwingOriginCapability,capability);
-            if(victimRoots_&&advertiseGenericFrames){emit(GenericInputFramesCapability,capability);emit(HumanMeleeCapability,capability);emit(HumanPairCapability,capability);}
+            if(victimRoots_&&advertiseGenericFrames){emit(GenericInputFramesCapability,capability);emit(HumanMeleeCapability,capability);emit(HumanPairCapability,capability);emit(HostHumanAttackCapability,capability);}
             if(victimRoots_&&advertiseRunnerContacts){
                 emit(ContactCapability,capability);
                 if(advertiseExtendedContacts){
@@ -1095,18 +1099,19 @@ public:
         if(solo&&b.size()!=144+SoloStrike::Bytes)return true;
         const bool swingOrigin=victimRoots_&&b.size()>4&&b[4]==6;
         if(swingOrigin&&b.size()<124+SwingOrigin::Bytes)return true;
-        const bool human=victimRoots_&&b.size()>4&&b[4]==7;
-        if(human&&(b.size()<132||!link.host))return true;
-        const auto bodySize=b.size()-(human?8u:0u)-(knifeEdge?KnifeEdge::Bytes:0u)-(swingOrigin?SwingOrigin::Bytes:0u)-(solo?SoloStrike::Bytes:0u)-(extended?42u:0u)-(placement?paired_body::WireBytes:0u)-(inputBasis?28u:0u);
+        const bool hostHuman=victimRoots_&&format==8;
+        const bool human=victimRoots_&&(format==7||hostHuman);
+        if(human&&(b.size()<(hostHuman?140u:132u)||hostHuman==link.host))return true;
+        const auto bodySize=b.size()-(hostHuman?16u:human?8u:0u)-(knifeEdge?KnifeEdge::Bytes:0u)-(swingOrigin?SwingOrigin::Bytes:0u)-(solo?SoloStrike::Bytes:0u)-(extended?42u:0u)-(placement?paired_body::WireBytes:0u)-(inputBasis?28u:0u);
         const bool contactSize=(victimRoots_&&(bodySize==180||bodySize==200||bodySize==208))||(playerDodges_&&(bodySize==180||bodySize==188||bodySize==196||
                                                bodySize==200||bodySize==204||bodySize==216));
         if(!link.Fresh(now)||(!contactSize&&bodySize!=72&&bodySize!=124&&(!Phased()||bodySize!=144)&&
            (!playerDodges_||(bodySize!=132&&bodySize!=140&&bodySize!=148&&bodySize!=160&&bodySize!=176))&&(!victimRoots_||bodySize!=152)))return true;
         const auto payload=b.first(b.size()-32);if(!verify(payload,b.last(32)))return true;
         nr_enemy::pose::In r{payload};r.Get(4);
-        if(r.Get(1)!=(playerDodges_?((placement?7u:extended?6u:5u)+(knifeEdge?3u:0u)):victimRoots_?(human?7u:swingOrigin?6u:solo?5u:4u):3u)||r.Get(1)!=static_cast<unsigned>(!link.host))return true;
+        if(r.Get(1)!=(playerDodges_?((placement?7u:extended?6u:5u)+(knifeEdge?3u:0u)):victimRoots_?(hostHuman?8u:human?7u:swingOrigin?6u:solo?5u:4u):3u)||r.Get(1)!=static_cast<unsigned>(!link.host))return true;
         const auto receipt=r.Get(1),age=r.Get(1)*4;
-        const auto lastSupported=victimRoots_?HumanPairCapability:(playerDodges_?TerminalRolesCapability:1u);
+        const auto lastSupported=victimRoots_?HostHumanAttackCapability:(playerDodges_?TerminalRolesCapability:1u);
         if(((knifeEdge||swingOrigin||human)&&receipt)||(extended&&(!link.host||receipt)))return true;
         const bool rescueCapability=playerDodges_&&receipt==RescueCapability;
         const bool rescueFamilies=playerDodges_&&receipt==RescueFamiliesCapability;
@@ -1130,6 +1135,7 @@ public:
             if(npc>1||(flags&~allowed))return true;
             m.npcAttacks=npc!=0;m.partnerTarget=(flags&1)!=0;m.ended=(flags&2)!=0;m.witnessedPair=(flags&4)!=0;m.hostId=r.Get(8);m.guestId=r.Get(8);m.name=r.Get(8);m.alignment=r.Get(8);m.episode=r.Get(8);
             if(human){m.humanAttackerClip=r.Get(8);if(!m.humanAttackerClip)return true;}
+            if(hostHuman)m.humanVictimClip=r.Get(8);
             if(knifeEdge){
                 KnifeEdge edge{};edge.components=static_cast<unsigned>(r.Get(1));
                 for(auto& gen:edge.generations)gen=static_cast<std::uint32_t>(r.Get(4));
@@ -1259,6 +1265,7 @@ public:
                 if(launchCapability){peerNpcLaunch_=true;return true;}
                 if(terminalCapability){peerTerminalFinisher_=true;return true;}
                 if(lethalCapability){peerLethalContact_=true;return true;}
+                if(victimRoots_&&receipt==HostHumanAttackCapability){peerHostHumanAttacks_=true;return true;}
                 if(victimRoots_&&receipt==HumanPairCapability){peerHumanPairs_=true;return true;}
                 if(victimRoots_&&receipt==HumanMeleeCapability){peerHumanMelee_=true;return true;}
                 if(victimRoots_&&receipt==SwingOriginCapability){peerSwingOrigin_=true;return true;}
@@ -1298,6 +1305,7 @@ public:
             RecordSignedTrace(m,now,false,scope_,playerDodges_,victimRoots_);
         }
         // R108 can send its original guest-owned phases without the new bidirectional advertisement.
+        if(hostHuman&&!peerHostHumanAttacks_)return true;
         if(human&&(!peerHumanMelee_||!offeredHumanMelee_||!peerGenericFrames_))return true;
         if(solo&&(!peerSolo_||!offerSolo_))return true;
         if(swingOrigin&&(!peerSwingOrigin_||!offeredSwingOrigin_))return true;

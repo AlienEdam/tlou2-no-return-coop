@@ -36,7 +36,8 @@ using WorldBodyReader=std::optional<nr_enemy::Pose>(*)(std::uintptr_t);
 bool PrepareContactReach(std::uintptr_t partner,std::uintptr_t infected,std::uintptr_t physical,
                          const ContactFrames* owner,std::optional<ContactFrames>& prepared,ReachSample* sample=nullptr,
                          WorldBodyReader parentedBody=nullptr,const nr_enemy::Pose* proposedPartner=nullptr);
-std::optional<ContactFrames> ReadHumanContactFrames(std::uintptr_t descriptor,std::uintptr_t player,std::uintptr_t human);
+std::optional<ContactFrames> ReadHumanContactFrames(std::uintptr_t descriptor,std::uintptr_t player,std::uintptr_t human,
+                                                  bool attackerOnly=false);
 bool ContactFramesEligible(const ContactFrames& frames,const nr_enemy::Pose& attacker,const nr_enemy::Pose& victim);
 bool ContactActorsInReach(std::uintptr_t player,std::uintptr_t infected);
 bool ContactInputsMatchActors(const ContactFrames& frames,std::uintptr_t player,std::uintptr_t infected);
