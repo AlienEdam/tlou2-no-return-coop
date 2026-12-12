@@ -1,5 +1,6 @@
 #pragma once
 #include "lib/method6/enemy/clip_packages.hpp"
+#include "lib/method6/action-follow/look_catalog.hpp"
 #include "player_draw_evidence.hpp"
 #include <algorithm>
 #include <array>
@@ -26,9 +27,17 @@ inline Package ExactPackage(Id clip,unsigned source){
 }
 inline bool Allowed(std::string_view name){
     if(name.find("facial")!=name.npos||name.find("face")!=name.npos)return false;
-    for(auto prefix:{"anim-abby-player-","anim-ellie-player-","anim-joel-player-","anim-shared-player-","anim-player-"})
-        if(name.starts_with(prefix))return true;
-    return false;
+    if(name.starts_with("anim-player-")||name.starts_with("anim-shared-player-"))return true;
+    if(!name.starts_with("anim-"))return false;
+    name.remove_prefix(5);
+    const auto separator=name.find('-');
+    if(separator==0||separator==name.npos||!name.substr(separator).starts_with("-player-"))return false;
+    const auto family=name.substr(0,separator);
+    // Only checked on first miss or rebind. Outfit variants share their character's first token.
+    return std::any_of(std::begin(nr::LookCatalog),std::end(nr::LookCatalog),[family](const nr::LookEntry& entry){
+        const std::string_view look=entry.name;
+        return look.substr(0,look.find('-'))==family;
+    });
 }
 struct Clip {
     Id name{},firstMissing{},firstResolved{},draws{},binding{};
