@@ -168,6 +168,9 @@ inline unsigned NativeTerminal(const clips::Script& game,const nr_enemy::Link& l
             std::optional<Pose> endRoot;
             if(escape&&!live->instance)endRoot=EscapeEndpoint(f,i,FreshRunnerSample(row,now,transit,150),terminal.calibration[i].wire);
             if(endRoot)++escapeEndAnchors;
+            if(!escape&&!live->instance&&f.released&&ValidTerminalMeasurement(f)&&terminal.calibration[i].wire&&
+               f.terminalRoles->wire>=terminal.calibration[i].wire&&FreshRunnerSample(row,now,transit,150))
+                endRoot=f.terminalRoles->world[i];
             ReleaseTerminalRole(i,f.sequence,true,endRoot);continue;
         }
         const auto phase=game.CurrentPhase(actor.id,s.clips[i]);
@@ -176,7 +179,9 @@ inline unsigned NativeTerminal(const clips::Script& game,const nr_enemy::Link& l
         const auto sample=[&](float t,Pose& out){return game.Aligned(actor.id,s.clips[i],{},t,out);};
         if(!terminal.roots[i].World(s.reference,*phase,sample,expected)){d.world[i].reset();continue;}
         auto& anchor=terminal.calibration[i];
-        if(f.terminalRoles&&f.terminalRoles->wire>anchor.wire&&FreshRunnerSample(row,now,transit,150)){
+        if(f.terminalRoles&&(f.terminalRoles->wire>anchor.wire||
+           (f.released&&f.terminalRoles->wire==anchor.wire&&f.terminalRoles->render>terminal.shown.sourceRender[i]))&&
+           FreshRunnerSample(row,now,transit,150)){
             ClipRoot ownerRoot{};Pose atOwnerPhase{};
             if(!ownerRoot.World(s.reference,f.terminalRoles->phase[i],sample,atOwnerPhase)){d.world[i].reset();continue;}
             anchor={f.terminalRoles->world[i],atOwnerPhase,f.terminalRoles->wire};

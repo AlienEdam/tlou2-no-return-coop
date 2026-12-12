@@ -1,5 +1,7 @@
 # Status
 
+The host granted all 30 rescue approaches in the r415 infected session. A helper already at stock contact now submits its current pose. The observer can use a fresh measured terminal pair before the player wire arrives, and a signed release can carry the last measured facing for the same stage. Confirm the save and the first draw after release on both seats. The host-owned stalker kill had no published victim stage. Check hostCaptureGates on its next occurrence.
+
 The host can decline a matching human parry when the defender has no current melee attack. The archived host fault and the predicate's false return have been reproduced offline. Paired gameplay confirmation is open.
 
 During a host stun the guest physical target finder can return an empty candidate. Unbound presses record the signed stunned copies and their local native stun, plus the stock facing comparison and range decision when reached by that finder call. Compare by actor and generation in paired play.

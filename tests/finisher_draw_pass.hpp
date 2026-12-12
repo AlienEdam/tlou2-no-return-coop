@@ -1,5 +1,6 @@
 #pragma once
 #include "../src/paired_phase_evidence.hpp"
+#include "../src/bystander_native.hpp"
 
 namespace finisher_draw_pass_tests {
 inline void Run(){
@@ -38,6 +39,31 @@ inline void Run(){
           release.find("\"wire\":2097,\"result\":\"root written and read back\"")!=std::string::npos&&
           release.find("unreadable draw")==std::string::npos&&release.find("wrong body")==std::string::npos,
           "the first completed release draw keeps each role's own result");
+    by::Frame measured{};
+    measured.move=stage;measured.move.action=1269;measured.move.stage=1454;measured.move.solved=true;measured.move.ticket.playerWire=0;
+    measured.move.ticket.allocation=1454;measured.move.ticket.generation={82312,82312};
+    measured.sequence=1454;measured.terminalRoles.emplace();
+    for(auto& root:measured.terminalRoles->world){root.position[3]=1.f;root.rotation[3]=1.f;}
+    measured.terminalRoles->wire=1454;measured.terminalRoles->render=18934;
+    Check(by::MeasuredTerminalEntry(measured),"two measured roles before the player wire");
+    const by::TerminalStartWait waiting{8,1454};
+    Check(waiting.Matches(8,1454,measured.move,false,119,measured.move.move,stage.target,by::MeasuredTerminalEntry(measured))&&
+          !waiting.Matches(8,1454,measured.move,false,0,measured.move.move,stage.target,true)&&
+          !waiting.Matches(8,1454,measured.move,false,119,measured.move.move+1,stage.target,true),
+          "a measured entry joins a confirmed wire only for the same move and life");
+    measured.move.ticket.playerWire=119;++measured.sequence;++measured.terminalRoles->wire;
+    Check(!by::MeasuredTerminalEntry(measured),"linked stages use the confirmed route");
+    auto end=measured;end.sequence=1456;end.released=true;end.terminalRoles.reset();
+    auto rebound=measured;++rebound.move.ticket.generation[1];
+    Check(!by::RetainFinisherEndpoint(end,rebound,16)&&!by::RetainFinisherEndpoint(end,measured,151)&&
+          by::RetainFinisherEndpoint(end,measured,16)&&end.terminalRoles->wire==1455&&
+          !by::RetainFinisherEndpoint(end,measured,16),"END retains the last exact role pair once with its original wire");
+    stage=measured.move;
+    const auto gatesBefore=by::native::captureGateCount;
+    const by::native::CaptureGate gate{8,stage.move,82312,0,{},0,"fixture unsigned pair"};
+    by::native::NoteCaptureGate(gate,{},100);
+    Check(by::native::captureGateCount==gatesBefore,"unbound capture gate cannot assign a victim");
+    std::puts("PASS r418 measured terminal entry and same-life signed release");
     std::puts("PASS r326 terminal writer results follow the matching observer role and completed entry or release draw");
 }
 }

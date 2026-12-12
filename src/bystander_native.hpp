@@ -37,6 +37,57 @@ struct Source {
     bool hostOwned{};
 };
 inline Source source;
+// The health receipt alone cannot identify the owner's move at an unsigned kill.
+struct CaptureGate {
+    Id scope{},move{},generation{},playerWire{};
+    mem::Handle other{};
+    unsigned playerRole{};
+    const char* reason{};
+    bool operator==(const CaptureGate&)const=default;
+};
+struct CaptureGateRow {
+    CaptureGate gate{};
+    Id first{},last{},otherId{},playerClip{},otherClip{};
+};
+inline std::mutex captureGateLock;
+inline std::array<CaptureGateRow,64> captureGates{};
+inline Id captureGateCount{};
+inline std::atomic<Id> captureGateDrops{};
+inline void NoteCaptureGate(CaptureGate gate,const Action& player,Id now){
+    if(!gate.other.slot||vr::NoActor(gate.other)||!player.instance)return;
+    std::unique_lock lock(captureGateLock,std::try_to_lock);
+    if(!lock){++captureGateDrops;return;}
+    if(captureGateCount){
+        auto& last=captureGates[(captureGateCount-1)%captureGates.size()];
+        if(last.gate==gate){last.last=now;return;}
+    }
+    auto& row=captureGates[captureGateCount++%captureGates.size()];
+    row={gate,now,now};
+    const auto body=mem::Resolve(gate.other);
+    const auto other=guest_combat::Identify(body);
+    if(vr::SameHandle(other.handle,gate.other))row.otherId=other.id;
+    if(const auto def=tw_player_dodge_root::CurrentDefinition(player)){
+        pd::RoleClip(def,gate.playerRole,row.playerClip);
+        pd::RoleClip(def,1-gate.playerRole,row.otherClip);
+    }
+}
+inline std::string CaptureGateStatus(){
+    std::array<CaptureGateRow,64> rows;
+    Id count{};
+    {std::lock_guard lock(captureGateLock);rows=captureGates;count=captureGateCount;}
+    std::ostringstream out;
+    out<<"{\"total\":"<<count<<",\"dropped\":"<<captureGateDrops.load()<<",\"rows\":[";
+    const auto start=count>rows.size()?count-rows.size():0;
+    for(auto i=start;i<count;++i){
+        const auto& r=rows[i%rows.size()];const auto& g=r.gate;
+        if(i!=start)out<<',';
+        out<<"{\"scope\":"<<g.scope<<",\"firstTick\":"<<r.first<<",\"lastTick\":"<<r.last
+           <<",\"move\":"<<g.move<<",\"actionGeneration\":"<<g.generation<<",\"playerRole\":"<<g.playerRole
+           <<",\"otherId\":"<<r.otherId<<",\"otherGeneration\":"<<g.other.generation<<",\"playerWire\":"<<g.playerWire
+           <<",\"playerClip\":"<<r.playerClip<<",\"otherClip\":"<<r.otherClip<<",\"reason\":\""<<g.reason<<"\"}";
+    }
+    return out.str()+"]}";
+}
 inline std::array<std::atomic<std::uintptr_t>,2> ownerBodies{};
 inline void ClearSource(){source={};ownerBodies[0]=0;ownerBodies[1]=0;}
 inline Id sourceSequence{},scriptScope{};
@@ -275,6 +326,18 @@ inline void EndSource(const clips::Script& game,Id scope,Id now){
     unsigned mask{};
     if(same)phases=SampleDisplayed(game,end.move,source.actors,*a,*b,now,source.lastPlaced,&mask);
     end.terminalRoles.reset();end.anchorEvidence="release binding changed";if(same)MeasureTerminal(end,scope,now,source.actors,source.lastPlaced,phases,mask,*a==source.player&&*b==source.enemy);
+    if(!same&&end.move.victim==1&&terminal_tracks::Matches(end.move.clips)&&
+       source.actors.attacker.Matches(source.actors.attackerBody)&&source.actors.defender.Matches(source.actors.defenderBody)){
+        // Stock can retire the allocation on the lethal debit before END.
+        end.terminalRoles=evidence::journal.OwnerMeasurement(scope,now,end,Traced(source.actors));
+        if(ValidTerminalMeasurement(end)){
+            sampled=source.rootAt;
+            end.anchorEvidence="last completed finisher draw";
+        }else if(now>=source.rootAt&&RetainFinisherEndpoint(end,source.last,now-source.rootAt)){
+            sampled=source.rootAt;
+            end.anchorEvidence="last registered finisher draw";
+        }
+    }
     if(RunnerEscape(end.move)&&now>=source.rootAt&&RetainEscapeRelease(end,source.last,same,now-source.rootAt)){
         // The native controllers can clear before END. Carry the last measured render with its original age and wire.
         sampled=source.rootAt;end.anchorEvidence="last registered escape draw";
@@ -345,7 +408,14 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
     const bool wantsReference=melee::playerDodges.PeerWantsReference(scope);
     const bool hostFinish=link.host&&physicalFirst&&(terminalTracks||(playerWire&&pd::PresentationFinisher(player->name)))&&
                           melee::playerDodges.SupportsPlayerLayer(scope);
-    if(link.host&&!wantsReference&&!physicalSecond&&!retainedGrab&&!hostFinish&&!(physicalFirst&&chain)){EndSource(game,scope,now);return;}
+    const auto refuseHost=[&](const char* reason){
+        const unsigned role=first?0u:1u;
+        NoteCaptureGate({scope,player->name,player->generation,playerWire,roles[1-role],role,reason},*player,now);
+        EndSource(game,scope,now);
+    };
+    if(link.host&&!wantsReference&&!physicalSecond&&!retainedGrab&&!hostFinish&&!(physicalFirst&&chain)){
+        refuseHost("physical attack outside signed capture routes");return;
+    }
     auto other=roles[first?1:0];
     if(vr::NoActor(other)&&playerWire)other=signedPair.defender.handle;
     if(vr::NoActor(other)){EndSource(game,scope,now);return;}
@@ -356,10 +426,17 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
     const Pair actors{v.key,v.peerId,physical,enemy,body,infected};
     const bool hostEscape=link.host&&physicalSecond&&infected_archetype::Runner(v.key.spawner)&&
         (player->name==melee::EllieStandingEscape||player->name==melee::AbbyStandingEscape)&&melee::playerDodges.SupportsEscapeRoots(scope);
-    if(link.host&&!wantsReference&&!terminalTracks&&!infected_archetype::Clicker(v.key.spawner)&&!hostEscape&&!(chain&&signedPair==actors)){EndSource(game,scope,now);return;}
+    if(link.host&&!wantsReference&&!terminalTracks&&!infected_archetype::Clicker(v.key.spawner)&&!hostEscape&&!(chain&&signedPair==actors)){
+        refuseHost("no terminal tracks or supported hold or signed chain");return;
+    }
     if(playerWire&&signedPair!=actors)playerWire=0;
     if(!wantsReference&&hostFinish&&!terminalTracks&&!playerWire){EndSource(game,scope,now);return;}
     if(!pd::PlayerBound(actors,0,link,scope,now)){
+        if(link.host){
+            const unsigned role=first?0u:1u;
+            NoteCaptureGate({scope,player->name,player->generation,playerWire,other,role,
+                v.killed||v.peerKilled?"owner target already killed":"owner pair binding unavailable"},*player,now);
+        }
         if(v.key&&(v.killed||v.peerKilled))EndSource(game,scope,now);
         return;
     }
@@ -528,7 +605,11 @@ inline void Owner(const clips::Script& game,const nr_enemy::Link& link,Id scope,
     if(tracks&&stage.solved&&(OwnerGrabRoots(stage,!link.host)||(RunnerEscape(stage)&&f.terminalRoles))&&CaptureGrabRoots(f,lastPlaced,measuredRoles)&&
        infected_archetype::Stalker(target.spawner))++stalkerOwnerRoots;
     // Reverse entries need the owner's measured grab, terminal player layer or chain roles.
-    if(link.host&&!wantsReference&&opening&&!f.grabbedPlayer&&!(hostFinish&&f.playerLayer.Valid())&&!(chain&&f.terminalRoles)&&!(hostEscape&&f.terminalRoles))return;
+    if(link.host&&!wantsReference&&opening&&!f.grabbedPlayer&&!(hostFinish&&f.playerLayer.Valid())&&!(chain&&f.terminalRoles)&&!(hostEscape&&f.terminalRoles)){
+        const unsigned role=first?0u:1u;
+        NoteCaptureGate({scope,player->name,player->generation,playerWire,other,role,"opening lacks measured roles"},*player,now);
+        return;
+    }
     if(!pd::PlayerBound(actors,0,link,scope,GetTickCount64())||pd::StageController(physical,body)!=player||
        pd::StageController(enemy,infected)!=observedEnemy)return;
     source.lastPlaced=lastPlaced;source.definitionClips={playerClip,authoredOther};
@@ -594,8 +675,9 @@ inline std::string ReferenceStatus();
 inline std::string VictimHoldStatus();
 inline std::string Status(){
     const auto phases=status_writer::History(status_writer::PhaseEvidence,[]{return evidence::journal.Json();});
+    const auto gates=CaptureGateStatus();
     std::lock_guard guard(historyLock);
-    std::ostringstream out;out<<"{\"signedPairPlayback\":\""<<(playback_options::reference?"reference":"native")<<"\",\"playbackWriters\":"<<ReferenceStatus()<<",\"frames\":"<<written<<",\"bystanderPlayerAttacks\":"<<int(requestedPlayerAttacks.load())<<",\"nativeRootReturns\":"<<nativeRootReturns.load()<<",\"nativeRootRearms\":"<<nativeRootRearms.load()<<",\"rows\":[";
+    std::ostringstream out;out<<"{\"signedPairPlayback\":\""<<(playback_options::reference?"reference":"native")<<"\",\"playbackWriters\":"<<ReferenceStatus()<<",\"hostCaptureGates\":"<<gates<<",\"frames\":"<<written<<",\"bystanderPlayerAttacks\":"<<int(requestedPlayerAttacks.load())<<",\"nativeRootReturns\":"<<nativeRootReturns.load()<<",\"nativeRootRearms\":"<<nativeRootRearms.load()<<",\"rows\":[";
     const auto first=written>(Id)history.size()?written-history.size():0;
     for(auto i=first;i<written;++i){
         const auto& s=history[i%history.size()];
@@ -1129,14 +1211,16 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
         const bool confirmed=native&&s.ticket.playerWire&&pd::mirror.scope==scope&&
             pd::mirror.lastSignedPlayback==s.ticket.playerWire&&pd::mirror.last.name==s.move;
         if(native&&signedTerminal&&(confirmed||attachedFinisher||f.released||(terminal.draw.scope==scope&&SameTerminal(terminal.draw.stage,s)))){
-            if(!placedPair.attackerBody&&SameTerminal(terminal.draw.stage,s))placedPair=terminal.draw.pair;
+            if(!placedPair.attackerBody&&SameTerminal(terminal.draw.stage,s)){
+                placedPair=terminal.draw.pair;bodies=Traced(placedPair);
+            }
             const unsigned measured=NativeTerminal(game,link,scope,now,row,placedPair);
             Journal(now,f,measured?"signed terminal placement measured":"signed terminal placement unverified",elapsed,0,bodies,
                     measured?"native signed playback":"no verified placement",-1.f,terminal.layers,terminal.shown,measured);
             if(f.released)current.reset();
             return;
         }
-        if(native&&signedTerminal&&!confirmed&&!f.released&&s.ticket.playerWire){
+        if(native&&signedTerminal&&!confirmed&&!f.released&&(s.ticket.playerWire||MeasuredTerminalEntry(f))){
             terminalStartWait={scope,f.sequence};
             ++terminalBeforeStart;
         }
@@ -1594,8 +1678,8 @@ inline void AfterSignedStart(void* context,Id now,bool held){
     const auto scope=enemies::scopeVersion.load();const auto link=enemies::CurrentLink();
     const auto& row=*current;const auto& f=row.frame;const auto& s=f.move;const auto& m=pd::mirror;
     if(!link.host||m.closed||m.terminal.ended||m.scope!=scope||m.last.ended||!melee::SameRoute(link,scope,now)||
-       !wait.Matches(scope,f.sequence,s,f.released,m.lastSignedPlayback,m.last.name,SignedTarget(m.last))||
-       m.last.serial!=s.ticket.playerWire||!m.last.performers||!melee::ValidPerformers(*m.last.performers,m.last.name)||
+       !wait.Matches(scope,f.sequence,s,f.released,m.lastSignedPlayback,m.last.name,SignedTarget(m.last),MeasuredTerminalEntry(f))||
+       m.last.serial!=m.lastSignedPlayback||!m.last.performers||!melee::ValidPerformers(*m.last.performers,m.last.name)||
        !FreshRunnerSample(row,now,static_cast<Id>(tw_state::frames.oneWayMs.load()),150))return;
     const auto& roles=*m.last.performers;
     if(roles.player.role!=0||roles.infected.role!=1||roles.player.clip!=s.clips[0]||roles.infected.clip!=s.clips[1]||
