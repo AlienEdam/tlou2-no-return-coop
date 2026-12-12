@@ -7,7 +7,10 @@ constexpr Id First=1000000, Last=1064000, Sid=13545460667930156734ULL;
 inline Id requested{},observed{};
 inline std::int64_t OrdinaryTime(Id,Id){return Last;}
 inline Id MatchedTime(std::uintptr_t,Id,unsigned){return requested;}
-inline void Observe(unsigned,std::uintptr_t,Id,unsigned,std::int64_t time,bool){observed=time;}
+inline Id sourceObserved{},renderFrame{};
+inline void Observe(unsigned,std::uintptr_t,Id,unsigned,std::int64_t time,bool,std::int64_t source){
+    observed=time;sourceObserved=source;
+}
 
 inline void StoreClip(World& w,bool human,unsigned seq,Id time,float phase,Id sid){
     const unsigned source=human?w.pair.source:w.pair.body.skeleton;
@@ -56,6 +59,30 @@ inline void Family(bool human,bool matched,bool stock,Id selected,bool partial){
         if(!human||standalone::host_timing::humanAllStates.load()){
             Require(observed==expected,"ordinary draw reports the endpoint that actually resolved");
             if(matched&&!human){
+                if(!partial){
+                    namespace snap=nr_pose_snap;
+                    namespace frames=standalone::ordinary_transition;
+                    snap::Node node{};
+                    node.actor=Address(w.actor.actor);node.skeleton=skel;
+                    node.hierarchy=Address(w.actor.hier);node.generation=w.epoch;
+                    const auto oldNode=snap::nodes[slot].exchange(&node);
+                    const bool oldEnabled=snap::enabled.exchange(true);
+                    const auto oldFrame=frames::frameClock.exchange(+[]()->Id{return renderFrame;});
+                    requested=Last;renderFrame=100;job.cursor=0;
+                    Require(replay() && observed==Last && job.cursor==10,"seed ordinary running job");
+                    ++renderFrame;job.cursor=0;node.locomotion.us=ar::NowUs()-16000;
+                    Require(replay() && node.locomotion.saved && job.cursor==14,"capture the real repeated output");
+                    const Id returning=Last+100000;
+                    StoreClip(w,false,3,returning,19.f,Sid);
+                    requested=returning;++renderFrame;job.cursor=0;node.locomotion.us=ar::NowUs()-16000;
+                    Require(replay() && observed>Last && observed<returning && sourceObserved==returning &&
+                            job.cursor==24 && words[1]==2 && words[8]==nr_census::MakeCmd(0x21,4) &&
+                            ar::permission[slot].display.time==returning,
+                            "submit eased ordinary pose and preserve the authenticated source receipt");
+                    frames::frameClock=oldFrame;snap::enabled=oldEnabled;snap::nodes[slot]=oldNode;
+                    requested=selected;job.cursor=0;
+                    Require(replay() && observed==expected,"reset the baseline job before permit loss");
+                }
                 ar::permission[slot].until=0;job.cursor=0;observed=0;
                 Require(replay()&&observed==expected,"held draw reports the submitted endpoint");
             }

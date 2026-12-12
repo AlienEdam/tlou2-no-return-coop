@@ -12,7 +12,7 @@ using Id=std::uint64_t;
 struct Key {Id scope{},spawner{};unsigned ordinal{};bool operator==(const Key&)const=default;};
 struct Mark {unsigned sequence{},capture{};Id hash{};};
 struct Frame {
-    Id frame{},guest{},peer{},clock{};unsigned generation{},arrivals{},jobs{},hostJobs{},stockJobs{},heldJobs{};
+    Id frame{},guest{},peer{},clock{},sourceClock{};unsigned generation{},arrivals{},jobs{},hostJobs{},stockJobs{},heldJobs{};
     animation_refusals::Counts refusals{};
     const char* disposition="no arrival";
     const char* writer=nullptr;
@@ -62,9 +62,9 @@ public:
             e.marks[e.cursor++%e.marks.size()]={guest,peer,gen,mark};f.stored=mark;
         });
     }
-    void Job(Key k,Id frame,Id guest,Id peer,unsigned gen,unsigned seq,Id clock,bool held){
+    void Job(Key k,Id frame,Id guest,Id peer,unsigned gen,unsigned seq,Id clock,bool held,Id sourceClock=0){
         Note(k,frame,guest,peer,gen,[&](Entry& e,Frame& f){
-            ++f.jobs;f.clock=clock;f.drawn={seq,0,0};
+            ++f.jobs;f.clock=clock;f.sourceClock=sourceClock;f.drawn={seq,0,0};
             if(!seq){++f.stockJobs;return;}
             if(held)++f.heldJobs;else ++f.hostJobs;
             for(const auto& m:e.marks)if(m.guest==guest&&m.peer==peer&&m.generation==gen&&m.value.sequence==seq){

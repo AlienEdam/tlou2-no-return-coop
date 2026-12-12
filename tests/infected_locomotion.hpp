@@ -1,12 +1,49 @@
 #pragma once
 #include "host_motion_timing.hpp"
+#include "infected_pose_recovery.hpp"
 
 namespace infected_locomotion_tests {
 namespace ht=standalone::host_timing;
 namespace hm=standalone::host_motion;
 using host_timing_tests::Check;
 using host_timing_tests::Source;
+namespace recovery=standalone::infected_pose_recovery;
+void CheckRecoveryTail();
+inline void RecoveryControls(){
+    CheckRecoveryTail();
+    const recovery::Scope life{1,2,3,4};
+    const auto seed=recovery::Select({},life,1,100000,1000000);
+    const auto held=recovery::Select(seed,life,2,116000,1000000);
+    Check(held.saved && held.shown==seed.shown,"save the repeated authenticated pose");
+    auto resumed=recovery::Select(held,life,3,132000,1100000);
+    Check(resumed.saved && resumed.shown==1020800 && recovery::Weight(held,resumed)>.207f &&
+          recovery::Weight(held,resumed)<.209f,"blend the first resumed draw using elapsed guest time");
+    for(unsigned n=4;n<32;++n)
+        resumed=recovery::Select(resumed,life,n,132000+16000ull*(n-3),1100000+16000ll*(n-3));
+    Check(!resumed.saved && resumed.shown==resumed.source,"finish recovery at normal running cadence");
+    Check(!recovery::Select(held,{1,2,3,5},3,132000,1100000).saved &&
+          !recovery::Select(held,{1,2,4,4},3,132000,1100000).saved &&
+          !recovery::Select(held,{1,3,3,4},3,132000,1100000).saved &&
+          !recovery::Select(held,{2,2,3,4},3,132000,1100000).saved,"ownership, timeline, revision and stream fence");
+    Check(!recovery::Select(held,life,4,132000,1100000).saved &&
+          !recovery::Select(held,life,3,300000,1100000).saved &&
+          !recovery::Select(held,life,3,132000,1300000).saved &&
+          !recovery::Select(held,life,3,132000,990000).saved,"missed frame, outage, restart and rewind reseed");
+    Check(!recovery::Select(seed,life,2,116000,1100000).saved,"a jump without a known held pose stays direct");
+    std::puts("PASS ordinary infected recover from a measured pose hold on the guest draw clock");
+}
+inline void ReplayPose(const char* input,const char* output){
+    std::ifstream in(input);std::ofstream out(output);
+    recovery::Sample last{};
+    recovery::Id life{},frame{},us{};recovery::Stamp time{};
+    while(in>>life>>frame>>us>>time){
+        last=recovery::Select(last,{life,1,1,1},frame,us,time);
+        out<<last.shown<<'\n';
+    }
+    Check(in.eof()&&out.good(),"complete ordinary pose recovery tape");
+}
 inline void Controls(){
+    RecoveryControls();
     ht::Playback track;
     hm::History history;
     const unsigned stamp=0xffff0000u;

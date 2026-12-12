@@ -398,14 +398,14 @@ void RejectEpisode(std::uint64_t scope,std::uint64_t episode){
 }
 void EnableDeathPresentation(std::uintptr_t base,bool ordinary){
     lifeBase=base;
-    nr_replay::ordinaryDraw.store(+[](unsigned i,std::uintptr_t actor,std::uint64_t epoch,std::uint32_t seq,std::int64_t time,bool held){
+    nr_replay::ordinaryDraw.store(+[](unsigned i,std::uintptr_t actor,std::uint64_t epoch,std::uint32_t seq,std::int64_t time,bool held,std::int64_t sourceTime){
         const auto& v=visible[i];
         if(v.epoch.load()==epoch&&(v.ordinaryVictim||v.ordinaryHuman)){
             const auto frame=ordinary_transition::Frame();
             if(seq&&time>0)if(const auto shown=host_timing::drawStamp.load(std::memory_order_relaxed))
                 shown(v.scope,v.spawner,v.occurrence,v.id,v.peer,v.generation,frame,static_cast<std::uint32_t>(time));
             if(v.ordinaryHuman)return;
-            infected_render::journal.Job({v.scope,v.spawner,v.occurrence},frame,v.id,v.peer,v.generation,seq,time,held);
+            infected_render::journal.Job({v.scope,v.spawner,v.occurrence},frame,v.id,v.peer,v.generation,seq,time,held,sourceTime);
             ordinary_transition::journal.Job(v.scope,actor,v.id,v.generation,frame,epoch,seq,time,held?"held pose":"host command");
         }
     });

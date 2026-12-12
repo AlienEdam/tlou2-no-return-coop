@@ -2,6 +2,7 @@
 // Receiver-side AnimCmd pose snapshots, adapted from Twelve Weeks anim-rx.cpp (GPL-3.0).
 // A submitted job retains the addresses of these blocks. Published storage lives until process exit.
 #include "player_assets.hpp"
+#include "../../../infected_pose_recovery.hpp"
 #include <atomic>
 #include <array>
 #include <new>
@@ -21,6 +22,7 @@ struct Node {
         std::int64_t source{},display{};
         std::uint64_t timeline{};
     } gap{};
+    standalone::infected_pose_recovery::Sample locomotion{};
     SRWLOCK writer=SRWLOCK_INIT;
     Key key[2]{};
     std::uint64_t revision{},look{};
@@ -114,6 +116,24 @@ inline unsigned Recover(Word* d,const Store& previous,float progress){
     unsigned n=Ref(d,0x21,1,previous);
     d[n++]=nr_census::MakeCmd(nr_census::OpBlend,6);d[n++]=0;d[n++]=1;d[n++]=0;d[n++]=1;
     const float weight=1.f-progress;std::memcpy(d+n,&weight,sizeof(weight));return n+1;
+}
+// Keep all endpoint evaluations in the submitted job. Append the masked pose
+// blend and then capture its result for the next ordinary draw.
+inline unsigned LocomotionTail(Word* out,unsigned capacity,const Word* input,unsigned n,const Store& pose,
+                               const standalone::infected_pose_recovery::Sample& last,
+                               const standalone::infected_pose_recovery::Sample& next){
+    const bool fade=next.shown!=next.source;
+    const unsigned extra=fade?14u:4u;
+    if(n<4 || n>capacity || extra>capacity-n)return 0;
+    unsigned len=n-2;
+    std::memcpy(out,input,len*sizeof(*out));
+    if(fade){
+        out[1]=(std::max)(out[1],2u);
+        len+=Recover(out+len,pose,standalone::infected_pose_recovery::Weight(last,next));
+    }
+    len+=Ref(out+len,0x22,0,pose);
+    out[len++]=nr_census::MakeCmd(nr_census::OpTerm,2);out[len++]=0;
+    return len;
 }
 inline std::string Json(unsigned group){
     const auto& c=stats[group];

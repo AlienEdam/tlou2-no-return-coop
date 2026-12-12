@@ -546,3 +546,33 @@ float R80CommandJob(std::uintptr_t control,std::uintptr_t resource,bool publishe
 
 #include "infected_body_playback.inl"
 #include "combined_replay.hpp"
+
+namespace infected_locomotion_tests {
+void CheckRecoveryTail(){
+    using namespace standalone::infected_pose_recovery;
+    const Scope scope{1,2,3,4};
+    const auto seed=Select({},scope,1,100000,1000000);
+    const auto repeat=Select(seed,scope,2,116000,1000000);
+    const auto resumed=Select(repeat,scope,3,132000,1100000);
+    nr_pose_snap::Store pose{};
+    const std::uint32_t input[]{nr_census::MakeCmd(nr_census::OpHeader,2),1,
+                                nr_census::MakeCmd(nr_census::OpTerm,2),0};
+    std::array<std::uint32_t,20> out{};
+    const auto tail=[&](unsigned room,const Sample& a,const Sample& b){
+        return nr_pose_snap::LocomotionTail(out.data(),room,input,4,pose,a,b);
+    };
+    const auto require=[](bool ok){if(!ok)throw std::runtime_error("infected recovery command tail");};
+    require(tail(7,seed,repeat)==0 && out[0]==0);
+    require(tail(8,seed,repeat)==8 && out[1]==1 && out[2]==nr_census::MakeCmd(0x22,4));
+    out.fill(0);
+    require(tail(17,repeat,resumed)==0 && out[0]==0);
+    require(tail(18,repeat,resumed)==18 && out[1]==2 && out[2]==nr_census::MakeCmd(0x21,4) &&
+            out[3]==1 && out[6]==nr_census::MakeCmd(nr_census::OpBlend,6) && out[12]==nr_census::MakeCmd(0x22,4) &&
+            out[13]==0 && out[16]==input[2] && out[18]==0);
+    std::uintptr_t restored{},captured{};float oldWeight{};
+    std::memcpy(&restored,out.data()+4,8);std::memcpy(&captured,out.data()+14,8);
+    std::memcpy(&oldWeight,out.data()+11,4);
+    require(restored==reinterpret_cast<std::uintptr_t>(&pose) && captured==restored &&
+            std::abs(oldWeight-.792f)<.0001f);
+}
+}

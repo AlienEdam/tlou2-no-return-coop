@@ -1,5 +1,7 @@
 # Status
 
+The archived r421 and r426 guest draws contain running infected whose host animation time repeats while the visible root moves, then advances several draw intervals at once. Matched ordinary playback now blends the verified held pose into the returning pose. The draw journal records both the incoming job time and the resulting blend time. The visible result still needs paired play.
+
 The r421 host crashed during replay of a signed contextual switchblade attack. Its previous attack had no attacker-role record. The contextual blend now follows its authored nonmatch in that case. Offline replay covers the captured comparison and its retail siblings. Paired gameplay confirmation is open.
 
 In the r421 three-wave human Assault the guest signed every observed human attacker continuation. The host still missed some paired starts. Its wave-one final victim received the lethal melee debit 15 ms after the signed pair arrived, before playback decided. With stage-first enabled, an earlier undecided paired stage on that human life now has its existing decision window before an ordinary measured lethal melee debit. The final wave's last kill started both role clips on both PCs.
