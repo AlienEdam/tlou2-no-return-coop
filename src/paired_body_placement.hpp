@@ -82,6 +82,19 @@ struct Plan {
     bool ownerFrame{};
 };
 inline constexpr float PositionTolerance=.12f, AngleTolerance=6.f;
+inline std::optional<Pose> FollowerTarget(const Pose& first,const Pose& signedHuman,const Pose& leader,const Pose& liveLeader,
+                            const Pose& follower,const Pose& liveFollower){
+    const auto close=[](const Pose& a,const Pose& b){
+        if(!r97_commands::ValidRoot(a)||!r97_commands::ValidRoot(b))return false;
+        float distance{},angle{};Difference(a,b,distance,angle);
+        return distance<=PositionTolerance&&angle<=AngleTolerance;
+    };
+    Pose relative{},target{};
+    if(!close(first,signedHuman)||!close(leader,liveLeader)||!r97_commands::ValidRoot(liveFollower)||
+       !pair_alignment::Relative(leader,follower,relative)||!pair_alignment::Compose(liveLeader,relative,target)||
+       close(target,liveFollower))return {};
+    return target;
+}
 inline bool ContactMatches(const Pose& player,const Pose& infected,const Pose& expected,const Correction* measurement=nullptr){
     if(!r97_commands::ValidRoot(player)||!r97_commands::ValidRoot(infected)||!r97_commands::ValidRoot(expected))return false;
     float metres{},degrees{};Difference(player,expected,metres,degrees);

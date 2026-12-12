@@ -153,6 +153,71 @@ inline void PairFrameArchive(const char* path){
              <<" also in reach at receipt\n";
 }
 
+inline void PlacementArchive(const char* path){
+    namespace body=standalone::paired_body;
+    std::ifstream input(path);
+    Require(input.good(),"open human placement archive");
+    Fixture f;NativeLease lease(f,true);
+    constexpr Id scope=445;
+    NegotiateHumanPair(scope,1000);
+    const auto enemy=Address(f.enemy),partner=f.actor;
+    Put(enemy,standalone::enemy_animation::game+0x2b9c020);
+    Id move{},wire{},episode{},root{},previous{},playerClip{},humanClip{};
+    unsigned phase{},playerGeneration{},humanGeneration{};
+    unsigned rows{};
+    while(input>>wire>>episode>>phase>>root>>previous>>move>>playerClip>>humanClip>>playerGeneration>>humanGeneration){
+        std::array<nr_enemy::Pose,5> poses{};
+        for(auto& p:poses){
+            for(auto& x:p.position)input>>x;
+            for(auto& x:p.rotation)input>>x;
+            Require(input.good()&&nr_enemy::Valid(p),"five archive poses");
+        }
+        const auto bodyPose=[](const nr_enemy::Pose& p)->body::Pose{
+            return {{p.position[0],p.position[1],p.position[2],1},p.rotation};
+        };
+        const Frames frames{poses[0],poses[1]};
+        SetPose(partner+0x100,poses[3]);SetPose(enemy+0x100,poses[4]);
+        auto view=r42_root_tests::View(true);
+        pd::Replay r{};r.scope=scope;r.link=lease.link;r.link.host=true;r.unified=true;
+        r.pair={view.key,view.peerId,f.proof.player,{f.enemyHandle,view.key.id},partner,enemy};
+        auto& m=r.move;
+        m=melee::ActionOf(view,r.link,move,false,false);m.witnessedPair=true;m.serial=wire;
+        m.episode=episode;m.phase={root,previous,phase};
+        m.performers=melee::NativePair{{move,playerClip,playerGeneration,0},{move,humanClip,humanGeneration,1}};
+        m.partnerRelative=body::Anchor{};m.inputBasis=bodyPose(poses[2]);m.contactFrames=frames;
+        Require(pd::SharedHumanContact(r),"eligible human input frame");
+        pd::StageSample sample{};
+        const bool reachable=pd::MeasureStageReach(r,sample,nullptr);
+        Require(m.contactFrames==frames&&!r.rebasedInputs,"original world inputs survive reach measurement");
+        vr::OpeningAction selected{};selected.definition=Address(f.definition);f.definition[0]=move;
+        selected.actors[0]=f.replica.handle;selected.actors[1]=f.enemyHandle;SetFrames(selected,{poses[3],poses[4]});
+        r.selectedOpening=&selected;
+        bool called=false;
+        if(reachable){
+            pd::StartContact(r,&selected,[]{return true;},[&](void* ptr){
+                Require(ptr!=&selected&&frame::ReadContactInputs(reinterpret_cast<Id>(ptr))==frames,"both signed world frames reach the constructor");
+                called=true;return Id{1};
+            });
+            Require(called&&r.usedContactFrames,"single verified constructor");
+        }
+        std::cout<<"wire "<<wire<<" forwarded "<<int(called)<<"\n";
+        const auto leader=bodyPose(poses[3]),human=bodyPose(poses[2]),local=bodyPose(poses[4]);
+        Require(!body::FollowerTarget(human,human,leader,leader,human,human),"aligned follower stays in place");
+        auto stale=leader;stale.position[0]+=1;
+        Require(!body::FollowerTarget(human,human,leader,stale,human,local),"a different leader cannot place a follower");
+        auto displaced=human;displaced.position[0]+=.5f;
+        auto drawnLeader=leader;drawnLeader.position[0]+=.05f;
+        auto expected=human;expected.position[0]+=.05f;
+        const auto target=body::FollowerTarget(human,human,leader,drawnLeader,human,displaced);
+        Require(target&&standalone::pair_alignment::SamePlayerPose(*target,expected),"follower uses the measured leader and authored relation");
+        Require(!body::FollowerTarget(human,displaced,leader,leader,human,displaced),"wrong owner alignment cannot place the follower");
+        m.performers->player.role=1;
+        Require(!pd::SharedHumanContact(r),"other role order keeps its receiver");
+        ++rows;
+    }
+    Require(rows&&input.eof(),"read every recorded human pair");
+    std::cout<<"PASS signed human world frames and follower placement guards\n";
+}
 inline void Wire(){
     DebitFinishers();
     auto guest=r42_root_tests::Link(false,1000),host=r42_root_tests::Link(true,1000);
