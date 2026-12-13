@@ -1,4 +1,5 @@
 #pragma once
+#include "../src/tw_player_pose_copy.hpp"
 #include "../src/partner_layer_packages.hpp"
 #include "../src/partner_body_stream.hpp"
 #include "../src/finisher_handback.hpp"
@@ -149,6 +150,21 @@ inline void BodyStreamChecks(const std::filesystem::path& retail, const std::fil
             return sid==child && frames==31;
         },parent) && extent==bytes.size();
     };
+    for(const auto sid:{0x6b4a64ec425744b2ull,0x6b4a63ec425742ffull,0x6b4a62ec4257414cull,0x6b4a61ec42573f99ull}){
+        const auto matched=stream::Identify(sid,0xaa644c88);
+        Check(matched.id==0x6684b1a38ce8404cull && std::string_view(matched.bank.name)=="anim-melee-ellie-t2",
+              "final kill chunk belongs to the same authored melee overlay");
+        for(unsigned op:{0x60008u,0xc0009u}){
+            std::array<unsigned,12> command{op,0,1,0,1,std::bit_cast<unsigned>(1.f)};
+            std::array<unsigned,4> output{9,9,9,9};
+            Check(!standalone::tw_player_pose::KeepBlendBase(command.data(),output.data(),true) && output[0]==9,
+                  "weighted missing melee overlay cannot publish a base-only draw");
+            command[5]=0;
+            Check(standalone::tw_player_pose::KeepBlendBase(command.data(),output.data(),true)==4,
+                  "a zero-weight missing overlay can preserve the base");
+        }
+    }
+    std::puts("PASS r451 four archived melee chunks preserve the previous TW sample on a weighted overlay miss");
     auto bytes=sample;
     Check(prepare(bytes),"one authored row relocates");
     auto* descriptor=bytes.data()+0xc0+0x110;

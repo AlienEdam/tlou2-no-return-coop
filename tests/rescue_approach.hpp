@@ -5,7 +5,50 @@
 
 namespace rescue_approach_tests {
 namespace g=standalone::grapple_rescue;
+inline void ReplaySelections(const char* path){
+    std::ifstream rows(path);
+    unsigned press{},found{},requireFit{},observed{};
+    g::Id predicate{},callerPassed{};
+    unsigned decisions{};
+    while(rows>>press>>found>>requireFit>>predicate>>observed>>callerPassed){
+        const bool admit=g::StockSelectedPredicate(found!=0,requireFit!=0,predicate,observed!=0,callerPassed);
+        std::cout<<"press "<<press<<" stock selection "<<(admit?"admitted":"refused")<<"\n";
+        ++decisions;
+    }
+    Check(rows.eof()&&decisions,"read the archived stock searches");
+}
 inline void Run(){
+    {
+        g::Message witness{};
+        witness.step=g::Step::Offer;witness.sequence=1;witness.received=100;
+        witness.id.grab.target={11,22,33,1};
+        witness.id.grab.token=g::HoldGenerations(17,21);
+        witness.decision=g::ClipDecision{g::AllFamilies};
+        standalone::bystander::Stage stage{};
+        stage.action=19;stage.move=stage.enemyMove=73;stage.ticket.playerWire=22;
+        stage.ticket.generation={17,21};stage.target=witness.id.grab.target;
+        Check(g::GuestHoldMatches(witness,stage,101),"signed physical struggle matches the displayed guest and infected");
+        Check(!g::GuestHoldMatches(witness,stage,101+g::OfferLife),"expired physical struggle refused");
+        ++stage.ticket.generation[1];
+        Check(!g::GuestHoldMatches(witness,stage,101),"new infected action refused");
+        --stage.ticket.generation[1];++stage.target.occurrence;
+        Check(!g::GuestHoldMatches(witness,stage,101),"other spawn refused");
+        --stage.target.occurrence;stage.victim=1;
+        Check(!g::GuestHoldMatches(witness,stage,101),"physical guest must be the grabbed role");
+        stage.victim=0;witness.decision->families=0;
+        Check(!g::GuestHoldMatches(witness,stage,101),"withdrawn struggle refused");
+    }
+    std::puts("PASS r451 reverse rescue offer requires the fresh physical victim and matching observer action generations");
+    constexpr g::Id predicate=17;
+    Check(g::StockSelectedPredicate(true,true,predicate,false,0),"stock returned a required fit from a worker");
+    Check(g::StockSelectedPredicate(true,true,predicate,true,predicate),"caller observed the same fit");
+    Check(!g::StockSelectedPredicate(false,true,predicate,false,0) &&
+          !g::StockSelectedPredicate(true,false,predicate,false,0) &&
+          !g::StockSelectedPredicate(true,true,0,false,0) &&
+          !g::StockSelectedPredicate(true,true,predicate,true,0) &&
+          !g::StockSelectedPredicate(true,true,predicate,true,predicate+1),
+          "failed, unchecked, missing and contradictory results refused");
+    std::puts("PASS r451 host honors the stock worker selection for a required rescue fit");
     {
         g::Pose enemy{},target{};target.position[2]=-.8f;
         auto replica=target;replica.position[0]+=.05f;
