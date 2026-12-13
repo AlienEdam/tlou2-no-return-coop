@@ -538,6 +538,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     std::int64_t displayTime{};
     std::uint64_t clockReadAt{};
     std::uint64_t matchedTime{};
+    bool projectedRoot{};
     if(!player&&!hold){
         if(TryAcquireSRWLockShared(&p.clockLock)){
             rootClock=p.rootClock;
@@ -560,7 +561,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             else if(rootClock.Presented(nowUs)){++gap.clockCarried;pf::Set(pf::OwnerClockCarried);}
         }
         if((guardedTwin||(twin&&epoch&&receiver.binding.load()==binding&&standalone::host_timing::humanEnabled.load()))&&!hold)if(const auto read=standalone::host_timing::readClock.load(std::memory_order_relaxed))
-            matchedTime=read(copyAddress,receiver.id.load(),receiver.generation.load());
+            matchedTime=read(copyAddress,receiver.id.load(),receiver.generation.load(),projectedRoot);
         if(matchedTime&&rootClock.first)
             T=rootClock.last+static_cast<std::int32_t>(static_cast<std::uint32_t>(matchedTime)-static_cast<std::uint32_t>(rootClock.last));
         else if(!hold&&rootClock.first){
@@ -943,7 +944,8 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         if(nativeMelee()||(twin&&streamRevision[slot].load(std::memory_order_acquire)!=stream)){revoked=true;return 0;}
         if(matchedTime){
             const auto read=standalone::host_timing::readClock.load(std::memory_order_relaxed);
-            if(!read||read(copyAddress,receiver.id.load(),receiver.generation.load())!=matchedTime){revoked=true;return 0;}
+            bool stillProjected{};
+            if(!read||read(copyAddress,receiver.id.load(),receiver.generation.load(),stillProjected)!=matchedTime || stillProjected!=projectedRoot){revoked=true;return 0;}
         }
         if(stockHuman){
             if(!liveHuman()||BodyRig(skel,hier)!=rig){++hc::totals.lifeChanges;revoked=true;return 0;}
@@ -1092,8 +1094,9 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     displayTime=T;
     // Evaluate the owner's already running clip at a later phase using this PC's stock visual evaluator.
     // No attack, AI or health callback is dispatched. Authentic endpoints stay available for the next bracket.
-    if(!matchedTime&&replaceNative&&(player||enemyHold)&&before>=0&&after<0&&older>=0&&r.e[before].action==r.e[older].action){
-        auto visualTime=rootClock.timeline?T:ageTime;
+    const bool gapClock=delayedInfected && projectedRoot && rootClock.first;
+    if((!matchedTime||gapClock)&&replaceNative&&(player||enemyHold)&&before>=0&&after<0&&older>=0&&r.e[before].action==r.e[older].action){
+        auto visualTime=(gapClock||rootClock.timeline)?T:ageTime;
         if(player&&clockFn&&ownerTime){if(const auto readGap=playerGapTime.load(std::memory_order_acquire)){
             const auto projected=readGap(copyAddress);
             if(projected>=ownerTime&&projected-ownerTime<=static_cast<std::uint64_t>(ExtrapolateUs))
@@ -1109,10 +1112,11 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             const auto step=AdvanceGapClips(a,m[older].n,b,m[before].n,span,horizon,out);
             if(step){
                 phaseBase=b;continuing=true;displayTime=sourceEvidence+step;
+                // The display-only fallback must hold the projected clip at its cap.
+                // The receive queue continues to contain only authenticated phases.
+                std::memcpy(scratch.pre,gapClock?out:b,m[before].n*sizeof(*b));
                 const auto length=resolve(out,m[before].n,false);
                 if(length){
-                    // Cache the authenticated base without treating projected phases as received input.
-                    std::memcpy(scratch.pre,b,m[before].n*sizeof(*b));
                     const Pick pick{r.e[before].sequence,r.e[before].action,r.spawner,false};
                     if(auto drawn=submit(out,length,pick,m[before].n,{},gapPose.node)){pf::Path(pf::Extrapolated);return drawn;}
                 }

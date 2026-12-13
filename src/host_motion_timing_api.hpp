@@ -5,7 +5,7 @@
 
 namespace standalone::host_timing {
 using Time=std::uint64_t;
-using ReadClock=Time(*)(std::uintptr_t,Time,unsigned);
+using ReadClock=Time(*)(std::uintptr_t,Time,unsigned,bool&);
 using StoreStamp=void(*)(Time,Time,unsigned,Time,Time,unsigned,Time,Time,std::uint32_t);
 using DrawStamp=void(*)(Time,Time,unsigned,Time,Time,unsigned,Time,std::uint32_t);
 inline std::atomic<bool> humanEnabled{},humanAllStates{};

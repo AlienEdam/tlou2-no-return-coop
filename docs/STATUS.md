@@ -1,6 +1,6 @@
 # Status
 
-The r478 VPN recording shows repeated enemy pose clocks during uneven packet delivery. Ordinary infected root playback can retain up to 150 ms of authenticated samples when a severe transit spike is followed by another late packet. Two-PC appearance and the added delay await play.
+The r478 VPN recording shows repeated enemy pose clocks during uneven packet delivery. Ordinary infected root playback can retain up to 150 ms of authenticated samples when a severe transit spike is followed by another late packet. When stable ordinary infected motion runs out of samples, the root and animation target ease to a stop over 100 ms. Returning samples absorb the positional error over a 100 ms time constant. Two-PC appearance and the added delay await play.
 
 During a revive, hostiles can select the standing player from existing opponent awareness after the old attack releases. Paired guest enemies use the host sight record. The selector and the return to ordinary targeting on revive are covered offline. Movement during a two-PC revive still needs a gameplay check.
 
