@@ -45,6 +45,9 @@ void Playback(const char* input,const char* output){
         mapped.key={0x735300001ULL+Id(index)*2,life.spawner,static_cast<std::uint16_t>(life.ordinal)};
         mapped.id=life.guest;mapped.peerId=life.host;mapped.generation=life.generation;
         mapped.room={life.hostBoot,life.guestBoot,life.run,life.encounter,1};
+        standalone::ordinary_binding::Gate gate;
+        gate.Open(1);
+        if(!input && index==1)mapped.admission={&gate,1};
         const auto body=Construct(life,Control::Normal,actor.actor.data(),ledger.get());
         Require(body.matched&&body.previews==1&&body.finals==1&&body.look==life.hostLeaf&&
                 body.skeleton==life.hostRig&&cmd::ReceiverSkeleton(mapped.actor)==body.skeleton,"independent guest asset, visible look, body rig and pairing");
@@ -52,6 +55,7 @@ void Playback(const char* input,const char* output){
         // Its receiver resource remains the one selected by the constructor.
         SetRig(body.skeleton,body.skeleton,false);
         mapped.look=body.look;
+        Set(actor.actor,0x180,mapped.look);Set(actor.actor,0xc0,mapped.id);Set(actor.actor,0x94,mapped.generation);
         std::array<Id,2> handle{0,mapped.actor};mapped.nativeHandle=Address(handle);Set(actor.actor,0x80,mapped.nativeHandle);
         auto publish=[&]{cmd::SetActors(std::span(&mapped,1),false,mapped.key.scope,Count());cmd::Refresh(mapped.key.scope,Count());};
         Id instance{},resource{};
@@ -76,6 +80,22 @@ void Playback(const char* input,const char* output){
                 observed.stored.sequence==stamp.sequence&&observed.stored.capture==stamp.capture&&observed.stored.hash==hash&&
                 observed.drawn.sequence==stamp.sequence&&observed.drawn.capture==stamp.capture&&observed.drawn.hash==hash,
                 "physical job, store and draw retain the source bytes and the unwrapped archive clock");
+            if(!input && index==1){
+                const auto previous=mapped.actor;
+                const auto epoch=nr_replay::captureBindings[0].load();
+                auto relocated=actor.actor;
+                Set(relocated,0x180,mapped.look);Set(relocated,0xc0,mapped.id);
+                Set(relocated,0x94,mapped.generation);
+                mapped.actor=Address(relocated);handle[1]=mapped.actor;
+                publish();++frame;
+                Require(nr_replay::captureBindings[0].load()==epoch &&
+                        nr_replay::permission[0].actor.load()==mapped.actor &&
+                        !nr_replay::twinReceivers[0].Live(previous,epoch) &&
+                        JobDrewHost(false,false,resource) && good.actor==mapped.actor &&
+                        good.pick[0]==packet.sequence,"relocated guest draws the retained signed command before another receive");
+                handle[1]=previous;mapped.actor=previous;
+                Set(actor.actor,0x180,mapped.look);publish();
+            }
             if(input)report<<index<<' '<<body.look<<' '<<body.skeleton<<' '<<mapped.generation<<' '<<stamp.archived<<' '
                 <<observed.drawn.sequence<<' '<<observed.drawn.capture<<' '<<hash<<' '<<observed.stored.hash<<' '<<observed.drawn.hash<<'\n';
         }

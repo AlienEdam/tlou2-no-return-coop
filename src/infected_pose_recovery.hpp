@@ -13,9 +13,12 @@ enum class HoldReason : unsigned {
     None, Admission, Permit, Clock, ReceiveBusy, RigWaiting, QueueReset, Empty,
     NoEarlier, Stale, Torn, Submit, Commit, GapPose
 };
+enum class BracketPath : unsigned { None, Snapshots, Commands, LocalPoses, SingleSnapshot, EarlierShape };
 struct HoldEvidence {
     HoldReason reason{};
     unsigned target{}, before{}, after{};
+    BracketPath bracket{};
+    float upperWeight{};
 };
 
 struct Scope {

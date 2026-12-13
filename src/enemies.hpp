@@ -2036,7 +2036,12 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
                lease.original.handle!=m.handle||lease.original.look!=m.look)){
                 lease.Close();disposition={ordinary_animation::Life::Removed,"HostRootFamily native identity changed"};return;
             }
-            const bool same=lease.identity==m&&lease.key==key&&lease.acquisition==acquisition;
+            auto moved=lease.identity;
+            moved.actor=m.actor;
+            const bool relocation=lease.identity.actor && lease.identity.actor!=m.actor && m.handle && lease.rig &&
+                moved==m && lease.key==key && lease.acquisition==acquisition &&
+                ordinary_binding::Gate::State(lease.Ticket().Read())==ordinary_binding::Mode::Ready;
+            const bool same=(lease.identity==m || relocation) && lease.key==key && lease.acquisition==acquisition;
             if(!same)lease.Close();
             if(disposition.life==ordinary_animation::Life::Local||native.fightingEnemy==b.id||native.LocalVictim(b,v,now)){
                 disposition={ordinary_animation::Life::Local,"Group::Tick guest AI or physical fight"};
@@ -2069,11 +2074,18 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
             if(lease.originalRig&&rig&&rig!=lease.originalRig)decision=ordinary_binding::Decision::RigChanged;
             ordinary_transition::journal.Admission(link,m,scriptFrame,acquisition,decision);
             const bool heldRead=ordinary_binding::Held(decision);
+            if(relocation && heldRead){
+                lease.Close();disposition={ordinary_animation::Life::Removed,ordinary_binding::Name(decision)};return;
+            }
             if(!heldRead&&decision!=ordinary_binding::Decision::Ordinary&&decision!=ordinary_binding::Decision::First&&
                decision!=ordinary_binding::Decision::Rechecked){
                 lease.Close();disposition={ordinary_animation::Life::Removed,ordinary_binding::Name(decision)};
                 if(human)actors[mapped++]=m;
                 return;
+            }
+            if(relocation){
+                lease.identity=m;
+                lease.original.actor=m.actor;
             }
             if(!lease.identity.actor){
                 ++lease.serial;if(!lease.serial)++lease.serial;

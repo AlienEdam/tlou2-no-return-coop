@@ -340,6 +340,10 @@ struct Batch {
                     if(!m.sequence)out<<"null";else out<<'['<<m.sequence<<','<<m.capture<<','<<m.hash<<']';
                 };
                 out<<"],\"stored\":";mark(f.stored);out<<",\"drawn\":";mark(f.drawn);
+                if(f.holdEvidence.bracket!=infected_pose_recovery::BracketPath::None){
+                    const auto& b=f.holdEvidence;
+                    out<<",\"poseBracket\":["<<static_cast<unsigned>(b.bracket)<<','<<b.before<<','<<b.after<<','<<b.target<<','<<b.upperWeight<<']';
+                }
                 if(f.holdEvidence.reason!=infected_pose_recovery::HoldReason::None){
                     const auto& hold=f.holdEvidence;
                     out<<",\"holdSelection\":["<<static_cast<unsigned>(hold.reason)<<','<<hold.target
