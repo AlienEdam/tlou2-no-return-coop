@@ -134,6 +134,102 @@ inline void RosterPackages(){
     Check(!p::ExactPackage(0x941b82b399a5a5cbull,0xaa644c88).name,"uncatalogued face namespace");
     std::puts("PASS partner player packages follow the playable roster on either receiving seat");
 }
+// Replay the observer timestamps with a reconstructed 30 Hz owner clock.
+// The archive retains the stream descriptors but no command bytes for these draws.
+inline uintptr_t signedParentArt{},signedSeedArt{};
+inline void* __fastcall HeadStabLookup(void* result,uint32_t source,uint64_t clip){
+    uintptr_t found=0;
+    if(source==0xaa644c88u){
+        if(clip==0xc43dc7b1e5a2eb55ull)found=signedParentArt;
+        if(clip==0xd116929d56da8038ull)found=signedSeedArt;
+    }
+    Wr(reinterpret_cast<uintptr_t>(result)+16,found);
+    return result;
+}
+inline void HeadStabFrames(const standalone::body_stream::Request& request){
+    namespace stream=standalone::body_stream;
+    namespace pose=standalone::clicker_pose;
+    using namespace tw_player_animation_tests;
+    // The offline extract contains chunks 1-3. Chunk zero lives in the base bank.
+    std::array<unsigned char,0x60> descriptor{},data{};
+    const auto seed=stream::Extend(request.parent,"-chunk-0");
+    const auto seedArt=reinterpret_cast<uintptr_t>(descriptor.data());
+    Wr(seedArt+0x18,seed);Wr(seedArt+0x38,reinterpret_cast<uintptr_t>(data.data()));Wr(seedArt+0x50,request.source);
+    Wr(reinterpret_cast<uintptr_t>(data.data()),0x41430102u);
+    Wr(reinterpret_cast<uintptr_t>(data.data())+4,request.hierarchy);
+    Wr(reinterpret_cast<uintptr_t>(data.data())+0x22,uint16_t{31});
+    auto parentDescriptor=descriptor,parentData=data;
+    signedParentArt=Address(parentDescriptor);
+    signedSeedArt=seedArt;
+    Wr(signedParentArt+0x18,request.parent);Wr(signedParentArt+0x38,Address(parentData));
+    Wr(Address(parentData)+0x22,uint16_t{95});
+    tw_player_animation_tests::Body body(21831,request.hierarchy);
+    const auto previousBase=g_base;
+    g_base=reinterpret_cast<uintptr_t>(&HeadStabLookup)-RVA_LOOKUP_EXACT;
+    const auto family=tw_anim_host::FindNumberedRole(Address(body.object),Address(body.control),Address(body.skeleton),signedParentArt);
+    Check(family.parent==request.parent&&family.frames==95&&family.seedFrames==31,"production lookup identifies the split player role");
+    constexpr std::array<uint64_t,4> children{0xd116929d56da8038ull,0xd116939d56da81ebull,
+        0xd116949d56da839eull,0xd116959d56da8551ull};
+    Check(children[0]==seed,"recorded head-stab family has the expected resident seed");
+    auto replay=[&](float frame){
+        const unsigned n=std::min(3u,static_cast<unsigned>(frame)/30u);
+        const auto art=n?stream::Lookup(request,children[n]):seedArt;
+        const float phase=frame-n*30;
+        pose::Demand role{pose::Role::Finisher,request.parent,0,frame/94.f,3.134f,8,101,101,true};
+        bool missingParent=false;
+        const auto single=pose::DrawRole(role,request.source,[&](auto,auto){return pose::ResolvedClip{signedParentArt,95};},
+            [](const auto&){return true;},[&](const auto& program,pose::ClipFrame){
+                uintptr_t art=0;std::memcpy(&art,program.data()+4,sizeof(art));
+                return program.size()==10&&art==signedParentArt?uintptr_t{1}:uintptr_t{};
+            },missingParent);
+        Check(single&&!missingParent,"round-one single-role primitive publishes only the parent");
+        CommandList list;list.Clear();
+        const auto cursor=Rd<uint32_t>(Address(list.descriptor)+12);
+        bool missing=false,native=false;
+        Check(!DrawPlayerRole(Address(body.object),Address(body.control),Address(body.ctx),Address(list.descriptor),
+            role,missing,false,0,nullptr,&native)&&native&&!missing&&Rd<uint32_t>(Address(list.descriptor)+12)==cursor,
+            "parent-only override yields to the native player builder with the command cursor intact");
+        auto words=pose::RoleProgram(request.source,{art,PerformerFrameCount(art)},0.f);
+        words[7]=std::bit_cast<uint32_t>(phase);
+        PoseEffectWeights weights;weights.ClipAt(2,children[n],false,n!=0);
+        std::array<TrackedAnim,kMaxTrackedAnims> output{};
+        if(n)Check(!weights.Collect(words.data(),8,0,output.data()),"archived body has no observer effects");
+        const auto count=weights.Collect(words.data(),8,0,output.data(),true);
+        Check(count==1,"signed pose validator sees the weighted numbered body");
+        const std::span<const TrackedAnim> tracks{output.data(),1};
+        pose::ClipFrame matched{};
+        const auto accepts=[&](const auto& f){return pose::ContributesRoleFrame(role,tracks,
+            [&](const auto& track){return tw_anim_host::NumberedRoleFrame(f,track);},&matched);};
+        Check(!pose::Contributes(role,tracks,PerformerFrameCount),"round-one exact parent gate refuses this owner child");
+        Check(accepts(family)&&std::abs(matched.index-frame)<.001f&&matched.count==95,"signed child reconstructs parent clock");
+        const auto onTime=role.phase;
+        role.phase=onTime>.5f?0.f:1.f;
+        Check(!accepts(family),"a child from another portion of the performance cannot authorize this draw");
+        role.phase=onTime;
+        auto wrong=family;++wrong.hierarchy;Check(!accepts(wrong),"incompatible hierarchy refused");
+        wrong=family;++wrong.source;Check(!accepts(wrong),"different author refused");
+        output[0].blend=0.f;Check(!accepts(family),"zero-weight child refused");
+        output[0].blend=1.f;output[0].sid=request.parent;output[0].anim=signedParentArt;output[0].phase=frame;
+        Check(!accepts(family),"a signed parent alone cannot cover the split body");
+    };
+    for(float frame:{0.f,29.9f,30.f,59.9f,60.f,89.9f,90.f,94.f})replay(frame);
+    // Elapsed milliseconds from the signed start at LAN tick 97205906.
+    constexpr unsigned elapsed[]={
+        15,31,47,47,78,94,94,109,125,140,156,172,172,187,203,219,234,250,
+        281,281,297,312,328,344,359,359,375,390,406,422,437,453,453,469,484,500,
+        515,531,547,547,562,578,594,609,640,640,656,672,703,719,719,734,750,765,
+        781,797,812,828,844,859,875,875,890,906,922,937,953,969,984,1000,1000,1015,
+        1031,1047,1062,1078,1094,1109,1109,1140,1156,1172,1172,1203,1219,1219,1234,1250,1265,1281,
+        1297,1312,1328,1344,1359,1359,1375,1390,1406,1422,1437,1437,1453,1469,1484,1500,1515,1531,
+        1547,1562,1562,1578,1594,1609,1625,1640,1656,1672,1687,1703,1719,1734,1750,1765,1781,1781,
+        1797,1812,1828,1844,1859,1875,1890,1890,1906,1922,1937,1953,1969,1984,2000,2000,2031,2031,
+        2047,2062,2078};
+    for(unsigned ms:elapsed)replay(ms*.030f);
+    g_base=previousBase;signedParentArt=signedSeedArt=0;
+    static_assert(std::size(elapsed)==147);
+    std::puts("PASS r481 signed head-stab child and parent-only controls at 147 archived draw times and chunk boundaries");
+}
+
 inline void BodyStreamChecks(const std::filesystem::path& retail, const std::filesystem::path& fixture){
     namespace stream=standalone::body_stream;
     namespace archive=stream::archive;
@@ -216,6 +312,7 @@ inline void BodyStreamChecks(const std::filesystem::path& retail, const std::fil
                   (i==2?row.lastFrames:31) && archive::Read<stream::Id>(meta)==row.parent,
                   "retail hierarchy, frames and parent survive relocation");
         }
+        if(row.parent==0xc43dc7b1e5a2eb55ull)HeadStabFrames(request);
         Check(!stream::Lookup(request,row.parent),"parent is not published as a numbered child");
         std::cout<<"ready "<<row.name<<" "<<row.children.size()<<" exact children\n";
     }

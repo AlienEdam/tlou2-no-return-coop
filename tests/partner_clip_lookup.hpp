@@ -129,9 +129,26 @@ inline void Run(){
             Put(Address(data)+4,source+1);
             Require(!request()&&!identified,"numbered stream refuses an incompatible partner layer");
             Put(Address(data)+4,source);
+            const auto seedId=standalone::body_stream::archive::StringId(firstName);
+            const auto warm=[&](uint64_t name){return tw_anim_host::WarmBodySeed(Address(puppet->object),
+                Address(puppet->control),Address(puppet->skeleton),name,author);};
+            const auto queuedBefore=standalone::body_stream::requests.load();
+            Require(!warm(target),"ordinary animation cannot prefetch an unrelated melee stream");
+            Require(warm(seedId)&&warm(seedId),"the resident first chunk queues the next chunk before a miss");
             Require(!request()&&identified,"resident partner layer identifies the pending numbered stream");
+            Require(standalone::body_stream::requests.load()<=queuedBefore+1,"repeated draws share one worker request");
             layer.asset=Address(art);
         }
+        // The human host reported a resident bank and two missing finisher roles.
+        // Only the secondary table owns these descriptors in this control.
+        for(uint64_t role:{0x32f684dd144a1e8cull,0x3b119ba053d0853aull}){
+            Put(Address(art)+0x18,role);Put(Address(art)+0x50,0xaa644c88u);
+            Require(players::HasDrawableRole(Address(puppet->object),role),"human finisher resolves on the current partner layer");
+            Put(Address(data)+4,source+1);
+            Require(!players::HasDrawableRole(Address(puppet->object),role),"mismatched human finisher hierarchy is refused");
+            Put(Address(data)+4,source);
+        }
+        Put(Address(art)+0x18,target);Put(Address(art)+0x50,space);
         pc::resolve=false;
         const auto seed=draw(clipName,source);
         Require(draw(target,space)==seed,"baseline misses actor layer and holds preceding body");
@@ -267,6 +284,7 @@ inline void Run(){
              <<" contendedDrops="<<aggregation.dropped.load()<<" workers="<<writers.size()<<"\n";
     std::cout<<"PASS r378 archived partner clip identities with lookup off and on, missing secondary IK and overlay, advancing body and journal aggregation\n";
     std::puts("PASS r386 fresh partner draw rejection remains attributable after successful held replay");
+    std::puts("PASS r481 resident seed prefetch and two archived human finisher role lookups on both seats");
     pc::resolve=false;standalone::finisher_presentation::noEmptyPose=false;
     players::BindFrameSeats(nullptr);players::ResetFrames();players::FrameStart();players::InstallFrames(0);
     nr_player_assets::engine.lookup=lookup;native_join::native::game=game;owner=puppet=nullptr;

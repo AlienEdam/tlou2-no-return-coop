@@ -163,7 +163,8 @@ public:
         clips[count++] = {name, static_cast<uint16_t>(offset), facial, silentFace, kMaxTrackedAnims, 0.f};
     }
 
-    int Collect(const uint32_t* committed, int length, uintptr_t displayedSkeleton, TrackedAnim* tracks) {
+    int Collect(const uint32_t* committed, int length, uintptr_t displayedSkeleton, TrackedAnim* tracks,
+                bool includeSilentBody=false) {
         words = committed;
         skeleton = displayedSkeleton;
         operationCount = retainedCount = feetUsed = 0;
@@ -182,12 +183,12 @@ public:
             auto& clip = clips[index];
             clip.weight = weight;
             clip.retained = kMaxTrackedAnims;
-            audible += !clip.silentFace && weight > 0.f;
+            audible += (!clip.silentFace || (includeSilentBody && !clip.facial)) && weight > 0.f;
         });
         int spare = std::max(0, kMaxTrackedAnims - audible);
         for (int i = 0; i < count && retainedCount < kMaxTrackedAnims; ++i) {
             auto& clip = clips[i];
-            if (clip.silentFace) continue;
+            if (clip.silentFace && (!includeSilentBody || clip.facial)) continue;
             if (clip.weight == 0.f) {
                 if (!spare) continue;
                 --spare;

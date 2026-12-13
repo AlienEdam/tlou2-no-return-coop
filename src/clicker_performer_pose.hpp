@@ -81,19 +81,25 @@ inline bool Fresh(const Demand& demand,Id now,Id accepted){
 }
 // The decoder supplies only resolved tracks and their contribution to output
 // pose slot zero. An unrelated clip in a dead blend cannot authorize a frame.
-template<class Track,class Frames>
-bool Contributes(const Demand& demand,std::span<const Track> tracks,Frames frames,ClipFrame* matched=nullptr){
+template<class Track,class ResolveFrame>
+bool ContributesRoleFrame(const Demand& demand,std::span<const Track> tracks,ResolveFrame resolve,ClipFrame* matched){
     return demand.clip&&std::any_of(tracks.begin(),tracks.end(),[&](const Track& t){
-        if(t.sid!=demand.clip||!t.anim||!std::isfinite(t.blend)||t.blend<=0.f||
+        if(!t.anim||!std::isfinite(t.blend)||t.blend<=0.f||
            !std::isfinite(t.phase)||t.phase<0.f)return false;
-        const auto count=frames(t.anim);
-        if(count<2||t.phase>static_cast<float>(count-1))return false;
-        const float normalized=t.phase/static_cast<float>(count-1);
+        const ClipFrame frame=resolve(t);
+        if((frame.count < 2) || (frame.index > static_cast<float>(frame.count-1)))return false;
+        const float normalized=frame.index/static_cast<float>(frame.count-1);
         if(demand.role!=Role::Finisher||demand.measured){
             if(!Sample{demand.phase,demand.seconds}.Valid()||std::abs(normalized-demand.phase)*demand.seconds>.20f)return false;
         }
-        if(matched)*matched={t.phase,static_cast<std::uint16_t>(count)};
+        if(matched)*matched=frame;
         return true;
     });
+}
+template<class Track,class Frames>
+bool Contributes(const Demand& demand,std::span<const Track> tracks,Frames frames,ClipFrame* matched=nullptr){
+    return ContributesRoleFrame(demand,tracks,[&](const Track& track){
+        return track.sid==demand.clip?ClipFrame{track.phase,static_cast<std::uint16_t>(frames(track.anim))}:ClipFrame{};
+    },matched);
 }
 }

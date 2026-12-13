@@ -8,6 +8,7 @@
 //  allocator are GAME THREAD; ReplayOntoNpc and everything it calls run on the
 //  async anim job. Which side owns each field is the writer table.
 // ============================================================================
+#include "../../lib/method6/enemy/player_assets.hpp"
 #include "anim.hpp"
 #include "anim-internal.hpp"
 #include "../../tw_player_idle_face.hpp"
@@ -388,13 +389,28 @@ uintptr_t TwLookupExact(uint32_t source, uint64_t name) { return LookupAnimExact
 static standalone::clicker_pose::ResolvedClip FinisherRoleClip(uintptr_t actor,uintptr_t job,uint64_t clip){
     const auto rig=Rd<uint32_t>(job+SKEL_SKELID),hierarchy=SkelHierId(job);
     if(!g_base||!San(actor)||!San(job)||!rig||!hierarchy)return {};
-    const auto asset=standalone::paired_melee_assets::Resolve(rig,clip,LookupAnimExact,[&]{
-        const auto tables=tw_anim_host::TablesForActor(actor);
-        return tables.skel==job?LookupAnimPtr(tables.table,clip):0;
-    },[&](uintptr_t art){
+    const auto fits=[&](uintptr_t art){
         const auto data=Rd<uintptr_t>(art+0x38);
         return San(data)&&Rd<uint64_t>(art+0x18)==clip&&Rd<uint32_t>(data+4)==hierarchy&&PerformerFrameCount(art)>=2;
-    });
+    };
+    const auto local=[&]() -> uintptr_t {
+        const auto tables=tw_anim_host::TablesForActor(actor);
+        if(tables.skel!=job)return 0;
+        static_assert(nr_player_assets::TableLookup==RVA_LOOKUPANIM);
+        if(nr_player_assets::engine.lookup)return nr_player_assets::Clip(tables.table,clip);
+        return LookupAnimPtr(tables.table,clip);
+    };
+    auto asset=standalone::paired_melee_assets::Resolve(rig,clip,LookupAnimExact,local,fits);
+    if(!asset){
+        // A resident melee bank can be imported on a secondary partner layer.
+        const auto control=Rd<uintptr_t>(actor+GO_ANIMCONTROL);
+        const auto layer=[&](uint32_t source,uint64_t name){
+            standalone::partner_clips::Search search{};
+            const char* reason{};
+            return tw_anim_host::PartnerBody(actor,control,job,name,source,reason,search);
+        };
+        asset=standalone::paired_melee_assets::Resolve(rig,clip,layer,[]{return uintptr_t{};},fits);
+    }
     return {asset,PerformerFrameCount(asset)};
 }
 
@@ -413,11 +429,18 @@ bool standalone::r97_players::HasDrawableRole(uintptr_t actor,uint64_t clip){
 // skeleton the engine is rendering and publish one full-weight body track.
 uintptr_t DrawPlayerRole(uintptr_t actor,uintptr_t control,uintptr_t ctx,uintptr_t list,
                          const standalone::clicker_pose::Demand& demand,bool& missing,bool release,uintptr_t existingHeader,
-                         bool (*victimCurrent)(uintptr_t,uintptr_t,const standalone::clicker_pose::Demand&)){
+                         bool (*victimCurrent)(uintptr_t,uintptr_t,const standalone::clicker_pose::Demand&),bool* needsNative){
     const auto job=Rd<uintptr_t>(ctx);
     const auto rig=Rd<uint32_t>(job+SKEL_SKELID);
+    const bool finisher=demand.role==standalone::clicker_pose::Role::Finisher;
+    const auto assetForRole=finisher?FinisherRoleClip(actor,job,demand.clip):standalone::clicker_pose::ResolvedClip{};
+    // A parent-only program omits the sampled body of a split player finisher.
+    if(finisher&&!victimCurrent&&tw_anim_host::FindNumberedRole(actor,control,job,assetForRole.animation).parent){
+        if(needsNative)*needsNative=true;
+        return 0;
+    }
     return standalone::clicker_pose::DrawRole(demand,rig,[&](uint32_t skeleton,uint64_t clip){
-        if(demand.role==standalone::clicker_pose::Role::Finisher)return FinisherRoleClip(actor,job,clip);
+        if(finisher)return assetForRole;
         auto asset=LookupAnimExact(skeleton,clip);
         if(!asset){
             const auto tables=tw_anim_host::ReplayTables(actor,job);
@@ -830,6 +853,8 @@ uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_
                     seen.search=search; // last fresh lookup of this identity in the draw
                 }
                 if(p){
+                    if((fresh||performer)&&standalone::partner_packages::enabled)
+                        tw_anim_host::WarmBodySeed(rep.npcObj,ac,Rd<uintptr_t>(ctx),nameId,srcSkelId);
                     origin[in[i+4]]=nullptr;
                     if(misses&&standalone::partner_packages::monitor.Watching(misses->packageBinding)&&
                        Rd<uint64_t>(p+0x18)==nameId&&Rd<uint32_t>(p+0x50)==srcSkelId)
@@ -958,10 +983,18 @@ uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_
     standalone::clicker_pose::ClipFrame performerFrame{};
     if (performer||recovery) {
         TrackedAnim tracks[kMaxTrackedAnims];
-        const int count = effects.Collect(out, effectEnd, skel, tracks);
+        const int count = effects.Collect(out, effectEnd, skel, tracks,performer!=nullptr);
         const std::span<const TrackedAnim> drawn{tracks,static_cast<size_t>(count)};
-        if (performer&&(!standalone::clicker_pose::Contributes(*performer,drawn,PerformerFrameCount,&performerFrame)||
-            !standalone::r97_players::StillDrawingPerformer(rep.npcObj,ac,*performer)))return 0;
+        if(performer){
+            const auto job=Rd<uintptr_t>(ctx);
+            const auto role=performer->role==standalone::clicker_pose::Role::Finisher?
+                tw_anim_host::FindNumberedRole(rep.npcObj,ac,job,FinisherRoleClip(rep.npcObj,job,performer->clip).animation):
+                tw_anim_host::NumberedRole{};
+            const bool contributes=role.parent?standalone::clicker_pose::ContributesRoleFrame(*performer,drawn,
+                [&](const TrackedAnim& track){return tw_anim_host::NumberedRoleFrame(role,track);},&performerFrame):
+                standalone::clicker_pose::Contributes(*performer,drawn,PerformerFrameCount,&performerFrame);
+            if(!contributes||!standalone::r97_players::StillDrawingPerformer(rep.npcObj,ac,*performer))return 0;
+        }
         if (recovery&&!standalone::clicker_pose::UsableRecovery(drawn,[](uint64_t sid){
             return static_cast<bool>(nr_player_face::FindTrack(sid));
         })){rejection(pc::Fresh::NoBody);if(emptySample)*emptySample=true;return 0;}
