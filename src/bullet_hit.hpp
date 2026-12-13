@@ -19,10 +19,27 @@ struct BulletWorld {
         return true;
     }
 };
+// Only value fields from a physical type-zero projectile cross seats. The host
+// resolves both actors and constructs its own retail attack object.
+struct ProjectileContact {
+    std::uint64_t item{},joint{};
+    std::array<float,4> point{},ray{};
+    std::uint32_t kind{};
+    std::uint8_t points{},headshot{};
+    float pointDamage{};
+    bool operator==(const ProjectileContact&)const=default;
+    bool Valid()const{
+        if(!item||points>1||headshot>1||kind>1||!BulletWorld::ValidPoint(point)||
+           !std::isfinite(pointDamage)||pointDamage<0.f||pointDamage>5000.f||(!points&&pointDamage!=0.f))return false;
+        for(float v:ray)if(!std::isfinite(v)||std::abs(v)>1.01f)return false;
+        return true;
+    }
+};
 struct BulletImpact {
     std::uint64_t weapon{};
     std::array<float,3> localPoint{},direction{};
     std::optional<BulletWorld> world{};
+    ProjectileContact contact{};
     bool operator==(const BulletImpact&)const=default;
     explicit operator bool()const{
         const auto lengthSquared=[](const auto& v){return v[0]*v[0]+v[1]*v[1]+v[2]*v[2];};

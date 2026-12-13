@@ -168,7 +168,27 @@ inline void SignedNativeWindow(){
         Check(!rows->ReserveNative(row),"rebound generation rejected");
         row.local.generation=17;
         Check(rows->ReserveNative(row)&&!rows->ReserveNative(row),"one native request per signed life and wound");
+        std::array<HostWoundTarget,128> targets{};
+        Check(rows->HostPressTargets(scope,540,targets)==unsigned(!fromHost),"only the authoritative receiver samples partner wounds");
+        if(!fromHost){
+            Check(targets[0].serial==33&&targets[0].generation==17&&targets[0].target==target&&targets[0].body==99,
+                  "host press is joined to the exact wound and local generation");
+            auto other=scope;++other.encounter;
+            Check(rows->HostPressTargets(other,540,targets)==0u&&rows->HostPressTargets(scope,5500,targets)==0u,
+                  "different room and expired window excluded");
+            rows->Present(scope,540,[](const Row& active){
+                auto play=active.playback;
+                play.stunReceipt={"stock returned false",540,{0x200,4960}};
+                return play;
+            });
+            auto end=w;end.endTick=620;end.window={};rows->Peer(key,end,620);
+            Check(rows->HostPressTargets(scope,621,targets)==0u,"signed END releases press attribution");
+            const auto evidence=rows->Json();
+            Check(evidence.find("\"nativeStunResult\":\"stock returned false\"")!=std::string::npos&&
+                  evidence.find("\"nativeRequestMs\":4960")!=std::string::npos,"END retains the actual request outcome and duration");
+        }
     }
+    std::puts("PASS r462 host wound presses retain the requested stun window and stock result");
     std::puts("PASS signed native wound stun preserves owner flags, lifetime and strike authority on both seats");
 }
 inline void Run(){

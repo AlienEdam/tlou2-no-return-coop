@@ -97,9 +97,18 @@ inline bool Valid(const Event& e){
     if(e.cause==Cause::ThrownImpact){
         Event expected{e.scope,e.serial,e.target,0,Cause::ThrownImpact};
         expected.impactGeneration=e.impactGeneration;
+        const auto& contact=e.bullet.contact;
+        if(contact!=ProjectileContact{}){
+            if(!contact.Valid()||contact.pointDamage!=0.f||(contact.item!=nr_runner::Sid("brick")&&contact.item!=nr_runner::Sid("bottle")))return false;
+            expected.bullet.contact=contact;
+        }
         return e.impactGeneration&&e==expected;
     }
     if(e.impactGeneration)return false;
+    const auto& contact=e.bullet.contact;
+    if(contact!=ProjectileContact{}&&(!contact.Valid()||e.cause!=Cause::Bullet||!e.bullet.world||
+       e.bullet.weapon!=contact.item||e.bullet.world->kind!=1||contact.kind!=1||
+       contact.point!=e.bullet.world->point||contact.ray!=e.bullet.WorldRay()))return false;
     if(e.finisher!=FinisherStage{}&&(!e.finisher||
        (e.cause!=Cause::MeasuredMelee&&e.cause!=Cause::SwitchbladeFinishHealth)||!e.health.Valid()||e.health.after!=0||
        !e.blow.Valid()||e.blow.cause!=BlowCause::Finisher||e.hostContact!=HostContact{}))return false;

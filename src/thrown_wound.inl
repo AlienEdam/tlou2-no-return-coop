@@ -8,6 +8,7 @@ struct ThrownContact {
     Actor owner{},victim{};
     std::uint64_t peer{};
     clicker_reaction::Sample sample{};
+    hits::ProjectileContact projectile{};
 };
 
 inline bool LivingImpactPair(const nr_enemy::View& row,const nr_enemy::Link& link,
@@ -61,6 +62,13 @@ inline ThrownContact ObserveThrownContact(std::uintptr_t event,std::uintptr_t bo
     }
     contact.sample.diagnosticOnly=false;
     contact.link=link;contact.key=target.key;contact.owner=owner;contact.victim=victim;contact.peer=target.peerId;
+    if(!link.host&&captureStockProjectile.load(std::memory_order_relaxed)){
+        contact.projectile=ReadProjectileContact(event,row.item);
+        // A proven harmless stock contact can lack a single reportable part.
+        // Its signed item still supplies the class of the zero-damage response.
+        if(!contact.projectile.item)contact.projectile.item=row.item;
+        contact.projectile.pointDamage=0.f;
+    }
     row.outcome="owned contact";
     return contact;
 }
@@ -93,7 +101,7 @@ inline void FinishThrownContact(const ThrownContact& contact){
     if(contact.hand.tick&&!thrown_impact_trace::ConsumeHand(contact.hand,now)){
         evidence.outcome="hand release already consumed or replaced";thrown_impact_trace::Note(evidence);return;
     }
-    const auto serial=stream.QueueThrownImpact(scope,target,handle.generation,now);
+    const auto serial=stream.QueueThrownImpact(scope,target,handle.generation,now,contact.projectile);
     evidence.serial=serial;evidence.outcome=serial?"impact queued":"impact queue refused";
     thrown_impact_trace::Note(evidence);
     if(serial)clicker_reaction::ledger.Wound({scope,target,serial,link.host},link.host,handle.slot,

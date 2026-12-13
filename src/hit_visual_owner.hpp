@@ -64,6 +64,13 @@ public:
         if(r){if(watchSpawns_&&(i.located||r->hasPellet))OpenWindow(r->ticket,trace,now,c.point,c.victim.entry,c.victim.generation);
             r->trace=trace;r->impact=i;if(!r->impact.joint)r->impact.joint=r->pelletJoint;}
     }
+    Id ProjectileJoint(Id trace,Body shooter,Body victim,Id weapon,const Vec& point){
+        std::lock_guard lock(mutex_);
+        const auto* r=Find(trace,0);
+        if(!r||r->sealed||r->source.host||r->source.shooter!=shooter||r->source.victim!=victim||
+           r->source.weapon!=weapon||r->source.point!=point)return 0;
+        return r->impact.joint;
+    }
     void Hit(Id trace,hits::Scope scope,hits::Target target,Id damage,hits::HealthChange hp){
         std::lock_guard lock(mutex_);auto* r=Find(trace,0);
         if(!r||r->source.scope!=scope||!target||!damage||!hp.Valid()||r->sealed||

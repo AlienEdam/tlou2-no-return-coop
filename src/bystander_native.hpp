@@ -1726,13 +1726,15 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
         const auto ctl=stun::Controller(body);
         if(!bound()||!stun::Clear(ctl)||!clicker_reaction::ledger.ReserveNative(r))return;
         lease.nativeRequested=true;lease.nativeController=ctl;lease.nativeFlags=remaining.flags;
-        lease.nativeDeadline=stun::Start(body,ctl,remaining);
+        lease.stunReceipt.tick=now;
+        lease.stunReceipt.requested=remaining;
+        lease.nativeDeadline=stun::Start(body,ctl,remaining,lease.stunReceipt.result);
     });
     auto play=clicker_reaction::PresentLayer(r,victim.id,now,latency,game,bound,control,
         [&]{return clicker_reaction::ledger.CanStart(r.key,r.peer.symbol,r.local.generation);},
         []{return ordinary_transition::Frame();});
     play.nativeRequested=lease.nativeRequested;play.nativeDeadline=lease.nativeDeadline;
-    play.nativeController=lease.nativeController;play.nativeFlags=lease.nativeFlags;
+    play.nativeController=lease.nativeController;play.nativeFlags=lease.nativeFlags;play.stunReceipt=lease.stunReceipt;
     if(r.settledBullet){
         const auto view=enemies::book.TrialView(r.key.target.spawner,r.key.target.occurrence);
         using P=clicker_reaction::Presentation;
