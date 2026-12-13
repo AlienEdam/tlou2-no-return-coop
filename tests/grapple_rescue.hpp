@@ -262,6 +262,11 @@ inline void Physical(f::State& s){
     scan.current=[](const void* ptr){return *static_cast<const bool*>(ptr);};bool fit=true;scan.binding=&fit;
     def[0]=grab.Stock().entry;def[1]=g::Symbol("buddy-melee-struggle-saves");def[0x68/8]=reinterpret_cast<Id>(track.data());
     track[4]=grab.Stock().intro;def[0x80/8]=reinterpret_cast<Id>(list.data());list={1,reinterpret_cast<Id>(&fn)};
+    const std::array<Id,5> searchArgs{0,0,0,0,1};
+    scan.args=searchArgs.data();
+    Check(!g::Selected(scan,&selected),"a missing stock result cannot commit the named entry");
+    scan.witness.found=true;
+    scan.predicateSeen=true;
     Check(!g::Selected(scan,&selected),"naming a stock rescue cannot bypass the predicate");
     scan.passedPredicate=fn;Check(g::Selected(scan,&selected),"actual selected entry, predicate, track and roles authorize commit");
     g::Cast victimCast=c;
