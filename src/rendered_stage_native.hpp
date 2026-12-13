@@ -211,7 +211,8 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
     }
     if(s.living||human){
         tw_trace::Pose rig{},body{};
-        if(animation::TraceSkeleton(actor,rig)){
+        animation::Matrix rigMatrix{};
+        if(animation::TraceSkeletonWith(actor,rig,[](auto address,auto& value){return mem::Read(address,value);},&rigMatrix)){
             d.rig=ordinary_transition::Position(rig.position);
             if(!s.host&&(!human||host_timing::humanEnabled.load()))drawnRoot=host_motion::Pose{*d.rig,rig.rotation};
             {
@@ -233,7 +234,7 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
         }
         if((human||d.actor.kind==static_cast<unsigned>(infected_archetype::Kind::Stalker))&&
            s.living&&d.visible&&d.rig&&enemies::traceHumanStance.load(std::memory_order_relaxed))
-            d.torsoWorld=human_posture::Read(b.rig,now,d.torsoRefusal,&d.rootJointHeights);
+            d.torsoWorld=human_posture::Read(b.rig,now,d.torsoRefusal,&d.rootJointHeights,&rigMatrix,&d.rigPostureHeights);
         if(animation::TraceBody(actor,body))d.body=ordinary_transition::Position(body.position);
         d.context=ordinary_transition::journal.MotionContext(b.scope,actor,b.id,h.generation,s.frame);
         if(!s.host){
