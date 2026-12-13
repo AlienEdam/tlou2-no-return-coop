@@ -1,5 +1,7 @@
 # Status
 
+On r467, two of Joel's human melee starts used matching clips on the guest with different constructor inputs. The host can now send the two original frames for catalogued player moves on negotiated human targets. Ellie's guest mark reached Joel and submitted a callout there. Her own PC recorded no submission. The marking report now counts the voice check reached on each attempt, separately for the owner and the partner. Two-PC playback remains open.
+
 In the r467 infected session a stalker took the downed host from 1 HP to zero after the physical player's health component changed. Patient protection now follows the verified actor, generation and encounter card to its current component. Joined encounter peers can resume control after a five-second gap while stale gameplay data expires. The stuck runner died on the guest and remained at 1 HP through seven host melee contacts. Its host settlement and the eventual process exit remain open. These changes have offline coverage.
 
 In the r467 archive the guest issued a stock lethal attack on all 13 host melee kills. Five guest victims had held a signed playing role. Four more had the matching victim layer on the displayed host stream at release. r470 retains a per-life presentation receipt through release and checks it before stock damage. A signed stage refusal, locator write or death notice alone leaves the ordinary settlement in place.

@@ -306,7 +306,7 @@ inline void Wire(){
 
 // Exercise the production constructor-input checks with closed-run poses.
 // Each row supplies both owner descriptors, both host descriptors and both seats' role roots.
-inline void Replay(const char* path,bool nativePairs=false){
+inline void Replay(const char* path,bool nativePairs=false,bool hostContact=false){
     std::ifstream file(path);Require(file.good(),"recorded input file available");
     Fixture f;NativeLease lease(f,true);
     const auto physical=Address(f.physical.object),enemy=Address(f.enemy),partner=f.actor;
@@ -323,6 +323,14 @@ inline void Replay(const char* path,bool nativePairs=false){
             for(unsigned i=0;i<3;++i)file>>p.position[i];
             for(auto& q:p.rotation)file>>q;
             Require(file.good()&&nr_enemy::Valid(p),"complete valid recorded pose");
+        }
+        if(hostContact){
+            constexpr Id scope=472;
+            Put(enemy,standalone::enemy_animation::game+0x2b9c020);
+            NegotiateHumanPair(scope,1000);
+            Require(pd::HumanPlayerContact(enemy,scope,move,false),"catalogued host contact on a negotiated human");
+            Require(!pd::HumanPlayerContact(enemy,scope+1,move,false),"wrong room cannot apply human contact");
+            Require(!pd::HumanPlayerContact(enemy,scope,0,false),"unknown host move remains local");
         }
         Frames owner{poses[0],poses[1]},local{poses[2],poses[3]};
         vr::OpeningAction desc{};SetFrames(desc,local);
@@ -406,7 +414,7 @@ inline void Replay(const char* path,bool nativePairs=false){
         ++rows;applied+=placed;
         std::cout<<"recorded "<<move<<" phase="<<phase<<" ownerReach="<<captured.has_value()<<" windup="<<windup.has_value()<<" placed="<<placed<<"\n";
     }
-    Require(rows&&file.eof()&&(!nativePairs||applied==rows),"read and place every supplied native pair");
+    Require(rows&&file.eof()&&(!(nativePairs||hostContact)||applied==rows),"read and place every supplied native pair");
     std::cout<<"PASS recorded player constructor inputs "<<applied<<"/"<<rows<<"\n";
 }
 }

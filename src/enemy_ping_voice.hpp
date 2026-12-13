@@ -4,11 +4,20 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 
 namespace standalone::ping_voice {
 using Id=std::uint64_t;
 using nr_runner::Sid;
+enum class Submission : unsigned char {
+    Context, Link, Seat, Look, Partner, SeatChanged, Audio, AudioBodies, AudioOwner,
+    Getter, Component, Method, Queue, ActorLook, ProcessType, Character, Take, Fault, Submitted, Count
+};
+inline constexpr std::array<std::string_view,static_cast<unsigned>(Submission::Count)> SubmissionNames{
+    "context","link","seat","look","partner","seatChanged","audio","audioBodies","audioOwner",
+    "getter","component","method","queue","actorLook","processType","character","take","fault","submitted"
+};
 enum class Direction { Front, Behind, Left, Right, Above, Below, Unknown };
 inline constexpr auto Spotted=Sid("vox-event-player-spotted-grp-cpr");
 inline constexpr auto Warn=Sid("vox-event-friendly-warn-player-pr");
@@ -152,6 +161,29 @@ inline Id EventFor(const Voice& voice,Id take){
 inline Id EventFor(Id look,Id take){
     const auto* voice=ForLook(look);
     return voice?EventFor(*voice,take):0;
+}
+// Resolve the body belonging to the marker on this machine before entering VOX.
+template<class Session,class Resolve,class Submit>
+inline Submission SubmitOnBoundSeat(const Session& session,bool remote,std::uintptr_t actor,Id now,
+        Resolve&& resolve,Submit&& submit){
+    if(!session.Ready(now))return Submission::AudioBodies;
+    const auto owner=remote?session.peer:session.mine;
+    if(!actor||resolve(owner)!=actor)return Submission::AudioOwner;
+    return submit(owner);
+}
+// Apply the stock exact-stream checks in read order. An empty result permits
+// the caller to enter the submitter after it has verified the component owner.
+template<class ReadField>
+inline std::optional<Submission> ExactStreamRefusal(std::uintptr_t image,std::uintptr_t actor,
+        std::uintptr_t component,Id markerLook,Id take,Id event,ReadField&& read){
+    std::int32_t queued{};
+    if(!read(image+MarkQueueCountRva,queued)||!MarkQueueAvailable(queued))return Submission::Queue;
+    Id actual{},processType{},voiceCharacter{};
+    if(!read(actor+0x180,actual)||actual!=markerLook)return Submission::ActorLook;
+    if(!read(actor+0x48,processType)||!processType||processType==Sid("NetCharacter"))return Submission::ProcessType;
+    if(!read(component+0x660,voiceCharacter)||!voiceCharacter)return Submission::Character;
+    if(EventFor(actual,take)!=event)return Submission::Take;
+    return std::nullopt;
 }
 inline bool Allowed(Id take){
     for(const auto& voice:Voices)if(EventFor(voice,take))return true;
