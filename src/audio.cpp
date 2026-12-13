@@ -515,18 +515,9 @@ bool InvokeVoice(Body who,const Event& e,Id markTake=0,Id markerLook=0,ping_voic
         if(!Read(component,table)||!Read(table+0xf8,method)||
            method!=base+nr_feedback::routes::VoiceSubmit.rva||Resolve(who)!=actor)return false;
         if(markTake){
-            Id actual{},processType{},voiceCharacter{};
-            std::int32_t queued{};
-            *check=S::Queue;
-            if(!Read(base+ping_voice::MarkQueueCountRva,queued)||!ping_voice::MarkQueueAvailable(queued))return false;
-            *check=S::ActorLook;
-            if(!Read(actor+0x180,actual)||actual!=markerLook)return false;
-            *check=S::ProcessType;
-            if(!Read(actor+0x48,processType)||!processType||processType==ping_voice::Sid("NetCharacter"))return false;
-            *check=S::Character;
-            if(!Read(component+0x660,voiceCharacter)||!voiceCharacter)return false;
-            *check=S::Take;
-            if(ping_voice::EventFor(actual,markTake)!=e.cue)return false;
+            const auto refusal=ping_voice::ExactStreamRefusal(base,actor,component,markerLook,markTake,e.cue,
+                [](Ptr at,auto& value){return Read(at,value);});
+            if(refusal){if(check)*check=*refusal;return false;}
         }
         alignas(16) ping_voice::Request request{e.cue,markTake};
         request.mode=e.mode;
@@ -606,12 +597,11 @@ ping_voice::Submission MarkVoice(Ptr actor,Id look,Id take,bool remote){
     const auto event=ping_voice::EventFor(look,take);
     if(!event||!installed.load(std::memory_order_acquire)||!active.load(std::memory_order_acquire))return S::Audio;
     const auto sessionNow=Snapshot();
-    const auto owner=remote?sessionNow.peer:sessionNow.mine;
-    if(!sessionNow.Ready(GetTickCount64()))return S::AudioBodies;
-    if(!actor||Resolve(owner)!=actor)return S::AudioOwner;
-    // The trampoline submits the event once to this body and bypasses outgoing audio capture.
-    auto check=S::Getter;
-    return InvokeVoice(owner,{Kind::Effort,2,event},take,look,&check)?S::Submitted:check;
+    return ping_voice::SubmitOnBoundSeat(sessionNow,remote,actor,GetTickCount64(),Resolve,[&](Body owner){
+        // The trampoline bypasses outgoing audio capture.
+        auto check=S::Getter;
+        return InvokeVoice(owner,{Kind::Effort,2,event},take,look,&check)?S::Submitted:check;
+    });
 }
 
 bool Install(Ptr game){
