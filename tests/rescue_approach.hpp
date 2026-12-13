@@ -52,6 +52,28 @@ inline void Run(){
         Check(!g::AwaitGuestRebind(press,press.received),"cancellation remains final");
     }
     std::puts("PASS r454 fresh reverse rescue input survives a missing observation before grant");
+    {
+        g::Message request{};request.id={{{11,22,33,1},73,g::Variant::Open,false},4};
+        request.hostDecision=true;request.step=g::Step::Request;request.received=1000;
+        request.hostHold=g::RescuePress{};request.hostHold->assist=g::Assist::Admitted;
+        request.hostHold->hold={771,66769};
+        const g::ApproachGrant grant{request.id,request.hostHold->hold,2500};
+        const auto held=request.id.grab;
+        Check(grant.WaitForGuestObservation(request,held,1072)&&grant.WaitForGuestObservation(request,held,1742)&&
+              grant.WaitForGuestObservation(request,held,1642),"observed floor gaps fit the original grants");
+        request.decision=g::ClipDecision{0,g::Refusal::HelperDown};
+        Check(!grant.WaitForGuestObservation(request,held,1072),"helper refusal cannot be postponed");
+        request.decision.reset();
+        Check(!grant.WaitForGuestObservation(request,{},1742)&&!grant.WaitForGuestObservation(request,held,2401)&&
+              !grant.WaitForGuestObservation(request,held,2501),"second missing observation and original deadlines stop the wait");
+        ++request.hostHold->hold.episode;
+        Check(!grant.WaitForGuestObservation(request,held,1100),"changed signed hold cannot continue a grant");
+        request.hostHold->hold=grant.hold;request.step=g::Step::Cancel;
+        Check(!grant.WaitForGuestObservation(request,held,1100),"cancel cannot wait for a guest observation");
+        request.step=g::Step::Request;request.hostHold->assist=g::Assist::Placed;
+        Check(!grant.WaitForGuestObservation(request,held,1100),"a missing witness cannot admit a placed search");
+    }
+    std::puts("PASS granted rescue waits one missing guest observation within the original deadlines");
     constexpr g::Id predicate=17;
     Check(g::StockSelectedPredicate(true,true,predicate,false,0),"stock returned a required fit from a worker");
     Check(g::StockSelectedPredicate(true,true,predicate,true,predicate),"caller observed the same fit");

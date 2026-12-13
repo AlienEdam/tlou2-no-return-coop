@@ -19,7 +19,7 @@ using f::Store;
 
 constexpr Id HelperId=2390881404679526655ULL,VictimId=5008278420455340480ULL;
 constexpr Id EnemyId=14514635994184636453ULL,Spawner=5454861603677196160ULL;
-enum class Case {EmptyHelper,Fit,Decline,EmptyEnemy,StaleHelper,BadInput,Corrected,Ready,NoRefresh,OtherCursor,
+enum class Case {PhysicalAlias,PhysicalChanged,EmptyHelper,Fit,Decline,EmptyEnemy,StaleHelper,BadInput,Corrected,Ready,NoRefresh,OtherCursor,
                  LateEmpty,Repeated,NullResult,ResolverClears,ResolverReturnsOld,RetiredHelper,RetiredInResolver,WrongResolver,MissingRow,ChangedEntry,RestoredFit,RetiredAfterFirstUse,GetterPlayer,GetterCharacter,GetterNet};
 struct Observed {
     Case test{};
@@ -88,6 +88,7 @@ inline void __fastcall Prepare(void* list,std::uint32_t mode){
     Handle copied{};
     Check(g::mem::Read(o.helperRow+0x140,copied),"fixture helper input");
     if(o.test==Case::EmptyHelper||o.test==Case::RestoredFit||(o.test==Case::Repeated&&o.preparations==2))copied={};
+    if(o.test==Case::PhysicalChanged)++copied.generation;
     if(o.test==Case::StaleHelper)++copied.generation;
     if(o.test==Case::Corrected)copied=o.helper;
     alignas(16) std::array<std::byte,0x150> source{};
@@ -136,10 +137,13 @@ inline std::uint8_t __fastcall Find(void* params,void* output){
         if(later==o.helperBody)++o.laterUses;else if(!later)++o.laterStockNulls;
         else Check(false,"later use never hands out a different actor");
     }
-    const bool fit=o.test==Case::Fit||o.test==Case::Corrected||o.test==Case::RestoredFit;
+    const bool fit=o.test==Case::PhysicalAlias||o.test==Case::Fit||o.test==Case::Corrected||o.test==Case::RestoredFit;
     if(fit){
         const Id def=*static_cast<const Id*>(output);
-        std::array<Id,16> args{def,o.helperId,o.enemyId};
+        const auto workerHelper=o.test==Case::PhysicalAlias?
+            standalone::guest_combat::Identify(retailResolve(o.helperRow)).id:o.helperId;
+        Check(workerHelper==o.helperId,"prepared worker row identifies the signed helper");
+        std::array<Id,16> args{def,workerHelper,o.enemyId};
         Id answer{};
         g::EvaluateFit(&answer,0x18368,16,args.data());
         Check(answer==1,"controlled fit returned its answer");++o.fits;
@@ -152,7 +156,8 @@ inline Result Search(const g::Attempt& press,g::Family family,Case test,std::arr
     f::Body helper{ids[0],gens[0]},victim{ids[1],gens[1]},enemy{ids[2],gens[2]};
     const auto table=g::mem::game+0x41227b0;
     const std::array savedSeats{g::mem::Seat(0),g::mem::Seat(1)};
-    Store(table,victim.Seat());Store(table+sizeof(Handle),helper.Seat());
+    const bool physical=test==Case::PhysicalAlias||test==Case::PhysicalChanged;
+    Store(table,physical?helper.Seat():victim.Seat());Store(table+sizeof(Handle),physical?victim.Seat():helper.Seat());
     g::Cast cast;
     cast.body={helper.address,victim.address,enemy.address};
     for(unsigned i=0;i<3;++i)cast.actor[i]=standalone::guest_combat::Identify(cast.body[i]);
@@ -165,7 +170,7 @@ inline Result Search(const g::Attempt& press,g::Family family,Case test,std::arr
     Store(list+0x49c0,2u);Store(list+0x49d0,std::uint8_t(test!=Case::NoRefresh));
     Store(params+0x4a40,move.entry);Store(params+0x4a58,0xffffffffu);
     Store(o.helperRow+0x1260,std::uint8_t{1});Store(o.enemyRow+0x1260,std::uint8_t{2});
-    Store(o.helperRow+0x140,test==Case::BadInput||test==Case::Corrected?victim.Target():helper.Target());
+    Store(o.helperRow+0x140,physical||test==Case::BadInput||test==Case::Corrected?victim.Target():helper.Target());
     Store(o.enemyRow+0x140,enemy.Target());
     if(test==Case::Ready){Store(o.helperRow+0x1266,std::uint8_t{1});Store(o.enemyRow+0x1266,std::uint8_t{1});}
     const std::array<Id,8> args{ids[0],ids[2],move.entry,helper.address+0x100,1,0,0,0};auto other=args;
@@ -173,7 +178,8 @@ inline Result Search(const g::Attempt& press,g::Family family,Case test,std::arr
     g::Selection s{};
     s.attempt=press;s.family=family;s.actors=cast.Ids();s.args=args.data();s.fiber=GetCurrentFiber();
     for(unsigned i=0;i<3;++i)s.handles[i]=cast.actor[i].handle;
-    s.binding=&cast;s.current=[](const void* p){return static_cast<const g::Cast*>(p)->Bound(true);};
+    s.physicalHelperInput=physical;
+    s.binding=&cast;s.current=[](const void* p){const auto& c=*static_cast<const g::Cast*>(p);return c.Bound(c.body[1]==g::mem::Player(0));};
     const auto prior=std::exchange(g::selecting,&s);
     observing=&o;
     const CounterSet before;
@@ -528,6 +534,11 @@ void Replay(Id scope,const g::Cast& helperCast,Poll poll,unsigned& insertions){
         Check(reply.decision&&reply.decision->refusal==g::Refusal::StockFit&&g::choice.Reply(reply.id,reply.step),"controlled stock fit refusal reaches the physical helper");
         poll(false);poll(false);
         Check(insertions==before+1&&!g::choice.deferred,"one restored command on the physical helper");
+        for(auto test:{Case::PhysicalAlias,Case::PhysicalChanged}){
+            const auto physical=Search(tap,family,test,{VictimId,HelperId,EnemyId},gens);
+            Check(physical.witness.correctedHelperInput&&physical.selected==(test==Case::PhysicalAlias)&&
+                  physical.calls.fits==unsigned(test==Case::PhysicalAlias),"stock preparation receives the physical helper and refuses a stale copy");
+        }
         Controls(tap,family,gens);
         std::cout<<"RESCUE-MATRIX "<<(host?"host":"guest")<<' '<<(joel?"Joel":"Ellie")<<' '<<(wall?"wall":"open")
                  <<" stock=1 unsafe=0 restored=1 validFit=1 verifiedHelper=1 noMatchWhenRetired=1 restoredFit=1\n";

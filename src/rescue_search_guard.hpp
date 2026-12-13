@@ -167,6 +167,8 @@ inline Id VerifiedHelper(const Selection& s){
 inline const char* UseContext(const Selection& s,Id row,parts::Rows rows,const std::array<SearchRole,2>& roles){
     if(!row||rows.attacker!=row)return "rescue helper row missing or changed at use";
     if(!roles[0].handleRead)return "rescue helper row unreadable at use";
+    if(s.witness.correctedHelperInput&&(!roles[0].matches||!roles[0].prepared))
+        return "prepared search row differs from the physical helper";
     if(!roles[1].matches)return "rescue infected handle missing or changed at use";
     Id entry{};
     if(!mem::Read(s.searchList-0x40+0x4a40,entry)||entry!=s.attempt.grab.Stock(s.family).entry)
@@ -229,6 +231,7 @@ inline Id __fastcall CheckedHelperRow(Id list){
     }
     if(VerifiedHelper(*s)!=expected)return NoMatch(*s,"bound rescue helper changed during resolution");
     if(const char* reason=UseContext(*s,row,rows,after))return NoMatch(*s,reason);
+    if(s->witness.correctedHelperInput&&resolved!=expected)return NoMatch(*s,"prepared physical helper resolved to another actor");
     const bool restored=!input.matches||!after[0].matches||resolved!=expected;
     if(restored)w.helperUseReason=input.emptyHandle||after[0].emptyHandle?"empty helper row":
         !input.matches||!after[0].matches?"changed helper row":!resolved?"empty stock resolver result":"different stock resolver result";
@@ -310,6 +313,22 @@ struct ScopedList {
     }
     ~ScopedList(){if(s){s->searchList=previous;s->checkedHelper=priorHelper;}}
 };
+// In the guest victim's script context, the explicit "player" helper can
+// resolve to that victim. Correct the input of this private search before
+// stock builds its full participant snapshot and hands it to the worker.
+inline bool BindPhysicalHelperInput(Selection& s,parts::Rows rows){
+    if(!s.physicalHelperInput||Role(s,rows.attacker,0).matches)return true;
+    const auto helper=mem::Resolve(s.handles[0]),victim=mem::Resolve(s.handles[1]);
+    if(!helper||!victim||helper==victim||helper!=mem::Player(0)||victim!=mem::Player(1)||
+       !s.args||s.args[0]!=Symbol("player")||s.actors[0]!=s.args[0]||
+       !rows.attacker||!Role(s,rows.defender,2).matches||!s.current||!s.current(s.binding))return false;
+    std::uint8_t ready{};
+    if(!mem::Read(rows.attacker+0x1266,ready)||ready||!Role(s,rows.attacker,1).matches)return false;
+    const auto& handle=s.handles[0];
+    std::memcpy(reinterpret_cast<void*>(rows.attacker+parts::snapshot::HandleOffset),&handle,offsetof(mem::Handle,reserved));
+    s.witness.correctedHelperInput=Role(s,rows.attacker,0).matches;
+    return s.witness.correctedHelperInput;
+}
 inline std::uint8_t Find(Selection& s,void* params,void* output,r24_melee_owner::FindFn find){
     const auto list=reinterpret_cast<Id>(params)+0x40;
     ScopedList active(&s,list);
@@ -325,6 +344,9 @@ inline std::uint8_t Find(Selection& s,void* params,void* output,r24_melee_owner:
             const auto missing=NoMatch(s,"rescue search requires one helper and one infected row");
             search_capture::End(ticket,true,false,0);
             return static_cast<std::uint8_t>(missing);
+        }
+        if(!BindPhysicalHelperInput(s,rows)){
+            NoMatch(s,"physical helper input could not be verified");return 0;
         }
     }
     const auto result=find(params,output);

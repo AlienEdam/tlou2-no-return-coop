@@ -44,7 +44,7 @@ struct SearchWitness {
     const char* preparationRefusal{};
     const char* helperUsePath{"unobserved"};
     const char* helperUseReason{};
-    bool helperRestored{};
+    bool helperRestored{},correctedHelperInput{};
     unsigned candidates{},named{},enabled{},vmCalls{};
     Id predicate{},vmHelper{},vmInfected{};
     bool found{};
@@ -191,6 +191,7 @@ public:
                  <<",\"getterReturnedHelper\":"<<w.getterReturnedHelper<<",\"getterReturnedNull\":"<<w.getterReturnedNull;
                 s<<",\"helperUsePath\":\""<<w.helperUsePath<<'"';
                 if(w.helperUseReason)s<<",\"helperUseReason\":\""<<w.helperUseReason<<'"';
+                if(w.correctedHelperInput)s<<",\"correctedHelperInput\":true";
                 if(w.changeStep)s<<",\"helperChangeStep\":\""<<w.changeStep<<"\",\"changePass\":"<<w.changedPass;
                 if(w.helperCopy){
                     const auto& copy=*w.helperCopy;
