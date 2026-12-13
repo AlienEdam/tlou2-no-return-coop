@@ -41,13 +41,23 @@ inline W __fastcall AsCharacter(W process){
         auto& e=f->obs.struggle;e.character=result;e.physical=mem::Player(0);
         e.actorId=Field<W>(result,0xc0);e.actorGeneration=Field<unsigned>(result,0x94);
         const auto local=e.physical.value_or(0);
+        const auto partner=mem::Player(1);
+        if(e.partnerVictim)e.partner=partner;
+        const auto victim=e.partnerVictim?partner:local;
+        const auto helper=e.partnerVictim?local:partner;
         if(f->obs.rootMatched&&!f->obs.bindRefusal&&e.ResolvedHelper(f->obs.actors[0].boundActor,
-                result,mem::Player(1),local,Field<W>(local,0xc0),Field<unsigned>(local,0x94))&&
-           local==mem::Player(0)&&result==mem::Player(1)){
+                result,helper,victim,Field<W>(victim,0xc0),Field<unsigned>(victim,0x94))&&
+           local==mem::Player(0)&&partner==mem::Player(1)){
             // The stock event scanner still decides whether the grabbed player's event is active.
-            e.usedPhysicalVictim=true;e.character=local;e.actorId=e.victim;e.actorGeneration=e.generation;
-            return local;
+            e.usedPhysicalVictim=!e.partnerVictim;e.usedPartnerVictim=e.partnerVictim;
+            e.character=victim;e.actorId=e.victim;e.actorGeneration=e.generation;
+            return victim;
         }
+        // A signed reverse query may already resolve to the right partner.
+        // A stale or unrelated body must never supply its own active event.
+        if(e.partnerVictim&&e.StockQuery()&&f->obs.rootMatched&&!f->obs.bindRefusal&&
+           (result!=victim||!victim||e.actorId!=e.victim||e.actorGeneration!=e.generation||
+            victim!=mem::Player(1)))return 0;
     }
     return result;
 }

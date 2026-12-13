@@ -370,6 +370,7 @@ inline search_capture::Press TracePress(Id params){
     return p;
 }
 inline bool PrepareInput(Id base){
+    if(!selecting.Prepare())return false;
     if(search_capture::rescue)search_capture::identify=&TracePress;
     for(auto pin:retail::grappleInputPins)if(!pin_match::Matches(base,pin))return false;
     const auto ptr=[&](Id offset){return reinterpret_cast<void*>(base+offset);};

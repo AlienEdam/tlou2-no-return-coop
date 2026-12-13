@@ -309,20 +309,27 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
     }
     journal.Note("owner stock input locators",runtimeScope,id,move.entry,c.Ids(),c.Gens(),bodyInputs?&inputs:nullptr);
     constexpr encounter_start_pin::Target start{"start-melee-action",0xe79ec0,40,0x716ef03ff791eac9ULL};
-    auto* prior=selecting;selecting=&s;
+    Id scriptResult{};
     const char* beforeCall="victim script context not entered";bool invoked=false;
     const auto invoke=[&]{
         if(!AtCommit(&context))beforeCall="commit binding or attempt changed";
         else if(!tw_player_inputs::detail::IsLocalContext(c.body[1]))beforeCall="victim is outside local script context";
-        else{invoked=true;game.Call(start,args.size(),args.data());}
+        else{invoked=true;scriptResult=game.Call(start,args.size(),args.data());}
         return true;
     };
-    if(tw_player_inputs::detail::IsLocalContext(c.body[1]))invoke();
-    else{equipment::Context actorContext;equipment::InScope(actorContext,c.body[1],invoke);}
-    selecting=prior;
+    WithSelection(s,[&]{
+        if(tw_player_inputs::detail::IsLocalContext(c.body[1]))invoke();
+        else{equipment::Context actorContext;equipment::InScope(actorContext,c.body[1],invoke);}
+    });
+    if(s.selected&&!s.committing){
+        if(game.Faulted())s.commitStep="stock script fault after selection";
+        else if(scriptResult)s.commitStep="stock script reported success without a bound constructor";
+        else if(s.commitStep==std::string_view("script did not present the selected entry"))
+            s.commitStep="stock script returned false before the bound constructor";
+    }
     // A fault after entering the native constructor is an interruption; a second action is unsafe.
     const bool submitted=s.accepted||(s.committing&&game.Faulted());
-    if(submitted)placement.restore=false;
+    if(submitted||(s.selected&&scriptResult))placement.restore=false;
     if(!submitted){clearWatch.store({});nativeSync.store({});}
     if(!submitted&&!s.searched)++noStockSearch;
     if(s.searched&&!s.predicateSeen&&!s.witness.found)++noStockPredicate;
@@ -335,7 +342,7 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
                  !s.passedPredicate?"entry predicate returned false":!s.selected?"selected definition or roles refused":"constructor did not accept",&s.witness);
     if(submitted)return Trial::Started;
     if(s.witness.preparationRefusal){failure=Refusal::Binding;return Trial::Refused;}
-    if(s.committing||game.Faulted()){failure=Refusal::StockFault;return Trial::Refused;}
+    if(s.committing||scriptResult||game.Faulted()){failure=Refusal::StockFault;return Trial::Refused;}
     if(const auto reason=CommitRefusal(context)){failure=ReasonCode(reason);return Trial::Refused;}
     if(context.press){
         if(s.failedLine==1326||s.failedLine==1334){failure=Refusal::Behind;return Trial::Refused;}

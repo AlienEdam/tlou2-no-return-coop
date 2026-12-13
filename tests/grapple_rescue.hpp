@@ -524,14 +524,16 @@ inline void Run(){
         const auto stock=g::stockDebugFailure;
         g::stockDebugFailure=+[](Id* out,Id,const Id*,void*)->Id*{*out=713;return out;};
         g::Selection selection{};selection.fiber=GetCurrentFiber();selection.insidePredicate=true;
-        auto* prior=g::selecting;g::selecting=&selection;
-        Id value{},args[]{0,0,1350};
-        Check(g::FitFailure(&value,3,args,nullptr)==&value&&value==713&&!selection.failedLine&&selection.unverifiedLine==1350,
-              "unverified VM source cannot name a stock fit condition");
-        args[1]=reinterpret_cast<Id>(source);args[2]=1379;
-        g::FitFailure(&value,3,args,nullptr);
-        Check(selection.failedLine==1379&&std::string_view(g::FitCondition(1379))=="line of motion","exact retail macro and line name the rejected condition");
-        g::selecting=prior;g::stockDebugFailure=stock;
+        Check(g::selecting.Prepare(),"rescue selection fiber storage");
+        g::WithSelection(selection,[&]{
+            Id value{},args[]{0,0,1350};
+            Check(g::FitFailure(&value,3,args,nullptr)==&value&&value==713&&!selection.failedLine&&selection.unverifiedLine==1350,
+                  "unverified VM source cannot name a stock fit condition");
+            args[1]=reinterpret_cast<Id>(source);args[2]=1379;
+            g::FitFailure(&value,3,args,nullptr);
+            Check(selection.failedLine==1379&&std::string_view(g::FitCondition(1379))=="line of motion","exact retail macro and line name the rejected condition");
+        });
+        g::stockDebugFailure=stock;
     }
     f::NativeBoundary(&Physical);
     std::puts("PASS r320 physical rescue retry preserves registered performers and stunned-target input edges");

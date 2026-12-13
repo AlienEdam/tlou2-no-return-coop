@@ -31,8 +31,23 @@ struct Selection {
     HelperCopy pendingCopy{};
     CheckedHelper checkedHelper{};
 };
-inline thread_local Selection* selecting{};
-inline Selection* ThisSelection(){return selecting&&selecting->fiber==GetCurrentFiber()?selecting:nullptr;}
+// The stock finder may resume its caller fiber on another worker.
+inline r21_enemy_evaluation::FiberValues<Selection*> selecting;
+inline Selection* ThisSelection(){
+    if(!selecting.Any())return nullptr;
+    melee_trace::ErrorState preserve;
+    const auto slot=selecting.Current();
+    return slot?*slot:nullptr;
+}
+template<class F> void WithSelection(Selection& selection,F&& run){
+    auto* slot=&selection;
+    struct Call {Selection* active;std::remove_reference_t<F>* run;};
+    Call call{slot,&run};
+    selecting.Within(&slot,[](void* data){
+        auto& action=*static_cast<Call*>(data);
+        if(ThisSelection()==action.active)(*action.run)();
+    },&call);
+}
 inline bool SameActor(mem::Handle a,mem::Handle b){
     if(!a.slot||!b.slot||!a.generation||a.generation!=b.generation)return false;
     const auto actor=mem::Resolve(a);return actor&&(a.slot==b.slot||actor==mem::Resolve(b));
@@ -139,6 +154,8 @@ inline bool BindCondition(const search_capture::Rating& r,Id fn,unsigned count,c
         }
         obs.bindRole=nullptr;obs.bindRefusal=nullptr;f.fn=fn;f.definition=ids[0];
         obs.struggle.helperGeneration=search.press.generations[0];
+        obs.struggle.partnerVictim=search.press.seat==1&&search.press.move==move&&
+            search.press.actors[0]==Symbol("player")&&search.press.actors[1]==Symbol("player-2");
         obs.struggle.victim=search.press.actors[1];obs.struggle.generation=search.press.generations[1];
     });
     return f.fn!=0;

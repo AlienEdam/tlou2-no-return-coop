@@ -66,8 +66,8 @@ inline void ReplayArchive(const Blob& blob,const Blob& dependencies,std::istream
         f.obs.struggle.victim=victim;f.obs.struggle.generation=gen;
         auto* ptr=&f;rc::frames.Set(&ptr);
         const auto result=Execute(c,root,args);rc::frames.Set(nullptr);current=nullptr;
-        Require(result==answer&&!result&&c.stockLine==expected&&c.failures==1&&replay.used==count,"archived stock refusal mismatch");
-        Require(f.obs.rootMatched&&f.obs.line==expected&&f.obs.struggle.asked==(expected==1351),"archive recorder attributed wrong condition");
+        Require(result==answer&&bool(result)==!expected&&c.stockLine==expected&&c.failures==unsigned(expected!=0)&&replay.used==count,"archived stock refusal mismatch");
+        Require(f.obs.rootMatched&&f.obs.line==expected&&f.obs.struggle.asked==(!expected||expected>=1351),"archive recorder attributed wrong condition");
         if(expected==1351){
             replay.used=0;replay.victimDead=true;c.stockLine=0;c.failures=0;current=&c;
             const auto dead=Execute(c,root,args);current=nullptr;
@@ -88,7 +88,7 @@ struct World {
     std::array<W,2> track{},list{};
     std::array<std::uint8_t,3*0x38> events{};
     bool resolved=true,typed=true,hasAction=true,hasTrack=true,hasDef=true,eligible=true,endDuring=false;
-    unsigned lookups{},eventKind{218};bool argumentsValid{},resolvePartner{};
+    unsigned lookups{},eventKind{218};bool argumentsValid{},resolvePartner{},helperHasAction{};
 };
 inline World* world{};
 inline W Ptr(const void* v){return reinterpret_cast<W>(v);}
@@ -104,7 +104,7 @@ inline W ResolveArg(const W** reader,unsigned,unsigned){
 inline W Convert(W body){return world->typed?body:0;}
 inline unsigned Kind(const W** reader,unsigned){return static_cast<unsigned>((*reader)[1]);}
 inline void Filter(const W** reader,W* value,unsigned){*value=(*reader)[2];}
-inline W GetAction(W body){return world->hasAction&&(!world->resolvePartner||body!=Ptr(world->moved.data()))?Ptr(world->action.data()):0;}
+inline W GetAction(W body){return world->hasAction&&(world->helperHasAction||!world->resolvePartner||body!=Ptr(world->moved.data()))?Ptr(world->action.data()):0;}
 inline W Track(W){return world->hasTrack?Ptr(world->track.data()):0;}
 inline W Definition(W){return world->hasDef?Ptr(world->definition.data()):0;}
 inline float FirstClock(W){return .25f;}
@@ -184,10 +184,11 @@ inline void Native(const Blob& dependencies,const StockRow& authored){
         "event absent from current action","outside stock event window","stock eligibility declined",
         "action changed or unreadable during search","stock event active","different victim identity","physical identity unreadable",
         "stock event active","stock eligibility declined","different victim identity",
-        "stock event active","stock eligibility declined","different victim identity"};
+        "stock event active","stock eligibility declined","different victim identity",
+        "stock event active","stock eligibility declined","different victim identity","stock event active"};
     for(unsigned i=0;i<expected.size();++i){
         World state{};world=&state;
-        const bool wall=i>=16;if(wall)state.eventKind=215;
+        const bool reverse=i>=19;const bool wall=i>=16&&i<19;if(wall)state.eventKind=215;
         state.actorVtable[0xe90/8]=Ptr(reinterpret_cast<const void*>(&GetAction));
         state.trackVtable[0xa8/8]=Ptr(reinterpret_cast<const void*>(&FirstClock));
         state.trackVtable[0xb8/8]=Ptr(reinterpret_cast<const void*>(&SecondClock));
@@ -205,7 +206,7 @@ inline void Native(const Blob& dependencies,const StockRow& authored){
         }
         state.action[0xe90/8]=Ptr(state.definition.data());
         *reinterpret_cast<unsigned*>(reinterpret_cast<char*>(state.action.data())+0x94)=7;
-        PutRole(state,g::Symbol("player"),13);
+        PutRole(state,g::Symbol(reverse?"player-2":"player"),13);
         mem::Handle physical{Ptr(state.slot.data()),i==12?14u:13u,0};image.Put(0x41227b0,&physical,sizeof(physical));
         state.resolved=i!=1;state.typed=i!=2;state.hasAction=i!=3;state.hasTrack=i!=4;
         state.hasDef=i!=5;state.eligible=i!=8;state.endDuring=i==9;
@@ -223,21 +224,30 @@ inline void Native(const Blob& dependencies,const StockRow& authored){
             const mem::Handle partner{Ptr(partnerSlot.data()),gen,0};
             image.Put(0x41227b0+sizeof(physical),&partner,sizeof(partner));
             f.obs.actors[0].boundActor=22;s.helperGeneration=i==15||i==18?45:44;
-            state.eligible=i!=14&&i!=17;
+            state.eligible=i!=14&&i!=17&&i!=20;
+            if(reverse){
+                state.moved[0xc0/8]=g::Symbol("player");
+                f.obs.actors[0].boundActor=g::Symbol("player");
+                s.victim=g::Symbol("player-2");s.helperGeneration=i==21?45:44;
+                s.partnerVictim=true;state.helperHasAction=i==21;state.resolvePartner=i!=22;
+                image.Put(0x41227b0,&partner,sizeof(partner));
+                image.Put(0x41227b0+sizeof(partner),&physical,sizeof(physical));
+            }
         }
         auto* ptr=&f;rc::frames.Set(&ptr);++rc::NrRescueFrameCount;
         const auto out=Execute(c,child,a,f.root);--rc::NrRescueFrameCount;rc::frames.Set(nullptr);
-        if(std::string_view(s.Reason())!=expected[i]||out!=static_cast<W>(i==0||(i>=9&&i<=13)||i==16)||!s.returned||bool(*s.returned)!=bool(out)||!state.argumentsValid||state.lookups!=1){
+        if(std::string_view(s.Reason())!=expected[i]||out!=static_cast<W>(i==0||(i>=9&&i<=13)||i==16||i==19||i==22)||!s.returned||bool(*s.returned)!=bool(out)||!state.argumentsValid||state.lookups!=1){
             std::ostringstream detail;s.Json(detail);throw std::runtime_error("stock event fixture "+std::to_string(i)+" "+detail.str());
         }
         if(i==0||i==7||i==8||i==10)Require(s.firstRow==1&&s.firstTimingFlags==unsigned(i==7?3:0)&&
             s.firstWindow==unsigned(i!=7)&&s.timed==1&&s.inWindow==unsigned(i!=7)&&
             s.eligibleCalls==unsigned(i!=7)&&s.eligibleYes==unsigned(i!=7&&i!=8),"matching row evidence only");
-        if(i>=13)Require(s.usedPhysicalVictim==(i!=15&&i!=18),"only the verified current helper alias is corrected");
+        if(reverse)Require(s.usedPartnerVictim==(i==19||i==20),"only the signed reverse helper alias can select the partner");
+        if(i>=13&&!reverse)Require(s.usedPhysicalVictim==(i!=15&&i!=18),"only the verified current helper alias is corrected");
         if(i==10)Require(s.character==Ptr(state.moved.data()),"relocated same-generation physical body was not followed");
         // Re-run the real getter with no armed VM call. The prior sample must stay intact.
         const auto before=s.queries;W after{};const W leafArgs[]{a[0],state.eventKind,0};Require(probe.getter(&after,3,leafArgs,nullptr)==&after,"unobserved stock output slot");
-        Require(s.queries==before&&after==(state.resolvePartner?0:*s.returned)&&state.lookups==2,"disabled event observer altered stock");
+        Require(s.queries==before&&after==(state.helperHasAction?Ptr(state.events.data()+0x38):state.resolvePartner?0:*s.returned)&&state.lookups==2,"disabled event observer altered stock");
     }
     std::puts("PASS signed rescue resolves the physical victim and keeps stock event eligibility");
     for(const auto& p:pins::EventCalls)Require(MH_RemoveHook(image.base+p.rva)==MH_OK,"remove scoped event fixture");

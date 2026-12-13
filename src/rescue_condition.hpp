@@ -204,7 +204,7 @@ inline void Step(Frame& f,W frame,W code,unsigned pc){
         switch(pc){
         case 361:{
             auto& e=f.obs.struggle;e.asked=true;e.actor=Register(frame,49);e.mask=Register(frame,50);
-            f.awaitStruggle=!f.obs.bindRefusal&&e.actor==e.victim&&e.generation!=0;
+            f.awaitStruggle=!f.obs.bindRefusal&&e.VictimArgument(f.obs.actors[0].boundActor)&&e.generation!=0;
             break;
         }
         case 278:f.obs.distance=Register(frame,16);break;
