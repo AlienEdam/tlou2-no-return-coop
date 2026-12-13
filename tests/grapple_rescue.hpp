@@ -398,7 +398,25 @@ inline void Retail(){
         const auto list=word(o[0]+0x80);Check(static_cast<unsigned>(word(list))==1&&word(word(list+8))==o[3],"one actual stock entry condition");
         Check(clip(o[0],0x68)==m.intro&&!word(o[0]+0x70)&&clip(o[1],0x68)==m.clips[0]&&clip(o[1],0x70)==m.clips[2]&&
             clip(o[2],0x68)==m.clips[1]&&!word(o[2]+0x70),"separate helper, victim and infected animation roles");
+        const auto events=word(o[0]+0xb0);
+        const auto count=static_cast<unsigned>(word(events));
+        const auto rows=word(events+8);
+        Check(rows&&count>=6&&count<=256,"rescue entry event table");
+        unsigned transitions{};
+        for(unsigned index=0;index<count;++index){
+            const auto row=rows+0x38ull*index;
+            if((word(row+0x10)&0xff)!=109)continue;
+            Check(index==4||index==5,"unexpected rescue successor row");
+            const auto parameters=word(row+0x28);
+            const auto selection=word(parameters);
+            Check(parameters&&selection&&word(selection+0x10)==1,"one authored successor per rescue event");
+            const auto names=word(selection+0x18);
+            Check(names&&word(names)==(index==4?m.victim:m.sync),"entry event selects the corresponding stock successor");
+            ++transitions;
+        }
+        Check(transitions==2,"stock rescue requires both successor events");
     }
+    std::puts("PASS all six stock rescue entries request the victim action and the helper-infected pair");
     std::cout<<"PASS r302 all eighteen retail rescue definitions bind the six entry predicates and three authored roles\n";
     std::cout<<"PASS r283 archived retail mapped melee, required fit predicates and six open and wall rescue definitions\n";
 }
