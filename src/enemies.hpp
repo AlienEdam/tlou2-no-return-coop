@@ -102,6 +102,7 @@ struct Game {
         if(!reading.alive)reading.killed=Call(ep::NpcKilled,1,&id)!=0;
         return reading;
     }
+    void ReleaseKilledHumanGrab(std::uint64_t id);
     EnemyReading ReadEnemy(std::uint64_t id){
         auto reading=ReadEnemyLife(id);
         if(!reading.alive)return reading;

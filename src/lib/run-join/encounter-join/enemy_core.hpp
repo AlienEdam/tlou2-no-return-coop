@@ -959,7 +959,12 @@ private:
                     plan.reading=*original;
                 }else plan.reading=natives.ReadEnemy(plan.id);
             }else plan.reading=natives.ReadEnemy(plan.id);
-            if(!plan.reading.alive)continue;
+            if(!plan.reading.alive){
+                if constexpr(requires{natives.ReleaseKilledHumanGrab(plan.id);}){
+                    if(plan.reading.killed&&!natives.Faulted())natives.ReleaseKilledHumanGrab(plan.id);
+                }
+                continue;
+            }
             if(plan.readFaction) {
                 if(!havePlayer){playerFaction=natives.Faction(PlayerSymbol);havePlayer=true;}
                 plan.friendly=natives.Faction(plan.id)==playerFaction;
