@@ -112,6 +112,9 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
      <<",\"infectedLethalBlows\":"<<lethal_contacts::Status()
        <<",\"runnerFinisherDraws\":"<<rendered_native::runner_finish_draw::Report()
        <<",\"enemyDeathDraws\":"<<rendered_native::death_draw::Report();
+    out<<",\"doorSync\":{\"enabled\":"<<(doors::enabled?"true":"false")
+       <<",\"published\":"<<doors::channel.published.load()<<",\"confirmedOpen\":"<<doors::channel.confirmed.load()
+       <<",\"alreadyOpen\":"<<doors::channel.alreadyOpen.load()<<",\"unconfirmed\":"<<doors::channel.unconfirmed.load()<<'}';
     out<<",\"playerDrawEvidence\":"<<status_writer::History(status_writer::PlayerDraws,[]{return player_draw::journal.Report();})
        <<",\"partnerBlendInputs\":"<<status_writer::History(status_writer::PartnerBlends,[]{return partner_blend::trace.Report();})
        <<",\"meleeTrace\":"<<melee_trace::Status()
@@ -350,6 +353,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled,bool statu
         player_shots::channel.SetContext(shotPair?nj::network.PlayerShotContext(shotHost?session->Boot():session->PeerBoot(),
             shotHost?session->PeerBoot():session->Boot(),shotHost,now):player_shots::Context{},now);
         breakables::SetRoom(shotPair,now);
+        if(doors::enabled)doors::channel.Bind(shotPair?breakables::BoundSeat(player_shots::channel.BoundBodies(),now):breakables::Seat{});
         const bool admitted=readPairing&&view.paired&&signer.has_value()&&session;
         udp.Ingress(admitted?&peer:nullptr);
         if(!session){Sleep(20);continue;}

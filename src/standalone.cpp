@@ -38,6 +38,7 @@
 #include "player_fire_flame.hpp"
 #include "player_shot_surface.hpp"
 #include "breakable_glass_native.hpp"
+#include "door_sync_native.hpp"
 #include "level_listener.hpp"
 #include "retail_pins.hpp"
 #include "enemies.hpp"
@@ -558,6 +559,7 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
                     });
             }
         }
+        if(nj::shared.actorAllowed && doors::enabled)doors::native::Script(context,now);
         enemy_shots::Pump(now);
         player_throw_impact::Pump(now);
     }
@@ -1104,7 +1106,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
        !enemies::Matches(base,enemy_shots::EmitSite)||
        !Hook(enemy_shots::EmitSite.rva,&enemy_shots::Emit,enemy_shots::stockEmit)||!player_throw_arrow::Install(base)||
        !player_throw_mine::Install(base)||!player_shot_surface::Install(base)||
-       !breakables::native::Install(base))return start_report::Refused(__LINE__);
+       !breakables::native::Install(base)||!doors::native::Install(base))return start_report::Refused(__LINE__);
     world_resources::native::processLookup=[](std::uint64_t id){return peer_death_damage::Resolve(gameBase,id);};
     world_resources::native::enemyLookup=[](std::uint64_t id,world_resources::loot::Enemy& enemy){
         nr_enemy::View row;
@@ -1376,6 +1378,7 @@ DWORD WINAPI RunWorker(void* module) {
         bystander::native::rescueReferenceCurrent=&grapple_rescue::ReferenceCastCurrent;
         playback_options::referenceHold.store(&bystander::native::ReferenceHolds);
         player_traversal::mode.store(playback_options::ownerRoot ? player_traversal::Mode::Owner : player_traversal::Mode::Legacy);
+        doors::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"DoorSync",1,iniPath.c_str())!=0;
         ConfigureDiagnosticTraces(iniPath.c_str());
         finisher_victim::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"FinisherVictimHold",0,iniPath.c_str())==1;
         finisher_release::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"FinisherReleaseBlend",1,iniPath.c_str())==1;

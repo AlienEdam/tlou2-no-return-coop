@@ -1,6 +1,6 @@
 # Status
 
-Doors are under investigation. Twelve Weeks sends a stock opening event for player-operated analog doors. Coverage of scripted doors, first-opener arbitration and late-join restoration remains open. [Evidence and proposed protocol](door-replication.md)
+Both seats replicate physical player openings through the Twelve Weeks door event. The receiver reads the stock analog-door state and suppresses duplicate openings. Paired gameplay, scripted doors and late-join restoration remain open. [Door behavior and validation](door-replication.md)
 
 r463 round 2 checks the selected rescue against the helper controller when stock reports a start without a constructor receipt. Failed selections relinquish only their own synchronization permission. The authored fists save removes its active fact when stock removes the helper. The r461 recording brackets the fact reads but cannot identify its writer. Paired rescue playback remains unverified.
 
