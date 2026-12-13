@@ -1128,7 +1128,11 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         // Blend evaluated local poses, even when the host changes its layers or action serial.
         // The shared root clock selects both endpoints; a future action is acknowledged only at its timestamp.
         auto& counts=nr_pose_snap::stats[player?0:epoch?2:1];nr_pose_snap::Access access;
-        const bool spanFits=m[after].t-m[before].t<=nr_pose_snap::MaxSpanUs;
+        // A matched infected already has the owner's two endpoints and a verified root clock.
+        // Keep the masked pose blend available through TW's ordinary catch-up window.
+        const bool ordinaryInfected=matchedTime && guardedTwin && enemyHold && !pinned;
+        const auto spanLimit=ordinaryInfected ? standalone::infected_pose_recovery::DiscontinuityUs : nr_pose_snap::MaxSpanUs;
+        const bool spanFits=m[after].t-m[before].t<=spanLimit;
         const auto resetsBefore=counts.discontinuities.load(std::memory_order_relaxed);
         const bool opened=spanFits&&access.Open(slot,copyAddress,skel,hier,binding,revision,T,counts,snapshotLook);
         if(spanFits)pf::Set(opened?pf::SnapshotOpened:pf::SnapshotUnavailable);
@@ -1173,7 +1177,14 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
                 len+=nr_pose_snap::Ref(out+len,0x21,0,access.node->pose[store[0]]);
             }
             if(auto* d=pf::draw){d->e[1]|=static_cast<std::uint8_t>((ready[0]?4:0)|(ready[1]?8:0));d->e[2]=static_cast<std::uint8_t>(captured);}
-            if(ready[0]){
+            // The wider bracket can compose two resolved lists and their masked stores.
+            // If this job has no room, retain the original single-list fallback below.
+            bool fits=true;
+            if(ordinaryInfected && m[after].t-m[before].t>nr_pose_snap::MaxSpanUs){
+                std::uint32_t capacity{};
+                fits=ReadD(list+8,capacity) && nativeStart<=capacity && len+2<=capacity-nativeStart;
+            }
+            if(ready[0] && fits){
                 out[len++]=MakeCmd(nr_census::OpTerm,2);out[len++]=0;
                 Pick pick{r.e[left].sequence,r.e[left].action,r.spawner,true};
                 pf::Path(ready[1]?pf::SnapBlend:pf::SnapSingle);

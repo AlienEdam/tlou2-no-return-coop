@@ -6,6 +6,8 @@ namespace standalone::infected_pose_recovery {
 using Id = std::uint64_t;
 using Stamp = std::int64_t;
 
+inline constexpr Stamp DiscontinuityUs = 250000;
+
 struct Scope {
     Id stream{}, revision{}, timeline{}, admission{};
     bool operator==(const Scope&) const = default;
@@ -24,7 +26,7 @@ inline Sample Select(const Sample& last, Scope scope, Id frame, Id us, Stamp sou
     Sample next{scope, frame, us, source, source, false};
     if (!frame || !source || !last.frame || last.scope != scope ||
         frame != last.frame + 1 || us <= last.us || us - last.us > 125000 ||
-        source < last.source || source - last.shown > 250000) return next;
+        source < last.source || source - last.shown > DiscontinuityUs) return next;
     const auto elapsed = static_cast<Stamp>(us - last.us);
     const auto advance = source - last.shown;
     if (last.saved && (last.shown < last.source || advance > elapsed + 20000)) {
