@@ -1,0 +1,30 @@
+# Door opening across two seats
+
+A player-operated analog door has a stock networkable opening action. A general door feature still needs a way to observe a completed transition and to restore its physical state when a peer joins. The current plugin sends the player's animation commands. It has no door-state channel.
+
+## What stock and Twelve Weeks establish
+
+- **Proven in source.** Twelve Weeks installs `hk_DoorOpen` at retail RVA `0xB63250`. It reads the door's script name at `+0xC0`, remaps the opener's animation key to a leaf, and checks that the door animation table accepts the leaf. It sends `DoorOpenEvent{doorSid, stateSid}` before calling the original. An unresolved leaf is transmitted as zero. Its receiver sends the stock `open-door` event to the named process with a boxed symbol. That payload has two 64-bit IDs. The message body carries neither an outcome nor an animation phase.
+- **Proven in the pinned executable.** The opening function calls the same remap and lookup routines used by Twelve Weeks. The stock event dispatcher recognizes `open-door`, reads its first argument when present, and dispatches through the door's virtual method. The separate script native `is-door-open?` queries a virtual method. `door-open`, `door-close`, `door-reset-save-state` and `door-close-immediate-no-physics` are separate registered operations. The last two have no established use for peer restoration.
+- **Proven in the pinned executable.** Both a combat-open path and a quick-push path look up player and door animation and reference `on-door-open` and `door-opened`. Neither function directly calls the Twelve Weeks capture point. Stock also names left/right fast/slow states, push/pull gestures, a kick finder and an AI multi-actor opening skill. It updates analog-door blockage and checkpoint records. A common post-commit notification, shoulder-clip selection and the instant at which AI can traverse remain unproven.
+- **Proven in the Twelve Weeks map catalogue.** It distinguishes named analog doors, doorway processes, simple objects and baked leaves. Some baked leaves retain solid collision independent of a visible process. The catalogue describes its own maps. It does not establish a common script receiver across No Return levels.
+
+## Proposed protocol
+
+1. Scope a door to the run, encounter or load generation, level and authored process SID. Resolve exactly one matching stock instance on the other seat. Use the local generation to revalidate a binding after streaming. Never transfer a pointer. For repeated or anonymous SIDs, require a proven authored occurrence key before admitting the door.
+2. Negotiate a door capability. Each physical opener publishes an intent containing the door key, seat, request number, observed base revision, chosen stock state or leaf, phase and owner animation sequence. The host accepts the first valid intent for that base revision, including its own local input through the same queue. Host receipt order defines "first" when inputs overlap. It retains the winner while a transition is pending. Duplicate requests retrieve the existing verdict. A stale request cannot become the next opening.
+3. Before either seat commits the physical change, obtain the host reservation at a proven stock interaction boundary. If a lock, interrupted push or script refuses the action, release that reservation. Publish acceptance of the state change only after stock readback. The receiver applies the stock event on a game callback, suppresses publication of this application, and acknowledges the resulting revision and state. Reordered packets, duplicate acknowledgments and retransmissions must never repeat a trigger. Never move the physical player to repair a losing intent.
+4. For a player opener, use the owner's existing Twelve Weeks command stream on the partner body and correlate it with the winning interaction sequence. Transmit the stock door leaf and phase separately for the object. Do not start a second push, kick or shoulder clip from the door packet. An AI or scripted opener enters the same host ledger from a proven stock transition. Use its encounter identity or a script source, without synthesizing a player clip. Observe closes, relatches and automatic transitions through that same ledger.
+5. A late guest receives a versioned snapshot, including any in-flight revision and phase, followed by newer ordered changes. Defer a door until its unique instance is resident. Restore settled collision, navigation and door pose through a verified stock restore path. Historical player clips, audio, progression callbacks and loot must not fire again. Discard old bindings and snapshots on level changes. A peer without the capability keeps its current behavior.
+
+## Evidence needed to enable it
+
+| Decision | Missing proof |
+|---|---|
+| Which objects can participate? | Match the same authored SID and generation scope on both seats. Establish whether interactive doorway processes and scripted simple objects delegate to an analog child or have their own transition interface. |
+| Where can the host decide first? | Find a pre-commit boundary for both seats that can defer an attempt and return a normal loss or refusal. The Twelve Weeks send point precedes stock success. |
+| When did the door actually change? | For slow and quick push/pull, kick, shoulder, AI and script opens, join the chosen leaf to accepted state, phase, collision and navigation. Include one locked or interrupted attempt and one automatic close. |
+| How should a late peer restore it? | Identify the checkpoint or equivalent setter and establish its one-shot side effects on a loaded door. Test a settled open, an opening in progress and a door that closed again. |
+| What happens in play today? | A paired record must identify the same door before and after the interaction, the opener's action and both seats' traversal or collision outcome. A partner animation alone cannot answer this. |
+
+The design retains Twelve Weeks' door event and character animation. A different object driver or a class-specific exception requires a design decision before implementation.
