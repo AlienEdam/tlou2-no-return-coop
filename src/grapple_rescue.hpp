@@ -212,6 +212,12 @@ inline Reach StockPressReach(const Pose& helper,const Pose& enemy){
     // TryStock places the reported pose and runs that predicate at commit.
     return Reach::Contact;
 }
+// The explicit stock search requires a fit. Its returned definition is the
+// decision even when the predicate ran on a different worker fiber.
+inline bool StockSelectedPredicate(bool found, bool requireFit, Id predicate,
+                                   bool callerObserved, Id callerPassed) {
+    return found && requireFit && predicate && (!callerObserved || callerPassed == predicate);
+}
 // The ordinary TW receiver has already placed this helper. A stock search
 // may use its actual locator when it agrees with the signed contact pose.
 inline bool ReplicaAtContact(const Pose& replica,const Pose& signedHelper,const Pose& enemy){
@@ -356,6 +362,18 @@ inline Reach GrantedContact(const RescuePress& press,const Pose& hostEnemy){
     // heading within the original 55-degree cone on the verified hold.
     if(pair_alignment::SamePlayerPose(press.grabber,hostEnemy,1.f,.887010833f))return local;
     return host;
+}
+inline Id HoldGenerations(unsigned victim,unsigned infected){
+    return victim && infected ? (Id(victim)<<32)|infected : 0;
+}
+// A victim can attest its own hold. Only the host publishes a grant or start.
+inline bool GuestHoldMatches(const Message& witness,const bystander::Stage& stage,Id now){
+    const auto& grab=witness.id.grab;
+    return witness.sequence && grab && witness.step==Step::Offer && !witness.hostDecision && !witness.id.press &&
+           !grab.victimHost && witness.decision && witness.decision->families &&
+           witness.Fresh(now,OfferLife) && stage.action && stage.ticket.playerWire &&
+           stage.victim==0 && stage.target==grab.target && stage.move && stage.enemyMove &&
+           grab.token && grab.token==HoldGenerations(stage.ticket.generation[0],stage.ticket.generation[1]);
 }
 inline bool Valid(const Message& m,bool senderHost){
     const auto& g=m.id.grab;

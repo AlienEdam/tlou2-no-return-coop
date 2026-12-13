@@ -183,8 +183,9 @@ uintptr_t PartnerBody(uintptr_t actor,uintptr_t ac,uintptr_t skeleton,uint64_t c
     }
     return 0;
 }
-uintptr_t StreamedBody(uintptr_t actor,uintptr_t ac,uintptr_t skeleton,uint64_t clip,uint32_t source){
+uintptr_t StreamedBody(uintptr_t actor,uintptr_t ac,uintptr_t skeleton,uint64_t clip,uint32_t source,bool& identified){
     namespace stream=standalone::body_stream;
+    identified=false;
     const auto parent=stream::CachedParent(clip,source);
     if(!parent.id)return 0;
     const auto generation=publishedGeneration[1].load();
@@ -228,7 +229,8 @@ uintptr_t StreamedBody(uintptr_t actor,uintptr_t ac,uintptr_t skeleton,uint64_t 
         request=candidate;
     }
     const auto asset=stream::Lookup(request,clip);
-    return asset&&bound()?asset:0;
+    identified=bound(); // The request belongs to this actor and authored hierarchy.
+    return identified?asset:0;
 }
 // The same facial command can select different clips on different rigs. Dynamic
 // stream chunks can also be absent from every registered table on this PC.

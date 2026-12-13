@@ -15,7 +15,7 @@ using Roles=bystander::RescueRole;
 inline Id runtimeScope{},lastOffer{},lastPhase{};
 inline HoldLifetime lifetime;
 inline OwnerChoice owner,hostHelperOwner;
-struct Live {Grab grab{};Cast cast{};Action action{};Id episode{};Family family{Family::Knife};bool localVictim{true};};
+struct Live {Grab grab{};Cast cast{};Action action{};Id episode{};Family family{Family::Knife};bool localVictim{true};bool guestWitness{};};
 inline Live live,started;
 inline Cast ResolveCast(void* vm,const nr_enemy::Link& link,const Target& target,bool localVictim){
     Cast c;const auto v=enemies::book.TrialView(target.spawner,target.occurrence);
@@ -34,7 +34,23 @@ inline bool GrabRoles(const Cast& cast,const Action& action){
     return action.instance&&mem::Read(action.instance+0x1108,h)&&SameActor(h[0],cast.actor[2].handle)&&
         SameActor(h[1],cast.actor[1].handle)&&victim_roots::NoActor(h[2])&&victim_roots::NoActor(h[3]);
 }
+inline bool SignedGuestHold(const Live& l,const Message& witness,Id now,Id& episode){
+    const auto& c=l.cast;
+    if(l.localVictim || witness.id.grab!=l.grab || !c.Bound(false))return false;
+    const auto lease=bystander::Enemy(c.body[2]);
+    if(!lease || lease->scope!=runtimeScope || lease->roles!=3 || lease->victim!=0 || lease->grabReturnStarted ||
+       !lease->wire || lease->action!=lease->stage.action ||
+       lease->copy!=c.body[1] || lease->playerHandle!=c.actor[1].handle ||
+       lease->infectedHandle!=c.actor[2].handle || lease->copyId!=c.actor[1].id ||
+       lease->enemyId!=c.actor[2].id || !GuestHoldMatches(witness,lease->stage,now))return false;
+    episode=lease->stage.action;
+    return true;
+}
 inline bool StillGrabbed(const Live& l,bool* sharedAction=nullptr){
+    if(l.guestWitness){
+        Id episode{};
+        return SignedGuestHold(l,channel.Latest(runtimeScope,0),GetTickCount64(),episode) && episode==l.episode;
+    }
     if(!l.cast.Bound(l.localVictim))return false;
     const auto v=pd::StageController(l.cast.actor[1],l.cast.body[1]),e=pd::StageController(l.cast.actor[2],l.cast.body[2]);
     if(!v||!e||!v->instance||v->instance!=l.action.instance||v->generation!=l.action.generation||
@@ -162,7 +178,7 @@ inline const char* CommitRefusal(const StartContext& r){
     if(!r97_melee::SameRoute(r.link,r.scope,now))return "rescue encounter changed";
     if(!r97_melee::Bound(v)||v.killed||v.peerKilled||v.key.id!=c.actor[2].id||
        v.peerId!=(r.link.host?r.grab.grab.target.guest:r.grab.grab.target.host))return "infected binding changed";
-    if(!StillGrabbed(r.grab)||(r.grab.episode&&OwnerEpisode(v,r.grab)!=r.grab.episode))return "victim hold changed";
+    if(!StillGrabbed(r.grab)||(!r.grab.guestWitness&&r.grab.episode&&OwnerEpisode(v,r.grab)!=r.grab.episode))return "victim hold changed";
     Reach reach{};
     if(r.press){
         if(!r.link.host||r.press->hold!=HostHold{r.grab.episode?r.grab.episode:r.grab.grab.token,c.actor[2].handle.generation})
@@ -307,11 +323,12 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
     if(submitted)placement.restore=false;
     if(!submitted){clearWatch.store({});nativeSync.store({});}
     if(!submitted&&!s.searched)++noStockSearch;
-    if(s.searched&&!s.predicateSeen)++noStockPredicate;
+    if(s.searched&&!s.predicateSeen&&!s.witness.found)++noStockPredicate;
     if(s.searched&&s.witness.rearApproach.value_or(false))++ownerRearApproachSearches;
     journal.Note(submitted?(s.accepted?"stock start accepted":"stock commit interrupted"):"stock start declined",
                  runtimeScope,id,move.entry,c.Ids(),c.Gens(),nullptr,submitted?nullptr:
                  !invoked?beforeCall:!s.searched?"named search not observed":s.witness.preparationRefusal?s.witness.preparationRefusal:
+                 s.witness.found?(s.selected?"constructor did not accept":"selected definition or roles refused"):
                  !s.predicateSeen?MissingPredicate(s):
                  !s.passedPredicate?"entry predicate returned false":!s.selected?"selected definition or roles refused":"constructor did not accept",&s.witness);
     if(submitted)return Trial::Started;
@@ -380,22 +397,57 @@ inline bystander::MoveReference rescueReference;
 inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
     const auto prior=live.grab;
     const bool hostMode=r97_melee::playerDodges.SupportsHostRescue(runtimeScope);
-    if(hostMode&&!link.host)return;
+    const bool peerWitness=hostMode&&r97_melee::playerDodges.SupportsGuestHold(runtimeScope);
+    if(hostMode&&!link.host){
+        if(!peerWitness)return;
+        live=ObserveGrab(api.context,link,true,true);
+        if(live.grab){
+            const auto enemy=pd::StageController(live.cast.actor[2],live.cast.body[2]);
+            live.grab.token=enemy && GrabRoles(live.cast,*enemy)
+                ? HoldGenerations(live.action.generation,enemy->generation) : 0;
+        }
+        if(live.grab&&(prior!=live.grab||now-lastOffer>=50)){
+            const auto available=CastFamilies(api,live.grab,live.cast,AllFamilies);
+            channel.Publish(runtimeScope,now,{live.grab,0},Step::Offer,{},false,Family::Knife,ClipDecision{available});
+            lastOffer=now;
+        }else if(prior&&!live.grab){
+            channel.Publish(runtimeScope,now,{prior,0},Step::Offer,{},false,Family::Knife,ClipDecision{0});
+        }
+        return;
+    }
     const bool localFirst=!hostMode||!prior||prior.victimHost;
     live=ObserveGrab(api.context,link,localFirst,hostMode);
     if(hostMode&&!live.grab)live=ObserveGrab(api.context,link,!localFirst,true);
+    unsigned guestFamilies=AllFamilies;
+    if(!live.grab && peerWitness && link.host){
+        const auto witness=channel.Latest(runtimeScope,0);
+        if(witness.step==Step::Offer && !witness.hostDecision && !witness.id.grab.victimHost &&
+           witness.decision && witness.decision->families && witness.Fresh(now,OfferLife)){
+            Live candidate{};
+            candidate.grab=witness.id.grab;
+            candidate.localVictim=false;
+            candidate.guestWitness=true;
+            candidate.cast=ResolveCast(api.context,link,candidate.grab.target,false);
+            if(SignedGuestHold(candidate,witness,now,candidate.episode)){
+                live=candidate;
+                guestFamilies=witness.decision->families;
+            }
+        }
+    }
     if(!live.grab)lifetime.sharedLastFrame=false;
     if(live.grab&&(prior!=live.grab||now-lastOffer>=50)){
         std::optional<ClipDecision> available;
         if(r97_melee::playerDodges.SupportsRescueReadiness(runtimeScope))
-            available=ClipDecision{CastFamilies(api,live.grab,live.cast,AllFamilies)};
+            available=ClipDecision{CastFamilies(api,live.grab,live.cast,guestFamilies)};
         std::optional<RescuePress> hold;
         if(hostMode){
             hold=RescuePress{{live.episode?live.episode:live.grab.token,live.cast.actor[2].handle.generation}};
             if(r97_melee::playerDodges.SupportsRescueApproach(runtimeScope))hold->assist=Assist::Admitted;
         }
         channel.Publish(runtimeScope,now,{live.grab,0},Step::Offer,{},false,Family::Knife,available,{},hold);lastOffer=now;
-        if(prior!=live.grab)journal.Note("grab owner bound",runtimeScope,{live.grab,0},live.action.name,live.cast.Ids(),live.cast.Gens());
+        if(prior!=live.grab)journal.Note(live.guestWitness?"host bound signed guest struggle":"grab owner bound",
+                                        runtimeScope,{live.grab,0},live.guestWitness?live.episode:live.action.name,
+                                        live.cast.Ids(),live.cast.Gens());
     }else if(prior&&!live.grab)channel.Clear(runtimeScope,0);
     const auto remoteRequest=channel.Latest(runtimeScope,1);
     const auto localRequest=channel.Published(runtimeScope,1);

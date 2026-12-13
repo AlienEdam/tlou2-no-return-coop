@@ -15,6 +15,7 @@ struct Selection {
     void* fiber{};
     void* selected{};
     Id passedPredicate{},accepted{};
+    Id returnedDefinition{},returnedPredicate{};
     bool entered{},committing{};
     const void* binding{};
     bool (*current)(const void*){};
@@ -228,13 +229,16 @@ inline Id* __fastcall EvaluateFit(Id* out,Id fn,unsigned count,const Id* args){
 inline bool Selected(Selection& s,void* out){
     Id def{},name{},module{},list{},array{},predicate{},track{},clip{};unsigned count{};
     std::array<mem::Handle,4> slots{};
-    if(!out||!s.passedPredicate||!mem::Read(reinterpret_cast<Id>(out),def)||!mem::Read(def,name)||
+    if(!out||!s.args||!mem::Read(reinterpret_cast<Id>(out),def)||!mem::Read(def,name)||
        name!=s.attempt.grab.Stock(s.family).entry||!mem::Read(def+8,module)||module!=Symbol("buddy-melee-struggle-saves")||
        !mem::Read(def+0x80,list)||!mem::Read(list,count)||count!=1||!mem::Read(list+8,array)||
-       !mem::Read(array,predicate)||predicate!=s.passedPredicate||!mem::Read(def+0x68,track)||
+       !mem::Read(array,predicate)||
+       !StockSelectedPredicate(s.witness.found,s.args[4]==1,predicate,s.predicateSeen,s.passedPredicate)||
+       (s.selected&&(s.returnedDefinition!=def||s.returnedPredicate!=predicate))||!mem::Read(def+0x68,track)||
        !mem::Read(track+0x20,clip)||clip!=s.attempt.grab.Stock(s.family).intro||
        !mem::Read(reinterpret_cast<Id>(out)+8,slots)||!SameActor(slots[0],s.handles[0])||!SameActor(slots[1],s.handles[2])||
        slots[2].slot||slots[2].generation||slots[3].slot||slots[3].generation||!s.current||!s.current(s.binding))return false;
+    s.returnedDefinition=def;s.returnedPredicate=predicate;
     return true;
 }
 inline void (*observePhysicalCommit)(void*,Id){};

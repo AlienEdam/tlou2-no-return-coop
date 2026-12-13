@@ -23,10 +23,10 @@ struct Key {
     }
 };
 // Exactly one outcome for each partner draw entering the TW receiver ladder.
-enum class Fresh { NoSample, OtherFailure, BlendDestination, Modifier, Output, Inventory, Feather, InvalidList, NoBody, Accepted, Count };
+enum class Fresh { NoSample, OtherFailure, BlendDestination, Modifier, Output, Inventory, Feather, InvalidList, NoBody, Accepted, MeleeStream, Count };
 inline constexpr const char* FreshNames[]{"no stable sample","other translation failure","ambiguous blend destination",
     "required modifier input missing","output slot missing","inventory bank missing","feather destination unavailable",
-    "copied list invalid","no contributing body track","accepted sample"};
+    "copied list invalid","no contributing body track","accepted sample","numbered melee overlay missing"};
 static_assert(std::size(FreshNames)==static_cast<unsigned>(Fresh::Count));
 struct Search {
     unsigned char searched{}, unmatchedType{}, returned{};

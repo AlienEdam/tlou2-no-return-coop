@@ -701,7 +701,7 @@ uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_
         (newEmitter || rep.fxGeneration != fresh->generation || rep.fxSampleMs != fresh->sendMs);
     PoseEffectWeights effects;
     int effectEnd = 0;
-    std::bitset<kMaxPoseSlots> missing;
+    std::bitset<kMaxPoseSlots> missing, numberedBody;
     // A missing input may feed a modifier or an overlay without owning the final body.
     // Keep the slot unavailable until a real producer replaces it.
     const bool partial = recovery && misses && standalone::finisher_presentation::noEmptyPose;
@@ -729,7 +729,15 @@ uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_
                         poseUnavailable = true; return 0;
                     }
                     if (!missing[a]) {
-                        oi += standalone::tw_player_pose::KeepBlendBase(in + i, out + oi);
+                        // Dropping a numbered melee overlay can publish a reference upper body.
+                        // Refuse before the TW command list or interpolation cache is published.
+                        const auto copied=standalone::tw_player_pose::KeepBlendBase(in+i,out+oi,numberedBody[b]);
+                        if (!copied) {
+                            rejection(pc::Fresh::MeleeStream,origin[b]);
+                            poseUnavailable=true;
+                            return 0;
+                        }
+                        oi += copied;
                         if (fresh && origin[b]) origin[b]->overlayCopied = true;
                         origin[dest] = nullptr;
                         copiedBase = true;
@@ -737,10 +745,12 @@ uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_
                         i += sz;
                         continue;
                     }
+                    numberedBody[dest] = numberedBody[a] || (missing[b] && numberedBody[b] && std::bit_cast<float>(in[i + 5]) > 0.f);
                     origin[dest] = origin[a];
                     missing.set(dest);
                 } // A healthy in-place blend writes one of its two healthy inputs.
             } else if (op == OP_0F) {
+                numberedBody[in[i + 2]] = bool(numberedBody[in[i + 1]]);
                 origin[in[i + 2]] = origin[in[i + 1]];
                 missing[in[i + 2]] = bool(missing[in[i + 1]]);
             } else if (op == OP_EMPTY || op == OP_MIRROR) {
@@ -790,6 +800,7 @@ uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_
             const char* lookupReason="legacy lookup miss";
             const bool facial = tw_anim_host::FaceClip(rep.npcObj, Rd<uintptr_t>(ctx), table, nameId, srcSkelId, phase, p, effectlessFaceChunk,lookupReason);
             origin[in[i + 4]] = nullptr;
+            numberedBody.reset(in[i + 4]);
             if (!facial) {
                 p = standalone::backpack_clips::ResolveBody(nameId, srcSkelId, LookupAnimExact(srcSkelId, nameId),
                     [&]{return LookupAnimPtr(table,nameId);}, [](uintptr_t asset,uint64_t name,uint32_t source){
@@ -806,7 +817,9 @@ uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_
                                          standalone::partner_clips::Route::Body,true);
                 }
                 if(!p && standalone::partner_packages::enabled){
-                    p=tw_anim_host::StreamedBody(rep.npcObj,ac,Rd<uintptr_t>(ctx),nameId,srcSkelId);
+                    bool identified=false;
+                    p=tw_anim_host::StreamedBody(rep.npcObj,ac,Rd<uintptr_t>(ctx),nameId,srcSkelId,identified);
+                    numberedBody[in[i + 4]]=identified && !p;
                     effectlessFaceChunk=p!=0; // Archive fallback supplies pose only; preserve observer effect ownership.
                 }
                 if(!p && misses)origin[in[i + 4]]=misses->Missing(nameId,srcSkelId,Rd<uint32_t>(Rd<uintptr_t>(ctx)+SKEL_SKELID),
