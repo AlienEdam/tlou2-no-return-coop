@@ -9,7 +9,7 @@ inline std::int64_t OrdinaryTime(Id,Id){return Last;}
 inline Id MatchedTime(std::uintptr_t,Id,unsigned){return requested;}
 inline Id sourceObserved{},renderFrame{};
 inline ar::HoldEvidence lastHold{};
-inline void Observe(unsigned,std::uintptr_t,Id,unsigned,std::int64_t time,bool,std::int64_t source,ar::HoldEvidence evidence){
+inline void Observe(unsigned,std::uintptr_t,Id,unsigned,std::int64_t time,bool,std::int64_t source,ar::HoldEvidence evidence,const std::uint32_t*,unsigned){
     observed=time;sourceObserved=source;lastHold=evidence;
 }
 

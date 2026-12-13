@@ -269,6 +269,7 @@ inline unsigned NativeTerminal(const clips::Script& game,const nr_enemy::Link& l
         }
         terminal.finalDraws.Observe(i,frame,*phase);
     }
+    if(!escape&&(verified&2u))RememberHostVictim(link,scope,now,s,p,finisher_presentation::ShownBy::SignedRole);
     if(escape&&verified==3u&&terminal.verifiedWire!=f.sequence){terminal.verifiedWire=f.sequence;++escapeBothReadBack;}
     if(terminal.retired==3u){terminalDraw.store({});terminal.ending.reset();}
     else terminalDraw.store(std::make_shared<const TerminalDraw>(d));

@@ -116,8 +116,12 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
             }
         }
     }
+    const bool incomingHostDeath=!initial.host&&ordinary&&infected&&row.peerKilled&&!row.peerAlive;
+    const auto shownHostKill=[&](hits::BlowCause cause){
+        return fp::ledger.ForHostKill(row.slot,presentationKey,cause,incomingHostDeath);
+    };
     fp::Entry copied{};
-    if(fp::ownsDeath&&infected&&ordinary&&target.Same()){
+    if((incomingHostDeath||fp::ownsDeath)&&infected&&ordinary&&target.Same()){
         hits::Blow contact{};std::uint64_t contactSerial{};
         {
             std::lock_guard guard(lethal_contacts::lock);
@@ -132,8 +136,8 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
         }
         fp::ledger.Track(presentationKey,contactSerial,0,contact.cause,GetTickCount64());
         if(fp::Melee(contact.cause)){
-            copied=fp::ledger.ForDeath(presentationKey,0,contact.cause);
-            if(copied.wire){
+            if(fp::ownsDeath)copied=fp::ledger.ForDeath(presentationKey,0,contact.cause);
+            if(copied.wire||shownHostKill(contact.cause)!=fp::ShownBy::None){
                 fp::ledger.Track(presentationKey,contactSerial,copied.wire,contact.cause,GetTickCount64());
                 float hp=-1;std::uintptr_t component{};
                 if(!guest_combat::ReadHealth(base,subject,subjectBody,target.component,component,hp))hp=-1;
@@ -143,11 +147,18 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
                         worldActive&&native_join::shared.actorAllowed&&!native_join::practiceProfile&&
                         peer_death_damage::Resolve(base,id)==target.body&&target.Same()&&peer_death_damage::Supported(base,target)&&
                         current(false,subject.handle.generation);
-                    return PlayingVictimOwnsDeath(context,target,copied,contactSerial,hp,bound,GetTickCount64());
+                    const bool hostMeleeDeath=!initial.host&&row.peerKilled&&!row.peerAlive;
+                    if(shownHostKill(contact.cause)!=fp::ShownBy::None){
+                        const bool ready=bound&&hp>0&&guest_combat::originalHealth&&
+                            FinisherPhysical(target)==terminal_finisher::Physical::Released;
+                        return VictimDeathPlan{!ready,ready};
+                    }
+                    if(copied.wire)return PlayingVictimOwnsDeath(context,target,copied,contactSerial,hp,bound,GetTickCount64(),0,hostMeleeDeath);
+                    return VictimDeathPlan{};
                 };
                 // A relocated retail actor can retain the exact signed victim action.
                 // Rebind only while the original partner roles and clip still read back.
-                if(verifiedBody&&verifiedBody==subjectBody&&hp>0&&contactSerial&&
+                if(copied.wire&&verifiedBody&&verifiedBody==subjectBody&&hp>0&&contactSerial&&
                    ej::MovedDeathBinding(copied.clip.body,copied.clip.slot,copied.clip.component,
                                          subjectBody,subject.handle.slot,target.component)&&
                    target.Same()&&current(false,subject.handle.generation)){
@@ -159,7 +170,9 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
                 }
                 auto plan=check();
                 if(plan.waiting){ej::DeathAttempt waiting{};waiting.held=true;waiting.recheckBeforeDamage=true;return waiting;}
-                if(plan.debit&&current(true,subject.handle.generation)){
+                if(plan.debit){
+                    ej::DeathAttempt retry{};retry.held=true;retry.recheckBeforeDamage=true;
+                    if(!current(true,subject.handle.generation))return retry;
                     using P=hits::ShotPrecondition;
                     if(verifiedBody==subjectBody)lethal_contacts::CheckDeathBinding(row.slot,blowKey,verifiedBody);
                     const auto claim=lethal_contacts::ClaimShot(row.slot,blowKey,contactSerial,[&]{
@@ -171,6 +184,7 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
                     if(claim==P::None){
                         ej::DeathAttempt settled{};settled.issued=true;
                         const bool zero=DebitFinisher(target,copied,contactSerial,hp,plan.phase,settled.damage);
+                        if(zero)fp::ledger.QuietSettlement(presentationKey,shownHostKill(contact.cause));
                         if(!zero&&
                            lethal_contacts::ReleaseUnconfirmedDebit(row.slot,blowKey,contactSerial)){
                             current(false,subject.handle.generation,false,true);
@@ -178,6 +192,8 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
                         }
                         return settled;
                     }
+                    // A concurrent change invalidated the debit. Sample again before choosing a reaction.
+                    return retry;
                 }
             }
         }
@@ -227,6 +243,11 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
                     if(check(clips,seat)){
                         const auto phase=bystander::clips::Script{base,context}.CurrentPhase(subject.id,clips[1]);
                         if(!check(again,confirmedSeat)||clips!=again||seat!=confirmedSeat)return {};
+                        if(incomingHostDeath&&seat==2&&phase&&bound()&&fp::visibleVictim&&fp::visibleVictim(subjectBody)){
+                            tw_movement::Locator drawn{};
+                            if(animation::TraceSkeleton(subjectBody,drawn)&&bound())
+                                fp::ledger.Presented(row.slot,presentationKey,GetTickCount64(),fp::ShownBy::SignedRole);
+                        }
                         observed->terminalSeat=seat;
                         observed->terminalVictim=true;
                         observed->victimFinished=phase&&*phase>=1.f;
@@ -326,6 +347,7 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
         if(!ej::NeedsRelease(again.state)||again.action!=action||!current(false)){
             observationChanged=true;return false;
         }
+        if(shownHostKill(blow.cause)!=fp::ShownBy::None){observationChanged=true;return false;}
         const bool cancelled=victim_roots::AbortExact(subject,subjectBody,{action.instance,action.move,{},action.actionGeneration});
         if(!cancelled)book.DeathSample(row,ej::DeathGate::CancelRefused,GetTickCount64(),subject.handle.generation);
         return cancelled;
@@ -366,12 +388,18 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
         },[&]{
             if constexpr(requires{current(false,subject.handle.generation,false,true);})
                 current(false,subject.handle.generation,false,true);
-        },[&]{return lethal_contacts::Claim(row.slot,blowKey);},blowKey);
+        },[&]{
+            // A final rendered pose can arrive between the script checks and the claim.
+            const auto claim=[&]{return lethal_contacts::Claim(row.slot,blowKey);};
+            if(!incomingHostDeath||!fp::Melee(blow.cause))return claim();
+            if(fp::ledger.ClaimUnshown(row.slot,presentationKey,claim))return true;
+            observationChanged=true;return false;
+        },blowKey);
         if(!issued)book.DeathSample(row,ej::DeathGate::StockNotIssued,GetTickCount64(),subject.handle.generation);
         return issued;
     },current);
     result.recheckBeforeDamage=infected&&!result.issued&&(result.recheckBeforeDamage||observationChanged);
-    if(result.issued&&fp::ownsDeath&&ordinary&&infected)fp::ledger.Track(presentationKey,0,copied.wire,blow.cause,GetTickCount64(),true);
+    if(result.issued&&(incomingHostDeath||fp::ownsDeath)&&ordinary&&infected)fp::ledger.Track(presentationKey,0,copied.wire,blow.cause,GetTickCount64(),true);
     if(result.issued&&copied.wire)fp::ledger.Issued(copied.key,copied.wire);
     result.damage=damage;
     if(melee_trace::memory.load()&&(result.issued||result.released.instance))

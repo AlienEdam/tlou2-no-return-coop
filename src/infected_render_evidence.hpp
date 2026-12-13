@@ -18,7 +18,7 @@ struct Frame {
     const char* disposition="no arrival";
     const char* writer=nullptr;
     std::array<float,3> finalWrite{};
-    Mark stored{},drawn{};
+    Mark stored{},drawn{};bool terminalOutput{},coreWritten{},terminalCore{};
     infected_pose_recovery::HoldEvidence holdEvidence{};
 };
 struct Entry {
@@ -65,9 +65,9 @@ public:
         });
     }
     void Job(Key k,Id frame,Id guest,Id peer,unsigned gen,unsigned seq,Id clock,bool held,Id sourceClock=0,
-             infected_pose_recovery::HoldEvidence evidence={}){
+             infected_pose_recovery::HoldEvidence evidence={},bool terminalOutput=false){
         Note(k,frame,guest,peer,gen,[&](Entry& e,Frame& f){
-            f.holdEvidence=evidence;
+            f.terminalOutput=terminalOutput;f.holdEvidence=evidence;
             if(held)f.holdEvidence.bracket={};
             ++f.jobs;f.clock=clock;f.sourceClock=sourceClock;f.drawn={seq,0,0};
             if(!seq){++f.stockJobs;return;}
@@ -76,6 +76,9 @@ public:
                 f.drawn=m.value;break;
             }
         });
+    }
+    void Core(Key k,Id frame,Id guest,Id peer,unsigned gen,bool hostDeathPose){
+        Note(k,frame,guest,peer,gen,[&](Entry&,Frame& f){f.coreWritten=true;f.terminalCore=hostDeathPose;});
     }
     void Writer(Key k,Id frame,Id guest,Id peer,unsigned gen,const char* name,const std::array<float,3>& point){
         Note(k,frame,guest,peer,gen,[&](Entry&,Frame& f){f.writer=name;f.finalWrite=point;});

@@ -113,7 +113,7 @@ struct TwinReceiver {
 inline std::array<TwinReceiver,Slots> twinReceivers{};
 using HoldEvidence=standalone::infected_pose_recovery::HoldEvidence;
 using HoldReason=standalone::infected_pose_recovery::HoldReason;
-using OrdinaryDraw=void(*)(unsigned,std::uintptr_t,std::uint64_t,std::uint32_t,std::int64_t,bool,std::int64_t,HoldEvidence);
+using OrdinaryDraw=void(*)(unsigned,std::uintptr_t,std::uint64_t,std::uint32_t,std::int64_t,bool,std::int64_t,HoldEvidence,const std::uint32_t*,unsigned);
 inline std::atomic<OrdinaryDraw> ordinaryDraw{};
 inline human::Rig JobRig(std::uintptr_t ctx){
     std::uintptr_t skeleton{},hierarchy{};
@@ -977,7 +977,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             if(blend.newer.sequence)layerTrace->expected={}; // The two endpoint weights belong to the composed job.
         }
         if(guardedTwin||(humanCopy&&matchedTime)){if(const auto note=ordinaryDraw.load())note(slot,copyAddress,binding,pick.sequence,shownTime,hold||mix==Mix::Hold,displayTime,
-            mix==Mix::Hold&&!hold?HoldEvidence{HoldReason::GapPose}:holdEvidence);}
+            mix==Mix::Hold&&!hold?HoldEvidence{HoldReason::GapPose}:holdEvidence,words,o);}
         ++counters.frames;if(epoch)++humanFrames;drawnAt[slot].store(nowMs,std::memory_order_relaxed);Note(slot,true);
         if(epoch)humanDrawEpoch[slot].store(epoch,std::memory_order_release);
         if(player&&pick.receipt&&!continuing&&mix!=Mix::Recover&&mix!=Mix::Hold){drawResource.store(skel,std::memory_order_relaxed);drawBoot.store(pick.spawner,std::memory_order_relaxed);drawJobAt.store(nowMs,std::memory_order_relaxed);

@@ -5,6 +5,8 @@
 #include "host_motion.hpp"
 #include "host_motion_timing_api.hpp"
 #include "infected_render_evidence.hpp"
+#include "terminal_tracks.hpp"
+#include "player_draw_evidence.hpp"
 #include "pair_clock.hpp"
 #include "pair_alignment.hpp"
 #include "local_observation_time.hpp"
@@ -401,14 +403,22 @@ void RejectEpisode(std::uint64_t scope,std::uint64_t episode){
 }
 void EnableDeathPresentation(std::uintptr_t base,bool ordinary){
     lifeBase=base;
-    nr_replay::ordinaryDraw.store(+[](unsigned i,std::uintptr_t actor,std::uint64_t epoch,std::uint32_t seq,std::int64_t time,bool held,std::int64_t sourceTime,nr_replay::HoldEvidence evidence){
+    nr_replay::ordinaryDraw.store(+[](unsigned i,std::uintptr_t actor,std::uint64_t epoch,std::uint32_t seq,std::int64_t time,bool held,std::int64_t sourceTime,nr_replay::HoldEvidence evidence,const std::uint32_t* words,unsigned count){
         const auto& v=visible[i];
         if(v.epoch.load()==epoch&&(v.ordinaryVictim||v.ordinaryHuman)){
             const auto frame=ordinary_transition::Frame();
             if(seq&&time>0)if(const auto shown=host_timing::drawStamp.load(std::memory_order_relaxed))
                 shown(v.scope,v.spawner,v.occurrence,v.id,v.peer,v.generation,frame,static_cast<std::uint32_t>(time));
             if(v.ordinaryHuman)return;
-            infected_render::journal.Job({v.scope,v.spawner,v.occurrence},frame,v.id,v.peer,v.generation,seq,time,held,sourceTime,evidence);
+            // Inspect the resolved output slot. A missing or zero-weight terminal
+            // layer in the incoming list cannot establish that the guest showed it.
+            const auto output=player_draw::OutputLayer(std::span{words,count},[](std::uint64_t asset){
+                std::uint64_t symbol{};
+                if(!native_join::native::Read(asset+0x18,symbol))return player_draw::Fact::Unknown;
+                return terminal_tracks::VictimClip(symbol)?player_draw::Fact::Yes:player_draw::Fact::No;
+            },true);
+            infected_render::journal.Job({v.scope,v.spawner,v.occurrence},frame,v.id,v.peer,v.generation,
+                seq,time,held,sourceTime,evidence,output==player_draw::Fact::Yes);
             ordinary_transition::journal.Job(v.scope,actor,v.id,v.generation,frame,epoch,seq,time,held?"held pose":"host command");
         }
     });

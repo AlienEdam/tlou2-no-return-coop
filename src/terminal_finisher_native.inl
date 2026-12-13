@@ -99,7 +99,7 @@ struct VictimDeathPlan {bool waiting{},debit{};float phase{-1};};
 template<class Released,class Check,class Phase,class Stable>
 inline VictimDeathPlan PlanVictimDeath(const peer_death_damage::Target& target,
         const finisher_presentation::Entry& e,std::uint64_t hit,float hp,bool bound,std::uint64_t now,
-        Released released,Check check,Phase readPhase,Stable stable,std::uint64_t signedWire=0){
+        Released released,Check check,Phase readPhase,Stable stable,std::uint64_t signedWire=0,bool hostMeleeDeath=false){
     namespace fp=finisher_presentation;
     if(!fp::ownsDeath||!e.wire||(signedWire&&signedWire!=e.wire)||e.fallback||e.issued||!hit||(e.hit&&hit!=e.hit))return {};
     if(!e.clip.action){
@@ -123,6 +123,14 @@ inline VictimDeathPlan PlanVictimDeath(const peer_death_damage::Target& target,
         why=check(action);
         const bool empty=why&&std::string_view(why)=="victim current action empty";
         const bool retired=empty&&e.lethalMarker&&fp::ledger.RetiredMarkerCurrent(e,signedWire,hit);
+        // This hit already waited on this exact victim role at a measured phase. Once
+        // stock releases the role, settle the host kill without starting a new attack.
+        const bool heldHostKill=why&&hostMeleeDeath&&e.hold&&e.hit==hit&&now>=e.hold&&
+            now>=e.clip.started&&now-e.clip.started<e.clip.length+250&&
+            e.bindingRoute!=fp::BindingRoute::None&&guest_combat::originalHealth&&fp::ledger.HeldDeathCurrent(e,hit);
+        if(heldHostKill&&empty&&stable(action)&&target.Same())return {false,true};
+        if(heldHostKill&&why&&std::string_view(why)=="fourth role occupied"&&
+           e.clip.SameStage(action)&&stable(action))return {true};
         if(!why||empty){
             if(now<e.clip.started)why="clip clock precedes start";
             else if(retired&&(e.lethalMarker<e.clip.started||now<e.lethalMarker))why="invalid lethal marker time";
@@ -151,7 +159,7 @@ inline VictimDeathPlan PlanVictimDeath(const peer_death_damage::Target& target,
     return {};
 }
 inline VictimDeathPlan PlayingVictimOwnsDeath(void* context,const peer_death_damage::Target& target,
-        const finisher_presentation::Entry& e,std::uint64_t hit,float hp,bool bound,std::uint64_t now,std::uint64_t signedWire=0){
+        const finisher_presentation::Entry& e,std::uint64_t hit,float hp,bool bound,std::uint64_t now,std::uint64_t signedWire=0,bool hostMeleeDeath=false){
     return PlanVictimDeath(target,e,hit,hp,bound,now,
         [&]{return FinisherPhysical(target)==terminal_finisher::Physical::Released;},
         [&](auto& action){
@@ -160,7 +168,7 @@ inline VictimDeathPlan PlayingVictimOwnsDeath(void* context,const peer_death_dam
             return why;
         },
         [&]{return bystander::clips::Script{base,context}.CurrentPhase(target.actor.id,e.clip.clip);},
-        [&](const auto& action){victim_roots::Action again{};return victim_roots::ReadCurrent(target.actor,target.body,again)&&again==action;},signedWire);
+        [&](const auto& action){victim_roots::Action again{};return victim_roots::ReadCurrent(target.actor,target.body,again)&&again==action;},signedWire,hostMeleeDeath);
 }
 // The signed kill and the local lethal marker or completed role agree. Reproduce just the stock health
 // call with the victim role still attached. Both callers hold the same one-shot claim as stock.

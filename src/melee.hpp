@@ -483,11 +483,11 @@ class Messages {
     static constexpr unsigned HostReactionCapability=22,GrabRootsCapability=23,PlayerLayerCapability=24,TerminalRolesCapability=25;
     bool advertisedPlayerLayer_{},advertisedTerminalRoles_{},advertisedRescue_{},peerRescue_{};
     // Independent of the cumulative catalogue. Concurrent features may negotiate separately.
-    static constexpr unsigned RescueCapability=0x73,RescueFamiliesCapability=0x74,RescueReadinessCapability=0x75,ChainPlacementCapability=0xa9,LethalContactCapability=0xb6,EscapeRootsCapability=0xb7,ReferenceRequest=0xb8,TerminalFinisherCapability=0xb9,NpcLaunchCapability=0xba,HitVisualCapability=0xbb,HostRescueCapability=0xbc,HitCandidateCapability=0xbd;
+    static constexpr unsigned RescueCapability=0x73,RescueFamiliesCapability=0x74,RescueReadinessCapability=0x75,ChainPlacementCapability=0xa9,LethalContactCapability=0xb6,EscapeRootsCapability=0xb7,ReferenceRequest=0xb8,TerminalFinisherCapability=0xb9,NpcLaunchCapability=0xba,HitVisualCapability=0xbb,HostRescueCapability=0xbc,HitCandidateCapability=0xbd,DeathPoseCapability=0xbe;
     static constexpr unsigned GuestHoldCapability=0xd9, RescueApproachCapability=0xd8, EngagementCapability=0xc2;
     static constexpr unsigned StagePriorityCapability=0xda,PairedContactCapability=0xe5;
     bool peerEngagement_{},peerStagePriority_{},peerPairedContact_{};
-    bool peerLethalContact_{},peerTerminalFinisher_{},peerNpcLaunch_{},peerHitVisuals_{},peerHitCandidates_{};
+    bool peerLethalContact_{},peerTerminalFinisher_{},peerNpcLaunch_{},peerHitVisuals_{},peerHitCandidates_{},peerDeathPose_{};
     bool peerWantsReference_{};
     bool advertisedChainPlacement_{},peerChainPlacement_{},advertisedEscapeRoots_{},peerEscapeRoots_{};
     bool advertisedRescueFamilies_{},peerRescueFamilies_{};
@@ -527,7 +527,7 @@ class Messages {
             advertisedRescueFamilies_=peerRescueFamilies_=false;
             peerPairedContact_=peerStagePriority_=peerGuestHold_=peerApproachAssist_=peerEngagement_=peerHostRescue_=false;
             advertisedRescueReadiness_=peerRescueReadiness_=false;
-            peerWantsReference_=advertisedChainPlacement_=peerChainPlacement_=peerLethalContact_=peerTerminalFinisher_=peerNpcLaunch_=peerHitCandidates_=peerHitVisuals_=advertisedEscapeRoots_=peerEscapeRoots_=false;
+            peerWantsReference_=advertisedChainPlacement_=peerChainPlacement_=peerLethalContact_=peerTerminalFinisher_=peerNpcLaunch_=peerHitCandidates_=peerDeathPose_=peerHitVisuals_=advertisedEscapeRoots_=peerEscapeRoots_=false;
             offeredHumanMelee_=peerHumanMelee_=peerHumanPairs_=peerHostHumanAttacks_=peerSignedStun_=peerThrownStun_=peerStockProjectile_=peerHostThrownProjectile_=false;
             offeredSwingOrigin_=peerSwingOrigin_=false;
             peerCapability_=0;hostPlaysStalkerCombos_=peerTracksStalkerBranches_=peerRunnerOpeningFrames_=peerRunnerStrikeFrames_=peerGenericFrames_=false;defenseArrival_.store(false,std::memory_order_release);
@@ -645,6 +645,9 @@ public:
     }
     bool SupportsEngagement(Id scope){
         std::lock_guard guard(lock_);return scope&&scope==scope_&&peerEngagement_;
+    }
+    bool SupportsDeathPose(Id scope){
+        std::lock_guard guard(lock_);return playerDodges_&&scope&&scope==scope_&&peerDeathPose_;
     }
     bool SupportsHitCandidates(Id scope){
         std::lock_guard guard(lock_);return scope&&scope==scope_&&peerHitVisuals_&&peerHitCandidates_;
@@ -1043,6 +1046,7 @@ public:
                 if constexpr(catalogue>=PlayerCatalogue::IncludeRescueReadiness)emit(RescueReadinessCapability,capability);
                 emit(ChainPlacementCapability,capability);
                 emit(LethalContactCapability,capability);
+                emit(DeathPoseCapability,capability);
                 emit(TerminalFinisherCapability,capability);
                 emit(NpcLaunchCapability,capability);
                 if(hit_visuals::available){emit(HitVisualCapability,capability);emit(HitCandidateCapability,capability);}
@@ -1165,12 +1169,13 @@ public:
         const bool pairedContactCapability=playerDodges_&&receipt==PairedContactCapability;
         const bool priorityCapability=playerDodges_&&receipt==StagePriorityCapability;
         const bool engagementCapability=playerDodges_&&receipt==EngagementCapability;
+        const bool deathPoseCapability=playerDodges_&&receipt==DeathPoseCapability;
         const bool candidateCapability=playerDodges_&&receipt==HitCandidateCapability;
         const bool visualCapability=playerDodges_&&receipt==HitVisualCapability;
         const bool launchCapability=playerDodges_&&receipt==NpcLaunchCapability;
         const bool terminalCapability=playerDodges_&&receipt==TerminalFinisherCapability;
         const bool lethalCapability=playerDodges_&&receipt==LethalContactCapability;
-        if((receipt>lastSupported&&!pairedContactCapability&&!priorityCapability&&!engagementCapability&&!rescueCapability&&!rescueFamilies&&!approachAssist&&!guestHold&&!hostRescue&&!rescueReadiness&&!chainCapability&&!lethalCapability&&!terminalCapability&&!visualCapability&&!candidateCapability&&!launchCapability&&!escapeCapability&&!referenceRequest)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
+        if((receipt>lastSupported&&!pairedContactCapability&&!priorityCapability&&!engagementCapability&&!rescueCapability&&!rescueFamilies&&!approachAssist&&!guestHold&&!hostRescue&&!rescueReadiness&&!chainCapability&&!lethalCapability&&!terminalCapability&&!visualCapability&&!deathPoseCapability&&!candidateCapability&&!launchCapability&&!escapeCapability&&!referenceRequest)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
         std::optional<Id> nativeAge;
         Move m;m.serial=r.Get(8);if(!m.serial)return true;
         if(!receipt){m.spawner=r.Get(8);m.ordinal=static_cast<std::uint16_t>(r.Get(2));const auto npc=r.Get(1);
@@ -1312,6 +1317,7 @@ public:
                 if(pairedContactCapability){peerPairedContact_=true;return true;}
                 if(priorityCapability){peerStagePriority_=true;return true;}
                 if(engagementCapability){peerEngagement_=true;return true;}
+                if(deathPoseCapability){peerDeathPose_=true;return true;}
                 if(candidateCapability){peerHitCandidates_=true;return true;}
                 if(visualCapability){peerHitVisuals_=true;return true;}
                 if(launchCapability){peerNpcLaunch_=true;return true;}

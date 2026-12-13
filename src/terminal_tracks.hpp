@@ -14,6 +14,15 @@ inline constexpr Pair pairs[] = {
 inline bool Matches(const Pair& clips){
     return std::binary_search(std::begin(pairs),std::end(pairs),clips);
 }
+inline bool VictimClip(std::uint64_t symbol){
+    static const auto victims=[]{
+        std::array<std::uint64_t,std::size(pairs)> clips{};
+        for(size_t i=0;i<clips.size();++i)clips[i]=pairs[i][1];
+        std::sort(clips.begin(),clips.end());
+        return clips;
+    }();
+    return std::binary_search(victims.begin(),victims.end(),symbol);
+}
 template<class Available>
 const char* MissingRole(const Pair& clips,Available available){
     if(!Matches(clips))return nullptr;

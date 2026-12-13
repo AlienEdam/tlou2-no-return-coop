@@ -2,6 +2,8 @@
 
 In the r467 infected session a stalker took the downed host from 1 HP to zero after the physical player's health component changed. Patient protection now follows the verified actor, generation and encounter card to its current component. Joined encounter peers can resume control after a five-second gap while stale gameplay data expires. The stuck runner died on the guest and remained at 1 HP through seven host melee contacts. Its host settlement and the eventual process exit remain open. These changes have offline coverage.
 
+In the r467 archive the guest issued a stock lethal attack on all 13 host melee kills. Five guest victims had held a signed playing role. Four more had the matching victim layer on the displayed host stream at release. r470 retains a per-life presentation receipt through release and checks it before stock damage. A signed stage refusal, locator write or death notice alone leaves the ordinary settlement in place.
+
 r463 round 2 checks the selected rescue against the helper controller when stock reports a start without a constructor receipt. Failed selections relinquish only their own synchronization permission. The authored fists save removes its active fact when stock removes the helper. The r461 recording brackets the fact reads but cannot identify its writer. Paired rescue playback remains unverified.
 
 In the r461 infected run, the guest submitted the earlier command on 1,676 running draws whose target was inside the received bracket. Matched infected can blend different graphs in a single native job when both endpoint stores are unavailable. The guest also retains signed commands across a verified move of the same living body. The journal records the selection and upper weight. Final limb motion awaits paired validation.
