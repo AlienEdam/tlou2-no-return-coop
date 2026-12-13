@@ -73,7 +73,7 @@ struct Row {
     Key key{};Sample sample{};Witness local{},peer{};
     Id slot{},body{},at{},sent{};unsigned sends{};bool host{},poll{},superseded{},settled{};Id peerAt{};Playback playback{};
     StunSearch search{};
-    bool settledBullet{},priorSameClip{};
+    bool settledBullet{},priorSameClip{},hostStockProjectile{};
     Id peerEndAt{};
     gunshot_draw::Evidence draw{};
     unsigned impactGeneration{};
@@ -89,7 +89,7 @@ inline NativeWindow RemainingStun(const Row& r,Id now,float oneWay){
 }
 template<class ReadControl,class Request>
 void ApplyNativeStun(const Row& r,Playback& lease,Id now,float oneWay,ReadControl readControl,Request request){
-    if(lease.nativeRequested||lease.state!=Presentation::Waiting||r.priorSameClip||!r.peer.firstFrame||
+    if(r.hostStockProjectile||lease.nativeRequested||lease.state!=Presentation::Waiting||r.priorSameClip||!r.peer.firstFrame||
        now<r.at||now-r.at>WitnessLifeMs)return;
     const auto remaining=RemainingStun(r,now,oneWay);
     if(!remaining.Valid())return;
@@ -154,8 +154,9 @@ public:
         if(w.endTick)r.peerEndAt=now;
         r.peer=w;r.host=!k.hostOrigin;presenting_=true;
     }
-    void Settled(Key k,bool survivingBullet=false,unsigned impactGeneration=0){
+    void Settled(Key k,bool survivingBullet=false,unsigned impactGeneration=0,bool stockProjectile=false){
         std::lock_guard lock(mutex_);auto& r=Find(k);r.host=!k.hostOrigin;r.settled=true;
+        r.hostStockProjectile|=r.host&&stockProjectile;
         r.settledBullet|=survivingBullet;r.impactGeneration=impactGeneration;presenting_=true;
     }
     bool CanStart(const Key& k,Id symbol,unsigned generation)const{
@@ -207,7 +208,7 @@ public:
         if(!presenting_.load())return;
         std::array<unsigned,128> slots{};unsigned count{};
         {std::lock_guard lock(mutex_);for(unsigned i=0;i<rows_.size();++i){
-             auto& r=rows_[i];if(!r.Receiver()||!r.settled||(!r.settledBullet&&r.peer.firearmWitness)||((r.impactGeneration||r.peer.thrownImpact)&&!r.SignedImpact())||!r.body||!r.peer.firstTick||r.key.scope!=scope||
+             auto& r=rows_[i];if(r.hostStockProjectile||!r.Receiver()||!r.settled||(!r.settledBullet&&r.peer.firearmWitness)||((r.impactGeneration||r.peer.thrownImpact)&&!r.SignedImpact())||!r.body||!r.peer.firstTick||r.key.scope!=scope||
                  (r.playback.state>=Presentation::Ended&&!r.playback.nativeDeadline))continue;
              if(r.playback.state==Presentation::Waiting&&(!r.peerAt||now<r.peerAt||now-r.peerAt>WitnessLifeMs)){
                  r.playback.state=Presentation::Unavailable;r.playback.exit=now;continue;
@@ -319,7 +320,7 @@ public:
                    <<",\"offeredNativeAfterPeerDraw\":"<<r.playback.offeredNative
                    <<",\"nativeStunResult\":\""<<r.playback.stunReceipt.result<<"\",\"nativeRequestTick\":"<<r.playback.stunReceipt.tick
                    <<",\"nativeRequestFlags\":"<<r.playback.stunReceipt.requested.flags<<",\"nativeRequestMs\":"<<r.playback.stunReceipt.requested.milliseconds
-                   <<",\"nativeStunRequested\":"<<r.playback.nativeRequested<<",\"ownerStunFlags\":"<<r.peer.window.flags<<",\"ownerStunRemainingMs\":"<<r.peer.window.milliseconds
+                   <<",\"nativeStunRequested\":"<<r.playback.nativeRequested<<",\"hostStockProjectile\":"<<r.hostStockProjectile<<",\"ownerStunFlags\":"<<r.peer.window.flags<<",\"ownerStunRemainingMs\":"<<r.peer.window.milliseconds
                    <<",\"observerDraw\":";
                 r.draw.Json(out);
             }

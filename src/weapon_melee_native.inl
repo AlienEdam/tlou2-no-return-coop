@@ -125,7 +125,7 @@ inline bool MeasuredResponse(ProtectedCopies& owners,hits::Channel& stream,hits:
     if(!player.id||target.id==player.id||!copy.hostId)return false;
     auto* parent=effectiveContact.Get();
     BulletObservation observation;
-    if(cause==hits::Cause::MeasuredBullet)observation=ReadNpcBullet(event);
+    if(cause==hits::Cause::MeasuredBullet)observation=ReadNpcBullet(event,captureStockProjectile.load(std::memory_order_relaxed));
     std::optional<std::array<float,4>> point=observation.point;
     if(cause==hits::Cause::MeasuredMelee){hits::MeleeImpact impact{};float amount{};
         if(ReadWeaponMelee(event,amount,impact))point=impact.worldPoint;}
@@ -171,7 +171,7 @@ inline bool AttachGuestBullet(ProtectedCopies& owners,hits::Channel& stream,hits
     const auto serial=parent&&parent->scope==scope&&parent->bulletEvent==event&&parent->local==local&&
         parent->copy.key==copy.key&&parent->component==hp?parent->bulletSerial:0;
     const bool attached=stream.AttachBullet(scope,copy.Target(),BulletOwner(copy,local),amount,shot,now,serial);
-    if(attached&&serial&&shot.world){parent->responseZone=shot.world->zone;parent->response=ReadNpcBullet(event);parent->MeasureImpact(shot.world->point);}
+    if(attached&&serial&&shot.world){parent->responseZone=shot.world->zone;parent->response=ReadNpcBullet(event,captureStockProjectile.load(std::memory_order_relaxed));parent->MeasureImpact(shot.world->point);}
     return attached;
 }
 // A constructor claim that lost combat binding is still an ordinary NPC on P2.
@@ -349,6 +349,22 @@ inline void DestroyWeapon(WeaponMeleeMethods::Destroy destroy,WeaponAttack& atta
     __try{destroy(attack.data.data());}
     __except(NR_FREEZE_FILTER(198, r15_context::NativeException(GetExceptionCode()))){++nativeFaults;}
 }
+// Construct the same projectile specialization used by physical stock hits.
+inline bool FillProjectile(WeaponAttack& attack,std::uintptr_t base,native::Handle source,
+                           std::uintptr_t victim,const hits::ProjectileContact& contact,float amount){
+    const auto shooter=native::Resolve(source);
+    std::array<std::uint8_t,0x50> from{},to{};
+    if(!contact.Valid()||!shooter||!victim||!native::Read(shooter+0x100,from)||!native::Read(victim+0x100,to)||
+       attack.Get<std::uintptr_t>(0)!=base+AttackBaseTable||attack.Get<unsigned>(0x18)!=0)return false;
+    attack.Put(0,base+HitEvent);attack.Put(8,source.slot);attack.Put(0x10,source.generation);
+    attack.Put(0x20,contact.item);attack.Put(0x40,amount);
+    attack.Put(0x44,unsigned(contact.points));attack.Put(0x48,unsigned(contact.joint!=0));
+    attack.Put(0x50,contact.joint);attack.Put(0x110,contact.point);attack.Put(0x120,contact.ray);
+    if(contact.points)attack.Put(0x150,contact.pointDamage);
+    attack.Put(0x8e0,to);attack.Put(0x950,from);
+    attack.Put(0x9a0,contact.kind);attack.Put(0x9a8,contact.item);attack.Put(0x9b4,contact.headshot);
+    return true;
+}
 inline bool DebitWeapon(WeaponMeleeMethods::Debit debit,void* victim,float amount){
     __try{debit(victim,amount,0,1,0);return true;}
     __except(NR_FREEZE_FILTER(199, r15_context::NativeException(GetExceptionCode()))){++nativeFaults;return false;}
@@ -375,7 +391,7 @@ struct ReactionDebit {
         ++frame->receipt->reactionDebitsBlocked;return true;
     }
 };
-inline bool RespondWeapon(NpcResponse respond,void* victim,WeaponAttack& attack,hits::MeleeApplication& outcome,bool reactionOnly=false){
+inline bool RespondWeapon(NpcResponse respond,void* victim,WeaponAttack& attack,hits::MeleeApplication& outcome,bool reactionOnly=false,Dispatch projectile=nullptr){
     alignas(16) std::array<std::uint8_t,0x620> result{};
     constexpr int empty=-1;
     for(unsigned i=0;i<32;++i)std::memcpy(result.data()+0x10+0x30*i,&empty,sizeof(empty));
@@ -385,10 +401,29 @@ inline bool RespondWeapon(NpcResponse respond,void* victim,WeaponAttack& attack,
     auto* priorOrigin=reactionSource.Set(&origin);
     auto* prior=ReactionDebit::active;ReactionDebit::active=&frame;
     __try{
-        __try{respond(victim,attack.data.data(),result.data(),1,1);return true;}
+        __try{
+            if(projectile)projectile(attack.data.data(),victim);
+            else respond(victim,attack.data.data(),result.data(),1,1);
+            return true;
+        }
         __finally{ReactionDebit::active=prior;reactionSource.Set(priorOrigin);}
     }
     __except(NR_FREEZE_FILTER(200, r15_context::NativeException(GetExceptionCode()))){++nativeFaults;return false;}
+}
+template<class Current>
+bool ApplyThrownProjectile(std::uintptr_t base,const hits::Event& hit,native::Handle seat,std::uintptr_t body,
+                           const WeaponMeleeMethods& methods,Dispatch dispatch,Current current,clicker_reaction::Sample& sample){
+    if(!methods||!dispatch||!hits::Valid(hit)||hit.cause!=hits::Cause::ThrownImpact||!hit.bullet.contact.item||!current())return false;
+    WeaponAttack attack{};
+    if(!ConstructWeapon(methods.init,attack,0))return false;
+    struct Cleanup {WeaponAttack& attack;WeaponMeleeMethods::Destroy destroy;~Cleanup(){DestroyWeapon(destroy,attack);}} cleanup{attack,methods.destroy};
+    if(!FillProjectile(attack,base,seat,body,hit.bullet.contact,0.f)||!current())return false;
+    hits::MeleeApplication receipt{};
+    sample.body=body;sample.fiber=reinterpret_cast<std::uintptr_t>(GetCurrentFiber());
+    auto* previous=clicker_reaction::observing.Set(&sample);
+    const bool returned=RespondWeapon(methods.respond,reinterpret_cast<void*>(body),attack,receipt,true,dispatch);
+    clicker_reaction::observing.Set(previous);
+    return returned;
 }
 template<class Current,class Reserve>
 bool ApplyWeaponAttack(std::uintptr_t base,const hits::Event& hit,native::Handle partner,void* victim,
@@ -420,7 +455,11 @@ bool ApplyWeaponAttack(std::uintptr_t base,const hits::Event& hit,native::Handle
     attack.Put(0x110,shot?hit.bullet.world->point:hit.melee.worldPoint);
     attack.Put(0x120,shot?hit.bullet.WorldRay():hit.melee.direction);
     attack.Put(0x9a0,shot?hit.bullet.world->kind:std::bit_cast<std::uint32_t>(hit.amount));
-    if(shot)attack.Put(0x9d0,hit.bullet.world->zone);
+    if(shot){
+        if(hit.bullet.contact.item&&!FillProjectile(attack,base,partner,reinterpret_cast<std::uintptr_t>(victim),
+                                                    hit.bullet.contact,hit.amount))return false;
+        attack.Put(0x9d0,hit.bullet.world->zone);
+    }
     if(reactionOnly){
         if(!current()||!reserve())return false;
         bullet->reactionOnly=true;
@@ -437,7 +476,7 @@ bool ApplyWeaponAttack(std::uintptr_t base,const hits::Event& hit,native::Handle
             std::copy_n(bullet->responseRay.begin(),3,bullet->stockDirection.begin());
             bullet->point=bullet->stockPoint;bullet->direction=bullet->stockDirection;
         }
-        applied.responseReturned=RespondWeapon(methods.respond,victim,attack,applied,reactionOnly);
+        applied.responseReturned=RespondWeapon(methods.respond,victim,attack,applied,reactionOnly||(shot&&hit.bullet.contact.item));
     }
     return !reactionOnly||applied.responseEntered; // A started debit can only be observed from here, even if its target retired during the call.
 }
