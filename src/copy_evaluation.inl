@@ -17,7 +17,7 @@ inline Entry Begin(std::uintptr_t actor){
     if(!actor||commit::networkSetDepth||actor!=owner::passActor.load(std::memory_order_acquire)||
        !TryAcquireSRWLockShared(&commit::admissionLock))return e;
     const auto& t=owner::target;
-    if(t.actor==actor&&t.serial&&t.access.mode!=owner::RootMode::Blocked&&GetTickCount64()<=t.expires&&
+    if(t.actor==actor&&t.serial&&root_write::Current(root_write::Writer::PartnerCache,mem::Resolve(t.partner)==actor,actor)&&t.access.mode!=owner::RootMode::Blocked&&GetTickCount64()<=t.expires&&
        mem::Read(actor+0x100,e.entry)&&commit::Unparented(e.entry.parent)){
         e.actor=actor;e.generation=t.partner.generation;e.accepted={t.serial,t.frame,t.lowerSeq,t.upperSeq};
     }
@@ -32,7 +32,8 @@ inline bool Current(const Entry& e,commit::Selection& out){
 inline void End(const Entry& e,unsigned pass){
     if(!e.actor||commit::networkSetDepth)return;
     commit::Frame after{};
-    if(!mem::Read(e.actor+0x100,after))return;
+    const auto partner=mem::Seat(1);
+    if(!root_write::Current(root_write::Writer::PartnerCache,partner.generation==e.generation&&mem::Resolve(partner)==e.actor,e.actor)||!mem::Read(e.actor+0x100,after))return;
     const auto drift=commit::PassDrift(e,after,e.accepted);
     if(drift==commit::Divergence::None)return;
     // Frame publication and binding changes share renderLock. Never wait on a native job.

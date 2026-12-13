@@ -2,6 +2,8 @@
 #include <initializer_list>
 #include "types.hpp"
 #include "../../script_context.hpp"
+#include "../../root_write.hpp"
+#include "../join-run/body.hpp"
 #include <Windows.h>
 #include <atomic>
 #include <cstring>
@@ -104,6 +106,15 @@ inline bool GuardedNativeSeh(Native fn,std::uint64_t* out,std::uint64_t argc,con
 inline bool GuardedNative(Native fn,std::uint64_t* out,std::uint64_t argc,const std::uint64_t* args,void* context){
     return GuardedNativeSeh(fn,out,argc,args,context);
 }
+inline bool ValidLocator(std::uintptr_t address,standalone::root_write::Writer writer){
+    struct Frame {std::uint64_t context[2];native_join::Body parent,local;};
+    static_assert(sizeof(Frame)==0x50&&offsetof(Frame,local)==0x30);
+    Frame snapshot{};
+    return address&&Read(address,snapshot)&&standalone::root_write::Pose(writer,native_join::ValidBody(snapshot.parent)&&native_join::ValidBody(snapshot.local));
+}
+inline bool ValidPoint(const std::array<float,3>& position,standalone::root_write::Writer writer){
+    return standalone::root_write::Pose(writer,std::isfinite(position[0])&&std::isfinite(position[1])&&std::isfinite(position[2]));
+}
 class Adapter {
     std::uintptr_t game_;void* context_;unsigned thread_;
     bool Call(std::uintptr_t rva,std::uintptr_t returned,std::span<const std::uint64_t> args,const Binding& expected,std::uint64_t& answer,Binding& found,bool rootOnly=false){
@@ -148,28 +159,26 @@ public:
     bool Clear(const Binding& expected){
         Binding found;std::uint64_t answer{};return Call(0x633ec0,0x633f1d,std::span(&expected.id,1),expected,answer,found)&&answer==1;
     }
-    bool Walk(const Binding& expected,const std::array<float,3>& position,unsigned motion=MotionWalk){
-        if(motion>MotionSprint||Foreign(expected)||!Controlled(Read(expected.id,expected)))return false;
-        std::uint64_t frame[2]{};
-        if(!GuardedNative(reinterpret_cast<Native>(game_+0xd45510),frame,1,&expected.id,context_)||!frame[0])return false;
+    std::uintptr_t Destination(const Binding& expected,const std::array<float,3>& position,standalone::root_write::Writer writer){
+        if(!ValidPoint(position,writer)||Foreign(expected)||!Controlled(Read(expected.id,expected)))return 0;
+        std::uint64_t frame[2]{},result[2]{};
+        if(!GuardedNative(reinterpret_cast<Native>(game_+0xd45510),frame,1,&expected.id,context_)||!ValidLocator(frame[0],writer))return 0;
         alignas(16) const std::array<float,4> point{position[0],position[1],position[2],1};
-        const std::array<std::uint64_t,2> place{frame[0],reinterpret_cast<std::uintptr_t>(point.data())};std::uint64_t result[2]{};
-        if(!GuardedNative(reinterpret_cast<Native>(game_+0xd5b100),result,place.size(),place.data(),context_))return false;
-        // The locator belongs to native script scratch storage, as in existing
-        // npc-move-to scripts. No stack-backed locator escapes this call.
-        const std::array<std::uint64_t,8> args{expected.id,frame[0],motion,0,0,0,0,0};Binding found;std::uint64_t answer{};
+        const std::array<std::uint64_t,2> place{frame[0],reinterpret_cast<std::uintptr_t>(point.data())};
+        if(!GuardedNative(reinterpret_cast<Native>(game_+0xd5b100),result,place.size(),place.data(),context_))return 0;
+        return ValidLocator(frame[0],writer)?frame[0]:0;
+    }
+    bool Walk(const Binding& expected,const std::array<float,3>& position,unsigned motion=MotionWalk){
+        if(motion>MotionSprint)return false;
+        const auto frame=Destination(expected,position,standalone::root_write::Writer::ScriptLocator);
+        if(!frame)return false;
+        const std::array<std::uint64_t,8> args{expected.id,frame,motion,0,0,0,0,0};Binding found;std::uint64_t answer{};
         return Call(0x642440,0x64249c,args,expected,answer,found)&&answer!=0;
     }
-    // dev4: as npc-teleport-to-locator-when-offscreen does it, from a copy of the enemy's own locator at a new place.
-    // Only for a controlled copy far behind, with neither place on screen (the caller checks that).
     bool Teleport(const Binding& expected,const std::array<float,3>& position){
-        if(Foreign(expected)||!Controlled(Read(expected.id,expected)))return false;
-        std::uint64_t frame[2]{};
-        if(!GuardedNative(reinterpret_cast<Native>(game_+0xd45510),frame,1,&expected.id,context_)||!frame[0])return false;
-        alignas(16) const std::array<float,4> point{position[0],position[1],position[2],1};
-        const std::array<std::uint64_t,2> place{frame[0],reinterpret_cast<std::uintptr_t>(point.data())};std::uint64_t result[2]{};
-        if(!GuardedNative(reinterpret_cast<Native>(game_+0xd5b100),result,place.size(),place.data(),context_))return false;
-        const std::array<std::uint64_t,2> args{expected.id,frame[0]};Binding found;std::uint64_t answer{};
+        const auto frame=Destination(expected,position,standalone::root_write::Writer::Teleport);
+        if(!frame)return false;
+        const std::array<std::uint64_t,2> args{expected.id,frame};Binding found;std::uint64_t answer{};
         return Call(TeleportRva,TeleportResolved,args,expected,answer,found);
     }
     // is-on-screen? for a point. Anything unknown counts as on screen, so it never allows a jump.

@@ -41,6 +41,8 @@ inline std::uintptr_t ResolveObserved(Handle h,Resolution& observation) {
     if(generation!=h.generation)return failed("object generation differs from handle");
     if(!Read(object+0x0c,flags))return failed("unreadable object flags");
     if(flags&1)return failed("object retired");
+    std::uintptr_t current{};
+    if(!Read(h.slot+8,current)||current!=object)return failed("body moved during resolution");
     observation={object,generation,"resolved body differs from expected body"};
     return object;
 }

@@ -319,9 +319,11 @@ inline bool StopVelocity(std::uintptr_t local,std::uintptr_t actor){
 }
 inline bool PlaceRoot(std::uintptr_t local,std::uintptr_t actor,const Body& desired){
     alignas(16) Body actual{};
-    if(!native_join::ValidBody(desired)||!ReadWorldBody(actor,actual)||!SeatsCurrent(local,actor))return false;
+    constexpr auto writer=root_write::Writer::PartnerWorld;
+    if(!root_write::Pose(writer,native_join::ValidBody(desired),actor)||
+       !root_write::Current(writer,SeatsCurrent(local,actor),actor)||!ReadWorldBody(actor,actual))return false;
     if(StopVelocity(local,actor))++velocityStopped;else ++velocitySkipped;
-    if(!SeatsCurrent(local,actor))return false;
+    if(!root_write::Current(writer,SeatsCurrent(local,actor),actor))return false;
     if(actual.v==desired.v)return true;
     using SetRoot=void(__fastcall*)(void*,const Body*);
     alignas(16) const Body body=desired;
@@ -388,11 +390,13 @@ inline bool MatchesBones(const Layout& b,const Frame& frame){
         return true;
     }__except(NR_FREEZE_FILTER(47, EXCEPTION_EXECUTE_HANDLER)){return false;}
 }
-inline bool WriteRig(const Layout& b,const Frame& frame,Getter world,NativeWorld* produced=nullptr,bool* complete=nullptr){
-    if(b.rig!=frame.rig||!b.rig.core||b.rig.core>MaxBones||frame.joints.size()!=b.rig.core)return false;
+struct LocalRigFixture {bool operator()()const{return true;}};
+template<class Current=LocalRigFixture>
+inline bool WriteRig(const Layout& b,const Frame& frame,Getter world,NativeWorld* produced=nullptr,bool* complete=nullptr,Current current={}){
+    if(!root_write::Pose(root_write::Writer::PlayerRig,ValidRoot(frame.skeletonRoot)&&player_math::UsableRigRoot(frame.skeletonRoot),b.actor)||b.rig!=frame.rig||!b.rig.core||b.rig.core>MaxBones||frame.joints.size()!=b.rig.core)return false;
     auto& local=nativeSecondaryScratch;
     PrepareLocalSecondary(b,frame,local);
-    if(!mem::Write(b.instance+0x40,frame.skeletonRoot)||
+    if(!root_write::Current(root_write::Writer::PlayerRig,current(),b.actor)||!mem::Write(b.instance+0x40,frame.skeletonRoot)||
        !WriteJoints(b,frame.joints.data(),world,produced,complete))return false;
     ApplyLocalSecondary(b,local);
     OwnerSecondary(b,frame,true);
@@ -423,7 +427,8 @@ struct SolvedWorlds {
     }
 };
 enum class RigWork {Failed,Written,Intact,Repaired};
-inline RigWork ApplyRig(SolvedWorlds& proof,const Layout& b,const Frame& frame,const DrawPtr& owner,bool after,Getter world,bool* secondaryVerified=nullptr){
+template<class Current=LocalRigFixture>
+inline RigWork ApplyRig(SolvedWorlds& proof,const Layout& b,const Frame& frame,const DrawPtr& owner,bool after,Getter world,bool* secondaryVerified=nullptr,Current current={}){
     if(secondaryVerified)*secondaryVerified=false;
     const bool compareWorld=after&&owner&&proof.draw==owner&&proof.layout==b;
     const bool sameBones=after&&MatchesBones(b,frame);
@@ -435,7 +440,7 @@ inline RigWork ApplyRig(SolvedWorlds& proof,const Layout& b,const Frame& frame,c
     }
     proof.draw.reset();
     bool complete{};
-    if(!WriteRig(b,frame,world,(owner||after)?proof.core.data():nullptr,&complete))return RigWork::Failed;
+    if(!WriteRig(b,frame,world,(owner||after)?proof.core.data():nullptr,&complete,current))return RigWork::Failed;
     // A competing native job can overwrite joint 0 while this getter is still
     // producing joint 81. Only remember the verified individual getter results.
     if(complete){
@@ -451,7 +456,9 @@ inline RigWork ApplyBoundRig(SolvedWorlds& proof,const Layout& b,const Frame& fr
                              CheckSeats&& seats,CheckLayout&& sameLayout,bool& retried,bool* secondaryVerified=nullptr){
     retried=false;
     const auto apply=[&]{
-        const auto work=ApplyRig(proof,b,frame,owner,after,world,secondaryVerified);
+        const auto current=[&]{return seats()&&sameLayout();};
+        if(!root_write::Current(root_write::Writer::PlayerRig,current(),b.actor))return RigWork::Failed;
+        const auto work=ApplyRig(proof,b,frame,owner,after,world,secondaryVerified,current);
         if(work!=RigWork::Failed&&seats())return work;
         proof.draw.reset();return RigWork::Failed;
     };

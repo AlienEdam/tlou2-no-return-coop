@@ -94,6 +94,10 @@ inline bool RigidRoot(const Matrix& world,Pose& root){
     if(!DecomposeAffine(world,affine)||std::abs(affine.upper[2])<.0001f)return false;
     root=affine.rigid;return true;
 }
+inline bool UsableRigRoot(const Matrix& world){
+    Pose pose{};
+    return RigidRoot(world,pose);
+}
 inline Matrix MatrixFromAffine(const Affine& a){
     const auto r=MatrixFrom(a.rigid);auto m=r;const auto& u=a.upper;
     for(unsigned j=0;j<3;++j){m[j]=r[j]*u[0];m[4+j]=r[j]*u[3]+r[4+j]*u[1];

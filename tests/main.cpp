@@ -1150,6 +1150,7 @@ void TestInfectedClipBanks();
 #include "physical_finisher_clock.hpp"
 #include "infected_position_recovery.hpp"
 #include "infected_root_life.hpp"
+#include "replica_root_writes.hpp"
 #include "infected_navigation.hpp"
 #include "runner_chase.hpp"
 #include "release_version.hpp"
@@ -1194,6 +1195,14 @@ static void CombinedReplay(const std::filesystem::path& ini){
 int main(int argc,char** argv){
     ArchivedArchetypes();
     try {
+        if(argc==2&&std::string_view(argv[1])=="replica-root-writes"){
+            replica_root_write_tests::Run();
+            tw_player_locator_tests::Units();tw_root_commit_tests::Units();tw_root_owner_tests::Units();
+            TestTwelveWeeksMovement();
+            movement_fixture::VisualStorage({1,2,3});movement_fixture::VerifiedPostWork({1,2,3});
+            std::puts("PASS replica root writers, same-generation relocation, owner/cache and movement");
+            return 0;
+        }
         if(argc==4&&std::string_view(argv[1])=="melee-blend-checks"){
             melee_blend_tests::Run(argv[2]);melee_blend_tests::RoleClip(argv[3]);return 0;
         }

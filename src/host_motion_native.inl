@@ -365,7 +365,7 @@ inline Time ReplayClock(std::uintptr_t actor,Time id,unsigned gen){
     return static_cast<Time>(host_timing::Near(s.timed.clock.latest,choice.capture));
 }
 template<class Write> bool Drive(const Body& b,const Map& m,Site site,std::uint64_t now,Write write){
-    if(!m.actor||b.slot>=slots.size())return false;
+    if(!m.actor||b.slot>=slots.size()||!root_write::Current(root_write::Writer::EnemyWorld,native_join::native::Resolve({m.handle,m.generation,0})==m.actor,m.actor))return false;
     const auto frame=OrdinaryFrame(),us=enemy_animation::Micros();if(!frame)return false;
     const char* signedBy=nullptr;
     bool ordinary=false,terminal=false;const auto owner=Inspect(b,m,now,&ordinary,&terminal,&signedBy);auto& s=slots[b.slot];Choice selected{};
@@ -389,7 +389,7 @@ template<class Write> bool Drive(const Body& b,const Map& m,Site site,std::uint6
     }
     if(!selected.Ready())return false;
     const auto current=[&]{
-        if(OrdinaryFrame()!=frame)return false;
+        if(OrdinaryFrame()!=frame||!root_write::Current(root_write::Writer::EnemyWorld,native_join::native::Resolve({m.handle,m.generation,0})==m.actor,m.actor))return false;
         const char* liveSignedBy=nullptr;
         bool liveOrdinary=false,liveTerminal=false;const auto liveOwner=Inspect(b,m,GetTickCount64(),&liveOrdinary,&liveTerminal,&liveSignedBy);
         if(liveOwner!=Owner::Ordinary||liveTerminal!=terminal||(Matched(b)&&liveOrdinary!=ordinary)){

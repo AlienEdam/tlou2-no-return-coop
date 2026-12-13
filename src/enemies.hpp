@@ -150,20 +150,25 @@ struct Game {
         return frame;
     }
     bool MoveTo(std::uint64_t id,std::uint64_t location){
-        const auto frame=Locator(location);if(!frame)return false;
+        const auto frame=Locator(location);
+        if(!id||!nr_enemy::ValidLocator(frame,root_write::Writer::Teleport))return false;
         const std::uint64_t args[2]={id,frame};Call(ep::TeleportTo,2,args);return !faulted;
     }
-    std::uint64_t Place(std::uint64_t id,float x,float y,float z){
-        const auto frame=Call(ep::ObjectLocator,1,&id);if(!frame)return 0;
-        alignas(16) const float point[4]={x,y,z,1.0f};
-        const std::uint64_t args[2]={frame,reinterpret_cast<std::uintptr_t>(point)};Call(ep::SetLocatorPosition,2,args);return frame;
+    std::uintptr_t Place(std::uint64_t id,float x,float y,float z,root_write::Writer writer){
+        if(!id||!nr_enemy::ValidPoint({x,y,z},writer))return 0;
+        const auto frame=Call(ep::ObjectLocator,1,&id);
+        if(!nr_enemy::ValidLocator(frame,writer))return 0;
+        alignas(16) const float point[4]={x,y,z,1.f};
+        const std::uint64_t args[2]={frame,reinterpret_cast<std::uintptr_t>(point)};
+        Call(ep::SetLocatorPosition,2,args);
+        return !faulted&&nr_enemy::ValidLocator(frame,writer)?frame:0;
     }
     bool WalkTo(std::uint64_t id,float x,float y,float z){
-        const auto frame=Place(id,x,y,z);if(!frame)return false;
+        const auto frame=Place(id,x,y,z,root_write::Writer::ScriptLocator);if(!frame)return false;
         const std::uint64_t args[8]={id,frame,0,0,0,0,0,0};Call(ep::NpcMoveTo,8,args);return !faulted;
     }
     bool LeashTo(std::uint64_t id,float x,float y,float z){
-        const auto frame=Place(id,x,y,z);if(!frame)return false;
+        const auto frame=Place(id,x,y,z,root_write::Writer::Teleport);if(!frame)return false;
         const std::uint64_t args[2]={id,frame};Call(ep::TeleportTo,2,args);return !faulted;
     }
     bool OnScreen(float x,float y,float z){
@@ -515,14 +520,18 @@ inline void PublishRoots(const nr_enemy::Link& link,std::uint64_t now,bool obser
 using RootPose=nr_enemy::pose::NativePose;
 using RootWriter=void(__fastcall*)(void*,const RootPose*);
 inline RootWriter writeNativeRoot{};
-inline bool SetRoot(std::uintptr_t actor,const RootPose& pose){
-    if(!writeNativeRoot||!actor)return false;
-    __try{writeNativeRoot(reinterpret_cast<void*>(actor),&pose);return true;}
+inline bool SetRoot(std::uintptr_t actor,native_join::native::Handle handle,const RootPose& pose){
+    constexpr auto writer=root_write::Writer::EnemyWorld;
+    if(!writeNativeRoot||!root_write::Pose(writer,nr_enemy::pose::Finite(pose)&&std::isfinite(pose.position[3]),actor)||
+       !root_write::Current(writer,actor&&native_join::native::Resolve(handle)==actor,actor))return false;
+    __try{writeNativeRoot(reinterpret_cast<void*>(actor),&pose);return root_write::Current(writer,native_join::native::Resolve(handle)==actor,actor);}
     __except(NR_FREEZE_FILTER(52, EXCEPTION_EXECUTE_HANDLER)){return false;}
 }
 inline std::atomic<std::uint64_t> deadPlacementRefusals{},unknownLifePlacementRefusals{};
 // A native death can precede the next roster observation on this PC.
-inline bool SetOrdinaryRoot(std::uint64_t spawner,const nr_enemy::Binding& binding,const RootPose& pose){
+inline bool SetOrdinaryRoot(std::uint64_t spawner,const nr_enemy::Binding& binding,std::uintptr_t slot,const RootPose& pose){
+    const native_join::native::Handle handle{slot,binding.generation,0};
+    if(!root_write::Current(root_write::Writer::EnemyWorld,binding.actor&&native_join::native::Resolve(handle)==binding.actor,binding.actor))return false;
     if(infected_recovery::Supported(spawner)){
         const auto life=enemy_death::retail::ReadBound(enemy_animation::game,binding.actor,binding.id,binding.generation);
         if(life!=enemy_death::Life::Alive){
@@ -531,7 +540,7 @@ inline bool SetOrdinaryRoot(std::uint64_t spawner,const nr_enemy::Binding& bindi
             return false;
         }
     }
-    return SetRoot(binding.actor,pose);
+    return SetRoot(binding.actor,handle,pose);
 }
 // A transient family read cannot revoke an enrolled runner. Check its pinned death predicate
 // against the same live handle and health component before using the last committed locator.
@@ -590,7 +599,7 @@ inline void PlaceSignedBirth(Game& game,wave_spawns::Scope scope,const wave_spaw
     if(correct){
         r15_context::Scope allow;
         if(!allow||game.PeerDeathState(body.id)!=encounter_join::PeerDeath::Ready||!current()||
-           !SetRoot(body.actor,target)||!enemy_animation::ReadRoot(body.actor,actual)||!RootMatches(actual,target))return;
+           !SetRoot(body.actor,{body.handle,body.generation,0},target)||!enemy_animation::ReadRoot(body.actor,actual)||!RootMatches(actual,target))return;
     }
     const wave_spawns::PlacementReadback verified{game.Tick(),{actual.position[0],actual.position[1],actual.position[2]},correct,now-seen>500};
     if(current()&&waveOrders.PlacementBinding(scope,birth,body,&verified)){
@@ -625,6 +634,8 @@ inline void PlaceNewWave(Game& game,const encounter_join::EnemyBook::SpawnReserv
     auto native=nr_enemy::Adapter(base,game.context);
     const auto binding=native.IdentityBinding(id);
     if(!binding||binding.id!=id||!enemy_animation::Family(binding.actor))return;
+    const auto identity=guest_combat::Identify(binding.actor);
+    if(identity.id!=id||identity.handle.generation!=binding.generation)return;
     RootPose nativePose{};
     if(!enemy_animation::ReadRoot(binding.actor,nativePose))return;
     RootPose target=nativePose;
@@ -643,7 +654,7 @@ inline void PlaceNewWave(Game& game,const encounter_join::EnemyBook::SpawnReserv
     if(!nr_enemy::pose::Finite(target)||version!=scopeVersion.load()||!book.SpawnRecorded(key,id)||
        native.IdentityBinding(id)!=binding)return;
     RootPose actual{};
-    if(SetRoot(binding.actor,target)&&enemy_animation::ReadRoot(binding.actor,actual)&&RootMatches(actual,target)){
+    if(SetRoot(binding.actor,identity.handle,target)&&enemy_animation::ReadRoot(binding.actor,actual)&&RootMatches(actual,target)){
         ++initialRoots;if(usedLocator)++hostLocators;
     }
 }
@@ -1013,7 +1024,7 @@ inline bool PresentDefenseRoot(enemy_animation::Slot& slot,const enemy_animation
             enemy_animation::DefensePhase(slot,m,now,current,stamp,releasing)&&current==phase&&carry==releasing;
     };
     if(!stillOwnsDefense())return false;
-    if(!RootMatches(actual,desired)&&(!SetRoot(m.actor,desired)||!enemy_animation::ReadRoot(m.actor,actual)||
+    if(!RootMatches(actual,desired)&&(!SetRoot(m.actor,{m.handle,m.generation,0},desired)||!enemy_animation::ReadRoot(m.actor,actual)||
        !RootMatches(actual,desired)||!stillOwnsDefense()))return false;
     next.Verified(actual);h.follow=next;
     if(d.ownership!=track.ownership||d.phase!=phase)d={};
@@ -1094,10 +1105,10 @@ template<class Current> inline bool SetFrameLocator(const enemy_animation::Map& 
     namespace mem=native_join::native;
     const auto game=locator::preparedBase.load();
     std::uintptr_t table{},finish{};
-    if(!game||game!=mem::game||!current()||!mem::Read(m.actor,table)||!table||!mem::Read(table+0x1f0,finish)||!finish)return false;
+    if(!game||game!=mem::game||!root_write::Current(root_write::Writer::EnemyLocator,m.actor&&mem::Resolve({m.handle,m.generation,0})==m.actor,m.actor)||!current()||!mem::Read(m.actor,table)||!table||!mem::Read(table+0x1f0,finish)||!finish)return false;
     const auto bound=[&]{
         std::uintptr_t live{},call{};
-        return current()&&mem::Resolve({m.handle,m.generation,0})==m.actor&&mem::Read(m.actor,live)&&live==table&&
+        return mem::Resolve({m.handle,m.generation,0})==m.actor&&current()&&mem::Resolve({m.handle,m.generation,0})==m.actor&&mem::Read(m.actor,live)&&live==table&&
                mem::Read(live+0x1f0,call)&&call==finish;
     };
     native_join::Body world{};
@@ -1112,7 +1123,7 @@ template<class Current> inline bool SetFrameLocator(const enemy_animation::Map& 
         ~Mark(){ordinary_transition::ordinaryFrameSetter=previous;}
     } mark;
     ordinary_transition::WriterBracket bracket(m.actor,"ordinary locator and completion",0);
-    return locator::detail::ApplyTo(m.actor,world,calls,bound,[]{return true;});
+    return locator::detail::ApplyTo(m.actor,world,calls,bound,[]{return true;},nullptr,root_write::Writer::EnemyLocator);
 }
 #include "enemy_puppet_writer.inl"
 inline HumanStance HumanStanceAt(unsigned slot,std::uintptr_t actor,std::uint64_t scope,std::uint64_t id,
@@ -1230,7 +1241,7 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
         auto display=h.display;const char* origin{};
         if(chosen.ordinaryInfected&&(!OrdinaryPlacement(h,display,map,frame,now,held,false,frameActor!=nullptr,origin)||!sameOrdinary()))return false;
         const bool placed=frameActor?SetFrameLocator(map,held,[&]{return frameOwns()&&LiveHeldBody(map,chosen.binding,chosen.admission);}):
-            RootMatches(actual,held)||SetRoot(map.actor,held);
+            RootMatches(actual,held)||SetRoot(map.actor,{map.handle,map.generation,0},held);
         if(placed){h.display=display;h.lastCommitted=held;
             ordinary_transition::journal.Root(map,frame,"held committed root",h.committedSource,ordinary_transition::Position(held.position));}
         return placed;
@@ -1397,7 +1408,7 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
         enemy_motion::StreamWriter streamWriter(map.actor);
         const bool wrote=frameActor?SetFrameLocator(map,desired,[&]{
             return frameOwns()&&streamCurrent()&&(!followingGap||recoverySafe())&&enemy_death::retail::ReadBound(enemy_animation::game,map.actor,map.id,map.generation)==enemy_death::Life::Alive;
-        }):streamCurrent()&&PerformerAllows(chosen,map)&&(!chosen.ordinaryInfected||sameOrdinary())&&(!followingGap||recoverySafe())&&SetOrdinaryRoot(map.spawner,chosen.binding,desired);
+        }):streamCurrent()&&PerformerAllows(chosen,map)&&(!chosen.ordinaryInfected||sameOrdinary())&&(!followingGap||recoverySafe())&&SetOrdinaryRoot(map.spawner,chosen.binding,map.handle,desired);
         if(!wrote||
            !enemy_animation::ReadRoot(map.actor,actual)||!RootMatches(actual,desired)){++rootRefused;return false;}
         ++rootWrites;
@@ -1622,11 +1633,13 @@ struct PoseAdapter : nr_enemy::Adapter {
         if(readClickerPerformer.load())return;
         const auto scope=scopeVersion.load();
         const auto motion=guest_position::Follow::ReadForPlacement(channel,view.key,GetTickCount64);
+        const auto runner=guest_combat::Identify(b.actor);
+        if(runner.id!=b.id||runner.handle.generation!=b.generation)return;
         const auto check=[&](RootPose& actual){return RunnerPlacementAction(link,view,b,scope,false,reader,actual);};
         const auto write=[&](const RootPose& before,const RootPose& desired,guest_position::Action stage){
             RootPose actual{};
             return check(actual)==stage&&RootMatches(actual,before)&&motion.Current(link,view.key,GetTickCount64())&&
-                   SetOrdinaryRoot(view.key.spawner,b,desired)&&
+                   SetOrdinaryRoot(view.key.spawner,b,runner.handle.slot,desired)&&
                    enemy_animation::ReadRoot(b.actor,actual)&&RootMatches(actual,desired);
         };
         const auto step=guestRunnerFollow[view.slot].Apply(link,view,b,scope,scriptFrame,
@@ -1710,7 +1723,7 @@ struct PoseAdapter : nr_enemy::Adapter {
                    live.admission!=track.admission||!current(*motion.sample)||!PerformerAllows(live,map)||
                    read(checked)!=guest_position::Action::Chase||frame!=OrdinaryFrame())return false;
             }
-            if(!SetOrdinaryRoot(view.key.spawner,b,target)||!enemy_animation::ReadRoot(b.actor,actual)||!RootMatches(actual,target))return false;
+            if(!SetOrdinaryRoot(view.key.spawner,b,map.handle,target)||!enemy_animation::ReadRoot(b.actor,actual)||!RootMatches(actual,target))return false;
             if(leaseBinding){
                 h.display=display;
                 const auto at=GetTickCount64();

@@ -113,7 +113,7 @@ inline tw_trace::Scope TraceScope(const std::shared_ptr<const PublicSession>& se
 template<class Admitted> inline bool ApplyLocator(std::uintptr_t actor,const tw_movement::Locator& pose,Body& body,const Admitted& admitted){
     body.v={pose.position[0],pose.position[1],pose.position[2],1.f,
             pose.rotation[0],pose.rotation[1],pose.rotation[2],pose.rotation[3]};
-    return native_join::ValidBody(body)&&tw_player_locator::Apply(mem::game,actor,body,admitted);
+    return tw_player_locator::Apply(mem::game,actor,body,admitted);
 }
 inline void CommitNext(const std::shared_ptr<const PublicSession>& session,const LeasePtr& lease,const tw_trace::Token& token,
                        std::uint32_t stream,std::uint32_t interval,const tw_trace::Observation& pose){
@@ -391,11 +391,13 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
             for(unsigned i=0;i<3;++i)locator.position[i]=shown.position[i];
             locator.rotation=shown.rotation;
         }
+        if(!root_write::Current(root_write::Writer::PartnerLocator,lease==publishedBinding.load()&&SeatsCurrent(local,partner),partner))return;
         submittedY=locator.position[1];
         partner_velocity::RootSpan submission(partner,partner_velocity::Event::Submit,tw_player_locator::ObjectSetter.rva,reinterpret_cast<std::uintptr_t>(_ReturnAddress()),
             static_cast<unsigned>(rootAccess.mode),static_cast<unsigned>(policyGate),draw.sourceSeq,
             now>=latest.received?now-latest.received:0,true,locator.position.data());
         placed=ApplyLocator(partner,locator,expected,[&]{
+            if(lease!=publishedBinding.load()||mem::Seat(1)!=lease->partner||mem::Resolve(lease->partner)!=partner)return false;
             if(!generalOwner&&rootAccess.mode==tw_player_root_owner::RootMode::Ordinary&&!rootAccess.traversal.signal)return !playback_options::Holds(partner,GetTickCount64());
             const auto at=GetTickCount64();
             tw_player_root_owner::Health life{};
@@ -403,7 +405,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
                    tw_player_root_owner::Fresh(at,latest.received)&&tw_player_root_owner::HasLife(partner,life)&&
                    root::StillPermitted(partner,at,rootAccess);
         });
-        submission.Finish(partner_velocity::Event::Readback,partner+0x130);
+        if(mem::Resolve(lease->partner)==partner)submission.Finish(partner_velocity::Event::Readback,partner+0x130);
         if(finisher_release::measurements.Wants(tick))finisher_release::measurements.Submitted(lease->traceId,tick,placed);
     }
     if(!SeatsCurrent(local,partner)||lease!=publishedBinding.load())return;

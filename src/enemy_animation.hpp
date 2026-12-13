@@ -306,14 +306,15 @@ inline bool CurrentMap(const Map& m){
     return active.load()&&activeScope.load()==m.scope&&Find(m.actor,0,0,slot,live)&&live==m&&active.load()&&activeScope.load()==m.scope;
 }
 inline bool StillMapped(const Map& m,std::uintptr_t handle){
-    std::uintptr_t actor{};std::uint32_t gen{};std::uint64_t id{};
-    return CurrentMap(m)&&nr_enemy::Read(handle+8,actor)&&actor==m.actor&&
-           nr_enemy::Read(actor+0x94,gen)&&gen==m.generation&&nr_enemy::Read(actor+0xc0,id)&&id==m.id;
+    const native_join::native::Handle who{handle,m.generation,0};
+    std::uint64_t id{};
+    return m.actor&&CurrentMap(m)&&native_join::native::Resolve(who)==m.actor&&
+           nr_enemy::Read(m.actor+0xc0,id)&&id==m.id&&native_join::native::Resolve(who)==m.actor;
 }
 inline bool (*selectionPresentation)(const Map&,const nr_enemy::Binding&){};
 inline bool GuestControls(const Map& m,const nr_enemy::Binding& expected={}){
     nr_enemy::Binding b{};std::uint8_t script{},priority{},perception{};
-    if(host.load()||!nr_enemy::RawBinding(m.actor,b)||(expected&&b!=expected)||b.id!=m.id||b.generation!=m.generation||
+    if(host.load()||!m.actor||native_join::native::Resolve({m.handle,m.generation,0})!=m.actor||!nr_enemy::RawBinding(m.actor,b)||(expected&&b!=expected)||b.id!=m.id||b.generation!=m.generation||
        b.look!=m.look||nr_enemy::lookup.Foreign(b)||!nr_enemy::Read(b.behavior+0x84,script)||
        !nr_enemy::Read(m.actor+0x4560,priority)||!nr_enemy::Read(b.perception+0x38,perception)||!CurrentMap(m))return false;
     if((script&7)==5&&(priority&12)==4&&(perception&1))return true;
@@ -407,12 +408,14 @@ inline void RestoreRootView(Slot& slot,std::uintptr_t actor,std::uint32_t genera
     }
     if(!Bind(view.owner,slot.layout,now)){return;}
     const auto& b=slot.layout;
-    const victim_root::Buffers current{b.instance,b.worldMask,b.rig.count,b.rig.core};
-    if(current!=view.keys||b.resource!=view.resource){ClearRootView(view);return;}
+    const victim_root::Buffers buffers{b.instance,b.worldMask,b.rig.count,b.rig.core};
+    if(buffers!=view.keys||b.resource!=view.resource){ClearRootView(view);return;}
     victim_root::Matrix actual{};
     if(!nr_enemy::Read(b.instance+0x40,actual))return;
     if(actual!=view.shown){ClearRootView(view);return;}
-    if(victim_root::Replace(view.keys,view.shown,view.original,worldJoint)){++restoredVictimRoots;ClearRootView(view);}
+    const auto current=[&]{std::uintptr_t rig{};return native_join::native::Resolve({view.handle,generation,0})==actor&&
+        nr_enemy::Read(actor+0x1c0,rig)&&rig==view.keys.instance;};
+    if(victim_root::Replace(view.keys,view.shown,view.original,worldJoint,current)){++restoredVictimRoots;ClearRootView(view);}
 }
 inline void RestoreBeforeRootJob(void* data){
     if(!pendingRootViews.load(std::memory_order_relaxed)||!data)return;
@@ -490,7 +493,9 @@ inline bool PlaceVictimRoot(Slot& slot,const Map& m,std::uintptr_t handle,const 
     v.original=original;v.shown=shown;v.slot=static_cast<unsigned>(&slot-slots.data());
     ++pendingRootViews;v.actor.store(m.actor,std::memory_order_release);
     rootsToRestore[RootBucket(m.actor)].fetch_or(1u<<v.slot,std::memory_order_release);
-    if(!victim_root::Replace(v.keys,original,shown,worldJoint)){
+    const auto current=[&]{std::uintptr_t rig{};return native_join::native::Resolve({handle,m.generation,0})==m.actor&&
+        nr_enemy::Read(m.actor+0x1c0,rig)&&rig==v.keys.instance;};
+    if(!victim_root::Replace(v.keys,original,shown,worldJoint,current)){
         RestoreRootView(slot,m.actor,m.generation,now);return false;
     }
     if(defense)return true;

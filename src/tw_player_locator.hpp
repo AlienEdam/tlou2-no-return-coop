@@ -7,6 +7,7 @@
 #include "lib/join-run/body.hpp"
 #include "tw_player_inputs.hpp"
 #include "host_hang_markers.hpp"
+#include "root_write.hpp"
 
 namespace standalone::tw_player_locator {
 namespace mem=native_join::native;
@@ -93,17 +94,23 @@ struct Calls {InitParent parent;MakeFrame frame;SetFrame set;Finish finish;};
 // The reference passes alloc-bound-frame(xyz1, xyzw, 0, 0, 0). Its setter
 // consumes the 80-byte frame synchronously. Both native constructors return their destination.
 template<class Current,class Admitted>
-inline bool ApplyTo(std::uintptr_t actor,const Body& world,const Calls& calls,const Current& current,const Admitted& admitted,bool* issued=nullptr){
-    if(!actor||world.v[3]!=1.f||!native_join::ValidBody(world)||
-       !calls.parent||!calls.frame||!calls.set||!calls.finish||!current()||!admitted())return false;
+inline bool ApplyTo(std::uintptr_t actor,const Body& world,const Calls& calls,const Current& current,const Admitted& admitted,bool* issued=nullptr,
+                    root_write::Writer writer=root_write::Writer::PartnerLocator){
+    if(!root_write::Pose(writer,world.v[3]==1.f&&native_join::ValidBody(world),actor)||!actor||
+       !calls.parent||!calls.frame||!calls.set||!calls.finish||!root_write::Current(writer,current(),actor)||!admitted())return false;
     alignas(16) const Body input=world;
     Parent parent{};
     BoundFrame frame{};
     __try{
-        if(calls.parent(&parent,nullptr)!=&parent||calls.frame(&frame,&input,&parent)!=&frame||!current()||!admitted())return false;
+        if(calls.parent(&parent,nullptr)!=&parent||calls.frame(&frame,&input,&parent)!=&frame)return false;
+        Body parentPose{},localPose{};
+        std::memcpy(&parentPose,frame.storage.data()+0x10,sizeof parentPose);
+        std::memcpy(&localPose,frame.storage.data()+0x30,sizeof localPose);
+        if(!root_write::Pose(writer,native_join::ValidBody(parentPose)&&native_join::ValidBody(localPose),actor)||
+           !root_write::Current(writer,current(),actor)||!admitted()||!root_write::Current(writer,current(),actor))return false;
         if(issued)*issued=true;
         host_hang::LocatorCall(host_hang::Scope::LocatorSetter,calls.set,actor,&frame);
-        if(!current()||!admitted())return false;
+        if(!root_write::Current(writer,current(),actor)||!admitted()||!root_write::Current(writer,current(),actor))return false;
         host_hang::LocatorCall(host_hang::Scope::LocatorFinish,calls.finish,actor);
         return true;
     }__except(NR_FREEZE_FILTER(191, EXCEPTION_EXECUTE_HANDLER)){return false;}
@@ -123,7 +130,7 @@ struct Receiver {
         return local&&local!=actor&&owner!=partner&&mem::Resolve(partner)==actor&&
                mem::Seat(0)==owner&&mem::Seat(1)==partner&&
                mem::Read(actor,table)&&table==base+PlayerVtable&&
-               mem::Read(actor+0x5528,seat)&&seat==1&&SlotsMatch(table,base);
+               mem::Read(actor+0x5528,seat)&&seat==1&&SlotsMatch(table,base)&&mem::Resolve(partner)==actor;
     }
 };
 } // namespace detail
