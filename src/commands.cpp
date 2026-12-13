@@ -605,22 +605,31 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
                 phase.player&&phase.player==latest.player?phase:Phase{});
     // Retire proven replacements or elapsed early lists before the pending signature can select a render slot.
     RetireWaiting(latest,scope,now);
-    // Keep the encoder bank and publication sequence for the same signed life.
-    // An old address alone is never authority to follow a different occupant.
-    if(latest.host)for(unsigned j=0;j<latest.count;++j){
+    // Retain authenticated command history across a verified relocation of the
+    // same living actor. Guests require the script to have observed the new body.
+    for(unsigned j=0;j<latest.count;++j){
         auto& a=latest.list[j];
         if(a.human||!a.ordinaryTwin||!a.room||!a.peerId||a.waitForPeer||a.ownedHere||
-           a.deathEpoch||!a.nativeHandle||phase.Matches(a,true))continue;
+           a.deathEpoch||!a.nativeHandle||phase.Matches(a,latest.host))continue;
         const auto& previous=rows[rosterSlots[j]].body;
         std::uintptr_t occupant{};
         if(previous.actor==a.actor&&nr_census::ReadPtr(a.nativeHandle+8,occupant)&&occupant==a.actor)continue;
         const auto body=nr_census::LivePublisher(a.nativeHandle,a.id,a.look,a.generation);
-        if(!body)continue;
+        if(!body||(!latest.host&&body!=a.actor))continue;
         a.actor=body;
         const auto follow=[&](Current& row){
-            if(!row.host||row.phase.key.episode||row.body.ownedHere||row.body.deathEpoch)return false;
+            if(row.host!=latest.host||row.phase.key.episode||row.body.ownedHere||row.body.deathEpoch)return false;
             auto moved=row.body;moved.actor=body;
             if(!SameIdentity(moved,a))return false;
+            if(!latest.host){
+                const auto slot=static_cast<unsigned>(&row-rows.data());
+                const auto& receiver=nr_replay::twinReceivers[slot];
+                const auto ticket=a.admission;
+                if(!row.watchingLife||row.recycled||row.holdingForDeath||deathFrames.Dead(slot,row.epoch)||
+                   (ticket.gate&&ordinary_binding::Gate::State(ticket.Read())!=ordinary_binding::Mode::Ready)||
+                   receiver.input.load()!=nr_replay::RigInput::Ready||!receiver.Live(body,row.epoch))return false;
+                row.watchingLife=false; // refresh the death observer at the new address
+            }
             row.body.actor=body;return true;
         };
         if(!follow(rows[rosterSlots[j]]))

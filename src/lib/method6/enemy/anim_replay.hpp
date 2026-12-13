@@ -952,6 +952,10 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
                 ++hc::totals.bufferRefusals;revoked=true;return 0;
             }
         }
+        if(guardedTwin&&matchedTime&&replaceNative){
+            unsigned capacity{};
+            if(!ReadD(list+8,capacity)||cursor>capacity||o>capacity-cursor)return 0;
+        }
         if(cursor>UINT32_MAX-o||!WriteBytes(buffer+4ull*cursor,words,o*4ull)){++counters.writeFailed;return 0;}
         const std::uint32_t next=cursor+o;const std::uint64_t zero8=0;const std::uint32_t zero4=0;
         if(!WriteBytes(list+12,&next,4)||!WriteBytes(list+16,&zero8,8)||!WriteBytes(list+24,&zero4,4)){++counters.writeFailed;return 0;}
@@ -1168,6 +1172,40 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         const auto resetsBefore=counts.discontinuities.load(std::memory_order_relaxed);
         const bool opened=spanFits&&access.Open(slot,copyAddress,skel,hier,binding,revision,T,counts,snapshotLook);
         if(spanFits)pf::Set(opened?pf::SnapshotOpened:pf::SnapshotUnavailable);
+        using BracketPath=standalone::infected_pose_recovery::BracketPath;
+        const auto bracket=[&](BracketPath path,float upperWeight){
+            if(ordinaryInfected){holdEvidence.bracket=path;holdEvidence.upperWeight=upperWeight;}
+        };
+        // An unavailable store used to turn every change of graph shape into a
+        // step at the older command. Two cold graphs can also fail the second
+        // capture when it needs the native input slots. Preserve those slots.
+        const bool coldDependent=ordinaryInfected && opened && access.Find({m[before].t,r.e[before].sequence})<0 &&
+            access.Find({m[after].t,r.e[after].sequence})<0 && !IndependentGraph(b,m[after].n);
+        if(ordinaryInfected && spanFits && (!opened||coldDependent)){
+            const bool same=SameShape(a,m[before].n,b,m[after].n);
+            unsigned capacity{};
+            if(ReadD(list+8,capacity)&&nativeStart<=capacity){
+                const unsigned limit=(std::min)(capacity-nativeStart,static_cast<unsigned>(std::size(scratch.pre)));
+                unsigned size{};
+                if(!same)size=ComposeBracket(a,m[before].n,b,m[after].n,t,out,limit);
+                else if(coldDependent && m[after].n<=limit){
+                    size=m[after].n;
+                    Lerp(a,b,size,t,out);
+                }
+                if(size){
+                    const Pick pick{r.e[before].sequence,r.e[before].action,r.spawner,true};
+                    std::memcpy(scratch.pre,out,size*sizeof(*out));
+                    const auto resolved=resolve(out,size,false);
+                    if(resolved){
+                        bracket(same?BracketPath::Commands:BracketPath::LocalPoses,t);
+                        sourceEvidence=m[after].t;
+                        if(auto drawn=submit(out,resolved,pick,size,{},access.node))return drawn;
+                        return fail(HoldReason::Submit);
+                    }
+                    if(revoked)return fail(HoldReason::Submit);
+                }
+            }
+        }
         if(opened){
             // Twelve Weeks retains the completed previous pose while evaluating one incoming list.
             // A rolling receive window often has two new bracket entries on every single draw.
@@ -1212,7 +1250,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             // The wider bracket can compose two resolved lists and their masked stores.
             // If this job has no room, retain the original single-list fallback below.
             bool fits=true;
-            if(ordinaryInfected && m[after].t-m[before].t>nr_pose_snap::MaxSpanUs){
+            if(ordinaryInfected){
                 std::uint32_t capacity{};
                 fits=ReadD(list+8,capacity) && nativeStart<=capacity && len+2<=capacity-nativeStart;
             }
@@ -1221,6 +1259,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
                 Pick pick{r.e[left].sequence,r.e[left].action,r.spawner,true};
                 pf::Path(ready[1]?pf::SnapBlend:pf::SnapSingle);
                 const HeldBlend blend{keys[0],ready[1]?keys[1]:nr_pose_snap::Key{},weight,revision};
+                bracket(ready[1]?BracketPath::Snapshots:BracketPath::SingleSnapshot,ready[1]?weight:0.f);
                 displayTime=ready[1]?T:keys[0].time;
                 if(ready[1])sourceEvidence=keys[1].time;
                 if(auto drawn=submit(out,len,pick,m[left].n,blend,access.node)){
@@ -1235,8 +1274,8 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             if(auto* d=pf::draw)d->e[1]|=32; // r61: snapshot incomplete, the portable lists are drawn instead
             if(!CopyEntry(r.e[before],m[before],a)||!CopyEntry(r.e[after],m[after],b)){pf::Path(pf::Torn);return fail(HoldReason::Torn);}
         }
-        if((!player||r.e[before].action==r.e[after].action)&&SameShape(a,m[before].n,b,m[after].n)){Lerp(a,b,m[after].n,t,out);n=m[after].n;++counters.interpolated;pf::Path(pf::Interpolated);}
-        else{const bool keepEarlier=!player||r.e[before].action!=r.e[after].action;
+        if((!player||r.e[before].action==r.e[after].action)&&SameShape(a,m[before].n,b,m[after].n)){bracket(BracketPath::Commands,t);Lerp(a,b,m[after].n,t,out);n=m[after].n;++counters.interpolated;pf::Path(pf::Interpolated);}
+        else{bracket(BracketPath::EarlierShape,0.f);const bool keepEarlier=!player||r.e[before].action!=r.e[after].action;
             chosen=keepEarlier||t<0.5f?before:after;const auto& pick=m[chosen];displayTime=pick.t;std::memcpy(out,chosen==before?a:b,pick.n*4ull);n=pick.n;++counters.shapeSwitch;pf::Path(pf::ShapeSwitch);}
     }else if(before>=0){
         if(ageTime-m[before].t>HoldUs){++counters.stale;pf::Path(pf::StaleHoldUs);return fail(HoldReason::Stale);}

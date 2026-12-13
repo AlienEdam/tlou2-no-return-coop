@@ -37,7 +37,7 @@ void Begin(bool isHost,std::uint64_t enemy){
     cmd::SetActors(std::span(&mapped,1),isHost,mapped.key.scope,Count());cmd::Refresh(mapped.key.scope,Count());
 }
 bool JobDrewHost(bool changeDuringLookup=false,bool woundOpportunity=false,std::uintptr_t jobSkeleton=0){
-    std::array<std::uint32_t,128> words{};Job job{Address(words)};const auto before=stockCalls;
+    std::array<std::uint32_t,128> words{};Job job{Address(words),static_cast<unsigned>(words.size())};const auto before=stockCalls;
     auto skel=jobSkeleton?jobSkeleton:Address(actor.skel);
     auto lookup=[&](std::uint32_t id,std::uint64_t clip){
         if(changeDuringLookup)Set(visibleSkin,0x34,OtherSkin);

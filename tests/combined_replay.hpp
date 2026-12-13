@@ -33,6 +33,7 @@ struct SparseTape {
     std::istream& input;
     std::ostream& output;
     unsigned depth{};
+    bool phases{};
 };
 
 // Drive the ordinary native command builder with two owner samples. The second
@@ -66,6 +67,62 @@ void SparseBracket(World& w, nr_pose_snap::Node& node, Job& job, Replay replay, 
                    <<(nr_pose_snap::stats[1].blends.load()-blends)<<'\n';
     }
     Require(tape.input.eof() && tape.output.good() && received,"complete sparse ordinary job replay");
+}
+
+// Interpret the emitted fixture clip, empty and blend instructions. The clip's
+// measured output is its phase, so the final slot measures the pose independently
+// of the playback timestamp reported by the builder.
+inline float EvaluatedPhase(const Job& job,float& newerWeight){
+    const auto* words=reinterpret_cast<const unsigned*>(job.buffer);
+    std::array<float,ar::MaxPoseSlots> poses{};
+    newerWeight=0;
+    for(unsigned i=0;i<job.cursor;){
+        const auto* cmd=words+i;
+        const unsigned size=ar::CmdSize(cmd[0]);
+        Require(size&&size<=job.cursor-i,"complete pose phase fixture command");
+        switch(ar::CmdOp(cmd[0])){
+        case nr_census::OpClip: poses.at(cmd[4])=ar::F(cmd[5]);break;
+        case nr_census::OpEmpty: poses.at(cmd[1])=0;break;
+        case nr_census::OpBlend:
+            newerWeight=1.f-ar::F(cmd[5]);
+            poses.at(cmd[3])=std::lerp(poses.at(cmd[1]),poses.at(cmd[2]),ar::F(cmd[5]));break;
+        case nr_census::OpHeader:case nr_census::OpTerm:break;
+        default:Require(false,"unexpected fixture pose instruction");
+        }
+        i+=size;
+    }
+    return poses[0];
+}
+
+template<class Replay>
+void PhaseTape(World& w,Job& job,Replay replay,SparseTape& tape){
+    const auto oldNode=nr_pose_snap::nodes[slot].exchange(nullptr);
+    unsigned index{},span{},offsetUs{};
+    bool checkedCapacity=false;
+    while(tape.input>>index>>span>>offsetUs){
+        Require(span&&offsetUs<=span,"target inside signed bracket");
+        ar::ClearHistory(slot,false);
+        constexpr Id lower=2000000;
+        StoreClip(w,false,1,lower,2.f,Sid);
+        StoreClip(w,false,2,lower+span,12.f,Sid,true);
+        requested=lower+offsetUs;
+        const auto offset=static_cast<std::int64_t>(requested)-static_cast<std::int64_t>(ar::NowUs());
+        const nr_enemy::segmented::RootClock clock{lower,static_cast<std::int64_t>(lower+span),offset,7,OrdinaryTime};
+        ar::Permit(slot,Address(w.actor.actor),offset,false,Count(),0,clock,w.epoch);
+        if(!checkedCapacity && offsetUs && offsetUs<span){
+            const auto capacity=job.reserved;
+            job.reserved=10;job.cursor=0;
+            Require(replay()!=0&&job.cursor==10&&sourceObserved==lower,"small job keeps the verified lower endpoint");
+            job.reserved=capacity;checkedCapacity=true;
+        }
+        job.cursor=0;sourceObserved=observed=0;
+        Require(replay()!=0,"submit archived target with different endpoint graphs");
+        float weight{};
+        const float phase=EvaluatedPhase(job,weight);
+        tape.output<<index<<' '<<span<<' '<<offsetUs<<' '<<sourceObserved-lower<<' '<<weight<<' '<<phase<<'\n';
+    }
+    Require(tape.input.eof()&&tape.output.good(),"complete recorded pose phase tape");
+    nr_pose_snap::nodes[slot]=oldNode;
 }
 
 template<class Replay>
@@ -159,7 +216,8 @@ inline void Family(bool human,bool matched,bool stock,Id selected,bool partial,S
                             job.cursor==24 && words[1]==2 && words[8]==nr_census::MakeCmd(0x21,4) &&
                             ar::permission[slot].display.time==returning,
                             "submit eased ordinary pose and preserve the authenticated source receipt");
-                    if(tape&&tape->depth)ReplayHistory(w,node,job,replay,*tape);
+                    if(tape&&tape->phases)PhaseTape(w,job,replay,*tape);
+                    else if(tape&&tape->depth)ReplayHistory(w,node,job,replay,*tape);
                     else if(tape)SparseBracket(w,node,job,replay,*tape);
                     frames::frameClock=oldFrame;snap::enabled=oldEnabled;snap::nodes[slot]=oldNode;
                     if(tape){
@@ -238,12 +296,12 @@ void TestMovedInfectedPublisher(){
     nr_census::armed=armed;ar::on=enabled;ar::enemySendEveryList=every;
     std::cout<<"PASS relocated infected publication, early control lookup and recycled handle rejection\n";
 }
-void ReplaySparseInfected(const char* input,const char* output,unsigned depth){
+void ReplaySparseInfected(const char* input,const char* output,unsigned depth,bool phases){
     using namespace combined_replay_tests;
     std::ifstream in(input);
     std::ofstream out(output);
     Require(in.good() && out.good(),"open sparse bracket tape");
-    SparseTape tape{in,out,depth};
+    SparseTape tape{in,out,depth,phases};
     const bool enabled=ar::on.exchange(true);
     Family(false,true,false,(First+Last)/2,false,&tape);
     ar::on=enabled;

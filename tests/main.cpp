@@ -431,7 +431,7 @@ static void TestPartnerAimFace(){
 void HumanStockPlaybackTests();
 void CombinedReplayJobs(bool,bool,std::uint64_t);
 void TestMovedInfectedPublisher();
-void ReplaySparseInfected(const char*,const char*,unsigned depth=0);
+void ReplaySparseInfected(const char*,const char*,unsigned depth=0,bool phases=false);
 #include "assault_clocks.hpp"
 #include "player_participants.hpp"
 #include "throw_contacts.hpp"
@@ -1287,6 +1287,7 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="infected-locomotion"){infected_locomotion_tests::Controls();return 0;}
         if(argc==2&&std::string_view(argv[1])=="infected-publisher-move"){TestMovedInfectedPublisher();return 0;}
         if(argc==5&&std::string_view(argv[1])=="infected-command-history"){ReplaySparseInfected(argv[2],argv[3],std::stoul(argv[4]));return 0;}
+        if(argc==4&&std::string_view(argv[1])=="infected-pose-phase"){ReplaySparseInfected(argv[2],argv[3],0,true);return 0;}
         if(argc==4&&std::string_view(argv[1])=="infected-sparse-bracket"){ReplaySparseInfected(argv[2],argv[3]);return 0;}
         if(argc==4&&std::string_view(argv[1])=="locomotion-pose-replay"){infected_locomotion_tests::ReplayPose(argv[2],argv[3]);return 0;}
         if(argc==4&&std::string_view(argv[1])=="locomotion-replay"){infected_locomotion_tests::Replay(argv[2],argv[3]);return 0;}

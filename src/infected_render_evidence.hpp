@@ -67,7 +67,8 @@ public:
     void Job(Key k,Id frame,Id guest,Id peer,unsigned gen,unsigned seq,Id clock,bool held,Id sourceClock=0,
              infected_pose_recovery::HoldEvidence evidence={}){
         Note(k,frame,guest,peer,gen,[&](Entry& e,Frame& f){
-            f.holdEvidence=held?evidence:infected_pose_recovery::HoldEvidence{};
+            f.holdEvidence=evidence;
+            if(held)f.holdEvidence.bracket={};
             ++f.jobs;f.clock=clock;f.sourceClock=sourceClock;f.drawn={seq,0,0};
             if(!seq){++f.stockJobs;return;}
             if(held)++f.heldJobs;else ++f.hostJobs;

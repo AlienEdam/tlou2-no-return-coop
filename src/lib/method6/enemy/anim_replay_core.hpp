@@ -226,6 +226,44 @@ inline bool IndependentGraph(const std::uint32_t* d,unsigned n){
     }
     return set[0];
 }
+
+// Evaluate two different portable graphs in one native job when the endpoint
+// stores cannot supply both poses. Keep the original native slots for the graph
+// that might read them. Only a self-contained graph can move to scratch slots.
+inline unsigned ComposeBracket(const unsigned* older,unsigned oldSize,const unsigned* newer,unsigned newSize,
+                               float alpha,unsigned* out,unsigned capacity){
+    const unsigned size=oldSize+newSize+2; // one header, two bodies, one blend and one terminator
+    if(size>capacity || older[1]+newer[1]>MaxPoseSlots)return 0;
+    const bool moveOlder=IndependentGraph(older,oldSize);
+    if(!moveOlder && !IndependentGraph(newer,newSize))return 0;
+    const auto* moved=moveOlder?older:newer;
+    const auto* original=moveOlder?newer:older;
+    const unsigned movedSize=moveOlder?oldSize:newSize, originalSize=moveOlder?newSize:oldSize;
+    const unsigned offset=original[1];
+    out[0]=MakeCmd(nr_census::OpHeader,2);out[1]=offset+moved[1];
+    std::memcpy(out+2,moved+2,(movedSize-4)*sizeof(*out));
+    for(unsigned i=2;i<movedSize-2;i+=CmdSize(out[i])){
+        auto* cmd=out+i;
+        switch(CmdOp(*cmd)){
+        case nr_census::OpClip: cmd[4]+=offset;break;
+        case nr_census::OpBlend: case nr_census::OpFeather:
+            cmd[1]+=offset;cmd[2]+=offset;cmd[3]+=offset;break;
+        case nr_census::OpFlip: case nr_census::OpMirror: case nr_census::OpEmpty:
+            cmd[1]+=offset;break;
+        case nr_census::Op0F: cmd[1]+=offset;cmd[2]+=offset;break;
+        case nr_census::OpPlugin: cmd[6]+=offset;cmd[7]+=offset;break;
+        default:return 0;
+        }
+    }
+    unsigned n=movedSize-2;
+    std::memcpy(out+n,original+2,(originalSize-4)*sizeof(*out));n+=originalSize-4;
+    // TW uses newer as A, older as B, and writes their weighted pose into zero.
+    out[n++]=MakeCmd(nr_census::OpBlend,6);out[n++]=moveOlder?0:offset;out[n++]=moveOlder?offset:0;
+    out[n++]=0;out[n++]=1;out[n++]=U(1.f-alpha);
+    out[n++]=MakeCmd(nr_census::OpTerm,2);out[n++]=0;
+    return n;
+}
+
 // A short underrun may cross a layer change while a walk or reaction clip continues.
 // Only advance an unambiguous match (skeleton, clip name and output slot) with forward phase.
 inline bool ContinuePhases(const std::uint32_t* previous,unsigned nPrev,const std::uint32_t* latest,unsigned nLatest,
