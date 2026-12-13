@@ -12,6 +12,7 @@ inline std::atomic<bool> setterInstalled{};
 inline std::atomic<Id> late{},offered{},consumed{},yields{},stale{},signedYields{},attachedYields{};
 inline bool Free(const enemy_animation::Map& m,const Track& t,Id now){
     namespace mem=native_join::native;
+    if(!root_write::Current(root_write::Writer::EnemySetter,m.actor&&mem::Resolve({m.handle,m.generation,0})==m.actor,m.actor))return false;
     if(playback_options::Holds(m.actor,now)||r97_melee::Owns(m.scope,m.id,now)||paired_melee::channel.Protect(m,now)){++signedYields;return false;}
     tw_player_root_commit::Parent parent{};
     if(!mem::Read(m.actor+0x100,parent))return false;

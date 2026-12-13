@@ -47,7 +47,7 @@ struct Playable {
 
 struct Trace {
     unsigned step{};
-    bool good{true},failParent{},failFrame{},dropAfterFrame{},dropAfterSet{};
+    bool good{true},failParent{},failFrame{},dropAfterFrame{},dropAfterSet{},corruptParent{},corruptLocal{};
     std::uintptr_t actor{};
     mem::Handle* seat{};
     Body expected{};
@@ -72,6 +72,8 @@ inline detail::BoundFrame* __fastcall MakeFrame(detail::BoundFrame* frame,const 
     FrameFields stock{};
     std::memcpy(&stock.parent,parent->storage.data(),sizeof stock.parent);
     stock.local=*world;
+    if(trace->corruptParent)stock.parent.parentPose.v[1]=std::numeric_limits<float>::quiet_NaN();
+    if(trace->corruptLocal)stock.local.v[4]=std::numeric_limits<float>::quiet_NaN();
     std::memcpy(frame->storage.data(),&stock,sizeof stock);
     trace->frame=frame;
     if(trace->dropAfterFrame)*trace->seat={};
@@ -110,6 +112,7 @@ struct Fixture {
     void Select(const Body& desired){
         state.step=0;state.good=true;state.failParent=false;state.failFrame=false;
         state.dropAfterFrame=false;state.dropAfterSet=false;
+        state.corruptParent=state.corruptLocal=false;
         state.expected=desired;
     }
     bool Apply(const Body& desired){
@@ -145,6 +148,10 @@ inline void Units(){
     Require(!f.Apply(p1)&&f.state.step==1,"wrong parent constructor result prevents write");
     f.Select(p1);f.state.failFrame=true;
     Require(!f.Apply(p1)&&f.state.step==2,"wrong frame constructor result prevents write");
+    f.Select(p1);f.state.corruptParent=true;
+    Require(!f.Apply(p1)&&f.state.step==2,"invalid constructed parent refuses setter");
+    f.Select(p1);f.state.corruptLocal=true;
+    Require(!f.Apply(p1)&&f.state.step==2,"invalid constructed local refuses setter");
     f.Select(p1);f.state.dropAfterFrame=true;
     Require(!f.Apply(p1)&&f.state.step==2,"seat replaced during frame construction cannot be written");
     f.seats[1]=f.remote.handle;

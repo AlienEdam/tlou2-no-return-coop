@@ -1078,7 +1078,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     }))return start_report::Refused(__LINE__);
     if(!tw_player_root_owner::Verify(base)||!tw_player_locator::Prepare(base)||!tw_player_weapon::Verify(base)||MH_Initialize()!=MH_OK||!nj::ui::Prepare()||
        !action_group::Prepare(base)||
-       !tw_player_root_commit::Prepare(base,&tw_player_root_owner::Select)||!player_traversal::Prepare(base)||
+       !tw_player_root_commit::Prepare(base,&tw_player_root_owner::Select,native_join::shared.actorAllowed)||!player_traversal::Prepare(base)||
        !tw_player_inputs::Prepare(base)||
        !partner_collision::native::Prepare(base,&tw_player_native::CollisionRoom)||
        !tw_player_frame::Prepare(base,&MovementFrame))return start_report::Refused(__LINE__);

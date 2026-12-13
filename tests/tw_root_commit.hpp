@@ -19,6 +19,9 @@ inline thread_local Fixture* active{};
 struct Fixture {
     alignas(16) std::array<std::byte,0x5540> actor{};
     rc::Frame caches[2]{};
+    std::array<std::uintptr_t,2> handleSlot{};
+    std::array<rc::mem::Handle,2> seats{};
+    const std::uintptr_t previousGame=rc::mem::game;
     std::uintptr_t base=Address(caches)-rc::Cache;
     std::uint32_t generation=39;
     rc::Selection selected{};
@@ -27,11 +30,15 @@ struct Fixture {
     Fixture* previous=active;
     Fixture(){
         active=this;
+        handleSlot[1]=Address(actor);
+        seats[1]={Address(handleSlot),generation};
+        Put(Address(actor)+0x80,Address(handleSlot));
+        rc::mem::game=Address(seats)-0x41227b0;
         Put(Address(actor),base+standalone::tw_player_locator::PlayerVtable);
         Put(Address(actor)+0x5528,std::uint32_t{1});
         Put(Address(actor)+0x94,generation);
     }
-    ~Fixture(){active=previous;}
+    ~Fixture(){rc::mem::game=previousGame;active=previous;}
     rc::Frame Native() const{
         rc::Frame f{};std::memcpy(&f,actor.data()+0x100,sizeof f);return f;
     }

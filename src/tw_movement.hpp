@@ -3,6 +3,7 @@
 // Port of the default winmm receiver and tools/ext/netsmooth.c. The timeline
 // consumes the state and animation channels separately, just as the reference does.
 #pragma once
+#include "root_write.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -303,7 +304,7 @@ struct Stream {
         }
         if(!reference)return nullptr;
         const auto dt=newest.time-reference->time;
-        if(dt<1.||dt>250.)return nullptr;
+        if(!(dt>=1.&&dt<=250.))return nullptr;
         for(size_t i=0;i<3;++i)result[i]=(newest.root.position[i]-reference->root.position[i])/static_cast<float>(dt);
         LimitSpeed(result);
         return reference;
@@ -349,7 +350,7 @@ struct Stream {
             const auto& a=prior->root.rotation;
             const auto& b=newest.root.rotation;
             const float dot=Dot(a,b);
-            const float angle=2.f*std::acos(dot<0.f?-dot:(std::min)(1.f,dot));
+            const float angle=2.f*std::acos(std::clamp(std::abs(dot),0.f,1.f));
             float f=1.f+static_cast<float>(eased/(newest.time-prior->time));
             if(angle>1.e-4f&&(f-1.f)*angle>.7f)f=1.f+.7f/angle;
             if(angle>1.e-4f&&f>1.f)location.rotation=Slerp(a,b,f);
@@ -377,6 +378,7 @@ struct Stream {
         Locator result=pose;
         for(size_t j=0;j<3;++j)result.position[j]+=error[j];
         if(holdBlend>.01f)result.rotation=Slerp(result.rotation,holdRotation,holdBlend);
+        if(!StockSane(result))return result;
         for(size_t j=0;j<3;++j)velocity[j]=dt>1.?(result.position[j]-output[j])/static_cast<float>(dt):0.f;
         if(extrapolating)LimitSpeed(velocity);
         output=result.position;outRotation=result.rotation;outputValid=true;
@@ -408,7 +410,7 @@ struct Stream {
         if(older&&newer){
             pose=older->root;
             lowerSequence=upperSequence=older->seq;
-            if(!newer->teleported){
+            if(!newer->teleported&&newer->time>older->time){
                 const float f=std::clamp(static_cast<float>((play-older->time)/(newer->time-older->time)),0.f,1.f);
                 upperSequence=newer->seq;fraction=f;
                 for(size_t j=0;j<3;++j)pose.position[j]+=(newer->root.position[j]-older->root.position[j])*f;
@@ -418,10 +420,10 @@ struct Stream {
             pose=Extrapolate(*newest,index);lowerSequence=upperSequence=newest->seq;
         }else{pose=oldest->root;lowerSequence=upperSequence=oldest->seq;}
         auto result=Correct(pose,extrapolating,now);
-        if(!Finite(result.position)||!Finite(result.rotation)){buffered=false;return false;}
+        if(!root_write::Pose(root_write::Writer::Movement,StockSane(result))){buffered=false;return false;}
         if(!buffered)transition=1.f;
         display.sourceInterpolated=older&&newer&&!newer->teleported&&transition<=0.f&&Length(error)<=.001f&&holdBlend<=.01f;
-        if(transition>0.f&&Finite(stock.position)){
+        if(transition>0.f&&StockSane(stock)){
             const float f=(std::min)(1.f,transition);
             for(size_t j=0;j<3;++j)result.position[j]+=(stock.position[j]-result.position[j])*f;
             if(Finite(stock.rotation)){
@@ -430,6 +432,7 @@ struct Stream {
             }
             transition=(std::max)(0.f,transition-static_cast<float>(dt/100.));
         }
+        if(!root_write::Pose(root_write::Writer::Movement,StockSane(result))){buffered=false;return false;}
         display.locator=result;display.buffered=buffered=true;
         display.sourceSeq=lowerSequence;display.upperSeq=upperSequence;display.fraction=fraction;
         display.timeMs=play;display.delayMs=delay;
@@ -493,13 +496,14 @@ public:
     }
     void Configure(Options options){
         std::lock_guard lock(mutex_);
+        if(!root_write::Pose(root_write::Writer::Movement,std::isfinite(options.fixedDelayMs)&&std::isfinite(options.predictionFactor)&&std::isfinite(options.maxPredictionMs)))return;
         options.predictionFactor=std::clamp(options.predictionFactor,0.,2.);
         options.maxPredictionMs=std::clamp(options.maxPredictionMs,0.,200.);
         options_=options;
     }
     struct StateEvidence {bool predecessor{},teleported{};};
     bool State(uint32_t seq,const Locator& root,const Vectors* roots,double arrivalMs,StateEvidence* evidence=nullptr){
-        if(!std::isfinite(arrivalMs))return false;
+        if(!root_write::Pose(root_write::Writer::Movement,std::isfinite(arrivalMs)&&detail::StockSane(root)))return false;
         std::lock_guard lock(mutex_);
         if(!stock_.Push(seq,root,roots,arrivalMs))return false;
         if(detail::Finite(root.position)&&detail::Finite(root.rotation)){
@@ -513,6 +517,7 @@ public:
     uint32_t Animation(uint32_t seq,uint32_t senderMs,double arrivalMs,bool* clearAnimationRing=nullptr,
                        const bool* replayRingEmpty=nullptr){
         std::lock_guard lock(mutex_);
+        if(!std::isfinite(arrivalMs)){if(clearAnimationRing)*clearAnimationRing=false;return 0;}
         bool changed=false,clearRing=false;
         const bool empty=replayRingEmpty?*replayRingEmpty:!ringHasStamp_;
         auto time=options_.rebase?rebase_.Stamp(senderMs,empty,changed,clearRing):senderMs;
@@ -528,7 +533,7 @@ public:
     // let every native consumer share the resulting locator and five vectors.
     bool Draw(double nowMs,double oneWayMs,Display& display,double frameDeltaMs=-1.){
         std::lock_guard lock(mutex_);
-        if(!std::isfinite(nowMs)){display={};return false;}
+        if(!root_write::Pose(root_write::Writer::Movement,std::isfinite(nowMs)&&std::isfinite(oneWayMs)&&std::isfinite(frameDeltaMs))){display={};return false;}
         if(drew_&&nowMs==previousDraw_){display=lastDisplay_;return stock_.hasState;}
         const double elapsed=frameDeltaMs>=0.?frameDeltaMs:(drew_?nowMs-previousDraw_:0.);
         previousDraw_=nowMs;drew_=true;display={};

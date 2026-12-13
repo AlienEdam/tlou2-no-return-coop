@@ -7,8 +7,13 @@ namespace mem=native_join::native;
 using Pose=en::RootPose;
 using Id=enemy_motion::Id;
 
+inline bool CanSubmit(const enemy_animation::Map& map,const Pose& pose){
+    return root_write::Pose(root_write::Writer::EnemySetter,nr_enemy::pose::Finite(pose)&&std::isfinite(pose.position[3]),map.actor)&&
+        root_write::Current(root_write::Writer::EnemySetter,map.actor&&mem::Resolve({map.handle,map.generation,0})==map.actor,map.actor);
+}
+
 template<class Read>
-bool Select(Id actor,const void* argument,Pose& selected,enemy_motion::WriterCall& witness){
+bool Select(Id actor,const void* argument,Pose& selected,enemy_motion::WriterCall& witness,enemy_animation::Map* chosen=nullptr){
     witness.disposition="inactive guest";
     if(!en::worldActive || enemy_animation::host || native_join::practiceProfile ||
        !enemy_animation::nativeCommands || !native_join::shared.actorAllowed)return false;
@@ -126,6 +131,7 @@ bool Select(Id actor,const void* argument,Pose& selected,enemy_motion::WriterCal
     witness.disposition="replaced translation";
     witness.replaced=true;
     std::copy_n(placed->position.begin(),3,selected.position.begin());
+    if(chosen)*chosen=map;
     ++counts.replaced;
     if(away)++counts.replacedAwayOver1m;
     return true;
@@ -154,6 +160,7 @@ Id Submit(Id actor,Id caller,const void* argument,Stock stock){
                 probe.call.stockProposal=ordinary_transition::Position(selected.position);
                 std::copy_n(host.position.begin(),3,selected.position.begin());selected.rotation=host.rotation;
                 probe.call.submitted=ordinary_transition::Position(selected.position);probe.call.replaced=true;
+                if(!current()||!CanSubmit(map,selected))return false;
                 SetLastError(error);result=stock(actor,&selected);after=GetLastError();return true;
             });
         if(wrote||!bound.human||host_timing::humanAllStates.load()){
@@ -176,7 +183,8 @@ Id Submit(Id actor,Id caller,const void* argument,Stock stock){
             probe.call.submitted=ordinary_transition::Position(selected.position);
             probe.call.humanOrigin="authorized human correction";probe.call.replaced=true;
             probe.call.disposition="authorized human correction";
-            SetLastError(error);const auto result=stock(actor,&selected);const auto after=GetLastError();
+            const auto* outgoing=CanSubmit(map,selected)?static_cast<const void*>(&selected):argument;
+            SetLastError(error);const auto result=stock(actor,outgoing);const auto after=GetLastError();
             probe.End();SetLastError(after);return result;
         }
     }
@@ -205,6 +213,7 @@ Id Submit(Id actor,Id caller,const void* argument,Stock stock){
                 probe.call.submitted=ordinary_transition::Position(pose.position);
                 probe.call.replaced=replaced;
                 SetLastError(error);
+                if(!CanSubmit(map,selected))return false;
                 result=stock(actor,&selected);
                 after=GetLastError();
                 return true;
@@ -215,8 +224,8 @@ Id Submit(Id actor,Id caller,const void* argument,Stock stock){
         }
         probe.End();SetLastError(after);return result;
     }
-    if(Select<Read>(actor,argument,selected,probe.call)){
-        argument=&selected;
+    const bool replaced=Select<Read>(actor,argument,selected,probe.call,&map);
+    if(replaced){
         probe.call.submitted=ordinary_transition::Position(selected.position);
     }
     if(probe.call.setterState){
@@ -224,6 +233,7 @@ Id Submit(Id actor,Id caller,const void* argument,Stock stock){
         probe.call.setterState->owner=decision.reason!=enemy_motion::RootAuthority::Unobserved?decision:
             en::SampleRootState(probe.call.actor,Read::Uptime(),false,true).owner;
     }
+    if(replaced&&CanSubmit(map,selected))argument=&selected;
     SetLastError(error);
     const auto result=stock(actor,argument);
     const auto after=GetLastError();

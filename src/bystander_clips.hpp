@@ -1,4 +1,5 @@
 #pragma once
+#include "root_write.hpp"
 #include "bystander_pair.hpp"
 #include "bystander_clip_pins.hpp"
 #include "lib/enemy/native.hpp"
@@ -58,9 +59,10 @@ struct Script {
     }
     bool Place(Id entity,const Pose& pose)const{
         BoundFrame bf{};bf.local=pose;Id result{};
-        return entity&&ValidPose(pose)&&Invoke(SetLocator,{entity,reinterpret_cast<Id>(&bf)},result);
+        return entity&&root_write::Pose(root_write::Writer::ScriptLocator,ValidPose(pose))&&Invoke(SetLocator,{entity,reinterpret_cast<Id>(&bf)},result);
     }
     template<class Current> bool PlayLayer(Id entity,Id clip,const Pose* reference,float phase,float blend,Current current)const{
+        if(reference&&!root_write::Pose(root_write::Writer::ScriptLocator,ValidPose(*reference)))return false;
         BoundFrame bf{};if(reference)bf.local=*reference;
         const unsigned count=1u+(reference?1u:0u)+(phase>.0005f?1u:0u);
         Id array{},table{};

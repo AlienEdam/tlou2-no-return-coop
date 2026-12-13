@@ -56,7 +56,12 @@ inline void WaitForCapture() {
     }
 }
 inline locator::Parent* __fastcall Parent(locator::Parent* p, const void*) { return p; }
-inline locator::BoundFrame* __fastcall Frame(locator::BoundFrame* p, const native_join::Body*, const locator::Parent*) { return p; }
+inline locator::BoundFrame* __fastcall Frame(locator::BoundFrame* p, const native_join::Body* world, const locator::Parent*) {
+    const native_join::Body identity{{0,0,0,0,0,0,0,1}};
+    std::memcpy(p->storage.data()+0x10,&identity,sizeof identity);
+    std::memcpy(p->storage.data()+0x30,world,sizeof *world);
+    return p;
+}
 inline void __fastcall Set(std::uintptr_t, const locator::BoundFrame*) { WaitForCapture(); }
 inline void __fastcall Finish(std::uintptr_t) {
     const auto m = wh::journal.Read();

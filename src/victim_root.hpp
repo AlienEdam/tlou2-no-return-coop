@@ -1,5 +1,6 @@
 #pragma once
 #include "player_pose_math.hpp"
+#include "root_write.hpp"
 #include "commands.hpp"
 #include "pair_alignment.hpp"
 #include "lib/enemy/pose_wire.hpp"
@@ -39,8 +40,11 @@ inline bool Rebase(const Matrix& original,const r97_roots::Pose& native,const r9
 }
 // Only the renderer's world-space root and derived world cache change. Model-space
 // and local-space joints are the exact output of the r97 command interpreter.
-template<unsigned MaxJoints=nr_enemy::pose::MaxJoints>
-inline bool Replace(const Buffers& b,const Matrix& expected,const Matrix& replacement,GetJoint solve){
+template<unsigned MaxJoints=nr_enemy::pose::MaxJoints,class Current=decltype([]{return true;})>
+inline bool Replace(const Buffers& b,const Matrix& expected,const Matrix& replacement,GetJoint solve,
+                    Current current={},root_write::Writer writer=root_write::Writer::EnemyRig){
+    if(!root_write::Pose(writer,player_math::UsableRigRoot(replacement),b.instance)||
+       !root_write::Current(writer,current(),b.instance))return false;
     if(!b.instance||!b.worldMask||!solve||!b.count||!b.core||b.core>b.count||b.count>MaxJoints)return false;
     __try{
         auto* matrix=reinterpret_cast<Matrix*>(b.instance+0x40);
@@ -49,11 +53,13 @@ inline bool Replace(const Buffers& b,const Matrix& expected,const Matrix& replac
         std::array<std::uint64_t,(MaxJoints+63u)/64u> prior{};
         const auto bytes=((b.count+63u)/64u)*sizeof(std::uint64_t);
         std::memcpy(prior.data(),hot,bytes);
+        if(!root_write::Current(writer,current(),b.instance))return false;
         *matrix=replacement;std::memset(hot,0,bytes);
         for(unsigned n=b.count;n;--n){
             const unsigned i=n-1;const auto bit=1ULL<<(i%64);
             if((i<b.core||(prior[i/64]&bit))&&!(hot[i/64]&bit)){
                 solve(matrix,i);
+                if(!root_write::Current(writer,current(),b.instance))return false;
                 if(!(hot[i/64]&bit)){std::memset(hot,0,bytes);return false;}
             }
         }

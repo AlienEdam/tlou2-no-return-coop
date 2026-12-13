@@ -723,12 +723,13 @@ inline TerminalPass PlaceTerminalEnemy(mem::Handle job,Id now){
     if(!victim_root::Rebase(original,basis,wanted,corrected))return d->Pass("root rebase refused");
     if(!current())return d->Pass("lease changed before root write");
     const victim_root::Buffers buffers{layout.instance,layout.worldMask,layout.rig.count,layout.rig.core};
-    if(victim_root::Replace(buffers,original,corrected,ea::worldJoint)&&current()){
+    const auto storage=[&]{std::uintptr_t rig{};return mem::Resolve(job)==body&&mem::Read(body+0x1c0,rig)&&rig==buffers.instance;};
+    if(victim_root::Replace(buffers,original,corrected,ea::worldJoint,storage)&&current()){
         bystander::Pose drawn{};
         if(!by::Displayed(d->pair.defender,body,drawn)||!current())return d->Pass("root written without readback");
         by::RecordRig(*d,1,drawn);return d->Pass("root written and read back");
     }
-    if(same())victim_root::Replace(buffers,corrected,original,ea::worldJoint);
+    if(same())victim_root::Replace(buffers,corrected,original,ea::worldJoint,storage);
     return d->Pass("write failed or lease changed during write");
 }
 #include "human_layer_native.inl"
@@ -790,7 +791,7 @@ inline TerminalPass PlaceGrabPartnerRig(std::uintptr_t actor,Id now){
     const auto seats=anim::publishedBinding.load();
     const auto current=[&]{
         Id id{};
-        if(!seats||seats!=anim::publishedBinding.load()||!native_join::shared.actorAllowed.load()||!mem::Read(actor+0xc0,id))return false;
+        if(!seats||seats!=anim::publishedBinding.load()||!native_join::shared.actorAllowed.load()||mem::Resolve(seats->partner)!=actor||!mem::Read(actor+0xc0,id))return false;
         const auto at=GetTickCount64();
         if(signedRole)return by::native::StillPublished(terminal)&&seats->partner==terminal->pair.attacker.handle&&
             by::native::TerminalCurrent(*terminal,0,at);
@@ -830,7 +831,8 @@ inline TerminalPass PlaceGrabPartnerRig(std::uintptr_t actor,Id now){
     }
     const victim_root::Buffers buffers{layout.instance,layout.worldMask,layout.rig.total,layout.rig.core};
     const auto solve=reinterpret_cast<victim_root::GetJoint>(mem::game+retail::worldJoint);
-    if(victim_root::Replace<anim::MaxBones>(buffers,original,corrected,solve)&&current()){
+    const auto storage=[&]{std::uintptr_t rig{};return mem::Resolve(seats->partner)==actor&&mem::Read(actor+0x1c0,rig)&&rig==buffers.instance;};
+    if(victim_root::Replace<anim::MaxBones>(buffers,original,corrected,solve,storage,root_write::Writer::PlayerRig)&&current()){
         by::Pose drawn{};
         ++by::grabRigCorrected;
         if(signedRole&&by::native::Displayed(terminal->pair.attacker,actor,drawn)&&current()){
@@ -840,7 +842,7 @@ inline TerminalPass PlaceGrabPartnerRig(std::uintptr_t actor,Id now){
     }
     // An overlapping stage may retire during a joint evaluation. Restore only
     // this exact matrix while both storage ranges still belong to these seats.
-    if(sameLayout())victim_root::Replace<anim::MaxBones>(buffers,corrected,original,solve);
+    if(sameLayout())victim_root::Replace<anim::MaxBones>(buffers,corrected,original,solve,storage,root_write::Writer::PlayerRig);
     ++by::grabRigMissed;return outcome("write failed or lease changed during write");
 }
 inline player_draw::Fact UpperBodyReference(Id res,Id locals,Id rest,unsigned core){

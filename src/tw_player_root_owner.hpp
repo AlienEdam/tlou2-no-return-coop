@@ -235,16 +235,16 @@ inline bool __fastcall Select(std::uintptr_t actor,std::uint32_t generation,comm
     if(now>current.expires){++expired;return false;}
     Health live{};
     std::uint64_t look{},pending{};std::uint8_t changing{};
-    if(!native_join::shared.actorAllowed.load(std::memory_order_acquire)||!StillPermitted(actor,now,current.access)||
+    if(!native_join::shared.actorAllowed.load(std::memory_order_acquire)||
        current.local==current.partner||mem::Seat(1)!=current.partner||mem::Seat(0)!=current.local||
-       mem::Resolve(current.partner)!=actor||!mem::Resolve(current.local)||mem::Resolve(current.local)==actor||
+       mem::Resolve(current.partner)!=actor||!mem::Resolve(current.local)||mem::Resolve(current.local)==actor||!StillPermitted(actor,now,current.access)||
        !mem::Read(actor+0x180,look)||look!=current.look||!mem::Read(actor+0x5230,pending)||pending||
        !mem::Read(actor+0x5239,changing)||changing||!HasLife(actor,live)||live!=current.life)return false;
     selected={current.serial,current.frame,current.lowerSeq,current.upperSeq};return true;
 }
 inline bool Publish(Id ticket,Id session,Id serial,Id now,Id received,Id look,std::uintptr_t actor,mem::Handle local,
                     mem::Handle partner,const Health& life,const Body& desired,RootAccess access={RootMode::Ordinary,0},std::uint32_t lower=0,std::uint32_t upper=0){
-    if(!Fresh(now,received)||!serial||!look||access.mode==RootMode::Blocked||!StillPermitted(actor,now,access))return false;
+    if(!root_write::Current(root_write::Writer::PartnerCache,actor&&mem::Resolve(partner)==actor,actor)||!Fresh(now,received)||!serial||!look||access.mode==RootMode::Blocked||!StillPermitted(actor,now,access))return false;
     Target update{serial,received+native_join::ReplicaReportMs,look,actor,local,partner,life,{},access,lower,upper};
     if(!commit::ReadAccepted(actor,desired,update.frame)){++rejected;return false;}
     bool admitted=false;
@@ -270,7 +270,7 @@ inline std::string Status(){
         states+="{\"state\":\""+std::string(player_traversal::Gates[i])+"\",\"frames\":"+std::to_string(ownerFrames[i].load())+
             ",\"submitted\":"+std::to_string(ownerSubmitted[i].load())+",\"readBack\":"+std::to_string(ownerReadBack[i].load())+"}";
     }
-    return "{\"partnerRoot\":\""+std::string(playback_options::ownerRoot?"owner":"legacy")+"\",\"ownerStates\":"+states+
+    return "{\"rootWriteRefusals\":"+root_write::Status()+",\"partnerRoot\":\""+std::string(playback_options::ownerRoot?"owner":"legacy")+"\",\"ownerStates\":"+states+
         "],\"referenceYields\":"+std::to_string(referenceYields.load())+",\"nativePairYields\":"+std::to_string(nativePairYields.load())+
         ",\"cachedOwnerFrames\":"+std::to_string(cachedOwnerFrames.load())+",\"admittedFrames\":"+std::to_string(published.load())+",\"admissionReadbackMisses\":"+std::to_string(rejected.load())+
         ",\"nativeCorrections\":"+std::to_string(commit::corrected.load())+",\"nativeAlreadyMatched\":"+std::to_string(commit::same.load())+
