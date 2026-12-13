@@ -5,6 +5,7 @@
 #include "coop_revive_target.hpp"
 #include "melee_query.hpp"
 #include "runner_approach.hpp"
+#include "human_state_native.hpp"
 #include "lib/method6/enemy/attack_moves.hpp"
 #include "lib/method6/enemy/stage_moves.hpp"
 #include "lib/method6/enemy/grab_moves.hpp"
@@ -15,7 +16,7 @@ namespace standalone::r17_perception {
 using Actor=guest_combat::Actor;
 struct NativePreference {
     enemies::Game& game;
-    bool selectingHost{};
+    bool selectingHost{},humanHost{};
     static std::uintptr_t Body(const Actor& a){
         const auto body=native_join::native::Resolve(a.handle);
         return a.Matches(body)?body:0;
@@ -28,7 +29,7 @@ struct NativePreference {
     bool PreferPlayer(const Actor& npc,const Actor& desired,std::uintptr_t expected,Id prior){
         std::uintptr_t component{};Id current{},result{};
         if(!Live(desired)||!ReadPreference(npc,component,current)||component!=expected||current!=prior)return false;
-        if(selectingHost)++hostWrites;else ++requested;
+        if(selectingHost)++(humanHost?humanHostWrites:hostWrites);else ++requested;
         return Query(game,Prefer,{npc.id,desired.id},result);
     }
     static bool RestorePreference(const Actor& npc,std::uintptr_t component,Id selected,const Actor& previous){
@@ -65,9 +66,18 @@ inline bool Available(enemies::Game& game,Id npc,const melee_query::Reading& mov
     if(ia::AttackMove(move.move)||ia::StageMove(move.move))return true;
     Id loose{};return Query(game,UnsyncedAttack,{npc},loose)&&loose==1;
 }
+struct HumanTargetSample {
+    int target{-1}, seen{-1};
+    Id move{};
+    HostApproach hostChoice{};
+    bool ownsHost{},ownsGuest{},distanceOnly{};
+    bool operator==(const HumanTargetSample&)const=default;
+};
 struct EnemySense {
     Key key{};Actor npc{},p1{},p2{};Id sampled{};
     nr_runner::Threat threat{};Ray ray{},answered{};Preference<Actor> preference{};bool closeOwned{},rescuePreference{};unsigned lastDown{};
+    // Only log a new human state when a decision operand changes category.
+    std::optional<HumanTargetSample> lastHuman;
 };
 class HostTargeting {
     std::array<EnemySense,encounter_join::MaxEnemies> slots_{};
@@ -169,14 +179,25 @@ public:
         const float d1=std::sqrt(nr_runner::Norm2(nr_runner::Sub(players_[0],origin)));
         const float d2=std::sqrt(nr_runner::Norm2(nr_runner::Sub(players_[1],origin)));
         const auto p1=eyes.owners[0],p2=eyes.owners[1];
-        const bool ordinaryRunner=ordinary&&nr_runner::Runner(v.key.spawner);
+        const bool closeHost=HostApproachEnabled(ordinary,nr_runner::Runner(v.key.spawner),family);
+        api.humanHost=family==2;
         const bool holdsHost=s.preference.Tracks(p1);
         const auto subject=runner_approach::enabled.load(std::memory_order_relaxed)?runner_approach::Identify(link,v,now):std::nullopt;
         const auto record=[&](int target,int seen,Id move,bool distanceOnly){
+            if(ordinary&&family==2&&human_state::enabled.load(std::memory_order_relaxed)){
+                const HumanTargetSample sample{target,seen,move,CloseHostApproach(closeHost,holdsHost,target,
+                    seen>=0&&(seen&1),move,d1,d2),holdsHost,s.preference.Tracks(p2),distanceOnly};
+                if(s.lastHuman!=sample&&current()){
+                    const runner_approach::Subject human{link.hostBoot,link.joinBoot,npc.id,v.peerId,link.run,link.encounter,
+                        v.key.book,v.key.occurrence,true,v.key.spawner};
+                    if(runner_approach::humanTargets.Sample(human,now,GetTickCount64(),d1,d2,target,seen,move,
+                        sample.ownsGuest,distanceOnly,holdsHost))s.lastHuman=sample;
+                }
+            }
             if(subject&&current())runner_approach::journal.Sample(*subject,now,GetTickCount64(),d1,d2,target,seen,move,s.preference.Tracks(p2),distanceOnly);
         };
         if(!std::isfinite(d1)||!std::isfinite(d2)){Release(s,api);return;}
-        if(d2>24.f&&!(ordinaryRunner&&(d1<=2.f||holdsHost))){
+        if(d2>24.f&&!(closeHost&&(d1<=2.f||holdsHost))){
             record(-1,-1,0,true);Release(s,api);return;
         }
         Id target{},seen1{},seen2{};
@@ -191,8 +212,8 @@ public:
         if(target==p1.id)++sampledP1;else if(target==p2.id)++sampledP2;else if(target)++sampledOther;else ++sampledNone;
         const unsigned seen=(seen1?1u:0u)|(seen2?2u:0u);
         record(role,seen,move.move,false);
-        if(holdsHost&&role==1)++hostTargetReadbacks;
-        const auto hostChoice=RunnerHostApproach(ordinaryRunner,holdsHost,role,seen1!=0,move.move,d1,d2);
+        if(holdsHost&&role==1)++(api.humanHost?humanHostReadbacks:hostTargetReadbacks);
+        const auto hostChoice=CloseHostApproach(closeHost,holdsHost,role,seen1!=0,move.move,d1,d2);
         if(hostChoice==HostApproach::HoldMove)return;
         if(hostChoice!=HostApproach::Original){
             if(!Available(game,npc.id,move)||!current()){++heldAction;return;}
@@ -202,7 +223,7 @@ public:
                 api.selectingHost=true;
                 const auto decision=s.preference.Select(api,npc,p2,p1,now);
                 hasPreference_|=s.preference.component!=0;
-                if(decision==PreferenceResult::Acquired)++hostVerified;
+                if(decision==PreferenceResult::Acquired)++(api.humanHost?humanHostVerified:hostVerified);
                 else if(decision==PreferenceResult::Refused)++refused;
                 return;
             }

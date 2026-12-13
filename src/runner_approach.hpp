@@ -34,7 +34,7 @@ struct Row {
     Id begin{}, end{}, move{};
     long p1mm{}, p2mm{};
     int target{}, seen{};
-    bool modPreference{}, distanceOnly{}, accepted{};
+    bool modPreference{}, distanceOnly{}, accepted{},hostPreference{};
 };
 // Store only numbers on game threads. The status worker groups scopes and formats its own copy.
 template<std::size_t N> struct Ring {
@@ -53,14 +53,15 @@ class Journal {
     Ring<128> attempts_;
     std::atomic<Id> missedSamples_{}, missedAttempts_{};
 public:
-    void Sample(const Subject& subject, Id begin, Id end, float p1, float p2, int target, int seen, Id move,
-                bool preference, bool distanceOnly) {
+    bool Sample(const Subject& subject, Id begin, Id end, float p1, float p2, int target, int seen, Id move,
+                bool preference, bool distanceOnly,bool hostPreference=false) {
         if (!subject.host || !begin || end < begin || !std::isfinite(p1) || !std::isfinite(p2) ||
             p1 < 0 || p2 < 0 || p1 > 1000000.f || p2 > 1000000.f || target < -1 || target > 3 || seen < -1 || seen > 3)
-            return;
+            return false;
         std::unique_lock lock(mutex_, std::try_to_lock);
-        if (!lock) { ++missedSamples_; return; }
-        samples_.Put({subject, begin, end, move, std::lround(p1*1000.), std::lround(p2*1000.), target, seen, preference, distanceOnly});
+        if (!lock) { ++missedSamples_; return false; }
+        samples_.Put({subject, begin, end, move, std::lround(p1*1000.), std::lround(p2*1000.), target, seen, preference, distanceOnly,false,hostPreference});
+        return true;
     }
     void PhysicalRequest(const Subject& subject, Id begin, Id end, Id move, bool accepted) {
         if (!begin || end < begin || !runner_swing::RunnerStrikeFor(move)) return;
@@ -69,7 +70,7 @@ public:
         Row row{}; row.subject=subject; row.begin=begin; row.end=end; row.move=move; row.accepted=accepted;
         attempts_.Put(row);
     }
-    std::string Json() {
+    std::string Json(bool includeHostPreference=false) {
         std::vector<Row> samples, attempts;
         samples.reserve(samples_.data.size()); attempts.reserve(attempts_.data.size());
         Id sampleCount{}, attemptCount{}, sampleLoss{}, attemptLoss{};
@@ -93,7 +94,9 @@ public:
             if(i) out << ',';
             const auto& r=samples[i]; prefix(r);
             out << ',' << r.p1mm << ',' << r.p2mm << ',' << r.target << ',' << r.seen << ",\"" << r.move << "\","
-                << (r.modPreference?1:0) << ',' << (r.distanceOnly?1:0) << ']';
+                << (r.modPreference?1:0) << ',' << (r.distanceOnly?1:0);
+            if(includeHostPreference)out << ',' << (r.hostPreference?1:0);
+            out << ']';
         }
         out << "],\"attempts\":[";
         for (std::size_t i=0; i<attempts.size(); ++i) {
@@ -113,5 +116,5 @@ public:
         return out.str()+"]}";
     }
 };
-inline Journal journal;
+inline Journal journal,humanTargets;
 }
