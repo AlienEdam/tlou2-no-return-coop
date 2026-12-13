@@ -129,7 +129,7 @@ inline void Controls(){
     w.returnedDodge={};
     unsigned starts{};
     const auto preserve=[&](const pd::Action&){
-        pd::StageSample s{};s.decision={rule::Branch::Preserve,"infected action targets the physical player",o.pair.enemy.id,{},"target"};
+        pd::StageSample s{};s.decision={rule::Branch::Preserve,"enemy action targets the physical player",o.pair.enemy.id,{},"target"};
         return s;
     };
     Check(pd::PlaySignedStage(o.played,w,r,preserve,[&](pd::Action){++starts;return pd::vr::Submission{};},

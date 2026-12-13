@@ -149,7 +149,7 @@ public:
                     ",\"priorMove\":"+std::to_string(t.previousMove)+",\"skippedEpisode\":"+std::to_string(t.skippedEpisode)+
                     ",\"skippedPhase\":"+std::to_string(t.skippedIndex)+",\"skippedSerial\":"+std::to_string(t.skippedSerial);
             }
-            if(!t.holds.empty()){
+            if(!t.holds.empty()||(t.last.physicalRole&&t.sampled)){
                 out+=",\"firstStageSample\":"+(t.sampled?SampleJson(t.first):"null")+
                      ",\"finalStageSample\":"+(t.sampled?SampleJson(t.final):"null");
             }
