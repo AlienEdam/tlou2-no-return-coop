@@ -8,6 +8,8 @@ The r446 human room recorded 47 protected partner stages on the host while a hum
 
 With StatusReport=0, a pair end or normal process exit writes the terminal journals under the launch PID and creation time. The canonical status filename refers to the same payload on NTFS. The normal-exit path allows up to ten seconds for the worker to finish. Paired gameplay verification is open.
 
+The r456 paired recording contains 119 guest holds at the eight-command history limit and 11 host publication gaps across binding changes. r459 retains 32 command knots for matched ordinary infected and follows a verified host life through body relocation. The compiled offline replay blended all 119 previously held draws and removed their large source-clock advances. The host relocation fixture sent the waiting command across refresh. Visible twitch and live publication cadence still need paired verification.
+
 Ordinary infected playback can blend two authenticated command poses across a matched 150-250 ms capture interval. The r446 archive contains held running poses with the next command already on the guest. Paired visual confirmation is open.
 
 In the r435 human room the host accepted all 422 player-stage receipts in sequence. Its history now identifies older pending samples retired after a newer native start. In archived decisions this explains 36 of 42 ordering reports. Six were terminal messages. Human melee root divergence and the crouched partner pistol pose still need paired evidence.

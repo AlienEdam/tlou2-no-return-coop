@@ -7,8 +7,9 @@
 
 namespace standalone::enemy_command_trace {
 using Id=std::uint64_t;
-enum class Stage : unsigned { Sent, Received, SendFailed, Poll };
+enum class Stage : unsigned { Sent, Received, SendFailed, Poll, Retired };
 enum class Gate : unsigned { Ready, Ownership, PairPending, PhaseChanged, BankWriting, NoPublication, Payload, Oversize };
+enum class Retirement : unsigned { MissingActor, ExpiredRoster, RoomChanged, SeatChanged, IdentityChanged, Death, Phase };
 struct Stamp {
     Id hostBoot{},guestBoot{};
     unsigned run{},encounter{};
@@ -21,6 +22,9 @@ struct Stamp {
     unsigned generation{},consumed{};
     Gate gate{};
     Id observedJobs{},lastCaptureDecision{};
+    unsigned slot{},previousBank{};
+    Retirement retirement{};
+    unsigned changedFields{};
 };
 struct Batch {
     std::vector<Stamp> rows;
@@ -36,7 +40,9 @@ struct Batch {
             out<<'['<<r.hostBoot<<','<<r.guestBoot<<','<<r.run<<','<<r.encounter<<','<<r.spawner<<','<<r.occurrence
                <<','<<static_cast<unsigned>(r.stage)<<','<<r.localUs<<','<<r.sequence<<','<<r.captureUs<<','<<r.bytes;
             if(r.stage==Stage::Poll)out<<','<<r.binding<<','<<r.generation<<','<<r.consumed<<','<<static_cast<unsigned>(r.gate)
-                                       <<','<<r.observedJobs<<','<<r.lastCaptureDecision;
+                                       <<','<<r.observedJobs<<','<<r.lastCaptureDecision<<','<<r.slot<<','<<r.previousBank;
+            if(r.stage==Stage::Retired)out<<','<<r.binding<<','<<r.slot<<','<<static_cast<unsigned>(r.retirement)
+                                          <<','<<r.changedFields;
             out<<']';
         }
         out<<']';

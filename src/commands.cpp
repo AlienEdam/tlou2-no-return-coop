@@ -352,6 +352,7 @@ bool CanKeep(const Current& row,const Actor& actor){
     return SameIdentity(row.body,actor)&&(!actor.deathEpoch||(!row.host&&!row.phase.key.episode&&!actor.ownedHere&&row.epoch==actor.deathEpoch));
 }
 void Revoke(unsigned slot){
+    nr_census::publishers[slot].epoch.store(0);
     openingDiscarded+=rows[slot].openingFrames.size();
     visible[slot].epoch.store(0,std::memory_order_release);
     nr_replay::captureBindings[slot].store(0,std::memory_order_release);
@@ -400,14 +401,14 @@ void RejectEpisode(std::uint64_t scope,std::uint64_t episode){
 }
 void EnableDeathPresentation(std::uintptr_t base,bool ordinary){
     lifeBase=base;
-    nr_replay::ordinaryDraw.store(+[](unsigned i,std::uintptr_t actor,std::uint64_t epoch,std::uint32_t seq,std::int64_t time,bool held,std::int64_t sourceTime){
+    nr_replay::ordinaryDraw.store(+[](unsigned i,std::uintptr_t actor,std::uint64_t epoch,std::uint32_t seq,std::int64_t time,bool held,std::int64_t sourceTime,nr_replay::HoldEvidence evidence){
         const auto& v=visible[i];
         if(v.epoch.load()==epoch&&(v.ordinaryVictim||v.ordinaryHuman)){
             const auto frame=ordinary_transition::Frame();
             if(seq&&time>0)if(const auto shown=host_timing::drawStamp.load(std::memory_order_relaxed))
                 shown(v.scope,v.spawner,v.occurrence,v.id,v.peer,v.generation,frame,static_cast<std::uint32_t>(time));
             if(v.ordinaryHuman)return;
-            infected_render::journal.Job({v.scope,v.spawner,v.occurrence},frame,v.id,v.peer,v.generation,seq,time,held,sourceTime);
+            infected_render::journal.Job({v.scope,v.spawner,v.occurrence},frame,v.id,v.peer,v.generation,seq,time,held,sourceTime,evidence);
             ordinary_transition::journal.Job(v.scope,actor,v.id,v.generation,frame,epoch,seq,time,held?"held pose":"host command");
         }
     });
@@ -561,7 +562,25 @@ void ServiceWaiting(std::uint64_t scope,std::uint64_t now,const Phase& phase){
     }
 }
 static void ServiceOpening(unsigned slot,const Phase& phase,std::uint64_t now);
-void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase){
+// Only the room socket worker emits these stamps. The old binding owns its retirement.
+static void TraceRetirement(unsigned slot,enemy_command_trace::Retirement cause,const Actor* next=nullptr){
+    const auto& row=rows[slot];const auto& old=row.body;const auto& room=old.room;
+    if(!row.host||old.human||!room)return;
+    unsigned fields=0;
+    if(next){
+        fields=(old.actor!=next->actor?1u:0u)|(old.id!=next->id?2u:0u)|(old.peerId!=next->peerId?4u:0u)|
+            (old.look!=next->look?8u:0u)|(old.generation!=next->generation?16u:0u)|
+            (old.admission!=next->admission?32u:0u)|(old.human!=next->human?64u:0u)|
+            (old.room!=next->room?128u:0u)|(old.ordinaryTwin!=next->ordinaryTwin?256u:0u)|
+            (old.nativeHandle!=next->nativeHandle?512u:0u)|(old.waitForPeer!=next->waitForPeer?1024u:0u);
+    }
+    enemy_command_trace::Stamp stamp{room.hostBoot,room.guestBoot,room.run,room.encounter,old.key.spawner,
+        old.key.occurrence,enemy_command_trace::Stage::Retired,nr_replay::NowUs()};
+    stamp.binding=row.epoch;stamp.slot=slot;stamp.retirement=cause;stamp.changedFields=fields;
+    enemy_command_trace::journal.Record(stamp);
+}
+void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool traceHostRetirement){
+    using Retirement=enemy_command_trace::Retirement;
     // The standalone keeps aggregate diagnostics. Release completed optional census samples on
     // this single consumer so a full diagnostic ring cannot make the animation thread scan it.
     static std::uint64_t drained{};
@@ -574,7 +593,8 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase){
     Posted latest{};AcquireSRWLockShared(&lock);latest=posted;ReleaseSRWLockShared(&lock);
     if(scope!=streamScope){streams.clear();streamScope=scope;}
     receiveRoster=latest.scope==scope?latest.roster:Roster{};
-    if(latest.scope!=scope||!latest.at||!now||LocalObservationAge(now,latest.at)>250){
+    const bool expired=!latest.at||!now||LocalObservationAge(now,latest.at)>250;
+    if(latest.scope!=scope||expired){
         latest.count=0;receiveRoster.unavailable="playback mapping sample expired";
     }
     for(unsigned j=0;j<receiveRoster.count;++j){
@@ -585,6 +605,27 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase){
                 phase.player&&phase.player==latest.player?phase:Phase{});
     // Retire proven replacements or elapsed early lists before the pending signature can select a render slot.
     RetireWaiting(latest,scope,now);
+    // Keep the encoder bank and publication sequence for the same signed life.
+    // An old address alone is never authority to follow a different occupant.
+    if(latest.host)for(unsigned j=0;j<latest.count;++j){
+        auto& a=latest.list[j];
+        if(a.human||!a.ordinaryTwin||!a.room||!a.peerId||a.waitForPeer||a.ownedHere||
+           a.deathEpoch||!a.nativeHandle||phase.Matches(a,true))continue;
+        const auto& previous=rows[rosterSlots[j]].body;
+        std::uintptr_t occupant{};
+        if(previous.actor==a.actor&&nr_census::ReadPtr(a.nativeHandle+8,occupant)&&occupant==a.actor)continue;
+        const auto body=nr_census::LivePublisher(a.nativeHandle,a.id,a.look,a.generation);
+        if(!body)continue;
+        a.actor=body;
+        const auto follow=[&](Current& row){
+            if(!row.host||row.phase.key.episode||row.body.ownedHere||row.body.deathEpoch)return false;
+            auto moved=row.body;moved.actor=body;
+            if(!SameIdentity(moved,a))return false;
+            row.body.actor=body;return true;
+        };
+        if(!follow(rows[rosterSlots[j]]))
+            for(auto& row:rows)if(follow(row))break;
+    }
     for(unsigned i=0;i<Count;++i){
         auto& row=rows[i];if(!row.body.actor)continue;
         if(row.host==latest.host&&row.postedIndex<latest.count&&CanKeep(row,latest.list[row.postedIndex]))continue;
@@ -595,6 +636,14 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase){
             for(unsigned j=0;j<latest.count;++j){
                 if(latest.list[j].key==row.body.key){RejectEpisode(scope,row.phase.key.episode);break;}
             }
+        }
+        if(traceHostRetirement&&row.host&&!row.body.human){
+            const auto end=latest.list.begin()+latest.count;
+            const auto it=std::find_if(latest.list.begin(),end,[&](const Actor& a){return a.key==row.body.key;});
+            const auto reason=latest.scope!=scope?Retirement::RoomChanged:expired?Retirement::ExpiredRoster:
+                !latest.host?Retirement::SeatChanged:it==end?Retirement::MissingActor:
+                it->deathEpoch?Retirement::Death:Retirement::IdentityChanged;
+            TraceRetirement(i,reason,it==end?nullptr:&*it);
         }
         Revoke(i);
     }
@@ -626,6 +675,7 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase){
         if(row.body.actor&&row.phase!=next){
             const auto completed=(std::max)(row.completed,row.phase.key.episode);
             const auto forward=row.lastForward;
+            if(traceHostRetirement)TraceRetirement(slot,Retirement::Phase);
             Revoke(slot);
             row.completed=completed;row.lastForward=forward;row.releasedAt=now;
         }
@@ -675,6 +725,8 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase){
         nr_replay::humanEpochs[slot].store(humanEpoch,std::memory_order_release);
         nr_replay::ordinaryTwinActors[slot].store(actor.ordinaryTwin&&!next.key.episode?actor.actor:0,std::memory_order_release);
         nr_replay::captureBindings[slot].store(row.epoch,std::memory_order_release);
+        const bool followHost=row.host&&row.Publishes()&&identity.coreRole==1&&!actor.waitForPeer&&actor.nativeHandle&&actor.peerId;
+        nr_census::BindPublisher(slot,followHost?row.epoch:0,actor.nativeHandle,actor.id,actor.look,actor.generation);
         nr_census::Note(slot,row.Publishes()?1:0,actor.actor,actor.key.spawner,actor.key.occurrence,actor.human,now,humanEpoch,actor.generation);
         if(!row.openingFrames.empty())ServiceOpening(slot,phase,now);
         if(row.Publishes()||(!row.host&&actor.ownedHere)||(ordinaryGuest&&row.recycled)||
@@ -710,7 +762,7 @@ bool Take(unsigned i,std::uint64_t scope,std::uint64_t nowUs,Record& r,const Pha
         enemy_command_trace::journal.Record({room.hostBoot,room.guestBoot,room.run,room.encounter,
                 actor.key.spawner,actor.key.occurrence,enemy_command_trace::Stage::Poll,nowUs,0,0,0,row.epoch,
                 nr_replay::bank[i].gen.load(std::memory_order_acquire),nr_replay::tx[i].gen,gate,
-                nr_replay::originalJobs[i].load(std::memory_order_relaxed),nr_replay::originalDecision[i].load(std::memory_order_relaxed)});
+                nr_replay::originalJobs[i].load(std::memory_order_relaxed),nr_replay::originalDecision[i].load(std::memory_order_relaxed),i,row.previousBank});
     };
     const auto blocked=[&](Gate gate){
         if(row.host&&!actor.human&&(!row.traceAt||nowUs-row.traceAt>=33000)){

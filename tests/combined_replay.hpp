@@ -8,8 +8,9 @@ inline Id requested{},observed{};
 inline std::int64_t OrdinaryTime(Id,Id){return Last;}
 inline Id MatchedTime(std::uintptr_t,Id,unsigned){return requested;}
 inline Id sourceObserved{},renderFrame{};
-inline void Observe(unsigned,std::uintptr_t,Id,unsigned,std::int64_t time,bool,std::int64_t source){
-    observed=time;sourceObserved=source;
+inline ar::HoldEvidence lastHold{};
+inline void Observe(unsigned,std::uintptr_t,Id,unsigned,std::int64_t time,bool,std::int64_t source,ar::HoldEvidence evidence){
+    observed=time;sourceObserved=source;lastHold=evidence;
 }
 
 inline void StoreClip(World& w,bool human,unsigned seq,Id time,float phase,Id sid,bool extraSlot=false){
@@ -31,6 +32,7 @@ inline void StoreClip(World& w,bool human,unsigned seq,Id time,float phase,Id si
 struct SparseTape {
     std::istream& input;
     std::ostream& output;
+    unsigned depth{};
 };
 
 // Drive the ordinary native command builder with two owner samples. The second
@@ -64,6 +66,40 @@ void SparseBracket(World& w, nr_pose_snap::Node& node, Job& job, Replay replay, 
                    <<(nr_pose_snap::stats[1].blends.load()-blends)<<'\n';
     }
     Require(tape.input.eof() && tape.output.good() && received,"complete sparse ordinary job replay");
+}
+
+template<class Replay>
+void ReplayHistory(World& w,nr_pose_snap::Node& node,Job& job,Replay replay,SparseTape& tape){
+    auto& queue=ar::rx[slot];
+    const auto storage=queue.e;
+    Require(tape.depth==ar::Ring||tape.depth==ar::InfectedRing,"supported recorded queue depth");
+    queue.e=storage.first(tape.depth);
+    char op{};unsigned event{};
+    while(tape.input>>op){
+        if(op=='C'){
+            tape.input>>event;
+            ar::ClearHistory(slot,false);
+            node.key[0]={};node.key[1]={};node.locomotion={};node.gap={};
+        }else if(op=='P'){
+            unsigned seq{};Id time{};tape.input>>seq>>time;
+            StoreClip(w,false,seq,time,float(time%500000)/25000.f,Sid);
+        }else if(op=='D'){
+            Id elapsed{};tape.input>>renderFrame>>elapsed>>requested;
+            const auto offset=static_cast<std::int64_t>(requested)-static_cast<std::int64_t>(ar::NowUs());
+            const nr_enemy::segmented::RootClock clock{1,static_cast<std::int64_t>(requested),offset,7,OrdinaryTime};
+            ar::Permit(slot,Address(w.actor.actor),offset,false,Count(),0,clock,w.epoch);
+            if(node.locomotion.frame)node.locomotion.us=ar::NowUs()-elapsed;
+            job.cursor=0;lastHold={};sourceObserved=0;observed=0;
+            const auto blends=nr_pose_snap::stats[1].blends.load();
+            const bool ok=replay()!=0;
+            tape.output<<event<<' '<<renderFrame<<' '<<ok<<' '<<sourceObserved<<' '<<observed<<' '
+                       <<unsigned(lastHold.reason)<<' '<<lastHold.before<<' '<<lastHold.after<<' '
+                       <<(nr_pose_snap::stats[1].blends.load()-blends)<<'\n';
+        }else Require(false,"unknown command history input");
+        Require(bool(tape.input),"complete command history record");
+    }
+    queue.e=storage;
+    Require(tape.input.eof()&&tape.output.good(),"complete command history replay");
 }
 
 inline void Family(bool human,bool matched,bool stock,Id selected,bool partial,SparseTape* tape=nullptr){
@@ -123,7 +159,8 @@ inline void Family(bool human,bool matched,bool stock,Id selected,bool partial,S
                             job.cursor==24 && words[1]==2 && words[8]==nr_census::MakeCmd(0x21,4) &&
                             ar::permission[slot].display.time==returning,
                             "submit eased ordinary pose and preserve the authenticated source receipt");
-                    if(tape)SparseBracket(w,node,job,replay,*tape);
+                    if(tape&&tape->depth)ReplayHistory(w,node,job,replay,*tape);
+                    else if(tape)SparseBracket(w,node,job,replay,*tape);
                     frames::frameClock=oldFrame;snap::enabled=oldEnabled;snap::nodes[slot]=oldNode;
                     if(tape){
                         ar::ClearHistory(slot,false);
@@ -134,8 +171,15 @@ inline void Family(bool human,bool matched,bool stock,Id selected,bool partial,S
                     requested=selected;job.cursor=0;
                     Require(replay() && observed==expected,"reset the baseline job before permit loss");
                 }
+                requested=First-1;job.cursor=0;
+                Require(replay() && lastHold.reason==ar::HoldReason::NoEarlier &&
+                        lastHold.target==requested && !lastHold.before && lastHold.after==1,
+                        "early matched target records the first usable later command");
+                requested=selected;job.cursor=0;
+                Require(replay() && lastHold.reason==ar::HoldReason::None,"fresh job clears hold reason");
                 ar::permission[slot].until=0;job.cursor=0;observed=0;
-                Require(replay()&&observed==expected,"held draw reports the submitted endpoint");
+                Require(replay()&&observed==expected && lastHold.reason==ar::HoldReason::Permit &&
+                        !lastHold.target && !lastHold.after,"expired permit holds before bracket selection");
             }
         }
     }else Require(!job.cursor,"strict miss keeps the original job buffer");
@@ -147,12 +191,59 @@ inline void Family(bool human,bool matched,bool stock,Id selected,bool partial,S
     hc::retargetImage=oldImage;nr_player_assets::engine=oldEngine;current=nullptr;
 }
 }
-void ReplaySparseInfected(const char* input,const char* output){
+void TestMovedInfectedPublisher(){
+    namespace cmd=standalone::r97_commands;
+    using namespace combined_replay_tests;
+    std::array<std::uintptr_t,2> handle{};
+    std::array<std::array<std::byte,0x200>,2> bodies{};
+    std::uintptr_t controls[2]{};
+    cmd::Actor a{};
+    a.key={810,55,0};a.id=101;a.look=111;a.generation=7;a.peerId=202;
+    a.room={1,2,3,4,5};a.ordinaryTwin=true;a.nativeHandle=Address(handle);
+    const auto armed=nr_census::armed.exchange(true),enabled=ar::on.exchange(true);
+    const auto every=ar::enemySendEveryList.exchange(true);
+    for(unsigned i=0;i<2;++i){
+        const auto put=[&](unsigned off,const auto& value){std::memcpy(bodies[i].data()+off,&value,sizeof(value));};
+        put(0x80,a.nativeHandle);put(0x94,a.generation);put(0xc0,a.id);put(0x180,a.look);
+        put(0x1b8,reinterpret_cast<std::uintptr_t>(&controls[i]));
+    }
+    const auto post=[&](unsigned t){cmd::SetActors(std::span(&a,1),true,810,t);cmd::Refresh(810,t);};
+    handle[1]=a.actor=Address(bodies[0]);post(1000);
+    const auto index=nr_census::Match(reinterpret_cast<std::uintptr_t>(&controls[0]),1000);
+    Require(index>=0,"initial infected control enrolled");
+    const auto token=ar::captureBindings[index].load();
+    const auto publish=[&](unsigned us){
+        const unsigned words[]={0x20003,1,0x60007,647418036,41,0,0,ar::U(1.f),0x20004,0};
+        ar::CaptureJob capture(index);
+        ar::Publish(index,words,10,us,{0,{647418036,3088296612,181}});
+    };
+    cmd::Record first{},second{};publish(1000000);
+    Require(cmd::Take(index,810,1000000,first)&&first.payload.size()>1,"first translated list sent");
+    handle[1]=Address(bodies[1]);
+    const auto ac=reinterpret_cast<std::uintptr_t>(&controls[1]);
+    Require(nr_census::MovedPublisher(ac,1015)==index&&
+            !nr_census::PublisherBody(index,reinterpret_cast<std::uintptr_t>(&controls[0]),token),
+            "new control matched before roster poll and old one rejected");
+    publish(1016000);
+    cmd::Refresh(810,1016);
+    a.actor=handle[1];post(1017);
+    Require(ar::captureBindings[index]==token&&cmd::Take(index,810,1017000,second)&&
+            second.payload.size()>1&&second.sequence>first.sequence&&second.captureUs==1016000,
+            "queued publication and encoder survive both relocation refreshes");
+    ++a.generation;std::memcpy(bodies[1].data()+0x94,&a.generation,sizeof(a.generation));
+    Require(!nr_census::PublisherBody(index,ac,token),"recycled generation rejected before refresh");
+    post(1030);
+    Require(ar::captureBindings[index]!=token&&!cmd::Take(index,810,1030000,second),"replacement drops old bank");
+    cmd::SetActors({},true,810,1040);cmd::Refresh(810,1040);
+    nr_census::armed=armed;ar::on=enabled;ar::enemySendEveryList=every;
+    std::cout<<"PASS relocated infected publication, early control lookup and recycled handle rejection\n";
+}
+void ReplaySparseInfected(const char* input,const char* output,unsigned depth){
     using namespace combined_replay_tests;
     std::ifstream in(input);
     std::ofstream out(output);
     Require(in.good() && out.good(),"open sparse bracket tape");
-    SparseTape tape{in,out};
+    SparseTape tape{in,out,depth};
     const bool enabled=ar::on.exchange(true);
     Family(false,true,false,(First+Last)/2,false,&tape);
     ar::on=enabled;

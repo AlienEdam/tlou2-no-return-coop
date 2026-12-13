@@ -8,6 +8,16 @@ using Stamp = std::int64_t;
 
 inline constexpr Stamp DiscontinuityUs = 250000;
 
+// Local recorder fields. The target is the low 32 bits of the host clock, like NRAC.
+enum class HoldReason : unsigned {
+    None, Admission, Permit, Clock, ReceiveBusy, RigWaiting, QueueReset, Empty,
+    NoEarlier, Stale, Torn, Submit, Commit, GapPose
+};
+struct HoldEvidence {
+    HoldReason reason{};
+    unsigned target{}, before{}, after{};
+};
+
 struct Scope {
     Id stream{}, revision{}, timeline{}, admission{};
     bool operator==(const Scope&) const = default;
