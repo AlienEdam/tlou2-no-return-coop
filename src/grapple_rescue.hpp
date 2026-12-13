@@ -1,5 +1,6 @@
 #pragma once
 #include "bystander_pair.hpp"
+#include "rescue_event.hpp"
 #include "pair_alignment.hpp"
 #include "lib/enemy/wire.hpp"
 #include "lib/enemy/pose_wire.hpp"
@@ -336,7 +337,7 @@ struct Message {
     std::optional<ClipDecision> decision{};
     std::optional<bystander::Pose> reference{};
     std::optional<RescuePress> hostHold{};
-    bool hostDecision{};
+    bool hostDecision{},ownerEvent{};
     bool CarriesPlacement() const{return placement||step==Step::Phase;}
     unsigned RoleMask() const{
         unsigned mask{};for(unsigned i=0;i<draws.size();++i)if(draws[i].clip)mask|=1u<<i;
@@ -389,12 +390,22 @@ inline bool GuestHoldMatches(const Message& witness,const bystander::Stage& stag
            stage.victim==0 && stage.target==grab.target && stage.move && stage.enemyMove &&
            grab.token && grab.token==HoldGenerations(stage.ticket.generation[0],stage.ticket.generation[1]);
 }
+inline unsigned StruggleKind(Variant variant){return variant==Variant::Open?218u:215u;}
+inline std::array<Id,5> OfferIdentity(const Grab& grab){
+    return {grab.token,grab.target.spawner,grab.target.host,grab.target.guest,grab.target.occurrence};
+}
+inline bool OwnerOfferMatches(const rescue_event::OwnerOffer& proof,const Message& witness,Id now){
+    return witness.sequence>=proof.sequence&&witness.ownerEvent&&witness.Fresh(now,OfferLife)&&
+        witness.step==Step::Offer&&!witness.id.grab.victimHost&&!witness.hostDecision&&
+        OfferIdentity(witness.id.grab)==proof.identity&&StruggleKind(witness.id.grab.variant)==proof.kind;
+}
 inline bool Valid(const Message& m,bool senderHost){
     const auto& g=m.id.grab;
     if(!g||!m.sequence||m.step<Step::Offer||m.step>Step::Approach||m.family>Family::Fists||
        (m.family!=Family::Knife&&m.step<Step::Started)||
        (m.step==Step::Offer)!=(m.id.press==0)||(m.hostDecision?(senderHost!=(m.step==Step::Request||m.step==Step::Cancel?!g.victimHost:true)):
         g.victimHost!=((Lane(m.step)==1||m.step==Step::Passed)?!senderHost:senderHost)))return false;
+    if(m.ownerEvent&&(senderHost||g.victimHost||m.hostDecision||m.step!=Step::Offer||!m.decision||!m.decision->families))return false;
     if(m.step==Step::Approach&&(!m.hostDecision||!senderHost||m.decision||m.hostHold||
        m.placement||m.reference||m.family!=Family::Knife))return false;
     if(m.hostHold){

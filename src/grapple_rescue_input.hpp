@@ -379,6 +379,7 @@ inline search_capture::Press TracePress(Id params){
     search_capture::Press p{};
     if(const auto* s=ThisSelection();s&&s->entered&&s->searchList==params+0x40){
         p={s->attempt.press,s->scope,s->attempt.grab.Stock(s->family).entry,enemies::channel.Raw().host?1ull:2ull,s->actors};
+        p.ownerOffer=s->ownerOffer;
         for(unsigned i=0;i<3;++i)p.generations[i]=s->handles[i].generation;
     }else if(watching.load()){
         std::unique_lock guard(inputLock,std::try_to_lock);if(!guard)return p;

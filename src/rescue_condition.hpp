@@ -141,6 +141,7 @@ inline bool Program(W lambda,W code,unsigned words,W first,W second=0){
     return hash==first||(second&&hash==second);
 }
 struct Frame {
+    rescue_event::OwnerOffer ownerOffer{};
     W struggleFrame{},struggleCode{},eventRows{};
     unsigned eventReturnPc{};
     bool awaitStruggle{},eventCall{},inEventScan{};

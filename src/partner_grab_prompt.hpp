@@ -104,6 +104,8 @@ inline bool __fastcall Eligibility(std::uintptr_t action,int index,std::uintptr_
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::Eligible,action,static_cast<mt::U>(index),entry,mt::Bits(frame),_ReturnAddress(),-1);
     const auto result=EligibilityImplementation(action,index,entry,frame);
+    if(reinterpret_cast<Id>(_ReturnAddress())==mem::game+0xee10f0)
+        grapple_rescue::successors::Eligible(action,entry,result);
     return edge.Result(result);
 }
 
@@ -122,6 +124,38 @@ inline std::mutex saveLock;
 inline std::array<SaveCallback,16> saveCallbacks{};
 inline Id saveCount{};
 inline std::atomic<unsigned> missedSaveEdges{};
+struct SaveCursor {
+    Id first{},accepted{};
+    unsigned missed{};
+    bool captured{};
+};
+inline SaveCursor BeforeSave(){
+    std::unique_lock lock(saveLock,std::try_to_lock);
+    return lock?SaveCursor{saveCount,0,missedSaveEdges.load(),true}:SaveCursor{};
+}
+inline bool EntryCallbackActive(const SaveCursor& cursor,const std::array<SaveCallback,16>& rows,
+        Id count,unsigned missed,Id move,Id helper,Id infected,unsigned currentGeneration=0){
+    if(!cursor.captured||!cursor.accepted||!move||!helper||!infected||missed!=cursor.missed||
+       count<cursor.first||count-cursor.first>rows.size())return false;
+    unsigned generation{};
+    for(Id i=cursor.first;i<count;++i){
+        const auto& row=rows[i%rows.size()];
+        const bool sameRoles=row.move==move&&row.helper==helper&&row.infected==infected;
+        if(row.setter&&row.action==cursor.accepted){
+            if(generation||!sameRoles||!row.ended||!row.generation)return false;
+            generation=row.generation;
+        }else if(generation&&(row.action==cursor.accepted||
+                 (sameRoles&&(row.setter||row.generation==generation)))){
+            // Removal may report a relocated instance of the same generated action.
+            return false;
+        }
+    }
+    return generation&&(!currentGeneration||generation==currentGeneration);
+}
+inline bool EntryCallbackActive(const SaveCursor& cursor,Id move,Id helper,Id infected,unsigned currentGeneration){
+    std::unique_lock lock(saveLock,std::try_to_lock);
+    return lock&&EntryCallbackActive(cursor,saveCallbacks,saveCount,missedSaveEdges.load(),move,helper,infected,currentGeneration);
+}
 inline Id* TraceSaveCallback(Id* out,Id function,unsigned count,const Id* args,Script stock){
     const bool setter=count==12;
     SaveCallback row{};Id sequence{};
@@ -150,6 +184,9 @@ inline Id* TraceSaveCallback(Id* out,Id function,unsigned count,const Id* args,S
                         if(const auto e=mem::Resolve(roles[1]))mem::Read(e+0xc0,row.infected);
                     }
                 }
+                namespace successor=grapple_rescue::successors;
+                const auto serial=successor::records.Stock(enemies::scopeVersion.load(),row.action,row.generation,row.move,row.helper,row.infected);
+                if(!setter&&row.helper&&row.removed==row.helper)successor::records.End(serial,GetTickCount64());
                 std::unique_lock lock(saveLock,std::try_to_lock);
                 if(lock){
                     row.began=melee_trace::Now();sequence=++saveCount;saveCallbacks[(sequence-1)%saveCallbacks.size()]=row;
@@ -218,7 +255,7 @@ inline bool Prepare(std::uintptr_t base){
     const auto at=[base](auto rva){return reinterpret_cast<void*>(base+rva);};
     stockRemoval=reinterpret_cast<Script>(at(0x1355de0));stockCurrent=reinterpret_cast<CurrentPlayer>(at(0xdabea0));
     namespace event=retail::rescue_save_event;
-    if(!pin_match::Matches(base,event::Arguments))return false;
+    if(!pin_match::Matches(base,event::Arguments)||!grapple_rescue::successors::Prepare(base))return false;
     melee_strike_guard::stockScript=stockRemoval;
     melee_blend_guard::stockScript=stockRemoval;
     return MH_CreateCallHook(at(event::Call),at(event::Interpreter),reinterpret_cast<void*>(&SaveEvent))==MH_OK&&

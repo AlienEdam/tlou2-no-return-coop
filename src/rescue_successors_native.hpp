@@ -1,0 +1,109 @@
+#pragma once
+#include "rescue_successors.hpp"
+#include "enemy_evaluation_fiber.hpp"
+
+namespace standalone::grapple_rescue::successors {
+namespace memory=native_join::native;
+inline Event Identify(Id action,Id row) {
+    melee_trace::ErrorState preserve;
+    std::uint8_t type{};Id def{},move{},list{},rows{};unsigned gen{},count{};
+    if(!row||!action||!memory::Read(row+0x10,type)||type!=109||
+       !memory::Read(action+0xe90,def)||!def||!memory::Read(def,move)||!FamilyFor(move)||
+       !memory::Read(def+0xb0,list)||!list||!memory::Read(list,count)||count<6||
+       !memory::Read(list+8,rows)||!rows||(row!=rows+4*0x38&&row!=rows+5*0x38)||
+       !memory::Read(action+0x94,gen))return {};
+    return {records.Stock(enemies::scopeVersion.load(),action,gen,move),unsigned(row==rows+5*0x38)};
+}
+// Complete a post-eligibility skip only when the stock dispatch frame returns.
+inline void FinishVisit(Event e){
+    if(!e.serial)return;
+    melee_trace::ErrorState preserve;
+    records.Update(e,[](Row& r){
+        if(r.pendingGate){r.gate=r.pendingGate;r.pendingGate=nullptr;}
+    });
+}
+inline void Eligible(Id action,Id row,bool passed){
+    melee_trace::ErrorState preserve;
+    const auto e=Identify(action,row);
+    if(!e.serial)return;
+    Id limit{};const bool read=memory::Read(action+0x1618,limit);
+    records.Update(e,[&](Row& r){
+        ++r.visits;
+        if(r.dispatches)return;
+        if(!passed){r.gate="stock eligibility returned false";return;}
+        r.gate=nullptr;
+        r.pendingGate=!read?"post-eligibility gate unreadable":4+e.row>=limit?"row outside action event range":
+            "previously processed event and phase gate";
+    });
+}
+using Handler=void(__fastcall*)(Id,Id,float,float,float,std::uint8_t);
+using Request=bool(__fastcall*)(Id,Id,Id,Id,float,Id,Id);
+inline Handler stockHandler{};
+inline Request stockRequest{};
+inline void __fastcall Dispatch(Id action,Id row,float current,float prior,float blend,std::uint8_t flag){
+    const auto e=Identify(action,row);
+    {melee_trace::ErrorState preserve;records.Update(e,[](Row& r){if(!r.dispatches)r.firstDispatchMs=GetTickCount64();
+        ++r.dispatches;r.gate=nullptr;
+        r.pendingGate=nullptr;});}
+    stockHandler(action,row,current,prior,blend,flag);
+    melee_trace::ErrorState preserve;records.Update(e,[](Row& r){r.handlerReturned=true;});
+}
+struct SelectionEvent : Event { mutable void* descriptor{}; };
+inline r21_enemy_evaluation::FiberValues<SelectionEvent> activeRequest;
+inline void StockResult(void* descriptor,Id result){
+    if(!activeRequest.Any())return;
+    melee_trace::ErrorState preserve;
+    const auto* e=activeRequest.Current();
+    if(e&&e->descriptor==descriptor)records.Update(*e,[&](Row& r){++r.stockConstructors;r.constructorReturn=result;});
+}
+struct RequestCall {Id action,row,selection,actor;float phase;Id sixth,seventh;bool result;};
+inline void __fastcall Invoke(void* raw){
+    auto& c=*static_cast<RequestCall*>(raw);
+    c.result=stockRequest(c.action,c.row,c.selection,c.actor,c.phase,c.sixth,c.seventh);
+}
+inline bool __fastcall Select(Id action,Id row,Id selection,Id actor,float phase,Id sixth,Id seventh){
+    // Other callers of the same stock function mask any outer rescue during re-entry.
+    Event e{};
+    if(reinterpret_cast<Id>(_ReturnAddress())==memory::game+0xee0e53)e=Identify(action,row);
+    if(!e.serial&&!activeRequest.Any())return stockRequest(action,row,selection,actor,phase,sixth,seventh);
+    {melee_trace::ErrorState preserve;records.Update(e,[](Row& r){++r.requests;});}
+    RequestCall call{action,row,selection,actor,phase,sixth,seventh,false};
+    SelectionEvent frame{e};
+    activeRequest.Within(e.serial?&frame:nullptr,&Invoke,&call);
+    melee_trace::ErrorState preserve;
+    records.Update(e,[&](Row& r){r.returned=true;r.accepted=call.result;});
+    return call.result;
+}
+inline void CommitResult(Id result){
+    if(!activeRequest.Any())return;
+    melee_trace::ErrorState preserve;
+    const auto* e=activeRequest.Current();if(!e)return;
+    Action a{};a.instance=result;
+    Id def{};std::array<memory::Handle,4> roles{};
+    if(result){
+        if(memory::Read(result+0xe90,def)&&def)memory::Read(def,a.move);
+        memory::Read(result+0x94,a.generation);
+        if(memory::Read(result+0x1108,roles))for(unsigned k=0;k<4;++k){
+            a.generations[k]=roles[k].generation;a.slots[k]=roles[k].slot;
+            if(auto body=memory::Resolve(roles[k]))memory::Read(body+0xc0,a.participants[k]);
+        }
+    }
+    records.Update(*e,[&](Row& r){++r.commits;if(result){r.allocationMs=GetTickCount64();r.allocation=a;records.pendingSamples.store(true,std::memory_order_relaxed);}});
+}
+inline bool Prepare(std::uintptr_t base){
+    using Pin=encounter_start_pin::Target;
+    constexpr std::array pins{
+        Pin{"stock type 109 entry",0xee0730,48,0x525eb4f78e4a1c5ULL},
+        Pin{"stock successor request entry",0xefac40,48,0x8ee432c84a2851d8ULL},
+        Pin{"successor row gates",0xee10eb,0xa6,0xdc8639d401d00f4dULL},
+        Pin{"type 109 handler arguments",0xee8d74,0x27,0x738f2d619e5c6598ULL},
+        Pin{"successor request arguments and return",0xee0e2e,0x2b,0x1410f6f6a246db59ULL},
+        Pin{"successor commit and returned action",0xefb4b0,0x5a,0x83a08ad26919d3fdULL}};
+    for(const auto& pin:pins)if(!enemies::Matches(base,pin))return false;
+    const auto at=[base](auto rva){return reinterpret_cast<void*>(base+rva);};
+    stockHandler=reinterpret_cast<Handler>(at(0xee0730));
+    return activeRequest.Prepare()&&
+        MH_CreateCallHook(at(0xee8d96),at(0xee0730),reinterpret_cast<void*>(&Dispatch))==MH_OK&&
+        MH_CreateHook(at(0xefac40),reinterpret_cast<void*>(&Select),reinterpret_cast<void**>(&stockRequest))==MH_OK;
+}
+}

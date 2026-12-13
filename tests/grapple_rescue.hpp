@@ -398,9 +398,77 @@ inline void Retail(){
         const auto list=word(o[0]+0x80);Check(static_cast<unsigned>(word(list))==1&&word(word(list+8))==o[3],"one actual stock entry condition");
         Check(clip(o[0],0x68)==m.intro&&!word(o[0]+0x70)&&clip(o[1],0x68)==m.clips[0]&&clip(o[1],0x70)==m.clips[2]&&
             clip(o[2],0x68)==m.clips[1]&&!word(o[2]+0x70),"separate helper, victim and infected animation roles");
+        const auto events=word(o[0]+0xb0);
+        const auto count=static_cast<unsigned>(word(events));
+        const auto rows=word(events+8);
+        Check(rows&&count>=6&&count<=256,"rescue entry event table");
+        unsigned transitions{};
+        for(unsigned index=0;index<count;++index){
+            const auto row=rows+0x38ull*index;
+            if((word(row+0x10)&0xff)!=109)continue;
+            Check(index==4||index==5,"unexpected rescue successor row");
+            const auto parameters=word(row+0x28);
+            const auto selection=word(parameters);
+            Check(parameters&&selection&&word(selection+0x10)==1,"one authored successor per rescue event");
+            const auto names=word(selection+0x18);
+            Check(names&&word(names)==(index==4?m.victim:m.sync),"entry event selects the corresponding stock successor");
+            ++transitions;
+        }
+        Check(transitions==2,"stock rescue requires both successor events");
     }
+    std::puts("PASS all six stock rescue entries request the victim action and the helper-infected pair");
     std::cout<<"PASS r302 all eighteen retail rescue definitions bind the six entry predicates and three authored roles\n";
     std::cout<<"PASS r283 archived retail mapped melee, required fit predicates and six open and wall rescue definitions\n";
+}
+inline void RescueOwnerEvent(){
+    namespace pg=standalone::partner_grab_prompt;
+    namespace re=standalone::rescue_event;
+    g::Message offer{};offer.sequence=7;offer.received=100;offer.step=g::Step::Offer;
+    offer.id.grab={{11,12,13,1},77,g::Variant::Open,false};
+    offer.decision=g::ClipDecision{g::AllFamilies};offer.ownerEvent=true;
+    re::OwnerOffer proof{8,7,218,g::OfferIdentity(offer.id.grab)};
+    Check(g::Valid(offer,false)&&g::OwnerOfferMatches(proof,offer,130),"fresh signed physical victim query");
+    nr_enemy::Link host{};host.host=true;nr_enemy::Link guest{};
+    g::Message decoded{};auto bytes=g::Encode(guest,offer,0);
+    Check(g::Decode(bytes,host,decoded)&&decoded.ownerEvent,"signed offer preserves native event result");
+    offer.ownerEvent=false;
+    Check(!g::OwnerOfferMatches(proof,offer,130),"legacy or withdrawn event carries no proof");
+    offer.ownerEvent=true;++offer.sequence;
+    Check(g::OwnerOfferMatches(proof,offer,130)&&!g::OwnerOfferMatches(proof,offer,400),"refreshed event, expired event");
+    ++offer.id.grab.token;
+    Check(!g::OwnerOfferMatches(proof,offer,130),"other action generations cannot authorize a fit");
+    re::Sample sample{};sample.asked=sample.bound=sample.partnerVictim=true;sample.queries=1;
+    sample.filter=0;sample.event=218;sample.mask=1;sample.lookup=11;sample.partner=sample.character=22;
+    sample.physical=33;sample.actorId=sample.victim=44;sample.actorGeneration=sample.generation=55;
+    Check(sample.MissingPartnerAction(218)&&!sample.MissingPartnerAction(215),"exact missing replica scan");
+    sample.action=66;Check(!sample.MissingPartnerAction(218),"stock action keeps its own scan");
+    sample.action.reset();sample.actorGeneration=56;
+    Check(!sample.MissingPartnerAction(218),"replaced victim cannot consume the owner's event");
+
+    std::array<pg::SaveCallback,16> rows{};
+    const pg::SaveCursor cursor{0,11,0,true};
+    rows[0]={10,11,11,22,0,33,44,55,true};
+    Check(pg::EntryCallbackActive(cursor,rows,1,0,22,33,44),"stock setter keeps exact intro active");
+    Check(!pg::EntryCallbackActive(cursor,rows,1,1,22,33,44)&&
+          !pg::EntryCallbackActive(cursor,rows,17,0,22,33,44),"lost or overwritten callbacks cannot extend ownership");
+    rows[1]=rows[0];rows[1].setter=false;
+    Check(!pg::EntryCallbackActive(cursor,rows,2,0,22,33,44),"native removal closes the callback lease");
+    wchar_t file[32768]{};
+    if(GetEnvironmentVariableW(L"NR_R479_ENTRY_LIFETIMES",file,32768)){
+        std::ifstream input{std::filesystem::path(file)};unsigned press{},n{};
+        Id action{},move{},helper{},infected{},began{},ended{},removed{},release{},removedInstance{};unsigned gen{};
+        while(input>>press>>action>>move>>helper>>infected>>gen>>began>>ended>>removed>>release>>removedInstance){
+            Check(press==++n&&ended<removed&&ended<release,"archive setter precedes removal and release");
+            rows={};rows[0]={began,ended,action,move,0,helper,infected,gen,true};rows[1]=rows[0];
+            rows[1].began=removed;rows[1].action=removedInstance;rows[1].setter=false;
+            const pg::SaveCursor recorded{0,action,0,true};
+            Check(pg::EntryCallbackActive(recorded,rows,removed<=release?2:1,0,move,helper,infected)==(press<3),
+                  "recorded release decision compared with the stock callback journal");
+            Check(!pg::EntryCallbackActive(recorded,rows,2,0,move,helper,infected),"relocated removal closes the original entry");
+        }
+        Check(input.eof()&&n==3,"all three native entry lifetimes replayed");
+    }
+    std::puts("PASS signed stock struggle results and native rescue removal lifetimes");
 }
 inline void HoldAndSelection(){
     // PC1's repeated standing-hold publications 211..239 all identify owner episode 211.
@@ -530,8 +598,44 @@ inline void HostPress(){
     Check(h.Reserve(grab,20,1200,true)&&h.Reply({grab,20},Step::Released)&&!h.TakeOrdinary(),"early END drops the command");
     std::puts("PASS r375 host rescue press pose, jitter, repeat and no swing on refusal");
 }
+inline void SuccessorRecords(){
+    namespace trace=g::successors;
+    trace::Records records;
+    const auto& m=g::Moves.front();
+    g::Attempt id{};id.press=19;id.grab.token=7;id.grab.victimHost=true;
+    const std::array<Id,3> cast{10,20,30};
+    const auto serial=records.Stock(3,81,12,m.entry,10,30);
+    Check(serial&&serial==records.Stock(3,82,12,m.entry,10,30),"entry relocation retains both successor rows");
+    records.Edit(serial,[&](trace::Intro& i){i.press=id.press;i.grab=id.grab.token;i.cast=cast;});
+    records.Update({serial,0},[](trace::Row& r){++r.visits;r.gate="stock eligibility returned false";});
+    records.Update({serial,1},[&](trace::Row& r){
+        r.dispatches=r.requests=r.commits=1;r.returned=r.accepted=r.handlerReturned=true;
+        r.allocation={93,m.sync,15,{10,30},{100,300}};
+    });
+    records.Measured(3,id,m,0,{93,m.sync,14},{21,10,m.clips[0],.2f},false);
+    records.Measured(3,id,m,0,{93,m.sync,15},{23,10,m.clips[0],.4f},false);
+    records.Measured(3,id,m,0,{93,m.sync,15},{29,10,m.clips[0],.9f},false);
+    records.End(serial,30);
+    const auto guest=records.Presentation(3,id,m,cast);
+    Check(guest!=serial&&guest==records.Presentation(3,id,m,cast),"signed presentation is a distinct, idempotent record");
+    records.Measured(3,id,m,1,{},{31,20,m.clips[1],.1f},true);
+    auto json=records.Json();
+    for(const auto* evidence:{"stock eligibility returned false","\"stockReturn\":true","\"id\":93",
+        "[10,100],[30,300]","\"ms\":23","\"ms\":31","signed presentation on this seat"})
+        Check(json.find(evidence)!=std::string::npos,"successor record serializes individual outcomes");
+    Check(json.find("\"ms\":21")==std::string::npos&&json.find("\"ms\":29")==std::string::npos,
+        "first sample is specific to the returned action generation");
+    const auto failed=records.Stock(3,83,16,m.entry);
+    records.Update({failed,0},[](trace::Row& r){r.dispatches=r.requests=1;r.returned=true;});
+    records.End(failed,40);json=records.Json();
+    Check(json.find("stock request declined")!=std::string::npos&&json.find("intro removed before row evaluation")!=std::string::npos,
+        "dispatched failure and unvisited sibling stay distinguishable");
+    std::cout<<"PASS r479 rescue successor status record and first measured samples\n";
+}
 inline void Run(){
+    SuccessorRecords();
     HostPress();
+    RescueOwnerEvent();
     PhysicalHelperLayer();Capability();
     HoldAndSelection();
     for(bool host:{false,true})for(auto v:{g::Variant::Open,g::Variant::Wall})for(auto f:{g::Family::Blade,g::Family::Fists})Exchange(host,v,f);

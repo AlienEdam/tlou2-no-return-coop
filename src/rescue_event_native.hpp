@@ -142,6 +142,25 @@ inline bool __fastcall Eligible(W action,int index,W row,float clock){
     }
     return result;
 }
+using EventGetter=W*(__fastcall*)(W*,W,const W*,void*);
+inline EventGetter eventGetter{};
+inline W* __fastcall OwnerEvent(W* out,W count,const W* args,void* vm){
+    auto* result=eventGetter(out,count,args,vm);
+    PreserveError preserve;
+    auto* f=Active();
+    if(!f||!f->ownerOffer.sequence||!f->obs.rootMatched||f->obs.bindRefusal||!out||result!=out||
+       *out||count!=3||!args)return result;
+    auto& e=f->obs.struggle;
+    std::array<W,3> query{};
+    if(mem::Read(reinterpret_cast<W>(args),query)&&e.actor==query[0]&&e.event==query[1]&&!query[2]&&
+       e.MissingPartnerAction(f->ownerOffer.kind)&&e.VictimArgument(f->obs.actors[0].boundActor)&&
+       e.partner==mem::Player(1)&&e.physical==mem::Player(0)&&
+       Field<W>(*e.partner,0xc0)==e.victim&&Field<unsigned>(*e.partner,0x94)==e.generation&&
+       f->ownerOffer.Active(f->ownerOffer.kind)){
+        *out=1;e.usedOwnerEvent=true;
+    }
+    return result;
+}
 inline bool Prepare(W base){
     namespace pins=retail::rescue_capture;
     for(const auto& p:pins::EventPrograms)if(!pin_match::Matches(base,p))return false;
@@ -151,7 +170,9 @@ inline bool Prepare(W base){
         return MH_CreateCallHook(reinterpret_cast<void*>(base+pins::EventCalls[i].rva),
                                  reinterpret_cast<void*>(original),reinterpret_cast<void*>(hook))==MH_OK;
     };
-    return bind(0,resolve,&ResolveActor)&&bind(1,character,&AsCharacter)&&bind(2,scan,&Scan)&&
+    return MH_CreateHook(reinterpret_cast<void*>(base+pins::EventPrograms[1].rva),
+                         reinterpret_cast<void*>(&OwnerEvent),reinterpret_cast<void**>(&eventGetter))==MH_OK&&
+           bind(0,resolve,&ResolveActor)&&bind(1,character,&AsCharacter)&&bind(2,scan,&Scan)&&
            bind(3,track,&Track<true>)&&bind(4,track,&Track<false>)&&bind(5,definition,&Definition)&&
            bind(6,window,&NrRescueEventWindow)&&bind(7,eligible,&Eligible);
 }

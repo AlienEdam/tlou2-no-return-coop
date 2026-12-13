@@ -16,6 +16,7 @@ struct Press {
     W press{},scope{},move{},seat{};
     std::array<W,3> actors{};
     std::array<unsigned,3> generations{};
+    rescue_event::OwnerOffer ownerOffer{};
 };
 struct Key {W params{},serial{};bool operator==(const Key&)const=default;explicit operator bool()const{return serial!=0;}};
 struct Leaf {

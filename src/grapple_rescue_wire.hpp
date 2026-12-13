@@ -15,7 +15,7 @@ inline auto Encode(const nr_enemy::Link& link,const Message& m,unsigned age){
     nr_enemy::pose::Out out;
     const auto& g=m.id.grab;
     out.Put(0x3152474e,4);out.Put(static_cast<unsigned>(m.step),1);out.Put(link.host,1);
-    out.Put(MoveIndex(g.variant,m.family),1);out.Put(unsigned(g.victimHost)|(unsigned(m.hostDecision)<<1)|(m.hostHold?unsigned(m.hostHold->assist)<<2:0u),1);
+    out.Put(MoveIndex(g.variant,m.family),1);out.Put(unsigned(g.victimHost)|(unsigned(m.hostDecision)<<1)|(unsigned(m.ownerEvent)<<4)|(m.hostHold?unsigned(m.hostHold->assist)<<2:0u),1);
     out.Put(link.hostBoot,8);out.Put(link.joinBoot,8);out.Put(link.run,4);out.Put(link.encounter,4);
     out.Put(m.sequence,8);out.Put(g.token,8);out.Put(m.id.press,8);
     out.Put(g.target.spawner,8);out.Put(g.target.host,8);out.Put(g.target.guest,8);
@@ -52,7 +52,8 @@ inline bool Decode(Bytes bytes,const nr_enemy::Link& link,Message& m){
     auto& g=m.id.grab;const auto index=in.Get(1);
     if(index>=Moves.size())return false;
     g.variant=static_cast<Variant>(index%2);m.family=static_cast<Family>(index/2);
-    const auto owner=in.Get(1);const auto assist=static_cast<Assist>(owner>>2);
+    const auto owner=in.Get(1);if(owner&~31u)return false;
+    m.ownerEvent=(owner&16u)!=0;const auto assist=static_cast<Assist>((owner>>2)&3u);
     if(assist>Assist::Placed)return false;g.victimHost=(owner&1)!=0;m.hostDecision=(owner&2)!=0;
     if(in.Get(8)!=link.hostBoot||in.Get(8)!=link.joinBoot||in.Get(4)!=link.run||in.Get(4)!=link.encounter)return false;
     m.sequence=in.Get(8);g.token=in.Get(8);m.id.press=in.Get(8);
@@ -109,9 +110,9 @@ class Channel {
         return true;
     }
 public:
-    void Publish(Id scope,Id now,Attempt id,Step step,const RescueDraws& draws={},bool placement=false,Family family=Family::Knife,std::optional<ClipDecision> decision={},std::optional<bystander::Pose> reference={},std::optional<RescuePress> hostHold={},bool hostDecision=false){
+    void Publish(Id scope,Id now,Attempt id,Step step,const RescueDraws& draws={},bool placement=false,Family family=Family::Knife,std::optional<ClipDecision> decision={},std::optional<bystander::Pose> reference={},std::optional<RescuePress> hostHold={},bool hostDecision=false,bool ownerEvent=false){
         std::lock_guard guard(lock_);if(!Select(scope))return;
-        Message next{id,step,draws,++sequence_,now,0,placement,family,decision,reference,hostHold,hostDecision||hostHold.has_value()};
+        Message next{id,step,draws,++sequence_,now,0,placement,family,decision,reference,hostHold,hostDecision||hostHold.has_value(),ownerEvent};
         if(step==Step::Passed){passed_[id.press%passed_.size()]={next,0};return;}
         auto& row=outgoing_[Lane(step)];
         if(row.id!=id||row.step!=step)sent_[Lane(step)]=0;
