@@ -116,9 +116,12 @@ inline CloseDecision CloseTarget(bool owned,bool eligibleTarget,bool seen,bool c
 enum class HostApproach { Original, Prefer, HoldMove, Release };
 
 // Use the game's direct sight check. A stock melee move owns its victim until it ends.
-inline HostApproach RunnerHostApproach(bool ordinaryRunner,bool ownsHost,int targetSeat,bool seesHost,
+inline bool HostApproachEnabled(bool ordinary,bool runner,unsigned family){
+    return ordinary&&(runner||family==2);
+}
+inline HostApproach CloseHostApproach(bool eligible,bool ownsHost,int targetSeat,bool seesHost,
                                        Id move,float hostDistance,float guestDistance){
-    if(!ordinaryRunner)return HostApproach::Original;
+    if(!eligible)return HostApproach::Original;
     if(move)return ownsHost?HostApproach::HoldMove:HostApproach::Original;
     if(seesHost&&std::isfinite(hostDistance)&&std::isfinite(guestDistance)){
         if(ownsHost&&(targetSeat==1||targetSeat==2)&&hostDistance<=2.3f&&guestDistance-hostDistance>=.35f)
@@ -169,6 +172,7 @@ template<class Actor> struct Preference {
 inline std::atomic<Id> samples{},sawGuest{},alerts{},requested{},confirmed{},restored{},raySubmitted{},rayAnswered{},rayClear{},
     sampledP1{},sampledP2{},sampledOther{},sampledNone{},heldAction{},externalPreference{},refused{},lockWait{};
 inline std::atomic<Id> closeAcquired{},closeReleased{},closeOccluded{};
+inline std::atomic<Id> humanHostWrites{},humanHostVerified{},humanHostReadbacks{};
 inline std::atomic<Id> hostWrites{},hostVerified{},hostTargetReadbacks{};
 inline std::string Status(){
     std::ostringstream o;
@@ -179,7 +183,8 @@ inline std::string Status(){
      <<",\"actualTargetNone\":"<<sampledNone<<",\"nativeActionHolds\":"<<heldAction<<",\"stockPreferences\":"<<externalPreference
      <<",\"nativeRefusals\":"<<refused<<",\"processLockWaits\":"<<lockWait
      <<",\"closeP2Preferences\":"<<closeAcquired<<",\"closeP2Releases\":"<<closeReleased<<",\"closeOcclusions\":"<<closeOccluded
-     <<",\"runnerP1Writes\":"<<hostWrites<<",\"runnerP1Verified\":"<<hostVerified<<",\"runnerP1TargetReadbacks\":"<<hostTargetReadbacks<<"}";
+     <<",\"runnerP1Writes\":"<<hostWrites<<",\"runnerP1Verified\":"<<hostVerified<<",\"runnerP1TargetReadbacks\":"<<hostTargetReadbacks
+     <<",\"humanP1Writes\":"<<humanHostWrites<<",\"humanP1Verified\":"<<humanHostVerified<<",\"humanP1TargetReadbacks\":"<<humanHostReadbacks<<"}";
     return o.str();
 }
 }

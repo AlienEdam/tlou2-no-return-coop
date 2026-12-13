@@ -129,10 +129,26 @@ static void R17EnemyPerceptionUnits(){
     Check(pref.Release(api)&&api.current==0&&api.restores==2,"a missing old player is never restored through a stale handle");
 }
 
+static void HumanCloseTargetTests(){
+    using namespace r17_perception_fixture;
+    const bool human=p::HostApproachEnabled(true,false,2);
+    Check(human&&p::HostApproachEnabled(true,true,1)&&!p::HostApproachEnabled(true,false,1)&&
+          !p::HostApproachEnabled(false,false,2),"ordinary humans and runners admit the host proximity path");
+    using Choice=p::HostApproach;
+    Check(p::CloseHostApproach(human,false,2,true,0,.8f,25.f)==Choice::Prefer&&
+          p::CloseHostApproach(human,false,2,false,0,.8f,25.f)==Choice::Original&&
+          p::CloseHostApproach(human,false,2,true,17,.8f,25.f)==Choice::Original&&
+          p::CloseHostApproach(human,false,3,true,0,.8f,25.f)==Choice::Original,
+          "a human can switch from Ellie to visible Joel without a hit, preserving unseen, busy and third-party targets");
+    Check(p::CloseHostApproach(human,true,1,true,17,.8f,25.f)==Choice::HoldMove&&
+          p::CloseHostApproach(human,true,1,false,0,.8f,25.f)==Choice::Release,
+          "the host handoff holds an active move and yields when perception ends");
+}
+
 static void R94RunnerHostTargetTests(){
     using namespace r17_perception_fixture;
     using Choice=p::HostApproach;
-    const auto choose=p::RunnerHostApproach;
+    const auto choose=p::CloseHostApproach;
     const Id swing=nr_runner::Sid("runner-swing");
     Check(choose(true,false,2,true,0,.796f,2.445f)==Choice::Prefer&&
           choose(true,false,2,true,0,2.f,3.25f)==Choice::Prefer&&
