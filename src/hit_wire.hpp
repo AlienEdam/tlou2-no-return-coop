@@ -22,10 +22,10 @@ using WorldBulletDatagram=std::array<std::uint8_t,Payload+48+32>;
 using MeasuredImpactDatagram=std::array<std::uint8_t,Payload+56+32>;
 using HealthDatagram=std::array<std::uint8_t,Payload+8+32>;
 using HostWoundDatagram=std::array<std::uint8_t,Payload+20+32>;
-inline bool IsProjectile(Bytes w){return w.size()>=4&&w[0]=='N'&&w[1]=='G'&&w[2]=='P'&&w[3]=='1';}
+inline bool IsProjectile(Bytes w){return w.size()>=4&&w[0]=='N'&&(w[1]=='G'||w[1]=='H')&&w[2]=='P'&&w[3]=='1';}
 inline bool IsBlow(Bytes w){return w.size()>=4&&w[0]=='N'&&(w[1]=='H'||w[1]=='G')&&w[2]=='L'&&(w[3]=='1'||(w[1]=='G'&&w[3]=='2'));}
 inline bool IsThrownImpact(Bytes w){return w.size()==Datagram{}.size()&&w[0]=='N'&&(w[1]=='G'||w[1]=='H')&&w[2]=='I'&&w[3]=='1';}
-inline bool IsHostWound(Bytes w){if(IsThrownImpact(w))return w[1]=='H';if(IsBlow(w))return w[1]=='H';return w.size()>=4&&w[0]=='N'&&w[1]=='H'&&w[2]=='H'&&w[3]=='9';}
+inline bool IsHostWound(Bytes w){if(IsThrownImpact(w)||IsProjectile(w))return w[1]=='H';if(IsBlow(w))return w[1]=='H';return w.size()>=4&&w[0]=='N'&&w[1]=='H'&&w[2]=='H'&&w[3]=='9';}
 inline bool IsWire(Bytes w) {
     return IsProjectile(w)||IsThrownImpact(w)||IsBlow(w)||clicker_reaction::IsWire(w)||IsHostWound(w)||(w.size()>=4&&w[0]=='N'&&w[1]=='G'&&w[2]=='H'&&w[3]>='4'&&w[3]<='9');
 }
@@ -153,7 +153,7 @@ inline std::vector<std::uint8_t> EncodeBlow(const Digest& key,Bytes inner,const 
 inline constexpr unsigned ProjectileHeader=62;
 inline std::vector<std::uint8_t> EncodeProjectile(const Digest& key,Bytes inner,const ProjectileContact& contact){
     std::vector<std::uint8_t> wire(ProjectileHeader+inner.size()+32);
-    wire[0]='N';wire[1]='G';wire[2]='P';wire[3]='1';
+    wire[0]='N';wire[1]=inner[1];wire[2]='P';wire[3]='1';
     std::memcpy(&wire[4],&contact.item,8);std::memcpy(&wire[12],&contact.joint,8);
     std::memcpy(&wire[20],contact.point.data(),16);std::memcpy(&wire[36],contact.ray.data(),16);
     std::memcpy(&wire[52],&contact.kind,4);wire[56]=contact.points;wire[57]=contact.headshot;
@@ -167,7 +167,7 @@ inline bool Decode(const Digest& key,Bytes w,Kind& kind,Event& e,unsigned& age){
     if(IsProjectile(w)){
         if(w.size()<ProjectileHeader+Datagram{}.size()+32||w.size()>ProjectileHeader+MeasuredImpactDatagram{}.size()+32)return false;
         const auto inner=w.subspan(ProjectileHeader,w.size()-ProjectileHeader-32);
-        if(inner[1]!='G'||!DecodeBase(key,inner,kind,e,age)||
+        if(inner[1]!=w[1]||(w[1]=='H'&&!IsThrownImpact(inner))||!DecodeBase(key,inner,kind,e,age)||
            (e.cause!=Cause::ThrownImpact&&(e.cause!=Cause::Bullet||!e.bullet.world||TerminalImpact(e))))return false;
         const auto mac=encounter_join::Hmac(key,w.first(w.size()-32));
         unsigned diff{};for(unsigned i=0;i<32;++i)diff|=mac[i]^w[w.size()-32+i];
@@ -291,7 +291,7 @@ class Channel {
         std::lock_guard lock(mutex_);
         Event e{scope,next_+1,target,amount,cause,move,bullet,melee,health,contact};
         e.impactGeneration=impactGeneration;
-        if(!stockProjectile_||TerminalImpact(e))e.bullet.contact={};
+        if(!stockProjectile_||TerminalImpact(e)||(origin_==Origin::Host&&cause!=Cause::ThrownImpact))e.bullet.contact={};
         const bool thrown=cause==Cause::ThrownImpact;
         if(thrown&&!thrownStun_)return 0;
         // now is the native contact time. The network thread can refresh this same
@@ -442,7 +442,7 @@ public:
     void Link(Scope scope,bool host,Time now,bool ready=true,bool hostReactions=false,bool lethalContacts=false,bool terminalFinishers=false,bool signedStun=false,bool thrownStun=false,bool stockProjectile=false) {
         std::lock_guard lock(mutex_);
         signedStun_=ready&&signedStun;thrownStun_=signedStun_&&thrownStun;
-        stockProjectile_=ready&&stockProjectile&&origin_==Origin::Guest;
+        stockProjectile_=ready&&stockProjectile;
         ready_=ready&&static_cast<bool>(scope);hostReactions_=ready_&&hostReactions;lethalContacts_=ready_&&lethalContacts;terminalFinishers_=lethalContacts_&&terminalFinishers&&origin_==Origin::Guest;
         const bool receive=origin_==Origin::Host?!host:host;
         if(scope){if(scope!=scope_||receive!=receiver_)Reset();scope_=scope;receiver_=receive;}

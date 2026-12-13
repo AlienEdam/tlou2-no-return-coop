@@ -1730,6 +1730,16 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
         lease.stunReceipt.requested=remaining;
         lease.nativeDeadline=stun::Start(body,ctl,remaining,lease.stunReceipt.result);
     });
+    // Stock already owns the host wound layer. Only reconcile its missing stun.
+    if(r.hostStockProjectile){
+        if(lease.nativeRequested||r.peer.endTick||r.superseded||r.local.endTick||
+           (r.local.firstFrame&&r.local.nativeStun==2)||!bound()||
+           (now>=r.peerAt&&now-r.peerAt>clicker_reaction::StunSearch::windowMs)){
+            lease.state=clicker_reaction::Presentation::Ended;
+            lease.exit=now;
+        }
+        return lease;
+    }
     auto play=clicker_reaction::PresentLayer(r,victim.id,now,latency,game,bound,control,
         [&]{return clicker_reaction::ledger.CanStart(r.key,r.peer.symbol,r.local.generation);},
         []{return ordinary_transition::Frame();});

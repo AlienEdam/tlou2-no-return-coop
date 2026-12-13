@@ -62,7 +62,7 @@ inline ThrownContact ObserveThrownContact(std::uintptr_t event,std::uintptr_t bo
     }
     contact.sample.diagnosticOnly=false;
     contact.link=link;contact.key=target.key;contact.owner=owner;contact.victim=victim;contact.peer=target.peerId;
-    if(!link.host&&captureStockProjectile.load(std::memory_order_relaxed)){
+    if((link.host?captureHostThrow:captureStockProjectile).load(std::memory_order_relaxed)){
         contact.projectile=ReadProjectileContact(event,row.item);
         // A proven harmless stock contact can lack a single reportable part.
         // Its signed item still supplies the class of the zero-damage response.
