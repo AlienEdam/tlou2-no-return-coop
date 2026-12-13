@@ -28,7 +28,7 @@ struct Native {
     a::Map m{};
     void Setup(bool host){
         const auto g=Geometry();
-        m={At(actor),host?18ULL:111ULL,g.look,seg::RunnerSpawner,178,host?19u:25u,2,host?111ULL:18ULL};
+        m={At(actor),host?18ULL:111ULL,g.look,seg::RunnerSpawner,178,host?19u:25u,2,host?111ULL:18ULL,At(handle)};
         handle[1]=m.actor;index[0]=At(behavior);behaviors[1]=At(index);behavior[0x84]=5;perception[0x38]=1;actor[0x4560]=4;
         Put(actor,0,a::game+0x2b9e658);Put(actor,0x80,At(handle));Put(actor,0x94,m.generation);Put(actor,0xc0,m.id);
         Put(actor,0x180,m.look);Put(actor,0x1c0,At(instance));Put(actor,0x3008,At(behaviors));Put(actor,0x3038,At(perception));
