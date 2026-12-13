@@ -967,15 +967,24 @@ inline std::uintptr_t GuestNaturalPhase(void* args,Id name,const Pair& pair,unsi
 inline bool (*playerDodgeScript)(void*,std::uintptr_t&){};
 inline bool MirrorIsFree(void*,const Pair&);
 inline WindupRead ReadWindup(void*,const Pair&,unsigned,const nr_enemy::Link&,Id,const Action&,const Action&,bool* = nullptr);
-inline std::uintptr_t FromScriptImplementation(void* args){
+inline std::uintptr_t FromScriptImplementation(void* args,grapple_rescue::Selection* rescue){
     const auto error=GetLastError();
-    if(BystanderSelection(args)){SetLastError(error);return 0;}
-    std::uintptr_t result{};if(playerDodgeScript&&playerDodgeScript(args,result))return result;
+    if(BystanderSelection(args)){
+        if(rescue)rescue->commitStep="bystander entry guard refused";
+        SetLastError(error);return 0;
+    }
+    std::uintptr_t result{};
+    if(playerDodgeScript&&playerDodgeScript(args,result)){
+        if(rescue)rescue->commitStep="player replay handled the entry";
+        return result;
+    }
     const auto* r=expected.Any()?expected.Current():nullptr;
     if(!r){
+        if(rescue)rescue->commitStep="stock constructor called without acceptance";
         SetLastError(error);const auto started=stock(args);const auto after=GetLastError();
         CheckPhysicalCommit(started);SetLastError(after);return started;
     }
+    if(rescue)rescue->commitStep="victim replay handled the entry";
     auto stockError=error;
     const bool nested=r->entered;
     const auto selected=[&](void* selectedArgs){
@@ -1010,15 +1019,17 @@ inline std::uintptr_t __fastcall FromScript(void* args){
     const bool own=rescue&&rescue->selected==args&&args;
     if(rescue&&!own&&args){
         mt::ErrorState preserve;Id def{},name{};
-        if(mem::Read(mt::Word(args),def)&&mem::Read(def,name)&&name==rescue->attempt.grab.Stock(rescue->family).entry)
+        if(mem::Read(mt::Word(args),def)&&mem::Read(def,name)&&name==rescue->attempt.grab.Stock(rescue->family).entry){
+            rescue->commitStep="script presented the entry in a different descriptor";
             return edge.Result(std::uintptr_t{});
+        }
     }
     if(own){
         if(rescue->committing||!grapple_rescue::Selected(*rescue,args))return edge.Result(std::uintptr_t{});
         rescue->committing=true;
         if(rescue->armSync)rescue->armSync(rescue->binding,rescue->attempt);
     }
-    const auto result=FromScriptImplementation(args);
+    const auto result=FromScriptImplementation(args,own?rescue:nullptr);
     if(own)rescue->accepted=result;
     return edge.Result(result);
 }
