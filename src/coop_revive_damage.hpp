@@ -75,6 +75,13 @@ template<class View> bool RetainOwner(const View& view,std::uint64_t savedBindin
     return !closing&&savedBinding&&savedBinding==view.binding&&(view.localDown||view.terminal)&&
         samePhysical&&saved.Matches(current,true);
 }
+template<class View,class Seat>
+bool SameInjuredOwner(const View& view,std::uint64_t binding,const Seat& old,const Seat& current,
+                      const Card& saved,const Card& now){
+    return view.ProtectsFromHits(binding,true)&&!view.detached&&
+        old.body&&current.body&&old.actor==current.actor&&current.component&&
+        saved.Matches(now,false);
+}
 template<class Channel> bool ClaimDown(Channel& channel,std::uint64_t now,std::uint64_t binding,bool owner){
     const auto view=channel.Inspect(now);
     if(!binding||view.binding!=binding||view.terminal)return false;

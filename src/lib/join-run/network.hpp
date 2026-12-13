@@ -327,8 +327,7 @@ public:
         }
         SendBoard(now);
         SendMovement(now);
-        const bool streaming=shared.flow.ActorAllowed()&&WaitingForLevel(shared.local,control_.Peer(),shared.pendingEntryStart);
-        const auto expiry=streaming?90000ULL:PeerTimeoutMs;
+        const auto expiry=DisconnectTimeout(shared.flow.ActorAllowed(),shared.local,control_.Peer(),shared.pendingEntryStart);
         const auto last=(std::max)(connectedAt_,control_.SeenAt());
         const bool expired=control_.Active()&&now>=last&&now-last>=expiry;
         if(control_.Active())TraceLoop(now,expiry,expired);
