@@ -253,7 +253,7 @@ struct EffectiveContact {
 };
 inline enemy_wound_fiber::Slot<EffectiveContact> effectiveContact;
 // A nested dispatch establishes its own provenance, including when it takes the ordinary stock path.
-inline std::uint8_t WithEffective(EffectiveContact* current,StockDispatch original,void* event,void* victim){
+template<class Next> inline std::uint8_t WithEffective(EffectiveContact* current,Next original,void* event,void* victim){
     auto* previous=effectiveContact.Set(current);
     auto* priorWitness=clicker_reaction::observing.Get();
     clicker_reaction::observing.Set(current&&current->reaction.body?&current->reaction:nullptr);

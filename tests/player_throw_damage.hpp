@@ -88,8 +88,43 @@ inline void Exercise(bool host,bool localThrow){
     Check(!gc::PlayerThrowDamage(event,reinterpret_cast<void*>(f.local.Address()),host,now,0,result)&&
           !gc::PlayerThrowDamage(event,reinterpret_cast<void*>(f.remote.Address()),host,now,0,result),
           "stock contact against either actual player retains player authority");
-    f.event.Put(8,f.outside.handle);
-    Check(!gc::PlayerThrowDamage(event,target,host,now,0,result)&&f.responses==1,"a foreign source with the same item is outside this native route");
+    // A stock NPC response can arrive after the detonation frame has unwound.
+    const auto bottle=ti::objects.ByNumber(ctx,81,localThrow,now);
+    const auto owner=localThrow?f.local.handle:f.remote.handle;
+    const auto other=localThrow?f.remote.handle:f.local.handle;
+    Check(!ti::Attributed(ctx,owner,shots::MolotovItem,now),"release alone cannot attribute delayed damage");
+    Check(ti::objects.Consume(bottle,now)&&ti::objects.Child(bottle,ti::id::BodyOf(f.outside.Address())),
+          "stock detonation produced its identified explosion");
+    Check(!ti::Attributed(ctx,other,shots::MolotovItem,now)&&!ti::Attributed(ctx,owner,ti::Pipe,now)&&
+          !ti::Attributed(ctx,{},shots::MolotovItem,now)&&!ti::Attributed(ctx,owner,shots::MolotovItem,now+ti::OwnershipLife+1),
+          "other player, other item, anonymous and expired burns stay outside the throw");
+    f.event.Put(8,owner);
+    gc::activeHost=host;gc::activeGuest=!host;
+    gc::WeaponResponseBody([](void* body,void* hit,void*,Ptr,Ptr){Physical::React(hit,body);},target,event,nullptr,0,0);
+    gc::activeHost=false;gc::activeGuest=false;
+    native::Read(f.Hp()+0x40,hp);
+    Check(f.responses==2&&hp==(host?82:100)&&f.changes==2*unsigned(host)&&gc::channel.queued.load()==beforeRequests,
+          "delayed owner-tagged NPC response runs stock once with host-only damage");
+    f.event.Put(8,other);
+    Check(!gc::PlayerThrowDamage(event,target,host,now,0,result)&&f.responses==2,"a foreign source with the same item is outside this native route");
+    f.event.Put(0,native::game+standalone::coop_revive_health::FireAttackTable);
+    f.event.Put(8,native::Handle{});f.event.Put(0x18,4u);f.event.Put(0x20,shots::MolotovItem);
+    const auto submit=[](Ptr,Ptr body)->Ptr{
+        Check(body==Physical::active->target.Address(),"stock flame receives the mapped NPC");
+        ++Physical::active->responses;return 113;
+    };
+    gc::activeHost=host;gc::activeGuest=!host;
+    const auto submitAt=[&](Ptr caller){
+        return gc::SubmitFlame(submit,reinterpret_cast<Ptr>(event),f.target.Address(),caller);
+    };
+    for(auto caller:{standalone::retail::flameSubmitReturn,standalone::retail::nearFlameSubmitReturn,
+                     standalone::retail::groundFlameSubmitReturn})
+        Check(submitAt(caller)==(host?113u:0u),"stock tagged fire tick enters on the host and is held on its mapped guest copy");
+    Check(f.responses==2+3*unsigned(host)&&submitAt(0)==113,"other stock Attack senders retain normal submission");
+    f.event.Put(0x18,3u);
+    Check(submitAt(standalone::retail::flameSubmitReturn)==113,"a different concrete damage kind passes through");
+    gc::activeHost=false;gc::activeGuest=false;
+    f.event.Put(0,native::game+gc::HitEvent);
     f.event.Put(8,f.local.handle);f.event.Put(0x20,gc::Sid("brick"));
     Check(!gc::PlayerThrowDamage(event,target,host,now,0,result),"ordinary brick retains its own dispatch path");
     en::PublishSources({},0,false,en::scopeVersion.load(),now);en::book.Link(0,false);en::channel.Reset();shots::channel.SetContext({},now);

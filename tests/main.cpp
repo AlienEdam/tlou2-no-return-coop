@@ -1565,6 +1565,7 @@ int main(int argc,char** argv){
     encounter_scaling_tests::Units();
     hunted_settings_tests::Run();
     r228_tests::Run();
+    r228_tests::GuestDamageSettlement();
     r229_tests::Run();
     r230_tests::Run();
     r231_tests::Run();
@@ -1759,6 +1760,8 @@ int main(int argc,char** argv){
         else if(argc==4&&std::string_view(argv[1])=="measured-impacts")r43_bullet_tests::Endpoint(std::string_view(argv[2])=="guest",static_cast<unsigned>(std::stoul(argv[3])));
         else if(argc==3&&std::string_view(argv[1])=="human-melee-load"){human_melee_hook_tests::Load(argv[2]);return 0;}
         else if(argc==3&&std::string_view(argv[1])=="human-melee-trace"){human_melee_hook_tests::Run(argv[2]);return 0;}
+        else if(argc==3&&std::string_view(argv[1])=="guest-damage-replay"){r228_tests::RecordedGuestDamage(argv[2]);return 0;}
+        else if(argc==2&&std::string_view(argv[1])=="guest-damage-settlement"){r228_tests::GuestDamageSettlement();r228_tests::Death(false,false);r228_tests::Death(true,true);return 0;}
         else if(argc==4&&std::string_view(argv[1])=="throw-explosion-health"){player_throw_damage_tests::Run(argv[2],argv[3]);return 0;}
         else if(argc==4&&std::string_view(argv[1])=="enemy-stun-jackson")enemy_stun_tests::Endpoint(std::string_view(argv[2])=="guest",static_cast<unsigned>(std::stoul(argv[3])));
         else if(argc==4&&std::string_view(argv[1]).starts_with("awareness-"))r50_awareness_tests::Endpoint(std::string_view(argv[2])=="guest",static_cast<unsigned>(std::stoul(argv[3])),std::string_view(argv[1]).substr(10));

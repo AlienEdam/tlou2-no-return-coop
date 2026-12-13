@@ -119,6 +119,80 @@ inline void Death(bool noticeFirst,bool shot,bool finisher=false){
     f.Frame(now+400);f.Frame(now+850);f.Frame(now+3100);f.Frame(now+3350);
     Check(f.scene.calls[slot]==1,"a verified player death orders the native kill only once across retransmissions");
 }
+inline void GuestDamageSettlement(){
+    using namespace r194_tests;
+    constexpr unsigned slot=0;
+    for(unsigned scenario=0;scenario<7;++scenario){
+        Fixture f;
+        f.book->HostAuthority(true,ej::GuestDeathAuthority::PlayerLethal);
+        const auto row=f.book->TrialAt(slot);
+        const auto note=[&](Id host,unsigned generation,float before,float after,Id at){
+            return f.book->NoteGuestDamage(row,host,Guest,row.peerId,generation,before,after,at);
+        };
+        Check(!note(Host+1,Gen(slot),70,1,KnifeAt)&&!note(Host,Gen(slot)+1,70,1,KnifeAt)&&
+              !note(Host,Gen(slot),1,1,KnifeAt),"other boot, other generation and unchanged health give no guest history");
+        if(scenario!=1)Check(note(Host,Gen(slot),70,1,scenario==4?KnifeAt-31000:KnifeAt),"same-life real guest debit");
+        auto notice=f.Proof(slot);
+        if(scenario==5)notice.entries[0].bulletSerial=77;
+        f.PeerDead(slot,KnifeAt);f.book->Receive(notice,KnifeAt);
+        f.scene.reading.health=1;
+        for(unsigned step=0;step<=15;++step){
+            const auto at=KnifeAt+step*200;
+            if(scenario==2&&step==5)f.scene.reading.health=2;
+            if(scenario==2&&step==6)f.scene.reading.health=1;
+            if(scenario==3&&step==5)f.book->ObserveHostGeneration(row,Gen(slot)+1,at);
+            if(scenario==6&&step>=2&&step<=11)continue;
+            f.Frame(at);
+            f.book->Receive(notice,at+1);
+            if(step<10||scenario)f.Counts(9,0,0);
+        }
+        if(!scenario){
+            Check(f.scene.calls[slot]==1&&f.book->TrialAt(slot).killed,
+                  "sustained one HP plus guest damage and a bound guest corpse reaches stock death once");
+        }
+    }
+    std::cout<<"PASS r476 persistent host one HP requires same-life guest damage and a bound corpse\n";
+}
+// The private replay supplies the two peers' measured life and hit times.
+inline void RecordedGuestDamage(const char* path){
+    using Id=std::uint64_t;
+    Id host{},guest{},spawner{},hostId{},guestId{},first{},last{},count{};
+    unsigned run{},encounter{},generation{},occurrence{};
+    std::ifstream input(path);
+    Check(bool(input>>host>>guest>>run>>encounter>>spawner>>occurrence>>hostId>>guestId>>generation>>first>>last>>count),
+          "read archived life and notice interval");
+    auto book=std::make_unique<ej::EnemyBook>();
+    host_hit_fixture::Roster scene;
+    book->Configure(ej::Role::Host,true,ej::EnemyFollow::Off);
+    book->HostAuthority(true,ej::GuestDeathAuthority::PlayerLethal);
+    book->Link(run,true);book->EnterStandaloneEncounter();
+    const auto spawn=book->NaturalSpawn(spawner).key;
+    Check(spawn.occurrence==occurrence&&book->RecordSpawn(spawn,77,hostId,ej::WaveSpawnRecipe,false,first-1000,false,0,true,generation),
+          "register recorded host occurrence and generation");
+    const auto frame=[&](Id tick){scene.now=tick;book->AfterStandaloneFrame(scene,ej::VmCallSite,1);};
+    frame(first-900);
+    ej::EnemyPage page;
+    Check(book->Build(first-899,true,host,guest,page)&&page.count==1&&page.epoch==encounter,"bind recorded boots and encounter");
+    page.role=ej::Role::Join;page.sender=guest;page.receiver=host;page.entries[0].id=guestId;
+    book->Receive(page,first-800);frame(first-500);
+    page.entries[0].flags=ej::EnemyDead;++page.serial;book->Receive(page,first);
+    page.guestDeaths=true;page.entries[0].deathTarget=hostId;book->Receive(page,first);
+    unsigned contacts{};Id tick{};float before{},after{};
+    while(input>>tick>>before>>after){
+        Check(before==after&&tick>=first&&tick<=last,"retained physical contact in notice window");
+        scene.reading.health=after;frame(tick);
+        const auto row=book->TrialAt(0);
+        Check(row.alive&&row.peerKilled&&!row.killed,"recorded contact cannot create guest damage history");
+        ++contacts;
+    }
+    // Intermediate retry timestamps were not retained. Reuse the final host
+    // tick to test duplicates without inventing extra health samples or clock time.
+    for(Id i=1;i<count;++i)book->Receive(page,last);
+    frame(last);
+    Check(contacts&&book->TrialAt(0).alive&&book->Json().find("settled persistent one HP")==std::string::npos,
+          "recorded inputs cannot settle a life without attributed guest damage");
+    std::cout<<"PASS archived same-life guest damage replay "<<contacts<<" contacts, "<<count<<" notices\n";
+}
 inline void Run(){
     Birth();BirthBeforePeerAdvertisement();Drift();Death(false,false);Death(true,false);Death(false,true);Death(true,true);Death(true,false,true);
     std::cout<<"PASS r228 signed birth transforms, corroborated host relocation and player-linked death authority\n";

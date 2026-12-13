@@ -209,6 +209,8 @@ private:
         bool repaired{},replacement{},deathHeld{},deathOrderCanConfirm{};
         bool guestProofRecorded{},guestProofChecked{},guestRosterCredit{},awaitingQueuedFinisher{};
         PlayerLethal playerLethal{};
+        std::uint64_t guestDamageAt{},tinySince{};
+        std::uint32_t recoveryGeneration{};
         std::uint64_t terminalFinisher{};
         std::uint64_t deathReceipt{};
         DeathAction releasedAction{};
@@ -463,6 +465,7 @@ private:
         m.deathDispatchAt=now;return true;
     }
     void BindPeer(Mine& m,std::uint64_t id,std::uint64_t now) {
+        m.guestDamageAt=m.tinySince=0;
         m.boundPeer=id;
         if(!m.pairedAt)m.pairedAt=now;
         m.boundHostBoot=role_==Role::Host?ourBoot_:theirSender_;
@@ -495,7 +498,7 @@ private:
             m.spawner,m.occurrence,host?m.id:peer.id,host?peer.id:m.id,at);
         if(m.dead)settlements_.Dead(m.deathReceipt,m.diedAt);
     }
-    void ApplyBoundGuestProof(Mine& m,Theirs& t,std::uint64_t now,bool receipt=false) {
+    void ApplyBoundGuestProof(Mine& m,Theirs& t,std::uint64_t now,bool receipt=false,bool tinyRecovery=false) {
         if(!t.deathTarget||t.deathTarget!=m.id)return;
         const GuestNoticeKey key{ourBoot_,theirSender_,m.spawner,m.id,t.id,t.bulletSerial,seq_,epoch_,m.occurrence};
         const auto record=[&](const char* reason,bool advanced=false){Notice(key,&m,&t,now,reason,receipt,advanced);};
@@ -508,15 +511,17 @@ private:
         if(m.terminalGeneration&&m.observedHostGeneration&&m.terminalGeneration!=m.observedHostGeneration){
             record("host body generation changed");return;
         }
-        if(deathAuthority_==GuestDeathAuthority::PlayerLethal&&
+        if(deathAuthority_==GuestDeathAuthority::PlayerLethal&&!tinyRecovery&&
            !m.terminalFinisher&&!m.playerLethal.Matches(t.bulletSerial,m.observedHostGeneration,t.proofAt,now)){
             record("no linked player lethal wound or finisher");return;
         }
         const bool peerAdvanced=t.flags==EnemyAlive;
         const bool credit=standaloneEncounter_&&m.terminalGeneration&&m.observedHostGeneration==m.terminalGeneration;
-        record(credit?"credited bound host occurrence":"awaiting host body generation",credit);
+        record(credit?(tinyRecovery?"settled persistent one HP after guest damage":"credited bound host occurrence"):"awaiting host body generation",credit);
         BeginDeathReceipt(m,t,t.proofAt);
-        if(credit){m.guestRosterCredit=true;m.dirty=true;newGuestCredit_=true;haveHeldGuestDeaths_=true;}
+        if(credit){
+            if(tinyRecovery)m.recoveryGeneration=m.observedHostGeneration;
+            m.guestRosterCredit=true;m.dirty=true;newGuestCredit_=true;haveHeldGuestDeaths_=true;}
         // The ordinary peer row may already say dead. It never supplies host credit.
         if(peerAdvanced){t.firstDeadAt=t.proofAt;t.flags=EnemyDead;}
         if(!m.guestProofRecorded){
@@ -678,6 +683,7 @@ private:
         auto& m=mine_[plan.slot];
         if(plan.skipCommit||m.id!=plan.id||m.dead||m.gone)return;
         const auto& r=plan.reading;
+        const auto previousSample=m.sampleAt;
         m.sampleAt=now;
         if(plan.readFaction && r.alive) {
             m.factionRead=true;m.friendly=plan.friendly;
@@ -717,6 +723,20 @@ private:
             }
         }
         else if(!m.directorMember&&now-m.spawnTick>=EnemyNeverMs){m.gone=true;m.dirty=true;Note(EnemyEventKind::Gone,m,now);}
+        if(m.guestDamageAt){
+            // Only a fresh host poll can open this exception. Network retries cannot age it.
+            constexpr std::uint64_t damageWindow=30000,lowWait=2000,maxSampleGap=1000;
+            if(!r.alive||!std::isfinite(r.health)||r.health<=0||now<m.guestDamageAt||now-m.guestDamageAt>damageWindow||
+               (m.tinySince&&r.health>1)){
+                m.guestDamageAt=m.tinySince=0;
+            }else if(r.health<=1){
+                if(!m.tinySince||now<previousSample||now-previousSample>maxSampleGap)m.tinySince=now;
+                if(t&&t->flags==EnemyDead&&t->deathTarget==m.id&&!t->bulletSerial&&!m.guestRosterCredit&&
+                   t->proofAt&&now>=t->proofAt&&now-t->proofAt<=damageWindow&&now-m.tinySince>=lowWait&&
+                   m.terminalGeneration&&m.terminalGeneration==m.observedHostGeneration)
+                    ApplyBoundGuestProof(m,*t,now,false,true);
+            }
+        }
         if(m.dead||m.gone)nativeDeathDelays_.Forget(m.id);
         RecordDeathAttempt(m,plan,now);
         if(plan.moveTo && r.alive) {
@@ -762,9 +782,11 @@ private:
         if(m.id!=plan.id||!m.alive||m.dead||m.gone||!m.factionRead||m.friendly||!t||t->id!=plan.peerId||
            (m.boundPeer&&m.boundPeer!=t->id)||t->flags!=EnemyDead||
            (hostAuthority_&&role_==Role::Host&&(t->deathTarget!=m.id||t->bulletSerial!=plan.deathShot)))return false;
-        if(hostAuthority_&&role_==Role::Host&&deathAuthority_==GuestDeathAuthority::PlayerLethal&&
-           (!m.guestRosterCredit||m.playerLethal.generation!=m.observedHostGeneration||
-            (actorGeneration&&actorGeneration!=m.playerLethal.generation)))return false;
+        if(hostAuthority_&&role_==Role::Host&&deathAuthority_==GuestDeathAuthority::PlayerLethal){
+            const auto creditedGeneration=m.recoveryGeneration?m.recoveryGeneration:m.playerLethal.generation;
+            if(!m.guestRosterCredit||!creditedGeneration||creditedGeneration!=m.observedHostGeneration||
+               (actorGeneration&&actorGeneration!=creditedGeneration))return false;
+        }
         if(plan.hostOrder&&(!HostDeathPair(m,t)||!m.hostOrder.tracked))return false;
         if(role_==Role::Host&&m.terminalGeneration&&m.observedHostGeneration&&m.terminalGeneration!=m.observedHostGeneration)return false;
         if(actorGeneration){
@@ -1120,6 +1142,7 @@ public:
         if(m.observedHostGeneration==actorGeneration)return;
         if(m.terminalFinisher&&m.observedHostGeneration&&terminalObservation)
             terminalObservation(ViewLocked(view.slot),TerminalObservation::Recycled,now);
+        m.guestDamageAt=m.tinySince=0;
         m.observedHostGeneration=actorGeneration;
         auto* t=const_cast<Theirs*>(Find(m.spawner,m.occurrence));
         if(t&&PeerLive()&&m.boundPeer==t->id&&t->deathTarget&&!m.guestRosterCredit)ApplyBoundGuestProof(m,*t,now);
@@ -1222,6 +1245,21 @@ public:
     void TrialMovementLease(const nr_enemy::Key& key){std::lock_guard guard(lock_);trialMovement_=key;}
     void HostAuthority(bool value,GuestDeathAuthority policy=GuestDeathAuthority::BoundNotice){
         std::lock_guard guard(lock_);hostAuthority_=value;deathAuthority_=policy;
+    }
+    bool NoteGuestDamage(const nr_enemy::View& view,std::uint64_t host,std::uint64_t guest,std::uint64_t peer,
+                         std::uint32_t generation,float before,float after,std::uint64_t now){
+        if(!now||!generation||!std::isfinite(before)||!std::isfinite(after)||after<=0||before<=after)return false;
+        std::lock_guard guard(lock_);
+        if(!hostAuthority_||role_!=Role::Host||!standaloneEncounter_||!act_||stopped_||!following_||!PeerLive()||
+           !host||!guest||host!=ourBoot_||guest!=theirSender_||!view.key||view.slot>=mineCount_)return false;
+        auto& m=mine_[view.slot];
+        const auto row=ViewLocked(view.slot);
+        if(row.key!=view.key||!row.alive||row.friendly||!row.paired||!peer||m.boundPeer!=peer||
+           m.boundHostBoot!=host||m.boundGuestBoot!=guest||m.terminalGeneration!=generation||
+           m.observedHostGeneration!=generation||m.guestRosterCredit||now<m.guestDamageAt)return false;
+        if(before>1)m.tinySince=0;
+        m.guestDamageAt=now;
+        return true;
     }
     // A game-thread-verified, signed player wound can arrive on either side of the independent death page.
     bool NotePlayerLethal(const nr_enemy::View& view,std::uint64_t host,std::uint64_t guest,std::uint64_t guestId,

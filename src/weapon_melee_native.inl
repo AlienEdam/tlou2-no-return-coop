@@ -205,6 +205,11 @@ inline void WeaponResponseBody(NpcResponse next,void* victim,void* event,void* s
     const auto saved=GetLastError();
     hits::MeleeImpact impact{};float amount{};
     const auto now=GetTickCount64();
+    // NPC weapon responses may enter directly, outside the common damage dispatcher.
+    std::uint8_t throwResult{};
+    if(RunThrowDamage([&](void* hit,void* body){
+        next(body,hit,scratch,a,b);return std::uint8_t{};
+    },true,event,victim,host,now,saved,throwResult))return;
     if(replicaDodgeContact&&replicaDodgeContact(e,v,now)){SetLastError(saved);return;}
     if(guest&&!native_join::practiceProfile&&enemies::worldActive&&native_join::shared.actorAllowed&&
        LocalClaimResponse(enemies::CurrentLink(),now,native::game,native::Seat(0),next,victim,event,scratch,a,b,saved))return;

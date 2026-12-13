@@ -33,7 +33,7 @@ struct ReplicaMarker {
         const auto body=native::Resolve(active->target.handle);std::uintptr_t current{};
         return active->target.Matches(body)&&native::Read(body+0x610,current)&&current==hp;
     }
-    std::uint8_t Run(Dispatch next,void* event,void* victim){
+    template<class Next> std::uint8_t Run(Next next,void* event,void* victim){
         auto* previous=active;active=this;
         __try{return next(event,victim);}
         __finally{active=previous;}
@@ -276,6 +276,7 @@ using DodgeContact=bool(*)(std::uintptr_t,std::uintptr_t,std::uint64_t);
 inline DodgeContact replicaDodgeContact{};
 inline DodgeContact replicaFreeContact{};
 #include "lethal_contact_native.inl"
+#include "player_throw_damage.inl"
 #include "weapon_melee_native.inl"
 inline std::uint8_t PresentReplicaFinisher(void* event,void* victim,DWORD error){
     const auto body=reinterpret_cast<std::uintptr_t>(victim);
@@ -292,7 +293,6 @@ inline std::uint8_t PresentReplicaFinisher(void* event,void* victim,DWORD error)
     }
     return bound?marker.Run(original,event,victim):0;
 }
-#include "player_throw_damage.inl"
 inline std::uint8_t DispatchClassified(void* event,void* victim,std::uintptr_t caller) {
     const bool host=activeHost.load(std::memory_order_acquire);
     const bool guest=activeGuest.load(std::memory_order_acquire);
@@ -620,9 +620,12 @@ inline bool Install(std::uintptr_t base) {
     constexpr Target positionalBullet{"positional-damage-event",retail::npcTakeDamage,0x29f,0xc1909141bd72ad28ULL};
     constexpr Target attackInfo{"attack-info-init",0x394c10,0xd7,0x7a3d718565962519ULL};
     if(!enemies::Matches(base,positionalBullet)||!enemies::Matches(base,attackInfo)||!InstallWeaponMelee(base))return false;
+    constexpr Target flameNative{"stock script flame damage",retail::npcDealFlameDamage,0x11b,0x25e9bc055087eb7eULL};
+    constexpr Target nearFlame{"stock environmental flame submission",0x360100,0x83,0x173ea175ec6014f4ULL};
+    constexpr Target explosionAttack{"stock per-object explosion attack",0x3dbb90,0xae,0x9679daf8fc2eacedULL};
     constexpr Target finish{"finishing-health-write",0x1d4fbb0,0x41,0x6e5f7965137648f2ULL};
     constexpr Target throwable{"spawn-player-throwable",0x11b6ed0,32,0x2b0c8bd3d0f21007ULL};
-    for(const auto& target:std::array{HealthDamageMethod,HealthPredictMethod,HealthSetMethod,finish,throwable,melee_query::ActionName,melee_query::Attacker,melee_query::Defender})
+    for(const auto& target:std::array{HealthDamageMethod,HealthPredictMethod,HealthSetMethod,flameNative,nearFlame,explosionAttack,finish,throwable,melee_query::ActionName,melee_query::Attacker,melee_query::Defender})
         if(!enemies::Matches(base,target))return false;
     player_throw_native::handScope=[](bool& host)->hits::Scope{
         const auto link=enemies::CurrentLink();host=link.host;
@@ -633,6 +636,7 @@ inline bool Install(std::uintptr_t base) {
                      reinterpret_cast<void**>(&player_throw_impact::stock))!=MH_OK)return false;
     return MH_CreateHook(reinterpret_cast<void*>(base+retail::enemyDamageDispatch),reinterpret_cast<void*>(&DispatchHook),
         reinterpret_cast<void**>(&original))==MH_OK&&
+        MH_CreateHook(reinterpret_cast<void*>(base+retail::submitDamageEvent),reinterpret_cast<void*>(&FlameSubmitHook),reinterpret_cast<void**>(&originalEventSubmit))==MH_OK&&
         MH_CreateHook(reinterpret_cast<void*>(base+HealthDamageMethod.rva),reinterpret_cast<void*>(&HealthHook),reinterpret_cast<void**>(&originalHealth))==MH_OK&&
         MH_CreateHook(reinterpret_cast<void*>(base+HealthPredictMethod.rva),reinterpret_cast<void*>(&PredictHook),reinterpret_cast<void**>(&originalPredict))==MH_OK&&
         MH_CreateHook(reinterpret_cast<void*>(base+HealthSetMethod.rva),reinterpret_cast<void*>(&SetHook),reinterpret_cast<void**>(&originalSet))==MH_OK&&
@@ -840,6 +844,7 @@ inline std::string Status() {
         ",\"invalidContactAmount\":"+std::to_string(invalidAmount.load())+",\"overCapMarkers\":"+std::to_string(overCap.load())+
         ",\"missingPeerId\":"+std::to_string(unpairedContacts.load())+",\"contactQueueFailures\":"+std::to_string(queueMisses.load())+
         ",\"nativeFinisherDebits\":"+std::to_string(finishDebits.load())+",\"pairedFinisherMarkers\":"+std::to_string(finishEvents.load())+
+        ",\"hostStockFlameSubmits\":"+std::to_string(hostFlameSubmits.load())+",\"guestStockFlameSubmitsHeld\":"+std::to_string(guestFlameHeld.load())+
         ",\"earlyFinishHeld\":"+std::to_string(lateFinishHeld.load())+",\"earlyFinishMatched\":"+std::to_string(lateFinishMatched.load())+",\"practiceFinisherContacts\":"+std::to_string(practiceFinisherContacts.load())+",\"unprovenFinishes\":"+std::to_string(finishUnproven.load())+",\"localMolotovs\":"+std::to_string(trackedThrows.load())+
         ",\"ownedProjectileContacts\":"+std::to_string(projectileHits.load())+",\"nativeFaults\":"+std::to_string(nativeFaults.load())+
         ",\"probedStockContacts\":"+std::to_string(stockProbes.load())+",\"measuredStockDebits\":"+std::to_string(effectiveDebits.load())+

@@ -1,5 +1,5 @@
 // Included in guest_combat.hpp after ReplicaMarker and before DispatchClassified.
-inline std::uint8_t ObservedThrow(Dispatch next,void* event,void* victim,std::uintptr_t component,bool& credited){
+template<class Next> inline std::uint8_t ObservedThrow(Next next,void* event,void* victim,std::uintptr_t component,bool& credited){
     namespace audio=r15_host_audio;
     audio::Watch watch{};watch.component=component;
     auto* prior=audio::contactWatch.Get();audio::Begin(watch,prior);audio::contactWatch.Set(&watch);
@@ -10,14 +10,14 @@ inline std::uint8_t ObservedThrow(Dispatch next,void* event,void* victim,std::ui
         SetLastError(saved);
     }
 }
-inline bool PlayerThrowDamage(void* event,void* victim,bool host,std::uint64_t now,DWORD saved,std::uint8_t& result){
+template<class Next> inline bool RunThrowDamage(Next next,bool response,void* event,void* victim,bool host,std::uint64_t now,DWORD saved,std::uint8_t& result){
     namespace ti=player_throw_impact;
     if(!event||!victim||(!ti::objects.Recent(now)&&!ti::scriptOrigin)||!enemies::worldActive||!native_join::shared.actorAllowed)return false;
     const auto e=reinterpret_cast<std::uintptr_t>(event),v=reinterpret_cast<std::uintptr_t>(victim);
     std::uintptr_t type{};native::Handle source{};std::uint64_t weapon{};
     if(!native::Read(e,type)||!native::Read(e+8,source))return false;
-    const bool amountType=(type==native::game+HitEvent||type==native::game+HitEvent2);
-    if(amountType)native::Read(e+0x20,weapon);
+    const bool amountType=response||(type==native::game+HitEvent||type==native::game+HitEvent2);
+    if(amountType||type==native::game+retail::explosionAttackTable)native::Read(e+0x20,weapon);
     if(!ti::TrackedItem(weapon)&&!ti::scriptOrigin&&(!source.slot||!source.generation))return false;
     const auto ctx=player_shots::channel.Current(now);
     if(!ctx.Fresh(now)||ctx.scene!=native_join::Scene::Encounter||ctx.link.host!=host)return false;
@@ -26,7 +26,8 @@ inline bool PlayerThrowDamage(void* event,void* victim,bool host,std::uint64_t n
         const auto pair=player_shots::channel.Bodies(now);
         if(ti::Registry::Matches(pair.local,source)||ti::Registry::Matches(pair.remote,source))return false;
     }
-    if(!ti::Attributed(ctx,source,weapon,now))return false;
+    const auto origin=ti::DamageOrigin(ctx,source,weapon,now);
+    if(!origin.number)return false;
     const auto bodies=player_shots::channel.Bodies(now);
     if(!bodies||v==ti::id::Resolve(bodies.local)||v==ti::id::Resolve(bodies.remote))return false;
     const auto target=Identify(v);
@@ -50,18 +51,22 @@ inline bool PlayerThrowDamage(void* event,void* victim,bool host,std::uint64_t n
         ++ti::counts.hostBurn;
         // The real host bottle owns every enemy burn debit, including guest throws.
         // Run the stock impact and retain its authored damage and feedback.
-        const auto item=ti::TrackedItem(weapon)?weapon:ti::scriptOrigin?ti::scriptOrigin->item:0;
+        const auto item=origin.item;
+        const bool guestOwned=origin.owner==bodies.remote&&!native_join::practiceProfile.load();
         std::uintptr_t checked{};float before{},after{},nominal{};
         if(!amountType||!native::Read(e+0x40,nominal)||!std::isfinite(nominal)||nominal<=0.f||nominal>1000000.f)nominal=0.f;
-        const bool observe=item&&r97_melee::playerDodges.SupportsLethalContact(version)&&
+        const bool shareWound=r97_melee::playerDodges.SupportsLethalContact(version);
+        const bool observe=item&&(guestOwned||shareWound)&&
             ReadHealth(native::game,target,v,component,checked,before)&&before>0;
         bool credited{};
         SetLastError(saved);
-        if(observe)result=ObservedThrow(original,event,victim,component,credited);
-        else result=effectiveContact.Get()?WithEffective(nullptr,original,event,victim):original(event,victim);
+        if(observe)result=ObservedThrow(next,event,victim,component,credited);
+        else result=effectiveContact.Get()?WithEffective(nullptr,next,event,victim):next(event,victim);
         const auto returnedError=GetLastError();
         if(credited&&target.Matches(v)&&version==enemies::scopeVersion.load()&&
-           enemies::book.Local(target.id).key==key&&ReadHealth(native::game,target,v,component,checked,after)&&after==0){
+           enemies::book.Local(target.id).key==key&&ReadHealth(native::game,target,v,component,checked,after)&&after<before){
+            if(guestOwned&&after>0)enemies::book.NoteGuestDamage(row,l.hostBoot,l.joinBoot,row.peerId,target.handle.generation,before,after,now);
+            if(after!=0||!shareWound){SetLastError(returnedError);return true;}
             auto blow=CapturedBlow(target.id);
             if(blow.weapon!=item){blow={};blow.weapon=item;blow.detail=hits::BlowDetail::MissingPart;}
             blow.cause=hits::BlowCause::Explosive;
@@ -73,7 +78,43 @@ inline bool PlayerThrowDamage(void* event,void* victim,bool host,std::uint64_t n
         ++ti::counts.guestBurn;
         // Present the guest's native reaction with only THIS enemy's health writes
         // held. The existing host health mirror can still update the component.
-        ReplicaMarker marker{target,component};result=marker.Run(original,event,victim);
+        ReplicaMarker marker{target,component};result=marker.Run(next,event,victim);
     }
     return true;
+}
+inline bool PlayerThrowDamage(void* event,void* victim,bool host,std::uint64_t now,DWORD saved,std::uint8_t& result){
+    return RunThrowDamage(original,false,event,victim,host,now,saved,result);
+}
+// The stock script constructs a molotov damage event from (NPC, amount). It
+// leaves the attacker handle empty and submits it outside enemyDamageDispatch.
+using EventSubmit=std::uintptr_t(__fastcall*)(std::uintptr_t,std::uintptr_t);
+inline EventSubmit originalEventSubmit{};
+inline std::atomic<std::uint64_t> hostFlameSubmits{},guestFlameHeld{};
+inline std::uintptr_t SubmitFlame(EventSubmit next,std::uintptr_t event,std::uintptr_t victim,std::uintptr_t caller){
+    const bool fire=caller==retail::flameSubmitReturn||caller==retail::nearFlameSubmitReturn||caller==retail::groundFlameSubmitReturn;
+    if(!fire||!victim||!event)return next(event,victim);
+    const auto saved=GetLastError();
+    const auto now=GetTickCount64();
+    const auto link=enemies::CurrentLink();
+    if(link.Fresh(now)&&enemies::worldActive&&native_join::shared.actorAllowed&&!native_join::practiceProfile&&
+       (link.host?activeHost.load():activeGuest.load())&&victim!=native::Player(0)&&victim!=native::Player(1)){
+        const auto target=Identify(victim);
+        std::uintptr_t table{};std::uint32_t kind{};std::uint64_t tag{};float amount{};
+        if(target.id&&target.Matches(victim)&&enemies::applyingHostHealth!=target.id&&
+           native::Read(event,table)&&table==native::game+coop_revive_health::FireAttackTable&&native::Read(event+0x18,kind)&&kind==4&&
+           native::Read(event+0x20,tag)&&tag==player_shots::MolotovItem&&native::Read(event+0x40,amount)&&std::isfinite(amount)&&amount>0){
+            const auto key=enemies::SourceKey(link.host,victim,target.id,target.handle.generation,now,false);
+            const auto row=enemies::book.Local(target.id);
+            if(key&&key.run==link.run&&key.encounter==link.encounter&&row.key==key&&row.paired&&row.peerId&&row.alive&&!row.friendly){
+                if(link.host)++hostFlameSubmits;
+                else if(row.peerAlive&&target.Matches(victim)){
+                    ++guestFlameHeld;SetLastError(saved);return 0;
+                }
+            }
+        }
+    }
+    SetLastError(saved);return next(event,victim);
+}
+inline std::uintptr_t __fastcall FlameSubmitHook(std::uintptr_t event,std::uintptr_t victim){
+    return SubmitFlame(originalEventSubmit,event,victim,reinterpret_cast<std::uintptr_t>(_ReturnAddress())-native::game);
 }
