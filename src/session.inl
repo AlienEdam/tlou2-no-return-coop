@@ -251,7 +251,9 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled,bool statu
     std::uint64_t heightRevision{},heightSavedAt{};
     status_writer::Requests<LiveStatusSample> reports;
     const auto folder=statusPath.parent_path();
-    auto buildReport=[](const LiveStatusSample& sample){
+    bool savedLastReport{};
+    auto buildReport=[&](const LiveStatusSample& sample){
+        savedLastReport=false;
         freeze::Thread(freeze::Role::Status);
         const auto begin=status_writer::Micros();
         host_hang::journal.statusBegin.store(GetTickCount64(),std::memory_order_relaxed);
@@ -267,7 +269,8 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled,bool statu
         status_writer::Note(status_writer::stats.buildUs,status_writer::stats.buildPeakUs,status_writer::Micros()-begin);
         host_hang::journal.statusEnd.store(GetTickCount64(),std::memory_order_relaxed);
         ++status_writer::stats.refreshes;
-        status_writer::SaveText(statusPath,text);
+        savedLastReport=statusEnabled?status_writer::SaveText(statusPath,text):
+            status_writer::SaveTerminal(launchStatusPath,statusPath,text);
     };
     auto flushFiles=[folder,&flushMovement,&heightRevision,&heightSavedAt]{
         const auto now=GetTickCount64();
@@ -298,7 +301,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled,bool statu
     auto requestReport=[&](std::uint64_t now,bool runLive,bool present,std::uint64_t captureUs){
         const auto begin=status_writer::Micros();
         auto& sample=reports.Next();
-        sample.CaptureWorker(now,role,runLive,session->CurrentSeq(),present,frameCost,entryBarrier,pin_audit::worker.audited);
+        sample.CaptureWorker(now,role,runLive,session?session->CurrentSeq():0,present,frameCost,entryBarrier,pin_audit::worker.audited);
         if(writerStarted){
             if(reports.Publish())++status_writer::stats.superseded;
         }else{
@@ -307,8 +310,13 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled,bool statu
         }
         status_writer::Note(status_writer::stats.requestUs,status_writer::stats.requestPeakUs,captureUs+status_writer::Micros()-begin);
     };
+    // Arm after the reporter exists. Completion precedes unrelated worker joins.
+    status_quit::Completion quitComplete;
+    if(!statusEnabled&&!status_quit::Arm(reinterpret_cast<void**>(gameBase+retail::ExitProcessImport),
+                                         reinterpret_cast<void**>(gameBase+retail::TerminateProcessImport)))
+        ++status_writer::stats.failedBuilds;
     for(;;) {
-        if(windowThread.Ended())break;
+        if(status_quit::requested.load(std::memory_order_acquire)||windowThread.Ended())break;
         melee_trace::DrainProtected();
         const auto now=GetTickCount64();
         if(pin_audit::worker.AuditDue(now))lastReport=0;
@@ -506,12 +514,21 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled,bool statu
         }
     }
     flushMovement.store(true);
-    if(session&&schedule.NeedsFinal()){
+    if(schedule.NeedsFinal()){
         // Transport has ended. Drain one final collector report even in A/B mode.
         {std::lock_guard lock(nj::shared.mutex);reports.Next().join=nj::network.CaptureStatusLocked();}
         requestReport(GetTickCount64(),lastRunLive,false,0);
     }
     if(!writerStarted)flushFiles();
     reports.Stop();
+    // Publication is only a request. Retry a failed terminal write after the
+    // consumer joins, when no other status formatter can duplicate the write.
+    if(!statusEnabled&&!savedLastReport){
+        auto& sample=reports.Next();
+        {std::lock_guard lock(nj::shared.mutex);sample.join=nj::network.CaptureStatusLocked();}
+        sample.CaptureWorker(GetTickCount64(),role,lastRunLive,session?session->CurrentSeq():0,false,
+                             frameCost,entryBarrier,pin_audit::worker.audited);
+        buildReport(sample);
+    }
     status_writer::running=false;
 }

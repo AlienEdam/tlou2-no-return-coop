@@ -64,6 +64,16 @@ inline void Prune(const fs::path& folder,const std::string& stem,size_t keep){
     std::sort(archived.begin(),archived.end());
     for(size_t i=0;i<archived.size()-keep;++i)fs::remove(archived[i].second,ec);
 }
+// A quiet terminal report has one payload and two directory entries on NTFS.
+inline bool PublishCanonical(const fs::path& named,const fs::path& canonical){
+    if(named==canonical)return true; // Rotate found a locked canonical file.
+    auto temp=named;temp+=L".link";
+    DeleteFileW(temp.c_str());
+    if(!CreateHardLinkW(temp.c_str(),named.c_str(),nullptr))return false;
+    if(MoveFileExW(temp.c_str(),canonical.c_str(),MOVEFILE_REPLACE_EXISTING))return true;
+    DeleteFileW(temp.c_str());
+    return false;
+}
 inline fs::path Rotate(const fs::path& folder,const std::string& stem,Owner current){
     const auto live=folder/(stem+".json");
     std::error_code ec;
@@ -71,7 +81,11 @@ inline fs::path Rotate(const fs::path& folder,const std::string& stem,Owner curr
     if(fs::exists(live,ec)){
         const bool regular=fs::is_regular_file(fs::symlink_status(live,ec));
         const auto old=regular?Identity(live):Owner{};
-        available=old.birth&&MoveFileW(live.c_str(),Named(folder,stem,old).c_str());
+        const auto archive=Named(folder,stem,old);
+        if(old.birth && fs::equivalent(live,archive,ec))
+            available=DeleteFileW(live.c_str())!=FALSE;
+        else
+            available=old.birth&&MoveFileW(live.c_str(),archive.c_str());
     }else available=!ec;
     // A locked canonical file still counts as a previous launch.
     Prune(folder,stem,available?8:7);

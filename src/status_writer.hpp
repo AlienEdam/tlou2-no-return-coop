@@ -2,6 +2,7 @@
 #include <winsock2.h>
 #include <windows.h>
 #include "status_requests.hpp"
+#include "launch_snapshots.hpp"
 #include "enemy_motion_file.hpp"
 #include "player_traversal_file.hpp"
 #include <atomic>
@@ -33,10 +34,17 @@ inline bool Write(const std::filesystem::path& path,const std::string& text){
     {std::ofstream out(temp,std::ios::binary|std::ios::trunc);out<<text<<'\n';out.close();if(!out)return false;}
     return MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING)!=FALSE;
 }
-inline void SaveText(const std::filesystem::path& path,const std::string& text){
+inline bool SaveText(const std::filesystem::path& path,const std::string& text){
     const auto begin=Micros();
-    (Write(path,text)?stats.writes:stats.failedWrites).fetch_add(1,std::memory_order_relaxed);
+    const bool saved=Write(path,text);
+    (saved?stats.writes:stats.failedWrites).fetch_add(1,std::memory_order_relaxed);
     Note(stats.writeUs,stats.writePeakUs,Micros()-begin);
+    return saved;
+}
+inline bool SaveTerminal(const std::filesystem::path& named,const std::filesystem::path& canonical,const std::string& text){
+    if(!SaveText(named,text))return false;
+    if(!snapshots::PublishCanonical(named,canonical))++stats.failedWrites;
+    return true;
 }
 inline std::string History(Kind,Format format){
     const auto begin=Micros();

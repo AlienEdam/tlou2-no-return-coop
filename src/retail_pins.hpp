@@ -3,6 +3,8 @@
 #include <array>
 #include <cstdint>
 namespace standalone::retail {
+// KERNEL32.dll import, verified in the pinned x64 image.
+inline constexpr std::uintptr_t ExitProcessImport=0x2a8c8c8,TerminateProcessImport=0x2a8c6a8;
 inline constexpr std::uintptr_t PartnerBlendEntry=0x169b778;
 namespace inventory_diagnostic {
 inline constexpr std::uintptr_t SpawnEntityBinding=0x4118848,PickupFullBinding=0x41089b8;
