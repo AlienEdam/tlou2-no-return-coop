@@ -408,6 +408,13 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
                  !s.passedPredicate?"entry predicate returned false":!s.selected?"selected definition or roles refused":"constructor did not accept",&s.witness);
     if(submitted){
         context.callback.accepted=s.accepted;
+        unsigned generation{};
+        if(s.accepted&&mem::Read(s.accepted+0x94,generation)){
+            const auto serial=successors::records.Stock(runtimeScope,s.accepted,generation,move.entry,c.actor[0].id,c.actor[2].id);
+            successors::records.Edit(serial,[&](successors::Intro& intro){
+                intro.press=id.press;intro.grab=id.grab.token;intro.victimHost=id.grab.victimHost;intro.cast=c.Ids();
+            });
+        }
         const auto action=pd::StageController(c.actor[0],c.body[0]);
         if(action&&action->instance&&action->instance==s.accepted&&action->name==move.entry)
             context.saveEntry=*action;
@@ -435,7 +442,36 @@ inline bool Worlds(const Cast& c,RescueDraws& draws){
     for(unsigned i=0;i<3;++i)if(!bn::Displayed(c.actor[i],c.body[i],draws[i].world))return false;
     return true;
 }
-inline unsigned SampleRoles(const Script& api,const Cast& c,const Move& move,RescueDraws& draws,unsigned& nativeMask){
+// A successor can start after the owner has released the intro. Follow its own
+// allocation and participants until the first measured phase, even after release.
+inline void PollSuccessorSamples(const Script& api,Id now){
+    if(!successors::records.pendingSamples.load(std::memory_order_relaxed))return;
+    successors::Records::ProbesBuffer pending;
+    const auto count=successors::records.Probes(runtimeScope,pending);
+    for(size_t k=0;k<count;++k){
+        const auto& p=pending[k];const mem::Handle h{p.slot,p.actorGen};
+        const auto body=mem::Resolve(h);
+        const auto actor=body?guest_combat::Identify(body):guest_combat::Actor{};
+        if(!body||actor.id!=p.actor||!actor.Matches(body)){
+            successors::records.Update(p.e,[&](successors::Row& r){r.retiredSamples|=1u<<p.role;});continue;
+        }
+        const auto current=pd::StageController(actor,body);
+        if(!current||current->name!=p.move||current->generation!=p.generation){
+            unsigned generation{};
+            if(!mem::Read(p.instance+0x94,generation)||generation!=p.generation)
+                successors::records.Update(p.e,[&](successors::Row& r){r.retiredSamples|=1u<<p.role;});
+            continue;
+        }
+        Id clip{};
+        if(bystander::DefinitionTrack(tw_player_dodge_root::CurrentDefinition(*current),p.role==2?1:0,clip)!=
+                bystander::TrackState::Authored||clip!=p.clip)continue;
+        const auto phase=api.CurrentPhase(actor.id,clip);
+        if(phase&&current==pd::StageController(actor,body))successors::records.Update(p.e,[&](successors::Row& r){
+            if(!r.samples[p.role].ms)r.samples[p.role]={now,actor.id,clip,*phase};
+        });
+    }
+}
+inline unsigned SampleRoles(const Script& api,const Cast& c,const Attempt& attempt,const Move& move,RescueDraws& draws,unsigned& nativeMask){
     unsigned mask{};
     for(unsigned i=0;i<3;++i){
         auto action=pd::StageController(c.actor[i],c.body[i]);Id clip{};
@@ -443,6 +479,8 @@ inline unsigned SampleRoles(const Script& api,const Cast& c,const Move& move,Res
         nativeMask|=1u<<i;
         const auto phase=api.CurrentPhase(c.actor[i].id,clip);
         if(phase&&action==pd::StageController(c.actor[i],c.body[i])){
+            successors::records.Measured(runtimeScope,attempt,move,i,{action->instance,action->name,action->generation},
+                {GetTickCount64(),c.actor[i].id,clip,*phase},false);
             draws[i].clip=clip;draws[i].phase=*phase;mask|=1u<<i;
         }
     }
@@ -676,7 +714,7 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
     const Cast resolved=original?ResolveCast(api.context,link,g.target,started.localVictim):Cast{};
     const bool bound=original&&resolved==c;
     if(bound){
-        mask=SampleRoles(api,c,g.Stock(started.family),draws,nativeMask);
+        mask=SampleRoles(api,c,deciding.last,g.Stock(started.family),draws,nativeMask);
         if(nativeMask)lastNative=now;
         if(mask&&!Worlds(c,draws))mask=0;
     }
@@ -800,6 +838,7 @@ inline bool PlayLocalContact(const Script& api,const Message& msg,const Cast& c,
 inline void Present(const Script& api,const nr_enemy::Link& link,const Message& msg,const Cast& c,Id now){
     auto& p=showing;
     if(msg.id.press<=retiredPresentation)return;
+    successors::records.Presentation(runtimeScope,msg.id,msg.id.grab.Stock(msg.family),c.Ids());
     if(!msg.Fresh(now,OfferLife)||!c.Bound(false)||ResolveCast(api.context,link,msg.id.grab.target,false)!=c||
        !CompatibleObserver(c,msg.id.grab.Stock(msg.family))){
         retiredPresentation=(std::max)(retiredPresentation,msg.id.press);EndPresentation(api,now);return;
@@ -827,6 +866,7 @@ inline void Present(const Script& api,const nr_enemy::Link& link,const Message& 
             const auto phase=NativePresentationLayer(api,c.actor[0].id,helper,now,p.clips[0],p.ours[0],p.adjusted[0],currentCast);
             Pose displayed{};
             if(phase&&currentCast()&&bn::Displayed(c.actor[0],c.body[0],displayed)){
+                successors::records.Measured(runtimeScope,msg.id,move,0,{}, {now,c.actor[0].id,helper.clip,*phase},true);
                 p.lastDraw[0]={helper.clip,*phase,displayed};p.lastMeasured|=1u;
                 ++bn::rescuePhysicalHelper[bool(msg.reference)];
             }
@@ -849,6 +889,13 @@ inline void Present(const Script& api,const nr_enemy::Link& link,const Message& 
         if(why)++bn::referenceDeclines;
         else{
             ++bn::rescueReferenceFrames;
+            if(currentCast())for(unsigned role:{1u,2u}){
+                const auto clip=msg.draws[role].clip;
+                if(clip!=move.clips[role])continue;
+                if(const auto phase=api.CurrentPhase(c.actor[role].id,clip))
+                    successors::records.Measured(runtimeScope,msg.id,move,role,{},
+                        {GetTickCount64(),c.actor[role].id,clip,*phase},true);
+            }
             if(msg.step==Step::Released){
                 const auto& d=bn::referencePlayback.draw;
                 finalReferenceCast.store(std::make_shared<const NativeSync>(NativeSync{d.scope,d.through,msg.id,c,msg.family}));
@@ -866,6 +913,7 @@ inline void Present(const Script& api,const nr_enemy::Link& link,const Message& 
         const auto& d=msg.draws[i];
         const auto phase=NativePresentationLayer(api,c.actor[i].id,d,now,p.clips[i],p.ours[i],p.adjusted[i],current);
         if(phase){
+            successors::records.Measured(runtimeScope,msg.id,msg.id.grab.Stock(msg.family),i,{}, {now,c.actor[i].id,d.clip,*phase},true);
             observed[i].clip=d.clip;observed[i].phase=*phase;mask|=1u<<i;
         }
     }
@@ -949,6 +997,8 @@ inline void ObserveHostRescue(const Script& api,const nr_enemy::Link& link,Id no
         }
     }
     if(!reply.hostDecision||reply.id.grab!=p.grab||reply.id.press<=p.retired||reply.sequence==p.seq)return;
+    if(reply.step==Step::Started||reply.step==Step::Phase)
+        successors::records.Presentation(runtimeScope,reply.id,reply.id.grab.Stock(reply.family),p.cast.Ids());
     if(reply.step==Step::Released){
         p.retired=(std::max)(p.retired,reply.id.press);return;
     }
@@ -988,8 +1038,13 @@ inline void ObserveHostRescue(const Script& api,const nr_enemy::Link& link,Id no
                !pair_alignment::SamePlayerPose(displayed,expected,.18f*.18f,.96f))continue;
             if(!current()||!api.PlayLayer(p.cast.actor[0].id,draw.clip,&reference,draw.phase,.08f,current))continue;
             p.clips[0]=p.ours[0]=draw.clip;p.adjusted[0]=now;p.signedStart.reset();
+            if(const auto phase=api.CurrentPhase(p.cast.actor[0].id,draw.clip))
+                successors::records.Measured(runtimeScope,p.active,reply.id.grab.Stock(reply.family),0,{},
+                    {GetTickCount64(),p.cast.actor[0].id,draw.clip,*phase},true);
             journal.Note("replica applied signed rescue start",runtimeScope,p.active,draw.clip);
-        }else NativePresentationLayer(api,p.cast.actor[i].id,draw,now,p.clips[i],p.ours[i],p.adjusted[i],current);
+        }else if(const auto phase=NativePresentationLayer(api,p.cast.actor[i].id,draw,now,p.clips[i],p.ours[i],p.adjusted[i],current))
+            successors::records.Measured(runtimeScope,p.active,reply.id.grab.Stock(reply.family),i,{},
+                {now,p.cast.actor[i].id,draw.clip,*phase},true);
     }
 }
 #include "rescue_approach_play.inl"
@@ -1114,6 +1169,7 @@ inline void ScriptTick(void* vm,Id now,bool held){
     }
     const auto frame=ordinary_transition::Frame();
     if(frame&&frame==servicedFrame)return;servicedFrame=frame;
+    PollSuccessorSamples(api,now);
     ObserveExit(now);OwnerFrame(api,link,now);HelperFrame(api,link,now);
 }
 }

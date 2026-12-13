@@ -232,7 +232,9 @@ inline void __fastcall Tick(std::uintptr_t action,std::uintptr_t entry,float cur
     human_melee_trace::Dispatch trace(action);
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::Dispatch,action,entry,mt::Bits(current,prior),mt::Bits(blend,float(flag)),_ReturnAddress(),-1);
+    const auto successor=grapple_rescue::successors::Identify(action,entry);
     TickImplementation(action,entry,current,prior,blend,flag);
+    grapple_rescue::successors::FinishVisit(successor);
 }
 inline void __fastcall Indicator(std::uintptr_t bank,std::uintptr_t event,std::uintptr_t locator,float strength,std::uint8_t flag){
     const auto error=GetLastError();const bool skip=Suppress(Kind::Indicator,0,locator);SetLastError(error);

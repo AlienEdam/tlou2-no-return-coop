@@ -1,6 +1,7 @@
 #pragma once
 #include <memory>
 #include "grapple_rescue.hpp"
+#include "rescue_successors.hpp"
 #include "interaction_history.hpp"
 #include "playback_options.hpp"
 #include "melee_trace.hpp"
@@ -129,7 +130,7 @@ public:
             snapshot->count=count_;
             snapshot->rows=rows_;
         }
-        s<<"{\"total\":"<<snapshot->count
+        s<<"{\"total\":"<<snapshot->count<<",\"successors\":"<<successors::records.Json()
             <<",\"reservedSinglePerformerTarget\":"<<soloTargetPresses.load()<<",\"startWithoutSearch\":"<<noStockSearch.load()
             <<",\"searchWithoutPredicate\":"<<noStockPredicate.load()<<",\"rearApproachReservations\":"<<rearApproachReservations.load()
             <<",\"ownerRearApproachSearches\":"<<ownerRearApproachSearches.load()

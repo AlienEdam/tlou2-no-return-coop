@@ -16,6 +16,7 @@
 #include "human_melee_hooks.hpp"
 #include "human_state_native.hpp"
 #include "coop_revive_target.hpp"
+#include "rescue_successors_native.hpp"
 
 namespace standalone::victim_roots {
 namespace mem=native_join::native;
@@ -60,6 +61,11 @@ inline constexpr std::array Pins{
 };
 using Commit=std::uintptr_t(__fastcall*)(void*);
 inline Commit stock{};
+inline std::uintptr_t ObservedStock(void* args){
+    const auto result=stock(args);
+    grapple_rescue::successors::StockResult(args,result);
+    return result;
+}
 struct Descriptor {
     Id name{};
     std::uintptr_t a{},b{};
@@ -216,7 +222,7 @@ inline void NoteContactDecision(OwnerContactDecision& row,unsigned seat,const nr
 inline std::uintptr_t ObserveContact(void* args,const Descriptor& d,const Pair& p,unsigned slot,unsigned seat,
                                     Id scope,const nr_enemy::Link& link,DWORD error){
     // Both natural stock selections run exactly once, regardless of eligibility to publish.
-    const auto pass=[&]{SetLastError(error);return stock(args);};
+    const auto pass=[&]{SetLastError(error);return ObservedStock(args);};
     Action parent{};Lineage chosen{};
     OwnerContactDecision decision{};
     const auto note=[&](const char* gate){
@@ -437,7 +443,7 @@ inline std::optional<Action> HumanController(const guest_combat::Actor& actor,st
 }
 inline std::uintptr_t Selected(void* args,bool continuation){
     const auto error=GetLastError();
-    const auto pass=[&]{SetLastError(error);const auto result=stock(args);const auto after=GetLastError();
+    const auto pass=[&]{SetLastError(error);const auto result=ObservedStock(args);const auto after=GetLastError();
         CheckPhysicalCommit(result);SetLastError(after);return result;};
     if(BystanderSelection(args)){SetLastError(error);return 0;}
     if(native_join::practiceProfile||!enemies::worldActive.load(std::memory_order_relaxed))return pass();
@@ -631,7 +637,13 @@ inline std::uintptr_t __fastcall NaturalPhase(void* args){
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::AutoCommit,mt::Word(args),0,0,0,_ReturnAddress(),mt::Active(mt::AutoCommit)?(mt::SelectedSubject(mt::Word(args))):-1);
     mt::Chosen(edge,mt::Word(args));
+    namespace successor=grapple_rescue::successors;
+    const successor::SelectionEvent* capture{};
+    {mt::ErrorState preserve;if(successor::activeRequest.Any())capture=successor::activeRequest.Current();}
+    auto* previous=capture?capture->descriptor:nullptr;
+    if(capture)capture->descriptor=args;
     const auto result=NaturalPhaseImplementation(args);
+    if(capture){capture->descriptor=previous;successor::CommitResult(result);}
     return edge.Result(result);
 }
 inline bool ReadCurrentInstance(const guest_combat::Actor& actor,std::uintptr_t body,std::uintptr_t& instance){
@@ -954,7 +966,7 @@ inline std::uintptr_t GuestNaturalPhase(void* args,Id name,const Pair& pair,unsi
     }
     if(!Bound(pair,1,link,scope,GetTickCount64()))return decline();
     bool usedRunnerFrames=false;
-    const auto invoke=[&](void* selection){SetLastError(error);return stock(selection);};
+    const auto invoke=[&](void* selection){SetLastError(error);return ObservedStock(selection);};
     const auto result=signedStrike?StartWithRunnerFrames(*signedStrike,pair,args,usedRunnerFrames,invoke):invoke(args);
     const auto lastError=GetLastError();
     if(result&&Bound(pair,1,link,scope,GetTickCount64())){

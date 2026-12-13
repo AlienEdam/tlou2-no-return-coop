@@ -598,7 +598,42 @@ inline void HostPress(){
     Check(h.Reserve(grab,20,1200,true)&&h.Reply({grab,20},Step::Released)&&!h.TakeOrdinary(),"early END drops the command");
     std::puts("PASS r375 host rescue press pose, jitter, repeat and no swing on refusal");
 }
+inline void SuccessorRecords(){
+    namespace trace=g::successors;
+    trace::Records records;
+    const auto& m=g::Moves.front();
+    g::Attempt id{};id.press=19;id.grab.token=7;id.grab.victimHost=true;
+    const std::array<Id,3> cast{10,20,30};
+    const auto serial=records.Stock(3,81,12,m.entry,10,30);
+    Check(serial&&serial==records.Stock(3,82,12,m.entry,10,30),"entry relocation retains both successor rows");
+    records.Edit(serial,[&](trace::Intro& i){i.press=id.press;i.grab=id.grab.token;i.cast=cast;});
+    records.Update({serial,0},[](trace::Row& r){++r.visits;r.gate="stock eligibility returned false";});
+    records.Update({serial,1},[&](trace::Row& r){
+        r.dispatches=r.requests=r.commits=1;r.returned=r.accepted=r.handlerReturned=true;
+        r.allocation={93,m.sync,15,{10,30},{100,300}};
+    });
+    records.Measured(3,id,m,0,{93,m.sync,14},{21,10,m.clips[0],.2f},false);
+    records.Measured(3,id,m,0,{93,m.sync,15},{23,10,m.clips[0],.4f},false);
+    records.Measured(3,id,m,0,{93,m.sync,15},{29,10,m.clips[0],.9f},false);
+    records.End(serial,30);
+    const auto guest=records.Presentation(3,id,m,cast);
+    Check(guest!=serial&&guest==records.Presentation(3,id,m,cast),"signed presentation is a distinct, idempotent record");
+    records.Measured(3,id,m,1,{},{31,20,m.clips[1],.1f},true);
+    auto json=records.Json();
+    for(const auto* evidence:{"stock eligibility returned false","\"stockReturn\":true","\"id\":93",
+        "[10,100],[30,300]","\"ms\":23","\"ms\":31","signed presentation on this seat"})
+        Check(json.find(evidence)!=std::string::npos,"successor record serializes individual outcomes");
+    Check(json.find("\"ms\":21")==std::string::npos&&json.find("\"ms\":29")==std::string::npos,
+        "first sample is specific to the returned action generation");
+    const auto failed=records.Stock(3,83,16,m.entry);
+    records.Update({failed,0},[](trace::Row& r){r.dispatches=r.requests=1;r.returned=true;});
+    records.End(failed,40);json=records.Json();
+    Check(json.find("stock request declined")!=std::string::npos&&json.find("intro removed before row evaluation")!=std::string::npos,
+        "dispatched failure and unvisited sibling stay distinguishable");
+    std::cout<<"PASS r479 rescue successor status record and first measured samples\n";
+}
 inline void Run(){
+    SuccessorRecords();
     HostPress();
     RescueOwnerEvent();
     PhysicalHelperLayer();Capability();
