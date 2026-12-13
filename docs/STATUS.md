@@ -1,6 +1,6 @@
 # Status
 
-The r478 VPN recording shows repeated enemy pose clocks during uneven packet delivery. Ordinary infected root playback can retain up to 150 ms of authenticated samples when a severe transit spike is followed by another late packet. Two-PC appearance and the added delay await play.
+The r478 VPN recording shows repeated enemy pose clocks during uneven packet delivery. Ordinary infected root playback can retain up to 150 ms of authenticated samples when a severe transit spike is followed by another late packet. When stable ordinary infected motion runs out of samples, the root and animation target ease to a stop over 100 ms. Returning samples absorb the positional error over a 100 ms time constant. Two-PC appearance and the added delay await play.
 
 On r467, two of Joel's human melee starts used matching clips on the guest with different constructor inputs. The host can now send the two original frames for catalogued player moves on negotiated human targets. Ellie's guest mark reached Joel and submitted a callout there. Her own PC recorded no submission. The marking report now counts the voice check reached on each attempt, separately for the owner and the partner. Two-PC playback remains open.
 

@@ -5,8 +5,9 @@ namespace combined_replay_tests {
 using namespace human_stock_fixture;
 constexpr Id First=1000000, Last=1064000, Sid=13545460667930156734ULL;
 inline Id requested{},observed{};
+inline bool rootProjected{};
 inline std::int64_t OrdinaryTime(Id,Id){return Last;}
-inline Id MatchedTime(std::uintptr_t,Id,unsigned){return requested;}
+inline Id MatchedTime(std::uintptr_t,Id,unsigned,bool& projected){projected=rootProjected;return requested;}
 inline Id sourceObserved{},renderFrame{};
 inline ar::HoldEvidence lastHold{};
 inline void Observe(unsigned,std::uintptr_t,Id,unsigned,std::int64_t time,bool,std::int64_t source,ar::HoldEvidence evidence,const std::uint32_t*,unsigned){
@@ -216,6 +217,29 @@ inline void Family(bool human,bool matched,bool stock,Id selected,bool partial,S
                             job.cursor==24 && words[1]==2 && words[8]==nr_census::MakeCmd(0x21,4) &&
                             ar::permission[slot].display.time==returning,
                             "submit eased ordinary pose and preserve the authenticated source receipt");
+                    if(!tape){
+                        node.locomotion={};
+                        rootProjected=true;
+                        requested=returning+20000;
+                        ++renderFrame;job.cursor=0;
+                        Require(replay() && sourceObserved==requested &&
+                                std::abs(ar::F(words[7])-20.4f)<.001f,
+                                "projected ordinary root evaluates the running clip at its shared time");
+                        auto& queue=ar::rx[slot];
+                        auto& latest=queue.e[(queue.next-1)%queue.e.size()];
+                        const auto rx=latest.receivedUs;
+                        latest.receivedUs=ar::NowUs()-250001;
+                        ++renderFrame;job.cursor=0;
+                        Require(replay() && lastHold.reason==ar::HoldReason::Stale &&
+                                std::abs(ar::F(words[7])-20.4f)<.001f,
+                                "stale commands hold the projected clip without rewinding its phase");
+                        latest.receivedUs=rx;
+                        rootProjected=false;
+                        node.locomotion={};
+                        ++renderFrame;job.cursor=0;
+                        Require(replay() && sourceObserved==returning && ar::F(words[7])==19.f,
+                                "ordinary endpoint without root continuation keeps the authenticated phase");
+                    }
                     if(tape&&tape->phases)PhaseTape(w,job,replay,*tape);
                     else if(tape&&tape->depth)ReplayHistory(w,node,job,replay,*tape);
                     else if(tape)SparseBracket(w,node,job,replay,*tape);

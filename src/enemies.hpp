@@ -865,7 +865,7 @@ inline void Offer(std::uint64_t,std::uint64_t,unsigned,std::uint64_t,std::uint64
 }
 namespace host_root {
 inline bool NativeHumanStage(std::uintptr_t,host_motion::Time,unsigned);
-inline host_motion::Time ReplayClock(std::uintptr_t,host_motion::Time,unsigned);
+inline host_motion::Time ReplayClock(std::uintptr_t,host_motion::Time,unsigned,bool&);
 inline void Shown(host_motion::Time,host_motion::Time,unsigned,host_motion::Time,host_motion::Time,unsigned,host_motion::Time,std::uint32_t);
 inline void ClipStored(host_motion::Time,host_motion::Time,unsigned,host_motion::Time,host_motion::Time,unsigned,host_motion::Time,host_motion::Time,std::uint32_t);
 }

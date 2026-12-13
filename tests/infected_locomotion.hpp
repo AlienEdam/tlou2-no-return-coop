@@ -65,12 +65,58 @@ inline void ReplayStatusService(const char* input,const char* output){
     }
     Check(in.eof()&&out.good(),"complete cadence replay");
 }
+inline void GapControls(){
+    using standalone::infected_locomotion::Stream;
+    const unsigned origin=0xffff0000u;
+    Stream s;
+    auto seed=[&](float step){
+        s.Clear();
+        for(unsigned n=0;n<5;++n)
+            s.Push(Source(n+1,1000000+20000*n,origin+20000*n,n*step));
+    };
+    seed(.1f);
+    auto at=[&](hm::Time t){return s.Draw(t,t);};
+    const auto last=at(1230000);
+    const auto part=at(1250000);
+    Check(part.phase==hm::Phase::Extrapolated && part.capture-last.capture==18000 &&
+          std::abs(part.pose.position[0]-.49f)<.0001f,"root and wrapped clock ease together");
+    const auto cap=at(1330000);
+    Check(cap.phase==hm::Phase::Held && cap.capture-last.capture==50000 &&
+          std::abs(cap.pose.position[0]-.65f)<.0001f && at(1360000).pose==cap.pose,
+          "capped extension holds its last pose, clock and heading");
+    s.Push(Source(6,1360000,origin+160000,.45f));
+    const auto returning=at(1360000);
+    Check(returning.pose==cap.pose && returning.capture==cap.capture && !s.Projected(),
+          "return starts at the visible capped root and clock");
+    const auto early=at(1362000);
+    Check(static_cast<std::int32_t>(early.capture-returning.capture)>0,
+          "a shallow returning bracket continues advancing its clock");
+    const auto corrected=at(1460000);
+    Check(std::abs(corrected.pose.position[0]-(.45f+.25f*std::exp(-1.f)))<.0001f &&
+          static_cast<std::int32_t>(corrected.capture-returning.capture)>0,
+          "return error decays at the Twelve Weeks time constant");
+    seed(.5f);
+    Check(std::abs(at(1330000).pose.position[0]-2.5f)<.0001f,"speed and distance limits");
+    s.Push(Source(6,1400000,origin+100000,1.9f));
+    at(1500000);
+    Check(at(1640000).phase==hm::Phase::Held && !s.Projected(),"reversal blocks a new continuation");
+    seed(.1f);
+    auto turn=Source(6,1100000,origin+100000,.5f);
+    turn.pose.rotation={0,1,0,0};s.Push(turn);
+    Check(at(1350000).pose==turn.pose && !s.Projected(),"changed heading holds the host pose");
+    seed(0.f);
+    Check(!at(1350000).pose.position[0] && !s.Projected(),"stationary track holds");
+    s.Clear();
+    Check(!at(1350001).Ready() && !s.Projected(),"ownership reset revokes a prediction");
+    std::puts("PASS ordinary infected bounded root and clip clock continuation and correction");
+}
 inline void Controls(){
     standalone::status_writer::FrameService service(100000);
     Check(!service.Due(114999)&&service.Due(115000),"status yields at the ordinary network interval");
     service.Served(116000);
     Check(!service.Due(130999)&&service.Due(131000),"service interval follows the actual transport pass");
     RecoveryControls();
+    GapControls();
     standalone::infected_locomotion::Stream jitter;
     const auto sample=[&](unsigned seq,hm::Time at,unsigned capture){
         jitter.Push(Source(seq,at,capture,static_cast<float>(seq)));
@@ -121,18 +167,36 @@ inline void Controls(){
     track.Reset();Check(!track.locomotion.Active(),"life reset discards every knot");
     std::puts("PASS ordinary infected share a buffered host pose and hold through a receipt gap");
 }
-inline void Replay(const char* input,const char* output){
+inline void Replay(const char* input,const char* output,const char* arrivals=nullptr){
+    std::ofstream ledger;
+    if(arrivals){ledger.open(arrivals);Check(ledger.good(),"open arrival ledger");ledger<<std::setprecision(10);}
+    hm::Time recorded{},drawIndex{},segment{};
     std::ifstream in(input);std::ofstream out(output);out<<std::setprecision(10);
     standalone::infected_locomotion::Stream stream;char op{};
     while(in>>op){
-        if(op=='R'){stream.Clear();continue;}
+        if(op=='R'){stream.Clear();recorded=0;++segment;continue;}
         hm::Time now{};in>>now;
-        if(op=='P'){
+        if(op=='P'||op=='S'){
             hm::Source s{};s.received=now;in>>s.sequence>>s.captured>>s.age;
             for(auto& x:s.pose.position)in>>x;
+            if(op=='S')for(auto& q:s.pose.rotation)in>>q;
+            if(arrivals && stream.Projected()){
+                // An arrival probes a copy. Only real render callbacks advance the replay.
+                auto probe=stream;
+                const auto c=probe.Draw(now,now);
+                if(probe.Projected() && c.upper.sequence!=recorded && s.sequence>c.upper.sequence &&
+                   static_cast<std::int32_t>(s.captured-c.upper.captured)>0){
+                    recorded=c.upper.sequence;
+                    ledger<<segment<<' '<<drawIndex<<' '<<now<<' '<<c.upper.sequence<<' '<<s.sequence;
+                    for(float x:c.upper.pose.position)ledger<<' '<<x;
+                    for(float x:c.pose.position)ledger<<' '<<x;
+                    for(float x:s.pose.position)ledger<<' '<<x;
+                    ledger<<'\n';
+                }
+            }
             stream.Push(s);
         }else if(op=='D'){
-            const auto c=stream.Draw(now,now);
+            ++drawIndex;const auto c=stream.Draw(now,now);
             out<<int(c.Ready())<<' '<<c.capture<<' '<<hm::PhaseNames[static_cast<unsigned>(c.phase)];
             for(auto x:c.pose.position)out<<' '<<x;
             out<<'\n';

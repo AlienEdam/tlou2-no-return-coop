@@ -293,6 +293,7 @@ inline bool Acquired(Owner o){return o==Owner::Signed||o==Owner::Reaction||o==Ow
 inline Choice Select(State& s,Time frame,Owner owner,bool ordinary,Time present,Time us,bool terminal=false,const char* signedBy=nullptr){
     s.render.signedBy=owner==Owner::Signed?signedBy:nullptr;
     if(terminal&&owner==Owner::Ordinary){
+        s.timed.locomotion.Clear();
         // Stock will take this body on death. Use the freshest verified endpoint,
         // even if a held living clip is still behind it on the matched clock.
         s.ordinaryTiming=s.timedFrame=false;
@@ -351,7 +352,8 @@ inline bool NativeHumanStage(std::uintptr_t actor,Time id,unsigned gen){
     const auto owner=Inspect(b,m,GetTickCount64(),&ordinary);
     return Acquired(owner)||owner==Owner::Dead||owner==Owner::Space;
 }
-inline Time ReplayClock(std::uintptr_t actor,Time id,unsigned gen){
+inline Time ReplayClock(std::uintptr_t actor,Time id,unsigned gen,bool& projected){
+    projected=false;
     Body b{};Map m{};
     if(!ForActor(actor,b,m)||!Matched(b)||!m.actor||m.id!=id||m.generation!=gen)return 0;
     const char* signedBy=nullptr;
@@ -362,6 +364,7 @@ inline Time ReplayClock(std::uintptr_t actor,Time id,unsigned gen){
     if(s.body!=b||s.motionEpoch!=channel.MotionEpoch())return 0;
     const auto choice=Select(s,frame,owner,ordinary,PresentationTime(frame,us),us,terminal,signedBy);
     if(!s.timedFrame||!choice.Ready())return 0;
+    projected=!b.human && s.timed.locomotion.Projected();
     return static_cast<Time>(host_timing::Near(s.timed.clock.latest,choice.capture));
 }
 template<class Write> bool Drive(const Body& b,const Map& m,Site site,std::uint64_t now,Write write){
