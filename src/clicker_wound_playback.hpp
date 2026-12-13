@@ -29,7 +29,8 @@ Playback PresentLayer(const Row& wound,Id entity,Id now,float oneWay,const Game&
                       Bound bound,ReadControl readControl,CanStart canStart,Frame frame){
     using P=Presentation;
     auto play=wound.playback;
-    const bool verifiedStun=wound.settledBullet&&DirectionalStun(wound.peer.symbol);
+    const bool verifiedStun=(wound.SignedImpact()&&wound.peer.nativeStun==2&&wound.peer.window.Valid())||
+                            (wound.settledBullet&&DirectionalStun(wound.peer.symbol));
     const auto stop=[&](P state){play.state=state;play.exit=now;play.exitFrame=frame();return play;};
     const auto record=[&](ControlRead control){
         if(play.firstControl.kind==Control::Unchecked)play.firstControl=control;
@@ -51,7 +52,7 @@ Playback PresentLayer(const Row& wound,Id entity,Id now,float oneWay,const Game&
     }
     const auto clip=wound.peer.symbol;
     const auto phase=game.CurrentPhase(entity,clip);
-    if(wound.settledBullet&&play.state==P::Waiting){
+    if((wound.settledBullet||wound.SignedImpact())&&play.state==P::Waiting){
         if(!wound.peer.firstFrame&&wound.peer.firstTick)return stop(P::Unavailable);
         if(!wound.peerAt||now<wound.peerAt||now-wound.peerAt>StunSearch::windowMs||
            (wound.at&&(now<wound.at||now-wound.at>WitnessLifeMs)))return stop(P::Unavailable);
@@ -61,7 +62,7 @@ Playback PresentLayer(const Row& wound,Id entity,Id now,float oneWay,const Game&
         }
     }
     // An evaluated stock layer can coexist with an occupied action. Observing it never writes that action.
-    if(wound.settledBullet&&(play.state==P::Waiting||play.state==P::Stock)&&
+    if((wound.settledBullet||wound.SignedImpact())&&(play.state==P::Waiting||play.state==P::Stock)&&
        phase&&std::isfinite(*phase)&&*phase>0.f&&*phase<=1.f){
         const auto control=readControl();record(control);
         if(control.kind==Control::TargetChanged||control.kind==Control::Superseded||!bound())return stop(P::Yielded);
@@ -96,6 +97,7 @@ Playback PresentLayer(const Row& wound,Id entity,Id now,float oneWay,const Game&
         if(!(seconds>.2f&&seconds<30.f))return play;
         if(!wound.peerAt||now<wound.peerAt)return stop(P::Unavailable);
         float ageMs=static_cast<float>(now-wound.peerAt)+std::clamp(oneWay,0.f,250.f);
+        if(wound.SignedImpact())ageMs+=static_cast<float>(wound.peer.sendAgeMs);
         if(wound.settledBullet&&wound.at&&wound.peer.firstTick>=wound.peer.onset){
             // The local debit can precede a retransmitted evaluation. Compare elapsed
             // intervals on each seat without subtracting one PC's ticks from the other's.

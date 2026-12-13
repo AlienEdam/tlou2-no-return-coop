@@ -1,0 +1,82 @@
+#pragma once
+#include "clicker_wound_playback.hpp"
+
+namespace thrown_wound_tests {
+using namespace standalone;
+inline void Run(){
+    namespace cr=clicker_reaction;
+    const encounter_join::Digest secret{57};
+    unsigned cases{};
+    for(const bool hostOrigin:{false,true})for(const auto family:{"infected-runner","infected-stalker","infected-clicker","infected-shambler","infected-bloater","human"}){
+        const hits::Scope room{901,902,17,++cases};
+        const hits::Target target{encounter_start::Sid(family),0,400+cases,600+cases};
+        auto sender=std::make_unique<hits::Channel>(hostOrigin?hits::Origin::Host:hits::Origin::Guest);
+        auto receiver=std::make_unique<hits::Channel>(hostOrigin?hits::Origin::Host:hits::Origin::Guest);
+        sender->Pair(secret);receiver->Pair(secret);
+        sender->Link(room,hostOrigin,100,true,true,false,false,true,false);
+        Check(!sender->QueueThrownImpact(room,target,31,101),"older peer retains local-only impact");
+        sender->Link(room,hostOrigin,100,true,true,false,false,true,true);
+        receiver->Link(room,!hostOrigin,100,true,true,false,false,true,true);
+        const auto serial=sender->QueueThrownImpact(room,target,31,101);
+        Check(serial!=0,"zero-damage contact has its own serial");
+        const cr::Key key{room,target,serial,hostOrigin};
+        // The stock selector committed this descriptor inside the local throw callback.
+        auto owner=std::make_unique<cr::Ledger>();
+        const auto clip=encounter_start::Sid("fixture-stock-stagger");
+        cr::Sample sample{14,15,16,clip,101,2,1,true};
+        owner->Wound(key,hostOrigin,13,31,14,sample,UINT32_MAX,101,false,false,true);
+        owner->Evaluate(room,110,900,[&](const cr::Row&,bool&,unsigned& stun,cr::NativeWindow& window){
+            stun=2;window={0x200,800};return std::optional<float>{.1f};
+        });
+        // Use the paired channel's real directional signing key for the evaluated witness.
+        const std::string_view label=hostOrigin?"Standalone-r41-host-enemy-hit":"Standalone-r23-guest-enemy-hit";
+        const auto digest=encounter_join::Hmac(secret,{reinterpret_cast<const std::uint8_t*>(label.data()),label.size()});
+        unsigned witnesses{},settlements{},requests{};
+        cr::Packet wire{};
+        owner->Pending(room,120,[&](const cr::Key& k,const cr::Witness& w){
+            wire=cr::Encode(digest,k,w,true,120);++witnesses;return true;
+        },hostOrigin);
+        Check(witnesses==1&&wire[3]=='4',"generic thrown wound encodes the selected stock descriptor");
+        auto corrupt=wire;corrupt[80]^=1;
+        cr::Key decoded{};cr::Witness witness{};
+        Check(!cr::Decode(digest,corrupt,decoded,witness,true)&&!cr::Decode(digest,wire,decoded,witness,false),
+              "capability and signature protect the thrown witness");
+        Check(receiver->Receive(wire,125),"receive evaluation before settlement");
+        std::vector<std::uint8_t> contact;
+        sender->Flush(120,[&](hits::Bytes bytes){contact.assign(bytes.begin(),bytes.end());});
+        Check(hits::IsThrownImpact(contact)&&receiver->Receive(contact,125)&&receiver->Receive(contact,126),
+              "both copies of the same signed contact reach the receiving stream");
+        receiver->Drain(130,[&](const hits::Event& e,hits::Progress&){
+            Check(e.target==target&&e.cause==hits::Cause::ThrownImpact&&e.impactGeneration==31&&
+                  !e.amount&&e.health==hits::HealthChange{}&&!hits::HealthWrite(e.cause),"settle only the living NPC identity");
+            cr::ledger.Wound(key,!hostOrigin,23,41,24,{},UINT32_MAX,130,false,false,true);
+            ++settlements;return hits::Result::Applied;
+        });
+        cr::ledger.Present(room,140,[&](const cr::Row& row){
+            const auto entity=hostOrigin?target.guestId:target.hostId;
+            r238_tests::Game visual{entity,clip};
+            auto lease=cr::PresentLayer(row,entity,140,5,visual,[]{return true;},
+                []{return cr::ControlRead{cr::Control::Free};},
+                [&]{return cr::ledger.CanStart(key,clip,41);},[]{return 900u;});
+            Check(lease.state==cr::Presentation::Witness&&visual.starts==1&&
+                  std::abs(visual.startPhase-.106f)<.00001f,"partner starts the exact owner clip aged through retry and transit");
+            lease=row.playback;
+            Check(row.SignedImpact()&&row.peer.symbol==clip&&row.local.generation==41,"owner and copy generations bind independently");
+            auto mismatch=row;++mismatch.impactGeneration;
+            Check(!cr::RemainingStun(mismatch,140,5).Valid()&&!cr::RemainingStun(row,940,5).Valid(),"wrong generation or expired lease cannot stun");
+            cr::ApplyNativeStun(row,lease,140,5,[]{return cr::ControlRead{cr::Control::PhysicalPair};},
+                [&](auto){Check(false,"occupied pair may not be interrupted");});
+            cr::ApplyNativeStun(row,lease,140,5,[]{return cr::ControlRead{cr::Control::Free};},[&](cr::NativeWindow window){
+                Check(window.flags==0x200&&window.milliseconds==770,"subtract retry, queue and transit time");
+                Check(cr::ledger.ReserveNative(row)&&!cr::ledger.ReserveNative(row),"one native request per settled contact");
+                lease.nativeRequested=true;++requests;
+            });
+            return lease;
+        });
+        Check(settlements==1&&requests==1,"one owner contact yields one partner stun and no health event");
+        receiver->Flush(141,[&](hits::Bytes ack){Check(sender->Receive(ack,142),"signed contact acknowledgment");});
+        Check(sender->acknowledged==1,"contact retires on the thrower's seat");
+    }
+    std::cout<<"PASS r447 owner-signed thrown wounds, both seats, NPC families, remaining native stun and zero damage\n";
+}
+}

@@ -957,6 +957,7 @@ void TestInfectedClipBanks();
 #include "clicker_credit.hpp"
 #include "player_layer.hpp"
 #include "clicker_wound_playback.hpp"
+#include "thrown_wound.hpp"
 #include "clicker_performer_frames.hpp"
 #include "standing_reference.hpp"
 #include "standing_grab_placement.hpp"
@@ -1420,6 +1421,7 @@ int main(int argc,char** argv){
             killing_move_role_tests::Run();
             stunned_runner_prompt_tests::Run();
             stun_finder_tests::Run();
+            thrown_wound_tests::Run();
             r183_tests::Run();
             partner_melee_camera_tests::Run();
             one_start_rule_tests::Run();
@@ -1641,6 +1643,7 @@ int main(int argc,char** argv){
             return 0;
         }
         if(argc==3&&std::string_view(argv[1])=="player-traversal"){player_traversal_tests::Run(argv[2]);return 0;}
+        if(argc==2&&std::string_view(argv[1])=="thrown-wound"){thrown_wound_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="guest-throw-reactions"){r77_throw_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="infected-clip-banks"){TestInfectedClipBanks();std::cout<<"PASS r79 infected clip banks, source identity, native fallback and exact host phase\n";return 0;}
         if(argc==2&&std::string_view(argv[1])=="clicker-frenzy-controls"){r78_frenzy::MotionAndRecordingControls();r78_frenzy::TimingControls();std::cout<<"PASS r78 clicker timing and ownership controls\n";return 0;}

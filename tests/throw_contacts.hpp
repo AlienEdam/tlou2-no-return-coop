@@ -93,6 +93,19 @@ inline void Run(){
     int health{};
     Check(native::Read(f.actors.Hp(0)+0x40,health)&&health==100&&f.actors.channel.queued==0&&
           gc::trackedImpactItems==2&&gc::impactItemReactions==2,"both physical reactions preserve health, kill and damage authority");
+    f.now=GetTickCount64();
+    enemies::channel.LinkState({room.hostBoot,room.guestBoot,room.run,room.encounter,f.now,true,true,true});
+    nr_enemy::Packet offer{nr_enemy::Kind::Offer,false,room.hostBoot,room.guestBoot,2,room.run,room.encounter};
+    offer.capabilities=nr_enemy::CapAuthority;
+    Check(enemies::channel.Receive(offer,f.now),"fresh guest offer for the host throw");
+    gc::Link(f.now);
+    const auto host=gc::Identify(f.actors.player.Address());
+    for(const auto item:{brick,bottle}){
+        f.Throw(item,f.actors.player.Address());
+        Check(gc::copies.OwnsProjectile(room,host,f.projectile.handle,f.now,item),"physical host release certifies the exact item and generation");
+        f.Throw(item,f.stranger.Address());
+        Check(!gc::copies.OwnsProjectile(room,host,f.projectile.handle,f.now,item),"a different owner revokes the host projectile identity");
+    }
     std::cout<<"PASS r77 guest brick and bottle contacts, original response, protected health, item and source ownership\n";
 }
 }
