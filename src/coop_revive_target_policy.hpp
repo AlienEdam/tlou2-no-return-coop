@@ -6,6 +6,21 @@ inline constexpr std::uint64_t TargetFreshMs=440;
 inline bool Fresh(std::uint64_t sampled,std::uint64_t now){
     return sampled&&now>=sampled&&now-sampled<=TargetFreshMs;
 }
+// A local hostile can keep a native target before its peer body binds, or after
+// the peer body dies. Clearing that local threat needs no remote NPC identity.
+template<class View,class Link>
+bool LocalThreat(const View& enemy,const Link& room){
+    return enemy.key&&enemy.key.run==room.run&&enemy.key.encounter==room.encounter&&
+        enemy.alive&&!enemy.killed&&!enemy.friendly;
+}
+template<class Sight,class Current>
+void ClearDownedAwareness(const Sight& sight,unsigned down,Current current){
+    for(unsigned seat=0;seat<2;++seat){
+        if(!(down&(1u<<seat)))continue;
+        const auto entry=sight.Read(seat);
+        if(entry.level>=1&&entry.level<=4&&current())sight.Apply(seat,entry,0,false);
+    }
+}
 template<class Sight> void MaskSight(Sight& sight,bool host,unsigned localMask){
     for(unsigned player=0;player!=2;++player){
         const unsigned seat=host?player:1-player;
@@ -76,8 +91,15 @@ template<class Handle> bool SameTarget(const Handle& a,const Handle& b){
 template<class Handle> bool MayChangeForced(const Handle& live,const Handle& owned,bool liveIsPatient){
     return (!live.slot&&!live.generation)||liveIsPatient||(owned.slot&&SameTarget(live,owned));
 }
-template<class Visible> unsigned StandingSeat(unsigned down,bool pursuing,Visible visible){
-    if(!pursuing||(down!=1&&down!=2))return 2;
+// Levels 2 through 4 are the native opponent-awareness levels accepted by
+// the sight reconciler. Suspicion alone leaves the stock search in control.
+inline bool KnownOpponent(unsigned level){return level>=2&&level<=4;}
+template<class Sight> bool SignedStanding(const Sight& sight,unsigned seat){
+    const unsigned player=1-seat;
+    return sight.target==player||KnownOpponent(sight.player[player]);
+}
+template<class Visible> unsigned StandingSeat(unsigned down,bool eligible,Visible visible){
+    if(!eligible||(down!=1&&down!=2))return 2;
     const unsigned seat=down==1?1:0;
     return visible(seat)?seat:2;
 }

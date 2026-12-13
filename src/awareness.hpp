@@ -220,14 +220,16 @@ inline std::atomic<Id> samples{},published{},accepted{},writes{},confirmed{},ref
 struct SightNote {
     Target subject{};Id hostBoot{},guestBoot{},source{};std::uint32_t run{},encounter{};
     enemy_awareness::Sight owner{},before{},after{};unsigned raises{},calms{};bool host{};
+    unsigned localPatientMask{};
     bool operator==(const SightNote&)const=default;
 };
 class SightJournal {
-    std::mutex mutex_;std::array<SightNote,64> rows_{};Id recorded_{};
+    struct TimedSight{SightNote change{};Id tick{};};
+    std::mutex mutex_;std::array<TimedSight,64> rows_{};Id recorded_{};
 public:
-    void Put(const SightNote& row){std::lock_guard guard(mutex_);rows_[recorded_++%rows_.size()]=row;}
+    void Put(const SightNote& row){std::lock_guard guard(mutex_);rows_[recorded_++%rows_.size()]={row,GetTickCount64()};}
     std::string Json(){
-        std::array<SightNote,64> rows{};Id end{};
+        decltype(rows_) rows{};Id end{};
         {std::lock_guard guard(mutex_);end=recorded_;rows=rows_;}
         std::ostringstream out;out<<"{\"total\":"<<end<<",\"history\":[";
         const Id first=end>(rows.size())?end-rows.size():0;
@@ -235,8 +237,8 @@ public:
             out<<'['<<unsigned(s.player[0])<<','<<unsigned(s.player[1])<<','<<unsigned(s.target)<<']';
         };
         for(Id i=first;i<end;++i){
-            const auto& r=rows[i%rows.size()];if(i!=first)out<<',';
-            out<<"{\"hostBoot\":"<<r.hostBoot<<",\"guestBoot\":"<<r.guestBoot<<",\"run\":"<<r.run<<",\"encounter\":"<<r.encounter
+            const auto& sample=rows[i%rows.size()];const auto& r=sample.change;if(i!=first)out<<',';
+            out<<"{\"tick\":"<<sample.tick<<",\"localPatientMask\":"<<r.localPatientMask<<",\"hostBoot\":"<<r.hostBoot<<",\"guestBoot\":"<<r.guestBoot<<",\"run\":"<<r.run<<",\"encounter\":"<<r.encounter
                <<",\"spawner\":"<<r.subject.spawner<<",\"occurrence\":"<<r.subject.ordinal<<",\"hostId\":"<<r.subject.hostId
                <<",\"guestId\":"<<r.subject.guestId<<",\"sourceRevision\":"<<r.source<<",\"host\":"<<(r.host?"true":"false")<<",\"owner\":";
             sight(r.owner);out<<",\"before\":";sight(r.before);out<<",\"after\":";sight(r.after);
@@ -247,9 +249,9 @@ public:
 };
 inline SightJournal sightHistory;
 inline void NoteSight(SightNote& previous,const nr_enemy::Link& link,const Target& t,Id revision,const enemy_awareness::Sight& owner,
-                      const enemy_awareness::Sight& before,const enemy_awareness::Sight& after,unsigned raised=0,unsigned calmed=0){
+                      const enemy_awareness::Sight& before,const enemy_awareness::Sight& after,unsigned raised,unsigned calmed,unsigned localPatientMask){
     if(!revision)return;
-    const SightNote note{t,link.hostBoot,link.joinBoot,revision,link.run,link.encounter,owner,before,after,raised,calmed,link.host};
+    const SightNote note{t,link.hostBoot,link.joinBoot,revision,link.run,link.encounter,owner,before,after,raised,calmed,link.host,localPatientMask};
     if(note!=previous||raised||calmed){previous=note;sightHistory.Put(note);}
 }
 inline std::string Status(){

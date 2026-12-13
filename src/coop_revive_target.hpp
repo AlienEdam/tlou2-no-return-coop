@@ -119,6 +119,7 @@ inline bool IsPatient(const Frame& f,const mem::Handle& who){
     return false;
 }
 inline mem::Handle StandingFor(const Frame& current,Ptr npc,U now){
+    if(!current.mask)return {};
     Redirect found{};
     AcquireSRWLockShared(&seenLock);
     for(const auto& r:redirects)if(r.enemy.body==npc&&r.standing.id){found=r;break;}
@@ -152,7 +153,7 @@ inline bool Hostile(const Frame& f,Ptr npc){
     if(!actor.id)return false;
     nr_enemy::View v{};
     if(enemies::book.TryLocal(actor.id,v)){
-        if(!v.key||v.key.run!=f.run||v.key.encounter!=f.encounter||!v.alive||v.friendly||v.killed){
+        if(!LocalThreat(v,f)){
             Revoke(actor,npc);return false;
         }
         if(!actor.Matches(npc))return false;
@@ -194,10 +195,17 @@ template<class Usage> inline mem::Handle* Held(TargetFn stock,Ptr npc,mem::Handl
     auto* result=stock(npc,out);
     if(!out||result!=out)return result;
     if(!out->slot||!out->generation){
-        const auto at=lastAnchor.load(std::memory_order_acquire);
-        if(!at)return result;
+        const bool down=active.load(std::memory_order_acquire)!=0;
+        if(!down&&!lastAnchor.load(std::memory_order_acquire))return result;
         const auto error=GetLastError();
-        if(use()==HeldResult::KeptForStrafe){
+        const auto usage=use();
+        const auto now=GetTickCount64();
+        if(down&&!out->slot&&!out->generation&&usage!=HeldResult::KeptForUnknownRawCaller){
+            const auto frameNow=CurrentFrame(now);
+            const auto standing=StandingFor(frameNow,npc,now);
+            if(standing.slot&&Hostile(frameNow,npc))*out=standing;
+        }
+        if(!out->slot&&usage==HeldResult::KeptForStrafe){
             const auto pose=CommittedPose(npc);
             if(pose.slot){*out=pose;++strafePoseTargetsKept;}
         }
@@ -207,7 +215,10 @@ template<class Usage> inline mem::Handle* Held(TargetFn stock,Ptr npc,mem::Handl
     const auto error=GetLastError();const auto f=CurrentFrame(GetTickCount64());
     const auto decision=FilterHeld(result,out,[&](const auto& h){return IsPatient(f,h);},[&]{return Hostile(f,npc);},use);
     if(decision==HeldResult::Released){*out=StandingFor(f,npc,GetTickCount64());++counter;}
-    if(decision==HeldResult::KeptForStrafe)++strafePoseTargetsKept;
+    if(decision==HeldResult::KeptForStrafe){
+        const auto standing=StandingFor(f,npc,GetTickCount64());
+        if(standing.slot)*out=standing;else ++strafePoseTargetsKept;
+    }
     if(decision==HeldResult::KeptForUnknownRawCaller)++unverifiedRawTargetsKept;
     SetLastError(error);return result;
 }

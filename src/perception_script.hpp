@@ -135,9 +135,9 @@ public:
         }
         ready_=activeHost&&!game.Faulted();
     }
-    template<class Eyes,class Current>
+    template<class Eyes,class Current,class SensesStanding>
     void Sample(unsigned index,enemies::Game& game,const nr_enemy::View& v,const nr_enemy::Link& link,const nr_enemy::Binding& binding,
-                const Actor& npc,const Eyes& eyes,unsigned& aware,unsigned sharedAware,Id now,bool ordinary,unsigned down,Current current){
+                const Actor& npc,const Eyes& eyes,unsigned& aware,unsigned sharedAware,Id now,bool ordinary,unsigned down,Current current,SensesStanding sensesStanding){
         if(!ready_||index>=slots_.size()||!link.host)return;
         const auto family=enemy_animation::Family(binding.actor);if(!family)return;
         auto& s=slots_[index];NativePreference api{game};
@@ -160,9 +160,9 @@ public:
                 if(down==3||!current())return;
                 const auto& standing=(down&1)?s.p2:s.p1;
                 const auto& injured=(down&1)?s.p1:s.p2;
-                Id seen{};
-                if(!Query(game,CanSee,{npc.id,standing.id},seen)||!current())return;
-                if(!seen){if(s.rescuePreference)Release(s,api);return;}
+                const bool sensed=sensesStanding((down&1)?1u:0u);
+                if(!current())return;
+                if(!sensed){if(s.rescuePreference)Release(s,api);return;}
                 api.selectingHost=(down&2)!=0;
                 s.preference.Select(api,npc,injured,standing,now);
                 if(patient(s.preference.prior))s.preference.prior={};
