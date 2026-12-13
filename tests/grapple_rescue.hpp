@@ -420,6 +420,56 @@ inline void Retail(){
     std::cout<<"PASS r302 all eighteen retail rescue definitions bind the six entry predicates and three authored roles\n";
     std::cout<<"PASS r283 archived retail mapped melee, required fit predicates and six open and wall rescue definitions\n";
 }
+inline void RescueOwnerEvent(){
+    namespace pg=standalone::partner_grab_prompt;
+    namespace re=standalone::rescue_event;
+    g::Message offer{};offer.sequence=7;offer.received=100;offer.step=g::Step::Offer;
+    offer.id.grab={{11,12,13,1},77,g::Variant::Open,false};
+    offer.decision=g::ClipDecision{g::AllFamilies};offer.ownerEvent=true;
+    re::OwnerOffer proof{8,7,218,g::OfferIdentity(offer.id.grab)};
+    Check(g::Valid(offer,false)&&g::OwnerOfferMatches(proof,offer,130),"fresh signed physical victim query");
+    nr_enemy::Link host{};host.host=true;nr_enemy::Link guest{};
+    g::Message decoded{};auto bytes=g::Encode(guest,offer,0);
+    Check(g::Decode(bytes,host,decoded)&&decoded.ownerEvent,"signed offer preserves native event result");
+    offer.ownerEvent=false;
+    Check(!g::OwnerOfferMatches(proof,offer,130),"legacy or withdrawn event carries no proof");
+    offer.ownerEvent=true;++offer.sequence;
+    Check(g::OwnerOfferMatches(proof,offer,130)&&!g::OwnerOfferMatches(proof,offer,400),"refreshed event, expired event");
+    ++offer.id.grab.token;
+    Check(!g::OwnerOfferMatches(proof,offer,130),"other action generations cannot authorize a fit");
+    re::Sample sample{};sample.asked=sample.bound=sample.partnerVictim=true;sample.queries=1;
+    sample.filter=0;sample.event=218;sample.mask=1;sample.lookup=11;sample.partner=sample.character=22;
+    sample.physical=33;sample.actorId=sample.victim=44;sample.actorGeneration=sample.generation=55;
+    Check(sample.MissingPartnerAction(218)&&!sample.MissingPartnerAction(215),"exact missing replica scan");
+    sample.action=66;Check(!sample.MissingPartnerAction(218),"stock action keeps its own scan");
+    sample.action.reset();sample.actorGeneration=56;
+    Check(!sample.MissingPartnerAction(218),"replaced victim cannot consume the owner's event");
+
+    std::array<pg::SaveCallback,16> rows{};
+    const pg::SaveCursor cursor{0,11,0,true};
+    rows[0]={10,11,11,22,0,33,44,55,true};
+    Check(pg::EntryCallbackActive(cursor,rows,1,0,22,33,44),"stock setter keeps exact intro active");
+    Check(!pg::EntryCallbackActive(cursor,rows,1,1,22,33,44)&&
+          !pg::EntryCallbackActive(cursor,rows,17,0,22,33,44),"lost or overwritten callbacks cannot extend ownership");
+    rows[1]=rows[0];rows[1].setter=false;
+    Check(!pg::EntryCallbackActive(cursor,rows,2,0,22,33,44),"native removal closes the callback lease");
+    wchar_t file[32768]{};
+    if(GetEnvironmentVariableW(L"NR_R479_ENTRY_LIFETIMES",file,32768)){
+        std::ifstream input{std::filesystem::path(file)};unsigned press{},n{};
+        Id action{},move{},helper{},infected{},began{},ended{},removed{},release{},removedInstance{};unsigned gen{};
+        while(input>>press>>action>>move>>helper>>infected>>gen>>began>>ended>>removed>>release>>removedInstance){
+            Check(press==++n&&ended<removed&&ended<release,"archive setter precedes removal and release");
+            rows={};rows[0]={began,ended,action,move,0,helper,infected,gen,true};rows[1]=rows[0];
+            rows[1].began=removed;rows[1].action=removedInstance;rows[1].setter=false;
+            const pg::SaveCursor recorded{0,action,0,true};
+            Check(pg::EntryCallbackActive(recorded,rows,removed<=release?2:1,0,move,helper,infected)==(press<3),
+                  "recorded release decision compared with the stock callback journal");
+            Check(!pg::EntryCallbackActive(recorded,rows,2,0,move,helper,infected),"relocated removal closes the original entry");
+        }
+        Check(input.eof()&&n==3,"all three native entry lifetimes replayed");
+    }
+    std::puts("PASS signed stock struggle results and native rescue removal lifetimes");
+}
 inline void HoldAndSelection(){
     // PC1's repeated standing-hold publications 211..239 all identify owner episode 211.
     constexpr Id episode=211,holdMove=0x5338de5a78a316a6ULL;
@@ -550,6 +600,7 @@ inline void HostPress(){
 }
 inline void Run(){
     HostPress();
+    RescueOwnerEvent();
     PhysicalHelperLayer();Capability();
     HoldAndSelection();
     for(bool host:{false,true})for(auto v:{g::Variant::Open,g::Variant::Wall})for(auto f:{g::Family::Blade,g::Family::Fists})Exchange(host,v,f);

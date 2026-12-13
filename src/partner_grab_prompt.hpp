@@ -122,6 +122,38 @@ inline std::mutex saveLock;
 inline std::array<SaveCallback,16> saveCallbacks{};
 inline Id saveCount{};
 inline std::atomic<unsigned> missedSaveEdges{};
+struct SaveCursor {
+    Id first{},accepted{};
+    unsigned missed{};
+    bool captured{};
+};
+inline SaveCursor BeforeSave(){
+    std::unique_lock lock(saveLock,std::try_to_lock);
+    return lock?SaveCursor{saveCount,0,missedSaveEdges.load(),true}:SaveCursor{};
+}
+inline bool EntryCallbackActive(const SaveCursor& cursor,const std::array<SaveCallback,16>& rows,
+        Id count,unsigned missed,Id move,Id helper,Id infected,unsigned currentGeneration=0){
+    if(!cursor.captured||!cursor.accepted||!move||!helper||!infected||missed!=cursor.missed||
+       count<cursor.first||count-cursor.first>rows.size())return false;
+    unsigned generation{};
+    for(Id i=cursor.first;i<count;++i){
+        const auto& row=rows[i%rows.size()];
+        const bool sameRoles=row.move==move&&row.helper==helper&&row.infected==infected;
+        if(row.setter&&row.action==cursor.accepted){
+            if(generation||!sameRoles||!row.ended||!row.generation)return false;
+            generation=row.generation;
+        }else if(generation&&(row.action==cursor.accepted||
+                 (sameRoles&&(row.setter||row.generation==generation)))){
+            // Removal may report a relocated instance of the same generated action.
+            return false;
+        }
+    }
+    return generation&&(!currentGeneration||generation==currentGeneration);
+}
+inline bool EntryCallbackActive(const SaveCursor& cursor,Id move,Id helper,Id infected,unsigned currentGeneration){
+    std::unique_lock lock(saveLock,std::try_to_lock);
+    return lock&&EntryCallbackActive(cursor,saveCallbacks,saveCount,missedSaveEdges.load(),move,helper,infected,currentGeneration);
+}
 inline Id* TraceSaveCallback(Id* out,Id function,unsigned count,const Id* args,Script stock){
     const bool setter=count==12;
     SaveCallback row{};Id sequence{};

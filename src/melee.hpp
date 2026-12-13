@@ -484,14 +484,14 @@ class Messages {
     bool advertisedPlayerLayer_{},advertisedTerminalRoles_{},advertisedRescue_{},peerRescue_{};
     // Independent of the cumulative catalogue. Concurrent features may negotiate separately.
     static constexpr unsigned RescueCapability=0x73,RescueFamiliesCapability=0x74,RescueReadinessCapability=0x75,ChainPlacementCapability=0xa9,LethalContactCapability=0xb6,EscapeRootsCapability=0xb7,ReferenceRequest=0xb8,TerminalFinisherCapability=0xb9,NpcLaunchCapability=0xba,HitVisualCapability=0xbb,HostRescueCapability=0xbc,HitCandidateCapability=0xbd,DeathPoseCapability=0xbe;
-    static constexpr unsigned GuestHoldCapability=0xd9, RescueApproachCapability=0xd8, EngagementCapability=0xc2;
+    static constexpr unsigned GuestEventCapability=0xe6, GuestHoldCapability=0xd9, RescueApproachCapability=0xd8, EngagementCapability=0xc2;
     static constexpr unsigned StagePriorityCapability=0xda,PairedContactCapability=0xe5;
     bool peerEngagement_{},peerStagePriority_{},peerPairedContact_{};
     bool peerLethalContact_{},peerTerminalFinisher_{},peerNpcLaunch_{},peerHitVisuals_{},peerHitCandidates_{},peerDeathPose_{};
     bool peerWantsReference_{};
     bool advertisedChainPlacement_{},peerChainPlacement_{},advertisedEscapeRoots_{},peerEscapeRoots_{};
     bool advertisedRescueFamilies_{},peerRescueFamilies_{};
-    bool peerGuestHold_{},peerApproachAssist_{},peerHostRescue_{};
+    bool peerGuestEvent_{},peerGuestHold_{},peerApproachAssist_{},peerHostRescue_{};
     bool advertisedRescueReadiness_{},peerRescueReadiness_{};
     bool advertisedWaveTest_{},advertisedHostReaction_{},advertisedGrabRoots_{};
     bool advertisedPlacement_{},advertisedDirector_{},advertisedMembers_{},advertisedBystander_{},advertisedTicket_{};
@@ -525,7 +525,7 @@ class Messages {
             advertisedHostReaction_=advertisedGrabRoots_=advertisedPlayerLayer_=advertisedTerminalRoles_=false;
             advertisedRescue_=peerRescue_=false;
             advertisedRescueFamilies_=peerRescueFamilies_=false;
-            peerPairedContact_=peerStagePriority_=peerGuestHold_=peerApproachAssist_=peerEngagement_=peerHostRescue_=false;
+            peerPairedContact_=peerStagePriority_=peerGuestEvent_=peerGuestHold_=peerApproachAssist_=peerEngagement_=peerHostRescue_=false;
             advertisedRescueReadiness_=peerRescueReadiness_=false;
             peerWantsReference_=advertisedChainPlacement_=peerChainPlacement_=peerLethalContact_=peerTerminalFinisher_=peerNpcLaunch_=peerHitCandidates_=peerDeathPose_=peerHitVisuals_=advertisedEscapeRoots_=peerEscapeRoots_=false;
             offeredHumanMelee_=peerHumanMelee_=peerHumanPairs_=peerHostHumanAttacks_=peerSignedStun_=peerThrownStun_=peerStockProjectile_=peerHostThrownProjectile_=false;
@@ -672,6 +672,10 @@ public:
     }
     bool SupportsRescue(Id scope){
         std::lock_guard guard(lock_);return scope&&scope==scope_&&advertisedRescue_&&peerRescue_;
+    }
+    bool SupportsGuestEvent(Id scope){
+        std::lock_guard guard(lock_);
+        return scope&&scope==scope_&&peerGuestEvent_&&peerGuestHold_&&peerRescueReadiness_&&advertisedRescueReadiness_;
     }
     bool SupportsGuestHold(Id scope){
         std::lock_guard guard(lock_);
@@ -1056,6 +1060,7 @@ public:
                     if(engaged::enabled)emit(EngagementCapability,capability);
                     emit(EscapeRootsCapability,capability);
                     emit(GuestHoldCapability,capability);
+                    emit(GuestEventCapability,capability);
                     if(playback_options::rescueApproachAssist.load())emit(RescueApproachCapability,capability);
                     if(playback_options::rescueHostDecides.load())emit(HostRescueCapability,capability);
                     if(standalone::playback_options::reference.load())emit(ReferenceRequest,capability);
@@ -1159,6 +1164,7 @@ public:
         if(((knifeEdge||swingOrigin||human)&&receipt)||(extended&&(!link.host||receipt)))return true;
         const bool rescueCapability=playerDodges_&&receipt==RescueCapability;
         const bool rescueFamilies=playerDodges_&&receipt==RescueFamiliesCapability;
+        const bool guestEvent=playerDodges_&&receipt==GuestEventCapability;
         const bool guestHold=playerDodges_&&receipt==GuestHoldCapability;
         const bool approachAssist=playerDodges_&&receipt==RescueApproachCapability;
         const bool hostRescue=playerDodges_&&receipt==HostRescueCapability;
@@ -1175,7 +1181,7 @@ public:
         const bool launchCapability=playerDodges_&&receipt==NpcLaunchCapability;
         const bool terminalCapability=playerDodges_&&receipt==TerminalFinisherCapability;
         const bool lethalCapability=playerDodges_&&receipt==LethalContactCapability;
-        if((receipt>lastSupported&&!pairedContactCapability&&!priorityCapability&&!engagementCapability&&!rescueCapability&&!rescueFamilies&&!approachAssist&&!guestHold&&!hostRescue&&!rescueReadiness&&!chainCapability&&!lethalCapability&&!terminalCapability&&!visualCapability&&!deathPoseCapability&&!candidateCapability&&!launchCapability&&!escapeCapability&&!referenceRequest)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
+        if((receipt>lastSupported&&!pairedContactCapability&&!priorityCapability&&!engagementCapability&&!rescueCapability&&!rescueFamilies&&!approachAssist&&!guestEvent&&!guestHold&&!hostRescue&&!rescueReadiness&&!chainCapability&&!lethalCapability&&!terminalCapability&&!visualCapability&&!deathPoseCapability&&!candidateCapability&&!launchCapability&&!escapeCapability&&!referenceRequest)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
         std::optional<Id> nativeAge;
         Move m;m.serial=r.Get(8);if(!m.serial)return true;
         if(!receipt){m.spawner=r.Get(8);m.ordinal=static_cast<std::uint16_t>(r.Get(2));const auto npc=r.Get(1);
@@ -1307,6 +1313,7 @@ public:
             if(m.serial==1){
                 if(rescueCapability){peerRescue_=true;return true;}
                 if(rescueFamilies){peerRescueFamilies_=true;return true;}
+                if(guestEvent){peerGuestEvent_=true;return true;}
                 if(guestHold){peerGuestHold_=true;return true;}
                 if(approachAssist){peerApproachAssist_=true;return true;}
                 if(hostRescue){peerHostRescue_=true;return true;}

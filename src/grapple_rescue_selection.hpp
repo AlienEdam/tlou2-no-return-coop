@@ -31,6 +31,7 @@ struct Selection {
     unsigned preparePass{};
     HelperCopy pendingCopy{};
     CheckedHelper checkedHelper{};
+    rescue_event::OwnerOffer ownerOffer{};
 };
 // The stock finder may resume its caller fiber on another worker.
 inline r21_enemy_evaluation::FiberValues<Selection*> selecting;
@@ -154,6 +155,7 @@ inline bool BindCondition(const search_capture::Rating& r,Id fn,unsigned count,c
             if(search.press.generations[2*i]!=generations[i]){refuse("ticket generation differs");return;}
         }
         obs.bindRole=nullptr;obs.bindRefusal=nullptr;f.fn=fn;f.definition=ids[0];
+        f.ownerOffer=search.press.ownerOffer;
         obs.struggle.helperGeneration=search.press.generations[0];
         obs.struggle.partnerVictim=search.press.seat==1&&search.press.move==move&&
             search.press.actors[0]==Symbol("player")&&search.press.actors[1]==Symbol("player-2");

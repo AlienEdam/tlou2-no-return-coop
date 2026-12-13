@@ -15,7 +15,7 @@ using Roles=bystander::RescueRole;
 inline Id runtimeScope{},lastOffer{},lastPhase{};
 inline HoldLifetime lifetime;
 inline OwnerChoice owner,hostHelperOwner;
-struct Live {Grab grab{};Cast cast{};Action action{};Id episode{};Family family{Family::Knife};bool localVictim{true};bool guestWitness{};Action saveEntry{};};
+struct Live {Grab grab{};Cast cast{};Action action{};Id episode{};Family family{Family::Knife};bool localVictim{true};bool guestWitness{};Action saveEntry{};partner_grab_prompt::SaveCursor callback{};};
 inline Live live,started;
 inline bool SameRescueLife(const nr_enemy::View& v,const nr_enemy::Link& link,const Target& target){
     return r97_melee::Bound(v)&&!v.killed&&!v.peerKilled&&v.key.run==link.run&&v.key.encounter==link.encounter&&
@@ -163,7 +163,7 @@ inline const char* HelperRefusal(const Cast& c,bool* targetOnly=nullptr,Id* acti
 }
 struct StartContext {const Live& grab;const nr_enemy::Link& link;Id scope,deadline;Family family;std::optional<RescuePress> press{};std::optional<RangeSample>* range{};
     mutable std::shared_ptr<const NativeSync> armed{},previousPending{},previousSync{};
-    mutable bool promoted{};Action saveEntry{};
+    mutable bool promoted{};Action saveEntry{};rescue_event::OwnerOffer ownerOffer{};partner_grab_prompt::SaveCursor callback{};
 };
 inline std::atomic<std::shared_ptr<const NativeSync>> pendingSync;
 inline void SelectedEntry(const void* raw,const Attempt& id){
@@ -193,6 +193,7 @@ inline const char* CommitRefusal(const StartContext& r){
     const auto& c=r.grab.cast;
     const auto v=enemies::book.TrialView(r.grab.grab.target.spawner,r.grab.grab.target.occurrence);
     const auto now=GetTickCount64();
+    if(r.ownerOffer.sequence&&!r.ownerOffer.Active(r.ownerOffer.kind))return "victim hold changed";
     if(now>r.deadline)return "melee press expired before stock commit";
     if(!r97_melee::SameRoute(r.link,r.scope,now))return "rescue encounter changed";
     if(!r97_melee::Bound(v)||v.killed||v.peerKilled||v.key.id!=c.actor[2].id||
@@ -233,6 +234,23 @@ inline const char* CommitRefusal(const StartContext& r){
 }
 inline bool AtCommit(const void* raw){
     return !CommitRefusal(*static_cast<const StartContext*>(raw));
+}
+inline bool CurrentOwnerOffer(const rescue_event::OwnerOffer& proof){
+    return proof.scope==enemies::scopeVersion.load()&&OwnerOfferMatches(proof,channel.Latest(proof.scope,0),GetTickCount64());
+}
+inline bool SampleOwnerEvent(const Script& api,const Live& hold){
+    const auto sameHold=[&]{
+        if(!hold.localVictim||!hold.grab||!StillGrabbed(hold))return false;
+        const auto enemy=pd::StageController(hold.cast.actor[2],hold.cast.body[2]);
+        return enemy&&GrabRoles(hold.cast,*enemy)&&
+            hold.grab.token==HoldGenerations(hold.action.generation,enemy->generation);
+    };
+    if(!sameHold())return false;
+    constexpr encounter_start_pin::Target getter{"character-melee-event-active?",0xe6c380,252,0x32577b7c2fbfa615ULL};
+    const std::array<Id,3> args{hold.cast.actor[1].id,StruggleKind(hold.grab.variant),0};
+    enemies::Game game{api.context};
+    const auto active=game.Call(getter,args.size(),args.data());
+    return active&&!game.Faulted()&&sameHold();
 }
 inline unsigned CastFamilies(const Script& api,const Grab& grab,const Cast& cast,unsigned offeredFamilies){
     return ReadyFamilies(grab,offeredFamilies,[&](unsigned role,Id clip){return api.Seconds(cast.actor[role].id,clip)>0;});
@@ -308,6 +326,11 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
     // Argument five requires the selected definition's own character, weapon, space and struggle checks.
     const std::array<Id,8> args{c.actor[0].id,c.actor[2].id,move.entry,frame,1,0,0,0};
     Selection s{id,runtimeScope,c.Ids(),{c.actor[0].handle,c.actor[1].handle,c.actor[2].handle},args.data(),GetCurrentFiber()};
+    if(context.grab.guestWitness&&r97_melee::playerDodges.SupportsGuestEvent(runtimeScope)){
+        const auto offer=channel.Latest(runtimeScope,0);Id episode{};
+        if(offer.ownerEvent&&SignedGuestHold(context.grab,offer,GetTickCount64(),episode)&&episode==context.grab.episode)
+            context.ownerOffer=s.ownerOffer={runtimeScope,offer.sequence,StruggleKind(id.grab.variant),OfferIdentity(id.grab),&CurrentOwnerOffer};
+    }
     auto watch=std::make_shared<const ClearWatch>(ClearWatch{runtimeScope,GetTickCount64()+30000,id,c.Ids()});
     const auto previousWatch=clearWatch.exchange(watch);
     s.physicalHelperInput=context.press.has_value()&&context.link.host&&!context.grab.localVictim;
@@ -336,6 +359,7 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
         else if(!tw_player_inputs::detail::IsLocalContext(c.body[1]))beforeCall="victim is outside local script context";
         else{
             before=pd::StageController(c.actor[0],c.body[0]);
+            context.callback=partner_grab_prompt::BeforeSave();
             invoked=true;scriptResult=game.Call(start,args.size(),args.data());
         }
         return true;
@@ -383,6 +407,7 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
                  !s.predicateSeen?MissingPredicate(s):
                  !s.passedPredicate?"entry predicate returned false":!s.selected?"selected definition or roles refused":"constructor did not accept",&s.witness);
     if(submitted){
+        context.callback.accepted=s.accepted;
         const auto action=pd::StageController(c.actor[0],c.body[0]);
         if(action&&action->instance&&action->instance==s.accepted&&action->name==move.entry)
             context.saveEntry=*action;
@@ -464,7 +489,8 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
         }
         if(live.grab&&(prior!=live.grab||now-lastOffer>=50)){
             const auto available=CastFamilies(api,live.grab,live.cast,AllFamilies);
-            channel.Publish(runtimeScope,now,{live.grab,0},Step::Offer,{},false,Family::Knife,ClipDecision{available});
+            const bool ownerEvent=available&&r97_melee::playerDodges.SupportsGuestEvent(runtimeScope)&&SampleOwnerEvent(api,live);
+            channel.Publish(runtimeScope,now,{live.grab,0},Step::Offer,{},false,Family::Knife,ClipDecision{available},{},{},false,ownerEvent);
             lastOffer=now;
         }else if(prior&&!live.grab){
             channel.Publish(runtimeScope,now,{prior,0},Step::Offer,{},false,Family::Knife,ClipDecision{0});
@@ -590,7 +616,7 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
             const auto chosen=SelectForPress(r97_melee::playerDodges.SupportsRescueFamilies(runtimeScope),request.decision,[&](Family family){
                 StartContext context{live,link,runtimeScope,deadline,family,request.hostHold,&range};
                 const auto trial=TryStock(api,request.id,context,failure);
-                if(trial==Trial::Started)live.saveEntry=context.saveEntry;
+                if(trial==Trial::Started){live.saveEntry=context.saveEntry;live.callback=context.callback;}
                 return trial;
             });
             if(chosen){
@@ -680,6 +706,17 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
                SameStartedEntry(started.saveEntry,*action,g.Stock(started.family).entry,slots,c)&&
                action==pd::StageController(c.actor[0],c.body[0]))return;
         }
+        // The setter can run before the post-constructor controller is readable. Its
+        // matching removal closes this short grace even when scene lookup is incomplete.
+        const auto helperAction=pd::StageController(c.actor[0],c.body[0]);
+        const auto helperBody=mem::Player(started.localVictim?1:0),victimBody=mem::Player(started.localVictim?0:1);
+        if((!helperAction||!helperAction->instance||(helperAction->name==g.Stock(started.family).entry&&helperAction->generation))&&
+           (!helperBody||helperBody==c.body[0])&&(!victimBody||victimBody==c.body[1])&&
+           now>=ownerStart&&now-ownerStart<=1000&&(!resolved.body[2]||resolved==c)&&
+           SameRescueLife(enemies::book.TrialView(g.target.spawner,g.target.occurrence),link,g.target)&&
+           c.actor[0].Matches(c.body[0])&&c.actor[1].Matches(c.body[1])&&c.actor[2].Matches(c.body[2])&&
+           partner_grab_prompt::EntryCallbackActive(started.callback,g.Stock(started.family).entry,c.actor[0].id,c.actor[2].id,
+               helperAction&&helperAction->instance?helperAction->generation:0))return;
         deciding.Release();
         const auto endReference=(lastMask&6)==6&&lastNative&&now>=lastNative&&now-lastNative<=150?rescueReference.world:std::nullopt;
         channel.Publish(runtimeScope,endReference?lastNative:now,deciding.last,Step::Released,lastOwnerDraw,lastMask!=0,started.family,{},endReference,{},hostMode);

@@ -195,6 +195,7 @@ inline void Native(const Blob& dependencies,const StockRow& authored){
     image.Jump(pins::EventTargets[7],reinterpret_cast<const void*>(&Eligible));
     const auto init=MH_Initialize();Require(init==MH_OK||init==MH_ERROR_ALREADY_INITIALIZED,"event fixture hook init");
     Require(native::Prepare(Ptr(image.base)),"event native call pins");
+    Require(MH_EnableHook(image.base+pins::EventPrograms[1].rva)==MH_OK,"enable owner event getter");
     for(const auto& p:pins::EventCalls)Require(MH_EnableHook(image.base+p.rva)==MH_OK,"enable scoped event fixture");
     FlushInstructionCache(GetCurrentProcess(),nullptr,0);
     rescue_condition_tests::Script child(dependencies,0x14bd0),character(dependencies,0x28980),weapon(dependencies,0x433e8);
@@ -206,10 +207,12 @@ inline void Native(const Blob& dependencies,const StockRow& authored){
         "action changed or unreadable during search","stock event active","different victim identity","physical identity unreadable",
         "stock event active","stock eligibility declined","different victim identity",
         "stock event active","stock eligibility declined","different victim identity",
-        "stock event active","stock eligibility declined","different victim identity","stock event active"};
+        "stock event active","stock eligibility declined","different victim identity","stock event active",
+        "stock event active on grabbed owner","character has no current melee action","stock eligibility declined",
+        "stock event active on grabbed owner"};
     for(unsigned i=0;i<expected.size();++i){
         World state{};world=&state;
-        const bool reverse=i>=19;const bool wall=i>=16&&i<19;if(wall)state.eventKind=215;
+        const bool reverse=i>=19;const bool wall=(i>=16&&i<19)||i==26;if(wall)state.eventKind=215;
         state.actorVtable[0xe90/8]=Ptr(reinterpret_cast<const void*>(&GetAction));
         state.trackVtable[0xa8/8]=Ptr(reinterpret_cast<const void*>(&FirstClock));
         state.trackVtable[0xb8/8]=Ptr(reinterpret_cast<const void*>(&SecondClock));
@@ -255,15 +258,19 @@ inline void Native(const Blob& dependencies,const StockRow& authored){
                 image.Put(0x41227b0+sizeof(partner),&physical,sizeof(physical));
             }
         }
+        if(i>=23){
+            state.hasAction=i==25;state.eligible=false;
+            f.ownerOffer={8,i==24?0ull:7ull,state.eventKind,{},[](const standalone::rescue_event::OwnerOffer& proof){return proof.sequence==7;}};
+        }
         auto* ptr=&f;rc::frames.Set(&ptr);++rc::NrRescueFrameCount;
         const auto out=Execute(c,child,a,f.root);--rc::NrRescueFrameCount;rc::frames.Set(nullptr);
-        if(std::string_view(s.Reason())!=expected[i]||out!=static_cast<W>(i==0||(i>=9&&i<=13)||i==16||i==19||i==22)||!s.returned||bool(*s.returned)!=bool(out)||!state.argumentsValid||state.lookups!=1){
+        if(std::string_view(s.Reason())!=expected[i]||out!=static_cast<W>(i==0||(i>=9&&i<=13)||i==16||i==19||i==22||i==23||i==26)||!s.returned||bool(*s.returned)!=bool(out)||!state.argumentsValid||state.lookups!=1){
             std::ostringstream detail;s.Json(detail);throw std::runtime_error("stock event fixture "+std::to_string(i)+" "+detail.str());
         }
         if(i==0||i==7||i==8||i==10)Require(s.firstRow==1&&s.firstTimingFlags==unsigned(i==7?3:0)&&
             s.firstWindow==unsigned(i!=7)&&s.timed==1&&s.inWindow==unsigned(i!=7)&&
             s.eligibleCalls==unsigned(i!=7)&&s.eligibleYes==unsigned(i!=7&&i!=8),"matching row evidence only");
-        if(reverse)Require(s.usedPartnerVictim==(i==19||i==20),"only the signed reverse helper alias can select the partner");
+        if(reverse)Require(s.usedPartnerVictim==(i==19||i==20||i>=23),"only the signed reverse helper alias can select the partner");
         if(i>=13&&!reverse)Require(s.usedPhysicalVictim==(i!=15&&i!=18),"only the verified current helper alias is corrected");
         if(i==10)Require(s.character==Ptr(state.moved.data()),"relocated same-generation physical body was not followed");
         // Re-run the real getter with no armed VM call. The prior sample must stay intact.
@@ -271,6 +278,7 @@ inline void Native(const Blob& dependencies,const StockRow& authored){
         Require(s.queries==before&&after==(state.helperHasAction?Ptr(state.events.data()+0x38):state.resolvePartner?0:*s.returned)&&state.lookups==2,"disabled event observer altered stock");
     }
     std::puts("PASS signed rescue resolves the physical victim and keeps stock event eligibility");
+    Require(MH_RemoveHook(image.base+pins::EventPrograms[1].rva)==MH_OK,"remove owner event getter");
     for(const auto& p:pins::EventCalls)Require(MH_RemoveHook(image.base+p.rva)==MH_OK,"remove scoped event fixture");
     if(init==MH_OK)MH_Uninitialize();
     world=nullptr;mem::game=game;sc::rescue=trace;
