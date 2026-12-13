@@ -33,9 +33,79 @@ inline void Units(){
     Check(std::get<0>(exercise(mirror,held,true,true)).held&&!std::get<2>(exercise(mirror,held,true,true)),"physical move started during cancellation survives");
     Check(!std::get<2>(exercise(mirror,otherGeneration,true,true))&&!std::get<2>(exercise(mirror,replaced,true,true)),"new enemy and newer action survive this attempt");
     Check(!std::get<2>(exercise(mirror,clear,false,true))&&!std::get<1>(exercise(mirror,clear,true,false)),"refused cancellation and stale roster do not kill");
+    const Reading holding{State::HoldingGuest,{21,22,800,mirrorMove,3,5,11}};
+    const auto hostKill=[&](Reading after){
+        unsigned reads{},aborts{},stock{};
+        auto result=ej::SettlePeerDeath({},[&]{return ++reads<3?holding:after;},
+            [&](const auto&){++aborts;return true;},[&]{++stock;return true;},[](bool){return true;});
+        Check(!aborts,"the guest gives stock death the intact grab");
+        return result.issued&&stock==1;
+    };
+    Check(hostKill(holding)&&hostKill(clear),"confirmed host death can break the guest's verified grab through stock");
+    auto replacement=holding;++replacement.action.actionGeneration;
+    Check(!hostKill(replacement)&&!hostKill(held),"a replacement action or reversed physical role stays protected");
+    unsigned hostAborts{};
+    const auto hostRelease=[&](bool killed,const Reading& next){
+        unsigned samples{};
+        return ej::ReleaseKilledGrab([&]{return (++samples==1?holding:next).action;},
+            [&](const auto&){return killed;},[&](const auto&){++hostAborts;return true;});
+    };
+    Check(!hostRelease(false,holding)&&!hostRelease(true,replacement)&&!hostRelease(true,clear)&&
+          hostRelease(true,holding)&&hostAborts==1,"host releases only its surviving copy of the killed attacker's grab");
     const auto [prior,cancels,kills]=exercise(mirror,mirror,true,true,mirror.action);
     Check(prior.issued&&!prior.released.instance&&!cancels&&kills==1,"retry of same pending cancellation uses only the stock death");
     std::cout<<"PASS r44 confirmed enemy death and exact melee ownership\n";
+}
+// r477 human encounter, PC1 process 74148. Native component addresses below
+// are fixture storage. The draw trace recorded actor relocation and the entry.
+inline void HumanGrabArchive(){
+    namespace lc=standalone::lethal_contacts;
+    namespace hits=standalone::hits;
+    constexpr Id beforeBody=624110998272ULL,afterBody=624110997888ULL;
+    constexpr Id serial=2,received=977795593,heldAt=977795906,movedAt=977796125;
+    const lc::Key original{{2059879308387525235ULL,305465329840065289ULL,1,1},
+        {7087901909546432494ULL,1,7446977580544733368ULL,7446977580544733368ULL},
+        {1,66100,624091597344ULL,0x12000}};
+    const Reading holding{State::HoldingGuest,{beforeBody,624101478400ULL,624113318528ULL,13552840758097612459ULL,66100,10833,73440}};
+    const ej::DeathAction hostGrab{74355336448ULL,74348260864ULL,74357766528ULL,holding.action.move,84343,17517,98984};
+    auto hostCopy=hostGrab;
+    const auto releaseHost=[&]{return ej::ReleaseKilledGrab([&]{return hostCopy;},
+        [&](const auto& grab){return grab==hostGrab;},[&](const auto&){hostCopy={};return true;});};
+    Check(releaseHost()&&!releaseHost(),"episode 20 releases the same dead host copy once");
+    constexpr unsigned slot=110;
+    for(const bool moved:{false,true}){
+        auto key=original;
+        auto& contact=lc::slots[slot];
+        contact={};
+        contact.key=original;
+        contact.hit.cause=hits::BlowCause::Gun;
+        contact.serial=serial;
+        contact.verifiedBody=beforeBody;
+        hits::Blow blow{};
+        Check(lc::Ready(slot,key,serial,received,blow),"PC1 has the unissued numbered host gun contact");
+        unsigned dispatches{},aborts{};
+        float hp=100;
+        const auto forbiddenAbort=[&](const auto&){++aborts;return false;};
+        const auto reserve=[](bool){return true;};
+        const auto stock=[&]{
+            if(!lc::Ready(slot,key,serial,moved?movedAt:heldAt,blow)||
+               blow.cause!=hits::BlowCause::Gun||!lc::Claim(slot,key))return false;
+            ++dispatches;hp=0;return true;
+        };
+        const auto old=ej::SettlePeerDeath({},[]{return Reading{State::LocalPair};},forbiddenAbort,stock,reserve);
+        Check(old.held&&dispatches==0&&hp==100,"r477 physical-pair hold precedes the stock gun dispatcher");
+        if(moved){
+            key.victim.component+=0x100;
+            Check(!lc::Ready(slot,key,serial,movedAt,blow),"old binding cannot spend the shot at a relocated body");
+            Check(lc::CheckDeathBinding(slot,key,afterBody)==lc::BindingStatus::Moved,"same verified life retains shot 2");
+        }
+        const Reading now=moved?Reading{State::Free,{afterBody,0,0,0,66100,0}}:holding;
+        const auto result=ej::SettlePeerDeath({},[&]{return now;},forbiddenAbort,stock,reserve);
+        Check(result.issued&&hp==0&&dispatches==1&&!aborts&&!lc::Claim(slot,key),
+              "stock issues exactly once on the held attacker or its verified relocated body");
+        contact={};
+    }
+    std::cout<<"PASS r482 r477 human headshot 2, physical pair and relocated life, one stock death each\n";
 }
 struct Scene : host_hit_fixture::Roster {
     bool guest{};

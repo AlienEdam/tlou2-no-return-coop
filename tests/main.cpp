@@ -481,6 +481,7 @@ static void Units() {
     r47_shot_tests::Units();
     r45_bullet_tests::Units();
     r44_death_tests::Units();
+    r44_death_tests::HumanGrabArchive();
     r43_bullet_tests::Units();
     r42_root_tests::Units();
     r51_combo_tests::Units();
@@ -1256,6 +1257,7 @@ int main(int argc,char** argv){
         if(argc==4&&std::string_view(argv[1])=="combined-writer"){combined_writer_tests::Run(std::string_view(argv[2])=="human",argv[3]);return 0;}
         if(argc==3&&std::string_view(argv[1])=="combined-replay"){CombinedReplay(std::filesystem::absolute(argv[2]));return 0;}
         if(argc==3&&std::string_view(argv[1])=="rescue-status-size"){rescue_status_size_tests::Run(argv[2]);return 0;}
+        if(argc==2&&std::string_view(argv[1])=="human-grab-death"){r44_death_tests::Units();r44_death_tests::HumanGrabArchive();return 0;}
         if(argc==2&&std::string_view(argv[1])=="host-melee-settlement"){r276_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="finisher-settlement"){finisher_tests::Run();return 0;}
         if(argc==4&&std::string_view(argv[1])=="infected-body-tape"){body_archive::Playback(argv[2],argv[3]);return 0;}

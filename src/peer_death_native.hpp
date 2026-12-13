@@ -62,6 +62,47 @@ std::optional<encounter_join::NativeDeathObservation> InfectedDeathObservation(
     return observed;
 }
 #include "terminal_finisher_native.inl"
+// On both PCs the guest's seated performer must share the human attacker's
+// exact action. A nominated target or a player's own finisher is insufficient.
+inline encounter_join::DeathAction HumanHoldingSeat(const guest_combat::Actor& enemy,std::uintptr_t body,unsigned seat){
+    namespace mem=native_join::native;
+    const auto handle=mem::Seat(seat);
+    const auto playerBody=mem::Resolve(handle);
+    const auto player=guest_combat::Identify(playerBody);
+    if(!player.id||player.handle!=handle||player==enemy||!enemy.Matches(body))return {};
+    const auto action=victim_roots::HumanController(enemy,body);
+    if(!action||!action->instance||!action->generation)return {};
+    std::array<mem::Handle,4> roles{};
+    if(!mem::Read(action->instance+0x1108,roles)||!victim_roots::SameHandle(roles[0],enemy.handle)||
+       !victim_roots::SameHandle(roles[1],handle)||!victim_roots::NoActor(roles[2])||!victim_roots::NoActor(roles[3]))return {};
+    victim_roots::Action defender{};
+    if(!victim_roots::ReadCurrent(player,playerBody,defender)||defender!=*action||
+       !r28_grab::EnemyHoldsPlayer(mem::game,body,enemy.handle.generation,playerBody,handle.generation,seat)||
+       victim_roots::HumanController(enemy,body)!=action||mem::Seat(seat)!=handle||
+       !player.Matches(playerBody))return {};
+    return {body,playerBody,action->instance,action->name,enemy.handle.generation,handle.generation,action->generation};
+}
+inline void Game::ReleaseKilledHumanGrab(std::uint64_t id){
+    namespace mem=native_join::native;
+    const auto link=CurrentLink();
+    if(!link.host||!link.Fresh(GetTickCount64())||!worldActive||!native_join::shared.actorAllowed||
+       native_join::practiceProfile||!context||Faulted())return;
+    const auto row=book.Local(id);
+    if(!row.key||!row.paired||row.friendly||row.key.run!=link.run||row.key.encounter!=link.encounter)return;
+    const auto body=peer_death_damage::Resolve(base,id);
+    const auto enemy=guest_combat::Identify(body);
+    if(!body||enemy.id!=id||enemy_animation::Family(body)!=2)return;
+    encounter_join::ReleaseKilledGrab([&]{return HumanHoldingSeat(enemy,body,1);},[&](const auto& grab){
+        if(!animation::OwnedEncounterPartner(mem::Seat(1),grab.partnerBody,link.run))return false;
+        Game verify{context};
+        const auto life=verify.ReadEnemyLife(id);
+        const auto fresh=CurrentLink();
+        return !verify.Faulted()&&!life.alive&&life.killed&&fresh.Same(link)&&fresh.Fresh(GetTickCount64())&&
+               peer_death_damage::Resolve(base,id)==body;
+    },[&](const auto& grab){
+        return victim_roots::AbortExact(enemy,body,{grab.instance,grab.move,{},grab.actionGeneration},true);
+    });
+}
 template<class Current>
 encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_t peer,
     const encounter_join::DeathAction& previous,Current current){
@@ -87,12 +128,13 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
         if(!target.actor.id){book.DeathSample(row,ej::DeathGate::TargetUnavailable,GetTickCount64(),0);return {};}
         subject=target.actor;subjectBody=target.body;
         infected=r20_off_guard::Infected(subjectBody);
-        if(!infected&&infected_finisher_order::observer.Holds(version,GetTickCount64(),row.key,peer,subject))return {true};
     }
     const lethal_contacts::Key blowKey{guest_combat::Scope(initial),
         {row.key.spawner,row.key.occurrence,initial.host?peer:id,initial.host?id:peer},
         {row.key.book,subject.handle.generation,subject.handle.slot,target.component}};
-    const auto verifiedBody=!initial.host&&infected&&peer_death_damage::Supported(base,target)?
+    const bool confirmedHumanDeath=ordinary&&!initial.host&&row.peerKilled&&!row.peerAlive&&
+        enemy_animation::Family(subjectBody)==2;
+    const auto verifiedBody=!initial.host&&(infected||confirmedHumanDeath)&&peer_death_damage::Supported(base,target)?
         guest_combat::VerifiedDeathBody(base,id,blowKey.victim):0;
     namespace fp=finisher_presentation;
     const fp::Key presentationKey{blowKey.scope,blowKey.target,row.key.book,subject.handle.generation};
@@ -274,6 +316,13 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
         const auto localBody=mem::Resolve(localSeat),partnerBody=mem::Resolve(partnerSeat);
         const auto local=guest_combat::Identify(localBody),partner=guest_combat::Identify(partnerBody);
         if(!local.id||id==local.id||id==partner.id||local.handle!=localSeat||local.id==partner.id)return {};
+        if(ordinary&&(!target.Same()||!current(false,subject.handle.generation)))return {};
+        if(confirmedHumanDeath){
+            const auto grab=HumanHoldingSeat(subject,subjectBody,0);
+            if(grab.instance&&grab.partnerBody==localBody)return {ej::MeleeAtDeath::HoldingGuest,grab};
+        }
+        if(ordinary&&infected_finisher_order::observer.Holds(version,GetTickCount64(),row.key,peer,subject))
+            return {ej::MeleeAtDeath::LocalPair};
         Game query{context};
         const auto npc=melee_query::Read(query,id);
         const auto player=melee_query::Read(query,local.id);
@@ -315,7 +364,7 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
         if(accepted.state==ej::MeleeAtDeath::Unavailable)
             book.DeathSample(row,ej::DeathGate::ObservationUnavailable,GetTickCount64(),subject.handle.generation);
         if(ordinary&&peer_death_damage::Supported(base,target)&&
-           (accepted.state==ej::MeleeAtDeath::Free||ej::NeedsRelease(accepted.state))){
+           (accepted.state==ej::MeleeAtDeath::Free||accepted.state==ej::MeleeAtDeath::HoldingGuest||ej::NeedsRelease(accepted.state))){
             if(!initial.host&&verifiedBody&&target.Same()){
                 using S=lethal_contacts::BindingStatus;
                 const auto bind=lethal_contacts::CheckDeathBinding(row.slot,blowKey,verifiedBody);
@@ -355,7 +404,7 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
         const auto stillEligible=[&]{
             const auto reading=inspect();
             const bool ready=reading.state==ej::MeleeAtDeath::Free||
-                             (ej::NeedsRelease(reading.state)&&reading==accepted);
+                             ((ej::NeedsRelease(reading.state)||reading.state==ej::MeleeAtDeath::HoldingGuest)&&reading==accepted);
             if(!ready)observationChanged=true;
             return ready;
         };
@@ -398,7 +447,7 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
         if(!issued)book.DeathSample(row,ej::DeathGate::StockNotIssued,GetTickCount64(),subject.handle.generation);
         return issued;
     },current);
-    result.recheckBeforeDamage=infected&&!result.issued&&(result.recheckBeforeDamage||observationChanged);
+    result.recheckBeforeDamage=(infected||confirmedHumanDeath)&&!result.issued&&(result.recheckBeforeDamage||observationChanged);
     if(result.issued&&(incomingHostDeath||fp::ownsDeath)&&ordinary&&infected)fp::ledger.Track(presentationKey,0,copied.wire,blow.cause,GetTickCount64(),true);
     if(result.issued&&copied.wire)fp::ledger.Issued(copied.key,copied.wire);
     result.damage=damage;

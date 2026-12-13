@@ -10,7 +10,12 @@ struct DeathAction {
     std::uint32_t generation{}, partnerGeneration{}, actionGeneration{};
     bool operator==(const DeathAction&) const = default;
 };
-enum class MeleeAtDeath {Unavailable, Free, LocalPair, ReplicaPair, NativeAction};
+template<class Read,class Confirm,class Abort>
+bool ReleaseKilledGrab(Read read,Confirm killed,Abort abort){
+    const auto grab=read();
+    return grab.instance&&grab.actionGeneration&&killed(grab)&&read()==grab&&abort(grab);
+}
+enum class MeleeAtDeath {Unavailable, Free, LocalPair, ReplicaPair, NativeAction, HoldingGuest};
 inline bool NeedsRelease(MeleeAtDeath state){return state==MeleeAtDeath::ReplicaPair || state==MeleeAtDeath::NativeAction;}
 struct DeathReading {
     MeleeAtDeath state{};
@@ -59,7 +64,7 @@ DeathAttempt SettlePeerDeath(const DeathAction& previous, Read read, Cancel canc
     const auto before=read();
     const auto canProceed=[&](const DeathReading& r) {
         result.held=r.state==MeleeAtDeath::LocalPair;
-        return r.state==MeleeAtDeath::Free || NeedsRelease(r.state);
+        return r.state==MeleeAtDeath::Free || r.state==MeleeAtDeath::HoldingGuest || NeedsRelease(r.state);
     };
     if(!canProceed(before)||!current(false))return result;
     const auto checked=read();
@@ -70,7 +75,7 @@ DeathAttempt SettlePeerDeath(const DeathAction& previous, Read read, Cancel canc
     }
     const auto after=read();
     if(!canProceed(after)||after.action.body!=checked.action.body||after.action.generation!=checked.action.generation||
-       (NeedsRelease(after.state)&&(before.state!=after.state||after.action!=checked.action))||
+       ((NeedsRelease(after.state)||after.state==MeleeAtDeath::HoldingGuest)&&after!=checked)||
        (after.state==MeleeAtDeath::Free&&after.action.instance&&after.action!=checked.action)||!current(false)){
         result.recheckBeforeDamage=true;
         return result;

@@ -1670,7 +1670,7 @@ inline void Script(void* context,Id now,bool held){
             enemies::Game game{context};
             const auto defender=melee_query::Read(game,p.defender.id);
             return EndForPair(defender,p.attacker.id,p.defender.id,[&]{
-                return Authority(&request)==melee::Playback::PartnerDefender&&MirrorIsFree(context,p)&&AbortExact(p.attacker,p.attackerBody,current,m.humanVictimClip.has_value());
+                return Authority(&request)==melee::Playback::PartnerDefender&&MirrorIsFree(context,p)&&AbortExact(p.attacker,p.attackerBody,current,m.humanAttackerClip!=0);
             });
         },witnessedLater,now,reconsiderPhysical);
         if(!m.ended&&melee::StandingGrab(m.name)&&!mirror.closed&&!mirror.grabAttachmentRecorded&&
