@@ -23,12 +23,12 @@ enum : std::uint32_t {
 };
 inline constexpr std::uint64_t SidLegFixIk=0xAE11F3FB9EB0B934ULL,SidAnkleBlendIk=0x1AF9425621463F95ULL,SidSubsystemIkNode=0xFC73468A1FEA1582ULL,
     SidJointSpring=0xF2C21B6CF6F13D1EULL,SidWeaponIkFeather=0x0BD2E9D87D2E194AULL,SidFallbackClip=0x9900A350C28C2705ULL; // fallback = tense-idle (ND's player rule)
-enum class Skip:std::uint8_t {None,Empty,TooLong,Malformed,Header,Term,TermNotLast,Retarget,UnknownOp,SlotCount};
+enum class Skip:std::uint8_t {None,Empty,TooLong,Malformed,Header,Term,TermNotLast,Retarget,UnknownOp,SlotCount,UnnamedOutput};
 inline const char* SkipName(Skip s){
     switch(s){case Skip::None:return "none";case Skip::Empty:return "empty";case Skip::TooLong:return "tooLong";case Skip::Malformed:return "malformed";
         case Skip::Header:return "header";case Skip::Term:return "term";case Skip::TermNotLast:return "termNotLast";case Skip::Retarget:return "retarget";
-        case Skip::UnknownOp:return "unknownOp";case Skip::SlotCount:return "slotCount";}return "?";}
-inline constexpr unsigned SkipKinds=10;
+        case Skip::UnknownOp:return "unknownOp";case Skip::SlotCount:return "slotCount";case Skip::UnnamedOutput:return "unnamedOutput";}return "?";}
+inline constexpr unsigned SkipKinds=static_cast<unsigned>(Skip::UnnamedOutput)+1;
 inline std::uint32_t CmdOp(std::uint32_t d0){return d0&0xFFFFu;}
 inline std::uint32_t CmdSize(std::uint32_t d0){return d0>>16;}
 inline std::uint32_t MakeCmd(std::uint32_t op,std::uint32_t size){return (size<<16)|op;}
@@ -47,6 +47,7 @@ inline void NotePlugin(Result& r,std::uint64_t sid,std::uint32_t size,bool carri
 enum class Subject { Player, Enemy };
 template<class ClipName> Result Translate(const std::uint32_t* in,std::uint32_t n,std::uint32_t* out,ClipName&& clipName,Subject subject=Subject::Player){
     Result r;std::uint32_t o=0,headers=0,terms=0;
+    std::uint32_t anonymousBaseEnd=0;
     if(!n){r.skip=Skip::Empty;return r;}
     if(n>MaxDwords){r.skip=Skip::TooLong;return r;}
     for(std::uint32_t i=0;i<n;){
@@ -64,7 +65,10 @@ template<class ClipName> Result Translate(const std::uint32_t* in,std::uint32_t 
             std::uint64_t pointer{};std::memcpy(&pointer,in+i+2,8);std::uint64_t nameId{};std::uint32_t skelId{};
             ++r.clips;std::memcpy(out+o,in+i,sz*4ull);
             if(pointer&&clipName(pointer,nameId,skelId)&&nameId){std::memcpy(out+o+2,&nameId,8);out[o+1]=skelId;o+=sz;}
-            else{++r.unnamedClips;out[o]=MakeCmd(OpEmpty,2);out[o+1]=in[i+4];o+=2;} // unnameable clip -> empty pose, same slot
+            else{
+                ++r.unnamedClips;out[o]=MakeCmd(OpEmpty,2);out[o+1]=in[i+4];o+=2;
+                if(subject==Subject::Enemy && in[i+4]==0)anonymousBaseEnd=o;
+            }
             break;}
         case OpFeather:
             ++r.feathers;std::memcpy(out+o,in+i,sz*4ull);
@@ -96,6 +100,11 @@ template<class ClipName> Result Translate(const std::uint32_t* in,std::uint32_t 
         case OpMarkLayer:case OpMarkSub:case OpMarkState:++r.markers;break; // metadata, never executed (0x1c executed = assert + int3)
         case OpTerm:
             if(++terms!=1){r.skip=Skip::Term;return r;}
+            // The interpreter publishes slot zero. This exact anonymous-clip
+            // substitution would publish the reference body as a valid pose.
+            // The TW sender skips an unnameable sample. Limit this refusal to
+            // a proven final slot write; stripped metadata emits no command.
+            if(anonymousBaseEnd && anonymousBaseEnd==o){r.skip=Skip::UnnamedOutput;return r;}
             std::memcpy(out+o,in+i,sz*4ull);o+=sz;break;
         case OpBlend:++r.blends;[[fallthrough]];
         case OpFlip:case OpMirror:case OpEmpty:case Op0F:

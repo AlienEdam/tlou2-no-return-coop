@@ -133,6 +133,7 @@ struct Draw {
     unsigned signedHumanStance{};Id stanceSequence{},humanDrawTick{};
     std::optional<std::array<Point,2>> torsoWorld;
     std::optional<std::array<float,2>> rootJointHeights;
+    std::optional<std::array<float,2>> rigPostureHeights;
     const char* torsoRefusal{};
 };
 struct WriterCall {
@@ -263,6 +264,15 @@ struct Batch {
                 if(!heights)continue;
                 if(comma)out<<',';comma=true;
                 out<<'['<<i<<','<<(*heights)[0]<<','<<(*heights)[1]<<']';
+            }
+        }
+        if(std::any_of(draws.begin(),draws.end(),[](const Draw& d){return d.rigPostureHeights.has_value();})){
+            out<<"],\"rigPostureHeights\":[";comma=false;
+            for(unsigned i=0;i<draws.size();++i){
+                const auto& h=draws[i].rigPostureHeights;
+                if(!h)continue;
+                if(comma)out<<',';comma=true;
+                out<<'['<<i<<','<<(*h)[0]<<','<<(*h)[1]<<']';
             }
         }
         out<<"],\"humanDraws\":[";comma=false;

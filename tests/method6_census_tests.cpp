@@ -34,6 +34,19 @@ int main(){
     in.clear();Header(in,2);Clip(in,0x2000,1);Term(in);r=Run(in,out);
     Check(r.skip==Skip::None&&r.unnamedClips==1,"unnamed clip translated");Check(out[2]==MakeCmd(OpEmpty,2)&&out[3]==1,"unnamed clip -> empty same slot");
     Check(r.outDwords==6,"unnamed clip size");
+    // A named intermediate can coexist with an anonymous final base. An
+    // export observes that slot and would not repair the lost body.
+    in.clear();Header(in,2);Clip(in,0x1000,1);Clip(in,0x2000,0);
+    in.insert(in.end(),{MakeCmd(Op22,4),0,0x1234,0x5678});Term(in);
+    r=Run(in,out,Subject::Enemy);
+    Check(r.skip==Skip::UnnamedOutput&&r.outDwords==0&&r.unnamedClips==1,"refuse anonymous published enemy base");
+    Check(Run(in,out,Subject::Player).skip==Skip::None,"legacy player with anonymous base");
+    in.resize(in.size()-2);Clip(in,0x1000,0);Term(in);
+    Check(Run(in,out,Subject::Enemy).skip==Skip::None,"later named base remains publishable");
+    in.clear();Header(in,2);Clip(in,0x1000,0);Clip(in,0x2000,1);Term(in);
+    Check(Run(in,out,Subject::Enemy).skip==Skip::None,"anonymous auxiliary slot preserves named base");
+    in.clear();Header(in,1);Clip(in,0x1000,0);Empty(in,0);Term(in);
+    Check(Run(in,out,Subject::Enemy).skip==Skip::None,"authored reference pose remains publishable");
     // 3 plugins: leg-fix-ik carried with d1/d4/d5/d8:d9 cleared, joint-spring and weapon-ik-feather dropped, frame still translated
     in.clear();Header(in,1);Empty(in,0);Plugin(in,SidLegFixIk,10);Plugin(in,SidJointSpring,10);Plugin(in,SidWeaponIkFeather,16);Term(in);r=Run(in,out);
     Check(r.skip==Skip::None,"plugins translated");Check(r.pluginsCarried==1&&r.pluginsDropped==2,"plugin carry/drop counts");

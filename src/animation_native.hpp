@@ -729,7 +729,7 @@ inline bool TraceBody(std::uintptr_t actor,tw_movement::Locator& pose){
     if(!native_join::ValidBody(value))return false;
     pose=BodyPose(value);return true;
 }
-template<class Reader> inline bool TraceSkeletonWith(std::uintptr_t actor,tw_movement::Locator& pose,Reader read){
+template<class Reader> inline bool TraceSkeletonWith(std::uintptr_t actor,tw_movement::Locator& pose,Reader read,Matrix* sampledMatrix=nullptr){
     std::uintptr_t instance{},resource{},current{},currentResource{};
     Matrix world{},confirmed{};
     player_math::Pose root{};
@@ -738,7 +738,9 @@ template<class Reader> inline bool TraceSkeletonWith(std::uintptr_t actor,tw_mov
        !read(instance+0x40,confirmed)||world!=confirmed||
        !read(actor+0x1c0,current)||current!=instance||!read(instance+0x28,currentResource)||currentResource!=resource)return false;
     pose={{root.position[0],root.position[1],root.position[2]},root.rotation};
-    return tw_movement::detail::StockSane(pose);
+    if(!tw_movement::detail::StockSane(pose))return false;
+    if(sampledMatrix)*sampledMatrix=world;
+    return true;
 }
 inline bool TraceSkeleton(std::uintptr_t actor,tw_movement::Locator& pose){
     return TraceSkeletonWith(actor,pose,[](auto address,auto& value){return mem::Read(address,value);});

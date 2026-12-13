@@ -134,8 +134,19 @@ inline standalone::human_posture::Torso Posture(){
     Check(!hp::Read(at,2001,refusal,&heights)&&heights==hp::Heights{.5f,1.f},"crouched heights survive inactive world rows");
     local[1].rotation={1,0,0,0};
     Check(!hp::Read(at,2002,refusal,&heights)&&heights==hp::Heights{.5f,0.f},"ancestor rotation and scale apply to the neck");
+    // Move the hierarchy origin and rotate its local axes into world-up.
+    // Both target Y values in the hierarchy frame stay fixed across this move.
+    auto drawnMatrix=nr_enemy::pose::Identity;
+    drawnMatrix[0]=-1.f;drawnMatrix[5]=-2.f;drawnMatrix[13]=70.f;
+    std::optional<hp::Heights> projected;
+    local[0].position[1]=-1.f;local[0].rotation={1,0,0,0};
+    hp::Read(at,2002,refusal,&heights,&drawnMatrix,&projected);
+    Check(heights==hp::Heights{.5f,0.f}&&projected==hp::Heights{3.f,2.f},"root and drawn rig orient both posture heights");
+    local[0].position[1]=-.5f;
+    hp::Read(at,2002,refusal,&heights,&drawnMatrix,&projected);
+    Check(heights==hp::Heights{.5f,0.f}&&projected==hp::Heights{2.f,1.f},"root crouch changes both physical measurements");
     put(hierarchy,0xe4,2);
-    Check(!hp::Read(at,2003,refusal,&heights)&&!heights,"cyclic joint path cannot produce posture evidence");
+    Check(!hp::Read(at,2003,refusal,&heights,&drawnMatrix,&projected)&&!heights&&!projected,"cyclic joint path cannot produce posture evidence");
     return *sample;
 }
 
@@ -148,6 +159,7 @@ inline void Run(){
     m::Draw d{};d.actor=human;d.frame=314;d.us=200000;d.alive=d.visible=true;d.rig=m::Point{4,3,2};
     d.humanYaw=-179.f;
     d.torsoWorld=Posture();d.rootJointHeights=std::array{.5f,1.f};
+    d.rigPostureHeights=std::array{1.f,1.5f};
     d.humanState={.scope=12,.id=79,.tick=167,.behavior=1234,.generation=101,.flags=m::Cover};
     journal.SetRoom(room);journal.Observe(d);
     Check(journal.WatchedRig(117).generation==101,"human writer watch retains the specific lifetime");
@@ -165,6 +177,7 @@ inline void Run(){
     std::string bytes;journal.Drain([&](const std::string& s){bytes+=s;return true;});
     Check(bytes.find("\"pelvisWorld\":[4,4,2],\"neckWorld\":[4,4.5,2]")!=std::string::npos,"serialize both active posture joints");
     Check(bytes.find("\"postureHeights\":[[0,0.5,1]]")!=std::string::npos,"posture heights identify the source draw");
+    Check(bytes.find("\"rigPostureHeights\":[[0,1,1.5]]")!=std::string::npos,"projected height has independent provenance");
     std::puts("PASS r474 cover height survives inactive world rows");
     std::puts("PASS human draw records the visible pelvis and neck on the same rig");
     Check(bytes.find("\"humanDraws\":[[0,-179,167,1234,0,4,0]]")!=std::string::npos&&

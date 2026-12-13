@@ -27,7 +27,9 @@ inline bool ReadTables(std::uintptr_t rig, Tables& t) {
 // exist even when the renderer did not request either native world row.
 using Heights = std::array<float, 2>;
 inline std::optional<Heights> RootJointHeights(std::uintptr_t rig, const Tables& t,
-                                              const std::array<unsigned, 2>& joints) {
+                                              const std::array<unsigned, 2>& joints,
+                                              const nr_enemy::pose::JointMatrix* rigMatrix,
+                                              std::optional<Heights>* rigHeights) {
     using namespace nr_enemy::pose;
     std::uintptr_t hierarchy{}, mirror{}, locals{};
     unsigned block{}, tree{}, nodes{};
@@ -42,6 +44,7 @@ inline std::optional<Heights> RootJointHeights(std::uintptr_t rig, const Tables&
         !nr_enemy::Read(hierarchy + tree + 0x14, nodes) || !nodes || nodes >= 0x1000000)
         return {};
     Heights heights{};
+    std::array<Quat, 2> rootPoints{};
     int root = -1;
     for (unsigned i = 0; i < joints.size(); ++i) {
         unsigned joint = joints[i];
@@ -68,18 +71,41 @@ inline std::optional<Heights> RootJointHeights(std::uintptr_t rig, const Tables&
         if (i && root != static_cast<int>(joint)) return {};
         root = static_cast<int>(joint);
         heights[i] = point[1];
+        rootPoints[i] = point;
+    }
+    std::optional<Heights> projected;
+    if (rigHeights && rigMatrix) {
+        LocalJoint origin{};
+        if (nr_enemy::Read(locals + static_cast<unsigned>(root)*sizeof(origin), origin) && Unit(origin.rotation)) {
+            Heights y{};
+            for (unsigned i = 0; i < rootPoints.size(); ++i) {
+                auto point = rootPoints[i];
+                for (unsigned axis = 0; axis < 3; ++axis) point[axis] *= origin.scale[axis];
+                point = Rotate(origin.rotation, point);
+                for (unsigned axis = 0; axis < 3; ++axis) point[axis] += origin.position[axis];
+                // Subtracting the rig origin cancels translation. The Y column
+                // retains scale and shear of the same verified draw matrix.
+                y[i] = point[0]*(*rigMatrix)[1] + point[1]*(*rigMatrix)[5] + point[2]*(*rigMatrix)[9];
+            }
+            if (std::all_of(y.begin(), y.end(), [](float v){return std::isfinite(v) && std::abs(v) < 32.f;}))
+                projected = y;
+        }
     }
     std::uintptr_t check{};
     if (!nr_enemy::Read(rig + 0xe0, check) || check != locals ||
         !nr_enemy::Read(rig + 0xd8, check) || check != hierarchy ||
         !nr_enemy::Read(rig + 0x28, check) || check != t.art ||
         !nr_enemy::Read(t.art + 0x68, check) || check != t.names) return {};
+    if (rigHeights) *rigHeights = projected;
     return heights;
 }
 // World rows retain the active-bit requirement used by FootReader.
 inline std::optional<Torso> Read(std::uintptr_t rig, std::uint64_t now, const char*& refusal,
-                                 std::optional<Heights>* heights = nullptr) {
+                                 std::optional<Heights>* heights = nullptr,
+                                 const nr_enemy::pose::JointMatrix* rigMatrix = nullptr,
+                                 std::optional<Heights>* rigHeights = nullptr) {
     if (heights) heights->reset();
+    if (rigHeights) rigHeights->reset();
     Tables t{};
     refusal = "rig tables unavailable";
     if (!ReadTables(rig, t)) return {};
@@ -106,7 +132,7 @@ inline std::optional<Torso> Read(std::uintptr_t rig, std::uint64_t now, const ch
         refusal = !c.found[0] ? "pelvis lookup" : "neck lookup";
         return {};
     }
-    if (heights) *heights = RootJointHeights(rig, t, c.indices);
+    if (heights) *heights = RootJointHeights(rig, t, c.indices, rigMatrix, rigHeights);
     Torso points{};
     for (size_t i = 0; i < points.size(); ++i) {
         const unsigned j = c.indices[i];
