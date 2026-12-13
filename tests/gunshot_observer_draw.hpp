@@ -19,17 +19,18 @@ inline Id __fastcall End(Id a,Id b){return a==b?0x3344u:0u;}
 
 // Use the same terminator trampoline as the game, with a fixture base-joint block.
 // The command sample is supplied by the test. r280 did not retain that list.
-inline Fact Evaluate(unsigned slot,Id frame,Id wanted,Id asset,bool correctBlock=true){
+inline Fact Evaluate(unsigned slot,Id frame,Id wanted,Id asset,bool correctBlock=true,bool otherRig=false){
     std::array<Id,58> body{};std::array<Id,28> rig{};std::array<Id,11> resource{};
     std::array<unsigned,2> hierarchy{0,7},data{0,7};std::array<Id,8> art{};
     const auto ptr=[](auto& object){return reinterpret_cast<Id>(object.data());};
     body[0x1c0/8]=ptr(rig);rig[0x28/8]=ptr(resource);rig[0xd8/8]=ptr(hierarchy);
+    if(otherRig)data[1]=8;
     resource[0x50/8]=ptr(hierarchy);art[0x18/8]=asset;art[0x38/8]=ptr(data);
     const auto artPointer=ptr(art);
     std::array<std::uint32_t,10> words{0x20003,1,0x60007,0,
         static_cast<std::uint32_t>(artPointer),static_cast<std::uint32_t>(artPointer>>32),0,0,0x20004,0};
     struct List {Id words;unsigned reserved,count;} list{ptr(words),0,10};
-    const auto skel=ptr(resource);draw::Watch watch{};watch.actor=ptr(body);watch.clip=wanted;Id end{};
+    const auto skel=ptr(resource);draw::Watch watch{};watch.actor=ptr(body);watch.clip=wanted;watch.key.serial=22;Id end{};
     auto graph=draw::ReadGraph(watch,frame,reinterpret_cast<Id>(&skel),reinterpret_cast<Id>(&list),ptr(words)+4,false,end);
     Check(graph.rig==ptr(rig)&&end==ptr(words)+32,"bound command range, clip resource, matching rig and terminator resolved");
     const auto serial=player::NR_ProgramSerial[slot+2].fetch_add(1)+1;
@@ -42,7 +43,14 @@ inline Fact Evaluate(unsigned slot,Id frame,Id wanted,Id asset,bool correctBlock
     Check(!draw::Completed(slot,graph,ptr(rig),frame),"submitting a command is not an evaluated draw");
     Check(NR_TestCompletedPass(input,end)==0x3344,"stock return and both finalizer arguments preserved");
     Check(!draw::Completed(slot,graph,ptr(rig)+8,frame)&&!draw::Completed(slot,graph,ptr(rig),frame+1),"another rig or frame cannot take the completion");
-    const auto result=draw::VisibleOutput(slot,ptr(rig),frame,1,true).clip;
+    const auto visible=draw::VisibleOutput(slot,ptr(rig),frame,1,true);
+    if(otherRig){
+        draw::Evidence evidence;evidence.Draw(visible);
+        Check(visible.clip==Fact::Unknown&&evidence.firstSymbolPresent==(correctBlock&&wanted==asset?frame:0)&&
+              evidence.firstSymbolAbsent==(correctBlock&&wanted!=asset?frame:0)&&!evidence.contribution.frame,
+              "completed graph reports the signed symbol independently of native wound eligibility");
+    }
+    const auto result=visible.clip;
     words[7]=std::bit_cast<std::uint32_t>(5.f);
     Check(!draw::Completed(slot,graph,ptr(rig),frame),"a reused or edited command buffer cannot certify the old list");
     words[7]=0;
@@ -199,6 +207,9 @@ inline void Run(){
     player::NR_StockProgramEnd=&End;
     for(bool host:{false,true})for(bool finalized:{false,true})Replay(host,finalized);
     for(bool host:{false,true})Replay(host,true,true);
+    Evaluate(0,44916,8767023311644097283ULL,8767023311644097283ULL,true,true);
+    Evaluate(0,44917,8767023311644097283ULL,8784215275459398429ULL,true,true);
+    Evaluate(0,44918,8767023311644097283ULL,8767023311644097283ULL,false,true);
     ArchivedStaggers();Boundaries();
     player::NR_StockProgramEnd=saved;player::NR_ProgramCaller=caller;
     std::puts("PASS r286 scoped gunshot reaches a completed observer draw after early END, both roles and occupied controls");

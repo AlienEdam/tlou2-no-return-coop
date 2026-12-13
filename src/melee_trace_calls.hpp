@@ -340,6 +340,13 @@ inline unsigned char __fastcall HitHook(U ctl,U event,U outA,U outB){
     if(engaged::reactionGate){ErrorState preserve;suppress=engaged::reactionGate(ctl,event);}
     // Stock accepts a missing reaction event, clears its scratch selection,
     // releases the controller lock, and returns false without starting an action.
+    if(suppress){
+        ErrorState preserve;
+        auto* observed=clicker_reaction::thrownContact.Get();
+        U body{};
+        if(observed&&observed->fiber==Word(GetCurrentFiber())&&ctl&&Argument(ctl+8,body)&&body==observed->body)
+            observed->suppressed=true;
+    }
     if(suppress)return c.Result(Stock<TakeHit,decltype(&HitHook)>()(ctl,0,outA,outB));
     auto* w=clicker_reaction::observing.Get();U body{};
     auto* thrown=clicker_reaction::thrownContact.Get();
@@ -350,7 +357,8 @@ inline unsigned char __fastcall HitHook(U ctl,U event,U outA,U outB){
     const bool tracing=haveActor&&shot&&shot->victim==body;
     clicker_reaction::Sample passive{};
     const bool impact=haveActor&&thrown&&thrown->body==body&&thrown->fiber==Word(GetCurrentFiber());
-    if(impact)w=thrown;
+    // Preserve an active health observation while sampling a diagnostic-only contact.
+    if(impact&&(!thrown->diagnosticOnly||!w||w->body!=body||w->fiber!=thrown->fiber))w=thrown;
     const bool needsSample=(tracing||finisher.wire)&&(!w||w->body!=body||w->fiber!=Word(GetCurrentFiber()));
     if(needsSample){passive.body=body;passive.fiber=Word(GetCurrentFiber());w=&passive;}
     const bool scoped=haveActor&&w&&w->fiber==Word(GetCurrentFiber())&&body==w->body;
@@ -366,6 +374,7 @@ inline unsigned char __fastcall HitHook(U ctl,U event,U outA,U outB){
     U committed{},symbol{};
     if(scoped&&w->controller==ctl&&w->descriptor&&Argument(ctl+0x758,committed)&&committed==w->descriptor&&
        Argument(committed,symbol)&&symbol==w->symbol)w->committed=true;
+    if(impact&&thrown->diagnosticOnly&&scoped&&w!=thrown){*thrown=*w;thrown->diagnosticOnly=true;}
     if(finisher.wire&&scoped&&w->committed)finisher_presentation::ledger.Reaction(finisher);
     if(tracing){
         gunshot_trace::journal.Note(shot->token,w->committed?"reaction committed":"reaction without a committed clip",w->symbol);

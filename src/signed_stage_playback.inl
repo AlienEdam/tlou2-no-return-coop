@@ -136,16 +136,19 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
             melee::ValidPlayerMelee(first)&&!PresentationFinisher(first)&&
             !melee::EnemyDirectedDodge(first.name)&&!h.trace.placement.issued&&!h.trace.placement.verified&&
             (pendingOpening||orderedStrike);
-        // This episode has no playback yet. A bound retry or its next signed edge
-        // may follow the same partner handle after its body address changes.
-        const bool unplayedHuman=r.humanTarget&&r.link.host&&r.unified&&r.nativePlayerAttack&&receivedEpisode&&
-            !sameEpisode&&first.phase.index&&first.witnessedPair&&!first.npcAttacks&&!first.partnerTarget&&
+        // A new edge after the last confirmed human stage can rebind the partner.
+        // An older wait or a returned but unconfirmed action cannot adopt it.
+        const bool confirmedEdge=sameEpisode&&!play.closed&&!play.terminal.ended&&play.lastSignedPlayback&&
+            play.lastSignedPlayback==play.last.serial&&received.move==play.last&&!h.binding.scope&&
+            SignedSuccessor(play.last,first);
+        const bool humanEdge=r.humanTarget&&r.link.host&&r.unified&&r.nativePlayerAttack&&receivedEpisode&&
+            (!sameEpisode||confirmedEdge)&&first.phase.index&&first.witnessedPair&&!first.npcAttacks&&!first.partnerTarget&&
             !h.trace.placement.issued&&!h.trace.placement.verified&&expected.defenderBody==r.pair.defenderBody&&
             ((h.binding.scope==r.scope&&received.move==r.move&&received.arrival==h.arrival)||
              (!h.binding.scope&&SignedPredecessor(received.move,first)));
         if(why==ChangedAttackerBody&&expected.attackerBody&&expected.defenderBody&&r.pair.attackerBody&&r.pair.defenderBody&&
            !h.nativeStartIssued&&!h.submitted.returned.instance&&!h.returnedDodge.action.instance&&
-           (unplayedHuman||chain||RelocatableTerminalSuccessor(play,r,first))){
+           (humanEdge||chain||RelocatableTerminalSuccessor(play,r,first))){
             relocation=why;return true;
         }
         return fail(why);
@@ -268,7 +271,7 @@ inline bool EndSignedInfected(Mirror& play,Id scope,const Move& end,const Pair& 
     play.pair.defenderBody=pair.defenderBody;
     return true;
 }
-inline void RecordStage(Waiting& h,const signed_stage::Decision& d,Id now,const char* outcome,const char* reason=nullptr){
+inline void RecordStage(Waiting& h,const signed_stage::Decision& d,Id now,const char* outcome,const char* reason=nullptr,const char* traceReason=nullptr){
     host_frame::Timer cost(host_frame::Part::Journal192);
     h.trace.Observe(d,now);
     h.reason=reason?reason:d.reason;
@@ -287,7 +290,7 @@ inline void RecordStage(Waiting& h,const signed_stage::Decision& d,Id now,const 
     }
     if(melee_trace::memory.load())
         melee_trace::Edge(melee_trace::Decision,static_cast<melee_trace::H>(d.branch),h.move.serial,h.move.episode,
-            {h.move.hostId,h.move.guestId,melee_trace::Label(outcome),melee_trace::Label(h.reason),h.trace.lastPlayedSerial});
+            {h.move.hostId,h.move.guestId,melee_trace::Label(outcome),melee_trace::Label(traceReason?traceReason:h.reason),h.trace.lastPlayedSerial});
     signed_stage::history.Put(h.link,h.move,h.arrival,now,h.trace,outcome,h.reason);
 }
 inline void PriorEndWhileWaiting(Waiting& h,const Replay& r,const StageSample& s){

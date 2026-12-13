@@ -225,7 +225,32 @@ inline void UnplayedHumanRelocation(){
     ++end.episode;
     Check(!pd::EndOfUnplayedEpisode(o.received,o.played,o.scope,end,r.pair),"unrelated END stays unknown");
 }
+inline void ConfirmedHumanRelocation(){
+    Observer o;
+    auto root=o.Opening(147,5450999780754023009ULL);
+    pd::Waiting opening{root,58340515};
+    Check(o.Step(opening,58340530,Observation::Playing)==Result::AlreadyPlaying,"confirmed human opening");
+    pd::Replay r{};
+    r.link.host=true;r.scope=o.scope;r.humanTarget=r.nativePlayerAttack=r.unified=true;
+    r.pair=o.pair;r.pair.attackerBody+=128;r.move=Next(root,2070159019354991649ULL);
+    pd::Waiting next{r.move,58340796};
+    auto verify=[](const auto&,Id arrival){return arrival==58340796;};
+    auto refuse=[&]{return !pd::PrepareSignedStage(o.played,next,r,o.received,{},verify)&&
+        o.received.move.serial==147&&o.played.pair==o.pair;};
+    next.nativeStartIssued=true;Check(refuse(),"issued successor cannot relocate");next.nativeStartIssued=false;
+    ++r.pair.attacker.handle.generation;Check(refuse(),"recycled attacker refused");--r.pair.attacker.handle.generation;
+    ++r.pair.defenderBody;Check(refuse(),"simultaneous unverified defender change refused");--r.pair.defenderBody;
+    Check(!pd::PrepareSignedStage(o.played,next,r,o.received,{},[](const auto&,Id){return false;}),
+        "a failed roster, seat or deadline proof keeps the old binding");
+    Check(pd::PrepareSignedStage(o.played,next,r,o.received,{},verify)&&o.received.move.serial==148&&
+        o.played.lastSignedPlayback==147&&o.played.pair==r.pair&&next.trace.receivedPredecessorSerial==147,
+        "relocated human successor reaches arbitration with the original receipt and no new playback credit");
+    o.pair=r.pair;
+    Check(o.Step(next,58340812,Observation::Physical)==Result::Occupied&&o.played.lastSignedPlayback==147&&
+        !o.calls,"relocated human successor still preserves the physical fight");
+}
 inline void Run(){
+    ConfirmedHumanRelocation();
     UnplayedHumanRelocation();
     Approaches();Successors();MergedWait();Bindings();
     std::puts("PASS r195 bound signed predecessors survive approach and native readback waits");

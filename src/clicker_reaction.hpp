@@ -20,7 +20,7 @@ inline bool Eligible(Id spawner,bool survivingBullet){return survivingBullet||in
 struct Sample {
     Id body{},controller{},descriptor{},symbol{},onset{};
     unsigned candidates{},index{UINT32_MAX};
-    bool committed{},hasImpact{};std::array<float,3> impactLocal{};Id fiber{},selectedQpc{};
+    bool committed{},hasImpact{};std::array<float,3> impactLocal{};Id fiber{},selectedQpc{};bool diagnosticOnly{},suppressed{};
 };
 inline enemy_wound_fiber::Slot<Sample> observing;
 // The outer damage dispatch owns projectile provenance across stock NPC response adapters.

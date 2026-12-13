@@ -2904,7 +2904,7 @@ inline void Script(void* context,Id now,bool held){
                     if(!PrepareSignedStage(mirror,head,request,receivedStage,skipped)){
                         const bool superseded=head.trace.predicate==ConfirmedSuccessor;
                         RecordStage(head,{StageBranch::Preserve,superseded?ConfirmedSuccessor:"signed phase order or actor identity changed"},
-                                    now,"preserved");
+                                    now,"preserved",nullptr,head.trace.predicate);
                         result=RejectedStage(head);
                     }else if(request.nativePlayerAttack&&
                              (bystander::Enemy(p.defenderBody)||bystander::Copy(p.attackerBody))){
