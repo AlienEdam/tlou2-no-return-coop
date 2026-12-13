@@ -1047,7 +1047,7 @@ inline bool CopyContactDescriptor(void* args,void* selected,const Move& move,con
     return infected_melee_frame::PlaceContactFrames(std::as_writable_bytes(std::span{&local,1}),
         *move.contactFrames,pair.attackerBody,pair.defenderBody,physical);
 }
-inline bool SharedHumanContact(const Replay& r);
+inline bool SharedOwnerContact(const Replay& r);
 template<class Bound,class Stock>
 std::uintptr_t StartContact(Replay& r,void* input,Bound bound,Stock stock,void* chosen=nullptr){
     vr::OpeningAction local{};
@@ -1057,7 +1057,7 @@ std::uintptr_t StartContact(Replay& r,void* input,Bound bound,Stock stock,void* 
     Move inputs=r.move;
     if(r.unified)inputs.contactFrames=r.preparedContact;
     if(!CopyContactDescriptor(args,input==r.selectedOpening?args:nullptr,inputs,r.pair,mem::Player(0),local)){
-        if(r.placementPlan.ownerFrame||SharedHumanContact(r)){r.refusal="signed human contact descriptor changed";return 0;}
+        if(r.placementPlan.ownerFrame||SharedOwnerContact(r)){r.refusal="signed pair contact descriptor changed";return 0;}
         return stock(args);
     }
     if(!bound())return 0;
@@ -1228,16 +1228,17 @@ inline void ObserveCommittedOwner(const nr_enemy::Link& link,Id scope,Id committ
     static InputWitness witness; // protected by ownerLock
     auto reportedPositions=positions;
     const bool catalogued=melee::PlayerMeleeName(action.name);
-    const bool extended=!link.host&&!catalogued&&stream.SupportsPairedContact(scope)&&SignedHumanTarget(pair.defenderBody,scope);
+    const bool extended=!link.host&&!catalogued&&stream.SupportsPairedContact(scope)&&SignedPerformerTarget(pair.defenderBody,scope);
     if(extended&&positions.contactFrames)
         witness={scope,committedAt,pair,action,*positions.contactFrames};
     const auto publish=[&](Move& outgoing,Id* serial){
-        if(!catalogued&&!extended&&outgoing.contactFrames){
-            // Preserve the original infected policy for moves outside the contact catalogue.
+        const bool ownerContact=extended&&!melee::StalkerIcePick(outgoing);
+        if(!catalogued&&!ownerContact&&outgoing.contactFrames){
+            // Keep the legacy fallback when the peer cannot receive these inputs.
             if(!melee::StalkerIcePick(outgoing))return Id{};
             outgoing.contactFrames.reset();
         }
-        if(extended){
+        if(ownerContact){
             outgoing.contactFrames.reset();
             if(melee::PlayerLedContactPair(outgoing)&&outgoing.partnerRelative&&witness.scope==scope&&
                witness.pair==pair&&witness.action==action&&signed_stage::InWindow(witness.tick,committedAt))

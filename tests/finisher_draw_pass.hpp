@@ -1,8 +1,65 @@
 #pragma once
 #include "../src/paired_phase_evidence.hpp"
 #include "../src/bystander_native.hpp"
+#include "enemies.hpp"
+#include "owner_role_draws.hpp"
+#include <fstream>
 
 namespace finisher_draw_pass_tests {
+inline void InfectedArchive(const char* path){
+    namespace by=standalone::bystander;
+    namespace ea=standalone::enemy_animation;
+    namespace pd=standalone::player_dodge;
+    namespace align=standalone::pair_alignment;
+    enemy_fixture::InfectedActor npc(true);nr_enemy::Binding binding{};
+    npc.Put(npc.body,0x80,npc.Address(npc.handle));
+    Check(nr_enemy::RawBinding(npc.Address(npc.body),binding),"registered infected fixture");
+    const auto map=ea::Mapping(binding,{1,1,0,5454861603677196160ULL,binding.id,4},91,42);
+    Check(map.handle!=0,"bound infected handle");
+    const auto previousMap=ea::mapped[0];
+    const auto count=ea::count.exchange(1);const auto active=ea::active.exchange(true);
+    const auto scope=ea::activeScope.exchange(map.scope);
+    auto& layout=ea::slots[0].layout;
+    const auto oldLayout=layout;const auto oldCheck=by::native::terminal.nextLayoutCheck;
+    ea::mapped[0]=map;layout={};by::native::terminal.nextLayoutCheck=0;
+    by::native::TerminalDraw draw{};draw.scope=map.scope;draw.pair.defenderBody=map.actor;
+    draw.pair.defender={{map.handle,map.generation},map.id};
+    draw.stage.target.spawner=map.spawner;draw.stage.target.occurrence=map.occurrence;
+    Check(!ea::Bind(map,layout,1000,true),"reproduce first render on a cold layout");
+    by::native::PrepareTerminalEnemyLayout(draw,1000);
+    Check(ea::Bind(map,layout,1001,true),"first terminal job can use the script-prepared layout");
+    by::native::PrepareTerminalEnemyLayout(draw,1400);
+    Check(ea::Bind(map,layout,1501,true),"ongoing terminal has a checked layout past the original expiry");
+    layout={};++draw.stage.target.occurrence;
+    by::native::PrepareTerminalEnemyLayout(draw,1700);
+    Check(!ea::Bind(map,layout,1701,true),"a different target cannot prepare this job");
+    layout=oldLayout;ea::mapped[0]=previousMap;ea::count=count;ea::activeScope=scope;ea::active=active;
+    by::native::terminal.nextLayoutCheck=oldCheck;
+
+    std::ifstream in(path);Check(in.good(),"open infected two-seat draw replay");
+    by::Id wire{},playerMove{},enemyMove{},clip0{},clip1{},generation0{},generation1{};unsigned rows{};
+    while(in>>wire>>playerMove>>enemyMove>>clip0>>clip1>>generation0>>generation1){
+        std::array<by::Pose,6> poses{};
+        for(auto& pose:poses){
+            pose.position[3]=1.f;
+            for(unsigned i=0;i<3;++i)in>>pose.position[i];
+            for(auto& n:pose.rotation)in>>n;
+            Check(in.good()&&standalone::r97_commands::ValidRoot(pose),"complete archive transform");
+        }
+        Check(playerMove==enemyMove&&clip0&&clip1&&generation0&&generation1,"signed ordered tracks");
+        for(unsigned i=0;i<2;++i){
+            const auto shown=owner_role_draw_tests::ReadDraw(i,poses[i],poses[4+i]);
+            Check(align::SamePlayerPose(shown,poses[2+i],.09f,.99999f),"corrected draw agrees with the independent owner position and heading");
+        }
+        pd::Action old{12,enemyMove,{111,4,9},30},next{21,enemyMove,old.lineage,40};
+        Check(by::native::SameTerminalStep(old,next),"same-step replacement may revalidate the signed cast");
+        ++next.lineage.step;Check(!by::native::SameTerminalStep(old,next),"next step cannot reuse the root");
+        next=old;++next.generation;Check(!by::native::SameTerminalStep(old,next),"recycled storage is refused");
+        ++rows;
+    }
+    Check(in.eof()&&rows==2,"both signed writer samples replayed");
+    std::puts("PASS infected owner-world draws on both roles, cold layout and same-step identity controls");
+}
 inline void Run(){
     namespace by=standalone::bystander;
     namespace ev=by::evidence;

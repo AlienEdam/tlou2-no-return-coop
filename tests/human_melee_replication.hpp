@@ -185,7 +185,7 @@ inline void PlacementArchive(const char* path){
         m.episode=episode;m.phase={root,previous,phase};
         m.performers=melee::NativePair{{move,playerClip,playerGeneration,0},{move,humanClip,humanGeneration,1}};
         m.partnerRelative=body::Anchor{};m.inputBasis=bodyPose(poses[2]);m.contactFrames=frames;
-        Require(pd::SharedHumanContact(r),"eligible human input frame");
+        Require(pd::SharedOwnerContact(r),"eligible human input frame");
         pd::StageSample sample{};
         const bool reachable=pd::MeasureStageReach(r,sample,nullptr);
         Require(m.contactFrames==frames&&!r.rebasedInputs,"original world inputs survive reach measurement");
@@ -212,7 +212,7 @@ inline void PlacementArchive(const char* path){
         Require(target&&standalone::pair_alignment::SamePlayerPose(*target,expected),"follower uses the measured leader and authored relation");
         Require(!body::FollowerTarget(human,displaced,leader,leader,human,displaced),"wrong owner alignment cannot place the follower");
         m.performers->player.role=1;
-        Require(!pd::SharedHumanContact(r),"other role order keeps its receiver");
+        Require(!pd::SharedOwnerContact(r),"other role order keeps its receiver");
         ++rows;
     }
     Require(rows&&input.eof(),"read every recorded human pair");
@@ -364,6 +364,18 @@ inline void Replay(const char* path,bool nativePairs=false){
                     }
                 }
             }
+            SetInfected(f);
+            auto infectedReplay=replay;
+            infectedReplay.pair={view.key,view.peerId,f.proof.player,{f.enemyHandle,view.key.id},partner,enemy};
+            infectedReplay.link=lease.link;infectedReplay.link.host=true;
+            infectedReplay.move.partnerRelative.emplace();
+            infectedReplay.move.inputBasis=standalone::paired_body::Pose{{poses[5].position[0],poses[5].position[1],poses[5].position[2],1},poses[5].rotation};
+            Require(pd::SharedOwnerContact(infectedReplay),"both verified infected tracks preserve owner-world inputs");
+            pd::StageSample sample{};
+            pd::MeasureStageReach(infectedReplay,sample,nullptr);
+            Require(!infectedReplay.rebasedInputs&&infectedReplay.move.contactFrames==captured,"receiver retains both signed contact frames for infected");
+            infectedReplay.move.performers->player.role=1;
+            Require(!pd::SharedOwnerContact(infectedReplay),"enemy-led pair retains its own receiver");
             auto wrong=replay.move;wrong.performers->infected.clip=0;
             Require(!melee::ValidContactFrames(wrong),"missing target clip cannot authorize the new route");
         }
