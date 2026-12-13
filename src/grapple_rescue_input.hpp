@@ -116,6 +116,21 @@ inline bool SyncDefinition(Id def,const std::array<mem::Handle,4>& slots,mem::Ha
     for(unsigned i=0;i<2;++i)if(!mem::Read(def+0x68+i*8,track)||!mem::Read(track+0x20,clip)||clip!=move.clips[i*2])return false;
     return true;
 }
+// The wrapper returns a boolean. A missed hook needs independent evidence that
+// this call installed a new action for the exact selected pair.
+inline bool ConfirmStartedSave(const Selection& s,const std::optional<victim_roots::Action>& before,
+                              const victim_roots::Action& after,Id definition,const std::array<mem::Handle,4>& slots){
+    if(!s.selected||s.committing||!before||!after.instance||!after.generation||
+       (before->instance==after.instance&&before->generation==after.generation))return false;
+    const auto& move=s.attempt.grab.Stock(s.family);
+    if(after.name==move.sync)return SyncDefinition(definition,slots,s.handles[0],s.handles[2],move);
+    Id name{},module{},track{},clip{};
+    return after.name==move.entry&&definition&&definition==s.returnedDefinition&&
+        mem::Read(definition,name)&&name==move.entry&&mem::Read(definition+8,module)&&module==Symbol("buddy-melee-struggle-saves")&&
+        mem::Read(definition+0x68,track)&&mem::Read(track+0x20,clip)&&clip==move.intro&&
+        SameActor(slots[0],s.handles[0])&&SameActor(slots[1],s.handles[2])&&
+        !slots[2].slot&&!slots[2].generation&&!slots[3].slot&&!slots[3].generation;
+}
 inline bool SyncDefinition(void* args,const Cast& cast,const Move& move){
     const Id at=reinterpret_cast<Id>(args);Id def{};
     std::array<mem::Handle,4> slots{};

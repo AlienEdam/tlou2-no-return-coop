@@ -20,6 +20,7 @@ struct Selection {
     const void* binding{};
     bool (*current)(const void*){};
     void (*armSync)(const void*,const Attempt&){};
+    void (*selectedEntry)(const void*,const Attempt&){};
     Family family{Family::Knife};
     const char* commitStep{"script did not present the selected entry"};
     bool searched{},predicateSeen{},insidePredicate{};

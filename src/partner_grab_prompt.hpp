@@ -112,11 +112,65 @@ inline bool __fastcall Eligibility(std::uintptr_t action,int index,std::uintptr_
 using Script=Id*(__fastcall*)(Id*,std::uintptr_t,unsigned,const Id*);
 using CurrentPlayer=std::uintptr_t(__fastcall*)();
 inline Script stockRemoval{};inline CurrentPlayer stockCurrent{};
+// Record only the shipped save setter and character-removal programs. They
+// share code across move definitions, so retain the actual action identity.
+struct SaveCallback {
+    Id began{},ended{},action{},move{},removed{},helper{},infected{};
+    unsigned generation{};bool setter{};
+};
+inline std::mutex saveLock;
+inline std::array<SaveCallback,16> saveCallbacks{};
+inline Id saveCount{};
+inline std::atomic<unsigned> missedSaveEdges{};
+inline Id* TraceSaveCallback(Id* out,Id function,unsigned count,const Id* args,Script stock){
+    const bool setter=count==12;
+    SaveCallback row{};Id sequence{};
+    {
+        melee_trace::ErrorState preserve;
+        assault_director::script::Lambda fn{};
+        const unsigned words=setter?21:38,pool=setter?3:5;
+        std::array<unsigned char,8*(38+5)> program{};
+        if((setter||count==7)&&args&&mem::Read(function,fn)&&fn.count==words&&fn.kind==assault_director::Sid("function")&&
+           fn.marker==0xdeadbeef1337f00dULL&&fn.size==12+4*(words+pool)&&fn.symbols==fn.code+8*words&&
+           mem::ReadBytes(fn.code,program.data(),8ull*(words+pool))){
+            Id hash=14695981039346656037ULL;
+            for(unsigned i=0;i<8*(words+pool);++i)hash=(hash^program[i])*1099511628211ULL;
+            if(hash==(setter?0xdd0e9e89aee9d211ULL:0x0dea4a352ad14a41ULL)){
+                row.setter=setter;
+                std::array<Id,12> a{};
+                if(mem::ReadBytes(reinterpret_cast<Id>(args),a.data(),count*sizeof(Id))){
+                    row.action=a[setter?11:6];
+                    if(!setter){row.removed=a[0];row.helper=a[1];row.infected=a[2];}
+                    Id def{};
+                    if(row.action&&mem::Read(row.action+0xe90,def)&&def)mem::Read(def,row.move);
+                    if(row.action)mem::Read(row.action+0x94,row.generation);
+                    std::array<mem::Handle,2> roles{};
+                    if(setter&&row.action&&mem::Read(row.action+0x1108,roles)){
+                        if(const auto h=mem::Resolve(roles[0]))mem::Read(h+0xc0,row.helper);
+                        if(const auto e=mem::Resolve(roles[1]))mem::Read(e+0xc0,row.infected);
+                    }
+                }
+                std::unique_lock lock(saveLock,std::try_to_lock);
+                if(lock){
+                    row.began=melee_trace::Now();sequence=++saveCount;saveCallbacks[(sequence-1)%saveCallbacks.size()]=row;
+                }else ++missedSaveEdges;
+            }
+        }
+    }
+    auto* result=stock(out,function,count,args);
+    if(sequence){
+        melee_trace::ErrorState preserve;const Id end=melee_trace::Now();
+        std::unique_lock lock(saveLock,std::try_to_lock);
+        if(!lock)++missedSaveEdges;
+        else if(saveCount-sequence<saveCallbacks.size())saveCallbacks[(sequence-1)%saveCallbacks.size()].ended=end;
+    }
+    return result;
+}
 struct Removal {Grab grab{};Victim victim{};mutable bool awaitingReset{true};};
 inline r21_enemy_evaluation::FiberValues<Removal> removal;
 struct Call {Id* out;std::uintptr_t fn;unsigned count;const Id* args;Id* result;};
 inline void __fastcall Invoke(void* raw){
-    auto& c=*static_cast<Call*>(raw);c.result=stockRemoval(c.out,c.fn,c.count,c.args);
+    auto& c=*static_cast<Call*>(raw);c.result=TraceSaveCallback(c.out,c.fn,c.count,c.args,stockRemoval);
 }
 inline Id* RemovedImplementation(Id* out,std::uintptr_t fn,unsigned count,const Id* args){
     const auto error=GetLastError();Removal scope{};const Removal* active=nullptr;
@@ -160,7 +214,7 @@ inline bool Prepare(std::uintptr_t base){
     if(!retail::melee_blend::Verify(base)||!removal.Prepare())return false;
     const auto at=[base](auto rva){return reinterpret_cast<void*>(base+rva);};
     stockRemoval=reinterpret_cast<Script>(at(0x1355de0));stockCurrent=reinterpret_cast<CurrentPlayer>(at(0xdabea0));
-    melee_strike_guard::stockScript=stockRemoval;
+    melee_strike_guard::stockScript=stockRemoval;melee_strike_guard::observeSaveEvent=&TraceSaveCallback;
     melee_blend_guard::stockScript=stockRemoval;
     return MH_CreateCallHook(at(retail::melee_blend::Call),at(retail::melee_blend::Script),reinterpret_cast<void*>(&melee_blend_guard::Blend))==MH_OK&&
            MH_CreateCallHook(at(0xef9965),at(0x1355de0),reinterpret_cast<void*>(&melee_strike_guard::Eligible))==MH_OK&&
@@ -171,6 +225,16 @@ inline bool Prepare(std::uintptr_t base){
 inline std::string Stats(){
     std::ostringstream out;out<<"{\"hudSkipped\":"<<hiddenHud<<",\"mashCueSkipped\":"<<hiddenSound
         <<",\"inputEventsSkipped\":"<<ignoredInput<<",\"localEscapeChecksSkipped\":"<<ignoredEscape
-        <<",\"physicalResetsPrevented\":"<<protectedReset<<"}";return out.str();
+        <<",\"physicalResetsPrevented\":"<<protectedReset<<",\"missedSaveCallbackEdges\":"<<missedSaveEdges.load()<<",\"saveFactCallbacks\":[";
+    std::array<SaveCallback,16> rows;Id count{};
+    {std::lock_guard lock(saveLock);rows=saveCallbacks;count=saveCount;}
+    const auto first=count>rows.size()?count-rows.size():0;
+    for(Id i=first;i<count;++i){
+        const auto& r=rows[i%rows.size()];if(i!=first)out<<',';
+        out<<"{\"callback\":\""<<(r.setter?"set":"character removed")<<"\",\"beginQpc\":"<<r.began
+           <<",\"endQpc\":"<<r.ended<<",\"instance\":"<<r.action<<",\"generation\":"<<r.generation
+           <<",\"move\":"<<r.move<<",\"removed\":"<<r.removed<<",\"helper\":"<<r.helper<<",\"infected\":"<<r.infected<<'}';
+    }
+    out<<"]}";return out.str();
 }
 }

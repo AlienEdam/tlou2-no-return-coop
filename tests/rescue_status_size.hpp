@@ -7,7 +7,7 @@ namespace rescue_status_size_tests {
 inline void Run(const char* filename){
     namespace sc=standalone::search_capture;
     namespace rc=standalone::rescue_condition;
-    rc::Observation value{};value.move=value.ordinal=value.predicate=value.fiber=UINT64_MAX;
+    rc::Observation value{};value.factReadQpc=UINT64_MAX;value.move=value.ordinal=value.predicate=value.fiber=UINT64_MAX;
     value.failedPredicate=value.worker=value.rootMatched=value.argsRead=true;value.line=rc::Lines[0];
     value.source.fill('\\');value.source.back()=0;value.predicateArgs.fill(UINT64_MAX);value.failureArgs.fill(UINT64_MAX);
     value.bindRefusal="ticket actor differs";value.rootRefusal="unmatched scripted predicate";value.bindRole="defender";
