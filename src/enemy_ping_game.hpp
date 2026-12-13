@@ -9,6 +9,16 @@ namespace standalone::enemy_ping_game {
 inline bool available{};
 struct Counts {
     std::atomic<std::uint64_t> hits{}, marks{}, draws{}, ownerSubmitted{}, partnerSubmitted{};
+    using Attempts=std::array<std::atomic<std::uint64_t>,ping_voice::SubmissionNames.size()>;
+    Attempts ownerAttempts{},partnerAttempts{};
+    static void WriteAttempts(std::ostream& out,const Attempts& attempts){
+        out << '{';
+        for(size_t i=0;i<attempts.size();++i){
+            if(i)out << ',';
+            out << '"' << ping_voice::SubmissionNames[i] << "\":" << attempts[i].load(std::memory_order_relaxed);
+        }
+        out << '}';
+    }
     std::string Json() const {
         std::ostringstream out;
         out << "{\"available\":" << (available ? "true" : "false")
@@ -17,7 +27,11 @@ struct Counts {
             << ",\"noVisibleMarkableHostile\":" << enemy_ping_hud::cover.misses.load()
             << ",\"reticleHits\":" << hits.load() << ",\"localMarks\":" << marks.load()
             << ",\"highlightFrames\":" << draws.load() << ",\"visual\":\"stockLastEnemyMarker\",\"calloutCountBasis\":\"nativeSubmissions\",\"ownerCallouts\":" << ownerSubmitted.load()
-            << ",\"partnerCallouts\":" << partnerSubmitted.load() << '}';
+            << ",\"partnerCallouts\":" << partnerSubmitted.load() << ",\"ownerVoiceAttempts\":";
+        WriteAttempts(out,ownerAttempts);
+        out << ",\"partnerVoiceAttempts\":";
+        WriteAttempts(out,partnerAttempts);
+        out << '}';
         return out.str();
     }
 };
@@ -79,7 +93,10 @@ inline void Script(void* vm, std::uint64_t now, bool held) {
         },
         [&](bool localMarker,std::uint64_t cue,std::uint64_t) {
             if (!ping_voice::Allowed(cue)) return enemy_ping::VoiceResult::Dropped;
-            if (!ping_voice::Present(vm,!localMarker,cue)) return enemy_ping::VoiceResult::Pending;
+            const auto result=ping_voice::Present(vm,!localMarker,cue);
+            auto& attempts=localMarker?counts.ownerAttempts:counts.partnerAttempts;
+            attempts[static_cast<size_t>(result)].fetch_add(1,std::memory_order_relaxed);
+            if(result!=ping_voice::Submission::Submitted)return enemy_ping::VoiceResult::Pending;
             if (localMarker) ++counts.ownerSubmitted;
             else ++counts.partnerSubmitted;
             return enemy_ping::VoiceResult::Played;

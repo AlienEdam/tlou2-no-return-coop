@@ -23,17 +23,19 @@ inline bool Verify(std::uintptr_t base){
     return true;
 }
 
-inline bool Present(void* context,bool remote,Id cue){
+inline Submission Present(void* context,bool remote,Id cue){
     namespace mem=native_join::native;
     if(!context||!mem::game||verifiedImage.load(std::memory_order_acquire)!=mem::game||!Allowed(cue)||
-       !native_join::shared.actorAllowed.load()||!enemies::worldActive.load())return false;
+       !native_join::shared.actorAllowed.load()||!enemies::worldActive.load())return Submission::Context;
     const auto link=enemies::CurrentLink();
-    if(!link.Fresh(GetTickCount64()))return false;
+    if(!link.Fresh(GetTickCount64()))return Submission::Link;
     const auto seat=mem::Seat(remote?1:0);
     const auto actor=mem::Resolve(seat);
     Id look{};
-    if(!actor||seat==mem::Seat(remote?0:1)||!mem::Read(actor+0x180,look)||!EventFor(look,cue))return false;
-    if(remote&&!animation::OwnedEncounterPartner(seat,actor,link.run))return false;
-    return mem::Seat(remote?1:0)==seat&&mem::Resolve(seat)==actor&&r15_audio::MarkVoice(actor,look,cue,remote);
+    if(!actor||seat==mem::Seat(remote?0:1))return Submission::Seat;
+    if(!mem::Read(actor+0x180,look)||!EventFor(look,cue))return Submission::Look;
+    if(remote&&!animation::OwnedEncounterPartner(seat,actor,link.run))return Submission::Partner;
+    if(mem::Seat(remote?1:0)!=seat||mem::Resolve(seat)!=actor)return Submission::SeatChanged;
+    return r15_audio::MarkVoice(actor,look,cue,remote);
 }
 }

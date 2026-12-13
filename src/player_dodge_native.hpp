@@ -1171,7 +1171,7 @@ inline bool ScriptCommit(void* args,std::uintptr_t& value){
             return result;
         };
         if(r->move.contactFrames&&(r20_off_guard::Infected(r->pair.defenderBody)||
-           (r->link.host&&enemy_animation::Family(r->pair.defenderBody)==2&&melee::victimRoots.SupportsHumanMelee(r->scope))))return StartContact(*r,sourceArgs,[&]{return Allowed(*r);},stock,args);
+           HumanPlayerContact(r->pair.defenderBody,r->scope,r->move.name,r->link.host&&melee::PlayerLedContactPair(r->move))))return StartContact(*r,sourceArgs,[&]{return Allowed(*r);},stock,args);
         const auto result=stock(args);r->usedWindupFrames=placedWindup&&result;return result;};
     if(r->preceding.instance&&!r->previous.instance&&!fromSelection){r->refusal="finisher search output changed";value=0;}
     else if(r->preceding.instance&&!r->previous.instance)value=StartAfterFree(args,r->preceding,[&]{return Current(r->pair);},
@@ -1479,8 +1479,7 @@ std::uintptr_t CommitOwner(void* args,const vr::Descriptor& d,const nr_enemy::Li
         const auto descriptor=reinterpret_cast<std::uintptr_t>(args);
         if(r20_off_guard::Infected(pair.defenderBody))
             contacts=infected_melee_frame::ReadContactFrames(descriptor,pair.attackerBody,pair.defenderBody);
-        else if(!link.host&&(melee::PlayerMeleeName(d.name)||stream.SupportsPairedContact(scope))&&enemy_animation::Family(pair.defenderBody)==2&&
-                melee::victimRoots.SupportsHumanMelee(scope))
+        else if(HumanPlayerContact(pair.defenderBody,scope,d.name,!link.host&&stream.SupportsPairedContact(scope)))
             contacts=infected_melee_frame::ReadHumanContactFrames(descriptor,pair.attackerBody,pair.defenderBody);
     }
     const auto result=stock();

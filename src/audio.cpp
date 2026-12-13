@@ -498,8 +498,10 @@ unsigned __fastcall AttachedHook(Id cue,void* bound,Id joint,unsigned mode,const
     }
     SetLastError(incomingError);return attached(cue,bound,joint,mode,world,owner,extra);
 }
-bool InvokeVoice(Body who,const Event& e,Id markTake=0,Id markerLook=0){
+bool InvokeVoice(Body who,const Event& e,Id markTake=0,Id markerLook=0,ping_voice::Submission* check=nullptr){
+    using S=ping_voice::Submission;
     volatile bool submittedMark=false;
+    if(check)*check=S::Getter;
     const auto actor=Resolve(who);if(!actor)return false;
     Ptr vt{},getter{},component{},table{},method{};
     if(!Read(actor,vt)||!Read(vt+0x648,getter)||!getter)return false;
@@ -507,22 +509,31 @@ bool InvokeVoice(Body who,const Event& e,Id markTake=0,Id markerLook=0){
         if(e.kind==Kind::EnemyVoice){
             if(getter!=base+0x47f330||!Read(actor+0x22b8,component))return false;
         }else component=reinterpret_cast<Ptr>(reinterpret_cast<Getter>(getter)(reinterpret_cast<void*>(actor)));
-        if(!component||Handle(component+0x50)!=who||!Read(component,table)||!Read(table+0xf8,method)||
+        if(check)*check=S::Component;
+        if(!component||Handle(component+0x50)!=who)return false;
+        if(check)*check=S::Method;
+        if(!Read(component,table)||!Read(table+0xf8,method)||
            method!=base+nr_feedback::routes::VoiceSubmit.rva||Resolve(who)!=actor)return false;
         if(markTake){
             Id actual{},processType{},voiceCharacter{};
             std::int32_t queued{};
-            if(!Read(base+ping_voice::MarkQueueCountRva,queued)||!ping_voice::MarkQueueAvailable(queued)||
-               !Read(actor+0x180,actual)||actual!=markerLook||!Read(actor+0x48,processType)||!processType||
-               processType==ping_voice::Sid("NetCharacter")||!Read(component+0x660,voiceCharacter)||!voiceCharacter||
-               ping_voice::EventFor(actual,markTake)!=e.cue)return false;
+            *check=S::Queue;
+            if(!Read(base+ping_voice::MarkQueueCountRva,queued)||!ping_voice::MarkQueueAvailable(queued))return false;
+            *check=S::ActorLook;
+            if(!Read(actor+0x180,actual)||actual!=markerLook)return false;
+            *check=S::ProcessType;
+            if(!Read(actor+0x48,processType)||!processType||processType==ping_voice::Sid("NetCharacter"))return false;
+            *check=S::Character;
+            if(!Read(component+0x660,voiceCharacter)||!voiceCharacter)return false;
+            *check=S::Take;
+            if(ping_voice::EventFor(actual,markTake)!=e.cue)return false;
         }
         alignas(16) ping_voice::Request request{e.cue,markTake};
         request.mode=e.mode;
         return ping_voice::SubmitRequest(request,submittedMark,[&]{
             return voice(reinterpret_cast<void*>(component),&request);
         });
-    }__except(NR_FREEZE_FILTER(151, EXCEPTION_EXECUTE_HANDLER)){return submittedMark;}
+    }__except(NR_FREEZE_FILTER(151, EXCEPTION_EXECUTE_HANDLER)){if(check)*check=S::Fault;return submittedMark;}
 }
 SoundState InvokeCue(Id cue,void* bound,Id joint,unsigned mode,const void* point,void* owner,bool general,SoundToken& sound){
     SoundProbe observation{cue};auto* previous=probe;probe=&observation;unsigned handle{};
@@ -590,14 +601,17 @@ void Flush(Id now){
 bool SpotAudioReady(const exposure_cue::Room& room,Id now){
     return exposure_cue::available.load(std::memory_order_acquire)&&room&&room==SpotAudioRoom(now);
 }
-bool MarkVoice(Ptr actor,Id look,Id take,bool remote){
+ping_voice::Submission MarkVoice(Ptr actor,Id look,Id take,bool remote){
+    using S=ping_voice::Submission;
     const auto event=ping_voice::EventFor(look,take);
-    if(!event||!installed.load(std::memory_order_acquire)||!active.load(std::memory_order_acquire))return false;
+    if(!event||!installed.load(std::memory_order_acquire)||!active.load(std::memory_order_acquire))return S::Audio;
     const auto sessionNow=Snapshot();
     const auto owner=remote?sessionNow.peer:sessionNow.mine;
-    if(!sessionNow.Ready(GetTickCount64())||!actor||Resolve(owner)!=actor)return false;
+    if(!sessionNow.Ready(GetTickCount64()))return S::AudioBodies;
+    if(!actor||Resolve(owner)!=actor)return S::AudioOwner;
     // The trampoline submits the event once to this body and bypasses outgoing audio capture.
-    return InvokeVoice(owner,{Kind::Effort,2,event},take,look);
+    auto check=S::Getter;
+    return InvokeVoice(owner,{Kind::Effort,2,event},take,look,&check)?S::Submitted:check;
 }
 
 bool Install(Ptr game){

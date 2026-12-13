@@ -1,5 +1,7 @@
 # Status
 
+On r467, two of Joel's human melee starts used matching clips on the guest with different constructor inputs. The host can now send the two original frames for catalogued player moves on negotiated human targets. Ellie's guest mark reached Joel and submitted a callout there. Her own PC recorded no submission. The marking report now counts the voice check reached on each attempt, separately for the owner and the partner. Two-PC playback remains open.
+
 r463 round 2 checks the selected rescue against the helper controller when stock reports a start without a constructor receipt. Failed selections relinquish only their own synchronization permission. The authored fists save removes its active fact when stock removes the helper. The r461 recording brackets the fact reads but cannot identify its writer. Paired rescue playback remains unverified.
 
 In the r461 infected run, the guest submitted the earlier command on 1,676 running draws whose target was inside the received bracket. Matched infected can blend different graphs in a single native job when both endpoint stores are unavailable. The guest also retains signed commands across a verified move of the same living body. The journal records the selection and upper weight. Final limb motion awaits paired validation.
