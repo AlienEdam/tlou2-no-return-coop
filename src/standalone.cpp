@@ -1348,6 +1348,8 @@ DWORD WINAPI RunWorker(void* module) {
         engaged::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"EngagedNoInterrupt",1,iniPath.c_str())!=0;
         engaged::reactionGate=&engaged::Reaction;
         engaged::selectionGate=&engaged::Selection;
+        human_melee_trace::actionBirth=&victim_roots::RecordContestBirth;
+        victim_roots::ownsLosingPlayerStage=&player_dodge::OwnsLosingStage;
         guest_combat::terminalGuestDispatch=&lethal_blow::HostShot;
         terminal_finisher::probePhysical=[](std::uintptr_t body,std::uint64_t id,terminal_finisher::PhysicalWitness* witness){
             return enemies::FinisherPhysical(peer_death_damage::Identify(body,id),witness);

@@ -50,6 +50,13 @@ struct Owner {
 inline std::mutex ownerLock;
 inline Owner owner;
 inline std::atomic<bool> observing{};
+inline bool OwnsLosingStage(Id scope,const vr::Pair& pair,const stage_priority::Verdict& verdict){
+    std::unique_lock lock(ownerLock,std::try_to_lock);
+    return lock&&owner.scope==scope&&owner.move.episode==verdict.partnerEpisode&&
+        (owner.move.serial==verdict.wire||(verdict.partnerGeneration&&owner.last.generation==verdict.partnerGeneration))&&
+        owner.pair.defender==pair.attacker&&owner.pair.defenderBody==pair.attackerBody&&
+        owner.pair.attackerBody==mem::Player(0)&&owner.last.instance;
+}
 inline Mirror mirror; // serialized encounter callback
 struct ReturnedDodge {
     Action action{};
@@ -1222,6 +1229,7 @@ inline void ObserveCommittedOwner(const nr_enemy::Link& link,Id scope,Id committ
         }
         if(melee::StalkerIcePick(outgoing))reportedPositions.startFrame=outgoing.startFrame;
         CaptureKnifeEdge(link,scope,committedAt,pair,action,outgoing);
+        if(!link.host)outgoing.nativeStart=stage_priority::births.At(scope,action.instance,action.generation);
         const auto episode=stream.Publish(scope,committedAt,outgoing,serial);
         if(episode&&serial&&*serial&&human_melee_trace::enabled.load(std::memory_order_relaxed)){
             auto signedMove=outgoing;signedMove.episode=episode;signedMove.serial=*serial;
@@ -2716,7 +2724,20 @@ inline void Script(void* context,Id now,bool held){
             const bool lethal=finalCandidate||(next.performers&&terminal_tracks::Matches(
                 {next.performers->player.clip,next.performers->infected.clip}));
             const hits::Target target{next.spawner,next.ordinal,next.guestId,next.hostId};
-            const bool blocked=engaged::SignedStageBlocked(scope,link.host,v.key.id,now,next.serial,next.name,
+            bool partnerFirst=false;
+            if(link.host&&p.defenderBody&&p.attackerBody&&melee::playerDodges.SupportsStagePriority(scope)){
+                const auto localBody=mem::Player(0);
+                const auto physical=guest_combat::Identify(localBody);
+                const auto action=StageController(p.defender,p.defenderBody);
+                melee_query::Reading current{};
+                if(action&&action->instance&&physical.id&&NativeReading(*action,p,physical,current)&&
+                   current.attacker==p.defender.id&&current.defender==physical.id&&
+                   StageController(p.defender,p.defenderBody)==action&&PlayerBound(p,1,link,scope,now,&next,context)){
+                    const auto priority=CompetingStart(link,scope,next,p,physical,*action,now);
+                    partnerFirst=priority.winner()==stage_priority::Winner::Partner;
+                }
+            }
+            const bool blocked=!partnerFirst&&engaged::SignedStageBlocked(scope,link.host,v.key.id,now,next.serial,next.name,
                 target,finisher?engaged::Input::Finisher:engaged::Input::Melee,finisher||melee::SignedMeleeFlinch(next),lethal);
             if(blocked){
                 engaged::RefusedStage(scope,next.serial,target);

@@ -278,7 +278,7 @@ struct HostRoot {
     Id startedAt{};
     Move pendingEnd{};
     Action pendingAction{};
-    Id openingSeenAt{};
+    Id openingSeenAt{},physicalWaitSerial{};
     bool waitingForOpeningActors{};
     bool grabAttachmentRecorded{};
     StandingStageContinuity standingStage{};
@@ -417,7 +417,7 @@ struct HostRoot {
     }
     // Remember a terminal message even when its opening expired on the way here.
     template<class Start,class Current,class Cancel>
-    EndResult Apply(Id version,const Move& move,const Pair& actors,Start start,Current current,Cancel cancel,const Action& witnessedLater={},Id now=0){
+    EndResult Apply(Id version,const Move& move,const Pair& actors,Start start,Current current,Cancel cancel,const Action& witnessedLater={},Id now=0,bool reconsiderPhysical=false){
         if(!version||!move.episode||!r97_melee::ValidVictimPhase(move))return EndResult::Unrelated;
         if(scope!=version)*this={version};
         if(move.episode<episode)return EndResult::Unrelated;
@@ -442,7 +442,10 @@ struct HostRoot {
                 if(!live||!action.Matches(*live))return EndResult::Unrelated;
             }
             const bool firstAttempt=opening||(advancing&&attemptStage!=move.phase.index);
-            if(firstAttempt||(attemptStage==move.phase.index&&retryable&&move.serial>attemptSerial)){
+            const bool reconsider=reconsiderPhysical&&physicalWaitSerial==move.serial&&attemptSerial==move.serial&&
+                attemptStage==move.phase.index&&!closed;
+            if(firstAttempt||reconsider||(attemptStage==move.phase.index&&retryable&&move.serial>attemptSerial)){
+                physicalWaitSerial=0;
                 if(!move.phase.index&&OpeningRetryExpired(now)){
                     retryable=waitingForOpeningActors=false;
                     attemptSerial=move.serial;

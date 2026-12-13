@@ -908,6 +908,7 @@ void TestInfectedClipBanks();
 #include "signed_knife_chain.hpp"
 #include "signed_flinch.hpp"
 #include "engaged_interrupt.hpp"
+#include "stage_priority.hpp"
 #include "signed_occupancy.hpp"
 #include "owner_contact_evidence.hpp"
 #include "partner_grab_prompt.hpp"
@@ -1175,6 +1176,7 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="hit-candidate-checks"){r356_tests::Candidates();return 0;}
         if(argc==2&&std::string_view(argv[1])=="stunned-target-checks"){stunned_runner_prompt_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="engaged-buddy-save-checks"){engaged_buddy_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="stage-priority"){stage_priority_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="engaged-contact-checks"){engaged_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="failed-board-checks"){
             r254_failed_board_tests::Run();r255_guest_failed_board_tests::Run();r265_disconnected_board_tests::Run();

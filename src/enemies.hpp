@@ -2208,6 +2208,7 @@ inline std::string Status(){
         ",\"guestVictimRoots\":"+victim_roots::Stats()+",\"playerDodgeHistory\":"+player_dodge::journal.Json()+
         ",\"lethalStageTiming\":"+lethal_timing::history.Json()+
         (prototype_decisions::tracePuppet.load()?",\"runnerPuppetRefusals\":"+prototype_decisions::runners.Json():"")+
+        ",\"stagePriority\":"+stage_priority::decisions.Json()+
         ",\"engagedNoInterrupt\":"+engaged::counts.Json()+
         (prototype_decisions::traceFlinch.load()?",\"flinchesByMode\":"+signed_stage::history.Flinches():"")+
         (search_capture::rescue?",\"rescueSearchTickets\":"+search_capture::Json():"");

@@ -13,16 +13,26 @@ struct Contact {
     bool attackerHost{};
 };
 inline Contact Bind(Id body,mem::Handle source,Id now,GateSample* trace=nullptr){
-    const Id scope=state.activeScope.load();
-    if(!scope||scope!=enemies::scopeVersion.load()||!enemies::worldActive||native_join::practiceProfile)return {};
-    const bool host=state.hostScope.load()==scope;
+    const Id scope=enemies::scopeVersion.load();
+    if(!scope||!enemies::worldActive||native_join::practiceProfile)return {};
+    const bool host=state.hostScope.load()==scope||stage_priority::decisions.hostScope.load()==scope;
     Id local{};
     if(!mem::Read(body+0xc0,local))return {};
     if(trace)trace->local=local;
-    const auto w=state.Find(scope,host,local,now,trace);
+    auto w=state.Find(scope,host,local,now,trace);
+    const auto priority=stage_priority::decisions.Find(scope,host,local,now);
+    if(priority.verdict.winner()!=stage_priority::Winner::Unknown){
+        const auto v=enemies::FindLocal(local);
+        const auto& t=priority.verdict.target;
+        if(v.key.spawner==t.spawner&&v.key.occurrence==t.occurrence&&v.peerId==(host?t.guestId:t.hostId)&&v.alive&&v.paired){
+            // Only adjudicate the guest's contact against the enemy. Joel's ordinary actions retain stock ownership.
+            if(mem::Resolve(source)==mem::Player(host?1:0))
+                w={t,priority.through,priority.verdict.winner()==stage_priority::Winner::Enemy,w.hold,w.terminal,true};
+        }
+    }
     if(!w.target)return {};
     if(trace)trace->reason="infected type";
-    if(!r20_off_guard::Infected(body))return {};
+    if(!r20_off_guard::Infected(body)&&!(w.priority&&enemy_animation::Family(body)==2))return {};
     if(trace)trace->reason="source seat";
     const auto attacker=mem::Resolve(source);
     const auto physical=mem::Player(0),partner=mem::Player(1);
@@ -57,7 +67,7 @@ inline bool BuddySaveSync(Id body,mem::Handle helper,const guest_combat::Actor& 
 // This predicate only controls stock's reaction selection. HP, damage modifiers,
 // credit, victim death, and the stock lethal finisher run on their normal paths.
 inline bool Reaction(Id controller,Id event){
-    if(!state.activeScope.load()||!enabled||!controller||!event)return false;
+    if((!state.activeScope.load()&&!stage_priority::decisions.activeScope.load())||!controller||!event)return false;
     Id body{},weapon{};mem::Handle source{};unsigned kind{};float amount{};
     const auto* origin=guest_combat::reactionSource.Get();
     const bool trace=traceGates.load(std::memory_order_relaxed);
@@ -97,7 +107,7 @@ inline bool Reaction(Id controller,Id event){
     return suppressed;
 }
 inline bool Selection(Id descriptor){
-    if(!state.activeScope.load()||!enabled||!descriptor)return false;
+    if((!state.activeScope.load()&&!stage_priority::decisions.activeScope.load())||!descriptor)return false;
     Id def{},name{};std::array<mem::Handle,2> actors{};
     if(!mem::Read(descriptor,def)||!def||!mem::Read(def,name)||!mem::Read(descriptor+8,actors))return false;
     const bool reaction=r97_melee::RecordedInfectedReaction(name);
@@ -110,7 +120,7 @@ inline bool Selection(Id descriptor){
         // Identify the victim in either ordered role before the constructor publishes a stage.
         for(unsigned role=0;role<actors.size();++role){
             const Id victim=mem::Resolve(actors[role]);
-            if(!victim||!r20_off_guard::Infected(victim))continue;
+            if(!victim||(!r20_off_guard::Infected(victim)&&enemy_animation::Family(victim)!=2))continue;
             const Id now=GetTickCount64();
             const bool trace=traceGates.load(std::memory_order_relaxed);
             GateSample sample{state.activeScope.load(),0,now,0,0,"native reaction commit","scope or identity"};

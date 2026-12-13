@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include "stage_priority.hpp"
 #include "lib/join-run/control.hpp"
 #include "players.hpp"
 #include "tw_movement.hpp"
@@ -515,13 +516,13 @@ public:
         }
     }
     unsigned MeasuredOneWay() const{return measuredOneWay_.load(std::memory_order_relaxed);}
-    void Reset(){sent_=rtt_=0.;pending_=peerHead_=peerDetails_=peerInventory_=peerLegs_=peerBagTrack_=false;frames.oneWayMs=60.;frames.measuredTransitMs=0.;frames.collisionPeer.store(false,std::memory_order_release);frames.collisionShapePeer=false;frames.traversalPeer=false;++frames.traversalEpoch;measuredOneWay_=0;}
+    void Reset(){sent_=rtt_=0.;pending_=peerHead_=peerDetails_=peerInventory_=peerLegs_=peerBagTrack_=false;frames.oneWayMs=60.;frames.measuredTransitMs=0.;stage_priority::measuredTransitMs=0.;frames.collisionPeer.store(false,std::memory_order_release);frames.collisionShapePeer=false;frames.traversalPeer=false;++frames.traversalEpoch;measuredOneWay_=0;}
     bool Due(double now){if(sent_&&now-sent_<2000.)return false;sent_=now;pending_=true;return true;}
     bool Pong(double echo,double now){
         const auto sample=now-echo;
         if(!pending_||echo!=sent_||!(sample>0.&&sample<3000.))return false;
         pending_=false;rtt_=rtt_?rtt_*.75+sample*.25:sample;frames.oneWayMs=rtt_*.5;
-        frames.measuredTransitMs=rtt_*.5;
+        frames.measuredTransitMs=rtt_*.5;stage_priority::measuredTransitMs=rtt_*.5;
         measuredOneWay_=std::max(1u,static_cast<unsigned>(rtt_*.5+.5));return true;
     }
 };

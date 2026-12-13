@@ -7,7 +7,7 @@ struct StageSample {
     Action player{},enemy{},playing{},parent{};
     bool rootFromPredecessor{},rolesVerified{};
     signed_stage::Trace::Sample diagnostic{};
-    bool diagnosticRead{},confirmedContinuation{};
+    bool diagnosticRead{},confirmedContinuation{},earlierPartner{};
     Action physical{};
 };
 inline bool PlacementRepeat(const Mirror& play,const Replay& r){
@@ -129,6 +129,28 @@ inline bool MeasureStageReach(Replay& r,StageSample& s,const paired_body::Pose* 
 inline bool StageReach(Replay& r,StageSample& s,const paired_body::Pose* proposed=nullptr){
     return WithStageReach([&]{return MeasureStageReach(r,s,proposed);});
 }
+// Join the exact stock allocation attacking the host to its accepted victim-root start.
+inline stage_priority::Verdict CompetingStart(const nr_enemy::Link& link,Id scope,const Move& move,
+        const Pair& p,const guest_combat::Actor& physical,const Action& enemy,Id now){
+    if(!link.host||!move.witnessedPair||move.ended||move.npcAttacks||InfectedFirst(move)||
+       !melee::playerDodges.SupportsStagePriority(scope))return {};
+    Id episode{},start{};
+    {
+        std::lock_guard guard(vr::sourcesLock);
+        for(const auto& source:vr::sources){
+            if(source.scope!=scope||!source.link.host||source.move.ended||source.move.partnerTarget||
+               source.pair.enemy!=p.enemy||source.pair.peer!=p.peer||source.pair.attacker!=p.defender||
+               source.pair.defender!=physical||source.pair.attackerBody!=p.defenderBody||
+               source.action!=enemy||!enemy.instance||!enemy.generation)continue;
+            episode=source.move.episode;start=source.actionStart?source.actionStart:source.started;break;
+        }
+    }
+    const Id birth=stage_priority::births.At(scope,enemy.instance,enemy.generation);
+    if(birth)start=birth;
+    return stage_priority::decisions.Decide(scope,{move.spawner,move.ordinal,move.guestId,move.hostId},
+        move.serial,move.episode,move.phase.index,move.name,episode,enemy.name,start,now,
+        move.performers?move.performers->player.generation:0);
+}
 inline StageSample StageActors(Replay& r,const Action& returned){
     freeze::Span bracket(freeze::context.open==freeze::Op::Post?freeze::Op::Post:freeze::Op::Controller);
     StageSample s{};
@@ -164,7 +186,15 @@ inline StageSample StageActors(Replay& r,const Action& returned){
     q=native;
     s.rolesVerified=true;
     if(native.enemy.move&&native.enemy.attacker==q.infected&&native.enemy.defender==q.physical){
-        s.decision={StageBranch::Preserve,"enemy action targets the physical player",q.infected,native.enemy,"target"};
+        const auto priority=CompetingStart(r.link,r.scope,m,p,physical,*enemy,GetTickCount64());
+        if(priority.winner()==stage_priority::Winner::Partner&&signed_stage::Complete(native.copy)&&
+           (!player->instance||(native.copy.attacker==q.partner&&native.copy.defender==q.infected))){
+            s.earlierPartner=true;
+            s.decision={StageBranch::C,"signed partner action started first"};
+            return s;
+        }
+        s.decision={StageBranch::Preserve,priority.winner()==stage_priority::Winner::Enemy?
+            "enemy attack on physical player started first":"enemy action targets the physical player",q.infected,native.enemy,"target"};
         return s;
     }
     const auto live=signed_stage::Decide(native,proof);
@@ -321,7 +351,7 @@ inline StageSample PreviewStage(Replay& r,const Mirror& played,StageSample s,Id 
         }
         if(!r.confirmInPlace&&r.placementPlan.kind==paired_body::Placement::InPlace&&
            !paired_body::ContactMatches(r.placementPlan.before,r.placementPlan.infected,r.placementPlan.target,r.placement)){
-            if(r.rebasedInputs||!HumanVictimFrame(r.move,s,*r.placement)||
+            if(r.rebasedInputs||(!HumanVictimFrame(r.move,s,*r.placement)&&!(s.earlierPartner&&SharedHumanContact(r)))||
                !SignedHumanTarget(r.pair.defenderBody,r.scope)||!melee::victimRoots.SupportsHumanPairs(r.scope)){
                 s.decision={StageBranch::Wait,"infected contact side or signed role alignment differs"};return s;
             }
