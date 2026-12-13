@@ -259,11 +259,11 @@ inline Pose ApproachPose(const Pose& from,const Pose& to,Id elapsed){
     result.rotation=player_math::BlendRotation(from.rotation,to.rotation,t);
     return result;
 }
-enum class MoveGate { Wait, Stop, Advance };
+enum class MoveGate { Wait, Stop, Obstructed, Advance };
 inline MoveGate MovementGate(bool stillBound,bool pending,bool clear){
     if(!stillBound)return MoveGate::Stop;
     if(pending)return MoveGate::Wait;
-    return clear?MoveGate::Advance:MoveGate::Stop;
+    return clear?MoveGate::Advance:MoveGate::Obstructed;
 }
 enum class Assist : unsigned char { Off, Admitted, Placed };
 struct HostHold {
@@ -346,6 +346,12 @@ struct Message {
         return received&&now>=received&&age<=limit&&now-received<=limit-age;
     }
 };
+// A local helper's original admission can outlive one missing observer
+// sample. Only the normal live-cast path can issue a grant or start a save.
+inline bool AwaitGuestRebind(const Message& press,Id now){
+    return press.hostDecision && press.id.grab && !press.id.grab.victimHost && press.id.press && press.step==Step::Request &&
+        press.hostHold && press.hostHold->assist==Assist::Admitted && press.Fresh(now,PressLife);
+}
 struct ApproachGrant {
     Attempt id{};HostHold hold{};Id through{};
     bool Matches(const Message& request,Id now)const{

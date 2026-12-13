@@ -152,9 +152,10 @@ inline Reach OwnerReach(const Cast& c){
     RescueDraws displayed{};
     return DisplayedReach(c,displayed);
 }
-inline const char* HelperRefusal(const Cast& c,bool* targetOnly=nullptr){
+inline const char* HelperRefusal(const Cast& c,bool* targetOnly=nullptr,Id* actionName=nullptr){
     const auto current=pd::StageController(c.actor[0],c.body[0]);
     if(!current)return "helper melee controller unreadable";
+    if(actionName)*actionName=current->name;
     return HelperActionRefusal(c,*current,targetOnly);
 }
 struct StartContext {const Live& grab;const nr_enemy::Link& link;Id scope,deadline;Family family;std::optional<RescuePress> press{};std::optional<RangeSample>* range{};};
@@ -328,7 +329,7 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
     journal.Note(submitted?(s.accepted?"stock start accepted":"stock commit interrupted"):"stock start declined",
                  runtimeScope,id,move.entry,c.Ids(),c.Gens(),nullptr,submitted?nullptr:
                  !invoked?beforeCall:!s.searched?"named search not observed":s.witness.preparationRefusal?s.witness.preparationRefusal:
-                 s.witness.found?(s.selected?"constructor did not accept":"selected definition or roles refused"):
+                 s.witness.found?s.commitStep:
                  !s.predicateSeen?MissingPredicate(s):
                  !s.passedPredicate?"entry predicate returned false":!s.selected?"selected definition or roles refused":"constructor did not accept",&s.witness);
     if(submitted)return Trial::Started;
@@ -468,6 +469,13 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
     if(request.sequence&&request.sequence!=lastDecision&&(!waiting||assisted)){
         auto& pending=stockWait[localHelper?1:0];
         if(request.id!=pending.id)pending={request.id};
+        if(peerWitness&&localHelper&&!live.grab&&!started.grab&&grant.id!=request.id&&AwaitGuestRebind(request,now)){
+            const auto seats=coop_revive::channel.Inspect(now);
+            if(!seats.terminal&&!seats.localDown&&!seats.remoteDown){
+                ReadPress(request,runtimeScope,now,true,"awaiting same signed guest struggle");
+                return;
+            }
+        }
         if(request.hostHold&&pending.retryAt>now&&request.id.grab==live.grab){
             const auto seats=coop_revive::channel.Inspect(now);
             if(!seats.terminal&&!seats.localDown&&!seats.remoteDown){

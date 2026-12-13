@@ -21,6 +21,7 @@ struct Selection {
     bool (*current)(const void*){};
     void (*armSync)(const void*,const Attempt&){};
     Family family{Family::Knife};
+    const char* commitStep{"script did not present the selected entry"};
     bool searched{},predicateSeen{},insidePredicate{};
     Id failedLine{},unverifiedLine{};
     SearchWitness witness{};
@@ -229,15 +230,21 @@ inline Id* __fastcall EvaluateFit(Id* out,Id fn,unsigned count,const Id* args){
 inline bool Selected(Selection& s,void* out){
     Id def{},name{},module{},list{},array{},predicate{},track{},clip{};unsigned count{};
     std::array<mem::Handle,4> slots{};
+    const auto refuse=[&](const char* reason){s.commitStep=reason;return false;};
     if(!out||!s.args||!mem::Read(reinterpret_cast<Id>(out),def)||!mem::Read(def,name)||
-       name!=s.attempt.grab.Stock(s.family).entry||!mem::Read(def+8,module)||module!=Symbol("buddy-melee-struggle-saves")||
-       !mem::Read(def+0x80,list)||!mem::Read(list,count)||count!=1||!mem::Read(list+8,array)||
-       !mem::Read(array,predicate)||
-       !StockSelectedPredicate(s.witness.found,s.args[4]==1,predicate,s.predicateSeen,s.passedPredicate)||
-       (s.selected&&(s.returnedDefinition!=def||s.returnedPredicate!=predicate))||!mem::Read(def+0x68,track)||
-       !mem::Read(track+0x20,clip)||clip!=s.attempt.grab.Stock(s.family).intro||
-       !mem::Read(reinterpret_cast<Id>(out)+8,slots)||!SameActor(slots[0],s.handles[0])||!SameActor(slots[1],s.handles[2])||
-       slots[2].slot||slots[2].generation||slots[3].slot||slots[3].generation||!s.current||!s.current(s.binding))return false;
+       name!=s.attempt.grab.Stock(s.family).entry)return refuse("entry definition differs or unreadable");
+    if(!mem::Read(def+8,module)||module!=Symbol("buddy-melee-struggle-saves"))return refuse("entry module differs or unreadable");
+    if(!mem::Read(def+0x80,list)||!mem::Read(list,count)||count!=1||!mem::Read(list+8,array)||
+       !mem::Read(array,predicate)||!StockSelectedPredicate(s.witness.found,s.args[4]==1,predicate,s.predicateSeen,s.passedPredicate))
+        return refuse("entry fit predicate unavailable or declined");
+    if(s.selected&&(s.returnedDefinition!=def||s.returnedPredicate!=predicate))return refuse("returned definition or predicate changed");
+    if(!mem::Read(def+0x68,track)||!mem::Read(track+0x20,clip)||clip!=s.attempt.grab.Stock(s.family).intro)
+        return refuse("entry intro clip differs or unreadable");
+    if(!mem::Read(reinterpret_cast<Id>(out)+8,slots))return refuse("entry slots unreadable");
+    if(!SameActor(slots[0],s.handles[0]))return refuse("entry helper slot differs");
+    if(!SameActor(slots[1],s.handles[2]))return refuse("entry infected slot differs");
+    if(slots[2].slot||slots[2].generation||slots[3].slot||slots[3].generation)return refuse("entry has additional participants");
+    if(!s.current||!s.current(s.binding))return refuse("entry commit no longer current");
     s.returnedDefinition=def;s.returnedPredicate=predicate;
     return true;
 }

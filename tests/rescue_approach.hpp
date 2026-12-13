@@ -39,6 +39,19 @@ inline void Run(){
         Check(!g::GuestHoldMatches(witness,stage,101),"withdrawn struggle refused");
     }
     std::puts("PASS r451 reverse rescue offer requires the fresh physical victim and matching observer action generations");
+    {
+        g::Message press{};press.step=g::Step::Request;press.hostDecision=true;
+        press.id.grab.target={11,22,33,0};press.id.grab.token=139741055975192;
+        press.id.press=2;press.hostHold=g::RescuePress{};press.hostHold->assist=g::Assist::Admitted;
+        press.received=57922921;
+        Check(g::AwaitGuestRebind(press,press.received+17),"fresh reverse press can await the next observed frame");
+        Check(!g::AwaitGuestRebind(press,press.received+g::PressLife+1),"missing struggle cannot renew the press deadline");
+        press.hostHold->assist=g::Assist::Placed;
+        Check(!g::AwaitGuestRebind(press,press.received),"a placed request cannot rearm the grant");
+        press.hostHold->assist=g::Assist::Admitted;press.step=g::Step::Cancel;
+        Check(!g::AwaitGuestRebind(press,press.received),"cancellation remains final");
+    }
+    std::puts("PASS r454 fresh reverse rescue input survives a missing observation before grant");
     constexpr g::Id predicate=17;
     Check(g::StockSelectedPredicate(true,true,predicate,false,0),"stock returned a required fit from a worker");
     Check(g::StockSelectedPredicate(true,true,predicate,true,predicate),"caller observed the same fit");
@@ -153,9 +166,15 @@ inline void Run(){
         owner={};Check(owner.Decide(id,id.grab,true,false,start)==g::Step::Started&&owner.Release()&&
             owner.Decide(id,id.grab,true,false,start)==g::Step::Released&&starts==1,"released grant cannot start twice");
     }
-    Check(g::MovementGate(true,true,false)==g::MoveGate::Wait&&g::MovementGate(true,false,false)==g::MoveGate::Stop&&
+    Check(g::MovementGate(true,true,false)==g::MoveGate::Wait&&g::MovementGate(true,false,false)==g::MoveGate::Obstructed&&
           g::MovementGate(false,false,true)==g::MoveGate::Stop&&g::MovementGate(true,false,true)==g::MoveGate::Advance,
           "blocked target and released cast suppress movement before any placement");
+    g::Pose heldEnemy{},helper{};
+    helper.position[2]=-2.f;
+    Check(g::ApproachBand(helper,heldEnemy)==g::Reach::Approach,"obstruction with only approach distance cannot submit contact");
+    helper.position[2]=-.8f;
+    Check(g::ApproachBand(helper,heldEnemy)==g::Reach::Contact,"helper walking into the stock cone supplies natural contact");
+    std::puts("PASS r454 blocked rescue approach stops assisted movement and admits only measured natural contact");
     std::puts("PASS r408 rescuer admission, stock open and wall contact, signed seats, blocked path, stale and released grabs and switch off");
 }
 }

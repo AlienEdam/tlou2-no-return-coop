@@ -6,7 +6,7 @@ struct ApproachMovement {
     Pose origin{},target{},last{};
     encounter_spawn::Game::RescuePath path{};
     Id started{},lastFrame{},nextFloorCheck{};
-    bool checkedAuthoredPath{}, replanned{}, awaitingContact{};
+    bool checkedAuthoredPath{}, replanned{}, awaitingContact{}, awaitingIdleHelper{};
 };
 inline ApproachMovement approachMove;
 
@@ -16,8 +16,8 @@ inline encounter_spawn::Point ApproachPoint(const Pose& pose){
 
 inline void AdvanceApproach(const Script& api,const Message& request,const Message& offer,Id now){
     auto& move=approachMove;
-    const auto cancel=[&](const char* reason){
-        journal.Note("rescue approach stopped",runtimeScope,request.id,0,{}, {},nullptr,reason);
+    const auto cancel=[&](const char* reason,Id action=0){
+        journal.Note("rescue approach stopped",runtimeScope,request.id,action,{}, {},nullptr,reason);
         channel.Publish(runtimeScope,now,request.id,Step::Cancel,{},false,Family::Knife,
                         ClipDecision{0,Refusal::Expired},{},{},true);
         move={};
@@ -29,7 +29,8 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
         cancel("offer expired or grab changed");return;
     }
     if(!request.Fresh(now,1400)){
-        if(move.id==request.id && move.awaitingContact)cancel("no measured contact before deadline");
+        if(move.id==request.id && move.awaitingIdleHelper)cancel("helper stayed occupied until deadline");
+        else if(move.id==request.id && move.awaitingContact)cancel("no measured contact before deadline");
         else if(move.id==request.id && move.nextFloorCheck)cancel("no verified rescue floor before deadline");
         else cancel("rescue approach expired");
         return;
@@ -37,7 +38,18 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
     const auto& c=candidate->cast;
     const auto seats=coop_revive::channel.Inspect(now);
     if(seats.terminal||seats.localDown||seats.remoteDown){cancel("rescue seat down or terminal");return;}
-    if(const auto reason=HelperRefusal(c)){cancel(reason);return;}
+    if(move.id==request.id && c!=move.cast){cancel("rescue actor binding changed on the checked path");return;}
+    Id helperAction{};
+    if(const auto reason=HelperRefusal(c,nullptr,&helperAction)){
+        if(ReasonCode(reason)!=Refusal::Occupied){cancel(reason,helperAction);return;}
+        if(move.id!=request.id||!move.awaitingIdleHelper){
+            move={};move.id=request.id;move.cast=c;move.awaitingIdleHelper=true;
+            journal.Note("rescue awaiting idle helper",runtimeScope,request.id,helperAction,c.Ids(),c.Gens(),nullptr,reason);
+        }
+        return;
+    }
+    // Re-evaluate contact and clearance from the physical helper's current pose.
+    if(move.awaitingIdleHelper)move={};
     Pose helper{},enemy{};
     if(!pd::ReadPlacementBody(c.body[0],helper)||!bn::Displayed(c.actor[2],c.body[2],enemy)){
         cancel("rescuer or grabber placement unavailable");return;
@@ -71,7 +83,6 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
         return false;
     };
     const bool continuing=move.id==request.id;
-    if(continuing && c!=move.cast){cancel("rescue actor binding changed on the checked path");return;}
     const bool waitingFloor=continuing && move.nextFloorCheck;
     const bool targetFits=!continuing || StockPressReach(move.target,enemy)==Reach::Contact;
     const bool helperFits=!continuing || pair_alignment::SamePlayerPose(move.last,helper,.15f*.15f,.98f);
@@ -87,7 +98,7 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
         if(!candidate->decision || !candidate->decision->families){cancel("stock rescue role clips unavailable");return;}
         if(band==Reach::Contact){
             submitContact(helper,candidate->decision->families,0,move.awaitingContact?
-                          "rescuer reached stock contact after path drift":"rescuer reached stock contact while awaiting floor");
+                          "rescuer reached stock contact while awaiting natural contact":"rescuer reached stock contact while awaiting floor");
             return;
         }
         if(move.awaitingContact||now<move.nextFloorCheck)return;
@@ -148,7 +159,8 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
     const auto clearance=game.PollRescue(move.path);
     switch(MovementGate(true,clearance==encounter_spawn::Clearance::Pending,clearance==encounter_spawn::Clearance::Clear)){
         case MoveGate::Wait:return;
-        case MoveGate::Stop:{
+        case MoveGate::Stop:cancel("rescue cast no longer bound");return;
+        case MoveGate::Obstructed:{
             if(move.path.refusal)journal.Note("rescue path declined",runtimeScope,request.id,0,{}, {},nullptr,move.path.refusal);
             if(move.checkedAuthoredPath&&!move.started){
                 move.checkedAuthoredPath=false;
@@ -165,7 +177,11 @@ inline void AdvanceApproach(const Script& api,const Message& request,const Messa
                     }
                 }
             }
-            cancel("contact or approach path blocked");return;
+            // A blocked probe forbids assisted motion. The same live grant
+            // can still use the helper's own measured contact until expiry.
+            move.awaitingContact=true;
+            journal.Note("rescue awaiting natural contact after blocked path",runtimeScope,request.id);
+            return;
         }
         case MoveGate::Advance:break;
     }

@@ -13,24 +13,25 @@ struct HelperInput {
     int rangeBand{};
     std::string_view unavailable{};
     bool patient{},signedOffer{},verifiedPatient{};
-    std::string_view healthRefusal{};
+    std::string_view healthRefusal{},patientRefusal{};
     bool operator==(const HelperInput&)const=default;
 };
 inline interaction_history::History<HelperInput,float> helperInputs,patientOffers;
 inline void RecordInput(std::uint64_t now,const coop_revive_play::Seats& s,const coop_revive::View& v,
-                        std::uint64_t episode,bool drawn,bool patient=false,const char* healthRefusal=nullptr){
+                        std::uint64_t episode,bool drawn,bool patient=false,const char* healthRefusal=nullptr,const char* patientRefusal=nullptr){
     const int band=!std::isfinite(s.metres)||s.metres<0?-1:s.metres<=coop_revive::StartMetres?0:s.metres<=coop_revive::KeepMetres?1:2;
     auto& history=patient?patientOffers:helperInputs;
     history.Observe(now,{v.binding,episode,v.rescueAttempt,s.inputSource,s.gotPress,s.mappedPress,s.gotHold,
         s.mappedHold,s.keyLatch,s.padLatch,s.interactHeld,v.retryPending,v.awaitingReply,v.helping,v.canOffer,drawn,band,
         v.pairUnavailable?v.pairUnavailable:"",patient,patient?v.patientOffer:v.peerOffer,
-        v.verifiedPatientReady,healthRefusal?healthRefusal:""},s.metres);
+        v.verifiedPatientReady,healthRefusal?healthRefusal:"",patientRefusal?patientRefusal:""},s.metres);
 }
 inline void WriteInputs(std::ostream& out,decltype(helperInputs)& history){
     history.Write(out,[](auto& o,const HelperInput& s,float metres){
         o<<",\"binding\":"<<s.binding<<",\"episode\":"<<s.episode<<",\"acceptedAttempt\":"<<s.attempt
          <<",\"patient\":"<<s.patient<<",\"patientOffer\":"<<s.signedOffer<<",\"pairUnavailable\":\""<<s.unavailable<<"\""
          <<",\"verifiedPatientReady\":"<<s.verifiedPatient<<",\"healthBindingRefusal\":\""<<s.healthRefusal<<'\"'
+         <<",\"patientVerificationRefusal\":\""<<s.patientRefusal<<'\"'
          <<",\"source\":\""<<s.source<<"\",\"readPress\":"<<s.gotPress<<",\"press\":"<<s.press
          <<",\"readHold\":"<<s.gotHold<<",\"hold\":"<<s.hold<<",\"keyLatched\":"<<s.keyboard
          <<",\"padLatched\":"<<s.pad<<",\"effectiveHeld\":"<<s.held<<",\"retryPending\":"<<s.latched
@@ -97,12 +98,20 @@ inline void Script(void* vm,std::uint64_t now,bool held){
     // Starting a new injury needs both health bindings. The current patient
     // owns its existing injury and can independently prove it can restore.
     coop_revive_health::Health hp{};
-    const bool verifiedPatient=bindRefusal&&retained&&prior.localDown&&!prior.terminal&&!prior.detached&&
-        !saved.detached&&coop_revive_health::installed&&coop_revive_health::stockSet&&
-        enemies::CurrentLink().Fresh(now)&&seats.Current(0)&&seats.Current(1)&&
-        seats.object[0]==saved.physical.body&&seats.object[0]!=seats.object[1]&&
-        seats.player[0]==saved.physical.actor&&coop_revive_health::LivingPatient(saved,hp);
-    coop_revive::channel.SetCapable(!bindRefusal,bindRefusal,verifiedPatient?&prior:nullptr);
+    const auto verificationRefusal=[&]()->const char*{
+        if(!retained)return "original patient binding or location no longer current";
+        if(prior.terminal||prior.detached||saved.detached)return "patient terminal or detached";
+        if(!coop_revive_health::installed||!coop_revive_health::stockSet)return "owner restore unavailable";
+        if(!enemies::CurrentLink().Fresh(now))return "patient link stale";
+        if(!seats.Current(0))return "physical performer unavailable";
+        if(!seats.Current(1))return "partner performer unavailable";
+        if(seats.object[0]!=saved.physical.body||seats.object[0]==seats.object[1])return "patient body differs";
+        if(seats.player[0]!=saved.physical.actor)return "patient performer differs";
+        return coop_revive_health::LivingPatientRefusal(saved,hp);
+    };
+    const bool checkingPatient=bindRefusal&&prior.localDown;
+    const char* patientRefusal=checkingPatient?verificationRefusal():nullptr;
+    coop_revive::channel.SetCapable(!bindRefusal,bindRefusal,checkingPatient&&!patientRefusal?&prior:nullptr);
     const auto facing=seats.interactHeld&&prior.remoteDown&&!prior.helping&&!prior.awaitingReply&&!prior.releaseToRetry?
         coop_revive_play::HelperFacing(vm,seats):std::uint16_t{};
     auto state=coop_revive::channel.Tick(now,seats.metres,seats.interactHeld,facing?facing:revive_tracks::UnknownHelper);
@@ -110,7 +119,7 @@ inline void Script(void* vm,std::uint64_t now,bool held){
     coop_revive_target::Publish(saved,state,now);
     const auto previousGlyphs=coop_revive_interact::glyphFrames.load(std::memory_order_relaxed);
     coop_revive_play::Present(vm,seats,state,now);
-    if(state.localDown)RecordInput(now,seats,state,state.localEpisode,false,true,bindRefusal);
+    if(state.localDown)RecordInput(now,seats,state,state.localEpisode,false,true,bindRefusal,patientRefusal);
     else if(prior.remoteDown||state.remoteDown)
         RecordInput(now,seats,state,state.remoteDown?state.remoteEpisode:prior.remoteEpisode,
                     coop_revive_interact::glyphFrames.load(std::memory_order_relaxed)!=previousGlyphs);

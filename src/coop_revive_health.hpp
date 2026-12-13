@@ -163,9 +163,23 @@ inline const char* BindRefusal(U now){
     if(!place.Matches(place,false))return unavailable("encounter card incomplete");
     if(place.start!=link.run)return unavailable("encounter start differs");
     if(Closing(place.start))return unavailable("encounter closing");
-    if((view.localDown||view.terminal)&&(!old.binding||old.link.run!=link.run||old.link.encounter!=link.encounter||
-       old.link.host!=link.host||old.physical.actor!=owner.actor||old.physical.component!=owner.component||
-       !old.place.Matches(place,false)))return unavailable("patient owner or card changed");
+    if(view.localDown||view.terminal){
+        if(!old.binding)return unavailable("patient binding missing");
+        if(old.link.run!=link.run)return unavailable("patient run changed");
+        if(old.link.encounter!=link.encounter)return unavailable("patient encounter changed");
+        if(old.link.host!=link.host)return unavailable("patient seat changed");
+        if(!owner.body)return unavailable("patient physical seat unreadable");
+        if(old.physical.actor.id!=owner.actor.id)return unavailable("patient actor changed");
+        if(old.physical.actor.handle!=owner.actor.handle)return unavailable("patient actor handle changed");
+        if(old.physical.component!=owner.component)return unavailable("patient health component changed");
+        if(!old.place.Matches(place,false)){
+            if(old.place.task!=place.task)return unavailable("patient card task changed");
+            if(old.place.definition!=place.definition)return unavailable("patient card definition changed");
+            if(old.place.node!=place.node)return unavailable("patient card node changed");
+            if(old.place.sub!=place.sub)return unavailable("patient card sublocation changed");
+            return unavailable("patient card start changed");
+        }
+    }
     if(!Current(next,owner,true))return unavailable("physical health binding unavailable");
     const bool complete=peer.body&&owner.body!=peer.body&&owner.component!=peer.component&&Current(next,peer,false);
     if(!complete)next.partner={};
@@ -507,11 +521,17 @@ inline bool Install(Ptr base,SetFn setter){
         reinterpret_cast<void**>(&stockDead))==MH_OK;
     installed.store(ok);return ok;
 }
-inline bool LivingPatient(const Pair& pair,Health& hp){
+inline const char* LivingPatientRefusal(const Pair& pair,Health& hp){
     bool dead{};
-    return !Closing(pair.place.start)&&pair.place.Matches(CurrentCard(),false)&&SeatCurrent(pair.physical,true)&&
-           Dead(pair.physical,dead)&&!dead&&Vitals(pair.physical.component,hp)&&hp.current>0;
+    if(Closing(pair.place.start))return "patient encounter closing";
+    if(!pair.place.Matches(CurrentCard(),false))return "patient restore card differs";
+    if(!SeatCurrent(pair.physical,true))return "patient restore seat differs";
+    if(!Dead(pair.physical,dead))return "patient death predicate unreadable";
+    if(dead)return "stock patient is dead";
+    if(!Vitals(pair.physical.component,hp))return "patient vitals unreadable";
+    return hp.current>0?nullptr:"patient has no health";
 }
+inline bool LivingPatient(const Pair& pair,Health& hp){return !LivingPatientRefusal(pair,hp);}
 inline bool RestoreOwner(U now){
     const auto view=coop_revive::channel.Inspect(now);const auto p=Snapshot(view);
     if(!view.restorePending||!view.localEpisode||!p.binding||view.binding!=p.binding||p.detached||!stockSet||
