@@ -88,10 +88,13 @@ inline void RecordPhysicalMelee(Id pad,bool pressed,bool contextual){
         const bool clicker=generation&&infected_archetype::Clicker(who.spawner);
         if(clicker&&clicker_strike_search::enabled)clicker_strike_search::Arm({scope,link.hostBoot,link.joinBoot,who.spawner,who.hostId,who.guestId,tick,
             link.run,link.encounter,who.ordinal,mem::Seat(0),target,link.host});
-        if(!generation||clicker)
+        std::optional<stun_finder::Press> press;
+        if(clicker_strike_search::enabled&&(link.host||!generation||clicker))
+            press=stun_finder::ReadPress(link,scope,tick,physical);
+        if(!generation||clicker||(press&&!press->copies.empty()))
             clicker_strike_choice::journal.Press(subject,scope,controller,tick,ordinary_transition::Frame(),contextual,
                 !link.host&&!generation&&clicker_strike_search::enabled?UnboundPress(subject,physical):std::nullopt,
-                !link.host&&clicker_strike_search::enabled?std::optional{stun_finder::ReadPress(link,scope,tick,physical)}:std::nullopt);
+                std::move(press));
     }
 }
 using ChooseTarget=void*(__fastcall*)(Id,void*);

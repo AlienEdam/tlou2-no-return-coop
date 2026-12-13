@@ -60,6 +60,11 @@ inline const char* ControlName(Control c){
 }
 struct Playback {
     Presentation state{};Id began{},firstTick{},firstFrame{},exit{},beganFrame{},exitFrame{};float phase{-1};
+    struct StunReceipt {
+        const char* result{"not reserved"};
+        Id tick{};
+        NativeWindow requested{};
+    } stunReceipt{};
     Id nativeController{};std::int64_t nativeDeadline{};unsigned nativeFlags{};
     ControlRead firstControl{},lastControl{};
     unsigned unreadableWaits{};bool nativeRequested{},startedOnSolo{},sawClear{},offeredNative{};float submittedPhase{-1};
@@ -91,6 +96,11 @@ void ApplyNativeStun(const Row& r,Playback& lease,Id now,float oneWay,ReadContro
     const auto owner=readControl().kind;
     if(owner==Control::Free||(owner==Control::Solo&&(r.SignedImpact()||DirectionalStun(r.peer.symbol))))request(remaining);
 }
+struct HostWoundTarget {
+    hits::Target target{};
+    Id body{},slot{},serial{};
+    unsigned generation{};
+};
 class Ledger {
     std::array<Row,128> rows_{};unsigned next_{};
     mutable std::mutex mutex_;
@@ -163,6 +173,19 @@ public:
             r.playback.nativeRequested=true;return true;
         }
         return false;
+    }
+    std::optional<unsigned> HostPressTargets(const hits::Scope& room,Id now,std::array<HostWoundTarget,128>& targets)const{
+        std::unique_lock lock(mutex_,std::try_to_lock);
+        if(!lock)return {};
+        unsigned count{};
+        for(const auto& r:rows_){
+            if(r.key.scope!=room||!r.host||!r.Receiver()||!r.settled||!r.body||!r.slot||!r.local.generation||
+               !r.NativeWound()||r.superseded||r.peer.nativeStun!=2||!r.peer.firstTick||r.peer.endTick||
+               !r.peer.window.Valid()||!r.peerAt||now<r.peerAt||now-r.peerAt>=r.peer.window.milliseconds||
+               r.playback.state>=Presentation::Ended)continue;
+            targets[count++]={r.key.target,r.body,r.slot,r.key.serial,r.local.generation};
+        }
+        return count;
     }
     void Draw(const Key& key,Id body,unsigned generation,Id clip,const gunshot_draw::Sample& sample){
         std::unique_lock lock(mutex_,std::try_to_lock);if(!lock)return;
@@ -294,6 +317,8 @@ public:
                    <<",\"layerBeganTick\":"<<r.playback.began<<",\"layerBeganFrame\":"<<r.playback.beganFrame
                    <<",\"layerExitFrame\":"<<r.playback.exitFrame<<",\"submittedPhase\":"<<r.playback.submittedPhase
                    <<",\"offeredNativeAfterPeerDraw\":"<<r.playback.offeredNative
+                   <<",\"nativeStunResult\":\""<<r.playback.stunReceipt.result<<"\",\"nativeRequestTick\":"<<r.playback.stunReceipt.tick
+                   <<",\"nativeRequestFlags\":"<<r.playback.stunReceipt.requested.flags<<",\"nativeRequestMs\":"<<r.playback.stunReceipt.requested.milliseconds
                    <<",\"nativeStunRequested\":"<<r.playback.nativeRequested<<",\"ownerStunFlags\":"<<r.peer.window.flags<<",\"ownerStunRemainingMs\":"<<r.peer.window.milliseconds
                    <<",\"observerDraw\":";
                 r.draw.Json(out);

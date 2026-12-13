@@ -43,13 +43,45 @@ inline bool Clear(Ptr ctl){
     return ctl&&mem::Read(ctl+0x70,action)&&mem::Read(ctl+0x890,flags)&&
            (action!=1||!(flags&NativeWindow::mask));
 }
-inline std::int64_t Start(Ptr body,Ptr ctl,NativeWindow window){
-    Ptr config{};std::uint8_t allowed{},enabled{};bool accepted{};
-    if(!window.Valid()||Controller(body)!=ctl||!Clear(ctl)||!mem::Read(body+0x2af3,allowed)||!(allowed&0x20)||
-       !mem::Read(body+0x3da0,config)||!config||!mem::Read(config+0x31,enabled)||!enabled||
-       !state::Invoke(mem::game+Request.rva,accepted,ctl,float(window.milliseconds)/1000.f,window.flags)||!accepted)return 0;
+inline std::int64_t Start(Ptr body,Ptr ctl,NativeWindow window,const char*& result){
+    Ptr config{};
+    std::uint8_t allowed{},enabled{};
+    bool accepted{};
+    if(!window.Valid()||!ctl||Controller(body)!=ctl||!Clear(ctl)){
+        result="window or controller changed before call";
+        return 0;
+    }
+    if(!mem::Read(body+0x2af3,allowed)){
+        result="actor stun permission unreadable";
+        return 0;
+    }
+    if(!(allowed&0x20)){
+        result="actor disallows scripted stun";
+        return 0;
+    }
+    if(!mem::Read(body+0x3da0,config)||!config||!mem::Read(config+0x31,enabled)){
+        result="stun configuration unreadable";
+        return 0;
+    }
+    if(!enabled){
+        result="stun disabled in configuration";
+        return 0;
+    }
+    if(!state::Invoke(mem::game+Request.rva,accepted,ctl,float(window.milliseconds)/1000.f,window.flags)){
+        result="stock call faulted";
+        return 0;
+    }
+    if(!accepted){
+        result="stock returned false";
+        return 0;
+    }
     std::int64_t deadline{};
-    return Controller(body)==ctl&&mem::Read(ctl+0x738,deadline)?deadline:0;
+    if(Controller(body)!=ctl||!mem::Read(ctl+0x738,deadline)||!deadline){
+        result="stock accepted without verified deadline";
+        return 0;
+    }
+    result="stock accepted with verified deadline";
+    return deadline;
 }
 // Shorten only the finite deadline created by this request. A later stock hit replaces
 // that deadline and retains ownership. The stock controller processes its own expiry.

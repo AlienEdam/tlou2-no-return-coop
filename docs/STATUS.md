@@ -36,7 +36,7 @@ In the r421 infected runs the host granted 18 of 20 rescue requests. Two in-cont
 
 The host can decline a matching human parry when the defender has no current melee attack. The archived host fault and the predicate's false return have been reproduced offline. Paired gameplay confirmation is open.
 
-The partner's NPC now receives a bounded stock stun request from the wound owner. Both r441 shooters selected the same clicker, and both partners received an empty physical target lookup on four in-window presses. The guest measured a clear local NPC on both presses. The host had no press-time native read. The stock search also checks the local targeting record, occupancy, geometry and winner. The archive cannot establish which candidate would win after native stun transfer.
+In the r446 infected room, Joel shot a clicker and Ellie struck it. In the reverse direction on r461, Joel's two clickers evaluated Ellie's wound, but his physical search returned no target on all 32 in-window presses. His two presses after Ellie's brick on a different infected had the same result. The human bottle reached its NPC with no retained host press during the window. The receiver now records stock's actual stun response. During a signed wound, a host press can also record the NPC's local native stun, distance and facing. Host strike admission remains open.
 
 The r435 guest lost a live failed-score page when stock cleared the retiring partner's generation before its HUD destructor. The guard now takes the partner identity at tree retirement and consumes it in the matching destructor while the score flow still owns the page. The r435 host had already advanced with Next. Page retention on the guest needs paired play.
 

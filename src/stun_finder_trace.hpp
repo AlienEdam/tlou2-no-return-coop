@@ -1,5 +1,6 @@
 #pragma once
 #include "awareness.hpp"
+#include "clicker_reaction.hpp"
 #include "retail_pins.hpp"
 #include "off_guard.hpp"
 #include "enemy_evaluation_fiber.hpp"
@@ -124,6 +125,7 @@ struct Copy {
     unsigned generation{};
     int nativeStun{-1};
     std::optional<float> horizontalMeters, facingCosine;
+    Id woundSerial{};
 };
 struct Press {bool available{};std::vector<Copy> copies;tw_player_paired::State controller{tw_player_paired::State::Unverified};};
 inline bool Position(Id actor,native_join::Body& body){
@@ -139,8 +141,43 @@ inline std::optional<float> RootFacing(const native_join::Body& player,const nat
     const float z=1.f-2.f*(q[4]*q[4]+q[5]*q[5]);
     return std::clamp((dx*x+dy*y+dz*z)/length,-1.f,1.f);
 }
+inline void SampleWoundTarget(Copy& copy,Id body,const native_join::Body* playerRoot){
+    Id agent{},data{};
+    if(mem::Read(body+0x1bc8,agent)&&agent&&mem::Read(agent+8,data))
+        if(auto v=human_state::native::Stun(mem::game,agent,data))copy.nativeStun=int(*v);
+    native_join::Body enemy{};
+    if(playerRoot&&Position(body,enemy)){
+        copy.horizontalMeters=std::hypot(playerRoot->v[0]-enemy.v[0],playerRoot->v[2]-enemy.v[2]);
+        copy.facingCosine=RootFacing(*playerRoot,enemy);
+    }
+}
+// A signed wound on the authoritative NPC can have an empty physical finder.
+inline Press ReadHostWoundPress(const nr_enemy::Link& link,Id scope,Id now,Id physical){
+    Press press;
+    std::array<clicker_reaction::HostWoundTarget,128> targets;
+    const auto count=clicker_reaction::ledger.HostPressTargets({link.hostBoot,link.joinBoot,link.run,link.encounter},now,targets);
+    if(!count||!physical||physical!=mem::Player(0))return press;
+    press.available=true;
+    if(!*count)return press;
+    press.controller=tw_player_paired::detail::Observe(mem::game,physical,true).state;
+    native_join::Body playerRoot{};
+    const bool positioned=Position(physical,playerRoot);
+    for(unsigned i=0;i<*count;++i){
+        const auto& t=targets[i];
+        const Actor actor{{t.slot,t.generation,0},t.target.hostId};
+        const auto current=[&]{return scope==enemies::scopeVersion.load()&&physical==mem::Player(0)&&
+            t.body!=physical&&t.body!=mem::Player(1)&&mem::Resolve(actor.handle)==t.body&&actor.Matches(t.body);};
+        if(!current())continue;
+        Copy copy{{t.target.spawner,t.target.hostId,t.target.guestId,t.target.occurrence},t.generation};
+        copy.woundSerial=t.serial;
+        SampleWoundTarget(copy,t.body,positioned?&playerRoot:nullptr);
+        if(current())press.copies.push_back(copy);
+    }
+    return press;
+}
 inline Press ReadPress(const nr_enemy::Link& link,Id scope,Id now,Id physical){
     Press press;
+    if(link.host)return ReadHostWoundPress(link,scope,now,physical);
     auto& authority=r15_awareness::channel.authority;
     std::array<r20_awareness::Authority::StunnedCopy,r20_awareness::Capacity> rows;
     const auto count=authority.TryStunnedCopies(link,scope,now,rows);
@@ -163,14 +200,8 @@ inline Press ReadPress(const nr_enemy::Link& link,Id scope,Id now,Id physical){
                    authority.Revision(row.slot)==row.revision&&GetTickCount64()<row.until;
         };
         if(!current()||!r20_off_guard::Infected(body))continue;
-        Copy copy{b.target,b.npc.generation};Id agent{},data{};
-        if(mem::Read(body+0x1bc8,agent)&&agent&&mem::Read(agent+8,data))
-            if(auto v=human_state::native::Stun(mem::game,agent,data))copy.nativeStun=int(*v);
-        native_join::Body enemy{};
-        if(positioned&&Position(body,enemy)){
-            copy.horizontalMeters=std::hypot(playerRoot.v[0]-enemy.v[0],playerRoot.v[2]-enemy.v[2]);
-            copy.facingCosine=RootFacing(playerRoot,enemy);
-        }
+        Copy copy{b.target,b.npc.generation};
+        SampleWoundTarget(copy,body,positioned?&playerRoot:nullptr);
         if(current())press.copies.push_back(copy);
     }
     if(scope!=enemies::scopeVersion.load()||!player.Matches(mem::Player(0))||!partner.Matches(mem::Player(1)))return {};
@@ -204,6 +235,7 @@ inline void WritePress(std::ostream& out,const Press& press){
         comma=true;
         out<<"{\"spawner\":"<<c.life.spawner<<",\"occurrence\":"<<c.life.ordinal<<",\"hostId\":"<<c.life.hostId
            <<",\"guestId\":"<<c.life.guestId<<",\"generation\":"<<c.generation<<",\"pressNativeStun\":"<<c.nativeStun;
+        if(c.woundSerial)out<<",\"peerWoundSerial\":"<<c.woundSerial;
         if(c.horizontalMeters)out<<",\"pressHorizontalMeters\":"<<*c.horizontalMeters;
         if(c.facingCosine)out<<",\"pressFacingCosine\":"<<*c.facingCosine;
         out<<'}';
