@@ -44,9 +44,16 @@ struct Entry {
     const char* check{};bool debitZero{},reactionCommitted{},retiredMarkerCapExpired{};BindingRoute bindingRoute{};
 };
 inline bool Melee(hits::BlowCause cause){return cause==hits::BlowCause::Melee||cause==hits::BlowCause::Finisher;}
+enum class ShownBy : unsigned { None, SignedRole, StreamLayer, StreamProgram, StreamCore };
+inline bool StreamLayerShown(Id expected,Id sampled,float phase,Id sampleTick,Id tick){
+    return expected&&expected==sampled&&phase>=0.f&&phase<=1.f&&tick&&sampleTick==tick;
+}
+inline bool (*visibleVictim)(std::uintptr_t){};
+struct ShownKill {Key key{};Id tick{};ShownBy source{};};
 struct Settlement {
     Key key{};Id hit{},wire{},first{},last{};
     hits::BlowCause cause{};bool stock{},transition{};
+    ShownBy quietSource{};
     Id firstCorpseClip{},firstCorpseFrame{},nextCorpseClip{},nextCorpseFrame{};
 };
 class Ledger {
@@ -54,11 +61,25 @@ class Ledger {
     std::array<Entry,1024> entries_{};
     std::array<Settlement,256> settlements_{};
     unsigned nextSettlement_{};
+    std::array<ShownKill,128> shown_{};
+
     Entry* Find(const hits::Scope& scope,Id wire){
         auto& e=entries_[wire%entries_.size()];
         return wire&&e.wire==wire&&e.key.scope==scope?&e:nullptr;
     }
 public:
+    // The roster slot bounds storage. A released controller or expired packet
+    // cannot erase a completed presentation on the same encounter life.
+    void Presented(unsigned slot,Key key,Id tick,ShownBy source){
+        if(slot>=shown_.size()||!key.scope||!key.target||!key.book||!key.generation||
+           !tick||source==ShownBy::None)return;
+        std::lock_guard guard(lock_);
+        if(tick>=shown_[slot].tick)shown_[slot]={key,tick,source};
+    }
+    ShownBy Shown(unsigned slot,Key key){
+        std::lock_guard guard(lock_);
+        return slot<shown_.size()&&shown_[slot].key==key?shown_[slot].source:ShownBy::None;
+    }
     void Track(Key key,Id hit,Id wire,hits::BlowCause cause,Id now,bool stock=false){
         if(!key.scope||!key.target||!key.book||!key.generation)return;
         std::lock_guard g(lock_);Settlement* found=nullptr;
@@ -66,6 +87,19 @@ public:
         if(!found){found=&settlements_[nextSettlement_++%settlements_.size()];*found={key};found->first=now;}
         found->last=now;if(hit)found->hit=hit;if(wire)found->wire=wire;
         if(cause!=hits::BlowCause::Unknown)found->cause=cause;found->stock|=stock;
+    }
+    ShownBy ForHostKill(unsigned slot,Key key,hits::BlowCause cause,bool hostDeath){
+        if(!hostDeath||!Melee(cause))return ShownBy::None;
+        return Shown(slot,key);
+    }
+    template<class Claim> bool ClaimUnshown(unsigned slot,Key key,Claim claim){
+        std::lock_guard guard(lock_);
+        if(slot<shown_.size()&&shown_[slot].key==key&&shown_[slot].source!=ShownBy::None)return false;
+        return claim();
+    }
+    void QuietSettlement(Key key,ShownBy source){
+        std::lock_guard guard(lock_);
+        for(auto& s:settlements_)if(s.key==key){s.quietSource=source;break;}
     }
     void Receipt(Key key,Id episode,Id wire,Id move,Id arrival){
         if(!key.scope||!key.target||!key.book||!key.generation||!arrival||!wire)return;
@@ -306,7 +340,7 @@ public:
                <<",\"guestId\":"<<s.key.target.guestId<<",\"spawner\":"<<s.key.target.spawner<<",\"occurrence\":"<<s.key.target.occurrence
                <<",\"book\":"<<s.key.book<<",\"generation\":"<<s.key.generation<<",\"hit\":"<<s.hit<<",\"wire\":"<<s.wire
                <<",\"cause\":"<<unsigned(s.cause)<<",\"stage\":\""<<stage<<"\",\"firstSettlementTick\":"<<s.first
-               <<",\"stageStartTick\":"<<(e?e->clip.started:0)<<",\"stockIssued\":"<<s.stock
+               <<",\"stageStartTick\":"<<(e?e->clip.started:0)<<",\"stockIssued\":"<<s.stock<<",\"quietPresentationSource\":"<<unsigned(s.quietSource)
                <<",\"firstCorpseClip\":"<<s.firstCorpseClip<<",\"firstCorpseFrame\":"<<s.firstCorpseFrame
                <<",\"nextCorpseClip\":"<<s.nextCorpseClip<<",\"nextCorpseFrame\":"<<s.nextCorpseFrame
                <<",\"nativeZero\":"<<(e&&e->nativeZero)<<",\"rosterTransition\":"<<s.transition;

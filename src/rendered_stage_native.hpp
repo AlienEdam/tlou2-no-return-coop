@@ -258,6 +258,14 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
         if(!human&&!s.host){
             d.infectedRender=true;
             d.animation=infected_render::journal.Read({b.scope,row.key.spawner,row.key.occurrence},d.frame,b.id,s.peer,h.generation);
+            const bool hostProgram=d.animation.terminalOutput&&d.animation.drawn.sequence&&
+                (d.animation.hostJobs||d.animation.heldJobs)&&!d.animation.stockJobs;
+            if(finisher_presentation::ownsDeath&&s.living&&d.visible&&d.rig&&
+               (d.animation.coreWritten?d.animation.terminalCore:hostProgram)){
+                finisher_presentation::ledger.Presented(row.slot,{{room.hostBoot,room.guestBoot,room.run,room.encounter},
+                    {row.key.spawner,row.key.occurrence,b.id,s.peer},row.key.book,h.generation},now,
+                    d.animation.coreWritten?finisher_presentation::ShownBy::StreamCore:finisher_presentation::ShownBy::StreamProgram);
+            }
             enemies::host_root::Draw(row,d,drawnRoot?&*drawnRoot:nullptr);
             if(d.hostRoot.owner)d.renderOwner=d.hostRoot.owner;
             else if(const auto inspect=enemies::host_root::controller.load()){
@@ -660,6 +668,17 @@ inline void TraceWindowPost(unsigned role,Id actor,mem::Handle job,Id now){
         if(hash&&frame==render()&&valid()&&watch.Get(live)&&live.key.scope==v.key.scope&&
            live.key.ticket==v.key.ticket&&live.key.wire==v.key.wire&&live.clip==v.clip&&live.mask==v.mask&&live.observer){
             const auto& k=v.key;
+            if(role==1&&finisher_presentation::ownsDeath&&terminal_tracks::VictimClip(v.clip)&&
+               finisher_presentation::visibleVictim&&finisher_presentation::visibleVictim(actor)){
+                const auto link=enemies::channel.Raw();
+                const auto row=enemies::book.Local(v.id);
+                if(!link.host&&link.Fresh(now)&&k.scope==enemies::scopeVersion.load()&&row.paired&&row.alive&&
+                   row.key.run==link.run&&row.key.encounter==link.encounter&&row.key.spawner==k.spawner&&
+                   row.key.occurrence==k.ordinal&&row.key.id==k.guest&&row.peerId==k.host)
+                    finisher_presentation::ledger.Presented(row.slot,{guest_combat::Scope(link),
+                        {row.key.spawner,row.key.occurrence,v.id,row.peerId},row.key.book,job.generation},now,
+                        finisher_presentation::ShownBy::SignedRole);
+            }
             evaluated_pose_runs::journal.Draw({k.scope,k.wire,k.ticket,k.stage,k.move,k.spawner,k.ordinal,k.host,k.guest,
                 v.id,v.generation,v.clip,static_cast<unsigned>(k.channel),role},frame,now,
                 std::bit_cast<float>(static_cast<mt::D>(v.phaseWeight)),hash);
@@ -1035,6 +1054,24 @@ template<class Hook> bool Prepare(std::uintptr_t base,bool practice,Hook hook){
         human_layers::inspect=&human_job::Inspect;
         enemy_animation::preserveWoundCore=&wound_draw::PreserveCore;
         bystander::native::watchRunnerFinish=&runner_finish_draw::Arm;
+        finisher_presentation::visibleVictim=+[](std::uintptr_t actor){
+            Id model{};const auto v=QueryVisibility(actor,model);
+            return v.known&&v.visible&&(v.mask&v.views)!=0;
+        };
+        enemy_animation::hostMeleeDeathBeforeCapture=+[](const enemy_animation::Map& m){
+            const auto link=enemies::channel.Raw();
+            if(!link.host||m.scope!=enemies::scopeVersion.load())return false;
+            const auto room=guest_combat::Scope(link);
+            const hits::Target victim{m.spawner,m.occurrence,m.peerId,m.id};
+            std::lock_guard guard(lethal_contacts::lock);
+            return std::any_of(lethal_contacts::dispatched.begin(),lethal_contacts::dispatched.end(),[&](const auto& d){
+                return d.physical&&d.zero&&d.returned&&finisher_presentation::Melee(d.blow.cause)&&d.body==m.actor&&
+                    d.key.scope==room&&d.key.target==victim&&d.key.victim.generation==m.generation;
+            });
+        };
+        enemy_animation::corePoseWritten=+[](const enemy_animation::Map& m,bool dead){
+            infected_render::journal.Core({m.scope,m.spawner,m.occurrence},ordinary_transition::Frame(),m.id,m.peerId,m.generation,dead);
+        };
         if(!hook(0x218b310,&player_draw::NR_ObserveProgramEnd,player_draw::NR_StockProgramEnd))return false;
     }
     if(!hook(0xd6eac0,&Visible,stockSetVisible)||

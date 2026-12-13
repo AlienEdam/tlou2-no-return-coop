@@ -1,6 +1,6 @@
 # Status
 
-In the r467 infected session the guest issued a stock lethal attack on 13 host melee or finisher kills. Five had already held a verified playing victim role. For a signed host death held on that same victim, a stable empty controller now permits one health debit after the role retires. A matching replacement with a fourth role can wait within the original clip deadline. A second displayed clip was unidentified in the recording.
+In the r467 archive the guest issued a stock lethal attack on all 13 host melee kills. Five guest victims had held a signed playing role. Four more had the matching victim layer on the displayed host stream at release. r470 retains a per-life presentation receipt through release and checks it before stock damage. A signed stage refusal, locator write or death notice alone leaves the ordinary settlement in place.
 
 r463 round 2 checks the selected rescue against the helper controller when stock reports a start without a constructor receipt. Failed selections relinquish only their own synchronization permission. The authored fists save removes its active fact when stock removes the helper. The r461 recording brackets the fact reads but cannot identify its writer. Paired rescue playback remains unverified.
 

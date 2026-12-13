@@ -349,6 +349,8 @@ struct Batch {
                     out<<",\"holdSelection\":["<<static_cast<unsigned>(hold.reason)<<','<<hold.target
                        <<','<<hold.before<<','<<hold.after<<']';
                 }
+                if(f.terminalOutput)out<<",\"hostTerminalProgram\":true";
+                if(f.coreWritten)out<<",\"hostDeathCore\":"<<(f.terminalCore?"true":"false");
                 out<<",\"clock\":"<<f.clock<<",\"sourceClock\":"<<f.sourceClock<<",\"hostJobs\":"<<f.hostJobs<<",\"heldJobs\":"<<f.heldJobs<<",\"stockJobs\":"<<f.stockJobs<<'}';
             }
         }

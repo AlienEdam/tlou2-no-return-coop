@@ -1,6 +1,7 @@
 #pragma once
 #include "../src/player_draw_evidence.hpp"
 #include "../src/finisher_presentation.hpp"
+#include "../src/lethal_contacts.hpp"
 #include <memory>
 
 namespace r276_tests {
@@ -82,7 +83,58 @@ inline void Completion(){
     NR_WoundPrograms=0;NR_ProgramEnd[4]=0;NR_ProgramEnd[66]=0;NR_CompletedProgram[4]=0;NR_CompletedProgram[66]=0;
     NR_StockProgramEnd=saved;NR_ProgramCaller=caller;
 }
+inline void PresentedKills(){
+    namespace fp=standalone::finisher_presentation;
+    using Cause=standalone::hits::BlowCause;
+    using Source=fp::ShownBy;
+    auto ledger=std::make_unique<fp::Ledger>();
+    const fp::Key key{{11,12,1,1},{31,0,42,43},1,99};
+    ledger->Presented(7,key,123,Source::StreamProgram);
+    auto reused=key;++reused.generation;
+    Check(ledger->ForHostKill(7,key,Cause::Melee,true)==Source::StreamProgram&&
+          ledger->ForHostKill(7,key,Cause::Finisher,true)==Source::StreamProgram&&
+          ledger->ForHostKill(7,key,Cause::Melee,false)==Source::None&&
+          ledger->ForHostKill(7,key,Cause::Unknown,true)==Source::None&&
+          ledger->ForHostKill(7,reused,Cause::Melee,true)==Source::None,"shown kill belongs to one host melee victim life");
+    Check(!fp::StreamLayerShown(8,8,-1,50,50)&&!fp::StreamLayerShown(8,9,0,50,50)&&
+          !fp::StreamLayerShown(8,8,0,49,50),"locator alone, another clip and stale phase cannot own death");
+    wchar_t path[MAX_PATH]{};
+    if(!GetEnvironmentVariableW(L"NR_R470_PRESENTATIONS",path,MAX_PATH))return;
+    std::ifstream archive{std::filesystem::path(path)};
+    namespace contacts=standalone::lethal_contacts;
+    using Pre=standalone::hits::ShotPrecondition;
+    fp::Key k{};unsigned held{},cause{},expected{},total{},quiet{},stock{};
+    float hp{};std::uint64_t hit{};
+    constexpr unsigned slot=127;
+    const auto saved=contacts::slots[slot];
+    std::uint64_t clip{},layer{},sample{},tick{};float phase{};
+    while(archive>>k.scope.hostBoot>>k.scope.guestBoot>>k.scope.run>>k.scope.encounter>>
+          k.target.spawner>>k.target.occurrence>>k.target.guestId>>k.target.hostId>>k.book>>k.generation>>
+          cause>>held>>clip>>layer>>phase>>sample>>tick>>hp>>hit>>expected){
+        if(held)ledger->Presented(0,k,tick,Source::SignedRole);
+        if(fp::StreamLayerShown(clip,layer,phase,sample,tick))ledger->Presented(0,k,tick,Source::StreamLayer);
+        const bool shown=ledger->ForHostKill(0,k,static_cast<Cause>(cause),true)!=Source::None;
+        Check(shown==bool(expected),"archived victim presentation selects the expected settlement");
+        const contacts::Key victim{k.scope,k.target,{k.book,k.generation,10,20}};
+        contacts::slots[slot]={};contacts::slots[slot].key=victim;contacts::slots[slot].serial=hit;
+        if(shown){
+            Check(!ledger->ClaimUnshown(0,k,[]{return true;}),"a late visible draw blocks the final stock claim");
+            const auto claim=contacts::ClaimShot(slot,victim,hit,[&]{return hp>0?Pre::None:Pre::HpChanged;},[]{return true;});
+            Check(claim==Pre::None,"health debit owns the numbered contact");
+            hp-=hp;++quiet;
+        }else{
+            Check(ledger->ClaimUnshown(0,k,[&]{return contacts::Claim(slot,victim);}),"original stock fallback owns the unseen life");
+            hp=0;++stock;
+        }
+        Check(hp==0&&!contacts::Claim(slot,victim),"death settles once and prevents a second attack");
+        ++total;
+    }
+    contacts::slots[slot]=saved;
+    Check(archive.eof()&&total==13&&quiet==9&&stock==4,"exact thirteen recorded deaths and nine verified quiet routes");
+    std::printf("PASS r470 archive replay: %u/%u health-only from retained presentation evidence\n",quiet,total);
+}
 inline void Run(){
+    PresentedKills();
     Completion();
     wchar_t path[MAX_PATH]{};
     if(GetEnvironmentVariableW(L"NR_R276_TERMINALS",path,MAX_PATH)){

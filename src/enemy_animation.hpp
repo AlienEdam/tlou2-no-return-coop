@@ -240,7 +240,7 @@ inline bool WriteLocals(const Layout& b,const p::Frame& f,const JointMap* indice
         return true;
     }__except(NR_FREEZE_FILTER(55, EXCEPTION_EXECUTE_HANDLER)){return false;}
 }
-struct Buffer {Map owner{};Clock at{};p::Frame frame{};bool core{};std::uint64_t completed{};std::uint32_t hierarchy{};};
+struct Buffer {Map owner{};Clock at{};p::Frame frame{};bool core{},hostDeathPose{};std::uint64_t completed{};std::uint32_t hierarchy{};};
 struct Overlay {
     struct Joint {unsigned index{};p::Quat original{},shown{};};
     std::array<Joint,paired_melee::MaxRotations> joints{};unsigned count{};std::uintptr_t instance{},locals{};p::Rig rig{};
@@ -704,11 +704,11 @@ template<class Sign,class Transmit> void Send(const nr_enemy::Link& link,std::ui
         auto& s=slots[i];static thread_local p::Frame f;
         if(!TryAcquireSRWLockShared(&s.lock))continue;
         const auto& ready=s.published;
-        const auto core=ready.core;const auto completed=ready.completed;const auto hierarchy=ready.hierarchy;
+        const auto core=ready.core,hostDeathPose=ready.hostDeathPose;const auto completed=ready.completed;const auto hierarchy=ready.hierarchy;
         const bool due=core==nativeCommands.load()&&ready.owner==m&&ready.at&&now>=ready.at&&now-ready.at<=(core?150:FrameLife)&&(s.sentOwner!=m||s.sent!=ready.frame.sequence);
         if(due)f=ready.frame;ReleaseSRWLockShared(&s.lock);if(!due)continue;
         auto payload=p::EncodeFrame(f);
-        if(core)PutCoreIdentity(payload,m,completed,hierarchy);
+        if(core)PutCoreIdentity(payload,m,completed,hierarchy,hostDeathPose&&r97_melee::playerDodges.SupportsDeathPose(scope));
         const auto parts=(payload.size()+p::ChunkBytes-1)/p::ChunkBytes;
         const auto budget=payload.size()+parts*(p::HeaderBytes+p::MacBytes);
         if(budget+bytes>BytesPerTick){--cursor;break;}
@@ -728,7 +728,8 @@ template<class Verify> bool Receive(std::span<const std::uint8_t> bytes,const nr
     unsigned index{};Map m;if(!Find(0,h.spawner,h.occurrence,index,m)||m.scope!=scope)return true;
     auto buf=assembler.Add(h,bytes.subspan(p::HeaderBytes,h.chunk),now);if(buf.empty())return true;
     const bool core=nativeCommands.load();std::uint64_t completed{};std::uint32_t hierarchy{};
-    if(core&&!ReadCoreIdentity(buf,m,completed,hierarchy))return true;
+    bool hostDeathPose{};
+    if(core&&!ReadCoreIdentity(buf,m,completed,hierarchy,hostDeathPose))return true;
     static thread_local p::Frame frame;
     if(!p::DecodeFrame(buf,frame)||!ValidLocals(frame)){++invalid;return true;}
     frame.spawner=h.spawner;frame.occurrence=h.occurrence;frame.sequence=h.sequence;
@@ -741,6 +742,7 @@ template<class Verify> bool Receive(std::span<const std::uint8_t> bytes,const nr
                last.frame.names==frame.names&&frame.capturedUs-last.frame.capturedUs<=150000u)s.previousCore=last;
             else s.previousCore.at=0;
         }
+        s.published.hostDeathPose=hostDeathPose;
         s.published.core=core;s.published.completed=completed;s.published.hierarchy=hierarchy;if(core)++coreReceived;
         s.published.owner=m;s.published.at=now;s.published.frame=frame;++receivedFrames;
     }

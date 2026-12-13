@@ -91,15 +91,23 @@ inline void Test(){
     static anim::Buffer older,later;older=slot.published;later=slot.published;
     older.frame.capturedUs=0xffffb1e0u;later.frame.capturedUs=20000;
     older.frame.local[54].position[1]=0.f;later.frame.local[54].position[1]=1.f;
-    Check(anim::SelectCore(older,later,0,work)&&work.local[54].position[1]==.5f&&work.hasNames,"interpolate across a wrapped host clock");
+    bool deathPose{};later.hostDeathPose=true;
+    Check(!anim::SelectCore(older,later,older.frame.capturedUs,work,deathPose)&&!deathPose,
+        "earlier live endpoint cannot inherit the later corpse");
+    Check(anim::SelectCore(older,later,0,work,deathPose)&&deathPose&&work.local[54].position[1]==.5f&&work.hasNames,"interpolate across a wrapped host clock");
     ++older.completed;
-    Check(!anim::SelectCore(older,later,0,work)&&work.local[54].position[1]==1.f,"different combat intervals cannot interpolate");
+    Check(!anim::SelectCore(older,later,0,work,deathPose)&&deathPose&&work.local[54].position[1]==1.f,"different combat intervals cannot interpolate");
     slot.published.frame.rig.topology^=2;anim::ApplyCore(slot,guest.map,Body::Address(guest.handle),GetTickCount64(),work);slot.published.frame=original;
     slot.published.frame.capturedUs=target.sourceUs-250000;anim::ApplyCore(slot,guest.map,Body::Address(guest.handle),GetTickCount64(),work);slot.published.frame=original;
     Check(anim::coreRigRefused==1&&anim::coreTimeRefused==1&&anim::coreApplied==1,"wrong rig or old source frame applied");
     auto data=pose::EncodeFrame(original);anim::PutCoreIdentity(data,host.map,target.completed,OtherHierarchy);
     auto wrong=guest.map;++wrong.peerId;std::uint64_t completed{};std::uint32_t hierarchy{};
-    std::span<const std::uint8_t> bytes(data);Check(!anim::ReadCoreIdentity(bytes,wrong,completed,hierarchy),"different runner inherited the pose");
+    std::span<const std::uint8_t> bytes(data);Check(!anim::ReadCoreIdentity(bytes,wrong,completed,hierarchy,deathPose),"different runner inherited the pose");
+    bytes=data;
+    Check(anim::ReadCoreIdentity(bytes,guest.map,completed,hierarchy,deathPose)&&!deathPose,"ordinary core retains its original wire format");
+    data=pose::EncodeFrame(original);anim::PutCoreIdentity(data,host.map,target.completed,OtherHierarchy,true);
+    bytes=data;
+    Check(anim::ReadCoreIdentity(bytes,guest.map,completed,hierarchy,deathPose)&&deathPose,"matching full skeleton carries its host death origin");
     guest.BindAs(false,true);anim::ApplyCore(slot,guest.map,Body::Address(guest.handle),GetTickCount64(),work);
     Check(anim::coreApplied==1&&!anim::CoreWindow(guest.map,false,GetTickCount64()),"a guest-owned move accepted a host pose");
     guest.BindAs(false);

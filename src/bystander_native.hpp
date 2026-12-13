@@ -7,6 +7,7 @@
 #include "bystander_performers.hpp"
 #include "bystander_lease.hpp"
 #include "terminal_tracks.hpp"
+#include "finisher_presentation.hpp"
 #include "finisher_victim_hold.hpp"
 #include "knife_chain_placement.hpp"
 #include "bystander_wire.hpp"
@@ -272,6 +273,19 @@ inline LayerPhases SampleDisplayed(const clips::Script& game,const Stage& s,cons
     sampled.sampledFrame=frame;placed=sampled;
     if(readRoles)*readRoles=mask;
     return layers;
+}
+inline void RememberHostVictim(const nr_enemy::Link& link,Id scope,Id now,const Stage& s,
+                               const Pair& pair,finisher_presentation::ShownBy writer){
+    namespace fp=finisher_presentation;
+    if(link.host||!fp::ownsDeath||!link.Fresh(now)||s.victim!=1||!terminal_tracks::Matches(s.clips)||
+       scope!=enemies::scopeVersion.load()||!pair.defender.Matches(pair.defenderBody)||
+       !fp::visibleVictim||!fp::visibleVictim(pair.defenderBody))return;
+    const auto row=enemies::book.Local(pair.defender.id);
+    if(!row.paired||!row.alive||row.friendly||row.key!=pair.enemy||row.key.id!=s.target.guest||
+       row.peerId!=s.target.host||row.key.spawner!=s.target.spawner||row.key.occurrence!=s.target.occurrence||
+       row.key.run!=link.run||row.key.encounter!=link.encounter)return;
+    fp::ledger.Presented(row.slot,{guest_combat::Scope(link),
+        {s.target.spawner,s.target.occurrence,s.target.guest,s.target.host},row.key.book,pair.defender.handle.generation},now,writer);
 }
 inline bool MeasuredMeleeStage(const melee::Move& m,Id scope){
     if(m.ended||!melee::ValidPlayerMelee(m)||melee::EnemyDirectedDodge(m.name)||pd::PresentationFinisher(m))return false;
@@ -1363,6 +1377,8 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
                     if(Enemy(prior->infected)&&game.Place(prior->enemyId,finalRoot)){
                         finalWriter=link.host?"final P2 runner stream":"final P1 clicker stream";
                         placed.locator[1]=finalRoot;placed.tick[1]=now;
+                        if(finisher_presentation::StreamLayerShown(s.clips[1],placed.clip[1],layers[1],placed.phaseTick[1],now))
+                            RememberHostVictim(link,scope,now,s,pair,finisher_presentation::ShownBy::StreamLayer);
                         placedSignedExit=true;
                     }
                 }
@@ -1625,12 +1641,14 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
             stream.placed=prior->placed;
         stream.grabReturnStarted=returningGrabCopy||(prior&&prior->grabReturnStarted&&
             SameGrabExit(*prior,scope,f,copyBody,copy.handle,copy.id));
-        if(ca)SampleDisplayed(game,s,p,*ca,*ea,now,stream.placed);
+        const auto layers=ca?SampleDisplayed(game,s,p,*ca,*ea,now,stream.placed):MissingLayers;
         if(!FreshRunner(row,GetTickCount64())){Journal(now,f,"awaiting fresh runner sample",elapsed,0,Traced(p),"no new runner write");return;}
         stream.placed.locator[1]=shown;stream.placed.tick[1]=now;
         PublishLease(stream);
         const bool placed=Enemy(binding.actor)&&game.Place(enemy.id,shown);
         if(!placed)Unpublish();
+        else if(!localFight&&finisher_presentation::StreamLayerShown(s.clips[1],stream.placed.clip[1],layers[1],stream.placed.phaseTick[1],now))
+            RememberHostVictim(link,scope,now,s,p,finisher_presentation::ShownBy::StreamLayer);
         const char* streamReason=newStage?reason:"streamed runner locator";
         if(!newStage&&s.victim==0&&infected_archetype::Clicker(s.target.spawner)){
             if(const auto* missing=SourceRefusal(s))streamReason=missing;
