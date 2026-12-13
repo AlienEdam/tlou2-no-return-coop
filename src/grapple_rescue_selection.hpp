@@ -16,7 +16,7 @@ struct Selection {
     void* selected{};
     Id passedPredicate{},accepted{};
     Id returnedDefinition{},returnedPredicate{};
-    bool entered{},committing{};
+    bool entered{},committing{},physicalHelperInput{};
     const void* binding{};
     bool (*current)(const void*){};
     void (*armSync)(const void*,const Attempt&){};

@@ -357,6 +357,12 @@ struct ApproachGrant {
     bool Matches(const Message& request,Id now)const{
         return request.id==id&&request.hostHold&&request.hostHold->hold==hold&&now<=through;
     }
+    bool WaitForGuestObservation(const Message& request,const Grab& previous,Id now)const{
+        return id.press&&previous&&previous==id.grab&&!previous.victimHost&&request.hostDecision&&
+            (!request.decision||request.decision->refusal==Refusal::None)&&
+            request.step==Step::Request&&Matches(request,now)&&request.hostHold->assist==Assist::Admitted&&
+            request.Fresh(now,1400);
+    }
 };
 inline Reach GrantedContact(const RescuePress& press,const Pose& hostEnemy){
     const auto host=StockPressReach(press.helper,hostEnemy);

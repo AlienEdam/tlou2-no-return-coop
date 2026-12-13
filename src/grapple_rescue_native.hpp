@@ -291,6 +291,7 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
     const std::array<Id,8> args{c.actor[0].id,c.actor[2].id,move.entry,frame,1,0,0,0};
     Selection s{id,runtimeScope,c.Ids(),{c.actor[0].handle,c.actor[1].handle,c.actor[2].handle},args.data(),GetCurrentFiber()};
     clearWatch.store(std::make_shared<const ClearWatch>(ClearWatch{runtimeScope,GetTickCount64()+30000,id,c.Ids()}));
+    s.physicalHelperInput=context.press.has_value()&&context.link.host&&!context.grab.localVictim;
     s.family=context.family;s.binding=&context;s.current=&AtCommit;s.armSync=&ArmSync;
     s.capturePredicatePoses=[](const Selection& active){
         const auto& cast=static_cast<const StartContext*>(active.binding)->grab.cast;
@@ -469,10 +470,13 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
     if(request.sequence&&request.sequence!=lastDecision&&(!waiting||assisted)){
         auto& pending=stockWait[localHelper?1:0];
         if(request.id!=pending.id)pending={request.id};
-        if(peerWitness&&localHelper&&!live.grab&&!started.grab&&grant.id!=request.id&&AwaitGuestRebind(request,now)){
+        const bool waitingOnGrant=grant.WaitForGuestObservation(request,prior,now);
+        if(peerWitness&&localHelper&&!live.grab&&!started.grab&&
+           (waitingOnGrant||(grant.id!=request.id&&AwaitGuestRebind(request,now)))){
             const auto seats=coop_revive::channel.Inspect(now);
             if(!seats.terminal&&!seats.localDown&&!seats.remoteDown){
-                ReadPress(request,runtimeScope,now,true,"awaiting same signed guest struggle");
+                ReadPress(request,runtimeScope,now,true,waitingOnGrant?
+                          "granted approach awaiting guest observation":"awaiting same signed guest struggle");
                 return;
             }
         }
@@ -933,7 +937,10 @@ inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
     const auto approachRequest=channel.Published(runtimeScope,1);
     if(approachRequest.hostHold&&approachRequest.hostHold->assist==Assist::Admitted&&approachRequest.step==Step::Request){
         if(entry.id==approachRequest.id&&entry.step==Step::Approach){
-            AdvanceApproach(api,approachRequest,offer,now);
+            // OwnerFrame keeps the original grant on the first missing observation.
+            // The physical helper can move again only after the live hold is verified.
+            if(!localDecision||live.grab||!grant.Matches(approachRequest,now))
+                AdvanceApproach(api,approachRequest,offer,now);
         }else if(!approachRequest.Fresh(now,1500)){
             journal.Note("rescue approach stopped",runtimeScope,approachRequest.id,0,{}, {},nullptr,"host grant expired");
             channel.Publish(runtimeScope,now,approachRequest.id,Step::Cancel,{},false,Family::Knife,

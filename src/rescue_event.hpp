@@ -19,7 +19,8 @@ struct Sample {
     unsigned timed{},inWindow{},eligibleCalls{},eligibleYes{};
     std::array<std::uint32_t,3> clockBits{};
     bool ResolvedHelper(W helper,W converted,W partner,W local,Value localId,Value localGeneration) const {
-        return bound&&asked&&queries==1&&mask==1&&event==218&&filter==0&&actor==victim&&
+        const bool stockEvent=(mask==1&&event==218)||(mask==2&&event==215);
+        return bound&&asked&&queries==1&&stockEvent&&filter==0&&actor==victim&&
             helper&&victim&&helper!=victim&&generation&&helperGeneration&&
             converted&&converted==partner&&local&&local!=partner&&
             actorId==helper&&actorGeneration==helperGeneration&&localId==victim&&localGeneration==generation;
