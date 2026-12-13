@@ -1467,12 +1467,15 @@ inline void PresentSwingOrigin(void* context,const nr_enemy::Link& link,Id scope
 }
 struct WaitingSolo {Move move{};Id room{},seen{};};
 inline std::array<WaitingSolo,Slots> waitingSolo{};
+// Only a displaced replica opening can wait. Never end either physical action.
+struct WaitingHumanOpening {Move move{}; Id room{},seen{},tried{};};
+inline std::array<WaitingHumanOpening,Slots> waitingHumanOpening{};
 inline std::array<std::array<coop_revive_target::RetiredAttack,2>,Slots> retiredPatientAttacks{};
 inline void Script(void* context,Id now,bool held){
     if(native_join::practiceProfile||held||!context||!r15_context::OwnsIdleFrame())return;
     const auto link=enemies::CurrentLink();const auto scope=enemies::scopeVersion.load();
     if(!melee::SameRoute(link,scope,now))return;
-    const auto apply=[&](const Move& m,Id seen,bool reconsiderPhysical=false){
+    const auto apply=[&](const Move& m,Id seen,bool reconsiderPhysical=false,bool retryHuman=false){
         host_frame::Timer holdCost(host_frame::Part::Hold,host_frame::current&&melee::StandingGrab(m.name));
         const auto v=enemies::book.TrialView(m.spawner,m.ordinal);
         if(v.slot>=Slots||!SameEnemy(m,v,link.host))return;
@@ -1504,6 +1507,31 @@ inline void Script(void* context,Id now,bool held){
         const Pair p{v.key,v.peerId,actors.enemy,actors.player,actors.enemyBody,actors.playerBody};
         if(!Bound(p,1,link,scope,now))return;
         if(m.humanAttackerClip&&(link.host==m.humanVictimClip.has_value()||enemy_animation::Family(p.attackerBody)!=2))return;
+        if(m.humanAttackerClip&&!m.solo&&!m.ended&&m.serial==m.episode&&!m.phase.index){
+            Owner owner{};
+            {
+                std::lock_guard guard(sourcesLock);
+                const auto& local=sources[v.slot];
+                if(local.scope==scope&&local.pair.enemy==p.enemy&&local.pair.peer==p.peer&&
+                   local.pair.attacker==p.attacker&&local.pair.attackerBody==p.attackerBody&&
+                   local.move.humanAttackerClip&&local.move.episode&&!local.move.ended&&!local.move.partnerTarget)
+                    owner=local;
+            }
+            std::array<mem::Handle,4> roles{};
+            if(owner.started&&owner.action.instance&&owner.action.generation&&Bound(owner.pair,0,link,scope,now)&&
+               HumanController(p.attacker,p.attackerBody)==owner.action&&
+               mem::Read(owner.action.instance+0x1108,roles)&&WindupRolesMatch(owner.pair,roles)&&
+               HumanController(p.attacker,p.attackerBody)==owner.action){
+                const auto order=stage_priority::HumanOpening(seen,owner.started,stage_priority::measuredTransitMs.load());
+                if(order==stage_priority::Winner::Partner&&signed_stage::InWindow(seen,now))
+                    waitingHumanOpening[v.slot]={m,scope,seen,now};
+                if(!retryHuman)history.Note(m,"replica-opening-held",link,0,
+                    order==stage_priority::Winner::Partner?"earlier replica awaits physical release":
+                    order==stage_priority::Winner::Enemy?"physical human fight started first":"human start order uncertain");
+                return;
+            }
+            if(retryHuman&&!MirrorIsFree(context,p))return;
+        }
         auto& pendingSolo=waitingSolo[v.slot];
         if(pendingSolo.room!=scope||(pendingSolo.move.serial&&m.serial>pendingSolo.move.serial))pendingSolo={};
         if(m.solo){
@@ -1759,6 +1787,8 @@ inline void Script(void* context,Id now,bool held){
         if(m.partnerTarget){apply(m,seen);continue;}
         const auto view=enemies::book.TrialView(m.spawner,m.ordinal);
         if(view.slot<Slots&&SameEnemy(m,view,link.host)){
+            auto& human=waitingHumanOpening[view.slot];
+            if(human.room&&(human.room!=scope||m.serial>=human.move.serial))human={};
             if(!link.host&&stage_priority::decisions.activeScope.load()==scope){
                 if(m.ended)priorityStages[view.slot]={};
                 else priorityStages[view.slot]={m,scope,seen};
@@ -1769,6 +1799,10 @@ inline void Script(void* context,Id now,bool held){
     }
     // New wire phases and END get first refusal. While the controller is
     // occupied, check an unsubmitted signed phase on the next script frame.
+    for(auto& pending:waitingHumanOpening)if(pending.room&&pending.tried!=now){
+        const auto saved=pending;pending={};
+        if(saved.room==scope&&signed_stage::InWindow(saved.seen,now))apply(saved.move,saved.seen,false,true);
+    }
     if(link.host)for(unsigned slot=0;slot<Slots;++slot){
         auto& pending=waitingStalkerPhases[slot];
         if(pending.Due(scope,now,mirrors[slot])){

@@ -6,6 +6,11 @@ inline void Run(){
     using namespace sp;
     const auto check=[](bool ok){if(!ok)throw std::runtime_error("stage start priority regression");};
     constexpr Id room=301;
+    check(HumanOpening(1010,1006,5)==Winner::Partner);
+    check(HumanOpening(1010,1002,5)==Winner::Enemy);
+    check(HumanOpening(1010,1004,5)==Winner::Unknown);
+    check(HumanOpening(1010,1006,0)==Winner::Unknown);
+    check(HumanOpening(6,1006,5)==Winner::Unknown);
     const Target target{77,0,21,31},other{77,1,22,32};
     nr_enemy::Link link{101,202,3,4,1000,true,true,true};
     births.Note(room,4000,11,1010);births.Note(room,4000,11,1050);

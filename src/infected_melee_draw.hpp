@@ -188,6 +188,12 @@ inline enemies::ClickerPerformer ClickerPerformerFor(const enemy_animation::Map&
 }
 // The near-guest runner remains ordinary AI. Both player controllers can acquire
 // a two-character action, including when the other PC initiated the finisher.
+inline bool OnlyReplicaTarget(const std::array<mem::Handle,2>& roles,const mem::Handle& npc,
+                              const mem::Handle& physical,const mem::Handle& replica){
+    if(vr::NoActor(physical)||vr::NoActor(replica)||vr::SameHandle(physical,replica))return false;
+    return (vr::SameHandle(roles[0],npc)&&vr::SameHandle(roles[1],replica))||
+           (vr::SameHandle(roles[1],npc)&&vr::SameHandle(roles[0],replica));
+}
 inline runner_guest_position::Action IndependentAction(std::uintptr_t body,Id id,std::uint32_t generation,
                                                       bool runnerSwingOnly,bool protectSelectedTarget=false,Id* soloMove=nullptr,Id* observedMove=nullptr,
                                                       bool verifySelectedTarget=false){
@@ -207,6 +213,7 @@ inline runner_guest_position::Action IndependentAction(std::uintptr_t body,Id id
     if(!slot||!id||identity.id!=id||identity.handle.generation!=generation||!identity.Matches(body)||
        !tw_player_paired::detail::Resolve(slot,action))return Stage::Unreadable;
     std::optional<tw_player_paired::detail::Observation> soloRows;
+    std::optional<std::array<mem::Handle,2>> replicaRoles;
     const auto registered=[&]{
         tw_player_paired::detail::Observation seed{};seed.action=action;
         return tw_player_paired::detail::ObserveRows(base,body,seed,true);
@@ -222,6 +229,10 @@ inline runner_guest_position::Action IndependentAction(std::uintptr_t body,Id id
             for(const auto& role:roles){
                 if(!role.slot||vr::SameHandle(role,identity.handle))continue;
                 if(!verifySelectedTarget)return Stage::Engaged;
+                if(protectSelectedTarget){
+                    if(!OnlyReplicaTarget(roles,identity.handle,mem::Seat(0),mem::Seat(1)))return Stage::Engaged;
+                    replicaRoles=roles;
+                }
                 soloRows=registered();
                 if(!bystander::OnlyRegisteredClicker(*soloRows,{body,id,identity.handle.slot,generation}))
                     return Stage::Engaged;
@@ -247,6 +258,11 @@ inline runner_guest_position::Action IndependentAction(std::uintptr_t body,Id id
         }
     }
     tw_player_paired::detail::Process after{};
+    if(replicaRoles){
+        std::array<mem::Handle,2> current{};
+        if(!mem::Read(action.live+0x1108,current)||current!=*replicaRoles||
+           !OnlyReplicaTarget(current,identity.handle,mem::Seat(0),mem::Seat(1)))return Stage::Unreadable;
+    }
     if((soloRows&&registered()!=*soloRows)||!identity.Matches(body)||slotFor()!=slot||
        !tw_player_paired::detail::Resolve(slot,after)||after!=action)return Stage::Unreadable;
     return action.live?Stage::Swing:Stage::Chase;
@@ -263,7 +279,9 @@ inline enemy_motion::RootAction OrdinaryRootController(std::uintptr_t body,Id id
     using R=enemy_motion::RootAuthority;
     using A=runner_guest_position::Action;
     Id move{};
-    const auto state=IndependentAction(body,id,generation,false,true,&move);
+    // Confirm a replica-only nomination before yielding. The physical player
+    // can own the fight even while only the NPC is registered on its track.
+    const auto state=IndependentAction(body,id,generation,false,true,&move,nullptr,enemy_animation::Family(body)==2);
     if(state==A::Unreadable)return {R::Unreadable,move};
     if(state==A::Engaged)return {R::Participant,move};
     if(state==A::Chase)return {R::AI};
