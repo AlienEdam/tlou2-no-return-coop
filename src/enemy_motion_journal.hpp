@@ -132,6 +132,7 @@ struct Draw {
     bool humanObjectVisible{},humanRequestedVisible{};Id humanVisibilityTick{},humanVisibilityCaller{};
     unsigned signedHumanStance{};Id stanceSequence{},humanDrawTick{};
     std::optional<std::array<Point,2>> torsoWorld;
+    std::optional<std::array<float,2>> rootJointHeights;
     const char* torsoRefusal{};
 };
 struct WriterCall {
@@ -254,6 +255,15 @@ struct Batch {
                 out<<',';if(*value)WritePoint(out,**value);else out<<"null";
             }
             out<<','<<d.context.navFrame<<','<<d.context.callerRva<<']';
+        }
+        if(std::any_of(draws.begin(),draws.end(),[](const Draw& d){return d.rootJointHeights.has_value();})){
+            out<<"],\"postureHeights\":[";comma=false;
+            for(unsigned i=0;i<draws.size();++i){
+                const auto& heights=draws[i].rootJointHeights;
+                if(!heights)continue;
+                if(comma)out<<',';comma=true;
+                out<<'['<<i<<','<<(*heights)[0]<<','<<(*heights)[1]<<']';
+            }
         }
         out<<"],\"humanDraws\":[";comma=false;
         for(unsigned i=0;i<draws.size();++i){

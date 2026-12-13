@@ -23,8 +23,63 @@ inline bool ReadTables(std::uintptr_t rig, Tables& t) {
         nr_enemy::Read(rig + 0xe8, t.world) && t.world &&
         nr_enemy::Read(rig + 0xa0, t.bits) && t.bits;
 }
-// Read only active world rows, the same representation used by FootReader.
-inline std::optional<Torso> Read(std::uintptr_t rig, std::uint64_t now, const char*& refusal) {
+// Heights in the hierarchy root joint's coordinate system. Completed locals
+// exist even when the renderer did not request either native world row.
+using Heights = std::array<float, 2>;
+inline std::optional<Heights> RootJointHeights(std::uintptr_t rig, const Tables& t,
+                                              const std::array<unsigned, 2>& joints) {
+    using namespace nr_enemy::pose;
+    std::uintptr_t hierarchy{}, mirror{}, locals{};
+    unsigned block{}, tree{}, nodes{};
+    std::uint16_t count{}, core{};
+    if (!nr_enemy::Read(t.art + 0x50, hierarchy) || !hierarchy ||
+        !nr_enemy::Read(rig + 0xd8, mirror) || mirror != hierarchy ||
+        !nr_enemy::Read(rig + 0xe0, locals) || !locals ||
+        !nr_enemy::Read(hierarchy + 0x2c, block) || !block || block >= 0x1000000 ||
+        !nr_enemy::Read(hierarchy + block + 0x10, count) || count != t.total ||
+        !nr_enemy::Read(hierarchy + block + 0x12, core) || !core || core > count ||
+        !nr_enemy::Read(hierarchy + 0x3c, tree) || !tree || tree >= 0x1000000 ||
+        !nr_enemy::Read(hierarchy + tree + 0x14, nodes) || !nodes || nodes >= 0x1000000)
+        return {};
+    Heights heights{};
+    int root = -1;
+    for (unsigned i = 0; i < joints.size(); ++i) {
+        unsigned joint = joints[i];
+        std::uint64_t name{};
+        if (joint >= core || !nr_enemy::Read(t.names + joint*16ull, name) || name != jointNames[i])
+            return {};
+        std::array<float, 4> point{};
+        for (unsigned depth = 0; ; ++depth) {
+            int parent{};
+            if (depth >= 32 || !nr_enemy::Read(hierarchy + tree + nodes + joint*16ull + 4, parent))
+                return {};
+            if (parent == -1) break;
+            if (parent < 0 || static_cast<unsigned>(parent) >= joint) return {};
+            LocalJoint local{};
+            if (!nr_enemy::Read(locals + joint*sizeof(local), local) || !Unit(local.rotation)) return {};
+            for (unsigned axis = 0; axis < 3; ++axis) point[axis] *= local.scale[axis];
+            point = Rotate(local.rotation, point);
+            for (unsigned axis = 0; axis < 3; ++axis) {
+                point[axis] += local.position[axis];
+                if (!std::isfinite(point[axis]) || std::abs(point[axis]) > 32.f) return {};
+            }
+            joint = static_cast<unsigned>(parent);
+        }
+        if (i && root != static_cast<int>(joint)) return {};
+        root = static_cast<int>(joint);
+        heights[i] = point[1];
+    }
+    std::uintptr_t check{};
+    if (!nr_enemy::Read(rig + 0xe0, check) || check != locals ||
+        !nr_enemy::Read(rig + 0xd8, check) || check != hierarchy ||
+        !nr_enemy::Read(rig + 0x28, check) || check != t.art ||
+        !nr_enemy::Read(t.art + 0x68, check) || check != t.names) return {};
+    return heights;
+}
+// World rows retain the active-bit requirement used by FootReader.
+inline std::optional<Torso> Read(std::uintptr_t rig, std::uint64_t now, const char*& refusal,
+                                 std::optional<Heights>* heights = nullptr) {
+    if (heights) heights->reset();
     Tables t{};
     refusal = "rig tables unavailable";
     if (!ReadTables(rig, t)) return {};
@@ -51,6 +106,7 @@ inline std::optional<Torso> Read(std::uintptr_t rig, std::uint64_t now, const ch
         refusal = !c.found[0] ? "pelvis lookup" : "neck lookup";
         return {};
     }
+    if (heights) *heights = RootJointHeights(rig, t, c.indices);
     Torso points{};
     for (size_t i = 0; i < points.size(); ++i) {
         const unsigned j = c.indices[i];

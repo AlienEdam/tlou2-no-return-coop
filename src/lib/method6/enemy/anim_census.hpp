@@ -254,6 +254,7 @@ inline int FollowMovedPlayer(std::uintptr_t ac,std::uint64_t now){
     }
     return -1;
 }
+inline std::atomic<std::uint64_t> enemySnapshotExports[2]{}; // infected, human
 inline bool Observe(unsigned slot,std::uintptr_t list,std::uint32_t cursorIn,std::uint64_t now,std::uintptr_t ctx,std::uint64_t epoch,std::uintptr_t publisher=0){
     auto& s=slots[slot];const int role=s.role.load(std::memory_order_relaxed);if(role<0||role>1)return false;auto& st=stats[role];bool published=false;
     const bool originalEnemy=role==1&&slot<PlayerSlotFirst&&!epoch;
@@ -283,9 +284,11 @@ inline bool Observe(unsigned slot,std::uintptr_t list,std::uint32_t cursorIn,std
             if(ReadPtr(pointer+nr_replay::ClipData,data)&&data&&ReadU32(data+nr_replay::HierarchyId,authored)&&authored&&authored!=twinRig.hierarchy)
                 issue={twinRig.skeleton,twinRig.hierarchy,authored,nameId};
         }
-        return true;});
+        return true;},slot<PlayerSlotFirst?Subject::Enemy:Subject::Player);
     decision(r.skip==Skip::None?6u:16u+static_cast<unsigned>(r.skip));
     if(twin&&!epoch)nr_infected_pose::Observe(slot,{twin,nr_replay::currentCapture.binding,now,issue,true});
+    if(role==1&&slot<PlayerSlotFirst&&r.skip==Skip::None&&r.ops[Op22])
+        enemySnapshotExports[epoch?1:0].fetch_add(r.ops[Op22],std::memory_order_relaxed);
     st.rawDwords+=n;Max(st.rawMax,n);for(unsigned i=0;i<64;++i)if(r.ops[i])st.ops[i]+=r.ops[i];if(r.opOther)st.opOther+=r.opOther;
     st.clips+=r.clips;Max(st.clipsMax,r.clips);st.unnamedClips+=r.unnamedClips;st.feathers+=r.feathers;st.jointPose+=r.jointPose;st.rawPointer+=r.rawPointer;
     st.markers+=r.markers;st.pluginsCarried+=r.pluginsCarried;st.pluginsDropped+=r.pluginsDropped;st.blends+=r.blends;if(r.pluginsDropped)++st.framesWithDrop;

@@ -18,10 +18,10 @@ static void Blend(std::vector<std::uint32_t>& v){v.push_back(MakeCmd(OpBlend,6))
 static void Plugin(std::vector<std::uint32_t>& v,std::uint64_t sid,std::uint32_t size){
     v.push_back(MakeCmd(OpPlugin,size));v.push_back(0xdeadbeef);Put64(v,sid);v.push_back(7);v.push_back(7);
     for(std::uint32_t i=6;i<size;++i)v.push_back(0xA0000000u+i);}
-static Result Run(const std::vector<std::uint32_t>& in,std::vector<std::uint32_t>& out){
+static Result Run(const std::vector<std::uint32_t>& in,std::vector<std::uint32_t>& out,Subject subject=Subject::Player){
     out.assign(MaxDwords,0);
     return Translate(in.data(),static_cast<std::uint32_t>(in.size()),out.data(),[](std::uint64_t p,std::uint64_t& id,std::uint32_t& skel){
-        if(p==0x1000){id=0x1111222233334444ULL;skel=0x55;return true;}return false;});
+        if(p==0x1000){id=0x1111222233334444ULL;skel=0x55;return true;}return false;},subject);
 }
 int main(){
     std::vector<std::uint32_t> in,out;
@@ -52,6 +52,24 @@ int main(){
     Check(r.skip==Skip::None&&r.jointPose==1&&r.rawPointer==1,"pointer commands substituted");
     Check(out[2]==MakeCmd(OpClip,6)&&Get64(&out[4])==SidFallbackClip&&out[6]==2&&out[7]==0,"joint pose -> fallback clip");
     Check(out[8]==MakeCmd(OpEmpty,2)&&out[9]==1,"0x21 -> empty same slot");
+    // A source-side snapshot export observes a slot. It never replaces it.
+    in.clear();Header(in,2);Clip(in,0x1000,0);Clip(in,0x1000,1);Blend(in);Term(in);
+    std::vector<std::uint32_t> expected;
+    const auto reference=Run(in,expected,Subject::Enemy);
+    for(const auto slot:{0u,1u}){
+        const auto pos=slot?in.size()-8:in.size()-2;
+        auto observed=in;
+        observed.insert(observed.begin()+pos,{MakeCmd(Op22,4),slot,0x1234,0x5678});
+        r=Run(observed,out,Subject::Enemy);
+        Check(r.skip==Skip::None&&r.rawPointer==1&&r.ops[Op22]==1&&
+              r.outDwords==reference.outDwords&&
+              !std::memcmp(out.data(),expected.data(),r.outDwords*4ull),
+              "enemy export preserves the full pose graph and masks");
+        r=Run(observed,out,Subject::Player);
+        Check(r.skip==Skip::None&&r.outDwords==reference.outDwords+2,"legacy player translation");
+        observed[pos+1]=2;
+        Check(Run(observed,out,Subject::Enemy).skip==Skip::Malformed,"reject unbound snapshot source");
+    }
     // 7 feather: counts/factors cleared, local index kept
     in.clear();Header(in,2);in.push_back(MakeCmd(OpFeather,12));for(std::uint32_t i=1;i<12;++i)in.push_back(100+i);Term(in);r=Run(in,out);
     Check(r.skip==Skip::None&&r.feathers==1,"feather translated");Check(out[8]==0&&out[9]==0&&out[10]==0&&out[11]==0&&out[12]==110,"feather fields");
