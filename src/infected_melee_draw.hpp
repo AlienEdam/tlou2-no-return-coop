@@ -3,6 +3,7 @@
 #include "tw_player_paired.hpp"
 #include "off_guard.hpp"
 #include "stalker_swings.hpp"
+#include "clicker_grab_takeover.hpp"
 #include <iomanip>
 #include <shared_mutex>
 #include <sstream>
@@ -188,7 +189,8 @@ inline enemies::ClickerPerformer ClickerPerformerFor(const enemy_animation::Map&
 // The near-guest runner remains ordinary AI. Both player controllers can acquire
 // a two-character action, including when the other PC initiated the finisher.
 inline runner_guest_position::Action IndependentAction(std::uintptr_t body,Id id,std::uint32_t generation,
-                                                      bool runnerSwingOnly,bool protectSelectedTarget=false,Id* soloMove=nullptr,Id* observedMove=nullptr){
+                                                      bool runnerSwingOnly,bool protectSelectedTarget=false,Id* soloMove=nullptr,Id* observedMove=nullptr,
+                                                      bool verifySelectedTarget=false){
     using Stage=runner_guest_position::Action;
     const auto base=mem::game;
     const auto slotFor=[&]()->std::uintptr_t{
@@ -204,6 +206,11 @@ inline runner_guest_position::Action IndependentAction(std::uintptr_t body,Id id
     const auto identity=guest_combat::Identify(body);
     if(!slot||!id||identity.id!=id||identity.handle.generation!=generation||!identity.Matches(body)||
        !tw_player_paired::detail::Resolve(slot,action))return Stage::Unreadable;
+    std::optional<tw_player_paired::detail::Observation> soloRows;
+    const auto registered=[&]{
+        tw_player_paired::detail::Observation seed{};seed.action=action;
+        return tw_player_paired::detail::ObserveRows(base,body,seed,true);
+    };
     if(action.live){
         std::uintptr_t def{};Id name{};
         if(!mem::Read(action.live+0xe90,def)||!def||!mem::Read(def,name)||!name)return Stage::Unreadable;
@@ -212,8 +219,14 @@ inline runner_guest_position::Action IndependentAction(std::uintptr_t body,Id id
             *soloMove=name;
             std::array<mem::Handle,2> roles{};
             if(!mem::Read(action.live+0x1108,roles))return Stage::Unreadable;
-            for(const auto& role:roles)
-                if(role.slot&&!vr::SameHandle(role,identity.handle))return Stage::Engaged;
+            for(const auto& role:roles){
+                if(!role.slot||vr::SameHandle(role,identity.handle))continue;
+                if(!verifySelectedTarget)return Stage::Engaged;
+                soloRows=registered();
+                if(!bystander::OnlyRegisteredClicker(*soloRows,{body,id,identity.handle.slot,generation}))
+                    return Stage::Engaged;
+                break;
+            }
         }
         if(runnerSwingOnly&&!runner_guest_position::SoloSwing(name))return Stage::Engaged;
     }
@@ -234,14 +247,14 @@ inline runner_guest_position::Action IndependentAction(std::uintptr_t body,Id id
         }
     }
     tw_player_paired::detail::Process after{};
-    if(!identity.Matches(body)||slotFor()!=slot||
+    if((soloRows&&registered()!=*soloRows)||!identity.Matches(body)||slotFor()!=slot||
        !tw_player_paired::detail::Resolve(slot,after)||after!=action)return Stage::Unreadable;
     return action.live?Stage::Swing:Stage::Chase;
 }
 inline enemy_motion::RootAction HostRootController(std::uintptr_t body,Id id,std::uint32_t generation){
     using A=runner_guest_position::Action;using R=enemy_motion::RootAuthority;
     Id move{};
-    const auto state=IndependentAction(body,id,generation,false,false,&move);
+    const auto state=IndependentAction(body,id,generation,false,false,&move,nullptr,true);
     if(state==A::Unreadable)return {R::Unreadable,move};
     if(state==A::Engaged)return {R::Participant,move};
     return {state==A::Chase?R::AI:R::Solo,move};

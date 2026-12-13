@@ -1723,6 +1723,7 @@ int main(int argc,char** argv){
         if(argc==3&&std::string_view(argv[1])=="player-traversal"){player_traversal_tests::Run(argv[2]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="human-dodge-target"){signed_dodge_target_tests::Human();signed_dodge_target_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="gunshot-observer-draw"){gunshot_observer_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="clicker-root-membership"){r232_tests::PhysicalClaim();return 0;}
         if(argc==2&&std::string_view(argv[1])=="host-projectile"){
             r35_bullet_tests::Units();r43_bullet_tests::Units();r45_bullet_tests::Units();
             host_projectile_tests::Run();return 0;

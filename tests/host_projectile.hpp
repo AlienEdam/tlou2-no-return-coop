@@ -38,13 +38,14 @@ inline std::uint8_t __fastcall ThrowDispatch(void* attack,void* body){
     Respond(body,attack,nullptr,0,0);
     return 0;
 }
-inline void ChannelRoundTrip(const hits::Event& event,bool upgraded){
+inline void ChannelRoundTrip(const hits::Event& event,bool upgraded,bool host=false){
     const encounter_join::Digest secret{46,2};
-    auto sender=std::make_unique<hits::Channel>();
-    auto receiver=std::make_unique<hits::Channel>();
+    const auto origin=host?hits::Origin::Host:hits::Origin::Guest;
+    auto sender=std::make_unique<hits::Channel>(origin);
+    auto receiver=std::make_unique<hits::Channel>(origin);
     sender->Pair(secret);receiver->Pair(secret);
-    sender->Link(event.scope,false,100,true,false,false,false,true,true,upgraded);
-    receiver->Link(event.scope,true,100,true,false,false,false,true,true,upgraded);
+    sender->Link(event.scope,host,100,true,false,false,false,true,true,upgraded);
+    receiver->Link(event.scope,!host,100,true,false,false,false,true,true,upgraded);
     const auto serial=event.cause==hits::Cause::ThrownImpact?
         sender->QueueThrownImpact(event.scope,event.target,event.impactGeneration,100,event.bullet.contact):
         sender->QueueMeasuredImpact(event.scope,event.target,event.amount,event.bullet,event.health,100);
@@ -52,6 +53,7 @@ inline void ChannelRoundTrip(const hits::Event& event,bool upgraded){
     std::vector<std::uint8_t> packet;
     sender->Flush(101,[&](hits::Bytes bytes){if(!cr::IsWire(bytes))packet.assign(bytes.begin(),bytes.end());});
     Check(!packet.empty()&&hits::IsProjectile(packet)==upgraded,"wire follows peer capability");
+    Check(hits::IsHostWound(packet)==host,"attack and receipt use the physical shooter channel");
     receiver->Receive(packet,102);receiver->Receive(packet,103);
     unsigned applications{};
     receiver->Drain(104,[&](const hits::Event& hit,hits::Progress&){
@@ -137,6 +139,7 @@ inline void Run(){
                 []{return false;},sample)&&responses==1,"changed occurrence refuses the stock call");
             ++throws;
         }
+        if(!shot){ChannelRoundTrip(event,true,true);ChannelRoundTrip(event,false,true);}
         cr::Row row{};row.host=true;row.settled=true;row.settledBullet=shot;
         row.at=row.peerAt=r.received;row.peer.firstFrame=1;row.peer.nativeStun=2;row.peer.window={0x200,6000};
         row.peer.thrownImpact=!shot;row.impactGeneration=shot?0:r.senderGeneration;row.peer.generation=r.senderGeneration;
@@ -148,6 +151,19 @@ inline void Run(){
         row.hostStockProjectile=true;
         cr::ApplyNativeStun(row,initial,r.received,0,free,[&](auto){++requests;});
         Check(requests==1,"host stock response owns the stun before the first press");
+        if(shot){
+            row.local.firstFrame=1;
+            row.local.symbol=row.peer.symbol=416287019957668597ULL;
+            row.local.nativeStun=1;
+            cr::ApplyNativeStun(row,initial,r.received+16,0,free,[&](auto window){
+                Check(window.flags==0x200&&window.milliseconds==5984,"aged physical stun");
+                ++requests;
+            });
+            Check(requests==2,"matching host clip with clear local stun reaches stock request");
+            row.local.nativeStun=2;
+            cr::ApplyNativeStun(row,initial,r.received+16,0,free,[&](auto){++requests;});
+            Check(requests==2,"active stock reaction keeps its own deadline");
+        }
         for(const auto tick:r.presses){
             Check(tick>=r.received&&tick<=r.ended,"physical press belongs to this wound");
             cr::Playback lease{};
@@ -158,6 +174,7 @@ inline void Run(){
         }
     }
     Check(inputs==34&&shots==2&&throws==2,"all 32 clicker presses, two brick presses and unpressed bottle");
+    std::cout<<"PASS r469 cross-seat projectile wounds reconcile missing stun and preserve thrown items\n";
     std::cout<<"PASS r462 host stock projectile reactions for two clicker headshots, brick, bottle and 34 retained presses\n";
 }
 }
