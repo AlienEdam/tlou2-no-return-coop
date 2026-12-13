@@ -356,7 +356,7 @@ template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
         }
     }
     if(enemy_animation::nativeCommands){
-        r97_commands::Refresh(version,now,live.Fresh(now)?r97_commands::Visual(live.host,version,now):r97_commands::Phase{});
+        r97_commands::Refresh(version,now,live.Fresh(now)?r97_commands::Visual(live.host,version,now):r97_commands::Phase{},live.host);
         if(live.Fresh(now)){
             static r97_commands::Record record;const auto us=enemy_animation::Micros();
             const auto phase=r97_commands::Visual(live.host,version,GetTickCount64());

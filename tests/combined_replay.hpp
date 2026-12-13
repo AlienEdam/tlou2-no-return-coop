@@ -8,8 +8,9 @@ inline Id requested{},observed{};
 inline std::int64_t OrdinaryTime(Id,Id){return Last;}
 inline Id MatchedTime(std::uintptr_t,Id,unsigned){return requested;}
 inline Id sourceObserved{},renderFrame{};
-inline void Observe(unsigned,std::uintptr_t,Id,unsigned,std::int64_t time,bool,std::int64_t source){
-    observed=time;sourceObserved=source;
+inline ar::HoldEvidence lastHold{};
+inline void Observe(unsigned,std::uintptr_t,Id,unsigned,std::int64_t time,bool,std::int64_t source,ar::HoldEvidence evidence){
+    observed=time;sourceObserved=source;lastHold=evidence;
 }
 
 inline void StoreClip(World& w,bool human,unsigned seq,Id time,float phase,Id sid,bool extraSlot=false){
@@ -134,8 +135,15 @@ inline void Family(bool human,bool matched,bool stock,Id selected,bool partial,S
                     requested=selected;job.cursor=0;
                     Require(replay() && observed==expected,"reset the baseline job before permit loss");
                 }
+                requested=First-1;job.cursor=0;
+                Require(replay() && lastHold.reason==ar::HoldReason::NoEarlier &&
+                        lastHold.target==requested && !lastHold.before && lastHold.after==1,
+                        "early matched target records the first usable later command");
+                requested=selected;job.cursor=0;
+                Require(replay() && lastHold.reason==ar::HoldReason::None,"fresh job clears hold reason");
                 ar::permission[slot].until=0;job.cursor=0;observed=0;
-                Require(replay()&&observed==expected,"held draw reports the submitted endpoint");
+                Require(replay()&&observed==expected && lastHold.reason==ar::HoldReason::Permit &&
+                        !lastHold.target && !lastHold.after,"expired permit holds before bracket selection");
             }
         }
     }else Require(!job.cursor,"strict miss keeps the original job buffer");

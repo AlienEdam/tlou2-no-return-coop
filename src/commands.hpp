@@ -91,7 +91,7 @@ void SetActors(std::span<const Actor> actors,bool host,std::uint64_t scope,std::
                std::span<const ordinary_animation::Slot> roster={},const char* unavailable=nullptr);
 bool LocalHumanOwner(std::uint64_t scope,std::uint64_t spawner,std::uint16_t ordinal,std::uint64_t now);
 unsigned OrdinaryFrameActors(std::uint64_t scope,std::span<Actor> out);
-void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase={});
+void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase={},bool traceHostRetirement=false);
 bool Take(unsigned slot,std::uint64_t scope,std::uint64_t nowUs,Record& record,const Phase* current=nullptr,
           const enemy_death::Room* transportRoom=nullptr);
 bool Store(std::uint64_t scope,const Record& record,const Phase& phase={});

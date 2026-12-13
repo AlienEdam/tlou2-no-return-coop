@@ -1,5 +1,6 @@
 #pragma once
 #include "animation_refusals.hpp"
+#include "infected_pose_recovery.hpp"
 #include <algorithm>
 #include <array>
 #include <string_view>
@@ -18,6 +19,7 @@ struct Frame {
     const char* writer=nullptr;
     std::array<float,3> finalWrite{};
     Mark stored{},drawn{};
+    infected_pose_recovery::HoldEvidence holdEvidence{};
 };
 struct Entry {
     Key key{};std::array<Frame,4> frames{};
@@ -62,8 +64,10 @@ public:
             e.marks[e.cursor++%e.marks.size()]={guest,peer,gen,mark};f.stored=mark;
         });
     }
-    void Job(Key k,Id frame,Id guest,Id peer,unsigned gen,unsigned seq,Id clock,bool held,Id sourceClock=0){
+    void Job(Key k,Id frame,Id guest,Id peer,unsigned gen,unsigned seq,Id clock,bool held,Id sourceClock=0,
+             infected_pose_recovery::HoldEvidence evidence={}){
         Note(k,frame,guest,peer,gen,[&](Entry& e,Frame& f){
+            f.holdEvidence=held?evidence:infected_pose_recovery::HoldEvidence{};
             ++f.jobs;f.clock=clock;f.sourceClock=sourceClock;f.drawn={seq,0,0};
             if(!seq){++f.stockJobs;return;}
             if(held)++f.heldJobs;else ++f.hostJobs;

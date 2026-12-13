@@ -110,7 +110,9 @@ struct TwinReceiver {
     }
 };
 inline std::array<TwinReceiver,Slots> twinReceivers{};
-using OrdinaryDraw=void(*)(unsigned,std::uintptr_t,std::uint64_t,std::uint32_t,std::int64_t,bool,std::int64_t);
+using HoldEvidence=standalone::infected_pose_recovery::HoldEvidence;
+using HoldReason=standalone::infected_pose_recovery::HoldReason;
+using OrdinaryDraw=void(*)(unsigned,std::uintptr_t,std::uint64_t,std::uint32_t,std::int64_t,bool,std::int64_t,HoldEvidence);
 inline std::atomic<OrdinaryDraw> ordinaryDraw{};
 inline human::Rig JobRig(std::uintptr_t ctx){
     std::uintptr_t skeleton{},hierarchy{};
@@ -503,6 +505,8 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     // r60: hold = draw only the last good list. A lapsed permit for the same bound copy is a stream gap, not a release.
     const bool holdEnabled=enemyHold||(player&&epoch&&replaceNative&&playerHoldLastGood.load(std::memory_order_relaxed));
     bool hold=pinned||(!permitted&&holdEnabled&&sameBinding);
+    HoldEvidence holdEvidence{};
+    if(hold)holdEvidence.reason=pinned?HoldReason::Admission:HoldReason::Permit;
     if(permitted)pf::Set(pf::Permitted);
     if(player&&PlayerScripted(nowMs)){++playerScriptedNative;Note(slot,false);pf::Path(pf::Scripted);return 0;} // r66: its scripted clip plays
     if(!permitted&&!hold){++counters.notPermitted;Note(slot,false);pf::Path(pf::NotPermitted);return 0;}
@@ -538,7 +542,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
                 }
                 cached.busy.store(false,std::memory_order_release);
             }
-            if(!clockReadAt){hold=true;++gap.clockGap;pf::Set(pf::HoldOwnerClock);}
+            if(!clockReadAt){hold=true;holdEvidence.reason=HoldReason::Clock;++gap.clockGap;pf::Set(pf::HoldOwnerClock);}
             else if(rootClock.Presented(nowUs)){++gap.clockCarried;pf::Set(pf::OwnerClockCarried);}
         }
         if((guardedTwin||(twin&&epoch&&receiver.binding.load()==binding&&standalone::host_timing::humanEnabled.load()))&&!hold)if(const auto read=standalone::host_timing::readClock.load(std::memory_order_relaxed))
@@ -547,7 +551,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             T=rootClock.last+static_cast<std::int32_t>(static_cast<std::uint32_t>(matchedTime)-static_cast<std::uint32_t>(rootClock.last));
         else if(!hold&&rootClock.first){
             T=rootClock.Presented(nowUs);
-            if(!T){++counters.stale;if(!enemyHold){Note(slot,false);pf::Path(pf::Stale);return 0;}hold=true;++gap.clockGap;pf::Set(pf::HoldOwnerClock);}
+            if(!T){++counters.stale;if(!enemyHold){Note(slot,false);pf::Path(pf::Stale);return 0;}hold=true;holdEvidence.reason=HoldReason::Clock;++gap.clockGap;pf::Set(pf::HoldOwnerClock);}
         }
     }
     const auto clockFn=playerRootTime.load(std::memory_order_acquire);
@@ -564,7 +568,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     if(!hold){
         if(!TryAcquireSRWLockShared(&humanRxLocks[slot])){
             if(!(holdEnabled&&sameBinding)){pf::Path(pf::ReceiveBusy);return 0;}
-            hold=true;
+            hold=true;holdEvidence.reason=HoldReason::ReceiveBusy;
             if(player){++playerHoldReceiveBusy;pf::Set(pf::HoldReceiveBusy);}
             else ++gap.receiveBusy;
         }else guard.lock=&humanRxLocks[slot];
@@ -573,7 +577,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         const auto body=TwinSkeleton(copyAddress);
         if(guardedTwin&&r.rig&&enemyHold&&(!body||receiver.input.load()==RigInput::WaitingForFresh)){
             if(!body)receiver.Wait();
-            hold=true;
+            hold=true;holdEvidence.reason=HoldReason::RigWaiting;
         }else if(!r.rig||r.rig.skeleton!=body){
             if(r.lastSeq)++twinNativeJobs;
             Note(slot,false);pf::Path(pf::RigRefused);return 0;
@@ -581,7 +585,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     }
     if(!hold&&epoch&&(r.epoch!=epoch||!r.rig)){
         if(!(holdEnabled&&sameBinding)){Note(slot,false);pf::Path(pf::QueueReset);return 0;}
-        hold=true;
+        hold=true;holdEvidence.reason=HoldReason::QueueReset;
         if(player){++playerHoldQueueReset;pf::Set(pf::HoldQueueReset);}
     }
     // r60: the lambdas below read this rig, not the queue's, so a hold can run without the receive lock.
@@ -954,7 +958,8 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             if(mix==Mix::Recover)evidence.fallbacks|=standalone::human_layers::Recovery;
             if(blend.newer.sequence)layerTrace->expected={}; // The two endpoint weights belong to the composed job.
         }
-        if(guardedTwin||(humanCopy&&matchedTime)){if(const auto note=ordinaryDraw.load())note(slot,copyAddress,binding,pick.sequence,shownTime,hold||mix==Mix::Hold,displayTime);}
+        if(guardedTwin||(humanCopy&&matchedTime)){if(const auto note=ordinaryDraw.load())note(slot,copyAddress,binding,pick.sequence,shownTime,hold||mix==Mix::Hold,displayTime,
+            mix==Mix::Hold&&!hold?HoldEvidence{HoldReason::GapPose}:holdEvidence);}
         ++counters.frames;if(epoch)++humanFrames;drawnAt[slot].store(nowMs,std::memory_order_relaxed);Note(slot,true);
         if(epoch)humanDrawEpoch[slot].store(epoch,std::memory_order_release);
         if(player&&pick.receipt&&!continuing&&mix!=Mix::Recover&&mix!=Mix::Hold){drawResource.store(skel,std::memory_order_relaxed);drawBoot.store(pick.spawner,std::memory_order_relaxed);drawJobAt.store(nowMs,std::memory_order_relaxed);
@@ -977,7 +982,8 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     // r57 Twelve Weeks hold-last-good (anim-hooks.cpp, ND's underrun rule): when the newest list cannot be drawn, re-draw the
     // last cleanly drawn one for at most PlayerHoldMs (their kAnimStaleMs) instead of a one-frame switch to the copy's own
     // animation; older than that, the copy's own CreateAnimCmds runs.
-    const auto fail=[&]()->std::uintptr_t{
+    const auto fail=[&](HoldReason why)->std::uintptr_t{
+        holdEvidence.reason=why;
         if(layerTrace){layerTrace->result.fallback=true;layerTrace->result.fallbacks|=standalone::human_layers::NativeRetry;}
         pf::Set(pf::FailCalled);if(revoked)pf::Set(pf::Revoked);
         if(revoked||(!enemyHold&&(!player||!playerHoldLastGood.load(std::memory_order_relaxed)))){Note(slot,false);return 0;}
@@ -1028,7 +1034,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         }else Note(slot,false);
         return answer;
     };
-    if(hold){pf::Set(pf::Hold);pf::Path(pf::HoldDraw);return fail();}
+    if(hold){pf::Set(pf::Hold);pf::Path(pf::HoldDraw);return fail(holdEvidence.reason);}
     if(player&&ownerTime&&r.next){const auto anchor=r.e[(r.next-1)%Ring].t;
         T=anchor+static_cast<std::int32_t>(static_cast<std::uint32_t>(ownerTime)-static_cast<std::uint32_t>(anchor));pf::Set(pf::OwnerTimeUsed);}
     std::array<Meta,Ring> m{};int newest=-1,before=-1,after=-1,older=-1;
@@ -1048,10 +1054,15 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         for(unsigned k=0;k<4;++k)d->c[k]=pick[k]<0?INT32_MIN:pf::Clamp32(m[pick[k]].t-T);
         d->d[0]=before<0?0:r.e[before].sequence;d->d[1]=after<0?0:r.e[after].sequence;d->e[0]=kept;
     }
+    if(guardedTwin){
+        holdEvidence.target=static_cast<unsigned>(T);
+        if(before>=0)holdEvidence.before=r.e[before].sequence;
+        if(after>=0)holdEvidence.after=r.e[after].sequence;
+    }
     if(layerTrace&&before>=0)layerTrace->result.requested=r.e[before].sequence;
-    if(newest<0){++counters.empty;pf::Path(pf::Empty);return fail();}
+    if(newest<0){++counters.empty;pf::Path(pf::Empty);return fail(HoldReason::Empty);}
     const auto ageTime=rootClock.first?(std::max)(T,rootClock.Target(nowUs)):T;
-    if((rootClock.first&&before<0)||(epoch&&(before<0||ageTime-m[before].t>human::MaxHoldUs))){++counters.stale;pf::Path(pf::Stale);return fail();}
+    if((rootClock.first&&before<0)||(epoch&&(before<0||ageTime-m[before].t>human::MaxHoldUs))){++counters.stale;pf::Path(pf::Stale);return fail(before<0?HoldReason::NoEarlier:HoldReason::Stale);}
     if(before>=0)for(unsigned i=0;i<Ring;++i)if(m[i].n&&m[i].t<m[before].t&&(older<0||m[i].t>m[older].t))older=static_cast<int>(i);
     int chosen=before;
     sourceEvidence=before>=0?m[before].t:0;
@@ -1067,7 +1078,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         }}
         const auto late=visualTime-m[before].t,span=m[before].t-m[older].t;
         const auto received=r.e[before].receivedUs;
-        if(late>0&&received&&nowUs>=received&&nowUs-received>250000){pf::Path(pf::Stale);return fail();}
+        if(late>0&&received&&nowUs>=received&&nowUs-received>250000){pf::Path(pf::Stale);return fail(before<0?HoldReason::NoEarlier:HoldReason::Stale);}
         if(late>0&&CopyEntry(r.e[older],m[older],a)&&CopyEntry(r.e[before],m[before],b)){
             nr_pose_snap::Access gapPose;
             const bool canBlend=gapPose.Lock(slot,copyAddress,skel,hier,binding,nr_pose_snap::stats[player?0:epoch?2:1],snapshotLook);
@@ -1098,7 +1109,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
                 const auto* keys=access.node->key;
                 index=keys[0].sequence&&(!keys[1].sequence||keys[1].time<keys[0].time)?1:0;
             }
-            if(!CopyEntry(entry,m[before],scratch.pre)){pf::Path(pf::Torn);return fail();}
+            if(!CopyEntry(entry,m[before],scratch.pre)){pf::Path(pf::Torn);return fail(HoldReason::Torn);}
             unsigned len{};
             if(capture){
                 std::memcpy(out,scratch.pre,size*4ull);len=resolve(out,size,false);
@@ -1117,14 +1128,14 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
                     if(auto* d=pf::draw){d->e[1]=static_cast<std::uint8_t>(capture?5:4);d->e[2]=static_cast<std::uint8_t>(capture);}
                     return drawn;
                 }
-                if(revoked)return fail();
+                if(revoked)return fail(HoldReason::Submit);
             }
         }
     }
     // A long outage is not a slow transition. Resume the later sample when the position clock reaches it.
     if(enemyHold&&before>=0&&after>=0&&m[after].t-m[before].t>HoldUs)after=-1;
     if(before>=0&&after>=0){
-        if(!CopyEntry(r.e[before],m[before],a)||!CopyEntry(r.e[after],m[after],b)){++counters.torn;pf::Path(pf::Torn);return fail();}
+        if(!CopyEntry(r.e[before],m[before],a)||!CopyEntry(r.e[after],m[after],b)){++counters.torn;pf::Path(pf::Torn);return fail(HoldReason::Torn);}
         const float t=static_cast<float>(T-m[before].t)/static_cast<float>((std::max<std::int64_t>)(1,m[after].t-m[before].t));
         if(auto* d=pf::draw)d->alpha=t;
         // Blend evaluated local poses, even when the host changes its layers or action serial.
@@ -1160,7 +1171,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             out[0]=MakeCmd(nr_census::OpHeader,2);out[1]=2;
             if(player||enemyHold){
                 if(left==before)std::memcpy(scratch.pre,a,m[left].n*4ull);
-                else if(!CopyEntry(r.e[left],m[left],scratch.pre)){pf::Path(pf::Torn);return fail();}
+                else if(!CopyEntry(r.e[left],m[left],scratch.pre)){pf::Path(pf::Torn);return fail(HoldReason::Torn);}
             }
             for(unsigned ep=0;ep<2;++ep){
                 if(!missing[ep])continue;
@@ -1199,18 +1210,18 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
                     counts.captures+=captured;if(!captured)++counts.cachedDraws;
                     if(ready[1])++counts.blends;else ++counts.single;return drawn;
                 }
-                pf::Path(pf::SnapSubmitFailed);return fail();
+                pf::Path(pf::SnapSubmitFailed);return fail(HoldReason::Submit);
             }
             // A missing local asset may leave an input partially resolved. Re-copy both portable lists for fallback.
             if(auto* d=pf::draw)d->e[1]|=32; // r61: snapshot incomplete, the portable lists are drawn instead
-            if(!CopyEntry(r.e[before],m[before],a)||!CopyEntry(r.e[after],m[after],b)){pf::Path(pf::Torn);return fail();}
+            if(!CopyEntry(r.e[before],m[before],a)||!CopyEntry(r.e[after],m[after],b)){pf::Path(pf::Torn);return fail(HoldReason::Torn);}
         }
         if((!player||r.e[before].action==r.e[after].action)&&SameShape(a,m[before].n,b,m[after].n)){Lerp(a,b,m[after].n,t,out);n=m[after].n;++counters.interpolated;pf::Path(pf::Interpolated);}
         else{const bool keepEarlier=!player||r.e[before].action!=r.e[after].action;
             chosen=keepEarlier||t<0.5f?before:after;const auto& pick=m[chosen];displayTime=pick.t;std::memcpy(out,chosen==before?a:b,pick.n*4ull);n=pick.n;++counters.shapeSwitch;pf::Path(pf::ShapeSwitch);}
     }else if(before>=0){
-        if(ageTime-m[before].t>HoldUs){++counters.stale;pf::Path(pf::StaleHoldUs);return fail();}
-        if(!CopyEntry(r.e[before],m[before],b)){++counters.torn;pf::Path(pf::Torn);return fail();}n=m[before].n;
+        if(ageTime-m[before].t>HoldUs){++counters.stale;pf::Path(pf::StaleHoldUs);return fail(HoldReason::Stale);}
+        if(!CopyEntry(r.e[before],m[before],b)){++counters.torn;pf::Path(pf::Torn);return fail(HoldReason::Torn);}n=m[before].n;
         if(!matchedTime&&!(replaceNative&&(player||enemyHold))&&older>=0&&CopyEntry(r.e[older],m[older],a)){
             const auto span=m[before].t-m[older].t,late=(rootClock.first?T:ageTime)-m[before].t;
             if(player&&r.e[older].action==r.e[before].action&&SameShape(a,m[older].n,b,n)){
@@ -1221,13 +1232,13 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         }else{displayTime=m[before].t;std::memcpy(out,b,n*4ull);++counters.held;pf::Path(pf::Held);}
     }else{ // the playback time is before every list kept: the oldest one
         int oldest=-1;for(unsigned i=0;i<Ring;++i)if(m[i].n&&(oldest<0||m[i].t<m[oldest].t))oldest=static_cast<int>(i);
-        if(oldest<0||!CopyEntry(r.e[oldest],m[oldest],out)){++counters.torn;pf::Path(pf::Torn);return fail();}n=m[oldest].n;chosen=oldest;++counters.early;pf::Path(pf::Early);
+        if(oldest<0||!CopyEntry(r.e[oldest],m[oldest],out)){++counters.torn;pf::Path(pf::Torn);return fail(HoldReason::Torn);}n=m[oldest].n;chosen=oldest;++counters.early;pf::Path(pf::Early);
     }
     // Keep the human queue read lock through commit so a newer native marker wins.
     if(after>=0&&before>=0&&displayTime>m[before].t)sourceEvidence=m[after].t;
     Pick pick{};if(chosen>=0)pick={r.e[chosen].sequence,r.e[chosen].action,r.spawner,true};
     const auto answer=commit(out,n,pick,false);
-    return answer?answer:fail();
+    return answer?answer:fail(HoldReason::Commit);
 }
 inline void Configure(std::uintptr_t gameBase,bool enabled,bool withHumans,unsigned hz){
     standalone::human_clip::Configure(gameBase);

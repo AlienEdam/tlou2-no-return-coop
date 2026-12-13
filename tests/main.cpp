@@ -1,5 +1,6 @@
 #define NR_HUMAN_MELEE_TIMING
 #include <winsock2.h>
+#include "../src/commands.hpp"
 #include "camera_fault_sample.hpp"
 #include "../src/enemy_motion_journal.hpp"
 #include "ground_probe_origin.hpp"
@@ -39,12 +40,35 @@ static void TestEnemyCommandTrace(){
     journal.Record(sent);journal.Record(received);
     std::string failed,saved,next;
     writer->Drain([&](const auto& data){failed=data;return false;});
+    poll.slot=4;poll.previousBank=10;
     journal.Record(poll);
+    auto retired=poll;retired.stage=standalone::enemy_command_trace::Stage::Retired;
+    retired.retirement=Retirement::IdentityChanged;retired.changedFields=1024;
+    journal.Record(retired);
     writer->Drain([&](const auto& data){saved=data;return true;});
     writer->Drain([&](const auto& data){next=data;return true;});
     Check(failed==saved&&saved.find("[1,2,3,4,55,6,0,8000,42,7800,120],[1,2,3,4,55,6,1,1500,42,7800,120]")!=std::string::npos,
           "independent clocks, stamp identity and durable retry");
-    Check(next.find("77,12,12,5,31,4]")!=std::string::npos,"sender diagnostic survives pending write");
+    Check(next.find("77,12,12,5,31,4,4,10]")!=std::string::npos,"sender diagnostic survives pending write");
+    Check(next.find("55,6,4,8000,42,7800,120,77,4,4,1024]")!=std::string::npos,
+          "old binding records the slot and identity fields that changed");
+    namespace cmd=standalone::r97_commands;
+    cmd::Actor actor{};
+    actor.key={501,55,6};actor.actor=0x12000;actor.id=11;actor.peerId=12;
+    actor.look=13;actor.generation=2;actor.room={1,2,3,4,5};
+    const auto submit=[&](std::span<const cmd::Actor> actors,std::uint64_t tick){
+        cmd::SetActors(actors,true,501,tick);
+        cmd::Refresh(501,tick,{},true);
+    };
+    submit(std::span(&actor,1),1000);
+    actor.waitForPeer=true;
+    submit(std::span(&actor,1),1010);
+    submit({},1020);
+    batch.Clear();journal.Take(batch);
+    Check(batch.rows.size()==2 && batch.rows[0].stage==standalone::enemy_command_trace::Stage::Retired &&
+          batch.rows[0].retirement==Retirement::IdentityChanged && batch.rows[0].changedFields==1024 &&
+          batch.rows[1].retirement==Retirement::MissingActor && !batch.rows[1].changedFields &&
+          batch.rows[0].binding!=batch.rows[1].binding,"host refresh names replacement and omission on old binding");
     std::cout<<"PASS animation command trace, overflow, retry and sender gates\n";
 }
 static Body Sample(float x){Body b;b.v={x,2,3,1,0,0,0,1};return b;}
