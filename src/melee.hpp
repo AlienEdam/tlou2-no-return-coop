@@ -340,10 +340,14 @@ inline bool ValidPlayerAction(const Move& m){return FreeSwing(m)||ValidPlayerDod
 enum class Stream {PlayerDodges};
 enum class PlayerCatalogue {Paired,IncludeFreeSwings,IncludeInfectedFrames,IncludeWindupFrames,IncludeKnifeFinishHealth,IncludeContactFrames,IncludeDodgeFrames,IncludeBackHeadStab,IncludeDodgeCounterFrames,IncludeDebitFinishers,IncludeNativePairs,IncludeInfectedLead,IncludeBodyPlacement,IncludeAssaultDirector,IncludeAssaultMembers,IncludeBystanderPair,IncludeBystanderTicket,IncludeWaveTest,IncludeHostReaction,IncludeGrabRoots,IncludePlayerLayer,IncludeTerminalRoles,IncludeRescueFamilies,IncludeRescueReadiness,IncludeEscapeRoots};
 inline bool DodgeCounterStage(const Move& m){return m.name==DodgeBackCounter&&m.phase.index!=0;}
+inline bool PlayerLedContactPair(const Move& m){
+    return m.witnessedPair&&m.performers&&m.performers->player.role==0&&
+           m.performers->infected.move==m.name&&ValidPerformers(*m.performers,m.name);
+}
 inline bool ValidContactFrames(const Move& m){
     const bool pairedCounter=DodgeCounterStage(m)&&ValidPlayerDodge(m)&&!m.startFrame;
     return m.contactFrames&&m.spawner&&m.hostId&&m.guestId&&(m.witnessedPair||pairedCounter)&&!m.ended&&!m.npcAttacks&&!m.partnerTarget&&
-           !m.windupFrames&&PlayerMeleeName(m.name)&&!infected_melee_frame::KnifeWindup(m.name)&&
+           !m.windupFrames&&(PlayerMeleeName(m.name)||PlayerLedContactPair(m))&&!infected_melee_frame::KnifeWindup(m.name)&&
            (!EnemyDirectedDodge(m.name)||(!m.phase.index&&!m.phase.root&&!m.phase.previous&&!m.precedingSwing&&!m.startFrame))&&
            nr_enemy::Valid(m.contactFrames->primary)&&nr_enemy::Valid(m.contactFrames->secondary);
 }
@@ -481,8 +485,8 @@ class Messages {
     // Independent of the cumulative catalogue. Concurrent features may negotiate separately.
     static constexpr unsigned RescueCapability=0x73,RescueFamiliesCapability=0x74,RescueReadinessCapability=0x75,ChainPlacementCapability=0xa9,LethalContactCapability=0xb6,EscapeRootsCapability=0xb7,ReferenceRequest=0xb8,TerminalFinisherCapability=0xb9,NpcLaunchCapability=0xba,HitVisualCapability=0xbb,HostRescueCapability=0xbc,HitCandidateCapability=0xbd;
     static constexpr unsigned GuestHoldCapability=0xd9, RescueApproachCapability=0xd8, EngagementCapability=0xc2;
-    static constexpr unsigned StagePriorityCapability=0xda;
-    bool peerEngagement_{},peerStagePriority_{};
+    static constexpr unsigned StagePriorityCapability=0xda,PairedContactCapability=0xe5;
+    bool peerEngagement_{},peerStagePriority_{},peerPairedContact_{};
     bool peerLethalContact_{},peerTerminalFinisher_{},peerNpcLaunch_{},peerHitVisuals_{},peerHitCandidates_{};
     bool peerWantsReference_{};
     bool advertisedChainPlacement_{},peerChainPlacement_{},advertisedEscapeRoots_{},peerEscapeRoots_{};
@@ -521,7 +525,7 @@ class Messages {
             advertisedHostReaction_=advertisedGrabRoots_=advertisedPlayerLayer_=advertisedTerminalRoles_=false;
             advertisedRescue_=peerRescue_=false;
             advertisedRescueFamilies_=peerRescueFamilies_=false;
-            peerStagePriority_=peerGuestHold_=peerApproachAssist_=peerEngagement_=peerHostRescue_=false;
+            peerPairedContact_=peerStagePriority_=peerGuestHold_=peerApproachAssist_=peerEngagement_=peerHostRescue_=false;
             advertisedRescueReadiness_=peerRescueReadiness_=false;
             peerWantsReference_=advertisedChainPlacement_=peerChainPlacement_=peerLethalContact_=peerTerminalFinisher_=peerNpcLaunch_=peerHitCandidates_=peerHitVisuals_=advertisedEscapeRoots_=peerEscapeRoots_=false;
             offeredHumanMelee_=peerHumanMelee_=peerHumanPairs_=peerHostHumanAttacks_=peerSignedStun_=peerThrownStun_=false;
@@ -624,6 +628,9 @@ public:
     }
     bool SupportsHitVisuals(Id scope){
         std::lock_guard guard(lock_);return hit_visuals::available&&scope&&scope==scope_&&advertisedChainPlacement_&&peerHitVisuals_;
+    }
+    bool SupportsPairedContact(Id scope){
+        std::lock_guard guard(lock_);return playerDodges_&&scope&&scope==scope_&&peerPairedContact_;
     }
     bool SupportsStagePriority(Id scope){
         std::lock_guard guard(lock_);return scope&&scope==scope_&&peerStagePriority_;
@@ -814,7 +821,7 @@ public:
                     if(!(m.phase.index?peerRunnerStrikeFrames_:peerRunnerOpeningFrames_))m.contactFrames.reset();
                 }
             }else{
-                if(!playerDodges_||!ValidContactFrames(m))return 0;
+                if(!playerDodges_||!ValidContactFrames(m)||(!PlayerMeleeName(m.name)&&!peerPairedContact_))return 0;
                 const auto needed=DodgeCounterStage(m)?DodgeCounterFramesCapability:
                                   EnemyDirectedDodge(m.name)?DodgeFramesCapability:ContactFramesCapability;
                 if(peerCapability_<needed)m.contactFrames.reset();
@@ -1033,6 +1040,7 @@ public:
                 if(hit_visuals::available){emit(HitVisualCapability,capability);emit(HitCandidateCapability,capability);}
                 if constexpr(catalogue>=PlayerCatalogue::IncludeEscapeRoots){
                     emit(StagePriorityCapability,capability);
+                    emit(PairedContactCapability,capability);
                     if(engaged::enabled)emit(EngagementCapability,capability);
                     emit(EscapeRootsCapability,capability);
                     emit(GuestHoldCapability,capability);
@@ -1146,6 +1154,7 @@ public:
         const bool referenceRequest=playerDodges_&&receipt==ReferenceRequest;
         const bool escapeCapability=playerDodges_&&receipt==EscapeRootsCapability;
             const bool chainCapability=playerDodges_&&receipt==ChainPlacementCapability;
+        const bool pairedContactCapability=playerDodges_&&receipt==PairedContactCapability;
         const bool priorityCapability=playerDodges_&&receipt==StagePriorityCapability;
         const bool engagementCapability=playerDodges_&&receipt==EngagementCapability;
         const bool candidateCapability=playerDodges_&&receipt==HitCandidateCapability;
@@ -1153,7 +1162,7 @@ public:
         const bool launchCapability=playerDodges_&&receipt==NpcLaunchCapability;
         const bool terminalCapability=playerDodges_&&receipt==TerminalFinisherCapability;
         const bool lethalCapability=playerDodges_&&receipt==LethalContactCapability;
-        if((receipt>lastSupported&&!priorityCapability&&!engagementCapability&&!rescueCapability&&!rescueFamilies&&!approachAssist&&!guestHold&&!hostRescue&&!rescueReadiness&&!chainCapability&&!lethalCapability&&!terminalCapability&&!visualCapability&&!candidateCapability&&!launchCapability&&!escapeCapability&&!referenceRequest)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
+        if((receipt>lastSupported&&!pairedContactCapability&&!priorityCapability&&!engagementCapability&&!rescueCapability&&!rescueFamilies&&!approachAssist&&!guestHold&&!hostRescue&&!rescueReadiness&&!chainCapability&&!lethalCapability&&!terminalCapability&&!visualCapability&&!candidateCapability&&!launchCapability&&!escapeCapability&&!referenceRequest)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
         std::optional<Id> nativeAge;
         Move m;m.serial=r.Get(8);if(!m.serial)return true;
         if(!receipt){m.spawner=r.Get(8);m.ordinal=static_cast<std::uint16_t>(r.Get(2));const auto npc=r.Get(1);
@@ -1292,6 +1301,7 @@ public:
                 if(referenceRequest){peerWantsReference_=true;return true;}
                 if(escapeCapability){peerEscapeRoots_=true;return true;}
                 if(chainCapability){peerChainPlacement_=true;return true;}
+                if(pairedContactCapability){peerPairedContact_=true;return true;}
                 if(priorityCapability){peerStagePriority_=true;return true;}
                 if(engagementCapability){peerEngagement_=true;return true;}
                 if(candidateCapability){peerHitCandidates_=true;return true;}
@@ -1333,6 +1343,7 @@ public:
             return true;
         }
         if(receipt){if(!outgoing_.empty()&&outgoing_.front().move.serial==m.serial){if(playerDodges_||victimRoots_)melee_trace::Control(melee_trace::BracketAck,playerDodges_?1:0,m.serial,scope,link.host);TraceStage(outgoing_.front().move,now,"acknowledged");outgoing_.pop_front();++wireAcknowledged;}return true;}
+        if(playerDodges_&&m.contactFrames&&!PlayerMeleeName(m.name)&&(!link.host||!peerPairedContact_))return true;
         if((playerDodges_||victimRoots_)&&m.serial&&tracedReceived_[m.serial%tracedReceived_.size()]!=m.serial){
             tracedReceived_[m.serial%tracedReceived_.size()]=m.serial;
             if(const auto note=host_motion::offered.load())note(scope_,m.spawner,m.ordinal,m.hostId,m.guestId,m.serial,false,m.ended);

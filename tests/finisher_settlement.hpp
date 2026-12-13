@@ -448,6 +448,14 @@ inline void Run(){
         auto ledger=std::make_unique<fp::Ledger>();
         fp::Key life{{7,9,1,1},{12,3,14,15},1,28913};
         fp::Clip role{11,12,13,14,100,2134,22,240,140};
+        standalone::victim_roots::Action replacement{31,13,{65,4,7},23};
+        Check(!role.SameStage(replacement),"an unmeasured original lineage cannot follow a replacement");
+        role.lineage=replacement.lineage;
+        Check(role.SameStage(replacement),"a replacement can retain the same named signed stage");
+        ++replacement.lineage.step;
+        Check(!role.SameStage(replacement),"a later attack in the same chain cannot settle this death");
+        --replacement.lineage.step;++replacement.name;
+        Check(!role.SameStage(replacement),"a different move cannot settle this death");
         ledger->Started(life,3,5,13,role);
         auto entry=ledger->Playing(life,5),stale=entry;
         Check(ledger->RelocatedClip(entry,150,250)&&entry.clip.component==250&&entry.clip.body==150&&

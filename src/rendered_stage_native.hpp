@@ -918,7 +918,10 @@ inline void HoldDrawnPose(Id actor,mem::Handle handle,Id rig,Id frame,Id now,pla
     if(locals.Restore(layout,reinterpret_cast<Getter>(mem::game+retail::worldJoint))){
         partner_blend::heldSourceFrame=sourceFrame;partner_blend::heldFrame=frame;
         partner_blend::heldGeneration=handle.generation;++partner_blend::heldDraws;
-        partner_blend::NoteHold(frame,sourceFrame,handle.generation,false);
+        const auto watch=player_draw::DrawWatch(1,now);
+        const bool currentWatch=watch.scope==enemies::scopeVersion.load()&&now<=watch.through;
+        partner_blend::NoteHold(frame,sourceFrame,handle.generation,false,now,currentWatch?watch:player_draw::Watch{});
+        partner_blend::trace.KeepHeldGraph(frame,sourceFrame,handle.generation);
     }
 }
 inline void PlayerDraw(std::uintptr_t actor,bool physical,Id now){
