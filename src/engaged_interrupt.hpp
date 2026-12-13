@@ -16,7 +16,7 @@ inline std::atomic<bool> enabled{true};
 struct Window {
     Target target{};
     Id through{};
-    bool ownerHost{},hold{},terminal{};
+    bool ownerHost{},hold{},terminal{},priority{};
     bool operator==(const Window&)const=default;
 };
 inline constexpr unsigned Capacity=16;
@@ -80,7 +80,7 @@ struct Counts {
 };
 inline Counts counts;
 inline bool Suppress(const Window& w,bool attackerHost,Input input,bool lethal,Counts& trace=counts){
-    if(!enabled||!w.target||w.ownerHost==attackerHost)return false;
+    if((!enabled&&!w.priority)||!w.target||w.ownerHost==attackerHost)return false;
     if(lethal){++trace.lethal;return false;}
     ++trace.suppressed[static_cast<unsigned>(input)][attackerHost];return true;
 }

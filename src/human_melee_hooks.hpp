@@ -117,7 +117,13 @@ template<class Move> inline void Sign(const Move& m,Id allocation,Id actor,unsig
     seen->wire=Signature(m,channel,seen->host);if(c&&c->row.call==seen->call)c->row.wire=seen->wire;
     seen->result=allocation;seen->event=Event::Signed;Emit(*seen);
 }
-template<class Stock> inline std::uintptr_t Constructor(void* args,Stock stock,const Wire& signedStage={}){
+inline void (*actionBirth)(void*,std::uintptr_t){};
+template<class Stock> inline std::uintptr_t Constructor(void* args,Stock original,const Wire& signedStage={}){
+    const auto stock=[&](void* descriptor){
+        const auto result=original(descriptor);
+        if(result&&actionBirth){const auto saved=GetLastError();actionBirth(descriptor,result);SetLastError(saved);}
+        return result;
+    };
     if(!enabled.load(std::memory_order_relaxed)||!selections.load(std::memory_order_relaxed))return stock(args);
     const auto saved=GetLastError();
     auto* c=Current();

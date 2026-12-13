@@ -19,6 +19,18 @@
 
 namespace standalone::victim_roots {
 namespace mem=native_join::native;
+inline void RecordContestBirth(void* descriptor,std::uintptr_t result){
+    const auto scope=stage_priority::decisions.activeScope.load(std::memory_order_relaxed);
+    if(!scope||!descriptor)return;
+    std::array<mem::Handle,2> roles{};unsigned generation{};
+    if(!mem::Read(reinterpret_cast<std::uintptr_t>(descriptor)+8,roles))return;
+    const bool host=stage_priority::decisions.hostScope.load()==scope;
+    const auto physical=mem::Seat(0);
+    const auto& role=roles[host?1:0];
+    if(!physical.slot||role.slot!=physical.slot||role.generation!=physical.generation||!roles[host?0:1].slot||
+       !mem::Read(result+0x94,generation))return;
+    stage_priority::births.Note(scope,result,generation,GetTickCount64());
+}
 inline bool RoleClip(std::uintptr_t def,unsigned role,std::uint64_t& clip){
     std::uintptr_t track{};
     return def&&role<2&&mem::Read(def+0x68+role*8,track)&&track&&mem::Read(track+0x20,clip)&&clip;
@@ -134,6 +146,7 @@ struct Owner {
     StrikeWatch strikeWatch{};
     Id strikeBegan{}; // Diagnostic timestamp for the signed strike that can produce a contact.
     Id soloClip{};
+    Id actionStart{};
 };
 inline std::mutex sourcesLock;
 inline std::array<Owner,Slots> sources{};
@@ -257,7 +270,7 @@ inline std::uintptr_t ObserveContact(void* args,const Descriptor& d,const Pair& 
         if(!melee::victimRoots.SupportsRunnerContacts(scope,&next)){note("signed contact variant not negotiated");return;}
         const bool queued=PublishOwnedSwing(link,scope,now,next,p)!=0;
         note(queued?"published":"publication queue refused contact");
-        owner.action=witness.follow;owner.move=next;owner.last=queued?now:0;
+        owner.actionStart=now;owner.action=witness.follow;owner.move=next;owner.last=queued?now:0;
         history.Note(next,link.host?"host-owner-phase":"guest-phase",link,0,"runner contact and victim reaction confirmed",
                      witness.reaction.name,{}, {},nullptr,queued);
     };
@@ -583,7 +596,7 @@ inline std::uintptr_t Selected(void* args,bool continuation){
             if(melee::StalkerTellInPhase(move)&&!melee::victimRoots.CanPublishStalkerStage(version,move))return;
             // A full queue can retry the observed phase on the next script poll.
             const auto queued=PublishOwnedSwing(link,version,committedAt,move,pair);
-            row.action=accepted;row.move=move;row.last=queued?committedAt:0;
+            row.action=accepted;row.move=move;row.last=queued?committedAt:0;row.actionStart=committedAt;
             if(ContactStrikeStage(move))row.strikeBegan=committedAt;
             NoteAcceptedStage(move,link.host?"host-owner-phase":"guest-phase",link,pair,0,version,accepted,
                               advanced?nullptr:"native windup sequence verified at strike selection");return;
@@ -751,6 +764,7 @@ struct Replay {
     const Move* idleSignedFirstStrike{};
     bool unavailableBeforeSearch{};
     swing_search::Sample* searchSample{};
+    bool physicalWait{};
 };
 inline r21_enemy_evaluation::FiberValues<Replay> expected;
 inline bool ConfirmedContactReplay(const Replay& request){
@@ -1033,12 +1047,20 @@ inline std::uintptr_t __fastcall FromScript(void* args){
     if(own)rescue->accepted=result;
     return edge.Result(result);
 }
+inline bool (*ownsLosingPlayerStage)(Id,const Pair&,const stage_priority::Verdict&){};
 inline bool MirrorIsFree(void* context,const Pair& p){
     enemies::Game game{context};
     const auto local=guest_combat::Identify(mem::Player(0));
     const auto npc=melee_query::Read(game,p.attacker.id);
     const auto player=melee_query::Read(game,local.id);
-    return MayMirrorAttack(npc,player,p.attacker.id,local.id,p.defender.id);
+    if(MayMirrorAttack(npc,player,p.attacker.id,local.id,p.defender.id))return true;
+    const auto* r=expected.Any()?expected.Current():nullptr;
+    if(!r||r->link.host||r->move.ended||r->pair!=p||!ownsLosingPlayerStage||!npc.valid||!player.valid||
+       player.attacker!=local.id||player.defender!=p.attacker.id||
+       (npc.move&&(npc.attacker!=local.id||npc.defender!=p.attacker.id)))return false;
+    const auto verdict=stage_priority::decisions.Find(r->scope,false,p.attacker.id,GetTickCount64()).verdict;
+    return verdict.winner()==stage_priority::Winner::Enemy&&verdict.enemyEpisode==r->move.episode&&
+        verdict.enemyMove==r->move.name&&ownsLosingPlayerStage(r->scope,p,verdict);
 }
 // Read the roles of the current native allocation. An unbound defender is
 // permitted only on the existing victim-owned occurrence and never proves a hit.
@@ -1162,7 +1184,7 @@ inline void SearchAgainstDefender(Replay& r){
     if(r.searchSample)r.searchSample->gate="defender position unavailable";
     if(!melee::StartFromAttackerFrame(r.move.name,melee::Playback::PartnerDefender)&&!enemies::PlayerPosition(r.pair.defenderBody,position))return;
     if(r.searchSample)r.searchSample->gate="physical fight or ownership unreadable";
-    if(!MirrorIsFree(r.context,r.pair))return;
+    if(!MirrorIsFree(r.context,r.pair)){r.physicalWait=true;return;}
     if(r.searchSample)r.searchSample->gate="native start unavailable";
     bool relative{};
     r.unavailableBeforeSearch=false;
@@ -1438,10 +1460,17 @@ inline void Script(void* context,Id now,bool held){
     if(native_join::practiceProfile||held||!context||!r15_context::OwnsIdleFrame())return;
     const auto link=enemies::CurrentLink();const auto scope=enemies::scopeVersion.load();
     if(!melee::SameRoute(link,scope,now))return;
-    const auto apply=[&](const Move& m,Id seen){
+    const auto apply=[&](const Move& m,Id seen,bool reconsiderPhysical=false){
         host_frame::Timer holdCost(host_frame::Part::Hold,host_frame::current&&melee::StandingGrab(m.name));
         const auto v=enemies::book.TrialView(m.spawner,m.ordinal);
         if(v.slot>=Slots||!SameEnemy(m,v,link.host))return;
+        if(!link.host&&!m.partnerTarget&&!m.ended){
+            const auto verdict=stage_priority::decisions.Find(scope,false,v.key.id,now).verdict;
+            if(verdict.winner()==stage_priority::Winner::Partner&&verdict.enemyEpisode==m.episode&&
+               verdict.enemyMove==m.name&&verdict.target==hits::Target{m.spawner,m.ordinal,m.guestId,m.hostId}){
+                history.Note(m,"guest-copy-preserved-partner",link,0,"host confirmed earlier partner start");return;
+            }
+        }
         const unsigned victimSeat=m.partnerTarget?0:1;
         auto& retired=retiredPatientAttacks[v.slot][victimSeat];
         const bool down=coop_revive_target::active.load()&&
@@ -1591,6 +1620,7 @@ inline void Script(void* context,Id now,bool held){
                 }
             }
             if(!attached)expected.Within(&request,&ReplayOne,&request);
+            if(request.physicalWait&&!request.entered&&!request.result.instance)mirror.physicalWaitSerial=m.serial;
             if(request.repairedDefender)history.Note(m,link.host?"host-copy-defender-restored":"guest-copy-defender-restored",link);
             if(request.reboundRole&&request.result.instance)
                 history.Note(m,link.host?"host-copy-opening-rebound":"guest-copy-opening-rebound",link,0,request.reboundRole);
@@ -1630,7 +1660,7 @@ inline void Script(void* context,Id now,bool held){
             return EndForPair(defender,p.attacker.id,p.defender.id,[&]{
                 return Authority(&request)==melee::Playback::PartnerDefender&&MirrorIsFree(context,p)&&AbortExact(p.attacker,p.attackerBody,current,m.humanVictimClip.has_value());
             });
-        },witnessedLater,now);
+        },witnessedLater,now,reconsiderPhysical);
         if(!m.ended&&melee::StandingGrab(m.name)&&!mirror.closed&&!mirror.grabAttachmentRecorded&&
            mirror.scope==scope&&mirror.episode==m.episode&&mirror.action.instance&&mirror.requestedName==m.name){
             Action attached{};
@@ -1711,10 +1741,16 @@ inline void Script(void* context,Id now,bool held){
         const auto entry=pending;pending={};
         if(entry.room==scope)apply(entry.move,entry.seen);
     }
+    struct PendingPriority {Move move{};Id scope{},seen{},tried{};};
+    static std::array<PendingPriority,Slots> priorityStages{};
     while(melee::victimRoots.Take(scope,now,m,&seen)){
         if(m.partnerTarget){apply(m,seen);continue;}
         const auto view=enemies::book.TrialView(m.spawner,m.ordinal);
         if(view.slot<Slots&&SameEnemy(m,view,link.host)){
+            if(!link.host&&stage_priority::decisions.activeScope.load()==scope){
+                if(m.ended)priorityStages[view.slot]={};
+                else priorityStages[view.slot]={m,scope,seen};
+            }
             PresentSwingOrigin(context,link,scope,seen,m,view);
             contactQueue.Receive(view.slot,m,seen,apply,traceWait);
         }
@@ -1726,6 +1762,28 @@ inline void Script(void* context,Id now,bool held){
         if(pending.Due(scope,now,mirrors[slot])){
             const auto saved=pending;pending.tried=now;
             apply(saved.move,saved.arrival);
+        }
+    }
+    if(!link.host&&stage_priority::decisions.activeScope.load()==scope){
+        for(unsigned slot=0;slot<priorityStages.size();++slot){
+            auto& pending=priorityStages[slot];
+            if(!pending.scope)continue;
+            const auto& move=pending.move;
+            const auto& mirror=mirrors[slot];
+            const bool running=mirror.scope==scope&&!mirror.closed&&mirror.episode==move.episode&&
+                mirror.action.instance&&mirror.action.name==move.name;
+            // A late verdict can release the same still-running action. Starting
+            // an unplayed stage still requires its original playback deadline.
+            if(pending.scope!=scope||(!running&&!signed_stage::InWindow(pending.seen,now))){pending={};continue;}
+            const auto verdict=stage_priority::decisions.Find(scope,false,move.guestId,now).verdict;
+            if(!verdict.wire||pending.tried==verdict.wire||move.episode!=verdict.enemyEpisode||
+               move.name!=verdict.enemyMove||verdict.target!=hits::Target{move.spawner,move.ordinal,move.guestId,move.hostId})continue;
+            if(verdict.winner()==stage_priority::Winner::Partner&&running){
+                auto end=move;end.ended=true;end.contactFrames.reset();apply(end,pending.seen);
+            }else if(verdict.winner()==stage_priority::Winner::Enemy&&!running){
+                apply(move,pending.seen,true);
+            }
+            pending.tried=verdict.wire;
         }
     }
     contactQueue.Drain(scope,now,[&](unsigned slot,const Move& contact,const char*& waiting){

@@ -2,6 +2,7 @@
 #include "finisher_victim_ticket.hpp"
 #include "hit_visual_channel.hpp"
 #include "engaged_interrupt.hpp"
+#include "stage_priority.hpp"
 #include "terminal_tracks.hpp"
 #include "grab.hpp"
 #include "terminal_finisher.hpp"
@@ -94,6 +95,7 @@ struct Move {
     Id humanAttackerClip{};
     // Host-owned victim stages include the authored partner role (zero when absent).
     std::optional<Id> humanVictimClip{};
+    Id nativeStart{}; // Owner-local constructor stamp. Only its age crosses the wire.
     bool operator==(const Move&)const=default;
 };
 // P1 owns the enemies. Only P1 can identify an enemy attack directed at P2 on P1's screen.
@@ -479,7 +481,8 @@ class Messages {
     // Independent of the cumulative catalogue. Concurrent features may negotiate separately.
     static constexpr unsigned RescueCapability=0x73,RescueFamiliesCapability=0x74,RescueReadinessCapability=0x75,ChainPlacementCapability=0xa9,LethalContactCapability=0xb6,EscapeRootsCapability=0xb7,ReferenceRequest=0xb8,TerminalFinisherCapability=0xb9,NpcLaunchCapability=0xba,HitVisualCapability=0xbb,HostRescueCapability=0xbc,HitCandidateCapability=0xbd;
     static constexpr unsigned GuestHoldCapability=0xd9, RescueApproachCapability=0xd8, EngagementCapability=0xc2;
-    bool peerEngagement_{};
+    static constexpr unsigned StagePriorityCapability=0xda;
+    bool peerEngagement_{},peerStagePriority_{};
     bool peerLethalContact_{},peerTerminalFinisher_{},peerNpcLaunch_{},peerHitVisuals_{},peerHitCandidates_{};
     bool peerWantsReference_{};
     bool advertisedChainPlacement_{},peerChainPlacement_{},advertisedEscapeRoots_{},peerEscapeRoots_{};
@@ -518,7 +521,7 @@ class Messages {
             advertisedHostReaction_=advertisedGrabRoots_=advertisedPlayerLayer_=advertisedTerminalRoles_=false;
             advertisedRescue_=peerRescue_=false;
             advertisedRescueFamilies_=peerRescueFamilies_=false;
-            peerGuestHold_=peerApproachAssist_=peerEngagement_=peerHostRescue_=false;
+            peerStagePriority_=peerGuestHold_=peerApproachAssist_=peerEngagement_=peerHostRescue_=false;
             advertisedRescueReadiness_=peerRescueReadiness_=false;
             peerWantsReference_=advertisedChainPlacement_=peerChainPlacement_=peerLethalContact_=peerTerminalFinisher_=peerNpcLaunch_=peerHitCandidates_=peerHitVisuals_=advertisedEscapeRoots_=peerEscapeRoots_=false;
             offeredHumanMelee_=peerHumanMelee_=peerHumanPairs_=peerHostHumanAttacks_=peerSignedStun_=peerThrownStun_=false;
@@ -621,6 +624,9 @@ public:
     }
     bool SupportsHitVisuals(Id scope){
         std::lock_guard guard(lock_);return hit_visuals::available&&scope&&scope==scope_&&advertisedChainPlacement_&&peerHitVisuals_;
+    }
+    bool SupportsStagePriority(Id scope){
+        std::lock_guard guard(lock_);return scope&&scope==scope_&&peerStagePriority_;
     }
     bool SupportsEngagement(Id scope){
         std::lock_guard guard(lock_);return scope&&scope==scope_&&peerEngagement_;
@@ -915,8 +921,9 @@ public:
                                            bool advertiseSwingOrigin=false){
         if(!link.Fresh(now))return;
         if(Phased())rendered_stage::journal.Route(scope,link.hostBoot,link.joinBoot,link.run,link.encounter);
-        Id ack{},age{};Move move{};bool sendCapability=false,peerRunnerTiming=false,localRunnerHits=false;
+        Id ack{},age{};Move move{};bool sendCapability=false,peerRunnerTiming=false,localRunnerHits=false,peerPriority=false;
         {std::lock_guard guard(lock_);if(!Select(scope))return;Expire(outgoing_,now);ack=std::exchange(ack_,0);
+         peerPriority=peerStagePriority_;
          peerRunnerTiming=peerCapability_>=TimingCapability;
          // P1 offers first. P2 confirms only after it has selected local damage.
          localRunnerHits=advertiseLocalRunnerHits&&(link.host||peerCapability_>=LocalRunnerHitsCapability);
@@ -949,7 +956,10 @@ public:
             w.Put(link.hostBoot,8);w.Put(link.joinBoot,8);w.Put(link.run,4);w.Put(link.encounter,4);w.Put(m.serial,8);
             if(!receipt){w.Put(m.spawner,8);w.Put(m.ordinal,2);w.Put(m.npcAttacks,1);w.Put(unsigned(m.partnerTarget)|(unsigned(m.ended)<<1)|(unsigned(m.witnessedPair)<<2)|(unsigned(m.phase.index!=0)<<3)|(unsigned(m.precedingSwing!=0)<<4)|(unsigned(m.startFrame.has_value())<<5)|(unsigned(m.windupFrames.has_value())<<6)|(unsigned(m.contactFrames.has_value())<<7),1);
                 const bool timed=playerDodges_||(victimRoots_&&(ClickerFrenzy(m.name)||(peerRunnerTiming&&TimedRunnerSwing(m))));
-                w.Put(m.hostId,8);w.Put(m.guestId,8);w.Put(m.name,8);w.Put(timed?m.playedMs:m.alignment,8);w.Put(m.episode,8);
+                w.Put(m.hostId,8);w.Put(m.guestId,8);w.Put(m.name,8);
+                const Id nativeAge=peerPriority&&playerDodges_&&!link.host&&!receipt&&m.witnessedPair&&!m.ended&&
+                    m.nativeStart&&m.nativeStart<=now&&now-m.nativeStart<15000?(now-m.nativeStart+1)<<32:0;
+                w.Put(nativeAge|(timed?m.playedMs:m.alignment),8);w.Put(m.episode,8);
                 if(m.humanAttackerClip)w.Put(m.humanAttackerClip,8);
                 if(m.humanVictimClip)w.Put(*m.humanVictimClip,8);
                 if(m.knifeEdge){
@@ -1022,6 +1032,7 @@ public:
                 emit(NpcLaunchCapability,capability);
                 if(hit_visuals::available){emit(HitVisualCapability,capability);emit(HitCandidateCapability,capability);}
                 if constexpr(catalogue>=PlayerCatalogue::IncludeEscapeRoots){
+                    emit(StagePriorityCapability,capability);
                     if(engaged::enabled)emit(EngagementCapability,capability);
                     emit(EscapeRootsCapability,capability);
                     emit(GuestHoldCapability,capability);
@@ -1135,19 +1146,27 @@ public:
         const bool referenceRequest=playerDodges_&&receipt==ReferenceRequest;
         const bool escapeCapability=playerDodges_&&receipt==EscapeRootsCapability;
             const bool chainCapability=playerDodges_&&receipt==ChainPlacementCapability;
+        const bool priorityCapability=playerDodges_&&receipt==StagePriorityCapability;
         const bool engagementCapability=playerDodges_&&receipt==EngagementCapability;
         const bool candidateCapability=playerDodges_&&receipt==HitCandidateCapability;
         const bool visualCapability=playerDodges_&&receipt==HitVisualCapability;
         const bool launchCapability=playerDodges_&&receipt==NpcLaunchCapability;
         const bool terminalCapability=playerDodges_&&receipt==TerminalFinisherCapability;
         const bool lethalCapability=playerDodges_&&receipt==LethalContactCapability;
-        if((receipt>lastSupported&&!engagementCapability&&!rescueCapability&&!rescueFamilies&&!approachAssist&&!guestHold&&!hostRescue&&!rescueReadiness&&!chainCapability&&!lethalCapability&&!terminalCapability&&!visualCapability&&!candidateCapability&&!launchCapability&&!escapeCapability&&!referenceRequest)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
+        if((receipt>lastSupported&&!priorityCapability&&!engagementCapability&&!rescueCapability&&!rescueFamilies&&!approachAssist&&!guestHold&&!hostRescue&&!rescueReadiness&&!chainCapability&&!lethalCapability&&!terminalCapability&&!visualCapability&&!candidateCapability&&!launchCapability&&!escapeCapability&&!referenceRequest)||(!playerDodges_&&age>500)||age>now||(receipt&&age)||r.Get(8)!=link.hostBoot||r.Get(8)!=link.joinBoot||r.Get(4)!=link.run||r.Get(4)!=link.encounter)return true;
+        std::optional<Id> nativeAge;
         Move m;m.serial=r.Get(8);if(!m.serial)return true;
         if(!receipt){m.spawner=r.Get(8);m.ordinal=static_cast<std::uint16_t>(r.Get(2));const auto npc=r.Get(1);
             const auto flags=r.Get(1);
             const Id allowed=playerDodges_?0xffu:victimRoots_?0x8fu:0x07u;
             if(npc>1||(flags&~allowed))return true;
             m.npcAttacks=npc!=0;m.partnerTarget=(flags&1)!=0;m.ended=(flags&2)!=0;m.witnessedPair=(flags&4)!=0;m.hostId=r.Get(8);m.guestId=r.Get(8);m.name=r.Get(8);m.alignment=r.Get(8);m.episode=r.Get(8);
+            if(playerDodges_&&m.alignment>UINT32_MAX){
+                if(!link.host||m.ended||!m.witnessedPair||!SupportsStagePriority(scope))return true;
+                nativeAge=(m.alignment>>32)-1;
+                if(*nativeAge>=15000||*nativeAge>now)return true;
+                m.alignment&=UINT32_MAX;
+            }
             if(human){m.humanAttackerClip=r.Get(8);if(!m.humanAttackerClip)return true;}
             if(hostHuman)m.humanVictimClip=r.Get(8);
             if(knifeEdge){
@@ -1234,7 +1253,6 @@ public:
                 if(!contactSize||!(victimRoots_?(ValidRunnerInputFrames(m)||UsableNpcInputFrames(m)):ValidContactFrames(m)))return true;
             }
             if(playerDodges_){
-                if(m.alignment>UINT32_MAX)return true;
                 if(placement&&(m.ended||!m.witnessedPair||!m.partnerRelative->ValidFor(m.phase.index)))return true;
                 if(placement&&m.partnerRelative->proofOf&&(m.partnerRelative->proofOf<m.episode||m.partnerRelative->proofOf>=m.serial))return true;
                 m.playedMs=static_cast<std::uint32_t>(m.alignment);m.alignment=0;
@@ -1274,6 +1292,7 @@ public:
                 if(referenceRequest){peerWantsReference_=true;return true;}
                 if(escapeCapability){peerEscapeRoots_=true;return true;}
                 if(chainCapability){peerChainPlacement_=true;return true;}
+                if(priorityCapability){peerStagePriority_=true;return true;}
                 if(engagementCapability){peerEngagement_=true;return true;}
                 if(candidateCapability){peerHitCandidates_=true;return true;}
                 if(visualCapability){peerHitVisuals_=true;return true;}
@@ -1362,6 +1381,9 @@ public:
         }
         if(Phased())rendered_stage::journal.Route(scope,link.hostBoot,link.joinBoot,link.run,link.encounter);
         if(playerDodges_||victimRoots_)melee_trace::Control(melee_trace::BracketReceive,playerDodges_?1:0,m.serial,scope,!link.host);
+        if(link.host&&playerDodges_&&peerStagePriority_&&nativeAge&&!m.ended&&m.witnessedPair)
+            stage_priority::decisions.Received(scope,{m.spawner,m.ordinal,m.guestId,m.hostId},m.episode,m.phase.index,m.name,now,*nativeAge,
+                stage_priority::measuredTransitMs.load(std::memory_order_relaxed));
         if(link.host)Engagement(scope,m,false,now-age,now);
         incomingLink_=link;received_=ack_=m.serial;++wireAccepted;
         if(terminalStage.wire){
