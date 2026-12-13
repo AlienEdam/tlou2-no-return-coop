@@ -6,6 +6,21 @@ inline constexpr std::uint64_t TargetFreshMs=440;
 inline bool Fresh(std::uint64_t sampled,std::uint64_t now){
     return sampled&&now>=sampled&&now-sampled<=TargetFreshMs;
 }
+// A local hostile can keep a native target before its peer body binds, or after
+// the peer body dies. Clearing that local threat needs no remote NPC identity.
+template<class View,class Link>
+bool LocalThreat(const View& enemy,const Link& room){
+    return enemy.key&&enemy.key.run==room.run&&enemy.key.encounter==room.encounter&&
+        enemy.alive&&!enemy.killed&&!enemy.friendly;
+}
+template<class Sight,class Current>
+void ClearDownedAwareness(const Sight& sight,unsigned down,Current current){
+    for(unsigned seat=0;seat<2;++seat){
+        if(!(down&(1u<<seat)))continue;
+        const auto entry=sight.Read(seat);
+        if(entry.level>=1&&entry.level<=4&&current())sight.Apply(seat,entry,0,false);
+    }
+}
 template<class Sight> void MaskSight(Sight& sight,bool host,unsigned localMask){
     for(unsigned player=0;player!=2;++player){
         const unsigned seat=host?player:1-player;

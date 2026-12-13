@@ -1269,6 +1269,19 @@ int main(int argc,char** argv){
             r251_patient_hit_tests::Run([&](auto bytes){return signer.Mac(bytes);});
             r251_revive_target_tests::Run();
             r256_patient_target_tests::Run();
+            {
+                using namespace standalone::r15_awareness;
+                SightNote previous{};
+                const nr_enemy::Link room{};
+                const Target target{};
+                const standalone::enemy_awareness::Sight sight{};
+                for(unsigned mask:{0u,1u,1u,2u,0u})
+                    NoteSight(previous,room,target,1,sight,sight,sight,0,0,mask);
+                const auto log=sightHistory.Json();
+                Check(log.find("\"total\":4")!=std::string::npos&&log.find("\"tick\":0,")==std::string::npos&&
+                      log.find("\"localPatientMask\":1")!=std::string::npos&&log.find("\"localPatientMask\":2")!=std::string::npos,
+                      "sight changes retain injury seat and local time without logging duplicate frames");
+            }
             std::puts("PASS r402 downed target and hostile contact checks");return 0;
         }
         if(argc==3&&std::string_view(argv[1])=="stun-native-window-archive"){

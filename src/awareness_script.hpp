@@ -62,6 +62,17 @@ void LocalSpot(enemies::Game& game,const nr_enemy::Link& link,const Eyes& eyes,u
             !(coop_revive_target::Mask(coop_revive_target::CurrentFrame(tick),eyes.owners)&1u)&&r15_audio::SpotAudioReady(room,tick);
     });
 }
+template<class Game,class Sight,class Bound>
+void ClearPatientThreat(Game& game,const Sight& nativeSight,const guest_combat::Actor& npc,
+                        const Eyes& eyes,unsigned down,Bound stillBound){
+    // Drop retained per-target awareness, leaving the other player and other NPC states intact.
+    coop_revive_target::ClearDownedAwareness(nativeSight,down,stillBound);
+    if(r17_perception::CanUseProcessManager(enemies::base)&&stillBound()){
+        r17_perception::NativePreference api{game};
+        if(coop_revive_target::ClearPatientPreference(api,npc,eyes.owners[0],eyes.owners[1],down))
+            ++coop_revive_target::preferencesCleared;
+    }
+}
 inline void Script(void* context,Id now,bool held){
     static std::atomic_flag polling=ATOMIC_FLAG_INIT;
     if(polling.test_and_set(std::memory_order_acquire))return;
@@ -137,9 +148,15 @@ inline void Script(void* context,Id now,bool held){
             if(actualPartner)r21_enemy_evaluation::Forget(index);
         };
         if(!target){
-            if(slots[index].key)forget();
-            if(v.killed||(!v.key&&slots[index].key))slots[index]={};
-            continue;
+            if(slots[index].key){
+                forget();
+                slots[index]={};
+            }
+            if(!coop_revive_target::active.load(std::memory_order_acquire)||
+               !coop_revive_target::LocalThreat(v,link)){
+                coop_revive_target::ReleasePursuit(slots[index].pursuit);
+                continue;
+            }
         }
         if(!readEyes){
             eyes=Eyes::Read();
@@ -163,9 +180,33 @@ inline void Script(void* context,Id now,bool held){
             readEyes=true;
         }
         ++sampled;
-        const auto binding=enemies::Resolve(context,v.key);
+        const auto binding=target?enemies::Resolve(context,v.key):
+            nr_enemy::Adapter(enemies::base,context).IdentityBinding(v.key.id);
         const auto npc=guest_combat::Identify(binding.actor);
         if(!npc.id||npc.id!=v.key.id||npc.handle.generation!=binding.generation||npc.id==eyes.owners[0].id||npc.id==eyes.owners[1].id){forget();++refused;continue;}
+        if(!target){
+            const auto down=coop_revive_target::Mask(coop_revive_target::CurrentFrame(now),eyes.owners);
+            if(!down)continue;
+            enemies::Game localGame{context};
+            const auto current=[&]{
+                const auto local=enemies::book.TrialAt(index);
+                const auto room=enemies::CurrentLink();
+                return room.Same(link)&&room.host==link.host&&room.Fresh(localGame.Tick())&&
+                    enemies::worldActive&&native_join::shared.actorAllowed&&version==enemies::scopeVersion.load()&&
+                    local.key==v.key&&coop_revive_target::LocalThreat(local,room)&&eyes.Live()&&
+                    npc.Matches(binding.actor)&&
+                    coop_revive_target::Mask(coop_revive_target::CurrentFrame(localGame.Tick()),eyes.owners)==down;
+            };
+            if(!current())continue;
+            const coop_revive_target::SeenHostile enemy{npc,binding.actor,version,now,link.run,link.encounter};
+            coop_revive_target::Remember(index,enemy);
+            const enemy_awareness::NativeSight sight{localGame,binding,npc,eyes.owners,
+                reinterpret_cast<enemy_awareness::Lookup>(enemies::base+enemy_awareness::FindRecord.rva)};
+            ClearPatientThreat(localGame,sight,npc,eyes,down,current);
+            // Stock may choose another target. An unpaired copy has no signed redirect.
+            coop_revive_target::FollowPursuit(index,slots[index].pursuit,localGame,enemy,eyes,down,current,[](unsigned){return false;});
+            continue;
+        }
         auto& slot=slots[index];
         if(slot.key!=v.key||slot.peer!=v.peerId||slot.actor!=npc){
             exposure_cue::tracker.Forget(index,now);
@@ -223,18 +264,7 @@ inline void Script(void* context,Id now,bool held){
             r20_awareness::Identity(eyes.owners[0]),r20_awareness::Identity(eyes.owners[1])};
         const enemy_awareness::NativeSight nativeSight{game,binding,npc,eyes.owners,
             reinterpret_cast<enemy_awareness::Lookup>(enemies::base+enemy_awareness::FindRecord.rva)};
-        if(down&&stillBound()){
-            // Drop retained per-target awareness, leaving the other player and other NPC states intact.
-            for(unsigned seat=0;seat<2;++seat)if(down&(1u<<seat)){
-                const auto entry=nativeSight.Read(seat);
-                if(entry.level&&entry.level!=enemy_awareness::Unknown&&stillBound())nativeSight.Apply(seat,entry,0,false);
-            }
-            if(r17_perception::CanUseProcessManager(enemies::base)&&stillBound()){
-                r17_perception::NativePreference api{game};
-                if(coop_revive_target::ClearPatientPreference(api,npc,eyes.owners[0],eyes.owners[1],down))
-                    ++coop_revive_target::preferencesCleared;
-            }
-        }
+        if(down&&stillBound())ClearPatientThreat(game,nativeSight,npc,eyes,down,stillBound);
         if(actualPartner){
             coop_revive_target::FollowPursuit(index,slot.pursuit,game,{npc,binding.actor,version,now,link.run,link.encounter},
                 eyes,down,stillBound,[&](unsigned standing){
@@ -284,7 +314,7 @@ inline void Script(void* context,Id now,bool held){
                     enemy_weapons::journal.Put(link,target,weapon,weapon,now,0,"host-hands");slot.hostWeapon=weapon;
                 }
                 if(ordinary){
-                    NoteSight(slot.sightNote,link,target,revision,sight,sight,sight);
+                    NoteSight(slot.sightNote,link,target,revision,sight,sight,sight,0,0,down);
                     LocalSpot(game,link,eyes,index,now,now+r20_awareness::LifetimeMs,revision,engaged,sight,down,stillBound);
                 }
             }
@@ -326,7 +356,7 @@ inline void Script(void* context,Id now,bool held){
                     auto sight=state->sight;coop_revive_target::MaskSight(sight,false,down);
                     const auto update=enemy_awareness::Mirror(nativeSight,slot.mirror,state->origin,state->expiresAt,now,sight,targetPlayer,current);
                     if(current()){
-                        NoteSight(slot.sightNote,link,target,state->sightRevision,sight,update.before,update.after,update.sent.raises,update.sent.calms);
+                        NoteSight(slot.sightNote,link,target,state->sightRevision,sight,update.before,update.after,update.sent.raises,update.sent.calms,down);
                         LocalSpot(game,link,eyes,index,now,state->expiresAt,state->sightRevision,state->engaged,sight,down,current);
                     }
                 }else{slot.mirror={};slot.sightNote={};}
