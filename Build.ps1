@@ -189,6 +189,14 @@ try {
     CheckGame
     & $link /nologo /DLL /INCREMENTAL:NO /OPT:REF /OPT:ICF "/OUT:$out\NoReturnStandalone.asi" "/MAP:$out\NoReturnStandalone.map" @objs @libs
     if($LASTEXITCODE){throw 'Standalone link failed'}
+    Compile "$root\tests\quiet_status_session.cpp" 'quiet-status-session'
+    & $link /nologo /DLL /INCREMENTAL:NO "/OUT:$out\quiet-status-session.dll" "$out\quiet-status-session.obj" @objs @libs
+    if($LASTEXITCODE){throw 'Quiet status fixture DLL link failed'}
+    Compile "$root\tests\quiet_status_process.cpp" 'quiet-status-process'
+    & $link /nologo /INCREMENTAL:NO "/OUT:$out\quiet-status-process.exe" "$out\quiet-status-process.obj" "$out\quiet-status-session.lib" @libs
+    if($LASTEXITCODE){throw 'Quiet status fixture process link failed'}
+    & $Python -B "$root\tools\evidence\test_quiet_exit.py" "$out\quiet-status-process.exe"
+    if($LASTEXITCODE){throw 'Quiet status exit collection failed'}
     & $Python -B "$root\tools\check_player_presentation.py" "$out\NoReturnStandalone.asi"
     if($LASTEXITCODE){throw 'Combined player presentation is missing from the linked ASI'}
     # Exercise the actual delivered Method6 translator and codec using their original fixtures.

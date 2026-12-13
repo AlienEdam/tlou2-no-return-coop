@@ -22,6 +22,7 @@
 #include "action_group_observer.hpp"
 #include "freeze_client.hpp"
 #include "launch_snapshots.hpp"
+#include "status_quit.hpp"
 #include "lib/run-join/run-settings/settings_core.hpp"
 #include "lib/run-join/run-settings/pins.hpp"
 #include "lib/run-join/world-import/board_import.hpp"
@@ -140,6 +141,7 @@ inline NameFn originalName{};
 inline std::atomic<bool> callbacksReady{};
 inline std::filesystem::path statusPath;
 inline std::filesystem::path movementPath;
+inline std::filesystem::path launchStatusPath;
 inline std::string snapshotPrefix;
 inline std::string StampSnapshot(std::string json){
     json.replace(0,1,snapshotPrefix);
@@ -1335,6 +1337,7 @@ DWORD WINAPI RunWorker(void* module) {
         const snapshots::Owner launch{GetCurrentProcessId(),freeze::Birth(GetCurrentProcess())};
         snapshotPrefix=snapshots::Prefix(launch);
         statusPath=snapshots::Rotate(folder,"NoReturnStandalone.status",launch);
+        launchStatusPath=snapshots::Named(folder,"NoReturnStandalone.status",launch);
         movementPath=snapshots::Rotate(folder,"NoReturnStandalone.movement",launch);
         tw_player_root_commit::ReadCopyPassOption((folder/L"NoReturnStandalone.ini").c_str());
         player_dodge::bystanderSignedOrder.store(GetPrivateProfileIntW(L"NoReturnStandalone",L"BystanderSignedOrder",1,
