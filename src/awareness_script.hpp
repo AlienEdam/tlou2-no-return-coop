@@ -148,10 +148,13 @@ inline void Script(void* context,Id now,bool held){
             if(actualPartner)r21_enemy_evaluation::Forget(index);
         };
         if(!target){
-            if(slots[index].key){
+            auto& previous=slots[index];
+            if(previous.key&&previous.actor.id){
                 forget();
-                slots[index]={};
+                // Keep the provenance of sight bits if the same pair returns.
+                previous.actor={};
             }
+            if(v.killed||!v.key)previous={};
             if(!coop_revive_target::active.load(std::memory_order_acquire)||
                !coop_revive_target::LocalThreat(v,link)){
                 coop_revive_target::ReleasePursuit(slots[index].pursuit);
