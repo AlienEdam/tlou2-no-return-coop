@@ -325,6 +325,55 @@ inline void Run(){
             Check(!plan(false,false,nullptr).debit&&!plan(true,true,nullptr).debit&&
                 !plan(true,false,"victim action instance changed").debit,"disconnect, physical victim or changed allocation refuse a debit");
         }
+        // Archive offsets are local guest times. Each contact held a verified victim
+        // before the controller cleared. The phase value is a controlled fixture input.
+        struct ReleasedVictim {unsigned wire,hit,hold,release,length;};
+        for(const auto r:std::array<ReleasedVictim,4>{{{2,2,140,906,1401},{6,3,484,953,1401},
+                {44,7,1000,1500,1667},{51,3,360,813,2134}}}){
+            ++key.scope.run;
+            auto& record=fp::ledger;
+            record.Started(key,r.wire,r.wire,30,{10,target.actor.handle.slot,30,40,100,r.length,11,target.component});
+            const auto plan=[&](unsigned elapsed,bool hostDeath,bool empty,bool stable,unsigned hit){
+                auto row=record.ForDeath(key,r.wire,Cause::Melee);
+                return enemies::PlanVictimDeath(target,row,hit,25.f,true,100+elapsed,[]{return true;},
+                    [=](auto&){return empty?"victim current action empty":nullptr;},
+                    []{return std::optional<float>{.5f};},[=](const auto&){return stable;},0,hostDeath);
+            };
+            Check(plan(r.hold,true,false,true,r.hit).waiting,"host kill lets the verified victim action finish");
+            Check(!plan(r.release,true,true,true,r.hit+1).debit,"another contact cannot claim a retired victim");
+            const auto done=plan(r.release,true,true,true,r.hit);
+            Check(done.debit&&!done.waiting,"same held host kill settles without a second attack after stock release");
+            rig->Set(0,25.f);ej::PeerDeathDamage result{};
+            auto row=record.ForDeath(key,r.wire,Cause::Melee);
+            Check(enemies::DebitFinisher(target,row,r.hit,25.f,done.phase,result)&&result.CanConfirmDeath(),
+                "retired host victim receives one confirmed health debit");
+            Check(!plan(r.release,true,true,true,r.hit).debit,"a repeated release cannot debit twice");
+        }
+        {
+            ++key.scope.run;
+            fp::Clip heldClip{10,target.actor.handle.slot,30,40,100,1901,11,target.component};
+            heldClip.lineage={33,4,55};
+            auto& record=fp::ledger;
+            record.Started(key,11,14,30,heldClip);
+            const auto testPlan=[&](unsigned tick,const char* why,bool guest,bool stable){
+                auto entry=record.ForDeath(key,14,Cause::Melee);
+                return enemies::PlanVictimDeath(target,entry,4,10.f,true,tick,[]{return true;},
+                    [&](auto& action){
+                        if(why&&std::string_view(why)=="fourth role occupied"){
+                            action.instance=77;action.generation=142452;action.name=30;action.lineage=heldClip.lineage;
+                        }
+                        return why;
+                    },[]{return std::optional<float>{.4f};},[=](const auto&){return stable;},0,guest);
+            };
+            Check(testPlan(381,nullptr,true,true).waiting,"wire 14 waits on the original victim");
+            auto occupied=testPlan(506,"fourth role occupied",true,true);
+            Check(occupied.waiting&&!occupied.debit,"same stage with a fourth role keeps its original deadline");
+            Check(testPlan(600,"victim current action empty",true,true).debit,"later verified retirement uses only health");
+            auto stale=record.Playing(key,14);
+            record.EndScope(key.scope,601);
+            Check(!record.HeldDeathCurrent(stale,4),"ended scope revokes a held host death");
+        }
+        std::puts("PASS r470 held host melee settles after verified victim release without another attack");
         auto& publication=fp::ledger;
         ++key.scope.run;
         publication.AwaitVictim(key,500,500,30,100);

@@ -1,5 +1,7 @@
 # Status
 
+In the r467 infected session the guest issued a stock lethal attack on 13 host melee or finisher kills. Five had already held a verified playing victim role. For a signed host death held on that same victim, a stable empty controller now permits one health debit after the role retires. A matching replacement with a fourth role can wait within the original clip deadline. A second displayed clip was unidentified in the recording.
+
 r463 round 2 checks the selected rescue against the helper controller when stock reports a start without a constructor receipt. Failed selections relinquish only their own synchronization permission. The authored fists save removes its active fact when stock removes the helper. The r461 recording brackets the fact reads but cannot identify its writer. Paired rescue playback remains unverified.
 
 In the r461 infected run, the guest submitted the earlier command on 1,676 running draws whose target was inside the received bracket. Matched infected can blend different graphs in a single native job when both endpoint stores are unavailable. The guest also retains signed commands across a verified move of the same living body. The journal records the selection and upper weight. Final limb motion awaits paired validation.

@@ -177,6 +177,15 @@ public:
             !e->fallback&&!e->debitTick&&!e->issued&&
             (!e->hit||e->hit==hit)&&(signedWire?signedWire==e->wire:e->hit==hit);
     }
+    bool HeldDeathCurrent(const Entry& expected,Id hit){
+        std::lock_guard g(lock_);
+        const auto* e=Find(expected.key.scope,expected.wire);
+        if(!hit||!e||e->key!=expected.key||e->clip!=expected.clip||e->hit!=hit||!e->hold||
+           e->issued||e->nativeZero||e->transition||e->fallback||e->debitTick)return false;
+        return std::none_of(entries_.begin(),entries_.end(),[&](const Entry& next){
+            return next.key==expected.key&&next.wire>expected.wire;
+        });
+    }
     void Displaced(const Entry& expected,const victim_roots::Action& live){
         std::lock_guard guard(lock_);auto* e=Find(expected.key.scope,expected.wire);
         if(e&&e->key==expected.key&&e->clip==expected.clip&&!e->displacedByGeneration){

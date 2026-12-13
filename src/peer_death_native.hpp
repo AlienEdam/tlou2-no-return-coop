@@ -143,7 +143,8 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
                         worldActive&&native_join::shared.actorAllowed&&!native_join::practiceProfile&&
                         peer_death_damage::Resolve(base,id)==target.body&&target.Same()&&peer_death_damage::Supported(base,target)&&
                         current(false,subject.handle.generation);
-                    return PlayingVictimOwnsDeath(context,target,copied,contactSerial,hp,bound,GetTickCount64());
+                    const bool hostMeleeDeath=!initial.host&&row.peerKilled&&!row.peerAlive;
+                    return PlayingVictimOwnsDeath(context,target,copied,contactSerial,hp,bound,GetTickCount64(),0,hostMeleeDeath);
                 };
                 // A relocated retail actor can retain the exact signed victim action.
                 // Rebind only while the original partner roles and clip still read back.
@@ -159,7 +160,9 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
                 }
                 auto plan=check();
                 if(plan.waiting){ej::DeathAttempt waiting{};waiting.held=true;waiting.recheckBeforeDamage=true;return waiting;}
-                if(plan.debit&&current(true,subject.handle.generation)){
+                if(plan.debit){
+                    ej::DeathAttempt retry{};retry.held=true;retry.recheckBeforeDamage=true;
+                    if(!current(true,subject.handle.generation))return retry;
                     using P=hits::ShotPrecondition;
                     if(verifiedBody==subjectBody)lethal_contacts::CheckDeathBinding(row.slot,blowKey,verifiedBody);
                     const auto claim=lethal_contacts::ClaimShot(row.slot,blowKey,contactSerial,[&]{
@@ -178,6 +181,8 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
                         }
                         return settled;
                     }
+                    // A concurrent change invalidated the debit. Sample again before choosing a reaction.
+                    return retry;
                 }
             }
         }
