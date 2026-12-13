@@ -1700,14 +1700,14 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
     const auto bound=[&]{
         const auto v=enemies::book.TrialView(r.key.target.spawner,r.key.target.occurrence);
         return r.Receiver()&&link.host==r.host&&melee::SameRoute(link,scope,GetTickCount64())&&
-            clicker_reaction::Eligible(r.key.target.spawner,r.settledBullet&&r.peer.firearmWitness)&&
+            (r.SignedImpact()||clicker_reaction::Eligible(r.key.target.spawner,r.settledBullet&&r.peer.firearmWitness))&&
             v.paired&&v.alive&&v.peerAlive&&!v.killed&&!v.peerKilled&&!v.friendly&&v.key.id==victim.id&&
             v.peerId==peerId&&body&&CurrentWoundBody(victim)==body;
     };
     const auto control=[&]{
         const clicker_reaction::ControlRead changed{clicker_reaction::Control::TargetChanged};
         if(!bound())return changed;
-        const auto read=WoundControl(victim,body,r.settledBullet&&clicker_reaction::DirectionalStun(r.peer.symbol));
+        const auto read=WoundControl(victim,body,r.SignedImpact()||(r.settledBullet&&clicker_reaction::DirectionalStun(r.peer.symbol)));
         return bound()?read:changed;
     };
     namespace stun=clicker_reaction::native_stun;

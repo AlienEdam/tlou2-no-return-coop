@@ -63,11 +63,12 @@ inline void Link(std::uint64_t now) {
     const bool lethal=r97_melee::playerDodges.SupportsLethalContact(enemies::scopeVersion.load());
     captureLethalContacts.store(fresh&&lethal,std::memory_order_relaxed);
     const bool signedStun=r97_melee::victimRoots.SupportsSignedStun(enemies::scopeVersion.load());
-    channel.Link(Scope(l),l.host,now,fresh,false,lethal,r97_melee::playerDodges.SupportsTerminalFinisher(enemies::scopeVersion.load()),signedStun);
+    const bool thrown=r97_melee::victimRoots.SupportsThrownStun(enemies::scopeVersion.load());
+    channel.Link(Scope(l),l.host,now,fresh,false,lethal,r97_melee::playerDodges.SupportsTerminalFinisher(enemies::scopeVersion.load()),signedStun,thrown);
     const bool hostReactions=r97_melee::playerDodges.SupportsHostClickerReactions(enemies::scopeVersion.load());
-    host_wounds::channel.Link(Scope(l),l.host,now,fresh,hostReactions,lethal,false,signedStun);
+    host_wounds::channel.Link(Scope(l),l.host,now,fresh,hostReactions,lethal,false,signedStun,thrown);
     const auto scope=!l.host&&l.enabled&&native_join::shared.actorAllowed?Scope(l):hits::Scope{};
-    copies.Select(scope);activeGuest.store(static_cast<bool>(scope),std::memory_order_release);
+    copies.Select(l.host&&l.enabled&&native_join::shared.actorAllowed?Scope(l):scope);activeGuest.store(static_cast<bool>(scope),std::memory_order_release);
     activeHost.store(l.host&&l.enabled&&static_cast<bool>(Scope(l))&&native_join::shared.actorAllowed,std::memory_order_release);
 }
 inline void Clear() {captureLethalContacts=false;activeHost=false;activeGuest=false;copies.Select({});channel.Clear();host_wounds::channel.Clear();}
@@ -341,19 +342,23 @@ inline std::uint8_t DispatchClassified(void* event,void* victim,std::uintptr_t c
     }
     return effectiveContact.Get()?WithEffective(nullptr,original,event,victim):original(event,victim);
 }
+#include "thrown_wound.inl"
 inline std::uint8_t DispatchFrom(void* event,void* victim,std::uintptr_t caller){
     const auto saved=GetLastError();
     auto shot=TraceGunshot(reinterpret_cast<std::uintptr_t>(event),reinterpret_cast<std::uintptr_t>(victim),false,caller);
     auto* previousShot=gunshot_trace::active.Set(shot.token?&shot:nullptr);
     auto* previous=ReplicaMarker::active;ReplicaMarker::active=nullptr;
     SetLastError(saved);
+    auto thrown=ObserveThrownContact(reinterpret_cast<std::uintptr_t>(event),reinterpret_cast<std::uintptr_t>(victim));
+    auto* previousThrown=clicker_reaction::thrownContact.Set(thrown.sample.body?&thrown.sample:nullptr);
+    SetLastError(saved);
     auto frame=ReadBlow(event,victim);
     auto* previousBlow=physicalBlow.Set(&frame);frame.parent=previousBlow;
     __try{
         const auto result=DispatchClassified(event,victim,caller);const auto error=GetLastError();
-        FinishPhysical(frame);SetLastError(error);return result;
+        FinishThrownContact(thrown);FinishPhysical(frame);SetLastError(error);return result;
     }
-    __finally{const auto err=GetLastError();if(shot.token&&(!previousShot||previousShot->token!=shot.token))hit_visuals::owner.End(shot.token,GetTickCount64());SetLastError(err);physicalBlow.Set(previousBlow);ReplicaMarker::active=previous;gunshot_trace::active.Set(previousShot);}
+    __finally{const auto err=GetLastError();if(shot.token&&(!previousShot||previousShot->token!=shot.token))hit_visuals::owner.End(shot.token,GetTickCount64());SetLastError(err);physicalBlow.Set(previousBlow);clicker_reaction::thrownContact.Set(previousThrown);ReplicaMarker::active=previous;gunshot_trace::active.Set(previousShot);}
 }
 inline std::uint8_t DispatchHookImplementation(void* event,void* victim, void* callerAddress){
     return DispatchFrom(event,victim,reinterpret_cast<std::uintptr_t>(callerAddress)-native::game);
@@ -551,20 +556,21 @@ inline std::uintptr_t __fastcall ThrowHook(std::uint64_t type,std::uintptr_t own
             SetLastError(outgoing);return projectile;
         }
     }
-    if((weapon!=Molotov&&!ImpactItem(weapon))||!activeGuest.load(std::memory_order_acquire)){
+    const bool trackHost=ImpactItem(weapon)&&activeHost.load(std::memory_order_acquire);
+    if((weapon!=Molotov&&!ImpactItem(weapon))||(!trackHost&&!activeGuest.load(std::memory_order_acquire))){
         SetLastError(incoming);return originalThrow(type,owner,from,to,velocity,ammo,weapon,active,options,extra,a,b,c);
     }
     const auto l=enemies::CurrentLink();const auto local=Identify(owner);
-    const bool own=l.Fresh(GetTickCount64())&&!l.host&&native_join::shared.actorAllowed&&enemies::worldActive&&
+    const bool own=l.Fresh(GetTickCount64())&&l.host==trackHost&&native_join::shared.actorAllowed&&enemies::worldActive&&
         local.id&&local.Matches(native::Player(0));
     SetLastError(incoming);
     const auto projectile=originalThrow(type,owner,from,to,velocity,ammo,weapon,active,options,extra,a,b,c);
     const auto outgoing=GetLastError();
     if(projectile){
         const auto now=GetTickCount64();const auto current=enemies::CurrentLink();
-        if(own&&!current.host&&current.Fresh(now)&&l.Same(current)&&native_join::shared.actorAllowed&&enemies::worldActive&&
+        if(own&&current.host==trackHost&&current.Fresh(now)&&l.Same(current)&&native_join::shared.actorAllowed&&enemies::worldActive&&
            local.Matches(native::Player(0))&&copies.RememberProjectile(Scope(l),local,projectile,now,weapon==Molotov?0:weapon)){
-            if(weapon==Molotov)++trackedThrows;else ++trackedImpactItems;
+            if(weapon==Molotov)++trackedThrows;else if(!trackHost)++trackedImpactItems;
         }else copies.ForgetProjectile(Scope(l),projectile);
     }
     SetLastError(outgoing);return projectile;
@@ -629,11 +635,28 @@ inline bool ValidLocator(std::uintptr_t addr,std::uintptr_t actor,std::uint64_t 
 }
 #include "host_hit_native.inl"
 #include "host_wounds_native.inl"
+inline hits::Result BindThrownWound(void* context,const hits::Event& hit,bool host){
+    const auto now=GetTickCount64();
+    const auto link=enemies::CurrentLink();
+    const auto local=host?hit.target.hostId:hit.target.guestId;
+    const auto peer=host?hit.target.guestId:hit.target.hostId;
+    const auto row=enemies::book.TrialView(hit.target.spawner,hit.target.occurrence);
+    if(!link.Fresh(now)||link.host!=host||Scope(link)!=hit.scope||!enemies::worldActive||
+       !native_join::shared.actorAllowed||!LivingImpactPair(row,link,local,peer)||
+       (!host&&row.observedHostGeneration&&row.observedHostGeneration!=hit.impactGeneration))return hits::Result::Refused;
+    Actor victim{};std::uintptr_t body{},component{};float hp{};
+    if(!LookupHitBody(context,local,victim,body)||body==native::Player(0)||body==native::Player(1)||
+       !ReadHealth(native::game,victim,body,0,component,hp)||hp<=0)return hits::Result::Refused;
+    clicker_reaction::ledger.Wound({hit.scope,hit.target,hit.serial,!host},host,victim.handle.slot,
+        victim.handle.generation,body,{},UINT32_MAX,now,false,false,true);
+    return hits::Result::Applied;
+}
 inline void Script(void* context,std::uint64_t now,bool held) {
     const auto l=enemies::CurrentLink();
     if(held||!context||!l.Fresh(now)||!enemies::worldActive.load()||!native_join::shared.actorAllowed){copies.ForgetFight();return;}
     if(l.host){
         channel.DrainCurrent(GetTickCount64,[&](const hits::Event& e,hits::Progress& p){
+            if(e.cause==hits::Cause::ThrownImpact)return BindThrownWound(context,e,true);
             lethal_timing::history.DebitEvent(lethal_timing::Event::Debit,e,p.service.received);
             NativeHost game{context};const auto result=hostResolver.Step(e,p,game);
             if(e.cause==hits::Cause::HealthOnly&&result==hits::Result::Applied){
@@ -680,6 +703,7 @@ inline void Script(void* context,std::uint64_t now,bool held) {
         return;
     }
     host_wounds::channel.DrainCurrent(GetTickCount64,[&](const hits::Event& hit,hits::Progress& progress){
+        if(hit.cause==hits::Cause::ThrownImpact)return BindThrownWound(context,hit,false);
         GuestWoundWorld world{context};GuestWoundTarget target{world,native::game,originalHealth};
         const auto result=host_wounds::Settle(hit,progress,target);
         if(result!=hits::Result::Refused&&hit.health.after==0&&progress.victim&&!progress.wound.rosterOnly){

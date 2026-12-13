@@ -342,17 +342,20 @@ inline unsigned char __fastcall HitHook(U ctl,U event,U outA,U outB){
     // releases the controller lock, and returns false without starting an action.
     if(suppress)return c.Result(Stock<TakeHit,decltype(&HitHook)>()(ctl,0,outA,outB));
     auto* w=clicker_reaction::observing.Get();U body{};
+    auto* thrown=clicker_reaction::thrownContact.Get();
     const auto* shot=gunshot_trace::active.Get();
     const bool watchFinisher=finisher_presentation::ownsDeath&&finisher_presentation::watchHitReaction;
-    const bool haveActor=(w||shot||watchFinisher)&&ctl&&Argument(ctl+8,body);
+    const bool haveActor=(w||thrown||shot||watchFinisher)&&ctl&&Argument(ctl+8,body);
     const auto finisher=haveActor&&watchFinisher?finisher_presentation::watchHitReaction(body):finisher_presentation::Entry{};
     const bool tracing=haveActor&&shot&&shot->victim==body;
     clicker_reaction::Sample passive{};
+    const bool impact=haveActor&&thrown&&thrown->body==body&&thrown->fiber==Word(GetCurrentFiber());
+    if(impact)w=thrown;
     const bool needsSample=(tracing||finisher.wire)&&(!w||w->body!=body||w->fiber!=Word(GetCurrentFiber()));
     if(needsSample){passive.body=body;passive.fiber=Word(GetCurrentFiber());w=&passive;}
     const bool scoped=haveActor&&w&&w->fiber==Word(GetCurrentFiber())&&body==w->body;
     if(scoped){w->onset=GetTickCount64();w->controller=ctl;w->descriptor=w->symbol=0;w->committed=false;}
-    const auto answer=needsSample?TraceHitSelection(w,ctl,event,outA,outB):Stock<TakeHit,decltype(&HitHook)>()(ctl,event,outA,outB);
+    const auto answer=(needsSample||impact)?TraceHitSelection(w,ctl,event,outA,outB):Stock<TakeHit,decltype(&HitHook)>()(ctl,event,outA,outB);
     const auto saved=GetLastError();
     if(human_melee_trace::enabled.load(std::memory_order_relaxed)){
         namespace hm=human_melee_trace;

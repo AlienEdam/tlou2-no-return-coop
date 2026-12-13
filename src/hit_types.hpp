@@ -10,7 +10,7 @@ using Time=std::uint64_t;
 constexpr Time LifeMs=3000,RetryMs=85,ObserveMs=45;
 constexpr float MaxAmount=5000.f;
 enum class Kind:std::uint8_t {Request=1,Applied,Refused};
-enum class Cause:std::uint8_t {Contact=1,Finisher,Melee,StockMelee,Opening,HealthOnly,Bullet,WeaponMelee,MeasuredBullet,MeasuredMelee,SwitchbladeFinishHealth,MeasuredExplosive};
+enum class Cause:std::uint8_t {Contact=1,Finisher,Melee,StockMelee,Opening,HealthOnly,Bullet,WeaponMelee,MeasuredBullet,MeasuredMelee,SwitchbladeFinishHealth,MeasuredExplosive,ThrownImpact};
 constexpr float SwitchbladeFinishAmount=15000.f;
 constexpr std::uint64_t SwitchbladeWeapon=0xc7774a1b137f27cdULL;
 inline bool Measured(Cause c){return c==Cause::MeasuredBullet||c==Cause::MeasuredMelee||c==Cause::SwitchbladeFinishHealth||c==Cause::MeasuredExplosive;}
@@ -83,6 +83,7 @@ struct Event {
     HostContact hostContact{};
     Blow blow{};
     FinisherStage finisher{};
+    std::uint32_t impactGeneration{};
     bool operator==(const Event&)const=default;
 };
 inline bool HasMeasuredImpact(const Event& e){return e.cause==Cause::Bullet&&e.health.Valid();}
@@ -93,6 +94,12 @@ inline Time ReceiptLife(const Event& e){return e.finisher||TerminalImpact(e)||e.
 inline float DebitAmount(const Event& e){return HasMeasuredImpact(e)?e.health.before-e.health.after:e.amount;}
 inline bool Valid(const Event& e){
     if(!e.scope||!e.serial||!e.target)return false;
+    if(e.cause==Cause::ThrownImpact){
+        Event expected{e.scope,e.serial,e.target,0,Cause::ThrownImpact};
+        expected.impactGeneration=e.impactGeneration;
+        return e.impactGeneration&&e==expected;
+    }
+    if(e.impactGeneration)return false;
     if(e.finisher!=FinisherStage{}&&(!e.finisher||
        (e.cause!=Cause::MeasuredMelee&&e.cause!=Cause::SwitchbladeFinishHealth)||!e.health.Valid()||e.health.after!=0||
        !e.blow.Valid()||e.blow.cause!=BlowCause::Finisher||e.hostContact!=HostContact{}))return false;
