@@ -44,10 +44,14 @@ void FollowPursuit(unsigned slot,Pursuit& p,enemies::Game& game,const SeenHostil
         if(p.component!=component||!SameTarget(p.owned,forced))p.owned={};
         p.component=component;
     }
-    bool targeted=rememberPatient(forced);
+    bool targeted=rememberPatient(forced),playerOrVacant{};
     if(down){
         mem::Handle selected{},melee{};
-        if(StockTarget(stockSelected,enemy.body,selected)&&rememberPatient(selected))targeted=true;
+        if(StockTarget(stockSelected,enemy.body,selected)){
+            playerOrVacant=(!selected.slot&&!selected.generation)||SameTarget(selected,eyes.owners[0].handle)||
+                SameTarget(selected,eyes.owners[1].handle);
+            if(rememberPatient(selected))targeted=true;
+        }
         if(StockTarget(stockMelee,enemy.body,melee)&&rememberPatient(melee))targeted=true;
         victim_roots::Action live{};
         if(victim_roots::ReadCurrent(enemy.actor,enemy.body,live)&&live.instance&&live.generation){
@@ -61,9 +65,11 @@ void FollowPursuit(unsigned slot,Pursuit& p,enemies::Game& game,const SeenHostil
         }
     }
     if(targeted&&!p.tracking)++pursuitTargetsSeen;
-    p.tracking=down&&(targeted||p.tracking);
+    // The casualty's attack may already have released before this VM sample.
+    // A known survivor can start a selection from an empty native getter.
+    const unsigned seat=StandingSeat(down,targeted||playerOrVacant,visible);
+    p.tracking=down&&(targeted||seat<2||p.tracking);
     if(!p.tracking&&!p.owned.slot){PublishRedirect(slot,{});return;}
-    const unsigned seat=StandingSeat(down,p.tracking,visible);
     const mem::Handle desired=seat<2?eyes.owners[seat].handle:mem::Handle{};
     Ptr current{};mem::Handle before{};
     if(!haveForced||!bound()||!mem::Read(enemy.body+0x3060,current)||current!=component||

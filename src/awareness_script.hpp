@@ -73,6 +73,13 @@ void ClearPatientThreat(Game& game,const Sight& nativeSight,const guest_combat::
             ++coop_revive_target::preferencesCleared;
     }
 }
+template<class Game,class Sight>
+bool SensesStanding(Game& game,const Sight& sight,const guest_combat::Actor& npc,const Eyes& eyes,unsigned seat){
+    if(coop_revive_target::KnownOpponent(sight.Read(seat).level))return true;
+    Id visible{};
+    return r17_perception::CanUseProcessManager(enemies::base)&&
+        r17_perception::Query(game,r17_perception::CanSee,{npc.id,eyes.owners[seat].id},visible)&&visible;
+}
 inline void Script(void* context,Id now,bool held){
     static std::atomic_flag polling=ATOMIC_FLAG_INIT;
     if(polling.test_and_set(std::memory_order_acquire))return;
@@ -154,10 +161,15 @@ inline void Script(void* context,Id now,bool held){
                 // Keep the provenance of sight bits if the same pair returns.
                 previous.actor={};
             }
-            if(v.killed||!v.key)previous={};
+            if(v.killed||!v.key){
+                if(previous.pursuit.tracking)coop_revive_target::PublishRedirect(index,{});
+                coop_revive_target::ReleasePursuit(previous.pursuit);
+                previous={};
+            }
             if(!coop_revive_target::active.load(std::memory_order_acquire)||
                !coop_revive_target::LocalThreat(v,link)){
-                coop_revive_target::ReleasePursuit(slots[index].pursuit);
+                if(previous.pursuit.tracking)coop_revive_target::PublishRedirect(index,{});
+                coop_revive_target::ReleasePursuit(previous.pursuit);
                 continue;
             }
         }
@@ -189,7 +201,12 @@ inline void Script(void* context,Id now,bool held){
         if(!npc.id||npc.id!=v.key.id||npc.handle.generation!=binding.generation||npc.id==eyes.owners[0].id||npc.id==eyes.owners[1].id){forget();++refused;continue;}
         if(!target){
             const auto down=coop_revive_target::Mask(coop_revive_target::CurrentFrame(now),eyes.owners);
-            if(!down)continue;
+            if(!down){
+                coop_revive_target::ReleasePursuit(slots[index].pursuit);
+                coop_revive_target::PublishRedirect(index,{});
+                continue;
+            }
+            pursuing=true;
             enemies::Game localGame{context};
             const auto current=[&]{
                 const auto local=enemies::book.TrialAt(index);
@@ -206,8 +223,8 @@ inline void Script(void* context,Id now,bool held){
             const enemy_awareness::NativeSight sight{localGame,binding,npc,eyes.owners,
                 reinterpret_cast<enemy_awareness::Lookup>(enemies::base+enemy_awareness::FindRecord.rva)};
             ClearPatientThreat(localGame,sight,npc,eyes,down,current);
-            // Stock may choose another target. An unpaired copy has no signed redirect.
-            coop_revive_target::FollowPursuit(index,slots[index].pursuit,localGame,enemy,eyes,down,current,[](unsigned){return false;});
+            coop_revive_target::FollowPursuit(index,slots[index].pursuit,localGame,enemy,eyes,down,current,
+                [&](unsigned seat){return SensesStanding(localGame,sight,npc,eyes,seat);});
             continue;
         }
         auto& slot=slots[index];
@@ -267,12 +284,14 @@ inline void Script(void* context,Id now,bool held){
             r20_awareness::Identity(eyes.owners[0]),r20_awareness::Identity(eyes.owners[1])};
         const enemy_awareness::NativeSight nativeSight{game,binding,npc,eyes.owners,
             reinterpret_cast<enemy_awareness::Lookup>(enemies::base+enemy_awareness::FindRecord.rva)};
-        if(down&&stillBound())ClearPatientThreat(game,nativeSight,npc,eyes,down,stillBound);
+        const auto patientCurrent=[&]{
+            return stillBound()&&coop_revive_target::Mask(coop_revive_target::CurrentFrame(game.Tick()),eyes.owners)==down;
+        };
+        if(down&&patientCurrent())ClearPatientThreat(game,nativeSight,npc,eyes,down,patientCurrent);
+        const auto sensesStanding=[&](unsigned seat){return SensesStanding(game,nativeSight,npc,eyes,seat);};
         if(actualPartner){
             coop_revive_target::FollowPursuit(index,slot.pursuit,game,{npc,binding.actor,version,now,link.run,link.encounter},
-                eyes,down,stillBound,[&](unsigned standing){
-                    Id visible{};return r17_perception::Query(game,r17_perception::CanSee,{npc.id,players[standing]},visible)&&visible;
-                });
+                eyes,down,patientCurrent,sensesStanding);
             enemies::Game stunGame{context};
             const auto stun=canCheckStun?enemy_stun::ReadHost(stunGame,npc.id):r20_awareness::Stun::Unknown;
             if(!stillBound()){forget();continue;}
@@ -284,7 +303,7 @@ inline void Script(void* context,Id now,bool held){
             if(ordinary)channel.authority.UpdateHostStun(link,version,index,proof,now,stun);
             r21_enemy_evaluation::Publish(index,version,link,v,binding,npc,eyes,now);
             const auto before=observation.mask;
-            r17_perception::host.Sample(index,game,v,link,binding,npc,eyes,observation.mask,slot.sharedAware,now,ordinary,down,stillBound);
+            r17_perception::host.Sample(index,game,v,link,binding,npc,eyes,observation.mask,slot.sharedAware,now,ordinary,down,patientCurrent,sensesStanding);
             if(game.Faulted()||!stillBound()){forget();++refused;continue;}
             slot.assistedAware|=observation.mask&~before;
             if(!ordinary&&!observation.mask)channel.authority.ObserveHost(link,version,index,proof,now,false);
@@ -324,9 +343,9 @@ inline void Script(void* context,Id now,bool held){
         }else if(guest){
             const auto state=channel.authority.Guest(link,version,index,proof,now);
             coop_revive_target::FollowPursuit(index,slot.pursuit,game,{npc,binding.actor,version,now,link.run,link.encounter},
-                eyes,down,stillBound,[&](unsigned standing){
+                eyes,down,patientCurrent,[&](unsigned standing){
                     return state&&state->sightRevision&&state->expiresAt>game.Tick()&&
-                        state->sight.target==1-standing&&channel.authority.Revision(index)==state->revision;
+                        coop_revive_target::SignedStanding(state->sight,standing)&&channel.authority.Revision(index)==state->revision;
                 });
             enemies::Game selectorGame{context};
             r20_off_guard::Publish(index,selectorGame,link,version,v,binding,npc,eyes,state,now);

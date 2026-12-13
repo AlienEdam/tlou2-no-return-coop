@@ -46,6 +46,28 @@ inline void Run(){
     enemy.alive=false;assert(!LocalThreat(enemy,room));enemy.alive=true;
     ++enemy.key.encounter;assert(!LocalThreat(enemy,room));
     std::puts("PASS r480 local hostile threat eligibility on both seats across peer bind and death");
+    struct OwnerSight{std::array<unsigned,2> player;unsigned target;};
+    for(bool host:{false,true})for(unsigned patientPlayer:{0u,1u}){
+        const unsigned patientSeat=host?patientPlayer:1-patientPlayer;
+        const unsigned survivorSeat=1-patientSeat;
+        const unsigned survivorPlayer=1-patientPlayer;
+        OwnerSight owner{{0,0},255};
+        const auto choose=[&](unsigned down,bool current){
+            return StandingSeat(down,true,[&](unsigned seat){
+                return current&&(host?KnownOpponent(owner.player[seat]):SignedStanding(owner,seat));
+            });
+        };
+        for(unsigned level:{0u,1u,2u,3u,4u,255u}){
+            owner.player[survivorPlayer]=level;
+            assert(choose(1u<<patientSeat,true)==((level>=2&&level<=4)?survivorSeat:2u));
+            assert(choose(1u<<patientSeat,false)==2&&choose(0,true)==2&&choose(3,true)==2);
+        }
+        owner.player[survivorPlayer]=0;owner.target=survivorPlayer;
+        if(!host)assert(choose(1u<<patientSeat,true)==survivorSeat);
+        owner.target=patientPlayer;
+        assert(choose(1u<<patientSeat,true)==2);
+    }
+    std::puts("PASS r480 recognized standing opponent with no selected target, both patients and observers, search and revive");
     for(unsigned seat=0;seat<2;++seat){
         const unsigned down=1u<<seat,other=1-seat;
         unsigned queries{};

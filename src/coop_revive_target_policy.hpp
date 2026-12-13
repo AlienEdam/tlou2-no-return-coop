@@ -91,8 +91,15 @@ template<class Handle> bool SameTarget(const Handle& a,const Handle& b){
 template<class Handle> bool MayChangeForced(const Handle& live,const Handle& owned,bool liveIsPatient){
     return (!live.slot&&!live.generation)||liveIsPatient||(owned.slot&&SameTarget(live,owned));
 }
-template<class Visible> unsigned StandingSeat(unsigned down,bool pursuing,Visible visible){
-    if(!pursuing||(down!=1&&down!=2))return 2;
+// Levels 2 through 4 are the native opponent-awareness levels accepted by
+// the sight reconciler. Suspicion alone leaves the stock search in control.
+inline bool KnownOpponent(unsigned level){return level>=2&&level<=4;}
+template<class Sight> bool SignedStanding(const Sight& sight,unsigned seat){
+    const unsigned player=1-seat;
+    return sight.target==player||KnownOpponent(sight.player[player]);
+}
+template<class Visible> unsigned StandingSeat(unsigned down,bool eligible,Visible visible){
+    if(!eligible||(down!=1&&down!=2))return 2;
     const unsigned seat=down==1?1:0;
     return visible(seat)?seat:2;
 }
