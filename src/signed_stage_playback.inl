@@ -6,6 +6,12 @@ inline bool SignedSuccessor(const Move& previous,const Move& next){
 }
 struct ReceivedStage {Id scope{};Move move{};Pair pair{};Id arrival{};};
 inline ReceivedStage receivedStage,unplayedStage;
+inline bool EndOfUnplayedEpisode(const ReceivedStage& receipt,const Mirror& play,Id scope,const Move& end,const Pair& pair){
+    const auto& last=receipt.move;
+    return scope&&receipt.scope==scope&&receipt.pair==pair&&!(play.scope==scope&&play.episode==end.episode)&&
+        end.ended&&!last.ended&&end.serial>last.serial&&last.name==end.name&&last.phase==end.phase&&
+        last.witnessedPair==end.witnessedPair&&melee::SameVictimEpisode(last,end);
+}
 inline constexpr char ConfirmedSuccessor[]="newer signed stage confirmed by native readback";
 inline Result RejectedStage(const Waiting& pending){
     return pending.trace.predicate==ConfirmedSuccessor?Result::Superseded:Result::Ignore;
@@ -130,9 +136,16 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
             melee::ValidPlayerMelee(first)&&!PresentationFinisher(first)&&
             !melee::EnemyDirectedDodge(first.name)&&!h.trace.placement.issued&&!h.trace.placement.verified&&
             (pendingOpening||orderedStrike);
+        // This episode has no playback yet. A bound retry or its next signed edge
+        // may follow the same partner handle after its body address changes.
+        const bool unplayedHuman=r.humanTarget&&r.link.host&&r.unified&&r.nativePlayerAttack&&receivedEpisode&&
+            !sameEpisode&&first.phase.index&&first.witnessedPair&&!first.npcAttacks&&!first.partnerTarget&&
+            !h.trace.placement.issued&&!h.trace.placement.verified&&expected.defenderBody==r.pair.defenderBody&&
+            ((h.binding.scope==r.scope&&received.move==r.move&&received.arrival==h.arrival)||
+             (!h.binding.scope&&SignedPredecessor(received.move,first)));
         if(why==ChangedAttackerBody&&expected.attackerBody&&expected.defenderBody&&r.pair.attackerBody&&r.pair.defenderBody&&
            !h.nativeStartIssued&&!h.submitted.returned.instance&&!h.returnedDodge.action.instance&&
-           (chain||RelocatableTerminalSuccessor(play,r,first))){
+           (unplayedHuman||chain||RelocatableTerminalSuccessor(play,r,first))){
             relocation=why;return true;
         }
         return fail(why);

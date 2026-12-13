@@ -164,7 +164,7 @@ inline StageSample StageActors(Replay& r,const Action& returned){
     q=native;
     s.rolesVerified=true;
     if(native.enemy.move&&native.enemy.attacker==q.infected&&native.enemy.defender==q.physical){
-        s.decision={StageBranch::Preserve,"infected action targets the physical player",q.infected,native.enemy,"target"};
+        s.decision={StageBranch::Preserve,"enemy action targets the physical player",q.infected,native.enemy,"target"};
         return s;
     }
     const auto live=signed_stage::Decide(native,proof);
@@ -388,9 +388,13 @@ inline paired_body::Plan PlanStageCopy(Replay& r){
 inline void PlaceHumanFollower(Replay& r,const StageSample& s){
     const auto& p=r.pair;
     const auto& m=r.move;
-    if(!r.usedContactFrames||!SharedHumanContact(r)||!r.placement||r.placement->issued||
-       !s.rolesVerified||s.physical.instance||!s.player.instance||!s.enemy.instance||
-       !r.context||!r15_context::OwnsIdleFrame())return;
+    if(!r.placement||r.placement->issued||!SharedHumanContact(r))return;
+    auto& c=*r.placement;
+    if(!r.usedContactFrames){c.outcome="human follower missing signed constructor frames";return;}
+    if(!s.rolesVerified||s.physical.instance||!s.player.instance||!s.enemy.instance){
+        c.outcome="human follower roles unavailable or physical player occupied";return;
+    }
+    if(!r.context||!r15_context::OwnsIdleFrame()){c.outcome="human follower requires idle script frame";return;}
     const auto current=[&]{
         const auto now=GetTickCount64();
         const auto local=mem::Player(0);
@@ -405,22 +409,28 @@ inline void PlaceHumanFollower(Replay& r,const StageSample& s){
         return {{frame.position[0],frame.position[1],frame.position[2],1.f},frame.rotation};
     };
     const auto reference=pose(m.contactFrames->primary);
-    if(!pair_alignment::SamePlayerPose(reference,pose(m.contactFrames->secondary))||!current())return;
+    if(!pair_alignment::SamePlayerPose(reference,pose(m.contactFrames->secondary))){
+        c.outcome="human follower contact frames differ";return;
+    }
+    if(!current()){c.outcome="human follower binding or authority changed";return;}
     // Ask each bound clip for its authored channel. A descriptor origin by itself
     // is not a victim placement. The owner's measured pose corroborates the channel.
     const bystander::clips::Script script{mem::game,r.context};
     const auto playerClip=m.performers->player.clip,humanClip=m.performers->infected.clip;
     const auto playerPhase=script.CurrentPhase(p.attacker.id,playerClip);
     const auto humanPhase=script.CurrentPhase(p.defender.id,humanClip);
-    if(!playerPhase||!humanPhase||std::abs(*playerPhase-*humanPhase)>.02f)return;
+    if(!playerPhase||!humanPhase){c.outcome="human follower clip phase unavailable";return;}
+    if(std::abs(*playerPhase-*humanPhase)>.02f){c.outcome="human follower clip phases differ";return;}
     paired_body::Pose first{},leader{},follower{},liveLeader{},liveFollower{};
     if(!script.Aligned(p.defender.id,humanClip,reference,0,first)||
        !script.Aligned(p.attacker.id,playerClip,reference,*playerPhase,leader)||
        !script.Aligned(p.defender.id,humanClip,reference,*humanPhase,follower)||
-       !ReadPlacementBody(p.attackerBody,liveLeader)||!ReadPlacementBody(p.defenderBody,liveFollower))return;
+       !ReadPlacementBody(p.attackerBody,liveLeader)||!ReadPlacementBody(p.defenderBody,liveFollower)){
+        c.outcome="human follower alignment or live pose unavailable";return;
+    }
     const auto target=paired_body::FollowerTarget(first,*m.inputBasis,leader,liveLeader,follower,liveFollower);
-    if(!target||!current())return;
-    auto& c=*r.placement;
+    if(!target){c.outcome="human follower alignment uncorroborated or already matched";return;}
+    if(!current()){c.outcome="human follower binding or authority changed";return;}
     c.before=liveFollower;c.target=*target;c.issued=true;
     c.completed=script.Place(p.defender.id,*target);
     paired_body::Pose actual{};

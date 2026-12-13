@@ -45,7 +45,7 @@ struct Observer {
             case Observation::Approach:
                 sample.decision={rule::Branch::Wait,"waiting for bound contact reach"};break;
             case Observation::Physical:
-                sample.decision={rule::Branch::Preserve,"infected action targets the physical player",pair.enemy.id,{},"target"};break;
+                sample.decision={rule::Branch::Preserve,"enemy action targets the physical player",pair.enemy.id,{},"target"};break;
             case Observation::PendingReadback:
                 sample.decision=expected.instance?rule::Decision{rule::Branch::Wait,"waiting for exact signed native readback"}:
                                                     rule::Decision{rule::Branch::C,"clear pair"};
@@ -189,7 +189,44 @@ inline void Archive(){
     }
     Check(std::cin.eof()&&!rows.empty(),"complete archived stage samples");
 }
+inline void UnplayedHumanRelocation(){
+    Observer o;
+    auto prior=o.Opening(410);
+    prior.serial=446;prior.phase={prior.name,prior.name,36};
+    auto next=Next(prior,15460542542445078029ULL);
+    pd::Waiting waiting{next,100};
+    o.received={o.scope,prior,o.pair,85};
+    pd::Replay r{};
+    r.link.host=true;r.scope=o.scope;r.humanTarget=r.nativePlayerAttack=r.unified=true;
+    r.pair=o.pair;r.move=next;
+    const auto verify=[&](const pd::Replay&,Id original){return original==100;};
+    Check(pd::PrepareSignedStage(o.played,waiting,r,o.received,{},verify),"original human receipt binds");
+    r.pair.attackerBody+=128;
+    const auto saved=o.received.pair;
+    waiting.nativeStartIssued=true;
+    Check(!pd::PrepareSignedStage(o.played,waiting,r,o.received,{},verify),"issued human action cannot be rebound");
+    waiting.nativeStartIssued=false;
+    Check(!pd::PrepareSignedStage(o.played,waiting,r,o.received,{},[](const auto&,Id){return false;})&&
+          o.received.pair==saved,"failed live identity proof leaves the original receipt intact");
+    ++r.pair.attacker.handle.generation;
+    Check(!pd::PrepareSignedStage(o.played,waiting,r,o.received,{},verify),"changed human partner generation refused");
+    --r.pair.attacker.handle.generation;
+    Check(pd::PrepareSignedStage(o.played,waiting,r,o.received,{},verify)&&waiting.arrival==100&&
+          o.received.pair==r.pair&&!o.played.lastSignedPlayback,"unissued human phase retains its clock after relocation");
+    r.move=Next(next,4260117231421288169ULL);
+    r.move.performers=pd::melee::NativePair{{r.move.name,51,8,0},{r.move.name,52,9,1}};
+    pd::Waiting child{r.move,140};
+    r.pair.attackerBody+=128;
+    Check(pd::PrepareSignedStage(o.played,child,r,o.received,{},[](const auto&,Id arrival){return arrival==140;})&&
+          child.trace.receivedPredecessorSerial==447&&o.received.move.serial==448&&!o.played.lastSignedPlayback,
+          "next ordered human phase reaches arbitration without crediting a native start");
+    auto end=r.move;end.ended=true;++end.serial;
+    Check(pd::EndOfUnplayedEpisode(o.received,o.played,o.scope,end,r.pair),"END identifies the exact unplayed receipt");
+    ++end.episode;
+    Check(!pd::EndOfUnplayedEpisode(o.received,o.played,o.scope,end,r.pair),"unrelated END stays unknown");
+}
 inline void Run(){
+    UnplayedHumanRelocation();
     Approaches();Successors();MergedWait();Bindings();
     std::puts("PASS r195 bound signed predecessors survive approach and native readback waits");
 }

@@ -83,7 +83,7 @@ struct Replay {
     vr::GuardedStartEvidence startEvidence{};
     paired_body::Correction* placement{};
     bool opensPlacement{};
-    bool confirmInPlace{},nativePlayerAttack{};
+    bool confirmInPlace{},nativePlayerAttack{},humanTarget{};
     bool* nativeStartIssued{};
     std::optional<paired_body::Pose> rebasedInputs{};
     paired_body::Plan placementPlan{};
@@ -2822,12 +2822,15 @@ inline void Script(void* context,Id now,bool held){
                     tw_player_dodge_world::RecordEnd(scope,next.episode,now,tw_player_dodge_world::End::OwnerEnded);
                     tw_player_dodge_root::Clear();
                 }else{
-                    HistoryFor(next).Note(next,"copy-ignored",link,0,reason);
+                    if(signedTarget&&EndOfUnplayedEpisode(receivedStage,mirror,scope,next,p))
+                        HistoryFor(next).Note(next,"copy-end-unplayed",link,0,"no native start for received episode");
+                    else HistoryFor(next).Note(next,"copy-ignored",link,0,reason);
                     if(mirror.closed)tw_player_dodge_world::Clear();
                 }
             }
             else if(next.witnessedPair||head.signedStage){
                 Replay request{link,scope,next,p,context};
+                request.humanTarget=humanStage;
                 request.nativePlayerAttack=humanStage||head.attackRoute.NativePair();
                 if(next.precedingSwing&&mirror.episode==next.precedingSwing&&melee::FreeSwing(mirror.last)&&
                    mirror.pair.attacker==p.attacker&&mirror.accepted.instance&&AttachedFreeSwing(p,mirror.accepted)&&Current(p)==mirror.accepted)
@@ -2953,7 +2956,8 @@ inline void Script(void* context,Id now,bool held){
                         confirmed&&mirror.accepted.instance,head.reason?head.reason:(request.refusal?request.refusal:Name(result)),ownDebit);
                 }
                 if(result==Result::Superseded)playerMeleeJournal.Note(next,Name(result),link,0,ConfirmedSuccessor);
-                else if(result==Result::Ignore)playerMeleeJournal.Note(next,"copy-ignored",link,0,mirror.IgnoreReason(next,p));
+                else if(result==Result::Ignore)playerMeleeJournal.Note(next,"copy-ignored",link,0,
+                    head.signedStage&&head.trace.predicate?head.trace.predicate:mirror.IgnoreReason(next,p));
                 else{
                     Action played{};
                     if(result==Result::VictimStarted||result==Result::VictimReacting)played=mirror.lastVictimReaction;
@@ -3014,6 +3018,12 @@ inline void Script(void* context,Id now,bool held){
             if(head.trace.orderChecked){
                 head.trace.lastReceivedSerial=receivedStage.scope==scope?receivedStage.move.serial:0;
                 head.trace.lastPlayedSerial=mirror.scope==scope?mirror.lastSignedPlayback:0;
+            }
+            if(!fresh&&head.binding.scope==scope&&mirror.scope==scope&&mirror.episode==next.episode&&
+               mirror.pair==head.binding.pair&&mirror.lastSignedPlayback>next.serial){
+                RecordStage(head,{StageBranch::Preserve,ConfirmedSuccessor},GetTickCount64(),"preserved");
+                HistoryFor(next).Note(next,Name(Result::Superseded),link,0,ConfirmedSuccessor);
+                consume();continue;
             }
             const auto* why=!fresh?"original stage deadline expired":bindingFailure?bindingFailure:"signed target no longer live or mapped";
             const auto branch=fresh?StageBranch::Preserve:StageBranch::Expired;
