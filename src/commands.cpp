@@ -1165,6 +1165,8 @@ std::string Status(){
         ",\"deathPresentation\":"+enemy_death::journal.Json()+",\"ordinaryEnemyClockDraws\":"+std::to_string(playback[0])+",\"ordinaryEnemyNewestHolds\":"+std::to_string(playback[1])+
         ",\"ordinaryTwinNativeJobs\":"+std::to_string(nr_replay::twinNativeJobs.load())+",\"ordinaryTwinUnknownSourceLists\":"+std::to_string(nr_replay::twinUnknownSource.load())+
         ",\"ordinaryTwinLayerClips\":"+std::to_string(nr_replay::twinLayerClips.load())+",\"ordinaryTwinUnresolvedClips\":"+std::to_string(nr_replay::twinUnresolvedClips.load())+
+        ",\"snapshotExportsObservedInfected\":"+std::to_string(nr_census::enemySnapshotExports[0].load())+
+        ",\"snapshotExportsObservedHuman\":"+std::to_string(nr_census::enemySnapshotExports[1].load())+
         ",\"enemyMissingClipDetails\":"+nr_clip_miss::Json(static_cast<int>(nr_clip_miss::Kind::Enemy),12)+",\"infectedClipBanks\":"+nr_infected_clips::banks.Json()+
         ",\"infectedHeldPoseRootAdvances\":"+std::to_string(r97_roots::HeldInfectedAdvances())+",\"storedLists\":"+std::to_string(stored)+",\"allNativeDraws\":"+std::to_string(nr_replay::counters.frames.load())+
         ",\"allBlendedNativeDraws\":"+std::to_string(nr_replay::counters.interpolated.load())+",\"waitingForRoot\":"+std::to_string(skipNoRoot)+

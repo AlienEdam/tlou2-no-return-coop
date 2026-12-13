@@ -116,6 +116,26 @@ inline standalone::human_posture::Torso Posture(){
     mask=3;names[0].name=hp::jointNames[0];
     Check(!hp::Read(at,1002,refusal)&&std::string_view(refusal)=="neck name changed","cached neck identity changed");
     Check(!hp::Read(at,2000,refusal)&&std::string_view(refusal)=="pelvis lookup","ambiguous pelvis name refused");
+    // Completed locals of a crouched rig with no evaluated world rows.
+    std::array<unsigned char,512> hierarchy{};
+    std::array<effect_row_detail::NamedJoint,3> ordered{{{0,0},{hp::jointNames[0],0},{hp::jointNames[1],0}}};
+    std::array<nr_enemy::pose::LocalJoint,3> local{};
+    local[0].position[1]=90.f;  // the hierarchy root is the origin of this measurement
+    local[1].position[1]=.5f;
+    local[1].scale[1]=2.f;
+    local[2].position[1]=.25f;
+    put(art,0x44,3u);put(art,0x48,3u);put(art,0x68,ordered.data());
+    put(art,0x50,hierarchy.data());put(rig,0xd8,hierarchy.data());put(rig,0xe0,local.data());
+    put(hierarchy,0x2c,0x60u);put(hierarchy,0x70,std::uint16_t{3});put(hierarchy,0x72,std::uint16_t{3});
+    put(hierarchy,0x3c,0x88u);put(hierarchy,0x9c,0x38u);
+    put(hierarchy,0xc4,-1);put(hierarchy,0xd4,0);put(hierarchy,0xe4,1);
+    mask=0;
+    std::optional<hp::Heights> heights;
+    Check(!hp::Read(at,2001,refusal,&heights)&&heights==hp::Heights{.5f,1.f},"crouched heights survive inactive world rows");
+    local[1].rotation={1,0,0,0};
+    Check(!hp::Read(at,2002,refusal,&heights)&&heights==hp::Heights{.5f,0.f},"ancestor rotation and scale apply to the neck");
+    put(hierarchy,0xe4,2);
+    Check(!hp::Read(at,2003,refusal,&heights)&&!heights,"cyclic joint path cannot produce posture evidence");
     return *sample;
 }
 
@@ -127,7 +147,7 @@ inline void Run(){
     const m::Actor human{room,71,73,79,0,101,m::Human,false,111,113,117,119};
     m::Draw d{};d.actor=human;d.frame=314;d.us=200000;d.alive=d.visible=true;d.rig=m::Point{4,3,2};
     d.humanYaw=-179.f;
-    d.torsoWorld=Posture();
+    d.torsoWorld=Posture();d.rootJointHeights=std::array{.5f,1.f};
     d.humanState={.scope=12,.id=79,.tick=167,.behavior=1234,.generation=101,.flags=m::Cover};
     journal.SetRoom(room);journal.Observe(d);
     Check(journal.WatchedRig(117).generation==101,"human writer watch retains the specific lifetime");
@@ -144,6 +164,8 @@ inline void Run(){
     Check(status.find("\"refused: exit readback or binding\":{\"calls\":1,\"changedOver1mm\":0}")!=std::string::npos,"a refused readback cannot claim movement");
     std::string bytes;journal.Drain([&](const std::string& s){bytes+=s;return true;});
     Check(bytes.find("\"pelvisWorld\":[4,4,2],\"neckWorld\":[4,4.5,2]")!=std::string::npos,"serialize both active posture joints");
+    Check(bytes.find("\"postureHeights\":[[0,0.5,1]]")!=std::string::npos,"posture heights identify the source draw");
+    std::puts("PASS r474 cover height survives inactive world rows");
     std::puts("PASS human draw records the visible pelvis and neck on the same rig");
     Check(bytes.find("\"humanDraws\":[[0,-179,167,1234,0,4,0]]")!=std::string::npos&&
           bytes.find("\"human\"")!=std::string::npos,"serialize measured yaw and sampled human state");

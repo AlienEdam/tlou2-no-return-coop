@@ -44,7 +44,8 @@ inline void NotePlugin(Result& r,std::uint64_t sid,std::uint32_t size,bool carri
 }
 // in = the commands CreateAnimCmds appended (cursorIn..cursorOut), n dwords. out must hold MaxDwords.
 // clipName(pointer, nameId&, skelId&) -> bool reads ArtItemAnim +0x18 (nameId) / +0x50 (skelId).
-template<class ClipName> Result Translate(const std::uint32_t* in,std::uint32_t n,std::uint32_t* out,ClipName&& clipName){
+enum class Subject { Player, Enemy };
+template<class ClipName> Result Translate(const std::uint32_t* in,std::uint32_t n,std::uint32_t* out,ClipName&& clipName,Subject subject=Subject::Player){
     Result r;std::uint32_t o=0,headers=0,terms=0;
     if(!n){r.skip=Skip::Empty;return r;}
     if(n>MaxDwords){r.skip=Skip::TooLong;return r;}
@@ -73,7 +74,16 @@ template<class ClipName> Result Translate(const std::uint32_t* in,std::uint32_t 
             if(sz<2){r.skip=Skip::Malformed;return r;}
             ++r.jointPose;out[o]=MakeCmd(OpClip,6);out[o+1]=0;{const std::uint64_t f=SidFallbackClip;std::memcpy(out+o+2,&f,8);}
             out[o+4]=in[i+1];{const float zero=0.0f;std::memcpy(out+o+5,&zero,4);}o+=6;break;
-        case Op20:case Op21:case Op22: // raw pointers, destination slot at d1
+        case Op22:
+            // TW's interpreter captures FROM d1 into a local snapshot. Exporting
+            // the snapshot has no effect on the source pose or its joint mask.
+            if(subject==Subject::Enemy){
+                if(sz!=4||in[i+1]>=r.slots){r.skip=Skip::Malformed;return r;}
+                ++r.rawPointer;
+                break;
+            }
+            [[fallthrough]];
+        case Op20:case Op21: // locally addressed pose operations
             if(sz<2){r.skip=Skip::Malformed;return r;}
             ++r.rawPointer;out[o]=MakeCmd(OpEmpty,2);out[o+1]=in[i+1];o+=2;break;
         case OpPlugin:{

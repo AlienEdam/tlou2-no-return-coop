@@ -231,8 +231,9 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
             const auto fire=enemy_motion::emissions[row.slot].load();
             d.shooting=fire.scope==b.scope&&fire.id==b.id&&fire.generation==h.generation&&fire.frame==s.frame;
         }
-        if(human&&s.living&&d.visible&&d.rig&&enemies::traceHumanStance.load(std::memory_order_relaxed))
-            d.torsoWorld=human_posture::Read(b.rig,now,d.torsoRefusal);
+        if((human||d.actor.kind==static_cast<unsigned>(infected_archetype::Kind::Stalker))&&
+           s.living&&d.visible&&d.rig&&enemies::traceHumanStance.load(std::memory_order_relaxed))
+            d.torsoWorld=human_posture::Read(b.rig,now,d.torsoRefusal,&d.rootJointHeights);
         if(animation::TraceBody(actor,body))d.body=ordinary_transition::Position(body.position);
         d.context=ordinary_transition::journal.MotionContext(b.scope,actor,b.id,h.generation,s.frame);
         if(!s.host){
