@@ -437,6 +437,9 @@ inline constexpr pin_match::Pin grappleInputPins[]{
 };
 struct Pin {std::uintptr_t at; std::uint64_t hash; const char* name{};};
 inline constexpr std::uintptr_t controllerVelocity=0x1d379f0;
+inline constexpr std::uintptr_t npcDealFlameDamage=0x634770,flameSubmitReturn=0x634851;
+inline constexpr std::uintptr_t submitDamageEvent=0x3951f0,nearFlameSubmitReturn=0x360183,groundFlameSubmitReturn=0x3603de;
+inline constexpr std::uintptr_t explosionAttackTable=0x2b44518;
 inline constexpr std::uintptr_t enemyDamageDispatch=0x395360;
 inline constexpr std::uintptr_t singleBulletDispatchCall=0x11a0aee;
 inline constexpr std::uintptr_t npcTakeDamage=0x64ca50;

@@ -16,6 +16,8 @@ P1 (host) runs the No Return encounter: spawns, enemy AI, waves, credit and the 
 | Death | whoever lands the kill, held while a paired move still plays | plays the death |
 | Breakable glass and other stock physics destructibles | the physical player whose shot or melee impact fractures the rigid body | finds the same authored object and rigid body and submits the stock destruction impulse once |
 
+The host can settle an unnumbered guest death notice after a verified guest-origin hit reduced the same enemy's host health. The host must independently sample the living enemy at 1 HP for two seconds, with at most one second between samples. The hit and notice each expire for this purpose after 30 seconds. Healing during the low-health interval or a new actor generation cancels recovery. The existing native death service respects paired actions and owns the single settlement.
+
 The host records the stock item, quantity, loaded ammunition, upgrade bundle and placement of each authored world pickup. A guest that supports shared loot uses those values in its own stock constructor. An openable restores the host's saved contents through its normal open action, which also creates and attaches the child. Both peers advertise support in a signed loot message. The host replays its choices and completed claims to a late guest.
 
 When both peers advertise support, the stock Assault supply-drop script opens each player's box and rolls its ammunition and crafting materials locally. Only pickups from the two verified spawn calls in that script bypass shared claims. The encounter manager still controls the box's appearance and scoring.

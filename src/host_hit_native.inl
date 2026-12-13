@@ -105,9 +105,16 @@ struct NativeHost {
             {e.serial,receivedAt,victim.handle.generation,bullet,finisher},GetTickCount64());
     }
     void ReadAppliedDebit(const hits::Event& e,std::uintptr_t component,float before)const{
-        if(before<=0.f||hits::DebitAmount(e)<before||!Current(e))return;
+        if(before<=0.f||!Current(e))return;
         std::uintptr_t observed{};float after{};
-        if(ReadHealth(native::game,victim,address,component,observed,after)&&observed==component)
+        if(!ReadHealth(native::game,victim,address,component,observed,after)||observed!=component)return;
+        const auto& writes=hostWrites[row.slot];
+        if(after>0.f&&after<before&&!native_join::practiceProfile.load()&&
+           lastObservation.victim.component==component&&writes.component.load()==component&&
+           writes.ours.load()>lastObservation.ownDebits&&writes.other.load()==lastObservation.otherDebits)
+            enemies::book.NoteGuestDamage(row,e.scope.hostBoot,e.scope.guestBoot,e.target.guestId,victim.handle.generation,
+                                          before,after,GetTickCount64());
+        else
             ConfirmAppliedPlayerDebit(e,row,victim.handle.generation,receivedAt,GetTickCount64(),before,after);
     }
     hits::ShotPrecondition CurrentFailure(const hits::Event& hit)const{
@@ -330,7 +337,7 @@ struct NativeHost {
             const ScopedDebit replay(component);
             health.SetHealth(victim.id,(std::max)(0.f,currentHp-e.amount));
             if(!health.Faulted()){
-                if(e.cause==hits::Cause::HealthOnly)ReadAppliedDebit(e,component,currentHp);
+                ReadAppliedDebit(e,component,currentHp);
                 if(e.cause==hits::Cause::MeasuredMelee||e.cause==hits::Cause::SwitchbladeFinishHealth)
                     rendered_stage::journal.Debit(e.scope,e.target,e.serial,0,0,0,GetTickCount64(),true);
                 lethal_timing::history.DebitEvent(lethal_timing::Event::HealthWrite,e,GetTickCount64(),victim.handle.generation);
@@ -431,7 +438,7 @@ struct NativeHost {
                     NoteBullet(row.key,e.target.guestId,e.serial,GetTickCount64(),encounter_join::BulletPhase::HostApplied);
             }
             if(issued){
-                if(worldShot&&!reactionOnly)ReadAppliedDebit(e,hp,obs.health);
+                if(!reactionOnly&&(applied.debitReturned||worldShot))ReadAppliedDebit(e,hp,obs.health);
                 ++dispatches;
             }
             return issued;
@@ -448,9 +455,9 @@ struct NativeHost {
                 const HostBulletResponse response(bulletApplication,e,row.key,source,victim,address,obs.victim.component);
                 ++hostBulletDispatches;
                 bulletApplication.returned=Invoke(reinterpret_cast<Native>(native::game+retail::npcTakeDamage),context,out,6,args);
-                if(!bulletApplication.withheld&&bulletApplication.returned&&(terminal||row.guestDeathReported)){
+                if(!bulletApplication.withheld&&bulletApplication.returned){
                     ReadAppliedDebit(e,obs.victim.component,obs.health);
-                    NoteBullet(row.key,e.target.guestId,e.serial,GetTickCount64(),encounter_join::BulletPhase::HostApplied);
+                    if(terminal||row.guestDeathReported)NoteBullet(row.key,e.target.guestId,e.serial,GetTickCount64(),encounter_join::BulletPhase::HostApplied);
                 }
                 ++dispatches;return true;
             });
@@ -462,7 +469,8 @@ struct NativeHost {
         // identity checks above use direct reads after the locator is returned.
         const std::uint64_t args[]{victim.id,out[0],amount,0,0,reinterpret_cast<std::uintptr_t>(point.data())};
         const ScopedDebit replay(obs.victim.component);
-        Invoke(reinterpret_cast<Native>(native::game+retail::npcTakeDamage),context,out,6,args);
+        if(Invoke(reinterpret_cast<Native>(native::game+retail::npcTakeDamage),context,out,6,args))
+            ReadAppliedDebit(e,obs.victim.component,obs.health);
         ++dispatches;return true;
     }
     bool Confirm(const hits::Event& e,const hits::Observation& obs)const{

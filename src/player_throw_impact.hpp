@@ -216,13 +216,23 @@ public:
         }
     }
     static bool Matches(Body b,mem::Handle source){return b&&b.entry==source.slot&&b.generation==source.generation;}
-    bool Proven(const shot::Context& ctx,mem::Handle source,Id now)const{
-        if(!source.slot||!source.generation)return false;
+    ScriptOrigin Origin(const shot::Context& ctx,mem::Handle source,Id tag,Id now)const{
+        if(!source.slot||!source.generation)return {};
         std::lock_guard lock(mutex_);
-        for(const auto& r:rows_)if(r&&r.phase!=Phase::Removed&&(Matches(r.projectile,source)||Matches(r.explosion,source))&&
-               Timely(r,now)&&Same(ctx,r.ctx))return true;
-        for(const auto& r:bursts_)if(r.at&&Matches(r.explosion,source)&&LocalObservationAge(now,r.at)<=OwnershipLife&&Same(ctx,r.ctx))return true;
-        return false;
+        ScriptOrigin ownerHit{};
+        for(const auto& r:rows_){
+            if(!r||r.phase==Phase::Removed||!Timely(r,now)||!Same(ctx,r.ctx))continue;
+            const ScriptOrigin origin{r.ctx,r.owner,r.explosion,r.item,r.number,r.born};
+            if(Matches(r.projectile,source)||Matches(r.explosion,source))return origin;
+            // Later stock damage can name the thrower. Require its exact item and
+            // a confirmed stock explosion for that owner on this binding.
+            if(tag==r.item&&r.phase==Phase::Done&&r.explosion&&Matches(r.owner,source))ownerHit=origin;
+        }
+        for(const auto& r:bursts_)if(r.at&&Matches(r.explosion,source)&&LocalObservationAge(now,r.at)<=OwnershipLife&&Same(ctx,r.ctx))return r;
+        return ownerHit;
+    }
+    bool Proven(const shot::Context& ctx,mem::Handle source,Id now)const{
+        return Origin(ctx,source,0,now).number!=0;
     }
     template<class F> void Due(Id now,const shot::Context& current,F release){
         if(!held_.load(std::memory_order_acquire))return;
@@ -341,24 +351,27 @@ inline Body Parent(Body child){
     }
     return {};
 }
-inline bool Attributed(const shot::Context& ctx,mem::Handle source,Id tag,Id now){
-    if(objects.Proven(ctx,source,now))return true;
+inline ScriptOrigin DamageOrigin(const shot::Context& ctx,mem::Handle source,Id tag,Id now){
+    if(const auto origin=objects.Origin(ctx,source,tag,now);origin.number)return origin;
     const bool empty=!source.slot&&!source.generation;
     // Anonymous or owner-attributed callbacks must occur inside this exact, still-active stock detonation.
-    if(executing&&Same(executing->ctx,ctx)&&tag==executing->item&&(empty||Registry::Matches(executing->owner,source)))return true;
+    if(executing&&Same(executing->ctx,ctx)&&tag==executing->item&&(empty||Registry::Matches(executing->owner,source)))return {ctx,executing->owner,{},executing->item,executing->number,now};
     if(scriptOrigin&&Same(scriptOrigin->ctx,ctx)&&(tag==scriptOrigin->item||(tag&&tag==scriptOrigin->weapon))&&
-       (empty||Registry::Matches(scriptOrigin->owner,source)))return true;
-    if(empty)return false;
+       (empty||Registry::Matches(scriptOrigin->owner,source)))return *scriptOrigin;
+    if(empty)return {};
     auto actor=id::BodyOf(mem::Resolve(source));
-    if(!Registry::Matches(actor,source))return false;
+    if(!Registry::Matches(actor,source))return {};
     const auto pair=shot::channel.Bodies(now);
-    if(actor==pair.local||actor==pair.remote)return false;
+    if(actor==pair.local||actor==pair.remote)return {};
     for(unsigned i=0;i<5;++i){
         actor=Parent(actor);
-        if(!actor||actor==pair.local||actor==pair.remote)return false;
-        if(objects.Proven(ctx,{actor.entry,actor.generation},now))return true;
+        if(!actor||actor==pair.local||actor==pair.remote)return {};
+        if(const auto origin=objects.Origin(ctx,{actor.entry,actor.generation},0,now);origin.number)return origin;
     }
-    return false;
+    return {};
+}
+inline bool Attributed(const shot::Context& ctx,mem::Handle source,Id tag,Id now){
+    return DamageOrigin(ctx,source,tag,now).number!=0;
 }
 inline bool PoseAt(Ptr image,const Frame& frame,shot::Vec& point,Vec4& rotation){
     using Read=Pose*(__fastcall*)(const Frame*,Pose*);
