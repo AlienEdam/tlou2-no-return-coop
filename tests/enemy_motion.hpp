@@ -43,6 +43,22 @@ inline std::filesystem::path FixtureFolder(const wchar_t* variable=L"NR_ENEMY_MO
     return fixture;
 }
 inline void Run(){
+    motion::Batch owners;
+    motion::Draw signedDraw{};
+    signedDraw.hostRoot.owner="signed";
+    signedDraw.hostRoot.writer="world position";
+    signedDraw.hostRoot.phase="missing";
+    signedDraw.hostRoot.signedBy="native participant";
+    owners.draws.push_back(signedDraw);
+    auto freeDraw=signedDraw;
+    freeDraw.hostRoot.owner="ordinary";
+    freeDraw.hostRoot.signedBy=nullptr;
+    owners.draws.push_back(freeDraw);
+    const auto json=owners.Encode(1);
+    const auto gate=json.find("\"signedBy\":\"native participant\"");
+    Check(gate!=std::string::npos&&json.find("\"signedBy\"",gate+1)==std::string::npos,
+          "signed root draw carries only its own authority decision");
+    std::puts("PASS signed root draw identifies its protection decision");
     const motion::Room room{17,29,1,2};
     motion::Actor who{room,5454861603677196160ull,14514635994184636453ull,14514635994184636453ull,0,57,2,false};
     const auto wrong=ReadEvaluated(After),owner=ReadEvaluated(Host);

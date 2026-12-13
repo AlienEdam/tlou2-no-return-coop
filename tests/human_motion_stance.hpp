@@ -53,6 +53,11 @@ inline void Controls(){
     }
     for(auto owner:{motion::Owner::Signed,motion::Owner::Attached,motion::Owner::Physics,motion::Owner::Dead})
         Check(!en::host_root::Select(hostState,++s.sequence,owner,false,110000,110000).Ready(),"native stage or ragdoll retains ownership");
+    const auto frame=++s.sequence;
+    Check(!en::host_root::Select(hostState,frame,motion::Owner::Signed,false,110000,110000,false,"grab root").Ready()&&
+          std::string_view(hostState.render.signedBy)=="grab root","signed gate names the render decision");
+    en::host_root::Select(hostState,frame,motion::Owner::Attached,false,110000,110000);
+    Check(!hostState.render.signedBy,"same-frame authority change clears the signed gate");
     nr_enemy::View dying{};
     dying.key={1,2,3,4,5,0};dying.paired=dying.alive=dying.peerKilled=true;dying.peerId=6;
     auto& body=hostState.body;body.key=dying.key;body.peer=6;body.handle=77;body.generation=8;

@@ -30,6 +30,7 @@ struct DrawEvidence {
     std::array<float,3> proposed{},submitted{};
     std::array<float,4> proposedRotation{},submittedRotation{};bool haveProposal{},haveSubmission{};
     host_timing::Measurements timing{};
+    const char* signedBy{};
 };
 struct Source {
     Pose pose{};
@@ -137,6 +138,7 @@ struct Render {
     Time frame{},serial{};
     Owner owner=Owner::Unknown;
     Choice choice{};
+    const char* signedBy{};
     Choice Select(History& stream,Time next,Owner who,Time present,Time now){
         if(next!=frame||who!=owner||(!choice.Ready()&&who==Owner::Ordinary&&stream.Latest())){
             const bool handback=who==Owner::Ordinary && frame && owner!=Owner::Ordinary;

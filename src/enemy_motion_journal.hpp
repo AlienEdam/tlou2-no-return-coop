@@ -303,6 +303,7 @@ struct Batch {
                 const auto& h=draws[i].hostRoot;if(!h.owner)continue;
                 if(comma)out<<',';comma=true;
                 out<<"{\"draw\":"<<i<<",\"owner\":\""<<h.owner<<"\",\"writer\":\""<<h.writer<<"\",\"pose\":\""<<h.phase<<'"';
+                if(h.signedBy)out<<",\"signedBy\":\""<<h.signedBy<<'\"';
                 for(unsigned n=0;n<h.fields.size();++n)out<<",\""<<host_motion::EvidenceFields[n]<<"\":"<<h.fields[n];
                 out<<",\"phaseCounts\":[";
                 for(unsigned n=0;n<h.phases.size();++n){if(n)out<<',';out<<h.phases[n];}
