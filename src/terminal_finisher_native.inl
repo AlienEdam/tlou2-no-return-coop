@@ -55,9 +55,10 @@ inline const char* VictimClipCheck(const guest_combat::Actor& actor,std::uintptr
     namespace mem=native_join::native;
     if(!victim_roots::ReadCurrent(actor,body,action))return "victim current action unreadable";
     if(!action.instance)return "victim current action empty";
-    if(action.instance!=expected.action)return "victim action instance changed";
+    const bool replaced=action.instance!=expected.action;
+    if(replaced&&!expected.SameStage(action))return "victim action instance changed";
     if(action.name!=expected.move)return "victim action name changed";
-    if(action.generation!=expected.generation)return "victim action generation changed";
+    if(!replaced&&action.generation!=expected.generation)return "victim action generation changed";
     std::array<mem::Handle,4> roles{};
     if(!mem::Read(action.instance+0x1108,roles))return "victim role handles unreadable";
     if(!victim_roots::SameHandle(roles[1],actor.handle))return "victim role handle changed";
@@ -68,7 +69,20 @@ inline const char* VictimClipCheck(const guest_combat::Actor& actor,std::uintptr
     if(!definition)return "victim definition unavailable";
     std::uint64_t clip{};
     if(!victim_roots::RoleClip(definition,1,clip))return "victim role clip unreadable";
-    return clip==expected.clip?nullptr:"victim role clip changed";
+    if(clip!=expected.clip)return "victim role clip changed";
+    if(replaced){
+        // Stock can change allocations. Require the same authored step and both original roles and clips.
+        const auto partner=mem::Seat(1);
+        std::uint64_t partnerClip{};
+        if(!expected.definition||definition!=expected.definition||!expected.partnerClip||
+           partner.slot!=expected.partnerSlot||partner.generation!=expected.partnerGeneration||
+           !victim_roots::SameHandle(roles[0],partner)||!victim_roots::RoleClip(definition,0,partnerClip)||
+           partnerClip!=expected.partnerClip)return "replacement does not match signed performers";
+        victim_roots::Action again{};
+        if(!victim_roots::ReadCurrent(actor,body,again)||again!=action||mem::Seat(1)!=partner)
+            return "replacement changed during readback";
+    }
+    return nullptr;
 }
 inline void ObserveReplicaLethalStep(const guest_combat::Actor& actor,std::uintptr_t component,bool nestedDebit){
     namespace fp=finisher_presentation;
@@ -140,7 +154,11 @@ inline VictimDeathPlan PlayingVictimOwnsDeath(void* context,const peer_death_dam
         const finisher_presentation::Entry& e,std::uint64_t hit,float hp,bool bound,std::uint64_t now,std::uint64_t signedWire=0){
     return PlanVictimDeath(target,e,hit,hp,bound,now,
         [&]{return FinisherPhysical(target)==terminal_finisher::Physical::Released;},
-        [&](auto& action){return VictimClipCheck(target.actor,target.body,e.clip,action);},
+        [&](auto& action){
+            const auto why=VictimClipCheck(target.actor,target.body,e.clip,action);
+            if(why&&action.instance&&action.instance!=e.clip.action)finisher_presentation::ledger.Displaced(e,action);
+            return why;
+        },
         [&]{return bystander::clips::Script{base,context}.CurrentPhase(target.actor.id,e.clip.clip);},
         [&](const auto& action){victim_roots::Action again{};return victim_roots::ReadCurrent(target.actor,target.body,again)&&again==action;},signedWire);
 }

@@ -1040,14 +1040,14 @@ inline bool CopyContactDescriptor(void* args,void* selected,const Move& move,con
                                   std::uintptr_t physical,vr::OpeningAction& local){
     if(!args||args!=selected||!melee::ValidContactFrames(move)||
        !mem::Read(reinterpret_cast<std::uintptr_t>(args),local))return false;
-    const auto d=vr::ReadDescriptor(&local,true);
+    const auto d=vr::ReadDescriptor(&local,true,0,melee::PlayerLedContactPair(move)?move.name:0);
     if(d.name!=move.name||d.a!=pair.attackerBody||d.b!=pair.defenderBody||
        !vr::SameHandle(d.attacker,pair.attacker.handle)||!vr::SameHandle(d.defender,pair.defender.handle)||
        !vr::NoActor(local.actors[2])||!vr::NoActor(local.actors[3]))return false;
     return infected_melee_frame::PlaceContactFrames(std::as_writable_bytes(std::span{&local,1}),
         *move.contactFrames,pair.attackerBody,pair.defenderBody,physical);
 }
-inline bool SharedHumanContact(const Replay& r);
+inline bool SharedOwnerContact(const Replay& r);
 template<class Bound,class Stock>
 std::uintptr_t StartContact(Replay& r,void* input,Bound bound,Stock stock,void* chosen=nullptr){
     vr::OpeningAction local{};
@@ -1057,7 +1057,7 @@ std::uintptr_t StartContact(Replay& r,void* input,Bound bound,Stock stock,void* 
     Move inputs=r.move;
     if(r.unified)inputs.contactFrames=r.preparedContact;
     if(!CopyContactDescriptor(args,input==r.selectedOpening?args:nullptr,inputs,r.pair,mem::Player(0),local)){
-        if(r.placementPlan.ownerFrame||SharedHumanContact(r)){r.refusal="signed human contact descriptor changed";return 0;}
+        if(r.placementPlan.ownerFrame||SharedOwnerContact(r)){r.refusal="signed pair contact descriptor changed";return 0;}
         return stock(args);
     }
     if(!bound())return 0;
@@ -1222,8 +1222,29 @@ inline void ObserveCommittedOwner(const nr_enemy::Link& link,Id scope,Id committ
         sourceInfected=basis;
         return paired_body::Anchor{*pose,stage.phase.index,pair.attacker.handle.generation,pair.defender.handle.generation};
     };
+    // A constructor can return before the two native tracks become readable.
+    // Keep its world inputs with that allocation until the signed performer sample arrives.
+    struct InputWitness {Id scope{},tick{};Pair pair{};Action action{};infected_melee_frame::ContactFrames frames{};};
+    static InputWitness witness; // protected by ownerLock
     auto reportedPositions=positions;
+    const bool catalogued=melee::PlayerMeleeName(action.name);
+    const bool extended=!link.host&&!catalogued&&stream.SupportsPairedContact(scope)&&SignedPerformerTarget(pair.defenderBody,scope);
+    if(extended&&positions.contactFrames)
+        witness={scope,committedAt,pair,action,*positions.contactFrames};
     const auto publish=[&](Move& outgoing,Id* serial){
+        const bool ownerContact=extended&&!melee::StalkerIcePick(outgoing);
+        if(!catalogued&&!ownerContact&&outgoing.contactFrames){
+            // Keep the legacy fallback when the peer cannot receive these inputs.
+            if(!melee::StalkerIcePick(outgoing))return Id{};
+            outgoing.contactFrames.reset();
+        }
+        if(ownerContact){
+            outgoing.contactFrames.reset();
+            if(melee::PlayerLedContactPair(outgoing)&&outgoing.partnerRelative&&witness.scope==scope&&
+               witness.pair==pair&&witness.action==action&&signed_stage::InWindow(witness.tick,committedAt))
+                outgoing.contactFrames=witness.frames;
+            reportedPositions.contactFrames=outgoing.contactFrames;
+        }
         // The lethal debit can be the first witness of this stock constructor.
         // Its committed reference is still on the physical player's action.
         if(melee::StalkerIcePick(outgoing)){
@@ -1458,7 +1479,7 @@ std::uintptr_t CommitOwner(void* args,const vr::Descriptor& d,const nr_enemy::Li
         const auto descriptor=reinterpret_cast<std::uintptr_t>(args);
         if(r20_off_guard::Infected(pair.defenderBody))
             contacts=infected_melee_frame::ReadContactFrames(descriptor,pair.attackerBody,pair.defenderBody);
-        else if(!link.host&&melee::PlayerMeleeName(d.name)&&enemy_animation::Family(pair.defenderBody)==2&&
+        else if(!link.host&&(melee::PlayerMeleeName(d.name)||stream.SupportsPairedContact(scope))&&enemy_animation::Family(pair.defenderBody)==2&&
                 melee::victimRoots.SupportsHumanMelee(scope))
             contacts=infected_melee_frame::ReadHumanContactFrames(descriptor,pair.attackerBody,pair.defenderBody);
     }
@@ -1515,7 +1536,8 @@ inline std::uintptr_t CommitImplementation(void* args){
         std::uintptr_t def{};Id name{};
         if(mem::Read(reinterpret_cast<std::uintptr_t>(args),def)&&mem::Read(def,name))
             d=vr::ReadDescriptor(args,true,0,name);
-        if(!d.b||d.b==mem::Player(1)||!r20_off_guard::Infected(d.b))d={};
+        if(!d.b||d.b==mem::Player(1)||(!r20_off_guard::Infected(d.b)&&
+           !(melee::playerDodges.SupportsPairedContact(scope)&&SignedHumanTarget(d.b,scope))))d={};
     }
     if(!d.a||d.a!=mem::Player(0)){
         human_melee_trace::Declined("player owner selector requires the physical player first");
@@ -2592,8 +2614,12 @@ inline void BindDeathVictim(void* context,const nr_enemy::Link& link,Id scope,co
     if(!(seconds>0&&std::isfinite(seconds)&&seconds<3600)||
        !guest_combat::ReadHealth(mem::game,p.defender,p.defenderBody,0,component,hp)||hp<=0||
        StageController(p.defender,p.defenderBody)!=victim||StageController(p.attacker,p.attackerBody)!=attacker)return;
+    const auto definition=tw_player_dodge_root::CurrentDefinition(*victim);
+    Id partnerClip{};
+    vr::RoleClip(definition,0,partnerClip);
     finisher_presentation::ledger.Started(job.key,m.episode,m.serial,m.name,{victim->instance,p.defender.handle.slot,
-        victim->name,clip,job.at,Id(std::ceil(seconds*1000)),victim->generation,component,p.defenderBody},route);
+        victim->name,clip,job.at,Id(std::ceil(seconds*1000)),victim->generation,component,p.defenderBody,victim->lineage,
+        definition,p.attacker.handle.slot,partnerClip,p.attacker.handle.generation},route);
     pendingDeathVictim={};
 }
 inline void Script(void* context,Id now,bool held){

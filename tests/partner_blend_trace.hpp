@@ -93,8 +93,16 @@ inline void Run(){
     Check(t->emitted==1&&json.find("\"rotationNearReference\":false")!=std::string::npos&&
           json.find("\"hierarchyMatch\":false")!=std::string::npos&&json.find("\"upperJoints\":[null")!=std::string::npos,
           "per-input measured and unreadable are distinct");
+    const auto held=s.key;
+    t->KeepHeldGraph(held.frame,99,held.generation+1);
+    Check(t->heldNext==0,"a stale generation cannot pin a graph");
+    t->KeepHeldGraph(held.frame,99,held.generation);
+    t->KeepHeldGraph(held.frame,99,held.generation);
+    Check(t->heldNext==1,"one pinned graph per source and rig");
     for(unsigned i=0;i<130;++i){++s.key.frame;t->Draw(s.key,Fact::Yes,true,13);}
     Check(t->used==128&&t->lost==3,"bounded history overwrites counted");
+    Check(t->heldGraphs[0].sample.key==held&&t->Report().find("\"hierarchyMatch\":false")!=std::string::npos,
+          "the held graph survives ordinary history rollover");
     NR_BlendSerial.store(before);
     std::cout<<"PASS remote player final blend preserves its input ancestry and samples only visible near-reference draws\n";
 }

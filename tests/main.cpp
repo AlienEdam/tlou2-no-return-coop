@@ -1233,6 +1233,7 @@ int main(int argc,char** argv){
             rescue_event_tests::Run();
             return 0;
         }
+        if(argc==3&&std::string_view(argv[1])=="infected-pair-start-replay"){finisher_draw_pass_tests::InfectedArchive(argv[2]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="finisher-draw-pass"){finisher_draw_pass_tests::Run();return 0;}
         if(argc==3&&std::string_view(argv[1])=="rescue-stock-replay"){rescue_approach_tests::ReplaySelections(argv[2]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="rescue-approach-checks"){rescue_approach_tests::Run();return 0;}
@@ -1279,6 +1280,7 @@ int main(int argc,char** argv){
         if(argc==3&&std::string_view(argv[1])=="human-pair-placement"){human_melee_replication_tests::PlacementArchive(argv[2]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="human-melee-replication"){human_melee_replication_tests::Wire();generic_stage_input_tests::Run();return 0;}
         if(argc==3&&std::string_view(argv[1])=="human-melee-input-replay"){human_melee_replication_tests::Replay(argv[2]);return 0;}
+        if(argc==3&&std::string_view(argv[1])=="native-pair-input-replay"){human_melee_replication_tests::Replay(argv[2],true);return 0;}
         if(argc==2&&std::string_view(argv[1])=="paired-facing"){paired_facing_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="status-requests"){r218_tests::Status();status_request_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="enemy-command-trace"){TestEnemyCommandTrace();return 0;}

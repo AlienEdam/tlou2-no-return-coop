@@ -152,15 +152,15 @@ struct DrawHistory {
 };
 struct CompletedDraw {Id actor{},rig{},frame{},generation{};bool bad{};};
 inline std::atomic<CompletedDraw> completedDraw{};
-struct HoldUse {Id frame{},source{},generation{};bool commands{};};
+struct HoldUse {Id frame{},source{},generation{};bool commands{};Id tick{},episode{},wire{},move{};};
 inline std::array<HoldUse,256> uses{};
 inline std::mutex useLock;
 inline std::atomic<Id> useLoss{};
 inline Id useCount{};
-inline void NoteHold(Id frame,Id source,Id generation,bool commands){
+inline void NoteHold(Id frame,Id source,Id generation,bool commands,Id tick=0,player_draw::Watch watch={}){
     std::unique_lock lock(useLock,std::try_to_lock);
     if(!lock){++useLoss;return;}
-    uses[useCount++%uses.size()]={frame,source,generation,commands};
+    uses[useCount++%uses.size()]={frame,source,generation,commands,tick,watch.episode,watch.wire,watch.move};
 }
 inline std::atomic<Id> commandHolds{};
 inline std::atomic<Id> heldDraws{},heldFrame{},heldSourceFrame{},heldGeneration{};
@@ -170,6 +170,20 @@ struct Trace {
     Id command{},serial{};
     std::array<Sample,128> rows{};
     size_t next{},used{};
+    // Preserve the first completed graph in a held sequence even if ordinary near-rest draws fill the journal.
+    struct HeldGraph { Id source{}; Sample sample{}; };
+    std::array<HeldGraph,8> heldGraphs{};
+    size_t heldNext{};
+    void KeepHeldGraph(Id frame,Id source,Id generation){
+        std::unique_lock lock(history,std::try_to_lock);
+        if(!lock||!used)return;
+        const auto& sample=rows[(next+rows.size()-1)%rows.size()];
+        if(sample.key.frame!=frame||sample.key.generation!=generation)return;
+        const auto& prior=heldGraphs[(heldNext+heldGraphs.size()-1)%heldGraphs.size()];
+        if(prior.source==source&&prior.sample.key.generation==generation&&prior.sample.key.rig==sample.key.rig)return;
+        heldGraphs[heldNext]={source,sample};
+        heldNext=(heldNext+1)%heldGraphs.size();
+    }
     std::atomic<Id> lost{},unmatched{},emitted{};
     void Draw(const Key& key,Fact nearReference,bool visible,Id complete){
         if(!visible||nearReference!=Fact::Yes)return;
@@ -185,7 +199,9 @@ struct Trace {
     std::string Report(){
         std::vector<Sample> saved;
         {std::lock_guard lock(history);saved.reserve(used);
-         for(size_t i=0;i<used;++i)saved.push_back(rows[(next+rows.size()-used+i)%rows.size()]);}
+         for(size_t i=0;i<used;++i)saved.push_back(rows[(next+rows.size()-used+i)%rows.size()]);
+         for(const auto& h:heldGraphs)if(h.source&&std::none_of(saved.begin(),saved.end(),[&](const Sample& s){return s.key==h.sample.key;}))
+             saved.push_back(h.sample);}
         std::ostringstream o;
         o<<"{\"nearReferenceDrawsStored\":"<<emitted<<",\"unmatched\":"<<unmatched<<",\"lost\":"<<lost
          <<",\"lastGoodHolds\":"<<heldDraws.load()<<",\"lastHeldRender\":"<<heldFrame.load()
@@ -236,6 +252,7 @@ struct Trace {
         for(auto i=begin;i<copied;++i){
             const auto& r=historyRows[i%historyRows.size()];if(i!=begin)o<<',';
             o<<"{\"frame\":"<<r.frame<<",\"sourceFrame\":"<<r.source<<",\"generation\":"<<r.generation
+             <<",\"tick\":"<<r.tick<<",\"episode\":"<<r.episode<<",\"wire\":"<<r.wire<<",\"move\":"<<r.move
              <<",\"route\":\""<<(r.commands?"TW list":"evaluated pose")<<"\"}";
         }
         o<<"]}";return o.str();

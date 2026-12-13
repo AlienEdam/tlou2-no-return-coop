@@ -50,11 +50,65 @@ struct TerminalPlayback {
     unsigned retired{};
     Id divergentWire{},verifiedWire{};
     std::optional<Received> ending;
-    Id deadline{};
+    Id deadline{},nextLayoutCheck{};
     FinalRoleDraws finalDraws;
 };
 inline TerminalPlayback terminal;
+// The render worker only consumes a recently checked layout. Prime it on the
+// script thread even when ordinary enemy animation has never filled this slot.
+inline void PrepareTerminalEnemyLayout(const TerminalDraw& d,Id now){
+    namespace ea=enemy_animation;
+    if(now<terminal.nextLayoutCheck)return;
+    terminal.nextLayoutCheck=now+100;
+    const auto& p=d.pair;
+    unsigned index{};ea::Map map{};
+    if(!ea::Find(p.defenderBody,0,0,index,map)||map.scope!=d.scope||map.id!=p.defender.id||
+       map.handle!=p.defender.handle.slot||map.generation!=p.defender.handle.generation||
+       map.spawner!=d.stage.target.spawner||map.occurrence!=d.stage.target.occurrence)return;
+    auto& slot=ea::slots[index];
+    if(slot.busy.test_and_set())return;
+    struct Unlock {std::atomic_flag& busy;~Unlock(){busy.clear();}} unlock{slot.busy};
+    if(ea::StillMapped(map,map.handle))ea::Bind(map,slot.layout,now,false,250);
+}
+inline bool SameTerminalStep(const Action& expected,const Action& observed){
+    if(!expected.instance||!expected.generation||!observed.instance||!observed.generation||!expected.name||
+       observed.name!=expected.name)return false;
+    if(expected.instance==observed.instance)return expected==observed;
+    return expected.lineage.Valid()&&observed.lineage==expected.lineage;
+}
 inline bool (*rescueReferenceCurrent)(const TerminalDraw&,Id){};
+inline const char* TerminalProcess(const TerminalDraw& d,unsigned role,tw_player_paired::detail::Process& live){
+    const auto body=role?d.pair.defenderBody:d.pair.attackerBody;
+    if(role){
+        const auto slot=infected_melee_draw::ControllerActionSlot(mem::game,body);
+        if(!slot)return "infected controller slot unavailable";
+        if(!tw_player_paired::detail::Resolve(slot,live))return "infected controller action unavailable";
+    }else{
+        const auto seen=tw_player_paired::detail::Observe(mem::game,body,true);
+        if(seen.state==tw_player_paired::State::Unverified)return "player controller unverified";
+        live=seen.action;
+    }
+    return nullptr;
+}
+// A new allocation can reach a render worker before the next script callback.
+// Verify both live controllers and both signed tracks, then re-read both handles.
+inline bool SameTerminalDrawCast(const TerminalDraw& d){
+    using Process=tw_player_paired::detail::Process;
+    std::array<Process,2> seen{};
+    const auto order=pd::NativeOrder(d.pair,d.stage.victim==0);
+    for(unsigned i=0;i<2;++i){
+        if(TerminalProcess(d,i,seen[i])||!seen[i].live||!seen[i].generation)return false;
+        Action live{};live.instance=seen[i].live;live.generation=seen[i].generation;
+        std::uintptr_t def{};Id clip{};
+        if(!mem::Read(live.instance+0xd18,live.lineage)||!mem::Read(live.instance+0xe90,def)||!def||
+           !mem::Read(def,live.name)||!SameTerminalStep(d.actions[i],live)||!pd::PairRoles(live,order)||
+           !pd::RoleClip(def,d.stage.victim==0?1-i:i,clip)||clip!=d.stage.clips[i])return false;
+    }
+    Process player{},enemy{};
+    return !TerminalProcess(d,0,player)&&!TerminalProcess(d,1,enemy)&&player==seen[0]&&enemy==seen[1]&&
+           d.pair.attackerBody==mem::Player(1)&&d.pair.defenderBody!=mem::Player(0)&&
+           d.pair.attacker.Matches(d.pair.attackerBody)&&d.pair.defender.Matches(d.pair.defenderBody);
+}
 inline const char* TerminalRefusal(const TerminalDraw& d,unsigned i,Id at){
     if(i>1||!scopeLive||!scopeLive(d.scope))return "placement scope ended";
     if(at>d.through)return "placement expired";
@@ -76,17 +130,10 @@ inline const char* TerminalRefusal(const TerminalDraw& d,unsigned i,Id at){
         return nullptr;
     }
     tw_player_paired::detail::Process live{};
-    if(i){
-        const auto slot=infected_melee_draw::ControllerActionSlot(mem::game,body);
-        if(!slot)return "infected controller slot unavailable";
-        if(!tw_player_paired::detail::Resolve(slot,live))return "infected controller action unavailable";
-    }else{
-        const auto seen=tw_player_paired::detail::Observe(mem::game,body,true);
-        if(seen.state==tw_player_paired::State::Unverified)return "player controller unverified";
-        live=seen.action;
-    }
+    if(const auto why=TerminalProcess(d,i,live))return why;
     const auto& action=d.actions[i];std::uintptr_t def{};Id move{},clip{};
-    if(!action.instance||live.live!=action.instance||live.generation!=action.generation)return "controller action changed";
+    if(!action.instance||live.live!=action.instance||live.generation!=action.generation)
+        return SameTerminalDrawCast(d)?nullptr:"controller action changed";
     if(!mem::Read(action.instance+0xe90,def)||!def||!mem::Read(def,move))return "action definition unreadable";
     if(move!=action.name)return "controller move changed";
     if(!pd::RoleClip(def,d.stage.victim==0?1-i:i,clip)||clip!=d.stage.clips[i])return "role clip unavailable or changed";
@@ -152,6 +199,19 @@ inline unsigned NativeTerminal(const clips::Script& game,const nr_enemy::Link& l
     if(!physical||(!enemy&&p.defender.Matches(p.defenderBody))||InP1Fight(p,*physical,enemy.value_or(Action{}))){
         EndTerminal(f.sequence,false);return 0;
     }
+    if(same&&!terminal.retired&&!terminal.ending&&ValidTerminalMeasurement(f)&&enemy){
+        const auto player=pd::StageController(p.attacker,p.attackerBody);
+        if(player&&(*player!=d.actions[0]||*enemy!=d.actions[1])&&
+           SameTerminalStep(d.actions[0],*player)&&SameTerminalStep(d.actions[1],*enemy)){
+            const auto tracks=pd::ObservePerformers(p,*player,1,&*enemy);
+            if(tracks&&tracks->player.role==(escape?1u:0u)&&tracks->infected.role==(escape?0u:1u)&&
+               tracks->player.move==s.move&&tracks->infected.move==s.enemyMove&&
+               tracks->player.clip==s.clips[0]&&tracks->infected.clip==s.clips[1]&&
+               pd::StageController(p.attacker,p.attackerBody)==player&&pd::StageController(p.defender,p.defenderBody)==enemy)
+                d.actions={*player,*enemy};
+        }
+    }
+    if(!(terminal.retired&2u))PrepareTerminalEnemyLayout(d,now);
     d.through=terminal.ending?(std::min)(now+150,terminal.deadline):row.at+150-row.queueMs-transit;
     d.wire=f.sequence;
     const auto frame=ordinary_transition::Frame();

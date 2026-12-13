@@ -185,7 +185,7 @@ inline void PlacementArchive(const char* path){
         m.episode=episode;m.phase={root,previous,phase};
         m.performers=melee::NativePair{{move,playerClip,playerGeneration,0},{move,humanClip,humanGeneration,1}};
         m.partnerRelative=body::Anchor{};m.inputBasis=bodyPose(poses[2]);m.contactFrames=frames;
-        Require(pd::SharedHumanContact(r),"eligible human input frame");
+        Require(pd::SharedOwnerContact(r),"eligible human input frame");
         pd::StageSample sample{};
         const bool reachable=pd::MeasureStageReach(r,sample,nullptr);
         Require(m.contactFrames==frames&&!r.rebasedInputs,"original world inputs survive reach measurement");
@@ -212,7 +212,7 @@ inline void PlacementArchive(const char* path){
         Require(target&&standalone::pair_alignment::SamePlayerPose(*target,expected),"follower uses the measured leader and authored relation");
         Require(!body::FollowerTarget(human,displaced,leader,leader,human,displaced),"wrong owner alignment cannot place the follower");
         m.performers->player.role=1;
-        Require(!pd::SharedHumanContact(r),"other role order keeps its receiver");
+        Require(!pd::SharedOwnerContact(r),"other role order keeps its receiver");
         ++rows;
     }
     Require(rows&&input.eof(),"read every recorded human pair");
@@ -306,12 +306,18 @@ inline void Wire(){
 
 // Exercise the production constructor-input checks with closed-run poses.
 // Each row supplies both owner descriptors, both host descriptors and both seats' role roots.
-inline void Replay(const char* path){
+inline void Replay(const char* path,bool nativePairs=false){
     std::ifstream file(path);Require(file.good(),"recorded input file available");
     Fixture f;NativeLease lease(f,true);
     const auto physical=Address(f.physical.object),enemy=Address(f.enemy),partner=f.actor;
     Id move{};unsigned phase{},rows{},applied{};
     while(file>>move>>phase){
+        melee::NativePair pair{};
+        if(nativePairs){
+            pair.player.move=pair.infected.move=move;pair.infected.role=1;
+            file>>pair.player.clip>>pair.player.generation>>pair.infected.clip>>pair.infected.generation;
+            Require(melee::ValidPerformers(pair,move)&&!melee::PlayerMeleeName(move),"archived pair outside named contact catalogue");
+        }
         std::array<nr_enemy::Pose,8> poses{};
         for(auto& p:poses){
             for(unsigned i=0;i<3;++i)file>>p.position[i];
@@ -330,7 +336,50 @@ inline void Replay(const char* path){
         const auto view=r42_root_tests::View(true);
         pd::Replay replay{};replay.move=melee::ActionOf(view,lease.link,move,false,false);
         replay.move.phase.index=phase;replay.move.witnessedPair=move!=melee::PlayerDodgeRoot;
-        replay.move.contactFrames=captured;replay.pair={view.key,view.peerId,f.proof.player,{f.enemyHandle,view.key.id},partner,enemy};
+        replay.move.contactFrames=captured;
+        if(nativePairs){
+            Require(captured.has_value()&&!melee::ValidContactFrames(replay.move),"both original frames require a performer witness");
+            replay.move.performers=pair;
+            Require(melee::ValidContactFrames(replay.move),"signed native pair admits both original frames");
+            if(!phase){
+                constexpr Id room=465,now=1000;
+                auto host=r42_root_tests::Link(true,now),guest=r42_root_tests::Link(false,now);
+                auto sign=[](auto bytes){return ej::Hmac(r41_wound_tests::PairKey(),bytes);};
+                auto verify=[&](auto bytes,auto tag){const auto h=sign(bytes);return std::equal(tag.begin(),tag.end(),h.begin(),h.end());};
+                for(bool modern:{false,true}){
+                    melee::Messages sender(melee::Stream::PlayerDodges),receiver(melee::Stream::PlayerDodges);
+                    auto toGuest=[&](auto bytes){return sender.Receive(bytes,guest,room,now,verify);};
+                    auto toHost=[&](auto bytes){return receiver.Receive(bytes,host,room,now,verify);};
+                    if(modern)receiver.Send<melee::PlayerCatalogue::IncludeEscapeRoots>(host,room,now,sign,toGuest,true);
+                    else receiver.Send<melee::PlayerCatalogue::IncludeNativePairs>(host,room,now,sign,toGuest,true);
+                    sender.Send<melee::PlayerCatalogue::IncludeEscapeRoots>(guest,room,now,sign,toHost,true);
+                    Require(sender.SupportsPairedContact(room)==modern&&!sender.SupportsPairedContact(room+1),"signed extension is peer and room specific");
+                    const auto sent=sender.Publish(room,now,replay.move);
+                    Require(bool(sent)==modern,"unlisted world inputs require the negotiated peer");
+                    if(modern){
+                        sender.Send(guest,room,now+1,sign,toHost);
+                        melee::Move got{};
+                        Require(receiver.Take(room,now+1,got)&&got.name==move&&got.performers==replay.move.performers&&
+                            got.contactFrames==captured,"both archived native tracks and world frames survive the authenticated wire");
+                    }
+                }
+            }
+            SetInfected(f);
+            auto infectedReplay=replay;
+            infectedReplay.pair={view.key,view.peerId,f.proof.player,{f.enemyHandle,view.key.id},partner,enemy};
+            infectedReplay.link=lease.link;infectedReplay.link.host=true;
+            infectedReplay.move.partnerRelative.emplace();
+            infectedReplay.move.inputBasis=standalone::paired_body::Pose{{poses[5].position[0],poses[5].position[1],poses[5].position[2],1},poses[5].rotation};
+            Require(pd::SharedOwnerContact(infectedReplay),"both verified infected tracks preserve owner-world inputs");
+            pd::StageSample sample{};
+            pd::MeasureStageReach(infectedReplay,sample,nullptr);
+            Require(!infectedReplay.rebasedInputs&&infectedReplay.move.contactFrames==captured,"receiver retains both signed contact frames for infected");
+            infectedReplay.move.performers->player.role=1;
+            Require(!pd::SharedOwnerContact(infectedReplay),"enemy-led pair retains its own receiver");
+            auto wrong=replay.move;wrong.performers->infected.clip=0;
+            Require(!melee::ValidContactFrames(wrong),"missing target clip cannot authorize the new route");
+        }
+        replay.pair={view.key,view.peerId,f.proof.player,{f.enemyHandle,view.key.id},partner,enemy};
         replay.selectedOpening=&desc;
         const auto before=desc;
         bool placed=false;
@@ -357,7 +406,7 @@ inline void Replay(const char* path){
         ++rows;applied+=placed;
         std::cout<<"recorded "<<move<<" phase="<<phase<<" ownerReach="<<captured.has_value()<<" windup="<<windup.has_value()<<" placed="<<placed<<"\n";
     }
-    Require(rows&&file.eof(),"read all recorded constructors");
+    Require(rows&&file.eof()&&(!nativePairs||applied==rows),"read and place every supplied native pair");
     std::cout<<"PASS recorded player constructor inputs "<<applied<<"/"<<rows<<"\n";
 }
 }

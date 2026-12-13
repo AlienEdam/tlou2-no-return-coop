@@ -2,6 +2,7 @@
 #include <memory>
 #include "partner_clip_details.hpp"
 #include "hit_types.hpp"
+#include "native_melee_action.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -18,6 +19,11 @@ struct Key {
 };
 struct Clip {
     Id action{},slot{},move{},clip{},started{},length{};unsigned generation{};Id component{},body{};
+    victim_roots::Lineage lineage{};
+    Id definition{},partnerSlot{},partnerClip{};unsigned partnerGeneration{};
+    bool SameStage(const victim_roots::Action& live)const{
+        return live.instance&&live.generation&&live.name==move&&lineage.Valid()&&live.lineage==lineage;
+    }
     bool operator==(const Clip&)const=default;
 };
 enum class BindingRoute {None,Allocation,Lineage};
@@ -34,6 +40,7 @@ struct Entry {
     Clip clip{};const char* refusal{};const char* fallback{};
     bool transition{},accepted{},afterDebit{},beforeSettlement{},issued{},nativeZero{},expired{};
     Id bindingStarted{},lethalMarker{},lethalStep{},debitTick{},failedTick{},drawnClip{};float deathPhase{-1};
+    Id displacedByMove{};unsigned displacedByGeneration{};
     const char* check{};bool debitZero{},reactionCommitted{},retiredMarkerCapExpired{};BindingRoute bindingRoute{};
 };
 inline bool Melee(hits::BlowCause cause){return cause==hits::BlowCause::Melee||cause==hits::BlowCause::Finisher;}
@@ -170,6 +177,12 @@ public:
             !e->fallback&&!e->debitTick&&!e->issued&&
             (!e->hit||e->hit==hit)&&(signedWire?signedWire==e->wire:e->hit==hit);
     }
+    void Displaced(const Entry& expected,const victim_roots::Action& live){
+        std::lock_guard guard(lock_);auto* e=Find(expected.key.scope,expected.wire);
+        if(e&&e->key==expected.key&&e->clip==expected.clip&&!e->displacedByGeneration){
+            e->displacedByMove=live.name;e->displacedByGeneration=live.generation;
+        }
+    }
     void Checked(const Entry& expected,const char* why,Id now){
         if(!why)return;
         std::lock_guard g(lock_);auto* e=Find(expected.key.scope,expected.wire);
@@ -246,7 +259,8 @@ public:
         const auto counters=[&](const Entry& e,bool stock,const char* reason){
                 out<<",\"failedCheck\":\""<<(e.check?e.check:(reason?reason:""))<<"\",\"failedCheckTick\":"<<e.failedTick
                    <<",\"bindingRoute\":\""<<BindingName(e.bindingRoute)<<"\",\"retiredMarkerCapExpired\":"<<(e.retiredMarkerCapExpired?"true":"false")
-                   <<",\"victimClipLengthMs\":"<<e.clip.length
+                   <<",\"expectedVictimMove\":"<<e.clip.move<<",\"replacementMove\":"<<e.displacedByMove
+                    <<",\"replacementGeneration\":"<<e.displacedByGeneration<<",\"victimClipLengthMs\":"<<e.clip.length
                    <<",\"copiedLethalMarkerTick\":"<<e.lethalMarker<<",\"stockLethalStepSeen\":"<<bool(e.lethalStep)<<",\"stockLethalStepTick\":"<<e.lethalStep
                    <<",\"deathMechanism\":\""<<(e.debitZero?"signed finisher health debit":stock?"fallback attack":
                        e.nativeZero?"observed native zero":e.debitTick?"unconfirmed health debit":"unobserved")<<"\""

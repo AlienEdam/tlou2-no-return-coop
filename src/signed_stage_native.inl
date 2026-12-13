@@ -83,18 +83,17 @@ template<class Test> inline bool WithStageReach(Test&& test){
     host_hang::Step watching(host_hang::Scope::Reach);
     return test();
 }
-// A player-first human pair already has two owner-world constructor inputs.
-inline bool SharedHumanContact(const Replay& r){
+// Both native tracks identify a player-led pair. Its original constructor inputs are in world space.
+inline bool SharedOwnerContact(const Replay& r){
     const auto& m=r.move;
     return r.link.host&&m.partnerRelative&&m.inputBasis&&m.performers&&!r.rebasedInputs&&
         !m.startFrame&&!m.windupFrames&&m.witnessedPair&&melee::ValidContactFrames(m)&&
         melee::ValidPerformers(*m.performers,m.name)&&m.performers->player.role==0&&
-        m.performers->infected.move==m.name&&SignedHumanTarget(r.pair.defenderBody,r.scope)&&
-        melee::victimRoots.SupportsHumanPairs(r.scope);
+        m.performers->infected.move==m.name&&SignedPerformerTarget(r.pair.defenderBody,r.scope);
 }
 inline bool MeasureStageReach(Replay& r,StageSample& s,const paired_body::Pose* proposed){
     const auto& p=r.pair;const auto& m=r.move;
-    if(m.partnerRelative&&m.inputBasis&&!r.placementPlan.ownerFrame&&!SharedHumanContact(r)){
+    if(m.partnerRelative&&m.inputBasis&&!r.placementPlan.ownerFrame&&!SharedOwnerContact(r)){
         paired_body::Pose host{};
         if(!ReadPlacementBody(p.defenderBody,host)){
             s.decision={StageBranch::Wait,"waiting for the signed infected body for stock inputs"};return false;
@@ -121,8 +120,8 @@ inline bool MeasureStageReach(Replay& r,StageSample& s,const paired_body::Pose* 
         s.decision={StageBranch::Wait,"waiting for bound contact reach"};
         return false;
     }
-    if(SharedHumanContact(r)&&!r.preparedContact){
-        s.decision={StageBranch::Wait,"signed human contact frames outside reach"};
+    if(SharedOwnerContact(r)&&!r.preparedContact){
+        s.decision={StageBranch::Wait,"signed pair contact frames outside reach"};
         return false;
     }
     return true;
@@ -363,8 +362,8 @@ inline StageSample PreviewStage(Replay& r,const Mirror& played,StageSample s,Id 
         }
         if(!r.confirmInPlace&&r.placementPlan.kind==paired_body::Placement::InPlace&&
            !paired_body::ContactMatches(r.placementPlan.before,r.placementPlan.infected,r.placementPlan.target,r.placement)){
-            if(r.rebasedInputs||(!HumanVictimFrame(r.move,s,*r.placement)&&!(s.earlierPartner&&SharedHumanContact(r)))||
-               !SignedHumanTarget(r.pair.defenderBody,r.scope)||!melee::victimRoots.SupportsHumanPairs(r.scope)){
+            if(r.rebasedInputs||(!HumanVictimFrame(r.move,s,*r.placement)&&!(s.earlierPartner&&SharedOwnerContact(r)))||
+               (!SharedOwnerContact(r)&&(!SignedHumanTarget(r.pair.defenderBody,r.scope)||!melee::victimRoots.SupportsHumanPairs(r.scope)))){
                 s.decision={StageBranch::Wait,"infected contact side or signed role alignment differs"};return s;
             }
             // Leave both roots alone. The stock constructor receives the owner's world
@@ -375,9 +374,9 @@ inline StageSample PreviewStage(Replay& r,const Mirror& played,StageSample s,Id 
             s.decision={StageBranch::Wait,"awaiting verified partner body placement"};return s;
         }
     }
-    // A verified human stage plays in the owner's world frame. Check reach on
+    // A verified player-led stage plays in the owner's world frame. Check reach on
     // the live bodies and leave the player's position to that shared constructor.
-    if(r.placementPlan.kind==paired_body::Placement::Proposed&&SharedHumanContact(r)){
+    if(r.placementPlan.kind==paired_body::Placement::Proposed&&SharedOwnerContact(r)){
         r.placementPlan.kind=paired_body::Placement::InPlace;
         r.placementPlan.ownerFrame=true;
     }
@@ -386,8 +385,8 @@ inline StageSample PreviewStage(Replay& r,const Mirror& played,StageSample s,Id 
         if(std::string_view(r.placement->outcome)=="infected-side mismatch"&&!r.placementPlan.ownerFrame)
             s.decision={StageBranch::Wait,"infected-side mismatch"};
     }else if(r.placementPlan.ownerFrame){
-        if(r.move.contactFrames&&!r.preparedContact)s.decision={StageBranch::Wait,"signed human contact frames outside reach"};
-        else r.placement->outcome="signed human victim follows attacker frame";
+        if(r.move.contactFrames&&!r.preparedContact)s.decision={StageBranch::Wait,"signed pair contact frames outside reach"};
+        else r.placement->outcome="signed victim follows attacker frame";
     }
     return s;
 }
@@ -427,16 +426,16 @@ inline paired_body::Plan PlanStageCopy(Replay& r){
     plan.kind=paired_body::Attribute(c,copy,ownerPose,plan.before,plan.target);
     return plan;
 }
-inline void PlaceHumanFollower(Replay& r,const StageSample& s){
+inline void PlaceSignedFollower(Replay& r,const StageSample& s){
     const auto& p=r.pair;
     const auto& m=r.move;
-    if(!r.placement||r.placement->issued||!SharedHumanContact(r))return;
+    if(!r.placement||r.placement->issued||!SharedOwnerContact(r))return;
     auto& c=*r.placement;
-    if(!r.usedContactFrames){c.outcome="human follower missing signed constructor frames";return;}
+    if(!r.usedContactFrames){c.outcome="signed follower missing signed constructor frames";return;}
     if(!s.rolesVerified||s.physical.instance||!s.player.instance||!s.enemy.instance){
-        c.outcome="human follower roles unavailable or physical player occupied";return;
+        c.outcome="signed follower roles unavailable or physical player occupied";return;
     }
-    if(!r.context||!r15_context::OwnsIdleFrame()){c.outcome="human follower requires idle script frame";return;}
+    if(!r.context||!r15_context::OwnsIdleFrame()){c.outcome="signed follower requires idle script frame";return;}
     const auto current=[&]{
         const auto now=GetTickCount64();
         const auto local=mem::Player(0);
@@ -452,37 +451,37 @@ inline void PlaceHumanFollower(Replay& r,const StageSample& s){
     };
     const auto reference=pose(m.contactFrames->primary);
     if(!pair_alignment::SamePlayerPose(reference,pose(m.contactFrames->secondary))){
-        c.outcome="human follower contact frames differ";return;
+        c.outcome="signed follower contact frames differ";return;
     }
-    if(!current()){c.outcome="human follower binding or authority changed";return;}
+    if(!current()){c.outcome="signed follower binding or authority changed";return;}
     // Ask each bound clip for its authored channel. A descriptor origin by itself
     // is not a victim placement. The owner's measured pose corroborates the channel.
     const bystander::clips::Script script{mem::game,r.context};
-    const auto playerClip=m.performers->player.clip,humanClip=m.performers->infected.clip;
+    const auto playerClip=m.performers->player.clip,victimClip=m.performers->infected.clip;
     const auto playerPhase=script.CurrentPhase(p.attacker.id,playerClip);
-    const auto humanPhase=script.CurrentPhase(p.defender.id,humanClip);
-    if(!playerPhase||!humanPhase){c.outcome="human follower clip phase unavailable";return;}
-    if(std::abs(*playerPhase-*humanPhase)>.02f){c.outcome="human follower clip phases differ";return;}
+    const auto victimPhase=script.CurrentPhase(p.defender.id,victimClip);
+    if(!playerPhase||!victimPhase){c.outcome="signed follower clip phase unavailable";return;}
+    if(std::abs(*playerPhase-*victimPhase)>.02f){c.outcome="signed follower clip phases differ";return;}
     paired_body::Pose first{},leader{},follower{},liveLeader{},liveFollower{};
-    if(!script.Aligned(p.defender.id,humanClip,reference,0,first)||
+    if(!script.Aligned(p.defender.id,victimClip,reference,0,first)||
        !script.Aligned(p.attacker.id,playerClip,reference,*playerPhase,leader)||
-       !script.Aligned(p.defender.id,humanClip,reference,*humanPhase,follower)||
+       !script.Aligned(p.defender.id,victimClip,reference,*victimPhase,follower)||
        !ReadPlacementBody(p.attackerBody,liveLeader)||!ReadPlacementBody(p.defenderBody,liveFollower)){
-        c.outcome="human follower alignment or live pose unavailable";return;
+        c.outcome="signed follower alignment or live pose unavailable";return;
     }
     const auto target=paired_body::FollowerTarget(first,*m.inputBasis,leader,liveLeader,follower,liveFollower);
-    if(!target){c.outcome="human follower alignment uncorroborated or already matched";return;}
-    if(!current()){c.outcome="human follower binding or authority changed";return;}
+    if(!target){c.outcome="signed follower alignment uncorroborated or already matched";return;}
+    if(!current()){c.outcome="signed follower binding or authority changed";return;}
     c.before=liveFollower;c.target=*target;c.issued=true;
     c.completed=script.Place(p.defender.id,*target);
     paired_body::Pose actual{};
     c.verified=c.completed&&current()&&ReadPlacementBody(p.defenderBody,actual)&&pair_alignment::SamePlayerPose(actual,*target);
     if(c.verified)paired_body::Difference(c.before,actual,c.metres,c.degrees);
-    c.outcome=c.verified?"signed human follower aligned":"signed human follower readback unconfirmed";
+    c.outcome=c.verified?"signed follower aligned":"signed follower readback unconfirmed";
 }
 inline void CommitStageCopy(Replay& r,const StageSample& s){
-    if(SharedHumanContact(r)){
-        PlaceHumanFollower(r,s);
+    if(SharedOwnerContact(r)){
+        PlaceSignedFollower(r,s);
         return;
     }
     const auto& plan=r.placementPlan;

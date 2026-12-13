@@ -131,7 +131,7 @@ inline bool Writable(std::uintptr_t at,size_t bytes){
         (info.Protect==PAGE_READWRITE||info.Protect==PAGE_WRITECOPY||info.Protect==PAGE_EXECUTE_READWRITE||info.Protect==PAGE_EXECUTE_WRITECOPY)&&
         at+bytes<=reinterpret_cast<std::uintptr_t>(info.BaseAddress)+info.RegionSize;
 }
-inline bool Bind(const Map& m,Layout& cached,Clock now,bool cachedOnly=false){
+inline bool Bind(const Map& m,Layout& cached,Clock now,bool cachedOnly=false,Clock maxAge=500){
     Layout b;b.owner=m;std::uint64_t id{},look{};std::uint8_t flags{};std::uint32_t generation{},total{},block{},off{},nodes{};
     std::uintptr_t mirror{},namesMirror{};
     const auto family=Family(m.actor);
@@ -144,7 +144,7 @@ inline bool Bind(const Map& m,Layout& cached,Clock now,bool cachedOnly=false){
        !nr_enemy::Read(b.instance+0x80,b.modelMask)||!nr_enemy::Read(b.instance+0xa0,b.worldMask))return false;
     const bool sameRig=cached.owner==m&&cached.instance==b.instance&&cached.resource==b.resource&&cached.hier==b.hier&&cached.names==b.names;
     if(sameRig&&cached.locals==b.locals&&cached.models==b.models&&cached.worlds==b.worlds&&cached.modelMask==b.modelMask&&
-       cached.worldMask==b.worldMask&&cached.checkedAt&&now>=cached.checkedAt&&now-cached.checkedAt<500){++cachedLayouts;return true;}
+       cached.worldMask==b.worldMask&&cached.checkedAt&&now>=cached.checkedAt&&now-cached.checkedAt<maxAge){++cachedLayouts;return true;}
     if(cachedOnly)return false;
     if(sameRig){
         b.rig=cached.rig;b.jointNames=cached.jointNames;b.uniqueNames=cached.uniqueNames;b.rootIndex=cached.rootIndex;
