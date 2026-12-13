@@ -1,0 +1,9 @@
+# Player-operated analog doors
+
+When both seats support door replication, either physical player can open an analog door for the other seat. The sender follows Twelve Weeks' player-door hook. It reads the door's script identity, remaps the player's animation key and checks the selected leaf against the door's animation table. If the leaf cannot be resolved, it sends zero, as Twelve Weeks does. The physical player's original stock function is called once with its original arguments.
+
+The two 64-bit identifiers travel in an authenticated, room-scoped message. The receiver looks up the named object and checks its analog-door opening method. On a game script callback it sends the stock `open-door` event with a stock boxed symbol. It checks the registered `is-door-open?` predicate before applying and during readback. That predicate checks whether the absolute angle has reached 70 degrees. The stock opening animation can still be moving when the initial check returns false. The receiver therefore polls for up to two seconds after receipt and submits each event at most once.
+
+The host and guest use the same rules. An already-open door keeps its existing state. A peer opening received while the same door is opening locally waits for the local result. A later stock closure permits a new opening. Retransmitted packets are acknowledged by serial and room. The opener's character continues through normal Twelve Weeks player-animation replication. The object event starts no extra character clip.
+
+The status field `doorSync` counts local publications, peer openings confirmed after submission, openings already satisfied, and unconfirmed attempts. Two-PC play is required to verify the appearance of the partner's clip and passage through the door. Script- or level-triggered doors and late-join restoration remain follow-ups. Quick and combat interactions are covered to the extent they execute the original Twelve Weeks capture point.

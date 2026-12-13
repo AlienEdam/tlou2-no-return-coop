@@ -599,3 +599,16 @@ inline constexpr pin_match::Pin ObjectFilter{"finder object type test",0x4fb010,
 inline constexpr unsigned QueryHandleRead=0xec6b8c;
 inline constexpr std::array<unsigned,5> EarlySites{0xec4ffa,0xec5027,0xec5034,0xec5054,0xec5092};
 }
+
+namespace standalone::retail {
+namespace door {
+inline constexpr pin_match::Pin PlayerOpen{"TW player door interaction",0xb63250,32,0x50d16aed0ab1f7f0ULL};
+inline constexpr pin_match::Pin Remap{"player animation leaf remap",0x1444d80,46,0x69b10307a90deb89ULL};
+inline constexpr pin_match::Pin AnalogOpen{"analog door open-event method",0x358310,32,0x6775be147c6d619dULL};
+inline constexpr pin_match::Pin IsOpen{"registered is-door-open? typed predicate",0x35c9e0,0x45,0x486afebe9a6c7667ULL};
+inline constexpr pin_match::Pin Box{"new-boxed-value",0xd52500,40,0x2170a839ff9fc9ebULL};
+inline constexpr std::array Required{PlayerOpen,Remap,AnalogOpen,IsOpen,Box,human_melee::ActorAsset,
+    pin_match::Pin{"named world object",breakable::Object,0x87,0x94d47c208ab0464aULL},
+    pin_match::Pin{"script send-event",0x16528f0,0xc1,0x775fa70e4e3418f4ULL}};
+}
+}
