@@ -74,6 +74,49 @@ inline void Note(unsigned slot,int role,std::uintptr_t actor,std::uint64_t spawn
     s.epoch.store(epoch,std::memory_order_release);
     s.ac.store(ac,std::memory_order_release);s.at.store(now,std::memory_order_release);++notes;
 }
+// A signed ordinary publisher survives movement of its native body. Only the
+// socket thread changes the descriptor. A job checks the capture epoch on both
+// sides of stock evaluation, including when its AnimControl missed the cache.
+struct Publisher {
+    std::atomic<std::uint64_t> epoch{},id{},look{};
+    std::atomic<std::uintptr_t> handle{};
+    std::atomic<unsigned> generation{};
+};
+inline std::array<Publisher,PlayerSlotFirst> publishers{};
+inline void BindPublisher(unsigned slot,std::uint64_t epoch,std::uintptr_t handle,std::uint64_t id,
+                          std::uint64_t look,unsigned generation){
+    auto& p=publishers[slot];
+    if(p.epoch.load()==epoch)return;
+    p.epoch.store(0);
+    if(epoch){p.handle=handle;p.id=id;p.look=look;p.generation=generation;p.epoch.store(epoch);}
+}
+inline std::uintptr_t LivePublisher(std::uintptr_t handle,std::uint64_t id,std::uint64_t look,unsigned generation,
+                                    std::uintptr_t ac=0){
+    std::uintptr_t body{},back{},liveId{},liveLook{},control{},again{};
+    unsigned flags{},gen{};
+    if(!id||!look||!generation||handle<0x10000||!ReadPtr(handle+8,body)||body<0x10000||
+       !ReadPtr(body+0x80,back)||back!=handle||!ReadU32(body+0x94,gen)||gen!=generation||
+       !ReadU32(body+0xc,flags)||(flags&1)||!ReadPtr(body+0xc0,liveId)||liveId!=id||
+       !ReadPtr(body+0x180,liveLook)||liveLook!=look||
+       (ac&&(!ReadPtr(body+AnimControlOffset,control)||control!=ac))||
+       !ReadPtr(handle+8,again)||again!=body)return 0;
+    return body;
+}
+inline std::uintptr_t PublisherBody(unsigned slot,std::uintptr_t ac,std::uint64_t token){
+    const auto& p=publishers[slot];
+    if(!token||p.epoch.load()!=token)return 0;
+    const auto body=LivePublisher(p.handle,p.id,p.look,p.generation,ac);
+    return p.epoch.load()==token&&nr_replay::captureBindings[slot].load()==token?body:0;
+}
+inline int MovedPublisher(std::uintptr_t ac,std::uint64_t now){
+    for(unsigned i=0;i<PlayerSlotFirst;++i){
+        const auto token=publishers[i].epoch.load();
+        if(!token)continue;
+        const auto at=slots[i].at.load();
+        if(at&&now>=at&&now-at<=SlotFreshMs&&PublisherBody(i,ac,token))return static_cast<int>(i);
+    }
+    return -1;
+}
 inline int Match(std::uintptr_t ac,std::uint64_t now){
     for(unsigned i=0;i<Slots;++i)if(slots[i].ac.load(std::memory_order_acquire)==ac){
         const auto at=slots[i].at.load(std::memory_order_acquire);if(at&&now>=at&&now-at<=SlotFreshMs)return static_cast<int>(i);}
@@ -211,12 +254,12 @@ inline int FollowMovedPlayer(std::uintptr_t ac,std::uint64_t now){
     }
     return -1;
 }
-inline bool Observe(unsigned slot,std::uintptr_t list,std::uint32_t cursorIn,std::uint64_t now,std::uintptr_t ctx,std::uint64_t epoch){
+inline bool Observe(unsigned slot,std::uintptr_t list,std::uint32_t cursorIn,std::uint64_t now,std::uintptr_t ctx,std::uint64_t epoch,std::uintptr_t publisher=0){
     auto& s=slots[slot];const int role=s.role.load(std::memory_order_relaxed);if(role<0||role>1)return false;auto& st=stats[role];bool published=false;
     const bool originalEnemy=role==1&&slot<PlayerSlotFirst&&!epoch;
     const auto decision=[&](unsigned value){if(originalEnemy)nr_replay::originalDecision[slot].store(value,std::memory_order_relaxed);};
     if(originalEnemy)nr_replay::originalJobs[slot].fetch_add(1,std::memory_order_relaxed);
-    const auto twin=role==1&&slot<PlayerSlotFirst?nr_replay::ordinaryTwinActors[slot].load(std::memory_order_acquire):0;
+    const auto twin=publisher?publisher:(role==1&&slot<PlayerSlotFirst?nr_replay::ordinaryTwinActors[slot].load(std::memory_order_acquire):0);
     const auto twinRig=twin?nr_replay::JobRig(ctx):nr_replay::human::Rig{};
     if(twin&&(!twinRig||twinRig.skeleton!=nr_replay::TwinSkeleton(twin))){
         decision(2);
@@ -348,12 +391,16 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
     }
     ++calls;const auto now=GetTickCount64();int slot=Match(ac,now);
     if(slot<0)slot=FollowMovedPlayer(ac,now); // a player that the engine just moved in memory
+    if(slot<0)slot=MovedPublisher(ac,now);
     if(slot<0)return PlayerOrNative(ac,ctx,list);
     const auto index=static_cast<unsigned>(slot);auto& ref=slots[index];const auto epoch=ref.epoch.load(std::memory_order_acquire);
     if(index>=PlayerSlotFirst)return PlayerHook(index,ac,ctx,list,now,epoch); // r52 the two players
     // Keep a verified enemy's r49 path when an old player AnimControl address is recycled.
     nr_replay::CaptureJob capture(index);
-    if(!HumanJobCurrent(index,ac,epoch))return PlayerOrNative(ac,ctx,list);
+    const auto token=nr_replay::currentCapture.binding;
+    const bool signedPublisher=publishers[index].epoch.load()!=0;
+    const auto publisher=signedPublisher?PublisherBody(index,ac,token):0;
+    if(signedPublisher?!publisher:!HumanJobCurrent(index,ac,epoch))return PlayerOrNative(ac,ctx,list);
     std::uint32_t cursorIn{};const bool haveIn=ReadU32(list+12,cursorIn);
     StandaloneEnemyFrame deathFrame{};std::uint64_t deathBinding{};std::uintptr_t deathActor{};
     if(haveIn&&ref.role.load()==0&&nr_replay::on.load()&&(!epoch||nr_replay::humans.load())){
@@ -387,9 +434,9 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
     const auto answer=original(ac,ctx,list);const auto error=GetLastError();
     if(auto* t=::standalone::human_layers::tracing.Get();t&&t->samples.count)t->stockReturn=answer;
     if(answer&&deathFrame)deathFrame(index,deathActor,deathBinding,now,EnemyJob::Native);
-    if(HumanJobCurrent(index,ac,epoch)){
+    if(signedPublisher?PublisherBody(index,ac,token)==publisher:HumanJobCurrent(index,ac,epoch)){
         bool published=false;
-        if(haveIn){++matched;published=Observe(index,list,cursorIn,now,ctx,epoch);}
+        if(haveIn){++matched;published=Observe(index,list,cursorIn,now,ctx,epoch,publisher);}
         if(epoch&&!published&&ref.role.load()==1&&nr_replay::humans.load(std::memory_order_relaxed))
             nr_replay::Publish(index,nullptr,0,static_cast<std::uint32_t>(nr_replay::NowUs()),{epoch,{}});
     }

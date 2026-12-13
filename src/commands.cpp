@@ -352,6 +352,7 @@ bool CanKeep(const Current& row,const Actor& actor){
     return SameIdentity(row.body,actor)&&(!actor.deathEpoch||(!row.host&&!row.phase.key.episode&&!actor.ownedHere&&row.epoch==actor.deathEpoch));
 }
 void Revoke(unsigned slot){
+    nr_census::publishers[slot].epoch.store(0);
     openingDiscarded+=rows[slot].openingFrames.size();
     visible[slot].epoch.store(0,std::memory_order_release);
     nr_replay::captureBindings[slot].store(0,std::memory_order_release);
@@ -604,6 +605,27 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
                 phase.player&&phase.player==latest.player?phase:Phase{});
     // Retire proven replacements or elapsed early lists before the pending signature can select a render slot.
     RetireWaiting(latest,scope,now);
+    // Keep the encoder bank and publication sequence for the same signed life.
+    // An old address alone is never authority to follow a different occupant.
+    if(latest.host)for(unsigned j=0;j<latest.count;++j){
+        auto& a=latest.list[j];
+        if(a.human||!a.ordinaryTwin||!a.room||!a.peerId||a.waitForPeer||a.ownedHere||
+           a.deathEpoch||!a.nativeHandle||phase.Matches(a,true))continue;
+        const auto& previous=rows[rosterSlots[j]].body;
+        std::uintptr_t occupant{};
+        if(previous.actor==a.actor&&nr_census::ReadPtr(a.nativeHandle+8,occupant)&&occupant==a.actor)continue;
+        const auto body=nr_census::LivePublisher(a.nativeHandle,a.id,a.look,a.generation);
+        if(!body)continue;
+        a.actor=body;
+        const auto follow=[&](Current& row){
+            if(!row.host||row.phase.key.episode||row.body.ownedHere||row.body.deathEpoch)return false;
+            auto moved=row.body;moved.actor=body;
+            if(!SameIdentity(moved,a))return false;
+            row.body.actor=body;return true;
+        };
+        if(!follow(rows[rosterSlots[j]]))
+            for(auto& row:rows)if(follow(row))break;
+    }
     for(unsigned i=0;i<Count;++i){
         auto& row=rows[i];if(!row.body.actor)continue;
         if(row.host==latest.host&&row.postedIndex<latest.count&&CanKeep(row,latest.list[row.postedIndex]))continue;
@@ -703,6 +725,8 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
         nr_replay::humanEpochs[slot].store(humanEpoch,std::memory_order_release);
         nr_replay::ordinaryTwinActors[slot].store(actor.ordinaryTwin&&!next.key.episode?actor.actor:0,std::memory_order_release);
         nr_replay::captureBindings[slot].store(row.epoch,std::memory_order_release);
+        const bool followHost=row.host&&row.Publishes()&&identity.coreRole==1&&!actor.waitForPeer&&actor.nativeHandle&&actor.peerId;
+        nr_census::BindPublisher(slot,followHost?row.epoch:0,actor.nativeHandle,actor.id,actor.look,actor.generation);
         nr_census::Note(slot,row.Publishes()?1:0,actor.actor,actor.key.spawner,actor.key.occurrence,actor.human,now,humanEpoch,actor.generation);
         if(!row.openingFrames.empty())ServiceOpening(slot,phase,now);
         if(row.Publishes()||(!row.host&&actor.ownedHere)||(ordinaryGuest&&row.recycled)||

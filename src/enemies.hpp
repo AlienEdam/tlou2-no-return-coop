@@ -1834,7 +1834,7 @@ inline bool Game::HostWillDriveRoot(std::uint64_t id,std::uint64_t now){
 
 using PoseActors=std::array<enemy_animation::Map,enemy_animation::Slots>;
 #include "enemy_player_hits.inl"
-inline void CaptureHost(nr_enemy::Adapter& native,const nr_enemy::Link& link,std::uint64_t now,PoseActors& actors,unsigned& mapped,Sources& observed,unsigned& observedCount,std::uint64_t scope){
+inline void CaptureHost(nr_enemy::Adapter& native,const nr_enemy::Link& link,std::uint64_t now,PoseActors& actors,unsigned& mapped,PoseActors& commandOnly,unsigned& commandCount,Sources& observed,unsigned& observedCount,std::uint64_t scope){
     static std::array<nr_enemy::Sample,encounter_join::MaxEnemies> previous{};
     unsigned count{};guest_combat::HostReach::Source partner{};bool sampledPartner{};
     for(unsigned slot=0;slot<encounter_join::MaxEnemies;++slot){
@@ -1874,8 +1874,15 @@ inline void CaptureHost(nr_enemy::Adapter& native,const nr_enemy::Link& link,std
                 RootPose pose{};
                 if(binding.id==view.key.id&&map.handle&&(infected_archetype::OrdinaryRoot(infected_archetype::registry.Find(view.key.spawner))||
                    (host_timing::humanAllStates.load()&&channel.WantsHumanMotion(now)&&enemy_animation::Family(map.actor)==2))&&enemy_animation::ReadRoot(map.actor,pose)&&
-                   native_join::native::Resolve({map.handle,map.generation,0})==map.actor&&guest_combat::Identify(map.actor).id==map.id)
+                   native_join::native::Resolve({map.handle,map.generation,0})==map.actor&&guest_combat::Identify(map.actor).id==map.id){
                     CaptureHostMotion(map,pose,now,static_cast<std::uint32_t>(enemy_animation::Micros()),{});
+                    // A missing AI sample does not retire a verified living animation publisher.
+                    if(commandCount<commandOnly.size()&&view.peerAlive&&map.generation==view.observedHostGeneration&&
+                       infected_archetype::OrdinaryRoot(infected_archetype::registry.Find(view.key.spawner))&&
+                       enemy_animation::Family(map.actor)==1&&
+                       enemy_death::retail::ReadBound(base,map.actor,map.id,map.generation)==enemy_death::Life::Alive)
+                        commandOnly[commandCount++]=map;
+                }
             }
             continue;
         }
@@ -1965,7 +1972,7 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
             }
         }
     }
-    PoseActors actors{};Sources sourceList{};unsigned mapped{},sourceSize{};
+    PoseActors actors{},commandOnly{};Sources sourceList{};unsigned mapped{},sourceSize{},commandCount{};
     if(world&&active&&link.Fresh(now)&&authority){
         ProbeDirectorMember(WaveScope(link),now);
         if(!link.host)RepairMissing(game,now,canBackfill);
@@ -1974,7 +1981,7 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
     std::array<SelectingBody,encounter_join::MaxEnemies> selecting{};unsigned selectionCount{};
     if(link.host){
         if(group.Enabled()||group.ownedCount)group.Tick(link,book,channel,now,false,true,true,false,native,true,false);
-        if(active&&authority&&link.Fresh(now))CaptureHost(native,link,now,actors,mapped,sourceList,sourceSize,version);
+        if(active&&authority&&link.Fresh(now))CaptureHost(native,link,now,actors,mapped,commandOnly,commandCount,sourceList,sourceSize,version);
         else{channel.ClearCapture();activePairs=0;}
     }else{
         // A momentarily stale offer holds existing native leases. A cleared
@@ -2088,6 +2095,8 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
     PublishRoots(link,now,active&&!link.host&&link.Fresh(now)&&authority,std::span(selecting).first(selectionCount));
     enemy_animation::MapActors(actors,mapped,link.host);enemy_animation::activeScope=version;enemy_animation::active=mapped!=0&&version==scopeVersion.load();
     if(enemy_animation::nativeCommands){
+        // Append root-only observations after MapActors. They authorize commands only.
+        for(unsigned j=0;j<commandCount&&mapped<actors.size();++j)actors[mapped++]=commandOnly[j];
         std::array<r97_commands::Actor,enemy_animation::Slots> jobs{};
         for(unsigned i=0;i<mapped;++i){
             const auto& m=actors[i];auto& job=jobs[i];

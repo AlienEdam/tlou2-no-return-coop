@@ -1,4 +1,5 @@
 #pragma once
+#include <span>
 #include "../../../ordinary_binding.hpp"
 #include "../../../ordinary_frame.hpp"
 #include "../../../host_motion_timing_api.hpp"
@@ -307,9 +308,22 @@ inline bool NextPayload(unsigned slot,std::uint64_t spawner,std::uint16_t occurr
 
 // ---------------------------------------------------------------- P2: received lists per copy
 struct RxEntry {std::uint32_t sequence{},action{};std::atomic<std::uint32_t> gen{};std::uint64_t stream{},receivedUs{};std::int64_t t{};std::uint32_t n{};std::array<std::uint32_t,PlayerMaxDwords> d{};};
-struct Rx {std::array<RxEntry,Ring> e{};std::uint64_t spawner{},epoch{};std::uint16_t occurrence{};std::uint32_t lastSeq{};unsigned next{};Table table{};human::Rig rig{};};
-inline std::array<Rx,Slots> rx{};
-inline std::array<Rx,Slots> humanRx{};
+// The ordinary infected share a 100 ms delayed root clock. At per-frame publication
+// eight arrivals can all be newer than that clock. Retain 32 knots (over 100 ms at 240 Hz).
+inline constexpr unsigned InfectedRing=32;
+struct Rx {std::span<RxEntry> e{};std::uint64_t spawner{},epoch{};std::uint16_t occurrence{};std::uint32_t lastSeq{};unsigned next{};Table table{};human::Rig rig{};};
+template<unsigned N> struct ReceiveQueue : Rx {
+    std::array<RxEntry,N> storage{};
+    ReceiveQueue(){e=storage;}
+    ReceiveQueue(const ReceiveQueue&)=delete;
+    ReceiveQueue& operator=(const ReceiveQueue&)=delete;
+};
+inline std::array<ReceiveQueue<InfectedRing>,Slots> rx{};
+inline std::array<ReceiveQueue<Ring>,Slots> humanRx{};
+inline Rx& Queue(unsigned slot,bool human){
+    if(human)return humanRx[slot];
+    return rx[slot];
+}
 inline std::array<SRWLOCK,Slots> humanRxLocks{};
 struct ReadHumanQueue {
     SRWLOCK* lock{};
@@ -333,7 +347,7 @@ struct MeleeHandoff {
 inline std::array<MeleeHandoff,Slots> meleeHandoffs{};
 inline void ClearHistory(unsigned slot,bool humanQueue){
     AcquireSRWLockExclusive(&humanRxLocks[slot]);++poseRevision[slot];++streamRevision[slot];
-    auto& q=humanQueue?humanRx[slot]:rx[slot];for(auto& entry:q.e)Invalidate(entry);
+    auto& q=Queue(slot,humanQueue);for(auto& entry:q.e)Invalidate(entry);
     q.spawner=0;q.occurrence=0;q.lastSeq=0;q.table={};q.next=0;ReleaseSRWLockExclusive(&humanRxLocks[slot]);
 }
 inline void ResetEnemyQueue(unsigned slot){ClearHistory(slot,false);}
@@ -347,7 +361,7 @@ inline bool Store(unsigned slot,std::uint64_t spawner,std::uint16_t occurrence,s
     struct WriteHumanQueue {SRWLOCK* lock{};~WriteHumanQueue(){if(lock)ReleaseSRWLockExclusive(lock);}} guard;
     guard.lock=&humanRxLocks[slot];AcquireSRWLockExclusive(guard.lock);
     if(epoch&&humanEpochs[slot].load(std::memory_order_acquire)!=epoch)return reject("queue epoch changed");
-    auto& r=epoch?humanRx[slot]:rx[slot];
+    auto& r=Queue(slot,epoch!=0);
     if(r.spawner!=spawner||r.occurrence!=occurrence||r.epoch!=epoch){++poseRevision[slot];++streamRevision[slot];for(auto& e:r.e)Invalidate(e);r.spawner=spawner;r.occurrence=occurrence;r.lastSeq=0;r.table={};r.epoch=epoch;r.rig={};}
     if(r.lastSeq&&(epoch?static_cast<std::int32_t>(seq-r.lastSeq)<=0:seq<=r.lastSeq)){++counters.rxOld;return reject("old replay sequence");}
     if(wrapped&&!size){
@@ -365,7 +379,7 @@ inline bool Store(unsigned slot,std::uint64_t spawner,std::uint16_t occurrence,s
         return reject(result==2?"missing clip table":result==3?"invalid command list":"bad command encoding");
     }
     if(r.rig!=rig){++poseRevision[slot];++streamRevision[slot];humanDrawEpoch[slot].store(0,std::memory_order_release);for(auto& e:r.e)Invalidate(e);r.rig=rig;}
-    r.table=table;r.lastSeq=seq;auto& e=r.e[r.next++%Ring];
+    r.table=table;r.lastSeq=seq;auto& e=r.e[r.next++%r.e.size()];
     const auto odd=BeginWrite(e);e.sequence=seq;e.action=action;e.stream=streamRevision[slot].load(std::memory_order_acquire);
     e.receivedUs=NowUs();e.t=hostT;e.n=n;std::memcpy(e.d.data(),list,n*4ull);EndWrite(e,odd);++counters.rxStored;return true;
 }
@@ -564,7 +578,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             else if(holdEnabled&&sameBinding){hold=true;++playerHoldOwnerClock;pf::Set(pf::HoldOwnerClock);}
             else{Note(slot,false);pf::Path(pf::NoOwnerClock);return 0;}}
     }
-    auto& r=epoch?humanRx[slot]:rx[slot];ReadHumanQueue guard{};
+    auto& r=Queue(slot,epoch!=0);ReadHumanQueue guard{};
     if(!hold){
         if(!TryAcquireSRWLockShared(&humanRxLocks[slot])){
             if(!(holdEnabled&&sameBinding)){pf::Path(pf::ReceiveBusy);return 0;}
@@ -1035,10 +1049,15 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         return answer;
     };
     if(hold){pf::Set(pf::Hold);pf::Path(pf::HoldDraw);return fail(holdEvidence.reason);}
-    if(player&&ownerTime&&r.next){const auto anchor=r.e[(r.next-1)%Ring].t;
+    if(player&&ownerTime&&r.next){const auto anchor=r.e[(r.next-1)%r.e.size()].t;
         T=anchor+static_cast<std::int32_t>(static_cast<std::uint32_t>(ownerTime)-static_cast<std::uint32_t>(anchor));pf::Set(pf::OwnerTimeUsed);}
-    std::array<Meta,Ring> m{};int newest=-1,before=-1,after=-1,older=-1;
-    for(unsigned i=0;i<Ring;++i){const auto g=r.e[i].gen.load(std::memory_order_acquire);if(!g||(g&1))continue;
+    std::array<Meta,InfectedRing> m{};int newest=-1,before=-1,after=-1,older=-1;
+    const auto queueSize=static_cast<unsigned>(r.e.size());
+    const bool delayedInfected=guardedTwin&&matchedTime&&enemyHold&&!pinned;
+    const unsigned history=delayedInfected?queueSize:Ring;
+    for(unsigned back=0;back<history;++back){
+        const unsigned i=(r.next-1-back)%queueSize;
+        const auto g=r.e[i].gen.load(std::memory_order_acquire);if(!g||(g&1))continue;
         // Keep receiving during a paired move. Only samples from this side of the last hard handoff may resume the body.
         if(enemy&&r.e[i].stream!=stream)continue;
         if(ticket.gate&&!ob::AfterFloor(r.e[i].sequence,ticket.gate->Floor(ticket.lease)))continue;
@@ -1049,7 +1068,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         if(m[i].t>T&&(after<0||m[i].t<m[after].t))after=static_cast<int>(i);}
     if(auto* d=pf::draw){ // r61: the playback time and the lists it saw, as offsets from it
         d->a=T;int oldest=-1;std::uint8_t kept=0;
-        for(unsigned i=0;i<Ring;++i)if(m[i].n){++kept;if(oldest<0||m[i].t<m[oldest].t)oldest=static_cast<int>(i);}
+        for(unsigned i=0;i<queueSize;++i)if(m[i].n){++kept;if(oldest<0||m[i].t<m[oldest].t)oldest=static_cast<int>(i);}
         const int pick[4]={newest,before,after,oldest};
         for(unsigned k=0;k<4;++k)d->c[k]=pick[k]<0?INT32_MIN:pf::Clamp32(m[pick[k]].t-T);
         d->d[0]=before<0?0:r.e[before].sequence;d->d[1]=after<0?0:r.e[after].sequence;d->e[0]=kept;
@@ -1063,7 +1082,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     if(newest<0){++counters.empty;pf::Path(pf::Empty);return fail(HoldReason::Empty);}
     const auto ageTime=rootClock.first?(std::max)(T,rootClock.Target(nowUs)):T;
     if((rootClock.first&&before<0)||(epoch&&(before<0||ageTime-m[before].t>human::MaxHoldUs))){++counters.stale;pf::Path(pf::Stale);return fail(before<0?HoldReason::NoEarlier:HoldReason::Stale);}
-    if(before>=0)for(unsigned i=0;i<Ring;++i)if(m[i].n&&m[i].t<m[before].t&&(older<0||m[i].t>m[older].t))older=static_cast<int>(i);
+    if(before>=0)for(unsigned i=0;i<queueSize;++i)if(m[i].n&&m[i].t<m[before].t&&(older<0||m[i].t>m[older].t))older=static_cast<int>(i);
     int chosen=before;
     sourceEvidence=before>=0?m[before].t:0;
     displayTime=T;
@@ -1155,7 +1174,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             int left=before;
             if(player&&replaceNative&&access.Find({m[before].t,r.e[before].sequence})<0){
                 int previous=-1;
-                for(unsigned i=0;i<Ring;++i)if(m[i].n&&m[i].t<=T&&m[after].t-m[i].t<=nr_pose_snap::MaxSpanUs
+                for(unsigned i=0;i<queueSize;++i)if(m[i].n&&m[i].t<=T&&m[after].t-m[i].t<=nr_pose_snap::MaxSpanUs
                     &&(previous<0||m[i].t>m[previous].t)&&access.Find({m[i].t,r.e[i].sequence})>=0)previous=static_cast<int>(i);
                 if(previous>=0)left=previous;
             }
@@ -1231,7 +1250,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             else{displayTime=m[before].t;++counters.held;pf::Path(pf::Held);}
         }else{displayTime=m[before].t;std::memcpy(out,b,n*4ull);++counters.held;pf::Path(pf::Held);}
     }else{ // the playback time is before every list kept: the oldest one
-        int oldest=-1;for(unsigned i=0;i<Ring;++i)if(m[i].n&&(oldest<0||m[i].t<m[oldest].t))oldest=static_cast<int>(i);
+        int oldest=-1;for(unsigned i=0;i<queueSize;++i)if(m[i].n&&(oldest<0||m[i].t<m[oldest].t))oldest=static_cast<int>(i);
         if(oldest<0||!CopyEntry(r.e[oldest],m[oldest],out)){++counters.torn;pf::Path(pf::Torn);return fail(HoldReason::Torn);}n=m[oldest].n;chosen=oldest;++counters.early;pf::Path(pf::Early);
     }
     // Keep the human queue read lock through commit so a newer native marker wins.
