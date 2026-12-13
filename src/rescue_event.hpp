@@ -12,18 +12,24 @@ using Value=std::optional<W>;
 struct Sample {
     bool asked{},bound{};
     W victim{},generation{},queries{},helperGeneration{};
-    bool usedPhysicalVictim{};
+    bool usedPhysicalVictim{},partnerVictim{},usedPartnerVictim{};
+    Value partner;
     Value actor,mask,event,filter,returned,lookup,character,physical,actorId,actorGeneration;
     Value action,actionGeneration,finalGeneration,firstTrack,secondTrack,definition,move;
     Value rows,kindRows,scanResult,firstRow,firstWindow,firstTimingFlags;
     unsigned timed{},inWindow{},eligibleCalls{},eligibleYes{};
     std::array<std::uint32_t,3> clockBits{};
-    bool ResolvedHelper(W helper,W converted,W partner,W local,Value localId,Value localGeneration) const {
-        const bool stockEvent=(mask==1&&event==218)||(mask==2&&event==215);
-        return bound&&asked&&queries==1&&stockEvent&&filter==0&&actor==victim&&
+    bool StockQuery() const {
+        return bound&&asked&&queries==1&&filter==0&&((mask==1&&event==218)||(mask==2&&event==215));
+    }
+    bool VictimArgument(W helper) const {
+        return actor==victim||(partnerVictim&&helper&&actor==helper&&helper!=victim);
+    }
+    bool ResolvedHelper(W helper,W converted,W helperBody,W victimBody,Value victimId,Value victimGeneration) const {
+        return StockQuery()&&VictimArgument(helper)&&
             helper&&victim&&helper!=victim&&generation&&helperGeneration&&
-            converted&&converted==partner&&local&&local!=partner&&
-            actorId==helper&&actorGeneration==helperGeneration&&localId==victim&&localGeneration==generation;
+            converted&&converted==helperBody&&victimBody&&victimBody!=helperBody&&
+            actorId==helper&&actorGeneration==helperGeneration&&victimId==victim&&victimGeneration==generation;
     }
     const char* Reason() const {
         if(!bound)return "struggle program unverified";
@@ -33,7 +39,7 @@ struct Sample {
         if(!character)return "character conversion unobserved";
         if(!*character)return "resolved process is not a character";
         if(!physical||!*physical||!actorId||!actorGeneration)return "physical identity unreadable";
-        if(*physical!=*character||*actorId!=victim||*actorGeneration!=generation)return "different victim identity";
+        if((partnerVictim?partner:physical)!=character||*actorId!=victim||*actorGeneration!=generation)return "different victim identity";
         if(!action)return "character has no current melee action";
         if(!actionGeneration||!finalGeneration||actionGeneration!=finalGeneration)return "action changed or unreadable during search";
         if(!scanResult)return "event scan interrupted";
@@ -56,6 +62,7 @@ struct Sample {
         field("expectedVictim",victim);field("expectedGeneration",generation);
         field("actor",actor);field("mask",mask);field("queries",queries);
         field("event",event);field("filter",filter);field("returned",returned);
+        if(partnerVictim){field("partnerVictimBody",partner);field("usedPartnerVictim",usedPartnerVictim);}
         field("lookup",lookup);field("usedPhysicalVictim",usedPhysicalVictim);field("character",character);field("physical",physical);
         field("actorId",actorId);field("actorGeneration",actorGeneration);
         field("action",action);field("actionGeneration",actionGeneration);field("finalGeneration",finalGeneration);

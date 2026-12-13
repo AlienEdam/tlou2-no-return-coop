@@ -7,7 +7,7 @@ namespace rescue_status_size_tests {
 inline void Run(const char* filename){
     namespace sc=standalone::search_capture;
     namespace rc=standalone::rescue_condition;
-    rc::Observation value{};value.move=value.ordinal=value.predicate=value.fiber=UINT64_MAX;
+    rc::Observation value{};value.factReadQpc=UINT64_MAX;value.move=value.ordinal=value.predicate=value.fiber=UINT64_MAX;
     value.failedPredicate=value.worker=value.rootMatched=value.argsRead=true;value.line=rc::Lines[0];
     value.source.fill('\\');value.source.back()=0;value.predicateArgs.fill(UINT64_MAX);value.failureArgs.fill(UINT64_MAX);
     value.bindRefusal="ticket actor differs";value.rootRefusal="unmatched scripted predicate";value.bindRole="defender";
@@ -22,6 +22,7 @@ inline void Run(const char* filename){
         &event.physical,&event.actorId,&event.actorGeneration,&event.action,&event.actionGeneration,&event.finalGeneration,
         &event.firstTrack,&event.secondTrack,&event.definition,&event.move,&event.rows,&event.kindRows,&event.scanResult,
         &event.firstRow,&event.firstWindow,&event.firstTimingFlags})*field=UINT64_MAX;
+    event.partnerVictim=true;event.usedPartnerVictim=true;event.partner=UINT64_MAX;
     event.timed=event.inWindow=event.eligibleCalls=event.eligibleYes=UINT_MAX;event.clockBits.fill(UINT_MAX);
     for(auto& call:value.calls){call.count=6;call.args.fill(UINT64_MAX);call.readMask=63;call.result=UINT64_MAX;call.reached=true;}
     for(auto& a:value.actors){

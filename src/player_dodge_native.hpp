@@ -1636,8 +1636,10 @@ inline std::uint8_t __fastcall FindPlayerMove(void* params,void* output){
         rescue->entered=false;
         rescue->witness.found=result!=0;
         rescue->witness.after=grapple_rescue::search::Roles(*rescue,participants::Roles(mt::Word(params)+0x40));
-        if(result&&grapple_rescue::Selected(*rescue,output))rescue->selected=output;
-        else result=0;
+        if(result&&grapple_rescue::Selected(*rescue,output)){
+            rescue->selected=output;
+            if(rescue->selectedEntry)rescue->selectedEntry(rescue->binding,rescue->attempt);
+        }else result=0;
     }
     if(result)mt::Chosen(edge,mt::Word(output));
     return edge.Result(result);

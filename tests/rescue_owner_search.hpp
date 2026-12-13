@@ -1,4 +1,5 @@
 #pragma once
+#include <thread>
 #include "../src/player_dodge_native.hpp"
 #include "../src/grapple_rescue_input.hpp"
 #include "rescue_clip_residency.hpp"
@@ -180,7 +181,7 @@ inline Result Search(const g::Attempt& press,g::Family family,Case test,std::arr
     for(unsigned i=0;i<3;++i)s.handles[i]=cast.actor[i].handle;
     s.physicalHelperInput=physical;
     s.binding=&cast;s.current=[](const void* p){const auto& c=*static_cast<const g::Cast*>(p);return c.Bound(c.body[1]==g::mem::Player(0));};
-    const auto prior=std::exchange(g::selecting,&s);
+    Check(g::selecting.Prepare(),"owner selection fiber storage");
     observing=&o;
     const CounterSet before;
     std::array<Id,20> definition{};std::array<Id,5> track{};Id predicate=0x18368;
@@ -190,15 +191,47 @@ inline Result Search(const g::Attempt& press,g::Family family,Case test,std::arr
     track[4]=move.intro;
     struct Output {Id definition;std::array<Handle,4> roles;};
     Output out{reinterpret_cast<Id>(definition.data()),{helper.Target(),enemy.Target(),{}, {}}};
-    const bool found=adapter(reinterpret_cast<void*>(params),&out)!=0;
-    const auto error=GetLastError();
-    observing=nullptr;g::selecting=prior;
+    bool found=false;DWORD error{};
+    g::WithSelection(s,[&]{
+        found=adapter(reinterpret_cast<void*>(params),&out)!=0;
+        error=GetLastError();
+    });
+    observing=nullptr;
     Store(table,savedSeats[0]);Store(table+sizeof(Handle),savedSeats[1]);
     if(o.safeUses)Check(error==746,"stock last error preserved");
     Check(found==(s.selected==&out),"selected the original output or declined");
     return {o,CounterSet{}.Since(before),s.witness,found};
 }
+inline void CheckFiberHandoff(){
+    struct Handoff {void* resume{};g::Selection selection{};bool first{},second{},cleared{};} h;
+    Check(g::selecting.Prepare(),"rescue fiber storage available");
+    const bool converted=!IsThreadAFiber();
+    h.resume=converted?ConvertThreadToFiber(nullptr):GetCurrentFiber();
+    Check(h.resume!=nullptr,"caller fiber available");
+    auto* child=CreateFiber(0,[](void* raw){
+        auto& state=*static_cast<Handoff*>(raw);
+        g::WithSelection(state.selection,[&]{
+            state.first=g::ThisSelection()==&state.selection;
+            SwitchToFiber(state.resume);
+            state.second=g::ThisSelection()==&state.selection;
+        });
+        state.cleared=g::ThisSelection()==nullptr;
+        SwitchToFiber(state.resume);
+    },&h);
+    Check(child!=nullptr,"rescue test fiber created");
+    SwitchToFiber(child);
+    const bool isolated=g::ThisSelection()==nullptr;
+    std::thread worker([&]{
+        h.resume=ConvertThreadToFiber(nullptr);
+        if(h.resume){SwitchToFiber(child);ConvertFiberToThread();}
+    });
+    worker.join();DeleteFiber(child);
+    if(converted)ConvertFiberToThread();
+    Check(isolated&&h.first&&h.second&&h.cleared,"selection follows the caller across workers and clears on exit");
+    std::puts("PASS r463 signed rescue selection follows its fiber across workers");
+}
 inline void CheckRegistration(){
+    CheckFiberHandoff();
     const auto& pins=standalone::retail::rescue_search::UsePins;
     for(std::size_t bad=0;bad<pins.size();++bad){
         std::vector<Id> registered,removed;

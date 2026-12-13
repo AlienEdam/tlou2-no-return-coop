@@ -304,10 +304,26 @@ inline void Physical(f::State& s){
     fit=true;track[4]=grab.Stock().clips[0];Check(!g::Selected(scan,&selected),"wrong entry animation fails closed");
     track[4]=grab.Stock().intro;selected.actors[1]=s.partner.Target();
     Check(!g::Selected(scan,&selected),"substitute victim cannot take infected slot");
-    selected.actors[1]=s.npc.Target();std::array<Id,5> infTrack{};
+    selected.actors[1]=s.npc.Target();
+    scan.selected=&selected;scan.returnedDefinition=selected.def;
+    using Action=standalone::victim_roots::Action;
+    const Action active{0x5500,grab.Stock().entry,{},9};
+    const auto confirm=[&](const std::optional<Action>& before,const Action& after){
+        return g::ConfirmStartedSave(scan,before,after,selected.def,selected.actors);
+    };
+    Check(confirm(Action{},active)&&confirm(Action{active.instance,active.name,{},8},active),"new entry and reused action with new generation");
+    Check(!confirm(active,active)&&!confirm(std::nullopt,active),"old or unmeasured helper action is not a receipt");
+    ++selected.actors[1].generation;Check(!confirm(Action{},active),"receipt rejects a different infected generation");--selected.actors[1].generation;
+    selected.actors[3]=selected.actors[0];Check(!confirm(Action{},active),"receipt rejects additional actors");selected.actors[3]={};
+    scan.committing=true;Check(!confirm(Action{},active),"bound constructor retains its own verdict");scan.committing=false;
+    std::array<Id,5> infTrack{};
     def[0]=grab.Stock().sync;track[4]=grab.Stock().clips[0];def[0x70/8]=reinterpret_cast<Id>(infTrack.data());infTrack[4]=grab.Stock().clips[2];
     Check(g::SyncDefinition(&selected,c,grab.Stock()),"stock helper and infected continuation can pass the ordinary bystander filter");
-    infTrack[4]=grab.Stock().clips[1];Check(!g::SyncDefinition(&selected,c,grab.Stock()),"another paired animation keeps normal bystander arbitration");
+    const Action syncAction{0x5500,grab.Stock().sync,{},10};
+    Check(confirm(Action{},syncAction),"new authored sync is a receipt for the selected pair");
+    infTrack[4]=grab.Stock().clips[1];Check(!confirm(Action{},syncAction),"wrong synchronized track cannot confirm a save");
+    std::puts("PASS r463 stock start readback requires a new generation or instance and the signed authored pair");
+    Check(!g::SyncDefinition(&selected,c,grab.Stock()),"another paired animation keeps normal bystander arbitration");
     insertOnPoll=true;
     rescue_owner_search_tests::Replay(scope,c,tick,insertions);
     g::ResetInput(scope);g::inputEnabled=true;insertOnPoll=true;tick(false);
@@ -524,14 +540,16 @@ inline void Run(){
         const auto stock=g::stockDebugFailure;
         g::stockDebugFailure=+[](Id* out,Id,const Id*,void*)->Id*{*out=713;return out;};
         g::Selection selection{};selection.fiber=GetCurrentFiber();selection.insidePredicate=true;
-        auto* prior=g::selecting;g::selecting=&selection;
-        Id value{},args[]{0,0,1350};
-        Check(g::FitFailure(&value,3,args,nullptr)==&value&&value==713&&!selection.failedLine&&selection.unverifiedLine==1350,
-              "unverified VM source cannot name a stock fit condition");
-        args[1]=reinterpret_cast<Id>(source);args[2]=1379;
-        g::FitFailure(&value,3,args,nullptr);
-        Check(selection.failedLine==1379&&std::string_view(g::FitCondition(1379))=="line of motion","exact retail macro and line name the rejected condition");
-        g::selecting=prior;g::stockDebugFailure=stock;
+        Check(g::selecting.Prepare(),"rescue selection fiber storage");
+        g::WithSelection(selection,[&]{
+            Id value{},args[]{0,0,1350};
+            Check(g::FitFailure(&value,3,args,nullptr)==&value&&value==713&&!selection.failedLine&&selection.unverifiedLine==1350,
+                  "unverified VM source cannot name a stock fit condition");
+            args[1]=reinterpret_cast<Id>(source);args[2]=1379;
+            g::FitFailure(&value,3,args,nullptr);
+            Check(selection.failedLine==1379&&std::string_view(g::FitCondition(1379))=="line of motion","exact retail macro and line name the rejected condition");
+        });
+        g::stockDebugFailure=stock;
     }
     f::NativeBoundary(&Physical);
     std::puts("PASS r320 physical rescue retry preserves registered performers and stunned-target input edges");

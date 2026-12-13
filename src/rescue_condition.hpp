@@ -65,6 +65,7 @@ struct Observation {
     Value branchPc,branchOpcode,branchRegister,branchValue;
     Value comparisonPc,comparisonOpcode,leftOperand,rightOperand;
     const char* bindRefusal{};const char* bindRole{};const char* rootRefusal{};
+    W factReadQpc{};
     Value lastRootPc,distance,rangeMin,rangeMax,referenceMode,attackType,requiredAttackType,referenceResult;
     std::array<CallRead,std::size(Calls)> calls{};
     Value attackData,defenderSymbol,physicalDead,approach,approachLimit,facing,facingLimit;
@@ -100,6 +101,7 @@ inline void Json(std::ostream& out,const Observation& obs){
     out<<",\"distanceM\":";angle(obs.distance);out<<",\"minimumM\":";angle(obs.rangeMin);out<<",\"maximumM\":";angle(obs.rangeMax);
     out<<",\"referenceMode\":";value(obs.referenceMode);out<<",\"currentAttackType\":";value(obs.attackType);
     out<<",\"requiredAttackType\":";value(obs.requiredAttackType);out<<",\"referenceResult\":";value(obs.referenceResult);
+    if(obs.factReadQpc)out<<",\"activeSaveReadQpc\":"<<obs.factReadQpc;
     out<<",\"operandCalls\":[";bool first=true;
     for(unsigned i=0;i<std::size(Calls);++i){
         const auto& call=obs.calls[i];if(!call.reached)continue;
@@ -182,8 +184,10 @@ inline void Step(Frame& f,W frame,W code,unsigned pc){
         return;
     }
     if(frame==f.root&&code==f.code){
-        if(f.callIndex<std::size(Calls)&&pc==Calls[f.callIndex].pc+1)
+        if(f.callIndex<std::size(Calls)&&pc==Calls[f.callIndex].pc+1){
             f.obs.calls[f.callIndex].result=Register(frame,f.returnSlot);
+            if(pc==560){LARGE_INTEGER tick{};QueryPerformanceCounter(&tick);f.obs.factReadQpc=tick.QuadPart;}
+        }
         f.callIndex=UINT32_MAX;f.obs.lastRootPc=pc;
         f.struggleFrame=0;f.eventCall=false;f.awaitStruggle=false;
         const auto site=std::lower_bound(std::begin(Calls),std::end(Calls),pc,[](const CallSite& c,unsigned n){return c.pc<n;});
@@ -204,7 +208,7 @@ inline void Step(Frame& f,W frame,W code,unsigned pc){
         switch(pc){
         case 361:{
             auto& e=f.obs.struggle;e.asked=true;e.actor=Register(frame,49);e.mask=Register(frame,50);
-            f.awaitStruggle=!f.obs.bindRefusal&&e.actor==e.victim&&e.generation!=0;
+            f.awaitStruggle=!f.obs.bindRefusal&&e.VictimArgument(f.obs.actors[0].boundActor)&&e.generation!=0;
             break;
         }
         case 278:f.obs.distance=Register(frame,16);break;

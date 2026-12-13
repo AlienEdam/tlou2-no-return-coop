@@ -158,18 +158,33 @@ inline const char* HelperRefusal(const Cast& c,bool* targetOnly=nullptr,Id* acti
     if(actionName)*actionName=current->name;
     return HelperActionRefusal(c,*current,targetOnly);
 }
-struct StartContext {const Live& grab;const nr_enemy::Link& link;Id scope,deadline;Family family;std::optional<RescuePress> press{};std::optional<RangeSample>* range{};};
-inline void ArmSync(const void* raw,const Attempt& id){
+struct StartContext {const Live& grab;const nr_enemy::Link& link;Id scope,deadline;Family family;std::optional<RescuePress> press{};std::optional<RangeSample>* range{};
+    mutable std::shared_ptr<const NativeSync> armed{},previousPending{},previousSync{};
+    mutable bool promoted{};
+};
+inline std::atomic<std::shared_ptr<const NativeSync>> pendingSync;
+inline void SelectedEntry(const void* raw,const Attempt& id){
     const auto& ctx=*static_cast<const StartContext*>(raw);
-    nativeSync.store(std::make_shared<const NativeSync>(NativeSync{ctx.scope,GetTickCount64()+30000,id,ctx.grab.cast,ctx.family,!ctx.grab.localVictim}));
+    ctx.armed=std::make_shared<const NativeSync>(NativeSync{ctx.scope,GetTickCount64()+30000,id,ctx.grab.cast,ctx.family,!ctx.grab.localVictim});
+    ctx.previousPending=pendingSync.exchange(ctx.armed);
+    journal.Note("stock rescue entry selected",ctx.scope,id,id.grab.Stock(ctx.family).entry,
+                 ctx.grab.cast.Ids(),ctx.grab.cast.Gens(),nullptr,nullptr,nullptr,{},true);
 }
-inline bool AllowSync(void* args,Id scope){
-    const auto armed=nativeSync.load();
+inline void ArmSync(const void* raw,const Attempt&){
+    const auto& ctx=*static_cast<const StartContext*>(raw);
+    if(ctx.armed&&pendingSync.load()==ctx.armed&&!ctx.promoted){
+        ctx.previousSync=nativeSync.exchange(ctx.armed);ctx.promoted=true;
+    }
+}
+inline bool AllowsStockPair(const std::shared_ptr<const NativeSync>& armed,void* args,Id scope){
     if(!armed||armed->scope!=scope||GetTickCount64()>armed->through||!armed->cast.Bound(!armed->reverse))return false;
     const auto& g=armed->id.grab;const auto link=enemies::CurrentLink();
     const auto v=enemies::book.TrialView(g.target.spawner,g.target.occurrence);
     return r97_melee::SameRoute(link,scope,GetTickCount64())&&(link.host==g.victimHost||(link.host&&r97_melee::playerDodges.SupportsHostRescue(scope)))&&r97_melee::Bound(v)&&!v.killed&&!v.peerKilled&&
         v.key.id==armed->cast.actor[2].id&&v.peerId==(link.host?g.target.guest:g.target.host)&&SyncDefinition(args,armed->cast,g.Stock(armed->family));
+}
+inline bool AllowSync(void* args,Id scope){
+    return AllowsStockPair(nativeSync.load(),args,scope)||AllowsStockPair(pendingSync.load(),args,scope);
 }
 inline const char* CommitRefusal(const StartContext& r){
     const auto& c=r.grab.cast;
@@ -290,9 +305,10 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
     // Argument five requires the selected definition's own character, weapon, space and struggle checks.
     const std::array<Id,8> args{c.actor[0].id,c.actor[2].id,move.entry,frame,1,0,0,0};
     Selection s{id,runtimeScope,c.Ids(),{c.actor[0].handle,c.actor[1].handle,c.actor[2].handle},args.data(),GetCurrentFiber()};
-    clearWatch.store(std::make_shared<const ClearWatch>(ClearWatch{runtimeScope,GetTickCount64()+30000,id,c.Ids()}));
+    auto watch=std::make_shared<const ClearWatch>(ClearWatch{runtimeScope,GetTickCount64()+30000,id,c.Ids()});
+    const auto previousWatch=clearWatch.exchange(watch);
     s.physicalHelperInput=context.press.has_value()&&context.link.host&&!context.grab.localVictim;
-    s.family=context.family;s.binding=&context;s.current=&AtCommit;s.armSync=&ArmSync;
+    s.family=context.family;s.binding=&context;s.current=&AtCommit;s.armSync=&ArmSync;s.selectedEntry=&SelectedEntry;
     s.capturePredicatePoses=[](const Selection& active){
         const auto& cast=static_cast<const StartContext*>(active.binding)->grab.cast;
         RescueDraws poses{};
@@ -309,24 +325,54 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
     }
     journal.Note("owner stock input locators",runtimeScope,id,move.entry,c.Ids(),c.Gens(),bodyInputs?&inputs:nullptr);
     constexpr encounter_start_pin::Target start{"start-melee-action",0xe79ec0,40,0x716ef03ff791eac9ULL};
-    auto* prior=selecting;selecting=&s;
+    Id scriptResult{};
+    std::optional<Action> before;
     const char* beforeCall="victim script context not entered";bool invoked=false;
     const auto invoke=[&]{
         if(!AtCommit(&context))beforeCall="commit binding or attempt changed";
         else if(!tw_player_inputs::detail::IsLocalContext(c.body[1]))beforeCall="victim is outside local script context";
-        else{invoked=true;game.Call(start,args.size(),args.data());}
+        else{
+            before=pd::StageController(c.actor[0],c.body[0]);
+            invoked=true;scriptResult=game.Call(start,args.size(),args.data());
+        }
         return true;
     };
-    if(tw_player_inputs::detail::IsLocalContext(c.body[1]))invoke();
-    else{equipment::Context actorContext;equipment::InScope(actorContext,c.body[1],invoke);}
-    selecting=prior;
+    WithSelection(s,[&]{
+        if(tw_player_inputs::detail::IsLocalContext(c.body[1]))invoke();
+        else{equipment::Context actorContext;equipment::InScope(actorContext,c.body[1],invoke);}
+    });
+    if(s.selected&&!s.committing){
+        if(game.Faulted())s.commitStep="stock script fault after selection";
+        else if(scriptResult)s.commitStep="stock script reported success without a bound constructor";
+        else if(s.commitStep==std::string_view("script did not present the selected entry"))
+            s.commitStep="stock script returned false before the bound constructor";
+    }
+    bool controllerReceipt=false;
+    if(s.selected&&!s.committing&&scriptResult&&!game.Faulted()&&context.armed&&pendingSync.load()==context.armed&&
+       r97_melee::SameRoute(context.link,context.scope,GetTickCount64())&&
+       ResolveCast(api.context,context.link,id.grab.target,context.grab.localVictim)==c){
+        const auto after=pd::StageController(c.actor[0],c.body[0]);
+        std::array<mem::Handle,4> slots{};
+        if(after&&after->instance&&mem::Read(after->instance+0x1108,slots)&&
+           ConfirmStartedSave(s,before,*after,tw_player_dodge_root::CurrentDefinition(*after),slots)&&
+           after==pd::StageController(c.actor[0],c.body[0])){
+            ArmSync(&context,id);
+            controllerReceipt=context.promoted;
+            if(controllerReceipt)s.accepted=after->instance;
+        }
+    }
     // A fault after entering the native constructor is an interruption; a second action is unsafe.
     const bool submitted=s.accepted||(s.committing&&game.Faulted());
-    if(submitted)placement.restore=false;
-    if(!submitted){clearWatch.store({});nativeSync.store({});}
+    if(submitted||(s.selected&&scriptResult))placement.restore=false;
+    if(!submitted){
+        clearWatch.compare_exchange_strong(watch,previousWatch);
+        if(context.promoted){auto ours=context.armed;nativeSync.compare_exchange_strong(ours,context.previousSync);}
+    }
+    if(context.armed)pendingSync.compare_exchange_strong(context.armed,context.previousPending);
     if(!submitted&&!s.searched)++noStockSearch;
     if(s.searched&&!s.predicateSeen&&!s.witness.found)++noStockPredicate;
     if(s.searched&&s.witness.rearApproach.value_or(false))++ownerRearApproachSearches;
+    if(controllerReceipt)journal.Note("stock start confirmed on helper controller",runtimeScope,id,move.entry,c.Ids(),c.Gens(),nullptr,nullptr,nullptr,{},true);
     journal.Note(submitted?(s.accepted?"stock start accepted":"stock commit interrupted"):"stock start declined",
                  runtimeScope,id,move.entry,c.Ids(),c.Gens(),nullptr,submitted?nullptr:
                  !invoked?beforeCall:!s.searched?"named search not observed":s.witness.preparationRefusal?s.witness.preparationRefusal:
@@ -335,7 +381,7 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
                  !s.passedPredicate?"entry predicate returned false":!s.selected?"selected definition or roles refused":"constructor did not accept",&s.witness);
     if(submitted)return Trial::Started;
     if(s.witness.preparationRefusal){failure=Refusal::Binding;return Trial::Refused;}
-    if(s.committing||game.Faulted()){failure=Refusal::StockFault;return Trial::Refused;}
+    if(s.committing||scriptResult||game.Faulted()){failure=Refusal::StockFault;return Trial::Refused;}
     if(const auto reason=CommitRefusal(context)){failure=ReasonCode(reason);return Trial::Refused;}
     if(context.press){
         if(s.failedLine==1326||s.failedLine==1334){failure=Refusal::Behind;return Trial::Refused;}
@@ -987,7 +1033,7 @@ inline void ScriptTick(void* vm,Id now,bool held){
     if(scope!=runtimeScope){
         if(showing.id.press){observerSync.store({});bystander::Unpublish();showing={};}
         EndHeldObserver(api);heldObserver={};
-        ResetInput(scope);nativeSync.store({});owner={};hostHelperOwner={};stockWait={};grant={};approachMove={};localContact={};lifetime={};live=started={};exitSample={};lastRequest=waitingRequest=servicedFrame=retiredPresentation=0;runtimeScope=scope;
+        ResetInput(scope);pendingSync.store({});nativeSync.store({});owner={};hostHelperOwner={};stockWait={};grant={};approachMove={};localContact={};lifetime={};live=started={};exitSample={};lastRequest=waitingRequest=servicedFrame=retiredPresentation=0;runtimeScope=scope;
     }
     if(!scope||native_join::practiceProfile)return;
     if(held||!r97_melee::SameRoute(link,scope,now)||!r97_melee::playerDodges.SupportsRescue(scope)){
