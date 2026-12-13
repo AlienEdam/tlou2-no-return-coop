@@ -44,6 +44,8 @@ inline std::string StatusFields(){
            ",\"throwTracksSent\":"+show(trackSent)+",\"throwTracksSteered\":"+show(trackSteered)+
            ",\"throwTracksPlaced\":"+show(trackPlaced)+",\"throwTracksAtRest\":"+show(trackAtRest)+",\"throwTracksStale\":"+show(trackStale);
 }
+// Supplied by the enemy encounter when installing the throw hooks.
+inline hits::Scope (*handScope)(bool&){};
 inline Id Next(){
     auto value=nextObject.load(std::memory_order_relaxed);
     while(value!=UINT64_MAX)if(nextObject.compare_exchange_weak(value,value+1,std::memory_order_relaxed))return value+1;
@@ -174,7 +176,16 @@ inline bool __fastcall NotificationHook(Ptr owner,Ptr gun,const void* from,const
         row.item=hand->evidenceItem;row.physical=owner&&owner==mem::Player(0);
         if(owner)mem::Read(owner+0xc0,row.owner);
         thrown_impact_trace::Projectile(row,hand->evidenceBody);
-        thrown_impact_trace::Note(row,true);
+        thrown_impact_trace::HandContact contact{};
+        if(row.physical){
+            const auto physical=ident::BodyOf(owner),projectile=ident::BodyOf(hand->evidenceBody);
+            if(handScope&&physical&&projectile&&physical==s::channel.Bodies(GetTickCount64()).local){
+                row.scope=handScope(row.host);
+                contact={row.scope,{physical.entry,physical.generation},{projectile.entry,projectile.generation},
+                         row.item,0,physical.id};
+            }
+        }
+        thrown_impact_trace::Note(row,true,contact);
         SetLastError(saved);
     }
     if(hand&&hand->bottle&&gun==hand->gun&&caller==image+0xd222c6){

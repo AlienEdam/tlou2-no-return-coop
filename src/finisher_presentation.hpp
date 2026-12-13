@@ -17,7 +17,7 @@ struct Key {
     bool operator==(const Key&)const=default;
 };
 struct Clip {
-    Id action{},slot{},move{},clip{},started{},length{};unsigned generation{};Id component{};
+    Id action{},slot{},move{},clip{},started{},length{};unsigned generation{};Id component{},body{};
     bool operator==(const Clip&)const=default;
 };
 enum class BindingRoute {None,Allocation,Lineage};
@@ -40,6 +40,7 @@ inline bool Melee(hits::BlowCause cause){return cause==hits::BlowCause::Melee||c
 struct Settlement {
     Key key{};Id hit{},wire{},first{},last{};
     hits::BlowCause cause{};bool stock{},transition{};
+    Id firstCorpseClip{},firstCorpseFrame{},nextCorpseClip{},nextCorpseFrame{};
 };
 class Ledger {
     std::mutex lock_;
@@ -103,6 +104,13 @@ public:
            prior.clip.generation==clip.generation&&prior.clip.slot==clip.slot&&prior.clip.clip==clip.clip&&prior.clip.started)
             clip.started=(std::min)(clip.started,prior.clip.started);
         e.clip=clip;e.bindingRoute=route;
+    }
+    bool RelocatedClip(Entry& expected,Id body,Id component){
+        std::lock_guard g(lock_);auto* e=Find(expected.key.scope,expected.wire);
+        if(!e||e->key!=expected.key||e->clip!=expected.clip||e->fallback||e->issued||
+           e->transition||e->nativeZero||e->debitTick||!body||!component)return false;
+        e->clip.body=body;e->clip.component=component;expected=*e;
+        return true;
     }
     Entry Playing(Key key,Id wire){
         std::lock_guard g(lock_);Entry best{};
@@ -174,11 +182,17 @@ public:
         e->hit=hit;e->debitTick=now;e->deathPhase=phase;e->debitZero=zero;
         if(!zero)e->fallback="stock health debit did not confirm zero";
     }
-    void DeadClip(Key key,Id clip){
-        if(!clip)return;
-        std::lock_guard g(lock_);
+    bool DeadClip(Key key,Id clip,Id frame=0){
+        if(!clip)return false;
+        std::unique_lock g(lock_,std::try_to_lock);if(!g)return false;
+        for(auto& s:settlements_)if(s.key==key&&Melee(s.cause)){
+            if(!s.firstCorpseClip){s.firstCorpseClip=clip;s.firstCorpseFrame=frame;}
+            else if(!s.nextCorpseClip&&s.firstCorpseClip!=clip){s.nextCorpseClip=clip;s.nextCorpseFrame=frame;}
+            break;
+        }
         for(auto& e:entries_)if(e.key==key&&(e.debitTick||e.issued||e.nativeZero)&&
            (!e.drawnClip||e.drawnClip==e.clip.clip))e.drawnClip=clip;
+        return true;
     }
     Entry ReactionWatch(Id component,Id slot,unsigned generation,Id now,hits::Scope scope){
         std::lock_guard g(lock_);
@@ -270,6 +284,8 @@ public:
                <<",\"book\":"<<s.key.book<<",\"generation\":"<<s.key.generation<<",\"hit\":"<<s.hit<<",\"wire\":"<<s.wire
                <<",\"cause\":"<<unsigned(s.cause)<<",\"stage\":\""<<stage<<"\",\"firstSettlementTick\":"<<s.first
                <<",\"stageStartTick\":"<<(e?e->clip.started:0)<<",\"stockIssued\":"<<s.stock
+               <<",\"firstCorpseClip\":"<<s.firstCorpseClip<<",\"firstCorpseFrame\":"<<s.firstCorpseFrame
+               <<",\"nextCorpseClip\":"<<s.nextCorpseClip<<",\"nextCorpseFrame\":"<<s.nextCorpseFrame
                <<",\"nativeZero\":"<<(e&&e->nativeZero)<<",\"rosterTransition\":"<<s.transition;
             if(ownsDeath&&Melee(s.cause)){
                 const Entry missing{};

@@ -1675,6 +1675,7 @@ int main(int argc,char** argv){
             return 0;
         }
         if(argc==3&&std::string_view(argv[1])=="player-traversal"){player_traversal_tests::Run(argv[2]);return 0;}
+        if(argc==2&&std::string_view(argv[1])=="human-dodge-target"){signed_dodge_target_tests::Human();signed_dodge_target_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="gunshot-observer-draw"){gunshot_observer_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="thrown-wound"){thrown_wound_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="guest-throw-reactions"){r77_throw_tests::Run();return 0;}

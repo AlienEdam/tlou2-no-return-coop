@@ -444,6 +444,18 @@ inline void RecordedClipSettlements(){
 }
 inline void Run(){
     {
+        namespace fp=standalone::finisher_presentation;
+        auto ledger=std::make_unique<fp::Ledger>();
+        fp::Key life{{7,9,1,1},{12,3,14,15},1,28913};
+        fp::Clip role{11,12,13,14,100,2134,22,240,140};
+        ledger->Started(life,3,5,13,role);
+        auto entry=ledger->Playing(life,5),stale=entry;
+        Check(ledger->RelocatedClip(entry,150,250)&&entry.clip.component==250&&entry.clip.body==150&&
+              entry.clip.started==100&&!ledger->RelocatedClip(stale,151,251),"wire 5 rebinds the original victim ticket once");
+        ledger->Debit(entry,2,450,.4f,true);
+        Check(!ledger->RelocatedClip(entry,160,260),"settled victim ticket cannot move");
+    }
+    {
         using namespace standalone;
         victim_roots::GrabSuccessor receipt{};receipt.scope=8;receipt.episode=352;receipt.ended=868408656;
         receipt.enemy.id=8419393087952807791ULL;receipt.peer=receipt.enemy.id;

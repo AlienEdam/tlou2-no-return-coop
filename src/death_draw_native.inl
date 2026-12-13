@@ -145,10 +145,9 @@ inline void ObserveDeadDraw(mem::Handle h,const nr_enemy::View& row,const Visibi
        gunshot_draw::ProgramCompleted(Lane(i),program.graph,w.rig,s.frame)){
         if(!r->clip){r->clip=program.clip;r->clipFrame=s.frame;r->clipTick=now;}
         if(finisher_presentation::ownsDeath&&r->lastObservedClip!=program.clip){
-            r->lastObservedClip=program.clip;
             const auto& k=w.who;
-            finisher_presentation::ledger.DeadClip({{k.room.hostBoot,k.room.guestBoot,k.room.run,k.room.encounter},
-                {k.spawner,k.occurrence,k.guestId,k.hostId},k.room.book,k.generation},program.clip);
+            if(finisher_presentation::ledger.DeadClip({{k.room.hostBoot,k.room.guestBoot,k.room.run,k.room.encounter},
+                {k.spawner,k.occurrence,k.guestId,k.hostId},k.room.book,k.generation},program.clip,s.frame))r->lastObservedClip=program.clip;
         }
     }
 }

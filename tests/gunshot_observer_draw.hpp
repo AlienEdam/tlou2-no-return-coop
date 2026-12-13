@@ -203,6 +203,15 @@ inline void Boundaries(){
     Check(late.state==Presentation::Ended&&game.starts==2,"an END-only delivery never creates a fresh flinch");
 }
 inline void Run(){
+    standalone::gunshot_draw::Evidence seen{};
+    standalone::gunshot_draw::Sample graph{45763,64731718};
+    graph.observedSymbol=standalone::player_draw::Fact::No;
+    seen.Draw(graph);
+    Check(!seen.stockInsteadFrame,"absent witness alone cannot identify the competing clip");
+    graph.observedStock=standalone::player_draw::Fact::Yes;
+    seen.Draw(graph);
+    Check(seen.stockInsteadFrame==45763,"completed graph distinguishes the local stock wound");
+
     const auto saved=player::NR_StockProgramEnd;const auto caller=player::NR_ProgramCaller.exchange(reinterpret_cast<Id>(&NR_TestEndReturn));
     player::NR_StockProgramEnd=&End;
     for(bool host:{false,true})for(bool finalized:{false,true})Replay(host,finalized);

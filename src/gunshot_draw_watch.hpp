@@ -7,14 +7,14 @@ namespace standalone::gunshot_draw {
 struct Watch {
     clicker_reaction::Key key{};
     Id scope{},actor{},entity{},handle{},control{},clip{},began{};
-    unsigned generation{};
+    unsigned generation{};Id stockClip{};
     bool operator==(const Watch&)const=default;
 };
 struct Graph {
     Id serial{},frame{},rig{};
     Writer writer{};
     Fact contributes{};
-    Id end{},begin{},fingerprint{};unsigned count{};Fact observedSymbol{};
+    Id end{},begin{},fingerprint{};unsigned count{};Fact observedSymbol{},observedStock{};
 };
 struct Slot {
     std::atomic<Watch> watch{};
@@ -72,15 +72,22 @@ inline Graph ReadGraph(const Watch& w,Id frame,Id ctx,Id list,Id result,bool pee
             return symbol==w.clip?Fact::Yes:Fact::No;
         });
     }
+    Fact stock=Fact::Unknown;
+    if(observed==Fact::No&&w.stockClip&&w.stockClip!=w.clip)
+        stock=player_draw::RecordedLayer(std::span<const std::uint32_t>(words).first(n),[&](Id asset){
+            Id symbol{};
+            if(!asset||!native_join::native::Read(asset+0x18,symbol)||!symbol)return Fact::Unknown;
+            return symbol==w.stockClip?Fact::Yes:Fact::No;
+        });
     terminator=base+4ull*(count-2);
     return {0,frame,rig,peer?Writer::Peer:Writer::Native,present,terminator,result-4,
-            Fingerprint(std::span<const std::uint32_t>(words).first(n)),static_cast<unsigned>(n),observed};
+            Fingerprint(std::span<const std::uint32_t>(words).first(n)),static_cast<unsigned>(n),observed,stock};
 }
 inline Sample VisibleOutput(unsigned i,Id rig,Id frame,Id tick,bool commandMode){
     const auto& slot=watches[i];const auto graph=slot.graph.load();Sample result{frame,tick};
     if(slot.coreWriteFrame.load()==frame)result.writer=Writer::Core;
     else if(slot.uncertainFrame.load()!=frame&&commandMode&&Completed(i,graph,rig,frame)){
-        result.writer=graph.writer;result.clip=graph.contributes;result.observedSymbol=graph.observedSymbol;result.keptCore=slot.preservedFrame.load()==frame;
+        result.writer=graph.writer;result.clip=graph.contributes;result.observedSymbol=graph.observedSymbol;result.observedStock=graph.observedStock;result.keptCore=slot.preservedFrame.load()==frame;
     }
     return result;
 }

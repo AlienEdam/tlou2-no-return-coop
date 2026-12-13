@@ -1740,7 +1740,7 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
             auto& slot=gunshot_draw::watches[view.slot];
             Id ac{};
             if((play.state==P::Witness||play.state==P::Stock)&&bound()&&mem::Read(body+0x1b8,ac)&&ac&&bound()){
-                gunshot_draw::Arm(view.slot,{r.key,scope,body,victim.id,r.slot,ac,r.peer.symbol,play.began,r.local.generation},now);
+                gunshot_draw::Arm(view.slot,{r.key,scope,body,victim.id,r.slot,ac,r.peer.symbol,play.began,r.local.generation,r.local.symbol},now);
                 if(!play.offeredNative&&gunshot_draw::OfferNative(r,play,now)){
                     play.offeredNative=true;slot.nativeOpportunity.store(r.peerAt+clicker_reaction::StunSearch::windowMs);
                 }

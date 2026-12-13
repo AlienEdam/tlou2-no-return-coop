@@ -4,7 +4,7 @@
 namespace signed_dodge_target_tests {
 using namespace dodge_input_tests;
 
-inline void CheckReplacement(bool ownerHost){
+inline void CheckReplacement(bool ownerHost,bool human=false){
     Fixture f;NativeLease native(f,!ownerHost);
     SetInfected(f);
     const auto physical=Address(f.physical.object),enemy=Address(f.enemy),action=Address(f.action);
@@ -26,6 +26,12 @@ inline void CheckReplacement(bool ownerHost){
     signedView.key=pair.enemy;signedView.peerId=pair.peer;
     signedView.alive=signedView.peerAlive=signedView.paired=true;
     foreignView.key=pair.enemy;foreignView.key.id=foreignId;foreignView.alive=true;
+    if(human){
+        Put(enemy,standalone::enemy_animation::game+0x2b9c020);
+        Put(Address(foreignBody),standalone::enemy_animation::game+0x2badd30);
+        foreignView.paired=foreignView.peerAlive=true;foreignView.peerId=foreignId+1;
+        human_melee_replication_tests::NegotiateHumanPair(f.scope.load(),native.link.at);
+    }
     const auto lookup=[&](Id id){return id==enemyId?signedView:id==foreignId?foreignView:nr_enemy::View{};};
     vr::Action physicalMove{},foreignMove{};
     const auto read=[&](const auto& actor,std::uintptr_t body,vr::Action& out){
@@ -97,6 +103,12 @@ inline void CheckReplacement(bool ownerHost){
     });
 }
 
+inline void Human(){
+    for(const auto move:{2879419979122955082ULL,795155690897518413ULL,1835224113708826200ULL,795150193339377358ULL})
+        dodge_input_tests::Check(false,true,InputTarget::Signed,true,move,false,true);
+    CheckReplacement(false,true);
+    std::puts("PASS r458 human dodge owner inputs, signed target replacement and physical fight protection");
+}
 inline void Run(){
     for(bool ownerHost:{false,true})CheckReplacement(ownerHost);
     std::puts("PASS r160 signed infected dodge target and local fight protection on both observer roles");
