@@ -59,12 +59,13 @@ inline size_t usedBytes{}; // Only the archive worker allocates images.
 inline bool Same(const Request& a,const Request& b){
     return a.parent==b.parent&&a.source==b.source&&a.hierarchy==b.hierarchy;
 }
-inline std::uintptr_t Lookup(const Request& request,Id chunk){
+inline std::uintptr_t Lookup(const Request& request,Id chunk,bool* queued=nullptr){
     std::unique_lock lock(mutex,std::try_to_lock);
     if(!lock)return 0;
     for(auto& slot:slots){
-        if(!slot.request.parent){slot.request=request;slot.requestedAt=GetTickCount64();++requests;break;}
+        if(!slot.request.parent){slot.request=request;slot.requestedAt=GetTickCount64();++requests;if(queued)*queued=true;break;}
         if(!Same(slot.request,request))continue;
+        if(queued){*queued=true;break;}
         if(slot.image){
             if(const auto* clip=archive::Find(slot.image->clips,chunk)){
                 ++hits;return reinterpret_cast<std::uintptr_t>(slot.image->data.get()+clip->descriptor);

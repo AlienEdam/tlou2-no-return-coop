@@ -183,7 +183,51 @@ uintptr_t PartnerBody(uintptr_t actor,uintptr_t ac,uintptr_t skeleton,uint64_t c
     }
     return 0;
 }
-uintptr_t StreamedBody(uintptr_t actor,uintptr_t ac,uintptr_t skeleton,uint64_t clip,uint32_t source,bool& identified){
+static uintptr_t StreamSeed(uintptr_t actor,uintptr_t ac,uintptr_t skeleton,uint64_t first,uint32_t source){
+    auto art=TwLookupExact(source,first);
+    if(!San(art)){
+        standalone::partner_clips::Search search{};
+        const char* reason{};
+        art=PartnerBody(actor,ac,skeleton,first,source,reason,search);
+    }
+    return San(art)&&Rd<uint64_t>(art+0x18)==first&&Rd<unsigned>(art+0x50)==source?art:0;
+}
+NumberedRole FindNumberedRole(uintptr_t actor,uintptr_t ac,uintptr_t job,uintptr_t art){
+    namespace stream=standalone::body_stream;
+    namespace pkg=standalone::partner_packages;
+    if(!San(art))return {};
+    const auto parent=Rd<uint64_t>(art+0x18);
+    const auto source=Rd<unsigned>(art+0x50);
+    const auto bank=pkg::ExactPackage(parent,source);
+    const auto first=stream::Extend(parent,"-chunk-0");
+    if(!bank.name||!std::string_view(bank.name).starts_with("anim-melee-")||!pkg::Allowed(bank.name)||
+       pkg::ExactPackage(first,source).name!=bank.name)return {};
+    NumberedRole role{parent,source,SkelHierId(job),PerformerFrameCount(art)};
+    const auto seed=StreamSeed(actor,ac,job,first,source);
+    const auto data=Rd<uintptr_t>(seed+0x38);
+    if(San(data)&&Rd<unsigned>(data)==0x41430102u&&Rd<unsigned>(data+4)==role.hierarchy)
+        role.seedFrames=PerformerFrameCount(seed);
+    return role;
+}
+standalone::clicker_pose::ClipFrame NumberedRoleFrame(const NumberedRole& role,const TrackedAnim& track){
+    namespace stream=standalone::body_stream;
+    const auto data=Rd<uintptr_t>(track.anim+0x38);
+    if(!role.parent||role.seedFrames<2||role.seedFrames>32||role.frames<2||
+       Rd<uint64_t>(track.anim+0x18)!=track.sid||Rd<unsigned>(track.anim+0x50)!=role.source||
+       !San(data)||Rd<unsigned>(data)!=0x41430102u||Rd<unsigned>(data+4)!=role.hierarchy)return {};
+    const unsigned stride=role.seedFrames-1;
+    const auto prefix=stream::Extend(role.parent,"-chunk-");
+    for(unsigned ordinal=0,start=0;ordinal<=99&&start<role.frames-1u;++ordinal,start+=stride){
+        char digits[3];
+        const auto end=std::to_chars(digits,digits+3,ordinal).ptr;
+        if(stream::Extend(prefix,{digits,static_cast<size_t>(end-digits)})!=track.sid)continue;
+        const unsigned count=std::min<unsigned>(role.seedFrames,role.frames-start);
+        if(PerformerFrameCount(track.anim)!=count||!std::isfinite(track.phase)||track.phase<0.f||track.phase>count-1u)return {};
+        return {start+track.phase,role.frames};
+    }
+    return {};
+}
+uintptr_t StreamedBody(uintptr_t actor,uintptr_t ac,uintptr_t skeleton,uint64_t clip,uint32_t source,bool& identified,bool* queued){
     namespace stream=standalone::body_stream;
     identified=false;
     const auto parent=stream::CachedParent(clip,source);
@@ -197,8 +241,8 @@ uintptr_t StreamedBody(uintptr_t actor,uintptr_t ac,uintptr_t skeleton,uint64_t 
     };
     if(!bound())return 0;
     const auto first=stream::Extend(parent.id,"-chunk-0");
-    const auto art=TwLookupExact(source,first);
-    if(!San(art)||Rd<uint64_t>(art+0x18)!=first||Rd<unsigned>(art+0x50)!=source){
+    const auto art=StreamSeed(actor,ac,skeleton,first,source);
+    if(!art){
         auto& monitor=standalone::partner_packages::monitor;
         monitor.LookupResult(monitor.Token(actor,generation),first,source,Rd<unsigned>(skeleton+SKEL_SKELID),
                              false,GetTickCount64(),standalone::partner_packages::ExactPackage);
@@ -228,9 +272,35 @@ uintptr_t StreamedBody(uintptr_t actor,uintptr_t ac,uintptr_t skeleton,uint64_t 
         if(stream::archive::StringId(candidate.name.data())!=parent.id)return 0;
         request=candidate;
     }
-    const auto asset=stream::Lookup(request,clip);
+    const auto asset=stream::Lookup(request,clip,queued);
     identified=bound(); // The request belongs to this actor and authored hierarchy.
     return identified?asset:0;
+}
+// The first numbered clip is resident. Give the worker its authored stream
+// while that clip is playing, before the receiver needs the next chunk.
+bool WarmBodySeed(uintptr_t actor,uintptr_t ac,uintptr_t skeleton,uint64_t clip,uint32_t source){
+    namespace stream=standalone::body_stream;
+    struct Seed {uint64_t clip{},next{};uint32_t source{},hierarchy{};bool queued{};};
+    thread_local std::array<Seed,64> cache{};
+    auto& seed=cache[(clip^(clip>>32)^source)%cache.size()];
+    if(seed.clip!=clip||seed.source!=source){
+        seed={clip,0,source};
+        uint64_t parent=clip;
+        for(char c:std::string_view("0-knuhc-"))parent=(parent*0xce965057aff6957bull)^c;
+        const auto bank=standalone::partner_packages::ExactPackage(parent,source);
+        if(bank.name&&std::string_view(bank.name).starts_with("anim-melee-")&&
+           standalone::partner_packages::ExactPackage(clip,source).name==bank.name)
+            seed.next=stream::Extend(parent,"-chunk-1");
+    }
+    if(!seed.next)return false;
+    const auto hierarchy=SkelHierId(skeleton);
+    if(!hierarchy)return false;
+    if(seed.hierarchy!=hierarchy){seed.hierarchy=hierarchy;seed.queued=false;}
+    if(!seed.queued){
+        bool identified=false;
+        StreamedBody(actor,ac,skeleton,seed.next,source,identified,&seed.queued);
+    }
+    return seed.queued;
 }
 // The same facial command can select different clips on different rigs. Dynamic
 // stream chunks can also be absent from every registered table on this PC.
@@ -812,7 +882,9 @@ static uintptr_t CreateBaseFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
             if((demand.role==clicker_pose::Role::GrabbedPlayer||demand.measured)&&
                clicker_pose::Sample{demand.phase,demand.seconds}.Valid()){
                 bool missing=false;
-                const auto result=DrawPlayerRole(actor,ac,ctx,list,demand,missing);
+                bool needsNative=false;
+                const auto result=DrawPlayerRole(actor,ac,ctx,list,demand,missing,false,0,nullptr,&needsNative);
+                if(needsNative){++performerNative[kind];return original(ac,ctx,list);}
                 if(result){baseSample.route=Route::SignedRole;RememberRole(actor,ac,ctx,demand,now);++performerRoleDrawn[kind];return result;}
                 if(missing){
                     ++performerMissingAsset[kind];

@@ -1250,6 +1250,7 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="partner-blend-inputs"){partner_blend_tests::Run();return 0;}
         if(argc==4&&std::string_view(argv[1])=="partner-body-streams"){partner_layer_tests::BodyStreamChecks(argv[2],argv[3]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="partner-package-checks"){partner_layer_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="partner-finisher-frames"){r237_tests::Run();r239_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="partner-clip-checks"){partner_clip_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="hit-visual-checks"){r356_tests::Run();attached_wound_tests::Run();return 0;}
         if(argc==4&&std::string_view(argv[1])=="combined-writer"){combined_writer_tests::Run(std::string_view(argv[2])=="human",argv[3]);return 0;}

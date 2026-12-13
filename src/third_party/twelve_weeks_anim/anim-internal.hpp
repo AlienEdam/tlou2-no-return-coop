@@ -411,12 +411,18 @@ void CaptureLocalList(uintptr_t a3, uint32_t cursorIn, uint32_t cursorOut);
 
 // ---- defined in anim-rx.cpp -----------------------------------------------
 struct ReplaySample { long generation; uint32_t sendMs; };
+namespace tw_anim_host {
+struct NumberedRole { uint64_t parent{}; uint32_t source{},hierarchy{}; uint16_t frames{},seedFrames{}; };
+NumberedRole FindNumberedRole(uintptr_t actor,uintptr_t control,uintptr_t job,uintptr_t parent);
+standalone::clicker_pose::ClipFrame NumberedRoleFrame(const NumberedRole& role,const TrackedAnim& track);
+}
 uintptr_t ReplayOntoNpc(uintptr_t ac, uintptr_t ctx, uintptr_t a3, const uint32_t* in,
     int len, int rxSlot, const ReplaySample* fresh, bool& poseUnavailable,
     const standalone::clicker_pose::Demand* performer=nullptr,bool recovery=false,bool* emptySample=nullptr,standalone::partner_clips::Draw* misses=nullptr);
 uintptr_t DrawPlayerRole(uintptr_t actor,uintptr_t control,uintptr_t ctx,uintptr_t list,
                          const standalone::clicker_pose::Demand& demand,bool& missing,bool release=false,uintptr_t existingHeader=0,
-                         bool (*victimCurrent)(uintptr_t,uintptr_t,const standalone::clicker_pose::Demand&)=nullptr);
+                         bool (*victimCurrent)(uintptr_t,uintptr_t,const standalone::clicker_pose::Demand&)=nullptr,
+                         bool* needsNative=nullptr);
 void NetSnapNodeService();
 // Observer identity for the two playback-owned stores. Never follows a command operand.
 int NetReplayStoreIndex(int slot,uintptr_t operand,bool capture);
