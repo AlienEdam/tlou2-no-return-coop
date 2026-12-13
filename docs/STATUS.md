@@ -1,5 +1,7 @@
 # Status
 
+The r478 VPN recording shows repeated enemy pose clocks during uneven packet delivery. Ordinary infected root playback can retain up to 150 ms of authenticated samples when a severe transit spike is followed by another late packet. Two-PC appearance and the added delay await play.
+
 During a revive, hostiles can select the standing player from existing opponent awareness after the old attack releases. Paired guest enemies use the host sight record. The selector and the return to ordinary targeting on revive are covered offline. Movement during a two-PC revive still needs a gameplay check.
 
 A confirmed host death of a human holding the physical guest can enter the stock lethal attack with the grab intact. The host checks its killed human for a surviving grab of the guest replica and releases that exact action. Two-PC release is pending.
