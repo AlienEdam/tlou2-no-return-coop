@@ -1,5 +1,6 @@
 #pragma once
 #include "enemy_copy_decisions.hpp"
+#include "enemy_command_trace.hpp"
 #include "host_motion.hpp"
 #include "human_layers.hpp"
 #include "human_melee_trace.hpp"
@@ -221,8 +222,9 @@ struct Batch {
     std::vector<Relocation> relocations;
     std::vector<WriterCall> writers;
     human_melee_trace::Batch humanTrace;
-    bool Empty()const{return draws.empty()&&clocks.empty()&&relocations.empty()&&boundaries.empty()&&writers.empty()&&glides.empty()&&!humanTrace.present;}
-    void Clear(){draws.clear();clocks.clear();relocations.clear();boundaries.clear();writers.clear();glides.clear();humanTrace.Clear();}
+    enemy_command_trace::Batch commands;
+    bool Empty()const{return draws.empty()&&clocks.empty()&&relocations.empty()&&boundaries.empty()&&writers.empty()&&glides.empty()&&!humanTrace.present&&commands.Empty();}
+    void Clear(){draws.clear();clocks.clear();relocations.clear();boundaries.clear();writers.clear();glides.clear();humanTrace.Clear();commands.Clear();}
     std::string Encode(Id seq)const{
         std::ostringstream out;
         out.imbue(std::locale::classic());out.precision(std::numeric_limits<float>::max_digits10);
@@ -406,7 +408,7 @@ struct Batch {
             if(comma)out<<',';comma=true;
             out<<'[';WriteRoom(out,e.room);out<<','<<e.opened<<','<<e.draws<<','<<e.drops<<','<<e.segment<<']';
         }
-        out<<']';humanTrace.WriteTo(out);out<<"}\n";return out.str();
+        out<<']';commands.Write(out);humanTrace.WriteTo(out);out<<"}\n";return out.str();
     }
 };
 class Journal {
@@ -677,10 +679,11 @@ public:
         if(writing_.Empty()){
             {
                 std::lock_guard g(lock_);
-                if(active_.Empty()&&!human_melee_trace::journal.Pending())return;
+                if(active_.Empty()&&!human_melee_trace::journal.Pending()&&!enemy_command_trace::journal.Pending())return;
                 std::swap(writing_,active_);
             }
             human_melee_trace::journal.Take(writing_.humanTrace);
+            enemy_command_trace::journal.Take(writing_.commands);
         }
         if(!sink(writing_.Encode(batches_.load()+1))){++errors_;return;}
         saved_+=writing_.draws.size();++batches_;writing_.Clear();

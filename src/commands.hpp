@@ -92,7 +92,8 @@ void SetActors(std::span<const Actor> actors,bool host,std::uint64_t scope,std::
 bool LocalHumanOwner(std::uint64_t scope,std::uint64_t spawner,std::uint16_t ordinal,std::uint64_t now);
 unsigned OrdinaryFrameActors(std::uint64_t scope,std::span<Actor> out);
 void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase={});
-bool Take(unsigned slot,std::uint64_t scope,std::uint64_t nowUs,Record& record,const Phase* current=nullptr);
+bool Take(unsigned slot,std::uint64_t scope,std::uint64_t nowUs,Record& record,const Phase* current=nullptr,
+          const enemy_death::Room* transportRoom=nullptr);
 bool Store(std::uint64_t scope,const Record& record,const Phase& phase={});
 void Sent(const Record& record);
 bool Drawn(r97_roots::Key key,std::uintptr_t actor,std::uint64_t id,std::uint32_t generation,std::uint64_t now,r97_roots::Draw& out);

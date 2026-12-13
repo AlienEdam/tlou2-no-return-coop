@@ -1,6 +1,7 @@
 #define NR_HUMAN_MELEE_TIMING
 #include <winsock2.h>
 #include "camera_fault_sample.hpp"
+#include "../src/enemy_motion_journal.hpp"
 #include "ground_probe_origin.hpp"
 #include "parry_fit_guard.hpp"
 #include <iostream>
@@ -22,6 +23,30 @@
 using namespace native_join;
 namespace ej=encounter_join;
 static void Check(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
+static void TestEnemyCommandTrace(){
+    using namespace standalone::enemy_command_trace;
+    const Stamp sent{1,2,3,4,55,6,standalone::enemy_command_trace::Stage::Sent,8000,42,7800,120};
+    auto received=sent;received.stage=standalone::enemy_command_trace::Stage::Received;received.localUs=1500;
+    Journal<2> bounded;
+    bounded.Record(sent);bounded.Record(received);bounded.Record(sent);
+    Batch batch;bounded.Take(batch);
+    Check(batch.rows.size()==2&&batch.drops==1&&!bounded.Pending(),"trace overflow and drain");
+    auto poll=sent;poll.stage=standalone::enemy_command_trace::Stage::Poll;poll.gate=Gate::NoPublication;
+    poll.binding=77;poll.generation=12;poll.consumed=12;poll.observedJobs=31;poll.lastCaptureDecision=4;
+    bounded.Record(poll);batch.Clear();bounded.Take(batch);
+    Check(batch.rows.size()==1&&batch.rows[0].binding==77&&!batch.drops,"trace slot reuse");
+    auto writer=std::make_unique<standalone::enemy_motion::Journal>();
+    journal.Record(sent);journal.Record(received);
+    std::string failed,saved,next;
+    writer->Drain([&](const auto& data){failed=data;return false;});
+    journal.Record(poll);
+    writer->Drain([&](const auto& data){saved=data;return true;});
+    writer->Drain([&](const auto& data){next=data;return true;});
+    Check(failed==saved&&saved.find("[1,2,3,4,55,6,0,8000,42,7800,120],[1,2,3,4,55,6,1,1500,42,7800,120]")!=std::string::npos,
+          "independent clocks, stamp identity and durable retry");
+    Check(next.find("77,12,12,5,31,4]")!=std::string::npos,"sender diagnostic survives pending write");
+    std::cout<<"PASS animation command trace, overflow, retry and sender gates\n";
+}
 static Body Sample(float x){Body b;b.v={x,2,3,1,0,0,0,1};return b;}
 static unsigned cleanupCalls{},hudQueries{};
 static void* expectedHud{};
@@ -381,6 +406,7 @@ static void TestPartnerAimFace(){
 #include "human_clip_lookup.hpp"
 void HumanStockPlaybackTests();
 void CombinedReplayJobs(bool,bool,std::uint64_t);
+void ReplaySparseInfected(const char*,const char*);
 #include "assault_clocks.hpp"
 #include "player_participants.hpp"
 #include "throw_contacts.hpp"
@@ -1226,7 +1252,12 @@ int main(int argc,char** argv){
         if(argc==3&&std::string_view(argv[1])=="human-melee-input-replay"){human_melee_replication_tests::Replay(argv[2]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="paired-facing"){paired_facing_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="status-requests"){r218_tests::Status();status_request_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="enemy-command-trace"){TestEnemyCommandTrace();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="enemy-motion-journal"){
+            enemy_motion_tests::Run();enemy_motion_tests::WriterReplay();return 0;
+        }
         if(argc==2&&std::string_view(argv[1])=="infected-locomotion"){infected_locomotion_tests::Controls();return 0;}
+        if(argc==4&&std::string_view(argv[1])=="infected-sparse-bracket"){ReplaySparseInfected(argv[2],argv[3]);return 0;}
         if(argc==4&&std::string_view(argv[1])=="locomotion-pose-replay"){infected_locomotion_tests::ReplayPose(argv[2],argv[3]);return 0;}
         if(argc==4&&std::string_view(argv[1])=="locomotion-replay"){infected_locomotion_tests::Replay(argv[2],argv[3]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="r347-controls"){infected_locomotion_tests::Controls();r347_tests::Run();host_timing_tests::Controls();human_motion_tests::Controls();return 0;}

@@ -213,20 +213,24 @@ inline int FollowMovedPlayer(std::uintptr_t ac,std::uint64_t now){
 }
 inline bool Observe(unsigned slot,std::uintptr_t list,std::uint32_t cursorIn,std::uint64_t now,std::uintptr_t ctx,std::uint64_t epoch){
     auto& s=slots[slot];const int role=s.role.load(std::memory_order_relaxed);if(role<0||role>1)return false;auto& st=stats[role];bool published=false;
+    const bool originalEnemy=role==1&&slot<PlayerSlotFirst&&!epoch;
+    const auto decision=[&](unsigned value){if(originalEnemy)nr_replay::originalDecision[slot].store(value,std::memory_order_relaxed);};
+    if(originalEnemy)nr_replay::originalJobs[slot].fetch_add(1,std::memory_order_relaxed);
     const auto twin=role==1&&slot<PlayerSlotFirst?nr_replay::ordinaryTwinActors[slot].load(std::memory_order_acquire):0;
     const auto twinRig=twin?nr_replay::JobRig(ctx):nr_replay::human::Rig{};
     if(twin&&(!twinRig||twinRig.skeleton!=nr_replay::TwinSkeleton(twin))){
+        decision(2);
         nr_replay::Publish(slot,nullptr,0,static_cast<std::uint32_t>(nr_replay::NowUs()),{epoch,{}});
         return true;
     }
     std::uint32_t cursorOut{};std::uintptr_t buffer{};
-    if(!ReadU32(list+12,cursorOut)||!ReadPtr(list,buffer)||!buffer){++st.readFailed;return false;}
+    if(!ReadU32(list+12,cursorOut)||!ReadPtr(list,buffer)||!buffer){decision(3);++st.readFailed;return false;}
     ++st.lists;
-    if(cursorOut<=cursorIn){++st.skips[static_cast<unsigned>(Skip::Empty)];return false;}
+    if(cursorOut<=cursorIn){decision(4);++st.skips[static_cast<unsigned>(Skip::Empty)];return false;}
     const std::uint32_t n=cursorOut-cursorIn;
-    if(n>MaxDwords){++st.skips[static_cast<unsigned>(Skip::TooLong)];Max(st.rawMax,n);return false;}
+    if(n>MaxDwords){decision(5);++st.skips[static_cast<unsigned>(Skip::TooLong)];Max(st.rawMax,n);return false;}
     std::uint32_t raw[MaxDwords];std::uint32_t out[MaxDwords];
-    if(!CopyDwords(buffer+4ull*cursorIn,raw,n)){++st.readFailed;return false;}
+    if(!CopyDwords(buffer+4ull*cursorIn,raw,n)){decision(3);++st.readFailed;return false;}
     const bool remap=role==1&&slot>=PlayerSlotFirst&&overlayRemap.load(std::memory_order_relaxed); // r57, default off
     nr_infected_pose::Issue issue{};
     const auto r=Translate(raw,n,out,[&](std::uint64_t pointer,std::uint64_t& nameId,std::uint32_t& skelId){
@@ -237,6 +241,7 @@ inline bool Observe(unsigned slot,std::uintptr_t list,std::uint32_t cursorIn,std
                 issue={twinRig.skeleton,twinRig.hierarchy,authored,nameId};
         }
         return true;});
+    decision(r.skip==Skip::None?6u:16u+static_cast<unsigned>(r.skip));
     if(twin&&!epoch)nr_infected_pose::Observe(slot,{twin,nr_replay::currentCapture.binding,now,issue,true});
     st.rawDwords+=n;Max(st.rawMax,n);for(unsigned i=0;i<64;++i)if(r.ops[i])st.ops[i]+=r.ops[i];if(r.opOther)st.opOther+=r.opOther;
     st.clips+=r.clips;Max(st.clipsMax,r.clips);st.unnamedClips+=r.unnamedClips;st.feathers+=r.feathers;st.jointPose+=r.jointPose;st.rawPointer+=r.rawPointer;
