@@ -1,5 +1,7 @@
 # Status
 
+In the r477 human room, all 27 matched melee draws over two metres apart belonged to one attack against physical Ellie. The guest keeps that victim-owned fight when her reaction uses a separate allocation. A human with only a replica target can return to host motion once the native performer checks pass. Competing human openings preserve a physical fight already in progress. An earlier replica opening can enter ordinary playback after the physical fight releases, within the original deadline. The change has offline coverage. Its effect on two screens remains open.
+
 On r467, two of Joel's human melee starts used matching clips on the guest with different constructor inputs. The host can now send the two original frames for catalogued player moves on negotiated human targets. Ellie's guest mark reached Joel and submitted a callout there. Her own PC recorded no submission. The marking report now counts the voice check reached on each attempt, separately for the owner and the partner. Two-PC playback remains open.
 
 In the r467 infected session a stalker took the downed host from 1 HP to zero after the physical player's health component changed. Patient protection now follows the verified actor, generation and encounter card to its current component. Joined encounter peers can resume control after a five-second gap while stale gameplay data expires. The stuck runner died on the guest and remained at 1 HP through seven host melee contacts. Its host settlement and the eventual process exit remain open. These changes have offline coverage.

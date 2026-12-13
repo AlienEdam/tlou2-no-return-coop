@@ -130,6 +130,12 @@ inline void Archived(){
 }
 inline void PhysicalClaim(){
     using namespace standalone::tw_player_paired;
+    using standalone::infected_melee_draw::OnlyReplicaTarget;
+    const native_join::native::Handle npc{100,17},physical{300,15},replica{400,16};
+    Check(OnlyReplicaTarget({npc,replica},npc,physical,replica),"verified remote-only target");
+    Check(!OnlyReplicaTarget({npc,physical},npc,physical,replica),"physical victim owns its solo lead-in");
+    Check(!OnlyReplicaTarget({npc,{400,18}},npc,physical,replica),"recycled partner target remains protected");
+    Check(!OnlyReplicaTarget({npc,replica},npc,replica,replica),"ambiguous seats remain protected");
     const ActorRow infected{1001,211,100,17};
     detail::Observation rows{};rows.state=State::Ordinary;rows.action.live=804;
     rows.rows[0].address=61;rows.rows[0].process={100,17,1001};rows.rows[0].id=211;
@@ -139,6 +145,7 @@ inline void PhysicalClaim(){
     player.rows[1].process={};Check(!OnlyRegisteredClicker(player,infected),"unresolved transition retains physical authority");
     auto stale=rows;++stale.rows[0].process.generation;Check(!OnlyRegisteredClicker(stale,infected),"reused actor slot");
     rows.state=State::Unverified;Check(!OnlyRegisteredClicker(rows,infected),"unreadable local action");
+    std::puts("PASS human root yields only a verified replica nomination and preserves the physical victim");
 }
 inline void Additive(bool host,bool directional,bool measuredAdditive){
     using namespace standalone::clicker_reaction;

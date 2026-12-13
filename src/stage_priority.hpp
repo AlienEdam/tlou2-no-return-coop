@@ -13,6 +13,17 @@ inline Winner First(Id partner,Id enemy){
     if(!partner||!enemy)return Winner::Unknown;
     return partner<enemy?Winner::Partner:Winner::Enemy;
 }
+// A victim-owned human opening is published at the successful stock return.
+// The receiver already subtracted its signed queue age, rounded down to 4 ms.
+// Compare both ends of that interval. An ambiguous order keeps the local fight.
+inline Winner HumanOpening(Id seen,Id localStart,double transit){
+    if(!(transit>0&&transit<=250)||!localStart)return Winner::Unknown;
+    const auto delay=static_cast<Id>(transit+.5);
+    if(seen<=delay+3)return Winner::Unknown;
+    const auto latest=seen-delay;
+    const auto winner=First(latest,localStart);
+    return First(latest-3,localStart)==winner?winner:Winner::Unknown;
+}
 // Keep the native action on equal millisecond stamps. Both stamps use the host clock.
 struct Verdict {
     Target target{};
