@@ -15,12 +15,15 @@ using Roles=bystander::RescueRole;
 inline Id runtimeScope{},lastOffer{},lastPhase{};
 inline HoldLifetime lifetime;
 inline OwnerChoice owner,hostHelperOwner;
-struct Live {Grab grab{};Cast cast{};Action action{};Id episode{};Family family{Family::Knife};bool localVictim{true};bool guestWitness{};};
+struct Live {Grab grab{};Cast cast{};Action action{};Id episode{};Family family{Family::Knife};bool localVictim{true};bool guestWitness{};Action saveEntry{};};
 inline Live live,started;
+inline bool SameRescueLife(const nr_enemy::View& v,const nr_enemy::Link& link,const Target& target){
+    return r97_melee::Bound(v)&&!v.killed&&!v.peerKilled&&v.key.run==link.run&&v.key.encounter==link.encounter&&
+        v.key.id==(link.host?target.host:target.guest)&&v.peerId==(link.host?target.guest:target.host);
+}
 inline Cast ResolveCast(void* vm,const nr_enemy::Link& link,const Target& target,bool localVictim){
     Cast c;const auto v=enemies::book.TrialView(target.spawner,target.occurrence);
-    if(!r97_melee::Bound(v)||v.killed||v.peerKilled||v.key.run!=link.run||v.key.encounter!=link.encounter||
-       v.key.id!=(link.host?target.host:target.guest)||v.peerId!=(link.host?target.guest:target.host))return {};
+    if(!SameRescueLife(v,link,target))return {};
     const auto enemy=enemies::Resolve(vm,v.key);const unsigned victim=localVictim?0:1;
     c.body={mem::Player(1-victim),mem::Player(victim),enemy.actor};
     for(unsigned i=0;i<3;++i)c.actor[i]=guest_combat::Identify(c.body[i]);
@@ -160,7 +163,7 @@ inline const char* HelperRefusal(const Cast& c,bool* targetOnly=nullptr,Id* acti
 }
 struct StartContext {const Live& grab;const nr_enemy::Link& link;Id scope,deadline;Family family;std::optional<RescuePress> press{};std::optional<RangeSample>* range{};
     mutable std::shared_ptr<const NativeSync> armed{},previousPending{},previousSync{};
-    mutable bool promoted{};
+    mutable bool promoted{};Action saveEntry{};
 };
 inline std::atomic<std::shared_ptr<const NativeSync>> pendingSync;
 inline void SelectedEntry(const void* raw,const Attempt& id){
@@ -379,7 +382,12 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
                  s.witness.found?s.commitStep:
                  !s.predicateSeen?MissingPredicate(s):
                  !s.passedPredicate?"entry predicate returned false":!s.selected?"selected definition or roles refused":"constructor did not accept",&s.witness);
-    if(submitted)return Trial::Started;
+    if(submitted){
+        const auto action=pd::StageController(c.actor[0],c.body[0]);
+        if(action&&action->instance&&action->instance==s.accepted&&action->name==move.entry)
+            context.saveEntry=*action;
+        return Trial::Started;
+    }
     if(s.witness.preparationRefusal){failure=Refusal::Binding;return Trial::Refused;}
     if(s.committing||scriptResult||game.Faulted()){failure=Refusal::StockFault;return Trial::Refused;}
     if(const auto reason=CommitRefusal(context)){failure=ReasonCode(reason);return Trial::Refused;}
@@ -581,7 +589,9 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
             const auto deadline=assisted?grant.through:(request.hostDecision?UINT64_MAX:request.received+PressLife-request.age);
             const auto chosen=SelectForPress(r97_melee::playerDodges.SupportsRescueFamilies(runtimeScope),request.decision,[&](Family family){
                 StartContext context{live,link,runtimeScope,deadline,family,request.hostHold,&range};
-                return TryStock(api,request.id,context,failure);
+                const auto trial=TryStock(api,request.id,context,failure);
+                if(trial==Trial::Started)live.saveEntry=context.saveEntry;
+                return trial;
             });
             if(chosen){
                 live.family=*chosen;
@@ -636,7 +646,9 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
     }
     if(deciding.result!=Step::Started)return;
     RescueDraws draws{};unsigned mask{},nativeMask{};const auto& c=started.cast;const auto& g=started.grab;
-    const bool bound=c.Bound(started.localVictim)&&ResolveCast(api.context,link,g.target,started.localVictim)==c;
+    const bool original=c.Bound(started.localVictim);
+    const Cast resolved=original?ResolveCast(api.context,link,g.target,started.localVictim):Cast{};
+    const bool bound=original&&resolved==c;
     if(bound){
         mask=SampleRoles(api,c,g.Stock(started.family),draws,nativeMask);
         if(nativeMask)lastNative=now;
@@ -658,6 +670,16 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
         lastMask=mask;lastOwnerDraw=draws;
     }
     if(!bound||(!nativeMask&&now-lastNative>(lastMask?120u:350u))||now-ownerStart>30000){
+        // The scene lookup or the phase sample can drop while stock still owns the intro.
+        // Keep the receipt only while the exact native action and signed life can be rechecked.
+        if(original&&(bound||!resolved.body[2])&&started.saveEntry.instance&&now-ownerStart<30000&&
+           SameRescueLife(enemies::book.TrialView(g.target.spawner,g.target.occurrence),link,g.target)){
+            const auto action=pd::StageController(c.actor[0],c.body[0]);
+            std::array<mem::Handle,4> slots{};
+            if(action&&action->instance==started.saveEntry.instance&&mem::Read(action->instance+0x1108,slots)&&
+               SameStartedEntry(started.saveEntry,*action,g.Stock(started.family).entry,slots,c)&&
+               action==pd::StageController(c.actor[0],c.body[0]))return;
+        }
         deciding.Release();
         const auto endReference=(lastMask&6)==6&&lastNative&&now>=lastNative&&now-lastNative<=150?rescueReference.world:std::nullopt;
         channel.Publish(runtimeScope,endReference?lastNative:now,deciding.last,Step::Released,lastOwnerDraw,lastMask!=0,started.family,{},endReference,{},hostMode);

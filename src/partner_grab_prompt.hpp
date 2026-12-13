@@ -139,7 +139,7 @@ inline Id* TraceSaveCallback(Id* out,Id function,unsigned count,const Id* args,S
                 row.setter=setter;
                 std::array<Id,12> a{};
                 if(mem::ReadBytes(reinterpret_cast<Id>(args),a.data(),count*sizeof(Id))){
-                    row.action=a[setter?11:6];
+                    row.action=a[setter?10:6];
                     if(!setter){row.removed=a[0];row.helper=a[1];row.infected=a[2];}
                     Id def{};
                     if(row.action&&mem::Read(row.action+0xe90,def)&&def)mem::Read(def,row.move);
@@ -165,6 +165,9 @@ inline Id* TraceSaveCallback(Id* out,Id function,unsigned count,const Id* args,S
         else if(saveCount-sequence<saveCallbacks.size())saveCallbacks[(sequence-1)%saveCallbacks.size()].ended=end;
     }
     return result;
+}
+inline Id* __fastcall SaveEvent(Id* out,Id function,unsigned count,const Id* args){
+    return TraceSaveCallback(out,function,count,args,stockRemoval);
 }
 struct Removal {Grab grab{};Victim victim{};mutable bool awaitingReset{true};};
 inline r21_enemy_evaluation::FiberValues<Removal> removal;
@@ -214,9 +217,12 @@ inline bool Prepare(std::uintptr_t base){
     if(!retail::melee_blend::Verify(base)||!removal.Prepare())return false;
     const auto at=[base](auto rva){return reinterpret_cast<void*>(base+rva);};
     stockRemoval=reinterpret_cast<Script>(at(0x1355de0));stockCurrent=reinterpret_cast<CurrentPlayer>(at(0xdabea0));
-    melee_strike_guard::stockScript=stockRemoval;melee_strike_guard::observeSaveEvent=&TraceSaveCallback;
+    namespace event=retail::rescue_save_event;
+    if(!pin_match::Matches(base,event::Arguments))return false;
+    melee_strike_guard::stockScript=stockRemoval;
     melee_blend_guard::stockScript=stockRemoval;
-    return MH_CreateCallHook(at(retail::melee_blend::Call),at(retail::melee_blend::Script),reinterpret_cast<void*>(&melee_blend_guard::Blend))==MH_OK&&
+    return MH_CreateCallHook(at(event::Call),at(event::Interpreter),reinterpret_cast<void*>(&SaveEvent))==MH_OK&&
+           MH_CreateCallHook(at(retail::melee_blend::Call),at(retail::melee_blend::Script),reinterpret_cast<void*>(&melee_blend_guard::Blend))==MH_OK&&
            MH_CreateCallHook(at(0xef9965),at(0x1355de0),reinterpret_cast<void*>(&melee_strike_guard::Eligible))==MH_OK&&
            MH_CreateHook(at(Pins[0].rva),reinterpret_cast<void*>(&Eligibility),reinterpret_cast<void**>(&stockEligible))==MH_OK&&
            MH_CreateCallHook(at(0xed92d6),at(0x1355de0),reinterpret_cast<void*>(&Removed))==MH_OK&&

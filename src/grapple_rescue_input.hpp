@@ -136,6 +136,12 @@ inline bool SyncDefinition(void* args,const Cast& cast,const Move& move){
     std::array<mem::Handle,4> slots{};
     return at&&mem::Read(at,def)&&mem::Read(at+8,slots)&&SyncDefinition(def,slots,cast.actor[0].handle,cast.actor[2].handle,move);
 }
+inline bool SameStartedEntry(const victim_roots::Action& recorded,const victim_roots::Action& current,Id entry,
+                             const std::array<mem::Handle,4>& roles,const Cast& cast){
+    return recorded.instance&&recorded.generation&&recorded.name==entry&&current.instance==recorded.instance&&
+        current.generation==recorded.generation&&current.name==entry&&SameActor(roles[0],cast.actor[0].handle)&&
+        SameActor(roles[1],cast.actor[2].handle)&&!roles[2].slot&&!roles[2].generation&&!roles[3].slot&&!roles[3].generation;
+}
 inline std::atomic<std::shared_ptr<const Candidate>> offered;
 using Vector=std::array<float,4>;
 using Poll=void(__fastcall*)(Id,Id);

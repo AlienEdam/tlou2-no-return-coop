@@ -94,16 +94,11 @@ inline bool GuardComparison(std::span<const Id> code,std::span<const Id> pool,un
 }
 using Script=Id*(__fastcall*)(Id*,std::uintptr_t,unsigned,const Id*);
 inline Script stockScript{};
-using FactCallback=Id*(__fastcall*)(Id*,std::uintptr_t,unsigned,const Id*);
-inline Id* (*observeSaveEvent)(Id*,std::uintptr_t,unsigned,const Id*,FactCallback){};
 inline Id* __fastcall Eligible(Id* out,std::uintptr_t function,unsigned count,const Id* args){
     const auto error=GetLastError();
     const auto stock=[&]{SetLastError(error);return stockScript(out,function,count,args);};
     vm::Lambda fn{};
     if(count!=12||!mem::Read(function,fn))return stock();
-    if(fn.count==21&&observeSaveEvent){
-        SetLastError(error);return observeSaveEvent(out,function,count,args,stockScript);
-    }
     if(fn.kind!=assault_director::Sid("function")||
        fn.name!=assault_director::Sid("melee-event-run-func")||fn.marker!=0xdeadbeef1337f00dULL||
        !fn.code||fn.count<46||fn.count>8192||fn.symbols!=fn.code+8ULL*fn.count||

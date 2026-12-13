@@ -315,6 +315,15 @@ inline void Physical(f::State& s){
     Check(!confirm(active,active)&&!confirm(std::nullopt,active),"old or unmeasured helper action is not a receipt");
     ++selected.actors[1].generation;Check(!confirm(Action{},active),"receipt rejects a different infected generation");--selected.actors[1].generation;
     selected.actors[3]=selected.actors[0];Check(!confirm(Action{},active),"receipt rejects additional actors");selected.actors[3]={};
+    {
+        auto recorded=active;recorded.name=grab.Stock().entry;
+        std::array<g::mem::Handle,4> participants{c.actor[0].handle,c.actor[2].handle};
+        Check(g::SameStartedEntry(recorded,recorded,grab.Stock().entry,participants,c),"original helper entry survives a scene lookup gap");
+        auto reused=recorded;++reused.generation;
+        Check(!g::SameStartedEntry(recorded,reused,grab.Stock().entry,participants,c),"reused entry allocation cannot hold the save");
+        ++participants[1].generation;
+        Check(!g::SameStartedEntry(recorded,recorded,grab.Stock().entry,participants,c),"another infected generation cannot hold the save");
+    }
     scan.committing=true;Check(!confirm(Action{},active),"bound constructor retains its own verdict");scan.committing=false;
     std::array<Id,5> infTrack{};
     def[0]=grab.Stock().sync;track[4]=grab.Stock().clips[0];def[0x70/8]=reinterpret_cast<Id>(infTrack.data());infTrack[4]=grab.Stock().clips[2];
@@ -373,6 +382,9 @@ inline void Retail(){
     Check(standalone::pin_match::Matches(base,standalone::retail::rescue_capture::RescueVmDispatch),"rescue observation dispatch ABI on archived retail");
     for(const auto& pin:standalone::retail::grappleInputPins)Check(standalone::pin_match::Matches(base,pin),pin.name);
     const auto target=[&](Id call){int disp{};std::uint8_t op{};Check(g::mem::Read(base+call,op)&&op==0xe8&&g::mem::Read(base+call+1,disp),"stock direct call");return call+5+disp;};
+    namespace event=standalone::retail::rescue_save_event;
+    Check(standalone::pin_match::Matches(base,event::Arguments)&&target(event::Call)==event::Interpreter,
+          "stock save setter uses the authored event dispatch call");
     Check(target(0xece12c)==0xece150&&target(0xece261)==0x1d9d2e0&&target(0xece2c8)==0xec1ef0&&target(0xe3ff18)==0x1355de0&&target(0xe3f7e5)==0xe84e50,"retail input, definition and predicate call targets");
     UnmapViewOfFile(view);CloseHandle(mapping);CloseHandle(imageFile);
     std::ifstream input(std::filesystem::path(module),std::ios::binary);Check(input.good(),"archived stock rescue module");

@@ -26,7 +26,9 @@ struct Script {
     }
 };
 struct Context {Script& root;Script& character;Script& weapon;unsigned fail;bool foreign{},nested{},restrictedWeapons{};unsigned calls{},failures{};W stockLine{};
-    rc::Value (*external)(void*,const Script&,unsigned,W,const Args&,unsigned,W){};void* data{};};
+    rc::Value (*external)(void*,const Script&,unsigned,W,const Args&,unsigned,W){};void* data{};
+    std::array<W,2> recordedWord{}; // Archived field address and its measured 64-bit value.
+};
 inline thread_local Context* current{};
 inline W floatBits(float n){return std::bit_cast<std::uint32_t>(n);}
 inline W* __fastcall Debug(W* out,W count,const W* args,void*){
@@ -53,6 +55,7 @@ inline W Execute(Context& c,const Script& script,const Args& args,W parent=0){
         case 0:return r[a];
         case 12:r[d]=a+256*b;break;
         case 15:case 79:case 81:{
+            if(c.recordedWord[0]&&r[a]==c.recordedWord[0]&&op!=79){r[d]=c.recordedWord[1];break;}
             if(r[a]<def||r[a]>def+16)throw std::runtime_error("stock dependency field outside fixture at PC "+std::to_string(pc)+" trial "+std::to_string(c.fail));
             W value{};std::memcpy(&value,reinterpret_cast<const void*>(r[a]),op==79?4:8);r[d]=value;break;
         }
