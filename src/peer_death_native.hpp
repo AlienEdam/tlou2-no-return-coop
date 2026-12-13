@@ -145,6 +145,18 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
                         current(false,subject.handle.generation);
                     return PlayingVictimOwnsDeath(context,target,copied,contactSerial,hp,bound,GetTickCount64());
                 };
+                // A relocated retail actor can retain the exact signed victim action.
+                // Rebind only while the original partner roles and clip still read back.
+                if(verifiedBody&&verifiedBody==subjectBody&&hp>0&&contactSerial&&
+                   ej::MovedDeathBinding(copied.clip.body,copied.clip.slot,copied.clip.component,
+                                         subjectBody,subject.handle.slot,target.component)&&
+                   target.Same()&&current(false,subject.handle.generation)){
+                    victim_roots::Action live{};
+                    if(!VictimClipCheck(subject,subjectBody,copied.clip,live)&&target.Same()&&
+                       FinisherPhysical(target)==terminal_finisher::Physical::Released&&
+                       !VictimClipCheck(subject,subjectBody,copied.clip,live)&&target.Same())
+                        fp::ledger.RelocatedClip(copied,subjectBody,target.component);
+                }
                 auto plan=check();
                 if(plan.waiting){ej::DeathAttempt waiting{};waiting.held=true;waiting.recheckBeforeDamage=true;return waiting;}
                 if(plan.debit&&current(true,subject.handle.generation)){

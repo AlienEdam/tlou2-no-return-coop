@@ -618,6 +618,10 @@ inline bool Install(std::uintptr_t base) {
     constexpr Target throwable{"spawn-player-throwable",0x11b6ed0,32,0x2b0c8bd3d0f21007ULL};
     for(const auto& target:std::array{HealthDamageMethod,HealthPredictMethod,HealthSetMethod,finish,throwable,melee_query::ActionName,melee_query::Attacker,melee_query::Defender})
         if(!enemies::Matches(base,target))return false;
+    player_throw_native::handScope=[](bool& host)->hits::Scope{
+        const auto link=enemies::CurrentLink();host=link.host;
+        return link.Fresh(GetTickCount64())&&enemies::worldActive&&native_join::shared.actorAllowed?Scope(link):hits::Scope{};
+    };
     if(!HealthMethodsMatch(base)||!player_throw_impact::Verify(base)||!player_throw_native::Install(base))return false;
     if(MH_CreateHook(reinterpret_cast<void*>(base+player_throw_impact::Target),reinterpret_cast<void*>(&player_throw_impact::Hook),
                      reinterpret_cast<void**>(&player_throw_impact::stock))!=MH_OK)return false;

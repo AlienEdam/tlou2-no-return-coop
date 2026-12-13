@@ -27,6 +27,18 @@ struct Snapshot {
     std::array<Event,128> rows{};
     Id count{};
 };
+// Stock hand throws report the physical player as the damage source. Keep the
+// scoped hand allocation separate from the diagnostic release history.
+struct HandContact {
+    hits::Scope scope{};
+    native_join::native::Handle owner{},projectile{};
+    Id item{},tick{},ownerId{};
+    bool Matches(hits::Scope room,native_join::native::Handle source,Id who,Id weapon,Id now)const{
+        return scope&&scope==room&&owner.slot&&owner.generation&&owner==source&&ownerId&&ownerId==who&&
+            projectile.slot&&projectile.generation&&item&&item==weapon&&tick&&now>=tick&&now-tick<=30000;
+    }
+};
+inline HandContact physicalHand{};
 inline Snapshot history;
 inline std::mutex mutex;
 inline std::atomic<Id> lost{};
@@ -34,11 +46,12 @@ inline std::atomic<Id> lost{};
 inline std::array<Event,8> recentReleases{};
 inline unsigned nextRelease{};
 inline std::atomic<Id> releaseUntil{};
-inline void Note(Event row,bool release=false){
+inline void Note(Event row,bool release=false,HandContact hand={}){
     std::unique_lock lock(mutex,std::try_to_lock);
     if(!lock){++lost;return;}
     row.tick=GetTickCount64();
     history.rows[history.count++%history.rows.size()]=row;
+    if(hand.ownerId){hand.tick=row.tick;physicalHand=hand;}
     if(release&&row.slot&&row.generation){
         recentReleases[nextRelease++%recentReleases.size()]=row;
         releaseUntil.store(row.tick+30000,std::memory_order_relaxed);
@@ -55,6 +68,19 @@ inline bool MatchRelease(native_join::native::Handle source,Id now,Event& hit){
         hit.item=r.item;hit.owner=r.owner;hit.physical=r.physical;return true;
     }
     return false;
+}
+inline HandContact HandFor(hits::Scope scope,native_join::native::Handle source,Id owner,Id item,Id now){
+    std::unique_lock lock(mutex,std::try_to_lock);
+    if(!lock){++lost;return {};}
+    return physicalHand.Matches(scope,source,owner,item,now)?physicalHand:HandContact{};
+}
+inline bool ConsumeHand(const HandContact& observed,Id now){
+    std::unique_lock lock(mutex,std::try_to_lock);
+    if(!lock){++lost;return false;}
+    if(!physicalHand.Matches(observed.scope,observed.owner,observed.ownerId,observed.item,now)||
+       observed.projectile!=physicalHand.projectile||observed.tick!=physicalHand.tick)return false;
+    physicalHand={};
+    return true;
 }
 inline std::string Json(){
     Snapshot copy;

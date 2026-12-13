@@ -2,6 +2,7 @@
 // same living NPC before allowing the owner's separately signed wound evaluation.
 struct ThrownContact {
     thrown_impact_trace::Event evidence{};
+    thrown_impact_trace::HandContact hand{};
     nr_enemy::Link link{};
     nr_enemy::Key key{};
     Actor owner{},victim{};
@@ -48,7 +49,9 @@ inline ThrownContact ObserveThrownContact(std::uintptr_t event,std::uintptr_t bo
     contact.sample.diagnosticOnly=true;
     if(!HarmlessImpact(native::game,event))return contact;
     const auto owner=Identify(native::Player(0)),victim=Identify(body);
-    if(!owner.id||!victim.Matches(body)||!copies.OwnsProjectile(Scope(link),owner,source,now,row.item)){
+    if(owner.id&&source==owner.handle&&owner.Matches(native::Player(0)))
+        contact.hand=thrown_impact_trace::HandFor(Scope(link),source,owner.id,row.item,now);
+    if(!owner.id||!victim.Matches(body)||(!contact.hand.tick&&!copies.OwnsProjectile(Scope(link),owner,source,now,row.item))){
         row.outcome="unverified thrower or victim";return contact;
     }
     row.owner=owner.id;row.physical=true;
@@ -87,6 +90,9 @@ inline void FinishThrownContact(const ThrownContact& contact){
                               link.host?contact.victim.id:contact.peer};
     auto& stream=link.host?host_wounds::channel:channel;
     const auto handle=contact.victim.handle;
+    if(contact.hand.tick&&!thrown_impact_trace::ConsumeHand(contact.hand,now)){
+        evidence.outcome="hand release already consumed or replaced";thrown_impact_trace::Note(evidence);return;
+    }
     const auto serial=stream.QueueThrownImpact(scope,target,handle.generation,now);
     evidence.serial=serial;evidence.outcome=serial?"impact queued":"impact queue refused";
     thrown_impact_trace::Note(evidence);

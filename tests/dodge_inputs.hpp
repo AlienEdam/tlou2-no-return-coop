@@ -1,6 +1,7 @@
 #pragma once
 #include "contact_frames.hpp"
 
+namespace human_melee_replication_tests { inline void NegotiateHumanPair(std::uint64_t,std::uint64_t); }
 namespace dodge_input_tests {
 using namespace contact_frame_tests;
 inline constexpr Id policeDodge=0xafe699985ffee433ULL;
@@ -10,7 +11,7 @@ inline constexpr nr_enemy::Pose dodgePose{{-24.f,3.5f,41.f},{0.f,.8f,0.f,.6f}};
 enum class InputTarget { Signed, Omitted, Different };
 
 inline void Check(bool host,bool current,InputTarget offered,bool differentFrames=false,
-                  Id moveName=policeDodge,bool retainedTarget=false){
+                  Id moveName=policeDodge,bool retainedTarget=false,bool human=false){
     Fixture f;NativeLease native(f,!host);
     struct Restore {pd::Owner value=pd::owner;bool observing=pd::observing;
         ~Restore(){pd::owner=value;pd::observing=observing;}} restore;
@@ -18,6 +19,10 @@ inline void Check(bool host,bool current,InputTarget offered,bool differentFrame
     auto observer=native.link,owner=observer;owner.host=host;
     const Id scope=f.scope,now=owner.at,local=host?1701:2701,remote=host?2701:1701;
     const auto physical=Address(f.physical.object),enemy=Address(f.enemy),instance=Address(f.action);
+    if(human){
+        Put(enemy,standalone::enemy_animation::game+0x2b9c020);
+        human_melee_replication_tests::NegotiateHumanPair(scope,now);
+    }
     nr_enemy::View view{};view.key={owner.run,owner.encounter,1,8410816843716098218ULL,local,0};
     view.peerId=remote;view.alive=view.peerAlive=view.paired=true;
     Put(physical+0xc0,Id{701});Put(enemy+0xc0,local);

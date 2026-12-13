@@ -832,15 +832,22 @@ inline guest_combat::Actor SelectedDodgeEnemy(const Action& action,const guest_c
 }
 inline std::atomic<Id> dodgeTargetsReplaced{},dodgeTargetReplacementRefusals{};
 inline std::atomic<const char*> lastDodgeTargetReplacementRefusal{};
+inline bool SignedHumanTarget(std::uintptr_t body,Id scope);
+inline bool HumanDodgeTargetsPhysical(const Action& enemy,mem::Handle physical){
+    if(!enemy.instance)return false;
+    std::array<mem::Handle,4> roles{};
+    return !mem::Read(enemy.instance+0x1108,roles)||
+        std::any_of(roles.begin(),roles.end(),[&](auto role){return vr::SameHandle(role,physical);});
+}
 template<class FindLocal,class ReadAction>
-const char* SignedDodgeTargetRefusal(const Pair& p,std::uintptr_t physical,FindLocal findLocal,ReadAction readAction){
+const char* SignedDodgeTargetRefusal(const Pair& p,std::uintptr_t physical,FindLocal findLocal,ReadAction readAction,Id humanScope=0){
     if(!p.defender.Matches(p.defenderBody))return "signed dodge target binding changed";
     if(!physical||p.attackerBody!=mem::Player(1)||p.attackerBody==physical)
         return "signed dodge attacker is not the partner copy";
     const auto signedEnemy=findLocal(p.defender.id);
     if(!signedEnemy.key||signedEnemy.key!=p.enemy||!signedEnemy.paired||signedEnemy.peerId!=p.peer||
        !signedEnemy.alive||signedEnemy.killed||!signedEnemy.peerAlive||signedEnemy.friendly||
-       p.defenderBody==physical||p.defenderBody==p.attackerBody||!r20_off_guard::Infected(p.defenderBody))
+       p.defenderBody==physical||p.defenderBody==p.attackerBody||(!r20_off_guard::Infected(p.defenderBody)&&!SignedHumanTarget(p.defenderBody,humanScope)))
         return "signed dodge target is not a mapped live infected";
     if(!infected_melee_frame::ContactActorsInReach(p.attackerBody,p.defenderBody))
         return "signed dodge target is out of reach";
@@ -848,6 +855,7 @@ const char* SignedDodgeTargetRefusal(const Pair& p,std::uintptr_t physical,FindL
     const auto player=guest_combat::Identify(physical);
     if(!readAction(player,physical,physicalAction)||!readAction(p.defender,p.defenderBody,signedAction)||
        vr::SharesNativeAction(physicalAction,signedAction)||
+       (SignedHumanTarget(p.defenderBody,humanScope)&&HumanDodgeTargetsPhysical(signedAction,player.handle))||
        (physicalAction.instance&&signedAction.instance&&
         (!physicalAction.lineage.Valid()||!signedAction.lineage.Valid()))||
        mem::Player(0)!=physical||mem::Player(1)!=p.attackerBody||
@@ -884,15 +892,19 @@ inline bool CompleteDodgeTarget(Replay& r,void* args,const vr::Descriptor& d,vr:
         const auto physical=mem::Player(0);
         const auto foreign=guest_combat::Identify(d.b);
         const auto other=findLocal(foreign.id);
+        const auto humanScope=r.link.host?r.scope:0;
+        const bool humanAlternative=SignedHumanTarget(p.defenderBody,humanScope)&&SignedHumanTarget(d.b,humanScope)&&
+            other.paired&&other.peerId&&other.peerAlive&&!other.peerKilled;
         if(!physical||d.a!=mem::Player(1)||!d.b||d.b==physical||d.b==d.a||d.b==p.defenderBody||
-           !foreign.Matches(d.b)||!vr::SameHandle(foreign.handle,d.defender)||!r20_off_guard::Infected(d.b)||
+           !foreign.Matches(d.b)||!vr::SameHandle(foreign.handle,d.defender)||(!r20_off_guard::Infected(d.b)&&!humanAlternative)||
            !other.key||other.key.id!=foreign.id||other.key.run!=r.link.run||other.key.encounter!=r.link.encounter||
            !other.alive||other.killed||other.friendly)return decline("selected dodge target is not a different live infected");
-        if(const auto reason=SignedDodgeTargetRefusal(p,physical,findLocal,readAction))return decline(reason);
+        if(const auto reason=SignedDodgeTargetRefusal(p,physical,findLocal,readAction,humanScope))return decline(reason);
         Action physicalAction{},foreignAction{},partnerAction{};
         const auto player=guest_combat::Identify(physical);
         if(!readAction(player,physical,physicalAction)||!readAction(foreign,d.b,foreignAction)||
            !readAction(p.attacker,d.a,partnerAction)||!vr::SeparatePhysicalAction(physicalAction,foreignAction,partnerAction)||
+           (humanAlternative&&HumanDodgeTargetsPhysical(foreignAction,player.handle))||
            mem::Player(0)!=physical||!player.Matches(physical)||!foreign.Matches(d.b))
             return decline("selected infected has a shared or unconfirmed local action");
     }
@@ -1066,7 +1078,8 @@ inline const char* DodgeCallbackProof(const Replay& r,void* source,void* descrip
     if(d.name!=r.move.name||d.a!=r.pair.attackerBody||d.b!=r.pair.defenderBody)
         return "dodge callback signed participants changed";
     return SignedDodgeTargetRefusal(r.pair,mem::Player(0),&enemies::FindLocal,
-        [](const guest_combat::Actor& actor,std::uintptr_t body,Action& action){return ReadCurrent(actor,body,action);});
+        [](const guest_combat::Actor& actor,std::uintptr_t body,Action& action){return ReadCurrent(actor,body,action);},
+        r.link.host?r.scope:0);
 }
 #include "signed_native_performers.inl"
 inline bool ReadPlacementBody(std::uintptr_t body,paired_body::Pose& out){
@@ -1461,7 +1474,8 @@ std::uintptr_t CommitOwner(void* args,const vr::Descriptor& d,const nr_enemy::Li
         if(contacts){
             if(!vr::NoActor(d.defender)&&!vr::SameHandle(d.defender,defender.handle))
                 dodgeInputs="initial target differs";
-            else if(!r20_off_guard::Infected(pair.defenderBody))dodgeInputs="selected target is not infected";
+            else if(!r20_off_guard::Infected(pair.defenderBody)&&(link.host||!SignedHumanTarget(pair.defenderBody,scope)))
+                dodgeInputs="selected target outside negotiated dodge route";
             else if(!infected_melee_frame::ContactInputsMatchActors(*contacts,pair.attackerBody,pair.defenderBody))
                 dodgeInputs="locators outside actor bounds";
             else dodgeInputs=nullptr;
@@ -2577,7 +2591,7 @@ inline void BindDeathVictim(void* context,const nr_enemy::Link& link,Id scope,co
        !guest_combat::ReadHealth(mem::game,p.defender,p.defenderBody,0,component,hp)||hp<=0||
        StageController(p.defender,p.defenderBody)!=victim||StageController(p.attacker,p.attackerBody)!=attacker)return;
     finisher_presentation::ledger.Started(job.key,m.episode,m.serial,m.name,{victim->instance,p.defender.handle.slot,
-        victim->name,clip,job.at,Id(std::ceil(seconds*1000)),victim->generation,component},route);
+        victim->name,clip,job.at,Id(std::ceil(seconds*1000)),victim->generation,component,p.defenderBody},route);
     pendingDeathVictim={};
 }
 inline void Script(void* context,Id now,bool held){

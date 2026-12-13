@@ -9,6 +9,7 @@ struct StageSample {
     signed_stage::Trace::Sample diagnostic{};
     bool diagnosticRead{},confirmedContinuation{},earlierPartner{};
     Action physical{};
+    const char* repeatFailure{};
 };
 inline bool PlacementRepeat(const Mirror& play,const Replay& r){
     const auto& last=play.last;const auto& m=r.move;
@@ -260,6 +261,17 @@ inline StageSample StageActors(Replay& r,const Action& returned){
         (InfectedFirst(m)?native.copy.defender==q.partner&&native.enemy.attacker==q.infected:
          native.copy.attacker==q.partner&&native.enemy.defender==q.infected);
     const auto twoTrack=m.performers&&player->name==m.name&&pairedControllers;
+    if(m.partnerRelative&&PlacementRepeat(played,r)){
+        if(!player->instance||!enemy->instance)s.repeatFailure="repeat performer controller empty";
+        else if(player->name!=m.name||enemy->name!=m.name)s.repeatFailure="repeat live move differs";
+        else if(!pairedControllers)s.repeatFailure="repeat live controllers or roles differ";
+        else if(player->instance!=played.accepted.instance||enemy->instance!=played.confirmedPairEnemy.instance)
+            s.repeatFailure="repeat live allocation differs";
+        else if(player->generation!=played.accepted.generation||enemy->generation!=played.confirmedPairEnemy.generation)
+            s.repeatFailure="repeat live generation differs";
+        else if(player->lineage!=played.accepted.lineage||enemy->lineage!=played.confirmedPairEnemy.lineage)
+            s.repeatFailure="repeat live lineage differs";
+    }
     if(twoTrack){
         if(const auto* failure=PlayingPairResources(r,*player,*enemy)){
             s.decision={returned.instance?StageBranch::Wait:StageBranch::Preserve,failure};return s;
@@ -335,7 +347,7 @@ inline StageSample PreviewStage(Replay& r,const Mirror& played,StageSample s,Id 
     if(!s.rolesVerified||!signed_stage::Start(s.decision.branch))return s;
     if(PlacementRepeat(played,r)){
         if(!s.confirmedContinuation){
-            s.decision={StageBranch::Wait,"waiting for the confirmed native pair on repeat"};return s;
+            s.decision={StageBranch::Wait,s.repeatFailure?s.repeatFailure:"waiting for the confirmed native pair on repeat"};return s;
         }
         // Both exact local allocations still play the signed roles and clips.
         // A repeat observes that attachment without reseating it.

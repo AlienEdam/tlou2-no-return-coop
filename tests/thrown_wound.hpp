@@ -6,6 +6,18 @@ using namespace standalone;
 inline void Run(){
     namespace cr=clicker_reaction;
     const encounter_join::Digest secret{57};
+    const hits::Scope throwRoom{901,902,1,1};
+    namespace trace=thrown_impact_trace;
+    trace::HandContact hand{throwRoom,{624091500672ULL,16452},{624091614720ULL,85445},
+                            encounter_start::Sid("bottle"),944143140,5008278420455340480ULL};
+    trace::physicalHand=hand;
+    Check(!trace::HandFor(throwRoom,hand.projectile,hand.ownerId,hand.item,944143234).tick&&
+          !trace::HandFor({901,902,1,2},hand.owner,hand.ownerId,hand.item,944143234).tick&&
+          !trace::HandFor(throwRoom,hand.owner,hand.ownerId,encounter_start::Sid("brick"),944143234).tick&&
+          !hand.Matches(throwRoom,hand.owner,hand.ownerId,hand.item,hand.tick+30001),"hand source, room, item and lifetime");
+    const auto observed=trace::HandFor(throwRoom,hand.owner,hand.ownerId,hand.item,944143234);
+    Check(observed.tick&&trace::ConsumeHand(observed,944143234)&&!trace::ConsumeHand(observed,944143235),
+          "recorded physical-player impact consumes its scoped hand projectile once");
     unsigned cases{};
     for(const bool hostOrigin:{false,true})for(const auto family:{"infected-runner","infected-stalker","infected-clicker","infected-shambler","infected-bloater","human"}){
         const hits::Scope room{901,902,17,++cases};
