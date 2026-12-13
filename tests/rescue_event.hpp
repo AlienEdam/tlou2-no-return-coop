@@ -56,6 +56,15 @@ inline void ReplayArchive(const Blob& blob,const Blob& dependencies,std::istream
         Require(press&&count&&count<=32,"invalid rescue press operands");
         rescue_condition_tests::Script root(blob,rootOffset);
         Args args{};for(auto& arg:args)in>>arg;
+        std::array<W,2> recordedWord{};
+        if(!numberedCohort){
+            std::string tail;std::getline(in,tail);
+            std::istringstream fields(tail);
+            if(!(fields>>std::ws).eof()){
+                Require(bool(fields>>recordedWord[0]>>recordedWord[1])&&recordedWord[0]&&
+                        (fields>>std::ws).eof(),"invalid archived definition field");
+            }
+        }
         Replay replay{};
         for(unsigned i=0;i<count;++i){
             RecordedCall call{};in>>call.pc>>call.count;
@@ -64,7 +73,7 @@ inline void ReplayArchive(const Blob& blob,const Blob& dependencies,std::istream
             in>>call.result;replay.calls.push_back(call);
         }
         Require(in.good(),"incomplete archived operands");
-        Context c{root,character,weapon,0};c.external=&Recorded;c.data=&replay;current=&c;
+        Context c{root,character,weapon,0};c.external=&Recorded;c.data=&replay;c.recordedWord=recordedWord;current=&c;
         rc::Frame f{};f.fn=root.Id();f.definition=args[0];f.obs.actors[0].actor=args[1];f.obs.actors[1].actor=args[2];
         f.obs.struggle.victim=victim;f.obs.struggle.generation=gen;
         auto* ptr=&f;rc::frames.Set(&ptr);
@@ -307,15 +316,19 @@ inline void StockSaveFact(const Blob& bank){
     namespace prompt=standalone::partner_grab_prompt;
     std::array<W,0x1140/8> action{};W move=entry;action[0xe90/8]=Ptr(&move);
     const unsigned generation=51;std::memcpy(reinterpret_cast<char*>(action.data())+0x94,&generation,4);
-    args[11]=args[6]=Ptr(action.data());W out{};
+    args[10]=args[6]=Ptr(action.data());args[11]=Ptr(bank.data()+row);W out{};
+    const auto priorScript=std::exchange(prompt::stockRemoval,&FactTraceStock);
     const W prior=prompt::saveCount;
     for(bool set:{true,false}){
         auto& program=set?event:removed;
-        Require(prompt::TraceSaveCallback(&out,program.Id(),set?12:7,args.data(),&FactTraceStock)==&out&&out==1&&GetLastError()==711,"fact observer preserves stock return");
+        auto* result=set?prompt::SaveEvent(&out,program.Id(),12,args.data()):
+            prompt::TraceSaveCallback(&out,program.Id(),7,args.data(),&FactTraceStock);
+        Require(result==&out&&out==1&&GetLastError()==711,"fact observer preserves stock return");
         const auto& r=prompt::saveCallbacks[(prompt::saveCount-1)%prompt::saveCallbacks.size()];
         Require(r.setter==set&&r.action==args[6]&&r.move==entry&&r.generation==generation&&r.began&&r.ended>=r.began&&
             (set||(r.removed==args[0]&&r.helper==args[1])),"fact callback action identity and timing");
     }
+    prompt::stockRemoval=priorScript;
     prompt::TraceSaveCallback(&out,event.Id(),7,args.data(),&FactTraceStock);
     Require(prompt::saveCount==prior+2,"unrelated VM programs stay outside the save callback history");
     std::puts("PASS authored fists save event sets the fact and stock helper removal clears it");

@@ -5,6 +5,10 @@
 namespace standalone::retail {
 // KERNEL32.dll import, verified in the pinned x64 image.
 inline constexpr std::uintptr_t ExitProcessImport=0x2a8c8c8,TerminateProcessImport=0x2a8c6a8;
+namespace rescue_save_event {
+inline constexpr std::uintptr_t Call=0xef7a0e,Interpreter=0x1355de0;
+inline constexpr pin_match::Pin Arguments{"stock save event action and row arguments",0xef79c0,0x53,0xf7d52f552a5fb61dULL};
+}
 inline constexpr std::uintptr_t PartnerBlendEntry=0x169b778;
 namespace inventory_diagnostic {
 inline constexpr std::uintptr_t SpawnEntityBinding=0x4118848,PickupFullBinding=0x41089b8;

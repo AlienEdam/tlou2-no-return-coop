@@ -358,7 +358,9 @@ struct ApproachGrant {
         return request.id==id&&request.hostHold&&request.hostHold->hold==hold&&now<=through;
     }
     bool WaitForGuestObservation(const Message& request,const Grab& previous,Id now)const{
-        return id.press&&previous&&previous==id.grab&&!previous.victimHost&&request.hostDecision&&
+        // Keep the original grant through consecutive unreadable frames. A different
+        // observed hold retires it. Movement and the stock search still require a live cast.
+        return id.press&&!id.grab.victimHost&&(!previous||previous==id.grab)&&request.hostDecision&&
             (!request.decision||request.decision->refusal==Refusal::None)&&
             request.step==Step::Request&&Matches(request,now)&&request.hostHold->assist==Assist::Admitted&&
             request.Fresh(now,1400);

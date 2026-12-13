@@ -64,8 +64,15 @@ inline void Run(){
         request.decision=g::ClipDecision{0,g::Refusal::HelperDown};
         Check(!grant.WaitForGuestObservation(request,held,1072),"helper refusal cannot be postponed");
         request.decision.reset();
-        Check(!grant.WaitForGuestObservation(request,{},1742)&&!grant.WaitForGuestObservation(request,held,2401)&&
-              !grant.WaitForGuestObservation(request,held,2501),"second missing observation and original deadlines stop the wait");
+        Check(grant.WaitForGuestObservation(request,{},1742)&&!grant.WaitForGuestObservation(request,held,2401)&&
+              !grant.WaitForGuestObservation(request,held,2501),"a second missing observation retains the grant within its original deadlines");
+        auto replacement=held;++replacement.token;
+        Check(!grant.WaitForGuestObservation(request,replacement,1742),"a different observed hold ends the wait");
+        request.received=85829937;
+        const g::ApproachGrant recorded{request.id,request.hostHold->hold,request.received+1500};
+        Check(recorded.WaitForGuestObservation(request,held,85830640)&&
+              recorded.WaitForGuestObservation(request,{},85830671),"Joel press 13 keeps its original grant after the second missing frame");
+        request.received=1000;
         ++request.hostHold->hold.episode;
         Check(!grant.WaitForGuestObservation(request,held,1100),"changed signed hold cannot continue a grant");
         request.hostHold->hold=grant.hold;request.step=g::Step::Cancel;
