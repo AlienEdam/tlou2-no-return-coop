@@ -71,6 +71,26 @@ inline void Controls(){
     service.Served(116000);
     Check(!service.Due(130999)&&service.Due(131000),"service interval follows the actual transport pass");
     RecoveryControls();
+    standalone::infected_locomotion::Stream jitter;
+    const auto sample=[&](unsigned seq,hm::Time at,unsigned capture){
+        jitter.Push(Source(seq,at,capture,static_cast<float>(seq)));
+    };
+    sample(1,1000000,10000);
+    sample(2,1180000,30000);
+    Check(jitter.Draw(1280000,1280000).capture==30000,"one burst keeps the normal margin");
+    sample(3,1310000,50000);
+    auto buffered=jitter.Draw(1420000,1420000);
+    Check(buffered.phase==hm::Phase::Interpolated && buffered.capture>30000 && buffered.capture<50000,
+          "a second transit spike keeps a bracketing root beyond the base delay");
+    sample(4,1310000,250001);
+    auto coalesced=jitter.Draw(1459999,1459999);
+    Check(coalesced.capture>249990 && coalesced.capture<250001,
+          "a same-burst discontinuity coalesces at the pending deadline");
+    Check(jitter.Draw(1460000,1460000).capture==250001,"adaptive margin ends within 150 ms");
+    jitter.Clear();
+    sample(1,2000000,10000);
+    sample(2,2130000,30000);
+    Check(jitter.Draw(2230000,2230000).capture==30000,"new ownership starts with the normal margin");
     ht::Playback track;
     hm::History history;
     const unsigned stamp=0xffff0000u;
