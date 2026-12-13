@@ -566,12 +566,20 @@ inline std::uintptr_t __fastcall ThrowHook(std::uint64_t type,std::uintptr_t own
     SetLastError(incoming);
     const auto projectile=originalThrow(type,owner,from,to,velocity,ammo,weapon,active,options,extra,a,b,c);
     const auto outgoing=GetLastError();
+    bool remembered=false;
     if(projectile){
         const auto now=GetTickCount64();const auto current=enemies::CurrentLink();
         if(own&&current.host==trackHost&&current.Fresh(now)&&l.Same(current)&&native_join::shared.actorAllowed&&enemies::worldActive&&
            local.Matches(native::Player(0))&&copies.RememberProjectile(Scope(l),local,projectile,now,weapon==Molotov?0:weapon)){
+            remembered=true;
             if(weapon==Molotov)++trackedThrows;else if(!trackHost)++trackedImpactItems;
         }else copies.ForgetProjectile(Scope(l),projectile);
+    }
+    if(ImpactItem(weapon)){
+        thrown_impact_trace::Event row{remembered?"factory tracked":projectile?"factory untracked":"factory returned no projectile"};
+        row.scope=Scope(l);row.host=l.host;row.item=weapon;row.owner=local.id;row.physical=owner&&owner==native::Player(0);
+        thrown_impact_trace::Projectile(row,projectile);
+        thrown_impact_trace::Note(row,true);
     }
     SetLastError(outgoing);return projectile;
 }
@@ -793,7 +801,7 @@ inline void Script(void* context,std::uint64_t now,bool held) {
     }
 }
 inline std::string Status() {
-    return "{\"relayByTarget\":"+channel.RelayJson()+",\"requests\":"+std::to_string(channel.queued.load())+",\"processed\":"+std::to_string(channel.applied.load())+
+    return "{\"thrownImpactTrace\":"+thrown_impact_trace::Json()+",\"relayByTarget\":"+channel.RelayJson()+",\"requests\":"+std::to_string(channel.queued.load())+",\"processed\":"+std::to_string(channel.applied.load())+
         ",\"acknowledged\":"+std::to_string(channel.acknowledged.load())+",\"refused\":"+std::to_string(channel.refused.load())+
         ",\"expired\":"+std::to_string(channel.expired.load())+",\"overflow\":"+std::to_string(channel.overflow.load())+
         ",\"duplicates\":"+std::to_string(channel.duplicates.load())+",\"replicaContactsBlocked\":"+std::to_string(blocked.load())+

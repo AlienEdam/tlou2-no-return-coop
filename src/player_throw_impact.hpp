@@ -1,5 +1,6 @@
 #pragma once
 #include "player_shot_events.hpp"
+#include "thrown_impact_trace.hpp"
 #include "tw_player_locator.hpp"
 #include "lib/join-run/shared.hpp"
 #include <optional>
@@ -397,6 +398,12 @@ inline bool Capture(Ptr image,Ptr projectile,const Frame* contact,const Frame* s
 }
 inline Ptr __fastcall Hook(Ptr p,const Frame* point,const Frame* surface,const Vec4* vector){
     const auto saved=GetLastError();const Id now=GetTickCount64();
+    if(p&&now<=thrown_impact_trace::releaseUntil.load(std::memory_order_relaxed)){
+        thrown_impact_trace::Event hit{"stock projectile impact callback"};
+        thrown_impact_trace::Projectile(hit,p);
+        if(thrown_impact_trace::MatchRelease({hit.slot,static_cast<unsigned>(hit.generation)},now,hit))
+            thrown_impact_trace::Note(hit);
+    }
     if(!objects.Recent(now)){SetLastError(saved);return stock(p,point,surface,vector);}
     const auto row=objects.ByBody(id::BodyOf(p),now);
     if(!row||row.phase==Phase::Released){SetLastError(saved);return stock(p,point,surface,vector);}

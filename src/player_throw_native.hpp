@@ -1,5 +1,7 @@
 #pragma once
 #include "player_shot_events.hpp"
+#include "thrown_impact_trace.hpp"
+#include "lib/run-join/encounter-start/start_core.hpp"
 #include "player_throw_impact.hpp"
 #include "player_throw_disposal.hpp"
 #include "tw_player_locator.hpp"
@@ -83,7 +85,7 @@ inline void UsePose(s::Event& e,const Pose& value){
 inline bool Remember(const Capture& c,Ptr obj,Id now){
     return player_throw_impact::Remember(c.ctx,c.event.objectId,obj,ident::Resolve(c.shooter),!c.network,now,c.event.cue);
 }
-struct HandRelease {Capture capture{};Ptr gun{},bottle{};};
+struct HandRelease {Capture capture{};Ptr gun{},bottle{},evidenceBody{};Id evidenceItem{};};
 inline thread_local HandRelease* hand{};
 inline thread_local Capture* receiver{};
 
@@ -124,7 +126,12 @@ inline void __fastcall ControllerHook(Ptr controller,Ptr state){
     const auto saved=GetLastError();HandRelease release;Ptr owner{};Id item{};
     if(controller&&state&&ident::Read(state+8,owner)){
         const auto gun=ident::Resolve(ident::Handle(controller+0x20));
-        if(gun&&ident::Read(gun+0x840,item)&&s::IsThrownItem(item)){release.gun=gun;release.capture=Source(owner,GetTickCount64(),item);}
+        if(gun&&ident::Read(gun+0x840,item)){
+            if(s::IsThrownItem(item)){release.gun=gun;release.capture=Source(owner,GetTickCount64(),item);}
+            else if(item==encounter_start::Sid("brick")||item==encounter_start::Sid("bottle")){
+                release.gun=gun;release.evidenceItem=item;
+            }
+        }
     }
     SetLastError(saved);InvokeController(release,controller,state);
 }
@@ -138,6 +145,11 @@ template<class CreateBody,class Bind> Ptr AllocateHand(HandRelease& release,Id n
 }
 inline Ptr __fastcall HandHook(const Pose* pose,Ptr gun,float scale,bool flag){
     const auto caller=reinterpret_cast<Ptr>(_ReturnAddress());
+    if(hand&&hand->evidenceItem&&gun==hand->gun&&caller==image+0xd21b59){
+        const auto body=originalHand(pose,gun,scale,flag);
+        hand->evidenceBody=body;
+        return body;
+    }
     if(!hand||!hand->capture||gun!=hand->gun||caller!=image+0xd21b59)return originalHand(pose,gun,scale,flag);
     const auto saved=GetLastError();auto outgoing=saved;
     const auto result=AllocateHand(*hand,GetTickCount64(),[&]{
@@ -156,6 +168,15 @@ inline bool CompleteHand(HandRelease& release,Ptr owner,Ptr gun,const void* from
 }
 inline bool __fastcall NotificationHook(Ptr owner,Ptr gun,const void* from,const void* to,const void* vel){
     const auto caller=reinterpret_cast<Ptr>(_ReturnAddress());
+    if(hand&&hand->evidenceItem&&gun==hand->gun&&caller==image+0xd222c6){
+        const auto saved=GetLastError();
+        thrown_impact_trace::Event row{"hand release notice"};
+        row.item=hand->evidenceItem;row.physical=owner&&owner==mem::Player(0);
+        if(owner)mem::Read(owner+0xc0,row.owner);
+        thrown_impact_trace::Projectile(row,hand->evidenceBody);
+        thrown_impact_trace::Note(row,true);
+        SetLastError(saved);
+    }
     if(hand&&hand->bottle&&gun==hand->gun&&caller==image+0xd222c6){
         const auto saved=GetLastError();CompleteHand(*hand,owner,gun,from,to,vel,GetTickCount64(),
               [](const auto& ctx,const auto& e,Id now){return s::channel.Publish(ctx,e,now);},&World);

@@ -17,14 +17,16 @@ struct Sample {
     Id frame{},tick{},move{};
     Writer writer{};
     Fact clip{};
-    bool keptCore{};
+    bool keptCore{};Fact observedSymbol{};
 };
 struct Evidence {
     Sample first{},contribution{},competitor{};
-    Id lastFrame{},peerMissFrame{};bool incomplete{};
+    Id lastFrame{},peerMissFrame{},firstSymbolPresent{},firstSymbolAbsent{};bool incomplete{};
     void Draw(const Sample& s){
         if(!s.frame||!s.tick)return;
         if(!first.frame)first=s;
+        if(s.observedSymbol==Fact::Yes&&!firstSymbolPresent)firstSymbolPresent=s.frame;
+        if(s.observedSymbol==Fact::No&&!firstSymbolAbsent)firstSymbolAbsent=s.frame;
         if(s.clip==Fact::Unknown||(lastFrame&&s.frame>lastFrame+1))incomplete=true;
         if(s.frame>lastFrame)lastFrame=s.frame;
         if(s.clip==Fact::Yes&&!contribution.frame)contribution=s;
@@ -40,6 +42,7 @@ struct Evidence {
         out<<"{\"firstEligible\":";sample(first);out<<",\"firstContribution\":";sample(contribution);
         out<<",\"firstCompetingWriter\":";sample(competitor);
         out<<",\"firstExcludedPeerFrame\":"<<peerMissFrame<<",\"lastFrame\":"<<lastFrame
+           <<",\"firstCompletedGraphWithSymbol\":"<<firstSymbolPresent<<",\"firstCompletedGraphWithoutSymbol\":"<<firstSymbolAbsent
            <<",\"incomplete\":"<<(incomplete?"true":"false")<<'}';
     }
 };

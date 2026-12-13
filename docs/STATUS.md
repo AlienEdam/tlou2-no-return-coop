@@ -1,5 +1,7 @@
 # Status
 
+In the r452 human room the host confirmed Ellie's switchblade opening, then rejected 24 phases after her partner copy relocated. A fresh consecutive successor now revalidates the same living pair before the normal playback decision. The host recorded 21 protected stages while the human targeted Joel. A brick pickup was recorded, but its stock wound and the guest's response were unresolved. Both seats now journal stock hand and factory releases, recognized impacts, wound selection and the numbered relay. Two-PC results remain open.
+
 The r446 human room recorded 47 protected partner stages on the host while a human targeted physical Joel. In episode 410, seven later guest stages also encountered a relocated partner body before any stage of the episode played. The host can re-resolve an unissued receipt under the original deadline and reports the actual failed ordering predicate. In 21 exact Ellie-on-human paired starts, 16 matched both constructor origins. Human melee root error was 0.423 m median and 3.984 m p90 over 4,474 draws. Native starts after relocation and follower placement need paired confirmation.
 
 With StatusReport=0, a pair end or normal process exit writes the terminal journals under the launch PID and creation time. The canonical status filename refers to the same payload on NTFS. The normal-exit path allows up to ten seconds for the worker to finish. Paired gameplay verification is open.

@@ -106,6 +106,18 @@ inline void Run(){
         f.Throw(item,f.stranger.Address());
         Check(!gc::copies.OwnsProjectile(room,host,f.projectile.handle,f.now,item),"a different owner revokes the host projectile identity");
     }
+    // The event writer used a different item word. Only the journal may
+    // correlate it with the most recent stock allocation, including its owner.
+    f.contact.Put(8,f.projectile.handle);f.contact.Put(0x20,std::uint64_t{0});f.contact.Put(0x40,15.f);
+    const auto diagnostic=gc::ObserveThrownContact(reinterpret_cast<std::uintptr_t>(f.contact.data.data()),f.actors.actors[0].Address());
+    Check(diagnostic.evidence.item==bottle&&!diagnostic.key&&!diagnostic.evidence.physical,"untracked replacement records the new owner without authority");
+    gc::FinishThrownContact(diagnostic);
+    auto recycled=f.projectile.handle;++recycled.generation;f.contact.Put(8,recycled);
+    const auto unrelated=gc::ObserveThrownContact(reinterpret_cast<std::uintptr_t>(f.contact.data.data()),f.actors.actors[0].Address());
+    Check(!unrelated.evidence.outcome,"another projectile generation cannot supply diagnostic provenance");
+    const auto trace=standalone::thrown_impact_trace::Json();
+    Check(trace.find("factory tracked")!=trace.npos&&trace.find("factory untracked")!=trace.npos&&
+          trace.find("\"host\":1")!=trace.npos,"host and guest factory provenance is reported");
     std::cout<<"PASS r77 guest brick and bottle contacts, original response, protected health, item and source ownership\n";
 }
 }
