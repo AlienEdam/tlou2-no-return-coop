@@ -230,6 +230,8 @@ inline std::atomic<HANDLE> playerPublished{};
 // at once (no EnemyReplayHz cap); the Join loop's idle wait wakes on enemyPublished, and a short timer batches the copies that
 // publish in the same frame into one datagram of each kind.
 inline std::atomic<bool> enemySendEveryList{};
+// Per-slot observations are monotonic. Bind them to a life using the sender's poll and epoch.
+inline std::array<std::atomic<std::uint64_t>,Slots> originalJobs{},originalDecision{};
 inline std::atomic<HANDLE> enemyPublished{};
 // r66: while the Join scripts the other player's character (NoReturnJoinPeerScriptedUntil: a hideout clip, an action beat or a
 // grab played natively on it), its own CreateAnimCmds plays that clip. r60-r65 treated the owner clock NoReturnOnline withholds

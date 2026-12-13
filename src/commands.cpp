@@ -1,4 +1,5 @@
 #include "commands.hpp"
+#include "enemy_command_trace.hpp"
 #include "partner_clip_details.hpp"
 #include <iomanip>
 #include "host_motion.hpp"
@@ -168,6 +169,7 @@ struct Current{
     Actor body{};Phase phase{};Participant player{};std::uint64_t sampled{};
     unsigned postedIndex{Count};
     std::uint64_t epoch{},completed{},releasedAt{};
+    std::uint64_t traceAt{};bool traceBlocked{};
     std::uint32_t previousBank{},lastForward{},lastReverse{},lastRootUs{};
     std::int64_t lastRootTime{};
     r97_roots::Clock previousPairClock{};
@@ -699,14 +701,29 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase){
     }
     ServiceWaiting(scope,now,phase);
 }
-bool Take(unsigned i,std::uint64_t scope,std::uint64_t nowUs,Record& r,const Phase* current){
-    if(i>=Count)return false;const auto& row=rows[i];const auto& actor=row.body;
-    if(!row.Publishes()||!actor.actor||actor.key.scope!=scope)return false;
-    if(!row.phase.key.episode&&actor.waitForPeer)return false;
+bool Take(unsigned i,std::uint64_t scope,std::uint64_t nowUs,Record& r,const Phase* current,const enemy_death::Room* transportRoom){
+    if(i>=Count)return false;auto& row=rows[i];const auto& actor=row.body;
+    if(!actor.actor||actor.key.scope!=scope)return false;
+    using Gate=enemy_command_trace::Gate;
+    const auto snapshot=[&](Gate gate){
+        const auto& room=transportRoom?*transportRoom:actor.room;
+        enemy_command_trace::journal.Record({room.hostBoot,room.guestBoot,room.run,room.encounter,
+                actor.key.spawner,actor.key.occurrence,enemy_command_trace::Stage::Poll,nowUs,0,0,0,row.epoch,
+                nr_replay::bank[i].gen.load(std::memory_order_acquire),nr_replay::tx[i].gen,gate,
+                nr_replay::originalJobs[i].load(std::memory_order_relaxed),nr_replay::originalDecision[i].load(std::memory_order_relaxed)});
+    };
+    const auto blocked=[&](Gate gate){
+        if(row.host&&!actor.human&&(!row.traceAt||nowUs-row.traceAt>=33000)){
+            snapshot(gate);row.traceAt=nowUs;row.traceBlocked=true;
+        }
+        return false;
+    };
+    if(!row.Publishes())return blocked(Gate::Ownership);
+    if(!row.phase.key.episode&&actor.waitForPeer)return blocked(Gate::PairPending);
     if(current){
         const auto floor=row.host&&current->key.episode?(std::max)(row.completed,ClosedThrough(scope)):row.completed;
         const bool active=current->key.episode>floor&&current->Matches(actor,row.host)&&current->player&&current->player==row.player;
-        if((active?*current:Phase{})!=row.phase)return false;
+        if((active?*current:Phase{})!=row.phase)return blocked(Gate::PhaseChanged);
     }
     RootSample root{};
     if(row.phase.key.episode){
@@ -715,15 +732,18 @@ bool Take(unsigned i,std::uint64_t scope,std::uint64_t nowUs,Record& r,const Pha
         if(root.phase!=row.phase||!root.at||now<root.at||now-root.at>150)return false;
     }
     const auto generation=nr_replay::bank[i].gen.load(std::memory_order_acquire);
-    if((generation&1u)||generation==row.previousBank)return false;
-    if(!nr_replay::NextPayload(i,actor.key.spawner,actor.key.occurrence,nowUs,r.payload,r.sequence,r.captureUs,actor.human?row.epoch:0,row.epoch,actor.ordinaryTwin&&!row.phase.key.episode))return false;
+    if(generation&1u)return blocked(Gate::BankWriting);
+    if(generation==row.previousBank)return blocked(Gate::NoPublication);
+    const auto consumed=nr_replay::tx[i].gen;
+    if(!nr_replay::NextPayload(i,actor.key.spawner,actor.key.occurrence,nowUs,r.payload,r.sequence,r.captureUs,actor.human?row.epoch:0,row.epoch,actor.ordinaryTwin&&!row.phase.key.episode))
+        return blocked(generation==consumed?Gate::NoPublication:Gate::Payload);
     constexpr std::size_t maxPayload=1100;
     if(r.payload.size()>maxPayload&&r.payload.front()==nr_replay::human::Frame){
         auto result=codec.Pack(r.payload,nr_player_replay::MaxPlayerPayload);
         if(!result.empty()&&result.size()<=maxPayload){r.payload.swap(result);++packed;}
         else{r.payload.assign(1,nr_replay::human::Native);nr_replay::tx[i].sinceChange=0;++nr_replay::humanNativeSent;}
     }
-    if(r.payload.empty()||r.payload.size()>maxPayload){++oversize;return false;}
+    if(r.payload.empty()||r.payload.size()>maxPayload){++oversize;return blocked(Gate::Oversize);}
     if(row.phase.key.episode&&!CloseTimestamps(r.captureUs,root.capturedUs))return false;
     if(root.relative&&!pair_alignment::NearFrame(r.captureUs,root.capturedUs))return false;
     r.spawner=actor.key.spawner;r.ordinal=actor.key.occurrence;r.completed=row.completed;
@@ -731,6 +751,8 @@ bool Take(unsigned i,std::uint64_t scope,std::uint64_t nowUs,Record& r,const Pha
     r.rootUs=root.capturedUs;r.root=root.pose;r.playerRelative=root.relative;
     if(++wireSequence==0)++wireSequence;
     r.sequence=wireSequence;
+    if(row.host&&!actor.human&&(row.traceBlocked||!row.traceAt))snapshot(Gate::Ready);
+    row.traceAt=nowUs;row.traceBlocked=false;
     if(actor.human&&actor.ordinaryTwin&&!r.episode&&standalone::human_layers::active.load())
         standalone::human_layers::MarkSource({actor.actor,scope,actor.generation,r.sequence,r.captureUs});
     return true;

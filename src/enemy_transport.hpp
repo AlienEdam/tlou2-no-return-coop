@@ -6,6 +6,7 @@
 #include "wave_spawns.hpp"
 #include "roots.hpp"
 #include "command_wire.hpp"
+#include "enemy_command_trace.hpp"
 #include "look.hpp"
 #include "melee.hpp"
 #include "players.hpp"
@@ -227,6 +228,9 @@ inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,
             return true;
         }
         if(command_wire::Marker(bytes))return command_wire::Read(bytes,link,now,verify,[&](const auto& r){
+            if(!r.episode)enemy_command_trace::journal.Record({link.hostBoot,link.joinBoot,link.run,link.encounter,
+                r.spawner,r.ordinal,enemy_command_trace::Stage::Received,enemy_animation::Micros(),r.sequence,
+                r.captureUs,static_cast<unsigned>(bytes.size())});
             return r97_commands::ReceiveAuthenticated(scope,r,r97_commands::Visual(link.host,scope,now),now)!=r97_commands::Arrival::Refused;
         },[&](const auto& invalid){r97_commands::ReceiveAuthenticated(scope,invalid,{},now);});
         if(enemy_segments::Marker(bytes))return enemy_segments::Receive(bytes,link,scope,now,verify);
@@ -356,8 +360,15 @@ template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
         if(live.Fresh(now)){
             static r97_commands::Record record;const auto us=enemy_animation::Micros();
             const auto phase=r97_commands::Visual(live.host,version,GetTickCount64());
-            for(unsigned i=0;i<enemy_animation::Slots;++i)if(r97_commands::Take(i,version,us,record,&phase))
-                if(command_wire::Emit(record,live,sign,transmit))r97_commands::Sent(record);
+            const enemy_death::Room room{live.hostBoot,live.joinBoot,live.run,live.encounter};
+            for(unsigned i=0;i<enemy_animation::Slots;++i)if(r97_commands::Take(i,version,us,record,&phase,&room)){
+                const bool sent=command_wire::Emit(record,live,sign,transmit);
+                if(!record.episode)enemy_command_trace::journal.Record({live.hostBoot,live.joinBoot,live.run,live.encounter,
+                    record.spawner,record.ordinal,sent?enemy_command_trace::Stage::Sent:enemy_command_trace::Stage::SendFailed,
+                    enemy_animation::Micros(),record.sequence,record.captureUs,static_cast<unsigned>(
+                        record.payload.size()+command_wire::Header+command_wire::MacBytes)});
+                if(sent)r97_commands::Sent(record);
+            }
         }
     }
     if((sentAt&&now>=sentAt&&now-sentAt<100)||serial>UINT64_MAX-162)return;
