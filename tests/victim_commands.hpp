@@ -27,7 +27,7 @@ inline void RenderAndRestore(){
     auto stock=enemy_fixture::MovingInfected(false);Infected::Write(npc.body.data(),&stock);
     auto matrix=math::MatrixFrom({stock.position,stock.rotation});matrix[13]+=.4f;
     Infected::Put(npc.instance,0x40,matrix);const auto original=matrix;
-    const a::Map map{Infected::Address(npc.body),111,54,101,100,11,0,987};
+    const a::Map map{Infected::Address(npc.body),111,54,101,100,11,0,987,Infected::Address(npc.handle)};
     std::array<a::Map,a::Slots> mapped{};mapped[0]=map;a::MapActors(mapped,1,true);a::activeScope=map.scope;a::active=true;
     auto& slot=a::slots[0];
     const rt::Pose remote{{31,5,13,1},{0,1,0,0}};

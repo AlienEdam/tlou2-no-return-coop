@@ -22,7 +22,7 @@ struct Body: InfectedActor {
     std::array<std::uint64_t,3> modelsMask{},worldsMask{};
     anim::Map map{};
     Body(bool guest):InfectedActor(guest){
-        map={Address(body),guest?987ull:111ull,Look,Key.spawner,Scope,generation,Key.occurrence,guest?111ull:987ull};
+        map={Address(body),guest?987ull:111ull,Look,Key.spawner,Scope,generation,Key.occurrence,guest?111ull:987ull,Address(handle)};
         Put(body,0,anim::game+0x2b9e658);Put(body,0x180,Look);Put(body,0x1b8,Address(control));Put(body,0x1c0,Address(skin));
         Put(skin,0x28,Address(resource));Put(skin,0xd8,Address(tree));Put(skin,0x138,Address(labels));
         Put(skin,0xe0,Address(core));Put(skin,0xe8,Address(physical));Put(skin,0xf0,Address(derived));

@@ -34,7 +34,7 @@ struct InfectedActor {
     template<class Buffer> static std::uintptr_t Address(Buffer& buffer){return reinterpret_cast<std::uintptr_t>(buffer.data());}
     explicit InfectedActor(bool guest):generation(guest?17u:11u){
         const auto id=guest?987ULL:111ULL,look=guest?71ULL:54ULL;
-        handle[1]=Address(body);index[0]=Address(behavior);behaviors[1]=Address(index);
+        handle[1]=Address(body);Put(body,0x80,Address(handle));index[0]=Address(behavior);behaviors[1]=Address(index);
         Put(body,0,anim::game+0x2b9c020);Put(body,0x94,generation);Put(body,0xc0,id);Put(body,0x180,look);
         Put(body,0x1c0,Address(instance));Put(body,0x3008,Address(behaviors));Put(body,0x3038,Address(perception));
         Put(body,0x31a0,Address(instance));body[0x4560]=4;perception[0x38]=1;behavior[0x84]=5;

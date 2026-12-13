@@ -80,7 +80,7 @@ template<class Exercise> inline void GuestDraw(Exercise exercise){
     r.behaviors.Set(8,r.behaviorArray.Addr());r.behaviorArray.Set(0,r.behavior.Addr());r.behavior.Set(0x84,std::uint8_t{5});
     r.perception.Set(0x38,std::uint8_t{1});enemy.Set(0x4560,std::uint8_t{4});enemy.Set(0x3008,r.behaviors.Addr());
     enemy.Set(0x3038,r.perception.Addr());enemy.Set(0x31a0,r.movement.Addr());locals.Set(0,rt::Pose{});locals.Set(sizeof(rt::Pose),rt::Pose{});
-    enemy.Set(0,an::game+0x2b9e658);enemy.Set(0x94,generation);enemy.Set(0xc0,guestId);
+    enemy.Set(0,an::game+0x2b9e658);enemy.Set(0x80,enemyHandle.Addr());enemy.Set(0x94,generation);enemy.Set(0xc0,guestId);
     enemy.Set(0x100,native);enemy.Set(0x180,look);enemy.Set(0x1c0,instance.Addr());enemyHandle.Set(8,enemy.Addr());
     player.Set(0x94,playerGeneration);player.Set(0xc0,playerId);player.Set(0x100,defender);playerHandle.Set(8,player.Addr());
     std::array<mem::Handle,2> seats{{{playerHandle.Addr(),playerGeneration,0},{}}};
@@ -93,7 +93,7 @@ template<class Exercise> inline void GuestDraw(Exercise exercise){
     hier.Set(0x3c,0xa0u);hier.Set(0xb4,0x40u);hier.Set(0xe4,-1);hier.Set(0xf4,0);
     names.Set(0,std::uint64_t{0x51});names.Set(16,std::uint64_t{0x62});worldMask.Set(0,std::uint64_t{3});
     job.Set(0x1b8,enemyHandle.Addr());job.Set(0x1c0,generation);
-    const an::Map map{enemy.Addr(),guestId,look,spawn,scope,generation,0,hostId};
+    const an::Map map{enemy.Addr(),guestId,look,spawn,scope,generation,0,hostId,enemyHandle.Addr()};
     std::array<an::Map,an::Slots> maps{};maps[0]=map;
     an::MapActors(maps,1,false);an::activeScope=scope;an::active=true;an::nativeCommands=true;
     const auto oldWriter=en::writeNativeRoot;en::writeNativeRoot=&WriteLocator;

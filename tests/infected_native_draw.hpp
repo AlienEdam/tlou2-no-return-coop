@@ -43,7 +43,7 @@ inline void RunCase(unsigned seat,bool finisher){
     const auto nativeAction=f.proof.action;
     pd::Move move{};move.episode=77;move.name=name;move.witnessedPair=true;move.hostId=peer;move.guestId=id;
     move.spawner=pair.enemy.spawner;move.ordinal=pair.enemy.occurrence;
-    const ea::Map map{body,id,91,pair.enemy.spawner,scope,enemyGeneration,pair.enemy.occurrence,peer};
+    const ea::Map map{body,id,91,pair.enemy.spawner,scope,enemyGeneration,pair.enemy.occurrence,peer,f.enemyHandle.slot};
     const standalone::r97_roots::Key key{scope,map.spawner,map.occurrence};
     const auto check=[&]{return draw::Owns(key,body,id,peer,enemyGeneration,false);};
     auto wrong=move;wrong.guestId++;
