@@ -55,6 +55,12 @@ inline bool WaitingForLevel(const Presence& local,const Presence& peer,std::uint
     // explicitly confirmed this departure before the engine began streaming.
     return pendingStart&&local.readyStart==pendingStart&&peer.readyStart==pendingStart;
 }
+// Gameplay still uses Fresh() while the control session waits for recovery.
+inline std::uint64_t DisconnectTimeout(bool joined,const Presence& local,const Presence& peer,std::uint32_t pendingStart){
+    if(joined&&(WaitingForLevel(local,peer,pendingStart)||
+       (local.scene==Scene::Encounter&&peer.scene==Scene::Encounter)))return 90000;
+    return PeerTimeoutMs;
+}
 inline void Put(std::uint8_t* out,std::uint64_t value,unsigned bytes) {for(unsigned i=0;i<bytes;++i)out[i]=static_cast<std::uint8_t>(value>>(8*i));}
 inline std::uint64_t Get(const std::uint8_t* in,unsigned bytes) {std::uint64_t v=0;for(unsigned i=0;i<bytes;++i)v|=static_cast<std::uint64_t>(in[i])<<(8*i);return v;}
 // A nonce-scoped availability hint. This never creates keys, pairs a session or

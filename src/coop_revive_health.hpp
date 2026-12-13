@@ -67,7 +67,7 @@ inline std::mutex pairMutex;
 inline Pair bound;
 inline std::atomic<Ptr> ownerComponent{},partnerComponent{},ownerBody{},partnerBody{};
 inline std::atomic<U> releaseClaim{},releaseAt{},acknowledgedKill{},confirmedKill{},secondaryReleases{},restores{},terminalCalls{},lethalDebits{},lethalSets{},actorDies{},replicaHolds{},downedHitsIgnored{},lateFloors{};
-inline std::atomic<bool> installed{};
+inline std::atomic<bool> installed{},watchPatientComponent{};
 inline SetFn stockSet{};
 inline DeliverFn stockDelivery{};
 inline DeadFn stockDead{};
@@ -93,7 +93,7 @@ inline void Publish(const Pair& next){
     ownerComponent.store(next.physical.component);partnerComponent.store(next.partner.component);
     ownerBody.store(next.physical.body);partnerBody.store(next.partner.body);
 }
-inline void Reset(){Publish({});}
+inline void Reset(){watchPatientComponent=false;Publish({});}
 inline Ptr Physical(){
     using Fn=Ptr(__fastcall*)();
     __try{return reinterpret_cast<Fn>(mem::game+PhysicalGetter.rva)();}
@@ -143,6 +143,7 @@ inline const char* BindRefusal(U now){
     const auto version=enemies::scopeVersion.load();const auto link=enemies::CurrentLink();
     const auto view=coop_revive::channel.Inspect(now);
     const auto old=Snapshot();
+    watchPatientComponent=view.ProtectsFromHits(old.binding,true);
     const bool patient=old.binding&&view.binding&&(view.localDown||view.terminal);
     const auto unavailable=[&](const char* why){if(!patient)Reset();return why;};
     if(!patient&&(!native_join::shared.actorAllowed||!link.run||!link.encounter))return unavailable("actor link unavailable");
@@ -171,7 +172,9 @@ inline const char* BindRefusal(U now){
         if(!owner.body)return unavailable("patient physical seat unreadable");
         if(old.physical.actor.id!=owner.actor.id)return unavailable("patient actor changed");
         if(old.physical.actor.handle!=owner.actor.handle)return unavailable("patient actor handle changed");
-        if(old.physical.component!=owner.component)return unavailable("patient health component changed");
+        if(old.physical.component!=owner.component&&
+           !SameInjuredOwner(view,old.binding,old.physical,owner,old.place,place))
+            return unavailable("patient health component changed");
         if(!old.place.Matches(place,false)){
             if(old.place.task!=place.task)return unavailable("patient card task changed");
             if(old.place.definition!=place.definition)return unavailable("patient card definition changed");
@@ -230,17 +233,32 @@ struct Target {
     bool owner{};
     const Seat& Body()const{return owner?pair.physical:pair.partner;}
 };
+// A stock hit can arrive on the replacement component before the next VM sample.
+inline bool PossibleComponent(Ptr component){
+    if(!component)return false;
+    if(component==ownerComponent.load()||component==partnerComponent.load())return true;
+    if(!watchPatientComponent.load(std::memory_order_relaxed))return false;
+    const auto body=mem::Player(0);Ptr current{};
+    return body&&mem::Read(body+0x610,current)&&current==component;
+}
 inline bool Resolve(Ptr component,U now,Target& target){
-    if(!component||(component!=ownerComponent.load()&&component!=partnerComponent.load()))return false;
+    if(!PossibleComponent(component))return false;
     const auto view=coop_revive::channel.Inspect(now);
-    target.pair=Snapshot(view);target.owner=component==target.pair.physical.component;
+    target.pair=Snapshot(view);
+    if(component!=target.pair.physical.component&&component!=target.pair.partner.component){
+        const auto owner=ReadSeat(0);
+        if(owner.component!=component||
+           !SameInjuredOwner(view,target.pair.binding,target.pair.physical,owner,target.pair.place,CurrentCard()))return false;
+        target.pair.physical=owner;
+    }
+    target.owner=component==target.pair.physical.component;
     return target.Body().component==component&&target.pair.binding&&view.binding==target.pair.binding&&
         !view.terminal&&(view.armed||view.localDown||view.remoteDown||view.negotiated)&&Current(target.pair,target.Body(),target.owner);
 }
 inline bool Hold(const Target& target,U now){
     if(!Current(target.pair,target.Body(),target.owner)||
        !ClaimDown(coop_revive::channel,now,target.pair.binding,target.owner))return false;
-    if(!target.owner)++replicaHolds;
+    if(target.owner)watchPatientComponent=true;else ++replicaHolds;
     return true;
 }
 inline std::atomic<bool> downedNoTarget{true};
@@ -248,11 +266,17 @@ inline std::atomic<U> nativePatientContacts{},signedPatientContacts{},patientRes
 // Consult the injury directly: a lethal contact can precede the VM's next sight sample.
 inline bool PatientContactTarget(Ptr body,U now){
     if(!downedNoTarget.load(std::memory_order_relaxed)||!body)return false;
-    const bool owner=body==ownerBody.load();
+    const bool owner=body==ownerBody.load()||
+        (watchPatientComponent.load(std::memory_order_relaxed)&&body==mem::Player(0));
     if(!owner&&body!=partnerBody.load())return false;
     const auto view=coop_revive::channel.Inspect(now);
     if(!view.ProtectsFromHits(view.binding,owner))return false;
-    const auto pair=Snapshot(view);
+    auto pair=Snapshot(view);
+    if(owner&&!SeatCurrent(pair.physical,true)){
+        const auto replacement=ReadSeat(0);
+        if(!SameInjuredOwner(view,pair.binding,pair.physical,replacement,pair.place,CurrentCard()))return false;
+        pair.physical=replacement;
+    }
     const auto& seat=owner?pair.physical:pair.partner;
     return view.ProtectsFromHits(pair.binding,owner)&&seat.body==body&&Current(pair,seat,owner);
 }
@@ -373,7 +397,7 @@ template<class Stock> void Debit(void* component,float amount,std::uint8_t a,std
                                  PredictFn stockPredict,Stock next){
     const auto h=reinterpret_cast<Ptr>(component);const auto incoming=GetLastError();
     ForgetUnrelatedDamage(h);
-    if(!(amount>0.f)||!std::isfinite(amount)||(h!=ownerComponent.load()&&h!=partnerComponent.load())){next();return;}
+    if(!(amount>0.f)||!std::isfinite(amount)||!PossibleComponent(h)){next();return;}
     const auto now=GetTickCount64();Target target{};Health before{};
     if(SpectatorVitals(h,now,before)){SetLastError(incoming);return;}
     if(!Resolve(h,now,target)){SetLastError(incoming);next();return;}

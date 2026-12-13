@@ -487,6 +487,7 @@ inline void __fastcall HealthHook(void* component,float amount,std::uint8_t a,st
     mt::Call edge(mt::Health,mt::Word(component),mt::Bits(amount),mt::Pack(a,b),mt::Pack(c,d),_ReturnAddress(),-1);
     auto* caller=_ReturnAddress();
     const NativeZeroWriter writer(component,caller,"health debit");
+    if(auto* hit=physicalBlow.Get())hit->observation.HealthRequest(reinterpret_cast<std::uintptr_t>(component),amount);
     coop_revive_health::Debit(component,amount,a,b,c,d,originalPredict,[&]{HealthHookImplementation(component,amount,a,b,c,d,caller);});
 }
 inline std::uint8_t PredictHookImplementation(void* component,float amount,std::uint8_t a,std::uint8_t b,std::uint8_t c){
@@ -538,6 +539,7 @@ inline void __fastcall SetHook(void* component,int amount){
     mt::Call edge(mt::SetHealth,mt::Word(component),static_cast<mt::U>(amount),0,0,_ReturnAddress(),-1);
     const auto saved=GetLastError();
     const NativeZeroWriter writer(component,_ReturnAddress(),"health set");
+    if(auto* hit=physicalBlow.Get())hit->observation.HealthSet(reinterpret_cast<std::uintptr_t>(component),amount);
     const bool managed=coop_revive_health::Set(component,amount,GetTickCount64());SetLastError(saved);
     if(managed){originalSet(component,amount);return;}
     SetHookImplementation(component,amount);

@@ -1041,6 +1041,7 @@ void TestInfectedClipBanks();
 #include "rescue_pair.hpp"
 #include "revive_routes.hpp"
 #include "revive_health.hpp"
+#include "encounter_stability.hpp"
 #include "revive_play.hpp"
 #include "revive_marker.hpp"
 #include "patient_hits.hpp"
@@ -1210,6 +1211,11 @@ int main(int argc,char** argv){
         }
         if(argc==2&&std::string_view(argv[1])=="terminal-results-checks"){
             r256_death_tests::Run();HudAndPartnerTravel();return 0;
+        }
+        if(argc==2&&std::string_view(argv[1])=="encounter-stability"){
+            nr_enemy::Signer signer(encounter_join::Digest{});
+            r249_revive_health_tests::Run([&](auto bytes){return signer.Mac(bytes);});
+            encounter_stability_tests::Run();return 0;
         }
         if(argc==2&&std::string_view(argv[1])=="revive-retry-checks"){
             nr_enemy::Signer signer(encounter_join::Digest{});
@@ -1669,6 +1675,7 @@ int main(int argc,char** argv){
     r257_upgrades::Run();
     r251_revive_marker_tests::Run([&](auto bytes){return pingTestSigner.Mac(bytes);});
     r249_revive_health_tests::Run([&](auto payload){return pingTestSigner.Mac(payload);});
+    encounter_stability_tests::Run();
     std::puts("PASS r249 native lethal accounting, owner and replica scope, restore and real wipe release");
     r249_revive_transport_tests::Run([&](auto payload){return pingTestSigner.Mac(payload);});
     std::puts("PASS r249 signed rescue, repeated downs, interrupted holds, disconnection and team outcomes");

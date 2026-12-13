@@ -165,6 +165,15 @@ struct DispatchEvidence {
     Key key{};Blow blow{};std::uintptr_t event{},body{};std::uint64_t tick{};
     unsigned selectors{},suppressed{};bool zero{},returned{};
     bool physical{};unsigned injuryApplications{},changedRegions{};float hpBefore{-1},hpAfter{-1};bool writerZero{};
+    unsigned debitCalls{},setCalls{};float maxDebit{};int lastSet{};
+    void HealthRequest(std::uintptr_t component,float debit){
+        if(physical&&component&&component==key.victim.component&&std::isfinite(debit)){
+            ++debitCalls;if(debit>maxDebit)maxDebit=debit;
+        }
+    }
+    void HealthSet(std::uintptr_t component,int value){
+        if(physical&&component&&component==key.victim.component){++setCalls;lastSet=value;}
+    }
 };
 inline enemy_wound_fiber::Slot<DispatchEvidence> dispatch;
 inline std::array<DispatchEvidence,128> dispatched{};
@@ -191,6 +200,8 @@ inline std::string DispatchJson(){
            <<",\"generation\":"<<k.victim.generation<<",\"cause\":"<<unsigned(d.blow.cause)<<",\"detail\":"<<unsigned(d.blow.detail)
            <<",\"weapon\":"<<d.blow.weapon<<",\"joint\":"<<d.blow.joint<<",\"selectorCalls\":"<<d.selectors
            <<",\"physical\":"<<d.physical<<",\"stockInjuryCalls\":"<<d.injuryApplications<<",\"changedRegions\":"<<d.changedRegions
+           <<",\"debitCalls\":"<<d.debitCalls<<",\"maxDebit\":"<<d.maxDebit
+           <<",\"setCalls\":"<<d.setCalls<<",\"lastSet\":"<<d.lastSet
            <<",\"hpBefore\":"<<d.hpBefore<<",\"hpAfter\":"<<d.hpAfter<<",\"suppressedSelectors\":"<<d.suppressed<<",\"returned\":"<<d.returned<<",\"zeroHp\":"<<d.zero<<'}';
     }
     out<<"]}";return out.str();

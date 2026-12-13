@@ -44,6 +44,18 @@ template<class Sign> void Disconnect(const Sign& sign,bool host){
     p.Run(300);
     Check(victim.See(p.at).localEpisode==episode&&partner.See(p.at).remoteDown,"the same patient episode reaches the live peer");
     const hp::Card saved{0x1000,0x2000,32,443,7};
+    struct Seat {unsigned body,actor,component;};
+    const Seat original{1,2,3},replacement{1,2,4};
+    const auto down=victim.See(p.at);
+    Check(hp::SameInjuredOwner(down,local,original,replacement,saved,saved),"same injured owner can change health component");
+    auto different=saved;++different.task;
+    Check(!hp::SameInjuredOwner(down,local,original,replacement,saved,different)&&
+          !hp::SameInjuredOwner(down,local+1,original,replacement,saved,saved)&&
+          hp::SameInjuredOwner(down,local,original,Seat{4,2,5},saved,saved)&&
+          !hp::SameInjuredOwner(down,local,original,Seat{1,4,3},saved,saved)&&
+          !hp::SameInjuredOwner(down,local,original,Seat{1,2,0},saved,saved),"replacement must belong to the same patient and card");
+    auto expired=down;expired.terminal=true;
+    Check(!hp::SameInjuredOwner(expired,local,original,replacement,saved,saved),"terminal patient cannot acquire a new component");
     const hp::Card afterFlowEnd{0x1000,0x2000,32,443,0};
     victim.channel.Disconnect(victim.Time(p.at));
     victim.matched=false;victim.room.link={};
