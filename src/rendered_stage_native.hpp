@@ -260,7 +260,7 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
             d.animation=infected_render::journal.Read({b.scope,row.key.spawner,row.key.occurrence},d.frame,b.id,s.peer,h.generation);
             const bool hostProgram=d.animation.terminalOutput&&d.animation.drawn.sequence&&
                 (d.animation.hostJobs||d.animation.heldJobs)&&!d.animation.stockJobs;
-            if(finisher_presentation::ownsDeath&&s.living&&d.visible&&d.rig&&
+            if(s.living&&d.visible&&d.rig&&
                (d.animation.coreWritten?d.animation.terminalCore:hostProgram)){
                 finisher_presentation::ledger.Presented(row.slot,{{room.hostBoot,room.guestBoot,room.run,room.encounter},
                     {row.key.spawner,row.key.occurrence,b.id,s.peer},row.key.book,h.generation},now,
@@ -668,7 +668,7 @@ inline void TraceWindowPost(unsigned role,Id actor,mem::Handle job,Id now){
         if(hash&&frame==render()&&valid()&&watch.Get(live)&&live.key.scope==v.key.scope&&
            live.key.ticket==v.key.ticket&&live.key.wire==v.key.wire&&live.clip==v.clip&&live.mask==v.mask&&live.observer){
             const auto& k=v.key;
-            if(role==1&&finisher_presentation::ownsDeath&&terminal_tracks::VictimClip(v.clip)&&
+            if(role==1&&terminal_tracks::VictimClip(v.clip)&&
                finisher_presentation::visibleVictim&&finisher_presentation::visibleVictim(actor)){
                 const auto link=enemies::channel.Raw();
                 const auto row=enemies::book.Local(v.id);

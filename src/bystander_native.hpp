@@ -277,7 +277,7 @@ inline LayerPhases SampleDisplayed(const clips::Script& game,const Stage& s,cons
 inline void RememberHostVictim(const nr_enemy::Link& link,Id scope,Id now,const Stage& s,
                                const Pair& pair,finisher_presentation::ShownBy writer){
     namespace fp=finisher_presentation;
-    if(link.host||!fp::ownsDeath||!link.Fresh(now)||s.victim!=1||!terminal_tracks::Matches(s.clips)||
+    if(link.host||!link.Fresh(now)||s.victim!=1||!terminal_tracks::Matches(s.clips)||
        scope!=enemies::scopeVersion.load()||!pair.defender.Matches(pair.defenderBody)||
        !fp::visibleVictim||!fp::visibleVictim(pair.defenderBody))return;
     const auto row=enemies::book.Local(pair.defender.id);

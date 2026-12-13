@@ -116,12 +116,12 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
             }
         }
     }
+    const bool incomingHostDeath=!initial.host&&ordinary&&infected&&row.peerKilled&&!row.peerAlive;
     const auto shownHostKill=[&](hits::BlowCause cause){
-        return fp::ledger.ForHostKill(row.slot,presentationKey,cause,
-            !initial.host&&ordinary&&infected&&fp::ownsDeath&&row.peerKilled&&!row.peerAlive);
+        return fp::ledger.ForHostKill(row.slot,presentationKey,cause,incomingHostDeath);
     };
     fp::Entry copied{};
-    if(fp::ownsDeath&&infected&&ordinary&&target.Same()){
+    if((incomingHostDeath||fp::ownsDeath)&&infected&&ordinary&&target.Same()){
         hits::Blow contact{};std::uint64_t contactSerial{};
         {
             std::lock_guard guard(lethal_contacts::lock);
@@ -136,7 +136,7 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
         }
         fp::ledger.Track(presentationKey,contactSerial,0,contact.cause,GetTickCount64());
         if(fp::Melee(contact.cause)){
-            copied=fp::ledger.ForDeath(presentationKey,0,contact.cause);
+            if(fp::ownsDeath)copied=fp::ledger.ForDeath(presentationKey,0,contact.cause);
             if(copied.wire||shownHostKill(contact.cause)!=fp::ShownBy::None){
                 fp::ledger.Track(presentationKey,contactSerial,copied.wire,contact.cause,GetTickCount64());
                 float hp=-1;std::uintptr_t component{};
@@ -243,7 +243,7 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
                     if(check(clips,seat)){
                         const auto phase=bystander::clips::Script{base,context}.CurrentPhase(subject.id,clips[1]);
                         if(!check(again,confirmedSeat)||clips!=again||seat!=confirmedSeat)return {};
-                        if(!initial.host&&fp::ownsDeath&&seat==2&&phase&&bound()&&fp::visibleVictim&&fp::visibleVictim(subjectBody)){
+                        if(incomingHostDeath&&seat==2&&phase&&bound()&&fp::visibleVictim&&fp::visibleVictim(subjectBody)){
                             tw_movement::Locator drawn{};
                             if(animation::TraceSkeleton(subjectBody,drawn)&&bound())
                                 fp::ledger.Presented(row.slot,presentationKey,GetTickCount64(),fp::ShownBy::SignedRole);
@@ -391,7 +391,7 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
         },[&]{
             // A final rendered pose can arrive between the script checks and the claim.
             const auto claim=[&]{return lethal_contacts::Claim(row.slot,blowKey);};
-            if(initial.host||!infected||!fp::ownsDeath||!row.peerKilled||row.peerAlive||!fp::Melee(blow.cause))return claim();
+            if(!incomingHostDeath||!fp::Melee(blow.cause))return claim();
             if(fp::ledger.ClaimUnshown(row.slot,presentationKey,claim))return true;
             observationChanged=true;return false;
         },blowKey);
@@ -399,7 +399,7 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
         return issued;
     },current);
     result.recheckBeforeDamage=infected&&!result.issued&&(result.recheckBeforeDamage||observationChanged);
-    if(result.issued&&fp::ownsDeath&&ordinary&&infected)fp::ledger.Track(presentationKey,0,copied.wire,blow.cause,GetTickCount64(),true);
+    if(result.issued&&(incomingHostDeath||fp::ownsDeath)&&ordinary&&infected)fp::ledger.Track(presentationKey,0,copied.wire,blow.cause,GetTickCount64(),true);
     if(result.issued&&copied.wire)fp::ledger.Issued(copied.key,copied.wire);
     result.damage=damage;
     if(melee_trace::memory.load()&&(result.issued||result.released.instance))
