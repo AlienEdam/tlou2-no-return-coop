@@ -197,7 +197,14 @@ uintptr_t StreamedBody(uintptr_t actor,uintptr_t ac,uintptr_t skeleton,uint64_t 
     };
     if(!bound())return 0;
     const auto first=stream::Extend(parent.id,"-chunk-0");
-    const auto art=TwLookupExact(source,first);
+    auto art=TwLookupExact(source,first);
+    if(!San(art)){
+        // The numbered stream needs chunk zero's authored name. Its descriptor
+        // can already be resident on the drawn partner's animation layer.
+        standalone::partner_clips::Search search{};
+        const char* reason{};
+        art=PartnerBody(actor,ac,skeleton,first,source,reason,search);
+    }
     if(!San(art)||Rd<uint64_t>(art+0x18)!=first||Rd<unsigned>(art+0x50)!=source){
         auto& monitor=standalone::partner_packages::monitor;
         monitor.LookupResult(monitor.Token(actor,generation),first,source,Rd<unsigned>(skeleton+SKEL_SKELID),

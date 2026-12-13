@@ -1,5 +1,7 @@
 #pragma once
 #include "tw_player_animation.hpp"
+#include "../src/partner_body_stream.hpp"
+#include "../src/third_party/twelve_weeks_anim/net-common.hpp"
 #include "../src/partner_backpack_clips.hpp"
 #include <thread>
 #include "../src/lib/method6/enemy/player_assets.hpp"
@@ -104,6 +106,32 @@ inline void Run(){
         Require(gaps.load()==before+1,"legacy missingClip gap without prior body");
         pc::resolve=true;before=gaps.load();
         Require(draw(target,space)==Address(art)&&gaps.load()==before,"actor lookup removes the legacy missingClip gap");
+        // Stock can resolve chunk zero on a partner layer while the global
+        // table still lacks it. The numbered child then needs the stream.
+        {
+            constexpr char firstName[]="ellie-knife-stun-kill-vs-inf-head-stab--ellie-chunk-0";
+            constexpr uint64_t child=0xd116939d56da81ebULL;
+            constexpr unsigned author=0xaa644c88;
+            std::array<uint8_t,256> firstArt{};
+            constexpr size_t nameOffset=128;
+            std::memcpy(firstArt.data()+nameOffset,firstName,sizeof(firstName));
+            Put(Address(firstArt),static_cast<int64_t>(nameOffset));
+            Put(Address(firstArt)+0x18,standalone::body_stream::archive::StringId(firstName));
+            Put(Address(firstArt)+0x50,author);
+            Put(Address(firstArt)+0x38,Address(data));
+            Put(Address(data),0x41430102u);
+            layer.asset=Address(firstArt);
+            bool identified=false;
+            auto request=[&]{
+                return tw_anim_host::StreamedBody(Address(puppet->object),Address(puppet->control),
+                    Address(puppet->skeleton),child,author,identified);
+            };
+            Put(Address(data)+4,source+1);
+            Require(!request()&&!identified,"numbered stream refuses an incompatible partner layer");
+            Put(Address(data)+4,source);
+            Require(!request()&&identified,"resident partner layer identifies the pending numbered stream");
+            layer.asset=Address(art);
+        }
         pc::resolve=false;
         const auto seed=draw(clipName,source);
         Require(draw(target,space)==seed,"baseline misses actor layer and holds preceding body");
