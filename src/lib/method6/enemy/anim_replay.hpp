@@ -509,7 +509,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     if((ticket.gate&&!admission)||(guardedTwin&&(!receiver.Live(copyAddress,binding)||receiver.input.load()==RigInput::Different))){
         Note(slot,false);return 0;
     }
-    const auto nativeMelee=[&]{return twin&&(!epoch||standalone::host_timing::humanAllStates.load())&&replaceNative&&NativeMeleeJob(slot,copyAddress,binding,nowMs);};
+    const auto nativeMelee=[&]{return twin&&replaceNative&&NativeMeleeJob(slot,copyAddress,binding,nowMs);};
     if(nativeMelee()){Note(slot,false);pf::Path(pf::Scripted);return 0;}
     const bool enemyHold=enemy&&replaceNative&&binding&&copyAddress&&(!epoch||humans.load(std::memory_order_relaxed));
     auto& cached=enemy?enemyLastGood[slot]:lastGood;

@@ -1,5 +1,7 @@
 # Status
 
+A verified brick or bottle reaction can retain the struck guest NPC's ordinary root and animation job while the local stock stun is active. Either receiver can adopt or play the thrower's evaluated wound and request its remaining native stun after the numbered zero-damage stock impact. The archived human brick hit reached the host, where no native stun request was issued. The host bottle reached the guest and received a timed request. Post-change native stun duration and visible parity on both seats await paired play.
+
 The r478 VPN recording shows repeated enemy pose clocks during uneven packet delivery. Ordinary infected root playback can retain up to 150 ms of authenticated samples when a severe transit spike is followed by another late packet. When stable ordinary infected motion runs out of samples, the root and animation target ease to a stop over 100 ms. Returning samples absorb the positional error over a 100 ms time constant. Two-PC appearance and the added delay await play.
 
 During a revive, hostiles can select the standing player from existing opponent awareness after the old attack releases. Paired guest enemies use the host sight record. The selector and the return to ordinary targeting on revive are covered offline. Movement during a two-PC revive still needs a gameplay check.

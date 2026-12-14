@@ -15,6 +15,7 @@
 #include <sstream>
 #include <winsock2.h>
 #include <windows.h>
+#include "thrown_stun_owner.hpp"
 #include "enemy_death_native.hpp"
 #include <algorithm>
 #include "runner_trace.hpp"
@@ -377,7 +378,11 @@ bool Install(std::uintptr_t game){
     if(!nr_census::Install(game,true))return false;
     nr_replay::nativeInfectedJob.store(+[](unsigned slot,std::uintptr_t actor,std::uint64_t binding){
         const auto& identity=visible[slot];
+        if(binding&&identity.epoch.load()==binding&&!identity.episode&&(identity.ordinaryVictim||identity.ordinaryHuman)&&
+           thrown_stun::guest.Holds({identity.scope,actor,identity.id,identity.generation},ordinary_transition::Frame())&&
+           identity.epoch.load()==binding&&!identity.episode)return true;
         if(identity.epoch.load()==binding&&identity.ordinaryHuman&&!identity.episode){
+            if(!host_timing::humanAllStates.load())return false;
             const auto owns=host_timing::nativeHumanJob.load(std::memory_order_acquire);
             return owns&&owns(actor,identity.id,identity.generation)&&identity.epoch.load()==binding;
         }

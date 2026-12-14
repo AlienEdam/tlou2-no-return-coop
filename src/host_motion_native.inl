@@ -249,6 +249,7 @@ inline Owner Inspect(const Body& b,const Map& m,std::uint64_t now,bool* ordinary
     if(native.reason==enemy_motion::RootAuthority::Participant)return protect("native participant");
     if(native.reason==enemy_motion::RootAuthority::Signed)return protect("native signed action");
     if(native.Unknown())return Owner::Unknown;
+    if(thrown_stun::guest.Holds({m.scope,m.actor,m.id,m.generation},OrdinaryFrame()))return Owner::Reaction;
     if(native.move&&r97_melee::RecordedInfectedReaction(native.move))return Owner::Reaction;
     Track t{};t.key=b.key;
     const auto stun=r15_awareness::channel.authority.ReadGuestState(route,m.scope,PuppetStunBinding(m,t),now);

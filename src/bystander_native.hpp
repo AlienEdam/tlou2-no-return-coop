@@ -1748,8 +1748,11 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
         lease.stunReceipt.requested=remaining;
         lease.nativeDeadline=stun::Start(body,ctl,remaining,lease.stunReceipt.result);
     });
-    // Stock already owns the host wound layer. Only reconcile its missing stun.
-    if(r.hostStockProjectile){
+    if(r.SignedImpact()&&bound()){
+        if(const auto observedStun=stun::Active(stun::Controller(body)))lease.stunReceipt.Observe(now,*observedStun);
+    }
+    // Bullets keep the host selection. Either receiver can adopt or play a signed thrown wound.
+    if(r.KeepHostProjectileLayer()){
         if(lease.nativeRequested||r.peer.endTick||r.superseded||r.local.endTick||
            (r.local.firstFrame&&r.local.nativeStun==2)||!bound()||
            (now>=r.peerAt&&now-r.peerAt>clicker_reaction::StunSearch::windowMs)){
@@ -1763,6 +1766,13 @@ inline clicker_reaction::Playback PresentWound(const clips::Script& game,const n
         []{return ordinary_transition::Frame();});
     play.nativeRequested=lease.nativeRequested;play.nativeDeadline=lease.nativeDeadline;
     play.nativeController=lease.nativeController;play.nativeFlags=lease.nativeFlags;play.stunReceipt=lease.stunReceipt;
+    if(!r.host&&r.SignedImpact()&&!r.superseded&&!r.peer.endTick&&r.peer.nativeStun==2&&
+       r.peer.window.Valid()&&now>=r.peerAt&&now-r.peerAt<r.peer.window.milliseconds&&
+       (play.state==clicker_reaction::Presentation::Stock||play.state==clicker_reaction::Presentation::Witness)&&bound()){
+        const auto view=enemies::book.TrialView(r.key.target.spawner,r.key.target.occurrence);
+        if(view.key.id==victim.id&&view.peerId==peerId)
+            thrown_stun::guest.Observe(view.slot,{scope,body,victim.id,victim.handle.generation},ordinary_transition::Frame());
+    }
     if(r.settledBullet){
         const auto view=enemies::book.TrialView(r.key.target.spawner,r.key.target.occurrence);
         using P=clicker_reaction::Presentation;
@@ -1859,6 +1869,13 @@ inline void Script(void* context,Id now,bool held){
                         if(!ShooterBound(r,actor)||!mem::Read(ctl+0x758,descriptor)||descriptor!=r.sample.descriptor)window={};
                     }
                 }
+            }
+            if(!r.host&&!r.Receiver()&&r.local.thrownImpact&&!r.superseded&&ShooterBound(r,actor)){
+                const auto remainingStun=r.local.firstTick&&now>=r.local.firstTick?
+                    r.local.window.Aged(now-r.local.firstTick):window;
+                if(remainingStun.Valid()&&(!phase||(*phase>0&&*phase<1))&&
+                   clicker_reaction::native_stun::ActiveWound(r.body,r.sample.controller,r.sample.descriptor,remainingStun.flags))
+                    thrown_stun::guest.Observe(view.slot,{scope,r.body,actor.id,actor.handle.generation},ordinary_transition::Frame());
             }
             return phase;
         },

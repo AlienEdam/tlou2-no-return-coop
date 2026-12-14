@@ -1767,6 +1767,7 @@ int main(int argc,char** argv){
             r35_bullet_tests::Units();r43_bullet_tests::Units();r45_bullet_tests::Units();
             host_projectile_tests::Run();return 0;
         }
+        if(argc==3&&std::string_view(argv[1])=="thrown-wound-replay"){host_projectile_tests::ReplayArchive(argv[2]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="thrown-wound"){thrown_wound_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="guest-throw-reactions"){r77_throw_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="infected-clip-banks"){TestInfectedClipBanks();std::cout<<"PASS r79 infected clip banks, source identity, native fallback and exact host phase\n";return 0;}

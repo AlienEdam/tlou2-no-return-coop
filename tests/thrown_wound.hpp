@@ -1,9 +1,30 @@
 #pragma once
 #include "clicker_wound_playback.hpp"
+#include "thrown_stun_owner.hpp"
 
 namespace thrown_wound_tests {
 using namespace standalone;
+inline void GuestOwnership(){
+    clicker_reaction::Playback::StunReceipt receipt;
+    receipt.Observe(100,false);receipt.Observe(115,true);receipt.Observe(145,true);receipt.Observe(160,false);receipt.Observe(175,false);
+    Check(receipt.firstActive==115&&receipt.lastActive==145&&receipt.firstClearAfterActive==160&&receipt.lastClear==175,
+          "stock state readbacks distinguish an accepted deadline from a measured active interval");
+    thrown_stun::GuestFrames frames;
+    const thrown_stun::Life first{800,202,65,37},collision{800,302,129,42};
+    frames.Observe(0,first,100);
+    frames.Observe(1,collision,100);
+    Check(frames.Holds(first,100)&&frames.Holds(collision,101),"both bound lives survive a hint collision and a worker crossing the script tick");
+    Check(!frames.Holds({801,202,65,37},100)&&!frames.Holds({800,202,65,38},100)&&
+          !frames.Holds({800,203,65,37},100)&&!frames.Holds({800,202,129,37},100),"other room, generation, body and entity stay free");
+    frames.Observe(1,collision,101);
+    Check(frames.Holds(first,100)&&frames.Holds(collision,100),"a next-frame refresh cannot hide either life from an in-flight worker");
+    Check(!frames.Holds(first,99)&&!frames.Holds(first,102),"stale and future observations cannot hold a job");
+    frames.Observe(0,{800,205,65,38},101);
+    Check(!frames.Holds(first,101)&&frames.Holds({800,205,65,38},101)&&!frames.Holds({800,205,65,38},100),"a rebound roster slot releases its old actor immediately");
+    std::cout<<"PASS r492 signed thrown stun owns ordinary root and pose on the bound guest life\n";
+}
 inline void Run(){
+    GuestOwnership();
     namespace cr=clicker_reaction;
     const encounter_join::Digest secret{57};
     const hits::Scope throwRoom{901,902,1,1};

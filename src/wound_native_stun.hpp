@@ -38,11 +38,18 @@ inline NativeWindow Capture(Ptr body,float phase,float seconds){
        !mem::Read(ctl+0x70,action)||action!=1||Controller(body)!=ctl)return {};
     return {flags,static_cast<unsigned>(ms)};
 }
-inline bool Clear(Ptr ctl){
-    unsigned action{},flags{};
-    return ctl&&mem::Read(ctl+0x70,action)&&mem::Read(ctl+0x890,flags)&&
-           (action!=1||!(flags&NativeWindow::mask));
+inline bool ActiveWound(Ptr body,Ptr ctl,Ptr descriptor,unsigned flags){
+    unsigned action{},current{};Ptr selected{};
+    return ctl&&descriptor&&Controller(body)==ctl&&mem::Read(ctl+0x70,action)&&action==1&&
+        mem::Read(ctl+0x890,current)&&(current&flags&NativeWindow::mask)&&
+        mem::Read(ctl+0x758,selected)&&selected==descriptor;
 }
+inline std::optional<bool> Active(Ptr ctl){
+    unsigned action{},flags{};
+    if(!ctl||!mem::Read(ctl+0x70,action)||!mem::Read(ctl+0x890,flags))return {};
+    return action==1&&(flags&NativeWindow::mask)!=0;
+}
+inline bool Clear(Ptr ctl){return Active(ctl)==false;}
 inline std::int64_t Start(Ptr body,Ptr ctl,NativeWindow window,const char*& result){
     Ptr config{};
     std::uint8_t allowed{},enabled{};
