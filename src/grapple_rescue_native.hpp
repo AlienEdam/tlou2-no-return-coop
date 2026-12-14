@@ -410,6 +410,12 @@ inline Trial TryStock(const Script& api,const Attempt& id,StartContext& context,
         context.callback.accepted=s.accepted;
         unsigned generation{};
         if(s.accepted&&mem::Read(s.accepted+0x94,generation)){
+            if(generation&&context.promoted&&context.armed){
+                auto committed=std::make_shared<NativeSync>(*context.armed);
+                committed->entryGeneration=generation;
+                auto expected=context.armed;
+                nativeSync.compare_exchange_strong(expected,committed);
+            }
             const auto serial=successors::records.Stock(runtimeScope,s.accepted,generation,move.entry,c.actor[0].id,c.actor[2].id);
             successors::records.Edit(serial,[&](successors::Intro& intro){
                 intro.press=id.press;intro.grab=id.grab.token;intro.victimHost=id.grab.victimHost;intro.cast=c.Ids();

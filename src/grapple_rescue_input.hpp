@@ -1,5 +1,5 @@
 #pragma once
-#include "grapple_rescue_selection.hpp"
+#include "grapple_rescue_cast.hpp"
 #include "grapple_rescue_wire.hpp"
 #include "enemy_transport.hpp"
 #include "guest_hit_owners.hpp"
@@ -8,20 +8,6 @@
 #include "tw_player_paired.hpp"
 
 namespace standalone::grapple_rescue {
-using Actor=guest_combat::Actor;
-struct Cast {
-    std::array<Actor,3> actor{};
-    std::array<Id,3> body{};
-    bool operator==(const Cast&) const=default;
-    bool Bound(bool localVictim) const{
-        if(!body[0]||!body[1]||!body[2]||body[0]==body[1]||body[0]==body[2]||body[1]==body[2])return false;
-        if(!SameActor(mem::Seat(0),actor[localVictim?1:0].handle)||!SameActor(mem::Seat(1),actor[localVictim?0:1].handle))return false;
-        for(unsigned i=0;i<body.size();++i)if(!actor[i].id||!actor[i].Matches(body[i]))return false;
-        return true;
-    }
-    std::array<Id,3> Ids() const{return {actor[0].id,actor[1].id,actor[2].id};}
-    std::array<unsigned,3> Gens() const{return {actor[0].handle.generation,actor[1].handle.generation,actor[2].handle.generation};}
-};
 inline bool OnlySwingTarget(const Cast& cast,const victim_roots::Action& action,const std::array<mem::Handle,4>& roles){
     if(!SameActor(roles[1],cast.actor[2].handle)||roles[2].slot||roles[2].generation||roles[3].slot||roles[3].generation)return false;
     Id def{},move{},first{},clip{},second{};
@@ -80,8 +66,6 @@ struct HoldLifetime {
     }
     void End(){grab={};episode=witnessFrame=0;sharedLastFrame=false;}
 };
-struct NativeSync {Id scope{},through{};Attempt id{};Cast cast{};Family family{Family::Knife};bool reverse{};};
-inline std::atomic<std::shared_ptr<const NativeSync>> nativeSync,observerSync;
 inline bool PlayersOverlap(mem::Handle physical,mem::Handle partner,Id now){
     const auto matches=[&](const std::shared_ptr<const NativeSync>& sync,unsigned local){
         return sync&&sync->scope==enemies::scopeVersion.load()&&now<=sync->through&&

@@ -3,6 +3,7 @@
 #include "../src/enemy_stun.hpp"
 #include "grapple_rescue_press.hpp"
 #include "rescue_owner_search.hpp"
+#include "rescue_condition.hpp"
 #include "rescue_clip_residency.hpp"
 #include "finisher_clip_residency.hpp"
 #include <fstream>
@@ -163,7 +164,9 @@ inline void __fastcall Poll(Id queue,Id body){
     if(g::Combo(body+0x4cb0,g::Symbol("melee-attack-combo"),true)&&insertOnPoll)
         g::Queue(queue,g::Symbol("melee-attack"),&direction,&strength,3.25f,2,1);
 }
+inline void VictimSuccessors(f::State& scene);
 inline void Physical(f::State& s){
+    VictimSuccessors(s);
     const auto savedPoll=g::stockPoll;const auto savedButton=g::stockButton;const auto savedQueue=g::stockEnqueue;
     g::stockPoll=&Poll;g::stockButton=&Button;g::stockEnqueue=&Enqueue;
     std::array<std::uint8_t,0x650> ctl{};const auto controller=reinterpret_cast<Id>(ctl.data()),queue=controller+0x1a0;
@@ -372,6 +375,130 @@ inline constexpr unsigned RetailOffsets[][4]={
         {0x5160,0x1f00,0x3070,0x18418},{0x60e0,0x1b20,0x5920,0x190d0},
         {0x26c0,0x5350,0x5b10,0x18148},{0x0ba0,0x5540,0x5d00,0x18060},
         {0x68a0,0x1d10,0x5ef0,0x18368},{0x66b0,0x3830,0x09b0,0x187e8}};
+// Exercise the same event interpreter and commit checks that receive the stock
+// row in play. The VM executes the actor-name program from the private bank.
+inline void VictimSuccessors(f::State& scene){
+    namespace vm=rescue_condition_tests;
+    namespace prompt=standalone::partner_grab_prompt;
+    const auto bank=vm::Read(L"NR_RESCUE_STOCK");
+    if(bank.empty())return;
+    const auto at=[](const auto& object){return reinterpret_cast<Id>(&object);};
+    const auto word=[&](Id offset){
+        Id result{};Check(offset<=bank.size()&&bank.size()-offset>=8,"stock actor program field");
+        std::memcpy(&result,bank.data()+offset,8);return result;
+    };
+    const auto stock=std::exchange(prompt::stockRemoval,+[](Id* out,Id fn,unsigned count,const Id* args)->Id*{
+        Check(vm::current&&fn==vm::current->root.Id()&&count==12,"stock victim symbol program and arity");
+        vm::Args input{};std::copy_n(args,count,input.begin());
+        *out=vm::Execute(*vm::current,vm::current->root,input);SetLastError(711);return out;
+    });
+    const auto previousOwner=g::nativeSync.load();
+    const auto previousVm=vm::current;
+    const auto replay=[&](g::Cast cast,bool localVictim,g::Variant variant,g::Family family,
+                          Id token,Id press,unsigned generation,Id observedPerformer){
+        g::Grab grab{{18,cast.actor[2].id,cast.actor[2].id,1},token,variant,localVictim};
+        const auto& move=grab.Stock(family);
+        const auto entry=RetailOffsets[g::MoveIndex(variant,family)][0];
+        const auto stockRows=word(word(entry+0xb0)+8);
+        const auto code=word(word(stockRows+4*0x38+0x28)+0x18);
+        Check(code&&code+80<=bank.size()&&!word(word(stockRows+5*0x38+0x28)+0x18),"only row 4 has the actor override");
+        vm::Script program(bank,static_cast<unsigned>(code));
+        vm::Context evaluation{program,program,program,0};vm::current=&evaluation;
+        std::array<Id,0x1150/8> action{};
+        std::array<Id,0xb8/8> def{};
+        std::array<Id,6*0x38/8> rows{};
+        std::array<Id,4> parameters{0,0,0,program.Id()};
+        std::array<Id,2> list{6,at(rows)};
+        def[0]=move.entry;def[1]=g::Symbol("buddy-melee-struggle-saves");def[0xb0/8]=at(list);
+        f::Store(at(action)+0x94,generation);action[0xe90/8]=at(def);
+        f::Store(at(action)+0x1108,cast.actor[0].handle);f::Store(at(action)+0x1118,cast.actor[2].handle);
+        const auto row=at(rows)+4*0x38;
+        f::Store(row+0x10,std::uint8_t{109});f::Store(row+0x28,at(parameters));
+        vm::Args args{};args[10]=at(action);args[11]=row;
+        const auto scope=standalone::enemies::scopeVersion.load();
+        auto owner=std::make_shared<const g::NativeSync>(g::NativeSync{scope,GetTickCount64()+30000,
+            {grab,press},cast,family,!localVictim,generation});
+        const auto evaluate=[&](){
+            Id out{};Check(prompt::SaveEvent(&out,program.Id(),12,args.data())==&out&&GetLastError()==711,"stock return buffer and last error");
+            return out;
+        };
+        g::nativeSync.store({});
+        const auto original=evaluate();
+        Check(original==g::Symbol("player")&&original==observedPerformer,"stock selects the recorded physical performer");
+        g::nativeSync.store(owner);
+        Check(evaluate()==cast.actor[1].id,"victim successor resolves the grabbed actor");
+        std::array<Id,2> target{move.victim,def[1]};
+        struct Descriptor {Id def;std::array<g::mem::Handle,4> roles;};
+        Descriptor descriptor{at(target),{cast.actor[0].handle,cast.actor[2].handle}};
+        Check(!g::VictimCommitMatches(*owner,at(action),row,&descriptor,scope),"helper cannot own the victim track");
+        namespace successors=g::successors;
+        static unsigned constructorCalls{};
+        const auto previousStock=std::exchange(standalone::victim_roots::stock,+[](void*)->std::uintptr_t{
+            ++constructorCalls;return 0;
+        });
+        Check(successors::activeRequest.Prepare(),"victim request fiber context");
+        successors::SelectionEvent request{{},nullptr,owner,at(action),row};
+        const auto commit=[&]{
+            const auto before=constructorCalls;
+            successors::activeRequest.Within(&request,[](void* args){standalone::victim_roots::NaturalPhase(args);},&descriptor);
+            return constructorCalls-before;
+        };
+        Check(commit()==0,"wrong performer never reaches the stock constructor");
+        descriptor.roles[0]=cast.actor[1].handle;
+        Check(commit()==1,"stock receives the corrected performer once and retains its own verdict");
+        g::nativeSync.store({});
+        Check(commit()==0,"a released reservation cannot reach the constructor after a yield");
+        g::nativeSync.store(owner);
+        standalone::victim_roots::stock=previousStock;
+        Check(g::VictimCommitMatches(*owner,at(action),row,&descriptor,scope),"stock can commit the expected victim");
+        auto relocated=action;args[10]=at(relocated);
+        Check(evaluate()==cast.actor[1].id&&g::VictimCommitMatches(*owner,at(relocated),row,&descriptor,scope),"entry relocation preserves its generation and cast");
+        args[11]=row+0x38;
+        Check(evaluate()==original&&!g::VictimCommitMatches(*owner,at(relocated),args[11],&descriptor,scope),"synchronized sibling keeps its stock resolution");
+        args[11]=row;parameters[3]=0;
+        Check(evaluate()==original,"another program on the entry keeps its result");parameters[3]=program.Id();
+        f::Store(at(relocated)+0x94,generation+1);
+        Check(evaluate()==original&&!g::VictimCommitMatches(*owner,at(relocated),row,&descriptor,scope),"replacement entry generation refused");
+        f::Store(at(relocated)+0x94,generation);
+        f::Store(cast.body[1]+0x94,cast.actor[1].handle.generation+1);
+        Check(evaluate()==original&&!g::VictimCommitMatches(*owner,at(relocated),row,&descriptor,scope),"changed victim life refused");
+        f::Store(cast.body[1]+0x94,cast.actor[1].handle.generation);
+        auto expired=*owner;expired.through=0;g::nativeSync.store(std::make_shared<const g::NativeSync>(expired));
+        Check(evaluate()==original&&!g::VictimCommitMatches(expired,at(relocated),row,&descriptor,scope),"expired grant refused");
+        g::nativeSync.store({});vm::current=previousVm;
+    };
+    const auto castFor=[](Id helper,Id victim,Id infected){
+        g::Cast cast;cast.body={helper,victim,infected};
+        for(unsigned i=0;i<cast.actor.size();++i)cast.actor[i]=standalone::guest_combat::Identify(cast.body[i]);
+        return cast;
+    };
+    for(bool local:{false,true})for(auto variant:{g::Variant::Open,g::Variant::Wall})
+        for(auto family:{g::Family::Knife,g::Family::Blade,g::Family::Fists}){
+            const auto cast=castFor(local?scene.partner.address:scene.host.address,local?scene.host.address:scene.partner.address,scene.npc.address);
+            replay(cast,local,variant,family,13,1,50,scene.host.id);
+        }
+    wchar_t path[MAX_PATH]{};
+    if(GetEnvironmentVariableW(L"NR_RESCUE_VICTIM_PRESSES",path,MAX_PATH)){
+        std::ifstream in{std::filesystem::path(path)};Check(in.good(),"archived victim successor presses");
+        unsigned local{},generation{},helperGen{},victimGen{},enemyGen{},count{};
+        Id token{},press{},entry{},helper{},victim{},enemy{},observed{};
+        while(in>>local>>token>>press>>entry>>generation>>helper>>helperGen>>victim>>victimGen>>enemy>>enemyGen>>observed){
+            unsigned index{};
+            while(index<g::Moves.size()&&g::Moves[index].entry!=entry)++index;
+            Check(index<g::Moves.size()&&local<=1,"recorded rescue family and seat");
+            f::Body h(helper,helperGen),v(victim,victimGen),e(enemy,enemyGen);
+            const auto seats=g::mem::game+0x41227b0;
+            f::Store(seats,local?v.Seat():h.Seat());f::Store(seats+16,local?h.Seat():v.Seat());
+            replay(castFor(h.address,v.address,e.address),local!=0,static_cast<g::Variant>(index%2),
+                static_cast<g::Family>(index/2),token,press,generation,observed);
+            f::Store(seats,scene.host.Seat());f::Store(seats+16,scene.partner.Seat());++count;
+        }
+        Check(count&&in.eof(),"complete archive successor press cohort");
+        std::cout<<"PASS replayed stock victim selector and signed cast for "<<count<<" recorded rescue press(es)\n";
+    }
+    vm::current=previousVm;g::nativeSync.store(previousOwner);prompt::stockRemoval=stock;
+    std::puts("PASS stock rescue victim successor selects the grabbed player in all six families on both seats");
+}
 inline void Retail(){
     wchar_t file[MAX_PATH]{},module[MAX_PATH]{};
     if(!GetEnvironmentVariableW(L"NR_R225_RETAIL",file,MAX_PATH)||!GetEnvironmentVariableW(L"NR_RESCUE_STOCK",module,MAX_PATH))return;
@@ -383,7 +510,8 @@ inline void Retail(){
     for(const auto& pin:standalone::retail::grappleInputPins)Check(standalone::pin_match::Matches(base,pin),pin.name);
     const auto target=[&](Id call){int disp{};std::uint8_t op{};Check(g::mem::Read(base+call,op)&&op==0xe8&&g::mem::Read(base+call+1,disp),"stock direct call");return call+5+disp;};
     namespace event=standalone::retail::rescue_save_event;
-    Check(standalone::pin_match::Matches(base,event::Arguments)&&target(event::Call)==event::Interpreter,
+    Check(standalone::pin_match::Matches(base,event::VictimLookup)&&
+          standalone::pin_match::Matches(base,event::Arguments)&&target(event::Call)==event::Interpreter,
           "stock save setter uses the authored event dispatch call");
     Check(target(0xece12c)==0xece150&&target(0xece261)==0x1d9d2e0&&target(0xece2c8)==0xec1ef0&&target(0xe3ff18)==0x1355de0&&target(0xe3f7e5)==0xe84e50,"retail input, definition and predicate call targets");
     UnmapViewOfFile(view);CloseHandle(mapping);CloseHandle(imageFile);
