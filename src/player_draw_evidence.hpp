@@ -81,7 +81,10 @@ Value RecordedOutput(std::span<const std::uint32_t> words,Resolve resolve,Snapsh
         if(op==7&&n==6&&c[4]<count){
             const auto asset=Id{c[2]}|(Id{c[3]}<<32);
             if(outputWriter&&c[4]==0)*outputWriter=op;
-            slots[c[4]]=asset&&std::isfinite(std::bit_cast<float>(c[5]))?resolve(asset):unknown;
+            const float phase=std::bit_cast<float>(c[5]);
+            if(!asset||!std::isfinite(phase))slots[c[4]]=unknown;
+            else if constexpr(requires { resolve(asset,phase); })slots[c[4]]=resolve(asset,phase);
+            else slots[c[4]]=resolve(asset);
         }else if(op==15&&n==4&&c[1]<count&&c[2]<count){
             if(outputWriter&&c[2]==0)*outputWriter=op;
             slots[c[2]]=slots[c[1]];

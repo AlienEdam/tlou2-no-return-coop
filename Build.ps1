@@ -246,6 +246,8 @@ try {
     CheckGame
     & "$out\standalone-tests.exe"
     if($LASTEXITCODE){throw 'Standalone fixture failed'}
+    & "$out\standalone-tests.exe" infected-matcher
+    if($LASTEXITCODE){throw 'Infected matcher fixture failed'}
     & "$out\standalone-tests.exe" r347-controls
     if($LASTEXITCODE){throw 'Host motion and optional capture controls failed'}
     & "$out\standalone-tests.exe" release-version $revision "$out\NoReturnStandalone.asi"

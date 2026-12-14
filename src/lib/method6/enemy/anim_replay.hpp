@@ -499,7 +499,7 @@ inline void Note(unsigned slot,bool replaying){const bool was=active[slot].excha
 template<class Lookup=decltype(&LookupExact)>
 inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t list,std::uint64_t nowMs,std::uint64_t epoch=0,
     std::uint32_t nativeStart=UINT32_MAX,Lookup lookup=&LookupExact,bool replaceNative=false,nr_infected_pose::Issue* issue=nullptr,
-    standalone::human_clip::StockTables stockTables={},ReceiverMove move={}){
+    standalone::human_clip::StockTables stockTables={},ReceiverMove move={},std::uint32_t stockEnd=UINT32_MAX){
     if(slot>=Slots||!on.load(std::memory_order_relaxed))return 0;
     namespace pf=nr_player_frames; // r61 recorder: every pf:: call is a no-op unless PlayerHook set pf::draw for this call
     auto& p=permission[slot];const auto until=p.until.load(std::memory_order_acquire);
@@ -906,7 +906,12 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         std::uintptr_t buffer{};std::uint32_t cursor{};
         if(!ReadQ(list,buffer)||!ReadD(list+12,cursor)){++counters.writeFailed;return 0;}
         if(replaceNative){
-            if(cursor!=nativeStart){if(player)++playerCursorMoved;else ++counters.writeFailed;return 0;}
+            if(cursor!=(stockEnd==UINT32_MAX?nativeStart:stockEnd)){if(player)++playerCursorMoved;else ++counters.writeFailed;return 0;}
+            if(stockEnd!=UINT32_MAX){
+                unsigned capacity{};
+                if(nativeStart>cursor||!ReadD(list+8,capacity)||cursor>capacity||o>capacity-nativeStart)return 0;
+                cursor=nativeStart;
+            }
         }else if(epoch){
             if(nativeStart>cursor||o>cursor-nativeStart){++humanNativeSpanRefused;return 0;}
             cursor=nativeStart;

@@ -9,12 +9,12 @@ namespace standalone::root_write {
 enum class Writer : unsigned {
     PartnerLocator, EnemyLocator, PartnerCache, PartnerWorld, EnemyWorld,
     PlayerRig, EnemyRig, EnemySetter, ScriptLocator, Teleport, Movement, HostFrame, HostWorldPose, HostLocalPose,
-    HostWorldRotation, HostLocalRotation, HostWorldPosition, HostLocalPosition
+    HostWorldRotation, HostLocalRotation, HostWorldPosition, HostLocalPosition, EnemyMatcherInput
 };
 inline constexpr std::array names{
     "partner-locator","enemy-locator","partner-cache","partner-world","enemy-world",
     "player-rig","enemy-rig","enemy-setter","script-locator","teleport","movement","host-bound-frame","host-world-pose","host-local-pose",
-    "host-world-rotation","host-local-rotation","host-world-position","host-local-position"
+    "host-world-rotation","host-local-rotation","host-world-position","host-local-position","enemy-matcher-input"
 };
 enum class Reason : unsigned { InvalidTransform, ChangedBinding };
 inline freeze::Ring<4,64> refusals;

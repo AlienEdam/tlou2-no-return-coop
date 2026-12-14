@@ -32,10 +32,10 @@ void Controls(){
     assets.wantResult=1;bank.Missing(OtherSkin,Stalker,name,false,36000);bank.Poll(true,36000,assets);
     Require(assets.wants==2&&bank.Json().find("\"wantHeld\":true")!=std::string::npos,"later available definition was never retried");
 }
-void One(std::uint32_t source,std::uint64_t name,const char* package){
+void One(std::uint32_t source,std::uint64_t name,const char* package,bool checkMatcher=false){
     const auto clear=[](){cmd::SetActors({},false,mapped.key.scope,Count());cmd::Refresh(mapped.key.scope,Count());};
     const auto draw=[&](const auto& lookup){
-        std::array<std::uint32_t,128> words{};Job job{Address(words)};auto skel=Address(actor.skel);
+        std::array<std::uint32_t,128> words{};Job job{Address(words),static_cast<unsigned>(words.size())};auto skel=Address(actor.skel);
         Require(nr_census::BuildJob(Address(actor.control),Address(skel),Address(job),lookup)&&job.cursor==10,"incomplete infected drawing job");
         return nr_replay::F(words[7]);
     };
@@ -71,8 +71,46 @@ void One(std::uint32_t source,std::uint64_t name,const char* package){
     Require(draw(lookup)==9.f,"a resident clip on another authored hierarchy draws the original host phase");
     clip.SetTo(name,source,7,64);
     Require(draw(lookup)==9.f,"guest did not replay the host phase when the exact clip became available");
+    if(checkMatcher){
+        namespace m=standalone::infected_matcher;
+        static m::Reason gate{};
+        const auto oldProbe=m::probe;
+        const auto oldMode=m::enabled.exchange(true);
+        const auto savedOwner=nr_replay::nativeInfectedJob.load();
+        m::probe=+[](std::uintptr_t,m::Draw& d,const m::Clip* stock){
+            d.reason=gate;d.frame=7;d.gait=m::Gait::Travel;d.matched=true;d.moving=true;
+            if(gate!=m::Reason::Admitted)return false;
+            if(stock&&!m::Usable(d,*stock,{},false)){d.reason=m::Reason::Output;return false;}
+            return true;
+        };
+        nr_replay::nativeInfectedJob.store(nullptr);
+        unsigned before=stockCalls;
+        gate=m::Reason::NoProducer;
+        Require(draw(lookup)==9.f&&before==stockCalls,"missing producer immediately draws existing host list");
+        gate=m::Reason::Admitted;
+        const auto stockBuilder=nr_census::original;
+        nr_census::original=+[](std::uintptr_t,std::uintptr_t,std::uintptr_t)->std::uintptr_t{++stockCalls;return 0;};
+        Require(draw(lookup)==9.f&&stockCalls==++before,"empty native job still submits host replay on this draw");
+        nr_census::original=stockBuilder;
+        Set(actor.clip,nr_census::ClipNameId,0x4002634fa408aa22ULL);
+        Require(draw(lookup)==9.f&&stockCalls==++before,"unusable native idle overwritten on the same draw");
+        Set(actor.clip,nr_census::ClipNameId,0xc9c7cf8a46fffda6ULL);
+        Require(draw(lookup)==41.f&&stockCalls==++before,"accepted native runner clip");
+        gate=m::Reason::Stance;
+        Require(draw(lookup)==9.f&&before==stockCalls,"immediate replay after matcher, no history flush");
+        gate=m::Reason::Protected;
+        Require(draw(lookup)==9.f&&before==stockCalls,"signed host action stays on the original route");
+        m::enabled=false;gate=m::Reason::Admitted;
+        Require(draw(lookup)==9.f&&before==stockCalls,"default host bypasses the native branch");
+        nr_replay::nativeInfectedJob.store(savedOwner);m::probe=oldProbe;m::enabled=oldMode;
+    }
     clear();
 }
+}
+
+void TestInfectedMatcherDraw(){
+    using namespace r79_infected_clips;
+    One(LocalSkin,Shared,"anim-runr-stlkr-shared",true);
 }
 
 void TestInfectedClipBanks(){

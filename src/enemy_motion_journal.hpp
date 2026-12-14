@@ -1,5 +1,6 @@
 #pragma once
 #include "enemy_copy_decisions.hpp"
+#include "infected_matcher_draw.hpp"
 #include "enemy_command_trace.hpp"
 #include "host_motion.hpp"
 #include "human_layers.hpp"
@@ -440,7 +441,7 @@ struct Batch {
             if(comma)out<<',';comma=true;
             out<<'[';WriteRoom(out,e.room);out<<','<<e.opened<<','<<e.draws<<','<<e.drops<<','<<e.segment<<']';
         }
-        out<<']';commands.Write(out);humanTrace.WriteTo(out);out<<"}\n";return out.str();
+        out<<']';commands.Write(out);humanTrace.WriteTo(out);infected_matcher::WriteJournal(out);out<<"}\n";return out.str();
     }
 };
 class Journal {

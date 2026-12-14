@@ -10,7 +10,7 @@ class Channel {
     // P2: hits not yet applied, and the serials already taken, so a resent hit lands once.
     unsigned localCapabilities_{},peerCapabilities_{};bool peerOffered_{};
     std::atomic<std::uint64_t> motionEpoch_{1};
-    std::atomic<Clock> humanRequestAt_{};
+    std::atomic<Clock> humanRequestAt_{},matcherRequestAt_{};
     Clock boundMotionAt_{},rootRequestAt_{};std::uint64_t rootRequestSerial_{};
     std::array<HitSlot,16> outHits_{};std::uint64_t hitSerial_{};unsigned outNext_{};
     std::array<Hit,32> inbox_{};unsigned inboxCount_{};std::uint64_t highestHit_{},seenHitBits_{};
@@ -18,7 +18,7 @@ class Channel {
     static Slot* Find(std::array<Slot,128>& slots,const Sample& s){
         Slot* empty=nullptr;for(auto& slot:slots){if(slot.sample.spawner&&SameEnemy(slot.sample,s))return &slot;if(!slot.sample.spawner&&!empty)empty=&slot;}return empty;
     }
-    void ClearHits(){outHits_={};outNext_=0;inbox_={};inboxCount_=0;highestHit_=seenHitBits_=0;peerCapabilities_=0;peerOffered_=false;boundMotionAt_=humanRequestAt_=rootRequestAt_=rootRequestSerial_=0;++motionEpoch_;}
+    void ClearHits(){outHits_={};outNext_=0;inbox_={};inboxCount_=0;highestHit_=seenHitBits_=0;peerCapabilities_=0;peerOffered_=false;boundMotionAt_=humanRequestAt_=matcherRequestAt_=rootRequestAt_=rootRequestSerial_=0;++motionEpoch_;}
 public:
     std::atomic<std::uint64_t> received{},rejected{},sent{},captures{},capacityRejected{};
     // dev7: why packets were turned away, one count each (dev17 could only say how many).
@@ -28,7 +28,7 @@ public:
     std::atomic<std::uint64_t> acceptedBoundMotion{},acceptedHumanMotion{};
     void LinkState(Link link){AcquireSRWLockExclusive(&lock_);if(!link.Same(link_)){outgoing_={};incoming_={};peerAt_=offerSerial_=0;ClearHits();}
         else if(link_.connected!=link.connected||link_.enabled!=link.enabled||link_.host!=link.host){
-            boundMotionAt_=humanRequestAt_=rootRequestAt_=rootRequestSerial_=0;++motionEpoch_;
+            boundMotionAt_=humanRequestAt_=matcherRequestAt_=rootRequestAt_=rootRequestSerial_=0;++motionEpoch_;
         }
         link_=link;ReleaseSRWLockExclusive(&lock_);}
     // dev5: a pairing change (join code) forgets everything about the old friend, even if the boot pair were reused:
@@ -48,6 +48,10 @@ public:
     }
     bool WantsHumanMotion(Clock now){
         const auto at=humanRequestAt_.load(std::memory_order_relaxed);
+        return at&&now>=at&&now-at<=PeerFreshMs;
+    }
+    bool WantsMatcher(Clock now)const{
+        const auto at=matcherRequestAt_.load(std::memory_order_relaxed);
         return at&&now>=at&&now-at<=PeerFreshMs;
     }
     bool WantsBoundMotion(Clock now){
@@ -100,9 +104,9 @@ public:
         }
         bool duplicate=false;
         if(accepted&&p.kind==Kind::Offer){accepted=p.serial>offerSerial_;if(!accepted)++rejectOfferOld;if(accepted){offerSerial_=p.serial;peerCapabilities_=p.capabilities;peerOffered_=true;}}
-        else if(accepted&&(p.kind==Kind::RootInterest||p.kind==Kind::HumanRootInterest)){
+        else if(accepted&&(p.kind==Kind::RootInterest||p.kind==Kind::HumanRootInterest||p.kind==Kind::MatcherInterest)){
             accepted=link_.host&&!p.host&&p.serial>rootRequestSerial_;
-            if(accepted){if(p.kind==Kind::HumanRootInterest)humanRequestAt_=now;rootRequestAt_=now;rootRequestSerial_=p.serial;}
+            if(accepted){if(p.kind==Kind::HumanRootInterest)humanRequestAt_=now;if(p.kind==Kind::MatcherInterest)matcherRequestAt_=now;rootRequestAt_=now;rootRequestSerial_=p.serial;}
         }
         else if(accepted&&p.kind==Kind::Hit){
             // A resent hit is not news: it neither renews the peer nor lands twice.

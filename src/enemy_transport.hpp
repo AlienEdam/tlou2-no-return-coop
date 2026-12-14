@@ -36,7 +36,8 @@ inline wave_spawns::Id WaveFrame();
 inline encounter_join::EnemyBook book;
 inline nr_enemy::Channel channel;
 inline std::atomic<bool> requestHostMotion{},humanFreeMotion{},traceHumanStance{};
-namespace host_root {inline void Receive(const nr_enemy::Sample&,std::uint64_t,std::uint64_t);}
+namespace host_root {inline void Receive(const nr_enemy::Sample&,std::uint64_t,std::uint64_t,const infected_matcher::Intent* = nullptr);}
+namespace matcher_native {inline bool ForPacket(const nr_enemy::Sample&,std::uint64_t,infected_matcher::Intent&);}
 inline wave_spawns::Ledger waveOrders;
 inline std::array<command_delivery::Pending,enemy_animation::Slots> pendingCommands;
 inline bool CommandsPending(){
@@ -267,7 +268,7 @@ inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,
     else if(channel.Receive(packet,now)&&nr_enemy::Motion(packet.kind)&&packet.host&&packet.sample.poseReady){
         const auto& sample=packet.sample;
         if(nr_enemy::Bound(packet.kind)&&requestHostMotion.load(std::memory_order_relaxed))
-            host_root::Receive(sample,version,arrivalUs?arrivalUs:enemy_animation::Micros());
+            host_root::Receive(sample,version,arrivalUs?arrivalUs:enemy_animation::Micros(),packet.kind==nr_enemy::Kind::MatcherMotion?&packet.matcher:nullptr);
         if(version!=scopeVersion.load()||!nr_enemy::Fits(sample,channel.Raw()))return true;
         const r97_roots::Pose root{{sample.pose.position[0],sample.pose.position[1],sample.pose.position[2],1},sample.pose.rotation};
         r97_roots::Push({version,sample.spawner,sample.occurrence},static_cast<std::uint32_t>(sample.sequence),
@@ -372,6 +373,8 @@ template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
                 kind=nr_enemy::Kind::HumanMotion;
             if(!s.look&&!nr_enemy::Bound(kind))continue;
             nr_enemy::Packet p{kind,true,live.hostBoot,live.joinBoot,++serial,live.run,live.encounter,s};
+            if(kind==nr_enemy::Kind::BoundMotion&&infected_matcher::enabled.load(std::memory_order_relaxed)&&
+               channel.WantsMatcher(now)&&matcher_native::ForPacket(s,version,p.matcher))p.kind=nr_enemy::Kind::MatcherMotion;
             if(transmit(authentication->Sign(p)))++channel.sent;
         }
     }
@@ -412,6 +415,8 @@ template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
         transmit(authentication->Sign({nr_enemy::Kind::RootInterest,false,scope.hostBoot,scope.joinBoot,++serial,scope.run,scope.encounter}));
     if(!scope.host&&(host_timing::humanEnabled.load(std::memory_order_relaxed)||traceHumanStance.load(std::memory_order_relaxed)))
         transmit(authentication->Sign({nr_enemy::Kind::HumanRootInterest,false,scope.hostBoot,scope.joinBoot,++serial,scope.run,scope.encounter}));
+    if(!scope.host&&infected_matcher::enabled.load(std::memory_order_relaxed)&&infected_matcher::producerReady.load())
+        transmit(authentication->Sign({nr_enemy::Kind::MatcherInterest,false,scope.hostBoot,scope.joinBoot,++serial,scope.run,scope.encounter}));
     if(scope.host&&!enemy_animation::nativeCommands)for(unsigned slot=0;slot<encounter_join::MaxEnemies;++slot){
         const auto sample=channel.OutgoingAt(slot,++serial,now);
         if(sample&&transmit(authentication->Sign(*sample)))++channel.sent;

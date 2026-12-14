@@ -1153,6 +1153,7 @@ void TestInfectedClipBanks();
 #include "infected_position_recovery.hpp"
 #include "infected_root_life.hpp"
 #include "replica_root_writes.hpp"
+#include "infected_matcher_tests.hpp"
 #include "infected_navigation.hpp"
 #include "runner_chase.hpp"
 #include "release_version.hpp"
@@ -1274,6 +1275,8 @@ int main(int argc,char** argv){
         if(argc==4&&std::string_view(argv[1])=="infected-body-tape"){body_archive::Playback(argv[2],argv[3]);return 0;}
         if(argc==4&&std::string_view(argv[1])=="infected-relocation-tape"){body_archive::Playback(argv[2],argv[3],true);return 0;}
         if(argc==4&&std::string_view(argv[1])=="infected-status-cadence"){infected_locomotion_tests::ReplayStatusService(argv[2],argv[3]);return 0;}
+        if(argc==2&&std::string_view(argv[1])=="infected-matcher"){infected_matcher_tests::Run();return 0;}
+        if(argc==4&&std::string_view(argv[1])=="infected-matcher-archive"){infected_matcher_tests::Archive(argv[2],argv[3]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="infected-body-render"){infected_render_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="human-draw-posture"){human_replication_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="downed-no-target"){

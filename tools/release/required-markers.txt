@@ -622,3 +622,4 @@ PASS r462 host wound presses retain the requested stun window and stock result
 PASS r462 host stock projectile reactions for two clicker headshots, brick, bottle and 34 retained presses
 PASS r469 cross-seat projectile wounds reconcile missing stun and preserve thrown items
 PASS r473 TW player door encode, decode, stock apply, readback and idempotence
+PASS infected matcher verifies signed input, local stance and same-draw host replay

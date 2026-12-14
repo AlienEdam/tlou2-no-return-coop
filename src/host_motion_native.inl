@@ -13,6 +13,8 @@ struct State {
     std::mutex mutex;
     Body body{};
     History stream;
+    infected_matcher::History matcherInputs;
+    Time matcherSpatial{},matcherMotion{};
     HumanStance stance{};
     std::uint64_t motionEpoch{};
     Render render;
@@ -130,7 +132,7 @@ inline void Roster(nr_enemy::Adapter& native,const nr_enemy::Link& link,std::uin
         BindRig(i,binding);
     }
 }
-inline void Receive(const nr_enemy::Sample& sample,std::uint64_t scope,Time received){
+inline void Receive(const nr_enemy::Sample& sample,std::uint64_t scope,Time received,const infected_matcher::Intent* intent){
     nr_enemy::View view{};
     if(!Enabled()||!sample.sourceGeneration||!book.TryLocal(sample.targetId,view)||!view.key||view.slot>=slots.size()||
        view.peerId!=sample.sourceId||view.key.spawner!=sample.spawner||view.key.occurrence!=sample.occurrence)return;
@@ -164,6 +166,13 @@ inline void Receive(const nr_enemy::Sample& sample,std::uint64_t scope,Time rece
     if(s.stream.Push({sample.pose,sample.sequence,received,Time(sample.age)*1000,sample.capturedUs})){
         s.timed.clock.Packet(*s.stream.Latest());
         if(s.timed.locomotion.Active())s.timed.locomotion.Push(*s.stream.Latest());
+        if(!s.body.human&&infected_matcher::enabled.load(std::memory_order_relaxed)){
+            if(s.matcherSpatial!=s.spatialEpoch||s.matcherMotion!=epoch||s.look!=sample.look||
+               s.sourceSkeleton!=sample.sourceSkeleton)s.matcherInputs={};
+            s.matcherSpatial=s.spatialEpoch;s.matcherMotion=epoch;
+            s.matcherInputs.Push({sample.sequence,received-Time(sample.age)*1000,sample.capturedUs,
+                                  intent?*intent:infected_matcher::Intent{},nr_enemy::GroundSpeed(sample)});
+        }
         s.lastSequence=sample.sequence;s.look=sample.look;s.sourceGeneration=sample.sourceGeneration;s.sourceSkeleton=sample.sourceSkeleton;
     }
 }

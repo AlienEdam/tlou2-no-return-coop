@@ -846,7 +846,7 @@ inline std::mutex motionSettingMutex;
 inline std::string unknownMotionSetting;
 inline std::string MotionStatus(){
     const auto mode=copyMotion.load();
-    const char* selected=mode==ordinary_locator::CopyMotion::Host?"host":mode==ordinary_locator::CopyMotion::Puppet?"puppet":"local";
+    const char* selected=infected_matcher::enabled.load()?"hybrid":mode==ordinary_locator::CopyMotion::Host?"host":mode==ordinary_locator::CopyMotion::Puppet?"puppet":"local";
     const bool configured=mode==ordinary_locator::CopyMotion::Host;
     const auto link=channel.Raw();
     const bool following=configured&&!native_join::practiceProfile&&!link.host&&link.connected&&channel.HasBoundMotion(GetTickCount64(),host_motion::FreshUs/1000);
@@ -891,8 +891,10 @@ inline void ReadRootLocatorOption(const wchar_t* ini){
     setting.resize(std::wcslen(setting.c_str()));
     using M=ordinary_locator::CopyMotion;
     const auto mode=_wcsicmp(setting.c_str(),L"local")==0?M::Local:_wcsicmp(setting.c_str(),L"puppet")==0?M::Puppet:M::Host;
+    const bool hybrid=_wcsicmp(setting.c_str(),L"hybrid")==0;
+    infected_matcher::enabled.store(hybrid);
     std::ostringstream unknown;
-    if(mode==M::Host&&!setting.empty()&&_wcsicmp(setting.c_str(),L"host")!=0){
+    if(mode==M::Host&&!hybrid&&!setting.empty()&&_wcsicmp(setting.c_str(),L"host")!=0){
         for(wchar_t c:setting){
             if(c>=32&&c<127&&c!=L'"'&&c!=L'\\')unknown<<static_cast<char>(c);
             else unknown<<"\\u"<<std::hex<<std::setw(4)<<std::setfill('0')<<static_cast<unsigned>(c);
@@ -1161,6 +1163,7 @@ inline HumanStance HumanStanceAt(unsigned slot,std::uintptr_t actor,std::uint64_
 }
 #include "human_root.inl"
 #include "host_motion_native.inl"
+#include "infected_matcher_native.inl"
 inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,std::uint64_t now,const nr_enemy::pose::Frame* source,
                         const r97_commands::Actor* frameActor,const RootPose* setterProposal=nullptr){
     if(host_root::Enabled()&&infected_archetype::OrdinaryRoot(infected_archetype::registry.Find(map.spawner))){
@@ -2235,6 +2238,7 @@ inline bool Install(std::uintptr_t game){
        !enemy_animation::Install(game)||!r97_commands::Install(game)||!r97_look::Install(game))return false;
     if(!native_join::practiceProfile.load()&&MH_CreateHook(reinterpret_cast<void*>(game+retail::infectedNavigationStep),
        reinterpret_cast<void*>(&InfectedNavigationStep),reinterpret_cast<void**>(&originalNavigationStep))!=MH_OK)return false;
+    if(infected_matcher::enabled.load()&&!native_join::practiceProfile.load())matcher_native::Install(game);
     r97_commands::EnableDeathPresentation(game,!native_join::practiceProfile.load());
     r97_roots::EnableFrameClock(!native_join::practiceProfile.load());enemy_animation::nativeCommands=true;
     base=game;nr_enemy::lookup.game=game;nr_enemy::lookup.original.store(resolver);originalSpawn.store(spawn);

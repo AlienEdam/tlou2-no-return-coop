@@ -12,6 +12,7 @@
 // P2 a permitted copy draws P1's list instead of running its own CreateAnimCmds (then this frame is not counted here).
 #include "anim_census_core.hpp"
 #include "anim_replay.hpp"
+#include "../../../infected_matcher_draw.hpp"
 #include "player_reload_bridge.hpp"
 #include "../../../third_party/minhook/include/MinHook.h"
 #include <Windows.h>
@@ -397,6 +398,14 @@ inline std::uintptr_t PlayerHook(unsigned index,std::uintptr_t ac,std::uintptr_t
         ++playerBridge;notify(static_cast<unsigned>(seat),ac,ctx,list,cursorIn);}
     SetLastError(error);return replayed?replayed:answer;
 }
+inline standalone::infected_matcher::Clip MatcherOutput(std::uintptr_t list,unsigned start,unsigned& end){
+    std::uintptr_t data{};unsigned capacity{};
+    if(!ReadU32(list+12,end)||!ReadPtr(list,data)||!data||!ReadU32(list+8,capacity)||
+       end<=start||end>capacity||end-start>4096)return {};
+    thread_local std::array<std::uint32_t,4096> words{};
+    if(!native_join::native::ReadBytes(data+4ull*start,words.data(),4ull*(end-start)))return {};
+    return standalone::infected_matcher::Output(std::span{words.data(),end-start},&nr_replay::ReadQ);
+}
 template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uintptr_t ctx,std::uintptr_t list,Lookup lookup,
                                                      bool preferNative=false,bool* usedPeer=nullptr){
     if(!armed.load(std::memory_order_relaxed)||!ac||!list)return PlayerOrNative(ac,ctx,list);
@@ -435,6 +444,9 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
     if(move.body&&(signedPublisher||token!=move.binding||(epoch&&epoch!=move.binding)))return PlayerOrNative(ac,ctx,list);
     if(!move.body&&(signedPublisher?!publisher:!HumanJobCurrent(index,ac,epoch)))return PlayerOrNative(ac,ctx,list);
     std::uint32_t cursorIn{};const bool haveIn=ReadU32(list+12,cursorIn);
+    namespace matcher=::standalone::infected_matcher;
+    bool stockBuilt=false;std::uintptr_t builtAnswer{};std::uint32_t stockEnd=UINT32_MAX;DWORD builtError{};
+    matcher::Draw pendingDecision{};bool recordStock=false;
     StandaloneEnemyFrame deathFrame{};std::uint64_t deathBinding{};std::uintptr_t deathActor{};bool fallback{};
     if(haveIn&&ref.role.load()==0&&nr_replay::on.load()&&(!epoch||nr_replay::humans.load())){
         const auto error=GetLastError();
@@ -450,7 +462,36 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
         const auto stream=nr_replay::streamRevision[index].load(std::memory_order_acquire);
         nr_infected_pose::Issue issue{};
         const bool ordinaryWound=preferNative&&!epoch&&registered&&nr_replay::ordinaryTwinActors[index].load(std::memory_order_acquire)==registered;
-        frame.Attach();const auto replayed=current&&!localDeath&&!ordinaryWound?nr_replay::TryReplay(index,ctx,list,now,epoch,cursorIn,lookup,true,&issue,{},move):0;frame.Detach();
+        matcher::Draw decision{};
+        const bool consider=!epoch&&matcher::enabled.load(std::memory_order_relaxed)&&matcher::probe&&current;
+        if(consider){
+            const bool fed=matcher::probe(copy,decision,nullptr);
+            const auto owns=nr_replay::nativeInfectedJob.load(std::memory_order_acquire);
+            if(localDeath||ordinaryWound||(owns&&owns(index,copy,deathBinding))||decision.reason==matcher::Reason::Protected){
+                decision.reason=matcher::Reason::Protected;
+                if(matcher::protectedDraw)matcher::protectedDraw(copy);
+            }
+            else if(fed){
+                SetLastError(error);builtAnswer=original(ac,ctx,list);stockBuilt=true;
+                builtError=GetLastError();
+                auto clip=MatcherOutput(list,cursorIn,stockEnd);
+                const auto& permit=nr_replay::permission[index];
+                const bool same=permit.binding.load()==deathBinding&&permit.actor.load()==registered&&
+                    nr_replay::streamRevision[index].load()==stream&&ReadPtr(copy+AnimControlOffset,control)&&control==ac;
+                if(builtAnswer&&same&&!(owns&&owns(index,copy,deathBinding))&&matcher::probe(copy,decision,&clip)){
+                    matcher::Record(decision,matcher::Route::Native);
+                    frame.Result(false);
+                    if(deathFrame)deathFrame(index,copy,deathBinding,now,EnemyJob::NativeFallback);
+                    SetLastError(builtError);return builtAnswer;
+                }
+                if(decision.reason==matcher::Reason::Admitted)decision.reason=matcher::Reason::Output;
+            }
+        }
+        frame.Attach();const auto replayed=current&&!localDeath&&!ordinaryWound?nr_replay::TryReplay(index,ctx,list,now,epoch,cursorIn,lookup,true,&issue,{},move,stockEnd):0;frame.Detach();
+        if(consider){
+            if(replayed)matcher::Record(decision,decision.reason==matcher::Reason::Protected?matcher::Route::Protected:matcher::Route::Host);
+            else{pendingDecision=decision;recordStock=true;}
+        }
         if(current&&!epoch&&nr_replay::ordinaryTwinActors[index].load(std::memory_order_acquire)==registered&&
            nr_replay::streamRevision[index].load(std::memory_order_acquire)==stream)
             nr_infected_pose::Observe(index,{copy,deathBinding,now,issue,false,stream});
@@ -466,11 +507,16 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
         }
         SetLastError(error);if(replayed){if(usedPeer)*usedPeer=true;return replayed;}
     }
-    const auto answer=original(ac,ctx,list);const auto error=GetLastError();
+    const auto answer=stockBuilt?builtAnswer:original(ac,ctx,list);const auto error=stockBuilt?builtError:GetLastError();
+    if(recordStock)matcher::Record(pendingDecision,!answer?matcher::Route::Unavailable:
+        pendingDecision.reason==matcher::Reason::Protected?matcher::Route::Protected:matcher::Route::Stock);
     if(auto* t=::standalone::human_layers::tracing.Get();t&&t->samples.count)t->stockReturn=answer;
     if(answer&&deathFrame)deathFrame(index,deathActor,deathBinding,now,fallback?EnemyJob::NativeFallback:EnemyJob::Native);
     if(signedPublisher?PublisherBody(index,ac,token)==publisher:HumanJobCurrent(index,ac,epoch)){
         bool published=false;
+        if(haveIn&&publisher&&!epoch&&ref.role.load()==1&&matcher::enabled.load(std::memory_order_relaxed)&&matcher::publish){
+            unsigned end{};matcher::publish(publisher,answer?MatcherOutput(list,cursorIn,end):matcher::Clip{});
+        }
         if(haveIn){++matched;published=Observe(index,list,cursorIn,now,ctx,epoch,publisher);}
         if(epoch&&!published&&ref.role.load()==1&&nr_replay::humans.load(std::memory_order_relaxed))
             nr_replay::Publish(index,nullptr,0,static_cast<std::uint32_t>(nr_replay::NowUs()),{epoch,{}});
