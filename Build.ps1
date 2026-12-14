@@ -154,6 +154,10 @@ try {
     & $assembler /nologo /c "/Fo$out\action-group-entry.obj" "$src\action_group_observer.asm"
     if($LASTEXITCODE){throw 'Action group observer assembly failed'}
     $twObjects+=Join-Path $out 'action-group-entry.obj'
+    WaitForCompiler 'mark-voice'
+    & $assembler /nologo /c "/Fo$out\mark-voice.obj" "$src\mark_voice.asm"
+    if($LASTEXITCODE){throw 'Mark voice adapter assembly failed'}
+    $twObjects+=Join-Path $out 'mark-voice.obj'
     Compile "$src\partner_velocity_native.cpp" 'partner-velocity'
     $twObjects+=Join-Path $out 'partner-velocity.obj'
     WaitForCompiler 'partner-velocity-entry'

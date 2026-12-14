@@ -4,11 +4,23 @@
 #include <algorithm>
 #include <array>
 #include <span>
+#include <string_view>
 
 namespace standalone::enemy_ping {
 using Id=std::uint64_t;
 using Bytes=std::span<const std::uint8_t>;
 constexpr unsigned Capacity=128;
+// A one-line prototype and a full bank must never advertise the same take set.
+inline constexpr Id EnglishBankId=[]{
+    constexpr std::string_view names=
+#define ELLIE_MARK(direction,event,phrase,name,text) #event ":" name ":" text "\n"
+#include "ellie_mark_lines.inc"
+#undef ELLIE_MARK
+    ;
+    Id hash=0xcbf29ce484222325ULL;
+    for(char c:names)hash=(hash^static_cast<unsigned char>(c))*0x100000001b3ULL;
+    return hash;
+}();
 
 // An occurrence is assigned to the same enemy on both machines, starting at zero.
 struct Target {
@@ -22,6 +34,7 @@ struct Room {
     Id generation{};
     std::array<Id,2> bodies{}; // host and guest incarnations from signed presence, never actor handles
     bool directionalMarks{}; // Local knowledge from the peer's signed Hello.
+    bool ellieMarks{}; // Both current seats have reported the English bank.
     bool Ready(Id now)const{return generation&&bodies[0]&&bodies[1]&&link.hostBoot!=link.joinBoot&&link.Fresh(now);}
     bool SameEncounter(const Room& b)const{return generation==b.generation&&link.host==b.link.host&&link.Same(b.link);}
     bool Same(const Room& b)const{return SameEncounter(b)&&bodies==b.bodies;}
@@ -41,6 +54,9 @@ struct Datagram {
 constexpr unsigned Payload=4+2+8+8+4+4+16+8+8+2+8+8+2, WireSize=Payload+32;
 using Buffer=std::array<std::uint8_t,WireSize>;
 inline bool Marker(Bytes b){return b.size()>=4&&b[0]=='N'&&b[1]=='E'&&b[2]=='M'&&b[3]=='1';}
+inline bool VoiceBankMarker(Bytes b){
+    return b.size()>=4&&b[0]=='N'&&b[1]=='E'&&b[2]=='V'&&b[3]=='1';
+}
 inline Buffer Encode(const Datagram& d){
     Buffer out{'N','E','M','1'};
     size_t p=4;

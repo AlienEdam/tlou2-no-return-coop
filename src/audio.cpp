@@ -1,5 +1,6 @@
 #include "pin_match.hpp"
 #include "audio_wire.hpp"
+#include "retail_pins.hpp"
 #include "audio_identity.hpp"
 #include "exposure_cue.hpp"
 #include "enemy_ping_voice.hpp"
@@ -498,7 +499,9 @@ unsigned __fastcall AttachedHook(Id cue,void* bound,Id joint,unsigned mode,const
     }
     SetLastError(incomingError);return attached(cue,bound,joint,mode,world,owner,extra);
 }
-bool InvokeVoice(Body who,const Event& e,Id markTake=0,Id markerLook=0,ping_voice::Submission* check=nullptr){
+#include "mark_voice_native.inl"
+bool InvokeVoice(Body who,const Event& e,Id markTake=0,Id markerLook=0,ping_voice::Submission* check=nullptr,
+                 bool physicalEllie=false,bool remote=false){
     using S=ping_voice::Submission;
     volatile bool submittedMark=false;
     if(check)*check=S::Getter;
@@ -516,8 +519,12 @@ bool InvokeVoice(Body who,const Event& e,Id markTake=0,Id markerLook=0,ping_voic
            method!=base+nr_feedback::routes::VoiceSubmit.rva||Resolve(who)!=actor)return false;
         if(markTake){
             const auto refusal=ping_voice::ExactStreamRefusal(base,actor,component,markerLook,markTake,e.cue,
-                [](Ptr at,auto& value){return Read(at,value);});
+                [](Ptr at,auto& value){return Read(at,value);},physicalEllie&&mark_speaker::installed.load());
             if(refusal){if(check)*check=*refusal;return false;}
+            if(physicalEllie&&mark_speaker::installed.load()&&!mark_speaker::Arm(remote,markTake,who,component,GetTickCount64())){
+                if(check)*check=S::AudioOwner;
+                return false;
+            }
         }
         alignas(16) ping_voice::Request request{e.cue,markTake};
         request.mode=e.mode;
@@ -592,15 +599,16 @@ void Flush(Id now){
 bool SpotAudioReady(const exposure_cue::Room& room,Id now){
     return exposure_cue::available.load(std::memory_order_acquire)&&room&&room==SpotAudioRoom(now);
 }
-ping_voice::Submission MarkVoice(Ptr actor,Id look,Id take,bool remote){
+bool EllieBankReady(){return mark_speaker::Ready();}
+ping_voice::Submission MarkVoice(Ptr actor,Id look,Id take,bool remote,bool physicalEllie){
     using S=ping_voice::Submission;
-    const auto event=ping_voice::EventFor(look,take);
+    const auto event=physicalEllie?ping_voice::EventFor(ping_voice::Voices.front(),take):ping_voice::EventFor(look,take);
     if(!event||!installed.load(std::memory_order_acquire)||!active.load(std::memory_order_acquire))return S::Audio;
     const auto sessionNow=Snapshot();
     return ping_voice::SubmitOnBoundSeat(sessionNow,remote,actor,GetTickCount64(),Resolve,[&](Body owner){
         // The trampoline bypasses outgoing audio capture.
         auto check=S::Getter;
-        return InvokeVoice(owner,{Kind::Effort,2,event},take,look,&check)?S::Submitted:check;
+        return InvokeVoice(owner,{Kind::Effort,2,event},take,look,&check,physicalEllie,remote)?S::Submitted:check;
     });
 }
 
@@ -643,6 +651,7 @@ bool Install(Ptr game){
         }
         ++created;
     }
+    mark_speaker::Install(game);
     foot_emitter::Install(game);
     exposure_cue::available.store(exposure_cue::submitting.Prepare(),std::memory_order_release);
     installed.store(true,std::memory_order_release);return true;
@@ -656,6 +665,7 @@ void Link(const nr_enemy::Link& link,Id now){
     const bool same=hub.Same(session.hub)&&(hub.InHub()||(session.link.Same(link)&&session.link.host==link.host));
     const bool on=hub.InHub()?hub.Ready(now):link.Fresh(now);
     if(!same||(!on&&active.load(std::memory_order_relaxed))){
+        ++mark_speaker::epoch;
         ClearBodyEvents();session.mine={};session.peer={};session.boundAt=0;session.bodyAt=0;
         if(!same)window={};
     }
@@ -672,6 +682,7 @@ void Bodies(Ptr mine,Ptr peer,Id now){
         if(localBody!=session.hub.bodies.local||peerBody!=session.hub.bodies.remote){localBody={};peerBody={};}
     }else if(!session.link.Fresh(now))return;
     if(session.mine!=localBody||session.peer!=peerBody){
+        ++mark_speaker::epoch;
         ClearBodyEvents();session.mine=localBody;session.peer=peerBody;session.boundAt=now;
     }
     session.bodyAt=now;
@@ -980,7 +991,7 @@ std::string Status(){
         ",\"hideoutMaterialCaptured\":"+n(foot_emitter::captured)+",\"hideoutMaterialCaptureWithoutMix\":"+n(foot_emitter::captureWithoutMix)+
         ",\"hideoutMaterialEmitterCompleted\":"+n(foot_emitter::completed)+",\"hideoutMaterialGenericPlayed\":"+n(foot_emitter::genericPlayed)+",\"playerShotCaptured\":"+n(gunCaptured)+
         ",\"playerShotPublished\":"+n(gunPublished)+",\"playerShotAtMuzzle\":"+n(gunMuzzle)+",\"playerShotReady\":"+n(gunReady)+
-        ",\"playerShotBankPending\":"+n(gunPending)+",\"playerShotPistolFallbackReady\":"+n(gunFallback)+",\"playerShotStockMatched\":"+n(gunCovered)+
+        ",\"markedEllieWorkerMatches\":"+n(mark_speaker::overrides)+",\"importedMarkSubtitleLookups\":"+n(mark_speaker::captionMatches)+",\"playerShotBankPending\":"+n(gunPending)+",\"playerShotPistolFallbackReady\":"+n(gunFallback)+",\"playerShotStockMatched\":"+n(gunCovered)+
         ",\"playerShotListenerMixSuppressed\":"+n(gunLocalMix)+",\"playerShotSourceDropped\":"+n(gunLost)+",\"spatialCaptured\":"+n(counts.spatial)+
         ",\"groundCaptured\":"+n(counts.groundCaptured)+",\"groundPlayed\":"+n(counts.groundPlayed)+
         ",\"lastGroundCue\":"+n(counts.lastGround)+",\"lastGroundPlayedCue\":"+n(counts.lastGroundPlayed)+

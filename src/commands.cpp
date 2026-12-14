@@ -375,7 +375,7 @@ void Revoke(unsigned slot){
 }
 unsigned ReceiverSkeleton(std::uintptr_t actor){return nr_replay::ProbeTwinSkeleton(actor).id;}
 bool OwnsThrownStunJob(unsigned slot,std::uintptr_t actor,std::uint64_t binding){
-    if(slot>=visible.size()||!binding)return false;
+    if(slot>=std::size(visible)||!binding)return false;
     const auto& identity=visible[slot];
     return identity.epoch.load()==binding&&!identity.episode&&(identity.ordinaryVictim||identity.ordinaryHuman)&&
         thrown_stun::guest.Holds({identity.scope,actor,identity.id,identity.generation},ordinary_transition::Frame())&&

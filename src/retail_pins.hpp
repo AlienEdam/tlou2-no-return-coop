@@ -3,6 +3,22 @@
 #include <array>
 #include <cstdint>
 namespace standalone::retail {
+namespace mark_voice {
+inline constexpr std::uintptr_t KnownCharacter=0x330ffa,AfterTableRead=0x3310a5,Languages=0x36b56c0;
+inline constexpr pin_match::Pin EmptyCharacter{"exact mark speaker guard",0x330fe3,23,0x785a173681f804d0ULL};
+inline constexpr pin_match::Pin TableCharacter{"exact mark speaker table input",0x33109d,16,0xf6c71aeb2f41723dULL};
+inline constexpr pin_match::Pin ExactArgs{"exact stream controller and request arguments",0x330ef4,30,0xf8d76af93f0ad564ULL};
+inline constexpr pin_match::Pin Language{"selected language descriptor",0x14da900,34,0x5df3e1031c2cd9eaULL};
+inline constexpr pin_match::Pin EnglishPath{"speech language and virtual archive path",0x329fa4,65,0x7824fefcc3d1f03fULL};
+inline constexpr pin_match::Pin SpeechFile{"stock exact speech availability",0x329f70,32,0x57215f0e8fb2becaULL};
+inline constexpr pin_match::Pin EventRecord{"typed VOX event resolver",0x32dbf0,34,0x97777fef8ed68659ULL};
+inline constexpr pin_match::Pin CharacterTable{"stock character event lookup",0x32b720,31,0x294a2afd19e28355ULL};
+inline constexpr pin_match::Pin StockFallback{"external character table search",0x32b7c7,51,0x194da05a6f479edaULL};
+inline constexpr std::uintptr_t SubtitleDatabase=0x36b3150,SystemicDatabase=0x36b31c0;
+inline constexpr pin_match::Pin TextLookupEntry{"stock text database ID lookup",0x14af010,27,0x42ddfdf979a588d0ULL};
+inline constexpr pin_match::Pin TextLanguage{"text database selected language descriptor",0x14af482,20,0x18305071e286d8feULL};
+inline constexpr std::array Pins={EmptyCharacter,TableCharacter,ExactArgs,Language,EnglishPath,SpeechFile,EventRecord,CharacterTable,StockFallback};
+}
 // KERNEL32.dll import, verified in the pinned x64 image.
 inline constexpr std::uintptr_t ExitProcessImport=0x2a8c8c8,TerminateProcessImport=0x2a8c6a8;
 namespace rescue_save_event {

@@ -9,6 +9,8 @@ namespace standalone::enemy_ping_game {
 inline bool available{};
 struct Counts {
     std::atomic<std::uint64_t> hits{}, marks{}, draws{}, ownerSubmitted{}, partnerSubmitted{};
+    std::atomic<std::uint64_t> ownerTake{},partnerTake{};
+    std::atomic<bool> englishBank{},pairedBank{};
     using Attempts=std::array<std::atomic<std::uint64_t>,ping_voice::SubmissionNames.size()>;
     Attempts ownerAttempts{},partnerAttempts{};
     static void WriteAttempts(std::ostream& out,const Attempts& attempts){
@@ -31,6 +33,10 @@ struct Counts {
         WriteAttempts(out,ownerAttempts);
         out << ",\"partnerVoiceAttempts\":";
         WriteAttempts(out,partnerAttempts);
+        out << ",\"englishMarkBankReady\":" << (englishBank.load()?"true":"false")
+            << ",\"bothEnglishMarkBanksReady\":" << (pairedBank.load()?"true":"false")
+            << ",\"lastOwnerSubmittedTake\":" << ownerTake.load()
+            << ",\"lastPartnerSubmittedTake\":" << partnerTake.load();
         out << '}';
         return out.str();
     }
@@ -38,10 +44,10 @@ struct Counts {
 inline Counts counts;
 
 inline ping_voice::Direction MarkDirection(void* vm,const enemy_ping::Room& room,const nr_enemy::Key& target,
-                                          std::uint64_t look,std::uint64_t now){
+                                          const ping_voice::Voice* voice,std::uint64_t now){
     using ping_voice::Direction;
-    const auto* voice=ping_voice::ForLook(look);
-    if(!room.directionalMarks||!voice||!voice->directions.front().event)return Direction::Unknown;
+    if(!room.directionalMarks||!voice||(!voice->directions.front().event&&
+       !(room.ellieMarks&&voice==&ping_voice::Voices.front())))return Direction::Unknown;
     std::optional<native_join::Body> listener;
     {
         auto& shared=native_join::shared;
@@ -71,19 +77,31 @@ inline void Script(void* vm, std::uint64_t now, bool held) {
         return;
     }
     static enemy_ping::Room previousRoom;
+    static ping_voice::Rotation rotation;
+    static std::uint64_t nextBankCheck{};
+    if(!previousRoom.Same(room)||now>=nextBankCheck){
+        counts.englishBank=r15_audio::EllieBankReady();
+        enemy_ping::channel.VoiceBank(room,counts.englishBank.load(),now);
+        nextBankCheck=now+750;
+    }
     if (!previousRoom.Same(room)) {
         enemy_ping_hud::Cancel(vm,true);
         previousRoom=room;
+        rotation={};
     }
+    counts.pairedBank=room.ellieMarks;
     if (const auto hit = enemy_ping_hud::Acquire(vm,room,now)) {
         ++counts.hits;
         nr_enemy::Key ownerKey{};bool waitForPair{};
         const auto target = enemy_ping::FromLocal(enemies::book,room.link,hit,&ownerKey,&waitForPair);
         if (target) {
             const auto shot = player_shots::channel.Current(now);
-            const auto direction = MarkDirection(vm,room,ownerKey,shot.localLook,now);
-            const auto cue = ping_voice::Select(shot.localLook,counts.marks.load(),direction);
-            if (enemy_ping::channel.Publish(room,target,cue,now,ownerKey,waitForPair)) ++counts.marks;
+            const auto id=ping_voice::Character(false,room,now);
+            const auto* speaker=ping_voice::ForPlayer(id.value_or(UINT_MAX),shot.localLook);
+            const auto direction=MarkDirection(vm,room,ownerKey,speaker,now);
+            if(enemy_ping::channel.PublishChosen(room,target,now,ownerKey,waitForPair,[&](bool imported){
+                return ping_voice::Choose(speaker,counts.marks.load(),direction,imported,rotation);
+            }))++counts.marks;
         }
     }
     enemy_ping::channel.PresentTargets(room,now,
@@ -92,11 +110,13 @@ inline void Script(void* vm, std::uint64_t now, bool held) {
             if (enemy_ping_hud::Show(vm,mark,now,age)) ++counts.draws;
         },
         [&](bool localMarker,std::uint64_t cue,std::uint64_t) {
+            if(ping_voice::ImportedTake(cue)&&!counts.englishBank.load())return enemy_ping::VoiceResult::Pending;
             if (!ping_voice::Allowed(cue)) return enemy_ping::VoiceResult::Dropped;
             const auto result=ping_voice::Present(vm,!localMarker,cue);
             auto& attempts=localMarker?counts.ownerAttempts:counts.partnerAttempts;
             attempts[static_cast<size_t>(result)].fetch_add(1,std::memory_order_relaxed);
             if(result!=ping_voice::Submission::Submitted)return enemy_ping::VoiceResult::Pending;
+            (localMarker?counts.ownerTake:counts.partnerTake)=cue;
             if (localMarker) ++counts.ownerSubmitted;
             else ++counts.partnerSubmitted;
             return enemy_ping::VoiceResult::Played;
