@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
-#include "tw_player_root_commit.hpp"
+#include "replica_bound_frame.hpp"
 #include "playback_options.hpp"
 #include "player_traversal.hpp"
 #include "tw_player_paired.hpp"
@@ -270,7 +270,7 @@ inline std::string Status(){
         states+="{\"state\":\""+std::string(player_traversal::Gates[i])+"\",\"frames\":"+std::to_string(ownerFrames[i].load())+
             ",\"submitted\":"+std::to_string(ownerSubmitted[i].load())+",\"readBack\":"+std::to_string(ownerReadBack[i].load())+"}";
     }
-    return "{\"rootWriteRefusals\":"+root_write::Status()+",\"partnerRoot\":\""+std::string(playback_options::ownerRoot?"owner":"legacy")+"\",\"ownerStates\":"+states+
+    return "{\"rootWriteRefusals\":"+root_write::Status()+",\"preJobBoundFrames\":"+replica_bound_frame::Status()+",\"partnerRoot\":\""+std::string(playback_options::ownerRoot?"owner":"legacy")+"\",\"ownerStates\":"+states+
         "],\"referenceYields\":"+std::to_string(referenceYields.load())+",\"nativePairYields\":"+std::to_string(nativePairYields.load())+
         ",\"cachedOwnerFrames\":"+std::to_string(cachedOwnerFrames.load())+",\"admittedFrames\":"+std::to_string(published.load())+",\"admissionReadbackMisses\":"+std::to_string(rejected.load())+
         ",\"nativeCorrections\":"+std::to_string(commit::corrected.load())+",\"nativeAlreadyMatched\":"+std::to_string(commit::same.load())+

@@ -1,5 +1,6 @@
 #pragma once
 #include "playback_options.hpp"
+#include "replica_job_handles.hpp"
 #include "victim_phase.hpp"
 #include "victim_root.hpp"
 #include "readable_pages.hpp"
@@ -43,14 +44,17 @@ inline RootReader readNativeRoot{};
 // uses all 32 bits and was the faulting instruction in every recorded site-53 AV.
 // r212: the spans are read through the SEH-guarded reader instead of a page
 // query. Same refusal, but no VirtualQuery and no shared page cache per call.
-inline bool RootParentReadable(std::uintptr_t actor,std::uintptr_t table){
-    struct Parent {std::uint32_t index,generation;};
-    Parent key{};std::uintptr_t parent{};std::uint32_t generation{};
-    std::array<std::uint8_t,0x50> frame{};std::array<std::uint8_t,32> head{};
-    return actor&&native_join::native::ReadBytes(actor+0x100,frame.data(),frame.size())&&native_join::native::Read(actor+0x108,key)&&
-        key.index<=UINT16_MAX&&native_join::native::Read(table+sizeof(parent)*key.index,parent)&&
+inline bool ParentKeyReadable(std::uint64_t key,std::uintptr_t table){
+    const auto index=static_cast<std::uint32_t>(key);
+    std::uintptr_t parent{};std::uint32_t generation{};std::array<std::uint8_t,32> head{};
+    return index<=UINT16_MAX&&native_join::native::Read(table+sizeof(parent)*index,parent)&&
         (!parent||(native_join::native::Read(parent+0x40,generation)&&
-                   (generation!=key.generation||native_join::native::ReadBytes(parent,head.data(),head.size()))));
+            (generation!=static_cast<std::uint32_t>(key>>32)||native_join::native::ReadBytes(parent,head.data(),head.size()))));
+}
+inline bool RootParentReadable(std::uintptr_t actor,std::uintptr_t table){
+    std::array<std::uint8_t,0x50> frame{};std::uint64_t key{};
+    return actor&&native_join::native::ReadBytes(actor+0x100,frame.data(),frame.size())&&
+        native_join::native::Read(actor+0x108,key)&&ParentKeyReadable(key,table);
 }
 inline bool ReadRoot(std::uintptr_t actor,p::NativePose& out){
     if(game&&readNativeRoot==reinterpret_cast<RootReader>(game+native_join::pin::GetPose.rva)&&
@@ -77,12 +81,17 @@ void SweepReleasedRootViews(Clock now);
 inline void MapActors(const std::array<Map,Slots>& next,unsigned size,bool isHost){
     AcquireSRWLockExclusive(&mapLock);
     for(unsigned i=0;i<Slots;++i)if(isHost||i>=size||mapped[i]!=next[i])presentedAt[i]=0;
+    static_assert(Slots==replica_jobs::EnemyHandles::Missing);
+    for(unsigned i=0;i<Slots;++i)
+        replica_jobs::enemies.Set(i,!isHost&&i<size?next[i].handle:0);
     mapped=next;host=isHost;count=size;ReleaseSRWLockExclusive(&mapLock);
     SweepReleasedRootViews(GetTickCount64());
 }
 inline bool GetMap(unsigned i,Map& m){
     if(i>=count||!TryAcquireSRWLockShared(&mapLock))return false;
-    m=mapped[i];ReleaseSRWLockShared(&mapLock);return m.actor!=0;
+    const bool present=i<count && mapped[i].actor!=0;
+    if(present)m=mapped[i];
+    ReleaseSRWLockShared(&mapLock);return present;
 }
 inline bool Find(std::uintptr_t actor,std::uint64_t spawner,std::uint16_t ordinal,unsigned& slot,Map& m){
     if(!count.load(std::memory_order_relaxed)||!TryAcquireSRWLockShared(&mapLock))return false;

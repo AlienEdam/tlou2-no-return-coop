@@ -1154,6 +1154,8 @@ void TestInfectedClipBanks();
 #include "infected_position_recovery.hpp"
 #include "infected_root_life.hpp"
 #include "replica_root_writes.hpp"
+#include "replica_bound_frame.hpp"
+#include "replica_job_cost.hpp"
 #include "infected_matcher_tests.hpp"
 #include "infected_navigation.hpp"
 #include "runner_chase.hpp"
@@ -1205,6 +1207,11 @@ int main(int argc,char** argv){
 
     ArchivedArchetypes();
     try {
+        if(argc==3&&std::string_view(argv[1])=="replica-job-cost"){
+            std::ofstream out(argv[2]);replica_job_cost::output=&out;
+            replica_bound_frame_tests::Dispatch(&replica_job_cost::Scene);return out.good()?0:1;
+        }
+        if(argc==2&&std::string_view(argv[1])=="replica-bound-frame"){replica_bound_frame_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="replica-root-writes"){
             replica_root_write_tests::Run();
             tw_player_locator_tests::Units();tw_root_commit_tests::Units();tw_root_owner_tests::Units();
@@ -1797,7 +1804,7 @@ int main(int argc,char** argv){
         if(argc==4&&(std::string_view(argv[1])=="clicker-host"||std::string_view(argv[1])=="clicker-guest")){
             r78_frenzy::Endpoint(std::string_view(argv[2])=="guest",static_cast<unsigned>(std::stoul(argv[3])),std::string_view(argv[1])=="clicker-host");return 0;
         }
-        if(argc==1){Units();infected_render_tests::Run();std::cout<<"PASS attachment overlap and pose continuity, retail clock and player-damage call contracts, partner entry wait, enemy replication and inherited standalone regressions\n";}
+        if(argc==1){Units();replica_bound_frame_tests::Run();infected_render_tests::Run();std::cout<<"PASS attachment overlap and pose continuity, retail clock and player-damage call contracts, partner entry wait, enemy replication and inherited standalone regressions\n";}
         else if(argc==4&&std::string_view(argv[1])=="tw-root-hardware")tw_root_hardware_tests::ReplayFile(argv[2],argv[3]);
         else if(argc==3&&std::string_view(argv[1])=="tw-duplex-trace")tw_duplex_tests::TracePair(argv[2]);
         else if(argc==3&&std::string_view(argv[1])=="tw-movement-capture")TestTwelveWeeksMovementCapture(argv[2]);

@@ -1,5 +1,6 @@
 #pragma once
 #include "melee_trace.hpp"
+#include "replica_job_handles.hpp"
 #include "finisher_release.hpp"
 #include "player_playback.hpp"
 #include "players.hpp"
@@ -34,6 +35,11 @@ struct Lease:Binding {
 };
 using LeasePtr=std::shared_ptr<const Lease>;
 inline std::atomic<LeasePtr> publishedBinding{};
+inline void PublishJobBinding(LeasePtr lease){
+    const auto slot=lease?lease->partner.slot:0;
+    publishedBinding.store(std::move(lease),std::memory_order_release);
+    replica_jobs::partner.store(slot,std::memory_order_release);
+}
 inline Binding binding; // guarded by renderLock, immutable for the life of its lease
 inline std::mutex renderLock,ownerLock;
 inline std::uint64_t nextCapture{},sequence{};
@@ -67,13 +73,13 @@ inline void Bind(Binding next) {
     if(changed){
         tw_player_dodge_world::Clear();
         tw_player_root_owner::Release();
-        publishedBinding.store({},std::memory_order_release);
+        PublishJobBinding({});
         tw_state::frames.Bind(next.ticket,next.place,next.look);
         outbound.store({});ClearPlayback();ResetPresentation();nextCapture=0;
     }
     binding=next;
     if(changed&&next.ticket&&next.local.slot&&next.partner.slot)
-        publishedBinding.store(std::make_shared<const Lease>(next),std::memory_order_release);
+        PublishJobBinding(std::make_shared<const Lease>(next));
 }
 inline bool ReplicaReady(std::uintptr_t actor,std::uint64_t expectedLook);
 inline bool VerifiedPartner(mem::Handle local,mem::Handle partner,Place place,std::uint64_t ticket,std::uint64_t now,
