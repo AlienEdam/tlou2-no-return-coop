@@ -345,11 +345,19 @@ inline void Shown(Time scope,Time spawner,unsigned occurrence,Time id,Time peer,
        s.body.scope!=scope||s.body.generation!=gen||!Matches(s.body,v)||s.motionEpoch!=channel.MotionEpoch())return;
     if(s.timed.Confirm(s.stream,s.render.choice,frame,stamp))++s.render.serial;
 }
-inline bool NativeHumanStage(std::uintptr_t actor,Time id,unsigned gen){
+inline bool NativeHumanStage(std::uintptr_t actor,Time id,unsigned gen,bool requireOrdinary){
     Body b{};Map m{};
-    if(!ForActor(actor,b,m)||!b.human||!m.actor||m.id!=id||m.generation!=gen)return false;
-    bool ordinary{};
-    const auto owner=Inspect(b,m,GetTickCount64(),&ordinary);
+    if(!ForActor(actor,b,m)||!b.human||!m.actor||m.id!=id||m.generation!=gen)return requireOrdinary;
+    bool ordinary{},terminal{};
+    const auto owner=Inspect(b,m,GetTickCount64(),&ordinary,&terminal);
+    if(requireOrdinary){
+        if(!host_timing::humanAllStates.load())return true;
+        auto& s=slots[b.slot];
+        std::unique_lock lock(s.mutex,std::try_to_lock);
+        if(!lock||s.body!=b||s.motionEpoch!=channel.MotionEpoch())return true;
+        const auto* sample=s.stream.Latest();
+        return !HumanHandoffPose(owner,ordinary,terminal,sample,enemy_animation::Micros());
+    }
     return Acquired(owner)||owner==Owner::Dead||owner==Owner::Space;
 }
 inline Time ReplayClock(std::uintptr_t actor,Time id,unsigned gen,bool& projected){

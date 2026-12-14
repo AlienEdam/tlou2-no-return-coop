@@ -48,6 +48,9 @@ struct Choice {
 inline Time Age(const Source& src,Time now){
     return src.age+(now>src.received?now-src.received:0);
 }
+inline bool HumanHandoffPose(Owner owner,bool ordinary,bool terminal,const Source* source,Time now){
+    return owner==Owner::Ordinary&&ordinary&&!terminal&&source&&Age(*source,now)<=FreshUs;
+}
 inline Pose Blend(const Pose& a,const Pose& b,double t){
     Pose out{};
     double dot{},norm{};

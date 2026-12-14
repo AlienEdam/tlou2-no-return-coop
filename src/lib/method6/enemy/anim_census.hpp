@@ -120,7 +120,10 @@ inline int MovedPublisher(std::uintptr_t ac,std::uint64_t now){
 inline nr_replay::ReceiverMove MovedReceiver(unsigned slot,std::uintptr_t ac,std::uint64_t now){
     const auto& permit=nr_replay::permission[slot];
     const auto binding=permit.binding.load(std::memory_order_acquire);
-    if(!binding||slots[slot].role.load()!=0||slots[slot].human.load()||permit.until.load()<now)return {};
+    if(!binding||slots[slot].role.load()!=0||permit.until.load()<now)return {};
+    const bool human=slots[slot].human.load();
+    if(human&&(slots[slot].epoch.load()!=binding||permit.epoch.load()!=binding||
+       nr_replay::humanEpochs[slot].load()!=binding||!nr_replay::humans.load()))return {};
     const auto& receiver=nr_replay::twinReceivers[slot];
     const auto handle=receiver.handle.load();
     const auto registered=permit.actor.load();
@@ -129,7 +132,7 @@ inline nr_replay::ReceiverMove MovedReceiver(unsigned slot,std::uintptr_t ac,std
        !handle||!ReadPtr(handle+8,body)||!body||body==registered||!ReadPtr(body+AnimControlOffset,control)||control!=ac)return {};
     const auto ticket=receiver.Admission();
     if((ticket.gate&&::standalone::ordinary_binding::Gate::State(ticket.Read())!=::standalone::ordinary_binding::Mode::Ready)||
-       receiver.input.load()!=nr_replay::RigInput::Ready||!receiver.Live(body,binding)||
+       (!human&&receiver.input.load()!=nr_replay::RigInput::Ready)||!receiver.Live(body,binding)||
        LivePublisher(handle,receiver.id,receiver.look,receiver.generation,ac)!=body||
        nr_replay::HierarchyOf(body)!=permit.hierarchy.load()||nr_replay::captureBindings[slot].load()!=binding)return {};
     return {body,ac,binding};
@@ -429,7 +432,7 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
     const auto token=nr_replay::currentCapture.binding;
     const bool signedPublisher=publishers[index].epoch.load()!=0;
     const auto publisher=signedPublisher?PublisherBody(index,ac,token):0;
-    if(move.body&&(epoch||signedPublisher||token!=move.binding))return PlayerOrNative(ac,ctx,list);
+    if(move.body&&(signedPublisher||token!=move.binding||(epoch&&epoch!=move.binding)))return PlayerOrNative(ac,ctx,list);
     if(!move.body&&(signedPublisher?!publisher:!HumanJobCurrent(index,ac,epoch)))return PlayerOrNative(ac,ctx,list);
     std::uint32_t cursorIn{};const bool haveIn=ReadU32(list+12,cursorIn);
     StandaloneEnemyFrame deathFrame{};std::uint64_t deathBinding{};std::uintptr_t deathActor{};bool fallback{};

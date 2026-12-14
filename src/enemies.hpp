@@ -876,7 +876,7 @@ inline void AnimationRefusal(std::uint64_t,std::uint64_t,unsigned,std::uint64_t,
 inline void Offer(std::uint64_t,std::uint64_t,unsigned,std::uint64_t,std::uint64_t,std::uint64_t,bool,bool);
 }
 namespace host_root {
-inline bool NativeHumanStage(std::uintptr_t,host_motion::Time,unsigned);
+inline bool NativeHumanStage(std::uintptr_t,host_motion::Time,unsigned,bool requireOrdinary=false);
 inline host_motion::Time ReplayClock(std::uintptr_t,host_motion::Time,unsigned,bool&);
 inline void Shown(host_motion::Time,host_motion::Time,unsigned,host_motion::Time,host_motion::Time,unsigned,host_motion::Time,std::uint32_t);
 inline void ClipStored(host_motion::Time,host_motion::Time,unsigned,host_motion::Time,host_motion::Time,unsigned,host_motion::Time,host_motion::Time,std::uint32_t);
@@ -2020,6 +2020,17 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
                 if(!row.owns&&v.paired&&v.alive&&v.peerAlive&&!v.friendly&&
                    active&&authority&&link.Fresh(now)&&mapped<actors.size()){
                     const auto binding=native.IdentityBinding(v.key.id);
+                    // The AI handoff gives back movement. A verified ordinary human root can
+                    // still own its visual program while the guest AI chooses a cover posture.
+                    if(binding&&host_timing::humanAllStates.load()&&native.fightingEnemy!=v.key.id&&
+                       row.state!=nr_enemy::State::Lost&&row.state!=nr_enemy::State::Faulted&&
+                       commandCount<commandOnly.size()&&enemy_animation::Family(binding.actor)==2&&
+                       !native.Foreign(binding)&&!native.LocalVictim(binding,v,now)&&
+                       !host_root::NativeHumanStage(binding.actor,v.key.id,binding.generation,true)){
+                        commandOnly[commandCount++]=enemy_animation::Mapping(binding,v.key,version,v.peerId);
+                        production[v.slot]={ordinary_animation::Life::Bound,"host human pose during guest AI handoff"};
+                        continue;
+                    }
                     const auto& original=ordinaryLeases[v.slot].original;
                     if(binding&&original.actor&&InfectedClock(binding.actor)&&enemy_animation::Mapping(binding,v.key,version,v.peerId)==original)
                         actors[mapped++]=original;
@@ -2122,6 +2133,7 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
     enemy_animation::MapActors(actors,mapped,link.host);enemy_animation::activeScope=version;enemy_animation::active=mapped!=0&&version==scopeVersion.load();
     if(enemy_animation::nativeCommands){
         // Append root-only observations after MapActors. They authorize commands only.
+        const unsigned firstCommandOnly=mapped;
         for(unsigned j=0;j<commandCount&&mapped<actors.size();++j)actors[mapped++]=commandOnly[j];
         std::array<r97_commands::Actor,enemy_animation::Slots> jobs{};
         for(unsigned i=0;i<mapped;++i){
@@ -2135,6 +2147,7 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
                 }
                 if(v.key&&production[v.slot].life==ordinary_animation::Life::Local)job.ownedHere=true;
             }
+            job.humanAiHandoff=!link.host&&i>=firstCommandOnly&&job.human;
             job.ordinaryTwin=active&&authority&&m.peerId&&!native_join::practiceProfile;
             if(link.host&&job.ordinaryTwin&&link.Fresh(now)){
                 const auto view=book.TrialView(m.spawner,m.occurrence);

@@ -173,6 +173,8 @@ struct Current{
     std::uint64_t epoch{},completed{},releasedAt{};
     std::uint64_t traceAt{};bool traceBlocked{};
     std::uint32_t previousBank{},lastForward{},lastReverse{},lastRootUs{};
+    std::uint32_t failedBank{};
+    std::uint64_t retryUntilUs{};
     std::int64_t lastRootTime{};
     r97_roots::Clock previousPairClock{};
     bool host{},watchingLife{},holdingForDeath{};
@@ -303,7 +305,7 @@ struct Visible{
     std::atomic<std::uint64_t> scope{},id{},epoch{},episode{},peer{},completed{},spawner{};
     std::atomic<std::uint32_t> generation{},coreRole{};
     std::atomic<std::uint16_t> occurrence{};
-    std::atomic<bool> ordinaryVictim{},ordinaryHuman{};
+    std::atomic<bool> ordinaryVictim{},ordinaryHuman{},humanAiHandoff{};
 };
 std::array<Visible,Count> visible{};
 std::array<Current,Count> rows{}; // owned only by the network worker
@@ -379,7 +381,9 @@ bool Install(std::uintptr_t game){
         const auto& identity=visible[slot];
         if(identity.epoch.load()==binding&&identity.ordinaryHuman&&!identity.episode){
             const auto owns=host_timing::nativeHumanJob.load(std::memory_order_acquire);
-            return owns&&owns(actor,identity.id,identity.generation)&&identity.epoch.load()==binding;
+            const bool requireOrdinary=identity.humanAiHandoff.load();
+            return (owns?owns(actor,identity.id,identity.generation,requireOrdinary):requireOrdinary)||
+                   identity.epoch.load()!=binding;
         }
         const auto check=nativeVictimPose.load(std::memory_order_acquire);
         const auto& v=visible[slot];
@@ -622,7 +626,8 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
     // same living actor. Guests require the script to have observed the new body.
     for(unsigned j=0;j<latest.count;++j){
         auto& a=latest.list[j];
-        if(a.human||!a.ordinaryTwin||!a.room||!a.peerId||a.waitForPeer||a.ownedHere||
+        if((a.human&&(latest.host||!host_timing::humanAllStates.load()))||!a.ordinaryTwin||!a.room||
+           !a.peerId||a.waitForPeer||a.ownedHere||
            a.deathEpoch||!a.nativeHandle||phase.Matches(a,latest.host))continue;
         const auto& previous=rows[rosterSlots[j]].body;
         std::uintptr_t occupant{};
@@ -640,7 +645,10 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
                 const auto ticket=a.admission;
                 if(!row.watchingLife||row.recycled||row.holdingForDeath||deathFrames.Dead(slot,row.epoch)||
                    (ticket.gate&&ordinary_binding::Gate::State(ticket.Read())!=ordinary_binding::Mode::Ready)||
-                   receiver.input.load()!=nr_replay::RigInput::Ready||!receiver.Live(body,row.epoch))return false;
+                   (!a.human&&receiver.input.load()!=nr_replay::RigInput::Ready)||!receiver.Live(body,row.epoch))return false;
+                if(a.human&&(nr_replay::humanEpochs[slot].load()!=row.epoch||
+                   !nr_replay::permission[slot].hierarchy.load()||
+                   nr_replay::HierarchyOf(body)!=nr_replay::permission[slot].hierarchy.load()))return false;
                 row.watchingLife=false; // refresh the death observer at the new address
             }
             row.body.actor=body;return true;
@@ -739,6 +747,7 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
         auto& identity=visible[slot];identity.scope=scope;identity.id=actor.id;identity.generation=actor.generation;identity.episode=next.key.episode;
         identity.peer=actor.peerId;identity.completed=row.completed;
         identity.spawner=actor.key.spawner;identity.occurrence=actor.key.occurrence;
+        identity.humanAiHandoff=actor.humanAiHandoff;
         identity.ordinaryHuman=ordinaryGuest&&actor.human&&actor.ordinaryTwin&&!actor.waitForPeer&&!held&&!next.key.episode;
         identity.ordinaryVictim=ordinaryGuest&&actor.ordinaryTwin&&!actor.human;
         identity.coreRole=actor.ordinaryTwin&&actor.room&&!actor.human&&!actor.ownedHere&&!held&&!next.key.episode?(row.host?1u:2u):0u;
@@ -808,6 +817,12 @@ bool Take(unsigned i,std::uint64_t scope,std::uint64_t nowUs,Record& r,const Pha
     const auto generation=nr_replay::bank[i].gen.load(std::memory_order_acquire);
     if(generation&1u)return blocked(Gate::BankWriting);
     if(generation==row.previousBank)return blocked(Gate::NoPublication);
+    if(row.retryUntilUs){
+        // Retry the current signed sample once. A newer publication always wins.
+        auto& encoder=nr_replay::tx[i];
+        if(nowUs<=row.retryUntilUs&&generation==row.failedBank&&encoder.gen==generation)encoder.gen=0;
+        row.retryUntilUs=0;
+    }
     const auto consumed=nr_replay::tx[i].gen;
     if(!nr_replay::NextPayload(i,actor.key.spawner,actor.key.occurrence,nowUs,r.payload,r.sequence,r.captureUs,actor.human?row.epoch:0,row.epoch,actor.ordinaryTwin&&!row.phase.key.episode))
         return blocked(generation==consumed?Gate::NoPublication:Gate::Payload);
@@ -830,6 +845,20 @@ bool Take(unsigned i,std::uint64_t scope,std::uint64_t nowUs,Record& r,const Pha
     if(actor.human&&actor.ordinaryTwin&&!r.episode&&standalone::human_layers::active.load())
         standalone::human_layers::MarkSource({actor.actor,scope,actor.generation,r.sequence,r.captureUs});
     return true;
+}
+void SendFailed(unsigned i,const Record& r,std::uint64_t nowUs){
+    if(i>=Count||r.episode)return;
+    auto& row=rows[i];
+    if(!row.host||row.phase.key.episode||row.body.human||!row.body.ordinaryTwin||
+       row.body.key.spawner!=r.spawner||row.body.key.occurrence!=r.ordinal)return;
+    auto& encoder=nr_replay::tx[i];
+    if(!encoder.gen)return;
+    // The receiver may have missed the clip dictionary. Make the next usable list self-contained.
+    encoder.sinceTable=nr_replay::TableRefreshInterval;
+    if(row.failedBank!=encoder.gen){
+        row.failedBank=encoder.gen;
+        row.retryUntilUs=nowUs+33333;
+    }
 }
 void Sent(const Record& r){
     if(!r.episode&&!runner_trace::Hot()&&!enemy_animation_samples::Selected(r.sequence))return;

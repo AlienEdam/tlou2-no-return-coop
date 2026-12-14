@@ -383,6 +383,7 @@ template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
                     enemy_animation::Micros(),record.sequence,record.captureUs,static_cast<unsigned>(
                         record.payload.size()+command_wire::Header+command_wire::MacBytes)});
                 if(sent)r97_commands::Sent(record);
+                else r97_commands::SendFailed(i,record,us);
             }
         }
     }

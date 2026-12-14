@@ -277,6 +277,7 @@ inline bool TakeBank(unsigned slot,std::uint32_t* to,std::uint32_t& n,std::uint3
     b.busy.store(false,std::memory_order_release);return valid;
 }
 // network thread state per original
+inline constexpr unsigned TableRefreshInterval=8;
 struct Tx {std::uint64_t action{};std::uint32_t gen{},seq{},hash{};std::uint64_t sentUs{},spawner{},epoch{};std::uint16_t occurrence{};unsigned sinceChange{99},sinceTable{99};};
 inline std::array<Tx,Slots> tx{};
 inline std::uint32_t humanSequence{}; // network thread, monotonic across sender slot changes
@@ -298,7 +299,7 @@ inline bool NextPayload(unsigned slot,std::uint64_t spawner,std::uint16_t occurr
     if(epoch&&!n)return native();
     Table table{};if(!BuildTable(list,n,table)){++counters.txEncodeFailed;t.gen=gen;return epoch&&native();}
     if(table.hash!=t.hash){t.hash=table.hash;t.sinceChange=0;}
-    const bool withTable=t.sinceChange<6||t.sinceTable>=8; // a new table rides in six packets in a row, and in every eighth after
+    const bool withTable=t.sinceChange<6||t.sinceTable>=TableRefreshInterval; // a new table rides in six packets in a row, and in every eighth after
     payload.clear();if(!Encode(list,n,table,withTable,payload,static_cast<bool>(tag.rig))){++counters.txEncodeFailed;t.gen=gen;return epoch&&native();}
     t.gen=gen;t.sentUs=nowUs;seq=++t.seq;++t.sinceChange;t.sinceTable=withTable?0:t.sinceTable+1;if(withTable)++counters.txTables;
     if(tag.rig)human::Wrap(payload,tag.rig);
@@ -508,16 +509,20 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     const auto binding=p.binding.load(std::memory_order_acquire);
     const bool twin=enemy&&registered&&ordinaryTwinActors[slot].load(std::memory_order_acquire)==registered;
     auto& receiver=twinReceivers[slot];
-    const bool guardedTwin=twin&&!epoch&&binding&&receiver.binding.load()==binding;
+    const bool ordinaryReceiver=twin&&binding&&receiver.binding.load()==binding;
+    const bool guardedTwin=ordinaryReceiver&&!epoch;
+    const bool movedHuman=move.body&&ordinaryReceiver&&epoch&&epoch==binding;
     namespace ob=standalone::ordinary_binding;
     const auto ticket=guardedTwin?receiver.Admission():ob::Ticket{};
     const auto admission=ticket.Read();
     const auto moveCurrent=[&]{
         if(!move.body)return true;
         std::uintptr_t control{},look{};
-        return guardedTwin&&binding==move.binding&&captureBindings[slot].load()==binding&&
+        // A relocated human keeps its roster lease and must still own this exact job at submission.
+        const bool family=guardedTwin||(movedHuman&&humans.load()&&humanEpochs[slot].load()==epoch&&p.epoch.load()==epoch);
+        return family&&binding==move.binding&&captureBindings[slot].load()==binding&&p.until.load()>=nowMs&&
             ordinaryTwinActors[slot].load()==registered&&p.actor.load()==registered&&p.binding.load()==binding&&
-            receiver.input.load()==RigInput::Ready&&receiver.Live(copyAddress,binding)&&
+            (movedHuman||receiver.input.load()==RigInput::Ready)&&receiver.Live(copyAddress,binding)&&
             ReadQ(copyAddress+0x180,look)&&look==receiver.look.load()&&
             ReadQ(copyAddress+ReceiverControlOffset,control)&&control==move.control&&
             HierarchyOf(copyAddress)==p.hierarchy.load()&&
@@ -528,7 +533,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     if((ticket.gate&&!admission)||(guardedTwin&&(!receiver.Live(copyAddress,binding)||receiver.input.load()==RigInput::Different))){
         Note(slot,false);return 0;
     }
-    const auto nativeMelee=[&]{return twin&&(!epoch||standalone::host_timing::humanAllStates.load())&&replaceNative&&NativeMeleeJob(slot,copyAddress,binding,nowMs);};
+    const auto nativeMelee=[&]{return twin&&(!epoch||movedHuman||standalone::host_timing::humanAllStates.load())&&replaceNative&&NativeMeleeJob(slot,copyAddress,binding,nowMs);};
     if(nativeMelee()){Note(slot,false);pf::Path(pf::Scripted);return 0;}
     const bool enemyHold=enemy&&replaceNative&&binding&&copyAddress&&(!epoch||humans.load(std::memory_order_relaxed));
     auto& cached=enemy?enemyLastGood[slot]:lastGood;
@@ -652,7 +657,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         return captureBindings[slot].load()==binding&&receiver.Live(copyAddress,binding)&&
             ReadQ(copyAddress+0x180,look)&&look==receiver.look.load()&&nr_player_assets::Rig(copyAddress,instance,current)&&
             current==skel&&ReadQ(current+SkelHierarchy,currentHierarchy)&&currentHierarchy==hier&&
-            ordinaryTwinActors[slot].load()==copyAddress;
+            ordinaryTwinActors[slot].load()==registered&&moveCurrent();
     };
     if(stockHuman&&!liveHuman()){++hc::totals.lifeChanges;Note(slot,false);return 0;}
     const auto readAsset=[](std::uintptr_t at,auto& value){return nr_player_assets::Read(at,value);};
@@ -678,7 +683,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         const auto observeRequired=[&](const unsigned* c){
             if(!sampleRequired)return;
             std::uint64_t actorId{};unsigned generation{};
-            if(captureBindings[slot].load()!=binding||p.actor.load()!=copyAddress||p.binding.load()!=binding||
+            if(captureBindings[slot].load()!=binding||p.actor.load()!=registered||p.binding.load()!=binding||!moveCurrent()||
                !ReadQ(copyAddress+0xc0,actorId)||actorId!=layerTrace->life.guest||
                !ReadD(copyAddress+0x94,generation)||generation!=layerTrace->life.generation)return;
             auto required=dependencies.Required(c);

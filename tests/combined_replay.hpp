@@ -349,6 +349,23 @@ void TestMovedInfectedPublisher(){
     Require(ar::captureBindings[index]==token&&cmd::Take(index,810,1017000,second)&&
             second.payload.size()>1&&second.sequence>first.sequence&&second.captureUs==1016000,
             "queued publication and encoder survive both relocation refreshes");
+    cmd::SendFailed(index,second,1017000);
+    cmd::Record retry{};
+    Require(cmd::Take(index,810,1018000,retry)&&retry.captureUs==second.captureUs&&retry.sequence>second.sequence,
+            "an unsent current sample is available to the next worker poll");
+    ar::ClearHistory(index,false);
+    Require(ar::Store(index,a.key.spawner,0,retry.sequence,1016000,retry.payload.data(),retry.payload.size()),
+            "the retry decodes with no previous receiver dictionary");
+    cmd::SendFailed(index,retry,1018000);
+    Require(!cmd::Take(index,810,1019000,retry),"one retry per signed sample");
+    publish(1020000);
+    Require(cmd::Take(index,810,1020000,second),"fresh publication after a failed retry");
+    cmd::SendFailed(index,second,1020000);
+    publish(1021000);
+    Require(cmd::Take(index,810,1021000,retry)&&retry.captureUs==1021000,"newer host sample supersedes the failed one");
+    cmd::SendFailed(index,retry,1021000);
+    Require(!cmd::Take(index,810,1055000,retry),"expired retry cannot release an old sample");
+    ar::ClearHistory(index,false);
     ++a.generation;std::memcpy(bodies[1].data()+0x94,&a.generation,sizeof(a.generation));
     Require(!nr_census::PublisherBody(index,ac,token),"recycled generation rejected before refresh");
     post(1030);
@@ -376,4 +393,96 @@ void CombinedReplayJobs(bool matched,bool stock,std::uint64_t capture){
     if(all)Family(true,true,true,(First+Last)/2,true);
     if(matched)Family(false,true,stock,(First+Last)/2,true);
     ar::on=enabled;ar::humans=humans;
+}
+
+void TestHumanReceiverMove(const std::filesystem::path& input,const std::filesystem::path& output){
+    using namespace combined_replay_tests;
+    World world;
+    current=&world;
+    world.SetPair({42,7,{42,7,64}});
+    world.SetClip(Sid);
+    const auto oldArmed=nr_census::armed.exchange(true);
+    const auto oldOn=ar::on.exchange(true),oldHumans=ar::humans.exchange(true);
+    const auto oldAll=standalone::host_timing::humanAllStates.load();
+    const auto oldOwner=ar::nativeInfectedJob.load();
+    namespace motion=standalone::host_motion;
+    static motion::Owner owner{};
+    static motion::Time age{};
+    static bool terminal{};
+    const auto stock=hc::stockMode.exchange(true);
+    const auto oldEngine=nr_player_assets::engine;
+    nr_player_assets::engine.lookup=r23_native_face_fixture::TableLookup;
+    const auto original=nr_census::original;
+    nr_census::original=+[](std::uintptr_t,std::uintptr_t,std::uintptr_t)->std::uintptr_t{return 1;};
+    std::array<std::uintptr_t,2> handle{};
+    auto oldBody=world.actor.actor;
+    std::array<unsigned char,96> oldControl{};
+    Set(oldBody,0x80,Address(handle));
+    Set(world.actor.actor,0x80,Address(handle));
+    std::ifstream tape(input);
+    std::ofstream result(output);
+    unsigned index{},seq{},mode{};
+    while(tape>>index>>seq>>mode){
+        // Mode zero is an unmoved peer. The other jobs enter before the roster refresh.
+        auto& bound=ar::twinReceivers[slot];
+        const bool handoff=mode>=9;
+        const auto registered=mode&&!handoff?Address(oldBody):Address(world.actor.actor);
+        standalone::host_timing::humanAllStates=handoff;
+        owner=mode==10?motion::Owner::Signed:mode==11?motion::Owner::Dead:
+              mode==14?motion::Owner::Unknown:motion::Owner::Ordinary;
+        terminal=mode==13;age=0;
+        if(handoff){
+            Require(bool(tape>>age),"read the human root sample age");
+            ar::nativeInfectedJob=+[](unsigned,std::uintptr_t,Id){
+                motion::Source source{};source.received=1000000;source.age=age;
+                return !motion::HumanHandoffPose(owner,true,terminal,&source,1000000);
+            };
+        }else ar::nativeInfectedJob=oldOwner;
+        const auto control=Address(world.actor.control);
+        Set(oldBody,nr_census::AnimControlOffset,mode==2?control:Address(oldControl));
+        Set(world.actor.actor,0x94,generation);
+        Set(world.actor.actor,0x180,look);
+        handle[1]=Address(world.actor.actor);
+        world.Queue(Sid,7.f);
+        ar::ClearHistory(slot,true);
+        StoreClip(world,true,seq,ar::NowUs()-1000,7.f,Sid);
+        const auto at=Count();
+        bound.handle=Address(handle);bound.input=ar::RigInput::Ready;
+        ar::ordinaryTwinActors[slot]=registered;
+        ar::Permit(slot,registered,0,true,at,world.epoch,{},world.epoch);
+        nr_census::Note(slot,0,registered,5,0,true,at,world.epoch,generation);
+        if(mode==3)Set(world.actor.actor,0x94,generation+1);
+        if(mode==4)Set(world.actor.actor,0x180,look+1);
+        if(mode==5)ar::ordinaryTwinActors[slot]=0;
+        if(mode==6)ar::humanEpochs[slot]=world.epoch+1;
+        if(mode==7)ar::permission[slot].until=0;
+        std::array<unsigned,64> words{};
+        Job job{Address(words),static_cast<unsigned>(words.size())};
+        auto skel=Address(world.actor.skel);
+        standalone::human_layers::Trace trace{};
+        trace.actor=Address(world.actor.actor);
+        auto* prior=standalone::human_layers::tracing.Set(&trace);
+        bool peer=false;
+        const auto lookup=[&](unsigned source,Id sid){
+            if(mode==8)handle[1]=Address(oldBody);
+            if(mode==15)owner=motion::Owner::Signed;
+            return source==42&&sid==Sid?world.asset.Ptr():Id{};
+        };
+        nr_census::BuildJob(control,Address(skel),Address(job),lookup,false,&peer);
+        standalone::human_layers::tracing.Set(prior);
+        if(peer){
+            Id asset{};std::memcpy(&asset,words.data()+4,sizeof asset);
+            Require(job.cursor==10&&asset==world.asset.Ptr()&&ar::F(words[7])==7.f&&trace.result.sequence==seq,
+                    "relocated human must submit the verified asset, phase and signed sequence");
+        }else Require(!job.cursor,"refused human job leaves the stock buffer intact");
+        result<<index<<' '<<mode<<' '<<peer<<' '<<trace.result.sequence<<'\n';
+        ar::Deny(slot);
+    }
+    Require(tape.eof()&&result.good(),"complete human relocation controls");
+    ar::ClearHistory(slot,true);ar::ordinaryTwinActors[slot]=0;ar::captureBindings[slot]=0;ar::humanEpochs[slot]=0;
+    ar::twinReceivers[slot].binding=0;ar::twinReceivers[slot].handle=0;
+    nr_census::slots[slot].ac=0;nr_census::slots[slot].at=0;
+    nr_census::original=original;nr_census::armed=oldArmed;ar::on=oldOn;ar::humans=oldHumans;
+    standalone::host_timing::humanAllStates=oldAll;ar::nativeInfectedJob=oldOwner;
+    hc::stockMode=stock;nr_player_assets::engine=oldEngine;current=nullptr;
 }
