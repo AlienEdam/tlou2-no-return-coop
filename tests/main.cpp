@@ -1155,6 +1155,7 @@ void TestInfectedClipBanks();
 #include "infected_root_life.hpp"
 #include "replica_root_writes.hpp"
 #include "replica_bound_frame.hpp"
+#include "replica_job_cost.hpp"
 #include "infected_matcher_tests.hpp"
 #include "infected_navigation.hpp"
 #include "runner_chase.hpp"
@@ -1200,6 +1201,10 @@ static void CombinedReplay(const std::filesystem::path& ini){
 int main(int argc,char** argv){
     ArchivedArchetypes();
     try {
+        if(argc==3&&std::string_view(argv[1])=="replica-job-cost"){
+            std::ofstream out(argv[2]);replica_job_cost::output=&out;
+            replica_bound_frame_tests::Dispatch(&replica_job_cost::Scene);return out.good()?0:1;
+        }
         if(argc==2&&std::string_view(argv[1])=="replica-bound-frame"){replica_bound_frame_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="replica-root-writes"){
             replica_root_write_tests::Run();

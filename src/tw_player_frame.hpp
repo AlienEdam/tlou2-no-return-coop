@@ -15,13 +15,14 @@ extern "C" {
     inline std::uintptr_t TwPlayerFrameStock{};
     void TwPlayerFrameDispatch();
 }
-inline Tick movement{};
+inline Tick movement{},serviceReplicaFrames{};
 inline void __fastcall Before() noexcept {
     static thread_local bool active=false;
     const auto error=GetLastError();
     if(!active&&movement){
         active=true;
         movement();
+        if(serviceReplicaFrames)serviceReplicaFrames();
         active=false;
     }
     SetLastError(error);

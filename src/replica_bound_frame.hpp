@@ -12,13 +12,18 @@ struct Life {
     bool operator==(const Life&) const = default;
 };
 struct Sample { Frame frame{}; Body world{}; };
+enum class Outcome : unsigned { Finite, Unobserved, Restored, NoHistory, Changed, Failed, Prepared, JobRestored };
+inline constexpr std::array labels{"finite","unobserved","shared frame restored","no history","binding or frame changed","repair failed","repair queued","job pose restored"};
+inline constexpr std::uint64_t RepeatMs=1000;
 struct Checkpoint {
     std::mutex lock;
     Life life{};
     Sample sample{};
+    Life requested{},journalLife{};
+    std::uint64_t retryAfter{};
+    std::array<std::uint64_t,labels.size()> logAfter{};
+    unsigned job{};
 };
-enum class Outcome : unsigned { Finite, Unobserved, Restored, NoHistory, Changed, Failed };
-inline constexpr std::array labels{"finite","unobserved","restored","no history","binding or frame changed","repair failed"};
 // GetBoundFrame tests XYZ and all four rotation lanes. Its translation W is padding.
 inline bool FiniteWorld(const Body& b){
     for(unsigned i=0;i<8;++i)if(i!=3&&!std::isfinite(b.v[i]))return false;
@@ -32,7 +37,7 @@ inline bool SafeRaw(const Sample& s){
 // Read samples the engine's composed result and its corresponding native frame.
 // Restore must recheck this exact receiver and observed input at the store.
 template<class Current,class Read,class Restore>
-Outcome Before(Checkpoint& checkpoint,Life life,Current current,Read read,Restore restore){
+Outcome Before(Checkpoint& checkpoint,Life life,Current current,Read read,Restore restore,Sample* prepared=nullptr){
     if(!current())return Outcome::Unobserved;
     Sample seen{};
     if(!read(seen)||!current())return Outcome::Unobserved;
@@ -52,6 +57,7 @@ Outcome Before(Checkpoint& checkpoint,Life life,Current current,Read read,Restor
         if(checkpoint.life!=life)return Outcome::NoHistory;
         good=checkpoint.sample;
     }
+    if(prepared){*prepared=good;return Outcome::Prepared;}
     Sample again{};
     if(!current()||!read(again)||std::memcmp(&again.frame,&seen.frame,sizeof(Frame))||!current())
         return Outcome::Changed;
@@ -61,13 +67,26 @@ Outcome Before(Checkpoint& checkpoint,Life life,Current current,Read read,Restor
     return current()&&read(after)&&FiniteWorld(after.world)&&current()?Outcome::Restored:Outcome::Failed;
 }
 inline freeze::Ring<8,64> events;
-inline void Record(Outcome result,bool player,Life key,unsigned type,std::uintptr_t actor){
+inline bool Request(Checkpoint& checkpoint,Life key,unsigned job,std::uint64_t now){
+    std::lock_guard guard(checkpoint.lock);
+    if(checkpoint.requested==key&&now<checkpoint.retryAfter)return false;
+    checkpoint.requested=key;checkpoint.job=job;checkpoint.retryAfter=now+RepeatMs;return true;
+}
+inline std::atomic<std::uint64_t> coalesced{};
+inline void Record(Checkpoint& checkpoint,Outcome result,bool player,Life key,unsigned type,std::uintptr_t actor,std::uint64_t now){
     if(result==Outcome::Finite||result==Outcome::Unobserved)return;
-    events.Put({GetTickCount64(),static_cast<unsigned>(result),player?1ULL:0ULL,type,key.handle,key.generation,actor,key.scope});
+    {
+        std::lock_guard guard(checkpoint.lock);
+        if(checkpoint.journalLife!=key){checkpoint.journalLife=key;checkpoint.logAfter={};}
+        auto& after=checkpoint.logAfter[static_cast<unsigned>(result)];
+        if(now<after){coalesced.fetch_add(1,std::memory_order_relaxed);return;}
+        after=now+RepeatMs;
+    }
+    events.Put({now,static_cast<unsigned>(result),player?1ULL:0ULL,type,key.handle,key.generation,actor,key.scope});
 }
 inline std::string Status(){
     const auto end=events.next.load(std::memory_order_acquire);
-    std::ostringstream out;out<<"{\"total\":"<<end<<",\"recent\":[";
+    std::ostringstream out;out<<"{\"total\":"<<end<<",\"coalesced\":"<<coalesced.load(std::memory_order_relaxed)<<",\"recent\":[";
     bool comma=false;
     for(auto i=end>events.slots.size()?end-events.slots.size()+1:1;i<=end;++i){
         const auto& slot=events.slots[(i-1)%events.slots.size()];

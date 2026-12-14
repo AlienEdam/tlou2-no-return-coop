@@ -5,6 +5,7 @@
 #include "animation_native.hpp"
 #include "enemy_animation.hpp"
 #include "replica_bound_frame.hpp"
+#include "tw_player_frame.hpp"
 #include "paired_phase_evidence.hpp"
 #include "infected_root_locator.hpp"
 #include "human_draw_posture.hpp"
@@ -417,7 +418,7 @@ inline Participant Read(Binding b,Id id,Id scope){
 }
 inline mem::Handle Job(void* data){
     mem::Handle h{};const auto at=reinterpret_cast<std::uintptr_t>(data);
-    if(!data||!mem::Read(at+0x1b8,h.slot)||!mem::Read(at+0x1c0,h.generation))return {};
+    if(!data||!mem::ReadBytes(at+0x1b8,&h,offsetof(mem::Handle,reserved)))return {};
     return h;
 }
 inline bool SampleStage(const Request& req,Sample& out,mem::Handle evaluated){
@@ -1036,7 +1037,20 @@ inline void AfterSeat(std::uintptr_t actor,bool physical){
         [](const auto& r,Sample& sample){return SampleStage(r,sample,{});});
 }
 inline std::array<replica_bound_frame::Checkpoint,enemy_animation::Slots+1> jobFrames;
-inline void GuardJobFrame(unsigned type,mem::Handle h){
+struct JobRepair {
+    replica_bound_frame::Life life{};
+    std::uintptr_t actor{};
+    native_join::Body world{};
+    unsigned index{},type{};
+};
+inline thread_local const JobRepair* activeRepair{};
+inline std::atomic<std::uint64_t> pendingRepairs{};
+inline std::atomic<DWORD> frameThread{};
+using PoseReader=void*(__fastcall*)(void*,native_join::Body*);
+inline PoseReader stockLegPose{};
+
+inline void GuardJobFrame(unsigned type,mem::Handle h,bool player,unsigned index,JobRepair* job,
+                          const replica_bound_frame::Life* expected=nullptr){
     namespace frame=replica_bound_frame;
     if(!h.slot||!h.generation||!stockTransform[0]||!stockTransform[1])return;
     const auto actor=mem::Resolve(h);
@@ -1044,32 +1058,39 @@ inline void GuardJobFrame(unsigned type,mem::Handle h){
     const auto physical=mem::Seat(0);
     const auto local=mem::Resolve(physical);
     if(!local||actor==local||h==physical)return;
-    const auto lease=animation::publishedBinding.load(std::memory_order_acquire);
-    const bool player=lease&&h==lease->partner;
+    const auto lease=player?animation::publishedBinding.load(std::memory_order_acquire):animation::LeasePtr{};
+    if(player&&(!lease||h!=lease->partner))return;
     enemy_animation::Map map{};
-    unsigned index=enemy_animation::Slots;
+
     Id scope{},id{};
     if(player){
         if(!mem::Read(actor+0xc0,id)||!id)return;
         scope=lease->traceId;
     }else{
-        if(h==mem::Seat(1)||enemy_animation::host.load()||!enemy_animation::Find(actor,0,0,index,map)||
+        if(h==mem::Seat(1)||enemy_animation::host.load()||!enemy_animation::GetMap(index,map)||map.actor!=actor||
            map.handle!=h.slot||map.generation!=h.generation||!map.id)return;
         scope=map.scope;id=map.id;
     }
     const auto current=[&]{
         if(mem::Seat(0)!=physical||mem::Resolve(physical)!=local||mem::Resolve(h)!=actor)return false;
-        if(!player)return !enemy_animation::host.load()&&h!=mem::Seat(1)&&enemy_animation::StillMapped(map,h.slot);
+        if(!player){
+            enemy_animation::Map confirmed{};Id actual{};
+            return enemy_animation::active.load()&&!enemy_animation::host.load()&&enemy_animation::activeScope.load()==scope&&
+                h!=mem::Seat(1)&&enemy_animation::GetMap(index,confirmed)&&confirmed==map&&
+                mem::Read(actor+0xc0,actual)&&actual==id&&mem::Resolve(h)==actor;
+        }
         Id live{};
         return native_join::shared.actorAllowed.load()&&lease==animation::publishedBinding.load()&&
                lease->local==physical&&h==mem::Seat(1)&&mem::Read(actor+0xc0,live)&&live==id&&mem::Resolve(h)==actor;
     };
+    const frame::Life key{scope,id,h.slot,h.generation};
+    if(expected&&key!=*expected)return;
     const auto read=[&](frame::Sample& sample){
         tw_player_root_commit::Frame check{};
         alignas(16) native_join::Body world{};
-        if(!current()||!mem::Read(actor+0x100,sample.frame)||
-           !enemy_animation::RootParentReadable(actor,mem::game+0x8f0b080)||!current()||
-           !animation::ReadNativeBody(actor,world)||!current()||!mem::Read(actor+0x100,check)||
+        if(!mem::Read(actor+0x100,sample.frame)||!enemy_animation::ParentKeyReadable(sample.frame.parent.handle,mem::game+0x8f0b080))return false;
+        alignas(16) auto input=sample.frame;
+        if(!animation::ReadBoundBody(&input,world)||mem::Resolve(h)!=actor||!mem::Read(actor+0x100,check)||
            std::memcmp(&sample.frame,&check,sizeof check))return false;
         sample.world=world;return true;
     };
@@ -1085,27 +1106,107 @@ inline void GuardJobFrame(unsigned type,mem::Handle h){
         const bool raw=sameAttachment&&frame::SafeRaw(good)&&current()&&animation::ReadBoundBody(&prior,evaluated)&&frame::FiniteWorld(evaluated);
         tw_player_root_commit::Frame check{};
         if(!current()||!mem::Read(actor+0x100,check)||std::memcmp(&check,&seen.frame,sizeof check)||!current())return false;
+        if(job||GetCurrentThreadId()!=frameThread.load(std::memory_order_acquire))return false;
         if(raw)stockTransform[0](actor,&prior);
         else stockTransform[1](actor,&world);
         return true;
     };
-    const frame::Life key{scope,id,h.slot,h.generation};
-    frame::Record(frame::Before(jobFrames[index],key,current,read,restore),player,key,type,actor);
+    auto& checkpoint=jobFrames[index];frame::Sample good{};
+    const auto result=frame::Before(checkpoint,key,current,read,restore,job?&good:nullptr);
+    if(result==frame::Outcome::Finite||result==frame::Outcome::Unobserved)return;
+    const auto now=GetTickCount64();
+    if(job&&result==frame::Outcome::Prepared){
+        *job={key,actor,good.world,index,type};
+        if(!frame::Request(checkpoint,key,type,now))return;
+        pendingRepairs.fetch_or(std::uint64_t{1}<<index,std::memory_order_release);
+    }
+    frame::Record(checkpoint,result,player,key,type,actor,now);
+}
+inline bool RepairStillOwned(const JobRepair& r){
+    const auto& k=r.life;
+    const mem::Handle h{k.handle,k.generation,0};
+    Id id{};
+    const auto local=mem::Player(0);
+    if(!local||local==r.actor||mem::Resolve(h)!=r.actor||!mem::Read(r.actor+0xc0,id)||id!=k.actorId)return false;
+    if(r.index==enemy_animation::Slots){
+        const auto lease=animation::publishedBinding.load();
+        return lease&&lease->traceId==k.scope&&lease->partner==h&&h==mem::Seat(1)&&
+               mem::Resolve(lease->local)==local&&native_join::shared.actorAllowed.load()&&mem::Resolve(h)==r.actor;
+    }
+    enemy_animation::Map m{};
+    return !enemy_animation::host.load()&&enemy_animation::active.load()&&enemy_animation::activeScope.load()==k.scope&&
+           h!=mem::Seat(1)&&enemy_animation::GetMap(r.index,m)&&m.scope==k.scope&&m.actor==r.actor&&
+           m.handle==k.handle&&m.generation==k.generation&&m.id==id&&mem::Resolve(h)==r.actor;
+}
+// Only the signed leg-IK read calls this adapter. Stock has already composed
+// the live pose. Its output is private to this invocation's stack frame.
+inline void* __fastcall LegIkPose(void* bound,native_join::Body* out){
+    auto* result=stockLegPose(bound,out);
+    const auto* repair=activeRepair;
+    if(!repair||!out||result!=out||reinterpret_cast<std::uintptr_t>(bound)!=repair->actor+0x100)return result;
+    const auto* stack=reinterpret_cast<const NT_TIB*>(NtCurrentTeb());
+    const auto dst=reinterpret_cast<std::uintptr_t>(out);
+    if(dst<reinterpret_cast<std::uintptr_t>(stack->StackLimit)||dst>reinterpret_cast<std::uintptr_t>(stack->StackBase)-sizeof(*out)||
+       replica_bound_frame::FiniteWorld(*out))return result;
+    const auto error=GetLastError();
+    if(RepairStillOwned(*repair)){
+        *out=repair->world;out->v[3]=1.f;
+        replica_bound_frame::Record(jobFrames[repair->index],replica_bound_frame::Outcome::JobRestored,
+            repair->index==enemy_animation::Slots,repair->life,repair->type,repair->actor,GetTickCount64());
+    }
+    SetLastError(error);return result;
+}
+inline void __fastcall ServiceJobFrames() noexcept {
+    const auto thread=GetCurrentThreadId();
+    DWORD first=0;
+    auto owner=frameThread.load(std::memory_order_acquire);
+    if(!owner){
+        frameThread.compare_exchange_strong(first,thread,std::memory_order_acq_rel);
+        owner=frameThread.load(std::memory_order_acquire);
+    }
+    if(owner!=thread||!pendingRepairs.load(std::memory_order_acquire))return;
+    auto bits=pendingRepairs.exchange(0,std::memory_order_acq_rel);
+    while(bits){
+        const auto i=static_cast<unsigned>(std::countr_zero(bits));bits&=bits-1;
+        replica_bound_frame::Life key{};unsigned type{};
+        {
+            auto& checkpoint=jobFrames[i];std::lock_guard guard(checkpoint.lock);
+            key=checkpoint.requested;type=checkpoint.job;
+        }
+        GuardJobFrame(type,{key.handle,key.generation,0},i==enemy_animation::Slots,i,nullptr,&key);
+    }
+}
+struct RepairScope {
+    const JobRepair* previous=activeRepair;
+    explicit RepairScope(const JobRepair* repair){activeRepair=repair;}
+    ~RepairScope(){activeRepair=previous;}
+};
+inline std::uint64_t CheckedJob(unsigned type,void* data,bool flag,mem::Handle h,bool player,unsigned index,DWORD error){
+    JobRepair repair{};
+    GuardJobFrame(type,h,player,index,&repair);
+    RepairScope scope(repair.actor?&repair:nullptr);
+    SetLastError(error);return enemy_animation::original(type,data,flag);
 }
 inline std::uint64_t __fastcall AroundJob(unsigned type,void* data,bool flag){
     const auto error=GetLastError();
     freeze::RenderJob();
     const auto admitted=tw_player_root_owner::passActor.load(std::memory_order_acquire);
     const auto h=Job(data);
-    if(!admitted){
-        GuardJobFrame(type,h);SetLastError(error);return enemy_animation::original(type,data,flag);
-    }
+    const bool player=h.slot&&h.slot==replica_jobs::partner.load(std::memory_order_acquire);
+    const auto index=player?enemy_animation::Slots:replica_jobs::enemies.Find(h.slot);
+    const auto run=[&]{
+        if(player||index<enemy_animation::Slots)return CheckedJob(type,data,flag,h,player,index,error);
+        if(activeRepair){
+            RepairScope nested(nullptr);SetLastError(error);return enemy_animation::original(type,data,flag);
+        }
+        SetLastError(error);return enemy_animation::original(type,data,flag);
+    };
+    if(!admitted)return run();
     animation::copy_evaluation::JobContext job(type,flag,h);
     animation::copy_evaluation::Entry entry{};
-    if((type==8||type==0x10||type==0x20)&&h==mem::Seat(1)&&mem::Resolve(h)==admitted)
+    if(player&&(type==8||type==0x10||type==0x20)&&h==mem::Seat(1)&&mem::Resolve(h)==admitted)
         entry=animation::copy_evaluation::Begin(admitted);
-    GuardJobFrame(type,Job(data));
-    SetLastError(error);const auto result=enemy_animation::original(type,data,flag);const auto after=GetLastError();
+    const auto result=run();const auto after=GetLastError();
     animation::copy_evaluation::End(entry.actor?entry:job.writtenCopy,type);
     SetLastError(after);return result;
 }
@@ -1113,6 +1214,11 @@ extern "C" void NR_SelectPinnedLocalLocator(const void* entry);
 template<class Hook> bool Prepare(std::uintptr_t base,bool practice,Hook hook){
     for(const auto& pin:Pins)if(!tw_player_inputs::detail::Matches(base,pin))return false;
     if(!practice){
+        if(!pin_match::Matches(base,retail::leg_ik::FrameRead))return false;
+        stockLegPose=reinterpret_cast<PoseReader>(base+native_join::pin::GetPose.rva);
+        if(MH_CreateCallHook(reinterpret_cast<void*>(base+retail::leg_ik::BoundPoseCall),
+            reinterpret_cast<void*>(stockLegPose),reinterpret_cast<void*>(&LegIkPose))!=MH_OK)return false;
+        tw_player_frame::serviceReplicaFrames=&ServiceJobFrames;
         if(!hook(retail::PartnerBlendEntry,&partner_blend::NR_ObserveBlend,partner_blend::NR_BlendOriginal))return false;
         player_draw::NR_ProgramCaller.store(base+0x169b189);
         gunshot_draw::inspectCommands.store(&death_draw::Inspect);

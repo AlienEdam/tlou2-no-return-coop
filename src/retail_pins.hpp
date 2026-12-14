@@ -3,6 +3,10 @@
 #include <array>
 #include <cstdint>
 namespace standalone::retail {
+namespace leg_ik {
+inline constexpr std::uintptr_t BoundPoseCall=0x1f46267;
+inline constexpr pin_match::Pin FrameRead{"leg IK stack output, actor bound frame and pose call",BoundPoseCall-32,64,0x686cbd24c2338442ULL};
+}
 namespace mark_voice {
 inline constexpr std::uintptr_t KnownCharacter=0x330ffa,AfterTableRead=0x3310a5,Languages=0x36b56c0;
 inline constexpr pin_match::Pin EmptyCharacter{"exact mark speaker guard",0x330fe3,23,0x785a173681f804d0ULL};

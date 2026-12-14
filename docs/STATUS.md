@@ -1,6 +1,6 @@
 # Status
 
-Animation jobs on a confirmed remote player or mapped guest enemy checkpoint the last finite native bound frame. Before stock evaluation the plugin checks the composed world position and rotation. The status field `playerRootOwnership.preJobBoundFrames` records verified repairs and misses. Two-PC validation is pending.
+Animation jobs check a published handle index before reading a character. For a confirmed remote player or mapped guest enemy with a non-finite bound frame, the leg-IK reader can use the last finite pose for that life on its own stack. The TW game-thread frame callback rechecks the current actor and completes any shared repair. Native repair requests and each journal outcome are limited to one per life per second. The status field is `playerRootOwnership.preJobBoundFrames`. Two-PC validation is pending.
 
 r494 adds opt-in `EnemyCopyMotion=hybrid` for infected. The existing host writer places the guest body. Before issuing a draw, the guest verifies the bound local sampler, gait, stance and phase. A declined local program can take host replay on the same draw. The generic stock builder only runs when it owns the final job. A local draw also retires the previous host display and hierarchy correction. The default host path and signed action ownership passed the offline controls. Paired twitch, planted-foot drift and cover appearance are open.
 
