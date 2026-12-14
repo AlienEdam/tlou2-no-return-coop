@@ -364,7 +364,7 @@ try {
         $name="$location-ground-tests"
         Compile "$root\tests\${location}_ground.cpp" $name
         CheckGame
-        & $link /nologo /INCREMENTAL:NO /OPT:REF "/OUT:$out\$name.exe" "$out\$name.obj" "$out\hook.obj" "$out\buffer.obj" "$out\trampoline.obj" "$out\hde64.obj" @libs
+        & $link /nologo /INCREMENTAL:NO /OPT:REF "/OUT:$out\$name.exe" "$out\$name.obj" "$out\mark-voice.obj" "$out\hook.obj" "$out\buffer.obj" "$out\trampoline.obj" "$out\hde64.obj" @libs
         if($LASTEXITCODE){throw "$location ground sound fixture link failed"}
         CheckGame
         & "$out\$name.exe"
