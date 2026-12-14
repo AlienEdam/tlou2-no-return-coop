@@ -107,6 +107,32 @@ void InfectedMeleeDraw(){
     Check(p.Draw(130000,120000)<0,"recovered in-flight action releases on its own binding");
     ar::ordinaryTwinActors[p.slot]=0;ar::nativeInfectedJob=nullptr;
 }
+unsigned thrownSlot{};std::uint64_t thrownBinding{};bool thrownPlaying{};
+unsigned thrownJobReads{};
+void ThrownStunDraw(){
+    const auto previous=standalone::host_timing::humanAllStates.load();
+    ar::nativeInfectedJob=+[](unsigned slot,std::uintptr_t actor,std::uint64_t binding){
+        ++thrownJobReads;
+        return thrownPlaying&&slot==thrownSlot&&actor==Addr(fixtureRig96.body)&&binding==thrownBinding;
+    };
+    for(const auto group:{1u,2u}){
+        Playback p(group);
+        const auto actor=Addr(fixtureRig96.body);
+        ar::ordinaryTwinActors[p.slot]=actor;
+        Check(p.Feed(0,3)&&p.Feed(40000,5),"initial ordinary stream");
+        for(const bool allStates:{false,true}){
+            standalone::host_timing::humanAllStates=allStates;
+            thrownSlot=p.slot;thrownBinding=p.generation;thrownPlaying=true;
+            thrownJobReads=0;
+            Check(p.Draw(40000,40000)<0&&thrownJobReads,"active thrown reaction gets the native job in either human mode");
+            thrownPlaying=false;
+            const auto revision=ar::streamRevision[p.slot].load();
+            Check(p.Draw(50000,40000)<0&&ar::streamRevision[p.slot]==revision+1,"handback cuts the previous ordinary stream");
+        }
+        ar::ordinaryTwinActors[p.slot]=0;
+    }
+    ar::nativeInfectedJob=nullptr;standalone::host_timing::humanAllStates=previous;
+}
 void Cases(unsigned group){
     Playback p(group);
     Check(p.Feed(0,5)&&p.Feed(40000,7),"two authentic endpoints");
@@ -199,6 +225,6 @@ void Roots(){
 }
 }
 int main(){fixtureRig96.Init();ar::Configure(0,true,true,30);snap::enabled=true;ar::playerRootTime=nullptr;
-    for(unsigned group=0;group<3;++group)Cases(group);Discontinuities();LayerChange();Roots();InfectedMeleeDraw();
+    for(unsigned group=0;group<3;++group)Cases(group);Discontinuities();LayerChange();Roots();InfectedMeleeDraw();ThrownStunDraw();
     std::printf("{\"passed\":true,\"checks\":%u,\"playerAdvanced\":%u,\"infectedAdvanced\":%u,\"humanAdvanced\":%u,\"playerRecovery\":%u,\"infectedRecovery\":%u,\"humanRecovery\":%u,\"continuationMs\":100,\"recoveryMs\":80}\n",
         checks,advanced[0],advanced[1],advanced[2],recovered[0],recovered[1],recovered[2]);return 0;}

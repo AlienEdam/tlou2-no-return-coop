@@ -341,7 +341,7 @@ inline std::array<std::atomic<std::uint64_t>,Slots> poseRevision{};
 // history or explicit enemy handoff invalidates the stored commands.
 inline std::array<std::atomic<std::uint64_t>,Slots> streamRevision{};
 using NativeInfectedJob=bool(*)(unsigned,std::uintptr_t,std::uint64_t);
-inline std::atomic<NativeInfectedJob> nativeInfectedJob{};
+inline std::atomic<NativeInfectedJob> nativeInfectedJob{}, nativeThrownJob{};
 struct MeleeHandoff {
     std::atomic<std::uint64_t> nativeBinding{},releasedBinding{},releasedAt{};
 };
@@ -393,11 +393,12 @@ struct Permission {
     SRWLOCK displayLock=SRWLOCK_INIT;Display display{};
 };
 inline std::array<Permission,Slots> permission{};inline std::array<std::atomic<bool>,Slots> active{};
-inline bool NativeMeleeJob(unsigned slot,std::uintptr_t actor,std::uint64_t binding,std::uint64_t now){
-    const auto owns=nativeInfectedJob.load(std::memory_order_acquire);
-    if(!owns||!binding)return false;
+inline bool NativeMeleeJob(unsigned slot,std::uintptr_t actor,std::uint64_t binding,std::uint64_t now,bool allowMelee=true){
+    const auto stun=nativeThrownJob.load(std::memory_order_acquire);
+    const auto owns=allowMelee?nativeInfectedJob.load(std::memory_order_acquire):nullptr;
+    if(!binding||(!owns&&!stun))return false;
     auto& handoff=meleeHandoffs[slot];
-    if(owns(slot,actor,binding)){
+    if((stun&&stun(slot,actor,binding))||(owns&&owns(slot,actor,binding))){
         handoff.nativeBinding.store(binding,std::memory_order_release);
         return true;
     }
@@ -533,7 +534,8 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     if((ticket.gate&&!admission)||(guardedTwin&&(!receiver.Live(copyAddress,binding)||receiver.input.load()==RigInput::Different))){
         Note(slot,false);return 0;
     }
-    const auto nativeMelee=[&]{return twin&&(!epoch||movedHuman||standalone::host_timing::humanAllStates.load())&&replaceNative&&NativeMeleeJob(slot,copyAddress,binding,nowMs);};
+    const auto nativeMelee=[&]{return twin&&replaceNative&&NativeMeleeJob(slot,copyAddress,binding,nowMs,
+        !epoch||movedHuman||standalone::host_timing::humanAllStates.load());};
     if(nativeMelee()){Note(slot,false);pf::Path(pf::Scripted);return 0;}
     const bool enemyHold=enemy&&replaceNative&&binding&&copyAddress&&(!epoch||humans.load(std::memory_order_relaxed));
     auto& cached=enemy?enemyLastGood[slot]:lastGood;

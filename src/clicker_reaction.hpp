@@ -64,6 +64,11 @@ struct Playback {
         const char* result{"not reserved"};
         Id tick{};
         NativeWindow requested{};
+        Id firstActive{},lastActive{},firstClearAfterActive{},lastClear{};
+        void Observe(Id at,bool active){
+            if(active){if(!firstActive)firstActive=at;lastActive=at;}
+            else{lastClear=at;if(firstActive&&!firstClearAfterActive)firstClearAfterActive=at;}
+        }
     } stunReceipt{};
     Id nativeController{};std::int64_t nativeDeadline{};unsigned nativeFlags{};
     ControlRead firstControl{},lastControl{};
@@ -80,6 +85,11 @@ struct Row {
     bool SignedImpact()const{return impactGeneration&&peer.thrownImpact&&peer.generation==impactGeneration;}
     bool NativeWound()const{return (settledBullet&&!peer.thrownImpact)||(settled&&SignedImpact());}
     bool Receiver()const{return host!=key.hostOrigin;}
+    bool KeepHostProjectileLayer()const{
+        const bool presenting=playback.state==Presentation::Stock||playback.state==Presentation::Witness;
+        const bool signedStun=SignedImpact()&&peer.nativeStun==2&&(peer.window.Valid()||presenting||playback.nativeRequested);
+        return hostStockProjectile&&!signedStun;
+    }
     // A reconstructed projectile can select the right clip without entering stock stun.
     bool HostReactionNeedsStun()const{
         return hostStockProjectile&&settledBullet&&local.firstFrame&&local.symbol&&
@@ -94,7 +104,7 @@ inline NativeWindow RemainingStun(const Row& r,Id now,float oneWay){
 }
 template<class ReadControl,class Request>
 void ApplyNativeStun(const Row& r,Playback& lease,Id now,float oneWay,ReadControl readControl,Request request){
-    if((r.hostStockProjectile&&!r.HostReactionNeedsStun())||lease.nativeRequested||lease.state!=Presentation::Waiting||r.priorSameClip||!r.peer.firstFrame||
+    if((r.KeepHostProjectileLayer()&&!r.HostReactionNeedsStun())||lease.nativeRequested||lease.state!=Presentation::Waiting||r.priorSameClip||!r.peer.firstFrame||
        now<r.at||now-r.at>WitnessLifeMs)return;
     const auto remaining=RemainingStun(r,now,oneWay);
     if(!remaining.Valid())return;
@@ -325,6 +335,8 @@ public:
                    <<",\"offeredNativeAfterPeerDraw\":"<<r.playback.offeredNative
                    <<",\"nativeStunResult\":\""<<r.playback.stunReceipt.result<<"\",\"nativeRequestTick\":"<<r.playback.stunReceipt.tick
                    <<",\"nativeRequestFlags\":"<<r.playback.stunReceipt.requested.flags<<",\"nativeRequestMs\":"<<r.playback.stunReceipt.requested.milliseconds
+                   <<",\"nativeFirstActiveTick\":"<<r.playback.stunReceipt.firstActive<<",\"nativeLastActiveTick\":"<<r.playback.stunReceipt.lastActive
+                   <<",\"nativeFirstClearAfterActiveTick\":"<<r.playback.stunReceipt.firstClearAfterActive<<",\"nativeLastClearTick\":"<<r.playback.stunReceipt.lastClear
                    <<",\"nativeStunRequested\":"<<r.playback.nativeRequested<<",\"hostStockProjectile\":"<<r.hostStockProjectile<<",\"ownerStunFlags\":"<<r.peer.window.flags<<",\"ownerStunRemainingMs\":"<<r.peer.window.milliseconds
                    <<",\"observerDraw\":";
                 r.draw.Json(out);

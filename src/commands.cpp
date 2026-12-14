@@ -15,6 +15,7 @@
 #include <sstream>
 #include <winsock2.h>
 #include <windows.h>
+#include "thrown_stun_owner.hpp"
 #include "enemy_death_native.hpp"
 #include <algorithm>
 #include "runner_trace.hpp"
@@ -373,8 +374,16 @@ void Revoke(unsigned slot){
 }
 }
 unsigned ReceiverSkeleton(std::uintptr_t actor){return nr_replay::ProbeTwinSkeleton(actor).id;}
+bool OwnsThrownStunJob(unsigned slot,std::uintptr_t actor,std::uint64_t binding){
+    if(slot>=visible.size()||!binding)return false;
+    const auto& identity=visible[slot];
+    return identity.epoch.load()==binding&&!identity.episode&&(identity.ordinaryVictim||identity.ordinaryHuman)&&
+        thrown_stun::guest.Holds({identity.scope,actor,identity.id,identity.generation},ordinary_transition::Frame())&&
+        identity.epoch.load()==binding&&!identity.episode;
+}
 bool Install(std::uintptr_t game){
     if(!nr_census::Install(game,true))return false;
+    nr_replay::nativeThrownJob.store(&OwnsThrownStunJob,std::memory_order_release);
     nr_replay::nativeInfectedJob.store(+[](unsigned slot,std::uintptr_t actor,std::uint64_t binding){
         const auto& identity=visible[slot];
         if(identity.epoch.load()==binding&&identity.ordinaryHuman&&!identity.episode){

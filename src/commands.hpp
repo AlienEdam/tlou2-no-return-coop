@@ -81,6 +81,7 @@ struct PairDraw {r97_roots::Pose player{},victim{};std::uint64_t sourceUs{};};
 bool AlignedVictim(const Phase& phase,const r97_roots::Draw& draw,std::uint64_t now,PairDraw& result);
 void NoteAlignedDraw();
 unsigned ReceiverSkeleton(std::uintptr_t actor);
+bool OwnsThrownStunJob(unsigned slot,std::uintptr_t actor,std::uint64_t binding);
 bool Install(std::uintptr_t game);
 enum class Arrival { Refused,Buffered,Stored };
 constexpr std::uint64_t EarlyMs=200;

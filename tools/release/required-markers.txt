@@ -623,3 +623,4 @@ PASS r462 host stock projectile reactions for two clicker headshots, brick, bott
 PASS r469 cross-seat projectile wounds reconcile missing stun and preserve thrown items
 PASS r473 TW player door encode, decode, stock apply, readback and idempotence
 PASS infected matcher verifies signed input, local stance and same-draw host replay
+PASS r492 signed thrown stun owns ordinary root and pose on the bound guest life

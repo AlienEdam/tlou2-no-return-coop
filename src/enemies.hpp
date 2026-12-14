@@ -3,6 +3,7 @@
 #include "finisher_presentation.hpp"
 #include "paired_corpse_trace.hpp"
 #include "human_root_rules.hpp"
+#include "thrown_stun_owner.hpp"
 #include "human_motion_stance.hpp"
 #include "lib/method6/enemy/human_ground.hpp"
 #include "lib/method6/enemy/human_stream.hpp"
@@ -943,6 +944,7 @@ inline enemy_motion::RootAction OrdinaryRootOwner(const Track* t,const enemy_ani
     if(!physical||!reader)return {R::Unreadable};
     if(physical(m).attached)return {R::Attached};
     if(!t)return {R::Unreadable};
+    if(thrown_stun::guest.Holds({m.scope,m.actor,m.id,m.generation},OrdinaryFrame()))return {R::Combat};
     const auto state=OrdinaryPerformer(*t,m);
     if(state==ClickerPerformer::Unknown)return {R::Unreadable};
     if(state==ClickerPerformer::Committed)return {R::Performer};
