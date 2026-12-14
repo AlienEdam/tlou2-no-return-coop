@@ -1,5 +1,6 @@
 #pragma once
 #include "rescue_successors.hpp"
+#include "grapple_rescue_cast.hpp"
 #include "enemy_evaluation_fiber.hpp"
 
 namespace standalone::grapple_rescue::successors {
@@ -38,6 +39,11 @@ inline void Eligible(Id action,Id row,bool passed){
 }
 using Handler=void(__fastcall*)(Id,Id,float,float,float,std::uint8_t);
 using Request=bool(__fastcall*)(Id,Id,Id,Id,float,Id,Id);
+struct VictimDispatch {
+    std::shared_ptr<const NativeSync> owner;
+    Id action{},row{};
+};
+inline r21_enemy_evaluation::FiberValues<VictimDispatch> victimDispatch;
 inline Handler stockHandler{};
 inline Request stockRequest{};
 inline void __fastcall Dispatch(Id action,Id row,float current,float prior,float blend,std::uint8_t flag){
@@ -45,10 +51,24 @@ inline void __fastcall Dispatch(Id action,Id row,float current,float prior,float
     {melee_trace::ErrorState preserve;records.Update(e,[](Row& r){if(!r.dispatches)r.firstDispatchMs=GetTickCount64();
         ++r.dispatches;r.gate=nullptr;
         r.pendingGate=nullptr;});}
-    stockHandler(action,row,current,prior,blend,flag);
+    // Keep the accepted identity through a yielding stock selector. If the
+    // owner releases meanwhile, its eventual constructor must still refuse.
+    VictimDispatch victim{nativeSync.load(),action,row};
+    {
+        melee_trace::ErrorState preserve;
+        if(victim.owner&&!VictimRowParameters(*victim.owner,action,row))victim.owner.reset();
+    }
+    auto invoke=[&]{stockHandler(action,row,current,prior,blend,flag);};
+    if(victim.owner||victimDispatch.Any())
+        victimDispatch.Within(victim.owner?&victim:nullptr,[](void* raw){(*static_cast<decltype(invoke)*>(raw))();},&invoke);
+    else invoke();
     melee_trace::ErrorState preserve;records.Update(e,[](Row& r){r.handlerReturned=true;});
 }
-struct SelectionEvent : Event { mutable void* descriptor{}; };
+struct SelectionEvent : Event {
+    mutable void* descriptor{};
+    std::shared_ptr<const NativeSync> victimOwner{};
+    Id action{},eventRow{};
+};
 inline r21_enemy_evaluation::FiberValues<SelectionEvent> activeRequest;
 inline void StockResult(void* descriptor,Id result){
     if(!activeRequest.Any())return;
@@ -64,12 +84,18 @@ inline void __fastcall Invoke(void* raw){
 inline bool __fastcall Select(Id action,Id row,Id selection,Id actor,float phase,Id sixth,Id seventh){
     // Other callers of the same stock function mask any outer rescue during re-entry.
     Event e{};
-    if(reinterpret_cast<Id>(_ReturnAddress())==memory::game+0xee0e53)e=Identify(action,row);
-    if(!e.serial&&!activeRequest.Any())return stockRequest(action,row,selection,actor,phase,sixth,seventh);
+    std::shared_ptr<const NativeSync> owner;
+    if(reinterpret_cast<Id>(_ReturnAddress())==memory::game+0xee0e53){
+        melee_trace::ErrorState preserve;
+        e=Identify(action,row);
+        if(const auto* dispatch=victimDispatch.Current();dispatch&&dispatch->action==action&&dispatch->row==row)
+            owner=dispatch->owner;
+    }
+    if(!e.serial&&!owner&&!activeRequest.Any())return stockRequest(action,row,selection,actor,phase,sixth,seventh);
     {melee_trace::ErrorState preserve;records.Update(e,[](Row& r){++r.requests;});}
     RequestCall call{action,row,selection,actor,phase,sixth,seventh,false};
-    SelectionEvent frame{e};
-    activeRequest.Within(e.serial?&frame:nullptr,&Invoke,&call);
+    SelectionEvent frame{e,nullptr,std::move(owner),action,row};
+    activeRequest.Within(e.serial||frame.victimOwner?&frame:nullptr,&Invoke,&call);
     melee_trace::ErrorState preserve;
     records.Update(e,[&](Row& r){r.returned=true;r.accepted=call.result;});
     return call.result;
@@ -102,7 +128,7 @@ inline bool Prepare(std::uintptr_t base){
     for(const auto& pin:pins)if(!enemies::Matches(base,pin))return false;
     const auto at=[base](auto rva){return reinterpret_cast<void*>(base+rva);};
     stockHandler=reinterpret_cast<Handler>(at(0xee0730));
-    return activeRequest.Prepare()&&
+    return victimDispatch.Prepare()&&activeRequest.Prepare()&&
         MH_CreateCallHook(at(0xee8d96),at(0xee0730),reinterpret_cast<void*>(&Dispatch))==MH_OK&&
         MH_CreateHook(at(0xefac40),reinterpret_cast<void*>(&Select),reinterpret_cast<void**>(&stockRequest))==MH_OK;
 }

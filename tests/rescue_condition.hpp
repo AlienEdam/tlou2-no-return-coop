@@ -1,4 +1,5 @@
 #pragma once
+#include "rescue_capture_controls.hpp"
 #include "../src/grapple_rescue_selection.hpp"
 #include <filesystem>
 #include <fstream>

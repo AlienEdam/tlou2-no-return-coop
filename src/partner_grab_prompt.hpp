@@ -204,7 +204,12 @@ inline Id* TraceSaveCallback(Id* out,Id function,unsigned count,const Id* args,S
     return result;
 }
 inline Id* __fastcall SaveEvent(Id* out,Id function,unsigned count,const Id* args){
-    return TraceSaveCallback(out,function,count,args,stockRemoval);
+    auto* result=TraceSaveCallback(out,function,count,args,stockRemoval);
+    if(count==12&&out&&result==out){
+        melee_trace::ErrorState preserve;
+        grapple_rescue::BindVictimSymbol(*out,function,args,enemies::scopeVersion.load());
+    }
+    return result;
 }
 struct Removal {Grab grab{};Victim victim{};mutable bool awaitingReset{true};};
 inline r21_enemy_evaluation::FiberValues<Removal> removal;
@@ -255,7 +260,8 @@ inline bool Prepare(std::uintptr_t base){
     const auto at=[base](auto rva){return reinterpret_cast<void*>(base+rva);};
     stockRemoval=reinterpret_cast<Script>(at(0x1355de0));stockCurrent=reinterpret_cast<CurrentPlayer>(at(0xdabea0));
     namespace event=retail::rescue_save_event;
-    if(!pin_match::Matches(base,event::Arguments)||!grapple_rescue::successors::Prepare(base))return false;
+    if(!pin_match::Matches(base,event::Arguments)||!pin_match::Matches(base,event::VictimLookup)||
+       !grapple_rescue::successors::Prepare(base))return false;
     melee_strike_guard::stockScript=stockRemoval;
     melee_blend_guard::stockScript=stockRemoval;
     return MH_CreateCallHook(at(event::Call),at(event::Interpreter),reinterpret_cast<void*>(&SaveEvent))==MH_OK&&

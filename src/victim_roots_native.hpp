@@ -642,7 +642,14 @@ inline std::uintptr_t __fastcall NaturalPhase(void* args){
     {mt::ErrorState preserve;if(successor::activeRequest.Any())capture=successor::activeRequest.Current();}
     auto* previous=capture?capture->descriptor:nullptr;
     if(capture)capture->descriptor=args;
-    const auto result=NaturalPhaseImplementation(args);
+    bool refused=false;
+    if(capture&&capture->victimOwner){
+        mt::ErrorState preserve;
+        refused=grapple_rescue::nativeSync.load()!=capture->victimOwner||
+            !grapple_rescue::VictimCommitMatches(*capture->victimOwner,capture->action,capture->eventRow,args,enemies::scopeVersion.load());
+        if(refused)successor::records.Update(*capture,[](successor::Row& r){r.victimRefused=true;});
+    }
+    const auto result=refused?0:NaturalPhaseImplementation(args);
     if(capture){capture->descriptor=previous;successor::CommitResult(result);}
     return edge.Result(result);
 }

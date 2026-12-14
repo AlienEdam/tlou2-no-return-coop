@@ -20,7 +20,7 @@ In the r467 archive the guest issued a stock lethal attack on all 13 host melee 
 
 Both seats replicate physical player openings through the Twelve Weeks door event. The receiver reads the stock analog-door state and suppresses duplicate openings. Paired gameplay, scripted doors and late-join restoration remain open. [Door behavior and validation](door-replication.md)
 
-r463 round 2 checks the selected rescue against the helper controller when stock reports a start without a constructor receipt. Failed selections relinquish only their own synchronization permission. The authored fists save removes its active fact when stock removes the helper. The r461 recording brackets the fact reads but cannot identify its writer. Paired rescue playback remains unverified.
+The host uses the grabbed player from the committed rescue for the stock victim action. In the r489 recording Joel started a save for Ellie. The stock victim selector put the solo track on Joel, and his intro ended before the helper and infected could start their shared action. Completion on both screens awaits play.
 
 In the r461 infected run, the guest submitted the earlier command on 1,676 running draws whose target was inside the received bracket. Matched infected can blend different graphs in a single native job when both endpoint stores are unavailable. The guest also retains signed commands across a verified move of the same living body. The journal records the selection and upper weight. Final limb motion awaits paired validation.
 

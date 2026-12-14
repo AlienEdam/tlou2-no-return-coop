@@ -7,6 +7,7 @@ namespace standalone::retail {
 inline constexpr std::uintptr_t ExitProcessImport=0x2a8c8c8,TerminateProcessImport=0x2a8c6a8;
 namespace rescue_save_event {
 inline constexpr std::uintptr_t Call=0xef7a0e,Interpreter=0x1355de0;
+inline constexpr pin_match::Pin VictimLookup{"type 109 evaluates the actor program and resolves its returned name",0xee0a3b,54,0xc78da0c33868978dULL};
 inline constexpr pin_match::Pin Arguments{"stock save event action and row arguments",0xef79c0,0x53,0xf7d52f552a5fb61dULL};
 }
 inline constexpr std::uintptr_t PartnerBlendEntry=0x169b778;

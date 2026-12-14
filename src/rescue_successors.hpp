@@ -17,7 +17,7 @@ struct Row {
     const char* gate{};
     const char* pendingGate{};
     Id firstDispatchMs{},allocationMs{};
-    bool returned{},accepted{},handlerReturned{};
+    bool returned{},accepted{},handlerReturned{},victimRefused{};
     Action allocation{};
     unsigned retiredSamples{};
     std::array<Sample,3> samples{};
@@ -132,7 +132,8 @@ public:
                     for(unsigned k=0;k<4;++k){if(k)o<<',';o<<'['<<a.participants[k]<<','<<a.generations[k]<<']';}o<<"]}";
                 }else o<<"null";
                 o<<",\"failure\":";
-                if(!a.instance&&r.stockConstructors)o<<"\"stock constructor returned null\"";
+                if(!a.instance&&r.victimRefused)o<<"\"committed rescue victim changed or performer differed\"";
+                else if(!a.instance&&r.stockConstructors)o<<"\"stock constructor returned null\"";
                 else if(!a.instance&&r.commits)o<<"\"continuation declined before stock constructor\"";
                 else if(!a.instance&&r.returned&&!r.accepted)o<<"\"stock request declined\"";
                 else if(!a.instance&&r.handlerReturned&&!r.requests)o<<"\"handler returned before stock request\"";
