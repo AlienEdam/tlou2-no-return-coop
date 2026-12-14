@@ -13,7 +13,7 @@
 #include "anim_census_core.hpp"
 #include "anim_replay.hpp"
 #include "../../../infected_matcher_program.hpp"
-#include "../../join-run/native_memory.hpp"
+#include "../../join-run/native_read_bytes.hpp"
 #include "player_reload_bridge.hpp"
 #include "../../../third_party/minhook/include/MinHook.h"
 #include <Windows.h>
