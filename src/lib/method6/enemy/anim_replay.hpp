@@ -499,7 +499,7 @@ inline void Note(unsigned slot,bool replaying){const bool was=active[slot].excha
 template<class Lookup=decltype(&LookupExact)>
 inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t list,std::uint64_t nowMs,std::uint64_t epoch=0,
     std::uint32_t nativeStart=UINT32_MAX,Lookup lookup=&LookupExact,bool replaceNative=false,nr_infected_pose::Issue* issue=nullptr,
-    standalone::human_clip::StockTables stockTables={},ReceiverMove move={},std::uint32_t stockEnd=UINT32_MAX){
+    standalone::human_clip::StockTables stockTables={},ReceiverMove move={}){
     if(slot>=Slots||!on.load(std::memory_order_relaxed))return 0;
     namespace pf=nr_player_frames; // r61 recorder: every pf:: call is a no-op unless PlayerHook set pf::draw for this call
     auto& p=permission[slot];const auto until=p.until.load(std::memory_order_acquire);
@@ -906,12 +906,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         std::uintptr_t buffer{};std::uint32_t cursor{};
         if(!ReadQ(list,buffer)||!ReadD(list+12,cursor)){++counters.writeFailed;return 0;}
         if(replaceNative){
-            if(cursor!=(stockEnd==UINT32_MAX?nativeStart:stockEnd)){if(player)++playerCursorMoved;else ++counters.writeFailed;return 0;}
-            if(stockEnd!=UINT32_MAX){
-                unsigned capacity{};
-                if(nativeStart>cursor||!ReadD(list+8,capacity)||cursor>capacity||o>capacity-nativeStart)return 0;
-                cursor=nativeStart;
-            }
+            if(cursor!=nativeStart){if(player)++playerCursorMoved;else ++counters.writeFailed;return 0;}
         }else if(epoch){
             if(nativeStart>cursor||o>cursor-nativeStart){++humanNativeSpanRefused;return 0;}
             cursor=nativeStart;
@@ -919,10 +914,12 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         // Each actor has its own persistent referenced pose blocks. Compose with them only while their writer is held.
         nr_pose_snap::Access gapAccess;const auto group=player?0:epoch?2:1;
         if(!node&&replaceNative&&(player||enemyHold)&&gapAccess.Lock(slot,copyAddress,skel,hier,binding,nr_pose_snap::stats[group],snapshotLook))node=gapAccess.node;
+        const auto localDraws=guardedTwin?nr_infected_pose::entries[slot].localDraws.load(std::memory_order_acquire):0;
+        const bool sameLastDraw=node&&node->localDraws==localDraws;
         enum class Mix {Normal,Advance,Hold,Recover};Mix mix=Mix::Normal;
         nr_pose_snap::Node::Gap nextGap{};float recovery=1.f;
         if(!matchedTime&&node&&replaceNative&&(player||enemyHold)){
-            nextGap=node->gap;
+            if(sameLastDraw)nextGap=node->gap;
             if(nextGap.stream!=stream||nextGap.revision!=revision||nextGap.timeline!=rootClock.timeline||nowUs<nextGap.drawnUs||
                (sourceEvidence&&sourceEvidence+nr_pose_snap::MaxSpanUs<nextGap.source)||
                (nextGap.drawnUs&&nowUs-nextGap.drawnUs>(enemy&&epoch?HumanVisualGraceMs:PlayerHoldMs)*1000))nextGap={};
@@ -956,7 +953,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         standalone::infected_pose_recovery::Sample locomotion{};
         auto shownTime=displayTime;
         if(node && matchedTime && guardedTwin && enemyHold && !pinned && displayTime){
-            const auto& last=node->locomotion;
+            const auto last=sameLastDraw?node->locomotion:standalone::infected_pose_recovery::Sample{};
             locomotion=standalone::infected_pose_recovery::Select(last,
                 {stream,revision,rootClock.timeline,admission},standalone::ordinary_transition::Frame(),nowUs,displayTime);
             if(locomotion.saved){
@@ -991,7 +988,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         if(cursor>UINT32_MAX-o||!WriteBytes(buffer+4ull*cursor,words,o*4ull)){++counters.writeFailed;return 0;}
         const std::uint32_t next=cursor+o;const std::uint64_t zero8=0;const std::uint32_t zero4=0;
         if(!WriteBytes(list+12,&next,4)||!WriteBytes(list+16,&zero8,8)||!WriteBytes(list+24,&zero4,4)){++counters.writeFailed;return 0;}
-        if(node&&replaceNative&&(player||enemyHold)){node->gap=nextGap;node->locomotion=locomotion;}
+        if(node&&replaceNative&&(player||enemyHold)){node->gap=nextGap;node->locomotion=locomotion;node->localDraws=localDraws;}
         if(mix==Mix::Advance)++nativeCounts.advanced;
         if(mix==Mix::Hold)++nativeCounts.held;
         if(mix==Mix::Recover)++nativeCounts.recovered;

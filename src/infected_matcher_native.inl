@@ -204,8 +204,12 @@ inline void Protected(std::uintptr_t actor){
     row.feed={};row.phases={};row.protectedFrame=OrdinaryFrame();
 }
 inline bool Probe(std::uintptr_t actor,Draw& d,const Clip* stock){
-    Current c{};
+    const auto before=d;Current c{};
     if(!Receiver(actor,c,d))return false;
+    if(stock&&(before.frame!=d.frame||before.epoch!=d.epoch||before.sequence!=d.sequence||
+               before.id!=d.id||before.generation!=d.generation)){
+        d.reason=Reason::Identity;return false;
+    }
     if(!producerReady.load()){d.reason=Reason::Hook;return false;}
     auto& row=actors[c.index];std::lock_guard lock(row.mutex);
     const auto& feed=row.feed;
@@ -219,8 +223,43 @@ inline bool Probe(std::uintptr_t actor,Draw& d,const Clip* stock){
     else d.reason=Reason::Output;
     return usable;
 }
+// CreateAnimCmds skips registered layers whose +0x20 query returns false.
+// Only these retail read-only implementations and their closed callees are admitted.
+inline std::uintptr_t predicateImage{};
+inline bool Dormant(std::uintptr_t layer,unsigned kind){
+    const auto game=predicateImage;
+    std::uintptr_t table{},query{};
+    if(!game||!nr_enemy::Read(layer,table)||!nr_enemy::Read(table+0x20,query))return false;
+    if(kind==1){
+        if(table!=game+0x2e595a8||query!=game+0x15f8430)return false;
+    }else if(kind==2){
+        if(table!=game+0x2e5ab70||query!=game+0x1603ff0)return false;
+    }else if(kind==16){
+        std::uintptr_t weightMethod{},channelMethod{};
+        if(table!=game+0x2e78750||query!=game+0x16b4240||!nr_enemy::Read(table+0x28,weightMethod)||weightMethod!=game+0x16b4210||
+           !nr_enemy::Read(table+0x30,channelMethod)||channelMethod!=game+0x15f6c40)return false;
+    }else return false;
+    using Query=bool(__fastcall*)(std::uintptr_t);
+    __try{return !reinterpret_cast<Query>(query)(layer);}
+    __except(NR_FREEZE_FILTER(88,EXCEPTION_EXECUTE_HANDLER)){return false;}
+}
 inline void Install(std::uintptr_t game){
     probe=&Probe;publish=&Published;protectedDraw=&Protected;
+    if(pin_match::Matches(game,{"state selects sampler",0x15fa520,112,0x0d05eea6e8326308ULL})&&
+       pin_match::Matches(game,{"sampler bank lookup",0x14d0380,48,0x66ac7942c8f2ad5dULL})&&
+       pin_match::Matches(game,{"indexed sampler row",0x12a0800,192,0x89fbb8b1ee312ff8ULL})&&
+       pin_match::Matches(game,{"plain clip emission",0x166b350,384,0xd14abb4a338b0dcaULL})&&
+       pin_match::Matches(game,{"direct motion clip emission",0x1fb8f20,432,0x358df8596d83378dULL})&&
+       pin_match::Matches(game,{"cached motion frame",0x1574bc0,64,0x657e756bef3589d0ULL}))
+        samplerMethods={game+0x2e6a308,game+0x166b350,game+0x2fbc0a0,game+0x1fb8f20};
+    if(pin_match::Matches(game,{"simple layer draw eligibility",0x15f8430,29,0x3d880e4fc5edb2ddULL})&&
+       pin_match::Matches(game,{"state layer draw eligibility",0x1603ff0,52,0x44ec9eef16ca517cULL})&&
+       pin_match::Matches(game,{"current state track",0x1614ae0,17,0x7f7f71560b8ef10cULL})&&
+       pin_match::Matches(game,{"expression layer draw eligibility",0x16b4240,26,0x44ff95512642bfe1ULL})&&
+       pin_match::Matches(game,{"expression weight",0x16b4210,45,0x99240d1a5c8d1eefULL})&&
+       pin_match::Matches(game,{"expression channel",0x15f6c40,11,0x40371e47eed6a19bULL})){
+        predicateImage=game;dormantLayer=&Dormant;
+    }
     if(!pin_match::Matches(game,{"ordinary infected matcher producer",0x615e10,40,0x518297c8bd8aa19bULL})||
        !pin_match::Matches(game,{"cover matcher producer",0x1f90b20,40,0x73c75e7b2902ce56ULL}))return;
     if(MH_CreateHook(reinterpret_cast<void*>(game+0x1f90b20),reinterpret_cast<void*>(&CoverHook),

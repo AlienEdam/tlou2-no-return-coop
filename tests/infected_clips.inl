@@ -74,35 +74,270 @@ void One(std::uint32_t source,std::uint64_t name,const char* package,bool checkM
     if(checkMatcher){
         namespace m=standalone::infected_matcher;
         static m::Reason gate{};
-        const auto oldProbe=m::probe;
-        const auto oldMode=m::enabled.exchange(true);
+        static constexpr std::uint64_t run=0xc9c7cf8a46fffda6ULL,idle=0x4002634fa408aa22ULL;
+        struct Fixture {
+            std::array<unsigned char,32*32> registry{};
+            std::array<unsigned char,64> track{},tracks{},instances{};
+            std::array<std::array<unsigned char,0xa0>,31> auxiliaryLayers{};
+            std::array<unsigned char,0x700> base{};
+            std::array<std::array<unsigned char,0x200>,4> states{};
+            std::array<unsigned char,0x100> bank{};
+            std::array<unsigned char,32> players{};
+            std::array<std::array<unsigned char,0x260>,4> samplers{};
+            std::array<unsigned char,0xd40> owner{};
+            std::array<unsigned char,0x80> clockSlot{};
+            std::array<unsigned char,0x200> clockObject{};
+            r23_native_face_fixture::Clip local;
+            void FillRegistry(LocalRig& rig){
+                Set(rig.control,0x20,32u);
+                for(unsigned i=1;i<=auxiliaryLayers.size();++i){
+                    auto& auxiliary=auxiliaryLayers[i-1];Set(auxiliary,8,1u);
+                    Set(registry,32*i,0x81b46a69304ee2c9ULL);Set(registry,32*i+8,Address(auxiliary));
+                    Set(registry,32*i+0x14,std::uint8_t{1});
+                }
+            }
+            void Bind(unsigned count,std::uint64_t sid,LocalRig& rig=actor){
+                Set(rig.control,0x20,1u);Set(rig.control,0x28,Address(registry));
+                Set(registry,0,0x9a7ce19baa54c278ULL);Set(registry,8,Address(base));Set(registry,0x14,std::uint8_t{1});
+                Set(base,8,2u);Set(base,0x20,0x9a7ce19baa54c278ULL);Set(base,0x638,Address(tracks));Set(base,0x640,1u);
+                Set(tracks,0,Address(track));Set(track,0,Address(instances));Set(track,0x12,static_cast<std::uint16_t>(count));
+                local.SetTo(sid,LocalSkin,7,64);
+                Set(local.data,8,128u);Set(local.data,0xc,std::uint16_t{1});Set(local.data,0x14,0x30u);
+                Set(bank,0xc8,Address(players));Set(bank,0xd0,std::uintptr_t{8});Set(bank,0xdc,count);
+                for(unsigned i=0;i<count;++i){
+                    Set(players,8*i,Address(samplers[i]));Set(samplers[i],0,m::samplerMethods.plainTable);
+                    Set(samplers[i],0x68,local.Ptr());Set(samplers[i],0x78,(41.f-i)/63.f);Set(samplers[i],0x84,std::uint8_t{});
+                    Set(states[i],0x130,Address(bank));Set(states[i],0x138,static_cast<std::int32_t>(i));Set(states[i],0x1d0,-1);
+                    Set(instances,i*8,Address(states[i]));Set(states[i],0x108,sid);
+                    Set(states[i],0x1e4,-1.f);Set(states[i],0x1e8,std::int32_t{-1});
+                    Set(states[i],0x128,(41.f-i)/63.f);Set(states[i],0x18c,i+1==count?1.f:.75f);
+                }
+            }
+        } f;
+        std::array<unsigned char,0xe0> plainTable{},motionTable{},referenceTable{};
+        const auto priorSamplers=m::samplerMethods;
+        m::samplerMethods={Address(plainTable),0x12345678,Address(motionTable),0x23456789};
+        Set(plainTable,0x70,m::samplerMethods.plainLeaf);Set(motionTable,0x70,m::samplerMethods.motionLeaf);
+        const auto oldRegistry=actor.control;
+        const auto oldProbe=m::probe;const auto oldMode=m::enabled.exchange(true);
         const auto savedOwner=nr_replay::nativeInfectedJob.load();
+        const auto death=nr_census::standaloneEnemyFrame.load();
+        static bool own{},dead{},checkPhase{},takeOwner{};
+        takeOwner=false;
+        static std::uint64_t drawFrame{};static m::Phases checkedPhases{};
+        drawFrame=7;checkedPhases={};checkPhase=false;
+        static std::array<unsigned,5> events{};
+        own=dead=false;events={};
+        nr_census::standaloneEnemyFrame=+[](unsigned,std::uintptr_t,std::uint64_t,std::uint64_t,nr_census::EnemyJob event){
+            ++events[static_cast<unsigned>(event)];return dead;
+        };
         m::probe=+[](std::uintptr_t,m::Draw& d,const m::Clip* stock){
-            d.reason=gate;d.frame=7;d.gait=m::Gait::Travel;d.matched=true;d.moving=true;
+            d.reason=gate;d.frame=drawFrame;d.gait=m::Gait::Travel;d.matched=true;d.moving=true;
             if(gate!=m::Reason::Admitted)return false;
-            if(stock&&!m::Usable(d,*stock,{},false)){d.reason=m::Reason::Output;return false;}
+            if(stock&&takeOwner)own=true;
+            if(stock&&!(checkPhase?checkedPhases.Accept(d,*stock):m::Usable(d,*stock,{},false))){d.reason=m::Reason::Output;return false;}
             return true;
         };
-        nr_replay::nativeInfectedJob.store(nullptr);
-        unsigned before=stockCalls;
-        gate=m::Reason::NoProducer;
-        Require(draw(lookup)==9.f&&before==stockCalls,"missing producer immediately draws existing host list");
+        nr_replay::nativeInfectedJob=+[](unsigned,std::uintptr_t,std::uint64_t){return own;};
+        const auto builder=nr_census::original;
+        static std::uintptr_t retained{},retainedWriter{};static unsigned registrations{};
+        registrations=0;retained=retainedWriter=0;
+        nr_census::original=+[](std::uintptr_t ac,std::uintptr_t ctx,std::uintptr_t list){
+            auto& job=*reinterpret_cast<Job*>(list);
+            const auto entry=job.cursor;
+            Job native{job.buffer+4ull*entry,job.reserved-entry};
+            NativeJob(ac,ctx,Address(native));job.cursor+=native.cursor;
+            retained=job.buffer+4ull*(entry+1);retainedWriter=list;++registrations;
+            return retained;
+        };
+        bool missingHost=false;
+        const auto resolve=[&](unsigned skin,std::uint64_t sid){
+            if(sid==name)return missingHost?std::uintptr_t{}:lookup(skin,sid);
+            return (sid==run||sid==idle)&&skin==source?f.local.Ptr():std::uintptr_t{};
+        };
+        struct Buffer {
+            std::array<unsigned,96> words{};
+            Job job{Address(words),92,3};
+            Buffer(){words.fill(0xabadcafe);}
+        };
+        const auto submit=[&](Buffer& b,bool expectHost){
+            const auto entry=b.job.cursor,before=registrations;auto skel=Address(actor.skel);
+            bool peer=false;
+            const auto result=nr_census::BuildJob(Address(actor.control),Address(skel),Address(b.job),resolve,false,&peer);
+            Require(result==Address(b.words)+4ull*(entry+1)&&peer==expectHost,"returned header and actual drawing owner");
+            Require(b.words[entry-1]==0xabadcafe&&b.words[b.job.cursor]==0xabadcafe&&registrations<=before+1,
+                    "one writer, no writes outside the selected program");
+            return nr_replay::F(b.words[entry+7]);
+        };
+        Buffer nativeFallback;
+        gate=m::Reason::NoProducer;missingHost=true;
+        Require(submit(nativeFallback,false)==41.f&&registrations==1,"real stock fallback returned and registered once");
+        const auto kept=nativeFallback.words;const auto answer=retained,writer=retainedWriter;
+        missingHost=false;
+        Buffer noFeed;Require(submit(noFeed,true)==9.f&&registrations==1,"missing feed drew host immediately");
+        f.Bind(1,idle);gate=m::Reason::Admitted;
+        Buffer rejected;Require(submit(rejected,true)==9.f&&registrations==1,"refused native input never invoked generic builder");
+        f.Bind(1,run);
+        Set(f.samplers[0],0,Address(referenceTable));
+        Buffer referenceOnly;Require(submit(referenceOnly,true)==9.f,"runner state naming a clip with an empty emitter replays the host");
+        Set(f.samplers[0],0,m::samplerMethods.plainTable);Set(f.samplers[0],0x68,std::uintptr_t{});
+        Buffer missingLeaf;Require(submit(missingLeaf,true)==9.f,"unbound real clip cannot pass on instance metadata");
+        f.Bind(1,run);
+        Set(f.local.data,0x38,std::uint8_t{1});Set(f.samplers[0],0x78,40.1f/63.f);
+        Buffer quantized;Require(submit(quantized,false)==41.f,"retail quantized leaf rounds upward at the foreground sample");
+        Set(f.local.data,0x38,std::uint8_t{});
+        Set(f.samplers[0],0,m::samplerMethods.motionTable);Set(f.samplers[0],0xa0,std::uintptr_t{1});
+        Set(f.samplers[0],0x50,Address(f.owner));Set(f.owner,0xb58,1u);Set(f.owner,0xb48,f.local.Ptr());
+        Set(f.samplers[0],0x248,std::uint8_t{1});Set(f.samplers[0],0x58,Address(f.clockObject));
+        Set(f.samplers[0],0x60,Address(f.clockSlot));Set(f.samplers[0],0x68,std::uintptr_t{1});
+        Set(f.samplers[0],0x78,19u);Set(f.clockSlot,0x58,19u);Set(f.clockObject,0x1c0,36.25f);
+        Buffer directMotion;Require(submit(directMotion,false)==36.25f,"direct motion leaf takes the bound cache's absolute frame");
+        Set(f.clockSlot,0x58,20u);Buffer expiredClock;
+        Require(submit(expiredClock,true)==9.f,"stale native frame object cannot authorize a draw");
+        f.Bind(1,run);
+        Set(f.states[0],0x1e8,2);Buffer sharedClock;Require(submit(sharedClock,true)==9.f,"shared-time state uses the host scope");
+        Set(f.states[0],0x1e8,-1);Set(f.states[0],0x1e4,.4f);
+        Buffer overrideClock;Require(submit(overrideClock,true)==9.f,"active phase override cannot certify a plain clip");
+        Set(f.states[0],0x1e4,-1.f);
+        const auto savedDormant=m::dormantLayer;
+        static unsigned eligibleReads{};static std::array<unsigned char,0x260>* changingSampler{};
+        eligibleReads=0;changingSampler=&f.samplers[0];
+        m::dormantLayer=+[](std::uintptr_t layer,unsigned kind){
+            if(changingSampler&&++eligibleReads==2){Set(*changingSampler,0x78,.5f);changingSampler=nullptr;}
+            unsigned active{};return kind==1&&nr_replay::ReadD(layer+0x58,active)&&!active;
+        };
+        std::array<unsigned char,0xa0> auxiliary{};
+        Set(auxiliary,8,1u);Set(f.registry,32,0x81b46a69304ee2c9ULL);
+        Set(f.registry,40,Address(auxiliary));Set(f.registry,0x34,std::uint8_t{1});Set(actor.control,0x20,2u);
+        Buffer changed;
+        Require(submit(changed,true)==9.f&&registrations==1,"changing resolved phase uses same-draw replay");
+        changingSampler=nullptr;Set(f.samplers[0],0x78,41.f/63.f);
+        Set(auxiliary,0x58,1u);Buffer activeHands;Require(submit(activeHands,true)==9.f,"contributing auxiliary pose keeps host program");
+        Set(auxiliary,0x58,0u);
+        const auto binding=nr_replay::permission[0].binding.load(),stream=nr_replay::streamRevision[0].load(),drawAt=Count();
+        nr_infected_pose::Observe(0,{Address(actor.actor),binding,drawAt,{source,7,18,name},false,stream});
+        auto& display=nr_replay::permission[0].display;
+        display={Address(actor.actor),binding,stream,drawAt,FirstUs,1.f,false,0,false,8};
+        events={};
+        auto& observed=nr_infected_pose::entries[0];const auto localBefore=observed.localDraws.load();
+        AcquireSRWLockShared(&observed.lock);
+        Buffer matched;const auto matchedPhase=submit(matched,false);
+        ReleaseSRWLockShared(&observed.lock);
+        Require(observed.localDraws.load()==localBefore+1&&!nr_replay::Drawing(0,Count()),"contended observer and recent-host guard retired");
+        Require(std::abs(matchedPhase-41.f)<.001f&&registrations==1,"genuine resolved guest runner phase");
+        nr_infected_pose::Issue issue{};
+        Require(!display.actor&&!nr_infected_pose::Read(0,Address(actor.actor),binding,false,stream,Count(),issue),
+                "native draw retires earlier host display and hierarchy issue");
+        Require(events[static_cast<unsigned>(nr_census::EnemyJob::Before)]==1&&
+                events[static_cast<unsigned>(nr_census::EnemyJob::NativeFallback)]==1&&
+                !events[static_cast<unsigned>(nr_census::EnemyJob::Replayed)]&&!events[static_cast<unsigned>(nr_census::EnemyJob::Native)],
+                "living matcher emits one native fallback event without a host or death result");
+        checkPhase=true;Buffer first;submit(first,false);
+        ++drawFrame;Buffer held;Require(submit(held,true)==9.f,"same resolved phase on consecutive renders falls back on this draw");
+        Set(f.samplers[0],0x78,42.f/63.f);Buffer advanced;Require(std::abs(submit(advanced,false)-42.f)<.001f,"advancing current phase resumes matcher");
+        checkPhase=false;
+        f.Bind(4,run);Buffer blended;submit(blended,false);
+        Require(blended.job.cursor==3+46&&blended.words[4]==2&&registrations==1,"complete four-state native blend");
+        Buffer shortBuffer;shortBuffer.job.reserved=shortBuffer.job.cursor+10;
+        Require(submit(shortBuffer,true)==9.f&&registrations==1,"candidate cannot consume the space for this draw's host fallback");
+        Set(f.base,0x688,std::uintptr_t{1});Buffer complex;
+        Require(submit(complex,true)==9.f&&registrations==1,"opaque local layer uses normal host renderer");
+        Set(f.base,0x688,std::uintptr_t{});
+        Require(nativeFallback.words==kept&&retained==answer&&retainedWriter==writer,"retained stock return, writer and bytes survived subsequent draws");
+        gate=m::Reason::Stance;Buffer posture;Require(submit(posture,true)==9.f,"posture refusal retains host replay");
+        gate=m::Reason::Protected;Buffer signedHost;Require(submit(signedHost,true)==9.f,"signed host path owns its real draw");
         gate=m::Reason::Admitted;
-        const auto stockBuilder=nr_census::original;
-        nr_census::original=+[](std::uintptr_t,std::uintptr_t,std::uintptr_t)->std::uintptr_t{++stockCalls;return 0;};
-        Require(draw(lookup)==9.f&&stockCalls==++before,"empty native job still submits host replay on this draw");
-        nr_census::original=stockBuilder;
-        Set(actor.clip,nr_census::ClipNameId,0x4002634fa408aa22ULL);
-        Require(draw(lookup)==9.f&&stockCalls==++before,"unusable native idle overwritten on the same draw");
-        Set(actor.clip,nr_census::ClipNameId,0xc9c7cf8a46fffda6ULL);
-        Require(draw(lookup)==41.f&&stockCalls==++before,"accepted native runner clip");
-        gate=m::Reason::Stance;
-        Require(draw(lookup)==9.f&&before==stockCalls,"immediate replay after matcher, no history flush");
-        gate=m::Reason::Protected;
-        Require(draw(lookup)==9.f&&before==stockCalls,"signed host action stays on the original route");
-        m::enabled=false;gate=m::Reason::Admitted;
-        Require(draw(lookup)==9.f&&before==stockCalls,"default host bypasses the native branch");
-        nr_replay::nativeInfectedJob.store(savedOwner);m::probe=oldProbe;m::enabled=oldMode;
+        dead=true;events={};Buffer deathJob;submit(deathJob,false);dead=false;
+        Require(registrations==2&&events[static_cast<unsigned>(nr_census::EnemyJob::Native)]==1,"death-owned job runs stock once");
+        if(GetEnvironmentVariableW(L"NR_MATCHER_BENCH",nullptr,0)){
+            // Separate command buffers, state registries and clip assets for every member of a ten-enemy burst.
+            std::array<LocalRig,10> rigs;
+            std::array<Fixture,10> fixtures;
+            std::array<std::array<unsigned,128>,10> storage{};
+            std::array<std::uintptr_t,10> skeletons{};
+            for(unsigned i=0;i<rigs.size();++i){
+                Set(rigs[i].skel,0x34,source);skeletons[i]=Address(rigs[i].skel);
+                fixtures[i].Bind(4,run,rigs[i]);fixtures[i].FillRegistry(rigs[i]);
+            }
+            LARGE_INTEGER frequency{},start{},end{};QueryPerformanceFrequency(&frequency);
+            std::uint64_t sum{};
+            const auto sample=[&](unsigned route,unsigned copies){
+                constexpr unsigned repeats=240;
+                QueryPerformanceCounter(&start);
+                for(unsigned n=0;n<repeats;++n)for(unsigned i=0;i<copies;++i){
+                    Job work{Address(storage[i]),128};
+                    const auto accept=[&](m::Clip c,unsigned){return route==1&&c.gait==m::Gait::Travel;};
+                    if(route==1||route==2)sum+=!!nr_census::MatcherJob(Address(rigs[i].control),Address(skeletons[i]),Address(work),0,accept);
+                    // All rows share this in-cache synthetic host command emission when the candidate declines.
+                    if(!work.cursor){
+                        const unsigned hostWords[]={0x20003,1,0x60007,source,0,0,0,nr_replay::U(9.f),0x20004,0};
+                        std::memcpy(storage[i].data(),hostWords,sizeof(hostWords));work.cursor=10;}
+                    sum+=storage[i][work.cursor-2];_ReadWriteBarrier();
+                }
+                QueryPerformanceCounter(&end);
+                return 1e6*static_cast<double>(end.QuadPart-start.QuadPart)/(frequency.QuadPart*repeats);
+            };
+            std::array<std::array<std::array<double,41>,2>,3> times{};
+            for(unsigned warm=0;warm<3;++warm)for(unsigned r=0;r<3;++r)sample(r,10);
+            for(unsigned round=0;round<41;++round)for(unsigned j=0;j<3;++j){
+                const auto r=(round+j)%3;
+                times[r][0][round]=sample(r,1);times[r][1][round]=sample(r,10);
+            }
+            for(unsigned r=0;r<3;++r)for(unsigned size=0;size<2;++size){
+                auto t=times[r][size];std::sort(t.begin(),t.end());
+                std::printf("BENCH candidate %u %u %.4f %.4f %.4f\n",r,size?10:1,t[20],t[38],t[40]);
+            }
+            // Full hook, replay machinery and registered copy. Refresh its valid lease outside the timed region.
+            std::array<std::array<double,41>,4> full{};
+            dead=false;own=false;events={};
+            for(unsigned round=0;round<41;++round)for(unsigned j=0;j<4;++j){
+                const auto r=(round+j)%4;
+                gate=r==3?m::Reason::NoProducer:m::Reason::Admitted;m::enabled=r!=0;
+                f.Bind(4,r==2?idle:run);f.FillRegistry(actor);
+                const auto benchNow=Count(),recvUs=nr_replay::NowUs();
+                cmd::SetActors(std::span(&mapped,1),false,mapped.key.scope,benchNow);
+                cmd::Refresh(mapped.key.scope,benchNow);
+                ++packet.sequence;
+                packet.captureUs=FirstUs+3*Step+static_cast<std::uint32_t>(recvUs-now);
+                root::Pose moving{};moving.position[0]=4.f;
+                Require(root::Push(mapped.key,packet.sequence+3,packet.captureUs,moving,benchNow,recvUs),
+                        "timed root sample");
+                Require(cmd::ReceiveAuthenticated(mapped.key.scope,packet,{},benchNow)==cmd::Arrival::Stored,
+                        "timed host command available");
+                cmd::Refresh(mapped.key.scope,benchNow);
+                auto skel=Address(actor.skel);constexpr unsigned repeats=96;
+                QueryPerformanceCounter(&start);
+                for(unsigned n=0;n<repeats;++n){
+                    Job work{Address(storage[0]),128};bool peer=false;
+                    sum+=!!nr_census::BuildJob(Address(actor.control),Address(skel),Address(work),resolve,false,&peer);
+                    if(peer!=(r!=1)||work.cursor!=(r==1?46u:10u)){
+                        std::fprintf(stderr,"timing route %u batch %u draw %u host %u words %u stock calls %u\n",
+                                     r,round,n,static_cast<unsigned>(peer),work.cursor,registrations);
+                        Require(false,"timed hook changed route");
+                    }
+                }
+                QueryPerformanceCounter(&end);
+                full[r][round]=1e6*static_cast<double>(end.QuadPart-start.QuadPart)/(frequency.QuadPart*repeats);
+                if(j==3&&round%8==7){
+                    // The normal telemetry reader drains this bounded ring. Keep its work outside the sample.
+                    m::enabled=true;std::ostringstream journal;m::WriteJournal(journal);
+                    Require(journal.str().find("\"infectedMatcherJournalDrops\":0")!=std::string::npos,
+                            "timing fixture drained its journal before wrap");
+                }
+            }
+            for(unsigned r=0;r<4;++r){
+                auto t=full[r];std::sort(t.begin(),t.end());
+                std::printf("BENCH hook %u 1 %.4f %.4f %.4f\n",r,t[20],t[38],t[40]);
+            }
+            Require(sum!=0,"benchmark output consumed");m::enabled=true;gate=m::Reason::Admitted;f.Bind(4,run);
+        }
+        takeOwner=true;Buffer lateOwner;submit(lateOwner,false);takeOwner=false;
+        Require(registrations==3&&own,"late signed owner preempts a prepared candidate and host replay");
+        own=false;Buffer handback;submit(handback,false);
+        Require(registrations==4,"one protected stock frame on release of native owner");
+        m::enabled=false;nr_census::original=builder;
+        nr_census::standaloneEnemyFrame=death;nr_replay::nativeInfectedJob=savedOwner;
+        m::probe=oldProbe;m::enabled=oldMode;m::dormantLayer=savedDormant;m::samplerMethods=priorSamplers;actor.control=oldRegistry;
     }
     clear();
 }

@@ -23,6 +23,7 @@ struct Node {
         std::uint64_t timeline{};
     } gap{};
     standalone::infected_pose_recovery::Sample locomotion{};
+    std::uint64_t localDraws{};
     SRWLOCK writer=SRWLOCK_INIT;
     Key key[2]{};
     std::uint64_t revision{},look{};
