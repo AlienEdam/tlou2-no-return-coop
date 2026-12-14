@@ -48,6 +48,20 @@ class Channel {
     FrameTiming times_{};
     std::atomic<Id> missedGaps_{};
     Id nextSerial_{},nextChallenge_{};
+    Id bankSequence_{},peerBankSequence_{},peerBankAt_{},nextBankAt_{},localBankAt_{};
+    bool localBank_{},peerBank_{},bankSampled_{};
+    static constexpr Target VoiceBankTarget{1,0};
+    bool RecentBank(Id sample,Id now)const{return sample&&LocalObservationAge(now,sample)<2500;}
+    bool PairedBank(Id now)const{
+        return room_.directionalMarks&&localBank_&&peerBank_&&RecentBank(localBankAt_,now)&&RecentBank(peerBankAt_,now);
+    }
+    bool BankPacket(Id now,Datagram& packet){
+        std::lock_guard guard(lock_);
+        if(!bankSampled_||!usable_||!room_.Ready(now)||now<nextBankAt_||bankSequence_==UINT64_MAX)return false;
+        nextBankAt_=now+750;
+        packet=Packet(Kind::Offer,++bankSequence_,VoiceBankTarget,localBank_&&RecentBank(localBankAt_,now)?EnglishBankId:0,0,0);
+        return true;
+    }
     static bool SameEvent(const auto& a,const auto& b){
         return a.serial==b.serial&&a.target==b.target&&a.cue==b.cue;
     }
@@ -67,6 +81,8 @@ class Channel {
     }
     void Reset(){
         room_={};usable_=false;marks_.clear();out_.clear();in_.clear();seen_={};
+        peerBankSequence_=peerBankAt_=nextBankAt_=localBankAt_=0;
+        localBank_=peerBank_=bankSampled_=false;
         // Retain serials and challenges through disconnects and encounter re-entry.
     }
     Datagram Packet(Kind kind,Id serial,Target target,Id cue,Id challenge,unsigned age)const{
@@ -149,15 +165,29 @@ public:
     }
     Room Current(Id now)const{
         std::lock_guard guard(lock_);
-        return usable_&&room_.Ready(now)?room_:Room{};
+        if(!usable_||!room_.Ready(now))return {};
+        auto result=room_;
+        result.ellieMarks=PairedBank(now);
+        return result;
+    }
+    void VoiceBank(const Room& expected,bool ready,Id now){
+        std::lock_guard guard(lock_);
+        if(!In(expected,now))return;
+        if(!bankSampled_||ready!=localBank_)nextBankAt_=0;
+        bankSampled_=true;localBank_=ready;localBankAt_=now;
     }
     bool Publish(const Room& expected,Target target,Id cue,Id now,const nr_enemy::Key& body={},bool waitForPair=false){
+        return PublishChosen(expected,target,now,body,waitForPair,[cue](bool){return cue;});
+    }
+    template<class Choose> bool PublishChosen(const Room& expected,Target target,Id now,const nr_enemy::Key& body,
+                                              bool waitForPair,Choose&& choose){
         if(!target||(waitForPair&&!body)||(body&&(body.run!=expected.link.run||body.encounter!=expected.link.encounter||body.spawner!=target.spawner||body.occurrence!=target.occurrence)))return false;
         std::lock_guard guard(lock_);
         if(!In(expected,now)||nextSerial_==UINT64_MAX)return false;
         Expire(now);
         if(out_.size()>=Capacity||marks_.size()>=Capacity*2||
            std::any_of(marks_.begin(),marks_.end(),[&](const Mark& m){return m.local&&m.target==target;}))return false;
+        const Id cue=choose(PairedBank(now));
         const auto serial=++nextSerial_;
         marks_.push_back({target,serial,cue,now,0,true,cue!=0,false,body.id,body.book,0,waitForPair});
         out_.push_back({target,serial,cue,now,now,0,false,waitForPair});
@@ -175,18 +205,31 @@ public:
         auto result=times_;result.skippedGaps=missedGaps_.load(std::memory_order_relaxed);return result;
     }
     template<class Sign,class Tx> void Send(Id now,Sign&& sign,Tx&& transmit){
-        for(unsigned n=0;n<8;++n){
-            Datagram d;
-            if(!Next(now,d))return;
+        const auto send=[&](const Datagram& d,bool bank){
             auto bytes=Encode(d);
+            if(bank)bytes[2]='V';
             const auto tag=sign(Bytes(bytes).first(Payload));
             std::copy_n(tag.begin(),32,bytes.begin()+Payload);
             transmit(Bytes(bytes));
-        }
+        };
+        Datagram d;
+        if(BankPacket(now,d))send(d,true);
+        for(unsigned n=0;n<8&&Next(now,d);++n)send(d,false);
     }
     template<class Verify> bool Receive(Bytes bytes,Id now,Verify&& verify){
         Datagram d;
-        return Decode(bytes,d)&&verify(bytes.first(Payload),bytes.last(32))&&Accept(d,now);
+        if(bytes.size()!=WireSize||!verify(bytes.first(Payload),bytes.last(32)))return false;
+        if(!VoiceBankMarker(bytes))return Decode(bytes,d)&&Accept(d,now);
+        Buffer frame{};
+        std::copy(bytes.begin(),bytes.end(),frame.begin());
+        frame[2]='M';
+        if(!Decode(frame,d)||d.kind!=Kind::Offer||d.target!=VoiceBankTarget||d.age)return false;
+        std::lock_guard guard(lock_);
+        if(!usable_||!room_.Ready(now)||!FromPartner(d,room_))return false;
+        if(d.serial>peerBankSequence_){
+            peerBankSequence_=d.serial;peerBank_=d.cue==EnglishBankId;peerBankAt_=now;
+        }
+        return true;
     }
     template<class ResolveFn,class Show,class Voice>
     void Present(const Room& expected,Id now,ResolveFn&& resolve,Show&& show,Voice&& voice){

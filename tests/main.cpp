@@ -1121,6 +1121,7 @@ void TestInfectedClipBanks();
 #include "ping_voice.hpp"
 #include "marking_voice.hpp"
 #include "directional_marks.hpp"
+#include "ellie_marks.hpp"
 #include "voice_submit.hpp"
 #include "runner_binding.hpp"
 #include "swing_playback.hpp"
@@ -1315,7 +1316,11 @@ int main(int argc,char** argv){
             host_human_attack_tests::Archive(argv[2],std::stoul(argv[3]),std::stoul(argv[4]),std::stoul(argv[5]));return 0;
         }
         if(argc==3&&std::string_view(argv[1])=="human-pair-placement"){human_melee_replication_tests::PlacementArchive(argv[2]);return 0;}
+        if(argc==2&&std::string_view(argv[1])=="ellie-marks"){ellie_mark_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="enemy-mark-voice"){
+            directional_mark_tests::Run();
+            r250_marking_voice_tests::Run();
+            r250_voice_submit_tests::Run();
             r247_ping_voice_tests::Run();
             nr_enemy::Signer signer(encounter_join::Digest{});
             enemy_ping_tests::Run([&](auto payload){return signer.Mac(payload);});
@@ -1729,6 +1734,7 @@ int main(int argc,char** argv){
     r247_ping_voice_tests::Run();
     r250_marking_voice_tests::Run();
     directional_mark_tests::Run();
+    ellie_mark_tests::Run();
     world_resource_tests::Run();
     world_loot_tests::Run();
     supply_inventory_tests::Run();

@@ -151,8 +151,81 @@ inline Id Select(Id look,Id sequence,Direction direction=Direction::Unknown){
                       voice->directions[index].takes:voice->takes;
     return takes[sequence%takes.size()];
 }
+struct ImportedLine {
+    Direction direction;
+    Id event,stream;
+    unsigned phrase;
+    Id subtitle;
+    const char* text;
+};
+constexpr Id SubtitleKey(std::string_view name){
+    Id value=0xcbf29ce484222325ULL;
+    for(char c:name){
+        if(c=='-')c='_';
+        else if(c>='a'&&c<='z')c=static_cast<char>(c-'a'+'A');
+        value=(value^static_cast<unsigned char>(c))*0x100000001b3ULL;
+    }
+    return value;
+}
+// Equal phrase numbers within a direction denote alternate recordings with identical words.
+inline constexpr std::array Imported={
+#define ELLIE_MARK(direction,event,phrase,name,text) ImportedLine{Direction::direction,event,Sid(name),phrase,SubtitleKey(name),text},
+#include "ellie_mark_lines.inc"
+#undef ELLIE_MARK
+};
+template<class HasGrant>
+inline const char* MarkCaption(Id key,bool subtitleDatabase,HasGrant&& grant){
+    if(subtitleDatabase)for(const auto& line:Imported)
+        if(line.subtitle==key)return grant(line)?line.text:nullptr;
+    return nullptr;
+}
+struct Rotation {
+    std::array<unsigned,4> steps{};
+    std::array<std::array<bool,3>,4> alternate{};
+    Id Next(Direction direction){
+        const auto index=static_cast<size_t>(direction);
+        if(index>=steps.size())return 0;
+        auto& step=steps[index];
+        unsigned phrase=step%2;
+        if(direction==Direction::Front){
+            // Alternate the two short readings, inserting the long line every sixth mark.
+            phrase=step%6==5?2:(step%6+step/6)%2;
+        }
+        step=(step+1)%(direction==Direction::Front?12:2);
+        Id first{};
+        for(const auto& line:Imported){
+            if(line.direction!=direction||line.phrase!=phrase)continue;
+            if(!first){first=line.stream;continue;}
+            auto& second=alternate[index][phrase];
+            const auto take=second?line.stream:first;
+            second=!second;
+            return take;
+        }
+        return first;
+    }
+};
+inline const ImportedLine* ImportedTake(Id take){
+    for(const auto& line:Imported)if(line.stream==take)return &line;
+    return nullptr;
+}
+inline const Voice* ForPlayer(unsigned character,Id look){
+    if(character==0)return &Voices.front(); // The physical No Return character index for Ellie.
+    const auto* voice=ForLook(look);
+    return voice==&Voices.front()?nullptr:voice;
+}
+inline Id Choose(const Voice* voice,Id sequence,Direction direction,bool imported,Rotation& rotation){
+    if(!voice)return 0;
+    if(voice==&Voices.front()&&imported){
+        if(const auto take=rotation.Next(direction))return take;
+    }
+    const auto index=static_cast<size_t>(direction);
+    const auto& pair=index<voice->directions.size()&&voice->directions[index].event?
+                     voice->directions[index].takes:voice->takes;
+    return pair[sequence%pair.size()];
+}
 inline Id EventFor(const Voice& voice,Id take){
     if(!take)return 0;
+    if(&voice==&Voices.front())if(const auto* line=ImportedTake(take))return line->event;
     if(voice.takes[0]==take||voice.takes[1]==take)return voice.event;
     for(const auto& line:voice.directions)
         if(line.takes[0]==take||line.takes[1]==take)return line.event;
@@ -175,14 +248,14 @@ inline Submission SubmitOnBoundSeat(const Session& session,bool remote,std::uint
 // the caller to enter the submitter after it has verified the component owner.
 template<class ReadField>
 inline std::optional<Submission> ExactStreamRefusal(std::uintptr_t image,std::uintptr_t actor,
-        std::uintptr_t component,Id markerLook,Id take,Id event,ReadField&& read){
+        std::uintptr_t component,Id markerLook,Id take,Id event,ReadField&& read,bool physicalEllie=false){
     std::int32_t queued{};
     if(!read(image+MarkQueueCountRva,queued)||!MarkQueueAvailable(queued))return Submission::Queue;
     Id actual{},processType{},voiceCharacter{};
     if(!read(actor+0x180,actual)||actual!=markerLook)return Submission::ActorLook;
     if(!read(actor+0x48,processType)||!processType||processType==Sid("NetCharacter"))return Submission::ProcessType;
-    if(!read(component+0x660,voiceCharacter)||!voiceCharacter)return Submission::Character;
-    if(EventFor(actual,take)!=event)return Submission::Take;
+    if(!read(component+0x660,voiceCharacter)||(!physicalEllie&&!voiceCharacter))return Submission::Character;
+    if((physicalEllie?EventFor(Voices.front(),take):EventFor(actual,take))!=event)return Submission::Take;
     return std::nullopt;
 }
 inline bool Allowed(Id take){

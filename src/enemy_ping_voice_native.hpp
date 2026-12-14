@@ -23,6 +23,25 @@ inline bool Verify(std::uintptr_t base){
     return true;
 }
 
+inline std::optional<unsigned> Character(bool remote,const enemy_ping::Room& room,Id now){
+    namespace mem=native_join::native;
+    if(!room.Ready(now))return {};
+    if(!remote){
+        unsigned index{};
+        if(mem::Resolve(mem::Seat(0))&&mem::Read(mem::game+0x4162d0c,index)&&index<12)return index;
+        return {};
+    }
+    auto& shared=native_join::shared;
+    std::unique_lock lock(shared.mutex,std::try_to_lock);
+    if(!lock)return {};
+    const auto& peer=shared.other;
+    if(!shared.otherAt||LocalObservationAge(now,shared.otherAt)>1000||!peer.bodyReady||
+       peer.client!=room.link.host||peer.fxIncarnation!=room.bodies[room.link.host?1:0]||
+       shared.local.scene!=native_join::Scene::Encounter||shared.local.place.start!=room.link.run||
+       !native_join::SamePlace(shared.local.scene,shared.local.place,peer.scene,peer.place))return {};
+    return peer.character;
+}
+
 inline Submission Present(void* context,bool remote,Id cue){
     namespace mem=native_join::native;
     if(!context||!mem::game||verifiedImage.load(std::memory_order_acquire)!=mem::game||!Allowed(cue)||
@@ -33,9 +52,14 @@ inline Submission Present(void* context,bool remote,Id cue){
     const auto actor=mem::Resolve(seat);
     Id look{};
     if(!actor||seat==mem::Seat(remote?0:1))return Submission::Seat;
-    if(!mem::Read(actor+0x180,look)||!EventFor(look,cue))return Submission::Look;
+    if(!mem::Read(actor+0x180,look))return Submission::Look;
+    const bool ellieCue=EventFor(Voices.front(),cue)!=0;
+    if(ellieCue){
+        const auto now=GetTickCount64();
+        if(Character(remote,enemy_ping::channel.Current(now),now)!=0u)return Submission::Character;
+    }else if(!EventFor(look,cue))return Submission::Look;
     if(remote&&!animation::OwnedEncounterPartner(seat,actor,link.run))return Submission::Partner;
     if(mem::Seat(remote?1:0)!=seat||mem::Resolve(seat)!=actor)return Submission::SeatChanged;
-    return r15_audio::MarkVoice(actor,look,cue,remote);
+    return r15_audio::MarkVoice(actor,look,cue,remote,ellieCue);
 }
 }
