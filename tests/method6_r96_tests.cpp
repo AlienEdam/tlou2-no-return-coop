@@ -111,7 +111,7 @@ unsigned thrownSlot{};std::uint64_t thrownBinding{};bool thrownPlaying{};
 unsigned thrownJobReads{};
 void ThrownStunDraw(){
     const auto previous=standalone::host_timing::humanAllStates.load();
-    ar::nativeInfectedJob=+[](unsigned slot,std::uintptr_t actor,std::uint64_t binding){
+    ar::nativeThrownJob=+[](unsigned slot,std::uintptr_t actor,std::uint64_t binding){
         ++thrownJobReads;
         return thrownPlaying&&slot==thrownSlot&&actor==Addr(fixtureRig96.body)&&binding==thrownBinding;
     };
@@ -131,7 +131,7 @@ void ThrownStunDraw(){
         }
         ar::ordinaryTwinActors[p.slot]=0;
     }
-    ar::nativeInfectedJob=nullptr;standalone::host_timing::humanAllStates=previous;
+    ar::nativeThrownJob=nullptr;standalone::host_timing::humanAllStates=previous;
 }
 void Cases(unsigned group){
     Playback p(group);

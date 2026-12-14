@@ -83,7 +83,8 @@ try{
         @{Name='NoReturnFreezeCapture-r206.exe'; Source='NoReturnFreezeCapture-r206.exe'; Hash=$manifest.freezeHelperSha256},
         @{Name='NoReturnStandalone.asi'; Source='NoReturnStandalone.asi'; Hash=$manifest.pluginSha256},
         @{Name='NoReturnStandalone.ini'; Source='NoReturnStandalone.ini'; Hash=$manifest.standaloneIniSha256; Defaults=$true},
-        @{Name='NoReturnCoopEncounters.ini'; Source='NoReturnCoopEncounters.ini'; Hash=$manifest.encounterIniSha256; Defaults=$true}
+        @{Name='NoReturnCoopEncounters.ini'; Source='NoReturnCoopEncounters.ini'; Hash=$manifest.encounterIniSha256; Defaults=$true},
+        @{Name='mods\No Return Ellie Marks.psarc'; Source='mods\No Return Ellie Marks.psarc'; Hash=$manifest.ellieMarksSha256}
     )
     $pending=@()
     $upgrades=@()
@@ -420,6 +421,7 @@ try{
         }
         foreach($item in $pending){
             # On the same volume Move publishes a complete file and refuses an occupied destination.
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($item.Dest))
             try{[IO.File]::Move($item.Stage,$item.Dest)}
             catch [IO.IOException]{if($item.Defaults -and [IO.File]::Exists($item.Dest)){continue};throw}
             $created+=@($item)

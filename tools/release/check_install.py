@@ -23,7 +23,8 @@ def check(config, package, receipt):
     with ZipFile(package) as z, TemporaryDirectory(dir=temp) as folder:
         root = Path(folder)
         setup = root / "setup"
-        for name in ("MANIFEST.json", "Install-Standalone.ps1", "NoReturnStandalone.asi",
+        voice = "mods/No Return Ellie Marks.psarc"
+        for name in (voice, "MANIFEST.json", "Install-Standalone.ps1", "NoReturnStandalone.asi",
                      "NoReturnFreezeCapture-r206.exe", "loader/winmm.dll", "NoReturnCoopEncounters.ini", "NoReturnStandalone.ini"):
             z.extract(name, setup)
         manifest = json.loads(z.read("MANIFEST.json"))
@@ -77,6 +78,7 @@ def check(config, package, receipt):
                     or (work / "winmm.dll").stat().st_mtime_ns != loader_time
                     or digest((work / "NoReturnFreezeCapture-r206.exe").read_bytes()) != manifest["freezeHelperSha256"]
                     or encounters.read_bytes() != expected_ini or (ini_time is not None and encounters.stat().st_mtime_ns != ini_time)
+                    or digest((work / voice).read_bytes()) != manifest["ellieMarksSha256"]
                     or settings.read_bytes() != b"[NoReturnStandalone]\r\n"):
                 raise ValueError("Disposable upgrade readback failed")
             rows.append(dict(profile=profile["name"], predecessor=digest(binary), loader=digest(loader),

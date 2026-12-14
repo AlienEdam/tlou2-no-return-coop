@@ -122,7 +122,7 @@ void One(std::uint32_t source,std::uint64_t name,const char* package,bool checkM
         const auto oldProbe=m::probe;const auto oldMode=m::enabled.exchange(true);
         const auto savedOwner=nr_replay::nativeInfectedJob.load();
         const auto death=nr_census::standaloneEnemyFrame.load();
-        static bool own{},dead{},checkPhase{},takeOwner{};
+        static bool own{},dead{},checkPhase{},takeOwner{},takeStun{};
         takeOwner=false;
         static std::uint64_t drawFrame{};static m::Phases checkedPhases{};
         drawFrame=7;checkedPhases={};checkPhase=false;
@@ -135,6 +135,8 @@ void One(std::uint32_t source,std::uint64_t name,const char* package,bool checkM
             d.reason=gate;d.frame=drawFrame;d.gait=m::Gait::Travel;d.matched=true;d.moving=true;
             if(gate!=m::Reason::Admitted)return false;
             if(stock&&takeOwner)own=true;
+            if(stock&&takeStun)
+                standalone::thrown_stun::guest.Observe(0,{mapped.key.scope,Address(actor.actor),mapped.id,mapped.generation},drawFrame);
             if(stock&&!(checkPhase?checkedPhases.Accept(d,*stock):m::Usable(d,*stock,{},false))){d.reason=m::Reason::Output;return false;}
             return true;
         };
@@ -335,6 +337,21 @@ void One(std::uint32_t source,std::uint64_t name,const char* package,bool checkM
         Require(registrations==3&&own,"late signed owner preempts a prepared candidate and host replay");
         own=false;Buffer handback;submit(handback,false);
         Require(registrations==4,"one protected stock frame on release of native owner");
+        const auto savedThrown=nr_replay::nativeThrownJob.exchange(&cmd::OwnsThrownStunJob);
+        const auto savedFrame=standalone::ordinary_transition::frameClock.exchange(+[](){return drawFrame;});
+        drawFrame=4100;
+        takeStun=true;Buffer stunStart;submit(stunStart,false);takeStun=false;
+        Require(registrations==5,"a signed thrown stun preempts a prepared matcher draw");
+        ++drawFrame;Buffer stunHold;submit(stunHold,false);
+        Require(registrations==6,"the same stun owns the adjacent frame");
+        auto wrongLife=standalone::thrown_stun::Life{mapped.key.scope,Address(actor.actor),mapped.id,mapped.generation};
+        ++wrongLife.generation;
+        Require(!standalone::thrown_stun::guest.Holds(wrongLife,drawFrame),"another generation cannot claim the stun");
+        ++drawFrame;Buffer stunRelease;submit(stunRelease,false);
+        Require(registrations==7,"the expired stun yields after one stock handback");
+        standalone::ordinary_transition::frameClock.store(savedFrame);
+        nr_replay::nativeThrownJob=savedThrown;
+        std::puts("PASS signed thrown stun preempts hybrid submission and releases on the bound life");
         m::enabled=false;nr_census::original=builder;
         nr_census::standaloneEnemyFrame=death;nr_replay::nativeInfectedJob=savedOwner;
         m::probe=oldProbe;m::enabled=oldMode;m::dormantLayer=savedDormant;m::samplerMethods=priorSamplers;actor.control=oldRegistry;

@@ -3,6 +3,7 @@
 #include <stdexcept>
 #include <tuple>
 #include "../src/commands.hpp"
+#include "../src/thrown_stun_owner.hpp"
 #include "../src/enemy_death_native.hpp"
 #include "../src/lib/method6/enemy/player_replay.hpp"
 

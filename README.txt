@@ -55,6 +55,19 @@ A missing, empty or unknown value selects host. Status records unknown values an
 the active mode. Without fresh bound motion from the host, the guest uses local movement.
 Human enemies keep their existing movement. The host can supply either guest setting.
 
+To try hybrid on both PCs, close the game and set EnemyCopyMotion=hybrid under
+[NoReturnStandalone] in each game's NoReturnStandalone.ini. The host still places
+each ordinary infected. The guest can use a verified local movement animation and
+falls back to the host animation on the same draw. Set EnemyCopyMotion=host
+or remove the setting on both PCs to return to default movement.
+
+Ellie marking voice
+The installer places mods\No Return Ellie Marks.psarc in the game folder. With the
+PSARC mounted on both PCs, English speech and text selected, Ellie can call out a
+marked enemy's direction for any outfit. For stock warnings, close both games and
+remove only mods\No Return Ellie Marks.psarc from each game's mods folder.
+The co-op plugin can stay installed. Running the installer again restores the bank.
+
 Reports
 After both games close, each game folder holds NoReturnStandalone.status.json and NoReturnStandalone.movement.json.
 Attach both PCs' files from the same session to a test report.
