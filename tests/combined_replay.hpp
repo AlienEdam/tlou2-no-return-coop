@@ -349,22 +349,15 @@ void TestMovedInfectedPublisher(){
     Require(ar::captureBindings[index]==token&&cmd::Take(index,810,1017000,second)&&
             second.payload.size()>1&&second.sequence>first.sequence&&second.captureUs==1016000,
             "queued publication and encoder survive both relocation refreshes");
-    cmd::SendFailed(index,second,1017000);
-    cmd::Record retry{};
-    Require(cmd::Take(index,810,1018000,retry)&&retry.captureUs==second.captureUs&&retry.sequence>second.sequence,
-            "an unsent current sample is available to the next worker poll");
-    ar::ClearHistory(index,false);
-    Require(ar::Store(index,a.key.spawner,0,retry.sequence,1016000,retry.payload.data(),retry.payload.size()),
-            "the retry decodes with no previous receiver dictionary");
-    cmd::SendFailed(index,retry,1018000);
-    Require(!cmd::Take(index,810,1019000,retry),"one retry per signed sample");
+    Require(cmd::SenderBinding(index,810,{1,2,3,4},{})==token&&
+            !cmd::SenderBinding(index,810,{1,3,3,4},{}),"ordinary publisher retains its scoped delivery lease");
+    cmd::Record next{};
+    cmd::RefreshSendTable(index);
     publish(1020000);
-    Require(cmd::Take(index,810,1020000,second),"fresh publication after a failed retry");
-    cmd::SendFailed(index,second,1020000);
-    publish(1021000);
-    Require(cmd::Take(index,810,1021000,retry)&&retry.captureUs==1021000,"newer host sample supersedes the failed one");
-    cmd::SendFailed(index,retry,1021000);
-    Require(!cmd::Take(index,810,1055000,retry),"expired retry cannot release an old sample");
+    Require(cmd::Take(index,810,1020000,next)&&next.captureUs==1020000,"next source is captured during socket recovery");
+    ar::ClearHistory(index,false);
+    Require(ar::Store(index,a.key.spawner,0,next.sequence,1020000,next.payload.data(),next.payload.size()),
+            "the next publication decodes without a prior receiver dictionary");
     ar::ClearHistory(index,false);
     ++a.generation;std::memcpy(bodies[1].data()+0x94,&a.generation,sizeof(a.generation));
     Require(!nr_census::PublisherBody(index,ac,token),"recycled generation rejected before refresh");

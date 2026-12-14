@@ -224,9 +224,13 @@ public:
         return getsockname(socket_,reinterpret_cast<sockaddr*>(&local),&size)?0:ntohs(local.sin_port);
     }
     bool Send(const Address& peer,std::span<const std::uint8_t> wire) {
-        if(!peer.value.sin_port)return false;
-        return sendto(socket_,reinterpret_cast<const char*>(wire.data()),static_cast<int>(wire.size()),0,
-            reinterpret_cast<const sockaddr*>(&peer.value),sizeof(peer.value))==static_cast<int>(wire.size());
+        if(!peer.value.sin_port){WSASetLastError(WSAEDESTADDRREQ);return false;}
+        const auto size=static_cast<int>(wire.size());
+        const int written=sendto(socket_,reinterpret_cast<const char*>(wire.data()),size,0,
+            reinterpret_cast<const sockaddr*>(&peer.value),sizeof(peer.value));
+        if(written==size)return true;
+        if(written!=SOCKET_ERROR)WSASetLastError(WSAEMSGSIZE);
+        return false;
     }
     // -1 nothing waiting; otherwise the datagram's size, or WireBytes+1 if it was longer.
     // diagnostics kit: with NetDelayMs / NetJitterMs / NetLossPct set, datagrams pass through the fake network queue.
@@ -245,14 +249,16 @@ public:
     HANDLE ReadEvent() {
         if(readable_==WSA_INVALID_EVENT){
             readable_=WSACreateEvent();
-            if(readable_!=WSA_INVALID_EVENT&&WSAEventSelect(socket_,readable_,FD_READ)!=0){WSACloseEvent(readable_);readable_=WSA_INVALID_EVENT;}
+            if(readable_!=WSA_INVALID_EVENT&&WSAEventSelect(socket_,readable_,FD_READ|FD_WRITE)!=0){WSACloseEvent(readable_);readable_=WSA_INVALID_EVENT;}
         }
         return readable_==WSA_INVALID_EVENT?nullptr:readable_;
     }
     // r68: onFast(wire, from) returns true when it handled the datagram now (the other player's lists; with
     // EnemySendEveryFrame also P1's infected roots and lists); the rest is kept, in order, for the next Pump.
-    template<class OnFast> unsigned DrainFast(OnFast&& onFast) {
-        if(readable_!=WSA_INVALID_EVENT){WSANETWORKEVENTS events{};WSAEnumNetworkEvents(socket_,readable_,&events);}
+    template<class OnFast> unsigned DrainFast(OnFast&& onFast,bool* writable=nullptr) {
+        WSANETWORKEVENTS events{};
+        if(readable_!=WSA_INVALID_EVENT)WSAEnumNetworkEvents(socket_,readable_,&events);
+        if(writable)*writable=(events.lNetworkEvents&FD_WRITE)&&!events.iErrorCode[FD_WRITE_BIT];
         unsigned handled=0;
         for(unsigned read=0;read<256&&kept_.size()<KeptMax;++read) {
             Kept k{};const int size=ReceiveNow(k.from,k.bytes);

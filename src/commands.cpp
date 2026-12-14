@@ -173,8 +173,6 @@ struct Current{
     std::uint64_t epoch{},completed{},releasedAt{};
     std::uint64_t traceAt{};bool traceBlocked{};
     std::uint32_t previousBank{},lastForward{},lastReverse{},lastRootUs{};
-    std::uint32_t failedBank{};
-    std::uint64_t retryUntilUs{};
     std::int64_t lastRootTime{};
     r97_roots::Clock previousPairClock{};
     bool host{},watchingLife{},holdingForDeath{};
@@ -817,12 +815,6 @@ bool Take(unsigned i,std::uint64_t scope,std::uint64_t nowUs,Record& r,const Pha
     const auto generation=nr_replay::bank[i].gen.load(std::memory_order_acquire);
     if(generation&1u)return blocked(Gate::BankWriting);
     if(generation==row.previousBank)return blocked(Gate::NoPublication);
-    if(row.retryUntilUs){
-        // Retry the current signed sample once. A newer publication always wins.
-        auto& encoder=nr_replay::tx[i];
-        if(nowUs<=row.retryUntilUs&&generation==row.failedBank&&encoder.gen==generation)encoder.gen=0;
-        row.retryUntilUs=0;
-    }
     const auto consumed=nr_replay::tx[i].gen;
     if(!nr_replay::NextPayload(i,actor.key.spawner,actor.key.occurrence,nowUs,r.payload,r.sequence,r.captureUs,actor.human?row.epoch:0,row.epoch,actor.ordinaryTwin&&!row.phase.key.episode))
         return blocked(generation==consumed?Gate::NoPublication:Gate::Payload);
@@ -846,19 +838,18 @@ bool Take(unsigned i,std::uint64_t scope,std::uint64_t nowUs,Record& r,const Pha
         standalone::human_layers::MarkSource({actor.actor,scope,actor.generation,r.sequence,r.captureUs});
     return true;
 }
-void SendFailed(unsigned i,const Record& r,std::uint64_t nowUs){
-    if(i>=Count||r.episode)return;
-    auto& row=rows[i];
-    if(!row.host||row.phase.key.episode||row.body.human||!row.body.ordinaryTwin||
-       row.body.key.spawner!=r.spawner||row.body.key.occurrence!=r.ordinal)return;
-    auto& encoder=nr_replay::tx[i];
-    if(!encoder.gen)return;
-    // The receiver may have missed the clip dictionary. Make the next usable list self-contained.
-    encoder.sinceTable=nr_replay::TableRefreshInterval;
-    if(row.failedBank!=encoder.gen){
-        row.failedBank=encoder.gen;
-        row.retryUntilUs=nowUs+33333;
-    }
+std::uint64_t SenderBinding(unsigned slot,std::uint64_t scope,const enemy_death::Room& room,const Phase& phase){
+    if(slot>=Count)return 0;
+    const auto& row=rows[slot];const auto& actor=row.body;
+    if(!row.host||row.phase.key.episode||!actor.actor||actor.key.scope!=scope||!actor.room||
+       actor.room.hostBoot!=room.hostBoot||actor.room.guestBoot!=room.guestBoot||
+       actor.room.run!=room.run||actor.room.encounter!=room.encounter||
+       !actor.ordinaryTwin||actor.human||!actor.peerId||actor.waitForPeer||actor.deathEpoch)return 0;
+    if(phase.key.episode>row.completed&&phase.Matches(actor,true)&&phase.player&&phase.player==row.player)return 0;
+    return row.epoch;
+}
+void RefreshSendTable(unsigned slot){
+    if(slot<Count)nr_replay::tx[slot].sinceTable=nr_replay::TableRefreshInterval;
 }
 void Sent(const Record& r){
     if(!r.episode&&!runner_trace::Hot()&&!enemy_animation_samples::Selected(r.sequence))return;

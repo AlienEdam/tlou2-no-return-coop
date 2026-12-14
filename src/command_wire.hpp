@@ -1,5 +1,6 @@
 #pragma once
 #include "commands.hpp"
+#include "command_delivery.hpp"
 #include "pair_alignment.hpp"
 #include "lib/enemy/types.hpp"
 #include <cstring>
@@ -19,9 +20,9 @@ inline bool Valid(const r97_commands::Record& r,bool victim){
     return !victim||(r.episode&&r.name&&r.hostId&&r.guestId&&r.completed<r.episode&&
                     r97_commands::CloseTimestamps(r.captureUs,r.rootUs)&&r97_commands::ValidRoot(r.root));
 }
-template<class Sign,class Transmit> bool Emit(const r97_commands::Record& r,const nr_enemy::Link& l,Sign& sign,Transmit& transmit){
+template<class Sign,class Transmit> command_delivery::Result TryEmit(const r97_commands::Record& r,const nr_enemy::Link& l,Sign& sign,Transmit& transmit){
     const bool victim=r.episode!=0;
-    if(victim==l.host||!Valid(r,victim)||r.payload.empty()||r.payload.size()>MaxPayload)return false;
+    if(victim==l.host||!Valid(r,victim)||r.payload.empty()||r.payload.size()>MaxPayload)return command_delivery::Result::Invalid;
     std::array<std::uint8_t,VictimHeader+MaxPayload+MacBytes> storage{};
     const auto header=victim?VictimHeader:Header;
     auto bytes=std::span(storage);std::memcpy(bytes.data(),r.playerRelative?"NRPR":victim?"NRPV":"NRAC",4);
@@ -34,8 +35,11 @@ template<class Sign,class Transmit> bool Emit(const r97_commands::Record& r,cons
     }
     std::memcpy(bytes.data()+header,r.payload.data(),r.payload.size());
     const auto end=header+r.payload.size();const auto mac=sign(bytes.first(end));std::memcpy(bytes.data()+end,mac.data(),MacBytes);
-    if(!transmit(bytes.first(end+MacBytes)))return false;
-    ++sent;return true;
+    if(!transmit(bytes.first(end+MacBytes)))return command_delivery::Result::SocketFailure;
+    ++sent;return command_delivery::Result::Sent;
+}
+template<class Sign,class Transmit> bool Emit(const r97_commands::Record& r,const nr_enemy::Link& l,Sign& sign,Transmit& transmit){
+    return TryEmit(r,l,sign,transmit)==command_delivery::Result::Sent;
 }
 template<class Verify,class Store,class Invalid=std::nullptr_t> bool Read(std::span<const std::uint8_t> bytes,const nr_enemy::Link& link,std::uint64_t now,Verify& verify,Store&& store,Invalid invalid=nullptr){
     if(!Marker(bytes))return false;

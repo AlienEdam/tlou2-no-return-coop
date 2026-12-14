@@ -62,7 +62,8 @@ template<class Fn> inline void Change(Fn&& fn){
     struct Unlock {~Unlock(){ReleaseSRWLockExclusive(&admissionLock);}} unlock;
     fn();
 }
-inline std::atomic<std::uint64_t> corrected{},same{},foreignParent{},stale{},ownSet{},busy{};
+inline std::atomic<std::uint64_t> corrected{},repairedInvalid{},same{},foreignParent{},stale{},ownSet{},busy{};
+inline std::atomic<std::uint64_t> blockedCacheBinding{},blockedCacheRead{},blockedCacheParent{},blockedCacheLocal{};
 
 inline bool Unparented(const Parent& p){
     const auto& v=p.pose.v;
@@ -125,15 +126,16 @@ inline void Protect(std::uintptr_t base,Select select,std::uintptr_t source){
     if(!Unparented(candidate.parent)||!Unparented(wanted.frame.parent)||
        !SameParent(candidate.parent,wanted.frame.parent)){++foreignParent;return;}
     if(!root_write::Pose(root_write::Writer::PartnerCache,native_join::ValidBody(wanted.frame.local)&&wanted.frame.local.v[3]==1.f,actor)){++stale;return;}
-    root_write::Pose(root_write::Writer::PartnerCache,native_join::ValidBody(candidate.local),actor);
     if(SameLocal(candidate.local,wanted.frame.local)){++same;return;}
     Frame check{};
     if(!root_write::Current(root_write::Writer::PartnerCache,mem::Resolve(handle)==actor,actor)||!ActorGeneration(base,actor,again)||again!=generation||!select(actor,again,confirmed)||
        confirmed.serial!=wanted.serial||std::memcmp(&confirmed.frame,&wanted.frame,sizeof(Frame))||
        !mem::Read(source,check)||std::memcmp(&candidate,&check,sizeof(Frame))){++stale;return;}
     if(!root_write::Current(root_write::Writer::PartnerCache,mem::Resolve(handle)==actor,actor))return;
-    if(mem::Write(source+offsetof(Frame,local),wanted.frame.local))++corrected;
-    else ++stale;
+    if(mem::Write(source+offsetof(Frame,local),wanted.frame.local)){
+        ++corrected;
+        if(!native_join::ValidBody(candidate.local))++repairedInvalid;
+    }else ++stale;
 }
 inline void* Dispatch(std::uintptr_t base,Select select,Copy original,void* destination,const void* source,std::uintptr_t caller=0) noexcept {
     const auto error=GetLastError();
@@ -141,8 +143,10 @@ inline void* Dispatch(std::uintptr_t base,Select select,Copy original,void* dest
     if(base&&select&&from>=0x10100&&reinterpret_cast<std::uintptr_t>(destination)==base+Cache+sizeof(Frame)){
         const auto actor=from-0x100;
         const auto handle=mem::Seat(1);
-        if(!root_write::Current(root_write::Writer::PartnerCache,handle.slot&&mem::Resolve(handle)==actor,actor)){
-            SetLastError(error);return destination;
+        const auto current=[&]{return root_write::Current(root_write::Writer::PartnerCache,handle.slot&&mem::Resolve(handle)==actor,actor);};
+        const auto block=[&](auto& counter){++counter;SetLastError(error);return destination;};
+        if(!current()){
+            return block(blockedCacheBinding);
         }
         partner_velocity::RootSpan observation(from-0x100,partner_velocity::Event::CommitBefore,Call,caller,0,0,0,0,
             networkSetDepth!=0,reinterpret_cast<const float*>(from+offsetof(Frame,local)));
@@ -152,11 +156,13 @@ inline void* Dispatch(std::uintptr_t base,Select select,Copy original,void* dest
             ReleaseSRWLockShared(&admissionLock);
         }else ++busy;
         alignas(16) Frame outgoingFrame{};
-        if(!root_write::Current(root_write::Writer::PartnerCache,mem::Resolve(handle)==actor,actor)||
-           !mem::Read(from,outgoingFrame)||!root_write::Current(root_write::Writer::PartnerCache,mem::Resolve(handle)==actor,actor)||
-           !root_write::Pose(root_write::Writer::PartnerCache,native_join::ValidBody(outgoingFrame.parent.pose)&&native_join::ValidBody(outgoingFrame.local),actor)){
-            SetLastError(error);return destination;
-        }
+        if(!current())return block(blockedCacheBinding);
+        if(!mem::Read(from,outgoingFrame))return block(blockedCacheRead);
+        if(!current())return block(blockedCacheBinding);
+        if(!root_write::Pose(root_write::Writer::PartnerCache,native_join::ValidBody(outgoingFrame.parent.pose),actor))
+            return block(blockedCacheParent);
+        if(!root_write::Pose(root_write::Writer::PartnerCache,native_join::ValidBody(outgoingFrame.local),actor))
+            return block(blockedCacheLocal);
         SetLastError(error);auto* result=original(destination,&outgoingFrame);const auto outgoing=GetLastError();
         if(observation.j)observation.Finish(partner_velocity::Event::CommitAfter,reinterpret_cast<std::uintptr_t>(destination)+offsetof(Frame,local));
         SetLastError(outgoing);return result;

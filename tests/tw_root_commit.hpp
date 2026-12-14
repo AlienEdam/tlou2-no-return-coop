@@ -156,6 +156,23 @@ inline void Units(){
     rc::Change([&]{f.Commit();});
     Require(!f.queries&&f.Native().local.v==other.v,"concurrent transition forwards without waiting for admission");
     f.Commit();Require(f.Native().local.v==resumed.v&&f.caches[1].local.v==resumed.v,"ordinary correction recovers");
+    const auto refusals=standalone::root_write::refusals.next.load();
+    const auto repairs=rc::repairedInvalid.load();
+    Body broken=other;broken.v[7]=0;
+    f.Compete(broken);const auto before=f.calls;f.Commit();
+    Require(f.calls==before+1&&f.caches[1].local.v==resumed.v&&rc::repairedInvalid==repairs+1&&
+            standalone::root_write::refusals.next==refusals,"a repaired competing pose is published, and is not a refused cache copy");
+    f.held=true;f.Compete(broken);const auto blocked=rc::blockedCacheLocal.load();f.Commit();
+    Require(f.calls==before+1&&f.caches[1].local.v==resumed.v&&rc::blockedCacheLocal==blocked+1,
+            "invalid outgoing local pose actually blocks the stock copy");
+    f.Compete(other);const auto changed=rc::blockedCacheBinding.load();
+    f.handleSlot[1]=0;f.Commit();
+    Require(f.calls==before+1&&rc::blockedCacheBinding==changed+1,"retired binding cannot publish a valid pose to the old cache");
+    f.handleSlot[1]=Address(f.actor);auto attached=f.Native();attached.parent.pose.v[7]=0;f.Native(attached);
+    const auto badParent=rc::blockedCacheParent.load();f.Commit();
+    Require(f.calls==before+1&&rc::blockedCacheParent==badParent+1,"invalid outgoing parent cannot replace valid cached data");
+    attached.parent.pose.v[7]=1;f.Native(attached);f.Commit();
+    Require(f.calls==before+2&&f.caches[1].local.v==other.v,"fresh native copy resumes on the verified binding");
     Body invalid=want;invalid.v[7]=9;
     Require(!f.Authorize(invalid)&&!rc::Verify(0),"invalid accepted input rejected");
 }

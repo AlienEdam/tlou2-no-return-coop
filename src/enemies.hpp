@@ -2277,6 +2277,8 @@ inline std::string Status(){
     result+=
         ",\"sharedAwareness\":"+r15_awareness::Status()+",\"remoteAudio\":"+r15_audio::Status()+
         ",\"spawnAppearance\":"+r97_look::Status()+",\"nativeEnemyCommands\":"+r97_commands::Status()+",\"commandPacketsSent\":"+number(command_wire::sent)+
+        ",\"commandSocketRecoveries\":"+number(command_delivery::recovered)+",\"retiredPendingCommands\":"+number(command_delivery::retired)+
+        ",\"commandPendingHighWater\":"+number(command_delivery::highWater)+
         ",\"commandPacketsAccepted\":"+number(command_wire::received)+",\"commandPacketsStored\":"+std::to_string(r97_commands::StoredLists())+",\"commandPacketsRefused\":"+number(command_wire::refused)+
         ",\"signedBirthReadbacks\":"+number(signedBirthReadbacks)+",\"signedBirthCorrections\":"+number(signedBirthCorrections)+
         ",\"ordinaryGapRecoveries\":"+number(ordinaryGapRecoveries)+",\"ordinaryRecoveries\":"+ordinary_transition::journal.RecoveriesJson()+",\"initialHostRootPlacements\":"+number(initialRoots)+",\"initialStockLocators\":"+number(hostLocators);

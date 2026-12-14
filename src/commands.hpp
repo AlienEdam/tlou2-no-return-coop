@@ -97,7 +97,8 @@ bool Take(unsigned slot,std::uint64_t scope,std::uint64_t nowUs,Record& record,c
           const enemy_death::Room* transportRoom=nullptr);
 bool Store(std::uint64_t scope,const Record& record,const Phase& phase={});
 void Sent(const Record& record);
-void SendFailed(unsigned slot,const Record& record,std::uint64_t nowUs);
+std::uint64_t SenderBinding(unsigned slot,std::uint64_t scope,const enemy_death::Room& room,const Phase& phase);
+void RefreshSendTable(unsigned slot);
 bool Drawn(r97_roots::Key key,std::uintptr_t actor,std::uint64_t id,std::uint32_t generation,std::uint64_t now,r97_roots::Draw& out);
 std::uint64_t StoredLists();
 using NativeVictimPose=bool(*)(const r97_roots::Key&,std::uintptr_t,std::uint64_t,std::uint64_t,std::uint32_t,bool);

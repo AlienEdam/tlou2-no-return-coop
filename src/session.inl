@@ -506,9 +506,12 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled,bool statu
                 if(!join_flow::ReadPairing(&NoReturnJoinPairing,latest)||!latest.paired||latest.epoch!=epoch){
                     udp.Ingress(nullptr);break;
                 }
+                bool writable{};
                 udp.DrainFast([&](auto bytes,const sockaddr_in& from){
                     return !peer.Same(from)||enemies::Receive(bytes,from,peer,at);
-                });
+                },&writable);
+                if(writable&&enemies::CommandsPending())
+                    enemies::Send(at,[&](auto bytes){return udp.Send(peer,bytes);});
             }else{
                 if(signal==published&&timer){
                     LARGE_INTEGER due{};due.QuadPart=-20000; // original r97 batches one frame for 2 ms

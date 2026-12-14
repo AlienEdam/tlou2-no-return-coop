@@ -38,6 +38,11 @@ inline nr_enemy::Channel channel;
 inline std::atomic<bool> requestHostMotion{},humanFreeMotion{},traceHumanStance{};
 namespace host_root {inline void Receive(const nr_enemy::Sample&,std::uint64_t,std::uint64_t);}
 inline wave_spawns::Ledger waveOrders;
+inline std::array<command_delivery::Pending,enemy_animation::Slots> pendingCommands;
+inline bool CommandsPending(){
+    for(const auto& stream:pendingCommands)if(stream.Size())return true;
+    return false;
+}
 inline assault_members::Registry waveMembers;
 inline wave_spawns::Scope WaveScope(const nr_enemy::Link& link){
     if(!link.enabled||!link.connected||!link.run)return {};
@@ -376,16 +381,27 @@ template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
             static r97_commands::Record record;const auto us=enemy_animation::Micros();
             const auto phase=r97_commands::Visual(live.host,version,GetTickCount64());
             const enemy_death::Room room{live.hostBoot,live.joinBoot,live.run,live.encounter};
-            for(unsigned i=0;i<enemy_animation::Slots;++i)if(r97_commands::Take(i,version,us,record,&phase,&room)){
-                const bool sent=command_wire::Emit(record,live,sign,transmit);
-                if(!record.episode)enemy_command_trace::journal.Record({live.hostBoot,live.joinBoot,live.run,live.encounter,
-                    record.spawner,record.ordinal,sent?enemy_command_trace::Stage::Sent:enemy_command_trace::Stage::SendFailed,
-                    enemy_animation::Micros(),record.sequence,record.captureUs,static_cast<unsigned>(
-                        record.payload.size()+command_wire::Header+command_wire::MacBytes)});
-                if(sent)r97_commands::Sent(record);
-                else r97_commands::SendFailed(i,record,us);
-            }
-        }
+            const auto binding=[&](unsigned slot){return r97_commands::SenderBinding(slot,version,room,phase);};
+            const auto take=[&](unsigned slot,auto& frame){return r97_commands::Take(slot,version,us,frame,&phase,&room);};
+            const auto send=[&](unsigned i,bool ordinaryPublisher,const r97_commands::Record& frame){
+                const auto result=command_wire::TryEmit(frame,live,sign,transmit);
+                const bool blocked=result==command_delivery::Result::SocketFailure;
+                const int error=blocked?WSAGetLastError():0;
+                const bool sent=result==command_delivery::Result::Sent;
+                if(!frame.episode){
+                    enemy_command_trace::Stamp stamp{live.hostBoot,live.joinBoot,live.run,live.encounter,
+                        frame.spawner,frame.ordinal,sent?enemy_command_trace::Stage::Sent:enemy_command_trace::Stage::SendFailed,
+                        enemy_animation::Micros(),frame.sequence,frame.captureUs,static_cast<unsigned>(
+                            frame.payload.size()+command_wire::Header+command_wire::MacBytes)};
+                    stamp.socketAttempted=blocked;stamp.socketError=error;
+                    enemy_command_trace::journal.Record(stamp);
+                }
+                if(sent)r97_commands::Sent(frame);
+                else if(ordinaryPublisher&&blocked)r97_commands::RefreshSendTable(i);
+                return result;
+            };
+            command_delivery::Service(pendingCommands,record,binding,take,send);
+        }else for(auto& pending:pendingCommands)pending.Bind(0);
     }
     if((sentAt&&now>=sentAt&&now-sentAt<100)||serial>UINT64_MAX-162)return;
     const auto scope=channel.Raw();

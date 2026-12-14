@@ -393,6 +393,7 @@ static void PartnerWaitDiagnostics() {
 #include "tw_duplex.hpp"
 #include "tw_root_commit.hpp"
 #include "tw_root_hardware.hpp"
+#include "command_delivery.hpp"
 #include "tw_root_owner.hpp"
 #include "player_traversal.hpp"
 #include "tw_ingress.hpp"
@@ -1327,6 +1328,9 @@ int main(int argc,char** argv){
         if(argc==3&&std::string_view(argv[1])=="native-pair-input-replay"){human_melee_replication_tests::Replay(argv[2],true);return 0;}
         if(argc==2&&std::string_view(argv[1])=="paired-facing"){paired_facing_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="status-requests"){r218_tests::Status();status_request_tests::Run();return 0;}
+        if(argc==5&&std::string_view(argv[1])=="ordinary-command-delivery"){
+            command_delivery_tests::Replay(argv[2],argv[3],static_cast<unsigned>(std::stoul(argv[4])));return 0;
+        }
         if(argc==2&&std::string_view(argv[1])=="enemy-command-trace"){TestEnemyCommandTrace();return 0;}
         if(argc==2&&std::string_view(argv[1])=="enemy-motion-journal"){
             enemy_motion_tests::Run();enemy_motion_tests::WriterReplay();return 0;

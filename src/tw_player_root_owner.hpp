@@ -274,6 +274,11 @@ inline std::string Status(){
         "],\"referenceYields\":"+std::to_string(referenceYields.load())+",\"nativePairYields\":"+std::to_string(nativePairYields.load())+
         ",\"cachedOwnerFrames\":"+std::to_string(cachedOwnerFrames.load())+",\"admittedFrames\":"+std::to_string(published.load())+",\"admissionReadbackMisses\":"+std::to_string(rejected.load())+
         ",\"nativeCorrections\":"+std::to_string(commit::corrected.load())+",\"nativeAlreadyMatched\":"+std::to_string(commit::same.load())+
+        ",\"repairedInvalidCacheInputs\":"+std::to_string(commit::repairedInvalid.load())+
+        ",\"cacheBlockedBinding\":"+std::to_string(commit::blockedCacheBinding.load())+
+        ",\"cacheBlockedRead\":"+std::to_string(commit::blockedCacheRead.load())+
+        ",\"cacheBlockedParent\":"+std::to_string(commit::blockedCacheParent.load())+
+        ",\"cacheBlockedLocal\":"+std::to_string(commit::blockedCacheLocal.load())+
         ",\"foreignParentPasses\":"+std::to_string(commit::foreignParent.load())+",\"staleRechecks\":"+std::to_string(commit::stale.load())+
         ",\"networkSetPasses\":"+std::to_string(commit::ownSet.load())+",\"busyPasses\":"+std::to_string(commit::busy.load())+
         ",\"expiredPasses\":"+std::to_string(expired.load())+",\"contextualDodgeLocatorFrames\":"+std::to_string(dodgePlacements.load())+
