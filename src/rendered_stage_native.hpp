@@ -4,6 +4,7 @@
 #include "infected_visibility.hpp"
 #include "animation_native.hpp"
 #include "enemy_animation.hpp"
+#include "replica_bound_frame.hpp"
 #include "paired_phase_evidence.hpp"
 #include "infected_root_locator.hpp"
 #include "human_draw_posture.hpp"
@@ -1034,16 +1035,76 @@ inline void AfterSeat(std::uintptr_t actor,bool physical){
     journal.Observe(enemies::scopeVersion.load(),now,physical?Pass::Physical:Pass::Partner,[](const Stage&){return true;},
         [](const auto& r,Sample& sample){return SampleStage(r,sample,{});});
 }
+inline std::array<replica_bound_frame::Checkpoint,enemy_animation::Slots+1> jobFrames;
+inline void GuardJobFrame(unsigned type,mem::Handle h){
+    namespace frame=replica_bound_frame;
+    if(!h.slot||!h.generation||!stockTransform[0]||!stockTransform[1])return;
+    const auto actor=mem::Resolve(h);
+    if(!actor)return;
+    const auto physical=mem::Seat(0);
+    const auto local=mem::Resolve(physical);
+    if(!local||actor==local||h==physical)return;
+    const auto lease=animation::publishedBinding.load(std::memory_order_acquire);
+    const bool player=lease&&h==lease->partner;
+    enemy_animation::Map map{};
+    unsigned index=enemy_animation::Slots;
+    Id scope{},id{};
+    if(player){
+        if(!mem::Read(actor+0xc0,id)||!id)return;
+        scope=lease->traceId;
+    }else{
+        if(h==mem::Seat(1)||enemy_animation::host.load()||!enemy_animation::Find(actor,0,0,index,map)||
+           map.handle!=h.slot||map.generation!=h.generation||!map.id)return;
+        scope=map.scope;id=map.id;
+    }
+    const auto current=[&]{
+        if(mem::Seat(0)!=physical||mem::Resolve(physical)!=local||mem::Resolve(h)!=actor)return false;
+        if(!player)return !enemy_animation::host.load()&&h!=mem::Seat(1)&&enemy_animation::StillMapped(map,h.slot);
+        Id live{};
+        return native_join::shared.actorAllowed.load()&&lease==animation::publishedBinding.load()&&
+               lease->local==physical&&h==mem::Seat(1)&&mem::Read(actor+0xc0,live)&&live==id&&mem::Resolve(h)==actor;
+    };
+    const auto read=[&](frame::Sample& sample){
+        tw_player_root_commit::Frame check{};
+        alignas(16) native_join::Body world{};
+        if(!current()||!mem::Read(actor+0x100,sample.frame)||
+           !enemy_animation::RootParentReadable(actor,mem::game+0x8f0b080)||!current()||
+           !animation::ReadNativeBody(actor,world)||!current()||!mem::Read(actor+0x100,check)||
+           std::memcmp(&sample.frame,&check,sizeof check))return false;
+        sample.world=world;return true;
+    };
+    const auto restore=[&](const frame::Sample& seen,const frame::Sample& good){
+        alignas(16) auto prior=good.frame;
+        alignas(16) auto world=good.world;
+        world.v[3]=1.f;
+        // Reuse the native frame only while its attachment still identifies the same parent.
+        // If the live parent now composes an invalid world, use the saved absolute pose.
+        const bool sameAttachment=prior.parent.handle==seen.frame.parent.handle&&
+            !std::memcmp(prior.parent.names,seen.frame.parent.names,sizeof prior.parent.names);
+        alignas(16) native_join::Body evaluated{};
+        const bool raw=sameAttachment&&frame::SafeRaw(good)&&current()&&animation::ReadBoundBody(&prior,evaluated)&&frame::FiniteWorld(evaluated);
+        tw_player_root_commit::Frame check{};
+        if(!current()||!mem::Read(actor+0x100,check)||std::memcmp(&check,&seen.frame,sizeof check)||!current())return false;
+        if(raw)stockTransform[0](actor,&prior);
+        else stockTransform[1](actor,&world);
+        return true;
+    };
+    const frame::Life key{scope,id,h.slot,h.generation};
+    frame::Record(frame::Before(jobFrames[index],key,current,read,restore),player,key,type,actor);
+}
 inline std::uint64_t __fastcall AroundJob(unsigned type,void* data,bool flag){
     const auto error=GetLastError();
     freeze::RenderJob();
     const auto admitted=tw_player_root_owner::passActor.load(std::memory_order_acquire);
-    if(!admitted)return enemy_animation::original(type,data,flag);
     const auto h=Job(data);
+    if(!admitted){
+        GuardJobFrame(type,h);SetLastError(error);return enemy_animation::original(type,data,flag);
+    }
     animation::copy_evaluation::JobContext job(type,flag,h);
     animation::copy_evaluation::Entry entry{};
     if((type==8||type==0x10||type==0x20)&&h==mem::Seat(1)&&mem::Resolve(h)==admitted)
         entry=animation::copy_evaluation::Begin(admitted);
+    GuardJobFrame(type,Job(data));
     SetLastError(error);const auto result=enemy_animation::original(type,data,flag);const auto after=GetLastError();
     animation::copy_evaluation::End(entry.actor?entry:job.writtenCopy,type);
     SetLastError(after);return result;
