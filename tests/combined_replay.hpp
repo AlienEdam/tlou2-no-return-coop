@@ -138,6 +138,43 @@ void ReplayHistory(World& w,nr_pose_snap::Node& node,Job& job,Replay replay,Spar
             tape.input>>event;
             ar::ClearHistory(slot,false);
             node.key[0]={};node.key[1]={};node.locomotion={};node.gap={};
+        }else if(op=='S'){
+            // Reconstruct the last drawn clip and the selected lower command.
+            // The tape supplies capture and receive age independently of frame time.
+            Id previous{},lower{},target{},age{};int skew{};
+            tape.input>>event>>renderFrame>>previous>>lower>>target>>age>>skew;
+            ar::ClearHistory(slot,false);
+            node.key[0]={};node.key[1]={};node.locomotion={};node.gap={};
+            const auto prime=[&](Id matched,Id wall){
+                requested=matched;
+                const auto offset=static_cast<std::int64_t>(wall)-static_cast<std::int64_t>(ar::NowUs());
+                nr_enemy::segmented::RootClock clock{1,static_cast<std::int64_t>(matched),offset,7,OrdinaryTime};
+                ar::Permit(slot,Address(w.actor.actor),offset,false,Count(),0,clock,w.epoch);
+                job.cursor=0;lastHold={};observed=sourceObserved=0;
+                return replay()!=0;
+            };
+            StoreClip(w,false,1,previous,2.f,Sid);
+            Require(prime(previous,previous)&&observed==previous,"seed last displayed endpoint");
+            ar::Invalidate(queue.e[(queue.next-1)%queue.e.size()]);
+            StoreClip(w,false,2,lower,2.125f,Sid);
+            auto& entry=queue.e[(queue.next-1)%queue.e.size()];
+            entry.receivedUs=ar::NowUs()-age;
+            ++renderFrame;
+            const bool ok=prime(target,lower+skew);
+            const auto selectedClock=observed;
+            const auto selectedReason=lastHold.reason;
+            if(ok&&observed>previous&&observed<lower){
+                // Inspect the submitted slot-zero clip phase before the next bracket consumes the endpoint.
+                const auto* words=reinterpret_cast<const unsigned*>(job.buffer);
+                const float expected=2.f+0.125f*float(observed-previous)/float(lower-previous);
+                Require(job.cursor>=10&&std::abs(ar::F(words[7])-expected)<0.00001f,
+                        "the submitted phase agrees with the intermediate clock");
+                ++renderFrame;
+                Require(prime(target,lower+skew)&&observed==selectedClock,"a repeated stale draw holds its actual phase");
+                ++renderFrame;
+                Require(prime(lower,lower)&&observed==lower,"the returning ordinary job consumes the signed endpoint");
+            }
+            tape.output<<event<<' '<<ok<<' '<<selectedClock<<' '<<unsigned(selectedReason)<<'\n';
         }else if(op=='P'){
             unsigned seq{};Id time{};tape.input>>seq>>time;
             StoreClip(w,false,seq,time,float(time%500000)/25000.f,Sid);

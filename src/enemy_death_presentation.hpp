@@ -82,16 +82,18 @@ public:
         return epoch&&slots_.at(i).deadEpoch.load(std::memory_order_acquire)==epoch;
     }
     // Before lists are written, sample the local body's stock life predicate. An old epoch can never act on a new occupant.
-    template<class Read> bool UseNative(unsigned i,std::uintptr_t actor,Id epoch,Id now,Read read){
+    template<class Read> bool UseNative(unsigned i,std::uintptr_t actor,Id epoch,Id now,Read read,bool verifiedMove=false){
         if(!epoch||i>=slots_.size())return false;
         auto& s=slots_[i];if(!s.published.load(std::memory_order_acquire))return false;
         Identity key;
         {std::unique_lock lock(s.lock,std::try_to_lock);if(!lock)return true;
          if(!s.epoch)return false;
-         if(s.epoch!=epoch||s.key.actor!=actor)return true;
+         if(s.epoch!=epoch||(s.key.actor!=actor&&(!verifiedMove||s.waiting)))return true;
          if(s.dead)return true;
          key=s.key;}
-        const auto life=read(key);
+        auto current=key;
+        current.actor=actor;
+        const auto life=read(current);
         if(life==Life::Unknown)return true;
         if(life==Life::Alive)return s.published.load(std::memory_order_acquire)!=epoch||Dead(i,epoch);
         std::unique_lock lock(s.lock,std::try_to_lock);

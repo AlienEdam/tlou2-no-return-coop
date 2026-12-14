@@ -29,6 +29,23 @@ using Roster=death::Roster<cmd::Actor,4>;
 inline void Units(){
     cmd::Actor a{{5,Spawner,0},123,78,90,6,false,false,81,{Host,Guest,Run,1,2}};
     nr_enemy::View v{};v.key={Run,1,2,Spawner,78,0};v.paired=v.alive=v.peerKilled=true;v.peerId=81;
+    {
+        death::Frames frames;
+        const auto key=death::OnGuest(a);
+        const auto moved=key.actor+16;
+        const auto alive=[&](const auto& observed){
+            Check(observed.actor==moved&&observed.guestId==key.guestId,"life check reads the moved guest");
+            return death::Life::Alive;
+        };
+        frames.Bind(0,key,1,false,10);
+        Check(frames.UseNative(0,moved,1,11,alive)&&!frames.UseNative(0,moved,1,11,alive,true),
+              "only a verified ordinary move may carry the death check");
+        frames.Bind(0,key,1,true,12);
+        Check(frames.UseNative(0,moved,1,12,alive,true),"pending host death preserves stock on the moved body");
+        frames.Bind(0,key,2,false,13);
+        Check(frames.UseNative(0,moved,2,14,[](const auto&){return death::Life::Dead;},true)&&frames.Dead(0,2),
+              "local death on the live occupant retires the original binding");
+    }
     const auto exercise=[&](auto alter,Id drawing,bool owned=false,bool replacement=false){
         Roster roster;Jobs jobs{};unsigned n=1;jobs[0]=a;jobs[0].ownedHere=owned;
         auto view=v;auto lookup=[&](const auto&){return view;};auto draw=[&](const auto&,const auto&){return drawing;};

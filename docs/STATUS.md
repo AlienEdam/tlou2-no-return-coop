@@ -1,5 +1,7 @@
 # Status
 
+The r489 LAN archive contains 54 intervals when at least one measured stalker joint drew high on the guest while the same host joint stayed low. Most affected draws had no same-frame animation decision and followed a move of the guest body. An ordinary guest job can now follow its verified handle before the next roster update. When the matched body clock can use a fresh compatible animation during a stale hold, the guest blends from its last submitted command and reserves the new endpoint for the next bracket. Exact clip operands and the visible result on two PCs remain open.
+
 The r478 VPN recording shows repeated enemy pose clocks during uneven packet delivery. Ordinary infected root playback can retain up to 150 ms of authenticated samples when a severe transit spike is followed by another late packet. When stable ordinary infected motion runs out of samples, the root and animation target ease to a stop over 100 ms. Returning samples absorb the positional error over a 100 ms time constant. Two-PC appearance and the added delay await play.
 
 During a revive, hostiles can select the standing player from existing opponent awareness after the old attack releases. Paired guest enemies use the host sight record. The selector and the return to ordinary targeting on revive are covered offline. Movement during a two-PC revive still needs a gameplay check.

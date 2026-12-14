@@ -36,7 +36,7 @@ void Begin(bool isHost,std::uint64_t enemy){
     SetRig(LocalSkin,LocalSkin,false);
     cmd::SetActors(std::span(&mapped,1),isHost,mapped.key.scope,Count());cmd::Refresh(mapped.key.scope,Count());
 }
-bool JobDrewHost(bool changeDuringLookup=false,bool woundOpportunity=false,std::uintptr_t jobSkeleton=0){
+bool JobDrewHost(bool changeDuringLookup=false,bool woundOpportunity=false,std::uintptr_t jobSkeleton=0,std::uintptr_t jobControl=0){
     std::array<std::uint32_t,128> words{};Job job{Address(words),static_cast<unsigned>(words.size())};const auto before=stockCalls;
     auto skel=jobSkeleton?jobSkeleton:Address(actor.skel);
     auto lookup=[&](std::uint32_t id,std::uint64_t clip){
@@ -45,7 +45,7 @@ bool JobDrewHost(bool changeDuringLookup=false,bool woundOpportunity=false,std::
         return id==clipSkeleton&&clip==99?Address(actor.clip):std::uintptr_t{};
     };
     bool fromPeer{};
-    const auto result=nr_census::BuildJob(Address(actor.control),Address(skel),Address(job),lookup,woundOpportunity,&fromPeer);
+    const auto result=nr_census::BuildJob(jobControl?jobControl:Address(actor.control),Address(skel),Address(job),lookup,woundOpportunity,&fromPeer);
     Require(result&&job.cursor==10,"game job must finish once with a usable list");
     std::uintptr_t actual{};std::memcpy(&actual,words.data()+4,sizeof(actual));
     Require(actual==Address(actor.clip),"game received the clip from this process");

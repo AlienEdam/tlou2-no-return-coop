@@ -482,6 +482,12 @@ inline void NoteRigRefused(unsigned slot,const human::Rig& sent,const human::Rig
 }
 // ---------------------------------------------------------------- P2: CreateAnimCmds for a mapped copy (animation job)
 struct Meta {std::uint32_t gen{},n{};std::int64_t t{};};
+// The job can follow a verified relocation without changing the worker's lease.
+inline constexpr std::uintptr_t ReceiverControlOffset=0x1b8;
+struct ReceiverMove {
+    std::uintptr_t body{},control{};
+    std::uint64_t binding{};
+};
 inline bool CopyEntry(const RxEntry& e,const Meta& m,std::uint32_t* to){
     std::memcpy(to,e.d.data(),m.n*4ull);std::atomic_thread_fence(std::memory_order_acquire);return e.gen.load(std::memory_order_acquire)==m.gen;
 }
@@ -492,19 +498,32 @@ inline void Note(unsigned slot,bool replaying){const bool was=active[slot].excha
 template<class Lookup=decltype(&LookupExact)>
 inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t list,std::uint64_t nowMs,std::uint64_t epoch=0,
     std::uint32_t nativeStart=UINT32_MAX,Lookup lookup=&LookupExact,bool replaceNative=false,nr_infected_pose::Issue* issue=nullptr,
-    standalone::human_clip::StockTables stockTables={}){
+    standalone::human_clip::StockTables stockTables={},ReceiverMove move={}){
     if(slot>=Slots||!on.load(std::memory_order_relaxed))return 0;
     namespace pf=nr_player_frames; // r61 recorder: every pf:: call is a no-op unless PlayerHook set pf::draw for this call
     auto& p=permission[slot];const auto until=p.until.load(std::memory_order_acquire);
     const bool player=slot==RemotePlayerSlot,enemy=slot<OwnerPlayerSlot;
-    const auto copyAddress=p.actor.load(std::memory_order_acquire);
+    const auto registered=p.actor.load(std::memory_order_acquire);
+    const auto copyAddress=move.body?move.body:registered;
     const auto binding=p.binding.load(std::memory_order_acquire);
-    const bool twin=enemy&&copyAddress&&ordinaryTwinActors[slot].load(std::memory_order_acquire)==copyAddress;
+    const bool twin=enemy&&registered&&ordinaryTwinActors[slot].load(std::memory_order_acquire)==registered;
     auto& receiver=twinReceivers[slot];
     const bool guardedTwin=twin&&!epoch&&binding&&receiver.binding.load()==binding;
     namespace ob=standalone::ordinary_binding;
     const auto ticket=guardedTwin?receiver.Admission():ob::Ticket{};
     const auto admission=ticket.Read();
+    const auto moveCurrent=[&]{
+        if(!move.body)return true;
+        std::uintptr_t control{},look{};
+        return guardedTwin&&binding==move.binding&&captureBindings[slot].load()==binding&&
+            ordinaryTwinActors[slot].load()==registered&&p.actor.load()==registered&&p.binding.load()==binding&&
+            receiver.input.load()==RigInput::Ready&&receiver.Live(copyAddress,binding)&&
+            ReadQ(copyAddress+0x180,look)&&look==receiver.look.load()&&
+            ReadQ(copyAddress+ReceiverControlOffset,control)&&control==move.control&&
+            HierarchyOf(copyAddress)==p.hierarchy.load()&&
+            (!ticket.gate||(ticket.Read()==admission&&ob::Gate::State(admission)==ob::Mode::Ready));
+    };
+    if(!moveCurrent())return 0;
     const bool pinned=admission&&ob::Gate::State(admission)!=ob::Mode::Ready;
     if((ticket.gate&&!admission)||(guardedTwin&&(!receiver.Live(copyAddress,binding)||receiver.input.load()==RigInput::Different))){
         Note(slot,false);return 0;
@@ -543,7 +562,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         if(TryAcquireSRWLockShared(&p.clockLock)){
             rootClock=p.rootClock;
             const bool current=p.hierarchy.load(std::memory_order_relaxed)==hier&&p.epoch.load(std::memory_order_relaxed)==epoch
-                &&p.actor.load(std::memory_order_relaxed)==copyAddress&&p.binding.load(std::memory_order_relaxed)==binding
+                &&p.actor.load(std::memory_order_relaxed)==registered&&p.binding.load(std::memory_order_relaxed)==binding
                 &&p.until.load(std::memory_order_acquire)>=nowMs;
             ReleaseSRWLockShared(&p.clockLock);
             if(!current){Note(slot,false);pf::Path(pf::EnemyNotCurrent);return 0;}
@@ -878,7 +897,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         if(humanEpochs[slot].load(std::memory_order_acquire)!=epoch||p.epoch.load(std::memory_order_relaxed)!=epoch
             ||(!hold&&p.until.load(std::memory_order_acquire)<nowMs)
             ||(hold?streamRevision[slot].load(std::memory_order_acquire)!=stream:poseRevision[slot].load(std::memory_order_acquire)!=revision)
-            ||p.actor.load()!=copyAddress||p.binding.load()!=binding||p.hierarchy.load()!=hier){revoked=true;return 0;}
+            ||p.actor.load()!=registered||p.binding.load()!=binding||p.hierarchy.load()!=hier){revoked=true;return 0;}
         std::uintptr_t buffer{};std::uint32_t cursor{};
         if(!ReadQ(list,buffer)||!ReadD(list+12,cursor)){++counters.writeFailed;return 0;}
         if(replaceNative){
@@ -958,6 +977,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             unsigned capacity{};
             if(!ReadD(list+8,capacity)||cursor>capacity||o>capacity-cursor)return 0;
         }
+        if(!moveCurrent()){revoked=true;return 0;}
         if(cursor>UINT32_MAX-o||!WriteBytes(buffer+4ull*cursor,words,o*4ull)){++counters.writeFailed;return 0;}
         const std::uint32_t next=cursor+o;const std::uint64_t zero8=0;const std::uint32_t zero4=0;
         if(!WriteBytes(list+12,&next,4)||!WriteBytes(list+16,&zero8,8)||!WriteBytes(list+24,&zero4,4)){++counters.writeFailed;return 0;}
@@ -1282,7 +1302,40 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         else{bracket(BracketPath::EarlierShape,0.f);const bool keepEarlier=!player||r.e[before].action!=r.e[after].action;
             chosen=keepEarlier||t<0.5f?before:after;const auto& pick=m[chosen];displayTime=pick.t;std::memcpy(out,chosen==before?a:b,pick.n*4ull);n=pick.n;++counters.shapeSwitch;pf::Path(pf::ShapeSwitch);}
     }else if(before>=0){
-        if(ageTime-m[before].t>HoldUs){++counters.stale;pf::Path(pf::StaleHoldUs);return fail(HoldReason::Stale);}
+        if(ageTime-m[before].t>HoldUs){
+            // A fresh lower list can arrive after the wall clock has outrun the body clock.
+            // Blend once from the actual last portable pose. Leave the endpoint for the next
+            // bracket so an earlier-shape fallback can draw it without repeating this pose.
+            const auto& entry=r.e[before];
+            const auto received=entry.receivedUs;
+            std::int64_t lastTime{};
+            if(delayedInfected&&received&&nowUs>=received&&nowUs-received<=250000&&
+               T>=m[before].t&&T-m[before].t<=HoldUs&&CopyEntry(entry,m[before],b)&&
+               !cached.busy.exchange(true,std::memory_order_acquire)){
+                if(cached.Matches(copyAddress,skel,hier,binding,stream)&&!cached.blend.older.sequence&&
+                   cached.clock.timeline==rootClock.timeline&&cached.rootTime>0&&
+                   cached.pick[0]!=entry.sequence&&cached.pick[1]==entry.action&&
+                   SameShape(cached.d.data(),cached.n,b,m[before].n)){
+                    lastTime=cached.rootTime;
+                    std::memcpy(a,cached.d.data(),cached.n*sizeof(*a));
+                }
+                cached.busy.store(false,std::memory_order_release);
+            }
+            const auto span=m[before].t-lastTime;
+            if(lastTime&&span>=2&&span<=nr_pose_snap::MaxSpanUs){
+                // At most one 60 Hz interval and strictly inside the signed interval.
+                const auto step=(std::min<std::int64_t>)(span/2,16667);
+                Lerp(a,b,m[before].n,static_cast<float>(step)/static_cast<float>(span),out);
+                const auto bytes=m[before].n*sizeof(*out);
+                if(std::memcmp(out,a,bytes)&&std::memcmp(out,b,bytes)){
+                    displayTime=lastTime+step;
+                    const Pick pick{entry.sequence,entry.action,r.spawner,true};
+                    const auto drawn=commit(out,m[before].n,pick,false);
+                    return drawn?drawn:fail(HoldReason::Commit);
+                }
+            }
+            ++counters.stale;pf::Path(pf::StaleHoldUs);return fail(HoldReason::Stale);
+        }
         if(!CopyEntry(r.e[before],m[before],b)){++counters.torn;pf::Path(pf::Torn);return fail(HoldReason::Torn);}n=m[before].n;
         if(!matchedTime&&!(replaceNative&&(player||enemyHold))&&older>=0&&CopyEntry(r.e[older],m[older],a)){
             const auto span=m[before].t-m[older].t,late=(rootClock.first?T:ageTime)-m[before].t;

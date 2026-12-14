@@ -22,7 +22,7 @@
 
 namespace nr_census {
 inline constexpr std::uintptr_t CreateAnimCmdsRva=0x14427a0;inline constexpr std::uint64_t CreateAnimCmdsFnv40=0xa91b066e89c22c92ULL;
-inline constexpr std::uintptr_t AnimControlOffset=0x1b8; // actor -> AnimControl (Twelve Weeks GO_ANIMCONTROL; probe::Container)
+inline constexpr std::uintptr_t AnimControlOffset=nr_replay::ReceiverControlOffset; // actor -> AnimControl (Twelve Weeks GO_ANIMCONTROL; probe::Container)
 inline constexpr unsigned Slots=34,RingSize=128,MaxPlugins=64,MaxUnknown=16,ClipTable=8192; // ring: 2 samples/s x 32 enemies, drained ~1/s
 inline constexpr std::uint64_t SampleMs=500,SlotFreshMs=1000,FileCap=32ULL*1024*1024;
 // r52: enemies keep slots 0-31; 32 = this PC's player (role 1, publish), 33 = the other player's character (role 0, replay).
@@ -116,6 +116,23 @@ inline int MovedPublisher(std::uintptr_t ac,std::uint64_t now){
         if(at&&now>=at&&now-at<=SlotFreshMs&&PublisherBody(i,ac,token))return static_cast<int>(i);
     }
     return -1;
+}
+inline nr_replay::ReceiverMove MovedReceiver(unsigned slot,std::uintptr_t ac,std::uint64_t now){
+    const auto& permit=nr_replay::permission[slot];
+    const auto binding=permit.binding.load(std::memory_order_acquire);
+    if(!binding||slots[slot].role.load()!=0||slots[slot].human.load()||permit.until.load()<now)return {};
+    const auto& receiver=nr_replay::twinReceivers[slot];
+    const auto handle=receiver.handle.load();
+    const auto registered=permit.actor.load();
+    std::uintptr_t body{},control{};
+    if(!registered||nr_replay::ordinaryTwinActors[slot].load()!=registered||receiver.binding.load()!=binding||
+       !handle||!ReadPtr(handle+8,body)||!body||body==registered||!ReadPtr(body+AnimControlOffset,control)||control!=ac)return {};
+    const auto ticket=receiver.Admission();
+    if((ticket.gate&&::standalone::ordinary_binding::Gate::State(ticket.Read())!=::standalone::ordinary_binding::Mode::Ready)||
+       receiver.input.load()!=nr_replay::RigInput::Ready||!receiver.Live(body,binding)||
+       LivePublisher(handle,receiver.id,receiver.look,receiver.generation,ac)!=body||
+       nr_replay::HierarchyOf(body)!=permit.hierarchy.load()||nr_replay::captureBindings[slot].load()!=binding)return {};
+    return {body,ac,binding};
 }
 inline int Match(std::uintptr_t ac,std::uint64_t now){
     for(unsigned i=0;i<Slots;++i)if(slots[i].ac.load(std::memory_order_acquire)==ac){
@@ -340,7 +357,7 @@ using StandalonePlayerCreate=std::uintptr_t(__fastcall*)(bool,std::uintptr_t,std
 inline std::atomic<StandalonePlayerCreate> standalonePlayerCreate{};
 using VictimCreate=std::uintptr_t(*)(std::uintptr_t,std::uintptr_t,std::uintptr_t);
 inline std::atomic<VictimCreate> finisherVictimCreate{};
-enum class EnemyJob {Before,Replayed,Native};
+enum class EnemyJob {Before,Replayed,Native,BeforeMoved,NativeFallback};
 using StandaloneEnemyFrame=bool(*)(unsigned,std::uintptr_t,std::uint64_t,std::uint64_t,EnemyJob);
 inline std::atomic<StandaloneEnemyFrame> standaloneEnemyFrame{};
 using StandaloneFrameRole=int(__fastcall*)(std::uintptr_t,std::uintptr_t&);
@@ -395,6 +412,15 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
     ++calls;const auto now=GetTickCount64();int slot=Match(ac,now);
     if(slot<0)slot=FollowMovedPlayer(ac,now); // a player that the engine just moved in memory
     if(slot<0)slot=MovedPublisher(ac,now);
+    nr_replay::ReceiverMove move{};
+    if(slot<0){
+        for(unsigned i=0;i<PlayerSlotFirst;++i){
+            move=MovedReceiver(i,ac,now);
+            if(move.body){slot=static_cast<int>(i);break;}
+        }
+    }else if(static_cast<unsigned>(slot)<PlayerSlotFirst){
+        move=MovedReceiver(static_cast<unsigned>(slot),ac,now);
+    }
     if(slot<0)return PlayerOrNative(ac,ctx,list);
     const auto index=static_cast<unsigned>(slot);auto& ref=slots[index];const auto epoch=ref.epoch.load(std::memory_order_acquire);
     if(index>=PlayerSlotFirst)return PlayerHook(index,ac,ctx,list,now,epoch); // r52 the two players
@@ -403,28 +429,31 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
     const auto token=nr_replay::currentCapture.binding;
     const bool signedPublisher=publishers[index].epoch.load()!=0;
     const auto publisher=signedPublisher?PublisherBody(index,ac,token):0;
-    if(signedPublisher?!publisher:!HumanJobCurrent(index,ac,epoch))return PlayerOrNative(ac,ctx,list);
+    if(move.body&&(epoch||signedPublisher||token!=move.binding))return PlayerOrNative(ac,ctx,list);
+    if(!move.body&&(signedPublisher?!publisher:!HumanJobCurrent(index,ac,epoch)))return PlayerOrNative(ac,ctx,list);
     std::uint32_t cursorIn{};const bool haveIn=ReadU32(list+12,cursorIn);
-    StandaloneEnemyFrame deathFrame{};std::uint64_t deathBinding{};std::uintptr_t deathActor{};
+    StandaloneEnemyFrame deathFrame{};std::uint64_t deathBinding{};std::uintptr_t deathActor{};bool fallback{};
     if(haveIn&&ref.role.load()==0&&nr_replay::on.load()&&(!epoch||nr_replay::humans.load())){
         const auto error=GetLastError();
         nr_player_frames::DrawScope frame(nr_player_frames::EnemiesOn()); // r67: one record per animation job of an enemy copy
         frame.AsEnemy(index,epoch!=0,ref.spawner.load(std::memory_order_relaxed));
-        const auto copy=nr_replay::permission[index].actor.load(std::memory_order_acquire);
+        const auto registered=nr_replay::permission[index].actor.load(std::memory_order_acquire);
+        const auto copy=move.body?move.body:registered;
         std::uintptr_t control{};std::uint32_t flags{};
         const bool current=copy&&ReadU32(copy+0xc,flags)&&!(flags&1)&&ReadPtr(copy+AnimControlOffset,control)&&control==ac;
         deathFrame=standaloneEnemyFrame.load(std::memory_order_acquire);
         deathBinding=nr_replay::permission[index].binding.load(std::memory_order_acquire);deathActor=copy;
-        const bool localDeath=current&&deathFrame&&deathFrame(index,copy,deathBinding,now,EnemyJob::Before);
+        const bool localDeath=current&&deathFrame&&deathFrame(index,copy,deathBinding,now,move.body?EnemyJob::BeforeMoved:EnemyJob::Before);
         const auto stream=nr_replay::streamRevision[index].load(std::memory_order_acquire);
         nr_infected_pose::Issue issue{};
-        const bool ordinaryWound=preferNative&&!epoch&&copy&&nr_replay::ordinaryTwinActors[index].load(std::memory_order_acquire)==copy;
-        frame.Attach();const auto replayed=current&&!localDeath&&!ordinaryWound?nr_replay::TryReplay(index,ctx,list,now,epoch,cursorIn,lookup,true,&issue):0;frame.Detach();
-        if(current&&!epoch&&nr_replay::ordinaryTwinActors[index].load(std::memory_order_acquire)==copy&&
+        const bool ordinaryWound=preferNative&&!epoch&&registered&&nr_replay::ordinaryTwinActors[index].load(std::memory_order_acquire)==registered;
+        frame.Attach();const auto replayed=current&&!localDeath&&!ordinaryWound?nr_replay::TryReplay(index,ctx,list,now,epoch,cursorIn,lookup,true,&issue,{},move):0;frame.Detach();
+        if(current&&!epoch&&nr_replay::ordinaryTwinActors[index].load(std::memory_order_acquire)==registered&&
            nr_replay::streamRevision[index].load(std::memory_order_acquire)==stream)
             nr_infected_pose::Observe(index,{copy,deathBinding,now,issue,false,stream});
         if(replayed&&deathFrame)deathFrame(index,copy,deathBinding,now,EnemyJob::Replayed);
-        if(!localDeath)deathFrame=nullptr;
+        fallback=!localDeath;
+        if(fallback&&(!current||epoch||!registered||nr_replay::ordinaryTwinActors[index].load()!=registered))deathFrame=nullptr;
         frame.Result(replayed!=0);
         if(current&&!replayed&&(!epoch||nr_replay::ordinaryTwinActors[index].load(std::memory_order_acquire)==copy)){
             auto& p=nr_replay::permission[index];
@@ -436,7 +465,7 @@ template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uint
     }
     const auto answer=original(ac,ctx,list);const auto error=GetLastError();
     if(auto* t=::standalone::human_layers::tracing.Get();t&&t->samples.count)t->stockReturn=answer;
-    if(answer&&deathFrame)deathFrame(index,deathActor,deathBinding,now,EnemyJob::Native);
+    if(answer&&deathFrame)deathFrame(index,deathActor,deathBinding,now,fallback?EnemyJob::NativeFallback:EnemyJob::Native);
     if(signedPublisher?PublisherBody(index,ac,token)==publisher:HumanJobCurrent(index,ac,epoch)){
         bool published=false;
         if(haveIn){++matched;published=Observe(index,list,cursorIn,now,ctx,epoch,publisher);}

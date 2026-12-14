@@ -4,16 +4,17 @@
 #include "../src/ordinary_transition.hpp"
 #include <fstream>
 namespace body_archive {
-void Playback(const char* input,const char* output){
+void Playback(const char* input,const char* output,bool moves){
     namespace evidence=standalone::infected_render;
     namespace transition=standalone::ordinary_transition;
-    struct Stamp {unsigned sequence{},capture{};Id archived{};};
+    struct Stamp {unsigned sequence{},capture{};Id archived{};unsigned frame{},mode{};};
     std::array<std::vector<Stamp>,std::size(Lives)> tape;
     std::ofstream report;
     if(input){
         std::ifstream source(input);unsigned life{};Stamp mark{};
         while(source>>life>>mark.sequence>>mark.capture>>mark.archived){
             Require(life&&life<=tape.size()&&mark.sequence&&mark.archived,"read genuine archived command receipt");
+            if(moves)Require(bool(source>>mark.frame>>mark.mode)&&mark.mode<=3,"read relocated draw disposition");
             tape[life-1].push_back(mark);
         }
         Require(source.eof(),"complete archived receipt tape");report.open(output);Require(report.good(),"open native readback file");
@@ -28,9 +29,10 @@ void Playback(const char* input,const char* output){
     for(const auto& life:Lives){
         // Capture a complete list through the production source publisher. Archived
         // receipts retain sequence/clock/hash; the archive has no packet byte tape.
+        ++index;
         Set(actor.actor,0x1c0,Address(actor.instance));
         Begin(true,58866);
-        mapped.key={0x735300000ULL+Id(++index)*2,life.spawner,static_cast<std::uint16_t>(life.ordinal)};
+        mapped.key={0x735300000ULL+Id(index)*2,life.spawner,static_cast<std::uint16_t>(life.ordinal)};
         mapped.id=life.host;mapped.peerId=life.guest;mapped.room={life.hostBoot,life.guestBoot,life.run,life.encounter,1};
         Set(actor.actor,0xc0,mapped.id);
         SetRig(life.hostRig,life.hostRig,false);Set(actor.skel,0x48,2u);
@@ -39,7 +41,7 @@ void Playback(const char* input,const char* output){
         Require(!JobDrewHost()&&cmd::Take(0,mapped.key.scope,nr_replay::NowUs(),packet),"source command capture");
         const auto hash=cmd::Fingerprint(packet.payload);
         auto& stamps=tape[index-1];
-        if(stamps.empty())stamps.push_back(life.sequence?Stamp{life.sequence,life.capture,life.sourceFingerprint}:Stamp{packet.sequence,packet.captureUs,0});
+        if(!moves&&stamps.empty())stamps.push_back(life.sequence?Stamp{life.sequence,life.capture,life.sourceFingerprint}:Stamp{packet.sequence,packet.captureUs,0});
         cmd::SetActors({},true,mapped.key.scope,Count());cmd::Refresh(mapped.key.scope,Count());
         Begin(false,58866);
         mapped.key={0x735300001ULL+Id(index)*2,life.spawner,static_cast<std::uint16_t>(life.ordinal)};
@@ -80,6 +82,24 @@ void Playback(const char* input,const char* output){
                 observed.stored.sequence==stamp.sequence&&observed.stored.capture==stamp.capture&&observed.stored.hash==hash&&
                 observed.drawn.sequence==stamp.sequence&&observed.drawn.capture==stamp.capture&&observed.drawn.hash==hash,
                 "physical job, store and draw retain the source bytes and the unwrapped archive clock");
+            if(moves){
+                // Replay a known clip through the native job using the recorded endpoint.
+                // The tape varies the handle occupant before the next roster publication.
+                auto nextBody=actor.actor;
+                alignas(16) std::array<std::byte,32> nextControl{};
+                const auto old=mapped.actor;
+                const auto control=stamp.mode==1?Address(nextControl):Address(actor.control);
+                if(stamp.mode==1||stamp.mode==2){
+                    Set(nextBody,0x1b8,control);
+                    handle[1]=Address(nextBody);
+                }
+                ++frame;
+                const bool peer=JobDrewHost(false,stamp.mode==3,resource,control);
+                const auto job=evidence::journal.Read({mapped.key.scope,life.spawner,life.ordinal},frame,mapped.id,mapped.peerId,mapped.generation);
+                report<<stamp.frame<<' '<<stamp.mode<<' '<<peer<<' '<<job.hostJobs<<' '<<job.stockJobs<<' '<<job.drawn.sequence<<'\n';
+                handle[1]=old;
+                continue;
+            }
             if(!input && index==1){
                 const auto previous=mapped.actor;
                 const auto epoch=nr_replay::captureBindings[0].load();
@@ -87,6 +107,19 @@ void Playback(const char* input,const char* output){
                 Set(relocated,0x180,mapped.look);Set(relocated,0xc0,mapped.id);
                 Set(relocated,0x94,mapped.generation);
                 mapped.actor=Address(relocated);handle[1]=mapped.actor;
+                ++frame;
+                Require(JobDrewHost(false,false,resource),"same control follows the living occupant before a roster poll");
+                alignas(16) std::array<std::byte,32> control{};
+                Set(relocated,0x1b8,Address(control));
+                Require(JobDrewHost(false,false,resource,Address(control)),"first job on a relocated control draws the stored clip");
+                Require(!JobDrewHost(false,true,resource,Address(control)),"native wound at a relocated control keeps its job");
+                Set(relocated,0x94,mapped.generation+1);
+                Require(!JobDrewHost(false,false,resource,Address(control)),"reused handle cannot replay the previous life");
+                Set(relocated,0x94,mapped.generation);
+                gate.Publish(true);
+                Require(!JobDrewHost(false,false,resource,Address(control)),"unresolved admission keeps its native job");
+                gate.Open(1);
+                Set(relocated,0x1b8,Address(actor.control));
                 publish();++frame;
                 Require(nr_replay::captureBindings[0].load()==epoch &&
                         nr_replay::permission[0].actor.load()==mapped.actor &&

@@ -423,14 +423,17 @@ void EnableDeathPresentation(std::uintptr_t base,bool ordinary){
         }
     });
     nr_census::StandaloneEnemyFrame hook=[](unsigned i,std::uintptr_t actor,std::uint64_t epoch,std::uint64_t now,nr_census::EnemyJob event){
-        if(event==nr_census::EnemyJob::Before)return deathFrames.UseNative(i,actor,epoch,now,
-            [](const enemy_death::Identity& identity){return enemy_death::retail::Read(lifeBase,identity);});
-        if(event==nr_census::EnemyJob::Native&&visible[i].epoch.load()==epoch&&visible[i].ordinaryVictim){
+        using enum nr_census::EnemyJob;
+        if(event==Before||event==BeforeMoved)return deathFrames.UseNative(i,actor,epoch,now,
+            [](const enemy_death::Identity& identity){return enemy_death::retail::Read(lifeBase,identity);},event==BeforeMoved);
+        const bool observedStock=event==Native||(event==NativeFallback&&nr_replay::twinReceivers[i].Live(actor,epoch));
+        if(observedStock&&visible[i].epoch.load()==epoch&&visible[i].ordinaryVictim){
             const auto& v=visible[i];const auto frame=ordinary_transition::Frame();
             infected_render::journal.Job({v.scope,v.spawner,v.occurrence},frame,v.id,v.peer,v.generation,0,0,false);
             ordinary_transition::journal.Job(v.scope,actor,v.id,v.generation,frame,epoch,0,0,"stock job");
         }
-        deathFrames.Result(i,actor,epoch,now,event==nr_census::EnemyJob::Native);return false;
+        if(event!=NativeFallback)deathFrames.Result(i,actor,epoch,now,event==Native);
+        return false;
     };
     nr_census::standaloneEnemyFrame.store(ordinary?hook:nullptr,std::memory_order_release);
 }

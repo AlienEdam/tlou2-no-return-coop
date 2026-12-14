@@ -74,5 +74,5 @@ inline constexpr Life Lives[]{
 enum class Control { Normal, Withheld, Reordered, Duplicate, ChangedScope, Recycled, MissingAsset };
 struct Result {Id look{};unsigned skeleton{}, previews{}, finals{};bool matched{};};
 Result Construct(const Life&,Control,void* actor,standalone::wave_spawns::Ledger* ledger=nullptr);
-void Playback(const char* input=nullptr,const char* output=nullptr);
+void Playback(const char* input=nullptr,const char* output=nullptr,bool moves=false);
 }
