@@ -1196,7 +1196,13 @@ static void CombinedReplay(const std::filesystem::path& ini){
     std::cout<<"finisher switches "<<fp::stageFirst.load()<<' '<<fp::ownsDeath.load()<<' '<<fp::noEmptyPose.load()<<'\n';
     std::cout<<"combined INI "<<(matched?"matched":"newest")<<' '<<(stock?"stock":"strict")<<'\n';
 }
+#include "physical_participant_fixture.hpp"
 int main(int argc,char** argv){
+    if(argc==1){
+        if(!physical_participant_fixture::Run())return 1;
+        std::puts("PASS r497 physical participant sampler handles missing player and preserves matched role");
+    }
+
     ArchivedArchetypes();
     try {
         if(argc==2&&std::string_view(argv[1])=="replica-root-writes"){

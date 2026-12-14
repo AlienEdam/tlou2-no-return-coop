@@ -4,7 +4,12 @@ PUBLIC NrMeleeCameraCB83C0
 PUBLIC NrMeleeCameraCE95B4
 PUBLIC NrMeleeCameraEC8CA9
 PUBLIC NrDirectMeleeCameraDispatch
+PUBLIC NrMeleeSampleParticipant
+PUBLIC NrMeleeSamplePresent
+PUBLIC NrMeleeSampleAbsent
 .data
+NrMeleeSamplePresent QWORD 0
+NrMeleeSampleAbsent QWORD 0
 NrDirectMeleeCameraDispatch QWORD 0
 .code
 ; Each exact retail CALL supplies the player (or the EC8CA9 controller) in a nonvolatile register.
@@ -36,4 +41,14 @@ ForwardMeleeCamera PROC FRAME
     add rsp,48h
     ret
 ForwardMeleeCamera ENDP
+
+; The stock lookup has finished. RAX is the role belonging to the requested actor.
+; Both continuations run in the original sampler frame with its output pointer intact.
+NrMeleeSampleParticipant PROC
+    test rax,rax
+    jz absent
+    jmp QWORD PTR [NrMeleeSamplePresent]
+absent:
+    jmp QWORD PTR [NrMeleeSampleAbsent]
+NrMeleeSampleParticipant ENDP
 END

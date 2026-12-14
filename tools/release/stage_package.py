@@ -66,7 +66,7 @@ ELLIE_MARKS = "mods/No Return Ellie Marks.psarc"
 ELLIE_MARKS_SHA256 = "66f5cfaf6e2bc15e326070ebfc13455787f53196aa229af488d264030183dee0"
 
 
-def package(parent, parent_digest, receipt_path, output, upgrade, ellie_marks=None):
+def package(parent, parent_digest, receipt_path, output, upgrade, ellie_marks=None, without_ellie_marks=False):
     receipt = json.loads(receipt_path.read_bytes())
     version = receipt["revision"]
     if (not receipt["passed"] or not re.fullmatch(r"r[1-9][0-9]*", version)
@@ -106,11 +106,15 @@ def package(parent, parent_digest, receipt_path, output, upgrade, ellie_marks=No
             raise ValueError("Parent manifest mismatch")
     if upgrade["sourceParent"] != old["pluginSha256"] or receipt["retailSha256"] != old["gameSha256"]:
         raise ValueError("Upgrade receipts differ from selected parent or retail image")
-    if ellie_marks is not None:
-        files[ELLIE_MARKS] = ellie_marks.read_bytes()
-    if ELLIE_MARKS not in files or digest(files[ELLIE_MARKS]) != ELLIE_MARKS_SHA256:
-        raise ValueError("Supply the verified Ellie mark bank with --ellie-marks")
-    old["ellieMarksSha256"] = ELLIE_MARKS_SHA256
+    if without_ellie_marks:
+        files.pop(ELLIE_MARKS, None)
+        old.pop("ellieMarksSha256", None)
+    else:
+        if ellie_marks is not None:
+            files[ELLIE_MARKS] = ellie_marks.read_bytes()
+        if ELLIE_MARKS not in files or digest(files[ELLIE_MARKS]) != ELLIE_MARKS_SHA256:
+            raise ValueError("Supply the verified Ellie mark bank with --ellie-marks")
+        old["ellieMarksSha256"] = ELLIE_MARKS_SHA256
     upgrade = upgrade_history(old, upgrade)
     files["NoReturnCoopEncounters.ini"] = Path("NoReturnCoopEncounters.ini").read_bytes()
     old["encounterIniSha256"] = digest(files["NoReturnCoopEncounters.ini"])
@@ -204,6 +208,8 @@ if __name__ == "__main__":
     for name in ("parent", "receipt", "output", "upgrade"):
         p.add_argument("--" + name, type=Path, required=True)
     p.add_argument("--parent-sha256", required=True)
-    p.add_argument("--ellie-marks", type=Path, help="Verified marking voice PSARC")
+    voice = p.add_mutually_exclusive_group()
+    voice.add_argument("--without-ellie-marks", action="store_true", help="Omit the marking voice bank, including an inherited one")
+    voice.add_argument("--ellie-marks", type=Path, help="Verified marking voice PSARC")
     a = p.parse_args()
-    package(a.parent, a.parent_sha256, a.receipt, a.output, json.loads(a.upgrade.read_bytes()), a.ellie_marks)
+    package(a.parent, a.parent_sha256, a.receipt, a.output, json.loads(a.upgrade.read_bytes()), a.ellie_marks, a.without_ellie_marks)

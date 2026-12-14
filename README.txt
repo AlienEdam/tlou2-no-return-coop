@@ -62,11 +62,9 @@ falls back to the host animation on the same draw. Set EnemyCopyMotion=host
 or remove the setting on both PCs to return to default movement.
 
 Ellie marking voice
-The installer places mods\No Return Ellie Marks.psarc in the game folder. With the
-PSARC mounted on both PCs, English speech and text selected, Ellie can call out a
-marked enemy's direction for any outfit. For stock warnings, close both games and
-remove only mods\No Return Ellie Marks.psarc from each game's mods folder.
-The co-op plugin can stay installed. Running the installer again restores the bank.
+The marking voice bank is held while a startup crash is being investigated.
+If a previous build installed mods\No Return Ellie Marks.psarc, keep that
+file outside the game's mods folder for this test.
 
 Reports
 After both games close, each game folder holds NoReturnStandalone.status.json and NoReturnStandalone.movement.json.

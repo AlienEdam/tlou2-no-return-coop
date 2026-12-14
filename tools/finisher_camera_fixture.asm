@@ -1,6 +1,24 @@
 OPTION CASEMAP:NONE
 PUBLIC NrTestDirectMeleeCamera
+EXTERN NrMeleeSampleParticipant:PROC
+PUBLIC NrTestSampleParticipant
+PUBLIC NrTestSamplePresent
+PUBLIC NrTestSampleAbsent
 .code
+; Place the lookup result in the same register as the stock caller.
+NrTestSampleParticipant PROC
+    mov rax,rcx
+    jmp NrMeleeSampleParticipant
+NrTestSampleParticipant ENDP
+NrTestSamplePresent PROC
+    mov DWORD PTR [rdx],1
+    ret
+NrTestSamplePresent ENDP
+NrTestSampleAbsent PROC
+    mov DWORD PTR [rdx],2
+    ret
+NrTestSampleAbsent ENDP
+
 ; Drive the real adapter with distinct RDI/RBX and the original seven camera arguments.
 NrTestDirectMeleeCamera PROC FRAME
     push rdi

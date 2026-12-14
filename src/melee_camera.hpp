@@ -196,13 +196,23 @@ inline void* __fastcall SelectDirect(void* camera,const char* file,unsigned line
     }
     SetLastError(error);return nativeSet(camera,file,line,caller,selector,blend,start);
 }
+extern "C" {
+    void NrMeleeSampleParticipant();
+    extern void* NrMeleeSamplePresent;
+    extern void* NrMeleeSampleAbsent;
+}
+// The sampler pin above covers the lookup, the normal virtual call, and the neutral output.
+inline constexpr std::uintptr_t SampleParticipantResult=0xedd0bc, SampleNeutralPose=0xedd06b;
 inline bool Prepare(std::uintptr_t base){
     if(!base||!remoteUpdates.Prepare())return false;
     nativeUpdate=reinterpret_cast<UpdateFn>(base+Helper);
     nativeSet=reinterpret_cast<SetFn>(base+CameraSet);
     NrDirectMeleeCameraDispatch=&SelectDirect;
     const auto stock=reinterpret_cast<void*>(nativeSet);
-    if(MH_CreateHook(reinterpret_cast<void*>(base+AnimatedStart),reinterpret_cast<void*>(&StartAnimated),
+    NrMeleeSampleAbsent=reinterpret_cast<void*>(base+SampleNeutralPose);
+    if(MH_CreateHook(reinterpret_cast<void*>(base+SampleParticipantResult),
+                     reinterpret_cast<void*>(&NrMeleeSampleParticipant),&NrMeleeSamplePresent)==MH_OK&&
+       MH_CreateHook(reinterpret_cast<void*>(base+AnimatedStart),reinterpret_cast<void*>(&StartAnimated),
                      reinterpret_cast<void**>(&nativeAnimated))==MH_OK&&
        MH_CreateCallHook(reinterpret_cast<void*>(base+OwnerCall),reinterpret_cast<void*>(nativeUpdate),
                          reinterpret_cast<void*>(&Update))==MH_OK&&

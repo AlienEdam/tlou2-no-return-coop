@@ -83,9 +83,11 @@ try{
         @{Name='NoReturnFreezeCapture-r206.exe'; Source='NoReturnFreezeCapture-r206.exe'; Hash=$manifest.freezeHelperSha256},
         @{Name='NoReturnStandalone.asi'; Source='NoReturnStandalone.asi'; Hash=$manifest.pluginSha256},
         @{Name='NoReturnStandalone.ini'; Source='NoReturnStandalone.ini'; Hash=$manifest.standaloneIniSha256; Defaults=$true},
-        @{Name='NoReturnCoopEncounters.ini'; Source='NoReturnCoopEncounters.ini'; Hash=$manifest.encounterIniSha256; Defaults=$true},
-        @{Name='mods\No Return Ellie Marks.psarc'; Source='mods\No Return Ellie Marks.psarc'; Hash=$manifest.ellieMarksSha256}
+        @{Name='NoReturnCoopEncounters.ini'; Source='NoReturnCoopEncounters.ini'; Hash=$manifest.encounterIniSha256; Defaults=$true}
     )
+    if($manifest.PSObject.Properties['ellieMarksSha256']){
+        $files += @{Name='mods\No Return Ellie Marks.psarc'; Source='mods\No Return Ellie Marks.psarc'; Hash=$manifest.ellieMarksSha256}
+    }
     $pending=@()
     $upgrades=@()
     $previousBuilds=@{
