@@ -2,6 +2,7 @@
 #include "../combined/join_window.hpp"
 #include "address_editor.hpp"
 #include "join_code.hpp"
+#include "direct_path.hpp"
 
 namespace native_join::address_entry {
 inline bool Parse(const std::wstring& text,std::uint16_t defaultPort,join_flow::Endpoint& target) {
@@ -17,9 +18,13 @@ enum class Outcome {Editing,Accepted,Cancelled,Failed};
 struct Attempt {
     std::uint64_t ticket{};std::uint16_t port{};Outcome outcome=Outcome::Editing;
     join_flow::Endpoint destination{};std::wstring text;
+    std::optional<direct::Code> directCode;
     bool Accept(std::uint64_t current,const std::wstring& value) {
         if(current!=ticket||outcome!=Outcome::Editing)return false;
-        join_flow::Endpoint parsed{};if(!Parse(value,port,parsed))return false;
+        directCode=direct::Code::Read(value);
+        join_flow::Endpoint parsed{};
+        if(directCode)parsed=directCode->endpoint;
+        else if(!Parse(value,port,parsed))return false;
         text=value;destination=parsed;outcome=Outcome::Accepted;return true;
     }
     // A button callback may still be unwinding stock navigation. Re-resolve its

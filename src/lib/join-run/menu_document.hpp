@@ -22,6 +22,7 @@ constexpr std::uint64_t Sid(const char* text) {
 inline constexpr auto JoinButton=Sid("buttonJoinRun");
 inline constexpr auto JoinLabel=Sid("NATIVE_COOP_JOIN_RUN");
 inline constexpr auto CopyButton=Sid("buttonCopyJoinCode"),CopyLabel=Sid("NATIVE_COOP_COPY_JOIN_CODE");
+inline constexpr auto DirectButton=Sid("buttonDirectInternet"),DirectLabel=Sid("NATIVE_COOP_DIRECT_INTERNET");
 inline constexpr auto NodesKey=0x3e7884bf4f412c6fULL;
 inline constexpr auto LabelKey=0xc8e802f97568b027ULL;
 inline constexpr auto OverrideKey=0xd91c3bef076f8580ULL;
@@ -61,7 +62,7 @@ struct OwnedObject {
 };
 class PagePatch {
     Container* array_{};Container before_{};
-    std::unique_ptr<OwnedObject> button_,copy_,overrides_;
+    std::unique_ptr<OwnedObject> button_,copy_,direct_,overrides_;
     std::vector<std::unique_ptr<OwnedObject>> layout_;
     std::vector<std::uint64_t> entries_;
     std::vector<std::uint8_t> types_;
@@ -110,10 +111,14 @@ public:
         if(!copy_->String(Sid("name"),"buttonCopyJoinCode")||
            !copy_->String(Sid("guid"),"815ce1bfe5fb4271a9265f4ce287dd62")||
            !copy_->String(LabelKey,"NATIVE_COOP_COPY_JOIN_CODE")||!copy_->Shift(OffsetYKey,252.0f))return false;
+        direct_=std::make_unique<OwnedObject>(button_->node);
+        if(!direct_->String(Sid("name"),"buttonDirectInternet")||
+           !direct_->String(Sid("guid"),"6329a2c0ddf54e57b211e29263ef960b")||
+           !direct_->String(LabelKey,"NATIVE_COOP_DIRECT_INTERNET")||!direct_->Shift(OffsetYKey,378.0f))return false;
         entries_.assign(nodes->values,nodes->values+nodes->count);
         types_.assign(nodes->types,nodes->types+nodes->count);
         // The pinned native vertical group has four 56px rows, 70px gaps and
-        // a fixed 434px height. Reserve two native rows (252px), retaining its
+        // a fixed 434px height. Reserve three native rows (378px), retaining its
         // anchor and every existing action. Baked offsets also stay correct
         // before the native container performs its first layout pass.
         if(!button_->Shift(OffsetYKey,126.0f))return false;
@@ -124,7 +129,7 @@ public:
             const bool following=i>index&&IsString(item,Sid("parent"),"c97e6db599e3b54e999539b30a61f82b");
             if(!group&&!following)continue;
             auto clone=std::make_unique<OwnedObject>(*item);
-            if(!clone->Shift(group?HeightKey:OffsetYKey,252.0f))return false;
+            if(!clone->Shift(group?HeightKey:OffsetYKey,378.0f))return false;
             parent=parent||group;entries_[i]=reinterpret_cast<std::uint64_t>(&clone->node);layout_.push_back(std::move(clone));
         }
         if(!parent)return false;
@@ -132,6 +137,8 @@ public:
         types_.insert(types_.begin()+index+1,6);
         entries_.insert(entries_.begin()+index+2,reinterpret_cast<std::uint64_t>(&copy_->node));
         types_.insert(types_.begin()+index+2,6);
+        entries_.insert(entries_.begin()+index+3,reinterpret_cast<std::uint64_t>(&direct_->node));
+        types_.insert(types_.begin()+index+3,6);
         before_=*nodes;array_=nodes;
         nodes->values=entries_.data();nodes->types=types_.data();nodes->count=static_cast<std::uint32_t>(entries_.size());
         return true;

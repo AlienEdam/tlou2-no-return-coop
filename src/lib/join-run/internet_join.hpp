@@ -34,12 +34,13 @@ struct Snapshot {
     std::uint16_t port{}, refusedPort{};
     unsigned lease{};
     std::string field;  // RAM only. The diagnostics serializer takes no address.
+    std::uint32_t routerWan{}; // Observed by the IGD worker, never serialized.
     std::string Message(bool copied = true) const {
         switch(state) {
         case State::Ready: return copied ? "Join code copied!" : "Press Ctrl+C to copy the join code.";
         case State::Unavailable: return "UPnP is off. This code works on LAN only.";
         case State::Refused: return "Router refused the port. LAN code only.";
-        case State::Shared: return "Shared IP: use a VPN or let your partner host";
+        case State::Shared: return "Shared IP. Try DIRECT INTERNET INVITE.";
         default: return "Opening your router port...";
         }
     }
@@ -83,7 +84,7 @@ template<class Router> class Mapping {
         result_ = {state, static_cast<std::uint16_t>(state == State::Ready ? mapped_ : 0), refused_,
                    state == State::Ready ? LeaseSeconds : 0,
                    state == State::Ready ? Code(wan, mapped_) :
-                   state == State::Refused || state == State::Unavailable ? Code(lan_, local_) : std::string{}};
+                   state == State::Refused || state == State::Unavailable ? Code(lan_, local_) : std::string{}, wan};
     }
     void Attempt(std::uint64_t now) {
         attempted_ = true;
@@ -93,7 +94,7 @@ template<class Router> class Mapping {
             if (!enabled_ || !router_.Discover(lan_)) { Show(State::Unavailable); return; }
         }
         const auto wan = router_.External();
-        if (ProviderShared(wan)) { Release(); Show(State::Shared); return; }
+        if (ProviderShared(wan)) { Release(); Show(State::Shared,wan); return; }
         if (!Routable(wan)) {
             if (!owned_ || now >= expires_) { Release(); Show(State::Unavailable); }
             return;
@@ -112,7 +113,7 @@ template<class Router> class Mapping {
             refused_ = static_cast<std::uint16_t>(base + (game == AddResult::Ok ? 2 : 1));
             if (owned_) {
                 if (now >= expires_ || game == AddResult::Conflict || control == AddResult::Conflict) {
-                    Release(); Show(State::Refused);
+                    Release(); Show(State::Refused,wan);
                 }
                 return;
             }
@@ -120,7 +121,7 @@ template<class Router> class Mapping {
             if ((game == AddResult::Ok ? control : game) != AddResult::Conflict || router_.Stopping()) { nextCandidate_ = local_; break; }
             nextCandidate_ = base < 65533 ? static_cast<std::uint16_t>(base + 1) : local_;
         }
-        router_.Close(); Show(State::Refused);
+        router_.Close(); Show(State::Refused,wan);
     }
 public:
     Mapping(Router& router, std::uint16_t local, bool enabled)

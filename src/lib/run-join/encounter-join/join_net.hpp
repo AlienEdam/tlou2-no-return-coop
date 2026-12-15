@@ -187,12 +187,17 @@ public:
     static constexpr std::size_t KeptMax=4096,KeptBytes=1280; // r66
     struct Kept {sockaddr_in from{};int size{};std::array<std::uint8_t,KeptBytes> bytes{};};
 private:
+    using DirectFilter=bool(*)(const sockaddr_in&,std::span<const std::uint8_t>);
+    DirectFilter directFilter_{};
+    std::array<std::uint8_t,8192> directBuffer_{};
     WSAEVENT readable_{WSA_INVALID_EVENT};
     std::deque<Kept> kept_;
     native_join::ingress::SourceRate rates_;
     sockaddr_in admitted_{};
     bool gated_{};
 public:
+    SOCKET NativeSocket() const {return socket_;}
+    void DirectFilterForSocket(DirectFilter fn){directFilter_=fn;}
     void Ingress(const Address* peer) {
         gated_=true;
         const auto next=peer?peer->value:sockaddr_in{};
@@ -276,8 +281,23 @@ public:
     }
     std::size_t KeptCount() const {return kept_.size();}
     int ReceiveNow(sockaddr_in& from,std::span<std::uint8_t> buffer) {
-        int size=sizeof(from);
-        const auto n=recvfrom(socket_,reinterpret_cast<char*>(buffer.data()),static_cast<int>(buffer.size()),0,reinterpret_cast<sockaddr*>(&from),&size);
+        // Control frames on a punched path can exceed the gameplay MTU. Consume them
+        // on this same socket before applying the ordinary signed gameplay source gate.
+        auto storage=directFilter_?std::span<std::uint8_t>(directBuffer_):buffer;
+        int size=sizeof(from),n{};
+        for(unsigned consumed=0;;++consumed){
+            size=sizeof(from);
+            n=recvfrom(socket_,reinterpret_cast<char*>(storage.data()),static_cast<int>(storage.size()),0,
+                       reinterpret_cast<sockaddr*>(&from),&size);
+            if(n<0||!directFilter_)break;
+            const auto bytes=static_cast<std::size_t>(n);
+            if(size==sizeof(from)&&from.sin_family==AF_INET&&directFilter_(from,storage.first(bytes))){
+                if(consumed>=31)return -1;
+                continue;
+            }
+            if(bytes>buffer.size())return 0;
+            std::copy_n(storage.begin(),bytes,buffer.begin());break;
+        }
         if(n==SOCKET_ERROR) {
             const auto error=WSAGetLastError();
             if(error==WSAEMSGSIZE||error==WSAECONNRESET)return 0;

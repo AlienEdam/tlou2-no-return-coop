@@ -119,7 +119,7 @@ inline void EditingAndClipboard(){
     field.Select(editor::Cursor::To(2,0));field.Type(L'9');
     Require(field.Text()=="9100.77.10.1:65533"&&field.Cursor().caret==1,"typing replaces a reversed selection");
     const auto before=field.Text();const auto caret=field.Cursor();unsigned shortcutsFrame=5;
-    for(const auto* bad:{L"1.2.3.4\n5",L"https://invalid/",L"١٢٣",L"1234567890123456789012",L"  "}){
+    for(const auto* bad:{L"1.2.3.4\n5",L"https://invalid/",L"١٢٣",L"1111111111111111111111111111111111111111111111111111",L"  "}){
         clipboard.value=bad;dispatch(++shortcutsFrame,Keys({'v'}));
         Require(field.Text()==before&&field.Cursor()==caret,"unsupported clipboard leaves text and selection untouched");
     }
@@ -127,9 +127,10 @@ inline void EditingAndClipboard(){
     Require(field.Text()==before&&field.Cursor()==caret,"busy clipboard leaves the field editable");
     clipboard.readable=true;clipboard.value=L"192.168.100.222:65533";dispatch(31,Keys({'a','v'}));
     field.Type(L'7');
-    Require(field.Text()=="192.168.100.222:65533"&&field.Text().size()==editor::MaxLength,"manual length limit fits full IPv4 and port");
-    clipboard.value=L"8";dispatch(32,Keys({'v'}));Require(field.Text().size()==editor::MaxLength,"paste cannot exceed the length limit");
-    clipboard.value=L"999.4.4.4";dispatch(33,Keys({'a','v'}));native_join::address_entry::Attempt attempt;
+    Require(field.Text()=="192.168.100.222:655337","editor fits a full address and remains editable until submit");
+    clipboard.value=std::wstring(editor::MaxLength,L'A');dispatch(32,Keys({'a','v'}));
+    clipboard.value=L"8";dispatch(33,Keys({'v'}));Require(field.Text().size()==editor::MaxLength,"paste cannot exceed the length limit");
+    clipboard.value=L"999.4.4.4";dispatch(34,Keys({'a','v'}));native_join::address_entry::Attempt attempt;
     attempt.ticket=5;attempt.port=34100;
     Require(!attempt.Accept(5,clipboard.value)&&attempt.outcome==native_join::address_entry::Outcome::Editing,"invalid IPv4 remains editable at submit");
     // Mouse, keyboard and controller OK messages use the same submit callback.

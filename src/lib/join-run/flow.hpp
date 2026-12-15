@@ -41,9 +41,13 @@ public:
         ++attempt_;Clear();client_=false;failure_=Failure::None;stage_=Stage::EnteringAddress;
         return {.promptAddress=true};
     }
-    Effects AddressConfirmed(std::uint64_t ticket,std::uint64_t now) {
+    bool FinishHostReply(std::uint64_t ticket) {
+        if(ticket!=attempt_||stage_!=Stage::EnteringAddress)return false;
+        stage_=Stage::Solo;client_=false;return true;
+    }
+    Effects AddressConfirmed(std::uint64_t ticket,std::uint64_t now,bool direct=false) {
         if(ticket!=attempt_||stage_!=Stage::EnteringAddress)return {};
-        client_=true;stage_=Stage::CheckingHost;deadline_=now+ProbeMs;return {.probe=true};
+        client_=true;stage_=Stage::CheckingHost;deadline_=now+(direct?90000:ProbeMs);return {.probe=true};
     }
     Effects Join(bool onRoguePage,bool addressValid,std::uint64_t now) {
         if(!onRoguePage || (stage_!=Stage::Solo&&stage_!=Stage::Failed)) return {};

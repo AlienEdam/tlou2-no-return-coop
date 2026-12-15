@@ -1,0 +1,129 @@
+#pragma once
+#include "stun.hpp"
+#include "join_code.hpp"
+
+namespace native_join::direct {
+using join_flow::Bytes32;
+using join_flow::Datagram;
+using join_flow::Endpoint;
+using join_flow::Nonce;
+using join_flow::Span;
+inline bool Prefix(Span data,const char* magic) {return data.size()>=4 && std::memcmp(data.data(),magic,4)==0;}
+inline bool Setup(Span d) {return Prefix(d,"NRJP")||Prefix(d,"NJA2");}
+struct Code {
+    bool reply{};
+    Endpoint endpoint{};
+    Nonce value{}; // Invite capability, or a MAC over the guest's answer endpoint.
+    std::string Text() const {
+        static constexpr char hex[]="0123456789ABCDEF";
+        std::string s=reply?"DR1-":"DH1-";
+        s+=join_code::Encode(endpoint.ip,endpoint.port)+"-";
+        for(auto b:value){s+=hex[b>>4];s+=hex[b&15];}
+        return s;
+    }
+    static std::optional<Code> Read(std::wstring_view s) {
+        if(s.size()!=51||s[2]!=L'1'||s[3]!=L'-'||s[18]!=L'-')return {};
+        const auto upper=[](wchar_t c){return c>=L'a'&&c<=L'z'?c-L'a'+L'A':int(c);};
+        Code c;
+        if(upper(s[0])!='D'||(upper(s[1])!='H'&&upper(s[1])!='R'))return {};
+        c.reply=upper(s[1])=='R';
+        if(!join_code::Decode(s.substr(4,14),c.endpoint.ip,c.endpoint.port)||!stun::Public(c.endpoint))return {};
+        for(std::size_t i=19;i<s.size();++i){
+            const int ch=upper(s[i]);
+            int digit=ch>='0'&&ch<='9'?ch-'0':ch>='A'&&ch<='F'?ch-'A'+10:-1;
+            if(digit<0)return {};
+            auto& byte=c.value[(i-19)/2];
+            byte=static_cast<std::uint8_t>((byte<<4)|digit);
+        }
+        return c;
+    }
+};
+inline Nonce ReplyTag(const Nonce& secret,Endpoint ep) {
+    const auto code=join_code::Encode(ep.ip,ep.port);
+    auto mac=join_flow::Sha(secret,{join_flow::Text("direct-answer-v1"),join_flow::Text(code)});
+    Nonce tag{};std::copy_n(mac.begin(),tag.size(),tag.begin());return tag;
+}
+inline bool Equal(const Nonce& a,const Nonce& b) {
+    unsigned diff=0;for(std::size_t i=0;i<a.size();++i)diff|=a[i]^b[i];return !diff;
+}
+struct Path {
+    bool guest{},active{},paired{};
+    Endpoint advertised{},candidate{},peer{},pending{};
+    Nonce secret{},challenge{};
+    Bytes32 pathKey{};
+    std::uint64_t expires{},punchUntil{},started{},next{},challengeAt{},lastChallenge{},lastProbe{};
+    void Clear(){SecureZeroMemory(secret.data(),secret.size());SecureZeroMemory(pathKey.data(),pathKey.size());*this={};}
+    void Begin(bool asGuest,Nonce capability,std::uint64_t now) {
+        Clear();active=true;guest=asGuest;secret=capability;expires=now+600000;
+        pathKey=join_flow::Sha(secret,{join_flow::Text("direct-probe-v1")});
+    }
+    void Target(Endpoint ep,std::uint64_t now) {
+        candidate=ep;started=now;next=now;punchUntil=now+90000;
+    }
+    bool Answer(const Code& c,std::uint64_t now) {
+        if(!active||guest||paired||now>=expires||!c.reply||!Equal(c.value,ReplyTag(secret,c.endpoint)))return false;
+        Target(c.endpoint,now);return true;
+    }
+    Bytes32 AppKey(const Bytes32& exchangeKey) const {
+        return join_flow::Sha(exchangeKey,{join_flow::Text("direct-session-v1"),secret});
+    }
+    void Bind(const Bytes32& app,std::uint64_t now){
+        paired=true;pending={};pathKey=join_flow::Sha(app,{join_flow::Text("direct-rebind-v1")});next=now;
+    }
+    Datagram Packet(unsigned kind,const Nonce& token) const {
+        Datagram d{'N','H','P','1',static_cast<std::uint8_t>(guest),static_cast<std::uint8_t>(kind)};
+        d.insert(d.end(),token.begin(),token.end());
+        const auto mac=join_flow::Sha(pathKey,{d});d.insert(d.end(),mac.begin(),mac.end());return d;
+    }
+    static bool Tagged(Span wire,Span key) {
+        if(wire.size()<32)return false;
+        Bytes32 tag{};std::copy_n(wire.end()-32,32,tag.begin());
+        return join_flow::Same(tag,join_flow::Sha(key,{wire.first(wire.size()-32)}));
+    }
+    template<class Send> void Tick(std::uint64_t now,Send send) {
+        if(!active)return;
+        if(!paired&&(now>=expires||(!peer.port&&punchUntil&&now>=punchUntil))){Clear();return;}
+        if(now<next)return;
+        const auto to=peer.port?peer:candidate;
+        if(!to.port)return;
+        send(to,Packet(1,{}));lastProbe=now;
+        next=now+(paired?15000:now-started<5000?250:1000);
+    }
+    template<class Send> void Receive(Endpoint from,Span wire,std::uint64_t now,Send send) {
+        if(!active||(!paired&&now>=expires)||!stun::Public(from)||wire.size()!=54||!Prefix(wire,"NHP1")||
+           wire[4]!=static_cast<unsigned>(!guest)||wire[5]<1||wire[5]>3||!Tagged(wire,pathKey))return;
+        Nonce token{};std::copy_n(wire.begin()+6,token.size(),token.begin());
+        if(wire[5]==3){
+            if(from==pending&&now-challengeAt<3000&&Equal(token,challenge)){
+                peer=from;candidate=from;pending={};
+            }
+            return;
+        }
+        if(wire[5]==2)send(from,Packet(3,token));
+        if(wire[5]==2&&peer==from)return;
+        if(from!=pending||now-challengeAt>=3000){
+            join_flow::Random(challenge.data(),challenge.size());
+            pending=from;challengeAt=now;
+        }else if(now-lastChallenge<200)return;
+        lastChallenge=now;
+        send(from,Packet(2,challenge));
+    }
+    // The invitation MAC covers the entire pre-pair ECDH transcript on this lane. Post-pair
+    // control messages already carry their native session MAC. Gameplay never uses this envelope.
+    Datagram Wrap(Span data) const {
+        const bool setup=Setup(data);
+        Datagram d{'N','D',static_cast<std::uint8_t>(setup?'A':'C'),'1',static_cast<std::uint8_t>(guest)};
+        d.insert(d.end(),data.begin(),data.end());
+        if(setup){auto mac=join_flow::Sha(secret,{d});d.insert(d.end(),mac.begin(),mac.end());}
+        return d;
+    }
+    Span Unwrap(Endpoint from,Span wire) const {
+        if(!active||!peer.port||from!=peer||wire.size()<9||wire[4]!=static_cast<unsigned>(!guest))return {};
+        if(Prefix(wire,"NDA1")&&wire.size()>=41&&wire.size()<=180&&Tagged(wire,secret)){
+            const auto data=wire.subspan(5,wire.size()-37);if(Setup(data))return data;
+        }
+        if(Prefix(wire,"NDC1")&&paired&&!Setup(wire.subspan(5)))return wire.subspan(5);
+        return {};
+    }
+};
+}
