@@ -111,10 +111,10 @@ inline void Run(){
     Register();
     const auto family=vr::RunnerSwings.front();
     for(const auto& swing:vr::RunnerSwings){
-        Trial near{swing.idle,swing.strike,{0,0,0},{0,3.f,0}};
-        near.Complete(near.Decide());Check(near.stockStarts==1,"inclusive three-dimensional boundary");
-        Trial far{swing.running,swing.strike,{0,0,0},{2,2,2}};
-        const bool refused=far.Decide();Check(refused,"diagonal distance exceeds reach");far.Complete(refused);
+        Trial boundary{swing.idle,swing.strike,{0,0,0},{0,3.f,0}};
+        boundary.Complete(boundary.Decide());Check(boundary.stockStarts==1,"inclusive three-dimensional boundary");
+        Trial distant{swing.running,swing.strike,{0,0,0},{2,2,2}};
+        const bool refused=distant.Decide();Check(refused,"diagonal distance exceeds reach");distant.Complete(refused);
     }
     vr::SwingPositions bodies{};bodies.begin=1;bodies.player={0,0,3.2f};
     using standalone::runner_swing::NamedMetres;
