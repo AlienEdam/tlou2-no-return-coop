@@ -206,10 +206,9 @@ class Network {
         shared.waveReady=0;shared.peerWaveReady=0;shared.waveCommit=0;shared.peerWaveCommit=0;
         shared.holdoutLocal=0;shared.holdoutPeer=0;shared.holdoutPeerSeen=0;shared.admittedHostHub=Hub::Unknown;
         nextBoardPage_=0;boardSentAt_=0;
+        const bool hostEnded=shared.leavePending&&(shared.flow.Error()==Failure::None||shared.flow.Error()==Failure::Cancelled);
+        direct::service.EndConnection(hostEnded||shared.flow.Client(),now);
         shared.resetPending=shared.leavePending=false;probeNonce_=0;
-        // A host prepares the offer in the menu before selecting New/Resume Run.
-        // Keep only that unpaired host offer across the normal solo-to-hideout transition.
-        if(directPair_||direct::service.path.guest||shared.flow.Client())direct::service.Clear();
         directPair_=directAttempt_=false;directInbox_.clear();directHost_->Stop();
         target_={};targetTicket_=0;
         control_.Clear();peer_={};connectedAt_=sentAt_=0;client_.reset();host_->Stop();hostWaiting_=false;
@@ -227,7 +226,7 @@ class Network {
             auto& path=direct::service.path;
             key=path.AppKey(key);
             path.Bind(key,now);
-        }else direct::service.Clear();
+        }else if(!direct::service.Hosting()||client)direct::service.Clear();
         standalone::melee_trace::Control(standalone::melee_trace::Pair,client,shared.flow.Attempt(),now);
         peerOutfitNotices_=false;outfitSent_=outfitReceived_=0;shared.outfitAttempt=0;
         peer_=endpoint;control_.Start(key,client);connectedAt_=now;sentAt_=0;animationKey_=key;movementPing_.Reset();standalone::partner_backpack::drawTrackPeer=false;standalone::partner_backpack::negotiated.store(false,std::memory_order_release);standalone::partner_backpack::inventoryPeer.store(false,std::memory_order_release);
@@ -242,7 +241,7 @@ public:
         const join_flow::Endpoint from{ntohl(sender.sin_addr.s_addr),ntohs(sender.sin_port)};
         std::lock_guard guard(shared.mutex);
         auto& svc=direct::service;
-        if(!envelope){svc.Observe(from,bytes,GetTickCount64());return true;}
+        if(!envelope){if(!control_.Active()||directPair_)svc.Observe(from,bytes,GetTickCount64());return true;}
         if(retired_&&retired_->directPath&&from==retired_->peer){
             const auto old=retired_->directPath->Unwrap(from,bytes);
             ControlMessage packet;
@@ -252,7 +251,7 @@ public:
                 return true;
             }
         }
-        if(directInbox_.size()>=256||!svc.path.active||svc.path.peer!=from)return true;
+        if((control_.Active()&&!directPair_)||directInbox_.size()>=256||!svc.path.active||svc.path.peer!=from)return true;
         const auto inner=svc.path.Unwrap(from,bytes);
         if(!inner.empty())directInbox_.push_back({from,join_flow::Datagram(inner.begin(),inner.end())});
         return true;
@@ -294,7 +293,7 @@ public:
         // Recover a changed source port before the native five-second control timeout.
         if(directPair_&&svc.path.paired&&now-control_.SeenAt()>=1000&&now-svc.path.lastProbe>=500)
             svc.path.next=now;
-        svc.Tick(now);
+        if(!control_.Active()||directPair_)svc.Tick(now);
         if(directPair_&&svc.path.paired)peer_=svc.path.peer;
         if(retired_) {
             if(now>=retired_->until)retired_.reset();
@@ -427,7 +426,11 @@ public:
         const bool expired=control_.Active()&&now>=last&&now-last>=expiry;
         if(control_.Active())TraceLoop(now,expiry,expired);
         if(expired&&shared.entryInProgress)shared.Fail(Failure::EntryPeerLeft);
-        else shared.Apply(shared.flow.Tick(now,expired));
+        else {
+            const bool checkingDirect=directAttempt_&&shared.flow.State()==Stage::CheckingHost;
+            shared.Apply(shared.flow.Tick(now,expired));
+            if(checkingDirect&&shared.flow.Error()==Failure::Unavailable)shared.displayedError=Failure::DirectUnavailable;
+        }
         if(shared.resetPending)Reset(now);
     }
     // All arguments are copied out of the existing authenticated run channel on

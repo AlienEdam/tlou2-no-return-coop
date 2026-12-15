@@ -156,7 +156,27 @@ inline void EditingAndClipboard(){
     Require(keys::UseSnapshot(true,123,123,1)&&!keys::UseSnapshot(false,123,123,1)&&!keys::UseSnapshot(true,124,123,1),
         "other native editors and nearby menus retain their own keyboard");
 }
+inline void InvitePaste(){
+    Field field;Clipboard clipboard;editor::Shortcuts shortcuts;std::string submitted;
+    const native_join::direct::Code offer{false,{0x08080801,45555},{}};
+    const auto invite=offer.Text();clipboard.value.assign(invite.begin(),invite.end());
+    field.Type(L'1');
+    shortcuts.Dispatch(1,Keys({'v'}),true,true,field,clipboard,&submitted);
+    Require(submitted==invite&&field.Text()==invite,"a complete pasted DH1 replaces a saved address and queues auto-submit");
+    submitted.clear();clipboard.readable=false;
+    shortcuts.Dispatch(2,Keys({'v'}),true,true,field,clipboard,&submitted);
+    Require(submitted.empty(),"failed clipboard read cannot auto-submit the previous invitation");
+    clipboard.readable=true;auto reply=offer;reply.reply=true;const auto replyText=reply.Text();
+    clipboard.value.assign(replyText.begin(),replyText.end());
+    shortcuts.Dispatch(3,Keys({'a','v'}),true,true,field,clipboard,&submitted);
+    Require(submitted.empty()&&field.Text()==replyText,"DR1 keeps explicit host submission");
+    clipboard.value=L"192.168.1.5";
+    shortcuts.Dispatch(4,Keys({'a','v'}),true,true,field,clipboard,&submitted);
+    Require(submitted.empty()&&field.Text()=="192.168.1.5","typed-address clipboard behavior retained");
+    std::puts("PASS complete DH1 paste starts joining and other clipboard actions stay editable");
+}
 inline void Run(){
+    InvitePaste();
     PointerAndAppearance();
     std::cout<<"PASS r258 Join Run field focuses by click, selects by glyph and blinks across display sizes\n";
     EditingAndClipboard();

@@ -54,14 +54,29 @@ struct Path {
     std::uint64_t expires{},punchUntil{},started{},next{},challengeAt{},lastChallenge{},lastProbe{};
     void Clear(){SecureZeroMemory(secret.data(),secret.size());SecureZeroMemory(pathKey.data(),pathKey.size());*this={};}
     void Begin(bool asGuest,Nonce capability,std::uint64_t now) {
-        Clear();active=true;guest=asGuest;secret=capability;expires=now+600000;
+        Clear();active=true;guest=asGuest;secret=capability;expires=asGuest?now+600000:0;
         pathKey=join_flow::Sha(secret,{join_flow::Text("direct-probe-v1")});
     }
     void Target(Endpoint ep,std::uint64_t now) {
         candidate=ep;started=now;next=now;punchUntil=now+90000;
     }
+    // Keep the host capability and public address, discard all per-connection state.
+    void Listen(std::uint64_t now) {
+        const auto endpoint=advertised;
+        Begin(false,secret,now);
+        advertised=endpoint;
+    }
+    void ExpireAttempt(std::uint64_t now) {
+        if(!active||paired)return;
+        if(guest){
+            if(now>=expires||(!peer.port&&punchUntil&&now>=punchUntil))Clear();
+        }else if(punchUntil&&now>=punchUntil)Listen(now);
+    }
+    bool NeedsReply(std::uint64_t now) const {
+        return active&&guest&&!peer.port&&punchUntil&&now>=started+6000&&now<punchUntil;
+    }
     bool Answer(const Code& c,std::uint64_t now) {
-        if(!active||guest||paired||now>=expires||!c.reply||!Equal(c.value,ReplyTag(secret,c.endpoint)))return false;
+        if(!active||guest||paired||!c.reply||!Equal(c.value,ReplyTag(secret,c.endpoint)))return false;
         Target(c.endpoint,now);return true;
     }
     Bytes32 AppKey(const Bytes32& exchangeKey) const {
@@ -81,8 +96,8 @@ struct Path {
         return join_flow::Same(tag,join_flow::Sha(key,{wire.first(wire.size()-32)}));
     }
     template<class Send> void Tick(std::uint64_t now,Send send) {
+        ExpireAttempt(now);
         if(!active)return;
-        if(!paired&&(now>=expires||(!peer.port&&punchUntil&&now>=punchUntil))){Clear();return;}
         if(now<next)return;
         const auto to=peer.port?peer:candidate;
         if(!to.port)return;
@@ -90,12 +105,14 @@ struct Path {
         next=now+(paired?15000:now-started<5000?250:1000);
     }
     template<class Send> void Receive(Endpoint from,Span wire,std::uint64_t now,Send send) {
-        if(!active||(!paired&&now>=expires)||!stun::Public(from)||wire.size()!=54||!Prefix(wire,"NHP1")||
+        ExpireAttempt(now);
+        if(!active||!stun::Public(from)||wire.size()!=54||!Prefix(wire,"NHP1")||
            wire[4]!=static_cast<unsigned>(!guest)||wire[5]<1||wire[5]>3||!Tagged(wire,pathKey))return;
         Nonce token{};std::copy_n(wire.begin()+6,token.size(),token.begin());
         if(wire[5]==3){
             if(from==pending&&now-challengeAt<3000&&Equal(token,challenge)){
                 peer=from;candidate=from;pending={};
+                if(!guest&&!paired)punchUntil=now+90000;
             }
             return;
         }

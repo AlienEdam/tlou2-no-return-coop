@@ -211,7 +211,7 @@ void __fastcall GameFrame(void* component) {
         scoreboard::PanelFrame(now);
         ServiceEntryReturn(now);
         world_resources::native::Frame(now);
-        nj::ui::Frame();
+        nj::ui::Frame(+[]{return !failed_board::returnSupported||failed_board::return_ui::MenuTaskState()==3;});
     }
     catch(...) {std::lock_guard lock(nj::shared.mutex);nj::shared.Fail(nj::Failure::NativeRefused);}
     busy=false;SetLastError(error);
