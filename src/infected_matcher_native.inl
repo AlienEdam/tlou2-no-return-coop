@@ -62,7 +62,7 @@ inline void Completed(Actor& row,Id frame,Clip clip,std::uint32_t stamp,bool ord
 }
 // A render can verify the same gait between two ordinary producer callbacks.
 // Retain only the actual sample that produced a verified ordinary gait.
-inline bool Select(const Actor& row,std::uint32_t stamp,Intent& out){
+inline bool Select(const Actor& row,std::uint32_t stamp,Intent& out,bool allowSelected=false){
     const Capture* latest=nullptr;
     for(const auto& c:row.captures)
         if(c.frame&&c.built&&static_cast<std::int32_t>(stamp-c.drawn)>=0&&(!latest||c.frame>latest->frame))latest=&c;
@@ -75,17 +75,19 @@ inline bool Select(const Actor& row,std::uint32_t stamp,Intent& out){
             return fail(Step::HostMotionNoOutput);
     }
     const auto gait=latest->output.gait;
-    if(gait==Gait::Unknown)return fail(Step::HostMotionNoOutput);
+    if(gait==Gait::Unknown||(gait==Gait::Selected&&!allowSelected))return fail(Step::HostMotionNoOutput);
     for(unsigned back=0;back<row.captures.size()&&back<latest->frame;++back){
         const auto frame=latest->frame-back;
         const auto& c=row.captures[frame%row.captures.size()];
         if(c.frame!=frame)continue;
-        if(c.cover||(c.built&&c.output.gait!=gait))return fail(Step::HostMotionNoOutput);
+        if(c.cover||(c.built&&(c.output.gait!=gait||
+           (gait==Gait::Selected&&c.output.sid!=latest->output.sid))))return fail(Step::HostMotionNoOutput);
         if(!c.sampled)continue;
         if(!Valid(c.input))return fail(Step::HostMotionNoCapture);
         if(!Within(stamp,c.input.captured,CaptureAgeUs))return fail(Step::HostMotionCaptureAge);
         if(static_cast<std::int32_t>(latest->drawn-c.input.captured)<0)return fail(Step::HostMotionNoOutput);
         out=c.input;out.gait=gait;
+        if(gait==Gait::Selected){out.selectedClip=latest->output.sid;out.selectedPhase=latest->output.phase;}
         if(back)Note(Step::HostMotionRecoveredCapture);
         return true;
     }
@@ -110,9 +112,14 @@ inline void PublishAt(std::uintptr_t actor,Clip clip,Ordinary inspect,Clock cloc
     const bool ordinary=inspect(m,GetTickCount64());
     auto& row=actors[slot];std::lock_guard lock(row.mutex);row.Bind(m);
     Completed(row,frame,clip,static_cast<unsigned>(clock()),ordinary);
+    const auto& capture=row.Frame(frame);
+    Draw job{};job.frame=frame;job.scope=m.scope;job.spawner=m.spawner;job.occurrence=m.occurrence;
+    job.id=m.id;job.peer=m.peerId;job.generation=m.generation;job.motionSet=capture.input.set;job.posture=capture.input.posture;
+    job.reason=!ordinary||capture.cover?Reason::Protected:clip.gait==Gait::Unknown?Reason::Output:Reason::Admitted;
+    RecordBuild(true,job,Route::Stock,clip,clip.track);
 }
 inline void Published(std::uintptr_t actor,Clip clip){PublishAt(actor,clip,&HostOrdinary,&enemy_animation::Micros);}
-inline bool ForPacket(const nr_enemy::Sample& s,Id scope,Intent& out){
+inline bool ForPacket(const nr_enemy::Sample& s,Id scope,Intent& out,bool allowSelected){
     unsigned index{};Map m{};
     if(s.attack.episode){Note(Step::HostMotionProtected);return false;}
     if(!producerReady.load()||!s.sourceSkeleton||!enemy_animation::host.load()||
@@ -122,39 +129,47 @@ inline bool ForPacket(const nr_enemy::Sample& s,Id scope,Intent& out){
     }
     auto& row=actors[index];std::lock_guard lock(row.mutex);
     if(row.body!=m){Note(Step::HostMotionNoBinding);return false;}
-    return Select(row,s.capturedUs,out);
+    return Select(row,s.capturedUs,out,allowSelected);
 }
 struct Current {Body body{};Map map{};unsigned index{};Endpoint endpoint{};Id firstSequence{};std::uint32_t target{};};
 inline bool SelectEndpoint(const History& history,std::uint32_t rootCapture,Id now,Current& c,Draw& d){
     Step miss{};
     const auto p=history.At(rootCapture,now,&miss);
-    if(!p){Note(miss);d.reason=Reason::NoInput;return false;}
+    if(!p){d.step=miss;Note(miss);d.reason=Reason::NoInput;return false;}
     d.sequence=p->sequence;d.captured=p->intent.captured;d.gait=p->intent.gait;d.moving=p->speed>=.6f;
+    d.motionSet=p->intent.set;d.posture=p->intent.posture;d.expectedClip=p->intent.selectedClip;d.expectedPhase=p->intent.selectedPhase;
     c.endpoint=*p;c.target=rootCapture;c.firstSequence=history.StartOf(*p);return true;
 }
 template<class Locate,class Inspect>
 inline bool ReceiverAt(std::uintptr_t actor,Current& c,Draw& result,Id localUs,Locate locate,Inspect inspect){
     result.frame=OrdinaryFrame();result.reason=Reason::Identity;
-    if(!locate(actor,c.body,c.map)||c.body.human||!c.map.actor){Note(Step::GuestBindingNotFound);return false;}
+    const auto refused=[&](Step why){result.step=why;Note(why);return false;};
+    if(!locate(actor,c.body,c.map)||c.body.human||!c.map.actor)return refused(Step::GuestBindingNotFound);
     const auto& m=c.map;
     result.id=m.id;result.peer=m.peerId;result.generation=m.generation;result.scope=m.scope;result.spawner=m.spawner;result.occurrence=m.occurrence;
-    if(!result.frame||c.body.slot>=actors.size()||!Bound(m)){Note(Step::GuestBindingRetired);return false;}
+    if(!result.frame||c.body.slot>=actors.size()||!Bound(m))return refused(Step::GuestBindingRetired);
     bool ordinary=false,terminal=false;
     const auto owner=inspect(c.body,m,GetTickCount64(),&ordinary,&terminal);
     if(host_root::Acquired(owner)||owner==host_motion::Owner::Dead||terminal||(!ordinary&&owner==host_motion::Owner::Ordinary)){
         result.reason=Reason::Protected;return false;
     }
-    if(owner!=host_motion::Owner::Ordinary||!ordinary){Note(Step::GuestBindingOwner);return false;}
+    if(owner!=host_motion::Owner::Ordinary||!ordinary)return refused(Step::GuestBindingOwner);
     c.index=c.body.slot;
     nr_enemy::pose::NativePose actual{};
     const bool measured=enemy_animation::ReadRoot(actor,actual);
+    // A replay refusal can record zero for its attempted receiver. Check this bound body directly.
+    const auto localSkeleton=r97_commands::ReceiverSkeleton(actor);
     auto& state=host_root::slots[c.index];std::lock_guard lock(state.mutex);
     if(state.body!=c.body||state.motionEpoch!=channel.MotionEpoch()||state.matcherMotion!=state.motionEpoch||
-       state.matcherSpatial!=state.spatialEpoch){Note(Step::GuestBindingEpoch);return false;}
-    if(!state.sourceSkeleton||state.sourceSkeleton!=state.receiverSkeleton){Note(Step::GuestBindingSkeleton);return false;}
+       state.matcherSpatial!=state.spatialEpoch)return refused(Step::GuestBindingEpoch);
+    if(!state.sourceSkeleton||!localSkeleton||state.sourceSkeleton!=localSkeleton){
+        Note(Step::GuestBindingSkeleton);
+        return refused(!state.sourceSkeleton?Step::GuestRigSourceMissing:!localSkeleton?Step::GuestRigLocalMissing:Step::GuestRigDifferent);
+    }
+    if(localSkeleton!=state.receiverSkeleton)Note(Step::GuestRigRecovered);
     const auto& r=state.render;
     if(r.owner!=host_motion::Owner::Ordinary||!r.choice.Ready()||r.frame>result.frame||result.frame-r.frame>1){
-        Note(Step::GuestBindingRender);return false;
+        return refused(Step::GuestBindingRender);
     }
     result.epoch=state.spatialEpoch;
     if(measured){
@@ -192,9 +207,10 @@ inline void Feed(Actor& row,const Current& c,Draw d,std::uint8_t* input,const In
         d.reason=Reason::Identity;
         if(root_write::Pose(writer,Valid(host),c.map.actor)&&root_write::Current(writer,current(),c.map.actor)){
             d.reason=WriteValues(input,host,local)?Reason::Admitted:Reason::NoProducer;
+            if(d.reason!=Reason::Admitted)d.step=Step::GuestFeedWriteFailed;
             Note(d.reason==Reason::Admitted?Step::GuestIntentsApplied:Step::GuestFeedWriteFailed);
         }
-    }else Note(Step::GuestFeedRejectedStance);
+    }else{d.step=Step::GuestFeedRejectedStance;Note(d.step);}
     row.feed=d;
 }
 template<class Resolve,class Clock>
@@ -276,11 +292,15 @@ inline bool Admit(Actor& row,const Current& c,Draw& d,const Clip* stock){
     // Both selections must denote the identical uninterrupted authenticated input.
     if(row.body!=c.map||!feed.frame||feed.frame>d.frame||d.frame-feed.frame>1||feed.epoch!=d.epoch||
        feed.sequence<c.firstSequence||feed.sequence>d.sequence||!Within(c.target,feed.captured,InputAgeUs)){
-        d.reason=Reason::NoProducer;if(!stock)Note(Step::GuestFeedChangedAtDraw);return false;
+        d.reason=Reason::NoProducer;d.step=Step::GuestFeedChangedAtDraw;if(!stock)Note(d.step);return false;
     }
-    d.matched=feed.matched;d.reason=feed.reason;
+    d.matched=feed.matched;d.reason=feed.reason;d.step=feed.step;
     if(d.reason!=Reason::Admitted||!stock)return d.reason==Reason::Admitted;
-    if(!row.phases.Accept(d,*stock)){Note(Step::GuestOutputGaitOrPhase);d.reason=Reason::Output;return false;}
+    const auto& intent=c.endpoint.intent;
+    if(d.gait==Gait::Selected&&(stock->sid!=intent.selectedClip||!std::isfinite(stock->phase)||std::abs(stock->phase-intent.selectedPhase)>1.f)){
+        d.step=Step::GuestOutputGaitOrPhase;Note(d.step);d.reason=Reason::Output;return false;
+    }
+    if(!row.phases.Accept(d,*stock)){d.step=Step::GuestOutputGaitOrPhase;Note(d.step);d.reason=Reason::Output;return false;}
     if(feed.frame!=d.frame||feed.sequence!=d.sequence)Note(Step::GuestDrawSameCapture);
     row.resident.Confirm(c.endpoint.intent,d.epoch);return true;
 }

@@ -37,13 +37,13 @@ inline encounter_join::EnemyBook book;
 inline nr_enemy::Channel channel;
 inline std::atomic<bool> requestHostMotion{},humanFreeMotion{},traceHumanStance{};
 namespace host_root {inline void Receive(const nr_enemy::Sample&,std::uint64_t,std::uint64_t,const infected_matcher::Intent* = nullptr);}
-namespace matcher_native {inline bool ForPacket(const nr_enemy::Sample&,std::uint64_t,infected_matcher::Intent&);}
+namespace matcher_native {inline bool ForPacket(const nr_enemy::Sample&,std::uint64_t,infected_matcher::Intent&,bool allowSelected=false);}
 inline bool AcceptMotionPacket(nr_enemy::Channel& wireChannel,const nr_enemy::Signer* signer,bool samePeer,
                                std::span<const std::uint8_t> bytes,nr_enemy::Packet& packet,std::uint64_t now){
     namespace m=infected_matcher;
     if(bytes.size()!=nr_enemy::WireBytes)return false;
     const auto kind=static_cast<nr_enemy::Kind>(bytes[6]);
-    const bool interest=kind==nr_enemy::Kind::MatcherInterest;
+    const bool interest=nr_enemy::MatcherRequest(kind);
     const bool trace=(interest||kind==nr_enemy::Kind::MatcherMotion)&&m::enabled.load(std::memory_order_relaxed);
     if(trace)m::Note(interest?m::Step::HostInterestReceived:m::Step::GuestMotionReceived);
     bool authenticated=false;
@@ -67,7 +67,7 @@ void SendMotionPacket(nr_enemy::Channel& wireChannel,const nr_enemy::Signer& aut
         using namespace infected_matcher;
         Note(Step::HostMotionCandidates);
         if(!wireChannel.WantsMatcher(now))Note(Step::HostMotionNoInterest);
-        else if(matcher_native::ForPacket(p.sample,version,p.matcher))p.kind=nr_enemy::Kind::MatcherMotion;
+        else if(matcher_native::ForPacket(p.sample,version,p.matcher,wireChannel.WantsSelected(now)))p.kind=nr_enemy::Kind::MatcherMotion;
     }
     const bool sent=transmit(auth.Sign(p));
     if(sent)++wireChannel.sent;
@@ -75,8 +75,9 @@ void SendMotionPacket(nr_enemy::Channel& wireChannel,const nr_enemy::Signer& aut
                                                                         infected_matcher::Step::HostMotionSendFailed);
 }
 template<class Transmit>
-void SendMatcherInterest(const nr_enemy::Link& scope,std::uint64_t serialNumber,const nr_enemy::Signer& auth,Transmit&& transmit){
-    const bool sent=transmit(auth.Sign({nr_enemy::Kind::MatcherInterest,false,scope.hostBoot,scope.joinBoot,serialNumber,scope.run,scope.encounter}));
+void SendMatcherInterest(const nr_enemy::Link& scope,std::uint64_t serialNumber,const nr_enemy::Signer& auth,Transmit&& transmit,
+                         nr_enemy::Kind kind=nr_enemy::Kind::MatcherInterest){
+    const bool sent=transmit(auth.Sign({kind,false,scope.hostBoot,scope.joinBoot,serialNumber,scope.run,scope.encounter}));
     infected_matcher::Note(sent?infected_matcher::Step::GuestInterestSent:infected_matcher::Step::GuestInterestSendFailed);
 }
 inline wave_spawns::Ledger waveOrders;
@@ -98,6 +99,7 @@ inline wave_spawns::Scope DirectorScope(const nr_enemy::Link& link){
 // The network worker exclusively owns the signer and packet serial.
 inline std::optional<nr_enemy::Signer> authentication;
 inline std::uint64_t sentAt{},serial{};
+inline bool advertiseSelected{};
 inline std::atomic<std::uint64_t> scopeVersion{1};
 
 inline nr_enemy::Link CurrentLink(){return channel.Context(GetTickCount64());}
@@ -125,7 +127,7 @@ inline void Clear(){
     r15_audio::Link({},GetTickCount64());
     r97_look::Link({scopeVersion.load(),0,0,0,0,false,false});
     book.Link(0,false);
-    assault_director::director.Link({},false);waveMembers.Link({},false);waveOrders.Link({},false);channel.Reset();authentication.reset();sentAt=serial=0;
+    assault_director::director.Link({},false);waveMembers.Link({},false);waveOrders.Link({},false);channel.Reset();authentication.reset();sentAt=serial=0;advertiseSelected=false;
 }
 inline void Pair(const encounter_join::Digest& key){authentication.emplace(key);}
 inline bool ScopeChanged(const nr_enemy::Link& a,const nr_enemy::Link& b){
@@ -454,8 +456,12 @@ template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
         transmit(authentication->Sign({nr_enemy::Kind::RootInterest,false,scope.hostBoot,scope.joinBoot,++serial,scope.run,scope.encounter}));
     if(!scope.host&&(host_timing::humanEnabled.load(std::memory_order_relaxed)||traceHumanStance.load(std::memory_order_relaxed)))
         transmit(authentication->Sign({nr_enemy::Kind::HumanRootInterest,false,scope.hostBoot,scope.joinBoot,++serial,scope.run,scope.encounter}));
-    if(!scope.host&&infected_matcher::enabled.load(std::memory_order_relaxed)&&infected_matcher::producerReady.load())
-        SendMatcherInterest(scope,++serial,*authentication,transmit);
+    if(!scope.host&&infected_matcher::enabled.load(std::memory_order_relaxed)&&infected_matcher::producerReady.load()){
+        // Both forms renew the ordinary lease on a new host. Old hosts understand the legacy form.
+        const auto kind=advertiseSelected?nr_enemy::Kind::MatcherStateInterest:nr_enemy::Kind::MatcherInterest;
+        advertiseSelected=!advertiseSelected;
+        SendMatcherInterest(scope,++serial,*authentication,transmit,kind);
+    }
     if(scope.host&&!enemy_animation::nativeCommands)for(unsigned slot=0;slot<encounter_join::MaxEnemies;++slot){
         const auto sample=channel.OutgoingAt(slot,++serial,now);
         if(sample&&transmit(authentication->Sign(*sample)))++channel.sent;

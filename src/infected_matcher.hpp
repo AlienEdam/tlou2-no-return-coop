@@ -7,7 +7,7 @@
 #include <cstdint>
 namespace standalone::infected_matcher {
 using Id=std::uint64_t;
-enum class Gait : unsigned char { Unknown, Idle, Travel, LowIdle, LowTravel };
+enum class Gait : unsigned char { Unknown, Idle, Travel, LowIdle, LowTravel, Selected };
 struct Intent {
     std::array<float,4> desired{},facing{};
     float scale{};
@@ -15,6 +15,8 @@ struct Intent {
     std::uint32_t captured{};
     bool faceValid{};
     Gait gait{};
+    Id selectedClip{};
+    float selectedPhase{};
     bool operator==(const Intent&)const=default;
 };
 inline bool Valid(const Intent& state){
@@ -83,6 +85,8 @@ struct History {
             if(first>e.sequence&&first-e.sequence!=1)break;
             auto observed=e.intent;
             observed.captured=last.intent.captured;
+            // Advancing the same selected clip does not change its steering interval.
+            observed.selectedPhase=last.intent.selectedPhase;
             if(observed!=last.intent)break;
             first=e.sequence;
         }
@@ -96,10 +100,13 @@ struct Draw {
     Id frame{},id{},scope{},peer{},spawner{};
     unsigned generation{},occurrence{};
     Reason reason{Reason::NoProducer};
+    Step step{Step::Count};
     bool matched{},moving{},measured{};
     float error{};
     Gait gait{};
     unsigned long long epoch{},sequence{};
     std::uint32_t captured{};
+    Id motionSet{},posture{},expectedClip{};
+    float expectedPhase{};
 };
 }

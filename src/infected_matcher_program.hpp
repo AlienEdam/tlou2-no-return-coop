@@ -60,6 +60,10 @@ struct Track {
     std::array<TrackSample,4> samples{};
     bool operator==(const Track&)const=default;
 };
+inline bool SingleMotion(const Track& t){
+    const auto& first=t.samples[0];
+    return t.count==1&&first.sid&&first.fade==1.f&&first.sample.absolute&&first.sample.art;
+}
 struct LocalProgram {
     // Four six-word clip nodes, three six-word blends, header and terminator.
     std::array<unsigned,46> words{};
@@ -69,8 +73,15 @@ struct LocalProgram {
 // Read the local resolved base track. A second live layer, track or opaque
 // layer callback can contribute to the pose and cannot be represented here.
 template<class Read>
-bool ReadTrack(Id ac,Id ctx,Track& t,Read read,Step* failure=nullptr) {
-    const auto refused=[&](Step why){if(failure)*failure=why;return false;};
+bool ReadTrack(Id ac,Id ctx,Track& t,Read read,Step* failure=nullptr,TrackEvidence* evidence=nullptr) {
+    if(evidence){*evidence={};evidence->checked=true;}
+    bool extra=false;
+    const auto refused=[&](Step why){
+        if(extra)why=Step::GuestTrackExtraLayer;
+        if(failure)*failure=why;
+        if(evidence)evidence->refusal=why;
+        return false;
+    };
     constexpr Id baseSid=0x9a7ce19baa54c278ULL;
     if(!ac||!ctx||!read(ctx,t.resource)||!t.resource||!read(t.resource+0x50,t.hierarchy)||!t.hierarchy||
        !read(t.resource+0x34,t.skeleton)||!t.skeleton||!read(t.hierarchy+4,t.hierarchyId)||!t.hierarchyId||
@@ -83,32 +94,54 @@ bool ReadTrack(Id ac,Id ctx,Track& t,Read read,Step* failure=nullptr) {
         Id name{},base{},layerName{};unsigned kind{};
         if(!read(row,name)||!read(row+8,base)||!base||!read(base+8,kind))return refused(Step::GuestTrackRegistry);
         if(name!=baseSid){
-            if(!dormantLayer||!dormantLayer(base,kind))return refused(Step::GuestTrackExtraLayer);
+            if(!dormantLayer||!dormantLayer(base,kind)){
+                if(!evidence)return refused(Step::GuestTrackExtraLayer);
+                if(!extra)evidence->extraLayer=name;
+                extra=true;
+            }
             continue;
         }
         if(t.layer||kind!=2||!read(base+0x20,layerName)||layerName!=name)return refused(Step::GuestTrackRegistry);
         t.layer=base;t.index=i;
+        if(evidence)evidence->layerIndex=i;
     }
     unsigned tracks{};std::uint16_t instances{};std::uint8_t trackOverlay{};
     if(!t.layer||!read(t.layer+0x640,tracks)||tracks!=1||!read(t.layer+0x638,t.tracks)||!t.tracks||
        !read(t.tracks,t.track)||!t.track||!read(t.track,t.instances)||!t.instances||
        !read(t.track+0x18,trackOverlay)||trackOverlay||!read(t.track+0x12,instances)||!instances||instances>t.samples.size())return refused(Step::GuestTrackLayout);
+    t.count=instances;
+    if(evidence)evidence->instances=t.count;
+    // Read the resolved player even when an auxiliary layer wins. Its clip is
+    // diagnostic at that point: the complete pose still belongs to replay.
+    auto& first=t.samples[0];
+    if(!read(t.instances,first.instance)||!first.instance||!read(first.instance+0x108,first.sid)||!first.sid)
+        return refused(Step::GuestTrackState);
+    const bool firstBound=ReadBoundSample(first.instance,first.sample,read);
+    if(evidence){
+        evidence->stateSid=first.sid;
+        if(firstBound&&read(first.sample.art+0x18,evidence->selectedSid)&&evidence->selectedSid){
+            evidence->sampler=first.sample.absolute?Sampler::Motion:Sampler::Plain;
+            evidence->samplerTime=first.sample.time;
+        }
+    }
+    if(extra)return refused(Step::GuestTrackExtraLayer);
     for(unsigned field:{0x680u,0x688u,0x690u}){
         Id callback{};
         if(!read(t.layer+field,callback)||callback)return refused(Step::GuestTrackCallback);
     }
-    t.count=instances;
     for(unsigned i=0;i<t.count;++i){
         auto& v=t.samples[i];
         std::uint8_t timeGate{},blendFlags{},quantized{};float phaseOverride{};std::int32_t sharedTime{},mask{};
-        if(!read(t.instances+sizeof(Id)*i,v.instance)||!v.instance||!read(v.instance+0x108,v.sid)||
-           Classify(v.sid)==Gait::Unknown||!read(v.instance+0x1b4,timeGate)||(timeGate&0x8f)||
+        if(i&&(!read(t.instances+sizeof(Id)*i,v.instance)||!v.instance||!read(v.instance+0x108,v.sid)||!v.sid))
+            return refused(Step::GuestTrackState);
+        if(!read(v.instance+0x1b4,timeGate)||(timeGate&0x8f)||
            !read(v.instance+0x1e4,phaseOverride)||phaseOverride!=-1.f||
            !read(v.instance+0x1e8,sharedTime)||sharedTime>=0||!read(v.instance+0x1b5,blendFlags)||(blendFlags&0x21)||
            !read(v.instance+0x1d0,mask)||mask>=0||
            !read(v.instance+0x18c,v.fade)||!std::isfinite(v.fade)||
            v.fade<0.f||v.fade>1.f)return refused(Step::GuestTrackState);
-        if(!ReadBoundSample(v.instance,v.sample,read))return refused(Step::GuestTrackSampler);
+        if(!(i?ReadBoundSample(v.instance,v.sample,read):firstBound))return refused(Step::GuestTrackSampler);
+        if(Classify(v.sid)==Gait::Unknown&&!SingleMotion(t))return refused(Step::GuestTrackUnlistedSampler);
         const auto art=v.sample.art;
         Id name{};unsigned authored{};
         if(!art||!read(art+0x18,name)||name!=v.sid||!read(art+0x50,v.source)||v.source!=t.skeleton||
@@ -134,7 +167,7 @@ inline LocalProgram MakeProgram(const Track& t) {
     for(unsigned n=t.count;n;--n){
         const auto& v=t.samples[n-1];
         if(!v.sample.art||!v.source||v.frames<2||!std::isfinite(v.frame)||v.frame<0.f||v.frame>static_cast<float>(v.frames-1)||
-           !std::isfinite(v.fade)||v.fade<0.f||v.fade>1.f||Classify(v.sid)==Gait::Unknown)return {};
+           !std::isfinite(v.fade)||v.fade<0.f||v.fade>1.f||(Classify(v.sid)==Gait::Unknown&&!SingleMotion(t)))return {};
         if(v.fade==0.f)continue;
         const bool base=n==t.count;
         const unsigned target=base?0u:1u;
