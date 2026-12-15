@@ -156,6 +156,24 @@ inline bool EntryCallbackActive(const SaveCursor& cursor,Id move,Id helper,Id in
     std::unique_lock lock(saveLock,std::try_to_lock);
     return lock&&EntryCallbackActive(cursor,saveCallbacks,saveCount,missedSaveEdges.load(),move,helper,infected,currentGeneration);
 }
+inline bool FinishedSave(const SaveCursor& cursor,const std::array<SaveCallback,16>& rows,Id count,
+                         unsigned missed,Id move,Id helper,Id infected){
+    if(!cursor.captured||!cursor.accepted||missed!=cursor.missed||count<cursor.first||count-cursor.first>rows.size())return false;
+    unsigned generation{};
+    for(Id i=cursor.first;i<count;++i){
+        const auto& r=rows[i%rows.size()];
+        if(r.move!=move||r.helper!=helper||r.infected!=infected||!r.ended||!r.generation)continue;
+        if(r.setter){
+            if(generation)return false;
+            if(r.action==cursor.accepted)generation=r.generation;
+        }else if(generation==r.generation&&r.removed==helper)return true;
+    }
+    return false;
+}
+inline bool FinishedSave(const SaveCursor& cursor,Id move,Id helper,Id infected){
+    std::unique_lock guard(saveLock,std::try_to_lock);
+    return guard&&FinishedSave(cursor,saveCallbacks,saveCount,missedSaveEdges.load(),move,helper,infected);
+}
 inline Id* TraceSaveCallback(Id* out,Id function,unsigned count,const Id* args,Script stock){
     const bool setter=count==12;
     SaveCallback row{};Id sequence{};

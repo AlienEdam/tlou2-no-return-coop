@@ -581,6 +581,12 @@ inline void RescueOwnerEvent(){
           !pg::EntryCallbackActive(cursor,rows,17,0,22,33,44),"lost or overwritten callbacks cannot extend ownership");
     rows[1]=rows[0];rows[1].setter=false;
     Check(!pg::EntryCallbackActive(cursor,rows,2,0,22,33,44),"native removal closes the callback lease");
+    Check(!pg::FinishedSave(cursor,rows,1,0,22,33,44)&&!pg::FinishedSave(cursor,rows,2,0,22,33,44),
+        "an accepted start or unrelated removal earns no rescue");
+    rows[1].removed=33;
+    Check(pg::FinishedSave(cursor,rows,2,0,22,33,44)&&!pg::FinishedSave(cursor,rows,2,1,22,33,44)&&
+        !pg::FinishedSave(cursor,rows,2,0,22,33,45),"completed rescue requires the same cast and all callbacks");
+    rows[1].ended=0;Check(!pg::FinishedSave(cursor,rows,2,0,22,33,44),"an unfinished removal earns no rescue");
     wchar_t file[32768]{};
     if(GetEnvironmentVariableW(L"NR_R479_ENTRY_LIFETIMES",file,32768)){
         std::ifstream input{std::filesystem::path(file)};unsigned press{},n{};

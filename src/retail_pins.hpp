@@ -3,6 +3,27 @@
 #include <array>
 #include <cstdint>
 namespace standalone::retail {
+namespace scoreboard {
+inline constexpr std::uintptr_t Fired=0x3409c0,Impact=0x340ba0;
+inline constexpr pin_match::Pin ReadInt{"checked score-tab integer field",0x1e1ca30,90,0x2357f7cf79439029ULL};
+inline constexpr std::array<std::uintptr_t,7> Calls{0xb97799,0x11900b7,0x11a0692,0x905e52,0x1156472,0x5057b1,0x505307};
+inline constexpr std::array<std::uintptr_t,7> Targets{Fired,Fired,Impact,Impact,Impact,0x1b8b1d0,0x1573330};
+inline constexpr std::array Pins{
+    ReadInt,
+    pin_match::Pin{"ordinary npc-died event and its victim and killer",0x505715,161,0xec5b4d9f3fc52d5bULL},
+    pin_match::Pin{"alternate npc-died event and its victim and killer",0x505210,252,0x7f7499595e3b5ce3ULL},
+    pin_match::Pin{"stock get-int32 checks the explicit script and its parent",0x1ffc135,54,0xd57bed5919b74cebULL},
+    pin_match::Pin{"stock profile hit, headshot and fired indices",0x33d6c3,94,0x8c453fc1147fe6bfULL},
+    pin_match::Pin{"fire statistic from held weapon",0xb97775,41,0x7e62b3dbbfc4295bULL},
+    pin_match::Pin{"flame statistic from held weapon",0x1190094,40,0x74a70198c2e7c7e0ULL},
+    pin_match::Pin{"projectile statistic with stock hit classification",0x11a0651,70,0x6197bfbc5d26d79dULL},
+    pin_match::Pin{"second stock attack hit statistic",0x905e0d,74,0x1e94c1904d7bd01cULL},
+    pin_match::Pin{"area impact's source process handle",0x11562cc,64,0xef1d153f5980900eULL},
+    pin_match::Pin{"area hit statistic from verified source record",0x1156454,35,0xa3d3a55ce21da62bULL},
+    pin_match::Pin{"stock fired increment and missing index",0x3409db,37,0x84c779ebc749e43cULL},
+    pin_match::Pin{"stock hit and head increments and classification bit",0x340bba,85,0x50fb6e114a87a49fULL}
+};
+}
 namespace leg_ik {
 inline constexpr std::uintptr_t BoundPoseCall=0x1f46267;
 inline constexpr pin_match::Pin FrameRead{"leg IK stack output, actor bound frame and pose call",BoundPoseCall-32,64,0x686cbd24c2338442ULL};

@@ -1,4 +1,5 @@
 #pragma once
+#include "encounter_scoreboard.hpp"
 #include "coop_revive.hpp"
 #include "coop_death_scene.hpp"
 #include "coop_revive_damage.hpp"
@@ -568,6 +569,7 @@ inline bool RestoreOwner(U now){
         return SeatCurrent(p.physical,true)&&Vitals(p.physical.component,hp)&&hp.current==restored;
     });
     if(!committed)return false;
+    scoreboard::ledger.Restore(scoreboard::From(p.link),view.localEpisode);
     ++restores;return true;
 }
 inline void FinishSecondary(const Pair& p,U now){

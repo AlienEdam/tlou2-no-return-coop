@@ -87,6 +87,11 @@ inline void FinishPhysical(PhysicalBlow& f){
     std::uintptr_t component{};float hp{};
     if(d.key.victim.component&&ReadHealth(native::game,f.victim,f.body,d.key.victim.component,component,hp))d.hpAfter=hp;
     d.zero=d.hpBefore>0&&d.hpAfter==0;d.returned=true;d.blow=f.hit;
+    if(d.zero&&d.writerZero&&activeHost){
+        const auto& k=d.key;
+        scoreboard::ledger.Enemy({k.scope.hostBoot,k.scope.guestBoot,k.scope.run,k.scope.encounter},
+            {k.target.spawner,k.target.hostId,k.target.occurrence},scoreboard::Seat::Host,false);
+    }
     if(d.zero||f.hit.cause==hits::BlowCause::Melee||f.hit.cause==hits::BlowCause::Finisher)lethal_contacts::Record(d);
 }
 // Called only after the owner wound selected a verified asset and changed native

@@ -14,6 +14,7 @@ P1 (host) runs the No Return encounter: spawns, enemy AI, waves, credit and the 
 | Enemy mark and spoken warning | the marking player chooses a recording using the partner's last signed position and facing | resolves the same enemy occurrence and plays the signed recording on the marking character |
 | A player's hit on an enemy | attacker's PC | host applies health once and ignores its copy's own hit |
 | Death | whoever lands the kill, held while a paired move still plays | plays the death |
+| Encounter scoreboard | the host confirms hostile deaths and completed grapple saves. Each physical player counts local stock shots, head hits and verified restores received | both display the host's signed final totals for the selected encounter |
 | Breakable glass and other stock physics destructibles | the physical player whose shot or melee impact fractures the rigid body | finds the same authored object and rigid body and submits the stock destruction impulse once |
 
 The host can settle an unnumbered guest death notice after a verified guest-origin hit reduced the same enemy's host health. The host must independently sample the living enemy at 1 HP for two seconds, with at most one second between samples. The hit and notice each expire for this purpose after 30 seconds. Healing during the low-health interval or a new actor generation cancels recovery. The existing native death service respects paired actions and owns the single settlement.

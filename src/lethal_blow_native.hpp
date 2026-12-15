@@ -172,14 +172,16 @@ inline hits::ShotOutcome HostShot(gc::NativeHost& host,const hits::Event& event,
     peer_death_damage::Receipt receipt{};
     const auto source=mem::Seat(1);const auto shooter=mem::Resolve(source);
     const enemy_wound_surface::OwnerScope observed(shooter,body,event.blow.weapon,true);
-    bool returned=false;
-    if(!Apply(mem::game,game,target,link,event.blow,current,receipt,reserve,[]{},claim,key,&returned,&why))
+    bool returned=false,writerZero=false;
+    if(!Apply(mem::game,game,target,link,event.blow,current,receipt,reserve,[]{},claim,key,&returned,&why,&writerZero))
         return Outcome::NotEntered;
     auto& applied=host.bulletApplication;
     applied.returned=applied.terminalReturned=returned;
     applied.before=seen.health;
     if(receipt.after){applied.readHealth=true;applied.after=static_cast<float>(*receipt.after);}
     if(receipt.after&&*receipt.after==0){
+        if(writerZero)scoreboard::ledger.Enemy({event.scope.hostBoot,event.scope.guestBoot,event.scope.run,event.scope.encounter},
+            {event.target.spawner,event.target.hostId,event.target.occurrence},scoreboard::Seat::Guest,false);
         host.NoteLethal(event,true);
         gc::NoteBullet(host.row.key,event.target.guestId,event.serial,GetTickCount64(),encounter_join::BulletPhase::HostApplied);
     }
