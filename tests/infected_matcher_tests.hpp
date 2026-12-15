@@ -2,7 +2,7 @@
 #include "../src/infected_matcher_draw.hpp"
 #include "../src/lib/enemy/wire.hpp"
 #include <stdexcept>
-void TestInfectedMatcherDraw();
+void TestInfectedMatcherDraw(void(*)(std::uintptr_t,unsigned,void*,float(*)(void*,bool)));
 namespace infected_matcher_tests {
 namespace m=standalone::infected_matcher;
 inline void Check(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
@@ -10,6 +10,9 @@ inline m::Intent Input(){
     m::Intent i{};i.set=17;i.posture=21;i.scale=1;i.desired[2]=1;i.facing[2]=1;i.faceValid=true;
     i.captured=0xfffffff0;i.gait=m::Gait::Travel;return i;
 }
+}
+#include "infected_matcher_link.hpp"
+namespace infected_matcher_tests {
 inline void Run(){
     auto h=Input();auto local=h;
     m::ResidentSets known;
@@ -71,10 +74,12 @@ inline void Run(){
         const bool hybrid=value&&std::wstring_view(value)==L"hybrid";
         const bool other=value&&(std::wstring_view(value)==L"puppet"||std::wstring_view(value)==L"local");
         Check(m::enabled==hybrid&&en::requestHostMotion!=other,"opt-in follows existing host root option");
-        if(hybrid)Check(en::MotionStatus().find("\"enemyCopyMotion\":\"hybrid\"")!=std::string::npos,"observable option");
+        const auto status=en::MotionStatus();
+        Check((status.find("\"infectedMatcherPipeline\":")!=std::string::npos)==hybrid,"both-seat counters require only hybrid mode");
+        if(hybrid)Check(status.find("\"enemyCopyMotion\":\"hybrid\"")!=std::string::npos,"observable option");
     }
     DeleteFileW(ini);
-    TestInfectedMatcherDraw();
+    TestInfectedMatcherDraw(&link::Run);
     std::ostringstream off;
     Check(!m::enabled,"restored default mode");
     m::WriteJournal(off);

@@ -69,32 +69,33 @@ struct LocalProgram {
 // Read the local resolved base track. A second live layer, track or opaque
 // layer callback can contribute to the pose and cannot be represented here.
 template<class Read>
-bool ReadTrack(Id ac,Id ctx,Track& t,Read read) {
+bool ReadTrack(Id ac,Id ctx,Track& t,Read read,Step* failure=nullptr) {
+    const auto refused=[&](Step why){if(failure)*failure=why;return false;};
     constexpr Id baseSid=0x9a7ce19baa54c278ULL;
     if(!ac||!ctx||!read(ctx,t.resource)||!t.resource||!read(t.resource+0x50,t.hierarchy)||!t.hierarchy||
        !read(t.resource+0x34,t.skeleton)||!t.skeleton||!read(t.hierarchy+4,t.hierarchyId)||!t.hierarchyId||
-       !read(ac+0x20,t.entries)||!t.entries||t.entries>32||!read(ac+0x28,t.registry)||!t.registry)return false;
+       !read(ac+0x20,t.entries)||!t.entries||t.entries>32||!read(ac+0x28,t.registry)||!t.registry)return refused(Step::GuestTrackRegistry);
     for(unsigned i=0;i<t.entries;++i){
         const auto row=t.registry+0x20ull*i;
         std::uint8_t active{};
-        if(!read(row+0x14,active))return false;
+        if(!read(row+0x14,active))return refused(Step::GuestTrackRegistry);
         if(!active)continue;
         Id name{},base{},layerName{};unsigned kind{};
-        if(!read(row,name)||!read(row+8,base)||!base||!read(base+8,kind))return false;
+        if(!read(row,name)||!read(row+8,base)||!base||!read(base+8,kind))return refused(Step::GuestTrackRegistry);
         if(name!=baseSid){
-            if(!dormantLayer||!dormantLayer(base,kind))return false;
+            if(!dormantLayer||!dormantLayer(base,kind))return refused(Step::GuestTrackExtraLayer);
             continue;
         }
-        if(t.layer||kind!=2||!read(base+0x20,layerName)||layerName!=name)return false;
+        if(t.layer||kind!=2||!read(base+0x20,layerName)||layerName!=name)return refused(Step::GuestTrackRegistry);
         t.layer=base;t.index=i;
     }
     unsigned tracks{};std::uint16_t instances{};std::uint8_t trackOverlay{};
     if(!t.layer||!read(t.layer+0x640,tracks)||tracks!=1||!read(t.layer+0x638,t.tracks)||!t.tracks||
        !read(t.tracks,t.track)||!t.track||!read(t.track,t.instances)||!t.instances||
-       !read(t.track+0x18,trackOverlay)||trackOverlay||!read(t.track+0x12,instances)||!instances||instances>t.samples.size())return false;
+       !read(t.track+0x18,trackOverlay)||trackOverlay||!read(t.track+0x12,instances)||!instances||instances>t.samples.size())return refused(Step::GuestTrackLayout);
     for(unsigned field:{0x680u,0x688u,0x690u}){
         Id callback{};
-        if(!read(t.layer+field,callback)||callback)return false;
+        if(!read(t.layer+field,callback)||callback)return refused(Step::GuestTrackCallback);
     }
     t.count=instances;
     for(unsigned i=0;i<t.count;++i){
@@ -104,21 +105,22 @@ bool ReadTrack(Id ac,Id ctx,Track& t,Read read) {
            Classify(v.sid)==Gait::Unknown||!read(v.instance+0x1b4,timeGate)||(timeGate&0x8f)||
            !read(v.instance+0x1e4,phaseOverride)||phaseOverride!=-1.f||
            !read(v.instance+0x1e8,sharedTime)||sharedTime>=0||!read(v.instance+0x1b5,blendFlags)||(blendFlags&0x21)||
-           !read(v.instance+0x1d0,mask)||mask>=0||!ReadBoundSample(v.instance,v.sample,read)||
+           !read(v.instance+0x1d0,mask)||mask>=0||
            !read(v.instance+0x18c,v.fade)||!std::isfinite(v.fade)||
-           v.fade<0.f||v.fade>1.f)return false;
+           v.fade<0.f||v.fade>1.f)return refused(Step::GuestTrackState);
+        if(!ReadBoundSample(v.instance,v.sample,read))return refused(Step::GuestTrackSampler);
         const auto art=v.sample.art;
         Id name{};unsigned authored{};
         if(!art||!read(art+0x18,name)||name!=v.sid||!read(art+0x50,v.source)||v.source!=t.skeleton||
            !read(art+0x38,v.data)||!v.data||!read(v.data+4,authored)||authored!=t.hierarchyId||
-           !read(v.data+0x22,v.frames)||v.frames<2)return false;
+           !read(v.data+0x22,v.frames)||v.frames<2)return refused(Step::GuestTrackArt);
         v.frame=v.sample.time;
         if(!v.sample.absolute){
-            if(!read(v.data+0x38,quantized))return false;
+            if(!read(v.data+0x38,quantized))return refused(Step::GuestTrackArt);
             v.frame*=static_cast<float>(v.frames-1);
             if(quantized)v.frame=std::ceil(v.frame);
         }
-        if(!human_clip::ClipFits(art,authored,v.frame,read))return false;
+        if(!human_clip::ClipFits(art,authored,v.frame,read))return refused(Step::GuestTrackArt);
     }
     return true;
 }

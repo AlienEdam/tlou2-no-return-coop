@@ -133,19 +133,24 @@ inline void Roster(nr_enemy::Adapter& native,const nr_enemy::Link& link,std::uin
     }
 }
 inline void Receive(const nr_enemy::Sample& sample,std::uint64_t scope,Time received,const infected_matcher::Intent* intent){
+    using infected_matcher::Step;
+    const bool trace=intent&&infected_matcher::enabled.load(std::memory_order_relaxed);
+    const auto refusal=[&](Step why){if(trace)infected_matcher::Note(why);};
     nr_enemy::View view{};
     if(!Enabled()||!sample.sourceGeneration||!book.TryLocal(sample.targetId,view)||!view.key||view.slot>=slots.size()||
-       view.peerId!=sample.sourceId||view.key.spawner!=sample.spawner||view.key.occurrence!=sample.occurrence)return;
+       view.peerId!=sample.sourceId||view.key.spawner!=sample.spawner||view.key.occurrence!=sample.occurrence){
+        refusal(Step::GuestMotionRejectedBinding);return;
+    }
     auto& s=slots[view.slot];std::lock_guard guard(s.mutex);
     if(!Matches(s.body,view)||s.body.scope!=scope||s.body.hostBoot!=sample.hostBoot||s.body.guestBoot!=sample.joinBoot||
        s.body.key.run!=sample.run||s.body.key.encounter!=sample.encounter||
-       received<s.boundAt||received-s.boundAt<Time(sample.age)*1000)return;
+       received<s.boundAt||received-s.boundAt<Time(sample.age)*1000){refusal(Step::GuestMotionRejectedRoomOrAge);return;}
     const auto epoch=channel.MotionEpoch();
     if(s.motionEpoch!=epoch){
         s.stream.Reset();s.render={};s.timed.Reset();host_timing::retired.Add(s.timed.handback);s.timed={};s.meter={};s.feet={};s.afterProtectedDraw=s.timedFrame=false;s.beforeJump.reset();s.lastSequence=0;s.motionEpoch=epoch;s.stance={};
     }
-    if(sample.sequence<=s.lastSequence)return;
-    if(view.peerKilled&&(!s.sourceGeneration||s.sourceGeneration!=sample.sourceGeneration))return;
+    if(sample.sequence<=s.lastSequence){refusal(Step::GuestMotionRejectedSequence);return;}
+    if(view.peerKilled&&(!s.sourceGeneration||s.sourceGeneration!=sample.sourceGeneration)){refusal(Step::GuestMotionRejectedLife);return;}
     if(s.sourceGeneration&&s.sourceGeneration!=sample.sourceGeneration){
         const auto floor=s.lastSequence;
         s.NewBody(s.body,received,State::Generation);s.lastSequence=floor;s.stream.Reset(floor);
@@ -172,9 +177,10 @@ inline void Receive(const nr_enemy::Sample& sample,std::uint64_t scope,Time rece
             s.matcherSpatial=s.spatialEpoch;s.matcherMotion=epoch;
             s.matcherInputs.Push({sample.sequence,received-Time(sample.age)*1000,sample.capturedUs,
                                   intent?*intent:infected_matcher::Intent{},nr_enemy::GroundSpeed(sample)});
-        }
+            if(trace)infected_matcher::Note(Step::GuestMotionAccepted);
+        }else refusal(Step::GuestMotionRejectedBinding);
         s.lastSequence=sample.sequence;s.look=sample.look;s.sourceGeneration=sample.sourceGeneration;s.sourceSkeleton=sample.sourceSkeleton;
-    }
+    }else refusal(Step::GuestMotionRejectedRoot);
 }
 inline void Birth(const nr_enemy::View& v,Time us){
     if(!Enabled()||!v.key||v.slot>=slots.size())return;

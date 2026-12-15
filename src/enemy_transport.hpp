@@ -38,6 +38,47 @@ inline nr_enemy::Channel channel;
 inline std::atomic<bool> requestHostMotion{},humanFreeMotion{},traceHumanStance{};
 namespace host_root {inline void Receive(const nr_enemy::Sample&,std::uint64_t,std::uint64_t,const infected_matcher::Intent* = nullptr);}
 namespace matcher_native {inline bool ForPacket(const nr_enemy::Sample&,std::uint64_t,infected_matcher::Intent&);}
+inline bool AcceptMotionPacket(nr_enemy::Channel& wireChannel,const nr_enemy::Signer* signer,bool samePeer,
+                               std::span<const std::uint8_t> bytes,nr_enemy::Packet& packet,std::uint64_t now){
+    namespace m=infected_matcher;
+    if(bytes.size()!=nr_enemy::WireBytes)return false;
+    const auto kind=static_cast<nr_enemy::Kind>(bytes[6]);
+    const bool interest=kind==nr_enemy::Kind::MatcherInterest;
+    const bool trace=(interest||kind==nr_enemy::Kind::MatcherMotion)&&m::enabled.load(std::memory_order_relaxed);
+    if(trace)m::Note(interest?m::Step::HostInterestReceived:m::Step::GuestMotionReceived);
+    bool authenticated=false;
+    if(!samePeer||!signer||!signer->Read(bytes,packet,trace?&authenticated:nullptr)){
+        ++wireChannel.rejected;++wireChannel.rejectPeer;
+        if(trace)m::Note(!samePeer?m::Step::WireWrongPeer:!signer?m::Step::WireNoKey:
+                         authenticated?m::Step::WireBadPayload:m::Step::WireBadMac);
+        if(trace)m::Note(interest?(authenticated?m::Step::HostInterestRejectedWire:m::Step::HostInterestRejectedPeer):
+                                  (authenticated?m::Step::GuestMotionRejectedWire:m::Step::GuestMotionRejectedPeer));
+        return false;
+    }
+    const bool accepted=wireChannel.Receive(packet,now);
+    if(trace)m::Note(interest?(accepted?m::Step::HostInterestAccepted:m::Step::HostInterestRejectedChannel):
+                              (accepted?m::Step::GuestMotionChannelAccepted:m::Step::GuestMotionRejectedChannel));
+    return accepted;
+}
+template<class Transmit>
+void SendMotionPacket(nr_enemy::Channel& wireChannel,const nr_enemy::Signer& auth,nr_enemy::Packet& p,std::uint64_t version,
+                      std::uint64_t now,Transmit&& transmit){
+    if(p.kind==nr_enemy::Kind::BoundMotion&&infected_matcher::enabled.load(std::memory_order_relaxed)){
+        using namespace infected_matcher;
+        Note(Step::HostMotionCandidates);
+        if(!wireChannel.WantsMatcher(now))Note(Step::HostMotionNoInterest);
+        else if(matcher_native::ForPacket(p.sample,version,p.matcher))p.kind=nr_enemy::Kind::MatcherMotion;
+    }
+    const bool sent=transmit(auth.Sign(p));
+    if(sent)++wireChannel.sent;
+    if(p.kind==nr_enemy::Kind::MatcherMotion)infected_matcher::Note(sent?infected_matcher::Step::HostMotionSent:
+                                                                        infected_matcher::Step::HostMotionSendFailed);
+}
+template<class Transmit>
+void SendMatcherInterest(const nr_enemy::Link& scope,std::uint64_t serialNumber,const nr_enemy::Signer& auth,Transmit&& transmit){
+    const bool sent=transmit(auth.Sign({nr_enemy::Kind::MatcherInterest,false,scope.hostBoot,scope.joinBoot,serialNumber,scope.run,scope.encounter}));
+    infected_matcher::Note(sent?infected_matcher::Step::GuestInterestSent:infected_matcher::Step::GuestInterestSendFailed);
+}
 inline wave_spawns::Ledger waveOrders;
 inline std::array<command_delivery::Pending,enemy_animation::Slots> pendingCommands;
 inline bool CommandsPending(){
@@ -264,8 +305,8 @@ inline bool Receive(std::span<const std::uint8_t> bytes,const sockaddr_in& from,
     if(bytes.size()!=nr_enemy::WireBytes||bytes[0]!='N'||bytes[1]!='E'||bytes[2]!='C'||bytes[3]!='7')return false;
     const auto version=scopeVersion.load();
     nr_enemy::Packet packet;
-    if(!peer.Same(from)||!authentication||!authentication->Read(bytes,packet)){++channel.rejected;++channel.rejectPeer;}
-    else if(channel.Receive(packet,now)&&nr_enemy::Motion(packet.kind)&&packet.host&&packet.sample.poseReady){
+    if(AcceptMotionPacket(channel,authentication?&*authentication:nullptr,peer.Same(from),bytes,packet,now)&&
+       nr_enemy::Motion(packet.kind)&&packet.host&&packet.sample.poseReady){
         const auto& sample=packet.sample;
         if(nr_enemy::Bound(packet.kind)&&requestHostMotion.load(std::memory_order_relaxed))
             host_root::Receive(sample,version,arrivalUs?arrivalUs:enemy_animation::Micros(),packet.kind==nr_enemy::Kind::MatcherMotion?&packet.matcher:nullptr);
@@ -373,9 +414,7 @@ template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
                 kind=nr_enemy::Kind::HumanMotion;
             if(!s.look&&!nr_enemy::Bound(kind))continue;
             nr_enemy::Packet p{kind,true,live.hostBoot,live.joinBoot,++serial,live.run,live.encounter,s};
-            if(kind==nr_enemy::Kind::BoundMotion&&infected_matcher::enabled.load(std::memory_order_relaxed)&&
-               channel.WantsMatcher(now)&&matcher_native::ForPacket(s,version,p.matcher))p.kind=nr_enemy::Kind::MatcherMotion;
-            if(transmit(authentication->Sign(p)))++channel.sent;
+            SendMotionPacket(channel,*authentication,p,version,now,transmit);
         }
     }
     if(enemy_animation::nativeCommands){
@@ -416,7 +455,7 @@ template<class Transmit> void Send(std::uint64_t now,Transmit&& transmit){
     if(!scope.host&&(host_timing::humanEnabled.load(std::memory_order_relaxed)||traceHumanStance.load(std::memory_order_relaxed)))
         transmit(authentication->Sign({nr_enemy::Kind::HumanRootInterest,false,scope.hostBoot,scope.joinBoot,++serial,scope.run,scope.encounter}));
     if(!scope.host&&infected_matcher::enabled.load(std::memory_order_relaxed)&&infected_matcher::producerReady.load())
-        transmit(authentication->Sign({nr_enemy::Kind::MatcherInterest,false,scope.hostBoot,scope.joinBoot,++serial,scope.run,scope.encounter}));
+        SendMatcherInterest(scope,++serial,*authentication,transmit);
     if(scope.host&&!enemy_animation::nativeCommands)for(unsigned slot=0;slot<encounter_join::MaxEnemies;++slot){
         const auto sample=channel.OutgoingAt(slot,++serial,now);
         if(sample&&transmit(authentication->Sign(*sample)))++channel.sent;

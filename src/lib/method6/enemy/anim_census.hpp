@@ -415,24 +415,27 @@ inline std::uintptr_t MatcherJob(std::uintptr_t ac,std::uintptr_t ctx,std::uintp
     namespace m=::standalone::infected_matcher;
     const auto read=[](auto at,auto& value){return native_join::native::ReadBytes(at,&value,sizeof(value));};
     m::Track chosen{},live{};
-    if(!m::ReadTrack(ac,ctx,chosen,read))return 0;
+    const auto refused=[](m::Step why)->std::uintptr_t{m::Note(why);return 0;};
+    m::Step detail{};
+    if(!m::ReadTrack(ac,ctx,chosen,read,&detail)){m::Note(detail);return refused(m::Step::GuestOutputTrackUnavailable);}
     const auto program=m::MakeProgram(chosen);
-    if(!program.count)return 0;
+    if(!program.count)return refused(m::Step::GuestOutputProgramUnavailable);
     const auto clip=m::Output(program.Words(),&nr_replay::ReadQ);
-    if(clip.gait==m::Gait::Unknown||!m::ReadTrack(ac,ctx,live,read)||live!=chosen)return 0;
+    if(clip.gait==m::Gait::Unknown)return refused(m::Step::GuestOutputGaitOrPhase);
+    if(!m::ReadTrack(ac,ctx,live,read)||live!=chosen)return refused(m::Step::GuestOutputTrackChanged);
     std::uintptr_t buffer{},open{};
     unsigned capacity{},cursor{},openSlots{};
     if(!ReadPtr(list,buffer)||!buffer||!ReadU32(list+8,capacity)||!ReadU32(list+12,cursor)||cursor!=start||
-       cursor>capacity||buffer>UINTPTR_MAX-4ull*capacity||program.count>capacity-cursor||!ReadPtr(list+16,open)||open||!ReadU32(list+24,openSlots)||openSlots||
-       !admit(clip,chosen.skeleton))return 0;
+       cursor>capacity||buffer>UINTPTR_MAX-4ull*capacity||program.count>capacity-cursor||!ReadPtr(list+16,open)||open||!ReadU32(list+24,openSlots)||openSlots)return refused(m::Step::GuestOutputListUnavailable);
+    if(!admit(clip,chosen.skeleton))return 0;
     unsigned current{},limit{},temporarySlots{};std::uintptr_t destination{},temporary{};
     if(!ReadPtr(list,destination)||destination!=buffer||!ReadU32(list+8,limit)||limit!=capacity||
        !ReadPtr(list+16,temporary)||temporary||!ReadU32(list+24,temporarySlots)||temporarySlots||
-       !ReadU32(list+12,current)||current!=cursor)return 0;
+       !ReadU32(list+12,current)||current!=cursor)return refused(m::Step::GuestOutputListUnavailable);
     const auto dest=buffer+4ull*cursor;
     const unsigned next=cursor+program.count;
     if(!nr_replay::WriteBytes(dest,program.words.data(),program.count*sizeof(unsigned))||
-       !nr_replay::WriteBytes(list+12,&next,sizeof(next)))return 0;
+       !nr_replay::WriteBytes(list+12,&next,sizeof(next)))return refused(m::Step::GuestOutputListUnavailable);
     return dest+sizeof(unsigned);
 }
 template<class Lookup>inline std::uintptr_t BuildJob(std::uintptr_t ac,std::uintptr_t ctx,std::uintptr_t list,Lookup lookup,

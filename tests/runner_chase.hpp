@@ -15,14 +15,14 @@ constexpr std::array<Endpoint,4> recorded{{
     {1562,15,9995,{401.933014f,1.741036f,239.737640f},{400.672821f,1.740999f,242.360992f}},
     {1875,0,10062,{401.455780f,1.741067f,240.541107f},{400.493622f,1.741185f,242.574722f}}
 }};
-inline nr_enemy::View PairRunner(Id now,Id spawner=standalone::runner_swing::Spawner){
+inline nr_enemy::View PairRunner(Id now,Id spawner=standalone::runner_swing::Spawner,Id guestActorId=runnerId,Id hostActorId=hostRunnerId){
     host_hit_fixture::Roster game;
     game.now=now-ej::EnemyPollMs-2;
     auto peer=std::make_unique<ej::EnemyBook>();
     const auto setup=[&](ej::EnemyBook& book,ej::Role role){
         book.Link(0,false);book.Configure(role,true,ej::EnemyFollow::Off);book.HostAuthority(true);
         book.Link(1,true);book.EnterStandaloneEncounter();
-        book.Spawned(spawner,29,role==ej::Role::Host?hostRunnerId:runnerId,game.now-10);
+        book.Spawned(spawner,29,role==ej::Role::Host?hostActorId:guestActorId,game.now-10);
         book.AfterStandaloneFrame(game,ej::VmCallSite,1);
     };
     setup(en::book,ej::Role::Join);setup(*peer,ej::Role::Host);
@@ -30,7 +30,7 @@ inline nr_enemy::View PairRunner(Id now,Id spawner=standalone::runner_swing::Spa
     Require(en::book.Build(game.now,true,guestBoot,hostBoot,page)&&peer->Build(game.now,true,hostBoot,guestBoot,page),"both runner rosters");
     en::book.Receive(page,game.now);game.now=now;en::book.AfterStandaloneFrame(game,ej::VmCallSite,1);
     const auto view=en::book.TrialView(spawner,0);
-    Require(view.paired&&view.alive&&view.peerAlive&&!view.friendly&&view.key.id==runnerId&&view.peerId==hostRunnerId,"both identities of the Shipyard runner are paired");
+    Require(view.paired&&view.alive&&view.peerAlive&&!view.friendly&&view.key.id==guestActorId&&view.peerId==hostActorId,"both identities of the Shipyard runner are paired");
     return view;
 }
 struct SwingOpening { unsigned episode; Id name,sequence; unsigned age,windupMs; xyz guest,host; };
