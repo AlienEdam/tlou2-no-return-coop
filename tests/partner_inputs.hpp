@@ -151,10 +151,22 @@ inline void Run(){
     const auto repeats=trace::repeatGuards.load();
     ++id.generation;trace::Bind(id);context=trace::Actor(id.actor);
     trace::Observe(context,Stage::LegPlane,delta.data(),4);
-    for(unsigned i=0;i<10;++i)trace::Observe(context,Stage::Guard,delta.data(),4);
+    for(unsigned i=0;i<10;++i){
+        context.seq=2000+i;
+        trace::Observe(context,Stage::Guard,delta.data(),4);
+    }
     const auto capped=trace::Status();
-    Check(countFiles()==16&&trace::files==16&&!trace::errors&&trace::guards==1025&&trace::repeatGuards==repeats&&
+    Check(countFiles()==16&&trace::files==16&&!trace::errors&&trace::guards==1025&&trace::repeatGuards==repeats+9&&
           capped.find("\"recordCap\":16,\"recordsSuppressed\":2,")!=std::string::npos,"launch cap or counters");
+    pos=capped.find("\"recentGuards\":[");
+    Check(pos!=std::string::npos&&capped.find("\"guardHits\":1025,")!=std::string::npos,"post-cap guard count");
+    const auto ringEnd=capped.find("}]",pos);
+    Check(ringEnd!=std::string::npos,"missing post-cap ring end");
+    for(unsigned i=1;i<10;++i){
+        pos=capped.find("\"sequence\":"+std::to_string(2000+i)+",\"tick\":",pos);
+        Check(pos<ringEnd,"post-cap guard absent or out of order");
+    }
+    std::cout<<"PASS r518 repeat guard history and hit count continue after the file cap\n";
     std::cout<<"PASS r518 concurrent combined first, unbound guard latch and 16-record launch cap\n";
     trace::Bind({});trace::prefix.clear();trace::attachHistory=oldAttach;
 }

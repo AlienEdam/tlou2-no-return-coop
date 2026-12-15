@@ -241,7 +241,7 @@ inline void Observe(Context c,Stage stage,const void* data,unsigned n,unsigned f
         ++guards;
         flush=flush||stamp.firstGuard||(!c.epoch&&FirstUnboundGuard(c.life));
         if(!flush){
-            if(recordRequests.load()<recordCap)RememberGuard(c,r);
+            RememberGuard(c,r);
             return;
         }
     }
