@@ -5,7 +5,7 @@
 #include "native_memory.hpp"
 #include "native_address.hpp"
 #include "internet_join.hpp"
-#include "direct_service.hpp"
+#include "hideout_paste.hpp"
 #include "../action-follow/look_catalog.hpp"
 #include "../../third_party/minhook/include/MinHook.h"
 #include <unordered_map>
@@ -32,6 +32,7 @@ inline constexpr auto CopyBody=menu::Sid("NATIVE_COOP_JOIN_CODE_BODY");
 inline std::atomic<std::shared_ptr<const std::string>> copyMessage;
 enum class DirectDialog {None,Host,Guest,Receipt};
 inline DirectDialog directDialog{};
+inline HWND hostInviteWindow{};
 inline std::string displayedCode,directMessage;
 inline std::uint64_t dialogTicket{},nextDialogRefresh{},fallbackTicket{};
 inline std::mutex documentMutex;
@@ -605,6 +606,7 @@ inline void __fastcall MessageHook(void* page,const void* message) {
         {std::lock_guard guard(shared.mutex);
          if(!shared.flow.CanHost())return;
          if(!direct::service.Hosting())direct::service.Begin(false,{},0,GetTickCount64());}
+        hostInviteWindow=native_address::GameWindow();
         if(!OpenDirect(DirectDialog::Host,0,"Finding the public endpoint for your invite...")){
             std::lock_guard guard(shared.mutex);direct::service.Clear();++shared.menuFaults;
         }
@@ -728,16 +730,13 @@ inline void ContinueCharacter(Scene scene) {
 inline void HideoutPaste(Scene scene) {
     static bool held{};
     if(scene!=Scene::Hub||modal.page){held=false;return;}
-    {std::lock_guard guard(shared.mutex);
-     if(!direct::service.Hosting()||!shared.flow.CanHost()){held=false;return;}}
     const bool down=(GetAsyncKeyState(VK_CONTROL)&0x8000)&&(GetAsyncKeyState('V')&0x8000);
     const bool pressed=down&&!held;held=down;
     if(!pressed)return;
-    const auto window=native_address::GameWindow();if(!window)return;
-    std::wstring clipboard;native_address::Clipboard{window}.Read(clipboard);
-    {std::lock_guard guard(shared.mutex);
-     if(direct::service.HideoutReply(true,shared.flow.CanHost(),clipboard,GetTickCount64()))return;}
-    if(!OpenDirect(DirectDialog::Receipt,0,"Copy the guest's current DR1 reply code, then paste it here again with Ctrl+V."))++shared.menuFaults;
+    const auto window=[] {return PasteWindow{hostInviteWindow,GetForegroundWindow(),IsIconic(hostInviteWindow)!=FALSE};};
+    native_address::Clipboard clipboard{hostInviteWindow};
+    if(HideoutPasteNeedsHint(shared,direct::service,window,clipboard,GetTickCount64())&&
+       !OpenDirect(DirectDialog::Receipt,0,"Copy the guest's current DR1 reply code, then paste it here again with Ctrl+V."))++shared.menuFaults;
 }
 inline void Frame(bool (*mainMenuActive)()) {
     const auto scene=native::CurrentScene();

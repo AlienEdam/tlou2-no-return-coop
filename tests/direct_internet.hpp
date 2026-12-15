@@ -2,6 +2,7 @@
 #include "../src/lib/join-run/direct_service.hpp"
 #include "../src/lib/join-run/direct_dns.hpp"
 #include "../src/lib/join-run/network.hpp"
+#include "../src/lib/join-run/hideout_paste.hpp"
 #include "public_join.hpp"
 #include <deque>
 
@@ -144,6 +145,45 @@ inline void NatMatrix(){
     }
 }
 
+inline void HideoutClipboard(){
+    struct Clipboard {
+        std::wstring text;
+        unsigned reads{};
+        bool readable=true;
+        bool Read(std::wstring& value){++reads;if(readable)value=text;return readable;}
+    } clipboard;
+    auto session=std::make_unique<Shared>();
+    direct::Service host;
+    join_flow::Nonce secret{};secret[0]=42;
+    host.path.Begin(false,secret,100);
+    const HWND game=reinterpret_cast<HWND>(&host),other=reinterpret_cast<HWND>(&clipboard);
+    ui::PasteWindow window{game,other,false};
+    unsigned hints{};
+    const auto paste=[&]{
+        if(ui::HideoutPasteNeedsHint(*session,host,[&]{return window;},clipboard,200))++hints;
+    };
+    clipboard.text=L"DR1-bad";
+    paste();window.foreground=game;window.minimized=true;paste();
+    Check(!clipboard.reads&&!hints,"background and minimized hideouts never read or prompt");
+    window.minimized=false;
+    clipboard.text=L" ordinary message ";paste();
+    clipboard.text=L"  ";paste();
+    clipboard.text=L"DR1-bad";clipboard.readable=false;paste();clipboard.readable=true;
+    Check(clipboard.reads==3&&!hints,"unrelated, blank and unavailable clipboard contents are silent");
+    clipboard.text=L"  dR1-bad  ";paste();
+    clipboard.text=L"\tdH1-wrong role\n";paste();
+    clipboard.text=L" "+std::wstring(51,L'X')+L" ";paste();
+    Check(hints==3,"trimmed reply prefix, invite prefix and 51-character attempts get a hint");
+    clipboard.text=L" "+Wide(Code{true,guestEp,direct::ReplyTag(secret,guestEp)}.Text())+L"\r\n";
+    paste();
+    Check(host.path.candidate==guestEp&&hints==3,"padded authenticated reply is accepted silently");
+    host.path.Bind(join_flow::Bytes32{},201);
+    Check(session->flow.CanHost()&&host.path.paired,"fixture isolates the paired path guard");
+    const auto reads=clipboard.reads;
+    clipboard.text=L"DR1-bad";paste();
+    Check(clipboard.reads==reads&&hints==3,"paired foreground host never reads or prompts");
+    std::puts("PASS hideout paste guards the clipboard and limits hints to attempted codes");
+}
 inline void OneCode(){
     using M=Mapping;using F=Filter;
     bool shown=false;
@@ -322,5 +362,5 @@ inline void SameSocketIngress(){
     std::puts("PASS direct join control and co-op death scenes have distinct wire markers");
     listener.DirectFilterForSocket(nullptr);localDiscovery=nullptr;
 }
-inline void Run(){OneCode();DiscoveryChecks();NatMatrix();WireChecks();SameSocketIngress();std::puts("PASS direct internet STUN, NAT matrix, authenticated join, shared socket and rebinding");}
+inline void Run(){HideoutClipboard();OneCode();DiscoveryChecks();NatMatrix();WireChecks();SameSocketIngress();std::puts("PASS direct internet STUN, NAT matrix, authenticated join, shared socket and rebinding");}
 }

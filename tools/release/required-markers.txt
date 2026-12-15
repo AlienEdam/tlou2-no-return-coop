@@ -641,3 +641,4 @@ PASS all 20 authored rescue victim actions preserve both seat assignments throug
 PASS direct join control and co-op death scenes have distinct wire markers
 PASS one-code direct join, delayed hideout reply, reusable hosting and expired proof rejection
 PASS complete DH1 paste starts joining and other clipboard actions stay editable
+PASS hideout paste guards the clipboard and limits hints to attempted codes

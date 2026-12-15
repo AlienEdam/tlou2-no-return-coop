@@ -178,7 +178,7 @@ inline HWND GameWindow() {
 struct Clipboard {
     HWND window{};
     bool Read(std::wstring& text)const{
-        if(!window||GameWindow()!=window||!OpenClipboard(window))return false;
+        if(!window||GameWindow()!=window||IsIconic(window)||!OpenClipboard(window))return false;
         struct Close {~Close(){CloseClipboard();}} close;
         const auto handle=GetClipboardData(CF_UNICODETEXT);
         if(!handle)return false;
