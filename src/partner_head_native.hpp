@@ -1,5 +1,6 @@
 // Included in the player animation host, after the retail-safe memory accessors.
 #pragma once
+#include "partner_input_trace.hpp"
 #include "partner_head_pose.hpp"
 #include "lib/join-run/menu_document.hpp"
 #include "third_party/twelve_weeks_anim/anim-effect-rows.hpp"
@@ -122,7 +123,7 @@ template<class Current> bool WriteSolved(std::uintptr_t actor,const Snapshot& v,
     // Leave position, scale and every eye, jaw, hair and expression row alone.
     auto q=v.pose.rotation;
     for(unsigned i=0;i<target.joint.size();++i)
-        if(!SafeRW(target.rows+48ull*target.joint[i]+16,q[i].data(),sizeof q[i],true))return false;
+        if(!partner_input::JointWrite(actor,target.rows+48ull*target.joint[i]+16,q[i].data(),sizeof q[i],SafeRW))return false;
     accepted.fetch_add(1,std::memory_order_relaxed);
     return true;
 }

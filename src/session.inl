@@ -72,6 +72,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
        <<",\"overspeedCalls\":"<<partner_velocity::overspeed.calls.load()<<",\"overspeedFrames\":"<<partner_velocity::overspeed.frames.load()
        <<",\"writerTrace\":"<<(partner_velocity::enabled.load()?"true":"false")
        <<",\"postAnimInvalidDeltaStops\":"<<post_anim_velocity::stopped.load()<<'}';
+    out<<",\"partnerInputTrace\":"<<partner_input::Status();
     out<<",\"playerMovement\":"<<animation::MovementStatus()<<",\"enemies\":"<<enemies::Status();
     out<<",\"guestEnemyHits\":"<<guest_combat::Status()<<",\"meleeContacts\":"<<r17_contact::Status()
        <<",\"guestOffGuard\":"<<r20_off_guard::Status()

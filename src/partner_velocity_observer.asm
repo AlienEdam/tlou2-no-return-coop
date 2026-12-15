@@ -118,4 +118,22 @@ NrVelocitySelector PROC FRAME
     add rsp,48h
     ret
 NrVelocitySelector ENDP
+
+; At the following stock call RCX is the player, RAX is the tested controller
+; and XMM4 is the exact displacement just stored. RAX is zero on the skip edge.
+EXTERN NrObserveDisplacement:PROC
+EXTERN NrAfterDisplacement:QWORD
+NrDisplacementStored PROC FRAME
+    sub rsp,98h
+    .allocstack 98h
+    .endprolog
+    SaveArguments
+    mov rdx,rax
+    movaps [rsp+80h],xmm4
+    lea r8,[rsp+80h]
+    call NrObserveDisplacement
+    RestoreArguments
+    add rsp,98h
+    jmp QWORD PTR [NrAfterDisplacement]
+NrDisplacementStored ENDP
 END

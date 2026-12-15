@@ -98,6 +98,14 @@ inline constexpr pin_match::Pin WheelBinding{"weapon wheel item binding uses cur
 inline constexpr pin_match::Pin Wheel{"second long weapon selection requires long-gun-second-holster",0x1024ba3,0x23,0x54bd2166a8189ac2ULL};
 }
 namespace partner_post_anim {
+inline constexpr pin_match::Pin MotionParent{"stock reads and copies the resolved parent pose",0x133e1f0,46,0x178836f5b3c1e4fcULL};
+inline constexpr std::uintptr_t ParentCall=0x133e1fd,ParentResolve=0x15f9980;
+inline constexpr pin_match::Pin MotionSource{"animation motion extraction",0xdcf650,37,0x28c10854636ea86dULL};
+inline constexpr pin_match::Pin ControllerRead{"player collision controller for motion update",0xdcf68e,7,0x94980346634ea3a9ULL};
+inline constexpr pin_match::Pin MotionStore{"conditional displacement store through following call",0xdcf79f,43,0x1998599d241bc496ULL};
+inline constexpr pin_match::Pin ClearStore{"adjustment followed by displacement clear",0xde7aaa,55,0xd277c733c4f5fbcfULL};
+inline constexpr std::uintptr_t ExtractCall=0xdcf670,Extract=0xaefc40,AfterStoreCall=0xdcf7c5,AfterStore=0xaddf00,
+                                BeforeClearCall=0xde7ab0;
 inline constexpr pin_match::Pin DeltaInput{"player post-animation displacement and adjustment call",
     0xa9ab0e, 0x54, 0xf1844c6bdc11809cULL};
 inline constexpr std::uintptr_t AdjustCall = 0xa9ab5d, Adjust = 0x1d37a00;

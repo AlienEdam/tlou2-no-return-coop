@@ -1,6 +1,7 @@
 // Player-only host for Twelve Weeks 461f22b. The original command generator,
 // bit codec, ring, playback clock and snapshot emitter are compiled alongside it.
 #include "players.hpp"
+#include "partner_draw_inputs.hpp"
 #include "finisher_handback.hpp"
 #include "finisher_presentation.hpp"
 #include "playback_options.hpp"
@@ -635,7 +636,10 @@ bool IngestFrame(uintptr_t actor,uint32_t seq,Span payload,double arrivalMs){
         rep.pendingClear.fetch_or(kAnimClearAnimOwned|kAnimClearFxCache,std::memory_order_release);
     }
     const auto prior=rep.rxGen;
+    const auto previousTrace=partner_input::animationPacket;
+    partner_input::animationPacket=partner_input::Actor(actor);partner_input::animationPacket.seq=seq;
     NetSetRemoteAnimCmds(remoteSlot,payload.data()+head,header.bits,header.skelId,header.dictEpoch,stamp);
+    partner_input::animationPacket=previousTrace;
     if(finisher_presentation::noEmptyPose&&rep.rxGen!=prior){
         const auto handle=actor?Rd<uintptr_t>(actor+0x80):0;
         partnerSample.store({handle,actor?Rd<unsigned>(actor+0x94):0,applied.load(),rep.rxGen});
@@ -998,6 +1002,21 @@ uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
         probeSerial=++partner_blend::NR_BlendSerial;
     }
     const auto result=BuildFrame(remote,actor,ac,ctx,list,original,baseSample);
+    if(remote&&result){
+        const auto c=partner_input::Actor(actor);
+        if(c.life.actor){
+            const auto base=Rd<uintptr_t>(list);const auto end=Rd<unsigned>(list+12);
+            if(San(base)&&result>=base+4&&(result-base)%4==0){
+                const auto first=(result-base)/4-1;
+                if(first<end&&end-first<=kMaxAnimCmdDwords){
+                    thread_local std::array<unsigned,kMaxAnimCmdDwords> traceWords;
+                    const auto n=static_cast<unsigned>(end-first);
+                    if(SafeRW(result-4,traceWords.data(),n*4,false))
+                        partner_input::Command(c,partner_input::Stage::DrawCommand,traceWords.data(),n);
+                }
+            }
+        }
+    }
     if(probeFrame&&probeFrame==DrawFrame())blend_probe::Arm(actor,ac,Rd<Id>(ctx),list,result,probeFrame,probeSerial,baseSample);
     if(frame&&watch==player_draw::DrawWatch(seat,began)&&actor==publishedActor[seat].load()&&
        ac==Rd<uintptr_t>(actor+GO_ANIMCONTROL)&&publishedGeneration[seat].load()==Rd<unsigned>(actor+0x94)){
@@ -1048,6 +1067,18 @@ uintptr_t __fastcall CreateFrame(bool remote,uintptr_t actor,uintptr_t ac,uintpt
     }
     return result;
 }
+static void TraceDraw(uintptr_t actor,partner_input::Stage stage){
+    const auto c=partner_input::Actor(actor);
+    if(!c.life.actor||Rd<unsigned>(actor+0x94)!=c.life.generation)return;
+    const auto rig=Rd<uintptr_t>(actor+0x1c0);
+    if(!San(rig))return;
+    const auto hierarchy=Rd<uintptr_t>(rig+0xd8),rows=Rd<uintptr_t>(rig+0xe0);
+    if(!San(hierarchy)||!San(rows))return;
+    partner_input::Draw(c,stage,reinterpret_cast<const partner_input::Joint*>(rows),Rd<uint16_t>(hierarchy+0x10));
+}
+void TraceEvaluated(uintptr_t actor,bool jobInput){
+    TraceDraw(actor,jobInput?partner_input::Stage::JobInput:partner_input::Stage::DrawBefore);
+}
 void PostFrame(uintptr_t actor){
     if(Current()&&actor&&publishedActor[1].load(std::memory_order_acquire)==actor){
         if(ExclusiveFrame(actor)){RetirePostFrame(false);return;}
@@ -1074,6 +1105,7 @@ void PostFrame(uintptr_t actor){
         BeforeInventoryAttachments(actor);
         if(pose.actor)partner_head::WriteSolved(actor,pose,[&]{return Current()&&pose.epoch==applied.load()&&
             publishedActor[1].load()==actor&&publishedGeneration[1].load()==pose.generation;});
+        TraceDraw(actor,partner_input::Stage::DrawAfter);
     }
 }
 }

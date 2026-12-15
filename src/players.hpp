@@ -72,6 +72,7 @@ bool SolvedHead(std::uintptr_t actor,partner_head::Pose& head,float* spine20);
 std::vector<std::uint8_t> CaptureFrame(std::uint32_t sequence,std::uint32_t rawMs);
 bool IngestFrame(std::uintptr_t actor,std::uint32_t sequence,Span payload,double arrivalMs);
 void ApplyFrame(std::uintptr_t actor,const float* spine20,float weaponIk,const partner_head::Pose* head=nullptr,bool supportGrip=false);
+void TraceEvaluated(std::uintptr_t actor,bool jobInput);
 void PostFrame(std::uintptr_t actor);
 std::uintptr_t __fastcall CreateFrame(bool remote,std::uintptr_t actor,std::uintptr_t ac,std::uintptr_t ctx,std::uintptr_t list,NativeCreate original);
 void Pair(Id host,Id guest,bool active,std::uint32_t sharedStart=0);

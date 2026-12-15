@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+#include "../src/partner_draw_inputs.hpp"
+#include "../src/partner_post_anim_velocity.hpp"
+#include "../src/tw_player_state.hpp"
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <thread>
+
+namespace partner_input_tests {
+namespace trace=standalone::partner_input;
+namespace wire=standalone::tw_state;
+using trace::Stage;
+inline void Check(bool condition,const char* what){if(!condition)throw std::runtime_error(what);}
+inline void Run(){
+    const auto dir=std::filesystem::temp_directory_path()/("partner-input-test-"+std::to_string(GetCurrentProcessId()));
+    std::filesystem::create_directories(dir);
+    trace::prefix=dir/"incident";const auto oldAttach=trace::attachHistory;
+    trace::attachHistory=[](std::ostream& out,const trace::Sample& hit){trace::AttachPackets(out,hit);trace::AttachDraws(out,hit);};
+    trace::Life id{42,10,20,3,32,14926,888,999,12,12};
+    trace::Bind(id);
+    constexpr unsigned nan=0xffc00000;
+    const std::array<unsigned,4> delta{nan,nan,nan,nan};
+    wire::Channel channel;const wire::Identity owner{{10,20,3},12,9};
+    channel.Bind(42,owner.place,12);
+    wire::Frame live{};live.ownerAlive=true;live.lifeStartSeq=1;
+    const auto clean=wire::Encode(live);
+    auto bad=clean;std::memcpy(bad.data(),&nan,4);
+    wire::Header h{wire::Kind::State,owner,3999,90};
+    Check(channel.Receive(h,clean,42,1000,1000.),"finite receive");
+    ++h.seq;
+    Check(!channel.Receive(h,bad,41,1001,1001.)&&!trace::files.load(),"foreign ticket");
+    join_flow::Bytes32 key{};wire::Span opened;
+    auto packet=wire::Wrap(h,false,key,bad);wire::Header signedHeader{};
+    Check(wire::Open(packet,true,key,signedHeader,opened),"authenticated sample");
+    Check(!channel.Receive(signedHeader,opened,42,1001,1001.),"wire acceptance changed");
+    packet.back()^=1;
+    Check(!wire::Open(packet,true,key,signedHeader,opened),"unauthenticated sample");
+    Check(trace::firstSequence==4000&&trace::latestFirst==unsigned(Stage::WireRoot)&&trace::files==1,"first wire stage");
+    auto context=trace::Actor(id.actor);
+    trace::Observe(context,Stage::LegPlane,delta.data(),4);
+    Check(trace::files==1,"latched once");
+    auto relocated=id;relocated.actor=889;relocated.controller=990;trace::Bind(relocated);
+    Check(!trace::Actor(id.actor).life.actor&&trace::Actor(relocated.actor).epoch==context.epoch,"relocation split life");
+    id=relocated;++id.generation;trace::Bind(id);context=trace::Actor(id.actor);
+    std::array<trace::Joint,128> skeleton{};
+    skeleton[8][3]=nan;skeleton[8][11]=nan;
+    trace::Draw(context,Stage::DrawBefore,skeleton.data(),128);
+    Check(trace::files==1,"padding mistaken for input");
+    skeleton[73][8]=nan;
+    trace::Draw(context,Stage::DrawAfter,skeleton.data(),128);
+    Check(trace::files==2&&trace::latestFirst==unsigned(Stage::DrawAfter),"bad joint not captured");
+    namespace guard=standalone::post_anim_velocity;
+    const auto assign=guard::assign,adjust=guard::adjust;const auto owns=guard::ownsPartnerController;
+    guard::assign=[](uintptr_t,const guard::Vector*){SetLastError(46);};
+    guard::adjust=[](uintptr_t,const guard::Vector*){SetLastError(47);};
+    guard::ownsPartnerController=[](uintptr_t){return true;};
+    const auto captured=std::bit_cast<guard::Vector>(delta);
+    guard::Update(id.controller,&captured);guard::Update(id.controller,&captured);
+    Check(GetLastError()==46&&trace::guards==2&&trace::files==4,"guard disk record per call");
+    guard::assign=assign;guard::adjust=adjust;guard::ownsPartnerController=owns;
+    id.generation++;trace::Bind(id);context=trace::Actor(id.actor);
+    std::array<std::thread,4> workers;
+    for(auto& worker:workers)worker=std::thread([&]{trace::Observe(context,Stage::LegOrigin,delta.data(),4);});
+    for(auto& worker:workers)worker.join();
+    Check(trace::files==5,"concurrent first latch");
+    unsigned records{};
+    for(const auto& entry:std::filesystem::directory_iterator(dir)){
+        Check(entry.path().extension()==".json","unexpected incident file");
+        std::ifstream f(entry.path());std::string json{std::istreambuf_iterator<char>{f},{}};
+        Check(json.find("\"history\":[")!=std::string::npos&&json.find("4290772992")!=std::string::npos,"missing event payload");
+        Check(json.find("\"poseBanks\"")!=std::string::npos&&json.find("\"animationPackets\"")!=std::string::npos,"missing history attachment");
+        ++records;
+    }
+    Check(records==5&&!trace::errors,"flushed records");
+    std::cout<<"PASS r518 signed wire inputs, partner life, joint outputs, concurrent first latch and every velocity guard\n";
+    std::cout<<"incidentDirectory "<<dir.string()<<"\n";
+    // An unchanged native generation can receive a new physical life interval.
+    h.seq=4010;live.lifeStartSeq=4008;auto again=wire::Encode(live);
+    Check(channel.Receive(h,again,42,1200,1200.),"new interval");
+    const auto sameActor=trace::Actor(id.actor);
+    ++h.seq;live.lifeStartSeq=4011;again=wire::Encode(live);std::memcpy(again.data(),&nan,4);
+    Check(!channel.Receive(h,again,42,1201,1201.)&&trace::files==6&&trace::Actor(id.actor).epoch>sameActor.epoch,"same-handle respawn did not rearm");
+    trace::Bind({});trace::Bind(id);
+    Check(trace::Actor(id.actor).epoch==sameActor.epoch+1,"temporary rebind split the same life");
+    skeleton={};std::array<trace::Joint,512> large{};
+    const auto start=std::chrono::steady_clock::now();
+    for(unsigned frame=0;frame<20000;++frame){
+        auto c=trace::Actor(id.actor);c.seq=frame;
+        trace::lastBank[0]=0;trace::lastBank[1]=0;trace::lastBank[2]=0; // Charge both full-bank copies each synthetic frame.
+        for(unsigned s=0;s<unsigned(Stage::Guard);++s)trace::Observe(c,static_cast<Stage>(s),skeleton[0].data(),8);
+        for(unsigned command=0;command<64;++command)
+            trace::Observe(c,Stage::DrawCommand,skeleton[0].data(),1,command);
+        trace::Draw(c,Stage::DrawBefore,large.data(),512);trace::Draw(c,Stage::DrawAfter,large.data(),512);
+        trace::Draw(c,Stage::JobInput,large.data(),512);trace::Draw(c,Stage::JobInput,large.data(),512);
+    }
+    const auto elapsed=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-start).count();
+    std::cout<<"r518 finite tracing us/frame (all stages, 64 command operands, four 512-joint scans and three bank copies): "<<elapsed/20000.<<"\n";
+    trace::Bind({});trace::prefix.clear();trace::attachHistory=oldAttach;
+}
+}

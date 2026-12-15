@@ -282,6 +282,14 @@ inline void AroundMatrix(Id destination,Id source,bool invalidate,Id caller,Stoc
 inline void __fastcall Publish(Id destination,Id source,bool invalidate){
     const auto caller=reinterpret_cast<Id>(_ReturnAddress());
     CorpseWrite witness(destination>=0x40?destination-0x40:0,true,"rig matrix commit",caller,source,16);
+    partner_input::Context trace{};
+    if(destination>=0x40&&destination-0x40==partner_input::fastRig.load(std::memory_order_relaxed)){
+        trace=partner_input::Current();
+        Id rig{};
+        if(!trace.life.actor||!mem::Read(trace.life.actor+0x1c0,rig)||!rig||rig!=destination-0x40)trace={};
+        partner_input::Native(trace,partner_input::Stage::RigInput,reinterpret_cast<void*>(source),16);
+    }
     AroundMatrix(destination,source,invalidate,caller,stockMatrix);
+    partner_input::Native(trace,partner_input::Stage::RigOutput,reinterpret_cast<void*>(destination),16);
 }
 }

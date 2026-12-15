@@ -142,6 +142,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     if(partner_velocity::enabled&&(!lease||!native_join::shared.actorAllowed))partner_velocity::Bind({},frameNumber,0);
     if(!lease||!native_join::shared.actorAllowed){breakRelease();partner_collision::native::Clear(partner_collision::Reason::NoSession);r97_players::CollectHideout(0);r97_players::ShowHideout(0,{});contactSamples={};r97_players::StateAlive(false);tw_player_inputs::Reset();return;}
     const auto local=mem::Resolve(lease->local),partner=mem::Resolve(lease->partner);
+    if(partner_input::enabled)TraceBinding(lease,local&&local!=partner&&SeatsCurrent(local,partner)?partner:0);
     if(!SeatsCurrent(local,partner)||!ReplicaReady(partner,lease->ActorLook())){
         breakRelease(finisher_release::Refusal::Rebind);
         if(partner_velocity::enabled)partner_velocity::Bind({},frameNumber,0);
@@ -196,6 +197,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     if(haveDelta)r97_players::FrameDelta(seconds);
     tw_state::Remote latest;
     const bool haveRemote=tw_state::frames.Pump(lease->ticket,lease->place,lease->look,partner,&latest);
+    if(haveRemote&&partner_input::enabled)partner_input::latestSeq=latest.seq;
     const bool releaseLive=!generalOwner&&!referenceHeld&&haveRemote&&scope&&scope->ticket==lease->ticket&&latest.ownerAlive&&
         !latest.cachedLocator&&root::Fresh(now,latest.received);
     const finisher_release::Stream releaseStream{lease->traceId,tick,now,latest.received,latest.continuity,latest.teleports,
@@ -392,6 +394,9 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
             locator.rotation=shown.rotation;
         }
         if(!root_write::Current(root_write::Writer::PartnerLocator,lease==publishedBinding.load()&&SeatsCurrent(local,partner),partner))return;
+        auto trace=partner_input::Actor(partner);trace.seq=draw.sourceSeq;
+        static_assert(sizeof(locator)==7*sizeof(float));
+        partner_input::Observe(trace,partner_input::Stage::RootInput,&locator,7);
         submittedY=locator.position[1];
         partner_velocity::RootSpan submission(partner,partner_velocity::Event::Submit,tw_player_locator::ObjectSetter.rva,reinterpret_cast<std::uintptr_t>(_ReturnAddress()),
             static_cast<unsigned>(rootAccess.mode),static_cast<unsigned>(policyGate),draw.sourceSeq,
@@ -405,6 +410,8 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
                    tw_player_root_owner::Fresh(at,latest.received)&&tw_player_root_owner::HasLife(partner,life)&&
                    root::StillPermitted(partner,at,rootAccess);
         });
+        if(trace.life.actor&&mem::Resolve(lease->partner)==partner)
+            partner_input::Native(trace,partner_input::Stage::RootOutput,reinterpret_cast<const void*>(partner+0x130),8);
         if(mem::Resolve(lease->partner)==partner)submission.Finish(partner_velocity::Event::Readback,partner+0x130);
         if(finisher_release::measurements.Wants(tick))finisher_release::measurements.Submitted(lease->traceId,tick,placed);
     }

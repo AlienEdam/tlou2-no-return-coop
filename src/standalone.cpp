@@ -34,6 +34,7 @@
 #include "actors.hpp"
 #include "player_progress.hpp"
 #include "partner_post_anim_velocity.hpp"
+#include "partner_draw_inputs.hpp"
 #include "tw_player_native.hpp"
 #include "tw_player_frame.hpp"
 #include "player_throw_arrow.hpp"
@@ -1021,6 +1022,11 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
     enemies::ReadRootLocatorOption(ini);
     coop_revive_health::downedNoTarget=GetPrivateProfileIntW(L"NoReturnStandalone",L"DownedNoTarget",1,ini)!=0;
     human_state::enabled.store(human_state::FromIni(ini),std::memory_order_relaxed);
+    partner_input::enabled=option(L"TracePartnerInputs")!=0;
+    partner_input::attachHistory=[](std::ostream& out,const partner_input::Sample& hit){
+        partner_input::AttachPackets(out,hit);partner_input::AttachDraws(out,hit);
+    };
+    partner_input::outfitName=&nr::LookName;
     leg_ground_trace::enabled=option(L"TraceLegGroundInputs")!=0;
     partner_blend::enabled.store(option(L"TracePartnerBlendInputs")!=0);
     human_melee_trace::native::Configure(option(L"TraceHumanMelee")!=0);
@@ -1125,9 +1131,24 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
         const auto actor=nj::native::Resolve(partner);
         const auto local=nj::native::Player(0);
         std::uintptr_t localController{};
-        return local&&actor&&actor!=local&&nj::native::Read(local+0x50c0,localController)&&
+        const auto lease=animation::publishedBinding.load();
+        const bool owned=local&&actor&&actor!=local&&nj::native::Read(local+0x50c0,localController)&&
             localController!=controller&&partner_collision::native::Typed(controller,actor,partner)&&
             nj::native::Seat(1)==partner&&partner_velocity::admitProbe(actor);
+        if(owned&&partner_input::enabled){
+            auto c=partner_input::Current();
+            if(!lease||c.life.ticket!=lease->ticket||c.life.handle!=partner.slot||c.life.generation!=partner.generation){
+                c={};
+                if(lease&&lease->partner==partner){
+                    c.life.ticket=lease->ticket;c.life.look=lease->look;c.life.node=lease->place.node;
+                    c.life.sub=lease->place.sub;c.life.run=lease->place.start;
+                }
+                c.life.handle=partner.slot;c.life.generation=partner.generation;
+            }
+            c.life.actor=actor;c.life.controller=controller;nj::native::Read(actor+0x180,c.life.outfit);
+            post_anim_velocity::verifiedContext=c;
+        }
+        return owned;
     };
     if(MH_CreateCallHook(reinterpret_cast<void*>(base+post::AdjustCall),
                          reinterpret_cast<void*>(post_anim_velocity::adjust),
@@ -1421,6 +1442,7 @@ DWORD WINAPI RunWorker(void* module) {
         playback_options::referenceHold.store(&bystander::native::ReferenceHolds);
         player_traversal::mode.store(playback_options::ownerRoot ? player_traversal::Mode::Owner : player_traversal::Mode::Legacy);
         doors::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"DoorSync",1,iniPath.c_str())!=0;
+        partner_input::prefix=folder/(L"NoReturnStandalone.partner-input."+std::to_wstring(GetCurrentProcessId())+L"."+std::to_wstring(freeze::Birth(GetCurrentProcess())));
         ConfigureDiagnosticTraces(iniPath.c_str());
         finisher_victim::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"FinisherVictimHold",0,iniPath.c_str())==1;
         finisher_release::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"FinisherReleaseBlend",1,iniPath.c_str())==1;

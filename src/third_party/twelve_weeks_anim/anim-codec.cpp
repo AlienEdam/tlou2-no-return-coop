@@ -4,6 +4,7 @@
 //  peer's, so nothing here is a local change.
 // ============================================================================
 #include "anim-internal.hpp"
+#include "../../partner_input_trace.hpp"
 
 // ============================================================================
 //  ANIMCMDLIST WIRE CODEC  --  ~1424 B/frame raw  ->  ~250 B packed, BIT-EXACT.
@@ -72,7 +73,10 @@ static inline void PutWeight(BitW& w, uint32_t bits) {
 }
 static inline uint32_t GetWeight(BitR& r) {
     if (r.get(1)) return F2B((float)r.get(16) * (1.0f / 65535.0f));
-    return (uint32_t)r.get(32);
+    const auto bits=static_cast<uint32_t>(r.get(32));
+    if(r.ok)standalone::partner_input::Observe(standalone::partner_input::animationPacket,
+        standalone::partner_input::Stage::WireCommand,&bits,1,0);
+    return bits;
 }
 
 // PHASE -- the CLIP d5 field is in FRAMES, not normalized. (Confirmed twice in IDA: ND's
@@ -90,7 +94,10 @@ static inline void PutPhase(BitW& w, uint32_t bits) {
 }
 static inline uint32_t GetPhase(BitR& r) {
     if (r.get(1)) return F2B((float)r.get(16) * (1.0f / 256.0f));
-    return (uint32_t)r.get(32);
+    const auto bits=static_cast<uint32_t>(r.get(32));
+    if(r.ok)standalone::partner_input::Observe(standalone::partner_input::animationPacket,
+        standalone::partner_input::Stage::WireCommand,&bits,1,1);
+    return bits;
 }
 
 // BLEND mode d4 -- 1 bit for the overwhelmingly common literal 1, else a 2-bit code over
@@ -290,6 +297,8 @@ uint32_t NetAnimDecode(int senderSlot, const uint8_t* data, uint32_t nBits, uint
         const uint32_t n = (uint32_t)r.get(16);
         if (!r.ok || n == 0 || n > maxDwords) return 0;
         for (uint32_t k = 0; k < n; ++k) out[k] = (uint32_t)r.get(32);
+        if(r.ok)standalone::partner_input::Command(standalone::partner_input::animationPacket,
+                                               standalone::partner_input::Stage::WireCommand,out,n);
         return r.ok ? n : 0;
     }
 
@@ -386,8 +395,11 @@ uint32_t NetAnimDecode(int senderSlot, const uint8_t* data, uint32_t nBits, uint
         if (sub == SUB_RAW) {
             const uint32_t sz = (uint32_t)r.get(8);
             if (!r.ok || sz == 0 || !room(sz)) return 0;
+            const auto start=o;
             for (uint32_t k = 0; k < sz; ++k) out[o++] = (uint32_t)r.get(32);
             if (!r.ok) return 0;
+            standalone::partner_input::Command(standalone::partner_input::animationPacket,
+                standalone::partner_input::Stage::WireCommand,out+start,sz,start);
             continue;
         }
         return 0;                                             // unreachable sub-opcode

@@ -10,6 +10,7 @@
 // ============================================================================
 #include "../../lib/method6/enemy/player_assets.hpp"
 #include "anim.hpp"
+#include "../../partner_input_trace.hpp"
 #include "anim-internal.hpp"
 #include "../../tw_player_idle_face.hpp"
 #include "anim-effect-weights.hpp"
@@ -1203,6 +1204,16 @@ void NetSetRemoteAnimCmds(int senderSlot, const uint8_t* data, uint16_t bits, ui
     static uint32_t s_decoded[kMaxAnimCmdDwords];
     const uint32_t len = NetAnimDecode(senderSlot, data, bits, epoch, s_decoded, kMaxAnimCmdDwords);
     if (len == 0) return;
+    const auto trace=standalone::partner_input::animationPacket;
+    if(trace.life.actor)for(unsigned i=0;i<len;){
+        const auto size=CmdSize(s_decoded[i]),op=CmdOp(s_decoded[i]);
+        if(!size||size>len-i)break;
+        if((op==OP_CLIP||op==OP_BLEND||op==OP_FEATHER)&&size>=6)
+            standalone::partner_input::Observe(trace,standalone::partner_input::Stage::AnimationCommand,s_decoded+i+5,1,i+5);
+        if(op==OP_PLUGIN&&size==10&&s_decoded[i+2]==static_cast<unsigned>(SID_ANKLEBLENDIK)&&s_decoded[i+3]==(SID_ANKLEBLENDIK>>32))
+            standalone::partner_input::Observe(trace,standalone::partner_input::Stage::AnimationCommand,s_decoded+i+8,1,i+8);
+        i+=size;
+    }
     const uint32_t* cmd = s_decoded;
     if (len > (uint32_t)kMaxAnimCmdDwords) return;
 

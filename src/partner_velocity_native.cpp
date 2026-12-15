@@ -1,5 +1,6 @@
 #include "tw_player_locator.hpp"
 #include "partner_velocity.hpp"
+#include "partner_input_trace.hpp"
 #include "ground_probe_origin.hpp"
 #include <intrin.h>
 #include <new>
@@ -22,7 +23,7 @@ extern "C" {
     void NrProbeWorld();void NrProbeFallback();
     void* NrVelocityTargets[7]{};
 }
-struct WriterFrame {Journal* journal;W controller,prior;WriterFrame* enclosing;Row row;};
+struct WriterFrame {unsigned method;Journal* journal;W controller,prior;WriterFrame* enclosing;Row row;};
 inline thread_local WriterFrame* activeWriter{};
 inline constexpr W ResetStore=0x1d36386,SetStore=0x1d379f4,AdjustedStore=0x1d37a3e,DirectStore=0x1d37a55;
 inline constexpr W SelectCall=0x1d37a10,SelectTarget=0x156f490;
@@ -35,6 +36,9 @@ static bool Current(const Identity& id){
 extern "C" void NrVelocityBefore(WriterFrame* storage,W controller,unsigned method,W caller){
     const auto error=GetLastError();
     auto* f=::new(storage) WriterFrame;
+    f->method=method;f->controller=controller;
+    partner_input::Native(partner_input::Controller(controller),partner_input::Stage::VelocityBefore,
+                          reinterpret_cast<const void*>(controller+0x5a0),4,method);
     f->journal=nullptr;f->enclosing=activeWriter;activeWriter=f;
     const auto id=who.load();W live{};
     if(auto* j=journal.load();j&&id.body&&mem::Read(id.body+0x50c0,live)&&live==controller&&Current(id)){
@@ -65,6 +69,9 @@ extern "C" void NrVelocitySelected(float value){
 }
 extern "C" void NrVelocityAfter(WriterFrame* f){
     const auto error=GetLastError();
+    const auto c=partner_input::Controller(f->controller);
+    partner_input::Native(c,partner_input::Stage::VelocityAfter,reinterpret_cast<const void*>(f->controller+0x5a0),4,f->method);
+    if(f->method==0)partner_input::Native(c,partner_input::Stage::CollisionStore,reinterpret_cast<const void*>(f->controller+0x5c0),4,0x1d3643d);
     if(auto* j=f->journal){
         auto& r=f->row;r.event=static_cast<W>(Event::WriterAfter);W live{};
         r.previous=r.velocity;r.fields=(r.fields&Interval)|((r.fields&Velocity)?Previous:0);
@@ -83,6 +90,7 @@ extern "C" void NrProbeOriginInputs(W actor,W output,const float* position,const
 }
 extern "C" void NrVelocityRay(W actor,const Vec* consumed,const Vec* ray,float seconds){
     const auto error=GetLastError();
+    partner_input::Native(partner_input::Actor(actor),partner_input::Stage::VelocityProbe,consumed,3);
     // The pinned caller keeps its consumed velocity, direction, request context,
     // and start in this stack frame until the mesh submit returns.
     const auto start=reinterpret_cast<W>(ray);
@@ -112,6 +120,39 @@ extern "C" void NrVelocityRay(W actor,const Vec* consumed,const Vec* ray,float s
 static float* __fastcall GetProbeVelocity(W actor,float* output){
     return ReadForProbe(stockGetter,admitProbe,actor,output,reinterpret_cast<W>(_ReturnAddress()));
 }
+// The stock extractor returns two vectors used to compose the displacement.
+using ResolveParent=void*(__fastcall*)(W);
+inline ResolveParent resolveParent{};
+static void* __fastcall TraceParent(W handle){
+    const auto c=partner_input::Actor(handle-0x108);
+    partner_input::Native(c,partner_input::Stage::BoundLocal,reinterpret_cast<const void*>(handle+8),8,1);
+    auto* result=resolveParent(handle);
+    if(result)partner_input::Native(c,partner_input::Stage::BoundWorld,result,8,1);
+    return result;
+}
+using Extract=void*(__fastcall*)(void*,W,W,W,float);
+inline Extract extract{};
+static void* __fastcall TraceMotion(void* out,W actor,W state,W bound,float scale){
+    const auto c=partner_input::Actor(actor);
+    partner_input::Native(c,partner_input::Stage::MotionInput,reinterpret_cast<void*>(bound+0x30),8,0);
+    partner_input::Observe(c,partner_input::Stage::MotionInput,&scale,1,1);
+    auto* result=extract(out,actor,state,bound,scale);
+    partner_input::Native(c,partner_input::Stage::MotionInput,result,8,2);
+    return result;
+}
+extern "C" void NrDisplacementStored();
+extern "C" {void* NrAfterDisplacement{};}
+extern "C" void NrObserveDisplacement(W actor,W controller,const void* stored){
+    const auto c=partner_input::Controller(controller);
+    if(c.life.actor==actor)partner_input::Observe(c,partner_input::Stage::CollisionStore,stored,4,0xdcf7b2,controller+0x5c0);
+}
+using ClearAdjust=void(__fastcall*)(W,const void*);
+inline ClearAdjust clearAdjust{};
+static void __fastcall BeforeClear(W controller,const void* value){
+    clearAdjust(controller,value);
+    constexpr std::array<float,4> cleared{};
+    partner_input::Observe(partner_input::Controller(controller),partner_input::Stage::CollisionStore,cleared.data(),4,0xde7ab9,controller+0x5c0);
+}
 bool Prepare(W base){
     if(!pin_match::Matches(base,retail::partner_probe::VelocityCall))return false;
     for(const auto& pin:pins)if(!tw_player_inputs::detail::Matches(base,pin))return false;
@@ -122,7 +163,20 @@ bool Prepare(W base){
     game=base;gameSize=reinterpret_cast<const IMAGE_NT_HEADERS*>(base+dos->e_lfanew)->OptionalHeader.SizeOfImage;
     if(MH_CreateHook(reinterpret_cast<void*>(base+pins[0].rva),reinterpret_cast<void*>(&GetProbeVelocity),
                      reinterpret_cast<void**>(&stockGetter))!=MH_OK)return false;
-    if(!enabled.load())return true;
+    if(partner_input::enabled){
+        namespace post=retail::partner_post_anim;
+        for(auto pin:{post::MotionParent,post::MotionSource,post::ControllerRead,post::MotionStore,post::ClearStore})
+            if(!pin_match::Matches(base,pin))return false;
+        resolveParent=reinterpret_cast<ResolveParent>(base+post::ParentResolve);
+        extract=reinterpret_cast<Extract>(base+post::Extract);
+        clearAdjust=reinterpret_cast<ClearAdjust>(base+post::Adjust);
+        NrAfterDisplacement=reinterpret_cast<void*>(base+post::AfterStore);
+        if(MH_CreateCallHook(reinterpret_cast<void*>(base+post::ParentCall),reinterpret_cast<void*>(resolveParent),reinterpret_cast<void*>(&TraceParent))!=MH_OK||
+           MH_CreateCallHook(reinterpret_cast<void*>(base+post::ExtractCall),reinterpret_cast<void*>(extract),reinterpret_cast<void*>(&TraceMotion))!=MH_OK||
+           MH_CreateCallHook(reinterpret_cast<void*>(base+post::AfterStoreCall),NrAfterDisplacement,reinterpret_cast<void*>(&NrDisplacementStored))!=MH_OK||
+           MH_CreateCallHook(reinterpret_cast<void*>(base+post::BeforeClearCall),reinterpret_cast<void*>(clearAdjust),reinterpret_cast<void*>(&BeforeClear))!=MH_OK)return false;
+    }
+    if(!enabled.load()&&!partner_input::enabled)return true;
     namespace origin=retail::partner_probe;
     if(!pin_match::Matches(base,origin::OriginGetter)){
         MH_RemoveHook(reinterpret_cast<void*>(base+pins[0].rva));return false;

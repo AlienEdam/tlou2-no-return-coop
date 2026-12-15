@@ -77,21 +77,21 @@ template<class Current> bool Apply(std::uintptr_t actor,const Pose& p,Current cu
     // The mesh consumes the local pose. Keep root/locomotion, scale, face,
     // neck, fingers and look-specific helper joints with their native owners.
     for(unsigned i=0;i<Bones.size();++i){
-        auto q=p.rotation[i];if(!SafeRW(v.rows+48ull*m->joints[i]+16,q.data(),sizeof(q),true))return false;
+        auto q=p.rotation[i];if(!partner_input::JointWrite(actor,v.rows+48ull*m->joints[i]+16,q.data(),sizeof(q),SafeRW))return false;
     }
     auto pos=p.pelvis;
-    if(!SafeRW(v.rows+48ull*m->joints[0]+32,pos.data(),12,true))return false;
+    if(!partner_input::JointWrite(actor,v.rows+48ull*m->joints[0]+32,pos.data(),12,SafeRW))return false;
     if(ValidLegs(p.legs)&&current()){
         for(unsigned i=0;i<p.legs.position.size();++i){
             auto position=p.legs.position[i];
-            if(!SafeRW(v.rows+48ull*m->joints[FirstLeg+i]+32,position.data(),12,true))return false;
+            if(!partner_input::JointWrite(actor,v.rows+48ull*m->joints[FirstLeg+i]+32,position.data(),12,SafeRW))return false;
         }
     }
     if(GripValid(p.grip)&&current()){
         for(unsigned i=0;i<GripBones.size();++i)if((p.grip.mask&m->gripMask)&(1u<<i)){
             const auto idx=m->grip[i];const auto row=v.rows+48ull*idx;auto j=p.grip.joints[i];
-            if(Rd<std::uint64_t>(v.names+16ull*idx)!=GripBones[i]||!SafeRW(row+16,j.rotation.data(),16,true)||
-               !SafeRW(row+32,j.position.data(),12,true))return false;
+            if(Rd<std::uint64_t>(v.names+16ull*idx)!=GripBones[i]||!partner_input::JointWrite(actor,row+16,j.rotation.data(),16,SafeRW)||
+               !partner_input::JointWrite(actor,row+32,j.position.data(),12,SafeRW))return false;
         }
     }
     return true;
