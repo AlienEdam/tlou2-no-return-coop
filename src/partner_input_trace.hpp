@@ -102,21 +102,78 @@ struct Slot {std::atomic_flag busy{};Sample row{};};
 // evicting an entire two-second window. Each bad trigger is retained separately.
 struct History {std::array<std::atomic<unsigned>,128> cursors{};std::array<Slot,capacity> rows{};};
 inline History history[std::size(names)];
-// Assign observation order and the first-invalid flag at one x64 atomic operation.
+// Claim both firsts with the observation order. Two simultaneous guards must
+// not split a single first-invalid/first-guard event into two flushes.
 alignas(16) inline volatile LONG64 clockAndLatch[2]{};
-inline Id Stamp(Id epoch,bool invalid,bool& first){
+struct StampResult {Id order;bool first,firstGuard;};
+inline StampResult Stamp(Id epoch,bool invalid,bool guard){
     alignas(16) thread_local LONG64 seen[2]{};
     for(;;){
-        first=invalid&&epoch>static_cast<Id>(seen[1]);
+        const auto state=static_cast<Id>(seen[1]);
+        const auto previous=state>>2;
+        const auto flags=epoch==previous?state&3:0;
+        const bool current=epoch&&epoch>=previous;
+        const bool first=current&&invalid&&!(flags&1);
+        const bool firstGuard=current&&guard&&!(flags&2);
         const auto next=seen[0]+1;
-        const auto latch=first?static_cast<LONG64>(epoch):seen[1];
+        const auto latch=first||firstGuard?static_cast<LONG64>((epoch<<2)|flags|Id(first)|(Id(firstGuard)<<1)):seen[1];
         if(_InterlockedCompareExchange128(clockAndLatch,latch,next,seen)){
-            seen[0]=next;seen[1]=latch;return static_cast<Id>(next);
+            seen[0]=next;seen[1]=latch;return {static_cast<Id>(next),first,firstGuard};
         }
     }
 }
-inline Id Serial(){bool first=false;return Stamp(0,false,first);}
+inline Id Serial(){return Stamp(0,false,false).order;}
 inline std::atomic<Id> files{},errors{},missed{},guards{};
+inline constexpr Id recordCap=16;
+inline std::atomic<Id> recordRequests{},repeatGuards{};
+// The verified stock controller can precede publication of a binding (epoch
+// zero). Keep these identities separate from the bound life's latch.
+struct UnboundGuard {alignas(16) volatile LONG64 key[2]{};};
+inline UnboundGuard unboundGuards[recordCap];
+inline bool FirstUnboundGuard(const Life& life){
+    for(auto& slot:unboundGuards){
+        alignas(16) LONG64 seen[2]{};
+        if(_InterlockedCompareExchange128(slot.key,life.generation,life.handle,seen))return true;
+        if(static_cast<Id>(seen[0])==life.handle&&static_cast<Id>(seen[1])==life.generation)return false;
+    }
+    return false;
+}
+// Only repeats enter this ring. Status reads atomic words without taking a
+// worker's slot. Odd versions are in flight, even versions identify a hit.
+struct GuardSlot {
+    std::atomic<Id> version{},life{},generation{},sequence{},tick{};
+    std::array<std::atomic<unsigned>,4> bits{};
+};
+inline std::array<GuardSlot,32> recentGuards{};
+inline void RememberGuard(const Context& c,const Sample& r){
+    const Id number=++repeatGuards;
+    auto& slot=recentGuards[(number-1)%recentGuards.size()];
+    auto version=slot.version.load();
+    if((version&1)||version>=2*number||!slot.version.compare_exchange_strong(version,2*number-1)){
+        ++missed;return;
+    }
+    slot.life=c.epoch;slot.generation=c.life.generation;slot.sequence=c.seq;slot.tick=r.tick;
+    for(unsigned i=0;i<slot.bits.size();++i)slot.bits[i]=r.bits[i];
+    slot.version=2*number;
+}
+inline void GuardStatus(std::ostream& out){
+    const Id end=repeatGuards.load();
+    bool comma=false;
+    out<<'[';
+    for(Id i=end>recentGuards.size()?end-recentGuards.size():0;i<end;++i){
+        const auto& slot=recentGuards[i%recentGuards.size()];
+        if(slot.version.load()!=2*(i+1))continue;
+        const Id life=slot.life.load(),generation=slot.generation.load(),seq=slot.sequence.load(),tick=slot.tick.load();
+        std::array<unsigned,4> bits{};
+        for(unsigned k=0;k<bits.size();++k)bits[k]=slot.bits[k].load();
+        if(slot.version.load()!=2*(i+1))continue;
+        if(comma)out<<',';
+        comma=true;
+        out<<"{\"stage\":\""<<names[unsigned(Stage::Guard)]<<"\",\"life\":"<<life<<",\"generation\":"<<generation
+           <<",\"sequence\":"<<seq<<",\"tick\":"<<tick<<",\"bits\":["<<bits[0]<<','<<bits[1]<<','<<bits[2]<<','<<bits[3]<<"]}";
+    }
+    out<<']';
+}
 inline std::atomic<Id> firstOutfit{},firstLife{},firstOrder{};
 inline std::atomic<unsigned> latestFirst{static_cast<unsigned>(Stage::Count)};
 inline std::atomic<Id> firstGeneration{},firstSequence{};
@@ -172,17 +229,29 @@ inline void Observe(Context c,Stage stage,const void* data,unsigned n,unsigned f
     if(stage==Stage::CollisionRead||stage==Stage::CollisionStore||stage==Stage::Guard||
        stage==Stage::VelocityBefore||stage==Stage::VelocityAfter)r.bad&=7;
     r.tick=GetTickCount64();r.thread=GetCurrentThreadId();
-    bool first=false;r.order=Stamp(c.epoch,r.bad!=0,first);
-    if(first){
+    const bool guard=stage==Stage::Guard;
+    const auto stamp=Stamp(c.epoch,r.bad!=0,guard);
+    r.order=stamp.order;
+    if(stamp.first){
         firstGeneration=c.life.generation;firstSequence=c.seq;firstOutfit=c.life.outfit;
         firstLife=c.epoch;firstOrder=r.order;latestFirst=static_cast<unsigned>(stage);
     }
+    bool flush=stamp.first;
+    if(guard){
+        ++guards;
+        flush=flush||stamp.firstGuard||(!c.epoch&&FirstUnboundGuard(c.life));
+        if(!flush){
+            if(recordRequests.load()<recordCap)RememberGuard(c,r);
+            return;
+        }
+    }
+    // Reserve before serialization, including failed writes and concurrent flushes.
+    if(flush&&recordRequests.fetch_add(1)>=recordCap)return;
     auto& h=history[static_cast<unsigned>(stage)];
     const auto bucket=(r.tick/16)%h.cursors.size();
     auto& slot=h.rows[bucket*8+(h.cursors[bucket].fetch_add(1,std::memory_order_relaxed)%8)];
     if(!slot.busy.test_and_set(std::memory_order_acquire)){slot.row=r;slot.busy.clear(std::memory_order_release);}else ++missed;
-    if(stage==Stage::Guard)++guards;
-    if(first||stage==Stage::Guard){const DWORD error=GetLastError();Save(c,stage,r,first);SetLastError(error);}
+    if(flush){const DWORD error=GetLastError();Save(c,stage,r,stamp.first);SetLastError(error);}
 }
 inline void Command(Context c,Stage stage,const unsigned* words,unsigned count,unsigned offset=0){
     if(!c.life.actor)return;
@@ -214,6 +283,11 @@ inline std::string Status(){
        <<"\",\"generation\":"<<firstGeneration.load()<<",\"sequence\":"<<firstSequence.load()<<",\"life\":"<<firstLife.load()<<",\"event\":"<<firstOrder.load()
        <<",\"outfit\":\""<<(outfitName?outfitName(firstOutfit.load()):"unknown")<<"\",\"source\":\""
        <<(s<std::size(names)?(Wire(static_cast<Stage>(s))?"wire":"local"):"")<<"\",\"guardHits\":"<<guards.load()
-       <<",\"recordsFlushed\":"<<files.load()<<",\"writeErrors\":"<<errors.load()<<",\"unavailableSamples\":"<<missed.load()<<'}';return out.str();
+       <<",\"recordsFlushed\":"<<files.load()<<",\"writeErrors\":"<<errors.load()<<",\"unavailableSamples\":"<<missed.load();
+    const auto requests=recordRequests.load();
+    out<<",\"recordCap\":"<<recordCap<<",\"recordsSuppressed\":"<<(requests>recordCap?requests-recordCap:0)
+       <<",\"recentGuards\":";
+    GuardStatus(out);
+    out<<'}';return out.str();
 }
 }

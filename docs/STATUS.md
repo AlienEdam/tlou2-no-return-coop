@@ -1,6 +1,6 @@
 # Status
 
-Two r513 guest dumps retain a non-finite movement delta for the remote partner. At this stock post-animation call the plugin stops the verified partner controller through its stock velocity setter when the displacement XYZ is non-finite. The partner input trace saves the first observed invalid stage in each life and every velocity stop, with two seconds of inputs. The original producer in the archived incidents and two-PC behavior remain open.
+Two r513 guest dumps retain a non-finite movement delta for the remote partner. At this stock post-animation call the plugin stops the verified partner controller through its stock velocity setter when the displacement XYZ is non-finite. The partner input trace synchronously saves two seconds of history for the first invalid input and the first velocity stop per life. Status retains the last 32 repeated stops. After 16 full record attempts per launch, only counters advance for further stops. The original producer in the archived incidents and two-PC behavior remain open.
 
 The stock victim event selects the grabbed player's solo. r506 carries its authored target across the yielding stock search and checks the selected victim and grabber at commit. A physical guest can enter the stock solo from a signed victim sample. The helper's PC can present the saved partner independently of the synchronized pair. Both-seat gameplay, impact cues and final handback await play.
 
