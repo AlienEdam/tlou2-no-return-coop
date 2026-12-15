@@ -628,3 +628,4 @@ PASS signed thrown stun preempts hybrid submission and releases on the bound lif
 PASS r497 physical participant sampler handles missing player and preserves matched role
 PASS physical guest checks first-strike reach and signs the exact windup end for the host
 PASS measures bound strike participants independently of cancellation authority
+PASS partner outfits resolve stock alternates, verify packages and retain same-character fallback identity

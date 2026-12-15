@@ -1,6 +1,7 @@
 # Status
 
 The stock victim event selects the grabbed player's solo. r506 carries its authored target across the yielding stock search and checks the selected victim and grabber at commit. A physical guest can enter the stock solo from a signed victim sample. The helper's PC can present the saved partner independently of the synchronized pair. Both-seat gameplay, impact cues and final handback await play.
+Partner outfits use the stock full or alternate look and its verified packages. A missing plan can use mounted character data. When verification fails, the join keeps its session and tries a verified look for the same character. The join status records the requested and replacement looks. Both r507 seats can report the replacement. Two-PC validation is pending.
 
 Animation jobs check a published handle index before reading a character. For a confirmed remote player or mapped guest enemy with a non-finite bound frame, the leg-IK reader can use the last finite pose for that life on its own stack. The TW game-thread frame callback rechecks the current actor and completes any shared repair. Native repair requests and each journal outcome are limited to one per life per second. The status field is `playerRootOwnership.preJobBoundFrames`. Two-PC validation is pending.
 

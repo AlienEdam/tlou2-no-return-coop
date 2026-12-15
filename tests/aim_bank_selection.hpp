@@ -115,10 +115,18 @@ inline void Run(){
             partner.Status().faceTotal==1&&partner.Status().faceReady==1&&std::string_view(partner.Status().facePackage)==PlayableDinaFace,
             "playable Dina's base, collector and facial lookups retain one native want in either order");
     }
-    Registry full;for(std::uint16_t i=0;full.base.Count()<384;++i)if(i!=PlayableDinaBaseIndex)full.Indexed(i);
+    Registry full;
+    std::uint16_t firstRefused{};bool refused=false;
+    for(std::uint16_t i=0;i<std::size(nr::AppearancePackages);++i){
+        if(i==PlayableDinaBaseIndex)continue;
+        if(full.Indexed(i)!=1&&!refused){firstRefused=i;refused=true;}
+    }
+    Check(refused&&full.base.Count()==383,"Dina retains one reserved slot after other outfits meet the optional budget");
+    full.loaded[PlayableDinaFace]=1;
     PartnerAnimationBanks capped;
     Check(capped.Poll(Dina,22,full,current,[&](auto family){return bound(Dina,family);})&&full.base.Count()==384&&
-        !capped.Status().faceWanted&&!capped.Status().faceReady&&!full.wants.contains(PlayableDinaFace),
-        "a full base loader cannot acquire a duplicate off-budget playable skeleton");
+        capped.Status().faceWanted==1&&capped.Status().faceReady==1&&full.wants[PlayableDinaFace]==1&&
+        full.Indexed(firstRefused)!=1&&full.base.Count()==384,
+        "Dina uses the reserved skeleton slot once while an additional off-budget package remains refused");
 }
 }

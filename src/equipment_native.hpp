@@ -106,7 +106,7 @@ inline Model ReadModel(const animation::LeasePtr& lease){
     Parts local{},partner{};
     if(!lease||!native_join::shared.actorAllowed||animation::publishedBinding.load()!=lease||
        !PartsOf(lease->local,0,local)||!PartsOf(lease->partner,1,partner)||!Distinct(local,partner)||
-       !animation::ReplicaReady(partner.actor,lease->look))return {};
+       !animation::ReplicaReady(partner.actor,lease->ActorLook()))return {};
     return {lease->ticket,lease->place.node,lease->place.sub,lease->look,lease->place.start,lease->partner.generation,
         lease->local.generation,local.actor,partner.actor,partner.component,partner.inventory,partner.drawContext,partner.attachments};
 }

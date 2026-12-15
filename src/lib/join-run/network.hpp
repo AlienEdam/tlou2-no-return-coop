@@ -1,5 +1,6 @@
 #pragma once
 #include "shared.hpp"
+#include "partner_outfits.hpp"
 #include "source_rate.hpp"
 #include "internet_join.hpp"
 #include "board_transfer.hpp"
@@ -37,6 +38,8 @@ class Network {
     unsigned boardPagesReceived_{}, boardPagesSent_{}, boardPageRefused_{};
     join_flow::Bytes32 animationKey_{};
     standalone::tw_state::PingClock movementPing_;
+    bool peerOutfitNotices_{};
+    std::uint64_t outfitSent_{},outfitReceived_{};
     bool MovementAllowed(std::uint64_t now) const {
         return shared.actorAllowed&&shared.boardsMatch&&shared.rulesMatch&&!shared.resetPending&&control_.Fresh(now)&&
             shared.local.boardKnown&&control_.Peer().boardKnown&&shared.local.board==control_.Peer().board&&
@@ -52,7 +55,17 @@ class Network {
         const bool guest=shared.flow.Client();
         if(!movement::Open(wire,guest,animationKey_,h,payload))return true;
         movementPing_.ObserveHeader(h);
-        if(h.kind==movement::Kind::TraversalHello)return true;
+        if(h.kind==movement::Kind::TraversalHello){
+            if(h.owner.stream==outfits::NoticeVersion){
+                peerOutfitNotices_=true;
+                if(outfits::CurrentNotice(h.sourceUs,outfitReceived_,h.owner.look,h.owner.place.node,shared.local.look,shared.local.character)){
+                    outfitReceived_=h.sourceUs;
+                    shared.peerOutfitRequested=h.owner.look;shared.peerOutfitDisplayed=h.owner.place.node;
+                    shared.peerOutfitAttempt=shared.flow.Attempt();
+                }
+            }
+            return true;
+        }
         standalone::partner_backpack::negotiated.store(movementPing_.DetailsSupported(),std::memory_order_relaxed);
         standalone::partner_backpack::inventoryPeer.store(movementPing_.InventorySupported(),std::memory_order_relaxed);
         standalone::partner_backpack::drawTrackPeer.store(movementPing_.BagTrackSupported(),std::memory_order_release);
@@ -76,7 +89,13 @@ class Network {
         const bool guest=shared.flow.Client();
         const auto stamp=standalone::tw_movement::NowMs();
         if(movementPing_.Due(stamp)){
-            movement::Header capability{movement::Kind::TraversalHello};capability.seq=1;
+            movement::Header capability{movement::Kind::TraversalHello};capability.seq=1;capability.owner.stream=outfits::NoticeVersion;
+            const auto& detail=shared.assetDetail;
+            if(peerOutfitNotices_&&shared.actorAllowed&&shared.actorPresent&&shared.assetsReady==detail.look&&detail.look&&detail.requestedLook==control_.Peer().look&&
+               detail.look!=detail.requestedLook&&shared.outfitAttempt==shared.flow.Attempt()){
+                capability.owner.look=detail.requestedLook;capability.owner.place.node=detail.look;
+                capability.sourceUs=++outfitSent_;
+            }
             udp_.Send(peer_,movement::Wrap(capability,guest,animationKey_,{}));
             const auto data=reinterpret_cast<const std::uint8_t*>(&stamp);
             if(udp_.Send(peer_,movement::Wrap(movement::ClockHeader(movement::Kind::Ping),guest,animationKey_,{data,sizeof(stamp)})))
@@ -185,6 +204,7 @@ class Network {
     }
     void Paired(const join_flow::Bytes32& key,join_flow::Endpoint endpoint,std::uint16_t port,bool client,std::uint64_t now) {
         standalone::melee_trace::Control(standalone::melee_trace::Pair,client,shared.flow.Attempt(),now);
+        peerOutfitNotices_=false;outfitSent_=outfitReceived_=0;shared.outfitAttempt=0;
         peer_=endpoint;control_.Start(key,client);connectedAt_=now;sentAt_=0;animationKey_=key;movementPing_.Reset();standalone::partner_backpack::drawTrackPeer=false;standalone::partner_backpack::negotiated.store(false,std::memory_order_release);standalone::partner_backpack::inventoryPeer.store(false,std::memory_order_release);
         // The guest deliberately selected the host's external service ports. The host learns the
         // guest's gameplay return port on the other socket from this pairing's signed Hello.
@@ -364,12 +384,12 @@ public:
         }
         // Leave is explicitly authenticated. A streaming peer may publish a menu frame while both actors unload.
         shared.signedStartRequired=shared.flow.Client()&&shared.flow.ActorAllowed();
-        const bool matches=runLive&&boardKnown&&peer.boardKnown&&board==peer.board&&rulesId&&rulesId==peer.rules&&nr::FindLook(peer.look);
+        const bool matches=runLive&&boardKnown&&peer.boardKnown&&board==peer.board&&rulesId&&rulesId==peer.rules&&peer.look;
         shared.Apply(shared.flow.Observe(shared.local.scene,peer.scene==Scene::Hub&&matches&&peer.hub!=Hub::Unknown&&peer.hub==shared.local.hub,fresh&&sessionPresent));
         if(shared.flow.ActorAllowed()) {
             // A peer temporarily has no local actor while its next level loads.
             // Keep the look admitted in the matching hub across that interval.
-            if(nr::FindLook(peer.look))shared.remoteLook=peer.look;
+            if(peer.look)shared.remoteLook=peer.look;
             else if(shared.remoteLook)++shared.retainedLooks;
             shared.actorAllowed=true;
         }
@@ -401,6 +421,7 @@ public:
         decltype(Shared::ended) ended{};
         EndRecord lastNativeFailure{};
         AssetDetail assetDetail{};
+        std::uint64_t peerOutfitRequested{},peerOutfitDisplayed{},peerOutfitAttempt{};
         decltype(Shared::boundPartnerAssets) boundPartnerAssets{};
     };
     // The caller owns this Network's transport and holds shared.mutex.
@@ -410,7 +431,7 @@ public:
                 SamePlace(shared.local.scene,shared.local.place,shared.other.scene,shared.other.place),
                 shared.peerFresh,shared.sessionPresent,shared.boardsMatch,shared.rulesMatch,shared.entryReturnSupported,
                 boardPagesSent_,boardPagesReceived_,boardPageRefused_,pendingBoard_.load()!=nullptr,
-                shared.ended,shared.lastNativeFailure,shared.assetDetail,shared.boundPartnerAssets};
+                shared.ended,shared.lastNativeFailure,shared.assetDetail,shared.peerOutfitRequested,shared.peerOutfitDisplayed,shared.peerOutfitAttempt,shared.boundPartnerAssets};
     }
     std::string Status() const {
         StatusView view;
@@ -421,7 +442,9 @@ public:
         std::ostringstream out;
         const auto hubName=[](Hub h){return h==Hub::Theater?"Theater":h==Hub::Aquarium?"Aquarium":"unknown";};
         const auto assets=[&](const AssetDetail& d){
-            out<<"{\"check\":\""<<d.check<<"\",\"look\":\""<<std::hex<<d.look<<"\",\"type\":\""<<d.type<<std::dec
+            out<<"{\"check\":\""<<d.check<<"\",\"look\":\""<<std::hex<<d.look<<"\",\"displayName\":\""<<nr::LookName(d.look)
+                <<"\",\"requestedName\":\""<<nr::LookName(d.requestedLook)<<"\",\"requestedLook\":\""<<d.requestedLook
+                <<"\",\"fallbackReason\":\""<<d.fallbackReason<<"\",\"type\":\""<<d.type<<std::dec
                 <<"\",\"nativeLoaded\":"<<d.nativeLoaded<<",\"nativeTotal\":"<<d.nativeTotal<<",\"extraWants\":"<<d.extraWants
                 <<",\"definition\":"<<d.definition<<",\"missing\":\""<<d.missing.data()<<"\",\"missingState\":"<<d.missingState
                 <<",\"lastRequested\":\""<<d.lastRequested.data()<<"\",\"facePackage\":\""<<d.partnerBanks.facePackage
@@ -435,6 +458,9 @@ public:
             <<",\"boardPagesSent\":"<<view.boardPagesSent<<",\"boardPagesReceived\":"<<view.boardPagesReceived
             <<",\"boardPageRefused\":"<<view.boardPageRefused<<",\"hostBoardReady\":"<<(view.hostBoardReady?"true":"false")
             <<",\"localHub\":\""<<hubName(view.localHub)<<"\",\"peerHub\":\""<<hubName(view.peerHub)<<"\""
+            <<",\"lastPeerOutfitFallback\":{\"attempt\":"<<view.peerOutfitAttempt<<",\"requested\":\""<<std::hex<<view.peerOutfitRequested
+            <<"\",\"display\":\""<<view.peerOutfitDisplayed<<"\",\"requestedName\":\""<<nr::LookName(view.peerOutfitRequested)
+            <<"\",\"displayName\":\""<<nr::LookName(view.peerOutfitDisplayed)<<"\"}"<<std::dec
             <<",\"samePlace\":"<<(view.samePlace?"true":"false")
             <<",\"localLook\":\""<<std::hex<<view.localLook<<"\",\"peerLook\":\""<<view.peerLook<<"\""<<std::dec
             <<",\"automaticRole\":true,\"addressPrompts\":"<<shared.addressPrompts<<",\"addressAccepted\":"<<shared.addressAccepted
@@ -451,7 +477,7 @@ public:
             <<",\"endedStage\":\""<<StageName(view.flow.EndedStage())<<"\",\"localScene\":"<<static_cast<unsigned>(view.localScene)
             <<",\"peerScene\":"<<static_cast<unsigned>(view.peerScene)<<",\"peerFresh\":"<<(view.peerFresh?"true":"false")
             <<",\"sessionPresent\":"<<(view.sessionPresent?"true":"false")<<",\"boardsMatch\":"<<(view.boardsMatch?"true":"false")
-            <<",\"rulesMatch\":"<<(view.rulesMatch?"true":"false")<<",\"remoteLookKnown\":"<<(nr::FindLook(shared.remoteLook)?"true":"false")
+            <<",\"rulesMatch\":"<<(view.rulesMatch?"true":"false")<<",\"remoteLookKnown\":"<<(shared.remoteLook?"true":"false")
             <<",\"assetsReady\":"<<(shared.assetsReady?"true":"false")<<",\"assetFault\":"<<(shared.assetFault?"true":"false")
             <<",\"modalOpen\":"<<(shared.modalOpen?"true":"false")<<",\"modalPops\":"<<shared.modalPops<<",\"modalWaits\":"<<shared.modalWaits
             <<",\"client\":"<<(view.flow.Client()?"true":"false")<<",\"paired\":"<<(view.flow.Paired()?"true":"false")

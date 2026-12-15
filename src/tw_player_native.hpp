@@ -34,7 +34,7 @@ inline partner_collision::Reason CollisionRoom(const partner_collision::native::
     const auto lease=publishedBinding.load(std::memory_order_acquire);
     if(!room||!lease||room->serial!=pair.session||lease->traceId!=pair.lease||room->ticket!=lease->ticket||
        lease->local!=pair.owner||lease->partner!=pair.other||lease->look!=pair.look||!lease->place.node||!lease->place.sub||
-       !native_join::shared.actorAllowed.load(std::memory_order_acquire)||!ReplicaReady(other,lease->look))return Changed;
+       !native_join::shared.actorAllowed.load(std::memory_order_acquire)||!ReplicaReady(other,lease->ActorLook()))return Changed;
     if(!tw_state::frames.collisionPeer.load())return NoCapability;
     if(!tw_state::frames.CollisionCurrent(pair.epoch))return Changed;
     if(grapple_rescue::PlayersOverlap(pair.owner,pair.other,now))return PairedAction;
@@ -78,7 +78,7 @@ inline bool PartnerGroundStill(std::uintptr_t peer,std::uint64_t now) noexcept {
     const auto seats=[&]{
         const auto local=mem::Resolve(lease->local);
         return local&&local!=peer&&mem::Seat(0)==lease->local&&mem::Seat(1)==lease->partner&&
-               mem::Resolve(lease->partner)==peer&&ReplicaReady(peer,lease->look);
+               mem::Resolve(lease->partner)==peer&&ReplicaReady(peer,lease->ActorLook());
     };
     if(!lease->local.slot||!lease->partner.slot||lease->local==lease->partner||!seats()||r97_players::Held(peer,now))return false;
     const auto action=tw_player_paired::detail::Observe(mem::game,peer);
@@ -142,7 +142,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     if(partner_velocity::enabled&&(!lease||!native_join::shared.actorAllowed))partner_velocity::Bind({},frameNumber,0);
     if(!lease||!native_join::shared.actorAllowed){breakRelease();partner_collision::native::Clear(partner_collision::Reason::NoSession);r97_players::CollectHideout(0);r97_players::ShowHideout(0,{});contactSamples={};r97_players::StateAlive(false);tw_player_inputs::Reset();return;}
     const auto local=mem::Resolve(lease->local),partner=mem::Resolve(lease->partner);
-    if(!SeatsCurrent(local,partner)||!ReplicaReady(partner,lease->look)){
+    if(!SeatsCurrent(local,partner)||!ReplicaReady(partner,lease->ActorLook())){
         breakRelease(finisher_release::Refusal::Rebind);
         if(partner_velocity::enabled)partner_velocity::Bind({},frameNumber,0);
         partner_collision::native::Clear(partner_collision::Reason::Changed);
@@ -415,7 +415,7 @@ inline void Frame(std::uint64_t now,std::uint64_t frameNumber){
     }
     tw_player_root_owner::Health partnerLife{};
     const bool admitted=placed&&tw_player_root_owner::HasLife(partner,partnerLife)&&
-        tw_player_root_owner::Publish(lease->ticket,scope->serial,tick,now,latest.received,lease->look,partner,
+        tw_player_root_owner::Publish(lease->ticket,scope->serial,tick,now,latest.received,lease->ActorLook(),partner,
                                       lease->local,lease->partner,partnerLife,expected,rootAccess,draw.sourceSeq,draw.upperSeq);
     if(generalOwner){
         const auto gate=static_cast<unsigned>(legacyGate);
