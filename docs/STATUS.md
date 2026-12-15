@@ -1,5 +1,7 @@
 # Status
 
+Two r513 guest dumps retain a non-finite movement delta for the remote partner. At this stock post-animation call the plugin stops the verified partner controller through its stock velocity setter when the displacement XYZ is non-finite. The earlier producer and two-PC outcome remain open.
+
 The stock victim event selects the grabbed player's solo. r506 carries its authored target across the yielding stock search and checks the selected victim and grabber at commit. A physical guest can enter the stock solo from a signed victim sample. The helper's PC can present the saved partner independently of the synchronized pair. Both-seat gameplay, impact cues and final handback await play.
 
 Partner outfits use the stock full or alternate look and its verified packages. A missing plan can use mounted character data. When verification fails, the join keeps its session and tries a verified look for the same character. The join status records the requested and replacement looks. Both r507 seats can report the replacement. Two-PC validation is pending.

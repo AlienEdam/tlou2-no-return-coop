@@ -97,6 +97,11 @@ inline constexpr pin_match::Pin SlotItem{"bounded weapon wheel item lookup",0xbc
 inline constexpr pin_match::Pin WheelBinding{"weapon wheel item binding uses current inventory selection",0xbca8e0,0x82,0x71aab4037b24c309ULL};
 inline constexpr pin_match::Pin Wheel{"second long weapon selection requires long-gun-second-holster",0x1024ba3,0x23,0x54bd2166a8189ac2ULL};
 }
+namespace partner_post_anim {
+inline constexpr pin_match::Pin DeltaInput{"player post-animation displacement and adjustment call",
+    0xa9ab0e, 0x54, 0xf1844c6bdc11809cULL};
+inline constexpr std::uintptr_t AdjustCall = 0xa9ab5d, Adjust = 0x1d37a00;
+}
 namespace partner_probe {
 inline constexpr pin_match::Pin OriginGetter{"playable ground probe origin and its two source paths",0xda9770,0xf3,0xa272ed9e39661716ULL};
 inline constexpr std::uintptr_t WorldCall=0xda97e0, WorldTarget=0x133db30;
