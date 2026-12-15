@@ -175,7 +175,21 @@ inline void InvitePaste(){
     Require(submitted.empty()&&field.Text()=="192.168.1.5","typed-address clipboard behavior retained");
     std::puts("PASS complete DH1 paste starts joining and other clipboard actions stay editable");
 }
+inline void DirectLayout(){
+    for(const auto* instruction:{"Send the invite and enter the hideout.","Send this reply code to the host."}){
+        std::string text=instruction;
+        for(unsigned lines=1;lines<=32;++lines){
+            const auto body=editor::DirectBody(text);
+            Require(editor::DirectFieldTop==0.f&&body.starts_with("<br><br>"),"direct field needs a reserved top row");
+            Require(body.substr(8,text.size())==text,"direct body changed or lost a line");
+            Require(body.size()==8+text.size()+(lines<6?(6-lines)*4:0),"direct discovery and refresh height");
+            text="Peer path waiting for guest.<br>"+text;
+        }
+    }
+    std::puts("PASS r521 direct invite and guest reply reserve the code row before all status lines");
+}
 inline void Run(){
+    DirectLayout();
     InvitePaste();
     PointerAndAppearance();
     std::cout<<"PASS r258 Join Run field focuses by click, selects by glyph and blinks across display sizes\n";

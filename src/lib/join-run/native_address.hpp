@@ -124,7 +124,7 @@ inline std::uintptr_t CreateField(std::uintptr_t box,const char* initial,bool di
         if(!SetText(label,"")||!SetText(value,initial))return 0;
         // Keep the full editor row clickable. Only the decorative nine-slice is transparent.
         const std::array<float,4> anchors{0,0,1,1};
-        Rect(field,{0,direct?210.f:80.f,0,0},3);
+        Rect(field,{0,direct?address_editor::DirectFieldTop:80.f,0,0},3);
         Rect(group,{0,0,0,0},15,anchors.data());
         reinterpret_cast<void(__fastcall*)(std::uintptr_t,float)>(native::game+SetAlpha.rva)(border,0.0f);
         shared.addressCheck="native_textfield_ready";

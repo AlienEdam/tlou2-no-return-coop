@@ -377,7 +377,7 @@ inline bool OpenAddress(std::uint64_t ticket,std::uint16_t port,const char* init
 }
 inline bool OpenDirect(DirectDialog mode,std::uint64_t ticket,const std::string& message) {
     directDialog=mode;dialogTicket=ticket;nextDialogRefresh=0;displayedCode.clear();directMessage=message;
-    copyMessage.store(std::make_shared<const std::string>(message+"<br><br><br><br><br><br>"));
+    copyMessage.store(std::make_shared<const std::string>(address_editor::DirectBody(message)));
     if(OpenAddress(ticket,0,"",address_editor::CopyCodeField{"",false}))return true;
     directDialog=DirectDialog::None;
     return false;
@@ -411,7 +411,7 @@ inline void RefreshDirect(native_address::Prompt& prompt,std::uintptr_t field) {
         "Send the invite and enter the hideout.<br>If a reply arrives, paste it there with Ctrl+V.";
     if(body!=directMessage){
         directMessage=body;
-        body+="<br><br><br>";
+        body=address_editor::DirectBody(body);
         copyMessage.store(std::make_shared<const std::string>(body));
         native_address::SetText(native_address::Member(reinterpret_cast<std::uintptr_t>(prompt.page),0x950),body.c_str());
     }

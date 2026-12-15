@@ -9,6 +9,18 @@
 
 namespace native_join::address_editor {
 inline constexpr int MaxLength=51; // Versioned direct invite or reply, including its capability/tag.
+// The direct code is a child of the body. Reserve its first row and a
+// spacer before any text, including the first frame and every refresh.
+inline constexpr float DirectFieldTop=0.f;
+inline std::string DirectBody(std::string_view text){
+    std::string body="<br><br>";
+    body+=text;
+    // Size the native box for six status/instruction lines even during discovery.
+    unsigned lines=1;
+    for(auto i=text.find("<br>");i!=text.npos;i=text.find("<br>",i+4))++lines;
+    for(;lines<6;++lines)body+="<br>";
+    return body;
+}
 struct Point {float x{},y{};};
 struct Bounds {
     float left{},top{},right{},bottom{};
