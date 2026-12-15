@@ -18,7 +18,16 @@ struct Row {
     const char* pendingGate{};
     Id firstDispatchMs{},allocationMs{};
     bool returned{},accepted{},handlerReturned{},victimRefused{};
-    Action allocation{};
+    Action allocation{},localAllocation{};
+    const char* sourceGate{};
+    const char* parentAtCommit{};
+    Id actorNameBefore{},actorNameAfter{};
+    VictimCheck victimCheck{},presentationCheck{};
+    Id presentationAllocation{};
+    const char* presentationGate{};
+    const char* firstPresentationGate{};
+    Id presentationMove{},presentationResult{};
+    unsigned presentationAttempts{};
     unsigned retiredSamples{};
     std::array<Sample,3> samples{};
 };
@@ -63,11 +72,21 @@ public:
     template<class F> void Update(Event e,F fn){if(e.row<2)Edit(e.serial,[&](Intro& i){fn(i.rows[e.row]);});}
     Id Presentation(Id scope,const Attempt& id,const Move& move,const std::array<Id,3>& actors){
         std::unique_lock lock(mutex,std::try_to_lock);if(!lock){++missed;return 0;}
-        for(const auto& i:intros)if(i.guestPresentation&&i.scope==scope&&i.grab==id.grab.token&&i.press==id.press)return i.serial;
+        for(auto& i:intros)if(i.guestPresentation&&i.scope==scope&&i.grab==id.grab.token&&i.press==id.press){
+            if(!i.cast[1]&&actors[1])i.cast=actors;
+            return i.serial;
+        }
         auto& i=New();i.scope=scope;i.move=move.entry;i.press=id.press;i.grab=id.grab.token;
         i.cast=actors;i.victimHost=id.grab.victimHost;i.guestPresentation=true;
         for(auto& row:i.rows)row.gate="signed presentation on this seat";
         return i.serial;
+    }
+    void VictimPresentation(Id serial,const char* reason,Id move,Id result=0,bool attempted=false){
+        Update({serial,0},[&](Row& r){
+            if(!r.firstPresentationGate)r.firstPresentationGate=reason;
+            r.presentationGate=reason;r.presentationMove=move;
+            if(attempted){++r.presentationAttempts;r.presentationResult=result;}
+        });
     }
     void End(Id n,Id ms){Edit(n,[&](Intro& i){i.ended=ms;
         for(auto& r:i.rows)if(!r.visits&&!r.dispatches&&missed.load()==i.initialDrops)r.gate="intro removed before row evaluation";});}
@@ -90,11 +109,14 @@ public:
         std::unique_lock lock(mutex,std::try_to_lock);if(!lock)return 0;
         size_t count{};
         for(const auto& i:intros){
-            if(!i.serial||i.scope!=scope||i.guestPresentation)continue;
+            if(!i.serial||i.scope!=scope)continue;
             const auto& m=*FamilyFor(i.move);
             for(unsigned role=0;role<3;++role){
                 const unsigned j=role==1?0:1,slot=role==2?1:0;
-                const auto& r=i.rows[j];const auto& a=r.allocation;
+                const auto& r=i.rows[j];
+                const bool local=role==1&&r.localAllocation.instance;
+                if(i.guestPresentation&&!local)continue;
+                const auto& a=local?r.localAllocation:r.allocation;
                 if(r.samples[role].ms||(r.retiredSamples&(1u<<role))||!a.generation||!a.slots[slot]||
                     a.move!=(j?m.sync:m.victim))continue;
                 output[count++]={{i.serial,j},role,a.slots[slot],a.generations[slot],a.participants[slot],
@@ -132,12 +154,28 @@ public:
                     for(unsigned k=0;k<4;++k){if(k)o<<',';o<<'['<<a.participants[k]<<','<<a.generations[k]<<']';}o<<"]}";
                 }else o<<"null";
                 o<<",\"failure\":";
-                if(!a.instance&&r.victimRefused)o<<"\"committed rescue victim changed or performer differed\"";
+                if(!a.instance&&r.victimRefused)o<<'"'<<(r.victimCheck.gate?r.victimCheck.gate:"victim check unavailable")<<'"';
                 else if(!a.instance&&r.stockConstructors)o<<"\"stock constructor returned null\"";
                 else if(!a.instance&&r.commits)o<<"\"continuation declined before stock constructor\"";
                 else if(!a.instance&&r.returned&&!r.accepted)o<<"\"stock request declined\"";
                 else if(!a.instance&&r.handlerReturned&&!r.requests)o<<"\"handler returned before stock request\"";
                 else if(!a.instance&&r.returned)o<<"\"request returned without observed allocation\"";else o<<"null";
+                if(j==0){
+                    const auto& v=r.victimCheck;
+                    const auto label=[&](const char* value){if(value)o<<'"'<<value<<'"';else o<<"null";};
+                    o<<",\"sourceCheck\":";label(r.sourceGate);
+                    o<<",\"introCheckAtConstructor\":";label(r.parentAtCommit);
+                    o<<",\"stockActorName\":"<<r.actorNameBefore<<",\"boundActorName\":"<<r.actorNameAfter;
+                    o<<",\"constructorCheck\":";label(v.gate);
+                    o<<",\"expectedVictim\":["<<v.expected<<','<<v.expectedGen<<"],\"selectedMove\":"<<v.selected
+                     <<",\"selectedPerformer\":["<<v.performer<<','<<v.performerGen<<"],\"selectedGrabber\":["<<v.target<<','<<v.targetGen<<']';
+                    o<<",\"firstLocalVictimStage\":";label(r.firstPresentationGate);
+                    o<<",\"localVictimStage\":";label(r.presentationGate);
+                    o<<",\"localVictimConstructorCheck\":";label(r.presentationCheck.gate);
+                    o<<",\"localVictimAllocation\":"<<r.presentationAllocation<<",\"localVictimGeneration\":"<<r.localAllocation.generation<<",\"localVictimPerformer\":"<<r.presentationCheck.performer;
+                    o<<",\"localVictimMove\":"<<r.presentationMove<<",\"localVictimStartCalls\":"<<r.presentationAttempts
+                     <<",\"localVictimScriptReturn\":"<<r.presentationResult;
+                }
                 o<<",\"firstSamples\":[";
                 for(unsigned k=0;k<3;++k){if(k)o<<',';const auto& s=r.samples[k];if(!s.ms)o<<"null";
                     else o<<"{\"ms\":"<<s.ms<<",\"actor\":"<<s.actor<<",\"clip\":"<<s.clip<<",\"phase\":"<<s.phase<<'}';}

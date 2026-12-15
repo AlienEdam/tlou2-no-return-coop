@@ -17,36 +17,45 @@ struct Cast {
     std::array<Id,3> Ids() const{return {actor[0].id,actor[1].id,actor[2].id};}
     std::array<unsigned,3> Gens() const{return {actor[0].handle.generation,actor[1].handle.generation,actor[2].handle.generation};}
 };
-struct NativeSync {Id scope{},through{};Attempt id{};Cast cast{};Family family{Family::Knife};bool reverse{};unsigned entryGeneration{};};
+struct NativeSync {Id scope{},through{};Attempt id{};Cast cast{};Family family{Family::Knife};bool reverse{};unsigned entryGeneration{};Id entryMove{};
+    Id Entry() const{return entryMove?entryMove:id.grab.Stock(family).entry;}
+};
 inline std::atomic<std::shared_ptr<const NativeSync>> nativeSync,observerSync;
 
 // Only a committed cooperative intro owns a victim. Stock may move the entry
 // between its constructor and its event, so compare its generation and move.
-inline Id VictimRowParameters(const NativeSync& owner,Id action,Id row){
+inline Id VictimRowParameters(const NativeSync& owner,Id action,Id row,const char** failure=nullptr){
+    const auto reject=[&](const char* why)->Id{if(failure)*failure=why;return 0;};
     unsigned generation{},count{};
-    Id definition{},move{},module{},list{},rows{},parameters{};
-    std::uint8_t type{};
-    if(!owner.entryGeneration||!action||!row||
-       !mem::Read(action+0x94,generation)||generation!=owner.entryGeneration||
-       !mem::Read(action+0xe90,definition)||!definition||!mem::Read(definition,move)||
-       move!=owner.id.grab.Stock(owner.family).entry||
-       !mem::Read(definition+8,module)||module!=Symbol("buddy-melee-struggle-saves")||
-       !mem::Read(definition+0xb0,list)||!list||!mem::Read(list,count)||count<6||
-       !mem::Read(list+8,rows)||!rows||row!=rows+4*0x38||
-       !mem::Read(row+0x10,type)||type!=109||!mem::Read(row+0x28,parameters))return 0;
+    Id definition{},move{},module{},list{},rows{},parameters{};std::uint8_t type{};
+    if(!owner.entryGeneration)return reject("committed intro generation missing");
+    if(!action||!mem::Read(action+0x94,generation))return reject("intro generation unreadable");
+    if(generation!=owner.entryGeneration)return reject("intro generation differs");
+    if(!mem::Read(action+0xe90,definition)||!definition||!mem::Read(definition,move))return reject("intro definition unreadable");
+    if(move!=owner.Entry())return reject("intro move differs");
+    if(!mem::Read(definition+8,module)||module!=Symbol("buddy-melee-struggle-saves"))return reject("intro bank differs");
+    if(!mem::Read(definition+0xb0,list)||!list||!mem::Read(list,count)||count<6||!mem::Read(list+8,rows)||!rows)
+        return reject("authored event table unavailable");
+    if(row!=rows+4*0x38)return reject("event is not the saved-player row");
+    if(!mem::Read(row+0x10,type)||type!=109)return reject("saved-player event type differs");
+    if(!mem::Read(row+0x28,parameters)||!parameters)return reject("saved-player parameters unavailable");
     return parameters;
 }
-
-inline bool CurrentVictimCast(const NativeSync& owner,Id action,Id scope){
-    if(owner.scope!=scope||GetTickCount64()>owner.through)return false;
+inline const char* IntroCastGate(const NativeSync& owner,Id action,Id scope){
+    if(owner.scope!=scope)return "source room changed";
+    if(GetTickCount64()>owner.through)return "source reservation expired";
     auto cast=owner.cast;
     for(unsigned i=0;i<cast.body.size();++i)cast.body[i]=mem::Resolve(cast.actor[i].handle);
+    if(!cast.Bound(!owner.reverse))return "source seats or actor lives changed";
     std::array<mem::Handle,4> roles{};
-    return cast.Bound(!owner.reverse)&&mem::Read(action+0x1108,roles)&&
-        SameActor(roles[0],cast.actor[0].handle)&&SameActor(roles[1],cast.actor[2].handle)&&
-        !roles[2].slot&&!roles[2].generation&&!roles[3].slot&&!roles[3].generation;
+    if(!mem::Read(action+0x1108,roles))return "intro participants unreadable";
+    if(!SameActor(roles[0],cast.actor[0].handle))return "intro helper slot differs";
+    if(!SameActor(roles[1],cast.actor[2].handle))return "intro grabber slot differs";
+    if(roles[2].slot||roles[2].generation||roles[3].slot||roles[3].generation)return "extra intro participant";
+    return nullptr;
 }
-
+inline bool CurrentVictimCast(const NativeSync& owner,Id action,Id scope){return !IntroCastGate(owner,action,scope);}
+inline const char* VictimSeats(const Cast& cast,bool localVictim);
 // The stock row evaluates its actor-name program, then resolves that name
 // before preparing the participant list. Only its caller-owned result changes.
 inline void BindVictimSymbol(Id& name,Id function,const Id* arguments,Id scope){
@@ -58,20 +67,57 @@ inline void BindVictimSymbol(Id& name,Id function,const Id* arguments,Id scope){
     const auto parameters=VictimRowParameters(*owner,source[0],source[1]);
     Id program{};
     if(parameters&&function&&mem::Read(parameters+0x18,program)&&program==function&&
-       CurrentVictimCast(*owner,source[0],scope)&&nativeSync.load()==owner)
+       owner->scope==scope&&GetTickCount64()<=owner->through&&!VictimSeats(owner->cast,!owner->reverse)&&nativeSync.load()==owner)
         name=owner->cast.actor[1].id;
 }
 
-// The stock participant search can yield. Confirm the performer again at
-// its constructor boundary, including when the symbol lookup failed.
+// Capture the authored target before stock searches for the continuation. Its
+// selection can yield and the intro can move or hand off its participants.
+struct VictimSource {Id move{},program{};unsigned generation{};};
+inline VictimSource AuthoredVictim(const NativeSync& owner,Id action,Id row){
+    const Id params=VictimRowParameters(owner,action,row);
+    Id selection{},names{},move{},program{};unsigned count{};
+    if(!params||!mem::Read(params,selection)||!selection||!mem::Read(selection+16,count)||count!=1||
+       !mem::Read(selection+24,names)||!names||!mem::Read(names,move)||!move||
+       !mem::Read(params+24,program)||!program)return {};
+    return {move,program,owner.entryGeneration};
+}
+inline const char* VictimSeats(const Cast& cast,bool localVictim){
+    if(!SameActor(mem::Seat(localVictim?0:1),cast.actor[1].handle))return "saved player seat changed";
+    if(!SameActor(mem::Seat(localVictim?1:0),cast.actor[0].handle))return "helper seat changed";
+    if(!cast.actor[1].Matches(mem::Resolve(cast.actor[1].handle)))return "saved player life changed";
+    if(!cast.actor[2].Matches(mem::Resolve(cast.actor[2].handle)))return "grabber life changed";
+    if(!cast.actor[0].Matches(mem::Resolve(cast.actor[0].handle)))return "helper life changed";
+    return nullptr;
+}
+inline const char* VictimDescriptor(VictimCheck& c,const Cast& cast,Id expectedMove,void* args){
+    c.expected=cast.actor[1].id;c.expectedGen=cast.actor[1].handle.generation;
+    const Id descriptor=reinterpret_cast<Id>(args);
+    Id def{},module{};std::array<mem::Handle,4> slots{};
+    if(!descriptor||!mem::Read(descriptor,def)||!def)return "selected definition unavailable";
+    if(!mem::Read(def,c.selected)||c.selected!=expectedMove)return "selected victim move differs";
+    if(!mem::Read(def+8,module)||module!=Symbol("buddy-melee-struggle-saves"))return "selected victim bank differs";
+    if(!mem::Read(descriptor+8,slots))return "selected participant list unreadable";
+    c.performerGen=slots[0].generation;c.targetGen=slots[1].generation;
+    if(const auto a=mem::Resolve(slots[0]))mem::Read(a+0xc0,c.performer);
+    if(const auto b=mem::Resolve(slots[1]))mem::Read(b+0xc0,c.target);
+    if(!SameActor(slots[1],cast.actor[2].handle))return "selected grabber differs";
+    if(slots[2].slot||slots[2].generation||slots[3].slot||slots[3].generation)return "extra selected participant";
+    if(!SameActor(slots[0],cast.actor[1].handle)){
+        c.helperSelected=SameActor(slots[0],cast.actor[0].handle);
+        return c.helperSelected?"helper selected for saved player":"selected saved player differs";
+    }
+    return nullptr;
+}
+inline VictimCheck VictimCommit(const NativeSync& owner,const VictimSource& source,void* args,Id scope){
+    VictimCheck c{};
+    if(owner.scope!=scope)c.gate="rescue room changed";
+    else if(GetTickCount64()>owner.through)c.gate="rescue reservation expired";
+    else if(!source.move||!source.generation||source.generation!=owner.entryGeneration)c.gate="authored victim event unverified";
+    else if(!(c.gate=VictimSeats(owner.cast,!owner.reverse)))c.gate=VictimDescriptor(c,owner.cast,source.move,args);
+    return c;
+}
 inline bool VictimCommitMatches(const NativeSync& owner,Id action,Id row,void* args,Id scope){
-    Id definition{},name{},module{};
-    mem::Handle performer{};
-    const auto descriptor=reinterpret_cast<Id>(args);
-    return descriptor&&VictimRowParameters(owner,action,row)&&CurrentVictimCast(owner,action,scope)&&
-        mem::Read(descriptor,definition)&&definition&&mem::Read(definition,name)&&
-        name==owner.id.grab.Stock(owner.family).victim&&mem::Read(definition+8,module)&&
-        module==Symbol("buddy-melee-struggle-saves")&&mem::Read(descriptor+8,performer)&&
-        SameActor(performer,owner.cast.actor[1].handle);
+    return !VictimCommit(owner,AuthoredVictim(owner,action,row),args,scope).gate;
 }
 }

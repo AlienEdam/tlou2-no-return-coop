@@ -1662,6 +1662,16 @@ inline std::uint8_t __fastcall FindPlayerMove(void* params,void* output){
             if(rescue->selectedEntry)rescue->selectedEntry(rescue->binding,rescue->attempt);
         }else result=0;
     }
+    namespace successor=grapple_rescue::successors;
+    if(const auto* solo=successor::victimScript.Any()?successor::victimScript.Current():nullptr;
+       solo&&participants::OwnScriptArgs(mt::Word(params),solo->arguments)){
+        mt::ErrorState preserve;solo->searched=true;
+        if(result){
+            solo->check.gate=grapple_rescue::VictimDescriptor(solo->check,solo->cast,solo->move,output);
+            if(solo->check.gate)result=0;
+            else solo->selected=output;
+        }
+    }
     if(result)mt::Chosen(edge,mt::Word(output));
     return edge.Result(result);
 }

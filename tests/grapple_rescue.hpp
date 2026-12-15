@@ -395,11 +395,32 @@ inline void VictimSuccessors(f::State& scene){
     const auto previousOwner=g::nativeSync.load();
     const auto previousVm=vm::current;
     const auto replay=[&](g::Cast cast,bool localVictim,g::Variant variant,g::Family family,
-                          Id token,Id press,unsigned generation,Id observedPerformer){
+                          Id token,Id press,unsigned generation,Id observedPerformer,Id bankEntry=0){
         g::Grab grab{{18,cast.actor[2].id,cast.actor[2].id,1},token,variant,localVictim};
-        const auto& move=grab.Stock(family);
-        const auto entry=RetailOffsets[g::MoveIndex(variant,family)][0];
+        auto move=grab.Stock(family);
+        const auto entry=bankEntry?bankEntry:RetailOffsets[g::MoveIndex(variant,family)][0];
         const auto stockRows=word(word(entry+0xb0)+8);
+        const auto targetOf=[&](unsigned index){return word(word(word(word(stockRows+index*0x38+0x28))+24));};
+        move.entry=word(entry);move.victim=targetOf(4);move.sync=targetOf(5);
+        for(unsigned index=0;index<static_cast<unsigned>(word(16)>>32);++index){
+            const Id item=40+24ull*index;
+            if(word(item)==move.victim){
+                const Id victimDef=word(item+16),track=word(victimDef+0x68);
+                Check(track&&!word(victimDef+0x70),"authored victim action has one performer track");
+                move.clips[1]=word(track+0x20);break;
+            }
+        }
+        g::Message signedPhase{};signedPhase.id={grab,press};signedPhase.received=100;signedPhase.step=g::Step::Phase;
+        Check(g::VictimSampleGate(signedPhase,move,100),"helper intro alone cannot replay the victim");
+        signedPhase.draws[1].clip=move.clips[1];signedPhase.draws[1].phase=0;
+        Check(move.clips[1]&&!g::VictimSampleGate(signedPhase,move,110)&&g::VictimSampleGate(signedPhase,move,251),
+            "fresh authored victim alone admits playback and stale phases cannot restart it");
+        auto partial=signedPhase;partial.sequence=1;partial.hostDecision=true;partial.family=family;
+        partial.draws[0].clip=move.intro;partial.draws[0].phase=0;
+        partial.draws[2].clip=move.clips[2];partial.draws[2].phase=0;
+        Check(g::SampleWorlds(7,partial.draws,[](unsigned role,g::Pose&){return role==1;})==2&&
+            partial.RoleMask()==2&&!g::VictimSampleGate(partial,move,110)&&
+            (bankEntry||g::Valid(partial,true)),"saved-player sample survives missing helper and grabber poses");
         const auto code=word(word(stockRows+4*0x38+0x28)+0x18);
         Check(code&&code+80<=bank.size()&&!word(word(stockRows+5*0x38+0x28)+0x18),"only row 4 has the actor override");
         vm::Script program(bank,static_cast<unsigned>(code));
@@ -407,7 +428,9 @@ inline void VictimSuccessors(f::State& scene){
         std::array<Id,0x1150/8> action{};
         std::array<Id,0xb8/8> def{};
         std::array<Id,6*0x38/8> rows{};
-        std::array<Id,4> parameters{0,0,0,program.Id()};
+        const Id victimName=move.victim;
+        std::array<Id,4> selectedTarget{0,0,1,at(victimName)};
+        std::array<Id,4> parameters{at(selectedTarget),0,0,program.Id()};
         std::array<Id,2> list{6,at(rows)};
         def[0]=move.entry;def[1]=g::Symbol("buddy-melee-struggle-saves");def[0xb0/8]=at(list);
         f::Store(at(action)+0x94,generation);action[0xe90/8]=at(def);
@@ -417,7 +440,7 @@ inline void VictimSuccessors(f::State& scene){
         vm::Args args{};args[10]=at(action);args[11]=row;
         const auto scope=standalone::enemies::scopeVersion.load();
         auto owner=std::make_shared<const g::NativeSync>(g::NativeSync{scope,GetTickCount64()+30000,
-            {grab,press},cast,family,!localVictim,generation});
+            {grab,press},cast,family,!localVictim,generation,move.entry});
         const auto evaluate=[&](){
             Id out{};Check(prompt::SaveEvent(&out,program.Id(),12,args.data())==&out&&GetLastError()==711,"stock return buffer and last error");
             return out;
@@ -427,6 +450,32 @@ inline void VictimSuccessors(f::State& scene){
         Check(original==g::Symbol("player")&&original==observedPerformer,"stock selects the recorded physical performer");
         g::nativeSync.store(owner);
         Check(evaluate()==cast.actor[1].id,"victim successor resolves the grabbed actor");
+        // Reproduce the order on PC2: the sampled intro disappears while the
+        // native save fact is still set. Stock can relocate it before removal.
+        const auto savedCallbacks=prompt::saveCallbacks;
+        const auto savedCount=prompt::saveCount;
+        auto cursor=prompt::BeforeSave();cursor.accepted=at(action);
+        const auto holds=[&](const g::Attempt& attempt,Id currentScope){
+            return prompt::CommittedIntroActive(cursor,attempt,cast,family,localVictim,currentScope,GetTickCount64());
+        };
+        prompt::SaveCallback set{};
+        set.setter=true;set.action=at(action);set.generation=generation;set.move=move.entry;
+        set.helper=cast.actor[0].id;set.infected=cast.actor[2].id;set.ended=1;
+        prompt::saveCallbacks[prompt::saveCount++%prompt::saveCallbacks.size()]=set;
+        Check(holds(owner->id,scope),
+            "lost controller sample retains this native intro and its victim");
+        auto other=owner->id;++other.press;
+        Check(!holds(other,scope)&&
+              !holds(owner->id,scope+1),
+            "another press or room cannot retain the intro");
+        auto replaced=set;++replaced.generation;
+        prompt::saveCallbacks[(prompt::saveCount-1)%prompt::saveCallbacks.size()]=replaced;
+        Check(!holds(owner->id,scope),"recycled intro generation releases");
+        prompt::saveCallbacks[(prompt::saveCount-1)%prompt::saveCallbacks.size()]=set;
+        auto removed=set;removed.setter=false;removed.action+=0x9570;removed.removed=set.helper;
+        prompt::saveCallbacks[prompt::saveCount++%prompt::saveCallbacks.size()]=removed;
+        Check(!holds(owner->id,scope),"stock removal closes the relocated intro");
+        prompt::saveCallbacks=savedCallbacks;prompt::saveCount=savedCount;
         std::array<Id,2> target{move.victim,def[1]};
         struct Descriptor {Id def;std::array<g::mem::Handle,4> roles;};
         Descriptor descriptor{at(target),{cast.actor[0].handle,cast.actor[2].handle}};
@@ -437,7 +486,9 @@ inline void VictimSuccessors(f::State& scene){
             ++constructorCalls;return 0;
         });
         Check(successors::activeRequest.Prepare(),"victim request fiber context");
-        successors::SelectionEvent request{{},nullptr,owner,at(action),row};
+        const auto source=g::AuthoredVictim(*owner,at(action),row);
+        Check(source.move==move.victim&&source.program==program.Id(),"signed event captures authored victim move and selector");
+        successors::SelectionEvent request{{},nullptr,owner,at(action),row,source};
         const auto commit=[&]{
             const auto before=constructorCalls;
             successors::activeRequest.Within(&request,[](void* args){standalone::victim_roots::NaturalPhase(args);},&descriptor);
@@ -446,12 +497,62 @@ inline void VictimSuccessors(f::State& scene){
         Check(commit()==0,"wrong performer never reaches the stock constructor");
         descriptor.roles[0]=cast.actor[1].handle;
         Check(commit()==1,"stock receives the corrected performer once and retains its own verdict");
+        f::Store(at(action)+0x1108,g::mem::Handle{});
+        Check(!g::CurrentVictimCast(*owner,at(action),scope)&&commit()==1,
+            "selected victim survives predecessor releasing its helper slot during search");
+        descriptor.roles[1]=cast.actor[0].handle;
+        Check(commit()==0,"a changed grabber cannot inherit the captured row");
+        descriptor.roles[1]=cast.actor[2].handle;
+        f::Store(at(action)+0x1108,cast.actor[0].handle);
+        Check(successors::victimScript.Prepare(),"saved-player script fiber");
+        auto script=successors::VictimScript{cast,localVictim,move.victim,[](const void*){return true;},nullptr};
+        script.selected=&descriptor;
+        const auto scriptBefore=constructorCalls;
+        auto otherDescriptor=descriptor;otherDescriptor.roles[0]=cast.actor[0].handle;
+        successors::victimScript.Within(&script,[](void* args){standalone::victim_roots::FromScript(args);},&otherDescriptor);
+        Check(!script.consumed&&script.check.gate&&constructorCalls==scriptBefore,
+            "a different descriptor for the victim move cannot reach the constructor");
+        bool issued=false;
+        const auto issue=[&]{return g::IssueSavedPlayerAction(cast.actor[1].id,cast.actor[2].id,move.victim,123,issued,
+            []{return true;},[&](const auto& argsForScript){
+                Check(argsForScript==std::array<Id,8>{cast.actor[1].id,cast.actor[2].id,move.victim,123,1,0,0,0},
+                    "stock victim start uses its own locator, exact grabber and authored fit");
+                successors::victimScript.Within(&script,[](void* args){
+                    standalone::victim_roots::FromScript(args);
+                    standalone::victim_roots::FromScript(args);
+                },&descriptor);
+            });};
+        Check(issue()&&!issue()&&script.consumed&&constructorCalls==scriptBefore+1,
+            "signed saved-player script constructs once on its actual seat");
+        struct CopyApi {
+            Id expected{},clip{};mutable unsigned plays{};mutable std::optional<float> phase{};
+            std::optional<float> CurrentPhase(Id who,Id which)const{return who==expected&&which==clip?phase:std::nullopt;}
+            float Seconds(Id who,Id which)const{return who==expected&&which==clip?1.f:0.f;}
+            bool PlayLayer(Id who,Id which,const g::Pose* root,float time,float, bool(*check)())const{
+                if(!check()||root||who!=expected||which!=clip)return false;
+                ++plays;phase=time;return true;
+            }
+        } copy{cast.actor[1].id,move.clips[1]};
+        Id lastClip{},ownedClip{},adjusted{};
+        const auto draw=[&]{return g::SignedCopyVictim(copy,cast.actor[1].id,signedPhase.draws[1],100,lastClip,ownedClip,adjusted,+[]{return true;});};
+        Check(draw().has_value()&&draw().has_value()&&copy.plays==1,"copy victim samples its signed TW clip without a second start");
+        successors::victimRetry.store({});
+
         g::nativeSync.store({});
         Check(commit()==0,"a released reservation cannot reach the constructor after a yield");
         g::nativeSync.store(owner);
         standalone::victim_roots::stock=previousStock;
         Check(g::VictimCommitMatches(*owner,at(action),row,&descriptor,scope),"stock can commit the expected victim");
         auto relocated=action;args[10]=at(relocated);
+        standalone::victim_roots::Action recorded{},movedEntry{};
+        recorded.instance=at(action);recorded.generation=generation;recorded.name=move.entry;
+        movedEntry=recorded;movedEntry.instance=at(relocated);
+        std::array<g::mem::Handle,4> roles{cast.actor[0].handle,cast.actor[2].handle};
+        Check(g::SameStartedEntry(recorded,movedEntry,move.entry,roles,cast),"same generated intro survives a controller address move");
+        ++movedEntry.generation;
+        Check(!g::SameStartedEntry(recorded,movedEntry,move.entry,roles,cast),"replacement controller generation rejected");
+        movedEntry.generation=generation;roles[1]=cast.actor[1].handle;
+        Check(!g::SameStartedEntry(recorded,movedEntry,move.entry,roles,cast),"relocated controller must still have the original grabber");
         Check(evaluate()==cast.actor[1].id&&g::VictimCommitMatches(*owner,at(relocated),row,&descriptor,scope),"entry relocation preserves its generation and cast");
         args[11]=row+0x38;
         Check(evaluate()==original&&!g::VictimCommitMatches(*owner,at(relocated),args[11],&descriptor,scope),"synchronized sibling keeps its stock resolution");
@@ -477,6 +578,23 @@ inline void VictimSuccessors(f::State& scene){
             const auto cast=castFor(local?scene.partner.address:scene.host.address,local?scene.host.address:scene.partner.address,scene.npc.address);
             replay(cast,local,variant,family,13,1,50,scene.host.id);
         }
+    unsigned stockFamilies{};
+    const auto definitionCount=static_cast<unsigned>(word(16)>>32);
+    for(unsigned i=0;i<definitionCount;++i){
+        const Id def=word(40+24ull*i+16);
+        if(!def||word(def+8)!=g::Symbol("buddy-melee-struggle-saves"))continue;
+        const Id list=word(def+0xb0);
+        if(!list||word(list)<6)continue;
+        const Id rows=word(list+8);
+        if(!rows||bank.at(rows+4*0x38+16)!=109||bank.at(rows+5*0x38+16)!=109)continue;
+        ++stockFamilies;
+        for(bool local:{false,true}){
+            const auto cast=castFor(local?scene.partner.address:scene.host.address,local?scene.host.address:scene.partner.address,scene.npc.address);
+            replay(cast,local,g::Variant::Open,g::Family::Fists,19,1,55,scene.host.id,def);
+        }
+    }
+    Check(stockFamilies==20,"covered six infected and fourteen human authored victim events");
+    std::puts("PASS all 20 authored rescue victim actions preserve both seat assignments through selection and native commit");
     wchar_t path[MAX_PATH]{};
     if(GetEnvironmentVariableW(L"NR_RESCUE_VICTIM_PRESSES",path,MAX_PATH)){
         std::ifstream in{std::filesystem::path(path)};Check(in.good(),"archived victim successor presses");

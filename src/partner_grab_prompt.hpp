@@ -156,6 +156,15 @@ inline bool EntryCallbackActive(const SaveCursor& cursor,Id move,Id helper,Id in
     std::unique_lock lock(saveLock,std::try_to_lock);
     return lock&&EntryCallbackActive(cursor,saveCallbacks,saveCount,missedSaveEdges.load(),move,helper,infected,currentGeneration);
 }
+// The controller snapshot can lapse while stock still owns the generated intro.
+inline bool CommittedIntroActive(const SaveCursor& cursor,const grapple_rescue::Attempt& attempt,
+        const grapple_rescue::Cast& cast,grapple_rescue::Family family,bool localVictim,Id scope,Id now){
+    const auto committed=grapple_rescue::nativeSync.load();
+    if(!committed||!committed->entryGeneration||committed->scope!=scope||now>committed->through||
+       committed->id!=attempt||committed->family!=family||committed->cast!=cast||!cast.Bound(localVictim))return false;
+    return EntryCallbackActive(cursor,committed->Entry(),cast.actor[0].id,
+        cast.actor[2].id,committed->entryGeneration)&&grapple_rescue::nativeSync.load()==committed;
+}
 inline Id* TraceSaveCallback(Id* out,Id function,unsigned count,const Id* args,Script stock){
     const bool setter=count==12;
     SaveCallback row{};Id sequence{};
@@ -207,7 +216,17 @@ inline Id* __fastcall SaveEvent(Id* out,Id function,unsigned count,const Id* arg
     auto* result=TraceSaveCallback(out,function,count,args,stockRemoval);
     if(count==12&&out&&result==out){
         melee_trace::ErrorState preserve;
+        const auto before=*out;
         grapple_rescue::BindVictimSymbol(*out,function,args,enemies::scopeVersion.load());
+        namespace successor=grapple_rescue::successors;
+        if(const auto* d=successor::victimDispatch.Any()?successor::victimDispatch.Current():nullptr;
+           d&&d->source.program==function){
+            std::array<Id,2> source{};
+            if(args&&mem::ReadBytes(reinterpret_cast<Id>(args+10),source.data(),sizeof(source))&&
+               source[0]==d->action&&source[1]==d->row)successor::records.Update(d->event,[&](successor::Row& r){
+                r.actorNameBefore=before;r.actorNameAfter=*out;
+            });
+        }
     }
     return result;
 }

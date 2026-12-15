@@ -41,6 +41,12 @@ inline std::optional<float> NativePresentationLayer(const ScriptAPI& api,Id who,
 }
 enum class Variant : unsigned char { Open, Wall };
 enum class Family : unsigned char { Knife, Blade, Fists };
+struct VictimCheck {
+    const char* gate{};
+    Id expected{},selected{},performer{},target{};
+    unsigned expectedGen{},performerGen{},targetGen{};
+    bool helperSelected{};
+};
 struct Move {
     Id entry,sync,victim,intro;
     std::array<Id,3> clips;
@@ -347,6 +353,38 @@ struct Message {
         return received&&now>=received&&age<=limit&&now-received<=limit-age;
     }
 };
+template<class Current,class Call>
+bool IssueSavedPlayerAction(Id savedPlayer,Id grabber,Id move,Id localLocator,bool& issued,Current current,Call call){
+    if(issued||!savedPlayer||!grabber||savedPlayer==grabber||!move||!localLocator||!current())return false;
+    const std::array<Id,8> args{savedPlayer,grabber,move,localLocator,1,0,0,0};
+    issued=true;call(args);return true;
+}
+template<class API,class Current>
+std::optional<float> SignedCopyVictim(const API& api,Id savedPlayer,const bystander::RescueDraw& draw,
+        Id now,Id& clip,Id& ours,Id& adjusted,Current current){
+    if(!current())return {};
+    if(auto existing=api.CurrentPhase(savedPlayer,draw.clip))return existing;
+    return NativePresentationLayer(api,savedPlayer,draw,now,clip,ours,adjusted,current);
+}
+// Phase packets can carry independent roles. A missing placement invalidates
+// only that role's sample; it cannot erase a measured saved-player track.
+template<class ReadPose>
+unsigned SampleWorlds(unsigned mask,RescueDraws& draws,ReadPose readPose){
+    for(unsigned i=0;i<draws.size();++i){
+        if(!readPose(i,draws[i].world)){
+            draws[i]={};
+            mask&=~(1u<<i);
+        }
+    }
+    return mask;
+}
+inline const char* VictimSampleGate(const Message& msg,const Move& move,Id now){
+    if(!msg.id.press||msg.step!=Step::Phase)return "no signed rescue phase";
+    if(!move.clips[1]||msg.draws[1].clip!=move.clips[1])return "authority has no saved-player sample";
+    if(!std::isfinite(msg.draws[1].phase)||msg.draws[1].phase<0||msg.draws[1].phase>1)return "invalid saved-player phase";
+    if(!msg.Fresh(now,150))return "saved-player sample expired";
+    return nullptr;
+}
 // A local helper's original admission can outlive one missing observer
 // sample. Only the normal live-cast path can issue a grant or start a save.
 inline bool AwaitGuestRebind(const Message& press,Id now){

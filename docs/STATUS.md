@@ -1,5 +1,7 @@
 # Status
 
+The stock victim event selects the grabbed player's solo. r506 carries its authored target across the yielding stock search and checks the selected victim and grabber at commit. A physical guest can enter the stock solo from a signed victim sample. The helper's PC can present the saved partner independently of the synchronized pair. Both-seat gameplay, impact cues and final handback await play.
+
 Animation jobs check a published handle index before reading a character. For a confirmed remote player or mapped guest enemy with a non-finite bound frame, the leg-IK reader can use the last finite pose for that life on its own stack. The TW game-thread frame callback rechecks the current actor and completes any shared repair. Native repair requests and each journal outcome are limited to one per life per second. The status field is `playerRootOwnership.preJobBoundFrames`. Two-PC validation is pending.
 
 At the physical guest’s first runner strike or stalker sweep, the two bound participants are measured against the selected move’s authored reach. An out-of-range verified windup ends through the same signed stage on both PCs. The journal records distance and the predecessor check separately. The r503 guest recorded a stalker’s 3 m sweep at 3.49 m. Paired play with the stalker check is pending.
