@@ -37,6 +37,11 @@ inline constexpr std::array Pins{
 };
 }
 namespace leg_ik {
+inline constexpr std::uintptr_t JointCall=0x204ec3d, ReadJoint=0x14f4900;
+inline constexpr pin_match::Pin JointSelection{"leg joint lookup and indices",0x204ec20,34,0x20bf9307534d19aeULL};
+inline constexpr pin_match::Pin JointBank{"joint evaluation and pose bank row",ReadJoint,50,0xe7515625a0b897daULL};
+inline constexpr std::uintptr_t GroundCall=0x204ec9f, ApplyGround=0x204a620;
+inline constexpr pin_match::Pin GroundInputs{"leg ground inputs and result buffer",0x204ec42,128,0x794978b51aa2439aULL};
 inline constexpr std::uintptr_t BoundPoseCall=0x1f46267;
 inline constexpr pin_match::Pin FrameRead{"leg IK stack output, actor bound frame and pose call",BoundPoseCall-32,64,0x686cbd24c2338442ULL};
 }

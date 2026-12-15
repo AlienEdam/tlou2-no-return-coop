@@ -1,4 +1,5 @@
 #pragma once
+#include "leg_ground_trace.hpp"
 #include <memory>
 #include "rendered_stage.hpp"
 #include "infected_visibility.hpp"
@@ -1218,6 +1219,17 @@ template<class Hook> bool Prepare(std::uintptr_t base,bool practice,Hook hook){
         stockLegPose=reinterpret_cast<PoseReader>(base+native_join::pin::GetPose.rva);
         if(MH_CreateCallHook(reinterpret_cast<void*>(base+retail::leg_ik::BoundPoseCall),
             reinterpret_cast<void*>(stockLegPose),reinterpret_cast<void*>(&LegIkPose))!=MH_OK)return false;
+        if(leg_ground_trace::enabled&&pin_match::Matches(base,retail::leg_ik::GroundInputs)&&
+            pin_match::Matches(base,retail::leg_ik::JointSelection)&&pin_match::Matches(base,retail::leg_ik::JointBank)){
+            leg_ground_trace::stock=reinterpret_cast<leg_ground_trace::Apply>(base+retail::leg_ik::ApplyGround);
+            // Optional diagnostic. Failure leaves the stock call and the other hooks available.
+            leg_ground_trace::stockJoint=reinterpret_cast<leg_ground_trace::JointReader>(base+retail::leg_ik::ReadJoint);
+            if(MH_CreateCallHook(reinterpret_cast<void*>(base+retail::leg_ik::GroundCall),
+                reinterpret_cast<void*>(leg_ground_trace::stock),reinterpret_cast<void*>(&leg_ground_trace::Observe))==MH_OK){
+                MH_CreateCallHook(reinterpret_cast<void*>(base+retail::leg_ik::JointCall),
+                    reinterpret_cast<void*>(leg_ground_trace::stockJoint),reinterpret_cast<void*>(&leg_ground_trace::ObserveJoint));
+            }
+        }
         tw_player_frame::serviceReplicaFrames=&ServiceJobFrames;
         if(!hook(retail::PartnerBlendEntry,&partner_blend::NR_ObserveBlend,partner_blend::NR_BlendOriginal))return false;
         player_draw::NR_ProgramCaller.store(base+0x169b189);
