@@ -41,6 +41,12 @@ inline std::optional<float> NativePresentationLayer(const ScriptAPI& api,Id who,
 }
 enum class Variant : unsigned char { Open, Wall };
 enum class Family : unsigned char { Knife, Blade, Fists };
+struct VictimCheck {
+    const char* gate{};
+    Id expected{},selected{},performer{},target{};
+    unsigned expectedGen{},performerGen{},targetGen{};
+    bool helperSelected{};
+};
 struct Move {
     Id entry,sync,victim,intro;
     std::array<Id,3> clips;
@@ -347,6 +353,13 @@ struct Message {
         return received&&now>=received&&age<=limit&&now-received<=limit-age;
     }
 };
+inline const char* VictimSampleGate(const Message& msg,const Move& move,Id now){
+    if(!msg.id.press||msg.step!=Step::Phase)return "no signed rescue phase";
+    if(!move.clips[1]||msg.draws[1].clip!=move.clips[1])return "authority has no saved-player sample";
+    if(!std::isfinite(msg.draws[1].phase)||msg.draws[1].phase<0||msg.draws[1].phase>1)return "invalid saved-player phase";
+    if(!msg.Fresh(now,150))return "saved-player sample expired";
+    return nullptr;
+}
 // A local helper's original admission can outlive one missing observer
 // sample. Only the normal live-cast path can issue a grant or start a save.
 inline bool AwaitGuestRebind(const Message& press,Id now){

@@ -162,7 +162,7 @@ inline bool CommittedIntroActive(const SaveCursor& cursor,const grapple_rescue::
     const auto committed=grapple_rescue::nativeSync.load();
     if(!committed||!committed->entryGeneration||committed->scope!=scope||now>committed->through||
        committed->id!=attempt||committed->family!=family||committed->cast!=cast||!cast.Bound(localVictim))return false;
-    return EntryCallbackActive(cursor,attempt.grab.Stock(family).entry,cast.actor[0].id,
+    return EntryCallbackActive(cursor,committed->Entry(),cast.actor[0].id,
         cast.actor[2].id,committed->entryGeneration)&&grapple_rescue::nativeSync.load()==committed;
 }
 inline Id* TraceSaveCallback(Id* out,Id function,unsigned count,const Id* args,Script stock){

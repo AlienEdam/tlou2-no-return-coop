@@ -42,6 +42,7 @@ using Request=bool(__fastcall*)(Id,Id,Id,Id,float,Id,Id);
 struct VictimDispatch {
     std::shared_ptr<const NativeSync> owner;
     Id action{},row{};
+    VictimSource source{};
 };
 inline r21_enemy_evaluation::FiberValues<VictimDispatch> victimDispatch;
 inline Handler stockHandler{};
@@ -56,7 +57,13 @@ inline void __fastcall Dispatch(Id action,Id row,float current,float prior,float
     VictimDispatch victim{nativeSync.load(),action,row};
     {
         melee_trace::ErrorState preserve;
-        if(victim.owner&&!VictimRowParameters(*victim.owner,action,row))victim.owner.reset();
+        const char* sourceGate="no committed rescue owner at dispatch";
+        if(victim.owner&&VictimRowParameters(*victim.owner,action,row,&sourceGate)){
+            victim.source=AuthoredVictim(*victim.owner,action,row);
+            sourceGate=victim.source.move?IntroCastGate(*victim.owner,action,enemies::scopeVersion.load()):"authored target or actor selector unreadable";
+            if(!sourceGate)sourceGate="matched committed intro, authored row and actors";
+        }else victim.owner.reset();
+        if(e.serial&&!e.row)records.Update(e,[&](Row& r){r.sourceGate=sourceGate;});
     }
     auto invoke=[&]{stockHandler(action,row,current,prior,blend,flag);};
     if(victim.owner||victimDispatch.Any())
@@ -68,7 +75,28 @@ struct SelectionEvent : Event {
     mutable void* descriptor{};
     std::shared_ptr<const NativeSync> victimOwner{};
     Id action{},eventRow{};
+    VictimSource source{};
 };
+struct VictimRetry {
+    std::shared_ptr<const NativeSync> owner;
+    VictimSource source;
+    Event event;
+    Id requested{};
+};
+inline std::atomic<std::shared_ptr<const VictimRetry>> victimRetry;
+struct VictimScript {
+    Cast cast;
+    bool localVictim{};
+    Id move{};
+    bool (*current)(const void*){};
+    const void* binding{};
+    const Id* arguments{};
+    mutable void* selected{};
+    mutable bool searched{},consumed{};
+    mutable Id allocation{};
+    mutable VictimCheck check{};
+};
+inline r21_enemy_evaluation::FiberValues<VictimScript> victimScript;
 inline r21_enemy_evaluation::FiberValues<SelectionEvent> activeRequest;
 inline void StockResult(void* descriptor,Id result){
     if(!activeRequest.Any())return;
@@ -85,16 +113,17 @@ inline bool __fastcall Select(Id action,Id row,Id selection,Id actor,float phase
     // Other callers of the same stock function mask any outer rescue during re-entry.
     Event e{};
     std::shared_ptr<const NativeSync> owner;
+    VictimSource source{};
     if(reinterpret_cast<Id>(_ReturnAddress())==memory::game+0xee0e53){
         melee_trace::ErrorState preserve;
         e=Identify(action,row);
         if(const auto* dispatch=victimDispatch.Current();dispatch&&dispatch->action==action&&dispatch->row==row)
-            owner=dispatch->owner;
+            {owner=dispatch->owner;source=dispatch->source;}
     }
     if(!e.serial&&!owner&&!activeRequest.Any())return stockRequest(action,row,selection,actor,phase,sixth,seventh);
     {melee_trace::ErrorState preserve;records.Update(e,[](Row& r){++r.requests;});}
     RequestCall call{action,row,selection,actor,phase,sixth,seventh,false};
-    SelectionEvent frame{e,nullptr,std::move(owner),action,row};
+    SelectionEvent frame{e,nullptr,std::move(owner),action,row,source};
     activeRequest.Within(e.serial||frame.victimOwner?&frame:nullptr,&Invoke,&call);
     melee_trace::ErrorState preserve;
     records.Update(e,[&](Row& r){r.returned=true;r.accepted=call.result;});
@@ -128,7 +157,7 @@ inline bool Prepare(std::uintptr_t base){
     for(const auto& pin:pins)if(!enemies::Matches(base,pin))return false;
     const auto at=[base](auto rva){return reinterpret_cast<void*>(base+rva);};
     stockHandler=reinterpret_cast<Handler>(at(0xee0730));
-    return victimDispatch.Prepare()&&activeRequest.Prepare()&&
+    return victimDispatch.Prepare()&&activeRequest.Prepare()&&victimScript.Prepare()&&
         MH_CreateCallHook(at(0xee8d96),at(0xee0730),reinterpret_cast<void*>(&Dispatch))==MH_OK&&
         MH_CreateHook(at(0xefac40),reinterpret_cast<void*>(&Select),reinterpret_cast<void**>(&stockRequest))==MH_OK;
 }

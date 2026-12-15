@@ -747,9 +747,17 @@ inline std::uintptr_t __fastcall NaturalPhase(void* args){
     bool refused=false;
     if(capture&&capture->victimOwner){
         mt::ErrorState preserve;
-        refused=grapple_rescue::nativeSync.load()!=capture->victimOwner||
-            !grapple_rescue::VictimCommitMatches(*capture->victimOwner,capture->action,capture->eventRow,args,enemies::scopeVersion.load());
-        if(refused)successor::records.Update(*capture,[](successor::Row& r){r.victimRefused=true;});
+        auto check=grapple_rescue::VictimCommit(*capture->victimOwner,capture->source,args,enemies::scopeVersion.load());
+        if(grapple_rescue::nativeSync.load()!=capture->victimOwner)check.gate="committed owner changed during selection";
+        refused=check.gate!=nullptr;
+        if(check.helperSelected&&grapple_rescue::nativeSync.load()==capture->victimOwner){
+            auto retry=std::make_shared<const successor::VictimRetry>(successor::VictimRetry{capture->victimOwner,capture->source,*capture,GetTickCount64()});
+            successor::victimRetry.store(std::move(retry));
+        }
+        successor::records.Update(*capture,[&](successor::Row& r){
+            r.victimRefused=refused;r.victimCheck=check;
+            if(!refused)r.victimCheck.gate="passed to native continuation";
+        });
     }
     const auto result=refused?0:NaturalPhaseImplementation(args);
     if(capture){capture->descriptor=previous;successor::CommitResult(result);}
@@ -1150,6 +1158,27 @@ inline std::uintptr_t __fastcall FromScript(void* args){
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::ScriptCommit,mt::Word(args),0,0,0,_ReturnAddress(),mt::Active(mt::ScriptCommit)?(mt::SelectedSubject(mt::Word(args))):-1);
     mt::Chosen(edge,mt::Word(args));
+    namespace successor=grapple_rescue::successors;
+    if(const auto* solo=successor::victimScript.Any()?successor::victimScript.Current():nullptr){
+        if(args&&args==solo->selected){
+            {
+                mt::ErrorState preserve;
+                auto& c=solo->check;
+                if(solo->consumed)c.gate="victim script already committed";
+                else if(!solo->current(solo->binding))c.gate="signed victim start expired or controller changed";
+                else if(!(c.gate=grapple_rescue::VictimSeats(solo->cast,solo->localVictim)))
+                    c.gate=grapple_rescue::VictimDescriptor(c,solo->cast,solo->move,args);
+                if(c.gate)return edge.Result(std::uintptr_t{});
+                solo->consumed=true;
+            }
+            if(BystanderSelection(args)){
+                solo->check.gate="bystander ownership declined victim action";return edge.Result(std::uintptr_t{});
+            }
+            solo->allocation=stock(args);
+            {mt::ErrorState preserve;CheckPhysicalCommit(solo->allocation);}
+            return edge.Result(solo->allocation);
+        }
+    }
     auto* rescue=grapple_rescue::ThisSelection();
     const bool own=rescue&&rescue->selected==args&&args;
     if(rescue&&!own&&args){
