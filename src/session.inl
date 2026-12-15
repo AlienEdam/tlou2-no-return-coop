@@ -56,6 +56,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
     out<<",\"actorScriptFrames\":"<<actors::scripts<<",\"posesApplied\":"<<actors::posesApplied<<",\"actorRefusals\":"<<actors::refused
        <<",\"cleanupRequests\":"<<actors::cleanupRequests<<",\"startWaits\":"<<startWaits<<",\"readyLocal\":"<<readySequence
        <<",\"readyPeer\":"<<peerReadySequence<<",\"startsAfterPosePause\":"<<startIssued<<",\"startTimeouts\":"<<startTimeouts<<",\"travelRemovalWaits\":"<<travelRemovalWaits
+       <<",\"invalidKnowledgeSlotDeferrals\":"<<knowledge_slot::declined.load(std::memory_order_relaxed)
        <<",\"partnerRebinds\":"<<actors::travelRebinds<<",\"levelReleasedPartners\":"<<actors::engineReleases<<",\"returnReleasedPartners\":"<<actors::returnReleases
        <<",\"failedBoard\":{\"heldFrames\":"<<failed_board::heldFrames.load()
        <<",\"tutorialRequests\":"<<failed_board::tutorialRetries.load()<<",\"backgroundRequests\":"<<failed_board::backgroundRequests.load()<<",\"scoreRequests\":"<<failed_board::scoreRequests.load()

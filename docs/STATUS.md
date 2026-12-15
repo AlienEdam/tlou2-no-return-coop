@@ -1,5 +1,7 @@
 # Status
 
+On PC3, a runner updating its knowledge of a newly observed stalker reached a stock awareness state machine with a null dispatch table. The identity of the earlier writer is open. The stimulus creation path can defer a confirmed affected pool slot before reservation. The status counter is `invalidKnowledgeSlotDeferrals`. Offline checks cover the decision and both continuations. Paired play has yet to exercise the gate.
+
 Animation jobs check a published handle index before reading a character. For a confirmed remote player or mapped guest enemy with a non-finite bound frame, the leg-IK reader can use the last finite pose for that life on its own stack. The TW game-thread frame callback rechecks the current actor and completes any shared repair. Native repair requests and each journal outcome are limited to one per life per second. The status field is `playerRootOwnership.preJobBoundFrames`. Two-PC validation is pending.
 
 At a runner's first strike against the physical guest, the guest measures the two current body roots before letting stock start the strike. A victim beyond reach ends the signed windup on both seats. Ordinary AI chooses the runner's next action. The guest records the distance, reach source, decision and cancellation result in the ordinary attack history. Paired appearance and the runner's next native choice await gameplay.

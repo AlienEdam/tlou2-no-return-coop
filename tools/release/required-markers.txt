@@ -627,3 +627,5 @@ PASS r492 signed thrown stun owns ordinary root and pose on the bound guest life
 PASS signed thrown stun preempts hybrid submission and releases on the bound life
 PASS r497 physical participant sampler handles missing player and preserves matched role
 PASS physical guest checks first-strike reach and signs the exact windup end for the host
+PASS NPC knowledge creation defers a typed slot with a missing awareness state machine
+PASS NPC knowledge slot selection rechecks the pool and the embedded state machine

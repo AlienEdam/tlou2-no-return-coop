@@ -62,6 +62,7 @@
 #include "encounter_buddy.hpp"
 #include "peer_death_native.hpp"
 #include "awareness_script.hpp"
+#include "knowledge_slot_native.hpp"
 #include "enemy_shots_native.hpp"
 #include "combat_coordinator.hpp"
 #include "enemy_candidates.hpp"
@@ -1083,6 +1084,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
        !partner_collision::native::Prepare(base,&tw_player_native::CollisionRoom)||
        !tw_player_frame::Prepare(base,&MovementFrame))return start_report::Refused(__LINE__);
     partner_flashlight::InstallFrame(base);
+    if(!knowledge_slot::Install(base))return start_report::Refused(__LINE__);
     if(!equipment::upgrade_native::Install(base))return start_report::Refused(__LINE__);
     partner_backpack::Prepare(base);
     partner_velocity::admitProbe=[](std::uint64_t actor){

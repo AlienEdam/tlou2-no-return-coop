@@ -4,6 +4,7 @@
 #include "camera_fault_sample.hpp"
 #include "../src/enemy_motion_journal.hpp"
 #include "ground_probe_origin.hpp"
+#include "knowledge_slot.hpp"
 #include "parry_fit_guard.hpp"
 #include <iostream>
 #include <limits>
@@ -1259,6 +1260,10 @@ int main(int argc,char** argv){
             grapple_rescue_tests::HostPress();failed_results_tests::RunCases();r221_tests::Run();
             interaction_history_tests::Run();return 0;
         }
+        if (argc == 2 && std::string_view(argv[1]) == "knowledge-slot") {
+            knowledge_slot_tests::Run();
+            return 0;
+        }
         if ((argc == 2 || argc == 3) && std::string_view(argv[1]) == "parry-fit-guard") {
             parry_fit_tests::Run(argc == 3 ? argv[2] : nullptr);
             return 0;
@@ -1680,6 +1685,7 @@ int main(int argc,char** argv){
     mark_lifetime_tests::Run([&](auto bytes){return pingTestSigner.Mac(bytes);});
     r252_mark_widget_tests::Run();
     r253_enemy_stock_tests::Run();
+    knowledge_slot_tests::Run();
     parry_fit_tests::Run();
     r254_crash_tests::Run();
     r254_failed_board_tests::Run();
