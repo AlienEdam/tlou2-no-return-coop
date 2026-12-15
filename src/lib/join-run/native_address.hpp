@@ -82,13 +82,13 @@ inline bool MessageFor(std::uintptr_t page,const void* message) {
         return current&&current==expected;
     }__except(NR_FREEZE_FILTER(84, EXCEPTION_EXECUTE_HANDLER)){return false;}
 }
-inline bool ButtonLabels(std::uintptr_t box) {
+inline bool ButtonLabels(std::uintptr_t box,const char* accept="JOIN",const char* cancel="CANCEL") {
     for(unsigned i=0;i<2;++i){
         const auto button=Member(box,0x980+i*sizeof(Weak));
         if(!button||!native::WidgetWithin(button,box))return false;
         const auto label=native::WidgetFind(button,"label0");
         if(!label||!native::WidgetWithin(label,button))return false;
-        const auto* wanted=i?"CANCEL":"JOIN";std::array<char,65> current{};
+        const auto* wanted=i?cancel:accept;std::array<char,65> current{};
         if(!ReadWidgetText(label,current))return false;
         if(std::strcmp(current.data(),wanted)&&!SetText(label,wanted))return false;
     }
@@ -140,6 +140,7 @@ struct Prompt {
     address_editor::CaretVisibility caretVisibility;
     std::uint64_t created{},openedAt{};
     bool focused{},closing{};
+    std::string pastedInvite;
     std::optional<address_editor::CopyCodeField> copyCode;
     bool DisplayOnly() const { return copyCode&&copyCode->DisplayOnly(); }
 };
@@ -177,7 +178,7 @@ inline HWND GameWindow() {
 struct Clipboard {
     HWND window{};
     bool Read(std::wstring& text)const{
-        if(!window||GameWindow()!=window||!OpenClipboard(window))return false;
+        if(!window||GameWindow()!=window||IsIconic(window)||!OpenClipboard(window))return false;
         struct Close {~Close(){CloseClipboard();}} close;
         const auto handle=GetClipboardData(CF_UNICODETEXT);
         if(!handle)return false;
@@ -330,7 +331,7 @@ inline int __fastcall FieldUpdateHook(std::uintptr_t field) {
         for(const unsigned key:{static_cast<unsigned>('a'),static_cast<unsigned>('c')})
             if(address_keyboard::Has(edges,key))address_keyboard::Set(allowed,key);
     }
-    const bool chord=prompt.shortcuts.Dispatch(shared.frames.load(),allowed,control,clipboard.window&&native::FocusedWidget()==field,input,clipboard);
+    const bool chord=prompt.shortcuts.Dispatch(shared.frames.load(),allowed,control,clipboard.window&&native::FocusedWidget()==field,input,clipboard,prompt.copyCode?nullptr:&prompt.pastedInvite);
     const bool edit=address_keyboard::EditingKey(edges,control,shift);
     if(click&&!edit&&!IndependentButton())return 1;
     address_keyboard::Filter(state,control,shift,chord);

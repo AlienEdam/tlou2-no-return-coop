@@ -41,7 +41,7 @@ struct Diagnostics {
 class Service {
     stun::Discovery discovery_;
     std::uint64_t dnsGeneration_{},retryStun_{};
-    bool discovering_{};
+    bool discovering_{},hostEnteredRun_{},hostEnded_{};
     ingress::SourceRate setupRate_;
 public:
     Resolver dns;
@@ -50,7 +50,7 @@ public:
     std::uint64_t guestTicket{};
     SOCKET socket=INVALID_SOCKET; // Borrowed game socket. Never opened or closed here.
     void Clear(){
-        path.Clear();discovery_={};guestTicket=0;discovering_=false;dnsGeneration_=0;retryStun_=0;diag={};
+        path.Clear();discovery_={};guestTicket=0;hostEnteredRun_=false;hostEnded_=false;discovering_=false;dnsGeneration_=0;retryStun_=0;diag={};
     }
     void Begin(bool guest,const Code& code,std::uint64_t ticket,std::uint64_t now){
         Clear();Nonce capability=code.value;
@@ -58,6 +58,25 @@ public:
         path.Begin(guest,capability,now);
         if(guest)path.Target(code.endpoint,now);
         guestTicket=ticket;dns.Request();dnsGeneration_=dns.generation.load();diag.reach="discovering";
+    }
+    bool Hosting() const {return path.active&&!path.guest;}
+    bool HostEnteredRun() const {return hostEnteredRun_;}
+    void HostScene(bool inRun,bool returnedToMenu){
+        if(!Hosting())return;
+        if(hostEnteredRun_&&returnedToMenu){
+            if(path.paired)hostEnded_=true; // Keep the retiring leave/ack key until Reset.
+            else Clear();
+        }
+        else if(inRun)hostEnteredRun_=true;
+    }
+    bool HideoutReply(bool inHideout,bool canHost,std::wstring_view clipboard,std::uint64_t now){
+        if(!inHideout||!canHost||!Hosting()||path.paired)return false;
+        const auto code=Code::Read(clipboard);
+        return code&&path.Answer(*code,now);
+    }
+    void EndConnection(bool localExit,std::uint64_t now){
+        if(!Hosting()||localExit||hostEnded_)Clear();
+        else if(path.paired)path.Listen(now);
     }
     bool Send(Endpoint to,Span bytes) const {
         if(socket==INVALID_SOCKET||!stun::Public(to))return false;

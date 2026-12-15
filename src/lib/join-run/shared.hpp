@@ -150,6 +150,7 @@ inline const char* FailureText(Failure e) {
     case Failure::PromptUnavailable:return "The IP address prompt could not open. Please try JOIN RUN again.";
     case Failure::MenuTransition:return "The join menu could not continue. Please try JOIN RUN again.";
     case Failure::Incompatible:return "The two players need the same Native Join Run build and matching run settings.";
+    case Failure::DirectUnavailable:return "Direct join timed out. Keep the host in the hideout and paste the invite again. If a reply appears, send it to the host.";
     case Failure::Unavailable:return "No game is available at this IP address. Check the address and make sure your friend has started a run and entered the hideout.";
     case Failure::TimedOut:return "The join attempt timed out. Choose Join Run to try again.";
     case Failure::EntryPeerLeft:return "The partner left or stopped responding during encounter entry. The session has ended.";

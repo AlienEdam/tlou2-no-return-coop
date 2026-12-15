@@ -5,7 +5,7 @@
 #include "native_memory.hpp"
 #include "native_address.hpp"
 #include "internet_join.hpp"
-#include "direct_service.hpp"
+#include "hideout_paste.hpp"
 #include "../action-follow/look_catalog.hpp"
 #include "../../third_party/minhook/include/MinHook.h"
 #include <unordered_map>
@@ -32,8 +32,9 @@ inline constexpr auto CopyBody=menu::Sid("NATIVE_COOP_JOIN_CODE_BODY");
 inline std::atomic<std::shared_ptr<const std::string>> copyMessage;
 enum class DirectDialog {None,Host,Guest,Receipt};
 inline DirectDialog directDialog{};
+inline HWND hostInviteWindow{};
 inline std::string displayedCode,directMessage;
-inline std::uint64_t dialogTicket{},nextDialogRefresh{};
+inline std::uint64_t dialogTicket{},nextDialogRefresh{},fallbackTicket{};
 inline std::mutex documentMutex;
 inline std::unordered_map<void*,std::unique_ptr<menu::PagePatch>> documents;
 struct Modal {void* stack{};void* page{};bool progress{},closing{};std::uint64_t created{},closeAt{};};
@@ -291,11 +292,12 @@ inline bool Dialog(bool progress) {
         modal={stack,box,progress,false,shared.frames.load(),0};shared.modalOpen=true;return true;
     }__except(NR_FREEZE_FILTER(102, EXCEPTION_EXECUTE_HANDLER)){return false;}
 }
+inline bool OneButtonCopy(bool copy){return copy&&directDialog!=DirectDialog::Host;}
 inline void CloseAddress() {
     auto& prompt=native_address::prompt;
     if(!prompt.page||prompt.closing||modal.page!=prompt.page)return;
     __try {
-        const auto name=prompt.copyCode?"menu/message-box-ok":native_address::PageName;
+        const auto name=OneButtonCopy(prompt.copyCode.has_value())?"menu/message-box-ok":native_address::PageName;
         reinterpret_cast<void(__fastcall*)(void*,std::uint64_t)>(native::game+pin::PopPage.rva)(modal.stack,menu::Sid(name));
         prompt.closing=true;modal.closing=true;modal.closeAt=GetTickCount64();++shared.modalPops;
     }__except(NR_FREEZE_FILTER(103, EXCEPTION_EXECUTE_HANDLER)){++shared.menuFaults;}
@@ -339,18 +341,18 @@ inline void* CreateAddressBox(void*& stack,bool copyCode=false) {
     __try {
         stack=Stack();if(!stack)return nullptr;
         const auto text=copyCode?CopyBody:AddressLabel;
-        return reinterpret_cast<Box>(native::game+pin::MessageBox.rva)(stack,copyCode?"menu/message-box-ok":native_address::PageName,text,text,&AddressCallback,2);
+        return reinterpret_cast<Box>(native::game+pin::MessageBox.rva)(stack,OneButtonCopy(copyCode)?"menu/message-box-ok":native_address::PageName,text,text,&AddressCallback,2);
     }__except(NR_FREEZE_FILTER(104, EXCEPTION_EXECUTE_HANDLER)){return nullptr;}
 }
 inline std::uintptr_t FillAddressBox(void* box,const char* initial,bool copyCode=false) {
     __try {
         std::int32_t buttons{};
-        if(!native::Read(reinterpret_cast<std::uintptr_t>(box)+0x9c0,buttons)||buttons!=(copyCode?1:2))return 0;
+        if(!native::Read(reinterpret_cast<std::uintptr_t>(box)+0x9c0,buttons)||buttons!=(OneButtonCopy(copyCode)?1:2))return 0;
         reinterpret_cast<void(__fastcall*)(void*,std::uint64_t)>(native::game+pin::MessageTitle.rva)(box,copyCode?(directDialog==DirectDialog::None?menu::CopyLabel:menu::DirectLabel):menu::JoinLabel);
         using SetButton=void(__fastcall*)(void*,int,std::uint64_t,std::uint64_t);
         const auto set=reinterpret_cast<SetButton>(native::game+pin::MessageButton.rva);
         set(box,0,0,copyCode?menu::Sid("MENU_OK"):AddressJoinLabel);
-        if(!copyCode)set(box,1,0,menu::Sid("MENU_CANCEL"));
+        if(!OneButtonCopy(copyCode))set(box,1,0,menu::Sid("MENU_CANCEL"));
         return native_address::CreateField(reinterpret_cast<std::uintptr_t>(box),initial,directDialog!=DirectDialog::None);
     }__except(NR_FREEZE_FILTER(105, EXCEPTION_EXECUTE_HANDLER)){return 0;}
 }
@@ -388,6 +390,7 @@ inline void RefreshDirect(native_address::Prompt& prompt,std::uintptr_t field) {
     {
         std::lock_guard guard(shared.mutex);
         auto& svc=direct::service;
+        if(directDialog==DirectDialog::Guest&&!svc.path.NeedsReply(now))return;
         code=svc.LocalCode();reach=svc.diag.reach;
         const auto router=internet::Current();
         body=std::string("UPnP ")+internet::Name(router.state);
@@ -404,8 +407,8 @@ inline void RefreshDirect(native_address::Prompt& prompt,std::uintptr_t field) {
     if(code.empty())body+=reach=="expired"?"Open a fresh invite to try again.":
         reach=="STUN unavailable"?"Check UDP access or try another host.":"Waiting for a public endpoint.";
     else if(!prompt.copyCode->DisplayOnly())body+="Press Ctrl+C to copy. ";
-    if(!code.empty())body+=directDialog==DirectDialog::Guest?"Send reply to host. Press OK to join.":
-        "Send invite. Paste reply in JOIN RUN.";
+    if(!code.empty())body+=directDialog==DirectDialog::Guest?"Send this reply code to the host.<br>Host: paste with Ctrl+V in the hideout.":
+        "Send the invite and enter the hideout.<br>If a reply arrives, paste it there with Ctrl+V.";
     if(body!=directMessage){
         directMessage=body;
         body+="<br><br><br>";
@@ -417,24 +420,27 @@ inline void AddressFrame(Scene scene) {
     auto& prompt=native_address::prompt;
     if(prompt.copyCode){
         if(modal.page!=prompt.page){
-            if(directDialog==DirectDialog::Guest){
+            if(directDialog==DirectDialog::Guest&&prompt.attempt.outcome==address_entry::Outcome::Cancelled){
                 std::lock_guard guard(shared.mutex);
-                auto& svc=direct::service;
-                if(dialogTicket==shared.flow.Attempt()&&shared.flow.State()==Stage::EnteringAddress){
-                    if(prompt.attempt.outcome==address_entry::Outcome::Cancelled||scene!=Scene::Menu||!svc.path.active||displayedCode.empty()||
-                       !shared.ConfirmAddress(dialogTicket,svc.path.candidate,{},GetTickCount64(),true)){
-                        svc.Clear();shared.Cancel();
-                    }
-                }
+                if(shared.flow.Attempt()==dialogTicket&&shared.flow.State()==Stage::CheckingHost)shared.Cancel();
             }
             if(directDialog==DirectDialog::Host&&prompt.attempt.outcome==address_entry::Outcome::Cancelled){
                 std::lock_guard guard(shared.mutex);if(!direct::service.path.paired)direct::service.Clear();
             }
             directDialog=DirectDialog::None;displayedCode.clear();directMessage.clear();prompt={};return;
         }
-        if(scene!=Scene::Menu){CloseAddress();return;}
+        if(directDialog==DirectDialog::Guest){
+            bool finished{};
+            {std::lock_guard guard(shared.mutex);
+             finished=shared.flow.Attempt()!=dialogTicket||shared.flow.State()!=Stage::CheckingHost||
+                      !direct::service.path.NeedsReply(GetTickCount64());}
+            if(finished){CloseAddress();return;}
+        }
+        if(scene!=Scene::Menu&&!(scene==Scene::Hub&&(directDialog==DirectDialog::Receipt||directDialog==DirectDialog::Host))){CloseAddress();return;}
         const auto field=prompt.field.Get();
         if(!prompt.closing&&field&&shared.frames>prompt.created+1){
+            if(directDialog==DirectDialog::Host)
+                native_address::ButtonLabels(reinterpret_cast<std::uintptr_t>(prompt.page),"OK","CANCEL INVITE");
             if(directDialog!=DirectDialog::None)RefreshDirect(prompt,field);
             prompt.copyCode->FocusForManualCopy(
                 [field]{return native::TakeFocus(field)&&native::FocusedWidget()==field;},
@@ -455,13 +461,16 @@ inline void AddressFrame(Scene scene) {
                 if(code.reply){
                     accepted=direct::service.path.Answer(code,GetTickCount64());
                     shared.flow.FinishHostReply(result.ticket);shared.addressPending=false;
-                }else direct::service.Begin(true,code,result.ticket,GetTickCount64());
+                }else{
+                    const auto now=GetTickCount64();direct::service.Begin(true,code,result.ticket,now);
+                    if(!shared.ConfirmAddress(result.ticket,code.endpoint,{},now,true)){
+                        direct::service.Clear();shared.Fail(Failure::MissingAddress);
+                    }
+                    return;
+                }
             }
-            if(!OpenDirect(code.reply?DirectDialog::Receipt:DirectDialog::Guest,result.ticket,
-                code.reply?(accepted?"Reply accepted. Enter your hideout.":"Reply expired or from a different invite."):
-                "Finding public endpoint for your reply...")){
-                std::lock_guard guard(shared.mutex);if(!code.reply){direct::service.Clear();shared.Fail(Failure::PromptUnavailable);}
-            }
+            if(!OpenDirect(DirectDialog::Receipt,result.ticket,accepted?"Reply accepted. Enter the hideout.":
+                "This reply does not match the open invite. Ask the guest to paste the current invite again."))++shared.menuFaults;
             return;
         }
         std::lock_guard guard(shared.mutex);
@@ -489,6 +498,14 @@ inline void AddressFrame(Scene scene) {
             // construction. Set the actual bound labels after activation.
             if(!native_address::ButtonLabels(reinterpret_cast<std::uintptr_t>(prompt.page)))++shared.addressLabelFailures;
             const auto field=prompt.field.Get();
+            if(!prompt.pastedInvite.empty()){
+                const auto pasted=std::exchange(prompt.pastedInvite,std::string{});
+                std::array<char,65> visible{};
+                if(field&&native_address::ReadText(field,visible)&&pasted==visible.data()&&
+                   prompt.attempt.Accept(ticket,std::wstring(pasted.begin(),pasted.end()))){
+                    CloseAddress();return;
+                }
+            }
             if(prompt.attempt.TakeInvalid(ticket,shared.frames.load())&&field){
                 native_address::SetText(native_address::Member(reinterpret_cast<std::uintptr_t>(prompt.page),0x950),native_address::Invalid);
                 if(native::TakeFocus(field)&&native::FocusedWidget()==field)prompt.focused=true;
@@ -502,6 +519,19 @@ inline void AddressFrame(Scene scene) {
             }
         }
         return;
+    }
+    if(!modal.page&&scene==Scene::Menu&&root&&fallbackTicket!=ticket){
+        bool fallback{};
+        {std::lock_guard guard(shared.mutex);
+         fallback=shared.flow.State()==Stage::CheckingHost&&direct::service.guestTicket==ticket&&
+             direct::service.path.NeedsReply(GetTickCount64());}
+        if(fallback&&RogueReady(root)){
+            fallbackTicket=ticket;
+            if(!OpenDirect(DirectDialog::Guest,ticket,"Trying the host. Finding your reply code...")){
+                std::lock_guard guard(shared.mutex);shared.Fail(Failure::PromptUnavailable);
+            }
+            return;
+        }
     }
     if(!pending||modal.page||!RogueReady(root))return;
     const bool opened=OpenAddress(ticket,port,initial.c_str());
@@ -571,10 +601,12 @@ inline void __fastcall MessageHook(void* page,const void* message) {
         }
     }
     if(id==menu::DirectButton){
-        if(modal.page||!shared.ready||!shared.menuHooks||native::CurrentScene()!=Scene::Menu)return;
+        const auto scene=native::CurrentScene();
+        if(modal.page||!shared.ready||!shared.menuHooks||(scene!=Scene::Menu&&scene!=Scene::Hub))return;
         {std::lock_guard guard(shared.mutex);
          if(!shared.flow.CanHost())return;
-         direct::service.Begin(false,{},0,GetTickCount64());}
+         if(!direct::service.Hosting())direct::service.Begin(false,{},0,GetTickCount64());}
+        hostInviteWindow=native_address::GameWindow();
         if(!OpenDirect(DirectDialog::Host,0,"Finding the public endpoint for your invite...")){
             std::lock_guard guard(shared.mutex);direct::service.Clear();++shared.menuFaults;
         }
@@ -631,7 +663,7 @@ inline void __fastcall MessageHook(void* page,const void* message) {
     }
     if(id==menu::Sid("popped")) {
         const auto popped=FirstArgument(message),response=SecondArgument(message);
-        if(popped==menu::Sid(native_address::PageName)&&response==AddressLabel)return;
+        if(popped==menu::Sid(native_address::PageName)&&(response==AddressLabel||response==CopyBody))return;
         // A pop's second argument is the page's context ID. Our modal's normal
         // Cancel/pop notifications must never cancel the following native run.
         if(popped==menu::Sid("menu/message-box-ok")&&(response==ProgressLabel||response==ErrorLabel||response==CopyBody))return;
@@ -693,8 +725,26 @@ inline void ContinueCharacter(Scene scene) {
         std::lock_guard guard(shared.mutex);shared.Apply(shared.flow.Fail(ticket,Failure::MenuTransition));}
     else if(characterAdvance.page){++shared.characterWaits;shared.characterCheck="waiting_native_stack";}
 }
-inline void Frame() {
-    const auto scene=native::CurrentScene();ModalSettled();AddressFrame(scene);
+// A deliberate paste into the foreground hideout is the fallback input. Never
+// monitor clipboard contents or steal focus on an ordinary one-code join.
+inline void HideoutPaste(Scene scene) {
+    static bool held{};
+    if(scene!=Scene::Hub||modal.page){held=false;return;}
+    const bool down=(GetAsyncKeyState(VK_CONTROL)&0x8000)&&(GetAsyncKeyState('V')&0x8000);
+    const bool pressed=down&&!held;held=down;
+    if(!pressed)return;
+    const auto window=[] {return PasteWindow{hostInviteWindow,GetForegroundWindow(),IsIconic(hostInviteWindow)!=FALSE};};
+    native_address::Clipboard clipboard{hostInviteWindow};
+    if(HideoutPasteNeedsHint(shared,direct::service,window,clipboard,GetTickCount64())&&
+       !OpenDirect(DirectDialog::Receipt,0,"Copy the guest's current DR1 reply code, then paste it here again with Ctrl+V."))++shared.menuFaults;
+}
+inline void Frame(bool (*mainMenuActive)()) {
+    const auto scene=native::CurrentScene();
+    {std::lock_guard guard(shared.mutex);
+     auto& svc=direct::service;
+     if(svc.Hosting())svc.HostScene(scene==Scene::Hub||scene==Scene::Encounter,
+         svc.HostEnteredRun()&&scene==Scene::Menu&&mainMenuActive());}
+    ModalSettled();AddressFrame(scene);HideoutPaste(scene);
     bool failure=false,select=false,restore=false,ended=false;std::uint32_t previousType{};
     {std::lock_guard guard(shared.mutex);
         ResolvePromptReturns();

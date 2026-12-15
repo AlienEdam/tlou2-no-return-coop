@@ -1,6 +1,8 @@
 #pragma once
 #include "../src/lib/join-run/direct_service.hpp"
 #include "../src/lib/join-run/direct_dns.hpp"
+#include "../src/lib/join-run/network.hpp"
+#include "../src/lib/join-run/hideout_paste.hpp"
 #include "public_join.hpp"
 #include <deque>
 
@@ -79,9 +81,10 @@ struct Nat {
     }
 };
 struct Flight {unsigned sender;Endpoint from,to;Datagram wire;};
-inline bool Trial(Mapping a,Filter af,Mapping b,Filter bf,unsigned delay,unsigned loss,bool manual=true){
+inline bool Trial(Mapping a,Filter af,Mapping b,Filter bf,unsigned delay,unsigned loss,bool manual=true,bool automaticFallback=false,bool* shown=nullptr){
     Nat nat[]={{a,af,hostEp.ip,{}},{b,bf,guestEp.ip,{}}};
-    Path path[2];
+    direct::Service seats[2];
+    bool offered=false;
     join_flow::Nonce secret{};secret[5]=13;
     std::array<Endpoint,2> advertised{};
     for(unsigned seat=0;seat<2;++seat){
@@ -89,30 +92,35 @@ inline bool Trial(Mapping a,Filter af,Mapping b,Filter bf,unsigned delay,unsigne
         d.Tick(100,[&](Endpoint server,Span){nat[seat].Send(server);});
         for(unsigned i=0;i<2;++i)d.Observe(servers[i],Response(d.probes[i].id,nat[seat].Send(servers[i])),101);
         advertised[seat]=d.First();Check(advertised[seat].port!=0,"fixture STUN observation");
-        path[seat].Begin(seat==1,secret,110);
+        seats[seat].path.Begin(seat==1,secret,110);
     }
     const Code offer{false,advertised[0],secret};
     auto parsed=Code::Read(Wide(offer.Text()));Check(parsed&&parsed->endpoint==advertised[0],"host code round trip");
-    path[1].Target(parsed->endpoint,110);
+    seats[1].path.Target(parsed->endpoint,110);
     auto answer=Code::Read(Wide(Code{true,advertised[1],direct::ReplyTag(secret,advertised[1])}.Text()));
     Check(answer.has_value(),"guest reply round trip");
     std::deque<Flight> queue;unsigned dropped{};
     for(uint64_t at=110;at<=20110;at+=50){
-        if(manual&&at==110+delay*100)Check(path[0].Answer(*answer,at),"manual answer authenticated");
+        if(manual&&at==110+delay*100)Check(seats[0].path.Answer(*answer,at),"manual answer authenticated");
+        if(automaticFallback&&!offered&&seats[1].path.NeedsReply(at)){
+            Check(at==6110,"fallback first offered six seconds after the guest pastes");
+            offered=true;if(shown)*shown=true;
+            Check(seats[0].HideoutReply(true,true,Wide(answer->Text()),at),"host accepts reply in hideout");
+        }
         const auto send=[&](unsigned seat,Endpoint to,Span bytes){
             const auto from=nat[seat].Send(to);
             if(dropped<loss){++dropped;return;}
             queue.push_back({seat,from,to,{bytes.begin(),bytes.end()}});
         };
-        for(unsigned i=0;i<2;++i)path[i].Tick(at,[&](Endpoint to,Span bytes){send(i,to,bytes);});
+        for(unsigned i=0;i<2;++i)seats[i].path.Tick(at,[&](Endpoint to,Span bytes){send(i,to,bytes);});
         const auto count=queue.size();
         for(std::size_t i=0;i<count;++i){
             auto f=std::move(queue.front());queue.pop_front();const unsigned seat=1-f.sender;
             if(nat[seat].Admits(f.to,f.from))
-                path[seat].Receive(f.from,f.wire,at,[&](Endpoint to,Span bytes){send(seat,to,bytes);});
+                seats[seat].path.Receive(f.from,f.wire,at,[&](Endpoint to,Span bytes){send(seat,to,bytes);});
         }
-        if(path[0].peer.port&&path[1].peer.port)
-            return path[0].peer==nat[1].Send(path[1].peer)&&path[1].peer==nat[0].Send(path[0].peer);
+        if(seats[0].path.peer.port&&seats[1].path.peer.port)
+            return seats[0].path.peer==nat[1].Send(seats[1].path.peer)&&seats[1].path.peer==nat[0].Send(seats[0].path.peer);
     }
     return false;
 }
@@ -137,6 +145,95 @@ inline void NatMatrix(){
     }
 }
 
+inline void HideoutClipboard(){
+    struct Clipboard {
+        std::wstring text;
+        unsigned reads{};
+        bool readable=true;
+        bool Read(std::wstring& value){++reads;if(readable)value=text;return readable;}
+    } clipboard;
+    auto session=std::make_unique<Shared>();
+    direct::Service host;
+    join_flow::Nonce secret{};secret[0]=42;
+    host.path.Begin(false,secret,100);
+    const HWND game=reinterpret_cast<HWND>(&host),other=reinterpret_cast<HWND>(&clipboard);
+    ui::PasteWindow window{game,other,false};
+    unsigned hints{};
+    const auto paste=[&]{
+        if(ui::HideoutPasteNeedsHint(*session,host,[&]{return window;},clipboard,200))++hints;
+    };
+    clipboard.text=L"DR1-bad";
+    paste();window.foreground=game;window.minimized=true;paste();
+    Check(!clipboard.reads&&!hints,"background and minimized hideouts never read or prompt");
+    window.minimized=false;
+    clipboard.text=L" ordinary message ";paste();
+    clipboard.text=L"  ";paste();
+    clipboard.text=L"DR1-bad";clipboard.readable=false;paste();clipboard.readable=true;
+    Check(clipboard.reads==3&&!hints,"unrelated, blank and unavailable clipboard contents are silent");
+    clipboard.text=L"  dR1-bad  ";paste();
+    clipboard.text=L"\tdH1-wrong role\n";paste();
+    clipboard.text=L" "+std::wstring(51,L'X')+L" ";paste();
+    Check(hints==3,"trimmed reply prefix, invite prefix and 51-character attempts get a hint");
+    clipboard.text=L" "+Wide(Code{true,guestEp,direct::ReplyTag(secret,guestEp)}.Text())+L"\r\n";
+    paste();
+    Check(host.path.candidate==guestEp&&hints==3,"padded authenticated reply is accepted silently");
+    host.path.Bind(join_flow::Bytes32{},201);
+    Check(session->flow.CanHost()&&host.path.paired,"fixture isolates the paired path guard");
+    const auto reads=clipboard.reads;
+    clipboard.text=L"DR1-bad";paste();
+    Check(clipboard.reads==reads&&hints==3,"paired foreground host never reads or prompts");
+    std::puts("PASS hideout paste guards the clipboard and limits hints to attempted codes");
+}
+inline void OneCode(){
+    using M=Mapping;using F=Filter;
+    bool shown=false;
+    Check(Trial(M::Independent,F::Any,M::Symmetric,F::Exact,0,2,false,true,&shown)&&!shown,
+          "reachable host connects before any reply is shown");
+    Check(Trial(M::Independent,F::Exact,M::Independent,F::Exact,0,2,false,true,&shown)&&shown,
+          "two blocked filters connect through the delayed hideout fallback");
+    direct::Service host,guest;
+    host.Begin(false,{},0,100);host.path.advertised=hostEp;
+    const auto invite=host.LocalCode();const auto offer=Code::Read(Wide(invite));Check(bool(offer),"host invitation");
+    host.HostScene(true,false);host.HostScene(false,false);
+    auto noSend=[](Endpoint,Span){throw std::runtime_error("invalid or expired proof produced a response");};
+    host.path.Tick(900000,noSend);Check(host.LocalCode()==invite,"host offer outlives ten minutes and loading");
+    const auto answer=Code{true,guestEp,direct::ReplyTag(offer->value,guestEp)};
+    auto forged=answer;forged.value[0]^=1;
+    Check(!host.HideoutReply(true,true,Wide(forged.Text()),900001)&&!host.HideoutReply(false,true,Wide(answer.Text()),900001)&&
+          !host.HideoutReply(true,false,Wide(answer.Text()),900001),"hideout paste checks role, scene and invitation MAC");
+    Check(host.HideoutReply(true,true,Wide(answer.Text()),900002),"valid manual fallback accepted");
+    host.path.Tick(990002,noSend);Check(host.LocalCode()==invite&&!host.path.candidate.port,"expired punch rearms same host invite");
+    Datagram staleConfirmation,oldSessionProbe;
+    for(unsigned attempt=1;attempt<=2;++attempt){
+        const uint64_t start=1000000+attempt*100000;
+        guest.Begin(true,*offer,attempt,start);
+        Check(guest.guestTicket==attempt&&guest.path.punchUntil==start+90000&&!guest.path.NeedsReply(start+5999),"fresh guest attempt budget");
+        if(attempt==2){
+            host.path.Receive(guestEp,staleConfirmation,start,noSend);
+            host.path.Receive(guestEp,oldSessionProbe,start,noSend);
+            Check(!host.path.peer.port,"departed guest's old proof and session key cannot rejoin");
+        }
+        Datagram challenge,proof;
+        host.path.Receive(guestEp,guest.path.Packet(1,{}),start,[&](Endpoint,Span d){challenge.assign(d.begin(),d.end());});
+        if(attempt==2){
+            host.path.Receive(guestEp,staleConfirmation,start+1,noSend);Check(!host.path.peer.port,"old proof cannot solve the new challenge");
+        }
+        guest.path.Receive(hostEp,challenge,start+1,[&](Endpoint,Span d){if(d[5]==3)proof.assign(d.begin(),d.end());});
+        host.path.Receive(guestEp,proof,start+2,noSend);
+        Check(host.path.peer==guestEp,"same DH1 nominates the guest after a fresh exchange");
+        staleConfirmation=proof;
+        join_flow::Bytes32 exchange{};exchange[0]=static_cast<uint8_t>(attempt);
+        host.path.Bind(host.path.AppKey(exchange),start+3);guest.path.Bind(guest.path.AppKey(exchange),start+3);
+        oldSessionProbe=guest.path.Packet(1,{});
+        host.EndConnection(false,start+5);
+        Check(host.LocalCode()==invite&&!host.path.peer.port&&!host.path.paired,"guest leave retains only host offer");
+    }
+    host.HostScene(false,true);Check(!host.Hosting()&&!host.HideoutReply(true,true,Wide(answer.Text()),1500000),"leaving the run revokes invite");
+    host.Begin(false,{},0,1600000);host.path.Receive(guestEp,guest.path.Packet(1,{}),1600001,noSend);
+    Check(!host.HideoutReply(true,true,Wide(answer.Text()),1600002),"reply from a previous hosting session refused");
+    host.Clear();Check(!host.path.active,"explicit host cancel revokes invitation");
+    std::puts("PASS one-code direct join, delayed hideout reply, reusable hosting and expired proof rejection");
+}
 inline void WireChecks(){
     using namespace r258_public_join_tests;
     Winsock winsock;
@@ -208,7 +305,7 @@ inline void WireChecks(){
     Check(h.peer==rebound&&h.Unwrap(guestEp,packet).empty(),"fresh session-key return proof switches exact endpoint");
     unsigned keep=0;auto count=[&](Endpoint to,Span){Check(to==rebound,"keepalive destination");++keep;};
     h.Tick(5015,count);h.Tick(20014,count);h.Tick(20015,count);Check(keep==2,"15 second path keepalive");
-    Path expired;expired.Begin(false,secret,1);expired.Target(guestEp,2);expired.Tick(90002,noSend);
+    Path expired;expired.Begin(true,secret,1);expired.Target(guestEp,2);expired.Tick(90002,noSend);
     Check(!expired.active&&!expired.Answer(*reply,90003),"90 second timeout and stale answer");
     direct::Diagnostics report;report.mapping="destination_dependent_observed";report.upstream="router_stun_ip_mismatch";report.observers=2;
     Check(report.UI().find("differ")!=std::string::npos&&report.Json().find("stunObservers\":2")!=std::string::npos&&
@@ -265,5 +362,5 @@ inline void SameSocketIngress(){
     std::puts("PASS direct join control and co-op death scenes have distinct wire markers");
     listener.DirectFilterForSocket(nullptr);localDiscovery=nullptr;
 }
-inline void Run(){DiscoveryChecks();NatMatrix();WireChecks();SameSocketIngress();std::puts("PASS direct internet STUN, NAT matrix, authenticated join, shared socket and rebinding");}
+inline void Run(){HideoutClipboard();OneCode();DiscoveryChecks();NatMatrix();WireChecks();SameSocketIngress();std::puts("PASS direct internet STUN, NAT matrix, authenticated join, shared socket and rebinding");}
 }

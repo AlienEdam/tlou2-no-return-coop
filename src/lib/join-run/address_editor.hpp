@@ -1,5 +1,6 @@
 #pragma once
 #include "address_keyboard.hpp"
+#include "direct_path.hpp"
 #include <algorithm>
 #include <cmath>
 #include <optional>
@@ -117,7 +118,7 @@ struct Shortcuts {
     unsigned handled{};
     template<class Field,class Clipboard>
     bool Dispatch(std::uint64_t frame,const address_keyboard::Keys& edges,bool control,bool focused,
-                  Field& field,Clipboard& clipboard) {
+                  Field& field,Clipboard& clipboard,std::string* pastedInvite=nullptr) {
         if(!focused||!ClipboardChord(edges,control))return false;
         if(lastFrame!=frame){lastFrame=frame;handled=0;}
         const unsigned pressed=(address_keyboard::Has(edges,'a')?1u:0u)|
@@ -142,7 +143,17 @@ struct Shortcuts {
             std::wstring raw;
             if(!clipboard.Read(raw))return true;
             const auto inserted=ClipboardText(raw);
-            if(!inserted||value.size()-(last-first)+inserted->size()>MaxLength)return true;
+            if(!inserted)return true;
+            if(pastedInvite){
+                pastedInvite->clear();
+                const auto offer=direct::Code::Read(std::wstring(inserted->begin(),inserted->end()));
+                if(offer&&!offer->reply){
+                    const auto end=static_cast<int>(inserted->size());
+                    if(field.Replace(*inserted,Cursor::To(end,end)))*pastedInvite=*inserted;
+                    return true;
+                }
+            }
+            if(value.size()-(last-first)+inserted->size()>MaxLength)return true;
             value.replace(first,last-first,*inserted);
             const int at=first+static_cast<int>(inserted->size());
             field.Replace(value,Cursor::To(at,at));
