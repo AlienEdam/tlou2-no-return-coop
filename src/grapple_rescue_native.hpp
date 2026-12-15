@@ -519,16 +519,6 @@ inline std::array<StockWait,2> stockWait{};
 inline ApproachGrant grant;
 inline RescueDraws lastOwnerDraw{};
 inline bystander::MoveReference rescueReference;
-// A controller sample and the committed intro have separate lifetimes. While the
-// exact stock fact is active, a gap in the controller cannot release its victim.
-inline bool CommittedIntroActive(const Live& start,const Attempt& attempt,Id scope,Id now){
-    const auto committed=nativeSync.load();
-    if(!committed||!committed->entryGeneration||committed->scope!=scope||now>committed->through||
-       committed->id!=attempt||committed->family!=start.family||committed->cast!=start.cast||
-       !start.cast.Bound(start.localVictim))return false;
-    return partner_grab_prompt::EntryCallbackActive(start.callback,attempt.grab.Stock(start.family).entry,
-        start.cast.actor[0].id,start.cast.actor[2].id,committed->entryGeneration)&&nativeSync.load()==committed;
-}
 inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
     const auto prior=live.grab;
     const bool hostMode=r97_melee::playerDodges.SupportsHostRescue(runtimeScope);
@@ -762,7 +752,8 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
                action==pd::StageController(c.actor[0],c.body[0]))return;
         }
         if(sameLife&&now>=ownerStart&&now-ownerStart<=1000&&(!resolved.body[2]||resolved==c)&&
-           CommittedIntroActive(started,deciding.last,runtimeScope,now))return;
+           partner_grab_prompt::CommittedIntroActive(started.callback,deciding.last,c,started.family,
+               started.localVictim,runtimeScope,now))return;
         // The setter can run before the post-constructor controller is readable. Its
         // matching removal closes this short grace even when scene lookup is incomplete.
         const auto helperAction=pd::StageController(c.actor[0],c.body[0]);

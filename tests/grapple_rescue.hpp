@@ -431,25 +431,27 @@ inline void VictimSuccessors(f::State& scene){
         // native save fact is still set. Stock can relocate it before removal.
         const auto savedCallbacks=prompt::saveCallbacks;
         const auto savedCount=prompt::saveCount;
-        g::Live start{};start.grab=grab;start.cast=cast;start.family=family;start.localVictim=localVictim;
-        start.callback=prompt::BeforeSave();start.callback.accepted=at(action);
+        auto cursor=prompt::BeforeSave();cursor.accepted=at(action);
+        const auto holds=[&](const g::Attempt& attempt,Id currentScope){
+            return prompt::CommittedIntroActive(cursor,attempt,cast,family,localVictim,currentScope,GetTickCount64());
+        };
         prompt::SaveCallback set{};
         set.setter=true;set.action=at(action);set.generation=generation;set.move=move.entry;
         set.helper=cast.actor[0].id;set.infected=cast.actor[2].id;set.ended=1;
         prompt::saveCallbacks[prompt::saveCount++%prompt::saveCallbacks.size()]=set;
-        Check(g::CommittedIntroActive(start,owner->id,scope,GetTickCount64()),
+        Check(holds(owner->id,scope),
             "lost controller sample retains this native intro and its victim");
         auto other=owner->id;++other.press;
-        Check(!g::CommittedIntroActive(start,other,scope,GetTickCount64())&&
-              !g::CommittedIntroActive(start,owner->id,scope+1,GetTickCount64()),
+        Check(!holds(other,scope)&&
+              !holds(owner->id,scope+1),
             "another press or room cannot retain the intro");
         auto replaced=set;++replaced.generation;
         prompt::saveCallbacks[(prompt::saveCount-1)%prompt::saveCallbacks.size()]=replaced;
-        Check(!g::CommittedIntroActive(start,owner->id,scope,GetTickCount64()),"recycled intro generation releases");
+        Check(!holds(owner->id,scope),"recycled intro generation releases");
         prompt::saveCallbacks[(prompt::saveCount-1)%prompt::saveCallbacks.size()]=set;
         auto removed=set;removed.setter=false;removed.action+=0x9570;removed.removed=set.helper;
         prompt::saveCallbacks[prompt::saveCount++%prompt::saveCallbacks.size()]=removed;
-        Check(!g::CommittedIntroActive(start,owner->id,scope,GetTickCount64()),"stock removal closes the relocated intro");
+        Check(!holds(owner->id,scope),"stock removal closes the relocated intro");
         prompt::saveCallbacks=savedCallbacks;prompt::saveCount=savedCount;
         std::array<Id,2> target{move.victim,def[1]};
         struct Descriptor {Id def;std::array<g::mem::Handle,4> roles;};
@@ -476,15 +478,15 @@ inline void VictimSuccessors(f::State& scene){
         standalone::victim_roots::stock=previousStock;
         Check(g::VictimCommitMatches(*owner,at(action),row,&descriptor,scope),"stock can commit the expected victim");
         auto relocated=action;args[10]=at(relocated);
-        g::Action recorded{},current{};
+        standalone::victim_roots::Action recorded{},movedEntry{};
         recorded.instance=at(action);recorded.generation=generation;recorded.name=move.entry;
-        current=recorded;current.instance=at(relocated);
+        movedEntry=recorded;movedEntry.instance=at(relocated);
         std::array<g::mem::Handle,4> roles{cast.actor[0].handle,cast.actor[2].handle};
-        Check(g::SameStartedEntry(recorded,current,move.entry,roles,cast),"same generated intro survives a controller address move");
-        ++current.generation;
-        Check(!g::SameStartedEntry(recorded,current,move.entry,roles,cast),"replacement controller generation rejected");
-        current.generation=generation;roles[1]=cast.actor[1].handle;
-        Check(!g::SameStartedEntry(recorded,current,move.entry,roles,cast),"relocated controller must still have the original grabber");
+        Check(g::SameStartedEntry(recorded,movedEntry,move.entry,roles,cast),"same generated intro survives a controller address move");
+        ++movedEntry.generation;
+        Check(!g::SameStartedEntry(recorded,movedEntry,move.entry,roles,cast),"replacement controller generation rejected");
+        movedEntry.generation=generation;roles[1]=cast.actor[1].handle;
+        Check(!g::SameStartedEntry(recorded,movedEntry,move.entry,roles,cast),"relocated controller must still have the original grabber");
         Check(evaluate()==cast.actor[1].id&&g::VictimCommitMatches(*owner,at(relocated),row,&descriptor,scope),"entry relocation preserves its generation and cast");
         args[11]=row+0x38;
         Check(evaluate()==original&&!g::VictimCommitMatches(*owner,at(relocated),args[11],&descriptor,scope),"synchronized sibling keeps its stock resolution");
