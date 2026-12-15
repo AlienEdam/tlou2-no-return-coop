@@ -457,7 +457,7 @@ inline bool CaptureSelection() {
     if(!native::Read(native::game+0x4162cec,selection))return false;
     std::memcpy(&character,selection.data(),4);std::memcpy(&look,selection.data()+4,8);
     if(character>11)return false;
-    shared.selection=selection;shared.selectedCharacter=character;shared.selectedLook=nr::FindLook(look)?look:0;shared.selectionValid=true;return true;
+    shared.selection=selection;shared.selectedCharacter=character;shared.selectedLook=look;shared.selectionValid=true;return true;
 }
 inline std::uint64_t FirstArgument(const void* message) {
     const auto at=reinterpret_cast<std::uintptr_t>(message);std::uint16_t count{},type{};std::uint64_t value{};

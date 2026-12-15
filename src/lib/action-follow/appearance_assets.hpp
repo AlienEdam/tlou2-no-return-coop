@@ -65,6 +65,16 @@ public:
     }
     // r41: one persistent type-2 want for a package by name (same calls and checks as Want): 1 held, 0 the engine knows no
     // such package, -1 not now (systems not ready, other registry or a fault). Used for the infected-melee animation packages.
+    int HasNamedDefinition(const char* name) const {
+        std::uintptr_t definitions{},table{};
+        if(!name||!Read(game_+profile::LevelDefinitions,definitions)||!definitions||
+           !Read(definitions+0x5dd8,table)||!table)return -1;
+        using Find=void*(__fastcall*)(void*,std::uint64_t);
+        __try {
+            return reinterpret_cast<Find>(game_+profile::FindLevelDefinition)(
+                reinterpret_cast<void*>(definitions),AppearancePackageId(name))?1:0;
+        } __except(NR_FREEZE_FILTER(35, EXCEPTION_EXECUTE_HANDLER)) {return -1;}
+    }
     int WantNamed(const char* name) {
         std::uintptr_t registry{},manager{};
         const auto owned=registry_.load();
@@ -74,12 +84,8 @@ public:
         alignas(16) std::array<std::uint8_t,64> info{};
         __try {
             // The constructor asserts on an absent definition before it returns an inspectable want.
-            std::uintptr_t definitions{},table{};
-            if(!Read(game_+profile::LevelDefinitions,definitions)||!definitions||
-               !Read(definitions+0x5dd8,table)||!table)return -1;
-            using Find=void*(__fastcall*)(void*,std::uint64_t);
-            const auto idToLoad=AppearancePackageId(name);
-            if(!reinterpret_cast<Find>(game_+profile::FindLevelDefinition)(reinterpret_cast<void*>(definitions),idToLoad))return 0;
+            const int registered=HasNamedDefinition(name);
+            if(registered!=1)return registered;
             reinterpret_cast<Construct>(game_+profile::ConstructActorWant)(info.data(),2,name);
             std::uint16_t kind{};std::uint64_t id{},definition{};
             std::memcpy(&kind,info.data()+0x20,sizeof(kind));
@@ -167,14 +173,14 @@ public:
     std::size_t HeldCount() const { return heldCount_; }
     bool ReadyFor(std::uint64_t look) const { return look && look_==look && result==AssetLoadResult::Ready; }
     void InvalidateReady() { readyTracking_=false;if(result==AssetLoadResult::Ready) result=AssetLoadResult::Loading; }
-    bool Step(std::uint64_t look,std::uintptr_t actor,Clock now) {
+    bool Step(std::uint64_t look,std::uintptr_t actor,Clock now,const AppearanceAssetPlan* plan=nullptr) {
         if(result==AssetLoadResult::Fault) return false;
         if(look!=look_) {
             look_=look;started_=polled_=readyTracking_=overdue_=rolledBack_=false;wanted=loaded=total=0;result=AssetLoadResult::Idle;
         }
         if(result==AssetLoadResult::Unsupported || result==AssetLoadResult::Capacity || rolledBack_) return false;
-        const auto* plan=FindAppearanceAssets(look);
-        if(!plan) { result=AssetLoadResult::Unsupported;return false; }
+        if(!plan)plan=FindAppearanceAssets(look);
+        if(!plan||plan->look!=look) { result=AssetLoadResult::Unsupported;return false; }
         total=plan->count;
         if(!started_) {
             std::size_t missing=0;

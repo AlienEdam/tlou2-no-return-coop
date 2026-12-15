@@ -24,6 +24,8 @@ struct Binding {
     std::uint64_t ticket{};
     std::uint64_t look{},presenceAt{};
     Body presence{};
+    std::uint64_t displayedLook{};
+    std::uint64_t ActorLook()const{return displayedLook?displayedLook:look;}
 };
 struct Heartbeats {Body prior{},current{};std::uint64_t priorAt{},at{};};
 struct Lease:Binding {
@@ -47,7 +49,7 @@ inline std::atomic<std::uint64_t> rootApplied{},rootRejected{},presenceApplied{}
 inline std::atomic<std::uint64_t> preBusy{},postDeferred{},postRecovered{},newerPoseRestored{},rigPostOverwrites{},rigRepairRetries{},noFreshVisual{};
 inline std::atomic<std::uint64_t> captureModelsBuilt{},postIntact{},worldCallsSaved{};
 inline bool SameBinding(const Binding& a,const Binding& b){
-    return a.local==b.local&&a.partner==b.partner&&a.ticket==b.ticket&&a.place==b.place&&a.look==b.look;
+    return a.local==b.local&&a.partner==b.partner&&a.ticket==b.ticket&&a.place==b.place&&a.look==b.look&&a.ActorLook()==b.ActorLook();
 }
 inline void ResetPresentation();
 inline void Bind(Binding next) {
@@ -88,7 +90,7 @@ inline bool VerifiedPartner(mem::Handle local,mem::Handle partner,Place place,st
     const auto verified=lease?lease->verified.load():0;
     const bool valid=lease&&native_join::shared.actorAllowed.load()&&ticket&&local.slot&&partner.slot&&local!=partner&&lease->local==local&&lease->partner==partner&&
         lease->place==place&&lease->ticket==ticket&&verified&&now>=verified&&now-verified<=350&&
-        mem::Seat(0)==local&&mem::Seat(1)==partner&&ReplicaReady(mem::Resolve(partner),lease->look)&&publishedBinding.load()==lease;
+        mem::Seat(0)==local&&mem::Seat(1)==partner&&ReplicaReady(mem::Resolve(partner),lease->ActorLook())&&publishedBinding.load()==lease;
     if(confirmedAt)*confirmedAt=valid?verified:0;
     return valid;
 }
@@ -295,7 +297,7 @@ inline bool OwnedEncounterPartner(mem::Handle expected,std::uintptr_t actor,std:
        proof->partner!=expected||proof->local==expected)return false;
     const auto local=mem::Resolve(proof->local);
     return local&&local!=actor&&mem::Seat(0)==proof->local&&mem::Seat(1)==expected&&
-        mem::Resolve(expected)==actor&&ReplicaReady(actor,proof->look)&&
+        mem::Resolve(expected)==actor&&ReplicaReady(actor,proof->ActorLook())&&
         native_join::shared.actorAllowed.load()&&publishedBinding.load(std::memory_order_acquire)==proof;
 }
 inline bool ReplicaReady(std::uintptr_t actor,std::uint64_t expectedLook){
@@ -512,7 +514,7 @@ inline bool PrivateRig(const Lease& lease,std::uintptr_t local,std::uintptr_t ac
 inline void Present(std::uintptr_t actor,bool after,DrawPtr& callback,const LeasePtr& lease,std::uint64_t now){
     if(publishedBinding.load()!=lease||!native_join::shared.actorAllowed.load())return;
     const auto local=mem::Resolve(lease->local);
-    if(!SeatsCurrent(local,actor)||!ReplicaReady(actor,lease->look))return;
+    if(!SeatsCurrent(local,actor)||!ReplicaReady(actor,lease->ActorLook()))return;
     // Nested or parallel attachment work may finish in another order. Once
     // a newer draw has been prepared, the last completion must restore that draw.
     DrawPtr request=after?CompletionDraw(callback,latestDraw,lease,now):DrawPtr{};
@@ -568,7 +570,7 @@ inline void Present(std::uintptr_t actor,bool after,DrawPtr& callback,const Leas
                         mem::Read(actor+0x1c0,instance)&&instance==b.instance&&mem::Read(instance+0x28,resource)&&resource==b.resource&&
                         mem::Read(instance+0xf0,models)&&models==b.models&&mem::Read(instance+0xe8,worlds)&&worlds==b.worlds&&
                         mem::Read(instance+0x80,modelMask)&&modelMask==b.modelMask&&mem::Read(instance+0xa0,worldMask)&&worldMask==b.worldMask&&
-                        ReplicaReady(actor,lease->look);
+                        ReplicaReady(actor,lease->ActorLook());
                 };
                 const auto detail=native_secondary::Apply(b,*frame,current);
                 auto& totals=frame->place.start?native_secondary::encounter:native_secondary::hideout;
@@ -764,7 +766,7 @@ inline bool TraceSeat(const LeasePtr& lease,SeatRole role,std::uintptr_t actor,s
        mem::Seat(0)!=lease->local||mem::Seat(1)!=lease->partner)return false;
     const auto local=mem::Resolve(lease->local),partner=mem::Resolve(lease->partner);
     if(!local||!partner||local==partner)return false;
-    if(!look||!ReplicaReady(actor,look))return false;
+    if(!look||!ReplicaReady(actor,role==SeatRole::Partner?lease->ActorLook():look))return false;
     if(role==SeatRole::Partner)return actor==partner&&look==lease->look&&
         (purpose==TracePurpose::Passive||tw_player_root_owner::Mode(partner,GetTickCount64())!=tw_player_root_owner::RootMode::Blocked);
     return actor==local;

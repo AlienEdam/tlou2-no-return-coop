@@ -73,11 +73,11 @@ public:
         return false;
     }
     template<class Backend,class Current,class Identify>
-    bool Poll(std::uint64_t look,std::uint64_t now,Backend& backend,Current current,Identify identify){
+    bool Poll(std::uint64_t look,std::uint64_t now,Backend& backend,Current current,Identify identify,std::string_view selectedFamily={}){
         if(polled_&&look_==look&&now>=lastPoll_&&now-lastPoll_<1000)return false;
         const auto* entry=nr::FindLook(look);
-        if(!entry||!current())return false;
-        const std::string_view outfit=entry->name;
+        if((!entry&&selectedFamily.empty())||!current())return false;
+        const std::string_view outfit=entry?std::string_view(entry->name):selectedFamily;
         const auto family=outfit.substr(0,outfit.find('-'));
         const auto* rig=identify(family);
         PartnerBankStatus updated;

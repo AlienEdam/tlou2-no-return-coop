@@ -26,6 +26,9 @@ inline std::uint64_t ownedTicket{}, ownedLook{}, triedTicket{}, triedLook{}, fir
 inline Handle triedLife{};
 inline Place triedPlace{};
 inline bool attempted{}, retiring{};
+inline outfits::Selection outfit;
+inline std::uint64_t retryAssetsAt{};
+inline std::uint32_t triedCharacter{};
 inline std::unique_ptr<appearance::NativeAssets> assets;
 inline std::unique_ptr<nr::AppearanceAssetLoader<appearance::NativeAssets>> loader;
 inline auto& posesApplied=animation::rootApplied;
@@ -107,7 +110,7 @@ inline void RemoveOwned() {
     }
 }
 inline bool Create(Handle owner,Place place,std::uint64_t ticket,std::uint64_t look,const Body& body) {
-    if(!look||!nr::FindLook(look)||!ValidBody(body)||!native::Resolve(owner)||
+    if(!look||!loader||!loader->ReadyFor(look)||!ValidBody(body)||!native::Resolve(owner)||
        native::Seat(0)!=owner||!SeatAvailable())return false;
     struct alignas(16) Extra { std::array<std::uint64_t,8> words{}; };
     using Spawn=Handle*(__fastcall*)(Handle*,int,const Body*,const Body*,std::uint64_t,Extra*);
@@ -168,7 +171,7 @@ inline void Frame(std::uint64_t now,void* vm) {
     if(local)native::Read(local+0x180,look);
     const bool characterRead=native::Read(native::game+0x4162d0c,character)&&character<equipment::StartingWeapons.size();
     Body body{};const bool hasBody=place.node&&place.sub&&BodyOf(owner,body);
-    const auto sample=shared.actorAllowed&&characterRead&&hasBody&&!departing&&nr::FindLook(look)?
+    const auto sample=shared.actorAllowed&&characterRead&&hasBody&&!departing&&look?
         equipment::Capture(owner,look,character,place,now):equipment::Sample{};
     const auto light=partner_flashlight::Capture(shared.actorAllowed&&hasBody&&!departing?owner:Handle{},place,now,vm);
     Presence other;std::uint64_t ticket{},received{},disconnectedGuest{};bool paired{},boards{},authenticated{},joinedGuest{};
@@ -195,7 +198,7 @@ inline void Frame(std::uint64_t now,void* vm) {
     }
     // The peer can advertise a character before either partner actor exists. Only
     // request packages here. Equipment mutations require the actual owner inventory.
-    const bool preloadPeer=authenticated&&received&&now>=received&&now-received<=1000&&nr::FindLook(other.look);
+    const bool preloadPeer=authenticated&&received&&now>=received&&now-received<=1000&&other.look;
     const bool actualLoadout=now<other.inventoryUntil&&SamePlace(scene,place,other.scene,other.place);
     equipment::Preload(preloadPeer?ticket:0,other.character,actualLoadout?&other.inventory:nullptr,now);
     hud::Track((paired||owned.slot)&&local&&(scene==Scene::Hub||scene==Scene::Encounter)?owner:Handle{});
@@ -234,7 +237,7 @@ inline void Frame(std::uint64_t now,void* vm) {
         partner_flashlight::Reset();
         animation::Bind({});return;
     }
-    const bool peerLook=nr::FindLook(other.look)!=nullptr,fresh=received&&now>=received&&now-received<=1000;
+    const bool peerLook=other.look!=0,fresh=received&&now>=received&&now-received<=1000;
     const bool samePlace=SamePlace(scene,place,other.scene,other.place),paused=native::Paused();
     const bool present=local&&hasBody&&boards&&peerLook&&fresh&&other.bodyReady&&samePlace&&!paused;
     const bool returning=ReturningFromEncounter(scene==Scene::Encounter,place.start,encounter_outcome::journal.ClosingStart())||
@@ -248,7 +251,7 @@ inline void Frame(std::uint64_t now,void* vm) {
         partner_wait::counters.Record(partner_wait::Missing(in),static_cast<unsigned>(scene),static_cast<unsigned>(other.scene));
     }
     if(!authenticated||!paired||!present||departing||retiring)partner_packages::monitor.Detach();
-    switch(PlanPartner(owned.slot!=0,paired,ownedTicket==ticket,departing||returning,retiring,present,ownedLook==other.look)){
+    switch(PlanPartner(owned.slot!=0,paired,ownedTicket==ticket,departing||returning,retiring,present,outfit.requested==other.look&&triedCharacter==other.character)){
         case PartnerAction::Hold:partner_flashlight::Reset();animation::Bind({});return;
         case PartnerAction::Release:if(returning&&!retiring)++returnReleases;RemoveOwned();return;
         case PartnerAction::Present:break;
@@ -268,7 +271,7 @@ inline void Frame(std::uint64_t now,void* vm) {
         const auto actor=native::Resolve(owned);
         if(owned!=owner&&native::Seat(0)==owner&&native::Seat(1)==owned&&actor){
             if(authenticated&&paired&&present&&assets&&!departing&&!retiring){
-                if(animation::ReplicaReady(actor,other.look)){
+                if(animation::ReplicaReady(actor,ownedLook)){
                     auto& packages=partner_packages::monitor;
                     packages.Bind(ticket,actor,owned.generation);
                     packages.Poll(packages.Token(actor,owned.generation),now,*assets,partner_packages::enabled.load());
@@ -281,48 +284,69 @@ inline void Frame(std::uint64_t now,void* vm) {
             }
             if(assets)nr_infected_clips::banks.Poll(paired&&present&&scene==Scene::Encounter&&!other.client&&
                 !departing&&!native_join::practiceProfile.load(),now,*assets);
-            if(assets&&assets->PollPartnerBanks(other.look,now,actor,[&]{
-                return native::Seat(0)==owner&&native::Seat(1)==owned&&native::Resolve(owned)==actor&&animation::ReplicaReady(actor,other.look);
+            if(assets&&assets->PollPartnerBanks(ownedLook,now,actor,[&]{
+                return native::Seat(0)==owner&&native::Seat(1)==owned&&native::Resolve(owned)==actor&&animation::ReplicaReady(actor,ownedLook);
             })){
                 assets->detail.partnerBanks=assets->partnerBanks.Status();
                 std::lock_guard lock(shared.mutex);shared.RecordPartnerAssets(scene,ticket,owned.generation,assets->detail);
             }
-            animation::Bind({owner,owned,place,ticket,other.look,received,other.body});
+            animation::Bind({owner,owned,place,ticket,other.look,received,other.body,ownedLook});
             equipment::Present(other.held,vm,now);
             partner_flashlight::Present(authenticated?owned:Handle{},ticket,other,now);
         }else{partner_flashlight::Reset();animation::Bind({});}
         return;
     }
-    if(triedLife!=owner||triedPlace!=place||triedTicket!=ticket||triedLook!=other.look) {
+    if(triedLife!=owner||triedPlace!=place||triedTicket!=ticket||triedLook!=other.look||triedCharacter!=other.character) {
         triedLife=owner;triedPlace=place;triedTicket=ticket;triedLook=other.look;attempted=false;firstTry=now;
         if(!assets)assets=std::make_unique<appearance::NativeAssets>(native::game);
-        assets->partnerBanks.BeginAttempt();
+        triedCharacter=other.character;outfit.Begin(other.look,other.character);retryAssetsAt=0;
+        assets->Select(outfit.display,outfit.fallback);
         loader=std::make_unique<nr::AppearanceAssetLoader<appearance::NativeAssets>>(*assets);
-        shared.assetFault=false;shared.assetsReady=0;assets->detail={};assets->detail.look=other.look;
+        shared.assetFault=false;shared.assetsReady=0;
     }
-    if(attempted)return;
+    if(attempted||now<retryAssetsAt)return;
+    if(retryAssetsAt){
+        assets->Select(outfit.display,outfit.fallback);
+        loader=std::make_unique<nr::AppearanceAssetLoader<appearance::NativeAssets>>(*assets);
+        firstTry=now;retryAssetsAt=0;
+    }
     if(!SeatAvailable()){shared.spawnCheck="second_player_slot_occupied";return;}
-    assets->PollPartnerBanks(other.look,now,0,[&]{return native::Seat(0)==owner&&native::Resolve(owner)==local;});
+    assets->PollPartnerBanks(outfit.display,now,0,[&]{return native::Seat(0)==owner&&native::Resolve(owner)==local;});
     assets->RetainInventoryBanks(now);
-    const bool ready=loader->Step(other.look,local,now);
+    const bool ready=loader->Step(outfit.display,local,now,&assets->outfitPlan.seed);
+    assets->detail.requestedLook=outfit.requested;assets->detail.fallbackReason=outfit.reason;
     assets->detail.partnerBanks=assets->partnerBanks.Status();
     ++shared.assetSteps;shared.assetLoaded=loader->loaded;shared.assetTotal=loader->total;
     shared.assetState=nr::AssetLoadResultName(loader->result);
-    {std::lock_guard lock(shared.mutex);shared.assetDetail=assets->detail;}
+    {std::lock_guard lock(shared.mutex);shared.assetDetail=assets->detail;shared.outfitAttempt=ticket;}
     if(!ready) {
         shared.spawnCheck="loading_partner_character";
-        if(now-firstTry>=35000) {attempted=true;++refused;std::lock_guard lock(shared.mutex);shared.Fail(Failure::NativeRefused);}
+        if(loader->result==nr::AssetLoadResult::Fault||loader->result==nr::AssetLoadResult::Capacity||
+           loader->result==nr::AssetLoadResult::Unsupported||now-firstTry>=35000){
+            const char* why=loader->result==nr::AssetLoadResult::Fault&&std::string_view(assets->detail.check)!="not_checked"?
+                assets->detail.check:nr::AssetLoadResultName(loader->result);
+            if(outfit.Substitute(why)){
+                assets->detail.look=outfit.display;assets->detail.fallbackReason=why;
+                {std::lock_guard lock(shared.mutex);shared.assetDetail=assets->detail;shared.outfitAttempt=ticket;}
+                retryAssetsAt=now+1;
+            }else{
+                // A temporarily unavailable default can recover in this same authenticated session.
+                retryAssetsAt=now+5000;shared.spawnCheck="retrying_verified_partner_outfit";
+            }
+        }
         return;
     }
-    if(assets->partnerBanks.WaitingForFace(other.look,now)){shared.spawnCheck="loading_partner_face";return;}
-    attempted=true;shared.assetsReady=other.look;++shared.spawnAttempts;
-    if(Create(owner,place,ticket,other.look,other.body)) {
+    if(assets->partnerBanks.WaitingForFace(outfit.display,now)){shared.spawnCheck="loading_partner_face";return;}
+    attempted=true;shared.assetsReady=outfit.display;++shared.spawnAttempts;
+    if(Create(owner,place,ticket,outfit.display,other.body)) {
         const auto& banks=assets->detail.partnerBanks;
         assets->detail.faceReadyAtSpawn=banks.faceTotal&&banks.faceReady==banks.faceTotal;
         {std::lock_guard lock(shared.mutex);shared.RecordPartnerAssets(scene,ticket,owned.generation,assets->detail);}
-        animation::Bind({owner,owned,place,ticket,other.look,received,other.body});shared.spawnCheck="partner_created";return;
+        animation::Bind({owner,owned,place,ticket,other.look,received,other.body,ownedLook});shared.spawnCheck="partner_created";return;
     }
-    ++refused;shared.spawnCheck="retail_partner_spawn_refused";
-    std::lock_guard lock(shared.mutex);shared.Fail(Failure::NativeRefused);
+    ++refused;shared.spawnCheck="retail_partner_spawn_refused";shared.assetsReady=0;
+    attempted=false;
+    const bool changed=outfit.Substitute("retail_partner_spawn_refused");
+    retryAssetsAt=now+(changed?1:5000);
 }
 }

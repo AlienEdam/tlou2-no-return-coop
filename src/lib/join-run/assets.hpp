@@ -1,5 +1,6 @@
 #pragma once
 #include "ui.hpp"
+#include "partner_outfits.hpp"
 #include "../action-follow/appearance_assets.hpp"
 #include "../../partner_backpack_banks.hpp"
 #include "../../partner_backpack_evidence.hpp"
@@ -22,6 +23,13 @@ struct Dependencies {
     Dependencies():list{bytes.data(),0,static_cast<int>(bytes.size()),names.data(),0,static_cast<int>(names.size())}{}
     Dependencies(const Dependencies&)=delete;
     Dependencies& operator=(const Dependencies&)=delete;
+    bool Append(const char* name){
+        const auto length=std::strlen(name)+1;
+        if(list.count+1>=list.nameCapacity||length>=static_cast<unsigned>(list.byteCapacity-list.used))return false;
+        for(int i=0;i<list.count;++i)if(std::strcmp(names[i],name)==0)return true;
+        auto* target=bytes.data()+list.used;std::memcpy(target,name,length);
+        names[list.count++]=target;list.used+=static_cast<int>(length);return true;
+    }
     bool Valid() const {
         if(list.bytes!=bytes.data()||list.names!=names.data()||list.byteCapacity!=static_cast<int>(bytes.size())||
             list.nameCapacity!=static_cast<int>(names.size())||list.used<0||list.used>=list.byteCapacity||list.count<0||list.count>=list.nameCapacity)return false;
@@ -88,12 +96,15 @@ public:
 // wants do not: reacquiring them on every encounter would leak references.
 class RetainedBaseWants {
     std::array<std::uint16_t,384> held_{};
-    std::size_t count_{};
+    std::size_t count_{},optionalCount_{};
+    static constexpr auto Reserved=std::count(outfits::DefaultPackages.begin(),outfits::DefaultPackages.end(),true);
 public:
     template<class Acquire> int Want(std::uint16_t index,Acquire acquire) {
         if(index>=std::size(nr::AppearancePackages))return -1;
         if(std::find(held_.begin(),held_.begin()+count_,index)!=held_.begin()+count_)return 1;
-        if(count_==held_.size()||acquire(index)!=1)return -1;
+        const bool optional=!outfits::DefaultPackages[index];
+        if(count_==held_.size()||(optional&&optionalCount_>=held_.size()-Reserved)||acquire(index)!=1)return -1;
+        if(optional)++optionalCount_;
         held_[count_++]=index;return 1;
     }
     std::size_t Count()const{return count_;}
@@ -158,6 +169,12 @@ public:
             standalone::partner_backpack::evidence::resources.Observe(art,"animationBankState",name,state,state!=2,now);
         }
     }
+    outfits::Plan outfitPlan;
+    std::string_view selectedFamily;
+    void Select(std::uint64_t look,std::uint64_t familyLook){
+        outfitPlan=outfits::For(look);selectedFamily=outfits::Family(nr::LookName(familyLook));
+        partnerBanks.BeginAttempt();detail={};detail.look=look;
+    }
     AssetDetail detail;
     PartnerAnimationBanks partnerBanks;
     explicit NativeAssets(std::uintptr_t game):nr::NativeAppearanceAssets(game),game_(game),supplemental_(*this){}
@@ -208,7 +225,9 @@ public:
     }
     int Want(std::uint16_t index){
         std::uintptr_t registry{},manager{};if(!Systems(registry,manager))return -1;
-        return baseWants_.Want(index,[&](std::uint16_t package){return nr::NativeAppearanceAssets::Want(package);});
+        const int result=baseWants_.Want(index,[&](std::uint16_t package){return nr::NativeAppearanceAssets::Want(package);});
+        if(result!=1)detail.check="indexed_package_request_refused";
+        return result;
     }
     int WantNamed(const char* name){
         return WantPartnerBank(name,[&](std::uint16_t index){return Want(index);},
@@ -223,8 +242,11 @@ public:
                 if(rig)return rig;
             }
             std::array<std::uint64_t,4> reference{};
-            return Resolve(look,reference)?FaceFromLookRecord(look,family,reference[0],read):nullptr;
-        });
+            if(!Resolve(look,reference))return static_cast<const tw_face_stream::Bank*>(nullptr);
+            const auto* rig=FaceFromLookRecord(look,family,reference[0],read);
+            if(rig)return rig;
+            return outfitPlan.alternate?FaceFromLookRecord(outfitPlan.alternate->base,family,reference[0],read):nullptr;
+        },selectedFamily);
     }
     int State(const char* name)const{
         std::uintptr_t registry{},manager{};if(!Systems(registry,manager))return -1;
@@ -236,25 +258,14 @@ public:
     }
     int WantName(const char* name){
         int bankResult{};if(partnerBanks.KnownWant(name,*this,bankResult))return bankResult;
-        std::uintptr_t registry{},manager{};if(!Systems(registry,manager))return -1;
-        alignas(16) std::array<std::uint8_t,64> info{};
-        using Construct=void*(__fastcall*)(void*,std::uint16_t,const char*);
-        using Add=void(__fastcall*)(void*,const void*,bool);
-        __try{
-            reinterpret_cast<Construct>(game_+pin::ConstructWant.rva)(info.data(),2,name);
-            std::uint16_t kind{};std::uint64_t id{},definition{};
-            std::memcpy(&kind,info.data()+0x20,2);std::memcpy(&id,info.data()+8,8);std::memcpy(&definition,info.data()+0x10,8);
-            if(kind!=2||id!=nr::AppearancePackageId(name)||!definition)return -1;
-            info[0x22]=static_cast<std::uint8_t>((info[0x22]&0xfc)|2);
-            std::uintptr_t current{},other{};if(!Systems(current,other)||current!=registry)return -1;
-            reinterpret_cast<Add>(game_+pin::AddWant.rva)(reinterpret_cast<void*>(registry),info.data(),true);
-            registry_=registry;return 1;
-        }__except(NR_FREEZE_FILTER(80, EXCEPTION_EXECUTE_HANDLER)){return -1;}
+        for(std::uint16_t i=0;i<std::size(nr::AppearancePackages);++i)
+            if(std::strcmp(nr::AppearancePackages[i],name)==0)return Want(i);
+        return nr::NativeAppearanceAssets::WantNamed(name);
     }
     int Ready(std::uint64_t look,std::uintptr_t actor){
         if(detail.look!=look){detail={};detail.look=look;}
         detail.definition=0;detail.type=0;
-        const auto* plan=nr::FindAppearanceAssets(look);if(!plan){detail.check="missing_base_asset_plan";return -1;}
+        if(!look||look!=outfitPlan.seed.look){detail.check="outfit_selection_changed";return -1;}
         std::uint64_t context{};std::uint32_t variant{};
         if(!native::Read(actor+0xc0,context)||!native::Read(actor+0x190,variant)){detail.check="local_character_context_unavailable";return 0;}
         std::array<std::uint64_t,4> reference{};
@@ -262,9 +273,25 @@ public:
         if(reference[0]<0x10008||(reference[0]&7)||!native::Read(reference[0]-8,detail.type)||detail.type!=0xbf24e1b6bade9dccull){
             detail.check="look_record_unavailable_or_wrong_type";return 0;
         }
+        std::uint64_t resolved{};
+        if(!native::Read(reference[0],resolved)||(resolved!=look&&(!outfitPlan.alternate||resolved!=outfitPlan.alternate->base))){
+            detail.check="unverified_outfit_base";return -1;
+        }
         Dependencies deps;auto collectedReference=reference;
         if(!Collect(collectedReference,deps.list)){detail.check="native_dependency_collection_fault";return -1;}
-        const int extra=supplemental_.Poll(deps,*plan,detail);if(extra<0)return -1;
+        if(!deps.Valid()){detail.check="invalid_native_dependency_list";return -1;}
+        if(outfitPlan.mountedOnly){
+            const auto* rig=FaceFromLookRecord(resolved,selectedFamily,reference[0],
+                [](auto at,auto& value){return native::Read(at,value);});
+            if(!rig||!deps.list.count||!deps.Append(rig->body.data())){detail.check="unverified_playable_body";return -1;}
+        }
+        if(outfitPlan.alternate)for(const char* name:outfitPlan.alternate->unindexed){
+            if(!name)break;
+            // A prop label need not itself be a package. The native collector resolves its contents.
+            const int registered=HasNamedDefinition(name);
+            if(registered<0||(registered==1&&!deps.Append(name))){detail.check="unverified_alternate_part";return -1;}
+        }
+        const int extra=supplemental_.Poll(deps,outfitPlan.seed,detail);if(extra<0)return -1;
         const int ready=NativeReady(reference,detail);
         if(ready<0){detail.check="native_dependency_readiness_fault";return -1;}
         if(!extra||!ready){if(extra)detail.check="native_dependencies_not_ready";return 0;}

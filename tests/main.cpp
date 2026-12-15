@@ -414,6 +414,7 @@ static void TestPartnerAimFace(){
 #include "tw_frame_phase.hpp"
 #include "enemy_leaves.hpp"
 #include "partner_appearance.hpp"
+#include "join_outfits.hpp"
 #include "partner_native_draw.hpp"
 #include "repeat_melee.hpp"
 #include "r23_repeat_melee.hpp"
@@ -555,7 +556,7 @@ static void Units() {
     TestR28VictimDamage();
     R28GrabCases();
     std::cout<<"PASS r28 victim-owned dodge and grab damage fixtures\n";
-    r24_enemy_appearance_tests::Run();R24EnemyEventTests();R24MeleeOwnerTests();R22EnemyCandidateTests();R24EnemyLeafUnits();R23EnemyClipTests();r23_partner_appearance_tests::Run();r23_native_draw_fixture::Run();R22RepeatMeleeUnits();R23RepeatMeleeUnits();R21PairAlignmentUnits();
+    join_outfit_tests::Run();r24_enemy_appearance_tests::Run();R24EnemyEventTests();R24MeleeOwnerTests();R22EnemyCandidateTests();R24EnemyLeafUnits();R23EnemyClipTests();r23_partner_appearance_tests::Run();r23_native_draw_fixture::Run();R22RepeatMeleeUnits();R23RepeatMeleeUnits();R21PairAlignmentUnits();
     R20OffGuardUnits();R17MeleeUnits();HumanCloseTargetTests();R17EnemyPerceptionUnits();R17ContactUnits();R17ContactGeometryUnits();
     R15ScriptContextUnits();
     R16LobbyDifficultyUnits();R16ActiveDifficultyUnits();R16LobbyReportUnits();
@@ -1200,6 +1201,7 @@ static void CombinedReplay(const std::filesystem::path& ini){
     std::cout<<"combined INI "<<(matched?"matched":"newest")<<' '<<(stock?"stock":"strict")<<'\n';
 }
 #include "physical_participant_fixture.hpp"
+
 int main(int argc,char** argv){
     if(argc==1){
         if(!physical_participant_fixture::Run())return 1;
@@ -1208,6 +1210,7 @@ int main(int argc,char** argv){
 
     ArchivedArchetypes();
     try {
+        if(argc==2&&std::string_view(argv[1])=="join-outfits"){join_outfit_tests::Run();r23_partner_appearance_tests::Run();return 0;}
         if(argc==3&&std::string_view(argv[1])=="replica-job-cost"){
             std::ofstream out(argv[2]);replica_job_cost::output=&out;
             replica_bound_frame_tests::Dispatch(&replica_job_cost::Scene);return out.good()?0:1;

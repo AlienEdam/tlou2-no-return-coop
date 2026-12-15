@@ -7,9 +7,9 @@
 
 namespace native_join {
 inline std::uint64_t PublishedLook(std::uint64_t observed,std::uint64_t selected,std::uint64_t previous,bool admitted) {
-    if(nr::FindLook(observed))return observed;
-    if(admitted&&nr::FindLook(previous))return previous;
-    return nr::FindLook(selected)?selected:0;
+    if(observed)return observed;
+    if(admitted&&previous)return previous;
+    return selected;
 }
 struct ActorLife {
     std::uint64_t ticket{},pointer{};
@@ -18,7 +18,8 @@ struct ActorLife {
 };
 struct AssetDetail {
     const char* check="not_checked";
-    std::uint64_t look{},type{};
+    std::uint64_t look{},type{},requestedLook{};
+    const char* fallbackReason="none";
     std::uint32_t nativeLoaded{},nativeTotal{},extraWants{},definition{},missingState{};
     std::array<char,128> missing{},lastRequested{};
     appearance::PartnerBankStatus partnerBanks{};
@@ -93,6 +94,7 @@ struct Shared {
         if(generation&&attempt==flow.Attempt()&&(scene==Scene::Hub||scene==Scene::Encounter))
             boundPartnerAssets[scene==Scene::Hub?0:1]={attempt,generation,detail};
     }
+    std::uint64_t outfitAttempt{},peerOutfitRequested{},peerOutfitDisplayed{},peerOutfitAttempt{};
     ActorLife readyLife; // Fresh definition/readiness for manual recovery; protected by mutex.
     std::atomic<std::uint64_t> statusStateCalls{},statusOffCalls{},statusStateFailures{},statusContextFaults{},statusLastRequested{};
     std::atomic<std::uint64_t> statusLastFile{};
