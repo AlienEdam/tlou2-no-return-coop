@@ -750,12 +750,19 @@ inline std::uintptr_t __fastcall NaturalPhase(void* args){
         auto check=grapple_rescue::VictimCommit(*capture->victimOwner,capture->source,args,enemies::scopeVersion.load());
         if(grapple_rescue::nativeSync.load()!=capture->victimOwner)check.gate="committed owner changed during selection";
         refused=check.gate!=nullptr;
+        const char* priorSource=nullptr;
+        if(grapple_rescue::VictimRowParameters(*capture->victimOwner,capture->action,capture->eventRow,&priorSource))
+            priorSource=grapple_rescue::IntroCastGate(*capture->victimOwner,capture->action,enemies::scopeVersion.load());
         if(check.helperSelected&&grapple_rescue::nativeSync.load()==capture->victimOwner){
-            auto retry=std::make_shared<const successor::VictimRetry>(successor::VictimRetry{capture->victimOwner,capture->source,*capture,GetTickCount64()});
-            successor::victimRetry.store(std::move(retry));
+            Id def{},clip{};
+            if(mem::Read(reinterpret_cast<Id>(args),def)&&RoleClip(def,0,clip)){
+                auto retry=std::make_shared<const successor::VictimRetry>(successor::VictimRetry{
+                    capture->victimOwner,capture->source,*capture,GetTickCount64(),clip});
+                successor::victimRetry.store(std::move(retry));
+            }
         }
         successor::records.Update(*capture,[&](successor::Row& r){
-            r.victimRefused=refused;r.victimCheck=check;
+            r.victimRefused=refused;r.victimCheck=check;r.parentAtCommit=priorSource?priorSource:"matched original intro checks";
             if(!refused)r.victimCheck.gate="passed to native continuation";
         });
     }

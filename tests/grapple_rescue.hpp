@@ -502,11 +502,30 @@ inline void VictimSuccessors(f::State& scene){
         auto script=successors::VictimScript{cast,localVictim,move.victim,[](const void*){return true;},nullptr};
         script.selected=&descriptor;
         const auto scriptBefore=constructorCalls;
-        successors::victimScript.Within(&script,[](void* args){
-            standalone::victim_roots::FromScript(args);
-            standalone::victim_roots::FromScript(args);
-        },&descriptor);
-        Check(script.consumed&&constructorCalls==scriptBefore+1,"signed saved-player script constructs once on its actual seat");
+        bool issued=false;
+        const auto issue=[&]{return g::IssueSavedPlayerAction(cast.actor[1].id,cast.actor[2].id,move.victim,123,issued,
+            []{return true;},[&](const auto& argsForScript){
+                Check(argsForScript==std::array<Id,8>{cast.actor[1].id,cast.actor[2].id,move.victim,123,1,0,0,0},
+                    "stock victim start uses its own locator, exact grabber and authored fit");
+                successors::victimScript.Within(&script,[](void* args){
+                    standalone::victim_roots::FromScript(args);
+                    standalone::victim_roots::FromScript(args);
+                },&descriptor);
+            });};
+        Check(issue()&&!issue()&&script.consumed&&constructorCalls==scriptBefore+1,
+            "signed saved-player script constructs once on its actual seat");
+        struct CopyApi {
+            Id expected{},clip{};mutable unsigned plays{};mutable std::optional<float> phase{};
+            std::optional<float> CurrentPhase(Id who,Id which)const{return who==expected&&which==clip?phase:std::nullopt;}
+            float Seconds(Id who,Id which)const{return who==expected&&which==clip?1.f:0.f;}
+            bool PlayLayer(Id who,Id which,const g::Pose* root,float time,float, bool(*check)())const{
+                if(!check()||root||who!=expected||which!=clip)return false;
+                ++plays;phase=time;return true;
+            }
+        } copy{cast.actor[1].id,move.clips[1]};
+        Id lastClip{},ownedClip{},adjusted{};
+        const auto draw=[&]{return g::SignedCopyVictim(copy,cast.actor[1].id,signedPhase.draws[1],100,lastClip,ownedClip,adjusted,+[]{return true;});};
+        Check(draw().has_value()&&draw().has_value()&&copy.plays==1,"copy victim samples its signed TW clip without a second start");
         successors::victimRetry.store({});
 
         g::nativeSync.store({});

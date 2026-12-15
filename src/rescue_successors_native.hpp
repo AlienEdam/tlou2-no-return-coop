@@ -43,6 +43,7 @@ struct VictimDispatch {
     std::shared_ptr<const NativeSync> owner;
     Id action{},row{};
     VictimSource source{};
+    Event event{};
 };
 inline r21_enemy_evaluation::FiberValues<VictimDispatch> victimDispatch;
 inline Handler stockHandler{};
@@ -54,7 +55,7 @@ inline void __fastcall Dispatch(Id action,Id row,float current,float prior,float
         r.pendingGate=nullptr;});}
     // Keep the accepted identity through a yielding stock selector. If the
     // owner releases meanwhile, its eventual constructor must still refuse.
-    VictimDispatch victim{nativeSync.load(),action,row};
+    VictimDispatch victim{nativeSync.load(),action,row,{},e};
     {
         melee_trace::ErrorState preserve;
         const char* sourceGate="no committed rescue owner at dispatch";
@@ -81,7 +82,7 @@ struct VictimRetry {
     std::shared_ptr<const NativeSync> owner;
     VictimSource source;
     Event event;
-    Id requested{};
+    Id requested{},victimClip{};
 };
 inline std::atomic<std::shared_ptr<const VictimRetry>> victimRetry;
 struct VictimScript {
@@ -129,10 +130,7 @@ inline bool __fastcall Select(Id action,Id row,Id selection,Id actor,float phase
     records.Update(e,[&](Row& r){r.returned=true;r.accepted=call.result;});
     return call.result;
 }
-inline void CommitResult(Id result){
-    if(!activeRequest.Any())return;
-    melee_trace::ErrorState preserve;
-    const auto* e=activeRequest.Current();if(!e)return;
+inline Action ReadAllocation(Id result){
     Action a{};a.instance=result;
     Id def{};std::array<memory::Handle,4> roles{};
     if(result){
@@ -143,6 +141,13 @@ inline void CommitResult(Id result){
             if(auto body=memory::Resolve(roles[k]))memory::Read(body+0xc0,a.participants[k]);
         }
     }
+    return a;
+}
+inline void CommitResult(Id result){
+    if(!activeRequest.Any())return;
+    melee_trace::ErrorState preserve;
+    const auto* e=activeRequest.Current();if(!e)return;
+    const auto a=ReadAllocation(result);
     records.Update(*e,[&](Row& r){++r.commits;if(result){r.allocationMs=GetTickCount64();r.allocation=a;records.pendingSamples.store(true,std::memory_order_relaxed);}});
 }
 inline bool Prepare(std::uintptr_t base){

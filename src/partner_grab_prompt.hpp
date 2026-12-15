@@ -216,7 +216,17 @@ inline Id* __fastcall SaveEvent(Id* out,Id function,unsigned count,const Id* arg
     auto* result=TraceSaveCallback(out,function,count,args,stockRemoval);
     if(count==12&&out&&result==out){
         melee_trace::ErrorState preserve;
+        const auto before=*out;
         grapple_rescue::BindVictimSymbol(*out,function,args,enemies::scopeVersion.load());
+        namespace successor=grapple_rescue::successors;
+        if(const auto* d=successor::victimDispatch.Any()?successor::victimDispatch.Current():nullptr;
+           d&&d->source.program==function){
+            std::array<Id,2> source{};
+            if(args&&mem::ReadBytes(reinterpret_cast<Id>(args+10),source.data(),sizeof(source))&&
+               source[0]==d->action&&source[1]==d->row)successor::records.Update(d->event,[&](successor::Row& r){
+                r.actorNameBefore=before;r.actorNameAfter=*out;
+            });
+        }
     }
     return result;
 }

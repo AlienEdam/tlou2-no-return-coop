@@ -353,6 +353,19 @@ struct Message {
         return received&&now>=received&&age<=limit&&now-received<=limit-age;
     }
 };
+template<class Current,class Call>
+bool IssueSavedPlayerAction(Id savedPlayer,Id grabber,Id move,Id localLocator,bool& issued,Current current,Call call){
+    if(issued||!savedPlayer||!grabber||savedPlayer==grabber||!move||!localLocator||!current())return false;
+    const std::array<Id,8> args{savedPlayer,grabber,move,localLocator,1,0,0,0};
+    issued=true;call(args);return true;
+}
+template<class API,class Current>
+std::optional<float> SignedCopyVictim(const API& api,Id savedPlayer,const bystander::RescueDraw& draw,
+        Id now,Id& clip,Id& ours,Id& adjusted,Current current){
+    if(!current())return {};
+    if(auto existing=api.CurrentPhase(savedPlayer,draw.clip))return existing;
+    return NativePresentationLayer(api,savedPlayer,draw,now,clip,ours,adjusted,current);
+}
 inline const char* VictimSampleGate(const Message& msg,const Move& move,Id now){
     if(!msg.id.press||msg.step!=Step::Phase)return "no signed rescue phase";
     if(!move.clips[1]||msg.draws[1].clip!=move.clips[1])return "authority has no saved-player sample";
