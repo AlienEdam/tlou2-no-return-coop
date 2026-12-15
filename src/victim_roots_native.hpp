@@ -284,7 +284,7 @@ inline std::uintptr_t ObserveContact(void* args,const Descriptor& d,const Pair& 
 }
 inline std::uintptr_t GuestNaturalPhase(void* args,Id name,const Pair& pair,unsigned slot,Id scope,const nr_enemy::Link& link,DWORD error);
 inline std::array<GuestWindow,Slots> offered{}; // protected by sourcesLock
-inline bool EndOwner(Owner& row,Id now,const char* reason=nullptr,Id localMove=0){
+template<class Publish> bool FinishOwner(Owner& row,Id now,const char* reason,Id localMove,Publish publish){
     const bool timed=melee::ClickerFrenzy(row.move.name)||melee::TimedRunnerSwing(row.move);
     if((melee::StandingGrab(row.move.name)||timed)&&!row.move.ended){
         row.move.ended=true;
@@ -295,14 +295,19 @@ inline bool EndOwner(Owner& row,Id now,const char* reason=nullptr,Id localMove=0
     }
     auto m=row.move;m.ended=true;m.contactFrames.reset();
     // A superseding native action owns its new locator. End the signed stage without borrowing it.
-    const auto queued=row.endLocalMove&&row.endLocalMove!=m.name?melee::victimRoots.Publish(row.scope,now,m):
-        PublishOwnedSwing(row.link,row.scope,now,m,row.pair);
+    const auto queued=publish(m);
     if(!queued)return false;
     if(row.link.host&&melee::StandingGrab(m.name)&&row.endLocalMove&&row.endLocalMove!=m.name)
         ownerReversal.store({row.scope,now,row.endLocalMove,row.pair});
     history.Note(m,row.link.host?"host-owner-ended":"guest-ended",row.link,0,
         row.endReason?row.endReason:reason,row.endLocalMove?row.endLocalMove:localMove);
     ++(row.link.host?hostOwnerEnds:ownerEnds);row={};return true;
+}
+inline bool EndOwner(Owner& row,Id now,const char* reason=nullptr,Id localMove=0){
+    return FinishOwner(row,now,reason,localMove,[&](const Move& m){
+        return row.endLocalMove&&row.endLocalMove!=m.name?melee::victimRoots.Publish(row.scope,now,m):
+            PublishOwnedSwing(row.link,row.scope,now,m,row.pair);
+    });
 }
 template<class Read> bool AttachedStandingGrab(const Pair& pair,Id name,Action& action,Read read){
     Action enemy{},player{};
@@ -348,8 +353,7 @@ inline void ObserveStandingGrab(const nr_enemy::Link& link,Id version,Id now,con
 using ReadRunnerAction=bool(*)(const guest_combat::Actor&,std::uintptr_t,Action&);
 inline WindupAtSelection ReadSelectingWindup(unsigned slot,Id version,const Pair& pair,Id strike,const Lineage& chosen,
                                             ReadRunnerAction read=ReadCurrent){
-    if(!chosen.Valid()||!infected_archetype::Runner(pair.enemy.spawner)||
-       std::none_of(RunnerSwings.begin(),RunnerSwings.end(),[strike](const auto& family){return family.strike==strike;}))return {};
+    if(!chosen.Valid()||!infected_archetype::Runner(pair.enemy.spawner)||!runner_swing::FamilyForStrike(strike))return {};
     Pair priorPair{};WindupAtSelection witness{};
     {
         std::lock_guard guard(sourcesLock);
@@ -361,6 +365,88 @@ inline WindupAtSelection ReadSelectingWindup(unsigned slot,Id version,const Pair
     if(!SameParticipants(priorPair,pair)||!read(pair.attacker,pair.attackerBody,witness.live)||
        !Follows(chosen,witness.live.lineage))return {};
     return witness;
+}
+
+struct RefusedStrike {
+    Id scope{},strike{};
+    Pair pair{};
+    Move opening{};
+    Lineage child{};
+    SwingPositions::StrikeReach reach{};
+    bool Matches(Id room,const Pair& actors,Id next,const Lineage& selected,const Owner& owner)const{
+        auto recorded=pair;
+        return scope==room&&strike==next&&selected.Valid()&&child==selected&&
+            (!owner.move.episode||(owner.scope==room&&owner.move.episode==opening.episode))&&SameParticipants(recorded,actors);
+    }
+};
+inline std::array<RefusedStrike,Slots> refusedStrikes{}; // protected by sourcesLock
+
+// Only the physical guest may withdraw its own first strike. The receiving host
+// already declines local continuations against this partner and follows the signed stage.
+template<class ReadAction,class Sample,class Cancel,class End,class Note>
+bool CheckGuestStrikeReach(Route route,unsigned slot,Id scope,const Pair& pair,Id strike,const Lineage& child,
+                           ReadAction read,Sample sample,Cancel cancel,End end,Note note){
+    if(route!=Route::LocalGuest||slot>=Slots||!infected_archetype::Runner(pair.enemy.spawner))return false;
+    const auto* family=runner_swing::FamilyForStrike(strike);
+    if(!family)return false;
+    Move opening{};Action parent{};
+    {
+        std::lock_guard guard(sourcesLock);
+        auto& owner=sources[slot];
+        const auto& prior=refusedStrikes[slot];
+        if(prior.Matches(scope,pair,strike,child,owner)){
+            SwingPositions positions{};positions.strikeReach=prior.reach;
+            note(prior.opening,"repeat of refused strike",positions);
+            return true;
+        }
+        if(owner.scope!=scope||!owner.move.episode||owner.move.ended||!owner.move.npcAttacks||
+           owner.move.partnerTarget||owner.move.witnessedPair||owner.move.phase.index||
+           RunnerStrikeFor(owner.move.name)!=strike||!SameParticipants(owner.pair,pair))return false;
+        opening=owner.move;parent=owner.action;
+    }
+    Action live{};
+    SwingPositions positions{};
+    // Stock can detach the predecessor before committing its selected child. The
+    // descriptor still carries the exact next sequence step of the signed opening.
+    const bool witnessed=parent.instance&&parent.generation&&parent.name==opening.name&&read(live)&&
+        (live.instance?(parent.Matches(live)&&live.generation==parent.generation&&Follows(child,live.lineage)):
+                       Follows(child,parent.lineage));
+    if(witnessed)positions=sample(opening,live.instance?live:parent);
+    positions.strikeReach=MeasureStrikeReach(positions,family->reachMetres);
+    auto& reach=*positions.strikeReach;
+    if(!OutsideStrikeReach(reach)){
+        std::lock_guard guard(sourcesLock);
+        if(refusedStrikes[slot].Matches(scope,pair,strike,child,sources[slot])){
+            positions.strikeReach=refusedStrikes[slot].reach;
+            note(opening,"repeat of refused strike",positions);
+            return true;
+        }
+        note(opening,!witnessed?"stock selection, predecessor unverified":
+            !reach.distance?"stock selection, body positions unavailable":"stock selection, within reach",positions);
+        return false;
+    }
+    {
+        std::lock_guard guard(sourcesLock);
+        auto& owner=sources[slot];
+        if(refusedStrikes[slot].Matches(scope,pair,strike,child,owner)){
+            note(opening,"repeat of refused strike",positions);
+            return true;
+        }
+        Action current{};
+        if(owner.scope!=scope||owner.move.episode!=opening.episode||owner.move.ended||owner.move.name!=opening.name||
+           owner.move.phase.index||owner.action!=parent||owner.pair!=pair||!read(current)||current!=live){
+            note(opening,"stock selection, windup changed during reach check",positions);
+            return false;
+        }
+        // Commit the terminal stage before calling the native cancel, which can
+        // re-enter selection. EndOwner retains the terminal row if the wire queue is full.
+        reach.queued=end(owner);
+        refusedStrikes[slot]={scope,strike,pair,opening,child,reach};
+    }
+    reach.cancel=!live.instance?"windup already detached":
+        cancel(live)?"exact windup cancelled":"exact windup no longer cancellable";
+    note(opening,"outside reach, first strike refused",positions);
+    return true;
 }
 // Read the accepted opening's two world inputs before the game can reuse the selection.
 inline void CaptureRunnerOpening(Move& move,const Pair& pair,void* selection,bool compatible){
@@ -550,7 +636,23 @@ inline std::uintptr_t Selected(void* args,bool continuation){
         if(move.contactFrames)++genericOpeningInputs;
     }
     Lineage wanted{};
-    if(continuation&&!onPartner&&!mem::Read(reinterpret_cast<std::uintptr_t>(args)+0x3c0,wanted))return pass();
+    const bool selectionRead=!continuation||onPartner||mem::Read(reinterpret_cast<std::uintptr_t>(args)+0x3c0,wanted);
+    if(!selectionRead)wanted={};
+    if(continuation&&route==Route::LocalGuest&&CheckGuestStrikeReach(route,v.slot,version,pair,d.name,wanted,
+        [&](Action& current){return ReadCurrent(pair.attacker,pair.attackerBody,current);},
+        [&](const Move& opening,const Action& live){
+            return MeasureSwing(opening,pair,link,0,live,[&]{return Bound(pair,0,link,version,GetTickCount64());},
+                                enemies::PlayerPosition,GetTickCount64);
+        },
+        [&](const Action& live){return Bound(pair,0,link,version,GetTickCount64())&&
+            AbortExact(pair.attacker,pair.attackerBody,live);},
+        [&](Owner& owner){return EndOwner(owner,GetTickCount64(),"physical victim beyond first-strike reach");},
+        [&](const Move& opening,const char* reason,const SwingPositions& positions){
+            history.Note(opening,"guest-strike-reach",link,0,reason,d.name,positions);
+        })){
+        SetLastError(error);return 0;
+    }
+    if(!selectionRead)return pass();
     const auto windup=continuation&&!onPartner?ReadSelectingWindup(v.slot,version,pair,d.name,wanted):WindupAtSelection{};
     // Copy the inputs before stock can reuse its selection. The accepted
     // lineage below decides whether these are the first strike of this windup.

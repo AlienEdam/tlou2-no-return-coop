@@ -897,6 +897,7 @@ void TestInfectedClipBanks();
 #include "runner_local_hits.hpp"
 #include "guest_runner_landing.hpp"
 #include "runner_windup_selection.hpp"
+#include "runner_strike_reach.hpp"
 #include "stalker_swings.hpp"
 #include "stalker_branches.hpp"
 #include "infected_hit_sequence.hpp"
@@ -1443,6 +1444,13 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="runner-strike-continuity"){
             r95_runner_strikes::Units();guest_runner_strike_tests::Units();host_windup_tests::Run();return 0;
         }
+        if(argc==2&&std::string_view(argv[1])=="runner-strike-reach-replay"){
+            runner_strike_reach_tests::Replay();return 0;
+        }
+        if(argc==2&&std::string_view(argv[1])=="runner-strike-reach"){
+            runner_strike_reach_tests::Run();
+            return 0;
+        }
         if(argc==2&&std::string_view(argv[1])=="runner-guest-native-replay"){
             std::uint64_t hostEnemy{},guestEnemy{},root{},strike{};
             unsigned hostFirst{};
@@ -1489,6 +1497,7 @@ int main(int argc,char** argv){
             runner_local_hits_tests::Run();
             guest_runner_landing_tests::Run();
             runner_windup_selection_tests::Run();
+            runner_strike_reach_tests::Run();
             stalker_swing_tests::Run();
             stalker_branch_tests::Run();
             infected_hit_sequence_tests::Run();

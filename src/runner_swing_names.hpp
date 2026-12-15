@@ -5,20 +5,50 @@
 #include <array>
 #include <cstdint>
 #include <span>
+#include <string_view>
 
 namespace standalone::runner_swing {
 using Id=std::uint64_t;
 inline constexpr Id RunningSwingEntry=0x5ddbc369556b8ed2ULL;
-struct RunnerSwing {Id idle,running,strike;};
+struct RunnerSwing {Id idle,running,strike;float reachMetres;};
+// The cooked move and attacker track both name the distance variant. Read a whole
+// metre token from the authored move name once, when building the catalogue.
+constexpr float NamedMetres(std::string_view name){
+    while(!name.empty()){
+        const auto split=name.find('-');
+        const auto part=name.substr(0,split);
+        if(part.size()>1&&part.back()=='m'){
+            float metres{},scale=1.f;bool fractional=false,valid=true;
+            for(const char c:part.substr(0,part.size()-1)){
+                if(c=='.'&&!fractional){fractional=true;continue;}
+                if(c<'0'||c>'9'){valid=false;break;}
+                const float digit=static_cast<float>(c-'0');
+                if(fractional){scale*=0.1f;metres+=digit*scale;}
+                else metres=metres*10.f+digit;
+            }
+            if(valid&&metres>0.f)return metres;
+        }
+        if(split==std::string_view::npos)break;
+        name.remove_prefix(split+1);
+    }
+    return 0.f;
+}
+consteval RunnerSwing StockSwing(Id idle,Id running,const char* move){
+    return {idle,running,infected_archetype::Sid(move),NamedMetres(move)};
+}
 // Each running opening and its strike occurred on the same native runner in the paired reference.
 inline constexpr std::array<RunnerSwing,6> RunnerSwings{{
-    {0xa660caf10af65bc3ULL,0x47e83685417cb440ULL,0x69544574eecbac3fULL},
-    {0xc81ec7315a56e424ULL,0xbcb3723ffe2af5a5ULL,0x5771dde51b8a3c62ULL},
-    {0x0ccc8fdff17e9f1fULL,0x68e865becaa27f24ULL,0x48726a7cd24c41cbULL},
-    {0x0677e62a24430d69ULL,0xb3d2439ff4f499d2ULL,0x48ebb3dfdceac2d1ULL},
-    {0x7269f88a73286476ULL,0x09fb8fc5557ba51bULL,0xb95b3c9ad7f94698ULL},
-    {0x4f0fbf524eb5cc69ULL,RunningSwingEntry,0xdfa2ba6576015fd1ULL}
+    StockSwing(0xa660caf10af65bc3ULL,0x47e83685417cb440ULL,"npc-infected-runner-lt-foot-3m-downward-swing-a"),
+    StockSwing(0xc81ec7315a56e424ULL,0xbcb3723ffe2af5a5ULL,"npc-infected-runner-lt-foot-3m-upward-swing-a"),
+    StockSwing(0x0ccc8fdff17e9f1fULL,0x68e865becaa27f24ULL,"npc-infected-runner-lt-foot-3m-horiz-swing-a"),
+    StockSwing(0x0677e62a24430d69ULL,0xb3d2439ff4f499d2ULL,"npc-infected-runner-rt-foot-3m-downward-swing-a"),
+    StockSwing(0x7269f88a73286476ULL,0x09fb8fc5557ba51bULL,"npc-infected-runner-rt-foot-3m-upward-swing-a"),
+    StockSwing(0x4f0fbf524eb5cc69ULL,RunningSwingEntry,"npc-infected-runner-rt-foot-3m-horiz-swing-a")
 }};
+inline constexpr const RunnerSwing* FamilyForStrike(Id strike){
+    for(const auto& swing:RunnerSwings)if(swing.strike==strike)return &swing;
+    return nullptr;
+}
 inline constexpr Id RunnerStrikeFor(Id opening){
     for(const auto& swing:RunnerSwings)if(opening==swing.idle||opening==swing.running)return swing.strike;
     return 0;
