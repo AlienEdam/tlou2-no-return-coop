@@ -284,9 +284,9 @@ inline std::uintptr_t ObserveContact(void* args,const Descriptor& d,const Pair& 
 }
 inline std::uintptr_t GuestNaturalPhase(void* args,Id name,const Pair& pair,unsigned slot,Id scope,const nr_enemy::Link& link,DWORD error);
 inline std::array<GuestWindow,Slots> offered{}; // protected by sourcesLock
-template<class Publish> bool FinishOwner(Owner& row,Id now,const char* reason,Id localMove,Publish publish){
+template<class Publish> bool FinishOwner(Owner& row,Id now,const char* reason,Id localMove,Publish publish,bool retainEnd=false){
     const bool timed=melee::ClickerFrenzy(row.move.name)||melee::TimedRunnerSwing(row.move);
-    if((melee::StandingGrab(row.move.name)||timed)&&!row.move.ended){
+    if((retainEnd||melee::StandingGrab(row.move.name)||timed)&&!row.move.ended){
         row.move.ended=true;
         row.endReason=reason;
         row.endLocalMove=localMove;
@@ -303,11 +303,11 @@ template<class Publish> bool FinishOwner(Owner& row,Id now,const char* reason,Id
         row.endReason?row.endReason:reason,row.endLocalMove?row.endLocalMove:localMove);
     ++(row.link.host?hostOwnerEnds:ownerEnds);row={};return true;
 }
-inline bool EndOwner(Owner& row,Id now,const char* reason=nullptr,Id localMove=0){
+inline bool EndOwner(Owner& row,Id now,const char* reason=nullptr,Id localMove=0,bool retainEnd=false){
     return FinishOwner(row,now,reason,localMove,[&](const Move& m){
         return row.endLocalMove&&row.endLocalMove!=m.name?melee::victimRoots.Publish(row.scope,now,m):
             PublishOwnedSwing(row.link,row.scope,now,m,row.pair);
-    });
+    },retainEnd);
 }
 template<class Read> bool AttachedStandingGrab(const Pair& pair,Id name,Action& action,Read read){
     Action enemy{},player{};
@@ -386,9 +386,11 @@ inline std::array<RefusedStrike,Slots> refusedStrikes{}; // protected by sources
 template<class ReadAction,class Sample,class Cancel,class End,class Note>
 bool CheckGuestStrikeReach(Route route,unsigned slot,Id scope,const Pair& pair,Id strike,const Lineage& child,
                            ReadAction read,Sample sample,Cancel cancel,End end,Note note){
-    if(route!=Route::LocalGuest||slot>=Slots||!infected_archetype::Runner(pair.enemy.spawner))return false;
-    const auto* family=runner_swing::FamilyForStrike(strike);
-    if(!family)return false;
+    if(route!=Route::LocalGuest||slot>=Slots)return false;
+    const auto* runner=runner_swing::FamilyForStrike(strike);
+    const auto* stalker=stalker_swings::FamilyForStrike(strike);
+    if(!((runner&&infected_archetype::Runner(pair.enemy.spawner))||
+         (stalker&&infected_archetype::Stalker(pair.enemy.spawner))))return false;
     Move opening{};Action parent{};
     {
         std::lock_guard guard(sourcesLock);
@@ -401,27 +403,30 @@ bool CheckGuestStrikeReach(Route route,unsigned slot,Id scope,const Pair& pair,I
         }
         if(owner.scope!=scope||!owner.move.episode||owner.move.ended||!owner.move.npcAttacks||
            owner.move.partnerTarget||owner.move.witnessedPair||owner.move.phase.index||
-           RunnerStrikeFor(owner.move.name)!=strike||!SameParticipants(owner.pair,pair))return false;
+           (runner?RunnerStrikeFor(owner.move.name):stalker_swings::FirstStrike(owner.move.name))!=strike||
+           !SameParticipants(owner.pair,pair))return false;
         opening=owner.move;parent=owner.action;
     }
     Action live{};
-    SwingPositions positions{};
-    // Stock can detach the predecessor before committing its selected child. The
-    // descriptor still carries the exact next sequence step of the signed opening.
-    const bool witnessed=parent.instance&&parent.generation&&parent.name==opening.name&&read(live)&&
-        (live.instance?(parent.Matches(live)&&live.generation==parent.generation&&Follows(child,live.lineage)):
-                       Follows(child,parent.lineage));
-    if(witnessed)positions=sample(opening,live.instance?live:parent);
-    positions.strikeReach=MeasureStrikeReach(positions,family->reachMetres);
+    // The selected roles identify whose positions to read. Withdrawing a strike
+    // also requires its exact signed predecessor, including when stock detached it.
+    const char* missing=nullptr;
+    if(!parent.instance||!parent.generation||parent.name!=opening.name)missing="opening action unavailable";
+    else if(!read(live))missing="current action unreadable";
+    else if(live.instance&&(!parent.Matches(live)||live.generation!=parent.generation))missing="live windup mismatch";
+    else if(!Follows(child,live.instance?live.lineage:parent.lineage))missing="selected sequence mismatch";
+    auto positions=sample(opening);
+    positions.strikeReach=MeasureStrikeReach(positions,runner?runner->reachMetres:stalker->reachMetres);
     auto& reach=*positions.strikeReach;
-    if(!OutsideStrikeReach(reach)){
+    reach.predecessor=missing?missing:(live.instance?"verified live windup":"verified detached windup");
+    if(missing||!OutsideStrikeReach(reach)){
         std::lock_guard guard(sourcesLock);
         if(refusedStrikes[slot].Matches(scope,pair,strike,child,sources[slot])){
             positions.strikeReach=refusedStrikes[slot].reach;
             note(opening,"repeat of refused strike",positions);
             return true;
         }
-        note(opening,!witnessed?"stock selection, predecessor unverified":
+        note(opening,missing?"stock selection, predecessor unverified":
             !reach.distance?"stock selection, body positions unavailable":"stock selection, within reach",positions);
         return false;
     }
@@ -640,13 +645,13 @@ inline std::uintptr_t Selected(void* args,bool continuation){
     if(!selectionRead)wanted={};
     if(continuation&&route==Route::LocalGuest&&CheckGuestStrikeReach(route,v.slot,version,pair,d.name,wanted,
         [&](Action& current){return ReadCurrent(pair.attacker,pair.attackerBody,current);},
-        [&](const Move& opening,const Action& live){
-            return MeasureSwing(opening,pair,link,0,live,[&]{return Bound(pair,0,link,version,GetTickCount64());},
+        [&](const Move& opening){
+            return MeasureSwingBodies(opening,pair,link,0,[&]{return Bound(pair,0,link,version,GetTickCount64());},
                                 enemies::PlayerPosition,GetTickCount64);
         },
         [&](const Action& live){return Bound(pair,0,link,version,GetTickCount64())&&
             AbortExact(pair.attacker,pair.attackerBody,live);},
-        [&](Owner& owner){return EndOwner(owner,GetTickCount64(),"physical victim beyond first-strike reach");},
+        [&](Owner& owner){return EndOwner(owner,GetTickCount64(),"physical victim beyond first-strike reach",0,true);},
         [&](const Move& opening,const char* reason,const SwingPositions& positions){
             history.Note(opening,"guest-strike-reach",link,0,reason,d.name,positions);
         })){

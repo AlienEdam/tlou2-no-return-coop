@@ -638,6 +638,7 @@ struct SwingPositions {
         const char* source{};
         const char* cancel{};
         std::optional<bool> queued{};
+        const char* predecessor{};
     };
     std::optional<StrikeReach> strikeReach{};
 };
@@ -675,12 +676,15 @@ SwingPositions MeasureBodies(const nr_enemy::Link& link,unsigned seat,std::uintp
 }
 
 template<class BoundActors, class ReadPosition, class Clock>
-SwingPositions MeasureSwing(const Move& move, const Pair& pair, const nr_enemy::Link& link, unsigned seat,
-                           const Action& accepted, BoundActors bound, ReadPosition read, Clock clock) {
-    const bool windup = move.phase==r97_melee::AttackPhase{} && RunnerStrikeFor(move.name);
+SwingPositions MeasureSwingBodies(const Move& move, const Pair& pair, const nr_enemy::Link& link, unsigned seat,
+                                 BoundActors bound, ReadPosition read, Clock clock) {
+    const bool opening = move.phase==r97_melee::AttackPhase{};
+    const bool runner = infected_archetype::Runner(move.spawner) &&
+                        ((opening && RunnerStrikeFor(move.name)) || FirstRunnerStrike(move));
+    const bool stalker = opening && infected_archetype::Stalker(move.spawner) && stalker_swings::FirstStrike(move.name);
     if (seat>1 || !move.npcAttacks || move.partnerTarget || move.ended || !move.episode ||
-        !infected_archetype::Runner(move.spawner) || (!windup && !FirstRunnerStrike(move)) ||
-        !accepted.instance || accepted.name!=move.name || !pair.enemy || !pair.peer ||
+        (!runner && !stalker) ||
+        !pair.enemy || !pair.peer ||
         !pair.attackerBody || !pair.defenderBody || pair.attackerBody==pair.defenderBody ||
         !pair.defender.id || pair.defender.id==pair.attacker.id || pair.attacker.id!=pair.enemy.id ||
         pair.enemy.run!=link.run || pair.enemy.encounter!=link.encounter ||
@@ -688,6 +692,13 @@ SwingPositions MeasureSwing(const Move& move, const Pair& pair, const nr_enemy::
         pair.enemy.id!=(link.host?move.hostId:move.guestId) || pair.peer!=(link.host?move.guestId:move.hostId))
         return {};
     return MeasureBodies(link,seat,pair.attackerBody,pair.defenderBody,bound,read,clock);
+}
+
+template<class BoundActors, class ReadPosition, class Clock>
+SwingPositions MeasureSwing(const Move& move, const Pair& pair, const nr_enemy::Link& link, unsigned seat,
+                           const Action& accepted, BoundActors bound, ReadPosition read, Clock clock) {
+    if(!accepted.instance || accepted.name!=move.name)return {};
+    return MeasureSwingBodies(move,pair,link,seat,bound,read,clock);
 }
 
 struct Entry {Id serial{},episode{},hostId{},guestId{},move{};const char* event{};r97_melee::AttackPhase phase{};Id hostBoot{},guestBoot{},spawner{};std::uint32_t run{},encounter{};unsigned ordinal{};bool host{};std::uint32_t playedMs{};Id copyMs{};const char* reason{};Id localMove{},tick{},reaction{};SwingPositions positions{};Id precedingSwing{};std::optional<Id> releaseDelayMs{};const char* targetDetail{};std::optional<bool> contactQueued{};melee_query::Reading infectedAtRefusal{};Id wireSerial{};};
@@ -746,6 +757,7 @@ public:
                 const auto& reach=*e.positions.strikeReach;
                 json+=",\"strikeReach\":{\"metres\":"+std::to_string(reach.limit)+",\"source\":\""+reach.source+
                     "\",\"distanceMetres\":"+(reach.distance?std::to_string(*reach.distance):"null");
+                if(reach.predecessor)json+=",\"predecessor\":\""+std::string(reach.predecessor)+"\"";
                 if(reach.cancel)json+=",\"nativeCancel\":\""+std::string(reach.cancel)+"\"";
                 if(reach.queued)json+=std::string(",\"signedEndQueued\":")+(*reach.queued?"true":"false");
                 json+="}";
