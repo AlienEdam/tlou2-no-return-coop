@@ -141,7 +141,79 @@ inline void StockQuery(){
     practice::dispatchStock=savedStock;
     practice::image=savedImage;
 }
+inline void WheelAndItemIdentity(){
+    namespace eq=standalone::equipment;
+    using Actor=r256_owner_equipment_tests::Actor;
+    constexpr std::uintptr_t definition=0xe0000;
+    Actor actor(trace::Bottle,false);
+    auto& read=actor.memory;
+    read.Put(Actor::table,trace::Bottle);
+    read.Put(Actor::table+0x10,1);
+    read.Put(0x90000+0x80,std::uintptr_t{0x80000});
+    read.Put(0x90000+0xc,std::uint8_t{});
+    for(unsigned i=0;i<8;++i)read.Put(Actor::inv+0x38+0x28*i,std::uintptr_t{});
+    const auto slot=[](unsigned i){return Actor::inv+0x38+0x28*i;};
+    // Both orders are taken from the standard T2 and V2 stock layouts.
+    for(unsigned i:{7u,5u}){
+        read.Put(slot(i),definition);
+        read.Put(definition+0x18,i==7?trace::Bottle:trace::Brick);
+        read.Put(definition+0x20,i==7?trace::Brick:trace::Bottle);
+        read.Put(slot(i)+0x10,trace::Bottle);
+        trace::Owner stowed;stowed.valid=true;stowed.handKnown=true;
+        Need(eq::physical_trace::ReadRows(read,Actor::inv,stowed,Actor::base),"read the physical inventory");
+        stowed.wheel=eq::physical_trace::ReadThrowableWheel(read,Actor::inv);
+        Need(!stowed.hand&&stowed.bottle==1&&stowed.materialized[1]&&stowed.instances[1].verified&&
+             stowed.wheel.index==static_cast<int>(i)&&stowed.wheel.item==trace::Bottle,
+             "a stowed, selectable bottle survives an empty hand");
+        read.Put(slot(i)+0x10,Id{});
+        trace::Owner empty;empty.valid=true;empty.handKnown=true;
+        Need(eq::physical_trace::ReadRows(read,Actor::inv,empty,Actor::base),"reread the same row");
+        empty.wheel=eq::physical_trace::ReadThrowableWheel(read,Actor::inv);
+        Need(empty.bottle==1&&empty.instances==stowed.instances&&empty.hand==stowed.hand&&
+             empty.handKnown==stowed.handKnown&&empty.slots==stowed.slots&&empty.wheel.index==static_cast<int>(i)&&!empty.wheel.item,
+             "the stock HUD getter can return empty with the very same physical bottle");
+        std::ostringstream written;
+        trace::WriteThrowableDetails(written,empty);
+        Need(written.str().find("\"throwableWheelItem\":\"0\"")!=std::string::npos,
+             "a verified empty selection is recorded explicitly");
+        read.Put(slot(i),std::uintptr_t{});
+    }
+    const auto unknown=eq::physical_trace::ReadThrowableWheel(read,Actor::inv);
+    Need(unknown.index<0,"an unrecognized layout is unknown");
+    read.Put(slot(5),definition);read.Put(slot(7),definition);
+    Need(eq::physical_trace::ReadThrowableWheel(read,Actor::inv).index<0,"two matching definitions are ambiguous");
+    read.Put(slot(5),std::uintptr_t{});
+    read.Put(0x90000+0x840,trace::Brick);
+    trace::Owner mismatch;
+    Need(eq::physical_trace::ReadRows(read,Actor::inv,mismatch,Actor::base)&&mismatch.materialized[1]&&
+         !mismatch.instances[1].verified&&mismatch.instances[1].generation==31,
+         "a live handle resolving the wrong weapon cannot verify a bottle");
+    std::ostringstream missing;
+    trace::WriteThrowableDetails(missing,mismatch);
+    Need(missing.str().find("\"throwableWheelItem\"")==std::string::npos,"unknown selection never serializes as an empty slot");
+    trace::ThrowableStock first{};first.valid=true;first.bottle=1;first.instances=mismatch.instances;
+    auto later=first;later.wheel={7,trace::Bottle};later.call={trace::Bottle,42,11,31};
+    Need(first==later,"a wheel or writer change cannot evict the original acquisition");
+    later.instances[1].verified=!later.instances[1].verified;
+    Need(first==later,"a transient unverified instance does not replace the acquisition");
+    ++later.inventory;
+    Need(!(first==later),"a replacement inventory starts a separate stock history");
+    later.inventory=first.inventory;
+    ++later.instances[1].generation;
+    Need(!(first==later),"replacing the stock item with the same quantity preserves a new identity");
+    trace::Owner before;before.valid=true;before.actorSlot=0x70000;before.generation=19;before.inventory=Actor::inv;
+    auto after=before;after.bottle=1;after.materialized[1]=true;
+    const trace::StockCall take{trace::Bottle,42,11,31};
+    trace::RecordStockCall(2000,before,after,"stock world pickup",take);
+    Need(after.call==take,"the inventory that received the stock transfer retains its numbered world source");
+    auto returned=before;returned.inventory+=0x1000;returned.bottle=1;
+    trace::RecordStockCall(2001,before,returned,"stock world pickup",take);
+    Need(!returned.call.body&&std::string_view(returned.writer)=="sample",
+         "a stock call spanning a replacement inventory cannot take credit for its initial contents");
+    std::puts("PASS r511 physical bottle identity and authored wheel selection distinguish stowed, empty and unknown");
+}
 inline void Run(){
+    WheelAndItemIdentity();
     ArchivedClaims();
     ArchiveRetention();
     StockQuery();

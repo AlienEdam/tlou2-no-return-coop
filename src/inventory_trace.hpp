@@ -14,8 +14,26 @@ struct Location {
     Id node{},sub{},start{};
     bool operator==(const Location&) const=default;
 };
+struct Instance {
+    Id slot{};
+    unsigned generation{};
+    bool verified{};
+    bool SameHandle(const Instance& other)const{return slot==other.slot&&generation==other.generation;}
+    bool operator==(const Instance&) const=default;
+};
+struct WheelSlot {
+    int index{-1};
+    Id item{};
+    bool operator==(const WheelSlot&) const=default;
+};
+struct StockCall {
+    Id item{},body{},ticket{};
+    unsigned generation{};
+    bool operator==(const StockCall&) const=default;
+};
 struct Owner {
     Location place{};
+    Id actorSlot{},inventory{};
     unsigned generation{};
     Id hand{};
     bool handKnown{};
@@ -23,6 +41,9 @@ struct Owner {
     bool valid{};
     int brick{},bottle{},longUpgrade{-1};
     std::array<bool,2> materialized{};
+    std::array<Instance,2> instances{};
+    WheelSlot wheel{};
+    StockCall call{};
     std::array<Id,4> slots{};
     std::array<Id,96> weapons{};
     unsigned count{};
@@ -37,10 +58,16 @@ struct ThrowableStock {
     int brick{},bottle{};
     std::array<bool,2> materialized{};
     const char* writer{};
+    std::array<Instance,2> instances{};
+    WheelSlot wheel{};
+    StockCall call{};
+    Id actorSlot{},inventory{};
     // Keep the writer of the quantity transition when a later hand or holster sample arrives.
     bool operator==(const ThrowableStock& other)const{
         return place==other.place&&generation==other.generation&&valid==other.valid&&
-            brick==other.brick&&bottle==other.bottle&&materialized==other.materialized;
+            brick==other.brick&&bottle==other.bottle&&materialized==other.materialized&&
+            actorSlot==other.actorSlot&&inventory==other.inventory&&
+            instances[0].SameHandle(other.instances[0])&&instances[1].SameHandle(other.instances[1]);
     }
 };
 enum class Action {Birth,OpenRequest,StockOpen,Restore,Pickup,StockPickup,ObserverRetire,FullQuery,SupplyBoxSpawn};
@@ -94,7 +121,16 @@ inline std::atomic<Id> fullQueryRoomBusy{};
 inline void RecordOwner(Id time,const Owner& owner,bool changesOnly){
     owners.Add(time,owner,changesOnly);
     throwableStock.Add(time,{owner.place,owner.generation,owner.valid,owner.brick,owner.bottle,
-        owner.materialized,owner.writer},true);
+        owner.materialized,owner.writer,owner.instances,owner.wheel,owner.call,owner.actorSlot,owner.inventory},true);
+}
+inline void RecordStockCall(Id now,const Owner& before,Owner& after,const char* writer,StockCall source){
+    if(!before.valid||!after.valid||before==after)return;
+    RecordOwner(now,before,true);
+    if(before.actorSlot==after.actorSlot&&before.generation==after.generation&&
+       before.inventory==after.inventory&&before.place==after.place){
+        after.writer=writer;after.call=source;
+    }
+    RecordOwner(now,after,false);
 }
 inline void RecordResource(Id time,const Resource& row){
     (row.action==Action::Birth?births:actions).Add(time,row,false);
@@ -118,6 +154,19 @@ template<class Row> void WriteQuantities(std::ostream& out,const Row& row){
        <<",\"stockThrowableFull\":"<<int(row.brick!=0||row.bottle!=0)
        <<",\"brickLive\":"<<int(row.materialized[0])<<",\"bottleLive\":"<<int(row.materialized[1]);
 }
+template<class Row> void WriteThrowableDetails(std::ostream& out,const Row& row){
+    out<<",\"physicalActorSlot\":\""<<row.actorSlot<<"\",\"physicalInventory\":\""<<row.inventory<<'"';
+    out<<",\"throwableWheelIndex\":"<<row.wheel.index;
+    if(row.wheel.index>=0)out<<",\"throwableWheelItem\":\""<<row.wheel.item<<'"';
+    for(unsigned i=0;i<row.instances.size();++i){
+        const auto& instance=row.instances[i];
+        out<<(i?",\"bottleInstance\":{":",\"brickInstance\":{")<<"\"slot\":\""<<instance.slot
+           <<"\",\"generation\":"<<instance.generation<<",\"verified\":"<<int(instance.verified)<<'}';
+    }
+    if(row.call.item)out<<",\"writerItem\":\""<<row.call.item<<'"';
+    if(row.call.body)out<<",\"pickupBody\":\""<<row.call.body<<"\",\"pickupGeneration\":"<<row.call.generation
+                        <<",\"pickupTicket\":"<<row.call.ticket;
+}
 inline std::string Status(){
     std::ostringstream out;
     out<<",\"inventoryTrace\":{\"enabled\":"<<(enabled.load()?"true":"false")<<",\"physical\":";
@@ -127,6 +176,7 @@ inline std::string Status(){
         if(!o.valid)return;
         stream<<",\"handKnown\":"<<int(o.handKnown)<<",\"hand\":\""<<o.hand<<'"';
         WriteQuantities(stream,o);
+        WriteThrowableDetails(stream,o);
         stream<<",\"longUpgrade\":"<<o.longUpgrade<<",\"slots\":[";
         for(unsigned i=0;i<o.slots.size();++i)stream<<(i?",\"":"\"")<<o.slots[i]<<'"';
         stream<<"],\"ownedWeaponIds\":[";
@@ -139,7 +189,7 @@ inline std::string Status(){
     out<<",\"throwableStock\":";
     throwableStock.Write(out,[](auto& stream,const ThrowableStock& row){
         stream<<",\"generation\":"<<row.generation<<",\"valid\":"<<int(row.valid)<<",\"writer\":\""<<row.writer<<'"';
-        if(row.valid)WriteQuantities(stream,row);
+        if(row.valid){WriteQuantities(stream,row);WriteThrowableDetails(stream,row);}
     });
     out<<",\"throwableActions\":";throwableActions.Write(out,WriteResource);
     out<<",\"fullQueryRoomBusy\":"<<fullQueryRoomBusy.load(std::memory_order_relaxed);

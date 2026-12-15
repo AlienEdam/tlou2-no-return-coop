@@ -38,6 +38,10 @@ inline constexpr pin_match::Pin Counts{"stock pickup quantity in first matching 
 inline constexpr pin_match::Pin Full{"stock pickup full for brick and bottle",0xdb8740,0x138,0x33554f3d0974351cULL};
 inline constexpr pin_match::Pin LongUpgrade{"stock upgrade lookup used by second long holster",0xd2d2b0,0x2b,0xfa0f299fd59ff92bULL};
 inline constexpr pin_match::Pin FeatureFlag{"stock saved flag and override lookup",0x1e46b20,0x9c,0xe4787ab5353f98bdULL};
+inline constexpr pin_match::Pin SelectionBase{"physical inventory selection object",0xbc64f0,5,0x857c6411bf47b374ULL};
+inline constexpr pin_match::Pin SlotDefinition{"bounded weapon wheel definition lookup",0xbc1440,0x20,0x3f75943f403b7cabULL};
+inline constexpr pin_match::Pin SlotItem{"bounded weapon wheel item lookup",0xbc1460,0x30,0x8a91fb3446768967ULL};
+inline constexpr pin_match::Pin WheelBinding{"weapon wheel item binding uses current inventory selection",0xbca8e0,0x82,0x71aab4037b24c309ULL};
 inline constexpr pin_match::Pin Wheel{"second long weapon selection requires long-gun-second-holster",0x1024ba3,0x23,0x54bd2166a8189ac2ULL};
 }
 namespace partner_probe {

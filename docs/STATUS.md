@@ -1,6 +1,6 @@
 # Status
 
-On r503 the VPN guest and host each completed a brick pickup. Later guest samples all contained a live bottle. The reported empty HUD slot and failed press remain unattributed. r511 retains physical throwable changes and pickup decisions separately and captures the item before the stock fullness query returns.
+On r503 the VPN guest and host each completed a brick pickup. Later guest samples all contained a live bottle. The player reported an empty throwable HUD slot. The acquisition and the wheel item fall outside the saved evidence. A known guest pickup in r489 shows the same full stock and empty hand before a successful redraw and throw. r511 now reads the authored throwable wheel slot, identifies the exact physical item, and pairs an observed stock transfer with its world pickup ticket. The cause of the r503 refusal and the revision that introduced it remain open.
 
 Animation jobs check a published handle index before reading a character. For a confirmed remote player or mapped guest enemy with a non-finite bound frame, the leg-IK reader can use the last finite pose for that life on its own stack. The TW game-thread frame callback rechecks the current actor and completes any shared repair. Native repair requests and each journal outcome are limited to one per life per second. The status field is `playerRootOwnership.preJobBoundFrames`. Two-PC validation is pending.
 

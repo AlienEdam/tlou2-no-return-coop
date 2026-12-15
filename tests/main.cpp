@@ -1217,6 +1217,8 @@ int main(int argc,char** argv){
             world_loot_tests::Run();
             supply_inventory_tests::Run();
             throwable_pickup_tests::Run();
+            r256_owner_equipment_tests::Run();
+            r257_upgrades::Run();
             return 0;
         }
         if(argc==2&&std::string_view(argv[1])=="replica-bound-frame"){replica_bound_frame_tests::Run();return 0;}

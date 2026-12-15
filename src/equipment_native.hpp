@@ -39,6 +39,7 @@ template<class Matches> bool Verify(Matches&& matches){
 }
 
 inline Carry ReadDisplayedCarry(mem::Handle seat,std::uintptr_t actor,GearId hand);
+inline constexpr std::uintptr_t InventoryVtable=0x2cb9600;
 inline Inventory ReadOwnedInventory(mem::Handle seat,std::uintptr_t actor);
 struct Sample {
     Held held{};std::uint64_t at{};
@@ -173,7 +174,8 @@ inline bool StockInvoke(const Target& f,void* vm,std::uint64_t argc,const std::u
 inline bool Invoke(const Target& f,void* vm,std::uint64_t argc,const std::uint64_t* args,std::uint64_t& value){
     const bool mutates=f.rva==Give.rva||f.rva==CarryRemove.rva||f.rva==InstantDraw.rva||f.rva==InstantHolster.rva;
     if(!mutates||!inventory_trace::enabled.load(std::memory_order_relaxed))return StockInvoke(f,vm,argc,args,value);
-    return physical_trace::Around(f.name,[&]{return StockInvoke(f,vm,argc,args,value);});
+    return physical_trace::Around(f.name,[&]{return StockInvoke(f,vm,argc,args,value);},
+                                  {argc&&args?args[0]:0});
 }
 
 inline bool Allowed(std::uintptr_t actor){

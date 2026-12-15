@@ -4,7 +4,6 @@ struct InventoryHead {
     std::uintptr_t entries{};
     bool operator==(const InventoryHead&)const=default;
 };
-inline constexpr std::uintptr_t InventoryVtable=0x2cb9600;
 
 // Mirror the retail item-at lookup and GetAttachmentPoint after verifying both
 // generations. The attachment table is a counted array of 64-byte entries.

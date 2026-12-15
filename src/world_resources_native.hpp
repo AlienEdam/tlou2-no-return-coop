@@ -1,5 +1,6 @@
 #pragma once
 #include "world_loot_wire.hpp"
+#include "equipment_native.hpp"
 #include "supply_drop.hpp"
 #include "player_throw_native.hpp"
 #include "retail_pins.hpp"
@@ -265,6 +266,12 @@ inline bool Execute(PickupFn fn,Ptr control,const void* picker,Ptr mode,bool* re
     __try{fn(control,picker,mode,result);}__finally{collecting=previous;}
     return x.retired;
 }
+inline bool Take(const Binding& target,Ptr control,const void* picker,Ptr mode,bool* result,Ptr body,Id ticket=0){
+    auto stock=[&]{return Execute(stockPickup,control,picker,mode,result,body);};
+    if(!inventory_trace::Throwable(target.contents.item))return stock();
+    return equipment::physical_trace::Around("stock world pickup",stock,
+        {target.contents.item,target.body.id,ticket,target.body.generation});
+}
 // Called only from the game's pickup-success return address in the existing retirement hook.
 inline void Retiring(Ptr body){if(collecting&&collecting->body==body)collecting->retired=true;}
 
@@ -300,11 +307,11 @@ inline bool Intercept(Ptr control,const void* picker,Ptr mode,bool* result){
         if(!personal)Note(inventory_trace::Action::Pickup,target,decision.action,decision.ticket);
     }
     if(personal){
-        const bool retired=Execute(stockPickup,control,picker,mode,result,p);
+        const bool retired=Take(target,control,picker,mode,result,p);
         std::lock_guard lock(mutex);Note(inventory_trace::Action::StockPickup,target,retired);return true;
     }
     if(decision.action==Decision::Collect){
-        const auto retired=Execute(stockPickup,control,picker,mode,result,p);
+        const auto retired=Take(target,control,picker,mode,result,p);
         std::lock_guard lock(mutex);
         if(book.World()==room||book.World().Signs(room)){
             Note(inventory_trace::Action::StockPickup,target,retired);
@@ -328,8 +335,8 @@ inline void Deliver(const Press& press){
         std::memcpy(mode.data()+0x18,&press.input.action,8);
         alignas(16) const std::array<Id,2> handle{press.input.actor.entry,press.input.actor.generation};
         bool stockFlag{};
-        retired=Execute(stockPickup,control,handle.data(),press.input.withMode?reinterpret_cast<Ptr>(mode.data()):0,
-                        &stockFlag,p);
+        retired=Take(press.target,control,handle.data(),press.input.withMode?reinterpret_cast<Ptr>(mode.data()):0,
+                     &stockFlag,p,press.ticket);
     }
     std::lock_guard lock(mutex);
     if(press.room==book.World()&&press.peers==book.Peers()){
