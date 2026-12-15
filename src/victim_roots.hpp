@@ -632,7 +632,32 @@ struct SwingPositions {
     StageChecks stageChecks{};
     std::optional<GuardedStartEvidence> guardedStart{};
     Id priorEpisode{},priorTarget{};unsigned priorGeneration{};
+    struct StrikeReach {
+        float limit{};
+        std::optional<double> distance{};
+        const char* source{};
+        const char* cancel{};
+        std::optional<bool> queued{};
+    };
+    std::optional<StrikeReach> strikeReach{};
 };
+
+inline SwingPositions::StrikeReach MeasureStrikeReach(const SwingPositions& bodies,std::optional<float> stockLimit){
+    const bool authored=stockLimit&&std::isfinite(*stockLimit)&&*stockLimit>0.f;
+    SwingPositions::StrikeReach reach{authored?*stockLimit:3.f,{},authored?"stock move":"3 m fallback"};
+    if(bodies.begin){
+        double squared{};
+        for(unsigned i=0;i<3;++i){
+            const double delta=static_cast<double>(bodies.enemy[i])-bodies.player[i];
+            squared+=delta*delta;
+        }
+        if(std::isfinite(squared))reach.distance=std::sqrt(squared);
+    }
+    return reach;
+}
+inline bool OutsideStrikeReach(const SwingPositions::StrikeReach& reach){
+    return reach.distance&&*reach.distance>reach.limit;
+}
 
 template<class BoundActors, class ReadPosition, class Clock>
 SwingPositions MeasureBodies(const nr_enemy::Link& link,unsigned seat,std::uintptr_t enemy,std::uintptr_t player,
@@ -717,6 +742,14 @@ public:
                 "\",\"event\":\""+e.event+"\"";
             if(e.wireSerial)json+=",\"wireSerial\":"+std::to_string(e.wireSerial);
             if(e.reason)json+=",\"reason\":\""+std::string(e.reason)+"\"";
+            if(e.positions.strikeReach){
+                const auto& reach=*e.positions.strikeReach;
+                json+=",\"strikeReach\":{\"metres\":"+std::to_string(reach.limit)+",\"source\":\""+reach.source+
+                    "\",\"distanceMetres\":"+(reach.distance?std::to_string(*reach.distance):"null");
+                if(reach.cancel)json+=",\"nativeCancel\":\""+std::string(reach.cancel)+"\"";
+                if(reach.queued)json+=std::string(",\"signedEndQueued\":")+(*reach.queued?"true":"false");
+                json+="}";
+            }
             if(e.targetDetail)json+=",\"targetEvidence\":\""+std::string(e.targetDetail)+"\"";
             if(e.targetDetail&&e.infectedAtRefusal.valid){
                 const auto& reading=e.infectedAtRefusal;
