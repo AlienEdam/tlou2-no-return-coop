@@ -49,19 +49,19 @@ template<class Has,class Get> Spawn Begin(const Id* args,Has has,Get get){
     if(!activeRoom||!book.Online()||!loot::catalog.Personal())return {};
     ++matched;return {book.World(),book.Peers(),spawner};
 }
-// Called under the resource mutex. Match the same stock source, including after
-// the VM has returned. A coincident position or an ordinary pickup never suffices.
 inline void FullResult(Id item,Id* result){
-    if(!inventory_trace::enabled||(item!=inventory_trace::Brick&&item!=inventory_trace::Bottle))return;
+    if(!inventory_trace::enabled||!inventory_trace::Throwable(item))return;
     Id answer{};
     if(!result||!native_join::native::Read(reinterpret_cast<Id>(result),answer)||answer>1)return;
     std::unique_lock lock(mutex,std::try_to_lock);
-    if(!lock)return;
+    if(!lock){++inventory_trace::fullQueryRoomBusy;return;}
     const auto& room=book.World();
     inventory_trace::Resource row{{room.node,room.sub,room.start},inventory_trace::Action::FullQuery};
     row.item=item;row.result=static_cast<int>(answer);row.host=book.Host();
     inventory_trace::queries.Add(GetTickCount64(),row,true);
 }
+// Called under the resource mutex. Match the same stock source, including after
+// the VM has returned. A coincident position or an ordinary pickup never suffices.
 inline bool Claim(Id spawner,Id process){
     if(!spawner)return false;
     if(producing&&Current(*producing)&&producing->spawner==spawner&&!producing->observed){

@@ -1171,7 +1171,7 @@ void TestInfectedClipBanks();
 #include "encounter_spawn.hpp"
 #include "world_resources.hpp"
 #include "world_loot.hpp"
-#include "supply_inventory.hpp"
+#include "throwable_pickup.hpp"
 static void CombinedReplay(const std::filesystem::path& ini){
     namespace en=standalone::enemies;
     namespace hm=standalone::host_motion;
@@ -1227,6 +1227,15 @@ int main(int argc,char** argv){
         if(argc==3&&std::string_view(argv[1])=="replica-job-cost"){
             std::ofstream out(argv[2]);replica_job_cost::output=&out;
             replica_bound_frame_tests::Dispatch(&replica_job_cost::Scene);return out.good()?0:1;
+        }
+        if(argc==2&&std::string_view(argv[1])=="throwable-pickup-checks"){
+            world_resource_tests::Run();
+            world_loot_tests::Run();
+            supply_inventory_tests::Run();
+            throwable_pickup_tests::Run();
+            r256_owner_equipment_tests::Run();
+            r257_upgrades::Run();
+            return 0;
         }
         if(argc==2&&std::string_view(argv[1])=="replica-bound-frame"){replica_bound_frame_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="replica-root-writes"){
@@ -1794,6 +1803,7 @@ int main(int argc,char** argv){
     world_resource_tests::Run();
     world_loot_tests::Run();
     supply_inventory_tests::Run();
+    throwable_pickup_tests::Run();
     r250_voice_submit_tests::Run();
     enemy_ping_loopback_tests::Run();
     std::puts("PASS r247 two-player enemy ping, reticle selection, shared highlight and marking voice");

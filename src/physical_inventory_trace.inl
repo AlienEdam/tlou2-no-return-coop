@@ -13,7 +13,38 @@ inline int HolsterFlag(std::uintptr_t base,GearId upgrade){
     __try{return reinterpret_cast<Fn>(base+retail::inventory_diagnostic::LongUpgrade.rva)(upgrade,false);}
     __except(EXCEPTION_EXECUTE_HANDLER){return -1;}
 }
-template<class Read> bool ReadRows(Read& read,std::uintptr_t inv,Owner& row){
+inline bool WheelVerified(std::uintptr_t base){
+    using namespace retail::inventory_diagnostic;
+    std::uintptr_t getter{};
+    return base&&mem::Read(base+InventoryVtable+0x220,getter)&&getter==base+SelectionBase.rva&&
+        pin_match::Matches(base,SelectionBase)&&pin_match::Matches(base,SlotDefinition)&&
+        pin_match::Matches(base,SlotItem)&&pin_match::Matches(base,WheelBinding);
+}
+// The stock selection object begins at inventory + 0x38. Match the active
+// slot definition so T2, V2 and the alternate layouts use their own index.
+template<class Read> WheelSlot ReadThrowableWheel(Read& read,std::uintptr_t inv){
+    unsigned count{},end{};
+    if(!read(inv+0x3f8,count)||!count||count>24)return {};
+    WheelSlot result;
+    std::uintptr_t chosen{};
+    for(unsigned i=0;i<count;++i){
+        const auto slot=inv+0x38+0x28*i;
+        std::uintptr_t definition{};
+        if(!read(slot,definition))return {};
+        if(!definition)continue;
+        std::array<Id,2> items{};
+        if(!Pointer(definition)||!read(definition+0x18,items[0])||!read(definition+0x20,items[1]))return {};
+        if(!Throwable(items[0])||!Throwable(items[1])||items[0]==items[1])continue;
+        if(result.index>=0||!read(slot+0x10,result.item))return {};
+        result.index=static_cast<int>(i);chosen=definition;
+    }
+    if(result.index<0)return {};
+    const auto slot=inv+0x38+0x28*static_cast<unsigned>(result.index);
+    std::uintptr_t definition{};Id selected{};
+    return read(inv+0x3f8,end)&&end==count&&read(slot,definition)&&definition==chosen&&
+           read(slot+0x10,selected)&&selected==result.item?result:WheelSlot{};
+}
+template<class Read> bool ReadRows(Read& read,std::uintptr_t inv,Owner& row,std::uintptr_t base=0){
     upgrade_native::Head head{},end{};
     if(!read(inv+0x10,head)||!upgrade_native::SaneHead(head))return false;
     std::array<bool,2> found{};
@@ -27,7 +58,11 @@ template<class Read> bool ReadRows(Read& read,std::uintptr_t inv,Owner& row){
         found[which]=true;
         auto& amount=which?row.bottle:row.brick;
         if(!read(head.entries+0x38*i+0x10,amount))return false;
-        row.materialized[which]=Live(read,item.slot,item.generation)!=0;
+        const auto object=Live(read,item.slot,item.generation);
+        row.materialized[which]=object!=0;
+        const upgrade_native::Item instance{id,item,object,i};
+        row.instances[which]={item.slot,item.generation,
+            base&&object&&upgrade_native::SameItem(read,base,head,instance)};
     }
     unsigned slots{};
     if(!read(inv+0x3f8,slots)||slots<row.slots.size()||slots>24)return false;
@@ -37,12 +72,15 @@ template<class Read> bool ReadRows(Read& read,std::uintptr_t inv,Owner& row){
 inline Owner Snapshot(){
     Owner row;row.place=location;
     const auto seat=mem::Seat(0);const auto actor=mem::Resolve(seat);
-    row.generation=seat.generation;
+    row.generation=seat.generation;row.actorSlot=seat.slot;
     std::uintptr_t inv{},vt{},again{};
-    if(!actor||!mem::Read(actor+0x2ec8,inv)||!Pointer(inv)||!mem::Read(inv,vt)||vt!=mem::game+0x2cb9600)return row;
+    if(!actor||!mem::Read(actor+0x2ec8,inv)||!Pointer(inv)||!mem::Read(inv,vt)||vt!=mem::game+InventoryVtable)return row;
     static const bool verified=Verified(mem::game);
     Reader read;
-    if(!verified||!ReadRows(read,inv,row))return row;
+    if(!verified||!ReadRows(read,inv,row,mem::game))return row;
+    static const bool wheelVerified=WheelVerified(mem::game);
+    if(wheelVerified)row.wheel=ReadThrowableWheel(read,inv);
+    row.inventory=inv;
     const auto hand=Selected(seat,actor);
     row.handKnown=hand.valid&&!hand.switching;
     if(row.handKnown)row.hand=hand.id;
@@ -57,9 +95,9 @@ inline void Sample(native_join::Place place,Id now){
     static thread_local Id due{};
     if(now<due&&next==location)return;
     location=next;due=now+150;
-    owners.Add(now,Snapshot(),true);
+    RecordOwner(now,Snapshot(),true);
 }
-template<class Call> bool Around(const char* writer,Call call){
+template<class Call> bool Around(const char* writer,Call call,StockCall source={}){
     if(!enabled.load(std::memory_order_relaxed))return call();
     const auto entryError=GetLastError();
     const auto before=Snapshot();
@@ -67,10 +105,7 @@ template<class Call> bool Around(const char* writer,Call call){
     const bool ok=call();
     const auto stockError=GetLastError();
     auto after=Snapshot();
-    if(before.valid&&after.valid&&before!=after){
-        const auto now=GetTickCount64();
-        owners.Add(now,before,true);after.writer=writer;owners.Add(now,after,false);
-    }
+    RecordStockCall(GetTickCount64(),before,after,writer,source);
     SetLastError(stockError);
     return ok;
 }

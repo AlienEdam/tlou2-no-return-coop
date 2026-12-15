@@ -1,10 +1,16 @@
 # Status
 
 The stock victim event selects the grabbed player's solo. r506 carries its authored target across the yielding stock search and checks the selected victim and grabber at commit. A physical guest can enter the stock solo from a signed victim sample. The helper's PC can present the saved partner independently of the synchronized pair. Both-seat gameplay, impact cues and final handback await play.
+
 Partner outfits use the stock full or alternate look and its verified packages. A missing plan can use mounted character data. When verification fails, the join keeps its session and tries a verified look for the same character. The join status records the requested and replacement looks. Both r507 seats can report the replacement. Two-PC validation is pending.
+
 r508 adds DIRECT INTERNET INVITE and a guest reply in JOIN RUN. Both PCs discover their public UDP endpoint and authenticate the direct route on the existing gameplay socket. The direct dialog and `join.directInternet` report observed mapping, upstream address evidence and peer authentication. The Idle build passed 15 changed-area checks, including 312 NAT trials and signed control and gameplay on one socket per PC. PC3 public-internet reachability and RTT remain open.
+
 On PC3, a runner updating its knowledge of a newly observed stalker reached a stock awareness state machine with a null dispatch table. The identity of the earlier writer is open. The stimulus creation path can defer a confirmed affected pool slot before reservation. The status counter is `invalidKnowledgeSlotDeferrals`. Offline checks cover the decision and both continuations. Paired play has yet to exercise the gate.
+
 Each PC keeps the physical player’s No Return perk and holster record when the mod creates its partner. The stock player still saves and restores that record at a checkpoint and clears it for a fresh run. The physical inventory journal records both holster unlocks. Two-PC confirmation of the short slot and purchased perk levels is pending.
+
+On r503 the VPN guest and host each completed a brick pickup. Later guest samples all contained a live bottle. The player reported an empty throwable HUD slot. The acquisition and the wheel item fall outside the saved evidence. A known guest pickup in r489 shows the same full stock and empty hand before a successful redraw and throw. r511 now reads the authored throwable wheel slot, identifies the exact physical item, and pairs an observed stock transfer with its world pickup ticket. The cause of the r503 refusal and the revision that introduced it remain open.
 
 Animation jobs check a published handle index before reading a character. For a confirmed remote player or mapped guest enemy with a non-finite bound frame, the leg-IK reader can use the last finite pose for that life on its own stack. The TW game-thread frame callback rechecks the current actor and completes any shared repair. Native repair requests and each journal outcome are limited to one per life per second. The status field is `playerRootOwnership.preJobBoundFrames`. Two-PC validation is pending.
 
