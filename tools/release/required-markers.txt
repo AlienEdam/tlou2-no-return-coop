@@ -635,3 +635,4 @@ PASS NPC knowledge slot selection rechecks the pool and the embedded state machi
 PASS personal upgrades survive replica initialization, checkpoint swaps and saves on either seat
 PASS r511 throwable pickup decisions, physical quantities and stock query arguments stay attributable
 PASS r511 physical bottle identity and authored wheel selection distinguish stowed, empty and unknown
+PASS co-op encounter scoreboard ownership, signed totals, legacy discovery and Statistics layout

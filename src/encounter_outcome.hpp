@@ -72,6 +72,19 @@ class Journal {
     }
 public:
     Id Active()const{return active_.load(std::memory_order_acquire);}
+    Id ScoreToken(Id sequence)const{
+        std::lock_guard guard(mutex_);
+        if(!count_)return 0;
+        const auto& e=records_[(count_-1)%records_.size()];
+        return e.sequence==sequence&&!e.postFinished?count_:0;
+    }
+    bool AwaitingScore(Id token)const{
+        std::lock_guard guard(mutex_);
+        if(!token||token!=count_)return false;
+        const auto& e=records_[(count_-1)%records_.size()];
+        return !e.postFinished&&(e.points[static_cast<unsigned>(Event::RunFailed)].count||
+            e.points[static_cast<unsigned>(Event::Complete)].count||e.points[static_cast<unsigned>(Event::ObjectiveFailed)].count);
+    }
     Id ClosingStart()const{
         const auto token=Active();
         return token&&postFlowToken_.load(std::memory_order_acquire)==token?postFlowStart_.load():0;

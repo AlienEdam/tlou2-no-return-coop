@@ -494,6 +494,29 @@ inline unsigned SampleRoles(const Script& api,const Cast& c,const Attempt& attem
     return mask;
 }
 struct ExitSample {Attempt id{};Cast cast{};Id frame{},until{};bool localVictim{},first{};RescueDraws last{};unsigned stepped{};Family family{Family::Knife};};
+struct PendingSave {
+    scoreboard::Room room{};Attempt id{};Cast cast{};partner_grab_prompt::SaveCursor callback{};
+    Family family{};Id releasedFrame{},until{};bool localVictim{};
+};
+inline PendingSave pendingSave;
+inline void ObserveSavedPartner(Id now){
+    auto& p=pendingSave;
+    if(!p.room)return;
+    if(now>p.until){p={};return;}
+    if(ordinary_transition::Frame()<=p.releasedFrame)return;
+    const auto& actor=p.cast.actor[1];const auto body=p.cast.body[1];
+    const auto seat=p.localVictim?0:1;
+    if(!SameActor(mem::Seat(seat),actor.handle)||!actor.Matches(body)){p={};return;}
+    Id clip{};const auto action=pd::StageController(actor,body);
+    if(!action||RoleAction(p.cast,1,*action,p.id.grab.Stock(p.family),clip)||(action->instance&&RescueVariant(*action,true)))return;
+    std::uintptr_t component{};float hp{};
+    if(!guest_combat::ReadHealth(mem::game,actor,body,0,component,hp)||hp<=0||
+       !partner_grab_prompt::FinishedSave(p.callback,p.id.grab.Stock(p.family).entry,p.cast.actor[0].id,p.cast.actor[2].id)||
+       !SameActor(mem::Seat(seat),actor.handle)||!actor.Matches(body))return;
+    scoreboard::ledger.Freed(p.room,p.id.grab.victimHost?scoreboard::Seat::Guest:scoreboard::Seat::Host,p.id.press);
+    p={};
+}
+inline bool victimPlayedSave{};
 inline ExitSample exitSample;
 inline void AfterRelease(const Attempt& id,const Cast& cast,bool localVictim,Id now,Family family){
     exitSample={id,cast,ordinary_transition::Frame(),now+2000,localVictim};exitSample.family=family;
@@ -698,7 +721,7 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
         if(grant.id==request.id)grant={};
         lastDecision=request.sequence;
         if(newPress&&deciding.last==request.id&&outcome==Step::Started){
-            started=live;ownerStart=lastNative=now;lastPhase=0;lastMask=landmarks=0;lastOwnerDraw={};rescueReference={};
+            started=live;ownerStart=lastNative=now;lastPhase=0;lastMask=landmarks=0;lastOwnerDraw={};rescueReference={};victimPlayedSave=false;
             if(placed)journal.Note("owner start placement",runtimeScope,request.id,0,live.cast.Ids(),live.cast.Gens(),&entry);
         }
         if(newPress){
@@ -722,6 +745,7 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
     const bool bound=original&&resolved==c;
     if(bound){
         mask=SampleRoles(api,c,deciding.last,g.Stock(started.family),draws,nativeMask);
+        victimPlayedSave|=(mask&2)!=0;
         if(nativeMask)lastNative=now;
         if(mask)mask=SampleWorlds(mask,draws,[&](unsigned role,Pose& pose){
             return bn::Displayed(c.actor[role],c.body[role],pose);
@@ -772,7 +796,10 @@ inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
         const auto endReference=(lastMask&6)==6&&lastNative&&now>=lastNative&&now-lastNative<=150?rescueReference.world:std::nullopt;
         channel.Publish(runtimeScope,endReference?lastNative:now,deciding.last,Step::Released,lastOwnerDraw,lastMask!=0,started.family,{},endReference,{},hostMode);
         journal.Note("owner released",runtimeScope,deciding.last,lastMask,c.Ids(),c.Gens(),lastMask?&lastOwnerDraw:nullptr);
-        AfterRelease(deciding.last,c,started.localVictim,now,started.family);started={};clearWatch.store({});nativeSync.store({});
+        AfterRelease(deciding.last,c,started.localVictim,now,started.family);
+        if(link.host&&victimPlayedSave)pendingSave={scoreboard::From(link),deciding.last,c,started.callback,started.family,
+            ordinary_transition::Frame(),now+4000,started.localVictim};
+        started={};clearWatch.store({});nativeSync.store({});
     }
 }
 
@@ -1293,6 +1320,7 @@ inline void ScriptTick(void* vm,Id now,bool held){
     static Id servicedFrame{};
     if(!vm||!r15_context::OwnsIdleFrame())return;
     if(scope!=runtimeScope){
+        pendingSave={};
         if(showing.id.press){observerSync.store({});bystander::Unpublish();showing={};}
         EndHeldObserver(api);heldObserver={};
         ResetInput(scope);pendingSync.store({});nativeSync.store({});owner={};hostHelperOwner={};stockWait={};grant={};approachMove={};localContact={};lifetime={};live=started={};exitSample={};lastRequest=waitingRequest=servicedFrame=retiredPresentation=0;runtimeScope=scope;
@@ -1318,6 +1346,6 @@ inline void ScriptTick(void* vm,Id now,bool held){
     const auto frame=ordinary_transition::Frame();
     if(frame&&frame==servicedFrame)return;servicedFrame=frame;
     PollSuccessorSamples(api,now);
-    ObserveExit(now);RetryVictimSolo(api,link,now);OwnerFrame(api,link,now);HelperFrame(api,link,now);
+    ObserveSavedPartner(now);ObserveExit(now);RetryVictimSolo(api,link,now);OwnerFrame(api,link,now);HelperFrame(api,link,now);
 }
 }

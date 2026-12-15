@@ -163,6 +163,12 @@ try {
     & $assembler /nologo /c "/Fo$out\action-group-entry.obj" "$src\action_group_observer.asm"
     if($LASTEXITCODE){throw 'Action group observer assembly failed'}
     $twObjects+=Join-Path $out 'action-group-entry.obj'
+    WaitForCompiler 'encounter-score-capture'
+    & $assembler /nologo /c "/Fo$out\encounter-score-capture.obj" "$src\encounter_score_capture.asm"
+    if($LASTEXITCODE){throw 'Score capture adapter assembly failed'}
+    WaitForCompiler 'encounter-score-fixture'
+    & $assembler /nologo /c "/Fo$out\encounter-score-fixture.obj" "$root\tests\encounter_score_abi.asm"
+    if($LASTEXITCODE){throw 'Score adapter fixture assembly failed'}
     WaitForCompiler 'mark-voice'
     & $assembler /nologo /c "/Fo$out\mark-voice.obj" "$src\mark_voice.asm"
     if($LASTEXITCODE){throw 'Mark voice adapter assembly failed'}
@@ -194,7 +200,7 @@ try {
     & $assembler /nologo /c "/Fo$out\r21-coordinator-call.obj" "$src\combat_coordinator.asm"
     if($LASTEXITCODE){throw 'Combat coordinator assembly failed'}
     $libs=@('bcrypt.lib','ws2_32.lib','user32.lib','iphlpapi.lib','comctl32.lib','gdi32.lib','advapi32.lib','kernel32.lib','mswsock.lib')
-    $objs=@('standalone','r15_audio','r97_melee','r97_look','r97_commands','r97_roots','hook','buffer','trampoline','hde64','interaction_prompt','r21-coordinator','r21-coordinator-call') | ForEach-Object {Join-Path $out ($_+'.obj')}
+    $objs=@('standalone','r15_audio','r97_melee','r97_look','r97_commands','r97_roots','hook','buffer','trampoline','hde64','interaction_prompt','r21-coordinator','r21-coordinator-call','encounter-score-capture') | ForEach-Object {Join-Path $out ($_+'.obj')}
     $objs+=$twObjects
     $objs+=Join-Path $out 'knowledge-slot-gate.obj'
     Compile "$src\lib\join-run\internet_igd.cpp" 'internet-join-worker'
@@ -266,7 +272,7 @@ try {
     if($LASTEXITCODE){throw 'Player progression fixture assembly failed'}
     Compile "$root\tests\main.cpp" 'tests'
     Compile "$root\tests\victim_native.cpp" 'tests-r17-victim'
-    & $link /nologo /INCREMENTAL:NO "/OUT:$out\standalone-tests.exe" "$out\tests.obj" "$out\player-progress-fixture.obj" "$out\tw-oracle.obj" "$out\tw-frame-fixture.obj" "$out\finisher-camera-fixture.obj" "$out\breakable-glass-fixture.obj" "$out\stunned-prompt-fixture.obj" @twObjects "$out\r21-coordinator-fixture.obj" "$out\r21-coordinator-call.obj" "$out\r21-coordinator.obj" "$out\tests-r17-victim.obj" "$out\r15_audio.obj" "$out\r97_melee.obj" "$out\r40-wave-fixture.obj" "$out\r97_roots.obj" "$out\r97_commands.obj" "$out\hook.obj" "$out\buffer.obj" "$out\trampoline.obj" "$out\hde64.obj" @libs
+    & $link /nologo /INCREMENTAL:NO "/OUT:$out\standalone-tests.exe" "$out\tests.obj" "$out\player-progress-fixture.obj" "$out\encounter-score-capture.obj" "$out\encounter-score-fixture.obj" "$out\tw-oracle.obj" "$out\tw-frame-fixture.obj" "$out\finisher-camera-fixture.obj" "$out\breakable-glass-fixture.obj" "$out\stunned-prompt-fixture.obj" @twObjects "$out\r21-coordinator-fixture.obj" "$out\r21-coordinator-call.obj" "$out\r21-coordinator.obj" "$out\tests-r17-victim.obj" "$out\r15_audio.obj" "$out\r97_melee.obj" "$out\r40-wave-fixture.obj" "$out\r97_roots.obj" "$out\r97_commands.obj" "$out\hook.obj" "$out\buffer.obj" "$out\trampoline.obj" "$out\hde64.obj" @libs
     if($LASTEXITCODE){throw 'Fixture link failed'}
     CheckGame
     & "$out\standalone-tests.exe"

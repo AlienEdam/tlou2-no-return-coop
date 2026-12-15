@@ -16,6 +16,8 @@
 #include "lib/run-join/encounter-join/pins.hpp"
 #include "script_clock.hpp"
 #include "encounter_scaling_channel.hpp"
+#include "encounter_score_wire.hpp"
+#include "encounter_score_layout.hpp"
 #include "frame_cost.hpp"
 #include "live_status_sample.hpp"
 #include "host_hang_watchdog.hpp"
@@ -115,6 +117,8 @@ namespace standalone {
 using namespace encounter_join;
 static_assert(r21_combat_coordinator::PeerLostMs==encounter_join::PeerLostMs);
 namespace nj=native_join;
+#include "encounter_score_capture.inl"
+#include "encounter_score_ui.inl"
 using nj::native::Read;
 using Native=std::uint64_t*(__fastcall*)(std::uint64_t*,std::uint64_t,const std::uint64_t*,void*);
 inline std::uintptr_t gameBase{};
@@ -203,6 +207,7 @@ void __fastcall GameFrame(void* component) {
     try {
         const auto now=GetTickCount64();actors::PublishScene(now);
         failed_board::return_ui::Frame(now);
+        scoreboard::PanelFrame(now);
         ServiceEntryReturn(now);
         world_resources::native::Frame(now);
         nj::ui::Frame();
@@ -718,6 +723,14 @@ void __fastcall AssaultTimerTick(assault_clock::Id instance){
     observe();SetLastError(error);
 }
 void ObserveOutcome(encounter_outcome::Event event,std::uint64_t symbol=0,std::uint64_t argument=0){
+    using Event=encounter_outcome::Event;
+    if(event==Event::Statistics||event==Event::PostFlow||event==Event::Abandoned){
+        const auto snapshot=scoreboard::ledger.View();
+        if(snapshot.room&&snapshot.token&&snapshot.token==encounter_outcome::journal.ScoreToken(snapshot.room.start)){
+            if(event==Event::Statistics)scoreboard::ledger.End(snapshot.room);
+            else scoreboard::ledger.Retire(snapshot.room);
+        }
+    }
     if(event==encounter_outcome::Event::Count||!encounter_outcome::journal.Active())return;
     std::uint64_t issuingEvent{};
     if(assaultEventLayout){
@@ -1148,6 +1161,12 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     if(!withPractice){
         for(const auto& pin:victim_roots::Pins)if(!RangePinned({pin.rva,pin.length,pin.fingerprint,pin.name}))return start_report::Refused(__LINE__);
         assaultEventLayout=std::all_of(assault_waves::DeathEventPins.begin(),assault_waves::DeathEventPins.end(),[&](const auto& p){return enemies::Matches(base,p);});
+        if(!scoreboard::Install(base))return start_report::Refused(__LINE__);
+        encounter_join::EnemyBook::scoreDeath=[](std::uint64_t host,std::uint64_t guest,const nr_enemy::Key& key,bool mirrored){
+            std::optional<scoreboard::Seat> killer;
+            if(mirrored)killer=scoreboard::Seat::Guest;
+            scoreboard::ledger.Enemy({host,guest,key.run,key.encounter},{key.spawner,key.id,key.occurrence},killer,true);
+        };
         const auto prepareDodgeCredit=[&]{
             for(const auto& pin:dodge_challenge::Pins)if(!enemies::Matches(base,pin))return start_report::Refused(__LINE__);
             dodge_challenge::originalWrite=reinterpret_cast<dodge_challenge::Write>(base+dodge_challenge::Pins[2].rva);

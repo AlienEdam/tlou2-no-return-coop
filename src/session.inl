@@ -215,7 +215,9 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled,bool statu
     auto reader=std::make_unique<BoardReader>();
     BoardCache cache;BoardKey offerKey{};
     std::shared_ptr<const HostRules> offer,received;
-    std::optional<Signer> signer;
+    std::shared_ptr<const Signer> signer,scoreSigner;
+    scoreboard::ResultLease scoreLease;
+    PairedRunAddress scorePeer{};
     std::unique_ptr<Session> session;
     PairedRunAddress peer{};
     std::uint32_t epoch{},seenStart{};
@@ -357,7 +359,8 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled,bool statu
             session=std::make_unique<Session>(role,RandomBoot());
             session->AdvertiseSharedResources(world_resources::native::image!=0);
             if(view.paired&&peer.Configure(view.peerIp,view.peerBridgePort,role)) {
-                signer.emplace(view.key);enemies::Pair(view.key);guest_combat::channel.Pair(view.key);host_wounds::channel.Pair(view.key);
+                scoreLease={};scoreSigner.reset();scoreboard::ledger.Forget();
+                signer=std::make_shared<Signer>(view.key);enemies::Pair(view.key);guest_combat::channel.Pair(view.key);host_wounds::channel.Pair(view.key);
             }
         }
         if(auto directPeer=nj::network.DirectPeer();view.paired&&signer&&directPeer.port){
@@ -369,8 +372,10 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled,bool statu
             shotHost?session->PeerBoot():session->Boot(),shotHost,now):player_shots::Context{},now);
         breakables::SetRoom(shotPair,now);
         if(doors::enabled)doors::channel.Bind(shotPair?breakables::BoundSeat(player_shots::channel.BoundBodies(),now):breakables::Seat{});
-        const bool admitted=readPairing&&view.paired&&signer.has_value()&&session;
-        udp.Ingress(admitted?&peer:nullptr);
+        const bool admitted=readPairing&&view.paired&&signer&&session;
+        if(scoreSigner&&!scoreLease.Allows(scoreboard::ledger.View().room,now)){scoreSigner.reset();scoreLease={};}
+        const auto ingress=admitted?&peer:scoreSigner?&scorePeer:nullptr;
+        udp.Ingress(ingress);
         if(!session){Sleep(20);continue;}
         session->AdvertiseEncounterSpawn(encounter_spawn::available);
         const auto run=ReadRun();
@@ -420,7 +425,30 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled,bool statu
             const auto seq=session->CurrentSeq();
             Progress progress{seq,seq!=0&&nj::network.LocalScene()==nj::Scene::Encounter,encounter_spawn::Sync(*session,true,now)};
             enemies::Link(*session,now,run.live);guest_combat::Link(now);
+            auto scoreRoom=[&]{
+                const auto link=enemies::channel.Raw();
+                const auto previous=scoreboard::ledger.View().room;
+                const bool differentPair=link.hostBoot&&link.joinBoot&&(previous.host!=link.hostBoot||previous.guest!=link.joinBoot);
+                if(previous&&(differentPair||(session->CurrentSeq()&&previous.start!=session->CurrentSeq())))
+                    scoreboard::ledger.Forget();
+                if(!nj::practiceProfile&&session->Total()&&link.Fresh(now)&&nj::network.LocalScene()==nj::Scene::Encounter){
+                    std::uint64_t look{};
+                    {std::lock_guard lock(nj::shared.mutex);look=nj::shared.local.look;}
+                    scoreboard::ledger.Begin(scoreboard::From(link),link.host?scoreboard::Seat::Host:scoreboard::Seat::Guest,
+                        session->Record(session->Total()-1).index,look,encounter_outcome::journal.ScoreToken(link.run));
+                }
+                const auto kept=scoreboard::ledger.View().room;
+                const bool bound=kept&&kept.host==(role==Role::Host?session->Boot():session->PeerBoot())&&
+                    kept.guest==(role==Role::Host?session->PeerBoot():session->Boot())&&kept.start==session->CurrentSeq();
+                return bound||scoreLease.Allows(kept,now)?kept:scoreboard::Room{};
+            };
+            auto scoring=scoreRoom();
             auto extra=[&](std::span<const std::uint8_t> wire,const sockaddr_in& from){
+                if(scoreboard::Marker(wire)){
+                    scoreboard::Packet packet;
+                    if(scoring&&scoreboard::Decode(*signer,wire,packet)&&scoring==packet.room)scoreboard::ledger.Receive(packet);
+                    return true;
+                }
                 if(world_resources::Receive(*signer,wire))return true;
                 if(world_resources::loot::Receive(*signer,wire))return true;
                 return scaling.Receive(*signer,wire,now)||guest_combat::channel.Receive(wire,now)||host_wounds::channel.Receive(wire,now)||enemies::Receive(wire,from,peer,now);
@@ -428,6 +456,11 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled,bool statu
             Pump(udp,*signer,peer,*session,role==Role::Join?&hooks.latch:nullptr,counters,now,run.live,cache.Now(),fresh,send,progress,offer.get(),rules,&enemies::book,nullptr,extra);
             enemies::Link(*session,now,run.live);guest_combat::Link(now);
             linkScaling();scaling.SendDue(*signer,now,send);
+            scoring=scoreRoom();
+            if(scoring&&peer.Ready()&&scoreboard::ledger.View().capable&&session->PeerPresent(now)){
+                scoreLease.Renew(scoring,now);scoreSigner=signer;scorePeer=peer;
+            }
+            if(auto packet=scoreboard::ledger.Send(scoring,now))send(scoreboard::Encode(*signer,*packet));
             world_resources::SendDue(*signer,now,lastResourceSend,send);
             world_resources::loot::SendDue(*signer,now,lastLootSend,send);
             enemies::Send(now,send);guest_combat::channel.Flush(now,send);host_wounds::channel.Flush(now,send);
@@ -437,7 +470,17 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled,bool statu
         } else {
             encounter_spawn::Sync(*session,false,now);
             std::array<std::uint8_t,2048> discard{};sockaddr_in sender{};
-            for(unsigned n=0;n<32&&udp.Receive(sender,discard)>=0;++n){}
+            for(unsigned n=0;n<32;++n){
+                const auto count=udp.Receive(sender,discard);if(count<0)break;
+                if(!scoreSigner||!scorePeer.Same(sender))continue;
+                scoreboard::Packet packet;
+                const auto bytes=std::span(discard).first(static_cast<size_t>(count));
+                if(scoreboard::Decode(*scoreSigner,bytes,packet)&&scoreLease.Allows(packet.room,now)&&packet.kind!=scoreboard::Kind::Offer)
+                    scoreboard::ledger.Receive(packet);
+            }
+            if(scoreSigner&&scoreboard::ledger.View().ending){
+                if(auto packet=scoreboard::ledger.Send(scoreLease.room,now))udp.Send(scorePeer,scoreboard::Encode(*scoreSigner,*packet));
+            }
         }
         encounter_scaling::effective.Set(scaling.Current(now),scaling.Expiry(now),scaling.HoldoutGoalAgreed(now));
         const auto current=role==Role::Host?offer:activeRules.load();
@@ -477,7 +520,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled,bool statu
         if(leaving)flushMovement.store(true);
         const bool publish=writerStarted&&schedule.Due(dueReport,leaving);
         std::uint64_t captureUs{};
-        entry_wait::Service(entryBarrier,now,epoch,*session,signer.has_value(),[&]{
+        entry_wait::Service(entryBarrier,now,epoch,*session,bool(signer),[&]{
             if(publish){
                 const auto begin=status_writer::Micros();
                 reports.Next().join=nj::network.CaptureStatusLocked();
@@ -494,7 +537,7 @@ void NetworkLoop(Udp& udp,std::uint16_t basePort,bool internetEnabled,bool statu
         }
         traceWasPresent=tracePresent;
         const bool enemyActive=admitted&&peer.Ready()&&enemy_animation::nativeCommands&&enemies::worldActive.load(std::memory_order_relaxed);
-        udp.Ingress(admitted?&peer:nullptr);
+        udp.Ingress(ingress);
         // Use r97's per-frame publish/FD_READ wait. Keep board and encounter work on the normal pass.
         const HANDLE published=enemyActive?r97_roots::FrameEvent():nullptr,readable=enemyActive||directSocket?udp.ReadEvent():nullptr;
         const HANDLE playerFrame=tw_state::Published(),playerSocket=nj::network.MovementReadEvent();

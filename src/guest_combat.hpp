@@ -18,6 +18,7 @@
 
 #include "relocated_lethal.hpp"
 #include "lethal_contacts.hpp"
+#include "encounter_scoreboard.hpp"
 
 namespace standalone::guest_combat {
 using Native=std::uint64_t*(__fastcall*)(std::uint64_t*,std::uint64_t,const std::uint64_t*,void*);

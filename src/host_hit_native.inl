@@ -109,6 +109,10 @@ struct NativeHost {
         std::uintptr_t observed{};float after{};
         if(!ReadHealth(native::game,victim,address,component,observed,after)||observed!=component)return;
         const auto& writes=hostWrites[row.slot];
+        if(!row.friendly&&after==0.f&&lastObservation.victim.component==component&&writes.component.load()==component&&
+           writes.ours.load()>lastObservation.ownDebits&&writes.other.load()==lastObservation.otherDebits)
+            scoreboard::ledger.Enemy({e.scope.hostBoot,e.scope.guestBoot,e.scope.run,e.scope.encounter},
+                {e.target.spawner,e.target.hostId,e.target.occurrence},scoreboard::Seat::Guest,false);
         if(after>0.f&&after<before&&!native_join::practiceProfile.load()&&
            lastObservation.victim.component==component&&writes.component.load()==component&&
            writes.ours.load()>lastObservation.ownDebits&&writes.other.load()==lastObservation.otherDebits)

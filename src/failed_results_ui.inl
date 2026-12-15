@@ -74,7 +74,8 @@ inline bool IsTabContainer(Id tabs,bool& readable){
        !mem::Read(type+0x28+(index/64)*sizeof(Id),bits)){readable=false;return false;}
     return (bits&(Id{1}<<(index%64)))!=0;
 }
-inline Foreground Read(Id token,Id now){
+struct ScoreTab {int boardIndex{-1};float titleTop{};};
+inline Foreground Read(Id token,Id now,ScoreTab* score=nullptr){
     const auto manager=reinterpret_cast<Id(__fastcall*)()>(mem::game+native_join::pin::MenuManager.rva)();
     if(!manager)return Foreground::Unreadable;
     const auto hud=Hud::StackBody(),front=reinterpret_cast<Unary>(mem::game+native_join::pin::PageStack.rva)(manager);
@@ -88,7 +89,7 @@ inline Foreground Read(Id token,Id now){
     o.readTop=r.readable&&(!top||mem::Read(top+0xc0,o.top));
     o.readFocus=!focus||mem::Read(focus+0xc0,o.focusOwner);
     o.readPending=hud&&mem::Read(hud+0x1640,o.pending);
-    returnReader.Observe(o);
+    if(!score)returnReader.Observe(o);
 
     r.post=o.post;
     static const Id scores=Asset("t2r-menu-post/page-scores"),background=Asset("t2r-menu-post/page-bg"),meta=Asset("t2r-menu-post/page-meta"),
@@ -154,6 +155,22 @@ inline Foreground Read(Id token,Id now){
             r.tab=State(row);
             if(row&&!r.tab)r.readable=false;
             if(r.tab==Sid("animating-post"))r.tabAnimating=Flag(row,Sid("animating-post-scores"),r.readable);
+            if(score&&index<6&&row&&r.readable&&r.scoreVisible&&r.post==Sid("show-score")&&
+               r.page==Sid("default")&&!r.pageRun&&!r.postRun&&!r.waitingInfo&&!r.waitingCard&&
+               !r.pageAnimating&&!r.waitingAnimation&&r.tab==Sid("navigation")&&!o.pending){
+                const auto readInt=reinterpret_cast<bool(__fastcall*)(Id,Id,int*)>(
+                    mem::game+::standalone::retail::scoreboard::ReadInt.rva);
+                const auto field=Sid("ddict-encounter-index");
+                int value=-1;
+                const auto parent=Object(pins::ParentScript,row);
+                const auto title=mem::WidgetFind(selected,"focusedTitle");
+                native_join::address_editor::Bounds bounds{};
+                bool visible{};
+                if((readInt(row,field,&value)||(parent&&readInt(parent,field,&value)))&&value>=0&&
+                   Navigation::Visible(selected,visible)&&visible&&title&&mem::WidgetWithin(title,selected)&&
+                   native_join::native_address::ScreenBounds(title,bounds))
+                    *score={value,bounds.top};
+            }
         }
     }
     return ResultForeground(r);

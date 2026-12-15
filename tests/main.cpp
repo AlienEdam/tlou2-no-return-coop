@@ -1,5 +1,6 @@
 #define NR_HUMAN_MELEE_TIMING
 #include <winsock2.h>
+#include "encounter_scoreboard.hpp"
 #include "../src/commands.hpp"
 #include "camera_fault_sample.hpp"
 #include "../src/enemy_motion_journal.hpp"
@@ -1211,7 +1212,9 @@ int main(int argc,char** argv){
         supply_inventory_tests::Physical();
         return 0;
     }
+    if(argc==2&&std::string_view(argv[1])=="encounter-scoreboard"){encounter_score_tests::Run();return 0;}
     if(argc==1){
+        encounter_score_tests::Run();
         if(!physical_participant_fixture::Run())return 1;
         std::puts("PASS r497 physical participant sampler handles missing player and preserves matched role");
     }

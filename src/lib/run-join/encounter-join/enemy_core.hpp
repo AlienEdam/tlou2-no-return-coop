@@ -194,6 +194,7 @@ public:
     enum class TerminalCredit { Unavailable, Conflict, New, Existing, AlreadyDead, Duplicate };
     enum class TerminalObservation { Notice, NativeDeath, Recycled };
     inline static void (*presentationDeath)(std::uint64_t,std::uint64_t,const nr_enemy::View&,bool,std::uint32_t,std::uint64_t){};
+    inline static void (*scoreDeath)(std::uint64_t,std::uint64_t,const nr_enemy::Key&,bool){};
     inline static void (*terminalObservation)(const nr_enemy::View&,TerminalObservation,std::uint64_t){};
     using NoticeVisual=GuestNoticeVisual(*)(const nr_enemy::Key&,unsigned,std::uint64_t,std::uint32_t,std::uint64_t);
 private:
@@ -416,6 +417,10 @@ private:
     void Note(EnemyEventKind kind,const Mine& m,std::uint64_t now,std::uint64_t value=0,PeerDeathDamage damage={},const char* roleEvidence=nullptr) {
         if(kind==EnemyEventKind::Dead){
             settlements_.Dead(m.deathReceipt,now);
+            if(scoreDeath&&role_==Role::Host&&hostAuthority_&&m.factionRead&&!m.friendly&&ourBoot_&&theirSender_){
+                const nr_enemy::Key key{seq_,epoch_,generation_,m.spawner,m.id,m.occurrence};
+                scoreDeath(ourBoot_,theirSender_,key,m.deathOrderCanConfirm&&m.mirroredGuest&&m.mirroredGuest==m.boundPeer);
+            }
             if(presentationDeath&&m.boundHostBoot&&m.boundGuestBoot)
                 presentationDeath(m.boundHostBoot,m.boundGuestBoot,ViewLocked(static_cast<unsigned>(&m-mine_.data())),
                     role_==Role::Host,m.terminalGeneration?m.terminalGeneration:m.observedHostGeneration,now);
