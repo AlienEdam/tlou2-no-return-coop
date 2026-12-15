@@ -522,12 +522,12 @@ inline bystander::MoveReference rescueReference;
 // A controller sample and the committed intro have separate lifetimes. While the
 // exact stock fact is active, a gap in the controller cannot release its victim.
 inline bool CommittedIntroActive(const Live& start,const Attempt& attempt,Id scope,Id now){
-    const auto owner=nativeSync.load();
-    if(!owner||!owner->entryGeneration||owner->scope!=scope||now>owner->through||
-       owner->id!=attempt||owner->family!=start.family||owner->cast!=start.cast||
+    const auto committed=nativeSync.load();
+    if(!committed||!committed->entryGeneration||committed->scope!=scope||now>committed->through||
+       committed->id!=attempt||committed->family!=start.family||committed->cast!=start.cast||
        !start.cast.Bound(start.localVictim))return false;
     return partner_grab_prompt::EntryCallbackActive(start.callback,attempt.grab.Stock(start.family).entry,
-        start.cast.actor[0].id,start.cast.actor[2].id,owner->entryGeneration)&&nativeSync.load()==owner;
+        start.cast.actor[0].id,start.cast.actor[2].id,committed->entryGeneration)&&nativeSync.load()==committed;
 }
 inline void OwnerFrame(const Script& api,const nr_enemy::Link& link,Id now){
     const auto prior=live.grab;
